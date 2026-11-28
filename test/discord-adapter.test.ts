@@ -1467,6 +1467,40 @@ describe("owner edits", () => {
 		expect(failures).toBe(0);
 	});
 
+	test("same-thread messages whose channel lookups resolve out of order still process in arrival order", async () => {
+		await editAdapter();
+		const THREAD = "744444444444444444";
+		transport.setChannel({ id: THREAD, type: 11, parentId: CH, guildId: GUILD });
+		// Cold cache: the first lookup (the original's) resolves only after the edit's, as two racing
+		// GET /channels/{id} calls can on a resume replay. Arrival order must still win.
+		const origGetChannel = transport.getChannel.bind(transport);
+		let releaseFirst!: () => void;
+		const firstHeld = new Promise<void>((resolve) => {
+			releaseFirst = resolve;
+		});
+		let getCount = 0;
+		transport.getChannel = async (channelId) => {
+			getCount += 1;
+			if (getCount === 1) await firstHeld;
+			return origGetChannel(channelId);
+		};
+		const original = message(`<@${BOT}> 스레드 원본`, { channel_id: THREAD });
+		const creating = transport.emitMessage(original);
+		for (let i = 0; i < 200 && getCount === 0; i++) await Promise.resolve();
+		expect(getCount).toBe(1);
+		const updating = transport.emitMessageUpdate(edit(original, `<@${BOT}> 스레드 원본 수정`));
+		for (let i = 0; i < 200; i++) await Promise.resolve();
+		releaseFirst();
+		await creating;
+		await updating;
+		expect(inbound).toHaveLength(2);
+		expect(inbound[0]?.platformMessageId).toBe(`${CH}:${original.id}`);
+		expect(inbound[1]?.platformMessageId).toBe(`${CH}:${original.id}#edit:${editedAt(original.id)}`);
+		expect(inbound[1]?.threadRef).toBe(inbound[0]?.threadRef ?? "");
+		expect(logged("reason=edit_no_original")).toBe(false);
+		expect(failures).toBe(0);
+	});
+
 	test("an edit of a reply inside a thread and of a DM message keep their original's origin and thread ref", async () => {
 		await editAdapter();
 		const THREAD = "744444444444444444";
