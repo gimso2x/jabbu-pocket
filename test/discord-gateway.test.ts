@@ -403,6 +403,35 @@ describe("DiscordGateway", () => {
 		expect(rec.interactions).toEqual([]);
 	});
 
+	test("a gateway host that never comes up is re-resolved after three dead connections", async () => {
+		const h = startHarness();
+		harness = h;
+		h.hello = false;
+		const timers = new FakeTimers();
+		let calls = 0;
+		const { gw } = make(h, timers, {
+			url: async () => {
+				calls += 1;
+				return `ws://localhost:${h.port}/gateway${calls === 1 ? "" : "2"}`;
+			},
+		});
+		const started = gw.start();
+		// Three connections in a row get no HELLO: each hello timeout reconnects without a Ready, and the
+		// cached URL is reused (the resolver is not called again) — until the third dead connection.
+		for (let i = 0; i < 3; i++) {
+			await h.until(() => h.conns.length === i + 1);
+			expect(h.conns[i]?.path).toBe("/gateway");
+			timers.advance(30_000);
+			expect(calls).toBe(1);
+			if (i === 2) h.hello = true;
+			timers.advance(timers.delays()[0] ?? 0);
+		}
+		await h.until(() => calls === 2);
+		expect(await started).toEqual({ botUserId: BOT, applicationId: APP });
+		expect(h.conns).toHaveLength(4);
+		expect(h.conns[3]?.path).toBe("/gateway2");
+	});
+
 	test("MESSAGE_UPDATE reaches messageUpdate as sent, partial fields included", async () => {
 		const h = startHarness();
 		harness = h;
