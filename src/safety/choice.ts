@@ -207,7 +207,13 @@ async function answerAsk(
 			await card.close(`${ASK_TIMEOUT_LINE} — ${summary()}`, untouched ? undefined : summary());
 			return untouched ? { cancelled: true, timedOut: true } : toResponse();
 		}
+		const open = answers.map((answer) => answer === undefined);
 		applyAskEvent(questions, answers, buttons, result);
+		// What the owner just confirmed (click, card reply or number); the deadline's picks above never get here.
+		answers.forEach((answer, q) => {
+			if (!open[q] || answer?.customInput !== undefined) return;
+			for (const label of answer?.selectedOptions ?? []) broker.ownerClicks.record(origin.originKey, label);
+		});
 		if (answers.every((answer) => answer !== undefined)) {
 			await card.close(`✅ 답: ${summary()}`, summary());
 			return toResponse();
