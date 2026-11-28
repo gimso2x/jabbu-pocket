@@ -121,6 +121,7 @@ export function buildMonitorTools(deps: MonitorToolDeps): HostToolDef[] {
 						enum: ["skip", "queue"],
 						description: "When a run is still active; default queue",
 					},
+					enabled: { type: "boolean", description: "False registers the monitor switched off; default true" },
 					channel: {
 						type: "string",
 						description:

@@ -146,11 +146,9 @@ export interface RpcSpawnOptions {
 	env: Record<string, string>;
 }
 
-/**
- * Spawns `argv` as the leader of a new process group (`detached`), so `signal` reaches the tools and subagents omp
+/** Spawns `argv` as the leader of a new process group (`detached`), so `signal` reaches the tools and subagents omp
  * started as well. What of them left the group (`setsid`, its own `detached` spawn) is reached by pid: the tree is
- * read from `/proc` before the first signal and kept for the ones after (the leader may be gone by then).
- */
+ * read from `/proc` before the first signal and kept for the ones after (the leader may be gone by then). */
 export function spawnProcessGroup(argv: string[], options: RpcSpawnOptions): RpcChild {
 	const child = Bun.spawn(argv, {
 		cwd: options.cwd,
@@ -298,6 +296,14 @@ function promptResultOf(frame: Record<string, unknown>): PromptResultFrame {
 
 function normalizeToolResult(result: string | RpcToolResult): RpcToolResult {
 	return typeof result === "string" ? { content: [{ type: "text", text: result }] } : result;
+}
+
+/** The first key of `args` outside the tool's declared properties, when the tool forbids extras. */
+function unknownToolParam(tool: RpcHostTool, args: Record<string, unknown>): string | undefined {
+	if (tool.parameters.additionalProperties !== false) return undefined;
+	const properties = tool.parameters.properties;
+	if (!isRecord(properties)) return undefined;
+	return Object.keys(args).find((key) => !Object.hasOwn(properties, key));
 }
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -555,6 +561,14 @@ export class OmpRpcClient {
 			this.#toolError(id, `Host tool "${toolName}" is not registered`);
 			return;
 		}
+		// The schema promises `additionalProperties: false`; enforce it here, where every tool call
+		// arrives, instead of trusting omp to. A typo'd key (`nam`, `hst`, `breif`) is refused with
+		// its name instead of silently taking the wrong path with the key dropped.
+		const unknownParam = unknownToolParam(tool, args);
+		if (unknownParam !== undefined) {
+			this.#toolError(id, `unknown parameter "${unknownParam}" for host tool "${toolName}"`);
+			return;
+		}
 		const controller = new AbortController();
 		this.#toolCalls.set(id, controller);
 		const sendUpdate = (partial: string | RpcToolResult): void => {
@@ -588,7 +602,7 @@ export class OmpRpcClient {
 		}
 	}
 
-	/** An `isError` `host_tool_result` for `id` (unknown tool, malformed call, throwing tool). */
+	/** An `isError` `host_tool_result` for `id` (unknown tool, unknown parameter, throwing tool). */
 	#toolError(id: string, text: string): void {
 		this.#writeQuiet({
 			type: "host_tool_result",
@@ -598,11 +612,9 @@ export class OmpRpcClient {
 		});
 	}
 
-	/**
-	 * One command out; `timeoutMs` overrides the client default: 0 means
-	 * no timer. `compact` needs that — its response carries an LLM summary call, so 30 s is a normal, not a stuck, answer;
-	 * a request that never comes back still ends at the child's exit (`#rejectAll`) or `stop()`.
-	 */
+	/** One command out; `timeoutMs` overrides the client default: 0 means no timer. `compact` needs that — its
+	 * response carries an LLM summary call, so 30 s is a normal, not a stuck, answer; a request that never comes back
+	 * still ends at the child's exit (`#rejectAll`) or `stop()`. */
 	#request(command: Record<string, unknown> & { type: string }, timeoutMs?: number): Promise<Response> {
 		if (this.#exitError) return Promise.reject(this.#exitError);
 		const id = `req_${++this.#requestId}`;
