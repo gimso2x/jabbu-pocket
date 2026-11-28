@@ -121,6 +121,7 @@ umask 077; cat > ~/.jabbu/secrets/discord-bot-token   # 2절의 봇 토큰 붙�
 - `escalationChannelId`는 선택입니다. 넣으면 Discord 대화에서 올린 승인 카드가 이 채널에 뜹니다(Discord 오너 멘션, `요청 위치` 링크). 요청한 대화에 스레드가 있으면 그곳에 버튼 달린 사본 카드가 뜨고, 카드 스레드에 단 답글도 카드를 결정합니다. 없으면 지금처럼 요청한 대화에 카드가 뜹니다.
 - `#ops` 고정 상태 패널과 호스트 부하 히스테리시스 경보가 필요하면 최상위 `opsPanel`(`{"channelId": "<Discord 채널 ID>", …}`)을 넣습니다. `channelId`는 `logChannelId`와 같을 수 없고, `reload`로 바로 반영됩니다. 세부 키는 [사용 설명서 › 설정 파일](guide.md#5-설정-파일-jabbuconfigjson)에 있습니다.
 - 두 채널 모두 봇이 보고 글을 쓸 수 있어야 합니다(View Channel·Send Messages). `channels`는 재시작 키라 두 값도 재시작해야 반영됩니다.
+- 서버 채널에서 멘션 없이 대화하려면 그 채널 ID를 `mentionFreeChannels`에 넣습니다. `requireMention: false`만으로는 채널 본문의 새 글을 멘션 없이 받지 않습니다. 이 값은 봇이 이미 아는 스레드에서 멘션을 요구할지만 정합니다(false면 어느 채널의 스레드든 멘션 없이, true면 `mentionFreeChannels` 채널의 스레드만 멘션 없이).
 - `guildIds`·`mentionFreeChannels`·`requireMention`은 선택입니다. `guildIds`를 비우면 봇이 들어간 모든 서버의 글을 받습니다(오너 글만 처리하는 건 같습니다). 이 세 키는 바꾼 뒤 `reload`로 다음 메시지부터 바로 반영됩니다.
 - `channels`는 재시작이 필요한 키입니다. `reload`로는 위 세 접속 정책 키(`guildIds`·`mentionFreeChannels`·`requireMention`)만 바로 반영되고, 그 밖 값(토큰 파일·서버 채널 지정·`peerBots` 등)은 재시작해야 반영됩니다.
 
