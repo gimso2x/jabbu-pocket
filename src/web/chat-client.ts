@@ -17,6 +17,7 @@ export const CHAT_SCRIPT = `(() => {
   let parentMessage = state.parentMessage || null;
   let searchQuery = "";
   let es = null;
+  let loadGen = 0;
   let seenThreadIds = new Set(threadMessages.map((m) => m.id));
   const queues = { main: { files: [], uploading: 0 }, thread: { files: [], uploading: 0 } };
   const $ = (id) => document.getElementById(id);
@@ -160,6 +161,7 @@ export const CHAT_SCRIPT = `(() => {
 
   const openThread = async (threadId, parentId) => {
     if (!activeConv || !threadId) return;
+    const mine = ++loadGen;
     activeThread = threadId;
     parentMessage = messages.find((m) => m.id === Number(parentId)) || null;
     if (!parentMessage) {
@@ -170,6 +172,7 @@ export const CHAT_SCRIPT = `(() => {
     renderAllMessages(false, true);
     pushRoute(false);
     const data = await apiGet("api/web/messages?" + botQs() + "&c=" + encodeURIComponent(activeConv) + "&t=" + encodeURIComponent(threadId));
+    if (mine !== loadGen) return;
     threadMessages = data.messages || [];
     for (const m of threadMessages) seenThreadIds.add(m.id);
     renderAllMessages(false, true);
@@ -185,6 +188,7 @@ export const CHAT_SCRIPT = `(() => {
   };
 
   const selectConversation = async (conv, pushUrl = true) => {
+    const mine = ++loadGen;
     activeConv = conv;
     activeThread = "";
     threadMessages = [];
@@ -192,6 +196,7 @@ export const CHAT_SCRIPT = `(() => {
     toggleDrawer(false);
     renderConversations(convListEl, sigEl, conversations, activeConv, searchQuery);
     const data = conv ? await apiGet("api/web/messages?" + botQs() + "&c=" + encodeURIComponent(conv)) : { messages: [], threads: [] };
+    if (mine !== loadGen) return;
     messages = data.messages || [];
     threads = data.threads || [];
     seenThreadIds = new Set();
