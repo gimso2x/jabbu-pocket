@@ -840,6 +840,71 @@ describe("DiscordGateway", () => {
 		expect(h.conns).toHaveLength(1);
 	});
 
+	test("a throwing onReady is reported and the start still resolves", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		const errors: string[] = [];
+		const ready: Array<{ resumed: boolean }> = [];
+		const { gw } = make(h, timers, {
+			onReady: (info) => {
+				ready.push(info);
+				throw new Error("ready boom");
+			},
+			onError: (error) => {
+				errors.push(error.message);
+				h.notify();
+			},
+		});
+		expect(await gw.start()).toEqual({ botUserId: BOT, applicationId: APP });
+		expect(errors).toEqual(["ready boom"]);
+		expect(ready).toEqual([{ resumed: false }]);
+		expect(gw.connectionState().state).toBe("up");
+	});
+
+	test("a throwing onFatal is reported and the fatal close still rejects the start", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		const errors: string[] = [];
+		const { gw } = make(h, timers, {
+			onFatal: () => {
+				throw new Error("fatal boom");
+			},
+			onError: (error) => {
+				errors.push(error.message);
+				h.notify();
+			},
+		});
+		const started = gw.start();
+		await h.until(() => h.conns.length === 1);
+		h.conns[0]?.ws.close(4004, "bad token");
+		await expect(started).rejects.toThrow("discord gateway closed 4004");
+		expect(errors).toEqual(["fatal boom"]);
+		expect(gw.connectionState().state).toBe("down");
+	});
+
+	test("a throwing onReconnect is reported and the resume still happens", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		const errors: string[] = [];
+		const { gw, rec } = make(h, timers, {
+			onReconnect: () => {
+				throw new Error("reconnect boom");
+			},
+			onError: (error) => {
+				errors.push(error.message);
+				h.notify();
+			},
+		});
+		await gw.start();
+		h.send(0, { op: 7, d: null });
+		await h.until(() => errors.includes("reconnect boom"));
+		await h.until(() => rec.ready.length === 2);
+		expect(rec.ready[1]).toEqual({ resumed: true });
+	});
+
 	test("a roles handler that throws is reported like any handler and the connection stays (qa-l #26, #59)", async () => {
 		const h = startHarness();
 		harness = h;
