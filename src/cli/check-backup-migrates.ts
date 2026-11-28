@@ -49,13 +49,20 @@ export async function revalidateBackup(homeDir: string, pathEnv: string, backupF
 	throw new BackupUnusableError(backupFile, `the new code cannot open the ledger snapshot: ${cause}`);
 }
 
+export const CHECK_BACKUP_MIGRATES_USAGE =
+	"  check-backup-migrates <backup> [--home <dir>]   exit 0 when this checkout's code can open that backup (1 cannot)\n";
+
 /** Runs `checkBackupMigrates` and reports the outcome as an exit code (0 opens, 1 cannot, 2 usage). */
 export function checkBackupMigratesCommand(args: string[]): number {
 	const { values, positionals } = parseArgs({
 		args,
-		options: { home: { type: "string" } },
+		options: { home: { type: "string" }, help: { type: "boolean" } },
 		allowPositionals: true,
 	});
+	if (values.help === true) {
+		process.stdout.write(`usage:\n${CHECK_BACKUP_MIGRATES_USAGE}`);
+		return 0;
+	}
 	const [backupFile] = positionals;
 	if (backupFile === undefined || positionals.length > 1) {
 		process.stderr.write("check-backup-migrates: <backup> is required\n");

@@ -45,6 +45,7 @@ export function dispatchEnv(inherited: Record<string, string | undefined>): Reco
 const KILL_GRACE_MS = 2_000;
 
 const spawnProcess: ProcessRunner = (cmd, opts) => {
+	if (opts.signal?.aborted) return Promise.resolve({ code: null, stdout: "", stderr: "", timedOut: false });
 	let child: ChildProcess;
 	try {
 		child = spawn(cmd[0] as string, cmd.slice(1), {
@@ -114,7 +115,6 @@ const spawnProcess: ProcessRunner = (cmd, opts) => {
 	}, opts.timeoutMs ?? 600_000);
 	const { signal } = opts;
 	signal?.addEventListener("abort", killGroup, { once: true });
-	if (signal?.aborted) killGroup();
 	return done.promise.then(({ code, spawnError }) => {
 		clearTimeout(timer);
 		clearTimeout(grace);

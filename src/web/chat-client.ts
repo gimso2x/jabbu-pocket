@@ -7,7 +7,7 @@ export const CHAT_SCRIPT = `(() => {
   const state = JSON.parse(initEl.textContent || "{}");
   let csrfToken = document.querySelector('meta[name="jabbu-csrf"]')?.getAttribute("content") || "";
   let bots = Array.isArray(state.bots) ? state.bots : [];
-  let activeBot = state.activeBot || bots[0]?.id || "songbak";
+  let activeBot = state.activeBot || bots[0]?.id || "main";
   let activeConv = state.activeConversation || "";
   let conversations = Array.isArray(state.conversations) ? state.conversations : [];
   let messages = Array.isArray(state.messages) ? state.messages : [];
@@ -33,7 +33,7 @@ export const CHAT_SCRIPT = `(() => {
   };
   ${CHAT_RENDER_SCRIPT}
 
-  const botInfo = () => bots.find((b) => b.id === activeBot) || bots[0] || { id: activeBot, name: "송박", accent: "#58A6FF" };
+  const botInfo = () => bots.find((b) => b.id === activeBot) || bots[0] || { id: activeBot, name: "봇", accent: "#58A6FF" };
   const botQs = () => "bot=" + encodeURIComponent(activeBot);
   const setErr = (scope, msg) => {
     const el = scopes[scope].err;

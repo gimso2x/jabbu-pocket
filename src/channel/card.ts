@@ -215,8 +215,8 @@ function withoutStrayClosers(json: string): string | undefined {
  */
 export function cardUrlIssues(card: CardElement): string[] {
 	const issues: string[] = [];
-	const check = (kind: "image" | "link", url: string): void => {
-		if (!/^https?:\/\//i.test(url)) issues.push(`${kind} url "${url.slice(0, 60)}" must be an http(s) URL`);
+	const check = (k: "image" | "link", u: string): void => {
+		if (!/^https?:\/\/[^\s\p{Cc}]*$/iu.test(u)) issues.push(`${k} url "${u.slice(0, 60)}" must be an http(s) URL`);
 	};
 	const walk = (children: readonly CardChild[]): void => {
 		for (const child of children) {

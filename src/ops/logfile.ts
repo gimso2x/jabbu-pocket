@@ -11,7 +11,7 @@ export interface RotationOptions {
 	files?: number;
 }
 
-/** The log directory cannot be created or written; the message names the path and the OS error code only. */
+/** The log directory (or file-slot directory) cannot be written; names the path and OS error code only. */
 export class LogDirError extends Error {
 	constructor(path: string, cause: unknown) {
 		const code = typeof cause === "object" && cause !== null && "code" in cause ? String(cause.code) : String(cause);
@@ -69,7 +69,7 @@ export function openLogSink(
 		accessSync(dir, constants.W_OK | constants.X_OK);
 		appendFileSync(path, "", { mode: 0o600 });
 	} catch (error) {
-		throw new LogDirError(dir, error);
+		throw new LogDirError(existsSync(path) && statSync(path).isDirectory() ? path : dir, error);
 	}
 	return { path, sink: rotatingFileSink(path, options) };
 }
