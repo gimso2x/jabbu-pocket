@@ -1,5 +1,6 @@
 import { captureTree, type ProcessTree, signalTree } from "../core/terminate-tree";
 import { type OmpCommand, OmpDriverError, type OmpEntries, type OmpEvent, type TodoPhase } from "./driver";
+import { asResponse, errorText, normalizeToolResult, type Response, unknownToolParam } from "./rpc-frames";
 import { isRecord } from "./type-guards";
 
 /*
@@ -26,6 +27,8 @@ const READY_TIMEOUT_MS = 30_000;
 const TERMINATION_GRACE_MS = 1_000;
 /** Bytes of the child's stderr kept for exit reports. */
 const STDERR_TAIL_BYTES = 64 * 1024;
+
+const COMPLETED_TOOL_CALLS_MAX = 100;
 
 /** Agent events (`onEvent`); the session listener hears these too. */
 const AGENT_EVENT_TYPES: ReadonlySet<string> = new Set(
@@ -202,9 +205,8 @@ export async function* readLines(stream: ReadableStream<Uint8Array>): AsyncGener
 			newline = buffer.indexOf("\n");
 		}
 		// A line still without its newline past the frame limit is never a valid frame: stop buffering it.
-		if (Buffer.byteLength(buffer) > MAX_RPC_FRAME_BYTES) {
+		if (Buffer.byteLength(buffer) > MAX_RPC_FRAME_BYTES)
 			throw new RpcProtocolError(`line over ${MAX_RPC_FRAME_BYTES} bytes without a newline`);
-		}
 	}
 }
 
@@ -294,38 +296,6 @@ function promptResultOf(frame: Record<string, unknown>): PromptResultFrame {
 	return { ...id, status: "error", error: { message: "omp sent a prompt_result without a valid status" } };
 }
 
-function normalizeToolResult(result: string | RpcToolResult): RpcToolResult {
-	return typeof result === "string" ? { content: [{ type: "text", text: result }] } : result;
-}
-
-/** The first key of `args` outside the tool's declared properties, when the tool forbids extras. */
-function unknownToolParam(tool: RpcHostTool, args: Record<string, unknown>): string | undefined {
-	if (tool.parameters.additionalProperties !== false) return undefined;
-	const properties = tool.parameters.properties;
-	if (!isRecord(properties)) return undefined;
-	return Object.keys(args).find((key) => !Object.hasOwn(properties, key));
-}
-
-const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-
-interface Response {
-	id?: string;
-	command: string;
-	success: boolean;
-	error?: string;
-	code?: string;
-	data?: unknown;
-}
-
-function asResponse(frame: Record<string, unknown>): Response | undefined {
-	if (frame.type !== "response" || typeof frame.command !== "string" || typeof frame.success !== "boolean") {
-		return undefined;
-	}
-	if (frame.id !== undefined && typeof frame.id !== "string") return undefined;
-	if (frame.success === false && typeof frame.error !== "string") return undefined;
-	return frame as unknown as Response; // fields checked above
-}
-
 export interface OmpRpcClientOptions {
 	/** The omp executable, started as is (`dist/cli.js` through its shebang, or the standalone binary). */
 	executable: string;
@@ -361,6 +331,8 @@ export class OmpRpcClient {
 	#requestId = 0;
 	readonly #pending = new Map<string, { resolve: (response: Response) => void; reject: (error: Error) => void }>();
 	readonly #toolCalls = new Map<string, AbortController>();
+	/** Results of recently completed host tool calls, by frame id: a re-delivered call replays its result. */
+	readonly #completedToolCalls = new Map<string, { result: RpcToolResult; isError?: boolean }>();
 	readonly #frameListeners = new Set<(frame: Record<string, unknown>) => void>();
 	readonly #eventListeners = new Set<(event: OmpEvent) => void>();
 	readonly #sessionListeners = new Set<(event: OmpEvent) => void>();
@@ -556,6 +528,13 @@ export class OmpRpcClient {
 				);
 			return;
 		}
+		// A re-delivered frame replays the stored result instead of running the tool twice; a
+		// duplicate still in flight is ignored — the running call answers it.
+		if (this.#completedToolCalls.has(id)) {
+			this.#writeQuiet({ type: "host_tool_result", id, ...this.#completedToolCalls.get(id) });
+			return;
+		}
+		if (this.#toolCalls.has(id)) return;
 		const tool = this.#options.hostTools?.find((candidate) => candidate.name === toolName);
 		if (tool === undefined) {
 			this.#toolError(id, `Host tool "${toolName}" is not registered`);
@@ -578,7 +557,9 @@ export class OmpRpcClient {
 		try {
 			const result = await tool.execute(args, { toolCallId, signal: controller.signal, sendUpdate });
 			if (controller.signal.aborted) return;
-			this.#writeQuiet({ type: "host_tool_result", id, result: normalizeToolResult(result) });
+			const normalized = normalizeToolResult(result);
+			this.#rememberToolCall(id, normalized);
+			this.#writeQuiet({ type: "host_tool_result", id, result: normalized });
 		} catch (error) {
 			if (controller.signal.aborted) return;
 			this.#toolError(id, errorText(error));
@@ -602,14 +583,18 @@ export class OmpRpcClient {
 		}
 	}
 
-	/** An `isError` `host_tool_result` for `id` (unknown tool, unknown parameter, throwing tool). */
+	/** An `isError` `host_tool_result` for `id` (unknown tool, unknown parameter, throwing tool); the result is kept for replay. */
 	#toolError(id: string, text: string): void {
-		this.#writeQuiet({
-			type: "host_tool_result",
-			id,
-			result: { content: [{ type: "text", text }], details: {} },
-			isError: true,
-		});
+		const result: RpcToolResult = { content: [{ type: "text", text }], details: {} };
+		this.#rememberToolCall(id, result, true);
+		this.#writeQuiet({ type: "host_tool_result", id, result, isError: true });
+	}
+
+	/** Records a finished call's result, evicting the oldest once the replay window is full. */
+	#rememberToolCall(id: string, result: RpcToolResult, isError = false): void {
+		this.#completedToolCalls.set(id, { result, ...(isError ? { isError: true } : {}) });
+		while (this.#completedToolCalls.size > COMPLETED_TOOL_CALLS_MAX)
+			this.#completedToolCalls.delete(this.#completedToolCalls.keys().next().value as string);
 	}
 
 	/** One command out; `timeoutMs` overrides the client default: 0 means no timer. `compact` needs that — its
