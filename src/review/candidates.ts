@@ -154,7 +154,9 @@ export function foldCandidates(
 				cand.kind = event.kind;
 				cand.summary = event.summary;
 				cand.evidence = event.evidence;
-				if (Date.parse(`${event.day}T00:00:00Z`) >= cutoff) cand.daySet.add(event.day);
+				// A day after today never counts toward minDays (one day of clock-skew allowance).
+				if (Date.parse(`${event.day}T00:00:00Z`) >= cutoff && Date.parse(`${event.day}T00:00:00Z`) <= now + DAY_MS)
+					cand.daySet.add(event.day);
 				break;
 			case "proposed":
 			case "failed":
