@@ -323,7 +323,7 @@ export async function runCandidateProposals(deps: CandidateRunDeps, gate: Candid
 		log.warn("candidate_card_unroutable", { keys: due.map((cand) => cand.key).join(",") });
 		return [];
 	}
-	await Promise.all(
+	await Promise.allSettled(
 		due.map(async (cand) => {
 			appendEvent(deps.ledgerPath, { v: 1, ts: ts(), key: cand.key, event: "proposed", via: "card" });
 			log.info("candidate_proposed", { key: cand.key, via: "card", days: cand.distinctDays });
@@ -338,7 +338,13 @@ export async function runCandidateProposals(deps: CandidateRunDeps, gate: Candid
 				return;
 			}
 			if (verdict === "approved") {
-				const experiment = appendExperiment(deps.experimentsPath, cand, deps.now(), deps.timezone);
+				let experiment: string;
+				try {
+					experiment = appendExperiment(deps.experimentsPath, cand, deps.now(), deps.timezone);
+				} catch (error) {
+					log.warn("candidate_experiment_failed", { key: cand.key, error: String(error) });
+					experiment = "unrecorded";
+				}
 				appendEvent(deps.ledgerPath, { v: 1, ts: ts(), key: cand.key, event: "approved", experiment });
 				log.info("candidate_approved", { key: cand.key, experiment });
 			} else if (verdict === "denied") {
