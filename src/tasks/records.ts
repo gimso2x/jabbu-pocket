@@ -224,7 +224,9 @@ export async function recordStatus(
 /**
  * Undoes the records of a task whose start failed (records mode only; the worktree's own copy goes with the worktree):
  * the documents (the remote copy too) are removed, and when they were already committed, a commit removing them follows
- * (history is never rewritten).
+ * (history is never rewritten). Whether a removal commit is needed is asked of the repo, not of the caller's `committed`
+ * flag: the sweep ticker can commit the same directory first, so a flag from `writeTaskDocs` alone would leave the
+ * checkout dirty — committed history with the files missing from the working tree.
  */
 export async function rollbackRecords(
 	row: Pick<TaskRow, "taskId" | "docsDir" | "worktree">,
@@ -236,7 +238,10 @@ export async function rollbackRecords(
 	if (recordsRepo === undefined || insideWorktree(row)) return undefined;
 	await ops.removeRecords(row.docsDir);
 	rmSync(docsDirUnder(recordsRepo, row.taskId), { recursive: true, force: true });
-	if (!committed) return undefined;
+	if (!committed) {
+		const tracked = await git(["-C", recordsRepo, "ls-files", "--", `docs/tasks/${row.taskId}`]);
+		if (tracked.code !== 0 || tracked.stdout.trim() === "") return undefined;
+	}
 	const message = `docs(task): ${row.taskId} 시작 실패로 기록 되돌림`;
 	return await commitRecords({ recordsRepo, taskId: row.taskId, message }, git);
 }
