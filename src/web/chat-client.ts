@@ -18,7 +18,7 @@ export const CHAT_SCRIPT = `(() => {
   let searchQuery = "";
   let es = null;
   let seenThreadIds = new Set(threadMessages.map((m) => m.id));
-  const queues = { main: { files: [], uploading: 0 }, thread: { files: [], uploading: 0 } };
+  const queues = { main: { files: [], uploading: 0, sending: false }, thread: { files: [], uploading: 0, sending: false } };
   const $ = (id) => document.getElementById(id);
   const bodyEl = $("wc-body"), side = $("wc-sidebar"), backdrop = $("wc-backdrop");
   const botListEl = $("wc-bot-list"), convListEl = $("wc-conv-list"), sigEl = $("wc-sig-summary"), sseEl = $("wc-sse-state");
@@ -236,10 +236,11 @@ export const CHAT_SCRIPT = `(() => {
 
   const sendMessage = async (scope) => {
     const q = queues[scope], ui = scopes[scope];
-    if (q.uploading > 0) return;
+    if (q.uploading > 0 || q.sending) return;
     const text = (ui.input?.value || "").trim();
     if (!text && q.files.length === 0) return;
     setErr(scope, "");
+    q.sending = true;
     if (ui.send) ui.send.disabled = true;
     try {
       if (!activeConv) {
@@ -249,9 +250,6 @@ export const CHAT_SCRIPT = `(() => {
         openStream();
       }
       const files = q.files.map((f) => f.path);
-      if (ui.input) { ui.input.value = ""; ui.input.style.height = ""; }
-      q.files = [];
-      renderPending(scope);
       await apiPost("api/web/send", {
         bot: activeBot,
         conversation: activeConv,
@@ -259,10 +257,14 @@ export const CHAT_SCRIPT = `(() => {
         text,
         ...(files.length ? { files } : {}),
       }, false);
+      if (ui.input) { ui.input.value = ""; ui.input.style.height = ""; }
+      q.files = [];
+      renderPending(scope);
       await refreshConversations();
     } catch (err) {
       showErr(scope, err, "전송에 실패했습니다. 다시 시도해 주세요.");
     } finally {
+      q.sending = false;
       if (ui.send) ui.send.disabled = false;
     }
   };
@@ -335,11 +337,18 @@ export const CHAT_SCRIPT = `(() => {
     searchQuery = searchEl.value || "";
     renderConversations(convListEl, sigEl, conversations, activeConv, searchQuery);
   });
-  $("wc-new")?.addEventListener("click", async () => {
+  const newBtn = $("wc-new");
+  newBtn?.addEventListener("click", async () => {
+    if (newBtn.disabled) return;
+    newBtn.disabled = true;
     setErr("main", "");
-    const created = await apiPost("api/web/new", { bot: activeBot }, false);
-    await refreshConversations();
-    await selectConversation(created.conversation);
+    try {
+      const created = await apiPost("api/web/new", { bot: activeBot }, false);
+      await refreshConversations();
+      await selectConversation(created.conversation);
+    } finally {
+      newBtn.disabled = false;
+    }
   });
   $("wc-theme")?.addEventListener("click", () => {
     const cur = localStorage.getItem("jabbu_chat_theme") || "";
