@@ -23,6 +23,7 @@ export type LedgerEvent =
 			summary: string;
 	  }
 	| { v: 1; ts: string; key: string; event: "proposed"; via: "log" | "card"; ref?: string }
+	| { v: 1; ts: string; key: string; event: "failed" }
 	| { v: 1; ts: string; key: string; event: "approved"; experiment: string }
 	| { v: 1; ts: string; key: string; event: "rejected" };
 
@@ -61,6 +62,8 @@ function parseLine(line: string): LedgerEvent | undefined {
 		case "proposed":
 			if (r.via !== "log" && r.via !== "card") return undefined;
 			return { ...base, event: "proposed", via: r.via, ...(str(r.ref) ? { ref: r.ref } : {}) };
+		case "failed":
+			return { ...base, event: "failed" };
 		case "approved":
 			if (!str(r.experiment)) return undefined;
 			return { ...base, event: "approved", experiment: r.experiment };
