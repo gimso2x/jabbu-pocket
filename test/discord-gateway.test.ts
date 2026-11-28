@@ -180,6 +180,7 @@ interface Recorded {
 	updates: DiscordMessageUpdate[];
 	interactions: DiscordInteraction[];
 	roles: DiscordRole[][];
+	snapshots: Array<{ guildId: string | undefined; channelIds: readonly string[]; roleIds: readonly string[] }>;
 	channels: DiscordChannelInfo[];
 	gone: string[];
 	ready: Array<{ resumed: boolean }>;
@@ -211,6 +212,7 @@ function make(
 		updates: [],
 		interactions: [],
 		roles: [],
+		snapshots: [],
 		channels: [],
 		gone: [],
 		ready: [],
@@ -231,8 +233,12 @@ function make(
 			rec.interactions.push(interaction);
 			h.notify();
 		},
-		roles: (roles) => {
+		roles: (_guildId, roles) => {
 			rec.roles.push([...roles]);
+			h.notify();
+		},
+		guildSnapshot: (guildId, channelIds, roleIds) => {
+			rec.snapshots.push({ guildId, channelIds: [...channelIds], roleIds: [...roleIds] });
 			h.notify();
 		},
 		channel: (info) => {
@@ -881,6 +887,28 @@ describe("DiscordGateway", () => {
 			[{ id: "42", tags: { bot_id: "31" } }],
 			[{ id: "41", tags: { bot_id: "30" } }],
 		] as DiscordRole[][]);
+	});
+
+	test("GUILD_CREATE hands its channel and role ids to the guildSnapshot handler", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		const { gw, rec } = make(h, timers);
+		await gw.start();
+		h.send(0, {
+			op: 0,
+			t: "GUILD_CREATE",
+			s: 2,
+			d: {
+				id: "40",
+				roles: [{ id: "41", tags: { bot_id: "30" } }, { name: "no id" }],
+				channels: [{ id: "50", type: 0 }, { name: "no id" }],
+				threads: [{ id: "51", type: 11, parent_id: "50" }],
+			},
+		});
+		await h.until(() => rec.snapshots.length === 1);
+		expect(rec.snapshots).toEqual([{ guildId: "40", channelIds: ["50", "51"], roleIds: ["41"] }]);
+		expect(rec.roles).toEqual([[{ id: "41", tags: { bot_id: "30" } }, { name: "no id" }]]);
 	});
 
 	test("GUILD_CREATE channels and threads take the guild id; updates replace and deletes drop a channel", async () => {

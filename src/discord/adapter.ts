@@ -160,7 +160,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	#startReturned = false;
 	#botUserId: string | undefined;
 	/** Managed bot roles seen on the gateway (`tags.bot_id`): role id → the bot's user id. */
-	readonly #botRoles = new Map<string, string>();
+	readonly #botRoles = new Map<string, { botId: string; guildId: string | undefined }>();
 
 	constructor(options: DiscordAdapterOptions) {
 		this.#port = options.channel;
@@ -273,7 +273,7 @@ export class DiscordAdapter implements ChannelAdapter {
 
 	/** `<@&role>` tokens of the managed roles of the bot with this user id. */
 	#roleTokensOf(userId: string): string[] {
-		return [...this.#botRoles].filter(([, botId]) => botId === userId).map(([roleId]) => `<@&${roleId}>`);
+		return [...this.#botRoles].filter(([, role]) => role.botId === userId).map(([roleId]) => `<@&${roleId}>`);
 	}
 
 	/**
@@ -298,13 +298,19 @@ export class DiscordAdapter implements ChannelAdapter {
 			},
 			channel: (info) => this.#inline.remember(info),
 			channelGone: (id) => this.#port.forget(id),
-			roles: (roles) => {
+			roles: (guildId, roles) => {
 				for (const role of roles) {
 					// Gateway payloads are not validated upstream: a role that is not an object is skipped.
 					if (typeof role !== "object" || role === null || typeof role.id !== "string") continue;
 					const botId = role.tags?.bot_id;
-					if (typeof botId === "string") this.#botRoles.set(role.id, botId);
+					if (typeof botId === "string") this.#botRoles.set(role.id, { botId, guildId });
 				}
+			},
+			guildSnapshot: (guildId, channelIds, roleIds) => {
+				if (guildId === undefined || (channelIds.length === 0 && roleIds.length === 0)) return;
+				this.#port.forgetGuildChannels(guildId, new Set(channelIds));
+				for (const [roleId, role] of this.#botRoles)
+					if (role.guildId === guildId && !roleIds.includes(roleId)) this.#botRoles.delete(roleId);
 			},
 		};
 		this.#ready = this.#transport.start(handlers).then(
@@ -782,11 +788,8 @@ export class DiscordAdapter implements ChannelAdapter {
 		editedAt: string,
 	): Promise<IngestOutcome> {
 		const { conversationId, dm, botUserId } = place;
-		let origin: string | undefined;
-		if (!dm && place.threadId === undefined) {
-			origin = this.#inline.originOf(conversationId, event.id);
-			if (origin === undefined) return this.#drop(event, "edit_no_thread");
-		}
+		const origin = !dm && place.threadId === undefined ? this.#inline.originOf(conversationId, event.id) : undefined;
+		if (origin === undefined && !dm && place.threadId === undefined) return this.#drop(event, "edit_no_thread");
 		const gate = normalizeInbound({
 			userId: event.author.id,
 			botUserId,
