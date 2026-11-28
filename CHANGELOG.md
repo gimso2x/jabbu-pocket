@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 개발: `bun scripts/main-green.ts [--wait]`가 main 최신 커밋의 CI `ci-required` 결과를 0(초록)·1(빨강)·2(아직)로 알려 줍니다. PR을 이어 머지할 때 빨간 main 위에 쌓지 않도록 기여 규칙에 넣었습니다.
+
 ## 0.2.0 — 2026-11-29
 
 > ⚠️ 올리기 전에 읽기: 이 판은 0.1.1과 호환되지 않는 변화가 있습니다. ① DB 스키마 11 → 14: 한 번 띄우면 0.1.1 코드로 되돌려 `jabbu.db`를 열 수 없으니, 되돌릴 때는 올리기 전 백업으로 `restore`하세요(`restore`는 지금 코드가 옮길 수 없는 백업을 거부합니다). ② 쓰이지 않던 기능 제거: webhook·watcher 모니터 트리거(남은 행은 '지원 안 함'으로 보이고 발동하지 않음), 턴 스냅샷·`!undo`, `taskAutoLand.commitEmails`. 지운 뿌리 키(`webhook`·`watcherRoots`·`turnSnapshot`)는 `unknown_key` 경고만 내고 로드됩니다. ③ 설정 검사 강화: 상대 경로 `JABBU_HOME`, `workerOmpArgs`·`ompArgs`의 NUL 바이트, 끝 슬래시를 떼면 겹치는 `lanes.land` 키, `windowDays`보다 큰 `candidates.minDays`를 거부합니다. 지운 `dispatchHosts` 호스트로 가는 위임은 로컬 herdr로 넘어가지 않고 오류가 됩니다.
