@@ -348,6 +348,61 @@ describe("DiscordGateway", () => {
 		expect(calls).toBe(2);
 	});
 
+	test("a MESSAGE_CREATE without author or content is reported and dropped, never reaching the handler", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		const errors: string[] = [];
+		const { gw, rec } = make(h, timers, {
+			onError: (error) => {
+				errors.push(error.message);
+				h.notify();
+			},
+		});
+		await gw.start();
+		h.send(0, { op: 0, t: "MESSAGE_CREATE", s: 2, d: { id: "1", channel_id: "2", content: "x", type: 0 } });
+		h.send(0, { op: 0, t: "MESSAGE_CREATE", s: 3, d: { id: "2", channel_id: "2", author: { id: "3" }, type: 0 } });
+		h.send(0, { op: 0, t: "MESSAGE_CREATE", s: 4, d: null });
+		await h.until(() => errors.length === 3);
+		expect(errors).toEqual([
+			"discord MESSAGE_CREATE without the fields the adapter reads",
+			"discord MESSAGE_CREATE without the fields the adapter reads",
+			"discord MESSAGE_CREATE without the fields the adapter reads",
+		]);
+		expect(rec.messages).toEqual([]);
+		h.send(0, {
+			op: 0,
+			t: "MESSAGE_CREATE",
+			s: 5,
+			d: { id: "5", channel_id: "2", author: { id: "3" }, content: "hi", type: 0 },
+		});
+		await h.until(() => rec.messages.length === 1);
+		expect(gw.connectionState().state).toBe("up");
+	});
+
+	test("a MESSAGE_UPDATE without ids and an INTERACTION_CREATE without a token are reported and dropped", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		const errors: string[] = [];
+		const { gw, rec } = make(h, timers, {
+			onError: (error) => {
+				errors.push(error.message);
+				h.notify();
+			},
+		});
+		await gw.start();
+		h.send(0, { op: 0, t: "MESSAGE_UPDATE", s: 2, d: { id: "1", content: "수정" } });
+		h.send(0, { op: 0, t: "INTERACTION_CREATE", s: 3, d: { id: "7", type: 3 } });
+		await h.until(() => errors.length === 2);
+		expect(errors).toEqual([
+			"discord MESSAGE_UPDATE without the fields the adapter reads",
+			"discord INTERACTION_CREATE without the fields the adapter reads",
+		]);
+		expect(rec.updates).toEqual([]);
+		expect(rec.interactions).toEqual([]);
+	});
+
 	test("MESSAGE_UPDATE reaches messageUpdate as sent, partial fields included", async () => {
 		const h = startHarness();
 		harness = h;
