@@ -221,7 +221,7 @@ describe("qa-ad channel·discord 회귀", () => {
 				const left = deadline - Date.now();
 				if (left <= 0) throw new Error("timed out waiting for gateway condition");
 				const { promise, resolve } = Promise.withResolvers<void>();
-				const t = setTimeout(resolve, left);
+				const t = setTimeout(resolve, left); // sleep-ok: remaining time to the 5 s deadline; the waiter event wakes it first
 				waiters.push(() => {
 					clearTimeout(t);
 					resolve();

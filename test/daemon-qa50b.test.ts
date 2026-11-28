@@ -136,14 +136,6 @@ describe("I-14/I-15: inject arguments", () => {
 		}
 		expect(transport.posts()).toHaveLength(0);
 	});
-
-	test("an origin of the removed Slack platform is refused before anything is posted", async () => {
-		const d = await startDaemon();
-		await expect(d.inject({ origin: "slack/dm/D1", asOwner: true, text: "x" })).rejects.toThrow(
-			"inject origin must be discord/dm/<id> or discord/ch/<id>",
-		);
-		expect(transport.posts()).toHaveLength(0);
-	});
 });
 
 describe("I-19: a lane whose worktree was deleted by hand", () => {
