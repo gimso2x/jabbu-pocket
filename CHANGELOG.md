@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 웹 대화(`channels.web`): Cloudflare Access JWT·로컬 토큰 인증과 CSRF 보호 뒤의 오너 전용 웹 대화 창구를 현황판 서버에 추가합니다(`channels.web` 설정이 있을 때만 켜집니다).
+- 첫 실행 온보딩: 오너 관찰지(`workspace/owner.md`)가 비어 있는 새 설치는 첫 대화에서 동의를 받고, 온보딩이 끝날 때까지 위임·레인·모니터·파일 전송 도구를 막습니다(`jabbu-pocket onboarding [--reset]`).
 - `[TASK]`(#204): TASK 카드에 취소 버튼과 2단계 확인 흐름을 추가합니다.
 - 보안·운영(#203): 위임 위험 검사(`handoff-risk`)가 `$'...'` ANSI-C 쿼팅·인용 분할(`r""m`·`s'ec'rets`)·이스케이프(`\/etc`·`\--hard`) 셸 표기 우회를 환원해 차단합니다. `quotaGate.mode`(`"hold"`·`"warn"`) 경보 전용 모드를 더하고, 설치된 스킬의 SHA-256 락파일 생성·검증과 위험 패턴 스캔 CLI(`jabbu-pocket skills lock|verify`)를 추가합니다.
 - Discord(#202): 코드블록 밖 마크다운 표를 모바일 가독성에 맞춰 행별 stacked Markdown으로 변환하고, `!model`·`!thinking`·`!fast`·`!usage-reset`에 드롭다운(SelectMenu) 피커를 추가합니다.

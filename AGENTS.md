@@ -4,7 +4,7 @@ jabbu-pocket 저장소에서 일하는 에이전트가 지킬 규칙이다. 개�
 
 ## 검증
 
-- `bun test`(전체는 `bun run test`), `bun run check`(biome·tsc·시험 sleep·LOC), `bun run knip`(미사용 export). PR 전에 셋 모두 0으로 끝나야 한다.
+- `bun test`(전체는 `bun run test`), `bun run check`(biome·tsc·시험 sleep·LOC·계층 경계·TLA+ 덮인 파일), `bun run knip`(미사용 export). PR 전에 셋 모두 0으로 끝나야 한다.
 - 모든 PR과 main push에서 `.github/workflows/ci.yml`이 같은 명령을 돌린다.
 
 ## 범위 밖 (만들지 않는다)
