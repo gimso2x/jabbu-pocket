@@ -581,6 +581,7 @@ export async function checkCheckout(
 	return result;
 }
 
+export { readLockStartedAt } from "./apply-lock-started";
 /** Re-exported so existing importers (`daemon/restart`, `cli/apply`, tests) keep one import site. */
 export { APPLY_UNIT_PREFIX, detachedApplyCommand } from "./detached-apply-command";
 
@@ -1370,24 +1371,6 @@ async function applyUnderLock(
 	});
 	await restartDashboard();
 	return finishWithPeers("ok");
-}
-
-/** Reads the daemon lock `startedAt` (ms); undefined when absent or malformed. */
-export function readLockStartedAt(homeDir: string): number | undefined {
-	try {
-		const parsed: unknown = JSON.parse(readFileSync(join(homeDir, "jabbu.lock"), "utf8"));
-		if (
-			typeof parsed === "object" &&
-			parsed !== null &&
-			"startedAt" in parsed &&
-			typeof parsed.startedAt === "number"
-		) {
-			return parsed.startedAt;
-		}
-	} catch {
-		// no lock yet: the daemon has not started
-	}
-	return undefined;
 }
 
 export function isExecutableFile(path: string): boolean {
