@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
-import { parseStampFields, parseStampTs, readRegularText, writeAtomic0600 } from "../ops/stamp";
+import { readStampFields, writeAtomic0600 } from "../ops/stamp";
 
 /** The histogram type `monitorEventLoopDelay` returns (derived: bun-types does not export `IntervalHistogram`). */
 type LoopHistogram = ReturnType<typeof monitorEventLoopDelay>;
@@ -33,16 +33,9 @@ export interface BeatState {
 
 /** Reads the sweep heartbeat stamp; `undefined` when it does not exist or is unreadable. */
 export function readSweepHeartbeat(homeDir: string): SweepHeartbeat | undefined {
-	const path = join(homeDir, SWEEP_HEARTBEAT_FILE);
-	let text: string;
-	try {
-		text = readRegularText(path);
-	} catch {
-		return undefined;
-	}
-	const fields = parseStampFields(text);
-	const ts = parseStampTs(fields);
-	if (ts === undefined) return undefined;
+	const stamp = readStampFields(join(homeDir, SWEEP_HEARTBEAT_FILE));
+	if (stamp === undefined) return undefined;
+	const { fields, ts } = stamp;
 	const loopMs = fields.get("loop_ms");
 	const result: SweepHeartbeat = {
 		ts,

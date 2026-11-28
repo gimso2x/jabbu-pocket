@@ -2,6 +2,7 @@
 import { randomBytes } from "node:crypto";
 import type { MessageRef, OutboundMessage } from "../channel/port";
 import { errorText } from "../channel/text";
+import { fastModeLabel } from "../core/mailbox-settings";
 import type { PickerCommandKind } from "../core/mailbox-types";
 import { platformOfThreadRef } from "../core/normalize";
 import type { OmpSessionDriver } from "../omp/driver";
@@ -247,17 +248,9 @@ export class DaemonCommandPicker {
 		if (driver.setFastMode === undefined) return undefined;
 		const state = await driver.state();
 		const currentValue = state.fastModeEnabled === undefined ? undefined : state.fastModeEnabled ? "on" : "off";
-		const currentLabel =
-			state.fastModeEnabled === undefined
-				? "(알 수 없음)"
-				: state.fastModeEnabled
-					? state.fastModeActive === false
-						? "켜짐(on · 현재 모델 미적용)"
-						: "켜짐(on)"
-					: "꺼짐(off)";
 		return {
 			...(currentValue === undefined ? {} : { currentValue }),
-			currentLabel,
+			currentLabel: fastModeLabel(state),
 			options: [
 				{ value: "on", label: "켜기 (on)", description: "fast 모드 활성화" },
 				{ value: "off", label: "끄기 (off)", description: "fast 모드 비활성화" },

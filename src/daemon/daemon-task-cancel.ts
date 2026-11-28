@@ -188,30 +188,16 @@ export async function handleTaskCancelAction(
 		return;
 	}
 	const first = ctx.store?.tasks.get(taskId);
+	const settledFor = (note: string): TaskCard | { text: string; buttons: [] } =>
+		first === undefined ? { text: note, buttons: [] } : buildCancelSettledCard(first, note);
 	if (ctx.router?.draining === true) {
 		log.info("task_cancel_ignored", { task: taskId, reason: "draining" });
-		await host.redraw(
-			"cancel",
-			taskId,
-			channel,
-			messageTs,
-			first === undefined
-				? { text: "재시작 준비 중이라 취소를 받지 않음", buttons: [] }
-				: buildCancelSettledCard(first, "재시작 준비 중이라 취소를 받지 않음"),
-		);
+		await host.redraw("cancel", taskId, channel, messageTs, settledFor("재시작 준비 중이라 취소를 받지 않음"));
 		return;
 	}
 	if (host.taskLanding.has(taskId)) {
 		log.info("task_cancel_ignored", { task: taskId, reason: "in_flight" });
-		await host.redraw(
-			"cancel",
-			taskId,
-			channel,
-			messageTs,
-			first === undefined
-				? { text: "이미 착지 중이라 취소할 수 없음", buttons: [] }
-				: buildCancelSettledCard(first, "이미 착지 중이라 취소할 수 없음"),
-		);
+		await host.redraw("cancel", taskId, channel, messageTs, settledFor("이미 착지 중이라 취소할 수 없음"));
 		return;
 	}
 	host.settledCards.add(key);
