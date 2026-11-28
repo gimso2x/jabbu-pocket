@@ -895,20 +895,22 @@ describe("DiscordGateway", () => {
 		const timers = new FakeTimers();
 		const { gw, rec } = make(h, timers);
 		await gw.start();
+		const managed = { id: "41", tags: { bot_id: "30" } };
+		const noId = { name: "no id" };
 		h.send(0, {
 			op: 0,
 			t: "GUILD_CREATE",
 			s: 2,
 			d: {
 				id: "40",
-				roles: [{ id: "41", tags: { bot_id: "30" } }, { name: "no id" }],
+				roles: [managed, noId],
 				channels: [{ id: "50", type: 0 }, { name: "no id" }],
 				threads: [{ id: "51", type: 11, parent_id: "50" }],
 			},
 		});
 		await h.until(() => rec.snapshots.length === 1);
 		expect(rec.snapshots).toEqual([{ guildId: "40", channelIds: ["50", "51"], roleIds: ["41"] }]);
-		expect(rec.roles).toEqual([[{ id: "41", tags: { bot_id: "30" } }, { name: "no id" }]]);
+		expect(rec.roles).toEqual([[managed, noId] as never]);
 	});
 
 	test("GUILD_CREATE channels and threads take the guild id; updates replace and deletes drop a channel", async () => {

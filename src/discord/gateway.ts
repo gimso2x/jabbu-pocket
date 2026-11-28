@@ -2,6 +2,7 @@
 // The reconnect skeleton is shared (src/channel/socket-base.ts); here: op codes, heartbeat ACKs, resume, fatal closes.
 
 import { SocketBase, type SocketTimers } from "../channel/socket-base";
+import { record, usableDispatch } from "./gateway-frames";
 import { OP } from "./gateway-op";
 import {
 	DISCORD_INTENTS,
@@ -82,17 +83,6 @@ function withQuery(url: string): string {
 	if (!parsed.searchParams.has("v")) parsed.searchParams.set("v", "10");
 	if (!parsed.searchParams.has("encoding")) parsed.searchParams.set("encoding", "json");
 	return parsed.toString();
-}
-
-function record(value: unknown): Record<string, unknown> {
-	return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
-}
-
-function usableDispatch(type: string, d: Record<string, unknown>): boolean {
-	if (type !== "MESSAGE_CREATE" && type !== "MESSAGE_UPDATE" && type !== "INTERACTION_CREATE") return true;
-	if (type === "INTERACTION_CREATE") return typeof d.id === "string" && typeof d.token === "string";
-	if (typeof d.id !== "string" || typeof d.channel_id !== "string") return false;
-	return type !== "MESSAGE_CREATE" || (typeof record(d.author).id === "string" && typeof d.content === "string");
 }
 
 /** Hello → heartbeat → Identify, or Resume when a session exists. Ready keeps `session_id`, `resume_gateway_url` and

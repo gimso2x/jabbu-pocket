@@ -42,7 +42,7 @@ const CACHE_MAX = 1000; // #channels and #messageChannels FIFO cap; oldest forgo
 
 function setBounded<V>(map: Map<string, V>, key: string, value: V): void {
 	map.set(key, value);
-	if (map.size > CACHE_MAX) map.delete(map.keys().next().value as V);
+	if (map.size > CACHE_MAX) map.delete(map.keys().next().value as string);
 }
 
 /**
