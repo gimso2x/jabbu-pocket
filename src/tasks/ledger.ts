@@ -348,6 +348,11 @@ export class TaskLedger {
 		return this.#all("WHERE status = 'done' AND closed_at >= ? ORDER BY closed_at, task_id", since);
 	}
 
+	/** Tasks closed `done` or `cancelled` at or after `since` (epoch ms), oldest first: the sweep's retry of a failed final records commit. */
+	listClosedSince(since: number): TaskRow[] {
+		return this.#all("WHERE status IN ('done','cancelled') AND closed_at >= ? ORDER BY closed_at, task_id", since);
+	}
+
 	/** Whether any task was registered from the conversation `originKey`. */
 	hasOrigin(originKey: string): boolean {
 		return this.#db.query("SELECT 1 FROM tasks WHERE origin_key = ? LIMIT 1").get(originKey) !== null;
@@ -474,15 +479,10 @@ export class TaskLedger {
 			tierConfidence: number | null;
 		},
 	): void {
+		const confidence = worker.tierConfidence === null ? null : String(worker.tierConfidence);
 		this.#db
 			.query("UPDATE tasks SET tier = ?, tier_reason = ?, worker_model = ?, tier_confidence = ? WHERE task_id = ?")
-			.run(
-				worker.tier,
-				worker.tierReason,
-				worker.model,
-				worker.tierConfidence === null ? null : String(worker.tierConfidence),
-				taskId,
-			);
+			.run(worker.tier, worker.tierReason, worker.model, confidence, taskId);
 	}
 
 	/** The task's base commit (`baseSha`): set once the worktree exists, moved when the core landing rebases it. */

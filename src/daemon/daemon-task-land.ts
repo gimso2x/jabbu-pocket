@@ -259,7 +259,7 @@ export class DaemonTaskLanding {
 		const config = this.#ctx.options.config; // live: dispatchHosts and recordsRepo are reloadable
 		if (row.runtime === "herdr" && row.host !== null && !Object.hasOwn(config.dispatchHosts ?? {}, row.host))
 			return undefined; // removed host: the commit below throws for it, so skip first
-		await recordWithConfig(config, this.#ctx.store?.tasks.get(row.taskId) ?? row); // the closed task's last records commit
+		await recordWithConfig(config, this.#ctx.store?.tasks.get(row.taskId) ?? row, this.#ctx.log); // the closed task's last records commit
 		if (row.runtime === "herdr" && row.host === null && !config.herdr) return undefined;
 		const closed = await taskRuntimeOf(this.#ctx, row).close(row);
 		if (closed.ok) return undefined;
