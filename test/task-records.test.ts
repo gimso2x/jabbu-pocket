@@ -12,7 +12,7 @@ import { acceptanceItems, docsDirUnder, renderProgress, renderSpec, taskDocsComm
 import { evaluateTask, memoryTaskChecks } from "../src/tasks/evaluate";
 import { createTaskHostOps, type HostResult, type TaskHostOps, type TaskResumeOps } from "../src/tasks/host";
 import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
-import { mirrorRecords, recordsTicker, TASK_DOC_NAMES } from "../src/tasks/records";
+import { mirrorRecords, recordsTicker, rollbackRecords, TASK_DOC_NAMES } from "../src/tasks/records";
 import type { WorkerTier } from "../src/tasks/worker-tier";
 import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
@@ -618,5 +618,52 @@ describe("recordsTicker: 실패한 커밋은 다음 스윕에 다시 시도한�
 		expect(r.commits()).toBe(502); // evicted: retried
 		await r.ticker({ ...r.row, taskId: "T-20261124-250" });
 		expect(r.commits()).toBe(502); // still remembered: throttled
+	});
+});
+
+describe("rollbackRecords: 되돌림 커밋은 호출자의 committed 플래그가 아니라 저장소에 묻는다 (r21 F4)", () => {
+	function registeredRow() {
+		const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
+			timezone: "Asia/Seoul",
+			clock: { now: () => NOW },
+		});
+		return ledger.register({
+			title: "되돌림 판정",
+			risk: "L2",
+			originKey: "discord/ch/111111111111111111/t/222222222222222222",
+			threadRef: THREAD,
+			host: null,
+			repo,
+			acceptance: acceptanceItems(["하나"]),
+			recordsRoot: recordsRepo,
+		});
+	}
+
+	function writeDocs(row: TaskRow) {
+		const dir = docsDirUnder(recordsRepo, row.taskId);
+		mkdirSync(dir, { recursive: true });
+		for (const name of TASK_DOC_NAMES) writeFileSync(join(dir, name), `${name}\n`);
+		return dir;
+	}
+
+	test("sweep이 먼저 커밋했으면 committed=false라도 제거 커밋이 따라간다", async () => {
+		const row = registeredRow();
+		const dir = writeDocs(row);
+		git(recordsRepo, "add", "--", `docs/tasks/${row.taskId}`);
+		git(recordsRepo, "commit", "-q", "-m", `docs(task): ${row.taskId} working 기록`);
+		const result = await rollbackRecords(row, createTaskHostOps(), recordsRepo, false);
+		expect(result).toMatchObject({ state: "committed" });
+		expect(subjects(recordsRepo)[0]).toBe(`docs(task): ${row.taskId} 시작 실패로 기록 되돌림`);
+		expect(existsSync(dir)).toBe(false);
+		expect(git(recordsRepo, "status", "--porcelain")).toBe("");
+	});
+
+	test("커밋된 적이 없으면 committed=false에 제거 커밋을 만들지 않는다", async () => {
+		const row = registeredRow();
+		const dir = writeDocs(row);
+		const result = await rollbackRecords(row, createTaskHostOps(), recordsRepo, false);
+		expect(result).toBeUndefined();
+		expect(subjects(recordsRepo)).toEqual(["init"]);
+		expect(existsSync(dir)).toBe(false);
 	});
 });
