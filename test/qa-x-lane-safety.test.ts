@@ -56,13 +56,17 @@ describe("1. handoff risk: unique prefixes of git's long options (qa-x #35)", ()
 });
 
 describe("2. dispatch: a taskSpec task may start with `-` (qa-x #36)", () => {
+	const runs: string[][] = [];
 	const tool = buildDispatchTool({
 		originKey: "discord/ch/111111111111111111/t/222222222222222222",
 		ompExecutable: "omp",
 		homeDir: "/home",
 		workspaceDir: "/ws",
 		herdr: {},
-		run: async () => ({ code: 0, stdout: "{}", timedOut: false }),
+		run: async (cmd) => {
+			runs.push(cmd);
+			return { code: 0, stdout: "{}", timedOut: false };
+		},
 		log: { info: () => undefined, warn: () => undefined },
 	});
 	const call = (params: Record<string, unknown>) => tool.execute(params, { signal: new AbortController().signal });
@@ -77,9 +81,12 @@ describe("2. dispatch: a taskSpec task may start with `-` (qa-x #36)", () => {
 		);
 	});
 
-	test("a herdr or host task starting with `-` is still refused", async () => {
+	// qa-j n106: herdr's prompt has no `--`, so a task that starts with `-` would be an option.
+	test("a herdr or host task starting with `-` is still refused, and nothing is run", async () => {
 		await expect(call({ mode: "worker", name: "a1", task: "-v" })).rejects.toThrow("`-`로 시작할 수 없습니다");
+		await expect(call({ mode: "worker", name: "w", task: "--help" })).rejects.toThrow("`-`로 시작할 수 없습니다");
 		await expect(call({ host: "wsl", name: "a1", task: "-v" })).rejects.toThrow("`-`로 시작할 수 없습니다");
+		expect(runs).toEqual([]);
 	});
 });
 

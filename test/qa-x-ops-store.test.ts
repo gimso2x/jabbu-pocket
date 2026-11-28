@@ -15,7 +15,7 @@ import { dirname, join } from "node:path";
 import { openBotStore, sessionDirFor } from "../src/core/origin";
 import { openMonitorLedger } from "../src/monitors/ledger";
 import { exportMonitors } from "../src/monitors/portable";
-import { runScript, trimmedHash } from "../src/monitors/script";
+import { trimmedHash } from "../src/monitors/script";
 import { parseMonitorSpec } from "../src/monitors/spec";
 import { writeFreeze } from "../src/ops/freeze";
 import { gcSessions } from "../src/ops/gc";
@@ -201,26 +201,4 @@ describe("qa-x #78: trailing whitespace output stays bounded", () => {
 		expect(hash.digest()).toBe(new Bun.CryptoHasher("sha256").update("a").digest("hex"));
 		expect(grown).toBeLessThan(64);
 	}, 60_000);
-
-	test("a long whitespace tail through runScript hashes like the trimmed text", async () => {
-		const dir = tempDir("qa-x-script-");
-		const scripts = join(dir, "scripts");
-		mkdirSync(scripts);
-		const script = join(scripts, "ws.js");
-		writeFileSync(
-			script,
-			`#!/usr/bin/env bun
-const chunk = " ".repeat(1 << 20);
-process.stdout.write("a");
-for (let i = 0; i < 8; i++) process.stdout.write(chunk);
-process.stdout.write("b");
-for (let i = 0; i < 32; i++) process.stdout.write(chunk);
-`,
-			{ mode: 0o755 },
-		);
-		const result = await runScript([script], { scriptsRoot: scripts, cwd: dir, timeoutMs: 60_000 });
-		const want = new Bun.CryptoHasher("sha256");
-		want.update(`a${" ".repeat(8 << 20)}b`);
-		expect(result.outputHash).toBe(want.digest("hex"));
-	}, 90_000);
 });

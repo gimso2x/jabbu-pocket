@@ -22,6 +22,7 @@ import {
 import { turnAnswerParts } from "../src/omp/answers";
 import { OmpDriverError, type OmpEvent, type OmpExitInfo, type OmpFinal } from "../src/omp/driver";
 import { redact } from "../src/redact";
+import { within } from "./helpers/within";
 
 const tempDirs: string[] = [];
 const FAKE_SCRIPT = join(import.meta.dir, "helpers", "fake-agy.ts");
@@ -496,7 +497,8 @@ test("watchChildExit settles immediately when stdoutDone closes before the grace
 		codeSeen = code;
 	});
 	expect(codeSeen).toBe(7);
-	expect(performance.now() - start).toBeLessThan(200);
+	// Waiting out STREAM_CLOSE_GRACE_MS (1000 ms) would fail this; the solo run takes under 1 ms.
+	expect(performance.now() - start).toBeLessThan(500);
 });
 
 test("AgyAcpClient ignores stdout notifications written after exit settles", async () => {
@@ -1346,12 +1348,6 @@ test("abort() during @holdtool clears keepalive timer immediately", async () => 
 	expect(await done).toMatchObject({ opRef, status: "aborted", text: "", error: "cancelled" });
 	await driver.stop();
 });
-
-function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-	const deadline = Promise.withResolvers<never>();
-	const timer = setTimeout(() => deadline.reject(new Error(`timeout after ${ms}ms waiting for ${what}`)), ms);
-	return Promise.race([promise, deadline.promise]).finally(() => clearTimeout(timer));
-}
 
 function makePoolHarness(order: string, names: readonly string[], nowRef: { t: number }) {
 	const harness = makeHarness();

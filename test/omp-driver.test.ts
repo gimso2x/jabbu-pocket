@@ -21,6 +21,7 @@ import { leafIdViaCursor, RpcOmpDriver, type RpcOmpDriverOptions, TAIL_WAIT_MS }
 import { ExtensionUiTap } from "../src/omp/rpc-ui-tap";
 import { redact } from "../src/redact";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
+import { within } from "./helpers/within";
 
 const tempDirs: string[] = [];
 function tempDir(prefix: string): string {
@@ -39,12 +40,6 @@ function nextFinal(driver: FakeOmpDriver): Promise<OmpFinal> {
 		resolve(final);
 	});
 	return promise;
-}
-
-function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-	const deadline = Promise.withResolvers<never>();
-	const timer = setTimeout(() => deadline.reject(new Error(`timeout after ${ms}ms waiting for ${what}`)), ms);
-	return Promise.race([promise, deadline.promise]).finally(() => clearTimeout(timer));
 }
 
 test("buildChildEnv strips SLACK_/JABBU_ and adds extras", () => {

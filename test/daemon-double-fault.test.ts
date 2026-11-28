@@ -57,7 +57,7 @@ function logTap(): { lines: string[]; sink: (line: string) => void; until(needle
 			const timer = setTimeout(() => {
 				waiters.delete(check);
 				reject(new Error(`log line never appeared: ${needle}`));
-			}, 5_000);
+			}, 5_000); // sleep-ok: reject deadline for the log-line waiter, not a wait
 			waiters.add(check);
 			check();
 			return promise;
