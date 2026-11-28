@@ -173,10 +173,8 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 	}
 
 	async #resolveBaseUrl(): Promise<string> {
-		if (this.#baseUrl === undefined) {
-			const url = this.#opts.url;
-			this.#baseUrl = typeof url === "string" ? url : await url();
-		}
+		const url = this.#opts.url;
+		this.#baseUrl ??= typeof url === "string" ? url : await url();
 		return this.#baseUrl;
 	}
 
@@ -308,6 +306,8 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 			case OP.DISPATCH:
 				this.#dispatch(frame.t ?? "", frame.d);
 				return;
+			default:
+				this.report(new Error(`unknown discord gateway op ${frame.op}`));
 		}
 	}
 
