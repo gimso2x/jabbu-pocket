@@ -216,7 +216,8 @@ export async function recordStatus(
 /**
  * Undoes the records of a task whose start failed (records mode only; the worktree's own copy goes with the worktree):
  * the documents (the remote copy too) are removed, and when they were already committed, a commit removing them follows
- * (history is never rewritten).
+ * (history is never rewritten). Best-effort per side: a failed remote removal still attempts the local removal and
+ * the removal commit, and warns which side survived instead of aborting the whole rollback.
  */
 export async function rollbackRecords(
 	row: Pick<TaskRow, "taskId" | "docsDir" | "worktree">,
@@ -224,10 +225,27 @@ export async function rollbackRecords(
 	recordsRepo: string | undefined,
 	committed: boolean,
 	git: GitRunner = defaultGit,
+	log: { warn(event: string, fields?: Record<string, unknown>): void } = { warn: () => {} },
 ): Promise<RecordsCommit | undefined> {
 	if (recordsRepo === undefined || insideWorktree(row)) return undefined;
-	await ops.removeRecords(row.docsDir);
-	rmSync(docsDirUnder(recordsRepo, row.taskId), { recursive: true, force: true });
+	try {
+		await ops.removeRecords(row.docsDir);
+	} catch (error) {
+		log.warn("records_rollback_failed", {
+			task: row.taskId,
+			side: "remote",
+			error: error instanceof Error ? error.message : String(error),
+		});
+	}
+	try {
+		rmSync(docsDirUnder(recordsRepo, row.taskId), { recursive: true, force: true });
+	} catch (error) {
+		log.warn("records_rollback_failed", {
+			task: row.taskId,
+			side: "local",
+			error: error instanceof Error ? error.message : String(error),
+		});
+	}
 	if (!committed) return undefined;
 	const message = `docs(task): ${row.taskId} 시작 실패로 기록 되돌림`;
 	return await commitRecords({ recordsRepo, taskId: row.taskId, message }, git);
