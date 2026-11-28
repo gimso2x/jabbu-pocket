@@ -12,7 +12,7 @@ import type { TaskLandOutcome } from "../tasks/land";
 import type { TaskRow } from "../tasks/ledger";
 import { integrityBaseOf, landsViaPr } from "../tasks/pr-land-task";
 import { taskChangedPaths, taskProgressEvidence } from "../tasks/progress-evidence";
-import { recordsTicker, taskHostOf } from "../tasks/records";
+import { recordClosedTasks, recordsTicker, taskHostOf } from "../tasks/records";
 import { TaskSweeper } from "../tasks/sweeper";
 import { autoLandPolicy, type DaemonContext } from "./daemon-context";
 import type { DaemonStore } from "./daemon-store";
@@ -60,9 +60,8 @@ export function createTaskSweep(
 	const checkRunner = new TaskCheckRunner({
 		execute: async (taskId, signal) => {
 			const row = store.tasks.get(taskId);
-			if (row === undefined || row.host !== null || !["working", "blocked", "review"].includes(row.status)) {
-				return { kind: "skipped" };
-			}
+			const active = row !== undefined && row.host === null && ["working", "blocked", "review"].includes(row.status);
+			if (!active) return { kind: "skipped" };
 			return runCheckJob(row, hostOf(null), ledgerTaskChecks(store.tasks), signal);
 		},
 		onDone: (taskId) => deps.requestTaskSweep(taskId),
@@ -79,6 +78,7 @@ export function createTaskSweep(
 			const base = () => integrityBaseOf(ctx.options.config, row, tools, seams?.address);
 			return evaluateTask(row, hostOf(row.host), checks, checkRunner, base);
 		},
+		recordClosed: () => recordClosedTasks(store.tasks, recordTask, ctx.clock.now()),
 		pollTaskPrLand: (row) => deps.pollTaskPrLand(row),
 		retryPrLand: (row) => deps.retryPrLand(row),
 		landsViaPr: (row) => landsViaPr(ctx.options.config, row),

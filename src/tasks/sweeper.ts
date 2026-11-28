@@ -91,6 +91,7 @@ export interface TaskSweepDeps {
 	ledger: TaskLedger;
 	/** Judges a task; `checks` is the sweeper's check-result cache, to hand to `evaluateTask` so checks run. */
 	evaluate(row: TaskRow, checks: TaskCheckCache): Promise<TaskEvaluation>;
+	recordClosed?(): Promise<void>; // retries the final records commit of recently closed tasks (not `listActive`)
 	/** Freeze switch (`<home>/FROZEN`): while it returns a state no reminder is sent to the agent. */
 	frozen?: () => FreezeState | undefined;
 	/**
@@ -256,6 +257,7 @@ export class TaskSweeper {
 				this.#deps.log.warn("task_sweep_failed", { task: row.taskId, error: String(error) });
 			}
 		}
+		await this.#deps.recordClosed?.();
 		this.#deps.log.info("task_sweep_done", {
 			ms: this.#deps.now() - startedAt,
 			judged: results.length,
@@ -816,9 +818,7 @@ export class TaskSweeper {
 				await this.#post(row, buildAgentWaitingCard(row, screen, this.#deps.ownerUserId, await this.#boardLink(row)));
 				actions.push("agent waiting notice");
 			}
-		} else if (agent.ok) {
-			this.#waitingSince.delete(row.taskId);
-		}
+		} else if (agent.ok) this.#waitingSince.delete(row.taskId);
 		// Paused task worker is herdr-working past interrupt grace: told once per pause.
 		if (
 			pausedAt !== undefined &&

@@ -159,6 +159,7 @@ function rig(
 			| "autoLandReady"
 			| "pollTaskPrLand"
 			| "landsViaPr"
+			| "recordClosed"
 		>
 	> = {},
 	task: Partial<Pick<TaskRow, "host" | "risk" | "runtime">> & { workerModel?: string } = {},
@@ -310,6 +311,18 @@ describe("TaskSweeper", () => {
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
 		expect(posts(r)).toHaveLength(1);
 		expect(textOf(posts(r)[0]).split("\n")[0]).toStartWith("🔍 Outcome 도달");
+	});
+
+	test("sweep runs the closed-tasks records retry on every pass (round 21 F1)", async () => {
+		const calls = { count: 0 };
+		const r = rig({
+			recordClosed: async () => {
+				calls.count += 1;
+			},
+		});
+		await r.sweeper.sweep();
+		await r.sweeper.sweep();
+		expect(calls.count).toBe(2);
 	});
 
 	test("Outcome card post: header 🔍 머지 대기 · <title>, criteria and branch fields, primary 머지 and danger 취소 buttons with the task id", async () => {
