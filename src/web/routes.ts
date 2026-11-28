@@ -19,10 +19,9 @@ import {
 	type WebAuthState,
 } from "./auth";
 import {
-	accentForBot,
 	resolveBotTarget,
 	resolveWebBots,
-	slugOfBotHome,
+	soleWebBot,
 	summarizeWebBots,
 	WEB_IPC_TIMEOUT_MS,
 	type WebBotTarget,
@@ -66,19 +65,10 @@ const WEB_TASK_IPC_TIMEOUT_MS = 60_000;
 
 export function createWebRouterContext(options: WebDashboardOptions | undefined): WebRouterContext | undefined {
 	if (options === undefined) return undefined;
-	const defaultId = slugOfBotHome(options.homeDir, "main");
 	const bots =
 		options.bots && options.bots.length > 0
 			? options.bots
-			: [
-					{
-						id: defaultId,
-						name: options.botName ?? "송박",
-						homeDir: options.homeDir,
-						callDaemon: options.callDaemon,
-						accent: accentForBot(defaultId, 0),
-					},
-				];
+			: [soleWebBot(options.homeDir, options.botName, options.callDaemon)];
 	return { options, auth: createWebAuthState(options.auth), bots };
 }
 

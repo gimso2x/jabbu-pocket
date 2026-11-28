@@ -27,9 +27,13 @@ function cursorStore(db: Database): CursorStore {
 export function onboardingCommand(args: string[], homeDir: string): number {
 	const { values, positionals } = parseArgs({
 		args,
-		options: { reset: { type: "boolean" } },
+		options: { reset: { type: "boolean" }, help: { type: "boolean" } },
 		allowPositionals: true,
 	});
+	if (values.help === true) {
+		process.stdout.write(`usage:\n${ONBOARDING_USAGE}`);
+		return 0;
+	}
 	if (positionals.length > 0) {
 		process.stderr.write(`onboarding: too many arguments\n${ONBOARDING_USAGE}`);
 		return 2;

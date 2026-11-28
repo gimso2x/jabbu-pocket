@@ -1,7 +1,7 @@
 import { realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
-/** A bot home's secrets directory anywhere in a path: `~/.jabbu/secrets`, `~/.jabbu-songbak/secrets`, … */
+/** A bot home's secrets directory anywhere in a path: `~/.jabbu/secrets`, `~/.jabbu-work/secrets`, … */
 const BOT_SECRETS_PATH = /(?:^|\/)\.jabbu[^/]*\/secrets(?:\/|$)/;
 
 /**
