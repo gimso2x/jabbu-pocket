@@ -212,6 +212,17 @@ describe("jabbu_monitor_add / list / remove", () => {
 		await expect(remove({ name: "daily" })).rejects.toThrow(/not found/);
 		await expect(remove({})).rejects.toThrow(/required/);
 	});
+
+	test("remove with both id and name refuses when they disagree; agreeing both still removes", async () => {
+		const { add, remove } = tools();
+		await add({ name: "alpha", trigger: AT, instruction: "x" });
+		await add({ name: "beta", trigger: AT, instruction: "y" });
+		const id = ledger.getMonitor("alpha")?.id ?? "?";
+		await expect(remove({ id, name: "beta" })).rejects.toThrow(/id and name disagree/);
+		expect(ledger.listMonitors()).toHaveLength(2);
+		expect(await remove({ id, name: "alpha" })).toContain("removed");
+		expect(ledger.listMonitors()).toHaveLength(1);
+	});
 });
 
 describe("who gets the tools", () => {
