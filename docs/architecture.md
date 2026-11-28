@@ -42,6 +42,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | `src/dashboard/` | 루프백 전용 **읽기 전용** 현황판(`channels.web` 켜짐 시 인증된 웹 대화 라우트를 함께 마운트) | `server.ts`, `snapshot.ts` |
 | `src/web/` | Cloudflare Access JWT·로컬 토큰 인증과 CSRF 보호 기반 오너 전용 웹 대화 어댑터·라우트(`channels.web`) | `adapter.ts`, `auth.ts`, `routes.ts` |
 | `src/review/`, `src/wiki/` | 스킬 리뷰·개선 후보, 위키 노트 outbox | — |
+| `src/onboarding/` | 첫 실행 온보딩 상태(장부 cursor)와 온보딩 중 쓰기 도구 가드 | `state.ts`, `guard.ts`, `tools.ts` |
 | `src/release/` | 공개로 나가는 변경의 누출 검사(denylist·gitleaks·죽은 링크·외부 코드 표지) | `leak-check.ts` |
 | `src/config*.ts` | 설정 읽기·검증·옛 키 거부 | `config.ts`, `config-validate.ts` |
 | `src/dev/`, `scripts/` | 저장소 게이트(LOC 래칫·계층 경계·시험 sleep·TLA+ 덮인 파일) | `check-loc.ts`, `check-layers.ts`, `test-sleeps.ts`, `scripts/tla-covered.ts` |
