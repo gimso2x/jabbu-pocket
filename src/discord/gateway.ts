@@ -2,6 +2,7 @@
 // The reconnect skeleton is shared (src/channel/socket-base.ts); here: op codes, heartbeat ACKs, resume, fatal closes.
 
 import { SocketBase, type SocketTimers } from "../channel/socket-base";
+import { record, usableDispatch } from "./gateway-frames";
 import { OP } from "./gateway-op";
 import {
 	DISCORD_INTENTS,
@@ -82,17 +83,6 @@ function withQuery(url: string): string {
 	if (!parsed.searchParams.has("v")) parsed.searchParams.set("v", "10");
 	if (!parsed.searchParams.has("encoding")) parsed.searchParams.set("encoding", "json");
 	return parsed.toString();
-}
-
-function record(value: unknown): Record<string, unknown> {
-	return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
-}
-
-function usableDispatch(type: string, d: Record<string, unknown>): boolean {
-	if (type !== "MESSAGE_CREATE" && type !== "MESSAGE_UPDATE" && type !== "INTERACTION_CREATE") return true;
-	if (type === "INTERACTION_CREATE") return typeof d.id === "string" && typeof d.token === "string";
-	if (typeof d.id !== "string" || typeof d.channel_id !== "string") return false;
-	return type !== "MESSAGE_CREATE" || (typeof record(d.author).id === "string" && typeof d.content === "string");
 }
 
 /** Hello → heartbeat → Identify, or Resume when a session exists. Ready keeps `session_id`, `resume_gateway_url` and
@@ -328,6 +318,7 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 			this.report(new Error(`discord ${type} without the fields the adapter reads`));
 			return;
 		}
+		const guildId = typeof d.guild_id === "string" ? d.guild_id : typeof d.id === "string" ? d.id : undefined;
 		switch (type) {
 			case "READY": {
 				const user = record(d.user);
@@ -358,17 +349,27 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 			case "INTERACTION_CREATE":
 				this.#run(() => handlers.interaction(data as DiscordInteraction));
 				return;
-			case "GUILD_CREATE":
-				if (Array.isArray(d.roles)) this.#run(() => handlers.roles?.(d.roles as DiscordRole[]));
+			case "GUILD_CREATE": {
+				// A full snapshot: entries absent from it were deleted while the gateway was down.
+				const roles = Array.isArray(d.roles) ? (d.roles as DiscordRole[]) : [];
+				const roleIds: string[] = [];
+				for (const role of roles)
+					if (typeof role === "object" && role !== null && typeof role.id === "string") roleIds.push(role.id);
+				if (Array.isArray(d.roles)) this.#run(() => handlers.roles?.(guildId, roles));
+				const channelIds: string[] = [];
 				// The entries may lack `guild_id`: the guild itself is their parent (an absent one reads as a DM).
 				for (const list of [d.channels, d.threads]) {
 					if (!Array.isArray(list)) continue;
 					for (const entry of list) {
-						const info = parseChannelInfo(entry, typeof d.id === "string" ? d.id : undefined);
-						if (info !== undefined) this.#run(() => handlers.channel?.(info));
+						const info = parseChannelInfo(entry, guildId);
+						if (info === undefined) continue;
+						channelIds.push(info.id);
+						this.#run(() => handlers.channel?.(info));
 					}
 				}
+				this.#run(() => handlers.guildSnapshot?.(guildId, channelIds, roleIds));
 				return;
+			}
 			case "CHANNEL_UPDATE":
 			case "THREAD_CREATE":
 			case "THREAD_UPDATE": {
@@ -382,7 +383,7 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 				return;
 			case "GUILD_ROLE_CREATE":
 			case "GUILD_ROLE_UPDATE":
-				if (d.role !== undefined) this.#run(() => handlers.roles?.([d.role as DiscordRole]));
+				if (d.role !== undefined) this.#run(() => handlers.roles?.(guildId, [d.role as DiscordRole]));
 		}
 	}
 
