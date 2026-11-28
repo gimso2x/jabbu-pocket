@@ -146,7 +146,7 @@ describe("TASK merge button", () => {
 		expect(logs.some((l) => l.includes("event=action_ignored"))).toBe(false);
 	});
 
-	test("two clicks on the same card without awaiting the first: one inbound, the second is a logged duplicate", async () => {
+	test("merge button: two clicks on the same card without awaiting the first: one inbound, the second is a logged duplicate", async () => {
 		const { taskId, cardTs } = await seedTask("review");
 		await Promise.all([click(taskId, cardTs), click(taskId, cardTs)]);
 		expect(markers()).toHaveLength(1);
@@ -374,7 +374,7 @@ describe("TASK recommend button (막힘 카드 추천대로)", () => {
 		expect(logs.some((l) => l.includes("event=action_ignored"))).toBe(false);
 	});
 
-	test("two clicks on the same card without awaiting the first: one inbound, the second is a logged duplicate", async () => {
+	test("recommend button: two clicks on the same card without awaiting the first: one inbound, the second is a logged duplicate", async () => {
 		const { taskId, cardTs } = await seedTask("blocked");
 		await Promise.all([recommendClick(taskId, cardTs), recommendClick(taskId, cardTs)]);
 		expect(recommendMarkers()).toHaveLength(1);

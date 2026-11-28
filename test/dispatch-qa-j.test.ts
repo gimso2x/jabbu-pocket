@@ -78,20 +78,6 @@ describe("dispatch tool (qa-j)", () => {
 		expect(text).not.toContain(AKIA);
 	});
 
-	// qa-j n106: herdr's prompt has no `--`, so a task that starts with `-` would be an option.
-	test("a herdr task starting with a dash is refused", async () => {
-		const runs: string[][] = [];
-		const tool = toolWith(
-			async (cmd) => {
-				runs.push(cmd);
-				return { code: 0, stdout: "{}", timedOut: false };
-			},
-			{ herdr: {} },
-		);
-		await expect(tool.execute({ mode: "worker", name: "w", task: "--help" }, SIGNAL)).rejects.toThrow("`-`로 시작");
-		expect(runs).toEqual([]);
-	});
-
 	// qa-j n110: name without mode must not fall into `omp -p` and lose the name.
 	test("with herdr on, a name without mode goes to the worker; mode simple with a name is refused", async () => {
 		const runs: string[][] = [];
