@@ -12,10 +12,8 @@ import {
 import { MonitorSpecError, parseMonitorSpec } from "./spec";
 
 /** Only the owner-DM persona session registers monitors; monitor and lane sessions never get these tools. */
-export const isPersonaOrigin = (originKey: string): boolean => {
-	const ref = parseChatOrigin(originKey);
-	return ref?.kind === "dm" && ref.threadId === undefined;
-};
+export const isPersonaOrigin = (originKey: string): boolean =>
+	parseChatOrigin(originKey)?.kind === "dm" && parseChatOrigin(originKey)?.threadId === undefined;
 
 export interface MonitorToolDeps {
 	originKey: string;
@@ -58,10 +56,9 @@ function spec(params: Record<string, unknown>): Record<string, unknown> {
  */
 function withDefaultChannel(params: Record<string, unknown>, originKey: string): Record<string, unknown> {
 	const ref = parseChatOrigin(originKey);
-	if (ref === undefined || (params.channel !== undefined && params.channel !== null)) {
-		return params;
-	}
-	return { ...params, channel: ref.conversationId };
+	return ref === undefined || (params.channel !== undefined && params.channel !== null)
+		? params
+		: { ...params, channel: ref.conversationId };
 }
 
 /** `jabbu_monitor_add/list/remove`; empty for any origin that is not an owner-DM persona session. */
@@ -202,10 +199,13 @@ export function buildMonitorTools(deps: MonitorToolDeps): HostToolDef[] {
 				additionalProperties: false,
 			},
 			async execute(params) {
-				const key = typeof params.id === "string" && params.id !== "" ? params.id : params.name;
-				if (typeof key !== "string" || key === "") throw new MonitorSpecError("id or name is required");
-				const row = ledger.getMonitor(key);
-				if (!row) throw new MonitorSpecError(`monitor not found: ${key}`);
+				const id = typeof params.id === "string" && params.id !== "" ? params.id : undefined;
+				const name = typeof params.name === "string" && params.name !== "" ? params.name : undefined;
+				if (id === undefined && name === undefined) throw new MonitorSpecError("id or name is required");
+				const row = ledger.getMonitor((id ?? name) as string);
+				if (!row) throw new MonitorSpecError(`monitor not found: ${id ?? name}`);
+				if (name !== undefined && row.name !== name)
+					throw new MonitorSpecError(`id and name disagree: ${id} is "${row.name}", not "${name}"`);
 				ledger.removeMonitor(row.id);
 				log.info("monitor_removed", { origin: originKey, id: row.id, name: row.name });
 				return `monitor ${row.id} "${row.name}" removed`;
