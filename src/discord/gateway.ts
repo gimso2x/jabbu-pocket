@@ -2,6 +2,7 @@
 // The reconnect skeleton is shared (src/channel/socket-base.ts); here: op codes, heartbeat ACKs, resume, fatal closes.
 
 import { SocketBase, type SocketTimers } from "../channel/socket-base";
+import { OP } from "./gateway-op";
 import {
 	DISCORD_INTENTS,
 	DiscordCallError,
@@ -42,17 +43,6 @@ export interface DiscordGatewayOptions {
 	/** Fired when a connection is being replaced (close, op 7, op 9, missing heartbeat ACK). */
 	onReconnect?: (reason: string) => void;
 }
-
-const OP = {
-	DISPATCH: 0,
-	HEARTBEAT: 1,
-	IDENTIFY: 2,
-	RESUME: 6,
-	RECONNECT: 7,
-	INVALID_SESSION: 9,
-	HELLO: 10,
-	HEARTBEAT_ACK: 11,
-} as const;
 
 /** No HELLO this long after connecting, or no READY/RESUMED this long after HELLO: closed, retried after the backoff. */
 const HELLO_TIMEOUT_MS = 30_000;
@@ -105,13 +95,10 @@ function usableDispatch(type: string, d: Record<string, unknown>): boolean {
 	return type !== "MESSAGE_CREATE" || (typeof record(d.author).id === "string" && typeof d.content === "string");
 }
 
-/**
- * Hello → heartbeat (first beat after `interval × jitter`) → Identify, or Resume when a session exists. Ready keeps
- * `session_id`, `resume_gateway_url` and every Dispatch's `s`; a lost connection resumes on the resume URL. A beat whose
- * predecessor got no ACK marks a zombie connection: it is closed and resumed. Reconnect (op 7) resumes at once; Invalid
- * Session (op 9) resumes when `d` is true, otherwise identifies anew after 1–5 s. Only one at-once reconnect is made
- * per session: a repeat waits (backoff; 1–5 s for op 9). Fatal close codes stop the client.
- */
+/** Hello → heartbeat → Identify, or Resume when a session exists. Ready keeps `session_id`, `resume_gateway_url` and
+ * every Dispatch's `s`; a lost connection resumes on the resume URL. A beat whose predecessor got no ACK marks a
+ * zombie connection (closed, resumed). Reconnect (op 7) resumes at once; Invalid Session (op 9) resumes when `d` is
+ * true. Only one at-once reconnect per session; a repeat waits the backoff. Fatal close codes stop the client. */
 export class DiscordGateway extends SocketBase<{ botUserId: string; applicationId: string }> {
 	readonly #opts: DiscordGatewayOptions;
 	readonly #random: () => number;
@@ -119,6 +106,8 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 	readonly #identifyGapMs: number;
 	/** At-once reconnects of this session (one is allowed until it is dropped or a connection proved stable). */
 	#immediate = 0;
+	/** Consecutive reconnects whose connection never reached Ready (a dead gateway host). */
+	#unreadyReconnects = 0;
 	#baseUrl: string | undefined;
 	#sessionId: string | undefined;
 	#resumeUrl: string | undefined;
@@ -397,15 +386,14 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 		}
 	}
 
-	/**
-	 * Ready/Resumed: the connection is up and the HELLO wait is over. Neither the backoff nor the at-once allowance is
-	 * reset here: a connection that drops right after Ready would reconnect at the base interval forever; `#reconnect`
-	 * resets them once a connection proved stable.
-	 */
+	/** Ready/Resumed: the connection is up and the HELLO wait is over. Neither the backoff nor the at-once allowance
+	 * resets here (a connection that drops right after Ready would reconnect at the base interval forever); `#reconnect`
+	 * resets them once a connection proved stable. */
 	#up(): void {
 		this.#clearHello();
 		this.#upSince = this.now();
 		this.#acked = false;
+		this.#unreadyReconnects = 0;
 		this.setUp();
 	}
 
@@ -439,6 +427,12 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 		this.replaceConnection(reason, plan.newSession ? 1000 : RESUMABLE_CLOSE);
 		const stable = this.#acked && this.#upSince !== undefined && this.now() - this.#upSince >= STABLE_MS;
 		if (stable) this.resetBackoff();
+		// A gateway host that never comes up (dead host, retired endpoint): after a few such connections,
+		// forget the cached URL so the next connect re-runs the GET /gateway/bot lookup.
+		if (this.#upSince === undefined && ++this.#unreadyReconnects >= 3) {
+			this.#unreadyReconnects = 0;
+			this.#baseUrl = undefined;
+		}
 		this.#upSince = undefined;
 		this.#acked = false;
 		let delay = plan.delay === "backoff" ? this.nextBackoff() : plan.delay;
