@@ -98,6 +98,13 @@ function record(value: unknown): Record<string, unknown> {
 	return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
 }
 
+function usableDispatch(type: string, d: Record<string, unknown>): boolean {
+	if (type !== "MESSAGE_CREATE" && type !== "MESSAGE_UPDATE" && type !== "INTERACTION_CREATE") return true;
+	if (type === "INTERACTION_CREATE") return typeof d.id === "string" && typeof d.token === "string";
+	if (typeof d.id !== "string" || typeof d.channel_id !== "string") return false;
+	return type !== "MESSAGE_CREATE" || (typeof record(d.author).id === "string" && typeof d.content === "string");
+}
+
 /**
  * Hello → heartbeat (first beat after `interval × jitter`) → Identify, or Resume when a session exists. Ready keeps
  * `session_id`, `resume_gateway_url` and every Dispatch's `s`; a lost connection resumes on the resume URL. A beat whose
@@ -328,25 +335,24 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 	#dispatch(type: string, data: unknown): void {
 		const d = record(data);
 		const handlers = this.#opts.handlers;
+		if (!usableDispatch(type, d)) {
+			this.report(new Error(`discord ${type} without the fields the adapter reads`));
+			return;
+		}
 		switch (type) {
 			case "READY": {
 				const user = record(d.user);
 				const application = record(d.application);
-				if (
-					typeof d.session_id !== "string" ||
-					typeof d.resume_gateway_url !== "string" ||
-					typeof user.id !== "string" ||
-					typeof application.id !== "string"
-				) {
+				if ([d.session_id, d.resume_gateway_url, user.id, application.id].some((id) => typeof id !== "string")) {
 					this.report(new Error("discord ready without session or ids"));
 					this.#reconnect("bad ready", { newSession: true, delay: "backoff" });
 					return;
 				}
-				this.#sessionId = d.session_id;
-				this.#resumeUrl = d.resume_gateway_url;
+				this.#sessionId = d.session_id as string;
+				this.#resumeUrl = d.resume_gateway_url as string;
 				this.#up();
 				this.#run(() => this.#opts.onReady?.({ resumed: false }));
-				this.resolveFirst({ botUserId: user.id, applicationId: application.id });
+				this.resolveFirst({ botUserId: user.id as string, applicationId: application.id as string });
 				return;
 			}
 			case "RESUMED":
@@ -420,11 +426,9 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 			this.#run(() => this.#opts.onFatal?.(error));
 			return;
 		}
-		this.#reconnect(`closed ${code}`, {
-			newSession: NEW_SESSION_CLOSE.has(code),
-			delay: "backoff",
-			...(code === 4008 ? { minDelay: RATE_LIMITED_WAIT_MS } : {}),
-		});
+		const plan: ReconnectPlan = { newSession: NEW_SESSION_CLOSE.has(code), delay: "backoff" };
+		if (code === 4008) plan.minDelay = RATE_LIMITED_WAIT_MS;
+		this.#reconnect(`closed ${code}`, plan);
 	}
 
 	#reconnect(reason: string, plan: ReconnectPlan): void {
