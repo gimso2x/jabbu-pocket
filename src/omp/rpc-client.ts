@@ -37,25 +37,9 @@ const AGENT_EVENT_TYPES: ReadonlySet<string> = new Set(
 /** Session-level events (`onSessionEvent`), on top of the agent events. */
 const SESSION_EVENT_TYPES: ReadonlySet<string> = new Set([
 	...AGENT_EVENT_TYPES,
-	"auto_compaction_start",
-	"auto_compaction_end",
-	"manual_compaction_start",
-	"manual_compaction_end",
-	"auto_retry_start",
-	"auto_retry_end",
-	"cache_warming_start",
-	"cache_warming_end",
-	"retry_fallback_applied",
-	"retry_fallback_succeeded",
-	"ttsr_triggered",
-	"todo_reminder",
-	"todo_auto_clear",
-	"irc_message",
-	"notice",
-	"thinking_level_changed",
-	"model_changed",
-	"goal_updated",
-	"queue_update",
+	..."auto_compaction_start auto_compaction_end manual_compaction_start manual_compaction_end auto_retry_start auto_retry_end cache_warming_start cache_warming_end retry_fallback_applied retry_fallback_succeeded ttsr_triggered todo_reminder todo_auto_clear irc_message notice thinking_level_changed model_changed goal_updated queue_update".split(
+		" ",
+	),
 	// The session is done: the run ended and nothing is live, queued or scheduled (once per stretch of activity).
 	"session_settled",
 ]);
@@ -556,16 +540,19 @@ export class OmpRpcClient {
 		const { id, toolCallId, toolName } = frame;
 		const args = frame.arguments;
 		if (typeof id !== "string" || typeof toolCallId !== "string" || typeof toolName !== "string" || !isRecord(args)) {
+			// Every other failure mode answers the child; a malformed frame must too when it can still be
+			// addressed by `id`. Without a usable `id` there is nothing to answer with, so it stays silent
+			// (the frame already reached the frame listeners; the protocol-error channel would stop the child).
+			if (typeof id === "string")
+				this.#toolError(
+					id,
+					`malformed host_tool_call: ${typeof toolCallId !== "string" ? "toolCallId" : typeof toolName !== "string" ? "toolName" : "arguments"} has the wrong type`,
+				);
 			return;
 		}
 		const tool = this.#options.hostTools?.find((candidate) => candidate.name === toolName);
 		if (tool === undefined) {
-			this.#writeQuiet({
-				type: "host_tool_result",
-				id,
-				result: { content: [{ type: "text", text: `Host tool "${toolName}" is not registered` }], details: {} },
-				isError: true,
-			});
+			this.#toolError(id, `Host tool "${toolName}" is not registered`);
 			return;
 		}
 		const controller = new AbortController();
@@ -580,12 +567,7 @@ export class OmpRpcClient {
 			this.#writeQuiet({ type: "host_tool_result", id, result: normalizeToolResult(result) });
 		} catch (error) {
 			if (controller.signal.aborted) return;
-			this.#writeQuiet({
-				type: "host_tool_result",
-				id,
-				result: { content: [{ type: "text", text: errorText(error) }], details: {} },
-				isError: true,
-			});
+			this.#toolError(id, errorText(error));
 		} finally {
 			this.#toolCalls.delete(id);
 		}
@@ -604,6 +586,16 @@ export class OmpRpcClient {
 		} catch {
 			// the child is gone; onExit reports it
 		}
+	}
+
+	/** An `isError` `host_tool_result` for `id` (unknown tool, malformed call, throwing tool). */
+	#toolError(id: string, text: string): void {
+		this.#writeQuiet({
+			type: "host_tool_result",
+			id,
+			result: { content: [{ type: "text", text }], details: {} },
+			isError: true,
+		});
 	}
 
 	/**
