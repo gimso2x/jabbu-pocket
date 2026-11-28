@@ -352,6 +352,41 @@ describe("host tools", () => {
 			await client.stop();
 		}
 	});
+
+	test("a re-delivered host_tool_call replays its result instead of re-executing", async () => {
+		const peer = new FakeOmpPeer();
+		let calls = 0;
+		const tool: RpcHostTool = {
+			name: "count",
+			description: "count",
+			parameters: {},
+			execute: () => {
+				calls += 1;
+				return `call ${calls}`;
+			},
+		};
+		const client = await startedClient(peer, { hostTools: [tool] });
+		try {
+			const first = peer.command((c) => c.type === "host_tool_result" && c.id === "call-1");
+			peer.push({ type: "host_tool_call", id: "call-1", toolCallId: "tc-1", toolName: "count", arguments: {} });
+			expect(await within(first, 2000, "first result")).toMatchObject({
+				result: { content: [{ type: "text", text: "call 1" }] },
+			});
+			peer.push({ type: "host_tool_call", id: "call-1", toolCallId: "tc-1", toolName: "count", arguments: {} });
+			// A later answered call proves the replay was written by now.
+			const marker = peer.command((c) => c.type === "host_tool_result" && c.id === "call-2");
+			peer.push({ type: "host_tool_call", id: "call-2", toolCallId: "tc-2", toolName: "count", arguments: {} });
+			expect(await within(marker, 2000, "marker result")).toMatchObject({
+				result: { content: [{ type: "text", text: "call 2" }] },
+			});
+			expect(calls).toBe(2);
+			const replays = peer.commands.filter((c) => c.type === "host_tool_result" && c.id === "call-1");
+			expect(replays).toHaveLength(2);
+			expect(replays[0]).toEqual(replays[1]);
+		} finally {
+			await client.stop();
+		}
+	});
 });
 
 describe("session commands", () => {
