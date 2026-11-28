@@ -311,9 +311,13 @@ export async function runCandidateProposals(deps: CandidateRunDeps, gate: Candid
 
 	if (settings.mode === "log") {
 		for (const cand of due) {
-			await deps.postLog(buildCandidateNote(cand));
-			appendEvent(deps.ledgerPath, { v: 1, ts: ts(), key: cand.key, event: "proposed", via: "log" });
-			log.info("candidate_proposed", { key: cand.key, via: "log", days: cand.distinctDays });
+			try {
+				await deps.postLog(buildCandidateNote(cand));
+				appendEvent(deps.ledgerPath, { v: 1, ts: ts(), key: cand.key, event: "proposed", via: "log" });
+				log.info("candidate_proposed", { key: cand.key, via: "log", days: cand.distinctDays });
+			} catch (error) {
+				log.warn("candidate_post_failed", { key: cand.key, error: String(error) });
+			}
 		}
 		return due.map((cand) => cand.key);
 	}
