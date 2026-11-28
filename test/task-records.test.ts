@@ -321,6 +321,37 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 		expect(existsSync(docsDirUnder(recordsRepo, TASK_ID))).toBe(false);
 		expect(subjects(recordsRepo)[0]).toBe(`docs(task): ${TASK_ID} 시작 실패로 기록 되돌림`);
 	});
+
+	test("원격 시작 실패: a remote removal that fails still removes the local copy and commits the revert, and warns (r21 F3)", async () => {
+		const remote = fakeRemote();
+		const throwing = {
+			...remote,
+			removeRecords: async (): Promise<void> => {
+				throw new Error("rm: permission denied");
+			},
+		};
+		const r = rig(throwing, { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) });
+		r.failAgentStart.value = true;
+		const out = await startTask(r.deps, { spec: remoteSpec, task: "go", host: "wsl", worker: WORKER });
+		expect(out).toContain("시작 실패");
+		expect(r.ledger.list()).toEqual([]);
+		expect(remote.files.size).toBe(TASK_DOC_NAMES.length); // the host copy survived: the removal failed
+		expect(existsSync(docsDirUnder(recordsRepo, TASK_ID))).toBe(false); // the local copy is still removed
+		expect(subjects(recordsRepo)[0]).toBe(`docs(task): ${TASK_ID} 시작 실패로 기록 되돌림`);
+		expect(r.logs.find((entry) => entry.event === "records_rollback_failed")).toMatchObject({
+			fields: { task: TASK_ID, side: "remote", error: "rm: permission denied" },
+		});
+	});
+
+	test("removeRecords: a nonzero rm throws instead of resolving (r21 F3)", async () => {
+		const run: ProcessRunner = async () => ({ code: 1, stdout: "rm: cannot remove", timedOut: false });
+		const ops = createTaskHostOps({ run });
+		await expect(ops.removeRecords("/srv/records/docs/tasks/T-20261124-01")).rejects.toThrow("제거 실패");
+		const ok: ProcessRunner = async () => ({ code: 0, stdout: "", timedOut: false });
+		await expect(createTaskHostOps({ run: ok }).removeRecords("/srv/records/docs/tasks/T-20261124-01")).resolves.toBe(
+			undefined,
+		);
+	});
 });
 
 describe("TASK 기록 분리: 시작 실패 되돌림 (AC-14)", () => {
