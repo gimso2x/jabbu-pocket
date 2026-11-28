@@ -10,6 +10,7 @@ import {
 	type DiscordInteraction,
 	type DiscordMessageEvent,
 	type DiscordMessageUpdate,
+	DiscordRateLimitedError,
 	type DiscordRole,
 } from "../src/discord/transport";
 
@@ -323,6 +324,28 @@ describe("DiscordGateway", () => {
 		});
 		await h.until(() => rec.messages.length === 1);
 		expect(gw.connectionState()).toEqual({ state: "up", since: 0 });
+	});
+
+	test("a 429 on the gateway url lookup waits out retry_after instead of the backoff", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		let calls = 0;
+		const { gw, rec } = make(h, timers, {
+			url: async () => {
+				calls += 1;
+				if (calls === 1) throw new DiscordRateLimitedError(60_000);
+				return `ws://localhost:${h.port}/gateway`;
+			},
+		});
+		const started = gw.start();
+		await h.until(() => timers.delays().length === 1);
+		// The lookup was refused with retry_after 60 s: the reconnect waits that long, not the 100 ms backoff.
+		expect(timers.delays()).toEqual([60_000]);
+		expect(rec.errors).toEqual(["discord rate limited, retry after 60000ms"]);
+		timers.advance(60_000);
+		expect(await started).toEqual({ botUserId: BOT, applicationId: APP });
+		expect(calls).toBe(2);
 	});
 
 	test("MESSAGE_UPDATE reaches messageUpdate as sent, partial fields included", async () => {
