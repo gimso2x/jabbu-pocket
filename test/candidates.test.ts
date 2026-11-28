@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { ConfigError, loadConfig } from "../src/config";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
+import { parseLedger } from "../src/review/candidate-line";
 import {
 	appendEvent,
 	buildCandidateNote,
@@ -15,7 +16,6 @@ import {
 	dueCandidates,
 	foldCandidates,
 	type LedgerEvent,
-	parseLedger,
 	resolveCandidates,
 	runCandidateProposals,
 } from "../src/review/candidates";
