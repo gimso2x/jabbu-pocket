@@ -71,8 +71,10 @@ export const CHAT_RENDER_SCRIPT = `
     }).join("");
   };
 
-  const renderTimeline = (box, rows, botInfo, threadsByParent, allowThreadBtn, emptyHtml, scrollBottom) => {
+  const renderTimeline = (box, rows, botInfo, threadsByParent, allowThreadBtn, emptyHtml, scrollBottom, forceScroll) => {
     if (!box) return;
+    const nearEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    const top = box.scrollTop;
     const visible = rows.filter((m) => !(m.role === "system" && !m.text));
     if (visible.length === 0) { box.innerHTML = emptyHtml; return; }
     box.innerHTML = "";
@@ -166,7 +168,8 @@ export const CHAT_RENDER_SCRIPT = `
       }
       box.appendChild(row);
     }
-    if (scrollBottom) box.scrollTop = box.scrollHeight;
+    if (scrollBottom && (forceScroll || nearEnd)) box.scrollTop = box.scrollHeight;
+    else box.scrollTop = top;
   };
 
   const renderPendingChips = (el, q, scope) => {
