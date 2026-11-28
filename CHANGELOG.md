@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 개발: 줄 수 래칫(`check-loc`)이 기준선에 있는 파일에 5줄 여유를 줍니다. 각자 기준선 안인 PR 둘이 합쳐져 몇 줄 넘는 일로 main이 깨지던 것을 막습니다. 기준선은 그대로 내려가기만 하고, 새 파일 한도(400줄)에는 여유가 없습니다.
+
 ## 0.2.0 — 2026-11-29
 
 > ⚠️ 올리기 전에 읽기: 이 판은 0.1.1과 호환되지 않는 변화가 있습니다. ① DB 스키마 11 → 14: 한 번 띄우면 0.1.1 코드로 되돌려 `jabbu.db`를 열 수 없으니, 되돌릴 때는 올리기 전 백업으로 `restore`하세요(`restore`는 지금 코드가 옮길 수 없는 백업을 거부합니다). ② 쓰이지 않던 기능 제거: webhook·watcher 모니터 트리거(남은 행은 '지원 안 함'으로 보이고 발동하지 않음), 턴 스냅샷·`!undo`, `taskAutoLand.commitEmails`. 지운 뿌리 키(`webhook`·`watcherRoots`·`turnSnapshot`)는 `unknown_key` 경고만 내고 로드됩니다. ③ 설정 검사 강화: 상대 경로 `JABBU_HOME`, `workerOmpArgs`·`ompArgs`의 NUL 바이트, 끝 슬래시를 떼면 겹치는 `lanes.land` 키, `windowDays`보다 큰 `candidates.minDays`를 거부합니다. 지운 `dispatchHosts` 호스트로 가는 위임은 로컬 herdr로 넘어가지 않고 오류가 됩니다.

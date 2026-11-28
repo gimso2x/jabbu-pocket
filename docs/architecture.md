@@ -65,7 +65,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I10 | 루프백 밖으로 여는 HTTP는 없다. `bind`는 `127.0.0.1`·`::1`만 허용하며, 현황판(읽기 전용)과 선택 웹 대화(`channels.web`, Cloudflare Access JWT·로컬 토큰 인증 + CSRF 보호 필수)만 이 서버에 올린다. 데몬 IPC는 `0600` 유닉스 소켓, 데몬은 홈마다 하나(잠금) | `dashboard/server.ts`·`host-guard.ts`, `web/auth.ts`·`routes.ts`, `config.ts`(`bind` 검증), `daemon/ipc.ts`, `daemon/lock.ts` | 테스트 |
 | I11 | 되돌릴 수 없거나 밖으로 나가는 일은 승인 카드를 거친다. 승인 장부는 영속이다 | `safety/approval.ts`, `safety/answer-ledger.ts` | 테스트 |
 | I12 | 새 설정 키는 `LIVE_FIELDS`·`RESTART_FIELDS`·`CLI_FIELDS` 중 하나에 넣는다. 지운 키는 조용히 무시하지 않고 거부한다 | `daemon/reload-fields.ts`, `config-removed-keys.ts` | 컴파일 타임 가드(`daemon/reload.ts` `UnclassifiedField`) |
-| I13 | 모듈 사이 import 순환 0건, 금지된 계층 역참조 신규 추가 0건, `src` 파일 줄 수는 기준선 이하(새 파일 400줄), 쓰이지 않는 export 없음(`@public` 제외) | `biome.json`, `src/dev/check-loc.ts`, `src/dev/check-layers.ts`, `knip.json` | `bun run check`, `bun run knip` |
+| I13 | 모듈 사이 import 순환 0건, 금지된 계층 역참조 신규 추가 0건, `src` 파일 줄 수는 기준선+5줄 이하(새 파일 400줄), 쓰이지 않는 export 없음(`@public` 제외) | `biome.json`, `src/dev/check-loc.ts`, `src/dev/check-layers.ts`, `knip.json` | `bun run check`, `bun run knip` |
 | I14 | 시험은 시간 운에 기대지 않는다(고정 sleep 금지) | `src/dev/test-sleeps.ts` | `bun run check` |
 
 ## 4. 보호 구역
