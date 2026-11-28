@@ -1,6 +1,9 @@
+import { LaneInputError } from "./manager-constants";
+
 export function stringParam(params: Record<string, unknown>, key: string): string {
 	const value = params[key];
-	if (typeof value !== "string" || value.trim() === "") throw new Error(`${key} is required`);
+	if (value === undefined) throw new LaneInputError(`${key} is required`);
+	if (typeof value !== "string" || value.trim() === "") throw new LaneInputError(`${key} must be a non-empty string`);
 	return value;
 }
 
