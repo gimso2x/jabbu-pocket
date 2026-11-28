@@ -353,6 +353,21 @@ export function monitorOptionSuffixes(
 const procedureJson = (spec: MonitorSpec): string | null =>
 	spec.procedureFiles === undefined || spec.procedureFiles.length === 0 ? null : JSON.stringify(spec.procedureFiles);
 
+/** The spec's bound columns, from `name` through `procedure_files`, in the order both monitor writes bind them. */
+const specColumns = (spec: MonitorSpec, triggerJson: string): Array<string | number | null> => [
+	spec.name,
+	triggerJson,
+	spec.instruction,
+	spec.overlap,
+	spec.enabled ? 1 : 0,
+	spec.channel ?? null,
+	spec.copyChannel ?? null,
+	spec.model ?? null,
+	spec.thinking ?? null,
+	spec.deliver ?? "turn",
+	procedureJson(spec),
+];
+
 export interface SettleFailure {
 	event: MonitorEventRow;
 	monitorName: string;
@@ -452,23 +467,7 @@ export class MonitorLedger {
 			.query(
 				"INSERT INTO monitors (id, name, trigger_json, instruction, overlap, enabled, channel, copy_channel, model, thinking, deliver, procedure_files, cursor_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 			)
-			.run(
-				id,
-				spec.name,
-				JSON.stringify(spec.trigger),
-				spec.instruction,
-				spec.overlap,
-				spec.enabled ? 1 : 0,
-				spec.channel ?? null,
-				spec.copyChannel ?? null,
-				spec.model ?? null,
-				spec.thinking ?? null,
-				spec.deliver ?? "turn",
-				procedureJson(spec),
-				now,
-				now,
-				now,
-			);
+			.run(id, ...specColumns(spec, JSON.stringify(spec.trigger)), now, now, now);
 		return this.requireMonitor(id);
 	}
 
@@ -499,17 +498,7 @@ export class MonitorLedger {
 				"UPDATE monitors SET name = ?, trigger_json = ?, instruction = ?, overlap = ?, enabled = ?, channel = ?, copy_channel = ?, model = ?, thinking = ?, deliver = ?, procedure_files = ?, cursor_at = ?, last_script_state = ?, last_output_hash = ?, updated_at = ? WHERE id = ?",
 			)
 			.run(
-				spec.name,
-				triggerJson,
-				spec.instruction,
-				spec.overlap,
-				spec.enabled ? 1 : 0,
-				spec.channel ?? null,
-				spec.copyChannel ?? null,
-				spec.model ?? null,
-				spec.thinking ?? null,
-				spec.deliver ?? "turn",
-				procedureJson(spec),
+				...specColumns(spec, triggerJson),
 				resetCursor ? now : current.cursorAt,
 				resetCursor ? null : current.lastScriptState,
 				resetCursor ? null : current.lastOutputHash,

@@ -184,5 +184,5 @@ export function parseOmp(value: unknown): UsageRow[] | string {
 			});
 		}
 	}
-	return rows.length === 0 ? "reports" : rows;
+	return value.reports.length === 0 ? "reports" : rows;
 }

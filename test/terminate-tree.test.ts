@@ -15,6 +15,7 @@ import {
 import { GitOutputCapError, gitRunner } from "../src/lanes/verify";
 import { runScript } from "../src/monitors/script";
 import { spawnProcessGroup } from "../src/omp/rpc-client";
+import { within } from "./helpers/within";
 
 const root = mkdtempSync(join(tmpdir(), "jabbu-terminate-tree-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -197,13 +198,6 @@ async function until(ready: () => boolean, what: string, ms: number): Promise<vo
 		setTimeout(resolve, 0);
 		await promise;
 	}
-}
-
-/** Rejects when `promise` has not settled within `ms`. */
-function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-	const deadline = Promise.withResolvers<never>();
-	const timer = setTimeout(() => deadline.reject(new Error(`timeout after ${ms}ms waiting for ${what}`)), ms);
-	return Promise.race([promise, deadline.promise]).finally(() => clearTimeout(timer));
 }
 
 /** AC-1's "dead": no such pid any more, or a zombie (dead, waiting to be reaped). */

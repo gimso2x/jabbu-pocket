@@ -45,6 +45,7 @@ export function dispatchEnv(inherited: Record<string, string | undefined>): Reco
 const KILL_GRACE_MS = 2_000;
 
 const spawnProcess: ProcessRunner = (cmd, opts) => {
+	if (opts.signal?.aborted) return Promise.resolve({ code: null, stdout: "", stderr: "", timedOut: false });
 	let child: ChildProcess;
 	try {
 		child = spawn(cmd[0] as string, cmd.slice(1), {
@@ -114,7 +115,6 @@ const spawnProcess: ProcessRunner = (cmd, opts) => {
 	}, opts.timeoutMs ?? 600_000);
 	const { signal } = opts;
 	signal?.addEventListener("abort", killGroup, { once: true });
-	if (signal?.aborted) killGroup();
 	return done.promise.then(({ code, spawnError }) => {
 		clearTimeout(timer);
 		clearTimeout(grace);
@@ -463,18 +463,18 @@ export async function herdrRemoteStart(
 	}
 	const cleanup = uncancellable(runner);
 
-	const list = await herdrRun(["agent", "list"], runner);
-	if (list.code !== 0) return { ok: false, error: `agent list failed: ${herdrFailure(list, 120)}` };
-	if (parseHerdrAgents(list.stdout)?.some((agent) => agent.name === name) === true) {
-		return { ok: false, error: `herdr already has an agent named ${name}` };
-	}
+	const found = await herdrAgentEntry(name, runner);
+	if (!found.ok) return found;
+	if (found.agent !== undefined) return { ok: false, error: `herdr already has an agent named ${name}` };
 
 	const label = "jabbu-owners";
 	const wsList = await herdrRun(["workspace", "list"], runner);
 	if (wsList.code !== 0) return { ok: false, error: `workspace list failed: ${herdrFailure(wsList)}` };
 	const listedWorkspaces = parseHerdrJson<HerdrWorkspaceList>(wsList.stdout);
+	// Not JSON is an error, not an empty list: no silent duplicate owners workspace.
+	if (listedWorkspaces === undefined) return { ok: false, error: "workspace list output is not JSON" };
 	let workspaceId =
-		listedWorkspaces?.result?.workspaces?.find((workspace) => workspace.label === label)?.workspace_id ?? "";
+		listedWorkspaces.result?.workspaces?.find((workspace) => workspace.label === label)?.workspace_id ?? "";
 
 	let createdWorkspace = false;
 	let tabId = "";

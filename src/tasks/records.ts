@@ -45,6 +45,8 @@ export async function readResumeCheck(
 export const TASK_DOC_NAMES = ["context.md", "spec.md", "PROGRESS.md", "outcome.md"] as const;
 /** A working task's records are committed at most this often (when their content changed). */
 export const RECORDS_COMMIT_INTERVAL_MS = 30 * 60_000;
+/** Attempts the sweep's records ticker remembers, at most (closed tasks never visit it again). */
+const RECORDS_TICKER_MAX_TRACKED = 500;
 /** `index.lock` held by somebody else (the owner committing a spec in the same checkout): tries before giving up. */
 const LOCK_TRIES = 3;
 
@@ -156,7 +158,8 @@ export function recordNow(
  * The sweep's records commits of a records-mode task: at once when its status differs from the one last recorded
  * (`review`, `blocked`, a resume), otherwise at most every `RECORDS_COMMIT_INTERVAL_MS` (a clean directory commits
  * nothing), reading `recordsRepo` from the live config. A failed or skipped commit is only logged; the next round tries
- * again. Memory only: a restart records once.
+ * again — so a failure records no attempt, instead of buying the task 30 minutes of silence. Memory only: a restart
+ * records once. The remembered attempts are bounded: closed tasks never visit the sweep again.
  */
 export function recordsTicker(
 	ctx: {
@@ -174,10 +177,18 @@ export function recordsTicker(
 		const seen = last.get(row.taskId);
 		const at = ctx.clock.now();
 		if (seen?.status === row.status && at - seen.at < RECORDS_COMMIT_INTERVAL_MS) return;
-		last.set(row.taskId, { status: row.status, at });
 		const result = await recordStatus(row, ops(row), repo, git);
-		if (result?.state === "failed" || result?.state === "skipped")
+		if (result?.state === "failed" || result?.state === "skipped") {
+			// Not marked: the next round tries again instead of waiting out the interval on a transient failure.
 			ctx.log.warn("records_commit_failed", { task: row.taskId, ...result });
+			return;
+		}
+		if (result === undefined) return;
+		last.set(row.taskId, { status: row.status, at });
+		if (last.size > RECORDS_TICKER_MAX_TRACKED) {
+			const oldest = last.keys().next().value;
+			if (oldest !== undefined) last.delete(oldest);
+		}
 	};
 }
 

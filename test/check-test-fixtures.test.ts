@@ -83,7 +83,7 @@ describe("checkTestFixtures", () => {
 		await expect(checkTestFixtures(fixtureRoot(), envOf({ JABBU_OMP_EXECUTABLE: executable }))).rejects.toThrow();
 	});
 
-	test("an omp of another version fails", async () => {
+	test("checkTestFixtures: an omp of another version than the pinned one fails", async () => {
 		const omp = script(tempDir("fixtures-omp-"), "omp", "omp/18.0.0");
 		await expect(checkTestFixtures(fixtureRoot(), envOf({ JABBU_OMP_EXECUTABLE: omp }))).rejects.toThrow(
 			"픽스처 고정 19.0.1",
@@ -149,7 +149,7 @@ describe("checkOmpOnly (latest-omp job: no gitleaks, version from JABBU_OMP_EXPE
 		expect(checkOmpOnly(env)).toEqual({ omp, version: "19.1.1" });
 	});
 
-	test("an omp of another version fails", () => {
+	test("checkOmpOnly: an omp of another version than the expected one fails", () => {
 		const omp = script(tempDir("fixtures-omp-"), "omp", "omp/19.0.1");
 		const env = envOf({ JABBU_OMP_EXECUTABLE: omp, JABBU_OMP_EXPECT_VERSION: "19.1.1" });
 		expect(() => checkOmpOnly(env)).toThrow("19.1.1");

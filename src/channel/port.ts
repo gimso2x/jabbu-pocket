@@ -70,9 +70,11 @@ export interface ConversationContext {
 }
 
 /**
- * Platform-neutral mention inside core text; `renderMentions` swaps it for the port's own syntax right before a post.
+ * Platform-neutral mention inside core text. Formatters that have no port at hand write it; `renderMentions` swaps it
+ * for the port's own mention syntax right before the post.
  */
 export const mentionToken = (userId: string): string => `{{mention:${userId}}}`;
+
 const MENTION_TOKEN = /\{\{mention:([^{}\s]+)\}\}/g;
 
 export const renderMentions = (text: string, port: Pick<ChannelPort, "mentionUser">): string =>

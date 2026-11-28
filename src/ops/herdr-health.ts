@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import type { ProcessRunner } from "../dispatch/omp";
-import { parseStampFields, parseStampTs, readRegularText, writeAtomic0600 } from "./stamp";
+import { readStampFields, writeAtomic0600 } from "./stamp";
 
 /** `<home>/herdr-health`: the daemon's last local `herdr status server` result, read by the `herdr_unreachable` gate. */
 export const HERDR_HEALTH_FILE = "herdr-health";
@@ -25,16 +25,9 @@ export interface HerdrHealthStamp {
 
 /** The stamp, or `undefined` when no daemon with herdr on has written one (or it is unreadable). */
 export function readHerdrHealth(homeDir: string): HerdrHealthStamp | undefined {
-	const path = join(homeDir, HERDR_HEALTH_FILE);
-	let text: string;
-	try {
-		text = readRegularText(path);
-	} catch {
-		return undefined;
-	}
-	const fields = parseStampFields(text);
-	const ts = parseStampTs(fields);
-	if (ts === undefined) return undefined;
+	const stamp = readStampFields(join(homeDir, HERDR_HEALTH_FILE));
+	if (stamp === undefined) return undefined;
+	const { fields, ts } = stamp;
 	const fails = Number(fields.get("fails"));
 	const error = fields.get("error");
 	return {
@@ -48,7 +41,7 @@ export function readHerdrHealth(homeDir: string): HerdrHealthStamp | undefined {
 
 /**
  * The daemon's local herdr probe: `<bin> status server` must exit 0 with a `status: running` line. Each check writes
- * the stamp; the failure streak lives in memory and continues from the stamp after a restart.
+ * the stamp; the failure streak lives in memory and continues from a fresh stamp after a restart.
  */
 export class HerdrHealthProbe {
 	readonly #options: { homeDir: string; bin: string; run: ProcessRunner; now(): number };
@@ -63,7 +56,7 @@ export class HerdrHealthProbe {
 		if (this.#streak === undefined) {
 			const previous = readHerdrHealth(homeDir);
 			this.#streak =
-				previous === undefined || previous.ok
+				previous === undefined || previous.ok || now() - previous.ts.getTime() > HERDR_HEALTH_STALE_MS
 					? { fails: 0, since: "-" }
 					: { fails: previous.fails, since: previous.since };
 		}

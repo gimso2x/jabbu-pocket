@@ -196,6 +196,18 @@ export interface ApprovalInfo {
 
 type ApprovalOutcomeStatus = "approved" | "denied" | "expired" | "replied";
 
+/** Columns the pending and recent approval queries share. */
+type ApprovalRow = {
+	approval_id: string;
+	summary: string;
+	created_at: number;
+	origin_key: string | null;
+	origin_thread_ref: string | null;
+	detail_json: string | null;
+	card_url: string | null;
+	origin_url: string | null;
+};
+
 /** A settled approval, as the 최근 결정 list shows it; the fields it shares with {@link ApprovalInfo} read the same. */
 export interface ApprovalDecision {
 	approvalId: string;
@@ -1601,17 +1613,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 				.map((c) => (present.has(c) ? c : `NULL AS ${c}`))
 				.join(", ");
 			return {
-				items: rows<{
-					approval_id: string;
-					summary: string;
-					created_at: number;
-					expires_at: number;
-					origin_key: string | null;
-					origin_thread_ref: string | null;
-					detail_json: string | null;
-					card_url: string | null;
-					origin_url: string | null;
-				}>(
+				items: rows<ApprovalRow & { expires_at: number }>(
 					handle,
 					`SELECT approval_id, summary, created_at, expires_at, origin_key, origin_thread_ref, ${optional} FROM approvals WHERE status = 'pending' ORDER BY created_at`,
 				).map((r): ApprovalInfo => {
@@ -1631,18 +1633,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 						originLabel: originLabel(r.origin_key, config?.dashboard?.channelNames),
 					};
 				}),
-				recent: rows<{
-					approval_id: string;
-					summary: string;
-					status: ApprovalOutcomeStatus;
-					created_at: number;
-					decided_at: number | null;
-					origin_key: string | null;
-					origin_thread_ref: string | null;
-					detail_json: string | null;
-					card_url: string | null;
-					origin_url: string | null;
-				}>(
+				recent: rows<ApprovalRow & { status: ApprovalOutcomeStatus; decided_at: number | null }>(
 					handle,
 					`SELECT approval_id, summary, status, created_at, decided_at, origin_key, origin_thread_ref, ${optional} FROM approvals
 					WHERE status != 'pending' ORDER BY COALESCE(decided_at, created_at) DESC, created_at DESC LIMIT ?`,

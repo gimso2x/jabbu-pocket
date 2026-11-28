@@ -185,7 +185,18 @@ function makeDeps(world: World, over: Partial<ApplyDeps> = {}): ApplyDeps {
 			if (sub[0] === "rev-parse" && sub.at(-1) === "main") return ok(`${world.mainSha}\n`);
 			if (sub[0] === "rev-parse" && sub.at(-1) === "--absolute-git-dir") return ok(`${join(root, "gitdir")}\n`);
 			if (sub[0] === "rev-parse") return ok(`${PREV}\n`);
-			if (sub[0] === "status") return ok(world.srcStatus);
+			if (sub[0] === "status") {
+				// The pathspecs after `--` scope the output, as real git does.
+				const sep = sub.indexOf("--");
+				if (sep === -1) return ok(world.srcStatus);
+				const specs = sub.slice(sep + 1);
+				const lines = world.srcStatus.split("\n").filter((line) => {
+					if (line.trim() === "") return false;
+					const path = line.slice(3).split(" -> ").at(-1) ?? "";
+					return specs.some((spec) => path === spec || path.startsWith(`${spec}/`));
+				});
+				return ok(lines.length > 0 ? `${lines.join("\n")}\n` : "");
+			}
 		}
 		if (cmd[0] === "systemctl" && cmd[2] === "is-active") return { code: world.activeRc, stdout: "", stderr: "" };
 		if (cmd[0] === "systemctl" && cmd[2] === "list-units") return ok(world.listUnits);
@@ -326,6 +337,17 @@ describe("runApply precheck", () => {
 		expect(outcome.receipt.steps[0]?.detail).toContain("bun not found");
 	});
 
+	test("a dirty package.json + bun.lock pair is refused at preflight (F5)", async () => {
+		const world = makeWorld();
+		world.srcStatus = " M package.json\n M bun.lock\n";
+		const { exitCode, receipt } = await runApply(base, makeDeps(world));
+		expect(exitCode).toBe(3);
+		expect(receipt.status).toBe("skipped");
+		expect(receipt.steps[0]?.detail).toContain("uncommitted changes to package.json, bun.lock");
+		expect(world.backups).toBe(0);
+		expect(restartCommands(world)).toHaveLength(0);
+	});
+
 	test("children run with ~/.local/bin and ~/.bun/bin first on PATH", async () => {
 		const world = makeWorld();
 		await runApply(base, makeDeps(world));
@@ -451,6 +473,19 @@ describe("runApply execution", () => {
 		const configCopy = `${join(home, "config.json")}.bak-20261030-140000-apply`;
 		expect(readFileSync(configCopy, "utf8")).toBe('{"v":"before"}');
 		expect(statSync(configCopy).mode & 0o777).toBe(0o600);
+	});
+
+	test("a receipt that cannot be written (logs is a file) does not fail the apply (F1)", async () => {
+		const world = makeWorld();
+		writeFileSync(join(home, "logs"), "not a directory");
+		const logged: string[] = [];
+		const { exitCode, receipt } = await runApply(base, makeDeps(world, { log: (line) => logged.push(line) }));
+		expect(exitCode).toBe(0);
+		expect(receipt.status).toBe("ok");
+		expect(receipt.receiptWriteFailed).toMatch(/ENOTDIR|EEXIST/);
+		expect(existsSync(receipt.receiptPath)).toBe(false);
+		expect(logged.some((line) => line.startsWith("apply receipt write failed"))).toBe(true);
+		expect(restartCommands(world)).toHaveLength(1);
 	});
 
 	test("last_good records the config the restarted daemon loaded, not an edit made during apply", async () => {
@@ -1522,11 +1557,29 @@ describe("runApply apply lock (one apply per home)", () => {
 		expect(parseApplyLock(readFileSync(lockPath(), "utf8"))).toEqual(direct);
 	});
 
+	test("a lock whose pid was reused after it was written is taken over, not waited for (F3)", async () => {
+		const text = `${JSON.stringify({ pid: 777, stamp: OTHER, startedAt: new Date(T0).toISOString() })}\n`;
+		writeFileSync(lockPath(), text, { mode: 0o600 });
+		const world = makeWorld();
+		// The process at pid 777 now started an hour after the lock was written: it is not the holder.
+		const { exitCode, receipt } = await runApply(
+			base,
+			makeDeps(world, { isAlive: () => true, processStartedAt: () => T0 + 3_600_000 }),
+		);
+		expect(exitCode).toBe(0);
+		expect(receipt.steps[0]).toMatchObject({ name: "wait_apply", ok: true });
+		expect(receipt.steps[0]?.detail).toBe(`stale lock ${OTHER} taken over`);
+		expect(world.clock).toBe(T0); // never slept
+		expect(restartCommands(world)).toHaveLength(1);
+		expect(existsSync(lockPath())).toBe(false);
+	});
+
 	test("a live lock past the limit fails with no drain and leaves the other lock as it was", async () => {
 		const text = `${JSON.stringify({ pid: 777, stamp: OTHER, startedAt: new Date(T0).toISOString() })}\n`;
 		writeFileSync(lockPath(), text, { mode: 0o600 });
 		const world = makeWorld();
-		const { exitCode, receipt } = await runApply(base, makeDeps(world));
+		// The holder really started when the lock was written: the pid is its own, so it is waited for.
+		const { exitCode, receipt } = await runApply(base, makeDeps(world, { processStartedAt: () => T0 }));
 		expect(exitCode).toBe(1);
 		expect(receipt.status).toBe("failed");
 		expect(receipt.steps).toHaveLength(1);
@@ -1544,7 +1597,10 @@ describe("runApply apply lock (one apply per home)", () => {
 		const text = `${JSON.stringify({ pid: 777, stamp: OTHER, startedAt: new Date(T0).toISOString() })}\n`;
 		writeFileSync(lockPath(), text, { mode: 0o600 });
 		const world = makeWorld();
-		const { exitCode, receipt } = await runApply({ ...base, peerOf: "20261125-101634" }, makeDeps(world));
+		const { exitCode, receipt } = await runApply(
+			{ ...base, peerOf: "20261125-101634" },
+			makeDeps(world, { processStartedAt: () => T0 }),
+		);
 		expect(exitCode).toBe(0);
 		expect(receipt.status).toBe("skipped");
 		expect(receipt.steps).toHaveLength(1);

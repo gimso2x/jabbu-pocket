@@ -295,6 +295,7 @@ export class DiscordChannel implements ChannelPort {
 		await this.transport.patchChannel({ channelId: ref.threadId ?? ref.messageId, archived: true });
 	}
 
+	/** The lane's state word in front of the thread name (`[working] …`): the port keeps the rest of the name. */
 	readonly setThreadStatus = threadStatusOf(this);
 
 	/** Pins `ref` in its channel. */

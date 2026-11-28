@@ -95,7 +95,7 @@ cat > ~/.jabbu/secrets/discord-bot-token   # 봇 토큰 붙여넣고 Ctrl-D
 **5. 점검하고 서비스로 띄우기**
 
 ```sh
-bun src/main.ts doctor     # 모든 줄이 ok면 됩니다(첫 설치의 'warn backup bundle' 줄은 종료 코드에 들어가지 않습니다)
+bun src/main.ts doctor     # 모든 줄이 ok면 됩니다(첫 설치의 'warn backup bundle'·'warn omp judge' 줄은 종료 코드에 들어가지 않습니다)
 bun src/main.ts units render
 systemctl --user daemon-reload && systemctl --user enable --now jabbu jabbu-backup.timer jabbu-gc.timer
 loginctl enable-linger "$USER"   # (선택) 로그아웃·재부팅 뒤에도 봇이 돌게

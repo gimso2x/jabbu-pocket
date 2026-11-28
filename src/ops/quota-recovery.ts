@@ -1,6 +1,6 @@
 // 공급자 한도 오류로 멈춘 대화방 대기열을 `omp usage --json` 실제 여유 회복 확인 뒤 자동 해제한다.
 import type { UsageResponse } from "../omp/usage-json";
-import { FALLBACK_QUOTA_RELEASE_MS, type QuotaLiftEntry, usedPercentOfLimit } from "./quota-gate";
+import { FALLBACK_QUOTA_RELEASE_MS, holdResetFormat, type QuotaLiftEntry, usedPercentOfLimit } from "./quota-gate";
 
 export const QUOTA_RECOVERY_CURSOR = "quota_recovery:holds";
 export const UNMETERED_QUOTA_HOLD_MS = 5 * 60_000;
@@ -299,15 +299,7 @@ export class QuotaRecoveryTracker {
 	formatOriginHold(hold: RuntimeQuotaHold, timezone: string): string {
 		let resetSuffix = "";
 		if (hold.resetAt !== undefined) {
-			const fmt = new Intl.DateTimeFormat("ko-KR", {
-				timeZone: timezone,
-				month: "numeric",
-				day: "numeric",
-				hour: "2-digit",
-				minute: "2-digit",
-				hourCycle: "h23",
-			});
-			resetSuffix = ` (예상 초기화 ${fmt.format(new Date(hold.resetAt))})`;
+			resetSuffix = ` (예상 초기화 ${holdResetFormat(timezone).format(new Date(hold.resetAt))})`;
 		}
 		const target = hold.provider === "*" ? "현재 모델" : hold.provider;
 		return `공급자 한도(${target}) 복구 대기 중${resetSuffix} — 여유 회복 확인 시 자동 재개 (\`/model-jabbu\`로 즉시 전환)`;

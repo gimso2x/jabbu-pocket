@@ -17,17 +17,11 @@ import {
 import { RpcOmpDriver } from "../src/omp/rpc-driver";
 import { redact } from "../src/redact";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
+import { within } from "./helpers/within";
 
 const root = mkdtempSync(join(tmpdir(), "jabbu-rpc-client-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 let dirCounter = 0;
-
-/** Rejects when `promise` has not settled within `ms` (a failure deadline, never a wait for time to pass). */
-function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-	const deadline = Promise.withResolvers<never>();
-	const timer = setTimeout(() => deadline.reject(new Error(`timeout after ${ms}ms waiting for ${what}`)), ms);
-	return Promise.race([promise, deadline.promise]).finally(() => clearTimeout(timer));
-}
 
 async function startedClient(
 	peer: FakeOmpPeer,
@@ -242,6 +236,46 @@ describe("host tools", () => {
 				result: { content: [{ type: "text", text: "refused" }], details: {} },
 				isError: true,
 			});
+		} finally {
+			await client.stop();
+		}
+	});
+
+	test("a malformed host_tool_call is answered isError when its id is usable; without an id nothing is sent", async () => {
+		const peer = new FakeOmpPeer();
+		const tool: RpcHostTool = {
+			name: "echo",
+			description: "echo",
+			parameters: {},
+			execute: (params) => `done ${String(params.x)}`,
+		};
+		const client = await startedClient(peer, { hostTools: [tool] });
+		try {
+			const badArgs = peer.command((c) => c.type === "host_tool_result" && c.id === "call-bad-args");
+			peer.push({ type: "host_tool_call", id: "call-bad-args", toolCallId: "tc-1", toolName: "echo", arguments: "x" });
+			expect(await within(badArgs, 2000, "malformed arguments result")).toEqual({
+				type: "host_tool_result",
+				id: "call-bad-args",
+				result: {
+					content: [{ type: "text", text: "malformed host_tool_call: arguments has the wrong type" }],
+					details: {},
+				},
+				isError: true,
+			});
+			const badId = peer.command((c) => c.type === "host_tool_result" && c.id === "call-bad-id");
+			peer.push({ type: "host_tool_call", id: "call-bad-id", toolName: "echo", arguments: {} });
+			expect(await within(badId, 2000, "malformed toolCallId result")).toMatchObject({
+				isError: true,
+				result: { content: [{ type: "text", text: "malformed host_tool_call: toolCallId has the wrong type" }] },
+			});
+			// No usable id: nothing is sent for it, and the client still answers a later good call.
+			peer.push({ type: "host_tool_call", toolCallId: "tc-2", toolName: "echo", arguments: {} });
+			const good = peer.command((c) => c.type === "host_tool_result" && c.id === "call-good");
+			peer.push({ type: "host_tool_call", id: "call-good", toolCallId: "tc-3", toolName: "echo", arguments: { x: 1 } });
+			expect(await within(good, 2000, "good call result")).toMatchObject({
+				result: { content: [{ type: "text", text: "done 1" }] },
+			});
+			expect(peer.commands.filter((c) => c.type === "host_tool_result" && c.id === undefined)).toEqual([]);
 		} finally {
 			await client.stop();
 		}

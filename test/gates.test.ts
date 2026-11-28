@@ -1013,7 +1013,7 @@ describe("jabbu-pocket gates: open, closed and unknown (판정불가)", () => {
 });
 
 describe("JABBU_TEST_HOST_LOAD test hook", () => {
-	test("inert without JABBU_TEST_HOOKS=1, so production always reads this machine", () => {
+	test("JABBU_TEST_HOST_LOAD is inert without JABBU_TEST_HOOKS=1, so production always reads this machine", () => {
 		expect(testHostLoad({})).toBeUndefined();
 		expect(testHostLoad({ JABBU_TEST_HOST_LOAD: "idle" })).toBeUndefined();
 		expect(testHostLoad({ JABBU_TEST_HOOKS: "0", JABBU_TEST_HOST_LOAD: "idle" })).toBeUndefined();
@@ -1030,7 +1030,7 @@ describe("JABBU_TEST_HOST_LOAD test hook", () => {
 });
 
 describe("JABBU_TEST_STATFS test hook", () => {
-	test("inert without JABBU_TEST_HOOKS=1, so production always reads this machine", () => {
+	test("JABBU_TEST_STATFS is inert without JABBU_TEST_HOOKS=1, so production always reads this machine", () => {
 		expect(testStatfs({})).toBeUndefined();
 		expect(testStatfs({ JABBU_TEST_STATFS: "roomy" })).toBeUndefined();
 		expect(testStatfs({ JABBU_TEST_HOOKS: "0", JABBU_TEST_STATFS: "roomy" })).toBeUndefined();
@@ -1151,6 +1151,22 @@ describe("herdr_unreachable (herdr-health stamp)", () => {
 		// exit 0 without a running line still counts as a failure
 		answers.push({ code: 0, stdout: "status: stopped\n", timedOut: false });
 		expect((await restarted.check()).fails).toBe(1);
+	});
+
+	test("a stale pre-outage streak is not continued after a restart: one fresh failure starts at 1", async () => {
+		stamp(HERDR_HEALTH_STALE_MS + 1_000, 2); // fails=2 from before a >15min outage
+		const answers: RunProcessResult[] = [];
+		const run: ProcessRunner = async (_cmd, opts) => {
+			expect(opts.timeoutMs).toBe(10_000);
+			return answers.shift() ?? { code: 0, stdout: "", timedOut: false };
+		};
+		const down: RunProcessResult = { code: 1, stdout: "", stderr: "server not running\n", timedOut: false };
+		const restarted = new HerdrHealthProbe({ homeDir: home, bin: "/opt/herdr", run, now: () => now });
+		answers.push(down, down);
+		expect((await restarted.check()).fails).toBe(1);
+		expect(herdrGate()?.state).toBe("closed");
+		expect((await restarted.check()).fails).toBe(2);
+		expect(herdrGate()?.state).toBe("closed");
 	});
 });
 

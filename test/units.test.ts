@@ -1,19 +1,10 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import {
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { renderUnit } from "../src/cli/units";
 import { runCliCapture } from "./helpers/daemon-process";
 import { isRoot } from "./helpers/privileges";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 const REPO = resolve(import.meta.dir, "..");
 const MAIN = join(REPO, "src", "main.ts");
@@ -28,11 +19,7 @@ const UNITS = [
 const SERVICES = UNITS.filter((name) => name.endsWith(".service"));
 
 const dirs: string[] = [];
-function tempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	dirs.push(dir);
-	return dir;
-}
+const tempDir = (prefix: string): string => trackedTempDir(dirs, prefix);
 afterAll(() => {
 	for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });

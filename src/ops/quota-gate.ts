@@ -139,9 +139,9 @@ export function evaluateUsageResponse(
 	return holds;
 }
 
-/** 보류 사유를 한국어 1줄 거절 문구로 포맷한다. */
-export function formatHoldRefusal(hold: ProviderHold, timezone: string): string {
-	const fmt = new Intl.DateTimeFormat("ko-KR", {
+/** 보류 해제 시각 표시용 포매터(ko-KR, 월일 시분). */
+export const holdResetFormat = (timezone: string): Intl.DateTimeFormat =>
+	new Intl.DateTimeFormat("ko-KR", {
 		timeZone: timezone,
 		month: "numeric",
 		day: "numeric",
@@ -149,6 +149,10 @@ export function formatHoldRefusal(hold: ProviderHold, timezone: string): string 
 		minute: "2-digit",
 		hourCycle: "h23",
 	});
+
+/** 보류 사유를 한국어 1줄 거절 문구로 포맷한다. */
+export function formatHoldRefusal(hold: ProviderHold, timezone: string): string {
+	const fmt = holdResetFormat(timezone);
 	const details = hold.causes.map(
 		(cause) =>
 			`${cause.label} ${Math.round(cause.usedPct)}% 사용 · ${fmt.format(new Date(cause.releaseAt))} 초기화 예정`,

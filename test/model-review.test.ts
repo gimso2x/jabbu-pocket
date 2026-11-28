@@ -6,15 +6,14 @@ import {
 	copyFileSync,
 	existsSync,
 	mkdirSync,
-	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { parseMonitorSpec } from "../src/monitors/spec";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 const PKG = join(import.meta.dir, "..", "examples", "monitors", "model-review");
 const COLLECT = join(PKG, "collect.py");
@@ -34,11 +33,7 @@ const SECTIONS = [
 ];
 
 const dirs: string[] = [];
-function tempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	dirs.push(dir);
-	return dir;
-}
+const tempDir = (prefix: string): string => trackedTempDir(dirs, prefix);
 afterAll(() => {
 	for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });

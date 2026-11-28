@@ -74,6 +74,18 @@ describe("taskSpec input", () => {
 		expect(() => parseTaskSpecInput({ id: "nope" })).toThrow(TaskSpecError);
 	});
 
+	test("a new spec refuses unknown keys, naming the key (typo'd optional / name)", () => {
+		for (const bad of [
+			{ ...NEW, name: "T-20261026-01" },
+			{ ...NEW, backgroud: "배경" },
+			{ ...NEW, assumptons: "가정" },
+		]) {
+			expect(() => parseTaskSpecInput(bad)).toThrow(TaskSpecError);
+			expect(() => parseTaskSpecInput(bad)).toThrow(/알 수 없는 키/);
+		}
+		expect(parseTaskSpecInput({ ...NEW, branch: "task/x", base: "main" }).kind).toBe("new");
+	});
+
 	test("new spec is validated and normalized to one-line fields", () => {
 		const parsed = parseTaskSpecInput({ ...spec, repo: "/home/u/repo/" });
 		expect(parsed.kind).toBe("new");
@@ -368,6 +380,16 @@ describe("checkTask table", () => {
 		const written = await checkTask({ ...base, progress: front });
 		expect(written.restated).toBe("과제 / S2 / 완료 조건");
 		expect(written.reachKey).toBe(plain.reachKey);
+	});
+
+	test("the reach key ignores a clock-only PROGRESS `updated` rewrite", async () => {
+		const plain = await checkTask(base);
+		const later = await checkTask({
+			...base,
+			progress: progress().replace("2026-10-26T15:04:05+09:00", "2026-10-26T15:35:00+09:00"),
+		});
+		expect(later.updatedAt).toBe("2026-10-26T15:35:00+09:00");
+		expect(later.reachKey).toBe(plain.reachKey);
 	});
 
 	test("the judgement carries PROGRESS `needs_owner`", async () => {

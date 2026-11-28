@@ -86,10 +86,13 @@ describe("inject into Discord", () => {
 		for (const origin of [
 			`discord/ch/${DISCORD_CH}/t/222222222222222222`,
 			"slack/ch/C1/t/100.1",
+			"slack/dm/D1",
 			"telegram/dm/1",
 			"jabbu/work/a",
 		]) {
-			await expect(daemon.inject({ origin, asOwner: true, text: "x" })).rejects.toThrow("inject origin must be");
+			await expect(daemon.inject({ origin, asOwner: true, text: "x" })).rejects.toThrow(
+				"inject origin must be discord/dm/<id> or discord/ch/<id>",
+			);
 		}
 		expect(discord.posts()).toHaveLength(0);
 	});

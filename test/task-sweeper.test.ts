@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { previewLine } from "../src/core/preview-line";
 import { Daemon } from "../src/daemon/daemon";
+import { SWEEP_HERDR_TIMEOUT_MS } from "../src/daemon/daemon-task-resume";
 import { DiscordChannel } from "../src/discord/channel";
 import { type HerdrAgentStatusResult, realProcessRunner, setLocalHerdrBin } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
@@ -25,10 +26,11 @@ import {
 } from "../src/tasks/docs";
 import type { TaskEvaluation } from "../src/tasks/evaluate";
 import type { TaskGateHooks } from "../src/tasks/gate";
+import { GATE_STALE_REASON } from "../src/tasks/gate";
 import type { TaskLandOutcome } from "../src/tasks/land";
 import { repoMatchesTask } from "../src/tasks/land-remote";
 import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
-import { buildAgentWaitingCard, NUDGE_MAX, taskLandNote } from "../src/tasks/notify";
+import { buildAgentWaitingCard, GATE_RUNNING_LINE, NUDGE_MAX, taskLandNote } from "../src/tasks/notify";
 import { landsViaPr } from "../src/tasks/pr-land-task";
 import { taskChangedPaths } from "../src/tasks/progress-evidence";
 import { restatedHash } from "../src/tasks/resume-check";
@@ -159,6 +161,7 @@ function rig(
 			| "autoLandReady"
 			| "pollTaskPrLand"
 			| "landsViaPr"
+			| "evaluate"
 		>
 	> = {},
 	task: Partial<Pick<TaskRow, "host" | "risk" | "runtime">> & { workerModel?: string } = {},
@@ -310,6 +313,34 @@ describe("TaskSweeper", () => {
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
 		expect(posts(r)).toHaveLength(1);
 		expect(textOf(posts(r)[0]).split("\n")[0]).toStartWith("🔍 Outcome 도달");
+	});
+
+	test("a human close during evaluation returns '이미 전환됨' instead of throwing (TOCTOU)", async () => {
+		// The close lands while evaluate() runs, so each post-evaluation transition throws TaskTransitionError.
+		const closing = (judgementValue: TaskJudgement) => {
+			let ledger!: TaskLedger;
+			const r = rig({
+				evaluate: async (row) => {
+					ledger.transition(row.taskId, "done", "human", "owner closed");
+					return { ok: true, judgement: judgementValue };
+				},
+			});
+			ledger = r.ledger;
+			return r;
+		};
+		const reached = closing(reachedJudgement());
+		const review = await reached.sweeper.check(reached.ledger.require(reached.row.taskId));
+		expect(review).toMatchObject({ summary: "이미 전환됨", status: "done", read: true });
+		expect(reached.ledger.require(reached.row.taskId).status).toBe("done");
+
+		const blocked = closing(judgement({ blocked: true, blockedReason: "막힘", needsOwner: true }));
+		const toBlocked = await blocked.sweeper.check(blocked.ledger.require(blocked.row.taskId));
+		expect(toBlocked).toMatchObject({ summary: "이미 전환됨", status: "done", read: true });
+
+		const unblocked = closing(judgement());
+		unblocked.ledger.transition(unblocked.row.taskId, "blocked", "bot", "막힘");
+		const toWorking = await unblocked.sweeper.check(unblocked.ledger.require(unblocked.row.taskId));
+		expect(toWorking).toMatchObject({ summary: "이미 전환됨", status: "done", read: true });
 	});
 
 	test("Outcome card post: header 🔍 머지 대기 · <title>, criteria and branch fields, primary 머지 and danger 취소 buttons with the task id", async () => {
@@ -1867,8 +1898,9 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 	let transport: WaitingDiscordTransport;
 	let daemon: Daemon;
 	let worktreeRoot: string;
-	/** Every argv the daemon handed to herdr, and the agents its fake `agent list` reports (idle). */
+	/** Every argv the daemon handed to herdr (and its timeout), and the agents its fake `agent list` reports (idle). */
 	let herdrCalls: string[][];
+	let herdrTimeouts: Array<number | undefined>;
 	let herdrAgents: string[];
 	/** Added to the real time the daemon sees: moves a test past the staleness thresholds. */
 	let skew = 0;
@@ -1880,12 +1912,14 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 		transport = new WaitingDiscordTransport();
 		worktreeRoot = mkdtempSync(join(tmpdir(), "jabbu-task-wt-"));
 		herdrCalls = [];
+		herdrTimeouts = [];
 		herdrAgents = [];
 		const sessions = new FakeSessionStore();
 		daemon = new Daemon({
 			...daemonTestOptions(),
-			herdrRun: async (cmd) => {
+			herdrRun: async (cmd, opts) => {
 				herdrCalls.push(cmd);
+				herdrTimeouts.push(opts.timeoutMs);
 				const agents = herdrAgents.map((name) => ({ name, pane_id: `p-${name}`, agent_status: "idle" }));
 				return { code: 0, stdout: JSON.stringify({ result: { agents } }), timedOut: false };
 			},
@@ -1994,6 +2028,16 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 		const count = transport.calls.length;
 		await daemon.sweepTasks();
 		expect(transport.calls).toHaveLength(count);
+	});
+
+	test("the sweep bounds its herdr calls at 20s (a wedged herdr stalls one row, not the sweep)", async () => {
+		registerWithDocs(false);
+		const before = herdrTimeouts.length;
+		await daemon.sweepTasks();
+		const during = herdrTimeouts.slice(before);
+		expect(during.length).toBeGreaterThan(0);
+		expect(during.every((timeoutMs) => timeoutMs === SWEEP_HERDR_TIMEOUT_MS)).toBe(true);
+		expect(SWEEP_HERDR_TIMEOUT_MS).toBe(20_000);
 	});
 
 	test("with herdrBoard.url the daemon's Outcome card links the dashboard diff view of the task", async () => {
@@ -2286,6 +2330,25 @@ describe("TaskSweeper: file overlap between active tasks of one repository", () 
 		await r.sweeper.sweep();
 		expect(threadPosts(r)).toHaveLength(2);
 		expect(r.reminders).toHaveLength(2);
+	});
+
+	test("AC-4: a failed overlap post is retried on the next sweep, not lost with the notice", async () => {
+		const r = overlapRig();
+		r.paths.set(r.a.taskId, ["src/daemon/daemon.ts"]);
+		r.paths.set(r.b.taskId, ["src/daemon/daemon.ts"]);
+		r.transport.failNext.createMessage = [new Error("discord down"), new Error("discord down")];
+		// The fake records the call it then fails, so attempts (not posts) are counted.
+		const attempts = () => threadPosts(r).filter((p) => p.text.startsWith("⚠️ 파일 겹침")).length;
+		await r.sweeper.sweep();
+		expect(attempts()).toBe(2);
+		const noticed = (row: TaskRow) =>
+			Object.keys(r.ledger.require(row.taskId).notices).some((key) => key.startsWith("overlap:"));
+		expect(noticed(r.a)).toBe(false);
+		expect(noticed(r.b)).toBe(false);
+		await r.sweeper.sweep();
+		expect(attempts()).toBe(4);
+		expect(noticed(r.a)).toBe(true);
+		expect(noticed(r.b)).toBe(true);
 	});
 
 	test("AC-4: more than five shared paths are cut to five plus a count", async () => {
@@ -3296,6 +3359,34 @@ describe("TaskSweeper: [TASK] PR 착지의 카드(AC-18)와 레코드 상태(AC-
 		expect(edit.components).toEqual([]);
 		expect(JSON.stringify(edit.embeds)).toContain(taskLandNote(REWORK));
 		expect(JSON.stringify(edit.embeds)).not.toContain("자동 머지 완료");
+		await r.sweeper.sweep();
+		expect(posts(r)).toHaveLength(1);
+	});
+
+	test("AC-18 게이트 ended stopped: 새 카드 없이 gating 카드의 버튼만 빠지고 줄이 중단 문구로 바뀐다", async () => {
+		const r = rig(
+			{
+				autoLandPolicy: () => BAND_POLICY,
+				repoMatches: async () => true,
+				autoLand: async (_row, gate) => {
+					const card = await gate?.gating();
+					await gate?.ended({ gate: null, blockers: [GATE_STALE_REASON] }, card);
+					return { state: "gating" };
+				},
+			},
+			{ risk: "L3" },
+		);
+		r.next.value = { ok: true, judgement: reachedJudgement({ checks: PASSED }) };
+		await r.sweeper.sweep();
+		// The running card is the only post; its button is gone and the running line is the stop reason.
+		expect(posts(r)).toHaveLength(1);
+		expect(hasButton(posts(r)[0])).toBe(true);
+		const edits = r.transport.calls.filter((c) => c.method === "editMessage");
+		expect(edits).toHaveLength(1);
+		const edit = edits[0] as Extract<FakeDiscordCall, { method: "editMessage" }>;
+		expect(edit.components).toEqual([]);
+		expect(JSON.stringify(edit.embeds)).toContain(GATE_STALE_REASON);
+		expect(JSON.stringify(edit.embeds)).not.toContain(GATE_RUNNING_LINE);
 		await r.sweeper.sweep();
 		expect(posts(r)).toHaveLength(1);
 	});

@@ -53,10 +53,14 @@ export const baseFrontmatter = (base: BaseInfo | undefined): string[] =>
 
 type GitRun = { code: number | null; stdout: string; timedOut: boolean };
 
+const worktreeAdds = new Map<string, Promise<unknown>>();
+const noop = (): void => {};
+
 /**
  * Creates the task worktree from `base` (`HEAD` when absent): fetches a remote-tracking base first, resolves it to a
- * commit and forks `branch` from that commit with `--no-track`. A failed fetch or an unresolvable base is an error, never
- * a silent fallback to an older local ref.
+ * commit and forks `branch` from that commit with `--no-track`. Calls targeting the same `repo` run one at a time so
+ * concurrent `git worktree add` runs cannot race on `.git/worktrees/<name>/commondir`. A failed fetch or an
+ * unresolvable base is an error, never a silent fallback to an older local ref.
  */
 export async function createBasedWorktree(
 	git: (argv: string[]) => Promise<GitRun>,
@@ -67,6 +71,22 @@ export async function createBasedWorktree(
 	assertBranchSafe(branch);
 	const problem = baseProblem(base);
 	if (problem !== undefined) throw new Error(`unsafe base: ${base} (${problem})`);
+	const key = repo.replace(/\/+$/, "");
+	const prev = worktreeAdds.get(key) ?? Promise.resolve();
+	const run = prev.then(() => runCreateBasedWorktree(git, { repo, worktree, branch, base }));
+	const tail = run.then(noop, noop);
+	worktreeAdds.set(key, tail);
+	void tail.then(() => {
+		if (worktreeAdds.get(key) === tail) worktreeAdds.delete(key);
+	});
+	return run;
+}
+
+async function runCreateBasedWorktree(
+	git: (argv: string[]) => Promise<GitRun>,
+	input: { repo: string; worktree: string; branch: string; base: string },
+): Promise<{ ok: true; value: null } | { ok: false; error: string }> {
+	const { repo, worktree, branch, base } = input;
 	const failure = (what: string, result: GitRun) => ({
 		ok: false as const,
 		error: `${what} failed: ${redactThenClip(result.stdout.trim(), 200)}`,

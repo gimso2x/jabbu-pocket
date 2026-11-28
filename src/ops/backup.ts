@@ -1,30 +1,20 @@
 import { Database } from "bun:sqlite";
-import { createHash } from "node:crypto";
-import {
-	chmodSync,
-	closeSync,
-	existsSync,
-	fsyncSync,
-	lstatSync,
-	mkdirSync,
-	openSync,
-	readdirSync,
-	readFileSync,
-	readSync,
-	realpathSync,
-	renameSync,
-	rmSync,
-	statSync,
-} from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { BackupError } from "./backup-error";
+import { fsyncFile, fsyncPath, placeFile, sha256File } from "./backup-files";
 import { refuseSecretHardLink, secretInodes, treeBytes } from "./backup-tree";
-import { parseStampFields, parseStampTs, writeAtomic0600 } from "./stamp";
+import { readStampFields, writeAtomic0600 } from "./stamp";
+
+export { fsyncPath, sha256File };
 
 /** Daily backup files live at `<home>/backups/jabbu-YYYYMMDD-HHMMSS.db`; the stamp sits next to them. */
 export const BACKUP_FILE_PATTERN = /^jabbu-\d{8}-\d{6}\.db$/;
 /** Daily bundle files live next to the db snapshots with the same timestamp: `jabbu-bundle-YYYYMMDD-HHMMSS.tar.gz`. */
 export const BUNDLE_FILE_PATTERN = /^jabbu-bundle-\d{8}-\d{6}\.tar\.gz$/;
+export const PRE_RESTORE_PATTERN = /^pre-restore-\d{8}-\d{6}(-\d+)?$/; // `backups/pre-restore-<stamp>` generations
+/** How many `pre-restore-*` generations pruning keeps (newest first). */
+export const PRE_RESTORE_KEEP = 5;
 export const STAMP_FILE = "last-backup.ok";
 export const DEFAULT_KEEP = 14;
 /**
@@ -78,46 +68,6 @@ function pad(n: number): string {
 /** Local-time stamp like `20261023-043000`, so file names sort chronologically. */
 export function backupStamp(date: Date): string {
 	return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
-}
-
-/** Bytes per readSync chunk when hashing a backup file: RAM stays at this size regardless of file size. */
-const HASH_CHUNK_BYTES = 1024 * 1024;
-
-export function sha256File(path: string): string {
-	const hash = createHash("sha256");
-	const buf = Buffer.alloc(HASH_CHUNK_BYTES);
-	const fd = openSync(path, "r");
-	try {
-		let position = 0;
-		for (;;) {
-			const read = readSync(fd, buf, 0, HASH_CHUNK_BYTES, position);
-			if (read === 0) break;
-			hash.update(read === HASH_CHUNK_BYTES ? buf : buf.subarray(0, read));
-			position += read;
-		}
-	} finally {
-		closeSync(fd);
-	}
-	return hash.digest("hex");
-}
-
-function fsyncFile(path: string): void {
-	const fd = openSync(path, "r+");
-	try {
-		fsyncSync(fd);
-	} finally {
-		closeSync(fd);
-	}
-}
-
-/** fsync through a read-only handle: works for a directory and for a file alike. */
-export function fsyncPath(path: string): void {
-	const fd = openSync(path, "r");
-	try {
-		fsyncSync(fd);
-	} finally {
-		closeSync(fd);
-	}
 }
 
 /** Atomic 0600 write: temp file + rename, so a half-written stamp is never observable. */
@@ -267,8 +217,8 @@ function createPendingBundle(
  *
  * The snapshot is made with SQLite `VACUUM INTO` from a read-only connection, so the live WAL/SHM sidecars are never
  * copied and the daemon does not have to be involved (or even running). The copy is written to a temp name, checked
- * with `PRAGMA quick_check`, and only then renamed into place - a failed backup never leaves a newest-mtime file
- * behind that a freshness check could mistake for a good one. The bundle is built and listed before either rename,
+ * with `PRAGMA quick_check`, and only then linked into place - a failed backup never leaves a newest-mtime file
+ * behind that a freshness check could mistake for a good one. The bundle is built and listed before either link,
  * so a bundle failure leaves no partial backup at all. The success stamp (`last-backup.ok`, including the bundle's
  * name and sha256) is written last, and pruning runs only after the new backup is on disk. `skipBundle` makes and
  * verifies the db snapshot alone and writes no stamp.
@@ -282,12 +232,9 @@ export function runBackup(options: BackupOptions): BackupResult {
 
 	const backupsDir = join(homeDir, "backups");
 	// A file or dangling link in the directory's place would die in mkdir with a raw EEXIST.
-	if (
-		!statSync(backupsDir, { throwIfNoEntry: false })?.isDirectory() &&
-		lstatSync(backupsDir, { throwIfNoEntry: false })
-	) {
+	const backupsStat = statSync(backupsDir, { throwIfNoEntry: false });
+	if (!backupsStat?.isDirectory() && lstatSync(backupsDir, { throwIfNoEntry: false }) !== undefined)
 		throw new BackupError("backups_not_a_directory", backupsDir);
-	}
 	mkdirSync(backupsDir, { recursive: true, mode: 0o700 });
 
 	const now = options.now ?? new Date();
@@ -297,6 +244,9 @@ export function runBackup(options: BackupOptions): BackupResult {
 	const tmp = `${target}.tmp-${crypto.randomUUID()}`;
 
 	let bundle: PendingBundle | undefined;
+	// Targets this run linked into place: only those are this run's to remove on failure.
+	let placedDb = false;
+	let placedBundle = false;
 	try {
 		const source = new Database(dbPath, { readonly: true, strict: true });
 		try {
@@ -312,14 +262,13 @@ export function runBackup(options: BackupOptions): BackupResult {
 		chmodSync(tmp, 0o600);
 		fsyncFile(tmp);
 
-		const sidecar = ["-wal", "-shm"].map((suffix) => `${tmp}${suffix}`).find((path) => existsSync(path));
+		const sidecar = ["-wal", "-shm", "-journal"].map((suffix) => `${tmp}${suffix}`).find((path) => existsSync(path));
 		if (sidecar !== undefined) throw new BackupError("not_self_contained", sidecar);
 
 		const copy = new Database(tmp, { readonly: true, strict: true });
 		let check: string;
 		try {
-			const row = copy.query("PRAGMA quick_check").get() as { quick_check?: string } | undefined;
-			check = row?.quick_check ?? "";
+			check = (copy.query("PRAGMA quick_check").get() as { quick_check?: string } | undefined)?.quick_check ?? "";
 		} finally {
 			copy.close();
 		}
@@ -335,22 +284,30 @@ export function runBackup(options: BackupOptions): BackupResult {
 						options.maxBundleBytes ?? DEFAULT_MAX_BUNDLE_BYTES,
 						options.tarBin ?? "tar",
 					);
-		renameSync(tmp, target);
-		if (bundle !== undefined) renameSync(bundle.tmp, bundle.target);
+		placeFile(tmp, target);
+		placedDb = true;
+		if (bundle !== undefined) {
+			placeFile(bundle.tmp, bundle.target);
+			placedBundle = true;
+		}
 		fsyncPath(backupsDir);
 	} catch (error) {
 		rmSync(tmp, { force: true });
 		rmSync(`${tmp}-wal`, { force: true });
 		rmSync(`${tmp}-shm`, { force: true });
+		rmSync(`${tmp}-journal`, { force: true });
 		if (bundle !== undefined) rmSync(bundle.tmp, { force: true });
-		// The db rename may already have landed when a later step (the bundle rename) failed: a newest-mtime file
-		// behind would fake a good backup for the freshness check, so it goes too. Both targets were checked absent
-		// before the run, so deleting them cannot destroy a previous good backup.
-		rmSync(target, { force: true });
-		if (bundle !== undefined) rmSync(bundle.target, { force: true });
+		// A placed target without its bundle or stamp is a newest-mtime file that would fake a good backup, so
+		// this run's own placed files go too — but never a target another run placed.
+		if (placedDb) rmSync(target, { force: true });
+		if (bundle !== undefined && placedBundle) rmSync(bundle.target, { force: true });
 		throw error;
 	}
 
+	// A concurrent run can no longer delete this run's placed targets, but a prune (or an operator) still could:
+	// a vanished target is a BackupError, never a raw ENOENT, and no stamp is written for a missing file.
+	if (!existsSync(target) || (bundle !== undefined && !existsSync(bundle.target)))
+		throw new BackupError("backup_vanished", target);
 	const bytes = statSync(target).size;
 	const sha256 = sha256File(target);
 	const bundleBytes = bundle === undefined ? undefined : statSync(bundle.target).size;
@@ -359,16 +316,16 @@ export function runBackup(options: BackupOptions): BackupResult {
 	let stampPath: string | undefined;
 	if (options.skipBundle !== true) {
 		try {
+			const bundlePart =
+				bundle === undefined ? "" : ` bundle=${bundleName} bundle_bytes=${bundleBytes} bundle_sha256=${bundleSha256}`;
 			stampPath = writeStampAtomic(
 				backupsDir,
-				`ts=${now.toISOString()} file=${target.split("/").pop()} bytes=${bytes} sha256=${sha256} integrity=ok check=quick_check${
-					bundle === undefined ? "" : ` bundle=${bundleName} bundle_bytes=${bundleBytes} bundle_sha256=${bundleSha256}`
-				}\n`,
+				`ts=${now.toISOString()} file=${target.split("/").pop()} bytes=${bytes} sha256=${sha256} integrity=ok check=quick_check${bundlePart}\n`,
 			);
 		} catch (error) {
-			// Both targets were checked absent before the run: without their stamp they are leftovers, not a backup.
-			rmSync(target, { force: true });
-			if (bundle !== undefined) rmSync(bundle.target, { force: true });
+			// Without their stamp only this run's own placed files are leftovers, never another run's backup.
+			if (placedDb) rmSync(target, { force: true });
+			if (bundle !== undefined && placedBundle) rmSync(bundle.target, { force: true });
 			throw error;
 		}
 	}
@@ -407,25 +364,21 @@ export function retentionDoomed(
 	protect: readonly string[],
 	pattern: RegExp,
 ): string[] {
-	const daily = names
-		.filter((name) => pattern.test(name))
-		.sort()
-		.reverse();
+	const daily = names.filter((name) => pattern.test(name));
+	daily.sort().reverse();
 	const dayOf = (name: string) => name.match(/(\d{8})-\d{6}/)?.[1] ?? "";
 	const baseDays = new Set(protect.filter((name) => pattern.test(name)).map(dayOf));
 	if (baseDays.size === 0 && daily[0] !== undefined) baseDays.add(dayOf(daily[0]));
 	const otherDays = [...new Set(daily.map(dayOf))].filter((day) => !baseDays.has(day));
 	const keptDays = new Set(otherDays.slice(0, Math.max(0, keep - baseDays.size)));
-	const doomed: string[] = [];
-	for (const name of daily) {
+	// A protected name's day is a base day, so protect is never doomed; daily is newest-first, so the first name
+	// seen of a kept day is its latest.
+	return daily.filter((name) => {
 		const day = dayOf(name);
-		// a protected name's day is a base day, so protect is never doomed
-		if (baseDays.has(day)) continue;
-		// daily is newest-first, so the first name seen of a kept day is its latest
-		if (keptDays.delete(day)) continue;
-		doomed.push(name);
-	}
-	return doomed;
+		if (baseDays.has(day)) return false;
+		if (keptDays.delete(day)) return false;
+		return true;
+	});
 }
 
 /**
@@ -435,21 +388,26 @@ export function retentionDoomed(
  */
 export function pruneBackups(backupsDir: string, keep: number, protect: string | readonly string[]): string[] {
 	const guarded = (typeof protect === "string" ? [protect] : protect).map((path) => basename(path));
-	const names = readdirSync(backupsDir, { withFileTypes: true })
-		.filter((e) => e.isFile())
-		.map((e) => e.name);
+	const entries = readdirSync(backupsDir, { withFileTypes: true });
+	const names = entries.filter((e) => e.isFile()).map((e) => e.name);
 	const removed: string[] = [];
-	for (const kind of [BACKUP_FILE_PATTERN, BUNDLE_FILE_PATTERN]) {
-		for (const name of retentionDoomed(names, keep, guarded, kind)) {
-			const path = join(backupsDir, name);
-			try {
-				rmSync(path, { force: true });
-				removed.push(path);
-			} catch {
-				// retention is best effort: the new backup is already verified and stamped
-			}
+	const remove = (path: string): void => {
+		try {
+			rmSync(path, { recursive: true, force: true });
+			removed.push(path);
+		} catch {
+			// retention is best effort: the new backup is already verified and stamped
 		}
-	}
+	};
+	for (const kind of [BACKUP_FILE_PATTERN, BUNDLE_FILE_PATTERN])
+		for (const name of retentionDoomed(names, keep, guarded, kind)) remove(join(backupsDir, name));
+	// `pre-restore-*` generations are directories, so the file retention above never sees them: keep the newest few.
+	const preRestore = entries
+		.filter((e) => e.isDirectory() && PRE_RESTORE_PATTERN.test(e.name))
+		.map((e) => e.name)
+		.sort()
+		.reverse();
+	for (const name of preRestore.slice(PRE_RESTORE_KEEP)) remove(join(backupsDir, name));
 	return removed;
 }
 
@@ -472,18 +430,9 @@ function isWithin(child: string, parent: string): boolean {
 
 /** Reads the success stamp written by `runBackup`; `undefined` when it does not exist or is unreadable. */
 export function readStamp(backupsDir: string, name: string = STAMP_FILE): StampInfo | undefined {
-	const stampPath = join(backupsDir, name);
-	let text: string;
-	try {
-		// A FIFO in the stamp's place would block the read forever.
-		if (!statSync(stampPath).isFile()) return undefined;
-		text = readFileSync(stampPath, "utf8");
-	} catch {
-		return undefined;
-	}
-	const fields = parseStampFields(text);
-	const ts = parseStampTs(fields);
-	if (ts === undefined) return undefined;
+	const stamp = readStampFields(join(backupsDir, name));
+	if (stamp === undefined) return undefined;
+	const { fields, ts } = stamp;
 	return {
 		ts,
 		file: fields.get("file"),

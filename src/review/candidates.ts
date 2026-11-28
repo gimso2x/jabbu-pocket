@@ -1,31 +1,18 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import type { Logger } from "../log";
 import { redact } from "../redact";
+import { type CandidateKind, compactLedger, DAY_MS, type LedgerEvent } from "./ledger";
 
 /**
  * Improvement-candidate ledger: the self-retro appends one `seen` line per problem to
  * `<workspace>/candidates.jsonl`; the daemon folds it deterministically (no model call), and a problem seen on
  * `minDays` distinct days inside the window becomes a candidate — a #log line in `log` mode, an owner approval card in
  * `card` mode. Approval only registers an experiment skeleton in experiments.md; the fix itself is done separately.
+ * Each pass compacts the ledger first (`compactLedger` in `./ledger.ts`): the file is append-only, so
+ * without pruning every 5-minute sweep would re-read history that can never become due again.
  */
 
-export type CandidateKind = "rule" | "fix" | "persona";
 export type CandidateStatus = "open" | "proposed" | "approved" | "rejected";
-
-export type LedgerEvent =
-	| {
-			v: 1;
-			ts: string;
-			key: string;
-			event: "seen";
-			day: string;
-			kind: CandidateKind;
-			evidence: string;
-			summary: string;
-	  }
-	| { v: 1; ts: string; key: string; event: "proposed"; via: "log" | "card"; ref?: string }
-	| { v: 1; ts: string; key: string; event: "approved"; experiment: string }
-	| { v: 1; ts: string; key: string; event: "rejected" };
 
 export interface CandidatesSettings {
 	enabled: boolean;
@@ -65,61 +52,6 @@ export interface Candidate {
 	lastRejectedAt?: number;
 }
 
-const DAY_MS = 86_400_000;
-const KEY = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
-const KINDS: Record<string, true> = { rule: true, fix: true, persona: true };
-
-const str = (value: unknown): value is string => typeof value === "string";
-
-/** One line to an event, or undefined for anything malformed (wrong `v`, unknown event, missing field). */
-function parseLine(line: string): LedgerEvent | undefined {
-	let raw: unknown;
-	try {
-		raw = JSON.parse(line);
-	} catch {
-		return undefined;
-	}
-	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
-	const r = raw as Record<string, unknown>;
-	if (r.v !== 1 || !str(r.ts) || Number.isNaN(Date.parse(r.ts)) || !str(r.key) || !KEY.test(r.key)) return undefined;
-	const base = { v: 1 as const, ts: r.ts, key: r.key };
-	switch (r.event) {
-		case "seen":
-			if (!str(r.day) || !DAY.test(r.day) || Number.isNaN(Date.parse(`${r.day}T00:00:00Z`))) return undefined;
-			if (!str(r.kind) || KINDS[r.kind] !== true || !str(r.summary)) return undefined;
-			if (r.evidence !== undefined && !str(r.evidence)) return undefined;
-			return {
-				...base,
-				event: "seen",
-				day: r.day,
-				kind: r.kind as CandidateKind,
-				evidence: r.evidence ?? "",
-				summary: r.summary,
-			};
-		case "proposed":
-			if (r.via !== "log" && r.via !== "card") return undefined;
-			return { ...base, event: "proposed", via: r.via, ...(str(r.ref) ? { ref: r.ref } : {}) };
-		case "approved":
-			if (!str(r.experiment)) return undefined;
-			return { ...base, event: "approved", experiment: r.experiment };
-		case "rejected":
-			return { ...base, event: "rejected" };
-		default:
-			return undefined;
-	}
-}
-
-/** The ledger text to events in file order; blank, broken and other-version lines are skipped, never thrown. */
-export function parseLedger(text: string): LedgerEvent[] {
-	const events: LedgerEvent[] = [];
-	for (const line of text.split("\n")) {
-		const event = line.trim() === "" ? undefined : parseLine(line);
-		if (event !== undefined) events.push(event);
-	}
-	return events;
-}
-
 /**
  * Folds events (file order) per key. Only `seen` days inside `now − windowDays` count, a day once. `approved` and
  * `rejected` are not undone by a later `seen`; `approved` is final, `rejected` can be proposed again (`dueCandidates`
@@ -156,11 +88,15 @@ export function foldCandidates(
 				cand.kind = event.kind;
 				cand.summary = event.summary;
 				cand.evidence = event.evidence;
-				if (Date.parse(`${event.day}T00:00:00Z`) >= cutoff) cand.daySet.add(event.day);
+				// A day after today never counts toward minDays (one day of clock-skew allowance).
+				if (Date.parse(`${event.day}T00:00:00Z`) >= cutoff && Date.parse(`${event.day}T00:00:00Z`) <= now + DAY_MS)
+					cand.daySet.add(event.day);
 				break;
 			case "proposed":
-				cand.status = "proposed";
-				cand.lastProposedAt = at;
+			case "failed":
+				// A card request that threw never showed the card, so `failed` reopens the candidate (no snooze).
+				cand.status = event.event === "failed" ? "open" : "proposed";
+				cand.lastProposedAt = event.event === "failed" ? undefined : at;
 				break;
 			case "approved":
 				cand.status = "approved";
@@ -172,14 +108,12 @@ export function foldCandidates(
 				break;
 		}
 	}
-	const out: Candidate[] = [];
-	for (const { daySet, hasSeen, ...cand } of byKey.values()) {
-		if (!hasSeen) continue;
+	return [...byKey.values()].flatMap(({ daySet, hasSeen, ...cand }) => {
+		if (!hasSeen) return [];
 		cand.days = [...daySet].sort();
 		cand.distinctDays = cand.days.length;
-		out.push(cand);
-	}
-	return out;
+		return [cand];
+	});
 }
 
 /**
@@ -296,26 +230,27 @@ export interface CandidateGate {
 
 /**
  * One pass: gates, fold, due, then a #log line (`log` mode) or approval cards (`card` mode, all awaited). Returns the
- * keys raised. A card's `proposed` line is written before it is shown, so a timeout leaves the ledger as it was.
+ * keys raised. A card's `proposed` line is written before it is shown, so a timeout leaves the ledger as it was; a card request that throws instead writes `failed`, reopening the candidate at once.
  */
 export async function runCandidateProposals(deps: CandidateRunDeps, gate: CandidateGate): Promise<string[]> {
 	const { settings, log } = deps;
 	if (!settings.enabled || gate.frozen || gate.draining || gate.openCards > 0) return [];
 	if (!existsSync(deps.ledgerPath)) return [];
 	const now = deps.now();
-	const due = dueCandidates(
-		foldCandidates(parseLedger(readFileSync(deps.ledgerPath, "utf8")), now, settings),
-		settings,
-		now,
-	);
+	const events = compactLedger(deps.ledgerPath, now, settings, log);
+	const due = dueCandidates(foldCandidates(events, now, settings), settings, now);
 	if (due.length === 0) return [];
 	const ts = (): string => new Date(deps.now()).toISOString();
 
 	if (settings.mode === "log") {
 		for (const cand of due) {
-			await deps.postLog(buildCandidateNote(cand));
-			appendEvent(deps.ledgerPath, { v: 1, ts: ts(), key: cand.key, event: "proposed", via: "log" });
-			log.info("candidate_proposed", { key: cand.key, via: "log", days: cand.distinctDays });
+			try {
+				await deps.postLog(buildCandidateNote(cand));
+				appendEvent(deps.ledgerPath, { v: 1, ts: ts(), key: cand.key, event: "proposed", via: "log" });
+				log.info("candidate_proposed", { key: cand.key, via: "log", days: cand.distinctDays });
+			} catch (error) {
+				log.warn("candidate_post_failed", { key: cand.key, error: String(error) });
+			}
 		}
 		return due.map((cand) => cand.key);
 	}
@@ -325,7 +260,7 @@ export async function runCandidateProposals(deps: CandidateRunDeps, gate: Candid
 		log.warn("candidate_card_unroutable", { keys: due.map((cand) => cand.key).join(",") });
 		return [];
 	}
-	await Promise.all(
+	await Promise.allSettled(
 		due.map(async (cand) => {
 			appendEvent(deps.ledgerPath, { v: 1, ts: ts(), key: cand.key, event: "proposed", via: "card" });
 			log.info("candidate_proposed", { key: cand.key, via: "card", days: cand.distinctDays });
@@ -336,10 +271,17 @@ export async function runCandidateProposals(deps: CandidateRunDeps, gate: Candid
 				);
 			} catch (error) {
 				log.warn("candidate_card_failed", { key: cand.key, error: String(error) });
+				appendEvent(deps.ledgerPath, { v: 1, ts: ts(), key: cand.key, event: "failed" });
 				return;
 			}
 			if (verdict === "approved") {
-				const experiment = appendExperiment(deps.experimentsPath, cand, deps.now(), deps.timezone);
+				let experiment: string;
+				try {
+					experiment = appendExperiment(deps.experimentsPath, cand, deps.now(), deps.timezone);
+				} catch (error) {
+					log.warn("candidate_experiment_failed", { key: cand.key, error: String(error) });
+					experiment = "unrecorded";
+				}
 				appendEvent(deps.ledgerPath, { v: 1, ts: ts(), key: cand.key, event: "approved", experiment });
 				log.info("candidate_approved", { key: cand.key, experiment });
 			} else if (verdict === "denied") {

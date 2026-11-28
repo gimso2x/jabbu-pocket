@@ -87,10 +87,7 @@ export interface ApplyOptions {
 	 * first home's apply owns the shared checkout). Absent: the code rollback is on.
 	 */
 	codeRollbackOff?: string;
-	/**
-	 * How the code goes back (config `apply.codeRollback`, which the CLI always passes; its default is `detach`).
-	 * Absent: `push`, the behaviour from before the setting existed.
-	 */
+	/** How the code goes back (config `apply.codeRollback`, which the CLI always passes; its default is `detach`); absent: `push`. */
 	codeRollback?: CodeRollbackMode;
 	/** `--clear-rollback`: the detach journal is removed first, then the ordinary checks run. */
 	clearRollback?: boolean;
@@ -159,6 +156,8 @@ export interface ApplyDeps {
 	 * whose recorded boot id is not this boot's.
 	 */
 	isAlive: (pid: number) => boolean;
+	/** Start time of a process (ms), for the apply lock's recorded start check; absent: the real `/proc` read. */
+	processStartedAt?: (pid: number) => number | undefined;
 	isExecutable: (path: string) => boolean;
 	log: (line: string) => void;
 	/**
@@ -289,6 +288,7 @@ export interface ApplyReceipt {
 	doctor: { code: number; failed: string[] } | undefined;
 	report: { origin: string; thread: string | undefined; ok: boolean; detail: string } | undefined;
 	receiptPath: string;
+	receiptWriteFailed?: string; // the receipt file could not be written; the outcome still stands
 }
 
 export interface ApplyOutcome {
@@ -305,9 +305,8 @@ export function receiptPathFor(homeDir: string, stamp: string): string {
 /** PATH directories a systemd user unit lacks; `~/.local/bin` and `~/.bun/bin` come first. */
 export function applyPathEnv(env: Record<string, string | undefined>): string {
 	const home = env.HOME ?? homedir();
-	return [join(home, ".local", "bin"), join(home, ".bun", "bin"), ...(env.PATH ? env.PATH.split(delimiter) : [])].join(
-		delimiter,
-	);
+	const inherited = env.PATH ? env.PATH.split(delimiter) : [];
+	return [join(home, ".local", "bin"), join(home, ".bun", "bin"), ...inherited].join(delimiter);
 }
 
 /** First executable `bun` along the prepended PATH. */
@@ -567,10 +566,14 @@ export async function checkCheckout(
 		result.checkout = `detached@${current} (--allow-detached)`;
 	} else if (branch !== "main") skipReasons.push(`checkout is on branch "${branch || "(detached)"}", not main`);
 	else if (!onMain) skipReasons.push("HEAD differs from main");
-	const dirty = await git("status", "--porcelain", "--", "src");
+	// The deps hash covers package.json + bun.lock too; split without trimming (it eats the first line's `XY ` prefix).
+	const dirty = await git("status", "--porcelain", "--", "src", "package.json", "bun.lock");
+	const paths = dirty.stdout.split("\n").flatMap((line) => (line.trim() === "" ? [] : [line.slice(3)]));
+	const srcFiles = paths.filter((path) => path.startsWith("src/")).length;
+	const depFiles = paths.filter((path) => !path.startsWith("src/"));
 	if (dirty.code !== 0) skipReasons.push(`git status failed: ${dirty.stderr.trim()}`);
-	else if (dirty.stdout.trim() !== "")
-		skipReasons.push(`uncommitted changes under src: ${dirty.stdout.trim().split("\n").length} file(s)`);
+	else if (srcFiles > 0) skipReasons.push(`uncommitted changes under src: ${srcFiles} file(s)`);
+	if (dirty.code === 0 && depFiles.length > 0) skipReasons.push(`uncommitted changes to ${depFiles.join(", ")}`);
 	return result;
 }
 
@@ -636,10 +639,10 @@ function shellPathArg(path: string): string {
 
 /**
  * Applies a merged change to the running daemon in one auditable pass: precheck → backup (db + config copy) →
- * drain → restart → wait for a fresh daemon and its chat transports → record gates/doctor → roll back config and restart once on failure.
- * When that restart fails too, the code goes back once to `head.last-good` (`apply.codeRollback`: a revert commit on
- * main, pushed, or a detached checkout with main untouched) with one more restart; otherwise (`off`, or no safe
- * target) the receipt carries the previous HEAD and the revert command.
+ * drain → restart → wait for a fresh daemon and its transports → record gates/doctor → roll back config and restart
+ * once on failure. A failed restart goes back once to `head.last-good` (`apply.codeRollback`: a revert commit on
+ * main, pushed, or a detached checkout with main untouched) plus one restart; otherwise (`off`, no safe target) the
+ * receipt carries the previous HEAD and the revert command.
  */
 async function applyUnderLock(
 	options: ApplyOptions & { stamp: string },
@@ -687,10 +690,16 @@ async function applyUnderLock(
 		return result.ok;
 	};
 
+	// A receipt that cannot be written (disk full, read-only home) must not fail the apply it records.
 	const writeReceipt = (): void => {
 		receipt.finishedAt = new Date(deps.now()).toISOString();
-		mkdirSync(join(homeDir, "logs"), { recursive: true, mode: 0o700 });
-		writeAtomic0600(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`);
+		try {
+			mkdirSync(join(homeDir, "logs"), { recursive: true, mode: 0o700 });
+			writeAtomic0600(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`);
+		} catch (error) {
+			receipt.receiptWriteFailed = msg(error);
+			deps.log(`apply receipt write failed ${receiptPath}: ${msg(error)}`);
+		}
 	};
 
 	// A test asks the environment to kill this process at a point (`JABBU_TEST_HOOKS=1` + `JABBU_TEST_CRASH_AT`);
@@ -1178,10 +1187,8 @@ async function applyUnderLock(
 			details.push(`${AUTOLAND_HOLD_FILE} write failed: ${msg(error)}`);
 		}
 		const installed = await installDeps();
-		if (!installed.ok)
-			return failed(
-				`${installed.detail}\nnot restarted; by hand: cd ${shellPathArg(repoDir)} && bun install --frozen-lockfile && systemctl --user restart ${unit}`,
-			);
+		const byHand = `cd ${shellPathArg(repoDir)} && bun install --frozen-lockfile && systemctl --user restart ${unit}`;
+		if (!installed.ok) return failed(`${installed.detail}\nnot restarted; by hand: ${byHand}`);
 		details.push(installed.detail);
 		// A migrated ledger would make the rolled-back code exit on `newer_schema`: restore the snapshot first.
 		const restoredDb = await restoreLedgerForRollback(deps, { homeDir, repoDir, unit }, receipt.backupFile);
