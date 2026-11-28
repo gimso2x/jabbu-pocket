@@ -27,11 +27,9 @@ export class SocketConnectionState {
 	}
 
 	on(event: "connected" | "reconnecting" | "error", now: number): void {
-		if (event === "connected") {
-			if (this.#state !== "up") {
-				this.#state = "up";
-				this.#since = now;
-			}
+		if (event === "connected" && this.#state !== "up") {
+			this.#state = "up";
+			this.#since = now;
 		} else if (event === "reconnecting" && this.#state === "up") {
 			this.#state = "down";
 			this.#since = now;
@@ -155,9 +153,7 @@ export abstract class SocketBase<TFirst = void> {
 	}
 
 	protected resolveFirst(value: TFirst): void {
-		const first = this.#first;
-		this.#first = undefined;
-		first?.resolve(value);
+		this.takeFirst()?.resolve(value);
 	}
 
 	/**
@@ -182,7 +178,11 @@ export abstract class SocketBase<TFirst = void> {
 		this.#generation++;
 		this.closeSocket(closeCode);
 		this.setDown();
-		this.#onReconnect?.(reason);
+		try {
+			this.#onReconnect?.(reason);
+		} catch (err) {
+			this.report(err);
+		}
 	}
 
 	protected scheduleConnect(delayMs: number): void {

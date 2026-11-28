@@ -342,13 +342,13 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 				this.#sessionId = d.session_id;
 				this.#resumeUrl = d.resume_gateway_url;
 				this.#up();
-				this.#opts.onReady?.({ resumed: false });
+				this.#run(() => this.#opts.onReady?.({ resumed: false }));
 				this.resolveFirst({ botUserId: user.id, applicationId: application.id });
 				return;
 			}
 			case "RESUMED":
 				this.#up();
-				this.#opts.onReady?.({ resumed: true });
+				this.#run(() => this.#opts.onReady?.({ resumed: true }));
 				return;
 			// Handlers start in arrival order; each runs on its own so a slow one does not hold the socket.
 			case "MESSAGE_CREATE":
@@ -414,7 +414,7 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 			const first = this.takeFirst();
 			this.stop();
 			first?.reject(error);
-			this.#opts.onFatal?.(error);
+			this.#run(() => this.#opts.onFatal?.(error));
 			return;
 		}
 		this.#reconnect(`closed ${code}`, {
