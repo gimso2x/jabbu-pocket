@@ -31,7 +31,7 @@ afterEach(() => {
 
 const roots = (title: string) =>
 	h.transport.calls.filter((call) => call.method === "createMessage" && call.content === `🔄 ${title}`);
-const archives = () => h.transport.calls.filter((call) => call.method === "archiveThread");
+const archives = () => h.transport.calls.filter((call) => call.method === "patchChannel" && call.archived === true);
 
 /** A harness whose lane omp has no commands loaded: a `super-plan` start is refused at launch. */
 function refusingHarness(extra: Parameters<typeof laneHarness>[1] = {}): LaneHarness {
@@ -186,12 +186,19 @@ describe("thread archive of a failed start", () => {
 		await h.settle();
 		expect(h.store.getLane(lane.name)?.status).toBe("closed");
 		const rootId = lane.threadRef.split(":")[1];
-		expect(archives()).toEqual([expect.objectContaining({ method: "archiveThread", threadId: rootId })]);
+		expect(archives()).toEqual([
+			expect.objectContaining({ method: "patchChannel", channelId: rootId, archived: true }),
+		]);
 	});
 
 	test("an archive that throws leaves the lane closed", async () => {
 		h = refusingHarness();
-		h.transport.failNext.archiveThread = [new Error("archive down")];
+		// Renames and archives share one Discord PATCH: fail only the archived call.
+		const patchChannel = h.transport.patchChannel.bind(h.transport);
+		h.transport.patchChannel = async (args) => {
+			await patchChannel(args);
+			if (args.archived === true) throw new Error("archive down");
+		};
 		const lane = await launchRefusedStart("archive-throws");
 		await h.settle();
 		expect(h.store.getLane(lane.name)?.status).toBe("closed");

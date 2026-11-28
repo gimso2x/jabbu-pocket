@@ -8,6 +8,7 @@ import type { JabbuConfig } from "../src/config";
 import { Daemon } from "../src/daemon/daemon";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
+import { titledThreadName } from "../src/discord/thread-status";
 import { DiscordCallError } from "../src/discord/transport";
 import { laneDiscardActionId, laneMergeActionId, lanePauseActionId, laneResumeActionId } from "../src/lanes/card";
 import { PROGRESS_INTERVAL_MS } from "../src/lanes/manager-constants";
@@ -103,6 +104,9 @@ const creates = (discord: WaitingDiscordTransport, match: (call: Create) => bool
 const edits = (discord: WaitingDiscordTransport, match: (call: Edit) => boolean): Edit[] =>
 	discord.calls.filter((call): call is Edit => call.method === "editMessage" && match(call));
 
+const renames = (discord: WaitingDiscordTransport): string[] =>
+	discord.calls.flatMap((call) => (call.method === "patchChannel" && call.name !== undefined ? [call.name] : []));
+
 const customIds = (components: unknown): string[] =>
 	((components as Array<{ components: Array<{ custom_id: string }> }> | undefined) ?? []).flatMap((row) =>
 		row.components.map((button) => button.custom_id),
@@ -184,7 +188,7 @@ describe("a lane started from a Discord server channel", () => {
 			method: "startThread",
 			channelId: CH,
 			messageId: root.id,
-			name: "d-lane",
+			name: "[working] d-lane",
 		});
 		const status = creates(discord, (call) => (call.content ?? "").startsWith("⏳ d-lane"))[0];
 		expect(status?.channelId).toBe(root.id);
@@ -223,9 +227,12 @@ describe("a lane started from a Discord server channel", () => {
 		await discord.waitForPosts((text) => text.includes("멈췄습니다"));
 		expect(daemon.store.getLane("t-lane")?.status).toBe("paused");
 		expect(creates(discord, (call) => (call.content ?? "").includes("멈췄습니다"))[0]?.channelId).toBe(thread);
+		// The thread name carries the state word: waiting while the owner holds it, working again after 계속.
+		await discord.waitForCall((call) => call.method === "patchChannel" && call.name === "[waiting] t-lane");
 		await ownerInThread(discord, thread, "계속");
 		await discord.waitForPosts((text) => text.includes("재개했습니다"));
 		expect(daemon.store.getLane("t-lane")?.status).toBe("working");
+		await discord.waitForCall((call) => call.method === "patchChannel" && call.name === "[working] t-lane");
 
 		await ownerInThread(discord, thread, "지금 어디까지 했어?");
 		await discord.waitForPosts((text) => text.includes("ECHO 지금 어디까지 했어?"));
@@ -235,6 +242,7 @@ describe("a lane started from a Discord server channel", () => {
 
 		await claim(daemon, discord, lane, "a.txt");
 		expect(daemon.store.getLane("t-lane")?.status).toBe("closed");
+		expect(renames(discord)).toContain("[done] t-lane");
 		await ownerInThread(discord, thread, "!reopen b.txt도 추가해");
 		await discord.waitForPosts((text) => text.includes("b.txt도 추가해"));
 		expect(daemon.store.getLane("t-lane")?.status).toBe("working");
@@ -463,5 +471,20 @@ describe("a thread Discord refuses", () => {
 		expect(creates(discord, (call) => (call.content ?? "").startsWith("⏳ f-lane"))).toHaveLength(0);
 		expect(readdirSync(dirname(repo)).filter((entry) => entry.startsWith(`${basename(repo)}-l-`))).toEqual([]);
 		expect(git(repo, "branch", "--list", "lane/*")).toBe("");
+	});
+});
+
+describe("thread state words", () => {
+	test("the word replaces whichever word was there and the rest of the name stays", () => {
+		expect(titledThreadName("Fix login", "working")).toBe("[working] Fix login");
+		expect(titledThreadName("[working] Fix login", "done")).toBe("[done] Fix login");
+		expect(titledThreadName("[done] [waiting] x", "working")).toBe("[working] x");
+	});
+
+	test("a name that would be empty is left alone, and a long one is cut after the word", () => {
+		expect(titledThreadName("[done] ", "working")).toBeUndefined();
+		const long = titledThreadName("x".repeat(95), "waiting") ?? "";
+		expect(long).toStartWith("[waiting] ");
+		expect(long.length).toBe(100);
 	});
 });

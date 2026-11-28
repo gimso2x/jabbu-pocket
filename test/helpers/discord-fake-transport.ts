@@ -1,5 +1,6 @@
 import { downloadDiscordAttachment } from "../../src/discord/attachments";
 import { FAKE_ID_BASE } from "../../src/discord/test-transport";
+import type { PatchChannelArgs } from "../../src/discord/thread-status";
 import {
 	type CreateMessageArgs,
 	DiscordCallError,
@@ -31,7 +32,7 @@ export type FakeDiscordCall =
 	| ({ method: "deleteMessage" } & MessageTarget)
 	| ({ method: "addReaction" | "removeReaction" } & ReactionArgs)
 	| ({ method: "startThread"; id: string } & StartThreadArgs)
-	| { method: "archiveThread"; threadId: string }
+	| ({ method: "patchChannel" } & PatchChannelArgs)
 	| ({ method: "pinMessage" } & MessageTarget)
 	| ({ method: "uploadFile"; id: string } & UploadFileArgs)
 	| ({ method: "downloadAttachment" } & DownloadAttachmentArgs)
@@ -136,13 +137,16 @@ export class FakeDiscordTransport implements DiscordTransport {
 			type: PUBLIC_THREAD,
 			parentId: args.channelId,
 			guildId: this.#channels.get(args.channelId)?.guildId,
+			name: args.name,
 		});
 		return { id };
 	}
 
-	async archiveThread(args: { threadId: string }): Promise<void> {
-		this.calls.push({ method: "archiveThread", ...args });
-		this.#maybeFail("archiveThread");
+	async patchChannel(args: PatchChannelArgs): Promise<void> {
+		this.calls.push({ method: "patchChannel", ...args });
+		this.#maybeFail("patchChannel");
+		const info = this.#channels.get(args.channelId);
+		if (info !== undefined && args.name !== undefined) this.#channels.set(args.channelId, { ...info, name: args.name });
 	}
 
 	async pinMessage(args: MessageTarget): Promise<void> {

@@ -56,6 +56,8 @@ export interface ChannelPort {
 	openThread?(ref: MessageRef, name: string): Promise<void>;
 	/** Archives the thread of `ref` (Discord: the thread id is `ref.threadId ?? ref.messageId`); absent where there is no such state. */
 	archiveThread?(ref: MessageRef): Promise<void>;
+	/** Puts the lane state word in front of the thread's name, keeping the rest; absent where names carry no such word. */
+	setThreadStatus?(ref: MessageRef, word: "working" | "waiting" | "done"): Promise<void>;
 	/** Cached channel name, topic, and thread name (no network call); absent where the platform has none. */
 	conversationContext?(conversationId: string, threadId?: string): ConversationContext | undefined;
 }
@@ -68,11 +70,9 @@ export interface ConversationContext {
 }
 
 /**
- * Platform-neutral mention inside core text. Formatters that have no port at hand write it; `renderMentions` swaps it
- * for the port's own mention syntax right before the post.
+ * Platform-neutral mention inside core text; `renderMentions` swaps it for the port's own syntax right before a post.
  */
 export const mentionToken = (userId: string): string => `{{mention:${userId}}}`;
-
 const MENTION_TOKEN = /\{\{mention:([^{}\s]+)\}\}/g;
 
 export const renderMentions = (text: string, port: Pick<ChannelPort, "mentionUser">): string =>

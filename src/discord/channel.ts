@@ -14,6 +14,7 @@ import { type DiscordEmbed, fitEmbed, subtext } from "./card";
 import { buttonRows, componentRows } from "./components";
 import { toDiscordEmoji } from "./emoji";
 import { mrkdwnToDiscord } from "./format";
+import { THREAD_NAME_MAX, threadStatusOf } from "./thread-status";
 import {
 	type AllowedMentions,
 	DiscordCallError,
@@ -30,9 +31,6 @@ export { buttonRows };
 export const THREAD_EXISTS = 160004;
 /** PUBLIC_THREAD: what a thread started from a message in a text channel is. */
 export const PUBLIC_THREAD = 11;
-/** Discord's limit on a thread name. */
-export const THREAD_NAME_MAX = 100;
-
 /** Channel types of threads (announcement, public, private). */
 const THREAD_TYPES: ReadonlySet<number> = new Set([10, 11, 12]);
 /** Channel types of direct messages (DM, group DM). */
@@ -294,8 +292,10 @@ export class DiscordChannel implements ChannelPort {
 
 	/** Archives the thread `ref` names (a lane thread's id is its root message's id). */
 	async archiveThread(ref: MessageRef): Promise<void> {
-		await this.transport.archiveThread({ threadId: ref.threadId ?? ref.messageId });
+		await this.transport.patchChannel({ channelId: ref.threadId ?? ref.messageId, archived: true });
 	}
+
+	readonly setThreadStatus = threadStatusOf(this);
 
 	/** Pins `ref` in its channel. */
 	async pin(ref: MessageRef): Promise<void> {

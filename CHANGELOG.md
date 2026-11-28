@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- 작업 레인: Discord 레인 스레드 이름 앞에 레인 상태 단어를 붙입니다(`[working]`·`[waiting]`·`[done]`). 스레드를 만들 때 `[working]`으로 시작하고, 멈춤·완료 주장·미완료 보고에 `[waiting]`, 닫히면 `[done]`으로 허브가 바꿉니다(이름의 나머지는 그대로). 다른 대화의 스레드를 빌린 레인은 이름을 건드리지 않습니다.
 - `[TASK]`(#204): TASK 카드에 취소 버튼과 2단계 확인 흐름을 추가합니다.
 - 보안·운영(#203): 위임 위험 검사(`handoff-risk`)가 `$'...'` ANSI-C 쿼팅·인용 분할(`r""m`·`s'ec'rets`)·이스케이프(`\/etc`·`\--hard`) 셸 표기 우회를 환원해 차단합니다. `quotaGate.mode`(`"hold"`·`"warn"`) 경보 전용 모드를 더하고, 설치된 스킬의 SHA-256 락파일 생성·검증과 위험 패턴 스캔 CLI(`jabbu-pocket skills lock|verify`)를 추가합니다.
 - Discord(#202): 코드블록 밖 마크다운 표를 모바일 가독성에 맞춰 행별 stacked Markdown으로 변환하고, `!model`·`!thinking`·`!fast`·`!usage-reset`에 드롭다운(SelectMenu) 피커를 추가합니다.
