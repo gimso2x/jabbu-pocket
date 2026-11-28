@@ -1468,6 +1468,10 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 			sync();
 			updateTabSignal();
 		});
+		events.onerror = () => {
+			stale.textContent = "보드 연결이 끊겼어요 · 새로고침해 주세요";
+			stale.hidden = false;
+		};
 	}
 }
 if (typeof window !== "undefined") boot();

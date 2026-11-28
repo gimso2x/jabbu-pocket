@@ -221,10 +221,10 @@ export const TRACE_CLIENT = `function traceController(host) {
 		},
 		/** Every second: running bars and the "now" line move; every fifth, the trace is read again. */
 		tick() {
-			if (id === null || !answer || !answer.ok || !answer.live || document.visibilityState !== "visible") return;
+			if (id === null || document.visibilityState !== "visible") return;
 			ticks += 1;
-			draw();
-			if (ticks % 5 === 0) load();
+			if (answer?.ok && answer.live) draw();
+			if (ticks % 5 === 0 && (answer?.live || !answer || !answer.ok)) load();
 		},
 		/** A key inside the waterfall; true = handled (the page's own keys stay out). */
 		key(event) {

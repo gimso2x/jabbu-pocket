@@ -396,10 +396,10 @@ Discord에서 오너 한 명의 DM·서버 채널 대화를 받습니다 (`init 
   | `botTokenFile` | 봇 토큰 파일, 홈 기준 상대경로(필수, 예: `secrets/discord-bot-token`) |
   | `applicationId` | Application ID(필수) |
   | `guildIds` | 받을 서버 ID 목록(선택, 없으면 봇이 들어간 모든 서버). `reload`로 바로 반영 |
-  | `mentionFreeChannels` | 멘션 없이도 답할 채널 ID 목록(선택). `reload`로 바로 반영 |
+  | `mentionFreeChannels` | 멘션 없이도 답할 채널 ID 목록(선택). 서버 채널 본문의 새 글은 이 목록의 채널이어야 멘션 없이 받습니다(`requireMention`과 무관). `reload`로 바로 반영 |
   | `peerBots` | 피어 봇 목록(선택): `[{"userId": "<snowflake>", "name": "<1~32자>"}]`. 이 봇을 멘션한 그 봇의 서버 채널 글을 요청으로 받습니다(오너 id는 안 됨, 재시작 필요). [피어 봇](#피어-봇)과 [Discord 안내 7절](discord.md#7-피어-봇두-번째-jabbu-pocket) 참고 |
   | `inlineReplyChannels` | 스레드 없이 채널 본문에 답장으로 답할 서버 채널 ID 목록(선택). `이건 따로 빼줘` 같은 요청이면 스레드를 엽니다. `logChannelId`와 같으면 `config_invalid`. 자세한 동작은 [Discord](discord.md) |
-  | `requireMention` | 서버 채널에서 멘션만 받음(선택, 기본 false). `mentionFreeChannels`의 채널과 그 채널에서 이 봇이 아는 스레드는 예외로 멘션 없이 받습니다. `reload`로 바로 반영 |
+  | `requireMention` | 봇이 아는 스레드의 글도 멘션만 받음(선택, 기본 false). 서버 채널 본문의 새 글은 이 값과 상관없이 멘션이나 `mentionFreeChannels`가 있어야 받습니다. false면 봇이 아는 스레드는 어느 채널이든 멘션 없이 받고, true면 `mentionFreeChannels` 채널의 스레드만 멘션 없이 받습니다. `reload`로 바로 반영 |
   | `laneChannelId` | Discord DM에서 요청한 작업 레인을 열 서버 텍스트 채널 ID(선택). 없으면 DM에서는 레인을 열지 않고 그 이유를 답합니다(서버 채널·스레드에서 요청한 레인은 그 채널에 열림) |
   | `logChannelId` | Discord #log 장부로 쓸 서버 텍스트 채널 ID(선택). Discord 대화·레인의 `✅ 완료` 답 사본이 올라가고, 이 채널과 그 스레드의 글은 턴이 되지 않습니다. `escalationChannelId`·`laneChannelId`·`mentionFreeChannels`와 같으면 `config_invalid` |
   | `escalationChannelId` | Discord 요청의 승인 카드를 받을 서버 텍스트 채널 ID(선택). 없으면 요청한 대화에 카드가 뜹니다 |
