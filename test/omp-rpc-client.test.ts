@@ -280,6 +280,78 @@ describe("host tools", () => {
 			await client.stop();
 		}
 	});
+
+	test("an unknown top-level argument is refused when the tool declares additionalProperties false", async () => {
+		const peer = new FakeOmpPeer();
+		const calls: unknown[] = [];
+		const strict: RpcHostTool = {
+			name: "strict",
+			description: "strict",
+			parameters: {
+				type: "object",
+				properties: { x: { type: "string" } },
+				additionalProperties: false,
+			},
+			execute: (params) => {
+				calls.push(params);
+				return `done ${String(params.x)}`;
+			},
+		};
+		const lax: RpcHostTool = {
+			name: "lax",
+			description: "lax",
+			parameters: { type: "object", properties: { x: { type: "string" } } },
+			execute: (params) => {
+				calls.push(params);
+				return `done ${String(params.x)}`;
+			},
+		};
+		const client = await startedClient(peer, { hostTools: [strict, lax] });
+		try {
+			const refused = peer.command((c) => c.type === "host_tool_result" && c.id === "call-strict");
+			peer.push({
+				type: "host_tool_call",
+				id: "call-strict",
+				toolCallId: "tc-1",
+				toolName: "strict",
+				arguments: { x: "a", y: "b" },
+			});
+			expect(await within(refused, 2000, "unknown parameter result")).toEqual({
+				type: "host_tool_result",
+				id: "call-strict",
+				result: {
+					content: [{ type: "text", text: 'unknown parameter "y" for host tool "strict"' }],
+					details: {},
+				},
+				isError: true,
+			});
+			const ok = peer.command((c) => c.type === "host_tool_result" && c.id === "call-strict-ok");
+			peer.push({
+				type: "host_tool_call",
+				id: "call-strict-ok",
+				toolCallId: "tc-2",
+				toolName: "strict",
+				arguments: { x: "a" },
+			});
+			expect(await within(ok, 2000, "declared-only call result")).toMatchObject({
+				result: { content: [{ type: "text", text: "done a" }] },
+			});
+			const laxOk = peer.command((c) => c.type === "host_tool_result" && c.id === "call-lax");
+			peer.push({
+				type: "host_tool_call",
+				id: "call-lax",
+				toolCallId: "tc-3",
+				toolName: "lax",
+				arguments: { x: "a", y: "b" },
+			});
+			expect(await within(laxOk, 2000, "lax call result")).toMatchObject({
+				result: { content: [{ type: "text", text: "done a" }] },
+			});
+			expect(calls).toEqual([{ x: "a" }, { x: "a", y: "b" }]);
+		} finally {
+			await client.stop();
+		}
+	});
 });
 
 describe("session commands", () => {
