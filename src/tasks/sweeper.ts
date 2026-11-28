@@ -981,12 +981,15 @@ export class TaskSweeper {
 			[b, a],
 		];
 		for (const [own, other] of pair) {
-			if (!ledger.recordNotice(own.taskId, `overlap:${other.taskId}:${hash}`)) continue;
+			// Recorded only after the post went out, like `#restated`: a failed post is tried again next sweep.
+			const key = `overlap:${other.taskId}:${hash}`;
+			if (key in ledger.require(own.taskId).notices) continue;
 			log.info("task_overlap", { task: own.taskId, other: other.taskId, paths: shared.length });
-			await this.#post(
+			const posted = await this.#post(
 				own,
 				`⚠️ 파일 겹침: ${a.taskId}와 ${b.taskId}가 ${shown}를 함께 고칩니다. 먼저 끝나는 쪽을 랜딩한 뒤 다른 쪽을 rebase하세요.`,
 			);
+			if (posted) ledger.recordNotice(own.taskId, key);
 		}
 		for (const [own, other] of pair) {
 			const key = `overlapworker:${other.taskId}:${hash}`;
