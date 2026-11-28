@@ -4,7 +4,7 @@ import { basename, join } from "node:path";
 import { BackupError } from "./backup-error";
 import { fsyncFile, fsyncPath, placeFile, sha256File } from "./backup-files";
 import { refuseSecretHardLink, secretInodes, treeBytes } from "./backup-tree";
-import { parseStampFields, parseStampTs, readRegularText, writeAtomic0600 } from "./stamp";
+import { readStampFields, writeAtomic0600 } from "./stamp";
 
 export { fsyncPath, sha256File };
 
@@ -430,16 +430,9 @@ function isWithin(child: string, parent: string): boolean {
 
 /** Reads the success stamp written by `runBackup`; `undefined` when it does not exist or is unreadable. */
 export function readStamp(backupsDir: string, name: string = STAMP_FILE): StampInfo | undefined {
-	let text: string;
-	try {
-		// A FIFO in the stamp's place would block the read forever.
-		text = readRegularText(join(backupsDir, name));
-	} catch {
-		return undefined;
-	}
-	const fields = parseStampFields(text);
-	const ts = parseStampTs(fields);
-	if (ts === undefined) return undefined;
+	const stamp = readStampFields(join(backupsDir, name));
+	if (stamp === undefined) return undefined;
+	const { fields, ts } = stamp;
 	return {
 		ts,
 		file: fields.get("file"),
