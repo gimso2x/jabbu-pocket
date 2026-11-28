@@ -340,6 +340,33 @@ describe("server channel", () => {
 		expect(channel.conversationContext(NEW)).toBeUndefined();
 	});
 
+	test("a GUILD_CREATE snapshot forgets channels and roles deleted while the gateway was down", async () => {
+		const channel = new DiscordChannel(transport, { ownerUserId: OWNER });
+		const OLD = "700000000000000501";
+		const OLDROLE = "900000000000000001";
+		const OTHERROLE = "900000000000000002";
+		await adapter({ channel, requireMention: true });
+		// Seeded the way a live session would: gateway channel and role events.
+		transport.emitChannel({ id: CH, type: 0, guildId: GUILD, name: "배포", topic: "토픽" });
+		transport.emitChannel({ id: OLD, type: 11, parentId: CH, guildId: GUILD, name: "사라진 스레드" });
+		transport.emitRoles([{ id: OLDROLE, tags: { bot_id: BOT } }], GUILD);
+		transport.emitRoles([{ id: OTHERROLE, tags: { bot_id: BOT } }], OTHER_GUILD);
+		expect(channel.conversationContext(CH, OLD)).toEqual({
+			channelName: "배포",
+			topic: "토픽",
+			threadName: "사라진 스레드",
+		});
+		await transport.emitMessage(message(`<@&${OLDROLE}> 역할로 부름`));
+		expect(inbound.map((m) => m.text)).toEqual(["역할로 부름"]);
+		// A new session's GUILD_CREATE lists only the channel that is still there, and no roles.
+		transport.emitGuildSnapshot(GUILD, [CH], []);
+		expect(channel.conversationContext(CH, OLD)).toEqual({ channelName: "배포", topic: "토픽" });
+		// The deleted role no longer addresses the bot; another guild's role survives its snapshot.
+		await transport.emitMessage(message(`<@&${OLDROLE}> 다시 부름`));
+		await transport.emitMessage(message(`<@&${OTHERROLE}> 다른 서버 역할`));
+		expect(inbound.map((m) => m.text)).toEqual(["역할로 부름", "다른 서버 역할"]);
+	});
+
 	test("a thread message warms its parent, so the context names the channel and the thread", async () => {
 		const channel = new DiscordChannel(transport, { ownerUserId: OWNER });
 		const THREAD = "700000000000000501";
