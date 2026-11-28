@@ -16,7 +16,9 @@ import {
 } from "./docs";
 import { migrateTaskSchema, type TaskLandRecord, writeTx } from "./ledger-schema";
 import { BOT_TRANSITIONS, HUMAN_ONLY } from "./ledger-transitions";
-import type { SignalCheck } from "./signals";
+import { objectBroken, parseChecks, parseObject, parseTaskJson, type TaskChecks } from "./task-json";
+
+export type { TaskChecks } from "./task-json";
 
 export const TASK_STATUSES = ["working", "blocked", "review", "done", "cancelled"] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
@@ -74,12 +76,6 @@ export interface TaskRow {
 	docsDir: string;
 	land: TaskLandRecord | null; // the task's own PR landing (`setLand`); null = none or unreadable
 	runtime: "herdr" | "headless"; // where the worker runs (`src/tasks/runtime.ts`), fixed at registration
-}
-
-/** A task's `[check:]` results, bound to the HEAD they ran at: reused only while the worktree is still there. */
-export interface TaskChecks {
-	head: string;
-	results: SignalCheck[];
 }
 
 /** The [TASK] gate's receipts, shaped like a lane's meta: each one is bound to the tip it judged (`sha`). */
@@ -160,36 +156,7 @@ interface TransitionSql {
 	at: number;
 }
 
-/**
- * A row's JSON columns, each on its own: an `acceptance_json` that does not parse to an array reads as `[]`, a
- * `notices_json` that does not parse to a plain object as `{}`, and `broken` names the columns that did so. One
- * damaged row never breaks a read of the others.
- */
-export function parseTaskJson(
-	acceptanceJson: string,
-	noticesJson: string,
-): { acceptance: AcceptanceItem[]; notices: Record<string, number>; broken: string[] } {
-	const parse = (text: string): unknown => {
-		try {
-			return JSON.parse(text);
-		} catch {
-			return undefined;
-		}
-	};
-	const broken: string[] = [];
-	const acceptance = parse(acceptanceJson);
-	if (!Array.isArray(acceptance)) broken.push("acceptance_json");
-	const notices = parse(noticesJson);
-	const plain = typeof notices === "object" && notices !== null && !Array.isArray(notices);
-	if (!plain) broken.push("notices_json");
-	return {
-		acceptance: Array.isArray(acceptance) ? (acceptance as AcceptanceItem[]) : [],
-		notices: plain ? (notices as Record<string, number>) : {},
-		broken,
-	};
-}
-
-/** A task row and the JSON columns that were damaged in the database (read as `[]`/`{}`). */
+/** A task row and the JSON columns that were damaged in the database (read as `[]`/`{}`/`null`). */
 export interface ReadTask {
 	row: TaskRow;
 	broken: string[];
@@ -198,6 +165,10 @@ export interface ReadTask {
 /** A `SELECT * FROM tasks` row as a `TaskRow`, with the JSON columns that were damaged. */
 export function readTaskSql(r: TaskSql): ReadTask {
 	const { acceptance, notices, broken } = parseTaskJson(r.acceptance_json, r.notices_json);
+	const { checks, broken: checksBroken } = parseChecks(r.check_json);
+	if (objectBroken(r.gate_json)) broken.push("gate_json");
+	if (checksBroken) broken.push("check_json");
+	if (objectBroken(r.land_json)) broken.push("land_json");
 	const row: TaskRow = {
 		taskId: r.task_id,
 		title: r.title,
@@ -222,7 +193,7 @@ export function readTaskSql(r: TaskSql): ReadTask {
 		tierReason: r.tier_reason ?? null,
 		tierConfidence: readTierConfidence(r.tier_confidence),
 		gate: parseObject<TaskGate>(r.gate_json),
-		checks: parseChecks(r.check_json),
+		checks,
 		baseSha: r.base_sha ?? null,
 		docsDir: r.docs_dir ?? docsDirUnder(r.worktree, r.task_id),
 		land: parseObject<TaskLandRecord>(r.land_json),
@@ -230,34 +201,6 @@ export function readTaskSql(r: TaskSql): ReadTask {
 	};
 	return { row, broken };
 }
-
-/** A JSON column holding a plain object; null when absent, not JSON or not an object (a damaged value counts as none). */
-function parseObject<T>(json: string | null | undefined): T | null {
-	try {
-		const value: unknown = JSON.parse(json ?? "null");
-		return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as T) : null;
-	} catch {
-		return null;
-	}
-}
-
-/**
- * A `check_json` value; null (no results, the checks run again) when absent, not JSON, or any part of it is off: no
- * `head`, a result that is not `{signal, ok, detail}` of the right types, or an `inconclusive` one. Never partially kept.
- */
-function parseChecks(json: string | null | undefined): TaskChecks | null {
-	const { head, results } = parseObject<{ head?: unknown; results?: unknown }>(json) ?? {};
-	if (typeof head !== "string" || head === "" || !Array.isArray(results)) return null;
-	for (const item of results) {
-		if (typeof item !== "object" || item === null || Array.isArray(item)) return null;
-		const { signal, ok, detail, inconclusive } = item as Record<string, unknown>;
-		if (typeof signal !== "string" || typeof ok !== "boolean" || typeof detail !== "string") return null;
-		if (inconclusive !== undefined) return null;
-	}
-	return { head, results: results as SignalCheck[] };
-}
-
-const toTask = (r: TaskSql): TaskRow => readTaskSql(r).row;
 
 /** The latest `<kind>:<ms>` mark of a task's notices; `0` without one. */
 function latestMark(row: TaskRow, kind: "pause" | "unpause"): number {
@@ -284,16 +227,42 @@ export class TaskLedger {
 	readonly #clock: TaskClock;
 	/** The bot's zone (`config.timezone`): a task id carries the date of this zone's calendar day. */
 	readonly #timezone: string;
+	/** Where a damaged row warns (`task_row_broken`); unset, a damaged row stays silent to the log. */
+	readonly #log: { warn(event: string, fields?: Record<string, unknown>): void } | undefined;
+	/** Damaged rows already warned about, as `<taskId>:<broken columns>`: a damaged row warns once per ledger lifetime, not on every sweep read. */
+	readonly #warnedBroken = new Set<string>();
 
-	constructor(db: Database, options: { clock: TaskClock; timezone: string; readonly?: boolean }) {
+	constructor(
+		db: Database,
+		options: {
+			clock: TaskClock;
+			timezone: string;
+			readonly?: boolean;
+			log?: { warn(event: string, fields?: Record<string, unknown>): void };
+		},
+	) {
 		this.#db = db;
 		this.#clock = options.clock;
 		this.#timezone = options.timezone;
+		this.#log = options.log;
 		// A read-only handle cannot create tables, and a ledger it can open already has them.
 		if (options.readonly !== true) {
 			checkSchemaVersion(db);
 			migrateTaskSchema(db);
 		}
+	}
+
+	/** A row as a `TaskRow`, warning once when its JSON columns are damaged (the damage itself reads as `[]`/`{}`/`null`). */
+	#toTask(r: TaskSql): TaskRow {
+		const { row, broken } = readTaskSql(r);
+		if (broken.length > 0) {
+			const key = `${row.taskId}:${broken.join(",")}`;
+			if (!this.#warnedBroken.has(key)) {
+				this.#warnedBroken.add(key);
+				this.#log?.warn("task_row_broken", { task: row.taskId, columns: broken });
+			}
+		}
+		return row;
 	}
 
 	/** Allocates the next `T-YYYYMMDD-NN` of the bot zone's day and inserts the row as `working`, in one transaction. */
@@ -341,7 +310,7 @@ export class TaskLedger {
 
 	get(taskId: string): TaskRow | undefined {
 		const row = this.#db.query("SELECT * FROM tasks WHERE task_id = ?").get(taskId) as TaskSql | null;
-		return row === null ? undefined : toTask(row);
+		return row === null ? undefined : this.#toTask(row);
 	}
 
 	require(taskId: string): TaskRow {
@@ -353,11 +322,11 @@ export class TaskLedger {
 	/** The task bound to a herdr agent on `host` (null = local), if any. */
 	getByAgent(agent: string, host: string | null): TaskRow | undefined {
 		const row = this.#db.query("SELECT * FROM tasks WHERE agent = ? AND host IS ?").get(agent, host) as TaskSql | null;
-		return row === null ? undefined : toTask(row);
+		return row === null ? undefined : this.#toTask(row);
 	}
 
 	#all(sql: string, ...args: (string | number)[]): TaskRow[] {
-		return (this.#db.query(`SELECT * FROM tasks ${sql}`).all(...args) as TaskSql[]).map(toTask);
+		return (this.#db.query(`SELECT * FROM tasks ${sql}`).all(...args) as TaskSql[]).map((r) => this.#toTask(r));
 	}
 
 	list(): TaskRow[] {
@@ -609,9 +578,10 @@ export function openTaskLedger(
 	path: string,
 	timezone: string,
 	clock: TaskClock = { now: () => Date.now() },
-	options: { readonly?: boolean } = {},
+	options: { readonly?: boolean; log?: { warn(event: string, fields?: Record<string, unknown>): void } } = {},
 ): TaskLedger {
-	if (options.readonly === true) return new TaskLedger(openReadonly(path), { clock, timezone, readonly: true });
+	if (options.readonly === true)
+		return new TaskLedger(openReadonly(path), { clock, timezone, readonly: true, log: options.log });
 	const db = new Database(path, { create: true, strict: true });
 	try {
 		// Before the first statement so schema check and WAL switch wait during WAL recovery or another writer's lock.
@@ -619,7 +589,7 @@ export function openTaskLedger(
 		checkSchemaVersion(db);
 		db.run("PRAGMA journal_mode = WAL");
 		db.run("PRAGMA synchronous = NORMAL");
-		return new TaskLedger(db, { clock, timezone });
+		return new TaskLedger(db, { clock, timezone, log: options.log });
 	} catch (error) {
 		db.close();
 		throw error;
