@@ -13,6 +13,8 @@ export const TASK_RISKS = ["L0", "L1", "L2", "L3", "L4"] as const;
 export type TaskRisk = (typeof TASK_RISKS)[number];
 
 export const TASK_ID_PATTERN = /^T-\d{8}-\d{2,}$/;
+const NEW_SPEC_KEY =
+	/^(title|risk|goal|scope|exclusions|acceptance|falsePasses|repo|background|assumptions|tier|tierReason|tierConfidence|branch|base)$/;
 /** Absolute, shell-inert path: it is interpolated into ssh command lines, so nothing else is accepted. */
 export const TASK_PATH_PATTERN = /^\/[A-Za-z0-9_./-]+$/;
 const MAX_ORIGINAL_CHARS = 8_000;
@@ -59,9 +61,7 @@ export function parseTierConfidence(value: unknown): number | undefined | null {
 /** Reads a stored confidence (TEXT or number) back; anything that is not a finite number in [0, 1] reads null. */
 export function readTierConfidence(value: unknown): number | null {
 	const text = typeof value === "number" ? String(value) : value;
-	if (typeof text !== "string" || text.trim() === "") return null;
-	const number = Number(text);
-	return parseTierConfidence(number) ?? null;
+	return typeof text === "string" && text.trim() !== "" ? (parseTierConfidence(Number(text)) ?? null) : null;
 }
 
 /** Collapses whitespace runs (including newlines) so a field is always one line of a document. */
@@ -74,9 +74,8 @@ const asRecord = (value: unknown): Record<string, unknown> | undefined =>
 
 function requireText(record: Record<string, unknown>, key: string): string {
 	const value = record[key];
-	if (typeof value !== "string" || oneLine(value) === "")
-		throw new TaskSpecError(`taskSpec.${key}는 비어 있지 않은 문자열이어야 합니다`);
-	return oneLine(value);
+	if (typeof value === "string" && oneLine(value) !== "") return oneLine(value);
+	throw new TaskSpecError(`taskSpec.${key}는 비어 있지 않은 문자열이어야 합니다`);
 }
 
 function textList(
@@ -93,6 +92,13 @@ function textList(
 	return list;
 }
 
+/** An optional string field of the spec; a wrong type is refused. */
+function optionalString(record: Record<string, unknown>, key: string): string | undefined {
+	const value = record[key];
+	if (typeof value === "string" || value === undefined) return value;
+	throw new TaskSpecError(`taskSpec.${key}는 문자열이어야 합니다`);
+}
+
 /** Validates the raw tool argument: `{id}` alone resumes, anything else is a full new spec. */
 export function parseTaskSpecInput(raw: unknown): TaskSpecInput {
 	const record = asRecord(raw);
@@ -105,9 +111,7 @@ export function parseTaskSpecInput(raw: unknown): TaskSpecInput {
 		const resumeTier = record.tier;
 		if (resumeTier !== undefined && !(LANE_MODEL_TIERS as readonly unknown[]).includes(resumeTier))
 			throw new TaskSpecError(`taskSpec.tier는 ${LANE_MODEL_TIERS.join("·")} 중 하나여야 합니다`);
-		const resumeReason = record.tierReason;
-		if (resumeReason !== undefined && typeof resumeReason !== "string")
-			throw new TaskSpecError("taskSpec.tierReason은 문자열이어야 합니다");
+		const resumeReason = optionalString(record, "tierReason");
 		if (resumeReason !== undefined && resumeTier === undefined)
 			throw new TaskSpecError("재개에서 tierReason은 tier와 함께 줍니다(등급을 바꿀 때만 쓰입니다)");
 		if (typeof record.id !== "string" || !TASK_ID_PATTERN.test(record.id))
@@ -121,6 +125,8 @@ export function parseTaskSpecInput(raw: unknown): TaskSpecInput {
 				: { tierReason: redact(oneLine(resumeReason)) }),
 		};
 	}
+	const unknown = Object.keys(record).find((key) => !NEW_SPEC_KEY.test(key));
+	if (unknown !== undefined) throw new TaskSpecError(`taskSpec에 알 수 없는 키가 있습니다: ${unknown}`);
 	const risk = record.risk;
 	if (typeof risk !== "string" || !(TASK_RISKS as readonly string[]).includes(risk))
 		throw new TaskSpecError("taskSpec.risk는 L0~L4 중 하나여야 합니다");
@@ -128,18 +134,12 @@ export function parseTaskSpecInput(raw: unknown): TaskSpecInput {
 	if (!TASK_PATH_PATTERN.test(repo) || repo.includes(".."))
 		throw new TaskSpecError(`taskSpec.repo는 대상 호스트의 git 저장소 절대경로여야 합니다(영숫자·_ . / - 만): ${repo}`);
 	if (repo.replace(/\/+$/, "") === "") throw new TaskSpecError(`taskSpec.repo는 루트(/)일 수 없습니다: ${repo}`);
-	const background = record.background;
-	if (background !== undefined && typeof background !== "string")
-		throw new TaskSpecError("taskSpec.background는 문자열이어야 합니다");
-	const assumptions = record.assumptions;
-	if (assumptions !== undefined && typeof assumptions !== "string")
-		throw new TaskSpecError("taskSpec.assumptions는 문자열이어야 합니다");
+	const background = optionalString(record, "background");
+	const assumptions = optionalString(record, "assumptions");
 	const tier = record.tier;
 	if (tier !== undefined && !(LANE_MODEL_TIERS as readonly unknown[]).includes(tier))
 		throw new TaskSpecError(`taskSpec.tier는 ${LANE_MODEL_TIERS.join("·")} 중 하나여야 합니다`);
-	const tierReason = record.tierReason;
-	if (tierReason !== undefined && typeof tierReason !== "string")
-		throw new TaskSpecError("taskSpec.tierReason은 문자열이어야 합니다");
+	const tierReason = optionalString(record, "tierReason");
 	const tierConfidence = parseTierConfidence(record.tierConfidence);
 	if (tierConfidence === null) throw new TaskSpecError("taskSpec.tierConfidence는 0 이상 1 이하의 숫자여야 합니다");
 	// Masked here once: the ledger row, the four documents, the accepted card and the logs all take these values.
