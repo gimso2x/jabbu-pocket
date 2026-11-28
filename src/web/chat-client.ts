@@ -113,8 +113,11 @@ export const CHAT_SCRIPT = `(() => {
     return data;
   };
 
+  let refreshTicket = 0;
   const refreshConversations = async () => {
+    const mine = ++refreshTicket;
     const data = await apiGet("api/web/conversations?" + botQs());
+    if (mine !== refreshTicket) return;
     bots = data.bots || bots;
     conversations = data.conversations || [];
     renderBots(botListEl, bots, activeBot);
