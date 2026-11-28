@@ -1,3 +1,5 @@
+import { LaneInputError } from "./manager-constants";
+
 export function stringParam(params: Record<string, unknown>, key: string): string {
 	const value = params[key];
 	if (typeof value !== "string" || value.trim() === "") throw new Error(`${key} is required`);
@@ -19,7 +21,15 @@ export const SILENCE_PROPERTIES = {
 } as const;
 
 /** The `recommend` and `reversible` a tool call carried, in the shape `LaneManager.progress` takes. */
-export const silenceParams = (params: Record<string, unknown>): { recommend?: string; reversible: boolean } => ({
-	reversible: params.reversible === true,
-	...(typeof params.recommend === "string" ? { recommend: params.recommend } : {}),
-});
+export function silenceParams(params: Record<string, unknown>): { recommend?: string; reversible: boolean } {
+	// A wrong type here must refuse loudly: `reversible` authorises the bot to proceed without the owner, and
+	// silently coercing `"yes"`/`1` to `false` would report "progress recorded" while the fallback never arms.
+	if (params.reversible !== undefined && typeof params.reversible !== "boolean")
+		throw new LaneInputError("reversible must be true or false");
+	if (params.recommend !== undefined && typeof params.recommend !== "string")
+		throw new LaneInputError("recommend must be a string");
+	return {
+		reversible: params.reversible === true,
+		...(typeof params.recommend === "string" ? { recommend: params.recommend } : {}),
+	};
+}
