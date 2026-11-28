@@ -4,12 +4,16 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ActionButton, ChannelPort, MessageRef, OutboundMessage, PostTarget } from "../src/channel/port";
 import { onboardingCommand } from "../src/cli/onboarding";
 import type { JabbuConfig } from "../src/config";
 import { Daemon } from "../src/daemon/daemon";
+import type { DaemonContext } from "../src/daemon/daemon-context";
+import { withOnboarding } from "../src/daemon/daemon-onboarding";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { createLogger } from "../src/log";
+import type { OmpAskQuestion } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import {
 	ONBOARDING_CURSOR,
@@ -20,11 +24,14 @@ import {
 } from "../src/onboarding/state";
 import { buildOnboardingTool, FINISH_TEXT_MAX_CHARS } from "../src/onboarding/tools";
 import { redact } from "../src/redact";
+import { ApprovalBroker, type ApprovalTimers } from "../src/safety/approval";
+import { answerDialog } from "../src/safety/choice";
 import type { HostToolDef } from "../src/safety/host-tools";
 import { spawnSystemPrompt } from "../src/safety/prompt";
 import { OWNER_NOTES_MAX_BYTES } from "../src/safety/prompt-files";
 import { openStore, type Store } from "../src/store/db";
 import { makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
+import { registryOf } from "./helpers/channels";
 import { daemonTestOptions } from "./helpers/disk";
 
 const ORIGIN = `discord/dm/${OWNER_DM}`;
@@ -442,6 +449,218 @@ describe("daemon: prompt line, tools and the read-only guard", () => {
 		const agy = await boot({ ...home.config, agent: "agy" });
 		expect(agy.floorsSurfaceFor(ORIGIN).onboarding).toBeUndefined();
 		expect(agy.hostToolsFor(ORIGIN).map((t) => t.name)).not.toContain("jabbu_onboarding");
+	});
+});
+
+type Card = { ts: string; buttons: readonly ActionButton[] };
+
+/** A channel port that hands a test each card version carrying buttons (awaited by event, no polling). */
+class CardPort implements ChannelPort {
+	readonly platform = "discord" as const;
+	readonly cards: Card[] = [];
+	#waiter: ((card: Card) => void) | undefined;
+	#next = 1;
+
+	#note(ts: string, msg: OutboundMessage): void {
+		if ((msg.buttons?.length ?? 0) === 0) return;
+		const card = { ts, buttons: msg.buttons ?? [] };
+		this.cards.push(card);
+		this.#waiter?.(card);
+	}
+	async post(target: PostTarget, msg: OutboundMessage): Promise<MessageRef> {
+		const ts = String(900_000_000_000_000_000n + BigInt(this.#next++));
+		this.#note(ts, msg);
+		return { platform: "discord", conversationId: target.conversationId, messageId: ts };
+	}
+	async edit(ref: MessageRef, msg: OutboundMessage): Promise<void> {
+		this.#note(ref.messageId, msg);
+	}
+	async react(): Promise<void> {}
+	async uploadFile(): Promise<{ fileId: string }> {
+		return { fileId: "F1" };
+	}
+	async permalink(): Promise<string | undefined> {
+		return undefined;
+	}
+	mentionUser(userId: string): string {
+		return `<@${userId}>`;
+	}
+	/** The card version after the first `seen` ones. */
+	next(seen: number): Promise<Card> {
+		const found = this.cards[seen];
+		if (found !== undefined) return Promise.resolve(found);
+		const { promise, resolve, reject } = Promise.withResolvers<Card>();
+		// sleep-ok: 카드가 안 올 때 실패시키는 제한 시간일 뿐, 도착은 이벤트로 기다린다
+		const timer = setTimeout(() => reject(new Error("card did not arrive")), 2_000);
+		this.#waiter = (card) => {
+			clearTimeout(timer);
+			this.#waiter = undefined;
+			resolve(card);
+		};
+		return promise;
+	}
+}
+
+class ManualTimers implements ApprovalTimers {
+	readonly armed = new Map<number, () => void>();
+	#next = 1;
+	set(fn: () => void): unknown {
+		const id = this.#next++;
+		this.armed.set(id, fn);
+		return id;
+	}
+	clear(handle: unknown): void {
+		this.armed.delete(handle as number);
+	}
+	fireAll(): void {
+		for (const fn of [...this.armed.values()]) fn();
+	}
+}
+
+describe("ask buttons as the consent and tool answers (the daemon's wiring)", () => {
+	const THREAD = "700000000000000001";
+	const ORIGIN_OF = { originKey: ORIGIN, channel: OWNER_DM, threadTs: THREAD };
+	let dir: string;
+	let store: Store;
+	let now: number;
+	let port: CardPort;
+	let timers: ManualTimers;
+	let broker: ApprovalBroker;
+	let onboarding: HostToolDef;
+
+	const q = (id: string, question: string, labels: string[], recommended?: number): OmpAskQuestion => ({
+		id,
+		question,
+		options: labels.map((label) => ({ label })),
+		...(recommended === undefined ? {} : { recommended }),
+	});
+
+	beforeEach(async () => {
+		dir = mkdtempSync(join(tmpdir(), "jabbu-onboarding-ask-"));
+		now = 1_000;
+		const clock = { now: () => now };
+		store = openStore({ path: join(dir, "jabbu.db"), clock, timezone: "Asia/Seoul", redact: (text) => text });
+		store.ensureOrigin(ORIGIN, join(dir, "s"));
+		port = new CardPort();
+		timers = new ManualTimers();
+		broker = new ApprovalBroker({
+			timezone: "Asia/Seoul",
+			channels: registryOf(port),
+			ownerUserId: OWNER,
+			log: quietLog(),
+			store,
+			clock,
+			timers,
+		});
+		const config = makeHome("jabbu-onboarding-ask-home-");
+		const ctx = {
+			store,
+			options: { config: config.config },
+			clock,
+			log: quietLog(),
+			broker,
+		} as unknown as DaemonContext;
+		const tools = withOnboarding(ctx, ORIGIN, false, []);
+		onboarding = tools.find((t) => t.name === "jabbu_onboarding") as HostToolDef;
+		config.remove();
+		await onboarding.execute({ op: "start" }, noSignal);
+		now += 100;
+	});
+	afterEach(() => {
+		store.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	/** Shows `questions` as one ask card, lets `act` answer it, and returns the dialog result. */
+	async function asked(questions: OmpAskQuestion[], act: (card: Card) => void | Promise<void>) {
+		const seen = port.cards.length;
+		const done = answerDialog(broker, ORIGIN_OF, { method: "ask", id: "a", questions }, new AbortController().signal);
+		await act(await port.next(seen));
+		return done;
+	}
+	const click = (card: Card, index: number, userId = OWNER) =>
+		broker.handleAction({ actionId: card.buttons[index]?.actionId ?? "", userId });
+	const consent = (message: string) => onboarding.execute({ op: "consent", reply: "yes", message }, noSignal);
+	const tool = (message: string, name = "calendar") =>
+		onboarding.execute({ op: "tool", name, reply: "allowed", reads: "일정", message }, noSignal);
+	const stateOf = () => {
+		const read = readState(store);
+		if (!read.ok) throw new Error("unreadable");
+		return read.state;
+	};
+
+	test("AC-1: the owner's click on 네 is the consent and 허용 the tool answer; a many-question card's `1. 네` counts as 네", async () => {
+		await asked([q("c", "읽어도 될까요?", ["네", "아니요"], 1)], (card) => void click(card, 0));
+		await consent("네");
+		expect(stateOf().consent?.message).toBe("네");
+		await asked([q("t", "캘린더 허용?", ["허용", "거절"], 1)], (card) => void click(card, 0));
+		await tool("허용");
+		expect(stateOf().tools.calendar?.answer).toBe("allowed");
+	});
+
+	test("AC-1: a card with several questions numbers its buttons, and `1. 네` is accepted as 네", async () => {
+		await asked([q("c", "읽어도 될까요?", ["네", "아니요"], 1), q("x", "다른 질문", ["a", "b"])], (card) => {
+			click(card, 0);
+			click(card, 2);
+		});
+		await consent("1. 네");
+		expect(stateOf().consent?.answer).toBe("yes");
+	});
+
+	test("AC-2: a click before the onboarding started, a part of a label and another user's click are refused", async () => {
+		now = 500; // before start's 1_000
+		await asked([q("c", "읽어도 될까요?", ["네", "아니요"])], (card) => void click(card, 0));
+		now = 2_000;
+		await expect(consent("네")).rejects.toBeInstanceOf(OnboardingError);
+		await asked([q("c", "읽어도 될까요?", ["네, 읽어도 됨", "아니요"])], (card) => void click(card, 0));
+		await expect(consent("읽어도 됨")).rejects.toBeInstanceOf(OnboardingError);
+		await expect(consent("네")).rejects.toBeInstanceOf(OnboardingError);
+		await asked([q("c", "읽어도 될까요?", ["네", "아니요"])], (card) => {
+			expect(click(card, 0, "someone-else")).toBe(false);
+			click(card, 1);
+		});
+		await expect(consent("네")).rejects.toBeInstanceOf(OnboardingError);
+		expect(stateOf().consent).toBeUndefined();
+	});
+
+	test("AC-2: a deadline auto-pick is no answer, whole or partial in a many-question card", async () => {
+		const timedOut = await asked([q("c", "읽어도 될까요?", ["네", "아니요"], 0)], () => timers.fireAll());
+		expect(timedOut).toEqual({ cancelled: true, timedOut: true });
+		await expect(consent("네")).rejects.toBeInstanceOf(OnboardingError);
+		// the owner answered question one only; the deadline filled question two with 허용
+		await asked([q("a", "하나", ["왼쪽", "오른쪽"]), q("b", "동의?", ["허용", "거절"], 0)], (card) => {
+			click(card, 1);
+			timers.fireAll();
+		});
+		await expect(consent("2. 허용")).rejects.toBeInstanceOf(OnboardingError);
+		await expect(consent("허용")).rejects.toBeInstanceOf(OnboardingError);
+		expect(stateOf().consent).toBeUndefined();
+	});
+
+	test("AC-3: a card reply and a number reply confirm a label too", async () => {
+		await asked([q("c", "읽어도 될까요?", ["네", "아니요"])], (card) => {
+			expect(
+				broker.handleCardReply({ approvalId: `${OWNER_DM}:${card.ts}`, ts: "700000000000000091", text: "네" }),
+			).toEqual({
+				kind: "settled",
+			});
+		});
+		await consent("네");
+		await asked([q("t", "캘린더 허용?", ["허용", "거절"], 1)], async () => {
+			expect(await broker.answerDialog(ORIGIN, "1")).toBe(true);
+		});
+		await tool("허용");
+		expect(stateOf().tools.calendar?.answer).toBe("allowed");
+	});
+
+	test("AC-3: one confirmed label is evidence for one record only", async () => {
+		await asked([q("c", "읽어도 될까요?", ["네", "아니요"])], (card) => void click(card, 0));
+		await consent("네");
+		await expect(tool("네")).rejects.toBeInstanceOf(OnboardingError);
+		await asked([q("t", "도구 허용?", ["허용", "거절"], 1)], (card) => void click(card, 0));
+		await tool("허용", "calendar");
+		await expect(tool("허용", "mail")).rejects.toBeInstanceOf(OnboardingError);
+		expect(Object.keys(stateOf().tools)).toEqual(["calendar"]);
 	});
 });
 

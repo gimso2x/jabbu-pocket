@@ -128,11 +128,11 @@ export function onboardingRunning(read: StateRead): boolean {
 }
 
 const FIRST_RUN_LINE =
-	"- 첫 실행: 오너에게 먼저 인사하고 `jabbu_onboarding` start 후, 왜 읽는지 밝힌 동의 질문 하나를 일반 답장으로 묻는다(ask 버튼 금지 — 마감 자동 선택이 동의가 되면 안 됨). 오너가 글로 답하기 전엔 아무것도 읽지 않는다. First run: greet the owner, call `jabbu_onboarding` start, then ask one consent question in a plain reply saying why you want to read (no ask card: a deadline auto-pick must not count as consent); read nothing until the owner answers in writing.";
+	"- 첫 실행: 오너에게 먼저 인사하고 `jabbu_onboarding` start 후, 왜 읽는지 밝힌 동의 질문 하나를 `ask` 버튼(네·아니요, 추천 아니요)으로 묻는다. 오너가 직접 확정한 선택지만 consent로 기록하고, 시간 초과 자동 선택은 답이 아니니 다시 묻는다. 동의 전엔 아무것도 읽지 않는다. First run: greet the owner, call `jabbu_onboarding` start, then ask one consent question as an `ask` card with buttons 네/아니요 (recommended 아니요) saying why you want to read; record only what the owner confirmed (a deadline auto-pick is not an answer: ask again); read nothing before consent.";
 const BEFORE_CONSENT_LINE =
 	"- 온보딩 중: 동의 답 전, 아무것도 읽지 않는다. Onboarding in progress: read nothing before the owner's consent answer.";
 const AFTER_CONSENT_LINE =
-	"- 온보딩 중(읽기 전용): 도구마다 일반 답장으로 먼저 묻고 `jabbu_onboarding` tool로 기록, 끝나면 finish. Onboarding (read-only): ask per tool in a plain reply first, record it with `jabbu_onboarding`, then finish.";
+	"- 온보딩 중(읽기 전용): 도구마다 `ask` 버튼(허용·거절, 추천 거절)으로 먼저 묻고 오너가 확정한 답만 `jabbu_onboarding` tool로 기록, 시간 초과 자동 선택은 다시 묻는다. 끝나면 finish. Onboarding (read-only): ask per tool as an `ask` card with buttons 허용/거절 (recommended 거절), record only what the owner confirmed with `jabbu_onboarding` (a deadline auto-pick: ask again), then finish.";
 const DECLINED_LINE =
 	"- 온보딩 거절됨: 오너가 먼저 꺼내기 전엔 다시 묻지 않는다. Onboarding declined: do not ask again unless the owner brings it up.";
 
