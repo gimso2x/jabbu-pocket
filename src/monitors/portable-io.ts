@@ -1,7 +1,8 @@
-import { chmodSync, copyFileSync, mkdirSync, realpathSync, rmSync, statSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { randomUUID } from "node:crypto";
+import { chmodSync, copyFileSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { basename, dirname, join, relative } from "node:path";
 import { secretInodes } from "../ops/backup-tree";
-import { clearWriteTarget, isOutside } from "./portable-files";
+import { isOutside } from "./portable-files";
 
 export interface PortableCopyTarget {
 	target: string;
@@ -11,7 +12,9 @@ export interface PortableCopyTarget {
 
 /**
  * Replaces `<dir>/files/{scripts,workspace}` and copies every referenced script and procedure file that stays inside
- * its root, outside `secrets/` (including hard links to `secrets/`), and preserves mode bits.
+ * its root, outside `secrets/` (including hard links to `secrets/`), and preserves mode bits. The new trees are staged
+ * beside `<dir>/files` and swapped in, so a failed copy never wipes the previous good trees first; a file that can no
+ * longer be copied keeps the previous export's copy (warned), so the specs never point at a file that is not there.
  */
 export function copyPortableFiles(input: {
 	scriptsRoot: string;
@@ -27,10 +30,27 @@ export function copyPortableFiles(input: {
 	} catch {
 		// No secrets directory: nothing can resolve into it, and the spelled path still matches.
 	}
-	// Copies of monitors that are gone (or no longer name the file) must not outlive them in the committed directory.
-	for (const filesRoot of Object.values(filesRoots)) rmSync(filesRoot, { recursive: true, force: true });
+	const roots = Object.values(filesRoots);
+	const firstRoot = roots[0];
+	if (firstRoot === undefined) return;
+	const filesDir = dirname(firstRoot);
+	const staging = join(dirname(filesDir), `.files.tmp-${randomUUID()}`);
+	for (const filesRoot of roots) mkdirSync(join(staging, basename(filesRoot)), { recursive: true });
 	const secrets = secretInodes(secretsDir);
+	/** The previous export's copy of `target` into the staged tree, when there is one (a regular file only). */
+	const keepPrevious = (target: string, staged: string): boolean => {
+		try {
+			if (!lstatSync(target, { throwIfNoEntry: false })?.isFile()) return false;
+			rmSync(staged, { force: true });
+			copyFileSync(target, staged);
+			return true;
+		} catch {
+			return false;
+		}
+	};
 	for (const [source, { target, name, root }] of copies) {
+		// The staged path mirrors the target's place under `<dir>/files`.
+		const staged = join(staging, relative(filesDir, target));
 		// The path is under its root as spelled; a symlink on the way may still lead out (`<workspace>/p.md -> /etc/…`),
 		// so the copy goes by where it really leads. A dangling link reads as not found.
 		let real: string;
@@ -55,18 +75,27 @@ export function copyPortableFiles(input: {
 			}
 			mode = stat.mode & 0o7777;
 		} catch {
-			warnings.push(`referenced file not found, not copied: ${source}`);
+			if (keepPrevious(target, staged)) warnings.push(`referenced file not found, previous copy kept: ${source}`);
+			else warnings.push(`referenced file not found, not copied: ${source}`);
 			continue;
 		}
 		try {
-			mkdirSync(dirname(target), { recursive: true });
-			clearWriteTarget(target);
-			copyFileSync(real, target);
-			chmodSync(target, mode);
+			mkdirSync(dirname(staged), { recursive: true });
+			copyFileSync(real, staged);
+			chmodSync(staged, mode);
 		} catch (error) {
+			const kept = keepPrevious(target, staged);
 			warnings.push(
-				`${name}: referenced file not copied: ${source} (${error instanceof Error ? error.message : String(error)})`,
+				kept
+					? `${name}: referenced file not copied: ${source} (${error instanceof Error ? error.message : String(error)}), previous copy kept`
+					: `${name}: referenced file not copied: ${source} (${error instanceof Error ? error.message : String(error)})`,
 			);
 		}
 	}
+	mkdirSync(filesDir, { recursive: true });
+	for (const filesRoot of roots) {
+		rmSync(filesRoot, { recursive: true, force: true });
+		renameSync(join(staging, basename(filesRoot)), filesRoot);
+	}
+	rmSync(staging, { recursive: true, force: true });
 }

@@ -1,10 +1,9 @@
-import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import type { MonitorLedger, MonitorRow } from "./ledger";
 import {
 	assertSafeFilesLayout,
 	canTakeExport,
-	clearWriteTarget,
 	exportStem,
 	isMonitorFile,
 	isOutside,
@@ -14,6 +13,7 @@ import {
 	splitOption,
 	underRoot,
 	WORKSPACE_PLACEHOLDER,
+	writeFileAtomic,
 } from "./portable-files";
 import { copyPortableFiles, type PortableCopyTarget } from "./portable-io";
 import { type MonitorSpec, MonitorSpecError, parseMonitorSpec, type SpecContext } from "./spec";
@@ -184,8 +184,7 @@ export function exportMonitors(
 		claimed.add(file);
 		// A file that cannot be written is a warning: the run goes on, so the stale cleanup below still happens.
 		try {
-			clearWriteTarget(join(dir, file));
-			writeFileSync(join(dir, file), `${JSON.stringify(portable, null, 2)}\n`);
+			writeFileAtomic(dir, file, `${JSON.stringify(portable, null, 2)}\n`);
 			written++;
 		} catch (error) {
 			failed++;
