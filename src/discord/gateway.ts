@@ -199,9 +199,8 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 				}
 			}
 			// A parked /gateway/bot bucket: wait out retry_after instead of the gateway's own backoff.
-			this.scheduleConnect(
-				err instanceof DiscordRateLimitedError ? Math.max(this.nextBackoff(), err.retryAfterMs) : this.nextBackoff(),
-			);
+			const parked = err instanceof DiscordRateLimitedError ? err.retryAfterMs : 0;
+			this.scheduleConnect(Math.max(this.nextBackoff(), parked));
 			return;
 		}
 		if (gen !== this.generation) return;
@@ -446,8 +445,7 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 		// Without a session the next connection Identifies, which Discord rations: keep the gap since the last one.
 		if (this.#sessionId === undefined)
 			delay = Math.max(delay, this.#identifyGapMs - (this.now() - this.#lastIdentifyAt));
-		if (delay === 0) void this.connect();
-		else this.scheduleConnect(delay);
+		void (delay === 0 ? this.connect() : this.scheduleConnect(delay));
 	}
 
 	#dropSession(): void {
