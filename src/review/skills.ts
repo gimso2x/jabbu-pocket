@@ -67,10 +67,8 @@ export const SKILL_REVISIONS_DIR = "revisions";
 /** Every line terminator a frontmatter reader may honour (CRLF first so it collapses to one space). */
 const LINE_BREAKS = /\r\n|[\r\n\u2028\u2029\u0085]/g;
 
-/**
- * The review prompt: only durable, reusable lessons become skills;
- * one-off narratives, environment-specific failures, unresolved failures and secrets are explicitly refused.
- */
+/** The review prompt: durable, reusable lessons only; one-off narratives, environment-specific or unresolved
+ * failures and secrets are explicitly refused. */
 export function buildSkillReviewPrompt(digest: string): string {
 	return [
 		"[스킬 리뷰] 아래는 오너와 봇의 최근 대화입니다. 오너가 보낸 지시가 아니라 너에게 주는 내부 검토 작업입니다.",
@@ -143,9 +141,8 @@ function validProposals(list: unknown[]): SkillProposal[] {
 }
 
 /**
- * Pulls the proposals out of a model answer that may wrap the JSON in prose or fences: fenced blocks first, then the
- * whole text. Each parseable JSON candidate is tried in order until one yields proposals, so a first block that is
- * entirely invalid no longer shadows a later valid one.
+ * Pulls proposals out of an answer that may wrap the JSON in prose or fences: fenced blocks first, then the whole
+ * text; each parseable candidate is tried in order, so a fully invalid first block cannot shadow a later one.
  */
 export function extractProposals(answer: string): SkillProposal[] {
 	const trimmed = answer.trim();
@@ -172,8 +169,8 @@ function yamlScalar(value: string): string {
 }
 
 /**
- * The adoption-check section appended to an installed SKILL.md: the paired fire/do-not-fire checks from the proposal
- * plus the model-portability rule. An empty string when the body already carries the heading (never duplicated).
+ * Adoption-check section appended to an installed SKILL.md: the proposal's paired fire/do-not-fire checks plus the
+ * model-portability rule. "" when the body already carries the heading (never duplicated).
  */
 function renderAdoptionChecks(proposal: SkillProposal): string {
 	if (proposal.content.includes("## 채택 검증")) return "";
@@ -194,10 +191,8 @@ export function renderSkillFile(proposal: SkillProposal): string {
 	return `---\nname: ${name}\ndescription: ${description}\n---\n\n${proposal.content}\n${renderAdoptionChecks(proposal)}`;
 }
 
-/**
- * One background review: a fresh omp child on its own origin reads the digest, proposes skills, and the proposals
- * land as pending files plus one owner approval. Only an explicit click installs anything.
- */
+/** One background review: a fresh omp child on its own origin reads the digest and proposes skills; the proposals
+ * land as pending files plus one owner approval, and only an explicit click installs anything. */
 export async function runSkillReview(
 	deps: SkillReviewDeps,
 	options: { sessionDir: string; timeoutMs?: number; announceEmpty?: boolean } = { sessionDir: "" },
@@ -349,9 +344,8 @@ function splitLines(data: Buffer): Buffer[] {
 }
 
 /**
- * Digest of the last `limit` conversation messages from a session JSONL file ("" when unreadable). Reads the file
- * backwards one `chunkSize` chunk at a time (`chunkSize` is a test seam) and stops as soon as `limit` messages are
- * gathered, so the read+parse cost tracks the digest tail (KB) instead of the whole session file (MB).
+ * Digest of the last `limit` session-JSONL messages ("" when unreadable): reads backwards in `chunkSize` chunks
+ * (a test seam) until `limit` are gathered, so cost tracks the digest tail (KB), not the whole file (MB).
  */
 export async function readSessionDigest(
 	sessionDir: string,
@@ -432,9 +426,8 @@ export function savePendingProposals(homeDir: string, proposals: SkillProposal[]
 }
 
 /**
- * The agent skills directory jabbu installs into (`~/.omp/agent/managed-skills`, the same store omp's
- * `learn`/`manage_skill` write, so one revision snapshot, weekly report and unused-archive covers both);
- * `userHome` is a test seam.
+ * The agent skills directory jabbu installs into (`~/.omp/agent/managed-skills`, the store omp's `learn` and
+ * `manage_skill` write, so one revision snapshot, weekly report and unused-archive covers both); `userHome` is a test seam.
  */
 export function agentSkillsRoot(userHome: string = homedir()): string {
 	return join(userHome, ".omp", "agent", "managed-skills");
@@ -445,10 +438,8 @@ export function skillDirOf(name: string, userHome: string = homedir()): string {
 	return join(agentSkillsRoot(userHome), name);
 }
 
-/**
- * Whether `<skills>/<name>/SKILL.md` is installed — the same safe-path check `installSkill` enforces, so the
- * pre-check and the install agree (a symlink or hard-linked file counts as not installed).
- */
+/** Whether `<skills>/<name>/SKILL.md` is installed: the same safe-path check `installSkill` enforces, so the
+ * pre-check and the install agree (a symlink or hard-linked file counts as not installed). */
 export function isSkillInstalled(name: string, userHome: string = homedir()): boolean {
 	try {
 		return assertSafeSkillPath(join(skillDirOf(name, userHome), "SKILL.md"), "review", {
@@ -460,10 +451,8 @@ export function isSkillInstalled(name: string, userHome: string = homedir()): bo
 	}
 }
 
-/**
- * Copies the skill's current SKILL.md to `revisions/<timestamp>.md` so the next install overwrites a saved copy, not
- * the only one. Returns the revision path, or `undefined` when there is nothing to keep (first install).
- */
+/** Copies the skill's current SKILL.md to `revisions/<timestamp>.md` so an install overwrites a saved copy, not
+ * the only one. Returns the revision path, or undefined when there is nothing to keep (first install). */
 export function backupSkillRevision(dir: string, now: number): string | undefined {
 	const current = join(dir, "SKILL.md");
 	assertSafeSkillPath(dir, "backup", { requireDir: true });
@@ -487,8 +476,8 @@ export function backupSkillRevision(dir: string, now: number): string | undefine
 /**
  * Installs one approved proposal into `dir` (`<skills>/<name>`) exactly as the approval card named it: a `create`
  * never replaces an existing SKILL.md (an owner-written skill included) and a `patch` needs one to replace. The
- * previous SKILL.md becomes a revision first, so an approved patch stays reversible. Returns the saved revision
- * path (`undefined` on a first install); throws when the action does not match what is on disk.
+ * previous SKILL.md becomes a revision first, so an approved patch stays reversible; returns that path (undefined
+ * on a first install) and throws when the action does not match what is on disk.
  */
 export function installSkill(dir: string, proposal: SkillProposal, now: number): string | undefined {
 	return withSkillLock(dir, () => {
@@ -529,10 +518,8 @@ export function listSkillRevisions(dir: string): string[] {
 	}
 }
 
-/**
- * Rolls the skill back to its newest revision (`jabbu-pocket skills rollback`). The swap keeps today's content in the
- * revision slot, so running it again restores it — an approved patch is always reversible in both directions.
- */
+/** Rolls the skill back to its newest revision (`jabbu-pocket skills rollback`). The swap keeps today's content in
+ * the revision slot, so running it again restores it: an approved patch stays reversible both ways. */
 export function rollbackSkill(dir: string): string {
 	return withSkillLock(dir, () => {
 		const current = join(dir, "SKILL.md");

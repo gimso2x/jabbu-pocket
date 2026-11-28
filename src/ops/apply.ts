@@ -87,10 +87,7 @@ export interface ApplyOptions {
 	 * first home's apply owns the shared checkout). Absent: the code rollback is on.
 	 */
 	codeRollbackOff?: string;
-	/**
-	 * How the code goes back (config `apply.codeRollback`, which the CLI always passes; its default is `detach`).
-	 * Absent: `push`, the behaviour from before the setting existed.
-	 */
+	/** How the code goes back (config `apply.codeRollback`, which the CLI always passes; its default is `detach`); absent: `push`. */
 	codeRollback?: CodeRollbackMode;
 	/** `--clear-rollback`: the detach journal is removed first, then the ordinary checks run. */
 	clearRollback?: boolean;
@@ -639,10 +636,10 @@ function shellPathArg(path: string): string {
 
 /**
  * Applies a merged change to the running daemon in one auditable pass: precheck → backup (db + config copy) →
- * drain → restart → wait for a fresh daemon and its chat transports → record gates/doctor → roll back config and restart once on failure.
- * When that restart fails too, the code goes back once to `head.last-good` (`apply.codeRollback`: a revert commit on
- * main, pushed, or a detached checkout with main untouched) with one more restart; otherwise (`off`, or no safe
- * target) the receipt carries the previous HEAD and the revert command.
+ * drain → restart → wait for a fresh daemon and its transports → record gates/doctor → roll back config and restart
+ * once on failure. A failed restart goes back once to `head.last-good` (`apply.codeRollback`: a revert commit on
+ * main, pushed, or a detached checkout with main untouched) plus one restart; otherwise (`off`, no safe target) the
+ * receipt carries the previous HEAD and the revert command.
  */
 async function applyUnderLock(
 	options: ApplyOptions & { stamp: string },
