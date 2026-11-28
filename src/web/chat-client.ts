@@ -69,14 +69,14 @@ export const CHAT_SCRIPT = `(() => {
   };
 
   const headerEls = { titleEl, chanBotEl, inputEl: scopes.main.input, tToggleBtn };
-  const renderAllMessages = (scrollMain, scrollThread) => {
+  const renderAllMessages = (scrollMain, scrollThread, forceScroll) => {
     const b = botInfo();
     const conv = conversations.find((c) => c.conversation === activeConv);
     syncHeaderUi(headerEls, conv, b, threads.length, activeThread);
     const emptyMain = !activeConv
       ? '<div class="wc-empty">왼쪽에서 대화를 고르거나 새 대화를 여세요.</div>'
       : '<div class="wc-empty">대화를 시작해 보세요. 파일 첨부나 이미지 붙여넣기도 됩니다.</div>';
-    renderTimeline(msgBox, activeConv ? messages : [], b, threadMap(), true, emptyMain, scrollMain);
+    renderTimeline(msgBox, activeConv ? messages : [], b, threadMap(), true, emptyMain, scrollMain, forceScroll);
     bodyEl?.classList.toggle("has-thread", Boolean(activeThread));
     if (activeThread) {
       if (tTitleEl) tTitleEl.textContent = "🧵 스레드";
@@ -87,7 +87,7 @@ export const CHAT_SCRIPT = `(() => {
           tParentEl.hidden = false;
         } else tParentEl.hidden = true;
       }
-      renderTimeline(tMsgBox, threadMessages, b, new Map(), false, '<div class="wc-empty">첫 답글을 남겨 보세요.</div>', scrollThread);
+      renderTimeline(tMsgBox, threadMessages, b, new Map(), false, '<div class="wc-empty">첫 답글을 남겨 보세요.</div>', scrollThread, forceScroll);
     }
   };
 
@@ -167,12 +167,12 @@ export const CHAT_SCRIPT = `(() => {
       if (sum?.parentMessageId) parentMessage = messages.find((m) => m.id === sum.parentMessageId) || null;
     }
     threadMessages = [];
-    renderAllMessages(false, true);
+    renderAllMessages(false, true, true);
     pushRoute(false);
     const data = await apiGet("api/web/messages?" + botQs() + "&c=" + encodeURIComponent(activeConv) + "&t=" + encodeURIComponent(threadId));
     threadMessages = data.messages || [];
     for (const m of threadMessages) seenThreadIds.add(m.id);
-    renderAllMessages(false, true);
+    renderAllMessages(false, true, true);
     scopes.thread.input?.focus();
   };
 
@@ -196,7 +196,7 @@ export const CHAT_SCRIPT = `(() => {
     threads = data.threads || [];
     seenThreadIds = new Set();
     if (pushUrl) pushRoute(false);
-    renderAllMessages(true, false);
+    renderAllMessages(true, false, true);
     openStream();
   };
 
@@ -370,7 +370,7 @@ export const CHAT_SCRIPT = `(() => {
 
   renderBots(botListEl, bots, activeBot);
   renderConversations(convListEl, sigEl, conversations, activeConv, searchQuery);
-  renderAllMessages(true, Boolean(activeThread));
+  renderAllMessages(true, Boolean(activeThread), true);
   if (document.readyState === "complete") openStream();
   else window.addEventListener("load", openStream, { once: true });
 })();`;
