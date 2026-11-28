@@ -815,6 +815,32 @@ describe("mailbox: /new, /status, failures", () => {
 		expect(mailbox.state.driverRunning).toBe(false);
 	});
 
+	test("a turn that dies after running tools says what it had already done", async () => {
+		driverOptions = {
+			holdTurns: true,
+			events: [
+				{ type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: { command: "bun test" } },
+				{ type: "tool_execution_end", toolCallId: "t1", toolName: "bash", isError: false },
+			],
+		};
+		const mailbox = router.mailbox(ORIGIN);
+		const row = msg("긴 작업");
+		await router.route(row);
+		const driver = drivers[0] as SteerFailingDriver;
+		// The fake reports the tool after the prompt round trip: fail on that event, so the turn had already run it.
+		driver.onEvent((event) => {
+			if (event.type === "tool_execution_start") driver.failTurn("EPROTO: The TLS handshake failed");
+		});
+		await untilFinal(mailbox, driver, () => {});
+		const body = store
+			.listDeliveries({ originKey: ORIGIN })
+			.map((d) => d.body)
+			.join("\n");
+		expect(body).toStartWith("[turn failed] EPROTO: The TLS handshake failed");
+		expect(body).toContain("지금까지 도구 1회");
+		expect(body).toContain("bash");
+	});
+
 	test("a recordAnswer failure at turn end still drains the queued followup", async () => {
 		driverOptions = { holdTurns: true };
 		const mailbox = router.mailbox(ORIGIN);

@@ -48,6 +48,7 @@ import {
 	NO_MODEL_NOTICE,
 	NO_MODEL_SIGN,
 	NOTHING_TO_STOP_TEXT,
+	noticeWithProgress,
 	OWNER_STOP_ERROR,
 	OWNER_STOPPED_TEXT,
 	STEER_BEFORE_ANSWER_SEEN_NOTE,
@@ -1552,7 +1553,10 @@ export class OriginMailbox {
 			} else {
 				const rawReason = final.error ?? final.status;
 				this.#logTurnFailed(rawReason);
-				store.recordTurnFailure({ ...base, notice: failedNotice(rawReason, turn.peer, this.#threadSource()) });
+				store.recordTurnFailure({
+					...base,
+					notice: noticeWithProgress(failedNotice(rawReason, turn.peer, this.#threadSource()), turn),
+				});
 				// A spend brake, not a breakage: the notice carries the reason, the failure run stays as it was.
 				if (!rawReason.startsWith(COST_CAP_STOP_PREFIX)) {
 					this.#noteQuotaErrorIfLimit(turn.threadRef, rawReason, turn.model);
@@ -1623,7 +1627,7 @@ export class OriginMailbox {
 					originKey,
 					opRef: turn.opRef,
 					threadRef: turn.threadRef,
-					notice: failedNotice(codeReason, turn.peer, this.#threadSource(), classifyReason),
+					notice: noticeWithProgress(failedNotice(codeReason, turn.peer, this.#threadSource(), classifyReason), turn),
 				});
 				this.#noteQuotaErrorIfLimit(turn.threadRef, classifyReason, turn.model);
 				await this.#noteTurnFailure(turn.threadRef, codeReason);
