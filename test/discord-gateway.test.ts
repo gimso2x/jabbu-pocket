@@ -898,6 +898,31 @@ describe("DiscordGateway", () => {
 		expect(h.conns).toHaveLength(1);
 	});
 
+	test("an unknown gateway op is reported and dropped; the next dispatch still arrives", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		const errors: string[] = [];
+		const { gw, rec } = make(h, timers, {
+			onError: (error) => {
+				errors.push(error.message);
+				h.notify();
+			},
+		});
+		await gw.start();
+		h.send(0, { op: 99, d: {} });
+		await h.until(() => errors.includes("unknown discord gateway op 99"));
+		h.send(0, {
+			op: 0,
+			t: "MESSAGE_CREATE",
+			s: 2,
+			d: { id: "1", channel_id: "2", author: { id: "3" }, content: "", type: 0 },
+		});
+		await h.until(() => rec.messages.length === 1);
+		expect(gw.connectionState().state).toBe("up");
+		expect(h.conns).toHaveLength(1);
+	});
+
 	test("stop closes the socket and prevents reconnects", async () => {
 		const h = startHarness();
 		harness = h;
