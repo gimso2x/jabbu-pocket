@@ -235,7 +235,7 @@ export const redact: Redactor = (text) =>
 			.replace(URL_SIGNED_QUERY_PATTERN, `$1${REDACTED}`),
 	);
 
-export { maskPersonal, PERSONAL_MASK } from "./redact-personal";
+export { maskPersonal } from "./redact-personal";
 
 /** The first `max` characters of `text`, masked whole first (a pre-mask cut leaves a token head too short for its shape); never ends on a lone high surrogate (channel/text.ts cuts the same way). */
 export const redactThenClip = (text: string, max: number): string => {
