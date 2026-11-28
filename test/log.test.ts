@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { errorFields } from "../src/channel/text";
 import { createLogger } from "../src/log";
-import { createAggregatingLogger, startServiceAlive } from "../src/ops/log-hygiene";
+import { createAggregatingLogger, noiseKey, startServiceAlive } from "../src/ops/log-hygiene";
 import { openLogSink } from "../src/ops/logfile";
 import { byteLength, clearSecretIndex, indexSecretValue, redact } from "../src/redact";
 
@@ -200,6 +200,29 @@ describe("log hygiene", () => {
 		// counters reset: a quiet hour writes nothing
 		timer.tick();
 		expect(lines).toHaveLength(1);
+	});
+
+	test("stranger, unmentioned-peer, partial-edit and subtype drops and boot-time gate closes are folded too", () => {
+		const { lines, log, timer, advance } = setup();
+		for (const reason of ["not_owner", "not_owner", "peer_not_mentioned", "edit_partial", "subtype"]) {
+			log.info("inbound_dropped", { reason, channel: "C1", id: "1" });
+		}
+		for (const gate of ["sweep_stalled", "backup_age"])
+			log.info("gate_incident_resolved", { gate, reason: "closed_at_boot" });
+		// A gate that closes after an alert is a signal: it keeps its own line.
+		log.info("gate_incident_resolved", { gate: "sweep_stalled" });
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain("event=gate_incident_resolved gate=sweep_stalled");
+		advance(3_600_000);
+		timer.tick();
+		expect(lines).toHaveLength(2);
+		expect(lines[1]).toContain("event=log_summary window_s=3600 total=7");
+		for (const key of ["not_owner=2", "peer_not_mentioned=1", "edit_partial=1", "subtype=1"]) {
+			expect(lines[1]).toContain(`inbound_dropped_${key}`);
+		}
+		expect(lines[1]).toContain("gate_incident_resolved_closed_at_boot=2");
+		expect(noiseKey("constructor", { reason: "x" })).toBeUndefined();
+		expect(noiseKey("toString", { reason: "x" })).toBeUndefined();
 	});
 
 	test("warn/error, other info events and other drop reasons pass through as their own lines", () => {
