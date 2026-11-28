@@ -10,6 +10,7 @@ import {
 	type DiscordInteraction,
 	type DiscordMessageEvent,
 	type DiscordMessageUpdate,
+	DiscordRateLimitedError,
 	type DiscordRole,
 	FATAL_CLOSE_CODES,
 	parseChannelInfo,
@@ -197,7 +198,10 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 					return;
 				}
 			}
-			this.scheduleConnect(this.nextBackoff());
+			// A parked /gateway/bot bucket: wait out retry_after instead of the gateway's own backoff.
+			this.scheduleConnect(
+				err instanceof DiscordRateLimitedError ? Math.max(this.nextBackoff(), err.retryAfterMs) : this.nextBackoff(),
+			);
 			return;
 		}
 		if (gen !== this.generation) return;
@@ -435,11 +439,9 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 		this.#upSince = undefined;
 		this.#acked = false;
 		let delay = plan.delay === "backoff" ? this.nextBackoff() : plan.delay;
-		if (delay === 0) {
-			// One at-once reconnect per session: a gateway or proxy replaying Reconnect frames gets backed off, not stormed.
-			if (this.#immediate > 0 && !stable) delay = plan.repeat ?? this.nextBackoff();
-			else this.#immediate += 1;
-		}
+		// One at-once reconnect per session: a gateway or proxy replaying Reconnect frames gets backed off, not stormed.
+		if (delay === 0 && this.#immediate > 0 && !stable) delay = plan.repeat ?? this.nextBackoff();
+		else if (delay === 0) this.#immediate += 1;
 		delay = Math.max(delay, plan.minDelay ?? 0);
 		// Without a session the next connection Identifies, which Discord rations: keep the gap since the last one.
 		if (this.#sessionId === undefined)
