@@ -985,19 +985,14 @@ export class TaskSweeper {
 			const key = `overlap:${other.taskId}:${hash}`;
 			if (key in ledger.require(own.taskId).notices) continue;
 			log.info("task_overlap", { task: own.taskId, other: other.taskId, paths: shared.length });
-			const posted = await this.#post(
-				own,
-				`⚠️ 파일 겹침: ${a.taskId}와 ${b.taskId}가 ${shown}를 함께 고칩니다. 먼저 끝나는 쪽을 랜딩한 뒤 다른 쪽을 rebase하세요.`,
-			);
-			if (posted) ledger.recordNotice(own.taskId, key);
+			const warning = `⚠️ 파일 겹침: ${a.taskId}와 ${b.taskId}가 ${shown}를 함께 고칩니다. 먼저 끝나는 쪽을 랜딩한 뒤 다른 쪽을 rebase하세요.`;
+			if (await this.#post(own, warning)) ledger.recordNotice(own.taskId, key);
 		}
 		for (const [own, other] of pair) {
 			const key = `overlapworker:${other.taskId}:${hash}`;
 			if (key in ledger.require(own.taskId).notices) continue;
-			const deferred = await this.#overlapPrompt(
-				own,
-				`다른 TASK ${other.taskId}가 같은 파일(${shown})을 고치고 있습니다. 그 파일 변경은 범위 안에서 최소로 하고, 겹치는 함수·절을 PROGRESS.md 메모에 적으세요.`,
-			);
+			const ask = `다른 TASK ${other.taskId}가 같은 파일(${shown})을 고치고 있습니다. 그 파일 변경은 범위 안에서 최소로 하고, 겹치는 함수·절을 PROGRESS.md 메모에 적으세요.`;
+			const deferred = await this.#overlapPrompt(own, ask);
 			if (deferred === undefined) ledger.recordNotice(own.taskId, key);
 			else log.info("task_overlap_remind_deferred", { task: own.taskId, other: other.taskId, reason: deferred });
 		}
