@@ -38,14 +38,10 @@ export const CHAT_SCRIPT = `(() => {
   const setErr = (scope, msg) => {
     const el = scopes[scope].err;
     if (!el) return;
-    el.textContent = msg || "";
-    el.hidden = !msg;
+    el.textContent = msg || ""; el.hidden = !msg;
   };
   /** A failed request shows one fixed Korean line; the raw failure goes to the console, never the screen. */
-  const showErr = (scope, err, line) => {
-    console.error(err);
-    setErr(scope, line);
-  };
+  const showErr = (scope, err, line) => { console.error(err); setErr(scope, line); };
   const setSseState = (live) => {
     if (!sseEl) return;
     sseEl.className = "wc-sig wc-sig-sse " + (live ? "is-live" : "is-wait");
@@ -58,14 +54,11 @@ export const CHAT_SCRIPT = `(() => {
     const parts = ["?view=chat", botQs()];
     if (activeConv) parts.push("c=" + encodeURIComponent(activeConv));
     if (activeThread) parts.push("t=" + encodeURIComponent(activeThread));
-    const url = parts.join("&");
-    if (replace) history.replaceState(null, "", url);
-    else history.pushState(null, "", url);
+    const url = parts.join("&"); if (replace) history.replaceState(null, "", url); else history.pushState(null, "", url);
   };
 
   const threadMap = () => {
-    const map = new Map();
-    for (const t of threads) if (t.parentMessageId) map.set(t.parentMessageId, t);
+    const map = new Map(); for (const t of threads) if (t.parentMessageId) map.set(t.parentMessageId, t);
     return map;
   };
 
@@ -96,8 +89,7 @@ export const CHAT_SCRIPT = `(() => {
 
   const apiGet = async (path) => {
     const res = await fetch(path, { credentials: "same-origin", cache: "no-store" });
-    const hdr = res.headers.get("x-jabbu-csrf");
-    if (hdr) csrfToken = hdr;
+    const hdr = res.headers.get("x-jabbu-csrf"); if (hdr) csrfToken = hdr;
     if (!res.ok) throw new Error("HTTP " + res.status);
     return res.json();
   };
@@ -119,8 +111,7 @@ export const CHAT_SCRIPT = `(() => {
     const mine = ++refreshTicket;
     const data = await apiGet("api/web/conversations?" + botQs());
     if (mine !== refreshTicket) return;
-    bots = data.bots || bots;
-    conversations = data.conversations || [];
+    bots = data.bots || bots; conversations = data.conversations || [];
     renderBots(botListEl, bots, activeBot);
     renderConversations(convListEl, sigEl, conversations, activeConv, searchQuery);
     syncHeaderUi(headerEls, conversations.find((c) => c.conversation === activeConv), botInfo(), threads.length, activeThread);
@@ -130,13 +121,9 @@ export const CHAT_SCRIPT = `(() => {
     if (es) { es.close(); es = null; }
     if (!activeConv) { setSseState(false); return; }
     let maxId = 0, maxEdited = 0;
-    for (const m of [...messages, ...threadMessages]) {
-      if (m.id > maxId) maxId = m.id;
-      if (m.editedAt && m.editedAt > maxEdited) maxEdited = m.editedAt;
-    }
+    for (const m of [...messages, ...threadMessages]) { if (m.id > maxId) maxId = m.id; if (m.editedAt && m.editedAt > maxEdited) maxEdited = m.editedAt; }
     es = new EventSource("api/web/stream?" + botQs() + "&c=" + encodeURIComponent(activeConv) + "&after=" + maxId + "&afterEdited=" + maxEdited);
-    es.onopen = () => setSseState(true);
-    es.onerror = () => setSseState(false);
+    es.onopen = () => setSseState(true); es.onerror = () => setSseState(false);
     es.addEventListener("messages", (ev) => {
       setSseState(true);
       const list = Array.isArray(JSON.parse(ev.data).messages) ? JSON.parse(ev.data).messages : [];
@@ -171,11 +158,16 @@ export const CHAT_SCRIPT = `(() => {
       const sum = threads.find((t) => t.thread === threadId);
       if (sum?.parentMessageId) parentMessage = messages.find((m) => m.id === sum.parentMessageId) || null;
     }
-    threadMessages = [];
-    renderAllMessages(false, true, true);
+    threadMessages = []; renderAllMessages(false, true, true);
     pushRoute(false);
-    const data = await apiGet("api/web/messages?" + botQs() + "&c=" + encodeURIComponent(activeConv) + "&t=" + encodeURIComponent(threadId));
-    if (mine !== loadGen) return;
+    let data;
+    try {
+      data = await apiGet("api/web/messages?" + botQs() + "&c=" + encodeURIComponent(activeConv) + "&t=" + encodeURIComponent(threadId));
+      if (mine !== loadGen) return;
+    } catch (err) {
+      showErr("thread", err, "대화를 읽지 못했어요. 다시 시도해 주세요.");
+      return;
+    }
     threadMessages = data.messages || [];
     for (const m of threadMessages) seenThreadIds.add(m.id);
     renderAllMessages(false, true, true);
@@ -198,8 +190,14 @@ export const CHAT_SCRIPT = `(() => {
     parentMessage = null;
     toggleDrawer(false);
     renderConversations(convListEl, sigEl, conversations, activeConv, searchQuery);
-    const data = conv ? await apiGet("api/web/messages?" + botQs() + "&c=" + encodeURIComponent(conv)) : { messages: [], threads: [] };
-    if (mine !== loadGen) return;
+    let data;
+    try {
+      data = conv ? await apiGet("api/web/messages?" + botQs() + "&c=" + encodeURIComponent(conv)) : { messages: [], threads: [] };
+      if (mine !== loadGen) return;
+    } catch (err) {
+      showErr("main", err, "대화를 읽지 못했어요. 다시 시도해 주세요.");
+      return;
+    }
     messages = data.messages || [];
     threads = data.threads || [];
     seenThreadIds = new Set();
@@ -216,9 +214,14 @@ export const CHAT_SCRIPT = `(() => {
     messages = [];
     threads = [];
     threadMessages = [];
-    await refreshConversations();
-    const firstConv = conversations[0]?.conversation || "";
-    await selectConversation(firstConv, false);
+    try {
+      await refreshConversations();
+      const firstConv = conversations[0]?.conversation || "";
+      await selectConversation(firstConv, false);
+    } catch (err) {
+      showErr("main", err, "대화를 읽지 못했어요. 다시 시도해 주세요.");
+      return;
+    }
     pushRoute(false);
   };
 
@@ -354,6 +357,8 @@ export const CHAT_SCRIPT = `(() => {
       const created = await apiPost("api/web/new", { bot: activeBot }, false);
       await refreshConversations();
       await selectConversation(created.conversation);
+    } catch (err) {
+      showErr("main", err, "새 대화를 열지 못했어요. 다시 시도해 주세요.");
     } finally {
       newBtn.disabled = false;
     }
