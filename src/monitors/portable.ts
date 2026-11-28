@@ -217,10 +217,9 @@ export function exportMonitors(
 		try {
 			rmSync(join(dir, file), { force: true });
 			removed++;
+			warnings.push(`stale monitor-shaped file removed: ${file}`);
 		} catch (error) {
-			warnings.push(
-				`stale monitor file not removed: ${file} (${error instanceof Error ? error.message : String(error)})`,
-			);
+			warnings.push(`stale file not removed: ${file} (${error instanceof Error ? error.message : String(error)})`);
 		}
 	}
 	return { written, failed, removed, warnings };

@@ -19,7 +19,7 @@ import { DEFAULT_SESSION_RETENTION_DAYS, gcSessions } from "../ops/gc";
 import { OffsiteError, type OffsiteResult, runOffsite } from "../ops/offsite";
 import { testHostLoad, testStatfs } from "../ops/test-host-hooks";
 import { APPLY_USAGE, applyCommand } from "./apply";
-import { checkBackupMigratesCommand } from "./check-backup-migrates";
+import { CHECK_BACKUP_MIGRATES_USAGE, checkBackupMigratesCommand } from "./check-backup-migrates";
 import { DASHBOARD_USAGE, dashboardCommand } from "./dashboard";
 import { DELIVERIES_USAGE, deliveriesCommand } from "./deliveries";
 import { DRAIN_USAGE, drainCommand } from "./drain";
@@ -68,7 +68,7 @@ ${GATES_USAGE}  inject --origin discord/<dm|ch>/ID --as-owner --text <t> [--quot
                                  while no daemon listens (a restart) it tries again every 2s for up to 3 minutes
   reload                         running daemon re-reads config.json (also SIGHUP): policy fields apply live,
                                  startup-bound fields are listed as restart_required; an invalid file changes nothing
-${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${DASHBOARD_USAGE}${TRACE_INPUTS_USAGE}`;
+${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${DASHBOARD_USAGE}${TRACE_INPUTS_USAGE}`;
 
 /** The fields `renderStatusText` and `--json` readers rely on; a reply without them is not a status report. */
 function isStatusReport(value: unknown): value is StatusReport {

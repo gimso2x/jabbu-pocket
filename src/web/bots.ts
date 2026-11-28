@@ -24,14 +24,10 @@ export interface WebBotSummary {
 	inProgress: boolean;
 }
 
-const BOT_ACCENTS: Record<string, string> = {
-	songbak: "#58A6FF",
-	seopak: "#3FB97A",
-	ttungi: "#C084FC",
-};
+export const DEFAULT_BOT_NAME = "봇";
 const ACCENT_PALETTE = ["#58A6FF", "#3FB97A", "#C084FC", "#F0A93A", "#36C5F0"];
 
-/** Normalizes a bot home directory name into a short URL-safe bot slug (e.g. `.jabbu-seopak` -> `seopak`). */
+/** Normalizes a bot home directory name into a short URL-safe bot slug (e.g. `.jabbu-work` -> `work`). */
 export function slugOfBotHome(homeDir: string, fallback = "bot"): string {
 	const raw = basename(resolve(homeDir))
 		.replace(/^\.jabbu-?/i, "")
@@ -42,9 +38,23 @@ export function slugOfBotHome(homeDir: string, fallback = "bot"): string {
 	return raw === "" ? fallback : raw;
 }
 
-/** Stable accent color per bot slug with a fixed palette fallback. */
-export function accentForBot(id: string, index = 0): string {
-	return BOT_ACCENTS[id] ?? ACCENT_PALETTE[index % ACCENT_PALETTE.length] ?? "#58A6FF";
+function accentForBot(index = 0): string {
+	return ACCENT_PALETTE[index % ACCENT_PALETTE.length] ?? "#58A6FF";
+}
+
+/** Default single-bot web target when `bots` is not explicitly configured. */
+export function soleWebBot(
+	homeDir: string,
+	botName: string | undefined,
+	callDaemon: WebBotTarget["callDaemon"],
+): WebBotTarget {
+	return {
+		id: slugOfBotHome(homeDir, "main"),
+		name: botName ?? DEFAULT_BOT_NAME,
+		homeDir,
+		callDaemon,
+		accent: accentForBot(0),
+	};
 }
 
 function peerNameFromConfig(home: string, fallbackName: string): { enabled: boolean; name: string } {
@@ -71,11 +81,11 @@ export function resolveWebBots(
 	const targets: WebBotTarget[] = [
 		{
 			id: primaryId,
-			name: config?.channels.discord?.displayName ?? "송박",
+			name: config?.channels.discord?.displayName ?? DEFAULT_BOT_NAME,
 			homeDir,
 			callDaemon: (request, timeoutMs = WEB_IPC_TIMEOUT_MS) =>
 				callDaemon(join(homeDir, "jabbu.sock"), request, timeoutMs),
-			accent: accentForBot(primaryId, 0),
+			accent: accentForBot(0),
 		},
 	];
 	const seenIds = new Set<string>([primaryId]);
@@ -95,7 +105,7 @@ export function resolveWebBots(
 			homeDir: peer.home,
 			callDaemon: (request, timeoutMs = WEB_IPC_TIMEOUT_MS) =>
 				callDaemon(join(peer.home, "jabbu.sock"), request, timeoutMs),
-			accent: accentForBot(id, targets.length),
+			accent: accentForBot(targets.length),
 		});
 	}
 	return targets;
@@ -114,7 +124,7 @@ export function summarizeWebBots(bots: readonly WebBotTarget[]): WebBotSummary[]
 		return {
 			id: bot.id,
 			name: bot.name,
-			accent: bot.accent ?? accentForBot(bot.id, idx),
+			accent: bot.accent ?? accentForBot(idx),
 			conversationCount: convs.length,
 			openApprovals,
 			inProgress,

@@ -5,7 +5,7 @@ import {
 	type WebMessageRow,
 	type WebThreadSummary,
 } from "../store/web-messages";
-import type { WebBotSummary } from "./bots";
+import { DEFAULT_BOT_NAME, type WebBotSummary } from "./bots";
 import { renderWebMessageHtml } from "./card-html";
 import { CHAT_SCRIPT } from "./chat-client";
 import { CHAT_CSS } from "./chat-style";
@@ -192,21 +192,17 @@ export function renderWebChatPage(options: {
 	parentMessage?: WebMessageRow | undefined;
 }): string {
 	const assets = webChatAssets();
-	const bots: WebBotSummary[] =
-		options.bots && options.bots.length > 0
-			? options.bots
-			: [
-					{
-						id: "songbak",
-						name: "송박",
-						accent: "#58A6FF",
-						conversationCount: options.conversations.length,
-						openApprovals: 0,
-						inProgress: false,
-					},
-				];
-	const activeBot = options.activeBot ?? bots[0]?.id ?? "songbak";
-	const botInfo = bots.find((b) => b.id === activeBot) ?? bots[0] ?? { id: "songbak", name: "송박", accent: "#58A6FF" };
+	const sole: WebBotSummary = {
+		id: "main",
+		name: DEFAULT_BOT_NAME,
+		accent: "#58A6FF",
+		conversationCount: options.conversations.length,
+		openApprovals: 0,
+		inProgress: false,
+	};
+	const bots: WebBotSummary[] = options.bots && options.bots.length > 0 ? options.bots : [sole];
+	const activeBot = options.activeBot ?? bots[0]?.id ?? sole.id;
+	const botInfo = bots.find((b) => b.id === activeBot) ?? bots[0] ?? sole;
 	const threads = options.threads ?? [];
 	const threadsByParent = new Map<number, WebThreadSummary>();
 	for (const t of threads) {

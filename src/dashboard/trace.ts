@@ -194,9 +194,8 @@ export function readJobTrace(
 	where: { userHome: string; sessionsRoot: string; now: number; homeDir?: string },
 ): TurnTrace {
 	const cwd = job.cwd;
-	if (cwd === null || cwd === undefined || cwd === "" || hasSecretsSegment(cwd)) {
+	if (cwd === null || cwd === undefined || cwd === "" || hasSecretsSegment(cwd))
 		return { ok: false, error: "no_session" };
-	}
 	if (where.homeDir !== undefined) {
 		const roots = jobAllowedRoots(where.homeDir, where.userHome);
 		if (!isAllowedJobCwd(cwd, roots)) return { ok: false, error: "no_session" };
@@ -527,6 +526,7 @@ function locateTurn(
 ):
 	| { ok: true; originKey: string; state: string; startedAt: number; to: number; starts: number[]; file: string }
 	| { ok: false; error: TraceError } {
+	if (!db.query("SELECT 1 FROM sqlite_master WHERE name='inbound'").get()) return { ok: false, error: "unknown_turn" };
 	const turn = db
 		.query<{ origin_key: string; state: string; dispatched_at: number | null }, [number]>(
 			"SELECT origin_key, state, dispatched_at FROM inbound WHERE inbound_id = ?",
