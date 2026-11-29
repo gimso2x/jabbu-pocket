@@ -49,8 +49,9 @@ function readLink(path: string): string | undefined {
 const SYNC_MIRRORED = ["RULES.md", "extensions", "skills", "models.yml", "mcp.json"] as const;
 /** The login store: always symlinks to the owner's files, never copies (two copies would refresh OAuth tokens apart). */
 const SYNC_LOGIN_LINKS = ["agent.db", "agent.db-shm", "agent.db-wal"] as const;
-/** Names never copied inside a mirrored tree. */
-const SKIPPED_NAME = /\.bak/;
+/** Names never copied inside a mirrored tree: actual backup suffixes only (`.bak`, `.bak-1`, ...). Unanchored,
+ * this also matched skill names such as `demo.bak` or `my.bakery-notes` and silently dropped whole skills. */
+const SKIPPED_NAME = /\.bak(-.*)?$/;
 
 interface SyncResult {
 	/** One line per change (`copied <path>`, `removed <path>`, `linked <path>`, …). */
@@ -259,7 +260,8 @@ function syncManagedSkills(source: string, target: string, init: boolean, ctx: S
 		if (!ctx.dryRun) ensureRealDir(dstRoot);
 	}
 	for (const name of readdirSync(srcRoot).sort()) {
-		if (SKIPPED_NAME.test(name)) continue;
+		// No SKIPPED_NAME check here: a skill directory is never a `.bak` file, so even a skill named
+		// `demo.bak` syncs. The skip applies only to entries inside mirrored trees (see mirror()).
 		const src = join(srcRoot, name);
 		const dst = join(dstRoot, name);
 		const rel = `managed-skills/${name}`;
