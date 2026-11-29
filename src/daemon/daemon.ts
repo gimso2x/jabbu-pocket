@@ -90,6 +90,7 @@ import { discordPolicyOf } from "./discord-policy";
 import { DEFAULT_SWEEP_MS, EVENT_LOOP_WARN_MS, SweepHeartbeatWriter } from "./heartbeat";
 import { type IpcServer, startIpcServer } from "./ipc";
 import { pidAlive } from "./lock";
+import { logHealth } from "./log-health";
 import { formatSessionMismatchNotice, formatStallNotice } from "./notices";
 import { NamespacedDriver } from "./opref";
 import { type RestartCutEntry, recoverDispatched, writeRestartCut } from "./recovery";
@@ -1145,7 +1146,11 @@ export class Daemon {
 				this.#options.statfs,
 			),
 		);
-		const withFreeze = { ...report, ...frozenField(this.#options.config.homeDir) };
+		const withFreeze = {
+			...report,
+			...frozenField(this.#options.config.homeDir),
+			log: logHealth(this.#options.config.homeDir),
+		};
 		withFreeze.hostSessions = hostSessionsInfo(gateOptionsFromConfig(this.#options.config).hostSessionCeiling);
 		const agyAccounts = this.#options.agyStatus?.();
 		if (agyAccounts !== undefined) withFreeze.agyAccounts = agyAccounts;
