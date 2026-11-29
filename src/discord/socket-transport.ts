@@ -1,6 +1,7 @@
 import { downloadDiscordAttachment } from "./attachments";
 import { DiscordGateway } from "./gateway";
 import { DiscordRest } from "./rest";
+import type { PatchChannelArgs } from "./thread-status";
 import {
 	type CreateMessageArgs,
 	DiscordCallError,
@@ -46,10 +47,10 @@ export class DiscordSocketTransport implements DiscordTransport {
 	readonly #options: DiscordSocketTransportOptions;
 	readonly #createdAt = Date.now();
 	#gateway: DiscordGateway | undefined;
-	readonly archiveThread = (args: { threadId: string }): Promise<void> => this.#rest.archiveThread(args);
+
+	readonly patchChannel = (args: PatchChannelArgs): Promise<void> => this.#rest.patchChannel(args);
 	readonly pinMessage = (args: MessageTarget): Promise<void> => this.#rest.pinMessage(args);
 	readonly triggerTyping = (channelId: string): Promise<void> => this.#rest.triggerTyping(channelId);
-
 	constructor(tokens: { botToken: string }, options: DiscordSocketTransportOptions = {}) {
 		this.#token = tokens.botToken;
 		this.#options = options;

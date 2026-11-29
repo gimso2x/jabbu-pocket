@@ -28,7 +28,6 @@ function redacting(port: ChannelPort): ChannelPort {
 	const openThread = port.openThread?.bind(port);
 	const archiveThread = port.archiveThread?.bind(port);
 	const conversationContext = port.conversationContext?.bind(port);
-	const pin = port.pin?.bind(port);
 	return {
 		platform: port.platform,
 		post: (target, msg) => port.post(target, redactMessage(msg)),
@@ -44,8 +43,9 @@ function redacting(port: ChannelPort): ChannelPort {
 		mentionUser: (userId) => port.mentionUser(userId),
 		...(openThread === undefined ? {} : { openThread: (ref, name) => openThread(ref, redact(name)) }),
 		...(archiveThread === undefined ? {} : { archiveThread: (ref) => archiveThread(ref) }),
+		...(port.setThreadStatus === undefined ? {} : { setThreadStatus: port.setThreadStatus.bind(port) }),
 		...(conversationContext === undefined ? {} : { conversationContext }),
-		...(pin === undefined ? {} : { pin }),
+		...(port.pin === undefined ? {} : { pin: port.pin.bind(port) }),
 	};
 }
 
