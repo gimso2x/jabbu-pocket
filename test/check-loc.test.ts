@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { countLines, locViolations, lowerBaseline, NEW_FILE_MAX, scanLoc } from "../src/dev/check-loc";
+import { countLines, LOC_SLACK, locViolations, lowerBaseline, NEW_FILE_MAX, scanLoc } from "../src/dev/check-loc";
 
 const root = mkdtempSync(path.join(tmpdir(), "check-loc-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -12,13 +12,16 @@ describe("check-loc", () => {
 		expect([countLines(""), countLines("a"), countLines("a\n"), countLines("a\n\nb\n")]).toEqual([0, 1, 1, 3]);
 	});
 
-	test("기존 파일은 기준선을 넘으면 실패하고 같거나 줄면 통과한다", () => {
-		expect(locViolations({ "src/a.ts": 301 }, { "src/a.ts": 300 })).toHaveLength(1);
+	test("기존 파일은 기준선+여유를 넘으면 실패하고 그 안이면 통과한다", () => {
+		expect(locViolations({ "src/a.ts": 300 + LOC_SLACK + 1 }, { "src/a.ts": 300 })).toEqual([
+			`src/a.ts: ${300 + LOC_SLACK + 1}줄 > ${300 + LOC_SLACK}줄 (기준선 300+여유 ${LOC_SLACK})`,
+		]);
+		expect(locViolations({ "src/a.ts": 300 + LOC_SLACK }, { "src/a.ts": 300 })).toEqual([]);
 		expect(locViolations({ "src/a.ts": 300 }, { "src/a.ts": 300 })).toEqual([]);
 		expect(locViolations({ "src/a.ts": 10 }, { "src/a.ts": 300 })).toEqual([]);
 	});
 
-	test("기준선에 없는 새 파일은 400줄을 넘으면 실패한다", () => {
+	test("기준선에 없는 새 파일은 여유 없이 400줄을 넘으면 실패한다", () => {
 		expect(locViolations({ "src/new.ts": NEW_FILE_MAX }, {})).toEqual([]);
 		expect(locViolations({ "src/new.ts": NEW_FILE_MAX + 1 }, {})).toHaveLength(1);
 	});

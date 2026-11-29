@@ -1,6 +1,16 @@
 // qa-z fixes: one regression per defect that has no home in a neighbouring file.
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	linkSync,
+	mkdirSync,
+	mkdtempSync,
+	realpathSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OriginRouter, openBotStore } from "../src/core/origin";
@@ -16,6 +26,7 @@ import { healSessionModelFile } from "../src/omp/session-heal";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
+import { within } from "./helpers/within";
 
 const root = mkdtempSync(join(tmpdir(), "jabbu-qa-z-core-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -25,13 +36,6 @@ const freshDir = (): string => {
 	mkdirSync(dir, { recursive: true });
 	return dir;
 };
-
-/** Rejects when `promise` has not settled within `ms` (a failure deadline, never a wait for time to pass). */
-function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-	const deadline = Promise.withResolvers<never>();
-	const timer = setTimeout(() => deadline.reject(new Error(`timeout after ${ms}ms waiting for ${what}`)), ms);
-	return Promise.race([promise, deadline.promise]).finally(() => clearTimeout(timer));
-}
 
 const fingerprint = (text: string): string =>
 	toolFingerprint("read", { path: "x" }, { content: [{ type: "text", text }] }, false);
@@ -51,8 +55,11 @@ describe("qa-z #75 omp repeat note", () => {
 	});
 });
 
+/** Quadratic parsing of 64 KiB takes seconds; 500 ms stays far above the ~20 ms solo run, so load alone cannot trip it. */
+const PARSE_FORM_CEILING_MS = 500;
+
 describe("omp ask form HTML", () => {
-	test("qa-z #90: 64 KiB of unclosed tags parses within 50 ms", () => {
+	test("qa-z #90: 64 KiB of unclosed tags parses within the ceiling", () => {
 		const worst = [
 			"<a".repeat(32 * 1024),
 			`<form><input name="a"></form>${"<a".repeat(32 * 1024 - 14)}`,
@@ -61,7 +68,7 @@ describe("omp ask form HTML", () => {
 		for (const html of worst) {
 			const started = performance.now();
 			parseForm(html);
-			expect(performance.now() - started).toBeLessThan(50);
+			expect(performance.now() - started).toBeLessThan(PARSE_FORM_CEILING_MS);
 		}
 	});
 
@@ -75,7 +82,7 @@ describe("omp ask form HTML", () => {
 		const html = `<form>${"<div>".repeat(20_000)}<input name="a">${"</div>".repeat(20_000)}</form>`;
 		const started = performance.now();
 		expect(() => parseForm(html)).not.toThrow();
-		expect(performance.now() - started).toBeLessThan(50);
+		expect(performance.now() - started).toBeLessThan(PARSE_FORM_CEILING_MS);
 	});
 });
 
@@ -105,6 +112,10 @@ describe("session list and heal", () => {
 		symlinkSync(join(other, "foreign.jsonl"), join(epoch, "sym.jsonl"));
 		writeFileSync(join(epoch, "good.jsonl"), sessionFile("good0000", "안녕"));
 		expect(listSavedSessions(join(dir, "origin")).map((s) => s.id)).toEqual(["good0000"]);
+		// A symlinked origin root itself is the origin's own root, not an escape.
+		const linkedRoot = join(dir, "linked-origin");
+		symlinkSync(realpathSync(join(dir, "origin")), linkedRoot);
+		expect(listSavedSessions(linkedRoot).map((s) => s.id)).toEqual(["good0000"]);
 	});
 
 	test("qa-z #93: heal keeps the session file's mode", () => {

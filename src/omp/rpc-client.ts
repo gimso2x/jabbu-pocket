@@ -1,5 +1,6 @@
 import { captureTree, type ProcessTree, signalTree } from "../core/terminate-tree";
 import { type OmpCommand, OmpDriverError, type OmpEntries, type OmpEvent, type TodoPhase } from "./driver";
+import { asResponse, errorText, normalizeToolResult, type Response, unknownToolParam } from "./rpc-frames";
 import { isRecord } from "./type-guards";
 
 /*
@@ -27,6 +28,8 @@ const TERMINATION_GRACE_MS = 1_000;
 /** Bytes of the child's stderr kept for exit reports. */
 const STDERR_TAIL_BYTES = 64 * 1024;
 
+const COMPLETED_TOOL_CALLS_MAX = 100;
+
 /** Agent events (`onEvent`); the session listener hears these too. */
 const AGENT_EVENT_TYPES: ReadonlySet<string> = new Set(
 	"agent_start agent_end turn_start turn_end message_start message_update message_end tool_execution_start tool_execution_update tool_stream_update tool_execution_end".split(
@@ -37,25 +40,9 @@ const AGENT_EVENT_TYPES: ReadonlySet<string> = new Set(
 /** Session-level events (`onSessionEvent`), on top of the agent events. */
 const SESSION_EVENT_TYPES: ReadonlySet<string> = new Set([
 	...AGENT_EVENT_TYPES,
-	"auto_compaction_start",
-	"auto_compaction_end",
-	"manual_compaction_start",
-	"manual_compaction_end",
-	"auto_retry_start",
-	"auto_retry_end",
-	"cache_warming_start",
-	"cache_warming_end",
-	"retry_fallback_applied",
-	"retry_fallback_succeeded",
-	"ttsr_triggered",
-	"todo_reminder",
-	"todo_auto_clear",
-	"irc_message",
-	"notice",
-	"thinking_level_changed",
-	"model_changed",
-	"goal_updated",
-	"queue_update",
+	..."auto_compaction_start auto_compaction_end manual_compaction_start manual_compaction_end auto_retry_start auto_retry_end cache_warming_start cache_warming_end retry_fallback_applied retry_fallback_succeeded ttsr_triggered todo_reminder todo_auto_clear irc_message notice thinking_level_changed model_changed goal_updated queue_update".split(
+		" ",
+	),
 	// The session is done: the run ended and nothing is live, queued or scheduled (once per stretch of activity).
 	"session_settled",
 ]);
@@ -162,11 +149,9 @@ export interface RpcSpawnOptions {
 	env: Record<string, string>;
 }
 
-/**
- * Spawns `argv` as the leader of a new process group (`detached`), so `signal` reaches the tools and subagents omp
+/** Spawns `argv` as the leader of a new process group (`detached`), so `signal` reaches the tools and subagents omp
  * started as well. What of them left the group (`setsid`, its own `detached` spawn) is reached by pid: the tree is
- * read from `/proc` before the first signal and kept for the ones after (the leader may be gone by then).
- */
+ * read from `/proc` before the first signal and kept for the ones after (the leader may be gone by then). */
 export function spawnProcessGroup(argv: string[], options: RpcSpawnOptions): RpcChild {
 	const child = Bun.spawn(argv, {
 		cwd: options.cwd,
@@ -220,9 +205,8 @@ export async function* readLines(stream: ReadableStream<Uint8Array>): AsyncGener
 			newline = buffer.indexOf("\n");
 		}
 		// A line still without its newline past the frame limit is never a valid frame: stop buffering it.
-		if (Buffer.byteLength(buffer) > MAX_RPC_FRAME_BYTES) {
+		if (Buffer.byteLength(buffer) > MAX_RPC_FRAME_BYTES)
 			throw new RpcProtocolError(`line over ${MAX_RPC_FRAME_BYTES} bytes without a newline`);
-		}
 	}
 }
 
@@ -312,30 +296,6 @@ function promptResultOf(frame: Record<string, unknown>): PromptResultFrame {
 	return { ...id, status: "error", error: { message: "omp sent a prompt_result without a valid status" } };
 }
 
-function normalizeToolResult(result: string | RpcToolResult): RpcToolResult {
-	return typeof result === "string" ? { content: [{ type: "text", text: result }] } : result;
-}
-
-const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-
-interface Response {
-	id?: string;
-	command: string;
-	success: boolean;
-	error?: string;
-	code?: string;
-	data?: unknown;
-}
-
-function asResponse(frame: Record<string, unknown>): Response | undefined {
-	if (frame.type !== "response" || typeof frame.command !== "string" || typeof frame.success !== "boolean") {
-		return undefined;
-	}
-	if (frame.id !== undefined && typeof frame.id !== "string") return undefined;
-	if (frame.success === false && typeof frame.error !== "string") return undefined;
-	return frame as unknown as Response; // fields checked above
-}
-
 export interface OmpRpcClientOptions {
 	/** The omp executable, started as is (`dist/cli.js` through its shebang, or the standalone binary). */
 	executable: string;
@@ -371,6 +331,8 @@ export class OmpRpcClient {
 	#requestId = 0;
 	readonly #pending = new Map<string, { resolve: (response: Response) => void; reject: (error: Error) => void }>();
 	readonly #toolCalls = new Map<string, AbortController>();
+	/** Results of recently completed host tool calls, by frame id: a re-delivered call replays its result. */
+	readonly #completedToolCalls = new Map<string, { result: RpcToolResult; isError?: boolean }>();
 	readonly #frameListeners = new Set<(frame: Record<string, unknown>) => void>();
 	readonly #eventListeners = new Set<(event: OmpEvent) => void>();
 	readonly #sessionListeners = new Set<(event: OmpEvent) => void>();
@@ -556,16 +518,34 @@ export class OmpRpcClient {
 		const { id, toolCallId, toolName } = frame;
 		const args = frame.arguments;
 		if (typeof id !== "string" || typeof toolCallId !== "string" || typeof toolName !== "string" || !isRecord(args)) {
+			// Every other failure mode answers the child; a malformed frame must too when it can still be
+			// addressed by `id`. Without a usable `id` there is nothing to answer with, so it stays silent
+			// (the frame already reached the frame listeners; the protocol-error channel would stop the child).
+			if (typeof id === "string")
+				this.#toolError(
+					id,
+					`malformed host_tool_call: ${typeof toolCallId !== "string" ? "toolCallId" : typeof toolName !== "string" ? "toolName" : "arguments"} has the wrong type`,
+				);
 			return;
 		}
+		// A re-delivered frame replays the stored result instead of running the tool twice; a
+		// duplicate still in flight is ignored — the running call answers it.
+		if (this.#completedToolCalls.has(id)) {
+			this.#writeQuiet({ type: "host_tool_result", id, ...this.#completedToolCalls.get(id) });
+			return;
+		}
+		if (this.#toolCalls.has(id)) return;
 		const tool = this.#options.hostTools?.find((candidate) => candidate.name === toolName);
 		if (tool === undefined) {
-			this.#writeQuiet({
-				type: "host_tool_result",
-				id,
-				result: { content: [{ type: "text", text: `Host tool "${toolName}" is not registered` }], details: {} },
-				isError: true,
-			});
+			this.#toolError(id, `Host tool "${toolName}" is not registered`);
+			return;
+		}
+		// The schema promises `additionalProperties: false`; enforce it here, where every tool call
+		// arrives, instead of trusting omp to. A typo'd key (`nam`, `hst`, `breif`) is refused with
+		// its name instead of silently taking the wrong path with the key dropped.
+		const unknownParam = unknownToolParam(tool, args);
+		if (unknownParam !== undefined) {
+			this.#toolError(id, `unknown parameter "${unknownParam}" for host tool "${toolName}"`);
 			return;
 		}
 		const controller = new AbortController();
@@ -577,15 +557,12 @@ export class OmpRpcClient {
 		try {
 			const result = await tool.execute(args, { toolCallId, signal: controller.signal, sendUpdate });
 			if (controller.signal.aborted) return;
-			this.#writeQuiet({ type: "host_tool_result", id, result: normalizeToolResult(result) });
+			const normalized = normalizeToolResult(result);
+			this.#rememberToolCall(id, normalized);
+			this.#writeQuiet({ type: "host_tool_result", id, result: normalized });
 		} catch (error) {
 			if (controller.signal.aborted) return;
-			this.#writeQuiet({
-				type: "host_tool_result",
-				id,
-				result: { content: [{ type: "text", text: errorText(error) }], details: {} },
-				isError: true,
-			});
+			this.#toolError(id, errorText(error));
 		} finally {
 			this.#toolCalls.delete(id);
 		}
@@ -606,11 +583,23 @@ export class OmpRpcClient {
 		}
 	}
 
-	/**
-	 * One command out; `timeoutMs` overrides the client default: 0 means
-	 * no timer. `compact` needs that — its response carries an LLM summary call, so 30 s is a normal, not a stuck, answer;
-	 * a request that never comes back still ends at the child's exit (`#rejectAll`) or `stop()`.
-	 */
+	/** An `isError` `host_tool_result` for `id` (unknown tool, unknown parameter, throwing tool); the result is kept for replay. */
+	#toolError(id: string, text: string): void {
+		const result: RpcToolResult = { content: [{ type: "text", text }], details: {} };
+		this.#rememberToolCall(id, result, true);
+		this.#writeQuiet({ type: "host_tool_result", id, result, isError: true });
+	}
+
+	/** Records a finished call's result, evicting the oldest once the replay window is full. */
+	#rememberToolCall(id: string, result: RpcToolResult, isError = false): void {
+		this.#completedToolCalls.set(id, { result, ...(isError ? { isError: true } : {}) });
+		while (this.#completedToolCalls.size > COMPLETED_TOOL_CALLS_MAX)
+			this.#completedToolCalls.delete(this.#completedToolCalls.keys().next().value as string);
+	}
+
+	/** One command out; `timeoutMs` overrides the client default: 0 means no timer. `compact` needs that — its
+	 * response carries an LLM summary call, so 30 s is a normal, not a stuck, answer; a request that never comes back
+	 * still ends at the child's exit (`#rejectAll`) or `stop()`. */
 	#request(command: Record<string, unknown> & { type: string }, timeoutMs?: number): Promise<Response> {
 		if (this.#exitError) return Promise.reject(this.#exitError);
 		const id = `req_${++this.#requestId}`;

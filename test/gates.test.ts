@@ -1013,7 +1013,7 @@ describe("jabbu-pocket gates: open, closed and unknown (판정불가)", () => {
 });
 
 describe("JABBU_TEST_HOST_LOAD test hook", () => {
-	test("inert without JABBU_TEST_HOOKS=1, so production always reads this machine", () => {
+	test("JABBU_TEST_HOST_LOAD is inert without JABBU_TEST_HOOKS=1, so production always reads this machine", () => {
 		expect(testHostLoad({})).toBeUndefined();
 		expect(testHostLoad({ JABBU_TEST_HOST_LOAD: "idle" })).toBeUndefined();
 		expect(testHostLoad({ JABBU_TEST_HOOKS: "0", JABBU_TEST_HOST_LOAD: "idle" })).toBeUndefined();
@@ -1030,7 +1030,7 @@ describe("JABBU_TEST_HOST_LOAD test hook", () => {
 });
 
 describe("JABBU_TEST_STATFS test hook", () => {
-	test("inert without JABBU_TEST_HOOKS=1, so production always reads this machine", () => {
+	test("JABBU_TEST_STATFS is inert without JABBU_TEST_HOOKS=1, so production always reads this machine", () => {
 		expect(testStatfs({})).toBeUndefined();
 		expect(testStatfs({ JABBU_TEST_STATFS: "roomy" })).toBeUndefined();
 		expect(testStatfs({ JABBU_TEST_HOOKS: "0", JABBU_TEST_STATFS: "roomy" })).toBeUndefined();

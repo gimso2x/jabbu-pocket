@@ -17,17 +17,11 @@ import {
 import { RpcOmpDriver } from "../src/omp/rpc-driver";
 import { redact } from "../src/redact";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
+import { within } from "./helpers/within";
 
 const root = mkdtempSync(join(tmpdir(), "jabbu-rpc-client-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 let dirCounter = 0;
-
-/** Rejects when `promise` has not settled within `ms` (a failure deadline, never a wait for time to pass). */
-function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-	const deadline = Promise.withResolvers<never>();
-	const timer = setTimeout(() => deadline.reject(new Error(`timeout after ${ms}ms waiting for ${what}`)), ms);
-	return Promise.race([promise, deadline.promise]).finally(() => clearTimeout(timer));
-}
 
 async function startedClient(
 	peer: FakeOmpPeer,
@@ -242,6 +236,153 @@ describe("host tools", () => {
 				result: { content: [{ type: "text", text: "refused" }], details: {} },
 				isError: true,
 			});
+		} finally {
+			await client.stop();
+		}
+	});
+
+	test("a malformed host_tool_call is answered isError when its id is usable; without an id nothing is sent", async () => {
+		const peer = new FakeOmpPeer();
+		const tool: RpcHostTool = {
+			name: "echo",
+			description: "echo",
+			parameters: {},
+			execute: (params) => `done ${String(params.x)}`,
+		};
+		const client = await startedClient(peer, { hostTools: [tool] });
+		try {
+			const badArgs = peer.command((c) => c.type === "host_tool_result" && c.id === "call-bad-args");
+			peer.push({ type: "host_tool_call", id: "call-bad-args", toolCallId: "tc-1", toolName: "echo", arguments: "x" });
+			expect(await within(badArgs, 2000, "malformed arguments result")).toEqual({
+				type: "host_tool_result",
+				id: "call-bad-args",
+				result: {
+					content: [{ type: "text", text: "malformed host_tool_call: arguments has the wrong type" }],
+					details: {},
+				},
+				isError: true,
+			});
+			const badId = peer.command((c) => c.type === "host_tool_result" && c.id === "call-bad-id");
+			peer.push({ type: "host_tool_call", id: "call-bad-id", toolName: "echo", arguments: {} });
+			expect(await within(badId, 2000, "malformed toolCallId result")).toMatchObject({
+				isError: true,
+				result: { content: [{ type: "text", text: "malformed host_tool_call: toolCallId has the wrong type" }] },
+			});
+			// No usable id: nothing is sent for it, and the client still answers a later good call.
+			peer.push({ type: "host_tool_call", toolCallId: "tc-2", toolName: "echo", arguments: {} });
+			const good = peer.command((c) => c.type === "host_tool_result" && c.id === "call-good");
+			peer.push({ type: "host_tool_call", id: "call-good", toolCallId: "tc-3", toolName: "echo", arguments: { x: 1 } });
+			expect(await within(good, 2000, "good call result")).toMatchObject({
+				result: { content: [{ type: "text", text: "done 1" }] },
+			});
+			expect(peer.commands.filter((c) => c.type === "host_tool_result" && c.id === undefined)).toEqual([]);
+		} finally {
+			await client.stop();
+		}
+	});
+
+	test("an unknown top-level argument is refused when the tool declares additionalProperties false", async () => {
+		const peer = new FakeOmpPeer();
+		const calls: unknown[] = [];
+		const strict: RpcHostTool = {
+			name: "strict",
+			description: "strict",
+			parameters: {
+				type: "object",
+				properties: { x: { type: "string" } },
+				additionalProperties: false,
+			},
+			execute: (params) => {
+				calls.push(params);
+				return `done ${String(params.x)}`;
+			},
+		};
+		const lax: RpcHostTool = {
+			name: "lax",
+			description: "lax",
+			parameters: { type: "object", properties: { x: { type: "string" } } },
+			execute: (params) => {
+				calls.push(params);
+				return `done ${String(params.x)}`;
+			},
+		};
+		const client = await startedClient(peer, { hostTools: [strict, lax] });
+		try {
+			const refused = peer.command((c) => c.type === "host_tool_result" && c.id === "call-strict");
+			peer.push({
+				type: "host_tool_call",
+				id: "call-strict",
+				toolCallId: "tc-1",
+				toolName: "strict",
+				arguments: { x: "a", y: "b" },
+			});
+			expect(await within(refused, 2000, "unknown parameter result")).toEqual({
+				type: "host_tool_result",
+				id: "call-strict",
+				result: {
+					content: [{ type: "text", text: 'unknown parameter "y" for host tool "strict"' }],
+					details: {},
+				},
+				isError: true,
+			});
+			const ok = peer.command((c) => c.type === "host_tool_result" && c.id === "call-strict-ok");
+			peer.push({
+				type: "host_tool_call",
+				id: "call-strict-ok",
+				toolCallId: "tc-2",
+				toolName: "strict",
+				arguments: { x: "a" },
+			});
+			expect(await within(ok, 2000, "declared-only call result")).toMatchObject({
+				result: { content: [{ type: "text", text: "done a" }] },
+			});
+			const laxOk = peer.command((c) => c.type === "host_tool_result" && c.id === "call-lax");
+			peer.push({
+				type: "host_tool_call",
+				id: "call-lax",
+				toolCallId: "tc-3",
+				toolName: "lax",
+				arguments: { x: "a", y: "b" },
+			});
+			expect(await within(laxOk, 2000, "lax call result")).toMatchObject({
+				result: { content: [{ type: "text", text: "done a" }] },
+			});
+			expect(calls).toEqual([{ x: "a" }, { x: "a", y: "b" }]);
+		} finally {
+			await client.stop();
+		}
+	});
+
+	test("a re-delivered host_tool_call replays its result instead of re-executing", async () => {
+		const peer = new FakeOmpPeer();
+		let calls = 0;
+		const tool: RpcHostTool = {
+			name: "count",
+			description: "count",
+			parameters: {},
+			execute: () => {
+				calls += 1;
+				return `call ${calls}`;
+			},
+		};
+		const client = await startedClient(peer, { hostTools: [tool] });
+		try {
+			const first = peer.command((c) => c.type === "host_tool_result" && c.id === "call-1");
+			peer.push({ type: "host_tool_call", id: "call-1", toolCallId: "tc-1", toolName: "count", arguments: {} });
+			expect(await within(first, 2000, "first result")).toMatchObject({
+				result: { content: [{ type: "text", text: "call 1" }] },
+			});
+			peer.push({ type: "host_tool_call", id: "call-1", toolCallId: "tc-1", toolName: "count", arguments: {} });
+			// A later answered call proves the replay was written by now.
+			const marker = peer.command((c) => c.type === "host_tool_result" && c.id === "call-2");
+			peer.push({ type: "host_tool_call", id: "call-2", toolCallId: "tc-2", toolName: "count", arguments: {} });
+			expect(await within(marker, 2000, "marker result")).toMatchObject({
+				result: { content: [{ type: "text", text: "call 2" }] },
+			});
+			expect(calls).toBe(2);
+			const replays = peer.commands.filter((c) => c.type === "host_tool_result" && c.id === "call-1");
+			expect(replays).toHaveLength(2);
+			expect(replays[0]).toEqual(replays[1]);
 		} finally {
 			await client.stop();
 		}

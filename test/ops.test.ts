@@ -139,6 +139,7 @@ async function untilLine(predicate: () => boolean): Promise<void> {
 	const deadline = Date.now() + 5_000;
 	while (!predicate()) {
 		if (Date.now() > deadline) throw new Error("timed out waiting for a log line");
+		// sleep-ok: finite poll: 5 ms step under a 5 s deadline
 		await new Promise((resolve) => setTimeout(resolve, 5));
 	}
 }

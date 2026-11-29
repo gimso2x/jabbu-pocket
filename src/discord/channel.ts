@@ -42,8 +42,7 @@ const CACHE_MAX = 1000; // #channels and #messageChannels FIFO cap; oldest forgo
 
 function setBounded<V>(map: Map<string, V>, key: string, value: V): void {
 	map.set(key, value);
-	const oldest = map.keys().next().value;
-	if (map.size > CACHE_MAX && oldest !== undefined) map.delete(oldest);
+	if (map.size > CACHE_MAX) map.delete(map.keys().next().value as string);
 }
 
 /**
@@ -145,11 +144,14 @@ export class DiscordChannel implements ChannelPort {
 		this.#channels.delete(id);
 	}
 
+	forgetGuildChannels(guildId: string, keep: ReadonlySet<string>): void {
+		for (const [id, info] of this.#channels) if (info?.guildId === guildId && !keep.has(id)) this.#channels.delete(id);
+	}
+
 	/** Cached name, topic and thread name of this place; nothing is fetched. */
 	conversationContext(conversationId: string, threadId?: string): ConversationContext | undefined {
 		const channel = this.#channels.get(conversationId) ?? undefined;
-		const thread =
-			threadId === undefined || threadId === TOP_LEVEL_TS ? undefined : (this.#channels.get(threadId) ?? undefined);
+		const thread = threadId === undefined || threadId === TOP_LEVEL_TS ? undefined : this.#channels.get(threadId);
 		const context: ConversationContext = {
 			...(channel?.name === undefined ? {} : { channelName: channel.name }),
 			...(channel?.topic === undefined ? {} : { topic: channel.topic }),
@@ -167,11 +169,9 @@ export class DiscordChannel implements ChannelPort {
 			setBounded(this.#channels, id, info);
 			return info;
 		} catch (err) {
-			if (err instanceof DiscordCallError && err.kind === "definitive" && err.status === 404) {
-				if (remember404) setBounded(this.#channels, id, null);
-				return undefined;
-			}
-			throw err;
+			if (!(err instanceof DiscordCallError && err.kind === "definitive" && err.status === 404)) throw err;
+			if (remember404) setBounded(this.#channels, id, null);
+			return undefined;
 		}
 	}
 

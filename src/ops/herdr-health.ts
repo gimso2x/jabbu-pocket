@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import type { ProcessRunner } from "../dispatch/omp";
-import { parseStampFields, parseStampTs, readRegularText, writeAtomic0600 } from "./stamp";
+import { readStampFields, writeAtomic0600 } from "./stamp";
 
 /** `<home>/herdr-health`: the daemon's last local `herdr status server` result, read by the `herdr_unreachable` gate. */
 export const HERDR_HEALTH_FILE = "herdr-health";
@@ -25,16 +25,9 @@ export interface HerdrHealthStamp {
 
 /** The stamp, or `undefined` when no daemon with herdr on has written one (or it is unreadable). */
 export function readHerdrHealth(homeDir: string): HerdrHealthStamp | undefined {
-	const path = join(homeDir, HERDR_HEALTH_FILE);
-	let text: string;
-	try {
-		text = readRegularText(path);
-	} catch {
-		return undefined;
-	}
-	const fields = parseStampFields(text);
-	const ts = parseStampTs(fields);
-	if (ts === undefined) return undefined;
+	const stamp = readStampFields(join(homeDir, HERDR_HEALTH_FILE));
+	if (stamp === undefined) return undefined;
+	const { fields, ts } = stamp;
 	const fails = Number(fields.get("fails"));
 	const error = fields.get("error");
 	return {

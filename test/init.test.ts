@@ -3,7 +3,6 @@ import {
 	chmodSync,
 	existsSync,
 	mkdirSync,
-	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
@@ -11,20 +10,16 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 const MAIN = join(import.meta.dir, "..", "src", "main.ts");
 const OWNER = "100000000000000001"; // gitleaks:allow (fake snowflake)
 const APP = "100000000000000002"; // gitleaks:allow (fake snowflake)
 
 const dirs: string[] = [];
-function tempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	dirs.push(dir);
-	return dir;
-}
+const tempDir = (prefix: string): string => trackedTempDir(dirs, prefix);
 afterAll(() => {
 	for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });

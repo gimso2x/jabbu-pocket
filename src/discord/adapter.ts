@@ -150,8 +150,8 @@ export class DiscordAdapter implements ChannelAdapter {
 	readonly #seenInteractions = new Set<string>();
 	readonly #threadNoticeSent = new Set<string>();
 	readonly #recoveredThreads = new Set<string>();
-	/** Intake runs in flight per thread ref; one thread's messages are taken in arrival order. */
-	readonly #intake = new Map<string, Promise<void>>();
+	/** Serialized chains in flight: `place:<channel>` for placement, thread refs for intake. */
+	readonly #chains = new Map<string, Promise<void>>();
 	#ready: Promise<string | undefined> = Promise.resolve(undefined);
 	readonly #startWaitMs: number;
 	readonly #peerParts: PeerParts;
@@ -160,7 +160,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	#startReturned = false;
 	#botUserId: string | undefined;
 	/** Managed bot roles seen on the gateway (`tags.bot_id`): role id → the bot's user id. */
-	readonly #botRoles = new Map<string, string>();
+	readonly #botRoles = new Map<string, { botId: string; guildId: string | undefined }>();
 
 	constructor(options: DiscordAdapterOptions) {
 		this.#port = options.channel;
@@ -273,7 +273,7 @@ export class DiscordAdapter implements ChannelAdapter {
 
 	/** `<@&role>` tokens of the managed roles of the bot with this user id. */
 	#roleTokensOf(userId: string): string[] {
-		return [...this.#botRoles].filter(([, botId]) => botId === userId).map(([roleId]) => `<@&${roleId}>`);
+		return [...this.#botRoles].filter(([, role]) => role.botId === userId).map(([roleId]) => `<@&${roleId}>`);
 	}
 
 	/**
@@ -298,13 +298,19 @@ export class DiscordAdapter implements ChannelAdapter {
 			},
 			channel: (info) => this.#inline.remember(info),
 			channelGone: (id) => this.#port.forget(id),
-			roles: (roles) => {
+			roles: (guildId, roles) => {
 				for (const role of roles) {
 					// Gateway payloads are not validated upstream: a role that is not an object is skipped.
 					if (typeof role !== "object" || role === null || typeof role.id !== "string") continue;
 					const botId = role.tags?.bot_id;
-					if (typeof botId === "string") this.#botRoles.set(role.id, botId);
+					if (typeof botId === "string") this.#botRoles.set(role.id, { botId, guildId });
 				}
+			},
+			guildSnapshot: (guildId, channelIds, roleIds) => {
+				if (guildId === undefined || (channelIds.length === 0 && roleIds.length === 0)) return;
+				this.#port.forgetGuildChannels(guildId, new Set(channelIds));
+				for (const [roleId, role] of this.#botRoles)
+					if (role.guildId === guildId && !roleIds.includes(roleId)) this.#botRoles.delete(roleId);
 			},
 		};
 		this.#ready = this.#transport.start(handlers).then(
@@ -576,6 +582,15 @@ export class DiscordAdapter implements ChannelAdapter {
 		return `답장 대상(${label}): ${cutCodePointSafe(content, REPLY_CONTEXT_MAX)}`;
 	}
 
+	/** Runs `work` after the previous run on `key` settles; the chain survives a rejection. */
+	#chain<T>(map: Map<string, Promise<void>>, key: string, work: () => Promise<T>): Promise<T> {
+		const run = (map.get(key) ?? Promise.resolve()).then(work);
+		const chained = run.then(() => undefined).catch(() => undefined);
+		map.set(key, chained);
+		void chained.finally(() => void (map.get(key) === chained && map.delete(key)));
+		return run;
+	}
+
 	/**
 	 * `injected`: a `jabbu-pocket inject` message (`OwnerIngest.injected`), which may not answer a card. `onThread`: told when
 	 * the message opened its own thread (recovery picks its notice's place by it).
@@ -606,22 +621,24 @@ export class DiscordAdapter implements ChannelAdapter {
 		let threadId: string | undefined;
 		if (dm) this.#port.remember({ id: event.channel_id, type: DM_CHANNEL });
 		else {
-			({ conversationId, threadId } = await this.#serverPlace(event));
-			if (threadId !== undefined) {
+			// One chain per channel places messages in arrival order (an edit must not overtake its original).
+			const place = await this.#chain(this.#chains, `place:${event.channel_id}`, async () => {
+				const { conversationId, threadId } = await this.#serverPlace(event);
 				// Warm the parent (cached per channel) so the prompt can name it; a failed lookup costs only that line.
-				await this.#port.channelInfo(conversationId).catch((err: unknown) => {
-					this.#log.warn("channel_info_failed", { channel: conversationId, error: errorText(err) });
-				});
-			}
+				if (threadId !== undefined)
+					await this.#port.channelInfo(conversationId).catch((err: unknown) => {
+						this.#log.warn("channel_info_failed", { channel: conversationId, error: errorText(err) });
+					});
+				return { conversationId, threadId };
+			});
 			// The log channel is a ledger, not a conversation: nothing said there or in its threads reaches omp.
-			if (conversationId === this.#logChannel) return this.#drop(event, "log_channel");
+			if (place.conversationId === this.#logChannel) return this.#drop(event, "log_channel");
+			({ conversationId, threadId } = place);
 		}
 		// One thread's intake runs in arrival order: an edit must not overtake the original it fixes, and a
-		// reply must not record before the root that opened its thread. The key is the thread ref, so a root
-		// and its thread's replies share it (an edit shares its original's id), while other threads run beside.
+		// reply must not record before the root that opened its thread (other threads run beside).
 		const intakeKey = threadRefOf(conversationId, threadId ?? event.id);
-		const prevIntake = this.#intake.get(intakeKey) ?? Promise.resolve();
-		const run = prevIntake.then(() =>
+		return this.#chain(this.#chains, intakeKey, () =>
 			this.#processMessagePlaced(event, quoted, injected, onThread, editedAt, {
 				conversationId,
 				threadId,
@@ -629,15 +646,6 @@ export class DiscordAdapter implements ChannelAdapter {
 				botUserId,
 			}),
 		);
-		const chained = run.then(
-			() => undefined,
-			() => undefined,
-		);
-		this.#intake.set(intakeKey, chained);
-		void chained.finally(() => {
-			if (this.#intake.get(intakeKey) === chained) this.#intake.delete(intakeKey);
-		});
-		return run;
 	}
 
 	/** The rest of `#processMessage` once the thread is known, run serialized per thread ref (see there). */
@@ -782,11 +790,8 @@ export class DiscordAdapter implements ChannelAdapter {
 		editedAt: string,
 	): Promise<IngestOutcome> {
 		const { conversationId, dm, botUserId } = place;
-		let origin: string | undefined;
-		if (!dm && place.threadId === undefined) {
-			origin = this.#inline.originOf(conversationId, event.id);
-			if (origin === undefined) return this.#drop(event, "edit_no_thread");
-		}
+		const origin = !dm && place.threadId === undefined ? this.#inline.originOf(conversationId, event.id) : undefined;
+		if (origin === undefined && !dm && place.threadId === undefined) return this.#drop(event, "edit_no_thread");
 		const gate = normalizeInbound({
 			userId: event.author.id,
 			botUserId,

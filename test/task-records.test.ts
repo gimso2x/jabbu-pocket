@@ -12,7 +12,16 @@ import { acceptanceItems, docsDirUnder, renderProgress, renderSpec, taskDocsComm
 import { evaluateTask, memoryTaskChecks } from "../src/tasks/evaluate";
 import { createTaskHostOps, type HostResult, type TaskHostOps, type TaskResumeOps } from "../src/tasks/host";
 import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
-import { mirrorRecords, recordsTicker, TASK_DOC_NAMES } from "../src/tasks/records";
+import {
+	mirrorRecords,
+	RECORDS_CLOSE_RETRY_MS,
+	recordClosedTasks,
+	recordsTicker,
+	recordWithConfig,
+	rollbackRecords,
+	TASK_DOC_NAMES,
+	taskHostOf,
+} from "../src/tasks/records";
 import type { WorkerTier } from "../src/tasks/worker-tier";
 import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
@@ -321,6 +330,37 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 		expect(existsSync(docsDirUnder(recordsRepo, TASK_ID))).toBe(false);
 		expect(subjects(recordsRepo)[0]).toBe(`docs(task): ${TASK_ID} 시작 실패로 기록 되돌림`);
 	});
+
+	test("원격 시작 실패: a remote removal that fails still removes the local copy and commits the revert, and warns (r21 F3)", async () => {
+		const remote = fakeRemote();
+		const throwing = {
+			...remote,
+			removeRecords: async (): Promise<void> => {
+				throw new Error("rm: permission denied");
+			},
+		};
+		const r = rig(throwing, { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) });
+		r.failAgentStart.value = true;
+		const out = await startTask(r.deps, { spec: remoteSpec, task: "go", host: "wsl", worker: WORKER });
+		expect(out).toContain("시작 실패");
+		expect(r.ledger.list()).toEqual([]);
+		expect(remote.files.size).toBe(TASK_DOC_NAMES.length); // the host copy survived: the removal failed
+		expect(existsSync(docsDirUnder(recordsRepo, TASK_ID))).toBe(false); // the local copy is still removed
+		expect(subjects(recordsRepo)[0]).toBe(`docs(task): ${TASK_ID} 시작 실패로 기록 되돌림`);
+		expect(r.logs.find((entry) => entry.event === "records_rollback_failed")).toMatchObject({
+			fields: { task: TASK_ID, side: "remote", error: "rm: permission denied" },
+		});
+	});
+
+	test("removeRecords: a nonzero rm throws instead of resolving (r21 F3)", async () => {
+		const run: ProcessRunner = async () => ({ code: 1, stdout: "rm: cannot remove", timedOut: false });
+		const ops = createTaskHostOps({ run });
+		await expect(ops.removeRecords("/srv/records/docs/tasks/T-20261124-01")).rejects.toThrow("제거 실패");
+		const ok: ProcessRunner = async () => ({ code: 0, stdout: "", timedOut: false });
+		await expect(createTaskHostOps({ run: ok }).removeRecords("/srv/records/docs/tasks/T-20261124-01")).resolves.toBe(
+			undefined,
+		);
+	});
 });
 
 describe("TASK 기록 분리: 시작 실패 되돌림 (AC-14)", () => {
@@ -513,5 +553,238 @@ describe("TASK 기록 분리: recordsTicker 실패 재시도", () => {
 		expect(warnings).toHaveLength(2);
 		await tick(row);
 		expect(calls.length).toBe(afterCommit);
+	});
+});
+
+describe("recordsTicker: 실패한 커밋은 다음 스윕에 다시 시도한다 (r21 F2)", () => {
+	/** A git that answers `main`, always sees a change, and fails the first commit when told (no `index.lock`: no retry inside `commitRecords`). */
+	function fakeGit(failFirst: boolean): { git: GitRunner; commits: () => number } {
+		let commits = 0;
+		const git: GitRunner = async (args) => {
+			if (args.includes("symbolic-ref")) return { code: 0, stdout: "main\n", stderr: "" };
+			if (args.includes("status")) return { code: 0, stdout: " M docs/tasks/x/PROGRESS.md\n", stderr: "" };
+			if (args.includes("add")) return { code: 0, stdout: "", stderr: "" };
+			if (args.includes("commit")) {
+				commits += 1;
+				if (failFirst && commits === 1) return { code: 1, stdout: "", stderr: "error: unable to write" };
+				return { code: 0, stdout: "", stderr: "" };
+			}
+			if (args.includes("rev-parse")) return { code: 0, stdout: `${"a".repeat(40)}\n`, stderr: "" };
+			return { code: 0, stdout: "", stderr: "" };
+		};
+		return { git, commits: () => commits };
+	}
+
+	function tickerRig(failFirst: boolean) {
+		let now = NOW;
+		const logs: { event: string; fields?: Record<string, unknown> }[] = [];
+		const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
+			timezone: "Asia/Seoul",
+			clock: { now: () => NOW },
+		});
+		const row = ledger.register({
+			title: "기록 티커",
+			risk: "L2",
+			originKey: "discord/ch/111111111111111111/t/222222222222222222",
+			threadRef: THREAD,
+			host: null,
+			repo,
+			acceptance: acceptanceItems(["하나"]),
+			recordsRoot: recordsRepo,
+		});
+		const { git, commits } = fakeGit(failFirst);
+		const ticker = recordsTicker(
+			{
+				options: { config: { recordsRepo } },
+				clock: { now: () => now },
+				log: { warn: (event: string, fields?: Record<string, unknown>) => logs.push({ event, fields }) },
+			},
+			() => ({ readFile: async () => ({ ok: true as const, value: undefined }) }),
+			git,
+		);
+		return { row, ticker, commits, logs, advance: (ms: number) => (now += ms) };
+	}
+
+	test("a failed commit is retried on the next sweep, and a committed one is throttled while the status is unchanged", async () => {
+		const r = tickerRig(true);
+		await r.ticker(r.row);
+		expect(r.commits()).toBe(1);
+		expect(r.logs.filter((entry) => entry.event === "records_commit_failed")).toHaveLength(1);
+		r.advance(1_000);
+		await r.ticker(r.row);
+		expect(r.commits()).toBe(2); // retried at once instead of waiting 30 minutes
+		expect(r.logs.filter((entry) => entry.event === "records_commit_failed")).toHaveLength(1);
+		r.advance(1_000);
+		await r.ticker(r.row);
+		expect(r.commits()).toBe(2); // committed: throttled while the status is unchanged
+	});
+
+	test("the remembered attempts are bounded: the oldest entry is dropped past the cap", async () => {
+		const r = tickerRig(false);
+		for (let n = 1; n <= 501; n++) await r.ticker({ ...r.row, taskId: `T-20261124-${String(n).padStart(2, "0")}` });
+		expect(r.commits()).toBe(501);
+		await r.ticker({ ...r.row, taskId: "T-20261124-01" });
+		expect(r.commits()).toBe(502); // evicted: retried
+		await r.ticker({ ...r.row, taskId: "T-20261124-250" });
+		expect(r.commits()).toBe(502); // still remembered: throttled
+	});
+});
+
+describe("rollbackRecords: 되돌림 커밋은 호출자의 committed 플래그가 아니라 저장소에 묻는다 (r21 F4)", () => {
+	function registeredRow() {
+		const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
+			timezone: "Asia/Seoul",
+			clock: { now: () => NOW },
+		});
+		return ledger.register({
+			title: "되돌림 판정",
+			risk: "L2",
+			originKey: "discord/ch/111111111111111111/t/222222222222222222",
+			threadRef: THREAD,
+			host: null,
+			repo,
+			acceptance: acceptanceItems(["하나"]),
+			recordsRoot: recordsRepo,
+		});
+	}
+
+	function writeDocs(row: TaskRow) {
+		const dir = docsDirUnder(recordsRepo, row.taskId);
+		mkdirSync(dir, { recursive: true });
+		for (const name of TASK_DOC_NAMES) writeFileSync(join(dir, name), `${name}\n`);
+		return dir;
+	}
+
+	test("sweep이 먼저 커밋했으면 committed=false라도 제거 커밋이 따라간다", async () => {
+		const row = registeredRow();
+		const dir = writeDocs(row);
+		git(recordsRepo, "add", "--", `docs/tasks/${row.taskId}`);
+		git(recordsRepo, "commit", "-q", "-m", `docs(task): ${row.taskId} working 기록`);
+		const result = await rollbackRecords(row, createTaskHostOps(), recordsRepo, false);
+		expect(result).toMatchObject({ state: "committed" });
+		expect(subjects(recordsRepo)[0]).toBe(`docs(task): ${row.taskId} 시작 실패로 기록 되돌림`);
+		expect(existsSync(dir)).toBe(false);
+		expect(git(recordsRepo, "status", "--porcelain")).toBe("");
+	});
+
+	test("커밋된 적이 없으면 committed=false에 제거 커밋을 만들지 않는다", async () => {
+		const row = registeredRow();
+		const dir = writeDocs(row);
+		const result = await rollbackRecords(row, createTaskHostOps(), recordsRepo, false);
+		expect(result).toBeUndefined();
+		expect(subjects(recordsRepo)).toEqual(["init"]);
+		expect(existsSync(dir)).toBe(false);
+	});
+});
+
+describe("TASK 기록 분리: 닫힌 작업의 마지막 기록 (round 21 F1)", () => {
+	const MIN = 60_000;
+	let clockMs: number;
+	let ledger: TaskLedger;
+	let warns: { event: string; fields?: Record<string, unknown> }[];
+	let log: { info(): void; warn(event: string, fields?: Record<string, unknown>): void };
+
+	beforeEach(() => {
+		clockMs = NOW;
+		ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
+			timezone: "Asia/Seoul",
+			clock: { now: () => clockMs },
+		});
+		warns = [];
+		log = { info() {}, warn: (event, fields) => warns.push({ event, fields }) };
+	});
+
+	/** A task closed at `NOW` (its `closed_at` is the ledger clock), in records mode. */
+	const registerClosed = (
+		status: "done" | "cancelled",
+		host: string | null = null,
+		recordsRoot: string = recordsRepo,
+	): TaskRow => {
+		const row = ledger.register({
+			title: "로그 회전",
+			risk: "L2",
+			originKey: "test/r21",
+			threadRef: THREAD,
+			host,
+			repo: "/r/repo",
+			acceptance: acceptanceItems(["하나"]),
+			recordsRoot,
+		});
+		return ledger.transition(row.taskId, status, "human");
+	};
+
+	test("닫을 때 마지막 기록이 실패하면 records_commit_failed를 경고한다", async () => {
+		git(recordsRepo, "checkout", "-q", "-b", "other"); // `recordsRepo`가 main이 아니면 커밋이 실패한다
+		const closed = registerClosed("done");
+		const result = await recordWithConfig({ recordsRepo }, closed, log);
+		expect(result).toMatchObject({ state: "failed" });
+		expect(warns).toEqual([
+			{ event: "records_commit_failed", fields: expect.objectContaining({ task: closed.taskId, state: "failed" }) },
+		]);
+	});
+
+	test("닫을 때 마지막 기록이 건너뛰어지면(원격 호스트 불통) records_commit_failed를 경고한다", async () => {
+		const closed = registerClosed("done", "wsl", REMOTE_DIR);
+		const result = await recordWithConfig(
+			{ recordsRepo, dispatchHosts: { wsl: { ssh: "nobody@127.0.0.1" } } },
+			closed,
+			log,
+		);
+		expect(result).toMatchObject({ state: "skipped" });
+		expect(warns).toEqual([
+			{ event: "records_commit_failed", fields: expect.objectContaining({ task: closed.taskId, state: "skipped" }) },
+		]);
+	});
+
+	test("기록 모드가 아니면 닫을 때 기록하지 않고 경고도 없다", async () => {
+		const closed = registerClosed("done");
+		expect(await recordWithConfig({}, closed, log)).toBeUndefined();
+		expect(warns).toEqual([]);
+	});
+
+	test("닫힌 작업의 실패한 마지막 기록은 뒤의 sweep이 재시도하고, 커밋된 것은 다시 커밋하지 않는다", async () => {
+		const done = registerClosed("done");
+		const cancelled = registerClosed("cancelled");
+		for (const row of [done, cancelled]) {
+			const dir = docsDirUnder(recordsRepo, row.taskId);
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, "outcome.md"), "# outcome\n");
+		}
+		const ticker = recordsTicker({ options: { config: { recordsRepo } }, clock: { now: () => clockMs }, log }, (row) =>
+			taskHostOf({ recordsRepo }, row.host),
+		);
+		let calls = 0;
+		const record = async (row: TaskRow) => {
+			calls += 1;
+			await ticker(row);
+		};
+		// 닫을 때 커밋이 실패한 상태: main이 아닌 recordsRepo에서는 재시도도 실패하고, 경고만 남는다.
+		git(recordsRepo, "checkout", "-q", "-b", "other");
+		await recordClosedTasks(ledger, record, clockMs);
+		expect(calls).toBe(2); // done과 cancelled 모두 시도한다 (listDoneSince만으로는 cancelled이 빠진다)
+		expect(subjects(recordsRepo)).toEqual(["init"]);
+		expect(warns.filter((w) => w.event === "records_commit_failed")).toHaveLength(2);
+
+		// main으로 돌아오면 뒤의 sweep이 두 작업의 마지막 기록을 모두 커밋한다 (30분 스로틀을 넘긴 시각).
+		git(recordsRepo, "checkout", "-q", "main");
+		clockMs = NOW + 31 * MIN;
+		await recordClosedTasks(ledger, record, clockMs);
+		expect(calls).toBe(4);
+		expect(subjects(recordsRepo)).toEqual([
+			`docs(task): ${cancelled.taskId} cancelled 기록`,
+			`docs(task): ${done.taskId} done 기록`,
+			"init",
+		]);
+
+		// 깨끗한 디렉토리는 다시 커밋하지 않는다: 뒤의 sweep은 시도만 하고 커밋을 쌓지 않는다.
+		clockMs = NOW + 62 * MIN;
+		await recordClosedTasks(ledger, record, clockMs);
+		expect(calls).toBe(6);
+		expect(subjects(recordsRepo)).toHaveLength(3);
+
+		// 재시도 기한(24시간)이 지나면 닫힌 작업은 시도조차 하지 않는다.
+		clockMs = NOW + RECORDS_CLOSE_RETRY_MS + MIN;
+		await recordClosedTasks(ledger, record, clockMs);
+		expect(calls).toBe(6);
 	});
 });
