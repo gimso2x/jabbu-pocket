@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { type CursorStore, ONBOARDING_CURSOR, RESET_STATE, readState, writeState } from "../onboarding/state";
+import { isUnreadableDatabase } from "./db-error";
 import { hasHomeDatabase } from "./home-config";
 
 export const ONBOARDING_USAGE = `  onboarding [--reset]           show the first-run onboarding state; --reset makes the next conversation a first run again
@@ -39,8 +40,9 @@ export function onboardingCommand(args: string[], homeDir: string): number {
 		return 2;
 	}
 	if (!hasHomeDatabase("onboarding", homeDir)) return 1;
-	const db = new Database(join(homeDir, "jabbu.db"), { create: false, strict: true });
+	let db: Database | undefined;
 	try {
+		db = new Database(join(homeDir, "jabbu.db"), { create: false, strict: true });
 		const store = cursorStore(db);
 		if (values.reset === true) writeState(store, RESET_STATE);
 		const read = readState(store);
@@ -48,7 +50,11 @@ export function onboardingCommand(args: string[], homeDir: string): number {
 			`${ONBOARDING_CURSOR} ${read.ok ? JSON.stringify(read.state) : "unreadable (running); repair with --reset"}\n`,
 		);
 		return 0;
+	} catch (error) {
+		if (!isUnreadableDatabase(error)) throw error;
+		process.stderr.write(`onboarding: jabbu.db cannot be opened: ${error.message}\n`);
+		return 1;
 	} finally {
-		db.close();
+		db?.close();
 	}
 }
