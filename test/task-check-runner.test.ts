@@ -349,6 +349,34 @@ describe("TaskCheckRunner: the sweep never waits for a check process", () => {
 		expect(r.fix.ledger.get((r.fix.rows[0] as TaskRow).taskId)?.checks?.head).toBe("b".repeat(40));
 	});
 
+	test("a job whose HEAD moved re-queues at the front, ahead of tasks that arrived later", async () => {
+		let head = HEAD;
+		const first = gate<{ code: number; output: string }>();
+		const started: string[] = [];
+		let runs = 0;
+		const r = rig(
+			3,
+			async (worktree) => {
+				runs += 1;
+				started.push(worktree);
+				if (runs === 1) {
+					const result = await first.promise;
+					head = "b".repeat(40);
+					return result;
+				}
+				return { code: 0, output: "0 fail" };
+			},
+			() => head,
+		);
+		const [a] = r.fix.rows as [TaskRow, TaskRow, TaskRow];
+		await r.sweeper.sweep();
+		first.open({ code: 0, output: "0 fail" });
+		await r.started(2);
+		expect(started[1]).toBe(a.worktree);
+		await r.jobsDone(3);
+		expect(runs).toBe(4);
+	});
+
 	test("cancel drops a waiting job and kills the running one, resolving once it is gone", async () => {
 		const events: string[] = [];
 		const r = rig(2, async (worktree, signal) => {
