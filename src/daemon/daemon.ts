@@ -686,6 +686,8 @@ export class Daemon {
 		);
 		if (started.length > 0 && failed.length === started.length)
 			throw new Error(`every chat adapter failed to start: ${failed.join(", ")}`, { cause: firstError });
+		// A stop that landed during adapter start ends the boot here: the tail below must not run after the shutdown.
+		if (this.#stopped) throw new Error("daemon stopped before start");
 
 		// A waiting click cannot outlive the process: expire every pending card and say so on them.
 		void this.#broker.expireStale(false).catch((error) => log.warn("approval_expire_failed", { error: String(error) }));
@@ -728,6 +730,8 @@ export class Daemon {
 			dispatchPending(this.#ctx, originKey);
 		// A [TASK] closed `done` while the daemon was down gets its note now.
 		await wikiNotes.backfillTasks();
+		// A stop that landed during the backfill ends the boot here: no re-armed timer, no daemon_ready after the stop.
+		if (this.#stopped) throw new Error("daemon stopped before start");
 		this.#timer = setInterval(() => void this.sweep(), this.#options.sweepMs ?? DEFAULT_SWEEP_MS);
 		this.#nudgePump();
 		// Proof of life from the very first moment: a fresh stamp means the sweep_stalled gate starts closed.

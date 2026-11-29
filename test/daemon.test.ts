@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { ChannelBinding } from "../src/channel/adapter";
 import { REDELIVERED_PREFIX } from "../src/channel/text";
 import { openBotStore } from "../src/core/origin";
 import { crashHook } from "../src/daemon/crash";
@@ -773,6 +774,106 @@ describe("stop() drains running turns before stopping the children", () => {
 		await first;
 		await second;
 		expect(lines.some((line) => line.includes("event=stop_drained"))).toBe(true);
+	});
+});
+
+describe("stop() during start()", () => {
+	/** A Discord binding whose adapter start blocks until released (and signals when entered). */
+	function slowStartBinding(
+		transport: WaitingDiscordTransport,
+		entered: PromiseWithResolvers<void>,
+		release: PromiseWithResolvers<void>,
+	): ChannelBinding {
+		const binding = discordBinding(transport);
+		return {
+			port: binding.port,
+			...(binding.readThread === undefined ? {} : { readThread: binding.readThread }),
+			createAdapter: (deps) => {
+				const adapter = binding.createAdapter(deps);
+				const start = adapter.start.bind(adapter);
+				adapter.start = async () => {
+					entered.resolve();
+					await release.promise;
+					await start();
+				};
+				return adapter;
+			},
+		};
+	}
+
+	test("a stop during adapter start ends the boot: start() throws, no daemon_ready, no sweep timer", async () => {
+		const lines: string[] = [];
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const transport = new WaitingDiscordTransport();
+		const daemon = new Daemon({
+			...daemonTestOptions(),
+			config: home.config,
+			channels: [slowStartBinding(transport, entered, release)],
+			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
+			ompVersion: "omp-test 0",
+			bootId: BOOT_ID,
+			sweepMs: 20,
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
+		daemons.push(daemon);
+		const starting = daemon.start();
+		await entered.promise;
+		const stopping = daemon.stop();
+		release.resolve();
+		await expect(starting).rejects.toThrow("daemon stopped before start");
+		await stopping;
+		expect(lines.some((line) => line.includes("event=daemon_ready"))).toBe(false);
+		// sleep-ok: a re-armed sweep timer would fire within 200 ms (sweepMs 20) and log sweep_failed against the closed store.
+		await Bun.sleep(200);
+		expect(lines.some((line) => line.includes("event=sweep_failed"))).toBe(false);
+	});
+
+	test("a stop during the backfill ends the boot the same way", async () => {
+		// 200 done tasks stretch the backfill pass so the stop lands inside it.
+		const seed = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
+		for (let i = 0; i < 200; i++) {
+			const row = seed.tasks.register({
+				title: `backfill-${i}`,
+				risk: "L0",
+				originKey: ORIGIN,
+				threadRef: `${OWNER_DM}:${MSG(1)}`,
+				host: null,
+				repo: home.dir,
+				acceptance: [],
+			});
+			seed.tasks.transition(row.taskId, "done", "human");
+		}
+		seed.close();
+		const lines: string[] = [];
+		const transport = new WaitingDiscordTransport();
+		const daemon = new Daemon({
+			...daemonTestOptions(),
+			// The backfill only runs with wiki notes on; notes go under the test home, never the real agent dir.
+			config: { ...home.config, wikiNotes: { client: "test", agentDir: join(home.dir, "agent") } },
+			channels: [discordBinding(transport)],
+			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
+			ompVersion: "omp-test 0",
+			bootId: BOOT_ID,
+			sweepMs: 20,
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
+		daemons.push(daemon);
+		const starting = daemon.start();
+		// The socket appears at IPC start, just before the backfill: the stop lands inside the pass.
+		const deadline = Date.now() + 5_000;
+		while (!existsSync(daemon.socketPath)) {
+			if (Date.now() > deadline) throw new Error("ipc socket never appeared");
+			// sleep-ok: finite poll: 5 ms step under a 5 s deadline
+			await new Promise<void>((resolve) => setTimeout(resolve, 5));
+		}
+		const stopping = daemon.stop();
+		await expect(starting).rejects.toThrow("daemon stopped before start");
+		await stopping;
+		expect(lines.some((line) => line.includes("event=daemon_ready"))).toBe(false);
+		// sleep-ok: a re-armed sweep timer would fire within 200 ms (sweepMs 20) and log sweep_failed against the closed store.
+		await Bun.sleep(200);
+		expect(lines.some((line) => line.includes("event=sweep_failed"))).toBe(false);
 	});
 });
 
