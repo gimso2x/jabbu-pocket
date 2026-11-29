@@ -10,7 +10,7 @@ import {
 	stripFenceLookalikes,
 	wrapQuoted,
 } from "../src/core/normalize";
-import { parseCommand, parsePurposeCommand } from "../src/core/types";
+import { parseCommand } from "../src/core/types";
 import { BOT, OWNER } from "./helpers/bot-home";
 
 const DM = "200000000000000001";
@@ -213,11 +213,11 @@ describe("a command typed as a reply (qa-z #25)", () => {
 	const quoted = ["답장 대상 글"];
 	const asRoot = { ...base, channel: CH, channelType: "channel", ts: ROOT };
 
-	test.each(["!new", "!status", "!용도"])("%s with a quoted reply stays a command on the channel origin", (word) => {
+	test.each(["!new", "!status"])("%s with a quoted reply stays a command on the channel origin", (word) => {
 		const r = normalizeInbound({ ...asRoot, text: word, quoted });
 		if (!r.accept) throw new Error("expected accept");
 		expect(r.inbound.originKey).toBe(`discord/ch/${CH}`);
-		expect(parseCommand(r.inbound.text)?.kind ?? parsePurposeCommand(r.inbound.text)).toBeDefined();
+		expect(parseCommand(r.inbound.text)?.kind).toBeDefined();
 		expect(r.inbound.text).toBe(word);
 	});
 

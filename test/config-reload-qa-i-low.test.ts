@@ -64,7 +64,7 @@ describe("config.json that is no regular file", () => {
 });
 
 describe("dashboard in reload", () => {
-	test("the daemon reads dashboard.opsStatus, so a change is live, not cli", () => {
+	test("the #ops panel reads dashboard.usageLimits, so a change is live, not cli", () => {
 		expect(LIVE_FIELDS as readonly string[]).toContain("dashboard");
 		expect(CLI_FIELDS as readonly string[]).not.toContain("dashboard");
 		const fresh = { ...home.config, dashboard: { port: 7331, opsStatus: { command: ["ops-status"] } } };

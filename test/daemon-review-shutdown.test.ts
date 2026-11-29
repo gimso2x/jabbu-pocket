@@ -43,7 +43,7 @@ afterEach(() => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-function makeCtx(): DaemonContext {
+function makeCtx(frozenReason?: string): DaemonContext {
 	const store = {
 		ownerHome: () => ({ platform: "discord", conversationId: OWNER_DM }),
 		ownerDmOrigin: () => DM,
@@ -53,7 +53,6 @@ function makeCtx(): DaemonContext {
 	return {
 		options: {
 			config: {
-				skillReviewTurns: 1,
 				homeDir: dir,
 				workspaceDir: dir,
 				timezone: "UTC",
@@ -65,7 +64,7 @@ function makeCtx(): DaemonContext {
 		clock: { now: () => now },
 		log: createLogger({ sink: (line) => lines.push(line), clock: { now: () => now }, redact }),
 		adapters: new Map([["discord", {}]]),
-		frozen: () => undefined,
+		frozen: () => (frozenReason === undefined ? undefined : { since: "now", reason: frozenReason, by: "cli" }),
 		store,
 		router: undefined,
 	} as unknown as DaemonContext;
@@ -105,10 +104,8 @@ function seen(key: string, day: string): string {
 describe("skill review vs shutdown", () => {
 	test("idle() waits for a running review and resolves once it finishes", async () => {
 		const review = makeReview(true);
-		review.maybeReviewSkills(); // first look: the count is the baseline, no review yet
-		expect(built).toHaveLength(0);
-		answered = 6;
-		review.maybeReviewSkills();
+		const reply = await review.distill(DM);
+		expect(reply).toContain("스킬 리뷰를 시작했습니다");
 		expect(built).toHaveLength(1);
 		expect(review.reviewing).toBe(true);
 
@@ -121,19 +118,14 @@ describe("skill review vs shutdown", () => {
 		expect(lines.some((line) => line.includes("event=skill_review_no_proposal"))).toBe(true);
 	});
 
-	test("after stop(), a due review does not start and !distill refuses", async () => {
+	test("after stop(), !distill refuses while candidate pass stops too", async () => {
 		const review = makeReview(false);
-		review.maybeReviewSkills();
-		answered = 6;
-		review.maybeReviewSkills();
+		await review.distill(DM);
 		expect(built).toHaveLength(1);
 		await review.idle();
 		expect(review.reviewing).toBe(false);
 
 		review.stop();
-		answered = 7;
-		review.maybeReviewSkills();
-		expect(built).toHaveLength(1);
 		expect(await review.distill(DM)).toContain("종료 중");
 		expect(built).toHaveLength(1);
 	});

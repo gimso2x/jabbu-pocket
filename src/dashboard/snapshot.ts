@@ -251,7 +251,7 @@ export interface AutoChoiceInfo {
 interface AutoChoices {
 	days: number;
 	items: AutoChoiceInfo[];
-	/** How many of the last 24 hours, for the morning briefing line. */
+	/** How many occurred in the last 24 hours. */
 	last24h: number;
 }
 
@@ -668,7 +668,7 @@ export interface SnapshotDeps {
 	isAlive?: (pid: number) => boolean;
 	/** User home for allowed job roots (`$HOME/work`, `$HOME/.jabbu-*`); defaults to `process.env.HOME ?? homedir()`. */
 	userHome?: string;
-	/** Dashboard server only (default false), never the daemon's `!brief`: the model limit commands, the cost ledger, live context. */
+	/** Dashboard server only (default false): the model limit commands, the cost ledger, live context. */
 	usageLimits?: boolean;
 }
 

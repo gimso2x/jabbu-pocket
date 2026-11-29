@@ -169,7 +169,7 @@ describe("context bar", () => {
 		expect(turnsOf(await buildSnapshot(deps(null)))[0]?.context).toBeUndefined();
 	});
 
-	test("the daemon is asked only for the dashboard's snapshot, never for a `!brief` (no usageLimits flag)", async () => {
+	test("the daemon is asked only when usageLimits is true", async () => {
 		seed("dispatched", 1000);
 		const asked: unknown[] = [];
 		const base = deps(view(context(50_000, WINDOW, 50)));

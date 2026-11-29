@@ -1,12 +1,11 @@
 // T-20261113-23: the system view's "호스트 점검" card from config
-// `dashboard.opsStatus`, its `!brief` line, and the module-level 60-second cache of the command.
+// `dashboard.opsStatus` and the module-level 60-second cache of the command.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { openBotStore } from "../src/core/origin";
-import { renderBriefingHtml } from "../src/dashboard/briefing";
 import {
 	clearHostChecksCache,
 	HOST_CHECKS_TTL_MS,
@@ -165,20 +164,13 @@ function levelOf(card: string): string | undefined {
 	)?.[1];
 }
 
-/** The 주의 section's lines of the briefing, in order. */
-function attentionItems(html: string): string[] {
-	const section = /<section><h2>주의<\/h2>([\s\S]*?)<\/section>/.exec(html)?.[1] ?? "";
-	return [...section.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/g)].map((match) => match[1] ?? "");
-}
-
 describe("AC-1: without dashboard.opsStatus nothing is run or shown", () => {
-	test("no hostChecks, no command run, no card, no briefing line", async () => {
+	test("no hostChecks, no command run, no card", async () => {
 		const fake = fakeRun(json(threeHosts()));
 		for (const config of [undefined, { dashboard: { port: 7331 } }] as Array<DashboardConfig | undefined>) {
 			const snapshot = await buildSnapshot(deps({ config, run: fake.run }));
 			expect("hostChecks" in snapshot).toBe(false);
 			expect(system(snapshot)).not.toContain('data-card="hosts"');
-			expect(renderBriefingHtml(snapshot, NOW)).not.toContain("호스트 점검");
 		}
 		expect(fake.calls).toHaveLength(0);
 	});
@@ -203,9 +195,7 @@ describe("AC-2: three hosts, counts only, no repository name anywhere", () => {
 		expect(card).toContain('<a class="sys-link" href="https://hub.example.test/"');
 		expect(levelOf(card)).toBe("문제");
 
-		const briefing = renderBriefingHtml(snapshot, NOW);
-		expect(attentionItems(briefing)).toEqual(["호스트 점검 이상 2건(alert 1)"]);
-		for (const text of [JSON.stringify(snapshot), card, system(snapshot), briefing, renderDashboardPage(snapshot)]) {
+		for (const text of [JSON.stringify(snapshot), card, system(snapshot), renderDashboardPage(snapshot)]) {
 			expect(text).not.toContain(SECRET);
 		}
 	});
@@ -255,10 +245,9 @@ describe("AC-3: offline host and skipped-only", () => {
 		expect(card).toContain("점검 3개 판정 보류");
 		expect(card).not.toContain("a 점검");
 		expect(levelOf(card)).toBe("주의");
-		expect(attentionItems(renderBriefingHtml(snapshot, NOW))).toEqual(["호스트 점검 이상 1건(alert 0)"]);
 	});
 
-	test("skipped checks next to ok ones are ok, with no briefing line", async () => {
+	test("skipped checks next to ok ones are ok", async () => {
 		const report = {
 			generated: NOW / 1000,
 			hosts: [
@@ -276,7 +265,6 @@ describe("AC-3: offline host and skipped-only", () => {
 		expect(card).toContain("정상 1/2 · 1분 전 · 건너뜀 1");
 		expect(card).not.toContain("gate-row");
 		expect(levelOf(card)).toBe("정상");
-		expect(attentionItems(renderBriefingHtml(snapshot, NOW))).toEqual([]);
 	});
 
 	test("a non-alert failure alone is 주의", async () => {
@@ -305,28 +293,22 @@ describe("AC-4: an unreadable report", () => {
 			"hosts[0].checks[0].state",
 		],
 	];
-	test.each(broken)(
-		"%s: card bad with the reason, other cards unchanged, briefing's last 주의 line",
-		async (_, result, reason) => {
-			const gates: Gate[] = [{ name: "discord_disconnected", state: "open", detail: "x" }];
-			const snapshot = await buildSnapshot(
-				deps({ config: withOps(), run: fakeRun(result).run, collectGates: () => gates }),
-			);
-			expect(snapshot.hostChecks?.ok).toBe(false);
-			const html = system(snapshot);
-			const card = hostsCard(html) ?? "";
-			expect(levelOf(card)).toBe("문제");
-			expect(card).toContain("호스트 점검을 읽지 못했어요: ");
-			expect(card).toContain(reason);
-			const { hostChecks: _dropped, ...without } = snapshot;
-			const withoutStrip = (page: string): string =>
-				page.replace(/<div class="notice[^"]*sys-strip">[\s\S]*?<\/div>/, "");
-			expect(withoutStrip(html.replace(card, ""))).toBe(withoutStrip(system(without)));
-			const items = attentionItems(renderBriefingHtml(snapshot, NOW));
-			expect(items[0]).toBe("게이트 discord_disconnected");
-			expect(items.at(-1)?.startsWith("호스트 점검 읽지 못함:")).toBe(true);
-		},
-	);
+	test.each(broken)("%s: card bad with the reason, other cards unchanged", async (_, result, reason) => {
+		const gates: Gate[] = [{ name: "discord_disconnected", state: "open", detail: "x" }];
+		const snapshot = await buildSnapshot(
+			deps({ config: withOps(), run: fakeRun(result).run, collectGates: () => gates }),
+		);
+		expect(snapshot.hostChecks?.ok).toBe(false);
+		const html = system(snapshot);
+		const card = hostsCard(html) ?? "";
+		expect(levelOf(card)).toBe("문제");
+		expect(card).toContain("호스트 점검을 읽지 못했어요: ");
+		expect(card).toContain(reason);
+		const { hostChecks: _dropped, ...without } = snapshot;
+		const withoutStrip = (page: string): string =>
+			page.replace(/<div class="notice[^"]*sys-strip">[\s\S]*?<\/div>/, "");
+		expect(withoutStrip(html.replace(card, ""))).toBe(withoutStrip(system(without)));
+	});
 });
 
 describe("AC-5: one run per command per 60 seconds, module-wide", () => {
@@ -367,7 +349,7 @@ describe("AC-5: one run per command per 60 seconds, module-wide", () => {
 		expect(calls).toEqual([COMMAND, ["ops-status"]]);
 	});
 
-	test("two snapshotReader instances (one per !brief) run the command once", async () => {
+	test("two snapshotReader instances run the command once", async () => {
 		const fake = fakeRun(json(threeHosts()));
 		const config = {
 			...withOps(),
@@ -389,25 +371,5 @@ describe("AC-5: one run per command per 60 seconds, module-wide", () => {
 		expect(one.hostChecks?.ok).toBe(true);
 		expect(two.hostChecks).toEqual(one.hostChecks as Section<HostChecksInfo>);
 		expect(fake.calls).toHaveLength(1);
-	});
-});
-
-describe("AC-6: the briefing line goes last and moves nothing", () => {
-	const gates = (n: number): Gate[] =>
-		Array.from({ length: n }, (_, i) => ({ name: `gate_${i}`, state: "open" as const, detail: "x" }));
-
-	test.each([2, 7])("with %i open gates the gate lines keep their order and text", async (n) => {
-		const before = await buildSnapshot(deps({ collectGates: () => gates(n) }));
-		const after = await buildSnapshot(deps({ config: withOps(), collectGates: () => gates(n) }));
-		const was = attentionItems(renderBriefingHtml(before, NOW));
-		const now = attentionItems(renderBriefingHtml(after, NOW));
-		if (n <= 6) {
-			expect(now).toEqual([...was, "호스트 점검 이상 2건(alert 1)"]);
-		} else {
-			// Under the 6-line cap the host line is the one folded into 외 N개; the shown lines are untouched.
-			expect(now.slice(0, 6)).toEqual(was.slice(0, 6));
-			expect(was.at(-1)).toBe(`외 ${n - 6}개`);
-			expect(now.at(-1)).toBe(`외 ${n - 5}개`);
-		}
 	});
 });

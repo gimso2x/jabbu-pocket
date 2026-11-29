@@ -107,8 +107,8 @@ describe("inbound uncertain migration", () => {
 			}>
 		).map((row) => row.name);
 
-	test("SCHEMA_VERSION is 14", () => {
-		expect(SCHEMA_VERSION).toBe(14);
+	test("SCHEMA_VERSION is 15", () => {
+		expect(SCHEMA_VERSION).toBe(15);
 	});
 
 	test("a version-10 inbound table (no 'sending') is rebuilt: every column kept, uncertain rows too, sending accepted", () => {
@@ -142,7 +142,7 @@ describe("inbound uncertain migration", () => {
 		expect(indexNames(db).sort()).toEqual([...INDEXES].sort());
 		expect(db.query("SELECT name FROM sqlite_master WHERE name = 'inbound_old'").all()).toEqual([]);
 		db.close();
-		expect(userVersion(path)).toBe(14);
+		expect(userVersion(path)).toBe(SCHEMA_VERSION);
 	});
 
 	test("a pre-uncertain inbound table is rebuilt: rows, inbound_id, all 7 indexes kept, uncertain accepted", () => {
@@ -264,6 +264,52 @@ describe("dead tables (schema 13)", () => {
 			db.close();
 		});
 	}
+});
+
+describe("removed conversation_purposes table (schema 15)", () => {
+	const tableNames = (db: Database) =>
+		(
+			db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as Array<{
+				name: string;
+			}>
+		).map((row) => row.name);
+	const rowCounts = (db: Database, tables: string[]) =>
+		Object.fromEntries(
+			tables.map((name) => [name, (db.query(`SELECT COUNT(*) AS n FROM "${name}"`).get() as { n: number }).n]),
+		);
+
+	test("a new home never creates conversation_purposes", () => {
+		open().close();
+		const db = new Database(path, { readonly: true });
+		expect(tableNames(db)).not.toContain("conversation_purposes");
+		db.close();
+	});
+
+	test("a version-14 ledger drops conversation_purposes and preserves other tables and rows", () => {
+		const store = open();
+		store.ensureOrigin("o1", "/s/o1");
+		store.recordInbound({ originKey: "o1", platformMessageId: "m1", textRef: "r1" });
+		store.close();
+
+		const old = new Database(path);
+		old.run(
+			"CREATE TABLE IF NOT EXISTS conversation_purposes (scope_key TEXT PRIMARY KEY, text TEXT NOT NULL, updated_at INTEGER NOT NULL)",
+		);
+		old.run("INSERT INTO conversation_purposes (scope_key, text, updated_at) VALUES ('discord:1', 'memo', 1)");
+		old.run("PRAGMA user_version = 14");
+		const kept = tableNames(old).filter((name) => name !== "conversation_purposes");
+		const before = rowCounts(old, kept);
+		old.close();
+		expect(before.origins).toBe(1);
+		expect(before.inbound).toBe(1);
+
+		open().close();
+		expect(userVersion(path)).toBe(SCHEMA_VERSION);
+		const db = new Database(path, { readonly: true });
+		expect(tableNames(db)).not.toContain("conversation_purposes");
+		expect(rowCounts(db, kept)).toEqual(before);
+		db.close();
+	});
 });
 
 describe("newer schema refusal", () => {

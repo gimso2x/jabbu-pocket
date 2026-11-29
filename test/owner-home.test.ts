@@ -11,7 +11,6 @@ import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { ledgerDay } from "../src/ops/cost-cap";
 import { redact } from "../src/redact";
-import { SKILL_REVIEW_ORIGIN } from "../src/review/skills";
 import { Store } from "../src/store/db";
 import { discordBinding, GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { daemonTestOptions } from "./helpers/disk";
@@ -167,16 +166,6 @@ describe("owner DM features before the owner has written anywhere", () => {
 		await ownerSays(id, DISCORD_DM, text);
 		await discord.waitForPosts((posted) => posted.includes(`ECHO ${text}`));
 	};
-
-	test("the periodic skill review counts the Discord owner DM's turns and starts", async () => {
-		await boot(discordOnly({ skillReviewTurns: 1 }));
-		await answer("700000000000000011", "하나");
-		await daemon.sweep(); // first look at the DM: the baseline, no review yet
-		expect(driverOrigins).not.toContain(SKILL_REVIEW_ORIGIN);
-		await answer("700000000000000012", "둘");
-		await daemon.sweep();
-		expect(driverOrigins).toContain(SKILL_REVIEW_ORIGIN);
-	});
 
 	test("a due improvement candidate in card mode raises its approval card in the Discord owner DM", async () => {
 		const day = (back: number) => new Date(Date.now() - back * 86_400_000).toISOString().slice(0, 10);

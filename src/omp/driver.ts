@@ -270,9 +270,4 @@ export interface OmpSessionDriver {
 	onEvent(listener: (event: OmpEvent) => void): () => void;
 	onExit(listener: (info: OmpExitInfo) => void): () => void;
 	stop(): Promise<void>;
-	/**
-	 * Ask a side question against the current conversation without touching the running turn or the session
-	 * history; resolves with the answer text. Absent on drivers that cannot (the mailbox then says so).
-	 */
-	btw?(question: string): Promise<string>;
 }

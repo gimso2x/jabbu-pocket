@@ -18,7 +18,6 @@ import { listSavedSessions } from "../src/core/sessions";
 import { toolFingerprint } from "../src/core/stuck";
 import { CURRENT_REQUEST_MARKER, type InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
-import { OmpDriverError } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { parseForm } from "../src/omp/form";
 import { RpcOmpDriver, TAIL_WAIT_START_EVENT } from "../src/omp/rpc-driver";
@@ -212,23 +211,6 @@ describe("rpc driver", () => {
 	});
 	afterEach(() => {
 		process.off("unhandledRejection", onUnhandled);
-	});
-
-	test("qa-z #89: a btw answered without a record rejects with OmpDriverError, no unhandled rejection", async () => {
-		const peer = new FakeOmpPeer();
-		peer.replies.set("btw", () => ({ data: {} }));
-		const driver = await started(peer);
-		try {
-			const error = await within(
-				driver.btw("q").catch((e: unknown) => e),
-				2000,
-				"btw rejection",
-			);
-			expect(error).toBeInstanceOf(OmpDriverError);
-			expect(unhandled).toEqual([]);
-		} finally {
-			await driver.stop();
-		}
 	});
 
 	test("qa-z #91: a repeated prompt_result of a settled turn starts no tail wait", async () => {

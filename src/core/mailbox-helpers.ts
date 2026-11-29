@@ -50,17 +50,3 @@ export function parseChargedCursor(raw: string | undefined): { sessionFile: stri
 	if (sep <= 0 || sep === raw.length - 1) return undefined;
 	return { sessionFile: raw.slice(0, sep), entryId: raw.slice(sep + 1) };
 }
-
-/**
- * The one line after `브리핑 이미지를 만들지 못했습니다:`: a busy render says why in its own message, anything else is
- * its own text cut to one line (a stack trace never reaches the thread).
- */
-export function briefingReason(error: unknown): string {
-	const text = error instanceof Error ? error.message : String(error);
-	const line =
-		text
-			.split("\n")
-			.map((part) => part.trim())
-			.find((part) => part !== "") ?? "이유 없음";
-	return line.slice(0, 300);
-}

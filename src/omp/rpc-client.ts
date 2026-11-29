@@ -78,14 +78,6 @@ export interface PromptResultFrame {
 	sessionSettled?: boolean;
 }
 
-/** A side question's record (`btw_record`; only the fields jabbu reads). */
-export interface BtwRecord {
-	id: string;
-	status: "running" | "complete" | "cancelled" | "error" | "interrupted";
-	answer: string;
-	error?: string;
-}
-
 export interface RpcState {
 	sessionId: string;
 	sessionFile?: string;
@@ -337,7 +329,6 @@ export class OmpRpcClient {
 	readonly #eventListeners = new Set<(event: OmpEvent) => void>();
 	readonly #sessionListeners = new Set<(event: OmpEvent) => void>();
 	readonly #promptResultListeners = new Set<(frame: PromptResultFrame) => void>();
-	readonly #btwListeners = new Set<(record: BtwRecord) => void>();
 	readonly #exitListeners = new Set<(code: number | null, stderr: string) => void>();
 	readonly #protocolErrorListeners = new Set<(error: RpcProtocolError) => void>();
 	#ready: PromiseWithResolvers<Record<string, unknown>> | undefined;
@@ -503,10 +494,6 @@ export class OmpRpcClient {
 				if (typeof frame.agentInvoked !== "boolean") return;
 				for (const listener of this.#promptResultListeners) listener(promptResultOf(frame));
 				return;
-			case "btw_record":
-				if (!isRecord(frame.record)) return;
-				for (const listener of this.#btwListeners) listener(frame.record as unknown as BtwRecord);
-				return;
 		}
 		if (typeof frame.type !== "string" || !SESSION_EVENT_TYPES.has(frame.type)) return;
 		const event = frame as OmpEvent;
@@ -650,10 +637,6 @@ export class OmpRpcClient {
 		return this.#listen(this.#promptResultListeners, listener);
 	}
 
-	onBtwRecord(listener: (record: BtwRecord) => void): () => void {
-		return this.#listen(this.#btwListeners, listener);
-	}
-
 	/** The child exited (on its own or through `stop()`). */
 	onExit(listener: (code: number | null, stderr: string) => void): () => void {
 		return this.#listen(this.#exitListeners, listener);
@@ -748,16 +731,5 @@ export class OmpRpcClient {
 	/** Replaces the session's task list; resolves with the phases omp stored. */
 	async setTodos(phases: TodoPhase[]): Promise<TodoPhase[]> {
 		return this.#data<{ todoPhases: TodoPhase[] }>(await this.#request({ type: "set_todos", phases })).todoPhases;
-	}
-
-	/** Starts a side question; resolves with its `running` record, the outcome arrives through `onBtwRecord`. */
-	async btw(question: string): Promise<BtwRecord> {
-		return this.#data<{ record: BtwRecord }>(await this.#request({ type: "btw", question })).record;
-	}
-
-	/** Cancels the running (or starting) side question; with an id only when it is that record. */
-	async cancelBtw(recordId?: string): Promise<boolean> {
-		const command = recordId === undefined ? { type: "btw_cancel" } : { type: "btw_cancel", recordId };
-		return this.#data<{ cancelled: boolean }>(await this.#request(command)).cancelled;
 	}
 }
