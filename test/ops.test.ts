@@ -2043,6 +2043,27 @@ describe("jabbu-pocket gc", () => {
 		for (const stamp of stamps.slice(5)) expect(existsSync(join(logs, `apply-${stamp}.json`))).toBe(true);
 	});
 
+	test("prunes pre-heal session backups past the newest 5 per origin and keeps the newest", () => {
+		const backups = join(home.dir, "session-backups", encodeURIComponent(ORIGIN));
+		mkdirSync(backups, { recursive: true });
+		const stamps: string[] = [];
+		for (let n = 1; n <= 7; n++) stamps.push(`2026112${n}T000000000Z`);
+		for (const stamp of stamps) writeFileSync(join(backups, `${stamp}.jsonl`), "{}\n");
+		const other = join(home.dir, "session-backups", encodeURIComponent("discord/dm/200000000000000002"));
+		mkdirSync(other, { recursive: true });
+		writeFileSync(join(other, "20261129T000000000Z.jsonl"), "{}\n");
+		const options = { homeDir: home.dir, retentionDays: 30, now: Date.now() };
+		const expected = stamps.slice(0, 2).map((stamp) => `session-backups/${encodeURIComponent(ORIGIN)}/${stamp}.jsonl`);
+		const dry = gcSessions({ ...options, dryRun: true });
+		expect(dry.sessionBackupsRemoved).toEqual(expected);
+		expect(existsSync(join(backups, `${stamps[0]}.jsonl`))).toBe(true);
+		const result = gcSessions(options);
+		expect(result.sessionBackupsRemoved).toEqual(expected);
+		for (const stamp of stamps.slice(0, 2)) expect(existsSync(join(backups, `${stamp}.jsonl`))).toBe(false);
+		for (const stamp of stamps.slice(2)) expect(existsSync(join(backups, `${stamp}.jsonl`))).toBe(true);
+		expect(existsSync(join(other, "20261129T000000000Z.jsonl"))).toBe(true);
+	});
+
 	test("gc prunes monitor_slots past the ledger retention window and keeps fresh ones", () => {
 		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
 		const monitor = store.monitors.addMonitor({
