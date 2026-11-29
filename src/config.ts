@@ -14,6 +14,7 @@ import {
 	workerAgyOf,
 } from "./config-agy";
 import { validateDashboardExtras } from "./config-dashboard";
+import { assertNoDuplicateKeys } from "./config-json";
 import { type OpsPanelConfig, opsPanelOf } from "./config-ops-panel";
 import { costCapOf, type QuotaGateConfig, quotaGateOf } from "./config-quota";
 import { SLACK_KEYS } from "./config-removed-keys";
@@ -693,6 +694,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 		throw new ConfigError("config_unreadable", configPath, code ?? "read failed");
 	}
 	let parsed: unknown;
+	// `JSON.parse` silently keeps the last of a duplicated key; scan first so a stale duplicate fails loudly.
+	assertNoDuplicateKeys(configPath, raw.replace(/^\uFEFF/, ""));
 	try {
 		// A Windows editor may save a byte-order mark first; JSON.parse refuses it as an unnamed token.
 		parsed = JSON.parse(raw.replace(/^\uFEFF/, ""));
@@ -721,16 +724,13 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	if (ompProfile !== undefined && !OMP_PROFILE_PATTERN.test(ompProfile)) invalid(configPath, "ompProfile");
 	const overlayValue = optionalString(configPath, root, "ompConfigOverlay");
 	const ompConfigOverlay = overlayValue === undefined ? undefined : resolve(home, overlayValue);
-	if (ompConfigOverlay !== undefined) {
-		const problem = overlayProblem(ompConfigOverlay);
-		if (problem !== undefined)
-			throw new ConfigError("config_invalid", ompConfigOverlay, `field=ompConfigOverlay ${problem}`);
-	}
+	const problem = ompConfigOverlay === undefined ? undefined : overlayProblem(ompConfigOverlay);
+	if (ompConfigOverlay !== undefined && problem !== undefined)
+		throw new ConfigError("config_invalid", ompConfigOverlay, `field=ompConfigOverlay ${problem}`);
 
 	const agent = root.agent;
-	if (agent !== undefined && agent !== "omp" && agent !== "agy") {
+	if (agent !== undefined && agent !== "omp" && agent !== "agy")
 		throw new ConfigError("config_invalid", configPath, "field=agent (omp·agy만; claude 에이전트는 제거됨)");
-	}
 	const agyExecutable = agyExecutableOf(configPath, root);
 	const agyAccounts = agyAccountsOf(configPath, root.agyAccounts);
 

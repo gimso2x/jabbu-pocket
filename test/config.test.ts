@@ -237,6 +237,29 @@ describe("loadConfig", () => {
 		expect(catchError(() => loadConfig(home)).message).not.toContain(`${TOKEN}-1`);
 	});
 
+	test("a duplicated key is rejected naming the key, never its value", () => {
+		const base = `"schemaVersion": 1, "channels": {"discord": {"ownerUserId": "${OWNER_ID}", "botTokenFile": "secrets/discord.token", "applicationId": "${APP_ID}"}}, "ompExecutable": "/usr/local/bin/omp", "workspaceDir": "workspace"`;
+		const withDup = (first: string, second: string) => `{${base}, ${first}, ${second}}`;
+		writeFileSync(join(home, "config.json"), withDup(`"model": "a/b"`, `"model": "c/d"`));
+		const err = catchError(() => loadConfig(home));
+		expect(err.code).toBe("config_invalid_json");
+		expect(err.message).toContain(`duplicate key "model"`);
+		expect(err.message).not.toContain("a/b");
+		expect(err.message).not.toContain("c/d");
+		// A duplicate nested in a block counts too.
+		writeFileSync(join(home, "config.json"), `{${base}, "costCap": {"turnUsd": 20, "turnUsd": 30}}`);
+		expect(catchError(() => loadConfig(home)).message).toContain(`duplicate key "turnUsd"`);
+		// The same key in different objects is not a duplicate.
+		writeFileSync(
+			join(home, "config.json"),
+			`{${base}, "model": "a/b", "workerAgy": {"model": "gemini-4-hydrogen-high"}}`,
+		);
+		expect(loadConfig(home).model).toBe("a/b");
+		// An escaped spelling of the same key counts as a duplicate.
+		writeFileSync(join(home, "config.json"), withDup(`"model": "a/b"`, `"\\u006dodel": "c/d"`));
+		expect(catchError(() => loadConfig(home)).message).toContain(`duplicate key "model"`);
+	});
+
 	test.each([
 		["schemaVersion", baseConfig({ schemaVersion: 2 })],
 		["ompExecutable", baseConfig({ ompExecutable: "omp" })],
