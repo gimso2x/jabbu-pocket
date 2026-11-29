@@ -1069,6 +1069,36 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		expect(transport.posts((text) => text.includes("게이트 backup_age 열림"))).toHaveLength(1);
 	});
 
+	test("a flapping gate sends one recovery DM per alerted open, not one per close", async () => {
+		await startDaemon({ gateSweepMs: 5_000 }); // no backup stamp -> backup_age is open from boot
+		await daemon.sweep();
+		await transport.waitForPosts((text) => text.includes("게이트 backup_age 열림"));
+
+		writeBackupStamp(home.dir);
+		await sweepOnce(); // close: recovery DM 1
+		await transport.waitForPosts((text) => text.includes("게이트 backup_age 회복"));
+
+		rmSync(join(home.dir, "backups", STAMP_FILE)); // flaps open again within 24h: silent
+		await sweepOnce();
+		expect(transport.posts((text) => text.includes("게이트 backup_age 열림"))).toHaveLength(1);
+
+		writeBackupStamp(home.dir);
+		await sweepOnce(); // close again: no second recovery DM for the same suppressed open
+		expect(transport.posts((text) => text.includes("게이트 backup_age 회복"))).toHaveLength(1);
+
+		await sweepOnce(); // closedSweeps=2
+		await sweepOnce(); // closedSweeps=3 -> incident resolved
+		expect(gateIncidentStatus("backup_age")).toBe("resolved");
+
+		rmSync(join(home.dir, "backups", STAMP_FILE)); // a fresh open after the resolve alerts again
+		await sweepOnce();
+		await transport.waitForPosts((text) => text.includes("게이트 backup_age 열림"), 2);
+		writeBackupStamp(home.dir);
+		await sweepOnce(); // close: recovery DM 2, one per alerted open
+		await transport.waitForPosts((text) => text.includes("게이트 backup_age 회복"), 2);
+		expect(transport.posts((text) => text.includes("게이트 backup_age 회복"))).toHaveLength(2);
+	});
+
 	// a first start makes the first backup before the first gate check.
 	test("boot without a stamp: the daemon backs up before the first gate check, so backup_age never opens", async () => {
 		expect(readStamp(join(home.dir, "backups"))).toBeUndefined();
@@ -1254,7 +1284,7 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 
 		// A pending resolve must not survive an interruption: close again, then it needs a fresh run of 3 sweeps.
 		writeBackupStamp(home.dir);
-		await sweepOnce(); // closedSweeps=1 (recovery DM)
+		await sweepOnce(); // closedSweeps=1 (no second recovery DM: the reopen stayed quiet)
 		await sweepOnce(); // 2
 		expect(gateIncidentStatus("backup_age")).toBe("alerted");
 		await sweepOnce(); // 3
