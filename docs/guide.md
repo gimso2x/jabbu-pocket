@@ -213,15 +213,17 @@ systemctl --user enable --now jabbu-<이름> jabbu-<이름>-backup.timer jabbu-<
 - **`apply`·`!restart`**: 둘 다 systemd(`systemctl --user is-active`, `systemd-run --user`)로 재시작하므로 SKIP하거나 실패하고, 이유로 이 절을 가리킵니다. 새 버전은 손으로 받아 데몬을 다시 띄웁니다.
 
 ```sh
-# 재기동 루프: 데몬이 끝나면 5초 뒤 다시 띄운다(잠금이 있어 데몬이 둘 뜨지 않음)
+# 재기동 루프: 데몬이 끝나면 5초 뒤 다시 띄운다(jabbu.lock 잠금이 있어 데몬이 둘 뜨지 않음)
+mkdir -p ~/.jabbu/logs
 setsid nohup sh -c 'cd ~/work/jabbu && while :; do bun --no-env-file src/main.ts daemon; sleep 5; done' >> ~/.jabbu/logs/daemon-loop.log 2>&1 &
 # cron이 있으면 타이머 대신
 ( crontab -l 2>/dev/null; echo '30 4 * * * cd ~/work/jabbu && bun --no-env-file src/main.ts backup'; echo '45 4 * * * cd ~/work/jabbu && bun --no-env-file src/main.ts gc' ) | crontab -
-# 새 버전 반영: 받은 뒤 데몬에 SIGTERM — drain 뒤 끝나고 루프가 새 코드로 다시 띄운다
-git pull --ff-only && bun install && kill -TERM "$(pgrep -f 'src/main.ts daemon')"
+# 새 버전 반영: 턴이 끝나길 기다린 뒤(drain) 잠금 파일의 pid로 SIGTERM — 루프가 새 코드로 다시 띄운다
+cd ~/work/jabbu && git pull --ff-only && bun install && bun src/main.ts drain --wait --timeout 60 \
+  && kill -TERM "$(bun -e 'console.log(JSON.parse(await Bun.file(process.env.HOME + "/.jabbu/jabbu.lock").text()).pid)')"
 ```
 
-`JABBU_HOME`을 쓰면 세 명령 앞에 `JABBU_HOME=<경로>`를 붙이고, 루프를 멈출 때는 `sh -c` 루프 프로세스를 먼저 끝낸 뒤 데몬에 SIGTERM을 보냅니다. 호스트가 재부팅되면 루프도 사라지므로 그 호스트의 시작 스크립트(컨테이너 entrypoint 등)에 루프 명령을 넣습니다. `doctor`는 이런 호스트에서 `warn supervisor: no systemd user session …` 줄을 내고, user 세션이 있는데 이 홈의 데몬을 도는 유닛이 없으면 `warn supervisor: no active systemd user unit …`, 유닛은 있는데 백업·정리 타이머가 꺼져 있으면 타이머마다 `warn timers: <타이머> inactive …`를 냅니다(경고라 종료 코드는 그대로).
+`drain --wait` 없이 SIGTERM만 보내면 데몬은 20초 뒤 남은 턴을 끊고 끝납니다. `JABBU_HOME`을 쓰면 `~/.jabbu`를 그 경로로 바꾸고, 루프의 `sh -c '…'` 안과 crontab 줄 안에도 `JABBU_HOME=<경로> bun …`처럼 직접 넣습니다(`JABBU_HOME=<경로> ( … )`는 셸 문법 오류). 루프를 멈출 때는 `sh -c` 루프 프로세스를 먼저 끝낸 뒤 데몬에 SIGTERM을 보냅니다. 호스트가 재부팅되면 루프도 사라지므로 그 호스트의 시작 스크립트(컨테이너 entrypoint 등)에 루프 명령을 넣습니다. `doctor`는 이런 호스트에서 `warn supervisor: no systemd user session …` 줄을 내고, user 세션이 있는데 이 홈의 데몬을 도는 유닛이 없으면 `warn supervisor: no active systemd user unit …`, 유닛은 있는데 백업·정리 타이머가 꺼져 있으면 타이머마다 `warn timers: <타이머> inactive …`를 냅니다(경고라 종료 코드는 그대로).
 
 ### AI 에이전트에게 설치 맡기기
 
@@ -239,7 +241,7 @@ Install this repository (jabbu-pocket) into the systemd user session on this Lin
 7. I will create the Discord bot myself. Walk me through docs/discord.md (Create the Discord bot) step by step. Never take tokens over chat. I will write the token myself in a terminal with `umask 077; cat > ~/.jabbu/secrets/discord-bot-token`. Only check that the token file is mode 0600; never read or print its contents.
 8. Run `bun src/main.ts doctor` and confirm it exits 0. The `warn backup bundle: stamp=missing` line is expected here (the daemon makes the first backup when it first starts) and does not count. If any line fails, report that line and its cause, then stop.
 9. Run `bun src/main.ts units render`, then `systemctl --user daemon-reload`, then `systemctl --user enable --now jabbu jabbu-backup.timer jabbu-gc.timer`. Confirm daemon_ready appears in `journalctl --user -u jabbu -n 50`. Check `loginctl show-user "$USER" -p Linger`; if it says `Linger=no`, tell me that the bot stops when I log out and that `loginctl enable-linger "$USER"` keeps it running after logout and reboot.
-10. Confirm `boot_backup_done` appears in `journalctl --user -u jabbu -n 50`, then run `bun src/main.ts doctor` again. This time every line must be ok.
+10. Confirm `boot_backup_done` appears in `journalctl --user -u jabbu -n 50`, then run `bun src/main.ts doctor` again. This time every line must be ok. On a host without a systemd user session, read `daemon_ready` and `boot_backup_done` from the loop log (`~/.jabbu/logs/daemon-loop.log`) instead of journalctl, and the `warn supervisor: no systemd user session` line is expected.
 11. Finally, ask me to send the bot any DM. At every step, report the actual output and any failure verbatim; never claim a success you did not verify.
 ```
 
