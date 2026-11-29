@@ -126,6 +126,19 @@ describe("splitCards", () => {
 		const inside = splitCards("````md\n```card\n{}\n```\n````").map((s) => s.kind);
 		expect(inside).toEqual(["text"]);
 	});
+
+	test("r23 F1: an unclosed card fence stays text and the valid card after it is still a card", () => {
+		const body = `앞\n\`\`\`card\n{"root":\n${fence(FIELDS)}\n뒤`;
+		const segments = splitCards(body);
+		expect(segments.map((s) => s.kind)).toEqual(["text", "card", "text"]);
+		expect(segments.map((s) => (s.kind === "text" ? s.text : s.raw)).join("\n")).toBe(body);
+		// Two unclosed fences in a row: both stay text, the valid card still parses.
+		const two = `\`\`\`card\n{"root":\n\`\`\`card\n{"root":\n${fence(FIELDS)}`;
+		expect(splitCards(two).map((s) => s.kind)).toEqual(["text", "card"]);
+		// An unclosed copy fence likewise does not swallow the valid card after it.
+		const copy = `\`\`\`copy\nhello\n${fence(FIELDS)}`;
+		expect(splitCards(copy).map((s) => s.kind)).toEqual(["text", "card"]);
+	});
 });
 
 describe("tableToAscii", () => {

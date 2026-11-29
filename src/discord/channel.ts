@@ -8,9 +8,9 @@ import type {
 	OutboundMessage,
 	PostTarget,
 } from "../channel/port";
-import { cutCodePointSafe } from "../channel/text";
+import { cutCodePointSafe, cutMarked } from "../channel/text";
 import { TOP_LEVEL_TS } from "../core/normalize";
-import { type DiscordEmbed, fitEmbed, subtext } from "./card";
+import { type DiscordEmbed, embedMentionText, fitEmbed, subtext } from "./card";
 import { buttonRows, componentRows } from "./components";
 import { toDiscordEmoji } from "./emoji";
 import { mrkdwnToDiscord } from "./format";
@@ -75,14 +75,14 @@ export function messageOf(msg: OutboundMessage): { content: string; embeds?: Dis
 			fields: (msg.fields ?? []).map((field) => ({ name: field.label, value: mrkdwnToDiscord(field.value) })),
 			...(msg.tone === undefined ? {} : { color: toneColorInt(msg.tone) }),
 		});
-		return { content: cutCodePointSafe(mrkdwnToDiscord(msg.text), MESSAGE_CONTENT_LIMIT), embeds: [embed] };
+		return { content: cutMarked(mrkdwnToDiscord(msg.text), MESSAGE_CONTENT_LIMIT), embeds: [embed] };
 	}
 	const hasComponents = (msg.buttons?.length ?? 0) > 0 || (msg.selectMenus?.length ?? 0) > 0;
 	const lines = [
 		mrkdwnToDiscord(msg.text),
 		...(msg.buttonsNote !== undefined && hasComponents ? [mrkdwnToDiscord(msg.buttonsNote)] : []),
 	];
-	return { content: cutCodePointSafe(lines.join("\n"), MESSAGE_CONTENT_LIMIT) };
+	return { content: cutMarked(lines.join("\n"), MESSAGE_CONTENT_LIMIT) };
 }
 
 /** Discord `ChannelPort` over `DiscordTransport`: maps conversation/thread/message ids and caches channel metadata. */
@@ -212,10 +212,11 @@ export class DiscordChannel implements ChannelPort {
 		return plain ? ref.conversationId : (await this.destination(ref.conversationId, ref.threadId)).channelId;
 	}
 
-	/** No `@everyone`, role or user pings from content; only a mention of the owner or a peer bot notifies that user. */
-	allowedMentions(content: string): AllowedMentions {
+	/** No `@everyone`, role or user pings; only an owner or peer-bot mention notifies — in content or an embed (Discord's `allowed_mentions` covers the whole message). */
+	allowedMentions(content: string, embeds?: readonly DiscordEmbed[]): AllowedMentions {
+		const text = [content, ...(embeds ?? []).map(embedMentionText)].join("\n");
 		const users = [this.#ownerUserId, ...this.#peerUserIds].filter(
-			(id) => content.includes(`<@${id}>`) || content.includes(`<@!${id}>`),
+			(id) => text.includes(`<@${id}>`) || text.includes(`<@!${id}>`),
 		);
 		return users.length > 0 ? { parse: [], users } : { parse: [] };
 	}
@@ -231,7 +232,7 @@ export class DiscordChannel implements ChannelPort {
 			channelId: destination.channelId,
 			content,
 			messageReference: destination.messageReference,
-			allowedMentions: this.allowedMentions(content),
+			allowedMentions: this.allowedMentions(content, embeds),
 			...(embeds === undefined ? {} : { embeds }),
 			...(components === undefined ? {} : { components }),
 		});
@@ -256,7 +257,7 @@ export class DiscordChannel implements ChannelPort {
 			channelId: await this.#messageChannel(ref),
 			messageId: ref.messageId,
 			content,
-			allowedMentions: this.allowedMentions(content),
+			allowedMentions: this.allowedMentions(content, embeds),
 			// A message redrawn plain with components: an earlier card's embed goes too.
 			...(embeds !== undefined ? { embeds } : clearComponents ? { embeds: [] } : {}),
 			...(components === undefined ? {} : { components }),

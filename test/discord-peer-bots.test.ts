@@ -36,6 +36,23 @@ describe("allowedMentions (C)", () => {
 		});
 		expect(channel.allowedMentions(`<@${STRANGER}> 만`)).toEqual({ parse: [] });
 	});
+
+	test("r23 F6: a mention that lives only in an embed's description or fields still notifies", () => {
+		const channel = new DiscordChannel(new WaitingDiscordTransport(), {
+			ownerUserId: OWNER,
+			peerBots: [{ userId: PEER }],
+		});
+		expect(channel.allowedMentions("요약…", [{ description: `오너 <@${OWNER}> 결정해 주세요.` }])).toEqual({
+			parse: [],
+			users: [OWNER],
+		});
+		expect(channel.allowedMentions("요약…", [{ fields: [{ name: "담당", value: `<@${PEER}> 확인` }] }])).toEqual({
+			parse: [],
+			users: [PEER],
+		});
+		expect(channel.allowedMentions("요약…", [{ description: `<@${STRANGER}> 만` }])).toEqual({ parse: [] });
+		expect(channel.allowedMentions("요약…")).toEqual({ parse: [] });
+	});
 });
 
 let home: TestHome;

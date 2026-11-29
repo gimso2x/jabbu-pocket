@@ -1,6 +1,9 @@
 import { existsSync, lstatSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { unfrozenAtPath, unfrozenFromPath } from "./freeze-stamps";
 import { readRegularText, writeAtomic0600 } from "./stamp";
+
+export { readUnfrozenAt, readUnfrozenFrom, unfrozenAtPath } from "./freeze-stamps";
 
 /** `<home>/FROZEN`: while it exists the bot takes no autonomous action; owner conversation turns stay allowed. */
 export interface FreezeState {
@@ -18,24 +21,6 @@ const MAX_REASON_CHARS = 200;
 
 export function freezePath(homeDir: string): string {
 	return join(homeDir, "FROZEN");
-}
-
-/**
- * `<home>/unfrozen-at`: ISO instant of the last `clearFreeze`. FROZEN itself is gone by then, so this is how
- * `monitors_stalled` knows the monitors the freeze held back have only just been let go.
- */
-export function unfrozenAtPath(homeDir: string): string {
-	return join(homeDir, "unfrozen-at");
-}
-
-/** When the last freeze was lifted (ms epoch); `undefined` without a readable stamp. */
-export function readUnfrozenAt(homeDir: string): number | undefined {
-	try {
-		const at = Date.parse(readRegularText(unfrozenAtPath(homeDir)).trim());
-		return Number.isNaN(at) ? undefined : at;
-	} catch {
-		return undefined;
-	}
 }
 
 /** A hand-edited FROZEN must not break the one-line gate output: whitespace and control characters collapse. */
@@ -86,31 +71,50 @@ export function writeFreeze(homeDir: string, input: { reason?: string; by: strin
 }
 
 /**
- * Removes FROZEN (a directory too); true when a freeze was in place. Lifting one stamps `unfrozen-at` first, so no
- * reader sees neither; a removal that fails puts the previous stamp back, so a freeze still in place is never stamped lifted.
+ * Removes FROZEN (a directory too); true when a freeze was in place. Lifting one stamps `unfrozen-at` (the lift
+ * instant) and `unfrozen-from` (the freeze's start, the lower bound of the unfreeze grace) first, so no reader
+ * sees neither; a removal that fails puts the previous stamps back, so a freeze still in place is never stamped lifted.
+ * An unreadable FROZEN has no start to stamp, so its lift clears a stale `unfrozen-from` instead.
  */
 export function clearFreeze(homeDir: string, now: number = Date.now()): boolean {
 	const path = freezePath(homeDir);
 	const was = lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 	if (!was) return false;
+	// The freeze's start is read before FROZEN is gone.
+	const sinceMs = Date.parse(readFreeze(homeDir)?.since ?? "");
 	const stampPath = unfrozenAtPath(homeDir);
+	const fromPath = unfrozenFromPath(homeDir);
 	// Opening a FIFO for writing blocks for good; refuse symlinks and non-regular files before touching anything so FROZEN stays.
-	const stampKind = lstatSync(stampPath, { throwIfNoEntry: false });
-	if (stampKind !== undefined && !stampKind.isFile() && !stampKind.isDirectory()) {
-		throw Object.assign(new Error(`${stampPath} is not a regular file`), { code: "EINVAL", path: stampPath });
+	for (const stamp of [stampPath, fromPath]) {
+		const kind = lstatSync(stamp, { throwIfNoEntry: false });
+		if (kind !== undefined && !kind.isFile() && !kind.isDirectory()) {
+			throw Object.assign(new Error(`${stamp} is not a regular file`), { code: "EINVAL", path: stamp });
+		}
 	}
 	let previous: string | undefined;
+	let previousFrom: string | undefined;
 	try {
 		previous = readRegularText(stampPath);
 	} catch {
 		previous = undefined;
 	}
+	try {
+		previousFrom = readRegularText(fromPath);
+	} catch {
+		previousFrom = undefined;
+	}
 	writeAtomic0600(stampPath, `${new Date(now).toISOString()}\n`);
+	if (Number.isNaN(sinceMs)) {
+		if (lstatSync(fromPath, { throwIfNoEntry: false })?.isFile() === true) rmSync(fromPath, { force: true });
+	} else writeAtomic0600(fromPath, `${new Date(sinceMs).toISOString()}\n`);
 	try {
 		rmSync(path, { recursive: true, force: true });
 	} catch (error) {
 		if (previous === undefined) rmSync(stampPath, { force: true });
 		else writeAtomic0600(stampPath, previous);
+		if (previousFrom === undefined) {
+			if (lstatSync(fromPath, { throwIfNoEntry: false })?.isFile() === true) rmSync(fromPath, { force: true });
+		} else writeAtomic0600(fromPath, previousFrom);
 		throw error;
 	}
 	return true;

@@ -2,7 +2,7 @@
 // become one embed, cut to Discord's embed limits instead of being refused.
 import type { CardChild } from "chat";
 import { type CardElement, type CardTone, chartToAscii, tableToAscii, toneColorInt } from "../channel/card";
-import { cutCodePointSafe, fenceCloseRun, fenceOpenRun } from "../channel/text";
+import { cutCodePointSafe, cutMarked, fenceCloseRun, fenceOpenRun } from "../channel/text";
 
 /** Embed limits (Embed Limits table): title, description, field count, field name and value, all text together. */
 export const EMBED_LIMITS = {
@@ -45,21 +45,23 @@ function openFenceRun(part: string): number {
 /**
  * `text` cut to `limit`; a code fence the cut leaves open is closed inside the limit with a fence as long as its own.
  * When the closing fence would leave no body (a backtick run as long as the limit), the text is cut plainly instead
- * (qa-l #61).
+ * (qa-l #61). With `marker`, a trailing `…` marks the cut inside the limit: before the closing fence when one is
+ * appended, after the text otherwise.
  */
-function cutFenced(text: string, limit: number): string {
+function cutFenced(text: string, limit: number, marker = ""): string {
 	if (text.length <= limit) return text;
-	const cut = cutCodePointSafe(text, limit);
+	const budget = limit - marker.length;
+	const cut = cutCodePointSafe(text, budget);
 	let open = openFenceRun(cut);
-	if (open === 0) return cut;
+	if (open === 0) return `${cut}${marker}`;
 	let room = open + 1;
 	for (;;) {
-		if (limit - room <= 3) return cut;
-		const shorter = cutCodePointSafe(text, limit - room);
-		if (shorter.trim() === "") return cut;
+		if (budget - room <= 3) return `${cut}${marker}`;
+		const shorter = cutCodePointSafe(text, budget - room);
+		if (shorter.trim() === "") return `${cut}${marker}`;
 		open = openFenceRun(shorter);
-		if (open === 0) return shorter;
-		if (open + 1 <= room) return `${shorter}\n${"`".repeat(open)}`;
+		if (open === 0) return `${shorter}${marker}`;
+		if (open + 1 <= room) return `${shorter}${marker}\n${"`".repeat(open)}`;
 		room = open + 1;
 	}
 }
@@ -70,14 +72,14 @@ function cutFenced(text: string, limit: number): string {
  */
 export function fitEmbed(embed: DiscordEmbed): DiscordEmbed {
 	const title =
-		embed.title === undefined || embed.title === "" ? undefined : cutCodePointSafe(embed.title, EMBED_LIMITS.title);
+		embed.title === undefined || embed.title === "" ? undefined : cutMarked(embed.title, EMBED_LIMITS.title);
 	const description =
 		embed.description === undefined || embed.description.trim() === ""
 			? undefined
-			: cutFenced(embed.description, EMBED_LIMITS.description);
+			: cutFenced(embed.description, EMBED_LIMITS.description, "…");
 	const fields = (embed.fields ?? []).slice(0, EMBED_LIMITS.fields).map((field) => ({
-		name: cutCodePointSafe(field.name || EMPTY, EMBED_LIMITS.fieldName),
-		value: cutCodePointSafe(field.value || EMPTY, EMBED_LIMITS.fieldValue),
+		name: cutMarked(field.name || EMPTY, EMBED_LIMITS.fieldName),
+		value: cutMarked(field.value || EMPTY, EMBED_LIMITS.fieldValue),
 		...(field.inline === undefined ? {} : { inline: field.inline }),
 	}));
 	const fieldsLength = () => fields.reduce((sum, field) => sum + field.name.length + field.value.length, 0);
@@ -92,6 +94,10 @@ export function fitEmbed(embed: DiscordEmbed): DiscordEmbed {
 		...(embed.color === undefined ? {} : { color: embed.color }),
 	};
 }
+
+/** An embed as the plain text a mention scan reads: its description and field names/values. */
+export const embedMentionText = (embed: DiscordEmbed): string =>
+	[embed.description ?? "", ...(embed.fields ?? []).flatMap((field) => [field.name, field.value])].join("\n");
 
 /** Discord's small grey line (`-# `) on every line of `text`. */
 export function subtext(text: string): string {
@@ -160,10 +166,8 @@ function childLines(child: CardChild, embed: { fields: DiscordEmbedField[]; imag
 	}
 }
 
-/**
- * A validated card as one embed: Text → description, Fields → fields, Table/Chart → ASCII code blocks, Image → image,
- * `tone` → the embed's colour.
- */
+/** A validated card as one embed: Text → description, Fields → fields, Table/Chart → ASCII code blocks,
+ * Image → image, `tone` → the embed's colour. */
 export function cardToEmbed(card: CardElement, tone?: CardTone): DiscordEmbed {
 	const parts: { fields: DiscordEmbedField[]; image?: { url: string } } = {
 		fields: [],

@@ -102,6 +102,8 @@ interface World {
 	activeEnterUnix: string;
 	restartRc: number;
 	activeRc: number;
+	/** `systemctl --user show-environment` answers (a systemd user session exists). */
+	userSession: boolean;
 	drainCancels: number;
 	/** `drain_cut` requests the daemon got; each one writes the cut record as the daemon would. */
 	drainCuts: unknown[];
@@ -145,6 +147,7 @@ function makeWorld(): World {
 		activeEnterUnix: "@0",
 		restartRc: 0,
 		activeRc: 0,
+		userSession: true,
 		drainCancels: 0,
 		drainCuts: [],
 		drainCutResponse: { ok: true, opRefs: 1, approvals: 1 },
@@ -199,6 +202,8 @@ function makeDeps(world: World, over: Partial<ApplyDeps> = {}): ApplyDeps {
 			}
 		}
 		if (cmd[0] === "systemctl" && cmd[2] === "is-active") return { code: world.activeRc, stdout: "", stderr: "" };
+		if (cmd[0] === "systemctl" && cmd[2] === "show-environment")
+			return { code: world.userSession ? 0 : 1, stdout: "", stderr: "" };
 		if (cmd[0] === "systemctl" && cmd[2] === "list-units") return ok(world.listUnits);
 		if (cmd[0] === "systemctl" && cmd[2] === "show" && cmd.includes("Id")) {
 			// Only the blocks of the units asked for, as systemctl answers.
@@ -874,6 +879,31 @@ describe("runApply rollback and drain safety", () => {
 		const { exitCode, receipt } = await runApply(base, makeDeps(world));
 		expect(exitCode).toBe(3);
 		expect(receipt.steps[0]?.detail).toContain("is-active");
+		expect(receipt.steps[0]?.detail).toContain("(daemon not active)");
+		expect(world.backups).toBe(0);
+	});
+
+	test("with no systemd user session the SKIP says to restart the daemon by hand", async () => {
+		const world = makeWorld();
+		world.activeRc = 1;
+		world.userSession = false;
+		const { exitCode, receipt } = await runApply(base, makeDeps(world));
+		expect(exitCode).toBe(3);
+		expect(receipt.steps[0]?.detail).toContain("no systemd user session: restart the daemon by hand");
+		expect(world.backups).toBe(0);
+	});
+
+	test("an is-active that cannot spawn systemctl (ENOENT) SKIPs with the no-session reason instead of throwing", async () => {
+		const world = makeWorld();
+		world.userSession = false;
+		const inner = makeDeps(world);
+		const run: ApplyDeps["run"] = async (cmd, opts) => {
+			if (cmd[0] === "systemctl") throw Object.assign(new Error("spawn systemctl ENOENT"), { code: "ENOENT" });
+			return inner.run(cmd, opts);
+		};
+		const { exitCode, receipt } = await runApply(base, { ...inner, run });
+		expect(exitCode).toBe(3);
+		expect(receipt.steps[0]?.detail).toContain("no systemd user session: restart the daemon by hand");
 		expect(world.backups).toBe(0);
 	});
 });

@@ -4,7 +4,7 @@ import { errorFields } from "../channel/text";
 import { TOP_LEVEL_TS, threadRefOf, wrapQuoted } from "../core/normalize";
 import type { InboundRecord, MailboxClock } from "../core/types";
 import type { Logger } from "../log";
-import { type FreezeState, readUnfrozenAt } from "../ops/freeze";
+import { type FreezeState, readUnfrozenAt, readUnfrozenFrom } from "../ops/freeze";
 import type { Store } from "../store/db";
 import { countFiresBetween, firesBetween } from "./cron";
 import { type ClaimResult, type MonitorEventRow, type MonitorRow, monitorOrigin, NO_REPORT, SILENT } from "./ledger";
@@ -207,7 +207,7 @@ export class MonitorScheduler {
 		const { store, clock } = this.#deps;
 		const now = clock.now();
 		const summary: TickSummary = { claimed: 0, skippedOverlap: 0, skippedCatchUp: 0, skippedFrozen: 0, dispatched: 0 };
-		store.monitors.reconcileDeliveries();
+		store.monitors.reconcileDeliveries((eventId) => store.failMonitorEvent(eventId, "delivery_expired"));
 		const monitors = store.monitors.listMonitors();
 		// The freeze records skipped events and never replays them: `frozen` when the switch is on, else nothing holds.
 		const skip = this.#deps.frozen?.() === undefined ? undefined : FROZEN_SKIP;
@@ -304,11 +304,14 @@ export class MonitorScheduler {
 			return;
 		}
 		// A freeze lifted while the daemon was down leaves no in-memory hold record; the lift stamp is the durable
-		// evidence. A slot that came due before the lift effectively came due at the lift, so the catch-up age runs
-		// from there — but only for a day after the lift, after which the fire is stale like any other.
+		// evidence. A slot that came due during the freeze effectively came due at the lift, so the catch-up age runs
+		// from there — but only for a day after the lift, after which the fire is stale like any other. A slot stale
+		// from before the freeze started was never held by it, so the grace needs the freeze's start stamp too.
 		const stale = now - slotAt > CATCHUP_MAX_AGE_MS && !this.#heldAt.has(monitor.id);
 		const unfrozenAt = stale ? readUnfrozenAt(this.#deps.homeDir) : undefined;
-		if (stale && (unfrozenAt === undefined || slotAt > unfrozenAt || now - unfrozenAt > CATCHUP_MAX_AGE_MS)) {
+		const frozenSince = unfrozenAt === undefined ? undefined : readUnfrozenFrom(this.#deps.homeDir);
+		const grace = unfrozenAt !== undefined && slotAt <= unfrozenAt && now - unfrozenAt <= CATCHUP_MAX_AGE_MS;
+		if (stale && (!grace || (frozenSince !== undefined && slotAt < frozenSince))) {
 			store.monitors.recordSkippedSlot(monitor.id, slotAt, "catchup_age");
 			summary.skippedCatchUp += 1;
 			log.warn("monitor_slots_skipped", { monitor: monitor.id, count: 1, replayed: 0 });

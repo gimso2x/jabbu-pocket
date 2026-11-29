@@ -1232,7 +1232,7 @@ export class DiscordAdapter implements ChannelAdapter {
 						channelId,
 						content: part.content,
 						messageReference,
-						allowedMentions: this.#port.allowedMentions(part.content),
+						allowedMentions: this.#port.allowedMentions(part.content, part.embeds),
 						...(part.embeds === undefined ? {} : { embeds: part.embeds }),
 						// A repost of the same delivery part (a restart's drain) carries the same nonce, so Discord drops it.
 						nonce: deliveryNonce(`${delivery.deliveryId}:${index}`),

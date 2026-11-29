@@ -105,6 +105,15 @@ describe("1. Discord 모바일 stacked 표 변환", () => {
 		expect(out.spans).toHaveLength(1);
 	});
 
+	test("r23 F2: GFM tables with 1–2 hyphen delimiters stack like 3-hyphen ones", () => {
+		for (const delim of ["|--|--|", "|---|--|", "|-|-|"]) {
+			const md = ["| 이름 | 설명 |", delim, "| 가 | 나 |"].join("\n");
+			expect(renderStackedTables(md).text).toBe("**이름**: 가\n- 설명: 나");
+		}
+		// A 3-dash delimiter with alignment markers still stacks.
+		expect(renderStackedTables("| 이름 | 설명 |\n|:--|--:|\n| 가 | 나 |").text).toBe("**이름**: 가\n- 설명: 나");
+	});
+
 	test("데이터 행이 없는 헤더 전용 표와 3개 이상 백틱 셀, 펜스 안 표를 안전하게 처리한다", () => {
 		expect(stripTableHeaderMarkdown("**이름** · `[링크](https://a_(b))`")).toBe("이름 · [링크](https://a_(b))");
 		expect(formatStackedTable(["이름", "상태"], [])).toBe("**이름** · **상태**");

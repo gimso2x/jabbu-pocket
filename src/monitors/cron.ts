@@ -206,11 +206,15 @@ export function firesBetween(
 	return out;
 }
 
+/** The tail count stops here: a year-long minutely gap is ~527k `nextFire` calls (~2 s of blocked event loop per
+ * stale monitor), while the count feeds only a summary and a log line — a capped count is enough there. */
+const MAX_COUNTED_FIRES = 10_000;
+
 /** Number of matches in `(fromMs, toMs]` without materializing them: the count behind a capped `firesBetween`. */
 export function countFiresBetween(cron: CronSchedule, timezone: string, fromMs: number, toMs: number): number {
 	let count = 0;
 	let at = fromMs;
-	for (;;) {
+	while (count < MAX_COUNTED_FIRES) {
 		const next = nextFire(cron, timezone, at);
 		if (next === undefined || next > toMs) break;
 		count += 1;

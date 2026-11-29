@@ -182,10 +182,8 @@ CREATE TABLE IF NOT EXISTS monitor_incidents (
 );
 `;
 
-/**
- * Creates the monitor tables in a database that may predate them (every statement is idempotent, so opening an old
- * ledger only adds what is missing and never touches its rows).
- */
+/** Creates the monitor tables in a database that may predate them (every statement is idempotent, so opening an old
+ * ledger only adds what is missing and never touches its rows). */
 export function migrateMonitorSchema(db: Database): void {
 	db.run(MONITOR_SCHEMA);
 	const columns = db.query("PRAGMA table_info(monitors)").all() as Array<{ name: string }>;
@@ -317,9 +315,9 @@ export function nextFireOf(row: MonitorRow): number | null {
 }
 
 /**
- * The `[...]` trigger text of a monitor row, shared by the CLI `monitors list` and the `jabbu_monitor_list` tool —
- * the single place a trigger kind is described. `formatAt` renders an `at` trigger's stored ISO instant (the CLI
- * keeps it raw; the tool shows the bot zone's wall clock) and a script monitor with fire=edge shows its last check state.
+ * The `[...]` trigger text of a monitor row, shared by the CLI `monitors list` and the `jabbu_monitor_list` tool — the
+ * single place a trigger kind is described. `formatAt` renders an `at` trigger's stored ISO instant (the CLI keeps it
+ * raw; the tool shows the bot zone's wall clock) and a script monitor with fire=edge shows its last check state.
  */
 export function describeMonitorTrigger(row: MonitorRow, formatAt: (at: string) => string): string {
 	const { trigger } = row;
@@ -397,8 +395,8 @@ export interface SettleAnswer {
 }
 
 /**
- * Durable state of monitors: definitions, claimed slots and the event pipeline. It works on any database handle, so
- * the CLI can use it on its own connection without opening the full bot `Store`.
+ * Durable state of monitors: definitions, claimed slots and the event pipeline. It works on any database handle, so the
+ * CLI can use it on its own connection without opening the full bot `Store`.
  */
 export class MonitorLedger {
 	readonly #db: Database;
@@ -484,8 +482,8 @@ export class MonitorLedger {
 	}
 
 	/**
-	 * Replaces the stored spec. The cursor moves to now when the trigger changed or the monitor was just re-enabled,
-	 * so a schedule edit or a pause never replays the time in between.
+	 * Replaces the stored spec. The cursor moves to now when the trigger changed or the monitor was just re-enabled, so a
+	 * schedule edit or a pause never replays the time in between.
 	 */
 	updateMonitor(id: string, spec: MonitorSpec): MonitorRow {
 		const current = this.requireMonitor(id);
@@ -565,10 +563,10 @@ export class MonitorLedger {
 	}
 
 	/**
-	 * Claims `(monitorId, slotAt)` exactly once. The slot row, its event and the overlap decision are one
-	 * transaction; the UNIQUE slot key makes a second claim (a rewound cursor, a second process) a `duplicate`.
-	 * The row is re-read here: a monitor disabled since the caller's snapshot answers `disabled` (a manual
-	 * claim is an explicit act and still goes through).
+	 * Claims `(monitorId, slotAt)` exactly once. The slot row, its event and the overlap decision are one transaction; the
+	 * UNIQUE slot key makes a second claim (a rewound cursor, a second process) a `duplicate`. The row is re-read here: a
+	 * monitor disabled since the caller's snapshot answers `disabled` (a manual claim is an explicit act and still goes
+	 * through).
 	 */
 	claimSlot(input: {
 		monitorId: string;
@@ -623,10 +621,10 @@ export class MonitorLedger {
 	}
 
 	/**
-	 * Applies one finished script check. The state change, the fire (a claimed slot with its event) and the `once`
-	 * disable are one transaction, so a crash can neither refire a met condition nor lose the fire. `error` (timeout,
-	 * spawn or path failure) says nothing about the condition and leaves the state alone; it only counts in the check
-	 * error streak (`recordCheckError`), which a definitive check ends. Returns the claim when it fired.
+	 * Applies one finished script check. The state change, the fire (a claimed slot with its event) and the `once` disable
+	 * are one transaction, so a crash can neither refire a met condition nor lose the fire. `error` (timeout, spawn or
+	 * path failure) says nothing about the condition and leaves the state alone; it only counts in the check error streak
+	 * (`recordCheckError`), which a definitive check ends. Returns the claim when it fired.
 	 */
 	recordScriptCheck(input: {
 		monitorId: string;
@@ -642,16 +640,18 @@ export class MonitorLedger {
 		/** A fired check that must not wake the agent (`wake_gate` from the script itself, or `no_change`). */
 		suppressReason?: string | undefined;
 	}): ClaimResult | undefined {
-		// Stale runs from an edited trigger or disabled monitor must not mutate state or resurrect check_error_streak.
-		const current = this.getMonitor(input.monitorId);
-		if (!current?.enabled || JSON.stringify(current.trigger) !== JSON.stringify(input.ranTrigger)) return undefined;
+		// An `error` check only bumps a streak, so its staleness check stays outside the transaction. A definitive check's staleness check lives inside it: an edit landing between the outer read and the transaction opens must not slip a stale result in.
 		if (input.outcome === "error") {
+			const current = this.getMonitor(input.monitorId);
+			if (!current?.enabled || JSON.stringify(current.trigger) !== JSON.stringify(input.ranTrigger)) return undefined;
 			this.recordCheckError(input.monitorId, input.error ?? "script check failed");
 			return undefined;
 		}
 		return this.#db.transaction((): ClaimResult | undefined => {
 			const monitor = this.getMonitor(input.monitorId);
 			if (monitor?.trigger.kind !== "script" || !monitor.enabled) return undefined;
+			// A result whose monitor was edited while it ran is dropped; compared against the re-read trigger here, inside the atomic section, so the edit cannot land in between.
+			if (JSON.stringify(monitor.trigger) !== JSON.stringify(input.ranTrigger)) return undefined;
 			this.clearCheckError(monitor.id);
 			const { fire = "edge", once = false } = monitor.trigger;
 			const suppressUnchanged = monitor.trigger.suppressUnchanged === true;
@@ -689,9 +689,9 @@ export class MonitorLedger {
 	// ---- incidents (failure repeat suppression) ----
 
 	/**
-	 * Counts one terminal monitor failure and decides whether the owner should be told (the shared incident state
-	 * machine — see `store/incidents`): the first occurrence alerts, the same (monitor, normalized error) within
-	 * `repeatMs` stays quiet, a re-alert refreshes the window, and a resolved incident that comes back reopens loudly.
+	 * Counts one terminal monitor failure and decides whether the owner should be told (the shared incident state machine
+	 * — see `store/incidents`): the first occurrence alerts, the same (monitor, normalized error) within `repeatMs` stays
+	 * quiet, a re-alert refreshes the window, and a resolved incident that comes back reopens loudly.
 	 */
 	recordMonitorIncident(
 		monitorId: string,
@@ -707,8 +707,8 @@ export class MonitorLedger {
 	 * One script check or watch that failed: the error and its time are kept and the streak grows. The moment the streak
 	 * reaches `CHECK_ERROR_ALERT_STREAK` it counts as a monitor incident, and an incident that alerts goes to the owner
 	 * through `onCheckErrorAlert` in the same transaction; later errors of the same streak stay quiet. While `canAlert`
-	 * says the alert has no destination, the incident is left unrecorded and the streak stays one short of the
-	 * threshold, so the next error tries again once there is somewhere to send it. Returns the streak.
+	 * says the alert has no destination, the incident is left unrecorded and the streak stays one short of the threshold,
+	 * so the next error tries again once there is somewhere to send it. Returns the streak.
 	 */
 	recordCheckError(monitorId: string, error: string): number {
 		return this.#db.transaction((): number => {
@@ -809,8 +809,8 @@ export class MonitorLedger {
 	}
 
 	/**
-	 * The event each monitor should dispatch now: the oldest one that still owes a turn, if it is admitted or a failed
-	 * one whose backoff has passed. A running or backing-off head holds back everything behind it (queue order).
+	 * The event each monitor should dispatch now: the oldest one that still owes a turn, if it is admitted or a failed one
+	 * whose backoff has passed. A running or backing-off head holds back everything behind it (queue order).
 	 */
 	dispatchable(now: number): MonitorEventRow[] {
 		const heads = this.#db
@@ -846,8 +846,8 @@ export class MonitorLedger {
 	}
 
 	/**
-	 * dispatched -> authored, and straight on to `no_report` when the first or last line of the answer is `NO_REPORT` or `[SILENT]`. Returns
-	 * `undefined` when the event is gone or no longer waiting for an answer.
+	 * dispatched -> authored, and straight on to `no_report` when the first or last line of the answer is `NO_REPORT` or
+	 * `[SILENT]`. Returns `undefined` when the event is gone or no longer waiting for an answer.
 	 */
 	settleAnswered(eventId: number, answer: string): SettleAnswer | undefined {
 		const settled = this.#db.transaction((): SettleAnswer | undefined => {
@@ -895,13 +895,14 @@ export class MonitorLedger {
 	}
 
 	/**
-	 * dispatched -> failed (retry after the backoff) or failed_no_retry once the retries are spent; `retry: false` (a
-	 * cron command) ends it as failed_no_retry on the first failure.
+	 * dispatched|authored -> failed (retry after the backoff) or failed_no_retry once the retries are spent; `retry:
+	 * false` (a cron command) ends it as failed_no_retry on the first failure. An `authored` event fails the same way when
+	 * its report had nowhere to go (no owner home); the retry re-runs the turn, the terminal failure posts the notice.
 	 */
 	settleFailed(eventId: number, error: string, options: { retry?: boolean } = {}): SettleFailure | undefined {
 		const settled = this.#db.transaction((): SettleFailure | undefined => {
 			const event = this.getEvent(eventId);
-			if (event?.stage !== "dispatched") return undefined;
+			if (event?.stage !== "dispatched" && event?.stage !== "authored") return undefined;
 			const now = this.#clock.now();
 			const attempts = event.attempts + 1;
 			const backoff = options.retry === false ? undefined : RETRY_BACKOFF_MS[attempts - 1];
@@ -933,32 +934,36 @@ export class MonitorLedger {
 	}
 
 	/** authored -> delivered once the ledger delivery was confirmed; an expired delivery ends the event as failed. */
-	reconcileDeliveries(): number {
+	reconcileDeliveries(onExpired?: (eventId: number) => void): number {
 		const rows = this.#db
 			.query(
 				"SELECT e.event_id AS event_id, d.state AS state FROM monitor_events e JOIN deliveries d ON d.delivery_id = e.delivery_id WHERE e.stage = 'authored' AND d.state IN ('confirmed','failed_ambiguous','expired')",
 			)
 			.all() as Array<{ event_id: number; state: string }>;
 		for (const row of rows) {
-			const [stage, error] =
-				row.state === "confirmed"
-					? ["delivered", null]
-					: row.state === "failed_ambiguous"
-						? ["delivered", "delivery_ambiguous"]
-						: ["failed_no_retry", "delivery_expired"];
-			this.#db
-				.query(
-					"UPDATE monitor_events SET stage = ?, error = ?, updated_at = ? WHERE event_id = ? AND stage = 'authored'",
-				)
-				.run(stage, error, this.#clock.now(), row.event_id);
-			this.#emit(row.event_id);
+			// With a handler the expired case routes through it (retry/backoff + terminal notice), not the bare update.
+			if (row.state === "expired" && onExpired !== undefined) onExpired(row.event_id);
+			else {
+				const [stage, error] =
+					row.state === "confirmed"
+						? ["delivered", null]
+						: row.state === "failed_ambiguous"
+							? ["delivered", "delivery_ambiguous"]
+							: ["failed_no_retry", "delivery_expired"];
+				this.#db
+					.query(
+						"UPDATE monitor_events SET stage = ?, error = ?, updated_at = ? WHERE event_id = ? AND stage = 'authored'",
+					)
+					.run(stage, error, this.#clock.now(), row.event_id);
+				this.#emit(row.event_id);
+			}
 		}
 		return rows.length;
 	}
 
 	/**
-	 * Startup: an event marked dispatched whose inbound message was never recorded (the process died in between) goes
-	 * back to admitted. Events whose inbound row exists are settled by the daemon's own inbound recovery.
+	 * Startup: an event marked dispatched whose inbound message was never recorded (the process died in between) goes back
+	 * to admitted. Events whose inbound row exists are settled by the daemon's own inbound recovery.
 	 */
 	reconcileDispatched(): number {
 		const rows = this.#db

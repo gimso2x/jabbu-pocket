@@ -41,9 +41,8 @@ function splitAt(text: string, limit: number, keepWhole: (cut: number) => number
 	if (cut < limit / 2) {
 		cut = limit;
 		// never split a surrogate pair
-		if (text.charCodeAt(cut - 1) >= 0xd800 && text.charCodeAt(cut - 1) <= 0xdbff) cut -= 1;
 		// A limit of 1 on an emoji: the code point goes out whole rather than not at all.
-		if (cut === 0) cut = 2;
+		if (text.charCodeAt(cut - 1) >= 0xd800 && text.charCodeAt(cut - 1) <= 0xdbff) cut = cut === 1 ? 2 : cut - 1;
 	}
 	cut = keepWhole(cut);
 	// The fence fix only moves the cut back; it is dropped when nothing would be left before it (the loop of
@@ -51,8 +50,7 @@ function splitAt(text: string, limit: number, keepWhole: (cut: number) => number
 	const fenced = fenceSafeCut(text, cut);
 	if (fenced > 0 && keepWhole(fenced) === fenced) cut = fenced;
 	// A code point is not a grapheme: move the cut back to the previous grapheme boundary so a ZWJ emoji or combining-mark sequence is never split (dropped when it would leave nothing before the cut).
-	const grapheme = prevGraphemeBoundary(text, cut);
-	if (grapheme > 0) cut = grapheme;
+	cut = prevGraphemeBoundary(text, cut) || cut;
 	return [text.slice(0, cut), text.slice(cut).replace(/^\n+/, "")];
 }
 
@@ -150,22 +148,16 @@ export function chunkText(
 	return kept.length > 0 ? kept : [chunks[0] ?? ""];
 }
 
-/**
- * The backtick count of a line opening a fence (up to 3 spaces, 3+ backticks, an info string without backticks);
- * `undefined` when the line opens none. The one line-head rule every renderer's fence handling shares.
- */
+/** The backtick count of a line opening a fence (up to 3 spaces, 3+ backticks, an info string without backticks);
+ * `undefined` when it opens none. The one line-head rule every renderer's fence handling shares. */
 export const fenceOpenRun = (line: string): number | undefined => /^ {0,3}(`{3,})[^`]*$/.exec(line)?.[1]?.length;
 
-/**
- * The backtick count of a line closing a fence (up to 3 spaces, backticks alone, optional trailing spaces and CR);
- * `undefined` when the line closes none. A fence closes only on a line at least as long as its opening run.
- */
+/** The backtick count of a line closing a fence (up to 3 spaces, backticks alone, optional trailing spaces and CR);
+ * `undefined` when it closes none. A fence closes only on a line at least as long as its opening run. */
 export const fenceCloseRun = (line: string): number | undefined => /^ {0,3}(`+)[ \t]*\r?$/.exec(line)?.[1]?.length;
 
-/**
- * How a thread's ⏳ status message and 👀 reaction end: normal close, failure, a cancelled wait, or an answer the
- * delivery ledger gave up on (ambiguous send, retries spent, expired).
- */
+/** How a thread's ⏳ status message and 👀 reaction end: normal close, failure, a cancelled wait, or an answer the
+ * delivery ledger gave up on (ambiguous send, retries spent, expired). */
 export type FinalOutcome = "done" | "failed" | "cancelled" | "undelivered";
 
 /** One place deciding how each final outcome reads in the status line and which reaction mark it leaves. */
@@ -202,6 +194,10 @@ export function cutCodePointSafe(text: string, limit: number): string {
 	const cut = last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit;
 	return text.slice(0, prevGraphemeBoundary(text, cut) || cut);
 }
+
+/** `text` cut to `limit` with a trailing `…` inside it when longer; exact-limit text is untouched. */
+export const cutMarked = (text: string, limit: number): string =>
+	text.length <= limit ? text : `${cutCodePointSafe(text, limit - 1)}…`;
 
 /** One progress line: a single line of at most `ACTIVITY_MAX`, never ending in a lone high surrogate. */
 export function progressLine(text: string): string {
@@ -344,10 +340,11 @@ export function tableEndAt(lines: readonly string[], i: number, minDashes = 1): 
 	return j;
 }
 
-/** A Discord timestamp, spoiler or autolink (markdown links are scanned by `findLinkSpans`). */
-const INLINE_SPAN = /<t:\d{1,20}(?::[dDfFtTR])?>|\|\|[^|]{1,4096}\|\||<(?:https?|mailto):[^>\s]{1,512}>/g;
+/** A Discord timestamp, spoiler or autolink (markdown links are scanned by `findLinkSpans`); bare URLs are kept whole the same way, and so are inline code spans and emphasis runs up to about one part, so a chunk cut never lands inside them. */
+const INLINE_SPAN =
+	/<t:\d{1,20}(?::[dDfFtTR])?>|\|\|[^|]{1,4096}\|\||<(?:https?|mailto):[^>\s]{1,512}>|(?:https?|mailto):(?:[^\s<>()[\]]|\([^\s<>()]*\))+|(?<!`)``[^`\n]{1,2048}``(?!`)|(?<!`)`[^`\n]{1,2048}`(?!`)|\*\*(?=\S)([^*\n]{1,2048}?)(?<=\S)\*\*(?!\*)|(?<!\w)__(?=\S)([^_\n]{1,2048}?)(?<=\S)__(?!\w)|(?<![\w*])\*(?=\S)([^*\n]{1,2048}?)(?<=\S)\*(?![\w*])|(?<![\w_])_(?=\S)([^_\n]{1,2048}?)(?<=\S)_(?![\w_])/g;
 
-/** `[start, end)` spans of markdown links, timestamps, spoilers and autolinks outside code fences. */
+/** `[start, end)` spans of markdown links, timestamps, spoilers and autolinks outside code fences (a span inside another is dropped: the outer span keeps it whole). */
 export function inlineSpans(text: string): Array<readonly [number, number]> {
 	const spans: Array<readonly [number, number]> = [];
 	let fence: FenceMark | undefined;
@@ -361,7 +358,10 @@ export function inlineSpans(text: string): Array<readonly [number, number]> {
 			found.push([start, start + m[0].length]);
 		}
 		found.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
-		spans.push(...found);
+		for (const span of found) {
+			if (span[1] <= (spans.at(-1)?.[1] ?? -1)) continue;
+			spans.push(span);
+		}
 	};
 	for (const line of text.split("\n")) {
 		if (fence === undefined) {

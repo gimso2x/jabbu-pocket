@@ -92,8 +92,8 @@ async function runCreateBasedWorktree(
 		error: `${what} failed: ${redactThenClip(result.stdout.trim(), 200)}`,
 	});
 	const ok = (result: GitRun) => result.code === 0 && !result.timedOut;
-	if (base.includes("/")) {
-		const remotes = await git(["git", "-C", repo, "remote"]);
+	const remotes = base.includes("/") ? await git(["git", "-C", repo, "remote"]) : undefined;
+	if (remotes !== undefined) {
 		if (!ok(remotes)) return failure("git remote", remotes);
 		const remote = remotes.stdout
 			.split("\n")
@@ -122,6 +122,23 @@ async function runCreateBasedWorktree(
 			ok: false,
 			error: `기준 ref를 찾을 수 없습니다: ${base}${detail === "" ? "" : ` (${redactThenClip(detail, 200)})`}`,
 		};
+	}
+	// A base whose first segment names no configured remote may still resolve through a leftover tracking ref (a
+	// hand-edited config leaves it behind, unlike `git remote remove`): refuse that stale ref. A local branch of the
+	// same name is what resolved then (rev-parse prefers it); an ambiguous name yields no full name here, so it is
+	// allowed too.
+	if (remotes !== undefined) {
+		const first = base.split("/")[0] ?? "";
+		const configured = remotes.stdout.split("\n").some((name) => name.trim() === first);
+		if (!configured) {
+			const full = await git(["git", "-C", repo, "rev-parse", "--symbolic-full-name", base]);
+			if (full.code === 0 && full.stdout.trim() === `refs/remotes/${base}`) {
+				return {
+					ok: false,
+					error: `기준 ref의 원격이 없습니다: ${first} — refs/remotes/${base}가 오래된 추적 ref일 수 있어 기준으로 삼지 않습니다`,
+				};
+			}
+		}
 	}
 	const added = await git(["git", "-C", repo, "worktree", "add", "--no-track", "-b", branch, worktree, sha]);
 	return ok(added) ? { ok: true, value: null } : failure("git worktree add", added);
