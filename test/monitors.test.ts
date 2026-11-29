@@ -495,6 +495,27 @@ describe("monitors: overlap", () => {
 	});
 });
 
+describe("monitors: dispatch concurrency", () => {
+	test("at most four monitor turns run at once; the fifth head waits for the next tick", async () => {
+		behavior.holdTurns = true;
+		for (let i = 0; i < 5; i++) cronMonitor("* * * * *", { name: `cap-${i}` });
+		clock.advance(MINUTE);
+		const first = await run();
+		expect(first.claimed).toBe(5);
+		expect(first.dispatched).toBe(4);
+		expect(prompts()).toHaveLength(4);
+		expect(stages()).toEqual(["dispatched", "dispatched", "dispatched", "dispatched", "admitted"]);
+
+		drivers[0]?.release();
+		await until(
+			() => store.monitors.listEvents()[0] !== undefined && answered(store.monitors.listEvents()[0] as MonitorEventRow),
+		);
+		const second = await run();
+		expect(second.dispatched).toBe(1);
+		expect(prompts()).toHaveLength(5);
+	});
+});
+
 describe("monitors: per-fire session", () => {
 	test("an idle fire starts a fresh session: the epoch bumps and the retired child is replaced", async () => {
 		behavior.respond = () => "ok";
