@@ -38,7 +38,8 @@ const SQL_NAME = '(?:\\w+|"[^"]+"|`[^`]+`|\\[[^\\]]+\\])';
  */
 const GIT_OPTION_ARG = "(?:\"[^\"`\\s]*\\s[^\"`\\n]*\"|'[^'`\\s]*\\s[^'`\\n]*'|[^\\s;&|`]+)";
 /** git global options that may take their value as the next word (`-C <dir>`, `--git-dir <dir>`), past their `-`. */
-const GIT_ARG_OPTION_NAME = "(?:[Cc]|-(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source))";
+const GIT_ARG_OPTION_NAME =
+	"(?:[Cc]|-(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source|exec-path|shallow-file))";
 /**
  * `git` and the global options before its subcommand (`git -C <dir> reset …`): one that takes the next word, or any
  * other word starting with `-` (`--literal-pathspecs`, `--exec-path=/x`), so an option missing from a list does not
@@ -957,7 +958,8 @@ function markdownSpelling(spelling: Spelling): Spelling {
 }
 
 /** Options before a git subcommand that take the next word as their value. */
-const GIT_VALUE_OPTION = /^(?:-[Cc]|--(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source))$/;
+const GIT_VALUE_OPTION =
+	/^(?:-[Cc]|--(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source|exec-path|shallow-file))$/;
 
 /** The shell word starting at `at`, quotes removed, and where it ends: at a blank or a separator outside quotes. */
 function shellWord(text: string, at: number): { word: string; end: number } {

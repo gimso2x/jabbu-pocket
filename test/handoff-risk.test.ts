@@ -213,9 +213,22 @@ describe("scanHandoffBrief: git global options before the subcommand", () => {
 			"git --git-dir=/srv/x/.git reset --hard HEAD",
 			"git --work-tree /srv/x --no-pager reset --hard HEAD",
 			'git -C "/tmp/a b" --namespace=n -P --bare --no-replace-objects reset --hard HEAD',
+			// r24 safety F8: `--exec-path` and `--shallow-file` take a space-separated value too.
+			"git --exec-path /tmp/x reset --hard HEAD",
+			"git --shallow-file /tmp/x push --force origin feature",
+			"git --exec-path=/tmp/x reset --hard HEAD",
 		]) {
-			expect({ brief, rules: rulesOf(brief) }).toEqual({ brief, rules: ["git_reset_hard"] });
+			expect({ brief, rules: rulesOf(brief) }).toEqual({
+				brief,
+				rules: [brief.includes("push") ? "git_push_force" : "git_reset_hard"],
+			});
 		}
+	});
+
+	test("a bare --exec-path swallows the next word, so no subcommand follows it (r24 safety F8)", () => {
+		// Real git prints the exec path and exits for a bare `--exec-path`, so `reset` right after it never
+		// runs; the scanner reads it as the option's value and stays clear (before this fix it flagged it).
+		expect(rulesOf("git --exec-path reset --hard HEAD")).toEqual([]);
 	});
 
 	test("safe subcommands behind global options stay clear", () => {
