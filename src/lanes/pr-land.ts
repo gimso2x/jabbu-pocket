@@ -243,6 +243,10 @@ function judgeCi(run: PrRun, ci: CiRead): PrLandOutcome | undefined {
 	}
 }
 
+/** A GitHub rate-limit / abuse-detection failure: it heals on its own, so it must not consume the read-failure budget. */
+const isRateLimit = (error: unknown): boolean =>
+	/rate limit|abuse detection|HTTP 429/i.test(error instanceof Error ? error.message : String(error));
+
 /** `pr-created`: the PR's state and head, then the CI of the pushed commit. */
 async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
 	const { state, deps, input } = run;
@@ -262,6 +266,10 @@ async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
 		});
 	} catch (error) {
 		const warn = String(error).slice(0, 300);
+		if (isRateLimit(error)) {
+			deps.save({ ...state, lastPolledAt: deps.now() });
+			return { kind: "waiting", warn };
+		}
 		const readFails = (state.readFails ?? 0) + 1;
 		deps.save({ ...state, lastPolledAt: deps.now(), readFails });
 		if (readFails >= READ_FAILS_MAX) return held(`PR 상태를 ${READ_FAILS_MAX}번 연속 읽지 못했습니다: ${warn}`);

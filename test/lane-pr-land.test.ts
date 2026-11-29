@@ -546,6 +546,107 @@ describe("AC-8 CI 판정표(호출자 쪽)", () => {
 		expect(landOf(h, lane.name)).toMatchObject({ state: "pr-open", prLand: { readFails: 2 } });
 		h.close();
 	});
+
+	test("r25 F4 (stubbed): a rate-limit read failure does not consume the 3-strike budget (the fixture twin above cannot run locally: the git wrapper drops insteadOf)", async () => {
+		const dir = tempDir("jabbu-pr-land-r25f4-");
+		const sha = "a".repeat(40);
+		const input: PrLandInput = {
+			repo: dir,
+			worktree: join(dir, "none"),
+			branch: "lane/x",
+			baseBranch: "main",
+			sha,
+			checksHead: sha,
+			title: "t",
+			summary: "s",
+			config: { mode: "pr" },
+			denylistFile: join(dir, "denylist.txt"),
+			frozen: false,
+		};
+		let saved: LanePrLand = {
+			branch: "lane/x",
+			number: 1,
+			slug: SLUG,
+			pushedSha: sha,
+			pushedAt: 0,
+			step: "pr-created",
+		};
+		let apiCalls = 0;
+		const deps: PrLandDeps = {
+			git: async () => ({ code: 0, stdout: "", stderr: "" }),
+			tools: {
+				git: async () => ({ code: 0, stdout: "", stderr: "" }),
+				gh: async (argv) => {
+					if (argv[0] === "api") {
+						apiCalls += 1;
+						return apiCalls <= 3
+							? { code: 1, stdout: "", stderr: "HTTP 403: API rate limit exceeded for user ID 1." }
+							: {
+									code: 0,
+									stderr: "",
+									stdout: JSON.stringify({
+										total_count: 1,
+										check_runs: [
+											{
+												id: 7,
+												name: "test",
+												status: "in_progress",
+												conclusion: null,
+												head_sha: sha,
+												app: { id: 15368 },
+												html_url: "https://x/y",
+											},
+										],
+									}),
+								};
+					}
+					return {
+						code: 0,
+						stderr: "",
+						stdout: JSON.stringify({ state: "OPEN", headRefOid: sha, mergeCommit: null, title: "t", body: "b" }),
+					};
+				},
+			},
+			signal: new AbortController().signal,
+			checkLeaks: async () => ({ ok: true }),
+			gitleaks: undefined,
+			removeWorktree: async () => {},
+			now: () => 10,
+			save: (state) => {
+				saved = state;
+			},
+		};
+		for (let i = 0; i < 3; i++) {
+			const outcome = await pollPrLanding({ ...input, prLand: saved }, deps);
+			expect(outcome).toMatchObject({ kind: "waiting" });
+			expect(saved.readFails ?? 0).toBe(0);
+		}
+		const fourth = await pollPrLanding({ ...input, prLand: saved }, deps);
+		expect(fourth).toMatchObject({ kind: "waiting" });
+		expect(saved.readFails ?? 0).toBe(0);
+		expect(saved.ci?.verdict).toBe("pending");
+	});
+
+	test("r25 F4: a rate-limit read failure does not consume the 3-strike budget, and the landing proceeds when it lifts", async () => {
+		const fx = fixture();
+		const h = prHarness(fx);
+		const lane = await openLane(fx, h);
+		const realGh = fx.fake.tools.gh;
+		fx.fake.tools.gh = async (argv, options) =>
+			argv[0] === "api"
+				? { code: 1, stdout: "", stderr: "HTTP 403: API rate limit exceeded for user ID 1." }
+				: realGh(argv, options);
+		await poll(h);
+		await poll(h);
+		await poll(h);
+		expect(landOf(h, lane.name)?.state).toBe("pr-open");
+		expect(landOf(h, lane.name)?.prLand?.readFails ?? 0).toBe(0);
+		fx.fake.tools.gh = realGh;
+		fx.fake.setCi(lane.sha, "success");
+		await poll(h);
+		expect(landOf(h, lane.name)?.state).toBe("landed");
+		h.close();
+	});
 });
 
 describe("AC-9 빨강 반송", () => {
