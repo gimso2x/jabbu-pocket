@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { ChannelAdapter } from "../channel/adapter";
 import { ChannelRegistry } from "../channel/registry";
-import { cutCodePointSafe, errorFields, escapeMrkdwn } from "../channel/text";
+import { cutCodePointSafe, errorFields, errorText, escapeMrkdwn, oneLine } from "../channel/text";
 import { type JabbuConfig, loadConfig, primaryOwnerUserId, WEB_OWNER_USER_ID } from "../config";
 import { idleKeepOptions } from "../core/idle-keep";
 import { coldResumeTokens, formatColdResumeNotice } from "../core/mailbox-cold-resume";
@@ -90,6 +90,7 @@ import { discordPolicyOf } from "./discord-policy";
 import { DEFAULT_SWEEP_MS, EVENT_LOOP_WARN_MS, SweepHeartbeatWriter } from "./heartbeat";
 import { type IpcServer, startIpcServer } from "./ipc";
 import { pidAlive } from "./lock";
+import { logHealth } from "./log-health";
 import { formatSessionMismatchNotice, formatStallNotice } from "./notices";
 import { NamespacedDriver } from "./opref";
 import { type RestartCutEntry, recoverDispatched, writeRestartCut } from "./recovery";
@@ -133,7 +134,8 @@ export class Daemon {
 	#taskSweeping = false;
 	#taskSweepAgain = false; // a sweep was asked for while one ran (a check job ended): it runs once more right after
 	readonly #taskSweepDue = new Set<string>(); // tasks whose check job just ended: the next sweep judges them whatever their cadence
-	#checkRunner: TaskCheckRunner | undefined; // the `[check: …]` queue of local tasks: the sweep asks it for checks instead of running them
+	#checkRunner: TaskCheckRunner | undefined; // the `[check: …]` queues: the sweep asks them for checks instead of running them
+	#remoteCheckRunner: TaskCheckRunner | undefined;
 	#herdrHealth: HerdrHealthProbe | undefined; // local `herdr status server` check on the sweep cadence (herdr on only); feeds `herdr_unreachable`
 	/** Background lane tick / mailbox idle sweep in flight: the sweep never awaits them, and never overlaps them. */
 	readonly #bgSweeps = new Set<"lane" | "idle">();
@@ -210,6 +212,9 @@ export class Daemon {
 			},
 			get checkRunner() {
 				return daemon.#checkRunner;
+			},
+			get remoteCheckRunner() {
+				return daemon.#remoteCheckRunner;
 			},
 			get taskSweeper() {
 				return daemon.#taskSweeper;
@@ -664,17 +669,21 @@ export class Daemon {
 		// One failed platform is stopped and dropped; pending rows stay for next boot unless all adapters fail.
 		const started = [...this.#adapters.values()];
 		const failed: string[] = [];
+		let firstError: unknown;
 		await Promise.all(
 			started.map((adapter) =>
 				adapter.start().then(
 					() => undefined,
 					(error: unknown) =>
-						this.#dropAdapter(adapter, "adapter_start_failed", error).then(() => failed.push(adapter.platform)),
+						this.#dropAdapter(adapter, "adapter_start_failed", error).then(() => {
+							firstError ??= error;
+							failed.push(`${adapter.platform}: ${oneLine(errorText(error), 200)}`);
+						}),
 				),
 			),
 		);
 		if (started.length > 0 && failed.length === started.length)
-			throw new Error(`every chat adapter failed to start: ${failed.join(", ")}`);
+			throw new Error(`every chat adapter failed to start: ${failed.join(", ")}`, { cause: firstError });
 
 		// A waiting click cannot outlive the process: expire every pending card and say so on them.
 		void this.#broker.expireStale(false).catch((error) => log.warn("approval_expire_failed", { error: String(error) }));
@@ -705,6 +714,7 @@ export class Daemon {
 		});
 		this.#herdrHealth = sweep.herdrHealth;
 		this.#checkRunner = sweep.checkRunner;
+		this.#remoteCheckRunner = sweep.remoteCheckRunner;
 		this.#taskSweeper = sweep.taskSweeper;
 		this.#ipc = startIpcServer(this.socketPath, (request) => handleIpc(this.#ctx, this, this.#landing, request));
 		// "Back" is told once the process can be reached (an earlier failed start leaves the marker), before a recovered turn's post.
@@ -1138,7 +1148,11 @@ export class Daemon {
 				this.#options.statfs,
 			),
 		);
-		const withFreeze = { ...report, ...frozenField(this.#options.config.homeDir) };
+		const withFreeze = {
+			...report,
+			...frozenField(this.#options.config.homeDir),
+			log: logHealth(this.#options.config.homeDir),
+		};
 		withFreeze.hostSessions = hostSessionsInfo(gateOptionsFromConfig(this.#options.config).hostSessionCeiling);
 		const agyAccounts = this.#options.agyStatus?.();
 		if (agyAccounts !== undefined) withFreeze.agyAccounts = agyAccounts;
@@ -1254,11 +1268,11 @@ export class Daemon {
 		this.#lanes?.stop();
 		this.#landing.stop();
 		await this.#taskGates?.stop();
-		await this.#checkRunner?.stop();
+		await Promise.all([this.#checkRunner?.stop(), this.#remoteCheckRunner?.stop()]);
 		this.#heartbeat?.stop();
 		this.#heartbeat = undefined;
 		installProcessAudit(undefined);
-		this.#ipc?.stop();
+		await this.#ipc?.stop();
 		for (const adapter of this.#adapters.values()) await adapter.stop();
 		await this.#pumping;
 		await this.#monitors?.idle();

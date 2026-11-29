@@ -584,7 +584,7 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 		const query = new URLSearchParams(thread ? { origin: open.id } : { card: open.id });
 		if (before) query.set("before", before);
 		const path = thread ? "api/thread/conversation" : "api/pane/" + kind;
-		const response = await fetch(path + "?" + query.toString(), { cache: "no-store" });
+		const response = await fetchTimeout(path + "?" + query.toString(), { cache: "no-store" }, 8000);
 		if (!response.ok) throw new Error("HTTP " + response.status);
 		return response.json();
 	}
@@ -756,7 +756,7 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 		const mine = generation;
 		let body;
 		try {
-			const response = await fetch("api/monitor/detail?" + new URLSearchParams({ id: id }).toString(), { cache: "no-store" });
+			const response = await fetchTimeout("api/monitor/detail?" + new URLSearchParams({ id: id }).toString(), { cache: "no-store" }, 8000);
 			body = await response.json();
 			if (!response.ok && !(body && body.error)) body = { error: "연결에 실패했습니다. 다시 시도해 주세요." };
 		} catch (error) {
@@ -776,7 +776,7 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 			if (kind !== "lane" && kind !== "task") throw new Error("lane:<이름> 또는 task:<id>만 열 수 있어요");
 			const query = new URLSearchParams();
 			query.set(kind, id.slice(at + 1));
-			const response = await fetch("api/diff?" + query.toString(), { cache: "no-store" });
+			const response = await fetchTimeout("api/diff?" + query.toString(), { cache: "no-store" }, 8000);
 			body = await response.json();
 			if (!response.ok && !(body && body.error)) body = { error: "연결에 실패했습니다. 다시 시도해 주세요." };
 		} catch (error) {

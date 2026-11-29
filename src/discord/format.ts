@@ -37,7 +37,7 @@ function convertPlain(text: string): string {
 	let out = text
 		// `here`/`channel`/`everyone` stay bare words so Discord never pings; other tokens (`subteam`, `date`, …) keep
 		// their non-empty label unless it starts with `@here`/`@everyone`.
-		.replace(/<!([a-z]{1,30})(?:[^|>]{0,200}(?:\|([^>]{0,200}))?)?>/g, (_, word: string, label?: string) => {
+		.replace(/<!([a-z]{1,30})(?:[^|>]{0,200}(?:\|([^>[\]()]{0,200}))?)?>/g, (_, word: string, label?: string) => {
 			if (BARE_SPECIAL_MENTIONS.has(word)) return word;
 			const trimmed = label?.trim() ?? "";
 			return trimmed !== "" && !trimmed.startsWith("@here") && !trimmed.startsWith("@everyone") ? trimmed : word;
