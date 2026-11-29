@@ -1,7 +1,16 @@
 // `callDaemonWhenUp`: a request that found nobody listening is sent again while the daemon restarts; a request that
 // went out is never repeated.
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -28,6 +37,30 @@ function clock() {
 		},
 	};
 }
+
+describe("startIpcServer stop drains in-flight answers", () => {
+	test("stop() waits for a slow handler, so the client still receives its reply", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-ipc-stop-"));
+		const path = join(dir, "s.sock");
+		const started = Promise.withResolvers<void>();
+		const server = startIpcServer(path, async () => {
+			started.resolve();
+			// sleep-ok: the handler must still be running when stop() is called, so the drain is exercised.
+			await Bun.sleep(100);
+			return { ok: true };
+		});
+		try {
+			const answered = callDaemon(path, { op: "x" }, 10_000);
+			await started.promise;
+			await server.stop();
+			expect(await answered).toEqual({ ok: true });
+			expect(existsSync(path)).toBe(false);
+			await expect(callDaemon(path, { op: "x" }, 1_000)).rejects.toBeInstanceOf(IpcNotListening);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
 
 describe("callDaemonWhenUp", () => {
 	test("nobody listening twice, then the new daemon answers: three attempts, two pauses", async () => {
@@ -293,5 +326,82 @@ describe("overCap across pipelined lines", () => {
 		expect(overCap(state, Buffer.from("abc\ndef\n"), 10)).toBe(false);
 		expect(state.bytes).toBe(0);
 		expect(overCap(state, Buffer.from("12345678901\n"), 10)).toBe(true);
+	});
+});
+
+describe("callDaemon reply cap", () => {
+	const CAP = IPC_MAX_LINE_BYTES;
+
+	/** A stub Unix server that streams `payload` (in drain-sized pieces), then holds the connection open. */
+	function floodServer(path: string, payload: Buffer): Bun.UnixSocketListener<undefined> {
+		let rest = payload;
+		const write = (s: Bun.Socket<undefined>): void => {
+			if (rest.length > 0) rest = rest.subarray(s.write(rest));
+		};
+		return Bun.listen({
+			unix: path,
+			socket: {
+				open: write,
+				drain: write,
+				data() {},
+				close() {},
+				error() {},
+			},
+		});
+	}
+
+	/** One JSON line of exactly `bytes` bytes (newline not counted). */
+	function line(bytes: number): Buffer {
+		const pad = bytes - Buffer.byteLength('{"ok":true}');
+		return Buffer.from(`{"ok":true${" ".repeat(pad)}}\n`);
+	}
+
+	test("a newline-less reply past the cap rejects fast with IpcNoResponse, not the timeout", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "ipc-reply-cap-"));
+		const path = join(dir, "s.sock");
+		const server = floodServer(path, Buffer.alloc(CAP + 1, 0x61));
+		try {
+			const error = await callDaemon(path, { op: "status" }, 10_000).then(
+				() => null,
+				(caught: unknown) => caught,
+			);
+			expect(error).toBeInstanceOf(IpcNoResponse);
+			expect((error as Error).message).toMatch(/ipc response over \d+ bytes/);
+		} finally {
+			server.stop();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a reply line of exactly the cap is accepted", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "ipc-reply-cap-"));
+		const path = join(dir, "s.sock");
+		const server = floodServer(path, line(CAP));
+		try {
+			expect(await callDaemon(path, { op: "status" }, 10_000)).toEqual({ ok: true });
+		} finally {
+			server.stop();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("the cap counts bytes, not characters: a multibyte reply over the cap is dropped", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "ipc-reply-cap-"));
+		const path = join(dir, "s.sock");
+		// 3-byte characters: CAP / 3 + 1 of them is more than CAP bytes but fewer than CAP characters.
+		const payload = Buffer.from("가".repeat(Math.floor(CAP / 3) + 1));
+		expect(payload.byteLength).toBeGreaterThan(CAP);
+		const server = floodServer(path, payload);
+		try {
+			const error = await callDaemon(path, { op: "status" }, 10_000).then(
+				() => null,
+				(caught: unknown) => caught,
+			);
+			expect(error).toBeInstanceOf(IpcNoResponse);
+			expect((error as Error).message).toMatch(/ipc response over \d+ bytes/);
+		} finally {
+			server.stop();
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

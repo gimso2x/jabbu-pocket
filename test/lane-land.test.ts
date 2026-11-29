@@ -20,7 +20,13 @@ import {
 } from "../src/lanes/land";
 import { CLAIM_GRACE_MS } from "../src/lanes/manager-constants";
 import { appendFollowups } from "../src/lanes/scope";
-import { INCONCLUSIVE_APPROVED, type LaneChanges, type LaneReview, type LaneRow } from "../src/lanes/status";
+import {
+	INCONCLUSIVE_APPROVED,
+	type LaneChanges,
+	type LaneQa,
+	type LaneReview,
+	type LaneRow,
+} from "../src/lanes/status";
 import { classifyClosedLaneMessage } from "../src/lanes/trigger";
 import { defaultGit, type GitResult, type GitRunner } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
@@ -2082,6 +2088,20 @@ describe("Outcome card: the claim commit's changes and overlaps", () => {
 	const bodyLines = (lane: LaneRow): string[] => (buildLaneOutcomeCard(lane, { kind: "ask" }).body ?? "").split("\n");
 	const askIndex = (lines: string[]): number => lines.findIndex((line) => line.includes("머지할까요?"));
 
+	test("qa-ae B4: a token-shaped QA reason is masked and cut on the lane card", async () => {
+		const { repo } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		const { lane, sha } = await closeLane(h, repo);
+		const reason = `${["xoxb", "TEST", "0"].join("-")} ${"가".repeat(400)}`;
+		const qa: LaneQa = { sha, verdict: "inconclusive", reason, findings: [], model: "p/m", at: 1 };
+		const text = buildLaneOutcomeCard({ ...lane, meta: { ...lane.meta, qa } }, { kind: "ask" }).body ?? "";
+		const line = text.split("\n").find((l) => l.includes("확인 불가")) ?? "";
+		expect(line).not.toBe("");
+		expect(line).not.toContain("xoxb-TEST-0");
+		expect(line.length).toBeLessThan(260);
+		h.close();
+	});
+
 	test("AC-6b: the first ask card is posted with the 변경 field and the top line, computed at the close", async () => {
 		const { repo } = repoWithOrigin();
 		const h = laneHarness(home.dir);
@@ -2587,6 +2607,54 @@ describe("a not-done lane merged into the base branch outside the lane", () => {
 		// origin was not pushed to: nothing recorded as pushed, and nothing pushed by the core.
 		expect(requireLane(h, lane.name).meta.land?.pushed).toBeUndefined();
 		expect(headOf(bare, `refs/heads/${base}`)).not.toBe(sha);
+		h.close();
+	});
+
+	test("(A) qa-ae B3: a `HEAD` claim that failed its check is settled landed after an outside merge, and the claim holds the resolved sha", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir);
+		const started = await h.manager.start({ title: "outside", cwd: repo, channel: CHANNEL, acceptance: [CHECK_A] });
+		await h.settle();
+		const sha = commitIn(started.cwd, "b.txt");
+		const text = await h.manager.claimDone(started.originKey, { repo: started.cwd, commit: "HEAD", summary: "b.txt" });
+		await h.settle();
+		expect(text).toContain("[not-done]");
+		const lane = requireLane(h, started.name);
+		expect(lane.meta.claim?.commit).toBe(sha);
+		git(repo, "merge", "-q", "--ff-only", lane.meta.branch ?? "");
+		await tick(h);
+		expectLandedOutside(h, lane, sha);
+		h.close();
+	});
+
+	test("(A) qa-ae B3: a lane that claims `HEAD` again after `!reopen` is settled landed too; meta.sha is cleared by the reopen as before", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir);
+		const { lane: closed } = await closeLane(h, repo, { title: "outside" });
+		expect(requireLane(h, closed.name).meta.sha).toBeDefined();
+		h.manager.onOwnerMessage(requireLane(h, closed.name), "!reopen 하나만 더");
+		await h.settle();
+		const reopened = requireLane(h, closed.name);
+		expect(reopened.status).toBe("working");
+		expect(reopened.meta.sha).toBeUndefined();
+		const sha = commitIn(reopened.cwd, "b.txt");
+		git(reopened.cwd, "rm", "-q", "a.txt");
+		git(reopened.cwd, "commit", "-q", "-m", "drop a.txt");
+		const head = headOf(reopened.cwd);
+		const text = await h.manager.claimDone(reopened.originKey, {
+			repo: reopened.cwd,
+			commit: "HEAD",
+			summary: "b.txt",
+		});
+		await h.settle();
+		expect(text).toContain("[not-done]");
+		const lane = requireLane(h, closed.name);
+		expect(lane.meta.sha).toBeUndefined();
+		expect(lane.meta.claim?.commit).toBe(head);
+		expect(head).not.toBe(sha);
+		git(repo, "merge", "-q", "--ff-only", lane.meta.branch ?? "");
+		await tick(h);
+		expectLandedOutside(h, lane, head);
 		h.close();
 	});
 

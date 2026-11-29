@@ -4,12 +4,13 @@ import { newestSessionFile } from "../omp/session-heal";
 import { isRecord } from "../omp/type-guards";
 import { maskPersonal, redact } from "../redact";
 import * as agy from "./agy-conversation";
+import { readTailJsonlRecordsUntil } from "./jsonl";
 import { readJsonlRecords } from "./trace-transcript";
 
 /**
  * One conversation's omp session for the dashboard's 대화 tab, in the shape `renderConversation` draws: the user's
  * messages, the model's text and thinking, and each tool call with its result. Every string is masked. Read-only (one
- * `readonly` database handle, the session files read whole on every request, nothing cached).
+ * `readonly` database handle, the session's tail read per request, nothing cached; sub-agent files still read whole).
  */
 
 /** Dialog turns (a user message up to the next one) per page. */
@@ -44,16 +45,11 @@ const messageOf = (entry: Json): Json | undefined =>
 /** Secrets, then personal data. */
 const mask = (text: string): string => maskPersonal(redact(text));
 /** Masked first, then cut: a secret is never left half-visible by the cut. */
-const cut = (text: string, limit: number): string => {
-	const masked = mask(text);
-	return masked.length > limit ? masked.slice(0, limit) : masked;
+const cut = (text: string, limit: number): string => mask(text).slice(0, limit);
+const contentOf = (message: Json): unknown[] => {
+	const content = message.content;
+	return Array.isArray(content) ? content : typeof content === "string" ? [{ type: "text", text: content }] : [];
 };
-const contentOf = (message: Json): unknown[] =>
-	Array.isArray(message.content)
-		? message.content
-		: typeof message.content === "string"
-			? [{ type: "text", text: message.content }]
-			: [];
 const textOf = (message: Json): string =>
 	contentOf(message)
 		.filter((part): part is Json => isRecord(part) && part.type === "text" && typeof part.text === "string")
@@ -93,13 +89,12 @@ function subAgentAnswers(stem: string, calls: TaskCall[]): Map<string, Array<{ n
 			if (call.names.includes(name) && call.at <= start && (owner === undefined || call.at >= owner.at)) owner = call;
 		}
 		if (owner === undefined) continue;
-		let last = "";
-		for (const entry of entries) {
-			const message = messageOf(entry);
-			if (message?.role !== "assistant") continue;
-			const text = textOf(message);
-			if (text.trim() !== "") last = text;
-		}
+		const last =
+			entries
+				.filter((entry) => messageOf(entry)?.role === "assistant")
+				.map((entry) => textOf(messageOf(entry) ?? {}))
+				.filter((text) => text.trim() !== "")
+				.at(-1) ?? "";
 		if (last === "") continue;
 		const list = answers.get(owner.id) ?? [];
 		list.push({ name, text: last });
@@ -119,9 +114,8 @@ interface Dialog {
 	rest: Array<{ at: number; message: Json }>;
 }
 
-/** One session file as dialog turns, a page of {@link CONVERSATION_PAGE} ending before entry `before` (or at the end). */
-export function readSessionConversation(file: string, before?: string): Extract<ThreadConversation, { ok: true }> {
-	const entries = readJsonlRecords(file);
+/** The session's dialogs, tool results and `task` calls, in file order. */
+function buildDialogs(entries: Json[]): { dialogs: Dialog[]; results: Map<string, Json>; calls: TaskCall[] } {
 	const dialogs: Dialog[] = [];
 	const results = new Map<string, Json>();
 	const calls: TaskCall[] = [];
@@ -147,6 +141,17 @@ export function readSessionConversation(file: string, before?: string): Extract<
 			}
 		}
 	});
+	return { dialogs, results, calls };
+}
+
+/** One session file as dialog turns, a page of {@link CONVERSATION_PAGE} ending before entry `before` (or at the end). */
+export function readSessionConversation(file: string, before?: string): Extract<ThreadConversation, { ok: true }> {
+	// The page is the last turns: read the file's tail, widening the window until the page (plus one guard dialog) is covered.
+	const { records: entries, wholeFile } = readTailJsonlRecordsUntil(file, (records) => {
+		const dialogs = buildDialogs(records).dialogs;
+		return (before === undefined ? dialogs.length : dialogs.findIndex((d) => d.firstId === before)) > CONVERSATION_PAGE;
+	});
+	const { dialogs, results, calls } = buildDialogs(entries);
 	const end = before === undefined ? dialogs.length : dialogs.findIndex((dialog) => dialog.firstId === before);
 	const stop = Math.max(0, end);
 	const startAt = Math.max(0, stop - CONVERSATION_PAGE);
@@ -167,12 +172,9 @@ export function readSessionConversation(file: string, before?: string): Extract<
 		const name = typeof call.name === "string" ? mask(call.name) : "tool";
 		const args = isRecord(call.arguments) ? call.arguments : {};
 		// omp records the intent beside the args (`intent`); older records only have it as the `i` argument.
-		const intent =
-			typeof call.intent === "string" && call.intent.trim() !== ""
-				? call.intent
-				: typeof args.i === "string" && args.i.trim() !== ""
-					? args.i
-					: undefined;
+		const intent = [call.intent, args.i].find(
+			(value): value is string => typeof value === "string" && value.trim() !== "",
+		);
 		const summary = cut(intent ?? JSON.stringify(args).replace(/\s+/g, " "), SUMMARY_CHARS);
 		const result = typeof call.id === "string" ? results.get(call.id) : undefined;
 		if (result === undefined) return { kind: "tool", name, summary, output: "", error: false, running: true };
@@ -213,7 +215,7 @@ export function readSessionConversation(file: string, before?: string): Extract<
 		const first = dialog.rest[0];
 		if (first !== undefined && parts.length > 0) turns.push({ role: "assistant", ts: first.at, parts });
 	}
-	const cursor = startAt > 0 ? page[0]?.firstId : undefined;
+	const cursor = !wholeFile || startAt > 0 ? page[0]?.firstId : undefined;
 	return { ok: true, turns, ...(cursor === undefined ? {} : { cursor }) };
 }
 

@@ -5,7 +5,7 @@ import { cutCodePointSafe } from "../channel/text";
 import { parseThreadRef } from "../core/normalize";
 import { confidentBand, type ReceiptNow, receiptBlockers, receiptNowOf } from "../lanes/land";
 import { formatConfidence } from "../lanes/review";
-import { redact, redactThenClip } from "../redact";
+import { cardReason, redact, redactThenClip } from "../redact";
 import { type AutoLandPolicy, checkBlockers } from "./auto-land-policy";
 import { type BaseInfo, baseLine } from "./base-ref";
 import {
@@ -295,15 +295,15 @@ export function gateReceiptLines(gate: TaskGate | null): string[] {
 	const lines: string[] = [];
 	const review = gate?.review;
 	if (review !== undefined) {
-		const label = review.verdict === "inconclusive" ? `확인 불가(${review.reason ?? "?"})` : review.verdict;
+		const label = review.verdict === "inconclusive" ? `확인 불가(${cardReason(review.reason)})` : review.verdict;
 		const scored = review.confidence === undefined ? label : `${label} ${formatConfidence(review.confidence)}`;
 		lines.push(`🔎 독립 리뷰 ${scored} · ${review.model}`);
 	}
 	const qa = gate?.qa;
 	if (qa !== undefined) {
-		const label = qa.verdict === "inconclusive" ? `확인 불가(${qa.reason ?? "?"})` : qa.verdict;
+		const label = qa.verdict === "inconclusive" ? `확인 불가(${cardReason(qa.reason)})` : qa.verdict;
 		lines.push(`🧪 실행 QA(${qa.model.replace(/^.*\//, "").replace(/:[^:]*$/, "")}): ${label}`);
-		lines.push(...qa.findings.slice(0, 3).map((finding) => `> ${clip(finding, 200)}`));
+		lines.push(...qa.findings.slice(0, 3).map((finding) => `> ${clip(redact(finding), 200)}`));
 	}
 	return lines;
 }

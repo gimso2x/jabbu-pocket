@@ -1,7 +1,7 @@
 import { type ActionButton, mentionToken } from "../channel/port";
 import { cutCodePointSafe, escapeMrkdwn } from "../channel/text";
 import { diffViewLink } from "../dispatch/board";
-import { redact } from "../redact";
+import { cardReason, redact } from "../redact";
 import { formatTypicalRange, type TypicalDuration } from "../store/turn-duration";
 import { PR_MERGE_LABEL, type TaskCard } from "../tasks/notify";
 import { CHECK_TIMEOUT_MS } from "../tasks/signals";
@@ -228,7 +228,7 @@ export function buildLaneOutcomeCard(
 			? []
 			: [
 					`🧪 실행 QA(${qa.model.replace(/^.*\//, "").replace(/:[^:]*$/, "")}): ${
-						qa.verdict === "inconclusive" ? `확인 불가(${qa.reason ?? "?"})` : qa.verdict
+						qa.verdict === "inconclusive" ? `확인 불가(${escapeMrkdwn(cardReason(qa.reason))})` : qa.verdict
 					}`,
 					...qa.findings.slice(0, QA_FINDINGS_SHOWN).map((finding) => `> ${escapeMrkdwn(clip(redact(finding), 200))}`),
 				];

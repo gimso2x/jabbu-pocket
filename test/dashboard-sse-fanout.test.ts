@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { type BoardCard, type BoardPanel, BoardSource, type BoardState } from "../src/dashboard/board";
+import { eventStream } from "../src/dashboard/event-stream";
 import { startDashboardServer } from "../src/dashboard/server";
 
 /** How long any awaited event may take before the test fails (a bound, not a sleep). */
@@ -282,5 +283,110 @@ describe("board event fan-out", () => {
 		source.set(boardNamed("v3"));
 		expect(await again.nextName()).toBe("v3");
 		await again.close();
+	});
+
+	test("AC-7: a board stream whose client stops reading ends after a bounded number of snapshots", async () => {
+		// One snapshot is ~50 KiB, so 100 changes are far more than any socket or client buffer can absorb while
+		// the test is not reading: the server must stall, shed, and close instead of buffering everything.
+		const big = (name: string): BoardState => ({
+			machines: [{ id: "local", name, connected: true }],
+			cards: Array.from({ length: 200 }, (_, i) => ({
+				...CARD,
+				key: `w1:p${i}`,
+				paneId: `w1:p${i}`,
+				name: `t-${i}`,
+			})),
+		});
+		const { base, source } = setup({ debounceMs: 0, keepAliveMs: 60_000, board: big("v1") });
+		const response = await fetch(`${base}/api/board/events`);
+		expect(response.headers.get("content-type")).toStartWith("text/event-stream");
+		if (response.body === null) throw new Error("no event stream body");
+		const reader = response.body.getReader();
+		const decoder = new TextDecoder();
+		let buffer = "";
+		let snapshots = 0;
+		/** Reads frames until `want` holds or the stream ends. */
+		const readUntil = async (want: (count: number) => boolean): Promise<void> => {
+			for (;;) {
+				const { value, done } = await reader.read();
+				if (done) return;
+				buffer += decoder.decode(value, { stream: true });
+				let end = buffer.indexOf("\n\n");
+				while (end >= 0) {
+					const frame = buffer.slice(0, end);
+					buffer = buffer.slice(end + 2);
+					if (/^event: snapshot$/m.test(frame)) snapshots += 1;
+					end = buffer.indexOf("\n\n");
+				}
+				if (want(snapshots)) return;
+			}
+		};
+		// The initial snapshot, read normally.
+		await readUntil((n) => n >= 1);
+		expect(snapshots).toBe(1);
+		// The client stops reading while 100 board changes pile up.
+		for (let i = 0; i < 100; i++) source.set(big(`v${i + 2}`));
+		// Resuming the read must reach the end of the stream: the server closed it instead of delivering all 100.
+		const { promise: expired, reject } = Promise.withResolvers<never>();
+		const timer = setTimeout(() => reject(new Error("timed out waiting for the stalled stream to end")), WAIT_MS);
+		try {
+			await Promise.race([readUntil(() => false), expired]);
+		} finally {
+			clearTimeout(timer);
+			await reader.cancel().catch(() => undefined);
+		}
+		expect(snapshots).toBeLessThan(50);
+	});
+
+	test("AC-8: eventStream sheds a stalled reader and closes after too many shed data chunks", async () => {
+		const abort = new AbortController();
+		try {
+			const response = eventStream(
+				new Request("http://x/api/board/events", { signal: abort.signal }),
+				60_000,
+				(send) => {
+					for (let i = 0; i < 50; i++) send(`event: snapshot\ndata: {"n":${i}}\n\n`);
+					return () => {};
+				},
+			);
+			if (response.body === null) throw new Error("no event stream body");
+			const reader = response.body.getReader();
+			const decoder = new TextDecoder();
+			let text = "";
+			for (;;) {
+				const { value, done } = await reader.read();
+				if (done) break;
+				text += decoder.decode(value, { stream: true });
+			}
+			// Only the high-water mark's worth was ever buffered; the rest was shed, then the stream closed.
+			expect(text).toContain('"n":7');
+			expect(text).not.toContain('"n":8');
+		} finally {
+			abort.abort();
+		}
+	});
+
+	test("AC-9: keep-alive comments shed for a stalled reader without closing the stream", () => {
+		const abort = new AbortController();
+		try {
+			let sendLater!: (chunk: string) => void;
+			let removed = false;
+			eventStream(new Request("http://x/api/board/events", { signal: abort.signal }), 60_000, (send) => {
+				sendLater = send;
+				for (let i = 0; i < 8; i++) send(`event: snapshot\ndata: {"n":${i}}\n\n`);
+				for (let i = 0; i < 20; i++) send(": keep-alive\n\n");
+				return () => {
+					removed = true;
+				};
+			});
+			// Twenty shed keep-alives did not close the stream: the removal only runs when `finish()` runs.
+			expect(removed).toBe(false);
+			for (let i = 8; i < 15; i++) sendLater(`event: snapshot\ndata: {"n":${i}}\n\n`);
+			expect(removed).toBe(false);
+			sendLater(`event: snapshot\ndata: {"n":15}\n\n`);
+			expect(removed).toBe(true);
+		} finally {
+			abort.abort();
+		}
 	});
 });
