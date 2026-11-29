@@ -792,6 +792,21 @@ describe("board stream watchdog", () => {
 		}
 		expect([dropped, board.current() !== undefined, fake.connections]).toEqual([false, true, 1]);
 	});
+
+	test("a comments-only stream past the 10-minute lifetime drops the board and reconnects", async () => {
+		let t = Date.parse("2026-11-11T07:00:00Z");
+		const { fake, board } = await watched(60_000, () => t);
+		// Keep-alives every 60 clock-seconds never trip the 60 s idle limit, but 11 of them pass the 10-minute
+		// stream lifetime: the board must drop and open a second connection instead of showing stale state forever.
+		for (let beats = 0; beats < 11; beats += 1) {
+			t += 60_000;
+			fake.comment();
+			await hopsUntil(() => board.trafficAt === t, `heartbeat ${beats + 1}`);
+		}
+		await boardWhen(board, () => board.current() === undefined, "the max-lifetime drop");
+		await fake.connected(2);
+		expect(fake.connections).toBeGreaterThanOrEqual(2);
+	});
 });
 
 describe("board since file", () => {
