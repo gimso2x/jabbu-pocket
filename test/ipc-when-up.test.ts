@@ -1,7 +1,16 @@
 // `callDaemonWhenUp`: a request that found nobody listening is sent again while the daemon restarts; a request that
 // went out is never repeated.
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -28,6 +37,30 @@ function clock() {
 		},
 	};
 }
+
+describe("startIpcServer stop drains in-flight answers", () => {
+	test("stop() waits for a slow handler, so the client still receives its reply", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-ipc-stop-"));
+		const path = join(dir, "s.sock");
+		const started = Promise.withResolvers<void>();
+		const server = startIpcServer(path, async () => {
+			started.resolve();
+			// sleep-ok: the handler must still be running when stop() is called, so the drain is exercised.
+			await Bun.sleep(100);
+			return { ok: true };
+		});
+		try {
+			const answered = callDaemon(path, { op: "x" }, 10_000);
+			await started.promise;
+			await server.stop();
+			expect(await answered).toEqual({ ok: true });
+			expect(existsSync(path)).toBe(false);
+			await expect(callDaemon(path, { op: "x" }, 1_000)).rejects.toBeInstanceOf(IpcNotListening);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
 
 describe("callDaemonWhenUp", () => {
 	test("nobody listening twice, then the new daemon answers: three attempts, two pauses", async () => {
