@@ -28,7 +28,7 @@ import { type BorrowThreadRequest, claimBorrowedThread, failBorrowedStatus, open
 import { gateLaneBrief } from "./brief-gate";
 import { buildLaneOutcomeCard, type LaneCardView, laneSessionActionId } from "./card";
 import { computeLaneChanges } from "./changes";
-import { resolveClaimSha } from "./claim-sha";
+import { resolveClaimSha, withClaimSha } from "./claim-sha";
 import { laneCost } from "./cost";
 import { planLocations } from "./declared";
 import type { IntegrityRefusal } from "./integrity";
@@ -1213,15 +1213,15 @@ export class LaneManager {
 	/** The lane says it is done. The core decides with git, not with the lane's word. */
 	async claimDone(originKey: string, evidence: ClaimEvidence & { leftovers?: unknown }): Promise<string> {
 		const { store } = this.#deps;
-		const { leftovers: rawLeftovers, ...claimed } = evidence;
-		const commit = (await resolveClaimSha(claimed, this.#requireLane(originKey).cwd)) ?? claimed.commit;
 		const lane = this.#requireLane(originKey);
 		if (lane.status === "closed") return `lane ${lane.name} ${CLOSED_LANE_REPLY}`;
 		if (lane.status === "paused") return `lane ${lane.name} ${PAUSED_LANE_REPLY}`;
+		const { leftovers: rawLeftovers, ...claimed } = evidence;
 		const leftovers = parseLaneLeftovers(rawLeftovers);
 		if (!leftovers.ok) return `claim not recorded: ${leftovers.problem}`;
 		const claimedAt = this.#claimStamp(lane);
-		const claim = { ...claimed, commit, claimedAt };
+		const claim = { ...claimed, claimedAt };
+		const resolving = resolveClaimSha(claimed, lane.cwd);
 		const entry = { event: "claim", detail: `${evidence.repo}@${evidence.commit}: ${evidence.summary}` };
 		// A new claim is judged afresh: the last close's scope result and the last claim's leftovers go with it.
 		const patch = {
@@ -1233,7 +1233,7 @@ export class LaneManager {
 		};
 		if (lane.status === "done-claimed") store.patchLane(lane.name, entry, patch);
 		else store.transitionLane(lane.name, "done-claimed", entry, patch);
-		return (await this.#settle(lane.name)).text;
+		return (await withClaimSha(store, lane.name, claimedAt, resolving, this.#settle(lane.name))).text;
 	}
 
 	/**

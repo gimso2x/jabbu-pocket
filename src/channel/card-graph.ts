@@ -48,7 +48,7 @@ export function graphIssues(spec: Record<string, unknown>): string[] {
 		const childViaRepeat = viaRepeat || isRecord(element.repeat);
 		for (let i = element.children.length - 1; i >= 0; i--) pending.push([element.children[i], childViaRepeat]);
 	}
-	return [...new Set([...issues, ...repeatIssues(spec)])];
+	return [...new Set(issues)];
 }
 
 /** The value at JSON pointer `path` (`/items/0`) of `state`; undefined when any step is missing. */
@@ -69,7 +69,7 @@ function statePathValue(state: unknown, path: string): unknown {
  * One issue per element whose `repeat` is not an object with a `statePath` pointing at an array of the spec's state:
  * the renderer draws such an element's children once per item and drops them all otherwise.
  */
-function repeatIssues(spec: Record<string, unknown>): string[] {
+export function repeatIssues(spec: Record<string, unknown>): string[] {
 	if (!isRecord(spec.elements)) return [];
 	const issues: string[] = [];
 	for (const [id, element] of Object.entries(spec.elements)) {
