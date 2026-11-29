@@ -310,6 +310,8 @@ export class BoardSource {
 	private abort: AbortController | undefined;
 	private retry: NodeJS.Timeout | undefined;
 	private idle: NodeJS.Timeout | undefined;
+	/** Lost streams since the last good machines batch; drives the reconnect backoff. */
+	private consecutiveLosses = 0;
 	/** The clock's time of the last stream chunk the watchdog counted as traffic (`0` before the first). */
 	private lastTrafficAt = 0;
 	private stopped = false;
@@ -429,10 +431,12 @@ export class BoardSource {
 			this.cardsByKey = new Map();
 			this.emit();
 		}
+		// The retry grows after consecutive losses (base, 2x, 4x … to 60 s, jittered) so a dead herdr is not hammered.
+		const delay = Math.min(60_000, this.retryMs * 2 ** this.consecutiveLosses++) * (0.75 + Math.random() * 0.5);
 		this.retry = setTimeout(() => {
 			this.retry = undefined;
 			this.connect();
-		}, this.retryMs);
+		}, delay);
 	}
 
 	private dispatch(line: string): void {
@@ -445,6 +449,7 @@ export class BoardSource {
 		}
 		if (event === null || typeof event !== "object") return;
 		if (event.type === "machines" && Array.isArray(event.machines)) {
+			this.consecutiveLosses = 0; // a good event batch resets the backoff
 			this.machines = new Map(
 				(event.machines as MachineRecord[])
 					.filter((machine) => machine !== null && typeof machine === "object" && typeof machine.id === "string")

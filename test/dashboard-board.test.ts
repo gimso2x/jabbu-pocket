@@ -169,6 +169,12 @@ class FakeHerdrWeb {
 		this.streams.clear();
 		this.server?.stop(true);
 	}
+
+	/** Closes every open stream (herdr-web-ui going down) without stopping the server. */
+	closeStreams(): void {
+		for (const stream of this.streams) stream.close();
+		this.streams.clear();
+	}
 }
 
 /** Resolves when `check` holds after a board change (checked once at once too); rejects after WAIT_MS. */
@@ -728,6 +734,25 @@ describe("board stream watchdog", () => {
 		expect(heard).toBeGreaterThan(0);
 		await fake.connected(2);
 		expect(fake.connections).toBeGreaterThanOrEqual(2);
+	});
+
+	test("reconnects back off instead of hammering a dead stream", async () => {
+		const fake = new FakeHerdrWeb();
+		fake.start();
+		upstream = fake;
+		const board = new BoardSource({ origin: fake.origin, retryMs: 10 });
+		source = board;
+		board.start();
+		const at: number[] = [];
+		for (let n = 1; n <= 5; n++) {
+			await fake.connected(n);
+			at.push(Date.now());
+			fake.closeStreams();
+		}
+		// Fixed 10 ms retries would reach the 5th connection in ~40 ms; backoff needs 10+20+40+80 ms (± jitter).
+		// The later gaps are compared as sums so scheduling lag, which lands on every gap alike, cancels out.
+		expect((at[4] as number) - (at[0] as number)).toBeGreaterThan(90);
+		expect((at[4] as number) - (at[2] as number)).toBeGreaterThan(((at[2] as number) - (at[0] as number)) * 2);
 	});
 
 	/** Waits (bounded macrotask hops, no clock) for `check`; silent chunks fire no board change to listen on. */
