@@ -161,10 +161,15 @@ export async function monitorsCommand(args: string[], homeDir: string): Promise<
 		}
 		return portableCommand(sub, rest, homeDir, ctx);
 	}
-	// `list --json` is a flag, every other subcommand takes the JSON text.
-	const listJson = sub === "list" && rest.includes("--json");
+	// `list --json` is a flag, every other subcommand takes the JSON text; a `--json=<v>` spelling would fall into the string option and silently print text, so read it here first.
+	const jsonArg = sub === "list" ? rest.find((arg) => arg === "--json" || arg.startsWith("--json=")) : undefined;
+	if (jsonArg !== undefined && !["--json", "--json=true", "--json=false"].includes(jsonArg)) {
+		process.stderr.write(`monitors list: --json must be true or false, got ${jsonArg}\n`);
+		return 2;
+	}
+	const listJson = jsonArg === "--json" || jsonArg === "--json=true";
 	const { values, positionals } = parseArgs({
-		args: sub === "list" ? rest.filter((arg) => arg !== "--json") : rest,
+		args: sub === "list" ? rest.filter((arg) => arg !== "--json" && !arg.startsWith("--json=")) : rest,
 		allowPositionals: true,
 		options: { json: { type: "string" } },
 	});
