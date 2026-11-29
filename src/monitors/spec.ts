@@ -14,6 +14,8 @@ export const MAX_COMMAND_TIMEOUT_MS = 30 * 60_000;
 export const MAX_PROCEDURE_FILES = 5;
 /** All procedure files of one fire together; the rest is cut and marked as truncated in the prompt. */
 export const MAX_PROCEDURE_BYTES = 64 * 1024;
+/** A `queue` monitor admits at most this many events still owing; a further fire is skipped, not queued. */
+export const MONITOR_BACKLOG_MAX = 24;
 
 export type ScriptFire = "edge" | "every";
 
