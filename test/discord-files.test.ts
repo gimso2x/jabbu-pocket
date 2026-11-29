@@ -8,6 +8,7 @@ import { join } from "node:path";
 import type { CoreSink, DeliverySource, InboundMessage } from "../src/channel/types";
 import { DiscordAdapter } from "../src/discord/adapter";
 import { downloadDiscordAttachment } from "../src/discord/attachments";
+import { snowflakeTime } from "../src/discord/backfill";
 import { DiscordChannel } from "../src/discord/channel";
 import type { DiscordAttachment, DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
@@ -134,6 +135,8 @@ describe("inbound attachments", () => {
 		onCommand: () => undefined,
 		onAction: () => {},
 		knowsThread: () => false,
+		// Like the daemon's store: an edit finds the original it fixes.
+		hasInbound: (id) => inbound.some((m) => m.platformMessageId === id),
 	});
 
 	async function adapter(): Promise<DiscordAdapter> {
@@ -284,6 +287,29 @@ describe("inbound attachments", () => {
 		expect(inbound[1]?.text).toMatch(/^이거 봐줘\n\[첨부: .+\.png \(image\/png\)\]$/);
 		expect(downloads()).toHaveLength(2);
 		expect(transport.calls.filter((c) => c.method === "startThread")).toHaveLength(1);
+	});
+
+	test("an edit that adds a file fetches it and notes it on the edit row (r24 channel F4)", async () => {
+		await adapter();
+		const original = dmWith([]);
+		await transport.emitMessage(original);
+		expect(inbound).toHaveLength(1);
+		const editedAt = new Date(snowflakeTime(original.id) + 60_000).toISOString();
+		const added = file("notes.txt", "text/plain", new TextEncoder().encode("메모"));
+		await transport.emitMessageUpdate({
+			...original,
+			content: "이거 봐줘 수정",
+			edited_timestamp: editedAt,
+			attachments: [added],
+		});
+		expect(inbound).toHaveLength(2);
+		const lines = inbound[1]?.text.split("\n") ?? [];
+		expect(lines[0]).toBe("[오너가 앞 글을 고쳤다 — 이미 답했다면 바뀐 부분만 반영한다]");
+		expect(lines[1]).toBe("이거 봐줘 수정");
+		expect(lines[2]).toMatch(/^\[첨부: .+\.txt \(text\/plain\)\]$/);
+		const savedPath = /^\[첨부: (.+) \(/.exec(lines[2] ?? "")?.[1] ?? "";
+		expect(savedPath.startsWith(join(homeDir, "media", "inbound", original.id))).toBe(true);
+		expect(readFileSync(savedPath)).toEqual(Buffer.from(new TextEncoder().encode("메모")));
 	});
 
 	test("an attachment-only message still reaches the core with just the notes", async () => {
