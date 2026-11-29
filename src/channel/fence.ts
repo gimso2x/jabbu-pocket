@@ -5,8 +5,12 @@ export interface FenceMark {
 	len: number;
 }
 
-const LINK_LABEL_MAX = 512;
-const LINK_URL_MAX = 1024;
+/**
+ * A link's label and URL may each run to about one chunk: the caps only keep the scan bounded, and a link that fits
+ * in one part must still be a keep-whole span (the `end - start <= limit` filter in `chunkPlain` does the bounding).
+ */
+const LINK_LABEL_MAX = 4096;
+const LINK_URL_MAX = 4096;
 
 /**
  * Code-fence opener at a line's start (`0..3` leading spaces, `3+` backticks or tildes). Backtick fences forbid
@@ -57,7 +61,7 @@ export function fenceSafeCut(text: string, cut: number): number {
 
 /**
  * Scans `segment` in O(n) without backtracking for markdown links/images (`[label](url)`, `![alt](url)`), allowing
- * balanced nested brackets inside the label (`1..512` chars) and balanced parentheses inside the URL (`0..1024` chars)
+ * balanced nested brackets inside the label (`1..4096` chars) and balanced parentheses inside the URL (`0..4096` chars)
  * without newlines. Returns `[baseOffset + start, baseOffset + end)` spans.
  */
 export function findLinkSpans(segment: string, baseOffset = 0): Array<readonly [number, number]> {
