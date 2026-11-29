@@ -221,6 +221,17 @@ describe("a command typed as a reply (qa-z #25)", () => {
 		expect(r.inbound.text).toBe(word);
 	});
 
+	test.each(["!queue drop 1", "!model", "!compact", "!model fake/beta", "!thinking high", "/usage-reset-jabbu"])(
+		"AC-A3: %s sent as a quoted reply is stored without the quote, as typed",
+		(word) => {
+			const r = normalizeInbound({ ...asRoot, text: word, quoted });
+			if (!r.accept) throw new Error("expected accept");
+			expect(r.inbound.originKey).toBe(`discord/ch/${CH}`);
+			expect(r.inbound.text).toBe(word);
+			expect(parseCommand(r.inbound.text)).toEqual(parseCommand(word));
+		},
+	);
+
 	test("a command with an argument keeps the quote inside its text and the channel origin", () => {
 		const r = normalizeInbound({ ...asRoot, text: "!followup 이어서", quoted });
 		if (!r.accept) throw new Error("expected accept");
