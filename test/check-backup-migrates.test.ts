@@ -61,6 +61,19 @@ describe("check-backup-migrates command", () => {
 		expect(checkBackupMigratesCommand([migratableBackup(), "--home", home])).toBe(0);
 	});
 
+	test("r27 F3: the check stages its copy next to the backup, not in os.tmpdir()", () => {
+		// A ledger bigger than tmpfs free space failed the check as a migration failure when it was only out of
+		// disk; with the scratch next to the backup, an unusable tmpdir must not matter at all.
+		const previous = process.env.TMPDIR;
+		process.env.TMPDIR = join(root, "no-such-tmpdir");
+		try {
+			expect(checkBackupMigratesCommand([migratableBackup(), "--home", home])).toBe(0);
+		} finally {
+			if (previous === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = previous;
+		}
+	});
+
 	test("a ledger written by newer code exits 1 and names the cause", () => {
 		const captured = captureStderr();
 		try {

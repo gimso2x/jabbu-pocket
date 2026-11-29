@@ -361,6 +361,32 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 			undefined,
 		);
 	});
+
+	test("host paths refuse `..`, and remote readBytes enforces `within` (r28 F1)", async () => {
+		const calls: string[][] = [];
+		const run: ProcessRunner = async (argv) => {
+			calls.push(argv);
+			return { code: 0, stdout: "aGk=", timedOut: false };
+		};
+		const ops = createTaskHostOps({ run });
+		// `..` before the tail still matches the records-dir shape, so only the path check stops it.
+		await expect(ops.removeRecords("/srv/x/../../records/docs/tasks/T-20261124-01")).rejects.toThrow("unsafe path");
+		await expect(ops.readFile("/srv/work/../../etc/passwd")).rejects.toThrow("unsafe path");
+		expect(calls).toEqual([]);
+		const remote = createTaskHostOps({ sshTarget: "w.test", run });
+		await expect(remote.readBytes("/srv/work/../../etc/passwd", "/srv/work")).rejects.toThrow("unsafe path");
+		// No `..`, but outside `within`: the remote branch used to `base64` it without any check.
+		await expect(remote.readBytes("/etc/passwd", "/srv/work")).resolves.toEqual({
+			ok: false,
+			error: "/etc/passwd is outside /srv/work",
+		});
+		expect(calls).toEqual([]);
+		await expect(remote.readBytes("/srv/work/file", "/srv/work")).resolves.toEqual({
+			ok: true,
+			value: Buffer.from("hi"),
+		});
+		expect(calls).toHaveLength(1);
+	});
 });
 
 describe("TASK 기록 분리: 시작 실패 되돌림 (AC-14)", () => {

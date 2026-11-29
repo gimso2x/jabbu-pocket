@@ -53,7 +53,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 | # | 불변식 | 지키는 곳 | 게이트 |
 | --- | --- | --- | --- |
-| I1 | inbound 행 하나는 omp 턴에 많아야 한 번 들어간다. 닿았을 수 있는 행은 `uncertain`으로 남고 자동으로 다시 보내지 않는다(오너의 `!queue retry`만) | `core/mailbox-sending.ts`(write-ahead `sending`), `daemon/recovery.ts` | TLA+ `DispatchAtMostOnce`, 테스트 |
+| I1 | inbound 행 하나는 omp 턴에 많아야 한 번 들어간다. 닿았을 수 있는 행은 `uncertain`으로 남고 자동으로 다시 보내지 않는다(오너의 `!queue retry`(또는 `/queue-jabbu retry`)만) | `core/mailbox-sending.ts`(write-ahead `sending`), `daemon/recovery.ts` | TLA+ `DispatchAtMostOnce`, 테스트 |
 | I2 | pending 행은 결국 pending을 벗어난다(재시작 drain 중에 들어온 행 포함) | `core/mailbox.ts` `#drain`·`resumePending` | TLA+ `NoLostRow` |
 | I3 | 한 origin의 새 턴은 받은 순서대로 시작하고, 한 origin에는 동시에 턴이 하나뿐이다 | `Mailbox`의 단일 promise 체인 | TLA+ `OriginFifo`, `SingleTurnPerOrigin` |
 | I4 | 전달 하나는 많아야 한 번 `confirmed`. `failed_ambiguous`는 자동 사건으로 움직이지 않고 오너(`ack`·`resend`)만 옮긴다. 429는 시도 횟수를 올리지 않는다 | `store/transitions.ts` `transitionDelivery`, `channel/pump.ts` | TLA+ `DeliveryAtMostOnce`, 테스트 |

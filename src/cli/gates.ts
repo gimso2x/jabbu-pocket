@@ -7,7 +7,8 @@ import { loadConfigIfPresent } from "./home-config";
 export const GATES_USAGE = `  gates [--json] [--strict] [--ko]
                                  read-only health projection; each gate is open, closed or unknown (nothing to judge: no
                                  heartbeat stamp or no jabbu.db yet); exit 1 if any open, with --strict also if any unknown.
-                                 --ko writes the last line in Korean (dashboard labels) for alerts a person reads.
+                                 --ko writes the last line in Korean (dashboard labels) for alerts a person reads; it cannot
+                                 be combined with --json (JSON output has no Korean last line).
                                  gates: backup_age, offsite_age (only with config offsite), sweep_stalled,
                                  discord_disconnected (only with config channels.discord), frozen,
                                  herdr_unreachable (only with a herdr-health stamp), omp_runtime (only with agent omp),
@@ -26,6 +27,11 @@ export function gatesCommand(args: string[], homeDir: string, deps: GatesCommand
 		args,
 		options: { json: { type: "boolean" }, strict: { type: "boolean" }, ko: { type: "boolean" } },
 	});
+	// `--json` prints only the machine object, so `--ko` would be dropped without a trace; refuse the pair instead.
+	if (values.json === true && values.ko === true) {
+		process.stderr.write("gates: --json and --ko cannot be combined\n");
+		return 2;
+	}
 	// A db-only home (no config.json) has no omp to check; the omp_runtime gate is then omitted.
 	let config: JabbuConfig | undefined;
 	try {
