@@ -12,6 +12,7 @@ import type { TaskRow } from "../tasks/ledger";
 import { gitCommonDir, repoMatchesCommonDir } from "../tasks/repo-match";
 import { localDay } from "../time";
 import { type SweepSpawner, type WikiNote, type WikiNotesConfig, writeNote } from "./outbox";
+import { retryDrafts } from "./retry-drafts";
 
 /**
  * Work-unit result notes for the wiki: one structured note when a [TASK] is
@@ -32,6 +33,7 @@ const GIT_TIMEOUT_MS = 20_000;
 const BACKFILL_MS = 3 * 24 * 60 * 60 * 1000;
 /** Sent notes and rows are forgotten after this long. */
 const KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+const NOT_CORE_LANDING = "코어 착지가 아니라 `jabbu-pocket tasks close --as done`으로 닫힘";
 const UNASSIGNED = "unassigned";
 
 type Result = "통과" | "실패" | "확인 불가";
@@ -73,6 +75,7 @@ export interface WikiNotesDeps {
 		| "pruneWikiNotes"
 		| "turnTexts"
 		| "getLaneByOrigin"
+		| "listLanes"
 	> & { tasks: Pick<Store["tasks"], "get" | "listDoneSince" | "hasOrigin"> };
 	log: Logger;
 	clock: { now(): number };
@@ -106,10 +109,8 @@ export class WikiNotes {
 	// ---- git helpers ----
 
 	async #git(dir: string, args: string[]): Promise<string | undefined> {
-		const result = await this.#run(["git", "-C", dir, ...args], {
-			timeoutMs: GIT_TIMEOUT_MS,
-			env: dispatchEnv(process.env),
-		});
+		const argv = ["git", "-C", dir, ...args];
+		const result = await this.#run(argv, { timeoutMs: GIT_TIMEOUT_MS, env: dispatchEnv(process.env) });
 		return result.code === 0 ? result.stdout : undefined;
 	}
 
@@ -285,7 +286,8 @@ export class WikiNotes {
 					? (JSON.parse(known.draft) as NoteDraft)
 					: await this.#taskDraftOf(config, row);
 			if (draft === undefined) return;
-			draft.landing = { lines: landing ?? ["코어 착지가 아니라 `jabbu-pocket tasks close --as done`으로 닫힘"] };
+			draft.landing = { lines: landing ?? draft.landing?.lines ?? [NOT_CORE_LANDING] };
+			this.#deps.store.saveWikiDraft(sourceId, JSON.stringify(draft));
 			this.#write(config, renderNote(draft));
 		} catch (error) {
 			this.#fail(sourceId, error);
@@ -295,9 +297,8 @@ export class WikiNotes {
 	/** Startup pass: `done` tasks of the last three days that never got their note (closed while the daemon was down). */
 	async backfillTasks(): Promise<void> {
 		if (this.#deps.config() === undefined) return;
-		for (const row of this.#deps.store.tasks.listDoneSince(this.#deps.clock.now() - BACKFILL_MS)) {
+		for (const row of this.#deps.store.tasks.listDoneSince(this.#deps.clock.now() - BACKFILL_MS))
 			await this.taskDone(row.taskId);
-		}
 	}
 
 	async #taskDraftOf(config: WikiNotesConfig, row: TaskRow): Promise<NoteDraft | undefined> {
@@ -417,9 +418,11 @@ export class WikiNotes {
 	async flushTurns(): Promise<void> {
 		const config = this.#deps.config();
 		const { store, clock, timezone } = this.#deps;
-		if (config === undefined || config.turns === false || this.#flushing) return;
+		if (config === undefined || this.#flushing) return;
 		this.#flushing = true;
 		try {
+			await retryDrafts(this, store, clock.now() - KEEP_MS);
+			if (config.turns === false) return;
 			const today = localDay(clock.now(), timezone);
 			const groups = new Map<string, WikiTurnRow[]>();
 			for (const row of store.listUnsentWikiTurns()) {
@@ -432,9 +435,7 @@ export class WikiNotes {
 				const sourceId = `jabbu-turns-${hashOf(first.groupKey)}-${first.day}`;
 				let target = sourceId;
 				for (let n = 2; store.wikiNoteState(target)?.state === "sent"; n += 1) target = `${sourceId}-${n}`;
-				if (await this.#writeTurns(config, target, rows)) {
-					store.markWikiTurnsSent(rows.map((row) => row.id));
-				}
+				if (await this.#writeTurns(config, target, rows)) store.markWikiTurnsSent(rows.map((row) => row.id));
 			}
 			store.pruneWikiNotes(clock.now() - KEEP_MS);
 		} catch (error) {
