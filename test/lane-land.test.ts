@@ -2500,7 +2500,11 @@ describe("a not-done lane merged into the base branch outside the lane", () => {
 		expect(cardTs).toBeDefined();
 		expect(shownNow(h.transport, cardTs ?? "").text).toContain("✅ 머지 완료");
 		const file = join(home.dir, "followups.jsonl");
-		const lines = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((line) => line !== "") : [];
+		const lines = existsSync(file)
+			? readFileSync(file, "utf8")
+					.split("\n")
+					.filter((line) => line !== "")
+			: [];
 		expect(lines).toHaveLength(1);
 		expect(JSON.parse(lines[0] ?? "{}")).toMatchObject({ laneId: lane.meta.laneId, sha, text: "문서 정리" });
 		expect(h.transport.posts().some((post) => post.content === "후속 1건을 장부에 남김")).toBe(true);
