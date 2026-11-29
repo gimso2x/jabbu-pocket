@@ -57,7 +57,7 @@ export function taskFlowStatus(tasks: FlowTask[], transitions: FlowTransition[],
 					// `blocked:<n>:<reason>`; notices written before the counter existed are `blocked:<reason>`.
 					const reason = key.slice(8).replace(/^\d+:/, "");
 					const integrity = INTEGRITY_WORDS.some((word) => reason.includes(word));
-					set(integrity ? "integrity" : "build", "fail", reason.slice(0, 120), at);
+					set(integrity ? "integrity" : "build", "fail", Array.from(reason).slice(0, 120).join(""), at);
 				}
 				continue;
 			}

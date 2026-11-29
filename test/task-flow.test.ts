@@ -61,6 +61,13 @@ describe("taskFlowStatus", () => {
 		expect(n.build ?? "").not.toStartWith("fail");
 	});
 
+	test("②″ a block reason cut at an astral character keeps the whole character (r24 F6)", () => {
+		const reason = `${"x".repeat(119)}😀${"y".repeat(10)}`;
+		const n = flow("blocked", { [`blocked:91:${reason}`]: min(4) }, [["working", "blocked", "bot", reason, 4]]);
+		expect(n.build).toBe(`fail ${"x".repeat(119)}😀`);
+		expect(n.build?.endsWith("😀")).toBe(true);
+	});
+
 	test("③ blocked on any other reason fails build", () => {
 		const reason = "AC-5는 제외 파일(snapshot.ts 데이터 계약)을 고쳐야만 맞출 수 있다";
 		const n = flow("blocked", { [`blocked:3:${reason}`]: min(4) }, [["working", "blocked", "bot", reason, 4]]);
