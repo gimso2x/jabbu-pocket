@@ -469,6 +469,28 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(lines.some((l) => l.startsWith("warn managed-skills/m2: owner's SKILL.md differs"))).toBe(true);
 	});
 
+	test("a profile-only companion file survives an owner SKILL.md update; an owner-deleted one stays too (r29 F5)", () => {
+		sync(true);
+		put(join(target, "managed-skills", "m1", "notes.md"), "bot notes\n");
+		put(join(source, "managed-skills", "m1", "helper.sh"), "helper\n");
+		const later = new Date(Date.now() + 60_000);
+		put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
+		utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+		expect(sync().code).toBeGreaterThan(0);
+		expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v2\n");
+		expect(readFileSync(join(target, "managed-skills", "m1", "helper.sh"), "utf8")).toBe("helper\n");
+		expect(readFileSync(join(target, "managed-skills", "m1", "notes.md"), "utf8")).toBe("bot notes\n");
+		// The mirror's snapshot covers SKILL.md only, so deleting profile-only files would destroy bot-side
+		// work with no backup: they are preserved, and an owner-deleted companion file therefore stays.
+		rmSync(join(source, "managed-skills", "m1", "helper.sh"));
+		put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v3\n");
+		utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+		expect(sync().code).toBeGreaterThan(0);
+		expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v3\n");
+		expect(readFileSync(join(target, "managed-skills", "m1", "helper.sh"), "utf8")).toBe("helper\n");
+		expect(readFileSync(join(target, "managed-skills", "m1", "notes.md"), "utf8")).toBe("bot notes\n");
+	});
+
 	test("a symlinked profile root is refused and nothing is copied through it (r28 F2)", () => {
 		const victim = join(root, "victim");
 		mkdirSync(victim);
