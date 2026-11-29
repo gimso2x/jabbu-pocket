@@ -3,10 +3,10 @@
  * new epoch's empty session instead of rewriting the whole old context into the cache. The pending row keeps its place
  * (`Store.rotateEpochKeepPending`); the first prompt re-feeds the thread head and the previous epoch's latest exchanges.
  */
-import { readFileSync } from "node:fs";
 import { COLD_RESUME_ROTATE_DEFAULT_TOKENS, type JabbuConfig } from "../config";
 import { isTaskOrigin } from "../lanes/status";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
+import { scanLinesBackward } from "../omp/tail-scan";
 import {
 	type CacheBaseline,
 	CacheMonitor,
@@ -56,24 +56,26 @@ export function formatColdResumeNotice(info: { prefixTokens: number }): string {
 
 /** The last assistant call of a session file as a cache baseline; throws when the file cannot be read. */
 function sessionBaseline(file: string): CacheBaseline | undefined {
-	const lines = readFileSync(file, "utf8").split("\n");
-	for (let i = lines.length - 1; i >= 0; i--) {
+	let baseline: CacheBaseline | undefined;
+	scanLinesBackward(file, (line) => {
 		let entry: { timestamp?: unknown; message?: { role?: unknown } } | undefined;
 		try {
-			entry = JSON.parse(lines[i] ?? "");
+			entry = JSON.parse(line);
 		} catch {
-			continue;
+			return true;
 		}
-		if (entry?.message?.role !== "assistant") continue;
+		if (entry?.message?.role !== "assistant") return true;
 		const stamp = entry.timestamp;
 		const at = typeof stamp === "string" ? Date.parse(stamp) : typeof stamp === "number" ? stamp : Number.NaN;
 		const call = Number.isNaN(at) ? undefined : cacheCallOf(entry.message, at);
-		if (call === undefined) return undefined;
-		const monitor = new CacheMonitor();
-		monitor.seed(call);
-		return monitor.baseline;
-	}
-	return undefined;
+		if (call !== undefined) {
+			const monitor = new CacheMonitor();
+			monitor.seed(call);
+			baseline = monitor.baseline;
+		}
+		return false;
+	});
+	return baseline;
 }
 
 /**
