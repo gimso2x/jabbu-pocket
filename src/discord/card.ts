@@ -95,9 +95,9 @@ export function fitEmbed(embed: DiscordEmbed): DiscordEmbed {
 	};
 }
 
-/** An embed as the plain text a mention scan reads: its description and field names/values. */
+/** An embed as the plain text a mention scan reads: its title, description and field names/values. */
 export const embedMentionText = (embed: DiscordEmbed): string =>
-	[embed.description ?? "", ...(embed.fields ?? []).flatMap((field) => [field.name, field.value])].join("\n");
+	[embed.title, embed.description, ...(embed.fields ?? []).flatMap((field) => [field.name, field.value])].join("\n");
 
 /** Discord's small grey line (`-# `) on every line of `text`. */
 export function subtext(text: string): string {
