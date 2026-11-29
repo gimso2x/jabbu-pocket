@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { closeSync, openSync, readSync, statSync } from "node:fs";
-import { errorFields } from "../channel/text";
+import { errorFields, errorText, oneLine } from "../channel/text";
 import { TOP_LEVEL_TS, threadRefOf, wrapQuoted } from "../core/normalize";
 import type { InboundRecord, MailboxClock } from "../core/types";
 import type { Logger } from "../log";
@@ -473,7 +473,7 @@ export class MonitorScheduler {
 							})
 							.catch((error: unknown) => {
 								log.error("monitor_route_failed", { monitor: monitor.id, event: event.eventId, ...errorFields(error) });
-								store.failMonitorEvent(event.eventId, `[turn failed] route_error`);
+								store.failMonitorEvent(event.eventId, `[turn failed] route_error: ${oneLine(errorText(error), 120)}`);
 							});
 					})(),
 				);
