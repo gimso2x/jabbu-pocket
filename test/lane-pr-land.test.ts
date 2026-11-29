@@ -546,6 +546,33 @@ describe("AC-8 CI 판정표(호출자 쪽)", () => {
 		expect(landOf(h, lane.name)).toMatchObject({ state: "pr-open", prLand: { readFails: 2 } });
 		h.close();
 	});
+
+	test("r25 F5: a transient viewPr failure during the merge waits for the next poll instead of blocking (the fixture twin cannot run locally: the git wrapper drops insteadOf)", async () => {
+		const fx = fixture();
+		const h = prHarness(fx);
+		const lane = await openLane(fx, h);
+		fx.fake.setCi(lane.sha, "success");
+		const realGh = fx.fake.tools.gh;
+		let views = 0;
+		fx.fake.tools.gh = async (argv, options) => {
+			if (argv[0] === "pr" && argv[1] === "view") {
+				views += 1;
+				// Call 1 is watchCi's read (it must succeed to reach ci-green); calls 2-4 are mergePr's reads.
+				if (views >= 2 && views <= 4) return { code: 1, stdout: "", stderr: "boom" };
+			}
+			return realGh(argv, options);
+		};
+		await poll(h);
+		await poll(h);
+		await poll(h);
+		expect(landOf(h, lane.name)?.state).toBe("pr-open");
+		expect(landOf(h, lane.name)?.prLand?.step).toBe("ci-green");
+		expect(fx.fake.callsOf("gh", "merge")).toHaveLength(0);
+		fx.fake.tools.gh = realGh;
+		await poll(h);
+		expect(landOf(h, lane.name)?.state).toBe("landed");
+		h.close();
+	});
 });
 
 describe("AC-9 빨강 반송", () => {
@@ -687,6 +714,71 @@ describe("AC-9 빨강 반송", () => {
 		expect(again).toMatchObject({ kind: "blocked", reason: expect.stringContaining("같은 CI 실패") });
 		const many = await pollPrLanding({ ...input, prLand: saved({ failedSig: "other", bounces: 3 }) }, deps());
 		expect(many).toMatchObject({ kind: "blocked", reason: expect.stringContaining("3번") });
+	});
+});
+
+describe("r25 F5 mergePr viewPr guard (stubbed deps)", () => {
+	test("a transient viewPr failure in mergePr waits instead of throwing, and the next poll merges", async () => {
+		const dir = tempDir("jabbu-pr-land-r25f5-");
+		const sha = "a".repeat(40);
+		const input: PrLandInput = {
+			repo: dir,
+			worktree: join(dir, "none"),
+			branch: "lane/x",
+			baseBranch: "main",
+			sha,
+			checksHead: sha,
+			title: "t",
+			summary: "s",
+			config: { mode: "pr" },
+			denylistFile: join(dir, "denylist.txt"),
+			frozen: false,
+		};
+		const prLand: LanePrLand = {
+			branch: "lane/x",
+			number: 1,
+			slug: SLUG,
+			pushedSha: sha,
+			pushedAt: 0,
+			step: "ci-green",
+		};
+		let views = 0;
+		let merges = 0;
+		const viewJson = (state: string) =>
+			JSON.stringify({ state, headRefOid: sha, mergeCommit: null, title: "t", body: "b" });
+		const deps: PrLandDeps = {
+			git: async () => ({ code: 0, stdout: "", stderr: "" }),
+			tools: {
+				git: async () => ({ code: 0, stdout: "", stderr: "" }),
+				gh: async (argv) => {
+					if (argv[0] === "pr" && argv[1] === "view") {
+						views += 1;
+						// The first read fails transiently; afterwards the PR reads OPEN, then MERGED.
+						if (views === 1) return { code: 1, stdout: "", stderr: "boom" };
+						return { code: 0, stdout: viewJson(merges === 0 ? "OPEN" : "MERGED"), stderr: "" };
+					}
+					if (argv[0] === "pr" && argv[1] === "merge") {
+						merges += 1;
+						return { code: 0, stdout: "", stderr: "" };
+					}
+					return { code: 1, stdout: "", stderr: `unexpected gh ${argv.join(" ")}` };
+				},
+			},
+			signal: new AbortController().signal,
+			checkLeaks: async () => ({ ok: true }),
+			gitleaks: undefined,
+			removeWorktree: async () => {},
+			now: () => 10,
+			save: () => {},
+		};
+		// The first poll must not throw: a read failure waits.
+		const first = await pollPrLanding({ ...input, prLand }, deps);
+		expect(first).toMatchObject({ kind: "waiting" });
+		expect(merges).toBe(0);
+		// The next poll reads the PR, merges, re-reads MERGED — and lands via the stubbed sync/cleanup path.
+		const second = await pollPrLanding({ ...input, prLand: { ...prLand, step: "ci-green" } }, deps);
+		expect(second).toMatchObject({ kind: "landed" });
+		expect(merges).toBe(1);
 	});
 });
 

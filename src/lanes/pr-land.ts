@@ -11,6 +11,7 @@ import {
 	type PrLandDeps,
 	type PrLandInput,
 	type PrRun,
+	type PrView,
 	prTextOf,
 	requiredChecksOf,
 	shortSha,
@@ -270,12 +271,23 @@ async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
 	return judgeCi(run, ci);
 }
 
+/** `viewPr` as a read: a transient failure waits for the next poll instead of consuming the merge error budget. */
+async function tryViewPr(run: PrRun): Promise<{ ok: true; view: PrView } | { ok: false; warn: string }> {
+	try {
+		return { ok: true, view: await viewPr(run) };
+	} catch (error) {
+		return { ok: false, warn: String(error).slice(0, 300) };
+	}
+}
+
 /** `ci-green` and `merging`: the leak check once more, then the squash merge pinned to the checked commit. */
 async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	const { input, deps } = run;
 	const pinned = String(run.state.pushedSha);
 	if (input.frozen) return { kind: "waiting" };
-	const view = await viewPr(run);
+	const first = await tryViewPr(run);
+	if (!first.ok) return { kind: "waiting", warn: first.warn };
+	const view = first.view;
 	if (view.state === "MERGED") {
 		advance(run, { ...(view.mergeCommit === undefined ? {} : { mergedSha: view.mergeCommit }), step: "merged" });
 		return undefined;
@@ -315,7 +327,10 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	]);
 	deps.crash?.("merge-done");
 	// The exit code is not trusted (`--delete-branch` may fail on the local branch after the merge): the PR says.
-	const after = await viewPr(run);
+	// A read failure here is the same transient read, not a failed merge: wait for the next poll to re-read.
+	const afterRead = await tryViewPr(run);
+	if (!afterRead.ok) return { kind: "waiting", warn: afterRead.warn };
+	const after = afterRead.view;
 	if (after.state !== "MERGED") return held(`머지 실패: ${failureOf(merged)}`);
 	advance(run, { ...(after.mergeCommit === undefined ? {} : { mergedSha: after.mergeCommit }), step: "merged" });
 	return undefined;
