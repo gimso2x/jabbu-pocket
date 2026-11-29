@@ -2566,6 +2566,19 @@ describe("a not-done lane merged into the base branch outside the lane", () => {
 		expect(h.logs.some((line) => line.includes("lane_external_land_check_failed"))).toBe(false);
 		h.close();
 	});
+
+	test("a lane merged outside and then cleaned by hand closes as landed, not discarded", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir);
+		const { lane, sha } = await notDoneLane(h, repo);
+		git(repo, "merge", "-q", "--ff-only", lane.meta.branch ?? "");
+		rmSync(lane.meta.worktree ?? "", { recursive: true, force: true });
+		git(repo, "worktree", "prune");
+		git(repo, "branch", "-D", lane.meta.branch ?? "");
+		await tick(h);
+		expectLandedOutside(h, lane, sha);
+		h.close();
+	});
 });
 
 describe("lane scope and leftovers", () => {
