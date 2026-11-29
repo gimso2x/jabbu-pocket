@@ -988,9 +988,9 @@ export class MonitorLedger {
 /** Standalone connection for the CLI. Unlike `Store` it never touches deliveries or inbound rows; it redacts like the daemon's. */
 export function openMonitorLedger(path: string, clock: MonitorClock = { now: () => Date.now() }): MonitorLedger {
 	const db = new Database(path, { create: true, strict: true });
+	db.run("PRAGMA busy_timeout = 5000");
 	checkSchemaVersion(db);
 	db.run("PRAGMA journal_mode = WAL");
 	db.run("PRAGMA foreign_keys = ON");
-	db.run("PRAGMA busy_timeout = 5000");
 	return new MonitorLedger(db, { clock, redact });
 }
