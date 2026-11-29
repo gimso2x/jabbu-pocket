@@ -48,5 +48,38 @@ export function graphIssues(spec: Record<string, unknown>): string[] {
 		const childViaRepeat = viaRepeat || isRecord(element.repeat);
 		for (let i = element.children.length - 1; i >= 0; i--) pending.push([element.children[i], childViaRepeat]);
 	}
-	return [...new Set(issues)];
+	return [...new Set([...issues, ...repeatIssues(spec)])];
+}
+
+/** The value at JSON pointer `path` (`/items/0`) of `state`; undefined when any step is missing. */
+function statePathValue(state: unknown, path: string): unknown {
+	if (path === "") return state;
+	if (!path.startsWith("/")) return undefined;
+	let value = state;
+	for (const raw of path.slice(1).split("/")) {
+		const key = raw.replaceAll("~1", "/").replaceAll("~0", "~");
+		if (Array.isArray(value)) value = /^(0|[1-9]\d*)$/.test(key) ? value[Number(key)] : undefined;
+		else if (isRecord(value) && Object.hasOwn(value, key)) value = value[key];
+		else return undefined;
+	}
+	return value;
+}
+
+/**
+ * One issue per element whose `repeat` is not an object with a `statePath` pointing at an array of the spec's state:
+ * the renderer draws such an element's children once per item and drops them all otherwise.
+ */
+function repeatIssues(spec: Record<string, unknown>): string[] {
+	if (!isRecord(spec.elements)) return [];
+	const issues: string[] = [];
+	for (const [id, element] of Object.entries(spec.elements)) {
+		if (!isRecord(element) || !Object.hasOwn(element, "repeat")) continue;
+		const { repeat } = element;
+		if (!isRecord(repeat) || Array.isArray(repeat)) {
+			issues.push(`element "${id}": repeat must be an object with a statePath`);
+		} else if (typeof repeat.statePath !== "string" || !Array.isArray(statePathValue(spec.state, repeat.statePath))) {
+			issues.push(`element "${id}": repeat.statePath must point at an array in state`);
+		}
+	}
+	return issues;
 }
