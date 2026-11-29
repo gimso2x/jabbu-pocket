@@ -123,6 +123,31 @@ describe("indexRuntimeSecrets", () => {
 		expect(redact("model exampleproxy/glm-5.3-flash")).toBe("model exampleproxy/glm-5.3-flash");
 	});
 
+	test("a UTF-16 guard file is indexed, with and without a BOM", () => {
+		const secret = `utf16-${TOKEN}`;
+		const cases: Array<{ name: string; bytes: Buffer }> = [
+			{
+				name: "utf16le-bom.json",
+				bytes: Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(JSON.stringify({ api_key: secret }), "utf16le")]),
+			},
+			{ name: "utf16le.json", bytes: Buffer.from(JSON.stringify({ api_key: secret }), "utf16le") },
+			{
+				name: "utf16be-bom.json",
+				bytes: Buffer.concat([
+					Buffer.from([0xfe, 0xff]),
+					Buffer.from(Buffer.from(JSON.stringify({ api_key: secret }), "utf16le")).swap16(),
+				]),
+			},
+		];
+		for (const { name, bytes } of cases) {
+			const guardFile = join(home, name);
+			writeFileSync(guardFile, bytes);
+			clearSecretIndex();
+			indexEnvSecrets({ JABBU_SECRET_GUARD_FILES: guardFile });
+			expect(redact(`leak ${secret}`)).toBe(`leak ${REDACTED}`);
+		}
+	});
+
 	test("a guard file past 256 KiB still indexes a secret at its end", () => {
 		const secret = `tail-${TOKEN}`;
 		const guardFile = join(home, "big.txt");
