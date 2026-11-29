@@ -1,5 +1,6 @@
 import { stat } from "node:fs/promises";
 import { basename } from "node:path";
+import { readCappedResponseText } from "./response-body";
 import {
 	type AllowedMentions,
 	type CreateMessageArgs,
@@ -144,10 +145,13 @@ export class DiscordRest {
 			throw new DiscordCallError(
 				"ambiguous",
 				`discord request failed: ${method} /${path.split("/")[1] ?? ""}: ${error.name}: ${error.message}`,
+				undefined,
+				undefined,
+				err,
 			);
 		}
 
-		const text = await res.text().catch(() => "");
+		const text = await readCappedResponseText(res);
 		let parsed: unknown;
 		try {
 			parsed = JSON.parse(text);
