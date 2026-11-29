@@ -27,6 +27,8 @@ function isFenceClose(line: string, char: "`" | "~", len: number): boolean {
 }
 
 function quotaRetryNoticeLine(line: string): string | undefined {
+	// Same code rule as finalLineQuotaNotice: a 4-space/tab indented line is quoted code, never a live notice.
+	if (INDENTED_CODE.test(line)) return undefined;
 	const detail = RETRY_NOTICE.exec(line)?.[1]?.trim();
 	return detail && QUOTA_EXHAUSTED.test(detail) ? detail : undefined;
 }
@@ -184,6 +186,13 @@ export function appendTurnChunk(state: NoticeScanState, chunk: string): { quota?
 		if (quota !== undefined) return { quota, shown: state.text };
 	}
 	if (state.quotaLineDead) return { shown: state.text };
+	// An indented live line is quoted code: it can never become a notice. Mark the tail dead so later chunks stop
+	// inspecting it, and show it instead of withholding it as a pending notice. This runs only while the tail is
+	// live (the dead tail returns above), so no per-chunk scan of a long tail happens here.
+	if (state.text[tailStart] === "\t" || state.text.startsWith("    ", tailStart)) {
+		state.quotaLineDead = true;
+		return { shown: state.text };
+	}
 	let ws = Math.max(tailStart, state.quotaScanFrom);
 	while (isInlineSpace(state.text[ws])) ws += 1;
 	if (ws === state.text.length) {

@@ -429,6 +429,16 @@ describe("usageLimitsBlock (a fake omp executable)", () => {
 		);
 	});
 
+	test("a failing omp's last stderr line joins the 확인 실패 reason", async () => {
+		expect(await limits(fakeOmp("echo auth-failed >&2; exit 3"))).toBe(
+			"모델 한도: 확인 실패 (omp usage exited 3: auth-failed)",
+		);
+		// Only the last line: earlier lines stay out of the one-line reason.
+		expect(await limits(fakeOmp("echo first >&2; echo last >&2; exit 3"))).toBe(
+			"모델 한도: 확인 실패 (omp usage exited 3: last)",
+		);
+	});
+
 	test("the 30 s deadline is enforced with the real runner", async () => {
 		const text = await usageLimitsBlock({
 			executable: fakeOmp("exec sleep 30"),

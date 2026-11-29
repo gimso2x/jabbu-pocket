@@ -223,7 +223,7 @@ describe("AC-1: source isolation and the 15-minute cache", () => {
 		expect(fake.calls).toHaveLength(6);
 	});
 
-	test("a snapshot without deps.usageLimits (the !brief path) never runs a limit command", async () => {
+	test("a snapshot without deps.usageLimits never runs a limit command", async () => {
 		const fake = fakeRun(healthy);
 		const config: DashboardConfig = { dashboard: { port: 7331, usageLimits: CONFIG } };
 		const base = (extra: Partial<SnapshotDeps>): SnapshotDeps => ({

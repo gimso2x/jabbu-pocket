@@ -1,5 +1,4 @@
-// The daily ceiling at the daemon level: it only warns (one `cost_cap` gate notice), monitors keep firing, and
-// `!budget` answers the totals; `!budget off` is not a command any more.
+// The daily ceiling at the daemon level: it only warns (one `cost_cap` gate notice), and monitors keep firing.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Daemon } from "../src/daemon/daemon";
 import { createLogger } from "../src/log";
@@ -135,20 +134,6 @@ describe("daily cap: a warning, not a brake", () => {
 		await d.sweep();
 		await transport.waitForPosts((text) => text.includes("cost_cap"));
 		expect(transport.posts((text) => text.includes("cost_cap")).map((post) => post.channelId)).toEqual([ALERT]);
-	});
-
-	test("!budget answers today's total, its top origins and both ceilings", async () => {
-		const d = await boot({ turnUsd: 20, dailyUsd: 300 });
-		d.store.addDailyUsage({ day: ledgerDay(clock.t, "Asia/Seoul"), originKey: ORIGIN, cost: 12.5, calls: 3 });
-		d.store.addDailyUsage({ day: ledgerDay(clock.t, "Asia/Seoul"), originKey: "monitor/daily", cost: 1.25, calls: 1 });
-
-		await d.inject({ origin: ORIGIN, asOwner: true, text: "!budget" });
-		await transport.waitForPosts((text) => text.includes("하루 $300.00"));
-		const reply = transport.posts((text) => text.includes("하루 $300.00"))[0]?.content ?? "";
-		expect(reply).toContain(`오늘(${ledgerDay(clock.t, "Asia/Seoul")}) 비용(정가 환산) $13.75`);
-		expect(reply).toContain("턴 $20.00");
-		expect(reply).toContain(`${ORIGIN} $12.50`);
-		expect(reply).toContain("상한까지 $286.25 남았습니다");
 	});
 
 	/** A `message_end` carrying one assistant call's cost, as omp reports it inside a turn. */

@@ -3290,7 +3290,10 @@ export class LaneManager {
 				: this.#patchLand(name, { cleanup: `worktree·브랜치 정리 실패: ${left.join(", ")} — 손으로 지우세요` });
 		if (left.length > 0) log.warn("lane_external_land_cleanup_left", { lane: name, left: left.join(", ") });
 		this.#dropReviewFiles(row ?? lane);
-		if (row !== undefined) await this.#sync(row, "transition");
+		// As on every other landing path: refresh the Outcome card (a `not-done` lane had none; a closed lane's
+		// "머지 대기" card would keep offering 머지/폐기) and record the non-blocking leftovers.
+		if (row !== undefined) await this.#showResult(await this.#sync(row, "transition"), false);
+		if (row !== undefined) await this.#recordFollowups(row);
 	}
 
 	/**

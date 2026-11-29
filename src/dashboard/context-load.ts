@@ -159,7 +159,7 @@ async function loadOf(
 
 /**
  * `section` with a {@link ContextLoad} on own and peer threads that have one. Display only: a thread whose session file
- * cannot be read simply has no bar. The daemon is asked only with `deps.usageLimits` (never in its own `!brief`).
+ * cannot be read simply has no bar. The daemon is asked only with `deps.usageLimits`.
  */
 export async function withContextLoad<T extends { threads: ThreadInfo[] }>(
 	section: T,

@@ -70,8 +70,6 @@ export interface DaemonOptions {
 	herdrRun?: ProcessRunner;
 	/** Test seam for `!restart`: git/systemctl/systemd-run runner, bun lookup and lock-holder check. */
 	restart?: Partial<Pick<RestartLauncherDeps, "run" | "isAlive" | "isExecutable" | "pathEnv" | "repoDir">>;
-	/** Test seam for `!brief`'s chromium capture; default runs the real chromium. */
-	briefingRun?: ProcessRunner;
 	/** Test seam for `#ops` panel `전체 한도` command execution (`dashboard.usageLimits` / `omp usage`). */
 	usageLimitsRun?: ProcessRunner;
 	/** Live `agy` account pool status when `agent: "agy"` uses an account pool. */

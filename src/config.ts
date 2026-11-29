@@ -141,7 +141,6 @@ const ROOT_KEYS = new Set([
 	"coldResumeRotateTokens",
 	"idleKeepResident",
 	"idStart",
-	"skillReviewTurns",
 	"ownerSilenceFallbackMinutes",
 	"peerHopLimit",
 	"peerSilenceAlert",
@@ -161,7 +160,6 @@ const ROOT_KEYS = new Set([
 	"wikiNotes",
 	"hostTools",
 	"dashboard",
-	"briefing",
 	"lanes",
 	"candidates",
 	"timezone",
@@ -235,8 +233,6 @@ export interface JabbuConfig {
 	/** Keeps idle conversation children resident until 50% context, binary change, or pressure (default true). */
 	idleKeepResident?: boolean;
 	idStart?: number; // first daily [TASK]/lane number: bots sharing a records repo or repo split the day (default 1)
-	/** Owner DM turns between background skill reviews; 0 disables. Default 10 (each review costs tokens). */
-	skillReviewTurns?: number;
 	/** Minutes a reversible owner question waits before recommendation goes ahead; 0 disables. Default 30. */
 	ownerSilenceFallbackMinutes?: number;
 	/** Peer input cap per thread: more than `turns` peer messages within `windowMinutes` are dropped. Default 3 per 30. */
@@ -326,7 +322,7 @@ export interface JabbuConfig {
 	 * Read-only status page of `jabbu-pocket dashboard` (a separate process; `--port`/`--bind` override). `bind` must be a
 	 * loopback address; the default is 127.0.0.1. Absent = the command needs `--port`. `herdrWebUrl` is herdr-web-ui's
 	 * address for the agent board's "herdr에서 답하기" links (absent = no link). `opsStatus` is a command printing the
-	 * ops-status JSON for the system view's "호스트 점검" card and a `!brief` line (absent = no card, no command run);
+	 * ops-status JSON for the system view's "호스트 점검" card (absent = no card, no command run);
 	 * `url` links the card head. `usageLimits` lists the commands of the "모델 한도" card (`omp`: argv per provider, `agy`: one argv, `agyAccount`: argv printing the agy account label, `agyAccountsDir`: multi-account dir; absent = no card, no command run). `peerHomes`: other installs on this host (`name` one word, no `:`; `home` absolute)
 	 * whose enabled monitors the monitors view lists read-only beside this install's own.
 	 */
@@ -343,11 +339,6 @@ export interface JabbuConfig {
 	};
 	/** `jabbu-pocket apply` (CLI only). `codeRollback`: code fate when a failed apply's config rollback fails too; see `CodeRollbackMode`. */
 	apply?: { codeRollback?: CodeRollbackMode };
-	/**
-	 * `!brief`: the chromium that draws the picture. `chromium` is a name on PATH or an absolute path
-	 * (default `chromium`). No existence check at load: a missing browser is reported by the briefing's failure line.
-	 */
-	briefing?: { chromium?: string };
 	/**
 	 * Improvement-candidate ledger (`<workspace>/candidates.jsonl`): a problem the self-retro saw on `minDays` distinct
 	 * days within `windowDays` is raised as a #log line (`mode` "log", default) or an owner approval card ("card", at
@@ -753,7 +744,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	const coldResumeRotateTokens = optionalInt(configPath, root, "coldResumeRotateTokens", 0);
 	const idleKeepResident = root.idleKeepResident;
 	if (idleKeepResident !== undefined && typeof idleKeepResident !== "boolean") invalid(configPath, "idleKeepResident");
-	const skillReviewTurns = optionalInt(configPath, root, "skillReviewTurns", 0);
 	const ownerSilenceFallbackMinutes = optionalInt(configPath, root, "ownerSilenceFallbackMinutes", 0);
 	const hostSessionCeiling = optionalInt(configPath, root, "hostSessionCeiling", 0);
 
@@ -1041,16 +1031,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 		}
 	}
 
-	const briefingRaw = root.briefing;
-	let briefing: { chromium?: string } | undefined;
-	if (briefingRaw !== undefined) {
-		const record = asRecord(briefingRaw);
-		if (record === undefined) invalid(configPath, "briefing");
-		for (const key of Object.keys(record)) if (key !== "chromium") invalid(configPath, `briefing.${key}`);
-		const chromium = optionalString(configPath, record, "chromium", "briefing.chromium");
-		briefing = chromium === undefined ? {} : { chromium };
-	}
-
 	const applyRaw = root.apply;
 	let apply: NonNullable<JabbuConfig["apply"]> | undefined;
 	if (applyRaw !== undefined) {
@@ -1138,7 +1118,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	if (ompConfigOverlay !== undefined) config.ompConfigOverlay = ompConfigOverlay;
 	if (sessionRetentionDays !== undefined) config.sessionRetentionDays = sessionRetentionDays;
 	if (offsite !== undefined) config.offsite = offsite;
-	const plain = { maxBundleBytes, idleTimeoutMinutes, idleKeepResident, idStart, skillReviewTurns, hostSessionCeiling };
+	const plain = { maxBundleBytes, idleTimeoutMinutes, idleKeepResident, idStart, hostSessionCeiling };
 	for (const [key, value] of Object.entries(plain)) if (value !== undefined) Object.assign(config, { [key]: value });
 	if (coldResumeRotateTokens !== undefined) config.coldResumeRotateTokens = coldResumeRotateTokens;
 	if (ownerSilenceFallbackMinutes !== undefined) config.ownerSilenceFallbackMinutes = ownerSilenceFallbackMinutes;
@@ -1151,7 +1131,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	if (recallEnabled !== undefined) config.recallEnabled = recallEnabled;
 	if (hostTools !== undefined) config.hostTools = hostTools;
 	if (wikiNotes !== undefined) config.wikiNotes = wikiNotes;
-	if (briefing !== undefined) config.briefing = briefing;
 	if (candidates !== undefined) config.candidates = candidates;
 	if (apply !== undefined) config.apply = apply;
 	if (dashboard !== undefined) {

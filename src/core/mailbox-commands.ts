@@ -1,16 +1,14 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { errorFields } from "../channel/text";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { type OmpCompactResult, OmpDriverError } from "../omp/driver";
 import type { InboundRow } from "../store/db-rows";
 /** Injected so tests use `FakeOmpDriver`; production builds an `RpcOmpDriver` for (origin, sessionDir). */
 import { chargeSessionWindow } from "./mailbox-cost";
-import { briefingReason, pickOption } from "./mailbox-helpers";
-import { failedNotice } from "./mailbox-notices";
+import { pickOption } from "./mailbox-helpers";
 import { UNCERTAIN_REASON_TEXT } from "./mailbox-sending";
 import { fastCommand, usageResetCommand } from "./mailbox-settings";
-import { MAX_LISTED, type MailboxDeps, type MailboxHost, minutes, preview } from "./mailbox-types";
+import { MAX_LISTED, type MailboxHost, minutes, preview } from "./mailbox-types";
 import { platformOfThreadRef } from "./normalize";
 import { listSavedSessions, pickSession } from "./sessions";
 import { COMMAND_TEXT, type ParsedCommand, parseCommand, RESTART_DRAINING_TEXT, RESTART_REFUSED_TEXT } from "./types";
@@ -32,13 +30,6 @@ export async function commandReply(
 		case "distill":
 			if (host.deps.distillProvider === undefined) return "스킬 리뷰가 연결되지 않았습니다";
 			return await host.deps.distillProvider(host.deps.originKey);
-		case "budget":
-			if (host.deps.budgetProvider === undefined) return "비용 장부가 연결되지 않았습니다";
-			return await host.deps.budgetProvider();
-		case "btw":
-			// A question with a turn and capable driver ran in #runCommand; idle turns reach here as plain prompts.
-			if (arg !== "") return "이 대화의 에이전트는 곁질문을 지원하지 않습니다.";
-			return "사용법: `!btw <질문>` — 진행 중인 작업에 끼워 넣지 않고 그 질문에만 바로 답합니다. 작업 중이 아니면 일반 메시지로 보냅니다.";
 		case "queue":
 			return await queueCommand(host, arg, opRef);
 		case "followup":
@@ -62,8 +53,6 @@ export async function commandReply(
 			return await resumeCommand(host, arg, threadRef);
 		case "new":
 			throw new Error("unreachable: /new is handled by #newEpoch");
-		case "brief":
-			throw new Error("unreachable: brief is handled by #startBrief");
 		case "stop":
 			throw new Error("unreachable: stop is handled by #stopTurn");
 		case "restart":
@@ -305,74 +294,4 @@ export function resolveUncertain(
 	host.requestRedrain();
 	log.info("queue_uncertain_retried", { origin: originKey, id: picked.platformMessageId, number: Number(number) });
 	return `🔁 전달 불확실 ${number}번을 다시 보냅니다: ${shown}\n이미 처리됐다면 답이 두 번 나올 수 있습니다.`;
-}
-
-/** Records a side question's outcome off the serial chain (`#serial`/`#background`); store writes are synchronous. */
-export function askBtw(
-	deps: MailboxDeps,
-	pending: Promise<string>,
-	messageId: string,
-	opRef: string,
-	threadRef: string,
-): void {
-	const { store, originKey, log } = deps;
-	// `/new` discards the dispatched rows, this question included: nothing of the old epoch is delivered.
-	const discarded = (): boolean => store.getInbound(messageId)?.state === "discarded";
-	pending
-		.then(
-			(answer) => {
-				if (discarded()) return;
-				store.recordAnswer({ originKey, opRef, threadRef, parts: [`💬 곁질문: ${answer}`] });
-			},
-			(error: unknown) => {
-				const reason = error instanceof OmpDriverError ? error.message : String(error);
-				log.error("command_failed", { origin: originKey, command: "btw", ...errorFields(error) });
-				if (discarded()) return;
-				store.recordTurnFailure({ originKey, opRef, threadRef, notice: failedNotice(`btw: ${reason}`) });
-			},
-		)
-		.catch((error: unknown) => {
-			log.error("btw_settle_failed", { origin: originKey, opRef, ...errorFields(error) });
-		});
-}
-
-/** `!brief`: renders the origin's one-page status PNG and uploads it off the serial chain. */
-export function startBrief(deps: MailboxDeps, platformMessageId: string, opRef: string, threadRef: string): void {
-	const { store, originKey, log } = deps;
-	const provider = deps.briefingProvider;
-	if (provider === undefined) {
-		store.recordAnswer({
-			originKey,
-			opRef,
-			threadRef,
-			parts: ["브리핑 이미지를 만들지 못했습니다: 브리핑이 연결되지 않았습니다"],
-		});
-		return;
-	}
-	const startedAt = Date.now();
-	// Like `askBtw`: a `!new` during the render discards this row. The provider gets the same check and skips the
-	// upload when it fires, so nothing of the old epoch is delivered; the guard below only settles the row.
-	const discarded = (): boolean => store.getInbound(platformMessageId)?.state === "discarded";
-	provider(originKey, threadRef, discarded)
-		.then(
-			() => {
-				if (discarded()) return;
-				store.discard(platformMessageId, opRef);
-				log.info("briefing_rendered", { origin: originKey, ms: Date.now() - startedAt });
-			},
-			(error: unknown) => {
-				const reason = briefingReason(error);
-				log.warn("briefing_failed", { origin: originKey, error: reason });
-				if (discarded()) return;
-				store.recordAnswer({
-					originKey,
-					opRef,
-					threadRef,
-					parts: [`브리핑 이미지를 만들지 못했습니다: ${reason}`],
-				});
-			},
-		)
-		.catch((error: unknown) => {
-			log.error("briefing_settle_failed", { origin: originKey, opRef, ...errorFields(error) });
-		});
 }

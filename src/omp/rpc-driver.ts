@@ -18,7 +18,6 @@ import {
 } from "./driver";
 import { buildChildEnv } from "./env";
 import {
-	type BtwRecord,
 	OmpRpcClient,
 	type PromptResultFrame,
 	type RpcChild,
@@ -28,9 +27,6 @@ import {
 import { contextOf, listen, runFailure, type TurnEnd, toDriverError } from "./rpc-helpers";
 import { ExtensionUiTap } from "./rpc-ui-tap";
 import { checkOmpRuntime } from "./runtime-check";
-
-/** How long a side question may take, counted from the `btw` command. */
-export const BTW_TIMEOUT_MS = 120_000;
 
 /**
  * Longest silence (no omp event) a turn waits after a `prompt_result` with `sessionSettled:false` before it ends
@@ -82,8 +78,6 @@ export interface RpcOmpDriverOptions {
 	 * the child stays headless `rpc` and every dialog is cancelled at once.
 	 */
 	answerDialog?: OmpDialogAnswerer;
-	/** Side question deadline (tests); default `BTW_TIMEOUT_MS`. */
-	btwTimeoutMs?: number;
 	/** Silence cap of the wait for an unsettled session's runs; default `TAIL_WAIT_MS`. */
 	tailWaitMs?: number;
 	/** `get_state` interval during that wait; default `TAIL_POLL_MS`. */
@@ -190,7 +184,8 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		if (options.thinking) args.push("--thinking", options.thinking);
 		args.push(...(options.extraArgs ?? []));
 
-		this.#stopping = false;
+		// No `#stopping = false` here: start() already cleared it, and a stop() issued while the runtime check above
+		// awaited must survive — re-clearing it would report the deliberate teardown as an unexpected exit.
 		this.#exited = false;
 		const client: OmpRpcClient = new OmpRpcClient({
 			executable: options.ompExecutable,
@@ -319,6 +314,9 @@ export class RpcOmpDriver implements OmpSessionDriver {
 
 	/** The final of `opRef` now, or on admission when `prompt()` has not resolved yet. */
 	#endTurn(opRef: string, end: TurnEnd): void {
+		// A second result for a tailed turn ends it: the wait's purpose is gone, so it ends with the turn instead of
+		// polling on and emitting a late `tail_wait_end` for a turn that already ended.
+		if (this.#tail?.opRef === opRef) this.#clearTail();
 		const deliver = () => void this.#finalize(opRef, end);
 		if (this.#admitted.has(opRef)) deliver();
 		else if (this.#prompting > 0) this.#early.set(opRef, deliver);
@@ -564,56 +562,6 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	leafId = (): Promise<string | null> => leafIdViaCursor((since) => this.entriesSince(since), this.#leafCursor);
 
 	entriesSince = (since?: string): Promise<OmpEntries> => this.#call((c) => c.getEntries(since));
-
-	/**
-	 * One side question (`btw`): subscribes to `btw_record` first, then asks. omp writes the `running` frame before the
-	 * command's response, so frames seen before the id is known are kept and matched once it is; only a non-running
-	 * record of that id settles. A deadline (from the command) cancels the question — by id when known, else whatever
-	 * is running or starting.
-	 */
-	async btw(question: string): Promise<string> {
-		const client = this.#require();
-		const done = Promise.withResolvers<string>();
-		let id: string | undefined;
-		const early: BtwRecord[] = [];
-		const settle = (record: BtwRecord): void => {
-			if (record.id !== id || record.status === "running") return;
-			if (record.status === "complete") {
-				done.resolve(record.answer.trim() || "(빈 답)");
-				return;
-			}
-			const reason = record.error === undefined ? record.status : `${record.status}: ${record.error}`;
-			done.reject(new OmpDriverError("rpc_error", `btw ${reason}`));
-		};
-		const off = client.onBtwRecord((record) => (id === undefined ? early.push(record) : settle(record)));
-		// Once the response is in, no pending request would reject this wait when the child dies: the exit does.
-		const offExit = this.onExit(() => done.reject(new OmpDriverError("rpc_error", "btw: omp exited")));
-		const timer = setTimeout(() => {
-			done.reject(new OmpDriverError("rpc_error", "btw timeout"));
-			// Best effort: the caller already gets the timeout, and a cancel that fails leaves nothing to undo here.
-			void (id === undefined ? client.cancelBtw() : client.cancelBtw(id)).catch(() => undefined);
-		}, this.#options.btwTimeoutMs ?? BTW_TIMEOUT_MS);
-		client.btw(question).then(
-			(record) => {
-				// An exception here would reject nothing and reach the process as an unhandled rejection.
-				try {
-					if (typeof record?.id !== "string") throw new OmpDriverError("rpc_error", "btw answered without a record");
-					id = record.id;
-					for (const seen of early) settle(seen);
-				} catch (error) {
-					done.reject(toDriverError(error));
-				}
-			},
-			(error: unknown) => done.reject(toDriverError(error)),
-		);
-		try {
-			return await done.promise;
-		} finally {
-			clearTimeout(timer);
-			off();
-			offExit();
-		}
-	}
 
 	onFinal = (fn: (final: OmpFinal) => void): (() => void) => listen(this.#finalListeners, fn);
 

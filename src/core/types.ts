@@ -28,15 +28,12 @@ export type CommandKind =
 	| "usage"
 	| "usage-reset"
 	| "distill"
-	| "btw"
-	| "budget"
-	| "brief"
 	| "stop"
 	| "restart";
 
 /**
  * Canonical `/<kind>-jabbu` text form of each command kind. Discord no longer registers or receives slash commands —
- * owners type `!<kind>` as plain text (plus `COMMAND_ALIAS`), while `parseCommand` still recognizes `/<kind>-jabbu`
+ * owners type `!<kind>` as plain text, while `parseCommand` still recognizes `/<kind>-jabbu`
  * for internal/compat callers and tests.
  */
 export const COMMAND_TEXT: Record<CommandKind, string> = {
@@ -52,18 +49,9 @@ export const COMMAND_TEXT: Record<CommandKind, string> = {
 	usage: "/usage-jabbu",
 	"usage-reset": "/usage-reset-jabbu",
 	distill: "/distill-jabbu",
-	btw: "/btw-jabbu",
-	budget: "/budget-jabbu",
-	brief: "/brief-jabbu",
 	stop: "/stop-jabbu",
 	restart: "/restart-jabbu",
 };
-
-/**
- * The one extra word a kind answers to besides its `!<kind>` form. `!브리핑` is how the owner asks for the picture when
- * typing Korean; no other kind gets an alias, so the command set stays one list (`COMMAND_TEXT`).
- */
-export const COMMAND_ALIAS: Readonly<Partial<Record<CommandKind, string>>> = { brief: "!브리핑" };
 
 /** First half of a peer failure notice (`failedNotice`): a peer turn opened by it never mentions back, and it is no recorded `peer_calls` call. */
 export const PEER_FAILURE_MARK = "응답 실패(";
@@ -83,32 +71,9 @@ export function isHomeCommand(text: string): boolean {
 	return text.trim() === HOME_COMMAND;
 }
 
-/**
- * `!용도 <글>` sets the purpose memo of the channel (or, typed inside a thread, of that thread), `!용도` shows it,
- * `!용도 지우기` clears it. Typed text only, like `!home`; a memo is background for new turns, never an instruction, and
- * answered without a model turn.
- */
-export const PURPOSE_COMMAND = "!용도";
-export const PURPOSE_CLEAR_ARG = "지우기";
-export const PURPOSE_MAX_CHARS = 500;
-
-/** The argument of a `!용도` message (`""` when bare); undefined when the text is no such command. */
-export function parsePurposeCommand(text: string): { arg: string } | undefined {
-	const match = /^!용도(?:\s+([\s\S]*))?$/.exec(text.trim());
-	return match ? { arg: (match[1] ?? "").trim() } : undefined;
-}
-
-/** Why `memo` cannot be stored as a purpose memo; null when it can (one line of 1..500 chars, no control characters). */
-export function purposeMemoError(memo: string): string | null {
-	if (memo === "" || [...memo].length > PURPOSE_MAX_CHARS) {
-		return `⚠️ 용도 메모는 1~${PURPOSE_MAX_CHARS}자여야 합니다.`;
-	}
-	return /\p{Cc}/u.test(memo) ? "⚠️ 용도 메모는 제어문자 없이 한 줄로 적어 주세요." : null;
-}
-
 /** Kinds that take an argument after the command word; the others only count when they are the whole message. */
 export const TAKES_ARG: ReadonlySet<CommandKind> = new Set(
-	"model thinking fast compact resume queue followup btw usage-reset".split(" ") as CommandKind[],
+	"model thinking fast compact resume queue followup usage-reset".split(" ") as CommandKind[],
 );
 
 export interface ParsedCommand {
@@ -128,7 +93,7 @@ export function parseCommand(text: string): ParsedCommand | undefined {
 	const word = match[1] ?? "";
 	const arg = (match[2] ?? "").trim();
 	for (const kind of Object.keys(COMMAND_TEXT) as CommandKind[]) {
-		if (word !== COMMAND_TEXT[kind] && word !== `!${kind}` && word !== COMMAND_ALIAS[kind]) continue;
+		if (word !== COMMAND_TEXT[kind] && word !== `!${kind}`) continue;
 		if (arg !== "" && !TAKES_ARG.has(kind)) return undefined;
 		return { kind, arg };
 	}
@@ -136,12 +101,11 @@ export function parseCommand(text: string): ParsedCommand | undefined {
 }
 
 /**
- * Text omp receives for a ledger row: the argument of a `followup` command or of a `btw` that started a turn (no turn
- * was running), the message itself otherwise.
+ * Text omp receives for a ledger row: the argument of a `followup` command, the message itself otherwise.
  */
 export function promptTextOf(text: string): string {
 	const command = parseCommand(text);
-	return command?.kind === "followup" || command?.kind === "btw" ? command.arg : text;
+	return command?.kind === "followup" ? command.arg : text;
 }
 
 /** Where the request itself starts in a turn prompt that carries context blocks (thread context, recall). */

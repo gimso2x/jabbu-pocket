@@ -12,7 +12,7 @@ import {
 	platformOfConversationId,
 } from "../core/origin-key";
 import { previewLine } from "../core/preview-line";
-import { COMMAND_OP_REF, parseCommand, parsePurposeCommand } from "../core/types";
+import { COMMAND_OP_REF, parseCommand } from "../core/types";
 import type { LaneReservation, ReservationState } from "../lanes/reservations";
 import {
 	assertLaneTransition,
@@ -91,8 +91,9 @@ import {
 } from "./transitions";
 import { WEB_MESSAGES_DELIVERY_KEY_INDEX_DDL, WebMessageStore } from "./web-messages";
 
-/** Schema 13: tables of removed features that nothing reads or writes; `dropRemovedTables` drops them on open. */
+/** Schema 13/15: tables of removed features that nothing reads or writes; `dropRemovedTables` drops them on open. */
 const DROPPED_AT_13 = ["thread_mutes", "turn_feedback", "discord_board_posts", "delivery_posts", "turn_snapshots"];
+const DROPPED_AT_15 = ["conversation_purposes"];
 
 /** Words a placeholder answer uses when omp returned no text (mailbox writes it); a monitor treats it as a failure. */
 const EMPTY_ANSWER = "(응답 없음)";
@@ -861,7 +862,7 @@ export class Store {
 		for (const row of rows) {
 			const bookkeeping =
 				row.kind === "inbound"
-					? parseCommand(row.text) !== undefined || parsePurposeCommand(row.text) !== undefined
+					? parseCommand(row.text) !== undefined
 					: (row.op_ref !== null && COMMAND_OP_REF.test(row.op_ref)) ||
 						row.text.startsWith(STEER_NOTICE_HEAD) ||
 						failureNoticeBody(row.text);
@@ -1123,28 +1124,6 @@ export class Store {
 				 set_at = excluded.set_at`,
 			)
 			.run(home.platform, home.conversationId, this.clock.now());
-	}
-
-	/** `!용도`: the purpose memo of a channel (`<platform>:<conversationId>`) or thread (`<platform>:<threadRef>`). */
-	setPurpose(scopeKey: string, text: string): void {
-		this.db
-			.query(
-				`INSERT INTO conversation_purposes (scope_key, text, updated_at) VALUES (?, ?, ?)
-				 ON CONFLICT(scope_key) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at`,
-			)
-			.run(scopeKey, text, this.clock.now());
-	}
-
-	getPurpose(scopeKey: string): string | undefined {
-		const row = this.db.query("SELECT text FROM conversation_purposes WHERE scope_key = ?").get(scopeKey) as {
-			text: string;
-		} | null;
-		return row?.text;
-	}
-
-	/** True when a memo existed. */
-	clearPurpose(scopeKey: string): boolean {
-		return this.db.query("DELETE FROM conversation_purposes WHERE scope_key = ?").run(scopeKey).changes > 0;
 	}
 
 	/**
@@ -2195,7 +2174,7 @@ export class Store {
 		if (!columnsOf(this.db, "web_messages").includes("delivery_key"))
 			this.db.run("ALTER TABLE web_messages ADD COLUMN delivery_key TEXT");
 		this.db.run(WEB_MESSAGES_DELIVERY_KEY_INDEX_DDL);
-		dropRemovedTables(this.db, DROPPED_AT_13);
+		dropRemovedTables(this.db, [...DROPPED_AT_13, ...DROPPED_AT_15]);
 		this.db.run("UPDATE inbound SET thread_ref = platform_message_id WHERE thread_ref IS NULL");
 		this.db.run(INBOUND_THREAD_INDEX_DDL);
 		migrateInbound(this.db);
@@ -2375,6 +2354,7 @@ export function openDeliveryLedger(path: string, clock?: StoreClock): DeliveryLe
 	const db = new Database(path, { create: false, strict: true });
 	try {
 		checkSchemaVersion(db);
+		db.run("PRAGMA synchronous = NORMAL"); // matches daemon Store (WAL): avoids FULL per-commit fsync stalls on slow disks
 		db.run("PRAGMA busy_timeout = 30000"); // owner CLI: a daemon busy on a slow disk (WSL2) can hold it past 5s
 	} catch (error) {
 		db.close();

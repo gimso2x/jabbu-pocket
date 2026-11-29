@@ -2476,6 +2476,41 @@ describe("a not-done lane merged into the base branch outside the lane", () => {
 		h.close();
 	});
 
+	test("(A) fast-forward merge of the claim: the Outcome card is refreshed and the leftovers reach followups.jsonl", async () => {
+		const { repo } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		const started = await h.manager.start({ title: "outside", cwd: repo, channel: CHANNEL, acceptance: [CHECK_A] });
+		await h.settle();
+		const sha = commitIn(started.cwd, "b.txt");
+		const text = await h.manager.claimDone(started.originKey, {
+			repo: started.cwd,
+			commit: sha,
+			summary: "b.txt",
+			leftovers: [{ text: "문서 정리", blocking: false }],
+		});
+		await h.settle();
+		expect(text).toContain("[not-done]");
+		const lane = requireLane(h, started.name);
+		expect(lane.meta.leftovers).toHaveLength(1);
+		git(repo, "merge", "-q", "--ff-only", lane.meta.branch ?? "");
+		await tick(h);
+		expectLandedOutside(h, lane, sha);
+		// The close had no Outcome card (not-done never posts one): the landed close posts the result card.
+		const cardTs = requireLane(h, lane.name).meta.land?.cardTs;
+		expect(cardTs).toBeDefined();
+		expect(shownNow(h.transport, cardTs ?? "").text).toContain("✅ 머지 완료");
+		const file = join(home.dir, "followups.jsonl");
+		const lines = existsSync(file)
+			? readFileSync(file, "utf8")
+					.split("\n")
+					.filter((line) => line !== "")
+			: [];
+		expect(lines).toHaveLength(1);
+		expect(JSON.parse(lines[0] ?? "{}")).toMatchObject({ laneId: lane.meta.laneId, sha, text: "문서 정리" });
+		expect(h.transport.posts().some((post) => post.content === "후속 1건을 장부에 남김")).toBe(true);
+		h.close();
+	});
+
 	test("working and paused lanes, and a not-done lane without a claim, stay as they are", async () => {
 		const repo = makeRepo(repos);
 		const h = laneHarness(home.dir);
