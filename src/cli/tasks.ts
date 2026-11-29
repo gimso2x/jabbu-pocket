@@ -53,7 +53,12 @@ export async function tasksCommand(
 ): Promise<number> {
 	const [sub, ...rest] = args;
 	if (!TASK_SUBS.includes(sub ?? "")) {
-		process.stderr.write(`usage: jabbu-pocket tasks <${TASK_SUBS.join("|")}>\n${TASKS_USAGE}`);
+		// No subcommand is a usage error; an unknown one is a one-line usage error like every other command.
+		process.stderr.write(
+			sub === undefined
+				? `usage: jabbu-pocket tasks <${TASK_SUBS.join("|")}>\n${TASKS_USAGE}`
+				: `tasks: unknown subcommand ${sub} (jabbu-pocket --help)\n`,
+		);
 		return 2;
 	}
 	const { values, positionals } = parseArgs({
