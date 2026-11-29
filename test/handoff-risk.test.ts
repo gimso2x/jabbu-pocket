@@ -934,3 +934,28 @@ describe("scanHandoffBrief: ANSI-C quoting, quote splicing, escaped slash, and s
 		}
 	});
 });
+
+describe("r25 F7: relative rm -rf in the bot home", () => {
+	const verdict = (brief: string) => scanHandoffBrief(brief).verdict;
+
+	test("rm -rf . / * / .. after cd into the bot home is high_risk via rm_rf_absolute", () => {
+		for (const brief of [
+			"cd ~/.jabbu\nrm -rf .",
+			"cd ~/.jabbu\nrm -rf *",
+			"cd ~/.jabbu\nrm -rf ./",
+			"cd ~/.jabbu\nrm -rf ..",
+			"cd ~/.jabbu && rm -rf .",
+			"cd ~/.jabbu; rm -rf *",
+		]) {
+			const scan = scanHandoffBrief(brief);
+			expect({ brief, verdict: scan.verdict }).toEqual({ brief, verdict: "high_risk" });
+			expect(scan.findings).toContainEqual(expect.objectContaining({ rule: "rm_rf_absolute", severity: "high_risk" }));
+		}
+	});
+
+	test("a relative rm -rf with unknown cwd, or outside the bot home, stays clear", () => {
+		for (const brief of ["rm -rf node_modules", "rm -rf .", "cd /tmp\nrm -rf .", "cd /tmp\nrm -rf *"]) {
+			expect({ brief, verdict: verdict(brief) }).toEqual({ brief, verdict: "clear" });
+		}
+	});
+});
