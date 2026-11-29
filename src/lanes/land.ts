@@ -19,10 +19,9 @@ import { defaultGit, type GitResult, type GitRunner, gitRunner } from "./verify"
 import { DEFAULT_LANE_RISK } from "./worktree";
 
 /**
- * Landing a closed work lane: fixed-sha fast-forward of the base branch, one push, then the lane's worktree and
- * branch go. The core does it with git itself (no model in between); what needs judgement — a base branch that moved
- * ahead — is handed back to the lane as `not-ff`. Every step can be repeated: a landing cut off anywhere is run again
- * from the top and neither merges nor pushes twice.
+ * Landing a closed work lane: fixed-sha fast-forward of the base branch, one push, then the lane's worktree and branch
+ * go. The core does it with git itself (no model in between); a base branch that moved ahead comes back as `not-ff`.
+ * Every step can be repeated: a landing cut off anywhere is run again from the top and never merges or pushes twice.
  */
 
 const PUSH_TIMEOUT_MS = 120_000; // a push to a remote may take far longer than a local query
@@ -372,11 +371,12 @@ async function abortRebase(
 		const ref = await git(["-C", worktree, "symbolic-ref", "-q", "HEAD"]);
 		const head = await git(["-C", worktree, "rev-parse", "HEAD"]);
 		const status = await statusOf(git, worktree);
+		// statusOf marks hidden edits (assume-unchanged/skip-worktree); those predate the rebase, so they are fine.
 		const restored =
 			ref.stdout.trim() === `refs/heads/${branch}` &&
 			head.stdout.trim() === oldSha &&
 			"dirty" in status &&
-			status.dirty.length === 0;
+			status.dirty.every((line) => line.endsWith(" (status가 숨긴 변경)"));
 		return restored ? undefined : `rebase --abort: ${aborted}`;
 	} catch {
 		return `rebase --abort: ${aborted}`;
