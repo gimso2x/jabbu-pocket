@@ -154,7 +154,7 @@ export function checkUploadable(
 	} catch {
 		throw new Error(`file not found: ${absolute}`);
 	}
-	const forbidden = protectedDirs(deps.homeDir, userHome, deps.extraForbiddenPaths?.() ?? []);
+	const forbidden = protectedDirs(deps.homeDir, userHome, deps.extraForbiddenPaths?.() ?? [], deps.workspaceDir);
 	if (forbidden.some((dir) => isInside(real, dir))) throw new Error("upload refused: path is in a protected directory");
 	const stat = statSync(real);
 	if (!stat.isFile()) throw new Error("upload refused: not a regular file");
