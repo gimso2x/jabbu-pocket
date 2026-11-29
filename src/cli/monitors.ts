@@ -17,6 +17,7 @@ import { MonitorSpecError, mergeMonitorSpec, parseMonitorSpec } from "../monitor
 import { readFreeze } from "../ops/freeze";
 import { formatLocal, hostTimezone } from "../time";
 import { applyPortableMonitors, exportPortableMonitors, monitorsLedger } from "./monitors-ledger";
+import { subcommandError } from "./sub-error";
 
 export const MONITORS_USAGE = `  monitors add --json <spec>     create a monitor ({name, trigger (cron|at|script; a cron with command [+timeoutMs] runs that script per slot and needs deliver "verbatim"), instruction, overlap?, enabled?, channel?, copyChannel?, model?, thinking?, deliver?, procedureFiles? (<=5 files in the workspace or scripts dir, re-read on every fire)}
   monitors list [--json]         monitors with effective time zone and next fire
@@ -135,8 +136,7 @@ export async function monitorsCommand(args: string[], homeDir: string): Promise<
 	const [sub, ...rest] = args;
 	const scriptsRoot = join(homeDir, "scripts");
 	const config = configOf(homeDir);
-	// The sweep runs script checks with cwd = config.workspaceDir (monitors/scheduler.ts); `test` must verify the same
-	// conditions, so a home without a usable config falls back to the home itself.
+	// The sweep runs script checks with cwd = config.workspaceDir (monitors/scheduler.ts); `test` verifies the same, so a home without a usable config uses the home itself.
 	const workspaceDir = config?.workspaceDir ?? homeDir;
 	const ctx = {
 		scriptsRoot,
@@ -145,12 +145,7 @@ export async function monitorsCommand(args: string[], homeDir: string): Promise<
 		defaultTimezone: config?.timezone ?? hostTimezone(),
 	};
 	if (!["export", "apply", "add", "list", "show", "update", "remove", "test"].includes(sub ?? "")) {
-		// No subcommand is a usage error; an unknown one is a one-line usage error like every other command.
-		process.stderr.write(
-			sub === undefined
-				? `usage: jabbu-pocket monitors <subcommand>\n${MONITORS_USAGE}`
-				: `monitors: unknown subcommand ${sub} (jabbu-pocket --help)\n`,
-		);
+		process.stderr.write(subcommandError("monitors", sub, "<subcommand>", MONITORS_USAGE));
 		return 2;
 	}
 	// The ledger file is created on open, which fails with a raw SQLite error when the directory is not there.
