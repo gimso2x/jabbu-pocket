@@ -50,7 +50,7 @@ const edits = (match: (call: Edit) => boolean = () => true): Edit[] =>
 	h.transport.calls.filter((call): call is Edit => call.method === "editMessage" && match(call));
 const roots = () => creates((call) => call.channelId === CHANNEL && (call.content ?? "").startsWith("🔄 "));
 const threadsOpened = () => h.transport.calls.filter((call) => call.method === "startThread");
-const archives = () => h.transport.calls.filter((call) => call.method === "archiveThread");
+const archives = () => h.transport.calls.filter((call) => call.method === "patchChannel" && call.archived === true);
 
 const borrowStart = (title: string, extra: { workflow?: unknown } = {}) =>
 	h.manager.start({

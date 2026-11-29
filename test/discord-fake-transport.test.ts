@@ -103,6 +103,7 @@ describe("FakeDiscordTransport contract", () => {
 			type: 11,
 			parentId: CHANNEL,
 			guildId: "333333333333333333",
+			name: "t",
 		});
 		expect(await fake.getChannel(CHANNEL)).toEqual({ id: CHANNEL, type: 0, guildId: "333333333333333333" });
 	});

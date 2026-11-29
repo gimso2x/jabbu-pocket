@@ -170,6 +170,8 @@ describe("AC-4: 작업: written at a channel root", () => {
 		expect(lane?.threadRef).toBe(`${CH}:${sf(9101)}`);
 		expect(lane?.meta.borrowedThread).toBe(true);
 		expect(transport.posts((text) => text.startsWith("🔄 루트에서"))).toEqual([]);
+		// A borrowed thread is the conversation's: the hub never renames it.
+		expect(transport.calls.some((call) => call.method === "patchChannel" && call.name !== undefined)).toBe(false);
 		expect(transport.calls.filter((call) => call.method === "startThread")).toHaveLength(1);
 		const answer = transport.posts((text) => text.includes("이 스레드에서 레인"))[0];
 		expect(answer?.channelId).toBe(sf(9101));

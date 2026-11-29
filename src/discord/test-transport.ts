@@ -77,8 +77,8 @@ export class FileFakeDiscordTransport implements DiscordTransport {
 		return { id: args.messageId };
 	}
 
-	async archiveThread(args: { threadId: string }): Promise<void> {
-		this.#log({ method: "archiveThread", ...args });
+	async patchChannel(args: { channelId: string; name?: string; archived?: boolean }): Promise<void> {
+		this.#log({ method: "patchChannel", ...args });
 	}
 
 	async pinMessage(args: MessageTarget): Promise<void> {

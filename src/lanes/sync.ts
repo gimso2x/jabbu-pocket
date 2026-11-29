@@ -80,8 +80,21 @@ export async function syncLane(
 	const statusButtons: readonly ActionButton[] =
 		closed || attached ? [] : [paused ? resumeButton(name) : pauseButton(name)];
 	const patch: Partial<LaneMeta> = {};
+	const port = channels.portFor(channel);
+	// The thread name carries the lane's state word, read fresh each time (the port skips a name that is already right).
+	// A borrowed thread is the conversation's: it keeps its name.
+	const word = lane.status === "working" ? "working" : lane.status === "closed" ? "done" : "waiting";
+	if (lane.meta.borrowedThread !== true && port.setThreadStatus !== undefined) {
+		try {
+			await port.setThreadStatus(
+				{ platform: port.platform, conversationId: channel, messageId: rootTs, threadId: rootTs },
+				word,
+			);
+		} catch (error) {
+			log.warn("lane_thread_status_failed", { lane: name, error: String(error) });
+		}
+	}
 	try {
-		const port = channels.portFor(channel);
 		// A borrowed thread's first message is the owner's: there is no root to draw, only the status.
 		if (lane.meta.borrowedThread !== true && lane.meta.renderedRoot !== rootText) {
 			await port.edit({ platform: port.platform, conversationId: channel, messageId: rootTs }, { text: rootText });

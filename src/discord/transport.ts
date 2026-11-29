@@ -239,8 +239,8 @@ export interface DiscordTransport {
 	removeReaction(args: ReactionArgs): Promise<void>;
 	/** Thread from a message; Discord gives the thread the message's id. */
 	startThread(args: StartThreadArgs): Promise<{ id: string }>;
-	/** Archives a thread (`PATCH /channels/{threadId}` with `archived: true`); a new message in it reopens it. */
-	archiveThread(args: { threadId: string }): Promise<void>;
+	/** `PATCH /channels/{id}`: a new name, an archived state, or both (a new message reopens an archived thread). */
+	patchChannel(args: { channelId: string; name?: string; archived?: boolean }): Promise<void>;
 	pinMessage(args: MessageTarget): Promise<void>;
 	getChannel(channelId: string): Promise<DiscordChannelInfo>;
 	/** Oldest-first page of a channel's messages after the watermark (missed-message backfill). */
