@@ -148,6 +148,12 @@ export function quotaCommand(args: string[], homeDir: string, now: () => number 
 			process.stderr.write(`quota clear: invalid provider ${rawProvider}\n${QUOTA_USAGE}`);
 			return 2;
 		}
+		// `clear` is the destructive half of the pair: like `lift`, refuse a home that was never initialized
+		// instead of reporting a successful clear of nothing.
+		if (!existsSync(homeDir)) {
+			process.stderr.write(`quota clear: home directory does not exist: ${homeDir}\n`);
+			return 1;
+		}
 		const provider = rawProvider === undefined ? undefined : rawProvider.toLowerCase();
 		const count = clearQuotaLift(homeDir, provider);
 		process.stdout.write(`quota_cleared provider=${provider ?? "*"} count=${count}\n`);
