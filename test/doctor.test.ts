@@ -12,7 +12,7 @@ import { readVersion } from "../src/daemon/tools";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { runBounded } from "./helpers/bounded-child";
 import { OFFLINE_DOCTOR } from "./helpers/doctor-network";
-import { makeRepo } from "./helpers/git-fixtures";
+import { git, makeRepo } from "./helpers/git-fixtures";
 
 let home: TestHome;
 let lines: string[];
@@ -747,4 +747,65 @@ describe("doctor: config repos in a full run", () => {
 			`fail config repo: ${fake} is not a readable git repository (check taskAutoLand.repos)`,
 		]);
 	}, 60_000);
+});
+
+describe("doctor: records backup", () => {
+	const repos: string[] = [];
+	afterEach(() => {
+		for (const dir of repos.splice(0)) rmSync(dir, { recursive: true, force: true });
+	});
+
+	function writeRecordsRepo(repo: string | undefined): void {
+		const configPath = join(home.dir, "config.json");
+		const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+		if (repo === undefined) delete config.recordsRepo;
+		else config.recordsRepo = repo;
+		writeFileSync(configPath, JSON.stringify(config, null, 2));
+	}
+
+	async function doctorRecords(): Promise<{ code: number; records: string[] }> {
+		const out: string[] = [];
+		const code = await runDoctor(home.dir, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
+		return { code, records: out.filter((line) => line.startsWith("warn records:")) };
+	}
+
+	test("a recordsRepo with no remote outside the bundle warns, and never changes the exit code", async () => {
+		const before = (await doctorRecords()).code;
+		const repo = makeRepo(repos);
+		writeRecordsRepo(repo);
+		const { code, records } = await doctorRecords();
+		expect(code).toBe(before);
+		expect(records).toEqual([
+			`warn records: ${repo} has no git remote and is not in the daily bundle (task records are only committed locally: add a remote, or move recordsRepo under workspace/ or sessions/)`,
+		]);
+	});
+
+	test("a remote silences the warning", async () => {
+		const repo = makeRepo(repos);
+		git(repo, "remote", "add", "origin", "https://example.invalid/records.git");
+		writeRecordsRepo(repo);
+		expect((await doctorRecords()).records).toEqual([]);
+	});
+
+	test("a recordsRepo under workspace/ is covered by the bundle", async () => {
+		const ws = join(home.dir, "workspace", "records");
+		mkdirSync(ws, { recursive: true });
+		git(ws, "init", "-q", "-b", "main");
+		writeFileSync(join(ws, "README.md"), "hello\n");
+		git(ws, "add", "--", "README.md");
+		git(ws, "commit", "-q", "-m", "init");
+		writeRecordsRepo(ws);
+		expect((await doctorRecords()).records).toEqual([]);
+	});
+
+	test("no recordsRepo is silent", async () => {
+		expect((await doctorRecords()).records).toEqual([]);
+	});
+
+	test("a recordsRepo that is not a git checkout is silent", async () => {
+		const plain = join(home.dir, "not-a-repo");
+		mkdirSync(plain);
+		writeRecordsRepo(plain);
+		expect((await doctorRecords()).records).toEqual([]);
+	});
 });

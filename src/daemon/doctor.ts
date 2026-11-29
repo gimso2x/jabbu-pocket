@@ -1,7 +1,15 @@
-import { accessSync, constants, existsSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { ConfigError, HOME_MODE, type JabbuConfig, loadConfig, readDiscordToken, SECRET_MODE } from "../config";
+import {
+	ConfigError,
+	HOME_MODE,
+	type JabbuConfig,
+	loadConfig,
+	readDiscordToken,
+	requireGitRepo,
+	SECRET_MODE,
+} from "../config";
 import { DiscordRest } from "../discord/rest";
 import { checkOmpRuntime } from "../omp/runtime-check";
 import { CODE_ROLLBACK_JOURNAL, type CodeRollbackJournal, readCodeRollbackJournal } from "../ops/apply";
@@ -98,6 +106,57 @@ export function checkBackupBundle(homeDir: string, report: Report, warn: (name: 
 
 /** Share of an injected file's cap from which doctor warns that it is about to be cut. */
 const INJECTED_WARN_RATIO = 0.9;
+
+/**
+ * The `records` line: task records are committed into `recordsRepo`, but nothing pushes them and the daily bundle
+ * does not include the checkout — so a `recordsRepo` with no git remote and outside every bundle source has no second
+ * copy anywhere. That is a `warn` line (never a failure): the records still exist locally. Nothing when `recordsRepo`
+ * is unset, when git is missing, or when the path is not a readable git checkout (that is `checkConfigRepos`' or
+ * `loadConfig`'s concern, not this check's).
+ */
+export function checkRecordsBackup(
+	config: Pick<JabbuConfig, "configPath" | "recordsRepo">,
+	homeDir: string,
+	warn: (name: string, detail: string) => void,
+): void {
+	const repo = config.recordsRepo;
+	if (repo === undefined) return;
+	// qa-z #62: without git on PATH the spawn throws ENOENT and would kill the whole doctor run.
+	if (Bun.which("git") === null) return;
+	try {
+		requireGitRepo(config.configPath, repo, "recordsRepo");
+	} catch {
+		return;
+	}
+	const remotes = Bun.spawnSync(["git", "-C", repo, "remote"], { stdout: "pipe", stderr: "pipe" });
+	if (remotes.exitCode !== 0 || remotes.stdout.toString().trim() !== "") return;
+	if (isUnderBundleSource(repo, homeDir)) return;
+	warn(
+		"records",
+		`${repo} has no git remote and is not in the daily bundle (task records are only committed locally: add a remote, or move recordsRepo under workspace/ or sessions/)`,
+	);
+}
+
+/** Whether `path` sits inside one of the daily bundle's directory sources (`BUNDLE_SOURCES` minus `config.json`). */
+function isUnderBundleSource(path: string, homeDir: string): boolean {
+	let real: string;
+	try {
+		real = realpathSync(path);
+	} catch {
+		real = path;
+	}
+	for (const source of BUNDLE_SOURCES) {
+		if (source === "config.json") continue;
+		let base: string;
+		try {
+			base = realpathSync(join(homeDir, source));
+		} catch {
+			continue;
+		}
+		if (real === base || real.startsWith(`${base}/`)) return true;
+	}
+	return false;
+}
 
 /**
  * `warn` lines for the workspace files the floors prompt injects (`persona.md`, `soul.md`, `owner.md`) at or over 90%
@@ -318,6 +377,7 @@ export async function runDoctor(
 	report(bunPath !== null, "bun", bunDetail);
 
 	checkBackupBundle(homeDir, report, warn);
+	if (config !== undefined) checkRecordsBackup(config, homeDir, warn);
 	checkInjectedFiles(homeDir, warn);
 	checkCoreDumpLimit(join(process.env.HOME || homedir(), ".config", "systemd", "user"), warn);
 	if (repoDir !== undefined) checkCodeRollbackJournal(repoDir, warn);
