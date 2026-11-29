@@ -26,8 +26,7 @@ export function taskFlowStatus(tasks: FlowTask[], transitions: FlowTransition[],
 		const nodes = new Map<string, { status: FlowNodeStatus; msg: string; at: number }>();
 		const set = (node: string, status: FlowNodeStatus, msg: string, at: number) => nodes.set(node, { status, msg, at });
 		const fixFailed = (at: number, msg?: string) => {
-			// `ownerReview` is an owner verdict, not a worker failure: only `reach()` (re-review) or the `done`
-			// path may clear it — a resume/unblock must not make a rejection look fixed without a re-review.
+			// `ownerReview` is an owner verdict, not a worker failure: only `reach()` (re-review) or `done` may clear it, never a resume/unblock.
 			for (const [node, s] of nodes)
 				if (s.status === "fail" && node !== "ownerReview") set(node, "fixed", msg ?? s.msg, at);
 		};
