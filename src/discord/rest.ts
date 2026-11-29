@@ -167,14 +167,15 @@ export class DiscordRest {
 				res.headers.get("x-ratelimit-global") === "true" ||
 				res.headers.get("x-ratelimit-scope") === "global";
 			const reset = this.#now() + retryAfterMs;
-			if (global) this.#globalUntil = reset;
-			else this.#blocked.set(key, reset);
+			// A block still running is never shortened: an answer that was in flight with an earlier 429 may carry less.
+			if (global) this.#globalUntil = Math.max(this.#globalUntil, reset);
+			else this.#blocked.set(key, Math.max(this.#blocked.get(key) ?? 0, reset));
 			throw new DiscordRateLimitedError(retryAfterMs, global);
 		}
 
 		const resetAfter = secondsToMs(res.headers.get("x-ratelimit-reset-after"));
 		if (res.headers.get("x-ratelimit-remaining") === "0" && resetAfter !== undefined) {
-			this.#blocked.set(key, this.#now() + resetAfter);
+			this.#blocked.set(key, Math.max(this.#blocked.get(key) ?? 0, this.#now() + resetAfter));
 		} else if ((this.#blocked.get(key) ?? 0) <= now) {
 			// Only an expired block goes: a response that was in flight when a 429 set one must not lift it.
 			this.#blocked.delete(key);
