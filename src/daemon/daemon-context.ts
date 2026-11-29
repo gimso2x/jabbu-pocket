@@ -37,6 +37,7 @@ export interface DaemonContext {
 	readonly taskGates: TaskGateRunner | undefined;
 	readonly lander: LandLane | undefined;
 	readonly checkRunner: TaskCheckRunner | undefined;
+	readonly remoteCheckRunner: TaskCheckRunner | undefined;
 	readonly taskSweeper: TaskSweeper | undefined;
 	/** Starts one idle sweep now (a lane or [TASK] start was refused for sessions or memory); a sweep already running absorbs it. */
 	readonly requestIdleSweep: () => void;
