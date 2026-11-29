@@ -244,6 +244,52 @@ describe("monitors: dispatch failure", () => {
 	});
 });
 
+describe("monitors: route failure cause", () => {
+	test("a route failure names its cause in the terminal notice, and different causes notify separately", async () => {
+		// The shared scheduler would route through the real router; this one throws the monitor's current error.
+		let currentError = "driver refused alpha";
+		const failing = new MonitorScheduler({
+			store,
+			router: {
+				route(_record) {
+					return Promise.reject(new Error(currentError));
+				},
+				newEpochIfIdle: async () => false,
+			},
+			clock,
+			log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
+			scriptsRoot: scriptsRoot(),
+			workspaceDir: join(dir, "workspace"),
+			homeDir: dir,
+		});
+		failing.start();
+		const monitor = cronMonitor("0 0 1 1 *", { name: "flaky" });
+		const runFailing = async () => {
+			await failing.tick();
+			await failing.idle();
+		};
+		const failTerminally = async () => {
+			store.monitors.admitManual(monitor.id);
+			await runFailing();
+			for (const backoff of [BACKOFF_1, BACKOFF_2, BACKOFF_3]) {
+				clock.advance(backoff);
+				await runFailing();
+			}
+		};
+		await failTerminally();
+		// The same monitor fails again for a different reason: a distinct incident, so it must notify again.
+		currentError = "driver refused beta";
+		await failTerminally();
+		failing.stop();
+		const rows = store.listDeliveries();
+		expect(rows).toHaveLength(2);
+		for (const row of rows) expect(row.body).toContain("failed_no_retry");
+		const bodies = rows.map((row) => row.body);
+		expect(bodies.some((body) => body.includes("route_error: driver refused alpha"))).toBe(true);
+		expect(bodies.some((body) => body.includes("route_error: driver refused beta"))).toBe(true);
+	});
+});
+
 describe("monitors: answer with no owner home", () => {
 	test("a home lost mid-turn fails the event onto the retry path instead of wedging it authored", async () => {
 		behavior.holdTurns = true;
