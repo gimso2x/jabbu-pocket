@@ -65,6 +65,8 @@ export interface CoreSinkDeps {
 /** Inbound side of the daemon: core sink and lane/[TASK] commands settled without an omp session. */
 export class DaemonInbound {
 	readonly #ctx: DaemonContext;
+	/** Held-notice keys whose post is still in flight (the cursor is spent only once it lands). */
+	readonly #heldNoticePending = new Set<string>();
 
 	constructor(ctx: DaemonContext) {
 		this.#ctx = ctx;
@@ -497,23 +499,24 @@ export class DaemonInbound {
 		const store = startedStore(this.#ctx);
 		// A terminal hand-over says so once per attach; a plain pause once per pause.
 		const attach = lane.meta.attach;
-		const key =
-			attach === undefined
-				? `lane_held_notice:${lane.name}:${lane.meta.pausedAt ?? 0}`
-				: `lane_attach_notice:${lane.name}:${attach.at}`;
-		if (store.getCursor(key) !== undefined) return;
-		store.setCursor(key, String(this.#ctx.clock.now()));
+		const prefix = attach === undefined ? "lane_held_notice" : "lane_attach_notice";
+		const key = `${prefix}:${lane.name}:${attach === undefined ? (lane.meta.pausedAt ?? 0) : attach.at}`;
+		// The cursor is spent only once the post lands: a failed post (or no route yet) must not consume the notice.
+		if (store.getCursor(key) !== undefined || this.#heldNoticePending.has(key)) return;
 		const route = this.#ctx.channels.forThreadRef(lane.threadRef);
 		if (route === undefined) return;
 		const text =
 			attach === undefined
 				? "⏸ 멈춘 상태라 전달하지 않았습니다 — `계속`이라고 쓰면 전달합니다."
 				: "🖥 오너가 터미널에서 작업 중이라 전달하지 않았습니다 — 터미널 omp를 끝내면 전달합니다.";
+		this.#heldNoticePending.add(key);
 		void route.port
 			.post(route.target, { text })
+			.then(() => store.setCursor(key, String(this.#ctx.clock.now())))
 			.catch((error: unknown) =>
 				this.#ctx.log.warn("lane_held_notice_failed", { lane: lane.name, error: String(error) }),
-			);
+			)
+			.finally(() => this.#heldNoticePending.delete(key));
 	}
 
 	/**

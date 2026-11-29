@@ -103,5 +103,12 @@ function applyUrlStateToUi(ui, searchEl, state) {
 }
 `;
 
+/** A fetch that gives up after `ms`, so a stalled server shows the failure line instead of spinning forever. */
+export const FETCH_TIMEOUT_CLIENT = `function fetchTimeout(url, init, ms) {
+	const c = new AbortController();
+	const t = setTimeout(() => c.abort(), ms);
+	return fetch(url, { ...init, signal: c.signal }).finally(() => clearTimeout(t));
+}`;
+
 /** Serialized source shipped ahead of `boot()` in `BOOT_CLIENT`. */
-export const CLIENT_UI_HELPERS = `${parseUrlState.toString()}\n${buildUrlState.toString()}\n${CLIENT_DOM_HELPERS}`;
+export const CLIENT_UI_HELPERS = `${parseUrlState.toString()}\n${buildUrlState.toString()}\n${CLIENT_DOM_HELPERS}\n${FETCH_TIMEOUT_CLIENT}`;

@@ -216,7 +216,10 @@ export class DaemonTaskLanding {
 				await wikiNotes?.taskDraft(row);
 				return land(request, hooks);
 			},
-			stopChecks: (taskId) => this.#ctx.checkRunner?.cancel(taskId) ?? Promise.resolve(),
+			stopChecks: async (taskId) => {
+				await this.#ctx.checkRunner?.cancel(taskId);
+				await this.#ctx.remoteCheckRunner?.cancel(taskId);
+			},
 			judge: (task, options) => evaluateTask(task, hostOps, memoryTaskChecks(), undefined, options?.integrityBase),
 			holdReason: () => {
 				const fresh = store.tasks.get(row.taskId);

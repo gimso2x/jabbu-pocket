@@ -127,6 +127,16 @@ describe("dashboard jobs section", () => {
 		expect(again.get("dead")).toBe("ok");
 	});
 
+	test("a job file past 1 MiB reads as invalid without being parsed; a small one still reads", async () => {
+		const fresh = iso(NOW - MINUTE);
+		writeJob("small.json", { state: "running", updatedAt: fresh, pid: LIVE_PID });
+		writeJob("big.json", JSON.stringify({ state: "failed", updatedAt: fresh, detail: "x".repeat(1_000_001) }));
+		const byName = new Map((await jobsOf()).map((job) => [job.name, job]));
+		expect(byName.get("small")).toMatchObject({ state: "running", health: "ok" });
+		expect(byName.get("big")).toMatchObject({ state: null, health: "invalid" });
+		expect(byName.get("big")?.detail).toContain("너무 큼");
+	});
+
 	test("counts outside 0 ≤ done ≤ total show no numbers; total 0 shows counts without a percent", async () => {
 		const fresh = iso(NOW - MINUTE);
 		writeJob("over.json", { state: "running", updatedAt: fresh, done: 5, total: 4 });

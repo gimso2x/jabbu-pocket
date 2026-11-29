@@ -4,9 +4,9 @@ import { herdrAgentPane, type ProcessRunner, readRemoteLastAssistant, realProces
 import { lastAnswerOf, readLastAssistant } from "../omp/session-tail";
 import { readAutoLandHold } from "../ops/apply";
 import { HerdrHealthProbe } from "../ops/herdr-health";
-import { TaskCheckRunner } from "../tasks/check-runner";
+import type { TaskCheckRunner } from "../tasks/check-runner";
 import { notePrompt } from "../tasks/dispatch";
-import { evaluateTask, ledgerTaskChecks, runCheckJob } from "../tasks/evaluate";
+import { evaluateTask } from "../tasks/evaluate";
 import type { TaskGateHooks } from "../tasks/gate";
 import type { TaskLandOutcome } from "../tasks/land";
 import type { TaskRow } from "../tasks/ledger";
@@ -17,6 +17,7 @@ import { TaskSweeper } from "../tasks/sweeper";
 import { autoLandPolicy, type DaemonContext } from "./daemon-context";
 import type { DaemonStore } from "./daemon-store";
 import { herdrOptionsOf, ledgerOf, SWEEP_HERDR_TIMEOUT_MS, taskRuntimeOf } from "./daemon-task-resume";
+import { createTaskCheckRunners } from "./task-check-runners";
 
 /** What the [TASK] sweep needs from the daemon beyond its context. */
 export interface TaskSweepDeps {
@@ -36,7 +37,12 @@ export interface TaskSweepDeps {
 export function createTaskSweep(
 	ctx: DaemonContext,
 	deps: TaskSweepDeps,
-): { herdrHealth: HerdrHealthProbe | undefined; checkRunner: TaskCheckRunner; taskSweeper: TaskSweeper } {
+): {
+	herdrHealth: HerdrHealthProbe | undefined;
+	checkRunner: TaskCheckRunner;
+	remoteCheckRunner: TaskCheckRunner;
+	taskSweeper: TaskSweeper;
+} {
 	const { store, config, herdrRun } = deps;
 	const { log } = ctx;
 	const skipSeen = new Set<string>(); // a read a task was left out of is logged once per `<event>:<task>:<reason>`
@@ -57,13 +63,9 @@ export function createTaskSweep(
 	// `deps.config` is the boot snapshot: reloadable fields (dispatchHosts, recordsRepo, herdrBoard, taskAutoLand) are read live from `ctx.options.config`.
 	const hostOf = (host: string | null) => taskHostOf(ctx.options.config, host);
 	const recordTask = recordsTicker(ctx, (row) => hostOf(row.host));
-	const checkRunner = new TaskCheckRunner({
-		execute: async (taskId, signal) => {
-			const row = store.tasks.get(taskId);
-			const active = row !== undefined && row.host === null && ["working", "blocked", "review"].includes(row.status);
-			if (!active) return { kind: "skipped" };
-			return runCheckJob(row, hostOf(null), ledgerTaskChecks(store.tasks), signal);
-		},
+	const { checkRunner, remoteCheckRunner } = createTaskCheckRunners({
+		tasks: store.tasks,
+		hostOf,
 		onDone: (taskId) => deps.requestTaskSweep(taskId),
 		now: () => ctx.clock.now(),
 		log,
@@ -76,7 +78,7 @@ export function createTaskSweep(
 			await recordTask(row);
 			const { tools, seams } = ctx.options.prLand ?? {};
 			const base = () => integrityBaseOf(ctx.options.config, row, tools, seams?.address);
-			return evaluateTask(row, hostOf(row.host), checks, checkRunner, base);
+			return evaluateTask(row, hostOf(row.host), checks, row.host === null ? checkRunner : remoteCheckRunner, base);
 		},
 		recordClosed: () => recordClosedTasks(store.tasks, recordTask, ctx.clock.now()),
 		pollTaskPrLand: (row) => deps.pollTaskPrLand(row),
@@ -145,5 +147,5 @@ export function createTaskSweep(
 		now: () => ctx.clock.now(),
 		log,
 	});
-	return { herdrHealth, checkRunner, taskSweeper };
+	return { herdrHealth, checkRunner, remoteCheckRunner, taskSweeper };
 }

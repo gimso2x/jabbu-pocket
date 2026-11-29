@@ -282,6 +282,7 @@ export class Store {
 		this.hooks = options.hooks ?? {};
 		this.db = new Database(options.path, { create: true, strict: true });
 		try {
+			this.db.run("PRAGMA busy_timeout = 5000");
 			checkSchemaVersion(this.db);
 		} catch (error) {
 			this.db.close();
@@ -290,7 +291,6 @@ export class Store {
 		this.db.run("PRAGMA journal_mode = WAL");
 		this.db.run("PRAGMA synchronous = NORMAL");
 		this.db.run("PRAGMA foreign_keys = ON");
-		this.db.run("PRAGMA busy_timeout = 5000");
 		this.db.run(SCHEMA);
 		try {
 			this.migrate();
