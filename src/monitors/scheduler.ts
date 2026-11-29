@@ -305,9 +305,8 @@ export class MonitorScheduler {
 		// A freeze lifted while the daemon was down leaves no in-memory hold record; the lift stamp is the durable
 		// evidence. A slot that came due during the freeze effectively came due at the lift, so the catch-up age runs
 		// from there — but only for a day after the lift, after which the fire is stale like any other. A slot stale
-		// from before the freeze started was never held by it, so the grace needs the freeze's start stamp too —
-		// and when that stamp is missing (e.g. the lift of an unreadable FROZEN clears it) the grace cannot be
-		// proven and does not apply: a freeze whose start is unknown cannot vouch for a stale slot.
+		// from before the freeze started was never held by it, so the grace needs the freeze's start stamp too; without
+		// one (e.g. the lift of an unreadable FROZEN clears it) the grace cannot be proven and does not apply.
 		const stale = now - slotAt > CATCHUP_MAX_AGE_MS && !this.#heldAt.has(monitor.id);
 		const unfrozenAt = stale ? readUnfrozenAt(this.#deps.homeDir) : undefined;
 		const frozenSince = unfrozenAt === undefined ? undefined : readUnfrozenFrom(this.#deps.homeDir);
@@ -446,8 +445,7 @@ export class MonitorScheduler {
 					continue;
 				}
 				const inboundId = `monitor:${monitor.id}:${event.eventId}:${event.attempts + 1}`;
-				// At the cap: the head stays admitted for the next tick instead of starting another turn. Events
-				// already `dispatched` are the running turns (a turn leaves that stage when its answer is recorded).
+				// At the cap the head waits for the next tick; `dispatched` events are the running turns (until their answer is recorded).
 				if (store.monitors.listEvents({ stage: "dispatched" }).length >= MAX_MONITOR_TURNS) continue;
 				if (!store.monitors.markDispatched(event.eventId, inboundId)) continue;
 				dispatched += 1;
