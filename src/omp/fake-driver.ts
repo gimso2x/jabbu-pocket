@@ -53,6 +53,8 @@ export interface FakeOmpDriverOptions {
 	holdTurns?: boolean;
 	/** Make `start()` fail (e.g. `omp_executable_missing`). */
 	startError?: OmpDriverError;
+	/** Make `switchSession()` fail (a session omp refuses, e.g. a removed model). */
+	switchError?: OmpDriverError;
 	/** Make `setTodos()` fail (an omp without `set_todos`, a broken pipe). */
 	setTodosError?: OmpDriverError;
 	/** Models `availableModels` reports and `setModel` accepts; the first is active at start. */
@@ -313,6 +315,7 @@ export class FakeOmpDriver implements OmpSessionDriver {
 
 	/** Like omp's `switch_session`: binds the session stored under that file path (created on first use). */
 	async switchSession(sessionFile: string): Promise<{ cancelled: boolean }> {
+		if (this.#options.switchError !== undefined) throw this.#options.switchError;
 		this.#bind(`switchSession:${sessionFile}`, sessionFile);
 		return { cancelled: false };
 	}
