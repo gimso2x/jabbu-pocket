@@ -29,6 +29,7 @@ import {
 	approvalActionId,
 	parseApprovalActionId,
 } from "../src/safety/approval";
+import { protectedDirs } from "../src/safety/forbidden-paths";
 import {
 	buildHostTools,
 	checkUploadable,
@@ -945,6 +946,28 @@ describe("host tools", () => {
 		} finally {
 			rmSync(abs, { recursive: true, force: true });
 		}
+	});
+
+	test("checkUploadable refuses a relative extraForbiddenPaths entry resolved against the workspace (r24 safety F7)", () => {
+		const deps = { homeDir, workspaceDir, userHome, extraForbiddenPaths: () => ["rel-private"] };
+		const dir = join(workspaceDir, "rel-private");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "f.txt"), "harmless\n");
+		const cwd = process.cwd();
+		process.chdir(tmpdir());
+		try {
+			expect(() => checkUploadable(join(dir, "f.txt"), deps)).toThrow(/protected directory/);
+		} finally {
+			process.chdir(cwd);
+		}
+	});
+
+	test("protectedDirs anchors a relative entry at the workspace, even when it does not exist yet (r24 safety F7)", () => {
+		expect(protectedDirs(homeDir, userHome, ["rel-private"], workspaceDir)).toContain(
+			join(workspaceDir, "rel-private"),
+		);
+		// Without a workspace the entry stays relative (web upload, dashboard overlay keep the old behaviour).
+		expect(protectedDirs(homeDir, userHome, ["rel-private"])).toContain("rel-private");
 	});
 
 	test("checkUploadable scans files past 3MB: a token at the head or only at the tail is refused", () => {
