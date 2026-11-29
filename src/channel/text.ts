@@ -146,22 +146,16 @@ export function chunkText(
 	return kept.length > 0 ? kept : [chunks[0] ?? ""];
 }
 
-/**
- * The backtick count of a line opening a fence (up to 3 spaces, 3+ backticks, an info string without backticks);
- * `undefined` when the line opens none. The one line-head rule every renderer's fence handling shares.
- */
+/** The backtick count of a line opening a fence (up to 3 spaces, 3+ backticks, an info string without backticks);
+ * `undefined` when it opens none. The one line-head rule every renderer's fence handling shares. */
 export const fenceOpenRun = (line: string): number | undefined => /^ {0,3}(`{3,})[^`]*$/.exec(line)?.[1]?.length;
 
-/**
- * The backtick count of a line closing a fence (up to 3 spaces, backticks alone, optional trailing spaces and CR);
- * `undefined` when the line closes none. A fence closes only on a line at least as long as its opening run.
- */
+/** The backtick count of a line closing a fence (up to 3 spaces, backticks alone, optional trailing spaces and CR);
+ * `undefined` when it closes none. A fence closes only on a line at least as long as its opening run. */
 export const fenceCloseRun = (line: string): number | undefined => /^ {0,3}(`+)[ \t]*\r?$/.exec(line)?.[1]?.length;
 
-/**
- * How a thread's ⏳ status message and 👀 reaction end: normal close, failure, a cancelled wait, or an answer the
- * delivery ledger gave up on (ambiguous send, retries spent, expired).
- */
+/** How a thread's ⏳ status message and 👀 reaction end: normal close, failure, a cancelled wait, or an answer the
+ * delivery ledger gave up on (ambiguous send, retries spent, expired). */
 export type FinalOutcome = "done" | "failed" | "cancelled" | "undelivered";
 
 /** One place deciding how each final outcome reads in the status line and which reaction mark it leaves. */
@@ -343,11 +337,11 @@ export function tableEndAt(lines: readonly string[], i: number, minDashes = 1): 
 	return j;
 }
 
-/** A Discord timestamp, spoiler or autolink (markdown links are scanned by `findLinkSpans`); inline code spans and emphasis runs up to about one part are kept whole the same way, so a chunk cut never lands inside them. */
+/** A Discord timestamp, spoiler or autolink (markdown links are scanned by `findLinkSpans`); bare URLs are kept whole the same way, and so are inline code spans and emphasis runs up to about one part, so a chunk cut never lands inside them. */
 const INLINE_SPAN =
-	/<t:\d{1,20}(?::[dDfFtTR])?>|\|\|[^|]{1,4096}\|\||<(?:https?|mailto):[^>\s]{1,512}>|(?<!`)``[^`\n]{1,2048}``(?!`)|(?<!`)`[^`\n]{1,2048}`(?!`)|\*\*(?=\S)([^*\n]{1,2048}?)(?<=\S)\*\*(?!\*)|(?<!\w)__(?=\S)([^_\n]{1,2048}?)(?<=\S)__(?!\w)|(?<![\w*])\*(?=\S)([^*\n]{1,2048}?)(?<=\S)\*(?![\w*])|(?<![\w_])_(?=\S)([^_\n]{1,2048}?)(?<=\S)_(?![\w_])/g;
+	/<t:\d{1,20}(?::[dDfFtTR])?>|\|\|[^|]{1,4096}\|\||<(?:https?|mailto):[^>\s]{1,512}>|(?:https?|mailto):(?:[^\s<>()[\]]|\([^\s<>()]*\))+|(?<!`)``[^`\n]{1,2048}``(?!`)|(?<!`)`[^`\n]{1,2048}`(?!`)|\*\*(?=\S)([^*\n]{1,2048}?)(?<=\S)\*\*(?!\*)|(?<!\w)__(?=\S)([^_\n]{1,2048}?)(?<=\S)__(?!\w)|(?<![\w*])\*(?=\S)([^*\n]{1,2048}?)(?<=\S)\*(?![\w*])|(?<![\w_])_(?=\S)([^_\n]{1,2048}?)(?<=\S)_(?![\w_])/g;
 
-/** `[start, end)` spans of markdown links, timestamps, spoilers and autolinks outside code fences. */
+/** `[start, end)` spans of markdown links, timestamps, spoilers and autolinks outside code fences (a span inside another is dropped: the outer span keeps it whole). */
 export function inlineSpans(text: string): Array<readonly [number, number]> {
 	const spans: Array<readonly [number, number]> = [];
 	let fence: FenceMark | undefined;
@@ -361,7 +355,10 @@ export function inlineSpans(text: string): Array<readonly [number, number]> {
 			found.push([start, start + m[0].length]);
 		}
 		found.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
-		spans.push(...found);
+		for (const span of found) {
+			if (span[1] <= (spans.at(-1)?.[1] ?? -1)) continue;
+			spans.push(span);
+		}
 	};
 	for (const line of text.split("\n")) {
 		if (fence === undefined) {
