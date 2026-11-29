@@ -46,6 +46,7 @@ import {
 	receiptNowOf,
 	receiptStaleOf,
 } from "./land";
+import { claimInBase } from "./land-outside";
 import { closeLaneTreeGone, laneTreeLeft } from "./lane-tree";
 import {
 	AUTO_LAND_OFF,
@@ -3241,20 +3242,24 @@ export class LaneManager {
 		) {
 			return;
 		}
-		if ((await laneTreeLeft(defaultGit, { repo, worktree, branch })).length === 0) {
-			if (this.#landing.has(name)) return;
-			log.warn("lane_tree_gone", { lane: name, worktree, branch });
-			await this.#showResult(await this.#sync(closeLaneTreeGone(store, lane), "transition"), false);
-			return;
-		}
+		const treeGone = (await laneTreeLeft(defaultGit, { repo, worktree, branch })).length === 0;
 		let found: { sha: string; pushed: boolean } | undefined;
 		try {
-			found = await externallyLanded(defaultGit, { repo, worktree, branch, baseBranch, baseSha, claim: commit });
+			// The branch is gone: only the claim-vs-base check is still decidable, and it runs before the lane is
+			// written off as discarded — work merged outside and then cleaned by hand shipped, not thrown away.
+			found = treeGone
+				? await claimInBase(defaultGit, { repo, baseBranch, claim: commit })
+				: await externallyLanded(defaultGit, { repo, worktree, branch, baseBranch, baseSha, claim: commit });
 		} catch (error) {
 			log.warn("lane_external_land_check_failed", { lane: name, error: cutCodePointSafe(String(error), 300) });
 			return;
 		}
-		if (found === undefined) return;
+		if (found === undefined) {
+			if (!treeGone || this.#landing.has(name)) return;
+			log.warn("lane_tree_gone", { lane: name, worktree, branch });
+			await this.#showResult(await this.#sync(closeLaneTreeGone(store, lane), "transition"), false);
+			return;
+		}
 		// Read again: the owner may have written in the thread (back to working) or the lane claimed again meanwhile.
 		// A landing that started during the git checks holds the lane in #landing while its land state still reads
 		// "pending", so the set is re-checked too — patching landed here would fight its merge and worktree removal.
