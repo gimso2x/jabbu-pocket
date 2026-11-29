@@ -390,8 +390,7 @@ export class LaneManager {
 		const { risk, acceptance, scope, requestedTier, tierConfidence, tierReason, externalPrInput, workflow } =
 			parseStartArgs(input, this.#deps.laneModels?.());
 		const givenReason = tierReason === undefined ? "" : redact(oneLine(tierReason));
-		// Kept for the independent review: the spec it reads first. A cut one says so inside, so the review knows the
-		// rest is missing; the lane itself gets the whole brief.
+		// Kept for the independent review: the spec it reads first. A cut one says so inside; the lane gets the whole brief.
 		const fullBrief = redact(input.brief?.trim() ?? "");
 		const briefCut = fullBrief.length > MAX_BRIEF_CHARS;
 		const brief = briefCut
@@ -449,8 +448,7 @@ export class LaneManager {
 			);
 			const quotaHold = this.#deps.quotaRefusal?.(model?.model);
 			const refusals = quotaHold === undefined ? capacity.refusals : [...capacity.refusals, quotaHold];
-			// `force` is the model's claim the owner ordered it: each refusal asks the owner on a card; without an
-			// approver the force is refused, and freeze is re-checked after the card.
+			// `force` is the model's claim the owner ordered it: each refusal asks the owner on a card (no approver → refused).
 			const forceConfirmed = async (reasons: readonly string[]): Promise<boolean> => {
 				if (input.force !== true || this.#deps.requestApproval === undefined || input.parentOrigin === undefined)
 					return false;
@@ -703,9 +701,8 @@ export class LaneManager {
 		// `머지해`/`폐기해` are settled by the caller (`requestLand`, `discard`), and a lane whose worktree is gone
 		// (`reopenRefusal`) cannot be reopened: neither changes the lane here.
 		if (closedAs === "land" || closedAs === "discard" || closedAs === "pr") return;
-		if (closedAs === "question") {
-			store.patchLane(lane.name, { event: "owner_question" }, {});
-		} else if (closedAs === "reopen") {
+		if (closedAs === "question") store.patchLane(lane.name, { event: "owner_question" }, {});
+		else if (closedAs === "reopen") {
 			if (this.reopenRefusal(lane) !== undefined) return;
 			const now = clock.now();
 			const reopened = store.transitionLane(
