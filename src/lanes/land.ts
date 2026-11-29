@@ -463,7 +463,10 @@ export async function pushedOutside(
 	if ((await run(["rev-parse", "--verify", "-q", `${origin}^{commit}`], [0, 1])).code !== 0) return false;
 	if ((await run(["cat-file", "-e", `${input.sha}^{commit}`], [0, 1, 128])).code !== 0) return false;
 	if ((await run(["merge-base", "--is-ancestor", input.sha, origin], [0, 1])).code === 0) return true;
-	return !(await run(["cherry", origin, input.sha])).stdout.split("\n").some((line) => line.startsWith("+"));
+	// Only the claim's own line counts: an unpushed ancestor must not veto a claim that is there by an equal patch.
+	// A merge claim has no cherry line (no patch of its own) — it stays not-pushed here.
+	const cherry = (await run(["cherry", origin, input.sha])).stdout.split("\n");
+	return cherry.some((line) => line.slice(2) === input.sha && line.startsWith("-"));
 }
 
 /**
