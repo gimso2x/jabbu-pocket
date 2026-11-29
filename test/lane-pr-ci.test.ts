@@ -97,6 +97,15 @@ describe("readCi verdicts", () => {
 		expect(api.calls[0]).toContain(`repos/${REPO}/commits/${SHA}/check-runs?filter=latest`);
 	});
 
+	test("r25 F2: more than 500 latest check runs still read (6 pages of 100, total 550)", async () => {
+		const runs = Array.from({ length: 550 }, (_, i) => run(i + 1, `job-${i + 1}`, "success"));
+		const api = apiOf(runs, { perPage: 100 });
+		const read = await readCi(api, REPO, SHA);
+		expect(read.verdict).toBe("success");
+		expect(read.jobs).toHaveLength(550);
+		expect(api.calls).toHaveLength(6);
+	});
+
 	test("AC-19: a success from another app (not GitHub Actions) never makes it green", async () => {
 		expect((await readCi(apiOf([run(1, "test", "success", { app: 99 })]), REPO, SHA)).verdict).toBe("none");
 		const required = await readCi(apiOf([run(1, "test", "success", { app: 99 })]), REPO, SHA, { required: ["test"] });
