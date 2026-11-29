@@ -46,6 +46,8 @@ interface Host {
 	listUnits: string;
 	listUnitsRc: number;
 	systemdRunRc: number;
+	/** `systemctl --user show-environment` answers (a systemd user session exists). */
+	userSession: boolean;
 	commands: string[][];
 }
 
@@ -55,6 +57,7 @@ const makeHost = (): Host => ({
 	listUnits: "",
 	listUnitsRc: 0,
 	systemdRunRc: 0,
+	userSession: true,
 	commands: [],
 });
 
@@ -71,6 +74,8 @@ function fakeRun(host: Host) {
 		}
 		if (cmd[0] === "systemctl" && cmd[2] === "list-units")
 			return { code: host.listUnitsRc, stdout: host.listUnits, stderr: host.listUnitsRc === 0 ? "" : "no bus" };
+		if (cmd[0] === "systemctl" && cmd[2] === "show-environment")
+			return { code: host.userSession ? 0 : 1, stdout: "", stderr: host.userSession ? "" : "Failed to connect to bus" };
 		if (cmd[0] === "systemd-run")
 			return { code: host.systemdRunRc, stdout: "", stderr: host.systemdRunRc === 0 ? "" : "Unit already exists" };
 		throw new Error(`unexpected command ${cmd.join(" ")}`);
@@ -254,6 +259,15 @@ describe("RestartLauncher (AC-3, fake spawnRunner)", () => {
 		host.systemdRunRc = 0;
 		expect(await restart.request(DM_ORIGIN, dmRef(1))).toStartWith("🔄 재시작을 접수했습니다");
 		expect(spawns(host)).toHaveLength(2);
+	});
+
+	test("a failed systemd-run on a host with no systemd user session says to restart by hand", async () => {
+		host.systemdRunRc = 1;
+		host.userSession = false;
+		const answer = await launcher().request(DM_ORIGIN, dmRef(1));
+		expect(answer).toStartWith("⚠️ 재시작을 시작하지 못했습니다: systemd-run rc=1");
+		expect(answer).toContain("systemd user 세션이 없습니다");
+		expect(answer).toContain("docs/guide.md#systemd-없는-호스트");
 	});
 });
 

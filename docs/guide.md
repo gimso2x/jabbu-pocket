@@ -35,7 +35,7 @@
 
 ## 요구 사항
 
-- Linux, systemd user 세션(재부팅 후 자동 시작을 원하면 `loginctl enable-linger $USER`). WSL2에서도 됩니다. `/etc/wsl.conf`의 `[boot]`에 `systemd=true`를 넣고 Windows에서 `wsl --shutdown`으로 다시 시작한 뒤 `systemctl --user status`가 응답하는지 확인하세요. WSL은 마지막 창을 닫으면 멈출 수 있으니 상시 운영은 Linux 서버가 낫습니다.
+- Linux, systemd user 세션(재부팅 후 자동 시작을 원하면 `loginctl enable-linger $USER`). WSL2에서도 됩니다. `/etc/wsl.conf`의 `[boot]`에 `systemd=true`를 넣고 Windows에서 `wsl --shutdown`으로 다시 시작한 뒤 `systemctl --user status`가 응답하는지 확인하세요. WSL은 마지막 창을 닫으면 멈출 수 있으니 상시 운영은 Linux 서버가 낫습니다. systemd user 세션을 켤 수 없는 컨테이너·클라우드 VM에서도 데몬은 돌지만 자동 재기동·백업 타이머·`apply`/`!restart`가 빠집니다([systemd 없는 호스트](#systemd-없는-호스트)).
 - [Bun](https://bun.sh): 설치한 omp의 `engines.bun` 이상(omp 18.16 기준 1.4.4). 낮으면 `bun upgrade`.
 - omp(oh-my-pi)를 **bun 패키지로** 설치하고 로그인해 둡니다. jabbu-pocket는 omp의 기존 `~/.omp/agent` 설정을 그대로 씁니다.
 
@@ -204,6 +204,25 @@ systemctl --user enable --now jabbu-<이름> jabbu-<이름>-backup.timer jabbu-<
 - `--instance`는 `JABBU_HOME`이 있어야 하고(없으면 종료 코드 2), `jabbu-<이름>.service`·`jabbu-<이름>-backup.service/.timer`·`jabbu-<이름>-gc.service/.timer`를 씁니다. 현황판 유닛은 만들지 않습니다. `--instance` 없는 출력은 전과 같습니다. 이름이 `backup`·`gc`·`dashboard`이거나 `-backup`·`-gc`·`-dashboard`로 끝나면 다른 유닛 이름과 겹쳐 쓸 수 없습니다(종료 코드 2).
 - `jabbu-pocket apply`는 자기 설치본을 반영한 뒤 같은 체크아웃으로 도는 다른 설치본(`jabbu-<이름>`)도 차례로 반영합니다([재시작과 drain](#재시작과-drain) 8단계). 따로 재시작하지 않아도 됩니다.
 
+#### systemd 없는 호스트
+
+`systemctl --user status`가 `Failed to connect to bus`·`Failed to read server status`로 끝나고 `loginctl show-user "$USER"`가 `not logged in or lingering`을 내면(로그인 세션 없이 셸만 받는 컨테이너·클라우드 VM) user 유닛을 등록할 수 없습니다. 1~6단계는 그대로 하고, 7단계 대신 아래로 띄웁니다. 이때 빠지는 것은 셋입니다.
+
+- **자동 재기동**: 유닛의 `Restart=on-failure`가 없어 크래시·watchdog 종료 뒤 봇이 그대로 멈춥니다. 아래 재기동 루프가 대신합니다.
+- **백업·세션 정리 타이머**: `jabbu-backup.timer`(04:30)·`jabbu-gc.timer`(04:45)가 없습니다. cron이 있으면 같은 시각에 걸고, 없으면 데몬 기동 때의 백업만 남습니다.
+- **`apply`·`!restart`**: 둘 다 systemd(`systemctl --user is-active`, `systemd-run --user`)로 재시작하므로 SKIP하거나 실패하고, 이유로 이 절을 가리킵니다. 새 버전은 손으로 받아 데몬을 다시 띄웁니다.
+
+```sh
+# 재기동 루프: 데몬이 끝나면 5초 뒤 다시 띄운다(잠금이 있어 데몬이 둘 뜨지 않음)
+setsid nohup sh -c 'cd ~/work/jabbu && while :; do bun --no-env-file src/main.ts daemon; sleep 5; done' >> ~/.jabbu/logs/daemon-loop.log 2>&1 &
+# cron이 있으면 타이머 대신
+( crontab -l 2>/dev/null; echo '30 4 * * * cd ~/work/jabbu && bun --no-env-file src/main.ts backup'; echo '45 4 * * * cd ~/work/jabbu && bun --no-env-file src/main.ts gc' ) | crontab -
+# 새 버전 반영: 받은 뒤 데몬에 SIGTERM — drain 뒤 끝나고 루프가 새 코드로 다시 띄운다
+git pull --ff-only && bun install && kill -TERM "$(pgrep -f 'src/main.ts daemon')"
+```
+
+`JABBU_HOME`을 쓰면 세 명령 앞에 `JABBU_HOME=<경로>`를 붙이고, 루프를 멈출 때는 `sh -c` 루프 프로세스를 먼저 끝낸 뒤 데몬에 SIGTERM을 보냅니다. 호스트가 재부팅되면 루프도 사라지므로 그 호스트의 시작 스크립트(컨테이너 entrypoint 등)에 루프 명령을 넣습니다. `doctor`는 이런 호스트에서 `warn supervisor: no systemd user session …` 줄을 내고, user 세션이 있는데 이 홈의 데몬을 도는 유닛이 없으면 `warn supervisor: no active systemd user unit …`, 유닛은 있는데 백업·정리 타이머가 꺼져 있으면 타이머마다 `warn timers: <타이머> inactive …`를 냅니다(경고라 종료 코드는 그대로).
+
 ### AI 에이전트에게 설치 맡기기
 
 사람이 해야 하는 일은 Discord 봇 만들기, 토큰 붙여넣기, `omp login`의 브라우저 인증뿐입니다. 나머지는 저장소를 읽고 셸을 실행할 수 있는 코딩 에이전트(Claude Code, Codex, omp 등)에게 맡길 수 있습니다. `init`·`doctor`·`units render`·`gates`는 결과를 종료 코드로 알려 주므로 에이전트가 성공 여부를 스스로 확인할 수 있습니다. 아래를 그대로 붙여넣으세요.
@@ -211,7 +230,7 @@ systemctl --user enable --now jabbu-<이름> jabbu-<이름>-backup.timer jabbu-<
 ```text
 Install this repository (jabbu-pocket) into the systemd user session on this Linux machine. Follow the "요구 사항" (Requirements) and "설치" (Installation) sections of docs/guide.md.
 
-1. Check that `systemctl --user status` responds. If this is WSL2 and it does not, tell me how to add systemd=true under [boot] in /etc/wsl.conf, then stop.
+1. Check that `systemctl --user status` responds. If this is WSL2 and it does not, tell me how to add systemd=true under [boot] in /etc/wsl.conf, then stop. If this is not WSL2 and it does not (a container or cloud VM without a login session), tell me so, follow the "systemd 없는 호스트" section instead of step 9, and report that auto-restart, the backup/gc timers and apply/!restart are not available there.
 2. Check `bun --version`. If bun is missing, install it (jabbu-pocket itself runs on bun).
 3. If omp is missing, install it with `bun install -g @oh-my-pi/pi-coding-agent` (the standalone executable works too). Confirm that `omp --version` prints `omp/<version>`.
 4. `omp login` is interactive, so I will run it myself. Just tell me the command; when I say I am done, verify with `omp --version`, then run `omp models --json` and confirm its `models` array is not empty. It exits 0 even when the array is empty, so judge by the content, not the exit code; an empty list means every bot turn will fail.

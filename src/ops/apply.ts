@@ -31,6 +31,7 @@ import type { Gate } from "./gates";
 import { restoreLastGoodDetail } from "./last-good";
 import type { Runner, RunOptions, RunResult } from "./run-types";
 import { UnitHomeUnreadableError, unitJabbuHome } from "./unit-home";
+import { hasUserSession, NO_SYSTEMD_GUIDE } from "./user-session";
 
 /** How long the restarted daemon gets to answer IPC `status` from a fresh start. */
 export const READY_TIMEOUT_MS = 120_000;
@@ -840,8 +841,12 @@ async function applyUnderLock(
 			receipt.head = check.head;
 			({ journalPath, journalOnMain, detached, checkout } = check);
 			const active = await deps.run(["systemctl", "--user", "is-active", unit], systemctlOptions);
-			if (active.code !== 0)
-				skipReasons.push(`systemctl --user is-active ${unit} rc=${active.code} (daemon not active or no user bus)`);
+			if (active.code !== 0) {
+				const why = (await hasUserSession(deps.run, systemctlOptions))
+					? "daemon not active"
+					: `no systemd user session: restart the daemon by hand, see ${NO_SYSTEMD_GUIDE}`;
+				skipReasons.push(`systemctl --user is-active ${unit} rc=${active.code} (${why})`);
+			}
 			// The last verified commit is the revert target; without one, the reflog's previous position.
 			receipt.lastGoodHead = readHeadLastGood(homeDir);
 			let prev = receipt.lastGoodHead;

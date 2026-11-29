@@ -18,6 +18,7 @@ import { APPLY_LOCK_FILE, parseApplyLock } from "../ops/apply-lock";
 import { backupStamp } from "../ops/backup";
 import type { Runner } from "../ops/run-types";
 import { readRegularText } from "../ops/stamp";
+import { hasUserSession, NO_SYSTEMD_GUIDE } from "../ops/user-session";
 
 /** Op ref prefix of an apply's `--report-plain` line (IPC `notify`): `notify:<stamp>`. */
 export const NOTIFY_OP_PREFIX = "notify:";
@@ -176,7 +177,10 @@ export class RestartLauncher {
 		const started = await run(argv, env);
 		if (started.code !== 0) {
 			const reason = started.stderr.trim().split("\n")[0] ?? "";
-			return { text: `⚠️ 재시작을 시작하지 못했습니다: systemd-run rc=${started.code} ${reason}`.trim() };
+			const hint = (await hasUserSession(run, env))
+				? ""
+				: ` (이 호스트에는 systemd user 세션이 없습니다. 데몬을 손으로 재시작하세요: ${NO_SYSTEMD_GUIDE})`;
+			return { text: `⚠️ 재시작을 시작하지 못했습니다: systemd-run rc=${started.code} ${reason}`.trim() + hint };
 		}
 		const turns = this.#deps.turnsRunning();
 		const text = [

@@ -1,0 +1,56 @@
+// The `supervisor` and `timers` doctor lines: a daemon started by hand passes every other check, yet nothing restarts
+// it after a crash, the backup/gc timers never run, and apply/`!restart` SKIP. These lines name that state.
+import { realpathSync } from "node:fs";
+import { findDaemonUnits, SYSTEMCTL_TIMEOUT_MS } from "../ops/apply";
+import type { Runner } from "../ops/run-types";
+import { hasUserSession, NO_SYSTEMD_GUIDE } from "../ops/user-session";
+
+const sameDir = (a: string, b: string): boolean => {
+	try {
+		return realpathSync(a) === realpathSync(b);
+	} catch {
+		return a === b;
+	}
+};
+
+/**
+ * `warn` lines only (never a failure: a fresh install runs doctor before it registers the units). No systemd user
+ * session: one `supervisor` line. A session but no active unit running `repoDir`'s daemon for `homeDir`: one
+ * `supervisor` line. That unit found: a `timers` line for each of `<unit>-backup.timer`/`<unit>-gc.timer` not active.
+ */
+export async function checkSupervisor(
+	deps: { run: Runner; pathEnv: string; homeDir: string; repoDir: string; defaultHome: string },
+	warn: (name: string, detail: string) => void,
+): Promise<void> {
+	const { run, pathEnv, homeDir, repoDir, defaultHome } = deps;
+	const options = { env: { PATH: pathEnv }, timeoutMs: SYSTEMCTL_TIMEOUT_MS };
+	if (!(await hasUserSession(run, options))) {
+		warn(
+			"supervisor",
+			`no systemd user session: no restart after a crash, no backup/gc timers, apply and !restart SKIP (see ${NO_SYSTEMD_GUIDE})`,
+		);
+		return;
+	}
+	// An unreadable unit home throws: then no unit is known to serve this home.
+	const units = await findDaemonUnits(run, pathEnv, repoDir, defaultHome).catch(() => []);
+	const unit = units.find((u) => sameDir(u.homeDir, homeDir))?.unit;
+	if (unit === undefined) {
+		warn(
+			"supervisor",
+			`no active systemd user unit runs this home's daemon: no restart after a crash, apply and !restart SKIP (units render, then systemctl --user enable --now <unit>)`,
+		);
+		return;
+	}
+	const base = unit.replace(/\.service$/, "");
+	for (const timer of [`${base}-backup.timer`, `${base}-gc.timer`]) {
+		let state = "unknown";
+		try {
+			const result = await run(["systemctl", "--user", "is-active", timer], options);
+			if (result.code === 0) continue;
+			state = result.stdout.trim() || `rc=${result.code}`;
+		} catch {
+			// systemctl could not be spawned: the state stays unknown
+		}
+		warn("timers", `${timer} ${state} (systemctl --user enable --now ${timer})`);
+	}
+}
