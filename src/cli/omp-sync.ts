@@ -112,7 +112,13 @@ function remove(path: string, rel: string, ctx: SyncContext): void {
  * Entries `keep` names are left alone in both directions (used for a managed skill's `revisions/`, which the profile
  * owns); `keep` also sees whether the name exists in `src`, so a caller can preserve profile-only entries.
  */
-function mirror(src: string, dst: string, rel: string, ctx: SyncContext, keep?: (name: string, inSrc?: boolean) => boolean): void {
+function mirror(
+	src: string,
+	dst: string,
+	rel: string,
+	ctx: SyncContext,
+	keep?: (name: string, inSrc?: boolean) => boolean,
+): void {
 	const s = lstatOrUndefined(src);
 	const d = lstatOrUndefined(dst);
 	if (s === undefined) {
