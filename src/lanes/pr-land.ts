@@ -58,7 +58,9 @@ export const isPollStep = (prLand: LanePrLand | undefined): boolean => POLL_STEP
 /** Gate: re-run checks on this commit, a clean worktree at the claim, the base not ahead, the leak check. */
 async function gate(run: PrRun): Promise<PrLandOutcome | undefined> {
 	const { input, deps } = run;
-	if (input.checksHead !== input.sha)
+	// No recorded checks (`meta.checks` is only written when `[check:]` requests ran): the lane has no acceptance
+	// checks to re-run, so there is nothing to gate on — as in the direct landing, which has no such gate.
+	if (input.checksHead !== undefined && input.checksHead !== input.sha)
 		return blocked("재실행 검사가 이 커밋에서 돌지 않았습니다 — 레인이 다시 완료를 주장해야 합니다.");
 	const drift = await (deps.worktree === undefined
 		? worktreeDrift(deps.git, input.worktree, input.sha)
