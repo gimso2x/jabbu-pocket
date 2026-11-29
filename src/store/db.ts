@@ -1267,7 +1267,8 @@ export class Store {
 			threadRef === undefined
 				? undefined
 				: this.insertDelivery({ originKey: input.originKey, opRef: input.opRef, threadRef }, part, body);
-		if (row !== undefined) this.monitors.attachDelivery(eventId, row.deliveryId);
+		if (row === undefined) this.failMonitorEvent(eventId, "[report failed] no owner home");
+		else this.monitors.attachDelivery(eventId, row.deliveryId);
 		this.insertMonitorCopy(input, part, monitor, body);
 		return row;
 	}
