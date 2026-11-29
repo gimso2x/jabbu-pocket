@@ -25,8 +25,8 @@ import { crashHook } from "./crash";
 import { Daemon } from "./daemon";
 import { acquireLock, type Lock, LockHeldError } from "./lock";
 import { assertOmpRunnable, checkOmpVersion } from "./omp-boot";
-import { testFatal, testStartDelayMs, testStartStall } from "./run-test-hooks";
-import { createShutdown } from "./shutdown";
+import { shutdownTimeoutMs, testFatal, testStartDelayMs, testStartStall } from "./run-test-hooks";
+import { createShutdown, stopBounded } from "./shutdown";
 import { startWatchdog, watchdogStallMs } from "./watchdog";
 
 /** `provider/model` in config.json becomes the two RpcClient options. */
@@ -277,7 +277,6 @@ export async function runDaemon(
 		await assertOmpRunnable(config, ompVersion);
 		await daemon.start();
 	} catch (error) {
-		watchdog.stop();
 		if (shutdown.stopping) log.info("daemon_start_interrupted", { ...errorFields(error) });
 		else if (error instanceof NewerSchemaError) {
 			// One line with both versions and the remedy: `apply` only sees IPC readiness, so journalctl is where this shows.
@@ -290,7 +289,10 @@ export async function runDaemon(
 		} else {
 			log.error("daemon_start_failed", { ...errorFields(error) });
 		}
-		await daemon.stop().catch(() => undefined);
+		// The cleanup stop is bounded like the signal path's: a hung stop must not wedge the process with the
+		// lock held. The watchdog stays alive until the stop settles, so a stuck main thread is still killed.
+		await stopBounded(() => daemon.stop(), shutdownTimeoutMs(env, 60_000), log);
+		watchdog.stop();
 		log.stop();
 		lock.release();
 		return shutdown.stopping ? 0 : 1;
