@@ -469,6 +469,30 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(lines.some((l) => l.startsWith("warn managed-skills/m2: owner's SKILL.md differs"))).toBe(true);
 	});
 
+	test("when the pre-overwrite snapshot fails the mirror is skipped and the profile copy survives (r29 F4)", () => {
+		sync(true);
+		const later = new Date(Date.now() + 60_000);
+		put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
+		utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+		// Plant a symlinked revisions/ so backupSkillRevision refuses the snapshot.
+		const victim = join(root, "victim");
+		mkdirSync(victim);
+		writeFileSync(join(victim, "sentinel"), "keep\n");
+		const revisions = join(target, "managed-skills", "m1", "revisions");
+		symlinkSync(victim, revisions);
+		const { lines } = sync();
+		expect(lines.some((l) => l.startsWith("warn managed-skills/m1: could not snapshot"))).toBe(true);
+		expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v1\n");
+		expect(readdirSync(victim)).toEqual(["sentinel"]);
+		// Once the cause is fixed a later sync retries and succeeds, snapshotting the old copy first.
+		rmSync(revisions);
+		expect(sync().code).toBeGreaterThan(0);
+		expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v2\n");
+		const saved = readdirSync(join(target, "managed-skills", "m1", "revisions"));
+		expect(saved).toHaveLength(1);
+		expect(readFileSync(join(target, "managed-skills", "m1", "revisions", saved[0] as string), "utf8")).toBe("m1 v1\n");
+	});
+
 	test("a symlinked profile root is refused and nothing is copied through it (r28 F2)", () => {
 		const victim = join(root, "victim");
 		mkdirSync(victim);

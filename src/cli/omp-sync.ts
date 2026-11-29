@@ -222,25 +222,29 @@ function initMemory(source: string, target: string, ctx: SyncContext): void {
 
 /**
  * Saves the profile copy's current SKILL.md into its own revisions/ before a sync overwrites it — the same safety net
- * as an install, so a destructive overwrite stays reversible. A snapshot that cannot be taken is a warning, not a
- * silent loss; the mirror still runs.
+ * as an install, so a destructive overwrite stays reversible. Returns false when the snapshot cannot be taken, in
+ * which case the caller must not overwrite: a warning preserves no content, and the profile copy is often the only
+ * copy of bot-side edits.
  */
-function snapshotProfileSkill(dst: string, rel: string, ctx: SyncContext): void {
+function snapshotProfileSkill(dst: string, rel: string, ctx: SyncContext): boolean {
 	try {
 		backupSkillRevision(dst, ctx.now());
+		return true;
 	} catch (error) {
 		ctx.result.warnings.push(
 			`${rel}: could not snapshot the profile SKILL.md before overwrite: ${error instanceof Error ? error.message : String(error)}`,
 		);
+		return false;
 	}
 }
 
 /**
  * Mirrors one managed skill, snapshotting the profile copy first when it is about to be overwritten. The skill's
  * `revisions/` is profile-owned: mirror never copies the source's revisions in and never deletes the profile's.
+ * When the snapshot fails the mirror is skipped for that skill, so a later sync can retry once the cause is fixed.
  */
 function mirrorSkill(src: string, dst: string, rel: string, ctx: SyncContext, snapshot: boolean): void {
-	if (snapshot && !ctx.dryRun) snapshotProfileSkill(dst, rel, ctx);
+	if (snapshot && !ctx.dryRun && !snapshotProfileSkill(dst, rel, ctx)) return;
 	mirror(src, dst, rel, ctx, (child) => child === SKILL_REVISIONS_DIR);
 }
 
