@@ -1,12 +1,5 @@
 // Discord's inbound path and delivery sender (owner gate, addressing, 👀 + ⏳ status, shared delivery pump).
-import { join } from "node:path";
 import type { ChannelAdapter, ChannelPolicy, OwnerIngest } from "../channel/adapter";
-import {
-	collectInboundNotes,
-	MAX_INBOUND_DOC_BYTES,
-	MAX_INBOUND_IMAGE_BYTES,
-	saveInboundAttachment,
-} from "../channel/attachments";
 import { recoveryNotice } from "../channel/backfill";
 import {
 	DEFAULT_PEER_HOP_LIMIT,
@@ -68,6 +61,7 @@ export type { DiscordAdapterOptions } from "./adapter-options";
 import { DiscordBackfill, snowflakeTime } from "./backfill";
 import { type Destination, type DiscordChannel, PUBLIC_THREAD, THREAD_EXISTS } from "./channel";
 import { toDiscordEmoji } from "./emoji";
+import { collectDiscordAttachments } from "./inbound-attachments";
 import { InlineRoots } from "./inline-root";
 import { ackInteraction } from "./interaction-ack";
 import { type DiscordPart, renderDiscordMessages } from "./messages";
@@ -897,31 +891,12 @@ export class DiscordAdapter implements ChannelAdapter {
 			: { conversationId: event.channel_id, threadId: undefined };
 	}
 
-	/**
-	 * Downloads an owner message's attachments (at most `MAX_INBOUND_FILES`) into `<mediaRoot>/inbound/<message id>/`
-	 * and returns their prompt notes. A file whose declared size is over its cap is refused without a download.
-	 */
 	#collectAttachments(event: DiscordMessageEvent, files: ReadonlyArray<DiscordAttachment>): Promise<string[]> {
-		return collectInboundNotes({
-			mediaRoot: this.#mediaRoot,
-			dir: (root) => join(root, "inbound", event.id),
+		return collectDiscordAttachments(
+			{ mediaRoot: this.#mediaRoot, log: this.#log, download: (args) => this.#transport.downloadAttachment(args) },
+			event,
 			files,
-			saveOne: (file, dir) => {
-				const where = { channel: event.channel_id, id: event.id };
-				const cap = (file.content_type ?? "").startsWith("image/") ? MAX_INBOUND_IMAGE_BYTES : MAX_INBOUND_DOC_BYTES;
-				if (file.size > cap) {
-					this.#log.warn("attachment_too_large", { ...where, size: file.size, max: cap });
-					return `[첨부 실패: ${oneLine(file.filename, 120)} — too_large (${file.size} > ${cap} bytes)]`;
-				}
-				return saveInboundAttachment({
-					file: { id: file.id, name: file.filename, mimetype: file.content_type, url: file.url },
-					dir,
-					where,
-					log: this.#log,
-					download: (args) => this.#transport.downloadAttachment(args),
-				});
-			},
-		});
+		);
 	}
 
 	/**
