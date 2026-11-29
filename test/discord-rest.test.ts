@@ -416,6 +416,32 @@ describe("DiscordRest", () => {
 		});
 	});
 
+	test("a large upload outlives the default timeout while bytes are flowing", async () => {
+		tmp = mkdtempSync(join(tmpdir(), "discord-rest-"));
+		const filePath = join(tmp, "slow.bin");
+		writeFileSync(filePath, Buffer.alloc(128 * 1024, 1));
+		let seenSignal: AbortSignal | undefined;
+		const fetchImpl = ((_url: string, init: { signal: AbortSignal }) => {
+			seenSignal = init.signal;
+			return new Promise((_resolve, reject) => {
+				init.signal.addEventListener(
+					"abort",
+					() => reject(new DOMException("The operation timed out", "TimeoutError")),
+					{ once: true },
+				);
+			});
+		}) as unknown as typeof fetch;
+		// A 50 ms base deadline with a 128 KiB file: the size-proportional deadline is 500 ms.
+		const client = new DiscordRest({ token: TOKEN, baseUrl: "http://discord.invalid", fetchImpl, timeoutMs: 50 });
+		const uploading = client.uploadFile({ channelId: CHANNEL, filePath });
+		// sleep-ok: the wait proves the 50 ms base deadline did not fire for this upload.
+		await Bun.sleep(120);
+		expect(seenSignal?.aborted).toBe(false);
+		const error = await caught(uploading);
+		expect(error).toBeInstanceOf(DiscordCallError);
+		expect((error as DiscordCallError).kind).toBe("ambiguous");
+	});
+
 	test("a file over 25 MiB fails before any request", async () => {
 		server = startServer();
 		tmp = mkdtempSync(join(tmpdir(), "discord-rest-"));
