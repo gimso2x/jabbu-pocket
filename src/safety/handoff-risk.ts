@@ -331,16 +331,18 @@ function pushesProtected(line: string, branches: readonly string[]): Hit[] {
 
 /**
  * `rm` with recursive and force flags whose target starts at `/`, `~`, `$HOME` or a `${HOME…}` expansion
- * (`${HOME:-/}`); a hit ends at its last such word.
+ * (`${HOME:-/}`), or is the whole tree (`.`, `./`, `*`, `./*`, `..`) while the shell is in the bot home
+ * (the line's own `cd`s on top of `cwd`); a hit ends at its last such word.
  */
-function removesAbsoluteTree(line: string): Hit[] {
+function removesAbsoluteTree(line: string, cwd: Cwd, cds: readonly CdEvent[]): Hit[] {
 	const hits: Hit[] = [];
+	let next = 0;
 	for (const match of line.matchAll(new RegExp(`\\brm\\s(${SEGMENT})`, "gi"))) {
+		for (; (cds[next]?.at ?? Infinity) < match.index; next++) cwd = afterCd(cwd, cds[next] as CdEvent);
 		const segment = match[1] ?? "";
 		const segmentAt = match.index + match[0].length - segment.length;
-		let recursive = false;
-		let force = false;
-		let absolute = false;
+		let [recursive, force, absolute] = [false, false, false];
+		const inHome = cwd !== null && (cwd === "home" || cwd.startsWith("home/"));
 		let end = match.index;
 		for (const found of segment.matchAll(/\S+/g)) {
 			const word = found[0];
@@ -351,6 +353,7 @@ function removesAbsoluteTree(line: string): Hit[] {
 				if (/[rR]/.test(word)) recursive = true;
 				if (/f/i.test(word)) force = true;
 			} else if (/^(?:\\?["'])?(?:\/|~|\$HOME\b|\$\{HOME(?!\w)[^}]*\})/.test(word)) absolute = true;
+			else if (inHome && /^(?:["']?)(?:\.{1,2}\/?|\.\/\*|\*)(?:["']?)$/.test(word)) absolute = true;
 			else continue;
 			// A clause mark glued to the target (`~/work,`) is a boundary, not part of the command.
 			end = segmentAt + found.index + word.replace(/[;,，、.。!?)'"]+$/, "").length;
@@ -1085,7 +1088,7 @@ function scanSpelling(
 	const hits: Hit[] = [
 		...[...found.values()].filter((hit) => !(hit.rule === "secret_path" && inCdTarget(cds, hit))),
 		...pushesProtected(blanked, branches),
-		...removesAbsoluteTree(text),
+		...removesAbsoluteTree(text, cwd, cds),
 		...entersBotHome(text),
 		...[...climbsIntoSecrets(text), ...globsIntoSecrets(text)].filter((hit) => !inCdTarget(cds, hit)),
 		...powerCommands(text),
