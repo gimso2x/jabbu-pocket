@@ -1185,18 +1185,22 @@ export class DiscordAdapter implements ChannelAdapter {
 		let sent = delivery.sentParts ?? 0;
 		// A top-level answer is one message: parts 2+ reply to part 1 instead of standing alone.
 		let replyTo = topLevel && sent > 0 ? (delivery.replyTs ?? undefined) : undefined;
-		const deferred = (err: DiscordRateLimitedError, key: string): DeliverySendResult => ({
-			kind: "deferred",
-			error: err,
-			retry: {
-				// `untilOf` also returns a block that already passed (one parked by an unrelated call): a 429 raised
-				// off the gate's path (a channel lookup inside `destination()`) must not schedule the retry in the
-				// past — the row would be claimable again at once and spin without ever counting a failure.
-				at: Math.max(this.#gate.untilOf(key) ?? 0, this.#clock.now() + err.retryAfterMs),
-				sentParts: sent,
-				...(topLevel && replyTo !== undefined ? { replyTs: replyTo } : {}),
-			},
-		});
+		const deferred = (err: DiscordRateLimitedError, key: string): DeliverySendResult => {
+			// Park the delivery key too: the pump checks `post:<threadTs>`, not the post's `post:<channel>`.
+			if (!topLevel && key !== `post:${target.threadTs}`) this.#gate.park(`post:${target.threadTs}`, err.retryAfterMs);
+			return {
+				kind: "deferred",
+				error: err,
+				retry: {
+					// `untilOf` also returns a block that already passed (one parked by an unrelated call): a 429 raised
+					// off the gate's path (a channel lookup inside `destination()`) must not schedule the retry in the
+					// past — the row would be claimable again at once and spin without ever counting a failure.
+					at: Math.max(this.#gate.untilOf(key) ?? 0, this.#clock.now() + err.retryAfterMs),
+					sentParts: sent,
+					...(topLevel && replyTo !== undefined ? { replyTs: replyTo } : {}),
+				},
+			};
+		};
 		let parts: DiscordPart[], destination: Destination | undefined;
 		try {
 			// Mention tokens in the port's syntax, then thread-link tokens.
@@ -1244,7 +1248,8 @@ export class DiscordAdapter implements ChannelAdapter {
 			}
 			return { kind: "sent", parts: parts.length };
 		} catch (err) {
-			if (err instanceof DiscordRateLimitedError) return deferred(err, `post:${target.channel}`);
+			if (err instanceof DiscordRateLimitedError)
+				return deferred(err, `post:${destination?.channelId ?? target.channel}`);
 			// Discord refused the first message (4xx): nothing of the answer exists. Anything else — a network or 5xx
 			// error, or a refusal after parts went out — may leave a partial answer, so it is never resent blindly.
 			return failedDelivery(err, sent, (e) => e instanceof DiscordCallError && e.kind === "definitive", replyTo);
