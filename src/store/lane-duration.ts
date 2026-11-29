@@ -7,6 +7,7 @@ export const TURN_SAMPLE_LIMIT = 200;
 /**
  * Open-to-close durations (ms) of the lanes closed in the last 30 days, newest first, at most 200 ({@link TURN_SAMPLE_LIMIT}):
  * `updated_at - created_at` of a `closed` lane, so a reopened lane is no sample until it closes again.
+ * `updated_at` of a closed lane is its close time: `writeLane` does not move it while the lane stays closed.
  */
 export function laneDurationSamples(db: Database, now: number): number[] {
 	const rows = db
