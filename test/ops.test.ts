@@ -88,6 +88,8 @@ class OpsDriver extends FakeOmpDriver {
 	/** Rejects the next cursor reads: nothing was sent yet, so the mailbox leaves the row pending. */
 	failLeafIds = 0;
 	failPrompts = 0;
+	/** Message a failing prompt throws; the default is the stale-model sign. */
+	failPromptMessage?: string;
 	readonly #listeners = new Set<(event: OmpEvent) => void>();
 
 	override async leafId(): Promise<string | null> {
@@ -101,7 +103,7 @@ class OpsDriver extends FakeOmpDriver {
 	override async prompt(text: string): Promise<string> {
 		if (this.failPrompts > 0) {
 			this.failPrompts--;
-			throw new OmpDriverError("rpc_error", "Could not restore model: fake/alpha");
+			throw new OmpDriverError("rpc_error", this.failPromptMessage ?? "Could not restore model: fake/alpha");
 		}
 		return super.prompt(text);
 	}
@@ -1015,6 +1017,8 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		options: {
 			gateSweepMs?: number;
 			failPrompts?: number;
+			/** omp events every turn emits (e.g. an `auto_retry_start` limit hit). */
+			driverEvents?: readonly OmpEvent[];
 			bootBackup?: DaemonOptions["bootBackup"];
 			/** Pass the default backup through: the worker path, not an injected runner. */
 			defaultBootBackup?: boolean;
@@ -1039,7 +1043,11 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 						})),
 			...(options.gateSweepMs === undefined ? {} : { gateSweepMs: options.gateSweepMs }),
 			driverFactory: (_origin, sessionDir) => {
-				const driver = new OpsDriver({ sessionDir, store: sessions });
+				const driver = new OpsDriver({
+					sessionDir,
+					store: sessions,
+					...(options.driverEvents === undefined ? {} : { events: options.driverEvents }),
+				});
 				driver.failPrompts = failPrompts;
 				drivers.push(driver);
 				return driver;
@@ -1135,6 +1143,40 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		const status = renderStatusText(daemon.status());
 		expect(status).toContain("자가진단 게이트");
 		expect(status).toContain("turns_failing recent=4");
+	});
+
+	test("a sustained provider-limit outage DMs the owner once for the limit, not again as turn failures", async () => {
+		// Short-window 429: the quota gate skips its hold for `rate_limited`, so the failing turns keep running.
+		const limitMessage =
+			'429 {"error":{"type":"rate_limit_error","message":"Rate limit exceeded, retry in 60 seconds"}}';
+		const limitEvent: OmpEvent = {
+			type: "auto_retry_start",
+			attempt: 1,
+			maxAttempts: 10,
+			delayMs: 500,
+			errorMessage: limitMessage,
+		};
+		await startDaemon({ gateSweepMs: 5_000, driverEvents: [limitEvent] });
+		// The first turn hits the limit (retry event) but answers: one provider-limit DM.
+		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "job 0" });
+		await transport.waitForPosts((text) => text.startsWith("⚠️ 모델 공급자 한도 소진("));
+		await transport.waitForPosts((text) => text.includes("ECHO job 0"));
+		// The limit now fails the prompt outright: three consecutive failures would escalate on any other cause.
+		const driver = drivers[0];
+		if (driver === undefined) throw new Error("no driver was started");
+		driver.failPrompts = 99;
+		driver.failPromptMessage = limitMessage;
+		for (let i = 1; i <= 3; i++) {
+			await daemon.inject({ origin: ORIGIN, asOwner: true, text: `job ${i}` });
+		}
+		await transport.waitForPosts((text) => text.startsWith("[turn failed]"), 3);
+		expect(transport.posts((text) => text.startsWith("⚠️ 모델 공급자 한도 소진("))).toHaveLength(1);
+		expect(transport.posts((text) => text.includes("연속 실패"))).toHaveLength(0);
+		expect(lines.some((line) => line.includes("event=turn_failures_notified"))).toBe(false);
+		// The gate leg is a different lens and still reports: three failures in an hour open turns_failing.
+		clock.advance(6_000);
+		await daemon.sweep();
+		await transport.waitForPosts((text) => text.includes("게이트 turns_failing 열림"));
 	});
 
 	test("a failed owner DM of the turn-failure escalation re-arms the incident: the next failure notifies again, not 24h later", async () => {
