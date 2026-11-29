@@ -14,6 +14,8 @@ export interface LoggerOptions {
 	redact: Redactor;
 	/** Byte budget for one serialized line including its trailing newline. Applied after redaction. */
 	maxLineBytes?: number;
+	/** Ambient fields merged into every line (explicit fields win); a throwing provider contributes nothing. */
+	context?: () => LogFields | undefined;
 }
 
 export interface Logger {
@@ -57,8 +59,14 @@ export function createLogger(options: LoggerOptions): Logger {
 		const ts = new Date(options.clock.now()).toISOString();
 		let line: string;
 		try {
+			let ambient: LogFields = {};
+			try {
+				ambient = options.context?.() ?? {};
+			} catch {
+				// a throwing provider contributes nothing instead of losing the event
+			}
 			const parts = [`ts=${ts}`, `level=${level}`, `event=${formatValue(masked(event))}`];
-			for (const [key, value] of Object.entries(fields)) {
+			for (const [key, value] of Object.entries({ ...ambient, ...fields })) {
 				if (value === undefined) continue;
 				parts.push(`${formatKey(key)}=${formatValue(masked(value))}`);
 			}
@@ -73,10 +81,7 @@ export function createLogger(options: LoggerOptions): Logger {
 		options.sink(line);
 	};
 
-	return {
-		debug: (event, fields) => emit("debug", event, fields),
-		info: (event, fields) => emit("info", event, fields),
-		warn: (event, fields) => emit("warn", event, fields),
-		error: (event, fields) => emit("error", event, fields),
-	};
+	const logger = {} as Logger;
+	for (const level of ["debug", "info", "warn", "error"] as const) logger[level] = (e, f) => emit(level, e, f);
+	return logger;
 }
