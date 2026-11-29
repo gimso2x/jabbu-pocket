@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startDashboardServer } from "../src/dashboard/server";
 import type { DashboardSnapshot } from "../src/dashboard/snapshot";
-import { createWebAuthState, issueCsrfCookie, verifyWebCsrf } from "../src/web/auth";
+import { authenticateWebRequest, createWebAuthState, issueCsrfCookie, verifyWebCsrf } from "../src/web/auth";
 import type { WebDashboardOptions } from "../src/web/routes";
 
 type Jwk = webcrypto.JsonWebKey & { kid?: string; use?: string; alg?: string };
@@ -440,6 +440,77 @@ describe("AC-2: web authentication, loopback enforcement, local token, and CSRF"
 		});
 		expect(newRes.status).toBe(200);
 		expect(daemonCalls).toEqual([{ op: "web_new", title: "합법 새 대화" }]);
+	});
+
+	test("a JWKS fetch failure falls back to the stale cache until it is a day old", async () => {
+		let nowMs = 1_700_000_000_000;
+		const nowSec = () => Math.floor(nowMs / 1000);
+		const rsa = await generateSigningKey("RS256", "kid-rsa-1");
+		let failFetch = false;
+		const state = createWebAuthState({
+			ownerEmails: [OWNER_EMAIL],
+			accessTeamDomain: TEAM_DOMAIN,
+			accessAud: AUD,
+			localTokenPath: "unused",
+			now: () => nowMs,
+			csrfSecret: CSRF_SECRET,
+			fetchJwks: async () => {
+				if (failFetch) throw new Error("upstream down");
+				return { keys: [rsa.publicJwk] };
+			},
+		});
+		const check = async () =>
+			authenticateWebRequest(
+				new Request("http://127.0.0.1/api/web/conversations", {
+					headers: {
+						"cf-access-jwt-assertion": await signJwt(rsa.privateKey, "RS256", "kid-rsa-1", {
+							aud: AUD,
+							iss: `https://${TEAM_DOMAIN}`,
+							exp: nowSec() + 300,
+							iat: nowSec() - 10,
+							email: OWNER_EMAIL,
+						}),
+					},
+				}),
+				state,
+			);
+		expect(await check()).toEqual({ ok: true, kind: "access", email: OWNER_EMAIL });
+		// Past the 10 min TTL with the fetch down: the stale keys still verify.
+		nowMs += 11 * 60 * 1000;
+		failFetch = true;
+		expect(await check()).toEqual({ ok: true, kind: "access", email: OWNER_EMAIL });
+		// Past the 24 h stale window the same failure locks Access logins out again.
+		nowMs += 24 * 60 * 60 * 1000;
+		expect(await check()).toEqual({ ok: false, status: 401, error: "jwks_unavailable" });
+	});
+
+	test("a JWKS fetch failure with no cache at all is jwks_unavailable", async () => {
+		const rsa = await generateSigningKey("RS256", "kid-rsa-1");
+		const state = createWebAuthState({
+			ownerEmails: [OWNER_EMAIL],
+			accessTeamDomain: TEAM_DOMAIN,
+			accessAud: AUD,
+			localTokenPath: "unused",
+			csrfSecret: CSRF_SECRET,
+			fetchJwks: async () => {
+				throw new Error("upstream down");
+			},
+		});
+		const jwt = await signJwt(rsa.privateKey, "RS256", "kid-rsa-1", {
+			aud: AUD,
+			iss: `https://${TEAM_DOMAIN}`,
+			exp: Math.floor(Date.now() / 1000) + 300,
+			iat: Math.floor(Date.now() / 1000) - 10,
+			email: OWNER_EMAIL,
+		});
+		expect(
+			await authenticateWebRequest(
+				new Request("http://127.0.0.1/api/web/conversations", {
+					headers: { "cf-access-jwt-assertion": jwt },
+				}),
+				state,
+			),
+		).toEqual({ ok: false, status: 401, error: "jwks_unavailable" });
 	});
 
 	test("CSRF tokens carry an issued-at and expire after 24 h", async () => {

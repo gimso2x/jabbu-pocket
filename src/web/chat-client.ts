@@ -1,7 +1,9 @@
+import { FETCH_TIMEOUT_CLIENT } from "../dashboard/client-ui-helpers";
 import { CHAT_RENDER_SCRIPT } from "./chat-client-render";
 
 /** Standalone browser script loaded only on `?view=chat` (keeps main dashboard script budget intact). */
 export const CHAT_SCRIPT = `(() => {
+${FETCH_TIMEOUT_CLIENT}
   const initEl = document.getElementById("wc-init");
   if (!initEl) return;
   const state = JSON.parse(initEl.textContent || "{}");
@@ -88,19 +90,19 @@ export const CHAT_SCRIPT = `(() => {
   const renderPending = (scope) => renderPendingChips(scopes[scope].pending, queues[scope], scope);
 
   const apiGet = async (path) => {
-    const res = await fetch(path, { credentials: "same-origin", cache: "no-store" });
+    const res = await fetchTimeout(path, { credentials: "same-origin", cache: "no-store" }, 8000);
     const hdr = res.headers.get("x-jabbu-csrf"); if (hdr) csrfToken = hdr;
     if (!res.ok) throw new Error("HTTP " + res.status);
     return res.json();
   };
 
   const apiPost = async (path, body, isForm) => {
-    const res = await fetch(path, {
+    const res = await fetchTimeout(path, {
       method: "POST",
       credentials: "same-origin",
       headers: isForm ? { "x-jabbu-csrf": csrfToken } : { "x-jabbu-csrf": csrfToken, "content-type": "application/json" },
       body: isForm ? body : JSON.stringify(body),
-    });
+    }, 30000);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
     return data;
