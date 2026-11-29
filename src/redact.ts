@@ -50,9 +50,10 @@ export type Redactor = (text: string) => string;
 const WINDOW = 16;
 const MIN_SECRET_LENGTH = 16;
 /** Whitespace, quotes, separators and every invisible/format character are ignored on BOTH sides, so a secret
- * split or smudged by formatting (soft hyphens, LRM/RLM, joiners, BOM, …) still matches. */
-const IGNORED = /[\s'"`,+\\\u200b-\u200f\u2060-\u2064\ufeff\u00ad\u180e]|\u034f/gu;
-const IGNORED_CHAR = /[\s'"`,+\\\u200b-\u200f\u2060-\u2064\ufeff\u00ad\u180e]|\u034f/;
+ * split or smudged by formatting (soft hyphens, LRM/RLM, joiners, BOM, …) still matches. NUL is ignored too: a
+ * UTF-16LE file decoded as UTF-8 (or a value with NULs between its characters) still carries the secret. */
+const IGNORED = /[\s\0'"`,+\\\u200b-\u200f\u2060-\u2064\ufeff\u00ad\u180e]|\u034f/gu;
+const IGNORED_CHAR = /[\s\0'"`,+\\\u200b-\u200f\u2060-\u2064\ufeff\u00ad\u180e]|\u034f/;
 
 const secretWindows = new Set<string>();
 
