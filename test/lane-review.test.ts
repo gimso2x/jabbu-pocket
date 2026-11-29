@@ -1005,10 +1005,13 @@ describe("reviewLane: the prompt and the diff file (AC-8)", () => {
 			mcp: { enableProjectConfig: false },
 			autolearn: { enabled: false },
 			memory: { backend: "off" },
+			async: { printWake: false },
 			// review confidence AC-4: the reviewer answers with its --model only.
 			retry: { modelFallback: false },
 		});
 		expect(seen[0]?.config).toHaveProperty("disabledProviders", [...REVIEW_DISABLED_DISCOVERY]);
+		expect(REVIEW_DISABLED_DISCOVERY).toContain("skillshare");
+		expect(REVIEW_DISABLED_DISCOVERY).toContain("ssh-config");
 	});
 
 	test("lane-review-isolation AC-5: the prompt names the worktree's absolute path and tells grep·glob to pass it as path", async () => {

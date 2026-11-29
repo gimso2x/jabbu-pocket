@@ -291,12 +291,13 @@ describe("formatLimits / limitLine", () => {
 					{ provider: "anthropic", limits: [one] },
 					{ provider: "openai-codex", limits: [] },
 				],
-				accountsWithoutUsage: [{ provider: "google-antigravity" }],
+				accountsWithoutUsage: [{ provider: "google-antigravity" }, { provider: "anthropic", usageAuthRejected: 401 }],
 				disabledCredentials: [{ provider: "zai" }],
 			}),
 		);
 		expect(text).toContain("Claude · 계정 1\n• Claude Weekly  50% 남음");
 		expect(text).toContain("Claude · 계정 2\n• Claude Weekly  50% 남음");
+		expect(text).toContain("Claude · 계정 3\n• 인증 거절 (401 · 재로그인 필요)");
 		expect(text).toContain("Codex\n• 남은 한도 미확인");
 		expect(text).toContain("google-antigravity\n• 남은 한도 미확인");
 		expect(text).toContain("ZAI\n• 계정 비활성화됨");
@@ -332,6 +333,20 @@ describe("parseUsageResponse", () => {
 			reports: [{ provider: "zai", limits: [{ label: "L", amount: { unit: "tokens", usedFraction: 0.25 } }] }],
 		});
 		expect(parsed?.reports[0]?.limits[0]?.amount).toEqual({ unit: "tokens", usedFraction: 0.25 });
+	});
+
+	test("preserves numeric usageAuthRejected in accountsWithoutUsage and ignores non-numeric values", () => {
+		const parsed = parseUsageResponse({
+			reports: [],
+			accountsWithoutUsage: [
+				{ provider: "anthropic", usageAuthRejected: 401 },
+				{ provider: "zai", usageAuthRejected: "403" },
+			],
+		});
+		expect(parsed?.accountsWithoutUsage).toEqual([
+			{ provider: "anthropic", usageAuthRejected: 401 },
+			{ provider: "zai" },
+		]);
 	});
 
 	test("a shape this formatter cannot read is undefined, not an empty report list", () => {
