@@ -466,11 +466,16 @@ async function reloadCommand(homeDir: string): Promise<number> {
 	return 0;
 }
 
-/** `jabbu-pocket --version`: the package.json version of this checkout. */
-function versionCommand(): number {
-	const pkg = JSON.parse(readFileSync(join(REPO_DIR, "package.json"), "utf8")) as { version?: unknown };
-	process.stdout.write(`jabbu-pocket ${typeof pkg.version === "string" ? pkg.version : "unknown"}\n`);
-	return 0;
+/** `jabbu-pocket --version`: the package.json version of this checkout; a damaged file names itself on stderr instead of throwing. */
+export function versionCommand(pkgPath: string = join(REPO_DIR, "package.json")): number {
+	try {
+		const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: unknown };
+		process.stdout.write(`jabbu-pocket ${typeof pkg.version === "string" ? pkg.version : "unknown"}\n`);
+		return 0;
+	} catch (error) {
+		process.stderr.write(`--version: cannot read ${pkgPath}: ${error}\n`);
+		return 1;
+	}
 }
 
 /** Entry point of `jabbu`; resolves with the process exit code. */
