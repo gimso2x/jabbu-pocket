@@ -20,7 +20,13 @@ import {
 } from "../src/lanes/land";
 import { CLAIM_GRACE_MS } from "../src/lanes/manager-constants";
 import { appendFollowups } from "../src/lanes/scope";
-import { INCONCLUSIVE_APPROVED, type LaneChanges, type LaneReview, type LaneRow } from "../src/lanes/status";
+import {
+	INCONCLUSIVE_APPROVED,
+	type LaneChanges,
+	type LaneQa,
+	type LaneReview,
+	type LaneRow,
+} from "../src/lanes/status";
 import { classifyClosedLaneMessage } from "../src/lanes/trigger";
 import { defaultGit, type GitResult, type GitRunner } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
@@ -552,6 +558,42 @@ describe("the core rebases a not-ff lane first", () => {
 		h.close();
 	});
 
+	test("AC-4: an empty rebase with a hidden edit: the reset is skipped, the edit survives, and the lane is prompted", async () => {
+		const { repo, base } = repoWithOrigin();
+		let worktree = "";
+		const h = laneHarness(home.dir, {
+			rebaseGit: async (args) => {
+				if (args.includes("rebase") && !args.includes("--abort")) {
+					// The edit lands after the landing's drift check: hidden from `git status` by the flag.
+					writeFileSync(join(worktree, "a.txt"), "hidden edit\n");
+					git(worktree, "update-index", "--assume-unchanged", "a.txt");
+				}
+				// The harness default's throwaway identity: the rebase commits, and a bare HOME has no git config.
+				return defaultGit(["-c", "user.name=t", "-c", "user.email=t@example.com", ...args]);
+			},
+		});
+		const { lane, sha } = await closeLane(h, repo);
+		worktree = lane.meta.worktree ?? "";
+		// The same patch reached the base branch as another commit: a rebase drops the lane's commit.
+		commitIn(repo, "elsewhere.txt");
+		git(repo, "cherry-pick", sha);
+		const ahead = headOf(repo);
+
+		const outcome = await h.manager.requestLand(lane.name, "owner");
+		await h.settle();
+		expect(outcome.text).toContain("빈 rebase");
+		expect(outcome.text).toContain("reset --hard를 건너뜀");
+		expect(outcome.text).not.toContain("되돌리기 실패");
+		// The branch stays at the rebased tip (the base tip), not oldSha; the hidden edit is intact.
+		expect(headOf(worktree)).toBe(ahead);
+		expect(readFileSync(join(worktree, "a.txt"), "utf8")).toBe("hidden edit\n");
+		expect(git(worktree, "ls-files", "-v", "a.txt")).toMatch(/^h /);
+		expect(git(worktree, "status", "--porcelain")).toBe("");
+		expectSteered(h, lane, base);
+		expect(headOf(repo, `refs/heads/${base}`)).toBe(ahead);
+		h.close();
+	});
+
 	test("AC-4b: the rebase call throws (git timed out): the lane is prompted and isCoreRebasing is cleared", async () => {
 		const { repo, base } = repoWithOrigin();
 		const h = laneHarness(home.dir, {
@@ -590,6 +632,41 @@ describe("the core rebases a not-ff lane first", () => {
 		expectSteered(h, lane, base);
 		expect(outcome.text).toContain("되돌리기 실패");
 		expect(h.logs.some((line) => line.includes("event=lane_core_rebase_abort_failed"))).toBe(true);
+		expect(h.manager.isCoreRebasing(lane.originKey)).toBe(false);
+		h.close();
+	});
+
+	test("AC-4b: the rebase refuses over a hidden edit and the abort has nothing to abort: no false abort warning", async () => {
+		const { repo, base } = repoWithOrigin();
+		let worktree = "";
+		const h = laneHarness(home.dir, {
+			rebaseGit: async (args) => {
+				if (args.includes("rebase") && !args.includes("--abort")) {
+					// The edit lands after the landing's drift check: hidden from `git status` by the flag.
+					writeFileSync(join(worktree, "a.txt"), "hidden edit\n");
+					git(worktree, "update-index", "--assume-unchanged", "a.txt");
+				}
+				// The harness default's throwaway identity: the rebase commits, and a bare HOME has no git config.
+				return defaultGit(["-c", "user.name=t", "-c", "user.email=t@example.com", ...args]);
+			},
+		});
+		const { lane, sha } = await closeLane(h, repo);
+		worktree = lane.meta.worktree ?? "";
+		// The base branch touches the same file, so the rebase refuses before it starts.
+		writeFileSync(join(repo, "a.txt"), "a.txt on base\n");
+		git(repo, "add", "a.txt");
+		git(repo, "commit", "-q", "-m", "touch a.txt");
+
+		const outcome = await h.manager.requestLand(lane.name, "owner");
+		await h.settle();
+		expect(outcome.text).toContain("충돌");
+		expect(outcome.text).not.toContain("되돌리기 실패");
+		expect(h.logs.some((line) => line.includes("event=lane_core_rebase_abort_failed"))).toBe(false);
+		// The worktree is back at the claim with the hidden edit intact; nothing is mid-rebase.
+		expect(headOf(worktree)).toBe(sha);
+		expect(readFileSync(join(worktree, "a.txt"), "utf8")).toBe("hidden edit\n");
+		expect(git(worktree, "ls-files", "-v", "a.txt")).toMatch(/^h /);
+		expectSteered(h, lane, base);
 		expect(h.manager.isCoreRebasing(lane.originKey)).toBe(false);
 		h.close();
 	});
@@ -680,6 +757,33 @@ describe("landLane: push policy, refusal, serial landings, resume (AC-4)", () =>
 		expect(rec.count("push")).toBe(1);
 		expect(headOf(bare, `refs/heads/${base}`)).toBe(sha);
 		expect(shownNow(h.transport, landed.meta.land?.cardTs ?? "").text).toContain(`origin/${base}`);
+		h.close();
+	});
+
+	test("a push to a live checkout origin with a permissive receive config: refused before the merge, nothing moves", async () => {
+		const repo = makeRepo(repos);
+		const live = makeRepo(repos);
+		const base = baseOf(repo);
+		// `live` is a checked-out repository, not a bare one. This VM's git wrapper strips `receive.denyCurrentBranch`
+		// from a repo's config on any git run, so the permissive value is stubbed at the read instead of set for real.
+		git(repo, "remote", "add", "origin", live);
+		const rec = recordingGit(async (args, run) =>
+			args.includes("receive.denyCurrentBranch") ? { code: 0, stdout: "ignore\n", stderr: "" } : run(),
+		);
+		const h = laneHarness(home.dir, {
+			land: realLander(rec.git),
+			autoLandPolicy: () => ({ repos: [repo], maxRisk: "L2" }),
+		});
+		const { lane } = await closeLane(h, repo);
+		const beforeLocal = headOf(repo, `refs/heads/${base}`);
+		const beforeLive = headOf(live, `refs/heads/${base}`);
+
+		// The auto-merge at the claim is refused before anything merges.
+		expect(requireLane(h, lane.name).meta.land?.state).toBe("blocked");
+		expect(requireLane(h, lane.name).meta.land?.reason).toContain("비베어");
+		expect(headOf(repo, `refs/heads/${base}`)).toBe(beforeLocal);
+		expect(headOf(live, `refs/heads/${base}`)).toBe(beforeLive);
+		expect(existsSync(lane.meta.worktree ?? "")).toBe(true);
 		h.close();
 	});
 
@@ -1984,6 +2088,20 @@ describe("Outcome card: the claim commit's changes and overlaps", () => {
 	const bodyLines = (lane: LaneRow): string[] => (buildLaneOutcomeCard(lane, { kind: "ask" }).body ?? "").split("\n");
 	const askIndex = (lines: string[]): number => lines.findIndex((line) => line.includes("머지할까요?"));
 
+	test("qa-ae B4: a token-shaped QA reason is masked and cut on the lane card", async () => {
+		const { repo } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		const { lane, sha } = await closeLane(h, repo);
+		const reason = `${["xoxb", "TEST", "0"].join("-")} ${"가".repeat(400)}`;
+		const qa: LaneQa = { sha, verdict: "inconclusive", reason, findings: [], model: "p/m", at: 1 };
+		const text = buildLaneOutcomeCard({ ...lane, meta: { ...lane.meta, qa } }, { kind: "ask" }).body ?? "";
+		const line = text.split("\n").find((l) => l.includes("확인 불가")) ?? "";
+		expect(line).not.toBe("");
+		expect(line).not.toContain("xoxb-TEST-0");
+		expect(line.length).toBeLessThan(260);
+		h.close();
+	});
+
 	test("AC-6b: the first ask card is posted with the 변경 field and the top line, computed at the close", async () => {
 		const { repo } = repoWithOrigin();
 		const h = laneHarness(home.dir);
@@ -2492,6 +2610,54 @@ describe("a not-done lane merged into the base branch outside the lane", () => {
 		h.close();
 	});
 
+	test("(A) qa-ae B3: a `HEAD` claim that failed its check is settled landed after an outside merge, and the claim holds the resolved sha", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir);
+		const started = await h.manager.start({ title: "outside", cwd: repo, channel: CHANNEL, acceptance: [CHECK_A] });
+		await h.settle();
+		const sha = commitIn(started.cwd, "b.txt");
+		const text = await h.manager.claimDone(started.originKey, { repo: started.cwd, commit: "HEAD", summary: "b.txt" });
+		await h.settle();
+		expect(text).toContain("[not-done]");
+		const lane = requireLane(h, started.name);
+		expect(lane.meta.claim?.commit).toBe(sha);
+		git(repo, "merge", "-q", "--ff-only", lane.meta.branch ?? "");
+		await tick(h);
+		expectLandedOutside(h, lane, sha);
+		h.close();
+	});
+
+	test("(A) qa-ae B3: a lane that claims `HEAD` again after `!reopen` is settled landed too; meta.sha is cleared by the reopen as before", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir);
+		const { lane: closed } = await closeLane(h, repo, { title: "outside" });
+		expect(requireLane(h, closed.name).meta.sha).toBeDefined();
+		h.manager.onOwnerMessage(requireLane(h, closed.name), "!reopen 하나만 더");
+		await h.settle();
+		const reopened = requireLane(h, closed.name);
+		expect(reopened.status).toBe("working");
+		expect(reopened.meta.sha).toBeUndefined();
+		const sha = commitIn(reopened.cwd, "b.txt");
+		git(reopened.cwd, "rm", "-q", "a.txt");
+		git(reopened.cwd, "commit", "-q", "-m", "drop a.txt");
+		const head = headOf(reopened.cwd);
+		const text = await h.manager.claimDone(reopened.originKey, {
+			repo: reopened.cwd,
+			commit: "HEAD",
+			summary: "b.txt",
+		});
+		await h.settle();
+		expect(text).toContain("[not-done]");
+		const lane = requireLane(h, closed.name);
+		expect(lane.meta.sha).toBeUndefined();
+		expect(lane.meta.claim?.commit).toBe(head);
+		expect(head).not.toBe(sha);
+		git(repo, "merge", "-q", "--ff-only", lane.meta.branch ?? "");
+		await tick(h);
+		expectLandedOutside(h, lane, head);
+		h.close();
+	});
+
 	test("(A) the claim rebased with the same patch onto a moved base branch: closed landed; origin having it is recorded as pushed", async () => {
 		const { repo, base } = repoWithOrigin();
 		const h = laneHarness(home.dir);
@@ -2522,6 +2688,21 @@ describe("a not-done lane merged into the base branch outside the lane", () => {
 		git(repo, "merge", "-q", "--ff-only", tip);
 		await tick(h);
 		expectLandedOutside(h, lane, sha);
+		h.close();
+	});
+
+	test("(B) the branch reset away from the claim, then other work merged: not landed, the lane stays", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir);
+		const { lane, base } = await notDoneLane(h, repo);
+		const worktree = lane.meta.worktree ?? "";
+		// The branch is reset to the base and a different commit, made on the branch, is merged instead: the tip
+		// touches only c.txt, so it cannot stand in for the claim (b.txt).
+		git(worktree, "reset", "-q", "--hard", base);
+		const tip = commitIn(worktree, "c.txt");
+		git(repo, "merge", "-q", "--ff-only", tip);
+		await tick(h);
+		expectUntouched(h, lane, "not-done");
 		h.close();
 	});
 

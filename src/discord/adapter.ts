@@ -154,6 +154,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	/** Serialized chains in flight: `place:<channel>` for placement, thread refs for intake. */
 	readonly #chains = new Map<string, Promise<void>>();
 	#ready: Promise<string | undefined> = Promise.resolve(undefined);
+	#startError: unknown; // what transport.start() rejected with; start() throws it as the cause
 	readonly #startWaitMs: number;
 	readonly #peerParts: PeerParts;
 	readonly #onFatal: ((error: Error) => void) | undefined;
@@ -322,6 +323,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			},
 			(err: unknown) => {
 				this.#log.error("discord_start_failed", { ...errorFields(err) });
+				this.#startError = err;
 				return undefined;
 			},
 		);
@@ -333,7 +335,9 @@ export class DiscordAdapter implements ChannelAdapter {
 		} finally {
 			clearTimeout(timer);
 		}
-		if (first === undefined) throw new Error("discord gateway did not come up");
+		const startError = this.#startError;
+		if (first === undefined)
+			throw new Error(`discord gateway did not come up: ${oneLine(errorText(startError), 200)}`, { cause: startError });
 		if (first === "pending") this.#log.warn("discord_start_pending", { wait_ms: this.#startWaitMs });
 		this.#startReturned = true;
 	}
@@ -789,11 +793,12 @@ export class DiscordAdapter implements ChannelAdapter {
 		const { conversationId, dm, botUserId } = place;
 		const origin = !dm && place.threadId === undefined ? this.#inline.originOf(conversationId, event.id) : undefined;
 		if (origin === undefined && !dm && place.threadId === undefined) return this.#drop(event, "edit_no_thread");
+		const files = event.attachments ?? [];
 		const gate = normalizeInbound({
 			userId: event.author.id,
 			botUserId,
 			ownerUserId: this.#owner,
-			text,
+			text: files.length > 0 && text.trim() === "" ? "[file]" : text,
 			quoted: [],
 			channel: conversationId,
 			ts: event.id,
@@ -802,11 +807,14 @@ export class DiscordAdapter implements ChannelAdapter {
 			platform: "discord",
 		});
 		if (!gate.accept) return this.#drop(event, gate.reason);
+		// An edit that adds (or replaces) a file fetches it like the original did; the download is
+		// idempotent (same `<message id>` dir, existing files skipped), so an unchanged file costs nothing.
+		const notes = files.length === 0 ? [] : await this.#collectAttachments(event, files);
 		const recorded = {
 			...gate.inbound,
 			originKey: origin ?? gate.inbound.originKey,
 			platformMessageId: `${gate.inbound.platformMessageId}#edit:${editedAt}`,
-			text: `${EDIT_MARKER}\n${gate.inbound.text}`,
+			text: `${EDIT_MARKER}\n${gate.inbound.text}${notes.length === 0 ? "" : `\n${notes.join("\n")}`}`,
 		};
 		return recordInbound(this.#core, this.#log, recorded, (thread, showStatus, originKey) =>
 			this.#beginStatus(recorded.threadRef, thread.channel, thread.threadTs, spot, originKey, {
@@ -1185,18 +1193,22 @@ export class DiscordAdapter implements ChannelAdapter {
 		let sent = delivery.sentParts ?? 0;
 		// A top-level answer is one message: parts 2+ reply to part 1 instead of standing alone.
 		let replyTo = topLevel && sent > 0 ? (delivery.replyTs ?? undefined) : undefined;
-		const deferred = (err: DiscordRateLimitedError, key: string): DeliverySendResult => ({
-			kind: "deferred",
-			error: err,
-			retry: {
-				// `untilOf` also returns a block that already passed (one parked by an unrelated call): a 429 raised
-				// off the gate's path (a channel lookup inside `destination()`) must not schedule the retry in the
-				// past — the row would be claimable again at once and spin without ever counting a failure.
-				at: Math.max(this.#gate.untilOf(key) ?? 0, this.#clock.now() + err.retryAfterMs),
-				sentParts: sent,
-				...(topLevel && replyTo !== undefined ? { replyTs: replyTo } : {}),
-			},
-		});
+		const deferred = (err: DiscordRateLimitedError, key: string): DeliverySendResult => {
+			// Park the delivery key too: the pump checks `post:<threadTs>`, not the post's `post:<channel>`.
+			if (!topLevel && key !== `post:${target.threadTs}`) this.#gate.park(`post:${target.threadTs}`, err.retryAfterMs);
+			return {
+				kind: "deferred",
+				error: err,
+				retry: {
+					// `untilOf` also returns a block that already passed (one parked by an unrelated call): a 429 raised
+					// off the gate's path (a channel lookup inside `destination()`) must not schedule the retry in the
+					// past — the row would be claimable again at once and spin without ever counting a failure.
+					at: Math.max(this.#gate.untilOf(key) ?? 0, this.#clock.now() + err.retryAfterMs),
+					sentParts: sent,
+					...(topLevel && replyTo !== undefined ? { replyTs: replyTo } : {}),
+				},
+			};
+		};
 		let parts: DiscordPart[], destination: Destination | undefined;
 		try {
 			// Mention tokens in the port's syntax, then thread-link tokens.
@@ -1232,7 +1244,7 @@ export class DiscordAdapter implements ChannelAdapter {
 						channelId,
 						content: part.content,
 						messageReference,
-						allowedMentions: this.#port.allowedMentions(part.content),
+						allowedMentions: this.#port.allowedMentions(part.content, part.embeds),
 						...(part.embeds === undefined ? {} : { embeds: part.embeds }),
 						// A repost of the same delivery part (a restart's drain) carries the same nonce, so Discord drops it.
 						nonce: deliveryNonce(`${delivery.deliveryId}:${index}`),
@@ -1244,7 +1256,8 @@ export class DiscordAdapter implements ChannelAdapter {
 			}
 			return { kind: "sent", parts: parts.length };
 		} catch (err) {
-			if (err instanceof DiscordRateLimitedError) return deferred(err, `post:${target.channel}`);
+			if (err instanceof DiscordRateLimitedError)
+				return deferred(err, `post:${destination?.channelId ?? target.channel}`);
 			// Discord refused the first message (4xx): nothing of the answer exists. Anything else — a network or 5xx
 			// error, or a refusal after parts went out — may leave a partial answer, so it is never resent blindly.
 			return failedDelivery(err, sent, (e) => e instanceof DiscordCallError && e.kind === "definitive", replyTo);

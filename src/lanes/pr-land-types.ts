@@ -22,6 +22,8 @@ export interface LanePrLand {
 	failedSha?: string;
 	/** Times the lane was sent back for a red CI. */
 	bounces?: number;
+	/** Consecutive PR/CI read failures while polling; a successful read resets it, a rework drops it. */
+	readFails?: number;
 	/** The squash commit on the remote base branch. */
 	mergedSha?: string;
 	/** The local base branch before the sync (how to undo it); saved before the sync so a re-run keeps it. */

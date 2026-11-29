@@ -33,7 +33,7 @@ import {
 import { specOfRow } from "../src/monitors/portable";
 import { CATCHUP_MAX_SLOTS, MonitorScheduler } from "../src/monitors/scheduler";
 import { MAX_SCRIPT_STDERR_TAIL_CHARS, runScript } from "../src/monitors/script";
-import { MonitorSpecError, mergeMonitorSpec, parseMonitorSpec } from "../src/monitors/spec";
+import { MONITOR_BACKLOG_MAX, MonitorSpecError, mergeMonitorSpec, parseMonitorSpec } from "../src/monitors/spec";
 import { OmpDriverError } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { gcSessions, LEDGER_RETENTION_DAYS } from "../src/ops/gc";
@@ -244,6 +244,86 @@ describe("monitors: dispatch failure", () => {
 	});
 });
 
+describe("monitors: route failure cause", () => {
+	test("a route failure names its cause in the terminal notice, and different causes notify separately", async () => {
+		// The shared scheduler would route through the real router; this one throws the monitor's current error.
+		let currentError = "driver refused alpha";
+		const failing = new MonitorScheduler({
+			store,
+			router: {
+				route(_record) {
+					return Promise.reject(new Error(currentError));
+				},
+				newEpochIfIdle: async () => false,
+			},
+			clock,
+			log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
+			scriptsRoot: scriptsRoot(),
+			workspaceDir: join(dir, "workspace"),
+			homeDir: dir,
+		});
+		failing.start();
+		const monitor = cronMonitor("0 0 1 1 *", { name: "flaky" });
+		const runFailing = async () => {
+			await failing.tick();
+			await failing.idle();
+		};
+		const failTerminally = async () => {
+			store.monitors.admitManual(monitor.id);
+			await runFailing();
+			for (const backoff of [BACKOFF_1, BACKOFF_2, BACKOFF_3]) {
+				clock.advance(backoff);
+				await runFailing();
+			}
+		};
+		await failTerminally();
+		// The same monitor fails again for a different reason: a distinct incident, so it must notify again.
+		currentError = "driver refused beta";
+		await failTerminally();
+		failing.stop();
+		const rows = store.listDeliveries();
+		expect(rows).toHaveLength(2);
+		for (const row of rows) expect(row.body).toContain("failed_no_retry");
+		const bodies = rows.map((row) => row.body);
+		expect(bodies.some((body) => body.includes("route_error: driver refused alpha"))).toBe(true);
+		expect(bodies.some((body) => body.includes("route_error: driver refused beta"))).toBe(true);
+	});
+});
+
+describe("monitors: answer with no owner home", () => {
+	test("a home lost mid-turn fails the event onto the retry path instead of wedging it authored", async () => {
+		behavior.holdTurns = true;
+		cronMonitor("* * * * *");
+		clock.advance(MINUTE);
+		await run();
+		expect(stages()).toEqual(["dispatched"]);
+		// The owner home disappears while the turn runs: drop the DM origin it fell back to.
+		const db = new Database(join(dir, "jabbu.db"));
+		db.run("DELETE FROM origins WHERE origin_key LIKE '%/dm/%'");
+		db.close();
+		expect(store.ownerHome()).toBeUndefined();
+		drivers[0]?.release();
+		await until(() => stages()[0] === "failed");
+		const event = store.monitors.listEvents()[0];
+		expect(event?.attempts).toBe(1);
+		expect(event?.error).toBe("[report failed] no owner home");
+		expect(event?.deliveryId).toBeNull();
+		expect(store.listDeliveries()).toEqual([]);
+		// The monitor is not wedged: the failed head waits (no destination, so no turn is started), and past the
+		// backoff, once a home exists again, it dispatches.
+		clock.advance(BACKOFF_1);
+		await run();
+		expect(stages()[0]).toBe("failed");
+		expect(
+			logLines.some((line) => line.includes("event=owner_notice_unroutable") && line.includes("action=deferred")),
+		).toBe(true);
+		store.ensureOrigin(OWNER_DM_ORIGIN, "sess/owner-dm");
+		await run();
+		expect(stages()[0]).toBe("dispatched");
+		expect(store.monitors.listEvents()).toHaveLength(1);
+	});
+});
+
 describe("monitors: cron cursor", () => {
 	test("a tick with no slot due leaves the cursor and the next fire alone; a due slot moves the cursor to now", async () => {
 		const monitor = cronMonitor("* * * * *");
@@ -383,6 +463,20 @@ describe("monitors: restart catch-up", () => {
 		expect(slots.filter((s) => s.reason === "catchup_limit")).toHaveLength(1417);
 		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
 	});
+
+	test("minutely monitor down for 366 days: the tail count is capped instead of walking ~527k fires", async () => {
+		behavior.holdTurns = true;
+		const monitor = cronMonitor("* * * * *");
+		clock.advance(366 * 24 * HOUR);
+		const summary = await run();
+		const slots = store.monitors.listSlots(monitor.id);
+		expect(summary.claimed).toBe(24);
+		// 1000 too-old rows + a tail count capped at 10_000, plus the 1417 over-limit fires of the last day.
+		expect(summary.skippedCatchUp).toBe(11_000 + 1417);
+		expect(slots.filter((s) => s.reason === "catchup_age")).toHaveLength(1000);
+		expect(slots.filter((s) => s.reason === "catchup_limit")).toHaveLength(1417);
+		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
+	});
 });
 
 describe("monitors: overlap", () => {
@@ -425,6 +519,46 @@ describe("monitors: overlap", () => {
 		drivers.at(-1)?.release();
 		await until(() => store.monitors.listEvents().every(answered));
 		expect(stages().every((stage) => stage === "authored")).toBe(true);
+	});
+
+	test("queue: past the backlog cap a fire is skipped, not queued; a manual claim still goes through", () => {
+		const monitor = cronMonitor("* * * * *", { overlap: "queue" });
+		const statuses: string[] = [];
+		for (let i = 0; i < MONITOR_BACKLOG_MAX; i++)
+			statuses.push(store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + i * MINUTE }).status);
+		expect(statuses.every((status) => status === "admitted")).toBe(true);
+		expect(store.monitors.pendingEventCount(monitor.id)).toBe(MONITOR_BACKLOG_MAX);
+		const over = store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + MONITOR_BACKLOG_MAX * MINUTE });
+		expect(over.status).toBe("skipped_overlap");
+		expect(store.monitors.listEvents()).toHaveLength(MONITOR_BACKLOG_MAX + 1);
+		expect(store.monitors.listEvents().at(-1)?.stage).toBe("skipped");
+		const manual = store.monitors.claimSlot({
+			monitorId: monitor.id,
+			slotAt: T0 + (MONITOR_BACKLOG_MAX + 1) * MINUTE,
+			manual: true,
+		});
+		expect(manual.status).toBe("admitted");
+	});
+});
+
+describe("monitors: dispatch concurrency", () => {
+	test("at most four monitor turns run at once; the fifth head waits for the next tick", async () => {
+		behavior.holdTurns = true;
+		for (let i = 0; i < 5; i++) cronMonitor("* * * * *", { name: `cap-${i}` });
+		clock.advance(MINUTE);
+		const first = await run();
+		expect(first.claimed).toBe(5);
+		expect(first.dispatched).toBe(4);
+		expect(prompts()).toHaveLength(4);
+		expect(stages()).toEqual(["dispatched", "dispatched", "dispatched", "dispatched", "admitted"]);
+
+		drivers[0]?.release();
+		await until(
+			() => store.monitors.listEvents()[0] !== undefined && answered(store.monitors.listEvents()[0] as MonitorEventRow),
+		);
+		const second = await run();
+		expect(second.dispatched).toBe(1);
+		expect(prompts()).toHaveLength(5);
 	});
 });
 
@@ -1323,6 +1457,40 @@ describe("monitors: failure backoff", () => {
 		expect(ledger.recordMonitorIncident("m-ledger", signature, 4_000 + MONITOR_INCIDENT_REPEAT_MS + 1).notify).toBe(
 			true,
 		);
+	});
+});
+
+describe("monitors: delivery expiry", () => {
+	test("an expired delivery fails the event onto the retry path, and the terminal one posts one notice", async () => {
+		const monitor = cronMonitor("0 0 1 1 *");
+		const event = store.monitors.admitManual(monitor.id);
+		const current = () => store.monitors.getEvent(event.eventId) as MonitorEventRow;
+
+		await run();
+		await until(() => current().stage === "authored");
+		expect(store.listDeliveries({ originKey: monitorOrigin(monitor.id) })).toHaveLength(1);
+
+		const backoffs = [BACKOFF_1, BACKOFF_2, BACKOFF_3];
+		for (let attempt = 1; attempt <= 4; attempt++) {
+			// The report sits pending for over a day: the delivery expires.
+			clock.advance(25 * HOUR);
+			expect(store.sweepExpired()).toBe(1);
+			await run();
+			if (attempt < 4) {
+				expect([current().stage, current().attempts, current().error]).toEqual(["failed", attempt, "delivery_expired"]);
+				// Past the backoff the failed head runs again and answers anew.
+				clock.advance(backoffs[attempt - 1] as number);
+				await run();
+				await until(() => current().stage === "authored");
+			}
+		}
+		expect([current().stage, current().attempts, current().error]).toEqual(["failed_no_retry", 4, "delivery_expired"]);
+		const notices = store
+			.listDeliveries({ originKey: monitorOrigin(monitor.id) })
+			.filter((row) => row.body.includes("재시도를 멈췄습니다"));
+		expect(notices).toHaveLength(1);
+		expect(notices[0]?.body).toContain("delivery_expired");
+		expect(notices[0]?.threadRef).toBe(`${OWNER_DM}:-`);
 	});
 });
 

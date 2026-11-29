@@ -382,13 +382,14 @@ export class DaemonTaskPrLand {
 		this.#tell(row, `${taskLandNote(landed)}${prLand.url === undefined ? "" : ` · ${prLand.url}`}`);
 	}
 
-	/** A run that threw (git or gh could not run): the step stays saved and the next poll retries; the third in a row waits for the owner. */
+	/** A run that threw (git or gh could not run): the fetched temporary ref is dropped on every error — the next attempt re-fetches it, and a restart resets this in-memory count — the step stays saved and the third in a row waits for the owner. */
 	async #failed(taskId: string, error: unknown): Promise<void> {
 		const count = (this.#errors.get(taskId) ?? 0) + 1;
 		this.#errors.set(taskId, count);
 		const text = error instanceof Error ? error.message : String(error);
 		this.#ctx.log.warn("task_pr_land_failed", { task: taskId, count, error: text });
 		const row = this.#store().get(taskId);
+		if (row !== undefined) await this.#dropTempRef(row);
 		if (count < ERRORS_MAX || row?.land === null || row === undefined) return;
 		this.#errors.delete(taskId);
 		const reason = clip(`${count}번 연속 실패: ${text}`);

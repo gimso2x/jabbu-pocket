@@ -19,6 +19,12 @@ describe("mrkdwnToDiscord", () => {
 			"<https://good.example|click](https://evil.example) [x>",
 			"<https://good.example|click](https://evil.example) [x>",
 		],
+		// The same `](` in a `<!word|label>` label must not become a link either (r26 F1, D2's sibling).
+		[
+			"[click here <!date|me](https://evil.example)> for details",
+			"[click here <!date|me](https://evil.example)> for details",
+		],
+		["<!date|2026-11-29> 마감", "2026-11-29 마감"],
 		["<https://x.y>", "https://x.y"],
 		["보기: <https://x.y/a?b=1&amp;c=2|링크>", "보기: [링크](https://x.y/a?b=1&c=2)"],
 		["&lt;a&gt;", "<a>"],
@@ -63,6 +69,33 @@ describe("renderDiscordParts", () => {
 		for (const part of parts) expect(part.length).toBeLessThanOrEqual(2000);
 	});
 
+	test("r23 F7: a bare URL straddling the boundary stays whole; one longer than a part still splits", () => {
+		const url = `https://x.test/${"u".repeat(280)}`;
+		const body = `${"a".repeat(1900)}${url} tail ${"b".repeat(800)}`;
+		const parts = renderDiscordParts(body, false);
+		expect(parts.length).toBeGreaterThan(1);
+		for (const part of parts) expect(part.length).toBeLessThanOrEqual(2000);
+		expect(parts.some((part) => part.includes(url))).toBe(true);
+		const long = `https://x.test/${"u".repeat(2100)}`;
+		const longParts = renderDiscordParts(`${"a".repeat(100)} ${long} tail`, false);
+		expect(longParts.some((part) => part.includes(long))).toBe(false);
+	});
+
+	test("r23 F8: a ZWJ emoji and a combining-mark sequence straddling the boundary stay whole in one part", () => {
+		const family = "👨‍👩‍👧‍👦";
+		const body = `${"a".repeat(1910)}${family} tail ${"b".repeat(800)}`;
+		const parts = renderDiscordParts(body, false);
+		expect(parts.length).toBeGreaterThan(1);
+		for (const part of parts) expect(part.length).toBeLessThanOrEqual(2000);
+		expect(parts.some((part) => part.includes(family))).toBe(true);
+		expect(parts.filter((part) => part.includes("👨") || part.includes("👩")).length).toBe(1);
+		const comb = "e\u0301";
+		const body2 = `${"a".repeat(1914)}${comb} tail ${"b".repeat(800)}`;
+		const parts2 = renderDiscordParts(body2, false);
+		expect(parts2.some((part) => part.includes(comb))).toBe(true);
+		expect(parts2.filter((part) => part.includes("e") && part.includes("\u0301")).length).toBe(1);
+	});
+
 	test("a code fence cut by a split is closed in every part", () => {
 		const code = Array.from({ length: 300 }, (_, i) => `line ${i} ${"x".repeat(20)}`).join("\n");
 		const parts = renderDiscordParts(`앞\n\n\`\`\`ts\n${code}\n\`\`\`\n\n뒤`, false);
@@ -71,6 +104,24 @@ describe("renderDiscordParts", () => {
 			expect(part.length).toBeLessThanOrEqual(2000);
 			expect((part.match(/```/g) ?? []).length % 2).toBe(0);
 		}
+	});
+
+	test("r23 F3: an inline code span and a bold span straddling the boundary stay whole in one part", () => {
+		const code = `\`${"x --verbose --all ".repeat(15).trim()}\``;
+		const body = `${"a ".repeat(950)}${code} tail ${"b ".repeat(900)}`;
+		const parts = renderDiscordParts(body, false);
+		expect(parts.length).toBeGreaterThan(1);
+		for (const part of parts) expect(part.length).toBeLessThanOrEqual(2000);
+		const holder = parts.find((part) => part.includes(code));
+		expect(holder).toBeDefined();
+		expect(parts.filter((part) => part.includes("`")).length).toBe(1);
+		const bold = `**${"강조 ".repeat(99)}강조**`;
+		const body2 = `${"가 ".repeat(950)}${bold} 끝 ${"나 ".repeat(900)}`;
+		const parts2 = renderDiscordParts(body2, false);
+		expect(parts2.length).toBeGreaterThan(1);
+		for (const part of parts2) expect(part.length).toBeLessThanOrEqual(2000);
+		expect(parts2.find((part) => part.includes(bold))).toBeDefined();
+		expect(parts2.filter((part) => part.includes("**")).length).toBe(1);
 	});
 
 	test("emoji (surrogate pairs) are never cut in half", () => {

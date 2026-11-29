@@ -121,30 +121,31 @@ async function ownerDm(id = QUESTION): Promise<void> {
 	await transport.emitMessage(event);
 }
 
-describe("inline reply channel answers", () => {
-	async function inlineChannelAdapter(): Promise<DiscordAdapter> {
-		const inline = new DiscordAdapter({
-			channel: new DiscordChannel(transport, { ownerUserId: OWNER }),
-			core,
-			deliveries: source(),
-			ownerUserId: OWNER,
-			clock: { now: () => now },
-			log: createLogger({ sink: () => {}, clock: { now: () => now }, redact }),
-			mentionFreeChannels: [CH],
-			inline: { channels: [CH] },
-		});
-		await inline.start();
-		await transport.emitMessage({
-			id: QUESTION,
-			channel_id: CH,
-			guild_id: GUILD,
-			author: { id: OWNER },
-			content: "질문",
-			type: 0,
-		});
-		return inline;
-	}
+/** An adapter on an inline-reply channel, with the root question already asked (r24 channel F3 also uses it). */
+async function inlineChannelAdapter(): Promise<DiscordAdapter> {
+	const inline = new DiscordAdapter({
+		channel: new DiscordChannel(transport, { ownerUserId: OWNER }),
+		core,
+		deliveries: source(),
+		ownerUserId: OWNER,
+		clock: { now: () => now },
+		log: createLogger({ sink: () => {}, clock: { now: () => now }, redact }),
+		mentionFreeChannels: [CH],
+		inline: { channels: [CH] },
+	});
+	await inline.start();
+	await transport.emitMessage({
+		id: QUESTION,
+		channel_id: CH,
+		guild_id: GUILD,
+		author: { id: OWNER },
+		content: "질문",
+		type: 0,
+	});
+	return inline;
+}
 
+describe("inline reply channel answers", () => {
 	test("a body-root answer is posted in the channel, its first part replying to the message, with no lookup of the message id", async () => {
 		const inline = await inlineChannelAdapter();
 		const id = deliver(`${CH}:${QUESTION}`, longBody(2500), `discord/ch/${CH}`);
@@ -266,6 +267,30 @@ describe("rate limits and failures", () => {
 		await adapter.pumpDeliveries();
 		expect(row(second)).toMatchObject({ state: "pending", attempts: 0, nextAt: now + 2_000 });
 		expect(failed).toHaveLength(0);
+	});
+
+	test("a 429 on a reply destination parks the delivery key, so a second answer to the same root is skipped up front (r24 channel F3)", async () => {
+		const inline = await inlineChannelAdapter();
+		const first = deliver(`${CH}:${QUESTION}`, "첫 답", `discord/ch/${CH}`);
+		// Attempt 1 is the ⏳ status post for the root message; attempt 2 is the delivery itself.
+		transport.createFailures.set(2, new DiscordRateLimitedError(60_000));
+		expect(await inline.pumpDeliveries()).toBe(0);
+		expect(row(first)).toMatchObject({ state: "pending", nextAt: now + 60_000 });
+		const callsAfterFirst = transport.calls.length;
+		// A second answer to the same root is due at once, while the post route is still blocked. The root
+		// is marked "not a thread", so a re-attempt would make no transport call either way (the gate fails
+		// fast); what tells the skip apart is the defer's error: the pump's block reason, not a fresh 429.
+		const second = store.recordInterim({
+			originKey: `discord/ch/${CH}`,
+			opRef: "op-second",
+			threadRef: `${CH}:${QUESTION}`,
+			index: 0,
+			body: "둘째 답",
+		}).deliveryId;
+		expect(await inline.pumpDeliveries()).toBe(0);
+		expect(transport.calls.length).toBe(callsAfterFirst);
+		expect(row(second)).toMatchObject({ state: "pending", nextAt: now + 60_000, lastError: "discord createMessage" });
+		await inline.stop();
 	});
 
 	test("a 429 on one channel does not park posts to another channel", async () => {
@@ -512,5 +537,16 @@ describe("allowed_mentions", () => {
 		expect(first?.content).toBe(`**승인** 요청 <@${OWNER}> here`);
 		expect(first?.allowedMentions).toEqual({ parse: [], users: [OWNER] });
 		expect(second?.allowedMentions).toEqual({ parse: [] });
+	});
+
+	test("r23 F6: a card whose owner mention lives only in its embed still pings the owner", async () => {
+		await ownerDm();
+		const card = `\`\`\`card\n{"root":"c","elements":{"c":{"type":"Card","props":{"title":"결정"},"children":["t"]},"t":{"type":"Text","props":{"content":"<@${OWNER}> 결정해 주세요."}}}}\n\`\`\``;
+		deliver(`${DM}:${QUESTION}`, card);
+		await adapter.pumpDeliveries();
+		const embedded = posts().filter((p) => p.embeds !== undefined && p.embeds.length > 0);
+		expect(embedded).toHaveLength(1);
+		expect(embedded[0]?.content?.includes(`<@${OWNER}>`)).toBe(false);
+		expect(embedded[0]?.allowedMentions).toEqual({ parse: [], users: [OWNER] });
 	});
 });

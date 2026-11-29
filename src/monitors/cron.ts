@@ -206,36 +206,19 @@ export function firesBetween(
 	return out;
 }
 
+/** The tail count stops here: a year-long minutely gap is ~527k `nextFire` calls (~2 s of blocked event loop per
+ * stale monitor), while the count feeds only a summary and a log line — a capped count is enough there. */
+const MAX_COUNTED_FIRES = 10_000;
+
 /** Number of matches in `(fromMs, toMs]` without materializing them: the count behind a capped `firesBetween`. */
 export function countFiresBetween(cron: CronSchedule, timezone: string, fromMs: number, toMs: number): number {
 	let count = 0;
 	let at = fromMs;
-	for (;;) {
+	while (count < MAX_COUNTED_FIRES) {
 		const next = nextFire(cron, timezone, at);
 		if (next === undefined || next > toMs) break;
 		count += 1;
 		at = next;
 	}
 	return count;
-}
-
-/**
- * UTC instant of a local wall-clock time in `timezone` (used for `at` values written without an offset). A local
- * time that does not exist (spring-forward gap) resolves to the instant just after the gap; an ambiguous one takes
- * the earlier instant.
- */
-export function zonedToUtc(
-	local: { year: number; month: number; day: number; hour: number; minute: number; second: number; ms: number },
-	timezone: string,
-): number {
-	// Offsets are whole minutes; two refinement rounds settle every real zone including DST edges.
-	let guess = Date.UTC(local.year, local.month - 1, local.day, local.hour, local.minute, local.second, local.ms);
-	for (let round = 0; round < 3; round += 1) {
-		const w = wallClock(guess, timezone);
-		const shown = Date.UTC(w.year, w.month - 1, w.day, w.hour, w.minute, 0, 0);
-		const wanted = Date.UTC(local.year, local.month - 1, local.day, local.hour, local.minute, 0, 0);
-		if (wanted === shown) break;
-		guess += wanted - shown;
-	}
-	return guess;
 }

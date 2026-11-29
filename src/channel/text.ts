@@ -3,6 +3,8 @@
 import type { RecentTool, TurnProgress } from "../core/mailbox";
 import { typicalNote } from "../store/turn-duration";
 import { type FenceMark, fenceCloses, fenceOpen, fenceSafeCut, findLinkSpans } from "./fence";
+import { prevGraphemeBoundary } from "./grapheme";
+import { splitRowCells } from "./text-row";
 
 export const CHUNK_LIMIT = 3900;
 export const REDELIVERED_PREFIX = "(중복 가능: 재전송)";
@@ -40,15 +42,16 @@ function splitAt(text: string, limit: number, keepWhole: (cut: number) => number
 	if (cut < limit / 2) {
 		cut = limit;
 		// never split a surrogate pair
-		if (text.charCodeAt(cut - 1) >= 0xd800 && text.charCodeAt(cut - 1) <= 0xdbff) cut -= 1;
 		// A limit of 1 on an emoji: the code point goes out whole rather than not at all.
-		if (cut === 0) cut = 2;
+		if (text.charCodeAt(cut - 1) >= 0xd800 && text.charCodeAt(cut - 1) <= 0xdbff) cut = cut === 1 ? 2 : cut - 1;
 	}
 	cut = keepWhole(cut);
 	// The fence fix only moves the cut back; it is dropped when nothing would be left before it (the loop of
 	// `chunkText` must always advance) or when it lands inside a span kept whole.
 	const fenced = fenceSafeCut(text, cut);
 	if (fenced > 0 && keepWhole(fenced) === fenced) cut = fenced;
+	// A code point is not a grapheme: move the cut back to the previous grapheme boundary so a ZWJ emoji or combining-mark sequence is never split (dropped when it would leave nothing before the cut).
+	cut = prevGraphemeBoundary(text, cut) || cut;
 	return [text.slice(0, cut), text.slice(cut).replace(/^\n+/, "")];
 }
 
@@ -146,22 +149,16 @@ export function chunkText(
 	return kept.length > 0 ? kept : [chunks[0] ?? ""];
 }
 
-/**
- * The backtick count of a line opening a fence (up to 3 spaces, 3+ backticks, an info string without backticks);
- * `undefined` when the line opens none. The one line-head rule every renderer's fence handling shares.
- */
+/** The backtick count of a line opening a fence (up to 3 spaces, 3+ backticks, an info string without backticks);
+ * `undefined` when it opens none. The one line-head rule every renderer's fence handling shares. */
 export const fenceOpenRun = (line: string): number | undefined => /^ {0,3}(`{3,})[^`]*$/.exec(line)?.[1]?.length;
 
-/**
- * The backtick count of a line closing a fence (up to 3 spaces, backticks alone, optional trailing spaces and CR);
- * `undefined` when the line closes none. A fence closes only on a line at least as long as its opening run.
- */
+/** The backtick count of a line closing a fence (up to 3 spaces, backticks alone, optional trailing spaces and CR);
+ * `undefined` when it closes none. A fence closes only on a line at least as long as its opening run. */
 export const fenceCloseRun = (line: string): number | undefined => /^ {0,3}(`+)[ \t]*\r?$/.exec(line)?.[1]?.length;
 
-/**
- * How a thread's ⏳ status message and 👀 reaction end: normal close, failure, a cancelled wait, or an answer the
- * delivery ledger gave up on (ambiguous send, retries spent, expired).
- */
+/** How a thread's ⏳ status message and 👀 reaction end: normal close, failure, a cancelled wait, or an answer the
+ * delivery ledger gave up on (ambiguous send, retries spent, expired). */
 export type FinalOutcome = "done" | "failed" | "cancelled" | "undelivered";
 
 /** One place deciding how each final outcome reads in the status line and which reaction mark it leaves. */
@@ -190,13 +187,18 @@ export { errorFields } from "./error-fields";
 export const oneLine = (text: string, max: number): string =>
 	cutCodePointSafe(text.replace(/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu, " ").trim(), max);
 
-/** Cuts to at most `limit` UTF-16 units without leaving a lone high surrogate at the end; "" for `limit <= 0`. */
+/** Cuts to at most `limit` UTF-16 units without leaving a lone high surrogate — or a split grapheme — at the end; "" for `limit <= 0`. */
 export function cutCodePointSafe(text: string, limit: number): string {
 	if (limit <= 0) return "";
 	if (text.length <= limit) return text;
 	const last = text.charCodeAt(limit - 1);
-	return text.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
+	const cut = last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit;
+	return text.slice(0, prevGraphemeBoundary(text, cut) || cut);
 }
+
+/** `text` cut to `limit` with a trailing `…` inside it when longer; exact-limit text is untouched. */
+export const cutMarked = (text: string, limit: number): string =>
+	text.length <= limit ? text : `${cutCodePointSafe(text, limit - 1)}…`;
 
 /** One progress line: a single line of at most `ACTIVITY_MAX`, never ending in a lone high surrogate. */
 export function progressLine(text: string): string {
@@ -256,49 +258,6 @@ function toolLines(tools: readonly RecentTool[]): string[] {
 /** Terminal-style width of `text` (`Bun.stringWidth`): East Asian wide/fullwidth, emoji and ZWJ sequences count 2 columns, marks 0. */
 export const displayWidth = (text: string): number => Bun.stringWidth(text);
 
-/** Splits one GFM table row into trimmed cells; `\|` is a literal pipe, and a pipe inside a backtick span stays cell content. */
-export function splitRowCells(line: string): string[] {
-	let trimmed = line.trim();
-	if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);
-	if (trimmed.endsWith("|") && !trimmed.endsWith("\\|")) trimmed = trimmed.slice(0, -1);
-	// An unclosed backtick run opens no span (GFM: the pipe still separates): split the row plainly.
-	return scanRowCells(trimmed, true) ?? scanRowCells(trimmed, false) ?? [];
-}
-
-/** Cells of a row with pipes outside backtick runs splitting it; undefined when a run is still open at the end. */
-// from dbc-hbin/omp-superagent (MIT): the backtick-run tracking of `splitRow` in src/discord-markdown.ts
-function scanRowCells(trimmed: string, ticks: boolean): string[] | undefined {
-	const cells: string[] = [];
-	let cell = "";
-	let tick = 0;
-	for (let i = 0; i < trimmed.length; i++) {
-		const ch = trimmed[i];
-		if (ch === "\\" && trimmed[i + 1] === "|") {
-			cell += "|";
-			i++;
-			continue;
-		}
-		if (ticks && ch === "`") {
-			// GFM: a code span opens with a run of N backticks and closes with the next run of exactly N.
-			let run = 1;
-			while (trimmed[i + run] === "`") run++;
-			tick = tick === run ? 0 : tick === 0 ? run : tick;
-			cell += "`".repeat(run);
-			i += run - 1;
-			continue;
-		}
-		if (ch === "|" && tick === 0) {
-			cells.push(cell.trim());
-			cell = "";
-			continue;
-		}
-		cell += ch;
-	}
-	if (tick !== 0) return undefined;
-	cells.push(cell.trim());
-	return cells;
-}
-
 /** A column's alignment from its GFM delimiter row (`:---:` center, `---:` right, otherwise left). */
 // from dbc-hbin/omp-superagent (MIT): `parseDelimiter` in src/discord-markdown.ts
 export type ColumnAlign = "left" | "center" | "right";
@@ -339,10 +298,11 @@ export function tableEndAt(lines: readonly string[], i: number, minDashes = 1): 
 	return j;
 }
 
-/** A Discord timestamp, spoiler or autolink (markdown links are scanned by `findLinkSpans`). */
-const INLINE_SPAN = /<t:\d{1,20}(?::[dDfFtTR])?>|\|\|[^|]{1,4096}\|\||<(?:https?|mailto):[^>\s]{1,512}>/g;
+/** A Discord timestamp, spoiler or autolink (markdown links are scanned by `findLinkSpans`); bare URLs are kept whole the same way, and so are inline code spans and emphasis runs up to about one part, so a chunk cut never lands inside them. */
+const INLINE_SPAN =
+	/<t:\d{1,20}(?::[dDfFtTR])?>|\|\|[^|]{1,4096}\|\||<(?:https?|mailto):[^>\s]{1,512}>|(?:https?|mailto):(?:[^\s<>()[\]]|\([^\s<>()]*\))+|(?<!`)``[^`\n]{1,2048}``(?!`)|(?<!`)`[^`\n]{1,2048}`(?!`)|\*\*(?=\S)([^*\n]{1,2048}?)(?<=\S)\*\*(?!\*)|(?<!\w)__(?=\S)([^_\n]{1,2048}?)(?<=\S)__(?!\w)|(?<![\w*])\*(?=\S)([^*\n]{1,2048}?)(?<=\S)\*(?![\w*])|(?<![\w_])_(?=\S)([^_\n]{1,2048}?)(?<=\S)_(?![\w_])/g;
 
-/** `[start, end)` spans of markdown links, timestamps, spoilers and autolinks outside code fences. */
+/** `[start, end)` spans of markdown links, timestamps, spoilers and autolinks outside code fences (a span inside another is dropped: the outer span keeps it whole). */
 export function inlineSpans(text: string): Array<readonly [number, number]> {
 	const spans: Array<readonly [number, number]> = [];
 	let fence: FenceMark | undefined;
@@ -356,7 +316,10 @@ export function inlineSpans(text: string): Array<readonly [number, number]> {
 			found.push([start, start + m[0].length]);
 		}
 		found.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
-		spans.push(...found);
+		for (const span of found) {
+			if (span[1] <= (spans.at(-1)?.[1] ?? -1)) continue;
+			spans.push(span);
+		}
 	};
 	for (const line of text.split("\n")) {
 		if (fence === undefined) {

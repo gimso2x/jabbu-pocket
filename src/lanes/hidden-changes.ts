@@ -66,3 +66,66 @@ export async function hiddenChanges(git: Git, dir: string): Promise<string[] | {
 	}
 	return changed;
 }
+
+/**
+ * Why an empty rebase must not `reset --hard` in `dir`: a hidden edit survives the rebase, but the reset would
+ * destroy it. `undefined` = nothing hidden, so the reset may run; a check that could not run is also a reason to skip.
+ */
+export async function hiddenResetNote(git: Git, dir: string): Promise<string | undefined> {
+	const hidden = await hiddenChanges(git, dir);
+	if ("failed" in hidden) return `숨긴 변경 확인 실패(${hidden.failed}) — reset --hard를 건너뜀`;
+	if (hidden.length === 0) return undefined;
+	return `숨긴 변경 ${hidden.slice(0, 5).join("; ")}${hidden.length > 5 ? "; ..." : ""}이 있어 reset --hard를 건너뜀`;
+}
+
+/**
+ * Whether every file the claim (`baseSha..sha`) changed is also changed by the branch tip (`baseSha..tip`): the tip
+ * can only stand in for the claim when it carries the claim's work. A claim with no file changes covers nothing.
+ * Throws when git cannot list the files.
+ */
+export async function claimCoveredByTip(
+	git: Git,
+	dir: string,
+	baseSha: string,
+	sha: string,
+	tip: string,
+): Promise<boolean> {
+	const files = async (to: string): Promise<Set<string>> => {
+		const diff = await git(["-C", dir, "diff", "--name-only", baseSha, to]);
+		if (diff.code !== 0)
+			throw new Error(`git diff --name-only ${baseSha} ${to} 실패: ${diff.stderr.trim().split("\n")[0] ?? ""}`);
+		return new Set(
+			diff.stdout
+				.split("\n")
+				.map((line) => line.trim())
+				.filter((line) => line !== ""),
+		);
+	};
+	const claimFiles = await files(sha);
+	if (claimFiles.size === 0) return false;
+	const tipFiles = await files(tip);
+	return [...claimFiles].every((file) => tipFiles.has(file));
+}
+
+/**
+ * Why `origin` must not be pushed to: it is a local path (or `file://` URL) to a checked-out repository whose
+ * `receive.denyCurrentBranch` is `ignore` or `updateInstead` — a push would move its branch under its owner. A bare
+ * repository, and a checkout with the default `refuse`, are fine (git refuses the push itself). `undefined` = no
+ * `origin`, a remote URL, or nothing dangerous. The task landing's `maybeLiveCheckout` is not reused: it would refuse
+ * every local bare repository, and this module cannot import it (tasks/land.ts imports this module).
+ */
+export async function liveCheckoutRefusal(git: Git, repo: string): Promise<string | undefined> {
+	const origin = await git(["-C", repo, "remote", "get-url", "origin"]);
+	if (origin.code !== 0) return undefined;
+	const url = origin.stdout.trim().replace(/\/+$/, "");
+	const path = url.startsWith("file://") ? url.slice("file://".length) : url;
+	// A remote URL (another scheme, or scp-like `host:path` without a `.git` ending, as the task landing refuses it)
+	// is not a local checkout; a `.git` ending is a bare repository by convention.
+	if ((!url.startsWith("file://") && url.includes("://")) || /^[^/\s]+:/.test(path)) {
+		return path.endsWith(".git") ? undefined : `비베어 원격 가능성: origin ${url}`;
+	}
+	const deny = await git(["-C", repo, "-C", path, "config", "--get", "receive.denyCurrentBranch"]);
+	const value = deny.stdout.trim();
+	if (value !== "ignore" && value !== "updateInstead") return undefined;
+	return `비베어 원격 가능성: origin ${url} (receive.denyCurrentBranch=${value})`;
+}

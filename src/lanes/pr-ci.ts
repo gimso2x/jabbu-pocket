@@ -27,9 +27,11 @@ export type CiApi = (endpoint: string) => Promise<unknown>;
 /** The GitHub Actions app: a check run of any other app never makes a commit green. */
 export const GITHUB_ACTIONS_APP_ID = 15368;
 const FAILING = new Set(["failure", "timed_out", "cancelled", "action_required", "startup_failure"]);
-const PASSING = new Set(["success", "neutral", "skipped"]);
+/** `stale` is a finished run (GitHub marked it stale for taking too long): neither pass nor fail, like `neutral`. */
+const PASSING = new Set(["success", "neutral", "skipped", "stale"]);
 const PAGE = 100;
-const PAGES_MAX = 5;
+/** `filter=latest` can return well past 500 rows on a big matrix (cli/cli HEAD: 571); read up to 2000. */
+const PAGES_MAX = 20;
 
 const rec = (value: unknown): Record<string, unknown> | undefined =>
 	typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;

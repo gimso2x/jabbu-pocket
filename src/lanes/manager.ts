@@ -28,6 +28,7 @@ import { type BorrowThreadRequest, claimBorrowedThread, failBorrowedStatus, open
 import { gateLaneBrief } from "./brief-gate";
 import { buildLaneOutcomeCard, type LaneCardView, laneSessionActionId } from "./card";
 import { computeLaneChanges } from "./changes";
+import { resolveClaimSha, withClaimSha } from "./claim-sha";
 import { laneCost } from "./cost";
 import { planLocations } from "./declared";
 import type { IntegrityRefusal } from "./integrity";
@@ -626,8 +627,9 @@ export class LaneManager {
 						);
 					if (threadOpened) await this.#archiveThreadOf(rootRef, "start");
 				}
-				// A refused or failed start leaves no worktree and no branch behind.
-				if (created) await this.#ops.removeWorktree({ repo, worktree, branch });
+				// A refused or failed start leaves no worktree and no branch behind. A cleanup failure is swallowed:
+				// the original start error is what the user sees, and the lane id and path are fresh per start.
+				if (created) await this.#ops.removeWorktree({ repo, worktree, branch }).catch(() => undefined);
 				throw error;
 			} finally {
 				this.#starting -= 1;
@@ -858,9 +860,8 @@ export class LaneManager {
 		if (frozen) log.warn("lane_send_held_frozen", { lane: name });
 		else if (by !== "attach" && back !== "done-claimed")
 			this.#send(name, "resume", "[jabbu] 오너가 재개했습니다. 멈추기 전 작업을 이어 하세요.");
-		if (store.getLane(name)?.status === "paused") {
+		if (store.getLane(name)?.status === "paused")
 			return { handled: true, text: "⚠️ 재개하지 못했습니다: 레인이 여전히 paused입니다." };
-		}
 		return {
 			handled: true,
 			text: `▶ 재개했습니다${frozen ? " — 동결 중이라 재개 안내는 보내지 않았습니다. 동결이 풀린 뒤 이 스레드에 지시를 쓰세요" : ""}`,
@@ -1087,9 +1088,8 @@ export class LaneManager {
 		const lane = store.getLaneByOrigin(originKey);
 		if (lane === undefined || lane.status !== "working") return;
 		const { repo, worktree, branch } = lane.meta;
-		if (repo !== undefined && worktree !== undefined && branch !== undefined) {
+		if (repo !== undefined && worktree !== undefined && branch !== undefined)
 			await this.#removeLaneWorktree(lane.name, { repo, worktree, branch });
-		}
 		store.transitionLane(lane.name, "done-claimed", { event: "launch_failed", detail: reason });
 		const closed = store.transitionLane(
 			lane.name,
@@ -1137,11 +1137,15 @@ export class LaneManager {
 	/** One plain line in the lane's thread (warnings); a failure is logged, never thrown. */
 	/**
 	 * The one way a lane's worktree goes (landing, discard, a refused launch, a merge made outside): its recorded file
-	 * evidence is kept first (`#preserveArtifacts`), then the worktree and branch are removed.
+	 * evidence is kept first (`#preserveArtifacts`), then the worktree and branch are removed. A removal that fails
+	 * now throws (see `removeWorktree`): it is logged here and left to the caller's leftover check (discard's
+	 * `existsSync`, the external land's `laneTreeLeft`), never thrown — the lane already landed or closed.
 	 */
 	async #removeLaneWorktree(name: string, input: { repo: string; worktree: string; branch: string }): Promise<void> {
 		await this.#preserveArtifacts(name, input.worktree);
-		await this.#ops.removeWorktree(input);
+		await this.#ops.removeWorktree(input).catch((error: unknown) => {
+			this.#deps.log.warn("lane_worktree_cleanup_failed", { lane: name, error: String(error) });
+		});
 	}
 
 	/**
@@ -1220,6 +1224,7 @@ export class LaneManager {
 		if (!leftovers.ok) return `claim not recorded: ${leftovers.problem}`;
 		const claimedAt = this.#claimStamp(lane);
 		const claim = { ...claimed, claimedAt };
+		const resolving = resolveClaimSha(claimed, lane.cwd);
 		const entry = { event: "claim", detail: `${evidence.repo}@${evidence.commit}: ${evidence.summary}` };
 		// A new claim is judged afresh: the last close's scope result and the last claim's leftovers go with it.
 		const patch = {
@@ -1231,7 +1236,7 @@ export class LaneManager {
 		};
 		if (lane.status === "done-claimed") store.patchLane(lane.name, entry, patch);
 		else store.transitionLane(lane.name, "done-claimed", entry, patch);
-		return (await this.#settle(lane.name)).text;
+		return (await withClaimSha(store, lane.name, claimedAt, resolving, this.#settle(lane.name))).text;
 	}
 
 	/**
@@ -1554,9 +1559,8 @@ export class LaneManager {
 		};
 		// Every file the claim changed against `scope` (not the card's top five); a git failure holds the merge.
 		const scope = lands ? await checkLaneScope(lane, sha, this.#deps.changesGit) : {};
-		if (scope.scopeError !== undefined) {
+		if (scope.scopeError !== undefined)
 			this.#deps.log.warn("lane_scope_check_failed", { lane: lane.name, error: scope.scopeError });
-		}
 		// The owner may have paused or answered, or the lane claimed again, while git ran.
 		if (expected.status === "not-done") {
 			const current = this.#deps.store.getLane(lane.name);
@@ -1942,9 +1946,8 @@ export class LaneManager {
 		try {
 			entries = readdirSync(dir);
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT")
 				this.#deps.log.warn("lane_review_files_unreadable", { lane: lane.name, error: String(error) });
-			}
 			return;
 		}
 		for (const entry of entries) {
@@ -2240,7 +2243,7 @@ export class LaneManager {
 		const missed =
 			rebase === undefined
 				? ""
-				: ` (코어 rebase 안 함: ${rebase.why}${rebase.abortFailed === undefined ? "" : " — ⚠️ 되돌리기 실패, worktree가 rebase 중일 수 있습니다"})`;
+				: ` (코어 rebase 안 함: ${rebase.why}${rebase.abortFailed === undefined ? "" : " — ⚠️ 되돌리기 실패, worktree가 rebase 중일 수 있습니다"}${rebase.note === undefined ? "" : ` — ${rebase.note}`})`;
 		if (cardTs !== undefined) {
 			await this.#editCard(working, cardTs, {
 				kind: "rework",
@@ -2275,9 +2278,8 @@ export class LaneManager {
 			const result = await coreRebase(this.#deps.rebaseGit ?? defaultGit, { worktree, branch, baseBranch });
 			if (result.state === "missed") {
 				log.info("lane_core_rebase_missed", { lane: lane.name, why: result.why, detail: result.detail });
-				if (result.abortFailed !== undefined) {
+				if (result.abortFailed !== undefined)
 					log.warn("lane_core_rebase_abort_failed", { lane: lane.name, worktree, error: result.abortFailed });
-				}
 				return result;
 			}
 			const moved = `${result.oldSha.slice(0, 12)}→${result.newSha.slice(0, 12)}`;
@@ -3207,9 +3209,7 @@ export class LaneManager {
 	}
 
 	/**
-	 * A `not-done` worktree lane whose work someone merged into the base branch outside the lane: closed as `landed`, its worktree and branch removed. Only a lane whose last
-	 * claim carries work made on the lane branch, whose work is in the base branch (`externallyLanded`), with a clean
-	 * worktree and no running turn. A git call that fails changes nothing and is logged.
+	 * A `not-done` worktree lane whose work someone merged into the base branch outside the lane: closed as `landed`, its worktree and branch removed. Only when its last claim's work (made on the lane branch) is in the base branch (`externallyLanded`), the worktree is clean and no turn runs. A git call that fails changes nothing and is logged.
 	 */
 	#isUnlanded(lane: LaneRow): boolean {
 		return lane.status === "closed" && (lane.meta.land?.state === "pending" || lane.meta.land?.state === "blocked");
@@ -3220,7 +3220,7 @@ export class LaneManager {
 		const lane = store.getLane(name);
 		const wasClosed = lane?.status === "closed";
 		const claim = lane?.meta.claim;
-		// A claim names its commit as given (`HEAD` is common); the resolved sha the lane recorded is the fallback.
+		// `claimDone` stores the resolved sha; a claim from before that may still say `HEAD`, so `meta.sha` is its fallback.
 		const commit =
 			claim !== undefined && CLAIM_SHA.test(claim.commit) ? claim.commit : wasClosed ? lane?.meta.sha : undefined;
 		const { repo, worktree, branch, baseBranch, baseSha } = lane?.meta ?? {};

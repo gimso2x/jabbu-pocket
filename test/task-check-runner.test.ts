@@ -35,7 +35,7 @@ interface Fixture {
 }
 
 /** A ledger plus `count` tasks whose documents are complete and each of whose criteria carries one `[check:]`. */
-function fixture(count: number): Fixture & { rows: TaskRow[] } {
+function fixture(count: number, host: string | null = null): Fixture & { rows: TaskRow[] } {
 	const clock = { ms: T0 };
 	const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
 		timezone: "Asia/Seoul",
@@ -49,7 +49,7 @@ function fixture(count: number): Fixture & { rows: TaskRow[] } {
 			risk: "L2",
 			originKey: "discord/ch/111111111111111111/t/222222222222222222",
 			threadRef: `111111111111111111:22222222222222222${i}`,
-			host: null,
+			host,
 			repo: "/r/repo",
 			acceptance: acceptanceItems([`통과한다 ${BUN_TEST}`]),
 		});
@@ -137,8 +137,8 @@ interface Rig {
 }
 
 /** A sweeper and runner over the real `evaluateTask`; `onDone` only records, the test runs the sweep itself. */
-function rig(count: number, run: Parameters<typeof hostOps>[1], head?: () => string): Rig {
-	const fix = fixture(count);
+function rig(count: number, run: Parameters<typeof hostOps>[1], head?: () => string, host: string | null = null): Rig {
+	const fix = fixture(count, host);
 	const done: string[] = [];
 	const waiters: Array<{ count: number; resolve(): void }> = [];
 	const starts = { count: 0, waiters: [] as Array<{ count: number; resolve(): void }> };
@@ -178,6 +178,7 @@ function rig(count: number, run: Parameters<typeof hostOps>[1], head?: () => str
 	const sweeper = new TaskSweeper({
 		ledger: fix.ledger,
 		checkRunner: runner,
+		remoteCheckRunner: runner,
 		evaluate: (row, checks) => evaluateTask(row, ops, checks, runner),
 		remind: async (_row, text) => {
 			reminders.push(text);
@@ -227,6 +228,30 @@ describe("TaskCheckRunner: the sweep never waits for a check process", () => {
 		expect(stuckResult?.judgement).toMatchObject({ reached: false, problems: [], pendingChecks: "check 실행 중" });
 		held.open({ code: 0, output: "5 pass\n 0 fail\n" });
 		await r.jobsDone(1);
+	});
+
+	test("AC-1 (remote): a remote task's held check does not hold the sweep either; it queues like a local one", async () => {
+		const held = gate<{ code: number; output: string }>();
+		const r = rig(2, () => held.promise, undefined, "h1");
+		const [stuck, cached] = r.fix.rows as [TaskRow, TaskRow];
+		r.fix.ledger.recordChecks(cached.taskId, {
+			head: HEAD,
+			results: [{ signal: SIGNAL, ok: true, detail: "5 pass" }],
+		});
+
+		const results = await r.sweeper.sweep();
+
+		expect(results).toHaveLength(2);
+		expect(r.fix.ledger.require(cached.taskId).status).toBe("review");
+		expect(r.fix.ledger.require(stuck.taskId).status).toBe("working");
+		const stuckResult = results.find((result) => result.taskId === stuck.taskId);
+		expect(stuckResult?.judgement).toMatchObject({ reached: false, problems: [], pendingChecks: "check 실행 중" });
+		held.open({ code: 0, output: "5 pass\n 0 fail\n" });
+		await r.jobsDone(1);
+		// The job's `onDone` asks for a sweep with the task due (as the daemon's `requestTaskSweep` does); without
+		// it the 5-minute remote-judge slot would hold the verdict until the next slot.
+		await r.sweeper.sweep(new Set([stuck.taskId]));
+		expect(r.fix.ledger.require(stuck.taskId).status).toBe("review");
 	});
 
 	test("AC-2: a passing job reaches review on the next sweep without any clock advance; the task is queued once", async () => {
@@ -347,6 +372,34 @@ describe("TaskCheckRunner: the sweep never waits for a check process", () => {
 		await r.jobsDone(1);
 		expect(runs).toBe(2);
 		expect(r.fix.ledger.get((r.fix.rows[0] as TaskRow).taskId)?.checks?.head).toBe("b".repeat(40));
+	});
+
+	test("a job whose HEAD moved re-queues at the front, ahead of tasks that arrived later", async () => {
+		let head = HEAD;
+		const first = gate<{ code: number; output: string }>();
+		const started: string[] = [];
+		let runs = 0;
+		const r = rig(
+			3,
+			async (worktree) => {
+				runs += 1;
+				started.push(worktree);
+				if (runs === 1) {
+					const result = await first.promise;
+					head = "b".repeat(40);
+					return result;
+				}
+				return { code: 0, output: "0 fail" };
+			},
+			() => head,
+		);
+		const [a] = r.fix.rows as [TaskRow, TaskRow, TaskRow];
+		await r.sweeper.sweep();
+		first.open({ code: 0, output: "0 fail" });
+		await r.started(2);
+		expect(started[1]).toBe(a.worktree);
+		await r.jobsDone(3);
+		expect(runs).toBe(4);
 	});
 
 	test("cancel drops a waiting job and kills the running one, resolving once it is gone", async () => {

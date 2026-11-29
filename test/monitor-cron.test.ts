@@ -1,13 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import {
-	assertTimezone,
-	CronError,
-	countFiresBetween,
-	firesBetween,
-	nextFire,
-	parseCron,
-	zonedToUtc,
-} from "../src/monitors/cron";
+import { assertTimezone, CronError, countFiresBetween, firesBetween, nextFire, parseCron } from "../src/monitors/cron";
+import { zonedToUtc } from "../src/monitors/zoned-time";
 import { formatLocal } from "../src/time";
 
 const utc = (iso: string): number => Date.parse(iso);
@@ -42,6 +35,15 @@ describe("cron: Asia/Seoul (no DST)", () => {
 		expect(firesBetween(cron, "Asia/Seoul", from, to, 10)).toHaveLength(10);
 		expect(countFiresBetween(cron, "Asia/Seoul", from, to)).toBe(120);
 		expect(countFiresBetween(cron, "Asia/Seoul", to, to)).toBe(0);
+	});
+
+	test("countFiresBetween stops at the cap instead of walking a year-long gap", () => {
+		const cron = parseCron("* * * * *");
+		const from = utc("2025-03-10T00:00:00Z");
+		// A year of minutely fires is ~527k `nextFire` calls (~2 s of blocked event loop); the count stops at 10k.
+		expect(countFiresBetween(cron, "Asia/Seoul", from, utc("2026-03-10T00:00:00Z"))).toBe(10_000);
+		// Below the cap the count stays exact: 48 h of minutely fires.
+		expect(countFiresBetween(cron, "Asia/Seoul", from, utc("2025-03-12T00:00:00Z"))).toBe(2880);
 	});
 
 	test("formatLocal and zonedToUtc round-trip a Seoul wall clock", () => {
@@ -114,6 +116,42 @@ describe("cron: America/New_York DST", () => {
 	test("an `at` wall time inside the spring-forward gap resolves to just after the gap", () => {
 		const at = zonedToUtc({ year: 2026, month: 3, day: 8, hour: 2, minute: 30, second: 0, ms: 0 }, "America/New_York");
 		expect(formatLocal(at, "America/New_York")).toMatch(/^2026-03-08 03:/);
+		// The gap is 02:00→03:00, so 02:30 shifts forward by the hour to 03:30, not to the gap end 03:00.
+		expect(iso(at)).toBe("2026-03-08T07:30:00.000Z");
+	});
+
+	test("a gap time in a 30-minute-shift zone resolves forward by the shift, not before the gap", () => {
+		// Lord Howe springs forward 02:00→02:30 on 2025-10-05: 02:15 does not exist. The old fixed-point
+		// iteration returned 15:15Z (wall 01:45, before the gap); the shift rule gives 02:45.
+		const at = zonedToUtc(
+			{ year: 2025, month: 10, day: 5, hour: 2, minute: 15, second: 0, ms: 0 },
+			"Australia/Lord_Howe",
+		);
+		expect(iso(at)).toBe("2025-10-04T15:45:00.000Z");
+		expect(formatLocal(at, "Australia/Lord_Howe")).toBe("2025-10-05 02:45:00");
+		expect(
+			iso(zonedToUtc({ year: 2025, month: 10, day: 5, hour: 2, minute: 0, second: 0, ms: 0 }, "Australia/Lord_Howe")),
+		).toBe("2025-10-04T15:30:00.000Z");
+	});
+
+	test("a gap time in a whole-day skip resolves to the same wall time on the next existing day", () => {
+		// Apia skipped 2011-12-30 entirely (dateline jump): noon on the skipped day is noon on Dec 31.
+		const at = zonedToUtc({ year: 2011, month: 12, day: 30, hour: 12, minute: 0, second: 0, ms: 0 }, "Pacific/Apia");
+		expect(iso(at)).toBe("2011-12-30T22:00:00.000Z");
+		expect(formatLocal(at, "Pacific/Apia")).toBe("2011-12-31 12:00:00");
+	});
+
+	test("an ambiguous `at` wall time takes the earlier instant, also for a 30-minute repeat", () => {
+		// Lord Howe falls back 02:00→01:30 on 2025-04-06, so 01:45 occurs twice; the old iteration took the second.
+		const at = zonedToUtc(
+			{ year: 2025, month: 4, day: 6, hour: 1, minute: 45, second: 0, ms: 0 },
+			"Australia/Lord_Howe",
+		);
+		expect(iso(at)).toBe("2025-04-05T14:45:00.000Z");
+		expect(formatLocal(at, "Australia/Lord_Howe")).toBe("2025-04-06 01:45:00");
+		// The same earlier-instant rule for a 60-minute repeat (New York, first 01:30 is EDT).
+		const ny = zonedToUtc({ year: 2026, month: 11, day: 1, hour: 1, minute: 30, second: 0, ms: 0 }, "America/New_York");
+		expect(iso(ny)).toBe("2026-11-01T05:30:00.000Z");
 	});
 });
 
