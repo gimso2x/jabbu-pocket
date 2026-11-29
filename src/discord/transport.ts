@@ -63,11 +63,7 @@ export interface DiscordInteraction {
 	channel_id?: string | undefined;
 	guild_id?: string | undefined;
 	data?:
-		| {
-				custom_id?: string | undefined;
-				component_type?: number | undefined;
-				values?: readonly string[] | undefined;
-		  }
+		| { custom_id?: string | undefined; component_type?: number | undefined; values?: readonly string[] | undefined }
 		| undefined;
 	/** Guild interactions carry the user under `member`, DM interactions under `user`. */
 	member?: { user: DiscordUser } | undefined;
@@ -85,7 +81,9 @@ export interface DiscordHandlers {
 	/** A non-retryable gateway close (4004, 4014 ...): the gateway has stopped and will not reconnect. */
 	fatal?(error: DiscordGatewayFatalError): void;
 	/** Guild roles from `GUILD_CREATE` and `GUILD_ROLE_CREATE`/`GUILD_ROLE_UPDATE`. */
-	roles?(roles: ReadonlyArray<DiscordRole>): void;
+	roles?(guildId: string | undefined, roles: ReadonlyArray<DiscordRole>): void;
+	/** A `GUILD_CREATE` snapshot: the guild's current channel/thread ids and role ids, for reconciling caches. */
+	guildSnapshot?(guildId: string | undefined, channelIds: ReadonlyArray<string>, roleIds: ReadonlyArray<string>): void;
 	/** A channel or thread from `CHANNEL_UPDATE`, `THREAD_UPDATE` and the `GUILD_CREATE` channel and thread lists. */
 	channel?(info: DiscordChannelInfo): void;
 	/** `CHANNEL_DELETE` and `THREAD_DELETE`: the channel id is gone. */

@@ -235,26 +235,7 @@ export const redact: Redactor = (text) =>
 			.replace(URL_SIGNED_QUERY_PATTERN, `$1${REDACTED}`),
 	);
 
-export const PERSONAL_MASK = "[PII]";
-
-// Personal data shapes, matched only when no digit touches them (timestamps, snowflakes and hashes keep their digit runs).
-const PERSONAL_PATTERN = new RegExp(
-	[
-		String.raw`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+`,
-		String.raw`(?<!\d)\d{6}-[1-4]\d{6}(?!\d)`,
-		String.raw`(?<!\d)01[016789][- ]?\d{3,4}[- ]?\d{4}(?!\d)`,
-		String.raw`(?<!\d)0[2-6]\d?[- ]\d{3,4}[- ]\d{4}(?!\d)`,
-	].join("|"),
-	"g",
-);
-
-/**
- * E-mail addresses, Korean mobile and landline numbers and resident registration numbers as `[PII]`. A separate step
- * after `redact` (which stays secrets-only, so delivery output is unchanged) and before any cut.
- */
-export function maskPersonal(text: string): string {
-	return text.replace(PERSONAL_PATTERN, PERSONAL_MASK);
-}
+export { maskPersonal } from "./redact-personal";
 
 /** The first `max` characters of `text`, masked whole first (a pre-mask cut leaves a token head too short for its shape); never ends on a lone high surrogate (channel/text.ts cuts the same way). */
 export const redactThenClip = (text: string, max: number): string => {

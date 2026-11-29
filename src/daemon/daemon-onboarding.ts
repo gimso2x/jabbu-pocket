@@ -57,6 +57,7 @@ export function withOnboarding(
 					timezone: ctx.options.config.timezone,
 					now: () => ctx.clock.now(),
 					log: ctx.log,
+					takeOwnerClick: (label, after) => ctx.broker?.ownerClicks.take(originKey, label, after) ?? false,
 				}),
 			]
 		: [];

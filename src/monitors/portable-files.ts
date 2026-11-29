@@ -1,5 +1,14 @@
-import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import {
+	accessSync,
+	constants,
+	lstatSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { SPEC_KEYS } from "./spec";
 
@@ -93,15 +102,27 @@ export function exportStem(name: string): string {
 }
 
 /**
- * Readies `path` for a write: a symlink standing there is removed so the write creates a file instead of following the
- * link out. Anything else that is not a regular file (a FIFO would block the write forever, a socket or directory
- * cannot take it) is refused and left alone — the owner's special files are never deleted for an export.
+ * Writes `content` to `<dir>/<file>` via a temp file renamed into place, so a failed write never truncates the
+ * previous good file: a torn file would fail `isMonitorFile` and strand the monitor as `<stem>-2.json`. A symlink
+ * standing at the target is replaced, not followed. Throws on failure, after removing the temp file.
  */
-export function clearWriteTarget(path: string): void {
-	const found = lstatSync(path, { throwIfNoEntry: false });
-	if (found === undefined || found.isFile()) return;
-	if (found.isSymbolicLink()) rmSync(path);
-	else throw new PortableUsageError(`export target is not a regular file: ${path}`);
+export function writeFileAtomic(dir: string, file: string, content: string): void {
+	const target = join(dir, file);
+	const tmp = join(dir, `${file}.tmp-${randomUUID()}`);
+	try {
+		const found = lstatSync(target, { throwIfNoEntry: false });
+		if (found?.isSymbolicLink()) rmSync(target);
+		else if (found !== undefined && !found.isFile())
+			throw new PortableUsageError(`export target is not a regular file: ${target}`);
+		// A target the owner made read-only stays that way: the write fails as it did before the rename, and the
+		// export counts it as failed instead of quietly replacing the file behind the owner's back.
+		else if (found !== undefined) accessSync(target, constants.W_OK);
+		writeFileSync(tmp, content);
+		renameSync(tmp, target);
+	} catch (error) {
+		rmSync(tmp, { force: true });
+		throw error;
+	}
 }
 
 /**

@@ -178,6 +178,14 @@ describe("jabbu_monitor_add / list / remove", () => {
 		expect(line).toContain(" deliver=verbatim ");
 	});
 
+	test("add accepts enabled: false — the schema declares what parseMonitorSpec accepts", async () => {
+		const { add, built } = tools();
+		const addTool = built.find((tool) => tool.name === "jabbu_monitor_add");
+		expect(Object.keys((addTool?.parameters.properties ?? {}) as Record<string, unknown>)).toContain("enabled");
+		await add({ name: "off", trigger: AT, instruction: "x", enabled: false });
+		expect(ledger.getMonitor("off")?.enabled).toBe(false);
+	});
+
 	test("list shows each monitor with its next fire; remove works by id or by name", async () => {
 		const { add, list, remove } = tools();
 		expect(await list({})).toBe("no monitors");

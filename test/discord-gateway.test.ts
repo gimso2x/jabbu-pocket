@@ -180,6 +180,7 @@ interface Recorded {
 	updates: DiscordMessageUpdate[];
 	interactions: DiscordInteraction[];
 	roles: DiscordRole[][];
+	snapshots: Array<{ guildId: string | undefined; channelIds: readonly string[]; roleIds: readonly string[] }>;
 	channels: DiscordChannelInfo[];
 	gone: string[];
 	ready: Array<{ resumed: boolean }>;
@@ -211,6 +212,7 @@ function make(
 		updates: [],
 		interactions: [],
 		roles: [],
+		snapshots: [],
 		channels: [],
 		gone: [],
 		ready: [],
@@ -231,8 +233,12 @@ function make(
 			rec.interactions.push(interaction);
 			h.notify();
 		},
-		roles: (roles) => {
+		roles: (_guildId, roles) => {
 			rec.roles.push([...roles]);
+			h.notify();
+		},
+		guildSnapshot: (guildId, channelIds, roleIds) => {
+			rec.snapshots.push({ guildId, channelIds: [...channelIds], roleIds: [...roleIds] });
 			h.notify();
 		},
 		channel: (info) => {
@@ -401,6 +407,35 @@ describe("DiscordGateway", () => {
 		]);
 		expect(rec.updates).toEqual([]);
 		expect(rec.interactions).toEqual([]);
+	});
+
+	test("a gateway host that never comes up is re-resolved after three dead connections", async () => {
+		const h = startHarness();
+		harness = h;
+		h.hello = false;
+		const timers = new FakeTimers();
+		let calls = 0;
+		const { gw } = make(h, timers, {
+			url: async () => {
+				calls += 1;
+				return `ws://localhost:${h.port}/gateway${calls === 1 ? "" : "2"}`;
+			},
+		});
+		const started = gw.start();
+		// Three connections in a row get no HELLO: each hello timeout reconnects without a Ready, and the
+		// cached URL is reused (the resolver is not called again) — until the third dead connection.
+		for (let i = 0; i < 3; i++) {
+			await h.until(() => h.conns.length === i + 1);
+			expect(h.conns[i]?.path).toBe("/gateway");
+			timers.advance(30_000);
+			expect(calls).toBe(1);
+			if (i === 2) h.hello = true;
+			timers.advance(timers.delays()[0] ?? 0);
+		}
+		await h.until(() => calls === 2);
+		expect(await started).toEqual({ botUserId: BOT, applicationId: APP });
+		expect(h.conns).toHaveLength(4);
+		expect(h.conns[3]?.path).toBe("/gateway2");
 	});
 
 	test("MESSAGE_UPDATE reaches messageUpdate as sent, partial fields included", async () => {
@@ -852,6 +887,30 @@ describe("DiscordGateway", () => {
 			[{ id: "42", tags: { bot_id: "31" } }],
 			[{ id: "41", tags: { bot_id: "30" } }],
 		] as DiscordRole[][]);
+	});
+
+	test("GUILD_CREATE hands its channel and role ids to the guildSnapshot handler", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		const { gw, rec } = make(h, timers);
+		await gw.start();
+		const managed = { id: "41", tags: { bot_id: "30" } };
+		const noId = { name: "no id" };
+		h.send(0, {
+			op: 0,
+			t: "GUILD_CREATE",
+			s: 2,
+			d: {
+				id: "40",
+				roles: [managed, noId],
+				channels: [{ id: "50", type: 0 }, { name: "no id" }],
+				threads: [{ id: "51", type: 11, parent_id: "50" }],
+			},
+		});
+		await h.until(() => rec.snapshots.length === 1);
+		expect(rec.snapshots).toEqual([{ guildId: "40", channelIds: ["50", "51"], roleIds: ["41"] }]);
+		expect(rec.roles).toEqual([[managed, noId] as never]);
 	});
 
 	test("GUILD_CREATE channels and threads take the guild id; updates replace and deletes drop a channel", async () => {
