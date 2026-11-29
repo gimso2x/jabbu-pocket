@@ -55,8 +55,7 @@ function indexFile(path: string, index: (candidate: string) => void): void {
 			// not valid JSON after all: fall through to whole-file indexing
 		}
 	}
-	// In 256 KiB windows with a 32-char overlap, so no byte range is ever dropped: a secret past the old cut
-	// was never indexed, and a 16-char match window straddling a cut is whole in one window.
+	// 256 KiB windows overlapping by 32 chars: no byte range is dropped, and a 16-char match window straddling a cut stays whole in one.
 	for (let at = 0; at < trimmed.length; at += MAX_FILE_BYTES) index(trimmed.slice(at, at + MAX_FILE_BYTES + 32));
 }
 
