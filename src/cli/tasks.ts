@@ -185,7 +185,11 @@ export async function tasksCommand(
 		return 0;
 	} catch (error) {
 		// A read-only handle does not create the table a ledger without TASKs never had.
-		if (error instanceof Error && /no such table: tasks/.test(error.message) && (sub === "list" || sub === "show"))
+		if (
+			error instanceof Error &&
+			/no such table: tasks/.test(error.message) &&
+			(sub === "list" || sub === "show" || sub === "land")
+		)
 			return noLedger();
 		if (!(error instanceof TaskTransitionError)) throw error;
 		process.stderr.write(`tasks ${sub}: ${error.message}\n`);
