@@ -66,3 +66,32 @@ export async function hiddenChanges(git: Git, dir: string): Promise<string[] | {
 	}
 	return changed;
 }
+
+/**
+ * Whether every file the claim (`baseSha..sha`) changed is also changed by the branch tip (`baseSha..tip`): the tip
+ * can only stand in for the claim when it carries the claim's work. A claim with no file changes covers nothing.
+ * Throws when git cannot list the files.
+ */
+export async function claimCoveredByTip(
+	git: Git,
+	dir: string,
+	baseSha: string,
+	sha: string,
+	tip: string,
+): Promise<boolean> {
+	const files = async (to: string): Promise<Set<string>> => {
+		const diff = await git(["-C", dir, "diff", "--name-only", baseSha, to]);
+		if (diff.code !== 0)
+			throw new Error(`git diff --name-only ${baseSha} ${to} 실패: ${diff.stderr.trim().split("\n")[0] ?? ""}`);
+		return new Set(
+			diff.stdout
+				.split("\n")
+				.map((line) => line.trim())
+				.filter((line) => line !== ""),
+		);
+	};
+	const claimFiles = await files(sha);
+	if (claimFiles.size === 0) return false;
+	const tipFiles = await files(tip);
+	return [...claimFiles].every((file) => tipFiles.has(file));
+}

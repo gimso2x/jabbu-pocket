@@ -2525,6 +2525,21 @@ describe("a not-done lane merged into the base branch outside the lane", () => {
 		h.close();
 	});
 
+	test("(B) the branch reset away from the claim, then other work merged: not landed, the lane stays", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir);
+		const { lane, base } = await notDoneLane(h, repo);
+		const worktree = lane.meta.worktree ?? "";
+		// The branch is reset to the base and a different commit, made on the branch, is merged instead: the tip
+		// touches only c.txt, so it cannot stand in for the claim (b.txt).
+		git(worktree, "reset", "-q", "--hard", base);
+		const tip = commitIn(worktree, "c.txt");
+		git(repo, "merge", "-q", "--ff-only", tip);
+		await tick(h);
+		expectUntouched(h, lane, "not-done");
+		h.close();
+	});
+
 	test("(A) fast-forward merge of the claim: the Outcome card is refreshed and the leftovers reach followups.jsonl", async () => {
 		const { repo } = repoWithOrigin();
 		const h = laneHarness(home.dir);
