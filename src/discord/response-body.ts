@@ -50,3 +50,12 @@ export async function readCappedResponseText(
 	}
 	return new TextDecoder().decode(out);
 }
+
+/** A response body's JSON value; `undefined` when it does not parse. */
+export function parseBody(text: string): unknown {
+	try {
+		return JSON.parse(text);
+	} catch {
+		return undefined;
+	}
+}
