@@ -3,6 +3,7 @@ import type { JabbuConfig } from "../config";
 import { readDiscordToken } from "../config";
 import type { Logger } from "../log";
 import { indexSecretValue } from "../redact";
+import { indexUrlValue } from "./secret-url";
 
 /**
  * Names that hold secret VALUES. Pointer-style names (`*_FILE`, `*_PATH`, …) hold
@@ -13,7 +14,7 @@ const POINTER_ENV_NAME = /_(FILES?|PATH|DIR|URL|ENV)$/i;
 /** JSON object keys whose string values are treated as secrets. */
 const SECRET_JSON_KEY = /token|secret|key|password|passwd|credential|refresh|access|private|cookie|auth|session/i;
 /** Value shapes that are never secrets: dates, URLs, email addresses. */
-const NOT_A_SECRET = /^\d{4}-\d{2}-\d{2}(T| )|https?:\/\/|^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const NOT_A_SECRET = /^\d{4}-\d{2}-\d{2}(T| )|^https?:\/\/[^\s]*$|^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_FILE_BYTES = 256 * 1024;
 
 function walkJson(value: unknown, index: (candidate: string) => void): void {
@@ -27,6 +28,7 @@ function walkJson(value: unknown, index: (candidate: string) => void): void {
 			// Field-level extraction keeps non-secret metadata (model names etc.) out of the index: masking whole
 			// config files caused over-masking upstream before this was tightened.
 			if (SECRET_JSON_KEY.test(key) && !NOT_A_SECRET.test(item)) index(item);
+			else if (SECRET_JSON_KEY.test(key) && /^https?:\/\//i.test(item)) indexUrlValue(item, index);
 		} else {
 			walkJson(item, index);
 		}
