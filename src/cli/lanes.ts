@@ -429,6 +429,11 @@ export async function lanesCommand(args: string[], homeDir: string, deps: LanesD
 	const [sub, ...rest] = args;
 	if (sub === "watch") return await watchCommand(rest, homeDir, deps);
 	if (sub === "attach") return await attachCommand(rest, homeDir, deps);
-	process.stderr.write(`usage: jabbu-pocket lanes\n${LANES_USAGE}`);
-	return sub === undefined || sub === "--help" ? 0 : 2;
+	// No subcommand (or `--help`) prints usage; an unknown one is a one-line usage error like every other command.
+	if (sub === undefined || sub === "--help") {
+		process.stderr.write(`usage: jabbu-pocket lanes\n${LANES_USAGE}`);
+		return 0;
+	}
+	process.stderr.write(`lanes: unknown subcommand ${sub} (jabbu-pocket --help)\n`);
+	return 2;
 }

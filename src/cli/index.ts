@@ -27,7 +27,7 @@ import { GATES_USAGE, type GatesCommandDeps, gatesCommand } from "./gates";
 import { hasHomeDatabase, loadConfigIfPresent } from "./home-config";
 import { INIT_USAGE, initCommand } from "./init";
 import { LANES_USAGE, lanesCommand } from "./lanes";
-import { joinLines, stripExtensionPath } from "./linear-text";
+import { joinLines, parseArgsReason, stripExtensionPath } from "./linear-text";
 import { MONITORS_USAGE, monitorsCommand } from "./monitors";
 import { OMP_USAGE, ompCommand } from "./omp";
 import { ONBOARDING_USAGE, onboardingCommand } from "./onboarding";
@@ -541,7 +541,7 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 	} catch (error) {
 		// node:util parseArgs (unknown option, missing value, `--days -1`): an argument mistake, so a usage error.
 		if (isParseArgsError(error)) {
-			process.stderr.write(`${command}: ${joinLines(error.message)} (jabbu-pocket --help)\n`);
+			process.stderr.write(`${command}: ${parseArgsReason(joinLines(error.message))} (jabbu-pocket --help)\n`);
 			return 2;
 		}
 		// A relative JABBU_HOME names a different home per cwd: a usage error, like a bad flag.

@@ -145,7 +145,12 @@ export async function monitorsCommand(args: string[], homeDir: string): Promise<
 		defaultTimezone: config?.timezone ?? hostTimezone(),
 	};
 	if (!["export", "apply", "add", "list", "show", "update", "remove", "test"].includes(sub ?? "")) {
-		process.stderr.write(`usage: jabbu-pocket monitors <subcommand>\n${MONITORS_USAGE}`);
+		// No subcommand is a usage error; an unknown one is a one-line usage error like every other command.
+		process.stderr.write(
+			sub === undefined
+				? `usage: jabbu-pocket monitors <subcommand>\n${MONITORS_USAGE}`
+				: `monitors: unknown subcommand ${sub} (jabbu-pocket --help)\n`,
+		);
 		return 2;
 	}
 	// The ledger file is created on open, which fails with a raw SQLite error when the directory is not there.

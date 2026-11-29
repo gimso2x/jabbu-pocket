@@ -153,6 +153,11 @@ export function quotaCommand(args: string[], homeDir: string, now: () => number 
 		process.stdout.write(`quota_cleared provider=${provider ?? "*"} count=${count}\n`);
 		return 0;
 	}
-	process.stderr.write(`usage: jabbu-pocket quota <status|lift|clear>\n${QUOTA_USAGE}`);
+	// No subcommand is a usage error; an unknown one is a one-line usage error like every other command.
+	process.stderr.write(
+		sub === undefined
+			? `usage: jabbu-pocket quota <status|lift|clear>\n${QUOTA_USAGE}`
+			: `quota: unknown subcommand ${sub} (jabbu-pocket --help)\n`,
+	);
 	return 2;
 }
