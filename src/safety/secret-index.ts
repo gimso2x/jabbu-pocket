@@ -41,7 +41,11 @@ function walkJson(value: unknown, index: (candidate: string) => void, secretPare
 function indexFile(path: string, index: (candidate: string) => void): void {
 	let text: string;
 	try {
-		text = readFileSync(path, "utf8");
+		const bytes = readFileSync(path);
+		const bom = bytes.subarray(0, 2).toString("hex");
+		// UTF-16 by BOM, else UTF-8; NULs stripped (UTF-16 read as UTF-8 smears secrets as s\0e\0c\0…).
+		const decoder = bom === "fffe" ? new TextDecoder("utf-16le") : bom === "feff" ? new TextDecoder("utf-16be") : null;
+		text = (decoder === null ? bytes.toString("utf8") : decoder.decode(bytes)).replaceAll("\0", "");
 	} catch {
 		return; // a missing or unreadable source simply contributes nothing; it is logged by the caller's count
 	}
