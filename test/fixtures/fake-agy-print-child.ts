@@ -167,7 +167,7 @@ lines.on("line", (line) => {
 		// Close fd 0 at the OS level: Bun's stdin.destroy() only stops the stream, the pipe stays open.
 		closeSync(0);
 		// Liveness handle, not a sleep: the child must stay up with stdin closed so the next write hits EPIPE.
-		setInterval(() => {}, 1000);
+		setInterval(() => {}, 1000); // sleep-ok: process keep-alive handle, not a wait
 		turn(content);
 	}
 });

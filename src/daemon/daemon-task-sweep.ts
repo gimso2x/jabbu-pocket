@@ -12,11 +12,11 @@ import type { TaskLandOutcome } from "../tasks/land";
 import type { TaskRow } from "../tasks/ledger";
 import { integrityBaseOf, landsViaPr } from "../tasks/pr-land-task";
 import { taskChangedPaths, taskProgressEvidence } from "../tasks/progress-evidence";
-import { recordsTicker, taskHostOf } from "../tasks/records";
+import { recordClosedTasks, recordsTicker, taskHostOf } from "../tasks/records";
 import { TaskSweeper } from "../tasks/sweeper";
 import { autoLandPolicy, type DaemonContext } from "./daemon-context";
 import type { DaemonStore } from "./daemon-store";
-import { herdrOptionsOf, ledgerOf, taskRuntimeOf } from "./daemon-task-resume";
+import { herdrOptionsOf, ledgerOf, SWEEP_HERDR_TIMEOUT_MS, taskRuntimeOf } from "./daemon-task-resume";
 
 /** What the [TASK] sweep needs from the daemon beyond its context. */
 export interface TaskSweepDeps {
@@ -60,9 +60,8 @@ export function createTaskSweep(
 	const checkRunner = new TaskCheckRunner({
 		execute: async (taskId, signal) => {
 			const row = store.tasks.get(taskId);
-			if (row === undefined || row.host !== null || !["working", "blocked", "review"].includes(row.status)) {
-				return { kind: "skipped" };
-			}
+			const active = row !== undefined && row.host === null && ["working", "blocked", "review"].includes(row.status);
+			if (!active) return { kind: "skipped" };
 			return runCheckJob(row, hostOf(null), ledgerTaskChecks(store.tasks), signal);
 		},
 		onDone: (taskId) => deps.requestTaskSweep(taskId),
@@ -79,11 +78,12 @@ export function createTaskSweep(
 			const base = () => integrityBaseOf(ctx.options.config, row, tools, seams?.address);
 			return evaluateTask(row, hostOf(row.host), checks, checkRunner, base);
 		},
+		recordClosed: () => recordClosedTasks(store.tasks, recordTask, ctx.clock.now()),
 		pollTaskPrLand: (row) => deps.pollTaskPrLand(row),
 		retryPrLand: (row) => deps.retryPrLand(row),
 		landsViaPr: (row) => landsViaPr(ctx.options.config, row),
 		remind: async (row, text) => {
-			const sent = await taskRuntimeOf(ctx, row).prompt(row, text);
+			const sent = await taskRuntimeOf(ctx, row, SWEEP_HERDR_TIMEOUT_MS).prompt(row, text);
 			if (sent.ok || sent.unconfirmed === true) {
 				notePrompt(
 					{ recordPrompt: (input) => store.recordHerdrPrompt(input), log },
@@ -92,8 +92,8 @@ export function createTaskSweep(
 			}
 			return sent;
 		},
-		agentStatus: (row) => taskRuntimeOf(ctx, row).status(row),
-		readAgent: (row) => taskRuntimeOf(ctx, row).read(row),
+		agentStatus: (row) => taskRuntimeOf(ctx, row, SWEEP_HERDR_TIMEOUT_MS).status(row),
+		readAgent: (row) => taskRuntimeOf(ctx, row, SWEEP_HERDR_TIMEOUT_MS).read(row),
 		lastAnswer: async (row, sessionPath) => {
 			if (row.host === null) {
 				const found = readLastAssistant(sessionPath);
@@ -107,7 +107,7 @@ export function createTaskSweep(
 		},
 		boardLink: async (row) => {
 			if (ctx.options.config.herdrBoard === undefined || row.runtime === "headless") return undefined;
-			const pane = await herdrAgentPane(row.agent, herdrOptionsOf(ctx, row));
+			const pane = await herdrAgentPane(row.agent, herdrOptionsOf(ctx, row, SWEEP_HERDR_TIMEOUT_MS));
 			return boardCardLink(ctx.options.config.herdrBoard, row.host, pane, {
 				onError: (error) => log.warn("task_board_link_failed", { task: row.taskId, error }),
 			});

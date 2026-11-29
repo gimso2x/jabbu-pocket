@@ -4,6 +4,19 @@
 
 ## Unreleased
 
+- 개발: `bun scripts/main-green.ts [--wait]`가 main 최신 커밋의 CI `ci-required` 결과를 0(초록)·1(빨강)·2(아직)로 알려 줍니다. PR을 이어 머지할 때 빨간 main 위에 쌓지 않도록 기여 규칙에 넣었습니다.
+- 개발: 줄 수 래칫(`check-loc`)이 기준선에 있는 파일에 5줄 여유를 줍니다. 각자 기준선 안인 PR 둘이 합쳐져 몇 줄 넘는 일로 main이 깨지던 것을 막습니다. 기준선은 그대로 내려가기만 하고, 새 파일 한도(400줄)에는 여유가 없습니다.
+
+## 0.2.0 — 2026-11-29
+
+> ⚠️ 올리기 전에 읽기: 이 판은 0.1.1과 호환되지 않는 변화가 있습니다. ① DB 스키마 11 → 14: 한 번 띄우면 0.1.1 코드로 되돌려 `jabbu.db`를 열 수 없으니, 되돌릴 때는 올리기 전 백업으로 `restore`하세요(`restore`는 지금 코드가 옮길 수 없는 백업을 거부합니다). ② 쓰이지 않던 기능 제거: webhook·watcher 모니터 트리거(남은 행은 '지원 안 함'으로 보이고 발동하지 않음), 턴 스냅샷·`!undo`, `taskAutoLand.commitEmails`. 지운 뿌리 키(`webhook`·`watcherRoots`·`turnSnapshot`)는 `unknown_key` 경고만 내고 로드됩니다. ③ 설정 검사 강화: 상대 경로 `JABBU_HOME`, `workerOmpArgs`·`ompArgs`의 NUL 바이트, 끝 슬래시를 떼면 겹치는 `lanes.land` 키, `windowDays`보다 큰 `candidates.minDays`를 거부합니다. 지운 `dispatchHosts` 호스트로 가는 위임은 로컬 herdr로 넘어가지 않고 오류가 됩니다.
+
+- 기능: 저장소별 `[TASK]` 브랜치 규칙과 기준 커밋(`dispatchHosts.branchRules`·`taskSpec.branch`·`taskSpec.base`), 봇별 TASK·레인 번호 시작값(`idStart`), 레인 스레드의 `작업:` 메시지로 형제 레인 열기, `tasks land` 착지 재시도, agy `[TASK]` 헤드리스 워커(print stream-json), Discord `inlineReplyChannels`(지정 채널 루트 글에 스레드 없이 본문으로 답장), 접속 정책(`guildIds`·`mentionFreeChannels`·`requireMention`) reload 적용, 업로드 추가 금지 경로 `hostTools.extraForbiddenPaths`.
+- 현황판·웹 대화: 상시 채널 스트립과 레인 작업 보드, 피어 레인·TASK 통합, 호스트 리소스·계정 한도 카드, 헤드리스 TASK 작업 내역과 웹 개입(지시·멈춤·재개), 웹 대화 다중 봇·스레드 패널·이미지 미리보기. 웹은 Access JWT `iat`을 요구하고 토큰·CSRF 수명을 24시간으로 묶으며, 업로드 본문 읽기에 60초 상한을 두고 동시 업로드를 직렬화합니다. 웹 대화의 기본 봇 표시명은 특정 봇 별명 대신 `봇`입니다.
+- 안전: `handoff-risk`가 ANSI-C 개행으로 쪼갠 SQL·서비스 제어 백트래킹·상대 `secrets` 경로 우회를 막고, 레인 시작·재개 인계 브리프도 검사합니다. `ask` 답(번호 범위 밖·빈 답·부분 유효 다중 선택·폼 버튼)을 엄격히 검증합니다. 비밀 가림이 Authorization 헤더, PEM 잘린 키, npm·Stripe·Hugging Face·SendGrid·Groq·DigitalOcean·xAI 토큰 모양, 비밀 이름 필드·URL 쿼리를 덮고, 자르기 전에 가립니다.
+- Discord: 429 `retry_after`를 게이트웨이 URL 조회·첨부 다운로드에서도 기다리고, 레이트 리밋을 목적지 채널별로 겁니다. 상호작용 ACK를 3초 안에 재시도하고, 후속 토큰이 만료 직전이면 일반 답으로 바꿉니다. 한 스레드의 수신은 도착 순서대로 처리하고, 모르는 게이트웨이 op 코드를 보고합니다.
+- 운영: `apply`가 드레인 중 HEAD가 움직이면 백업을 다시 검증하고, 데몬이 검증한 설정을 last-good으로 기록하며, preflight에서 `package.json`·`bun.lock` 변경도 거부합니다. 전달 만료·진행 중 복구를 데몬 sweep에서 돌리고, 백업이 실패한 `VACUUM INTO` 잔여물과 restore 전 세대를 정리합니다. 로그 소음(`not_owner` 등)을 요약 줄로 묶습니다.
+- 정리(다이어트 11·12차): 죽은 표 5개 삭제(스키마 13), 중복 코드 통합(스탬프 파싱·취소 카드·포매터·모니터 바인딩 등), 부하 민감 테스트 정리와 저장소별 `git worktree add` 직렬화, 결함 9건 수선(`--help` 종료 코드 0, 백업 비밀 트리 읽기 오류 처리 등), 디렉터리 계층 경계·줄 수 기준선 검사.
 - 웹 대화(`channels.web`): Cloudflare Access JWT·로컬 토큰 인증과 CSRF 보호 뒤의 오너 전용 웹 대화 창구를 현황판 서버에 추가합니다(`channels.web` 설정이 있을 때만 켜집니다).
 - 첫 실행 온보딩: 오너 관찰지(`workspace/owner.md`)가 비어 있는 새 설치는 첫 대화에서 동의를 받고, 온보딩이 끝날 때까지 위임·레인·모니터·파일 전송 도구를 막습니다(`jabbu-pocket onboarding [--reset]`).
 - `[TASK]`(#204): TASK 카드에 취소 버튼과 2단계 확인 흐름을 추가합니다.

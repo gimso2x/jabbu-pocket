@@ -65,7 +65,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I10 | 루프백 밖으로 여는 HTTP는 없다. `bind`는 `127.0.0.1`·`::1`만 허용하며, 현황판(읽기 전용)과 선택 웹 대화(`channels.web`, Cloudflare Access JWT·로컬 토큰 인증 + CSRF 보호 필수)만 이 서버에 올린다. 데몬 IPC는 `0600` 유닉스 소켓, 데몬은 홈마다 하나(잠금) | `dashboard/server.ts`·`host-guard.ts`, `web/auth.ts`·`routes.ts`, `config.ts`(`bind` 검증), `daemon/ipc.ts`, `daemon/lock.ts` | 테스트 |
 | I11 | 되돌릴 수 없거나 밖으로 나가는 일은 승인 카드를 거친다. 승인 장부는 영속이다 | `safety/approval.ts`, `safety/answer-ledger.ts` | 테스트 |
 | I12 | 새 설정 키는 `LIVE_FIELDS`·`RESTART_FIELDS`·`CLI_FIELDS` 중 하나에 넣는다. 지운 키는 조용히 무시하지 않고 거부한다 | `daemon/reload-fields.ts`, `config-removed-keys.ts` | 컴파일 타임 가드(`daemon/reload.ts` `UnclassifiedField`) |
-| I13 | 모듈 사이 import 순환 0건, 금지된 계층 역참조 신규 추가 0건, `src` 파일 줄 수는 기준선 이하(새 파일 400줄), 쓰이지 않는 export 없음(`@public` 제외) | `biome.json`, `src/dev/check-loc.ts`, `src/dev/check-layers.ts`, `knip.json` | `bun run check`, `bun run knip` |
+| I13 | 모듈 사이 import 순환 0건, 금지된 계층 역참조 신규 추가 0건, `src` 파일 줄 수는 기준선+5줄 이하(새 파일 400줄), 쓰이지 않는 export 없음(`@public` 제외) | `biome.json`, `src/dev/check-loc.ts`, `src/dev/check-layers.ts`, `knip.json` | `bun run check`, `bun run knip` |
 | I14 | 시험은 시간 운에 기대지 않는다(고정 sleep 금지) | `src/dev/test-sleeps.ts` | `bun run check` |
 
 ## 4. 보호 구역
@@ -97,7 +97,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 `main`은 PR 필수·선형 이력(squash)이다. 필수 체크(`test`, `e2e-omp-mock`)는 PR 브랜치 기준으로 돌므로, 서로 모르는 두 PR이 각각 초록이어도 합친 결과는 검사되지 않았을 수 있다. 그래서:
 
-1. **머지 직전에 최신 `main`을 브랜치에 합치고(merge, rebase·force push 아님) CI가 다시 초록일 때 머지한다.** 오래된 기준의 초록은 증거가 아니다.
+1. **머지 직전에 최신 `main`을 브랜치에 합치고(merge, rebase·force push 아님) CI가 다시 초록일 때 머지한다.** 오래된 기준의 초록은 증거가 아니다. 여러 PR을 이어 머지할 때는 그 사이마다 `bun scripts/main-green.ts --wait`로 직전 머지의 main CI가 초록인지 보고, 빨간 main 위에는 main을 고치는 PR만 합친다.
 2. **한 PR은 한 가지 일만 한다.** 리팩터와 동작 변경, 서로 다른 결함 수정을 섞지 않는다. 겹치는 파일이 줄어 충돌과 리뷰 비용이 같이 준다.
 3. **자주 겹치는 자리는 아래처럼 푼다.**
 

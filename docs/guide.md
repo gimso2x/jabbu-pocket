@@ -334,8 +334,8 @@ omp가 오너에게 묻는 창(select·confirm·input·editor·`ask`)을 띄우�
 
 새로 설치해 `<jabbu 홈>/workspace/owner.md`(오너 관찰지)가 없거나 공백뿐인 봇은 첫 대화에서 온보딩을 합니다. 관찰지에 내용이 있는 기존 봇은 아무것도 바뀌지 않습니다.
 
-- **흐름**: 봇이 먼저 인사하고 `jabbu_onboarding` `start`를 부른 뒤, 왜 읽는지 밝힌 동의 질문 하나를 일반 답장으로 묻습니다(질문 카드 `ask`는 쓰지 않습니다 — 마감 자동 선택이 동의가 되면 안 되기 때문입니다). 오너가 글로 답하기 전에는 아무것도 읽지 않습니다. "아니오"는 저장되고, 오너가 먼저 꺼내기 전에는 다시 묻지 않습니다. "예"면 도구(메일·캘린더 등)마다 일반 답장으로 따로 묻고 `tool`로 기록하며, 끝나면 `finish`가 요약(2,000자 이하)을 관찰지 끝의 `## 온보딩 요약 (YYYY-MM-DD)` 절로 덧붙입니다(파일이 없으면 0600으로 만들고, 덧붙인 결과가 16KB를 넘거나 관찰지가 심링크·일반 파일이 아니면 거부하며 상태는 진행 중으로 남습니다).
-- **오너 글 증거**: `consent`·`tool`의 `message`는 온보딩을 연 뒤 그 대화에서 오너가 실제로 보낸 글 원문이어야 합니다. 피어 봇 글, 지어낸 문구, 질문 카드의 시간 초과 자동 선택은 받지 않습니다. 이미 끝났거나 관찰지가 있는 봇에서 다시 열려면 `start`에 `reopen: true`와 오너의 최근 글 원문 `message`가 필요합니다(모델이 혼자 시작할 수 없습니다).
+- **흐름**: 봇이 먼저 인사하고 `jabbu_onboarding` `start`를 부른 뒤, 왜 읽는지 밝힌 동의 질문 하나를 질문 카드 `ask` 버튼(네·아니요, 추천 아니요)으로 묻습니다. 오너가 직접 확정하기 전에는 아무것도 읽지 않으며, 시간 초과 자동 선택은 답이 아니라 다시 묻습니다. "아니오"는 저장되고, 오너가 먼저 꺼내기 전에는 다시 묻지 않습니다. "네"면 도구(메일·캘린더 등)마다 `ask` 버튼(허용·거절, 추천 거절)으로 따로 묻고 `tool`로 기록하며, 끝나면 `finish`가 요약(2,000자 이하)을 관찰지 끝의 `## 온보딩 요약 (YYYY-MM-DD)` 절로 덧붙입니다(파일이 없으면 0600으로 만들고, 덧붙인 결과가 16KB를 넘거나 관찰지가 심링크·일반 파일이 아니면 거부하며 상태는 진행 중으로 남습니다).
+- **오너 글 증거**: `consent`·`tool`의 `message`는 온보딩을 연 뒤 그 대화에서 오너가 실제로 보낸 글 원문이거나, 오너가 `ask` 카드에서 직접 확정한 선택지 이름(버튼·카드 답글·번호 답장, 여러 질문 카드의 `1. ` 접두는 뗍니다)이어야 합니다. 선택지 이름은 정확히 같아야 하고(일부만 같으면 거부), 기록 한 번에 한 번만 쓰이며, 재시작하면 사라집니다. 피어 봇 글, 지어낸 문구, 질문 카드의 시간 초과 자동 선택(다중 질문 부분 마감 포함)은 받지 않습니다. 이미 끝났거나 관찰지가 있는 봇에서 다시 열려면 `start`에 `reopen: true`와 오너의 최근 글 원문 `message`가 필요합니다(모델이 혼자 시작할 수 없습니다).
 - **읽기 전용**: 진행 중에는 데몬이 `jabbu_dispatch`·`jabbu_work_start`·`jabbu_board_post`·`jabbu_monitor_add`·`jabbu_monitor_remove`·`discord_send_file`(웹 대화는 `web_send_file`) 호출을 거부하고(`host_tool_denied_onboarding` 로그) 호출마다 상태를 다시 읽습니다. 오너에게 가는 일반 답장, `jabbu_onboarding`, 승인·질문 카드는 막지 않습니다. 상태 값이 깨졌으면 진행 중으로 보고(`onboarding_state_unreadable` 경고) 이 도구들을 거부하고 상태를 덮어쓰지 않습니다.
 - **한계**: omp 내장 도구(bash·edit 등)는 데몬이 막을 수 없어 프롬프트 줄(`onboarding` 동적 줄)로만 읽기 전용을 지시합니다.
 - **대상**: omp 에이전트의 대화 세션(DM·채널·스레드)만. `agent: "agy"` 봇, 작업 레인·모니터·`[TASK]` 세션, 피어 봇 글이 들어온 대화에는 줄도 도구도 없습니다.
@@ -396,10 +396,10 @@ Discord에서 오너 한 명의 DM·서버 채널 대화를 받습니다 (`init 
   | `botTokenFile` | 봇 토큰 파일, 홈 기준 상대경로(필수, 예: `secrets/discord-bot-token`) |
   | `applicationId` | Application ID(필수) |
   | `guildIds` | 받을 서버 ID 목록(선택, 없으면 봇이 들어간 모든 서버). `reload`로 바로 반영 |
-  | `mentionFreeChannels` | 멘션 없이도 답할 채널 ID 목록(선택). `reload`로 바로 반영 |
+  | `mentionFreeChannels` | 멘션 없이도 답할 채널 ID 목록(선택). 서버 채널 본문의 새 글은 이 목록의 채널이어야 멘션 없이 받습니다(`requireMention`과 무관). `reload`로 바로 반영 |
   | `peerBots` | 피어 봇 목록(선택): `[{"userId": "<snowflake>", "name": "<1~32자>"}]`. 이 봇을 멘션한 그 봇의 서버 채널 글을 요청으로 받습니다(오너 id는 안 됨, 재시작 필요). [피어 봇](#피어-봇)과 [Discord 안내 7절](discord.md#7-피어-봇두-번째-jabbu-pocket) 참고 |
   | `inlineReplyChannels` | 스레드 없이 채널 본문에 답장으로 답할 서버 채널 ID 목록(선택). `이건 따로 빼줘` 같은 요청이면 스레드를 엽니다. `logChannelId`와 같으면 `config_invalid`. 자세한 동작은 [Discord](discord.md) |
-  | `requireMention` | 서버 채널에서 멘션만 받음(선택, 기본 false). `mentionFreeChannels`의 채널과 그 채널에서 이 봇이 아는 스레드는 예외로 멘션 없이 받습니다. `reload`로 바로 반영 |
+  | `requireMention` | 봇이 아는 스레드의 글도 멘션만 받음(선택, 기본 false). 서버 채널 본문의 새 글은 이 값과 상관없이 멘션이나 `mentionFreeChannels`가 있어야 받습니다. false면 봇이 아는 스레드는 어느 채널이든 멘션 없이 받고, true면 `mentionFreeChannels` 채널의 스레드만 멘션 없이 받습니다. `reload`로 바로 반영 |
   | `laneChannelId` | Discord DM에서 요청한 작업 레인을 열 서버 텍스트 채널 ID(선택). 없으면 DM에서는 레인을 열지 않고 그 이유를 답합니다(서버 채널·스레드에서 요청한 레인은 그 채널에 열림) |
   | `logChannelId` | Discord #log 장부로 쓸 서버 텍스트 채널 ID(선택). Discord 대화·레인의 `✅ 완료` 답 사본이 올라가고, 이 채널과 그 스레드의 글은 턴이 되지 않습니다. `escalationChannelId`·`laneChannelId`·`mentionFreeChannels`와 같으면 `config_invalid` |
   | `escalationChannelId` | Discord 요청의 승인 카드를 받을 서버 텍스트 채널 ID(선택). 없으면 요청한 대화에 카드가 뜹니다 |

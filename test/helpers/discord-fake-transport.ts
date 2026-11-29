@@ -220,8 +220,13 @@ export class FakeDiscordTransport implements DiscordTransport {
 	}
 
 	/** Guild roles as GUILD_CREATE / GUILD_ROLE_CREATE would bring them. */
-	emitRoles(roles: ReadonlyArray<DiscordRole>): void {
-		this.handlers?.roles?.(roles);
+	emitRoles(roles: ReadonlyArray<DiscordRole>, guildId?: string): void {
+		this.handlers?.roles?.(guildId, roles);
+	}
+
+	/** A GUILD_CREATE snapshot: the guild's current channel/thread ids and role ids. */
+	emitGuildSnapshot(guildId: string | undefined, channelIds: readonly string[], roleIds: readonly string[]): void {
+		this.handlers?.guildSnapshot?.(guildId, channelIds, roleIds);
 	}
 
 	/** A channel or thread as `CHANNEL_UPDATE`, `THREAD_UPDATE` and the `GUILD_CREATE` lists bring it. */

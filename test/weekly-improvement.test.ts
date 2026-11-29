@@ -1,10 +1,10 @@
 import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseMonitorSpec } from "../src/monitors/spec";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 const PKG = join(import.meta.dir, "..", "examples", "monitors", "weekly-improvement");
 const COLLECT = join(PKG, "collect.py");
@@ -13,11 +13,7 @@ const NOW = "2026-11-08T06:00:00+09:00";
 const SECTIONS = ["## 소스 상태", "## 자체회고", "## 모니터 실행", "## TASK", "## 경고 이벤트", "## 지난 회의"];
 
 const dirs: string[] = [];
-function tempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	dirs.push(dir);
-	return dir;
-}
+const tempDir = (prefix: string): string => trackedTempDir(dirs, prefix);
 afterAll(() => {
 	for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });

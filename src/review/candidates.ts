@@ -1,33 +1,18 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import type { Logger } from "../log";
 import { redact } from "../redact";
-import { parseLedger } from "./candidate-line";
+import { type CandidateKind, compactLedger, DAY_MS, type LedgerEvent } from "./ledger";
 
 /**
  * Improvement-candidate ledger: the self-retro appends one `seen` line per problem to
  * `<workspace>/candidates.jsonl`; the daemon folds it deterministically (no model call), and a problem seen on
  * `minDays` distinct days inside the window becomes a candidate — a #log line in `log` mode, an owner approval card in
  * `card` mode. Approval only registers an experiment skeleton in experiments.md; the fix itself is done separately.
+ * Each pass compacts the ledger first (`compactLedger` in `./ledger.ts`): the file is append-only, so
+ * without pruning every 5-minute sweep would re-read history that can never become due again.
  */
 
-export type CandidateKind = "rule" | "fix" | "persona";
 export type CandidateStatus = "open" | "proposed" | "approved" | "rejected";
-
-export type LedgerEvent =
-	| {
-			v: 1;
-			ts: string;
-			key: string;
-			event: "seen";
-			day: string;
-			kind: CandidateKind;
-			evidence: string;
-			summary: string;
-	  }
-	| { v: 1; ts: string; key: string; event: "proposed"; via: "log" | "card"; ref?: string }
-	| { v: 1; ts: string; key: string; event: "failed" }
-	| { v: 1; ts: string; key: string; event: "approved"; experiment: string }
-	| { v: 1; ts: string; key: string; event: "rejected" };
 
 export interface CandidatesSettings {
 	enabled: boolean;
@@ -66,8 +51,6 @@ export interface Candidate {
 	lastProposedAt?: number;
 	lastRejectedAt?: number;
 }
-
-const DAY_MS = 86_400_000;
 
 /**
  * Folds events (file order) per key. Only `seen` days inside `now − windowDays` count, a day once. `approved` and
@@ -254,11 +237,8 @@ export async function runCandidateProposals(deps: CandidateRunDeps, gate: Candid
 	if (!settings.enabled || gate.frozen || gate.draining || gate.openCards > 0) return [];
 	if (!existsSync(deps.ledgerPath)) return [];
 	const now = deps.now();
-	const due = dueCandidates(
-		foldCandidates(parseLedger(readFileSync(deps.ledgerPath, "utf8")), now, settings),
-		settings,
-		now,
-	);
+	const events = compactLedger(deps.ledgerPath, now, settings, log);
+	const due = dueCandidates(foldCandidates(events, now, settings), settings, now);
 	if (due.length === 0) return [];
 	const ts = (): string => new Date(deps.now()).toISOString();
 

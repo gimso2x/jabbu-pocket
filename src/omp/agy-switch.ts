@@ -114,8 +114,8 @@ export interface QuotaSwitchHost {
 	readonly withRespawnLock: (fn: () => Promise<void>) => Promise<void>;
 }
 
-/** Resolves effective model id and thinking level (`user` overrides `account`, which overrides `default`). */
-export function resolveAgyConfigTarget(params: {
+/** Model and thinking inputs of {@link resolveAgyConfigTarget}. */
+type AgyConfigTargetParams = {
 	overrideModel?: string;
 	userModel?: string;
 	accountModel?: string;
@@ -123,7 +123,10 @@ export function resolveAgyConfigTarget(params: {
 	userThinking?: string;
 	defaultThinking?: string;
 	modelValues: readonly string[];
-}): { modelId?: string; thinking?: string } {
+};
+
+/** Resolves effective model id and thinking level (`user` overrides `account`, which overrides `default`). */
+export function resolveAgyConfigTarget(params: AgyConfigTargetParams): { modelId?: string; thinking?: string } {
 	const { overrideModel, userModel, accountModel, defaultModel, userThinking, defaultThinking, modelValues } = params;
 	let level = userThinking ?? defaultThinking;
 	const configured = overrideModel ?? userModel ?? accountModel ?? defaultModel;
@@ -140,19 +143,14 @@ export function resolveAgyConfigTarget(params: {
 }
 
 /** Applies the resolved model and (when supported) thought_level onto the live session. */
-export async function applyAgyConfig(params: {
-	overrideModel?: string;
-	userModel?: string;
-	accountModel?: string;
-	defaultModel?: string;
-	userThinking?: string;
-	defaultThinking?: string;
-	modelValues: readonly string[];
-	option: (id: string) => { currentValue?: string } | undefined;
-	setOption: (configId: string, value: string) => Promise<void>;
-	log?: Logger;
-	originKey?: string;
-}): Promise<void> {
+export async function applyAgyConfig(
+	params: AgyConfigTargetParams & {
+		option: (id: string) => { currentValue?: string } | undefined;
+		setOption: (configId: string, value: string) => Promise<void>;
+		log?: Logger;
+		originKey?: string;
+	},
+): Promise<void> {
 	const target = resolveAgyConfigTarget(params);
 	const previousModel = params.option("model")?.currentValue;
 	if (target.modelId !== undefined) await params.setOption("model", target.modelId);

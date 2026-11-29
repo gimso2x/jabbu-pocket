@@ -4,6 +4,8 @@ import { join } from "node:path";
 
 /** 기준선에 없는 새 파일이 넘을 수 없는 줄 수. */
 export const NEW_FILE_MAX = 400;
+/** 기준선에 있는 파일이 기준선 위로 더 가질 수 있는 줄 수. 각자 기준선 안인 PR 둘이 합쳐져 몇 줄 넘는 일로 main이 깨지지 않게 한다. */
+export const LOC_SLACK = 5;
 /** 상대경로(posix 구분자) → 줄 수. */
 export type LocCounts = Record<string, number>;
 
@@ -20,15 +22,17 @@ export function scanLoc(root: string): LocCounts {
 	return Object.fromEntries(files.map((file) => [file, countLines(readFileSync(join(root, file), "utf8"))]));
 }
 
-/** 한도를 넘은 파일마다 `"<파일>: <줄>줄 > <한도>줄 (기준선|새 파일 한도)"` 한 줄. */
+/** 한도를 넘은 파일마다 `"<파일>: <줄>줄 > <한도>줄 (기준선 <N>+여유 5|새 파일 한도)"` 한 줄. */
 export function locViolations(counts: LocCounts, baseline: LocCounts): string[] {
 	return Object.keys(counts)
 		.sort()
 		.flatMap((file) => {
 			const lines = counts[file] ?? 0;
-			const limit = baseline[file] ?? NEW_FILE_MAX;
+			const base = baseline[file];
+			const limit = base === undefined ? NEW_FILE_MAX : base + LOC_SLACK;
 			if (lines <= limit) return [];
-			return [`${file}: ${lines}줄 > ${limit}줄 (${baseline[file] === undefined ? "새 파일 한도" : "기준선"})`];
+			const why = base === undefined ? "새 파일 한도" : `기준선 ${base}+여유 ${LOC_SLACK}`;
+			return [`${file}: ${lines}줄 > ${limit}줄 (${why})`];
 		});
 }
 
@@ -51,7 +55,7 @@ if (import.meta.main) {
 		writeFileSync(join(repo, ...BASELINE.split("/")), `${JSON.stringify(next, null, "\t")}\n`);
 		console.log(`[check-loc] 기준선 하향 ${Object.keys(next).filter((f) => next[f] !== baseline[f]).length}건`);
 	} else {
-		const shrank = Object.keys(baseline).filter((f) => counts[f] !== undefined && baseline[f] !== counts[f]);
+		const shrank = Object.keys(baseline).filter((f) => (counts[f] ?? Number.POSITIVE_INFINITY) < (baseline[f] ?? 0));
 		if (shrank.length > 0)
 			console.log(`[check-loc] 줄어든 파일 ${shrank.length}개 — bun src/dev/check-loc.ts --update로 기준선을 내리세요`);
 	}

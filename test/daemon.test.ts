@@ -652,6 +652,7 @@ describe("stop() drains running turns before stopping the children", () => {
 		const deadline = Date.now() + 5_000;
 		while (!lines.some((line) => line.includes("event=turn_start"))) {
 			if (Date.now() > deadline) throw new Error("turn never started");
+			// sleep-ok: finite poll: 5 ms step under a 5 s deadline
 			await new Promise<void>((resolve) => setTimeout(resolve, 5));
 		}
 	}
@@ -749,6 +750,7 @@ describe("stop() drains running turns before stopping the children", () => {
 		void second.then(() => {
 			secondSettled = true;
 		});
+		// sleep-ok: absence proof: the second stop() must stay pending while the drain waits
 		await new Promise<void>((resolve) => setTimeout(resolve, 20));
 		expect(secondSettled).toBe(false); // re-entry must not let the process exit mid-drain
 
@@ -773,6 +775,7 @@ async function untilLog(lines: string[], needle: string, count = 1): Promise<voi
 	const deadline = Date.now() + 5_000;
 	while (lines.filter((line) => line.includes(needle)).length < count) {
 		if (Date.now() > deadline) throw new Error(`log line never appeared: ${needle}`);
+		// sleep-ok: finite poll: 5 ms step under a 5 s deadline
 		await new Promise<void>((resolve) => setTimeout(resolve, 5));
 	}
 }

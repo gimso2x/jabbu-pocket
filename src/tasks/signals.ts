@@ -188,7 +188,7 @@ function parseCommand(s: string, at: number): Signal {
 		throw new SignalSyntaxError("command argv는 비어 있지 않은 문자열 배열이어야 합니다");
 	const stdout = readOptions(s, end, "command", (key) => key === "stdout")[0];
 	if (stdout === undefined) return { kind: "command", argv: value as string[] };
-	if (stdout.op !== "~" || typeof stdout.value !== "string")
+	if (stdout.op !== "~" || typeof stdout.value !== "string" || stdout.value === "")
 		throw new SignalSyntaxError('stdout은 ~"정규식"을 받습니다');
 	try {
 		return { kind: "command", argv: value as string[], stdout: new RegExp(stdout.value) };
@@ -215,7 +215,7 @@ function parseFile(s: string, at: number): Signal {
 			signal.sha256 = option.text.toLowerCase();
 			continue;
 		}
-		if (option.op !== "=") throw new SignalSyntaxError("json:<경로>는 =<json 값>을 받습니다");
+		if (option.op !== "=" || option.text === "") throw new SignalSyntaxError("json:<경로>는 =<json 값>을 받습니다");
 		if (signal.json !== undefined) throw new SignalSyntaxError("file에는 json: 옵션을 하나만 쓸 수 있습니다");
 		const fields = option.key
 			.slice("json:".length)

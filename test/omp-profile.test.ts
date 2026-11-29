@@ -10,6 +10,7 @@ import { buildDispatchTool } from "../src/dispatch/tool";
 import { buildChildEnv } from "../src/omp/env";
 import { RpcOmpDriver, type RpcOmpDriverOptions } from "../src/omp/rpc-driver";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 const SESSIONS = mkdtempSync(join(tmpdir(), "jabbu-profile-sessions-"));
 const SESSION_DIR = join(SESSIONS, "s");
@@ -26,11 +27,7 @@ const BASE = {
 };
 
 const dirs: string[] = [];
-function tempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	dirs.push(dir);
-	return dir;
-}
+const tempDir = (prefix: string): string => trackedTempDir(dirs, prefix);
 afterEach(() => {
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
