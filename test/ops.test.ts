@@ -153,6 +153,8 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 	let lines: string[];
 	let stalls: Array<{ originKey: string; threadRef: string; stalled: boolean; silentMs: number }>;
 	let escalations: StallEscalation[];
+	/** What `onStallEscalate` reports back: `false` = the notice was not delivered (re-arm); `undefined` = delivered. */
+	let stallEscalateResult: boolean | Promise<boolean> | undefined;
 	let providerLimits: ProviderLimitInfo[];
 	let activities: Array<{ originKey: string; threadRef: string; progress: TurnProgress }>;
 	let driverOptions: FakeOmpDriverOptions;
@@ -165,6 +167,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		lines = [];
 		stalls = [];
 		escalations = [];
+		stallEscalateResult = undefined;
 		providerLimits = [];
 		activities = [];
 		driverOptions = { holdTurns: true };
@@ -177,7 +180,10 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
 			statusProvider: () => "status",
 			onStall: (info) => stalls.push(info),
-			onStallEscalate: (info) => escalations.push(info),
+			onStallEscalate: (info) => {
+				escalations.push(info);
+				return stallEscalateResult;
+			},
 			onProviderLimit: (info) => providerLimits.push(info),
 			onProgress: (info) => activities.push(info),
 			driverFactory: (_origin, sessionDir) => {
@@ -310,6 +316,31 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		expect(escalations).toHaveLength(1);
 		expect(driver.calls).not.toContain("abort");
 		expect(lines.filter((l) => l.includes("event=stall_escalated"))).toHaveLength(1);
+	});
+
+	test("a stall escalation whose notice was not delivered re-arms: the next stall check asks the owner again", async () => {
+		stallEscalateResult = false; // the first post is not delivered
+		await router.route(msg("long task"));
+		const driver = drivers[0];
+		if (!driver) throw new Error("no driver was started");
+		for (let round = 0; round < STALL_NOTIFY_COUNT; round++) {
+			clock.advance(STALL_MS);
+			router.sweepStalls();
+			clock.advance(60_000);
+			driver.fire({ type: "tool_execution_update" });
+		}
+		expect(escalations).toHaveLength(1);
+		await Promise.resolve(); // let the re-arm (a promise continuation) land before the next check
+		// The undelivered notice re-arms the escalation: the next stall check asks again.
+		stallEscalateResult = Promise.resolve(true);
+		clock.advance(STALL_MS);
+		router.sweepStalls();
+		expect(escalations).toHaveLength(2);
+		expect(lines.filter((l) => l.includes("event=stall_escalated"))).toHaveLength(2);
+		// A delivered notice stays once per turn.
+		clock.advance(STALL_MS);
+		router.sweepStalls();
+		expect(escalations).toHaveLength(2);
 	});
 
 	test("conversation origin: one long silence past the time threshold asks the owner once", async () => {
@@ -1015,6 +1046,8 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		options: {
 			gateSweepMs?: number;
 			failPrompts?: number;
+			/** The fake omp holds its turn (no final) so the mailbox can stall. */
+			holdTurns?: boolean;
 			bootBackup?: DaemonOptions["bootBackup"];
 			/** Pass the default backup through: the worker path, not an injected runner. */
 			defaultBootBackup?: boolean;
@@ -1039,7 +1072,11 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 						})),
 			...(options.gateSweepMs === undefined ? {} : { gateSweepMs: options.gateSweepMs }),
 			driverFactory: (_origin, sessionDir) => {
-				const driver = new OpsDriver({ sessionDir, store: sessions });
+				const driver = new OpsDriver({
+					sessionDir,
+					store: sessions,
+					...(options.holdTurns === true ? { holdTurns: true } : {}),
+				});
 				driver.failPrompts = failPrompts;
 				drivers.push(driver);
 				return driver;
@@ -1135,6 +1172,65 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		const status = renderStatusText(daemon.status());
 		expect(status).toContain("자가진단 게이트");
 		expect(status).toContain("turns_failing recent=4");
+	});
+
+	test("a stall DM lost to a failed post is retried on the next stall check, exactly once", async () => {
+		await startDaemon({ holdTurns: true });
+		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "long job" });
+		await untilLine(() => lines.some((line) => line.includes("event=turn_start")));
+		const real = transport.createMessage.bind(transport);
+		let dropped = 0;
+		transport.createMessage = async (args) => {
+			if ((args.content ?? "").includes("응답 없이") && dropped === 0) {
+				dropped++;
+				throw new Error("discord_http_500");
+			}
+			return real(args);
+		};
+		const driver = drivers[0];
+		if (driver === undefined) throw new Error("no driver was started");
+		try {
+			for (let round = 0; round < STALL_NOTIFY_COUNT; round++) {
+				clock.advance(STALL_MS);
+				await daemon.sweep();
+				clock.advance(60_000);
+				driver.fire({ type: "tool_execution_update" });
+			}
+			await Promise.resolve(); // let the failed post's re-arm land before the next check
+			expect(dropped).toBe(1);
+			expect(transport.posts((text) => text.includes("응답 없이"))).toHaveLength(0);
+			// The incident row is the retry memory: recorded before the post, resolved by the failed post so
+			// the next escalation re-notifies instead of staying quiet for 24h.
+			const opRef = daemon.store.listInbound({ originKey: ORIGIN })[0]?.opRef;
+			expect(opRef).toBeDefined();
+			const stallIncidentStatus = (): string | undefined => {
+				const db = new Database(join(home.dir, "jabbu.db"), { readonly: true });
+				try {
+					const row = db.query("select status from alert_incidents where scope = ?").get(`stall:${opRef}`) as {
+						status: string;
+					} | null;
+					return row?.status;
+				} finally {
+					db.close();
+				}
+			};
+			expect(stallIncidentStatus()).toBe("resolved");
+			// The next stall check retries the escalation: the DM lands exactly once, and the re-recorded
+			// incident stays alerted.
+			clock.advance(STALL_MS);
+			await daemon.sweep();
+			await transport.waitForPosts((text) => text.includes("응답 없이"));
+			expect(transport.posts((text) => text.includes("응답 없이"))).toHaveLength(1);
+			expect(stallIncidentStatus()).toBe("alerted");
+			// A delivered stall notice stays once per turn.
+			clock.advance(STALL_MS);
+			await daemon.sweep();
+			expect(transport.posts((text) => text.includes("응답 없이"))).toHaveLength(1);
+		} finally {
+			// Release the held turn so the daemon can stop even when an assertion above fails.
+			driver.release();
+		}
+		await transport.waitForPosts((text) => text.includes("ECHO long job"));
 	});
 
 	test("a failed owner DM of the turn-failure escalation re-arms the incident: the next failure notifies again, not 24h later", async () => {

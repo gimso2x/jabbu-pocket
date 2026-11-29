@@ -1,8 +1,8 @@
-import type { ProviderLimitInfo, TurnFailureEscalation } from "../core/mailbox";
+import type { ProviderLimitInfo, StallEscalation, TurnFailureEscalation } from "../core/mailbox";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { redact } from "../redact";
 import { type DaemonContext, ownerTarget } from "./daemon-context";
-import { formatProviderLimitNotice, formatTurnEscalationNotice } from "./notices";
+import { formatProviderLimitNotice, formatStallNotice, formatTurnEscalationNotice } from "./notices";
 
 /**
  * Posts an owner notice whose incident row was recorded first (24h suppression). The adapter never throws, so a
@@ -24,6 +24,26 @@ export async function postOwnerNotice(
 	}
 	ctx.log.warn("owner_notice_retry_armed", { scope });
 	return false;
+}
+
+/**
+ * Owner DM for a stalled turn, through the shared incident machine like the turn-failure escalation: one incident
+ * per turn (`stall:<opRef>`), so a repeat within 24h stays quiet. Resolves to whether the notice was delivered;
+ * a failed post resolves the incident (via `postOwnerNotice`), so the mailbox re-arms the escalation and the next
+ * stall check retries it. No owner home yet counts as not delivered for the same reason.
+ */
+export function notifyStall(ctx: DaemonContext, info: StallEscalation): Promise<boolean> {
+	const owner = ownerTarget(ctx, "stall");
+	if (owner === undefined || ctx.store === undefined) return Promise.resolve(false);
+	const now = ctx.clock.now();
+	let incident = { notify: true, count: 1, firstAt: now };
+	try {
+		incident = ctx.store.recordAlertIncident(`stall:${info.opRef}`, "stall", now);
+	} catch (error) {
+		ctx.log.warn("stall_incident_failed", { origin: info.originKey, error: String(error) });
+	}
+	if (!incident.notify) return Promise.resolve(true);
+	return postOwnerNotice(ctx, owner, `stall:${info.opRef}`, formatStallNotice(info));
 }
 
 /**
