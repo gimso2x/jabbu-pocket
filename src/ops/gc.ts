@@ -5,6 +5,7 @@ import { isThreadOrigin } from "../core/normalize";
 import { sessionDirFor } from "../core/origin";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { checkSchemaVersion } from "../store/schema-version";
+import { APPLY_RECEIPT_KEEP, pruneApplyReceipts } from "./apply-receipts";
 import { assertRegularLedger } from "./gates";
 import { gcLaneArtifacts, measureOriginActivity, prunePreviousEpochs } from "./gc-lanes";
 import * as ledgerGc from "./gc-ledger";
@@ -47,6 +48,8 @@ export interface GcResult {
 	laneArtifactsSkipped: string[];
 	/** Finished conversation rows past `LEDGER_RETENTION_DAYS` deleted (counted only on a dry run). */
 	ledgerRemoved: ledgerGc.LedgerRemoved;
+	/** Apply receipts (`logs/apply-*.json`) pruned past the newest `APPLY_RECEIPT_KEEP`. */
+	applyReceiptsRemoved: string[];
 }
 
 /**
@@ -69,6 +72,8 @@ export function gcSessions(options: GcOptions): GcResult {
 		laneArtifactsRemoved: [],
 		laneArtifactsSkipped: [],
 		ledgerRemoved: ledgerGc.emptyLedgerRemoved(),
+		// Receipts live in `logs/`, not in the database, so they prune even when the ledger is gone.
+		applyReceiptsRemoved: pruneApplyReceipts(options.homeDir, APPLY_RECEIPT_KEEP, options.dryRun ?? false),
 	};
 	const dbPath = join(options.homeDir, "jabbu.db");
 	if (!existsSync(dbPath)) return result;

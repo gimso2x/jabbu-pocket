@@ -1954,6 +1954,23 @@ describe("jabbu-pocket gc", () => {
 		}
 	});
 
+	test("prunes apply receipts past the newest 30 and keeps the newest", () => {
+		const logs = join(home.dir, "logs");
+		mkdirSync(logs);
+		const stamps: string[] = [];
+		for (let day = 1; day <= 31; day++) stamps.push(`202601${String(day).padStart(2, "0")}-000000`);
+		for (let day = 1; day <= 4; day++) stamps.push(`202602${String(day).padStart(2, "0")}-000000`);
+		for (const stamp of stamps) writeFileSync(join(logs, `apply-${stamp}.json`), "{}\n");
+		const options = { homeDir: home.dir, retentionDays: 30, now: Date.now() };
+		const dry = gcSessions({ ...options, dryRun: true });
+		expect(dry.applyReceiptsRemoved).toEqual(stamps.slice(0, 5).map((stamp) => `apply-${stamp}.json`));
+		expect(existsSync(join(logs, `apply-${stamps[0]}.json`))).toBe(true);
+		const result = gcSessions(options);
+		expect(result.applyReceiptsRemoved).toEqual(stamps.slice(0, 5).map((stamp) => `apply-${stamp}.json`));
+		for (const stamp of stamps.slice(0, 5)) expect(existsSync(join(logs, `apply-${stamp}.json`))).toBe(false);
+		for (const stamp of stamps.slice(5)) expect(existsSync(join(logs, `apply-${stamp}.json`))).toBe(true);
+	});
+
 	test("gc prunes monitor_slots past the ledger retention window and keeps fresh ones", () => {
 		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
 		const monitor = store.monitors.addMonitor({
