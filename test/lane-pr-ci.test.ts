@@ -105,6 +105,18 @@ describe("readCi verdicts", () => {
 		expect((await readCi(mixed, REPO, SHA, { required: ["test", "lint"] })).verdict).toBe("pending");
 	});
 
+	test("r25 F3: a stale check run is finished, not pending", async () => {
+		const mixed = await readCi(apiOf([run(1, "test", "success"), run(2, "e2e", "stale")]), REPO, SHA);
+		expect(mixed.verdict).toBe("success");
+		expect(mixed.jobs.map((job) => [job.name, job.state])).toEqual([
+			["test", "success"],
+			["e2e", "neutral"],
+		]);
+		const only = await readCi(apiOf([run(1, "e2e", "stale")]), REPO, SHA);
+		expect(only.verdict).toBe("success");
+		expect(only.jobs[0]?.state).toBe("neutral");
+	});
+
 	test("the latest run of a name wins", async () => {
 		const read = await readCi(apiOf([run(5, "test", "success"), run(3, "test", "failure")]), REPO, SHA);
 		expect(read.verdict).toBe("success");
