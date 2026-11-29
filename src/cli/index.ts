@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { ConfigError, defaultHomeDir, type JabbuConfig, loadConfig, timezoneOfHome } from "../config";
@@ -37,6 +37,7 @@ import { SKILLS_USAGE, skillsCommand } from "./skills";
 import { TASKS_USAGE, tasksCommand } from "./tasks";
 import { TRACE_INPUTS_USAGE, traceInputsCommand } from "./trace-inputs";
 import { UNITS_USAGE, unitsCommand } from "./units";
+import { versionCommand } from "./version";
 
 /** ssh's own ConnectTimeout is 5 s; the whole check gets a little more. */
 const DISPATCH_HOST_CHECK_MS = 10_000;
@@ -45,6 +46,8 @@ const INJECT_WAIT_MS = 180_000;
 
 /** This checkout (src/cli/index.ts → repo root): the daemon's code and any code rollback journal. */
 const REPO_DIR = resolve(import.meta.dir, "..", "..");
+
+export { versionCommand };
 
 const USAGE = `usage: jabbu-pocket <command> [--version]
 ${INIT_USAGE}${UNITS_USAGE}  daemon                         run the bot (single instance)
@@ -465,18 +468,6 @@ async function reloadCommand(homeDir: string): Promise<number> {
 		`config_reloaded changed=${list(response.changed)} restart_required=${list(response.restartRequired)} cli=${list(response.cli)}\n`,
 	);
 	return 0;
-}
-
-/** `jabbu-pocket --version`: the package.json version of this checkout; a damaged file names itself on stderr instead of throwing. */
-export function versionCommand(pkgPath: string = join(REPO_DIR, "package.json")): number {
-	try {
-		const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: unknown };
-		process.stdout.write(`jabbu-pocket ${typeof pkg.version === "string" ? pkg.version : "unknown"}\n`);
-		return 0;
-	} catch (error) {
-		process.stderr.write(`--version: cannot read ${pkgPath}: ${error}\n`);
-		return 1;
-	}
 }
 
 /** Entry point of `jabbu`; resolves with the process exit code. */
