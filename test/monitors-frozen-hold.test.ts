@@ -125,4 +125,23 @@ describe("monitors: frozen one-shot hold across an unfreeze-while-down restart",
 		expect(store.monitors.listSlots(monitor.id).filter((slot) => slot.reason === "catchup_age")).toHaveLength(1);
 		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
 	});
+
+	test("an unrelated freeze/unfreeze does not resurrect a one-shot stale from before the freeze", async () => {
+		const monitor = addDueOneShot();
+		// The daemon is down for 28 h; the slot came due a day ago and was never frozen — it is simply stale.
+		clock.advance(28 * HOUR);
+		// The owner freezes for 5 minutes of maintenance and unfreezes; the lift is minutes old at the next tick.
+		writeFreeze(dir, { by: "cli", now: clock.now() });
+		clock.advance(5 * MINUTE);
+		expect(clearFreeze(dir, clock.now())).toBe(true);
+		store.setOwnerHome({ platform: "discord", conversationId: "123456789012345678" }); // gitleaks:allow (fake snowflake)
+		scheduler = makeScheduler();
+		const summary = await scheduler.tick();
+		await scheduler.idle();
+		expect(summary.claimed).toBe(0);
+		expect(summary.skippedCatchUp).toBe(1);
+		expect(store.monitors.listEvents()).toEqual([]);
+		expect(store.monitors.listSlots(monitor.id).filter((slot) => slot.reason === "catchup_age")).toHaveLength(1);
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
+	});
 });
