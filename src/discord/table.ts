@@ -76,7 +76,7 @@ export function renderStackedTables(text: string): { text: string; spans: Array<
 		const line = lines[i] ?? "";
 		if (fence === undefined) fence = fenceOpen(line);
 		else if (fenceCloses(line, fence)) fence = undefined;
-		const end = fence !== undefined ? undefined : tableEndAt(lines, i, 3);
+		const end = fence !== undefined ? undefined : tableEndAt(lines, i);
 		if (end === undefined) {
 			push(line);
 			continue;
