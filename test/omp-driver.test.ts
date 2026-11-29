@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { StallEscalation } from "../src/core/mailbox";
@@ -32,6 +32,14 @@ function tempDir(prefix: string): string {
 afterAll(() => {
 	for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
 });
+
+/** An omp stand-in whose `--version` answers only after a slow shell sleep. */
+function slowOmpExecutable(dir: string, delaySeconds = 2): string {
+	const path = join(dir, "omp");
+	writeFileSync(path, `#!/bin/sh\nsleep ${delaySeconds}\necho omp/19.0.0\n`);
+	chmodSync(path, 0o755);
+	return path;
+}
 
 function nextFinal(driver: FakeOmpDriver): Promise<OmpFinal> {
 	const { promise, resolve } = Promise.withResolvers<OmpFinal>();
@@ -484,6 +492,38 @@ test("stop() during start() tears the child down instead of publishing it", asyn
 		await expect(driver.prompt("go")).resolves.toBeDefined();
 	} finally {
 		release();
+		await driver.stop();
+	}
+});
+
+test("stop() during the --version check tears the child down with no exit report", async () => {
+	const peer = new FakeOmpPeer();
+	const dir = tempDir("jabbu-version-");
+	const exits: Array<{ code: number | null; expected: boolean }> = [];
+	// The peer's exit promise is single-use, so the restart below swaps in a fresh peer.
+	let currentPeer = peer;
+	const driver = new RpcOmpDriver({
+		ompExecutable: slowOmpExecutable(dir),
+		cwd: join(dir, "ws"),
+		sessionDir: join(dir, "s"),
+		spawn: (argv, options) => currentPeer.spawn(argv, options),
+		log: createLogger({ sink: () => undefined, clock: { now: () => 0 }, redact }),
+	});
+	driver.onExit((info) => exits.push(info));
+	try {
+		const starting = driver.start();
+		// stop() while #startInner still awaits the slow --version check.
+		await within(driver.stop(), 5000, "stop() during --version");
+		await starting;
+		expect(driver.pid).toBeUndefined();
+		expect(peer.signals).toContain("SIGTERM");
+		// A child that never served reports no exit at all — in particular no `expected: false` crash report.
+		expect(exits).toEqual([]);
+		// A fresh start() still works after the torn-down one.
+		currentPeer = new FakeOmpPeer();
+		await driver.start();
+		expect(driver.pid).toBe(4242);
+	} finally {
 		await driver.stop();
 	}
 });
