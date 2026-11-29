@@ -7,6 +7,7 @@ import { summarizeJudgement } from "../tasks/checker";
 import { evaluateTask } from "../tasks/evaluate";
 import { openTaskLedger, type TaskLedger, type TaskRow, TaskTransitionError } from "../tasks/ledger";
 import { taskHostOf } from "../tasks/records";
+import { subcommandError } from "./sub-error";
 import { askDaemon, checkIpcTimeoutMs } from "./tasks-ipc";
 import { tasksLand } from "./tasks-land";
 
@@ -53,12 +54,7 @@ export async function tasksCommand(
 ): Promise<number> {
 	const [sub, ...rest] = args;
 	if (!TASK_SUBS.includes(sub ?? "")) {
-		// No subcommand is a usage error; an unknown one is a one-line usage error like every other command.
-		process.stderr.write(
-			sub === undefined
-				? `usage: jabbu-pocket tasks <${TASK_SUBS.join("|")}>\n${TASKS_USAGE}`
-				: `tasks: unknown subcommand ${sub} (jabbu-pocket --help)\n`,
-		);
+		process.stderr.write(subcommandError("tasks", sub, `<${TASK_SUBS.join("|")}>`, TASKS_USAGE));
 		return 2;
 	}
 	const { values, positionals } = parseArgs({
@@ -104,9 +100,7 @@ export async function tasksCommand(
 			process.stderr.write(`tasks ${sub}: task not found: ${taskId ?? "(id required)"}\n`);
 			return 1;
 		}
-		if (sub === "land") {
-			return tasksLand(row, homeDir, options.landTimeoutMs);
-		}
+		if (sub === "land") return tasksLand(row, homeDir, options.landTimeoutMs);
 		if (sub === "close") {
 			if (values.as !== "done" && values.as !== "cancelled") {
 				process.stderr.write("tasks close: --as done|cancelled required\n");
