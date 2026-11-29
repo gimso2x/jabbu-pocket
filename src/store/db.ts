@@ -2067,9 +2067,12 @@ export class Store {
 				].slice(-MAX_LANE_HISTORY)
 			: current.history;
 		const meta = { ...current.meta, ...metaPatch };
+		// A closed lane stays closed: its `updated_at` is its close time, so patching it (e.g. discarding its
+		// land record) must not move it — `laneDurationSamples` reads `updated_at - created_at` as the duration.
+		const updatedAt = current.status === "closed" && status === "closed" ? current.updatedAt : now;
 		this.db
 			.query("UPDATE lanes SET status = ?, history = ?, meta = ?, updated_at = ? WHERE name = ?")
-			.run(status, JSON.stringify(history), JSON.stringify(meta), now, current.name);
+			.run(status, JSON.stringify(history), JSON.stringify(meta), updatedAt, current.name);
 		return this.requireLane(current.name);
 	}
 
