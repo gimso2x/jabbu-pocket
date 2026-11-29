@@ -306,12 +306,14 @@ export class MonitorScheduler {
 		// A freeze lifted while the daemon was down leaves no in-memory hold record; the lift stamp is the durable
 		// evidence. A slot that came due during the freeze effectively came due at the lift, so the catch-up age runs
 		// from there — but only for a day after the lift, after which the fire is stale like any other. A slot stale
-		// from before the freeze started was never held by it, so the grace needs the freeze's start stamp too.
+		// from before the freeze started was never held by it, so the grace needs the freeze's start stamp too —
+		// and when that stamp is missing (e.g. the lift of an unreadable FROZEN clears it) the grace cannot be
+		// proven and does not apply: a freeze whose start is unknown cannot vouch for a stale slot.
 		const stale = now - slotAt > CATCHUP_MAX_AGE_MS && !this.#heldAt.has(monitor.id);
 		const unfrozenAt = stale ? readUnfrozenAt(this.#deps.homeDir) : undefined;
 		const frozenSince = unfrozenAt === undefined ? undefined : readUnfrozenFrom(this.#deps.homeDir);
 		const grace = unfrozenAt !== undefined && slotAt <= unfrozenAt && now - unfrozenAt <= CATCHUP_MAX_AGE_MS;
-		if (stale && (!grace || (frozenSince !== undefined && slotAt < frozenSince))) {
+		if (stale && (!grace || frozenSince === undefined || slotAt < frozenSince)) {
 			store.monitors.recordSkippedSlot(monitor.id, slotAt, "catchup_age");
 			summary.skippedCatchUp += 1;
 			log.warn("monitor_slots_skipped", { monitor: monitor.id, count: 1, replayed: 0 });
