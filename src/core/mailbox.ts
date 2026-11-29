@@ -1576,7 +1576,7 @@ export class OriginMailbox {
 	): Promise<{ body: string; whole: string }> {
 		const { store, originKey, log } = this.#deps;
 		if (originKey.startsWith(MONITOR_ORIGIN_PREFIX))
-			return { body: finalText === "" ? NO_ANSWER : finalText, whole: finalText };
+			return { body: finalText.trim() === "" ? NO_ANSWER : finalText, whole: finalText };
 		let parts: string[] = [];
 		try {
 			parts = turnAnswerParts((await driver.entriesSince(turn.entryCursor ?? undefined)).entries);

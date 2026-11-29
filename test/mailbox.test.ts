@@ -1723,6 +1723,27 @@ describe("mailbox: every stop-ended answer of a turn is delivered", () => {
 		expect(answered).toEqual([[SHORT]]);
 	});
 
+	test("r26 F4: a monitor origin whose last text is blank answers (응답 없음), not whitespace", async () => {
+		driverOptions = { script: () => [{ role: "assistant", text: " \n ", stopReason: "stop" }] };
+		const answered: string[][] = [];
+		const recordAnswer = store.recordAnswer.bind(store);
+		store.recordAnswer = (input) => {
+			answered.push([...input.parts]);
+			return recordAnswer(input);
+		};
+		const id = store.monitors.addMonitor({
+			name: "brief",
+			trigger: { kind: "cron", schedule: "0 9 * * *", timezone: "UTC" },
+			instruction: "x",
+			overlap: "queue",
+			enabled: true,
+		}).id;
+		const origin = monitorOrigin(id);
+		await router.route(msg("go", { originKey: origin }));
+		await router.mailbox(origin).sweepIdle();
+		expect(answered).toEqual([[NO_ANSWER]]);
+	});
+
 	test("an unreadable turn-start cursor (unknown_since) falls back to the last text and warns", async () => {
 		driverOptions = { script: () => reminderTurn, holdTurns: true };
 		const mailbox = router.mailbox(ORIGIN);
