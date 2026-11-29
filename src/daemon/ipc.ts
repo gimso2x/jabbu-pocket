@@ -1,13 +1,12 @@
 import { chmodSync, lstatSync, rmSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import {
-	answerLine,
 	endWhenIdle,
 	IPC_MAX_LINE_BYTES,
 	newConnection,
 	type Outgoing,
-	overCap,
 	pump,
+	receive,
 	type ServerConnection,
 	stopIpcServer,
 } from "./ipc-pump";
@@ -51,24 +50,7 @@ export function startIpcServer(path: string, handler: IpcHandler): IpcServer {
 					pump(socket, socket.data.out);
 					endWhenIdle(socket);
 				},
-				data(socket, chunk) {
-					if (overCap(socket.data, chunk, IPC_MAX_LINE_BYTES)) {
-						socket.data.buffer = "";
-						socket.end();
-						return;
-					}
-					socket.data.buffer += socket.data.decoder.write(chunk);
-					// One request per line, answered in arrival order: the chain keeps a slow first request's
-					// reply (a second line used to overwrite it, or be dropped with the rest of the buffer).
-					for (;;) {
-						const newline = socket.data.buffer.indexOf("\n");
-						if (newline === -1) return;
-						const line = socket.data.buffer.slice(0, newline);
-						socket.data.buffer = socket.data.buffer.slice(newline + 1);
-						socket.data.pending += 1;
-						socket.data.queue = socket.data.queue.then(() => answerLine(socket, line, handler)).catch(() => undefined);
-					}
-				},
+				data: (socket, chunk) => receive(socket, chunk, handler),
 			},
 		});
 	} finally {
