@@ -372,6 +372,58 @@ describe("AC-6 PR 생성", () => {
 		expect(landOf(h, lane.name)?.prLand).toMatchObject({ number: 7, step: "pr-created" });
 		h.close();
 	});
+
+	test("r25 F1: ensurePr asks `gh pr list` with --limit 100 (stubbed deps: the fixture's insteadOf is dropped by the local git wrapper, CI is the gate for it)", async () => {
+		const dir = tempDir("jabbu-pr-land-r25f1-");
+		const sha = "b".repeat(40);
+		const ghCalls: string[][] = [];
+		const input: PrLandInput = {
+			repo: dir,
+			worktree: dir,
+			branch: "lane/x",
+			baseBranch: "main",
+			sha,
+			checksHead: undefined,
+			title: "t",
+			summary: "s",
+			config: { mode: "pr" },
+			denylistFile: join(dir, "denylist.txt"),
+			frozen: false,
+		};
+		const deps: PrLandDeps = {
+			git: async (argv) =>
+				argv.includes("--get")
+					? { code: 0, stdout: `${GITHUB_URL}\n`, stderr: "" }
+					: { code: 0, stdout: "", stderr: "" },
+			tools: {
+				git: async (argv) =>
+					argv.includes("ls-remote")
+						? { code: 0, stdout: `${sha}\trefs/heads/lane/x\n`, stderr: "" }
+						: { code: 0, stdout: "", stderr: "" },
+				gh: async (argv) => {
+					ghCalls.push(argv);
+					return argv[0] === "pr" && argv[1] === "list"
+						? { code: 0, stdout: "[]", stderr: "" }
+						: argv[0] === "pr" && argv[1] === "create"
+							? { code: 0, stdout: `https://github.com/${SLUG}/pull/7\n`, stderr: "" }
+							: { code: 1, stdout: "", stderr: `unexpected gh ${argv.join(" ")}` };
+				},
+			},
+			signal: new AbortController().signal,
+			checkLeaks: async () => ({ ok: true }),
+			gitleaks: undefined,
+			worktree: { drift: async () => undefined, cleanUp: async () => undefined },
+			removeWorktree: async () => {},
+			now: () => 10,
+			save: () => {},
+		};
+		const outcome = await openPrLanding(input, deps);
+		expect(outcome).toMatchObject({ kind: "pr-open", prLand: { step: "pr-created", number: 7 } });
+		const lists = ghCalls.filter((argv) => argv[0] === "pr" && argv[1] === "list");
+		expect(lists).toHaveLength(1);
+		expect(lists[0]).toContain("--limit");
+		expect(lists[0]?.[lists[0].indexOf("--limit") + 1]).toBe("100");
+	});
 });
 
 describe("AC-7·AC-10·AC-12 착지 전체", () => {

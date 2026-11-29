@@ -150,6 +150,8 @@ async function ensurePr(run: PrRun): Promise<void> {
 		input.branch,
 		"--state",
 		"open",
+		"--limit",
+		"100",
 		"--json",
 		"number,url,headRefOid,headRepositoryOwner",
 	]);
