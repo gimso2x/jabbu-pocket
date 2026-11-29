@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { errorFields } from "../src/channel/text";
 import { createLogger } from "../src/log";
 import { createAggregatingLogger, noiseKey, startServiceAlive } from "../src/ops/log-hygiene";
-import { openLogSink } from "../src/ops/logfile";
+import { openLogSink, rotatingFileSink } from "../src/ops/logfile";
 import { byteLength, clearSecretIndex, indexSecretValue, redact } from "../src/redact";
 
 const clock = { now: () => Date.UTC(2026, 9, 19, 12, 0, 0) };
@@ -156,6 +156,26 @@ describe("logger", () => {
 		expect(byteLength(`${line}\n`)).toBeLessThanOrEqual(120);
 		expect(line.endsWith(" truncated=1")).toBe(true);
 		expect(line).toContain("[REDACTED]");
+	});
+
+	test("a pre-existing world-readable log file is tightened to 0600 on open", () => {
+		const logs = join(dir, "logs");
+		mkdirSync(logs);
+		const path = join(logs, "jabbu.log");
+		writeFileSync(path, "old\n");
+		chmodSync(path, 0o644);
+		const { sink } = openLogSink(dir);
+		sink("ts=x level=info event=probe");
+		expect(statSync(path).mode & 0o777).toBe(0o600);
+		expect(readFileSync(path, "utf8")).toContain("old\n");
+	});
+
+	test("rotatingFileSink tightens an existing 0644 file, so the audit sink is covered too", () => {
+		const path = join(dir, "audit.jsonl");
+		writeFileSync(path, "");
+		chmodSync(path, 0o644);
+		rotatingFileSink(path)("line");
+		expect(statSync(path).mode & 0o777).toBe(0o600);
 	});
 
 	test("file sink writes a 0600 log with no token pattern (grep -c = 0)", () => {
