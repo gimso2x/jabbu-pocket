@@ -73,6 +73,7 @@ import {
 	SCHEMA,
 } from "./db-schema";
 import { columnsOf, migrateInbound } from "./db-sending";
+import { deliveryClaimWhere } from "./delivery-claim";
 import { countIncident, readOpsIncidents, resolveIncidents } from "./incidents";
 import { laneDurationSamples, TURN_SAMPLE_LIMIT, TURN_SAMPLE_WINDOW_MS } from "./lane-duration";
 import { dropRemovedTables } from "./removed-tables";
@@ -1502,7 +1503,6 @@ export class Store {
 				).changes > 0
 		);
 	}
-
 	/** Turns not yet part of a written note, oldest first. */
 	listUnsentWikiTurns(): WikiTurnRow[] {
 		return (
@@ -1678,9 +1678,9 @@ export class Store {
 		const now = this.clock.now();
 		this.sweepExpired();
 		return this.db.transaction(() =>
-			this.selectDeliveries("state = 'pending' AND next_at <= ? ORDER BY delivery_id", [now])
+			this.selectDeliveries(deliveryClaimWhere(platform), [now, limit])
+				// The SQL predicate already selects the platform; the filter stays as a belt-and-braces check.
 				.filter((row) => platform === undefined || platformOfThreadRef(row.threadRef) === platform)
-				.slice(0, limit)
 				.map((row) => this.applyEvent(row, "claim", now)),
 		)();
 	}
