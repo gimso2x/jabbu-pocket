@@ -181,8 +181,12 @@ export async function webChatPageResponse(
 	const auth = await authenticateWebRequest(request, ctx.auth);
 	if (!auth.ok) return jsonReply({ error: auth.error }, auth.status, head, commonHeaders);
 	const csrf = issueCsrfCookie(request, ctx.auth);
-	const target = resolveBotTarget(ctx.bots, url.searchParams.get("bot")) ?? ctx.bots[0];
-	if (target === undefined) return jsonReply({ error: "web_disabled" }, 404, head, commonHeaders);
+	const rawBot = url.searchParams.get("bot");
+	const target = resolveBotTarget(ctx.bots, rawBot);
+	if (target === undefined) {
+		const unknown = rawBot !== null && rawBot.trim() !== "";
+		return jsonReply({ error: unknown ? "invalid_bot" : "web_disabled" }, unknown ? 400 : 404, head, commonHeaders);
+	}
 	const conversations = readWebConversations(target.homeDir);
 	const requestedConv = url.searchParams.get("c") ?? "";
 	const activeConversation =
