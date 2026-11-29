@@ -39,6 +39,7 @@ describe("fetchTimeout", () => {
 				() => "resolved" as const,
 				(error: unknown) => (error instanceof Error ? error.message : String(error)),
 			),
+			// sleep-ok: the 1 s deadline is the assertion itself — it fires only when the helper never aborts.
 			new Promise<string>((resolve) => setTimeout(() => resolve("timeout"), 1000)),
 		]);
 		expect(outcome).toContain("timed out");
