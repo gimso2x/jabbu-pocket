@@ -38,6 +38,11 @@ describe("indexSecretValue + redact", () => {
 		expect(redact(`copy: ${split}`)).toBe(`copy: ${REDACTED}`);
 	});
 
+	test("a NUL-joined indexed value still masks (r24 safety F1)", () => {
+		indexSecretValue(TOKEN);
+		expect(redact(`copy: ${[...TOKEN].join("\0")}`)).toBe(`copy: ${REDACTED}`);
+	});
+
 	test("values shorter than 16 chars are not indexed", () => {
 		expect(indexSecretValue("short")).toBe(false);
 		expect(redact("short")).toBe("short");

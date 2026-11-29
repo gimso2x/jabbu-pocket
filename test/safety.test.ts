@@ -19,7 +19,7 @@ import { createLogger } from "../src/log";
 import { monitorOrigin } from "../src/monitors/ledger";
 import { buildChildEnv } from "../src/omp/env";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
-import { redact } from "../src/redact";
+import { clearSecretIndex, indexSecretValue, redact } from "../src/redact";
 import {
 	ApprovalBroker,
 	type ApprovalBrokerOptions,
@@ -875,6 +875,29 @@ describe("host tools", () => {
 			writeFileSync(file, `token ${["xo", "xc-", "1234567890", "-abcdefghijKLMNOP"].join("")}\n`);
 			expect(() => checkUploadable(file, deps())).toThrow(/token-like secret/);
 		});
+	});
+
+	test("checkUploadable refuses a UTF-16LE file holding a token (r24 safety F1)", () => {
+		const deps = { homeDir, workspaceDir, userHome };
+		const file = join(workspaceDir, "utf16.txt");
+		writeFileSync(file, Buffer.from(`token ghp_${"A".repeat(36)}\n`, "utf16le"));
+		expect(() => checkUploadable(file, deps)).toThrow(/token-like secret/);
+		// The same bytes as UTF-8 are refused too (control).
+		writeFileSync(file, `token ghp_${"A".repeat(36)}\n`);
+		expect(() => checkUploadable(file, deps)).toThrow(/token-like secret/);
+	});
+
+	test("checkUploadable refuses a NUL-joined indexed secret (r24 safety F1)", () => {
+		const deps = { homeDir, workspaceDir, userHome };
+		// Assembled at run time so no secret-shaped literal sits in the source; shares no window with other tests.
+		const value = ["QqWwEeRrTtYyUuIi", "OoPpAaSsDdFfGgHh"].join("");
+		try {
+			expect(indexSecretValue(value)).toBe(true);
+			writeFileSync(join(workspaceDir, "nul.txt"), [...value].join("\0"));
+			expect(() => checkUploadable(join(workspaceDir, "nul.txt"), deps)).toThrow(/token-like secret/);
+		} finally {
+			clearSecretIndex();
+		}
 	});
 
 	test("checkUploadable protects git credentials, netrc and gh config, and token-shaped GitHub content", () => {
