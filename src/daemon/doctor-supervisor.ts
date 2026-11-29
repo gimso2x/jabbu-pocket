@@ -1,7 +1,8 @@
 // The `supervisor` and `timers` doctor lines: a daemon started by hand passes every other check, yet nothing restarts
 // it after a crash, the backup/gc timers never run, and apply/`!restart` SKIP. These lines name that state.
 import { realpathSync } from "node:fs";
-import { findDaemonUnits, SYSTEMCTL_TIMEOUT_MS } from "../ops/apply";
+import { defaultHomeDir } from "../config";
+import { findDaemonUnits, SYSTEMCTL_TIMEOUT_MS, spawnRunner } from "../ops/apply";
 import type { Runner } from "../ops/run-types";
 import { hasUserSession, NO_SYSTEMD_GUIDE } from "../ops/user-session";
 
@@ -54,3 +55,20 @@ export async function checkSupervisor(
 		warn("timers", `${timer} ${state} (systemctl --user enable --now ${timer})`);
 	}
 }
+
+/** `checkSupervisor` with this process's PATH, spawning runner and default home. */
+export const checkSupervisorDefault = (
+	homeDir: string,
+	repoDir: string,
+	warn: (name: string, detail: string) => void,
+): Promise<void> =>
+	checkSupervisor(
+		{
+			run: spawnRunner,
+			pathEnv: process.env.PATH ?? "/usr/bin:/bin",
+			homeDir,
+			repoDir,
+			defaultHome: defaultHomeDir({}),
+		},
+		warn,
+	);

@@ -31,7 +31,7 @@ import { STAMP_PATTERN } from "../ops/apply-lock";
 import { restoreBackupFile } from "../ops/apply-rollback-db";
 import { backupStamp, runBackup } from "../ops/backup";
 import { collectGates, gateOptionsFromConfig } from "../ops/gates";
-import { hasUserSession, NO_SYSTEMD_GUIDE } from "../ops/user-session";
+import { noUserSessionHint } from "../ops/user-session";
 import { checkBackupMigrates, revalidateBackup } from "./check-backup-migrates";
 import { DrainSignalGuard, socketDrainCall, waitForDrain } from "./drain";
 import { runProfileSync } from "./omp";
@@ -329,10 +329,8 @@ async function detach(input: {
 	const result = await spawnRunner(argv, options);
 	if (result.code !== 0) {
 		process.stderr.write(`apply: systemd-run failed rc=${result.code}: ${result.stderr.trim()}\n`);
-		if (!(await hasUserSession(spawnRunner, options)))
-			process.stderr.write(
-				`apply: no systemd user session on this host: restart the daemon by hand, see ${NO_SYSTEMD_GUIDE}\n`,
-			);
+		const hint = await noUserSessionHint(spawnRunner, options);
+		if (hint !== undefined) process.stderr.write(`apply: ${hint}\n`);
 		return 1;
 	}
 	process.stdout.write(`apply_detached unit=${unit} receipt=${receiptPathFor(homeDir, stamp)}\n`);

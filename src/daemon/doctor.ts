@@ -16,6 +16,7 @@ import {
 } from "./doctor-checks";
 import { listOmpModels, readJudgeRole } from "./doctor-omp";
 import { checkConfigRepos } from "./doctor-repos";
+import { checkSupervisorDefault } from "./doctor-supervisor";
 import { readVersion } from "./tools";
 
 export {
@@ -194,7 +195,10 @@ export async function runDoctor(
 	if (config !== undefined) checkRecordsBackup(config, homeDir, warn);
 	checkInjectedFiles(homeDir, warn);
 	checkCoreDumpLimit(join(process.env.HOME || homedir(), ".config", "systemd", "user"), warn);
-	if (repoDir !== undefined) checkCodeRollbackJournal(repoDir, warn);
+	if (repoDir !== undefined) {
+		checkCodeRollbackJournal(repoDir, warn);
+		await checkSupervisorDefault(homeDir, repoDir, warn);
+	}
 
 	if (config) await checkDiscord(config, report, fetchImpl);
 	return failures === 0 ? 0 : 1;

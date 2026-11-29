@@ -14,3 +14,22 @@ export async function hasUserSession(run: Runner, options: RunOptions): Promise<
 		return false;
 	}
 }
+
+/** The "restart by hand" sentence when this host has no user session (`ko`: the chat wording); undefined when it has one. */
+export async function noUserSessionHint(run: Runner, options: RunOptions, ko = false): Promise<string | undefined> {
+	if (await hasUserSession(run, options)) return undefined;
+	return ko
+		? `이 호스트에는 systemd user 세션이 없습니다. 데몬을 손으로 재시작하세요: ${NO_SYSTEMD_GUIDE}`
+		: `no systemd user session: restart the daemon by hand, see ${NO_SYSTEMD_GUIDE}`;
+}
+
+/** `text` with the parenthesised hint when this host has no user session. */
+export async function withNoUserSessionHint(
+	text: string,
+	run: Runner,
+	options: RunOptions,
+	ko = false,
+): Promise<string> {
+	const hint = await noUserSessionHint(run, options, ko);
+	return hint === undefined ? text : `${text} (${hint})`;
+}

@@ -892,6 +892,20 @@ describe("runApply rollback and drain safety", () => {
 		expect(receipt.steps[0]?.detail).toContain("no systemd user session: restart the daemon by hand");
 		expect(world.backups).toBe(0);
 	});
+
+	test("an is-active that cannot spawn systemctl (ENOENT) SKIPs with the no-session reason instead of throwing", async () => {
+		const world = makeWorld();
+		world.userSession = false;
+		const inner = makeDeps(world);
+		const run: ApplyDeps["run"] = async (cmd, opts) => {
+			if (cmd[0] === "systemctl") throw Object.assign(new Error("spawn systemctl ENOENT"), { code: "ENOENT" });
+			return inner.run(cmd, opts);
+		};
+		const { exitCode, receipt } = await runApply(base, { ...inner, run });
+		expect(exitCode).toBe(3);
+		expect(receipt.steps[0]?.detail).toContain("no systemd user session: restart the daemon by hand");
+		expect(world.backups).toBe(0);
+	});
 });
 
 describe("runApply peers (other installs on the checkout)", () => {

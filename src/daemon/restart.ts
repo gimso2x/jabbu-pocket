@@ -18,7 +18,7 @@ import { APPLY_LOCK_FILE, parseApplyLock } from "../ops/apply-lock";
 import { backupStamp } from "../ops/backup";
 import type { Runner } from "../ops/run-types";
 import { readRegularText } from "../ops/stamp";
-import { hasUserSession, NO_SYSTEMD_GUIDE } from "../ops/user-session";
+import { withNoUserSessionHint } from "../ops/user-session";
 
 /** Op ref prefix of an apply's `--report-plain` line (IPC `notify`): `notify:<stamp>`. */
 export const NOTIFY_OP_PREFIX = "notify:";
@@ -138,8 +138,10 @@ export class RestartLauncher {
 			],
 			env,
 		);
-		if (units.code !== 0)
-			return { text: refused(`systemctl --user list-units rc=${units.code}: ${units.stderr.trim()}`) };
+		if (units.code !== 0) {
+			const why = refused(`systemctl --user list-units rc=${units.code}: ${units.stderr.trim()}`);
+			return { text: await withNoUserSessionHint(why, run, env, true) };
+		}
 		const active = units.stdout
 			.split("\n")
 			.map((line) => line.trim().split(/\s+/)[0] ?? "")
@@ -177,10 +179,8 @@ export class RestartLauncher {
 		const started = await run(argv, env);
 		if (started.code !== 0) {
 			const reason = started.stderr.trim().split("\n")[0] ?? "";
-			const hint = (await hasUserSession(run, env))
-				? ""
-				: ` (이 호스트에는 systemd user 세션이 없습니다. 데몬을 손으로 재시작하세요: ${NO_SYSTEMD_GUIDE})`;
-			return { text: `⚠️ 재시작을 시작하지 못했습니다: systemd-run rc=${started.code} ${reason}`.trim() + hint };
+			const why = `⚠️ 재시작을 시작하지 못했습니다: systemd-run rc=${started.code} ${reason}`.trim();
+			return { text: await withNoUserSessionHint(why, run, env, true) };
 		}
 		const turns = this.#deps.turnsRunning();
 		const text = [

@@ -269,6 +269,21 @@ describe("RestartLauncher (AC-3, fake spawnRunner)", () => {
 		expect(answer).toContain("systemd user 세션이 없습니다");
 		expect(answer).toContain("docs/guide.md#systemd-없는-호스트");
 	});
+
+	test("a failed list-units with no systemd user session names the missing session", async () => {
+		host.listUnitsRc = 1;
+		host.userSession = false;
+		const answer = await launcher().request(DM_ORIGIN, dmRef(1));
+		expect(answer).toStartWith("⚠️ 재시작하지 않았습니다: systemctl --user list-units rc=1");
+		expect(answer).toContain("systemd user 세션이 없습니다");
+		expect(spawns(host)).toHaveLength(0);
+	});
+
+	test("a failed list-units with a user session carries no session hint", async () => {
+		host.listUnitsRc = 1;
+		const answer = await launcher().request(DM_ORIGIN, dmRef(1));
+		expect(answer).not.toContain("systemd user 세션이 없습니다");
+	});
 });
 
 describe("!restart through the daemon", () => {
