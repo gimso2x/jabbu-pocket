@@ -3,6 +3,10 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { openBotStore } from "../src/core/origin";
+import { openMonitorLedger } from "../src/monitors/ledger";
+import { openDeliveryLedger } from "../src/store/db";
+import { SCHEMA_VERSION } from "../src/store/schema-version";
 import { openTaskLedger } from "../src/tasks/ledger";
 import { migrateTaskSchema } from "../src/tasks/ledger-schema";
 
@@ -121,6 +125,60 @@ test("a readonly open also waits for another process's write lock instead of fai
 		const ledger = openTaskLedger(path, "Asia/Seoul", undefined, { readonly: true });
 		await finishHolder();
 		expect(ledger.list()).toEqual([]);
+		ledger.close();
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}, 60_000);
+
+// r27 F4: `Store`, `openDeliveryLedger` and `openMonitorLedger` used to run `checkSchemaVersion` before
+// `busy_timeout`, so their first statement threw SQLITE_BUSY at once under another writer's lock — the exact
+// failure `openTaskLedger`'s ordering exists to prevent. Each opener below must wait the lock out instead.
+function stampedLedger(path: string): void {
+	const db = new Database(path, { create: true, strict: true });
+	db.run(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+	db.close();
+}
+
+test("r27 F4: a Store open waits for another process's write lock instead of failing with SQLITE_BUSY", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "jabbu-xproc-store-lock-"));
+	try {
+		const path = join(dir, "jabbu.db");
+		stampedLedger(path); // an older ledger still in rollback-journal mode: nothing has switched it to WAL yet
+		const finishHolder = await spawnLockHolder(path);
+		const store = openBotStore(path, { now: () => Date.now() }, "Asia/Seoul");
+		await finishHolder();
+		expect(store).toBeDefined();
+		store.close();
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}, 60_000);
+
+test("r27 F4: an openDeliveryLedger open waits for another process's write lock instead of failing with SQLITE_BUSY", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "jabbu-xproc-delivery-lock-"));
+	try {
+		const path = join(dir, "jabbu.db");
+		stampedLedger(path); // an older ledger still in rollback-journal mode: nothing has switched it to WAL yet
+		const finishHolder = await spawnLockHolder(path);
+		const ledger = openDeliveryLedger(path);
+		await finishHolder();
+		expect(ledger).toBeDefined();
+		ledger.close();
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}, 60_000);
+
+test("r27 F4: an openMonitorLedger open waits for another process's write lock instead of failing with SQLITE_BUSY", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "jabbu-xproc-monitor-lock-"));
+	try {
+		const path = join(dir, "jabbu.db");
+		stampedLedger(path); // an older ledger still in rollback-journal mode: nothing has switched it to WAL yet
+		const finishHolder = await spawnLockHolder(path);
+		const ledger = openMonitorLedger(path);
+		await finishHolder();
+		expect(ledger.listMonitors()).toEqual([]);
 		ledger.close();
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
