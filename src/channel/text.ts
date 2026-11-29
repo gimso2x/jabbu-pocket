@@ -198,6 +198,10 @@ export function cutCodePointSafe(text: string, limit: number): string {
 	return text.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
 }
 
+/** `text` cut to `limit` with a trailing `…` inside it when longer; exact-limit text is untouched. */
+export const cutMarked = (text: string, limit: number): string =>
+	text.length <= limit ? text : `${cutCodePointSafe(text, limit - 1)}…`;
+
 /** One progress line: a single line of at most `ACTIVITY_MAX`, never ending in a lone high surrogate. */
 export function progressLine(text: string): string {
 	const cut = oneLine(text, ACTIVITY_MAX);
