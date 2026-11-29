@@ -244,6 +244,40 @@ describe("monitors: dispatch failure", () => {
 	});
 });
 
+describe("monitors: answer with no owner home", () => {
+	test("a home lost mid-turn fails the event onto the retry path instead of wedging it authored", async () => {
+		behavior.holdTurns = true;
+		cronMonitor("* * * * *");
+		clock.advance(MINUTE);
+		await run();
+		expect(stages()).toEqual(["dispatched"]);
+		// The owner home disappears while the turn runs: drop the DM origin it fell back to.
+		const db = new Database(join(dir, "jabbu.db"));
+		db.run("DELETE FROM origins WHERE origin_key LIKE '%/dm/%'");
+		db.close();
+		expect(store.ownerHome()).toBeUndefined();
+		drivers[0]?.release();
+		await until(() => stages()[0] === "failed");
+		const event = store.monitors.listEvents()[0];
+		expect(event?.attempts).toBe(1);
+		expect(event?.error).toBe("[report failed] no owner home");
+		expect(event?.deliveryId).toBeNull();
+		expect(store.listDeliveries()).toEqual([]);
+		// The monitor is not wedged: the failed head waits (no destination, so no turn is started), and past the
+		// backoff, once a home exists again, it dispatches.
+		clock.advance(BACKOFF_1);
+		await run();
+		expect(stages()[0]).toBe("failed");
+		expect(
+			logLines.some((line) => line.includes("event=owner_notice_unroutable") && line.includes("action=deferred")),
+		).toBe(true);
+		store.ensureOrigin(OWNER_DM_ORIGIN, "sess/owner-dm");
+		await run();
+		expect(stages()[0]).toBe("dispatched");
+		expect(store.monitors.listEvents()).toHaveLength(1);
+	});
+});
+
 describe("monitors: cron cursor", () => {
 	test("a tick with no slot due leaves the cursor and the next fire alone; a due slot moves the cursor to now", async () => {
 		const monitor = cronMonitor("* * * * *");
