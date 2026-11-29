@@ -8,12 +8,13 @@ import type {
 	OutboundMessage,
 	PostTarget,
 } from "../channel/port";
-import { cutCodePointSafe, cutMarked } from "../channel/text";
+import { cutCodePointSafe } from "../channel/text";
 import { TOP_LEVEL_TS } from "../core/normalize";
 import { type DiscordEmbed, embedMentionText, fitEmbed, subtext } from "./card";
 import { buttonRows, componentRows } from "./components";
 import { toDiscordEmoji } from "./emoji";
 import { mrkdwnToDiscord } from "./format";
+import { cutSpanMarked } from "./parts";
 import { THREAD_NAME_MAX, threadStatusOf } from "./thread-status";
 import {
 	type AllowedMentions,
@@ -75,14 +76,14 @@ export function messageOf(msg: OutboundMessage): { content: string; embeds?: Dis
 			fields: (msg.fields ?? []).map((field) => ({ name: field.label, value: mrkdwnToDiscord(field.value) })),
 			...(msg.tone === undefined ? {} : { color: toneColorInt(msg.tone) }),
 		});
-		return { content: cutMarked(mrkdwnToDiscord(msg.text), MESSAGE_CONTENT_LIMIT), embeds: [embed] };
+		return { content: cutSpanMarked(mrkdwnToDiscord(msg.text), MESSAGE_CONTENT_LIMIT), embeds: [embed] };
 	}
 	const hasComponents = (msg.buttons?.length ?? 0) > 0 || (msg.selectMenus?.length ?? 0) > 0;
 	const lines = [
 		mrkdwnToDiscord(msg.text),
 		...(msg.buttonsNote !== undefined && hasComponents ? [mrkdwnToDiscord(msg.buttonsNote)] : []),
 	];
-	return { content: cutMarked(lines.join("\n"), MESSAGE_CONTENT_LIMIT) };
+	return { content: cutSpanMarked(lines.join("\n"), MESSAGE_CONTENT_LIMIT) };
 }
 
 /** Discord `ChannelPort` over `DiscordTransport`: maps conversation/thread/message ids and caches channel metadata. */

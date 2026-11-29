@@ -273,6 +273,34 @@ describe("lanes inside the daemon: pause settles in the core (AC-2, AC-4, AC-5, 
 		expect(answer?.body).toContain("재개했습니다");
 	});
 
+	test("a held notice whose post fails is not consumed: the next held message retries it exactly once", async () => {
+		const daemon = await startDaemon({ hold: true });
+		const { rootId } = await heldLane("hold-retry", daemon);
+		await ownerMessage("멈춰", "7100000000000000100", rootId);
+		await transport.waitForPosts((text) => text.includes("멈췄습니다"));
+		const real = transport.createMessage.bind(transport);
+		let dropped = 0;
+		transport.createMessage = async (args) => {
+			if ((args.content ?? "").includes("전달하지 않았습니다") && dropped === 0) {
+				dropped++;
+				throw new Error("discord_http_500");
+			}
+			return real(args);
+		};
+		await ownerMessage("이거 확인해줘", "7100000000000000200", rootId);
+		await until(() => logs.some((line) => line.includes("event=lane_held_notice_failed")));
+		// Let the failed post's promise chain settle (the in-flight guard clears) before the next message.
+		for (let i = 0; i < 20; i++) await Promise.resolve();
+		expect(dropped).toBe(1);
+		expect(transport.posts((text) => text.includes("전달하지 않았습니다"))).toHaveLength(0);
+
+		await ownerMessage("그리고 이것도", "7100000000000000300", rootId);
+		await until(() => transport.posts((text) => text.includes("전달하지 않았습니다")).length === 1);
+		expect(transport.posts((text) => text.includes("전달하지 않았습니다"))).toHaveLength(1);
+		expect(daemon.store.getInbound(`${CHANNEL}:7100000000000000200`)?.state).toBe("pending");
+		expect(daemon.store.getInbound(`${CHANNEL}:7100000000000000300`)?.state).toBe("pending");
+	});
+
 	test("a held message is a deliberate wait: no stuck-dispatch alert from the sweep, no origin_silent gate (AC-4)", async () => {
 		let now = Date.now();
 		const daemon = await startDaemon({ hold: true, pendingRetryMs: 1, clock: { now: () => now } });

@@ -16,12 +16,17 @@ const LOCAL_TOKEN = "local-secret-token-xyz";
 let home = "";
 
 /** A router context with a local-token auth and stub daemon, plus POST headers that pass auth and CSRF. */
-function setup(): { ctx: NonNullable<ReturnType<typeof createWebRouterContext>>; headers: Record<string, string> } {
+function setup(jsonReadTimeoutMs?: number): {
+	ctx: NonNullable<ReturnType<typeof createWebRouterContext>>;
+	headers: Record<string, string>;
+	daemonCalls: unknown[];
+} {
 	home = mkdtempSync(join(tmpdir(), "jabbu-web-json-body-"));
 	mkdirSync(join(home, "state"), { mode: 0o700 });
 	const localTokenPath = join(home, "state", "web-local.token");
 	writeFileSync(localTokenPath, `${LOCAL_TOKEN}\n`, { mode: 0o600 });
 	chmodSync(localTokenPath, 0o600);
+	const daemonCalls: unknown[] = [];
 	const options: WebDashboardOptions = {
 		homeDir: home,
 		auth: {
@@ -31,7 +36,11 @@ function setup(): { ctx: NonNullable<ReturnType<typeof createWebRouterContext>>;
 			localTokenPath,
 			csrfSecret: CSRF_SECRET,
 		},
-		callDaemon: async () => ({ ok: true }),
+		callDaemon: async (request) => {
+			daemonCalls.push(request);
+			return { ok: true };
+		},
+		...(jsonReadTimeoutMs === undefined ? {} : { jsonReadTimeoutMs }),
 	};
 	const ctx = createWebRouterContext(options);
 	if (ctx === undefined) throw new Error("router context expected");
@@ -45,6 +54,7 @@ function setup(): { ctx: NonNullable<ReturnType<typeof createWebRouterContext>>;
 			"x-jabbu-csrf": token,
 			"content-type": "application/json",
 		},
+		daemonCalls,
 	};
 }
 
@@ -58,6 +68,44 @@ beforeEach(() => {
 
 afterEach(() => {
 	if (home !== "") rmSync(home, { recursive: true, force: true });
+});
+
+describe("JSON POST body reads have a wall-clock deadline", () => {
+	test("a body that stalls mid-stream fails 408 after the read deadline", async () => {
+		const { ctx, headers } = setup(50);
+		// Delivers one chunk, then never delivers another byte: the second read stalls until the deadline.
+		const stalledBody = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(new TextEncoder().encode("{"));
+			},
+			pull() {
+				// Never enqueues again.
+			},
+		});
+		const request = new Request("http://x/api/web/send", {
+			method: "POST",
+			headers,
+			body: stalledBody,
+			duplex: "half",
+		});
+		const response = await handleWebRequest(request, "/api/web/send", new URL(request.url), ctx, {}, eventStreamStub);
+		expect(response.status).toBe(408);
+		expect(await response.json()).toEqual({ error: "body_read_timeout" });
+	});
+
+	test("a complete JSON body still reads normally", async () => {
+		const { ctx, headers, daemonCalls } = setup();
+		const request = new Request("http://x/api/web/send", {
+			method: "POST",
+			headers,
+			body: JSON.stringify({ conversation: "c", text: "hi" }),
+			duplex: "half",
+		});
+		const response = await handleWebRequest(request, "/api/web/send", new URL(request.url), ctx, {}, eventStreamStub);
+		expect(response.status).toBe(200);
+		expect(daemonCalls).toHaveLength(1);
+		expect(daemonCalls[0]).toMatchObject({ op: "web_send", conversation: "c", text: "hi" });
+	});
 });
 
 describe("JSON POST body read failures are 5xx, not 400", () => {

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { waitForDrain } from "../src/cli/drain";
+import { IpcNoResponse } from "../src/daemon/ipc";
 
 const BUSY = { ok: true as const, draining: true, turns: 1, hostTools: 0, approvals: 0 };
 
@@ -38,6 +39,26 @@ describe("waitForDrain", () => {
 			ok: false,
 			reason: "unreachable",
 			error: "socket gone; drain cancel failed: still gone",
+		});
+	});
+
+	test("a drain request lost to a timeout (IpcNoResponse) cancels the drain it may hold", async () => {
+		const ops: string[] = [];
+		const result = await waitForDrain({
+			call: async (op) => {
+				ops.push(op);
+				if (op === "drain") throw new IpcNoResponse("ipc timeout after 10000ms");
+				return { ...BUSY, draining: false };
+			},
+			timeoutMin: 60,
+			now: () => 0,
+			sleep: async () => undefined,
+		});
+		expect(ops).toEqual(["drain", "drain_cancel"]);
+		expect(result).toEqual({
+			ok: false,
+			reason: "unreachable",
+			error: "ipc timeout after 10000ms; drain cancelled",
 		});
 	});
 

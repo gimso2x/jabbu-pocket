@@ -61,6 +61,14 @@ describe("taskFlowStatus", () => {
 		expect(n.build ?? "").not.toStartWith("fail");
 	});
 
+	test("②′ agy-limit block without a blocked: notice still fails build (r24 F2)", () => {
+		// `blockOnAgyLimit` (sweeper) writes only the transition + an `agylimit:` notice, so the flow must
+		// derive the fail from the transition itself; a later `blocked:` notice refines the same node.
+		const n = flow("blocked", { "agylimit:deadbeef": min(4) }, [["working", "blocked", "bot", "agy 한도", 4]]);
+		expect(n.build).toBe("fail agy 한도");
+		expect(n.integrity).toBeUndefined();
+	});
+
 	test("③ blocked on any other reason fails build", () => {
 		const reason = "AC-5는 제외 파일(snapshot.ts 데이터 계약)을 고쳐야만 맞출 수 있다";
 		const n = flow("blocked", { [`blocked:3:${reason}`]: min(4) }, [["working", "blocked", "bot", reason, 4]]);
@@ -109,6 +117,33 @@ describe("taskFlowStatus", () => {
 			["review", "working", "bot", "resume", 5],
 		]);
 		expect(n.ownerReview).toBe("fail 리뷰 반려");
+	});
+
+	test("⑤″ review rejected then resumed: ownerReview stays failed until re-review (r24 F1)", () => {
+		// `resumeTask` writes the `review → working` transition and the `resume:` notice in one call, so at base
+		// the rejection is fixed in the same replay; the sweeper unblock path clears it the same way.
+		const rejected = flow("working", { "reached:a": min(3), "resume:1": min(6) }, [
+			["working", "review", "bot", "reached", 3],
+			["review", "working", "bot", "resume", 5],
+		]);
+		expect(rejected.ownerReview).toBe("fail 리뷰 반려");
+		const reReviewed = flow("review", { "reached:a": min(3), "resume:1": min(6), "reached:b": min(7) }, [
+			["working", "review", "bot", "reached", 3],
+			["review", "working", "bot", "resume", 5],
+			["working", "review", "bot", "reached", 7],
+		]);
+		expect(reReviewed.ownerReview).toStartWith("fixed");
+	});
+
+	test("⑤‴ review rejected then blocked and unblocked: ownerReview stays failed (r24 F1)", () => {
+		const n = flow("working", { "reached:a": min(3), "blocked:91:x": min(6) }, [
+			["working", "review", "bot", "reached", 3],
+			["review", "working", "bot", "resume", 5],
+			["working", "blocked", "bot", "x", 6],
+			["blocked", "working", "bot", "resume dispatch", 7],
+		]);
+		expect(n.ownerReview).toBe("fail 리뷰 반려");
+		expect(n.build).toBe("fixed x");
 	});
 
 	test("⑥ cancelled fails land", () => {
@@ -178,9 +213,36 @@ describe("taskStage", () => {
 		expect(stage).toEqual({ label: "취소", msg: "", tone: "off" });
 	});
 
+	test("review rejected then resumed: 오너 리뷰에서 막힘 until re-review (r24 F1)", () => {
+		const stage = stageOf("working", { "reached:a": min(3), "resume:1": min(6) }, [
+			["working", "review", "bot", "reached", 3],
+			["review", "working", "bot", "resume", 5],
+		]);
+		expect(stage).toEqual({ label: "오너 리뷰에서 막힘", msg: "리뷰 반려", tone: "fail" });
+	});
+
 	test("review: 오너 리뷰 차례, wait", () => {
 		const stage = stageOf("review", { "reached:a": min(3) }, [["working", "review", "bot", "reached", 3]]);
 		expect(stage).toEqual({ label: "오너 리뷰 차례", msg: "Outcome 도달 · 머지 대기", tone: "wait" });
+	});
+
+	test("a silent working task with no progress record stages as 구현 중, not 진행 기록 중 (r24 F5)", () => {
+		// A `silent45` notice inserts a `running` `progress` node before the trailing `build: running` node,
+		// so picking the first running node by insertion order claims progress-recording is underway.
+		const task = {
+			taskId: "T-1",
+			status: "working" as TaskStatus,
+			createdAt: min(0),
+			progressAt: null,
+			notices: { "silent45:1": min(50) },
+			closedAt: null,
+		};
+		const statuses = taskFlowStatus(
+			[task],
+			[{ taskId: "T-1", fromStatus: null, toStatus: "working", actor: "bot", reason: "registered", at: min(0) }],
+			true,
+		);
+		expect(taskStage(task, statuses, "Asia/Seoul")).toEqual({ label: "구현 중", msg: "", tone: "run" });
 	});
 
 	test("working with a running node: <node> 중 with the progress time", () => {
@@ -190,6 +252,11 @@ describe("taskStage", () => {
 	test("blocked on an integrity reason: 무결성에서 막힘 with the reason", () => {
 		const stage = stageOf("blocked", { [`blocked:91:${LONG}`]: min(4) }, [["working", "blocked", "bot", LONG, 4]]);
 		expect(stage).toEqual({ label: "무결성에서 막힘", msg: LONG.slice(0, 120), tone: "fail" });
+	});
+
+	test("blocked by an agy limit with no blocked: notice: 구현에서 막힘 (r24 F2)", () => {
+		const stage = stageOf("blocked", { "agylimit:deadbeef": min(4) }, [["working", "blocked", "bot", "agy 한도", 4]]);
+		expect(stage).toEqual({ label: "구현에서 막힘", msg: "agy 한도", tone: "fail" });
 	});
 
 	test("two unresolved failures: the one earlier in the flow wins", () => {
