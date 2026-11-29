@@ -107,14 +107,86 @@ describe("DiscordRest", () => {
 	});
 
 	test("a fetch failure keeps the method, route family and cause", async () => {
-		const fetchImpl = (() =>
-			Promise.reject(new DOMException("The operation timed out", "TimeoutError"))) as unknown as typeof fetch;
+		const failure = new DOMException("The operation timed out", "TimeoutError");
+		const fetchImpl = (() => Promise.reject(failure)) as unknown as typeof fetch;
 		const client = new DiscordRest({ token: TOKEN, baseUrl: "http://discord.invalid", fetchImpl, now: () => 1_000 });
 		const error = await caught(client.createMessage({ channelId: CHANNEL, content: "hi" }));
 		expect(error).toBeInstanceOf(DiscordCallError);
 		expect((error as DiscordCallError).message).toBe(
 			"discord request failed: POST /channels: TimeoutError: The operation timed out",
 		);
+		expect((error as DiscordCallError).cause).toBe(failure);
+	});
+
+	test("a body that fails to read is an ambiguous error, never an empty body", async () => {
+		const failing = () =>
+			new Response(
+				new ReadableStream({
+					start(controller) {
+						controller.error(new Error("connection reset"));
+					},
+				}),
+				{ status: 200, headers: { "content-type": "application/json" } },
+			);
+		const fetchImpl = (async () => failing()) as unknown as typeof fetch;
+		const client = new DiscordRest({ token: TOKEN, baseUrl: "http://discord.invalid", fetchImpl, now: () => 1_000 });
+		const created = await caught(client.createMessage({ channelId: CHANNEL, content: "hi" }));
+		expect(created).toBeInstanceOf(DiscordCallError);
+		expect((created as DiscordCallError).kind).toBe("ambiguous");
+		expect((created as DiscordCallError).message).toContain("body unreadable");
+		expect((created as DiscordCallError).cause).toBeInstanceOf(Error);
+		// A void call must not report success when its response was never read.
+		const edited = await caught(client.editMessage({ channelId: CHANNEL, messageId: "2", content: "x" }));
+		expect(edited).toBeInstanceOf(DiscordCallError);
+		expect((edited as DiscordCallError).message).toContain("body unreadable");
+	});
+
+	test("a body over the cap is rejected instead of buffered", async () => {
+		const oversized = "x".repeat(2 * 1024 * 1024 + 1);
+		const byLength = (async () => new Response(oversized, { status: 200 })) as unknown as typeof fetch;
+		const client = new DiscordRest({
+			token: TOKEN,
+			baseUrl: "http://discord.invalid",
+			fetchImpl: byLength,
+			now: () => 1_000,
+		});
+		const declared = await caught(client.createMessage({ channelId: CHANNEL, content: "hi" }));
+		expect(declared).toBeInstanceOf(DiscordCallError);
+		expect((declared as DiscordCallError).message).toContain("over 2097152 bytes");
+		// A declared Content-Length past the cap is refused before any byte is read.
+		const lying = (async () =>
+			new Response("small", { status: 200, headers: { "content-length": "99999999" } })) as unknown as typeof fetch;
+		const liar = new DiscordRest({
+			token: TOKEN,
+			baseUrl: "http://discord.invalid",
+			fetchImpl: lying,
+			now: () => 1_000,
+		});
+		const refused = await caught(liar.createMessage({ channelId: CHANNEL, content: "hi" }));
+		expect(refused).toBeInstanceOf(DiscordCallError);
+		expect((refused as DiscordCallError).message).toContain("too large");
+		// And without a Content-Length the streaming read still stops at the cap.
+		const streamed = (async () =>
+			new Response(
+				new ReadableStream({
+					start(controller) {
+						controller.enqueue(new TextEncoder().encode("y".repeat(1024 * 1024)));
+						controller.enqueue(new TextEncoder().encode("y".repeat(1024 * 1024)));
+						controller.enqueue(new TextEncoder().encode("y"));
+						controller.close();
+					},
+				}),
+				{ status: 200 },
+			)) as unknown as typeof fetch;
+		const streaming = new DiscordRest({
+			token: TOKEN,
+			baseUrl: "http://discord.invalid",
+			fetchImpl: streamed,
+			now: () => 1_000,
+		});
+		const undeclared = await caught(streaming.createMessage({ channelId: CHANNEL, content: "hi" }));
+		expect(undeclared).toBeInstanceOf(DiscordCallError);
+		expect((undeclared as DiscordCallError).message).toContain("over 2097152 bytes");
 	});
 
 	test("patchCurrentUser PATCHes the global display name onto /users/@me", async () => {
