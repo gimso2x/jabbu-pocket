@@ -163,6 +163,11 @@ class FakeHerdrWeb {
 		for (const stream of this.streams) stream.enqueue(chunk);
 	}
 
+	/** Raw bytes on every open stream (a newline-less drip for the line-cap test). */
+	sendRaw(chunk: Uint8Array): void {
+		for (const stream of this.streams) stream.enqueue(chunk);
+	}
+
 	/** Ends every stream and stops listening (herdr-web-ui going down). */
 	stop(): void {
 		for (const stream of this.streams) stream.close();
@@ -726,6 +731,15 @@ describe("board stream watchdog", () => {
 		});
 		await boardWhen(board, () => board.current() === undefined, "the idle drop");
 		expect(heard).toBeGreaterThan(0);
+		await fake.connected(2);
+		expect(fake.connections).toBeGreaterThanOrEqual(2);
+	});
+
+	test("a newline-less drip past the line cap drops the stream and reconnects", async () => {
+		const { fake, board } = await watched(45_000);
+		const chunk = new TextEncoder().encode("x".repeat(64 * 1024));
+		for (let i = 0; i < 32; i++) fake.sendRaw(chunk); // 2 MiB with no newline at all
+		await boardWhen(board, () => board.current() === undefined, "the line-cap drop");
 		await fake.connected(2);
 		expect(fake.connections).toBeGreaterThanOrEqual(2);
 	});

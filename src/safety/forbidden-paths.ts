@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 /** Credential stores under the user's home no upload may come from (the bot home's `secrets` is added per call). */
 const PROTECTED_HOME_DIRS = [
@@ -30,9 +30,22 @@ export function realOrSelf(path: string): string {
 
 /**
  * The real paths an upload must not come from: the bot home's `secrets`, the built-in credential stores under
- * `userHome`, and `extra` (`~/…` resolved against `userHome`). Each is compared after resolving symlinks.
+ * `userHome`, and `extra` (`~/…` against `userHome`, a relative entry against `workspaceDir` — upload paths
+ * resolve there too — an absolute entry as given). Each is compared after resolving symlinks. Without a workspace
+ * (web upload, dashboard overlay) a relative entry stays relative and resolves against the process working directory.
  */
-export function protectedDirs(homeDir: string, userHome: string, extra: readonly string[] = []): string[] {
-	const added = extra.map((path) => (path.startsWith("~/") ? join(userHome, path.slice(2)) : path));
-	return [join(homeDir, "secrets"), ...PROTECTED_HOME_DIRS.map((rel) => join(userHome, rel)), ...added].map(realOrSelf);
+export function protectedDirs(
+	homeDir: string,
+	userHome: string,
+	extra: readonly string[] = [],
+	workspaceDir?: string,
+): string[] {
+	const anchor = (path: string): string => {
+		if (path.startsWith("~/")) return join(userHome, path.slice(2));
+		if (isAbsolute(path) || workspaceDir === undefined) return path;
+		return join(workspaceDir, path);
+	};
+	return [join(homeDir, "secrets"), ...PROTECTED_HOME_DIRS.map((rel) => join(userHome, rel)), ...extra.map(anchor)].map(
+		realOrSelf,
+	);
 }

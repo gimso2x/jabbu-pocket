@@ -122,6 +122,18 @@ describe("web delivery errors", () => {
 	});
 });
 
+describe("web thread-link tokens", () => {
+	test("a steered-thread pointer renders as a chat link, not the raw token (r24 channel F1)", async () => {
+		const { dir, store, adapter } = setup();
+		// As `notifySteeredThreads` leaves it: the answer's first line plus the pointer token.
+		deliver(store, "답변 첫 줄{{thread-link:w_aaaa1111:w_bbbb2222}}");
+		expect(await adapter.pumpDeliveries()).toBe(1);
+		const [posted] = readWebMessages(dir, CONV).filter((m) => m.role === "assistant");
+		expect(posted?.text).toContain("/?view=chat&c=w_aaaa1111&t=w_bbbb2222");
+		expect(posted?.text).not.toContain("{{thread-link:");
+	});
+});
+
 describe("web delivery idempotency", () => {
 	test("a repost after a failed confirm is a no-op: one row, then confirmed (round 14 F3)", async () => {
 		const { dir, clock, store, adapter, confirmThrows } = setup();

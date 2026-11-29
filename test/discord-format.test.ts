@@ -19,6 +19,12 @@ describe("mrkdwnToDiscord", () => {
 			"<https://good.example|click](https://evil.example) [x>",
 			"<https://good.example|click](https://evil.example) [x>",
 		],
+		// The same `](` in a `<!word|label>` label must not become a link either (r26 F1, D2's sibling).
+		[
+			"[click here <!date|me](https://evil.example)> for details",
+			"[click here <!date|me](https://evil.example)> for details",
+		],
+		["<!date|2026-11-29> 마감", "2026-11-29 마감"],
 		["<https://x.y>", "https://x.y"],
 		["보기: <https://x.y/a?b=1&amp;c=2|링크>", "보기: [링크](https://x.y/a?b=1&c=2)"],
 		["&lt;a&gt;", "<a>"],

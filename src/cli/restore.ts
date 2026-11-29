@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { callDaemon } from "../daemon/ipc";
 import { RestoreError, runRestore } from "../ops/restore";
+import { parseArgsReason } from "./linear-text";
 
 export const RESTORE_USAGE = `  restore <backup-db-path> [--yes]
                                  replace jabbu.db with a backup while the daemon is stopped: copy → quick_check →
@@ -16,7 +17,11 @@ export async function restoreCommand(args: string[], homeDir: string): Promise<n
 	try {
 		parsed = parse(args);
 	} catch (error) {
-		process.stderr.write(`restore: ${error instanceof Error ? error.message : String(error)}\n${RESTORE_USAGE}`);
+		// A parse error is a one-line usage error like every other command (`guide.md` CLI 입력 오류):
+		// the reason only, no Node positional hint and no usage dump.
+		process.stderr.write(
+			`restore: ${parseArgsReason(error instanceof Error ? error.message : String(error))} (jabbu-pocket --help)\n`,
+		);
 		return 2;
 	}
 	const [source, ...extra] = parsed.positionals;
