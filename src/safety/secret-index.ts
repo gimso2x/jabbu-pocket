@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { JabbuConfig } from "../config";
 import { readDiscordToken } from "../config";
 import type { Logger } from "../log";
@@ -27,9 +29,7 @@ function walkJson(value: unknown, index: (candidate: string) => void): void {
 			// Field-level extraction keeps non-secret metadata (model names etc.) out of the index: masking whole
 			// config files caused over-masking upstream before this was tightened.
 			if (SECRET_JSON_KEY.test(key) && !NOT_A_SECRET.test(item)) index(item);
-		} else {
-			walkJson(item, index);
-		}
+		} else walkJson(item, index);
 	}
 }
 
@@ -76,6 +76,11 @@ export function indexRuntimeSecrets(config: JabbuConfig, env: Record<string, str
 		}
 	}
 
+	// Bearer-token files the daemon itself uses: the agy Google OAuth creds, the live Antigravity token, the local web token.
+	const osHome = env.HOME ?? homedir(); // test seam: tests pass a fake HOME in env
+	indexFile(join(osHome, ".gemini", "oauth_creds.json"), index);
+	indexFile(join(osHome, ".gemini", "antigravity-cli", "antigravity-oauth-token"), index);
+	indexFile(join(config.homeDir, "state", "web-local.token"), index);
 	known += indexEnvSecrets(env);
 	log.info("secret_index_loaded", { known });
 	return known;
