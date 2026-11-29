@@ -59,6 +59,11 @@ export function checkBackupMigratesCommand(args: string[]): number {
 		options: { home: { type: "string" }, help: { type: "boolean" } },
 		allowPositionals: true,
 	});
+	// `--help` takes no arguments: `check-backup-migrates --help extra` used to print usage and exit 0.
+	if (values.help === true && positionals.length > 0) {
+		process.stderr.write("check-backup-migrates: --help takes no arguments\n");
+		return 2;
+	}
 	if (values.help === true) {
 		process.stdout.write(`usage:\n${CHECK_BACKUP_MIGRATES_USAGE}`);
 		return 0;
