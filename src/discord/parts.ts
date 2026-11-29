@@ -1,6 +1,6 @@
 // A delivery body as Discord messages: GFM tables rendered as stacked Markdown for mobile readability and split into
 // parts of at most 2000 characters with code fences closed in each part and surrogate pairs kept whole.
-import { chunkText, inlineSpans, REDELIVERED_PREFIX } from "../channel/text";
+import { chunkText, cutCodePointSafe, inlineSpans, REDELIVERED_PREFIX } from "../channel/text";
 import { renderStackedTables } from "./table";
 import { MESSAGE_CONTENT_LIMIT } from "./transport";
 
@@ -40,4 +40,17 @@ export function chunkPlain(body: string, limit: number): string[] {
 	// A stacked table longer than one message splits on `\n\n` row boundaries; inline spans inside it stay whole.
 	const whole = [...spans, ...inlineSpans(text)].filter(([start, end]) => end - start <= limit);
 	return chunkText(text, limit, whole);
+}
+
+/**
+ * `text` cut to `limit` with a trailing `…` when longer, never landing inside a markdown link, code span, emphasis
+ * run, spoiler or timestamp: a cut inside one moves back to the span's start, so the construct is dropped whole. A
+ * span opening the text keeps the plain cut (an empty content would be worse than a broken span).
+ */
+export function cutSpanMarked(text: string, limit: number): string {
+	if (text.length <= limit) return text;
+	const cut = cutCodePointSafe(text, limit - 1);
+	const span = inlineSpans(text).find(([start, end]) => start < cut.length && cut.length < end);
+	if (span === undefined || span[0] === 0) return `${cut}…`;
+	return `${cutCodePointSafe(text, span[0])}…`;
 }

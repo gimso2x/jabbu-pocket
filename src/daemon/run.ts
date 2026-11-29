@@ -1,6 +1,7 @@
 import { writeSync } from "node:fs";
 import { join } from "node:path";
 import type { ChannelBinding } from "../channel/adapter";
+import { errorCause } from "../channel/error-fields";
 import { errorFields } from "../channel/text";
 import { type JabbuConfig, readDiscordToken } from "../config";
 import { DiscordBinding } from "../discord/binding";
@@ -101,6 +102,7 @@ export function fatalHandler(
 		lastWords.error("daemon_fatal", {
 			kind,
 			error: String(error).slice(0, 500),
+			cause: errorCause(error),
 			stack: error instanceof Error ? error.stack?.split("\n").slice(0, 5).join("\n") : undefined,
 		});
 		try {
