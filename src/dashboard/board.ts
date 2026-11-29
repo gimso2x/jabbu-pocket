@@ -312,8 +312,8 @@ export class BoardSource {
 	private abort: AbortController | undefined;
 	private retry: NodeJS.Timeout | undefined;
 	private idle: NodeJS.Timeout | undefined;
-	/** The clock's time of the last stream chunk the watchdog counted as traffic (`0` before the first). */
-	private lastTrafficAt = 0;
+	private consecutiveLosses = 0; // lost streams since the last good batch; the retry doubles per loss, jittered
+	private lastTrafficAt = 0; // the clock's time of the last chunk the watchdog counted as traffic
 	private stopped = false;
 
 	constructor(options: BoardSourceOptions) {
@@ -432,10 +432,11 @@ export class BoardSource {
 			this.cardsByKey = new Map();
 			this.emit();
 		}
+		const wait = Math.min(60_000, this.retryMs * 2 ** this.consecutiveLosses++) * (0.75 + Math.random() * 0.5);
 		this.retry = setTimeout(() => {
 			this.retry = undefined;
 			this.connect();
-		}, this.retryMs);
+		}, wait);
 	}
 
 	private dispatch(line: string): void {
@@ -448,6 +449,7 @@ export class BoardSource {
 		}
 		if (event === null || typeof event !== "object") return;
 		if (event.type === "machines" && Array.isArray(event.machines)) {
+			this.consecutiveLosses = 0; // a good event batch resets the backoff
 			this.machines = new Map(
 				(event.machines as MachineRecord[])
 					.filter((machine) => machine !== null && typeof machine === "object" && typeof machine.id === "string")
