@@ -441,6 +441,7 @@ export function startDashboardServer(options: DashboardServerOptions): Server<un
 				board.source.origin,
 				card,
 				url.searchParams,
+				{ onError: (error) => options.onError?.(error) },
 			);
 			return head ? new Response(null, { status: proxied.status, headers: proxied.headers }) : proxied;
 		}
