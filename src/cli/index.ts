@@ -1,9 +1,10 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { ConfigError, defaultHomeDir, type JabbuConfig, loadConfig, timezoneOfHome } from "../config";
 import { escapeControl, runDoctor } from "../daemon/doctor";
 import { callDaemon, callDaemonWhenUp, IpcNoResponse } from "../daemon/ipc";
+import { packageVersion } from "../daemon/package-version";
 import { runDaemon } from "../daemon/run";
 import { frozenField, readStatusFromDb, renderStatusText, type StatusReport } from "../daemon/status";
 import { readVersion } from "../daemon/tools";
@@ -294,6 +295,11 @@ async function statusCommand(
 	// No daemon answering: fall back to the database file.
 	const response = await callDaemon(socketPath, { op: "status" }, 10_000).catch(() => undefined);
 	let report = isStatusResponse(response) ? response.status : undefined;
+	// A daemon older (or newer) than this checkout may not know the ops this CLI sends; say so before the report.
+	if (report?.version !== undefined && report.version !== packageVersion())
+		process.stderr.write(
+			`status: daemon version ${report.version} differs from this checkout ${packageVersion()} — restart the daemon after pulling\n`,
+		);
 	if (!report) {
 		const dbPath = join(homeDir, "jabbu.db");
 		if (!existsSync(dbPath)) {
@@ -463,8 +469,7 @@ async function reloadCommand(homeDir: string): Promise<number> {
 
 /** `jabbu-pocket --version`: the package.json version of this checkout. */
 function versionCommand(): number {
-	const pkg = JSON.parse(readFileSync(join(REPO_DIR, "package.json"), "utf8")) as { version?: unknown };
-	process.stdout.write(`jabbu-pocket ${typeof pkg.version === "string" ? pkg.version : "unknown"}\n`);
+	process.stdout.write(`jabbu-pocket ${packageVersion()}\n`);
 	return 0;
 }
 

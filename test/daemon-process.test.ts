@@ -30,6 +30,7 @@ test("real daemon process: status --json schema, second instance refused, SIGTER
 	parsed.openGates = homeGates(parsed.openGates);
 	expect(parsed).toEqual({
 		ompVersion: "omp/0.0.0-stub",
+		version: "0.2.0",
 		timezone: "Asia/Seoul",
 		daemonRunning: true,
 		origins: [],
