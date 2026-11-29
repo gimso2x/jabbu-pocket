@@ -191,13 +191,19 @@ async function closedExternal(
 		prep?: (repo: string) => void;
 		/** Makes `pr-body.md` in the worktree itself (a link) instead of the plain file. */
 		body?: (worktree: string) => void;
+		/** The PR-head `fetch` fails (a dead remote): the local objects are stale, not proof of anything. */
+		fetchFails?: boolean;
 	} = {},
 ): Promise<Setup> {
 	const { repo, fork, base } = repoWithFork();
 	options.prep?.(repo);
 	const gh = fakeGh();
 	const gitRec = recordingGit();
-	const h = laneHarness(home.dir, { requestApproval: approve, prTools: { git: gitRec.run, gh: gh.run } });
+	const prGit: ProcRunner = (argv, run) =>
+		options.fetchFails === true && argv[0] === "fetch"
+			? Promise.resolve({ code: 128, stdout: "", stderr: "fatal: unable to connect to the remote\n" })
+			: gitRec.run(argv, run);
+	const h = laneHarness(home.dir, { requestApproval: approve, prTools: { git: prGit, gh: gh.run } });
 	const started = await h.manager.start({
 		title: "ext",
 		cwd: repo,
@@ -595,6 +601,21 @@ describe("LaneManager external PR publish", () => {
 		expect(s.gh.creates()).toEqual([]);
 		// Nothing goes out, so no approval card either.
 		expect(ap.asked).toEqual([]);
+		s.h.close();
+	});
+
+	test("⑫b the PR-head fetch fails: stale local objects do not say 'contains' — the lane pushes", async () => {
+		const ap = approvals("approved");
+		const s = await closedExternal(ap.fn, { fetchFails: true });
+		git(s.repo, "push", "-q", "fork", `${s.sha}:refs/heads/feature-y`);
+		s.gh.state.view = { 6: prJson(6, "feature-y", s.sha, LOGIN, s.base) };
+		expect(await s.h.manager.attachExternalPr(s.lane.name, { prNumber: 6 })).toMatchObject({ handled: true });
+		await publish(s);
+		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/6` });
+		// The push ran (a no-op fast-forward: the fork already has the commit) instead of "(이미 반영됨)".
+		expect(s.gitRec.pushes()).toHaveLength(1);
+		expect(s.gh.creates()).toEqual([]);
+		expect(ap.asked).toHaveLength(1);
 		s.h.close();
 	});
 
