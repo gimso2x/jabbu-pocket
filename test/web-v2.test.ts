@@ -320,6 +320,23 @@ describe("web channel v2: multi-bot routing, threads, file serve, and 3-pane Hid
 		expect(badGet.status).toBe(400);
 		expect(await badGet.json()).toEqual({ error: "invalid_bot" });
 
+		// ?view=chat refuses an unknown ?bot= the same way, while a known bot
+		// and the default (no param) still render the page
+		const badPage = await fetch(`${baseUrl}/?view=chat&bot=unknown`, {
+			headers: { authorization: `Bearer ${LOCAL_TOKEN}` },
+		});
+		expect(badPage.status).toBe(400);
+		expect(await badPage.json()).toEqual({ error: "invalid_bot" });
+
+		const seoPage = await fetch(`${baseUrl}/?view=chat&bot=seopak`, {
+			headers: { authorization: `Bearer ${LOCAL_TOKEN}` },
+		});
+		expect(seoPage.status).toBe(200);
+		const defaultPage = await fetch(`${baseUrl}/?view=chat`, {
+			headers: { authorization: `Bearer ${LOCAL_TOKEN}` },
+		});
+		expect(defaultPage.status).toBe(200);
+
 		// File serve: PNG inline for authenticated request, 401 when unauthenticated
 		const seoMsgs = (await (
 			await fetch(`${baseUrl}/api/web/messages?bot=seopak&c=${seoNew.conversation}`, {
