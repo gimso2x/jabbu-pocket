@@ -55,9 +55,11 @@ export function taskFlowStatus(tasks: FlowTask[], transitions: FlowTransition[],
 				else if (kind === "stale2h") set("progress", nodes.get("progress")?.status ?? "running", "2시간 무갱신", at);
 				else if (kind === "blocked") {
 					// `blocked:<n>:<reason>`; notices written before the counter existed are `blocked:<reason>`.
-					const reason = key.slice(8).replace(/^\d+:/, "");
-					const integrity = INTEGRITY_WORDS.some((word) => reason.includes(word));
-					set(integrity ? "integrity" : "build", "fail", reason.slice(0, 120), at);
+					// An empty reason must not blank an existing fail message: keep it, or the fallback when none.
+					const parsed = key.slice(8).replace(/^\d+:/, "");
+					const node = INTEGRITY_WORDS.some((word) => parsed.includes(word)) ? "integrity" : "build";
+					const reason = parsed === "" ? (nodes.get(node)?.msg ?? "PROGRESS status: blocked") : parsed;
+					set(node, "fail", reason.slice(0, 120), at);
 				}
 				continue;
 			}

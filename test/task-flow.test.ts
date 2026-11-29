@@ -68,6 +68,32 @@ describe("taskFlowStatus", () => {
 		expect(n.integrity).toBeUndefined();
 	});
 
+	test("③′ a blocked: notice with an empty reason keeps the fail message (r24 F3)", () => {
+		// Sweeper writes the transition reason with the "PROGRESS status: blocked" fallback but puts the raw
+		// (empty) `blockedReason` in the notice key (`blocked:91:`); the stage must still name the reason.
+		const n = flow("blocked", { "blocked:91:": min(4) }, [
+			["working", "blocked", "bot", "PROGRESS status: blocked", 4],
+		]);
+		expect(n.build).toBe("fail PROGRESS status: blocked");
+	});
+
+	test("③″ an empty blocked: notice after a resume keeps the earlier fail message (r24 F3)", () => {
+		const n = flow(
+			"blocked",
+			{
+				"blocked:105:워커가 테스트를 끝내지 못했다": min(2),
+				"resume:1": min(3),
+				"blocked:107:": min(4),
+			},
+			[
+				["working", "blocked", "bot", "x", 2],
+				["blocked", "working", "bot", "resume dispatch", 3],
+				["working", "blocked", "bot", "x", 4],
+			],
+		);
+		expect(n.build).toBe("fail 워커가 테스트를 끝내지 못했다");
+	});
+
 	test("④ blocked/resume interleaving: the state is the end of the replay", () => {
 		const n = flow(
 			"blocked",
