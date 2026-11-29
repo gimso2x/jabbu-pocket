@@ -28,6 +28,11 @@ export function taskFlowStatus(tasks: FlowTask[], transitions: FlowTransition[],
 		const fixFailed = (at: number, msg?: string) => {
 			for (const [node, s] of nodes) if (s.status === "fail") set(node, "fixed", msg ?? s.msg, at);
 		};
+		/** A block fails `build` (or `integrity` for a `diff`/size-limit reason), cut to 120 chars. */
+		const failBlock = (reason: string, at: number) => {
+			const integrity = INTEGRITY_WORDS.some((word) => reason.includes(word));
+			set(integrity ? "integrity" : "build", "fail", reason.slice(0, 120), at);
+		};
 		const reach = (at: number) => {
 			for (const node of JUDGE) set(node, "pass", "", at);
 			for (const node of ["build", "progress"]) if (!nodes.has(node)) set(node, "pass", "", at);
@@ -53,16 +58,13 @@ export function taskFlowStatus(tasks: FlowTask[], transitions: FlowTransition[],
 				else if (kind === "silent45")
 					set("progress", nodes.get("progress")?.status ?? "running", "작업 중 45분 무갱신", at);
 				else if (kind === "stale2h") set("progress", nodes.get("progress")?.status ?? "running", "2시간 무갱신", at);
-				else if (kind === "blocked") {
-					// `blocked:<n>:<reason>`; notices written before the counter existed are `blocked:<reason>`.
-					const reason = key.slice(8).replace(/^\d+:/, "");
-					const integrity = INTEGRITY_WORDS.some((word) => reason.includes(word));
-					set(integrity ? "integrity" : "build", "fail", reason.slice(0, 120), at);
-				}
+				// `blocked:<n>:<reason>`; notices written before the counter existed are `blocked:<reason>`.
+				else if (kind === "blocked") failBlock(key.slice(8).replace(/^\d+:/, ""), at);
 				continue;
 			}
 			const { fromStatus: from, toStatus: to, reason } = move;
 			if (from === "blocked" && to === "working") fixFailed(at);
+			else if (from === "working" && to === "blocked") failBlock(reason ?? "", at);
 			else if (from === "working" && to === "review") reach(at);
 			else if (from === "review" && to === "working") set("ownerReview", "fail", "리뷰 반려", at);
 			else if (to === "cancelled") set("land", "fail", "취소", at);

@@ -61,6 +61,14 @@ describe("taskFlowStatus", () => {
 		expect(n.build ?? "").not.toStartWith("fail");
 	});
 
+	test("②′ agy-limit block without a blocked: notice still fails build (r24 F2)", () => {
+		// `blockOnAgyLimit` (sweeper) writes only the transition + an `agylimit:` notice, so the flow must
+		// derive the fail from the transition itself; a later `blocked:` notice refines the same node.
+		const n = flow("blocked", { "agylimit:deadbeef": min(4) }, [["working", "blocked", "bot", "agy 한도", 4]]);
+		expect(n.build).toBe("fail agy 한도");
+		expect(n.integrity).toBeUndefined();
+	});
+
 	test("③ blocked on any other reason fails build", () => {
 		const reason = "AC-5는 제외 파일(snapshot.ts 데이터 계약)을 고쳐야만 맞출 수 있다";
 		const n = flow("blocked", { [`blocked:3:${reason}`]: min(4) }, [["working", "blocked", "bot", reason, 4]]);
@@ -190,6 +198,11 @@ describe("taskStage", () => {
 	test("blocked on an integrity reason: 무결성에서 막힘 with the reason", () => {
 		const stage = stageOf("blocked", { [`blocked:91:${LONG}`]: min(4) }, [["working", "blocked", "bot", LONG, 4]]);
 		expect(stage).toEqual({ label: "무결성에서 막힘", msg: LONG.slice(0, 120), tone: "fail" });
+	});
+
+	test("blocked by an agy limit with no blocked: notice: 구현에서 막힘 (r24 F2)", () => {
+		const stage = stageOf("blocked", { "agylimit:deadbeef": min(4) }, [["working", "blocked", "bot", "agy 한도", 4]]);
+		expect(stage).toEqual({ label: "구현에서 막힘", msg: "agy 한도", tone: "fail" });
 	});
 
 	test("two unresolved failures: the one earlier in the flow wins", () => {
