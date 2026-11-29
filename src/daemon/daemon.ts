@@ -89,6 +89,7 @@ import { sweepDeliveries } from "./delivery-sweep";
 import { discordPolicyOf } from "./discord-policy";
 import { DEFAULT_SWEEP_MS, EVENT_LOOP_WARN_MS, SweepHeartbeatWriter } from "./heartbeat";
 import { type IpcServer, startIpcServer } from "./ipc";
+import { recordReloadedConfig } from "./last-good";
 import { pidAlive } from "./lock";
 import { logHealth } from "./log-health";
 import { formatSessionMismatchNotice, formatStallNotice } from "./notices";
@@ -107,6 +108,7 @@ import {
 } from "./restart-notice";
 import { buildStatus, type DrainCounts, frozenField, openGateSummary, type StatusReport } from "./status";
 import { renderContextLine, renderStatusText } from "./status-render";
+import { threadSourcesOf } from "./thread-sources";
 
 /** Wires store, origin router, channel adapters, unix socket and timers; owns recovery on start and graceful stop. */
 export class Daemon {
@@ -287,21 +289,11 @@ export class Daemon {
 
 	/** Per platform with a thread reader: what the mailbox reads a turn's thread context through. */
 	#threadSources(): Map<ChatPlatform, ThreadSource> {
-		const timeout =
-			this.#options.threadContextTimeoutMs === undefined ? {} : { timeoutMs: this.#options.threadContextTimeoutMs };
-		const sources = new Map<ChatPlatform, ThreadSource>();
-		for (const binding of this.#options.channels) {
-			const replies = binding.readThread;
-			if (replies === undefined) continue;
-			const platform = binding.port.platform;
-			sources.set(platform, {
-				...timeout,
-				botUserId: () => this.#adapters.get(platform)?.botUserId,
-				replies,
-				mentionUser: (userId) => binding.port.mentionUser(userId),
-			});
-		}
-		return sources;
+		return threadSourcesOf(
+			this.#options.channels,
+			this.#options.threadContextTimeoutMs,
+			(platform) => this.#adapters.get(platform)?.botUserId,
+		);
 	}
 
 	get socketPath(): string {
@@ -1065,15 +1057,7 @@ export class Daemon {
 			restart_required: plan.restartRequired.join(",") || "-",
 			cli: plan.cli.join(",") || "-",
 		});
-		// Only a file the running daemon fully applies is a rollback target: restart-bound fields were never booted on.
-		if (plan.restartRequired.length > 0)
-			this.#log.info("last_good_config_skipped", {
-				reason: "restart_required",
-				fields: plan.restartRequired.join(","),
-			});
-		else if (text === undefined || readConfigText(current.homeDir) !== text)
-			this.#log.warn("last_good_config_skipped", { reason: "config_changed_during_reload" });
-		else recordLastGoodConfig(current.homeDir, (error) => this.#log.warn("last_good_config_failed", { error }), text);
+		recordReloadedConfig(plan, current.homeDir, text, this.#log);
 		return { ok: true, changed: plan.changed, restartRequired: plan.restartRequired, cli: plan.cli };
 	}
 
