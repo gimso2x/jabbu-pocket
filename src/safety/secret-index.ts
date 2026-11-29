@@ -40,7 +40,6 @@ function indexFile(path: string, index: (candidate: string) => void): void {
 	} catch {
 		return; // a missing or unreadable source simply contributes nothing; it is logged by the caller's count
 	}
-	if (text.length > MAX_FILE_BYTES) text = text.slice(0, MAX_FILE_BYTES);
 	const trimmed = text.trim();
 	if (trimmed === "") return;
 	if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
@@ -51,7 +50,9 @@ function indexFile(path: string, index: (candidate: string) => void): void {
 			// not valid JSON after all: fall through to whole-file indexing
 		}
 	}
-	index(trimmed);
+	// In 256 KiB windows with a 32-char overlap, so no byte range is ever dropped: a secret past the old cut
+	// was never indexed, and a 16-char match window straddling a cut is whole in one window.
+	for (let at = 0; at < trimmed.length; at += MAX_FILE_BYTES) index(trimmed.slice(at, at + MAX_FILE_BYTES + 32));
 }
 
 /**

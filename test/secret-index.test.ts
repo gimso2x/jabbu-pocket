@@ -118,6 +118,22 @@ describe("indexRuntimeSecrets", () => {
 		expect(redact("model exampleproxy/glm-5.3-flash")).toBe("model exampleproxy/glm-5.3-flash");
 	});
 
+	test("a guard file past 256 KiB still indexes a secret at its end", () => {
+		const secret = `tail-${TOKEN}`;
+		const guardFile = join(home, "big.txt");
+		writeFileSync(guardFile, `${"x".repeat(260 * 1024)}${secret}\n`);
+		indexEnvSecrets({ JABBU_SECRET_GUARD_FILES: guardFile });
+		expect(redact(`leak ${secret}`)).toBe(`leak ${REDACTED}`);
+	}, 30_000);
+
+	test("a JSON guard file past 256 KiB still indexes a secret at its end", () => {
+		const secret = `tail-${TOKEN}`;
+		const guardFile = join(home, "big.json");
+		writeFileSync(guardFile, JSON.stringify({ padding: "x".repeat(260 * 1024), api_key: secret }));
+		expect(indexEnvSecrets({ JABBU_SECRET_GUARD_FILES: guardFile })).toBe(1);
+		expect(redact(`leak ${secret}`)).toBe(`leak ${REDACTED}`);
+	});
+
 	test("secret-named env vars are indexed but pointer-style names are not read", () => {
 		const value = `plain-${TOKEN}`;
 		const indexed = indexRuntimeSecrets(
