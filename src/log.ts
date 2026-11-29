@@ -14,6 +14,8 @@ export interface LoggerOptions {
 	redact: Redactor;
 	/** Byte budget for one serialized line including its trailing newline. Applied after redaction. */
 	maxLineBytes?: number;
+	/** Levels below this floor are not written (default `info`); `debug` exists for a failing turn. */
+	minLevel?: LogLevel;
 }
 
 export interface Logger {
@@ -25,6 +27,7 @@ export interface Logger {
 
 const DEFAULT_MAX_LINE_BYTES = 8192;
 const TRUNCATED_SUFFIX = " truncated=1";
+const LEVEL_ORDER: LogLevel[] = ["debug", "info", "warn", "error"];
 const BARE_VALUE = /^[A-Za-z0-9_.:/@+-]+$/;
 const RESERVED_KEYS: Record<string, true> = { ts: true, level: true, event: true };
 
@@ -40,6 +43,10 @@ function formatKey(key: string): string {
 	return RESERVED_KEYS[clean] ? `f_${clean}` : clean;
 }
 
+/** Parses a level name (`JABBU_LOG_LEVEL`); unknown values read as `undefined` (the default `info` floor). */
+export function parseLogLevel(value: string | undefined): LogLevel | undefined {
+	return value === "debug" || value === "info" || value === "warn" || value === "error" ? value : undefined;
+}
 /**
  * One grep-stable line: `ts=<iso> level=<l> event=<e> key=value ...`. Every string value (an object as its JSON) is
  * redacted BEFORE escaping — escaping turns a newline into `\n`, which would split an indexed secret's fragment
@@ -54,6 +61,7 @@ export function createLogger(options: LoggerOptions): Logger {
 	};
 
 	const emit = (level: LogLevel, event: string, fields: LogFields = {}): void => {
+		if (LEVEL_ORDER.indexOf(level) < LEVEL_ORDER.indexOf(options.minLevel ?? "info")) return;
 		const ts = new Date(options.clock.now()).toISOString();
 		let line: string;
 		try {
@@ -73,10 +81,7 @@ export function createLogger(options: LoggerOptions): Logger {
 		options.sink(line);
 	};
 
-	return {
-		debug: (event, fields) => emit("debug", event, fields),
-		info: (event, fields) => emit("info", event, fields),
-		warn: (event, fields) => emit("warn", event, fields),
-		error: (event, fields) => emit("error", event, fields),
-	};
+	const logger = {} as Logger;
+	for (const level of ["debug", "info", "warn", "error"] as const) logger[level] = (e, f) => emit(level, e, f);
+	return logger;
 }

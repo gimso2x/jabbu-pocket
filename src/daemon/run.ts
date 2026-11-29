@@ -9,7 +9,7 @@ import { DiscordSocketTransport } from "../discord/socket-transport";
 import { FileFakeDiscordTransport } from "../discord/test-transport";
 import type { DiscordTransport } from "../discord/transport";
 import { bootRuntime } from "../lanes/runtime";
-import { createLogger, type Logger } from "../log";
+import { createLogger, type Logger, parseLogLevel } from "../log";
 import { AgyAccountPool } from "../omp/agy-account-pool";
 import { withOmpProfile } from "../omp/env";
 import { type AggregatingLogger, createAggregatingLogger, startServiceAlive } from "../ops/log-hygiene";
@@ -162,6 +162,7 @@ export async function runDaemon(
 		createLogger({
 			clock,
 			redact,
+			minLevel: parseLogLevel(env.JABBU_LOG_LEVEL),
 			sink: (line) => {
 				try {
 					logFile(line);
