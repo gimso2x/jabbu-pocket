@@ -111,6 +111,33 @@ describe("taskFlowStatus", () => {
 		expect(n.ownerReview).toBe("fail 리뷰 반려");
 	});
 
+	test("⑤″ review rejected then resumed: ownerReview stays failed until re-review (r24 F1)", () => {
+		// `resumeTask` writes the `review → working` transition and the `resume:` notice in one call, so at base
+		// the rejection is fixed in the same replay; the sweeper unblock path clears it the same way.
+		const rejected = flow("working", { "reached:a": min(3), "resume:1": min(6) }, [
+			["working", "review", "bot", "reached", 3],
+			["review", "working", "bot", "resume", 5],
+		]);
+		expect(rejected.ownerReview).toBe("fail 리뷰 반려");
+		const reReviewed = flow("review", { "reached:a": min(3), "resume:1": min(6), "reached:b": min(7) }, [
+			["working", "review", "bot", "reached", 3],
+			["review", "working", "bot", "resume", 5],
+			["working", "review", "bot", "reached", 7],
+		]);
+		expect(reReviewed.ownerReview).toStartWith("fixed");
+	});
+
+	test("⑤‴ review rejected then blocked and unblocked: ownerReview stays failed (r24 F1)", () => {
+		const n = flow("working", { "reached:a": min(3), "blocked:91:x": min(6) }, [
+			["working", "review", "bot", "reached", 3],
+			["review", "working", "bot", "resume", 5],
+			["working", "blocked", "bot", "x", 6],
+			["blocked", "working", "bot", "resume dispatch", 7],
+		]);
+		expect(n.ownerReview).toBe("fail 리뷰 반려");
+		expect(n.build).toBe("fixed x");
+	});
+
 	test("⑥ cancelled fails land", () => {
 		const n = flow("cancelled", {}, [["working", "cancelled", "human", "close --as cancelled", 3]]);
 		expect(n.land).toBe("fail 취소");
@@ -176,6 +203,14 @@ describe("taskStage", () => {
 	test("cancelled: 취소, off", () => {
 		const stage = stageOf("cancelled", {}, [["working", "cancelled", "human", "close --as cancelled", 3]], min(3));
 		expect(stage).toEqual({ label: "취소", msg: "", tone: "off" });
+	});
+
+	test("review rejected then resumed: 오너 리뷰에서 막힘 until re-review (r24 F1)", () => {
+		const stage = stageOf("working", { "reached:a": min(3), "resume:1": min(6) }, [
+			["working", "review", "bot", "reached", 3],
+			["review", "working", "bot", "resume", 5],
+		]);
+		expect(stage).toEqual({ label: "오너 리뷰에서 막힘", msg: "리뷰 반려", tone: "fail" });
 	});
 
 	test("review: 오너 리뷰 차례, wait", () => {
