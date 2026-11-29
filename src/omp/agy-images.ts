@@ -9,7 +9,7 @@ import { isInside } from "../safety/inside";
  * `<homeDir>/media/inbound/<message>/` and append a note line `[첨부: <path> (<mimetype>)]` to the text
  * (`src/channel/attachments.ts`). Any standalone line of that shape outside a code fence and outside a
  * `<<<quoted-…>>>` block is checked, and only a regular image file inside the inbound root is read: other
- * `media` files (bot-made briefings), quoted or recalled notes and thread-context lines never reach the model as bytes.
+ * `media` files, quoted or recalled notes and thread-context lines never reach the model as bytes.
  */
 
 /** At most this many images go with one prompt (the first ones). */

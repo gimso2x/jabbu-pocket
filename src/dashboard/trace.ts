@@ -226,7 +226,7 @@ export interface TraceWhere {
 /**
  * The dispatch times of the conversation's real turns, oldest first. Not every dispatched row starts a turn: a steer
  * (mailbox.ts `#steer`, `markDispatched` with the running turn's `opRef`) and a dialog answer (the same `opRef`) join
- * the turn already running, and an inline command (`!stop`, `!btw`, `!home`: mailbox.ts `markDispatched(…, entryCursor:
+ * the turn already running, and an inline command (`!stop`, `!home`: mailbox.ts `markDispatched(…, entryCursor:
  * null)`) or a failed dispatch (`failed:` op_ref, `entryCursor: null`) never reaches omp. Only `#dispatch`'s
  * `markDispatched(row, { opRef, entryCursor })` (driver.prompt) leaves a cursor and a fresh `op_ref`.
  */

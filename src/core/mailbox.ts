@@ -39,7 +39,7 @@ import {
 	rotateOnColdResume,
 	warnColdCache,
 } from "./mailbox-cold-resume";
-import { askBtw, commandReply, startBrief, waitingRows } from "./mailbox-commands";
+import { commandReply, waitingRows } from "./mailbox-commands";
 import { ContextMemory, type LiveViewWithContext } from "./mailbox-context";
 import { judgeTurnCost, recordDailyCost, refreshSubAgentCost } from "./mailbox-cost";
 import { toolActivityText } from "./mailbox-helpers";
@@ -55,7 +55,7 @@ import {
 	turnPeerOf,
 } from "./mailbox-notices";
 import { markOrPark, parkUncertain } from "./mailbox-park";
-import { purposeBlockOf, runPurposeCommand, setHome } from "./mailbox-purpose";
+import { purposeBlockOf, setHome } from "./mailbox-purpose";
 import {
 	beginSend,
 	parkInterruptedSends,
@@ -119,7 +119,6 @@ import {
 	MONITOR_STALL_ABORT_MS,
 	type ParsedCommand,
 	parseCommand,
-	parsePurposeCommand,
 	STALL_MS,
 	STALL_NOTIFY_COUNT,
 	STALL_NOTIFY_MS,
@@ -822,8 +821,7 @@ export class OriginMailbox {
 			log.info("drain_deferred", { origin: originKey, id: record.platformMessageId });
 			return;
 		}
-		// A `btw` with no turn to ask beside is a plain message: it stays pending and the drain starts a turn with it.
-		const viaDrain = command?.kind === "followup" || (command?.kind === "btw" && command.arg !== "" && !this.#turn);
+		const viaDrain = command?.kind === "followup";
 		if (command && !viaDrain && this.#deps.isAttached?.()) {
 			// The session is open in a terminal omp: the command waits for it like a held message (the drain runs it).
 			log.info("attached_command_deferred", { origin: originKey, id: record.platformMessageId });
@@ -886,11 +884,6 @@ export class OriginMailbox {
 			if (row?.state !== "pending") continue;
 			// A frozen bot's autonomous rows wait without blocking the owner's rows behind them.
 			if (this.#frozenHold(row)) continue;
-			const purpose = parsePurposeCommand(row.textRef);
-			if (purpose !== undefined) {
-				runPurposeCommand(this.#deps, row, purpose.arg);
-				continue;
-			}
 			if (row.peerUserId !== null) {
 				// Peer bot requests never steer a running turn or consume commands; they wait for idle like followup.
 				if (this.#turn || this.#deps.quotaHoldReason?.() !== undefined) continue;
@@ -907,14 +900,7 @@ export class OriginMailbox {
 				if (!(await this.#dispatch(row, command.arg))) break;
 				continue;
 			}
-			if (command?.kind === "btw" && command.arg !== "" && !this.#turn) {
-				// No turn to ask beside: the question itself (without the command word) starts a turn.
-				if (this.#deps.quotaHoldReason?.() !== undefined) continue;
-				if (!(await this.#dispatch(row, command.arg))) break;
-				continue;
-			}
 			if (command) {
-				if (command.kind === "btw" && command.arg !== "" && this.#deps.quotaHoldReason?.() !== undefined) continue;
 				await this.#runCommand(row, command);
 				continue;
 			}
@@ -1674,16 +1660,6 @@ export class OriginMailbox {
 				store.discard(row.platformMessageId, opRef);
 				return;
 			}
-		}
-		if (command.kind === "btw" && command.arg !== "" && this.#driver?.btw !== undefined) {
-			askBtw(this.#deps, this.#driver.btw(command.arg), row.platformMessageId, opRef, threadRef);
-			return;
-		}
-		if (command.kind === "brief") {
-			// Two chromium runs (up to 2x20s): it must not hold the serial chain, so a message that comes
-			// while the picture is drawn still starts its turn.
-			startBrief(this.#deps, row.platformMessageId, opRef, threadRef);
-			return;
 		}
 		let text: string;
 		try {

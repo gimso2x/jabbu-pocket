@@ -58,7 +58,7 @@ import {
 	threadRefOf,
 } from "../core/normalize";
 import { parseChatOrigin } from "../core/origin-key";
-import { isHomeCommand, parseCommand, parsePurposeCommand, TAKES_ARG } from "../core/types";
+import { isHomeCommand, parseCommand, TAKES_ARG } from "../core/types";
 import type { Logger } from "../log";
 import { redact } from "../redact";
 import type { DiscordAdapterOptions } from "./adapter-options";
@@ -543,8 +543,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			const editedMs = Date.parse(editedAt);
 			if (Number.isNaN(editedMs)) return drop("edit_partial");
 			if (editedMs - snowflakeTime(event.id) > EDIT_WINDOW_MS) return drop("edit_too_late");
-			if (parseCommand(content) !== undefined || parsePurposeCommand(content) !== undefined)
-				return drop("edit_command");
+			if (parseCommand(content) !== undefined) return drop("edit_command");
 			await this.#processMessage(event, [], false, undefined, editedAt);
 		});
 	}
@@ -665,10 +664,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			if (this.#core.hasInbound?.(original) !== true) return this.#drop(event, "edit_no_original");
 			// A command is never run again: an original that was one stays one, whatever it was fixed into.
 			const originalText = this.#core.inboundText?.(original);
-			if (
-				originalText !== undefined &&
-				(parseCommand(originalText) !== undefined || parsePurposeCommand(originalText) !== undefined)
-			)
+			if (originalText !== undefined && parseCommand(originalText) !== undefined)
 				return this.#drop(event, "edit_command");
 		}
 		const spot: MessageSpot = { channelId: event.channel_id, messageId: event.id };

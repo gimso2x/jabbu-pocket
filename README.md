@@ -134,7 +134,7 @@ loginctl enable-linger "$USER"   # (선택) 로그아웃·재부팅 뒤에도 �
 - **작업 결과 위키 노트** — `wikiNotes: { client, agentDir?, repos? }`(없으면 꺼짐, `jabbu-pocket reload`로 켜고 끔): `[TASK]`가 `done`이 되거나(코어 착지, `tasks close --as done` 뒤 `tasks_sync`, 데몬이 꺼진 사이 닫힌 최근 3일치는 다음 기동 때) 작업 레인이 `landed`가 되면 목표·수락기준별 결과·커밋·착지 결과를 담은 노트 1건을 위키 클라이언트 outbox(`<agentDir>/wiki-outbox/<sourceId>.json`, `client`의 `integrations/omp/omp-wiki-session-note.py --sweep`을 분리 실행)에 씁니다. worktree·브랜치가 착지로 지워지므로 내용은 착지를 시작할 때 초안으로 DB(`wiki_notes`)에 모아 둡니다. 레인·`[TASK]` 밖에서 저장소를 커밋한 채널 스레드 턴은 스레드·날짜(`timezone`)마다, DM 턴은 턴마다 노트 1건(`wiki_turn_notes` 장부)입니다 — `repos`(없으면 `taskAutoLand.repos`)에 없는 저장소의 커밋은 잡히지 않습니다. `cancelled`·`merged-not-pushed`·`discarded`·모니터 턴·커밋 없는 턴은 보내지 않고, 쓰기·sweep 실행 실패는 `wiki_note_failed` 경고만 남깁니다. jabbu가 띄우는 `[TASK]` 워커는 `OMP_WIKI_NOTE_DISABLE=1`로 세션 노트를 끕니다(일반 `jabbu_dispatch` 실행은 그대로).
 - **[워커 omp 인자](docs/guide.md#5-설정-파일-jabbuconfigjson)** — `workerOmpArgs`·`dispatchHosts.<h>.ompArgs`: `[TASK]` 워커 omp에만 `--prewalk` 같은 인자를 붙임
 - **agy 워커 시범** — `workerAgy: { model }`: `taskSpec.worker: "agy"`인 로컬 L0·L1 `[TASK]`(동시 1개, 품질 미검증). 데몬에 헤드리스 포트가 있으면 herdr 없이 데몬 Mailbox에서 agy print 모드(`-p` stream-json, 자식 하나로 여러 턴)로 돌고, 없으면 herdr `--kind agy`로 띄움(이미 herdr로 시작한 TASK는 재개해도 herdr). 세션 한정 `--settings`로 그 워크트리(와 기록 디렉터리)만 신뢰하고 `git push`·`git reset --hard`·`git clean`·`systemctl`·`jabbu`·`bun src/main.ts`·`rm -rf /` 명령과 secrets 디렉터리 `read_file`을 거부(agy 1.5.17 print 모드에서 실측, `agy acp`는 이 거부를 적용하지 않아 쓰지 않음), 새 대화의 첫 프롬프트 앞에 워커용 안전 안내를 붙임. 헤드리스 agy는 턴을 입력으로 끊을 수 없어 중단은 자식 종료이고 다음 지시는 `--conversation`으로 같은 대화를 이어 받음(대화를 못 찾으면 새 대화로 시작해 안내를 다시 붙임), 로그는 자식마다 `~/.gemini/antigravity-cli/log/cli-task-<에이전트>-*.log`에 따로 남고 진행 조회는 마지막 답(`agy-last-answer.txt`)을 읽음. 조건 밖이거나 herdr·헤드리스 포트가 다 없으면 omp 등급 워커로 뜨고 답에 이유 한 줄. 한도에 걸리면(herdr는 화면의 `RESOURCE_EXHAUSTED`·`quota`·`rate limit`, 헤드리스는 턴 오류 `agy rate limited (429)`) 그 TASK를 blocked로 두고 `agy 한도` 카드를 한 번 올린 뒤 독촉을 멈춤(재개하면 풀림)
-- **[비용 상한](docs/guide.md#5-설정-파일-jabbuconfigjson)** — `costCap`: 턴·하루 상한은 알리기만 하고(턴은 상한의 3배에서만 중단), `!budget`으로 확인
+- **[비용 상한](docs/guide.md#5-설정-파일-jabbuconfigjson)** — `costCap`: 턴·하루 상한은 알리기만 하고(턴은 상한의 3배에서만 중단), 현황판 비용 카드에서 확인
 - **[프로바이더별 쿼터 게이트](docs/guide.md#5-설정-파일-jabbuconfigjson)** — `quotaGate`: `omp usage --json`으로 기준치 이상인 프로바이더의 새 레인·`[TASK]` 시작을 보류(`mode: "warn"`이면 경보·기록 전용). 공급자 한도 오류로 보류된 대기열도 실제 여유 회복이 확인되면 자동 해제하고, `jabbu-pocket quota status|lift|clear`나 `!usage-reset`으로 수동 제어
 - **[Discord `#ops` 상태 패널·부하 경보](docs/guide.md#5-설정-파일-jabbuconfigjson)** — `opsPanel`: 지정 채널에 상태 임베드를 핀으로 고정·제자리 갱신하고, 호스트 CPU·메모리·cgroup 사용률이 지속 임계치를 넘으면 경보를 올렸다가 히스테리시스 회복 시 같은 메시지를 `resolved`로 갱신
 
@@ -181,11 +181,10 @@ Discord에서 오너 한 명의 DM·서버 채널 대화를 받습니다. 대화
 | --- | --- |
 | 아무 메시지 | omp에게 일을 시킵니다. 작업 중이면 진행 중인 턴에 끼워 넣습니다 |
 | `!followup <메시지>` | 끼워 넣지 않고 지금 작업이 끝난 뒤 이어서 보냅니다 |
-| `!btw <질문>` | 진행 중인 작업에 끼워 넣지 않고 그 질문에만 바로 답합니다(`💬 곁질문:` 답이 따로 옴, 작업 중이 아니면 일반 메시지로 처리, 슬래시 명령으로는 등록하지 않음) |
 | `!model` · `!thinking` · `!fast` | 대화방별 모델·thinking·fast 설정을 보거나 바꿉니다(인자 없이 보내면 SelectMenu 피커 표시) |
-| `!status` · `!brief` (`!브리핑`) | 대화 컨텍스트·장부·게이트 요약을 보거나, 현재 상태를 한 장 PNG 브리핑으로 받습니다 |
+| `!status` | 대화 컨텍스트·장부·게이트 요약을 봅니다 |
 | `!usage` · `!usage-reset` | 세션 사용량·비용을 보거나, 프로바이더 쿼터 보류·계정 차단을 해제합니다(인자 없이 보내면 SelectMenu 피커 표시) |
-| `!home` · `!용도` | 데몬 알림을 받을 기본 대화를 지정하거나, 채널·스레드의 참고 용도 메모를 설정합니다 |
+| `!home` | 데몬 알림을 받을 기본 대화를 지정합니다 |
 | `!new` | 진행 중인 턴을 멈추고 새 대화를 시작합니다 |
 | `!queue` | 진행 중인 작업과 대기열을 봅니다 |
 | `!stop` | 진행 중인 턴과 같은 대화방의 대기 메시지만 멈추고 세션은 그대로 둡니다 |

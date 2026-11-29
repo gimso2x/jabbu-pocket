@@ -12,10 +12,9 @@ import { TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { OriginRouter, sessionDirFor } from "../core/origin";
 import { type ChatPlatform, parseChatOrigin, REMOVED_PLATFORM_PREFIXES } from "../core/origin-key";
 import { COMMAND_OP_REF, type MailboxClock } from "../core/types";
-import { snapshotReader } from "../dashboard/snapshot-assembly";
 import { escapeDiscordMarkdown } from "../discord/format";
 import { createDispatchAudit, installProcessAudit } from "../dispatch/audit";
-import { realProcessRunner, setLocalHerdrBin } from "../dispatch/omp";
+import { setLocalHerdrBin } from "../dispatch/omp";
 import { boardNoticeFor } from "../lanes/board";
 import { createLaneLander, type LandLane } from "../lanes/land";
 import { LaneManager } from "../lanes/manager";
@@ -39,7 +38,6 @@ import {
 } from "../ops/apply";
 import { readStamp } from "../ops/backup";
 import { formatCacheMissNotice, formatColdCacheNotice } from "../ops/cache-monitor";
-import { type DailyBudgetState, dailyBudgetState, ledgerDay, renderBudget } from "../ops/cost-cap";
 import { createFreezeProbe, type FreezeState } from "../ops/freeze";
 import { gateOptionsFromConfig } from "../ops/gates";
 import { HERDR_HEALTH_CHECK_MS, type HerdrHealthProbe } from "../ops/herdr-health";
@@ -63,7 +61,6 @@ import { notifyWebOwnerTurn } from "../web/notify";
 import { turnNoteRepos, WikiNotes } from "../wiki/notes";
 import { type BootBackupHandle, startBootBackup } from "./boot-backup";
 import { readBotUsageSummary } from "./bot-driver";
-import { uploadBriefing } from "./briefing-upload";
 import { DIALOG_AMBIGUOUS_NOTICE, MEDIA_SWEEP_INTERVAL_MS, STOP_DRAIN_MS, WIKI_FLUSH_MS } from "./daemon-constants";
 import {
 	adapterOfThread,
@@ -467,8 +464,6 @@ export class Daemon {
 					? undefined
 					: boardNoticeFor(store, originKey),
 			costCap: () => this.#options.config.costCap,
-			budgetProvider: () => this.#budgetCommand(),
-			briefingProvider: (originKey, threadRef, isDiscarded) => this.#brief(originKey, threadRef, isDiscarded),
 			restartProvider: (originKey, threadRef) => restart.request(originKey, threadRef),
 			usageResetProvider: (arg) => this.#quota.resetUsage(arg),
 			commandPicker: (info) => this.#picker.open(info),
@@ -817,7 +812,6 @@ export class Daemon {
 				?.expireStale()
 				.catch((error: unknown) => this.#log.warn("approval_expire_failed", { error: String(error) }));
 			await run("media_sweep", () => this.#sweepMedia());
-			await run("review_skills", () => this.#review.maybeReviewSkills());
 			await run("review_candidates", () => this.#review.maybeProposeCandidates());
 			await run("beat", () => this.#beat());
 		} catch (error) {
@@ -872,16 +866,6 @@ export class Daemon {
 		}
 	}
 
-	/** The day's cost state (ledger total, ceiling), read on every `!budget` so a reload or midnight needs no restart; none before the store. */
-	#dailyBudget(now = this.#clock.now()): DailyBudgetState | undefined {
-		if (this.#store === undefined) return undefined;
-		return dailyBudgetState({
-			store: this.#store,
-			day: ledgerDay(now, this.#options.config.timezone),
-			cap: this.#options.config.costCap?.dailyUsd,
-		});
-	}
-
 	/** Peer silence alerts, from the first sweep after the startup recovery. */
 	#sweepPeerSilence(): void {
 		if (!this.#peerSilenceArmed) return;
@@ -889,51 +873,6 @@ export class Daemon {
 		if (alerts === 0) return;
 		this.#log.info("peer_silence_alerted", { count: alerts });
 		this.#nudgePump();
-	}
-
-	/**
-	 * `!brief`: the status the page shows, as one PNG uploaded to the asking thread — no model call. Assembled like the
-	 * dashboard CLI's snapshot, except the daemon answers its own `status` op and no herdr board is started here.
-	 */
-	async #brief(originKey: string, threadRef: string, isDiscarded?: () => boolean): Promise<void> {
-		if (this.#store === undefined) throw new Error("장부가 아직 열리지 않았습니다");
-		const config = this.#options.config;
-		const route = this.#channels.forThreadRef(threadRef);
-		if (route === undefined) throw new Error("이 대화의 채널을 찾지 못했습니다");
-		const now = this.#clock.now();
-		// The daemon's own line to itself: the same shape the socket returns, so the snapshot sections read the same.
-		const snapshot = await snapshotReader({
-			homeDir: config.homeDir,
-			config,
-			now: () => this.#clock.now(),
-			callDaemon: async () => ({ ok: true, status: this.status() }),
-			// The snapshot's own herdr/ssh/git calls always use the real runner: `briefingRun` is the capture seam only.
-			run: realProcessRunner,
-		})();
-		await uploadBriefing({
-			config,
-			snapshot,
-			route,
-			now,
-			originKey,
-			isDiscarded,
-			log: this.#log,
-			run: this.#options.briefingRun,
-		});
-	}
-
-	/** `!budget`: today's totals, top origins and both ceilings. The ceilings only warn; nothing is stopped by them. */
-	async #budgetCommand(): Promise<string> {
-		// `#dailyBudget` is undefined exactly when the store is not open yet, so no separate store check.
-		const state = this.#dailyBudget();
-		if (state === undefined) return "비용 장부가 아직 열리지 않았습니다.";
-		return renderBudget({
-			day: state.day,
-			total: state.cost,
-			top: this.#store?.topDailyOrigins(state.day, 3) ?? [],
-			turnCap: this.#options.config.costCap?.turnUsd,
-			dailyCap: state.cap,
-		});
 	}
 
 	/** Once a minute, in the background: the wiki notes of conversation turns whose day (or turn) is over. */
