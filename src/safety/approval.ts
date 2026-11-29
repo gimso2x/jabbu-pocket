@@ -9,6 +9,7 @@ import { ownerTurnInfo, type WebOwnerTurnInfo } from "../web/notify";
 import { type AnswerLedgerContext, answerSeen, recordAnswer } from "./answer-ledger";
 import { deadlineNote, mirrorNote } from "./approval-notes";
 import type { ChoiceCard, ChoiceCardHandle, ChoicePending, ChoiceResult, ChoiceSource } from "./choice-types";
+import { OwnerClicks } from "./owner-clicks";
 
 export type ApprovalDecision = "approve" | "deny";
 export type ApprovalOutcome = "approved" | "denied" | "timeout";
@@ -321,6 +322,8 @@ export class ApprovalBroker {
 	readonly #heldInput = new Map<string, { text: string; opRef: string | undefined; at: number }>();
 	/** Requests withdrawn by `cancelForRestart`: their final card keeps the restart text, not the abort/timeout one. */
 	readonly #cut = new Set<string>();
+	/** The `ask` labels the owner confirmed, the evidence the onboarding tool takes. */
+	readonly ownerClicks = new OwnerClicks(() => this.#clock.now());
 	#escalation: EscalationChannels = {};
 
 	constructor(options: ApprovalBrokerOptions) {

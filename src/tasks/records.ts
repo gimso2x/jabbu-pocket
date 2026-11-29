@@ -47,6 +47,8 @@ export const TASK_DOC_NAMES = ["context.md", "spec.md", "PROGRESS.md", "outcome.
 export const RECORDS_COMMIT_INTERVAL_MS = 30 * 60_000;
 /** Attempts the sweep's records ticker remembers, at most (closed tasks never visit it again). */
 const RECORDS_TICKER_MAX_TRACKED = 500;
+/** A closed task's final records commit is retried this long after it closed (the sweep never visits a closed task). */
+export const RECORDS_CLOSE_RETRY_MS = 24 * 60 * 60_000;
 /** `index.lock` held by somebody else (the owner committing a spec in the same checkout): tries before giving up. */
 const LOCK_TRIES = 3;
 
@@ -198,9 +200,33 @@ export const taskHostOf = (
 	host: string | null,
 ) => resolveTaskHost(host, config.dispatchHosts, { recordsRepo: config.recordsRepo });
 
-/** `recordStatus` with the ops and `recordsRepo` of a config: the last commit of a closed task (`closeTaskAgent`). */
-export const recordWithConfig = (config: Parameters<typeof taskHostOf>[0], row: TaskRow) =>
-	recordStatus(row, taskHostOf(config, row.host), config.recordsRepo);
+/**
+ * Retries the final records commit of tasks closed (`done`/`cancelled`) in the last `RECORDS_CLOSE_RETRY_MS` (the
+ * sweep never visits them: they are not `listActive`). A failed commit is only a missed retry: the next sweep tries
+ * again until it lands.
+ */
+export async function recordClosedTasks(
+	ledger: { listClosedSince(since: number): TaskRow[] },
+	record: (row: TaskRow) => Promise<void>,
+	now: number,
+): Promise<void> {
+	for (const row of ledger.listClosedSince(now - RECORDS_CLOSE_RETRY_MS)) await record(row);
+}
+
+/**
+ * `recordStatus` with the ops and `recordsRepo` of a config: the last commit of a closed task (`closeTaskAgent`). A
+ * failed or skipped commit is warned here: the sweep never visits a closed task, so nobody else would see it.
+ */
+export const recordWithConfig = async (
+	config: Parameters<typeof taskHostOf>[0],
+	row: TaskRow,
+	log: { warn(event: string, fields?: Record<string, unknown>): void },
+) => {
+	const result = await recordStatus(row, taskHostOf(config, row.host), config.recordsRepo);
+	if (result !== undefined && (result.state === "failed" || result.state === "skipped"))
+		log.warn("records_commit_failed", { task: row.taskId, ...result });
+	return result;
+};
 
 /**
  * One records commit of a records-mode task as it is now (`docs(task): <id> <status> 기록`); `undefined` outside records
@@ -224,9 +250,10 @@ export async function recordStatus(
 /**
  * Undoes the records of a task whose start failed (records mode only; the worktree's own copy goes with the worktree):
  * the documents (the remote copy too) are removed, and when they were already committed, a commit removing them follows
- * (history is never rewritten). Whether a removal commit is needed is asked of the repo, not of the caller's `committed`
- * flag: the sweep ticker can commit the same directory first, so a flag from `writeTaskDocs` alone would leave the
- * checkout dirty — committed history with the files missing from the working tree.
+ * (history is never rewritten). Best-effort per side: a failed remote removal still attempts the local removal and
+ * the removal commit, and warns which side survived instead of aborting the whole rollback. Whether a removal commit
+ * is needed is asked of the repo, not of the caller's `committed` flag: the sweep ticker can commit the same directory
+ * first, so a flag from `writeTaskDocs` alone would leave the checkout dirty — committed history with the files gone.
  */
 export async function rollbackRecords(
 	row: Pick<TaskRow, "taskId" | "docsDir" | "worktree">,
@@ -234,10 +261,27 @@ export async function rollbackRecords(
 	recordsRepo: string | undefined,
 	committed: boolean,
 	git: GitRunner = defaultGit,
+	log: { warn(event: string, fields?: Record<string, unknown>): void } = { warn: () => {} },
 ): Promise<RecordsCommit | undefined> {
 	if (recordsRepo === undefined || insideWorktree(row)) return undefined;
-	await ops.removeRecords(row.docsDir);
-	rmSync(docsDirUnder(recordsRepo, row.taskId), { recursive: true, force: true });
+	try {
+		await ops.removeRecords(row.docsDir);
+	} catch (error) {
+		log.warn("records_rollback_failed", {
+			task: row.taskId,
+			side: "remote",
+			error: error instanceof Error ? error.message : String(error),
+		});
+	}
+	try {
+		rmSync(docsDirUnder(recordsRepo, row.taskId), { recursive: true, force: true });
+	} catch (error) {
+		log.warn("records_rollback_failed", {
+			task: row.taskId,
+			side: "local",
+			error: error instanceof Error ? error.message : String(error),
+		});
+	}
 	if (!committed) {
 		const tracked = await git(["-C", recordsRepo, "ls-files", "--", `docs/tasks/${row.taskId}`]);
 		if (tracked.code !== 0 || tracked.stdout.trim() === "") return undefined;
