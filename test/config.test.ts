@@ -285,6 +285,10 @@ describe("loadConfig", () => {
 		["lanes.land./r.remote", baseConfig({ lanes: { land: { "/r": { mode: "pr", remote: "-x" } } } })],
 		["lanes.land./r.ciGraceMs", baseConfig({ lanes: { land: { "/r": { mode: "pr", ciGraceMs: 0 } } } })],
 		["lanes.land./r.ciTimeoutMs", baseConfig({ lanes: { land: { "/r": { mode: "pr", ciTimeoutMs: "1h" } } } })],
+		[
+			"lanes.land./r.ciGraceMs",
+			baseConfig({ lanes: { land: { "/r": { mode: "pr", ciGraceMs: 7200000, ciTimeoutMs: 3600000 } } } }),
+		],
 		["lanes.land./r.requiredChecks", baseConfig({ lanes: { land: { "/r": { mode: "pr", requiredChecks: [""] } } } })],
 	])("invalid field %s is reported by name", (field, cfg) => {
 		writeConfig(cfg);
@@ -382,6 +386,11 @@ describe("loadConfig", () => {
 				"/work/c": { mode: "ff" },
 			},
 		});
+	});
+
+	test("lanes.land ciGraceMs equal to ciTimeoutMs loads (no inversion: both hold at the same wait)", () => {
+		writeConfig(baseConfig({ lanes: { land: { "/r": { mode: "pr", ciGraceMs: 3600000, ciTimeoutMs: 3600000 } } } }));
+		expect(loadConfig(home).lanes?.land?.["/r"]).toEqual({ mode: "pr", ciGraceMs: 3600000, ciTimeoutMs: 3600000 });
 	});
 
 	test("two lanes.land keys that collide after the trailing-slash strip are rejected", () => {
