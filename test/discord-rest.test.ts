@@ -164,6 +164,88 @@ describe("DiscordRest", () => {
 		expect(JSON.parse(server.seen[4]?.body ?? "")).toEqual({ name: "질문", auto_archive_duration: 1440 });
 	});
 
+	test("a later 429 on the same route does not shorten the block a longer one already set", async () => {
+		const waits: Array<(res: Response) => void> = [];
+		let wire = 0;
+		const fetchImpl = (() => {
+			wire++;
+			return new Promise<Response>((resolve) => waits.push(resolve));
+		}) as unknown as typeof fetch;
+		let now = 1_000;
+		const client = new DiscordRest({ token: TOKEN, baseUrl: "http://discord.invalid", fetchImpl, now: () => now });
+		const first = caught(client.createMessage({ channelId: CHANNEL, content: "a" }));
+		const second = caught(client.createMessage({ channelId: CHANNEL, content: "b" }));
+		await Promise.resolve();
+		expect(wire).toBe(2);
+		waits[0]?.(Response.json({ retry_after: 60 }, { status: 429 }));
+		await first;
+		waits[1]?.(Response.json({ retry_after: 1 }, { status: 429 }));
+		await second;
+		expect(client.blockedUntil()).toBe(61_000);
+		now = 31_000;
+		const third = await caught(client.createMessage({ channelId: CHANNEL, content: "c" }));
+		expect(third).toBeInstanceOf(DiscordRateLimitedError);
+		expect((third as DiscordRateLimitedError).retryAfterMs).toBe(30_000);
+		expect(wire).toBe(2);
+	});
+
+	test("a remaining=0 success that arrives after a longer 429 does not shorten the block, in either order", async () => {
+		const spent = () =>
+			Response.json({ id: "9" }, { headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset-after": "1" } });
+		for (const successFirst of [false, true]) {
+			const waits: Array<(res: Response) => void> = [];
+			const fetchImpl = (() => new Promise<Response>((resolve) => waits.push(resolve))) as unknown as typeof fetch;
+			const client = new DiscordRest({ token: TOKEN, baseUrl: "http://discord.invalid", fetchImpl, now: () => 1_000 });
+			const limited = caught(client.createMessage({ channelId: CHANNEL, content: "a" }));
+			const ok = client.createMessage({ channelId: CHANNEL, content: "b" });
+			await Promise.resolve();
+			const answers = [
+				() => waits[0]?.(Response.json({ retry_after: 30 }, { status: 429 })),
+				() => waits[1]?.(spent()),
+			];
+			for (const answer of successFirst ? answers.reverse() : answers) {
+				answer();
+				await Promise.resolve();
+			}
+			await Promise.all([limited, ok]);
+			expect(client.blockedUntil()).toBe(31_000);
+		}
+	});
+
+	test("keeping a longer block leaves other route keys, and a 429 on another route, on their own deadlines", async () => {
+		const waits: Array<(res: Response) => void> = [];
+		const fetchImpl = (() => new Promise<Response>((resolve) => waits.push(resolve))) as unknown as typeof fetch;
+		const client = new DiscordRest({ token: TOKEN, baseUrl: "http://discord.invalid", fetchImpl, now: () => 1_000 });
+		const calls = [
+			caught(client.createMessage({ channelId: CHANNEL, content: "a" })),
+			caught(client.createMessage({ channelId: CHANNEL, content: "b" })),
+			caught(client.editMessage({ channelId: CHANNEL, messageId: "5", content: "c" })),
+		];
+		await Promise.resolve();
+		waits[0]?.(Response.json({ retry_after: 60 }, { status: 429 }));
+		waits[1]?.(Response.json({ retry_after: 1 }, { status: 429 }));
+		waits[2]?.(Response.json({ retry_after: 2 }, { status: 429 }));
+		await Promise.all(calls);
+		const post = await caught(client.createMessage({ channelId: CHANNEL, content: "d" }));
+		const edit = await caught(client.editMessage({ channelId: CHANNEL, messageId: "5", content: "e" }));
+		expect((post as DiscordRateLimitedError).retryAfterMs).toBe(60_000);
+		expect((edit as DiscordRateLimitedError).retryAfterMs).toBe(2_000);
+	});
+
+	test("a later global 429 does not shorten a longer global block", async () => {
+		const waits: Array<(res: Response) => void> = [];
+		const fetchImpl = (() => new Promise<Response>((resolve) => waits.push(resolve))) as unknown as typeof fetch;
+		const client = new DiscordRest({ token: TOKEN, baseUrl: "http://discord.invalid", fetchImpl, now: () => 1_000 });
+		const first = caught(client.createMessage({ channelId: CHANNEL, content: "a" }));
+		const second = caught(client.createMessage({ channelId: "222222222222222222", content: "b" }));
+		await Promise.resolve();
+		waits[0]?.(Response.json({ retry_after: 30, global: true }, { status: 429 }));
+		await first;
+		waits[1]?.(Response.json({ retry_after: 2, global: true }, { status: 429 }));
+		await second;
+		expect(client.blockedUntil()).toBe(31_000);
+	});
+
 	test("a success response that arrives after a 429 does not lift the block", async () => {
 		let release: (res: Response) => void = () => {};
 		const slow = new Promise<Response>((resolve) => {
