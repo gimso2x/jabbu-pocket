@@ -482,6 +482,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		this.#account = picked.account;
 		this.#entries = [];
 		this.#tools.clear();
+		this.#toolKeepalive.clear(); // a cut turn's open tool must not keep ticking on the new child
 		this.#configOptions = [];
 		this.#context = undefined;
 		this.#contextBlindWarned = false;
@@ -768,6 +769,10 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		log?.warn("agy.acp.trajectory_reset", { origin, sessionId: this.#sessionId });
 		this.#dropSession(false);
 		this.#resumedCurrent = false;
+		// Same child, new session: the lost session's open tools can never complete, and their keepalive
+		// entries must not fire in the reopened turn.
+		this.#toolKeepalive.clear();
+		this.#tools.clear();
 		try {
 			await this.#openConversation(client, undefined);
 		} catch (cause) {
