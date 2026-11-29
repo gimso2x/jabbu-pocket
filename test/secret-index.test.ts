@@ -181,3 +181,26 @@ describe("indexRuntimeSecrets", () => {
 		expect(redact("model glm-5.3-flash")).toBe("model glm-5.3-flash");
 	});
 });
+
+describe("indexEnvSecrets: bare _KEY names (r24 safety F3)", () => {
+	test("OPENAI_KEY / ANTHROPIC_KEY / GITHUB_KEY are indexed, KEYBOARD / MONKEY / TURKEY are not", () => {
+		const openai = `openai-${TOKEN}`;
+		const anthropic = `anthropic-${TOKEN_REVERSED}`;
+		const github = `github-${TOKEN}`;
+		// Shares no 16-char window with any value above, so it masks only if its own name was indexed.
+		const keyboard = `keyboard-${["QqWwEeRrTtYyUuIi", "OoPpAaSsDdFfGgHh"].join("")}`;
+		const indexed = indexEnvSecrets({
+			OPENAI_KEY: openai,
+			ANTHROPIC_KEY: anthropic,
+			GITHUB_KEY: github,
+			KEYBOARD: keyboard,
+			MONKEY: keyboard,
+			TURKEY: keyboard,
+		});
+		expect(indexed).toBe(3);
+		expect(redact(`o ${openai}`)).toBe(`o ${REDACTED}`);
+		expect(redact(`a ${anthropic}`)).toBe(`a ${REDACTED}`);
+		expect(redact(`g ${github}`)).toBe(`g ${REDACTED}`);
+		expect(redact(`k ${keyboard}`)).toBe(`k ${keyboard}`);
+	});
+});
