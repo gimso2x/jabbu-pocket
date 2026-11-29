@@ -153,7 +153,9 @@ export class PrWatchRunner {
 	/** One pr-watch line into the lane thread; false when the post failed (logged, and the pass keeps its cursor). */
 	async #post(lane: LaneRow, text: string): Promise<boolean> {
 		const route = this.#ctx.deps.channels.forThreadRef(lane.threadRef);
-		if (route === undefined) return true;
+		// No route (the lane's channel is unregistered) is not delivered: keep the cursor so the next pass retries
+		// once the channel is back, as `#postReservation` does — returning true here would lose the news for good.
+		if (route === undefined) return false;
 		try {
 			await route.port.post(route.target, { text });
 			return true;
