@@ -789,11 +789,12 @@ export class DiscordAdapter implements ChannelAdapter {
 		const { conversationId, dm, botUserId } = place;
 		const origin = !dm && place.threadId === undefined ? this.#inline.originOf(conversationId, event.id) : undefined;
 		if (origin === undefined && !dm && place.threadId === undefined) return this.#drop(event, "edit_no_thread");
+		const files = event.attachments ?? [];
 		const gate = normalizeInbound({
 			userId: event.author.id,
 			botUserId,
 			ownerUserId: this.#owner,
-			text,
+			text: files.length > 0 && text.trim() === "" ? "[file]" : text,
 			quoted: [],
 			channel: conversationId,
 			ts: event.id,
@@ -802,11 +803,14 @@ export class DiscordAdapter implements ChannelAdapter {
 			platform: "discord",
 		});
 		if (!gate.accept) return this.#drop(event, gate.reason);
+		// An edit that adds (or replaces) a file fetches it like the original did; the download is
+		// idempotent (same `<message id>` dir, existing files skipped), so an unchanged file costs nothing.
+		const notes = files.length === 0 ? [] : await this.#collectAttachments(event, files);
 		const recorded = {
 			...gate.inbound,
 			originKey: origin ?? gate.inbound.originKey,
 			platformMessageId: `${gate.inbound.platformMessageId}#edit:${editedAt}`,
-			text: `${EDIT_MARKER}\n${gate.inbound.text}`,
+			text: `${EDIT_MARKER}\n${gate.inbound.text}${notes.length === 0 ? "" : `\n${notes.join("\n")}`}`,
 		};
 		return recordInbound(this.#core, this.#log, recorded, (thread, showStatus, originKey) =>
 			this.#beginStatus(recorded.threadRef, thread.channel, thread.threadTs, spot, originKey, {
