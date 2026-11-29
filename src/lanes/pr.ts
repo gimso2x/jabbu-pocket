@@ -365,10 +365,13 @@ async function relationTo(
 	input: { worktree: string; remote: string; pr: OpenPr; sha: string; signal: AbortSignal },
 ): Promise<"contains" | "behind" | "diverged" | "unknown"> {
 	const run = { cwd: input.worktree, signal: input.signal };
-	await tools.git(
+	const fetched = await tools.git(
 		["fetch", "--no-tags", "--no-write-fetch-head", input.remote, `refs/heads/${input.pr.headRefName}`],
 		run,
 	);
+	// A failed fetch leaves stale objects behind: the head's state is unknown, not "contains" — the doc comment's
+	// `unknown` ("the head could not be fetched") is the safe answer, and the push itself is fast-forward-only.
+	if (fetched.code !== 0) return "unknown";
 	const oid = input.pr.headRefOid;
 	if (!/^[0-9a-f]{40}$/.test(oid)) return "unknown";
 	if ((await tools.git(["cat-file", "-e", `${oid}^{commit}`], run)).code !== 0) return "unknown";
