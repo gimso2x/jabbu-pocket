@@ -754,6 +754,33 @@ describe("landLane: push policy, refusal, serial landings, resume (AC-4)", () =>
 		h.close();
 	});
 
+	test("a push to a live checkout origin with a permissive receive config: refused before the merge, nothing moves", async () => {
+		const repo = makeRepo(repos);
+		const live = makeRepo(repos);
+		const base = baseOf(repo);
+		// `live` is a checked-out repository, not a bare one. This VM's git wrapper strips `receive.denyCurrentBranch`
+		// from a repo's config on any git run, so the permissive value is stubbed at the read instead of set for real.
+		git(repo, "remote", "add", "origin", live);
+		const rec = recordingGit(async (args, run) =>
+			args.includes("receive.denyCurrentBranch") ? { code: 0, stdout: "ignore\n", stderr: "" } : run(),
+		);
+		const h = laneHarness(home.dir, {
+			land: realLander(rec.git),
+			autoLandPolicy: () => ({ repos: [repo], maxRisk: "L2" }),
+		});
+		const { lane } = await closeLane(h, repo);
+		const beforeLocal = headOf(repo, `refs/heads/${base}`);
+		const beforeLive = headOf(live, `refs/heads/${base}`);
+
+		// The auto-merge at the claim is refused before anything merges.
+		expect(requireLane(h, lane.name).meta.land?.state).toBe("blocked");
+		expect(requireLane(h, lane.name).meta.land?.reason).toContain("비베어");
+		expect(headOf(repo, `refs/heads/${base}`)).toBe(beforeLocal);
+		expect(headOf(live, `refs/heads/${base}`)).toBe(beforeLive);
+		expect(existsSync(lane.meta.worktree ?? "")).toBe(true);
+		h.close();
+	});
+
 	test("a refused push: merged locally, state merged-not-pushed with the reason, the remote unchanged", async () => {
 		const { repo, bare, base } = repoWithOrigin();
 		const h = laneHarness(home.dir);

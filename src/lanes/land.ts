@@ -3,7 +3,7 @@ import { type CrashPoint, crashHook } from "../daemon/crash";
 import { type AutoLandPolicy, checkBlockers, type LaneReviewConfident } from "../tasks/auto-land-policy";
 import { TASK_RISKS, type TaskRisk } from "../tasks/docs";
 import { keptIgnoredNote } from "../tasks/host-sync";
-import { claimCoveredByTip, hiddenChanges, hiddenResetNote } from "./hidden-changes";
+import { claimCoveredByTip, hiddenChanges, hiddenResetNote, liveCheckoutRefusal } from "./hidden-changes";
 import { formatConfidence, REVIEW_OVERLAY_YAML } from "./review";
 import { currentRuntime, gateChangedOf, overlayHash, receiptStale } from "./runtime";
 import {
@@ -19,9 +19,8 @@ import { defaultGit, type GitResult, type GitRunner, gitRunner } from "./verify"
 import { DEFAULT_LANE_RISK } from "./worktree";
 
 /**
- * Landing a closed work lane: fixed-sha fast-forward of the base branch, one push, then the lane's worktree and branch
- * go. The core does it with git itself (no model in between); a base branch that moved ahead comes back as `not-ff`.
- * Every step can be repeated: a landing cut off anywhere is run again from the top and never merges or pushes twice.
+ * Landing a closed work lane: fixed-sha fast-forward of the base branch, one push, then worktree and branch go; the core
+ * does it with git itself and returns `not-ff` for a moved base. A landing cut off anywhere runs again from the top.
  */
 
 const PUSH_TIMEOUT_MS = 120_000; // a push to a remote may take far longer than a local query
@@ -205,6 +204,8 @@ export async function landLane(request: LandRequest, deps: LanderDeps, hooks: La
 	const base = await git(["-C", repo, "rev-parse", "--verify", "-q", `${baseRef}^{commit}`]);
 	if (base.code !== 0) return blocked(`기준 브랜치 ${baseBranch}가 ${repo}에 없습니다`);
 	const oldSha = base.stdout.trim();
+	const live = request.push ? await liveCheckoutRefusal(git, repo) : undefined;
+	if (live !== undefined) return blocked(live);
 
 	// The cleanup force-deletes the lane branch: commits made on it after the claim would be lost with it.
 	const tip = await git(["-C", repo, "rev-parse", "--verify", "--quiet", `refs/heads/${request.branch}^{commit}`]);
@@ -465,8 +466,7 @@ export async function pushedOutside(
 	if ((await run(["rev-parse", "--verify", "-q", `${origin}^{commit}`], [0, 1])).code !== 0) return false;
 	if ((await run(["cat-file", "-e", `${input.sha}^{commit}`], [0, 1, 128])).code !== 0) return false;
 	if ((await run(["merge-base", "--is-ancestor", input.sha, origin], [0, 1])).code === 0) return true;
-	// Only the claim's own line counts: an unpushed ancestor must not veto a claim that is there by an equal patch.
-	// A merge claim has no cherry line (no patch of its own) — it stays not-pushed here.
+	// Only the claim's own line counts (a merge claim has no cherry line): an unpushed ancestor cannot veto an equal patch.
 	const cherry = (await run(["cherry", origin, input.sha])).stdout.split("\n");
 	return cherry.some((line) => line.slice(2) === input.sha && line.startsWith("-"));
 }
