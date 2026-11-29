@@ -380,9 +380,9 @@ async function relationTo(
 	return "diverged";
 }
 
-/** `gh pr list` of open PRs on `repo`, filtered by author or head branch. */
+/** `gh pr list` of open PRs: 100 rows, since gh's default 30 drops the oldest open PRs first. */
 function prListArgs(repo: string, filter: string[]): string[] {
-	return ["pr", "list", "--repo", repo, ...filter, "--state", "open", "--json", PR_FIELDS];
+	return ["pr", "list", "--repo", repo, ...filter, "--state", "open", "--limit", "100", "--json", PR_FIELDS];
 }
 
 /**

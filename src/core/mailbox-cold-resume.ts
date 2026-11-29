@@ -54,7 +54,10 @@ export function formatColdResumeNotice(info: { prefixTokens: number }): string {
 	return `-# 오래 쉰 대화라 새 세션으로 이어 갑니다(이전 문맥 ${Math.round(info.prefixTokens / 1000)}k)`;
 }
 
-/** The last assistant call of a session file as a cache baseline; throws when the file cannot be read. */
+/**
+ * The last assistant call of a session file that reports cache use as a cache baseline; throws when the file cannot be
+ * read. An aborted record or one with no usage or zero tokens says nothing about the cache: the call before it counts.
+ */
 function sessionBaseline(file: string): CacheBaseline | undefined {
 	const lines = readFileSync(file, "utf8").split("\n");
 	for (let i = lines.length - 1; i >= 0; i--) {
@@ -68,10 +71,10 @@ function sessionBaseline(file: string): CacheBaseline | undefined {
 		const stamp = entry.timestamp;
 		const at = typeof stamp === "string" ? Date.parse(stamp) : typeof stamp === "number" ? stamp : Number.NaN;
 		const call = Number.isNaN(at) ? undefined : cacheCallOf(entry.message, at);
-		if (call === undefined) return undefined;
+		if (call === undefined) continue;
 		const monitor = new CacheMonitor();
 		monitor.seed(call);
-		return monitor.baseline;
+		if (monitor.baseline !== undefined) return monitor.baseline;
 	}
 	return undefined;
 }
