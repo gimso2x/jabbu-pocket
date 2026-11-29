@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises";
 import { basename } from "node:path";
-import { readCappedResponseText } from "./response-body";
+import { parseBody, readCappedResponseText } from "./response-body";
 import {
 	type AllowedMentions,
 	type CreateMessageArgs,
@@ -152,12 +152,7 @@ export class DiscordRest {
 		}
 
 		const text = await readCappedResponseText(res);
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(text);
-		} catch {
-			parsed = undefined;
-		}
+		const parsed = parseBody(text);
 		const fields = (typeof parsed === "object" && parsed !== null ? parsed : {}) as Record<string, unknown>;
 
 		if (res.status === 429) {
