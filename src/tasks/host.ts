@@ -39,7 +39,7 @@ export interface TaskHostOps {
 	pathExists(path: string): Promise<HostResult<boolean>>;
 	/** Forks `branch` into `worktree` from `base` (default `HEAD`; a remote-tracking base is fetched first), `--no-track`; fails when the base, branch or path is unusable. */
 	createWorktree(input: { repo: string; worktree: string; branch: string; base?: string }): Promise<HostResult<null>>;
-	/** Best-effort removal of a worktree and its branch (a failed registration, a landed or discarded lane). */
+	/** Removal of a worktree and its branch (a failed registration, a landed or discarded lane); throws when a step fails, so the caller can say what survived. */
 	removeWorktree(input: { repo: string; worktree: string; branch: string }): Promise<void>;
 	/** Removal of a failed start's records directory (a `…/docs/tasks/<id>` path only); throws when `rm` fails, so the caller can say which side survived. */
 	removeRecords(dir: string): Promise<void>;
@@ -195,6 +195,11 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 			: run(sshCommand(sshTarget, [...argv.map(remoteShellQuote), "2>&1"]), { timeoutMs, stdoutCap });
 	const unreachable = (result: { code: number | null; timedOut: boolean }): boolean =>
 		result.timedOut || result.code === null || (sshTarget !== undefined && result.code === SSH_FAILURE);
+	/** A removal step that fails throws unless the target is already gone: `there` says whether it still stands — a retry after the first attempt (lane-land (d)/(g)) leaves it gone; pass `() => true` when there is nothing to re-check, like `rm -rf`. */
+	const mustRemove = async (cmd: string[], what: string, there: () => Promise<boolean>, timeout = GIT_TIMEOUT_MS) => {
+		const r = await exec(cmd, timeout);
+		if ((r.timedOut || r.code !== 0) && (await there())) throw new Error(`${what} 제거 실패: ${unreachableReason(r)}`);
+	};
 	/** ssh writes its own connection errors to stderr; the remote command's output is on stdout. */
 	const unreachableReason = (result: { stdout: string; stderr?: string }): string =>
 		redactThenClip(result.stderr?.trim() || result.stdout.trim(), 120);
@@ -215,19 +220,20 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 		async removeWorktree({ repo, worktree, branch }) {
 			assertPath(repo, worktree);
 			assertBranchSafe(branch);
-			// A read-only dir inside stops `worktree remove` halfway (`.git` gone, tree left): restore u+w first.
+			// A read-only dir inside stops `worktree remove` halfway (`.git` gone, tree left): restore u+w first — best-effort, since a worktree already gone fails chmod and the git steps below report the real outcome.
 			await exec(["chmod", "-R", "u+w", "--", worktree], GIT_TIMEOUT_MS);
-			await exec(["git", "-C", repo, "worktree", "remove", "--force", worktree], GIT_TIMEOUT_MS);
-			await exec(["git", "-C", repo, "branch", "-D", branch], GIT_TIMEOUT_MS);
+			const git = (...args: string[]) => exec(["git", "-C", repo, ...args], GIT_TIMEOUT_MS);
+			const listed = async () =>
+				(await git("worktree", "list", "--porcelain")).stdout.includes(`worktree ${worktree}\n`);
+			const branched = async () => (await git("rev-parse", "--verify", "-q", `refs/heads/${branch}`)).code === 0;
+			await mustRemove(["git", "-C", repo, "worktree", "remove", "--force", worktree], worktree, listed);
+			await mustRemove(["git", "-C", repo, "branch", "-D", branch], branch, branched);
 		},
 
 		async removeRecords(dir) {
 			assertPath(dir);
 			if (!/\/docs\/tasks\/T-\d{8}-\d{2,}$/.test(dir)) throw new Error(`unsafe records dir: ${dir}`);
-			// A nonzero `rm` used to resolve successfully, so a failed removal reported success.
-			const result = await exec(["rm", "-rf", "--", dir], IO_TIMEOUT_MS);
-			if (result.timedOut || result.code !== 0)
-				throw new Error(`records ${dir} 제거 실패: ${unreachableReason(result)}`);
+			await mustRemove(["rm", "-rf", "--", dir], `records ${dir}`, async () => true, IO_TIMEOUT_MS);
 		},
 
 		async writeFile(path, content) {
@@ -349,9 +355,8 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 				return { ok: false, error: `git add failed: ${redactThenClip(added.stdout.trim(), 200)}` };
 			let committed = await exec(commit(message), GIT_TIMEOUT_MS);
 			// A repository's commit-msg hook may demand a `[<branch>]` head: the second try carries it.
-			if ((committed.code !== 0 || committed.timedOut) && !unreachable(committed) && branch !== undefined) {
+			if ((committed.code !== 0 || committed.timedOut) && !unreachable(committed) && branch !== undefined)
 				committed = await exec(commit(`[${branch}] ${message}`), GIT_TIMEOUT_MS);
-			}
 			if (committed.code !== 0 || committed.timedOut)
 				return { ok: false, error: `git commit failed: ${redactThenClip(committed.stdout.trim(), 200)}` };
 			const head = await exec(["git", "-C", worktree, "rev-parse", "HEAD"], GIT_TIMEOUT_MS);
