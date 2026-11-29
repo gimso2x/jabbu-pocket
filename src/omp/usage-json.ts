@@ -5,7 +5,7 @@
 // (src/ops/usage.ts, read from jabbu's own session files): an unsupported or failing usage response must not take them
 // down, so `renderLimits` returns its own "확인 실패" line instead of throwing.
 import type { ProcessRunner, RunProcessOptions } from "../dispatch/omp";
-import { redact } from "../redact";
+import { redact, redactThenClip } from "../redact";
 
 /** The ceiling of one metered window, as much of it as the formatter reads. */
 export interface UsageLimit {
@@ -111,13 +111,9 @@ function reportOf(value: unknown): UsageReport | undefined {
 	const record = value as Record<string, unknown>;
 	const provider = str(record.provider);
 	if (provider === undefined || !Array.isArray(record.limits)) return undefined;
-	const limits: UsageLimit[] = [];
-	for (const entry of record.limits) {
-		const limit = limitOf(entry);
-		if (limit === undefined) return undefined;
-		limits.push(limit);
-	}
-	return { provider, limits };
+	const limits = record.limits.map(limitOf);
+	if (limits.includes(undefined)) return undefined;
+	return { provider, limits: limits as UsageLimit[] };
 }
 
 function providersOf(value: unknown): Array<{ provider: string; usageAuthRejected?: number }> | undefined {
@@ -285,9 +281,11 @@ export async function readOmpUsage(options: OmpUsageOptions): Promise<UsageRespo
 		...(options.cwd === undefined ? {} : { cwd: options.cwd }),
 	};
 	const result = await options.run(ompUsageArgs(options), runOptions);
+	const said = redactThenClip(result.stderr?.trim().split("\n").at(-1) ?? "", 160);
 	if (result.timedOut)
 		throw new Error(`omp usage timed out after ${(options.timeoutMs ?? OMP_USAGE_TIMEOUT_MS) / 1000}s`);
-	if (result.code !== 0) throw new Error(`omp usage exited ${result.code ?? "without a code"}`);
+	if (result.code !== 0)
+		throw new Error(`omp usage exited ${result.code ?? "without a code"}${said === "" ? "" : `: ${said}`}`);
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(result.stdout);
