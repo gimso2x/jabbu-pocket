@@ -72,6 +72,8 @@ class RemoteWorld {
 	readonly judgeCalls: { row: TaskRow; options: { integrityBase?: string } | undefined }[] = [];
 	/** The judgement of the re-judge; `undefined` = the real one (the documents read over ssh). */
 	judge: Judge | undefined = async () => passed();
+	/** A hook run at each crash point, besides recording it (a test's way to break the world mid-landing). */
+	onCrash: ((point: PrLandCrashPoint) => void) | undefined;
 	daemon!: Daemon;
 	readonly clock = { now: () => this.#base + this.#offset };
 	readonly #agents = new Set<string>();
@@ -225,6 +227,7 @@ class RemoteWorld {
 					},
 					crash: (point) => {
 						this.crashes.push(point);
+						this.onCrash?.(point);
 					},
 				},
 			},
@@ -522,6 +525,19 @@ describe("원격 fetch: 임시 ref로 가져와 재판정하고 그 sha로 PR을
 		});
 		git(row.worktree, "checkout", "-q", "--detach", "HEAD~1");
 		await expectStopped(w, row, "브랜치 끝이 아님");
+		expect(git(w.repo, "for-each-ref", "refs/jabbu")).toBe("");
+	});
+
+	test("원격 fetch: 착지가 던지면(게이트 뒤 원격이 사라짐) 첫 오류에도 임시 ref가 지워진다", async () => {
+		const w = await start();
+		const { row } = w.seed();
+		// The gate passed and the fetch brought the branch in; the remote then disappears, so `ls-remote` in
+		// `pushBranch` throws and `#land`'s catch calls `#failed` with the first error (count 1 < 3).
+		w.onCrash = (point) => {
+			if (point === "leak-passed") rmSync(w.bare, { recursive: true, force: true });
+		};
+		const outcome = await w.daemon.autoLand(row);
+		expect(outcome).toMatchObject({ state: "blocked", reason: expect.stringContaining("착지 오류") });
 		expect(git(w.repo, "for-each-ref", "refs/jabbu")).toBe("");
 	});
 
