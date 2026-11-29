@@ -34,6 +34,8 @@ export class DaemonQuotaGate {
 	readonly #gate = new ProviderQuotaGate();
 	readonly #recovery = new QuotaRecoveryTracker();
 	readonly #holdNoticed = new Set<string>();
+	/** Hold-notice keys whose post is still in flight (the key joins `#holdNoticed` only once it lands). */
+	readonly #holdNoticePending = new Set<string>();
 	#loaded = false;
 	#lastPollAt = Number.NEGATIVE_INFINITY;
 	#lastConfigKey: string | undefined;
@@ -244,14 +246,20 @@ export class DaemonQuotaGate {
 		if (store === undefined) return;
 		if (store.listInbound({ originKey: info.originKey, state: "pending" }).length === 0) return;
 		const noticeKey = `${info.originKey}:${recorded.hold.hitAt}`;
-		if (this.#holdNoticed.has(noticeKey)) return;
-		this.#holdNoticed.add(noticeKey);
+		if (this.#holdNoticed.has(noticeKey) || this.#holdNoticePending.has(noticeKey)) return;
 		const label = provider === "*" ? "현재 모델" : provider;
-		postThreadNotices(
+		// The key joins `#holdNoticed` only once the post lands: a failed post must not consume the notice
+		// for the whole hold, and the in-flight set keeps a second error for the same hold from double-posting.
+		this.#holdNoticePending.add(noticeKey);
+		void postThreadNotices(
 			this.#ctx,
 			[info.threadRef],
 			`⏸ 공급자 한도(${label})로 대기열을 보류했습니다. 여유 회복이 확인되면 자동 재개합니다(\`/model-jabbu\`로 즉시 전환 가능).`,
-		);
+		)
+			.then((posted) => {
+				if (posted) this.#holdNoticed.add(noticeKey);
+			})
+			.finally(() => this.#holdNoticePending.delete(noticeKey));
 	}
 
 	/** 해당 대화방의 유효 모델이 런타임 한도 오류 보류 중이면 안내 문구를 반환한다. */

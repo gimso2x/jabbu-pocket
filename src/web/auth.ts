@@ -27,6 +27,10 @@ export type AuthOutcome =
 
 const JWKS_TTL_MS = 10 * 60_000;
 const JWKS_FORCE_COOLDOWN_MS = 10_000;
+/** An expired JWKS cache stays usable this long while its fetch is down (key rotation is rare). */
+const JWKS_STALE_MAX_MS = 24 * 60 * 60 * 1000;
+/** Largest JWKS body accepted (a key set is a few kilobytes). */
+const JWKS_BODY_MAX_BYTES = 1 * 1024 * 1024;
 const CLOCK_SKEW_SEC = 60;
 /** An Access JWT must not live longer than this: a stolen token stays usable until its `exp` otherwise. */
 const MAX_JWT_LIFETIME_SEC = 24 * 60 * 60;
@@ -71,10 +75,39 @@ function verifyLocalToken(tokenPath: string, provided: string): boolean {
 	}
 }
 
+/** Reads a body with a byte cap; a declared length past it is refused before any byte is read. */
+async function readCappedText(res: Response): Promise<string> {
+	const declared = Number(res.headers.get("content-length") ?? "");
+	if (Number.isFinite(declared) && declared > JWKS_BODY_MAX_BYTES) {
+		throw new Error(`jwks body too large: ${declared} bytes`);
+	}
+	const reader = res.body?.getReader();
+	if (reader === undefined) return "";
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		total += value.byteLength;
+		if (total > JWKS_BODY_MAX_BYTES) {
+			await reader.cancel().catch(() => undefined);
+			throw new Error(`jwks body over ${JWKS_BODY_MAX_BYTES} bytes`);
+		}
+		chunks.push(value);
+	}
+	const out = new Uint8Array(total);
+	let at = 0;
+	for (const chunk of chunks) {
+		out.set(chunk, at);
+		at += chunk.byteLength;
+	}
+	return new TextDecoder().decode(out);
+}
+
 async function defaultFetchJwks(url: string): Promise<{ keys: webcrypto.JsonWebKey[] }> {
 	const response = await fetch(url, { signal: AbortSignal.timeout(5_000) });
 	if (!response.ok) throw new Error(`jwks fetch failed: ${response.status}`);
-	const data = (await response.json()) as { keys?: unknown };
+	const data = JSON.parse(await readCappedText(response)) as { keys?: unknown };
 	if (!Array.isArray(data.keys)) throw new Error("jwks missing keys");
 	return { keys: data.keys as webcrypto.JsonWebKey[] };
 }
@@ -93,9 +126,19 @@ async function loadJwks(state: WebAuthState, forceRefresh: boolean): Promise<Nam
 	if (forceRefresh) state.lastForcedFetchAt = now;
 	const url = `https://${state.config.accessTeamDomain}/cdn-cgi/access/certs`;
 	const fetchImpl = state.config.fetchJwks ?? defaultFetchJwks;
-	const { keys } = await fetchImpl(url);
-	state.jwksCache = { keys, fetchedAt: now };
-	return keys as NamedJwk[];
+	try {
+		const { keys } = await fetchImpl(url);
+		state.jwksCache = { keys, fetchedAt: now };
+		return keys as NamedJwk[];
+	} catch (error) {
+		// A transient fetch failure must not lock out every Access login: keys rotate rarely, so an expired cache
+		// stays usable for a day while the fetch is down; only a total absence of usable keys is unavailable.
+		if (cache !== undefined && now - cache.fetchedAt < JWKS_STALE_MAX_MS) {
+			process.stderr.write(`jwks_fetch_failed_using_stale_cache: ${error instanceof Error ? error.name : "Error"}\n`);
+			return cache.keys as NamedJwk[];
+		}
+		throw error;
+	}
 }
 
 async function resolveSigningKey(

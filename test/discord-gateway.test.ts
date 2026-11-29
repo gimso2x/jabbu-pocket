@@ -438,6 +438,39 @@ describe("DiscordGateway", () => {
 		expect(h.conns[3]?.path).toBe("/gateway2");
 	});
 
+	test("AC-A4: a resume host that never comes up is given up after three dead connections: the next one Identifies on the base url", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		// A scheduled reconnect is the event the test waits on: wake `h.until` when one is set.
+		const set = timers.set.bind(timers);
+		timers.set = (fn, ms) => {
+			const handle = set(fn, ms);
+			h.notify();
+			return handle;
+		};
+		const { gw, rec } = make(h, timers);
+		await gw.start();
+		expect(gw.session().sessionId).toBe("sess-1");
+		h.hello = false;
+		h.conns[0]?.ws.close(4000, "Unknown error");
+		await h.until(() => rec.reconnects.length === 1 && timers.delays().length > 0);
+		// Each connection on the resume url gets no HELLO: its hello timeout reconnects, still resuming — until the third.
+		for (let i = 1; i <= 3; i++) {
+			timers.advance(timers.delays()[0] ?? 0);
+			await h.until(() => h.conns.length === i + 1);
+			expect(h.conns[i]?.path).toBe("/resume");
+			if (i === 3) h.hello = true;
+			timers.advance(30_000);
+		}
+		await h.until(() => h.conns.length === 5 || timers.delays().length > 0);
+		if (h.conns.length < 5) timers.advance(timers.delays()[0] ?? 0);
+		await h.until(() => h.conns.length === 5);
+		expect(h.conns[4]?.path).toBe("/gateway");
+		await h.until(() => opsOf(h.conns[4]).includes(2));
+		expect(opsOf(h.conns[4])).not.toContain(6);
+	});
+
 	test("MESSAGE_UPDATE reaches messageUpdate as sent, partial fields included", async () => {
 		const h = startHarness();
 		harness = h;

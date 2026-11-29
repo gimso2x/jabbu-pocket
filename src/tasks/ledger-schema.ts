@@ -93,7 +93,10 @@ export function migrateTaskSchema(db: Database): void {
 
 /**
  * The `core-land` actor widens a CHECK constraint, which SQLite cannot ALTER: a task_transitions table without it is
- * rebuilt (rename, create, copy, drop) in one transaction. Existing rows keep their ids and data.
+ * rebuilt (rename, create, copy, drop) in one transaction. Existing rows keep their ids and data. The copy runs with
+ * `foreign_keys` off, like `migrateInbound`: a long-lived ledger can hold a transition whose task is gone (manual SQL
+ * repair, a pre-FK backup, a deleter that forgot the history lines), and with FK on the copy would fail and the daemon
+ * could not start at all. The pragma is a no-op inside a transaction, so it is switched around it.
  */
 function migrateTransitionActors(db: Database): void {
 	const current = db
@@ -103,15 +106,20 @@ function migrateTransitionActors(db: Database): void {
 	} | null;
 	if (current === null || current.sql.includes("'core-land'")) return;
 	const ddl = TASK_SCHEMA.slice(TASK_SCHEMA.indexOf("CREATE TABLE IF NOT EXISTS task_transitions"));
-	db.transaction(() => {
-		db.run("DROP INDEX IF EXISTS task_transitions_task");
-		db.run("ALTER TABLE task_transitions RENAME TO task_transitions_old");
-		db.run(ddl);
-		db.run(
-			"INSERT INTO task_transitions (transition_id, task_id, from_status, to_status, actor, reason, at) SELECT transition_id, task_id, from_status, to_status, actor, reason, at FROM task_transitions_old",
-		);
-		db.run("DROP TABLE task_transitions_old");
-	})();
+	db.run("PRAGMA foreign_keys = OFF");
+	try {
+		db.transaction(() => {
+			db.run("DROP INDEX IF EXISTS task_transitions_task");
+			db.run("ALTER TABLE task_transitions RENAME TO task_transitions_old");
+			db.run(ddl);
+			db.run(
+				"INSERT INTO task_transitions (transition_id, task_id, from_status, to_status, actor, reason, at) SELECT transition_id, task_id, from_status, to_status, actor, reason, at FROM task_transitions_old",
+			);
+			db.run("DROP TABLE task_transitions_old");
+		})();
+	} finally {
+		db.run("PRAGMA foreign_keys = ON");
+	}
 }
 
 /**

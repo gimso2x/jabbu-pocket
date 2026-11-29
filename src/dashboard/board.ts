@@ -264,6 +264,8 @@ interface SinceRecord {
 
 /** A card that left the board this long ago is dropped from the since file. */
 const SINCE_GONE_KEEP_MS = 7 * 24 * 3_600_000;
+/** A single SSE line longer than this (chars) is a broken or hostile stream, not a machines event: a newline-less drip would otherwise grow the buffer forever while each chunk re-arms the watchdog. */
+const SSE_LINE_MAX_CHARS = 1 * 1024 * 1024;
 
 /** The since file's records; an absent or unreadable file is no records (bad entries are skipped). */
 function readSinceFile(file: string): Map<string, SinceRecord> {
@@ -310,10 +312,8 @@ export class BoardSource {
 	private abort: AbortController | undefined;
 	private retry: NodeJS.Timeout | undefined;
 	private idle: NodeJS.Timeout | undefined;
-	/** Lost streams since the last good machines batch; drives the reconnect backoff. */
-	private consecutiveLosses = 0;
-	/** The clock's time of the last stream chunk the watchdog counted as traffic (`0` before the first). */
-	private lastTrafficAt = 0;
+	private consecutiveLosses = 0; // lost streams since the last good batch; the retry doubles per loss, jittered
+	private lastTrafficAt = 0; // the clock's time of the last chunk the watchdog counted as traffic
 	private stopped = false;
 
 	constructor(options: BoardSourceOptions) {
@@ -410,6 +410,7 @@ export class BoardSource {
 			if (done) return;
 			this.arm(abort); // any chunk, a comment line too, shows the connection is alive
 			buffer += decoder.decode(value, { stream: true });
+			if (buffer.length > SSE_LINE_MAX_CHARS) throw new Error("herdr-web-ui sent an SSE line over 1 MiB");
 			let newline = buffer.indexOf("\n");
 			while (newline >= 0) {
 				const line = buffer.slice(0, newline).replace(/\r$/, "");
@@ -431,12 +432,11 @@ export class BoardSource {
 			this.cardsByKey = new Map();
 			this.emit();
 		}
-		// The retry grows after consecutive losses (base, 2x, 4x … to 60 s, jittered) so a dead herdr is not hammered.
-		const delay = Math.min(60_000, this.retryMs * 2 ** this.consecutiveLosses++) * (0.75 + Math.random() * 0.5);
+		const wait = Math.min(60_000, this.retryMs * 2 ** this.consecutiveLosses++) * (0.75 + Math.random() * 0.5);
 		this.retry = setTimeout(() => {
 			this.retry = undefined;
 			this.connect();
-		}, delay);
+		}, wait);
 	}
 
 	private dispatch(line: string): void {
