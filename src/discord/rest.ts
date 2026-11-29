@@ -116,7 +116,7 @@ export class DiscordRest {
 		return this.#blocked.size;
 	}
 
-	async #request(method: string, path: string, body?: RequestBody): Promise<unknown> {
+	async #request(method: string, path: string, body?: RequestBody, timeoutMs: number = this.#timeoutMs) {
 		const key = routeKey(method, path);
 		const now = this.#now();
 		// Per-interaction keys never repeat: drop entries whose reset has passed, or they pile up.
@@ -137,7 +137,7 @@ export class DiscordRest {
 				method,
 				headers,
 				body: payload,
-				signal: AbortSignal.timeout(this.#timeoutMs),
+				signal: AbortSignal.timeout(timeoutMs),
 			});
 		} catch (err) {
 			const error = err as Error;
@@ -315,7 +315,10 @@ export class DiscordRest {
 		});
 		form.append("payload_json", payloadJson);
 		form.append("files[0]", Bun.file(args.filePath), filename);
-		const body = await this.#request("POST", `/channels/${args.channelId}/messages`, { form });
+		// A wall-clock deadline kills a progressing upload too: an upload gets a size-proportional deadline at a
+		// 256 KiB/s floor (a 25 MiB file gets ~100 s), capped at 5 minutes, never less than the default.
+		const timeoutMs = Math.min(300_000, Math.max(this.#timeoutMs, Math.ceil((size / 262_144) * 1000)));
+		const body = await this.#request("POST", `/channels/${args.channelId}/messages`, { form }, timeoutMs);
 		return { id: messageId(body, "upload") };
 	}
 
