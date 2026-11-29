@@ -231,6 +231,16 @@ export class TaskSweeper {
 		this.#sweepQuestions.clear();
 		const active = this.#deps.ledger.listActive();
 		this.#deps.checkRunner?.retain(new Set([...active, ...this.#deps.ledger.listInReview()].map((row) => row.taskId)));
+		// Review PRs are polled first: a landing check is one cheap read, and it must not wait behind the whole
+		// active pass (or the overlap pass after it). Tasks that reach review in this very pass are polled next time.
+		for (const row of this.#deps.ledger.listInReview()) {
+			if (judged.has(row.taskId)) continue; // reached in this very pass
+			try {
+				results.push(await this.#reviewWaiting(row));
+			} catch (error) {
+				this.#deps.log.warn("task_sweep_failed", { task: row.taskId, error: String(error) });
+			}
+		}
 		for (const row of active) {
 			judged.add(row.taskId);
 			if (await this.#remoteClock.waits(row, startedAt, due.has(row.taskId), () => this.#sweepAgent(row))) {
@@ -248,14 +258,6 @@ export class TaskSweeper {
 			await this.#overlaps();
 		} catch (error) {
 			this.#deps.log.warn("task_overlap_failed", { error: String(error) });
-		}
-		for (const row of this.#deps.ledger.listInReview()) {
-			if (judged.has(row.taskId)) continue; // reached in this very pass
-			try {
-				results.push(await this.#reviewWaiting(row));
-			} catch (error) {
-				this.#deps.log.warn("task_sweep_failed", { task: row.taskId, error: String(error) });
-			}
 		}
 		await this.#deps.recordClosed?.();
 		this.#deps.log.info("task_sweep_done", {
