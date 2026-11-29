@@ -214,8 +214,12 @@ function maskWrappedShapes(text: string): string {
  * value of a credential-named field in JSON, a form body or an `Authorization` header (a `Basic` base64 user:password, or a non-JWT `Bearer` token — the scheme word goes with the value, the header name stays). Chat masking only: the upload check keeps `secretShapes`.
  */
 const JWT_PATTERN = /eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g;
+/** A credential-named field masks values of 8+ chars: the field name already establishes the credential. */
 const TOKEN_FIELD_PATTERN =
-	/(["']?\b(?:(?:access|refresh|id)_token|client[_-]?secret|api[_-]?key|password|passwd|secret|authorization)["']?\s*[:=]\s*["']?)(?:(?:Basic|Bearer)\s+)?[^"'&\s,}]{16,}/gi;
+	/(["']?\b(?:(?:access|refresh|id)_token|client[_-]?secret|api[_-]?key|password|passwd|secret)["']?\s*[:=]\s*["']?)(?:(?:Basic|Bearer)\s+)?[^"'&\s,}]{8,}/gi;
+/** `Authorization` keeps the 16-char floor: a short Basic value is the documented R15 residual. */
+const AUTHORIZATION_FIELD_PATTERN =
+	/(["']?\bauthorization["']?\s*[:=]\s*["']?)(?:(?:Basic|Bearer)\s+)?[^"'&\s,}]{16,}/gi;
 
 /**
  * A password in a URL's userinfo (`https://user:pass@host`: only the password is masked, up to the last `@` of the
@@ -232,6 +236,7 @@ export const redact: Redactor = (text) =>
 			.replace(SECRET_PATTERN, REDACTED)
 			.replace(JWT_PATTERN, REDACTED)
 			.replace(TOKEN_FIELD_PATTERN, `$1${REDACTED}`)
+			.replace(AUTHORIZATION_FIELD_PATTERN, `$1${REDACTED}`)
 			.replace(URL_USERINFO_PATTERN, `$1${REDACTED}`)
 			.replace(URL_SIGNED_QUERY_PATTERN, `$1${REDACTED}`),
 	);
