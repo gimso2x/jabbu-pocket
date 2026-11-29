@@ -41,7 +41,7 @@ export interface TaskHostOps {
 	createWorktree(input: { repo: string; worktree: string; branch: string; base?: string }): Promise<HostResult<null>>;
 	/** Best-effort removal of a worktree and its branch (a failed registration, a landed or discarded lane). */
 	removeWorktree(input: { repo: string; worktree: string; branch: string }): Promise<void>;
-	/** Best-effort removal of a failed start's records directory (a `…/docs/tasks/<id>` path only). */
+	/** Removal of a failed start's records directory (a `…/docs/tasks/<id>` path only); throws when `rm` fails, so the caller can say which side survived. */
 	removeRecords(dir: string): Promise<void>;
 	/** Creates parent directories; refuses to overwrite an existing file. */
 	writeFile(path: string, content: string): Promise<HostResult<null>>;
@@ -224,7 +224,10 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 		async removeRecords(dir) {
 			assertPath(dir);
 			if (!/\/docs\/tasks\/T-\d{8}-\d{2,}$/.test(dir)) throw new Error(`unsafe records dir: ${dir}`);
-			await exec(["rm", "-rf", "--", dir], IO_TIMEOUT_MS);
+			// A nonzero `rm` used to resolve successfully, so a failed removal reported success.
+			const result = await exec(["rm", "-rf", "--", dir], IO_TIMEOUT_MS);
+			if (result.timedOut || result.code !== 0)
+				throw new Error(`records ${dir} 제거 실패: ${unreachableReason(result)}`);
 		},
 
 		async writeFile(path, content) {
@@ -342,22 +345,19 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 			const add = ["git", "-C", worktree, "add", "--", dir];
 			const commit = (text: string) => ["git", "-C", worktree, "commit", "-q", "-m", text, "--", dir];
 			const added = await exec(add, GIT_TIMEOUT_MS);
-			if (added.code !== 0 || added.timedOut) {
+			if (added.code !== 0 || added.timedOut)
 				return { ok: false, error: `git add failed: ${redactThenClip(added.stdout.trim(), 200)}` };
-			}
 			let committed = await exec(commit(message), GIT_TIMEOUT_MS);
 			// A repository's commit-msg hook may demand a `[<branch>]` head: the second try carries it.
 			if ((committed.code !== 0 || committed.timedOut) && !unreachable(committed) && branch !== undefined) {
 				committed = await exec(commit(`[${branch}] ${message}`), GIT_TIMEOUT_MS);
 			}
-			if (committed.code !== 0 || committed.timedOut) {
+			if (committed.code !== 0 || committed.timedOut)
 				return { ok: false, error: `git commit failed: ${redactThenClip(committed.stdout.trim(), 200)}` };
-			}
 			const head = await exec(["git", "-C", worktree, "rev-parse", "HEAD"], GIT_TIMEOUT_MS);
 			const hash = head.stdout.trim();
-			if (head.code !== 0 || head.timedOut || !HEX_HASH.test(hash)) {
+			if (head.code !== 0 || head.timedOut || !HEX_HASH.test(hash))
 				return { ok: false, error: `git rev-parse failed: ${redactThenClip(hash, 200)}` };
-			}
 			return { ok: true, value: hash };
 		},
 

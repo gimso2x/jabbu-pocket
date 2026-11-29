@@ -2,6 +2,8 @@
 // The reconnect skeleton is shared (src/channel/socket-base.ts); here: op codes, heartbeat ACKs, resume, fatal closes.
 
 import { SocketBase, type SocketTimers } from "../channel/socket-base";
+import { record, usableDispatch } from "./gateway-frames";
+import { OP } from "./gateway-op";
 import {
 	DISCORD_INTENTS,
 	DiscordCallError,
@@ -43,17 +45,6 @@ export interface DiscordGatewayOptions {
 	onReconnect?: (reason: string) => void;
 }
 
-const OP = {
-	DISPATCH: 0,
-	HEARTBEAT: 1,
-	IDENTIFY: 2,
-	RESUME: 6,
-	RECONNECT: 7,
-	INVALID_SESSION: 9,
-	HELLO: 10,
-	HEARTBEAT_ACK: 11,
-} as const;
-
 /** No HELLO this long after connecting, or no READY/RESUMED this long after HELLO: closed, retried after the backoff. */
 const HELLO_TIMEOUT_MS = 30_000;
 
@@ -94,24 +85,10 @@ function withQuery(url: string): string {
 	return parsed.toString();
 }
 
-function record(value: unknown): Record<string, unknown> {
-	return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
-}
-
-function usableDispatch(type: string, d: Record<string, unknown>): boolean {
-	if (type !== "MESSAGE_CREATE" && type !== "MESSAGE_UPDATE" && type !== "INTERACTION_CREATE") return true;
-	if (type === "INTERACTION_CREATE") return typeof d.id === "string" && typeof d.token === "string";
-	if (typeof d.id !== "string" || typeof d.channel_id !== "string") return false;
-	return type !== "MESSAGE_CREATE" || (typeof record(d.author).id === "string" && typeof d.content === "string");
-}
-
-/**
- * Hello → heartbeat (first beat after `interval × jitter`) → Identify, or Resume when a session exists. Ready keeps
- * `session_id`, `resume_gateway_url` and every Dispatch's `s`; a lost connection resumes on the resume URL. A beat whose
- * predecessor got no ACK marks a zombie connection: it is closed and resumed. Reconnect (op 7) resumes at once; Invalid
- * Session (op 9) resumes when `d` is true, otherwise identifies anew after 1–5 s. Only one at-once reconnect is made
- * per session: a repeat waits (backoff; 1–5 s for op 9). Fatal close codes stop the client.
- */
+/** Hello → heartbeat → Identify, or Resume when a session exists. Ready keeps `session_id`, `resume_gateway_url` and
+ * every Dispatch's `s`; a lost connection resumes on the resume URL. A beat whose predecessor got no ACK marks a
+ * zombie connection (closed, resumed). Reconnect (op 7) resumes at once; Invalid Session (op 9) resumes when `d` is
+ * true. Only one at-once reconnect per session; a repeat waits the backoff. Fatal close codes stop the client. */
 export class DiscordGateway extends SocketBase<{ botUserId: string; applicationId: string }> {
 	readonly #opts: DiscordGatewayOptions;
 	readonly #random: () => number;
@@ -119,6 +96,8 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 	readonly #identifyGapMs: number;
 	/** At-once reconnects of this session (one is allowed until it is dropped or a connection proved stable). */
 	#immediate = 0;
+	/** Consecutive reconnects whose connection never reached Ready (a dead gateway host). */
+	#unreadyReconnects = 0;
 	#baseUrl: string | undefined;
 	#sessionId: string | undefined;
 	#resumeUrl: string | undefined;
@@ -339,6 +318,7 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 			this.report(new Error(`discord ${type} without the fields the adapter reads`));
 			return;
 		}
+		const guildId = typeof d.guild_id === "string" ? d.guild_id : typeof d.id === "string" ? d.id : undefined;
 		switch (type) {
 			case "READY": {
 				const user = record(d.user);
@@ -369,17 +349,27 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 			case "INTERACTION_CREATE":
 				this.#run(() => handlers.interaction(data as DiscordInteraction));
 				return;
-			case "GUILD_CREATE":
-				if (Array.isArray(d.roles)) this.#run(() => handlers.roles?.(d.roles as DiscordRole[]));
+			case "GUILD_CREATE": {
+				// A full snapshot: entries absent from it were deleted while the gateway was down.
+				const roles = Array.isArray(d.roles) ? (d.roles as DiscordRole[]) : [];
+				const roleIds: string[] = [];
+				for (const role of roles)
+					if (typeof role === "object" && role !== null && typeof role.id === "string") roleIds.push(role.id);
+				if (Array.isArray(d.roles)) this.#run(() => handlers.roles?.(guildId, roles));
+				const channelIds: string[] = [];
 				// The entries may lack `guild_id`: the guild itself is their parent (an absent one reads as a DM).
 				for (const list of [d.channels, d.threads]) {
 					if (!Array.isArray(list)) continue;
 					for (const entry of list) {
-						const info = parseChannelInfo(entry, typeof d.id === "string" ? d.id : undefined);
-						if (info !== undefined) this.#run(() => handlers.channel?.(info));
+						const info = parseChannelInfo(entry, guildId);
+						if (info === undefined) continue;
+						channelIds.push(info.id);
+						this.#run(() => handlers.channel?.(info));
 					}
 				}
+				this.#run(() => handlers.guildSnapshot?.(guildId, channelIds, roleIds));
 				return;
+			}
 			case "CHANNEL_UPDATE":
 			case "THREAD_CREATE":
 			case "THREAD_UPDATE": {
@@ -393,19 +383,18 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 				return;
 			case "GUILD_ROLE_CREATE":
 			case "GUILD_ROLE_UPDATE":
-				if (d.role !== undefined) this.#run(() => handlers.roles?.([d.role as DiscordRole]));
+				if (d.role !== undefined) this.#run(() => handlers.roles?.(guildId, [d.role as DiscordRole]));
 		}
 	}
 
-	/**
-	 * Ready/Resumed: the connection is up and the HELLO wait is over. Neither the backoff nor the at-once allowance is
-	 * reset here: a connection that drops right after Ready would reconnect at the base interval forever; `#reconnect`
-	 * resets them once a connection proved stable.
-	 */
+	/** Ready/Resumed: the connection is up and the HELLO wait is over. Neither the backoff nor the at-once allowance
+	 * resets here (a connection that drops right after Ready would reconnect at the base interval forever); `#reconnect`
+	 * resets them once a connection proved stable. */
 	#up(): void {
 		this.#clearHello();
 		this.#upSince = this.now();
 		this.#acked = false;
+		this.#unreadyReconnects = 0;
 		this.setUp();
 	}
 
@@ -439,6 +428,12 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 		this.replaceConnection(reason, plan.newSession ? 1000 : RESUMABLE_CLOSE);
 		const stable = this.#acked && this.#upSince !== undefined && this.now() - this.#upSince >= STABLE_MS;
 		if (stable) this.resetBackoff();
+		// A gateway host that never comes up (dead host, retired endpoint): after a few such connections,
+		// forget the cached URL so the next connect re-runs the GET /gateway/bot lookup.
+		if (this.#upSince === undefined && ++this.#unreadyReconnects >= 3) {
+			this.#unreadyReconnects = 0;
+			this.#baseUrl = undefined;
+		}
 		this.#upSince = undefined;
 		this.#acked = false;
 		let delay = plan.delay === "backoff" ? this.nextBackoff() : plan.delay;

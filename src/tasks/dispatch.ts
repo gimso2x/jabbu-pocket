@@ -267,7 +267,9 @@ export async function startTask(
 	let base: BaseInfo | undefined;
 	const fail = async (error: string): Promise<string> => {
 		if (worktreeCreated) await ops.removeWorktree(git).catch(() => undefined);
-		await rollbackRecords(row, ops, deps.recordsRepo, recorded).catch(() => undefined);
+		await rollbackRecords(row, ops, deps.recordsRepo, recorded, undefined, deps.log).catch((rollbackError: unknown) =>
+			deps.log.warn("task_rollback_failed", { task: row.taskId, error: String(rollbackError) }),
+		);
 		deps.ledger.discard(row.taskId);
 		deps.log.warn("task_start_failed", { task: row.taskId, error });
 		return `시작 실패: ${error} (${row.taskId} 등록을 되돌렸습니다)`;
@@ -439,12 +441,10 @@ export async function resumeTask(
 	].join("\n");
 }
 
-/**
- * Resume on another worker model: the old agent's last screen and PROGRESS.md become a handoff brief, the old agent
+/** Resume on another worker model: the old agent's last screen and PROGRESS.md become a handoff brief, the old agent
  * is closed, the row takes the new worker and a new agent starts with the resume prompt carrying the brief. A failed
  * start puts the row's worker back and says so (nothing runs until the next resume). Returns the reply text of a
- * refusal/failure, or what the caller needs to finish the resume.
- */
+ * refusal/failure, or what the caller needs to finish the resume. */
 async function resumeOnOtherWorker(
 	deps: TaskDispatchDeps,
 	input: {
