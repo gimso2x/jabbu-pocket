@@ -1,12 +1,15 @@
 import { chmodSync, lstatSync, rmSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import {
-	answerLine,
+	armIdleTimer,
+	clearIdleTimer,
 	endWhenIdle,
+	handleServerData,
+	IPC_IDLE_TIMEOUT_MS,
 	IPC_MAX_LINE_BYTES,
-	newConnection,
+	type IpcServerOptions,
 	type Outgoing,
-	overCap,
+	openConnection,
 	pump,
 	type ServerConnection,
 } from "./ipc-pump";
@@ -23,7 +26,7 @@ export interface IpcServer {
 	stop(): void;
 }
 
-export function startIpcServer(path: string, handler: IpcHandler): IpcServer {
+export function startIpcServer(path: string, handler: IpcHandler, options: IpcServerOptions = {}): IpcServer {
 	// A non-file at the socket path is never ours to remove (like the lock's notFile refusal); a symlink is unlinked as before,
 	// and so is a socket: a previous daemon's live socket (a restart in the same home) is stale once the lock is held.
 	const st = lstatSync(path, { throwIfNoEntry: false });
@@ -38,29 +41,19 @@ export function startIpcServer(path: string, handler: IpcHandler): IpcServer {
 			unix: path,
 			socket: {
 				open(socket) {
-					socket.data = newConnection();
+					openConnection(socket, options);
+				},
+				close(socket) {
+					clearIdleTimer(socket);
 				},
 				drain(socket) {
 					pump(socket, socket.data.out);
+					// A reply still draining is a client still reading: the idle clock restarts with it.
+					armIdleTimer(socket, options.idleTimeoutMs ?? IPC_IDLE_TIMEOUT_MS);
 					endWhenIdle(socket);
 				},
 				data(socket, chunk) {
-					if (overCap(socket.data, chunk, IPC_MAX_LINE_BYTES)) {
-						socket.data.buffer = "";
-						socket.end();
-						return;
-					}
-					socket.data.buffer += socket.data.decoder.write(chunk);
-					// One request per line, answered in arrival order: the chain keeps a slow first request's
-					// reply (a second line used to overwrite it, or be dropped with the rest of the buffer).
-					for (;;) {
-						const newline = socket.data.buffer.indexOf("\n");
-						if (newline === -1) return;
-						const line = socket.data.buffer.slice(0, newline);
-						socket.data.buffer = socket.data.buffer.slice(newline + 1);
-						socket.data.pending += 1;
-						socket.data.queue = socket.data.queue.then(() => answerLine(socket, line, handler)).catch(() => undefined);
-					}
+					handleServerData(socket, chunk, handler, options);
 				},
 			},
 		});
