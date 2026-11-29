@@ -243,6 +243,9 @@ export const redactThenClip = (text: string, max: number): string => {
 	return /[\uD800-\uDBFF]$/.test(clipped) ? clipped.slice(0, -1) : clipped;
 };
 
+/** A gate receipt's reason as a card shows it: masked, at most 200 characters, `?` when there is none. */
+export const cardReason = (reason = "?"): string => redactThenClip(reason, 200);
+
 const encoder = new TextEncoder();
 
 export function byteLength(text: string): number {

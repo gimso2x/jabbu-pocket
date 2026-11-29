@@ -28,6 +28,7 @@ import { type BorrowThreadRequest, claimBorrowedThread, failBorrowedStatus, open
 import { gateLaneBrief } from "./brief-gate";
 import { buildLaneOutcomeCard, type LaneCardView, laneSessionActionId } from "./card";
 import { computeLaneChanges } from "./changes";
+import { resolveClaimSha, withClaimSha } from "./claim-sha";
 import { laneCost } from "./cost";
 import { planLocations } from "./declared";
 import type { IntegrityRefusal } from "./integrity";
@@ -1220,6 +1221,7 @@ export class LaneManager {
 		if (!leftovers.ok) return `claim not recorded: ${leftovers.problem}`;
 		const claimedAt = this.#claimStamp(lane);
 		const claim = { ...claimed, claimedAt };
+		const resolving = resolveClaimSha(claimed, lane.cwd);
 		const entry = { event: "claim", detail: `${evidence.repo}@${evidence.commit}: ${evidence.summary}` };
 		// A new claim is judged afresh: the last close's scope result and the last claim's leftovers go with it.
 		const patch = {
@@ -1231,7 +1233,7 @@ export class LaneManager {
 		};
 		if (lane.status === "done-claimed") store.patchLane(lane.name, entry, patch);
 		else store.transitionLane(lane.name, "done-claimed", entry, patch);
-		return (await this.#settle(lane.name)).text;
+		return (await withClaimSha(store, lane.name, claimedAt, resolving, this.#settle(lane.name))).text;
 	}
 
 	/**
@@ -3207,9 +3209,7 @@ export class LaneManager {
 	}
 
 	/**
-	 * A `not-done` worktree lane whose work someone merged into the base branch outside the lane: closed as `landed`, its worktree and branch removed. Only a lane whose last
-	 * claim carries work made on the lane branch, whose work is in the base branch (`externallyLanded`), with a clean
-	 * worktree and no running turn. A git call that fails changes nothing and is logged.
+	 * A `not-done` worktree lane whose work someone merged into the base branch outside the lane: closed as `landed`, its worktree and branch removed. Only when its last claim's work (made on the lane branch) is in the base branch (`externallyLanded`), the worktree is clean and no turn runs. A git call that fails changes nothing and is logged.
 	 */
 	#isUnlanded(lane: LaneRow): boolean {
 		return lane.status === "closed" && (lane.meta.land?.state === "pending" || lane.meta.land?.state === "blocked");
@@ -3220,7 +3220,7 @@ export class LaneManager {
 		const lane = store.getLane(name);
 		const wasClosed = lane?.status === "closed";
 		const claim = lane?.meta.claim;
-		// A claim names its commit as given (`HEAD` is common); the resolved sha the lane recorded is the fallback.
+		// `claimDone` stores the resolved sha; a claim from before that may still say `HEAD`, so `meta.sha` is its fallback.
 		const commit =
 			claim !== undefined && CLAIM_SHA.test(claim.commit) ? claim.commit : wasClosed ? lane?.meta.sha : undefined;
 		const { repo, worktree, branch, baseBranch, baseSha } = lane?.meta ?? {};
