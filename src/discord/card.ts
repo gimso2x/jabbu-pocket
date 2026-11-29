@@ -166,10 +166,8 @@ function childLines(child: CardChild, embed: { fields: DiscordEmbedField[]; imag
 	}
 }
 
-/**
- * A validated card as one embed: Text → description, Fields → fields, Table/Chart → ASCII code blocks, Image → image,
- * `tone` → the embed's colour.
- */
+/** A validated card as one embed: Text → description, Fields → fields, Table/Chart → ASCII code blocks,
+ * Image → image, `tone` → the embed's colour. */
 export function cardToEmbed(card: CardElement, tone?: CardTone): DiscordEmbed {
 	const parts: { fields: DiscordEmbedField[]; image?: { url: string } } = {
 		fields: [],
