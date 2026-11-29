@@ -33,7 +33,7 @@ import {
 import { specOfRow } from "../src/monitors/portable";
 import { CATCHUP_MAX_SLOTS, MonitorScheduler } from "../src/monitors/scheduler";
 import { MAX_SCRIPT_STDERR_TAIL_CHARS, runScript } from "../src/monitors/script";
-import { MonitorSpecError, mergeMonitorSpec, parseMonitorSpec } from "../src/monitors/spec";
+import { MONITOR_BACKLOG_MAX, MonitorSpecError, mergeMonitorSpec, parseMonitorSpec } from "../src/monitors/spec";
 import { OmpDriverError } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { gcSessions, LEDGER_RETENTION_DAYS } from "../src/ops/gc";
@@ -473,6 +473,25 @@ describe("monitors: overlap", () => {
 		drivers.at(-1)?.release();
 		await until(() => store.monitors.listEvents().every(answered));
 		expect(stages().every((stage) => stage === "authored")).toBe(true);
+	});
+
+	test("queue: past the backlog cap a fire is skipped, not queued; a manual claim still goes through", () => {
+		const monitor = cronMonitor("* * * * *", { overlap: "queue" });
+		const statuses: string[] = [];
+		for (let i = 0; i < MONITOR_BACKLOG_MAX; i++)
+			statuses.push(store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + i * MINUTE }).status);
+		expect(statuses.every((status) => status === "admitted")).toBe(true);
+		expect(store.monitors.pendingEventCount(monitor.id)).toBe(MONITOR_BACKLOG_MAX);
+		const over = store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + MONITOR_BACKLOG_MAX * MINUTE });
+		expect(over.status).toBe("skipped_overlap");
+		expect(store.monitors.listEvents()).toHaveLength(MONITOR_BACKLOG_MAX + 1);
+		expect(store.monitors.listEvents().at(-1)?.stage).toBe("skipped");
+		const manual = store.monitors.claimSlot({
+			monitorId: monitor.id,
+			slotAt: T0 + (MONITOR_BACKLOG_MAX + 1) * MINUTE,
+			manual: true,
+		});
+		expect(manual.status).toBe("admitted");
 	});
 });
 
