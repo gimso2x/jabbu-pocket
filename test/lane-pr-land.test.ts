@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../src/config-validate";
-import { pollPrLanding } from "../src/lanes/pr-land";
+import { openPrLanding, pollPrLanding, reworkedPrLand } from "../src/lanes/pr-land";
 import { PR_LAND_POLL_MS, type PrLandDeps, type PrLandInput } from "../src/lanes/pr-land-steps";
 import type { LanePrLand } from "../src/lanes/pr-land-types";
 import type { LaneRow } from "../src/lanes/status";
@@ -595,6 +595,105 @@ describe("AC-9 빨강 반송", () => {
 		expect(again).toMatchObject({ kind: "blocked", reason: expect.stringContaining("같은 CI 실패") });
 		const many = await pollPrLanding({ ...input, prLand: saved({ failedSig: "other", bounces: 3 }) }, deps());
 		expect(many).toMatchObject({ kind: "blocked", reason: expect.stringContaining("3번") });
+	});
+
+	test("AC-9 새 커밋의 같은 CI 실패는 새 반송이다 — push가 실패 기록을 지운다", async () => {
+		// Fully stubbed deps: no repository is touched (`fixture()` would push to a fake GitHub remote).
+		const dir = tempDir("jabbu-pr-land-ac9-newsha-");
+		const lane = "lane/x";
+		const aSha = "a".repeat(40);
+		const bSha = "b".repeat(40);
+		let headSha = aSha;
+		let runId = 5;
+		const baseInput: PrLandInput = {
+			repo: dir,
+			worktree: join(dir, "none"),
+			branch: lane,
+			baseBranch: "main",
+			sha: aSha,
+			checksHead: aSha,
+			title: "t",
+			summary: "s",
+			config: { mode: "pr", requiredChecks: ["test"] },
+			denylistFile: join(dir, "denylist.txt"),
+			frozen: false,
+		};
+		const saved = (over: Partial<LanePrLand>): LanePrLand => ({
+			branch: lane,
+			number: 1,
+			slug: SLUG,
+			pushedSha: aSha,
+			pushedAt: 0,
+			step: "pr-created",
+			...over,
+		});
+		const deps = (): PrLandDeps => ({
+			git: async (argv) =>
+				argv.includes("config")
+					? { code: 0, stdout: "https://github.com/acme/widgets.git\n", stderr: "" }
+					: { code: 0, stdout: "", stderr: "" },
+			tools: {
+				git: async () => ({ code: 0, stdout: "", stderr: "" }),
+				gh: async (argv) =>
+					argv[0] === "api"
+						? {
+								code: 0,
+								stderr: "",
+								stdout: JSON.stringify({
+									total_count: 1,
+									check_runs: [
+										{
+											id: runId++,
+											name: "test",
+											status: "completed",
+											conclusion: "failure",
+											head_sha: headSha,
+											app: { id: 15368 },
+											html_url: "https://x/y",
+										},
+									],
+								}),
+							}
+						: {
+								code: 0,
+								stderr: "",
+								stdout: JSON.stringify({
+									state: "OPEN",
+									headRefOid: headSha,
+									mergeCommit: null,
+									title: "t",
+									body: "b",
+								}),
+							},
+			},
+			signal: new AbortController().signal,
+			checkLeaks: async () => ({ ok: true }),
+			gitleaks: undefined,
+			removeWorktree: async () => {},
+			worktree: { drift: async () => undefined, cleanUp: async () => undefined },
+			now: () => 10,
+			save: () => {},
+		});
+		// The first commit fails CI and is sent back.
+		const first = await pollPrLanding({ ...baseInput, prLand: saved({}) }, deps());
+		expect(first.kind).toBe("rework");
+		if (first.kind !== "rework") throw new Error("expected rework");
+		// The worker fixes it: a new commit, the same job still red. That is a new bounce, not the same failure.
+		headSha = bSha;
+		const opened = await openPrLanding(
+			{ ...baseInput, sha: bSha, checksHead: bSha, prLand: reworkedPrLand(first.prLand) },
+			deps(),
+		);
+		expect(opened.kind).toBe("pr-open");
+		if (opened.kind !== "pr-open") throw new Error("expected pr-open");
+		expect(opened.prLand.failedSig).toBeUndefined();
+		expect(opened.prLand.pushedSha).toBe(bSha);
+		const second = await pollPrLanding({ ...baseInput, sha: bSha, checksHead: bSha, prLand: opened.prLand }, deps());
+		expect(second).toMatchObject({ kind: "rework", prLand: { bounces: 2 } });
+		// The same commit failing again without a new push is still the same failure: blocked, no new bounce.
+		if (second.kind !== "rework") throw new Error("expected rework");
+		const again = await pollPrLanding({ ...baseInput, sha: bSha, checksHead: bSha, prLand: second.prLand }, deps());
+		expect(again).toMatchObject({ kind: "blocked", reason: expect.stringContaining("같은 CI 실패") });
 	});
 });
 

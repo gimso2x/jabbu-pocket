@@ -123,7 +123,18 @@ async function pushBranch(run: PrRun): Promise<PrLandOutcome | undefined> {
 			throw new Error(`git push ${remote} 실패: ${failureOf(pushed)}`);
 		}
 	}
-	advance(run, { pushedSha: input.sha, pushedAt: run.deps.now(), slug }, "push-done");
+	// A new commit starts its CI wait with no failure on record: the same-failure fast path in `judgeCi` is only for
+	// a lane that claims completion again without a new commit, so a fresh push clears the recorded signature.
+	advance(
+		run,
+		{
+			pushedSha: input.sha,
+			pushedAt: run.deps.now(),
+			slug,
+			...(input.sha === run.state.pushedSha ? {} : { failedSig: undefined }),
+		},
+		"push-done",
+	);
 	advance(run, { step: "pushed" });
 	return undefined;
 }

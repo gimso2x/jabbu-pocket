@@ -16,7 +16,7 @@ export interface LanePrLand {
 	createdAt?: number;
 	lastPolledAt?: number;
 	ci?: { verdict: "success" | "failure" | "pending" | "none"; sha: string };
-	/** Failed jobs (name and run id) the lane was last sent back for: the same failure is not sent twice. */
+	/** Failed jobs (name and conclusion) the lane was last sent back for: the same failure on the same commit is not sent twice. */
 	failedSig?: string;
 	/** Times the lane was sent back for a red CI. */
 	bounces?: number;
