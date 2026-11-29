@@ -114,7 +114,6 @@ export class Daemon {
 	/** `HH:MM` in the bot's zone (`config.timezone`), for a card's result line. */
 	readonly #clockFormat: Intl.DateTimeFormat;
 	readonly #log: Logger;
-	readonly #drivers = new Map<string, NamespacedDriver>();
 	/** Unique per Daemon instance; `bootId` is the kernel boot id and repeats across daemon restarts. */
 	readonly #incarnation = randomUUID().slice(0, 8);
 	#driverCount = 0;
@@ -320,7 +319,6 @@ export class Daemon {
 			this.#options.driverFactory(originKey, sessionDir),
 			`${this.#incarnation}-${this.#driverCount}`,
 		);
-		this.#drivers.set(originKey, driver);
 		return driver;
 	}
 
@@ -1128,7 +1126,7 @@ export class Daemon {
 			(originKey) => {
 				const state = router?.mailbox(originKey).state;
 				return {
-					ompPid: state?.driverRunning ? (this.#drivers.get(originKey)?.pid ?? null) : null,
+					ompPid: state?.ompPid ?? null,
 					busy: state?.busy ?? false,
 				};
 			},
