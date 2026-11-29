@@ -294,6 +294,11 @@ async function statusCommand(
 	// No daemon answering: fall back to the database file.
 	const response = await callDaemon(socketPath, { op: "status" }, 10_000).catch(() => undefined);
 	let report = isStatusResponse(response) ? response.status : undefined;
+	if (response !== undefined && report === undefined) {
+		// The socket answered but the reply is not a status report: the daemon (or the socket) is broken, not
+		// down. Say so, then fall back to the database as before.
+		process.stderr.write("status: daemon answered a malformed status report; showing the database instead\n");
+	}
 	if (!report) {
 		const dbPath = join(homeDir, "jabbu.db");
 		if (!existsSync(dbPath)) {
