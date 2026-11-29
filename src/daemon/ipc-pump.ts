@@ -101,6 +101,31 @@ export async function answerLine(
 }
 
 /**
+ * Takes one chunk of a request connection: over the cap the connection is dropped, otherwise every complete line is
+ * queued as one answer, in arrival order (a slow first request keeps its reply; a second line never overwrites it).
+ */
+export function receive(
+	socket: Bun.Socket<ServerConnection>,
+	chunk: Uint8Array,
+	handler: (request: unknown) => Promise<unknown>,
+): void {
+	if (overCap(socket.data, chunk, IPC_MAX_LINE_BYTES)) {
+		socket.data.buffer = "";
+		socket.end();
+		return;
+	}
+	socket.data.buffer += socket.data.decoder.write(chunk);
+	for (;;) {
+		const newline = socket.data.buffer.indexOf("\n");
+		if (newline === -1) return;
+		const line = socket.data.buffer.slice(0, newline);
+		socket.data.buffer = socket.data.buffer.slice(newline + 1);
+		socket.data.pending += 1;
+		socket.data.queue = socket.data.queue.then(() => answerLine(socket, line, handler)).catch(() => undefined);
+	}
+}
+
+/**
  * Ends the socket once the last queued answer drained and no line waits: the per-connection close. A partial
  * line still in the buffer means the client is mid-request, so the socket stays open for the rest of it; a
  * client that wants to send more after its answers must reconnect, as before.
