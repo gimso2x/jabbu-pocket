@@ -68,6 +68,27 @@ describe("taskFlowStatus", () => {
 		expect(n.integrity).toBeUndefined();
 	});
 
+	test('④′ "diff" inside another word fails build, not integrity (r24 F4)', () => {
+		const reason = "difficult test setup, cannot proceed";
+		const n = flow("blocked", { [`blocked:3:${reason}`]: min(4) }, [["working", "blocked", "bot", reason, 4]]);
+		expect(n.build).toBe(`fail ${reason}`);
+		expect(n.integrity).toBeUndefined();
+	});
+
+	test('④″ a capitalised "Diff" still fails integrity (r24 F4)', () => {
+		const reason = "Diff in checkout is too big to fetch";
+		const n = flow("blocked", { [`blocked:3:${reason}`]: min(4) }, [["working", "blocked", "bot", reason, 4]]);
+		expect(n.integrity).toBe(`fail ${reason}`);
+		expect(n.build ?? "").not.toStartWith("fail");
+	});
+
+	test('④‴ "too large" inside another word fails build (r24 F4)', () => {
+		const reason = "checkout is too largely scoped to fetch";
+		const n = flow("blocked", { [`blocked:3:${reason}`]: min(4) }, [["working", "blocked", "bot", reason, 4]]);
+		expect(n.build).toBe(`fail ${reason}`);
+		expect(n.integrity).toBeUndefined();
+	});
+
 	test("④ blocked/resume interleaving: the state is the end of the replay", () => {
 		const n = flow(
 			"blocked",

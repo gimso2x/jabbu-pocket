@@ -14,7 +14,9 @@ export interface FlowStatus {
 }
 
 const JUDGE = ["ac", "integrity", "signals", "outcome"];
-const INTEGRITY_WORDS = ["diff", "무결성", "too large", "상한"];
+const INTEGRITY_WORDS = ["무결성", "상한"];
+/** `diff`/`too large` match as whole words, case-insensitively (Korean has no word-boundary equivalent). */
+const INTEGRITY_RE = /\bdiff\b|\btoo large\b/i;
 
 /**
  * Node states of each task: notices and transitions merged in time order and replayed, so a node shows the value
@@ -56,7 +58,7 @@ export function taskFlowStatus(tasks: FlowTask[], transitions: FlowTransition[],
 				else if (kind === "blocked") {
 					// `blocked:<n>:<reason>`; notices written before the counter existed are `blocked:<reason>`.
 					const reason = key.slice(8).replace(/^\d+:/, "");
-					const integrity = INTEGRITY_WORDS.some((word) => reason.includes(word));
+					const integrity = INTEGRITY_RE.test(reason) || INTEGRITY_WORDS.some((word) => reason.includes(word));
 					set(integrity ? "integrity" : "build", "fail", reason.slice(0, 120), at);
 				}
 				continue;
