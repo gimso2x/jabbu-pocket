@@ -63,6 +63,18 @@ describe("renderDiscordParts", () => {
 		for (const part of parts) expect(part.length).toBeLessThanOrEqual(2000);
 	});
 
+	test("r23 F7: a bare URL straddling the boundary stays whole; one longer than a part still splits", () => {
+		const url = `https://x.test/${"u".repeat(280)}`;
+		const body = `${"a".repeat(1900)}${url} tail ${"b".repeat(800)}`;
+		const parts = renderDiscordParts(body, false);
+		expect(parts.length).toBeGreaterThan(1);
+		for (const part of parts) expect(part.length).toBeLessThanOrEqual(2000);
+		expect(parts.some((part) => part.includes(url))).toBe(true);
+		const long = `https://x.test/${"u".repeat(2100)}`;
+		const longParts = renderDiscordParts(`${"a".repeat(100)} ${long} tail`, false);
+		expect(longParts.some((part) => part.includes(long))).toBe(false);
+	});
+
 	test("a code fence cut by a split is closed in every part", () => {
 		const code = Array.from({ length: 300 }, (_, i) => `line ${i} ${"x".repeat(20)}`).join("\n");
 		const parts = renderDiscordParts(`앞\n\n\`\`\`ts\n${code}\n\`\`\`\n\n뒤`, false);

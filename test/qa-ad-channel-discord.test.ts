@@ -408,6 +408,8 @@ describe("qa-ad channel·discord 회귀", () => {
 		expect(inlineSpans(multi).map(([s, e]) => multi.slice(s, e))).toEqual([
 			"![alt [1]](https://e.test/a_(b).png)",
 			"[[x]](https://e.test/ok)",
+			// The escaped brackets form no markdown link, but the URL is bare text Discord linkifies, so it is a span.
+			"https://e.test/no",
 		]);
 
 		expect(findLinkSpans(`[${"a".repeat(513)}](https://x.test)`, 0)).toEqual([]);

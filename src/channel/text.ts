@@ -339,10 +339,11 @@ export function tableEndAt(lines: readonly string[], i: number, minDashes = 1): 
 	return j;
 }
 
-/** A Discord timestamp, spoiler or autolink (markdown links are scanned by `findLinkSpans`). */
-const INLINE_SPAN = /<t:\d{1,20}(?::[dDfFtTR])?>|\|\|[^|]{1,4096}\|\||<(?:https?|mailto):[^>\s]{1,512}>/g;
+/** A Discord timestamp, spoiler or autolink (markdown links are scanned by `findLinkSpans`); bare URLs are kept whole the same way, so a chunk cut never lands inside one. */
+const INLINE_SPAN =
+	/<t:\d{1,20}(?::[dDfFtTR])?>|\|\|[^|]{1,4096}\|\||<(?:https?|mailto):[^>\s]{1,512}>|(?:https?|mailto):(?:[^\s<>()[\]]|\([^\s<>()]*\))+/g;
 
-/** `[start, end)` spans of markdown links, timestamps, spoilers and autolinks outside code fences. */
+/** `[start, end)` spans of markdown links, timestamps, spoilers and autolinks outside code fences (a span inside another is dropped: the outer span keeps it whole). */
 export function inlineSpans(text: string): Array<readonly [number, number]> {
 	const spans: Array<readonly [number, number]> = [];
 	let fence: FenceMark | undefined;
@@ -356,7 +357,10 @@ export function inlineSpans(text: string): Array<readonly [number, number]> {
 			found.push([start, start + m[0].length]);
 		}
 		found.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
-		spans.push(...found);
+		for (const span of found) {
+			if (span[1] <= (spans.at(-1)?.[1] ?? -1)) continue;
+			spans.push(span);
+		}
 	};
 	for (const line of text.split("\n")) {
 		if (fence === undefined) {
