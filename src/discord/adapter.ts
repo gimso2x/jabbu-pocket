@@ -66,12 +66,13 @@ import type { DiscordAdapterOptions } from "./adapter-options";
 export type { DiscordAdapterOptions } from "./adapter-options";
 
 import { DiscordBackfill, snowflakeTime } from "./backfill";
-import { type Destination, type DiscordChannel, PUBLIC_THREAD, THREAD_EXISTS, THREAD_NAME_MAX } from "./channel";
+import { type Destination, type DiscordChannel, PUBLIC_THREAD, THREAD_EXISTS } from "./channel";
 import { toDiscordEmoji } from "./emoji";
 import { InlineRoots } from "./inline-root";
 import { ackInteraction } from "./interaction-ack";
 import { type DiscordPart, renderDiscordMessages } from "./messages";
 import { mergeBackfillPeerParts, notePeerSeen, PEER_PART_WAIT_MS, PeerParts } from "./peer-posts";
+import { THREAD_NAME_MAX } from "./thread-status";
 import {
 	type DiscordAttachment,
 	DiscordCallError,

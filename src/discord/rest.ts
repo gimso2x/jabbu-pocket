@@ -266,8 +266,8 @@ export class DiscordRest {
 		return { id: messageId(body, "start thread") };
 	}
 
-	async archiveThread(args: { threadId: string }): Promise<void> {
-		await this.#request("PATCH", `/channels/${args.threadId}`, { json: { archived: true } });
+	async patchChannel({ channelId, ...json }: { channelId: string; name?: string; archived?: boolean }): Promise<void> {
+		await this.#request("PATCH", `/channels/${channelId}`, { json });
 	}
 
 	async pinMessage(args: MessageTarget): Promise<void> {

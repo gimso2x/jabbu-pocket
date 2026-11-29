@@ -56,6 +56,8 @@ export interface ChannelPort {
 	openThread?(ref: MessageRef, name: string): Promise<void>;
 	/** Archives the thread of `ref` (Discord: the thread id is `ref.threadId ?? ref.messageId`); absent where there is no such state. */
 	archiveThread?(ref: MessageRef): Promise<void>;
+	/** Puts the lane state word in front of the thread's name, keeping the rest; absent where names carry no such word. */
+	setThreadStatus?(ref: MessageRef, word: "working" | "waiting" | "done"): Promise<void>;
 	/** Cached channel name, topic, and thread name (no network call); absent where the platform has none. */
 	conversationContext?(conversationId: string, threadId?: string): ConversationContext | undefined;
 }
