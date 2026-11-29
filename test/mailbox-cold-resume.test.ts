@@ -27,7 +27,7 @@ async function idleConversation(prefix: number, idleMin: number, origin = ORIGIN
 }
 
 /** A real omp session file of `origin` epoch 1 whose last record is an assistant call at `at`. */
-function writeSessionFile(origin: string, at: number, prefix: number): string {
+function writeSessionFile(origin: string, at: number, prefix: number, trailing: object[] = []): string {
 	const file = join(h.sessionDir(origin, 1), "2026-11-27T00-00-00-000Z_cafe0001.jsonl");
 	mkdirSync(dirname(file), { recursive: true });
 	const records = [
@@ -44,6 +44,7 @@ function writeSessionFile(origin: string, at: number, prefix: number): string {
 				usage: { input: 3, output: 5, cacheRead: prefix - 1_000, cacheWrite: 1_000, cost: { cacheWrite: 0.006 } },
 			},
 		},
+		...trailing,
 	];
 	writeFileSync(file, `${records.map((record) => JSON.stringify(record)).join("\n")}\n`);
 	return file;
@@ -185,6 +186,28 @@ describe("cold-resume rotation", () => {
 			expect(h.factoryDirs).toEqual([h.sessionDir(ORIGIN, 2)]);
 			expect(rotationLogs()).toHaveLength(1);
 		});
+
+		/** An assistant record after the valid call: `message` fields on top of the role. */
+		const tail = (at: number, message: object): object => ({
+			type: "message",
+			timestamp: new Date(at).toISOString(),
+			message: { role: "assistant", content: [], provider: "anthropic", model: MODEL, ...message },
+		});
+		const trailingCases: Array<[string, object]> = [
+			["no usage (aborted)", { stopReason: "aborted" }],
+			["zero tokens", { stopReason: "error", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+		];
+		for (const [name, message] of trailingCases) {
+			test(`a last assistant record with ${name} is skipped: the call before it is the baseline`, async () => {
+				h = new ColdResumeHarness({ tokens: 100_000 });
+				const at = h.clock.now() - 61 * MIN;
+				writeSessionFile(ORIGIN, at, 101_000, [tail(at + 1_000, message)]);
+				await h.turn("데몬 재시작 뒤 첫 턴");
+				expect(h.factoryDirs).toEqual([h.sessionDir(ORIGIN, 2)]);
+				expect(rotationLogs()).toHaveLength(1);
+				expect(rotationLogs()[0]).toMatch(/prefix=101000/);
+			});
+		}
 
 		test("a record 59 minutes old does not rotate", async () => {
 			h = new ColdResumeHarness({ tokens: 100_000 });

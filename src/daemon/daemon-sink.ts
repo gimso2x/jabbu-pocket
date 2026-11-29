@@ -98,9 +98,10 @@ export class DaemonInbound {
 				// An owner message lets a peer-capped thread continue: the cap counts peer rows after this moment.
 				if (store.countPeerInboundSince(message.threadRef, 0) > 0)
 					store.setCursor(`${PEER_HOP_RESET_CURSOR}${message.threadRef}`, String(ctx.clock.now()));
-				if (parseCommand(message.text)?.kind === "restart") {
+				const kind = parseCommand(message.text)?.kind;
+				if (kind === "restart" || (kind === "status" && ctx.router?.draining === true)) {
 					// Ahead of every lane, task and drain branch: the mailbox answers `!restart` at once, mid-drain too (held
-					// for the next process it would restart again), without a turn or a driver.
+					// for the next process it would restart again), and the read-only `!status` mid-drain; no turn or driver.
 					dispatchPending(ctx, originKey);
 					return {};
 				}
