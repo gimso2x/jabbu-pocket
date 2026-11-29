@@ -154,6 +154,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	/** Serialized chains in flight: `place:<channel>` for placement, thread refs for intake. */
 	readonly #chains = new Map<string, Promise<void>>();
 	#ready: Promise<string | undefined> = Promise.resolve(undefined);
+	#startError: unknown; // what transport.start() rejected with; start() throws it as the cause
 	readonly #startWaitMs: number;
 	readonly #peerParts: PeerParts;
 	readonly #onFatal: ((error: Error) => void) | undefined;
@@ -322,6 +323,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			},
 			(err: unknown) => {
 				this.#log.error("discord_start_failed", { ...errorFields(err) });
+				this.#startError = err;
 				return undefined;
 			},
 		);
@@ -333,7 +335,9 @@ export class DiscordAdapter implements ChannelAdapter {
 		} finally {
 			clearTimeout(timer);
 		}
-		if (first === undefined) throw new Error("discord gateway did not come up");
+		const startError = this.#startError;
+		if (first === undefined)
+			throw new Error(`discord gateway did not come up: ${oneLine(errorText(startError), 200)}`, { cause: startError });
 		if (first === "pending") this.#log.warn("discord_start_pending", { wait_ms: this.#startWaitMs });
 		this.#startReturned = true;
 	}
