@@ -134,7 +134,8 @@ export class Daemon {
 	#taskSweeping = false;
 	#taskSweepAgain = false; // a sweep was asked for while one ran (a check job ended): it runs once more right after
 	readonly #taskSweepDue = new Set<string>(); // tasks whose check job just ended: the next sweep judges them whatever their cadence
-	#checkRunner: TaskCheckRunner | undefined; // the `[check: …]` queue of local tasks: the sweep asks it for checks instead of running them
+	#checkRunner: TaskCheckRunner | undefined; // the `[check: …]` queues: the sweep asks them for checks instead of running them
+	#remoteCheckRunner: TaskCheckRunner | undefined;
 	#herdrHealth: HerdrHealthProbe | undefined; // local `herdr status server` check on the sweep cadence (herdr on only); feeds `herdr_unreachable`
 	/** Background lane tick / mailbox idle sweep in flight: the sweep never awaits them, and never overlaps them. */
 	readonly #bgSweeps = new Set<"lane" | "idle">();
@@ -211,6 +212,9 @@ export class Daemon {
 			},
 			get checkRunner() {
 				return daemon.#checkRunner;
+			},
+			get remoteCheckRunner() {
+				return daemon.#remoteCheckRunner;
 			},
 			get taskSweeper() {
 				return daemon.#taskSweeper;
@@ -707,6 +711,7 @@ export class Daemon {
 		});
 		this.#herdrHealth = sweep.herdrHealth;
 		this.#checkRunner = sweep.checkRunner;
+		this.#remoteCheckRunner = sweep.remoteCheckRunner;
 		this.#taskSweeper = sweep.taskSweeper;
 		this.#ipc = startIpcServer(this.socketPath, (request) => handleIpc(this.#ctx, this, this.#landing, request));
 		// "Back" is told once the process can be reached (an earlier failed start leaves the marker), before a recovered turn's post.
@@ -1256,7 +1261,7 @@ export class Daemon {
 		this.#lanes?.stop();
 		this.#landing.stop();
 		await this.#taskGates?.stop();
-		await this.#checkRunner?.stop();
+		await Promise.all([this.#checkRunner?.stop(), this.#remoteCheckRunner?.stop()]);
 		this.#heartbeat?.stop();
 		this.#heartbeat = undefined;
 		installProcessAudit(undefined);
