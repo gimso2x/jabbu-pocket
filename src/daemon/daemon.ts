@@ -1260,7 +1260,7 @@ export class Daemon {
 		this.#heartbeat?.stop();
 		this.#heartbeat = undefined;
 		installProcessAudit(undefined);
-		this.#ipc?.stop();
+		await this.#ipc?.stop();
 		for (const adapter of this.#adapters.values()) await adapter.stop();
 		await this.#pumping;
 		await this.#monitors?.idle();

@@ -9,6 +9,7 @@ import {
 	overCap,
 	pump,
 	type ServerConnection,
+	stopIpcServer,
 } from "./ipc-pump";
 
 /** The largest delay `setTimeout` keeps; a longer one is cut to 1 ms with a warning. */
@@ -20,10 +21,12 @@ export { IPC_MAX_LINE_BYTES };
 export type IpcHandler = (request: unknown) => Promise<unknown>;
 
 export interface IpcServer {
-	stop(): void;
+	stop(): Promise<void>;
 }
 
 export function startIpcServer(path: string, handler: IpcHandler): IpcServer {
+	const connections = new Set<Bun.Socket<ServerConnection>>();
+	let stopPromise: Promise<void> | undefined;
 	// A non-file at the socket path is never ours to remove (like the lock's notFile refusal); a symlink is unlinked as before,
 	// and so is a socket: a previous daemon's live socket (a restart in the same home) is stale once the lock is held.
 	const st = lstatSync(path, { throwIfNoEntry: false });
@@ -39,6 +42,10 @@ export function startIpcServer(path: string, handler: IpcHandler): IpcServer {
 			socket: {
 				open(socket) {
 					socket.data = newConnection();
+					connections.add(socket);
+				},
+				close(socket) {
+					connections.delete(socket);
 				},
 				drain(socket) {
 					pump(socket, socket.data.out);
@@ -69,10 +76,8 @@ export function startIpcServer(path: string, handler: IpcHandler): IpcServer {
 	}
 	chmodSync(path, 0o600);
 	return {
-		stop() {
-			server.stop(true);
-			rmSync(path, { force: true });
-		},
+		// A second stop() awaits the first one's drain instead of closing under it.
+		stop: () => (stopPromise ??= stopIpcServer(server, path, connections)),
 	};
 }
 
