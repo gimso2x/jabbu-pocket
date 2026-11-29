@@ -229,6 +229,18 @@ describe("메모가 턴에 들어가는 방식과 거부 (mailbox)", () => {
 		expect(calls("steer:")).toEqual(["steer:끼어드는 말"]);
 	});
 
+	test("비밀값 모양의 메모는 가려져 저장되고, 원문은 새 턴 프롬프트에도 들어가지 않는다", async () => {
+		const secret = `sk-${"a".repeat(20)}`; // 가짜 키 모양
+		store.setPurpose(`discord:${CH}`, `배포 방 ${secret}`);
+		expect(store.getPurpose(`discord:${CH}`)).toBe(`배포 방 ${redact(secret)}`);
+		expect(store.getPurpose(`discord:${CH}`)).not.toContain(secret);
+
+		await router.route(msg(CHANNEL_ORIGIN, `${CH}:-`, "첫 질문"));
+		expect(calls("prompt:")).toHaveLength(1);
+		expect(calls("prompt:")[0]).toContain(`채널: 배포 방 ${redact(secret)}`);
+		expect(calls("prompt:")[0]).not.toContain(secret);
+	});
+
 	test("채널 턴에는 채널 메모만 들어가고, 메모가 없으면 블록도 없다", async () => {
 		await router.route(msg(CHANNEL_ORIGIN, `${CH}:-`, "메모 전"));
 		store.setPurpose(`discord:${CH}`, "배포 방");

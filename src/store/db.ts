@@ -1132,7 +1132,7 @@ export class Store {
 				`INSERT INTO conversation_purposes (scope_key, text, updated_at) VALUES (?, ?, ?)
 				 ON CONFLICT(scope_key) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at`,
 			)
-			.run(scopeKey, text, this.clock.now());
+			.run(scopeKey, this.redact(text), this.clock.now());
 	}
 
 	getPurpose(scopeKey: string): string | undefined {
