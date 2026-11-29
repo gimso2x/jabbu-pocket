@@ -53,7 +53,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 | # | 불변식 | 지키는 곳 | 게이트 |
 | --- | --- | --- | --- |
-| I1 | inbound 행 하나는 omp 턴에 많아야 한 번 들어간다. 닿았을 수 있는 행은 `uncertain`으로 남고 자동으로 다시 보내지 않는다(오너의 `/queue retry`만) | `core/mailbox-sending.ts`(write-ahead `sending`), `daemon/recovery.ts` | TLA+ `DispatchAtMostOnce`, 테스트 |
+| I1 | inbound 행 하나는 omp 턴에 많아야 한 번 들어간다. 닿았을 수 있는 행은 `uncertain`으로 남고 자동으로 다시 보내지 않는다(오너의 `!queue retry`만) | `core/mailbox-sending.ts`(write-ahead `sending`), `daemon/recovery.ts` | TLA+ `DispatchAtMostOnce`, 테스트 |
 | I2 | pending 행은 결국 pending을 벗어난다(재시작 drain 중에 들어온 행 포함) | `core/mailbox.ts` `#drain`·`resumePending` | TLA+ `NoLostRow` |
 | I3 | 한 origin의 새 턴은 받은 순서대로 시작하고, 한 origin에는 동시에 턴이 하나뿐이다 | `Mailbox`의 단일 promise 체인 | TLA+ `OriginFifo`, `SingleTurnPerOrigin` |
 | I4 | 전달 하나는 많아야 한 번 `confirmed`. `failed_ambiguous`는 자동 사건으로 움직이지 않고 오너(`ack`·`resend`)만 옮긴다. 429는 시도 횟수를 올리지 않는다 | `store/transitions.ts` `transitionDelivery`, `channel/pump.ts` | TLA+ `DeliveryAtMostOnce`, 테스트 |
@@ -75,7 +75,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | 파일 | 함께 할 일 |
 | --- | --- |
 | `scripts/tla-covered.ts`의 `COVERED` 목록(`core/mailbox.ts`·`mailbox-active-turn.ts`·`mailbox-types.ts`·`mailbox-commands.ts`·`mailbox-sending.ts`·`mailbox-park.ts`, `store/transitions.ts`·`db.ts`, `daemon/recovery.ts`, `channel/pump.ts`) | `Mailbox.tla`가 바뀐 동작을 여전히 모델링하는지 보고, `bun scripts/tla-check.ts --strict`가 통과한 뒤에만 `bun scripts/tla-covered.ts --record`. 모델이 실패하면 기록하지 않는다. 모델이 다루는 소스 파일을 새로 만들거나 쪼개면 `COVERED`에도 넣는다 |
-| 스키마를 정의하는 파일(`CREATE TABLE`이 있는 곳): `store/db-schema.ts`·`card-answers.ts`, `tasks/ledger-schema.ts`, `monitors/ledger.ts`, 그리고 `store/db-sending.ts`·`rename-migration.ts`·`removed-tables.ts` | I6의 버전 올림과 이전 시험 |
+| 스키마를 정의하는 파일(`CREATE TABLE`이 있는 곳): `store/db-schema.ts`·`card-answers.ts`·`web-messages.ts`, `tasks/ledger-schema.ts`, `monitors/ledger.ts`, 그리고 `store/db-sending.ts`·`rename-migration.ts`·`removed-tables.ts` | I6의 버전 올림과 이전 시험 |
 | `release/leak-check.ts` | 누출 검사를 느슨하게 하는 변경(패턴 삭제·건너뛰기 조건 추가)은 그 이유와 대체 검사를 PR 본문에 적는다 |
 | `dashboard/server.ts`·`host-guard.ts`, `web/auth.ts`, `daemon/ipc.ts`, `daemon/lock.ts` | I10. 바인드 주소·권한·Host 검사·웹 인증/CSRF·잠금을 느슨하게 하지 않는다. 바꾸면 거부되는 경우의 시험을 같이 넣는다 |
 | `omp/rpc-client.ts`, `omp/rpc-driver.ts`, `omp/driver.ts` | `bun run test:omp-mock`(토큰 비용 없음)으로 실제 omp RPC 계약 확인 |
@@ -95,7 +95,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 ## 6. 여러 PR이 동시에 들어올 때
 
-`main`은 PR 필수·선형 이력(squash)이다. 필수 체크(`test`, `e2e-omp-mock`)는 PR 브랜치 기준으로 돌므로, 서로 모르는 두 PR이 각각 초록이어도 합친 결과는 검사되지 않았을 수 있다. 그래서:
+`main`은 PR 필수·선형 이력(squash)이다. 필수 체크(`ci-required`: `test`·`e2e-omp-mock`)는 PR 브랜치 기준으로 돌므로, 서로 모르는 두 PR이 각각 초록이어도 합친 결과는 검사되지 않았을 수 있다. 그래서:
 
 1. **머지 직전에 최신 `main`을 브랜치에 합치고(merge, rebase·force push 아님) CI가 다시 초록일 때 머지한다.** 오래된 기준의 초록은 증거가 아니다. 여러 PR을 이어 머지할 때는 그 사이마다 `bun scripts/main-green.ts --wait`로 직전 머지의 main CI가 초록인지 보고, 빨간 main 위에는 main을 고치는 PR만 합친다.
 2. **한 PR은 한 가지 일만 한다.** 리팩터와 동작 변경, 서로 다른 결함 수정을 섞지 않는다. 겹치는 파일이 줄어 충돌과 리뷰 비용이 같이 준다.
