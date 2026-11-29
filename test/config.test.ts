@@ -957,7 +957,7 @@ describe("herdr", () => {
 		const servers = [
 			{ name: "mcp", command: "/usr/local/bin/mcp", args: ["--fast"], env: [{ name: "X", value: "y" }] },
 		];
-		writeConfig(baseConfig({ agyMcpServers: servers }));
+		writeConfig(baseConfig({ agent: "agy", agyMcpServers: servers }));
 		expect(loadConfig(home).agyMcpServers).toEqual(servers);
 	});
 
