@@ -29,6 +29,15 @@ const happy = (remotes: string) => (git: string[]) =>
 		: git[3] === "rev-parse"
 			? { code: 0, stdout: `${SHA}\n` }
 			: { code: 0, stdout: "" };
+/** No remotes configured; `rev-parse` resolves the base, and `--symbolic-full-name` answers `symbolic`. */
+const staleTracking = (symbolic: string) => (git: string[]) =>
+	git[3] === "remote"
+		? { code: 0, stdout: "" }
+		: git[3] === "rev-parse" && git[4] === "--symbolic-full-name"
+			? { code: 0, stdout: `${symbolic}\n` }
+			: git[3] === "rev-parse"
+				? { code: 0, stdout: `${SHA}\n` }
+				: { code: 0, stdout: "" };
 const create = (run: ProcessRunner, base?: string) =>
 	createTaskHostOps({ run, sshTarget: "wsl" }).createWorktree({
 		repo: REPO,
@@ -82,7 +91,27 @@ describe("AC-1: remote worktree creation order", () => {
 	test("a local feature/202611-x (no remote prefix) is not fetched", async () => {
 		const { calls, run } = recorder(happy("origin\n"));
 		await create(run, "feature/202611-x");
-		expect(calls.map((c) => c[3])).toEqual(["remote", "rev-parse", "worktree"]);
+		// The second rev-parse is the stale-tracking-ref check (`--symbolic-full-name`): no fetch runs.
+		expect(calls.map((c) => c[3])).toEqual(["remote", "rev-parse", "rev-parse", "worktree"]);
+		expect(calls[2]?.slice(3)).toEqual(["rev-parse", "--symbolic-full-name", "feature/202611-x"]);
+	});
+
+	test("a stale remote-tracking ref with no such remote is refused, and no worktree is added", async () => {
+		const { calls, run } = recorder(staleTracking("refs/remotes/origin/master"));
+		const result = await create(run, "origin/master");
+		expect(result).toMatchObject({ ok: false });
+		expect((result as { error: string }).error).toContain("원격이 없습니다");
+		expect(calls.some((c) => c[3] === "worktree")).toBe(false);
+	});
+
+	test("a local branch of the same name is still a valid base", async () => {
+		const { run } = recorder(staleTracking("refs/heads/origin/master"));
+		expect(await create(run, "origin/master")).toEqual({ ok: true, value: null });
+	});
+
+	test("an ambiguous name (no full name) is not refused", async () => {
+		const { run } = recorder(staleTracking(""));
+		expect(await create(run, "origin/master")).toEqual({ ok: true, value: null });
 	});
 
 	test("no base: HEAD, no remote listing, no fetch, still --no-track from the sha", async () => {
