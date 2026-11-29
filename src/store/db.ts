@@ -1538,10 +1538,10 @@ export class Store {
 		})();
 	}
 
-	/** Drops sent turn rows and `sent` notes older than `before`, and unsent rows that never went out for as long. */
+	/** Drops sent turn rows and `sent` notes older than `before`, and unsent rows that never went out for as long. Drafts are never dropped: the note is the only copy of the work. */
 	pruneWikiNotes(before: number): void {
 		this.db.query("DELETE FROM wiki_turn_notes WHERE COALESCE(sent_at, ended_at) < ?").run(before);
-		this.db.query("DELETE FROM wiki_notes WHERE at < ?").run(before);
+		this.db.query("DELETE FROM wiki_notes WHERE at < ? AND state = 'sent'").run(before);
 	}
 
 	/**
