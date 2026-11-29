@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import type { DiscordChannelConfig, JabbuConfig } from "../src/config";
 import { Daemon } from "../src/daemon/daemon";
+import { DiscordChannel } from "../src/discord/channel";
+import { type PrWatchCtx, PrWatchRunner } from "../src/lanes/manager-pr-watch";
+import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import type { ProcResult, ProcRunner, PrTools } from "../src/lanes/pr";
 import {
 	diffPr,
@@ -28,6 +31,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
+import { registryOf } from "./helpers/channels";
 import { daemonTestOptions } from "./helpers/disk";
 import { makeRepo } from "./helpers/git-fixtures";
 import { LANE_START, type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
@@ -684,6 +688,57 @@ describe("레인 매니저 통합(가짜 gh)", () => {
 		await tick(s, PR_WATCH_INTERVAL_MS);
 		expect(okSent("SECOND-NEWS")).toBe(1);
 		expect(okSent("THIRD-NEWS")).toBe(1);
+	});
+
+	test("채널이 등록되지 않으면 소식은 게시되지 않은 것으로 커서를 두고, 채널이 돌아오면 다시 올린다", async () => {
+		const s = await publishedLane();
+		const lane = s.h.store.getLane(s.lane);
+		if (lane === undefined) throw new Error("no lane");
+		let now = LANE_START + PR_WATCH_INTERVAL_MS;
+		const log = createLogger({ sink: () => {}, clock: { now: () => now }, redact });
+		const registry = registryOf(new DiscordChannel(s.h.transport, { ownerUserId: OWNER }));
+		let routed = false;
+		const deps = {
+			store: s.h.store,
+			log,
+			clock: { now: () => now },
+			prTools: { git: async () => ({ code: 1, stdout: "", stderr: "unused" }), gh: s.gh.gh },
+			channels: {
+				forThreadRef: (threadRef: string) => (routed ? registry.forThreadRef(threadRef) : undefined),
+			},
+		} as unknown as LaneManagerDeps;
+		const patchPr: PrWatchCtx["patchPr"] = (name, patch, entry) => {
+			const current = s.h.store.getLane(name)?.meta.pr;
+			return s.h.store.patchLane(name, entry, { pr: { ...current, reason: undefined, ...patch } });
+		};
+		let pending: Promise<void> | undefined;
+		const runner = new PrWatchRunner({
+			deps,
+			patchPr,
+			spawn: (_lane, work) => {
+				pending = work();
+			},
+		});
+		const pass = async () => {
+			now += PR_WATCH_INTERVAL_MS;
+			runner.tick(s.h.store.getLane(s.lane) ?? lane, now);
+			await pending;
+			pending = undefined;
+		};
+		// The channel is down: the baseline line is not delivered and the cursor stays empty.
+		await pass();
+		expect(lines(s)).toHaveLength(0);
+		expect(s.h.store.getLane(s.lane)?.meta.pr?.watch).toBeUndefined();
+		// The channel is back: the baseline is posted and the cursor saved; new news follows on the next pass.
+		routed = true;
+		await pass();
+		expect(lines(s)).toHaveLength(1);
+		expect(lines(s)[0]?.content).toContain("PR 추적을 시작합니다");
+		expect(s.h.store.getLane(s.lane)?.meta.pr?.watch?.head).toBe(sha("a"));
+		s.pr.comments.push(row(11, "maintainer", "돌아왔어요"));
+		await pass();
+		expect(lines(s)).toHaveLength(2);
+		expect(lines(s)[1]?.content).toContain("댓글 by maintainer");
 	});
 
 	test("`!prwatch off <레인>`은 추적을 끄고, 그 뒤 tick은 gh를 부르지 않는다", async () => {
