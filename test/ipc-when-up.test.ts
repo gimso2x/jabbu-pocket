@@ -4,11 +4,13 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { askDaemon } from "../src/cli/tasks-ipc";
 import {
 	callDaemon,
 	callDaemonWhenUp,
 	DAEMON_RETRY_MS,
 	IPC_MAX_LINE_BYTES,
+	IpcBadReply,
 	IpcNoResponse,
 	IpcNotListening,
 	startIpcServer,
@@ -28,6 +30,49 @@ function clock() {
 		},
 	};
 }
+
+describe("callDaemon malformed reply", () => {
+	/** A fake daemon at `<home>/jabbu.sock` that answers `line` then closes. */
+	function garbledDaemon(home: string, line: string): ReturnType<typeof Bun.listen> {
+		return Bun.listen({
+			unix: join(home, "jabbu.sock"),
+			socket: {
+				data() {},
+				open(s) {
+					s.write(Buffer.from(line));
+					s.end();
+				},
+			},
+		});
+	}
+
+	test("a truncated reply line rejects with IpcBadReply, an IpcNoResponse, not a raw SyntaxError", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-ipc-bad-"));
+		const listener = garbledDaemon(dir, '{"ok":true,"stat\n');
+		try {
+			const error = await callDaemon(join(dir, "jabbu.sock"), { op: "x" }).then(
+				() => null,
+				(error: unknown) => error,
+			);
+			expect(error).toBeInstanceOf(IpcBadReply);
+			expect(error).toBeInstanceOf(IpcNoResponse);
+		} finally {
+			listener.stop(true);
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("askDaemon reports a truncated reply as no_response, not unreachable", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-ipc-bad-"));
+		const listener = garbledDaemon(dir, '{"ok":true,"stat\n');
+		try {
+			expect(await askDaemon(dir, { op: "x" }, 10_000)).toBe("no_response");
+		} finally {
+			listener.stop(true);
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
 
 describe("callDaemonWhenUp", () => {
 	test("nobody listening twice, then the new daemon answers: three attempts, two pauses", async () => {
