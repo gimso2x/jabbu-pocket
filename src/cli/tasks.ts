@@ -110,8 +110,10 @@ export async function tasksCommand(
 			const closed = ledger.transition(row.taskId, values.as, "human", `close --as ${values.as}`);
 			out({ closed: closed.taskId, status: closed.status, closedAt: closed.closedAt });
 			const synced = await askDaemon(homeDir, { op: "tasks_sync", id: row.taskId });
-			if (synced === "no_response")
-				process.stderr.write("tasks close: no daemon answer — 응답 지연 — reaction update unknown, stop unconfirmed\n");
+			if (synced === "no_response" || synced === "bad_response")
+				process.stderr.write(
+					`tasks close: ${synced === "bad_response" ? "malformed daemon reply" : "no daemon answer — 응답 지연"} — reaction update unknown, stop unconfirmed\n`,
+				);
 			else if (synced === "unreachable")
 				process.stderr.write("tasks close: daemon not reachable — reaction not updated, worker not stopped\n");
 			else if (synced.ok !== true)
@@ -127,10 +129,10 @@ export async function tasksCommand(
 				out(answered);
 				return answered.ok === true ? 0 : 1;
 			}
-			if (answered === "no_response") {
-				// The daemon has the request and may have applied it (even sent the Esc): marking here could contradict it.
+			if (answered === "no_response" || answered === "bad_response") {
+				// No usable answer: the daemon may have applied it (even sent the Esc), so marking here could contradict it.
 				process.stderr.write(
-					`tasks ${sub}: no daemon answer — 응답 지연 — ${sub} 적용 여부 모름 (not applied locally)\n`,
+					`tasks ${sub}: ${answered === "bad_response" ? "malformed daemon reply" : "no daemon answer — 응답 지연"} — ${sub} 적용 여부 모름 (not applied locally)\n`,
 				);
 				return 1;
 			}
@@ -156,10 +158,10 @@ export async function tasksCommand(
 		if (sub === "check" && (row.status === "working" || row.status === "blocked")) {
 			const timeoutMs = options.checkTimeoutMs ?? checkIpcTimeoutMs(row);
 			const checked = await askDaemon(homeDir, { op: "tasks_check", id: row.taskId }, timeoutMs);
-			if (checked === "no_response") {
-				// The daemon has the request and may still post: a local verdict here could contradict it.
+			if (checked === "no_response" || checked === "bad_response") {
+				// No usable answer: the daemon may have posted, so a local verdict here could contradict it.
 				process.stderr.write(
-					`tasks check: no daemon answer in ${Math.round(timeoutMs / 1000)}s — 응답 지연 — 게시 여부 모름 (posting unknown; not judged locally)\n`,
+					`tasks check: ${checked === "bad_response" ? "malformed daemon reply" : `no daemon answer in ${Math.round(timeoutMs / 1000)}s — 응답 지연`} — 게시 여부 모름 (posting unknown; not judged locally)\n`,
 				);
 				return 1;
 			}

@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { callDaemon, startIpcServer } from "../src/daemon/ipc";
+import { askDaemon } from "../src/cli/tasks-ipc";
 import { acceptanceItems } from "../src/tasks/docs";
 import { openTaskLedger } from "../src/tasks/ledger";
 import { runCliCapture } from "./helpers/daemon-process";
@@ -51,6 +52,56 @@ describe("tasks CLI (qa-i low)", () => {
 		expect(result.code).toBe(0);
 		expect(result.stderr).toContain("daemon refused: task not found");
 		expect(result.stderr).not.toContain("not reachable");
+	});
+
+	/** A row to land/close/pause through the CLI: `serve` answers the daemon side. */
+	function seedRow(status: "working" | "review") {
+		const ledger = openTaskLedger(join(home, "jabbu.db"), "Asia/Seoul");
+		const row = ledger.register({
+			title: "t",
+			risk: "L2",
+			originKey: "discord/dm/200000000000000001/t/400000000000000001",
+			threadRef: "200000000000000001:400000000000000001",
+			host: null,
+			repo: "/r/repo",
+			acceptance: acceptanceItems(["a"]),
+		});
+		if (status === "review") ledger.transition(row.taskId, "review", "bot", "reached");
+		ledger.close();
+		return row.taskId;
+	}
+
+	test("tasks land on a malformed daemon reply names it instead of a timeout", async () => {
+		const taskId = seedRow("review");
+		serve(async () => 5);
+		const result = await runCliCapture(home, ["tasks", "land", taskId]);
+		expect(result.code).toBe(1);
+		expect(result.stderr).toContain("malformed daemon reply");
+		expect(result.stderr).not.toContain("응답 지연");
+	});
+
+	test("tasks close on a malformed daemon reply names it instead of a refusal", async () => {
+		const taskId = seedRow("working");
+		serve(async () => 5);
+		const result = await runCliCapture(home, ["tasks", "close", taskId, "--as", "cancelled"]);
+		expect(result.code).toBe(0);
+		expect(result.stderr).toContain("malformed daemon reply");
+		expect(result.stderr).not.toContain("daemon refused: undefined");
+	});
+
+	test("tasks pause on a malformed daemon reply does not mark the ledger locally", async () => {
+		const taskId = seedRow("working");
+		serve(async () => 5);
+		const result = await runCliCapture(home, ["tasks", "pause", taskId]);
+		expect(result.code).toBe(1);
+		expect(result.stderr).toContain("malformed daemon reply");
+		expect(result.stderr).not.toContain("paused in the ledger");
+		const ledger = openTaskLedger(join(home, "jabbu.db"), "Asia/Seoul");
+		try {
+			expect(ledger.isPaused(ledger.require(taskId))).toBe(false);
+		} finally {
+			ledger.close();
+		}
 	});
 });
 
@@ -125,5 +176,12 @@ describe("daemon IPC (qa-i low)", () => {
 		const path = serve(async (request) => ({ length: (request as { blob: string }).blob.length }));
 		const blob = "x".repeat(4 * 1024 * 1024);
 		expect(await callDaemon(path, { blob }, 10_000)).toEqual({ length: blob.length });
+	});
+
+	test("a well-formed but non-object reply is bad_response, not no_response", async () => {
+		let n = 0;
+		serve(async () => (n++ === 0 ? 5 : null));
+		expect(await askDaemon(home, { op: "x" }, 10_000)).toBe("bad_response");
+		expect(await askDaemon(home, { op: "x" }, 10_000)).toBe("bad_response");
 	});
 });
