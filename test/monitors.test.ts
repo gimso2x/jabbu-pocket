@@ -1326,6 +1326,40 @@ describe("monitors: failure backoff", () => {
 	});
 });
 
+describe("monitors: delivery expiry", () => {
+	test("an expired delivery fails the event onto the retry path, and the terminal one posts one notice", async () => {
+		const monitor = cronMonitor("0 0 1 1 *");
+		const event = store.monitors.admitManual(monitor.id);
+		const current = () => store.monitors.getEvent(event.eventId) as MonitorEventRow;
+
+		await run();
+		await until(() => current().stage === "authored");
+		expect(store.listDeliveries({ originKey: monitorOrigin(monitor.id) })).toHaveLength(1);
+
+		const backoffs = [BACKOFF_1, BACKOFF_2, BACKOFF_3];
+		for (let attempt = 1; attempt <= 4; attempt++) {
+			// The report sits pending for over a day: the delivery expires.
+			clock.advance(25 * HOUR);
+			expect(store.sweepExpired()).toBe(1);
+			await run();
+			if (attempt < 4) {
+				expect([current().stage, current().attempts, current().error]).toEqual(["failed", attempt, "delivery_expired"]);
+				// Past the backoff the failed head runs again and answers anew.
+				clock.advance(backoffs[attempt - 1] as number);
+				await run();
+				await until(() => current().stage === "authored");
+			}
+		}
+		expect([current().stage, current().attempts, current().error]).toEqual(["failed_no_retry", 4, "delivery_expired"]);
+		const notices = store
+			.listDeliveries({ originKey: monitorOrigin(monitor.id) })
+			.filter((row) => row.body.includes("재시도를 멈췄습니다"));
+		expect(notices).toHaveLength(1);
+		expect(notices[0]?.body).toContain("delivery_expired");
+		expect(notices[0]?.threadRef).toBe(`${OWNER_DM}:-`);
+	});
+});
+
 describe("monitors: schema migration", () => {
 	test("opening a database that predates monitors keeps its data and adds the tables", () => {
 		store.ensureOrigin(OWNER_DM_ORIGIN, "sess/e1");

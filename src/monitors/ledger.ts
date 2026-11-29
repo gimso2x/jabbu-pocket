@@ -895,13 +895,14 @@ export class MonitorLedger {
 	}
 
 	/**
-	 * dispatched -> failed (retry after the backoff) or failed_no_retry once the retries are spent; `retry: false` (a
-	 * cron command) ends it as failed_no_retry on the first failure.
+	 * dispatched|authored -> failed (retry after the backoff) or failed_no_retry once the retries are spent; `retry: false` (a
+	 * cron command) ends it as failed_no_retry on the first failure. An `authored` event fails the same way when its
+	 * report had nowhere to go (no owner home): the retry re-runs the turn, the terminal failure posts the notice.
 	 */
 	settleFailed(eventId: number, error: string, options: { retry?: boolean } = {}): SettleFailure | undefined {
 		const settled = this.#db.transaction((): SettleFailure | undefined => {
 			const event = this.getEvent(eventId);
-			if (event?.stage !== "dispatched") return undefined;
+			if (event?.stage !== "dispatched" && event?.stage !== "authored") return undefined;
 			const now = this.#clock.now();
 			const attempts = event.attempts + 1;
 			const backoff = options.retry === false ? undefined : RETRY_BACKOFF_MS[attempts - 1];
@@ -933,25 +934,29 @@ export class MonitorLedger {
 	}
 
 	/** authored -> delivered once the ledger delivery was confirmed; an expired delivery ends the event as failed. */
-	reconcileDeliveries(): number {
+	reconcileDeliveries(onExpired?: (eventId: number) => void): number {
 		const rows = this.#db
 			.query(
 				"SELECT e.event_id AS event_id, d.state AS state FROM monitor_events e JOIN deliveries d ON d.delivery_id = e.delivery_id WHERE e.stage = 'authored' AND d.state IN ('confirmed','failed_ambiguous','expired')",
 			)
 			.all() as Array<{ event_id: number; state: string }>;
 		for (const row of rows) {
-			const [stage, error] =
-				row.state === "confirmed"
-					? ["delivered", null]
-					: row.state === "failed_ambiguous"
-						? ["delivered", "delivery_ambiguous"]
-						: ["failed_no_retry", "delivery_expired"];
-			this.#db
-				.query(
-					"UPDATE monitor_events SET stage = ?, error = ?, updated_at = ? WHERE event_id = ? AND stage = 'authored'",
-				)
-				.run(stage, error, this.#clock.now(), row.event_id);
-			this.#emit(row.event_id);
+			// With a handler the expired case routes through it (retry/backoff + terminal notice), not the bare update.
+			if (row.state === "expired" && onExpired !== undefined) onExpired(row.event_id);
+			else {
+				const [stage, error] =
+					row.state === "confirmed"
+						? ["delivered", null]
+						: row.state === "failed_ambiguous"
+							? ["delivered", "delivery_ambiguous"]
+							: ["failed_no_retry", "delivery_expired"];
+				this.#db
+					.query(
+						"UPDATE monitor_events SET stage = ?, error = ?, updated_at = ? WHERE event_id = ? AND stage = 'authored'",
+					)
+					.run(stage, error, this.#clock.now(), row.event_id);
+				this.#emit(row.event_id);
+			}
 		}
 		return rows.length;
 	}
