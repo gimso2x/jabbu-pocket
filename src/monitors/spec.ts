@@ -1,6 +1,7 @@
 import { realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { assertTimezone, CronError, parseCron, zonedToUtc } from "./cron";
+import { assertTimezone, CronError, parseCron } from "./cron";
+import { zonedToUtc } from "./zoned-time";
 
 export const MAX_INSTRUCTION_CHARS = 4000;
 export const MAX_NAME_CHARS = 80;
