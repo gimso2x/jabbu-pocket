@@ -264,6 +264,8 @@ interface SinceRecord {
 
 /** A card that left the board this long ago is dropped from the since file. */
 const SINCE_GONE_KEEP_MS = 7 * 24 * 3_600_000;
+/** A stream older than this is re-opened even while it keeps sending keep-alives, so the board cannot show stale state forever. */
+const MAX_STREAM_MS = 10 * 60_000;
 
 /** The since file's records; an absent or unreadable file is no records (bad entries are skipped). */
 function readSinceFile(file: string): Map<string, SinceRecord> {
@@ -403,11 +405,13 @@ export class BoardSource {
 		const reader = response.body.getReader();
 		const decoder = new TextDecoder();
 		let buffer = "";
+		const startedAt = this.now();
 		while (!signal.aborted) {
 			const { done, value } = await reader.read();
 			if (done) return;
 			this.arm(abort); // any chunk, a comment line too, shows the connection is alive
 			buffer += decoder.decode(value, { stream: true });
+			if (this.now() - startedAt >= MAX_STREAM_MS) abort.abort(); // lost() re-opens the stream
 			let newline = buffer.indexOf("\n");
 			while (newline >= 0) {
 				const line = buffer.slice(0, newline).replace(/\r$/, "");
