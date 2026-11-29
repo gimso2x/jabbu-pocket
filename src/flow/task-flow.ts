@@ -26,7 +26,15 @@ export function taskFlowStatus(tasks: FlowTask[], transitions: FlowTransition[],
 		const nodes = new Map<string, { status: FlowNodeStatus; msg: string; at: number }>();
 		const set = (node: string, status: FlowNodeStatus, msg: string, at: number) => nodes.set(node, { status, msg, at });
 		const fixFailed = (at: number, msg?: string) => {
-			for (const [node, s] of nodes) if (s.status === "fail") set(node, "fixed", msg ?? s.msg, at);
+			// `ownerReview` is an owner verdict, not a worker failure: only `reach()` (re-review) or the `done`
+			// path may clear it — a resume/unblock must not make a rejection look fixed without a re-review.
+			for (const [node, s] of nodes)
+				if (s.status === "fail" && node !== "ownerReview") set(node, "fixed", msg ?? s.msg, at);
+		};
+		/** A block fails `build` (or `integrity` for a `diff`/size-limit reason), cut to 120 chars. */
+		const failBlock = (reason: string, at: number) => {
+			const integrity = INTEGRITY_WORDS.some((word) => reason.includes(word));
+			set(integrity ? "integrity" : "build", "fail", reason.slice(0, 120), at);
 		};
 		const reach = (at: number) => {
 			for (const node of JUDGE) set(node, "pass", "", at);
@@ -53,16 +61,13 @@ export function taskFlowStatus(tasks: FlowTask[], transitions: FlowTransition[],
 				else if (kind === "silent45")
 					set("progress", nodes.get("progress")?.status ?? "running", "작업 중 45분 무갱신", at);
 				else if (kind === "stale2h") set("progress", nodes.get("progress")?.status ?? "running", "2시간 무갱신", at);
-				else if (kind === "blocked") {
-					// `blocked:<n>:<reason>`; notices written before the counter existed are `blocked:<reason>`.
-					const reason = key.slice(8).replace(/^\d+:/, "");
-					const integrity = INTEGRITY_WORDS.some((word) => reason.includes(word));
-					set(integrity ? "integrity" : "build", "fail", reason.slice(0, 120), at);
-				}
+				// `blocked:<n>:<reason>`; notices written before the counter existed are `blocked:<reason>`.
+				else if (kind === "blocked") failBlock(key.slice(8).replace(/^\d+:/, ""), at);
 				continue;
 			}
 			const { fromStatus: from, toStatus: to, reason } = move;
 			if (from === "blocked" && to === "working") fixFailed(at);
+			else if (from === "working" && to === "blocked") failBlock(reason ?? "", at);
 			else if (from === "working" && to === "review") reach(at);
 			else if (from === "review" && to === "working") set("ownerReview", "fail", "리뷰 반려", at);
 			else if (to === "cancelled") set("land", "fail", "취소", at);
@@ -105,6 +110,9 @@ const NODE_NAMES: Record<string, string> = {
 	land: "머지·반영",
 };
 const NODE_ORDER = Object.keys(NODE_NAMES);
+/** Status lines earliest-first in flow order (the input is copied, never sorted in place). */
+const byOrder = (lines: FlowStatus[]) =>
+	[...lines].sort((a, b) => NODE_ORDER.indexOf(a.node) - NODE_ORDER.indexOf(b.node));
 
 export type TaskStageTone = "run" | "fail" | "wait" | "done" | "off";
 export interface TaskStage {
@@ -129,13 +137,11 @@ export function taskStage(
 		return { label: "완료", msg: task.closedAt === null ? "" : `close ${short(task.closedAt)}`, tone: "done" };
 	}
 	const mine = statuses.filter((line) => line.task === task.taskId);
-	const fail = mine
-		.filter((line) => line.status === "fail")
-		.sort((a, b) => NODE_ORDER.indexOf(a.node) - NODE_ORDER.indexOf(b.node))[0];
+	const fail = byOrder(mine.filter((line) => line.status === "fail"))[0];
 	if (fail !== undefined)
 		return { label: `${NODE_NAMES[fail.node] ?? fail.node}에서 막힘`, msg: fail.msg, tone: "fail" };
 	if (task.status === "review") return { label: "오너 리뷰 차례", msg: "Outcome 도달 · 머지 대기", tone: "wait" };
-	const running = mine.find((line) => line.status === "running");
+	const running = byOrder(mine.filter((line) => line.status === "running"))[0];
 	return {
 		label: running === undefined ? "진행 중" : `${NODE_NAMES[running.node] ?? running.node} 중`,
 		msg: task.progressAt === null ? "" : `진행 기록 ${short(task.progressAt)}`,

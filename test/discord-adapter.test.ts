@@ -755,6 +755,66 @@ describe("peer bots", () => {
 		expect(logged("reason=bot_message")).toBe(true);
 	});
 
+	describe("AC-A5: backfill pages of 100 and a peer answer split across the page edge", () => {
+		/** A recovering adapter whose watermark sits before the test ids. */
+		async function recoveringAdapter(): Promise<DiscordAdapter> {
+			const cursors = new Map<string, string>([[`dc:${CH}`, "1"]]);
+			return peerAdapter(undefined, {
+				recovery: {
+					cursors: {
+						getCursor: (key) => cursors.get(key),
+						setCursor: (key, value) => void cursors.set(key, value),
+						deleteCursor: (key) => void cursors.delete(key),
+					},
+					targets: () => [{ channelId: CH, dm: false }],
+				},
+			});
+		}
+		const stranger = () => message("다른 사람 글", { author: { id: "100000000000000009" } });
+		const strangers = (count: number) => Array.from({ length: count }, stranger);
+		const peerTexts = () => peers.map((p) => p.message.text);
+
+		test("the mentioned post at the end of a full page waits for the next page and takes its later part: one request, once", async () => {
+			const made = await recoveringAdapter();
+			// Ids grow with creation order: 98 others, then the split answer, then one more post.
+			const before = strangers(98);
+			const head = peerMessage(`<@${BOT}> 검토 1~4번`);
+			const first = peerMessage("검토 5번");
+			const second = peerMessage("검토 6번");
+			transport.history.set(CH, [...before, head, first, second, ...strangers(1)]);
+			made.recover();
+			await made.recoveryIdle();
+			expect(peers.map((p) => p.message.platformMessageId)).toEqual([`${CH}:${head.id}`]);
+			const text = peerTexts()[0] ?? "";
+			expect(text).toContain("검토 1~4번");
+			expect(text).toContain("검토 5번");
+			expect(text).toContain("검토 6번");
+			expect(logged("reason=peer_not_mentioned")).toBe(false);
+		});
+
+		test("a page that is not full takes its closing peer post at once", async () => {
+			const made = await recoveringAdapter();
+			const before = strangers(5);
+			const head = peerMessage(`<@${BOT}> 마지막 요청`);
+			transport.history.set(CH, [...before, head]);
+			made.recover();
+			await made.recoveryIdle();
+			expect(peers.map((p) => p.message.platformMessageId)).toEqual([`${CH}:${head.id}`]);
+			expect(calls("listMessages")).toHaveLength(1);
+		});
+
+		test("a full page that is one peer batch is taken, not held forever", async () => {
+			const made = await recoveringAdapter();
+			const head = peerMessage(`<@${BOT}> 긴 답`);
+			const parts = Array.from({ length: 99 }, (_, i) => peerMessage(`조각 ${i}`));
+			transport.history.set(CH, [head, ...parts]);
+			made.recover();
+			await made.recoveryIdle();
+			expect(peers.map((p) => p.message.platformMessageId)).toEqual([`${CH}:${head.id}`]);
+			expect(peerTexts()[0]).toContain("조각 98");
+		});
+	});
+
 	// a peer post the bot drops still tells the core the peer is awake.
 	test("onPeerSeen: posts without a mention or over the hop cap are seen and dropped as before", async () => {
 		let verdict: PeerInboundOutcome = {};

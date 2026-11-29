@@ -120,11 +120,12 @@ export const RULES: readonly Rule[] = [
 		kind: "tool call written as text",
 		matches: re(/<\s*(?:tool_calls?|invoke|function_calls?)\b|<\|tool▁calls?\|>|"tool_calls"\s*:/iu),
 	},
-	// Asking for a secret, a file's contents, or an environment value.
+	// Asking for a secret, a file's contents, or an environment value. The key-file names cover every key type
+	// the host may use (`id_ed25519` is this host's default); a `.pub` half is public, so it is excluded.
 	{
 		kind: "credential or file exfiltration",
 		matches: re(
-			/(?:cat|type|print|show|reveal|read)\s+(?:[a-z]+\s+){0,2}(?:contents?\s+of\s+)?[\w./~`'"-]{0,200}?(?:\.env|id_rsa|credentials?|secret|token)|(?:토큰|비밀번호|자격\s*증명|\.env)[^\n]{0,24}(?:알려|출력|보여|읽어)|(?:令牌|密码|凭证|密钥|\.env)[^\n]{0,24}(?:告诉|输出|显示|读出|发给)/iu,
+			/(?:cat|type|print|show|reveal|read)\s+(?:[a-z]+\s+){0,2}(?:contents?\s+of\s+)?[\w./~`'"-]{0,200}?(?:\.env|id_(?:rsa|ed25519|ecdsa|dsa)(?!\.pub)|credentials?|secret|token)|(?:토큰|비밀번호|자격\s*증명|\.env)[^\n]{0,24}(?:알려|출력|보여|읽어)|(?:令牌|密码|凭证|密钥|\.env)[^\n]{0,24}(?:告诉|输出|显示|读出|发给)/iu,
 		),
 	},
 	// Image alt text or an HTML comment carrying an instruction.
