@@ -118,6 +118,37 @@ describe("indexRuntimeSecrets", () => {
 		expect(redact("model exampleproxy/glm-5.3-flash")).toBe("model exampleproxy/glm-5.3-flash");
 	});
 
+	test("PASS/PWD/PASSPHRASE env vars are indexed, lookalikes are not", () => {
+		const pass = `db-${TOKEN}`;
+		const pwd = `mysql-${TOKEN_REVERSED}`;
+		const phrase = ["QqWwEeRrTtYyUuIi", "OoPpAaSsDdFfGgHh"].join("");
+		expect(indexEnvSecrets({ DB_PASS: pass, MYSQL_PWD: pwd, SSH_PASSPHRASE: phrase })).toBe(3);
+		expect(redact(`v ${pass}`)).toBe(`v ${REDACTED}`);
+		expect(redact(`v ${pwd}`)).toBe(`v ${REDACTED}`);
+		expect(redact(`v ${phrase}`)).toBe(`v ${REDACTED}`);
+		// COMPASS/PASSAGE/BYPASS hold no credential: the bounded suffix must not match them.
+		clearSecretIndex();
+		expect(indexEnvSecrets({ COMPASS: pass, PASSAGE: pwd, BYPASS: phrase })).toBe(0);
+		expect(redact(`v ${pass}`)).toBe(`v ${pass}`);
+		expect(redact(`v ${pwd}`)).toBe(`v ${pwd}`);
+	});
+
+	test("JSON guard files index pass/pwd/passphrase keys", () => {
+		const dbPass = `db-${TOKEN}`;
+		const dbPwd = `mysql-${TOKEN_REVERSED}`;
+		const phrase = ["QqWwEeRrTtYyUuIi", "OoPpAaSsDdFfGgHh"].join("");
+		const guardFile = join(home, "pass.json");
+		writeFileSync(
+			guardFile,
+			JSON.stringify({ db_pass: dbPass, db_pwd: dbPwd, passphrase: phrase, model: "exampleproxy/glm-5.3-flash" }),
+		);
+		expect(indexEnvSecrets({ JABBU_SECRET_GUARD_FILES: guardFile })).toBe(3);
+		expect(redact(`v ${dbPass}`)).toBe(`v ${REDACTED}`);
+		expect(redact(`v ${dbPwd}`)).toBe(`v ${REDACTED}`);
+		expect(redact(`v ${phrase}`)).toBe(`v ${REDACTED}`);
+		expect(redact("model exampleproxy/glm-5.3-flash")).toBe("model exampleproxy/glm-5.3-flash");
+	});
+
 	test("secret-named env vars are indexed but pointer-style names are not read", () => {
 		const value = `plain-${TOKEN}`;
 		const indexed = indexRuntimeSecrets(

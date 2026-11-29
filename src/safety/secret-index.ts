@@ -8,10 +8,12 @@ import { indexSecretValue } from "../redact";
  * Names that hold secret VALUES. Pointer-style names (`*_FILE`, `*_PATH`, …) hold
  * locations, not values, and are skipped.
  */
-const SECRET_ENV_NAME = /API_KEY|TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?|AUTH|COOKIE|SESSION/i;
+const SECRET_ENV_NAME =
+	/API_KEY|TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?|AUTH|COOKIE|SESSION|(?:^|_)PASS(?:WORD|WD|PHRASE)?$|(?:^|_)PWD$/i;
 const POINTER_ENV_NAME = /_(FILES?|PATH|DIR|URL|ENV)$/i;
 /** JSON object keys whose string values are treated as secrets. */
-const SECRET_JSON_KEY = /token|secret|key|password|passwd|credential|refresh|access|private|cookie|auth|session/i;
+const SECRET_JSON_KEY =
+	/token|secret|key|password|passwd|passphrase|pass|pwd|credential|refresh|access|private|cookie|auth|session/i;
 /** Value shapes that are never secrets: dates, URLs, email addresses. */
 const NOT_A_SECRET = /^\d{4}-\d{2}-\d{2}(T| )|https?:\/\/|^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_FILE_BYTES = 256 * 1024;
