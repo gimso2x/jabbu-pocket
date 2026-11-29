@@ -113,11 +113,12 @@ function jsonReply(
 async function readJsonBody(
 	request: Request,
 	allowEmpty = false,
-): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; tooLarge: boolean }> {
+): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; tooLarge: boolean; readError: boolean }> {
 	// The cap is enforced while streaming, like the upload path: a body far past 64KiB is cancelled after one chunk
 	// too many instead of being buffered whole first. A lying Content-Length is caught by the same streaming check.
 	const declared = Number(request.headers.get("content-length"));
-	if (Number.isFinite(declared) && declared > MAX_POST_BODY_BYTES) return { ok: false, tooLarge: true };
+	if (Number.isFinite(declared) && declared > MAX_POST_BODY_BYTES)
+		return { ok: false, tooLarge: true, readError: false };
 	const decoder = new TextDecoder();
 	let raw = "";
 	let total = 0;
@@ -130,12 +131,13 @@ async function readJsonBody(
 				total += next.value.byteLength;
 				if (total > MAX_POST_BODY_BYTES) {
 					await reader.cancel().catch(() => undefined);
-					return { ok: false, tooLarge: true };
+					return { ok: false, tooLarge: true, readError: false };
 				}
 				raw += decoder.decode(next.value, { stream: true });
 			}
 		} catch {
-			return { ok: false, tooLarge: false };
+			// A transport error mid-body is a server-side fault, not a malformed body: the caller answers 502.
+			return { ok: false, tooLarge: false, readError: true };
 		} finally {
 			reader.releaseLock();
 		}
@@ -144,10 +146,11 @@ async function readJsonBody(
 	if (allowEmpty && raw.trim() === "") return { ok: true, value: {} };
 	try {
 		const parsed = JSON.parse(raw) as unknown;
-		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return { ok: false, tooLarge: false };
+		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+			return { ok: false, tooLarge: false, readError: false };
 		return { ok: true, value: parsed as Record<string, unknown> };
 	} catch {
-		return { ok: false, tooLarge: false };
+		return { ok: false, tooLarge: false, readError: false };
 	}
 }
 
@@ -283,6 +286,7 @@ export async function handleWebRequest(
 		const taskOp = WEB_TASK_OP.exec(pathname);
 		const body = await readJsonBody(request, taskOp !== null);
 		if (!body.ok) {
+			if (body.readError) return jsonReply({ error: "body_read_failed" }, 502, false, commonHeaders);
 			const error = body.tooLarge ? "body_too_large" : "invalid_json";
 			return jsonReply({ error }, body.tooLarge ? 413 : 400, false, commonHeaders);
 		}
