@@ -162,9 +162,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		this.#stopping = false;
 		const starting = this.#startInner();
 		this.#starting = starting;
-		await starting.finally(() => {
-			this.#starting = undefined;
-		});
+		await starting.finally(() => (this.#starting = undefined));
 	}
 
 	async #startInner(): Promise<void> {
@@ -466,6 +464,8 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	}
 
 	async prompt(text: string): Promise<string> {
+		// One turn at a time (ACP driver, fake): a second prompt's finally would wipe the first turn's buffered end.
+		if (this.#prompting > 0) throw new OmpDriverError("rpc_error", "a turn is already running");
 		this.#prompting += 1;
 		try {
 			const opRef = await this.#call((client) => client.prompt(text));
