@@ -270,6 +270,16 @@ describe("renderDiscordMessages", () => {
 			spy.mockRestore();
 		}
 	});
+
+	test("r23 F1: an unclosed card fence stays text and the valid card after it still becomes an embed", () => {
+		const body = `앞\n\`\`\`card\n{"root":\n${card("정상")}\n뒤`;
+		const parts = renderDiscordMessages(body, false);
+		expect(parts.cardIssues).toBeUndefined();
+		expect(parts.map((p) => p.embeds?.length ?? 0)).toEqual([0, 1, 0]);
+		expect(parts[1]?.embeds?.[0]?.title).toBe("정상");
+		expect(parts[0]?.content).toContain('```card\n{"root":');
+		expect(parts[2]?.content).toBe("뒤");
+	});
 });
 
 describe("qa50b K-9: tables without outer pipes", () => {
