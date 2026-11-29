@@ -247,7 +247,8 @@ function mirrorSkill(src: string, dst: string, rel: string, ctx: SyncContext, sn
 /**
  * `managed-skills/`: a skill only the owner has is copied; one both have is replaced when the owner's SKILL.md differs
  * and is newer (`init`: whenever the trees differ); one only the profile has (the bot made it) stays. An overwrite
- * first snapshots the profile copy, and a differing but older source SKILL.md warns instead of silently diverging.
+ * first snapshots the profile copy, and a differing but older source SKILL.md warns instead of silently diverging;
+ * symlinked or non-directory entries are skipped with a warning instead of being mirrored into the profile.
  */
 function syncManagedSkills(source: string, target: string, init: boolean, ctx: SyncContext): void {
 	const srcRoot = join(source, "managed-skills");
@@ -263,6 +264,17 @@ function syncManagedSkills(source: string, target: string, init: boolean, ctx: S
 		const src = join(srcRoot, name);
 		const dst = join(dstRoot, name);
 		const rel = `managed-skills/${name}`;
+		// Never mirror a symlinked skill entry: mirror() would re-create it as a live absolute symlink, and
+		// install/rollback/lock all refuse symlinked skills. A plain file is not a skill directory either.
+		// Skip both with a warning and leave the profile entry alone (managed-skills only; the legacy skills/
+		// tree still mirrors links, as pinned by the --init test).
+		const entry = lstatOrUndefined(src);
+		if (entry?.isSymbolicLink() || (entry !== undefined && !entry.isDirectory())) {
+			ctx.result.warnings.push(
+				`${rel}: skipped ${entry?.isSymbolicLink() ? "symlinked skill" : "non-directory skill entry"} ${name}`,
+			);
+			continue;
+		}
 		// The check-and-mirror of one skill runs under its per-skill lock — the same lock install/rollback take —
 		// so a sync cannot interleave with an install of the same skill. A dry run writes nothing, so it takes no lock.
 		let differ = false;

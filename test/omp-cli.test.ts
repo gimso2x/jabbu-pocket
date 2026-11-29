@@ -507,6 +507,23 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(readdirSync(victim)).toEqual(["sentinel"]);
 	});
 
+	test("a symlinked managed skill and a plain-file entry are skipped with a warning, profile untouched (r29 F3)", () => {
+		const elsewhere = join(root, "elsewhere-skill");
+		put(join(elsewhere, "SKILL.md"), "elsewhere\n");
+		symlinkSync(elsewhere, join(source, "managed-skills", "m-sym"));
+		put(join(source, "managed-skills", "not-a-dir"), "just a file\n");
+		const { lines } = sync(true);
+		expect(existsSync(join(target, "managed-skills", "m-sym"))).toBe(false);
+		expect(existsSync(join(target, "managed-skills", "not-a-dir"))).toBe(false);
+		expect(lines.some((l) => l.startsWith("warn managed-skills/m-sym: skipped symlinked skill"))).toBe(true);
+		expect(lines.some((l) => l.startsWith("warn managed-skills/not-a-dir: skipped non-directory skill entry"))).toBe(
+			true,
+		);
+		// The real skills still sync, and the skipped entries stay skipped on a later sync.
+		expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v1\n");
+		expect(sync().lines.some((l) => l.startsWith("warn managed-skills/m-sym: skipped symlinked skill"))).toBe(true);
+	});
+
 	test("jabbu-pocket omp sync: --init flag through the command, and a home without ompProfile is refused", async () => {
 		const f = fake();
 		expect(await ompCommand(["sync", "--init"], home, {}, deps(f, { HOME: userHome }))).toBe(0);
