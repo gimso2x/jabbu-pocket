@@ -513,4 +513,15 @@ describe("allowed_mentions", () => {
 		expect(first?.allowedMentions).toEqual({ parse: [], users: [OWNER] });
 		expect(second?.allowedMentions).toEqual({ parse: [] });
 	});
+
+	test("r23 F6: a card whose owner mention lives only in its embed still pings the owner", async () => {
+		await ownerDm();
+		const card = `\`\`\`card\n{"root":"c","elements":{"c":{"type":"Card","props":{"title":"결정"},"children":["t"]},"t":{"type":"Text","props":{"content":"<@${OWNER}> 결정해 주세요."}}}}\n\`\`\``;
+		deliver(`${DM}:${QUESTION}`, card);
+		await adapter.pumpDeliveries();
+		const embedded = posts().filter((p) => p.embeds !== undefined && p.embeds.length > 0);
+		expect(embedded).toHaveLength(1);
+		expect(embedded[0]?.content?.includes(`<@${OWNER}>`)).toBe(false);
+		expect(embedded[0]?.allowedMentions).toEqual({ parse: [], users: [OWNER] });
+	});
 });
