@@ -410,8 +410,8 @@ describe("qa-ad channel·discord 회귀", () => {
 			"[[x]](https://e.test/ok)",
 		]);
 
-		expect(findLinkSpans(`[${"a".repeat(513)}](https://x.test)`, 0)).toEqual([]);
-		expect(findLinkSpans(`[ok](https://x.test/${"a".repeat(1020)})`, 0)).toEqual([]);
+		expect(findLinkSpans(`[${"a".repeat(4097)}](https://x.test)`, 0)).toEqual([]);
+		expect(findLinkSpans(`[ok](https://x.test/${"a".repeat(4090)})`, 0)).toEqual([]);
 
 		for (const unit of ["[a](", "[a [b ", "[[[["]) {
 			const hostile = unit.repeat(Math.ceil(65_536 / unit.length));
@@ -419,6 +419,20 @@ describe("qa-ad channel·discord 회귀", () => {
 			findLinkSpans(hostile, 0);
 			expect(performance.now() - t0).toBeLessThan(100);
 		}
+	});
+
+	test("r23 F4: an over-512/1024 link that fits in one part is a keep-whole span; a longer one still splits", () => {
+		const link = `[${"L".repeat(600)}](https://x.test/${"u".repeat(1000)})`;
+		const body = `${"a".repeat(1800)}${link} tail ${"b".repeat(800)}`;
+		expect(inlineSpans(body).map(([s, e]) => body.slice(s, e))).toEqual([link]);
+		const parts = renderDiscordParts(body, false);
+		expect(parts.some((p) => p.includes(link))).toBe(true);
+		for (const part of parts) expect(part.length).toBeLessThanOrEqual(2000);
+		// Longer than one part: still a span, but the chunker must split it (unavoidable).
+		const long = `[${"L".repeat(1200)}](https://x.test/${"u".repeat(1200)})`;
+		expect(inlineSpans(long).map(([s, e]) => long.slice(s, e))).toEqual([long]);
+		const longParts = renderDiscordParts(`${"a".repeat(1800)}${long}`, false);
+		expect(longParts.some((p) => p.includes(long))).toBe(false);
 	});
 
 	test("#49: 탭·4칸 들여쓰기 2열·3열 표는 부분 변환되지 않고 원문 그대로 남는다", () => {

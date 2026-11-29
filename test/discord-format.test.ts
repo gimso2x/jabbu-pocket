@@ -73,6 +73,24 @@ describe("renderDiscordParts", () => {
 		}
 	});
 
+	test("r23 F3: an inline code span and a bold span straddling the boundary stay whole in one part", () => {
+		const code = `\`${"x --verbose --all ".repeat(15).trim()}\``;
+		const body = `${"a ".repeat(950)}${code} tail ${"b ".repeat(900)}`;
+		const parts = renderDiscordParts(body, false);
+		expect(parts.length).toBeGreaterThan(1);
+		for (const part of parts) expect(part.length).toBeLessThanOrEqual(2000);
+		const holder = parts.find((part) => part.includes(code));
+		expect(holder).toBeDefined();
+		expect(parts.filter((part) => part.includes("`")).length).toBe(1);
+		const bold = `**${"강조 ".repeat(99)}강조**`;
+		const body2 = `${"가 ".repeat(950)}${bold} 끝 ${"나 ".repeat(900)}`;
+		const parts2 = renderDiscordParts(body2, false);
+		expect(parts2.length).toBeGreaterThan(1);
+		for (const part of parts2) expect(part.length).toBeLessThanOrEqual(2000);
+		expect(parts2.find((part) => part.includes(bold))).toBeDefined();
+		expect(parts2.filter((part) => part.includes("**")).length).toBe(1);
+	});
+
 	test("emoji (surrogate pairs) are never cut in half", () => {
 		const parts = renderDiscordParts("😀".repeat(3000), false);
 		expect(parts.length).toBeGreaterThan(1);
@@ -269,6 +287,16 @@ describe("renderDiscordMessages", () => {
 		} finally {
 			spy.mockRestore();
 		}
+	});
+
+	test("r23 F1: an unclosed card fence stays text and the valid card after it still becomes an embed", () => {
+		const body = `앞\n\`\`\`card\n{"root":\n${card("정상")}\n뒤`;
+		const parts = renderDiscordMessages(body, false);
+		expect(parts.cardIssues).toBeUndefined();
+		expect(parts.map((p) => p.embeds?.length ?? 0)).toEqual([0, 1, 0]);
+		expect(parts[1]?.embeds?.[0]?.title).toBe("정상");
+		expect(parts[0]?.content).toContain('```card\n{"root":');
+		expect(parts[2]?.content).toBe("뒤");
 	});
 });
 

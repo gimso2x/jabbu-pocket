@@ -642,16 +642,21 @@ export class MonitorLedger {
 		/** A fired check that must not wake the agent (`wake_gate` from the script itself, or `no_change`). */
 		suppressReason?: string | undefined;
 	}): ClaimResult | undefined {
-		// Stale runs from an edited trigger or disabled monitor must not mutate state or resurrect check_error_streak.
-		const current = this.getMonitor(input.monitorId);
-		if (!current?.enabled || JSON.stringify(current.trigger) !== JSON.stringify(input.ranTrigger)) return undefined;
+		// An `error` check only bumps a streak, so its staleness check stays outside the transaction. A definitive
+		// check's staleness check lives inside it: an edit landing between the outer read and the transaction opens
+		// must not slip a stale result in.
 		if (input.outcome === "error") {
+			const current = this.getMonitor(input.monitorId);
+			if (!current?.enabled || JSON.stringify(current.trigger) !== JSON.stringify(input.ranTrigger)) return undefined;
 			this.recordCheckError(input.monitorId, input.error ?? "script check failed");
 			return undefined;
 		}
 		return this.#db.transaction((): ClaimResult | undefined => {
 			const monitor = this.getMonitor(input.monitorId);
 			if (monitor?.trigger.kind !== "script" || !monitor.enabled) return undefined;
+			// A result whose monitor was edited while it ran is dropped; compared against the re-read trigger here,
+			// inside the atomic section, so the edit cannot land in between.
+			if (JSON.stringify(monitor.trigger) !== JSON.stringify(input.ranTrigger)) return undefined;
 			this.clearCheckError(monitor.id);
 			const { fire = "edge", once = false } = monitor.trigger;
 			const suppressUnchanged = monitor.trigger.suppressUnchanged === true;

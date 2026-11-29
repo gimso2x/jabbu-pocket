@@ -42,7 +42,7 @@ export function splitCards(body: string): CardSegment[] {
 	let fence: FenceMark | undefined;
 	let cards = 0;
 	let noClose = false;
-	for (let i = 0; i < lines.length; i++) {
+	scan: for (let i = 0; i < lines.length; i++) {
 		const line = lines[i] ?? "";
 		if (fence !== undefined) {
 			text.push(line);
@@ -53,7 +53,12 @@ export function splitCards(body: string): CardSegment[] {
 		if (!noClose && opens !== undefined && (opens === "copy" || cards < MAX_CARDS)) {
 			let close = -1;
 			for (let j = i + 1; j < lines.length; j++) {
-				if (/^```\s*$/.test(lines[j] ?? "")) {
+				// A later card/copy opener means this fence never closed: its lines stay text, scanning restarts there.
+				if (/^```(card|copy)\s*$/.test(lines[j] ?? "")) {
+					text.push(...lines.slice(i, j));
+					i = j - 1;
+					continue scan;
+				} else if (/^```\s*$/.test(lines[j] ?? "")) {
 					close = j;
 					break;
 				}

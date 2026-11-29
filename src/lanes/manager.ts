@@ -2240,7 +2240,7 @@ export class LaneManager {
 		const missed =
 			rebase === undefined
 				? ""
-				: ` (코어 rebase 안 함: ${rebase.why}${rebase.abortFailed === undefined ? "" : " — ⚠️ 되돌리기 실패, worktree가 rebase 중일 수 있습니다"})`;
+				: ` (코어 rebase 안 함: ${rebase.why}${rebase.abortFailed === undefined ? "" : " — ⚠️ 되돌리기 실패, worktree가 rebase 중일 수 있습니다"}${rebase.note === undefined ? "" : ` — ${rebase.note}`})`;
 		if (cardTs !== undefined) {
 			await this.#editCard(working, cardTs, {
 				kind: "rework",

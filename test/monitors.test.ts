@@ -417,6 +417,20 @@ describe("monitors: restart catch-up", () => {
 		expect(slots.filter((s) => s.reason === "catchup_limit")).toHaveLength(1417);
 		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
 	});
+
+	test("minutely monitor down for 366 days: the tail count is capped instead of walking ~527k fires", async () => {
+		behavior.holdTurns = true;
+		const monitor = cronMonitor("* * * * *");
+		clock.advance(366 * 24 * HOUR);
+		const summary = await run();
+		const slots = store.monitors.listSlots(monitor.id);
+		expect(summary.claimed).toBe(24);
+		// 1000 too-old rows + a tail count capped at 10_000, plus the 1417 over-limit fires of the last day.
+		expect(summary.skippedCatchUp).toBe(11_000 + 1417);
+		expect(slots.filter((s) => s.reason === "catchup_age")).toHaveLength(1000);
+		expect(slots.filter((s) => s.reason === "catchup_limit")).toHaveLength(1417);
+		expect(store.monitors.getMonitor(monitor.id)?.cursorAt).toBe(clock.now());
+	});
 });
 
 describe("monitors: overlap", () => {

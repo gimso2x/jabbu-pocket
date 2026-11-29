@@ -810,6 +810,22 @@ test("a turn that ends at 70% of usage_update size rotates the session before th
 	await driver.stop();
 });
 
+test("newSession without a live child drops the rotated-away session's entries", async () => {
+	const harness = makeHarness();
+	const driver = harness.make();
+	await driver.start();
+	const first = nextFinal(driver);
+	await driver.prompt("@full");
+	expect((await first).usage).toMatchObject({ contextTokens: 800, rotated: true });
+	// Rotation retired the child: until the next spawn, the dropped transcript still lingers.
+	expect((await driver.entriesSince()).entries).toHaveLength(2);
+	expect((await driver.state()).messageCount).toBe(2);
+	await driver.newSession();
+	expect((await driver.entriesSince()).entries).toEqual([]);
+	expect(await driver.state()).toMatchObject({ sessionId: "", messageCount: 0 });
+	await driver.stop();
+});
+
 test("a turn that calls the model without a usage_update warns once that rotation is blind", async () => {
 	const harness = makeHarness();
 	const { log, lines } = captureLog();
@@ -917,6 +933,30 @@ test("steer while a turn runs is sent as the next session/prompt within the same
 	expect(sent(harness, "session/prompt").map((params) => params.prompt)).toEqual([
 		[{ type: "text", text: "@holdtool" }],
 		[{ type: "text", text: "one\n\ntwo" }],
+	]);
+	await driver.stop();
+});
+
+test("a steered follow-up without a usage_update does not report the first prompt's contextTokens", async () => {
+	const harness = makeHarness();
+	const driver = harness.make();
+	await driver.start();
+	const finals: OmpFinal[] = [];
+	driver.onFinal((final) => finals.push(final));
+	const started = nextEvent(driver, (event) => event.type === "tool_execution_start");
+	const opRef = await driver.prompt("@holdtool");
+	await started;
+	await driver.steer("@no-usage followup");
+	process.kill(childPid(driver), "SIGUSR1");
+	// The held tool completes, then the steered prompt answers with no usage_update of its own.
+	await until(() => finals.length > 0, "the steered turn's final");
+	expect(finals).toEqual([
+		{
+			opRef,
+			status: "completed",
+			text: "REPLY2:@no-usage followup",
+			usage: { calls: 2, input: 200, cacheRead: 80, output: 14, rotated: false },
+		},
 	]);
 	await driver.stop();
 });
@@ -1346,6 +1386,47 @@ test("abort() during @holdtool clears keepalive timer immediately", async () => 
 	await driver.abort();
 	expect(intervals.active.size).toBe(0);
 	expect(await done).toMatchObject({ opRef, status: "aborted", text: "", error: "cancelled" });
+	await driver.stop();
+});
+
+test("switching session mid-turn drops the cut turn's tool keepalive", async () => {
+	const harness = makeHarness();
+	const intervals = createFakeIntervals();
+	let now = 1_000_000;
+	const driver = harness.make({
+		toolKeepalive: {
+			intervalMs: 50,
+			maxMs: 60_000,
+			now: () => now,
+			setIntervalFn: intervals.setIntervalFn,
+			clearIntervalFn: intervals.clearIntervalFn,
+		},
+	});
+	await driver.start();
+	const keepalives: OmpEvent[] = [];
+	driver.onEvent((event) => {
+		if (event.type === AGY_TOOL_KEEPALIVE_EVENT) keepalives.push(event);
+	});
+	const first = nextFinal(driver);
+	const firstTool = nextEvent(driver, (event) => event.type === "tool_execution_start");
+	await driver.prompt("@holdtool");
+	await firstTool;
+	// The cut turn's tool is live: a tick proves its keepalive fires, aged from its start.
+	now += 1000;
+	intervals.tickAll();
+	expect(keepalives).toMatchObject([{ toolCallId: "call_1", elapsedMs: 1000 }]);
+	await driver.switchSession("other-session-1234");
+	expect(await first).toMatchObject({ status: "aborted" });
+	// The second turn's tool starts now: its keepalive must be young, not the stale entry's age.
+	const second = nextFinal(driver);
+	const secondTool = nextEvent(driver, (event) => event.type === "tool_execution_start");
+	await driver.prompt("@holdtool");
+	await secondTool;
+	now += 100;
+	intervals.tickAll();
+	expect(keepalives.at(-1)).toMatchObject({ toolCallId: "call_1", elapsedMs: 100 });
+	process.kill(childPid(driver), "SIGUSR1");
+	expect(await second).toMatchObject({ status: "completed" });
 	await driver.stop();
 });
 
