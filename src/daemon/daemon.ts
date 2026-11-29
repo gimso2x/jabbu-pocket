@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { ChannelAdapter } from "../channel/adapter";
 import { ChannelRegistry } from "../channel/registry";
-import { cutCodePointSafe, errorFields, escapeMrkdwn } from "../channel/text";
+import { cutCodePointSafe, errorFields, errorText, escapeMrkdwn, oneLine } from "../channel/text";
 import { type JabbuConfig, loadConfig, primaryOwnerUserId, WEB_OWNER_USER_ID } from "../config";
 import { idleKeepOptions } from "../core/idle-keep";
 import { coldResumeTokens, formatColdResumeNotice } from "../core/mailbox-cold-resume";
@@ -671,17 +671,21 @@ export class Daemon {
 		// One failed platform is stopped and dropped; pending rows stay for next boot unless all adapters fail.
 		const started = [...this.#adapters.values()];
 		const failed: string[] = [];
+		let firstError: unknown;
 		await Promise.all(
 			started.map((adapter) =>
 				adapter.start().then(
 					() => undefined,
 					(error: unknown) =>
-						this.#dropAdapter(adapter, "adapter_start_failed", error).then(() => failed.push(adapter.platform)),
+						this.#dropAdapter(adapter, "adapter_start_failed", error).then(() => {
+							firstError ??= error;
+							failed.push(`${adapter.platform}: ${oneLine(errorText(error), 200)}`);
+						}),
 				),
 			),
 		);
 		if (started.length > 0 && failed.length === started.length)
-			throw new Error(`every chat adapter failed to start: ${failed.join(", ")}`);
+			throw new Error(`every chat adapter failed to start: ${failed.join(", ")}`, { cause: firstError });
 
 		// A waiting click cannot outlive the process: expire every pending card and say so on them.
 		void this.#broker.expireStale(false).catch((error) => log.warn("approval_expire_failed", { error: String(error) }));
