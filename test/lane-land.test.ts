@@ -737,6 +737,55 @@ describe("landLane: push policy, refusal, serial landings, resume (AC-4)", () =>
 		h.close();
 	});
 
+	test("merged-not-pushed, then the claim cherry-picked to origin past an unpushed ancestor: the next tick records it landed", async () => {
+		const { repo, bare, base } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		// A two-commit lane: the claim's parent (a.txt) is an ancestor origin never got.
+		const started = await h.manager.start({
+			title: "land",
+			cwd: repo,
+			channel: CHANNEL,
+			acceptance: [CHECK_A],
+			risk: "L2",
+		});
+		await h.settle();
+		commitIn(started.cwd, "a.txt");
+		const sha = commitIn(started.cwd, "b.txt");
+		expect(
+			await h.manager.claimDone(started.originKey, {
+				repo: started.cwd,
+				commit: "HEAD",
+				summary: "a.txt b.txt 추가",
+			}),
+		).toContain("검증 통과");
+		await h.settle();
+		const lane = requireLane(h, started.name);
+		// The push is refused: origin moved first.
+		const other = tempDir("jabbu-lane-land-clone-");
+		git(other, "clone", "-q", bare, ".");
+		commitIn(other, "theirs.txt");
+		git(other, "push", "-q", "origin", `HEAD:refs/heads/${base}`);
+		await h.manager.requestLand(lane.name, "owner");
+		await h.settle();
+		expect(requireLane(h, lane.name).meta.land?.state).toBe("merged-not-pushed");
+
+		// The claim's patch reaches origin by cherry-pick; its ancestor (a.txt) never does.
+		const upstream = join(tempDir("jabbu-lane-land-upstream-"), "wt");
+		git(repo, "fetch", "-q", "origin");
+		git(repo, "worktree", "add", "-q", upstream, `origin/${base}`);
+		git(upstream, "cherry-pick", sha);
+		git(upstream, "push", "-q", "origin", `HEAD:refs/heads/${base}`);
+		git(repo, "worktree", "remove", "--force", upstream);
+		git(repo, "fetch", "-q", "origin");
+		expect(git(repo, "cherry", `origin/${base}`, sha)).toContain(`- ${sha}`);
+		await h.manager.tick();
+		await h.settle();
+		const after = requireLane(h, lane.name);
+		expect(after.meta.land).toMatchObject({ state: "landed", pushed: `origin/${base}` });
+		expect(after.history.at(-1)).toMatchObject({ event: "landed", sha });
+		h.close();
+	});
+
 	test("commits made on the lane branch after the claim: nothing is merged or removed, state blocked", async () => {
 		const { repo, bare, base } = repoWithOrigin();
 		const before = headOf(repo);
