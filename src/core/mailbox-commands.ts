@@ -10,7 +10,7 @@ import { UNCERTAIN_REASON_TEXT } from "./mailbox-sending";
 import { fastCommand, usageResetCommand } from "./mailbox-settings";
 import { MAX_LISTED, type MailboxHost, minutes, preview } from "./mailbox-types";
 import { platformOfThreadRef } from "./normalize";
-import { listSavedSessions, pickSession } from "./sessions";
+import { listSavedSessions, pickSession, type SavedSession } from "./sessions";
 import { COMMAND_TEXT, type ParsedCommand, parseCommand, RESTART_DRAINING_TEXT, RESTART_REFUSED_TEXT } from "./types";
 
 /** Answer text of a command; throws when omp refuses it (the caller turns that into a `[turn failed]` notice). */
@@ -62,12 +62,11 @@ export async function commandReply(
 
 /** `!restart`: refuses monitor/draining origins; otherwise launches detached apply via daemon provider. */
 export async function restartCommand(host: MailboxHost, threadRef: string): Promise<string> {
-	const { originKey, restartProvider } = host.deps;
 	if (host.deps.isDraining?.()) return RESTART_DRAINING_TEXT;
 	const platform = platformOfThreadRef(threadRef);
-	if (originKey.startsWith(MONITOR_ORIGIN_PREFIX) || platform === undefined) return RESTART_REFUSED_TEXT;
-	if (restartProvider === undefined) return "재시작이 연결되지 않았습니다";
-	return await restartProvider(originKey, threadRef);
+	if (host.deps.originKey.startsWith(MONITOR_ORIGIN_PREFIX) || platform === undefined) return RESTART_REFUSED_TEXT;
+	if (host.deps.restartProvider === undefined) return "재시작이 연결되지 않았습니다";
+	return await host.deps.restartProvider(host.deps.originKey, threadRef);
 }
 
 export async function modelCommand(host: MailboxHost, arg: string, threadRef: string): Promise<string> {
@@ -128,12 +127,8 @@ export async function compactCommand(
 ): Promise<string> {
 	const driver = await host.ensureDriver(threadRef);
 	const compactStartedAt = host.deps.clock.now();
-	let leafBefore: string | null = null;
-	try {
-		leafBefore = await driver.leafId();
-	} catch {
-		// A dead child fails `compact()` next; otherwise the charge falls back to the `[compactStartedAt, now]` window.
-	}
+	// A dead child fails `compact()` next; otherwise the charge falls back to the `[compactStartedAt, now]` window.
+	const leafBefore = await driver.leafId().catch(() => null);
 	let result: OmpCompactResult;
 	try {
 		result = await driver.compact(instructions === "" ? undefined : instructions);
@@ -150,14 +145,24 @@ export async function compactCommand(
 	}
 	host.markCompacted();
 	host.deps.log.info("compacted", { origin: host.deps.originKey, tokens_before: result.tokensBefore });
-	await chargeSessionWindow(host.deps, {
-		driver,
-		opRef,
-		fallbackAfterEntryId: leafBefore,
-		from: compactStartedAt,
-	});
+	await chargeSessionWindow(host.deps, { driver, opRef, fallbackAfterEntryId: leafBefore, from: compactStartedAt });
 	const summary = preview(result.summary);
 	return `🗜 컨텍스트를 압축했습니다 (압축 전 약 ${result.tokensBefore.toLocaleString("en-US")} 토큰).${summary === "" ? "" : `\n요약: ${summary}`}`;
+}
+
+/** Files of the last `/resume-jabbu` list shown per origin, so a number picks the session the owner saw. */
+const resumeSnapshots = new Map<string, string[]>();
+
+/** A number resolves against the displayed snapshot when it still matches the fresh listing, else the fresh listing. */
+function pickResumeSession(sessions: SavedSession[], arg: string, originKey: string): SavedSession | undefined {
+	if (!/^\d+$/.test(arg)) return pickSession(sessions, arg);
+	const snapshot = resumeSnapshots.get(originKey);
+	const live = snapshot?.some((file) => sessions.some((session) => session.file === file)) ?? false;
+	if (!live || snapshot === undefined) return pickSession(sessions, arg);
+	const file = snapshot[Number(arg) - 1];
+	if (file !== undefined) return sessions.find((session) => session.file === file);
+	// An id prefix can start with digits ("1111"): fall back only when the number cannot index the fresh list either.
+	return Number(arg) > sessions.length ? pickSession(sessions, arg) : undefined;
 }
 
 export async function resumeCommand(host: MailboxHost, arg: string, threadRef: string): Promise<string> {
@@ -167,19 +172,21 @@ export async function resumeCommand(host: MailboxHost, arg: string, threadRef: s
 	const current = driver ? (await driver.state()).sessionFile : undefined;
 	// agy keeps its conversation in agy itself (a pointer file here), never an omp `.jsonl`: there is no list to show.
 	const sessionDir = store.getOrigin(originKey)?.sessionDir;
-	if (sessions.length === 0 && sessionDir !== undefined && existsSync(join(sessionDir, "agy-conversation.json"))) {
+	if (sessions.length === 0 && sessionDir !== undefined && existsSync(join(sessionDir, "agy-conversation.json")))
 		return `agy 세션은 저장된 세션 목록·이어가기를 지원하지 않습니다. 새로 시작하려면 \`${COMMAND_TEXT.new}\`를 쓰세요.`;
-	}
 	if (arg === "") {
+		resumeSnapshots.set(
+			originKey,
+			sessions.slice(0, 10).map((session) => session.file),
+		);
 		if (sessions.length === 0) return "저장된 세션이 없습니다.";
 		const lines = sessions.slice(0, 10).map((session, i) => {
 			const when = new Date(session.modifiedAt).toISOString().slice(0, 16).replace("T", " ");
-			const mark = session.file === current ? " ◀ 현재" : "";
-			return `${i + 1}. ${session.id.slice(0, 8)} · ${when}Z · ${session.preview || "(메시지 없음)"}${mark}`;
+			return `${i + 1}. ${session.id.slice(0, 8)} · ${when}Z · ${session.preview || "(메시지 없음)"}${session.file === current ? " ◀ 현재" : ""}`;
 		});
 		return [...lines, `이어가기: \`${COMMAND_TEXT.resume} <번호|세션 ID 앞부분>\``].join("\n");
 	}
-	const picked = pickSession(sessions, arg);
+	const picked = pickResumeSession(sessions, arg, originKey);
 	if (!picked) return `세션을 찾지 못했습니다: ${arg} — \`${COMMAND_TEXT.resume}\`로 목록을 보세요.`;
 	if (picked.file === current) return `이미 이 세션입니다: ${picked.id.slice(0, 8)}`;
 	await host.stopDriver();
@@ -233,10 +240,8 @@ export async function queueText(host: MailboxHost): Promise<string> {
 		);
 	}
 	const driver = host.driver();
-	if (turn && driver) {
-		const state = await driver.state();
-		if (state.queuedMessageCount > 0) lines.push(`omp 안에서 처리 대기 중인 끼워넣기 ${state.queuedMessageCount}건`);
-	}
+	const queued = turn && driver ? (await driver.state()).queuedMessageCount : 0;
+	if (queued > 0) lines.push(`omp 안에서 처리 대기 중인 끼워넣기 ${queued}건`);
 	return lines.join("\n");
 }
 
@@ -244,11 +249,9 @@ export async function queueText(host: MailboxHost): Promise<string> {
 export async function queueCommand(host: MailboxHost, arg: string, opRef: string): Promise<string> {
 	if (arg === "") return await queueText(host);
 	const sub = /^(drop|close|retry)\s+(\S+)$/.exec(arg);
-	if (!sub) {
+	if (sub === null)
 		return `사용법: \`${COMMAND_TEXT.queue} drop <번호>\` — 대기 항목 하나를 취소합니다. 전달 불확실 항목은 \`close <번호>\`(다시 보내지 않고 닫기)나 \`retry <번호>\`(한 번 다시 보내기)를 쓰세요. \`${COMMAND_TEXT.queue}\`로 목록을 보세요.`;
-	}
-	const verb = sub[1];
-	const number = sub[2] ?? "";
+	const [, verb = "", number = ""] = sub;
 	const waiting = waitingRows(host);
 	const index = /^\d+$/.test(number) ? Number(number) - 1 : -1;
 	if (verb === "close" || verb === "retry") return resolveUncertain(host, verb, number, index - waiting.length, opRef);
