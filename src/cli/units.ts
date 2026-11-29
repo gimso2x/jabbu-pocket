@@ -127,7 +127,12 @@ function usage(message: string): number {
 /** `jabbu-pocket units render`: writes only when no target differs, so an installed unit is never silently replaced. */
 export function unitsCommand(args: string[], env: Record<string, string | undefined>): number {
 	const [sub, ...rest] = args;
-	if (sub !== "render") return usage(sub === undefined ? "missing subcommand" : `unknown subcommand ${sub}`);
+	// No subcommand is a usage error; an unknown one is a one-line usage error like every other command.
+	if (sub === undefined) return usage("missing subcommand");
+	if (sub !== "render") {
+		process.stderr.write(`units: unknown subcommand ${sub} (jabbu-pocket --help)\n`);
+		return 2;
+	}
 	let values: { out?: string; "dry-run"?: boolean; instance?: string };
 	try {
 		({ values } = parseArgs({

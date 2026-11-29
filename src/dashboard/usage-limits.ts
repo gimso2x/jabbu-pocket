@@ -5,7 +5,8 @@ import { usedPercentOfLimit } from "../ops/quota-gate";
 import { redact } from "../redact";
 import { cleanError, sectionCache } from "./section-cache";
 import type { Section } from "./snapshot";
-import { clampPct, collectAgyAccounts, parseAgy, type UsageAccount, type UsageRow } from "./usage-limits-agy";
+import type { UsageAccount, UsageRow } from "./usage-limits-agy";
+import { clampPct, collectAgyAccounts, parseAgy, runBounded } from "./usage-limits-agy";
 
 export { parseAgy, type UsageAccount, type UsageRow };
 
@@ -34,7 +35,7 @@ export interface UsageLimitsConfig {
 	agy?: string[];
 	/** A command printing the logged-in agy account's label on its first line (e.g. `cat ~/.agy-accounts/current`). */
 	agyAccount?: string[];
-	/** Directory containing `order` and `<name>.token` files; queries all listed accounts in parallel. */
+	/** Directory containing `order` and `<name>.token` files; queries the listed accounts, at most 4 at a time. */
 	agyAccountsDir?: string;
 }
 
@@ -63,9 +64,9 @@ async function readAgySource(config: UsageLimitsConfig, run: ProcessRunner): Pro
 			const primary = multi.accounts.find((entry) => entry.active) ?? multi.accounts[0];
 			const account = multi.account ?? primary?.name;
 			const base = { name: "Antigravity", ...(account === undefined ? {} : { account }), accounts: multi.accounts };
-			return primary === undefined || !primary.ok
-				? { ...base, ok: false, error: primary?.error ?? "유효한 계정 없음" }
-				: { ...base, ok: true, rows: primary.rows };
+			if (primary === undefined || !primary.ok)
+				return { ...base, ok: false, error: primary?.error ?? "유효한 계정 없음" };
+			return { ...base, ok: true, rows: primary.rows };
 		}
 	}
 	const source = await readSource("agy", config.agy, run);
@@ -73,8 +74,8 @@ async function readAgySource(config: UsageLimitsConfig, run: ProcessRunner): Pro
 }
 
 async function collect(config: UsageLimitsConfig, run: ProcessRunner): Promise<UsageSource[]> {
-	const ompJobs = (config.omp ?? []).map((argv) => readSource("omp", argv, run));
-	const [ompSources, agySource] = await Promise.all([Promise.all(ompJobs), readAgySource(config, run)]);
+	const ompJobs = (config.omp ?? []).map((argv) => () => readSource("omp", argv, run));
+	const [ompSources, agySource] = await Promise.all([runBounded(ompJobs), readAgySource(config, run)]);
 	return agySource === undefined ? ompSources : [...ompSources, agySource];
 }
 

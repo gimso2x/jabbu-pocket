@@ -469,6 +469,44 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(lines.some((l) => l.startsWith("warn managed-skills/m2: owner's SKILL.md differs"))).toBe(true);
 	});
 
+	test("a symlinked profile root is refused and nothing is copied through it (r28 F2)", () => {
+		const victim = join(root, "victim");
+		mkdirSync(victim);
+		writeFileSync(join(victim, "sentinel"), "keep\n");
+		mkdirSync(dirname(target), { recursive: true });
+		symlinkSync(victim, target);
+		expect(() => sync(true)).toThrow("is a symbolic link, refusing to sync through it");
+		// A dry run writes nothing, but it must still refuse: the check is not a write.
+		expect(() => syncProfile({ source, target, userHome, dryRun: true })).toThrow("is a symbolic link");
+		expect(readdirSync(victim)).toEqual(["sentinel"]);
+		expect(readFileSync(join(victim, "sentinel"), "utf8")).toBe("keep\n");
+	});
+
+	test("a symlinked managed-skills root is refused and the victim dir is untouched (r28 F2)", () => {
+		sync(true);
+		const victim = join(root, "victim");
+		mkdirSync(victim);
+		writeFileSync(join(victim, "sentinel"), "keep\n");
+		const dstRoot = join(target, "managed-skills");
+		rmSync(dstRoot, { recursive: true, force: true });
+		symlinkSync(victim, dstRoot);
+		expect(() => sync()).toThrow("is a symbolic link, refusing to sync through it");
+		expect(readdirSync(victim)).toEqual(["sentinel"]);
+	});
+
+	test("a symlinked memory bank dir is refused on --init (r28 F2)", () => {
+		sync(true);
+		const victim = join(root, "victim");
+		mkdirSync(victim);
+		writeFileSync(join(victim, "sentinel"), "keep\n");
+		const bank = join(target, "memories", "mnemopi", "banks", "b1");
+		rmSync(join(target, "memories", "mnemopi", "mnemopi.db"));
+		rmSync(bank, { recursive: true, force: true });
+		symlinkSync(victim, bank);
+		expect(() => sync(true)).toThrow("is a symbolic link, refusing to sync through it");
+		expect(readdirSync(victim)).toEqual(["sentinel"]);
+	});
+
 	test("jabbu-pocket omp sync: --init flag through the command, and a home without ompProfile is refused", async () => {
 		const f = fake();
 		expect(await ompCommand(["sync", "--init"], home, {}, deps(f, { HOME: userHome }))).toBe(0);

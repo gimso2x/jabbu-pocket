@@ -2,7 +2,8 @@
 // character prints, and how a table cell is read. Each case is one thing a reader saw go wrong in a real message.
 import { describe, expect, test } from "bun:test";
 import { tableToAscii } from "../src/channel/card";
-import { chunkText, delimiterAligns, displayWidth, oneLine, splitRowCells } from "../src/channel/text";
+import { chunkText, delimiterAligns, displayWidth, oneLine } from "../src/channel/text";
+import { splitRowCells } from "../src/channel/text-row";
 
 const LIMIT = 2000;
 
@@ -134,5 +135,16 @@ describe("table cells: backtick spans and column alignment", () => {
 		// A card's table is written without colons: every column is left-aligned, never inherited from a neighbour.
 		expect(delimiterAligns("| 항목 | 값 |")).toBeUndefined();
 		expect(delimiterAligns("| --- | --- |")).toEqual(["left", "left"]);
+	});
+});
+
+describe("splitRowCells Slack links (qa-ae B1)", () => {
+	test("a <https://…|label> link keeps its pipe inside one cell", () => {
+		expect(splitRowCells("| a | <https://x.test/q|label> | c |")).toEqual(["a", "<https://x.test/q|label>", "c"]);
+		expect(splitRowCells("a | x <https://x.test/q?a=1|라벨> y | c")).toEqual([
+			"a",
+			"x <https://x.test/q?a=1|라벨> y",
+			"c",
+		]);
 	});
 });
