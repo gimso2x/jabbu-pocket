@@ -109,6 +109,8 @@ import { buildStatus, type DrainCounts, frozenField, openGateSummary, type Statu
 import { renderContextLine, renderStatusText } from "./status-render";
 
 /** Wires store, origin router, channel adapters, unix socket and timers; owns recovery on start and graceful stop. */
+type AdapterDropEvent = "adapter_start_failed" | "adapter_detached";
+
 export class Daemon {
 	readonly #options: DaemonOptions;
 	readonly #clock: MailboxClock;
@@ -138,11 +140,13 @@ export class Daemon {
 	#checkRunner: TaskCheckRunner | undefined; // the `[check: …]` queues: the sweep asks them for checks instead of running them
 	#remoteCheckRunner: TaskCheckRunner | undefined;
 	#herdrHealth: HerdrHealthProbe | undefined; // local `herdr status server` check on the sweep cadence (herdr on only); feeds `herdr_unreachable`
-	/** Background lane tick / mailbox idle sweep in flight: the sweep never awaits them, and never overlaps them. */
-	readonly #bgSweeps = new Set<"lane" | "idle">();
+	/** Background lane tick / mailbox idle sweep in flight: the shutdown awaits them, and the sweep never overlaps them. */
+	readonly #bgSweeps = new Map<"lane" | "idle", Promise<unknown>>();
 	/** The peer silence sweep runs only once the startup Discord recovery pass has fed in the posts missed meanwhile. */
 	#peerSilenceArmed = false;
 	#pumping: Promise<void> = Promise.resolve();
+	/** The sweep chain in flight: the shutdown waits for it, so a sweep cannot start work after the idle-waits resolve. */
+	#sweeping: Promise<void> = Promise.resolve();
 	#stopped = false;
 	#stopPromise: Promise<void> | undefined; // the in-flight shutdown; a re-entering stop() awaits it instead of returning
 	#heartbeat: SweepHeartbeatWriter | undefined;
@@ -404,9 +408,8 @@ export class Daemon {
 				log.info("inbound_discarded", { reason: "platform_removed", id: row.platformMessageId, origin: row.originKey });
 			}
 		}
-		for (const row of store.closeRemovedPlatformDeliveries(REMOVED_PLATFORM_PREFIXES)) {
+		for (const row of store.closeRemovedPlatformDeliveries(REMOVED_PLATFORM_PREFIXES))
 			log.info("delivery_discarded", { reason: "platform_removed", id: row.deliveryId, origin: row.originKey });
-		}
 
 		// Rule (2): settle dispatched rows of the dead process before any new child is started.
 		const recovered = await recoverDispatched({
@@ -728,7 +731,10 @@ export class Daemon {
 			dispatchPending(this.#ctx, originKey);
 		// A [TASK] closed `done` while the daemon was down gets its note now.
 		await wikiNotes.backfillTasks();
-		this.#timer = setInterval(() => void this.sweep(), this.#options.sweepMs ?? DEFAULT_SWEEP_MS);
+		this.#timer = setInterval(() => {
+			// Chained, so the shutdown wait sees every sweep: an overlapping tick waits behind the running one.
+			this.#sweeping = this.#sweeping.then(() => this.sweep());
+		}, this.#options.sweepMs ?? DEFAULT_SWEEP_MS);
 		this.#nudgePump();
 		// Proof of life from the very first moment: a fresh stamp means the sweep_stalled gate starts closed.
 		this.#beat();
@@ -746,11 +752,7 @@ export class Daemon {
 	}
 
 	/** Stops one detached/failed platform adapter while keeping the remaining platforms and daemon services up. */
-	async #dropAdapter(
-		adapter: ChannelAdapter,
-		event: "adapter_start_failed" | "adapter_detached",
-		error: unknown,
-	): Promise<void> {
+	async #dropAdapter(adapter: ChannelAdapter, event: AdapterDropEvent, error: unknown): Promise<void> {
 		this.#log.error(event, { platform: adapter.platform, ...errorFields(error) });
 		if (this.#adapters.get(adapter.platform) === adapter) this.#adapters.delete(adapter.platform);
 		await adapter
@@ -783,6 +785,8 @@ export class Daemon {
 
 	/** One sweep of the interval chain; never rejects so a failed step only skips the beat and logs `sweep_failed`. */
 	async sweep(): Promise<void> {
+		// A stop already landed: no step runs, so the shutdown's idle-waits are not defeated by work starting after them.
+		if (this.#stopped) return;
 		// The step a failure is attributed to: the outer catch cannot tell pump from the media sweep from the beat.
 		let step = "pump";
 		const run = async (name: string, work: () => void) => {
@@ -832,10 +836,10 @@ export class Daemon {
 	/** Run lane tick / idle sweep in the background without awaiting or overlapping them. */
 	#runBgSweep(kind: "lane" | "idle", work: () => Promise<unknown>, errEvent: string): void {
 		if (this.#bgSweeps.has(kind) || this.#stopped) return;
-		this.#bgSweeps.add(kind);
-		void work()
+		const run = work()
 			.catch((error: unknown) => this.#log.error(errEvent, { ...errorFields(error) }))
 			.finally(() => this.#bgSweeps.delete(kind));
+		this.#bgSweeps.set(kind, run);
 	}
 
 	#startLaneTick(): void {
@@ -983,11 +987,8 @@ export class Daemon {
 		this.#router.draining = on;
 		this.#drainDeferNoticed.clear();
 		this.#log.info(on ? "drain_started" : "drain_cancelled", { ...this.drainCounts() });
-		if (on) {
-			this.#announceDrain();
-			return;
-		}
-		this.#announceMarker("cancelled");
+		if (on) this.#announceDrain();
+		else this.#announceMarker("cancelled");
 		for (const originKey of new Set(this.store.listInbound({ state: "pending" }).map((row) => row.originKey)))
 			dispatchPending(this.#ctx, originKey);
 	}
@@ -1277,6 +1278,8 @@ export class Daemon {
 		await this.#ipc?.stop();
 		for (const adapter of this.#adapters.values()) await adapter.stop();
 		await this.#pumping;
+		await this.#boundedIdle(this.#sweeping, "stop_sweep_timeout");
+		await this.#boundedIdle(Promise.allSettled(this.#bgSweeps.values()), "stop_sweep_timeout");
 		await this.#monitors?.idle();
 		await this.#drainRunningTurns();
 		await this.#reviewIdleBounded();
@@ -1292,13 +1295,15 @@ export class Daemon {
 	 * a review already in flight (still orphaned past the bound); a candidate pass waits on a click, its writes done.
 	 */
 	async #reviewIdleBounded(): Promise<void> {
+		await this.#boundedIdle(this.#review.idle(), "stop_review_timeout");
+	}
+
+	/** Runs `work` under the stop-drain bound; a bound expiry warns `event` instead of hanging the stop. */
+	async #boundedIdle(work: Promise<unknown>, event: string): Promise<void> {
 		const boundMs = this.#options.stopDrainMs ?? STOP_DRAIN_MS;
-		if (boundMs <= 0) return;
-		const late = Promise.withResolvers<boolean>();
-		const timer = setTimeout(() => late.resolve(false), boundMs);
-		const done = await Promise.race([this.#review.idle().then(() => true), late.promise]);
-		clearTimeout(timer);
-		if (!done) this.#log.warn("stop_review_timeout", { boundMs });
+		// A 0 bound waits for nothing (the review/drain pattern); otherwise the race warns instead of hanging the stop.
+		const done = boundMs <= 0 || (await Promise.race([work.then(() => true), Bun.sleep(boundMs).then(() => false)]));
+		if (!done) this.#log.warn(event, { boundMs });
 	}
 
 	/** The bounded wait between intake stop and child stop; a no-op when nothing runs or the bound is 0. */
