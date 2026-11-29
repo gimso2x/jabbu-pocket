@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../src/config-validate";
-import { pollPrLanding } from "../src/lanes/pr-land";
+import { openPrLanding, pollPrLanding } from "../src/lanes/pr-land";
 import { PR_LAND_POLL_MS, type PrLandDeps, type PrLandInput } from "../src/lanes/pr-land-steps";
 import type { LanePrLand } from "../src/lanes/pr-land-types";
 import type { LaneRow } from "../src/lanes/status";
@@ -235,6 +235,56 @@ describe("AC-3 게이트: push·gh 호출 0회로 blocked", () => {
 		expect(ghCalls(fx)).toHaveLength(0);
 		expectNoPlanted(fx, h, lane.name);
 		h.close();
+	});
+
+	test("AC-3 검사가 없는 레인(checksHead 없음)은 게이트에 막히지 않고 PR이 열린다", async () => {
+		const dir = tempDir("jabbu-pr-land-nochecks-");
+		const sha = "b".repeat(40);
+		const input: PrLandInput = {
+			repo: dir,
+			worktree: dir,
+			branch: "lane/x",
+			baseBranch: "main",
+			sha,
+			// No `[check:]` acceptance: `#closeIfChecksPass` records no `meta.checks`, so the gate has no head to pin.
+			checksHead: undefined,
+			title: "t",
+			summary: "s",
+			config: { mode: "pr" },
+			denylistFile: join(dir, "denylist.txt"),
+			frozen: false,
+		};
+		let saved: LanePrLand | undefined;
+		const deps: PrLandDeps = {
+			git: async (argv) =>
+				argv.includes("--get")
+					? { code: 0, stdout: `${GITHUB_URL}\n`, stderr: "" }
+					: { code: 0, stdout: "", stderr: "" },
+			tools: {
+				git: async (argv) =>
+					argv.includes("ls-remote")
+						? { code: 0, stdout: `${sha}\trefs/heads/lane/x\n`, stderr: "" }
+						: { code: 0, stdout: "", stderr: "" },
+				gh: async (argv) =>
+					argv[0] === "pr" && argv[1] === "list"
+						? { code: 0, stdout: "[]", stderr: "" }
+						: argv[0] === "pr" && argv[1] === "create"
+							? { code: 0, stdout: `https://github.com/${SLUG}/pull/7\n`, stderr: "" }
+							: { code: 1, stdout: "", stderr: `unexpected gh ${argv.join(" ")}` },
+			},
+			signal: new AbortController().signal,
+			checkLeaks: async () => ({ ok: true }),
+			gitleaks: undefined,
+			worktree: { drift: async () => undefined, cleanUp: async () => undefined },
+			removeWorktree: async () => {},
+			now: () => 10,
+			save: (state) => {
+				saved = state;
+			},
+		};
+		const outcome = await openPrLanding(input, deps);
+		expect(outcome).toMatchObject({ kind: "pr-open", prLand: { step: "pr-created", number: 7 } });
+		expect(saved?.step).toBe("pr-created");
 	});
 
 	test("AC-3 base가 앞서 있으면 레인으로 되돌린다(`git merge`로 합치라고, rebase·force push 금지): push·gh 0회", async () => {
