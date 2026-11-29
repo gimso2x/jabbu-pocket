@@ -73,6 +73,24 @@ describe("renderDiscordParts", () => {
 		}
 	});
 
+	test("r23 F3: an inline code span and a bold span straddling the boundary stay whole in one part", () => {
+		const code = `\`${"x --verbose --all ".repeat(15).trim()}\``;
+		const body = `${"a ".repeat(950)}${code} tail ${"b ".repeat(900)}`;
+		const parts = renderDiscordParts(body, false);
+		expect(parts.length).toBeGreaterThan(1);
+		for (const part of parts) expect(part.length).toBeLessThanOrEqual(2000);
+		const holder = parts.find((part) => part.includes(code));
+		expect(holder).toBeDefined();
+		expect(parts.filter((part) => part.includes("`")).length).toBe(1);
+		const bold = `**${"강조 ".repeat(99)}강조**`;
+		const body2 = `${"가 ".repeat(950)}${bold} 끝 ${"나 ".repeat(900)}`;
+		const parts2 = renderDiscordParts(body2, false);
+		expect(parts2.length).toBeGreaterThan(1);
+		for (const part of parts2) expect(part.length).toBeLessThanOrEqual(2000);
+		expect(parts2.find((part) => part.includes(bold))).toBeDefined();
+		expect(parts2.filter((part) => part.includes("**")).length).toBe(1);
+	});
+
 	test("emoji (surrogate pairs) are never cut in half", () => {
 		const parts = renderDiscordParts("😀".repeat(3000), false);
 		expect(parts.length).toBeGreaterThan(1);

@@ -53,6 +53,15 @@ describe("channel text qa-j", () => {
 		const found = inlineSpans(text).map(([start, end]) => text.slice(start, end));
 		expect(found).toEqual(["[링크](https://a.test)", "<t:1764057600:R>", "||앞||", "||line1\nline2||", "||뒤||"]);
 	});
+
+	test("r23 F3: inlineSpans finds inline code spans and emphasis runs, each as one span", () => {
+		const text = "run `bun test --all` and ``plain code`` then **굵게** __밑줄__ *기울임* _이탤릭_ done";
+		const found = inlineSpans(text).map(([start, end]) => text.slice(start, end));
+		expect(found).toEqual(["`bun test --all`", "``plain code``", "**굵게**", "__밑줄__", "*기울임*", "_이탤릭_"]);
+		// Unclosed backticks, intraword underscores and multiplication stars are not spans.
+		const plain = "unclosed `code here and snake_case_name and 2*3*4 math";
+		expect(inlineSpans(plain)).toEqual([]);
+	});
 });
 
 describe("discord qa-j", () => {

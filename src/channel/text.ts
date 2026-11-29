@@ -339,8 +339,8 @@ export function tableEndAt(lines: readonly string[], i: number, minDashes = 1): 
 	return j;
 }
 
-/** A Discord timestamp, spoiler or autolink (markdown links are scanned by `findLinkSpans`). */
-const INLINE_SPAN = /<t:\d{1,20}(?::[dDfFtTR])?>|\|\|[^|]{1,4096}\|\||<(?:https?|mailto):[^>\s]{1,512}>/g;
+/** A Discord timestamp, spoiler or autolink (markdown links are scanned by `findLinkSpans`); inline code spans and emphasis runs up to about one part are kept whole the same way, so a chunk cut never lands inside them. */
+const INLINE_SPAN = /<t:\d{1,20}(?::[dDfFtTR])?>|\|\|[^|]{1,4096}\|\||<(?:https?|mailto):[^>\s]{1,512}>|(?<!`)``[^`\n]{1,2048}``(?!`)|(?<!`)`[^`\n]{1,2048}`(?!`)|\*\*(?=\S)([^*\n]{1,2048}?)(?<=\S)\*\*(?!\*)|(?<!\w)__(?=\S)([^_\n]{1,2048}?)(?<=\S)__(?!\w)|(?<![\w*])\*(?=\S)([^*\n]{1,2048}?)(?<=\S)\*(?![\w*])|(?<![\w_])_(?=\S)([^_\n]{1,2048}?)(?<=\S)_(?![\w_])/g;
 
 /** `[start, end)` spans of markdown links, timestamps, spoilers and autolinks outside code fences. */
 export function inlineSpans(text: string): Array<readonly [number, number]> {
