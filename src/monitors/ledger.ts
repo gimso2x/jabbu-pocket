@@ -182,10 +182,8 @@ CREATE TABLE IF NOT EXISTS monitor_incidents (
 );
 `;
 
-/**
- * Creates the monitor tables in a database that may predate them (every statement is idempotent, so opening an old
- * ledger only adds what is missing and never touches its rows).
- */
+/** Creates the monitor tables in a database that may predate them (every statement is idempotent, so opening an old
+ * ledger only adds what is missing and never touches its rows). */
 export function migrateMonitorSchema(db: Database): void {
 	db.run(MONITOR_SCHEMA);
 	const columns = db.query("PRAGMA table_info(monitors)").all() as Array<{ name: string }>;
@@ -642,16 +640,20 @@ export class MonitorLedger {
 		/** A fired check that must not wake the agent (`wake_gate` from the script itself, or `no_change`). */
 		suppressReason?: string | undefined;
 	}): ClaimResult | undefined {
-		// Stale runs from an edited trigger or disabled monitor must not mutate state or resurrect check_error_streak.
-		const current = this.getMonitor(input.monitorId);
-		if (!current?.enabled || JSON.stringify(current.trigger) !== JSON.stringify(input.ranTrigger)) return undefined;
+		// An `error` check only bumps a streak, so its staleness check stays outside the transaction; a definitive check's
+		// staleness check lives inside it, so an edit landing in between cannot slip a stale result in.
 		if (input.outcome === "error") {
+			const current = this.getMonitor(input.monitorId);
+			if (!current?.enabled || JSON.stringify(current.trigger) !== JSON.stringify(input.ranTrigger)) return undefined;
 			this.recordCheckError(input.monitorId, input.error ?? "script check failed");
 			return undefined;
 		}
 		return this.#db.transaction((): ClaimResult | undefined => {
 			const monitor = this.getMonitor(input.monitorId);
 			if (monitor?.trigger.kind !== "script" || !monitor.enabled) return undefined;
+			// A result whose monitor was edited while it ran is dropped; compared against the re-read trigger here,
+			// inside the atomic section, so the edit cannot land in between.
+			if (JSON.stringify(monitor.trigger) !== JSON.stringify(input.ranTrigger)) return undefined;
 			this.clearCheckError(monitor.id);
 			const { fire = "edge", once = false } = monitor.trigger;
 			const suppressUnchanged = monitor.trigger.suppressUnchanged === true;
@@ -720,24 +722,22 @@ export class MonitorLedger {
 				)
 				.get(text, now, monitorId) as { name: string; check_error_streak: number } | null;
 			if (row === null) return 0;
-			if (row.check_error_streak === CHECK_ERROR_ALERT_STREAK) {
-				if (this.#canAlert?.(monitorId) === false) {
-					this.#db
-						.query("UPDATE monitors SET check_error_streak = ? WHERE id = ?")
-						.run(row.check_error_streak - 1, monitorId);
-					return row.check_error_streak - 1;
-				}
-				const incident = this.recordMonitorIncident(monitorId, `check_error: ${text}`, now);
-				if (incident.notify) {
-					this.#onCheckErrorAlert?.({
-						monitorId,
-						monitorName: row.name,
-						error: text,
-						streak: row.check_error_streak,
-						count: incident.count,
-					});
-				}
+			if (row.check_error_streak !== CHECK_ERROR_ALERT_STREAK) return row.check_error_streak;
+			if (this.#canAlert?.(monitorId) === false) {
+				this.#db
+					.query("UPDATE monitors SET check_error_streak = ? WHERE id = ?")
+					.run(row.check_error_streak - 1, monitorId);
+				return row.check_error_streak - 1;
 			}
+			const incident = this.recordMonitorIncident(monitorId, `check_error: ${text}`, now);
+			if (incident.notify)
+				this.#onCheckErrorAlert?.({
+					monitorId,
+					monitorName: row.name,
+					error: text,
+					streak: row.check_error_streak,
+					count: incident.count,
+				});
 			return row.check_error_streak;
 		})();
 	}
@@ -895,9 +895,9 @@ export class MonitorLedger {
 	}
 
 	/**
-	 * dispatched|authored -> failed (retry after the backoff) or failed_no_retry once the retries are spent; `retry: false` (a
-	 * cron command) ends it as failed_no_retry on the first failure. An `authored` event fails the same way when its
-	 * report had nowhere to go (no owner home): the retry re-runs the turn, the terminal failure posts the notice.
+	 * dispatched|authored -> failed (retry after the backoff) or failed_no_retry once the retries are spent; `retry: false`
+	 * (a cron command) ends it as failed_no_retry on the first failure. An `authored` event fails the same way when its
+	 * report had nowhere to go (no owner home); the retry re-runs the turn, the terminal failure posts the notice.
 	 */
 	settleFailed(eventId: number, error: string, options: { retry?: boolean } = {}): SettleFailure | undefined {
 		const settled = this.#db.transaction((): SettleFailure | undefined => {

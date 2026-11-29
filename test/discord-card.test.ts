@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { CoreSink, DeliveryItem, DeliverySource } from "../src/channel/types";
 import { DiscordAdapter } from "../src/discord/adapter";
 import * as discordCard from "../src/discord/card";
-import { DiscordChannel } from "../src/discord/channel";
+import { DiscordChannel, messageOf } from "../src/discord/channel";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import { CARD_SKELETONS } from "../src/safety/prompt";
@@ -351,6 +351,44 @@ describe("fitEmbed description cut (qa-l #61)", () => {
 			expect(fitted.length).toBeLessThanOrEqual(4096);
 			expect(fitted.length).toBeGreaterThan(2);
 		}
+	});
+});
+
+describe("r23 F5: fitEmbed and messageOf mark silent truncation with …", () => {
+	test("an over-long title, description and field name/value end in … within their limits", () => {
+		const fitted = discordCard.fitEmbed({
+			title: "t".repeat(300),
+			description: "d".repeat(5000),
+			fields: [{ name: "n".repeat(300), value: "v".repeat(1500) }],
+		});
+		expect(fitted.title).toHaveLength(256);
+		expect(fitted.title?.endsWith("…")).toBe(true);
+		expect(fitted.description).toHaveLength(4096);
+		expect(fitted.description?.endsWith("…")).toBe(true);
+		expect(fitted.fields?.[0]?.name).toHaveLength(256);
+		expect(fitted.fields?.[0]?.name.endsWith("…")).toBe(true);
+		expect(fitted.fields?.[0]?.value).toHaveLength(1024);
+		expect(fitted.fields?.[0]?.value.endsWith("…")).toBe(true);
+	});
+
+	test("exact-limit content is untouched, and messageOf content ends in … at 2000 chars", () => {
+		const fitted = discordCard.fitEmbed({ title: "t".repeat(256), description: "d".repeat(4096) });
+		expect(fitted.title).toBe("t".repeat(256));
+		expect(fitted.description).toBe("d".repeat(4096));
+		const card = messageOf({ text: "x".repeat(2500), body: "y".repeat(2500) });
+		expect(card.content).toHaveLength(2000);
+		expect(card.content.endsWith("…")).toBe(true);
+		const plain = messageOf({ text: "p".repeat(2500) });
+		expect(plain.content).toHaveLength(2000);
+		expect(plain.content.endsWith("…")).toBe(true);
+		expect(messageOf({ text: "p".repeat(2000) }).content).toBe("p".repeat(2000));
+	});
+
+	test("a fenced description cut at 4096 keeps its closing fence last, with … before it", () => {
+		const fitted = discordCard.fitEmbed({ description: `\`\`\`\`\n${"x".repeat(5000)}\n\`\`\`\`` });
+		expect(fitted.description?.length).toBeLessThanOrEqual(4096);
+		expect(fitted.description?.endsWith("\n````")).toBe(true);
+		expect(fitted.description).toContain("…");
 	});
 });
 

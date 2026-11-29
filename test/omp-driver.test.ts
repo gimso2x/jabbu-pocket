@@ -973,6 +973,28 @@ describe("osa-session-settled: a prompt whose session is not settled keeps its t
 		}
 	});
 
+	test("a second concurrent prompt() rejects with rpc_error; the running turn still ends with its own final", async () => {
+		const peer = tailPeer({ settled: true });
+		peer.replies.set("prompt", () => "hold");
+		const { driver, finals, untilFinals, readAll } = await startPeerDriver(peer);
+		try {
+			const first = driver.prompt("a");
+			const command = await peer.command((c) => c.type === "prompt");
+			const opRef = command.id ?? "";
+			await expect(driver.prompt("b")).rejects.toMatchObject({ code: "rpc_error" });
+			// The rejected call sent no prompt: the peer saw exactly one.
+			expect(peer.commands.filter((c) => c.type === "prompt")).toHaveLength(1);
+			peer.push(promptResult(opRef, "completed"));
+			await readAll();
+			peer.respond(command, { data: {} });
+			expect(await first).toBe(opRef);
+			await untilFinals(1);
+			expect(finals).toEqual([{ opRef, status: "completed", text: "late answer" }]);
+		} finally {
+			await driver.stop();
+		}
+	});
+
 	test("AC-1 ②: the wait is capped: no event for tailWaitMs ends the turn normally with tail_wait_timeout", async () => {
 		const peer = tailPeer({ settled: false });
 		const { driver, finals, untilFinals, warns } = await startPeerDriver(peer, { tailWaitMs: 20 });

@@ -3,7 +3,7 @@ import { type CrashPoint, crashHook } from "../daemon/crash";
 import { type AutoLandPolicy, checkBlockers, type LaneReviewConfident } from "../tasks/auto-land-policy";
 import { TASK_RISKS, type TaskRisk } from "../tasks/docs";
 import { keptIgnoredNote } from "../tasks/host-sync";
-import { hiddenChanges } from "./hidden-changes";
+import { claimCoveredByTip, hiddenChanges, hiddenResetNote } from "./hidden-changes";
 import { formatConfidence, REVIEW_OVERLAY_YAML } from "./review";
 import { currentRuntime, gateChangedOf, overlayHash, receiptStale } from "./runtime";
 import {
@@ -19,10 +19,9 @@ import { defaultGit, type GitResult, type GitRunner, gitRunner } from "./verify"
 import { DEFAULT_LANE_RISK } from "./worktree";
 
 /**
- * Landing a closed work lane: fixed-sha fast-forward of the base branch, one push, then the lane's worktree and
- * branch go. The core does it with git itself (no model in between); what needs judgement — a base branch that moved
- * ahead — is handed back to the lane as `not-ff`. Every step can be repeated: a landing cut off anywhere is run again
- * from the top and neither merges nor pushes twice.
+ * Landing a closed work lane: fixed-sha fast-forward of the base branch, one push, then the lane's worktree and branch
+ * go. The core does it with git itself (no model in between); a base branch that moved ahead comes back as `not-ff`.
+ * Every step can be repeated: a landing cut off anywhere is run again from the top and never merges or pushes twice.
  */
 
 const PUSH_TIMEOUT_MS = 120_000; // a push to a remote may take far longer than a local query
@@ -237,8 +236,7 @@ export async function landLane(request: LandRequest, deps: LanderDeps, hooks: La
 				);
 			}
 		}
-		// The cleanup removes the worktree: changes not in the claim (uncommitted, or a commit on a detached HEAD) would
-		// go with it while the merge never had them.
+		// The cleanup removes the worktree: changes not in the claim (uncommitted, or a commit on a detached HEAD) would go with it while the merge never had them.
 		const drift = await worktreeDrift(git, request.worktree, sha);
 		if (drift !== undefined) {
 			if ("failed" in drift) return blocked(drift.failed);
@@ -293,17 +291,17 @@ export type CoreRebaseMiss = "레인 턴 진행 중" | "detached HEAD" | "충돌
 export type CoreRebaseResult =
 	| { state: "rebased"; oldSha: string; newSha: string }
 	/**
-	 * Nothing was rebased; the worktree is back at `oldSha` (when it was read). `abortFailed`: a stopped rebase could not
-	 * be aborted — the worktree may still be in the middle of it.
+	 * Nothing was rebased; the worktree is back at `oldSha` (when it was read), unless `note` says the reset was skipped
+	 * for a hidden change. `abortFailed`: a stopped rebase could not be aborted — the worktree may still be in the middle of it.
 	 */
-	| { state: "missed"; why: CoreRebaseMiss; detail: string; abortFailed?: string };
+	| { state: "missed"; why: CoreRebaseMiss; detail: string; abortFailed?: string; note?: string };
 
 const gitError = (error: unknown): string => String(error).slice(0, 200);
 
 /**
  * Rebases a not-ff lane's branch onto its base branch in the lane's worktree (`landLane` found it clean at the claim).
  * Only a worktree on `refs/heads/<branch>` is touched; a stopped or thrown rebase is aborted, and a rebase that left
- * nothing of the lane on top of the base (every commit already there) is reset back to `oldSha`. Never rejects.
+ * nothing of the lane on top of the base (every commit already there) is reset back to `oldSha` — unless a hidden change would be destroyed by the reset, in which case the branch stays at the rebased tip and the lane is told. Never rejects.
  */
 export async function coreRebase(git: GitRunner, request: CoreRebaseRequest): Promise<CoreRebaseResult> {
 	const { worktree, branch, baseBranch } = request;
@@ -338,6 +336,8 @@ export async function coreRebase(git: GitRunner, request: CoreRebaseRequest): Pr
 				head.code === 0 && onBase.code === 0
 					? { why: "빈 rebase", detail: `rebase 뒤 HEAD ${newSha.slice(0, 12)}가 ${baseBranch}의 조상` }
 					: { why: "git 오류", detail: `rebase 뒤 확인 실패: ${failureLine(head.code === 0 ? onBase : head)}` };
+			const note = miss.why === "빈 rebase" ? await hiddenResetNote(git, worktree) : undefined;
+			if (note !== undefined) return { state: "missed", ...miss, note };
 			const reset = await git(["-C", worktree, "reset", "-q", "--hard", oldSha]);
 			if (reset.code !== 0) return { state: "missed", ...miss, abortFailed: `reset --hard: ${failureLine(reset)}` };
 			return { state: "missed", ...miss };
@@ -371,11 +371,12 @@ async function abortRebase(
 		const ref = await git(["-C", worktree, "symbolic-ref", "-q", "HEAD"]);
 		const head = await git(["-C", worktree, "rev-parse", "HEAD"]);
 		const status = await statusOf(git, worktree);
+		// statusOf marks hidden edits (assume-unchanged/skip-worktree); those predate the rebase, so they are fine.
 		const restored =
 			ref.stdout.trim() === `refs/heads/${branch}` &&
 			head.stdout.trim() === oldSha &&
 			"dirty" in status &&
-			status.dirty.length === 0;
+			status.dirty.every((line) => line.endsWith(" (status가 숨긴 변경)"));
 		return restored ? undefined : `rebase --abort: ${aborted}`;
 	} catch {
 		return `rebase --abort: ${aborted}`;
@@ -398,13 +399,13 @@ export interface ExternalLandInput {
 }
 
 /**
- * Whether a lane's work reached its base branch outside the lane:
- * the claim carries work (commits beyond `baseSha`, made on the lane branch per its reflog); the claim is in the base
- * branch as it is or by an equal patch (A), or the branch tip, made on the branch, is in it as it is (B — a rebase that
- * changed the claim's patch, then the tip merged) or by equal patches (C — the same, merged by cherry-pick or rebase
- * onto a moved base); and nothing on the branch is missing from the base branch, the worktree
- * clean. Returns the full claim sha and whether `origin/<baseBranch>` (the local tracking ref) has the work too;
- * `undefined` = not landed. Throws when git fails (nothing may change then).
+ * Whether a lane's work reached its base branch outside the lane: the claim carries work (commits beyond `baseSha`,
+ * made on the lane branch per its reflog); the claim is in the base branch as it is or by an equal patch (A), or the
+ * branch tip, made on the branch, is in it as it is (B — a rebase that changed the claim's patch, then the tip merged,
+ * touching the claim's files) or by equal patches (C — the same, merged by cherry-pick or rebase onto a moved base);
+ * and nothing on the branch is missing from the base branch, the worktree clean. Returns the full claim sha and
+ * whether `origin/<baseBranch>` (the local tracking ref) has the work too; `undefined` = not landed. Throws when git
+ * fails (nothing may change then).
  */
 export async function externallyLanded(
 	git: GitRunner,
@@ -428,12 +429,13 @@ export async function externallyLanded(
 	};
 	if (!madeOnBranch(sha)) return undefined;
 	if (Number((await run(["rev-list", "--count", `${baseSha}..${sha}`])).stdout.trim()) < 1) return undefined;
-	const isAncestor = async (commit: string, ref: string) =>
-		(await run(["merge-base", "--is-ancestor", commit, ref], [0, 1])).code === 0;
-	const allIn = async (ref: string, commit: string) =>
-		!(await run(["cherry", ref, commit])).stdout.split("\n").some((line) => line.startsWith("+"));
+	const isAncestor = async (c: string, ref: string) =>
+		(await run(["merge-base", "--is-ancestor", c, ref], [0, 1])).code === 0;
+	const allIn = async (ref: string, c: string) =>
+		!(await run(["cherry", ref, c])).stdout.split("\n").some((l) => l.startsWith("+"));
+	const tipStandsIn = madeOnBranch(tip) && (await claimCoveredByTip(git, repo, baseSha, sha, tip));
 	const landedIn = async (ref: string): Promise<boolean> =>
-		((await isAncestor(sha, ref)) || (await allIn(ref, sha)) || madeOnBranch(tip)) && (await allIn(ref, tip));
+		((await isAncestor(sha, ref)) || (await allIn(ref, sha)) || tipStandsIn) && (await allIn(ref, tip));
 	if (!(await landedIn(`refs/heads/${baseBranch}`))) return undefined;
 	if (existsSync(worktree)) {
 		const status = await statusOf(git, worktree);

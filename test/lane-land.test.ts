@@ -552,6 +552,42 @@ describe("the core rebases a not-ff lane first", () => {
 		h.close();
 	});
 
+	test("AC-4: an empty rebase with a hidden edit: the reset is skipped, the edit survives, and the lane is prompted", async () => {
+		const { repo, base } = repoWithOrigin();
+		let worktree = "";
+		const h = laneHarness(home.dir, {
+			rebaseGit: async (args) => {
+				if (args.includes("rebase") && !args.includes("--abort")) {
+					// The edit lands after the landing's drift check: hidden from `git status` by the flag.
+					writeFileSync(join(worktree, "a.txt"), "hidden edit\n");
+					git(worktree, "update-index", "--assume-unchanged", "a.txt");
+				}
+				// The harness default's throwaway identity: the rebase commits, and a bare HOME has no git config.
+				return defaultGit(["-c", "user.name=t", "-c", "user.email=t@example.com", ...args]);
+			},
+		});
+		const { lane, sha } = await closeLane(h, repo);
+		worktree = lane.meta.worktree ?? "";
+		// The same patch reached the base branch as another commit: a rebase drops the lane's commit.
+		commitIn(repo, "elsewhere.txt");
+		git(repo, "cherry-pick", sha);
+		const ahead = headOf(repo);
+
+		const outcome = await h.manager.requestLand(lane.name, "owner");
+		await h.settle();
+		expect(outcome.text).toContain("빈 rebase");
+		expect(outcome.text).toContain("reset --hard를 건너뜀");
+		expect(outcome.text).not.toContain("되돌리기 실패");
+		// The branch stays at the rebased tip (the base tip), not oldSha; the hidden edit is intact.
+		expect(headOf(worktree)).toBe(ahead);
+		expect(readFileSync(join(worktree, "a.txt"), "utf8")).toBe("hidden edit\n");
+		expect(git(worktree, "ls-files", "-v", "a.txt")).toMatch(/^h /);
+		expect(git(worktree, "status", "--porcelain")).toBe("");
+		expectSteered(h, lane, base);
+		expect(headOf(repo, `refs/heads/${base}`)).toBe(ahead);
+		h.close();
+	});
+
 	test("AC-4b: the rebase call throws (git timed out): the lane is prompted and isCoreRebasing is cleared", async () => {
 		const { repo, base } = repoWithOrigin();
 		const h = laneHarness(home.dir, {
@@ -590,6 +626,41 @@ describe("the core rebases a not-ff lane first", () => {
 		expectSteered(h, lane, base);
 		expect(outcome.text).toContain("되돌리기 실패");
 		expect(h.logs.some((line) => line.includes("event=lane_core_rebase_abort_failed"))).toBe(true);
+		expect(h.manager.isCoreRebasing(lane.originKey)).toBe(false);
+		h.close();
+	});
+
+	test("AC-4b: the rebase refuses over a hidden edit and the abort has nothing to abort: no false abort warning", async () => {
+		const { repo, base } = repoWithOrigin();
+		let worktree = "";
+		const h = laneHarness(home.dir, {
+			rebaseGit: async (args) => {
+				if (args.includes("rebase") && !args.includes("--abort")) {
+					// The edit lands after the landing's drift check: hidden from `git status` by the flag.
+					writeFileSync(join(worktree, "a.txt"), "hidden edit\n");
+					git(worktree, "update-index", "--assume-unchanged", "a.txt");
+				}
+				// The harness default's throwaway identity: the rebase commits, and a bare HOME has no git config.
+				return defaultGit(["-c", "user.name=t", "-c", "user.email=t@example.com", ...args]);
+			},
+		});
+		const { lane, sha } = await closeLane(h, repo);
+		worktree = lane.meta.worktree ?? "";
+		// The base branch touches the same file, so the rebase refuses before it starts.
+		writeFileSync(join(repo, "a.txt"), "a.txt on base\n");
+		git(repo, "add", "a.txt");
+		git(repo, "commit", "-q", "-m", "touch a.txt");
+
+		const outcome = await h.manager.requestLand(lane.name, "owner");
+		await h.settle();
+		expect(outcome.text).toContain("충돌");
+		expect(outcome.text).not.toContain("되돌리기 실패");
+		expect(h.logs.some((line) => line.includes("event=lane_core_rebase_abort_failed"))).toBe(false);
+		// The worktree is back at the claim with the hidden edit intact; nothing is mid-rebase.
+		expect(headOf(worktree)).toBe(sha);
+		expect(readFileSync(join(worktree, "a.txt"), "utf8")).toBe("hidden edit\n");
+		expect(git(worktree, "ls-files", "-v", "a.txt")).toMatch(/^h /);
+		expectSteered(h, lane, base);
 		expect(h.manager.isCoreRebasing(lane.originKey)).toBe(false);
 		h.close();
 	});
@@ -2522,6 +2593,21 @@ describe("a not-done lane merged into the base branch outside the lane", () => {
 		git(repo, "merge", "-q", "--ff-only", tip);
 		await tick(h);
 		expectLandedOutside(h, lane, sha);
+		h.close();
+	});
+
+	test("(B) the branch reset away from the claim, then other work merged: not landed, the lane stays", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir);
+		const { lane, base } = await notDoneLane(h, repo);
+		const worktree = lane.meta.worktree ?? "";
+		// The branch is reset to the base and a different commit, made on the branch, is merged instead: the tip
+		// touches only c.txt, so it cannot stand in for the claim (b.txt).
+		git(worktree, "reset", "-q", "--hard", base);
+		const tip = commitIn(worktree, "c.txt");
+		git(repo, "merge", "-q", "--ff-only", tip);
+		await tick(h);
+		expectUntouched(h, lane, "not-done");
 		h.close();
 	});
 

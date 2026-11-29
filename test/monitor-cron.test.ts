@@ -44,6 +44,15 @@ describe("cron: Asia/Seoul (no DST)", () => {
 		expect(countFiresBetween(cron, "Asia/Seoul", to, to)).toBe(0);
 	});
 
+	test("countFiresBetween stops at the cap instead of walking a year-long gap", () => {
+		const cron = parseCron("* * * * *");
+		const from = utc("2025-03-10T00:00:00Z");
+		// A year of minutely fires is ~527k `nextFire` calls (~2 s of blocked event loop); the count stops at 10k.
+		expect(countFiresBetween(cron, "Asia/Seoul", from, utc("2026-03-10T00:00:00Z"))).toBe(10_000);
+		// Below the cap the count stays exact: 48 h of minutely fires.
+		expect(countFiresBetween(cron, "Asia/Seoul", from, utc("2025-03-12T00:00:00Z"))).toBe(2880);
+	});
+
 	test("formatLocal and zonedToUtc round-trip a Seoul wall clock", () => {
 		const at = zonedToUtc({ year: 2026, month: 5, day: 4, hour: 9, minute: 15, second: 0, ms: 0 }, "Asia/Seoul");
 		expect(iso(at)).toBe("2026-05-04T00:15:00.000Z");

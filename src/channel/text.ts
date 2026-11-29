@@ -198,6 +198,10 @@ export function cutCodePointSafe(text: string, limit: number): string {
 	return text.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
 }
 
+/** `text` cut to `limit` with a trailing `…` inside it when longer; exact-limit text is untouched. */
+export const cutMarked = (text: string, limit: number): string =>
+	text.length <= limit ? text : `${cutCodePointSafe(text, limit - 1)}…`;
+
 /** One progress line: a single line of at most `ACTIVITY_MAX`, never ending in a lone high surrogate. */
 export function progressLine(text: string): string {
 	const cut = oneLine(text, ACTIVITY_MAX);
@@ -339,8 +343,9 @@ export function tableEndAt(lines: readonly string[], i: number, minDashes = 1): 
 	return j;
 }
 
-/** A Discord timestamp, spoiler or autolink (markdown links are scanned by `findLinkSpans`). */
-const INLINE_SPAN = /<t:\d{1,20}(?::[dDfFtTR])?>|\|\|[^|]{1,4096}\|\||<(?:https?|mailto):[^>\s]{1,512}>/g;
+/** A Discord timestamp, spoiler or autolink (markdown links are scanned by `findLinkSpans`); inline code spans and emphasis runs up to about one part are kept whole the same way, so a chunk cut never lands inside them. */
+const INLINE_SPAN =
+	/<t:\d{1,20}(?::[dDfFtTR])?>|\|\|[^|]{1,4096}\|\||<(?:https?|mailto):[^>\s]{1,512}>|(?<!`)``[^`\n]{1,2048}``(?!`)|(?<!`)`[^`\n]{1,2048}`(?!`)|\*\*(?=\S)([^*\n]{1,2048}?)(?<=\S)\*\*(?!\*)|(?<!\w)__(?=\S)([^_\n]{1,2048}?)(?<=\S)__(?!\w)|(?<![\w*])\*(?=\S)([^*\n]{1,2048}?)(?<=\S)\*(?![\w*])|(?<![\w_])_(?=\S)([^_\n]{1,2048}?)(?<=\S)_(?![\w_])/g;
 
 /** `[start, end)` spans of markdown links, timestamps, spoilers and autolinks outside code fences. */
 export function inlineSpans(text: string): Array<readonly [number, number]> {
