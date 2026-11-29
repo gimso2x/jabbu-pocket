@@ -66,3 +66,14 @@ export async function hiddenChanges(git: Git, dir: string): Promise<string[] | {
 	}
 	return changed;
 }
+
+/**
+ * Why an empty rebase must not `reset --hard` in `dir`: a hidden edit survives the rebase, but the reset would
+ * destroy it. `undefined` = nothing hidden, so the reset may run; a check that could not run is also a reason to skip.
+ */
+export async function hiddenResetNote(git: Git, dir: string): Promise<string | undefined> {
+	const hidden = await hiddenChanges(git, dir);
+	if ("failed" in hidden) return `숨긴 변경 확인 실패(${hidden.failed}) — reset --hard를 건너뜀`;
+	if (hidden.length === 0) return undefined;
+	return `숨긴 변경 ${hidden.slice(0, 5).join("; ")}${hidden.length > 5 ? "; …" : ""}이 있어 reset --hard를 건너뜀`;
+}

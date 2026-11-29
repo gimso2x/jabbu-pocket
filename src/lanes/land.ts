@@ -3,7 +3,7 @@ import { type CrashPoint, crashHook } from "../daemon/crash";
 import { type AutoLandPolicy, checkBlockers, type LaneReviewConfident } from "../tasks/auto-land-policy";
 import { TASK_RISKS, type TaskRisk } from "../tasks/docs";
 import { keptIgnoredNote } from "../tasks/host-sync";
-import { hiddenChanges } from "./hidden-changes";
+import { hiddenChanges, hiddenResetNote } from "./hidden-changes";
 import { formatConfidence, REVIEW_OVERLAY_YAML } from "./review";
 import { currentRuntime, gateChangedOf, overlayHash, receiptStale } from "./runtime";
 import {
@@ -293,17 +293,17 @@ export type CoreRebaseMiss = "레인 턴 진행 중" | "detached HEAD" | "충돌
 export type CoreRebaseResult =
 	| { state: "rebased"; oldSha: string; newSha: string }
 	/**
-	 * Nothing was rebased; the worktree is back at `oldSha` (when it was read). `abortFailed`: a stopped rebase could not
-	 * be aborted — the worktree may still be in the middle of it.
+	 * Nothing was rebased; the worktree is back at `oldSha` (when it was read), unless `note` says the reset was skipped
+	 * for a hidden change. `abortFailed`: a stopped rebase could not be aborted — the worktree may still be in the middle of it.
 	 */
-	| { state: "missed"; why: CoreRebaseMiss; detail: string; abortFailed?: string };
+	| { state: "missed"; why: CoreRebaseMiss; detail: string; abortFailed?: string; note?: string };
 
 const gitError = (error: unknown): string => String(error).slice(0, 200);
 
 /**
  * Rebases a not-ff lane's branch onto its base branch in the lane's worktree (`landLane` found it clean at the claim).
  * Only a worktree on `refs/heads/<branch>` is touched; a stopped or thrown rebase is aborted, and a rebase that left
- * nothing of the lane on top of the base (every commit already there) is reset back to `oldSha`. Never rejects.
+ * nothing of the lane on top of the base (every commit already there) is reset back to `oldSha` — unless a hidden change would be destroyed by the reset, in which case the branch stays at the rebased tip and the lane is told. Never rejects.
  */
 export async function coreRebase(git: GitRunner, request: CoreRebaseRequest): Promise<CoreRebaseResult> {
 	const { worktree, branch, baseBranch } = request;
@@ -338,6 +338,8 @@ export async function coreRebase(git: GitRunner, request: CoreRebaseRequest): Pr
 				head.code === 0 && onBase.code === 0
 					? { why: "빈 rebase", detail: `rebase 뒤 HEAD ${newSha.slice(0, 12)}가 ${baseBranch}의 조상` }
 					: { why: "git 오류", detail: `rebase 뒤 확인 실패: ${failureLine(head.code === 0 ? onBase : head)}` };
+			const note = miss.why === "빈 rebase" ? await hiddenResetNote(git, worktree) : undefined;
+			if (note !== undefined) return { state: "missed", ...miss, note };
 			const reset = await git(["-C", worktree, "reset", "-q", "--hard", oldSha]);
 			if (reset.code !== 0) return { state: "missed", ...miss, abortFailed: `reset --hard: ${failureLine(reset)}` };
 			return { state: "missed", ...miss };
