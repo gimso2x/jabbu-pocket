@@ -567,11 +567,12 @@ describe("AC-9 빨강 반송", () => {
 	});
 
 	test("AC-9 같은 CI 실패가 고쳐지지 않으면 반송하지 않고 blocked, 반송이 3번을 넘어도 blocked", async () => {
-		const fx = fixture();
+		// Fully stubbed deps: no repository is touched (`fixture()` would push to a fake GitHub remote).
+		const dir = tempDir("jabbu-pr-land-ac9-");
 		const lane = "lane/x";
 		const input: PrLandInput = {
-			repo: fx.repo,
-			worktree: join(fx.repo, "none"),
+			repo: dir,
+			worktree: join(dir, "none"),
 			branch: lane,
 			baseBranch: "main",
 			sha: "a".repeat(40),
@@ -579,7 +580,7 @@ describe("AC-9 빨강 반송", () => {
 			title: "t",
 			summary: "s",
 			config: { mode: "pr", requiredChecks: ["test"] },
-			denylistFile: fx.denylistFile,
+			denylistFile: join(dir, "denylist.txt"),
 			frozen: false,
 		};
 		const saved = (over: Partial<LanePrLand>): LanePrLand => ({
@@ -591,6 +592,9 @@ describe("AC-9 빨강 반송", () => {
 			step: "pr-created",
 			...over,
 		});
+		// A real GitHub re-run mints new check-run ids: every read answers a fresh one for the same failing job,
+		// so the same-failure fast path must not depend on the id.
+		let runId = 5;
 		const deps = (): PrLandDeps => ({
 			git: async () => ({ code: 0, stdout: "", stderr: "" }),
 			tools: {
@@ -604,7 +608,7 @@ describe("AC-9 빨강 반송", () => {
 									total_count: 1,
 									check_runs: [
 										{
-											id: 5,
+											id: runId++,
 											name: "test",
 											status: "completed",
 											conclusion: "failure",
