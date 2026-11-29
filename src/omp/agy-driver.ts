@@ -695,16 +695,16 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		this.#entries.push({ id: `ag-${++this.#entrySeq}`, type: "message", message: { role: "user", content: entry } });
 		const prompt: Array<Record<string, unknown>> = [{ type: "text", text }];
 		const { inboundRoot, log, originKey } = this.#options;
-		if (!this.#imageInput || inboundRoot === undefined) this.#request(client, turn, prompt);
-		else
-			void promptImageBlocks(text, inboundRoot, log, originKey).then((images) => {
-				if (this.#turn !== turn) return;
-				if (!turn.abortRequested) return this.#request(client, turn, [...prompt, ...images]);
-				this.#abortTurn(turn);
-			});
+		if (!this.#imageInput || inboundRoot === undefined) return void this.#request(client, turn, prompt);
+		void promptImageBlocks(text, inboundRoot, log, originKey).then((images) => {
+			if (this.#turn !== turn) return;
+			if (!turn.abortRequested) return this.#request(client, turn, [...prompt, ...images]);
+			this.#abortTurn(turn);
+		});
 	}
 
 	#request(client: AgyAcpClient, turn: PendingTurn, prompt: Array<Record<string, unknown>>): void {
+		this.#usageUpdatedThisTurn = false; // each session/prompt gets its own usage window
 		resetTurnText(turn);
 		turn.promptReplied = Promise.withResolvers<void>();
 		client.request("session/prompt", { sessionId: this.#sessionId, prompt }).then(
