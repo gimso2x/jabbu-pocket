@@ -1389,6 +1389,47 @@ test("abort() during @holdtool clears keepalive timer immediately", async () => 
 	await driver.stop();
 });
 
+test("switching session mid-turn drops the cut turn's tool keepalive", async () => {
+	const harness = makeHarness();
+	const intervals = createFakeIntervals();
+	let now = 1_000_000;
+	const driver = harness.make({
+		toolKeepalive: {
+			intervalMs: 50,
+			maxMs: 60_000,
+			now: () => now,
+			setIntervalFn: intervals.setIntervalFn,
+			clearIntervalFn: intervals.clearIntervalFn,
+		},
+	});
+	await driver.start();
+	const keepalives: OmpEvent[] = [];
+	driver.onEvent((event) => {
+		if (event.type === AGY_TOOL_KEEPALIVE_EVENT) keepalives.push(event);
+	});
+	const first = nextFinal(driver);
+	const firstTool = nextEvent(driver, (event) => event.type === "tool_execution_start");
+	await driver.prompt("@holdtool");
+	await firstTool;
+	// The cut turn's tool is live: a tick proves its keepalive fires, aged from its start.
+	now += 1000;
+	intervals.tickAll();
+	expect(keepalives).toMatchObject([{ toolCallId: "call_1", elapsedMs: 1000 }]);
+	await driver.switchSession("other-session-1234");
+	expect(await first).toMatchObject({ status: "aborted" });
+	// The second turn's tool starts now: its keepalive must be young, not the stale entry's age.
+	const second = nextFinal(driver);
+	const secondTool = nextEvent(driver, (event) => event.type === "tool_execution_start");
+	await driver.prompt("@holdtool");
+	await secondTool;
+	now += 100;
+	intervals.tickAll();
+	expect(keepalives.at(-1)).toMatchObject({ toolCallId: "call_1", elapsedMs: 100 });
+	process.kill(childPid(driver), "SIGUSR1");
+	expect(await second).toMatchObject({ status: "completed" });
+	await driver.stop();
+});
+
 function makePoolHarness(order: string, names: readonly string[], nowRef: { t: number }) {
 	const harness = makeHarness();
 	const accDir = join(harness.root, "agy-accounts");
