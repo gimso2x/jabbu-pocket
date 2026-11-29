@@ -921,6 +921,30 @@ test("steer while a turn runs is sent as the next session/prompt within the same
 	await driver.stop();
 });
 
+test("a steered follow-up without a usage_update does not report the first prompt's contextTokens", async () => {
+	const harness = makeHarness();
+	const driver = harness.make();
+	await driver.start();
+	const finals: OmpFinal[] = [];
+	driver.onFinal((final) => finals.push(final));
+	const started = nextEvent(driver, (event) => event.type === "tool_execution_start");
+	const opRef = await driver.prompt("@holdtool");
+	await started;
+	await driver.steer("@no-usage followup");
+	process.kill(childPid(driver), "SIGUSR1");
+	// The held tool completes, then the steered prompt answers with no usage_update of its own.
+	await until(() => finals.length > 0, "the steered turn's final");
+	expect(finals).toEqual([
+		{
+			opRef,
+			status: "completed",
+			text: "REPLY2:@no-usage followup",
+			usage: { calls: 2, input: 200, cacheRead: 80, output: 14, rotated: false },
+		},
+	]);
+	await driver.stop();
+});
+
 test("newSession during a turn ends it aborted and starts a new session; switchSession resumes the given id", async () => {
 	const harness = makeHarness();
 	const driver = harness.make();
