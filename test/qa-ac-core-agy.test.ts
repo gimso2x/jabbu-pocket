@@ -134,6 +134,29 @@ describe("qa-ac core·store·agy 수정", () => {
 		expect(performance.now() - t0).toBeLessThan(200);
 	});
 
+	test("들여쓴(4-space/tab) 재시도 알림 줄은 인용된 코드라 한도 전환을 일으키지 않는다", () => {
+		const fakeLine = "API error (attempt 1): RESOURCE_EXHAUSTED (code 429): retry";
+		// The whole-text detector agrees with finalLineQuotaNotice: indented lines are code.
+		expect(quotaRetryNotice(`    ${fakeLine}`)).toBeUndefined();
+		expect(quotaRetryNotice(`\t${fakeLine}`)).toBeUndefined();
+		expect(quotaRetryNotice([`    ${fakeLine}`, "정상 끝"].join("\n"))).toBeUndefined();
+		// An unindented notice still triggers.
+		expect(quotaRetryNotice(fakeLine)).toBe("RESOURCE_EXHAUSTED (code 429): retry");
+		// Streaming: a completed indented line never triggers and stays shown.
+		const quoted: NoticeScanState = { text: "", lastNewline: -1, quotaScanFrom: 0, quotaLineDead: false };
+		const done = appendTurnChunk(quoted, `인용:\n    ${fakeLine}\n`);
+		expect(done.quota).toBeUndefined();
+		expect(done.shown).toContain(fakeLine);
+		// A live trailing indented line is shown, not withheld as a pending notice.
+		const live: NoticeScanState = { text: "", lastNewline: -1, quotaScanFrom: 0, quotaLineDead: false };
+		const tail = appendTurnChunk(live, `    ${fakeLine}`);
+		expect(tail.quota).toBeUndefined();
+		expect(tail.shown).toContain(fakeLine);
+		// A real unindented notice still triggers mid-stream.
+		const real: NoticeScanState = { text: "", lastNewline: -1, quotaScanFrom: 0, quotaLineDead: false };
+		expect(appendTurnChunk(real, `⚠️ ${fakeLine}\n`).quota).toBe("RESOURCE_EXHAUSTED (code 429): retry");
+	});
+
 	test("finalLineQuotaNotice는 펜스·인용 밖 마지막 비공백 줄의 단독 한도 문구만 감지한다", () => {
 		const line =
 			"⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 15m59s.";
