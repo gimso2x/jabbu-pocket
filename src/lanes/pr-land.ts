@@ -195,9 +195,10 @@ export async function openPrLanding(input: PrLandInput, deps: PrLandDeps): Promi
 	return { kind: "pr-open", prLand: run.state };
 }
 
+/** Which jobs failed, by stable identity: the name and conclusion. A GitHub check-run id is per run, so it must not be part of the signature — every re-run would look like a new failure. */
 const failureSig = (ci: CiRead): string =>
 	ci.failed
-		.map((job) => `${job.name}#${ci.jobs.find((entry) => entry.name === job.name)?.id ?? 0}`)
+		.map((job) => `${job.name}#${job.conclusion}`)
 		.sort()
 		.join("|");
 
