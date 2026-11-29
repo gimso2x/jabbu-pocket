@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { GitOutputCapError, type GitResult, type GitRunner, gitRunner } from "../lanes/verify";
 import { redact } from "../redact";
 import { taskTip } from "../tasks/gate";
+import { unquoteGitPath } from "./git-quoted-path";
 
 /**
  * `api/diff?lane=<name>` / `api/diff?task=<id>`: the change an owner is about to merge, read-only, per request, never
@@ -54,11 +55,7 @@ function cut(text: string, max: number): string {
 /** The path of a `diff --git a/P b/P` header remainder (renames are off, so both sides name the same path). */
 function headerPath(rest: string): string {
 	if (!rest.startsWith('"')) return rest.slice(2, (rest.length - 5) / 2 + 2);
-	try {
-		return (JSON.parse(rest.slice(0, rest.indexOf('"', 1) + 1)) as string).replace(/^a\//, "");
-	} catch {
-		return rest.slice(3);
-	}
+	return unquoteGitPath(rest)?.replace(/^a\//, "") ?? rest.slice(3);
 }
 
 /** Splits `git diff` output into files; counts come from the whole text, the hunks are masked and capped. */
