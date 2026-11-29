@@ -1069,6 +1069,35 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		expect(transport.posts((text) => text.includes("게이트 backup_age 열림"))).toHaveLength(1);
 	});
 
+	test("a failed gate-close notice is retried on the next sweep and the incident stays alerted until it lands", async () => {
+		await startDaemon({ gateSweepMs: 5_000 }); // no backup stamp -> backup_age is open from boot
+		await daemon.sweep();
+		await transport.waitForPosts((text) => text.includes("게이트 backup_age 열림"));
+		const real = transport.createMessage.bind(transport);
+		let dropped = 0;
+		transport.createMessage = async (args) => {
+			if ((args.content ?? "").includes("게이트 backup_age 회복") && dropped === 0) {
+				dropped++;
+				throw new Error("discord_http_500");
+			}
+			return real(args);
+		};
+		writeBackupStamp(home.dir);
+		await sweepOnce(); // close: the post is dropped, the gate stays open-adjacent for a retry
+		expect(dropped).toBe(1);
+		expect(transport.posts((text) => text.includes("게이트 backup_age 회복"))).toHaveLength(0);
+		expect(gateIncidentStatus("backup_age")).toBe("alerted");
+		expect(lines.some((line) => line.includes("event=gate_close_notice_failed"))).toBe(true);
+
+		await sweepOnce(); // retry: the close notice lands
+		await transport.waitForPosts((text) => text.includes("게이트 backup_age 회복"));
+		expect(transport.posts((text) => text.includes("게이트 backup_age 회복"))).toHaveLength(1);
+		expect(gateIncidentStatus("backup_age")).toBe("alerted"); // resolves only after 3 closed sweeps
+		await sweepOnce(); // closedSweeps=2
+		await sweepOnce(); // closedSweeps=3 -> resolved
+		expect(gateIncidentStatus("backup_age")).toBe("resolved");
+	});
+
 	// a first start makes the first backup before the first gate check.
 	test("boot without a stamp: the daemon backs up before the first gate check, so backup_age never opens", async () => {
 		expect(readStamp(join(home.dir, "backups"))).toBeUndefined();
