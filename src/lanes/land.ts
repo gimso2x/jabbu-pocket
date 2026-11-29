@@ -3,7 +3,7 @@ import { type CrashPoint, crashHook } from "../daemon/crash";
 import { type AutoLandPolicy, checkBlockers, type LaneReviewConfident } from "../tasks/auto-land-policy";
 import { TASK_RISKS, type TaskRisk } from "../tasks/docs";
 import { keptIgnoredNote } from "../tasks/host-sync";
-import { hiddenChanges } from "./hidden-changes";
+import { hiddenChanges, liveCheckoutRefusal } from "./hidden-changes";
 import { formatConfidence, REVIEW_OVERLAY_YAML } from "./review";
 import { currentRuntime, gateChangedOf, overlayHash, receiptStale } from "./runtime";
 import {
@@ -206,6 +206,8 @@ export async function landLane(request: LandRequest, deps: LanderDeps, hooks: La
 	const base = await git(["-C", repo, "rev-parse", "--verify", "-q", `${baseRef}^{commit}`]);
 	if (base.code !== 0) return blocked(`기준 브랜치 ${baseBranch}가 ${repo}에 없습니다`);
 	const oldSha = base.stdout.trim();
+	const live = request.push ? await liveCheckoutRefusal(git, repo) : undefined;
+	if (live !== undefined) return blocked(live);
 
 	// The cleanup force-deletes the lane branch: commits made on it after the claim would be lost with it.
 	const tip = await git(["-C", repo, "rev-parse", "--verify", "--quiet", `refs/heads/${request.branch}^{commit}`]);

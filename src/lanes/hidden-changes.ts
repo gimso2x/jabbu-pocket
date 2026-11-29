@@ -66,3 +66,26 @@ export async function hiddenChanges(git: Git, dir: string): Promise<string[] | {
 	}
 	return changed;
 }
+
+/**
+ * Why `origin` must not be pushed to: it is a local path (or `file://` URL) to a checked-out repository whose
+ * `receive.denyCurrentBranch` is `ignore` or `updateInstead` — a push would move its branch under its owner. A bare
+ * repository, and a checkout with the default `refuse`, are fine (git refuses the push itself). `undefined` = no
+ * `origin`, a remote URL, or nothing dangerous. The task landing's `maybeLiveCheckout` is not reused: it would refuse
+ * every local bare repository, and this module cannot import it (tasks/land.ts imports this module).
+ */
+export async function liveCheckoutRefusal(git: Git, repo: string): Promise<string | undefined> {
+	const origin = await git(["-C", repo, "remote", "get-url", "origin"]);
+	if (origin.code !== 0) return undefined;
+	const url = origin.stdout.trim().replace(/\/+$/, "");
+	const path = url.startsWith("file://") ? url.slice("file://".length) : url;
+	// A remote URL (another scheme, or scp-like `host:path` without a `.git` ending, as the task landing refuses it)
+	// is not a local checkout; a `.git` ending is a bare repository by convention.
+	if ((!url.startsWith("file://") && url.includes("://")) || /^[^/\s]+:/.test(path)) {
+		return path.endsWith(".git") ? undefined : `비베어 원격 가능성: origin ${url}`;
+	}
+	const deny = await git(["-C", repo, "-C", path, "config", "--get", "receive.denyCurrentBranch"]);
+	const value = deny.stdout.trim();
+	if (value !== "ignore" && value !== "updateInstead") return undefined;
+	return `비베어 원격 가능성: origin ${url} (receive.denyCurrentBranch=${value})`;
+}
