@@ -2372,6 +2372,7 @@ export function openDeliveryLedger(path: string, clock?: StoreClock): DeliveryLe
 	const db = new Database(path, { create: false, strict: true });
 	try {
 		checkSchemaVersion(db);
+		db.run("PRAGMA synchronous = NORMAL"); // matches daemon Store (WAL): avoids FULL per-commit fsync stalls on slow disks
 		db.run("PRAGMA busy_timeout = 30000"); // owner CLI: a daemon busy on a slow disk (WSL2) can hold it past 5s
 	} catch (error) {
 		db.close();
