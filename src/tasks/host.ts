@@ -146,7 +146,7 @@ function assertSha(sha: string): void {
  * A regular file's bytes, read without ever blocking or following the last path component: a FIFO opens at once
  * (`O_NONBLOCK`) and is refused by `fstat`, a symlink fails to open (`O_NOFOLLOW`), `/dev/zero` is not a regular file.
  * With `within`, the file's directory must resolve inside that directory (a symlinked directory leads out of it).
- * `undefined` = the path does not exist.
+ * `undefined` = the path does not exist. Files past 64 KiB are refused, as the SSH read path refuses them.
  */
 export async function readRegularFile(path: string, within?: string): Promise<Buffer | undefined> {
 	if (within !== undefined) {
@@ -171,7 +171,9 @@ export async function readRegularFile(path: string, within?: string): Promise<Bu
 		throw error;
 	}
 	try {
-		if (!(await handle.stat()).isFile()) throw new Error(`${path} is not a regular file`);
+		const stat = await handle.stat();
+		if (!stat.isFile()) throw new Error(`${path} is not a regular file`);
+		if (stat.size > DEFAULT_STDOUT_CAP) throw new Error(`${path} is too large to read`);
 		return await handle.readFile();
 	} finally {
 		await handle.close();
