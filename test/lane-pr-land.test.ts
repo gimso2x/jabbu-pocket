@@ -352,6 +352,67 @@ describe("AC-6 PR 생성", () => {
 		h.close();
 	});
 
+	test("r25 F7: ensurePr ignores a draft PR at the pushed sha and creates a new one; a non-draft is adopted (stubbed deps)", async () => {
+		const dir = tempDir("jabbu-pr-land-r25f7-");
+		const sha = "b".repeat(40);
+		const listedPr = (draft: boolean) => ({
+			number: 9,
+			url: `https://github.com/${SLUG}/pull/9`,
+			headRefOid: sha,
+			headRepositoryOwner: { login: "acme" },
+			isDraft: draft,
+		});
+		let listed: unknown[] = [listedPr(true)];
+		let creates = 0;
+		const input: PrLandInput = {
+			repo: dir,
+			worktree: dir,
+			branch: "lane/x",
+			baseBranch: "main",
+			sha,
+			checksHead: undefined,
+			title: "t",
+			summary: "s",
+			config: { mode: "pr" },
+			denylistFile: join(dir, "denylist.txt"),
+			frozen: false,
+		};
+		const deps: PrLandDeps = {
+			git: async (argv) =>
+				argv.includes("--get")
+					? { code: 0, stdout: `${GITHUB_URL}\n`, stderr: "" }
+					: { code: 0, stdout: "", stderr: "" },
+			tools: {
+				git: async (argv) =>
+					argv.includes("ls-remote")
+						? { code: 0, stdout: `${sha}\trefs/heads/lane/x\n`, stderr: "" }
+						: { code: 0, stdout: "", stderr: "" },
+				gh: async (argv) => {
+					if (argv[0] === "pr" && argv[1] === "list") return { code: 0, stdout: JSON.stringify(listed), stderr: "" };
+					if (argv[0] === "pr" && argv[1] === "create") {
+						creates += 1;
+						return { code: 0, stdout: `https://github.com/${SLUG}/pull/7\n`, stderr: "" };
+					}
+					return { code: 1, stdout: "", stderr: `unexpected gh ${argv.join(" ")}` };
+				},
+			},
+			signal: new AbortController().signal,
+			checkLeaks: async () => ({ ok: true }),
+			gitleaks: undefined,
+			worktree: { drift: async () => undefined, cleanUp: async () => undefined },
+			removeWorktree: async () => {},
+			now: () => 10,
+			save: () => {},
+		};
+		const draft = await openPrLanding(input, deps);
+		expect(draft).toMatchObject({ kind: "pr-open", prLand: { step: "pr-created", number: 7 } });
+		expect(creates).toBe(1);
+		listed = [listedPr(false)];
+		const ready = await openPrLanding(input, deps);
+		expect(ready).toMatchObject({ kind: "pr-open", prLand: { step: "pr-created", number: 9 } });
+		expect(creates).toBe(1);
+	});
+
 	test("AC-6 이미 열린 PR이 있으면 `gh pr create`를 부르지 않고 그 번호를 쓴다", async () => {
 		const fx = fixture();
 		const h = prHarness(fx);

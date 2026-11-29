@@ -315,6 +315,8 @@ export interface OpenPr {
 	headRefOid: string;
 	owner: string;
 	base: string;
+	/** A draft PR is never adopted: it cannot be merged until undrafted. */
+	draft: boolean;
 }
 
 /**
@@ -323,7 +325,7 @@ export interface OpenPr {
  */
 export type PrPlan = { kind: "new" } | { kind: "update"; pr: OpenPr; push: boolean };
 
-const PR_FIELDS = "number,url,state,headRefName,headRefOid,headRepositoryOwner,baseRefName";
+const PR_FIELDS = "number,url,state,headRefName,headRefOid,headRepositoryOwner,baseRefName,isDraft";
 
 function openPrOf(entry: unknown): OpenPr | undefined {
 	if (typeof entry !== "object" || entry === null) return undefined;
@@ -341,7 +343,7 @@ function openPrOf(entry: unknown): OpenPr | undefined {
 	) {
 		return undefined;
 	}
-	return { number, url, headRefName, headRefOid, owner, base: baseRefName };
+	return { number, url, headRefName, headRefOid, owner, base: baseRefName, draft: record.isDraft === true };
 }
 
 /** `gh` JSON output, or why it could not be read. */
@@ -380,6 +382,11 @@ async function relationTo(
 	return "diverged";
 }
 
+/** `gh pr list` of open PRs on `repo`, filtered by author or head branch. */
+function prListArgs(repo: string, filter: string[]): string[] {
+	return ["pr", "list", "--repo", repo, ...filter, "--state", "open", "--json", PR_FIELDS];
+}
+
 /**
  * Which PR the publish continues (설계 3-7): ① `externalPr.prNumber` (open, the login's own), ② the login's open PRs
  * on `base` whose head is related to the lane commit either way (two or more: none is picked, the owner names one),
@@ -411,17 +418,14 @@ export async function planPr(
 		if (!own(open) || state !== "OPEN") {
 			return failed(`PR #${pr.prNumber}은 열려 있는 ${target.login} 소유 포크의 PR이 아닙니다.`);
 		}
+		if (open.draft) return failed(`PR #${pr.prNumber}은 초안(draft)입니다 — 초안을 해제하고 다시 게시하세요.`);
 		picked = open;
 	} else {
-		const mine = await ghJson(
-			tools,
-			["pr", "list", "--repo", pr.repo, "--author", target.login, "--state", "open", "--json", PR_FIELDS],
-			run,
-		);
+		const mine = await ghJson(tools, prListArgs(pr.repo, ["--author", target.login]), run);
 		if (!mine.ok) return mine;
 		const candidates: OpenPr[] = [];
 		for (const open of Array.isArray(mine.value) ? mine.value.map(openPrOf) : []) {
-			if (!own(open) || open.base !== pr.base) continue;
+			if (!own(open) || open.base !== pr.base || open.draft) continue;
 			const related = await relation(open);
 			if (related === "contains" || related === "behind") {
 				candidates.push(open);
@@ -437,13 +441,11 @@ export async function planPr(
 		if (picked === undefined) {
 			known = undefined;
 			// `--head` filters by branch name only: a PR from somebody else's fork with the same branch name is not ours.
-			const byBranch = await ghJson(
-				tools,
-				["pr", "list", "--repo", pr.repo, "--head", pr.branch, "--state", "open", "--json", PR_FIELDS],
-				run,
-			);
+			const byBranch = await ghJson(tools, prListArgs(pr.repo, ["--head", pr.branch]), run);
 			if (!byBranch.ok) return byBranch;
-			picked = (Array.isArray(byBranch.value) ? byBranch.value.map(openPrOf) : []).find(own);
+			picked = (Array.isArray(byBranch.value) ? byBranch.value.map(openPrOf) : []).find(
+				(open) => own(open) && open.base === pr.base && !open.draft,
+			);
 		}
 	}
 	if (picked === undefined) return { ok: true, value: { kind: "new" } };
