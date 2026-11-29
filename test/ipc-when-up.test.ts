@@ -295,3 +295,80 @@ describe("overCap across pipelined lines", () => {
 		expect(overCap(state, Buffer.from("12345678901\n"), 10)).toBe(true);
 	});
 });
+
+describe("callDaemon reply cap", () => {
+	const CAP = IPC_MAX_LINE_BYTES;
+
+	/** A stub Unix server that streams `payload` (in drain-sized pieces), then holds the connection open. */
+	function floodServer(path: string, payload: Buffer): Bun.UnixSocketListener<undefined> {
+		let rest = payload;
+		const write = (s: Bun.Socket<undefined>): void => {
+			if (rest.length > 0) rest = rest.subarray(s.write(rest));
+		};
+		return Bun.listen({
+			unix: path,
+			socket: {
+				open: write,
+				drain: write,
+				data() {},
+				close() {},
+				error() {},
+			},
+		});
+	}
+
+	/** One JSON line of exactly `bytes` bytes (newline not counted). */
+	function line(bytes: number): Buffer {
+		const pad = bytes - Buffer.byteLength('{"ok":true}');
+		return Buffer.from(`{"ok":true${" ".repeat(pad)}}\n`);
+	}
+
+	test("a newline-less reply past the cap rejects fast with IpcNoResponse, not the timeout", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "ipc-reply-cap-"));
+		const path = join(dir, "s.sock");
+		const server = floodServer(path, Buffer.alloc(CAP + 1, 0x61));
+		try {
+			const error = await callDaemon(path, { op: "status" }, 10_000).then(
+				() => null,
+				(caught: unknown) => caught,
+			);
+			expect(error).toBeInstanceOf(IpcNoResponse);
+			expect((error as Error).message).toMatch(/ipc response over \d+ bytes/);
+		} finally {
+			server.stop();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a reply line of exactly the cap is accepted", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "ipc-reply-cap-"));
+		const path = join(dir, "s.sock");
+		const server = floodServer(path, line(CAP));
+		try {
+			expect(await callDaemon(path, { op: "status" }, 10_000)).toEqual({ ok: true });
+		} finally {
+			server.stop();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("the cap counts bytes, not characters: a multibyte reply over the cap is dropped", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "ipc-reply-cap-"));
+		const path = join(dir, "s.sock");
+		// 3-byte characters: CAP / 3 + 1 of them is more than CAP bytes but fewer than CAP characters.
+		const payload = Buffer.from("가".repeat(Math.floor(CAP / 3) + 1));
+		expect(payload.byteLength).toBeGreaterThan(CAP);
+		const server = floodServer(path, payload);
+		try {
+			const error = await callDaemon(path, { op: "status" }, 10_000).then(
+				() => null,
+				(caught: unknown) => caught,
+			);
+			expect(error).toBeInstanceOf(IpcNoResponse);
+			expect((error as Error).message).toMatch(/ipc response over \d+ bytes/);
+		} finally {
+			server.stop();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
