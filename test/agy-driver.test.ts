@@ -810,6 +810,22 @@ test("a turn that ends at 70% of usage_update size rotates the session before th
 	await driver.stop();
 });
 
+test("newSession without a live child drops the rotated-away session's entries", async () => {
+	const harness = makeHarness();
+	const driver = harness.make();
+	await driver.start();
+	const first = nextFinal(driver);
+	await driver.prompt("@full");
+	expect((await first).usage).toMatchObject({ contextTokens: 800, rotated: true });
+	// Rotation retired the child: until the next spawn, the dropped transcript still lingers.
+	expect((await driver.entriesSince()).entries).toHaveLength(2);
+	expect((await driver.state()).messageCount).toBe(2);
+	await driver.newSession();
+	expect((await driver.entriesSince()).entries).toEqual([]);
+	expect(await driver.state()).toMatchObject({ sessionId: "", messageCount: 0 });
+	await driver.stop();
+});
+
 test("a turn that calls the model without a usage_update warns once that rotation is blind", async () => {
 	const harness = makeHarness();
 	const { log, lines } = captureLog();

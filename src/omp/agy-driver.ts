@@ -236,6 +236,11 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		this.#dropSession(false);
 		this.#switchedBeforePrompt = false;
 		if (this.#client) await this.#spawn(undefined, "new session");
+		else {
+			// No live child, so no #launch runs to clear them: drop the transcript and open tools.
+			this.#entries = [];
+			this.#tools.clear();
+		}
 		return { cancelled: false };
 	}
 
@@ -365,11 +370,9 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		this.#started = false;
 		this.#toolKeepalive.clear();
 		const turn = this.#turn;
-		if (turn !== undefined) {
-			turn.finished = true;
-			turn.promptReplied.resolve();
-			turn.settled.resolve();
-		}
+		if (turn !== undefined) turn.finished = true;
+		turn?.promptReplied.resolve();
+		turn?.settled.resolve();
 		noteDroppedSteers(this.#options, "agy.acp.stop_steers_dropped", turn, this.#queued);
 		this.#turn = undefined;
 		this.#queued = [];
@@ -610,10 +613,8 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		this.#toolKeepalive.clear();
 		// The dead turn gets no final (the mailbox fails it on `onExit`); an abort waiting on it returns.
 		const turn = this.#turn;
-		if (turn !== undefined) {
-			turn.finished = true;
-			turn.settled.resolve();
-		}
+		if (turn !== undefined) turn.finished = true;
+		turn?.settled.resolve();
 		noteDroppedSteers(this.#options, "agy.acp.child_died_steers_dropped", turn, this.#queued);
 		this.#turn = undefined;
 		this.#queued = [];
@@ -727,10 +728,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		const stopReason = str(result?.stopReason);
 		recordQuotaFailure(turn, failure);
 		recordFinalQuotaNotice(turn, stopReason, turn.text);
-		if (turn.rateLimit !== undefined) {
-			void this.#handleQuotaSwitch(turn, client);
-			return;
-		}
+		if (turn.rateLimit !== undefined) return void this.#handleQuotaSwitch(turn, client);
 		if (this.#loadedUnanswered && !turn.abortRequested && isTrajectoryLoss(result, failure)) {
 			void this.#reopenLostTrajectory(client, turn, prompt);
 			return;
