@@ -50,6 +50,21 @@ describe("FROZEN file", () => {
 		expect(clearFreeze(dir)).toBe(false);
 	});
 
+	test("clearing a freeze also stamps unfrozen-from with the freeze's start (the unfreeze grace's lower bound)", () => {
+		writeFreeze(dir, { reason: "maintenance", by: "cli", now: Date.parse("2026-11-12T01:00:00Z") });
+		expect(clearFreeze(dir, Date.parse("2026-11-12T01:05:00Z"))).toBe(true);
+		expect(readFileSync(join(dir, "unfrozen-at"), "utf8").trim()).toBe("2026-11-12T01:05:00.000Z");
+		expect(readFileSync(join(dir, "unfrozen-from"), "utf8").trim()).toBe("2026-11-12T01:00:00.000Z");
+	});
+
+	test("lifting an unreadable FROZEN clears a stale unfrozen-from instead of stamping it", () => {
+		writeFileSync(join(dir, "unfrozen-from"), "2026-11-10T01:00:00.000Z\n");
+		writeFileSync(freezePath(dir), "{not json");
+		expect(clearFreeze(dir, Date.parse("2026-11-12T01:00:00Z"))).toBe(true);
+		expect(existsSync(join(dir, "unfrozen-from"))).toBe(false);
+		expect(readFileSync(join(dir, "unfrozen-at"), "utf8").trim()).toBe("2026-11-12T01:00:00.000Z");
+	});
+
 	test("a FROZEN directory: freeze fails with a clear error and no tmp, unfreeze removes it and stamps unfrozen-at (J-4)", () => {
 		mkdirSync(join(freezePath(dir), "inner"), { recursive: true });
 		expect(readFreeze(dir)).toBeDefined();
