@@ -117,6 +117,20 @@ describe("expired handoff trim", () => {
 	});
 });
 
+describe("expired handoff survives a restart", () => {
+	test("a row expired but never taken is handed over again after the store reopens, exactly once", () => {
+		answer(`discord/dm/${DISCORD_CH}`, `${DISCORD_CH}:-`, `${DISCORD_CH}:777`, "restart answer");
+		now += 25 * 60 * 60_000;
+		expect(store.sweepExpired()).toBe(1);
+		// The daemon restarts before any pump takes the row: the in-memory hand-off is gone with the process.
+		store.close();
+		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => now }, redact });
+		expect(store.listDeliveries().map((row) => row.state)).toEqual(["expired"]);
+		expect(store.takeExpired().map((row) => row.body)).toEqual(["restart answer"]);
+		expect(store.takeExpired()).toEqual([]);
+	});
+});
+
 describe("ledger reads by platform", () => {
 	beforeEach(() => {
 		answer(`discord/dm/${DISCORD_CH}`, `${DISCORD_CH}:333333333333333333`, `${DISCORD_CH}:333`, "discord dm answer");
