@@ -230,8 +230,10 @@ export class TaskSweeper {
 		this.#sweepAgents.clear();
 		this.#sweepQuestions.clear();
 		const active = this.#deps.ledger.listActive();
+		// A task whose checks just ended (`due`) is judged before tasks with nothing new; both halves keep creation order.
+		const ordered = [...active.filter((row) => due.has(row.taskId)), ...active.filter((row) => !due.has(row.taskId))];
 		this.#deps.checkRunner?.retain(new Set([...active, ...this.#deps.ledger.listInReview()].map((row) => row.taskId)));
-		for (const row of active) {
+		for (const row of ordered) {
 			judged.add(row.taskId);
 			if (await this.#remoteClock.waits(row, startedAt, due.has(row.taskId), () => this.#sweepAgent(row))) {
 				skippedRemote += 1;
