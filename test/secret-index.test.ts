@@ -157,4 +157,27 @@ describe("indexRuntimeSecrets", () => {
 		chmodSync(unreadable, 0o600);
 		expect(redact(`file ${tokenValue}`)).toBe(`file ${tokenValue}`);
 	});
+
+	test("JSON guard files: secrets in arrays are indexed, model names are not (r24 safety F2)", () => {
+		const apiValue = `api-${TOKEN}`;
+		const tokValue = `tok-${TOKEN_REVERSED}`;
+		const nestedValue = `nest-${TOKEN}`;
+		const topValue = `top-${TOKEN_REVERSED}`;
+		const arrayFile = join(home, "array.json");
+		writeFileSync(
+			arrayFile,
+			JSON.stringify({ api_keys: [apiValue, [nestedValue]], tokens: [tokValue], models: ["glm-5.3-flash"] }),
+		);
+		const topFile = join(home, "top.json");
+		writeFileSync(topFile, JSON.stringify([topValue]));
+
+		const indexed = indexEnvSecrets({ JABBU_SECRET_GUARD_FILES: `${arrayFile}:${topFile}` });
+		expect(indexed).toBe(4);
+		expect(redact(`a ${apiValue}`)).toBe(`a ${REDACTED}`);
+		expect(redact(`t ${tokValue}`)).toBe(`t ${REDACTED}`);
+		expect(redact(`n ${nestedValue}`)).toBe(`n ${REDACTED}`);
+		expect(redact(`p ${topValue}`)).toBe(`p ${REDACTED}`);
+		// Non-secret metadata from the same JSON is NOT masked (the over-masking guard).
+		expect(redact("model glm-5.3-flash")).toBe("model glm-5.3-flash");
+	});
 });
