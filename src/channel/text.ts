@@ -3,6 +3,7 @@
 import type { RecentTool, TurnProgress } from "../core/mailbox";
 import { typicalNote } from "../store/turn-duration";
 import { type FenceMark, fenceCloses, fenceOpen, fenceSafeCut, findLinkSpans } from "./fence";
+import { prevGraphemeBoundary } from "./grapheme";
 
 export const CHUNK_LIMIT = 3900;
 export const REDELIVERED_PREFIX = "(중복 가능: 재전송)";
@@ -40,15 +41,16 @@ function splitAt(text: string, limit: number, keepWhole: (cut: number) => number
 	if (cut < limit / 2) {
 		cut = limit;
 		// never split a surrogate pair
-		if (text.charCodeAt(cut - 1) >= 0xd800 && text.charCodeAt(cut - 1) <= 0xdbff) cut -= 1;
 		// A limit of 1 on an emoji: the code point goes out whole rather than not at all.
-		if (cut === 0) cut = 2;
+		if (text.charCodeAt(cut - 1) >= 0xd800 && text.charCodeAt(cut - 1) <= 0xdbff) cut = cut === 1 ? 2 : cut - 1;
 	}
 	cut = keepWhole(cut);
 	// The fence fix only moves the cut back; it is dropped when nothing would be left before it (the loop of
 	// `chunkText` must always advance) or when it lands inside a span kept whole.
 	const fenced = fenceSafeCut(text, cut);
 	if (fenced > 0 && keepWhole(fenced) === fenced) cut = fenced;
+	// A code point is not a grapheme: move the cut back to the previous grapheme boundary so a ZWJ emoji or combining-mark sequence is never split (dropped when it would leave nothing before the cut).
+	cut = prevGraphemeBoundary(text, cut) || cut;
 	return [text.slice(0, cut), text.slice(cut).replace(/^\n+/, "")];
 }
 
@@ -184,12 +186,13 @@ export { errorFields } from "./error-fields";
 export const oneLine = (text: string, max: number): string =>
 	cutCodePointSafe(text.replace(/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu, " ").trim(), max);
 
-/** Cuts to at most `limit` UTF-16 units without leaving a lone high surrogate at the end; "" for `limit <= 0`. */
+/** Cuts to at most `limit` UTF-16 units without leaving a lone high surrogate — or a split grapheme — at the end; "" for `limit <= 0`. */
 export function cutCodePointSafe(text: string, limit: number): string {
 	if (limit <= 0) return "";
 	if (text.length <= limit) return text;
 	const last = text.charCodeAt(limit - 1);
-	return text.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
+	const cut = last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit;
+	return text.slice(0, prevGraphemeBoundary(text, cut) || cut);
 }
 
 /** `text` cut to `limit` with a trailing `…` inside it when longer; exact-limit text is untouched. */

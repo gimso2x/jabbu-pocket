@@ -75,6 +75,21 @@ describe("renderDiscordParts", () => {
 		expect(longParts.some((part) => part.includes(long))).toBe(false);
 	});
 
+	test("r23 F8: a ZWJ emoji and a combining-mark sequence straddling the boundary stay whole in one part", () => {
+		const family = "👨‍👩‍👧‍👦";
+		const body = `${"a".repeat(1910)}${family} tail ${"b".repeat(800)}`;
+		const parts = renderDiscordParts(body, false);
+		expect(parts.length).toBeGreaterThan(1);
+		for (const part of parts) expect(part.length).toBeLessThanOrEqual(2000);
+		expect(parts.some((part) => part.includes(family))).toBe(true);
+		expect(parts.filter((part) => part.includes("👨") || part.includes("👩")).length).toBe(1);
+		const comb = "e\u0301";
+		const body2 = `${"a".repeat(1914)}${comb} tail ${"b".repeat(800)}`;
+		const parts2 = renderDiscordParts(body2, false);
+		expect(parts2.some((part) => part.includes(comb))).toBe(true);
+		expect(parts2.filter((part) => part.includes("e") && part.includes("\u0301")).length).toBe(1);
+	});
+
 	test("a code fence cut by a split is closed in every part", () => {
 		const code = Array.from({ length: 300 }, (_, i) => `line ${i} ${"x".repeat(20)}`).join("\n");
 		const parts = renderDiscordParts(`앞\n\n\`\`\`ts\n${code}\n\`\`\`\n\n뒤`, false);
