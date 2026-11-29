@@ -150,7 +150,7 @@
 	"src/main.ts": 4,
 	"src/model-tiers.ts": 4,
 	"src/monitors/cron.ts": 241,
-	"src/monitors/ledger.ts": 991,
+	"src/monitors/ledger.ts": 989,
 	"src/monitors/portable.ts": 369,
 	"src/monitors/scheduler.ts": 579,
 	"src/monitors/script.ts": 216,
