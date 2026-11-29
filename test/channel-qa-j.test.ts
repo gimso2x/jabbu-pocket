@@ -62,6 +62,16 @@ describe("channel text qa-j", () => {
 		const plain = "unclosed `code here and snake_case_name and 2*3*4 math";
 		expect(inlineSpans(plain)).toEqual([]);
 	});
+
+	test("r23 F7: inlineSpans finds a bare URL, but not one inside a link or autolink", () => {
+		const text = "see https://x.test/a_(b) and [label](https://y.test/u) or <https://z.test> done";
+		const found = inlineSpans(text).map(([start, end]) => text.slice(start, end));
+		expect(found).toEqual(["https://x.test/a_(b)", "[label](https://y.test/u)", "<https://z.test>"]);
+		// A URL in balanced parens is one span; a trailing sentence period stays outside it.
+		expect(
+			inlineSpans("see (https://x.test/a_(b)) end").map(([s, e]) => "see (https://x.test/a_(b)) end".slice(s, e)),
+		).toEqual(["https://x.test/a_(b)"]);
+	});
 });
 
 describe("discord qa-j", () => {
