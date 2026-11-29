@@ -507,6 +507,45 @@ describe("AC-8 CI 판정표(호출자 쪽)", () => {
 		expect(landOf(h, lane.name)?.state).toBe("pr-open");
 		h.close();
 	});
+
+	test("AC-8 CI 읽기가 3번 연속 실패하면 보류한다: 그 전에는 pr-open 그대로", async () => {
+		const fx = fixture();
+		const h = prHarness(fx);
+		const lane = await openLane(fx, h);
+		const realGh = fx.fake.tools.gh;
+		fx.fake.tools.gh = async (argv, options) =>
+			argv[0] === "api" ? { code: 1, stdout: "", stderr: "boom" } : realGh(argv, options);
+		await poll(h);
+		expect(landOf(h, lane.name)).toMatchObject({ state: "pr-open", prLand: { readFails: 1 } });
+		await poll(h);
+		expect(landOf(h, lane.name)).toMatchObject({ state: "pr-open", prLand: { readFails: 2 } });
+		await poll(h);
+		expect(landOf(h, lane.name)?.state).toBe("blocked");
+		expect(reasonOf(h, lane.name)).toMatch(/^보류: PR 상태를 3번 연속 읽지 못했습니다/);
+		expect(fx.fake.callsOf("gh", "merge")).toHaveLength(0);
+		h.close();
+	});
+
+	test("AC-8 CI 읽기가 실패하다 성공하면 실패 횟수가 초기화된다", async () => {
+		const fx = fixture();
+		const h = prHarness(fx);
+		const lane = await openLane(fx, h);
+		const realGh = fx.fake.tools.gh;
+		const failingGh: typeof realGh = async (argv, options) =>
+			argv[0] === "api" ? { code: 1, stdout: "", stderr: "boom" } : realGh(argv, options);
+		fx.fake.tools.gh = failingGh;
+		await poll(h);
+		await poll(h);
+		expect(landOf(h, lane.name)).toMatchObject({ state: "pr-open", prLand: { readFails: 2 } });
+		fx.fake.tools.gh = realGh;
+		await poll(h);
+		expect(landOf(h, lane.name)).toMatchObject({ state: "pr-open", prLand: { readFails: 0 } });
+		fx.fake.tools.gh = failingGh;
+		await poll(h);
+		await poll(h);
+		expect(landOf(h, lane.name)).toMatchObject({ state: "pr-open", prLand: { readFails: 2 } });
+		h.close();
+	});
 });
 
 describe("AC-9 빨강 반송", () => {
