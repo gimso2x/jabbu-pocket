@@ -18,6 +18,8 @@ export const CATCHUP_MAX_AGE_MS = 24 * 60 * 60_000;
 /** Bounds the work of recording skipped slots after a very long outage. */
 const MAX_OLD_SKIPPED_RECORDED = 1000;
 const MAX_RECENT_SLOTS = 2000;
+/** At most this many monitor turns run at once; further heads wait for the next tick. */
+const MAX_MONITOR_TURNS = 4;
 
 export interface MonitorSchedulerDeps {
 	store: Store;
@@ -42,7 +44,6 @@ export interface MonitorSchedulerDeps {
 	 */
 	frozen?: (() => FreezeState | undefined) | undefined;
 }
-
 export interface TickSummary {
 	claimed: number;
 	skippedOverlap: number;
@@ -100,7 +101,6 @@ export function buildProcedureBlocks(
 	}
 	return blocks.join("\n\n");
 }
-
 /** The turn text of one fire: instruction, procedure files, fenced payload, the NO_REPORT rule. */
 export function buildMonitorPrompt(
 	monitor: Pick<MonitorRow, "name" | "instruction">,
@@ -155,7 +155,6 @@ export class MonitorScheduler {
 	readonly #commands = new Set<AbortController>();
 	/** Set by `stop()`: no new cron command starts, so the daemon's shutdown never waits for one. */
 	#stopping = false;
-
 	constructor(deps: MonitorSchedulerDeps) {
 		this.#deps = deps;
 	}
@@ -447,6 +446,9 @@ export class MonitorScheduler {
 					continue;
 				}
 				const inboundId = `monitor:${monitor.id}:${event.eventId}:${event.attempts + 1}`;
+				// At the cap: the head stays admitted for the next tick instead of starting another turn. Events
+				// already `dispatched` are the running turns (a turn leaves that stage when its answer is recorded).
+				if (store.monitors.listEvents({ stage: "dispatched" }).length >= MAX_MONITOR_TURNS) continue;
 				if (!store.monitors.markDispatched(event.eventId, inboundId)) continue;
 				dispatched += 1;
 				log.info("monitor_dispatch", { monitor: monitor.id, event: event.eventId, attempt: event.attempts + 1 });
