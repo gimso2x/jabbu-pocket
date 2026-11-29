@@ -12,16 +12,15 @@ import {
 	skillDirOf,
 } from "../review/skills";
 import type { Store } from "../store/db";
-import { DEFAULT_GATE_SWEEP_MS, DEFAULT_SKILL_REVIEW_TURNS } from "./daemon-constants";
+import { DEFAULT_GATE_SWEEP_MS } from "./daemon-constants";
 import { adapterOfConversation, approvalOf, type DaemonContext } from "./daemon-context";
 
-/** The background skill review (periodic and `!distill`) and the improvement-candidate pass of the sweep. */
+/** The background skill review (`!distill`) and the improvement-candidate pass of the sweep. */
 export class DaemonSkillReview {
 	readonly #ctx: DaemonContext;
 	readonly #makeDriver: (originKey: string, sessionDir: string) => OmpSessionDriver;
 	#stopped = false; // set at shutdown: no new review or candidate pass starts
 	#reviewPromise: Promise<unknown> | undefined;
-	readonly #reviewedTurns = new Map<string, number>();
 	/** A candidate pass (and so its approval cards) is running. */
 	#candidatePromise: Promise<unknown> | undefined;
 	#lastCandidatePassAt = 0;
@@ -49,35 +48,6 @@ export class DaemonSkillReview {
 	#ownerDmOrigin(store: Store): string | undefined {
 		const platform = store.ownerHome()?.platform;
 		return platform === undefined ? undefined : store.ownerDmOrigin(platform);
-	}
-
-	/**
-	 * Background skill review: every `skillReviewTurns` answered owner DM turns a
-	 * separate child reads the recent digest and proposes skills; only an explicit owner click installs them.
-	 */
-	maybeReviewSkills(): void {
-		const every = this.#ctx.options.config.skillReviewTurns ?? DEFAULT_SKILL_REVIEW_TURNS;
-		if (every <= 0 || this.#stopped || this.reviewing || this.#ctx.router?.draining === true) return;
-		const store = this.#ctx.store;
-		if (store === undefined || this.#ctx.adapters.size === 0) return;
-		// Same latest-updated_at rule as the escalation/gate notices' ownerChannel(): a stale duplicate DM origin row
-		// must not make the answered count (and so the review cadence) follow a dead conversation. The DM is on the
-		// platform owner notices go to.
-		const dmOrigin = this.#ownerDmOrigin(store);
-		const channel = dmOrigin === undefined ? undefined : parseChatOrigin(dmOrigin)?.conversationId;
-		if (dmOrigin === undefined || channel === undefined) return;
-		const answered = store.countAnswered(dmOrigin);
-		const seen = this.#reviewedTurns.get(dmOrigin);
-		// First look at this DM since boot: its count is the baseline, so the cadence counts turns from here on.
-		if (seen === undefined) this.#reviewedTurns.set(dmOrigin, answered);
-		if (seen === undefined || answered - seen < every) return;
-		this.#reviewedTurns.set(dmOrigin, answered);
-		// Frozen: no autonomous omp turn. This due review is skipped (not queued); the next one follows `every` turns.
-		if (this.#ctx.frozen() !== undefined) {
-			this.#ctx.log.info("skill_review_skipped_frozen", { origin: dmOrigin, answered });
-			return;
-		}
-		this.#startSkillReview(dmOrigin, channel);
 	}
 
 	/**

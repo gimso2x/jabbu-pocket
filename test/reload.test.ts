@@ -44,11 +44,10 @@ function patchConfig(patch: Record<string, unknown>): void {
 
 describe("planReload", () => {
 	test("live fields follow the file (a removed one is removed); restart-bound and CLI fields are only reported", () => {
-		const current = { ...home.config, recallEnabled: false, skillReviewTurns: 10 };
+		const current = { ...home.config, recallEnabled: false };
 		const fresh = {
 			...home.config,
 			costCap: { dailyUsd: 300 },
-			skillReviewTurns: 10,
 			model: "p/m",
 			sessionRetentionDays: 7,
 		};

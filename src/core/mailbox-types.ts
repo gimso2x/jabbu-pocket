@@ -162,10 +162,6 @@ export interface MailboxDeps {
 	usageProvider?: (originKey: string) => Promise<string>;
 	/** `!distill` answer for an origin: starts a skill review of its session and says so (or why not); absent = not wired. */
 	distillProvider?: (originKey: string) => Promise<string>;
-	/**
-	 * `!budget` answer: today's ledger total, top origins and both ceilings; absent = not wired.
-	 */
-	budgetProvider?: () => Promise<string>;
 	/** Read on every new turn: whether its prompt may carry channel-scoped recall. Absent = never. */
 	recallEnabled?: () => boolean;
 	/** Read when a child starts: whether it gets jabbu host tools (an omp child; agy gets none). Absent = yes. */
@@ -272,11 +268,6 @@ export interface MailboxDeps {
 	onTurnSettled?: (info: TurnSettledInfo) => void;
 	/** The repository HEADs around a conversation turn (wiki turn notes); absent = no git is started. */
 	turnHeads?: TurnHeadsDeps;
-	/**
-	 * `!brief`: draws a one-page status picture and uploads it to `threadRef` (skipped when `isDiscarded` says a `!new`
-	 * discarded the row). Resolving = the image is in the thread; throwing = nothing was uploaded. Absent = not wired.
-	 */
-	briefingProvider?: (originKey: string, threadRef: string, isDiscarded?: () => boolean) => Promise<void>;
 	/** `!restart`: called with the row's origin and thread, its line becomes the answer. Absent = not wired. */
 	restartProvider?: RestartProvider;
 	/** `/usage-reset-jabbu`: resets quota holds/usage blocks; absent = not wired. */

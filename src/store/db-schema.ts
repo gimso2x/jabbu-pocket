@@ -253,11 +253,6 @@ CREATE TABLE IF NOT EXISTS owner_home (
 	conversation_id TEXT NOT NULL,
 	set_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS conversation_purposes (
-	scope_key TEXT PRIMARY KEY,
-	text TEXT NOT NULL,
-	updated_at INTEGER NOT NULL
-);
 CREATE TABLE IF NOT EXISTS usage_daily (
 	day TEXT NOT NULL,
 	origin_key TEXT NOT NULL,

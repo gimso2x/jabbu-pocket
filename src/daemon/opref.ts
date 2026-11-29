@@ -15,8 +15,6 @@ import type {
  * omp numbers its RPC requests `req_<n>` per child process, so after a restart a new turn can reuse an `op_ref` an earlier process used, and the ledger (keyed by origin, op_ref, part) would drop the new answer. Every opRef (prompt results, finals, event payloads) is prefixed with an id unique per driver instance.
  */
 export class NamespacedDriver implements OmpSessionDriver {
-	/** Side question, defined only when the wrapped driver supports it (absent = unsupported, like the inner driver). */
-	readonly btw?: (question: string) => Promise<string>;
 	/** Queue-clearing abort, defined only when the wrapped driver has one (`!stop` falls back otherwise). */
 	readonly abortAndClearQueue?: () => Promise<void>;
 	/** Fast mode toggle, defined only when the wrapped driver supports it (absent = unsupported, e.g. agy). */
@@ -26,7 +24,6 @@ export class NamespacedDriver implements OmpSessionDriver {
 		private readonly inner: OmpSessionDriver,
 		private readonly prefix: string,
 	) {
-		if (inner.btw !== undefined) this.btw = inner.btw.bind(inner);
 		if (inner.abortAndClearQueue !== undefined) this.abortAndClearQueue = inner.abortAndClearQueue.bind(inner);
 		if (inner.setFastMode !== undefined) this.setFastMode = inner.setFastMode.bind(inner);
 	}

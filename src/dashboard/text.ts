@@ -157,7 +157,7 @@ export function gateText(name: string): { label: string; todo: string } {
 			"같은 메시지 id가 다른 내용으로 다시 들어옴(기록만, 막지 않음)",
 			"로그의 `inbound_identity_conflict`로 id·길이 확인",
 		],
-		cost_cap: ["오늘 비용이 하루 상한을 넘음(알림만, 모니터는 계속 돎)", "`!budget`으로 확인, 자정에 닫힘"],
+		cost_cap: ["오늘 비용이 하루 상한을 넘음(알림만, 모니터는 계속 돎)", "현황판 비용 카드에서 확인, 자정에 닫힘"],
 	};
 	const known = TEXT[name];
 	return known === undefined ? { label: name, todo: "`jabbu-pocket gates` 확인" } : { label: known[0], todo: known[1] };

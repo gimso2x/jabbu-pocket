@@ -10,7 +10,7 @@ export function cleanError(text: string): string {
 
 /**
  * Cached card sections for the cards that run a command (`host-checks.ts`, `usage-limits.ts`). Cached per key at
- * module level (a `snapshotReader` is made anew for every `!brief`): a run younger than `ttlMs`, finished or still
+ * module level: a run younger than `ttlMs`, finished or still
  * running, is shared. `read` never rejects: a build that throws is a failed section.
  */
 export function sectionCache<T>(ttlMs: number): {

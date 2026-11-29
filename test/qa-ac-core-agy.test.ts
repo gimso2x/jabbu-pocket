@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { purposeScopes } from "../src/core/mailbox-purpose";
 import { isThreadOrigin, threadRefOfOrigin } from "../src/core/normalize";
 import { openBotStore, sessionDirFor } from "../src/core/origin";
 import {
@@ -28,7 +27,7 @@ afterEach(() => {
 });
 
 describe("qa-ac core·store·agy 수정", () => {
-	test("#10: web/dm/.../t/... 오리진을 스레드 세션으로 인식해 threadRef·!용도·gc가 일치한다", () => {
+	test("#10: web/dm/.../t/... 오리진을 스레드 세션으로 인식해 threadRef·gc가 일치한다", () => {
 		const webThread = "web/dm/w_abcd1234/t/w_m0000001";
 		const webDm = "web/dm/w_abcd1234";
 		expect(threadRefOfOrigin(webThread)).toBe("w_abcd1234:w_m0000001");
@@ -54,17 +53,6 @@ describe("qa-ac core·store·agy 수정", () => {
 
 			const store = openBotStore(dbPath, { now: () => OLD }, "Asia/Seoul");
 			store.ensureOrigin(webThread, epochDir);
-			expect(
-				purposeScopes({
-					originKey: webThread,
-					store,
-					readPurpose: () => undefined,
-					writePurpose: () => {},
-				} as unknown as Parameters<typeof purposeScopes>[0]),
-			).toEqual({
-				channel: "web:w_abcd1234",
-				thread: "web:w_abcd1234:w_m0000001",
-			});
 			store.close();
 
 			const gc = gcSessions({ homeDir: home.dir, retentionDays: 30, now: NOW });

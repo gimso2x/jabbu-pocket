@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chatOriginKey } from "../src/core/origin-key";
 import { buildRecallBlock } from "../src/core/recall";
-import { briefingFileName } from "../src/dashboard/briefing";
 import { buildSnapshot } from "../src/dashboard/snapshot";
 import { createLogger } from "../src/log";
 import { nextFireOf, openMonitorLedger } from "../src/monitors/ledger";
@@ -114,10 +113,6 @@ describe("AC-4: written times carry the configured zone's offset (America/New_Yo
 			acceptance: [{ id: "AC-1", text: "a" }],
 		});
 		expect(row.taskId).toBe("T-20261111-01");
-	});
-
-	test("briefing file name", () => {
-		expect(briefingFileName(T, NY)).toBe("20261111-190000");
 	});
 
 	test("recall dates", () => {

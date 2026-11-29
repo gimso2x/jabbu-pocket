@@ -187,24 +187,6 @@ export function hostChecksLevel(
 	return level;
 }
 
-/**
- * The abnormal things the card shows, counted the way it draws them: an offline host is one (its `stale` checks are
- * one bundled line under it) plus its failures; an online host's every `fail`/`stale`. `alert`: the ones that make the
- * card bad (`alert` failures).
- */
-export function hostChecksProblems(info: HostChecksInfo): { total: number; alert: number } {
-	let total = 0;
-	let alert = 0;
-	for (const host of info.hosts) {
-		const failures = host.issues.filter((issue) => issue.state === "fail");
-		const alerts = failures.filter((issue) => issue.severity === "alert").length;
-		if (host.online) total += host.issues.length;
-		else total += 1 + failures.length;
-		alert += alerts;
-	}
-	return { total, alert };
-}
-
 function fail(error: string): Section<HostChecksInfo> {
 	return { ok: false, error: cleanError(error) };
 }

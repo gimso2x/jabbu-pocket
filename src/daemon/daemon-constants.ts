@@ -18,8 +18,6 @@ export const DEFAULT_GATE_SWEEP_MS = 5 * 60_000;
  * re-alert inside 24h — rare, and one extra notice.
  */
 export const GATE_RESOLVE_CLOSED_SWEEPS = 3;
-/** Owner DM turns between background skill reviews (0 in config disables them). */
-export const DEFAULT_SKILL_REVIEW_TURNS = 10;
 /**
  * How long stop() waits for running turns to settle before stopping the omp children: a turn that finishes in
  * time records its own answer, so the restart's recovery finds it instead of reporting `interrupted_by_restart`.

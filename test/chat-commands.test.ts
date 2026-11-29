@@ -144,24 +144,24 @@ describe("command parsing", () => {
 		expect(parseCommand("!restart now")).toBeUndefined();
 	});
 
-	test("!brief, /brief-jabbu and !브리핑 parse as the brief command and take no argument", () => {
-		expect(parseCommand("!brief")).toEqual({ kind: "brief", arg: "" });
-		expect(parseCommand("/brief-jabbu")).toEqual({ kind: "brief", arg: "" });
-		expect(parseCommand("!브리핑")).toEqual({ kind: "brief", arg: "" });
-		expect(parseCommand("  !brief  ")).toEqual({ kind: "brief", arg: "" });
-		// No argument: anything after the word is a prompt, not this command.
-		expect(parseCommand("!brief x")).toBeUndefined();
-		expect(parseCommand("/brief-jabbu now")).toBeUndefined();
-		expect(parseCommand("브리핑 해줘")).toBeUndefined();
-	});
-
-	test("!budget and /budget-jabbu are bare commands; `!budget off` is not a command", () => {
-		expect(parseCommand("!budget")).toEqual({ kind: "budget", arg: "" });
-		expect(parseCommand("/budget-jabbu")).toEqual({ kind: "budget", arg: "" });
-		expect(parseCommand("!budget off")).toBeUndefined();
-		expect(parseCommand("!budget on")).toBeUndefined();
-		// A bare `!budget` in the middle of a sentence is a prompt, not a command.
-		expect(parseCommand("예산 보려면 !budget")).toBeUndefined();
+	test("removed commands (!btw, !budget, !brief, !브리핑, !용도) are not commands while !followup remains one", () => {
+		for (const input of [
+			"!btw x",
+			"/btw-jabbu x",
+			"!btw",
+			"!budget",
+			"/budget-jabbu",
+			"!brief",
+			"/brief-jabbu",
+			"!브리핑",
+			"!용도",
+			"!용도 메모",
+		]) {
+			expect(parseCommand(input)).toBeUndefined();
+		}
+		expect(promptTextOf("!btw x")).toBe("!btw x");
+		expect(parseCommand("!followup 이어서")).toEqual({ kind: "followup", arg: "이어서" });
+		expect(promptTextOf("!followup 이어서")).toBe("이어서");
 	});
 });
 

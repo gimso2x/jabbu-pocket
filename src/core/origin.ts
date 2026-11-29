@@ -40,8 +40,6 @@ export interface OriginRouterDeps {
 	hostTools?: MailboxDeps["hostTools"];
 	/** Passed to every mailbox: live `costCap` for the per-turn brake; see `MailboxDeps.costCap`. */
 	costCap?: MailboxDeps["costCap"];
-	/** Passed to every mailbox: the `!budget` answer; see `MailboxDeps.budgetProvider`. */
-	budgetProvider?: MailboxDeps["budgetProvider"];
 	/** Passed to every mailbox: Thread reader for turn context; see `MailboxDeps.threadSource`. */
 	threadSource?: MailboxDeps["threadSource"];
 	log: Logger;
@@ -78,8 +76,6 @@ export interface OriginRouterDeps {
 	dialogs?: MailboxDeps["dialogs"];
 	/** Turn HEADs for the wiki turn notes; passed to every mailbox (`MailboxDeps.turnHeads`). */
 	turnHeads?: MailboxDeps["turnHeads"];
-	/** `!brief` renderer; passed to every mailbox (`MailboxDeps.briefingProvider`). */
-	briefingProvider?: MailboxDeps["briefingProvider"];
 	/** `!restart` launcher; passed to every mailbox (`MailboxDeps.restartProvider`). */
 	restartProvider?: MailboxDeps["restartProvider"];
 	/** `/usage-reset-jabbu` handler; passed to every mailbox (`MailboxDeps.usageResetProvider`). */

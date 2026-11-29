@@ -53,9 +53,7 @@ export interface SnapshotAssemblyOptions {
 }
 
 /**
- * The one place `buildSnapshot`'s dependencies are assembled: the dashboard CLI
- * and the daemon's `!brief` both describe the same status, so they must not each wire their own. The
- * daemon passes `callDaemon` that answers with its own state instead of the socket, and keeps its board out of it.
+ * The one place `buildSnapshot`'s dependencies are assembled for `snapshotReader`.
  */
 export function assembleSnapshotDeps(options: SnapshotAssemblyOptions): SnapshotDeps {
 	const { homeDir, config } = options;
@@ -80,7 +78,7 @@ export function assembleSnapshotDeps(options: SnapshotAssemblyOptions): Snapshot
 }
 
 /**
- * One snapshot per {@link SNAPSHOT_TTL_MS} on top of the shared assembly; the briefing and the page both read through
+ * One snapshot per {@link SNAPSHOT_TTL_MS} on top of the shared assembly; callers read through
  * this, so a burst of calls does not ask git, herdr and the socket again for the same minute.
  */
 export function snapshotReader(options: SnapshotAssemblyOptions): () => Promise<DashboardSnapshot> {

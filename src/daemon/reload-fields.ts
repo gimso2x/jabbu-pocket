@@ -5,7 +5,6 @@ import type { JabbuConfig } from "../config";
 
 /** Read by the running daemon on every use (after reload: the next inbound, card, answer, omp child or sweep). */
 export const LIVE_FIELDS = [
-	"skillReviewTurns",
 	"ownerSilenceFallbackMinutes",
 	"dispatchHosts",
 	"recordsRepo",
@@ -36,12 +35,10 @@ export const LIVE_FIELDS = [
 	"opsPanel",
 	// The lane manager reads `lanes.models` at every lane start.
 	"lanes",
-	// The briefing renderer reads it on every `!brief` (a moved chromium applies without a restart).
-	"briefing",
 	// The candidate pass reads it on every sweep.
 	"candidates",
-	// `!brief` reads `dashboard.opsStatus` for its host-check card on every call; the `jabbu-pocket dashboard` service still
-	// reads port/bind/herdrWebUrl only when it starts (`systemctl --user restart jabbu-dashboard`).
+	// The `#ops` panel reads `dashboard.usageLimits` on every collection; the `jabbu-pocket dashboard` service still
+	// reads its values only when it starts (`systemctl --user restart jabbu-dashboard`).
 	"dashboard",
 ] as const satisfies ReadonlyArray<keyof JabbuConfig>;
 
