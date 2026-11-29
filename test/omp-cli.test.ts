@@ -469,6 +469,35 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(lines.some((l) => l.startsWith("warn managed-skills/m2: owner's SKILL.md differs"))).toBe(true);
 	});
 
+	test("companion files sync too: added, edited and owner-deleted, with SKILL.md untouched (r29 F2)", () => {
+		sync(true);
+		const helper = join(source, "managed-skills", "m1", "helper.sh");
+		put(helper, "helper v1\n");
+		expect(sync().code).toBeGreaterThan(0);
+		expect(readFileSync(join(target, "managed-skills", "m1", "helper.sh"), "utf8")).toBe("helper v1\n");
+		put(helper, "helper v2\n");
+		expect(sync().code).toBeGreaterThan(0);
+		expect(readFileSync(join(target, "managed-skills", "m1", "helper.sh"), "utf8")).toBe("helper v2\n");
+		rmSync(helper);
+		expect(sync().code).toBeGreaterThan(0);
+		expect(existsSync(join(target, "managed-skills", "m1", "helper.sh"))).toBe(false);
+		// SKILL.md itself never changed, so no snapshot was taken for these companion-only mirrors.
+		expect(existsSync(join(target, "managed-skills", "m1", "revisions"))).toBe(false);
+	});
+
+	test("a differing but older SKILL.md keeps the whole skill, companion files included (r29 F1+F2)", () => {
+		sync(true);
+		const later = new Date(Date.now() + 60_000);
+		put(join(target, "managed-skills", "m2", "SKILL.md"), "m2 by bot\n");
+		utimesSync(join(target, "managed-skills", "m2", "SKILL.md"), later, later);
+		put(join(source, "managed-skills", "m2", "helper.sh"), "owner helper\n");
+		const { code, lines } = sync();
+		expect(code).toBe(0);
+		expect(existsSync(join(target, "managed-skills", "m2", "helper.sh"))).toBe(false);
+		expect(readFileSync(join(target, "managed-skills", "m2", "SKILL.md"), "utf8")).toBe("m2 by bot\n");
+		expect(lines.some((l) => l.startsWith("warn managed-skills/m2: owner's SKILL.md differs"))).toBe(true);
+	});
+
 	test("a symlinked profile root is refused and nothing is copied through it (r28 F2)", () => {
 		const victim = join(root, "victim");
 		mkdirSync(victim);

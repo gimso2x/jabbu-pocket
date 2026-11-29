@@ -24,6 +24,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { withSkillLock } from "../review/skill-io";
 import { backupSkillRevision, SKILL_REVISIONS_DIR } from "../review/skills";
+import { skillTreesDiffer } from "./omp-sync-trees";
 
 /** `<home>/omp/last-sync`: when `omp sync` last ran. */
 export const lastSyncPath = (homeDir: string): string => join(homeDir, "omp", "last-sync");
@@ -245,9 +246,10 @@ function mirrorSkill(src: string, dst: string, rel: string, ctx: SyncContext, sn
 }
 
 /**
- * `managed-skills/`: a skill only the owner has is copied; one both have is replaced when the owner's SKILL.md differs
- * and is newer (`init`: whenever the trees differ); one only the profile has (the bot made it) stays. An overwrite
- * first snapshots the profile copy, and a differing but older source SKILL.md warns instead of silently diverging.
+ * `managed-skills/`: a skill only the owner has is copied; one both have is replaced when the skill trees differ
+ * and the owner's SKILL.md is not older (`init`: whenever the trees differ); one only the profile has (the bot made
+ * it) stays. An overwrite first snapshots the profile copy, and a differing but older source SKILL.md warns instead
+ * of silently diverging.
  */
 function syncManagedSkills(source: string, target: string, init: boolean, ctx: SyncContext): void {
 	const srcRoot = join(source, "managed-skills");
@@ -266,6 +268,7 @@ function syncManagedSkills(source: string, target: string, init: boolean, ctx: S
 		// The check-and-mirror of one skill runs under its per-skill lock — the same lock install/rollback take —
 		// so a sync cannot interleave with an install of the same skill. A dry run writes nothing, so it takes no lock.
 		let differ = false;
+		let newer = false;
 		const run = (): void => {
 			if (lstatOrUndefined(dst) === undefined) {
 				mirrorSkill(src, dst, rel, ctx, false);
@@ -274,11 +277,15 @@ function syncManagedSkills(source: string, target: string, init: boolean, ctx: S
 			const srcSkill = join(src, "SKILL.md");
 			const dstSkill = join(dst, "SKILL.md");
 			differ = sha256(srcSkill) !== sha256(dstSkill);
-			if (init || (differ && mtimeOf(srcSkill) > mtimeOf(dstSkill))) mirrorSkill(src, dst, rel, ctx, differ);
+			newer = mtimeOf(srcSkill) > mtimeOf(dstSkill);
+			// Mirror on any tree difference -- a changed companion file, not just SKILL.md -- but a differing
+			// but older SKILL.md keeps the whole skill: warn below instead of overwriting.
+			if (skillTreesDiffer(src, dst) && (init || !differ || newer)) mirrorSkill(src, dst, rel, ctx, differ);
 		};
 		if (ctx.dryRun) run();
 		else withSkillLock(dst, run);
-		if (differ)
+		// Warn only when the profile copy was actually kept (F1): an overwrite already replaced it.
+		if (differ && !init && !newer)
 			ctx.result.warnings.push(
 				`${rel}: owner's SKILL.md differs but is not newer than the profile copy; profile version kept (omp sync --init to force)`,
 			);
