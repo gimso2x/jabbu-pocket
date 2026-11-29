@@ -57,6 +57,31 @@ describe("logger", () => {
 		expect(all).toContain("[REDACTED]");
 	});
 
+	test("an unstringifiable field degrades to a marker instead of dropping the event", () => {
+		const { lines, log } = capture();
+		const circ: Record<string, unknown> = { a: 1 };
+		circ.self = circ;
+		log.info("turn_finished", { origin: "dm:U1", detail: circ });
+		log.info("quota_checked", { remaining: 10n as unknown as number });
+		log.error("sweep_failed", {
+			detail: {
+				toJSON() {
+					throw new Error("nope");
+				},
+			},
+		});
+		log.info("normal_after", { ok: true });
+		expect(lines).toHaveLength(4);
+		expect(lines[0]).toContain("event=turn_finished");
+		expect(lines[0]).toContain("origin=dm:U1");
+		expect(lines[0]).toContain("[circular]");
+		expect(lines[1]).toContain("event=quota_checked");
+		expect(lines[1]).toContain("remaining=10");
+		expect(lines[2]).toContain("event=sweep_failed");
+		expect(lines[2]).toContain("[unstringifiable]");
+		expect(lines[3]).toContain("event=normal_after");
+	});
+
 	test("injected redact is what runs, and a throwing redact never leaks the payload", () => {
 		const lines: string[] = [];
 		const log = createLogger({
