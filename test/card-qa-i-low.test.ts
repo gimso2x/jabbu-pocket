@@ -146,3 +146,38 @@ describe("repeat shares a child (qa-z #36)", () => {
 		expect(issues(json)).toEqual([expect.stringContaining('"x" is referenced more than once')]);
 	});
 });
+
+describe("repeat validation (qa-ae B2)", () => {
+	const build = (repeat: unknown, state: unknown = { items: [{ n: "하나" }, { n: "둘" }] }): string =>
+		JSON.stringify({
+			root: "c",
+			state,
+			elements: {
+				c: el("Card", { title: "t" }, ["s"]),
+				s: { ...el("Section", {}, ["x"]), repeat },
+				x: el("Text", { content: { $item: "n" } }),
+			},
+		});
+
+	test("a malformed repeat is refused", () => {
+		const bad: unknown[] = [
+			"yes",
+			true,
+			false,
+			null,
+			[],
+			{},
+			{ itemVar: "x" },
+			{ statePath: "/nope" },
+			{ statePath: "/title" },
+			{ statePath: 3 },
+		];
+		for (const repeat of bad) expect(validateCard(build(repeat, { items: [{ n: "a" }], title: "x" })).ok).toBe(false);
+	});
+
+	test("a well-formed repeat still renders its children", () => {
+		const checked = validateCard(build({ statePath: "/items", key: "n" }));
+		expect(checked.ok).toBe(true);
+		expect(JSON.stringify(checked)).toContain("둘");
+	});
+});

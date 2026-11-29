@@ -3,7 +3,7 @@ import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import type { ChannelAdapter, ChannelPolicy, OwnerIngest } from "../channel/adapter";
 import { sniffImageMime } from "../channel/attachments";
-import { settleCardReply } from "../channel/inbound";
+import { resolveThreadLinks, settleCardReply } from "../channel/inbound";
 import { renderMentions } from "../channel/port";
 import {
 	answerFooter,
@@ -376,7 +376,13 @@ export class WebAdapter implements ChannelAdapter {
 		const footer = answerFooter(delivery, (ref, origin, outcome) => this.#status.footer(ref, origin, outcome));
 		const prefix = delivery.redelivered ? `${REDELIVERED_PREFIX}\n` : "";
 		const suffix = footer === undefined ? "" : `\n_${footer}_`;
-		const text = `${prefix}${renderMentions(delivery.body, this.#channel)}${suffix}`;
+		// Steered-thread pointers arrive as `{{thread-link:…}}` tokens; Discord resolves them in its `#send`,
+		// so the web side does the same with web ids (`w_…`, not Discord snowflakes) instead of posting raw tokens.
+		const links = /\{\{thread-link:(w_[a-z0-9]+):(w_[a-z0-9]+)\}\}/g;
+		const body = await resolveThreadLinks(renderMentions(delivery.body, this.#channel), links, this.#log, (id, root) =>
+			this.#channel.permalink({ platform: "web", conversationId: id, messageId: root, threadId: root }),
+		);
+		const text = `${prefix}${body}${suffix}`;
 		try {
 			await this.#channel.post(
 				{ conversationId: target.channel, ...(threadId === undefined ? {} : { threadId }) },
