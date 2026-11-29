@@ -254,6 +254,8 @@ export interface LaneMeta {
 	 */
 	borrowedThread?: true;
 	renderedStatus?: string;
+	/** The state word the thread name was last given (`working`·`waiting`·`done`); the same word is not set again. */
+	renderedThreadWord?: "working" | "waiting" | "done";
 	/** Counter for synthetic inbound ids of messages the core steers into the lane. */
 	steerSeq: number;
 	/**

@@ -2,7 +2,7 @@
 import { CardSpecError, standardComponentDefinitions, toCard } from "@json-render/chat";
 import type { CardChild, CardElement } from "chat";
 import { isRecord } from "../omp/type-guards";
-import { graphIssues, reservedIds } from "./card-graph";
+import { graphIssues, repeatIssues, reservedIds } from "./card-graph";
 import { type FenceMark, fenceCloses, fenceOpen } from "./fence";
 import { type ColumnAlign, displayWidth } from "./text";
 
@@ -271,7 +271,7 @@ export function validateCard(json: string): ValidatedCard {
 	repairSpec(spec);
 	const reserved = reservedIds(spec);
 	if (reserved.length > 0) return { ok: false, issues: reserved.map((id) => `element id "${id}" is reserved`) };
-	const graph = graphIssues(spec);
+	const graph = [...graphIssues(spec), ...repeatIssues(spec)];
 	if (graph.length > 0) return { ok: false, issues: graph };
 	const tone = takeTone(spec);
 	try {

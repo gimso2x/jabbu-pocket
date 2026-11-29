@@ -1,6 +1,7 @@
 // Converts GFM Markdown tables for Discord mobile into stacked Markdown records instead of wide monospace blocks.
 import { type FenceMark, fenceCloses, fenceOpen } from "../channel/fence";
-import { splitRowCells, tableEndAt } from "../channel/text";
+import { tableEndAt } from "../channel/text";
+import { splitRowCells } from "../channel/text-row";
 import { clampBacktickRuns } from "./code-spans";
 
 /** Bounded inline-span regex (matches `format.ts`/legacy table cell stripper in linear time on hostile input). */
