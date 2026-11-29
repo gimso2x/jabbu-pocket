@@ -96,13 +96,15 @@ export function ownerTarget(
 	return { adapter, channel: home.conversationId };
 }
 
-export function postThreadNotices(ctx: DaemonContext, threads: string[], text: string): void {
-	for (const ref of threads) {
+/** Posts `text` to each thread; resolves to whether every thread was posted to (a skipped thread counts as not posted). */
+export function postThreadNotices(ctx: DaemonContext, threads: string[], text: string): Promise<boolean> {
+	const results = threads.map(async (ref) => {
 		const parsed = parseThreadRef(ref);
 		const adapter = adapterOfThread(ctx, ref);
-		if (parsed === undefined || adapter === undefined) continue;
-		void adapter.postNotice(parsed.channel, text, parsed.threadTs === TOP_LEVEL_TS ? undefined : parsed.threadTs);
-	}
+		if (parsed === undefined || adapter === undefined) return false;
+		return adapter.postNotice(parsed.channel, text, parsed.threadTs === TOP_LEVEL_TS ? undefined : parsed.threadTs);
+	});
+	return Promise.all(results).then((posted) => posted.every(Boolean));
 }
 
 export function dispatchPending(ctx: DaemonContext, originKey: string): void {
