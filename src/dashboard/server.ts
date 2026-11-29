@@ -12,6 +12,7 @@ import {
 	boardView,
 } from "./board";
 import type { DiffAnswer, DiffSubject } from "./diff";
+import { eventStream } from "./event-stream";
 import { guardRequest, hostAllowlist } from "./host-guard";
 import { renderDashboardPage, SCRIPT } from "./html";
 import type { MonitorDetail } from "./monitor-detail";
@@ -153,53 +154,6 @@ function boardFanout(board: DashboardBoardOptions, panel: () => BoardPanel): Boa
 			};
 		},
 	};
-}
-
-/**
- * A `text/event-stream` response: `subscribe` registers the stream's sender (and may send at once) and returns its
- * removal, run once when the client goes; a comment line goes out every `keepAliveMs` while the stream is open.
- */
-function eventStream(
-	request: Request,
-	keepAliveMs: number,
-	subscribe: (send: (chunk: string) => void) => () => void,
-): Response {
-	const encoder = new TextEncoder();
-	let finish = (): void => undefined;
-	const body = new ReadableStream<Uint8Array>({
-		start(controller) {
-			let open = true;
-			const send = (chunk: string): void => {
-				if (!open) return;
-				try {
-					controller.enqueue(encoder.encode(chunk));
-				} catch {
-					finish();
-				}
-			};
-			let remove = (): void => undefined;
-			const timer = setInterval(() => send(": keep-alive\n\n"), keepAliveMs);
-			finish = () => {
-				if (!open) return;
-				open = false;
-				remove();
-				clearInterval(timer);
-				try {
-					controller.close();
-				} catch {
-					// already closed by the client going away
-				}
-			};
-			request.signal.addEventListener("abort", () => finish());
-			remove = subscribe(send);
-		},
-		cancel() {
-			finish();
-		},
-	});
-	return new Response(body, {
-		headers: { ...COMMON_HEADERS, "content-type": "text/event-stream; charset=utf-8" },
-	});
 }
 
 /** One origin's live reads, shared by its `api/thread/live/events` streams. */
@@ -487,6 +441,7 @@ export function startDashboardServer(options: DashboardServerOptions): Server<un
 				board.source.origin,
 				card,
 				url.searchParams,
+				{ onError: (error) => options.onError?.(error) },
 			);
 			return head ? new Response(null, { status: proxied.status, headers: proxied.headers }) : proxied;
 		}

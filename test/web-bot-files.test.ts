@@ -118,4 +118,13 @@ describe("a file the bot sends into the web chat can be downloaded from it", () 
 		const row = store.web.get(Number(fileId));
 		expect((JSON.parse(row?.filesJson ?? "[]") as Array<{ path: string }>)[0]?.path).toBe(source);
 	});
+
+	test("HEAD error responses carry no body, like the success path and jsonReply", async () => {
+		const head = serveWebFile(home, new URL("http://x/api/web/file?msg=bad"), true, {});
+		expect(head.status).toBe(400);
+		expect(await head.text()).toBe("");
+		const get = serveWebFile(home, new URL("http://x/api/web/file?msg=bad"), false, {});
+		expect(get.status).toBe(400);
+		expect(await get.json()).toEqual({ error: "invalid_message_id" });
+	});
 });
