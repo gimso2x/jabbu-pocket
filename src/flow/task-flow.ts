@@ -39,7 +39,7 @@ export function taskFlowStatus(tasks: FlowTask[], transitions: FlowTransition[],
 			const integrity = INTEGRITY_RE.test(reason) || INTEGRITY_WORDS.some((word) => reason.includes(word));
 			const node = integrity ? "integrity" : "build";
 			const msg = reason === "" ? (nodes.get(node)?.msg ?? "PROGRESS status: blocked") : reason;
-			set(node, "fail", msg.slice(0, 120), at);
+			set(node, "fail", Array.from(msg).slice(0, 120).join(""), at);
 		};
 		const reach = (at: number) => {
 			for (const node of JUDGE) set(node, "pass", "", at);
