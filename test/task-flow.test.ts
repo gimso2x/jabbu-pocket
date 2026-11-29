@@ -226,6 +226,25 @@ describe("taskStage", () => {
 		expect(stage).toEqual({ label: "오너 리뷰 차례", msg: "Outcome 도달 · 머지 대기", tone: "wait" });
 	});
 
+	test("a silent working task with no progress record stages as 구현 중, not 진행 기록 중 (r24 F5)", () => {
+		// A `silent45` notice inserts a `running` `progress` node before the trailing `build: running` node,
+		// so picking the first running node by insertion order claims progress-recording is underway.
+		const task = {
+			taskId: "T-1",
+			status: "working" as TaskStatus,
+			createdAt: min(0),
+			progressAt: null,
+			notices: { "silent45:1": min(50) },
+			closedAt: null,
+		};
+		const statuses = taskFlowStatus(
+			[task],
+			[{ taskId: "T-1", fromStatus: null, toStatus: "working", actor: "bot", reason: "registered", at: min(0) }],
+			true,
+		);
+		expect(taskStage(task, statuses, "Asia/Seoul")).toEqual({ label: "구현 중", msg: "", tone: "run" });
+	});
+
 	test("working with a running node: <node> 중 with the progress time", () => {
 		expect(stageOf("working", {}, [])).toEqual({ label: "구현 중", msg: "진행 기록 11-08 09:01", tone: "run" });
 	});
