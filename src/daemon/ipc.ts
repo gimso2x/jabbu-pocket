@@ -109,13 +109,14 @@ export async function callDaemonWhenUp(
 
 /**
  * Sends one request to the daemon socket and resolves with its response; rejects when nothing is listening, and with
- * `IpcNoResponse` when the request went out but no answer came.
+ * `IpcNoResponse` when the request went out but no answer came (a reply line past `IPC_MAX_LINE_BYTES` likewise).
  */
 export async function callDaemon(path: string, request: unknown, timeoutMs = 120_000): Promise<unknown> {
 	const { promise, resolve, reject } = Promise.withResolvers<unknown>();
 	const decoder = new StringDecoder("utf8");
 	const out: Outgoing = { rest: Buffer.from(`${JSON.stringify(request)}\n`) };
 	let buffer = "";
+	let bytes = 0;
 	let settled = false;
 	const timer = setTimeout(
 		() => finish(new IpcNoResponse(`ipc timeout after ${timeoutMs}ms`)),
@@ -134,6 +135,10 @@ export async function callDaemon(path: string, request: unknown, timeoutMs = 120
 			open: (s) => pump(s, out),
 			drain: (s) => pump(s, out),
 			data(_s, chunk) {
+				const at = chunk.indexOf(0x0a);
+				bytes += at === -1 ? chunk.byteLength : at;
+				if (bytes > IPC_MAX_LINE_BYTES)
+					return finish(new IpcNoResponse(`ipc response over ${IPC_MAX_LINE_BYTES} bytes`));
 				buffer += decoder.write(chunk);
 				const newline = buffer.indexOf("\n");
 				if (newline === -1) return;
