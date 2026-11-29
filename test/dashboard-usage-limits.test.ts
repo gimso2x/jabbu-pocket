@@ -289,6 +289,14 @@ describe("AC-1: source isolation and the 15-minute cache", () => {
 				expected: "한도 정보 없음",
 			},
 			{
+				payload: { reports: [], accountsWithoutUsage: [{ provider: "anthropic", usageAuthRejected: 401 }] },
+				expected: "인증 거절 (401 · 재로그인 필요)",
+			},
+			{
+				payload: { reports: [], accountsWithoutUsage: [{ provider: "anthropic", usageAuthRejected: 403 }] },
+				expected: "인증 거절 (403 · 재로그인 필요)",
+			},
+			{
 				payload: { reports: [] },
 				expected: "모양이 다름: reports",
 			},

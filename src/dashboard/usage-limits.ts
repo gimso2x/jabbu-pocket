@@ -145,9 +145,12 @@ function ompEmptyReason(value: unknown): string | undefined {
 		}
 		return causes[0] ? `인증 비활성: ${causes[0]}` : "인증 비활성 (재로그인 필요)";
 	}
-	return Array.isArray(value.accountsWithoutUsage) && value.accountsWithoutUsage.length > 0
-		? "한도 정보 없음"
-		: undefined;
+	if (!Array.isArray(value.accountsWithoutUsage) || value.accountsWithoutUsage.length === 0) return undefined;
+	const rejected = value.accountsWithoutUsage.find(
+		(item): item is { usageAuthRejected: number } =>
+			isRecord(item) && typeof item.usageAuthRejected === "number" && Number.isFinite(item.usageAuthRejected),
+	)?.usageAuthRejected;
+	return rejected !== undefined ? `인증 거절 (${rejected} · 재로그인 필요)` : "한도 정보 없음";
 }
 
 /** Weekly `window.id`s: `7d` is Anthropic's, `1w` Zai's (2026-11-16 `omp usage --json`). */

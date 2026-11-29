@@ -37,7 +37,7 @@ export interface UsageReport {
 export interface UsageResponse {
 	generatedAt?: number;
 	reports: UsageReport[];
-	accountsWithoutUsage?: Array<{ provider: string }>;
+	accountsWithoutUsage?: Array<{ provider: string; usageAuthRejected?: number }>;
 	disabledCredentials?: Array<{ provider: string }>;
 }
 
@@ -120,14 +120,15 @@ function reportOf(value: unknown): UsageReport | undefined {
 	return { provider, limits };
 }
 
-function providersOf(value: unknown): Array<{ provider: string }> | undefined {
+function providersOf(value: unknown): Array<{ provider: string; usageAuthRejected?: number }> | undefined {
 	if (value === undefined || !Array.isArray(value)) return undefined;
-	const providers: Array<{ provider: string }> = [];
+	const providers: Array<{ provider: string; usageAuthRejected?: number }> = [];
 	for (const entry of value) {
 		if (typeof entry !== "object" || entry === null) return undefined;
 		const provider = str((entry as Record<string, unknown>).provider);
 		if (provider === undefined) return undefined;
-		providers.push({ provider });
+		const rejected = num((entry as Record<string, unknown>).usageAuthRejected);
+		providers.push(rejected === undefined ? { provider } : { provider, usageAuthRejected: rejected });
 	}
 	return providers;
 }
@@ -224,7 +225,10 @@ export function formatLimits(response: UsageResponse, timezone?: string): string
 			report.limits.length > 0 ? report.limits.map((limit) => limitLine(limit, today, fmt)) : ["• 남은 한도 미확인"],
 		);
 	}
-	for (const { provider } of response.accountsWithoutUsage ?? []) addAccount(provider, ["• 남은 한도 미확인"]);
+	for (const { provider, usageAuthRejected: code } of response.accountsWithoutUsage ?? []) {
+		const line = code === undefined ? "• 남은 한도 미확인" : `• 인증 거절 (${code} · 재로그인 필요)`;
+		addAccount(provider, [line]);
+	}
 	for (const { provider } of response.disabledCredentials ?? []) addAccount(provider, ["• 계정 비활성화됨"]);
 	if (accounts.size === 0) return "OMP 사용량\n\n설정된 OMP 프로필에서 보고된 계정 한도가 없습니다.";
 	const sections = [...accounts].flatMap(([provider, entries]) => {
