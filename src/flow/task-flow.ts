@@ -35,8 +35,11 @@ export function taskFlowStatus(tasks: FlowTask[], transitions: FlowTransition[],
 		};
 		/** A block fails `build` (or `integrity` for a `diff`/size-limit reason), cut to 120 chars. */
 		const failBlock = (reason: string, at: number) => {
+			// An empty reason must not blank an existing fail message: keep it, or the fallback when none.
 			const integrity = INTEGRITY_RE.test(reason) || INTEGRITY_WORDS.some((word) => reason.includes(word));
-			set(integrity ? "integrity" : "build", "fail", reason.slice(0, 120), at);
+			const node = integrity ? "integrity" : "build";
+			const msg = reason === "" ? (nodes.get(node)?.msg ?? "PROGRESS status: blocked") : reason;
+			set(node, "fail", msg.slice(0, 120), at);
 		};
 		const reach = (at: number) => {
 			for (const node of JUDGE) set(node, "pass", "", at);
