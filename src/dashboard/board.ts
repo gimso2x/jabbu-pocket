@@ -264,6 +264,8 @@ interface SinceRecord {
 
 /** A card that left the board this long ago is dropped from the since file. */
 const SINCE_GONE_KEEP_MS = 7 * 24 * 3_600_000;
+/** A single SSE line longer than this (chars) is a broken or hostile stream, not a machines event: a newline-less drip would otherwise grow the buffer forever while each chunk re-arms the watchdog. */
+const SSE_LINE_MAX_CHARS = 1 * 1024 * 1024;
 
 /** The since file's records; an absent or unreadable file is no records (bad entries are skipped). */
 function readSinceFile(file: string): Map<string, SinceRecord> {
@@ -408,6 +410,7 @@ export class BoardSource {
 			if (done) return;
 			this.arm(abort); // any chunk, a comment line too, shows the connection is alive
 			buffer += decoder.decode(value, { stream: true });
+			if (buffer.length > SSE_LINE_MAX_CHARS) throw new Error("herdr-web-ui sent an SSE line over 1 MiB");
 			let newline = buffer.indexOf("\n");
 			while (newline >= 0) {
 				const line = buffer.slice(0, newline).replace(/\r$/, "");

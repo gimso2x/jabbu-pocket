@@ -19,7 +19,7 @@ import { createLogger } from "../src/log";
 import { monitorOrigin } from "../src/monitors/ledger";
 import { buildChildEnv } from "../src/omp/env";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
-import { redact } from "../src/redact";
+import { clearSecretIndex, indexSecretValue, redact } from "../src/redact";
 import {
 	ApprovalBroker,
 	type ApprovalBrokerOptions,
@@ -29,6 +29,7 @@ import {
 	approvalActionId,
 	parseApprovalActionId,
 } from "../src/safety/approval";
+import { protectedDirs } from "../src/safety/forbidden-paths";
 import {
 	buildHostTools,
 	checkUploadable,
@@ -903,6 +904,29 @@ describe("host tools", () => {
 		expect(() => checkUploadable(link, deps)).toThrow(/hard link to a file in a protected directory/);
 	});
 
+	test("checkUploadable refuses a UTF-16LE file holding a token (r24 safety F1)", () => {
+		const deps = { homeDir, workspaceDir, userHome };
+		const file = join(workspaceDir, "utf16.txt");
+		writeFileSync(file, Buffer.from(`token ghp_${"A".repeat(36)}\n`, "utf16le"));
+		expect(() => checkUploadable(file, deps)).toThrow(/token-like secret/);
+		// The same bytes as UTF-8 are refused too (control).
+		writeFileSync(file, `token ghp_${"A".repeat(36)}\n`);
+		expect(() => checkUploadable(file, deps)).toThrow(/token-like secret/);
+	});
+
+	test("checkUploadable refuses a NUL-joined indexed secret (r24 safety F1)", () => {
+		const deps = { homeDir, workspaceDir, userHome };
+		// Assembled at run time so no secret-shaped literal sits in the source; shares no window with other tests.
+		const value = ["QqWwEeRrTtYyUuIi", "OoPpAaSsDdFfGgHh"].join("");
+		try {
+			expect(indexSecretValue(value)).toBe(true);
+			writeFileSync(join(workspaceDir, "nul.txt"), [...value].join("\0"));
+			expect(() => checkUploadable(join(workspaceDir, "nul.txt"), deps)).toThrow(/token-like secret/);
+		} finally {
+			clearSecretIndex();
+		}
+	});
+
 	test("checkUploadable protects git credentials, netrc and gh config, and token-shaped GitHub content", () => {
 		const deps = { homeDir, workspaceDir, userHome };
 		const files = [
@@ -948,6 +972,28 @@ describe("host tools", () => {
 		} finally {
 			rmSync(abs, { recursive: true, force: true });
 		}
+	});
+
+	test("checkUploadable refuses a relative extraForbiddenPaths entry resolved against the workspace (r24 safety F7)", () => {
+		const deps = { homeDir, workspaceDir, userHome, extraForbiddenPaths: () => ["rel-private"] };
+		const dir = join(workspaceDir, "rel-private");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "f.txt"), "harmless\n");
+		const cwd = process.cwd();
+		process.chdir(tmpdir());
+		try {
+			expect(() => checkUploadable(join(dir, "f.txt"), deps)).toThrow(/protected directory/);
+		} finally {
+			process.chdir(cwd);
+		}
+	});
+
+	test("protectedDirs anchors a relative entry at the workspace, even when it does not exist yet (r24 safety F7)", () => {
+		expect(protectedDirs(homeDir, userHome, ["rel-private"], workspaceDir)).toContain(
+			join(workspaceDir, "rel-private"),
+		);
+		// Without a workspace the entry stays relative (web upload, dashboard overlay keep the old behaviour).
+		expect(protectedDirs(homeDir, userHome, ["rel-private"])).toContain("rel-private");
 	});
 
 	test("checkUploadable scans files past 3MB: a token at the head or only at the tail is refused", () => {

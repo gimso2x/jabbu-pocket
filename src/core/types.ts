@@ -61,6 +61,9 @@ export const COMMAND_OP_REF = new RegExp(
 	`^(failed|lane|task|home|purpose|notify|refused|uncertain|${(Object.keys(COMMAND_TEXT) as CommandKind[]).join("|")}):`,
 );
 
+/** Op ref suffix of a `!status` answer in the thread of a running turn: a side post (`isSideOpRef`). */
+export const STATUS_SIDE_SUFFIX = ":side";
+
 /**
  * `!home`: makes the conversation it is typed in the owner's notice home (`Store.ownerHome()`). Typed text only: it has
  * no slash name, so the Discord command set stays as it is. Only the bare word counts.

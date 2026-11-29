@@ -161,6 +161,22 @@ describe("jabbu-pocket drain", () => {
 		expect(daemon.status().drain).toBeUndefined();
 	});
 
+	test("AC-A1: a drain answers !status at once with the drain line while another command stays pending", async () => {
+		daemon = await boot(true);
+		const started = untilLog("turn_start");
+		await say("1700000000000000001", "first");
+		await started;
+		expect((await runCliCapture(home.dir, ["drain"])).code).toBe(0);
+
+		const deferred = untilLog("drain_deferred");
+		await say("1700000000000000002", "!queue");
+		await deferred;
+		await say("1700000000000000003", "!status");
+		await transport.waitForPosts((text) => text.includes("재시작 대기(drain) 중"));
+		expect(inboundState("1700000000000000003")).toBe("answered");
+		expect(inboundState("1700000000000000002")).toBe("pending");
+	});
+
 	test("a timeout cancels the drain and exits 1; what waited is dispatched", async () => {
 		daemon = await boot(true);
 		const started = untilLog("turn_start");
