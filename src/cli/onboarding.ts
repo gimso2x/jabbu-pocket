@@ -30,13 +30,19 @@ export function onboardingCommand(args: string[], homeDir: string): number {
 		options: { reset: { type: "boolean" }, help: { type: "boolean" } },
 		allowPositionals: true,
 	});
-	if (values.help === true) {
-		process.stdout.write(`usage:\n${ONBOARDING_USAGE}`);
-		return 0;
-	}
+	// `--help` must not swallow stray arguments or an action flag: `onboarding --reset --help` used to exit 0
+	// having reset nothing, and `onboarding --help extra` printed usage for a mistyped command.
 	if (positionals.length > 0) {
 		process.stderr.write(`onboarding: too many arguments\n${ONBOARDING_USAGE}`);
 		return 2;
+	}
+	if (values.help === true && values.reset === true) {
+		process.stderr.write(`onboarding: --help cannot be combined with --reset\n${ONBOARDING_USAGE}`);
+		return 2;
+	}
+	if (values.help === true) {
+		process.stdout.write(`usage:\n${ONBOARDING_USAGE}`);
+		return 0;
 	}
 	if (!hasHomeDatabase("onboarding", homeDir)) return 1;
 	const db = new Database(join(homeDir, "jabbu.db"), { create: false, strict: true });
