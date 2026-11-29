@@ -20,7 +20,7 @@ import { CURRENT_REQUEST_MARKER, type InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { parseForm } from "../src/omp/form";
-import { RpcOmpDriver, TAIL_WAIT_START_EVENT } from "../src/omp/rpc-driver";
+import { RpcOmpDriver, TAIL_WAIT_END_EVENT, TAIL_WAIT_START_EVENT } from "../src/omp/rpc-driver";
 import { healSessionModelFile } from "../src/omp/session-heal";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
@@ -231,6 +231,65 @@ describe("rpc driver", () => {
 			// The reply to a later command comes after the duplicate on the same stream, so it has been handled by then.
 			await within(driver.state(), 2000, "stream barrier");
 			expect(tails).toEqual([]);
+		} finally {
+			await driver.stop();
+		}
+	});
+
+	test("qa-z #92: a second prompt_result while the tail waits ends the turn and the tail wait", async () => {
+		const peer = new FakeOmpPeer();
+		// The session stays unsettled, so the tail poll keeps the wait alive instead of ending it.
+		peer.replies.set("get_state", () => ({
+			data: {
+				sessionId: "fake-session",
+				isStreaming: false,
+				isCompacting: false,
+				isSettled: false,
+				queuedMessageCount: 0,
+				messageCount: 0,
+			},
+		}));
+		const driver = await started(peer, { tailPollMs: 50, tailWaitMs: 60_000 });
+		try {
+			const tails: string[] = [];
+			const ends: string[] = [];
+			const tailStarted = Promise.withResolvers<void>();
+			const finalDelivered = Promise.withResolvers<void>();
+			driver.onEvent((event) => {
+				if (event.type === TAIL_WAIT_START_EVENT) {
+					tails.push(String(event.opRef));
+					tailStarted.resolve();
+				}
+				if (event.type === TAIL_WAIT_END_EVENT) ends.push(String(event.opRef));
+			});
+			const finals: Array<{ opRef: string; status: string }> = [];
+			driver.onFinal((final) => {
+				finals.push(final);
+				finalDelivered.resolve();
+			});
+			const opRef = await driver.prompt("a");
+			peer.push({ type: "prompt_result", id: opRef, status: "completed", agentInvoked: true, sessionSettled: false });
+			await within(tailStarted.promise, 2000, "tail wait start");
+			expect(tails).toEqual([opRef]);
+			expect(finals).toEqual([]);
+			// The wait is live: it polls get_state while the session is unsettled.
+			await within(
+				peer.command((c) => c.type === "get_state"),
+				2000,
+				"tail poll",
+			);
+			// The second result ends the turn: the final is delivered and the wait ends with it.
+			peer.push({ type: "prompt_result", id: opRef, status: "completed", agentInvoked: true, sessionSettled: true });
+			await within(finalDelivered.promise, 2000, "second final");
+			await within(driver.state(), 2000, "stream barrier");
+			expect(finals).toHaveLength(1);
+			expect(finals[0]?.status).toBe("completed");
+			expect(ends).toEqual([opRef]);
+			// A later session_settled must not settle the turn a second time: the wait is gone.
+			peer.push({ type: "session_settled" });
+			await within(driver.state(), 2000, "stream barrier");
+			expect(finals).toHaveLength(1);
+			expect(ends).toEqual([opRef]);
 		} finally {
 			await driver.stop();
 		}
