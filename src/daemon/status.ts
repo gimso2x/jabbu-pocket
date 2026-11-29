@@ -7,6 +7,7 @@ import { assertRegularLedger, type ConfigGateOptions, collectGates } from "../op
 import type { HostLoadReader, StatfsReader } from "../ops/host-resources";
 import { type HostSessionsInfo, hostSessionsInfo } from "../ops/host-sessions";
 import { type DeliveryState, INBOUND_COUNT_SQL, type InboundState, type Store } from "../store/db";
+import type { DetachedAdapter } from "./adapter-loss";
 
 export { renderStatusText } from "./status-render";
 
@@ -37,6 +38,8 @@ export interface StatusReport {
 	hostSessions?: HostSessionsInfo;
 	/** Active and blocked aliases of the `agy` account pool, when enabled. */
 	agyAccounts?: AgyAccountsStatus;
+	/** Chat adapters dropped since boot (fatal gateway close, failed start); absent when none lost. */
+	detachedAdapters?: DetachedAdapter[];
 }
 
 /** Unfinished work a restart drain waits for; the drain completes when all three are 0. */

@@ -59,6 +59,7 @@ import type { TaskRow } from "../tasks/ledger";
 import { TASK_SWEEP_MS, type TaskSweeper } from "../tasks/sweeper";
 import { notifyWebOwnerTurn } from "../web/notify";
 import { turnNoteRepos, WikiNotes } from "../wiki/notes";
+import { type AdapterLoss, lossOfAdapter, toDetachedAdapters } from "./adapter-loss";
 import { type BootBackupHandle, startBootBackup } from "./boot-backup";
 import { readBotUsageSummary } from "./bot-driver";
 import { DIALOG_AMBIGUOUS_NOTICE, MEDIA_SWEEP_INTERVAL_MS, STOP_DRAIN_MS, WIKI_FLUSH_MS } from "./daemon-constants";
@@ -122,6 +123,7 @@ export class Daemon {
 	#router: OriginRouter | undefined;
 	#monitors: MonitorScheduler | undefined;
 	readonly #adapters = new Map<ChatPlatform, ChannelAdapter>(); // one adapter per bound platform, built at start
+	readonly #detachedAdapters = new Map<string, AdapterLoss>(); // tombstones of dropped adapters, kept for status/heartbeat/doctor
 	#ipc: IpcServer | undefined;
 	#timer: NodeJS.Timeout | undefined;
 	#lastMediaSweep = 0;
@@ -742,6 +744,7 @@ export class Daemon {
 		error: unknown,
 	): Promise<void> {
 		this.#log.error(event, { platform: adapter.platform, ...errorFields(error) });
+		this.#detachedAdapters.set(adapter.platform, lossOfAdapter(error, this.#clock.now()));
 		if (this.#adapters.get(adapter.platform) === adapter) this.#adapters.delete(adapter.platform);
 		await adapter
 			.stop()
@@ -844,6 +847,7 @@ export class Daemon {
 		try {
 			const loopMs = this.#heartbeat.beat(this.#clock.now(), {
 				discord: this.#adapters.get("discord")?.connectionState(),
+				detachedSince: this.#detachedAdapters.get("discord")?.at,
 				draining: this.#router?.draining === true,
 			});
 			if (loopMs > EVENT_LOOP_WARN_MS) this.#log.warn("event_loop_blocked", { loop_ms: loopMs });
@@ -1144,6 +1148,7 @@ export class Daemon {
 		withFreeze.hostSessions = hostSessionsInfo(gateOptionsFromConfig(this.#options.config).hostSessionCeiling);
 		const agyAccounts = this.#options.agyStatus?.();
 		if (agyAccounts !== undefined) withFreeze.agyAccounts = agyAccounts;
+		if (this.#detachedAdapters.size > 0) withFreeze.detachedAdapters = toDetachedAdapters(this.#detachedAdapters);
 		return router?.draining ? { ...withFreeze, drain: this.drainCounts() } : withFreeze;
 	}
 
