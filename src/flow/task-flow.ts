@@ -105,6 +105,9 @@ const NODE_NAMES: Record<string, string> = {
 	land: "머지·반영",
 };
 const NODE_ORDER = Object.keys(NODE_NAMES);
+/** Status lines earliest-first in flow order (the input is copied, never sorted in place). */
+const byOrder = (lines: FlowStatus[]) =>
+	[...lines].sort((a, b) => NODE_ORDER.indexOf(a.node) - NODE_ORDER.indexOf(b.node));
 
 export type TaskStageTone = "run" | "fail" | "wait" | "done" | "off";
 export interface TaskStage {
@@ -129,13 +132,11 @@ export function taskStage(
 		return { label: "완료", msg: task.closedAt === null ? "" : `close ${short(task.closedAt)}`, tone: "done" };
 	}
 	const mine = statuses.filter((line) => line.task === task.taskId);
-	const fail = mine
-		.filter((line) => line.status === "fail")
-		.sort((a, b) => NODE_ORDER.indexOf(a.node) - NODE_ORDER.indexOf(b.node))[0];
+	const fail = byOrder(mine.filter((line) => line.status === "fail"))[0];
 	if (fail !== undefined)
 		return { label: `${NODE_NAMES[fail.node] ?? fail.node}에서 막힘`, msg: fail.msg, tone: "fail" };
 	if (task.status === "review") return { label: "오너 리뷰 차례", msg: "Outcome 도달 · 머지 대기", tone: "wait" };
-	const running = mine.find((line) => line.status === "running");
+	const running = byOrder(mine.filter((line) => line.status === "running"))[0];
 	return {
 		label: running === undefined ? "진행 중" : `${NODE_NAMES[running.node] ?? running.node} 중`,
 		msg: task.progressAt === null ? "" : `진행 기록 ${short(task.progressAt)}`,
