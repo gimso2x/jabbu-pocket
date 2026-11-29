@@ -951,6 +951,53 @@ describe("herdr", () => {
 		expect(err.code).toBe("config_invalid");
 		expect(err.message).toContain(field);
 	});
+
+	test("agyMcpServers loads as given; absent stays absent", () => {
+		expect(loadConfig(home).agyMcpServers).toBeUndefined();
+		const servers = [
+			{ name: "mcp", command: "/usr/local/bin/mcp", args: ["--fast"], env: [{ name: "X", value: "y" }] },
+		];
+		writeConfig(baseConfig({ agyMcpServers: servers }));
+		expect(loadConfig(home).agyMcpServers).toEqual(servers);
+	});
+
+	test.each([
+		[
+			"an empty-string arg",
+			{ agyMcpServers: [{ name: "mcp", command: "/bin/mcp", args: [""] }] },
+			"(field=agyMcpServers[0].args)",
+		],
+		[
+			"a NUL byte in an arg",
+			{ agyMcpServers: [{ name: "mcp", command: "/bin/mcp", args: ["a\u0000b"] }] },
+			"(field=agyMcpServers[0].args)",
+		],
+		[
+			"a NUL byte in an env value",
+			{ agyMcpServers: [{ name: "mcp", command: "/bin/mcp", env: [{ name: "X", value: "a\u0000b" }] }] },
+			"(field=agyMcpServers[0].env[0])",
+		],
+		[
+			"a control character in an env name",
+			{ agyMcpServers: [{ name: "mcp", command: "/bin/mcp", env: [{ name: "X\u0001", value: "y" }] }] },
+			"(field=agyMcpServers[0].env[0])",
+		],
+		[
+			"a NUL byte in a usageLimits omp argv",
+			{ dashboard: { port: 7331, usageLimits: { omp: [["omp", "a\u0000b"]] } } },
+			"(field=dashboard.usageLimits.omp)",
+		],
+		[
+			"a NUL byte in an opsStatus command part",
+			{ dashboard: { port: 7331, opsStatus: { command: ["ops", "a\u0000b"] } } },
+			"(field=dashboard.opsStatus.command)",
+		],
+	])("spawn-bound config strings: %s is rejected naming the key", (_name, extra, field) => {
+		writeConfig(baseConfig(extra));
+		const err = catchError(() => loadConfig(home));
+		expect(err.code).toBe("config_invalid");
+		expect(err.message).toContain(field);
+	});
 });
 
 describe("taskAutoLand", () => {
