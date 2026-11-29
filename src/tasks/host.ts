@@ -50,7 +50,7 @@ export interface TaskHostOps {
 	/**
 	 * `readFile` as the file's bytes (a `sha256` file check hashes them); over ssh they travel as base64. On the local host only
 	 * a regular file is read (a symlink, FIFO or device is a failure, never a wait) and `within` keeps the read inside
-	 * that directory.
+	 * that directory (over ssh it is checked textually: `..` is refused by the path check).
 	 */
 	readBytes(path: string, within?: string): Promise<HostResult<Uint8Array | undefined>>;
 	/**
@@ -134,7 +134,8 @@ export function sshCommand(sshTarget: string, remote: string[]): string[] {
 }
 
 function assertPath(...paths: string[]): void {
-	for (const path of paths) if (!TASK_PATH_PATTERN.test(path)) throw new Error(`unsafe path: ${path}`);
+	for (const path of paths)
+		if (!TASK_PATH_PATTERN.test(path) || path.includes("..")) throw new Error(`unsafe path: ${path}`);
 }
 
 /** A task row's `baseSha`: a full object name, never an option or a range. */
@@ -277,6 +278,9 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 					return fail(error);
 				}
 			}
+			// The remote host cannot `realpath` the path, so `within` is checked textually here (`..` is already refused).
+			if (within !== undefined && path !== within && !path.startsWith(`${within}${sep}`))
+				return { ok: false, error: `${path} is outside ${within}` };
 			// The runner collects stdout as UTF-8 text, which would mangle a binary file: base64 keeps every byte.
 			const result = await run(sshCommand(sshTarget, ["base64", path]), { timeoutMs: IO_TIMEOUT_MS });
 			if (unreachable(result)) return { ok: false, error: `host unreachable: ${unreachableReason(result)}` };
