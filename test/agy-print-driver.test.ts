@@ -594,3 +594,44 @@ test("a SUCCESS result ending with agy's standalone quota line turns into a 429 
 	expect(h.spawns()).toHaveLength(2);
 	await driver.stop();
 });
+
+test("newSession drops the old conversation's entries; the old cursor is unknown_since", async () => {
+	const h = harness();
+	const driver = h.make();
+	await driver.start();
+	await started(driver, "one");
+	const before = await driver.entriesSince();
+	expect(before.entries).toHaveLength(2);
+	expect((await driver.state()).messageCount).toBe(2);
+	const leaf = before.leafId;
+	expect(await driver.newSession()).toEqual({ cancelled: false });
+	expect((await driver.entriesSince()).entries).toEqual([]);
+	expect((await driver.state()).messageCount).toBe(0);
+	await expect(driver.entriesSince(leaf ?? undefined)).rejects.toMatchObject({ code: "unknown_since" });
+	await started(driver, "two");
+	const after = await driver.entriesSince();
+	expect(after.entries).toHaveLength(2);
+	expect(after.entries[0]?.message).toMatchObject({ role: "user", content: "two" });
+	await driver.stop();
+});
+
+test("a lost conversation drops its transcript on the next prompt", async () => {
+	const h = harness();
+	const driver = h.make();
+	await driver.start();
+	await started(driver, "one");
+	const working = Promise.withResolvers<void>();
+	driver.onEvent((event) => event.type === "message_update" && working.resolve());
+	await driver.prompt("@hold");
+	await working.promise;
+	await driver.abort();
+	// The child is gone; the pointer now names a conversation agy no longer knows.
+	writeFileSync(join(h.sessionDir, "agy-conversation.json"), `${JSON.stringify({ conversationId: "lost-123" })}\n`);
+	expect(await started(driver, "two")).toMatchObject({ status: "completed", text: "REPLY1:two" });
+	expect(flagOf(h.spawns().at(-1)?.argv, "--conversation")).toBeUndefined();
+	const { entries } = await driver.entriesSince();
+	expect(entries).toHaveLength(2);
+	expect(entries[0]?.message).toMatchObject({ role: "user", content: "two" });
+	expect((await driver.state()).messageCount).toBe(2);
+	await driver.stop();
+});

@@ -156,6 +156,10 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		const turn = this.#turn; // a running turn cannot outlive its child: abort() ends it `aborted`
 		if (turn !== undefined) await this.abort();
 		else this.#retire();
+		// The conversation changes: the old transcript belongs to no live conversation (entries of the
+		// CURRENT conversation only, like the ACP driver's #launch clear). Same-conversation restarts
+		// keep theirs: they go through #spawn, not here.
+		this.#entries = [];
 		return { cancelled: turn !== undefined };
 	}
 	#dropTurn(event?: string): void {
@@ -173,6 +177,8 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		if (wanted !== undefined && opened !== wanted) {
 			this.#options.log?.warn("agy.print.conversation_lost", { origin: this.#options.originKey, wanted, opened });
 			Quota.clearAgyPointer(this.#pointerPath);
+			// agy opened a new conversation in place of the wanted one: the wanted transcript is gone.
+			this.#entries = [];
 			this.#retire();
 			while (this.#retiring !== undefined) await this.#retiring;
 			opened = await this.#spawn(undefined);
@@ -330,18 +336,12 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		const error = str(result.error) ?? `agy turn failed (${str(result.status) ?? "?"})`;
 		const text = str(result.response) || turn.text;
 		const quota = Quota.resultQuotaDetail(succeeded, error, text);
-		if (quota !== undefined) {
-			this.#rateLimited(child, turn, quota);
-			return;
-		}
+		if (quota !== undefined) return void this.#rateLimited(child, turn, quota);
 		const { model } = this.#options;
 		const entry = { entries: this.#entries, nextSeq: () => ++this.#seq, provider: "agy", model, usage: undefined };
 		Switch.pushAgyAssistantEntry({ ...entry, text, succeeded });
 		const queued = this.#queued.splice(0).join("\n\n");
-		if (succeeded && queued !== "") {
-			this.#send(child, turn, queued);
-			return;
-		}
+		if (succeeded && queued !== "") return void this.#send(child, turn, queued);
 		const final = { opRef: turn.opRef, text, ...(succeeded ? {} : { error }) };
 		this.#finish(turn, { ...final, status: succeeded ? "completed" : "error" });
 	}
