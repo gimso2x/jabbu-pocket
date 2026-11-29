@@ -371,11 +371,13 @@ async function abortRebase(
 		const ref = await git(["-C", worktree, "symbolic-ref", "-q", "HEAD"]);
 		const head = await git(["-C", worktree, "rev-parse", "HEAD"]);
 		const status = await statusOf(git, worktree);
+		// `statusOf` marks a hidden edit (assume-unchanged/skip-worktree) with this suffix: it predates the rebase, so
+		// hidden-only dirt does not mean the abort failed to restore the worktree.
 		const restored =
 			ref.stdout.trim() === `refs/heads/${branch}` &&
 			head.stdout.trim() === oldSha &&
 			"dirty" in status &&
-			status.dirty.length === 0;
+			status.dirty.every((line) => line.endsWith(" (status가 숨긴 변경)"));
 		return restored ? undefined : `rebase --abort: ${aborted}`;
 	} catch {
 		return `rebase --abort: ${aborted}`;
