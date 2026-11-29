@@ -4,6 +4,7 @@
 import { join } from "node:path";
 import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import { parseChatOrigin, platformOfConversationId } from "../core/origin-key";
+import { STATUS_SIDE_SUFFIX } from "../core/types";
 import { isLaneOrigin } from "../lanes/status";
 import type { Logger } from "../log";
 import {
@@ -24,12 +25,12 @@ import { withNoUserSessionHint } from "../ops/user-session";
 export const NOTIFY_OP_PREFIX = "notify:";
 
 /**
- * A `!restart` answer or a `notify` line: a side post in a thread whose turn may still run. Its delivery — live, or
- * resent from the outbox by the next process — keeps that thread's ⏳ status and 👀 going (`keepStatus`) and never
- * stamps a thread it did not open (`finishUntracked: false`).
+ * A `!restart` answer, a `notify` line or a `!status` answer beside a running turn: a side post in a thread whose
+ * turn may still run. Its delivery — live, or resent from the outbox by the next process — keeps that thread's ⏳
+ * status and 👀 going (`keepStatus`) and never stamps a thread it did not open (`finishUntracked: false`).
  */
 export const isSideOpRef = (opRef: string): boolean =>
-	opRef.startsWith("restart:") || opRef.startsWith(NOTIFY_OP_PREFIX);
+	opRef.startsWith("restart:") || opRef.startsWith(NOTIFY_OP_PREFIX) || opRef.endsWith(STATUS_SIDE_SUFFIX);
 
 /** Where an apply started by `!restart` reports: `--report-origin` and, unless the command came at top level, its root. */
 export interface ReportTarget {

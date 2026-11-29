@@ -88,6 +88,8 @@ class OpsDriver extends FakeOmpDriver {
 	/** Rejects the next cursor reads: nothing was sent yet, so the mailbox leaves the row pending. */
 	failLeafIds = 0;
 	failPrompts = 0;
+	/** Message a failing prompt throws; the default is the stale-model sign. */
+	failPromptMessage?: string;
 	readonly #listeners = new Set<(event: OmpEvent) => void>();
 
 	override async leafId(): Promise<string | null> {
@@ -101,7 +103,7 @@ class OpsDriver extends FakeOmpDriver {
 	override async prompt(text: string): Promise<string> {
 		if (this.failPrompts > 0) {
 			this.failPrompts--;
-			throw new OmpDriverError("rpc_error", "Could not restore model: fake/alpha");
+			throw new OmpDriverError("rpc_error", this.failPromptMessage ?? "Could not restore model: fake/alpha");
 		}
 		return super.prompt(text);
 	}
@@ -1015,6 +1017,8 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		options: {
 			gateSweepMs?: number;
 			failPrompts?: number;
+			/** omp events every turn emits (e.g. an `auto_retry_start` limit hit). */
+			driverEvents?: readonly OmpEvent[];
 			bootBackup?: DaemonOptions["bootBackup"];
 			/** Pass the default backup through: the worker path, not an injected runner. */
 			defaultBootBackup?: boolean;
@@ -1039,7 +1043,11 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 						})),
 			...(options.gateSweepMs === undefined ? {} : { gateSweepMs: options.gateSweepMs }),
 			driverFactory: (_origin, sessionDir) => {
-				const driver = new OpsDriver({ sessionDir, store: sessions });
+				const driver = new OpsDriver({
+					sessionDir,
+					store: sessions,
+					...(options.driverEvents === undefined ? {} : { events: options.driverEvents }),
+				});
 				driver.failPrompts = failPrompts;
 				drivers.push(driver);
 				return driver;
@@ -1067,6 +1075,36 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		clock.advance(6_000);
 		await daemon.sweep();
 		expect(transport.posts((text) => text.includes("게이트 backup_age 열림"))).toHaveLength(1);
+	});
+
+	test("a flapping gate sends one recovery DM per alerted open, not one per close", async () => {
+		await startDaemon({ gateSweepMs: 5_000 }); // no backup stamp -> backup_age is open from boot
+		await daemon.sweep();
+		await transport.waitForPosts((text) => text.includes("게이트 backup_age 열림"));
+
+		writeBackupStamp(home.dir);
+		await sweepOnce(); // close: recovery DM 1
+		await transport.waitForPosts((text) => text.includes("게이트 backup_age 회복"));
+
+		rmSync(join(home.dir, "backups", STAMP_FILE)); // flaps open again within 24h: silent
+		await sweepOnce();
+		expect(transport.posts((text) => text.includes("게이트 backup_age 열림"))).toHaveLength(1);
+
+		writeBackupStamp(home.dir);
+		await sweepOnce(); // close again: no second recovery DM for the same suppressed open
+		expect(transport.posts((text) => text.includes("게이트 backup_age 회복"))).toHaveLength(1);
+
+		await sweepOnce(); // closedSweeps=2
+		await sweepOnce(); // closedSweeps=3 -> incident resolved
+		expect(gateIncidentStatus("backup_age")).toBe("resolved");
+
+		rmSync(join(home.dir, "backups", STAMP_FILE)); // a fresh open after the resolve alerts again
+		await sweepOnce();
+		await transport.waitForPosts((text) => text.includes("게이트 backup_age 열림"), 2);
+		writeBackupStamp(home.dir);
+		await sweepOnce(); // close: recovery DM 2, one per alerted open
+		await transport.waitForPosts((text) => text.includes("게이트 backup_age 회복"), 2);
+		expect(transport.posts((text) => text.includes("게이트 backup_age 회복"))).toHaveLength(2);
 	});
 
 	// a first start makes the first backup before the first gate check.
@@ -1135,6 +1173,40 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		const status = renderStatusText(daemon.status());
 		expect(status).toContain("자가진단 게이트");
 		expect(status).toContain("turns_failing recent=4");
+	});
+
+	test("a sustained provider-limit outage DMs the owner once for the limit, not again as turn failures", async () => {
+		// Short-window 429: the quota gate skips its hold for `rate_limited`, so the failing turns keep running.
+		const limitMessage =
+			'429 {"error":{"type":"rate_limit_error","message":"Rate limit exceeded, retry in 60 seconds"}}';
+		const limitEvent: OmpEvent = {
+			type: "auto_retry_start",
+			attempt: 1,
+			maxAttempts: 10,
+			delayMs: 500,
+			errorMessage: limitMessage,
+		};
+		await startDaemon({ gateSweepMs: 5_000, driverEvents: [limitEvent] });
+		// The first turn hits the limit (retry event) but answers: one provider-limit DM.
+		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "job 0" });
+		await transport.waitForPosts((text) => text.startsWith("⚠️ 모델 공급자 한도 소진("));
+		await transport.waitForPosts((text) => text.includes("ECHO job 0"));
+		// The limit now fails the prompt outright: three consecutive failures would escalate on any other cause.
+		const driver = drivers[0];
+		if (driver === undefined) throw new Error("no driver was started");
+		driver.failPrompts = 99;
+		driver.failPromptMessage = limitMessage;
+		for (let i = 1; i <= 3; i++) {
+			await daemon.inject({ origin: ORIGIN, asOwner: true, text: `job ${i}` });
+		}
+		await transport.waitForPosts((text) => text.startsWith("[turn failed]"), 3);
+		expect(transport.posts((text) => text.startsWith("⚠️ 모델 공급자 한도 소진("))).toHaveLength(1);
+		expect(transport.posts((text) => text.includes("연속 실패"))).toHaveLength(0);
+		expect(lines.some((line) => line.includes("event=turn_failures_notified"))).toBe(false);
+		// The gate leg is a different lens and still reports: three failures in an hour open turns_failing.
+		clock.advance(6_000);
+		await daemon.sweep();
+		await transport.waitForPosts((text) => text.includes("게이트 turns_failing 열림"));
 	});
 
 	test("a failed owner DM of the turn-failure escalation re-arms the incident: the next failure notifies again, not 24h later", async () => {
@@ -1254,7 +1326,7 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 
 		// A pending resolve must not survive an interruption: close again, then it needs a fresh run of 3 sweeps.
 		writeBackupStamp(home.dir);
-		await sweepOnce(); // closedSweeps=1 (recovery DM)
+		await sweepOnce(); // closedSweeps=1 (no second recovery DM: the reopen stayed quiet)
 		await sweepOnce(); // 2
 		expect(gateIncidentStatus("backup_age")).toBe("alerted");
 		await sweepOnce(); // 3
@@ -1952,6 +2024,23 @@ describe("jabbu-pocket gc", () => {
 		]) {
 			expect(existsSync(kept), kept).toBe(true);
 		}
+	});
+
+	test("prunes apply receipts past the newest 30 and keeps the newest", () => {
+		const logs = join(home.dir, "logs");
+		mkdirSync(logs);
+		const stamps: string[] = [];
+		for (let day = 1; day <= 31; day++) stamps.push(`202601${String(day).padStart(2, "0")}-000000`);
+		for (let day = 1; day <= 4; day++) stamps.push(`202602${String(day).padStart(2, "0")}-000000`);
+		for (const stamp of stamps) writeFileSync(join(logs, `apply-${stamp}.json`), "{}\n");
+		const options = { homeDir: home.dir, retentionDays: 30, now: Date.now() };
+		const dry = gcSessions({ ...options, dryRun: true });
+		expect(dry.applyReceiptsRemoved).toEqual(stamps.slice(0, 5).map((stamp) => `apply-${stamp}.json`));
+		expect(existsSync(join(logs, `apply-${stamps[0]}.json`))).toBe(true);
+		const result = gcSessions(options);
+		expect(result.applyReceiptsRemoved).toEqual(stamps.slice(0, 5).map((stamp) => `apply-${stamp}.json`));
+		for (const stamp of stamps.slice(0, 5)) expect(existsSync(join(logs, `apply-${stamp}.json`))).toBe(false);
+		for (const stamp of stamps.slice(5)) expect(existsSync(join(logs, `apply-${stamp}.json`))).toBe(true);
 	});
 
 	test("gc prunes monitor_slots past the ledger retention window and keeps fresh ones", () => {

@@ -132,7 +132,7 @@ export const TRACE_CLIENT = `function traceController(host) {
 	async function load() {
 		const mine = generation;
 		try {
-			const response = await fetch(url, { cache: "no-store" });
+			const response = await fetchTimeout(url, { cache: "no-store" }, 8000);
 			if (!response.ok && response.status !== 404) throw new Error("HTTP " + response.status);
 			const body = await response.json();
 			if (mine !== generation) return;

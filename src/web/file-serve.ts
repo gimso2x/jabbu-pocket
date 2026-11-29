@@ -4,8 +4,8 @@ import { sniffImageMime } from "../channel/attachments";
 import { readWebMessageById } from "../store/web-messages";
 import { validateWebAttachmentPath } from "./upload";
 
-function jsonError(status: number, error: string, commonHeaders: Record<string, string>): Response {
-	return new Response(JSON.stringify({ error }), {
+function jsonError(status: number, error: string, commonHeaders: Record<string, string>, head = false): Response {
+	return new Response(head ? null : JSON.stringify({ error }), {
 		status,
 		headers: { ...commonHeaders, "content-type": "application/json; charset=utf-8" },
 	});
@@ -33,36 +33,36 @@ export function serveWebFile(
 	commonHeaders: Record<string, string>,
 ): Response {
 	const rawMsg = url.searchParams.get("msg") ?? "";
-	if (!/^[1-9]\d{0,14}$/.test(rawMsg)) return jsonError(400, "invalid_message_id", commonHeaders);
+	if (!/^[1-9]\d{0,14}$/.test(rawMsg)) return jsonError(400, "invalid_message_id", commonHeaders, head);
 	const rawIdx = url.searchParams.get("i");
 	const idx = rawIdx === null || rawIdx === "" ? 0 : /^\d{1,3}$/.test(rawIdx) ? Number(rawIdx) : -1;
-	if (idx < 0) return jsonError(400, "invalid_file_index", commonHeaders);
+	if (idx < 0) return jsonError(400, "invalid_file_index", commonHeaders, head);
 
 	const row = readWebMessageById(botHomeDir, Number(rawMsg));
-	if (row === undefined || row.filesJson === null) return jsonError(404, "not_found", commonHeaders);
+	if (row === undefined || row.filesJson === null) return jsonError(404, "not_found", commonHeaders, head);
 
 	let entries: Array<{ path?: unknown; name?: unknown; title?: unknown }>;
 	try {
 		const parsed = JSON.parse(row.filesJson) as unknown;
-		if (!Array.isArray(parsed)) return jsonError(404, "not_found", commonHeaders);
+		if (!Array.isArray(parsed)) return jsonError(404, "not_found", commonHeaders, head);
 		entries = parsed as Array<{ path?: unknown; name?: unknown; title?: unknown }>;
 	} catch {
-		return jsonError(404, "not_found", commonHeaders);
+		return jsonError(404, "not_found", commonHeaders, head);
 	}
 	const entry = entries[idx];
-	if (entry === undefined) return jsonError(404, "not_found", commonHeaders);
-	if (typeof entry.path !== "string") return jsonError(403, "forbidden_file_path", commonHeaders);
+	if (entry === undefined) return jsonError(404, "not_found", commonHeaders, head);
+	if (typeof entry.path !== "string") return jsonError(403, "forbidden_file_path", commonHeaders, head);
 
 	const check = validateWebAttachmentPath(entry.path, botHomeDir);
 	if (!check.ok) {
-		return jsonError(check.error === "file_not_found" ? 404 : 403, check.error, commonHeaders);
+		return jsonError(check.error === "file_not_found" ? 404 : 403, check.error, commonHeaders, head);
 	}
 
 	let bytes: Uint8Array;
 	try {
 		bytes = readFileSync(check.path);
 	} catch {
-		return jsonError(404, "file_not_found", commonHeaders);
+		return jsonError(404, "file_not_found", commonHeaders, head);
 	}
 	const sniffed = sniffImageMime(bytes.subarray(0, 12));
 	const isImage = sniffed !== undefined;
