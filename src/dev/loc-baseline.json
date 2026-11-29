@@ -10,7 +10,7 @@
 	"src/channel/retry.ts": 55,
 	"src/channel/socket-base.ts": 203,
 	"src/channel/status.ts": 254,
-	"src/channel/text.ts": 400,
+	"src/channel/text.ts": 363,
 	"src/channel/types.ts": 157,
 	"src/cli/apply.ts": 334,
 	"src/cli/dashboard.ts": 171,
