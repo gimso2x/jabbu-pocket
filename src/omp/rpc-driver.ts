@@ -313,6 +313,9 @@ export class RpcOmpDriver implements OmpSessionDriver {
 
 	/** The final of `opRef` now, or on admission when `prompt()` has not resolved yet. */
 	#endTurn(opRef: string, end: TurnEnd): void {
+		// A second result for a tailed turn ends it: the wait's purpose is gone, so it ends with the turn instead of
+		// polling on and emitting a late `tail_wait_end` for a turn that already ended.
+		if (this.#tail?.opRef === opRef) this.#clearTail();
 		const deliver = () => void this.#finalize(opRef, end);
 		if (this.#admitted.has(opRef)) deliver();
 		else if (this.#prompting > 0) this.#early.set(opRef, deliver);
