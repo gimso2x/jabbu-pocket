@@ -32,6 +32,8 @@ import { ghApiOf } from "./pr-watch";
 const CI_GRACE_MS = 300_000;
 const CI_TIMEOUT_MS = 3_600_000;
 export const BOUNCES_MAX = 3;
+/** Consecutive PR/CI read failures while polling before the landing is held. */
+const READ_FAILS_MAX = 3;
 const HITS_SHOWN = 5;
 const POLL_STEPS: ReadonlySet<PrStep | undefined> = new Set(["pr-created", "ci-green", "merging", "merged", "synced"]);
 
@@ -211,12 +213,12 @@ function judgeCi(run: PrRun, ci: CiRead): PrLandOutcome | undefined {
 	const now = deps.now();
 	const waited = now - (state.pushedAt ?? 0);
 	const keep = (): PrLandOutcome => {
-		deps.save({ ...state, lastPolledAt: now, ci: { verdict: ci.verdict, sha: ci.sha } });
+		deps.save({ ...state, lastPolledAt: now, ci: { verdict: ci.verdict, sha: ci.sha }, readFails: 0 });
 		return { kind: "waiting" };
 	};
 	switch (ci.verdict) {
 		case "success":
-			advance(run, { lastPolledAt: now, ci: { verdict: "success", sha: ci.sha }, step: "ci-green" });
+			advance(run, { lastPolledAt: now, ci: { verdict: "success", sha: ci.sha }, step: "ci-green", readFails: 0 });
 			return undefined;
 		case "none":
 			return waited < (input.config.ciGraceMs ?? CI_GRACE_MS)
@@ -235,7 +237,7 @@ function judgeCi(run: PrRun, ci: CiRead): PrLandOutcome | undefined {
 				kind: "rework",
 				reason: `CI 실패: ${ci.failed.map((job) => job.name).join(", ")}`,
 				notice: ["🔴 CI가 실패했습니다:", ...lines].join("\n"),
-				prLand: { ...state, failedSig: sig, failedSha: ci.sha, bounces },
+				prLand: { ...state, failedSig: sig, failedSha: ci.sha, bounces, readFails: 0 },
 			};
 		}
 	}
@@ -259,7 +261,11 @@ async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
 			required: await requiredChecksOf(run, String(state.pushedSha)),
 		});
 	} catch (error) {
-		return { kind: "waiting", warn: String(error).slice(0, 300) };
+		const warn = String(error).slice(0, 300);
+		const readFails = (state.readFails ?? 0) + 1;
+		deps.save({ ...state, lastPolledAt: deps.now(), readFails });
+		if (readFails >= READ_FAILS_MAX) return held(`PR 상태를 ${READ_FAILS_MAX}번 연속 읽지 못했습니다: ${warn}`);
+		return { kind: "waiting", warn };
 	}
 	return judgeCi(run, ci);
 }
