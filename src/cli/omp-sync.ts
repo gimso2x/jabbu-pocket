@@ -22,7 +22,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
-import { withSkillLock } from "../review/skill-io";
+import { withSkillLock, writeAtomicNoFollow } from "../review/skill-io";
 import { backupSkillRevision, SKILL_REVISIONS_DIR } from "../review/skills";
 
 /** `<home>/omp/last-sync`: when `omp sync` last ran. */
@@ -151,11 +151,16 @@ function mirror(src: string, dst: string, rel: string, ctx: SyncContext, keep?: 
 	}
 	if (!s.isFile()) return;
 	if (d?.isFile() && sameFile(src, dst)) return;
-	ctx.result.changed.push(`copied ${rel}`);
-	if (ctx.dryRun) return;
+	// Atomic like the install path: stage next to the destination and rename into place, so a failed copy
+	// (killed process, full disk, unreadable source) leaves the old file intact instead of a torn live SKILL.md.
+	// The `copied` line is recorded only after the rename succeeds.
+	if (ctx.dryRun) {
+		ctx.result.changed.push(`copied ${rel}`);
+		return;
+	}
 	if (d !== undefined && !d.isFile()) rmSync(dst, { recursive: true, force: true });
-	copyFileSync(src, dst);
-	chmodSync(dst, s.mode & 0o777);
+	writeAtomicNoFollow(dst, readFileSync(src), s.mode & 0o777);
+	ctx.result.changed.push(`copied ${rel}`);
 }
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
