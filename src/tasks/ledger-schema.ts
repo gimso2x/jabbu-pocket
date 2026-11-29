@@ -80,13 +80,19 @@ const LATER_TASK_COLUMNS = [
  */
 export function migrateTaskSchema(db: Database): void {
 	db.run(TASK_SCHEMA);
-	const columns = db.query("PRAGMA table_info(tasks)").all() as Array<{ name: string }>;
-	for (const column of LATER_TASK_COLUMNS) {
-		if (!columns.some((existing) => existing.name === column)) db.run(`ALTER TABLE tasks ADD COLUMN ${column} TEXT`);
-	}
-	// Every task from before `runtime` ran on herdr and keeps doing so to its end (`src/tasks/runtime.ts`).
-	if (!columns.some((existing) => existing.name === "runtime"))
-		db.run("ALTER TABLE tasks ADD COLUMN runtime TEXT NOT NULL DEFAULT 'herdr'");
+	// BEGIN IMMEDIATE, then re-read the columns inside it: two openers on an unmigrated ledger used to read the
+	// columns and then race their ADD COLUMNs, and the loser threw `duplicate column name`. The second opener now
+	// waits on the write lock (busy_timeout is set first by `openTaskLedger` / `Store`) and re-reads, so the adds
+	// are its no-op; the CREATE TABLEs above are already race-safe (`IF NOT EXISTS`).
+	writeTx(db, () => {
+		const columns = db.query("PRAGMA table_info(tasks)").all() as Array<{ name: string }>;
+		for (const column of LATER_TASK_COLUMNS) {
+			if (!columns.some((existing) => existing.name === column)) db.run(`ALTER TABLE tasks ADD COLUMN ${column} TEXT`);
+		}
+		// Every task from before `runtime` ran on herdr and keeps doing so to its end (`src/tasks/runtime.ts`).
+		if (!columns.some((existing) => existing.name === "runtime"))
+			db.run("ALTER TABLE tasks ADD COLUMN runtime TEXT NOT NULL DEFAULT 'herdr'");
+	});
 	db.run("UPDATE tasks SET docs_dir = worktree || '/docs/tasks/' || task_id WHERE docs_dir IS NULL");
 	migrateTransitionActors(db);
 }
