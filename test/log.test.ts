@@ -113,6 +113,36 @@ describe("logger", () => {
 		expect(errorFields(undefined)).toEqual({ error: "undefined" });
 	});
 
+	test("errorFields carries the cause chain, at most two levels, and a string cause", () => {
+		const inner = new Error("connect ECONNREFUSED 127.0.0.1:11434");
+		const outer = new Error("omp did not become ready", { cause: inner });
+		outer.stack = "Error: omp did not become ready\nat alpha (/a.ts:1:1)";
+		expect(errorFields(outer)).toEqual({
+			error: "omp did not become ready",
+			stack: "at alpha (/a.ts:1:1)",
+			cause: "connect ECONNREFUSED 127.0.0.1:11434",
+		});
+		const deep = new Error("c");
+		const mid2 = new Error("b", { cause: deep });
+		const mid1 = new Error("a", { cause: mid2 });
+		const top = new Error("top", { cause: mid1 });
+		expect(errorFields(top).cause).toBe("a: b");
+		expect(errorFields(new Error("plain", { cause: "plain reason" })).cause).toBe("plain reason");
+		expect("cause" in errorFields(new Error("no cause"))).toBe(false);
+		expect("cause" in errorFields(new Error("weird", { cause: 42 }))).toBe(false);
+	});
+
+	test("an error log line carries the cause on one redacted line", () => {
+		const { lines, log } = capture();
+		const inner = new Error("connect ECONNREFUSED 127.0.0.1:11434");
+		const outer = new Error("omp did not become ready", { cause: inner });
+		log.error("omp_failed", { ...errorFields(outer) });
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain("event=omp_failed");
+		expect(lines[0]).toContain("cause=");
+		expect(lines[0]).toContain("ECONNREFUSED");
+	});
+
 	test("an error log line carries the stack on one redacted line", () => {
 		const { lines, log } = capture();
 		const err = new Error("boom");
