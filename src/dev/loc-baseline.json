@@ -202,7 +202,7 @@
 	"src/safety/injection.ts": 156,
 	"src/safety/inside.ts": 10,
 	"src/safety/prompt.ts": 634,
-	"src/safety/secret-index.ts": 110,
+	"src/safety/secret-index.ts": 109,
 	"src/store/db-rows.ts": 340,
 	"src/store/db-schema.ts": 279,
 	"src/store/db.ts": 2360,

@@ -245,3 +245,23 @@ describe("indexEnvSecrets: bare _KEY names (r24 safety F3)", () => {
 		expect(redact(`k ${keyboard}`)).toBe(`k ${keyboard}`);
 	});
 });
+
+describe("indexEnvSecrets: *_URL credential parts (r24 safety F4)", () => {
+	test("DATABASE_URL password and webhook path token are indexed, hosts and usernames are not", () => {
+		const dbPassword = `dbpw-${TOKEN}`;
+		const hookToken = `hook-${TOKEN_REVERSED}`;
+		const plainValue = `plain-${["QqWwEeRrTtYyUuIi", "OoPpAaSsDdFfGgHh"].join("")}`;
+		const indexed = indexEnvSecrets({
+			DATABASE_URL: `postgres://dbuser:${dbPassword}@db.example.com:5432/app`,
+			FOO_URL: `https://example.com/hook/${hookToken}`,
+			PLAIN_URL: plainValue,
+		});
+		expect(indexed).toBe(3);
+		expect(redact(`pw ${dbPassword}`)).toBe(`pw ${REDACTED}`);
+		expect(redact(`hook ${hookToken}`)).toBe(`hook ${REDACTED}`);
+		expect(redact(`plain ${plainValue}`)).toBe(`plain ${REDACTED}`);
+		expect(redact("host db.example.com")).toBe("host db.example.com");
+		expect(redact("host example.com")).toBe("host example.com");
+		expect(redact("user dbuser")).toBe("user dbuser");
+	});
+});
