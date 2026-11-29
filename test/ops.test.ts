@@ -1983,6 +1983,50 @@ describe("jabbu-pocket gc", () => {
 		}
 	});
 
+	test("gc keeps an old claimed slot while its event still owes a turn, and the re-claim stays a duplicate", () => {
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+		const monitor = store.monitors.addMonitor({
+			name: "slots-live",
+			trigger: { kind: "cron", schedule: "* * * * *", timezone: "UTC" },
+			instruction: "check",
+			overlap: "queue",
+			enabled: true,
+		});
+		store.close();
+		const now = Date.now();
+		const liveSlotAt = now - 100 * DAY_MS;
+		const doneSlotAt = now - 100 * DAY_MS + 1;
+		const orphanSlotAt = now - 100 * DAY_MS + 2;
+		const db = new Database(join(home.dir, "jabbu.db"));
+		const insertSlot = db.query(
+			"INSERT INTO monitor_slots (monitor_id, slot_at, state, created_at) VALUES (?, ?, 'claimed', ?)",
+		);
+		insertSlot.run(monitor.id, liveSlotAt, liveSlotAt);
+		insertSlot.run(monitor.id, doneSlotAt, doneSlotAt);
+		insertSlot.run(monitor.id, orphanSlotAt, orphanSlotAt);
+		const insertEvent = db.query(
+			"INSERT INTO monitor_events (monitor_id, slot_at, stage, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+		);
+		insertEvent.run(monitor.id, liveSlotAt, "admitted", liveSlotAt, liveSlotAt);
+		insertEvent.run(monitor.id, doneSlotAt, "delivered", doneSlotAt, doneSlotAt);
+		db.close();
+		const result = gcSessions({ homeDir: home.dir, retentionDays: 30, now });
+		expect(result.ledgerRemoved.monitorSlots).toBe(2);
+		const reopened = openBotStore(join(home.dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
+		try {
+			const kept = reopened.monitors.claimSlot({ monitorId: monitor.id, slotAt: liveSlotAt });
+			expect(kept).toEqual({ status: "duplicate" });
+			const slots = new Database(join(home.dir, "jabbu.db"), { readonly: true });
+			try {
+				expect(slots.query("SELECT COUNT(*) AS n FROM monitor_slots").get()).toEqual({ n: 1 });
+			} finally {
+				slots.close();
+			}
+		} finally {
+			reopened.close();
+		}
+	});
+
 	test("gc prunes inbound_conflicts past the ledger retention window and keeps fresh ones", () => {
 		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
 		store.close();
