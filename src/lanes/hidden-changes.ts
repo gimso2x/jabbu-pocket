@@ -68,6 +68,7 @@ export async function hiddenChanges(git: Git, dir: string): Promise<string[] | {
 }
 
 /**
+
  * Why an empty rebase must not `reset --hard` in `dir`: a hidden edit survives the rebase, but the reset would
  * destroy it. `undefined` = nothing hidden, so the reset may run; a check that could not run is also a reason to skip.
  */
@@ -76,4 +77,32 @@ export async function hiddenResetNote(git: Git, dir: string): Promise<string | u
 	if ("failed" in hidden) return `숨긴 변경 확인 실패(${hidden.failed}) — reset --hard를 건너뜀`;
 	if (hidden.length === 0) return undefined;
 	return `숨긴 변경 ${hidden.slice(0, 5).join("; ")}${hidden.length > 5 ? "; …" : ""}이 있어 reset --hard를 건너뜀`;
+}
+/**
+ * Whether every file the claim (`baseSha..sha`) changed is also changed by the branch tip (`baseSha..tip`): the tip
+ * can only stand in for the claim when it carries the claim's work. A claim with no file changes covers nothing.
+ * Throws when git cannot list the files.
+ */
+export async function claimCoveredByTip(
+	git: Git,
+	dir: string,
+	baseSha: string,
+	sha: string,
+	tip: string,
+): Promise<boolean> {
+	const files = async (to: string): Promise<Set<string>> => {
+		const diff = await git(["-C", dir, "diff", "--name-only", baseSha, to]);
+		if (diff.code !== 0)
+			throw new Error(`git diff --name-only ${baseSha} ${to} 실패: ${diff.stderr.trim().split("\n")[0] ?? ""}`);
+		return new Set(
+			diff.stdout
+				.split("\n")
+				.map((line) => line.trim())
+				.filter((line) => line !== ""),
+		);
+	};
+	const claimFiles = await files(sha);
+	if (claimFiles.size === 0) return false;
+	const tipFiles = await files(tip);
+	return [...claimFiles].every((file) => tipFiles.has(file));
 }

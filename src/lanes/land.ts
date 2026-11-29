@@ -3,7 +3,7 @@ import { type CrashPoint, crashHook } from "../daemon/crash";
 import { type AutoLandPolicy, checkBlockers, type LaneReviewConfident } from "../tasks/auto-land-policy";
 import { TASK_RISKS, type TaskRisk } from "../tasks/docs";
 import { keptIgnoredNote } from "../tasks/host-sync";
-import { hiddenChanges, hiddenResetNote } from "./hidden-changes";
+import { claimCoveredByTip, hiddenChanges, hiddenResetNote } from "./hidden-changes";
 import { formatConfidence, REVIEW_OVERLAY_YAML } from "./review";
 import { currentRuntime, gateChangedOf, overlayHash, receiptStale } from "./runtime";
 import {
@@ -400,13 +400,12 @@ export interface ExternalLandInput {
 }
 
 /**
- * Whether a lane's work reached its base branch outside the lane:
- * the claim carries work (commits beyond `baseSha`, made on the lane branch per its reflog); the claim is in the base
- * branch as it is or by an equal patch (A), or the branch tip, made on the branch, is in it as it is (B — a rebase that
- * changed the claim's patch, then the tip merged) or by equal patches (C — the same, merged by cherry-pick or rebase
- * onto a moved base); and nothing on the branch is missing from the base branch, the worktree
- * clean. Returns the full claim sha and whether `origin/<baseBranch>` (the local tracking ref) has the work too;
- * `undefined` = not landed. Throws when git fails (nothing may change then).
+ * Whether a lane's work reached its base branch outside the lane: the claim carries work beyond `baseSha` (made on
+ * the lane branch per its reflog); the claim is in the base branch as it is or by an equal patch (A), or by the
+ * branch tip (B — a rebase changed the claim's patch, then the tip merged, touching the claim's files) or equal
+ * patches (C — the same, merged by cherry-pick or rebase onto a moved base); and nothing on the branch is missing
+ * from the base branch, the worktree clean. Returns the claim sha and the `origin/<baseBranch>` flag; `undefined` =
+ * not landed, throws on git failure (nothing may change then).
  */
 export async function externallyLanded(
 	git: GitRunner,
@@ -434,8 +433,9 @@ export async function externallyLanded(
 		(await run(["merge-base", "--is-ancestor", commit, ref], [0, 1])).code === 0;
 	const allIn = async (ref: string, commit: string) =>
 		!(await run(["cherry", ref, commit])).stdout.split("\n").some((line) => line.startsWith("+"));
+	const tipStandsIn = madeOnBranch(tip) && (await claimCoveredByTip(git, repo, baseSha, sha, tip));
 	const landedIn = async (ref: string): Promise<boolean> =>
-		((await isAncestor(sha, ref)) || (await allIn(ref, sha)) || madeOnBranch(tip)) && (await allIn(ref, tip));
+		((await isAncestor(sha, ref)) || (await allIn(ref, sha)) || tipStandsIn) && (await allIn(ref, tip));
 	if (!(await landedIn(`refs/heads/${baseBranch}`))) return undefined;
 	if (existsSync(worktree)) {
 		const status = await statusOf(git, worktree);
