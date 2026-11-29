@@ -40,7 +40,7 @@ const held = (reason: string): PrLandOutcome => ({ kind: "held", reason: `보류
 
 /** What a lane sent back for a new commit keeps: the PR and the failure it was sent back for, no step. */
 export function reworkedPrLand(prLand: LanePrLand): LanePrLand {
-	const { number, url, branch, slug, pushedSha, failedSig, bounces } = prLand;
+	const { number, url, branch, slug, pushedSha, failedSig, failedSha, bounces } = prLand;
 	return {
 		branch,
 		...(number === undefined ? {} : { number }),
@@ -48,6 +48,7 @@ export function reworkedPrLand(prLand: LanePrLand): LanePrLand {
 		...(slug === undefined ? {} : { slug }),
 		...(pushedSha === undefined ? {} : { pushedSha }),
 		...(failedSig === undefined ? {} : { failedSig }),
+		...(failedSha === undefined ? {} : { failedSha }),
 		...(bounces === undefined ? {} : { bounces }),
 	};
 }
@@ -226,7 +227,7 @@ function judgeCi(run: PrRun, ci: CiRead): PrLandOutcome | undefined {
 		case "failure": {
 			const sig = failureSig(ci);
 			const bounces = (state.bounces ?? 0) + 1;
-			if (sig === state.failedSig)
+			if (sig === state.failedSig && ci.sha === state.failedSha)
 				return blocked("같은 CI 실패가 고쳐지지 않음 — 레인이 새 커밋 없이 다시 완료를 주장했습니다.");
 			if (bounces > BOUNCES_MAX) return blocked(`CI가 ${BOUNCES_MAX}번 반송된 뒤에도 빨강입니다.`);
 			const lines = ci.failed.map((job) => `• ${job.name} (${job.conclusion})${job.url === "" ? "" : ` ${job.url}`}`);
@@ -234,7 +235,7 @@ function judgeCi(run: PrRun, ci: CiRead): PrLandOutcome | undefined {
 				kind: "rework",
 				reason: `CI 실패: ${ci.failed.map((job) => job.name).join(", ")}`,
 				notice: ["🔴 CI가 실패했습니다:", ...lines].join("\n"),
-				prLand: { ...state, failedSig: sig, bounces },
+				prLand: { ...state, failedSig: sig, failedSha: ci.sha, bounces },
 			};
 		}
 	}

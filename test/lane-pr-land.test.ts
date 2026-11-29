@@ -641,7 +641,10 @@ describe("AC-9 빨강 반송", () => {
 		const first = await pollPrLanding({ ...input, prLand: saved({}) }, deps());
 		expect(first.kind).toBe("rework");
 		const sig = first.kind === "rework" ? first.prLand.failedSig : undefined;
-		const again = await pollPrLanding({ ...input, prLand: saved({ failedSig: sig, bounces: 1 }) }, deps());
+		const again = await pollPrLanding(
+			{ ...input, prLand: saved({ failedSig: sig, failedSha: "a".repeat(40), bounces: 1 }) },
+			deps(),
+		);
 		expect(again).toMatchObject({ kind: "blocked", reason: expect.stringContaining("같은 CI 실패") });
 		const many = await pollPrLanding({ ...input, prLand: saved({ failedSig: "other", bounces: 3 }) }, deps());
 		expect(many).toMatchObject({ kind: "blocked", reason: expect.stringContaining("3번") });
