@@ -184,7 +184,8 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		if (options.thinking) args.push("--thinking", options.thinking);
 		args.push(...(options.extraArgs ?? []));
 
-		this.#stopping = false;
+		// No `#stopping = false` here: start() already cleared it, and a stop() issued while the runtime check above
+		// awaited must survive — re-clearing it would report the deliberate teardown as an unexpected exit.
 		this.#exited = false;
 		const client: OmpRpcClient = new OmpRpcClient({
 			executable: options.ompExecutable,
