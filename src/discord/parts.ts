@@ -1,6 +1,6 @@
 // A delivery body as Discord messages: GFM tables rendered as stacked Markdown for mobile readability and split into
 // parts of at most 2000 characters with code fences closed in each part and surrogate pairs kept whole.
-import { chunkText, inlineSpans, REDELIVERED_PREFIX } from "../channel/text";
+import { chunkText, cutCodePointSafe, inlineSpans, REDELIVERED_PREFIX } from "../channel/text";
 import { renderStackedTables } from "./table";
 import { MESSAGE_CONTENT_LIMIT } from "./transport";
 
@@ -40,4 +40,26 @@ export function chunkPlain(body: string, limit: number): string[] {
 	// A stacked table longer than one message splits on `\n\n` row boundaries; inline spans inside it stay whole.
 	const whole = [...spans, ...inlineSpans(text)].filter(([start, end]) => end - start <= limit);
 	return chunkText(text, limit, whole);
+}
+
+/** One quoted item's cap, and the cap on all quoted items together (reply-context scale). */
+const QUOTED_ITEM_MAX = 500;
+const QUOTED_TOTAL_MAX = 2000;
+
+/**
+ * Quoted Discord material, capped per item and in total: a peer embed or a forwarded message cannot flood the model
+ * with unbounded text. Empty items drop out; the cap applies before fencing, so the other `wrapQuoted` callers
+ * (board, monitor payload, thread context) are untouched.
+ */
+export function capQuoted(quoted: readonly string[]): string[] {
+	const kept: string[] = [];
+	let used = 0;
+	for (const item of quoted) {
+		if (used >= QUOTED_TOTAL_MAX) break;
+		const cut = cutCodePointSafe(item, Math.min(QUOTED_ITEM_MAX, QUOTED_TOTAL_MAX - used));
+		if (cut.trim() === "") continue;
+		kept.push(cut);
+		used += cut.length;
+	}
+	return kept;
 }

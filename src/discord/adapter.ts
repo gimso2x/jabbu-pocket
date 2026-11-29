@@ -71,6 +71,7 @@ import { toDiscordEmoji } from "./emoji";
 import { InlineRoots } from "./inline-root";
 import { ackInteraction } from "./interaction-ack";
 import { type DiscordPart, renderDiscordMessages } from "./messages";
+import { capQuoted } from "./parts";
 import { mergeBackfillPeerParts, notePeerSeen, PEER_PART_WAIT_MS, PeerParts } from "./peer-posts";
 import { THREAD_NAME_MAX } from "./thread-status";
 import {
@@ -727,7 +728,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			botUserId,
 			ownerUserId: this.#owner,
 			text,
-			quoted: [...quoted, ...forwarded, ...(replyContext === undefined ? [] : [replyContext])],
+			quoted: capQuoted([...quoted, ...forwarded, ...(replyContext === undefined ? [] : [replyContext])]),
 			channel: conversationId,
 			ts: event.id,
 			threadTs: threadId,
@@ -846,9 +847,11 @@ export class DiscordAdapter implements ChannelAdapter {
 		let text = content;
 		for (const token of tokens) text = text.split(token).join(" ");
 		text = text.trim();
-		const quoted = (event.embeds ?? [])
-			.flatMap((embed) => [embed.title, embed.description])
-			.filter((part): part is string => typeof part === "string" && part !== "");
+		const quoted = capQuoted(
+			(event.embeds ?? [])
+				.flatMap((embed) => [embed.title, embed.description])
+				.filter((part): part is string => typeof part === "string" && part !== ""),
+		);
 		const opensThread = threadId === undefined && this.#core.knowsThread?.(threadRef) !== true;
 		const result = normalizePeerInbound({
 			peer,

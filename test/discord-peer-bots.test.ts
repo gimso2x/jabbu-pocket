@@ -239,6 +239,26 @@ describe("daemon: a Discord peer request (AC-5)", () => {
 		expect(discord.posts()).toEqual([]);
 	});
 
+	test("r26 F5: a peer post's huge embeds are capped before they reach the model", async () => {
+		const discord = new WaitingDiscordTransport();
+		discord.setChannel({ id: CH, type: 0, guildId: GUILD });
+		const made = await boot(withPeers(), discord, true);
+		const root = "700000000000000021";
+		await discord.emitMessage({
+			id: root,
+			channel_id: CH,
+			guild_id: GUILD,
+			author: { id: PEER, bot: true },
+			content: `<@${BOT}> 이 스펙 검토해 줘`,
+			type: 0,
+			embeds: Array.from({ length: 10 }, () => ({ description: "Q".repeat(4400) })),
+		});
+		await waitForLog(() => lines.some((line) => line.includes("event=turn_start")), "peer turn_start");
+		const text = made.store.getInbound(`${CH}:${root}`)?.textRef ?? "";
+		expect(text.match(/Q/g)?.length).toBeLessThanOrEqual(2000);
+		expect(text).not.toContain("Q".repeat(501));
+	});
+
 	test("a peer reply in a thread the owner's clean child already runs in reuses that child: no restart (AC-1)", async () => {
 		const discord = new WaitingDiscordTransport();
 		discord.setChannel({ id: CH, type: 0, guildId: GUILD });
