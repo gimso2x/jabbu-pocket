@@ -877,6 +877,32 @@ describe("host tools", () => {
 		});
 	});
 
+	test("checkUploadable refuses a hard link to a file 3 directories deep under secrets (r24 safety F6)", () => {
+		const deps = { homeDir, workspaceDir, userHome };
+		const deep = join(homeDir, "secrets", "a", "b", "c");
+		mkdirSync(deep, { recursive: true });
+		const key = join(deep, "key.txt");
+		writeFileSync(key, "plain private material, no token shapes\n");
+		const link = join(workspaceDir, "deep-link.txt");
+		linkSync(key, link);
+		expect(statSync(link).nlink).toBe(2);
+		expect(() => checkUploadable(link, deps)).toThrow(/hard link to a file in a protected directory/);
+	});
+
+	test("checkUploadable refuses a hard link when a protected directory is too big to scan (r24 safety F6)", () => {
+		const deps = { homeDir, workspaceDir, userHome };
+		const big = join(homeDir, "secrets", "big");
+		mkdirSync(big, { recursive: true });
+		for (let i = 0; i < 2001; i++) writeFileSync(join(big, `decoy-${String(i).padStart(4, "0")}.txt`), "decoy\n");
+		// The link target is outside every protected directory: the refusal comes from the exhausted scan alone
+		// (with more than 2,000 files, some entry is always left unscanned, whatever the readdir order).
+		const outside = join(workspaceDir, "outside.txt");
+		writeFileSync(outside, "ordinary\n");
+		const link = join(workspaceDir, "outside-link.txt");
+		linkSync(outside, link);
+		expect(() => checkUploadable(link, deps)).toThrow(/hard link to a file in a protected directory/);
+	});
+
 	test("checkUploadable protects git credentials, netrc and gh config, and token-shaped GitHub content", () => {
 		const deps = { homeDir, workspaceDir, userHome };
 		const files = [

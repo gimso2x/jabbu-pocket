@@ -44,7 +44,7 @@ const UPLOAD_SECRET_PATTERN = new RegExp(secretShapes("{20,}"), "g"); // global:
  */
 const PRIVATE_KEY_HEADER = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/;
 /** How deep and how many files of one protected directory the hard-link check walks. */
-const HARD_LINK_SCAN_DEPTH = 3;
+const HARD_LINK_SCAN_DEPTH = 8;
 const HARD_LINK_SCAN_FILES = 2000;
 
 /**
@@ -57,36 +57,38 @@ export function hasUploadSecret(text: string, contextChars = 0): boolean {
 }
 
 /**
- * Whether a regular file under `root` (the root itself when it is a file; depth 3, at most 2,000 files, symlinks not
- * followed) is the same inode as `target`. A missing or unreadable entry is simply not a match.
+ * Whether a regular file under `root` (the root itself when it is a file; depth 8, at most 2,000 files, symlinks not
+ * followed) is the same inode as `target`. An exhausted scan fails closed, like a match; a missing entry is not a match.
  */
 function protectedInodeMatches(root: string, target: { dev: number; ino: number }): boolean {
 	let budget = HARD_LINK_SCAN_FILES;
-	const visit = (path: string, depth: number): boolean => {
+	// The walk reports 1 for a match, -1 for an exhausted budget, 0 otherwise.
+	const visit = (path: string, depth: number): number => {
 		let entry: Stats;
 		try {
 			entry = lstatSync(path);
 		} catch {
-			return false;
+			return 0;
 		}
 		if (entry.isFile()) {
 			budget--;
-			return entry.dev === target.dev && entry.ino === target.ino;
+			return entry.dev === target.dev && entry.ino === target.ino ? 1 : 0;
 		}
-		if (!entry.isDirectory() || depth >= HARD_LINK_SCAN_DEPTH) return false;
+		if (!entry.isDirectory() || depth >= HARD_LINK_SCAN_DEPTH) return 0;
 		let names: string[];
 		try {
 			names = readdirSync(path);
 		} catch {
-			return false;
+			return 0;
 		}
 		for (const name of names) {
-			if (budget <= 0) return false;
-			if (visit(join(path, name), depth + 1)) return true;
+			if (budget <= 0) return -1;
+			const hit = visit(join(path, name), depth + 1);
+			if (hit !== 0) return hit;
 		}
-		return false;
+		return 0;
 	};
-	return visit(root, 0);
+	return visit(root, 0) !== 0;
 }
 
 /** How a tool description names each platform. */
