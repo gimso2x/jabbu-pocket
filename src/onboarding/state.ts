@@ -35,6 +35,8 @@ export interface OnboardingState {
 	summary?: string;
 	/** When `start` opened the run: only owner messages after it can carry a consent or a tool answer. */
 	startedAt?: number;
+	/** `createdAt` of the owner message (or the time of the card click) that carried the last consent or tool record: one message carries one record. */
+	lastEvidenceAt?: number;
 }
 
 /** The part of the ledger the onboarding state lives in (`Store` has it). */
@@ -83,6 +85,7 @@ function parseState(raw: string): OnboardingState | undefined {
 		if (value[key] !== undefined && typeof value[key] !== "string") return undefined;
 	}
 	if (value.startedAt !== undefined && typeof value.startedAt !== "number") return undefined;
+	if (value.lastEvidenceAt !== undefined && typeof value.lastEvidenceAt !== "number") return undefined;
 	return value as unknown as OnboardingState;
 }
 
