@@ -168,6 +168,10 @@ export function laneLandOf(configPath: string, value: unknown): Record<string, L
 		};
 		const ciGraceMs = ms("ciGraceMs");
 		const ciTimeoutMs = ms("ciTimeoutMs");
+		// A grace longer than the timeout inverts the CI wait: a PR with no check runs at all waits longer than
+		// one whose checks are merely still running (defaults: grace 5 min, timeout 1 h).
+		if (ciGraceMs !== undefined && ciTimeoutMs !== undefined && ciGraceMs > ciTimeoutMs)
+			invalid(configPath, `${field}.ciGraceMs`);
 		const required = entry.requiredChecks;
 		if (
 			required !== undefined &&
