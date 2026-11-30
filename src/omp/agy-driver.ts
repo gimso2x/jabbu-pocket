@@ -770,9 +770,11 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		this.#dropSession(false);
 		this.#resumedCurrent = false;
 		// Same child, new session: the lost session's open tools can never complete, and their keepalive
-		// entries must not fire in the reopened turn.
+		// entries must not fire in the reopened turn; its context window died with it too.
 		this.#toolKeepalive.clear();
 		this.#tools.clear();
+		this.#context = undefined;
+		this.#contextBlindWarned = false;
 		try {
 			await this.#openConversation(client, undefined);
 		} catch (cause) {

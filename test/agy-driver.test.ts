@@ -2372,6 +2372,34 @@ test("trajectory loss is retried once, and only on a resumed session before its 
 	await resumed.stop();
 });
 
+test("a reopened session is not rotated on the dead session's context window", async () => {
+	const harness = makeHarness();
+	const old = await pinSession(harness);
+	const driver = harness.make();
+	await driver.start();
+	expect(await driver.openSession()).toEqual({ resumed: true, sessionId: old });
+	const done = nextFinal(driver);
+	// The resumed session reports usage 900/1000, then loses its trajectory; the retry on the fresh
+	// session reports no usage_update, so only the dead session's numbers could rotate it.
+	await driver.prompt("@lostload @lost900 hi @no-usage");
+	const final = await done;
+	expect(final).toMatchObject({ status: "completed", text: "REPLY2:@lostload @lost900 hi @no-usage" });
+	expect(final.usage?.rotated).toBe(false);
+	const fresh = pointerOf(harness) as string;
+	expect(fresh).not.toBe(old);
+	expect((await driver.state()).sessionId).toBe(fresh);
+	expect(await driver.state()).not.toHaveProperty("context");
+	// The fresh session survives: the next prompt reuses it on the same child.
+	const next = nextFinal(driver);
+	await driver.prompt("after");
+	expect(await next).toMatchObject({ status: "completed" });
+	expect(sent(harness, "session/prompt").at(-1)?.sessionId).toBe(fresh);
+	// Two spawns total: pinSession's child plus this driver's; a rotation would have retired the
+	// child and forced a third spawn for the next prompt.
+	expect(spawns(harness)).toHaveLength(2);
+	await driver.stop();
+});
+
 test("abort while the lost trajectory is being reopened ends the turn aborted without a retry prompt", async () => {
 	const harness = makeHarness();
 	await pinSession(harness);
