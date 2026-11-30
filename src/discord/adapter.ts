@@ -67,6 +67,7 @@ export type { DiscordAdapterOptions } from "./adapter-options";
 
 import { DiscordBackfill, snowflakeTime } from "./backfill";
 import { type Destination, type DiscordChannel, PUBLIC_THREAD, THREAD_EXISTS } from "./channel";
+import { throwIfThreadDeleted } from "./deleted-thread";
 import { toDiscordEmoji } from "./emoji";
 import { InlineRoots } from "./inline-root";
 import { ackInteraction } from "./interaction-ack";
@@ -299,7 +300,7 @@ export class DiscordAdapter implements ChannelAdapter {
 				if (this.#startReturned) this.#onFatal?.(error);
 			},
 			channel: (info) => this.#inline.remember(info),
-			channelGone: (id) => this.#port.forget(id),
+			channelGone: (id) => this.#port.noteDeleted(id),
 			roles: (guildId, roles) => {
 				for (const role of roles) {
 					// Gateway payloads are not validated upstream: a role that is not an object is skipped.
@@ -1225,6 +1226,9 @@ export class DiscordAdapter implements ChannelAdapter {
 			// it would mark an answer sent that never went out (round 14 F1). Hold it for the owner instead.
 			if (sent >= parts.length)
 				return failedDelivery(`resume rendered ${parts.length} parts, ${sent} already sent`, sent);
+			// A thread the ledger knows that Discord no longer has is deleted, not not-yet-created (a restart lost the
+			// tombstone): fail it before `destination()` can reply in the parent channel.
+			if (!topLevel) await throwIfThreadDeleted(this.#port, this.#core, target, delivery.originKey);
 			destination = topLevel ? undefined : await this.#port.destination(target.channel, target.threadTs);
 		} catch (err) {
 			// Nothing was posted for this attempt: a failed lookup is a definitive failure, retried with backoff.
