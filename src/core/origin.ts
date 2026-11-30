@@ -5,7 +5,7 @@ import type { Logger } from "../log";
 import type { OmpSessionDriver, OmpState, TodoPhase } from "../omp/driver";
 import { redact } from "../redact";
 import { openStore, type Store } from "../store/db";
-import { type IdleKeepOptions, sweepIdleMailboxes } from "./idle-keep";
+import { evictGoneMailboxes, type IdleKeepOptions, sweepIdleMailboxes } from "./idle-keep";
 import type { LiveView } from "./live-turn";
 import { type BoardNotice, type DriverFactory, type MailboxDeps, OriginMailbox } from "./mailbox";
 import { isThreadOrigin } from "./normalize";
@@ -67,6 +67,7 @@ export interface OriginRouterDeps {
 	onColdCache?: MailboxDeps["onColdCache"];
 	coldResumeRotateTokens?: MailboxDeps["coldResumeRotateTokens"]; // see `MailboxDeps`
 	onColdResumeRotated?: MailboxDeps["onColdResumeRotated"];
+	onLargeLaneSession?: MailboxDeps["onLargeLaneSession"];
 	onSessionMismatch?: MailboxDeps["onSessionMismatch"];
 	/** Thread notice for a turn aborted on a tool repeat loop; see `MailboxDeps`. */
 	onStuckLoop?: MailboxDeps["onStuckLoop"];
@@ -173,9 +174,11 @@ export class OriginRouter {
 		return this.mailbox(originKey).newEpochIfIdle();
 	}
 
-	/** Stops omp children of quiet origins (`sweepIdleMailboxes`); returns how many stopped. */
-	sweepIdle(): Promise<number> {
-		return sweepIdleMailboxes([...this.#mailboxes], this.#deps.idleKeep, this.#deps.log);
+	/** Stops omp children of quiet origins (`sweepIdleMailboxes`) and drops mailboxes whose origin row the GC freed; returns how many stopped. */
+	async sweepIdle(): Promise<number> {
+		const stopped = await sweepIdleMailboxes([...this.#mailboxes], this.#deps.idleKeep, this.#deps.log);
+		evictGoneMailboxes(this.#mailboxes, (key) => this.#deps.store.getOrigin(key) === undefined);
+		return stopped;
 	}
 
 	/** Alerts origins whose running turn has gone silent; returns how many alerted now. */
