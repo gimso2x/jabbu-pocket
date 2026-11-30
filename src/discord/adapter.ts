@@ -640,11 +640,13 @@ export class DiscordAdapter implements ChannelAdapter {
 			({ conversationId, threadId } = place);
 		}
 		// One thread's intake runs in arrival order: an edit must not overtake the original it fixes, and a
-		// reply must not record before the root that opened its thread (other threads run beside).
+		// reply must not record before the root that opened its thread (other threads run beside). A DM has no
+		// thread, so its messages share the conversation's top-level key: a file-carrying message whose download
+		// is slow must not be overtaken by the plain message after it.
 		// A thread reply waits out its root's placement first: the root resumes from its own placement (and
 		// takes its intake slot) before a waiter on that placement chain does, so the reply queues behind it.
 		if (threadId !== undefined) await this.#chains.get(`place:${conversationId}`);
-		const intakeKey = threadRefOf(conversationId, threadId ?? event.id);
+		const intakeKey = threadRefOf(conversationId, dm ? TOP_LEVEL_TS : (threadId ?? event.id));
 		return this.#chain(this.#chains, intakeKey, () =>
 			this.#processMessagePlaced(event, quoted, injected, onThread, editedAt, {
 				conversationId,
@@ -785,6 +787,9 @@ export class DiscordAdapter implements ChannelAdapter {
 	 * The edit as an owner input. `normalizeInbound` sees the original id and the edited text only, so the origin key
 	 * and thread ref come out as the original's; then the id gets its `#edit:` tail (a redelivery is a duplicate) and the
 	 * text its marker. A channel root's edit goes where the original went (the channel session or the thread it opened); none is opened here.
+	 * The origin is the one the original was recorded under, not the place-derived one: a lane-thread message was
+	 * recorded under the lane's origin and a routed card reply under the asking origin, and the edit's correction
+	 * belongs to that same session.
 	 */
 	async #recordEdit(
 		event: DiscordMessageEvent,
@@ -815,7 +820,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		const notes = files.length === 0 ? [] : await this.#collectAttachments(event, files);
 		const recorded = {
 			...gate.inbound,
-			originKey: origin ?? gate.inbound.originKey,
+			originKey: this.#core.inboundOrigin?.(gate.inbound.platformMessageId) ?? origin ?? gate.inbound.originKey,
 			platformMessageId: `${gate.inbound.platformMessageId}#edit:${editedAt}`,
 			text: `${EDIT_MARKER}\n${gate.inbound.text}${notes.length === 0 ? "" : `\n${notes.join("\n")}`}`,
 		};

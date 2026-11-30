@@ -48,7 +48,8 @@ export function withOnboarding(
 ): HostToolDef[] {
 	const store = ctx.store;
 	if (store === undefined) return tools;
-	const own = onboardingApplies(ctx, originKey, peerTouched)
+	const applies = onboardingApplies(ctx, originKey, peerTouched);
+	const own = applies
 		? [
 				buildOnboardingTool({
 					originKey,
@@ -61,19 +62,24 @@ export function withOnboarding(
 				}),
 			]
 		: [];
-	const guarded = tools.map((tool) =>
-		ONBOARDING_DENIED_TOOLS.has(tool.name)
-			? {
-					...tool,
-					execute: async (params: Record<string, unknown>, context: { signal: AbortSignal }) => {
-						if (onboardingRunning(stateOf(ctx, store))) {
-							ctx.log.warn("host_tool_denied_onboarding", { origin: originKey, tool: tool.name });
-							throw new Error(ONBOARDING_TOOL_DENIED);
+	// The guard covers exactly the origins offered the line and the tool: a lane child or an agy bot can never
+	// finish onboarding, so denying its board post or file upload while the home state runs would wedge it with
+	// no way out (and no prompt line explaining why).
+	const guarded = applies
+		? tools.map((tool) =>
+				ONBOARDING_DENIED_TOOLS.has(tool.name)
+					? {
+							...tool,
+							execute: async (params: Record<string, unknown>, context: { signal: AbortSignal }) => {
+								if (onboardingRunning(stateOf(ctx, store))) {
+									ctx.log.warn("host_tool_denied_onboarding", { origin: originKey, tool: tool.name });
+									throw new Error(ONBOARDING_TOOL_DENIED);
+								}
+								return tool.execute(params, context);
+							},
 						}
-						return tool.execute(params, context);
-					},
-				}
-			: tool,
-	);
+					: tool,
+			)
+		: tools;
 	return [...guarded, ...own];
 }
