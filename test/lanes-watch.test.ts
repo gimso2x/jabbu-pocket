@@ -130,8 +130,8 @@ describe("jabbu-pocket lanes watch", () => {
 	test("AC-2: the file follows sessionToResume (pin, else newest in the dir) unless the daemon names an open file", async () => {
 		const older = join(laneDir, "older.jsonl");
 		const newer = join(laneDir, "newer.jsonl");
-		writeFileSync(older, "");
-		writeFileSync(newer, "");
+		writeFileSync(older, entry("user", "옛날 글"));
+		writeFileSync(newer, entry("user", "최근 글"));
 		utimesSync(older, new Date(1_000_000), new Date(1_000_000));
 		const fileOf = async (askDaemon: () => Promise<DaemonAnswer>): Promise<string | undefined> => {
 			const out = collector();

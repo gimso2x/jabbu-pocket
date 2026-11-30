@@ -116,17 +116,7 @@ export function deliverySender(options: {
 	};
 }
 
-/**
- * The footer an answer carries in place of its thread's `⏳` status message: none for an interim delivery (the status
- * keeps running) or a thread the same op cancelled, otherwise the platform's own `footerOf` for the answer's thread.
- */
-export function answerFooter(
-	delivery: DeliveryItem,
-	footerOf: (threadRef: string, originKey: string, outcome: "done" | "failed") => string | undefined,
-): string | undefined {
-	if (delivery.keepStatus === true || (delivery.cancelThreadRefs ?? []).includes(delivery.threadRef)) return undefined;
-	return footerOf(delivery.threadRef, delivery.originKey, failureNoticeBody(delivery.body) ? "failed" : "done");
-}
+export { answerFooter } from "./answer-footer";
 
 export interface DeliveryPumpOptions {
 	source: DeliverySource;
@@ -225,7 +215,8 @@ export class DeliveryPump {
 		}
 	}
 
-	/** Back to pending until the block ends; `retry.sentParts` messages of it are already posted. */
+	/** Back to pending until the block ends; `retry.sentParts` messages of it are already posted. A defer past the
+	 * freshness window expires the row instead: like `#fail`'s gave-up path, its status ends as undelivered. */
 	async #defer(delivery: DeliveryItem, error: string, retry: DeliveryRetry): Promise<void> {
 		const { source, clock, log } = this.#options;
 		log.warn("delivery_deferred", {
@@ -234,7 +225,14 @@ export class DeliveryPump {
 			error,
 			retry_in_ms: Math.max(0, retry.at - clock.now()),
 		});
-		await this.#ledger(delivery, "defer", () => source.defer(delivery.deliveryId, error, retry));
+		let expired = false;
+		const written = await this.#ledger(delivery, "defer", async () => {
+			expired = (await source.defer(delivery.deliveryId, error, retry)) === true;
+		});
+		if (written === null && expired) {
+			log.warn("delivery_expired", { id: delivery.deliveryId });
+			await this.#undelivered(delivery);
+		}
 	}
 
 	/** One ledger write (confirm/fail/defer): a throw (SQLITE_FULL/BUSY) is logged and the batch goes on; the row

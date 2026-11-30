@@ -189,6 +189,31 @@ test("FakeOmpDriver: sessions persist across stop/start through a shared store",
 	expect(await second.leafId()).toBe(leaf);
 });
 
+test("FakeOmpDriver: setThinking rejects a level the model does not offer", async () => {
+	const driver = new FakeOmpDriver({ thinkingLevels: ["off", "low"] });
+	await driver.start();
+	try {
+		expect(await driver.thinkingLevels()).toEqual(["off", "low"]);
+		await expect(driver.setThinking("medium")).rejects.toMatchObject({ code: "rpc_error" });
+		await expect(driver.setThinking("medium")).rejects.toThrow('Thinking level "medium" is not offered');
+		expect(driver.calls).not.toContain("setThinking:medium");
+		await driver.setThinking("low");
+		expect((await driver.state()).thinking).toBe("low");
+	} finally {
+		await driver.stop();
+	}
+
+	const stock = new FakeOmpDriver();
+	await stock.start();
+	try {
+		await expect(stock.setThinking("xhigh")).rejects.toThrow('Thinking level "xhigh" is not offered');
+		await stock.setThinking("high");
+		expect((await stock.state()).thinking).toBe("high");
+	} finally {
+		await stock.stop();
+	}
+});
+
 /** In-memory get_entries mirroring omp's selectRpcEntries: delta after `since`, unknown cursor rejects. */
 function fakeGetEntries(session: OmpEntries["entries"], calls: Array<string | undefined>) {
 	return async (since?: string): Promise<OmpEntries> => {
@@ -583,6 +608,26 @@ test("RpcOmpDriver.abortAndClearQueue sends abort_and_restore_queue (not a plain
 		const types = peer.commands.map((c) => c.type);
 		expect(types).toContain("abort_and_restore_queue");
 		expect(types).not.toContain("abort");
+	} finally {
+		await driver.stop();
+	}
+});
+
+test("a bare FakeOmpPeer answers the discovery commands like real omp", async () => {
+	const { driver } = await startPeerDriver();
+	try {
+		expect(await driver.availableModels()).toEqual(["fake/alpha", "fake/beta"]);
+		expect(await driver.thinkingLevels()).toEqual(["off", "low", "medium", "high"]);
+		expect(await driver.availableCommands()).toEqual([
+			{ name: "super", source: "extension", description: "Run the super workflow" },
+			{ name: "super-graph", source: "extension", description: "Run the super-graph workflow" },
+			{ name: "super-plan", source: "extension", description: "Run the super-plan workflow" },
+			{ name: "super-loop", source: "extension", description: "Run the super-loop workflow" },
+			{ name: "super-run", source: "extension", description: "Run the super-run workflow" },
+			{ name: "super-research", source: "extension", description: "Run the super-research workflow" },
+		]);
+		const state = await driver.state();
+		expect([state.model, state.thinking]).toEqual(["fake/alpha", "medium"]);
 	} finally {
 		await driver.stop();
 	}
@@ -1124,7 +1169,9 @@ function tailRouter(peer: FakeOmpPeer) {
 			redact,
 		}),
 		statusProvider: () => "status",
-		onStallEscalate: (info) => escalations.push(info),
+		onStallEscalate: (info) => {
+			escalations.push(info);
+		},
 		driverFactory: (_origin, sessionDir) =>
 			new RpcOmpDriver({
 				ompExecutable: fakeOmpExecutable(dir),

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync, type Stats, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync, type Stats, statSync } from "node:fs";
 import { join } from "node:path";
 import { BackupError } from "./backup-error";
 
@@ -15,6 +15,9 @@ function secretsFs<T>(path: string, read: () => T): T {
 export function secretInodes(secretsReal: string): Set<string> {
 	const inodes = new Set<string>();
 	if (!existsSync(secretsReal)) return inodes;
+	// Real paths of directories already walked: a symlinked subdirectory is followed to its real target, and a
+	// cyclic link (e.g. `secrets/loop -> secrets/`) must not walk forever — each real directory is walked once.
+	const visited = new Set<string>([secretsReal]);
 	const stack = [secretsReal];
 	while (stack.length > 0) {
 		const dir = stack.pop() as string;
@@ -27,6 +30,15 @@ export function secretInodes(secretsReal: string): Set<string> {
 				// A link's own inode is not the token's: a hard link in a source shares the link target's inode.
 				const target = secretsFs(path, () => statSync(path, { throwIfNoEntry: false }));
 				if (target?.isFile()) inodes.add(`${target.dev}:${target.ino}`);
+				else if (target?.isDirectory()) {
+					// A link to a directory was neither recorded nor walked, so a token under it stayed invisible
+					// to the hard-link guard: follow it to its real target (once — see `visited`).
+					const real = secretsFs(path, () => realpathSync(path));
+					if (!visited.has(real)) {
+						visited.add(real);
+						stack.push(real);
+					}
+				}
 			}
 		}
 	}

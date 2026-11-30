@@ -683,9 +683,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	try {
 		// A FIFO or device would block this synchronous read (the daemon's event loop on a reload) for good.
 		const kind = statSync(configPath);
-		if (!kind.isFile() && !kind.isDirectory()) {
+		if (!kind.isFile() && !kind.isDirectory())
 			throw Object.assign(new Error("not a regular file"), { code: "ENOTREG" });
-		}
 		raw = readFileSync(configPath, "utf8");
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
@@ -800,14 +799,15 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	const workerOmpArgs = optionalArgList(configPath, root, "workerOmpArgs");
 	const workerAgy = workerAgyOf(configPath, root.workerAgy);
 	const agyMcpServers = agyMcpServersOf(configPath, root.agyMcpServers);
+	// The agy pool and MCP servers are only built when `agent` is "agy"; with "omp" they would be silently dead.
+	if (agent !== "agy" && (agyAccounts !== undefined || agyMcpServers !== undefined)) invalid(configPath, "agent");
 
 	const offsiteRaw = root.offsite;
 	let offsite: JabbuConfig["offsite"];
 	if (offsiteRaw !== undefined) {
 		const record = asRecord(offsiteRaw);
-		if (record === undefined || typeof record.ssh !== "string" || !OFFSITE_SSH.test(record.ssh)) {
+		if (record === undefined || typeof record.ssh !== "string" || !OFFSITE_SSH.test(record.ssh))
 			invalid(configPath, "offsite.ssh");
-		}
 		if (
 			typeof record?.remoteDir !== "string" ||
 			!OFFSITE_DIR.test(record.remoteDir) ||
@@ -960,8 +960,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 		const bin = optionalString(configPath, record, "bin", "herdr.bin");
 		if (bin !== undefined && !isAbsolute(bin)) invalid(configPath, "herdr.bin");
 		herdr = bin === undefined ? {} : { bin };
-	} else if (dispatchHosts !== undefined || herdrBoard !== undefined) {
-		// Both are herdr features: without the switch they would be silently dead, so refuse the file instead.
+	} else if ([dispatchHosts, herdrBoard, workerOmpArgs, workerAgy].some((value) => value !== undefined)) {
+		// All four are herdr features: without the switch they would be silently dead, so refuse the file instead.
 		// `taskAutoLand` is not one of them: work lanes land without herdr.
 		invalid(configPath, "herdr");
 	}
@@ -1090,10 +1090,10 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 				invalid(configPath, `candidates.${key}`);
 			}
 		}
-		// A `minDays` larger than the window can never be due (at most `windowDays` distinct days are counted).
+		// A `minDays` larger than the window can never be due (at most `windowDays` distinct days are counted);
+		// unset keys take the defaults (3 / 14 — see `DEFAULT_CANDIDATES`), so compare the resolved values.
 		const { minDays, windowDays } = candidates;
-		if (minDays !== undefined && windowDays !== undefined && minDays > windowDays)
-			invalid(configPath, "candidates.minDays");
+		if ((minDays ?? 3) > (windowDays ?? 14)) invalid(configPath, "candidates.minDays");
 	}
 
 	const config: JabbuConfig = {

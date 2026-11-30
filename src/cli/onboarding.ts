@@ -49,6 +49,9 @@ export function onboardingCommand(args: string[], homeDir: string): number {
 	let db: Database | undefined;
 	try {
 		db = new Database(join(homeDir, "jabbu.db"), { create: false, strict: true });
+		// The repair path runs most plausibly while the daemon is up: wait out its write lock like the other
+		// owner-CLI writer (`openDeliveryLedger`), instead of failing the reset as "cannot be opened".
+		db.run("PRAGMA busy_timeout = 30000");
 		const store = cursorStore(db);
 		if (values.reset === true) writeState(store, RESET_STATE);
 		const read = readState(store);

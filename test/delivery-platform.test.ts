@@ -163,6 +163,20 @@ describe("expired handoff trim", () => {
 	});
 });
 
+describe("expired handoff survives a restart", () => {
+	test("a row expired but never taken is handed over again after the store reopens, exactly once", () => {
+		answer(`discord/dm/${DISCORD_CH}`, `${DISCORD_CH}:-`, `${DISCORD_CH}:777`, "restart answer");
+		now += 25 * 60 * 60_000;
+		expect(store.sweepExpired()).toBe(1);
+		// The daemon restarts before any pump takes the row: the in-memory hand-off is gone with the process.
+		store.close();
+		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => now }, redact });
+		expect(store.listDeliveries().map((row) => row.state)).toEqual(["expired"]);
+		expect(store.takeExpired().map((row) => row.body)).toEqual(["restart answer"]);
+		expect(store.takeExpired()).toEqual([]);
+	});
+});
+
 describe("ledger reads by platform", () => {
 	beforeEach(() => {
 		answer(`discord/dm/${DISCORD_CH}`, `${DISCORD_CH}:333333333333333333`, `${DISCORD_CH}:333`, "discord dm answer");
@@ -230,6 +244,29 @@ describe("expired rows go back to their platform's adapter", () => {
 		if (claimed === undefined) throw new Error("nothing claimed");
 		now += DAY;
 		expect(store.failDelivery(claimed.deliveryId, "channel_not_found").state).toBe("expired");
+		expect(store.claimDue(20, "discord")).toEqual([]);
+		expect(store.takeExpired("discord")).toEqual([]);
+	});
+
+	test("a deferred send that expires keeps its sent parts and is not handed over again (r31 F1)", () => {
+		answer(`discord/dm/${DISCORD_CH}`, `${DISCORD_CH}:1.1`, `${DISCORD_CH}:1.1`, "discord answer");
+		const [claimed] = store.claimDue(20, "discord");
+		if (claimed === undefined) throw new Error("nothing claimed");
+		expect(
+			store.deferDelivery(claimed.deliveryId, "ratelimited", { at: now + 5_000, sentParts: 2, replyTs: "9.9" }).state,
+		).toBe("pending");
+		now += 6_000;
+		const [reclaimed] = store.claimDue(20, "discord");
+		if (reclaimed === undefined) throw new Error("nothing reclaimed");
+		now += DAY;
+		const expired = store.deferDelivery(reclaimed.deliveryId, "ratelimited", {
+			at: now + 5_000,
+			sentParts: 2,
+			replyTs: "9.9",
+		});
+		expect(expired.state).toBe("expired");
+		expect(expired.sentParts).toBe(2);
+		expect(expired.replyTs).toBe("9.9");
 		expect(store.claimDue(20, "discord")).toEqual([]);
 		expect(store.takeExpired("discord")).toEqual([]);
 	});
