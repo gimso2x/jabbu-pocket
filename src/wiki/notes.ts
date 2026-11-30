@@ -7,7 +7,7 @@ import type { Logger } from "../log";
 import { redact } from "../redact";
 import type { Store } from "../store/db";
 import type { WikiTurnRow } from "../store/db-rows";
-import { type AcceptanceItem, parseOutcome, parseSpec } from "../tasks/docs";
+import { type AcceptanceItem, parseOutcome, parseSpec, specSection } from "../tasks/docs";
 import type { TaskRow } from "../tasks/ledger";
 import { gitCommonDir, repoMatchesCommonDir } from "../tasks/repo-match";
 import { localDay } from "../time";
@@ -210,6 +210,8 @@ export class WikiNotes {
 					...(land.preSha === undefined || land.preSha === "unknown" ? [] : [`머지 전 ${land.preSha.slice(0, 12)}`]),
 				],
 			};
+			// Saved before the write like taskDone: a failed write leaves the draft for the next flush.
+			this.#deps.store.saveWikiDraft(sourceId, JSON.stringify(draft));
 			this.#write(config, renderNote(draft));
 		} catch (error) {
 			this.#fail(sourceId, error);
@@ -490,12 +492,9 @@ const taskSourceId = (row: TaskRow): string => `jabbu-task-${row.taskId}`;
 
 /** The `# 목표` section of a task's spec.md. */
 function goalOf(spec: string): string | undefined {
-	const lines = spec.replace(/\r\n/g, "\n").split("\n");
-	const start = lines.findIndex((line) => line.trim() === "# 목표");
-	if (start === -1) return undefined;
-	const rest = lines.slice(start + 1);
-	const end = rest.findIndex((line) => /^# /.test(line));
-	const text = (end === -1 ? rest : rest.slice(0, end)).join(" ").trim();
+	const lines = specSection(spec.replace(/\r\n/g, "\n").split("\n"), "목표");
+	if (lines === undefined) return undefined;
+	const text = lines.join(" ").trim();
 	return text === "" ? undefined : text;
 }
 
