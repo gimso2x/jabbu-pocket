@@ -11,6 +11,8 @@ export interface RuntimeQuotaHold {
 	provider: string;
 	reason: string;
 	hitAt: number;
+	/** Last quota error against this hold; the 5h window arms off it, or `hitAt` when absent. */
+	lastErrorAt?: number;
 	resetAt?: number;
 	origins: string[];
 }
@@ -25,6 +27,7 @@ interface InternalHold {
 	provider: string;
 	reason: string;
 	hitAt: number;
+	lastErrorAt?: number;
 	resetAt?: number;
 	origins: Set<string>;
 }
@@ -224,15 +227,17 @@ function toSnapshot(hold: InternalHold): RuntimeQuotaHold {
 		provider: hold.provider,
 		reason: hold.reason,
 		hitAt: hold.hitAt,
+		...(hold.lastErrorAt === undefined ? {} : { lastErrorAt: hold.lastErrorAt }),
 		...(hold.resetAt === undefined ? {} : { resetAt: hold.resetAt }),
 		origins: [...hold.origins].sort(),
 	};
 }
 
-// A hold blocks until the later of the 5h safety window and a known reset: a weekly hold is not retried
-// every 5h, while a hold past its reset still waits for a poll to confirm headroom.
+// A hold blocks until the later of the 5h safety window (armed off the last recorded error, not the first)
+// and a known reset: a weekly hold is not retried every 5h, while a hold past its reset still waits for a poll.
 function holdBlocks(hold: InternalHold, now: number): boolean {
-	return now - hold.hitAt < FALLBACK_QUOTA_RELEASE_MS || (hold.resetAt !== undefined && now < hold.resetAt);
+	const sinceLastError = now - (hold.lastErrorAt ?? hold.hitAt);
+	return sinceLastError < FALLBACK_QUOTA_RELEASE_MS || (hold.resetAt !== undefined && now < hold.resetAt);
 }
 
 /** 공급자 한도 오류로 보류된 대화방과 복구 감시 상태를 추적한다. */
@@ -268,6 +273,7 @@ export class QuotaRecoveryTracker {
 		const hadOrigin = existing.origins.has(input.originKey);
 		existing.origins.add(input.originKey);
 		existing.reason = input.reason;
+		existing.lastErrorAt = input.now; // a repeat error re-arms the 5h window; `hitAt` stays the notice key.
 		if (input.resetAt !== undefined && (existing.resetAt === undefined || input.resetAt > existing.resetAt)) {
 			existing.resetAt = input.resetAt;
 		}
@@ -381,6 +387,8 @@ export class QuotaRecoveryTracker {
 					provider: key,
 					reason: rec.reason,
 					hitAt: rec.hitAt,
+					// Cursors written before `lastErrorAt` existed carry none: the window arms off `hitAt`.
+					...(Number.isFinite(rec.lastErrorAt) ? { lastErrorAt: rec.lastErrorAt as number } : {}),
 					...(rec.resetAt === undefined ? {} : { resetAt: rec.resetAt }),
 					origins: new Set(origins),
 				});
