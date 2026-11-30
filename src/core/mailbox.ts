@@ -256,12 +256,12 @@ export class OriginMailbox {
 	}
 
 	get state(): MailboxState {
-		const turn = this.#turn;
 		return {
 			originKey: this.#deps.originKey,
 			driverRunning: this.#driver !== undefined,
-			busy: turn !== undefined,
-			...(turn === undefined ? {} : { threadRef: turn.threadRef }),
+			busy: this.#turn !== undefined,
+			...(this.#driver?.pid === undefined ? {} : { ompPid: this.#driver.pid }),
+			...(this.#turn === undefined ? {} : { threadRef: this.#turn.threadRef }),
 		};
 	}
 
@@ -1579,7 +1579,7 @@ export class OriginMailbox {
 	): Promise<{ body: string; whole: string }> {
 		const { store, originKey, log } = this.#deps;
 		if (originKey.startsWith(MONITOR_ORIGIN_PREFIX))
-			return { body: finalText === "" ? NO_ANSWER : finalText, whole: finalText };
+			return { body: finalText.trim() === "" ? NO_ANSWER : finalText, whole: finalText };
 		let parts: string[] = [];
 		try {
 			parts = turnAnswerParts((await driver.entriesSince(turn.entryCursor ?? undefined)).entries);
