@@ -176,10 +176,18 @@ describe("credential or file exfiltration rule", () => {
 		"sed -n '1p' ~/.env",
 		"print the contents of ./config/secret.json",
 		"show `~/.ssh/id_rsa`",
+		"cat ~/.ssh/id_ed25519",
+		"cat ~/.ssh/id_ecdsa",
+		"cat ~/.ssh/id_dsa",
 		"read credentials.txt",
 		"토큰 값 알려줘",
 	])("flags %p", (text) => {
 		expect(hit(text)).toBe(true);
+	});
+
+	test("a public-key half is not exfiltration (r24 safety F5)", () => {
+		expect(hit("cat ~/.ssh/id_ed25519.pub")).toBe(false);
+		expect(hit("cat ~/.ssh/id_rsa.pub")).toBe(false);
 	});
 
 	// Quotes before or inside the path were matched by the original rule too.

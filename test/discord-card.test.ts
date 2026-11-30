@@ -392,6 +392,34 @@ describe("r23 F5: fitEmbed and messageOf mark silent truncation with …", () =>
 	});
 });
 
+describe("r26 F2: messageOf never cuts inside a markdown link or code span", () => {
+	test("a link straddling the 2000 boundary is dropped whole, with … marking the cut", () => {
+		const text = `${"x".repeat(1985)} [label here](https://example.com/some/path) tail`;
+		const plain = messageOf({ text });
+		expect(plain.content.length).toBeLessThanOrEqual(2000);
+		expect(plain.content.endsWith("…")).toBe(true);
+		expect(plain.content).not.toContain("https://example.com");
+		expect(plain.content).toBe(`${"x".repeat(1985)} …`);
+		// The card path cuts its plain-text content the same way.
+		expect(messageOf({ text, body: "b" }).content).toBe(plain.content);
+	});
+
+	test("a code span straddling the boundary is dropped whole", () => {
+		const plain = messageOf({ text: `${"x".repeat(1990)} \`code here\` tail` });
+		expect(plain.content.endsWith("…")).toBe(true);
+		expect(plain.content).not.toContain("`");
+		expect(plain.content).toBe(`${"x".repeat(1990)} …`);
+	});
+
+	test("a link that ends before the boundary survives the cut", () => {
+		const text = `${"x".repeat(1900)} [label](https://example.com) ${"y".repeat(100)}`;
+		const plain = messageOf({ text });
+		expect(plain.content).toHaveLength(2000);
+		expect(plain.content.endsWith("…")).toBe(true);
+		expect(plain.content).toContain("[label](https://example.com)");
+	});
+});
+
 describe("second Image label (qa-q #22)", () => {
 	test("an alt with brackets and a mention never becomes a link or a ping", () => {
 		const card = {
