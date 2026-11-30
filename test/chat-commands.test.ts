@@ -277,6 +277,21 @@ describe("② compact and resume", () => {
 		expect(session?.entries.some((e) => JSON.stringify(e.message ?? "").includes("이어서 해줘"))).toBe(true);
 	});
 
+	test("a number picks the session the list showed, even after a newer session appears", async () => {
+		writeSession("e1", "11111111-aaaa", "옛날 작업", 1_700_000_000);
+		const listedFirst = writeSession("e2", "22222222-bbbb", "최근 작업", 1_800_000_000);
+		const listed = await send("/resume-jabbu");
+		expect(listed.split("\n").slice(0, 2)).toEqual([
+			expect.stringContaining("1. 22222222"),
+			expect.stringContaining("2. 11111111"),
+		]);
+		// A newer session appears between the list and the pick: the number still means the listed one.
+		writeSession("e3", "33333333-cccc", "가장 최근 작업", 1_900_000_000);
+		expect(await send("/resume-jabbu 1")).toContain("이어갑니다");
+		expect(store.getOrigin(ORIGIN)?.sessionFile).toBe(listedFirst);
+		expect(lastDriver().calls).toContain(`switchSession:${listedFirst}`);
+	});
+
 	test("unknown pick changes nothing", async () => {
 		writeSession("e1", "11111111-aaaa", "옛날 작업", 1_700_000_000);
 		expect(await send("/resume-jabbu 9")).toContain("찾지 못했습니다");
