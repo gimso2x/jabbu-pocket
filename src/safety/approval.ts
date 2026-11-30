@@ -1016,19 +1016,20 @@ export class ApprovalBroker {
 
 	/**
 	 * Rewrites a settled approval's cards (canonical, mirror, and the clicked message when it is neither) to `note`
-	 * with no buttons: the result of a `다시 요청` click. Without a ledger row only the canonical and clicked cards
-	 * are known.
+	 * with no buttons (unless `keepRetry` re-offers `다시 요청` after a failed re-ask). Without a ledger row only
+	 * the canonical and clicked cards are known.
 	 */
-	async redrawCards(approvalId: string, note: string, clicked?: { channel: string; ts: string }): Promise<void> {
+	async redrawCards(approvalId: string, note: string, clicked?: string, keepRetry = false): Promise<void> {
 		const { store, log } = this.#options;
 		const row = store.getApproval(approvalId);
+		const [retryChannel = "", retryTs = ""] = approvalId.split(":");
 		const message = {
 			text: `🔐 승인 요청\n${row === undefined ? note : `${row.summary}\n${note}`}`,
 			...(row === undefined ? {} : { title: "🔐 승인 요청", body: row.summary, buttonsNote: note }),
-			buttons: [],
+			buttons: keepRetry && row !== undefined ? [retryButton(retryChannel, retryTs)] : [],
 		};
 		const refs = new Set([approvalId, ...(row === undefined || row.mirrorRef === null ? [] : [row.mirrorRef])]);
-		if (clicked !== undefined) refs.add(`${clicked.channel}:${clicked.ts}`);
+		if (clicked !== undefined) refs.add(clicked);
 		for (const ref of refs) {
 			const [channel = "", ts = ""] = ref.split(":");
 			try {

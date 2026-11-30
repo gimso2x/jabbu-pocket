@@ -602,7 +602,7 @@ describe("daemon: 다시 요청 on a timed-out approval card", () => {
 		expect(daemon.store.getApproval(`${ESC}:${pending.canonicalTs}`)?.status).toBe("pending");
 	});
 
-	test("AC-6: the marker post fails: no inbound, approval_retry_inject_rejected, both cards say it did not go in", async () => {
+	test("AC-6: the marker post fails: no inbound, approval_retry_inject_rejected, both cards say it did not go in and keep the retry button", async () => {
 		const { canonicalTs, mirrorTs } = await seed();
 		transport.failNext.createMessage = [
 			new DiscordCallError("definitive", "discord_http_403:50001 Missing Access", 403, 50001),
@@ -615,7 +615,7 @@ describe("daemon: 다시 요청 on a timed-out approval card", () => {
 			[DM, mirrorTs ?? ""],
 		] as const) {
 			const edit = lastEdit(channel, ts);
-			expect(actionIds(edit?.components)).toEqual([]);
+			expect(actionIds(edit?.components)).toEqual([`jabbu:approval:retry:${ESC}:${canonicalTs}`]);
 			expect(contextText(edit?.embeds)).toContain("⚠️ 다시 요청을 넣지 못함");
 		}
 	});
