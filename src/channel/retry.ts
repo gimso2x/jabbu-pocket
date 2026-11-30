@@ -33,8 +33,7 @@ export class RetryAfterGate {
 			if (now >= until) this.#until.delete(parked);
 		}
 		const running = this.#until.get(key);
-		if (running === undefined || running <= now || now + retryAfterMs > running)
-			this.#until.set(key, now + retryAfterMs);
+		if (running === undefined || now + retryAfterMs > running) this.#until.set(key, now + retryAfterMs);
 		this.#park(key, retryAfterMs);
 	}
 
