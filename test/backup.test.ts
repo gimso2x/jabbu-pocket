@@ -579,6 +579,31 @@ describe("backup bundle (sessions + config.json)", () => {
 		nodeFs.linkSync(join(home, "workspace", "a.md"), join(home, "workspace", "b.md"));
 		expect(runBackup({ homeDir: home, now: new Date(2026, 9, 26, 4, 32, 0) }).bundle).toBeDefined();
 	});
+
+	test("a hard link to a token under a symlinked secrets/ subdirectory fails the backup (r31 F3)", () => {
+		seedDb(home);
+		seedSources();
+		const outside = join(home, "outside-tokens");
+		mkdirSync(outside);
+		writeFileSync(join(outside, "token3"), "TEST-discord-0\n", { mode: 0o600 });
+		nodeFs.symlinkSync(outside, join(home, "secrets", "ext"));
+		mkdirSync(join(home, "workspace"), { recursive: true });
+		nodeFs.linkSync(join(outside, "token3"), join(home, "workspace", "hardlink3"));
+		expect(() => runBackup({ homeDir: home, now: new Date(2026, 9, 26, 4, 30, 0) })).toThrow(
+			/bundle_failed: workspace\/hardlink3 is a hard link to a secrets\/ file/,
+		);
+		expect(readStamp(join(home, "backups"))).toBeUndefined();
+		expect(readdirSync(join(home, "backups")).some((n) => BUNDLE_FILE_PATTERN.test(n))).toBe(false);
+	});
+
+	test("a cyclic symlink inside secrets/ still backs up (r31 F3)", () => {
+		seedDb(home);
+		seedSources();
+		nodeFs.symlinkSync(join(home, "secrets"), join(home, "secrets", "loop"));
+		const result = runBackup({ homeDir: home, now: new Date(2026, 9, 26, 4, 30, 0) });
+		expect(result.bundle).toBeDefined();
+		expect(readStamp(join(home, "backups"))?.bundle).toBeDefined();
+	});
 });
 
 describe("concurrent same-second runBackup runs (r20 F2)", () => {
