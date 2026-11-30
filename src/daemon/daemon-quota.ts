@@ -13,6 +13,7 @@ import {
 	providerOfModel,
 	QUOTA_LIFT_CACHE_MS,
 	type QuotaLiftEntry,
+	readQuotaGateSnapshot,
 	readQuotaLifts,
 	writeQuotaGateSnapshot,
 } from "../ops/quota-gate";
@@ -301,9 +302,11 @@ export class DaemonQuotaGate {
 
 	#ensureLoaded(): void {
 		if (this.#loaded) return;
+		this.#loaded = true;
+		const now = this.#ctx.clock.now();
+		this.#gate.restore(readQuotaGateSnapshot(this.#ctx.options.config.homeDir, now), now);
 		const store = this.#ctx.store;
 		if (store === undefined) return;
-		this.#loaded = true;
 		this.#recovery.restore(store.getCursor(QUOTA_RECOVERY_CURSOR));
 	}
 
