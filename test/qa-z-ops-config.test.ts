@@ -18,9 +18,9 @@ import { joinLines, stripExtensionPath } from "../src/cli/linear-text";
 import { ConfigError, loadConfig } from "../src/config";
 import { acquireLock, LockHeldError } from "../src/daemon/lock";
 import { takeRestartMarker, writeRestartMarker } from "../src/daemon/restart-notice";
-import { turnCapWarnText, usd } from "../src/ops/cost-cap";
 import { freezePath, readFreeze, writeFreeze } from "../src/ops/freeze";
 import { collectGates, GATE_NAMES } from "../src/ops/gates";
+import { turnCapWarnText, usd } from "../src/ops/turn-cap";
 import { makeRepo } from "./helpers/git-fixtures";
 
 // qa-z ops/config fixes: config validation items.
