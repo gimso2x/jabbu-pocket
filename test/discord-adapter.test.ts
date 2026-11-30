@@ -1588,6 +1588,45 @@ describe("owner edits", () => {
 		expect(failures).toBe(0);
 	});
 
+	test("a thread reply whose root's channel lookup resolves later still records after the root", async () => {
+		await editAdapter();
+		const root = message(`<@${BOT}> 시작`);
+		transport.setChannel({ id: root.id, type: 11, parentId: CH, guildId: GUILD });
+		// Cold cache: the root's lookup resolves only after the reply's, as two racing
+		// GET /channels/{id} calls can on a resume replay. Arrival order must still win.
+		const origGetChannel = transport.getChannel.bind(transport);
+		let releaseFirst!: () => void;
+		const firstHeld = new Promise<void>((resolve) => {
+			releaseFirst = resolve;
+		});
+		let getCount = 0;
+		transport.getChannel = async (channelId) => {
+			getCount += 1;
+			if (getCount === 1) await firstHeld;
+			return origGetChannel(channelId);
+		};
+		const creating = transport.emitMessage(root);
+		for (let i = 0; i < 200 && getCount === 0; i++) await Promise.resolve();
+		expect(getCount).toBe(1);
+		const reply = message(`<@${BOT}> 스레드 답`, { channel_id: root.id });
+		const replying = transport.emitMessage(reply);
+		for (let i = 0; i < 200; i++) await Promise.resolve();
+		releaseFirst();
+		await creating;
+		await replying;
+		expect(inbound).toHaveLength(2);
+		expect(inbound[0]?.platformMessageId).toBe(`${CH}:${root.id}`);
+		expect(inbound[1]?.platformMessageId).toBe(`${CH}:${reply.id}`);
+		expect(inbound[1]?.threadRef).toBe(inbound[0]?.threadRef ?? "");
+		// The root opens its thread before any ⏳ lands in it: the reply's status cannot precede the thread.
+		expect(calls("startThread")).toHaveLength(1);
+		const threadOpenedAt = transport.calls.findIndex((c) => c.method === "startThread");
+		const firstStatusAt = transport.calls.findIndex((c) => c.method === "createMessage");
+		expect(threadOpenedAt).toBeGreaterThan(-1);
+		expect(firstStatusAt).toBeGreaterThan(threadOpenedAt);
+		expect(failures).toBe(0);
+	});
+
 	test("an edit of a reply inside a thread and of a DM message keep their original's origin and thread ref", async () => {
 		await editAdapter();
 		const THREAD = "744444444444444444";

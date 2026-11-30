@@ -641,6 +641,9 @@ export class DiscordAdapter implements ChannelAdapter {
 		}
 		// One thread's intake runs in arrival order: an edit must not overtake the original it fixes, and a
 		// reply must not record before the root that opened its thread (other threads run beside).
+		// A thread reply waits out its root's placement first: the root resumes from its own placement (and
+		// takes its intake slot) before a waiter on that placement chain does, so the reply queues behind it.
+		if (threadId !== undefined) await this.#chains.get(`place:${conversationId}`);
 		const intakeKey = threadRefOf(conversationId, threadId ?? event.id);
 		return this.#chain(this.#chains, intakeKey, () =>
 			this.#processMessagePlaced(event, quoted, injected, onThread, editedAt, {
