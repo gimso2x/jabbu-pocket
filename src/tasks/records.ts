@@ -209,7 +209,7 @@ export function recordNow(
  */
 export function recordsTicker(
 	ctx: {
-		options: { config: { recordsRepo?: string } };
+		options: { config: { recordsRepo?: string; dispatchHosts?: Record<string, { ssh: string }> } };
 		clock: { now(): number };
 		log: { warn(event: string, fields?: Record<string, unknown>): void };
 	},
@@ -220,6 +220,9 @@ export function recordsTicker(
 	return async (row) => {
 		const repo = ctx.options.config.recordsRepo;
 		if (repo === undefined || insideWorktree(row)) return;
+		// A removed host is terminal (the close path already decided so): skip it here instead of letting
+		// `resolveTaskHost` throw out of the ticker and abort the whole closed-retry pass.
+		if (row.host !== null && !Object.hasOwn(ctx.options.config.dispatchHosts ?? {}, row.host)) return;
 		const seen = last.get(row.taskId);
 		const at = ctx.clock.now();
 		if (seen?.status === row.status && at - seen.at < RECORDS_COMMIT_INTERVAL_MS) return;
