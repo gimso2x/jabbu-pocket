@@ -145,7 +145,12 @@ export async function monitorsCommand(args: string[], homeDir: string): Promise<
 		defaultTimezone: config?.timezone ?? hostTimezone(),
 	};
 	if (!["export", "apply", "add", "list", "show", "update", "remove", "test"].includes(sub ?? "")) {
-		process.stderr.write(`usage: jabbu-pocket monitors <subcommand>\n${MONITORS_USAGE}`);
+		// No subcommand is a usage error; an unknown one is a one-line usage error like every other command.
+		process.stderr.write(
+			sub === undefined
+				? `usage: jabbu-pocket monitors <subcommand>\n${MONITORS_USAGE}`
+				: `monitors: unknown subcommand ${sub} (jabbu-pocket --help)\n`,
+		);
 		return 2;
 	}
 	// The ledger file is created on open, which fails with a raw SQLite error when the directory is not there.
@@ -161,10 +166,15 @@ export async function monitorsCommand(args: string[], homeDir: string): Promise<
 		}
 		return portableCommand(sub, rest, homeDir, ctx);
 	}
-	// `list --json` is a flag, every other subcommand takes the JSON text.
-	const listJson = sub === "list" && rest.includes("--json");
+	// `list --json` is a flag, every other subcommand takes the JSON text; a `--json=<v>` spelling would fall into the string option and silently print text, so read it here first.
+	const jsonArg = sub === "list" ? rest.find((arg) => arg === "--json" || arg.startsWith("--json=")) : undefined;
+	if (jsonArg !== undefined && !["--json", "--json=true", "--json=false"].includes(jsonArg)) {
+		process.stderr.write(`monitors list: --json must be true or false, got ${jsonArg}\n`);
+		return 2;
+	}
+	const listJson = jsonArg === "--json" || jsonArg === "--json=true";
 	const { values, positionals } = parseArgs({
-		args: sub === "list" ? rest.filter((arg) => arg !== "--json") : rest,
+		args: sub === "list" ? rest.filter((arg) => arg !== "--json" && !arg.startsWith("--json=")) : rest,
 		allowPositionals: true,
 		options: { json: { type: "string" } },
 	});

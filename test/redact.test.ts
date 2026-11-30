@@ -229,6 +229,19 @@ describe("byte budget", () => {
 		expect(redact(`{"username": "${value}"}`)).toBe(`{"username": "${value}"}`);
 	});
 
+	test("short credential-named field values are masked, down to 8 chars", () => {
+		expect(redact(`{"password": "s3cret-pw-99"}`)).toBe(`{"password": "${REDACTED}"}`);
+		expect(redact("password=s3cret-pw-99")).toBe(`password=${REDACTED}`);
+		expect(redact(`{"api_key": "short-key-123"}`)).toBe(`{"api_key": "${REDACTED}"}`);
+		// Below the 8-char floor a value is not a usable credential.
+		expect(redact(`{"password": "hunter2"}`)).toBe(`{"password": "hunter2"}`);
+		// No field syntax, no masking.
+		expect(redact("the password is hunter2")).toBe("the password is hunter2");
+		// The Authorization header keeps the 16-char floor (the documented R15 residual).
+		expect(redact("Authorization: Basic dXNlcjpwYXNz")).toBe("Authorization: Basic dXNlcjpwYXNz");
+		expect(redact("Authorization: Bearer abcdef012345678")).toBe("Authorization: Bearer abcdef012345678");
+	});
+
 	test("credential query params are masked, the rest of the link stays", () => {
 		const value = "abcdef0123456789abcdef0123456789";
 		expect(redact(`https://api.example.com/v1/x?api_key=${value}&other=1`)).toBe(

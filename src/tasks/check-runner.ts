@@ -184,7 +184,9 @@ export class TaskCheckRunner {
 					return;
 				}
 				this.#stale.add(taskId);
-				this.#queue.push(taskId);
+				// Back to the front, not the back: the job first arrived before the tasks now waiting, so its
+				// re-run keeps its place instead of being overtaken by every later arrival.
+				this.#queue.unshift(taskId);
 				this.#heads.set(taskId, requestedHead);
 				return;
 			case "skipped":

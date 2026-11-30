@@ -24,6 +24,7 @@ import type { LaneQa, LaneReview, ReceiptRuntime, RuntimeIdentity } from "../src
 import { defaultGit, type GitRunner } from "../src/lanes/verify";
 import type { AutoLandPolicy } from "../src/tasks/auto-land-policy";
 import { gateRuntimeKey, taskGateStep } from "../src/tasks/gate";
+import { gateReceiptLines } from "../src/tasks/notify";
 import { git, makeRepo } from "./helpers/git-fixtures";
 
 const SHA = "a".repeat(40);
@@ -389,5 +390,49 @@ describe("a stale receipt holds the merge and is made again", () => {
 		expect(key({ qa: { model: QA_MODEL, overlay: "1".repeat(16) } })).not.toBe(base);
 		expect(runtimeKey({ model: "m", overlay: "o" })).toMatch(/^[0-9a-f]{8}$/);
 		expect(receiptNowOf(policy).qa?.overlay).toBeUndefined();
+	});
+});
+
+describe("gate receipt reasons and findings are masked and clipped (qa-ae B4)", () => {
+	const TOKEN = ["xoxb", "TEST", "0"].join("-");
+	const reason = `${TOKEN} ${"가".repeat(400)}`;
+	const reviewPolicy: AutoLandPolicy = {
+		repos: ["/r"],
+		maxRisk: "L2",
+		review: { model: MODEL, timeoutMs: 1 },
+		qa: { minRisk: "L2", overlay: "/nonexistent-qa-overlay", model: QA_MODEL, timeoutMs: 1 },
+	};
+	const now = {
+		identity: NOW,
+		review: { model: MODEL, overlay: REVIEW_HASH },
+		qa: { model: QA_MODEL, overlay: REVIEW_HASH },
+	};
+
+	test("gateReceiptLines masks a token in reason and finding and cuts the reason to 200 characters", () => {
+		const lines = gateReceiptLines({
+			review: reviewOf(undefined, { verdict: "inconclusive", reason }),
+			qa: qaOf(undefined, { verdict: "inconclusive", reason, findings: [`found ${TOKEN}`] }),
+		});
+		expect(lines.join("\n")).not.toContain(TOKEN);
+		expect(lines.join("\n")).not.toContain("xoxb-TEST-0");
+		for (const line of lines.slice(0, 2)) expect(line.length).toBeLessThan(260);
+	});
+
+	test("receiptBlockers masks and cuts the inconclusive reasons that reach the card's 자동 머지 안 함 line", () => {
+		const blockers = receiptBlockers(
+			{
+				review: reviewOf(undefined, { verdict: "inconclusive", reason }),
+				qa: qaOf(undefined, { verdict: "inconclusive", reason }),
+			},
+			SHA,
+			"L2",
+			reviewPolicy,
+			now,
+		);
+		expect(blockers.length).toBeGreaterThanOrEqual(2);
+		for (const blocker of blockers) {
+			expect(blocker).not.toContain("xoxb-TEST-0");
+			expect(blocker.length).toBeLessThan(260);
+		}
 	});
 });
