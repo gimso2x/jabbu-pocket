@@ -256,12 +256,12 @@ export class OriginMailbox {
 	}
 
 	get state(): MailboxState {
-		const turn = this.#turn;
 		return {
 			originKey: this.#deps.originKey,
 			driverRunning: this.#driver !== undefined,
-			busy: turn !== undefined,
-			...(turn === undefined ? {} : { threadRef: turn.threadRef }),
+			busy: this.#turn !== undefined,
+			...(this.#driver?.pid === undefined ? {} : { ompPid: this.#driver.pid }),
+			...(this.#turn === undefined ? {} : { threadRef: this.#turn.threadRef }),
 		};
 	}
 
