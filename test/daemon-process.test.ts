@@ -31,6 +31,7 @@ test("real daemon process: status --json schema, second instance refused, SIGTER
 	expect(parsed).toEqual({
 		ompVersion: "omp/0.0.0-stub",
 		version: "0.2.0",
+		head: expect.stringMatching(/^[0-9a-f]{40}$|^unknown$/), // r34 F4: the daemon reports the HEAD it loaded
 		timezone: "Asia/Seoul",
 		daemonRunning: true,
 		origins: [],
