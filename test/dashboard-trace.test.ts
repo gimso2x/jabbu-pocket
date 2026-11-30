@@ -417,6 +417,13 @@ describe("delegated workers in the turn trace", () => {
 		put(sessionFile, assistant("next-turn", 21_000, 22_000, { stopReason: "stop", content: [] }));
 		expect((traceOf().root.children ?? []).map((span) => span.id)).toEqual(["a1", "after-steer"]);
 	});
+
+	test("a main model call that began before dispatch starts at 0, like a worker call (r34 F2)", () => {
+		seed("dispatched");
+		put(sessionFile, assistant("a1", -3000, 7000, { stopReason: "stop", content: [] }));
+		const trace = traceOf();
+		expect((trace.root.children ?? []).map(shape)).toEqual([["a1", "llm", "done", 0, 7000]]);
+	});
 });
 
 describe("a damaged lanes row in the turn trace", () => {
