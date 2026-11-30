@@ -660,6 +660,55 @@ test("a resumed session is reused without session/new; one agy cannot read falls
 	await third.stop();
 });
 
+test("a stdin failure ends the turn after prompt() resolves, never inside it (r34 F6)", async () => {
+	const harness = makeHarness();
+	const driver = harness.make();
+	await driver.start();
+	const first = nextFinal(driver);
+	await driver.prompt("@close-stdin");
+	expect(await first).toMatchObject({ status: "completed", text: "REPLY1:@close-stdin" });
+	// The failed send leaves no phantom entry: agy never saw "second".
+	let deliveredBeforeReturn = false;
+	const done = nextFinal(driver);
+	const off = driver.onFinal(() => {
+		deliveredBeforeReturn = true;
+	});
+	const opRef = await driver.prompt("second");
+	off();
+	expect(deliveredBeforeReturn).toBe(false);
+	const final = await done;
+	expect(final).toMatchObject({ opRef, status: "error" });
+	expect(final.error).toContain("stdin is closed");
+	const { entries } = await driver.entriesSince();
+	expect(entries).toHaveLength(2);
+	expect(JSON.stringify(entries)).not.toContain("second");
+	expect((await driver.state()).messageCount).toBe(2);
+	await driver.stop();
+});
+
+test("a stdin failure on the steered leg ends the turn as an error and leaves no phantom steer entry (r34 F6)", async () => {
+	const harness = makeHarness();
+	const driver = harness.make();
+	await driver.start();
+	const final = nextFinal(driver);
+	await driver.prompt("@hold @close-stdin");
+	// The fake logs the prompt in the same turn it closes stdin and arms the hold, so the log proves both.
+	await until(
+		() => harness.readLog().some((entry) => entry.dir === "in" && entry.message?.method === "session/prompt"),
+		"the held prompt",
+	);
+	await driver.steer("steered");
+	process.kill(childPid(driver), "SIGUSR1");
+	const done = await final;
+	expect(done).toMatchObject({ status: "error" });
+	expect(done.error).toContain("stdin is closed");
+	const { entries } = await driver.entriesSince();
+	expect(entries).toHaveLength(2);
+	expect(JSON.stringify(entries)).not.toContain("steered");
+	expect((await driver.state()).messageCount).toBe(2);
+	await driver.stop();
+});
+
 test("agy's quota retry notice cancels the turn and ends it as a 429 error; a half-written notice is never shown", async () => {
 	const harness = makeHarness();
 	const driver = harness.make();

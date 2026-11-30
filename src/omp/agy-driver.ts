@@ -144,9 +144,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		return this.#client?.pid;
 	}
 
-	#now(): number {
-		return this.#options.now?.() ?? Date.now();
-	}
+	#now = (): number => this.#options.now?.() ?? Date.now();
 
 	async start(): Promise<void> {
 		if (this.#started) throw new OmpDriverError("already_started", "driver already started");
@@ -693,27 +691,33 @@ export class AgyOmpDriver implements OmpSessionDriver {
 
 	// ---- prompts ----
 
-	/** Records the user entry (text only), then sends `session/prompt` with the attached images the child takes. */
+	/** Records the user entry (text only) once the `session/prompt` frame was accepted, then sends it with the attached images the child takes. */
 	#sendPrompt(client: AgyAcpClient, turn: PendingTurn, text: string, entry: string = text): void {
-		this.#entries.push({ id: `ag-${++this.#entrySeq}`, type: "message", message: { role: "user", content: entry } });
 		const prompt: Array<Record<string, unknown>> = [{ type: "text", text }];
 		const { inboundRoot, log, originKey } = this.#options;
-		if (!this.#imageInput || inboundRoot === undefined) return void this.#request(client, turn, prompt);
+		if (!this.#imageInput || inboundRoot === undefined) return void this.#request(client, turn, prompt, entry);
 		void promptImageBlocks(text, inboundRoot, log, originKey).then((images) => {
 			if (this.#turn !== turn) return;
-			if (!turn.abortRequested) return this.#request(client, turn, [...prompt, ...images]);
+			if (!turn.abortRequested) return this.#request(client, turn, [...prompt, ...images], entry);
 			this.#abortTurn(turn);
 		});
 	}
 
-	#request(client: AgyAcpClient, turn: PendingTurn, prompt: Array<Record<string, unknown>>): void {
+	#request(client: AgyAcpClient, turn: PendingTurn, prompt: Array<Record<string, unknown>>, entry?: string): void {
 		this.#usageUpdatedThisTurn = false; // each session/prompt gets its own usage window
 		resetTurnText(turn);
 		turn.promptReplied = Promise.withResolvers<void>();
-		client.request("session/prompt", { sessionId: this.#sessionId, prompt }).then(
-			(result) => this.#onPromptReply(client, turn, prompt, result, undefined),
-			(error: unknown) => this.#onPromptReply(client, turn, prompt, undefined, error),
-		);
+		if (entry !== undefined)
+			this.#entries.push({ id: `ag-${++this.#entrySeq}`, type: "message", message: { role: "user", content: entry } });
+		try {
+			client.request("session/prompt", { sessionId: this.#sessionId, prompt }).then(
+				(result) => this.#onPromptReply(client, turn, prompt, result, undefined),
+				(error: unknown) => this.#onPromptReply(client, turn, prompt, undefined, error),
+			);
+		} catch (error) {
+			if (entry !== undefined) this.#entries.pop();
+			setTimeout(() => this.#onPromptReply(client, turn, prompt, undefined, error), 0); // delivered after prompt() resolves: the mailbox creates its turn only then (cf. the print driver)
+		}
 	}
 
 	#onPromptReply(
