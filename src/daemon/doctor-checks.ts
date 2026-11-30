@@ -4,7 +4,7 @@ import { ConfigError, type JabbuConfig, readDiscordToken, requireGitRepo, SECRET
 import { DiscordRest } from "../discord/rest";
 import { CODE_ROLLBACK_JOURNAL, type CodeRollbackJournal, readCodeRollbackJournal } from "../ops/apply";
 import { BUNDLE_SOURCES, readStamp } from "../ops/backup";
-import { BACKUP_MAX_AGE_MS } from "../ops/gates";
+import { BACKUP_FUTURE_TOLERANCE_MS, BACKUP_MAX_AGE_MS } from "../ops/gates";
 import { OWNER_NOTES_MAX_BYTES, PERSONA_MAX_BYTES, SOUL_MAX_BYTES } from "../safety/prompt";
 
 /** `\uXXXX` for every control and format character, so a value read from a file cannot start a new doctor line. */
@@ -75,11 +75,18 @@ export function checkBackupBundle(homeDir: string, report: Report, warn: (name: 
 		report(false, "backup bundle", `bundle=${escapeControl(stamp.bundle)} missing`);
 	} else {
 		const hours = (Date.now() - stamp.ts.getTime()) / 3_600_000;
-		report(
-			hours <= BACKUP_MAX_AGE_MS / 3_600_000,
-			"backup bundle",
-			`bundle=${escapeControl(stamp.bundle)} hours=${hours.toFixed(1)}`,
-		);
+		if (hours < -BACKUP_FUTURE_TOLERANCE_MS / 3_600_000) {
+			// A stamp dated past the future tolerance is a clock jump or corruption, not a fresh backup: the
+			// `backup_age` gate opens `ts_in_future` on the same stamp, so doctor must fail it too instead of
+			// printing an ok line with a negative age.
+			report(false, "backup bundle", `bundle=${escapeControl(stamp.bundle)} ts_in_future hours=${hours.toFixed(1)}`);
+		} else {
+			report(
+				hours <= BACKUP_MAX_AGE_MS / 3_600_000,
+				"backup bundle",
+				`bundle=${escapeControl(stamp.bundle)} hours=${hours.toFixed(1)}`,
+			);
+		}
 	}
 }
 

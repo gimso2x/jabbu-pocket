@@ -5,10 +5,11 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync 
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { checkCoreDumpLimit } from "../src/daemon/core-dump";
-import { checkDiscord, checkInjectedFiles, runDoctor } from "../src/daemon/doctor";
+import { checkBackupBundle, checkDiscord, checkInjectedFiles, runDoctor } from "../src/daemon/doctor";
 import { countOmpModels, listOmpModels, readJudgeRole } from "../src/daemon/doctor-omp";
 import { checkConfigRepos } from "../src/daemon/doctor-repos";
 import { readVersion } from "../src/daemon/tools";
+import { STAMP_FILE } from "../src/ops/backup";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { runBounded } from "./helpers/bounded-child";
 import { OFFLINE_DOCTOR } from "./helpers/doctor-network";
@@ -835,5 +836,44 @@ describe("doctor: records backup", () => {
 		mkdirSync(plain);
 		writeRecordsRepo(plain);
 		expect((await doctorRecords()).records).toEqual([]);
+	});
+});
+
+describe("doctor: backup bundle future stamp (r30 F2)", () => {
+	const BUNDLE = "jabbu-bundle-20261130-000000.tar.gz";
+
+	/** A stamp naming an existing bundle, dated `ts`. */
+	function writeStamp(ts: Date): void {
+		mkdirSync(join(home.dir, "backups"), { recursive: true });
+		writeFileSync(join(home.dir, "backups", STAMP_FILE), `ts=${ts.toISOString()} bundle=${BUNDLE}\n`);
+		writeFileSync(join(home.dir, "backups", BUNDLE), "");
+	}
+
+	function bundleLines(): string[] {
+		const out: string[] = [];
+		checkBackupBundle(
+			home.dir,
+			(ok, name, detail) => out.push(`${ok ? "ok" : "fail"} ${name}: ${detail}`),
+			(name, detail) => out.push(`warn ${name}: ${detail}`),
+		);
+		return out;
+	}
+
+	test("a stamp 2h in the future fails ts_in_future, matching the backup_age gate", () => {
+		writeStamp(new Date(Date.now() + 2 * 60 * 60_000));
+		expect(bundleLines()).toEqual([`fail backup bundle: bundle=${BUNDLE} ts_in_future hours=-2.0`]);
+	});
+
+	test("a stamp just past the 1h future tolerance fails; inside it stays ok", () => {
+		writeStamp(new Date(Date.now() + 61 * 60_000));
+		expect(bundleLines()[0]).toContain("fail backup bundle: ");
+		expect(bundleLines()[0]).toContain("ts_in_future");
+		writeStamp(new Date(Date.now() + 59 * 60_000));
+		expect(bundleLines()).toEqual([`ok backup bundle: bundle=${BUNDLE} hours=-1.0`]);
+	});
+
+	test("a fresh stamp is still ok", () => {
+		writeStamp(new Date(Date.now() - 60_000));
+		expect(bundleLines()[0]).toStartWith(`ok backup bundle: bundle=${BUNDLE} hours=0.0`);
 	});
 });
