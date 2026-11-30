@@ -578,4 +578,38 @@ describe("monitors export atomicity (r21 F7)", () => {
 		expect(readFileSync(join(dir, "files", "scripts", "steps.md"), "utf8")).toBe("steps v2\n");
 		expect(readdirSync(dir).filter((name) => name.includes(".tmp-"))).toEqual([]);
 	});
+
+	test("a failed files/ swap keeps both previous trees and leaves no litter (r35 F5)", async () => {
+		const h = home("jabbu-portable-f5-");
+		seedSource(h);
+		const dir = tempDir("jabbu-export-f5-");
+		const ctx = ctxOf(h);
+		const ledger = ledgerOf(h);
+		const first = exportMonitors(ledger, dir, ctx, { withFiles: true });
+		expect(first.failed).toBe(0);
+		const scriptBefore = readFileSync(join(dir, "files", "scripts", "check.sh"), "utf8");
+		const stepsBefore = readFileSync(join(dir, "files", "scripts", "steps.md"), "utf8");
+		const procedureBefore = readFileSync(join(dir, "files", "workspace", "procedure.md"), "utf8");
+		// The second export changes every file; its workspace swap fails.
+		writeFileSync(join(h.dir, "scripts", "check.sh"), "#!/bin/sh\nexit 2\n");
+		writeFileSync(join(h.dir, "scripts", "steps.md"), "steps v2\n");
+		writeFileSync(join(h.config.workspaceDir, "procedure.md"), "procedure v2\n");
+		const originalFs = { ...fsSync };
+		await mock.module("node:fs", () => ({
+			...originalFs,
+			renameSync: ((from: string, to: string) => {
+				if (from.endsWith("/workspace")) throw new Error("EPERM: operation not permitted, rename");
+				originalFs.renameSync(from, to);
+			}) as typeof fsSync.renameSync,
+		}));
+		try {
+			expect(() => exportMonitors(ledger, dir, ctx, { withFiles: true })).toThrow("EPERM");
+			expect(readFileSync(join(dir, "files", "scripts", "check.sh"), "utf8")).toBe(scriptBefore);
+			expect(readFileSync(join(dir, "files", "scripts", "steps.md"), "utf8")).toBe(stepsBefore);
+			expect(readFileSync(join(dir, "files", "workspace", "procedure.md"), "utf8")).toBe(procedureBefore);
+			expect(readdirSync(dir).filter((name) => name.includes(".tmp-") || name.includes(".old-"))).toEqual([]);
+		} finally {
+			await mock.module("node:fs", () => originalFs);
+		}
+	});
 });

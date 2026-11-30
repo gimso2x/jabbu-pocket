@@ -1,5 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, copyFileSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import {
+	chmodSync,
+	copyFileSync,
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	statSync,
+} from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { secretInodes } from "../ops/backup-tree";
 import { isOutside } from "./portable-files";
@@ -15,6 +25,8 @@ export interface PortableCopyTarget {
  * its root, outside `secrets/` (including hard links to `secrets/`), and preserves mode bits. The new trees are staged
  * beside `<dir>/files` and swapped in, so a failed copy never wipes the previous good trees first; a file that can no
  * longer be copied keeps the previous export's copy (warned), so the specs never point at a file that is not there.
+ * The swap moves each live tree aside before renaming the staged tree in, so a failed swap restores the previous
+ * trees instead of leaving one tree new and the other deleted.
  */
 export function copyPortableFiles(input: {
 	scriptsRoot: string;
@@ -93,9 +105,33 @@ export function copyPortableFiles(input: {
 		}
 	}
 	mkdirSync(filesDir, { recursive: true });
-	for (const filesRoot of roots) {
-		rmSync(filesRoot, { recursive: true, force: true });
-		renameSync(join(staging, basename(filesRoot)), filesRoot);
+	// The swap moves each live tree aside first and only then renames the staged tree in: a failure
+	// mid-swap restores the asides, so the export never ends up with one tree new and the other deleted.
+	/** Live trees moved aside, as [aside, live]: restored when a later swap step fails. */
+	const asides: Array<[string, string]> = [];
+	try {
+		for (const filesRoot of roots) {
+			const aside = join(dirname(filesDir), `.files.old-${randomUUID()}`);
+			if (existsSync(filesRoot)) {
+				renameSync(filesRoot, aside);
+				asides.push([aside, filesRoot]);
+			}
+			renameSync(join(staging, basename(filesRoot)), filesRoot);
+		}
+	} catch (error) {
+		for (const [aside, live] of asides) {
+			try {
+				rmSync(live, { recursive: true, force: true });
+				renameSync(aside, live);
+			} catch {
+				warnings.push(`previous ${basename(live)} could not be restored from ${aside}`);
+			}
+		}
+		throw error;
+	} finally {
+		rmSync(staging, { recursive: true, force: true });
+		for (const [aside, live] of asides)
+			if (existsSync(live)) rmSync(aside, { recursive: true, force: true });
+			else warnings.push(`previous ${basename(live)} kept aside at ${aside}`);
 	}
-	rmSync(staging, { recursive: true, force: true });
 }
