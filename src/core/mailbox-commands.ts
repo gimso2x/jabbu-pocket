@@ -88,10 +88,8 @@ export async function modelCommand(host: MailboxHost, arg: string, threadRef: st
 	if (picked === undefined) {
 		const needle = arg.toLowerCase();
 		const candidates = models.filter((model) => model.toLowerCase().includes(needle)).slice(0, MAX_LISTED);
-		return [
-			`모델을 하나로 고를 수 없습니다: ${arg}`,
-			...(candidates.length > 0 ? ["후보:", ...candidates] : [`\`${COMMAND_TEXT.model}\`로 목록을 보세요.`]),
-		].join("\n");
+		const hint = candidates.length > 0 ? ["후보:", ...candidates] : [`\`${COMMAND_TEXT.model}\`로 목록을 보세요.`];
+		return [`모델을 하나로 고를 수 없습니다: ${arg}`, ...hint].join("\n");
 	}
 	const applied = await driver.setModel(picked);
 	host.deps.store.setOriginSettings(host.deps.originKey, { model: applied });
@@ -134,13 +132,11 @@ export async function compactCommand(
 		result = await driver.compact(instructions === "" ? undefined : instructions);
 	} catch (error) {
 		// omp refuses a short session ("Nothing to compact (session too small)"): an answer, not a failure.
-		if (error instanceof Error && /nothing to compact/i.test(error.message)) {
+		if (error instanceof Error && /nothing to compact/i.test(error.message))
 			return "🗜 아직 압축할 만큼 대화가 길지 않습니다.";
-		}
 		// A driver without compaction (agy) refuses by name: tell the owner, a resend would not help.
-		if (error instanceof OmpDriverError && /compact를 지원하지 않습니다/.test(error.message)) {
+		if (error instanceof OmpDriverError && /compact를 지원하지 않습니다/.test(error.message))
 			return `🗜 ${error.message}.`;
-		}
 		throw error;
 	}
 	host.markCompacted();
@@ -175,12 +171,13 @@ export async function resumeCommand(host: MailboxHost, arg: string, threadRef: s
 	if (sessions.length === 0 && sessionDir !== undefined && existsSync(join(sessionDir, "agy-conversation.json")))
 		return `agy 세션은 저장된 세션 목록·이어가기를 지원하지 않습니다. 새로 시작하려면 \`${COMMAND_TEXT.new}\`를 쓰세요.`;
 	if (arg === "") {
+		const listed = sessions.slice(0, 10);
 		resumeSnapshots.set(
 			originKey,
-			sessions.slice(0, 10).map((session) => session.file),
+			listed.map((session) => session.file),
 		);
 		if (sessions.length === 0) return "저장된 세션이 없습니다.";
-		const lines = sessions.slice(0, 10).map((session, i) => {
+		const lines = listed.map((session, i) => {
 			const when = new Date(session.modifiedAt).toISOString().slice(0, 16).replace("T", " ");
 			return `${i + 1}. ${session.id.slice(0, 8)} · ${when}Z · ${session.preview || "(메시지 없음)"}${session.file === current ? " ◀ 현재" : ""}`;
 		});
@@ -264,9 +261,8 @@ export async function queueCommand(host: MailboxHost, arg: string, opRef: string
 	if (verb === "close" || verb === "retry") return resolveUncertain(host, verb, number, index - waiting.length, opRef);
 	const picked = waiting[index];
 	if (picked === undefined) {
-		if (uncertainRows(host)[index - waiting.length] !== undefined) {
+		if (uncertainRows(host)[index - waiting.length] !== undefined)
 			return `${number}번은 전달 불확실 항목입니다. \`${COMMAND_TEXT.queue} close ${number}\`(다시 보내지 않고 닫기)나 \`${COMMAND_TEXT.queue} retry ${number}\`(한 번 다시 보내기)를 쓰세요.`;
-		}
 		return `대기 ${number}번이 없습니다. \`${COMMAND_TEXT.queue}\`로 목록을 보세요.`;
 	}
 	// Linked to this command's op like #newEpoch does: the command's delivery also finishes the dropped
@@ -290,9 +286,7 @@ export function resolveUncertain(
 ): string {
 	const { store, originKey, log } = host.deps;
 	const picked = slot >= 0 ? uncertainRows(host)[slot] : undefined;
-	if (picked === undefined) {
-		return `전달 불확실 ${number}번이 없습니다. \`${COMMAND_TEXT.queue}\`로 목록을 보세요.`;
-	}
+	if (picked === undefined) return `전달 불확실 ${number}번이 없습니다. \`${COMMAND_TEXT.queue}\`로 목록을 보세요.`;
 	const shown = preview(picked.textRef);
 	if (verb === "close") {
 		// Linked to this command's op like `drop`, so the thread's ⏳ status message ends as 🚫.
