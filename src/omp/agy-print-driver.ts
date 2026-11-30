@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { treeSignaller } from "../core/terminate-tree";
 import { writeAtomic0600 } from "../ops/stamp";
 import { oversizedLineBytes, resolveAgyExecutable, watchChildExit } from "./agy-acp-client";
+import { prepareAgyLogDir } from "./agy-log-prune";
 import { appendTurnChunk, resetTurnText } from "./agy-notice";
 import * as Quota from "./agy-quota";
 import * as Switch from "./agy-switch";
@@ -195,8 +196,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		this.#tools.clear(); // tool-call ids restart at step 0 in a new child; stale states would suppress its first calls
 		const { log, originKey, ...options } = this.#options;
 		const env = this.#env();
-		const logDir = options.logDir ?? join(env.HOME ?? homedir(), ".gemini", "antigravity-cli", "log");
-		mkdirSync(logDir, { recursive: true });
+		const logDir = prepareAgyLogDir(options.logDir, env.HOME ?? homedir(), log, originKey);
 		const logFile = join(logDir, `cli-task-${options.logName}-${Date.now()}-${process.pid}-${++this.#spawns}.log`);
 		const args = [...STREAM_ARGS, "--settings", options.settings, "--disable-slash-commands", "--log-file", logFile];
 		for (const dir of options.addDirs ?? []) args.push("--add-dir", dir);
