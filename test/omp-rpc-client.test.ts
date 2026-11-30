@@ -30,7 +30,7 @@ async function startedClient(
 	extra: {
 		hostTools?: RpcHostTool[];
 		onUnreadable?: (line: string) => void;
-		onMalformedToolCall?: (frame: Record<string, unknown>) => void;
+		onMalformedToolCall?: (frame: string) => void;
 	} = {},
 ) {
 	const client = new OmpRpcClient({
@@ -293,7 +293,7 @@ describe("host tools", () => {
 			parameters: {},
 			execute: (params) => `done ${String(params.x)}`,
 		};
-		const malformed: Array<Record<string, unknown>> = [];
+		const malformed: string[] = [];
 		const client = await startedClient(peer, {
 			hostTools: [tool],
 			onMalformedToolCall: (frame) => malformed.push(frame),
@@ -325,10 +325,11 @@ describe("host tools", () => {
 			});
 			expect(peer.commands.filter((c) => c.type === "host_tool_result" && c.id === undefined)).toEqual([]);
 			// Round 35 F6: the wire stays silent, but the host records the frame: the hook fires once,
-			// with the unusable-id frame, and not for the malformed calls that were answered above.
+			// with the unusable-id frame as truncated JSON, and not for the malformed calls answered above.
 			expect(malformed).toHaveLength(1);
-			expect(malformed[0]).toMatchObject({ type: "host_tool_call", toolCallId: "tc-2", toolName: "echo" });
-			expect(malformed[0]?.id).toBeUndefined();
+			const frame = JSON.parse(malformed[0] ?? "{}") as Record<string, unknown>;
+			expect(frame).toMatchObject({ type: "host_tool_call", toolCallId: "tc-2", toolName: "echo" });
+			expect(frame.id).toBeUndefined();
 		} finally {
 			await client.stop();
 		}
