@@ -191,11 +191,9 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		await turn.settled.promise;
 	}
 
-	/**
-	 * `session/cancel`, then the prompt's reply (`cancelled`) ends the turn and agy keeps running. No reply within
+	/** `session/cancel`, then the prompt's reply (`cancelled`) ends the turn and agy keeps running. No reply within
 	 * `cancelTimeoutMs` (omp's CANCEL_TIMEOUT_MS): the child's process group gets SIGKILL like omp's `close()`, without
-	 * an `onExit`, and the next prompt restarts it on the same session.
-	 */
+	 * an `onExit`, and the next prompt restarts it on the same session. */
 	#cancel(turn: PendingTurn, client: AgyAcpClient): Promise<void> {
 		this.#toolKeepalive.clear();
 		const keepQueued = turn.rateLimit !== undefined && !turn.hadToolCall && this.#options.accounts !== undefined;
@@ -444,11 +442,9 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		await this.#spawn(this.#sessionId, "child restart", account);
 	}
 
-	/**
-	 * Ends the current child (if any) and waits for its exit, so two agy processes never hold one session, then starts
+	/** Ends the current child (if any) and waits for its exit, so two agy processes never hold one session, then starts
 	 * a new one on `resume` (or a new session). A turn still running ends `aborted` (`reason` in the error) once the new
-	 * child is up or failed to start, so a prompt sent on that final reaches the new child.
-	 */
+	 * child is up or failed to start, so a prompt sent on that final reaches the new child. */
 	async #spawn(resume: string | undefined, reason: string, resumeAccount?: string): Promise<void> {
 		const env = buildChildEnv(this.#options.env, this.#options.baseEnv);
 		const executable = resolveAgyExecutable(this.#options.agyExecutable, env);
@@ -823,12 +819,10 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		turn.settled.resolve();
 	}
 
-	/**
-	 * Between turns only: a session at or over the rotation share of its window drops its pointer, its id and its
+	/** Between turns only: a session at or over the rotation share of its window drops its pointer, its id and its
 	 * child, so `#ensureChild` starts the next turn on a new session. `usage_update` is the only source of the
 	 * window: a turn that called the model without one leaves rotation blind (no reading, or the previous turn's),
-	 * so it warns once per episode instead of silently never rotating.
-	 */
+	 * so it warns once per episode instead of silently never rotating. */
 	#rotateIfFull(calls: number): boolean {
 		const context = this.#context;
 		if ((context === undefined || !this.#usageUpdatedThisTurn) && calls > 0 && !this.#contextBlindWarned) {
