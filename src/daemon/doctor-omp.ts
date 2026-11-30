@@ -1,6 +1,7 @@
 // The `omp` probes doctor runs (`models --json`, the judge role): split out of `doctor.ts` to keep that
 // file within its size ratchet. A probe runs `omp` with the env the RPC driver gives it, under a time limit.
 import { readFileSync } from "node:fs";
+import { killTree } from "../core/terminate-tree";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
 
 /** What a short `omp` probe printed, or why it could not be read (spawn error, time limit, unreadable stdout). */
@@ -8,7 +9,7 @@ type OmpProbe = { out: string; code: number } | { failure: string };
 
 /**
  * Runs `omp <args>` with the env the RPC driver gives omp, under a time limit. The child gets its own process group:
- * a launcher's grandchild holding stdout open would keep the read waiting past the limit, so the whole group is killed.
+ * a launcher's grandchild holding stdout open would keep the read waiting past the limit, so the whole tree is killed.
  */
 async function probeOmp(
 	ompExecutable: string,
@@ -36,11 +37,7 @@ async function probeOmp(
 		});
 		const result = await Promise.race([Promise.all([new Response(proc.stdout).text(), proc.exited]), timedOut]);
 		if (result === "timeout") {
-			try {
-				process.kill(-proc.pid, "SIGKILL");
-			} catch {
-				// ESRCH: the group is already gone
-			}
+			killTree(proc.pid, "SIGKILL");
 			await proc.exited;
 			return { failure: `timeout after ${timeoutMs / 1000}s` };
 		}
