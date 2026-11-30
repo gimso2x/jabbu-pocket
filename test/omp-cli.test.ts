@@ -469,6 +469,26 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(lines.some((l) => l.startsWith("warn managed-skills/m2: owner's SKILL.md differs"))).toBe(true);
 	});
 
+	test("no 'profile version kept' warning when the owner's newer SKILL.md overwrites the profile copy (r29 F1)", () => {
+		sync(true);
+		const later = new Date(Date.now() + 60_000);
+		put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
+		utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+		const { lines } = sync();
+		expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v2\n");
+		expect(lines.some((l) => l.includes("profile version kept"))).toBe(false);
+	});
+
+	test("no 'profile version kept' warning when --init overwrites a bot-side skill (r29 F1)", () => {
+		sync(true);
+		const later = new Date(Date.now() + 60_000);
+		put(join(target, "managed-skills", "m2", "SKILL.md"), "m2 by bot\n");
+		utimesSync(join(target, "managed-skills", "m2", "SKILL.md"), later, later);
+		const { lines } = sync(true);
+		expect(readFileSync(join(target, "managed-skills", "m2", "SKILL.md"), "utf8")).toBe("m2 v1\n");
+		expect(lines.some((l) => l.includes("profile version kept"))).toBe(false);
+	});
+
 	test("a symlinked profile root is refused and nothing is copied through it (r28 F2)", () => {
 		const victim = join(root, "victim");
 		mkdirSync(victim);

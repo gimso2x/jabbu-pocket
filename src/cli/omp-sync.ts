@@ -266,6 +266,7 @@ function syncManagedSkills(source: string, target: string, init: boolean, ctx: S
 		// The check-and-mirror of one skill runs under its per-skill lock — the same lock install/rollback take —
 		// so a sync cannot interleave with an install of the same skill. A dry run writes nothing, so it takes no lock.
 		let differ = false;
+		let newer = false;
 		const run = (): void => {
 			if (lstatOrUndefined(dst) === undefined) {
 				mirrorSkill(src, dst, rel, ctx, false);
@@ -274,11 +275,14 @@ function syncManagedSkills(source: string, target: string, init: boolean, ctx: S
 			const srcSkill = join(src, "SKILL.md");
 			const dstSkill = join(dst, "SKILL.md");
 			differ = sha256(srcSkill) !== sha256(dstSkill);
-			if (init || (differ && mtimeOf(srcSkill) > mtimeOf(dstSkill))) mirrorSkill(src, dst, rel, ctx, differ);
+			newer = mtimeOf(srcSkill) > mtimeOf(dstSkill);
+			if (init || (differ && newer)) mirrorSkill(src, dst, rel, ctx, differ);
 		};
 		if (ctx.dryRun) run();
 		else withSkillLock(dst, run);
-		if (differ)
+		// Warn only when the profile copy was actually kept: a differing but older source with no --init. An
+		// overwrite (newer source, or --init) already replaced the profile copy, so claiming it was kept lies.
+		if (differ && !init && !newer)
 			ctx.result.warnings.push(
 				`${rel}: owner's SKILL.md differs but is not newer than the profile copy; profile version kept (omp sync --init to force)`,
 			);
