@@ -17,6 +17,7 @@ import {
 	syncLocalBase,
 	tool,
 	trackingRef,
+	tryViewPr,
 	viewPr,
 } from "./pr-land-steps";
 import type { LanePrLand, PrLandOutcome, PrStep } from "./pr-land-types";
@@ -289,7 +290,9 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	const { input, deps } = run;
 	const pinned = String(run.state.pushedSha);
 	if (input.frozen) return { kind: "waiting" };
-	const view = await viewPr(run);
+	const first = await tryViewPr(run);
+	if (!first.ok) return { kind: "waiting", warn: first.warn };
+	const { view } = first;
 	if (view.state === "MERGED") {
 		advance(run, { ...(view.mergeCommit === undefined ? {} : { mergedSha: view.mergeCommit }), step: "merged" });
 		return undefined;
@@ -328,8 +331,10 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 		pinned,
 	]);
 	deps.crash?.("merge-done");
-	// The exit code is not trusted (`--delete-branch` may fail on the local branch after the merge): the PR says.
-	const after = await viewPr(run);
+	// Exit code is not trusted (`--delete-branch` may fail after merge); a read error waits for the next poll.
+	const afterRead = await tryViewPr(run);
+	if (!afterRead.ok) return { kind: "waiting", warn: afterRead.warn };
+	const after = afterRead.view;
 	if (after.state !== "MERGED") return held(`머지 실패: ${failureOf(merged)}`);
 	advance(run, { ...(after.mergeCommit === undefined ? {} : { mergedSha: after.mergeCommit }), step: "merged" });
 	return undefined;
