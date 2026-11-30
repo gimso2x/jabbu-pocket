@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import { ConfigError, defaultHomeDir, type JabbuConfig, loadConfig, timezoneOfHome } from "../config";
 import { escapeControl, runDoctor } from "../daemon/doctor";
 import { callDaemon, callDaemonWhenUp, IpcNoResponse } from "../daemon/ipc";
+import { packageVersion } from "../daemon/package-version";
 import { runDaemon } from "../daemon/run";
 import { frozenField, readStatusFromDb, renderStatusText, type StatusReport } from "../daemon/status";
 import { readVersion } from "../daemon/tools";
@@ -106,8 +107,9 @@ function gcCommand(args: string[], homeDir: string): number {
 	for (const key of result.monitorOriginsRemoved) process.stdout.write(`gc monitor_${verb} origin=${key}\n`);
 	for (const path of result.laneArtifactsRemoved) process.stdout.write(`gc lane_artifacts_${verb} path=${path}\n`);
 	for (const name of result.applyReceiptsRemoved) process.stdout.write(`gc apply_receipt_${verb} name=${name}\n`);
+	for (const name of result.sessionBackupsRemoved) process.stdout.write(`gc session_backup_${verb} name=${name}\n`);
 	process.stdout.write(
-		`gc_done ${verb}=${result.removed.length} retained=${result.retained.length} threads=${result.threadOriginsRemoved.length} monitors=${result.monitorOriginsRemoved.length} lane_artifacts=${result.laneArtifactsRemoved.length} lane_artifacts_skipped=${result.laneArtifactsSkipped.length} sessions_skipped=${result.sessionsSkipped.length} apply_receipts=${result.applyReceiptsRemoved.length} inbound=${result.ledgerRemoved.inbound} inbound_orphans=${result.ledgerRemoved.inboundOrphans} deliveries=${result.ledgerRemoved.deliveries} monitor_events=${result.ledgerRemoved.monitorEvents} monitor_slots=${result.ledgerRemoved.monitorSlots} inbound_conflicts=${result.ledgerRemoved.inboundConflicts} web_messages=${result.ledgerRemoved.webMessages}\n`,
+		`gc_done ${verb}=${result.removed.length} retained=${result.retained.length} threads=${result.threadOriginsRemoved.length} monitors=${result.monitorOriginsRemoved.length} lane_artifacts=${result.laneArtifactsRemoved.length} lane_artifacts_skipped=${result.laneArtifactsSkipped.length} sessions_skipped=${result.sessionsSkipped.length} apply_receipts=${result.applyReceiptsRemoved.length} session_backups=${result.sessionBackupsRemoved.length} inbound=${result.ledgerRemoved.inbound} inbound_orphans=${result.ledgerRemoved.inboundOrphans} deliveries=${result.ledgerRemoved.deliveries} monitor_events=${result.ledgerRemoved.monitorEvents} monitor_slots=${result.ledgerRemoved.monitorSlots} inbound_conflicts=${result.ledgerRemoved.inboundConflicts} web_messages=${result.ledgerRemoved.webMessages}\n`,
 	);
 	return 0;
 }
@@ -295,11 +297,14 @@ async function statusCommand(
 	// No daemon answering: fall back to the database file.
 	const response = await callDaemon(socketPath, { op: "status" }, 10_000).catch(() => undefined);
 	let report = isStatusResponse(response) ? response.status : undefined;
-	if (response !== undefined && report === undefined) {
-		// The socket answered but the reply is not a status report: the daemon (or the socket) is broken, not
-		// down. Say so, then fall back to the database as before.
+	// A daemon older (or newer) than this checkout may not know the ops this CLI sends; say so before the report.
+	if (report?.version !== undefined && report.version !== packageVersion())
+		process.stderr.write(
+			`status: daemon version ${report.version} differs from this checkout ${packageVersion()} — restart the daemon after pulling\n`,
+		);
+	// Socket answered with a non-status reply: broken daemon/socket, not down; fall back to DB.
+	if (response !== undefined && report === undefined)
 		process.stderr.write("status: daemon answered a malformed status report; showing the database instead\n");
-	}
 	if (!report) {
 		const dbPath = join(homeDir, "jabbu.db");
 		if (!existsSync(dbPath)) {

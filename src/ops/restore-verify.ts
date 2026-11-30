@@ -88,3 +88,16 @@ export function migrationCheckError(error: unknown): RestoreError {
 		return new RestoreError("disk_full", `not enough disk space to verify the backup: ${detail}`);
 	return new RestoreError("migration_failed", `this code cannot open the backup: ${detail}`);
 }
+
+/**
+ * Maps an `install()` failure to the error it reports: disk exhaustion while copying the ledger in is not a broken
+ * backup either — the migration check maps the same condition the same way (`migrationCheckError`), and the operator
+ * needs to hear "the disk is full" rather than "the backup is broken". A `RestoreError` keeps its own code;
+ * anything else becomes `restore_failed`. The rollback suffix rides along either way.
+ */
+export function installError(error: unknown, rollback: string): RestoreError {
+	const detail = error instanceof Error ? error.message : String(error);
+	if (errorCode(error) === "ENOSPC")
+		return new RestoreError("disk_full", `not enough disk space to restore the backup: ${detail}${rollback}`);
+	return new RestoreError(error instanceof RestoreError ? error.code : "restore_failed", `${detail}${rollback}`);
+}

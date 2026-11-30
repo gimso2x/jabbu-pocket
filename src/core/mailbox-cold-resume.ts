@@ -3,10 +3,11 @@
  * new epoch's empty session instead of rewriting the whole old context into the cache. The pending row keeps its place
  * (`Store.rotateEpochKeepPending`); the first prompt re-feeds the thread head and the previous epoch's latest exchanges.
  */
-import { readFileSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { COLD_RESUME_ROTATE_DEFAULT_TOKENS, type JabbuConfig } from "../config";
 import { isTaskOrigin } from "../lanes/status";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
+import { SESSION_TAIL_MAX_BYTES } from "../omp/session-tail";
 import {
 	type CacheBaseline,
 	CacheMonitor,
@@ -55,28 +56,38 @@ export function formatColdResumeNotice(info: { prefixTokens: number }): string {
 }
 
 /**
- * The last assistant call of a session file that reports cache use as a cache baseline; throws when the file cannot be
- * read. An aborted record or one with no usage or zero tokens says nothing about the cache: the call before it counts.
+ * The last assistant call of a session file that reports cache use as a cache baseline, read from the last
+ * {@link SESSION_TAIL_MAX_BYTES} only (a long-lived session file is never loaded whole); throws when the file cannot
+ * be read. An aborted record or one with no usage or zero tokens says nothing about the cache: the call before it counts.
  */
 function sessionBaseline(file: string): CacheBaseline | undefined {
-	const lines = readFileSync(file, "utf8").split("\n");
-	for (let i = lines.length - 1; i >= 0; i--) {
-		let entry: { timestamp?: unknown; message?: { role?: unknown } } | undefined;
-		try {
-			entry = JSON.parse(lines[i] ?? "");
-		} catch {
-			continue;
+	const fd = openSync(file, "r");
+	try {
+		const size = fstatSync(fd).size;
+		const start = Math.max(0, size - SESSION_TAIL_MAX_BYTES);
+		const buffer = Buffer.alloc(size - start);
+		readSync(fd, buffer, 0, buffer.length, start);
+		const lines = buffer.toString("utf8").split("\n");
+		for (let i = lines.length - 1; i >= 0; i--) {
+			let entry: { timestamp?: unknown; message?: { role?: unknown } } | undefined;
+			try {
+				entry = JSON.parse(lines[i] ?? "");
+			} catch {
+				continue;
+			}
+			if (entry?.message?.role !== "assistant") continue;
+			const stamp = entry.timestamp;
+			const at = typeof stamp === "string" ? Date.parse(stamp) : typeof stamp === "number" ? stamp : Number.NaN;
+			const call = Number.isNaN(at) ? undefined : cacheCallOf(entry.message, at);
+			if (call === undefined) continue;
+			const monitor = new CacheMonitor();
+			monitor.seed(call);
+			if (monitor.baseline !== undefined) return monitor.baseline;
 		}
-		if (entry?.message?.role !== "assistant") continue;
-		const stamp = entry.timestamp;
-		const at = typeof stamp === "string" ? Date.parse(stamp) : typeof stamp === "number" ? stamp : Number.NaN;
-		const call = Number.isNaN(at) ? undefined : cacheCallOf(entry.message, at);
-		if (call === undefined) continue;
-		const monitor = new CacheMonitor();
-		monitor.seed(call);
-		if (monitor.baseline !== undefined) return monitor.baseline;
+		return undefined;
+	} finally {
+		closeSync(fd);
 	}
-	return undefined;
 }
 
 /**
@@ -139,8 +150,16 @@ export function noticeColdResumeRotated(
 	}
 }
 
-/** `text` on one line, cut to `EXCHANGE_PREVIEW_CHARS` characters (not bytes: a Korean answer survives whole). */
-const preview = (text: string): string => text.replace(/\s+/g, " ").trim().slice(0, EXCHANGE_PREVIEW_CHARS);
+/**
+ * `text` on one line, cut to `EXCHANGE_PREVIEW_CHARS` characters (not bytes: a Korean answer survives whole). A cut
+ * that would split an emoji drops its high half too: the block is a model prompt, and a lone surrogate is invalid in it.
+ */
+const preview = (text: string): string => {
+	const flat = text.replace(/\s+/g, " ").trim();
+	if (flat.length <= EXCHANGE_PREVIEW_CHARS) return flat;
+	const split = (flat.charCodeAt(EXCHANGE_PREVIEW_CHARS - 1) & 0xfc00) === 0xd800;
+	return flat.slice(0, split ? EXCHANGE_PREVIEW_CHARS - 1 : EXCHANGE_PREVIEW_CHARS);
+};
 
 /**
  * The first prompt's context of a rotated omp session: the thread head, the previous epoch's latest exchanges (oldest

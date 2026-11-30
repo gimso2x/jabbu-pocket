@@ -90,7 +90,9 @@ export interface WikiNotesDeps {
 /** One line of a note, capped at `max`: masked whole before the flattening and the cut, which a secret would escape. */
 export const oneLine = (text: string, max: number): string => {
 	const flat = redact(text).replace(/\s+/g, " ").trim();
-	return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+	if (flat.length <= max) return flat;
+	const end = max - 1; // a cut between the halves of an emoji drops the whole emoji
+	return `${flat.slice(0, (flat.charCodeAt(end - 1) & 0xfc00) === 0xd800 ? end - 1 : end)}…`;
 };
 const hashOf = (text: string): string => createHash("sha1").update(text).digest("hex").slice(0, 10);
 
@@ -121,6 +123,12 @@ export class WikiNotes {
 			.filter((line) => line.includes("\t"))
 			.map((line) => line.split("\t"))
 			.map(([sha, ...subject]) => ({ sha: (sha as string).slice(0, 12), subject: oneLine(subject.join("\t"), 120) }));
+	}
+
+	/** The `docs(task): <id> 4문서` commit reachable from `ref`, if any. */
+	async #docsCommit(dir: string, taskId: string, ref: string): Promise<string | undefined> {
+		const args = ["log", "-1", "--format=%H", "--fixed-strings", `--grep=docs(task): ${taskId} 4문서`, ref];
+		return (await this.#git(dir, args))?.trim() || undefined;
 	}
 
 	/** The wiki project of a repository: the directory name of its git common dir's parent (the client's `project_for`). */
@@ -303,10 +311,23 @@ export class WikiNotes {
 
 	async #taskDraftOf(config: WikiNotesConfig, row: TaskRow): Promise<NoteDraft | undefined> {
 		if (!(await this.#wanted(config, row.repo))) return undefined;
-		const [specText, outcomeText] = await Promise.all([
+		let [specText, outcomeText] = await Promise.all([
 			this.#deps.readTaskDoc(row, "spec.md"),
 			this.#deps.readTaskDoc(row, "outcome.md"),
 		]);
+		let commits: DraftCommit[] = [];
+		let docs: string | undefined;
+		if (row.host === null) {
+			docs = await this.#docsCommit(row.repo, row.taskId, `refs/heads/${row.branch}`);
+			const end = docs === undefined ? (row.checks?.head ?? "HEAD") : `refs/heads/${row.branch}`;
+			docs ??= await this.#docsCommit(row.repo, row.taskId, "--all");
+			if (docs !== undefined && (await this.#git(row.repo, ["merge-base", "--is-ancestor", docs, end])) !== undefined)
+				commits = await this.#commitsOf(row.repo, `${docs}..${end}`);
+		}
+		if (docs !== undefined && (specText === undefined || outcomeText === undefined)) {
+			specText ??= await this.#git(row.repo, ["show", `${docs}:docs/tasks/${row.taskId}/spec.md`]);
+			outcomeText ??= await this.#git(row.repo, ["show", `${docs}:docs/tasks/${row.taskId}/outcome.md`]);
+		}
 		const spec = specText === undefined ? undefined : parseSpec(specText);
 		const outcome = outcomeText === undefined ? undefined : parseOutcome(outcomeText);
 		const checked = new Map((spec?.acceptance ?? []).map((item) => [item.id, item.checked]));
@@ -322,30 +343,13 @@ export class WikiNotes {
 				evidence: lines.map((l) => oneLine(l, EVIDENCE_MAX)),
 			};
 		});
-		let commits: DraftCommit[] = [];
-		if (row.host === null) {
-			const docs = (
-				await this.#git(row.repo, [
-					"log",
-					"-1",
-					"--format=%H",
-					"--fixed-strings",
-					`--grep=docs(task): ${row.taskId} 4문서`,
-					`refs/heads/${row.branch}`,
-				])
-			)?.trim();
-			if (docs !== undefined && docs !== "")
-				commits = await this.#commitsOf(row.repo, `${docs}..refs/heads/${row.branch}`);
-		}
 		if (commits.length === 0) {
 			const seen = new Set<string>();
-			for (const section of outcome?.sections.values() ?? []) {
-				for (const value of section.commits) {
-					const [sha, ...subject] = value.split(/\s+/);
-					if (sha === undefined || seen.has(sha)) continue;
-					seen.add(sha);
-					commits.push({ sha: sha.slice(0, 12), subject: oneLine(subject.join(" "), 120) });
-				}
+			for (const value of [...(outcome?.sections.values() ?? [])].flatMap((section) => section.commits)) {
+				const [sha, ...subject] = value.split(/\s+/);
+				if (sha === undefined || seen.has(sha)) continue;
+				seen.add(sha);
+				commits.push({ sha: sha.slice(0, 12), subject: oneLine(subject.join(" "), 120) });
 			}
 		}
 		const goal = spec === undefined ? undefined : goalOf(specText ?? "");
@@ -422,6 +426,8 @@ export class WikiNotes {
 		this.#flushing = true;
 		try {
 			await retryDrafts(this, store, clock.now() - KEEP_MS);
+			// Retention is independent of turn writing: turns off must not stop the 30-day prune.
+			store.pruneWikiNotes(clock.now() - KEEP_MS);
 			if (config.turns === false) return;
 			const today = localDay(clock.now(), timezone);
 			const groups = new Map<string, WikiTurnRow[]>();
@@ -437,7 +443,6 @@ export class WikiNotes {
 				for (let n = 2; store.wikiNoteState(target)?.state === "sent"; n += 1) target = `${sourceId}-${n}`;
 				if (await this.#writeTurns(config, target, rows)) store.markWikiTurnsSent(rows.map((row) => row.id));
 			}
-			store.pruneWikiNotes(clock.now() - KEEP_MS);
 		} catch (error) {
 			this.#fail("turns", error);
 		} finally {
