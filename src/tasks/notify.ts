@@ -688,7 +688,7 @@ function cardTailLines(text: string): string[] {
 		.split("\n")
 		.filter((line) => line.trim() !== "")
 		.slice(-WAIT_SCREEN_LINES)
-		.map((line) => line.slice(0, WAIT_SCREEN_LINE_MAX).replaceAll("```", "ʼʼʼ"));
+		.map((line) => redactThenClip(line, WAIT_SCREEN_LINE_MAX).replaceAll("```", "ʼʼʼ"));
 }
 
 /**
