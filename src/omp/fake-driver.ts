@@ -51,18 +51,17 @@ export interface FakeOmpDriverOptions {
 	respond?: (prompt: string, steers: readonly string[]) => string;
 	/** Keep every turn running until `release()` / `abort()` so tests can steer deterministically. */
 	holdTurns?: boolean;
-	/** Make `start()` fail (e.g. `omp_executable_missing`). */
-	startError?: OmpDriverError;
-	/** Make `switchSession()` fail (a session omp refuses, e.g. a removed model). */
-	switchError?: OmpDriverError;
-	/** Make `setTodos()` fail (an omp without `set_todos`, a broken pipe). */
-	setTodosError?: OmpDriverError;
+	startError?: OmpDriverError; // make `start()` fail (e.g. `omp_executable_missing`)
+	switchError?: OmpDriverError; // make `switchSession()` fail (e.g. a removed model)
+	setTodosError?: OmpDriverError; // make `setTodos()` fail (broken pipe, missing op)
 	/** Models `availableModels` reports and `setModel` accepts; the first is active at start. */
 	models?: readonly string[];
 	/** Commands `availableCommands` reports; absent = the six SUPER workflows an omp with omp-superkit offers. */
 	commands?: readonly OmpCommand[];
 	/** Active model at start, overriding `models[0]` — may be absent from `models`, like a session restored with a model the provider removed. */
 	restoredModel?: string;
+	/** Pid `state.ompPid` reports while a turn runs; absent = the driver exposes none (agy print). */
+	pid?: number;
 	/** Reported as `state().sessionFile` (the transcript on disk a turn's cost is read from); absent = none. */
 	sessionFile?: string;
 	/** Reported as `state().context` (omp `contextUsage`); absent = the driver cannot tell. */
@@ -145,6 +144,9 @@ export class FakeOmpDriver implements OmpSessionDriver {
 		this.#fastMode = options.fastMode ?? false;
 	}
 
+	get pid(): number | undefined {
+		return this.#options.pid;
+	}
 	async start(): Promise<void> {
 		if (this.#options.startError) throw this.#options.startError;
 		if (this.#started) throw new OmpDriverError("already_started", "driver already started");
