@@ -271,3 +271,17 @@ describe("a start that throws after the lane row is inserted", () => {
 		expect(live.map((lane) => lane.name).sort()).toEqual([first?.name ?? "", retry.name].sort());
 	});
 });
+
+describe("round 35 F5: a wrong-typed brief is refused", () => {
+	beforeEach(() => {
+		h = laneHarness(home.dir);
+	});
+
+	test("a wrong-typed brief refuses instead of starting a lane with no task description", async () => {
+		const tool = buildWorkStartTool(h.manager, CHANNEL, PARENT);
+		await expect(tool.execute({ title: "do it", cwd: repo, brief: 123 }, { signal })).rejects.toThrow(
+			"brief must be a string",
+		);
+		expect(h.store.listLanes()).toEqual([]);
+	});
+});

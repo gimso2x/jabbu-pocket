@@ -115,6 +115,8 @@ export function buildWorkStartTool(
 		},
 		async execute(params) {
 			const { acceptance, risk, scope, model, tierReason, tierConfidence, externalPr, workflow } = params;
+			if (params.brief !== undefined && typeof params.brief !== "string")
+				throw new LaneInputError("brief must be a string");
 			const args = {
 				title: stringParam(params, "title"),
 				cwd: stringParam(params, "cwd"),
