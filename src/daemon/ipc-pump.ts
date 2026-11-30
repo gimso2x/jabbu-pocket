@@ -27,10 +27,29 @@ export interface ServerConnection {
 	pending: number;
 	/** Serializes the per-line answers so a slow first request keeps its reply. */
 	queue: Promise<void>;
+	/** Bound on replies still buffered for a client that is not reading (see `IPC_MAX_OUT_BYTES`). */
+	maxOutBytes: number;
+	/** Ends the socket after `idleTimeoutMs` without a request chunk; cleared on close. */
+	idleTimer: ReturnType<typeof setTimeout> | undefined;
 }
 
+/** Bounds of one IPC server: how long a connection may sit idle, how many requests it may queue, how much reply it may buffer. */
+export interface IpcServerOptions {
+	/** A connection with no request chunk for this long is ended; 0 disables it. Default `IPC_IDLE_TIMEOUT_MS`. */
+	idleTimeoutMs?: number;
+	/** Requests queued but unanswered on one connection. Default `IPC_MAX_PENDING`. */
+	maxPending?: number;
+	/** Buffered replies on one connection. Default `IPC_MAX_OUT_BYTES`. */
+	maxOutBytes?: number;
+}
+
+/** A connection with no request chunk for this long is ended (a client that connects and sends nothing holds its FD). */
+export const IPC_IDLE_TIMEOUT_MS = 120_000;
+/** Requests queued but unanswered on one connection; `callDaemon` never pipelines, the pipelining tests send 2. */
+export const IPC_MAX_PENDING = 32;
+
 /** Fresh per-connection state: an empty line buffer and an empty reply. */
-export function newConnection(): ServerConnection {
+export function newConnection(options: Pick<IpcServerOptions, "maxOutBytes"> = {}): ServerConnection {
 	return {
 		decoder: new StringDecoder("utf8"),
 		buffer: "",
@@ -39,11 +58,42 @@ export function newConnection(): ServerConnection {
 		out: { rest: Buffer.alloc(0) },
 		pending: 0,
 		queue: Promise.resolve(),
+		maxOutBytes: options.maxOutBytes ?? IPC_MAX_OUT_BYTES,
+		idleTimer: undefined,
 	};
+}
+
+/**
+ * (Re-)arms the per-connection idle timer. It fires only when nothing is in flight: a slow handler (a landing the
+ * client waits minutes for) is never cut off, the timer just waits for the next idle stretch instead.
+ */
+export function armIdleTimer(socket: Bun.Socket<ServerConnection>, timeoutMs: number): void {
+	clearIdleTimer(socket);
+	if (timeoutMs <= 0) return;
+	socket.data.idleTimer = setTimeout(() => {
+		if (socket.data.pending === 0) socket.end();
+		else armIdleTimer(socket, timeoutMs);
+	}, timeoutMs);
+}
+
+/** Clears the per-connection idle timer, if any. */
+export function clearIdleTimer(socket: Bun.Socket<ServerConnection>): void {
+	if (socket.data.idleTimer !== undefined) {
+		clearTimeout(socket.data.idleTimer);
+		socket.data.idleTimer = undefined;
+	}
+}
+
+/** The server socket's `open`: fresh state with the idle timer armed, so a client that sends nothing still times out. */
+export function openConnection(socket: Bun.Socket<ServerConnection>, options: IpcServerOptions): void {
+	socket.data = newConnection({ maxOutBytes: options.maxOutBytes });
+	armIdleTimer(socket, options.idleTimeoutMs ?? IPC_IDLE_TIMEOUT_MS);
 }
 
 /** The longest request line (bytes, newline excluded) a connection may send; the largest real request is far below it. */
 export const IPC_MAX_LINE_BYTES = 16 * 1024 * 1024;
+/** Buffered replies on one connection; the same 16 MiB as the request-line cap. */
+export const IPC_MAX_OUT_BYTES = 16 * 1024 * 1024;
 
 /**
  * Counts the bytes of the request line chunk by chunk and says whether it went over `max`, whether or not its newline has
@@ -75,6 +125,40 @@ export function overCap(state: { bytes: number; dropped: boolean }, chunk: Uint8
 }
 
 /**
+ * The server socket's `data`: counts the chunk toward the line cap, then answers each complete line in arrival
+ * order. A connection that pipelines past `maxPending` unanswered requests is ended instead of queueing without
+ * bound; a partial line still waits for the rest of it (the idle timer bounds that wait).
+ */
+export function handleServerData(
+	socket: Bun.Socket<ServerConnection>,
+	chunk: Uint8Array,
+	handler: (request: unknown) => Promise<unknown>,
+	options: IpcServerOptions,
+): void {
+	armIdleTimer(socket, options.idleTimeoutMs ?? IPC_IDLE_TIMEOUT_MS);
+	if (overCap(socket.data, chunk, IPC_MAX_LINE_BYTES)) {
+		socket.data.buffer = "";
+		socket.end();
+		return;
+	}
+	socket.data.buffer += socket.data.decoder.write(chunk);
+	// One request per line, answered in arrival order: the chain keeps a slow first request's
+	// reply (a second line used to overwrite it, or be dropped with the rest of the buffer).
+	for (;;) {
+		const newline = socket.data.buffer.indexOf("\n");
+		if (newline === -1) return;
+		const line = socket.data.buffer.slice(0, newline);
+		socket.data.buffer = socket.data.buffer.slice(newline + 1);
+		if (socket.data.pending >= (options.maxPending ?? IPC_MAX_PENDING)) {
+			socket.end();
+			return;
+		}
+		socket.data.pending += 1;
+		socket.data.queue = socket.data.queue.then(() => answerLine(socket, line, handler)).catch(() => undefined);
+	}
+}
+
+/**
  * Answers one request line on `socket`: the handler's answer, or `{ ok: false, error }` when the line is not
  * JSON or the handler throws (a reply is always attempted, so a bad line never hangs the client). The answer is
  * appended behind any reply still draining, so a slow first request's remainder is never overwritten by the next
@@ -95,6 +179,8 @@ export async function answerLine(
 		]);
 	} finally {
 		pump(socket, socket.data.out);
+		// A client that never reads must not grow the daemon's memory without bound: over the cap, the rest is dropped with the socket.
+		if (socket.data.out.rest.length > socket.data.maxOutBytes) socket.end();
 		socket.data.pending -= 1;
 		endWhenIdle(socket);
 	}
