@@ -258,7 +258,7 @@ export class FakeOmpDriver implements OmpSessionDriver {
 		this.#turn?.abort();
 	}
 
-	/** Like omp's `abort_and_restore_queue`: the fake keeps no queue of its own, so only the call is recorded. */
+	/** Like omp's `abort_and_restore_queue`: aborts the running turn, dropping the steers queued in it. */
 	async abortAndClearQueue(): Promise<void> {
 		this.#require();
 		this.calls.push("abortAndClearQueue");
@@ -382,7 +382,7 @@ export class FakeOmpDriver implements OmpSessionDriver {
 			sessionId: session.sessionId,
 			idle: !busy,
 			settled: !busy,
-			queuedMessageCount: 0,
+			queuedMessageCount: this.#turn?.steers.length ?? 0,
 			messageCount: session.entries.length,
 			model: this.#model,
 			thinking: this.#thinking,

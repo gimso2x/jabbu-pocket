@@ -189,6 +189,27 @@ test("FakeOmpDriver: sessions persist across stop/start through a shared store",
 	expect(await second.leafId()).toBe(leaf);
 });
 
+test("FakeOmpDriver: state() counts steers queued mid-turn and clears them when the turn ends", async () => {
+	const driver = new FakeOmpDriver({ holdTurns: true });
+	await driver.start();
+	try {
+		expect((await driver.state()).queuedMessageCount).toBe(0);
+		await driver.prompt("first");
+		await driver.steer("second");
+		await driver.steer("third");
+		expect((await driver.state()).queuedMessageCount).toBe(2);
+		const done = nextFinal(driver);
+		driver.release();
+		await done;
+		expect((await driver.state()).queuedMessageCount).toBe(0);
+		// An idle steer starts no turn, so it is never queued.
+		await driver.steer("idle");
+		expect((await driver.state()).queuedMessageCount).toBe(0);
+	} finally {
+		await driver.stop();
+	}
+});
+
 /** In-memory get_entries mirroring omp's selectRpcEntries: delta after `since`, unknown cursor rejects. */
 function fakeGetEntries(session: OmpEntries["entries"], calls: Array<string | undefined>) {
 	return async (since?: string): Promise<OmpEntries> => {
