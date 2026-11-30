@@ -400,7 +400,6 @@ export class Daemon {
 			recovered_inflight: store.recoveredInflight,
 		});
 		for (const { field, reason } of config.warnings ?? []) log.warn("config_warning", { field, reason });
-		await this.#bootBackup();
 
 		// Rows of a removed platform (`slack/…`, `teams/…`) have no adapter to answer on: close them without running a turn.
 		for (const state of ["pending", "dispatched"] as const) {
@@ -726,6 +725,10 @@ export class Daemon {
 		this.#remoteCheckRunner = sweep.remoteCheckRunner;
 		this.#taskSweeper = sweep.taskSweeper;
 		this.#ipc = startIpcServer(this.socketPath, (request) => handleIpc(this.#ctx, this, this.#landing, request));
+		// The boot backup runs after IPC is up (it used to run before it): `apply`'s 120 s ready wait polls IPC
+		// status, and a stamp-less home's backup may run up to 10 min, so IPC must answer while it runs.
+		// `start()` still awaits it here, before the sweep timer is armed, so the first gate sweep still sees the stamp.
+		await this.#bootBackup();
 		// "Back" is told once the process can be reached (an earlier failed start leaves the marker), before a recovered turn's post.
 		this.#announceMarker("back");
 
