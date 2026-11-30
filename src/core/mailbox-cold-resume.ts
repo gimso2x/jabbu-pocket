@@ -3,10 +3,10 @@
  * new epoch's empty session instead of rewriting the whole old context into the cache. The pending row keeps its place
  * (`Store.rotateEpochKeepPending`); the first prompt re-feeds the thread head and the previous epoch's latest exchanges.
  */
+import { readFileSync } from "node:fs";
 import { COLD_RESUME_ROTATE_DEFAULT_TOKENS, type JabbuConfig } from "../config";
 import { isTaskOrigin } from "../lanes/status";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
-import { scanLinesBackward } from "../omp/tail-scan";
 import {
 	type CacheBaseline,
 	CacheMonitor,
@@ -54,28 +54,29 @@ export function formatColdResumeNotice(info: { prefixTokens: number }): string {
 	return `-# 오래 쉰 대화라 새 세션으로 이어 갑니다(이전 문맥 ${Math.round(info.prefixTokens / 1000)}k)`;
 }
 
-/** The last assistant call of a session file as a cache baseline; throws when the file cannot be read. */
+/**
+ * The last assistant call of a session file that reports cache use as a cache baseline; throws when the file cannot be
+ * read. An aborted record or one with no usage or zero tokens says nothing about the cache: the call before it counts.
+ */
 function sessionBaseline(file: string): CacheBaseline | undefined {
-	let baseline: CacheBaseline | undefined;
-	scanLinesBackward(file, (line) => {
+	const lines = readFileSync(file, "utf8").split("\n");
+	for (let i = lines.length - 1; i >= 0; i--) {
 		let entry: { timestamp?: unknown; message?: { role?: unknown } } | undefined;
 		try {
-			entry = JSON.parse(line);
+			entry = JSON.parse(lines[i] ?? "");
 		} catch {
-			return true;
+			continue;
 		}
-		if (entry?.message?.role !== "assistant") return true;
+		if (entry?.message?.role !== "assistant") continue;
 		const stamp = entry.timestamp;
 		const at = typeof stamp === "string" ? Date.parse(stamp) : typeof stamp === "number" ? stamp : Number.NaN;
 		const call = Number.isNaN(at) ? undefined : cacheCallOf(entry.message, at);
-		if (call !== undefined) {
-			const monitor = new CacheMonitor();
-			monitor.seed(call);
-			baseline = monitor.baseline;
-		}
-		return false;
-	});
-	return baseline;
+		if (call === undefined) continue;
+		const monitor = new CacheMonitor();
+		monitor.seed(call);
+		if (monitor.baseline !== undefined) return monitor.baseline;
+	}
+	return undefined;
 }
 
 /**

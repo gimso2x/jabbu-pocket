@@ -25,7 +25,7 @@ export interface UploadedWebFile {
 
 export type WebUploadOutcome =
 	| { ok: true; path: string; files: UploadedWebFile[] }
-	| { ok: false; status: 400 | 403 | 408 | 413; error: string };
+	| { ok: false; status: 400 | 403 | 408 | 413 | 429 | 500 | 507; error: string };
 
 /** Directory holding inbound attachments uploaded via `/api/web/upload`. */
 export function webUploadRoot(homeDir: string): string {
@@ -190,6 +190,9 @@ export function adoptWebFile(sourcePath: string, homeDir: string, userHome = hom
 
 /** Uploads run one at a time: each buffers up to ~150 MiB in memory (whole body + form parse + file copies), so concurrent uploads would multiply the peak. */
 let uploadQueue: Promise<unknown> = Promise.resolve();
+/** Uploads waiting behind the running one: past this the queue refuses instead of growing without bound. */
+let uploadWaiting = 0;
+const MAX_WAITING_UPLOADS = 4;
 
 /** Validates, size-caps (25 MiB), and stores uploaded files from `/api/web/upload` under `<home>/media/inbound/web/`. */
 export async function saveWebUpload(
@@ -198,9 +201,16 @@ export async function saveWebUpload(
 	userHome = homedir(),
 	options: { readTimeoutMs?: number | undefined } = {},
 ): Promise<WebUploadOutcome> {
-	const run = uploadQueue.then(() =>
-		saveWebUploadInner(request, homeDir, userHome, options.readTimeoutMs ?? UPLOAD_READ_TIMEOUT_MS),
-	);
+	// The 60 s read deadline starts only when the body read starts, so without a cap an upload queued behind a
+	// trickling head would wait indefinitely before its own clock even started.
+	if (uploadWaiting >= MAX_WAITING_UPLOADS) {
+		return { ok: false, status: 429, error: "upload_busy" };
+	}
+	uploadWaiting += 1;
+	const run = uploadQueue.then(() => {
+		uploadWaiting -= 1;
+		return saveWebUploadInner(request, homeDir, userHome, options.readTimeoutMs ?? UPLOAD_READ_TIMEOUT_MS);
+	});
 	// A refused upload must not break the chain for later ones.
 	uploadQueue = run.then(
 		() => undefined,
@@ -265,7 +275,10 @@ async function saveWebUploadInner(
 		if (error instanceof UploadRefusedError) {
 			return { ok: false, status: error.status, error: error.code };
 		}
-		return { ok: false, status: 400, error: "upload_failed" };
+		// A server-side fault (disk full, read-only root, reset body) is not the client's bad request: the
+		// error code stays `upload_failed` but the status says 5xx (507 while out of space).
+		const code = (error as NodeJS.ErrnoException | undefined)?.code;
+		return { ok: false, status: code === "ENOSPC" ? 507 : 500, error: "upload_failed" };
 	}
 }
 

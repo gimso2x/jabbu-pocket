@@ -7,6 +7,7 @@ import { assertRegularLedger, type ConfigGateOptions, collectGates } from "../op
 import type { HostLoadReader, StatfsReader } from "../ops/host-resources";
 import { type HostSessionsInfo, hostSessionsInfo } from "../ops/host-sessions";
 import { type DeliveryState, INBOUND_COUNT_SQL, type InboundState, type Store } from "../store/db";
+import { type LogHealth, logHealth } from "./log-health";
 
 export { renderStatusText } from "./status-render";
 
@@ -37,6 +38,8 @@ export interface StatusReport {
 	hostSessions?: HostSessionsInfo;
 	/** Active and blocked aliases of the `agy` account pool, when enabled. */
 	agyAccounts?: AgyAccountsStatus;
+	/** Live log file (`<home>/logs/jabbu.log`): path, size and writability; absent before the first daemon start. */
+	log?: LogHealth;
 }
 
 /** Unfinished work a restart drain waits for; the drain completes when all three are 0. */
@@ -177,6 +180,7 @@ export function readStatusFromDb(
 			openGates: gates.some((gate) => gate.name === "ledger_unreadable")
 				? gates
 				: [{ name: "ledger_unreadable", detail: `error=${reason.replace(/\s+/g, " ").slice(0, 120)}` }, ...gates],
+			log: logHealth(dirname(dbPath)),
 			...frozenField(dirname(dbPath)),
 		};
 	} finally {
@@ -189,6 +193,7 @@ export function readStatusFromDb(
 		...counts,
 		openGates: openGates(),
 		hostSessions: hostSessionsInfo(gateOptions.hostSessionCeiling),
+		log: logHealth(dirname(dbPath)),
 		...frozenField(dirname(dbPath)),
 	};
 }

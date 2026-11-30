@@ -380,6 +380,11 @@ async function relationTo(
 	return "diverged";
 }
 
+/** `gh pr list` of open PRs: 100 rows, since gh's default 30 drops the oldest open PRs first. */
+function prListArgs(repo: string, filter: string[]): string[] {
+	return ["pr", "list", "--repo", repo, ...filter, "--state", "open", "--limit", "100", "--json", PR_FIELDS];
+}
+
 /**
  * Which PR the publish continues (설계 3-7): ① `externalPr.prNumber` (open, the login's own), ② the login's open PRs
  * on `base` whose head is related to the lane commit either way (two or more: none is picked, the owner names one),
@@ -413,11 +418,7 @@ export async function planPr(
 		}
 		picked = open;
 	} else {
-		const mine = await ghJson(
-			tools,
-			["pr", "list", "--repo", pr.repo, "--author", target.login, "--state", "open", "--json", PR_FIELDS],
-			run,
-		);
+		const mine = await ghJson(tools, prListArgs(pr.repo, ["--author", target.login]), run);
 		if (!mine.ok) return mine;
 		const candidates: OpenPr[] = [];
 		for (const open of Array.isArray(mine.value) ? mine.value.map(openPrOf) : []) {
@@ -437,11 +438,7 @@ export async function planPr(
 		if (picked === undefined) {
 			known = undefined;
 			// `--head` filters by branch name only: a PR from somebody else's fork with the same branch name is not ours.
-			const byBranch = await ghJson(
-				tools,
-				["pr", "list", "--repo", pr.repo, "--head", pr.branch, "--state", "open", "--json", PR_FIELDS],
-				run,
-			);
+			const byBranch = await ghJson(tools, prListArgs(pr.repo, ["--head", pr.branch]), run);
 			if (!byBranch.ok) return byBranch;
 			picked = (Array.isArray(byBranch.value) ? byBranch.value.map(openPrOf) : []).find(own);
 		}
