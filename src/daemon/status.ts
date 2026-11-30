@@ -72,14 +72,7 @@ export function summarizeMonitors(rows: MonitorRow[]): MonitorsStatus {
 	return { count: rows.length, next: next === null ? null : { name: next.name, at: new Date(next.at).toISOString() } };
 }
 
-const emptyInbound = (): StatusReport["inbound"] => ({
-	pending: 0,
-	dispatched: 0,
-	answered: 0,
-	failed_notified: 0,
-	discarded: 0,
-	uncertain: 0,
-});
+const emptyInbound = () => ({ pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 });
 
 function ledgerFrom(counts: Partial<Record<DeliveryState, number>>): StatusReport["ledger"] {
 	return {
