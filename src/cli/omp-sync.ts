@@ -22,6 +22,7 @@ import { withSkillLock } from "../review/skill-io";
 import { backupSkillRevision, SKILL_REVISIONS_DIR } from "../review/skills";
 import { lstatOrUndefined, mirror, readLink, remove, SKIPPED_NAME } from "./omp-sync-mirror";
 import { attachPartialSyncResult, printPartialSyncResult, type SyncContext, type SyncResult } from "./omp-sync-partial";
+import { skillTreesDiffer } from "./omp-sync-trees";
 
 /** `<home>/omp/last-sync`: when `omp sync` last ran. */
 export const lastSyncPath = (homeDir: string): string => join(homeDir, "omp", "last-sync");
@@ -155,10 +156,11 @@ function mirrorSkill(src: string, dst: string, rel: string, ctx: SyncContext, sn
 }
 
 /**
- * `managed-skills/`: a skill only the owner has is copied; one both have is replaced when the owner's SKILL.md differs
- * and is newer (`init`: whenever the trees differ); one only the profile has (the bot made it) stays. An overwrite
- * first snapshots the profile copy, and a differing but older source SKILL.md warns instead of silently diverging;
- * symlinked or non-directory entries are skipped with a warning instead of being mirrored into the profile.
+ * `managed-skills/`: a skill only the owner has is copied; one both have is replaced when the skill trees differ
+ * and the owner's SKILL.md is not older (`init`: whenever the trees differ); one only the profile has (the bot made
+ * it) stays. An overwrite first snapshots the profile copy, and a differing but older source SKILL.md warns instead
+ * of silently diverging; symlinked or non-directory entries are skipped with a warning instead of being mirrored
+ * into the profile.
  */
 function syncManagedSkills(source: string, target: string, init: boolean, ctx: SyncContext): void {
 	const srcRoot = join(source, "managed-skills");
@@ -199,7 +201,9 @@ function syncManagedSkills(source: string, target: string, init: boolean, ctx: S
 			const dstSkill = join(dst, "SKILL.md");
 			differ = sha256(srcSkill) !== sha256(dstSkill);
 			newer = mtimeOf(srcSkill) > mtimeOf(dstSkill);
-			if (init || (differ && newer)) mirrorSkill(src, dst, rel, ctx, differ);
+			// Mirror on any tree difference -- a changed companion file, not just SKILL.md -- but a differing
+			// but older SKILL.md keeps the whole skill: warn below instead of overwriting.
+			if (skillTreesDiffer(src, dst) && (init || !differ || newer)) mirrorSkill(src, dst, rel, ctx, differ);
 		};
 		if (ctx.dryRun) run();
 		else withSkillLock(dst, run);
