@@ -588,6 +588,26 @@ test("RpcOmpDriver.abortAndClearQueue sends abort_and_restore_queue (not a plain
 	}
 });
 
+test("a bare FakeOmpPeer answers the discovery commands like real omp", async () => {
+	const { driver } = await startPeerDriver();
+	try {
+		expect(await driver.availableModels()).toEqual(["fake/alpha", "fake/beta"]);
+		expect(await driver.thinkingLevels()).toEqual(["off", "low", "medium", "high"]);
+		expect(await driver.availableCommands()).toEqual([
+			{ name: "super", source: "extension", description: "Run the super workflow" },
+			{ name: "super-graph", source: "extension", description: "Run the super-graph workflow" },
+			{ name: "super-plan", source: "extension", description: "Run the super-plan workflow" },
+			{ name: "super-loop", source: "extension", description: "Run the super-loop workflow" },
+			{ name: "super-run", source: "extension", description: "Run the super-run workflow" },
+			{ name: "super-research", source: "extension", description: "Run the super-research workflow" },
+		]);
+		const state = await driver.state();
+		expect([state.model, state.thinking]).toEqual(["fake/alpha", "medium"]);
+	} finally {
+		await driver.stop();
+	}
+});
+
 test("RpcOmpDriver.state() moves contextUsage into context and never makes up a 0", async () => {
 	const peer = new FakeOmpPeer();
 	let extra: Record<string, unknown> = {};
