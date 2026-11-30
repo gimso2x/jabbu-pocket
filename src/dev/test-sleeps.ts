@@ -4,8 +4,11 @@ export type SleepHit = { file: string; line: number; text: string };
 const SLEEP_OK = /\/\/\s*sleep-ok:\s*\S/;
 const NUM = String.raw`(?:0[xX][\da-fA-F_]+|\d[\d_]*(?:\.[\d_]+)?|\.\d[\d_]*)`;
 const BUN_SLEEP = new RegExp(String.raw`\bBun\.sleep(?:Sync)?\s*\(\s*(${NUM})\s*[,)]`, "g");
-const SET_TIMEOUT = new RegExp(String.raw`\b(?:setTimeout|setInterval)\s*\([\s\S]*,\s*(${NUM})\s*\)`);
+const SET_TIMEOUT = new RegExp(String.raw`\b(?:setTimeout|setInterval)\s*\([\s\S]*,\s*(${NUM})\s*[,)]`);
 const nonZero = (s?: string) => ((n: number) => Number.isFinite(n) && n !== 0)(Number(s?.replaceAll("_", "")));
+/** 주석과 문자열 내용: `)`가 주석·문자열 안에 있으면 호출을 닫은 것으로 세지 않고, 지연 뒤의 주석도 가리지 않는다. */
+const NON_CODE = /'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
+const codeOnly = (s: string): string => s.replace(NON_CODE, "");
 const hasSleep = (l: string) =>
 	[...l.matchAll(BUN_SLEEP)].some((m) => nonZero(m[1])) || nonZero(SET_TIMEOUT.exec(l)?.[1]);
 
@@ -23,9 +26,10 @@ export function unjustifiedSleeps(diff: string): SleepHit[] {
 			const text = raw.slice(1);
 			if (target && !SLEEP_OK.test(text) && !SLEEP_OK.test(prev)) span = span === "" ? text : `${span}\n${text}`;
 			else span = "";
-			if (target && span !== "" && hasSleep(span))
+			const code = codeOnly(span);
+			if (target && span !== "" && hasSleep(code))
 				hits.push({ file, line: line - span.split("\n").length + 1, text: span.split("\n")[0] ?? "" });
-			if (target && span !== "" && (hasSleep(span) || span.split("(").length === span.split(")").length)) span = "";
+			if (target && span !== "" && (hasSleep(code) || code.split("(").length === code.split(")").length)) span = "";
 			[prev, line] = [text, line + 1];
 		} else if (!raw.startsWith("-") || raw.startsWith("---")) {
 			if (raw.startsWith(" ") || raw === "") line++;

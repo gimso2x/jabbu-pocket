@@ -72,6 +72,39 @@ describe("readCi verdicts", () => {
 		expect((await readCi(api, REPO, SHA, { required: ["test"] })).verdict).toBe("success");
 	});
 
+	test("r31 F1: a required matrix job is met by its legs", async () => {
+		const legs = apiOf([
+			run(1, "test (ubuntu-latest)", "success"),
+			run(2, "test (windows-latest)", "success"),
+			run(3, "lint", "success"),
+		]);
+		expect((await readCi(legs, REPO, SHA, { required: ["test", "lint"] })).verdict).toBe("success");
+	});
+
+	test("r31 F1: one failing matrix leg fails the verdict and names the leg", async () => {
+		const legs = apiOf([run(1, "test (ubuntu-latest)", "success"), run(2, "test (windows-latest)", "failure")]);
+		const read = await readCi(legs, REPO, SHA, { required: ["test"] });
+		expect(read.verdict).toBe("failure");
+		expect(read.failed).toEqual([
+			{ name: "test (windows-latest)", conclusion: "failure", url: `https://github.com/${REPO}/actions/runs/2` },
+		]);
+	});
+
+	test("r31 F1: one pending matrix leg keeps the verdict pending", async () => {
+		const legs = apiOf([run(1, "test (ubuntu-latest)", "success"), run(2, "test (windows-latest)", null)]);
+		expect((await readCi(legs, REPO, SHA, { required: ["test"] })).verdict).toBe("pending");
+	});
+
+	test("r31 F1: a name that merely starts with the required name does not count", async () => {
+		const api = apiOf([run(1, "test-unit", "success")]);
+		expect((await readCi(api, REPO, SHA, { required: ["test"] })).verdict).toBe("pending");
+	});
+
+	test("r31 F1: a run literally named `test (unit)` also satisfies `test` (fail-closed edge: it must pass too)", async () => {
+		const api = apiOf([run(1, "test (unit)", "success")]);
+		expect((await readCi(api, REPO, SHA, { required: ["test"] })).verdict).toBe("success");
+	});
+
 	test("runs of another head_sha are strangers and do not count", async () => {
 		const api = apiOf([run(1, "test", "success", { head_sha: OTHER }), run(2, "test", "failure", { head_sha: OTHER })]);
 		expect((await readCi(api, REPO, SHA)).verdict).toBe("none");

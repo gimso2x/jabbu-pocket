@@ -5,8 +5,8 @@
 
 export type ProviderLimitScope = "quota" | "rate_limited";
 
-const HTTP_402 =
-	/(?:^|[[(])402(?=\s*(?:$|[\]):,-]|payment|billing|credit|insufficient|quota|error))|(?<![#\d.])\b(?:http(?:\/\d(?:\.\d)?)?|status(?:[\s_-]?code)?|error[\s_-]?code|code)["']?\s*[:=\s(]\s*402\b|\b402\s+(?:payment[\s_-]?required|insufficient|credit|billing)\b/i;
+export const HTTP_402 =
+	/(?:^|[[(])402(?=\s*(?:$|[\]):,-]|payment|billing|credit|insufficient|quota|error))|(?<![#\d.])\b(?:http(?:\/\d(?:\.\d)?)?|status(?:[\s_-]?code)?|error[\s_-]?code|code)["']?(?:\s+|\s*[:=(]\s*)402\b|\b402\s+(?:payment[\s_-]?required|insufficient|credit|billing)\b/i;
 
 const BILLING_WORDING =
 	/insufficient[\s_-]?quota|insufficient\s+(?:balance|credits?)|credits?\s+exhausted|credit\s+balance|no\s+credits?\s+remaining|payment[\s_-]?required/i;
@@ -33,20 +33,20 @@ export const TOOL_HISTORY_REJECTED =
 	/no\s+tool\s+output\s+found\s+for\s+(?:function|tool)\s+call|tool_call_ids?[^.\n]{0,60}(?:response|respond)|tool_use(?:_id)?[^.\n]{0,60}tool_result|tool_result[^.\n]{0,60}tool_use(?:_id)?/i;
 
 export const SERVER_UNAVAILABLE =
-	/(?:^|[[(])(?:500|529)(?=\s*(?:$|[\]):,-]|internal|server|overloaded|error|service))|(?<![#\d.])\b(?:http(?:\/\d(?:\.\d)?)?|status(?:[\s_-]?code)?|error[\s_-]?code|code)["']?\s*[:=\s(]\s*(?:500|529)\b|\b(?:500|529)\s+(?:internal[\s_-]?server|server[\s_-]?error|overloaded(?:_error)?)\b|internal[\s_-]?server[\s_-]?error|server_error|overloaded(?:_error)?|deadline[\s_-]?exceeded/i;
+	/(?:^|[[(])(?:500|529)(?=\s*(?:$|[\]):,-]|internal|server|overloaded|error|service))|(?<![#\d.])\b(?:http(?:\/\d(?:\.\d)?)?|status(?:[\s_-]?code)?|error[\s_-]?code|code)["']?(?:\s+|\s*[:=(]\s*)(?:500|529)\b|\b(?:500|529)\s+(?:internal[\s_-]?server|server[\s_-]?error|overloaded(?:_error)?)\b|internal[\s_-]?server[\s_-]?error|server_error|overloaded(?:_error)?|deadline[\s_-]?exceeded/i;
 
 const AUTH_PHRASE = /^(?:unauthorized|forbidden)\.?$/i;
-const AUTH_CONTEXTUAL_PHRASE =
-	/(?:^|(?:request|api|http|auth|provider|status|error|failed|response|401|403)(?:\s+(?:failed|returned|with|status|code))?\s*[:=-]?\s*)(?:unauthorized|forbidden)\b/i;
-const AUTH_CODE_NUMBER =
-	/(?:^|[[(])(?:401|403)(?=\s*(?:$|[\]):,-]|unauthorized|forbidden|invalid|unauthenticated|authentication|permission|access|error|bad))|(?<![#\d.])\b(?:http(?:\/\d(?:\.\d)?)?|status(?:[\s_-]?code)?|error[\s_-]?code|code)["']?\s*[:=\s(]\s*(?:401|403)\b|\b(?:401|403)\s+(?:unauthorized|forbidden|unauthenticated|invalid[\s_-]?api[\s_-]?key|access[\s_-]?denied|permission[\s_-]?denied|bad[\s_-]?credentials)\b/i;
+export const AUTH_CONTEXTUAL_PHRASE =
+	/(?:^|(?:request|api|http|auth|provider|status|error|failed|response|401|403)(?:\s+(?:failed|returned|with|status|code))?\s*(?:[:=-]\s*)?)(?:unauthorized|forbidden)\b/i;
+export const AUTH_CODE_NUMBER =
+	/(?:^|[[(])(?:401|403)(?=\s*(?:$|[\]):,-]|unauthorized|forbidden|invalid|unauthenticated|authentication|permission|access|error|bad))|(?<![#\d.])\b(?:http(?:\/\d(?:\.\d)?)?|status(?:[\s_-]?code)?|error[\s_-]?code|code)["']?(?:\s+|\s*[:=(]\s*)(?:401|403)\b|\b(?:401|403)\s+(?:unauthorized|forbidden|unauthenticated|invalid[\s_-]?api[\s_-]?key|access[\s_-]?denied|permission[\s_-]?denied|bad[\s_-]?credentials)\b/i;
 const AUTH_WORDING =
 	/invalid[\s_-]?api[\s_-]?key|incorrect\s+api\s+key|api\s+key\s+not\s+valid|expired\s+api\s+key|authentication(?:[\s_-]?error|\s+failed|\s+required)|permission[\s_-]?(?:denied|error)|access[\s_-]?denied|invalid[\s_-]?grant|refresh\s+token\s+expired|unauthenticated/i;
 
 const RESET_AT_PATTERN =
 	/resets?\s+at\s+(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?|\d{1,2}:\d{2}(?::\d{2})?)/i;
 const DURATION_EXPR =
-	"(\\d{1,6}(?:\\.\\d{1,6})?\\s*(?:ms|s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)(?:(?:\\s*,?\\s*and\\s+|\\s*)\\d{1,6}(?:\\.\\d{1,6})?\\s*(?:ms|s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)){0,3})";
+	"(\\d{1,6}(?:\\.\\d{1,6})?\\s*(?:ms|s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)(?:(?:\\s*(?:,\\s*)?and\\s+|\\s*)\\d{1,6}(?:\\.\\d{1,6})?\\s*(?:ms|s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)){0,3})";
 const RESET_IN_PATTERN = new RegExp(`resets?\\s+in\\s+${DURATION_EXPR}`, "i");
 const RETRY_IN_PATTERN = new RegExp(`\\b(?:retry(?:\\s+again)?|try\\s+again)\\s+(?:in|after)\\s+${DURATION_EXPR}`, "i");
 

@@ -17,6 +17,8 @@ export interface LoggerOptions {
 	maxLineBytes?: number;
 	/** Levels below this floor are not written (default `info`); `debug` exists for a failing turn. */
 	minLevel?: LogLevel;
+	/** Ambient fields merged into every line (explicit fields win); a throwing provider contributes nothing. */
+	context?: () => LogFields | undefined;
 }
 
 export interface Logger {
@@ -65,8 +67,14 @@ export function createLogger(options: LoggerOptions): Logger {
 		const ts = new Date(options.clock.now()).toISOString();
 		let line: string;
 		try {
+			let ambient: LogFields = {};
+			try {
+				ambient = options.context?.() ?? {};
+			} catch {
+				// a throwing provider contributes nothing instead of losing the event
+			}
 			const parts = [`ts=${ts}`, `level=${level}`, `event=${formatValue(masked(event))}`];
-			for (const [key, value] of Object.entries(fields)) {
+			for (const [key, value] of Object.entries({ ...ambient, ...fields })) {
 				if (value === undefined) continue;
 				parts.push(`${formatKey(key)}=${formatValue(masked(value))}`);
 			}

@@ -677,6 +677,6 @@ export function deliverySources(
 			}
 			return store.failDelivery(deliveryId, error).state === "expired";
 		},
-		defer: (deliveryId, error, retry) => void store.deferDelivery(deliveryId, error, retry),
+		defer: (deliveryId, error, retry) => store.deferDelivery(deliveryId, error, retry).state === "expired",
 	});
 }

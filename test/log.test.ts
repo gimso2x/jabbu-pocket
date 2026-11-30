@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writ
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { errorFields } from "../src/channel/text";
+import { ambientOpRef, auditContext } from "../src/dispatch/audit";
 import { createLogger, parseLogLevel } from "../src/log";
 import { createAggregatingLogger, noiseKey, startServiceAlive } from "../src/ops/log-hygiene";
 import { openLogSink, rotatingFileSink } from "../src/ops/logfile";
@@ -73,6 +74,45 @@ describe("logger", () => {
 		verbose.debug("turn_detail", { tool: "read" });
 		expect(lines).toHaveLength(3);
 		expect(lines[2]).toContain("event=turn_detail");
+	});
+
+	test("ambient context fields join the line; explicit fields win; a throwing provider loses nothing", () => {
+		const lines: string[] = [];
+		const log = createLogger({
+			sink: (l) => lines.push(l),
+			clock,
+			redact,
+			context: () => ({ opRef: "op-1", origin: "dm:U1" }),
+		});
+		log.info("tool_failed", { error: "boom" });
+		log.info("tool_failed", { opRef: "op-9" });
+		expect(lines[0]).toContain("event=tool_failed");
+		expect(lines[0]).toContain("opRef=op-1");
+		expect(lines[0]).toContain("origin=dm:U1");
+		expect(lines[1]).toContain("opRef=op-9");
+		const throwing = createLogger({
+			sink: (l) => lines.push(l),
+			clock,
+			redact,
+			context: () => {
+				throw new Error("nope");
+			},
+		});
+		throwing.info("still_here", { ok: true });
+		expect(lines[2]).toContain("event=still_here");
+	});
+
+	test("ambientOpRef reads the turn from auditContext, and nothing outside a turn", () => {
+		const lines: string[] = [];
+		const log = createLogger({ sink: (l) => lines.push(l), clock, redact, context: ambientOpRef });
+		auditContext.run({ origin: "dm:U1", turn: "op-42" }, () => {
+			log.error("dispatch_pending_failed", { error: "boom" });
+		});
+		log.error("outside_turn", { error: "boom" });
+		expect(lines[0]).toContain("event=dispatch_pending_failed");
+		expect(lines[0]).toContain("opRef=op-42");
+		expect(lines[1]).toContain("event=outside_turn");
+		expect(lines[1]).not.toContain("opRef");
 	});
 
 	test("an unstringifiable field degrades to a marker instead of dropping the event", () => {

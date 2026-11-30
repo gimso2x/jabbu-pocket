@@ -1,4 +1,4 @@
-import { readdirSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isOffsiteDir, OFFSITE_SSH } from "../config";
 import { dispatchEnv, type ProcessRunner, realProcessRunner } from "../dispatch/omp";
@@ -81,8 +81,9 @@ function newest(names: string[], pattern: RegExp): string | undefined {
  * Copies the newest local db snapshot and bundle to `<ssh>:<remoteDir>`. Each file goes to `<name>.part`, is hashed
  * on the remote with `sha256sum`, and is renamed to its final name only when that hash equals the local one (the
  * backup stamp's for the stamped file, a fresh hash otherwise). The retention pass then touches only names matching
- * the strict daily patterns. The local `offsite.ok` stamp is written last and atomically, so it never claims a copy
- * that was not verified. Throws `OffsiteError`; a failed run leaves the previous stamp untouched.
+ * the strict daily patterns. The local `offsite.ok` stamp is written last and atomically, so it never claims a copy that was not verified — and its `ts=` dates the content the remote holds (the local stamp's `ts`, or the db file's mtime), not the copy run.
+ * A no-op re-check therefore cannot keep `offsite_age` closed while the copy goes stale.
+ * Throws `OffsiteError`; a failed run leaves the previous stamp untouched.
  */
 export async function runOffsite(options: OffsiteOptions): Promise<OffsiteResult> {
 	const { homeDir, target } = options;
@@ -198,12 +199,16 @@ export async function runOffsite(options: OffsiteOptions): Promise<OffsiteResult
 	}
 
 	const [db, bundle] = results;
-	const now = options.now ?? new Date();
+	// The stamp dates the content the remote holds, not the copy run: a no-op re-check (`present`) must not refresh `offsite_age` while the offsite copy goes stale.
+	// The local stamp's `ts` is the content's age when it names the copied db; otherwise the db file's mtime is. `options.now` is only the last-resort fallback.
+	let contentTs: Date | undefined;
+	if (stamp !== undefined && stamp.file === db?.name) contentTs = stamp.ts;
+	else if (db !== undefined) contentTs = statSync(join(backupsDir, db.name), { throwIfNoEntry: false })?.mtime;
 	let stampPath: string;
 	try {
 		stampPath = writeStampAtomic(
 			backupsDir,
-			`ts=${now.toISOString()} file=${db?.name} sha256=${db?.sha256}${
+			`ts=${(contentTs ?? options.now ?? new Date()).toISOString()} file=${db?.name} sha256=${db?.sha256}${
 				bundle === undefined ? "" : ` bundle=${bundle.name} bundle_sha256=${bundle.sha256}`
 			} ssh=${target.ssh} dir=${target.remoteDir}\n`,
 			OFFSITE_STAMP_FILE,

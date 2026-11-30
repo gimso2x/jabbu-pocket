@@ -257,6 +257,8 @@ export function applyAgyToolUpdate(params: {
 /** Accumulates one prompt reply's token usage into the turn summary. */
 export function addAgyUsage(target: OmpTurnUsage, usage: OmpUsage | undefined): void {
 	if (usage === undefined) return;
+	// No numeric field means no model call (e.g. `usage: {}`): counting it inflates call counts and blocks quota-switch retries.
+	if (!Object.values(usage).some((value) => typeof value === "number")) return;
 	target.calls += 1;
 	target.input += usage.input ?? 0;
 	target.cacheRead += usage.cacheRead ?? 0;
