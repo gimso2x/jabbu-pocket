@@ -22,7 +22,12 @@ import {
 	type OnboardingState,
 	readState,
 } from "../src/onboarding/state";
-import { buildOnboardingTool, FINISH_TEXT_MAX_CHARS } from "../src/onboarding/tools";
+import {
+	buildOnboardingTool,
+	FINISH_TEXT_MAX_CHARS,
+	READS_MAX_CHARS,
+	TOOLS_MAX_ENTRIES,
+} from "../src/onboarding/tools";
 import { redact } from "../src/redact";
 import { ApprovalBroker, type ApprovalTimers } from "../src/safety/approval";
 import { answerDialog } from "../src/safety/choice";
@@ -111,6 +116,29 @@ describe("state machine", () => {
 		expect(stateOf().forced).toBeUndefined();
 		expect(readFileSync(notes, "utf8")).toMatch(/^## 온보딩 요약 \(\d{4}-\d{2}-\d{2}\)\nPM, 주 3회 회의\n$/);
 		expect(JSON.parse(await call({ op: "view" }))).not.toHaveProperty("summary");
+	});
+
+	test("AC-1: a tool record refuses over-long reads and a 65th distinct tool; re-recording stays allowed", async () => {
+		await call({ op: "start" });
+		says("예");
+		await call({ op: "consent", reply: "yes", message: "예" });
+		const running = raw();
+		await refused(
+			{ op: "tool", name: "t", reply: "allowed", reads: "가".repeat(READS_MAX_CHARS + 1), message: "예" },
+			running,
+		);
+		for (let i = 0; i < TOOLS_MAX_ENTRIES; i++) {
+			says("예");
+			await call({ op: "tool", name: `tool-${i}`, reply: "allowed", reads: "읽기", message: "예" });
+		}
+		expect(Object.keys(stateOf().tools)).toHaveLength(TOOLS_MAX_ENTRIES);
+		says("예");
+		await refused({ op: "tool", name: "tool-64", reply: "allowed", reads: "읽기", message: "예" });
+		// re-recording an existing name is still allowed
+		says("예");
+		await call({ op: "tool", name: "tool-0", reply: "declined", reads: "바뀜", message: "예" });
+		expect(stateOf().tools["tool-0"]).toMatchObject({ answer: "declined", reads: "바뀜" });
+		expect(Object.keys(stateOf().tools)).toHaveLength(TOOLS_MAX_ENTRIES);
 	});
 
 	test("AC-1: consent no → done; start without reopen and finish are refused", async () => {

@@ -36,6 +36,10 @@ export interface OnboardingToolDeps {
 }
 
 export const FINISH_TEXT_MAX_CHARS = 2000;
+/** The longest `reads` text a tool record may carry (mirrors the `finish` text cap). */
+export const READS_MAX_CHARS = 500;
+/** The most distinct tools a run may record; re-recording an existing name stays allowed. */
+export const TOOLS_MAX_ENTRIES = 64;
 /** How many of the owner's latest messages can carry the words that reopen a finished or already-noted bot. */
 const REOPEN_WINDOW = 20;
 const TOOL_NAME = /^[A-Za-z0-9._-]{1,64}$/;
@@ -148,6 +152,12 @@ function tool(deps: OnboardingToolDeps, params: Record<string, unknown>): string
 	const reply = params.reply;
 	if (reply !== "allowed" && reply !== "declined") throw new OnboardingError('reply must be "allowed" or "declined"');
 	const reads = stringParam(params, "reads") ?? "";
+	if (reads.length > READS_MAX_CHARS) {
+		throw new OnboardingError(`tool: reads는 ${READS_MAX_CHARS}자 이하여야 한다(${reads.length}자)`);
+	}
+	if (state.tools[name] === undefined && Object.keys(state.tools).length >= TOOLS_MAX_ENTRIES) {
+		throw new OnboardingError(`tool: 도구는 ${TOOLS_MAX_ENTRIES}개까지만 기록한다`);
+	}
 	const message = requireOwnerWords(deps, state, params);
 	writeState(deps.store, { ...state, tools: { ...state.tools, [name]: { answer: reply, reads, message } } });
 	return `${name}: ${reply}`;
