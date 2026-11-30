@@ -272,6 +272,40 @@ describe("state machine", () => {
 		expect(stateOf().phase).toBe("done");
 	});
 
+	test("AC-8: --reset waits out a held write lock instead of failing as cannot be opened", async () => {
+		// A second process holds the write lock for 500 ms; the reset must wait it out (busy_timeout) and succeed.
+		const helper = join(dir, "hold-lock.ts");
+		writeFileSync(
+			helper,
+			[
+				`import { Database } from "bun:sqlite";`,
+				`const db = new Database(process.argv[2] as string);`,
+				`db.run("BEGIN IMMEDIATE");`,
+				`console.log("locked");`,
+				`setTimeout(() => { db.run("COMMIT"); db.close(); }, 500); // sleep-ok: the lock must be held while the reset runs, then released`,
+				``,
+			].join("\n"),
+		);
+		const holder = Bun.spawn(["bun", helper, join(dir, "jabbu.db")], { stdout: "pipe", stderr: "pipe" });
+		const stdout = holder.stdout;
+		if (!(stdout instanceof ReadableStream)) throw new Error("holder stdout is not piped");
+		const reader = stdout.getReader();
+		let seen = "";
+		try {
+			while (!seen.includes("locked")) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				seen += new TextDecoder().decode(value);
+			}
+			expect(seen).toContain("locked");
+			expect(onboardingCommand(["--reset"], dir)).toBe(0);
+		} finally {
+			reader.releaseLock();
+			await holder.exited;
+		}
+		expect(readState(store)).toMatchObject({ ok: true, state: { phase: "new", forced: true } });
+	});
+
 	test("AC-8: --reset repairs an unreadable cursor; extra arguments are a usage error", () => {
 		store.setCursor(ONBOARDING_CURSOR, "{not json");
 		expect(onboardingCommand([], dir)).toBe(0);
