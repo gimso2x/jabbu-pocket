@@ -70,6 +70,7 @@ export interface ColdCacheInfo {
 	prefixTokens: number;
 	idleMs: number; // time since the baseline call
 	estimatedCost?: number; // dollars to rewrite the prefix at the last known cache write price; absent when unknown
+	sessionBytes?: number; // a rotation forced by the session file's size (`SESSION_ROTATE_MAX_BYTES`)
 }
 
 /**
@@ -212,6 +213,8 @@ export interface MailboxDeps {
 	coldResumeRotateTokens?: () => number;
 	/** A conversation turn started a new session at resume (cold cache, `shouldRotateOnColdResume`); once per rotation. */
 	onColdResumeRotated?: (info: ColdCacheInfo) => void;
+	/** A lane's session file reached `SESSION_ROTATE_MAX_BYTES` (lanes never rotate); once per session file per process. */
+	onLargeLaneSession?: (info: { originKey: string; threadRef: string; sessionBytes: number }) => void;
 	/** True while a restart drain runs: messages are recorded `pending` only — no new turn, no steer, no command. */
 	isDraining?: () => boolean;
 	/** True while held (paused lane): pending rows wait until resumed (`!` commands still run). */
@@ -413,9 +416,8 @@ export interface ActiveTurn {
 	peer: TurnPeer | undefined;
 	startedAt: number;
 	/**
-	 * Priced cost of this turn's own assistant calls so far. The turn ceiling judges
-	 * `costUsd + subAgentUsd + mainModelUsageUsd`; the daily ledger falls back to this own-session total alone, so the
-	 * sub-agent part is counted once (from files).
+	 * Priced cost of this turn's own assistant calls so far. The turn ceiling judges `costUsd + subAgentUsd +
+	 * mainModelUsageUsd`; the daily ledger falls back to this own-session total alone (sub-agent counted once, from files).
 	 */
 	costUsd: number;
 	/** Priced cost of the turn's sub-agent transcripts inside its window, re-read on messages and `task` ends. */
@@ -484,8 +486,7 @@ export interface ActiveTurn {
  * may already have created a new file in the dir.
  */
 export function sessionToResume(origin: OriginRow): string | undefined {
-	if (origin.sessionFile !== null) return origin.sessionFile;
-	return existsSync(origin.sessionDir) ? newestSessionFile(origin.sessionDir) : undefined;
+	return origin.sessionFile ?? (existsSync(origin.sessionDir) ? newestSessionFile(origin.sessionDir) : undefined);
 }
 
 /**
@@ -498,9 +499,8 @@ export async function openOriginSession(
 	origin: OriginRow,
 	expected: string | undefined,
 ): Promise<SessionOpenCheck> {
-	if (origin.sessionFile === null) {
-		await driver.openSession();
-	} else {
+	if (origin.sessionFile === null) await driver.openSession();
+	else {
 		const { cancelled } = await driver.switchSession(origin.sessionFile);
 		if (cancelled) throw new OmpDriverError("rpc_error", `switch_session cancelled: ${origin.sessionFile}`);
 	}

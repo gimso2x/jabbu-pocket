@@ -1,11 +1,11 @@
 # bun scripts/tla-covered.ts --record 가 쓴다. 이 파일들이 바뀌면 Mailbox.tla를 다시 본다.
 e02993244fd0545e0041048aec44ee00e5b79ae0  src/core/mailbox.ts
 21dc016be7ec0742134969b2507cebbf3e675bce  src/core/mailbox-active-turn.ts
-3f21e9d766a01e25b3d442d4343d0609b0523ef1  src/core/mailbox-types.ts
-dc51c2f43f8176973f02f2ea49381b052883eb85  src/core/mailbox-commands.ts
+bb85073330739fb6d6c62f345de98170b4eb9cd2  src/core/mailbox-types.ts
+f6eae2bf05d96cb5effd3cfdb9d92666319ae298  src/core/mailbox-commands.ts
 cee7532d0ab1e629000c2e93b21640c2edaf9b4e  src/core/mailbox-sending.ts
 e5dfee035bec5cf5d509868be8a58d684809e370  src/core/mailbox-park.ts
 aec2e7ecb3d10365e8fd2543f99a0f05537f8a38  src/store/transitions.ts
-4511dccb14a2042d5abfd730b2495555e1298963  src/store/db.ts
+f6fd2c4ab5b24320f72ae8e96f3d674243291b38  src/store/db.ts
 61ed83040a6ebce4a2ed29de15d9d9fb9e71ae9a  src/daemon/recovery.ts
 dfb652d1010b12b238be600cbc55df61faf1a90c  src/channel/pump.ts
