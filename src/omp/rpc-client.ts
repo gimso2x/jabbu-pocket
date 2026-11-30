@@ -27,6 +27,8 @@ const READY_TIMEOUT_MS = 30_000;
 const TERMINATION_GRACE_MS = 1_000;
 /** Bytes of the child's stderr kept for exit reports. */
 const STDERR_TAIL_BYTES = 64 * 1024;
+// A kept tail can start mid-pair; the orphaned low half at the window edge goes.
+const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
 
 const COMPLETED_TOOL_CALLS_MAX = 100;
 
@@ -71,10 +73,8 @@ export interface PromptResultFrame {
 	id?: string;
 	status: "completed" | "aborted" | "error";
 	error?: { message: string };
-	/**
-	 * omp's settle predicate when the agent yielded: `false` means background work (a job, a queued message) may still
-	 * open runs of its own, and `session_settled` follows once it drains.
-	 */
+	/** omp's settle predicate when the agent yielded: `false` means background work (a job, a queued message) may
+	 * still open runs of its own, and `session_settled` follows once it drains. */
 	sessionSettled?: boolean;
 }
 
@@ -159,7 +159,7 @@ export function spawnProcessGroup(argv: string[], options: RpcSpawnOptions): Rpc
 		const decoder = new TextDecoder();
 		try {
 			for await (const chunk of child.stderr) {
-				tail = (tail + decoder.decode(chunk, { stream: true })).slice(-STDERR_TAIL_BYTES);
+				tail = (tail + decoder.decode(chunk, { stream: true })).slice(-STDERR_TAIL_BYTES).replace(CUT_LOW_HALF, "");
 			}
 		} catch {
 			// stderr closes with the child
@@ -427,7 +427,7 @@ export class OmpRpcClient {
 
 	#onExit(child: RpcChild, code: number | null): void {
 		this.#ready?.reject(new Error(`omp exited (code ${code}) before ready: ${child.stderr()}`));
-		const message = `omp exited (code ${code}): ${child.stderr().slice(-2_000)}`;
+		const message = `omp exited (code ${code}): ${child.stderr().slice(-2_000).replace(CUT_LOW_HALF, "")}`;
 		this.#exitError = new OmpDriverError("not_started", message);
 		this.#rejectAll(new Error(message));
 		if (this.#stopping === undefined) {
