@@ -65,6 +65,8 @@ export const AGY_ROTATE_RATIO = 0.7;
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 60_000;
 const DEFAULT_CANCEL_TIMEOUT_MS = 5_000;
+/** Suggested default `promptTimeoutMs`: silence this long times a prompt out. Owner may tune. */
+const DEFAULT_PROMPT_TIMEOUT_MS = 30 * 60_000;
 const KILL_GRACE_MS = 2_000;
 const STOP_GRACE_MS = 5_000;
 // A kept stderr tail can start mid-pair; the orphaned low half at the window edge goes.
@@ -144,9 +146,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		return this.#client?.pid;
 	}
 
-	#now(): number {
-		return this.#options.now?.() ?? Date.now();
-	}
+	#now = (): number => this.#options.now?.() ?? Date.now();
 
 	async start(): Promise<void> {
 		if (this.#started) throw new OmpDriverError("already_started", "driver already started");
@@ -710,7 +710,8 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		this.#usageUpdatedThisTurn = false; // each session/prompt gets its own usage window
 		resetTurnText(turn);
 		turn.promptReplied = Promise.withResolvers<void>();
-		client.request("session/prompt", { sessionId: this.#sessionId, prompt }).then(
+		const timeoutMs = this.#options.promptTimeoutMs ?? DEFAULT_PROMPT_TIMEOUT_MS;
+		client.request("session/prompt", { sessionId: this.#sessionId, prompt }, timeoutMs).then(
 			(result) => this.#onPromptReply(client, turn, prompt, result, undefined),
 			(error: unknown) => this.#onPromptReply(client, turn, prompt, undefined, error),
 		);
@@ -759,6 +760,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		// Before the final: a prompt sent on it must already find the conversation dropped.
 		turn.usage.rotated = this.#rotateIfFull(turn.usage.calls);
 		this.#finish(turn, { opRef: turn.opRef, text: turn.text, ...end });
+		if (failure instanceof OmpDriverError && failure.code === "request_timeout") this.#retireChild();
 	}
 
 	/**

@@ -660,6 +660,69 @@ test("a resumed session is reused without session/new; one agy cannot read falls
 	await third.stop();
 });
 
+test("a silent prompt times out as request_timeout and retires the wedged child (r34 F1)", async () => {
+	const harness = makeHarness();
+	const driver = new AgyOmpDriver({
+		agyExecutable: join(harness.root, "bin", "agy"),
+		cwd: join(harness.root, "workspace"),
+		sessionDir: harness.sessionDir,
+		env: { FAKE_AGY_LOG: harness.logFile },
+		baseEnv: { HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+		startupTimeoutMs: 10_000,
+		promptTimeoutMs: 300,
+	});
+	try {
+		await driver.start();
+		const done = nextFinal(driver);
+		await driver.prompt("@hold");
+		const final = await done;
+		expect(final).toMatchObject({ status: "error" });
+		expect(final.error).toContain("no reply in 300ms");
+		expect(driver.pid).toBeUndefined();
+		expect(spawns(harness)).toHaveLength(1);
+		// The next prompt starts a new child on the same session and completes.
+		const second = nextFinal(driver);
+		await driver.prompt("after");
+		expect(await second).toMatchObject({ status: "completed", text: "REPLY1:after" });
+		expect(spawns(harness)).toHaveLength(2);
+	} finally {
+		await driver.stop().catch(() => undefined);
+	}
+}, 30_000);
+
+test("a chatty prompt is not timed out while updates keep arriving (r34 F1)", async () => {
+	const harness = makeHarness();
+	const driver = new AgyOmpDriver({
+		agyExecutable: join(harness.root, "bin", "agy"),
+		cwd: join(harness.root, "workspace"),
+		sessionDir: harness.sessionDir,
+		env: { FAKE_AGY_LOG: harness.logFile },
+		baseEnv: { HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+		startupTimeoutMs: 10_000,
+		promptTimeoutMs: 300,
+	});
+	try {
+		await driver.start();
+		const done = nextFinal(driver);
+		let drips = 0;
+		const five = Promise.withResolvers<void>();
+		driver.onEvent((event) => {
+			if (event.type !== "message_update") return;
+			drips += 1;
+			if (drips >= 5) five.resolve();
+		});
+		await driver.prompt("@drip");
+		await five.promise;
+		process.kill(childPid(driver), "SIGUSR1");
+		const final = await done;
+		expect(final).toMatchObject({ status: "completed" });
+		expect(final.text).toContain("DRIP-DONE");
+		expect(driver.pid).not.toBeUndefined();
+	} finally {
+		await driver.stop().catch(() => undefined);
+	}
+}, 30_000);
+
 test("agy's quota retry notice cancels the turn and ends it as a 429 error; a half-written notice is never shown", async () => {
 	const harness = makeHarness();
 	const driver = harness.make();

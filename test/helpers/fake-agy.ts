@@ -23,6 +23,7 @@ import { createInterface } from "node:readline";
  *   and otherwise ignores the signal, so the prompt stays held: the SIGKILL wave must re-read the tree to reach
  *   a descendant spawned after the SIGTERM wave.
  * - "@holdmsg": emits a text chunk before waiting on SIGUSR1 / `session/cancel` (no tool call).
+ * - "@drip": a text chunk every 100 ms until `session/cancel` (replies `cancelled`) or SIGUSR1 (answers DRIP-DONE).
  * - "@holdtool": a tool call in_progress until SIGUSR1 (completes it, answers HELD-TOOL-DONE) or `session/cancel`.
  * - "@deaf": starts a grandchild that connects to the unix socket FAKE_AGY_GRAND_SOCK and stays, reports a tool call
  *   in_progress, and ignores cancel.
@@ -256,6 +257,23 @@ function prompt(id: unknown, text: string): void {
 	if (text.includes("@holdmsg")) {
 		held = { id, onSignal: () => finish("HELD-DONE"), onCancel: () => reply(id, "cancelled") };
 		update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "WAIT\n" } });
+		return;
+	}
+	if (text.includes("@drip")) {
+		const drip = setInterval(() => {
+			update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "drip\n" } });
+		}, 100); // sleep-ok: drip clock for the prompt-timeout test, not a wait
+		held = {
+			id,
+			onSignal: () => {
+				clearInterval(drip);
+				finish("DRIP-DONE");
+			},
+			onCancel: () => {
+				clearInterval(drip);
+				reply(id, "cancelled");
+			},
+		};
 		return;
 	}
 	if (text.includes("@hold")) {

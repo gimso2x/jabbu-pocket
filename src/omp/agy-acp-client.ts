@@ -128,6 +128,8 @@ interface Pending {
 	method: string;
 	resolve(result: Record<string, unknown>): void;
 	reject(error: unknown): void;
+	/** Re-arms the silence timer; a no-op when the request has none. */
+	reset?: () => void;
 }
 
 export class AgyAcpClient {
@@ -172,7 +174,7 @@ export class AgyAcpClient {
 		return this.#stderrTail;
 	}
 
-	/** Sends a request; resolves with its `result`, rejects with `rpc_error` on an error reply, exit or `timeoutMs`. */
+	/** Sends a request; resolves with its `result`, rejects with `rpc_error` on an error reply or exit, `request_timeout` after `timeoutMs` of silence (a notification restarts the timer). */
 	request(method: string, params: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>> {
 		if (this.#exited) return Promise.reject(new OmpDriverError("rpc_error", `agy acp is gone (${method})`));
 		const id = ++this.#nextId;
@@ -185,12 +187,14 @@ export class AgyAcpClient {
 				this.#pending.delete(id);
 				fn(value);
 			};
-		this.#pending.set(id, { method, resolve: settle(resolve), reject: settle(reject) });
-		if (timeoutMs !== undefined) {
-			timer = setTimeout(() => {
-				this.#pending.get(id)?.reject(new OmpDriverError("rpc_error", `agy acp ${method}: no reply in ${timeoutMs}ms`));
-			}, timeoutMs);
-		}
+		const timeoutError = new OmpDriverError("request_timeout", `agy acp ${method}: no reply in ${timeoutMs}ms`);
+		const reset = (): void => {
+			if (timeoutMs === undefined || timeoutMs <= 0) return;
+			clearTimeout(timer);
+			timer = setTimeout(() => this.#pending.get(id)?.reject(timeoutError), timeoutMs);
+		};
+		this.#pending.set(id, { method, resolve: settle(resolve), reject: settle(reject), reset });
+		reset();
 		try {
 			this.#write({ jsonrpc: "2.0", id, method, params });
 		} catch (error) {
@@ -206,9 +210,9 @@ export class AgyAcpClient {
 	/** Signals the child's whole process tree, a descendant that left the group included; a group already gone is fine. */
 	kill(signal: NodeJS.Signals = "SIGTERM"): void {
 		const fresh = captureTree(this.pid);
-		const members = new Map<number, ProcStat>();
-		for (const member of fresh.members) members.set(member.pid, member);
-		for (const member of this.#tree?.members ?? []) members.set(member.pid, member);
+		const members = new Map<number, ProcStat>(
+			[...fresh.members, ...(this.#tree?.members ?? [])].map((m) => [m.pid, m]),
+		);
 		this.#tree = { leaderPid: this.pid, members: [...members.values()] };
 		signalTree(this.#tree, signal);
 	}
@@ -246,6 +250,7 @@ export class AgyAcpClient {
 			return;
 		}
 		if (method !== undefined) {
+			for (const pending of this.#pending.values()) if (pending.method === "session/prompt") pending.reset?.();
 			this.#handlers.onNotification(method, params);
 			return;
 		}
@@ -353,11 +358,9 @@ const recordOf = (value: unknown): Record<string, unknown> | undefined => (isRec
  * `--dangerously-skip-permissions`, so a request that still comes (a subagent's) is meant to pass; `allow_always` is
  * never chosen, as agy would keep it as a lasting rule.
  */
-function permissionOutcome(params: Record<string, unknown>):
-	| { outcome: "selected"; optionId: string }
-	| {
-			outcome: "cancelled";
-	  } {
+function permissionOutcome(
+	params: Record<string, unknown>,
+): { outcome: "selected"; optionId: string } | { outcome: "cancelled" } {
 	const options = Array.isArray(params.options) ? params.options.filter(isRecord) : [];
 	const optionId = str(options.find((option) => option.kind === "allow_once")?.optionId);
 	return optionId === undefined ? { outcome: "cancelled" } : { outcome: "selected", optionId };
