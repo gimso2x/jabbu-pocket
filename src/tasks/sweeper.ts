@@ -232,6 +232,7 @@ export class TaskSweeper {
 		this.#sweepAgents.clear();
 		this.#sweepQuestions.clear();
 		const active = this.#deps.ledger.listActive();
+		const ordered = [...active.filter((row) => due.has(row.taskId)), ...active.filter((row) => !due.has(row.taskId))]; // due first
 		const keep = new Set([...active, ...this.#deps.ledger.listInReview()].map((row) => row.taskId));
 		this.#deps.checkRunner?.retain(keep);
 		this.#deps.remoteCheckRunner?.retain(keep);
@@ -244,7 +245,7 @@ export class TaskSweeper {
 				this.#deps.log.warn("task_sweep_failed", { task: row.taskId, error: String(error) });
 			}
 		}
-		for (const row of active) {
+		for (const row of ordered) {
 			judged.add(row.taskId);
 			if (await this.#remoteClock.waits(row, startedAt, due.has(row.taskId), () => this.#sweepAgent(row))) {
 				skippedRemote += 1;

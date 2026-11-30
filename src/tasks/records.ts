@@ -121,6 +121,7 @@ async function commitNow(
 /**
  * A remote task's records (its host's `recordsDir`) copied over `<recordsRepo>/docs/tasks/<id>` and committed there. The
  * remote copy is the original; a host that cannot be read skips this round (`skipped`), the local snapshot stays.
+ * A document gone from the host is removed from the local copy (a read that failed is not a missing document).
  */
 export async function mirrorRecords(
 	row: Pick<TaskRow, "taskId" | "docsDir">,
@@ -130,14 +131,17 @@ export async function mirrorRecords(
 ): Promise<RecordsCommit | { state: "skipped"; error: string }> {
 	const local = docsDirUnder(input.recordsRepo, row.taskId);
 	const texts: Array<[string, string]> = [];
+	const missing: string[] = [];
 	for (const name of TASK_DOC_NAMES) {
 		const read = await ops.readFile(`${row.docsDir}/${name}`);
 		if (!read.ok) return { state: "skipped", error: read.error };
 		if (read.value !== undefined) texts.push([name, read.value]);
+		else missing.push(name);
 	}
 	try {
 		mkdirSync(local, { recursive: true });
 		for (const [name, text] of texts) writeFileSync(join(local, name), text);
+		for (const name of missing) rmSync(join(local, name), { force: true });
 	} catch (error) {
 		return { state: "failed", error: error instanceof Error ? error.message : String(error) };
 	}

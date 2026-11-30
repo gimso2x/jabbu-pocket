@@ -1,5 +1,6 @@
 import { closeSync, existsSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
+import { messageOf, parseSessionLine } from "../omp/session-tail";
 import { CURRENT_REQUEST_MARKER } from "./types";
 
 /** One omp session file of an origin, as listed by `/resume-jabbu`. */
@@ -55,27 +56,20 @@ function describe(file: string): { id: string | undefined; preview: string } {
 	const lines = readHead(file).split("\n");
 	lines.pop(); // possibly cut off
 	for (const line of lines) {
-		let record: unknown;
-		try {
-			record = JSON.parse(line);
-		} catch {
-			continue;
-		}
-		if (typeof record !== "object" || record === null || !("type" in record)) continue;
+		const record = parseSessionLine(line);
+		if (record === undefined || !("type" in record)) continue;
 		if (record.type === "session" && "id" in record && typeof record.id === "string") id = record.id;
-		if (record.type === "message" && "message" in record) {
-			const message = record.message as { role?: unknown; content?: unknown } | null;
-			if (message?.role === "user") {
-				preview = requestOf(textOf(message.content)).replace(/\s+/g, " ").trim();
-				break;
-			}
+		const message = messageOf(record);
+		if (message?.role === "user") {
+			preview = requestOf(textOf(message.content)).replace(/\s+/g, " ").trim();
+			break;
 		}
 	}
 	if (preview.length > PREVIEW_CHARS) preview = `${preview.slice(0, PREVIEW_CHARS)}…`;
 	return { id, preview };
 }
 
-/** Every session file under `<originDir>/e<N>/`, newest first. */
+/** Every session file under `<originDir>/e<N>/`, newest first. A file or epoch dir that fails mid-scan (vanished, unreadable) is skipped, never a throw: one bad entry must not hide the rest. */
 export function listSavedSessions(originDir: string): SavedSession[] {
 	if (!existsSync(originDir)) return [];
 	const root = realpathSync(originDir);
@@ -84,22 +78,32 @@ export function listSavedSessions(originDir: string): SavedSession[] {
 		if (!/^e\d+$/.test(epochDir)) continue;
 		const dir = join(originDir, epochDir);
 		if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) continue;
-		for (const name of readdirSync(dir)) {
+		let names: string[];
+		try {
+			names = readdirSync(dir);
+		} catch {
+			continue;
+		}
+		for (const name of names) {
 			if (!name.endsWith(".jsonl")) continue;
 			const file = join(dir, name);
 			// Only a regular file of this origin: a FIFO would block the open, a directory or dangling link would throw,
 			// and a link out of the origin's root, or a hard link (realpath cannot tell), would list another origin's session.
-			const stat = statSync(file, { throwIfNoEntry: false });
-			if (stat?.isFile() !== true || stat.nlink > 1) continue;
-			if (!realpathSync(file).startsWith(`${root}${sep}`)) continue;
-			const { id, preview } = describe(file);
-			sessions.push({
-				file,
-				id: id ?? name.slice(0, -".jsonl".length),
-				epochDir,
-				modifiedAt: stat.mtimeMs,
-				preview,
-			});
+			try {
+				const stat = statSync(file, { throwIfNoEntry: false });
+				if (stat?.isFile() !== true || stat.nlink > 1) continue;
+				if (!realpathSync(file).startsWith(`${root}${sep}`)) continue;
+				const { id, preview } = describe(file);
+				sessions.push({
+					file,
+					id: id ?? name.slice(0, -".jsonl".length),
+					epochDir,
+					modifiedAt: stat.mtimeMs,
+					preview,
+				});
+			} catch {
+				// Unreadable or vanished mid-scan: skip this file.
+			}
 		}
 	}
 	return sessions.sort((a, b) => b.modifiedAt - a.modifiedAt);
