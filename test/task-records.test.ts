@@ -667,6 +667,37 @@ describe("recordsTicker: 실패한 커밋은 다음 스윕에 다시 시도한�
 		return { row, ticker, commits, logs, advance: (ms: number) => (now += ms) };
 	}
 
+	test("a row whose host was removed is skipped, never throwing out of the ticker (r35 F4)", async () => {
+		const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
+			timezone: "Asia/Seoul",
+			clock: { now: () => NOW },
+		});
+		const row = ledger.register({
+			title: "제거된 호스트",
+			risk: "L2",
+			originKey: "discord/ch/111111111111111111/t/222222222222222222",
+			threadRef: THREAD,
+			host: "wsl",
+			repo,
+			acceptance: acceptanceItems(["하나"]),
+			recordsRoot: recordsRepo,
+		});
+		const { git, commits } = fakeGit(false);
+		const logs: { event: string; fields?: Record<string, unknown> }[] = [];
+		const ticker = recordsTicker(
+			{
+				options: { config: { recordsRepo } }, // no dispatchHosts: wsl is unknown here
+				clock: { now: () => NOW },
+				log: { warn: (event: string, fields?: Record<string, unknown>) => logs.push({ event, fields }) },
+			},
+			(row) => taskHostOf({ recordsRepo }, row.host),
+			git,
+		);
+		await expect(ticker(row)).resolves.toBeUndefined();
+		expect(commits()).toBe(0); // no git call at all
+		expect(logs).toEqual([]);
+	});
+
 	test("a failed commit is retried on the next sweep, and a committed one is throttled while the status is unchanged", async () => {
 		const r = tickerRig(true);
 		await r.ticker(r.row);
@@ -802,6 +833,24 @@ describe("TASK 기록 분리: 닫힌 작업의 마지막 기록 (round 21 F1)", 
 		const closed = registerClosed("done");
 		expect(await recordWithConfig({}, closed, log)).toBeUndefined();
 		expect(warns).toEqual([]);
+	});
+
+	test("닫힌 작업 재시도: 한 행이 던져도 나머지 행은 시도하고 패스는 끝난다 (r35 F4)", async () => {
+		const first = registerClosed("done");
+		const second = registerClosed("cancelled");
+		const attempted: string[] = [];
+		const record = async (row: TaskRow) => {
+			attempted.push(row.taskId);
+			if (row.taskId === first.taskId) throw new Error("알 수 없는 호스트: wsl");
+		};
+		await expect(recordClosedTasks(ledger, record, clockMs, log)).resolves.toBeUndefined();
+		expect(attempted).toEqual([first.taskId, second.taskId]);
+		expect(warns).toEqual([
+			{
+				event: "records_closed_retry_failed",
+				fields: expect.objectContaining({ task: first.taskId, error: "알 수 없는 호스트: wsl" }),
+			},
+		]);
 	});
 
 	test("닫힌 작업의 실패한 마지막 기록은 뒤의 sweep이 재시도하고, 커밋된 것은 다시 커밋하지 않는다", async () => {

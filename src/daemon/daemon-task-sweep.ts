@@ -80,7 +80,7 @@ export function createTaskSweep(
 			const base = () => integrityBaseOf(ctx.options.config, row, tools, seams?.address);
 			return evaluateTask(row, hostOf(row.host), checks, row.host === null ? checkRunner : remoteCheckRunner, base);
 		},
-		recordClosed: () => recordClosedTasks(store.tasks, recordTask, ctx.clock.now()),
+		recordClosed: () => recordClosedTasks(store.tasks, recordTask, ctx.clock.now(), ctx.log),
 		pollTaskPrLand: (row) => deps.pollTaskPrLand(row),
 		retryPrLand: (row) => deps.retryPrLand(row),
 		landsViaPr: (row) => landsViaPr(ctx.options.config, row),

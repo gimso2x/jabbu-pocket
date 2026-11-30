@@ -169,7 +169,7 @@ export function recordNow(
  */
 export function recordsTicker(
 	ctx: {
-		options: { config: { recordsRepo?: string } };
+		options: { config: { recordsRepo?: string; dispatchHosts?: Record<string, { ssh: string }> } };
 		clock: { now(): number };
 		log: { warn(event: string, fields?: Record<string, unknown>): void };
 	},
@@ -180,6 +180,9 @@ export function recordsTicker(
 	return async (row) => {
 		const repo = ctx.options.config.recordsRepo;
 		if (repo === undefined || insideWorktree(row)) return;
+		// A removed host is terminal (the close path already decided so): skip it here instead of letting
+		// `resolveTaskHost` throw out of the ticker and abort the whole closed-retry pass.
+		if (row.host !== null && !Object.hasOwn(ctx.options.config.dispatchHosts ?? {}, row.host)) return;
 		const seen = last.get(row.taskId);
 		const at = ctx.clock.now();
 		if (seen?.status === row.status && at - seen.at < RECORDS_COMMIT_INTERVAL_MS) return;
@@ -207,14 +210,24 @@ export const taskHostOf = (
 /**
  * Retries the final records commit of tasks closed (`done`/`cancelled`) in the last `RECORDS_CLOSE_RETRY_MS` (the
  * sweep never visits them: they are not `listActive`). A failed commit is only a missed retry: the next sweep tries
- * again until it lands.
+ * again until it lands. One row throwing never stops the others: the failure is warned and the pass goes on.
  */
 export async function recordClosedTasks(
 	ledger: { listClosedSince(since: number): TaskRow[] },
 	record: (row: TaskRow) => Promise<void>,
 	now: number,
+	log: { warn(event: string, fields?: Record<string, unknown>): void } = { warn: () => {} },
 ): Promise<void> {
-	for (const row of ledger.listClosedSince(now - RECORDS_CLOSE_RETRY_MS)) await record(row);
+	for (const row of ledger.listClosedSince(now - RECORDS_CLOSE_RETRY_MS)) {
+		try {
+			await record(row);
+		} catch (error) {
+			log.warn("records_closed_retry_failed", {
+				task: row.taskId,
+				error: error instanceof Error ? error.message : String(error),
+			});
+		}
+	}
 }
 
 /**
