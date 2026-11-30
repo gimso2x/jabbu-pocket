@@ -3,8 +3,8 @@
  * read backwards line by line on this machine or, through {@link LAST_ASSISTANT_PY}, on a remote one. Shared by the
  * dashboard (what a pane says) and the task sweeper (did the worker stop on a question).
  */
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { closeSync, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { isAbsolute, sep } from "node:path";
 import { redact } from "../redact";
 import { scanLinesBackward, splitLines } from "./tail-scan";
 import { isRecord } from "./type-guards";
@@ -27,6 +27,15 @@ export function sessionPathOf(value: unknown): string | undefined {
 	const session = value as { kind?: unknown; value?: unknown };
 	if (session.kind !== "path" || typeof session.value !== "string") return undefined;
 	return isAbsolute(session.value) && session.value.endsWith(".jsonl") ? session.value : undefined;
+}
+
+/** `file`'s real path stays inside `dir`'s real path; false when either vanished mid-scan, so a scan never throws. */
+export function staysInDir(file: string, dir: string): boolean {
+	try {
+		return realpathSync(file).startsWith(`${realpathSync(dir)}${sep}`);
+	} catch {
+		return false;
+	}
 }
 
 /** One session line as a record; a broken or half-written line is `undefined` (skipped). */
@@ -139,13 +148,8 @@ export function lastAssistantProgram(path: string): string {
 
 /** {@link LAST_ASSISTANT_PY} output read back as the same tail the local reader gives; throws on an error or bad output. */
 export function parseLastAssistantOutput(stdout: string): AssistantTail | undefined {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(stdout);
-	} catch {
-		throw new Error("session tail output is not JSON");
-	}
-	if (!isRecord(parsed)) throw new Error("session tail output is not an object");
+	const parsed = parseSessionLine(stdout);
+	if (parsed === undefined) throw new Error("session tail output is not JSON");
 	if (typeof parsed.error === "string") throw new Error(parsed.error);
 	if (parsed.lines === null) return undefined;
 	if (!Array.isArray(parsed.lines)) throw new Error("session tail output has no lines");

@@ -125,6 +125,7 @@ export interface DeliveryPumpOptions {
 	log: Logger;
 }
 
+const PUMP_BATCH_BUDGET_MS = 30_000; // under the 45s sweep-stalled gate; the rest wait for the next sweep
 export class DeliveryPump {
 	readonly #options: DeliveryPumpOptions;
 
@@ -137,12 +138,14 @@ export class DeliveryPump {
 	 * (a 429) sends the rest of the batch back unsent to wait for it. Returns how many were confirmed.
 	 */
 	async pump(): Promise<number> {
-		const { source, sender, log } = this.#options;
+		const { source, sender, clock, log } = this.#options;
 		// Finishing a status does not post an answer, so expired rows are finished even while posting is blocked.
 		await this.#finishExpired();
 		if (sender.isBlocked()) return 0;
 		let confirmed = 0;
+		const startedAt = clock.now();
 		for (const delivery of await source.claimDue()) {
+			if (clock.now() - startedAt >= PUMP_BATCH_BUDGET_MS) break;
 			if (sender.isBlocked(delivery)) {
 				const retry = { at: sender.blockedUntil(delivery), sentParts: delivery.sentParts ?? 0 };
 				await this.#defer(delivery, sender.blockedReason(), retry);
