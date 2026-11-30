@@ -157,6 +157,20 @@ function prompt(id: unknown, text: string): void {
 		finish("", "refusal");
 		return;
 	}
+	if (text.includes("@baderror")) {
+		send({ id, error: "boom" });
+		return;
+	}
+	if (text.includes("@nullid")) {
+		send({
+			id: null,
+			method: "session/update",
+			params: {
+				sessionId,
+				update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "NULLID-CHUNK" } },
+			},
+		});
+	}
 	const tool = { toolCallId: `call_${prompts}`, name: "run_command", kind: "execute", title: "echo hi" };
 	const rawInput = { CommandLine: "echo hi" };
 	if (text.includes("@holdtool")) {

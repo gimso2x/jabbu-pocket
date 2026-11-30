@@ -624,6 +624,30 @@ test("AgyAcpClient.end kills a descendant spawned between the SIGTERM and SIGKIL
 	}
 }, 30_000);
 
+test("a reply whose error is not an object still fails the turn with the child's error (r34 F3)", async () => {
+	const harness = makeHarness();
+	const driver = harness.make();
+	await driver.start();
+	const done = nextFinal(driver);
+	await driver.prompt("@baderror");
+	const final = await done;
+	expect(final).toMatchObject({ status: "error" });
+	expect(final.error).toContain("boom");
+	await driver.stop();
+});
+
+test("a notification with id null is read as a notification, not answered as an agent request (r34 F3)", async () => {
+	const harness = makeHarness();
+	const driver = harness.make();
+	await driver.start();
+	const done = nextFinal(driver);
+	await driver.prompt("@nullid");
+	const final = await done;
+	expect(final).toMatchObject({ status: "completed" });
+	expect(final.text).toContain("NULLID-CHUNK");
+	await driver.stop();
+});
+
 test("a resumed session is reused without session/new; one agy cannot read falls back to session/new", async () => {
 	const harness = makeHarness();
 	const first = harness.make();
