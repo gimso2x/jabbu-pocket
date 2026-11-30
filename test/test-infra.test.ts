@@ -430,8 +430,16 @@ describe("the network guard separates this machine from the outside", () => {
 	});
 
 	test("no test in this run has reached outside this machine", () => {
-		// The preload installs the guard in record mode for the whole worker, before any test file in it runs: an empty
-		// list is what lets `block` become the default.
+		// The preload installs the guard in block mode for every worker, before any test file in it runs: an
+		// external attempt throws in the test that makes it, so an empty list here (and a green suite) is what
+		// lets `block` stay the default. (Record mode still exists for debugging via JABBU_TEST_NET_GUARD=record.)
 		expect(networkAttempts).toEqual([]);
+	});
+
+	test("the preload's own guard blocks external fetches by default", async () => {
+		// The live guard on globalThis: in record mode this would run a real fetch, so the test only runs
+		// under the default.
+		if (process.env.JABBU_TEST_NET_GUARD === "record") return;
+		await expect(fetch("https://example.com/x")).rejects.toThrow(/test-net-guard/);
 	});
 });
