@@ -118,8 +118,8 @@ export class WikiNotes {
 
 	async #commitsOf(dir: string, range: string): Promise<DraftCommit[]> {
 		const out = await this.#git(dir, ["log", "--reverse", "--format=%H%x09%s", range]);
-		return (out ?? "")
-			.split("\n")
+		const lines = (out ?? "").split("\n").slice(0, COMMITS_MAX);
+		return lines
 			.filter((line) => line.includes("\t"))
 			.map((line) => line.split("\t"))
 			.map(([sha, ...subject]) => ({ sha: (sha as string).slice(0, 12), subject: oneLine(subject.join("\t"), 120) }));
