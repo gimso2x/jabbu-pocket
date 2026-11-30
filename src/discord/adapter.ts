@@ -372,12 +372,13 @@ export class DiscordAdapter implements ChannelAdapter {
 		const conversation = input.kind === "ch" ? await this.#port.channelInfo(input.conversationId) : undefined;
 		const inChannel = conversation?.guildId !== undefined;
 		const isDm = input.kind === "dm" || (conversation !== undefined && !inChannel);
+		if (isDm) this.#port.remember({ id: input.conversationId, type: DM_CHANNEL });
+		const dest = await this.#port.destination(input.conversationId, input.threadId);
 		return this.#processMessage(
 			{
 				id: input.messageId,
-				// A DM has no threads: its `threadId` is the message the marker replied to, not a channel.
-				channel_id: isDm ? input.conversationId : (input.threadId ?? input.conversationId),
-				...(isDm && input.threadId !== undefined ? { message_reference: { message_id: input.threadId } } : {}),
+				channel_id: dest.channelId,
+				...(dest.messageReference ? { message_reference: { message_id: dest.messageReference.messageId } } : {}),
 				guild_id: inChannel ? conversation?.guildId : undefined,
 				author: { id: this.#owner },
 				content: `${inChannel && botUserId !== undefined ? `<@${botUserId}> ` : ""}${input.text}`,
