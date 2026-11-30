@@ -22,8 +22,9 @@ function item(deliveryId: number, extra: Partial<DeliveryItem> = {}): DeliveryIt
 function harness(
 	items: DeliveryItem[],
 	results: Map<number, DeliverySendResult>,
-	/** `gaveUp`: definitive failures the ledger expires (retries spent); `expired`: rows the ledger swept meanwhile. */
-	ledger: { gaveUp?: ReadonlySet<number>; expired?: DeliveryItem[] } = {},
+	/** `gaveUp`: definitive failures the ledger expires (retries spent); `expired`: rows the ledger swept meanwhile;
+	 * `deferExpired`: rows whose defer expired them past the freshness window. */
+	ledger: { gaveUp?: ReadonlySet<number>; expired?: DeliveryItem[]; deferExpired?: ReadonlySet<number> } = {},
 ) {
 	const calls: string[] = [];
 	const lines: string[] = [];
@@ -39,7 +40,10 @@ function harness(
 			calls.push(`fail:${id}:${error}:${outcome}:${sentParts}`);
 			return ledger.gaveUp?.has(id) === true;
 		},
-		defer: (id, error, retry: DeliveryRetry) => void calls.push(`defer:${id}:${error}:${JSON.stringify(retry)}`),
+		defer: (id, error, retry: DeliveryRetry) => {
+			calls.push(`defer:${id}:${error}:${JSON.stringify(retry)}`);
+			return ledger.deferExpired?.has(id) === true;
+		},
 		...(expired === undefined
 			? {}
 			: {
@@ -96,6 +100,19 @@ describe("DeliveryPump", () => {
 		expect(await pump.pump()).toBe(0);
 		expect(calls).toEqual(["claimDue", "send:2", `defer:2:ratelimited:${JSON.stringify(retry)}`]);
 		expect(lines.filter((line) => line.includes("event=delivery_deferred"))).toHaveLength(1);
+	});
+
+	test("a defer that expires the row finishes the status as undelivered, like a gave-up fail (r31 F1)", async () => {
+		const retry = { at: NOW + 5_000, sentParts: 1 };
+		const { pump, calls, lines } = harness(
+			[item(2)],
+			new Map([[2, { kind: "deferred", error: new Error("ratelimited"), retry }]]),
+			{ deferExpired: new Set([2]) },
+		);
+		expect(await pump.pump()).toBe(0);
+		expect(calls).toEqual(["claimDue", "send:2", `defer:2:ratelimited:${JSON.stringify(retry)}`, "undelivered:2"]);
+		expect(lines.filter((line) => line.includes("event=delivery_deferred"))).toHaveLength(1);
+		expect(lines.filter((line) => line.includes("event=delivery_expired"))).toHaveLength(1);
 	});
 
 	test("failed definitive and failed ambiguous: only fail(id, error, outcome)", async () => {
@@ -286,6 +303,78 @@ describe("DeliveryPump", () => {
 			`defer:9:ratelimited:${JSON.stringify(retry)}`,
 			`defer:10:chat.postMessage:${JSON.stringify({ at: NOW + 30_000, sentParts: 0 })}`,
 		]);
+	});
+
+	test("the batch budget stops starting new sends: slow sends finish, the rest stay unattempted (r31 F2)", async () => {
+		const calls: string[] = [];
+		let now = NOW;
+		const pump = new DeliveryPump({
+			source: {
+				claimDue: () => {
+					calls.push("claimDue");
+					return [item(41), item(42), item(43)];
+				},
+				confirm: (id) => void calls.push(`confirm:${id}`),
+				fail: (id) => void calls.push(`fail:${id}`),
+				defer: (id) => void calls.push(`defer:${id}`),
+			},
+			sender: {
+				isBlocked: () => false,
+				blockedUntil: () => now,
+				blockedReason: () => "chat.postMessage",
+				send: async (d) => {
+					calls.push(`send:${d.deliveryId}`);
+					now += 20_000;
+					return { kind: "sent", parts: 1 };
+				},
+				afterSent: async (d) => void calls.push(`afterSent:${d.deliveryId}`),
+				afterUndelivered: async (d) => void calls.push(`undelivered:${d.deliveryId}`),
+			},
+			clock: { now: () => now },
+			log: createLogger({ sink: () => undefined, clock: { now: () => now }, redact }),
+		});
+		expect(await pump.pump()).toBe(2);
+		expect(calls).toEqual([
+			"claimDue",
+			"send:41",
+			"confirm:41",
+			"afterSent:41",
+			"send:42",
+			"confirm:42",
+			"afterSent:42",
+		]);
+	});
+
+	test("a send that itself runs past the budget still finishes; only the next send is skipped (r31 F2)", async () => {
+		const calls: string[] = [];
+		let now = NOW;
+		const pump = new DeliveryPump({
+			source: {
+				claimDue: () => {
+					calls.push("claimDue");
+					return [item(51), item(52)];
+				},
+				confirm: (id) => void calls.push(`confirm:${id}`),
+				fail: (id) => void calls.push(`fail:${id}`),
+				defer: (id) => void calls.push(`defer:${id}`),
+			},
+			sender: {
+				isBlocked: () => false,
+				blockedUntil: () => now,
+				blockedReason: () => "chat.postMessage",
+				send: async (d) => {
+					calls.push(`send:${d.deliveryId}`);
+					if (d.deliveryId === 51) now += 40_000;
+					return { kind: "sent", parts: 1 };
+				},
+				afterSent: async (d) => void calls.push(`afterSent:${d.deliveryId}`),
+				afterUndelivered: async (d) => void calls.push(`undelivered:${d.deliveryId}`),
+			},
+			clock: { now: () => now },
+			log: createLogger({ sink: () => undefined, clock: { now: () => now }, redact }),
+		});
+		expect(await pump.pump()).toBe(1);
+		expect(calls).toEqual(["claimDue", "send:51", "confirm:51", "afterSent:51"]);
 	});
 });
 

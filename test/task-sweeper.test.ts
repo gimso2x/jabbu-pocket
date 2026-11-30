@@ -265,6 +265,68 @@ const reactions = (r: Rig) =>
 const added = (r: Rig) => r.transport.calls.flatMap((c) => (c.method === "addReaction" ? [c.emoji] : []));
 
 describe("TaskSweeper", () => {
+	test("a review task's PR is polled before the active tasks are judged", async () => {
+		const order: string[] = [];
+		const r = rig({
+			evaluate: async (row) => {
+				order.push(`eval:${row.taskId}`);
+				return { ok: true, judgement: judgement() };
+			},
+			pollTaskPrLand: async (row) => {
+				order.push(`poll:${row.taskId}`);
+			},
+		});
+		const second = r.ledger.register({
+			title: "둘",
+			risk: "L2",
+			originKey: `discord/ch/${CH}/t/${T2}`,
+			threadRef: `${CH}:${T2}`,
+			host: null,
+			repo: "/r/repo",
+			acceptance: acceptanceItems(["하나", "둘"]),
+		});
+		r.ledger.setLand(r.row.taskId, {
+			mode: "pr",
+			state: "active",
+			requestedBy: "owner",
+			prLand: { branch: r.row.branch },
+		});
+		r.ledger.transition(r.row.taskId, "review", "bot");
+		await r.sweeper.sweep();
+		expect(order).toEqual([`poll:${r.row.taskId}`, `eval:${second.taskId}`]);
+	});
+
+	test("a due task is judged before tasks with nothing new, in creation order otherwise", async () => {
+		const order: string[] = [];
+		const r = rig({
+			evaluate: async (row) => {
+				order.push(row.taskId);
+				return { ok: true, judgement: judgement() };
+			},
+		});
+		const second = r.ledger.register({
+			title: "둘",
+			risk: "L2",
+			originKey: `discord/ch/${CH}/t/${T2}`,
+			threadRef: `${CH}:${T2}`,
+			host: null,
+			repo: "/r/repo",
+			acceptance: acceptanceItems(["하나", "둘"]),
+		});
+		const third = r.ledger.register({
+			title: "셋",
+			risk: "L2",
+			originKey: `discord/ch/${CH}/t/${T3}`,
+			threadRef: `${CH}:${T3}`,
+			host: null,
+			repo: "/r/repo",
+			acceptance: acceptanceItems(["하나", "둘"]),
+		});
+		const results = await r.sweeper.sweep(new Set([third.taskId]));
+		expect(order).toEqual([third.taskId, r.row.taskId, second.taskId]);
+		expect(results.map((result) => result.taskId)).toEqual([third.taskId, r.row.taskId, second.taskId]);
+	});
+
 	test("Outcome reached: review, 🔍, one notice with owner mention and evidence; the next sweep does nothing", async () => {
 		const r = rig();
 		r.next.value = { ok: true, judgement: reachedJudgement() };
