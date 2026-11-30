@@ -3,8 +3,6 @@
  * the rest of the sync) share. Moved verbatim so `omp-sync.ts` stays under its line cap.
  */
 import {
-	chmodSync,
-	copyFileSync,
 	lstatSync,
 	mkdirSync,
 	readdirSync,
@@ -17,6 +15,7 @@ import {
 	symlinkSync,
 } from "node:fs";
 import { join } from "node:path";
+import { writeAtomicNoFollow } from "../review/skill-io";
 import type { SyncContext } from "./omp-sync-partial";
 
 /** Names never copied inside a mirrored tree: actual backup suffixes only (`.bak`, `.bak-1`, ...). Unanchored,
@@ -98,9 +97,14 @@ export function mirror(
 	}
 	if (!s.isFile()) return;
 	if (d?.isFile() && sameFile(src, dst)) return;
-	ctx.result.changed.push(`copied ${rel}`);
-	if (ctx.dryRun) return;
+	// Atomic like the install path: stage next to the destination and rename into place, so a failed copy
+	// (killed process, full disk, unreadable source) leaves the old file intact instead of a torn live SKILL.md.
+	// The `copied` line is recorded only after the rename succeeds.
+	if (ctx.dryRun) {
+		ctx.result.changed.push(`copied ${rel}`);
+		return;
+	}
 	if (d !== undefined && !d.isFile()) rmSync(dst, { recursive: true, force: true });
-	copyFileSync(src, dst);
-	chmodSync(dst, s.mode & 0o777);
+	writeAtomicNoFollow(dst, readFileSync(src), s.mode & 0o777);
+	ctx.result.changed.push(`copied ${rel}`);
 }
