@@ -147,12 +147,16 @@ function snapshotProfileSkill(dst: string, rel: string, ctx: SyncContext): boole
 
 /**
  * Mirrors one managed skill, snapshotting the profile copy first when it is about to be overwritten. The skill's
- * `revisions/` is profile-owned: mirror never copies the source's revisions in and never deletes the profile's.
- * When the snapshot fails the mirror is skipped for that skill, so a later sync can retry once the cause is fixed.
+ * `revisions/` is profile-owned. When a snapshot was taken, profile-only files stay too: the snapshot covers
+ * SKILL.md only, so deleting them would destroy bot-side work with no backup. When the snapshot fails the mirror
+ * is skipped, so a later sync can retry once the cause is fixed.
  */
 function mirrorSkill(src: string, dst: string, rel: string, ctx: SyncContext, snapshot: boolean): void {
 	if (snapshot && !ctx.dryRun && !snapshotProfileSkill(dst, rel, ctx)) return;
-	mirror(src, dst, rel, ctx, (child) => child === SKILL_REVISIONS_DIR);
+	// Companion-only changes (SKILL.md untouched) still mirror fully, including owner deletions; preservation
+	// applies only where the snapshot cannot restore a bot-side file.
+	const preserveProfileOnly = snapshot && !ctx.dryRun;
+	mirror(src, dst, rel, ctx, (child, inSrc) => child === SKILL_REVISIONS_DIR || (preserveProfileOnly && !inSrc));
 }
 
 /**

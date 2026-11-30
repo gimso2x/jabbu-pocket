@@ -22,6 +22,9 @@ import type { SyncContext } from "./omp-sync-partial";
  * this also matched skill names such as `demo.bak` or `my.bakery-notes` and silently dropped whole skills. */
 export const SKIPPED_NAME = /\.bak(-.*)?$/;
 
+/** Whether a tree entry is left alone; `inSrc` is false for entries only the destination has. */
+export type KeepEntry = (name: string, inSrc: boolean) => boolean;
+
 export function lstatOrUndefined(path: string): Stats | undefined {
 	return lstatSync(path, { throwIfNoEntry: false });
 }
@@ -49,15 +52,10 @@ export function remove(path: string, rel: string, ctx: SyncContext): void {
  * Makes `dst` the same as `src`: files by content and mode, directories entry by entry (profile-only entries removed),
  * symlinks re-created as absolute links to the source link's real path (a relative link breaks two levels deeper).
  * A broken source link is skipped with a warning and leaves the profile's entry alone. Entries `keep` names are left
- * alone in both directions (used for a managed skill's `revisions/`, which the profile owns).
+ * alone in both directions (used for a managed skill's `revisions/`, which the profile owns); `keep` also sees
+ * whether the name exists in `src`, so a caller can preserve profile-only entries.
  */
-export function mirror(
-	src: string,
-	dst: string,
-	rel: string,
-	ctx: SyncContext,
-	keep?: (name: string) => boolean,
-): void {
+export function mirror(src: string, dst: string, rel: string, ctx: SyncContext, keep?: KeepEntry): void {
 	const s = lstatOrUndefined(src);
 	const d = lstatOrUndefined(dst);
 	if (s === undefined) {
@@ -86,11 +84,12 @@ export function mirror(
 			ctx.result.changed.push(`created ${rel}/`);
 			if (!ctx.dryRun) mkdirSync(dst, { recursive: true, mode: s.mode & 0o777 });
 		}
-		const names = new Set(readdirSync(src));
+		const srcNames = new Set(readdirSync(src));
+		const names = new Set(srcNames);
 		if (present) for (const name of readdirSync(dst)) names.add(name);
 		for (const name of [...names].sort()) {
 			if (SKIPPED_NAME.test(name)) continue;
-			if (keep?.(name)) continue;
+			if (keep?.(name, srcNames.has(name))) continue;
 			mirror(join(src, name), join(dst, name), `${rel}/${name}`, ctx, keep);
 		}
 		return;
