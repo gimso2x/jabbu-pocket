@@ -289,10 +289,23 @@ export async function rollbackRecords(
 	}
 	if (!committed) {
 		const tracked = await git(["-C", recordsRepo, "ls-files", "--", `docs/tasks/${row.taskId}`]);
-		if (tracked.code !== 0 || tracked.stdout.trim() === "") return undefined;
+		if (tracked.code !== 0) {
+			// The probe itself failed: whether a removal commit is needed is unknown, so say so instead of
+			// quietly leaving the checkout dirty — the caller cannot tell the removal was never recorded.
+			log.warn("records_rollback_failed", {
+				task: row.taskId,
+				side: "local",
+				error: `git ls-files failed: ${redactThenClip(`${tracked.stderr}${tracked.stdout}`.trim(), 200)}`,
+			});
+			return undefined;
+		}
+		if (tracked.stdout.trim() === "") return undefined;
 	}
 	const message = `docs(task): ${row.taskId} 시작 실패로 기록 되돌림`;
-	return await commitRecords({ recordsRepo, taskId: row.taskId, message }, git);
+	const removed = await commitRecords({ recordsRepo, taskId: row.taskId, message }, git);
+	if (removed.state === "failed")
+		log.warn("records_rollback_failed", { task: row.taskId, side: "commit", error: removed.error });
+	return removed;
 }
 
 /**
