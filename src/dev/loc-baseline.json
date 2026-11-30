@@ -172,7 +172,7 @@
 	"src/omp/usage-json.ts": 305,
 	"src/ops/apply-lock.ts": 115,
 	"src/ops/apply.ts": 1445,
-	"src/ops/backup.ts": 445,
+	"src/ops/backup.ts": 305,
 	"src/ops/cache-monitor.ts": 190,
 	"src/ops/cgroup-memory.ts": 85,
 	"src/ops/cost-cap.ts": 268,
