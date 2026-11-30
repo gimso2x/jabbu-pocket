@@ -183,7 +183,8 @@ const configCalls = (harness: Harness): string[] =>
 function captureLog(): { log: Logger; lines: string[] } {
 	const lines: string[] = [];
 	const clock = { now: () => Date.now() };
-	return { log: createLogger({ sink: (line) => lines.push(line), clock, redact }), lines };
+	// The unknown-update test below asserts a `debug` line reaches the sink: the default floor is `info`.
+	return { log: createLogger({ sink: (line) => lines.push(line), clock, redact, minLevel: "debug" }), lines };
 }
 
 test("start fails fast with agy_executable_missing", async () => {
