@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { ConfigError, defaultHomeDir, type JabbuConfig, loadConfig, timezoneOfHome } from "../config";
@@ -28,7 +28,7 @@ import { GATES_USAGE, type GatesCommandDeps, gatesCommand } from "./gates";
 import { hasHomeDatabase, loadConfigIfPresent } from "./home-config";
 import { INIT_USAGE, initCommand } from "./init";
 import { LANES_USAGE, lanesCommand } from "./lanes";
-import { joinLines, stripExtensionPath } from "./linear-text";
+import { joinLines, parseArgsReason, stripExtensionPath } from "./linear-text";
 import { MONITORS_USAGE, monitorsCommand } from "./monitors";
 import { OMP_USAGE, ompCommand } from "./omp";
 import { ONBOARDING_USAGE, onboardingCommand } from "./onboarding";
@@ -106,8 +106,9 @@ function gcCommand(args: string[], homeDir: string): number {
 	for (const key of result.threadOriginsRemoved) process.stdout.write(`gc thread_${verb} origin=${key}\n`);
 	for (const key of result.monitorOriginsRemoved) process.stdout.write(`gc monitor_${verb} origin=${key}\n`);
 	for (const path of result.laneArtifactsRemoved) process.stdout.write(`gc lane_artifacts_${verb} path=${path}\n`);
+	for (const name of result.applyReceiptsRemoved) process.stdout.write(`gc apply_receipt_${verb} name=${name}\n`);
 	process.stdout.write(
-		`gc_done ${verb}=${result.removed.length} retained=${result.retained.length} threads=${result.threadOriginsRemoved.length} monitors=${result.monitorOriginsRemoved.length} lane_artifacts=${result.laneArtifactsRemoved.length} lane_artifacts_skipped=${result.laneArtifactsSkipped.length} sessions_skipped=${result.sessionsSkipped.length} inbound=${result.ledgerRemoved.inbound} inbound_orphans=${result.ledgerRemoved.inboundOrphans} deliveries=${result.ledgerRemoved.deliveries} monitor_events=${result.ledgerRemoved.monitorEvents} monitor_slots=${result.ledgerRemoved.monitorSlots} inbound_conflicts=${result.ledgerRemoved.inboundConflicts} web_messages=${result.ledgerRemoved.webMessages}\n`,
+		`gc_done ${verb}=${result.removed.length} retained=${result.retained.length} threads=${result.threadOriginsRemoved.length} monitors=${result.monitorOriginsRemoved.length} lane_artifacts=${result.laneArtifactsRemoved.length} lane_artifacts_skipped=${result.laneArtifactsSkipped.length} sessions_skipped=${result.sessionsSkipped.length} apply_receipts=${result.applyReceiptsRemoved.length} inbound=${result.ledgerRemoved.inbound} inbound_orphans=${result.ledgerRemoved.inboundOrphans} deliveries=${result.ledgerRemoved.deliveries} monitor_events=${result.ledgerRemoved.monitorEvents} monitor_slots=${result.ledgerRemoved.monitorSlots} inbound_conflicts=${result.ledgerRemoved.inboundConflicts} web_messages=${result.ledgerRemoved.webMessages}\n`,
 	);
 	return 0;
 }
@@ -300,6 +301,10 @@ async function statusCommand(
 		process.stderr.write(
 			`status: daemon version ${report.version} differs from this checkout ${packageVersion()} — restart the daemon after pulling\n`,
 		);
+	if (response !== undefined && report === undefined) {
+		// Socket answered with a non-status reply: broken daemon/socket, not down; fall back to DB.
+		process.stderr.write("status: daemon answered a malformed status report; showing the database instead\n");
+	}
 	if (!report) {
 		const dbPath = join(homeDir, "jabbu.db");
 		if (!existsSync(dbPath)) {
@@ -467,10 +472,16 @@ async function reloadCommand(homeDir: string): Promise<number> {
 	return 0;
 }
 
-/** `jabbu-pocket --version`: the package.json version of this checkout. */
-function versionCommand(): number {
-	process.stdout.write(`jabbu-pocket ${packageVersion()}\n`);
-	return 0;
+/** `jabbu-pocket --version`: the package.json version of this checkout; a damaged file names itself on stderr instead of throwing. */
+export function versionCommand(pkgPath: string = join(REPO_DIR, "package.json")): number {
+	try {
+		const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: unknown };
+		process.stdout.write(`jabbu-pocket ${typeof pkg.version === "string" ? pkg.version : "unknown"}\n`);
+		return 0;
+	} catch (error) {
+		process.stderr.write(`--version: cannot read ${pkgPath}: ${error}\n`);
+		return 1;
+	}
 }
 
 /** Entry point of `jabbu`; resolves with the process exit code. */
@@ -546,7 +557,7 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 	} catch (error) {
 		// node:util parseArgs (unknown option, missing value, `--days -1`): an argument mistake, so a usage error.
 		if (isParseArgsError(error)) {
-			process.stderr.write(`${command}: ${joinLines(error.message)} (jabbu-pocket --help)\n`);
+			process.stderr.write(`${command}: ${parseArgsReason(joinLines(error.message))} (jabbu-pocket --help)\n`);
 			return 2;
 		}
 		// A relative JABBU_HOME names a different home per cwd: a usage error, like a bad flag.

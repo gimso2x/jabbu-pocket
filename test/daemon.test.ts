@@ -276,6 +276,21 @@ describe("sweep heartbeat", () => {
 		expect(homeGates(daemon.status().openGates)).toEqual([]);
 	});
 
+	test("the live status report carries the log file health", async () => {
+		const dir = join(home.dir, "logs");
+		mkdirSync(dir);
+		writeFileSync(join(dir, "jabbu.log"), "boot\n");
+		const transport = new WaitingDiscordTransport();
+		const daemon = newDaemon(transport);
+		await daemon.start();
+		expect(daemon.status().log).toEqual({
+			path: join(dir, "jabbu.log"),
+			sizeBytes: 5,
+			writable: true,
+			rotated: 0,
+		});
+	});
+
 	test("a sweep step that throws does not reject the sweep: sweep_failed is logged and the heartbeat is not rewritten", async () => {
 		const lines: string[] = [];
 		const daemon = new Daemon({

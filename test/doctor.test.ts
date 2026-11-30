@@ -215,6 +215,34 @@ describe("doctor: home", () => {
 	});
 });
 
+describe("doctor: logs", () => {
+	test("a missing logs dir is ok when the home is writable; a file in its place fails", async () => {
+		const out: string[] = [];
+		await runDoctor(home.dir, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
+		expect(out).toContain(`ok logs: ${join(home.dir, "logs")} not created yet (the daemon creates it at start)`);
+		writeFileSync(join(home.dir, "logs"), "x");
+		const failed: string[] = [];
+		await runDoctor(home.dir, (line) => failed.push(line), undefined, OFFLINE_DOCTOR);
+		expect(failed).toContain(
+			`fail logs: ${join(home.dir, "logs")} is not a directory (the daemon cannot create jabbu.log there)`,
+		);
+	});
+
+	test("a live log file reports its size and rotations; a world-readable one warns", async () => {
+		const dir = join(home.dir, "logs");
+		mkdirSync(dir);
+		writeFileSync(join(dir, "jabbu.log"), "line1\n");
+		writeFileSync(join(dir, "jabbu.log.1"), "");
+		chmodSync(join(dir, "jabbu.log"), 0o644);
+		const out: string[] = [];
+		await runDoctor(home.dir, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
+		expect(out).toContain(`ok logs: ${join(dir, "jabbu.log")} 6 bytes, 1 rotation, writable`);
+		expect(out).toContain(
+			`warn logs: ${join(dir, "jabbu.log")} is world-readable (the daemon tightens it to 0600 on open)`,
+		);
+	});
+});
+
 describe("doctor: agy accounts", () => {
 	test("a missing order file is a fail line; a readable one is ok", async () => {
 		const configPath = join(home.dir, "config.json");

@@ -51,7 +51,7 @@ describe("CLI argument errors are usage errors (exit 2, one line)", () => {
 		expect(run.stderr).not.toMatch(/^\s+feedback\b/m);
 	});
 
-	test("the retired briefing, offsite and tasks flow commands are unknown: usage text, exit 2", async () => {
+	test("the retired briefing and offsite commands are unknown: usage text, exit 2; tasks flow is a one-line usage error", async () => {
 		const [briefing, offsite, flow] = await Promise.all([
 			runMain(home.dir, ["briefing", "--out", join(home.dir, "b.png")]),
 			runMain(home.dir, ["offsite"]),
@@ -62,8 +62,8 @@ describe("CLI argument errors are usage errors (exit 2, one line)", () => {
 			expect(run.stderr.startsWith("usage: jabbu-pocket <command>")).toBe(true);
 			expect(run.stderr).not.toMatch(/briefing|offsite \[|tasks flow/);
 		}
-		expect(flow.code).toBe(2);
-		expect(flow.stderr.startsWith("usage: jabbu-pocket tasks <list|show|check|land|close|pause|resume>")).toBe(true);
+		expectUsageLine(flow, "tasks");
+		expect(flow.stderr).toBe("tasks: unknown subcommand flow (jabbu-pocket --help)\n");
 	});
 
 	test("drain --timeout '' is refused instead of meaning 0 minutes", async () => {

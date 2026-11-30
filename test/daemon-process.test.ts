@@ -39,6 +39,12 @@ test("real daemon process: status --json schema, second instance refused, SIGTER
 		monitors: { count: 0, next: null },
 		openGates: [], // makeHome writes no backup stamp; the boot backup writes the first one
 		hostSessions: { count: expect.any(Number), ceiling: 8 },
+		log: {
+			path: join(home.dir, "logs", "jabbu.log"),
+			sizeBytes: expect.any(Number),
+			writable: true,
+			rotated: 0,
+		},
 	});
 
 	const second = spawnDaemon(home.dir, transportFile);
