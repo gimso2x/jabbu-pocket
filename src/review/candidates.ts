@@ -1,7 +1,9 @@
-import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import type { Logger } from "../log";
 import { redact } from "../redact";
-import { type CandidateKind, compactLedger, DAY_MS, type LedgerEvent } from "./ledger";
+import { appendEvent, type CandidateKind, compactLedger, DAY_MS, type LedgerEvent } from "./ledger";
+
+export { appendEvent };
 
 /**
  * Improvement-candidate ledger: the self-retro appends one `seen` line per problem to
@@ -145,22 +147,6 @@ export function dueCandidates(
 	return eligible.slice(0, cfg.maxOpenCards);
 }
 
-/** Appends one event line; a ledger whose last line lacks its newline gets one first so the lines do not fuse. */
-export function appendEvent(path: string, event: LedgerEvent): void {
-	let prefix = "";
-	if (existsSync(path)) {
-		const fd = openSync(path, "r");
-		try {
-			const { size } = fstatSync(fd);
-			const last = Buffer.alloc(1);
-			if (size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a) prefix = "\n";
-		} finally {
-			closeSync(fd);
-		}
-	}
-	appendFileSync(path, `${prefix}${JSON.stringify(event)}\n`);
-}
-
 const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
 
 /** The #log line / card headline, redacted: `[개선 후보] <key> <kind> N일 반복 · 근거 … · <summary>`. */
@@ -218,6 +204,8 @@ export interface CandidateRunDeps {
 	postLog(text: string): Promise<void>;
 	/** Owner approval card (`ApprovalBroker.request`); undefined when no owner channel is known. */
 	requestApproval?: ((summary: string) => Promise<"approved" | "denied" | "timeout">) | undefined;
+	/** Ledger recorder (test seam): defaults to `appendEvent`. */
+	recordEvent?: ((path: string, event: LedgerEvent) => void) | undefined;
 	log: Logger;
 }
 
@@ -241,6 +229,17 @@ export async function runCandidateProposals(deps: CandidateRunDeps, gate: Candid
 	const due = dueCandidates(foldCandidates(events, now, settings), settings, now);
 	if (due.length === 0) return [];
 	const ts = (): string => new Date(deps.now()).toISOString();
+	const record = deps.recordEvent ?? appendEvent;
+	/** Records one ledger event; a record failure is logged, never thrown — the caller decides what it means. */
+	const recordQuiet = (event: LedgerEvent): boolean => {
+		try {
+			record(deps.ledgerPath, event);
+			return true;
+		} catch (error) {
+			log.warn("candidate_record_failed", { key: event.key, error: String(error) });
+			return false;
+		}
+	};
 
 	if (settings.mode === "log") {
 		for (const cand of due) {
@@ -260,9 +259,10 @@ export async function runCandidateProposals(deps: CandidateRunDeps, gate: Candid
 		log.warn("candidate_card_unroutable", { keys: due.map((cand) => cand.key).join(",") });
 		return [];
 	}
-	await Promise.allSettled(
+	const settled = await Promise.allSettled(
 		due.map(async (cand) => {
-			appendEvent(deps.ledgerPath, { v: 1, ts: ts(), key: cand.key, event: "proposed", via: "card" });
+			// A record failure means the card was never raised: log it and do not ask the owner.
+			if (!recordQuiet({ v: 1, ts: ts(), key: cand.key, event: "proposed", via: "card" })) return undefined;
 			log.info("candidate_proposed", { key: cand.key, via: "card", days: cand.distinctDays });
 			let verdict: "approved" | "denied" | "timeout";
 			try {
@@ -271,8 +271,8 @@ export async function runCandidateProposals(deps: CandidateRunDeps, gate: Candid
 				);
 			} catch (error) {
 				log.warn("candidate_card_failed", { key: cand.key, error: String(error) });
-				appendEvent(deps.ledgerPath, { v: 1, ts: ts(), key: cand.key, event: "failed" });
-				return;
+				recordQuiet({ v: 1, ts: ts(), key: cand.key, event: "failed" });
+				return cand.key;
 			}
 			if (verdict === "approved") {
 				let experiment: string;
@@ -282,15 +282,18 @@ export async function runCandidateProposals(deps: CandidateRunDeps, gate: Candid
 					log.warn("candidate_experiment_failed", { key: cand.key, error: String(error) });
 					experiment = "unrecorded";
 				}
-				appendEvent(deps.ledgerPath, { v: 1, ts: ts(), key: cand.key, event: "approved", experiment });
+				recordQuiet({ v: 1, ts: ts(), key: cand.key, event: "approved", experiment });
 				log.info("candidate_approved", { key: cand.key, experiment });
 			} else if (verdict === "denied") {
-				appendEvent(deps.ledgerPath, { v: 1, ts: ts(), key: cand.key, event: "rejected" });
+				recordQuiet({ v: 1, ts: ts(), key: cand.key, event: "rejected" });
 				log.info("candidate_rejected", { key: cand.key });
 			} else {
 				log.info("candidate_card_timeout", { key: cand.key });
 			}
+			return cand.key;
 		}),
 	);
-	return due.map((cand) => cand.key);
+	return settled.flatMap((result) =>
+		result.status === "fulfilled" && result.value !== undefined ? [result.value] : [],
+	);
 }
