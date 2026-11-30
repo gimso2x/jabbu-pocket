@@ -105,6 +105,19 @@ function alive(pid: number): boolean {
 	}
 }
 
+/**
+ * Resolves once `pid` is gone. The abort returns when the leader exits, right after it sent SIGTERM to the whole
+ * tree; the kernel finishes killing each member on its own schedule, so the detached sleeper can still read as alive
+ * for a moment. Polls on a short timer, not a setImmediate spin. Fails at `ms`.
+ */
+async function goneWithin(pid: number, ms: number): Promise<void> {
+	const deadline = Date.now() + ms;
+	while (alive(pid)) {
+		if (Date.now() > deadline) throw new Error(`process ${pid} still alive after ${ms} ms`);
+		await Bun.sleep(5); // sleep-ok: the detached sleeper dying takes a moment; a bounded 5ms poll, not a wait
+	}
+}
+
 const flagOf = (argv: string[] | undefined, name: string): string | undefined => {
 	const at = argv?.indexOf(name) ?? -1;
 	return at === -1 ? undefined : argv?.[at + 1];
@@ -411,12 +424,15 @@ test("abort returns while a detached descendant still holds stdout: exit settles
 	expect(finals.map((final) => final.status)).toEqual(["aborted"]);
 	expect(finals[0]?.error).toBe("cancelled");
 	expect(alive(held)).toBe(false);
+	// The retire signals the whole tree, so the detached sleeper goes with the leader instead of outliving it.
+	const grand = h.entries().find((entry) => entry.kind === "grand")?.pid;
+	if (grand === undefined) throw new Error("no detached sleeper logged before the abort");
+	await goneWithin(grand, 4_000);
 	expect((await driver.state()).idle).toBe(true);
 	expect(await started(driver, "next")).toMatchObject({ status: "completed", text: "REPLY1:next" });
 	await driver.stop();
-	// The detached sleeper outlives the group kill: end it so its pipe does not outlive the test file.
-	const grand = h.entries().find((entry) => entry.kind === "grand")?.pid;
-	if (grand !== undefined) {
+	// Guard: end the sleeper if the tree kill missed it, so its pipe does not outlive the test file.
+	if (alive(grand)) {
 		try {
 			process.kill(grand, "SIGKILL");
 		} catch {
