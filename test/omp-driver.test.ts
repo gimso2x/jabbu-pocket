@@ -1124,7 +1124,9 @@ function tailRouter(peer: FakeOmpPeer) {
 			redact,
 		}),
 		statusProvider: () => "status",
-		onStallEscalate: (info) => escalations.push(info),
+		onStallEscalate: (info) => {
+			escalations.push(info);
+		},
 		driverFactory: (_origin, sessionDir) =>
 			new RpcOmpDriver({
 				ompExecutable: fakeOmpExecutable(dir),

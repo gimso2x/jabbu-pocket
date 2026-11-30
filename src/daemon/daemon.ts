@@ -67,13 +67,12 @@ import {
 	autoLandPolicy,
 	type DaemonContext,
 	dispatchPending,
-	ownerTarget,
 	postThreadNotices,
 } from "./daemon-context";
 import { answerDialogsFor, cwdFor, floorsSurfaceFor, hostToolsFor, peerTouched } from "./daemon-host-tools";
 import { handleIpc } from "./daemon-ipc";
 import { DaemonOpsPanel } from "./daemon-ops-panel";
-import { escalateTurnFailures, notifyProviderLimit } from "./daemon-owner-post";
+import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
 import { DaemonQuotaGate } from "./daemon-quota";
 import { DaemonSkillReview } from "./daemon-review";
@@ -91,7 +90,7 @@ import { DEFAULT_SWEEP_MS, EVENT_LOOP_WARN_MS, SweepHeartbeatWriter } from "./he
 import { type IpcServer, startIpcServer } from "./ipc";
 import { pidAlive } from "./lock";
 import { logHealth } from "./log-health";
-import { formatSessionMismatchNotice, formatStallNotice } from "./notices";
+import { formatSessionMismatchNotice } from "./notices";
 import { NamespacedDriver } from "./opref";
 import { packageVersion } from "./package-version";
 import { type RestartCutEntry, recoverDispatched, writeRestartCut } from "./recovery";
@@ -531,10 +530,7 @@ export class Daemon {
 				this.#approval.dropInput(info.originKey, "turn_ended");
 				noteAgyTaskLimit(this.#ctx, info); // a headless agy 429: blocked + one card, in the background
 			},
-			onStallEscalate: (info) => {
-				const owner = ownerTarget(this.#ctx, "stall");
-				void owner?.adapter.postNotice(owner.channel, formatStallNotice(info));
-			},
+			onStallEscalate: (info) => notifyStall(this.#ctx, info),
 			dialogs: {
 				open: (originKey) => this.#approval.openDialogs(originKey),
 				answer: (originKey, text) => this.#approval.answerDialog(originKey, text),
