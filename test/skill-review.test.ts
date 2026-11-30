@@ -375,6 +375,25 @@ describe("runSkillReview", () => {
 		expect(d.notices.at(-1)).toContain("release-checklist");
 	});
 
+	test("an approved run whose final notify throws still returns the installs and logs the notify failure", async () => {
+		const d = deps("approved");
+		d.notify = () => Promise.reject(new Error("adapter down"));
+		const captured: string[] = [];
+		d.log = createLogger({ sink: (line) => captured.push(line), clock: { now: () => 1_700_000_000_000 }, redact });
+		expect(await runSkillReview(d, { sessionDir: join(dir, "review") })).toEqual({ proposals: 1, installed: 1 });
+		expect(d.installed).toEqual(["release-checklist"]);
+		expect(captured.some((line) => line.includes("event=skill_review_notify_failed"))).toBe(true);
+	});
+
+	test("a denied run whose notify throws still returns instead of failing the review", async () => {
+		const d = deps("denied");
+		d.notify = () => Promise.reject(new Error("adapter down"));
+		const captured: string[] = [];
+		d.log = createLogger({ sink: (line) => captured.push(line), clock: { now: () => 1_700_000_000_000 }, redact });
+		expect(await runSkillReview(d, { sessionDir: join(dir, "review") })).toEqual({ proposals: 1, installed: 0 });
+		expect(captured.some((line) => line.includes("event=skill_review_notify_failed"))).toBe(true);
+	});
+
 	test("NO_PROPOSAL and failed reviews install nothing", async () => {
 		const none = deps("approved", "NO_PROPOSAL");
 		expect(await runSkillReview(none, { sessionDir: join(dir, "review") })).toEqual({ proposals: 0, installed: 0 });
