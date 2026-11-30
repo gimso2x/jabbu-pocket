@@ -106,3 +106,92 @@ export async function captureHeads(
 	);
 	return heads;
 }
+
+/** A turn's commits per repository, as `WikiNotes.recordTurn` takes them. */
+export interface CommittedTurn {
+	originKey: string;
+	opRef: string;
+	threadRef: string;
+	rows: readonly { repo: string; headBefore: string; headAfter: string; endedAt: number }[];
+}
+
+/** The rows of `before` whose HEAD moved in `after`: the commits a turn made. */
+export function changedHeadRows(
+	before: ReadonlyMap<string, string>,
+	after: ReadonlyMap<string, string>,
+	endedAt: number,
+): CommittedTurn["rows"] {
+	return [...before].flatMap(([repo, headBefore]) => {
+		const headAfter = after.get(repo);
+		return headAfter === undefined || headAfter === headBefore ? [] : [{ repo, headBefore, headAfter, endedAt }];
+	});
+}
+
+/** The cursor holding a turn's before-HEADs: `wiki-turn-heads:<opRef>`, so its commits survive a restart. */
+const turnHeadsCursorKey = (opRef: string): string => `wiki-turn-heads:${opRef}`;
+
+/** Persists a turn's before-HEADs under its op_ref; nothing when there are none to keep. */
+export function saveTurnHeads(
+	cursors: { setCursor(key: string, value: string): void },
+	opRef: string,
+	heads: ReadonlyMap<string, string> | undefined,
+): void {
+	if (heads !== undefined) cursors.setCursor(turnHeadsCursorKey(opRef), JSON.stringify([...heads]));
+}
+
+/** Drops a turn's before-HEADs when the turn ends: a restart must not record its commits again. */
+export function dropTurnHeads(cursors: { deleteCursor(key: string): void }, opRef: string): void {
+	cursors.deleteCursor(turnHeadsCursorKey(opRef));
+}
+
+/** The before-HEADs a cursor holds (`[[repo, sha], …]`); undefined when the stored value is not that shape. */
+function parseTurnHeads(raw: string): Map<string, string> | undefined {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		return undefined;
+	}
+	if (!Array.isArray(parsed)) return undefined;
+	const heads = new Map<string, string>();
+	for (const entry of parsed) {
+		if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string" || typeof entry[1] !== "string")
+			return undefined;
+		heads.set(entry[0], entry[1]);
+	}
+	return heads;
+}
+
+/**
+ * Records a dead turn's commits in the wiki turn notes from its persisted before-HEADs: reads the current HEADs,
+ * records the repositories that moved, and drops the cursor either way (a turn with no commits leaves nothing). A bad
+ * cursor is logged and dropped, never retried; without a recorder nothing is read.
+ */
+export async function flushDeadTurnHeads(
+	deps: {
+		store: { getCursor(key: string): string | undefined; deleteCursor(key: string): void };
+		headRunner?: GitRunner;
+		log: Logger;
+		now?: () => number;
+		recordDeadTurnHeads?: (turn: CommittedTurn) => Promise<void>;
+	},
+	originKey: string,
+	opRef: string,
+	threadRef: string,
+): Promise<void> {
+	const raw = deps.store.getCursor(turnHeadsCursorKey(opRef));
+	if (raw === undefined || deps.recordDeadTurnHeads === undefined) return;
+	const before = parseTurnHeads(raw);
+	deps.store.deleteCursor(turnHeadsCursorKey(opRef));
+	if (before === undefined) {
+		deps.log.warn("turn_head_cursor_bad", { origin: originKey, opRef });
+		return;
+	}
+	try {
+		const after = await captureHeads([...before.keys()], { run: deps.headRunner, log: deps.log });
+		const rows = changedHeadRows(before, after, (deps.now ?? Date.now)());
+		if (rows.length > 0) await deps.recordDeadTurnHeads({ originKey, opRef, threadRef, rows });
+	} catch (error) {
+		deps.log.warn("turn_head_failed", { origin: originKey, opRef, error: String(error) });
+	}
+}

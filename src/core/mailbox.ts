@@ -24,7 +24,7 @@ import {
 	cacheCallOf,
 } from "../ops/cache-monitor";
 import { COST_CAP_STOP_PREFIX, messageCost } from "../ops/turn-cap";
-import { captureHeads } from "../ops/turn-heads";
+import { captureHeads, changedHeadRows, dropTurnHeads, saveTurnHeads } from "../ops/turn-heads";
 import { byteLength, redact } from "../redact";
 import { injectionWarning, scanForInjection } from "../safety/injection";
 import { peerTouchedTurnNotice } from "../safety/prompt";
@@ -1075,15 +1075,14 @@ export class OriginMailbox {
 	async #recordHeadsAfter(turn: ActiveTurn): Promise<void> {
 		const before = turn.headsBefore;
 		const turnHeads = this.#deps.turnHeads;
-		if (before === undefined || turnHeads?.onCommitted === undefined) return;
+		if (before === undefined) return;
 		const { originKey, log } = this.#deps;
 		try {
+			dropTurnHeads(this.#deps.store, turn.opRef);
+			if (turnHeads?.onCommitted === undefined) return;
 			const after = await captureHeads([...before.keys()], { run: turnHeads.run, log });
 			const endedAt = this.#deps.clock.now();
-			const rows = [...before].flatMap(([repo, headBefore]) => {
-				const headAfter = after.get(repo);
-				return headAfter === undefined || headAfter === headBefore ? [] : [{ repo, headBefore, headAfter, endedAt }];
-			});
+			const rows = changedHeadRows(before, after, endedAt);
 			if (rows.length > 0)
 				await turnHeads.onCommitted({ originKey, opRef: turn.opRef, threadRef: turn.threadRef, rows });
 		} catch (error) {
@@ -1150,6 +1149,7 @@ export class OriginMailbox {
 		}
 		if (!recorded) return true;
 		this.#turn = newActiveTurn(this.#deps.clock, row, { opRef, entryCursor, headsBefore });
+		saveTurnHeads(store, opRef, headsBefore);
 		const turnModel = this.#turnModel();
 		if (turnModel !== undefined) this.#turn.model = turnModel;
 		this.#lastEventAt = this.#deps.clock.now();
