@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { IpcNoResponse } from "../src/daemon/ipc";
 import type { StatusReport } from "../src/daemon/status";
 import { renderItemDetail } from "../src/dashboard/detail";
 import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
@@ -267,6 +268,24 @@ describe("dashboard alerts & system snapshot", () => {
 		clock.t += 1;
 		await snapshot();
 		expect(calls).toBe(2);
+	});
+
+	test("AC-8: a daemon that never answers is '응답 없음', not '꺼짐' (r36 F1)", async () => {
+		const snapshot = await buildSnapshot(
+			deps({
+				callDaemon: async () => {
+					throw new IpcNoResponse("ipc timeout after 10000ms");
+				},
+			}),
+		);
+		if (!snapshot.daemon.ok) throw new Error(`daemon section failed: ${snapshot.daemon.error}`);
+		expect(snapshot.daemon.running).toBe(false);
+		expect(snapshot.daemon.noAnswer).toBe(true);
+		expect(renderDashboardMain(snapshot, undefined, NOW, { view: "system" })).toContain("응답 없음");
+		const down = await buildSnapshot(deps({ callDaemon: async () => Promise.reject(new Error("no daemon")) }));
+		if (!down.daemon.ok) throw new Error(`daemon section failed: ${down.daemon.error}`);
+		expect(down.daemon.noAnswer).toBeUndefined();
+		expect(renderDashboardMain(down, undefined, NOW, { view: "system" })).toContain("꺼짐 · DB에서 읽음");
 	});
 });
 

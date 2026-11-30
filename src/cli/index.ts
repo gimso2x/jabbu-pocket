@@ -294,8 +294,12 @@ async function statusCommand(
 ): Promise<number> {
 	const { values } = parseArgs({ args, options: { json: { type: "boolean" } } });
 	const socketPath = join(homeDir, "jabbu.sock");
-	// No daemon answering: fall back to the database file.
-	const response = await callDaemon(socketPath, { op: "status" }, 10_000).catch(() => undefined);
+	// No daemon answering: fall back to the database file. A timeout is not "down": the socket connected but no answer came.
+	const response = await callDaemon(socketPath, { op: "status" }, 10_000).catch((error) => {
+		if (error instanceof IpcNoResponse)
+			process.stderr.write("status: daemon did not answer within 10s; showing the database, it may still be running\n");
+		return undefined;
+	});
 	let report = isStatusResponse(response) ? response.status : undefined;
 	// A daemon older (or newer) than this checkout may not know the ops this CLI sends; say so before the report.
 	if (report?.version !== undefined && report.version !== packageVersion())
@@ -328,14 +332,9 @@ async function statusCommand(
 			process.stderr.write(`status: config unreadable, version and gate settings unknown: ${String(error)}\n`);
 			config = undefined;
 		}
-		report = readStatusFromDb(
-			dbPath,
-			config === undefined ? "unknown" : await readVersion([config.ompExecutable, "--version"]),
-			config?.timezone ?? timezoneOfHome(homeDir),
-			gateOptionsFromConfig(config),
-			deps.hostLoad,
-			deps.statfs,
-		);
+		const ompVersion = config === undefined ? "unknown" : await readVersion([config.ompExecutable, "--version"]);
+		const timezone = config?.timezone ?? timezoneOfHome(homeDir);
+		report = readStatusFromDb(dbPath, ompVersion, timezone, gateOptionsFromConfig(config), deps.hostLoad, deps.statfs);
 	}
 	process.stdout.write(`${values.json ? JSON.stringify(report) : renderStatusText(report)}\n`);
 	return 0;
