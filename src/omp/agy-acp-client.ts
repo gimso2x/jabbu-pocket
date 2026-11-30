@@ -170,7 +170,7 @@ export class AgyAcpClient {
 		return this.#stderrTail;
 	}
 
-	/** Sends a request; resolves with its `result`, rejects with `rpc_error` on an error reply, exit or `timeoutMs`. */
+	/** Sends a request; resolves with its `result`, rejects with `rpc_error` on an error reply or exit, `request_timeout` on `timeoutMs` (the mailbox's timeout path keys on that code, like omp's RPC driver). */
 	request(method: string, params: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>> {
 		if (this.#exited) return Promise.reject(new OmpDriverError("rpc_error", `agy acp is gone (${method})`));
 		const id = ++this.#nextId;
@@ -186,7 +186,9 @@ export class AgyAcpClient {
 		this.#pending.set(id, { method, resolve: settle(resolve), reject: settle(reject) });
 		if (timeoutMs !== undefined) {
 			timer = setTimeout(() => {
-				this.#pending.get(id)?.reject(new OmpDriverError("rpc_error", `agy acp ${method}: no reply in ${timeoutMs}ms`));
+				this.#pending
+					.get(id)
+					?.reject(new OmpDriverError("request_timeout", `agy acp ${method}: no reply in ${timeoutMs}ms`));
 			}, timeoutMs);
 		}
 		try {

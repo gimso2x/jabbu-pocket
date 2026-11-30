@@ -623,6 +623,50 @@ test("AgyAcpClient.end kills a descendant spawned between the SIGTERM and SIGKIL
 	}
 }, 30_000);
 
+test("AgyAcpClient timeouts reject as request_timeout, not rpc_error (r34 F2)", async () => {
+	const harness = makeHarness();
+	const client = new AgyAcpClient(
+		{
+			executable: join(harness.root, "bin", "agy"),
+			cwd: harness.root,
+			env: { FAKE_AGY_LOG: harness.logFile, HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+		},
+		{ onNotification: () => undefined, onExit: () => undefined },
+	);
+	try {
+		await client.request("initialize", { protocolVersion: 1 });
+		const opened = await client.request("session/new", { cwd: harness.root, mcpServers: [] });
+		const error = await client
+			.request("session/prompt", { sessionId: opened.sessionId, prompt: [{ type: "text", text: "@hold" }] }, 100)
+			.catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(OmpDriverError);
+		expect(error).toMatchObject({ code: "request_timeout" });
+		expect(String((error as Error).message)).toContain("no reply in 100ms");
+	} finally {
+		await client.end(200).catch(() => undefined);
+	}
+});
+
+test("a start timeout surfaces request_timeout from start(), not a wrapped rpc_error (r34 F2)", async () => {
+	const harness = makeHarness();
+	const driver = new AgyOmpDriver({
+		agyExecutable: join(harness.root, "bin", "agy"),
+		cwd: join(harness.root, "workspace"),
+		sessionDir: harness.sessionDir,
+		env: { FAKE_AGY_LOG: harness.logFile, FAKE_AGY_HOLD_NEW: "1" },
+		baseEnv: { HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+		startupTimeoutMs: 300,
+	});
+	try {
+		const error = await driver.start().catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(OmpDriverError);
+		expect(error).toMatchObject({ code: "request_timeout" });
+		expect(String((error as Error).message)).toContain("session/new");
+	} finally {
+		await driver.stop().catch(() => undefined);
+	}
+}, 30_000);
+
 test("a resumed session is reused without session/new; one agy cannot read falls back to session/new", async () => {
 	const harness = makeHarness();
 	const first = harness.make();
