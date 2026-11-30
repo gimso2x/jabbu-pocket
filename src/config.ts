@@ -960,8 +960,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 		const bin = optionalString(configPath, record, "bin", "herdr.bin");
 		if (bin !== undefined && !isAbsolute(bin)) invalid(configPath, "herdr.bin");
 		herdr = bin === undefined ? {} : { bin };
-	} else if (dispatchHosts !== undefined || herdrBoard !== undefined) {
-		// Both are herdr features: without the switch they would be silently dead, so refuse the file instead.
+	} else if ([dispatchHosts, herdrBoard, workerOmpArgs, workerAgy].some((value) => value !== undefined)) {
+		// All four are herdr features: without the switch they would be silently dead, so refuse the file instead.
 		// `taskAutoLand` is not one of them: work lanes land without herdr.
 		invalid(configPath, "herdr");
 	}
