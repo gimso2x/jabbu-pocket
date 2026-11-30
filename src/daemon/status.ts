@@ -7,6 +7,7 @@ import { assertRegularLedger, type ConfigGateOptions, collectGates } from "../op
 import type { HostLoadReader, StatfsReader } from "../ops/host-resources";
 import { type HostSessionsInfo, hostSessionsInfo } from "../ops/host-sessions";
 import { type DeliveryState, INBOUND_COUNT_SQL, type InboundState, type Store } from "../store/db";
+import type { DetachedAdapter } from "./adapter-loss";
 import { type LogHealth, logHealth } from "./log-health";
 
 export { renderStatusText } from "./status-render";
@@ -41,6 +42,7 @@ export interface StatusReport {
 	agyAccounts?: AgyAccountsStatus;
 	/** Live log file (`<home>/logs/jabbu.log`): path, size and writability; absent before the first daemon start. */
 	log?: LogHealth;
+	detachedAdapters?: DetachedAdapter[]; // chat adapters dropped since boot; absent when none lost
 }
 
 /** Unfinished work a restart drain waits for; the drain completes when all three are 0. */

@@ -6,8 +6,10 @@ import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { checkCoreDumpLimit } from "../src/daemon/core-dump";
 import { checkDiscord, checkInjectedFiles, runDoctor } from "../src/daemon/doctor";
+import { checkDiscordGateway } from "../src/daemon/doctor-checks";
 import { countOmpModels, listOmpModels, readJudgeRole } from "../src/daemon/doctor-omp";
 import { checkConfigRepos } from "../src/daemon/doctor-repos";
+import { SWEEP_HEARTBEAT_FILE } from "../src/daemon/heartbeat";
 import { readVersion } from "../src/daemon/tools";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { runBounded } from "./helpers/bounded-child";
@@ -323,6 +325,44 @@ describe("doctor: discord", () => {
 		await checkDiscord({ ...home.config, channels: {} }, report, fakeFetch(healthy));
 		expect(lines).toEqual([]);
 		expect(seen).toHaveLength(0);
+	});
+
+	/** A heartbeat stamp as the daemon writes it, with the given Discord field and age. */
+	function writeHeartbeat(discord: string | undefined, ageMs: number, now: number): void {
+		const ts = new Date(now - ageMs).toISOString();
+		const field = discord === undefined ? "" : ` discord=${discord} discord_since=${ts}`;
+		writeFileSync(join(home.dir, SWEEP_HEARTBEAT_FILE), `ts=${ts} loop_ms=1${field} draining=0\n`);
+	}
+
+	test("a fresh stamp with discord=down fails the gateway line: REST passes a 4014, doctor must not (r28 F1)", () => {
+		const now = Date.parse("2026-11-30T02:00:00.000Z");
+		writeHeartbeat("down", 1_000, now);
+		checkDiscordGateway(home.dir, home.config, report, now);
+		expect(lines).toHaveLength(1);
+		expect(lines[0]?.startsWith("fail discord gateway: detached since=2026-11-30T01:59:59.000Z")).toBe(true);
+	});
+
+	test("a fresh stamp with discord=up is one ok gateway line", () => {
+		const now = Date.parse("2026-11-30T02:00:00.000Z");
+		writeHeartbeat("up", 1_000, now);
+		checkDiscordGateway(home.dir, home.config, report, now);
+		expect(lines).toEqual(["ok discord gateway: connected since=2026-11-30T01:59:59.000Z"]);
+	});
+
+	test("a stale stamp says nothing: the daemon is not running, so there is no live gateway to judge", () => {
+		const now = Date.parse("2026-11-30T02:00:00.000Z");
+		writeHeartbeat("down", 10 * 60_000, now);
+		checkDiscordGateway(home.dir, home.config, report, now);
+		expect(lines).toEqual([]);
+	});
+
+	test("no stamp, no discord field, or Discord off: no gateway line", () => {
+		const now = Date.parse("2026-11-30T02:00:00.000Z");
+		checkDiscordGateway(home.dir, home.config, report, now);
+		writeHeartbeat(undefined, 1_000, now);
+		checkDiscordGateway(home.dir, home.config, report, now);
+		checkDiscordGateway(home.dir, { ...home.config, channels: {} }, report, now);
+		expect(lines).toEqual([]);
 	});
 
 	test("a missing token file names the path and what to put there", async () => {

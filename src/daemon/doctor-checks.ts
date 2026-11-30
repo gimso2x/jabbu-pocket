@@ -4,8 +4,9 @@ import { ConfigError, type JabbuConfig, readDiscordToken, requireGitRepo, SECRET
 import { DiscordRest } from "../discord/rest";
 import { CODE_ROLLBACK_JOURNAL, type CodeRollbackJournal, readCodeRollbackJournal } from "../ops/apply";
 import { BUNDLE_SOURCES, readStamp } from "../ops/backup";
-import { BACKUP_MAX_AGE_MS } from "../ops/gates";
+import { BACKUP_MAX_AGE_MS, SWEEP_STALLED_MS } from "../ops/gates";
 import { OWNER_NOTES_MAX_BYTES, PERSONA_MAX_BYTES, SOUL_MAX_BYTES } from "../safety/prompt";
+import { readSweepHeartbeat } from "./heartbeat";
 
 /** `\uXXXX` for every control and format character, so a value read from a file cannot start a new doctor line. */
 export const escapeControl = (text: string): string =>
@@ -18,12 +19,14 @@ type Report = (ok: boolean, name: string, detail: string) => void;
 
 /**
  * `channels.discord` set: the token file's mode, then the token against `GET /users/@me` (bot id and name) and
- * `GET /gateway/bot` (gateway URL). Only ids, names and URLs are printed. Off: no line at all.
+ * `GET /gateway/bot` (gateway URL). With `homeDir`, the live gateway from the daemon's heartbeat stamp too: the REST
+ * checks validate the token, not the gateway. Only ids, names and URLs are printed. Off: no line at all.
  */
 export async function checkDiscord(
 	config: JabbuConfig,
 	report: Report,
 	fetchImpl: typeof fetch = fetch,
+	homeDir?: string,
 ): Promise<void> {
 	const discord = config.channels.discord;
 	if (discord === undefined) return;
@@ -51,6 +54,37 @@ export async function checkDiscord(
 	} catch (error) {
 		report(false, "discord gateway/bot", escapeControl(error instanceof Error ? error.message : String(error)));
 	}
+	if (homeDir !== undefined) checkDiscordGateway(homeDir, config, report);
+}
+
+/**
+ * The live Discord gateway, from the daemon's heartbeat stamp: the REST checks above validate the token, not the
+ * gateway — a 4014 (disallowed intents, valid token) passes them while the gateway is dead. A fresh stamp whose
+ * `discord=` field is `down` means the daemon dropped the adapter (tombstone); a stale or missing stamp says nothing
+ * (the daemon is not running, so there is no live gateway to judge) and neither does a stamp an older daemon wrote
+ * without the field. Off: no line at all.
+ */
+export function checkDiscordGateway(
+	homeDir: string,
+	config: Pick<JabbuConfig, "channels">,
+	report: Report,
+	now = Date.now(),
+): void {
+	if (config.channels.discord === undefined) return;
+	const heartbeat = readSweepHeartbeat(homeDir);
+	if (heartbeat === undefined) return;
+	if (now - heartbeat.ts.getTime() > SWEEP_STALLED_MS) return;
+	const discord = heartbeat.discord;
+	if (discord === undefined) return;
+	if (discord.state === "up") {
+		report(true, "discord gateway", `connected since=${discord.since.toISOString()}`);
+		return;
+	}
+	report(
+		false,
+		"discord gateway",
+		`detached since=${discord.since.toISOString()} (fatal gateway close: the adapter is dropped until the daemon restarts; the close code is in status)`,
+	);
 }
 
 /**
