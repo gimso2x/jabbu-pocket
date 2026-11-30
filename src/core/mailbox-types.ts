@@ -519,6 +519,8 @@ export interface MailboxState {
 	originKey: string;
 	driverRunning: boolean;
 	busy: boolean;
+	/** Pid of the live omp child; absent when no child runs or it exposes none. */
+	ompPid?: number;
 	/** Thread of the running turn's lead message; absent when no turn runs. */
 	threadRef?: string;
 }

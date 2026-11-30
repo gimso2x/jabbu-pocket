@@ -117,7 +117,7 @@ function turn(content: string): void {
 		// Detached (its own session, out of the driver's process group) and holding stdout: the sleeper is a
 		// bun `-e` so no new binary is needed (cf. @deaf in the ACP fake). The delta goes after the spawn, so
 		// a test waiting for it knows the sleeper already exists.
-		// sleep-ok: the sleeper's 30s bound is a safety cap, not a wait; the test kills it in cleanup.
+		// sleep-ok: the sleeper's 30s bound is a safety cap, not a wait; the driver's tree kill ends it, the test's cleanup is a guard.
 		const grand = spawn(process.execPath, ["-e", "await Bun.sleep(30_000);"], {
 			detached: true,
 			stdio: ["ignore", "inherit", "ignore"],

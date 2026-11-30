@@ -64,14 +64,49 @@ describe("config.json that is no regular file", () => {
 });
 
 describe("dashboard in reload", () => {
-	test("the #ops panel reads dashboard.usageLimits, so a change is live, not cli", () => {
+	test("the #ops panel reads dashboard.usageLimits, so a usageLimits change is live, not cli", () => {
 		expect(LIVE_FIELDS as readonly string[]).toContain("dashboard");
 		expect(CLI_FIELDS as readonly string[]).not.toContain("dashboard");
-		const fresh = { ...home.config, dashboard: { port: 7331, opsStatus: { command: ["ops-status"] } } };
-		const plan = planReload(home.config, fresh);
+		const current = {
+			...home.config,
+			dashboard: { port: 7331, usageLimits: { omp: [["omp", "usage", "--json"]] } },
+		};
+		const fresh = {
+			...current,
+			dashboard: { ...current.dashboard, usageLimits: { omp: [["omp", "usage", "--json", "--all"]] } },
+		};
+		const plan = planReload(current, fresh);
 		expect(plan.changed).toEqual(["dashboard"]);
+		expect(plan.restartRequired).toEqual([]);
 		expect(plan.cli).toEqual([]);
-		expect(plan.next.dashboard?.opsStatus?.command).toEqual(["ops-status"]);
+		expect(plan.next.dashboard?.usageLimits).toEqual({ omp: [["omp", "usage", "--json", "--all"]] });
+		expect(plan.next.dashboard?.port).toBe(7331);
+	});
+
+	test("a dashboard.port change is restart-bound, not live: the running dashboard keeps the old port", () => {
+		const current = { ...home.config, dashboard: { port: 7331 } };
+		const fresh = { ...current, dashboard: { port: 7332 } };
+		const plan = planReload(current, fresh);
+		expect(plan.changed).toEqual([]);
+		expect(plan.restartRequired).toEqual(["dashboard"]);
+		expect(plan.cli).toEqual([]);
+		expect(plan.next.dashboard?.port).toBe(7331);
+	});
+
+	test("a dashboard change touching both parts applies only usageLimits live", () => {
+		const current = {
+			...home.config,
+			dashboard: { port: 7331, usageLimits: { omp: [["omp", "usage", "--json"]] } },
+		};
+		const fresh = {
+			...current,
+			dashboard: { port: 7332, usageLimits: { omp: [["omp", "usage", "--json", "--all"]] } },
+		};
+		const plan = planReload(current, fresh);
+		expect(plan.changed).toEqual(["dashboard"]);
+		expect(plan.restartRequired).toEqual(["dashboard"]);
+		expect(plan.next.dashboard?.port).toBe(7331);
+		expect(plan.next.dashboard?.usageLimits).toEqual({ omp: [["omp", "usage", "--json", "--all"]] });
 	});
 });
 

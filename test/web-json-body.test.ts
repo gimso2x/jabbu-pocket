@@ -107,3 +107,35 @@ describe("JSON POST body reads have a wall-clock deadline", () => {
 		expect(daemonCalls[0]).toMatchObject({ op: "web_send", conversation: "c", text: "hi" });
 	});
 });
+
+describe("JSON POST body read failures are 5xx, not 400", () => {
+	test("a body stream that errors mid-read is 502 body_read_failed, not 400 invalid_json", async () => {
+		const { ctx, headers } = setup();
+		const request = new Request("http://x/api/web/send", {
+			method: "POST",
+			headers,
+			body: new ReadableStream<Uint8Array>({
+				pull(controller) {
+					controller.error(new Error("connection reset"));
+				},
+			}),
+			duplex: "half",
+		});
+		const response = await handleWebRequest(request, "/api/web/send", new URL(request.url), ctx, {}, eventStreamStub);
+		expect(response.status).toBe(502);
+		expect(await response.json()).toEqual({ error: "body_read_failed" });
+	});
+
+	test("a malformed JSON body is still 400 invalid_json", async () => {
+		const { ctx, headers } = setup();
+		const request = new Request("http://x/api/web/send", {
+			method: "POST",
+			headers,
+			body: "{not json",
+			duplex: "half",
+		});
+		const response = await handleWebRequest(request, "/api/web/send", new URL(request.url), ctx, {}, eventStreamStub);
+		expect(response.status).toBe(400);
+		expect(await response.json()).toEqual({ error: "invalid_json" });
+	});
+});

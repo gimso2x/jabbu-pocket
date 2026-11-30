@@ -406,6 +406,8 @@ export async function planPr(
 	const relation = (open: OpenPr) =>
 		relationTo(tools, { worktree: input.worktree, remote: target.remote, pr: open, sha: input.sha, signal });
 	const own = (open: OpenPr | undefined): open is OpenPr => open !== undefined && sameRepo(open.owner, target.login);
+	/** The login's own PR on this lane's base — the only kind the publish adopts. */
+	const adoptable = (open: OpenPr | undefined): open is OpenPr => own(open) && open.base === pr.base;
 	let picked: OpenPr | undefined;
 	let known: Awaited<ReturnType<typeof relation>> | undefined;
 	if (pr.prNumber !== undefined) {
@@ -416,13 +418,15 @@ export async function planPr(
 		if (!own(open) || state !== "OPEN") {
 			return failed(`PR #${pr.prNumber}은 열려 있는 ${target.login} 소유 포크의 PR이 아닙니다.`);
 		}
+		if (open.base !== pr.base)
+			return failed(`PR #${pr.prNumber}의 base가 ${open.base}라 ${pr.base}로 열 PR이 아닙니다.`);
 		picked = open;
 	} else {
 		const mine = await ghJson(tools, prListArgs(pr.repo, ["--author", target.login]), run);
 		if (!mine.ok) return mine;
 		const candidates: OpenPr[] = [];
 		for (const open of Array.isArray(mine.value) ? mine.value.map(openPrOf) : []) {
-			if (!own(open) || open.base !== pr.base) continue;
+			if (!adoptable(open)) continue;
 			const related = await relation(open);
 			if (related === "contains" || related === "behind") {
 				candidates.push(open);
@@ -440,7 +444,8 @@ export async function planPr(
 			// `--head` filters by branch name only: a PR from somebody else's fork with the same branch name is not ours.
 			const byBranch = await ghJson(tools, prListArgs(pr.repo, ["--head", pr.branch]), run);
 			if (!byBranch.ok) return byBranch;
-			picked = (Array.isArray(byBranch.value) ? byBranch.value.map(openPrOf) : []).find(own);
+			// `--head` filters by branch name only: a PR of this branch to another base (a backport to `develop`, say) is not the PR of this lane.
+			picked = (Array.isArray(byBranch.value) ? byBranch.value.map(openPrOf) : []).find(adoptable);
 		}
 	}
 	if (picked === undefined) return { ok: true, value: { kind: "new" } };
