@@ -329,12 +329,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		);
 		const wait = Promise.withResolvers<"pending">();
 		const timer = setTimeout(() => wait.resolve("pending"), this.#startWaitMs);
-		let first: string | undefined | "pending";
-		try {
-			first = await Promise.race([this.#ready, wait.promise]);
-		} finally {
-			clearTimeout(timer);
-		}
+		const first = await Promise.race([this.#ready, wait.promise]).finally(() => clearTimeout(timer));
 		const startError = this.#startError;
 		if (first === undefined)
 			throw new Error(`discord gateway did not come up: ${oneLine(errorText(startError), 200)}`, { cause: startError });
@@ -643,6 +638,9 @@ export class DiscordAdapter implements ChannelAdapter {
 		// reply must not record before the root that opened its thread (other threads run beside). A DM has no
 		// thread, so its messages share the conversation's top-level key: a file-carrying message whose download
 		// is slow must not be overtaken by the plain message after it.
+		// A thread reply waits out its root's placement first: the root resumes from its own placement (and
+		// takes its intake slot) before a waiter on that placement chain does, so the reply queues behind it.
+		if (threadId !== undefined) await this.#chains.get(`place:${conversationId}`);
 		const intakeKey = threadRefOf(conversationId, dm ? TOP_LEVEL_TS : (threadId ?? event.id));
 		return this.#chain(this.#chains, intakeKey, () =>
 			this.#processMessagePlaced(event, quoted, injected, onThread, editedAt, {
