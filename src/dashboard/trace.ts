@@ -543,7 +543,9 @@ function locateTurn(
 			"SELECT session_dir, session_file FROM origins WHERE origin_key = ?",
 		)
 		.get(turn.origin_key);
-	const file = origin === null ? undefined : (origin.session_file ?? sessionOf(origin.session_dir));
+	let file = origin === null ? undefined : (origin.session_file ?? sessionOf(origin.session_dir));
+	// A recorded file that is gone (rotation, heal, gc) must not hide the live file in the same dir.
+	if (origin !== null && file !== undefined && !existsSync(file)) file = sessionOf(origin.session_dir);
 	if (file === undefined || !existsSync(file)) return { ok: false, error: "no_session" };
 	return { ok: true, originKey: turn.origin_key, state: turn.state, startedAt, to, starts, file };
 }

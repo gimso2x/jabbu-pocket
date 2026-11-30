@@ -1,8 +1,8 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { BoardSource } from "../src/dashboard/board";
 import { SCRIPT } from "../src/dashboard/html";
 import { startDashboardServer } from "../src/dashboard/server";
@@ -143,6 +143,25 @@ describe("turn trace reader", () => {
 	])("inbound %i has no trace: %s", (id, error) => {
 		seed("dispatched");
 		expect(readTurnTrace(home, id, NOW, where())).toEqual({ ok: false, error });
+	});
+
+	test("a recorded session file that is gone falls back to the dir's live file, while an existing one stays preferred (r34 F5)", () => {
+		seed("dispatched");
+		put(sessionFile, assistant("a1", 1000, 2000, { stopReason: "stop", content: [] }));
+		const live = join(dirname(sessionFile), "live.jsonl");
+		put(live, assistant("aLive", 3000, 4000, { stopReason: "stop", content: [] }));
+		utimesSync(sessionFile, new Date(T0 - 1000), new Date(T0 - 1000));
+		utimesSync(live, new Date(T0 + 5000), new Date(T0 + 5000));
+		withDb((db) =>
+			db.run("UPDATE origins SET session_file = ? WHERE origin_key = 'discord/dm/200000000000000001'", [
+				join(dirname(sessionFile), "gone.jsonl"),
+			]),
+		);
+		expect((traceOf().root.children ?? []).map((span) => span.id)).toEqual(["aLive"]);
+		withDb((db) =>
+			db.run("UPDATE origins SET session_file = ? WHERE origin_key = 'discord/dm/200000000000000001'", [sessionFile]),
+		);
+		expect((traceOf().root.children ?? []).map((span) => span.id)).toEqual(["a1"]);
 	});
 });
 
