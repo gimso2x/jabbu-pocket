@@ -584,6 +584,45 @@ test("AgyAcpClient.kill ends a descendant that left the process group, not the g
 	}
 });
 
+test("AgyAcpClient.end kills a descendant spawned between the SIGTERM and SIGKILL waves", async () => {
+	const harness = makeHarness();
+	const exited = Promise.withResolvers<number>();
+	const client = new AgyAcpClient(
+		{
+			executable: join(harness.root, "bin", "agy"),
+			cwd: harness.root,
+			env: { FAKE_AGY_LOG: harness.logFile, HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+		},
+		{
+			onNotification: () => undefined,
+			onExit: (code) => exited.resolve(code),
+		},
+	);
+	let grand: number | undefined;
+	try {
+		await client.request("initialize", { protocolVersion: 1 });
+		const opened = await client.request("session/new", { cwd: harness.root, mcpServers: [] });
+		void client
+			.request("session/prompt", { sessionId: opened.sessionId, prompt: [{ type: "text", text: "@spawn-on-term" }] })
+			.catch(() => undefined);
+		// The fake logs the prompt in the same turn it arms the SIGTERM trap, so the log proves the trap is armed.
+		await until(
+			() => harness.readLog().some((entry) => entry.dir === "in" && entry.message?.method === "session/prompt"),
+			"the trap prompt",
+		);
+		await client.end(200);
+		await exited.promise;
+		// The trap spawns the setsid sleeper on SIGTERM and the fake stays alive for the SIGKILL wave: only a
+		// fresh tree read at that wave sees the sleeper, so with the one-shot cache it survives.
+		const late = harness.readLog().find((entry) => entry.dir === "grand-late")?.pid;
+		if (late === undefined) throw new Error("missing setsid sleeper pid");
+		grand = late;
+		await until(() => !alive(late), "the between-waves sleeper dies with the child");
+	} finally {
+		if (grand !== undefined && alive(grand)) process.kill(grand, "SIGKILL");
+	}
+}, 30_000);
+
 test("a resumed session is reused without session/new; one agy cannot read falls back to session/new", async () => {
 	const harness = makeHarness();
 	const first = harness.make();
