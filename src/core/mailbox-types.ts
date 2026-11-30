@@ -70,6 +70,7 @@ export interface ColdCacheInfo {
 	prefixTokens: number;
 	idleMs: number; // time since the baseline call
 	estimatedCost?: number; // dollars to rewrite the prefix at the last known cache write price; absent when unknown
+	sessionBytes?: number; // a rotation forced by the session file's size (`SESSION_ROTATE_MAX_BYTES`)
 }
 
 /**

@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, truncateSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { coldResumeTokens, ROTATION_BLOCK_MAX_CHARS } from "../src/core/mailbox-cold-resume";
+import {
+	coldResumeTokens,
+	formatColdResumeNotice,
+	ROTATION_BLOCK_MAX_CHARS,
+	SESSION_ROTATE_MAX_BYTES,
+} from "../src/core/mailbox-cold-resume";
 import { ROTATION_CONTEXT_HEADER } from "../src/core/mailbox-thread-context";
 import { laneOriginKey, taskOriginKey } from "../src/lanes/status";
 import { monitorOrigin } from "../src/monitors/ledger";
@@ -275,6 +280,41 @@ describe("cold-resume rotation", () => {
 			await h.turn("첫 대화");
 			expect(epochOf()).toBe(1);
 			expect(h.logs("cold_resume_baseline_failed")).toHaveLength(0);
+		});
+	});
+
+	describe("a session file at SESSION_ROTATE_MAX_BYTES rotates even with a warm cache", () => {
+		const sizeLogs = (): string[] => h.logs("epoch_new").filter((line) => line.includes("reason=session_size"));
+
+		test("a warm 1-minute-old session file of the ceiling size rotates and says why", async () => {
+			h = new ColdResumeHarness({ tokens: 100_000 });
+			const file = writeSessionFile(ORIGIN, h.clock.now() - MIN, 101_000);
+			truncateSync(file, SESSION_ROTATE_MAX_BYTES);
+			await h.turn("커진 세션의 다음 턴");
+			expect(h.factoryDirs).toEqual([h.sessionDir(ORIGIN, 2)]);
+			expect(sizeLogs()).toHaveLength(1);
+			expect(h.rotated).toHaveLength(1);
+			expect(h.rotated[0]?.sessionBytes).toBe(SESSION_ROTATE_MAX_BYTES);
+			expect(formatColdResumeNotice(h.rotated[0] ?? { prefixTokens: 0 })).toContain("32MB");
+		});
+
+		test("one byte under the ceiling keeps the warm session", async () => {
+			h = new ColdResumeHarness({ tokens: 100_000 });
+			const file = writeSessionFile(ORIGIN, h.clock.now() - MIN, 101_000);
+			truncateSync(file, SESSION_ROTATE_MAX_BYTES - 1);
+			await h.turn("아직 작은 세션");
+			expect(h.factoryDirs).toEqual([h.sessionDir(ORIGIN, 1)]);
+			expect(sizeLogs()).toHaveLength(0);
+		});
+
+		test("a lane origin never rotates on size", async () => {
+			h = new ColdResumeHarness({ tokens: 100_000 });
+			const lane = laneOriginKey("big");
+			const file = writeSessionFile(lane, h.clock.now() - MIN, 101_000);
+			truncateSync(file, SESSION_ROTATE_MAX_BYTES);
+			await h.turn("레인", lane);
+			expect(epochOf(lane)).toBe(1);
+			expect(sizeLogs()).toHaveLength(0);
 		});
 	});
 });
