@@ -61,6 +61,8 @@ export interface FakeOmpDriverOptions {
 	commands?: readonly OmpCommand[];
 	/** Active model at start, overriding `models[0]` — may be absent from `models`, like a session restored with a model the provider removed. */
 	restoredModel?: string;
+	/** Pid `state.ompPid` reports while a turn runs; absent = the driver exposes none (agy print). */
+	pid?: number;
 	/** Reported as `state().sessionFile` (the transcript on disk a turn's cost is read from); absent = none. */
 	sessionFile?: string;
 	/** Reported as `state().context` (omp `contextUsage`); absent = the driver cannot tell. */
@@ -143,6 +145,9 @@ export class FakeOmpDriver implements OmpSessionDriver {
 		this.#fastMode = options.fastMode ?? false;
 	}
 
+	get pid(): number | undefined {
+		return this.#options.pid;
+	}
 	async start(): Promise<void> {
 		if (this.#options.startError) throw this.#options.startError;
 		if (this.#started) throw new OmpDriverError("already_started", "driver already started");

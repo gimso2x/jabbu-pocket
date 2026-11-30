@@ -61,6 +61,13 @@ describe("taskFlowStatus", () => {
 		expect(n.build ?? "").not.toStartWith("fail");
 	});
 
+	test("②″ a block reason cut at an astral character keeps the whole character (r24 F6)", () => {
+		const reason = `${"x".repeat(119)}😀${"y".repeat(10)}`;
+		const n = flow("blocked", { [`blocked:91:${reason}`]: min(4) }, [["working", "blocked", "bot", reason, 4]]);
+		expect(n.build).toBe(`fail ${"x".repeat(119)}😀`);
+		expect(n.build?.endsWith("😀")).toBe(true);
+	});
+
 	test("②′ agy-limit block without a blocked: notice still fails build (r24 F2)", () => {
 		// `blockOnAgyLimit` (sweeper) writes only the transition + an `agylimit:` notice, so the flow must
 		// derive the fail from the transition itself; a later `blocked:` notice refines the same node.
