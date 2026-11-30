@@ -53,16 +53,15 @@ const FILE_EXT_TAIL = new RegExp(`\\.(?:${FILE_EXTS})$`);
 const GITHUB_URL_RE =
 	/https?:\/\/github\.com\/([a-z0-9][a-z0-9._-]{0,62}\/[a-z0-9][a-z0-9._-]{0,62})(?:\/(pull|issues)\/(\d{2,7}))?/g;
 const ANY_URL_RE = /https?:\/\/[^\s)>\]"'`]+/g;
+// The prefix guard excludes @, / and . (URL/email interiors) but not `:` — a `경로:`/`파일:`/`저장소:`
+// label with no space is the natural compact form in chat, and URLs are stripped before these scans run.
 const REL_PATH_RE = new RegExp(
-	`(?:^|[^a-z0-9._/@:-])(?:\\.\\/)?((?:[a-z0-9._-]+\\/)+[a-z0-9._-]+\\.(?:${FILE_EXTS}))(?![a-z0-9._/-])`,
+	`(?:^|[^a-z0-9._/@-])(?:\\.\\/)?((?:[a-z0-9._-]+\\/)+[a-z0-9._-]+\\.(?:${FILE_EXTS}))(?![a-z0-9._/-])`,
 	"g",
 );
-const ABS_PATH_RE = /(?:^|[^a-z0-9._/@:-])((?:~\/|\/)[a-z0-9._-]+(?:\/[a-z0-9._-]+)+)(?![a-z0-9._/-])/g;
-const BARE_FILE_RE = new RegExp(
-	`(?:^|[^a-z0-9._/@:-])([a-z0-9_-][a-z0-9._-]*\\.(?:${FILE_EXTS}))(?![a-z0-9._/-])`,
-	"g",
-);
-const REPO_SLUG_RE = /(?:^|[^a-z0-9._/@:-])([a-z0-9][a-z0-9._-]{1,62}\/[a-z0-9][a-z0-9._-]{1,62})(?![a-z0-9._/-])/g;
+const ABS_PATH_RE = /(?:^|[^a-z0-9._/@-])((?:~\/|\/)[a-z0-9._-]+(?:\/[a-z0-9._-]+)+)(?![a-z0-9._/-])/g;
+const BARE_FILE_RE = new RegExp(`(?:^|[^a-z0-9._/@-])([a-z0-9_-][a-z0-9._-]*\\.(?:${FILE_EXTS}))(?![a-z0-9._/-])`, "g");
+const REPO_SLUG_RE = /(?:^|[^a-z0-9._/@-])([a-z0-9][a-z0-9._-]{1,62}\/[a-z0-9][a-z0-9._-]{1,62})(?![a-z0-9._/-])/g;
 const TASK_ID_RE = /(?:^|[^a-z0-9_-])(t-\d{8}-\d{2,})(?![a-z0-9_-])/g;
 const ISSUE_REF_RE = /(?:^|[^a-z0-9_&/#])(#\d{2,7})(?![a-z0-9_])/g;
 const COMMIT_SHA_RE = /(?:^|[^a-z0-9_-])([0-9a-f]{7,40})(?![a-z0-9_-])/g;
