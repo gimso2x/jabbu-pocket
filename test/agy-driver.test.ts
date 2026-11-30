@@ -1014,6 +1014,7 @@ test("newSession during a turn ends it aborted and starts a new session; switchS
 		status: "aborted",
 		text: "",
 		error: "agy restarted (new session) (steer 1건 미전달)",
+		droppedSteers: 1,
 	});
 	const second = (await driver.state()).sessionId;
 	expect(second).not.toBe(first);
