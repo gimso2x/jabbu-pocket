@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import type { JabbuConfig } from "../config";
 import { parseChatOrigin } from "../core/origin-key";
 import { dispatchEnv, type ProcessRunner, realProcessRunner } from "../dispatch/omp";
 import type { LaneRow } from "../lanes/status";
@@ -22,6 +21,8 @@ import { retryDrafts } from "./retry-drafts";
  */
 
 const COMMITS_MAX = 20;
+/** The turn rows one turn note holds; a busier group goes out as follow-up notes (`-2`, `-3`, …). */
+const TURNS_MAX = 20;
 const GOAL_MAX = 800;
 const CRITERION_MAX = 300;
 const EVIDENCE_MAX = 200;
@@ -441,9 +442,12 @@ export class WikiNotes {
 				const first = rows[0] as WikiTurnRow;
 				if (first.groupKey.startsWith("thread:") && first.day >= today) continue;
 				const sourceId = `jabbu-turns-${hashOf(first.groupKey)}-${first.day}`;
-				let target = sourceId;
-				for (let n = 2; store.wikiNoteState(target)?.state === "sent"; n += 1) target = `${sourceId}-${n}`;
-				if (await this.#writeTurns(config, target, rows)) store.markWikiTurnsSent(rows.map((row) => row.id));
+				for (let at = 0; at < rows.length; at += TURNS_MAX) {
+					const chunk = rows.slice(at, at + TURNS_MAX);
+					let target = sourceId;
+					for (let n = 2; store.wikiNoteState(target)?.state === "sent"; n += 1) target = `${sourceId}-${n}`;
+					if (await this.#writeTurns(config, target, chunk)) store.markWikiTurnsSent(chunk.map((row) => row.id));
+				}
 			}
 		} catch (error) {
 			this.#fail("turns", error);
@@ -473,17 +477,6 @@ export class WikiNotes {
 			tags: ["jabbu", "work-outcome", "turns"],
 		});
 	}
-}
-
-/**
- * The repositories a conversation turn reads the HEAD of for its turn note: `wikiNotes.repos` when listed, otherwise
- * the bot's own work repositories `taskAutoLand.repos` (a list of every repository would be unbounded and "all" cannot
- * be read). No `wikiNotes`, no repository: no git.
- */
-export function turnNoteRepos(config: Pick<JabbuConfig, "wikiNotes" | "taskAutoLand">): string[] {
-	const notes = config.wikiNotes;
-	if (notes === undefined || notes.turns === false) return [];
-	return notes.repos?.length ? notes.repos : (config.taskAutoLand?.repos ?? []);
 }
 
 const laneSourceId = (lane: LaneRow): string | undefined =>

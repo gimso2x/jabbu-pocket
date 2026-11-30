@@ -6,9 +6,9 @@ import { openBotStore } from "../src/core/origin";
 import { Daemon } from "../src/daemon/daemon";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
+import { turnNoteRepos } from "../src/ops/turn-heads";
 import type { Store } from "../src/store/db";
 import { acceptanceItems } from "../src/tasks/docs";
-import { turnNoteRepos } from "../src/wiki/notes";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { daemonTestOptions } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
@@ -152,6 +152,31 @@ describe("conversation turn notes", () => {
 		expect(followUp).toMatch(/^jabbu-turns-[0-9a-f]{10}-20270115-2$/);
 		expect(wiki.read(followUp as string).summary).toContain("feat: 늦은 두 번째");
 		expect(wiki.read(ids[0] as string).summary).not.toContain("feat: 늦은 두 번째");
+		expect(store.listUnsentWikiTurns()).toEqual([]);
+	});
+
+	test("AC-3: a thread day with 25 committing turns goes out as two notes of at most 20 rows", async () => {
+		const repo = makeRepo(repos);
+		for (let n = 1; n <= 25; n += 1) {
+			const turn = commitTurn(repo, `feat: 턴 ${String(n).padStart(2, "0")}`);
+			await wiki.notes.recordTurn({ originKey: THREAD_ORIGIN, opRef: `op${n}`, threadRef: THREAD_REF, rows: [turn] });
+		}
+		now += DAY_MS;
+		await wiki.notes.flushTurns();
+		const ids = wiki.outbox();
+		expect(ids).toHaveLength(2);
+		expect(ids[0]).toMatch(/^jabbu-turns-[0-9a-f]{10}-20270115$/);
+		expect(ids[1]).toMatch(/^jabbu-turns-[0-9a-f]{10}-20270115-2$/);
+		const first = wiki.read(ids[0] as string).summary;
+		const second = wiki.read(ids[1] as string).summary;
+		expect(first).toContain("feat: 턴 01");
+		expect(first).toContain("feat: 턴 20");
+		expect(first).not.toContain("feat: 턴 21");
+		expect(first).toContain("턴 20개");
+		expect(second).toContain("feat: 턴 21");
+		expect(second).toContain("feat: 턴 25");
+		expect(second).not.toContain("feat: 턴 20");
+		expect(second).toContain("턴 5개");
 		expect(store.listUnsentWikiTurns()).toEqual([]);
 	});
 
