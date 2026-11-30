@@ -47,6 +47,47 @@ const STOP_WORDS: Record<string, true> = {
 	what: true,
 };
 
+// Words that merely trigger a past reference ("저번에 말한 … 뭐였지") or ask the question, not the topic.
+// Skipped scoring-side only: recallTokens still returns them (pinned by test/recall.test.ts), so a past
+// question sharing only these words scores 0 instead of outranking the topical answer.
+const QUERY_SCAFFOLD_WORDS: Record<string, true> = {
+	저번: true,
+	지난번: true,
+	지난: true,
+	아까: true,
+	그때: true,
+	예전: true,
+	이전: true,
+	어제: true,
+	그저께: true,
+	앞서: true,
+	말한: true,
+	말했던: true,
+	얘기: true,
+	얘기한: true,
+	전에: true,
+	전: true,
+	기억: true,
+	기억나: true,
+	기억해: true,
+	기억하: true,
+	뭐였지: true,
+	뭐였어: true,
+	뭐지: true,
+	뭐야: true,
+	뭐였나: true,
+	last: true,
+	time: true,
+	earlier: true,
+	previously: true,
+	yesterday: true,
+	remember: true,
+	discussed: true,
+	said: true,
+	we: true,
+	you: true,
+};
+
 const FILE_EXTS =
 	"ts|tsx|js|jsx|mjs|cjs|json|jsonl|md|yml|yaml|toml|py|sh|sql|db|tla|cfg|ini|env|log|txt|css|html|rs|go|java|rb|c|h|cpp|hpp";
 const FILE_EXT_TAIL = new RegExp(`\\.(?:${FILE_EXTS})$`);
@@ -191,6 +232,9 @@ export function scoreRecallCandidates(
 
 	const cleanedQuery = clean(query);
 	const queryTokens = recallTokens(cleanedQuery);
+	// Past-reference scaffolding words carry no topic: they must not score, or another past question
+	// outranks the topical answer on shared scaffolding alone.
+	const scoringTokens = queryTokens.filter((token) => QUERY_SCAFFOLD_WORDS[token] !== true);
 	const queryEntities = recallEntities(cleanedQuery);
 
 	const df = new Map<string, number>();
@@ -220,7 +264,7 @@ export function scoreRecallCandidates(
 			let sharedRare = 0;
 			const norm = 1 - BM25_B + BM25_B * (docLen / avgDocLen);
 
-			for (const token of queryTokens) {
+			for (const token of scoringTokens) {
 				const count = tf.get(token) ?? 0;
 				if (count === 0) continue;
 				const freq = df.get(token) ?? 0;

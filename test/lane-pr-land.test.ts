@@ -597,6 +597,36 @@ describe("AC-8 CI 판정표(호출자 쪽)", () => {
 		h.close();
 	});
 
+	test("r33 F1: a held landing resumed by the owner rejoins pr-open once: pushedAt is not reset on later polls, so the grace hold fires", async () => {
+		const fx = fixture({ ciGraceMs: 10 * 60_000 });
+		const h = prHarness(fx);
+		const lane = await openLane(fx, h);
+		await poll(h);
+		expect(landOf(h, lane.name)?.state).toBe("pr-open");
+		h.advance(10 * 60_000);
+		await poll(h);
+		expect(landOf(h, lane.name)?.state).toBe("blocked");
+		expect(reasonOf(h, lane.name)).toMatch(/^보류: CI가 돌지 않음/);
+		// The owner resumes the held landing: it rejoins the pr-open polling regime at once.
+		await land(h, lane.name);
+		expect(landOf(h, lane.name)?.state).toBe("pr-open");
+		expect(landOf(h, lane.name)?.requestedBy).toBeUndefined();
+		const resumedAt = landOf(h, lane.name)?.prLand?.pushedAt ?? 0;
+		// Polls inside the grace window never reset pushedAt again.
+		await poll(h);
+		expect(landOf(h, lane.name)?.prLand?.pushedAt).toBe(resumedAt);
+		h.advance(5 * 60_000);
+		await poll(h);
+		expect(landOf(h, lane.name)).toMatchObject({ state: "pr-open", prLand: { pushedAt: resumedAt } });
+		// Past the grace window from the resume: the hold fires.
+		h.advance(5 * 60_000);
+		await poll(h);
+		expect(landOf(h, lane.name)?.state).toBe("blocked");
+		expect(reasonOf(h, lane.name)).toMatch(/^보류: CI가 돌지 않음/);
+		expect(fx.fake.callsOf("gh", "merge")).toHaveLength(0);
+		h.close();
+	});
+
 	test("AC-8 GitHub Actions가 아닌 앱의 success로는 머지하지 않고, 필수 체크가 하나라도 빠지면 기다린다", async () => {
 		const fx = fixture({ requiredChecks: ["test", "e2e"] });
 		const h = prHarness(fx);

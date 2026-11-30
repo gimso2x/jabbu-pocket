@@ -88,6 +88,7 @@ export function herdrRuntime(optionsOf: (row: TaskRow) => HerdrRunnerOptions, st
 }
 
 const READ_TAIL_CHARS = 4_000;
+const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/; // a tail cut never starts on the low half of a split pair
 
 /** The Mailbox worker: origin `jabbu/task/<agent>` driven through `port`. `warn` gets a send that failed. */
 export function headlessRuntime(
@@ -138,11 +139,19 @@ export function headlessRuntime(
 			try {
 				// An agy worker has no omp session: its print driver keeps the last answer in the origin's session dir.
 				if (agyModelOf(row.workerModel) !== undefined)
-					return { ok: true, output: redact(port.lastAgyAnswer(origin) ?? "").slice(-READ_TAIL_CHARS) };
+					return {
+						ok: true,
+						output: redact(port.lastAgyAnswer(origin) ?? "")
+							.slice(-READ_TAIL_CHARS)
+							.replace(CUT_LOW_HALF, ""),
+					};
 				const found = path === undefined ? undefined : readLastAssistant(path);
 				return {
 					ok: true,
-					output: found === undefined ? "" : redact(lastAnswerOf(found).text).slice(-READ_TAIL_CHARS),
+					output:
+						found === undefined
+							? ""
+							: redact(lastAnswerOf(found).text).slice(-READ_TAIL_CHARS).replace(CUT_LOW_HALF, ""),
 				};
 			} catch (error) {
 				// A session the child has not written yet has no file: nothing to read, not a failed read.
