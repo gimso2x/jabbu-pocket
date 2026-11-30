@@ -272,6 +272,13 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 	async function executeDispatch(params: Record<string, unknown>, signal: AbortSignal): Promise<string> {
 		if (params.mode !== undefined && params.mode !== "simple" && params.mode !== "worker")
 			throw new Error(`mode는 simple 또는 worker입니다: ${String(params.mode)}`);
+		// A wrong-typed scalar is a type error, not an absent value: coercing it would misroute the call
+		// (a task reported "required", a host falling through to the local branch, a force override dropped).
+		for (const key of ["task", "name", "host", "cwd"] as const) {
+			if (params[key] !== undefined && typeof params[key] !== "string") throw new Error(`${key} must be a string`);
+		}
+		if (params.force !== undefined && typeof params.force !== "boolean")
+			throw new Error("force must be true or false");
 		const workerArgs =
 			params.mode === "worker" || ["name", "host", "cwd", "taskSpec"].some((key) => params[key] !== undefined);
 		if (!workerOn && workerArgs) throw new Error(HERDR_OFF_MESSAGE);
