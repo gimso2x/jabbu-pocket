@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { rmSync } from "node:fs";
+import { columnsOf } from "../store/db-sending";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -53,7 +54,8 @@ export function emptyLedgerRemoved(): LedgerRemoved {
  *   `authored`/`failed`) — the slot row is `claimSlot`'s exactly-once guard while its event lives.
  * - web_messages: rows older than `LEDGER_RETENTION_DAYS` unless referenced by a pending approval card.
  * Waiting, running and uncertain rows, approvals, usage and alert incidents are never touched. A table missing from an
- * old home makes its rule empty instead of failing.
+ * old home makes its rule empty instead of failing; so does a column the migration has not added yet (`thread_ref`):
+ * an unmigrated ledger has no `thread_ref` backfill, so the pending-card carve-out cannot apply there.
  */
 export function removeOriginWithDir(
 	db: Database,
@@ -80,9 +82,12 @@ export function removeOriginWithDir(
 
 export function gcLedger(db: Database, options: LedgerGcOptions): LedgerRemoved {
 	const cutoff = options.now - LEDGER_RETENTION_DAYS * DAY_MS;
+	// `thread_ref` arrives only with `Store.migrate()`; a ledger that was never migrated has the `approvals` table
+	// but no column to join it on, so the pending-card term is omitted rather than throwing `no such column`.
+	const hasThreadRef = columnsOf(db, "inbound").includes("thread_ref");
 	const finished = [
 		"i.state IN ('answered','failed_notified','discarded')",
-		hasTable(db, "approvals")
+		hasTable(db, "approvals") && hasThreadRef
 			? "NOT EXISTS (SELECT 1 FROM approvals a WHERE a.status = 'pending' AND a.origin_thread_ref = i.thread_ref)"
 			: undefined,
 	]

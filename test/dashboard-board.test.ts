@@ -163,11 +163,22 @@ class FakeHerdrWeb {
 		for (const stream of this.streams) stream.enqueue(chunk);
 	}
 
+	/** Raw bytes on every open stream (a newline-less drip for the line-cap test). */
+	sendRaw(chunk: Uint8Array): void {
+		for (const stream of this.streams) stream.enqueue(chunk);
+	}
+
 	/** Ends every stream and stops listening (herdr-web-ui going down). */
 	stop(): void {
 		for (const stream of this.streams) stream.close();
 		this.streams.clear();
 		this.server?.stop(true);
+	}
+
+	/** Closes every open stream (herdr-web-ui going down) without stopping the server. */
+	closeStreams(): void {
+		for (const stream of this.streams) stream.close();
+		this.streams.clear();
 	}
 }
 
@@ -730,6 +741,34 @@ describe("board stream watchdog", () => {
 		expect(fake.connections).toBeGreaterThanOrEqual(2);
 	});
 
+	test("reconnects back off instead of hammering a dead stream", async () => {
+		const fake = new FakeHerdrWeb();
+		fake.start();
+		upstream = fake;
+		const board = new BoardSource({ origin: fake.origin, retryMs: 10 });
+		source = board;
+		board.start();
+		const at: number[] = [];
+		for (let n = 1; n <= 5; n++) {
+			await fake.connected(n);
+			at.push(Date.now());
+			fake.closeStreams();
+		}
+		// Fixed 10 ms retries would reach the 5th connection in ~40 ms; backoff needs 10+20+40+80 ms (± jitter).
+		// The later gaps are compared as sums so scheduling lag, which lands on every gap alike, cancels out.
+		expect((at[4] as number) - (at[0] as number)).toBeGreaterThan(90);
+		expect((at[4] as number) - (at[2] as number)).toBeGreaterThan(((at[2] as number) - (at[0] as number)) * 2);
+	});
+
+	test("a newline-less drip past the line cap drops the stream and reconnects", async () => {
+		const { fake, board } = await watched(45_000);
+		const chunk = new TextEncoder().encode("x".repeat(64 * 1024));
+		for (let i = 0; i < 32; i++) fake.sendRaw(chunk); // 2 MiB with no newline at all
+		await boardWhen(board, () => board.current() === undefined, "the line-cap drop");
+		await fake.connected(2);
+		expect(fake.connections).toBeGreaterThanOrEqual(2);
+	});
+
 	/** Waits (bounded macrotask hops, no clock) for `check`; silent chunks fire no board change to listen on. */
 	async function hopsUntil(check: () => boolean, what: string, hops = 400): Promise<void> {
 		for (let hop = 0; hop < hops && !check(); hop += 1) await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -752,6 +791,21 @@ describe("board stream watchdog", () => {
 			await hopsUntil(() => board.trafficAt === t, `heartbeat ${beats + 1}`);
 		}
 		expect([dropped, board.current() !== undefined, fake.connections]).toEqual([false, true, 1]);
+	});
+
+	test("a comments-only stream past the 10-minute lifetime drops the board and reconnects", async () => {
+		let t = Date.parse("2026-11-11T07:00:00Z");
+		const { fake, board } = await watched(60_000, () => t);
+		// Keep-alives every 60 clock-seconds never trip the 60 s idle limit, but 11 of them pass the 10-minute
+		// stream lifetime: the board must drop and open a second connection instead of showing stale state forever.
+		for (let beats = 0; beats < 11; beats += 1) {
+			t += 60_000;
+			fake.comment();
+			await hopsUntil(() => board.trafficAt === t, `heartbeat ${beats + 1}`);
+		}
+		await boardWhen(board, () => board.current() === undefined, "the max-lifetime drop");
+		await fake.connected(2);
+		expect(fake.connections).toBeGreaterThanOrEqual(2);
 	});
 });
 

@@ -307,6 +307,26 @@ describe("who gets the tools", () => {
 	});
 });
 
+describe("status shows log health", () => {
+	test("the read-only report carries the live log file and renders its line", () => {
+		const dbPath = join(home.dir, "logs.db");
+		const store = openBotStore(dbPath, { now: () => NOW }, "Asia/Seoul");
+		try {
+			store.ensureOrigin(ORIGIN, "/s/dm");
+		} finally {
+			store.close();
+		}
+		const noLog = readStatusFromDb(dbPath, "omp-test 0", "Asia/Seoul", {}, IDLE_HOST_LOAD, ROOMY_STATFS);
+		expect(noLog.log).toBeUndefined();
+		const dir = join(home.dir, "logs");
+		mkdirSync(dir);
+		writeFileSync(join(dir, "jabbu.log"), "x".repeat(10));
+		const report = readStatusFromDb(dbPath, "omp-test 0", "Asia/Seoul", {}, IDLE_HOST_LOAD, ROOMY_STATFS);
+		expect(report.log).toEqual({ path: join(dir, "jabbu.log"), sizeBytes: 10, writable: true, rotated: 0 });
+		expect(renderStatusText(report)).toContain(`로그 ${join(dir, "jabbu.log")} 10바이트 · 회전 0개 · 쓰기 가능`);
+	});
+});
+
 describe("status groups thread sessions", () => {
 	test("thread origins collapse into one `<channel> × N스레드` line; DM and channel origins stay listed", () => {
 		const dbPath = join(home.dir, "threads.db");

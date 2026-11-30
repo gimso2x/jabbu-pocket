@@ -17,6 +17,8 @@ export interface WebStreamConfig {
 
 const DEFAULT_POLL_MS = 1_000;
 const DEFAULT_KEEP_ALIVE_MS = 15_000;
+/** At most this many 200-row pages per poll tick: a fresh client on a large history catches up over ticks instead of blocking the event loop for the whole dump in one tick. */
+const MAX_PAGES_PER_POLL = 5;
 /** At most this many open `api/web/stream` streams per bot: each one polls the bot's `web_messages` DB every second. */
 const MAX_WEB_STREAMS = 32;
 
@@ -76,9 +78,11 @@ export function handleWebStream(
 			if (!open) return;
 			const mark = readWebWatermark(target.homeDir, conversation);
 			if (mark.maxId > lastId || mark.maxEditedAt > lastEditedAt) {
-				// Page through every row changed since the cursors by id, so edits to older rows
+				// Page through rows changed since the cursors by id, so edits to older rows
 				// cannot make a full page repeat forever and starve the rows behind it.
+				// At most MAX_PAGES_PER_POLL pages per tick: the rest waits for the next tick.
 				let pageAfterId = 0;
+				let pages = 0;
 				while (open) {
 					const changes = readWebChanges(target.homeDir, lastId, lastEditedAt, conversation, 200, pageAfterId);
 					if (changes.length > 0) {
@@ -86,10 +90,16 @@ export function handleWebStream(
 						send(`event: messages\ndata: ${JSON.stringify({ messages: enriched })}\n\n`);
 					}
 					const tail = changes.at(-1);
+					// Advance only over rows actually delivered: the pre-read watermark covers rows the
+					// cap left for later ticks, and advancing past them would skip them. Rows left
+					// behind always have a larger id than the delivered tail, so the next tick still
+					// catches them by id.
+					if (tail !== undefined) lastId = Math.max(lastId, tail.id);
 					if (changes.length < 200 || tail === undefined) break;
 					pageAfterId = tail.id;
+					pages += 1;
+					if (pages >= MAX_PAGES_PER_POLL) break;
 				}
-				lastId = Math.max(lastId, mark.maxId);
 				lastEditedAt = Math.max(lastEditedAt, mark.maxEditedAt);
 			}
 			if (open) cancel = schedule(poll, pollMs);

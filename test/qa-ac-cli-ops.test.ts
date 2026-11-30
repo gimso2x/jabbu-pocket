@@ -20,6 +20,7 @@ import { herdrOptionsOf, taskRuntimeOf } from "../src/daemon/daemon-task-resume"
 import { checkOmpRuntimeSync } from "../src/omp/runtime-check";
 import { freezePath, writeFreeze } from "../src/ops/freeze";
 import { gcSessions } from "../src/ops/gc";
+import { gcLedger } from "../src/ops/gc-ledger";
 import { runRestore } from "../src/ops/restore";
 import { jabbuCli, PINNED_OWNER_DOCS_FILE, pinPrefix } from "../src/safety/prompt";
 import { makeHome } from "./helpers/bot-home";
@@ -240,6 +241,37 @@ describe("qa-ac config·cli·ops·prompt 수정", () => {
 			expect(res.stdout).toMatch(/gc_done would_remove=\d+ .* web_messages=1\n/);
 		} finally {
 			rmSync(home.dir, { recursive: true, force: true });
+		}
+	});
+
+	test("r27 F1: gcLedger on a ledger never migrated (inbound without thread_ref, approvals present) does not throw", () => {
+		const NOW = 200 * 24 * 60 * 60 * 1000;
+		const OLD = 1000;
+		const db = new Database(":memory:", { strict: true });
+		try {
+			// A pre-`thread_ref` backup shape: `Store.migrate()` never ran, so `inbound` has no `thread_ref`
+			// column even though the `approvals` table exists.
+			db.run(
+				"CREATE TABLE inbound (inbound_id INTEGER PRIMARY KEY AUTOINCREMENT, platform_message_id TEXT, origin_key TEXT NOT NULL, epoch INTEGER NOT NULL, text_ref TEXT, state TEXT NOT NULL, created_at INTEGER NOT NULL)",
+			);
+			db.run(
+				"CREATE TABLE origins (origin_key TEXT PRIMARY KEY, epoch INTEGER NOT NULL, session_dir TEXT NOT NULL, updated_at INTEGER NOT NULL)",
+			);
+			db.run(
+				"CREATE TABLE approvals (approval_id INTEGER PRIMARY KEY AUTOINCREMENT, status TEXT NOT NULL, origin_thread_ref TEXT)",
+			);
+			db.run("INSERT INTO origins (origin_key, epoch, session_dir, updated_at) VALUES ('o1', 1, '/s/o1', 1)");
+			db.query(
+				"INSERT INTO inbound (platform_message_id, origin_key, epoch, text_ref, state, created_at) VALUES ('m-old', 'o1', 1, 'hi', 'answered', ?)",
+			).run(OLD);
+			db.run("INSERT INTO approvals (status, origin_thread_ref) VALUES ('pending', 'unrelated-thread')");
+			const dry = gcLedger(db, { now: NOW, dryRun: true });
+			expect(dry.inbound).toBe(1);
+			const removed = gcLedger(db, { now: NOW });
+			expect(removed.inbound).toBe(1);
+			expect(db.query("SELECT COUNT(*) AS n FROM inbound").get()).toEqual({ n: 0 });
+		} finally {
+			db.close();
 		}
 	});
 

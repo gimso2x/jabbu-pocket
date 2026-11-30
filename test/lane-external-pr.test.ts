@@ -539,13 +539,44 @@ describe("LaneManager external PR publish", () => {
 		s.h.close();
 	});
 
-	test("⑦ only another owner's PR of the same branch name is open: a new PR is created", async () => {
+	test("⑦ a PR of the same branch name is open: a new PR is created", async () => {
 		const s = await closedExternal(approvals("approved").fn);
 		const branch = s.lane.meta.externalPr?.branch ?? "";
 		s.gh.state.byHead = [prJson(9, branch, "0".repeat(40), "someone-else", s.base)];
 		await publish(s);
 		expect(s.gh.creates()).toHaveLength(1);
 		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/77` });
+		s.h.close();
+	});
+
+	test("r25 F1: the own PR 31st in the by-head list is still found (gh pr list --limit 100)", async () => {
+		const s = await closedExternal(approvals("approved").fn);
+		const branch = s.lane.meta.externalPr?.branch ?? "";
+		const decoys = Array.from({ length: 30 }, (_, i) =>
+			prJson(100 + i, branch, "0".repeat(40), "someone-else", s.base),
+		);
+		s.gh.state.byHead = [...decoys, prJson(3, branch, "0".repeat(40), LOGIN, s.base)];
+		await publish(s);
+		expect(s.gh.creates()).toEqual([]);
+		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/3` });
+		expect(
+			s.gh.calls.filter((argv) => argv[0] === "pr" && argv[1] === "list").every((argv) => argv.includes("--limit")),
+		).toBe(true);
+		s.h.close();
+	});
+
+	test("r25 F1: the own PR 31st in the author list is still found (gh pr list --limit 100)", async () => {
+		const s = await closedExternal(approvals("approved").fn);
+		git(s.repo, "push", "-q", "fork", `${s.sha}:refs/heads/feature-y`);
+		const decoys = Array.from({ length: 30 }, (_, i) => prJson(100 + i, `other-${i}`, "0".repeat(40), LOGIN, "other"));
+		s.gh.state.mine = [...decoys, prJson(5, "feature-y", s.sha, LOGIN, s.base)];
+		await publish(s);
+		expect(s.gh.creates()).toEqual([]);
+		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/5` });
+		expect(s.gitRec.pushes()).toEqual([]);
+		expect(
+			s.gh.calls.filter((argv) => argv[0] === "pr" && argv[1] === "list").every((argv) => argv.includes("--limit")),
+		).toBe(true);
 		s.h.close();
 	});
 
