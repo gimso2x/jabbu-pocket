@@ -278,6 +278,7 @@ export class Store {
 		this.hooks = options.hooks ?? {};
 		this.db = new Database(options.path, { create: true, strict: true });
 		try {
+			this.db.run("PRAGMA busy_timeout = 5000");
 			checkSchemaVersion(this.db);
 		} catch (error) {
 			this.db.close();
@@ -286,7 +287,6 @@ export class Store {
 		this.db.run("PRAGMA journal_mode = WAL");
 		this.db.run("PRAGMA synchronous = NORMAL");
 		this.db.run("PRAGMA foreign_keys = ON");
-		this.db.run("PRAGMA busy_timeout = 5000");
 		this.db.run(SCHEMA);
 		try {
 			this.migrate();
@@ -2354,9 +2354,9 @@ export class DeliveryLedger {
 export function openDeliveryLedger(path: string, clock?: StoreClock): DeliveryLedger {
 	const db = new Database(path, { create: false, strict: true });
 	try {
+		db.run("PRAGMA busy_timeout = 30000"); // owner CLI: a daemon busy on a slow disk (WSL2) can hold it past 5s
 		checkSchemaVersion(db);
 		db.run("PRAGMA synchronous = NORMAL"); // matches daemon Store (WAL): avoids FULL per-commit fsync stalls on slow disks
-		db.run("PRAGMA busy_timeout = 30000"); // owner CLI: a daemon busy on a slow disk (WSL2) can hold it past 5s
 	} catch (error) {
 		db.close();
 		throw error;

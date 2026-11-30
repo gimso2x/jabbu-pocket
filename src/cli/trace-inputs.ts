@@ -7,6 +7,7 @@ import { readTurnSource, type TraceError, type TraceWhere, type WorkerBrief } fr
 import { maskText, messageText, readBrief, readJsonlRecords } from "../dashboard/trace-transcript";
 import { isRecord } from "../omp/type-guards";
 import { byteLength, truncateUtf8, truncateUtf8Tail } from "../redact";
+import { isUnreadableDatabase } from "./db-error";
 import { sourceAgentDir } from "./omp";
 
 export const TRACE_INPUTS_USAGE = `  trace-inputs <inboundId> [--call N] [--out <path>]
@@ -303,13 +304,14 @@ export function traceInputsCommand(
 	if (id === undefined || !/^\d+$/.test(id) || extra.length > 0) return fail("one <inboundId> (digits) is required");
 	if (values.call !== undefined && !/^\d+$/.test(values.call)) return fail("--call must be a whole number");
 	const where = { userHome: env.HOME ?? homedir(), sessionsRoot: join(sourceAgentDir(env), "sessions") };
-	const result = renderTraceInputs(
-		homeDir,
-		Number(id),
-		values.call === undefined ? undefined : Number(values.call),
-		Date.now(),
-		where,
-	);
+	const callNo = values.call === undefined ? undefined : Number(values.call);
+	let result: TraceInputsResult;
+	try {
+		result = renderTraceInputs(homeDir, Number(id), callNo, Date.now(), where);
+	} catch (caught) {
+		if (!isUnreadableDatabase(caught)) throw caught;
+		return fail(`jabbu.db cannot be opened: ${caught.message}`, 1);
+	}
 	if (!result.ok) return fail(result.message, result.usage === true ? 2 : 1);
 	const target =
 		values.out === undefined

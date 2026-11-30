@@ -21,7 +21,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { withSkillLock } from "../review/skill-io";
 import { backupSkillRevision, SKILL_REVISIONS_DIR } from "../review/skills";
 
@@ -67,6 +67,31 @@ interface SyncContext {
 
 function lstatOrUndefined(path: string): Stats | undefined {
 	return lstatSync(path, { throwIfNoEntry: false });
+}
+
+/** Refuses a symlinked (or non-directory) path without creating anything: for dry runs, which must still refuse. */
+function assertRealDir(path: string): void {
+	const d = lstatOrUndefined(path);
+	if (d?.isSymbolicLink()) throw new Error(`${path} is a symbolic link, refusing to sync through it`);
+	if (d !== undefined && !d.isDirectory()) throw new Error(`${path} is not a directory`);
+}
+
+/**
+ * Creates `path` (and any missing parents) as real directories, never following a symlink at any level: a symlinked
+ * root would redirect every later copy and deletion under it. `mirror()` lstat-guards every level below its roots;
+ * this is the same guard for the roots themselves.
+ */
+function ensureRealDir(path: string): void {
+	let current: string = sep;
+	for (const part of resolve(path)
+		.split(sep)
+		.filter((segment) => segment !== "")) {
+		current = join(current, part);
+		const d = lstatOrUndefined(current);
+		if (d?.isSymbolicLink()) throw new Error(`${current} is a symbolic link, refusing to sync through it`);
+		if (d !== undefined && !d.isDirectory()) throw new Error(`${current} is not a directory`);
+		if (d === undefined) mkdirSync(current, { mode: 0o700 });
+	}
 }
 
 function sameFile(a: string, b: string): boolean {
@@ -180,11 +205,11 @@ function initMemory(source: string, target: string, ctx: SyncContext): void {
 		: [];
 	ctx.result.changed.push(`copied memories/mnemopi (banks=${banks.length})`);
 	if (ctx.dryRun) return;
-	mkdirSync(dstDir, { recursive: true, mode: 0o700 });
+	ensureRealDir(dstDir);
 	for (const bank of banks) {
 		const from = join(banksDir, bank.name);
 		const to = join(dstDir, "banks", bank.name);
-		mkdirSync(to, { recursive: true, mode: 0o700 });
+		ensureRealDir(to);
 		for (const entry of readdirSync(from, { withFileTypes: true })) {
 			if (!entry.isFile() || /\.db-(?:wal|shm)$/.test(entry.name) || SKIPPED_NAME.test(entry.name)) continue;
 			if (entry.name.endsWith(".db")) vacuumInto(join(from, entry.name), join(to, entry.name));
@@ -228,9 +253,10 @@ function syncManagedSkills(source: string, target: string, init: boolean, ctx: S
 	const srcRoot = join(source, "managed-skills");
 	const dstRoot = join(target, "managed-skills");
 	if (!existsSync(srcRoot)) return;
+	assertRealDir(dstRoot);
 	if (!existsSync(dstRoot)) {
 		ctx.result.changed.push("created managed-skills/");
-		if (!ctx.dryRun) mkdirSync(dstRoot, { recursive: true, mode: 0o700 });
+		if (!ctx.dryRun) ensureRealDir(dstRoot);
 	}
 	for (const name of readdirSync(srcRoot).sort()) {
 		if (SKIPPED_NAME.test(name)) continue;
@@ -280,12 +306,13 @@ export function syncProfile(input: {
 		now: input.now ?? Date.now,
 	};
 	if (!existsSync(source)) throw new Error(`source agent dir ${source} does not exist`);
+	assertRealDir(target);
 	if (!existsSync(target)) {
 		ctx.result.changed.push(`created ${target}`);
 		if (ctx.dryRun) return ctx.result;
 	}
 	if (!ctx.dryRun) {
-		mkdirSync(target, { recursive: true, mode: 0o700 });
+		ensureRealDir(target);
 		chmodSync(target, 0o700);
 	}
 	for (const name of SYNC_MIRRORED) mirror(join(source, name), join(target, name), name, ctx);
