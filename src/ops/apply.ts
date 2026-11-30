@@ -681,12 +681,9 @@ async function applyUnderLock(
 
 	const step = async (name: string, fn: () => Promise<StepResult> | StepResult): Promise<boolean> => {
 		const t0 = deps.now();
-		let result: StepResult;
-		try {
-			result = await fn();
-		} catch (error) {
-			result = { ok: false, detail: msg(error) };
-		}
+		const result = await Promise.resolve()
+			.then(fn)
+			.catch((error: unknown) => ({ ok: false, detail: msg(error) }));
 		steps.push({ name, ok: result.ok, detail: result.detail, ms: deps.now() - t0 });
 		deps.log(`apply step=${name} ok=${result.ok} detail=${result.detail}`);
 		return result.ok;
@@ -841,12 +838,20 @@ async function applyUnderLock(
 			preflightNotes.push(...check.notes);
 			receipt.head = check.head;
 			({ journalPath, journalOnMain, detached, checkout } = check);
+			const shown = await deps
+				.run(
+					["systemctl", "--user", "show", "-p", "ExecStart", "-p", "ActiveEnterTimestamp", "--timestamp=unix", unit],
+					systemctlOptions,
+				)
+				.catch(() => ({ code: -1, stdout: "" }));
 			const active = await deps
 				.run(["systemctl", "--user", "is-active", unit], systemctlOptions)
 				.catch(() => ({ code: -1 }));
 			if (active.code !== 0) {
 				const why = (await noUserSessionHint(deps.run, systemctlOptions)) ?? "daemon not active";
 				skipReasons.push(`systemctl --user is-active ${unit} rc=${active.code} (${why})`);
+			} else if (!shown.stdout.includes(`${join(repoDir, "src", "main.ts")} daemon `)) {
+				skipReasons.push(`unit ${unit} does not run this checkout (${repoDir})`);
 			}
 			// The last verified commit is the revert target; without one, the reflog's previous position.
 			receipt.lastGoodHead = readHeadLastGood(homeDir);
@@ -859,18 +864,14 @@ async function applyUnderLock(
 				receipt.previousHead = prev;
 				receipt.revertCommand = revertCommandFor(repoDir, prev);
 			}
+			if (skipReasons.length === 0 && options.mergedAt !== undefined) {
+				const enteredAt = parseUnixTimestamp(/^ActiveEnterTimestamp=(.*)$/m.exec(shown.stdout)?.[1] ?? "");
+				if (enteredAt !== undefined && enteredAt > options.mergedAt.getTime())
+					alreadyApplied = `daemon active since ${new Date(enteredAt).toISOString()} is after merge ${options.mergedAt.toISOString()}`;
+			}
 		}
 		bun = findBun(deps.pathEnv, deps.isExecutable);
 		if (bun === undefined) skipReasons.push(`bun not found on PATH (${deps.pathEnv})`);
-		if (skipReasons.length === 0 && options.mergedAt !== undefined) {
-			const show = await deps.run(
-				["systemctl", "--user", "show", "-p", "ActiveEnterTimestamp", "--value", "--timestamp=unix", unit],
-				systemctlOptions,
-			);
-			const enteredAt = show.code === 0 ? parseUnixTimestamp(show.stdout) : undefined;
-			if (enteredAt !== undefined && enteredAt > options.mergedAt.getTime())
-				alreadyApplied = `daemon active since ${new Date(enteredAt).toISOString()} is after merge ${options.mergedAt.toISOString()}`;
-		}
 		if (skipReasons.length > 0) return { ok: false, detail: [...skipReasons, ...preflightNotes].join("; ") };
 		const ready = alreadyApplied ?? `${checkout || `main@${receipt.head}`} clean, bun=${bun}`;
 		return { ok: true, detail: [`${ready} codeRollback=${mode}`, ...preflightNotes].join("; ") };
@@ -899,9 +900,8 @@ async function applyUnderLock(
 	const restartDashboard = (): Promise<boolean> =>
 		step("dashboard", async () => {
 			try {
-				const pages = (
-					await findCheckoutUnits(deps.run, deps.pathEnv, repoDir, defaultHomeDir({}), "dashboard")
-				).filter((page) => resolve(page.homeDir) === resolve(homeDir));
+				const allPages = await findCheckoutUnits(deps.run, deps.pathEnv, repoDir, defaultHomeDir({}), "dashboard");
+				const pages = allPages.filter((page) => resolve(page.homeDir) === resolve(homeDir));
 				if (pages.length === 0) return { ok: true, detail: "skipped: no active dashboard unit of this home" };
 				const show = await deps.run(
 					["systemctl", "--user", "show", "-p", "ActiveEnterTimestamp", "--value", "--timestamp=unix", unit],
