@@ -94,7 +94,7 @@ import { pidAlive } from "./lock";
 import { logHealth } from "./log-health";
 import { formatSessionMismatchNotice } from "./notices";
 import { NamespacedDriver } from "./opref";
-import { packageVersion } from "./package-version";
+import { checkoutHead, packageVersion } from "./package-version";
 import { type RestartCutEntry, recoverDispatched, writeRestartCut } from "./recovery";
 import { planReload, type ReloadResult } from "./reload";
 import { NOTIFY_OP_PREFIX, RestartLauncher } from "./restart";
@@ -153,6 +153,7 @@ export class Daemon {
 	#stopPromise: Promise<void> | undefined; // the in-flight shutdown; a re-entering stop() awaits it instead of returning
 	#heartbeat: SweepHeartbeatWriter | undefined;
 	#bootBackupWorker: BootBackupHandle | undefined;
+	#loadedHead = "unknown"; // HEAD this boot loaded; `status` reports it so the CLI can tell a stale daemon.
 	/** `<home>/FROZEN` re-read within seconds; autonomous paths (dispatch, monitors, lanes, task reminders) consult it. */
 	readonly #frozen: () => FreezeState | undefined;
 	#broker: ApprovalBroker | undefined;
@@ -336,6 +337,7 @@ export class Daemon {
 
 	async start(): Promise<void> {
 		if (this.#stopped) throw new Error("daemon stopped before start");
+		this.#loadedHead = checkoutHead();
 		const config = this.#options.config;
 		// The text this boot runs on: recorded as last-good at ready only if nobody edited the file meanwhile.
 		const bootConfigText =
@@ -1153,6 +1155,7 @@ export class Daemon {
 				this.#options.statfs,
 			),
 			packageVersion(),
+			this.#loadedHead,
 		);
 		const withFreeze = {
 			...report,

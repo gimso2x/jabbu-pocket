@@ -212,6 +212,86 @@ describe("CLI commands without a daemon", () => {
 		}
 	});
 
+	test("status warns when the daemon head differs from this checkout (r34 F4)", async () => {
+		const server = startIpcServer(join(home.dir, "jabbu.sock"), async () => ({
+			ok: true,
+			status: {
+				ompVersion: "omp/0.0.0-stub",
+				version: "0.2.0",
+				head: "0000000000000000000000000000000000000000",
+				timezone: "Asia/Seoul",
+				daemonRunning: true,
+				origins: [],
+				ledger: { pending: 0, inflight: 0, confirmed: 0, ambiguous: 0, expired: 0 },
+				inbound: { pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 },
+				monitors: { count: 0, next: null },
+				openGates: [],
+			},
+		}));
+		try {
+			const run = await runCliCapture(home.dir, ["status", "--json"]);
+			expect(run.code).toBe(0);
+			expect(run.stderr).toContain("daemon head 0000000 differs from this checkout");
+			expect(run.stderr).not.toContain("daemon version");
+		} finally {
+			server.stop();
+		}
+	});
+
+	test("status stays quiet when the daemon head matches this checkout (r34 F4)", async () => {
+		const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { stdout: "pipe", stderr: "pipe" })
+			.stdout.toString()
+			.trim();
+		const server = startIpcServer(join(home.dir, "jabbu.sock"), async () => ({
+			ok: true,
+			status: {
+				ompVersion: "omp/0.0.0-stub",
+				version: "0.2.0",
+				head,
+				timezone: "Asia/Seoul",
+				daemonRunning: true,
+				origins: [],
+				ledger: { pending: 0, inflight: 0, confirmed: 0, ambiguous: 0, expired: 0 },
+				inbound: { pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 },
+				monitors: { count: 0, next: null },
+				openGates: [],
+			},
+		}));
+		try {
+			const run = await runCliCapture(home.dir, ["status", "--json"]);
+			expect(run.code).toBe(0);
+			expect(run.stderr).not.toContain("differs from this checkout");
+		} finally {
+			server.stop();
+		}
+	});
+
+	test("status falls back to the version warning when the daemon head is unknown (r34 F4)", async () => {
+		const server = startIpcServer(join(home.dir, "jabbu.sock"), async () => ({
+			ok: true,
+			status: {
+				ompVersion: "omp/0.0.0-stub",
+				version: "0.0.0-old",
+				head: "unknown",
+				timezone: "Asia/Seoul",
+				daemonRunning: true,
+				origins: [],
+				ledger: { pending: 0, inflight: 0, confirmed: 0, ambiguous: 0, expired: 0 },
+				inbound: { pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 },
+				monitors: { count: 0, next: null },
+				openGates: [],
+			},
+		}));
+		try {
+			const run = await runCliCapture(home.dir, ["status", "--json"]);
+			expect(run.code).toBe(0);
+			expect(run.stderr).toContain("daemon version 0.0.0-old differs from this checkout");
+			expect(run.stderr).not.toContain("daemon head");
+		} finally {
+			server.stop();
+		}
+	});
+
 	test("status falls back to the database without reading the bot token, and works on a db-only home", async () => {
 		openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul").close();
 		chmodSync(join(home.dir, "secrets", "discord-bot-token"), 0o644);
