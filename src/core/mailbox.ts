@@ -582,9 +582,8 @@ export class OriginMailbox {
 		if (event.type === "message_end" && turn) this.#accrueTurnCost(turn, event.message);
 		// A `task` result is where sub-agent spend lands: re-read before the turn goes on, so the cap sees it.
 		if (event.type === "tool_execution_end" && event.toolName === "task" && turn) refreshSubAgentCost(this.#host, turn);
-		if (turn && (event.type === "tool_execution_start" || event.type === "tool_execution_end")) {
+		if (turn && (event.type === "tool_execution_start" || event.type === "tool_execution_end"))
 			this.#observeTool(turn, event);
-		}
 		if (turn) this.#sendInterimOf(turn, event);
 		if (event.type === "tool_execution_start") {
 			const tool = typeof event.toolName === "string" ? event.toolName : undefined;
@@ -1349,9 +1348,8 @@ export class OriginMailbox {
 		if (file === undefined) return undefined;
 		try {
 			const healed = healSessionModelFile(file, fallback, join(sessionBackupsRoot, encodeURIComponent(originKey)));
-			if (healed !== undefined) {
+			if (healed !== undefined)
 				log.warn("model_file_healed", { origin: originKey, from: healed.from, to: healed.to, file });
-			}
 			return healed;
 		} catch (error) {
 			log.warn("model_file_heal_failed", { origin: originKey, file, error: String(error) });
@@ -1622,6 +1620,7 @@ export class OriginMailbox {
 				await this.#noteTurnFailure(turn.threadRef, codeReason);
 			}
 		} finally {
+			if (turn) await this.#recordHeadsAfter(turn);
 			this.#sweepToolFreeUncertain();
 			await this.#drain();
 		}
@@ -1792,6 +1791,7 @@ export class OriginMailbox {
 			if (turn) await recordDailyCost(this.#deps, driver, turn);
 			await this.#stopDriver();
 		}
+		if (turn) await this.#recordHeadsAfter(turn);
 		const origin = store.getOrigin(originKey);
 		if (!origin) throw new OmpDriverError("not_started", `unknown origin ${originKey}`);
 		const epoch = origin.epoch + 1;
