@@ -1876,17 +1876,20 @@ describe("monitors: script edge triggering", () => {
 	const flagScript = () => writeScript("flag.sh", '#!/bin/sh\n[ -f "$1" ]\n');
 	const flag = () => join(dir, "flag");
 	const setFlag = (on: boolean) => (on ? writeFileSync(flag(), "x") : rmSync(flag(), { force: true }));
-	const addWatch = (extra: { fire?: "edge" | "every"; once?: boolean } = {}) =>
-		store.monitors.addMonitor(
+	const addWatch = (extra: { fire?: "edge" | "every"; once?: boolean; overlap?: "skip" | "queue" } = {}) => {
+		const { overlap, ...triggerExtra } = extra;
+		return store.monitors.addMonitor(
 			parseMonitorSpec(
 				{
 					name: "flagwatch",
-					trigger: { kind: "script", command: [flagScript(), flag()], intervalMs: MINUTE, ...extra },
+					trigger: { kind: "script", command: [flagScript(), flag()], intervalMs: MINUTE, ...triggerExtra },
 					instruction: "report the flag",
+					...(overlap === undefined ? {} : { overlap }),
 				},
 				{ scriptsRoot: scriptsRoot(), defaultTimezone: "Asia/Seoul" },
 			),
 		);
+	};
 	const events = () => store.monitors.listEvents().length;
 	/** One interval later, one check. */
 	async function interval() {
@@ -2001,6 +2004,27 @@ describe("monitors: script edge triggering", () => {
 		setFlag(true);
 		await interval();
 		expect(events()).toBe(1);
+	});
+
+	test("once stays enabled when its first met check is skipped by overlap; it fires once the head settles", async () => {
+		const monitor = addWatch({ once: true, overlap: "skip" });
+		// A manual fire still owing: the next met check claims skipped_overlap, not admitted.
+		const manual = store.monitors.admitManual(monitor.id);
+		expect(manual.stage).toBe("admitted");
+		setFlag(true);
+		await interval();
+		expect(events()).toBe(2);
+		expect(store.monitors.listEvents().map((event) => event.stage)).toEqual(["dispatched", "skipped"]);
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(true);
+		// Settle the manual turn, re-arm the edge, and the next met check fires normally and disables.
+		drivers[0]?.release();
+		await until(() => store.monitors.listEvents().every((event) => answered(event) || event.stage === "skipped"));
+		setFlag(false);
+		await interval();
+		setFlag(true);
+		await interval();
+		expect(events()).toBe(3);
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
 	});
 
 	test("once with every also stops after the first fire; re-enabling re-arms", async () => {
