@@ -27,20 +27,16 @@ export interface Logger {
 	warn(event: string, fields?: LogFields): void;
 	error(event: string, fields?: LogFields): void;
 }
-
 const DEFAULT_MAX_LINE_BYTES = 8192;
 const TRUNCATED_SUFFIX = " truncated=1";
-const LEVEL_ORDER: LogLevel[] = ["debug", "info", "warn", "error"];
+const LEVELS: LogLevel[] = ["debug", "info", "warn", "error"];
 const BARE_VALUE = /^[A-Za-z0-9_.:/@+-]+$/;
 const RESERVED_KEYS: Record<string, true> = { ts: true, level: true, event: true };
 
 function formatValue(value: Exclude<LogValue, undefined>): string {
-	if (value === null) return "null";
-	if (typeof value === "number" || typeof value === "boolean") return String(value);
-	const text = typeof value === "string" ? value : safeStringify(value);
+	const text = value === null ? "null" : typeof value === "object" ? safeStringify(value) : String(value);
 	return BARE_VALUE.test(text) ? text : JSON.stringify(text);
 }
-
 function formatKey(key: string): string {
 	const clean = key.replace(/[^A-Za-z0-9_.-]/g, "_") || "_";
 	return RESERVED_KEYS[clean] ? `f_${clean}` : clean;
@@ -58,12 +54,11 @@ export function parseLogLevel(value: string | undefined): LogLevel | undefined {
 export function createLogger(options: LoggerOptions): Logger {
 	const maxBytes = options.maxLineBytes ?? DEFAULT_MAX_LINE_BYTES;
 	const masked = (value: Exclude<LogValue, undefined>): Exclude<LogValue, undefined> => {
-		if (typeof value === "string") return options.redact(value);
 		if (typeof value === "object" && value !== null) return options.redact(safeStringify(value));
-		return value;
+		return typeof value === "string" ? options.redact(value) : value;
 	};
 	const emit = (level: LogLevel, event: string, fields: LogFields = {}): void => {
-		if (LEVEL_ORDER.indexOf(level) < LEVEL_ORDER.indexOf(options.minLevel ?? "info")) return;
+		if (LEVELS.indexOf(level) < LEVELS.indexOf(options.minLevel ?? "info")) return;
 		const ts = new Date(options.clock.now()).toISOString();
 		let line: string;
 		try {
@@ -71,13 +66,11 @@ export function createLogger(options: LoggerOptions): Logger {
 			try {
 				ambient = options.context?.() ?? {};
 			} catch {
-				// a throwing provider contributes nothing instead of losing the event
+				ambient = {}; // a throwing provider contributes nothing instead of losing the event
 			}
 			const parts = [`ts=${ts}`, `level=${level}`, `event=${formatValue(masked(event))}`];
-			for (const [key, value] of Object.entries({ ...ambient, ...fields })) {
-				if (value === undefined) continue;
-				parts.push(`${formatKey(key)}=${formatValue(masked(value))}`);
-			}
+			for (const [key, value] of Object.entries({ ...ambient, ...fields }))
+				if (value !== undefined) parts.push(`${formatKey(key)}=${formatValue(masked(value))}`);
 			line = options.redact(parts.join(" "));
 		} catch {
 			line = `ts=${ts} level=error event=log_redact_failed`;
@@ -88,8 +81,7 @@ export function createLogger(options: LoggerOptions): Logger {
 		}
 		options.sink(line);
 	};
-
 	const logger = {} as Logger;
-	for (const level of ["debug", "info", "warn", "error"] as const) logger[level] = (e, f) => emit(level, e, f);
+	for (const level of LEVELS) logger[level] = (e, f) => emit(level, e, f);
 	return logger;
 }
