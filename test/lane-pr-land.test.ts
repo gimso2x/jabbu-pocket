@@ -352,17 +352,18 @@ describe("AC-6 PR 생성", () => {
 		h.close();
 	});
 
-	test("r25 F7: ensurePr ignores a draft PR at the pushed sha and creates a new one; a non-draft is adopted (stubbed deps)", async () => {
-		const dir = tempDir("jabbu-pr-land-r25f7-");
+	test("r25 F6+F7: ensurePr ignores a PR to another base or a draft PR, and adopts a ready PR on the same base (stubbed deps)", async () => {
+		const dir = tempDir("jabbu-pr-land-r25f6f7-");
 		const sha = "b".repeat(40);
-		const listedPr = (draft: boolean) => ({
+		const listedPr = (base: string, draft: boolean) => ({
 			number: 9,
 			url: `https://github.com/${SLUG}/pull/9`,
 			headRefOid: sha,
 			headRepositoryOwner: { login: "acme" },
+			baseRefName: base,
 			isDraft: draft,
 		});
-		let listed: unknown[] = [listedPr(true)];
+		let listed: unknown[] = [listedPr("develop", false)];
 		let creates = 0;
 		const input: PrLandInput = {
 			repo: dir,
@@ -404,13 +405,17 @@ describe("AC-6 PR 생성", () => {
 			now: () => 10,
 			save: () => {},
 		};
+		const otherBase = await openPrLanding(input, deps);
+		expect(otherBase).toMatchObject({ kind: "pr-open", prLand: { step: "pr-created", number: 7 } });
+		expect(creates).toBe(1);
+		listed = [listedPr("main", true)];
 		const draft = await openPrLanding(input, deps);
 		expect(draft).toMatchObject({ kind: "pr-open", prLand: { step: "pr-created", number: 7 } });
-		expect(creates).toBe(1);
-		listed = [listedPr(false)];
+		expect(creates).toBe(2);
+		listed = [listedPr("main", false)];
 		const ready = await openPrLanding(input, deps);
 		expect(ready).toMatchObject({ kind: "pr-open", prLand: { step: "pr-created", number: 9 } });
-		expect(creates).toBe(1);
+		expect(creates).toBe(2);
 	});
 
 	test("AC-6 이미 열린 PR이 있으면 `gh pr create`를 부르지 않고 그 번호를 쓴다", async () => {

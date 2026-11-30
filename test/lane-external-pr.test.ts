@@ -550,6 +550,27 @@ describe("LaneManager external PR publish", () => {
 		s.h.close();
 	});
 
+	test("r25 F6: an own PR of the branch to another base is not adopted — a new PR is created", async () => {
+		const s = await closedExternal(approvals("approved").fn);
+		const branch = s.lane.meta.externalPr?.branch ?? "";
+		s.gh.state.byHead = [prJson(3, branch, s.sha, LOGIN, "develop")];
+		await publish(s);
+		expect(s.gh.creates()).toHaveLength(1);
+		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/77` });
+		s.h.close();
+	});
+
+	test("r25 F6: naming a PR whose base differs is refused with the base named", async () => {
+		const s = await closedExternal(approvals("approved").fn);
+		s.gh.state.view = { 8: prJson(8, "side", "0".repeat(40), LOGIN, "develop") };
+		expect(await s.h.manager.attachExternalPr(s.lane.name, { prNumber: 8 })).toMatchObject({ handled: true });
+		await publish(s);
+		expect(prOf(s)).toMatchObject({ state: "failed" });
+		expect(prOf(s)?.reason).toContain("base가 develop");
+		expect(s.gh.creates()).toEqual([]);
+		s.h.close();
+	});
+
 	test("r25 F7: a draft PR of the branch is not adopted — a new PR is created", async () => {
 		const s = await closedExternal(approvals("approved").fn);
 		const branch = s.lane.meta.externalPr?.branch ?? "";
