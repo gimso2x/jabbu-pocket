@@ -84,7 +84,7 @@ export interface RpcOmpDriverOptions {
 	tailWaitMs?: number;
 	/** `get_state` interval during that wait; default `TAIL_POLL_MS`. */
 	tailPollMs?: number;
-	/** Where `omp_stream_unreadable` warnings go. */
+	/** Where `omp_stream_unreadable` and `omp_tool_call_malformed` warnings go. */
 	log?: Logger;
 	/** Process launcher (tests: an in-memory RPC peer); default a new process group of the executable. */
 	spawn?: (argv: string[], options: RpcSpawnOptions) => RpcChild;
@@ -172,17 +172,17 @@ export class RpcOmpDriver implements OmpSessionDriver {
 			env,
 			...(options.hostTools === undefined ? {} : { hostTools: options.hostTools }),
 			...(options.spawn === undefined ? {} : { spawn: options.spawn }),
-			onUnreadable: (line) => {
-				if (this.#active === client) this.#onUnreadable(line);
+			onUnreadable: (line) => { if (this.#active === client) this.#onUnreadable(line); },
+			onMalformedToolCall: (frame) => {
+				if (this.#active === client)
+					this.#options.log?.warn("omp_tool_call_malformed", { frame: JSON.stringify(frame).slice(0, 200) });
 			},
 		});
 		const tap = new ExtensionUiTap(
 			(event) => this.#emit(event),
 			(frame) => this.#writeRaw(client, frame),
 			options.answerDialog,
-			(id, output) => {
-				if (this.#active === client) this.#onLocalCommand(id, output);
-			},
+			(id, output) => { if (this.#active === client) this.#onLocalCommand(id, output); },
 		);
 		this.#tap = tap;
 		this.#active = client;
