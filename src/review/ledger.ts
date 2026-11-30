@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import type { Logger } from "../log";
 
 /**
@@ -103,11 +103,20 @@ export const MAX_LEDGER_BYTES = 1_048_576;
  * byte-identical (the raw line, not a re-serialisation), so fields the parser does not know survive.
  *
  * The live file stays append-only in spirit: the compacted content is written to a temp file in the same
- * directory and atomically renamed over it, so a crash mid-write never leaves a torn ledger. If the write fails
- * the old file is left alone and the pass continues on the parsed events with a warn; a read failure still
- * throws, exactly as a plain read of the ledger would.
+ * directory and atomically renamed over it, so a crash mid-write never leaves a torn ledger. Before the rename
+ * the file is re-statted (size + mtime); if a concurrent writer appended since the read — the self-retro child
+ * appends `seen` lines directly — the compaction is skipped with a warn and retried on the next pass, so no
+ * appended line is lost. If the write fails the old file is left alone and the pass continues on the parsed
+ * events with a warn; a read failure still throws, exactly as a plain read of the ledger would.
  */
-export function compactLedger(path: string, now: number, cfg: { windowDays: number }, log: Logger): LedgerEvent[] {
+export function compactLedger(
+	path: string,
+	now: number,
+	cfg: { windowDays: number },
+	log: Logger,
+	beforeRename?: () => void,
+): LedgerEvent[] {
+	const before = statSync(path);
 	const text = readFileSync(path, "utf8");
 	const bytesBefore = Buffer.byteLength(text);
 	if (bytesBefore > MAX_LEDGER_BYTES) log.warn("candidate_ledger_large", { bytes: bytesBefore });
@@ -147,6 +156,12 @@ export function compactLedger(path: string, now: number, cfg: { windowDays: numb
 	});
 	if (dropped === 0) return kept;
 	const compacted = keptLines.length === 0 ? "" : `${keptLines.join("\n")}\n`;
+	beforeRename?.();
+	const after = statSync(path);
+	if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) {
+		log.warn("candidate_ledger_compact_skipped", { bytesBefore, bytesAfter: after.size });
+		return kept;
+	}
 	const tmp = `${path}.compact-${process.pid}-${randomUUID()}`;
 	try {
 		writeFileSync(tmp, compacted);
