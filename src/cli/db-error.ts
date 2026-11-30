@@ -14,3 +14,11 @@ export async function orUnreadable<T>(fn: () => T | Promise<T>, fallback: (error
 		return fallback(caught);
 	}
 }
+
+/** Names the corrupt file for an unreadable-ledger throw (`<cmd>: jabbu.db cannot be opened: …`, exit 1 by the
+ * caller); false for any other error, which the caller rethrows or reports its own way. */
+export function reportUnreadableDatabase(error: unknown, cmd: string): boolean {
+	if (!isUnreadableDatabase(error)) return false;
+	process.stderr.write(`${cmd}: jabbu.db cannot be opened: ${error.message}\n`);
+	return true;
+}
