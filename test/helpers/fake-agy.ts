@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, closeSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 /**
@@ -32,6 +32,8 @@ import { createInterface } from "node:readline";
  * - "@lost": the prompt fails like agy's lost trajectory; "@lostload" only on a session opened by `session/load`.
  *   "@lost900": like "@lost", but first reports `usage_update` 900/1000 on a loaded session, so the reopened
  *   session would inherit a full window if the driver kept the dead session's context.
+ * - "@close-stdin": after answering, the child closes its stdin but stays alive (keep-alive timer), so the driver's
+ *   next stdin write hits EPIPE: the stdin-closed path of `#request`.
  * - FAKE_AGY_HOLD_NEW=1: `session/new` answers only on `session/cancel` or SIGUSR1.
  * - FAKE_AGY_HOLD_LOAD=1: `session/load` of a known session answers only on `session/cancel` or SIGUSR1.
  * - "@refuse": replies `stopReason: "refusal"`. "@die": exits 3 mid-turn. "@longline": writes a 2MiB line with no newline, then holds the prompt (the client's line cap must end it). "@full" / "@half": `usage_update` used
@@ -171,6 +173,11 @@ function prompt(id: unknown, text: string): void {
 				update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "NULLID-CHUNK" } },
 			},
 		});
+	}
+	if (text.includes("@close-stdin")) {
+		// Close fd 0 at the OS level: Bun's stdin.destroy() only stops the stream, the pipe stays open.
+		closeSync(0);
+		setInterval(() => {}, 1e9); // sleep-ok: keep-alive, not a wait; the driver kills the child on stop
 	}
 	const tool = { toolCallId: `call_${prompts}`, name: "run_command", kind: "execute", title: "echo hi" };
 	const rawInput = { CommandLine: "echo hi" };
@@ -320,7 +327,11 @@ process.on("SIGUSR1", () => {
 	current?.onSignal();
 });
 
-createInterface({ input: process.stdin }).on("line", (line) => {
+const lines = createInterface({ input: process.stdin });
+// Closing fd 0 under the interface ("@close-stdin") raises EBADF on its epoll watcher: swallow it, or
+// the child dies instead of staying alive with stdin closed as the marker promises.
+lines.on("error", () => {});
+lines.on("line", (line) => {
 	if (line.trim() === "") return;
 	const message = JSON.parse(line) as { id?: unknown; method?: string; params?: Record<string, unknown> };
 	log({ dir: "in", message });

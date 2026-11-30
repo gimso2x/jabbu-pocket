@@ -171,7 +171,7 @@ export class AgyAcpClient {
 		return this.#stderrTail;
 	}
 
-	/** Sends a request; resolves with its `result`, rejects with `rpc_error` on an error reply, exit or `timeoutMs`. */
+	/** Sends a request; resolves with its `result`, rejects with `rpc_error` on an error reply, exit or `timeoutMs`. A failed stdin write throws synchronously instead (the caller ends the turn on it). */
 	request(method: string, params: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>> {
 		if (this.#exited) return Promise.reject(new OmpDriverError("rpc_error", `agy acp is gone (${method})`));
 		const id = ++this.#nextId;
@@ -192,7 +192,9 @@ export class AgyAcpClient {
 		try {
 			this.#write({ jsonrpc: "2.0", id, method, params });
 		} catch (error) {
-			this.#pending.get(id)?.reject(error);
+			clearTimeout(timer);
+			this.#pending.delete(id);
+			throw error;
 		}
 		return promise;
 	}
