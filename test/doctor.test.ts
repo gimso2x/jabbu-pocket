@@ -837,3 +837,76 @@ describe("doctor: records backup", () => {
 		expect((await doctorRecords()).records).toEqual([]);
 	});
 });
+
+describe("doctor: git spawn timeout (r30 F3)", () => {
+	const repos: string[] = [];
+	afterEach(() => {
+		for (const dir of repos.splice(0)) rmSync(dir, { recursive: true, force: true });
+	});
+
+	/**
+	 * A `git` that answers instantly except for the two doctor probes, where it sleeps: `remote` (records backup)
+	 * and `rev-parse --absolute-git-dir` (code rollback journal). `rev-parse --verify -q HEAD` (requireGitRepo)
+	 * answers at once, so the records check reaches its own probe.
+	 */
+	function fakeGitBin(): string {
+		const bin = join(home.dir, "fakebin");
+		mkdirSync(bin);
+		writeFileSync(
+			join(bin, "git"),
+			[
+				"#!/bin/sh",
+				'if [ "$3" = "remote" ]; then exec sleep 30; fi',
+				'if [ "$3" = "rev-parse" ] && [ "$4" = "--absolute-git-dir" ]; then exec sleep 30; fi',
+				"exit 0",
+				"",
+			].join("\n"),
+		);
+		chmodSync(join(bin, "git"), 0o755);
+		return bin;
+	}
+
+	/** Runs `code` in a child bun whose PATH starts at the fake git; the outer timeout bounds a missing fix. */
+	function runWithFakeGit(bin: string, code: string): { exitCode: number | null; out: string } {
+		const run = Bun.spawnSync(["env", `PATH=${bin}:${process.env.PATH ?? ""}`, process.execPath, "-e", code], {
+			stdout: "pipe",
+			stderr: "pipe",
+			timeout: 15_000,
+		});
+		return { exitCode: run.exitCode, out: run.stdout.toString() };
+	}
+
+	test("a wedged `git remote` does not hang the records check", async () => {
+		const repo = makeRepo(repos);
+		const { exitCode, out } = runWithFakeGit(
+			fakeGitBin(),
+			[
+				`const { checkRecordsBackup } = await import(${JSON.stringify(join(import.meta.dir, "..", "src", "daemon", "doctor-checks.ts"))});`,
+				"const t0 = Date.now();",
+				`checkRecordsBackup({ configPath: ${JSON.stringify(home.config.configPath)}, recordsRepo: ${JSON.stringify(repo)} }, ${JSON.stringify(home.dir)}, (name, detail) => console.log("warn " + name + ": " + detail), 300);`,
+				'console.log("quiet ms=" + (Date.now() - t0));',
+			].join("\n"),
+		);
+		expect(exitCode).toBe(0);
+		expect(out).toContain("quiet");
+		expect(out).not.toContain("warn records:");
+		expect(Number(out.match(/quiet ms=(\d+)/)?.[1])).toBeLessThan(5_000);
+	}, 30_000);
+
+	test("a wedged `git rev-parse` warns code rollback instead of hanging", async () => {
+		const repo = makeRepo(repos);
+		const { exitCode, out } = runWithFakeGit(
+			fakeGitBin(),
+			[
+				`const { checkCodeRollbackJournal } = await import(${JSON.stringify(join(import.meta.dir, "..", "src", "daemon", "doctor-checks.ts"))});`,
+				"const t0 = Date.now();",
+				`checkCodeRollbackJournal(${JSON.stringify(repo)}, (name, detail) => console.log("warn " + name + ": " + detail), 300);`,
+				'console.log("done ms=" + (Date.now() - t0));',
+			].join("\n"),
+		);
+		expect(exitCode).toBe(0);
+		expect(out).toContain("warn code rollback: ");
+		expect(out).toContain("timed out");
+		expect(Number(out.match(/done ms=(\d+)/)?.[1])).toBeLessThan(5_000);
+	}, 30_000);
+});
