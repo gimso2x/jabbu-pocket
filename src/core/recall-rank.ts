@@ -1,0 +1,241 @@
+import type { RecallCandidate } from "../store/db-rows";
+
+const BM25_K1 = 1.2;
+const BM25_B = 0.75;
+const ENTITY_BOOST_WEIGHT = 1.5;
+
+const PARTICLES = [
+	"에서",
+	"으로",
+	"에게",
+	"한테",
+	"까지",
+	"부터",
+	"처럼",
+	"보다",
+	"이랑",
+	"은",
+	"는",
+	"이",
+	"가",
+	"을",
+	"를",
+	"에",
+	"로",
+	"와",
+	"과",
+	"도",
+	"만",
+	"의",
+	"랑",
+	"요",
+];
+const STOP_WORDS: Record<string, true> = {
+	그거: true,
+	이거: true,
+	저거: true,
+	뭐: true,
+	좀: true,
+	해줘: true,
+	했던: true,
+	the: true,
+	and: true,
+	for: true,
+	that: true,
+	this: true,
+	with: true,
+	what: true,
+};
+
+const FILE_EXTS =
+	"ts|tsx|js|jsx|mjs|cjs|json|jsonl|md|yml|yaml|toml|py|sh|sql|db|tla|cfg|ini|env|log|txt|css|html|rs|go|java|rb|c|h|cpp|hpp";
+const FILE_EXT_TAIL = new RegExp(`\\.(?:${FILE_EXTS})$`);
+const GITHUB_URL_RE =
+	/https?:\/\/github\.com\/([a-z0-9][a-z0-9._-]{0,62}\/[a-z0-9][a-z0-9._-]{0,62})(?:\/(pull|issues)\/(\d{2,7}))?/g;
+const ANY_URL_RE = /https?:\/\/[^\s)>\]"'`]+/g;
+const REL_PATH_RE = new RegExp(
+	`(?:^|[^a-z0-9._/@:-])(?:\\.\\/)?((?:[a-z0-9._-]+\\/)+[a-z0-9._-]+\\.(?:${FILE_EXTS}))(?![a-z0-9._/-])`,
+	"g",
+);
+const ABS_PATH_RE = /(?:^|[^a-z0-9._/@:-])((?:~\/|\/)[a-z0-9._-]+(?:\/[a-z0-9._-]+)+)(?![a-z0-9._/-])/g;
+const BARE_FILE_RE = new RegExp(
+	`(?:^|[^a-z0-9._/@:-])([a-z0-9_-][a-z0-9._-]*\\.(?:${FILE_EXTS}))(?![a-z0-9._/-])`,
+	"g",
+);
+const REPO_SLUG_RE = /(?:^|[^a-z0-9._/@:-])([a-z0-9][a-z0-9._-]{1,62}\/[a-z0-9][a-z0-9._-]{1,62})(?![a-z0-9._/-])/g;
+const TASK_ID_RE = /(?:^|[^a-z0-9_-])(t-\d{8}-\d{2,})(?![a-z0-9_-])/g;
+const ISSUE_REF_RE = /(?:^|[^a-z0-9_&/#])(#\d{2,7})(?![a-z0-9_])/g;
+const COMMIT_SHA_RE = /(?:^|[^a-z0-9_-])([0-9a-f]{7,40})(?![a-z0-9_-])/g;
+
+export interface RankedCandidate {
+	candidate: RecallCandidate;
+	/** BM25 score over query words plus IDF-weighted technical entity boost. */
+	score: number;
+	/** Query words the candidate shares that are rare among the candidates. */
+	sharedRare: number;
+}
+
+/** Lowercased word stream (duplicates kept for BM25 TF), Korean particles stripped, short/stop words removed. */
+function recallTermList(text: string): string[] {
+	const tokens: string[] = [];
+	for (const raw of text.toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
+		let word = raw;
+		const particle = PARTICLES.find((p) => word.endsWith(p) && [...word].length - [...p].length >= 2);
+		if (particle !== undefined) word = word.slice(0, -particle.length);
+		if ([...word].length < 2 || STOP_WORDS[word] === true) continue;
+		tokens.push(word);
+	}
+	return tokens;
+}
+
+/** Lowercased words of at least two characters, Korean particles stripped, stop words and duplicates removed. */
+export function recallTokens(text: string): string[] {
+	return [...new Set(recallTermList(text))];
+}
+
+function addFileBasename(entities: Set<string>, path: string): void {
+	const name = path.slice(path.lastIndexOf("/") + 1);
+	const dot = name.lastIndexOf(".");
+	if (dot > 0 && FILE_EXT_TAIL.test(name) && /[a-z]/.test(name.slice(0, dot))) {
+		entities.add(`file:${name}`);
+	}
+}
+
+function addRepoSlug(entities: Set<string>, rawSlug: string, allowFileExt: boolean): void {
+	const slug = rawSlug.replace(/\.git$/, "");
+	const slash = slug.indexOf("/");
+	if (slash <= 0) return;
+	const owner = slug.slice(0, slash);
+	const repo = slug.slice(slash + 1);
+	if (owner === "." || owner === ".." || repo === "." || repo === "..") return;
+	if (!/[a-z]/.test(owner) || !/[a-z]/.test(repo)) return;
+	if (!allowFileExt && FILE_EXT_TAIL.test(repo)) return;
+	entities.add(`repo:${slug}`);
+}
+
+function eachMatch(re: RegExp, input: string, onMatch: (m: RegExpExecArray) => void): void {
+	re.lastIndex = 0;
+	for (let m = re.exec(input); m !== null; m = re.exec(input)) {
+		onMatch(m);
+	}
+}
+
+/** Deterministic technical identifiers (`path:`, `file:`, `repo:`, `task:`, `ref:`, `sha:`) extracted without external deps. */
+export function recallEntities(text: string): string[] {
+	const lower = text.toLowerCase();
+	const entities = new Set<string>();
+
+	eachMatch(GITHUB_URL_RE, lower, (m) => {
+		if (m[1] !== undefined) addRepoSlug(entities, m[1], true);
+		if (m[3] !== undefined) entities.add(`ref:#${m[3]}`);
+	});
+
+	// Strip all URLs before bare-text scans so Discord CDN signed params or domains never leak fake paths/SHAs.
+	const stripped = lower.replace(ANY_URL_RE, " ");
+
+	eachMatch(REL_PATH_RE, stripped, (m) => {
+		const path = m[1];
+		if (path === undefined) return;
+		entities.add(`path:${path}`);
+		addFileBasename(entities, path);
+	});
+
+	eachMatch(ABS_PATH_RE, stripped, (m) => {
+		const path = m[1];
+		if (path === undefined || !/[a-z]/.test(path)) return;
+		entities.add(`path:${path}`);
+		addFileBasename(entities, path);
+	});
+
+	eachMatch(BARE_FILE_RE, stripped, (m) => {
+		const file = m[1];
+		if (file === undefined) return;
+		const dot = file.lastIndexOf(".");
+		if (dot > 0 && /[a-z]/.test(file.slice(0, dot))) entities.add(`file:${file}`);
+	});
+
+	eachMatch(REPO_SLUG_RE, stripped, (m) => {
+		if (m[1] !== undefined) addRepoSlug(entities, m[1], false);
+	});
+
+	eachMatch(TASK_ID_RE, stripped, (m) => {
+		if (m[1] !== undefined) entities.add(`task:${m[1]}`);
+	});
+
+	eachMatch(ISSUE_REF_RE, stripped, (m) => {
+		if (m[1] !== undefined) entities.add(`ref:${m[1]}`);
+	});
+
+	eachMatch(COMMIT_SHA_RE, stripped, (m) => {
+		const hex = m[1];
+		if (hex !== undefined && /[0-9]/.test(hex) && /[a-f]/.test(hex)) {
+			entities.add(`sha:${hex.slice(0, 7)}`);
+		}
+	});
+
+	return [...entities];
+}
+
+/** Strictly positive Lucene-style IDF so small corpora (including n = 1) never turn negative. */
+function positiveIdf(n: number, freq: number): number {
+	return Math.log(1 + (n - freq + 0.5) / (freq + 0.5));
+}
+
+/** Scores candidates with Okapi BM25 over query tokens plus IDF-weighted technical entity matches; ties keep newer first. */
+export function scoreRecallCandidates(
+	query: string,
+	candidates: readonly RecallCandidate[],
+	clean: (text: string) => string,
+): RankedCandidate[] {
+	const n = candidates.length;
+	if (n === 0) return [];
+
+	const cleanedQuery = clean(query);
+	const queryTokens = recallTokens(cleanedQuery);
+	const queryEntities = recallEntities(cleanedQuery);
+
+	const df = new Map<string, number>();
+	const entityDf = new Map<string, number>();
+	let totalLen = 0;
+
+	const docs = candidates.map((candidate) => {
+		const cleaned = clean(candidate.text);
+		const terms = recallTermList(cleaned);
+		totalLen += terms.length;
+		const tf = new Map<string, number>();
+		for (const term of terms) tf.set(term, (tf.get(term) ?? 0) + 1);
+		for (const term of tf.keys()) df.set(term, (df.get(term) ?? 0) + 1);
+
+		const entities = new Set(recallEntities(cleaned));
+		for (const entity of entities) entityDf.set(entity, (entityDf.get(entity) ?? 0) + 1);
+
+		return { candidate, tf, docLen: terms.length, entities };
+	});
+
+	const avgDocLen = Math.max(1, totalLen / n);
+	const rareDf = Math.max(2, Math.ceil(0.05 * n));
+
+	return docs
+		.map(({ candidate, tf, docLen, entities }) => {
+			let score = 0;
+			let sharedRare = 0;
+			const norm = 1 - BM25_B + BM25_B * (docLen / avgDocLen);
+
+			for (const token of queryTokens) {
+				const count = tf.get(token) ?? 0;
+				if (count === 0) continue;
+				const freq = df.get(token) ?? 0;
+				score += positiveIdf(n, freq) * ((count * (BM25_K1 + 1)) / (count + BM25_K1 * norm));
+				if (freq <= rareDf) sharedRare += 1;
+			}
+
+			for (const entity of queryEntities) {
+				if (!entities.has(entity)) continue;
+				const ef = entityDf.get(entity) ?? 0;
+				score += ENTITY_BOOST_WEIGHT * positiveIdf(n, ef);
+			}
+
+			return { candidate, score, sharedRare };
+		})
+		.sort((a, b) => b.score - a.score || b.candidate.createdAt - a.candidate.createdAt);
+}

@@ -144,11 +144,23 @@ function fakeGitHub(pr: FakePr, login: string | null = "me"): FakeGitHub {
 		const m = /^repos\/([^/]+\/[^/]+)\/(pulls|issues|commits)\/([^/]+)(?:\/(.+))?$/.exec(path);
 		if (!m) throw new Error(`unexpected read ${endpoint}`);
 		const [, , kind, id, rest] = m;
-		if (kind === "commits" && rest === "check-runs")
+		if (kind === "commits" && rest === "check-runs") {
+			const all = pr.checks[id as string] ?? [];
+			let rows = all;
+			if (new URLSearchParams(query).get("filter") === "latest") {
+				// The real API returns only the newest run of each name, in the same order as the full list.
+				const byName = new Map<string, (typeof all)[number]>();
+				for (const c of all) {
+					const held = byName.get(c.name);
+					if (held === undefined || held.id < c.id) byName.set(c.name, c);
+				}
+				rows = [...byName.values()].sort((x, y) => x.id - y.id);
+			}
 			return ok({
-				total_count: pr.checksTotal ?? (pr.checks[id as string] ?? []).length,
-				check_runs: slice(pr.checks[id as string] ?? []).map((c) => ({ head_sha: id, ...c })),
+				total_count: pr.checksTotal ?? rows.length,
+				check_runs: slice(rows).map((c) => ({ head_sha: id, ...c })),
 			});
+		}
 		if (kind === "commits" && rest === "statuses") return ok(slice(pr.statuses[id as string] ?? []));
 		if (kind === "issues" && rest === "timeline")
 			return ok(
@@ -509,6 +521,37 @@ describe("prWatchPass 읽기 무결성(가짜 gh)", () => {
 		expect(closed.events[0]).toContain("PR이 머지 없이 닫혔습니다");
 		expect(closed.entry?.state).toBe("closed");
 		expect(closed.entry?.closedAt).toBeDefined();
+	});
+
+	test("r31 F4: 재실행이 쌓인 커밋도 최신만 읽어 부분 스냅샷이 되지 않고 새 실패를 알린다", async () => {
+		await run();
+		const rows: { id: number; name: string; conclusion: string | null; html_url: string }[] = [];
+		for (let i = 0; i < 300; i++) {
+			rows.push(
+				{ id: i * 2 + 1, name: `job-${i}`, conclusion: "success", html_url: `https://github.com/x/${i * 2 + 1}` },
+				{ id: i * 2 + 2, name: `job-${i}`, conclusion: "success", html_url: `https://github.com/x/${i * 2 + 2}` },
+			);
+		}
+		// Without `filter=latest` this commit has 601 runs and the pass would go partial.
+		rows.push({ id: 601, name: "flaky", conclusion: "failure", html_url: "https://github.com/x/601" });
+		pr.checks[pr.head] = rows;
+		const result = await run();
+		expect(result.reason).toBeUndefined();
+		expect(result.events).toHaveLength(1);
+		expect(result.events[0]).toContain("flaky(failure)");
+	});
+
+	test("r31 F4: 최신만으로 500줄을 넘기면 부분 스냅샷으로 버린다", async () => {
+		await run();
+		pr.checks[pr.head] = Array.from({ length: 501 }, (_, i) => ({
+			id: i + 1,
+			name: `job-${i + 1}`,
+			conclusion: "success",
+			html_url: `https://github.com/x/${i + 1}`,
+		}));
+		const partial = await run();
+		expect(partial.events).toEqual([]);
+		expect(partial.reason).toContain("more than 500 rows");
 	});
 
 	test("페이지 상한(500줄)을 넘기면 부분 스냅샷으로 알림 없이 버리고, 정확히 500줄은 전부 읽는다", async () => {

@@ -31,6 +31,8 @@ CREATE TABLE lanes (name TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'working
 
 test("a lane row whose history is not JSON does not blind the other ledger gates", () => {
 	mkdirSync(join(home, "backups"), { recursive: true });
+	// The stamp names a file the gate now checks exists (r31 F1).
+	writeFileSync(join(home, "backups", "jabbu-x.db"), "x");
 	writeFileSync(
 		join(home, "backups", STAMP_FILE),
 		`ts=${new Date(now).toISOString()} file=jabbu-x.db bytes=1 sha256=abc integrity=ok check=quick_check\n`,

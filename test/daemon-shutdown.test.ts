@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { createShutdown } from "../src/daemon/shutdown";
+import { describe, expect, test } from "bun:test";
+import { createShutdown, stopBounded } from "../src/daemon/shutdown";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 
@@ -128,4 +128,47 @@ test("a second signal after a failed stop settled is ignored too, the exited 1 s
 	h.handle("SIGTERM");
 	expect(h.exits).toEqual([]);
 	expect(h.lines.some((line) => line.includes("event=signal_after_stop signal=SIGTERM"))).toBe(true);
+});
+
+describe("stopBounded (runDaemon start-failure cleanup)", () => {
+	/** A fake log over a lines array, like the harness's. */
+	function fakeLog(lines: string[]) {
+		return createLogger({ sink: (line) => lines.push(line), clock, redact });
+	}
+
+	test("a stop that never settles warns stop_timeout and returns within the bound", async () => {
+		const lines: string[] = [];
+		const startedAt = Date.now();
+		await stopBounded(neverStop, 50, fakeLog(lines));
+		const elapsed = Date.now() - startedAt;
+		expect(elapsed).toBeGreaterThanOrEqual(40);
+		expect(elapsed).toBeLessThan(2_000);
+		expect(lines.some((line) => line.includes("event=stop_timeout boundMs=50"))).toBe(true);
+	});
+
+	test("a settling stop is awaited and logs nothing", async () => {
+		const lines: string[] = [];
+		let stopped = false;
+		await stopBounded(
+			async () => {
+				stopped = true;
+			},
+			50,
+			fakeLog(lines),
+		);
+		expect(stopped).toBe(true);
+		expect(lines).toHaveLength(0);
+	});
+
+	test("a rejecting stop is treated as settled, not as a hang", async () => {
+		const lines: string[] = [];
+		await stopBounded(
+			async () => {
+				throw new Error("close failed");
+			},
+			50,
+			fakeLog(lines),
+		);
+		expect(lines).toHaveLength(0);
+	});
 });
