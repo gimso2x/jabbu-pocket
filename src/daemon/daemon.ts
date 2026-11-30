@@ -93,6 +93,7 @@ import { pidAlive } from "./lock";
 import { logHealth } from "./log-health";
 import { formatSessionMismatchNotice, formatStallNotice } from "./notices";
 import { NamespacedDriver } from "./opref";
+import { packageVersion } from "./package-version";
 import { type RestartCutEntry, recoverDispatched, writeRestartCut } from "./recovery";
 import { planReload, type ReloadResult } from "./reload";
 import { NOTIFY_OP_PREFIX, RestartLauncher } from "./restart";
@@ -1147,6 +1148,7 @@ export class Daemon {
 				this.#options.hostLoad,
 				this.#options.statfs,
 			),
+			packageVersion(),
 		);
 		const withFreeze = {
 			...report,
