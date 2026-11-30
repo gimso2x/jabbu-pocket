@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import {
 	coldResumeTokens,
 	formatColdResumeNotice,
+	formatLargeLaneSessionNotice,
 	ROTATION_BLOCK_MAX_CHARS,
 	SESSION_ROTATE_MAX_BYTES,
 } from "../src/core/mailbox-cold-resume";
@@ -307,14 +308,26 @@ describe("cold-resume rotation", () => {
 			expect(sizeLogs()).toHaveLength(0);
 		});
 
-		test("a lane origin never rotates on size", async () => {
+		test("a lane at the ceiling keeps its session and warns its thread once", async () => {
 			h = new ColdResumeHarness({ tokens: 100_000 });
 			const lane = laneOriginKey("big");
 			const file = writeSessionFile(lane, h.clock.now() - MIN, 101_000);
 			truncateSync(file, SESSION_ROTATE_MAX_BYTES);
 			await h.turn("레인", lane);
+			await h.turn("레인 다음 턴", lane);
 			expect(epochOf(lane)).toBe(1);
 			expect(sizeLogs()).toHaveLength(0);
+			expect(h.largeLanes.map((info) => info.sessionBytes)).toEqual([SESSION_ROTATE_MAX_BYTES]);
+			expect(formatLargeLaneSessionNotice(h.largeLanes[0] ?? { sessionBytes: 0 })).toContain("32MB");
+		});
+
+		test("a lane under the ceiling is not warned", async () => {
+			h = new ColdResumeHarness({ tokens: 100_000 });
+			const lane = laneOriginKey("small");
+			const file = writeSessionFile(lane, h.clock.now() - MIN, 101_000);
+			truncateSync(file, SESSION_ROTATE_MAX_BYTES - 1);
+			await h.turn("레인", lane);
+			expect(h.largeLanes).toHaveLength(0);
 		});
 	});
 });

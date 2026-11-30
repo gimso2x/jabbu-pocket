@@ -213,6 +213,8 @@ export interface MailboxDeps {
 	coldResumeRotateTokens?: () => number;
 	/** A conversation turn started a new session at resume (cold cache, `shouldRotateOnColdResume`); once per rotation. */
 	onColdResumeRotated?: (info: ColdCacheInfo) => void;
+	/** A lane's session file reached `SESSION_ROTATE_MAX_BYTES` (lanes never rotate); once per session file per process. */
+	onLargeLaneSession?: (info: { originKey: string; threadRef: string; sessionBytes: number }) => void;
 	/** True while a restart drain runs: messages are recorded `pending` only — no new turn, no steer, no command. */
 	isDraining?: () => boolean;
 	/** True while held (paused lane): pending rows wait until resumed (`!` commands still run). */

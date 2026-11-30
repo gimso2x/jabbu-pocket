@@ -5,7 +5,7 @@
  */
 import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { COLD_RESUME_ROTATE_DEFAULT_TOKENS, type JabbuConfig } from "../config";
-import { isTaskOrigin } from "../lanes/status";
+import { isLaneOrigin, isTaskOrigin } from "../lanes/status";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { SESSION_TAIL_MAX_BYTES } from "../omp/session-tail";
 import {
@@ -39,7 +39,7 @@ export const SESSION_ROTATE_MAX_BYTES = 32 * 1024 * 1024;
 
 type RotationDeps = Pick<
 	MailboxDeps,
-	"store" | "originKey" | "clock" | "log" | "sessionDirFor" | "coldResumeRotateTokens"
+	"store" | "originKey" | "clock" | "log" | "sessionDirFor" | "coldResumeRotateTokens" | "onLargeLaneSession"
 >;
 
 /** What a rotation leaves for the turn's first prompt: the old epoch and the session file it ran in. */
@@ -105,8 +105,9 @@ function sessionBaseline(file: string): CacheBaseline | undefined {
  * Rotates the origin to a new epoch when its new turn resumes a cold cache of `coldResumeRotateTokens` or more, or
  * when its session file has reached `SESSION_ROTATE_MAX_BYTES` (cache state then does not matter). The
  * baseline is the mailbox's own, else the session file's last assistant record (no child is started for it; an
- * unreadable file means no rotation). Chat conversations only: monitors, [TASK]s and lanes never rotate. `row` of the
- * result is the pending row after the move to the new epoch; the caller stops the idle child and resets its cache state.
+ * unreadable file means no rotation). Chat conversations only: monitors, [TASK]s and lanes never rotate; a lane at the
+ * size ceiling is warned instead (`warnLargeLaneSession`). `row` of the result is the pending row after the move to the
+ * new epoch; the caller stops the idle child and resets its cache state.
  */
 export function rotateOnColdResume(
 	deps: RotationDeps,
@@ -114,6 +115,10 @@ export function rotateOnColdResume(
 	row: InboundRow,
 ): ColdResumeRotation | undefined {
 	const { store, originKey, clock, log } = deps;
+	if (isLaneOrigin(originKey)) {
+		warnLargeLaneSession(deps, row.threadRef);
+		return undefined;
+	}
 	const tokens = deps.coldResumeRotateTokens?.() ?? 0;
 	if (tokens <= 0 || parseChatOrigin(originKey) === undefined) return undefined;
 	if (originKey.startsWith(MONITOR_ORIGIN_PREFIX) || isTaskOrigin(originKey)) return undefined;
@@ -153,6 +158,36 @@ export function rotateOnColdResume(
 		idleMs,
 		sessionBytes,
 	};
+}
+
+/** Thread line of a lane whose session file reached `SESSION_ROTATE_MAX_BYTES` (lanes keep their session). */
+export function formatLargeLaneSessionNotice(info: { sessionBytes: number }): string {
+	const mb = Math.round(info.sessionBytes / (1024 * 1024));
+	return `⚠️ 레인 세션 기록이 ${mb}MB입니다. 64MB를 넘으면 재시작 뒤 이 레인의 턴이 모두 실패하니, 마무리하거나 새 레인으로 나눠 주세요.`;
+}
+
+/** Lane session files already warned in this process (`warnLargeLaneSession` fires once per file). */
+const warnedLaneSessions = new Set<string>();
+
+/**
+ * Warns a lane's thread once when its session file has reached `SESSION_ROTATE_MAX_BYTES`: a lane never rotates (its
+ * work lives in the session), so the owner decides. A failing stat or notice is logged and never stops the turn.
+ */
+function warnLargeLaneSession(deps: RotationDeps, threadRef: string): void {
+	const { store, originKey, log, onLargeLaneSession } = deps;
+	if (onLargeLaneSession === undefined) return;
+	try {
+		const origin = store.getOrigin(originKey);
+		const file = origin === undefined ? undefined : sessionToResume(origin);
+		if (file === undefined || warnedLaneSessions.has(file) || !existsSync(file)) return;
+		const sessionBytes = statSync(file).size;
+		if (sessionBytes < SESSION_ROTATE_MAX_BYTES) return;
+		warnedLaneSessions.add(file);
+		log.warn("lane_session_large", { origin: originKey, sessionBytes });
+		onLargeLaneSession({ originKey, threadRef, sessionBytes });
+	} catch (error) {
+		log.warn("lane_session_large_failed", { origin: originKey, error: String(error) });
+	}
 }
 
 /** Tells the owner's thread about the rotation; a failing notice is logged and never stops the turn. */
