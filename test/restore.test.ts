@@ -20,7 +20,7 @@ import { restoreCommand } from "../src/cli/restore";
 import { acquireLock } from "../src/daemon/lock";
 import { runBackup } from "../src/ops/backup";
 import { RestoreError, runRestore } from "../src/ops/restore";
-import { migrationCheckError, verifyRestoreCopy } from "../src/ops/restore-verify";
+import { installError, migrationCheckError, verifyRestoreCopy } from "../src/ops/restore-verify";
 import { openStore } from "../src/store/db";
 import { readSchemaVersion, SCHEMA_VERSION } from "../src/store/schema-version";
 
@@ -374,6 +374,23 @@ describe("verifyRestoreCopy scratch location and disk-full reporting (F6)", () =
 		expect(full.code).toBe("disk_full");
 		expect(full.message).toContain("disk space");
 		expect(migrationCheckError(new Error("boom")).code).toBe("migration_failed");
+	});
+
+	test("a disk-full install copy reports disk_full, not restore_failed (r31 F6)", () => {
+		const full = installError(Object.assign(new Error("No space left on device"), { code: "ENOSPC" }), "");
+		expect(full.code).toBe("disk_full");
+		expect(full.message).toContain("disk space");
+		expect(installError(new Error("boom"), "").code).toBe("restore_failed");
+		// The rollback suffix still rides along, and a RestoreError keeps its own code.
+		expect(
+			installError(
+				Object.assign(new Error("No space left on device"), { code: "ENOSPC" }),
+				"; rollback also failed: jabbu.db: boom",
+			).message,
+		).toContain("rollback also failed");
+		expect(installError(new RestoreError("migration_failed", "x"), "; rollback also failed: y").code).toBe(
+			"migration_failed",
+		);
 	});
 });
 

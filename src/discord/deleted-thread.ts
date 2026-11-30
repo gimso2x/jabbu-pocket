@@ -1,0 +1,25 @@
+// A delivery for a thread the ledger knows that Discord no longer has is a deleted thread, not a not-yet-created
+// one: fail it instead of replying in the parent channel, where the thread-scoped answer would leak into the
+// channel body. Tombstones (`DiscordChannel.noteDeleted`) cover deletions seen while running; this covers a restart
+// in between, when the tombstones are gone but the ledger still knows the thread.
+import type { CoreSink } from "../channel/types";
+import { isThreadOrigin, threadRefOf } from "../core/normalize";
+import type { DiscordChannel } from "./channel";
+import { DiscordCallError } from "./transport";
+
+/**
+ * Throws a definitive error when the delivery's thread is one the ledger knows that Discord no longer has. Only a
+ * thread origin counts: a channel-origin delivery (a root command, an inline root, a DM) never opened a thread, so
+ * its message id legitimately 404s and is left to the reply fallback.
+ */
+export async function throwIfThreadDeleted(
+	port: DiscordChannel,
+	core: CoreSink,
+	target: { channel: string; threadTs: string },
+	originKey: string,
+): Promise<void> {
+	if (!isThreadOrigin(originKey)) return;
+	if (core.knowsThread?.(threadRefOf(target.channel, target.threadTs)) !== true) return;
+	if ((await port.channelInfo(target.threadTs, false)) === undefined)
+		throw new DiscordCallError("definitive", `discord thread deleted: ${target.threadTs}`, 404);
+}

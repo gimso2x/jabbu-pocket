@@ -213,6 +213,55 @@ describe("backup bundle (sessions + config.json)", () => {
 		expect(readStamp(join(home, "backups"))).toBeUndefined();
 	});
 
+	/**
+	 * A `tar` that never finishes: sleeps past the injected timeout on the create call, or — for the list call —
+	 * does the real create and then sleeps. The timeout is injected (200 ms), so the test fails fast instead of
+	 * hanging on the 30 s sleep; without the timeout the backup would hang until the test runner kills it.
+	 */
+	function sleepingTar(sleepOn: "-czf" | "-tzf"): string {
+		const realTar = Bun.which("tar");
+		if (realTar === null) throw new Error("tar not on PATH");
+		const bin = join(home, "fake-bin");
+		mkdirSync(bin, { recursive: true });
+		const script = join(bin, "tar");
+		writeFileSync(script, `#!/bin/sh\nif [ "$1" = "${sleepOn}" ]; then sleep 30; fi\n"${realTar}" "$@"\n`, {
+			mode: 0o755,
+		});
+		return script;
+	}
+
+	test("a tar wedged on create fails as bundle_failed instead of hanging the backup (r31 F2)", () => {
+		seedDb(home);
+		seedSources();
+		expect(() =>
+			runBackup({
+				homeDir: home,
+				now: new Date(2026, 9, 23, 4, 30, 0),
+				tarBin: sleepingTar("-czf"),
+				tarCreateTimeoutMs: 200,
+				tarListTimeoutMs: 200,
+			}),
+		).toThrow(/bundle_failed: tar -czf timed out after 200ms/);
+		expect(readStamp(join(home, "backups"))).toBeUndefined();
+		expect(readdirSync(join(home, "backups")).filter((name) => name.includes(".tmp-"))).toEqual([]);
+	});
+
+	test("a tar wedged on the verification listing fails as bundle_failed (r31 F2)", () => {
+		seedDb(home);
+		seedSources();
+		expect(() =>
+			runBackup({
+				homeDir: home,
+				now: new Date(2026, 9, 23, 4, 30, 0),
+				tarBin: sleepingTar("-tzf"),
+				tarCreateTimeoutMs: 200,
+				tarListTimeoutMs: 200,
+			}),
+		).toThrow(/bundle_failed: tar -tzf timed out after 200ms/);
+		expect(readStamp(join(home, "backups"))).toBeUndefined();
+		expect(readdirSync(join(home, "backups")).filter((name) => name.includes(".tmp-"))).toEqual([]);
+	});
+
 	test("a verified tar.gz lands next to the db and the stamp records its name and sha256", () => {
 		seedDb(home);
 		seedSources();
@@ -578,6 +627,31 @@ describe("backup bundle (sessions + config.json)", () => {
 		writeFileSync(join(home, "workspace", "a.md"), "plain\n");
 		nodeFs.linkSync(join(home, "workspace", "a.md"), join(home, "workspace", "b.md"));
 		expect(runBackup({ homeDir: home, now: new Date(2026, 9, 26, 4, 32, 0) }).bundle).toBeDefined();
+	});
+
+	test("a hard link to a token under a symlinked secrets/ subdirectory fails the backup (r31 F3)", () => {
+		seedDb(home);
+		seedSources();
+		const outside = join(home, "outside-tokens");
+		mkdirSync(outside);
+		writeFileSync(join(outside, "token3"), "TEST-discord-0\n", { mode: 0o600 });
+		nodeFs.symlinkSync(outside, join(home, "secrets", "ext"));
+		mkdirSync(join(home, "workspace"), { recursive: true });
+		nodeFs.linkSync(join(outside, "token3"), join(home, "workspace", "hardlink3"));
+		expect(() => runBackup({ homeDir: home, now: new Date(2026, 9, 26, 4, 30, 0) })).toThrow(
+			/bundle_failed: workspace\/hardlink3 is a hard link to a secrets\/ file/,
+		);
+		expect(readStamp(join(home, "backups"))).toBeUndefined();
+		expect(readdirSync(join(home, "backups")).some((n) => BUNDLE_FILE_PATTERN.test(n))).toBe(false);
+	});
+
+	test("a cyclic symlink inside secrets/ still backs up (r31 F3)", () => {
+		seedDb(home);
+		seedSources();
+		nodeFs.symlinkSync(join(home, "secrets"), join(home, "secrets", "loop"));
+		const result = runBackup({ homeDir: home, now: new Date(2026, 9, 26, 4, 30, 0) });
+		expect(result.bundle).toBeDefined();
+		expect(readStamp(join(home, "backups"))?.bundle).toBeDefined();
 	});
 });
 

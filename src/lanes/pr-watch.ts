@@ -125,7 +125,7 @@ async function readPages(
 	const rows: unknown[] = [];
 	const last = limit.overflow === "partial" ? limit.pages + 1 : limit.pages;
 	for (let page = 1; page <= last; page++) {
-		const got = take(await api(`${base}?per_page=${PAGE}&page=${page}`));
+		const got = take(await api(`${base}${base.includes("?") ? "&" : "?"}per_page=${PAGE}&page=${page}`));
 		if (page > limit.pages) {
 			if (got.length > 0) throw new PartialRead(`more than ${limit.pages * PAGE} rows at ${base}`);
 			break;
@@ -249,7 +249,8 @@ async function readFailed(api: Api, ref: PrRef, head: string): Promise<FailedChe
 	let total: number | undefined;
 	const runs = await readPages(
 		api,
-		`${base}/check-runs`,
+		// `filter=latest`: re-run history must not count toward the 500-row cap (readCi already reads this way).
+		`${base}/check-runs?filter=latest`,
 		(body) => {
 			const page = rec(body);
 			if (page === undefined || !Array.isArray(page.check_runs) || typeof page.total_count !== "number") {

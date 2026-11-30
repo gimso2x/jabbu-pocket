@@ -172,6 +172,15 @@ export async function viewPr(run: PrRun): Promise<PrView> {
 	};
 }
 
+/** `viewPr` as a read: a transient failure waits for the next poll instead of consuming the merge error budget. */
+export async function tryViewPr(run: PrRun): Promise<{ ok: true; view: PrView } | { ok: false; warn: string }> {
+	try {
+		return { ok: true, view: await viewPr(run) };
+	} catch (error) {
+		return { ok: false, warn: String(error).slice(0, 300) };
+	}
+}
+
 /** The PR's title and body: made of the lane's title and the claim's summary, no file path and no lane file. */
 export function prTextOf(input: PrLandInput): { title: string; body: string } {
 	const title = input.title.replace(/\s+/g, " ").trim().slice(0, TITLE_MAX);

@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import { evaluateTask, ledgerTaskChecks, runCheckJob } from "../src/tasks/evalua
 import type { TaskHostOps } from "../src/tasks/host";
 import { landTask } from "../src/tasks/land";
 import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
+import { CHECK_JOB_TIMEOUT_MS } from "../src/tasks/signals";
 import { TaskSweeper } from "../src/tasks/sweeper";
 import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
@@ -35,7 +36,11 @@ interface Fixture {
 }
 
 /** A ledger plus `count` tasks whose documents are complete and each of whose criteria carries one `[check:]`. */
-function fixture(count: number, host: string | null = null): Fixture & { rows: TaskRow[] } {
+function fixture(
+	count: number,
+	host: string | null = null,
+	acceptance: string[] = [`통과한다 ${BUN_TEST}`],
+): Fixture & { rows: TaskRow[] } {
 	const clock = { ms: T0 };
 	const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
 		timezone: "Asia/Seoul",
@@ -51,7 +56,7 @@ function fixture(count: number, host: string | null = null): Fixture & { rows: T
 			threadRef: `111111111111111111:22222222222222222${i}`,
 			host,
 			repo: "/r/repo",
-			acceptance: acceptanceItems([`통과한다 ${BUN_TEST}`]),
+			acceptance: acceptanceItems(acceptance),
 		});
 		ledger.setBaseSha(registered.taskId, "a".repeat(40));
 		const row = ledger.require(registered.taskId);
@@ -77,8 +82,7 @@ function fixture(count: number, host: string | null = null): Fixture & { rows: T
 			`# ${row.taskId} Outcome 증거`,
 			"## 요약",
 			"바뀌었습니다.",
-			"## AC-1",
-			"- test: bun test → 5 pass 0 fail",
+			...row.acceptance.flatMap((item) => [`## ${item.id}`, "- test: bun test → 5 pass 0 fail"]),
 			"",
 		].join("\n");
 		rows.push(row);
@@ -94,6 +98,7 @@ function hostOps(
 		signal: AbortSignal | undefined,
 	) => Promise<{ code: number | null; output: string; timedOut?: boolean }>,
 	head: () => string = () => HEAD,
+	headState?: () => { sha: string; clean: boolean },
 ): TaskHostOps {
 	const unused = () => {
 		throw new Error("not used");
@@ -110,7 +115,7 @@ function hostOps(
 		readFile: async (path) => ({ ok: true, value: files[path] }),
 		readBytes: unused,
 		runCheck: async ({ worktree, signal }) => ({ timedOut: false, ...(await run(worktree, signal)) }),
-		headOf: async () => ({ sha: head(), clean: true }),
+		headOf: async () => headState?.() ?? { sha: head(), clean: true },
 		branchDiff: async () => ({ ok: true, value: "" }),
 	};
 }
@@ -137,8 +142,15 @@ interface Rig {
 }
 
 /** A sweeper and runner over the real `evaluateTask`; `onDone` only records, the test runs the sweep itself. */
-function rig(count: number, run: Parameters<typeof hostOps>[1], head?: () => string, host: string | null = null): Rig {
-	const fix = fixture(count, host);
+function rig(
+	count: number,
+	run: Parameters<typeof hostOps>[1],
+	head?: () => string,
+	host: string | null = null,
+	acceptance?: string[],
+	headState?: () => { sha: string; clean: boolean },
+): Rig {
+	const fix = fixture(count, host, acceptance);
 	const done: string[] = [];
 	const waiters: Array<{ count: number; resolve(): void }> = [];
 	const starts = { count: 0, waiters: [] as Array<{ count: number; resolve(): void }> };
@@ -160,7 +172,7 @@ function rig(count: number, run: Parameters<typeof hostOps>[1], head?: () => str
 		wake(starts.waiters, starts.count);
 		return run(worktree, signal);
 	};
-	const ops = hostOps(fix.files, counted, head);
+	const ops = hostOps(fix.files, counted, head, headState);
 	const runner = new TaskCheckRunner({
 		execute: async (taskId, signal) => {
 			const row = fix.ledger.get(taskId);
@@ -348,6 +360,79 @@ describe("TaskCheckRunner: the sweep never waits for a check process", () => {
 		await r.ended(2);
 		expect(runs).toBe(2);
 		expect(r.fix.ledger.require(row.taskId).status).toBe("working");
+	});
+
+	test("r31 F3: a deferred job settles under the HEAD it ran at, so the retry window holds after a HEAD move", async () => {
+		const HEAD_B = "b".repeat(40);
+		let reads = 0;
+		const headState = (): { sha: string; clean: boolean } => {
+			reads += 1;
+			// 1: the sweep's HEAD read (H1, clean). 2-4: the job's reads (H2, dirty). 5+: the next sweeps (H2, clean).
+			return reads === 1
+				? { sha: HEAD, clean: true }
+				: reads <= 4
+					? { sha: HEAD_B, clean: false }
+					: { sha: HEAD_B, clean: true };
+		};
+		const r = rig(1, async () => ({ code: 0, output: "5 pass\n 0 fail\n" }), undefined, null, undefined, headState);
+		const row = r.fix.rows[0] as TaskRow;
+		await r.sweeper.sweep();
+		await r.ended(1);
+		expect(r.done).toEqual([]);
+		// The job deferred at H2 and settled under H2: the sweep at H2 reports the settled run and starts nothing.
+		const [settled] = await r.sweeper.sweep();
+		expect(settled?.judgement?.problems).toEqual(["미커밋 변경이 있어 check를 미룹니다"]);
+		expect(r.done).toEqual([]);
+		// Past the window the task runs again at H2 and passes.
+		r.fix.clock.ms += CHECK_RETRY_MS;
+		await r.sweeper.sweep();
+		await r.ended(2);
+		await r.sweeper.sweep();
+		expect(r.fix.ledger.require(row.taskId).status).toBe("review");
+	});
+
+	test("r31 F2: a job that hits the budget releases the slot and is suppressed for the retry window", async () => {
+		setSystemTime(new Date(T0));
+		try {
+			const started: string[] = [];
+			const r = rig(
+				2,
+				async (worktree) => {
+					started.push(worktree);
+					if (started.length === 1) {
+						// The first signal burns the whole job budget.
+						setSystemTime(new Date(Date.now() + CHECK_JOB_TIMEOUT_MS + 1));
+						return { code: null, output: "", timedOut: true };
+					}
+					return { code: 0, output: "0 fail" };
+				},
+				undefined,
+				null,
+				['첫째가 통과한다 [check: command ["slow"]]', '둘째가 통과한다 [check: command ["never"]]'],
+			);
+			const [a, b] = r.fix.rows as [TaskRow, TaskRow];
+			await r.sweeper.sweep();
+			// The first job ran only its first signal (the second was cut off by the budget); the slot is free, so
+			// the next task's job runs both of its signals.
+			await r.jobsDone(1);
+			expect(started).toEqual([a.worktree, b.worktree, b.worktree]);
+			// The next sweep moves the finished task to review, reports the timed-out task's settled run, and starts nothing.
+			const results = await r.sweeper.sweep();
+			expect(r.fix.ledger.require(b.taskId).status).toBe("review");
+			expect(started).toEqual([a.worktree, b.worktree, b.worktree]);
+			expect(results.find((result) => result.taskId === a.taskId)?.judgement?.problems).toEqual([
+				expect.stringMatching(/^check AC-1 실패: 900초 안에/),
+				expect.stringMatching(/^check AC-2 실패: 작업 제한/),
+			]);
+			// Past the window the task runs again and passes.
+			r.fix.clock.ms += CHECK_RETRY_MS;
+			await r.sweeper.sweep();
+			await r.jobsDone(2);
+			await r.sweeper.sweep();
+			expect(r.fix.ledger.require(a.taskId).status).toBe("review");
+		} finally {
+			setSystemTime();
+		}
 	});
 
 	test("a job whose HEAD moved while it ran is run again at the new HEAD", async () => {

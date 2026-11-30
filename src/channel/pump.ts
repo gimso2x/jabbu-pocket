@@ -116,17 +116,7 @@ export function deliverySender(options: {
 	};
 }
 
-/**
- * The footer an answer carries in place of its thread's `⏳` status message: none for an interim delivery (the status
- * keeps running) or a thread the same op cancelled, otherwise the platform's own `footerOf` for the answer's thread.
- */
-export function answerFooter(
-	delivery: DeliveryItem,
-	footerOf: (threadRef: string, originKey: string, outcome: "done" | "failed") => string | undefined,
-): string | undefined {
-	if (delivery.keepStatus === true || (delivery.cancelThreadRefs ?? []).includes(delivery.threadRef)) return undefined;
-	return footerOf(delivery.threadRef, delivery.originKey, failureNoticeBody(delivery.body) ? "failed" : "done");
-}
+export { answerFooter } from "./answer-footer";
 
 export interface DeliveryPumpOptions {
 	source: DeliverySource;
@@ -135,6 +125,7 @@ export interface DeliveryPumpOptions {
 	log: Logger;
 }
 
+const PUMP_BATCH_BUDGET_MS = 30_000; // under the 45s sweep-stalled gate; the rest wait for the next sweep
 export class DeliveryPump {
 	readonly #options: DeliveryPumpOptions;
 
@@ -147,12 +138,14 @@ export class DeliveryPump {
 	 * (a 429) sends the rest of the batch back unsent to wait for it. Returns how many were confirmed.
 	 */
 	async pump(): Promise<number> {
-		const { source, sender, log } = this.#options;
+		const { source, sender, clock, log } = this.#options;
 		// Finishing a status does not post an answer, so expired rows are finished even while posting is blocked.
 		await this.#finishExpired();
 		if (sender.isBlocked()) return 0;
 		let confirmed = 0;
+		const startedAt = clock.now();
 		for (const delivery of await source.claimDue()) {
+			if (clock.now() - startedAt >= PUMP_BATCH_BUDGET_MS) break;
 			if (sender.isBlocked(delivery)) {
 				const retry = { at: sender.blockedUntil(delivery), sentParts: delivery.sentParts ?? 0 };
 				await this.#defer(delivery, sender.blockedReason(), retry);
@@ -225,7 +218,8 @@ export class DeliveryPump {
 		}
 	}
 
-	/** Back to pending until the block ends; `retry.sentParts` messages of it are already posted. */
+	/** Back to pending until the block ends; `retry.sentParts` messages of it are already posted. A defer past the
+	 * freshness window expires the row instead: like `#fail`'s gave-up path, its status ends as undelivered. */
 	async #defer(delivery: DeliveryItem, error: string, retry: DeliveryRetry): Promise<void> {
 		const { source, clock, log } = this.#options;
 		log.warn("delivery_deferred", {
@@ -234,7 +228,14 @@ export class DeliveryPump {
 			error,
 			retry_in_ms: Math.max(0, retry.at - clock.now()),
 		});
-		await this.#ledger(delivery, "defer", () => source.defer(delivery.deliveryId, error, retry));
+		let expired = false;
+		const written = await this.#ledger(delivery, "defer", async () => {
+			expired = (await source.defer(delivery.deliveryId, error, retry)) === true;
+		});
+		if (written === null && expired) {
+			log.warn("delivery_expired", { id: delivery.deliveryId });
+			await this.#undelivered(delivery);
+		}
 	}
 
 	/** One ledger write (confirm/fail/defer): a throw (SQLITE_FULL/BUSY) is logged and the batch goes on; the row

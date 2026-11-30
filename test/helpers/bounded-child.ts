@@ -4,9 +4,14 @@ export interface BoundedResult {
 	timedOut: boolean;
 }
 
+/** How long the pipe drains may lag behind the child's exit before the helper gives up on their contents. */
+const DRAIN_GRACE_MS = 2_000;
+
 /**
  * Runs `bun -e <code>` and kills it after `limitMs`, so a test of code that used to block forever (a read of a FIFO)
- * fails with `timedOut` instead of hanging the suite.
+ * fails with `timedOut` instead of hanging the suite. The pipe drains are bounded too: a grandchild that inherited
+ * the pipes keeps them open past the kill, so after the child exits the drains race a short grace period instead of
+ * awaiting EOF forever.
  */
 export async function runBounded(code: string, limitMs = 20_000): Promise<BoundedResult> {
 	const proc = Bun.spawn(["bun", "-e", code], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
@@ -15,11 +20,14 @@ export async function runBounded(code: string, limitMs = 20_000): Promise<Bounde
 		timedOut = true;
 		proc.kill("SIGKILL");
 	}, limitMs);
-	const [stdout, stderr] = await Promise.all([
-		new Response(proc.stdout).text(),
-		new Response(proc.stderr).text(),
-		proc.exited,
-	]);
+	const drains = Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+	await proc.exited;
 	clearTimeout(timer);
+	let graceTimer: Timer | undefined;
+	const grace = new Promise<[string, string]>((resolve) => {
+		graceTimer = setTimeout(() => resolve(["", ""]), DRAIN_GRACE_MS);
+	});
+	const [stdout, stderr] = await Promise.race([drains, grace]);
+	clearTimeout(graceTimer);
 	return { stdout, stderr, timedOut };
 }
