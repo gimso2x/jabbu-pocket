@@ -22,8 +22,9 @@ function item(deliveryId: number, extra: Partial<DeliveryItem> = {}): DeliveryIt
 function harness(
 	items: DeliveryItem[],
 	results: Map<number, DeliverySendResult>,
-	/** `gaveUp`: definitive failures the ledger expires (retries spent); `expired`: rows the ledger swept meanwhile. */
-	ledger: { gaveUp?: ReadonlySet<number>; expired?: DeliveryItem[] } = {},
+	/** `gaveUp`: definitive failures the ledger expires (retries spent); `expired`: rows the ledger swept meanwhile;
+	 * `deferExpired`: rows whose defer expired them past the freshness window. */
+	ledger: { gaveUp?: ReadonlySet<number>; expired?: DeliveryItem[]; deferExpired?: ReadonlySet<number> } = {},
 ) {
 	const calls: string[] = [];
 	const lines: string[] = [];
@@ -39,7 +40,10 @@ function harness(
 			calls.push(`fail:${id}:${error}:${outcome}:${sentParts}`);
 			return ledger.gaveUp?.has(id) === true;
 		},
-		defer: (id, error, retry: DeliveryRetry) => void calls.push(`defer:${id}:${error}:${JSON.stringify(retry)}`),
+		defer: (id, error, retry: DeliveryRetry) => {
+			calls.push(`defer:${id}:${error}:${JSON.stringify(retry)}`);
+			return ledger.deferExpired?.has(id) === true;
+		},
 		...(expired === undefined
 			? {}
 			: {
@@ -96,6 +100,19 @@ describe("DeliveryPump", () => {
 		expect(await pump.pump()).toBe(0);
 		expect(calls).toEqual(["claimDue", "send:2", `defer:2:ratelimited:${JSON.stringify(retry)}`]);
 		expect(lines.filter((line) => line.includes("event=delivery_deferred"))).toHaveLength(1);
+	});
+
+	test("a defer that expires the row finishes the status as undelivered, like a gave-up fail (r31 F1)", async () => {
+		const retry = { at: NOW + 5_000, sentParts: 1 };
+		const { pump, calls, lines } = harness(
+			[item(2)],
+			new Map([[2, { kind: "deferred", error: new Error("ratelimited"), retry }]]),
+			{ deferExpired: new Set([2]) },
+		);
+		expect(await pump.pump()).toBe(0);
+		expect(calls).toEqual(["claimDue", "send:2", `defer:2:ratelimited:${JSON.stringify(retry)}`, "undelivered:2"]);
+		expect(lines.filter((line) => line.includes("event=delivery_deferred"))).toHaveLength(1);
+		expect(lines.filter((line) => line.includes("event=delivery_expired"))).toHaveLength(1);
 	});
 
 	test("failed definitive and failed ambiguous: only fail(id, error, outcome)", async () => {

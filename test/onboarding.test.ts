@@ -1,6 +1,7 @@
 // First-run onboarding: the state machine and its owner-words check (store + tool), the daemon's read-only guard and
 // prompt line on a real daemon ledger, the owner notes append, the CLI reset and the Cataly marker gate.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +21,7 @@ import {
 	ONBOARDING_TOOL_DENIED,
 	OnboardingError,
 	type OnboardingState,
+	ownerNotesBlank,
 	readState,
 } from "../src/onboarding/state";
 import { buildOnboardingTool, FINISH_TEXT_MAX_CHARS } from "../src/onboarding/tools";
@@ -183,6 +185,29 @@ describe("state machine", () => {
 		await refused({ op: "tool", name: "mail", reply: "allowed", reads: "제목", message: "메일 읽어" }, consented);
 	});
 
+	test("AC-3: one typed 네 carries the consent but not a later tool record; a newer 네 carries it", async () => {
+		await call({ op: "start" });
+		says("네");
+		await call({ op: "consent", reply: "yes", message: "네" });
+		await refused({ op: "tool", name: "calendar", reply: "allowed", reads: "일정", message: "네" });
+		says("네");
+		await call({ op: "tool", name: "calendar", reply: "allowed", reads: "일정", message: "네" });
+		expect(stateOf().tools.calendar).toMatchObject({ answer: "allowed" });
+	});
+
+	test("AC-3: a new run does not reuse an answer typed before it started", async () => {
+		await call({ op: "start" });
+		says("네");
+		await call({ op: "consent", reply: "yes", message: "네" });
+		await call({ op: "finish", text: "하나" });
+		says("네"); // typed while done, before the new run
+		says("다시 온보딩 하자");
+		await call({ op: "start", reopen: true, message: "다시 온보딩" });
+		await refused({ op: "consent", reply: "yes", message: "네" });
+		says("네");
+		await call({ op: "consent", reply: "yes", message: "네" });
+	});
+
 	test("AC-3: a message from before start does not carry a consent", async () => {
 		says("읽어도 좋아요");
 		await call({ op: "start" });
@@ -257,6 +282,19 @@ describe("state machine", () => {
 		await call({ op: "finish", text: "둘째" });
 		expect(readFileSync(notes, "utf8")).toContain("## 온보딩 요약 (");
 		expect(statSync(notes).mode & 0o777).toBe(0o600);
+	});
+
+	test("AC-5: a FIFO, a directory or a huge whitespace-prefixed notes file still reads as blank, promptly", () => {
+		execFileSync("mkfifo", [notes]);
+		expect(ownerNotesBlank(notes)).toBe(true);
+		rmSync(notes);
+		mkdirSync(notes);
+		expect(ownerNotesBlank(notes)).toBe(true);
+		rmSync(notes, { recursive: true });
+		writeFileSync(notes, `${" ".repeat(1 << 20)}내용\n`);
+		expect(ownerNotesBlank(notes)).toBe(true);
+		writeFileSync(notes, `${" ".repeat(100)}내용\n`);
+		expect(ownerNotesBlank(notes)).toBe(false);
 	});
 
 	test("AC-8: --reset forces a first run (phase new, forced) even with notes; finish drops forced", async () => {
@@ -380,6 +418,12 @@ describe("daemon: prompt line, tools and the read-only guard", () => {
 		expect(posts(made)).toHaveLength(1);
 	});
 
+	test("AC-5: a FIFO owner.md does not hang the first-run line", async () => {
+		execFileSync("mkfifo", [notesFile()]);
+		const made = await boot(home.config);
+		expect(made.floorsSurfaceFor(ORIGIN).onboarding).toContain("첫 실행");
+	});
+
 	test("AC-5: the first-run line reaches the prompt as the dynamic line tagged onboarding", async () => {
 		const made = await boot(home.config);
 		const sessionDir = join(home.dir, "sessions", "e9");
@@ -410,6 +454,31 @@ describe("daemon: prompt line, tools and the read-only guard", () => {
 		expect(made.floorsSurfaceFor(ORIGIN).onboarding).toBeUndefined();
 		setState(made, { phase: "new", forced: true, tools: {} });
 		expect(made.floorsSurfaceFor(ORIGIN).onboarding).toContain("첫 실행");
+	});
+
+	test("AC-4: a lane child's board post and an agy bot's tools are not denied while onboarding runs", async () => {
+		const made = await boot(home.config);
+		const LANE_ORIGIN = "jabbu/work/fix-login";
+		made.store.insertLane({
+			name: "fix-login",
+			title: "fix login",
+			threadRef: `${OWNER_DM}:fix-login`,
+			originKey: LANE_ORIGIN,
+			cwd: home.dir,
+			sessionDir: join(home.dir, "sessions", "fix-login"),
+			meta: { startedAt: 0, lastProgressAt: 0, steerSeq: 0 },
+		});
+		setState(made, { phase: "running", tools: {} });
+		await run(toolOf(made, "jabbu_board_post", LANE_ORIGIN), { text: "레인 게시" });
+		expect(posts(made)).toHaveLength(1);
+		// the chat origin is still denied while the same home state runs
+		await expect(run(toolOf(made, "jabbu_board_post"), { text: "x" })).rejects.toThrow(ONBOARDING_TOOL_DENIED);
+		await made.stop();
+		daemon = undefined;
+		const agy = await boot({ ...home.config, agent: "agy" });
+		setState(agy, { phase: "running", tools: {} });
+		await run(toolOf(agy, "jabbu_board_post"), { text: "agy 게시" });
+		expect(posts(agy)).toHaveLength(2);
 	});
 
 	test("AC-4: while running the posting and work tools are denied unrun; done runs them again", async () => {

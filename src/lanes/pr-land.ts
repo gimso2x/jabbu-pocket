@@ -17,6 +17,7 @@ import {
 	syncLocalBase,
 	tool,
 	trackingRef,
+	tryViewPr,
 	viewPr,
 } from "./pr-land-steps";
 import type { LanePrLand, PrLandOutcome, PrStep } from "./pr-land-types";
@@ -153,7 +154,7 @@ async function ensurePr(run: PrRun): Promise<void> {
 		"--limit",
 		"100",
 		"--json",
-		"number,url,headRefOid,headRepositoryOwner,baseRefName",
+		"number,url,headRefOid,headRepositoryOwner,baseRefName,isDraft",
 	]);
 	// `--head` matches the branch name across forks too: adopt only this repository's own PR whose head is the
 	// pushed commit — a foreign PR of the same name would wedge the landing in `held` ("PR head가 바뀜") forever.
@@ -167,6 +168,7 @@ async function ensurePr(run: PrRun): Promise<void> {
 			headRefOid?: unknown;
 			headRepositoryOwner?: { login?: unknown };
 			baseRefName?: unknown;
+			isDraft?: unknown;
 		};
 		return (
 			typeof pr.number === "number" &&
@@ -174,7 +176,8 @@ async function ensurePr(run: PrRun): Promise<void> {
 			pr.headRefOid === pushed &&
 			typeof pr.headRepositoryOwner?.login === "string" &&
 			pr.headRepositoryOwner.login.toLowerCase() === slugOwner.toLowerCase() &&
-			pr.baseRefName === input.baseBranch
+			pr.baseRefName === input.baseBranch &&
+			pr.isDraft !== true
 		);
 	}) as { number: number; url: string } | undefined;
 	if (open !== undefined) {
@@ -287,7 +290,9 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	const { input, deps } = run;
 	const pinned = String(run.state.pushedSha);
 	if (input.frozen) return { kind: "waiting" };
-	const view = await viewPr(run);
+	const first = await tryViewPr(run);
+	if (!first.ok) return { kind: "waiting", warn: first.warn };
+	const { view } = first;
 	if (view.state === "MERGED") {
 		advance(run, { ...(view.mergeCommit === undefined ? {} : { mergedSha: view.mergeCommit }), step: "merged" });
 		return undefined;
@@ -326,8 +331,10 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 		pinned,
 	]);
 	deps.crash?.("merge-done");
-	// The exit code is not trusted (`--delete-branch` may fail on the local branch after the merge): the PR says.
-	const after = await viewPr(run);
+	// Exit code is not trusted (`--delete-branch` may fail after merge); a read error waits for the next poll.
+	const afterRead = await tryViewPr(run);
+	if (!afterRead.ok) return { kind: "waiting", warn: afterRead.warn };
+	const after = afterRead.view;
 	if (after.state !== "MERGED") return held(`머지 실패: ${failureOf(merged)}`);
 	advance(run, { ...(after.mergeCommit === undefined ? {} : { mergedSha: after.mergeCommit }), step: "merged" });
 	return undefined;
