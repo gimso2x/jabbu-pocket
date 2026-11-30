@@ -34,6 +34,8 @@ describe("GateSweep host_pressure handover to the #ops panel", () => {
 		load15 = 100;
 		// A fresh backup stamp so only host_pressure opens on the first sweep (a missing stamp opens backup_age).
 		mkdirSync(join(home, "backups"), { recursive: true });
+		// The stamped file itself must exist: main's r31 F1 opens backup_age when the stamped file is gone.
+		writeFileSync(join(home, "backups", "jabbu-x.db"), "x");
 		writeFileSync(
 			join(home, "backups", STAMP_FILE),
 			`ts=${new Date(now).toISOString()} file=jabbu-x.db bytes=1 sha256=abc integrity=ok check=quick_check\n`,

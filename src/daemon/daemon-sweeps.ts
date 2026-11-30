@@ -18,9 +18,6 @@ import { formatGateClosedNotice, formatGateOpenNotice, formatPendingDispatchNoti
 /** One gate's previous-sweep bookkeeping. */
 type GateEntry = { state: GateState; alerted: boolean; closedSweeps: number; pendingResolve: boolean };
 
-/** A closed gate's entry (`pendingResolve` overridden when the close follows an alerted open). */
-const CLOSED_GATE = { state: "closed" as GateState, alerted: false, closedSweeps: 1, pendingResolve: false };
-
 /** The gate transitions the sweep reports to the owner (the self-diagnosis loop of `jabbu-pocket gates`). */
 export class GateSweep {
 	readonly #ctx: DaemonContext;
@@ -93,7 +90,8 @@ export class GateSweep {
 						}
 						this.#closeTold.add(gate.name);
 					}
-					this.#gateStates.set(gate.name, { ...CLOSED_GATE, pendingResolve: previous.alerted });
+					const pendingResolve = previous.alerted;
+					this.#gateStates.set(gate.name, { state: "closed", alerted: false, closedSweeps: 1, pendingResolve });
 				} else if (previous?.state === "closed") {
 					previous.closedSweeps += 1;
 					if (previous.pendingResolve && previous.closedSweeps >= GATE_RESOLVE_CLOSED_SWEEPS) {
@@ -106,7 +104,7 @@ export class GateSweep {
 					// A window gate too: it only closes once its evidence window passed without a recurrence.
 					store.resolveAlertIncidents(`gate:${gate.name}`);
 					this.#ctx.log.info("gate_incident_resolved", { gate: gate.name, reason: "closed_at_boot" });
-					this.#gateStates.set(gate.name, { ...CLOSED_GATE });
+					this.#gateStates.set(gate.name, { state: "closed", alerted: false, closedSweeps: 1, pendingResolve: false });
 				}
 			} catch (error) {
 				this.#ctx.log.warn("gate_report_failed", { gate: gate.name, error: String(error) });
@@ -230,11 +228,8 @@ export class PendingDispatchSweep {
 			count: incident.count,
 		});
 		const oldest = store.getInbound(state.oldestId);
-		void postOwnerNotice(
-			this.#ctx,
-			owner,
-			`dispatch:${originKey}`,
-			formatPendingDispatchNotice(originKey, now - (oldest?.createdAt ?? now), redact(sign), incident.count),
-		);
+		const age = now - (oldest?.createdAt ?? now);
+		const notice = formatPendingDispatchNotice(originKey, age, redact(sign), incident.count);
+		void postOwnerNotice(this.#ctx, owner, `dispatch:${originKey}`, notice);
 	}
 }
