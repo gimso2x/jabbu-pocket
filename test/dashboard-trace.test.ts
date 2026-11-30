@@ -1,13 +1,13 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { BoardSource } from "../src/dashboard/board";
 import { SCRIPT } from "../src/dashboard/html";
 import { startDashboardServer } from "../src/dashboard/server";
 import type { DashboardSnapshot } from "../src/dashboard/snapshot";
-import { readTurnTrace, type TraceError, type TraceSpan, type TurnTrace } from "../src/dashboard/trace";
+import { readCwdTrace, readTurnTrace, type TraceError, type TraceSpan, type TurnTrace } from "../src/dashboard/trace";
 import { flowDoing, renderFlow, renderTrace, type TraceViewState } from "../src/dashboard/trace-view";
 import { ompSessionDirFor } from "../src/omp/session-dir";
 import { openStore } from "../src/store/db";
@@ -176,6 +176,7 @@ describe("turn trace reader", () => {
 		]);
 		// The kept entry predates the tail, so the count is unknown here (a whole-file read would say 0).
 		expect(children.find((span) => span.id === "a2")?.compactedTools).toBeUndefined();
+	});
 
 	test("a recorded session file that is gone falls back to the dir's live file, while an existing one stays preferred (r34 F5)", () => {
 		seed("dispatched");
@@ -194,6 +195,22 @@ describe("turn trace reader", () => {
 			db.run("UPDATE origins SET session_file = ? WHERE origin_key = 'discord/dm/200000000000000001'", [sessionFile]),
 		);
 		expect((traceOf().root.children ?? []).map((span) => span.id)).toEqual(["a1"]);
+	});
+
+	test("a session file that disappears mid-read reads as no_session, not a throw (r34 F8)", () => {
+		seed("dispatched");
+		// A plain file where the sub-agent dir should be stands in for the mid-read race: its listing throws
+		// ENOTDIR on the same catch a file vanishing between the existence check and the parse takes.
+		writeFileSync(sessionFile.replace(/\.jsonl$/, ""), "not a dir");
+		expect(readTurnTrace(home, 1, NOW, where())).toEqual({ ok: false, error: "no_session" });
+	});
+
+	test("a session dir removed mid-read reads as no_session, not a throw (r34 F8)", () => {
+		const cwd = join(home, "work");
+		const dir = ompSessionDirFor(cwd, where().userHome, where().sessionsRoot);
+		mkdirSync(join(dir, ".."), { recursive: true });
+		writeFileSync(dir, "not a dir");
+		expect(readCwdTrace(cwd, true, { ...where(), now: NOW })).toEqual({ ok: false, error: "no_session" });
 	});
 });
 
