@@ -29,9 +29,11 @@ export function deliveriesCommand(args: string[], homeDir: string): number {
 		process.stderr.write(call.usage ? `${call.error}\n${DELIVERIES_USAGE}` : `${call.error}\n`);
 		return 2;
 	}
-	const ledger = openDeliveriesLedgerFor(homeDir);
-	if (ledger === undefined) return 1;
+	// The open runs the first query, so a corrupt jabbu.db throws here and gets the clean line, not a raw SQLiteError.
+	let ledger: ReturnType<typeof openDeliveriesLedgerFor>;
 	try {
+		ledger = openDeliveriesLedgerFor(homeDir);
+		if (ledger === undefined) return 1;
 		if (call === "list") {
 			const rows = ledger.listAmbiguous();
 			process.stdout.write(rows.length === 0 ? "no ambiguous deliveries\n" : `${rows.map(heldLine).join("\n")}\n`);
@@ -44,6 +46,6 @@ export function deliveriesCommand(args: string[], homeDir: string): number {
 		process.stderr.write(`deliveries ${call}: ${error instanceof Error ? error.message : String(error)}\n`);
 		return 1;
 	} finally {
-		ledger.close();
+		ledger?.close();
 	}
 }
