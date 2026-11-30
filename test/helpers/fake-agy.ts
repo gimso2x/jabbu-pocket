@@ -33,7 +33,8 @@ import { createInterface } from "node:readline";
  * - FAKE_AGY_HOLD_NEW=1: `session/new` answers only on `session/cancel` or SIGUSR1.
  * - "@refuse": replies `stopReason: "refusal"`. "@die": exits 3 mid-turn. "@longline": writes a 2MiB line with no newline, then holds the prompt (the client's line cap must end it). "@full" / "@half": `usage_update` used
  *   800 / 500 of size 1000 before the reply (otherwise 100). "@no-usage": the reply still carries usage, but no
- *   `usage_update` arrives, so the driver cannot judge rotation.
+ *   `usage_update` arrives, so the driver cannot judge rotation. "@empty-usage": the reply carries `usage: {}` and
+ *   no text, like a no-model-call reply; it must count no model call.
  * - anything else: answers `REPLY<n>:<last line of the prompt>` in two chunks (n = prompts of this process).
  */
 
@@ -284,6 +285,10 @@ function prompt(id: unknown, text: string): void {
 		const status = text.includes("@failtool") ? "failed" : "completed";
 		const output = text.includes("@nooutput") ? {} : { rawOutput: { output: "hi\n", exit_code: 0 } };
 		update({ sessionUpdate: "tool_call_update", ...tool, status, rawInput, ...output });
+	}
+	if (text.includes("@empty-usage")) {
+		send({ id, result: { stopReason: "end_turn", usage: {} } });
+		return;
 	}
 	const last = text.split("\n").at(-1) ?? "";
 	const tag = ECHO_DIR ? `[${APP_DATA_DIR ?? "default"}] ` : "";

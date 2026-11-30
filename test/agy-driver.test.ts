@@ -2372,6 +2372,19 @@ test("trajectory loss is retried once, and only on a resumed session before its 
 	await resumed.stop();
 });
 
+test("a prompt reply with empty usage counts no model call and leaves no usage on the final", async () => {
+	const harness = makeHarness();
+	const driver = harness.make();
+	await driver.start();
+	const done = nextFinal(driver);
+	const opRef = await driver.prompt("@empty-usage");
+	const final = await done;
+	expect(final).toEqual({ opRef, status: "completed", text: "" });
+	// No assistant entry for the empty text (usage is undefined, not `{}`), only the user entry.
+	expect((await driver.entriesSince()).entries).toHaveLength(1);
+	await driver.stop();
+});
+
 test("abort while the lost trajectory is being reopened ends the turn aborted without a retry prompt", async () => {
 	const harness = makeHarness();
 	await pinSession(harness);

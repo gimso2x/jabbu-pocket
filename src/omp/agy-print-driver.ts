@@ -37,7 +37,7 @@ type SharedOption = "agyExecutable" | "cwd" | "sessionDir" | "env" | "baseEnv" |
 type ChildIo = { proc: Bun.Subprocess<"pipe", "pipe", "pipe">; init: PromiseWithResolvers<string> };
 type Child = ChildIo & { gone: Promise<void>; stderr: string; ended: boolean; ready: boolean };
 const str = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
-const num = (value: unknown): number => (typeof value === "number" ? value : 0);
+const num = (value: unknown): number | undefined => (typeof value === "number" ? value : undefined);
 const subscribe = <T>(set: Set<(value: T) => void>, listener: (value: T) => void) => {
 	set.add(listener);
 	return () => set.delete(listener);
@@ -299,7 +299,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		if (isRecord(step.usage)) {
 			const [input, cacheRead] = [num(step.usage.input_tokens), num(step.usage.cache_read_tokens)];
 			Switch.addAgyUsage(turn.usage, { input, cacheRead, output: num(step.usage.output_tokens) });
-			turn.usage.contextTokens = input + cacheRead;
+			if (input !== undefined || cacheRead !== undefined) turn.usage.contextTokens = (input ?? 0) + (cacheRead ?? 0);
 		}
 		const delta = str(step.text_delta);
 		if (delta === undefined || delta === "") return;
@@ -314,7 +314,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		const info = isRecord(step.tool_info) ? step.tool_info : {};
 		Switch.applyAgyToolUpdate({
 			update: {
-				toolCallId: `${str(step.conversation_id) ?? ""}#${num(step.step_index)}`,
+				toolCallId: `${str(step.conversation_id) ?? ""}#${num(step.step_index) ?? 0}`,
 				name: str(step.tool_name) ?? str(info.name) ?? "tool",
 				rawInput: info.parameters ?? {},
 				status: str(step.state) === "DONE" ? "completed" : str(step.state) === "ERROR" ? "failed" : "in_progress",
