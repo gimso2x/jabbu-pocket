@@ -648,6 +648,45 @@ test("a notification with id null is read as a notification, not answered as an 
 	await driver.stop();
 });
 
+test("a throwing notification handler does not kill the stdout pump (r34 F5)", async () => {
+	const harness = makeHarness();
+	const { log, lines } = captureLog();
+	let threw = false;
+	const client = new AgyAcpClient(
+		{
+			executable: join(harness.root, "bin", "agy"),
+			cwd: harness.root,
+			env: { FAKE_AGY_LOG: harness.logFile, HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+			log,
+			originKey: "discord/ch/C1/t/T1",
+		},
+		{
+			onNotification: (method) => {
+				if (method === "session/update" && !threw) {
+					threw = true;
+					throw new Error("handler boom");
+				}
+			},
+			onExit: () => undefined,
+		},
+	);
+	try {
+		await client.request("initialize", { protocolVersion: 1 });
+		const opened = await client.request("session/new", { cwd: harness.root, mcpServers: [] });
+		const result = await client.request("session/prompt", {
+			sessionId: opened.sessionId,
+			prompt: [{ type: "text", text: "hello" }],
+		});
+		expect(result.stopReason).toBe("end_turn");
+		expect(threw).toBe(true);
+		expect(lines.some((line) => line.includes("event=agy.acp.line_handler_failed"))).toBe(true);
+		expect(lines.some((line) => line.includes("handler boom"))).toBe(true);
+		expect(lines.some((line) => line.includes("hello") || line.includes("REPLY1"))).toBe(false);
+	} finally {
+		await client.end(200).catch(() => undefined);
+	}
+}, 10_000);
+
 test("a resumed session is reused without session/new; one agy cannot read falls back to session/new", async () => {
 	const harness = makeHarness();
 	const first = harness.make();
