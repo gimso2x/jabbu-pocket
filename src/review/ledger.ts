@@ -1,5 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	closeSync,
+	existsSync,
+	fstatSync,
+	openSync,
+	readFileSync,
+	readSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import type { Logger } from "../log";
 
 /**
@@ -168,4 +179,20 @@ export function compactLedger(path: string, now: number, cfg: { windowDays: numb
 		bytesAfter: Buffer.byteLength(compacted),
 	});
 	return kept;
+}
+
+/** Appends one event line; a ledger whose last line lacks its newline gets one first so the lines do not fuse. */
+export function appendEvent(path: string, event: LedgerEvent): void {
+	let prefix = "";
+	if (existsSync(path)) {
+		const fd = openSync(path, "r");
+		try {
+			const { size } = fstatSync(fd);
+			const last = Buffer.alloc(1);
+			if (size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a) prefix = "\n";
+		} finally {
+			closeSync(fd);
+		}
+	}
+	appendFileSync(path, `${prefix}${JSON.stringify(event)}\n`);
 }
