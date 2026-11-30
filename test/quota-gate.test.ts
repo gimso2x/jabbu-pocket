@@ -129,6 +129,33 @@ describe("ProviderQuotaGate isolation, auto-release, and manual lifts", () => {
 		expect(gate.checkModel("bare-model", BASE_NOW)).toBeUndefined();
 	});
 
+	test("restore seeds holds from a snapshot and drops expired causes", () => {
+		const gate = new ProviderQuotaGate();
+		gate.restore(
+			{
+				updatedAt: BASE_NOW - 60_000,
+				held: [
+					{
+						provider: "anthropic",
+						causes: [{ provider: "anthropic", label: "5시간", usedPct: 97, releaseAt: BASE_NOW + 3_600_000 }],
+					},
+					{
+						provider: "zai",
+						causes: [{ provider: "zai", label: "주간", usedPct: 96, releaseAt: BASE_NOW - 1_000 }],
+					},
+				],
+			},
+			BASE_NOW,
+		);
+		expect(gate.hasHolds).toBe(true);
+		expect(gate.checkModel("anthropic/claude-opus-5-5", BASE_NOW)?.provider).toBe("anthropic");
+		expect(gate.checkModel("zai/glm-5.4", BASE_NOW)).toBeUndefined();
+		expect(gate.snapshot(BASE_NOW).held.map((entry) => entry.provider)).toEqual(["anthropic"]);
+		// Restoring again replaces stale holds instead of merging them.
+		gate.restore({ updatedAt: BASE_NOW, held: [] }, BASE_NOW);
+		expect(gate.hasHolds).toBe(false);
+	});
+
 	test("auto-releases on recovery, reset timestamp expiry even across poll failures, and 5h fallback", () => {
 		const gate = new ProviderQuotaGate();
 		const resetAt = BASE_NOW + 30 * 60_000;
@@ -864,6 +891,75 @@ describe("DaemonQuotaGate and CLI quota command", () => {
 		expect(statusPlain.code).toBe(0);
 		expect(statusPlain.stdout).toContain("runtime_held=1");
 		expect(statusPlain.stdout).toContain("runtime_hold provider=anthropic origins=1");
+	});
+
+	test("DaemonQuotaGate restores provider holds from the saved snapshot before the first poll", async () => {
+		const now = BASE_NOW;
+		const logs: string[] = [];
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
+		try {
+			// Snapshot persisted by the previous run: anthropic still held, zai already expired.
+			writeFileSync(
+				quotaGatePath(home.dir),
+				JSON.stringify({
+					updatedAt: now - 60_000,
+					held: [
+						{
+							provider: "anthropic",
+							causes: [{ provider: "anthropic", label: "5시간", usedPct: 97, releaseAt: now + 3_600_000 }],
+						},
+						{
+							provider: "zai",
+							causes: [{ provider: "zai", label: "주간", usedPct: 96, releaseAt: now - 1_000 }],
+						},
+					],
+				}),
+				{ mode: 0o600 },
+			);
+			const currentConfig: JabbuConfig = { ...home.config, quotaGate: { holdPct: 95, pollMinutes: 60 } };
+			const ctx = {
+				get options() {
+					return { config: currentConfig };
+				},
+				clock: { now: () => now },
+				log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),
+				store,
+			} as unknown as DaemonContext;
+			let polls = 0;
+			const runner: ProcessRunner = async () => {
+				polls += 1;
+				throw new Error("must not poll yet");
+			};
+			const daemonQuota = new DaemonQuotaGate(ctx, runner);
+			// No poll has run: the refusal comes from the restored snapshot alone.
+			expect(daemonQuota.refusalFor("anthropic/claude-opus-5-5")).toContain("프로바이더 쿼터 보류(anthropic:");
+			expect(daemonQuota.refusalFor("zai/glm-5.4")).toBeUndefined();
+			expect(polls).toBe(0);
+		} finally {
+			store.close();
+		}
+	});
+
+	test("DaemonQuotaGate treats a corrupt quota snapshot as an empty gate", () => {
+		const now = BASE_NOW;
+		const logs: string[] = [];
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
+		try {
+			writeFileSync(quotaGatePath(home.dir), "{not json", { mode: 0o600 });
+			const currentConfig: JabbuConfig = { ...home.config, quotaGate: { holdPct: 95, pollMinutes: 60 } };
+			const ctx = {
+				get options() {
+					return { config: currentConfig };
+				},
+				clock: { now: () => now },
+				log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),
+				store,
+			} as unknown as DaemonContext;
+			const daemonQuota = new DaemonQuotaGate(ctx);
+			expect(daemonQuota.refusalFor("anthropic/claude-opus-5-5")).toBeUndefined();
+		} finally {
+			store.close();
+		}
 	});
 
 	test("single-provider reset saves the snapshot and re-polls at once", () => {

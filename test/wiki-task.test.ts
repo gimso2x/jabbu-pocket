@@ -179,4 +179,19 @@ describe("task result note", () => {
 		expect(outboxIds()).toEqual([`jabbu-task-${row.taskId}`]);
 		expect(noteOf(row.taskId).summary).toContain("AC-1 (통과)");
 	});
+
+	test("AC-2: a branch deleted after its merge still leaves its commits in the note when taskDone runs without a draft", async () => {
+		const row = seed();
+		// The branch lands on main by hand and is then deleted with its worktree, without any draft ever collected.
+		git(repo, "merge", "-q", "--no-ff", row.branch, "-m", `Merge ${row.branch}`);
+		git(repo, "worktree", "remove", "--force", row.worktree);
+		git(repo, "branch", "-D", row.branch);
+		expect(existsSync(row.worktree)).toBe(false);
+		expect(await tasksCommand(["close", row.taskId, "--as", "done"], home.dir)).toBe(0);
+		expect(outboxIds()).toEqual([`jabbu-task-${row.taskId}`]);
+		const note = noteOf(row.taskId);
+		expect(note.summary).toContain("로그 파일을 날짜별로 회전한다.");
+		expect(note.summary).toContain("AC-1 (통과): 로그가 회전된다");
+		expect(note.summary).toContain("feat: 로그 회전");
+	});
 });

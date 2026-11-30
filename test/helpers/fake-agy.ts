@@ -19,6 +19,9 @@ import { createInterface } from "node:readline";
  * - "@hold-stdout": a detached bun sleeper holding stdout, then the prompt never answers (cancel is ignored
  *   too): the client's exit must settle on the exit code, not on stdout EOF. A text chunk goes after the spawn,
  *   so a test waiting for it knows the sleeper already exists.
+ * - "@spawn-on-term": arms a SIGTERM trap that spawns a setsid sleeper (logged as `grand-late`, holding no pipe)
+ *   and otherwise ignores the signal, so the prompt stays held: the SIGKILL wave must re-read the tree to reach
+ *   a descendant spawned after the SIGTERM wave.
  * - "@holdmsg": emits a text chunk before waiting on SIGUSR1 / `session/cancel` (no tool call).
  * - "@holdtool": a tool call in_progress until SIGUSR1 (completes it, answers HELD-TOOL-DONE) or `session/cancel`.
  * - "@deaf": starts a grandchild that connects to the unix socket FAKE_AGY_GRAND_SOCK and stays, reports a tool call
@@ -27,6 +30,8 @@ import { createInterface } from "node:readline";
  *   client replied; "@askalways" offers only allow_always and reject_once; "@askother" asks `fs/read_text_file`.
  * - initialize offers `promptCapabilities.image` unless FAKE_AGY_NO_IMAGE=1.
  * - "@lost": the prompt fails like agy's lost trajectory; "@lostload" only on a session opened by `session/load`.
+ *   "@lost900": like "@lost", but first reports `usage_update` 900/1000 on a loaded session, so the reopened
+ *   session would inherit a full window if the driver kept the dead session's context.
  * - FAKE_AGY_HOLD_NEW=1: `session/new` answers only on `session/cancel` or SIGUSR1.
  * - "@refuse": replies `stopReason: "refusal"`. "@die": exits 3 mid-turn. "@longline": writes a 2MiB line with no newline, then holds the prompt (the client's line cap must end it). "@full" / "@half": `usage_update` used
  *   800 / 500 of size 1000 before the reply (otherwise 100). "@no-usage": the reply still carries usage, but no
@@ -89,6 +94,23 @@ let level = "high";
 let sessionId = "";
 /** Whether the current session was opened by `session/load` (what "@lostload" fails on). */
 let loaded = false;
+/** Armed by "@spawn-on-term": the next SIGTERM spawns a setsid sleeper and is otherwise ignored. */
+let spawnOnTerm = false;
+process.on("SIGTERM", () => {
+	if (!spawnOnTerm) {
+		// No trap armed: die by the signal as if no handler ran.
+		process.removeAllListeners("SIGTERM");
+		process.kill(process.pid, "SIGTERM");
+		return;
+	}
+	spawnOnTerm = false;
+	const grand = spawn(process.execPath, ["-e", "setInterval(() => {}, 1e9);"], {
+		detached: true,
+		stdio: "ignore",
+	});
+	grand.unref();
+	log({ dir: "grand-late", pid: grand.pid });
+});
 let prompts = 0;
 let held: { id: unknown; onSignal: () => void; onCancel?: () => void } | undefined;
 
@@ -184,6 +206,7 @@ function prompt(id: unknown, text: string): void {
 		});
 		return;
 	}
+	if (text.includes("@lost900") && loaded) update({ sessionUpdate: "usage_update", used: 900, size: 1000 });
 	if (text.includes("@lost") && (loaded || !text.includes("@lostload"))) {
 		send({ id, error: { code: -32603, message: `Trajectory not found: ${sessionId}` } });
 		return;
@@ -221,6 +244,12 @@ function prompt(id: unknown, text: string): void {
 		log({ dir: "grand", pid: grand.pid });
 		update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "WAIT\n" } });
 		held = { id, onSignal: () => finish("HELD-DONE") };
+		return;
+	}
+	if (text.includes("@spawn-on-term")) {
+		spawnOnTerm = true;
+		held = { id, onSignal: () => finish("HELD-DONE"), onCancel: () => reply(id, "cancelled") };
+		update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "WAIT\n" } });
 		return;
 	}
 	if (text.includes("@holdmsg")) {
