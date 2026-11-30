@@ -14,7 +14,7 @@ import {
 	type TodoPhase,
 } from "./driver";
 
-const FAKE_COMMANDS: readonly OmpCommand[] = "super super-graph super-plan super-loop super-run super-research"
+export const FAKE_COMMANDS: readonly OmpCommand[] = "super super-graph super-plan super-loop super-run super-research"
 	.split(" ")
 	.map((name) => ({ name, source: "extension", description: `Run the ${name} workflow` }));
 
