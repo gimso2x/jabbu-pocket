@@ -153,7 +153,7 @@ async function ensurePr(run: PrRun): Promise<void> {
 		"--limit",
 		"100",
 		"--json",
-		"number,url,headRefOid,headRepositoryOwner,baseRefName",
+		"number,url,headRefOid,headRepositoryOwner,baseRefName,isDraft",
 	]);
 	// `--head` matches the branch name across forks too: adopt only this repository's own PR whose head is the
 	// pushed commit — a foreign PR of the same name would wedge the landing in `held` ("PR head가 바뀜") forever.
@@ -167,6 +167,7 @@ async function ensurePr(run: PrRun): Promise<void> {
 			headRefOid?: unknown;
 			headRepositoryOwner?: { login?: unknown };
 			baseRefName?: unknown;
+			isDraft?: unknown;
 		};
 		return (
 			typeof pr.number === "number" &&
@@ -174,7 +175,8 @@ async function ensurePr(run: PrRun): Promise<void> {
 			pr.headRefOid === pushed &&
 			typeof pr.headRepositoryOwner?.login === "string" &&
 			pr.headRepositoryOwner.login.toLowerCase() === slugOwner.toLowerCase() &&
-			pr.baseRefName === input.baseBranch
+			pr.baseRefName === input.baseBranch &&
+			pr.isDraft !== true
 		);
 	}) as { number: number; url: string } | undefined;
 	if (open !== undefined) {
