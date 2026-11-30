@@ -103,15 +103,16 @@ describe("recallTokens", () => {
 });
 
 describe("rankRecall", () => {
+	const mk = (text: string, createdAt: number): RecallCandidate => ({
+		kind: "inbound",
+		originKey: "discord/ch/300000000000000001",
+		threadRef: "300000000000000001:1001",
+		createdAt,
+		text,
+		opRef: null,
+	});
+
 	test("rarer shared words score higher; same score keeps the newer first", () => {
-		const mk = (text: string, createdAt: number): RecallCandidate => ({
-			kind: "inbound",
-			originKey: "discord/ch/300000000000000001",
-			threadRef: "300000000000000001:1001",
-			createdAt,
-			text,
-			opRef: null,
-		});
 		const ranked = rankRecall("배포 스크립트", [
 			mk("배포 로그", 1),
 			mk("배포 로그", 2),
@@ -122,6 +123,27 @@ describe("rankRecall", () => {
 		expect(ranked[1]?.candidate.createdAt).toBe(2);
 		expect(ranked[2]?.candidate.createdAt).toBe(1);
 		expect(ranked[3]?.score).toBe(0);
+	});
+
+	test("one path mention earns one entity boost, not path: plus file:", () => {
+		// Single doc, n = 1: 4 path-segment tokens (4 × ln(4/3)) + exactly one 1.5 × ln(4/3) boost.
+		const single = rankRecall("src/core/recall.ts", [mk("src/core/recall.ts", 1)]);
+		expect(single[0]?.score).toBeCloseTo(1.5823, 4);
+
+		// A basename-only doc still gets its file: boost: tokens (0.4222) + file: boost (0.2735).
+		const two = rankRecall("src/core/recall.ts", [mk("src/core/recall.ts", 1), mk("recall.ts", 2)]);
+		expect(two[0]?.candidate.createdAt).toBe(1);
+		expect(two[1]?.score).toBeCloseTo(0.6957, 4);
+	});
+
+	test("a dismissive path mention no longer outranks the substantive topical doc", () => {
+		// At base the double boost (2 × 1.5 × ln 2) kept the dismissive mention first (4.85 vs 4.36);
+		// with one boost it falls below the topical doc (3.81 vs 4.36).
+		const ranked = rankRecall("src/core/recall.ts 배포 설정 가이드 주의", [
+			mk("src/core/recall.ts 말고 다른 얘기 길게 채움 채움 채움 채움", 1),
+			mk("배포 설정 가이드 주의 배포 설정 가이드 주의 배포 설정 가이드 주의", 2),
+		]);
+		expect(ranked[0]?.candidate.createdAt).toBe(2);
 	});
 });
 
