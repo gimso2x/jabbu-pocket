@@ -24,7 +24,12 @@ import {
 	ownerNotesBlank,
 	readState,
 } from "../src/onboarding/state";
-import { buildOnboardingTool, FINISH_TEXT_MAX_CHARS } from "../src/onboarding/tools";
+import {
+	buildOnboardingTool,
+	FINISH_TEXT_MAX_CHARS,
+	READS_MAX_CHARS,
+	TOOLS_MAX_ENTRIES,
+} from "../src/onboarding/tools";
 import { redact } from "../src/redact";
 import { ApprovalBroker, type ApprovalTimers } from "../src/safety/approval";
 import { answerDialog } from "../src/safety/choice";
@@ -113,6 +118,29 @@ describe("state machine", () => {
 		expect(stateOf().forced).toBeUndefined();
 		expect(readFileSync(notes, "utf8")).toMatch(/^## 온보딩 요약 \(\d{4}-\d{2}-\d{2}\)\nPM, 주 3회 회의\n$/);
 		expect(JSON.parse(await call({ op: "view" }))).not.toHaveProperty("summary");
+	});
+
+	test("AC-1: a tool record refuses over-long reads and a 65th distinct tool; re-recording stays allowed", async () => {
+		await call({ op: "start" });
+		says("예");
+		await call({ op: "consent", reply: "yes", message: "예" });
+		const running = raw();
+		await refused(
+			{ op: "tool", name: "t", reply: "allowed", reads: "가".repeat(READS_MAX_CHARS + 1), message: "예" },
+			running,
+		);
+		for (let i = 0; i < TOOLS_MAX_ENTRIES; i++) {
+			says("예");
+			await call({ op: "tool", name: `tool-${i}`, reply: "allowed", reads: "읽기", message: "예" });
+		}
+		expect(Object.keys(stateOf().tools)).toHaveLength(TOOLS_MAX_ENTRIES);
+		says("예");
+		await refused({ op: "tool", name: "tool-64", reply: "allowed", reads: "읽기", message: "예" });
+		// re-recording an existing name is still allowed
+		says("예");
+		await call({ op: "tool", name: "tool-0", reply: "declined", reads: "바뀜", message: "예" });
+		expect(stateOf().tools["tool-0"]).toMatchObject({ answer: "declined", reads: "바뀜" });
+		expect(Object.keys(stateOf().tools)).toHaveLength(TOOLS_MAX_ENTRIES);
 	});
 
 	test("AC-1: consent no → done; start without reopen and finish are refused", async () => {
@@ -416,6 +444,21 @@ describe("daemon: prompt line, tools and the read-only guard", () => {
 		expect(made.floorsSurfaceFor(ORIGIN).onboarding).toBeUndefined();
 		await run(toolOf(made, "jabbu_board_post"), { text: "그대로 동작" });
 		expect(posts(made)).toHaveLength(1);
+	});
+
+	test("AC-5: a home with prior turns and blank notes is not a first run on upgrade (seeded done)", async () => {
+		const seed = openStore({
+			path: join(home.dir, "jabbu.db"),
+			clock: { now: () => Date.now() },
+			timezone: "Asia/Seoul",
+			redact: (text) => text,
+		});
+		seed.ensureOrigin(ORIGIN, join(home.dir, "sessions", "e0"));
+		seed.recordInbound({ originKey: ORIGIN, platformMessageId: "m0", textRef: "오래된 대화" });
+		seed.close();
+		const made = await boot(home.config);
+		expect(made.floorsSurfaceFor(ORIGIN).onboarding).toBeUndefined();
+		expect(JSON.parse(made.store.getCursor(ONBOARDING_CURSOR) ?? "")).toMatchObject({ phase: "done" });
 	});
 
 	test("AC-5: a FIFO owner.md does not hang the first-run line", async () => {
