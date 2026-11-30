@@ -10,10 +10,11 @@ import { indexUrlValue } from "./secret-url";
  * locations, not values, and are skipped. `*_URL` values are parsed for their credential parts instead.
  */
 const SECRET_ENV_NAME =
-	/API_KEY|TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?|AUTH|COOKIE|SESSION|(?:^|_)KEY$/i;
+	/API_KEY|TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?|AUTH|COOKIE|SESSION|(?:^|_)KEY$|(?:^|_)PASS(?:WORD|WD|PHRASE)?$|(?:^|_)PWD$/i;
 const POINTER_ENV_NAME = /_(FILES?|PATH|DIR|ENV)$/i;
 /** JSON object keys whose string values are treated as secrets. */
-const SECRET_JSON_KEY = /token|secret|key|password|passwd|credential|refresh|access|private|cookie|auth|session/i;
+const SECRET_JSON_KEY =
+	/token|secret|key|password|passwd|passphrase|pass|pwd|credential|refresh|access|private|cookie|auth|session/i;
 /** Value shapes that are never secrets: dates, URLs, email addresses. */
 const NOT_A_SECRET = /^\d{4}-\d{2}-\d{2}(T| )|^https?:\/\/[^\s]*$|^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_FILE_BYTES = 256 * 1024;
@@ -29,29 +30,30 @@ function walkJson(value: unknown, index: (candidate: string) => void, secretPare
 	}
 	if (typeof value !== "object" || value === null) return;
 	for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+		const secretKey = SECRET_JSON_KEY.test(key);
 		if (typeof item === "string") {
 			// Field-level extraction keeps non-secret metadata (model names etc.) out of the index: masking whole
 			// config files caused over-masking upstream before this was tightened.
-			if (SECRET_JSON_KEY.test(key) && !NOT_A_SECRET.test(item)) index(item);
-			else if (SECRET_JSON_KEY.test(key) && /^https?:\/\//i.test(item)) indexUrlValue(item, index);
+			if (!secretKey) continue;
+			if (!NOT_A_SECRET.test(item)) index(item);
+			else if (/^https?:\/\//i.test(item)) indexUrlValue(item, index);
 		} else {
-			walkJson(item, index, SECRET_JSON_KEY.test(key));
+			walkJson(item, index, secretKey);
 		}
 	}
 }
 
 function indexFile(path: string, index: (candidate: string) => void): void {
-	let text: string;
+	let trimmed: string;
 	try {
 		const bytes = readFileSync(path);
 		const bom = bytes.subarray(0, 2).toString("hex");
 		// UTF-16 by BOM, else UTF-8; NULs stripped (UTF-16 read as UTF-8 smears secrets as s\0e\0c\0…).
 		const decoder = bom === "fffe" ? new TextDecoder("utf-16le") : bom === "feff" ? new TextDecoder("utf-16be") : null;
-		text = (decoder === null ? bytes.toString("utf8") : decoder.decode(bytes)).replaceAll("\0", "");
+		trimmed = (decoder === null ? bytes.toString("utf8") : decoder.decode(bytes)).replaceAll("\0", "").trim();
 	} catch {
 		return; // a missing or unreadable source simply contributes nothing; it is logged by the caller's count
 	}
-	const trimmed = text.trim();
 	if (trimmed === "") return;
 	if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
 		try {
@@ -76,7 +78,6 @@ function indexFile(path: string, index: (candidate: string) => void): void {
  */
 export function indexRuntimeSecrets(config: JabbuConfig, env: Record<string, string | undefined>, log: Logger): number {
 	let known = 0;
-
 	if (config.channels.discord !== undefined) {
 		try {
 			if (indexSecretValue(readDiscordToken(config))) known += 1;
@@ -84,7 +85,6 @@ export function indexRuntimeSecrets(config: JabbuConfig, env: Record<string, str
 			// Token problems are doctor's job; masking simply stays pattern-only until they are fixed.
 		}
 	}
-
 	known += indexEnvSecrets(env);
 	log.info("secret_index_loaded", { known });
 	return known;
@@ -100,7 +100,6 @@ export function indexEnvSecrets(env: Record<string, string | undefined>): number
 	const index = (candidate: string): void => {
 		if (indexSecretValue(candidate)) known += 1;
 	};
-
 	for (const [name, value] of Object.entries(env)) {
 		if (value === undefined || value === "" || POINTER_ENV_NAME.test(name)) continue;
 		if (/_URL$/i.test(name)) indexUrlValue(value, index);
