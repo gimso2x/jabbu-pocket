@@ -908,7 +908,7 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
 | 게이트 | 열리는 조건 |
 | --- | --- |
 | `backup_age` | 백업 성공 도장이 없거나 36시간 넘음. 데몬은 기동할 때 도장이 없으면 첫 게이트 점검 전에 `jabbu-pocket backup`과 같은 로컬 백업을 한 번 만듭니다(`boot_backup_done`, 오프사이트 복제는 하지 않음). 그 백업이 실패하면(`boot_backup_failed`) 게이트가 열리고, 그 알림(`stamp=missing`)에는 `jabbu-pocket backup`을 한 번 돌리고 백업 타이머를 켜라는 안내 줄이 붙습니다 |
-| `offsite_age` | config에 `offsite`가 있을 때만 존재. `backups/offsite.ok`가 없거나 36시간 넘음(오프사이트 복제가 멈춤). 도장 나이만 보므로 원격에 이미 있는 옛 백업을 다시 확인(`present`)해도 갱신됩니다 — 올라간 데이터의 나이는 `backup_age`가 봅니다 |
+| `offsite_age` | config에 `offsite`가 있을 때만 존재. `backups/offsite.ok`가 없거나 36시간 넘음(오프사이트 복제가 멈춤). 도장의 `ts=`는 원격에 있는 내용의 나이(로컬 도장의 시각, 없으면 스냅샷 파일의 mtime)라서, 원격에 이미 있는 옛 백업을 다시 확인(`present`)해도 갱신되지 않습니다 — 올라간 데이터가 오래되면 게이트가 열립니다 |
 | `sweep_stalled` | 스윕 하트비트가 3회 스윕(기본 45초) 넘게 갱신 안 됨 — 이벤트 루프가 막혔거나 스윕 체인이 죽음 |
 | `inbound_starved` | omp 이벤트 없이 10분 넘은 dispatched 턴(오래 걸려도 이벤트가 이어지면 닫힘, 만료 전 승인 카드(`expires_at`이 지나지 않은 pending)를 기다리는 대화면 제외) |
 | `origin_silent` | omp에 넘어가지 못한 채 `pending`으로 15분 넘은 오너 메시지. 이벤트가 이어지는 턴 뒤에 줄 선 메시지·만료 전 승인 카드를 기다리는 대화·drain 중에는 닫힘. 열리면 다른 게이트처럼 `🚨 [자가진단]` DM이 갑니다 |
@@ -964,7 +964,7 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
 - 보존은 타임스탬프 이름 일일 파일을 날짜 기준으로 정리합니다(.db와 번들을 따로, 같은 정책). 최근 `--keep`(기본 14)개 날짜를 남기는데, 이번 실행의 날짜는 그날 파일(하루 여러 번 도는 `jabbu-pocket apply` 백업 포함)을 모두 남기고 다른 날짜는 그날 가장 늦은 파일 하나만 남깁니다. 날짜는 파일 이름의 `YYYYMMDD`이고, 시계가 뒤로 가 미래 날짜 파일이 있어도 이번 실행 날짜가 기준입니다. `jabbu-pre-upgrade-*.db` 같은 수동 사본은 대상 밖입니다.
 - 매일 자동 실행은 [`packaging/jabbu-backup.service`](../packaging/jabbu-backup.service)·[.timer](../packaging/jabbu-backup.timer)(매일 04:30, `Persistent=true`)입니다. [서비스 등록](#7-서비스-등록)에서 `jabbu-backup.timer`를 이미 켰습니다(타이머만 다시 켜려면 `systemctl --user enable --now jabbu-backup.timer`).
 
-- **오프사이트 복제**: config에 `offsite`가 있으면 `jabbu-pocket backup`이 로컬 백업이 성공한 뒤 가장 최근 스냅샷·번들을 `ssh -o BatchMode=yes`(키 인증만)로 `remoteDir`(0700)에 올립니다. 순서는 `<이름>.part`로 `scp -B -p` → 원격 `sha256sum`이 로컬 도장의 sha와 같을 때만 정식 이름으로 `mv` → 원격 보존 정리(엄격한 일일 이름 패턴만, 로컬과 같은 날짜 규칙으로 종류별 `keep`개 날짜; `.part`·수동 사본·낯선 파일은 건드리지 않음) → 로컬 `backups/offsite.ok`(`ts= file= sha256= bundle= bundle_sha256= ssh= dir=`)를 맨 끝에 원자적으로 기록합니다. sha가 다르면 `.part`를 지우고 이름을 바꾸지 않으며 도장도 갱신하지 않습니다. 원격에 이미 같은 내용이 있으면 다시 올리지 않습니다.
+- **오프사이트 복제**: config에 `offsite`가 있으면 `jabbu-pocket backup`이 로컬 백업이 성공한 뒤 가장 최근 스냅샷·번들을 `ssh -o BatchMode=yes`(키 인증만)로 `remoteDir`(0700)에 올립니다. 순서는 `<이름>.part`로 `scp -B -p` → 원격 `sha256sum`이 로컬 도장의 sha와 같을 때만 정식 이름으로 `mv` → 원격 보존 정리(엄격한 일일 이름 패턴만, 로컬과 같은 날짜 규칙으로 종류별 `keep`개 날짜; `.part`·수동 사본·낯선 파일은 건드리지 않음) → 로컬 `backups/offsite.ok`(`ts= file= sha256= bundle= bundle_sha256= ssh= dir=`, `ts=`는 복사한 내용의 시각 — 로컬 도장의 시각, 없으면 스냅샷 파일의 mtime)를 맨 끝에 원자적으로 기록합니다. sha가 다르면 `.part`를 지우고 이름을 바꾸지 않으며 도장도 갱신하지 않습니다. 원격에 이미 같은 내용이 있으면 다시 올리지 않습니다.
   - 오프사이트가 실패해도 로컬 백업과 `last-backup.ok`는 그대로이고, `offsite failed: <코드>: <사유>`를 stderr에 쓰고 종료 코드 4로 끝납니다(로컬 백업 실패는 1). 코드: `ssh_failed`, `copy_failed`, `sha_mismatch`, `no_local_backup`, `stamp_failed`.
   - 재시도: `jabbu-pocket backup`을 다시 실행합니다(로컬 백업을 한 번 더 만든 뒤 오프사이트 복제를 이어 합니다). 성공 줄은 `offsite uploaded|present file=… sha256=…`과 `offsite_done files=… removed=… stamp=…`입니다.
   - `offsite.ok`가 36시간 넘으면 `offsite_age` 게이트가 열립니다([건강 게이트](#건강-게이트와-자가-보고)). 받는 쪽 호스트에 `sha256sum`·`mkdir`·`mv`·`ls`·`rm`이 있어야 하고 ssh 키가 미리 등록돼 있어야 합니다(`ssh -o BatchMode=yes <ssh> true`로 확인).
