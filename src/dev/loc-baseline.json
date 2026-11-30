@@ -133,7 +133,7 @@
 	"src/lanes/manager-types.ts": 138,
 	"src/lanes/manager.ts": 3342,
 	"src/lanes/pr-watch.ts": 600,
-	"src/lanes/pr.ts": 518,
+	"src/lanes/pr.ts": 501,
 	"src/lanes/progress-evidence.ts": 150,
 	"src/lanes/qa.ts": 331,
 	"src/lanes/reservations.ts": 133,

@@ -1,0 +1,160 @@
+import { describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runTreeProc } from "../src/lanes/proc-runner";
+import { bunRunner } from "../src/tasks/land-tla-covered";
+import { within } from "./helpers/within";
+
+/** Resolves once `dir/name` exists (watched, not polled). */
+function fileAppears(dir: string, name: string): Promise<void> {
+	const done = Promise.withResolvers<void>();
+	const watcher = watch(dir, () => {
+		if (existsSync(join(dir, name))) done.resolve();
+	});
+	if (existsSync(join(dir, name))) done.resolve();
+	return done.promise.finally(() => watcher.close());
+}
+
+/** Whether `pid` is a live process (gone or a zombie waiting to be reaped = not alive). */
+function alive(pid: number): boolean {
+	try {
+		const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+		return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) !== "Z";
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Resolves once `pid` is gone. The runner returns when the leader is killed, right after it sent SIGKILL to the
+ * whole tree; the kernel finishes killing each member on its own schedule, so a sleeper can still read as alive for
+ * a moment. Polls on a short timer, not a setImmediate spin: a busy loop burns a core the parallel files next to
+ * this one need. Fails at `ms`.
+ */
+async function goneWithin(pid: number, ms: number): Promise<void> {
+	const deadline = Date.now() + ms;
+	while (alive(pid)) {
+		if (Date.now() > deadline) throw new Error(`process ${pid} still alive after ${ms} ms`);
+		await Bun.sleep(5); // sleep-ok: /proc에서 사라지기까지의 찰나를 5ms씩만 기다리는 유한 폴
+	}
+}
+
+/**
+ * A shell that leaves its group (`setsid`) and holds the run's stdout open, recording the sleeper's pid so the
+ * test can tell whether the kill reached it. The old leader-only kill leaves this sleeper alive and the pipe
+ * reads pending forever, so both tests below hang on the unfixed runner.
+ */
+const HOLD_STDOUT = "setsid sleep 30 & echo $! > pid.tmp && mv pid.tmp pid; wait";
+
+/** The setsid sleeper's pid, once its pid file appears; throws when it never started or already died. */
+async function sleeperPid(dir: string): Promise<number> {
+	await within(fileAppears(dir, "pid"), 4_000, "the setsid sleeper pid file");
+	const pidText = readFileSync(join(dir, "pid"), "utf8").trim();
+	if (!/^\d+$/.test(pidText)) {
+		throw new Error(`no setsid sleeper pid recorded before the kill (pid file holds ${JSON.stringify(pidText)})`);
+	}
+	const pid = Number(pidText);
+	if (!alive(pid)) throw new Error(`setsid sleeper ${pid} was not alive before the kill`);
+	return pid;
+}
+
+describe("runTreeProc", () => {
+	test("abort kills the whole tree, bounds the reads, and reports cause aborted", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-proc-runner-abort-"));
+		let sleeper: number | undefined;
+		try {
+			const abort = new AbortController();
+			const run = runTreeProc(["sh", "-c", HOLD_STDOUT], {
+				cwd: dir,
+				env: { PATH: "/usr/bin:/bin" },
+				signal: abort.signal,
+				timeoutMs: 60_000,
+				program: "sh",
+			});
+			sleeper = await sleeperPid(dir);
+			abort.abort();
+			// The run settles once the 2 s stream-close grace cancels the readers the sleeper held open.
+			const result = await within(run, 8_000, "the aborted run returning");
+			expect(result.cause).toBe("aborted");
+			await goneWithin(sleeper, 4_000);
+		} finally {
+			// A runner that ignored the signal leaves the sleep behind: clean it up so the failure is the only effect.
+			if (sleeper !== undefined && alive(sleeper)) process.kill(sleeper, "SIGKILL");
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("timeout kills the whole tree and reports cause timed out after ...ms", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-proc-runner-timeout-"));
+		let sleeper: number | undefined;
+		try {
+			const run = runTreeProc(["sh", "-c", HOLD_STDOUT], {
+				cwd: dir,
+				env: { PATH: "/usr/bin:/bin" },
+				signal: new AbortController().signal,
+				timeoutMs: 1_000,
+				program: "sh",
+			});
+			sleeper = await sleeperPid(dir);
+			const result = await within(run, 8_000, "the timed-out run returning");
+			expect(result.cause).toBe("timed out after 1000ms");
+			await goneWithin(sleeper, 4_000);
+		} finally {
+			if (sleeper !== undefined && alive(sleeper)) process.kill(sleeper, "SIGKILL");
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a normal run still returns its exit code and output", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-proc-runner-ok-"));
+		try {
+			const result = await within(
+				runTreeProc(["sh", "-c", "echo out; echo err >&2"], {
+					cwd: dir,
+					env: { PATH: "/usr/bin:/bin" },
+					signal: new AbortController().signal,
+					timeoutMs: 60_000,
+					program: "sh",
+				}),
+				4_000,
+				"the normal run returning",
+			);
+			expect(result).toEqual({ code: 0, stdout: "out\n", stderr: "err\n" });
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("bunRunner", () => {
+	test("abort kills the bun child and its setsid sleeper, and returns promptly", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-bun-runner-abort-"));
+		let sleeper: number | undefined;
+		try {
+			writeFileSync(
+				join(dir, "sleeper.ts"),
+				[
+					`import { renameSync, writeFileSync } from "node:fs";`,
+					`const child = Bun.spawn(["setsid", "sleep", "30"], { stdout: "inherit", stderr: "inherit" });`,
+					// Rename, not a direct write: the watcher resolves on the file's creation, and a direct write
+					// could still be empty when it is read.
+					`writeFileSync("pid.tmp", String(child.pid));`,
+					`renameSync("pid.tmp", "pid");`,
+					`await Bun.sleep(30_000);`,
+					"",
+				].join("\n"),
+			);
+			const abort = new AbortController();
+			const run = bunRunner(["sleeper.ts"], { cwd: dir, signal: abort.signal });
+			sleeper = await sleeperPid(dir);
+			abort.abort();
+			// The run settles once the 2 s stream-close grace cancels the readers the sleeper held open.
+			await within(run, 8_000, "the aborted bun run returning");
+			await goneWithin(sleeper, 4_000);
+		} finally {
+			if (sleeper !== undefined && alive(sleeper)) process.kill(sleeper, "SIGKILL");
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
