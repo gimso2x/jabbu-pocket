@@ -1610,6 +1610,52 @@ describe("owner edits", () => {
 		}
 	});
 
+	test("an edit of a message in a lane's thread keeps the lane origin, not the thread's", async () => {
+		const LANE = "jabbu/work/alpha";
+		const THREAD = "744444444444444444";
+		transport.setChannel({ id: THREAD, type: 11, parentId: CH, guildId: GUILD });
+		const inLane = message(`<@${BOT}> 레인에게`, { channel_id: THREAD });
+		await adapter({
+			core: {
+				...core(),
+				// The core records a lane-thread message under the lane's origin.
+				inboundOrigin: (id) => (id === `${CH}:${inLane.id}` ? LANE : undefined),
+			},
+		});
+		await transport.emitMessage(inLane);
+		await transport.emitMessageUpdate(edit(inLane, `<@${BOT}> 레인에게 수정`));
+		expect(inbound).toHaveLength(2);
+		expect(inbound[0]?.originKey).not.toBe(LANE);
+		expect(inbound[1]?.originKey).toBe(LANE);
+		expect(inbound[1]?.threadRef).toBe(inbound[0]?.threadRef ?? "");
+		expect(inbound[1]?.text.startsWith(`${MARKER}\n`)).toBe(true);
+		expect(failures).toBe(0);
+	});
+
+	test("an edit of a routed card reply keeps the asking origin, not the card thread's", async () => {
+		const ASKING = `discord/ch/${CH}/t/755555555555555555`;
+		transport.setChannel({ id: CARD, type: 11, parentId: CH, guildId: GUILD });
+		const reply = message("그래 진행해", { channel_id: CARD, message_reference: { message_id: CARD } });
+		await adapter({
+			core: {
+				...core(),
+				// A pending card's reply is routed to the asking origin, not the card thread's.
+				onCardReply: ({ threadRef }) =>
+					threadRef === `${CH}:${CARD}` ? { kind: "route", originKey: ASKING } : undefined,
+				inboundOrigin: (id) => (id === `${CH}:${reply.id}` ? ASKING : undefined),
+			},
+		});
+		await transport.emitMessage(reply);
+		expect(inbound).toHaveLength(1);
+		expect(inbound[0]?.originKey).toBe(ASKING);
+		await transport.emitMessageUpdate(edit(reply, "그래 말고 중단해"));
+		expect(inbound).toHaveLength(2);
+		expect(inbound[1]?.originKey).toBe(ASKING);
+		expect(inbound[1]?.threadRef).toBe(inbound[0]?.threadRef ?? "");
+		expect(inbound[1]?.text.startsWith(`${MARKER}\n`)).toBe(true);
+		expect(failures).toBe(0);
+	});
+
 	test("what is not an owner's recorded plain edit is dropped, never a card reply, never a new thread", async () => {
 		await editAdapter();
 		const root = message(`<@${BOT}> 원본`);
