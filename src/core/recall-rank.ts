@@ -75,6 +75,11 @@ export interface RankedCandidate {
 	sharedRare: number;
 }
 
+/** A lone Hangul syllable (집, 차, 돈) is a content noun, not a fragment — but a lone particle (에, 가, 도) is not. */
+function isSingleHangulNoun(word: string): boolean {
+	return /^[\uAC00-\uD7A3]$/.test(word) && !PARTICLES.includes(word);
+}
+
 /** Lowercased word stream (duplicates kept for BM25 TF), Korean particles stripped, short/stop words removed. */
 function recallTermList(text: string): string[] {
 	const tokens: string[] = [];
@@ -82,7 +87,7 @@ function recallTermList(text: string): string[] {
 		let word = raw;
 		const particle = PARTICLES.find((p) => word.endsWith(p) && [...word].length - [...p].length >= 2);
 		if (particle !== undefined) word = word.slice(0, -particle.length);
-		if ([...word].length < 2 || STOP_WORDS[word] === true) continue;
+		if (([...word].length < 2 && !isSingleHangulNoun(word)) || STOP_WORDS[word] === true) continue;
 		tokens.push(word);
 	}
 	return tokens;

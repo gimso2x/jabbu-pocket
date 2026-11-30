@@ -99,19 +99,24 @@ describe("recallTokens", () => {
 		]);
 		// A particle is only removed when two characters remain; duplicates collapse.
 		expect(recallTokens("서버가 서버 이가 그거 좀 a")).toEqual(["서버", "이가"]);
+		// A lone Hangul syllable is a content noun (차), but a lone particle (가) is not a token.
+		expect(recallTokens("저번에 차 얘기")).toEqual(["저번", "차", "얘기"]);
+		// "집에" keeps its 에 (the ≥2-remainder guard), while lone "가" is dropped, not tokenised.
+		expect(recallTokens("집에 가")).toEqual(["집에"]);
 	});
 });
 
 describe("rankRecall", () => {
+	const mk = (text: string, createdAt: number): RecallCandidate => ({
+		kind: "inbound",
+		originKey: "discord/ch/300000000000000001",
+		threadRef: "300000000000000001:1001",
+		createdAt,
+		text,
+		opRef: null,
+	});
+
 	test("rarer shared words score higher; same score keeps the newer first", () => {
-		const mk = (text: string, createdAt: number): RecallCandidate => ({
-			kind: "inbound",
-			originKey: "discord/ch/300000000000000001",
-			threadRef: "300000000000000001:1001",
-			createdAt,
-			text,
-			opRef: null,
-		});
 		const ranked = rankRecall("배포 스크립트", [
 			mk("배포 로그", 1),
 			mk("배포 로그", 2),
@@ -122,6 +127,14 @@ describe("rankRecall", () => {
 		expect(ranked[1]?.candidate.createdAt).toBe(2);
 		expect(ranked[2]?.candidate.createdAt).toBe(1);
 		expect(ranked[3]?.score).toBe(0);
+	});
+
+	test("a one-character Korean noun matches (저번에 차 얘기 finds 차 보험 갱신)", () => {
+		// At base 차 was dropped as a < 2-character token, so the exact-topic doc scored 0.
+		const ranked = rankRecall("저번에 차 얘기", [mk("차 보험 갱신", 1), mk("회의록 정리", 2)]);
+		expect(ranked[0]?.candidate.createdAt).toBe(1);
+		expect(ranked[0]?.score).toBeGreaterThan(0);
+		expect(ranked[1]?.score).toBe(0);
 	});
 });
 
