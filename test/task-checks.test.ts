@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { DiscordChannel } from "../src/discord/channel";
 import { mrkdwnToDiscord } from "../src/discord/format";
 import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
+import { runCheckJob } from "../src/tasks/check-job";
 import { checkTask, digest } from "../src/tasks/checker";
 import { acceptanceItems, docsDirOf, parseSpec, renderProgress, renderSpec } from "../src/tasks/docs";
 import {
@@ -445,6 +446,43 @@ describe("[check: …] signals in the judgement", () => {
 
 	test("r31 F2: the job budget is comfortably above one signal's timeout", () => {
 		expect(CHECK_JOB_TIMEOUT_MS).toBeGreaterThanOrEqual(2 * CHECK_TIMEOUT_MS);
+	});
+
+	test("r36 F1: a runCheckJob that throws while its checks run carries the HEAD it started at on the error", async () => {
+		const t = task([`bun test가 통과한다 ${BUN_TEST}`]);
+		const host = fakeHost(t.files, {
+			run: () => {
+				throw new Error("host down");
+			},
+		});
+		let caught: unknown;
+		try {
+			await runCheckJob(t.row, host.ops, cache(), new AbortController().signal);
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught instanceof Error && caught.message).toBe("host down");
+		expect((caught as { head?: unknown }).head).toBe(HEAD_A);
+	});
+
+	test("r36 F1: a runCheckJob whose final HEAD read throws carries the run's HEAD on the error", async () => {
+		const t = task([`bun test가 통과한다 ${BUN_TEST}`]);
+		let reads = 0;
+		const host = fakeHost(t.files, {
+			head: () => {
+				reads += 1;
+				if (reads === 4) throw new Error("head gone");
+				return { sha: reads === 1 ? HEAD_A : HEAD_B, clean: true };
+			},
+		});
+		let caught: unknown;
+		try {
+			await runCheckJob(t.row, host.ops, cache(), new AbortController().signal);
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught instanceof Error && caught.message).toBe("head gone");
+		expect((caught as { head?: unknown }).head).toBe(HEAD_B);
 	});
 
 	test("AC-5: uncommitted changes in the worktree defer the checks and hold the outcome", async () => {
