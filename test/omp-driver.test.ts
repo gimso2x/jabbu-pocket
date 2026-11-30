@@ -189,6 +189,31 @@ test("FakeOmpDriver: sessions persist across stop/start through a shared store",
 	expect(await second.leafId()).toBe(leaf);
 });
 
+test("FakeOmpDriver: setThinking rejects a level the model does not offer", async () => {
+	const driver = new FakeOmpDriver({ thinkingLevels: ["off", "low"] });
+	await driver.start();
+	try {
+		expect(await driver.thinkingLevels()).toEqual(["off", "low"]);
+		await expect(driver.setThinking("medium")).rejects.toMatchObject({ code: "rpc_error" });
+		await expect(driver.setThinking("medium")).rejects.toThrow('Thinking level "medium" is not offered');
+		expect(driver.calls).not.toContain("setThinking:medium");
+		await driver.setThinking("low");
+		expect((await driver.state()).thinking).toBe("low");
+	} finally {
+		await driver.stop();
+	}
+
+	const stock = new FakeOmpDriver();
+	await stock.start();
+	try {
+		await expect(stock.setThinking("xhigh")).rejects.toThrow('Thinking level "xhigh" is not offered');
+		await stock.setThinking("high");
+		expect((await stock.state()).thinking).toBe("high");
+	} finally {
+		await stock.stop();
+	}
+});
+
 /** In-memory get_entries mirroring omp's selectRpcEntries: delta after `since`, unknown cursor rejects. */
 function fakeGetEntries(session: OmpEntries["entries"], calls: Array<string | undefined>) {
 	return async (since?: string): Promise<OmpEntries> => {
