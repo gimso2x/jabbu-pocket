@@ -38,8 +38,8 @@ export interface SkillReviewDeps {
 	savePending(proposals: SkillProposal[]): string[];
 	/** Installs one approved skill into the agent skills directory. */
 	install(proposal: SkillProposal): Promise<void>;
-	/** Whether a skill is installed (`<skills>/<name>/SKILL.md` exists); defaults to the real skills root. */
-	skillInstalled?: (name: string) => boolean;
+	/** Tri-state install check (test seam): "absent" | "installed" | "unsafe"; defaults to the real skills root. */
+	skillState?: ((name: string) => "absent" | "installed" | "unsafe") | undefined;
 	/** Set when the bot runs under an omp profile: installs land in the source tree and reach live sessions at the next apply. */
 	profileSyncPending?: boolean;
 	requestApproval(summary: string): Promise<"approved" | "denied" | "timeout">;
@@ -233,14 +233,20 @@ export async function runSkillReview(
 			await deps.notify("📝 스킬 리뷰를 끝냈습니다. 이 대화에서 제안할 만한 절차가 없었어요(승인 카드 없음).");
 		return { proposals: 0, installed: 0 };
 	}
-	// Ask approval only for installs that can happen: a create for an installed skill and a patch for a missing
-	// one are dropped here (with a log line) instead of after the owner approves.
-	const isInstalled = deps.skillInstalled ?? isSkillInstalled;
+	// Ask approval only for installs that can happen: a create for an installed skill, a patch for a missing one,
+	// and any action for a present-but-unsafe skill (symlink/hard link, which install refuses) are dropped here.
+	const stateOf = deps.skillState ?? skillInstallState;
 	proposals = proposals.filter((proposal) => {
-		const installed = isInstalled(proposal.name);
-		const impossible = (proposal.action === "create" && installed) || (proposal.action === "patch" && !installed);
+		const state = stateOf(proposal.name);
+		// A create wants the skill absent, a patch wants it installed; anything else (or unsafe) cannot install.
+		const wanted = proposal.action === "create" ? "absent" : "installed";
+		const impossible = state === "unsafe" || state !== wanted;
 		if (impossible)
-			deps.log.warn("skill_proposal_inapplicable", { name: proposal.name, action: proposal.action, installed });
+			deps.log.warn("skill_proposal_inapplicable", {
+				name: proposal.name,
+				action: proposal.action,
+				installed: state === "installed",
+			});
 		return !impossible;
 	});
 	if (proposals.length === 0) {
@@ -427,25 +433,23 @@ export function savePendingProposals(homeDir: string, proposals: SkillProposal[]
  * The agent skills directory jabbu installs into (`~/.omp/agent/managed-skills`, the store omp's `learn` and
  * `manage_skill` write, so one revision snapshot, weekly report and unused-archive covers both); `userHome` is a test seam.
  */
-export function agentSkillsRoot(userHome: string = homedir()): string {
-	return join(userHome, ".omp", "agent", "managed-skills");
-}
+export const agentSkillsRoot = (userHome: string = homedir()): string =>
+	join(userHome, ".omp", "agent", "managed-skills");
 
 /** Directory of one installed skill (`<skills>/<name>/SKILL.md` and `revisions/` live here). */
-export function skillDirOf(name: string, userHome: string = homedir()): string {
-	return join(agentSkillsRoot(userHome), name);
-}
+export const skillDirOf = (name: string, userHome: string = homedir()): string => join(agentSkillsRoot(userHome), name);
 
-/** Whether `<skills>/<name>/SKILL.md` is installed: the same safe-path check `installSkill` enforces, so the
- * pre-check and the install agree (a symlink or hard-linked file counts as not installed). */
-export function isSkillInstalled(name: string, userHome: string = homedir()): boolean {
+/** Tri-state install check: "absent" (no SKILL.md), "installed" (a safe regular file), "unsafe" (present but a
+ * symlink, a non-file, or hard-linked — `installSkill` would refuse it, so no proposal for it may reach a card). */
+export function skillInstallState(name: string, userHome: string = homedir()): "absent" | "installed" | "unsafe" {
 	try {
-		return assertSafeSkillPath(join(skillDirOf(name, userHome), "SKILL.md"), "review", {
+		const safe = assertSafeSkillPath(join(skillDirOf(name, userHome), "SKILL.md"), "review", {
 			requireFile: true,
 			checkHardLink: true,
 		});
+		return safe ? "installed" : "absent";
 	} catch {
-		return false;
+		return "unsafe";
 	}
 }
 
