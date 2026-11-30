@@ -19,8 +19,9 @@ import {
 import { join } from "node:path";
 import type { SyncContext } from "./omp-sync-partial";
 
-/** Names never copied inside a mirrored tree. */
-export const SKIPPED_NAME = /\.bak/;
+/** Names never copied inside a mirrored tree: actual backup suffixes only (`.bak`, `.bak-1`, ...). Unanchored,
+ * this also matched skill names such as `demo.bak` or `my.bakery-notes` and silently dropped whole skills. */
+export const SKIPPED_NAME = /\.bak(-.*)?$/;
 
 export function lstatOrUndefined(path: string): Stats | undefined {
 	return lstatSync(path, { throwIfNoEntry: false });
