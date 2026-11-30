@@ -16,6 +16,7 @@ import { dirname, isAbsolute, join, sep } from "node:path";
 import type { JabbuConfig } from "../config";
 import { previewLine } from "../core/preview-line";
 import { readSweepHeartbeat } from "../daemon/heartbeat";
+import { IpcNoResponse } from "../daemon/ipc";
 import { pidAlive } from "../daemon/lock";
 import {
 	type DrainCounts,
@@ -100,6 +101,8 @@ export type Section<T> = ({ ok: true } & T) | { ok: false; error: string };
 export interface DaemonInfo {
 	/** True when the daemon answered over its socket; false = the numbers come from the database file. */
 	running: boolean;
+	/** True when the socket connected but the daemon gave no answer within the timeout: it may still be running. */
+	noAnswer?: boolean;
 	ompVersion: string;
 	origins: number;
 	busy: number;
@@ -1344,7 +1347,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 	const now = deps.now();
 	const run = sharedRunner(deps.run);
 	const machinesFetch = sharedFetch(deps.fetch ?? fetch);
-	const { config, timezone } = deps;
+	const { config, repoDir, timezone } = deps;
 	const guildIds = config?.channels?.discord?.guildIds;
 	const discordGuild = guildIds?.length === 1 ? (guildIds[0] ?? null) : null;
 	const iso = (ms: number): string => localIso(ms, timezone);
@@ -1377,17 +1380,19 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 
 		const daemon = section(async (): Promise<DaemonInfo> => {
 			let report: StatusReport | undefined;
+			let noAnswer = false;
 			try {
 				const response = await deps.callDaemon(join(deps.homeDir, "jabbu.sock"), { op: "status" }, IPC_TIMEOUT_MS);
 				if (isStatusResponse(response)) report = { ...response.status, daemonRunning: true };
-			} catch {
+			} catch (error) {
+				noAnswer = error instanceof IpcNoResponse;
 				report = undefined; // no daemon answering: the database file tells the rest
 			}
 			if (report === undefined) {
 				needDb();
 				report = readStatusFromDb(dbPath, await deps.ompVersion(), timezone, gateOptionsFromConfig(config, timezone));
 			}
-			const info: DaemonInfo = summarizeStatus(report);
+			const info: DaemonInfo = { ...summarizeStatus(report), ...(noAnswer ? { noAnswer: true } : {}) };
 			const beat = readSweepHeartbeat(deps.homeDir);
 			if (beat !== undefined) {
 				info.heartbeat = {
@@ -1400,9 +1405,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 					...(beat.draining === undefined ? {} : { draining: beat.draining }),
 				};
 			}
-			const head = await run(["git", "-C", deps.repoDir, "rev-parse", "--short", "HEAD"], {
-				timeoutMs: GIT_TIMEOUT_MS,
-			});
+			const head = await run(["git", "-C", repoDir, "rev-parse", "--short", "HEAD"], { timeoutMs: GIT_TIMEOUT_MS });
 			const commit = head.stdout.trim();
 			if (head.code === 0 && !head.timedOut && /^[0-9a-f]{4,40}$/.test(commit)) info.commit = commit;
 			const startedAt = info.running ? readLockStartedAt(deps.homeDir) : undefined;
@@ -1474,8 +1477,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			const board = config?.herdrBoard;
 			if (board === undefined || row.runtime === "headless") return undefined;
 			const listing = await listingOf(row.host ?? "local");
-			const paneId =
-				listing?.ok === true ? listing.agents.find((agent) => agent.name === row.agent)?.paneId : undefined;
+			const paneId = listing?.ok === true ? listing.agents.find(({ name }) => name === row.agent)?.paneId : undefined;
 			return boardCardLink(board, row.host, paneId, { fetch: machinesFetch });
 		};
 
@@ -1777,7 +1779,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			backup: await backup,
 			jobs: await jobs,
 			heavyRun: await heavyRun,
-			jabbuCli: ["bun", join(deps.repoDir, "src", "main.ts")],
+			jabbuCli: ["bun", join(repoDir, "src", "main.ts")],
 			discordGuild,
 			...(config?.dashboard?.channelNames === undefined ? {} : { channelNames: config.dashboard.channelNames }),
 			...(peerHealth === undefined ? {} : { peerHealth }),
