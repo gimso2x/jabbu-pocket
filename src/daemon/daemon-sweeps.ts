@@ -15,14 +15,14 @@ import { taskHeld } from "./daemon-task-resume";
 import type { PendingRetryState } from "./daemon-types";
 import { formatGateClosedNotice, formatGateOpenNotice, formatPendingDispatchNotice } from "./notices";
 
+/** One gate's previous-sweep bookkeeping. */
+type GateEntry = { state: GateState; alerted: boolean; closedSweeps: number; pendingResolve: boolean };
+
 /** The gate transitions the sweep reports to the owner (the self-diagnosis loop of `jabbu-pocket gates`). */
 export class GateSweep {
 	readonly #ctx: DaemonContext;
 	/** Gate states of the previous gate sweep (closed→open transitions and per-open "did we alert" bookkeeping). */
-	readonly #gateStates = new Map<
-		string,
-		{ state: GateState; alerted: boolean; closedSweeps: number; pendingResolve: boolean }
-	>();
+	readonly #gateStates = new Map<string, GateEntry>();
 	/** Gates whose recovery the owner was already told for the current open period (one recovery per alerted open). */
 	readonly #closeTold = new Set<string>();
 	#lastGateSweepAt = 0;
@@ -52,7 +52,17 @@ export class GateSweep {
 			...(this.#ctx.options.hostLoad === undefined ? {} : { hostLoad: this.#ctx.options.hostLoad }),
 			...(this.#ctx.options.statfs === undefined ? {} : { statfs: this.#ctx.options.statfs }),
 		})) {
-			if (gate.name === "host_pressure" && config.opsPanel !== undefined) continue;
+			// The #ops panel owns `host_pressure` alerting from here on: hand the gate over instead of freezing it.
+			// A hold alerted before the panel was enabled would otherwise stay `alerted` in the ledger indefinitely
+			// (the panel never resolves the gate's incident), and a later un-skip would resume from the frozen entry and
+			// post a stale recovery for pressure that cleared under the panel's watch. Resolving on every skip also covers
+			// a restart with the panel already enabled, when the map is empty but the ledger still holds the stale row.
+			if (gate.name === "host_pressure" && config.opsPanel !== undefined) {
+				const handedOver = this.#gateStates.delete(gate.name);
+				store.resolveAlertIncidents("gate:host_pressure");
+				if (handedOver) this.#ctx.log.info("gate_incident_resolved", { gate: gate.name, reason: "ops_panel_handover" });
+				continue;
+			}
 			// Nothing to judge (stamp or ledger missing): keep the previous state untouched so a deleted stamp never reads as recovery.
 			if (gate.state === "unknown") continue;
 			const previous = this.#gateStates.get(gate.name);
@@ -60,14 +70,8 @@ export class GateSweep {
 				if (gate.state === "open") {
 					const incident = store.recordAlertIncident(`gate:${gate.name}`, "open", now);
 					// `standing` rebuilds the alerted flag after a restart (empty map); a quiet repeat inside 24h still counts as "the owner knows".
-					const posted =
-						!incident.notify ||
-						(await postOwnerNotice(
-							this.#ctx,
-							owner,
-							`gate:${gate.name}`,
-							formatGateOpenNotice(gate, incident.firstAt, now),
-						));
+					const notice = formatGateOpenNotice(gate, incident.firstAt, now);
+					const posted = !incident.notify || (await postOwnerNotice(this.#ctx, owner, `gate:${gate.name}`, notice));
 					// A failed post leaves the owner unaware (the incident is resolved, the next sweep retries).
 					const alerted =
 						posted && (incident.notify || incident.standing || (previous?.state === "open" && previous.alerted));
@@ -78,16 +82,16 @@ export class GateSweep {
 					// A close after a quiet open stays quiet; a close after an alerted open reports the recovery —
 					// except the window gates, whose close only means the evidence aged out. Either way an alerted
 					// incident is resolved after the closed sweeps, so a window gate's row does not stay alerted.
+					// A failed close notice leaves the entry open so the next sweep retries instead of resolving.
 					if (previous.alerted && !WINDOW_GATES.has(gate.name) && !this.#closeTold.has(gate.name)) {
-						await owner.adapter.postNotice(owner.channel, formatGateClosedNotice(gate));
+						if (!(await owner.adapter.postNotice(owner.channel, formatGateClosedNotice(gate)))) {
+							this.#ctx.log.warn("gate_close_notice_failed", { gate: gate.name });
+							continue;
+						}
 						this.#closeTold.add(gate.name);
 					}
-					this.#gateStates.set(gate.name, {
-						state: "closed",
-						alerted: false,
-						closedSweeps: 1,
-						pendingResolve: previous.alerted,
-					});
+					const pendingResolve = previous.alerted;
+					this.#gateStates.set(gate.name, { state: "closed", alerted: false, closedSweeps: 1, pendingResolve });
 				} else if (previous?.state === "closed") {
 					previous.closedSweeps += 1;
 					if (previous.pendingResolve && previous.closedSweeps >= GATE_RESOLVE_CLOSED_SWEEPS) {
@@ -123,6 +127,7 @@ export class PendingDispatchSweep {
 
 	noteFrozenHeld(pending: readonly InboundRow[]): void {
 		const autonomous = pending.filter((row) => isAutonomousRow(row.originKey, row));
+		// No autonomous row, no freeze probe: probing would cache "not frozen" for `FREEZE_CACHE_MS`, hiding a freeze written right after boot.
 		if (autonomous.length === 0 || this.#ctx.frozen() === undefined) return;
 		for (const row of autonomous) this.frozenHeldOrigins.add(row.originKey);
 	}
@@ -147,18 +152,15 @@ export class PendingDispatchSweep {
 		const now = this.#ctx.clock.now();
 		const pending = store.listInbound({ state: "pending" });
 		// The (cached) freeze probe is read only when a freeze could matter: an autonomous row waits or one was held.
-		const frozen =
-			(this.frozenHeldOrigins.size > 0 || pending.some((row) => isAutonomousRow(row.originKey, row))) &&
-			this.#ctx.frozen() !== undefined;
+		const held = this.frozenHeldOrigins.size > 0 || pending.some((row) => isAutonomousRow(row.originKey, row));
+		const frozen = held && this.#ctx.frozen() !== undefined;
 		// A freeze holds autonomous rows on purpose: no retry, no failure count, no `dispatch:` incident. The origins
 		// that had any resume at once (no age wait) in the first sweep after the unfreeze.
 		if (frozen) this.noteFrozenHeld(pending);
 		const released = frozen ? new Set<string>() : new Set(this.frozenHeldOrigins);
-		const stale = pending.filter((row) =>
-			frozen
-				? !isAutonomousRow(row.originKey, row) && now - row.createdAt >= interval
-				: now - row.createdAt >= interval || released.has(row.originKey),
-		);
+		// Old enough (or released by the unfreeze), and not an autonomous row a freeze still holds.
+		const oldEnough = (row: InboundRow) => now - row.createdAt >= interval || released.has(row.originKey);
+		const stale = pending.filter((row) => oldEnough(row) && (!frozen || !isAutonomousRow(row.originKey, row)));
 		if (!frozen) this.frozenHeldOrigins.clear();
 		for (const originKey of new Set(stale.map((row) => row.originKey))) {
 			if (router.mailbox(originKey).state.busy) continue;
@@ -226,11 +228,8 @@ export class PendingDispatchSweep {
 			count: incident.count,
 		});
 		const oldest = store.getInbound(state.oldestId);
-		void postOwnerNotice(
-			this.#ctx,
-			owner,
-			`dispatch:${originKey}`,
-			formatPendingDispatchNotice(originKey, now - (oldest?.createdAt ?? now), redact(sign), incident.count),
-		);
+		const age = now - (oldest?.createdAt ?? now);
+		const notice = formatPendingDispatchNotice(originKey, age, redact(sign), incident.count);
+		void postOwnerNotice(this.#ctx, owner, `dispatch:${originKey}`, notice);
 	}
 }

@@ -592,6 +592,8 @@ export function buildLostCard(row: TaskRow, ownerUserId: string, link?: string):
 /** Screen lines a wait notice carries (the last non-empty ones), and the length each is cut to. */
 const WAIT_SCREEN_LINES = 12;
 const WAIT_SCREEN_LINE_MAX = 200;
+/** A cut inside a surrogate pair leaves its high half last; drop just that half (everything else keeps the raw cut). */
+const CUT_HIGH_HALF = /[\uD800-\uDBFF]$/;
 
 /**
  * A provider refusal on the screen tail: rate or usage limit, 429, quota, overload. Phrased as errors, so a bare
@@ -688,7 +690,7 @@ function cardTailLines(text: string): string[] {
 		.split("\n")
 		.filter((line) => line.trim() !== "")
 		.slice(-WAIT_SCREEN_LINES)
-		.map((line) => line.slice(0, WAIT_SCREEN_LINE_MAX).replaceAll("```", "ʼʼʼ"));
+		.map((line) => line.slice(0, WAIT_SCREEN_LINE_MAX).replace(CUT_HIGH_HALF, "").replaceAll("```", "ʼʼʼ"));
 }
 
 /**

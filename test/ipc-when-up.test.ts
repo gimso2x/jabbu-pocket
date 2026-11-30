@@ -11,13 +11,16 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { askDaemon } from "../src/cli/tasks-ipc";
 import {
 	callDaemon,
 	callDaemonWhenUp,
 	DAEMON_RETRY_MS,
 	IPC_MAX_LINE_BYTES,
+	IpcBadReply,
 	IpcNoResponse,
 	IpcNotListening,
 	startIpcServer,
@@ -38,6 +41,180 @@ function clock() {
 	};
 }
 
+describe("startIpcServer connection bounds", () => {
+	/** A raw client on `path`: `send` on open, reports whether the server ended the socket. */
+	async function rawClient(
+		path: string,
+		send: (s: Bun.Socket<undefined>) => void,
+	): Promise<{ ended: boolean; socket: Bun.Socket<undefined> }> {
+		let ended = false;
+		const closed = Promise.withResolvers<void>();
+		const socket = await Bun.connect({
+			unix: path,
+			socket: {
+				open: send,
+				data() {},
+				close() {
+					ended = true;
+					closed.resolve();
+				},
+				error() {
+					closed.resolve();
+				},
+			},
+		});
+		// sleep-ok: upper bound on waiting for the server to end the socket.
+		await Promise.race([closed.promise, Bun.sleep(5000)]);
+		return { ended, socket };
+	}
+
+	test("a connection holding a partial line past the idle timeout is ended", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-ipc-idle-"));
+		const path = join(dir, "s.sock");
+		const server = startIpcServer(path, async () => ({ ok: true }), { idleTimeoutMs: 50 });
+		try {
+			const { ended, socket } = await rawClient(path, (s) => {
+				s.write(Buffer.from('{"op":"x"'));
+			});
+			expect(ended).toBe(true);
+			socket.end();
+		} finally {
+			await server.stop();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a slow handler past the idle timeout is not cut off while its request is in flight", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-ipc-busy-"));
+		const path = join(dir, "s.sock");
+		const server = startIpcServer(
+			path,
+			async () => {
+				// sleep-ok: the handler must still be running past the 50 ms idle timeout, so the timer must not end the socket.
+				await Bun.sleep(200);
+				return { ok: true };
+			},
+			{ idleTimeoutMs: 50 },
+		);
+		try {
+			expect(await callDaemon(path, { op: "x" }, 10_000)).toEqual({ ok: true });
+		} finally {
+			await server.stop();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a connection pipelining past the pending cap is ended, and the server keeps serving", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-ipc-pend-"));
+		const path = join(dir, "s.sock");
+		const handled: unknown[] = [];
+		const server = startIpcServer(
+			path,
+			async (request) => {
+				handled.push(request);
+				// sleep-ok: the first handler must still be running when the later lines arrive, so the cap is hit.
+				await Bun.sleep(100);
+				return { ok: true };
+			},
+			{ maxPending: 2 },
+		);
+		try {
+			const { ended, socket } = await rawClient(path, (s) => {
+				s.write(Buffer.from('{"op":"a"}\n{"op":"b"}\n{"op":"c"}\n'));
+			});
+			expect(ended).toBe(true);
+			expect(handled.length).toBeLessThan(3);
+			socket.end();
+			expect(await callDaemon(path, { op: "later" })).toEqual({ ok: true });
+		} finally {
+			await server.stop();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a connection whose buffered replies pass the out cap is ended mid-reply", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-ipc-out-"));
+		const path = join(dir, "s.sock");
+		const blob = "x".repeat(4 * 1024 * 1024);
+		const server = startIpcServer(path, async () => ({ blob }), { maxOutBytes: 1024 });
+		try {
+			let received = 0;
+			let ended = false;
+			const closed = Promise.withResolvers<void>();
+			const socket = await Bun.connect({
+				unix: path,
+				socket: {
+					open(s) {
+						s.write(Buffer.from('{"op":"big"}\n'));
+					},
+					data(_s, chunk) {
+						received += chunk.length;
+					},
+					close() {
+						ended = true;
+						closed.resolve();
+					},
+					error() {
+						closed.resolve();
+					},
+				},
+			});
+			// sleep-ok: upper bound on waiting for the server to end the socket.
+			await Promise.race([closed.promise, Bun.sleep(5000)]);
+			expect(ended).toBe(true);
+			// The full reply is ~4 MiB; over the cap the socket is ended after the first flush, so only part arrives.
+			expect(received).toBeLessThan(1024 * 1024);
+			socket.end();
+		} finally {
+			await server.stop();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("callDaemon malformed reply", () => {
+	/** A fake daemon at `<home>/jabbu.sock` that answers `line` then closes. */
+	function garbledDaemon(home: string, line: string): ReturnType<typeof Bun.listen> {
+		return Bun.listen({
+			unix: join(home, "jabbu.sock"),
+			socket: {
+				data() {},
+				open(s) {
+					s.write(Buffer.from(line));
+					s.end();
+				},
+			},
+		});
+	}
+
+	test("a truncated reply line rejects with IpcBadReply, an IpcNoResponse, not a raw SyntaxError", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-ipc-bad-"));
+		const listener = garbledDaemon(dir, '{"ok":true,"stat\n');
+		try {
+			const error = await callDaemon(join(dir, "jabbu.sock"), { op: "x" }).then(
+				() => null,
+				(error: unknown) => error,
+			);
+			expect(error).toBeInstanceOf(IpcBadReply);
+			expect(error).toBeInstanceOf(IpcNoResponse);
+		} finally {
+			listener.stop(true);
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("askDaemon reports a truncated reply as no_response, not unreachable", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-ipc-bad-"));
+		const listener = garbledDaemon(dir, '{"ok":true,"stat\n');
+		try {
+			expect(await askDaemon(dir, { op: "x" }, 10_000)).toBe("no_response");
+		} finally {
+			listener.stop(true);
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
 describe("startIpcServer stop drains in-flight answers", () => {
 	test("stop() waits for a slow handler, so the client still receives its reply", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "jabbu-ipc-stop-"));
@@ -56,6 +233,51 @@ describe("startIpcServer stop drains in-flight answers", () => {
 			expect(await answered).toEqual({ ok: true });
 			expect(existsSync(path)).toBe(false);
 			await expect(callDaemon(path, { op: "x" }, 1_000)).rejects.toBeInstanceOf(IpcNotListening);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("startIpcServer stop drains a slow reader's reply", () => {
+	test("stop() waits for a large reply to drain onto a paused reader, so the client receives it whole", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-ipc-drain-"));
+		const path = join(dir, "s.sock");
+		const PAD = 1024 * 1024;
+		const started = Promise.withResolvers<void>();
+		const server = startIpcServer(path, async () => {
+			started.resolve();
+			// sleep-ok: the answer must be attempted into a client that already paused, so the reply is only partly written.
+			await Bun.sleep(100);
+			return { ok: true, pad: "x".repeat(PAD) };
+		});
+		try {
+			const chunks: Buffer[] = [];
+			const full = Promise.withResolvers<void>();
+			const expected = Buffer.byteLength(`${JSON.stringify({ ok: true, pad: "x".repeat(PAD) })}\n`);
+			const client = net.connect({ path });
+			client.on("connect", () => {
+				client.pause();
+				client.write('{"op":"x"}\n');
+			});
+			client.on("data", (chunk) => {
+				chunks.push(Buffer.from(chunk));
+				if (Buffer.concat(chunks).length >= expected) full.resolve();
+			});
+			client.on("error", () => full.resolve());
+			await started.promise;
+			// sleep-ok: the handler's 100ms sleep must have elapsed, so the answer was attempted into the paused client.
+			await Bun.sleep(200);
+			const stopping = server.stop();
+			client.resume();
+			await stopping;
+			// sleep-ok: upper bound on waiting for the drained reply.
+			await Promise.race([full.promise, Bun.sleep(5000)]);
+			const received = Buffer.concat(chunks).toString();
+			expect(received.length).toBe(expected);
+			expect(JSON.parse(received).pad).toHaveLength(PAD);
+			expect(existsSync(path)).toBe(false);
+			client.destroy();
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

@@ -319,6 +319,25 @@ describe("sweep heartbeat", () => {
 		expect(readSweepHeartbeat(home.dir)).toEqual(before);
 	});
 
+	test("a sweep after stop() is a no-op: nothing runs against the closed store, so no sweep_failed is logged", async () => {
+		const lines: string[] = [];
+		const daemon = new Daemon({
+			...daemonTestOptions(),
+			config: home.config,
+			channels: [discordBinding(new WaitingDiscordTransport())],
+			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
+			ompVersion: "omp-test 0",
+			bootId: BOOT_ID,
+			sweepMs: 3_600_000, // sweeps are driven by the test
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
+		daemons.push(daemon);
+		await daemon.start();
+		await daemon.stop();
+		await expect(daemon.sweep()).resolves.toBeUndefined();
+		expect(lines.filter((line) => line.includes("event=sweep_failed"))).toHaveLength(0);
+	});
+
 	/** Resolves with the sweep, or rejects once `ms` passes — the bound, not a sleep the result depends on. */
 	function sweepWithin(daemon: Daemon, ms: number): Promise<void> {
 		const { promise, resolve, reject } = Promise.withResolvers<void>();
@@ -412,6 +431,51 @@ describe("sweep heartbeat", () => {
 			release.resolve();
 		}
 	});
+	test("stop() waits out a background idle sweep up to the drain bound, then logs stop_sweep_timeout", async () => {
+		const now = { t: Date.now() };
+		const lines: string[] = [];
+		const release = Promise.withResolvers<void>();
+		const stopStarted = Promise.withResolvers<void>();
+		let stops = 0;
+		class StuckStopDriver extends FakeOmpDriver {
+			override async stop(): Promise<void> {
+				stops += 1;
+				stopStarted.resolve();
+				await release.promise;
+				await super.stop();
+			}
+		}
+		const transport = new WaitingDiscordTransport();
+		const daemon = new Daemon({
+			...daemonTestOptions(),
+			config: { ...home.config, idleTimeoutMinutes: 1, idleKeepResident: false },
+			channels: [discordBinding(transport)],
+			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
+			ompVersion: "omp-test 0",
+			bootId: BOOT_ID,
+			clock: { now: () => now.t },
+			sweepMs: 50,
+			stopDrainMs: 200,
+			driverFactory: (_origin, sessionDir) => new StuckStopDriver({ sessionDir, store: sessions }),
+		});
+		daemons.push(daemon);
+		await daemon.start();
+		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "warm" });
+		await transport.waitForPosts(echoes("warm"));
+		now.t += 120_000;
+		// The interval sweep starts the background idle sweep, which sticks in the driver's stop().
+		await stopStarted.promise;
+		const stopping = daemon.stop();
+		try {
+			// sleep-ok: the 200 ms stop-drain bound must expire (logging stop_sweep_timeout) before the release lets close() proceed.
+			await Bun.sleep(500);
+			expect(lines.some((line) => line.includes("event=stop_sweep_timeout"))).toBe(true);
+		} finally {
+			release.resolve();
+		}
+		await stopping;
+		expect(stops).toBe(1);
+	});
 });
 
 describe("delivery sweep", () => {
@@ -485,6 +549,7 @@ describe("unix socket", () => {
 			ok: true,
 			status: {
 				ompVersion: "omp-test 0",
+				version: "0.2.0",
 				timezone: "Asia/Seoul",
 				daemonRunning: true,
 				origins: [{ originKey: ORIGIN, epoch: 1, ompPid: null, busy: false }],

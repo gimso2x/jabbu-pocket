@@ -217,6 +217,49 @@ describe("cold-resume rotation", () => {
 			expect(rotationLogs()).toHaveLength(0);
 		});
 
+		/** A session file whose valid assistant call sits after `padBefore` bytes of padding and before `padAfter`. */
+		function writeBigSessionFile(at: number, prefix: number, padBefore: number, padAfter: number): void {
+			const file = join(h.sessionDir(ORIGIN, 1), "2026-11-27T00-00-00-000Z_cafe0001.jsonl");
+			mkdirSync(dirname(file), { recursive: true });
+			const head = [
+				{ type: "session", id: "cafe0001", timestamp: new Date(at - MIN).toISOString() },
+				{ type: "message", timestamp: new Date(at - MIN).toISOString(), message: { role: "user", content: [] } },
+			];
+			const call = {
+				type: "message",
+				timestamp: new Date(at).toISOString(),
+				message: {
+					role: "assistant",
+					content: [],
+					provider: "anthropic",
+					model: MODEL,
+					usage: { input: 3, output: 5, cacheRead: prefix - 1_000, cacheWrite: 1_000, cost: { cacheWrite: 0.006 } },
+				},
+			};
+			const pad = (n: number): string => (n === 0 ? "" : `${" ".repeat(n)}\n`);
+			writeFileSync(
+				file,
+				`${head.map((record) => JSON.stringify(record)).join("\n")}\n${pad(padBefore)}${JSON.stringify(call)}\n${pad(padAfter)}`,
+			);
+		}
+
+		test("a valid call at the end of a 4.5 MB session file still rotates: only the tail is read", async () => {
+			h = new ColdResumeHarness({ tokens: 100_000 });
+			writeBigSessionFile(h.clock.now() - 61 * MIN, 101_000, 4_500_000, 0);
+			await h.turn("데몬 재시작 뒤 첫 턴");
+			expect(h.factoryDirs).toEqual([h.sessionDir(ORIGIN, 2)]);
+			expect(rotationLogs()).toHaveLength(1);
+		});
+
+		test("a valid call more than 4 MiB back is out of the tail: no rotation, no failure", async () => {
+			h = new ColdResumeHarness({ tokens: 100_000 });
+			writeBigSessionFile(h.clock.now() - 61 * MIN, 101_000, 0, 4_500_000);
+			await h.turn("데몬 재시작 뒤 첫 턴");
+			expect(h.factoryDirs).toEqual([h.sessionDir(ORIGIN, 1)]);
+			expect(rotationLogs()).toHaveLength(0);
+			expect(h.logs("cold_resume_baseline_failed")).toHaveLength(0);
+		});
+
 		test("an unreadable session file means no rotation and a warning", async () => {
 			h = new ColdResumeHarness({ tokens: 100_000 });
 			h.store.ensureOrigin(ORIGIN, h.sessionDir(ORIGIN, 1));

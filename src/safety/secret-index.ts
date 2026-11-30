@@ -3,18 +3,19 @@ import type { JabbuConfig } from "../config";
 import { readDiscordToken } from "../config";
 import type { Logger } from "../log";
 import { indexSecretValue } from "../redact";
+import { indexUrlValue } from "./secret-url";
 
 /**
  * Names that hold secret VALUES. Pointer-style names (`*_FILE`, `*_PATH`, …) hold
- * locations, not values, and are skipped.
+ * locations, not values, and are skipped. `*_URL` values are parsed for their credential parts instead.
  */
 const SECRET_ENV_NAME =
 	/API_KEY|TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?|AUTH|COOKIE|SESSION|(?:^|_)KEY$/i;
-const POINTER_ENV_NAME = /_(FILES?|PATH|DIR|URL|ENV)$/i;
+const POINTER_ENV_NAME = /_(FILES?|PATH|DIR|ENV)$/i;
 /** JSON object keys whose string values are treated as secrets. */
 const SECRET_JSON_KEY = /token|secret|key|password|passwd|credential|refresh|access|private|cookie|auth|session/i;
 /** Value shapes that are never secrets: dates, URLs, email addresses. */
-const NOT_A_SECRET = /^\d{4}-\d{2}-\d{2}(T| )|https?:\/\/|^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const NOT_A_SECRET = /^\d{4}-\d{2}-\d{2}(T| )|^https?:\/\/[^\s]*$|^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_FILE_BYTES = 256 * 1024;
 
 function walkJson(value: unknown, index: (candidate: string) => void, secretParent = true): void {
@@ -32,6 +33,7 @@ function walkJson(value: unknown, index: (candidate: string) => void, secretPare
 			// Field-level extraction keeps non-secret metadata (model names etc.) out of the index: masking whole
 			// config files caused over-masking upstream before this was tightened.
 			if (SECRET_JSON_KEY.test(key) && !NOT_A_SECRET.test(item)) index(item);
+			else if (SECRET_JSON_KEY.test(key) && /^https?:\/\//i.test(item)) indexUrlValue(item, index);
 		} else {
 			walkJson(item, index, SECRET_JSON_KEY.test(key));
 		}
@@ -41,7 +43,11 @@ function walkJson(value: unknown, index: (candidate: string) => void, secretPare
 function indexFile(path: string, index: (candidate: string) => void): void {
 	let text: string;
 	try {
-		text = readFileSync(path, "utf8");
+		const bytes = readFileSync(path);
+		const bom = bytes.subarray(0, 2).toString("hex");
+		// UTF-16 by BOM, else UTF-8; NULs stripped (UTF-16 read as UTF-8 smears secrets as s\0e\0c\0…).
+		const decoder = bom === "fffe" ? new TextDecoder("utf-16le") : bom === "feff" ? new TextDecoder("utf-16be") : null;
+		text = (decoder === null ? bytes.toString("utf8") : decoder.decode(bytes)).replaceAll("\0", "");
 	} catch {
 		return; // a missing or unreadable source simply contributes nothing; it is logged by the caller's count
 	}
@@ -70,13 +76,10 @@ function indexFile(path: string, index: (candidate: string) => void): void {
  */
 export function indexRuntimeSecrets(config: JabbuConfig, env: Record<string, string | undefined>, log: Logger): number {
 	let known = 0;
-	const index = (candidate: string): void => {
-		if (indexSecretValue(candidate)) known += 1;
-	};
 
 	if (config.channels.discord !== undefined) {
 		try {
-			index(readDiscordToken(config));
+			if (indexSecretValue(readDiscordToken(config))) known += 1;
 		} catch {
 			// Token problems are doctor's job; masking simply stays pattern-only until they are fixed.
 		}
@@ -99,8 +102,9 @@ export function indexEnvSecrets(env: Record<string, string | undefined>): number
 	};
 
 	for (const [name, value] of Object.entries(env)) {
-		if (value === undefined || value === "" || !SECRET_ENV_NAME.test(name) || POINTER_ENV_NAME.test(name)) continue;
-		index(value);
+		if (value === undefined || value === "" || POINTER_ENV_NAME.test(name)) continue;
+		if (/_URL$/i.test(name)) indexUrlValue(value, index);
+		else if (SECRET_ENV_NAME.test(name)) index(value);
 	}
 
 	for (const path of (env.JABBU_SECRET_GUARD_FILES ?? "").split(":")) {
