@@ -430,6 +430,54 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(listed.changed).toContain("copied managed-skills/m1/SKILL.md");
 	});
 
+	test("a failed sync prints its partial record and leaves last-sync at the last success (r29 F7)", () => {
+		sync(true);
+		const before = readFileSync(join(home, "omp", "last-sync"), "utf8");
+		const later = new Date(Date.now() + 60_000);
+		put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
+		utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+		// m1 mirrors, then m2's held lock throws: the profile is half-synced.
+		const m2 = join(target, "managed-skills", "m2");
+		const lines: string[] = [];
+		expect(() =>
+			withSkillLock(m2, () =>
+				runProfileSync({
+					homeDir: home,
+					profile: "jabbu",
+					env: { HOME: userHome },
+					out: (line) => lines.push(line),
+					now: () => Date.UTC(2026, 10, 12),
+				}),
+			),
+		).toThrow("already_running");
+		expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v2\n");
+		// Warnings first, then the applied changes as `partial ...`; no `omp_profile_sync` line: the sync threw.
+		expect(lines).toContain("warn skipped broken link skills/broken -> ../nowhere");
+		expect(lines.at(-1)).toBe("partial copied managed-skills/m1/SKILL.md");
+		expect(lines.some((l) => l.startsWith("omp_profile_sync"))).toBe(false);
+		expect(readFileSync(join(home, "omp", "last-sync"), "utf8")).toBe(before);
+	});
+
+	test("syncProfile attaches the partial result to the error it throws (r29 F7)", () => {
+		sync(true);
+		const later = new Date(Date.now() + 60_000);
+		put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
+		utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+		const m2 = join(target, "managed-skills", "m2");
+		let caught: unknown;
+		withSkillLock(m2, () => {
+			try {
+				syncProfile({ source, target, userHome });
+			} catch (error) {
+				caught = error;
+			}
+		});
+		expect(caught).toBeInstanceOf(Error);
+		const partial = (caught as { partialSyncResult?: { changed: string[]; warnings: string[] } }).partialSyncResult;
+		expect(partial?.changed).toEqual(["copied managed-skills/m1/SKILL.md"]);
+		expect(partial?.warnings).toContain("skipped broken link skills/broken -> ../nowhere");
+	});
+
 	test("an overwriting sync snapshots the profile SKILL.md into revisions/ first", () => {
 		sync(true);
 		const later = new Date(Date.now() + 60_000);
