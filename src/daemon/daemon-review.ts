@@ -96,9 +96,9 @@ export class DaemonSkillReview {
 	}
 
 	/**
-	 * `!distill`: an immediate skill review of this conversation's session, the same function, approval card and
-	 * `skills-pending` storage as the periodic review (whose turn baseline stays untouched). Returns the command's
-	 * answer; the review itself runs in the background (its approval can wait for the owner's click).
+	 * `!distill`: an immediate skill review of this conversation's session, using the shared review function,
+	 * approval card and `skills-pending` storage. Returns the command's answer; the review itself runs in the
+	 * background (its approval can wait for the owner's click).
 	 */
 	async distill(originKey: string): Promise<string> {
 		const channel = parseChatOrigin(originKey)?.conversationId;

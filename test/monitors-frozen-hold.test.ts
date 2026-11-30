@@ -3,7 +3,7 @@
 // stamp is the durable evidence. A slot that came due before the lift effectively came due at the lift, so the
 // 24h catch-up age runs from the lift — but only for a day after it, after which the fire is stale like any other.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLogger, type Logger } from "../src/log";
@@ -132,6 +132,27 @@ describe("monitors: frozen one-shot hold across an unfreeze-while-down restart",
 		clock.advance(28 * HOUR);
 		// The owner freezes for 5 minutes of maintenance and unfreezes; the lift is minutes old at the next tick.
 		writeFreeze(dir, { by: "cli", now: clock.now() });
+		clock.advance(5 * MINUTE);
+		expect(clearFreeze(dir, clock.now())).toBe(true);
+		store.setOwnerHome({ platform: "discord", conversationId: "123456789012345678" }); // gitleaks:allow (fake snowflake)
+		scheduler = makeScheduler();
+		const summary = await scheduler.tick();
+		await scheduler.idle();
+		expect(summary.claimed).toBe(0);
+		expect(summary.skippedCatchUp).toBe(1);
+		expect(store.monitors.listEvents()).toEqual([]);
+		expect(store.monitors.listSlots(monitor.id).filter((slot) => slot.reason === "catchup_age")).toHaveLength(1);
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
+	});
+
+	test("an unfreeze after an unreadable FROZEN does not resurrect a one-shot stale from before the freeze", async () => {
+		const monitor = addDueOneShot();
+		// The daemon is down for 28 h; the slot came due a day ago and was never frozen — it is simply stale.
+		clock.advance(28 * HOUR);
+		// The owner hand-edits FROZEN into unparsable content, then unfreezes 5 minutes later. Lifting an
+		// unreadable FROZEN clears `unfrozen-from` (pinned intentional), so the lift has no start stamp to
+		// vouch for the stale slot — the grace must not apply.
+		writeFileSync(join(dir, "FROZEN"), "{bad");
 		clock.advance(5 * MINUTE);
 		expect(clearFreeze(dir, clock.now())).toBe(true);
 		store.setOwnerHome({ platform: "discord", conversationId: "123456789012345678" }); // gitleaks:allow (fake snowflake)

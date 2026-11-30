@@ -1,7 +1,7 @@
-import { closeSync, openSync, readSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { isRecord } from "../omp/type-guards";
 
-type Json = Record<string, unknown>;
+export type Json = Record<string, unknown>;
 
 /**
  * The object records of a session `.jsonl`, one at a time and read in chunks, skipping the torn line omp may be
@@ -57,4 +57,53 @@ function parseJsonlLine(line: string): Json | undefined {
 /** The object records of a session `.jsonl`, skipping the torn line omp may be writing. */
 export function readJsonlRecords(file: string): Json[] {
 	return Array.from(iterJsonlRecords(file));
+}
+
+/** The first window of a tail read: callers that need only the last turns double it until their page is covered. */
+export const TAIL_WINDOW_BYTES = 1 << 20;
+
+/**
+ * The tail records once `enough` holds, widening the window (doubling from {@link TAIL_WINDOW_BYTES}) until then or
+ * the whole file is read. The records are parsed once per window; `enough` only walks them.
+ */
+export function readTailJsonlRecordsUntil(
+	file: string,
+	enough: (records: Json[]) => boolean,
+): { records: Json[]; wholeFile: boolean } {
+	let windowBytes = TAIL_WINDOW_BYTES;
+	for (;;) {
+		const tail = readTailJsonlRecords(file, windowBytes);
+		if (tail.wholeFile || enough(tail.records)) return tail;
+		windowBytes *= 2;
+	}
+}
+
+/**
+ * The records in the last `maxBytes` of a session `.jsonl`, and whether that covers the whole file. The first line
+ * is dropped when the window starts mid-file (it may be a torn record); a torn last line is skipped like the
+ * streaming reader skips it.
+ */
+export function readTailJsonlRecords(file: string, maxBytes: number): { records: Json[]; wholeFile: boolean } {
+	const fd = openSync(file, "r");
+	try {
+		const { size } = fstatSync(fd);
+		const start = Math.max(0, size - maxBytes);
+		const bytes = Buffer.allocUnsafe(size - start);
+		let filled = 0;
+		while (filled < bytes.length) {
+			const read = readSync(fd, bytes, filled, bytes.length - filled, start + filled);
+			if (read === 0) break;
+			filled += read;
+		}
+		const lines = new TextDecoder().decode(bytes.subarray(0, filled)).split("\n");
+		if (start > 0) lines.shift();
+		const records: Json[] = [];
+		for (const line of lines) {
+			const entry = parseJsonlLine(line);
+			if (entry !== undefined) records.push(entry);
+		}
+		return { records, wholeFile: start === 0 };
+	} finally {
+		closeSync(fd);
+	}
 }

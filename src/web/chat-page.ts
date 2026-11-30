@@ -1,3 +1,4 @@
+import { acceptsGzip } from "../dashboard/assets";
 import { esc } from "../dashboard/text";
 import {
 	threadIdForMessage,
@@ -58,8 +59,16 @@ export function serveWebChatAsset(
 			headers: { ...commonHeaders, "content-type": "text/plain; charset=utf-8" },
 		});
 	}
-	return new Response(request.method === "HEAD" ? null : found.body, {
-		headers: { ...commonHeaders, "content-type": found.type, "cache-control": "public, max-age=31536000, immutable" },
+	// The level-9 gzip built in `buildAsset` goes out when the client accepts it, like the `app-*` assets.
+	const gzip = acceptsGzip(request);
+	return new Response(request.method === "HEAD" ? null : gzip ? found.gzip : found.body, {
+		headers: {
+			...commonHeaders,
+			"content-type": found.type,
+			"cache-control": "public, max-age=31536000, immutable",
+			vary: "accept-encoding",
+			...(gzip ? { "content-encoding": "gzip" } : {}),
+		},
 	});
 }
 

@@ -40,6 +40,7 @@ import {
 	RESTART_DRAINING_TEXT,
 	RESTART_REFUSED_TEXT,
 } from "../src/core/types";
+import { isSideOpRef } from "../src/daemon/restart";
 import { laneOriginKey } from "../src/lanes/status";
 import { createLogger } from "../src/log";
 import { monitorOrigin } from "../src/monitors/ledger";
@@ -1721,6 +1722,27 @@ describe("mailbox: every stop-ended answer of a turn is delivered", () => {
 		await router.route(msg("go", { originKey: origin }));
 		await router.mailbox(origin).sweepIdle();
 		expect(answered).toEqual([[SHORT]]);
+	});
+
+	test("r26 F4: a monitor origin whose last text is blank answers (응답 없음), not whitespace", async () => {
+		driverOptions = { script: () => [{ role: "assistant", text: " \n ", stopReason: "stop" }] };
+		const answered: string[][] = [];
+		const recordAnswer = store.recordAnswer.bind(store);
+		store.recordAnswer = (input) => {
+			answered.push([...input.parts]);
+			return recordAnswer(input);
+		};
+		const id = store.monitors.addMonitor({
+			name: "brief",
+			trigger: { kind: "cron", schedule: "0 9 * * *", timezone: "UTC" },
+			instruction: "x",
+			overlap: "queue",
+			enabled: true,
+		}).id;
+		const origin = monitorOrigin(id);
+		await router.route(msg("go", { originKey: origin }));
+		await router.mailbox(origin).sweepIdle();
+		expect(answered).toEqual([[NO_ANSWER]]);
 	});
 
 	test("an unreadable turn-start cursor (unknown_since) falls back to the last text and warns", async () => {
@@ -3538,6 +3560,44 @@ describe("mailbox: !restart runs without a driver or a turn", () => {
 		await router.mailbox(ORIGIN).resumePending();
 		expect(restartCalls).toEqual([]);
 		expect(drivers).toHaveLength(0);
+	});
+
+	test("AC-A1: during a drain !status is answered at once (typed and already pending); other commands stay pending", async () => {
+		router.draining = true;
+		const typed = msg("!status", { threadRef: `${DM_ID}:700000000000000111` });
+		await router.route(typed);
+		const held = msg("!queue", { threadRef: `${DM_ID}:700000000000000112` });
+		await router.route(held);
+		store.recordInbound({
+			originKey: ORIGIN,
+			platformMessageId: "late-status",
+			textRef: "!status",
+			threadRef: `${DM_ID}:700000000000000113`,
+		});
+		await router.mailbox(ORIGIN).resumePending();
+		expect(statusCalls).toEqual([ORIGIN, ORIGIN]);
+		expect(deliveriesOf(`${DM_ID}:700000000000000111`).map((d) => d.body)).toEqual(["status: ok"]);
+		expect(deliveriesOf(`${DM_ID}:700000000000000113`).map((d) => d.body)).toEqual(["status: ok"]);
+		expect(store.getInbound(held.platformMessageId)?.state).toBe("pending");
+		expect(deliveriesOf(`${DM_ID}:700000000000000112`)).toEqual([]);
+	});
+
+	test("AC-A1: a !status answered in the thread of the running turn is a side op; elsewhere it finishes normally", async () => {
+		driverOptions = { holdTurns: true };
+		const work = msg("work", { threadRef: `${DM_ID}:700000000000000121` });
+		await router.route(work);
+		router.draining = true;
+		const same = msg("!status", { threadRef: work.threadRef });
+		const other = msg("!status", { threadRef: `${DM_ID}:700000000000000122` });
+		await router.route(same);
+		await router.route(other);
+		expect(deliveriesOf(work.threadRef).map((d) => d.opRef)).toEqual([`status:${same.platformMessageId}:side`]);
+		expect(deliveriesOf(`${DM_ID}:700000000000000122`).map((d) => d.opRef)).toEqual([
+			`status:${other.platformMessageId}`,
+		]);
+		expect(isSideOpRef(`status:${same.platformMessageId}:side`)).toBe(true);
+		expect(isSideOpRef(`status:${other.platformMessageId}`)).toBe(false);
+		router.draining = false;
 	});
 });
 

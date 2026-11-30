@@ -33,7 +33,7 @@ import {
 import { specOfRow } from "../src/monitors/portable";
 import { CATCHUP_MAX_SLOTS, MonitorScheduler } from "../src/monitors/scheduler";
 import { MAX_SCRIPT_STDERR_TAIL_CHARS, runScript } from "../src/monitors/script";
-import { MonitorSpecError, mergeMonitorSpec, parseMonitorSpec } from "../src/monitors/spec";
+import { MONITOR_BACKLOG_MAX, MonitorSpecError, mergeMonitorSpec, parseMonitorSpec } from "../src/monitors/spec";
 import { OmpDriverError } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { gcSessions, LEDGER_RETENTION_DAYS } from "../src/ops/gc";
@@ -241,6 +241,52 @@ describe("monitors: dispatch failure", () => {
 		expect(logged("monitor_dispatch")[0]).toContain(`monitor=${healthy.id}`);
 		// The failed event was never marked, so it stays admitted for the next tick.
 		expect(store.monitors.listEvents({ monitorId: broken.id })[0]?.stage).toBe("admitted");
+	});
+});
+
+describe("monitors: route failure cause", () => {
+	test("a route failure names its cause in the terminal notice, and different causes notify separately", async () => {
+		// The shared scheduler would route through the real router; this one throws the monitor's current error.
+		let currentError = "driver refused alpha";
+		const failing = new MonitorScheduler({
+			store,
+			router: {
+				route(_record) {
+					return Promise.reject(new Error(currentError));
+				},
+				newEpochIfIdle: async () => false,
+			},
+			clock,
+			log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
+			scriptsRoot: scriptsRoot(),
+			workspaceDir: join(dir, "workspace"),
+			homeDir: dir,
+		});
+		failing.start();
+		const monitor = cronMonitor("0 0 1 1 *", { name: "flaky" });
+		const runFailing = async () => {
+			await failing.tick();
+			await failing.idle();
+		};
+		const failTerminally = async () => {
+			store.monitors.admitManual(monitor.id);
+			await runFailing();
+			for (const backoff of [BACKOFF_1, BACKOFF_2, BACKOFF_3]) {
+				clock.advance(backoff);
+				await runFailing();
+			}
+		};
+		await failTerminally();
+		// The same monitor fails again for a different reason: a distinct incident, so it must notify again.
+		currentError = "driver refused beta";
+		await failTerminally();
+		failing.stop();
+		const rows = store.listDeliveries();
+		expect(rows).toHaveLength(2);
+		for (const row of rows) expect(row.body).toContain("failed_no_retry");
+		const bodies = rows.map((row) => row.body);
+		expect(bodies.some((body) => body.includes("route_error: driver refused alpha"))).toBe(true);
+		expect(bodies.some((body) => body.includes("route_error: driver refused beta"))).toBe(true);
 	});
 });
 
@@ -473,6 +519,46 @@ describe("monitors: overlap", () => {
 		drivers.at(-1)?.release();
 		await until(() => store.monitors.listEvents().every(answered));
 		expect(stages().every((stage) => stage === "authored")).toBe(true);
+	});
+
+	test("queue: past the backlog cap a fire is skipped, not queued; a manual claim still goes through", () => {
+		const monitor = cronMonitor("* * * * *", { overlap: "queue" });
+		const statuses: string[] = [];
+		for (let i = 0; i < MONITOR_BACKLOG_MAX; i++)
+			statuses.push(store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + i * MINUTE }).status);
+		expect(statuses.every((status) => status === "admitted")).toBe(true);
+		expect(store.monitors.pendingEventCount(monitor.id)).toBe(MONITOR_BACKLOG_MAX);
+		const over = store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + MONITOR_BACKLOG_MAX * MINUTE });
+		expect(over.status).toBe("skipped_overlap");
+		expect(store.monitors.listEvents()).toHaveLength(MONITOR_BACKLOG_MAX + 1);
+		expect(store.monitors.listEvents().at(-1)?.stage).toBe("skipped");
+		const manual = store.monitors.claimSlot({
+			monitorId: monitor.id,
+			slotAt: T0 + (MONITOR_BACKLOG_MAX + 1) * MINUTE,
+			manual: true,
+		});
+		expect(manual.status).toBe("admitted");
+	});
+});
+
+describe("monitors: dispatch concurrency", () => {
+	test("at most four monitor turns run at once; the fifth head waits for the next tick", async () => {
+		behavior.holdTurns = true;
+		for (let i = 0; i < 5; i++) cronMonitor("* * * * *", { name: `cap-${i}` });
+		clock.advance(MINUTE);
+		const first = await run();
+		expect(first.claimed).toBe(5);
+		expect(first.dispatched).toBe(4);
+		expect(prompts()).toHaveLength(4);
+		expect(stages()).toEqual(["dispatched", "dispatched", "dispatched", "dispatched", "admitted"]);
+
+		drivers[0]?.release();
+		await until(
+			() => store.monitors.listEvents()[0] !== undefined && answered(store.monitors.listEvents()[0] as MonitorEventRow),
+		);
+		const second = await run();
+		expect(second.dispatched).toBe(1);
+		expect(prompts()).toHaveLength(5);
 	});
 });
 
