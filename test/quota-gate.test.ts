@@ -663,6 +663,61 @@ describe("DaemonQuotaGate and CLI quota command", () => {
 		expect(readQuotaGateSnapshot(home.dir, now).held).toEqual([]);
 	});
 
+	test("a quota-hold thread notice whose post fails is retried on the next quota error for the same hold", async () => {
+		const now = BASE_NOW;
+		const logs: string[] = [];
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
+		try {
+			const originKey = "discord/dm/200000000000000001";
+			store.ensureOrigin(originKey, "sess/e1");
+			store.recordInbound({ originKey, platformMessageId: "m1", textRef: "job", threadRef: `${CHANNEL}:-` });
+			const posts: string[] = [];
+			let fails = 1;
+			const adapter = {
+				platform: "discord",
+				postNotice: async (): Promise<boolean> => {
+					if (fails > 0) {
+						fails--;
+						return false;
+					}
+					posts.push("held");
+					return true;
+				},
+			};
+			const ctx = {
+				get options() {
+					return { config: home.config };
+				},
+				clock: { now: () => now },
+				log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),
+				store,
+				adapters: new Map([["discord", adapter]]),
+			} as unknown as DaemonContext;
+			const daemonQuota = new DaemonQuotaGate(ctx);
+			const info = {
+				originKey,
+				threadRef: `${CHANNEL}:-`,
+				model: "anthropic/claude-opus-5-5",
+				reason: "[1310][Weekly/Monthly Limit Exhausted]",
+			};
+			// The notice is fire-and-forget behind a promise: let each attempt settle before the next error.
+			const settle = async () => {
+				for (let i = 0; i < 20; i++) await Promise.resolve();
+			};
+			daemonQuota.noteQuotaError(info);
+			await settle();
+			expect(posts).toHaveLength(0); // the first post failed: the notice is not consumed
+			daemonQuota.noteQuotaError(info);
+			await settle();
+			expect(posts).toHaveLength(1); // the next error for the same hold retries it
+			daemonQuota.noteQuotaError(info);
+			await settle();
+			expect(posts).toHaveLength(1); // told once: no duplicate
+		} finally {
+			store.close();
+		}
+	});
+
 	test("DaemonQuotaGate.maybePoll re-polls immediately when quotaGate config changes before pollMinutes", async () => {
 		const now = BASE_NOW;
 		const logs: string[] = [];

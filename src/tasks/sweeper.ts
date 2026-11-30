@@ -112,6 +112,8 @@ export interface TaskSweepDeps {
 	channels: ChannelRegistry;
 	/** The daemon's check queue: told each sweep which tasks still count, so a closed task's checks are cancelled. */
 	checkRunner?: Pick<TaskCheckRunner, "retain">;
+	/** The remote tasks' check queue (same contract as `checkRunner`). */
+	remoteCheckRunner?: Pick<TaskCheckRunner, "retain">;
 	/** The task's herdr board card link for the reached/blocked/stale notices; absent → no board footer. */
 	boardLink?(row: TaskRow): Promise<string | undefined>;
 	/** The dashboard's diff view of the task for the reached card; absent or undefined → no `변경 보기:` line. */
@@ -230,9 +232,10 @@ export class TaskSweeper {
 		this.#sweepAgents.clear();
 		this.#sweepQuestions.clear();
 		const active = this.#deps.ledger.listActive();
-		this.#deps.checkRunner?.retain(new Set([...active, ...this.#deps.ledger.listInReview()].map((row) => row.taskId)));
-		// Review PRs are polled first: a landing check is one cheap read, and it must not wait behind the whole
-		// active pass (or the overlap pass after it). Tasks that reach review in this very pass are polled next time.
+		const keep = new Set([...active, ...this.#deps.ledger.listInReview()].map((row) => row.taskId));
+		this.#deps.checkRunner?.retain(keep);
+		this.#deps.remoteCheckRunner?.retain(keep);
+		// Poll review PRs before the active pass; tasks reaching review here are polled next tick.
 		for (const row of this.#deps.ledger.listInReview()) {
 			if (judged.has(row.taskId)) continue; // reached in this very pass
 			try {
