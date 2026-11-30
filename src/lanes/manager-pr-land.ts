@@ -75,11 +75,18 @@ export class PrLandHost {
 			return { kind: "blocked", reason: "이 착지는 PR 모드로 시작했지만 lanes.land 설정이 pr이 아닙니다." };
 		const now = deps.clock.now();
 		let prLand = land?.prLand;
-		// The owner's resume of a held landing starts its CI wait afresh.
-		if (land?.requestedBy === "owner" && prLand !== undefined && isPollStep(prLand))
-			prLand = { ...prLand, pushedAt: now };
+		// The owner's resume of a held landing starts its CI wait afresh — once: the resumed landing joins the
+		// `pr-open` polling regime, so the next ticks poll it on the 60 s throttle instead of re-running (and
+		// re-resetting) it from `#tickLanding`. Clearing `requestedBy` without `pr-open` would strand it instead:
+		// `#tickLanding` needs `requestedBy`, `#tickPrLand` needs `pr-open`.
+		const resumed = land?.requestedBy === "owner" && prLand !== undefined && isPollStep(prLand);
+		if (resumed && prLand !== undefined) prLand = { ...prLand, pushedAt: now };
 		if (land?.mode !== "pr" || prLand !== land?.prLand) {
-			this.#ctx.patchLand(name, { mode: "pr", ...(prLand === undefined ? {} : { prLand }) });
+			this.#ctx.patchLand(name, {
+				mode: "pr",
+				...(resumed ? { state: "pr-open", requestedBy: undefined } : {}),
+				...(prLand === undefined ? {} : { prLand }),
+			});
 		}
 		return runPrLanding(
 			{

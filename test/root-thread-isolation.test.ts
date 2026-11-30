@@ -106,9 +106,15 @@ describe("daemon: channel roots are isolated sessions", () => {
 	let drivers: Map<string, FakeOmpDriver>;
 
 	/** `sessions` is the omp session storage; a restart test passes the dead daemon's so the new one resumes it. */
-	async function boot(hold: (origin: string) => boolean, sessions = new FakeSessionStore()): Promise<void> {
+	async function boot(
+		hold: (origin: string) => boolean,
+		sessions = new FakeSessionStore(),
+		threads: readonly string[] = [],
+	): Promise<void> {
 		transport = new CardTransport();
 		transport.setChannel({ id: CH, type: 0, guildId: GUILD });
+		// Threads survive a bot restart on Discord: a restarted boot models them as still there.
+		for (const id of threads) transport.setChannel({ id, type: 11, parentId: CH, guildId: GUILD });
 		const clock = { now: () => Date.now() };
 		const discord = home.config.channels.discord;
 		if (discord === undefined) throw new Error("makeHome has no channels.discord");
@@ -410,7 +416,7 @@ describe("daemon: channel roots are isolated sessions", () => {
 		expect(dead.posts((text) => text === INTERRUPTED_NOTICE)).toEqual([]);
 
 		const recoveries = logs.count(/event=recovery_done /);
-		await boot(() => false, sessions);
+		await boot(() => false, sessions, [a, b]);
 		await logs.waitFor(() => logs.count(/event=recovery_done /) > recoveries, "restart recovery");
 		expect(logs.lines.filter((line) => /event=recovery_done /.test(line)).at(-1)).toMatch(
 			/ answered=0 interrupted=2 continued=0$/,
@@ -425,14 +431,16 @@ describe("daemon: channel roots are isolated sessions", () => {
 			[rootOrigin(a), ref(a)],
 			[rootOrigin(b), ref(b)],
 		]);
+		// The notices go into their threads: the threads survive the restart on Discord (seeded above), so the
+		// delivery lands there instead of falling back to a reply in the parent channel.
 		expect(
 			transport
 				.posts((text) => text === INTERRUPTED_NOTICE)
 				.map((p) => [p.channelId, p.messageReference?.messageId])
 				.sort(),
 		).toEqual([
-			[CH, a],
-			[CH, b],
+			[a, undefined],
+			[b, undefined],
 		]);
 		expect(daemon.store.getInbound(ref(a))?.state).toBe("failed_notified");
 		expect(daemon.store.getInbound(ref(b))?.state).toBe("failed_notified");

@@ -67,10 +67,12 @@ export type { DiscordAdapterOptions } from "./adapter-options";
 
 import { DiscordBackfill, snowflakeTime } from "./backfill";
 import { type Destination, type DiscordChannel, PUBLIC_THREAD, THREAD_EXISTS } from "./channel";
+import { throwIfThreadDeleted } from "./deleted-thread";
 import { toDiscordEmoji } from "./emoji";
 import { InlineRoots } from "./inline-root";
 import { ackInteraction } from "./interaction-ack";
-import { type DiscordPart, renderDiscordMessages } from "./messages";
+import { type DiscordParts, renderDiscordMessages } from "./messages";
+import { capQuoted } from "./parts";
 import { mergeBackfillPeerParts, notePeerSeen, PEER_PART_WAIT_MS, PeerParts } from "./peer-posts";
 import { THREAD_NAME_MAX } from "./thread-status";
 import {
@@ -299,13 +301,12 @@ export class DiscordAdapter implements ChannelAdapter {
 				if (this.#startReturned) this.#onFatal?.(error);
 			},
 			channel: (info) => this.#inline.remember(info),
-			channelGone: (id) => this.#port.forget(id),
+			channelGone: (id) => this.#port.noteDeleted(id),
 			roles: (guildId, roles) => {
 				for (const role of roles) {
 					// Gateway payloads are not validated upstream: a role that is not an object is skipped.
 					if (typeof role !== "object" || role === null || typeof role.id !== "string") continue;
-					const botId = role.tags?.bot_id;
-					if (typeof botId === "string") this.#botRoles.set(role.id, { botId, guildId });
+					if (typeof role.tags?.bot_id === "string") this.#botRoles.set(role.id, { botId: role.tags.bot_id, guildId });
 				}
 			},
 			guildSnapshot: (guildId, channelIds, roleIds) => {
@@ -329,12 +330,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		);
 		const wait = Promise.withResolvers<"pending">();
 		const timer = setTimeout(() => wait.resolve("pending"), this.#startWaitMs);
-		let first: string | undefined | "pending";
-		try {
-			first = await Promise.race([this.#ready, wait.promise]);
-		} finally {
-			clearTimeout(timer);
-		}
+		const first = await Promise.race([this.#ready, wait.promise]).finally(() => clearTimeout(timer));
 		const startError = this.#startError;
 		if (first === undefined)
 			throw new Error(`discord gateway did not come up: ${oneLine(errorText(startError), 200)}`, { cause: startError });
@@ -377,12 +373,13 @@ export class DiscordAdapter implements ChannelAdapter {
 		const conversation = input.kind === "ch" ? await this.#port.channelInfo(input.conversationId) : undefined;
 		const inChannel = conversation?.guildId !== undefined;
 		const isDm = input.kind === "dm" || (conversation !== undefined && !inChannel);
+		if (isDm) this.#port.remember({ id: input.conversationId, type: DM_CHANNEL });
+		const dest = await this.#port.destination(input.conversationId, input.threadId);
 		return this.#processMessage(
 			{
 				id: input.messageId,
-				// A DM has no threads: its `threadId` is the message the marker replied to, not a channel.
-				channel_id: isDm ? input.conversationId : (input.threadId ?? input.conversationId),
-				...(isDm && input.threadId !== undefined ? { message_reference: { message_id: input.threadId } } : {}),
+				channel_id: dest.channelId,
+				...(dest.messageReference ? { message_reference: { message_id: dest.messageReference.messageId } } : {}),
 				guild_id: inChannel ? conversation?.guildId : undefined,
 				author: { id: this.#owner },
 				content: `${inChannel && botUserId !== undefined ? `<@${botUserId}> ` : ""}${input.text}`,
@@ -643,6 +640,9 @@ export class DiscordAdapter implements ChannelAdapter {
 		// reply must not record before the root that opened its thread (other threads run beside). A DM has no
 		// thread, so its messages share the conversation's top-level key: a file-carrying message whose download
 		// is slow must not be overtaken by the plain message after it.
+		// A thread reply waits out its root's placement first: the root resumes from its own placement (and
+		// takes its intake slot) before a waiter on that placement chain does, so the reply queues behind it.
+		if (threadId !== undefined) await this.#chains.get(`place:${conversationId}`);
 		const intakeKey = threadRefOf(conversationId, dm ? TOP_LEVEL_TS : (threadId ?? event.id));
 		return this.#chain(this.#chains, intakeKey, () =>
 			this.#processMessagePlaced(event, quoted, injected, onThread, editedAt, {
@@ -733,7 +733,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			botUserId,
 			ownerUserId: this.#owner,
 			text,
-			quoted: [...quoted, ...forwarded, ...(replyContext === undefined ? [] : [replyContext])],
+			quoted: capQuoted([...quoted, ...forwarded, ...(replyContext === undefined ? [] : [replyContext])]),
 			channel: conversationId,
 			ts: event.id,
 			threadTs: threadId,
@@ -859,9 +859,11 @@ export class DiscordAdapter implements ChannelAdapter {
 		let text = content;
 		for (const token of tokens) text = text.split(token).join(" ");
 		text = text.trim();
-		const quoted = (event.embeds ?? [])
-			.flatMap((embed) => [embed.title, embed.description])
-			.filter((part): part is string => typeof part === "string" && part !== "");
+		const quoted = capQuoted(
+			(event.embeds ?? [])
+				.flatMap((embed) => [embed.title, embed.description])
+				.filter((part): part is string => typeof part === "string" && part !== ""),
+		);
 		const opensThread = threadId === undefined && this.#core.knowsThread?.(threadRef) !== true;
 		const result = normalizePeerInbound({
 			peer,
@@ -1205,31 +1207,31 @@ export class DiscordAdapter implements ChannelAdapter {
 				kind: "deferred",
 				error: err,
 				retry: {
-					// `untilOf` also returns a block that already passed (one parked by an unrelated call): a 429 raised
-					// off the gate's path (a channel lookup inside `destination()`) must not schedule the retry in the
-					// past — the row would be claimable again at once and spin without ever counting a failure.
+					// `untilOf` may return an already-passed block, so an off-path 429 must not schedule in the past:
+					// the row would be instantly claimable again and spin without counting a failure.
 					at: Math.max(this.#gate.untilOf(key) ?? 0, this.#clock.now() + err.retryAfterMs),
 					sentParts: sent,
 					...(topLevel && replyTo !== undefined ? { replyTs: replyTo } : {}),
 				},
 			};
 		};
-		let parts: DiscordPart[], destination: Destination | undefined;
+		let parts: DiscordParts, destination: Destination | undefined;
 		try {
 			// Mention tokens in the port's syntax, then thread-link tokens.
 			const links = /\{\{thread-link:([0-9]+):([0-9]+)\}\}/g;
 			const body = await resolveThreadLinks(renderMentions(delivery.body, this.#port), links, this.#log, (id, root) =>
 				this.#port.permalink({ platform: "discord", conversationId: id, messageId: root, threadId: root }),
 			);
-			const rendered = renderDiscordMessages(body, delivery.redelivered, footer);
-			const issues = rendered.cardIssues?.slice(0, 5).map((issue) => issue.slice(0, 200));
+			parts = renderDiscordMessages(body, delivery.redelivered, footer);
+			const issues = parts.cardIssues?.slice(0, 5).map((issue) => issue.slice(0, 200));
 			if (issues !== undefined) this.#log.warn("card_spec_invalid", { id: delivery.deliveryId, issues });
-			parts = rendered;
 			sent = Math.min(sent, parts.length);
-			// A resume that re-rendered into no more parts than were already sent has nothing left to post: confirming
-			// it would mark an answer sent that never went out (round 14 F1). Hold it for the owner instead.
+			// A resume with no unposted parts must not be confirmed sent (round 14 F1): hold it for the owner instead.
 			if (sent >= parts.length)
 				return failedDelivery(`resume rendered ${parts.length} parts, ${sent} already sent`, sent);
+			// A thread the ledger knows that Discord no longer has is deleted, not not-yet-created (a restart lost the
+			// tombstone): fail it before `destination()` can reply in the parent channel.
+			if (!topLevel) await throwIfThreadDeleted(this.#port, this.#core, target, delivery.originKey);
 			destination = topLevel ? undefined : await this.#port.destination(target.channel, target.threadTs);
 		} catch (err) {
 			// Nothing was posted for this attempt: a failed lookup is a definitive failure, retried with backoff.
@@ -1240,13 +1242,11 @@ export class DiscordAdapter implements ChannelAdapter {
 			for (let index = sent; index < parts.length; index++) {
 				const part = parts[index];
 				if (part === undefined) continue;
-				const channelId = destination?.channelId ?? target.channel;
 				const topRef = replyTo === undefined ? undefined : { messageId: replyTo };
-				const replyRef = index === 0 ? destination?.messageReference : undefined;
-				const messageReference = destination === undefined ? topRef : replyRef;
-				const posted = await this.#call(`post:${channelId}`, () =>
+				const messageReference = topLevel ? topRef : index === 0 ? destination?.messageReference : undefined;
+				const posted = await this.#call(`post:${destination?.channelId ?? target.channel}`, () =>
 					this.#transport.createMessage({
-						channelId,
+						channelId: destination?.channelId ?? target.channel,
 						content: part.content,
 						messageReference,
 						allowedMentions: this.#port.allowedMentions(part.content, part.embeds),
@@ -1263,8 +1263,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		} catch (err) {
 			if (err instanceof DiscordRateLimitedError)
 				return deferred(err, `post:${destination?.channelId ?? target.channel}`);
-			// Discord refused the first message (4xx): nothing of the answer exists. Anything else — a network or 5xx
-			// error, or a refusal after parts went out — may leave a partial answer, so it is never resent blindly.
+			// A first-message 4xx leaves nothing; any later failure may leave a partial answer, so never resend blindly.
 			return failedDelivery(err, sent, (e) => e instanceof DiscordCallError && e.kind === "definitive", replyTo);
 		}
 	}
