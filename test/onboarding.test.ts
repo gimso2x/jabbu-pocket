@@ -433,6 +433,31 @@ describe("daemon: prompt line, tools and the read-only guard", () => {
 		expect(made.floorsSurfaceFor(ORIGIN).onboarding).toContain("첫 실행");
 	});
 
+	test("AC-4: a lane child's board post and an agy bot's tools are not denied while onboarding runs", async () => {
+		const made = await boot(home.config);
+		const LANE_ORIGIN = "jabbu/work/fix-login";
+		made.store.insertLane({
+			name: "fix-login",
+			title: "fix login",
+			threadRef: `${OWNER_DM}:fix-login`,
+			originKey: LANE_ORIGIN,
+			cwd: home.dir,
+			sessionDir: join(home.dir, "sessions", "fix-login"),
+			meta: { startedAt: 0, lastProgressAt: 0, steerSeq: 0 },
+		});
+		setState(made, { phase: "running", tools: {} });
+		await run(toolOf(made, "jabbu_board_post", LANE_ORIGIN), { text: "레인 게시" });
+		expect(posts(made)).toHaveLength(1);
+		// the chat origin is still denied while the same home state runs
+		await expect(run(toolOf(made, "jabbu_board_post"), { text: "x" })).rejects.toThrow(ONBOARDING_TOOL_DENIED);
+		await made.stop();
+		daemon = undefined;
+		const agy = await boot({ ...home.config, agent: "agy" });
+		setState(agy, { phase: "running", tools: {} });
+		await run(toolOf(agy, "jabbu_board_post"), { text: "agy 게시" });
+		expect(posts(agy)).toHaveLength(2);
+	});
+
 	test("AC-4: while running the posting and work tools are denied unrun; done runs them again", async () => {
 		const made = await boot(home.config);
 		const names = made.hostToolsFor(ORIGIN).map((t) => t.name);
