@@ -1284,18 +1284,14 @@ export class Daemon {
 		await this.#boundedIdle(Promise.allSettled(this.#bgSweeps.values()), "stop_sweep_timeout");
 		await this.#monitors?.idle();
 		await this.#drainRunningTurns();
-		await this.#reviewIdleBounded();
+		// Bounded, because the fence in `stop()` starts nothing new: this only waits out a review already in flight
+		// (still orphaned past the bound); a candidate pass waits on a click, its writes done.
+		await this.#boundedIdle(this.#review.idle(), "stop_review_timeout");
 		await this.#opsPanel.idle();
 		await this.#quota.idle();
 		await this.#router?.close();
 		this.#store?.close();
 		this.#log.info("daemon_stop", { boot: this.#options.bootId });
-	}
-
-	/** The bounded wait for a running skill review: the fence in `stop()` starts nothing new, so this only waits out
-	 * a review already in flight (still orphaned past the bound); a candidate pass waits on a click, its writes done. */
-	async #reviewIdleBounded(): Promise<void> {
-		await this.#boundedIdle(this.#review.idle(), "stop_review_timeout");
 	}
 
 	/** Runs `work` under the stop-drain bound; a bound expiry warns `event` instead of hanging the stop. */
