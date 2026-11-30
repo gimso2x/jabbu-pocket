@@ -7,7 +7,8 @@ const LAND_EXTRA_TIMEOUT_MS = 600_000;
 /**
  * `jabbu-pocket tasks land <id>`: asks the running daemon to land a task that stopped at its Outcome, the same landing as the
  * `머지` button (integrity warnings block it the same way). Exit 2: refused (not in review, already landing, draining, …),
- * 1: no daemon, no answer in time or the landing stopped, 0: landed, PR opened or handed to the model turn.
+ * 1: no daemon, no answer in time or the landing stopped (including merged-but-not-pushed: the merge landed but the
+ * push was refused, so the work is not on the base branch), 0: landed, PR opened or handed to the model turn.
  */
 export async function tasksLand(
 	row: TaskRow,
@@ -38,6 +39,10 @@ export async function tasksLand(
 		process.stderr.write(`tasks land: refused: ${String(answered.error)}\n`);
 		return 2;
 	}
-	const state = (answered.result as { state?: string } | undefined)?.state;
-	return state === "blocked" || state === "rework" ? 1 : 0;
+	const result = answered.result as { state?: string; reason?: string } | undefined;
+	if (result?.state === "merged-not-pushed") {
+		process.stderr.write(`tasks land: merged but not pushed: ${result.reason ?? "push refused"}\n`);
+		return 1;
+	}
+	return result?.state === "blocked" || result?.state === "rework" ? 1 : 0;
 }
