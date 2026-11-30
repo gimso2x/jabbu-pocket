@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
+import { closeSync, readSync } from "node:fs";
 import { isRecord } from "../omp/type-guards";
+import { OWNER_NOTES_MAX_BYTES, openRegularFile } from "../safety/prompt-files";
 
 /** Ledger cursor that holds the first-run onboarding state as JSON (no schema change: like the ops panel's state). */
 export const ONBOARDING_CURSOR = "onboarding";
@@ -108,12 +109,31 @@ export function writeState(store: CursorStore, state: OnboardingState): void {
 /** What `jabbu-pocket onboarding --reset` stores. */
 export const RESET_STATE: OnboardingState = { phase: "new", forced: true, tools: {} };
 
-/** Whether the owner notes file has nothing in it: missing or whitespace only. Any other read failure counts as content. */
+/** Bytes of the notes file the blankness check reads: the head decides blankness, never the tail. */
+const OWNER_NOTES_BLANK_HEAD_BYTES = OWNER_NOTES_MAX_BYTES + 1;
+
+/**
+ * Whether the owner notes file has nothing in it: missing or whitespace only. The read goes through the bounded
+ * regular-file path, so a FIFO, device or huge file never blocks or balloons the daemon (the same file's prompt
+ * injection already reads this way). Any read failure other than a missing file also counts as blank, so the
+ * first-run line shows and `finish` refuses loudly instead of the flow being silently skipped.
+ */
 export function ownerNotesBlank(path: string): boolean {
+	let fd: number;
 	try {
-		return readFileSync(path, "utf8").trim() === "";
-	} catch (error) {
-		return (error as NodeJS.ErrnoException).code === "ENOENT";
+		fd = openRegularFile(path);
+	} catch {
+		return true;
+	}
+	try {
+		const buffer = Buffer.alloc(OWNER_NOTES_BLANK_HEAD_BYTES);
+		let read = 0;
+		for (let n = 1; n > 0 && read < buffer.length; read += n) {
+			n = readSync(fd, buffer, read, buffer.length - read, read);
+		}
+		return buffer.subarray(0, read).toString("utf8").trim() === "";
+	} finally {
+		closeSync(fd);
 	}
 }
 
