@@ -23,13 +23,8 @@ import {
 import type { LanePrLand, PrLandOutcome, PrStep } from "./pr-land-types";
 import { ghApiOf } from "./pr-watch";
 
-/**
- * A closed lane's own-repository landing as a pull request: leak check, push of the
- * lane branch, `gh pr create`, CI wait, squash merge pinned to the checked commit, local base sync, cleanup. Plain
- * functions over injected git/gh: each step is saved the moment it is done (`deps.save`) and a run continues from the
- * saved step, so a process cut off anywhere finds its way on without a second push, PR or merge.
- */
-
+/** Own-repository landing: leak check, push, PR, pinned squash merge after CI, local base sync, cleanup.
+ * Injected git/gh steps persist via deps.save and resume after interruption without duplicate pushes, PRs or merges. */
 const CI_GRACE_MS = 300_000;
 const CI_TIMEOUT_MS = 3_600_000;
 export const BOUNCES_MAX = 3;

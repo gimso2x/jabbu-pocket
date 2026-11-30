@@ -21,11 +21,9 @@ export const FAKE_COMMANDS: readonly OmpCommand[] = "super super-graph super-pla
 /** Conversation storage shared between fake drivers, so stop/start + openSession resumes like a real sessionDir. */
 export class FakeSessionStore {
 	readonly sessions = new Map<string, { sessionId: string; entries: OmpEntry[]; nextId: number }>();
-	/**
-	 * Prompt op-ref counter shared by every driver on this store. Real omp op refs (`<child>:req_<n>`) never
+	/** Prompt op-ref counter shared by every driver on this store. Real omp op refs (`<child>:req_<n>`) never
 	 * repeat across children, so a session change that starts a new child (per-epoch monitor fires, `/new`,
-	 * resume) keeps op refs — and the (origin, op_ref) keys built on them — collision-free here too.
-	 */
+	 * resume) keeps op refs — and the (origin, op_ref) keys built on them — collision-free here too. */
 	#prompts = 0;
 
 	nextOpRefNumber = (): number => ++this.#prompts;
@@ -51,10 +49,9 @@ export interface FakeOmpDriverOptions {
 	respond?: (prompt: string, steers: readonly string[]) => string;
 	/** Keep every turn running until `release()` / `abort()` so tests can steer deterministically. */
 	holdTurns?: boolean;
-	/** Make `start()` fail (e.g. `omp_executable_missing`). */
-	startError?: OmpDriverError;
-	/** Make `setTodos()` fail (an omp without `set_todos`, a broken pipe). */
-	setTodosError?: OmpDriverError;
+	startError?: OmpDriverError; // make `start()` fail (e.g. `omp_executable_missing`)
+	switchError?: OmpDriverError; // make `switchSession()` fail (e.g. a removed model)
+	setTodosError?: OmpDriverError; // make `setTodos()` fail (broken pipe, missing op)
 	/** Models `availableModels` reports and `setModel` accepts; the first is active at start. */
 	models?: readonly string[];
 	/** Thinking levels `thinkingLevels` reports and `setThinking` accepts; absent = off/low/medium/high. */
@@ -75,16 +72,12 @@ export interface FakeOmpDriverOptions {
 	events?: readonly OmpEvent[];
 	/** Reported as `tool_execution_start` events right after each turn starts (omp payload shape). */
 	toolCalls?: readonly { name: string; args?: unknown }[];
-	/**
-	 * Messages a completed turn appends instead of the single `respond` reply, e.g. stop answer -> developer todo
-	 * reminder -> toolUse -> toolResult -> stop answer. `onFinal.text` is the last assistant text, like real omp.
-	 */
+	/** Messages a completed turn appends instead of the single `respond` reply, e.g. stop answer -> developer todo
+	 * reminder -> toolUse -> toolResult -> stop answer. `onFinal.text` is the last assistant text, like real omp. */
 	script?: (prompt: string, steers: readonly string[]) => readonly FakeTurnMessage[];
-	/**
-	 * Like real omp, emit `{ type: "message_end", message }` for every `script` message while the turn runs: the
+	/** Like real omp, emit `{ type: "message_end", message }` for every `script` message while the turn runs: the
 	 * messages are appended and emitted right after the turn's start events, before a held turn waits for `release()`
-	 * (the script then sees no steers). `untilScripted()` resolves once they all went out.
-	 */
+	 * (the script then sees no steers). `untilScripted()` resolves once they all went out. */
 	messageEvents?: boolean;
 	/** `usage` of each completed turn's final, like the agy driver reports it; absent = none (omp). */
 	turnUsage?: (prompt: string) => OmpTurnUsage | undefined;
@@ -113,12 +106,10 @@ interface ActiveTurn {
 	scripted: PromiseWithResolvers<void>;
 }
 
-/**
- * Test double mirroring the real driver's observable semantics: entry ids and
+/** Test double mirroring the real driver's observable semantics: entry ids and
  * `leafId`, `entriesSince` strictness (unknown cursor rejects with
  * `unknown_since`, never "everything"), `onFinal` strictly after `prompt`
- * resolves, one turn at a time, and process exit via `crash()`.
- */
+ * resolves, one turn at a time, and process exit via `crash()`. */
 export class FakeOmpDriver implements OmpSessionDriver {
 	readonly #options: FakeOmpDriverOptions;
 	readonly #store: FakeSessionStore;
@@ -265,7 +256,7 @@ export class FakeOmpDriver implements OmpSessionDriver {
 		this.#turn?.abort();
 	}
 
-	/** Like omp's `abort_and_restore_queue`: the fake keeps no queue of its own, so only the call is recorded. */
+	/** Like omp's `abort_and_restore_queue`: aborts the running turn, dropping the steers queued in it. */
 	async abortAndClearQueue(): Promise<void> {
 		this.#require();
 		this.calls.push("abortAndClearQueue");
@@ -320,6 +311,7 @@ export class FakeOmpDriver implements OmpSessionDriver {
 
 	/** Like omp's `switch_session`: binds the session stored under that file path (created on first use). */
 	async switchSession(sessionFile: string): Promise<{ cancelled: boolean }> {
+		if (this.#options.switchError !== undefined) throw this.#options.switchError;
 		this.#bind(`switchSession:${sessionFile}`, sessionFile);
 		return { cancelled: false };
 	}
@@ -391,7 +383,7 @@ export class FakeOmpDriver implements OmpSessionDriver {
 			sessionId: session.sessionId,
 			idle: !busy,
 			settled: !busy,
-			queuedMessageCount: 0,
+			queuedMessageCount: this.#turn?.steers.length ?? 0,
 			messageCount: session.entries.length,
 			model: this.#model,
 			thinking: this.#thinking,
