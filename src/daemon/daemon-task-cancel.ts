@@ -222,6 +222,7 @@ export async function handleTaskCancelAction(
 		}
 		await ctx.taskGates?.abort(taskId);
 		await ctx.checkRunner?.cancel(taskId);
+		await ctx.remoteCheckRunner?.cancel(taskId);
 		const fresh = store.tasks.get(taskId);
 		if (fresh === undefined || fresh.status === "done" || fresh.status === "cancelled") {
 			log.info("task_cancel_ignored", { task: taskId, reason: fresh === undefined ? "not_found" : fresh.status });

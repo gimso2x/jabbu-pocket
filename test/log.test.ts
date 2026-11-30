@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { errorFields } from "../src/channel/text";
 import { ambientOpRef, auditContext } from "../src/dispatch/audit";
 import { createLogger } from "../src/log";
 import { createAggregatingLogger, noiseKey, startServiceAlive } from "../src/ops/log-hygiene";
-import { openLogSink } from "../src/ops/logfile";
+import { openLogSink, rotatingFileSink } from "../src/ops/logfile";
 import { byteLength, clearSecretIndex, indexSecretValue, redact } from "../src/redact";
 
 const clock = { now: () => Date.UTC(2026, 9, 19, 12, 0, 0) };
@@ -97,6 +97,31 @@ describe("logger", () => {
 		expect(lines[1]).not.toContain("opRef");
 	});
 
+	test("an unstringifiable field degrades to a marker instead of dropping the event", () => {
+		const { lines, log } = capture();
+		const circ: Record<string, unknown> = { a: 1 };
+		circ.self = circ;
+		log.info("turn_finished", { origin: "dm:U1", detail: circ });
+		log.info("quota_checked", { remaining: 10n as unknown as number });
+		log.error("sweep_failed", {
+			detail: {
+				toJSON() {
+					throw new Error("nope");
+				},
+			},
+		});
+		log.info("normal_after", { ok: true });
+		expect(lines).toHaveLength(4);
+		expect(lines[0]).toContain("event=turn_finished");
+		expect(lines[0]).toContain("origin=dm:U1");
+		expect(lines[0]).toContain("[circular]");
+		expect(lines[1]).toContain("event=quota_checked");
+		expect(lines[1]).toContain("remaining=10");
+		expect(lines[2]).toContain("event=sweep_failed");
+		expect(lines[2]).toContain("[unstringifiable]");
+		expect(lines[3]).toContain("event=normal_after");
+	});
+
 	test("injected redact is what runs, and a throwing redact never leaks the payload", () => {
 		const lines: string[] = [];
 		const log = createLogger({
@@ -153,6 +178,36 @@ describe("logger", () => {
 		expect(errorFields(undefined)).toEqual({ error: "undefined" });
 	});
 
+	test("errorFields carries the cause chain, at most two levels, and a string cause", () => {
+		const inner = new Error("connect ECONNREFUSED 127.0.0.1:11434");
+		const outer = new Error("omp did not become ready", { cause: inner });
+		outer.stack = "Error: omp did not become ready\nat alpha (/a.ts:1:1)";
+		expect(errorFields(outer)).toEqual({
+			error: "omp did not become ready",
+			stack: "at alpha (/a.ts:1:1)",
+			cause: "connect ECONNREFUSED 127.0.0.1:11434",
+		});
+		const deep = new Error("c");
+		const mid2 = new Error("b", { cause: deep });
+		const mid1 = new Error("a", { cause: mid2 });
+		const top = new Error("top", { cause: mid1 });
+		expect(errorFields(top).cause).toBe("a: b");
+		expect(errorFields(new Error("plain", { cause: "plain reason" })).cause).toBe("plain reason");
+		expect("cause" in errorFields(new Error("no cause"))).toBe(false);
+		expect("cause" in errorFields(new Error("weird", { cause: 42 }))).toBe(false);
+	});
+
+	test("an error log line carries the cause on one redacted line", () => {
+		const { lines, log } = capture();
+		const inner = new Error("connect ECONNREFUSED 127.0.0.1:11434");
+		const outer = new Error("omp did not become ready", { cause: inner });
+		log.error("omp_failed", { ...errorFields(outer) });
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain("event=omp_failed");
+		expect(lines[0]).toContain("cause=");
+		expect(lines[0]).toContain("ECONNREFUSED");
+	});
+
 	test("an error log line carries the stack on one redacted line", () => {
 		const { lines, log } = capture();
 		const err = new Error("boom");
@@ -171,6 +226,26 @@ describe("logger", () => {
 		expect(byteLength(`${line}\n`)).toBeLessThanOrEqual(120);
 		expect(line.endsWith(" truncated=1")).toBe(true);
 		expect(line).toContain("[REDACTED]");
+	});
+
+	test("a pre-existing world-readable log file is tightened to 0600 on open", () => {
+		const logs = join(dir, "logs");
+		mkdirSync(logs);
+		const path = join(logs, "jabbu.log");
+		writeFileSync(path, "old\n");
+		chmodSync(path, 0o644);
+		const { sink } = openLogSink(dir);
+		sink("ts=x level=info event=probe");
+		expect(statSync(path).mode & 0o777).toBe(0o600);
+		expect(readFileSync(path, "utf8")).toContain("old\n");
+	});
+
+	test("rotatingFileSink tightens an existing 0644 file, so the audit sink is covered too", () => {
+		const path = join(dir, "audit.jsonl");
+		writeFileSync(path, "");
+		chmodSync(path, 0o644);
+		rotatingFileSink(path)("line");
+		expect(statSync(path).mode & 0o777).toBe(0o600);
 	});
 
 	test("file sink writes a 0600 log with no token pattern (grep -c = 0)", () => {

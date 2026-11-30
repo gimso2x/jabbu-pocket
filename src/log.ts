@@ -1,3 +1,4 @@
+import { safeStringify } from "./log-stringify";
 import { byteLength, type Redactor, truncateUtf8 } from "./redact";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
@@ -33,7 +34,7 @@ const RESERVED_KEYS: Record<string, true> = { ts: true, level: true, event: true
 function formatValue(value: Exclude<LogValue, undefined>): string {
 	if (value === null) return "null";
 	if (typeof value === "number" || typeof value === "boolean") return String(value);
-	const text = typeof value === "string" ? value : JSON.stringify(value);
+	const text = typeof value === "string" ? value : safeStringify(value);
 	return BARE_VALUE.test(text) ? text : JSON.stringify(text);
 }
 
@@ -51,10 +52,9 @@ export function createLogger(options: LoggerOptions): Logger {
 	const maxBytes = options.maxLineBytes ?? DEFAULT_MAX_LINE_BYTES;
 	const masked = (value: Exclude<LogValue, undefined>): Exclude<LogValue, undefined> => {
 		if (typeof value === "string") return options.redact(value);
-		if (typeof value === "object" && value !== null) return options.redact(JSON.stringify(value));
+		if (typeof value === "object" && value !== null) return options.redact(safeStringify(value));
 		return value;
 	};
-
 	const emit = (level: LogLevel, event: string, fields: LogFields = {}): void => {
 		const ts = new Date(options.clock.now()).toISOString();
 		let line: string;

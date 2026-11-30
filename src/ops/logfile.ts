@@ -1,5 +1,6 @@
 import { accessSync, appendFileSync, constants, existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { tightenLogMode } from "./log-mode";
 
 /** `logs/jabbu.log` is capped at 10 MB per file and 5 files in total (the live file plus `.1` .. `.4`). */
 export const LOG_MAX_BYTES = 10 * 1024 * 1024;
@@ -42,6 +43,7 @@ export function rotatingFileSink(path: string, options: RotationOptions = {}): (
 	const maxBytes = options.maxBytes ?? LOG_MAX_BYTES;
 	const files = options.files ?? LOG_FILES;
 	let size = existsSync(path) ? statSync(path).size : 0;
+	tightenLogMode(path);
 	return (line) => {
 		const bytes = Buffer.byteLength(line) + 1;
 		if (size > 0 && size + bytes > maxBytes) {
