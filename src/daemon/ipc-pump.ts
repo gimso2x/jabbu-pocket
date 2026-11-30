@@ -1,4 +1,6 @@
+import { rmSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
+import { STOP_DRAIN_MS } from "./daemon-constants";
 
 // Writing a reply to a socket that takes only part of it, and the per-connection state of the IPC server
 // (moved out of ipc.ts unchanged, then grown with the pipelining fix).
@@ -192,4 +194,43 @@ export async function answerLine(
 export function endWhenIdle(socket: Bun.Socket<ServerConnection>): void {
 	const data = socket.data;
 	if (data.pending === 0 && data.out.rest.length === 0 && data.buffer === "") socket.end();
+}
+
+/**
+ * Waits until no tracked connection has an unanswered request, or `boundMs` passes. A connection that takes on
+ * more work while waiting is waited on again, up to the same bound. The per-connection queue resolves even when
+ * its handler throws, so the wait always ends.
+ */
+export async function drainConnections(
+	connections: ReadonlySet<Bun.Socket<ServerConnection>>,
+	boundMs: number,
+): Promise<void> {
+	const deadline = Date.now() + boundMs;
+	for (;;) {
+		const busy = [...connections].filter((socket) => socket.data.pending > 0);
+		if (busy.length === 0) return;
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) return;
+		const settled = await Promise.race([
+			Promise.all(busy.map((socket) => socket.data.queue)).then(() => true),
+			Bun.sleep(remaining).then(() => false),
+		]);
+		if (!settled) return;
+	}
+}
+
+/**
+ * Stops an IPC server the way a daemon shutdown needs: the socket file goes first, so nothing new can connect
+ * from here on, while the live connections keep answering; in-flight answers drain up to `STOP_DRAIN_MS`, and
+ * only then are the remaining connections closed.
+ */
+export async function stopIpcServer(
+	server: { stop(closeActiveConnections?: boolean): void },
+	path: string,
+	connections: ReadonlySet<Bun.Socket<ServerConnection>>,
+): Promise<void> {
+	rmSync(path, { force: true });
+	server.stop(false);
+	await drainConnections(connections, STOP_DRAIN_MS);
+	server.stop(true);
 }

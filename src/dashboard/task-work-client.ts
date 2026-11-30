@@ -112,7 +112,7 @@ const taskWork = (() => {
 	}
 	async function load(w, before) {
 		try {
-			const response = await fetch(w.url + (before ? "&before=" + encodeURIComponent(before) : ""), { cache: "no-store" });
+			const response = await fetchTimeout(w.url + (before ? "&before=" + encodeURIComponent(before) : ""), { cache: "no-store" }, 8000);
 			if (!response.ok) throw new Error("HTTP " + response.status);
 			const body = await response.json();
 			if (work !== w) return;
@@ -132,7 +132,7 @@ const taskWork = (() => {
 	async function auth(w) {
 		let token = "";
 		try {
-			const response = await fetch("api/web/conversations", { cache: "no-store", credentials: "same-origin" });
+			const response = await fetchTimeout("api/web/conversations", { cache: "no-store", credentials: "same-origin" }, 8000);
 			token = response.ok ? response.headers.get("x-jabbu-csrf") || "" : "";
 		} catch {
 			token = "";
@@ -151,12 +151,12 @@ const taskWork = (() => {
 		let status = 0;
 		let answer = {};
 		try {
-			const response = await fetch("api/web/task/" + encodeURIComponent(w.id) + "/" + action, {
+			const response = await fetchTimeout("api/web/task/" + encodeURIComponent(w.id) + "/" + action, {
 				method: "POST",
 				credentials: "same-origin",
 				headers: { "content-type": "application/json", "x-jabbu-csrf": w.csrf },
 				body: JSON.stringify(action === "followup" ? { text: text } : {}),
-			});
+			}, 30000);
 			status = response.status;
 			answer = await response.json().catch(() => ({}));
 		} catch (error) {
