@@ -346,6 +346,21 @@ describe("daemon: prompt line, tools and the read-only guard", () => {
 		expect(posts(made)).toHaveLength(1);
 	});
 
+	test("AC-5: a home with prior turns and blank notes is not a first run on upgrade (seeded done)", async () => {
+		const seed = openStore({
+			path: join(home.dir, "jabbu.db"),
+			clock: { now: () => Date.now() },
+			timezone: "Asia/Seoul",
+			redact: (text) => text,
+		});
+		seed.ensureOrigin(ORIGIN, join(home.dir, "sessions", "e0"));
+		seed.recordInbound({ originKey: ORIGIN, platformMessageId: "m0", textRef: "오래된 대화" });
+		seed.close();
+		const made = await boot(home.config);
+		expect(made.floorsSurfaceFor(ORIGIN).onboarding).toBeUndefined();
+		expect(JSON.parse(made.store.getCursor(ONBOARDING_CURSOR) ?? "")).toMatchObject({ phase: "done" });
+	});
+
 	test("AC-5: the first-run line reaches the prompt as the dynamic line tagged onboarding", async () => {
 		const made = await boot(home.config);
 		const sessionDir = join(home.dir, "sessions", "e9");

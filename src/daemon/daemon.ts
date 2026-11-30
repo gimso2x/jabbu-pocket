@@ -72,6 +72,7 @@ import {
 } from "./daemon-context";
 import { answerDialogsFor, cwdFor, floorsSurfaceFor, hostToolsFor, peerTouched } from "./daemon-host-tools";
 import { handleIpc } from "./daemon-ipc";
+import { seedEstablishedOnboarding } from "./daemon-onboarding";
 import { DaemonOpsPanel } from "./daemon-ops-panel";
 import { escalateTurnFailures, notifyProviderLimit } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
@@ -351,6 +352,7 @@ export class Daemon {
 		store.setPeerCallPolicy(peerCallPolicyOf(config));
 		store.setAlertChannel({ discord: config.channels.discord?.alertChannelId });
 		this.#store = store;
+		seedEstablishedOnboarding(store, log);
 		// The wiki result notes; `config.wikiNotes` is read on every use, so a reload turns them on or off.
 		const wikiNotes = new WikiNotes({
 			config: () => this.#options.config.wikiNotes,

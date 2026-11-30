@@ -1,11 +1,20 @@
 import { join } from "node:path";
 import { parseChatOrigin } from "../core/origin-key";
+import type { Logger } from "../log";
 import { ONBOARDING_DENIED_TOOLS } from "../onboarding/guard";
-import { ONBOARDING_TOOL_DENIED, onboardingPromptLine, onboardingRunning, readState } from "../onboarding/state";
+import {
+	ONBOARDING_CURSOR,
+	ONBOARDING_TOOL_DENIED,
+	onboardingPromptLine,
+	onboardingRunning,
+	readState,
+	writeState,
+} from "../onboarding/state";
 import { buildOnboardingTool } from "../onboarding/tools";
 import type { HostToolDef } from "../safety/host-tools";
 import type { FloorsSurface } from "../safety/prompt";
 import type { DaemonContext } from "./daemon-context";
+import type { DaemonStore } from "./daemon-store";
 
 /** The owner notes file the daemon injects (`personaFiles.owner`); the first-run test and `finish` use this path. */
 const ownerNotesPath = (ctx: DaemonContext): string => join(ctx.options.config.homeDir, "workspace", "owner.md");
@@ -26,6 +35,20 @@ function onboardingApplies(ctx: DaemonContext, originKey: string, peerTouched: b
 /** The stored state, its unreadable case logged. */
 function stateOf(ctx: DaemonContext, store: NonNullable<DaemonContext["store"]>) {
 	return readState(store, () => ctx.log.warn("onboarding_state_unreadable", {}));
+}
+
+/**
+ * A home that already has turns in the ledger but never stored an onboarding cursor predates the flow: seed it done
+ * once, so an established bot is not greeted as a first run on upgrade. A true first run has an empty ledger at
+ * boot (the first inbound row arrives only after the daemon is up), so fresh homes still onboard. The check reuses
+ * the existing per-state aggregate (one boot-time index scan, no rows loaded): `src/store/db.ts` is already at its
+ * LOC limit, so no new Store method is added for it.
+ */
+export function seedEstablishedOnboarding(store: DaemonStore, log: Logger): void {
+	if (store.getCursor(ONBOARDING_CURSOR) !== undefined) return;
+	if (!Object.values(store.countInboundByState()).some((n) => n > 0)) return;
+	writeState(store, { phase: "done", tools: {} });
+	log.info("onboarding_seeded_done", {});
 }
 
 /** The floors surface's onboarding line for the stored state (none outside onboarding). */
