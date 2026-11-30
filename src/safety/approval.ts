@@ -7,6 +7,7 @@ import { redact } from "../redact";
 import type { CardAnswerStore } from "../store/card-answers";
 import { ownerTurnInfo, type WebOwnerTurnInfo } from "../web/notify";
 import { type AnswerLedgerContext, answerSeen, recordAnswer } from "./answer-ledger";
+import { cutCard } from "./approval-cut";
 import { deadlineNote, mirrorNote } from "./approval-notes";
 import type { ChoiceCard, ChoiceCardHandle, ChoicePending, ChoiceResult, ChoiceSource } from "./choice-types";
 import { OwnerClicks } from "./owner-clicks";
@@ -352,12 +353,14 @@ export class ApprovalBroker {
 	/**
 	 * A planned restart cut: every pending request's ledger row is expired (a later click is ignored and the next boot
 	 * leaves its card alone) and its cards say {@link RESTART_CUT_CARD_TEXT} without buttons; a card that cannot be
-	 * edited gets the line as a reply in its thread instead. The waiting tool calls stay open — the restart ends them.
-	 * Returns how many requests were withdrawn.
+	 * edited gets the line as a reply in its thread instead. Open choice dialogs are withdrawn the same way: their
+	 * rows expire, their cards say the restart line, and a later answer is no longer taken. The waiting tool calls
+	 * stay open — the restart ends them. Returns how many requests were withdrawn.
 	 */
 	async cancelForRestart(): Promise<number> {
 		const { store, log } = this.#options;
 		const now = this.#clock.now();
+		const portFor = (channel: string) => this.#port(channel);
 		const requests = [...this.#pending].filter(([, p]) => !p.isSettled());
 		for (const [approvalId, p] of requests) {
 			this.#cut.add(approvalId);
@@ -376,28 +379,22 @@ export class ApprovalBroker {
 				buttons: [],
 				buttonsNote: note,
 			};
-			for (const ref of p.cards()) {
-				try {
-					await this.#port(ref.conversationId).edit(ref, message);
-				} catch (error) {
-					log.warn("approval_cut_card_failed", {
-						channel: ref.conversationId,
-						ts: ref.messageId,
-						error: String(error),
-					});
-					try {
-						await this.#port(ref.conversationId).post(
-							{ conversationId: ref.conversationId, threadId: ref.messageId },
-							{ text: RESTART_CUT_CARD_TEXT },
-						);
-					} catch (postError) {
-						log.warn("approval_cut_notice_failed", { channel: ref.conversationId, error: String(postError) });
-					}
-				}
-			}
+			for (const ref of p.cards()) await cutCard(portFor, log, ref, message, RESTART_CUT_CARD_TEXT);
 			log.info("approval_cut", { id: approvalId });
 		}
-		return requests.length;
+		const choices = [...this.#choices].filter(([, c]) => c.isOpen());
+		const choiceMessage = { text: RESTART_CUT_CARD_TEXT, buttons: [] };
+		for (const [key, choice] of choices) {
+			try {
+				store.decideApproval(key, "expired", now);
+			} catch (error) {
+				log.warn("approval_cut_ledger_failed", { id: key, error: String(error) });
+			}
+			await cutCard(portFor, log, choice.card, choiceMessage, RESTART_CUT_CARD_TEXT);
+			this.#choices.delete(key);
+			log.info("approval_cut", { id: key });
+		}
+		return requests.length + choices.length;
 	}
 
 	/** Config reload: cards requested from now on go to the new escalation channels */
@@ -712,6 +709,7 @@ export class ApprovalBroker {
 		const pending: ChoicePending = {
 			originKey: origin.originKey,
 			buttons: card.buttons.length,
+			card: posted,
 			push: (event, source) => {
 				if (closed || ended !== undefined) return false;
 				if (event.kind === "text" && card.acceptsText?.(event.text) === false) {
