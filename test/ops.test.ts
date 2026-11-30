@@ -1011,6 +1011,8 @@ describe("alert incidents: owner-notice repeat suppression (store)", () => {
 /** Writes a backup stamp dated now, so the backup_age gate closes. */
 function writeBackupStamp(homeDir: string): void {
 	mkdirSync(join(homeDir, "backups"), { recursive: true });
+	// The stamp names a file the gate now checks exists (r31 F1): a stamp alone is no evidence.
+	writeFileSync(join(homeDir, "backups", "jabbu-x.db"), "x");
 	writeFileSync(
 		join(homeDir, "backups", STAMP_FILE),
 		`ts=${new Date().toISOString()} file=jabbu-x.db bytes=1 sha256=abc integrity=ok check=quick_check\n`,
@@ -1692,6 +1694,8 @@ describe("jabbu-pocket doctor backup bundle check", () => {
 	/** A ledger-only home: a stamp from a backup that had no bundle sources, and none since. */
 	function writeBundlessStamp(): void {
 		mkdirSync(join(dir, "backups"), { recursive: true });
+		// The stamp names a file the doctor now checks exists (r31 F1).
+		writeFileSync(join(dir, "backups", "jabbu-x.db"), "x");
 		writeFileSync(
 			join(dir, "backups", STAMP_FILE),
 			`ts=${new Date().toISOString()} file=jabbu-x.db bytes=1 sha256=abc integrity=ok check=quick_check\n`,
@@ -1716,6 +1720,19 @@ describe("jabbu-pocket doctor backup bundle check", () => {
 
 		mkdirSync(join(dir, "sessions"), { recursive: true });
 		expect(await bundleLine()).toBe("fail backup bundle: bundle=none (run jabbu-pocket backup again)");
+	});
+
+	test("a stamp whose db file was deleted fails, even with its bundle still there (r31 F1)", async () => {
+		mkdirSync(join(dir, "backups"), { recursive: true });
+		writeFileSync(join(dir, "backups", "jabbu-x.db"), "db");
+		writeFileSync(join(dir, "backups", "jabbu-bundle-x.tar.gz"), "bundle");
+		writeFileSync(
+			join(dir, "backups", STAMP_FILE),
+			`ts=${new Date().toISOString()} file=jabbu-x.db bytes=1 sha256=abc integrity=ok check=quick_check bundle=jabbu-bundle-x.tar.gz bundle_bytes=6 bundle_sha256=def\n`,
+		);
+		expect(await bundleLine()).toContain("ok backup bundle: bundle=jabbu-bundle-x.tar.gz");
+		rmSync(join(dir, "backups", "jabbu-x.db"));
+		expect(await bundleLine()).toBe("fail backup bundle: file=jabbu-x.db missing");
 	});
 
 	// before the daemon's first start there is no DB to back up.
