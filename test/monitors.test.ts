@@ -192,6 +192,21 @@ describe("monitors: claim against a disabled row", () => {
 	});
 });
 
+describe("monitors: tick after stop", () => {
+	test("a tick after stop() still claims the due slot but dispatches nothing", async () => {
+		cronMonitor("* * * * *");
+		clock.advance(MINUTE);
+		scheduler.stop();
+		const summary = await scheduler.tick();
+		// The claim is kept (the event stays admitted for the next boot, as the verbatim-command test pins);
+		// what must not happen is a dispatch whose turn never runs.
+		expect(summary.claimed).toBe(1);
+		expect(summary.dispatched).toBe(0);
+		expect(stages()).toEqual(["admitted"]);
+		expect(prompts()).toHaveLength(0);
+	});
+});
+
 describe("monitors: exactly once", () => {
 	test("a slot claimed twice, or replayed from a rewound cursor, produces one event and one prompt", async () => {
 		const monitor = cronMonitor("* * * * *");

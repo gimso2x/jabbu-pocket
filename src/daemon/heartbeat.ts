@@ -28,6 +28,8 @@ export interface SweepHeartbeat {
 /** What one beat records besides the loop delay. */
 export interface BeatState {
 	discord?: { state: "up" | "down"; since: number } | undefined;
+	/** Drop time of a detached Discord adapter; the beat records `discord=down` since then instead of omitting the field. */
+	detachedSince?: number | undefined;
 	draining: boolean;
 }
 
@@ -77,10 +79,10 @@ export class SweepHeartbeatWriter {
 	beat(now: number, state: BeatState = { draining: false }): number {
 		const loopMs = Math.round(this.#histogram.max / 1e6);
 		this.#histogram.reset();
+		const discord =
+			state.discord ?? (state.detachedSince === undefined ? undefined : { state: "down", since: state.detachedSince });
 		const connections =
-			state.discord === undefined
-				? ""
-				: ` discord=${state.discord.state} discord_since=${new Date(state.discord.since).toISOString()}`;
+			discord === undefined ? "" : ` discord=${discord.state} discord_since=${new Date(discord.since).toISOString()}`;
 		writeHeartbeatAtomic(
 			join(this.#homeDir, SWEEP_HEARTBEAT_FILE),
 			`ts=${new Date(now).toISOString()} loop_ms=${loopMs}${connections} draining=${state.draining ? 1 : 0}\n`,

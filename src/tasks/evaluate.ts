@@ -12,7 +12,7 @@ import {
 import { docsDirOf } from "./docs";
 import type { TaskHostOps } from "./host";
 import type { TaskChecks, TaskLedger, TaskRow } from "./ledger";
-import { CHECK_TIMEOUT_MS, runSignal, type SignalCheck } from "./signals";
+import { CHECK_JOB_TIMEOUT_MS, CHECK_TIMEOUT_MS, JOB_TIMEOUT_DETAIL, runSignal, type SignalCheck } from "./signals";
 
 export type TaskEvaluation = { ok: true; judgement: TaskJudgement } | { ok: false; error: string };
 
@@ -57,8 +57,9 @@ export async function runWorktreeChecks(
 	requests: readonly TaskCheckRequest[],
 	signal?: AbortSignal,
 ): Promise<TaskChecksRun> {
+	const startedAt = Date.now();
 	const head = await ops.headOf(worktree);
-	if (!head.clean) return { deferred: UNCOMMITTED };
+	if (!head.clean) return { deferred: UNCOMMITTED, head: head.sha };
 	const known = resultsAt(head.sha);
 	const io = {
 		runCheck: (argv: string[]) =>
@@ -74,6 +75,8 @@ export async function runWorktreeChecks(
 	// One at a time: two test suites racing in one worktree would judge each other.
 	for (const request of requests) {
 		let result = known.get(request.signal);
+		if (result === undefined && Date.now() - startedAt >= CHECK_JOB_TIMEOUT_MS)
+			result = { signal: request.signal, ok: false, detail: JOB_TIMEOUT_DETAIL, inconclusive: true };
 		if (result === undefined) {
 			signal?.throwIfAborted();
 			result = await runSignal(request.signal, io);
@@ -97,7 +100,7 @@ export async function runWorktreeChecks(
 	const after = ran.length === 0 ? head : await ops.headOf(worktree);
 	if (after.sha !== head.sha || !after.clean) {
 		for (const text of ran) known.delete(text);
-		return { deferred: CHECK_CHANGED_WORKTREE };
+		return { deferred: CHECK_CHANGED_WORKTREE, head: head.sha };
 	}
 	return { head: head.sha, results };
 }

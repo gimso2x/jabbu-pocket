@@ -5,10 +5,14 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync 
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { checkCoreDumpLimit } from "../src/daemon/core-dump";
-import { checkDiscord, checkInjectedFiles, runDoctor } from "../src/daemon/doctor";
+import { checkBackupBundle, checkDiscord, checkInjectedFiles, runDoctor } from "../src/daemon/doctor";
+import { checkDiscordGateway, checkSweepHeartbeat } from "../src/daemon/doctor-checks";
 import { countOmpModels, listOmpModels, readJudgeRole } from "../src/daemon/doctor-omp";
 import { checkConfigRepos } from "../src/daemon/doctor-repos";
+import { SWEEP_HEARTBEAT_FILE } from "../src/daemon/heartbeat";
 import { readVersion } from "../src/daemon/tools";
+import { STAMP_FILE } from "../src/ops/backup";
+import { SWEEP_STALLED_MS } from "../src/ops/gates";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { runBounded } from "./helpers/bounded-child";
 import { OFFLINE_DOCTOR } from "./helpers/doctor-network";
@@ -323,6 +327,44 @@ describe("doctor: discord", () => {
 		await checkDiscord({ ...home.config, channels: {} }, report, fakeFetch(healthy));
 		expect(lines).toEqual([]);
 		expect(seen).toHaveLength(0);
+	});
+
+	/** A heartbeat stamp as the daemon writes it, with the given Discord field and age. */
+	function writeHeartbeat(discord: string | undefined, ageMs: number, now: number): void {
+		const ts = new Date(now - ageMs).toISOString();
+		const field = discord === undefined ? "" : ` discord=${discord} discord_since=${ts}`;
+		writeFileSync(join(home.dir, SWEEP_HEARTBEAT_FILE), `ts=${ts} loop_ms=1${field} draining=0\n`);
+	}
+
+	test("a fresh stamp with discord=down fails the gateway line: REST passes a 4014, doctor must not (r28 F1)", () => {
+		const now = Date.parse("2026-11-30T02:00:00.000Z");
+		writeHeartbeat("down", 1_000, now);
+		checkDiscordGateway(home.dir, home.config, report, now);
+		expect(lines).toHaveLength(1);
+		expect(lines[0]?.startsWith("fail discord gateway: detached since=2026-11-30T01:59:59.000Z")).toBe(true);
+	});
+
+	test("a fresh stamp with discord=up is one ok gateway line", () => {
+		const now = Date.parse("2026-11-30T02:00:00.000Z");
+		writeHeartbeat("up", 1_000, now);
+		checkDiscordGateway(home.dir, home.config, report, now);
+		expect(lines).toEqual(["ok discord gateway: connected since=2026-11-30T01:59:59.000Z"]);
+	});
+
+	test("a stale stamp says nothing: the daemon is not running, so there is no live gateway to judge", () => {
+		const now = Date.parse("2026-11-30T02:00:00.000Z");
+		writeHeartbeat("down", 10 * 60_000, now);
+		checkDiscordGateway(home.dir, home.config, report, now);
+		expect(lines).toEqual([]);
+	});
+
+	test("no stamp, no discord field, or Discord off: no gateway line", () => {
+		const now = Date.parse("2026-11-30T02:00:00.000Z");
+		checkDiscordGateway(home.dir, home.config, report, now);
+		writeHeartbeat(undefined, 1_000, now);
+		checkDiscordGateway(home.dir, home.config, report, now);
+		checkDiscordGateway(home.dir, { ...home.config, channels: {} }, report, now);
+		expect(lines).toEqual([]);
 	});
 
 	test("a missing token file names the path and what to put there", async () => {
@@ -836,4 +878,178 @@ describe("doctor: records backup", () => {
 		writeRecordsRepo(plain);
 		expect((await doctorRecords()).records).toEqual([]);
 	});
+});
+
+describe("doctor: backup bundle future stamp (r30 F2)", () => {
+	const BUNDLE = "jabbu-bundle-20261130-000000.tar.gz";
+
+	/** A stamp naming an existing bundle, dated `ts`. */
+	function writeStamp(ts: Date): void {
+		mkdirSync(join(home.dir, "backups"), { recursive: true });
+		writeFileSync(join(home.dir, "backups", STAMP_FILE), `ts=${ts.toISOString()} bundle=${BUNDLE}\n`);
+		writeFileSync(join(home.dir, "backups", BUNDLE), "");
+	}
+
+	function bundleLines(): string[] {
+		const out: string[] = [];
+		checkBackupBundle(
+			home.dir,
+			(ok, name, detail) => out.push(`${ok ? "ok" : "fail"} ${name}: ${detail}`),
+			(name, detail) => out.push(`warn ${name}: ${detail}`),
+		);
+		return out;
+	}
+
+	test("a stamp 2h in the future fails ts_in_future, matching the backup_age gate", () => {
+		writeStamp(new Date(Date.now() + 2 * 60 * 60_000));
+		expect(bundleLines()).toEqual([`fail backup bundle: bundle=${BUNDLE} ts_in_future hours=-2.0`]);
+	});
+
+	test("a stamp just past the 1h future tolerance fails; inside it stays ok", () => {
+		writeStamp(new Date(Date.now() + 61 * 60_000));
+		expect(bundleLines()[0]).toContain("fail backup bundle: ");
+		expect(bundleLines()[0]).toContain("ts_in_future");
+		writeStamp(new Date(Date.now() + 59 * 60_000));
+		expect(bundleLines()).toEqual([`ok backup bundle: bundle=${BUNDLE} hours=-1.0`]);
+	});
+
+	test("a fresh stamp is still ok", () => {
+		writeStamp(new Date(Date.now() - 60_000));
+		expect(bundleLines()[0]).toStartWith(`ok backup bundle: bundle=${BUNDLE} hours=0.0`);
+	});
+});
+describe("doctor: sweep heartbeat (r30 F1)", () => {
+	/** A heartbeat stamp dated `ts`, as the daemon's `#beat` writes it. */
+	function writeHeartbeat(ts: Date): void {
+		writeFileSync(join(home.dir, SWEEP_HEARTBEAT_FILE), `ts=${ts.toISOString()} loop_ms=3 draining=0\n`);
+	}
+
+	/** Marks the home as one the daemon has run in (the file's presence is all the check reads). */
+	function seedLedger(): void {
+		writeFileSync(join(home.dir, "jabbu.db"), "");
+	}
+
+	function sweepLines(now: number): string[] {
+		const out: string[] = [];
+		checkSweepHeartbeat(home.dir, (name, detail) => out.push(`warn ${name}: ${detail}`), now);
+		return out;
+	}
+
+	test("a fresh install (no jabbu.db, no stamp) is silent", () => {
+		expect(sweepLines(Date.now())).toEqual([]);
+	});
+
+	test("a home the daemon ran in but with no stamp warns stamp=missing", () => {
+		seedLedger();
+		expect(sweepLines(Date.now())).toEqual([
+			"warn sweep stalled: stamp=missing (jabbu.db exists but no sweep heartbeat: the daemon may be wedged or dead)",
+		]);
+	});
+
+	test("a fresh stamp is silent; a stamp at the stall bound is silent, past it warns", () => {
+		seedLedger();
+		const now = Date.now();
+		writeHeartbeat(new Date(now - 1_000));
+		expect(sweepLines(now)).toEqual([]);
+		writeHeartbeat(new Date(now - SWEEP_STALLED_MS));
+		expect(sweepLines(now)).toEqual([]);
+		writeHeartbeat(new Date(now - SWEEP_STALLED_MS - 1_000));
+		expect(sweepLines(now)).toEqual([
+			"warn sweep stalled: seconds=46 (last sweep 46s ago: the daemon may be wedged or dead)",
+		]);
+	});
+
+	test("a future-dated stamp warns ts_in_future", () => {
+		seedLedger();
+		const now = Date.now();
+		writeHeartbeat(new Date(now + 2 * 60 * 60_000));
+		expect(sweepLines(now)).toEqual([
+			"warn sweep stalled: ts_in_future seconds=-7200 (the heartbeat stamp is dated in the future)",
+		]);
+	});
+
+	test("runDoctor surfaces the stall warn line without changing the exit code", async () => {
+		const clean: string[] = [];
+		const before = await runDoctor(home.dir, (line) => clean.push(line), undefined, OFFLINE_DOCTOR);
+		expect(clean.filter((line) => line.startsWith("warn sweep stalled:"))).toEqual([]);
+		seedLedger();
+		writeHeartbeat(new Date(Date.now() - 120_000));
+		const out: string[] = [];
+		const code = await runDoctor(home.dir, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
+		expect(code).toBe(before);
+		expect(out.some((line) => line.startsWith("warn sweep stalled: seconds="))).toBe(true);
+	});
+});
+
+describe("doctor: git spawn timeout (r30 F3)", () => {
+	const repos: string[] = [];
+	afterEach(() => {
+		for (const dir of repos.splice(0)) rmSync(dir, { recursive: true, force: true });
+	});
+
+	/**
+	 * A `git` that answers instantly except for the two doctor probes, where it sleeps: `remote` (records backup)
+	 * and `rev-parse --absolute-git-dir` (code rollback journal). `rev-parse --verify -q HEAD` (requireGitRepo)
+	 * answers at once, so the records check reaches its own probe.
+	 */
+	function fakeGitBin(): string {
+		const bin = join(home.dir, "fakebin");
+		mkdirSync(bin);
+		writeFileSync(
+			join(bin, "git"),
+			[
+				"#!/bin/sh",
+				'if [ "$3" = "remote" ]; then exec sleep 30; fi',
+				'if [ "$3" = "rev-parse" ] && [ "$4" = "--absolute-git-dir" ]; then exec sleep 30; fi',
+				"exit 0",
+				"",
+			].join("\n"),
+		);
+		chmodSync(join(bin, "git"), 0o755);
+		return bin;
+	}
+
+	/** Runs `code` in a child bun whose PATH starts at the fake git; the outer timeout bounds a missing fix. */
+	function runWithFakeGit(bin: string, code: string): { exitCode: number | null; out: string } {
+		const run = Bun.spawnSync(["env", `PATH=${bin}:${process.env.PATH ?? ""}`, process.execPath, "-e", code], {
+			stdout: "pipe",
+			stderr: "pipe",
+			timeout: 15_000,
+		});
+		return { exitCode: run.exitCode, out: run.stdout.toString() };
+	}
+
+	test("a wedged `git remote` does not hang the records check", async () => {
+		const repo = makeRepo(repos);
+		const { exitCode, out } = runWithFakeGit(
+			fakeGitBin(),
+			[
+				`const { checkRecordsBackup } = await import(${JSON.stringify(join(import.meta.dir, "..", "src", "daemon", "doctor-checks.ts"))});`,
+				"const t0 = Date.now();",
+				`checkRecordsBackup({ configPath: ${JSON.stringify(home.config.configPath)}, recordsRepo: ${JSON.stringify(repo)} }, ${JSON.stringify(home.dir)}, (name, detail) => console.log("warn " + name + ": " + detail), 300);`,
+				'console.log("quiet ms=" + (Date.now() - t0));',
+			].join("\n"),
+		);
+		expect(exitCode).toBe(0);
+		expect(out).toContain("quiet");
+		expect(out).not.toContain("warn records:");
+		expect(Number(out.match(/quiet ms=(\d+)/)?.[1])).toBeLessThan(5_000);
+	}, 30_000);
+
+	test("a wedged `git rev-parse` warns code rollback instead of hanging", async () => {
+		const repo = makeRepo(repos);
+		const { exitCode, out } = runWithFakeGit(
+			fakeGitBin(),
+			[
+				`const { checkCodeRollbackJournal } = await import(${JSON.stringify(join(import.meta.dir, "..", "src", "daemon", "doctor-checks.ts"))});`,
+				"const t0 = Date.now();",
+				`checkCodeRollbackJournal(${JSON.stringify(repo)}, (name, detail) => console.log("warn " + name + ": " + detail), 300);`,
+				'console.log("done ms=" + (Date.now() - t0));',
+			].join("\n"),
+		);
+		expect(exitCode).toBe(0);
+		expect(out).toContain("warn code rollback: ");
+		expect(out).toContain("timed out");
+		expect(Number(out.match(/done ms=(\d+)/)?.[1])).toBeLessThan(5_000);
+	}, 30_000);
 });
