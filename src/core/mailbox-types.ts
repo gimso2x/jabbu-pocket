@@ -189,8 +189,8 @@ export interface MailboxDeps {
 	idleStopMs?: number;
 	/** Consecutive failed turns that fire `onEscalate` (default 3); 0 disables escalation. */
 	escalateAfter?: number;
-	/** Owner escalation of a stalled turn: at most once per turn (`opRef`). */
-	onStallEscalate?: (info: StallEscalation) => void;
+	/** Owner escalation of a stalled turn: at most once per turn (`opRef`), re-armed when the notice was not delivered. */
+	onStallEscalate?: (info: StallEscalation) => boolean | Promise<boolean> | undefined;
 	/** Status text switches to stalled on first stall and back after `STALL_RELEASE_MS` without another stall. */
 	onStall?: (info: { originKey: string; threadRef: string; stalled: boolean; silentMs: number }) => void;
 	/**
@@ -519,6 +519,8 @@ export interface MailboxState {
 	originKey: string;
 	driverRunning: boolean;
 	busy: boolean;
+	/** Pid of the live omp child; absent when no child runs or it exposes none. */
+	ompPid?: number;
 	/** Thread of the running turn's lead message; absent when no turn runs. */
 	threadRef?: string;
 }

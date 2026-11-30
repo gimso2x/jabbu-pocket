@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { killTree } from "../core/terminate-tree";
 import { buildChildEnv } from "./env";
 
 /**
@@ -29,8 +30,15 @@ export interface OmpRuntimeProblem {
 const VERSION_TIMEOUT_MS = 15_000;
 const VERSION_LINE = /^omp\/(\d+\.\d+\.\d+\S*)/;
 
-/** Versions already read, by executable identity (realpath, mtime, size, mode): unchanged executables run `--version` once per process. */
+/** Versions and failures already read, by executable identity (realpath, mtime, size, mode): unchanged executables run `--version` once per process, and a remembered failure keeps the gate reporting it without re-spawning. */
 const knownVersions = new Map<string, string>();
+const knownProblems = new Map<string, OmpRuntimeProblem>();
+
+/** Remember a failure verdict under this identity and return it. */
+function rememberProblem(key: string, failure: OmpRuntimeProblem): OmpRuntimeProblem {
+	knownProblems.set(key, failure);
+	return failure;
+}
 
 function errProblem(executable: string, error: unknown, verb: string): OmpRuntimeProblem {
 	const reason = error instanceof Error && "code" in error ? String(error.code) : String(error);
@@ -48,13 +56,7 @@ function identity(executable: string): string | OmpRuntimeProblem {
 	}
 }
 
-function killGroup(pid: number): void {
-	try {
-		process.kill(-pid, "SIGKILL");
-	} catch {
-		/* ESRCH: the group is already gone */
-	}
-}
+const killGroup = (pid: number): void => killTree(pid, "SIGKILL");
 
 const timeoutProblem = (executable: string, timeoutMs: number): OmpRuntimeProblem =>
 	problem(executable, "error=timeout", `\`${executable} --version\` did not finish within ${timeoutMs / 1000}s`);
@@ -80,7 +82,7 @@ function verdict(
 	}
 	const shown = (run.stdout.trim() || run.stderr.trim()).split("\n")[0]?.slice(0, 200) ?? "";
 	const msg = `\`${executable} --version\` did not print omp/<version> (exit ${run.exitCode ?? "killed"}: ${shown || "no output"})`;
-	return problem(executable, `version=unrecognized exit=${run.exitCode ?? "killed"}`, msg);
+	return rememberProblem(key, problem(executable, `version=unrecognized exit=${run.exitCode ?? "killed"}`, msg));
 }
 
 /**
@@ -95,9 +97,10 @@ export async function checkOmpRuntime(
 	const key = identity(executable);
 	if (typeof key !== "string") return key;
 	if (knownVersions.has(key)) return undefined;
+	if (knownProblems.has(key)) return knownProblems.get(key);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
-		// Own process group: on timeout the whole group is killed, because a launcher's grandchild holding stdout open
+		// Own process group: on timeout the whole tree is killed, because a launcher's grandchild holding stdout open
 		// would keep the read waiting past the limit.
 		const child = Bun.spawn([executable, "--version"], {
 			env,
@@ -114,7 +117,7 @@ export async function checkOmpRuntime(
 		if (result === "timeout") {
 			killGroup(child.pid);
 			await child.exited;
-			return timeoutProblem(executable, timeoutMs);
+			return rememberProblem(key, timeoutProblem(executable, timeoutMs));
 		}
 		const [stdout, stderr, exitCode] = result;
 		return verdict(executable, key, { exitCode, stdout, stderr });
@@ -135,13 +138,14 @@ export function checkOmpRuntimeSync(
 	const key = identity(executable);
 	if (typeof key !== "string") return key;
 	if (knownVersions.has(key)) return undefined;
+	if (knownProblems.has(key)) return knownProblems.get(key);
 	// Output goes to a file, not a pipe: a grandchild holding a pipe open would keep the call waiting past the limit.
 	let [dir, outFd, errFd]: [string?, number?, number?] = [];
 	try {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-omp-version-"));
 		outFd = openSync(join(dir, "out"), "w");
 		errFd = openSync(join(dir, "err"), "w");
-		// Own process group and SIGKILL (a launcher may ignore SIGTERM): the whole group dies with the timeout.
+		// Own process group and SIGKILL (a launcher may ignore SIGTERM): the whole tree dies with the timeout.
 		const run = Bun.spawnSync([executable, "--version"], {
 			env,
 			stdin: "ignore",
@@ -153,7 +157,7 @@ export function checkOmpRuntimeSync(
 		});
 		if (run.exitedDueToTimeout) {
 			killGroup(run.pid);
-			return timeoutProblem(executable, timeoutMs);
+			return rememberProblem(key, timeoutProblem(executable, timeoutMs));
 		}
 		return verdict(executable, key, {
 			exitCode: run.exitCode,

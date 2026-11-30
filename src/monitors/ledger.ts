@@ -179,36 +179,36 @@ CREATE TABLE IF NOT EXISTS monitor_incidents (
 );
 `;
 
+/** Columns added after the first `monitors` schema, as `[name, ddl]`; rows that predate them read null. Rows that
+ * predate edge triggering start with no observation (null); monitors that predate verbatim delivery keep running turns. */
+const LATER_MONITOR_COLUMNS: Array<readonly [string, string]> = [
+	["last_script_state", "TEXT CHECK (last_script_state IN ('met','unmet'))"],
+	["last_output_hash", "TEXT"],
+	["channel", "TEXT"],
+	["copy_channel", "TEXT"],
+	["model", "TEXT"],
+	["thinking", "TEXT"],
+	["deliver", "TEXT NOT NULL DEFAULT 'turn' CHECK (deliver IN ('turn','verbatim'))"],
+	["procedure_files", "TEXT"],
+	["last_check_error", "TEXT"],
+	["last_check_error_at", "INTEGER"],
+	["check_error_streak", "INTEGER NOT NULL DEFAULT 0"],
+];
+
 /** Creates the monitor tables in a database that may predate them (every statement is idempotent, so opening an old
  * ledger only adds what is missing and never touches its rows). */
 export function migrateMonitorSchema(db: Database): void {
 	db.run(MONITOR_SCHEMA);
-	const columns = db.query("PRAGMA table_info(monitors)").all() as Array<{ name: string }>;
-	// Rows that predate edge triggering start with no observation (null).
-	if (!columns.some((column) => column.name === "last_script_state")) {
-		db.run("ALTER TABLE monitors ADD COLUMN last_script_state TEXT CHECK (last_script_state IN ('met','unmet'))");
-	}
-	if (!columns.some((column) => column.name === "last_output_hash"))
-		db.run("ALTER TABLE monitors ADD COLUMN last_output_hash TEXT");
-	if (!columns.some((column) => column.name === "channel")) db.run("ALTER TABLE monitors ADD COLUMN channel TEXT");
-	if (!columns.some((column) => column.name === "copy_channel"))
-		db.run("ALTER TABLE monitors ADD COLUMN copy_channel TEXT");
-	if (!columns.some((column) => column.name === "model")) db.run("ALTER TABLE monitors ADD COLUMN model TEXT");
-	if (!columns.some((column) => column.name === "thinking")) db.run("ALTER TABLE monitors ADD COLUMN thinking TEXT");
-	// Monitors that predate verbatim delivery keep running turns.
-	if (!columns.some((column) => column.name === "deliver")) {
-		db.run(
-			"ALTER TABLE monitors ADD COLUMN deliver TEXT NOT NULL DEFAULT 'turn' CHECK (deliver IN ('turn','verbatim'))",
-		);
-	}
-	if (!columns.some((column) => column.name === "procedure_files"))
-		db.run("ALTER TABLE monitors ADD COLUMN procedure_files TEXT");
-	if (!columns.some((column) => column.name === "last_check_error"))
-		db.run("ALTER TABLE monitors ADD COLUMN last_check_error TEXT");
-	if (!columns.some((column) => column.name === "last_check_error_at"))
-		db.run("ALTER TABLE monitors ADD COLUMN last_check_error_at INTEGER");
-	if (!columns.some((column) => column.name === "check_error_streak"))
-		db.run("ALTER TABLE monitors ADD COLUMN check_error_streak INTEGER NOT NULL DEFAULT 0");
+	// BEGIN IMMEDIATE, then re-read the columns inside it: two openers on an unmigrated ledger used to read the columns
+	// and then race their ADD COLUMNs, and the loser threw `duplicate column name`. The second opener now waits on the
+	// write lock (busy_timeout is set first by `openMonitorLedger` / `Store`) and re-reads, so the adds are its no-op.
+	db.transaction(() => {
+		const columns = db.query("PRAGMA table_info(monitors)").all() as Array<{ name: string }>;
+		for (const [column, ddl] of LATER_MONITOR_COLUMNS) {
+			if (!columns.some((existing) => existing.name === column))
+				db.run(`ALTER TABLE monitors ADD COLUMN ${column} ${ddl}`);
+		}
+	}).immediate();
 }
 
 export interface MonitorSql {

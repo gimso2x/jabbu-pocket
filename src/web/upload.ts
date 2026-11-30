@@ -25,7 +25,7 @@ export interface UploadedWebFile {
 
 export type WebUploadOutcome =
 	| { ok: true; path: string; files: UploadedWebFile[] }
-	| { ok: false; status: 400 | 403 | 408 | 413 | 429; error: string };
+	| { ok: false; status: 400 | 403 | 408 | 413 | 429 | 500 | 507; error: string };
 
 /** Directory holding inbound attachments uploaded via `/api/web/upload`. */
 export function webUploadRoot(homeDir: string): string {
@@ -275,7 +275,10 @@ async function saveWebUploadInner(
 		if (error instanceof UploadRefusedError) {
 			return { ok: false, status: error.status, error: error.code };
 		}
-		return { ok: false, status: 400, error: "upload_failed" };
+		// A server-side fault (disk full, read-only root, reset body) is not the client's bad request: the
+		// error code stays `upload_failed` but the status says 5xx (507 while out of space).
+		const code = (error as NodeJS.ErrnoException | undefined)?.code;
+		return { ok: false, status: code === "ENOSPC" ? 507 : 500, error: "upload_failed" };
 	}
 }
 

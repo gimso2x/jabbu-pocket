@@ -25,6 +25,8 @@ export interface FakePr {
 	headSha: string;
 	/** The head repository owner's login as `pr list` reports it; defaults to the served slug's owner. */
 	owner?: string;
+	/** Whether the PR is a draft; defaults to false. */
+	draft?: boolean;
 	mergeCommit?: string;
 }
 
@@ -157,6 +159,8 @@ export class FakeGh {
 					// A foreign owner's head lives in their fork, not in the bare repository: its oid is the planted one.
 					headRefOid: pr.owner === undefined ? (this.#tip(pr.head) ?? pr.headSha) : pr.headSha,
 					headRepositoryOwner: { login: pr.owner ?? this.#options.slug.split("/")[0] },
+					baseRefName: pr.base,
+					isDraft: pr.draft ?? false,
 				})),
 			),
 		);
