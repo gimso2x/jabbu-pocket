@@ -375,6 +375,34 @@ describe("runSkillReview", () => {
 		expect(d.notices.at(-1)).toContain("release-checklist");
 	});
 
+	test("a throwing savePending ends the review with a failure note instead of silence", async () => {
+		const d = deps("approved");
+		d.savePending = () => {
+			throw new Error("ENOSPC");
+		};
+		const captured: string[] = [];
+		d.log = createLogger({ sink: (line) => captured.push(line), clock: { now: () => 1_700_000_000_000 }, redact });
+		expect(await runSkillReview(d, { sessionDir: join(dir, "review"), announceEmpty: true })).toEqual({
+			proposals: 1,
+			installed: 0,
+		});
+		expect(d.notices).toHaveLength(1);
+		expect(d.notices[0]).toContain("저장하지 못했어요");
+		expect(captured.some((line) => line.includes("event=skill_pending_failed"))).toBe(true);
+	});
+
+	test("a throwing savePending without announceEmpty still logs instead of throwing", async () => {
+		const d = deps("approved");
+		d.savePending = () => {
+			throw new Error("ENOSPC");
+		};
+		const captured: string[] = [];
+		d.log = createLogger({ sink: (line) => captured.push(line), clock: { now: () => 1_700_000_000_000 }, redact });
+		expect(await runSkillReview(d, { sessionDir: join(dir, "review") })).toEqual({ proposals: 1, installed: 0 });
+		expect(d.notices).toEqual([]);
+		expect(captured.some((line) => line.includes("event=skill_pending_failed"))).toBe(true);
+	});
+
 	test("NO_PROPOSAL and failed reviews install nothing", async () => {
 		const none = deps("approved", "NO_PROPOSAL");
 		expect(await runSkillReview(none, { sessionDir: join(dir, "review") })).toEqual({ proposals: 0, installed: 0 });
