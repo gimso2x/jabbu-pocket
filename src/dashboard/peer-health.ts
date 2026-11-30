@@ -4,11 +4,10 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { readSweepHeartbeat } from "../daemon/heartbeat";
 import { holderAlive } from "../daemon/lock";
-import type { Gate, GateState, GatesOptions } from "../ops/gates";
+import { type Gate, type GateState, type GatesOptions, SWEEP_STALLED_MS } from "../ops/gates";
 import { redact } from "../redact";
 import type { PeerInstall } from "./peers";
 
-const HEARTBEAT_ALIVE_MS = 5 * 60_000;
 const TURN_WINDOW_MS = 24 * 3_600_000;
 const ERROR_CHARS = 160;
 const ACCOUNT_CHARS = 40;
@@ -96,8 +95,11 @@ export function readPeerHealth(peers: readonly PeerInstall[], now: number): Peer
 	const since = now - TURN_WINDOW_MS;
 	return peers.map((peer) => {
 		const beat = readSweepHeartbeat(peer.home);
-		const heartbeatAgeMs = beat === undefined ? undefined : Math.max(0, now - beat.ts.getTime());
-		const running = lockAlive(peer.home) || (heartbeatAgeMs !== undefined && heartbeatAgeMs <= HEARTBEAT_ALIVE_MS);
+		// The raw age, unclamped: a future-dated stamp reads negative, and a negative age is not alive.
+		const heartbeatAgeMs = beat === undefined ? undefined : now - beat.ts.getTime();
+		const running =
+			lockAlive(peer.home) ||
+			(heartbeatAgeMs !== undefined && heartbeatAgeMs >= 0 && heartbeatAgeMs <= SWEEP_STALLED_MS);
 		const agyAccount = readAgyAccount(peer.home, now);
 		const dbPath = join(peer.home, "jabbu.db");
 		let turns24h: PeerHealthInfo["turns24h"];
