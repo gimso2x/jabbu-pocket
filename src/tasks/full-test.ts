@@ -23,7 +23,7 @@ const BUN_TEST_VALUE_OPTIONS = new Set([
 
 /**
  * Whether `argv` is a whole-suite run: `bun run test`, or `bun test` with no file argument (options and their values
- * do not count; a directory argument such as `test/` still selects everything).
+ * do not count; a directory argument such as `test`, `./test` or `test/` still selects everything).
  */
 export function isFullTestArgv(argv: readonly string[]): boolean {
 	if (argv[0] !== "bun") return false;
@@ -36,7 +36,7 @@ export function isFullTestArgv(argv: readonly string[]): boolean {
 			if (BUN_TEST_VALUE_OPTIONS.has(arg)) i++;
 			continue;
 		}
-		if (!/^\.{0,2}\/?$|\/$/.test(arg)) return false;
+		if (!/^\.{0,2}\/?$|\/$|^(?:\.\/)?test$/.test(arg)) return false;
 	}
 	return true;
 }
