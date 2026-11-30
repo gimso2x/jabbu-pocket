@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../src/config-validate";
 import { openPrLanding, pollPrLanding } from "../src/lanes/pr-land";
 import { PR_LAND_POLL_MS, type PrLandDeps, type PrLandInput } from "../src/lanes/pr-land-steps";
-import type { LanePrLand } from "../src/lanes/pr-land-types";
+import type { LanePrLand, PrStep } from "../src/lanes/pr-land-types";
 import type { LaneRow } from "../src/lanes/status";
 import { checkLeaks } from "../src/release/leak-check";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
@@ -1099,6 +1099,124 @@ describe("r25 F5 mergePr viewPr guard (stubbed deps)", () => {
 		const second = await pollPrLanding({ ...input, prLand: { ...prLand, step: "ci-green" } }, deps);
 		expect(second).toMatchObject({ kind: "landed" });
 		expect(merges).toBe(1);
+	});
+});
+
+describe("r33 F3 merged PR with a foreign head (stubbed deps)", () => {
+	const sha = "a".repeat(40);
+	const foreign = "b".repeat(40);
+	const merged = "c".repeat(40);
+
+	/** Stubbed landing deps: `gh pr view` reads MERGED on `head` (default: a foreign head), `git cherry` answers `cherry`. */
+	function stub(
+		cherry: string,
+		head = foreign,
+	): { deps: PrLandDeps; gitCalls: string[][]; seen: { views: number; merges: number } } {
+		const gitCalls: string[][] = [];
+		const seen = { views: 0, merges: 0 };
+		const deps: PrLandDeps = {
+			git: async (argv) => {
+				gitCalls.push(argv);
+				if (argv.includes("merge-base")) return { code: 1, stdout: "", stderr: "" };
+				if (argv.includes("cherry")) return { code: 0, stdout: cherry, stderr: "" };
+				return { code: 0, stdout: "", stderr: "" };
+			},
+			tools: {
+				git: async () => ({ code: 0, stdout: "", stderr: "" }),
+				gh: async (argv) => {
+					if (argv[0] === "pr" && argv[1] === "view") {
+						seen.views += 1;
+						return {
+							code: 0,
+							stdout: JSON.stringify({
+								state: "MERGED",
+								headRefOid: head,
+								mergeCommit: { oid: merged },
+								title: "t",
+								body: "b",
+							}),
+							stderr: "",
+						};
+					}
+					if (argv[0] === "pr" && argv[1] === "merge") {
+						seen.merges += 1;
+						return { code: 0, stdout: "", stderr: "" };
+					}
+					return { code: 1, stdout: "", stderr: `unexpected gh ${argv.join(" ")}` };
+				},
+			},
+			signal: new AbortController().signal,
+			checkLeaks: async () => ({ ok: true }),
+			gitleaks: undefined,
+			removeWorktree: async () => {},
+			now: () => 10,
+			save: () => {},
+		};
+		return { deps, gitCalls, seen };
+	}
+
+	function input(dir: string, step: PrStep): PrLandInput {
+		return {
+			repo: dir,
+			worktree: join(dir, "none"),
+			branch: "lane/x",
+			baseBranch: "main",
+			sha,
+			checksHead: sha,
+			title: "t",
+			summary: "s",
+			config: { mode: "pr" },
+			denylistFile: join(dir, "denylist.txt"),
+			frozen: false,
+			prLand: {
+				branch: "lane/x",
+				number: 1,
+				slug: SLUG,
+				pushedSha: sha,
+				pushedAt: 0,
+				step,
+			},
+		};
+	}
+
+	test("watchCi: a PR merged on a foreign head whose judged commit never reached the base holds, without merging", async () => {
+		const dir = tempDir("jabbu-pr-land-r33f3-");
+		const { deps, seen } = stub(`+ ${sha}\n`);
+		const outcome = await pollPrLanding(input(dir, "pr-created"), deps);
+		expect(outcome).toMatchObject({
+			kind: "held",
+			reason: "보류: PR이 다른 커밋으로 머지됨 — 검사한 커밋이 아닙니다.",
+		});
+		expect(seen).toMatchObject({ views: 1, merges: 0 });
+	});
+
+	test("watchCi: a PR merged on a foreign head whose judged commit is in the base by equal patch still lands", async () => {
+		const dir = tempDir("jabbu-pr-land-r33f3-");
+		const { deps, seen } = stub(`- ${sha}\n`);
+		const outcome = await pollPrLanding(input(dir, "pr-created"), deps);
+		expect(outcome).toMatchObject({ kind: "landed", mergedSha: merged });
+		expect(seen).toMatchObject({ views: 1, merges: 0 });
+	});
+
+	test("mergePr: a PR merged on a foreign head whose judged commit never reached the base holds, without merging", async () => {
+		const dir = tempDir("jabbu-pr-land-r33f3-");
+		const { deps, seen } = stub(`+ ${sha}\n`);
+		const outcome = await pollPrLanding(input(dir, "ci-green"), deps);
+		expect(outcome).toMatchObject({
+			kind: "held",
+			reason: "보류: PR이 다른 커밋으로 머지됨 — 검사한 커밋이 아닙니다.",
+		});
+		expect(seen).toMatchObject({ views: 1, merges: 0 });
+	});
+
+	test("a PR merged on the judged head lands without a cherry check", async () => {
+		const dir = tempDir("jabbu-pr-land-r33f3-");
+		const { deps, gitCalls, seen } = stub(`+ ${sha}\n`, sha);
+		const outcome = await pollPrLanding(input(dir, "pr-created"), deps);
+		expect(outcome).toMatchObject({ kind: "landed", mergedSha: merged });
+		expect(seen).toMatchObject({ views: 1, merges: 0 });
+		expect(gitCalls.some((argv) => argv.includes("cherry"))).toBe(false);
+		expect(gitCalls.some((argv) => argv.includes("merge-base"))).toBe(false);
 	});
 });
 
