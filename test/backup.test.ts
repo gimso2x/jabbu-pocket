@@ -213,6 +213,55 @@ describe("backup bundle (sessions + config.json)", () => {
 		expect(readStamp(join(home, "backups"))).toBeUndefined();
 	});
 
+	/**
+	 * A `tar` that never finishes: sleeps past the injected timeout on the create call, or — for the list call —
+	 * does the real create and then sleeps. The timeout is injected (200 ms), so the test fails fast instead of
+	 * hanging on the 30 s sleep; without the timeout the backup would hang until the test runner kills it.
+	 */
+	function sleepingTar(sleepOn: "-czf" | "-tzf"): string {
+		const realTar = Bun.which("tar");
+		if (realTar === null) throw new Error("tar not on PATH");
+		const bin = join(home, "fake-bin");
+		mkdirSync(bin, { recursive: true });
+		const script = join(bin, "tar");
+		writeFileSync(script, `#!/bin/sh\nif [ "$1" = "${sleepOn}" ]; then sleep 30; fi\n"${realTar}" "$@"\n`, {
+			mode: 0o755,
+		});
+		return script;
+	}
+
+	test("a tar wedged on create fails as bundle_failed instead of hanging the backup (r31 F2)", () => {
+		seedDb(home);
+		seedSources();
+		expect(() =>
+			runBackup({
+				homeDir: home,
+				now: new Date(2026, 9, 23, 4, 30, 0),
+				tarBin: sleepingTar("-czf"),
+				tarCreateTimeoutMs: 200,
+				tarListTimeoutMs: 200,
+			}),
+		).toThrow(/bundle_failed: tar -czf timed out after 200ms/);
+		expect(readStamp(join(home, "backups"))).toBeUndefined();
+		expect(readdirSync(join(home, "backups")).filter((name) => name.includes(".tmp-"))).toEqual([]);
+	});
+
+	test("a tar wedged on the verification listing fails as bundle_failed (r31 F2)", () => {
+		seedDb(home);
+		seedSources();
+		expect(() =>
+			runBackup({
+				homeDir: home,
+				now: new Date(2026, 9, 23, 4, 30, 0),
+				tarBin: sleepingTar("-tzf"),
+				tarCreateTimeoutMs: 200,
+				tarListTimeoutMs: 200,
+			}),
+		).toThrow(/bundle_failed: tar -tzf timed out after 200ms/);
+		expect(readStamp(join(home, "backups"))).toBeUndefined();
+		expect(readdirSync(join(home, "backups")).filter((name) => name.includes(".tmp-"))).toEqual([]);
+	});
+
 	test("a verified tar.gz lands next to the db and the stamp records its name and sha256", () => {
 		seedDb(home);
 		seedSources();

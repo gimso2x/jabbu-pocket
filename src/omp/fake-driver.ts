@@ -14,7 +14,7 @@ import {
 	type TodoPhase,
 } from "./driver";
 
-const FAKE_COMMANDS: readonly OmpCommand[] = "super super-graph super-plan super-loop super-run super-research"
+export const FAKE_COMMANDS: readonly OmpCommand[] = "super super-graph super-plan super-loop super-run super-research"
 	.split(" ")
 	.map((name) => ({ name, source: "extension", description: `Run the ${name} workflow` }));
 
@@ -57,6 +57,8 @@ export interface FakeOmpDriverOptions {
 	setTodosError?: OmpDriverError;
 	/** Models `availableModels` reports and `setModel` accepts; the first is active at start. */
 	models?: readonly string[];
+	/** Thinking levels `thinkingLevels` reports and `setThinking` accepts; absent = off/low/medium/high. */
+	thinkingLevels?: readonly string[];
 	/** Commands `availableCommands` reports; absent = the six SUPER workflows an omp with omp-superkit offers. */
 	commands?: readonly OmpCommand[];
 	/** Active model at start, overriding `models[0]` — may be absent from `models`, like a session restored with a model the provider removed. */
@@ -340,7 +342,7 @@ export class FakeOmpDriver implements OmpSessionDriver {
 
 	async thinkingLevels(): Promise<string[]> {
 		this.#require();
-		return [...FAKE_THINKING_LEVELS];
+		return [...(this.#options.thinkingLevels ?? FAKE_THINKING_LEVELS)];
 	}
 
 	async availableCommands(): Promise<OmpCommand[]> {
@@ -350,6 +352,8 @@ export class FakeOmpDriver implements OmpSessionDriver {
 
 	async setThinking(level: string): Promise<void> {
 		this.#require();
+		if (!(this.#options.thinkingLevels ?? FAKE_THINKING_LEVELS).includes(level))
+			throw new OmpDriverError("rpc_error", `Thinking level "${level}" is not offered`);
 		this.calls.push(`setThinking:${level}`);
 		this.#thinking = level;
 		this.#append({ type: "thinking_level_change" });

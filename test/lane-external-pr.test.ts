@@ -89,7 +89,7 @@ function repoWithFork(): { repo: string; fork: string; base: string } {
 }
 
 /** One open PR as `gh pr list/view --json` prints it. */
-const prJson = (number: number, branch: string, oid: string, owner = LOGIN, base = "") => ({
+const prJson = (number: number, branch: string, oid: string, owner = LOGIN, base = "", draft = false) => ({
 	number,
 	url: `https://github.com/${UPSTREAM}/pull/${number}`,
 	state: "OPEN",
@@ -97,6 +97,7 @@ const prJson = (number: number, branch: string, oid: string, owner = LOGIN, base
 	headRefOid: oid,
 	headRepositoryOwner: { login: owner },
 	baseRefName: base,
+	isDraft: draft,
 });
 
 interface GhState {
@@ -566,6 +567,38 @@ describe("LaneManager external PR publish", () => {
 		await publish(s);
 		expect(prOf(s)).toMatchObject({ state: "failed" });
 		expect(prOf(s)?.reason).toContain("base가 develop");
+		expect(s.gh.creates()).toEqual([]);
+		s.h.close();
+	});
+
+	test("r25 F7: a draft PR of the branch is not adopted — a new PR is created", async () => {
+		const s = await closedExternal(approvals("approved").fn);
+		const branch = s.lane.meta.externalPr?.branch ?? "";
+		s.gh.state.byHead = [prJson(3, branch, s.sha, LOGIN, s.base, true)];
+		await publish(s);
+		expect(s.gh.creates()).toHaveLength(1);
+		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/77` });
+		s.h.close();
+	});
+
+	test("r25 F7: a draft PR in the author list is skipped and a new PR is created", async () => {
+		const s = await closedExternal(approvals("approved").fn);
+		// The draft's head already contains the lane commit: without the fix it would be adopted (no create).
+		git(s.repo, "push", "-q", "fork", `${s.sha}:refs/heads/feature-y`);
+		s.gh.state.mine = [prJson(5, "feature-y", s.sha, LOGIN, s.base, true)];
+		await publish(s);
+		expect(s.gh.creates()).toHaveLength(1);
+		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/77` });
+		s.h.close();
+	});
+
+	test("r25 F7: naming a draft PR is refused with the draft named", async () => {
+		const s = await closedExternal(approvals("approved").fn);
+		s.gh.state.view = { 8: prJson(8, "side", "0".repeat(40), LOGIN, s.base, true) };
+		expect(await s.h.manager.attachExternalPr(s.lane.name, { prNumber: 8 })).toMatchObject({ handled: true });
+		await publish(s);
+		expect(prOf(s)).toMatchObject({ state: "failed" });
+		expect(prOf(s)?.reason).toContain("초안(draft)");
 		expect(s.gh.creates()).toEqual([]);
 		s.h.close();
 	});

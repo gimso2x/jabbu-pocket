@@ -1,7 +1,8 @@
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { treeSignaller } from "../core/terminate-tree";
+import { writeAtomic0600 } from "../ops/stamp";
 import { oversizedLineBytes, resolveAgyExecutable, watchChildExit } from "./agy-acp-client";
 import { appendTurnChunk, resetTurnText } from "./agy-notice";
 import * as Quota from "./agy-quota";
@@ -382,8 +383,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 	#keepAnswer(text: string): void {
 		const path = join(resolve(this.#options.sessionDir), AGY_LAST_ANSWER_FILE);
 		try {
-			writeFileSync(`${path}.tmp`, text);
-			renameSync(`${path}.tmp`, path);
+			writeAtomic0600(path, text);
 		} catch (error) {
 			this.#options.log?.warn("agy.print.answer_failed", { origin: this.#options.originKey, error: String(error) });
 		}

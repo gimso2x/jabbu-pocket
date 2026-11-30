@@ -6,8 +6,10 @@ import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { checkCoreDumpLimit } from "../src/daemon/core-dump";
 import { checkDiscord, checkInjectedFiles, runDoctor } from "../src/daemon/doctor";
+import { checkDiscordGateway } from "../src/daemon/doctor-checks";
 import { countOmpModels, listOmpModels, readJudgeRole } from "../src/daemon/doctor-omp";
 import { checkConfigRepos } from "../src/daemon/doctor-repos";
+import { SWEEP_HEARTBEAT_FILE } from "../src/daemon/heartbeat";
 import { readVersion } from "../src/daemon/tools";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { runBounded } from "./helpers/bounded-child";
@@ -323,6 +325,44 @@ describe("doctor: discord", () => {
 		await checkDiscord({ ...home.config, channels: {} }, report, fakeFetch(healthy));
 		expect(lines).toEqual([]);
 		expect(seen).toHaveLength(0);
+	});
+
+	/** A heartbeat stamp as the daemon writes it, with the given Discord field and age. */
+	function writeHeartbeat(discord: string | undefined, ageMs: number, now: number): void {
+		const ts = new Date(now - ageMs).toISOString();
+		const field = discord === undefined ? "" : ` discord=${discord} discord_since=${ts}`;
+		writeFileSync(join(home.dir, SWEEP_HEARTBEAT_FILE), `ts=${ts} loop_ms=1${field} draining=0\n`);
+	}
+
+	test("a fresh stamp with discord=down fails the gateway line: REST passes a 4014, doctor must not (r28 F1)", () => {
+		const now = Date.parse("2026-11-30T02:00:00.000Z");
+		writeHeartbeat("down", 1_000, now);
+		checkDiscordGateway(home.dir, home.config, report, now);
+		expect(lines).toHaveLength(1);
+		expect(lines[0]?.startsWith("fail discord gateway: detached since=2026-11-30T01:59:59.000Z")).toBe(true);
+	});
+
+	test("a fresh stamp with discord=up is one ok gateway line", () => {
+		const now = Date.parse("2026-11-30T02:00:00.000Z");
+		writeHeartbeat("up", 1_000, now);
+		checkDiscordGateway(home.dir, home.config, report, now);
+		expect(lines).toEqual(["ok discord gateway: connected since=2026-11-30T01:59:59.000Z"]);
+	});
+
+	test("a stale stamp says nothing: the daemon is not running, so there is no live gateway to judge", () => {
+		const now = Date.parse("2026-11-30T02:00:00.000Z");
+		writeHeartbeat("down", 10 * 60_000, now);
+		checkDiscordGateway(home.dir, home.config, report, now);
+		expect(lines).toEqual([]);
+	});
+
+	test("no stamp, no discord field, or Discord off: no gateway line", () => {
+		const now = Date.parse("2026-11-30T02:00:00.000Z");
+		checkDiscordGateway(home.dir, home.config, report, now);
+		writeHeartbeat(undefined, 1_000, now);
+		checkDiscordGateway(home.dir, home.config, report, now);
+		checkDiscordGateway(home.dir, { ...home.config, channels: {} }, report, now);
+		expect(lines).toEqual([]);
 	});
 
 	test("a missing token file names the path and what to put there", async () => {
@@ -836,4 +876,77 @@ describe("doctor: records backup", () => {
 		writeRecordsRepo(plain);
 		expect((await doctorRecords()).records).toEqual([]);
 	});
+});
+
+describe("doctor: git spawn timeout (r30 F3)", () => {
+	const repos: string[] = [];
+	afterEach(() => {
+		for (const dir of repos.splice(0)) rmSync(dir, { recursive: true, force: true });
+	});
+
+	/**
+	 * A `git` that answers instantly except for the two doctor probes, where it sleeps: `remote` (records backup)
+	 * and `rev-parse --absolute-git-dir` (code rollback journal). `rev-parse --verify -q HEAD` (requireGitRepo)
+	 * answers at once, so the records check reaches its own probe.
+	 */
+	function fakeGitBin(): string {
+		const bin = join(home.dir, "fakebin");
+		mkdirSync(bin);
+		writeFileSync(
+			join(bin, "git"),
+			[
+				"#!/bin/sh",
+				'if [ "$3" = "remote" ]; then exec sleep 30; fi',
+				'if [ "$3" = "rev-parse" ] && [ "$4" = "--absolute-git-dir" ]; then exec sleep 30; fi',
+				"exit 0",
+				"",
+			].join("\n"),
+		);
+		chmodSync(join(bin, "git"), 0o755);
+		return bin;
+	}
+
+	/** Runs `code` in a child bun whose PATH starts at the fake git; the outer timeout bounds a missing fix. */
+	function runWithFakeGit(bin: string, code: string): { exitCode: number | null; out: string } {
+		const run = Bun.spawnSync(["env", `PATH=${bin}:${process.env.PATH ?? ""}`, process.execPath, "-e", code], {
+			stdout: "pipe",
+			stderr: "pipe",
+			timeout: 15_000,
+		});
+		return { exitCode: run.exitCode, out: run.stdout.toString() };
+	}
+
+	test("a wedged `git remote` does not hang the records check", async () => {
+		const repo = makeRepo(repos);
+		const { exitCode, out } = runWithFakeGit(
+			fakeGitBin(),
+			[
+				`const { checkRecordsBackup } = await import(${JSON.stringify(join(import.meta.dir, "..", "src", "daemon", "doctor-checks.ts"))});`,
+				"const t0 = Date.now();",
+				`checkRecordsBackup({ configPath: ${JSON.stringify(home.config.configPath)}, recordsRepo: ${JSON.stringify(repo)} }, ${JSON.stringify(home.dir)}, (name, detail) => console.log("warn " + name + ": " + detail), 300);`,
+				'console.log("quiet ms=" + (Date.now() - t0));',
+			].join("\n"),
+		);
+		expect(exitCode).toBe(0);
+		expect(out).toContain("quiet");
+		expect(out).not.toContain("warn records:");
+		expect(Number(out.match(/quiet ms=(\d+)/)?.[1])).toBeLessThan(5_000);
+	}, 30_000);
+
+	test("a wedged `git rev-parse` warns code rollback instead of hanging", async () => {
+		const repo = makeRepo(repos);
+		const { exitCode, out } = runWithFakeGit(
+			fakeGitBin(),
+			[
+				`const { checkCodeRollbackJournal } = await import(${JSON.stringify(join(import.meta.dir, "..", "src", "daemon", "doctor-checks.ts"))});`,
+				"const t0 = Date.now();",
+				`checkCodeRollbackJournal(${JSON.stringify(repo)}, (name, detail) => console.log("warn " + name + ": " + detail), 300);`,
+				'console.log("done ms=" + (Date.now() - t0));',
+			].join("\n"),
+		);
+		expect(exitCode).toBe(0);
+		expect(out).toContain("warn code rollback: ");
+		expect(out).toContain("timed out");
+		expect(Number(out.match(/done ms=(\d+)/)?.[1])).toBeLessThan(5_000);
+	}, 30_000);
 });

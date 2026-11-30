@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AGY_LAST_ANSWER_FILE, AgyPrintDriver, type AgyPrintDriverOptions } from "../src/omp/agy-print-driver";
@@ -176,6 +176,15 @@ test("a step with only output tokens counts the call but leaves contextTokens un
 		text: "done",
 		usage: { calls: 1, input: 0, cacheRead: 0, output: 5, rotated: false },
 	});
+	await driver.stop();
+});
+
+test("the last-answer file is written 0600, not world-readable", async () => {
+	const h = harness();
+	const driver = h.make();
+	await driver.start();
+	await started(driver, "first task");
+	expect(statSync(join(h.sessionDir, AGY_LAST_ANSWER_FILE)).mode & 0o777).toBe(0o600);
 	await driver.stop();
 });
 
