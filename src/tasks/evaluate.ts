@@ -59,7 +59,7 @@ export async function runWorktreeChecks(
 ): Promise<TaskChecksRun> {
 	const startedAt = Date.now();
 	const head = await ops.headOf(worktree);
-	if (!head.clean) return { deferred: UNCOMMITTED };
+	if (!head.clean) return { deferred: UNCOMMITTED, head: head.sha };
 	const known = resultsAt(head.sha);
 	const io = {
 		runCheck: (argv: string[]) =>
@@ -100,7 +100,7 @@ export async function runWorktreeChecks(
 	const after = ran.length === 0 ? head : await ops.headOf(worktree);
 	if (after.sha !== head.sha || !after.clean) {
 		for (const text of ran) known.delete(text);
-		return { deferred: CHECK_CHANGED_WORKTREE };
+		return { deferred: CHECK_CHANGED_WORKTREE, head: head.sha };
 	}
 	return { head: head.sha, results };
 }

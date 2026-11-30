@@ -98,6 +98,7 @@ function hostOps(
 		signal: AbortSignal | undefined,
 	) => Promise<{ code: number | null; output: string; timedOut?: boolean }>,
 	head: () => string = () => HEAD,
+	headState?: () => { sha: string; clean: boolean },
 ): TaskHostOps {
 	const unused = () => {
 		throw new Error("not used");
@@ -114,7 +115,7 @@ function hostOps(
 		readFile: async (path) => ({ ok: true, value: files[path] }),
 		readBytes: unused,
 		runCheck: async ({ worktree, signal }) => ({ timedOut: false, ...(await run(worktree, signal)) }),
-		headOf: async () => ({ sha: head(), clean: true }),
+		headOf: async () => headState?.() ?? { sha: head(), clean: true },
 		branchDiff: async () => ({ ok: true, value: "" }),
 	};
 }
@@ -147,6 +148,7 @@ function rig(
 	head?: () => string,
 	host: string | null = null,
 	acceptance?: string[],
+	headState?: () => { sha: string; clean: boolean },
 ): Rig {
 	const fix = fixture(count, host, acceptance);
 	const done: string[] = [];
@@ -170,7 +172,7 @@ function rig(
 		wake(starts.waiters, starts.count);
 		return run(worktree, signal);
 	};
-	const ops = hostOps(fix.files, counted, head);
+	const ops = hostOps(fix.files, counted, head, headState);
 	const runner = new TaskCheckRunner({
 		execute: async (taskId, signal) => {
 			const row = fix.ledger.get(taskId);
@@ -358,6 +360,35 @@ describe("TaskCheckRunner: the sweep never waits for a check process", () => {
 		await r.ended(2);
 		expect(runs).toBe(2);
 		expect(r.fix.ledger.require(row.taskId).status).toBe("working");
+	});
+
+	test("r31 F3: a deferred job settles under the HEAD it ran at, so the retry window holds after a HEAD move", async () => {
+		const HEAD_B = "b".repeat(40);
+		let reads = 0;
+		const headState = (): { sha: string; clean: boolean } => {
+			reads += 1;
+			// 1: the sweep's HEAD read (H1, clean). 2-4: the job's reads (H2, dirty). 5+: the next sweeps (H2, clean).
+			return reads === 1
+				? { sha: HEAD, clean: true }
+				: reads <= 4
+					? { sha: HEAD_B, clean: false }
+					: { sha: HEAD_B, clean: true };
+		};
+		const r = rig(1, async () => ({ code: 0, output: "5 pass\n 0 fail\n" }), undefined, null, undefined, headState);
+		const row = r.fix.rows[0] as TaskRow;
+		await r.sweeper.sweep();
+		await r.ended(1);
+		expect(r.done).toEqual([]);
+		// The job deferred at H2 and settled under H2: the sweep at H2 reports the settled run and starts nothing.
+		const [settled] = await r.sweeper.sweep();
+		expect(settled?.judgement?.problems).toEqual(["미커밋 변경이 있어 check를 미룹니다"]);
+		expect(r.done).toEqual([]);
+		// Past the window the task runs again at H2 and passes.
+		r.fix.clock.ms += CHECK_RETRY_MS;
+		await r.sweeper.sweep();
+		await r.ended(2);
+		await r.sweeper.sweep();
+		expect(r.fix.ledger.require(row.taskId).status).toBe("review");
 	});
 
 	test("r31 F2: a job that hits the budget releases the slot and is suppressed for the retry window", async () => {
