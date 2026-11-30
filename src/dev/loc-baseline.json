@@ -186,7 +186,7 @@
 	"src/ops/logfile.ts": 75,
 	"src/ops/media.ts": 17,
 	"src/ops/offsite.ts": 215,
-	"src/ops/restore.ts": 168,
+	"src/ops/restore.ts": 167,
 	"src/ops/run-types.ts": 21,
 	"src/ops/stamp.ts": 52,
 	"src/ops/usage.ts": 115,
