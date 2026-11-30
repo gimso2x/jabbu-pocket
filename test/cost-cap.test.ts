@@ -213,6 +213,18 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 	const usageLine = (ms: number, total: number): string =>
 		JSON.stringify({ type: "model_usage", timestamp: new Date(ms).toISOString(), usage: { cost: { total } } });
 
+	/** A session file holding `lines` after the `e1`/`e2` seed entries the fake store reports as the turn's cursor. */
+	function sessionWithModelUsage(name: string, turnStart: number, lines: string[]): string {
+		const sessionFile = join(dir, "sessions", `${name}.jsonl`);
+		mkdirSync(dirname(sessionFile), { recursive: true });
+		const seed = [
+			{ id: "e1", type: "model_change", timestamp: new Date(turnStart - 60_000).toISOString() },
+			{ id: "e2", type: "thinking_level_change", timestamp: new Date(turnStart - 30_000).toISOString() },
+		].map((record) => JSON.stringify(record));
+		writeFileSync(sessionFile, `${[...seed, ...lines].join("\n")}\n`);
+		return sessionFile;
+	}
+
 	test("own $0.5 stays under turnUsd=1, but + in-window sub-agent $0.6 crosses it: one warning with the summed total", async () => {
 		costCap = { turnUsd: 1 };
 		clock.t = Date.parse("2026-11-10T12:00:00Z");
@@ -373,6 +385,53 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		expect(bodies()).toHaveLength(1);
 		expect(bodies()[0]).toContain("비용 상한 $1.00의 3배를 넘어 턴을 멈췄습니다");
 		expect(bodies()[0]).toContain("이번 턴 $3.00");
+	});
+
+	test("a turn whose own session gains in-window model_usage is stopped by the sweep", async () => {
+		costCap = { turnUsd: 1 };
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const turnStart = clock.now();
+		const sessionFile = sessionWithModelUsage("main-usage-stop", turnStart, []);
+		router = buildRouter({ sessionFile });
+		const driver = await startTurn("도중에 압축되는 턴");
+		const settled = Promise.withResolvers<void>();
+		const off = driver.onFinal(() => {
+			off();
+			settled.resolve();
+		});
+		clock.advance(5_000);
+		driver.emitTestEvent(usageEvent(0.5));
+		await router.mailbox(ORIGIN).sweepIdle();
+		expect(capWarnings).toHaveLength(0);
+		// The compaction spend lands in the session file after the last message: only the sweep's re-read sees it.
+		appendFileSync(sessionFile, `${usageLine(turnStart + 2_000, 2.6)}\n`);
+		expect(router.sweepStalls()).toBe(0);
+		await settled.promise;
+		await router.mailbox(ORIGIN).sweepIdle();
+		expect(driver.calls).toContain("abort");
+		expect(bodies()).toHaveLength(1);
+		expect(bodies()[0]).toContain("비용 상한 $1.00의 3배를 넘어 턴을 멈췄습니다");
+		expect(bodies()[0]).toContain("이번 턴 $3.10");
+	});
+
+	test("a model_usage record from before the turn start is not added: own $0.5 + in-window $0.1 stays under", async () => {
+		costCap = { turnUsd: 1 };
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const turnStart = clock.now();
+		router = buildRouter({
+			sessionFile: sessionWithModelUsage("main-usage-before", turnStart, [
+				usageLine(turnStart - 7_200_000, 5),
+				usageLine(turnStart + 2_000, 0.1),
+			]),
+		});
+		const driver = await startTurn("앞선 턴의 압축 기록이 있는 턴");
+		clock.advance(5_000);
+		driver.emitTestEvent(usageEvent(0.5));
+		await router.mailbox(ORIGIN).sweepIdle();
+		expect(capWarnings).toHaveLength(0);
+		expect(driver.calls).not.toContain("abort");
+		driver.release();
+		await router.mailbox(ORIGIN).sweepIdle();
 	});
 
 	test("a wedged turn still charges in-window sub-agent spend from the cached session file", async () => {
