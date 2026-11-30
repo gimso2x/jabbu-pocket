@@ -194,10 +194,18 @@ export class TaskPrWorld {
 
 	/** A gitleaks that finds nothing: the leak check itself (git, denylist) is the real one. */
 	#gitleaks(): string {
+		this.setGitleaks("#!/bin/sh\nexit 0\n");
+		return join(this.root, "gitleaks");
+	}
+
+	/**
+	 * Replaces the gitleaks stub the next landing runs — e.g. one that exits 3 with a canned `gitleaks.json`
+	 * report, so the gitleaks leg of the landing leak gate can fire through this harness.
+	 */
+	setGitleaks(script: string): void {
 		const path = join(this.root, "gitleaks");
-		writeFileSync(path, "#!/bin/sh\nexit 0\n");
+		writeFileSync(path, script);
 		chmodSync(path, 0o755);
-		return path;
 	}
 
 	/** A reached local [TASK] in the pr-mode repository: a worktree on `task/<ID>` with its commits, docs under the records repository. */

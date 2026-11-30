@@ -25,6 +25,22 @@ export interface ShutdownHandle {
 }
 
 /**
+ * Bounds a cleanup stop the way the signal path is bounded: the stop runs to its end, but a stop that never settles
+ * warns `stop_timeout` and lets the caller proceed (log stop, lock release, exit) instead of wedging the process
+ * with the single-instance lock held. The stop keeps running in the background; the process exit abandons it, as
+ * the signal path's force-exit does.
+ */
+export async function stopBounded(stop: () => Promise<void>, boundMs: number, log: Logger): Promise<void> {
+	const done = await Promise.race([
+		stop()
+			.catch(() => undefined)
+			.then(() => true),
+		Bun.sleep(boundMs).then(() => false),
+	]);
+	if (!done) log.warn("stop_timeout", { boundMs });
+}
+
+/**
  * The SIGTERM/SIGINT handler of `runDaemon`. The first signal starts a graceful stop under one overall bound
  * (60 s, inside the packaged unit's TimeoutStopSec=90); a second signal, or the bound expiring while the stop is
  * still in flight, force-exits 1 at once instead of waiting out a hung pump or idle-wait. The bound timer is

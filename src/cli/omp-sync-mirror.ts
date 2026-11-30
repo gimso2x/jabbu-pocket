@@ -1,0 +1,106 @@
+/**
+ * The tree-mirror engine behind `omp sync`, split out of `omp-sync.ts`: `mirror()` and the small helpers it (and
+ * the rest of the sync) share. Moved verbatim so `omp-sync.ts` stays under its line cap.
+ */
+import {
+	chmodSync,
+	copyFileSync,
+	lstatSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	readlinkSync,
+	realpathSync,
+	rmSync,
+	type Stats,
+	statSync,
+	symlinkSync,
+} from "node:fs";
+import { join } from "node:path";
+import type { SyncContext } from "./omp-sync-partial";
+
+/** Names never copied inside a mirrored tree: actual backup suffixes only (`.bak`, `.bak-1`, ...). Unanchored,
+ * this also matched skill names such as `demo.bak` or `my.bakery-notes` and silently dropped whole skills. */
+export const SKIPPED_NAME = /\.bak(-.*)?$/;
+
+export function lstatOrUndefined(path: string): Stats | undefined {
+	return lstatSync(path, { throwIfNoEntry: false });
+}
+
+export function readLink(path: string): string | undefined {
+	try {
+		return readlinkSync(path);
+	} catch {
+		return undefined;
+	}
+}
+
+function sameFile(a: string, b: string): boolean {
+	const sa = statSync(a);
+	const sb = statSync(b);
+	return (sa.mode & 0o777) === (sb.mode & 0o777) && sa.size === sb.size && readFileSync(a).equals(readFileSync(b));
+}
+
+export function remove(path: string, rel: string, ctx: SyncContext): void {
+	ctx.result.changed.push(`removed ${rel}`);
+	if (!ctx.dryRun) rmSync(path, { recursive: true, force: true });
+}
+
+/**
+ * Makes `dst` the same as `src`: files by content and mode, directories entry by entry (profile-only entries removed),
+ * symlinks re-created as absolute links to the source link's real path (a relative link breaks two levels deeper).
+ * A broken source link is skipped with a warning and leaves the profile's entry alone. Entries `keep` names are left
+ * alone in both directions (used for a managed skill's `revisions/`, which the profile owns).
+ */
+export function mirror(
+	src: string,
+	dst: string,
+	rel: string,
+	ctx: SyncContext,
+	keep?: (name: string) => boolean,
+): void {
+	const s = lstatOrUndefined(src);
+	const d = lstatOrUndefined(dst);
+	if (s === undefined) {
+		if (d !== undefined) remove(dst, rel, ctx);
+		return;
+	}
+	if (s.isSymbolicLink()) {
+		let real: string;
+		try {
+			real = realpathSync(src);
+		} catch {
+			ctx.result.warnings.push(`skipped broken link ${rel} -> ${readLink(src) ?? "?"}`);
+			return;
+		}
+		if (d?.isSymbolicLink() && readLink(dst) === real) return;
+		ctx.result.changed.push(`linked ${rel} -> ${real}`);
+		if (ctx.dryRun) return;
+		if (d !== undefined) rmSync(dst, { recursive: true, force: true });
+		symlinkSync(real, dst);
+		return;
+	}
+	if (s.isDirectory()) {
+		if (d !== undefined && !d.isDirectory()) remove(dst, rel, ctx);
+		const present = d?.isDirectory() === true;
+		if (!present) {
+			ctx.result.changed.push(`created ${rel}/`);
+			if (!ctx.dryRun) mkdirSync(dst, { recursive: true, mode: s.mode & 0o777 });
+		}
+		const names = new Set(readdirSync(src));
+		if (present) for (const name of readdirSync(dst)) names.add(name);
+		for (const name of [...names].sort()) {
+			if (SKIPPED_NAME.test(name)) continue;
+			if (keep?.(name)) continue;
+			mirror(join(src, name), join(dst, name), `${rel}/${name}`, ctx, keep);
+		}
+		return;
+	}
+	if (!s.isFile()) return;
+	if (d?.isFile() && sameFile(src, dst)) return;
+	ctx.result.changed.push(`copied ${rel}`);
+	if (ctx.dryRun) return;
+	if (d !== undefined && !d.isFile()) rmSync(dst, { recursive: true, force: true });
+	copyFileSync(src, dst);
+	chmodSync(dst, s.mode & 0o777);
+}

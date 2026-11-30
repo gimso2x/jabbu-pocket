@@ -123,6 +123,57 @@ describe("indexRuntimeSecrets", () => {
 		expect(redact("model exampleproxy/glm-5.3-flash")).toBe("model exampleproxy/glm-5.3-flash");
 	});
 
+	test("JSON guard files index the credential part of a URL value", () => {
+		const token = ["QqWwEeRrTtYyUuIi", "OoPpAaSsDdFfGgHh"].join("");
+		const guardFile = join(home, "url.json");
+		writeFileSync(guardFile, JSON.stringify({ api_key: `https://example.com/callback?token=${token}` }));
+		expect(indexEnvSecrets({ JABBU_SECRET_GUARD_FILES: guardFile })).toBe(1);
+		expect(redact(`leak ${token}`)).toBe(`leak ${REDACTED}`);
+		expect(redact("example.com")).toBe("example.com");
+	});
+
+	test("JSON guard files index the userinfo password of a URL value", () => {
+		const password = ["QqWwEeRrTtYyUuIi", "OoPpAaSsDdFfGgHh"].join("");
+		const guardFile = join(home, "url-userinfo.json");
+		writeFileSync(guardFile, JSON.stringify({ api_key: `https://user:${password}@example.com/db` }));
+		expect(indexEnvSecrets({ JABBU_SECRET_GUARD_FILES: guardFile })).toBe(1);
+		expect(redact(`leak ${password}`)).toBe(`leak ${REDACTED}`);
+	});
+
+	test("a plain URL under a secret key, or under a non-secret key, stays unindexed", () => {
+		const guardFile = join(home, "plain-url.json");
+		writeFileSync(
+			guardFile,
+			JSON.stringify({ api_key: "https://example.com/callback", homepage: "https://example.com/" }),
+		);
+		expect(indexEnvSecrets({ JABBU_SECRET_GUARD_FILES: guardFile })).toBe(0);
+	});
+
+	test("a UTF-16 guard file is indexed, with and without a BOM", () => {
+		const secret = `utf16-${TOKEN}`;
+		const cases: Array<{ name: string; bytes: Buffer }> = [
+			{
+				name: "utf16le-bom.json",
+				bytes: Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(JSON.stringify({ api_key: secret }), "utf16le")]),
+			},
+			{ name: "utf16le.json", bytes: Buffer.from(JSON.stringify({ api_key: secret }), "utf16le") },
+			{
+				name: "utf16be-bom.json",
+				bytes: Buffer.concat([
+					Buffer.from([0xfe, 0xff]),
+					Buffer.from(Buffer.from(JSON.stringify({ api_key: secret }), "utf16le")).swap16(),
+				]),
+			},
+		];
+		for (const { name, bytes } of cases) {
+			const guardFile = join(home, name);
+			writeFileSync(guardFile, bytes);
+			clearSecretIndex();
+			indexEnvSecrets({ JABBU_SECRET_GUARD_FILES: guardFile });
+			expect(redact(`leak ${secret}`)).toBe(`leak ${REDACTED}`);
+		}
+	});
+
 	test("a guard file past 256 KiB still indexes a secret at its end", () => {
 		const secret = `tail-${TOKEN}`;
 		const guardFile = join(home, "big.txt");
@@ -218,5 +269,25 @@ describe("indexEnvSecrets: bare _KEY names (r24 safety F3)", () => {
 		expect(redact(`a ${anthropic}`)).toBe(`a ${REDACTED}`);
 		expect(redact(`g ${github}`)).toBe(`g ${REDACTED}`);
 		expect(redact(`k ${keyboard}`)).toBe(`k ${keyboard}`);
+	});
+});
+
+describe("indexEnvSecrets: *_URL credential parts (r24 safety F4)", () => {
+	test("DATABASE_URL password and webhook path token are indexed, hosts and usernames are not", () => {
+		const dbPassword = `dbpw-${TOKEN}`;
+		const hookToken = `hook-${TOKEN_REVERSED}`;
+		const plainValue = `plain-${["QqWwEeRrTtYyUuIi", "OoPpAaSsDdFfGgHh"].join("")}`;
+		const indexed = indexEnvSecrets({
+			DATABASE_URL: `postgres://dbuser:${dbPassword}@db.example.com:5432/app`,
+			FOO_URL: `https://example.com/hook/${hookToken}`,
+			PLAIN_URL: plainValue,
+		});
+		expect(indexed).toBe(3);
+		expect(redact(`pw ${dbPassword}`)).toBe(`pw ${REDACTED}`);
+		expect(redact(`hook ${hookToken}`)).toBe(`hook ${REDACTED}`);
+		expect(redact(`plain ${plainValue}`)).toBe(`plain ${REDACTED}`);
+		expect(redact("host db.example.com")).toBe("host db.example.com");
+		expect(redact("host example.com")).toBe("host example.com");
+		expect(redact("user dbuser")).toBe("user dbuser");
 	});
 });

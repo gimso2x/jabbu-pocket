@@ -88,6 +88,24 @@ describe("게이트: push·gh 호출 0회로 blocked, TASK는 review", () => {
 		await expectBlocked(row, "leak.txt:1 (denylist)");
 	});
 
+	test("게이트: 누출 검사 — gitleaks만 잡은 비밀도 blocked", async () => {
+		w.setGitleaks(
+			`#!/bin/sh\nreport=""\nprev=""\nfor a in "$@"; do\n  if [ "$prev" = "--report-path" ]; then report="$a"; fi\n  prev="$a"\ndone\nprintf '%s' '[{"File":"secret.txt","StartLine":1,"RuleID":"aws-access-key"}]' > "$report"\nexit 3\n`,
+		);
+		const { row } = w.seed({ commits: (wt) => w.commit(wt, ["secret.txt"], "AKIAIOSFODNN7EXAMPLE\n") });
+		await expectBlocked(row, "누출 검사 실패 1건");
+		expect(w.leakInputs).toHaveLength(1);
+		const reason = (await w.daemon.autoLand(w.row(row.taskId))) as { reason: string };
+		expect(reason.reason).toContain("secret.txt:1 aws-access-key");
+	});
+
+	test("게이트: 누출 검사 — gitleaks가 실패하면 blocked (통과 아님)", async () => {
+		w.setGitleaks("#!/bin/sh\nexit 1\n");
+		const { row } = w.seed();
+		await expectBlocked(row, "gitleaks failed (exit 1)");
+		expect(w.leakInputs).toHaveLength(1);
+	});
+
 	test("게이트: 누출 검사 — 커미터 이메일에 denylist가 있으면 blocked", async () => {
 		const { row } = w.seed({
 			commits: (wt) => w.commit(wt, ["a.txt"], undefined, "-c", `user.email=dev@${PLANTED}.example`),

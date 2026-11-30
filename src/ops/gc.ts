@@ -9,6 +9,7 @@ import { APPLY_RECEIPT_KEEP, pruneApplyReceipts } from "./apply-receipts";
 import { assertRegularLedger } from "./gates";
 import { gcLaneArtifacts, measureOriginActivity, prunePreviousEpochs } from "./gc-lanes";
 import * as ledgerGc from "./gc-ledger";
+import { pruneSessionBackups, SESSION_BACKUP_KEEP } from "./session-backups";
 
 export { LEDGER_RETENTION_DAYS } from "./gc-ledger";
 
@@ -16,7 +17,6 @@ export { LEDGER_RETENTION_DAYS } from "./gc-ledger";
 const REMOVED_PLATFORM_THREAD = /^(slack|teams)\/ch\/[^/]+\/t\/[^/]+$/;
 
 export const DEFAULT_SESSION_RETENTION_DAYS = 30;
-const DAY_MS = 24 * 60 * 60 * 1000;
 /** Inbound states that keep an origin whole (waiting, in flight or parked as uncertain). */
 const WAITING = "state IN ('pending', 'sending', 'dispatched', 'uncertain')";
 /** Re-checks the waiting rows at delete time: gc runs with foreign_keys off, so a late inbound would lose its origin. */
@@ -50,6 +50,8 @@ export interface GcResult {
 	ledgerRemoved: ledgerGc.LedgerRemoved;
 	/** Apply receipts (`logs/apply-*.json`) pruned past the newest `APPLY_RECEIPT_KEEP`. */
 	applyReceiptsRemoved: string[];
+	/** Pre-heal session backups (`session-backups/<origin>/<stamp>.jsonl`) pruned past the newest `SESSION_BACKUP_KEEP` per origin. */
+	sessionBackupsRemoved: string[];
 }
 
 /**
@@ -72,8 +74,9 @@ export function gcSessions(options: GcOptions): GcResult {
 		laneArtifactsRemoved: [],
 		laneArtifactsSkipped: [],
 		ledgerRemoved: ledgerGc.emptyLedgerRemoved(),
-		// Receipts live in `logs/`, not in the database, so they prune even when the ledger is gone.
+		// Receipts and pre-heal backups live outside the database, so they prune even when the ledger is gone.
 		applyReceiptsRemoved: pruneApplyReceipts(options.homeDir, APPLY_RECEIPT_KEEP, options.dryRun ?? false),
+		sessionBackupsRemoved: pruneSessionBackups(options.homeDir, SESSION_BACKUP_KEEP, options.dryRun ?? false),
 	};
 	const dbPath = join(options.homeDir, "jabbu.db");
 	if (!existsSync(dbPath)) return result;
@@ -90,13 +93,10 @@ export function gcSessions(options: GcOptions): GcResult {
 		origins = db
 			.query("SELECT origin_key, epoch, session_dir, updated_at FROM origins ORDER BY origin_key")
 			.all() as typeof origins;
-		waiting = new Set(
-			(
-				db.query(`SELECT DISTINCT origin_key FROM inbound WHERE ${WAITING}`).all() as Array<{
-					origin_key: string;
-				}>
-			).map((row) => row.origin_key),
-		);
+		const rows = db.query(`SELECT DISTINCT origin_key FROM inbound WHERE ${WAITING}`).all() as Array<{
+			origin_key: string;
+		}>;
+		waiting = new Set(rows.map((row) => row.origin_key));
 		// Before anything is deleted: a ledger from a newer build must stop gc while every directory is still there.
 		if (!options.dryRun) checkSchemaVersion(db);
 		if (ledgerGc.hasTable(db, "monitors"))
@@ -104,7 +104,7 @@ export function gcSessions(options: GcOptions): GcResult {
 	} finally {
 		db.close();
 	}
-	const cutoff = options.now - options.retentionDays * DAY_MS;
+	const cutoff = options.now - options.retentionDays * 24 * 60 * 60 * 1000;
 	// Thread sessions of the removed Slack and Teams channels no longer parse as a chat origin, but still expire like
 	// any thread.
 	const expiresWhole = (key: string) => isThreadOrigin(key) || REMOVED_PLATFORM_THREAD.test(key);

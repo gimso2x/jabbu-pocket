@@ -56,7 +56,7 @@ export function asRecord(value: unknown): Record<string, unknown> | undefined {
 }
 
 /** Control characters (NUL included) never belong in a path, argument or name that later reaches spawn or the filesystem. */
-const CONTROL_CHARS = /\p{Cc}/u;
+export const CONTROL_CHARS = /\p{Cc}/u;
 
 export function requiredString(configPath: string, obj: Record<string, unknown>, key: string, field = key): string {
 	const value = obj[key];
@@ -168,6 +168,10 @@ export function laneLandOf(configPath: string, value: unknown): Record<string, L
 		};
 		const ciGraceMs = ms("ciGraceMs");
 		const ciTimeoutMs = ms("ciTimeoutMs");
+		// A grace longer than the timeout inverts the CI wait: a PR with no check runs at all waits longer than
+		// one whose checks are merely still running (defaults: grace 5 min, timeout 1 h).
+		if (ciGraceMs !== undefined && ciTimeoutMs !== undefined && ciGraceMs > ciTimeoutMs)
+			invalid(configPath, `${field}.ciGraceMs`);
 		const required = entry.requiredChecks;
 		if (
 			required !== undefined &&

@@ -183,6 +183,35 @@ describe("wiki note pruning", () => {
 		expect(store.wikiNoteState("jabbu-task-sent")).toBeUndefined();
 		expect(store.listUnsentWikiTurns()).toEqual([]);
 	});
+
+	test("turns false still prunes, while writing no turn note", async () => {
+		const repo = makeRepo(repos);
+		store.saveWikiDraft("jabbu-task-old", "{}");
+		store.markWikiNoteSent("jabbu-task-sent");
+		missingClient();
+		const headBefore = git(repo, "rev-parse", "HEAD");
+		git(repo, "commit", "-q", "--allow-empty", "-m", "fix: 하나");
+		await wiki.notes.recordTurn({
+			originKey: "discord/dm/200000000000000001",
+			opRef: "op1",
+			threadRef: "200000000000000001:400000000000000001",
+			rows: [{ repo, headBefore, headAfter: git(repo, "rev-parse", "HEAD"), endedAt: now }],
+		});
+		await wiki.notes.flushTurns();
+		expect(store.listUnsentWikiTurns()).toHaveLength(1);
+
+		wiki.config = { ...(wiki.config as NonNullable<typeof wiki.config>), turns: false };
+		restoreClient();
+		// The first flush (client missing) already left the turn file in the
+		// outbox; turns off must not write another one.
+		const outboxBefore = wiki.outbox();
+		now += 31 * DAY_MS;
+		await wiki.notes.flushTurns();
+		expect(store.wikiNoteState("jabbu-task-old")).toEqual({ state: "draft", draft: "{}" });
+		expect(store.wikiNoteState("jabbu-task-sent")).toBeUndefined();
+		expect(store.listUnsentWikiTurns()).toEqual([]);
+		expect(wiki.outbox()).toEqual(outboxBefore);
+	});
 });
 
 describe("spawnDetached", () => {

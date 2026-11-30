@@ -57,6 +57,33 @@ const inProgress = (dir: string, conversation: string) =>
 const statusRows = (dir: string, conversation: string) =>
 	readWebMessages(dir, conversation).filter((m) => m.role === "status");
 
+describe("web ingestOwner begins a status", () => {
+	test("a daemon-injected turn gets its ⏳ row and its answer carries the elapsed footer (r24 channel F2)", async () => {
+		const { dir, clock, adapter, queue } = setup();
+		const outcome = await adapter.ingestOwner({
+			conversationId: "w_aaaaaaaa",
+			kind: "dm",
+			messageId: "w_m0000001",
+			text: "오래 걸리는 일",
+		});
+		expect(outcome).toBe("recorded");
+		const [status] = statusRows(dir, "w_aaaaaaaa");
+		expect(status?.text.startsWith("⏳")).toBe(true);
+		// The answer to the same thread carries the elapsed-time footer the tracker now knows.
+		clock.t += 3_000;
+		queue.push({
+			deliveryId: 1,
+			originKey: originOf("w_aaaaaaaa"),
+			threadRef: refOf("w_aaaaaaaa"),
+			body: "다 됐습니다.",
+			redelivered: false,
+		});
+		expect(await adapter.pumpDeliveries()).toBe(1);
+		const [answer] = readWebMessages(dir, "w_aaaaaaaa").filter((m) => m.role === "assistant");
+		expect(answer?.text).toBe("다 됐습니다.\n_✅ 00:03_");
+	});
+});
+
 describe("web: 끝난 상태 행(취소·실패)은 진행 중으로 남지 않는다", () => {
 	test("취소(🚫)로 끝난 상태 행은 문구를 남기고 final로 표시되며, 동시에 실행 중인 다른 대화는 진행 중으로 남는다", async () => {
 		const { dir, clock, adapter, queue } = setup();

@@ -3039,7 +3039,7 @@ describe("spawnRunner time limit", () => {
 			killGraceMs: 5_000,
 		});
 		expect(result).toMatchObject({ code: 124, timedOut: true });
-		expect(result.stderr).toContain("timed out after 0.2s: process group killed (SIGTERM)");
+		expect(result.stderr).toContain("timed out after 0.2s: process tree killed (SIGTERM)");
 		expect(await processGone(Number(readFileSync(pidFile, "utf8")))).toBe(true);
 	});
 
@@ -3050,7 +3050,25 @@ describe("spawnRunner time limit", () => {
 			killGraceMs: 200,
 		});
 		expect(result.timedOut).toBe(true);
-		expect(result.stderr).toContain("process group killed (SIGKILL)");
+		expect(result.stderr).toContain("process tree killed (SIGKILL)");
+		expect(await processGone(Number(readFileSync(pidFile, "utf8")))).toBe(true);
+	});
+
+	test("a setsid descendant that ignores SIGTERM and holds stdout still ends as timed out", async () => {
+		const pidFile = join(root, "setsid-grandchild.pid");
+		// The leader ignores SIGTERM too, so it is still there to root the tree when the SIGKILL wave re-captures
+		// it: a leader that dies on SIGTERM reparents the setsid child to init, and a fresh capture from the dead
+		// leader finds nothing (the run still ends promptly then, via the cancelled readers).
+		const result = await within(
+			spawnRunner(["sh", "-c", `trap "" TERM; setsid sh -c 'trap "" TERM; echo $$ > ${pidFile}; sleep 30' & wait`], {
+				timeoutMs: 200,
+				killGraceMs: 200,
+			}),
+			5_000,
+			"setsid descendant holding stdout",
+		);
+		expect(result).toMatchObject({ code: 124, timedOut: true });
+		expect(result.stderr).toContain("process tree killed (SIGKILL)");
 		expect(await processGone(Number(readFileSync(pidFile, "utf8")))).toBe(true);
 	});
 
@@ -3089,7 +3107,7 @@ describe("spawnRunner time limit", () => {
 		const restart = onDisk.steps.find((s) => s.name === "restart");
 		expect(restart?.ok).toBe(false);
 		expect(restart?.detail).toContain("systemctl restart rc=124");
-		expect(restart?.detail).toContain("timed out after 0.2s: process group killed");
+		expect(restart?.detail).toContain("timed out after 0.2s: process tree killed");
 		expect(await processGone(Number(readFileSync(pidFile, "utf8")))).toBe(true);
 	});
 

@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, normalize, sep } from "node:path";
 import { buildChildEnv } from "../omp/env";
 import { oneLine } from "../tasks/docs";
+import { runTreeProc } from "./proc-runner";
 import type { LaneExternalPr } from "./status";
 
 /**
@@ -58,33 +59,15 @@ function envWithoutGit(): Record<string, string | undefined> {
 function spawnRunner(program: string): ProcRunner {
 	return async (argv, { cwd, signal }) => {
 		if (signal.aborted) throw new Error(`${program} aborted`);
-		const proc = Bun.spawn([program, ...argv], {
+		const result = await runTreeProc([program, ...argv], {
 			cwd,
-			stdin: "ignore",
-			stdout: "pipe",
-			stderr: "pipe",
 			env: buildChildEnv({ GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", LC_ALL: "C" }, envWithoutGit()),
+			signal,
+			timeoutMs: PR_TIMEOUT_MS,
+			program,
 		});
-		let cause: string | undefined;
-		const kill = (why: string) => {
-			cause = why;
-			proc.kill("SIGKILL");
-		};
-		const onAbort = () => kill("aborted");
-		signal.addEventListener("abort", onAbort, { once: true });
-		const timer = setTimeout(() => kill(`timed out after ${PR_TIMEOUT_MS}ms`), PR_TIMEOUT_MS);
-		try {
-			const [stdout, stderr, code] = await Promise.all([
-				new Response(proc.stdout).text(),
-				new Response(proc.stderr).text(),
-				proc.exited,
-			]);
-			if (cause !== undefined) throw new Error(`${program} ${cause}`);
-			return { code, stdout, stderr };
-		} finally {
-			clearTimeout(timer);
-			signal.removeEventListener("abort", onAbort);
-		}
+		if (result.cause !== undefined) throw new Error(`${program} ${result.cause}`);
+		return result;
 	};
 }
 
@@ -315,6 +298,8 @@ export interface OpenPr {
 	headRefOid: string;
 	owner: string;
 	base: string;
+	/** A draft PR is never adopted: it cannot be merged until undrafted. */
+	draft: boolean;
 }
 
 /**
@@ -323,7 +308,7 @@ export interface OpenPr {
  */
 export type PrPlan = { kind: "new" } | { kind: "update"; pr: OpenPr; push: boolean };
 
-const PR_FIELDS = "number,url,state,headRefName,headRefOid,headRepositoryOwner,baseRefName";
+const PR_FIELDS = "number,url,state,headRefName,headRefOid,headRepositoryOwner,baseRefName,isDraft";
 
 function openPrOf(entry: unknown): OpenPr | undefined {
 	if (typeof entry !== "object" || entry === null) return undefined;
@@ -341,7 +326,7 @@ function openPrOf(entry: unknown): OpenPr | undefined {
 	) {
 		return undefined;
 	}
-	return { number, url, headRefName, headRefOid, owner, base: baseRefName };
+	return { number, url, headRefName, headRefOid, owner, base: baseRefName, draft: record.isDraft === true };
 }
 
 /** `gh` JSON output, or why it could not be read. */
@@ -406,6 +391,8 @@ export async function planPr(
 	const relation = (open: OpenPr) =>
 		relationTo(tools, { worktree: input.worktree, remote: target.remote, pr: open, sha: input.sha, signal });
 	const own = (open: OpenPr | undefined): open is OpenPr => open !== undefined && sameRepo(open.owner, target.login);
+	/** The login's own non-draft PR on this lane's base — the only kind the publish adopts. */
+	const adoptable = (open: OpenPr | undefined): open is OpenPr => own(open) && open.base === pr.base && !open.draft;
 	let picked: OpenPr | undefined;
 	let known: Awaited<ReturnType<typeof relation>> | undefined;
 	if (pr.prNumber !== undefined) {
@@ -413,34 +400,35 @@ export async function planPr(
 		if (!view.ok) return view;
 		const open = openPrOf(view.value);
 		const state = (view.value as { state?: unknown } | null)?.state;
-		if (!own(open) || state !== "OPEN") {
+		if (!own(open) || state !== "OPEN")
 			return failed(`PR #${pr.prNumber}은 열려 있는 ${target.login} 소유 포크의 PR이 아닙니다.`);
-		}
+		if (open.base !== pr.base)
+			return failed(`PR #${pr.prNumber}의 base가 ${open.base}라 ${pr.base}로 열 PR이 아닙니다.`);
+		if (open.draft) return failed(`PR #${pr.prNumber}은 초안(draft)입니다 — 초안을 해제하고 다시 게시하세요.`);
 		picked = open;
 	} else {
 		const mine = await ghJson(tools, prListArgs(pr.repo, ["--author", target.login]), run);
 		if (!mine.ok) return mine;
 		const candidates: OpenPr[] = [];
 		for (const open of Array.isArray(mine.value) ? mine.value.map(openPrOf) : []) {
-			if (!own(open) || open.base !== pr.base) continue;
+			if (!adoptable(open)) continue;
 			const related = await relation(open);
 			if (related === "contains" || related === "behind") {
 				candidates.push(open);
 				known = related;
 			}
 		}
-		if (candidates.length > 1) {
+		if (candidates.length > 1)
 			return failed(
 				`이어받을 PR 후보 ${candidates.length}개(${candidates.map((open) => `#${open.number}`).join(", ")}) — !pr <번호>로 지정`,
 			);
-		}
 		picked = candidates[0];
 		if (picked === undefined) {
 			known = undefined;
-			// `--head` filters by branch name only: a PR from somebody else's fork with the same branch name is not ours.
+			// `--head` filters by branch name only: filter to our fork, matching base, non-draft.
 			const byBranch = await ghJson(tools, prListArgs(pr.repo, ["--head", pr.branch]), run);
 			if (!byBranch.ok) return byBranch;
-			picked = (Array.isArray(byBranch.value) ? byBranch.value.map(openPrOf) : []).find(own);
+			picked = (Array.isArray(byBranch.value) ? byBranch.value.map(openPrOf) : []).find(adoptable);
 		}
 	}
 	if (picked === undefined) return { ok: true, value: { kind: "new" } };
