@@ -689,6 +689,8 @@ export class Daemon {
 		);
 		if (started.length > 0 && failed.length === started.length)
 			throw new Error(`every chat adapter failed to start: ${failed.join(", ")}`, { cause: firstError });
+		// A stop that landed during adapter start ends the boot here: the tail below must not run after the shutdown.
+		if (this.#stopped) throw new Error("daemon stopped before start");
 
 		// A waiting click cannot outlive the process: expire every pending card and say so on them.
 		void this.#broker.expireStale(false).catch((error) => log.warn("approval_expire_failed", { error: String(error) }));
@@ -731,6 +733,8 @@ export class Daemon {
 			dispatchPending(this.#ctx, originKey);
 		// A [TASK] closed `done` while the daemon was down gets its note now.
 		await wikiNotes.backfillTasks();
+		// A stop that landed during the backfill ends the boot here: no re-armed timer, no daemon_ready after the stop.
+		if (this.#stopped) throw new Error("daemon stopped before start");
 		this.#timer = setInterval(() => {
 			// Chained, so the shutdown wait sees every sweep: an overlapping tick waits behind the running one.
 			this.#sweeping = this.#sweeping.then(() => this.sweep());
@@ -1280,18 +1284,14 @@ export class Daemon {
 		await this.#boundedIdle(Promise.allSettled(this.#bgSweeps.values()), "stop_sweep_timeout");
 		await this.#monitors?.idle();
 		await this.#drainRunningTurns();
-		await this.#reviewIdleBounded();
+		// Bounded, because the fence in `stop()` starts nothing new: this only waits out a review already in flight
+		// (still orphaned past the bound); a candidate pass waits on a click, its writes done.
+		await this.#boundedIdle(this.#review.idle(), "stop_review_timeout");
 		await this.#opsPanel.idle();
 		await this.#quota.idle();
 		await this.#router?.close();
 		this.#store?.close();
 		this.#log.info("daemon_stop", { boot: this.#options.bootId });
-	}
-
-	/** The bounded wait for a running skill review: the fence in `stop()` starts nothing new, so this only waits out
-	 * a review already in flight (still orphaned past the bound); a candidate pass waits on a click, its writes done. */
-	async #reviewIdleBounded(): Promise<void> {
-		await this.#boundedIdle(this.#review.idle(), "stop_review_timeout");
 	}
 
 	/** Runs `work` under the stop-drain bound; a bound expiry warns `event` instead of hanging the stop. */
