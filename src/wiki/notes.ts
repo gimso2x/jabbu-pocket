@@ -90,7 +90,9 @@ export interface WikiNotesDeps {
 /** One line of a note, capped at `max`: masked whole before the flattening and the cut, which a secret would escape. */
 export const oneLine = (text: string, max: number): string => {
 	const flat = redact(text).replace(/\s+/g, " ").trim();
-	return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+	if (flat.length <= max) return flat;
+	const end = max - 1; // a cut between the halves of an emoji drops the whole emoji
+	return `${flat.slice(0, (flat.charCodeAt(end - 1) & 0xfc00) === 0xd800 ? end - 1 : end)}…`;
 };
 const hashOf = (text: string): string => createHash("sha1").update(text).digest("hex").slice(0, 10);
 
