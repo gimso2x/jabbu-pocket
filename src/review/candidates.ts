@@ -261,9 +261,10 @@ export async function runCandidateProposals(deps: CandidateRunDeps, gate: Candid
 		log.warn("candidate_card_unroutable", { keys: due.map((cand) => cand.key).join(",") });
 		return [];
 	}
-	await Promise.allSettled(
+	const settled = await Promise.allSettled(
 		due.map(async (cand) => {
-			appendEvent(deps.ledgerPath, { v: 1, ts: ts(), key: cand.key, event: "proposed", via: "card" });
+			// A record failure means the card was never raised: log it and do not ask the owner.
+			if (!recordQuiet({ v: 1, ts: ts(), key: cand.key, event: "proposed", via: "card" })) return undefined;
 			log.info("candidate_proposed", { key: cand.key, via: "card", days: cand.distinctDays });
 			let verdict: "approved" | "denied" | "timeout";
 			try {
@@ -272,8 +273,8 @@ export async function runCandidateProposals(deps: CandidateRunDeps, gate: Candid
 				);
 			} catch (error) {
 				log.warn("candidate_card_failed", { key: cand.key, error: String(error) });
-				appendEvent(deps.ledgerPath, { v: 1, ts: ts(), key: cand.key, event: "failed" });
-				return;
+				recordQuiet({ v: 1, ts: ts(), key: cand.key, event: "failed" });
+				return cand.key;
 			}
 			if (verdict === "approved") {
 				let experiment: string;
@@ -283,15 +284,18 @@ export async function runCandidateProposals(deps: CandidateRunDeps, gate: Candid
 					log.warn("candidate_experiment_failed", { key: cand.key, error: String(error) });
 					experiment = "unrecorded";
 				}
-				appendEvent(deps.ledgerPath, { v: 1, ts: ts(), key: cand.key, event: "approved", experiment });
+				recordQuiet({ v: 1, ts: ts(), key: cand.key, event: "approved", experiment });
 				log.info("candidate_approved", { key: cand.key, experiment });
 			} else if (verdict === "denied") {
-				appendEvent(deps.ledgerPath, { v: 1, ts: ts(), key: cand.key, event: "rejected" });
+				recordQuiet({ v: 1, ts: ts(), key: cand.key, event: "rejected" });
 				log.info("candidate_rejected", { key: cand.key });
 			} else {
 				log.info("candidate_card_timeout", { key: cand.key });
 			}
+			return cand.key;
 		}),
 	);
-	return due.map((cand) => cand.key);
+	return settled.flatMap((result) =>
+		result.status === "fulfilled" && result.value !== undefined ? [result.value] : [],
+	);
 }
