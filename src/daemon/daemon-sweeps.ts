@@ -78,16 +78,16 @@ export class GateSweep {
 					// A close after a quiet open stays quiet; a close after an alerted open reports the recovery —
 					// except the window gates, whose close only means the evidence aged out. Either way an alerted
 					// incident is resolved after the closed sweeps, so a window gate's row does not stay alerted.
+					// A failed close notice leaves the entry open so the next sweep retries instead of resolving.
 					if (previous.alerted && !WINDOW_GATES.has(gate.name) && !this.#closeTold.has(gate.name)) {
-						await owner.adapter.postNotice(owner.channel, formatGateClosedNotice(gate));
+						if (!(await owner.adapter.postNotice(owner.channel, formatGateClosedNotice(gate)))) {
+							this.#ctx.log.warn("gate_close_notice_failed", { gate: gate.name });
+							continue;
+						}
 						this.#closeTold.add(gate.name);
 					}
-					this.#gateStates.set(gate.name, {
-						state: "closed",
-						alerted: false,
-						closedSweeps: 1,
-						pendingResolve: previous.alerted,
-					});
+					const pendingResolve = previous.alerted;
+					this.#gateStates.set(gate.name, { state: "closed", alerted: false, closedSweeps: 1, pendingResolve });
 				} else if (previous?.state === "closed") {
 					previous.closedSweeps += 1;
 					if (previous.pendingResolve && previous.closedSweeps >= GATE_RESOLVE_CLOSED_SWEEPS) {

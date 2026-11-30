@@ -49,8 +49,9 @@ function readLink(path: string): string | undefined {
 const SYNC_MIRRORED = ["RULES.md", "extensions", "skills", "models.yml", "mcp.json"] as const;
 /** The login store: always symlinks to the owner's files, never copies (two copies would refresh OAuth tokens apart). */
 const SYNC_LOGIN_LINKS = ["agent.db", "agent.db-shm", "agent.db-wal"] as const;
-/** Names never copied inside a mirrored tree. */
-const SKIPPED_NAME = /\.bak/;
+/** Names never copied inside a mirrored tree: actual backup suffixes only (`.bak`, `.bak-1`, ...). Unanchored,
+ * this also matched skill names such as `demo.bak` or `my.bakery-notes` and silently dropped whole skills. */
+const SKIPPED_NAME = /\.bak(-.*)?$/;
 
 interface SyncResult {
 	/** One line per change (`copied <path>`, `removed <path>`, `linked <path>`, …). */
@@ -263,13 +264,15 @@ function syncManagedSkills(source: string, target: string, init: boolean, ctx: S
 		if (!ctx.dryRun) ensureRealDir(dstRoot);
 	}
 	for (const name of readdirSync(srcRoot).sort()) {
-		if (SKIPPED_NAME.test(name)) continue;
+		// No SKIPPED_NAME check here: a skill directory is never a `.bak` file, so even a skill named
+		// `demo.bak` syncs. The skip applies only to entries inside mirrored trees (see mirror()).
 		const src = join(srcRoot, name);
 		const dst = join(dstRoot, name);
 		const rel = `managed-skills/${name}`;
 		// The check-and-mirror of one skill runs under its per-skill lock — the same lock install/rollback take —
 		// so a sync cannot interleave with an install of the same skill. A dry run writes nothing, so it takes no lock.
 		let differ = false;
+		let newer = false;
 		const run = (): void => {
 			if (lstatOrUndefined(dst) === undefined) {
 				mirrorSkill(src, dst, rel, ctx, false);
@@ -278,11 +281,14 @@ function syncManagedSkills(source: string, target: string, init: boolean, ctx: S
 			const srcSkill = join(src, "SKILL.md");
 			const dstSkill = join(dst, "SKILL.md");
 			differ = sha256(srcSkill) !== sha256(dstSkill);
-			if (init || (differ && mtimeOf(srcSkill) > mtimeOf(dstSkill))) mirrorSkill(src, dst, rel, ctx, differ);
+			newer = mtimeOf(srcSkill) > mtimeOf(dstSkill);
+			if (init || (differ && newer)) mirrorSkill(src, dst, rel, ctx, differ);
 		};
 		if (ctx.dryRun) run();
 		else withSkillLock(dst, run);
-		if (differ)
+		// Warn only when the profile copy was actually kept: a differing but older source with no --init. An
+		// overwrite (newer source, or --init) already replaced the profile copy, so claiming it was kept lies.
+		if (differ && !init && !newer)
 			ctx.result.warnings.push(
 				`${rel}: owner's SKILL.md differs but is not newer than the profile copy; profile version kept (omp sync --init to force)`,
 			);
