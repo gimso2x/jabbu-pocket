@@ -94,10 +94,8 @@ import { WEB_MESSAGES_DELIVERY_KEY_INDEX_DDL, WebMessageStore } from "./web-mess
 /** Schema 13/15: tables of removed features that nothing reads or writes; `dropRemovedTables` drops them on open. */
 const DROPPED_AT_13 = ["thread_mutes", "turn_feedback", "discord_board_posts", "delivery_posts", "turn_snapshots"];
 const DROPPED_AT_15 = ["conversation_purposes"];
-
 /** Words a placeholder answer uses when omp returned no text (mailbox writes it); a monitor treats it as a failure. */
 const EMPTY_ANSWER = "(응답 없음)";
-
 /** Op ref suffix of the copy delivery of a completion report / monitor event (same origin, distinct unique key). */
 export const LOG_COPY_SUFFIX = ":log-copy";
 const MONITOR_COPY_SUFFIX = ":copy";
@@ -114,7 +112,6 @@ const EXPIRED_HANDOFF_MAX = 200;
 const CHAT_ORIGIN_PREFIXES = Object.keys({ discord: 1, web: 1 } satisfies Record<ChatPlatform, 1>).map((p) => `${p}/%`);
 /** First line of a chat answer that closes a task: only these are copied to the log channel. */
 const COMPLETION_MARKER = /^(?:✅|:white_check_mark:) 완료/;
-
 /** The same alert scope+sign stays quiet for this long after an owner notice (monitor incident cadence). */
 export const ALERT_INCIDENT_REPEAT_MS = 24 * 60 * 60_000;
 
@@ -243,7 +240,7 @@ export class Store {
 	readonly web: WebMessageStore;
 	private logChannels: LogChannels = {};
 	private alertChannels: LogChannels = {};
-	/** Rows `sweepExpired` expired that no adapter took yet (`takeExpired`); memory only, like the statuses they end. */
+	/** Rows `sweepExpired` expired that no adapter took yet (`takeExpired`); memory only, like the statuses they end. Re-seeded from `expired` rows at open, so a restart before any pump took them does not lose their status finish. */
 	private expiredUnfinished: DeliveryRow[] = [];
 	private peerCallPolicy: PeerCallPolicy | undefined;
 
@@ -303,6 +300,10 @@ export class Store {
 		this.web = new WebMessageStore(this.db, options.clock, options.redact);
 		stampSchemaVersion(this.db);
 		this.recoveredInflight = this.recoverInflight();
+		// Already-`expired` rows re-join the hand-off (newest 200, like the trim); a restart must not lose their finish.
+		this.expiredUnfinished = this.selectDeliveries("state = 'expired' ORDER BY delivery_id", []).slice(
+			-EXPIRED_HANDOFF_MAX,
+		);
 	}
 
 	close(): void {
@@ -1509,7 +1510,6 @@ export class Store {
 			this.db.query("SELECT * FROM wiki_turn_notes WHERE sent_at IS NULL ORDER BY ended_at, id").all() as WikiTurnSql[]
 		).map(toWikiTurn);
 	}
-
 	markWikiTurnsSent(ids: readonly number[]): void {
 		const mark = this.db.query("UPDATE wiki_turn_notes SET sent_at = ? WHERE id = ?");
 		const now = this.clock.now();
