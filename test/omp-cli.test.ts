@@ -527,6 +527,18 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(readdirSync(victim)).toEqual(["sentinel"]);
 	});
 
+	test("a skill whose name contains '.bak' syncs; backup files inside mirrored trees are still skipped (r29 F8)", () => {
+		put(join(source, "managed-skills", "demo.bak", "SKILL.md"), "demo bak\n");
+		put(join(source, "managed-skills", "my.bakery-notes", "SKILL.md"), "bakery\n");
+		const { lines } = sync(true);
+		expect(readFileSync(join(target, "managed-skills", "demo.bak", "SKILL.md"), "utf8")).toBe("demo bak\n");
+		expect(readFileSync(join(target, "managed-skills", "my.bakery-notes", "SKILL.md"), "utf8")).toBe("bakery\n");
+		// The file-level skip is unchanged: RULES.md.bak-1 / extensions/a/index.ts.bak never land.
+		expect(existsSync(join(target, "RULES.md.bak-1"))).toBe(false);
+		expect(existsSync(join(target, "extensions", "a", "index.ts.bak"))).toBe(false);
+		expect(lines.some((l) => l.includes("managed-skills/demo.bak"))).toBe(true);
+	});
+
 	test("jabbu-pocket omp sync: --init flag through the command, and a home without ompProfile is refused", async () => {
 		const f = fake();
 		expect(await ompCommand(["sync", "--init"], home, {}, deps(f, { HOME: userHome }))).toBe(0);
