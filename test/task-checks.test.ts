@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,7 +19,7 @@ import {
 import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
 import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
 import { buildReachedCard } from "../src/tasks/notify";
-import type { SignalCheck } from "../src/tasks/signals";
+import { CHECK_JOB_TIMEOUT_MS, CHECK_TIMEOUT_MS, JOB_TIMEOUT_DETAIL, type SignalCheck } from "../src/tasks/signals";
 import { blockedChecksPassHead, TaskSweeper } from "../src/tasks/sweeper";
 import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
@@ -363,6 +363,88 @@ describe("[check: …] signals in the judgement", () => {
 		// Now conclusive, it is reused like any other result.
 		await runWorktreeChecks(host.ops, "/r/wt", () => known, requests);
 		expect(host.runs).toHaveLength(4);
+	});
+
+	test("r31 F3: a deferred run carries the HEAD it ran at", async () => {
+		// Uncommitted changes at the start: the deferred run names the dirty HEAD.
+		const dirty = fakeHost({}, { head: () => ({ sha: HEAD_A, clean: false }) });
+		const uncommitted = await runWorktreeChecks(dirty.ops, "/r/wt", () => new Map(), [
+			{ id: "AC-1", signal: 'command ["true"]' },
+		]);
+		expect(uncommitted).toEqual({ deferred: "미커밋 변경이 있어 check를 미룹니다", head: HEAD_A });
+		expect(dirty.runs).toHaveLength(0);
+
+		// The worktree changed while the checks ran: the deferred run names the HEAD they started at.
+		let reads = 0;
+		const moved = fakeHost(
+			{},
+			{
+				head: () => {
+					reads += 1;
+					return reads === 1 ? { sha: HEAD_A, clean: true } : { sha: HEAD_B, clean: true };
+				},
+			},
+		);
+		const changed = await runWorktreeChecks(moved.ops, "/r/wt", () => new Map(), [
+			{ id: "AC-1", signal: 'command ["true"]' },
+		]);
+		expect(changed).toMatchObject({ head: HEAD_A });
+		expect("deferred" in changed && changed.deferred).toMatch(/worktree를 변경했습니다/);
+	});
+
+	test("r31 F2: a job past its budget reports the remaining signals inconclusive without running them", async () => {
+		setSystemTime(new Date(T0));
+		try {
+			const host = fakeHost(
+				{},
+				{
+					run: (argv) => {
+						if (argv[0] === "slow") {
+							// The first signal burns the whole job budget.
+							setSystemTime(new Date(Date.now() + CHECK_JOB_TIMEOUT_MS + 1));
+							return { code: null, output: "", timedOut: true };
+						}
+						if (argv[0] === "never") throw new Error("must not run");
+						return { code: 0, output: "" };
+					},
+				},
+			);
+			const known = new Map<string, SignalCheck>();
+			const requests = [
+				{ id: "AC-1", signal: 'command ["fast"]' },
+				{ id: "AC-2", signal: 'command ["slow"]' },
+				{ id: "AC-3", signal: 'command ["never"]' },
+			];
+			const run = await runWorktreeChecks(host.ops, "/r/wt", () => known, requests);
+			expect(run).toEqual({
+				head: HEAD_A,
+				results: [
+					{ id: "AC-1", signal: 'command ["fast"]', ok: true, detail: "exit 0" },
+					{
+						id: "AC-2",
+						signal: 'command ["slow"]',
+						ok: false,
+						detail: "900초 안에 끝나지 않았습니다(확인 불가)",
+						inconclusive: true,
+					},
+					{
+						id: "AC-3",
+						signal: 'command ["never"]',
+						ok: false,
+						detail: JOB_TIMEOUT_DETAIL,
+						inconclusive: true,
+					},
+				],
+			});
+			expect(host.runs.map((run) => run.argv[0])).toEqual(["fast", "slow"]);
+			expect([...known.keys()]).toEqual(['command ["fast"]']);
+		} finally {
+			setSystemTime();
+		}
+	});
+
+	test("r31 F2: the job budget is comfortably above one signal's timeout", () => {
+		expect(CHECK_JOB_TIMEOUT_MS).toBeGreaterThanOrEqual(2 * CHECK_TIMEOUT_MS);
 	});
 
 	test("AC-5: uncommitted changes in the worktree defer the checks and hold the outcome", async () => {

@@ -24,6 +24,7 @@ import {
 	type LaneStatus,
 } from "../lanes/status";
 import {
+	CHECK_ERROR_ALERT_STREAK,
 	type CheckErrorAlert,
 	MONITOR_ORIGIN_PREFIX,
 	MonitorLedger,
@@ -34,7 +35,7 @@ import {
 import type { ApprovalDetail, ApprovalInput, AutoChoiceInput, ExpiredApproval } from "../safety/approval";
 import { TaskLedger } from "../tasks/ledger";
 import { type CardAnswerVerdict, insertCardAnswer, judgeCardAnswer } from "./card-answers";
-import { applyDeliveryFacts, listAmbiguousDeliveries, resolveAmbiguousDelivery } from "./db-delivery-facts";
+import { applyDeliveryFacts, listAmbiguousDeliveries } from "./db-delivery-facts";
 import { bumpEpoch } from "./db-epoch";
 import {
 	type ApprovalRow,
@@ -73,6 +74,7 @@ import {
 	SCHEMA,
 } from "./db-schema";
 import { columnsOf, migrateInbound } from "./db-sending";
+import { deliveryClaimWhere } from "./delivery-claim";
 import { countIncident, readOpsIncidents, resolveIncidents } from "./incidents";
 import { laneDurationSamples, TURN_SAMPLE_LIMIT, TURN_SAMPLE_WINDOW_MS } from "./lane-duration";
 import { dropRemovedTables } from "./removed-tables";
@@ -94,10 +96,8 @@ import { WEB_MESSAGES_DELIVERY_KEY_INDEX_DDL, WebMessageStore } from "./web-mess
 /** Schema 13/15: tables of removed features that nothing reads or writes; `dropRemovedTables` drops them on open. */
 const DROPPED_AT_13 = ["thread_mutes", "turn_feedback", "discord_board_posts", "delivery_posts", "turn_snapshots"];
 const DROPPED_AT_15 = ["conversation_purposes"];
-
 /** Words a placeholder answer uses when omp returned no text (mailbox writes it); a monitor treats it as a failure. */
 const EMPTY_ANSWER = "(응답 없음)";
-
 /** Op ref suffix of the copy delivery of a completion report / monitor event (same origin, distinct unique key). */
 export const LOG_COPY_SUFFIX = ":log-copy";
 const MONITOR_COPY_SUFFIX = ":copy";
@@ -114,7 +114,6 @@ const EXPIRED_HANDOFF_MAX = 200;
 const CHAT_ORIGIN_PREFIXES = Object.keys({ discord: 1, web: 1 } satisfies Record<ChatPlatform, 1>).map((p) => `${p}/%`);
 /** First line of a chat answer that closes a task: only these are copied to the log channel. */
 const COMPLETION_MARKER = /^(?:✅|:white_check_mark:) 완료/;
-
 /** The same alert scope+sign stays quiet for this long after an owner notice (monitor incident cadence). */
 export const ALERT_INCIDENT_REPEAT_MS = 24 * 60 * 60_000;
 
@@ -151,6 +150,10 @@ export interface LogChannels {
 
 /** Op ref prefix of a peer silence alert (`peer-silence:<first call_id>`); it never finishes a thread's status. */
 export const PEER_SILENCE_OP_PREFIX = "peer-silence:";
+/** Op ref prefix of a terminal monitor failure notice (`monitor-notice:<event_id>`). */
+export const MONITOR_NOTICE_OP_PREFIX = "monitor-notice:";
+/** Op ref prefix of a check-error notice (`monitor-check-error:<ms>`). */
+export const MONITOR_CHECK_ERROR_OP_PREFIX = "monitor-check-error:";
 /** Op ref prefix of the one owner notice a held delivery gets (`ambiguous-notice:<delivery_id>`); like a peer alert it never finishes a thread's status. */
 export const AMBIGUOUS_NOTICE_OP_PREFIX = "ambiguous-notice:";
 
@@ -243,7 +246,7 @@ export class Store {
 	readonly web: WebMessageStore;
 	private logChannels: LogChannels = {};
 	private alertChannels: LogChannels = {};
-	/** Rows `sweepExpired` expired that no adapter took yet (`takeExpired`); memory only, like the statuses they end. */
+	/** Rows `sweepExpired` expired that no adapter took yet (`takeExpired`); memory only, like the statuses they end. Re-seeded from `expired` rows at open, so a restart before any pump took them does not lose their status finish. */
 	private expiredUnfinished: DeliveryRow[] = [];
 	private peerCallPolicy: PeerCallPolicy | undefined;
 
@@ -303,6 +306,10 @@ export class Store {
 		this.web = new WebMessageStore(this.db, options.clock, options.redact);
 		stampSchemaVersion(this.db);
 		this.recoveredInflight = this.recoverInflight();
+		// Already-`expired` rows re-join the hand-off (newest 200, like the trim); a restart must not lose their finish.
+		this.expiredUnfinished = this.selectDeliveries("state = 'expired' ORDER BY delivery_id", []).slice(
+			-EXPIRED_HANDOFF_MAX,
+		);
 	}
 
 	close(): void {
@@ -1311,7 +1318,8 @@ export class Store {
 			const settled = this.monitors.settleFailed(eventId, error, options);
 			if (!settled?.terminal) return undefined;
 			// Without an owner destination the incident is not consumed: a later failure must still alert.
-			const target = { originKey: monitorOrigin(settled.event.monitorId), opRef: `monitor-notice:${eventId}` };
+			const opRef = `${MONITOR_NOTICE_OP_PREFIX}${eventId}`;
+			const target = { originKey: monitorOrigin(settled.event.monitorId), opRef };
 			const threadRef = this.ownerAlertThreadRef(target);
 			if (threadRef === undefined) return undefined;
 			// Same monitor + same normalized error inside the repeat window stays quiet.
@@ -1338,7 +1346,8 @@ export class Store {
 
 	/** A script check or watch that keeps failing: one notice at the top of the owner home, like a failed_no_retry one. */
 	private postCheckErrorNotice(alert: CheckErrorAlert): void {
-		const target = { originKey: monitorOrigin(alert.monitorId), opRef: `monitor-check-error:${this.clock.now()}` };
+		const opRef = `${MONITOR_CHECK_ERROR_OP_PREFIX}${this.clock.now()}`;
+		const target = { originKey: monitorOrigin(alert.monitorId), opRef };
 		const threadRef = this.ownerAlertThreadRef(target);
 		if (threadRef === undefined) return;
 		const repeat = alert.count > 1 ? ` · 반복 ${alert.count}회차` : "";
@@ -1347,6 +1356,39 @@ export class Store {
 			0,
 			`⏰ ${alert.monitorName}\n⚠️ 모니터 점검이 ${alert.streak}번 연속 실패했습니다${repeat}: ${alert.error}`,
 		);
+	}
+
+	/**
+	 * A notice delivery that expired never reached the owner, so the alert it carried is not spent: a terminal
+	 * monitor failure re-arms its incident for the next failure, a check-error notice re-arms its streak, and a
+	 * peer-silence notice moves its calls back to pending for the next sweep. Anything else expires silently, as
+	 * before; a delivery expires exactly once, so this runs once per notice. The `ambiguous-notice:` case is left
+	 * out on purpose: the held row stays visible through the `deliveries_ambiguous_stuck` gate and the owner can
+	 * still list it, while re-notifying would need a new dedup scheme for its opRef.
+	 */
+	private rearmExpiredNotice(row: DeliveryRow): void {
+		if (row.opRef.startsWith(MONITOR_NOTICE_OP_PREFIX)) {
+			const event = this.monitors.getEvent(Number(row.opRef.slice(MONITOR_NOTICE_OP_PREFIX.length)));
+			if (event !== undefined) this.monitors.resolveMonitorIncidents(event.monitorId);
+		} else if (row.opRef.startsWith(MONITOR_CHECK_ERROR_OP_PREFIX) && row.originKey.startsWith(MONITOR_ORIGIN_PREFIX)) {
+			const monitorId = row.originKey.slice(MONITOR_ORIGIN_PREFIX.length);
+			// The streak lives in the ledger's table on this same connection, so it is re-armed here inside the
+			// ledger's transaction: the streak and the incident resolve together, or neither does.
+			this.monitors.transaction(() => {
+				const rearmed = this.db
+					.query("UPDATE monitors SET check_error_streak = ? WHERE id = ? AND check_error_streak >= ?")
+					.run(CHECK_ERROR_ALERT_STREAK - 1, monitorId, CHECK_ERROR_ALERT_STREAK).changes;
+				if (rearmed > 0) this.monitors.resolveMonitorIncidents(monitorId);
+			});
+		} else if (row.opRef.startsWith(PEER_SILENCE_OP_PREFIX)) {
+			// The alert's first call names its group; a re-alert's `:<ms>` suffix is stripped back to it.
+			const firstId = Number(row.opRef.slice(PEER_SILENCE_OP_PREFIX.length).split(":")[0]);
+			this.db
+				.query(
+					"UPDATE peer_calls SET state = 'pending', settled_at = NULL WHERE state = 'alerted' AND (thread_ref, peer_user_id) IN (SELECT thread_ref, peer_user_id FROM peer_calls WHERE call_id = ?)",
+				)
+				.run(firstId);
+		}
 	}
 
 	// ---- daily cost ledger (`costCap`, src/ops/cost-cap.ts) ----
@@ -1502,14 +1544,12 @@ export class Store {
 				).changes > 0
 		);
 	}
-
 	/** Turns not yet part of a written note, oldest first. */
 	listUnsentWikiTurns(): WikiTurnRow[] {
 		return (
 			this.db.query("SELECT * FROM wiki_turn_notes WHERE sent_at IS NULL ORDER BY ended_at, id").all() as WikiTurnSql[]
 		).map(toWikiTurn);
 	}
-
 	markWikiTurnsSent(ids: readonly number[]): void {
 		const mark = this.db.query("UPDATE wiki_turn_notes SET sent_at = ? WHERE id = ?");
 		const now = this.clock.now();
@@ -1678,9 +1718,9 @@ export class Store {
 		const now = this.clock.now();
 		this.sweepExpired();
 		return this.db.transaction(() =>
-			this.selectDeliveries("state = 'pending' AND next_at <= ? ORDER BY delivery_id", [now])
+			this.selectDeliveries(deliveryClaimWhere(platform), [now, limit])
+				// The SQL predicate already selects the platform; the filter stays as a belt-and-braces check.
 				.filter((row) => platform === undefined || platformOfThreadRef(row.threadRef) === platform)
-				.slice(0, limit)
 				.map((row) => this.applyEvent(row, "claim", now)),
 		)();
 	}
@@ -1713,7 +1753,8 @@ export class Store {
 	/**
 	 * The calls left unanswered past the policy's silence, one alert per thread and peer: every pending call of that
 	 * pair becomes `alerted` and one delivery (`peer-silence:<first call_id>`, so a replay inserts nothing) mentions the
-	 * owner in the thread. One transaction. Returns the alerts.
+	 * owner in the thread. A re-alert after that delivery expired uses `peer-silence:<first call_id>:<ms>`, since the
+	 * canonical opRef still names the expired row. One transaction. Returns the alerts.
 	 */
 	alertSilentPeers(): number {
 		const policy = this.peerCallPolicy;
@@ -1744,17 +1785,20 @@ export class Store {
 				if (thread === undefined || platform === undefined) continue;
 				const name = policy.peers.find((peer) => peer.userId === group.peer_user_id)?.name ?? group.peer_user_id;
 				const minutes = Math.floor((now - group.first_at) / 60_000);
+				const originKey = chatOriginKey({
+					platform,
+					kind: "ch",
+					conversationId: thread.channel,
+					threadId: thread.threadTs,
+				});
+				const canonicalOpRef = `${PEER_SILENCE_OP_PREFIX}${group.first_id}`;
+				// The first notice expired undelivered: its opRef still names that row, so the re-alert needs a fresh one.
+				const expired = this.db
+					.query("SELECT 1 FROM deliveries WHERE origin_key = ? AND op_ref = ? AND part = 0 AND state = 'expired'")
+					.get(originKey, canonicalOpRef);
+				const opRef = expired === null ? canonicalOpRef : `${canonicalOpRef}:${now}`;
 				this.insertDelivery(
-					{
-						originKey: chatOriginKey({
-							platform,
-							kind: "ch",
-							conversationId: thread.channel,
-							threadId: thread.threadTs,
-						}),
-						opRef: `${PEER_SILENCE_OP_PREFIX}${group.first_id}`,
-						threadRef: group.thread_ref,
-					},
+					{ originKey, opRef, threadRef: group.thread_ref },
 					0,
 					`<@${policy.ownerUserId}> ⚠️ ${name} 무응답 ${minutes}분 — 재시작·VM 교체 뒤 복원 중일 수 있습니다`,
 				);
@@ -2166,12 +2210,10 @@ export class Store {
 			if (!columns.some((c) => c.name === column)) this.db.run(`ALTER TABLE inbound ADD COLUMN ${column} ${ddl}`);
 		}
 		const deliveryColumns = this.db.query("PRAGMA table_info(deliveries)").all() as Array<{ name: string }>;
-		if (!deliveryColumns.some((column) => column.name === "sent_parts")) {
+		if (!deliveryColumns.some((column) => column.name === "sent_parts"))
 			this.db.run("ALTER TABLE deliveries ADD COLUMN sent_parts INTEGER");
-		}
-		if (!deliveryColumns.some((column) => column.name === "reply_ts")) {
+		if (!deliveryColumns.some((column) => column.name === "reply_ts"))
 			this.db.run("ALTER TABLE deliveries ADD COLUMN reply_ts TEXT");
-		}
 		if (!columnsOf(this.db, "web_messages").includes("delivery_key"))
 			this.db.run("ALTER TABLE web_messages ADD COLUMN delivery_key TEXT");
 		this.db.run(WEB_MESSAGES_DELIVERY_KEY_INDEX_DDL);
@@ -2185,9 +2227,8 @@ export class Store {
 		// table lacks `mirror_ref` until this adds it.
 		const approvalColumns = this.db.query("PRAGMA table_info(approvals)").all() as Array<{ name: string }>;
 		for (const column of ["detail_json", "card_url", "origin_url", "mirror_ref"]) {
-			if (!approvalColumns.some((existing) => existing.name === column)) {
+			if (!approvalColumns.some((existing) => existing.name === column))
 				this.db.run(`ALTER TABLE approvals ADD COLUMN ${column} TEXT`);
-			}
 		}
 		// The approvals status index lives here, not in SCHEMA: the rebuild above drops the old table's indexes, so a
 		// pre-'replied' ledger would end this open without it; run on every open, the 'pending' scan stays indexed.
@@ -2302,6 +2343,8 @@ export class Store {
 		if (next === facts) return row;
 		applyDeliveryFacts(this.db, row.deliveryId, next, error === undefined ? null : this.redact(error));
 		this.emitDeliveryState(row.deliveryId, row.state, next.state);
+		// A delivery expires exactly once: an expired notice re-arms the alert it carried instead of consuming it.
+		if (next.state === "expired") this.rearmExpiredNotice(row);
 		return this.requireDelivery(row.deliveryId);
 	}
 
@@ -2319,47 +2362,4 @@ export function openStore(options: StoreOptions): Store {
 	return new Store(options);
 }
 
-/**
- * A second process's view of the ledger for `jabbu-pocket deliveries`: it resolves held rows the daemon owns without taking
- * over its work. The file must already exist (`create: false`), a newer schema is refused, and no boot recovery runs —
- * the daemon's inflight rows and its recovered ones are none of this connection's business.
- */
-export class DeliveryLedger {
-	readonly #db: Database;
-	readonly #clock: StoreClock;
-
-	constructor(db: Database, clock: StoreClock = { now: () => Date.now() }) {
-		this.#db = db;
-		this.#clock = clock;
-	}
-
-	listAmbiguous(): DeliveryRow[] {
-		return listAmbiguousDeliveries(this.#db);
-	}
-
-	resolveAmbiguous(deliveryId: number, how: "ack" | "resend"): DeliveryRow {
-		// IMMEDIATE: the resolve reads the row, then writes it. A deferred transaction that reads first fails at once with
-		// SQLITE_BUSY (busy_timeout never applies) when the daemon commits in between; this one waits for the lock.
-		return this.#db
-			.transaction(() => resolveAmbiguousDelivery(this.#db, this.#clock.now(), deliveryId, how))
-			.immediate();
-	}
-
-	close(): void {
-		this.#db.close();
-	}
-}
-
-/** Opens the ledger of an existing home for {@link DeliveryLedger}; missing file, bad schema and open errors throw. */
-export function openDeliveryLedger(path: string, clock?: StoreClock): DeliveryLedger {
-	const db = new Database(path, { create: false, strict: true });
-	try {
-		db.run("PRAGMA busy_timeout = 30000"); // owner CLI: a daemon busy on a slow disk (WSL2) can hold it past 5s
-		checkSchemaVersion(db);
-		db.run("PRAGMA synchronous = NORMAL"); // matches daemon Store (WAL): avoids FULL per-commit fsync stalls on slow disks
-	} catch (error) {
-		db.close();
-		throw error;
-	}
-	return new DeliveryLedger(db, clock);
-}
+export { DeliveryLedger, openDeliveryLedger } from "./delivery-ledger";

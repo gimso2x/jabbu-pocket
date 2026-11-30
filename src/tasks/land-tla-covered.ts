@@ -5,6 +5,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { ProcResult, ProcRunner } from "../lanes/pr";
+import { runTreeProc } from "../lanes/proc-runner";
 import type { GitRunner } from "../lanes/verify";
 import { buildChildEnv } from "../omp/env";
 
@@ -21,29 +22,14 @@ export type CoveredRefresh =
 	| { kind: "stop"; reason: string }; // the refresh itself could not run
 
 /** `bun <script>` in `cwd`, killed after `TLA_TIMEOUT_MS`. */
-export const bunRunner: ProcRunner = async (argv, { cwd, signal }) => {
-	const proc = Bun.spawn([process.execPath, ...argv], {
+export const bunRunner: ProcRunner = async (argv, { cwd, signal }) =>
+	runTreeProc([process.execPath, ...argv], {
 		cwd,
-		stdin: "ignore",
-		stdout: "pipe",
-		stderr: "pipe",
 		env: buildChildEnv({ LC_ALL: "C" }),
+		signal,
+		timeoutMs: TLA_TIMEOUT_MS,
+		program: "bun",
 	});
-	const timer = setTimeout(() => proc.kill("SIGKILL"), TLA_TIMEOUT_MS);
-	const onAbort = () => proc.kill("SIGKILL");
-	signal.addEventListener("abort", onAbort, { once: true });
-	try {
-		const [stdout, stderr, code] = await Promise.all([
-			new Response(proc.stdout).text(),
-			new Response(proc.stderr).text(),
-			proc.exited,
-		]);
-		return { code, stdout, stderr };
-	} finally {
-		clearTimeout(timer);
-		signal.removeEventListener("abort", onAbort);
-	}
-};
 
 const tailOf = (result: ProcResult): string => `${result.stdout}\n${result.stderr}`.trim().slice(-TAIL_CHARS);
 

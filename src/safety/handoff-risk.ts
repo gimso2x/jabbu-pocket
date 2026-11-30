@@ -158,7 +158,7 @@ const HIGH_RISK_PATTERNS: readonly PatternRule[] = [
 	{
 		rule: "service_control",
 		pattern:
-			/\bsystemctl(?:\s+(?:--(?:[\w=][\w=-]*)?|-[\w=][\w=-]*))*\s+(?:restart|stop|start|disable|kill|reboot|poweroff|halt|suspend)\b|\b(?:docker|podman)\s+(?:(?:container|compose)\s+)?(?:rm|stop|kill|restart)\b|\bpm2\s+(?:restart|stop|delete)\b/i,
+			/\bsystemctl(?:\s+(?:--(?:[\w=][\w=-]*)?|-[\w=][\w=-]*))*\s+(?:restart|stop|start|disable|kill|reboot|poweroff|halt|suspend)\b|\b(?:docker|podman)\s+(?:(?:container|compose)\s+)?(?:rm|stop|kill|restart)\b|\b(?:docker|podman)\s+compose\s+down\b|\b(?:docker|podman)\s+system\s+prune\b|\bpm2\s+(?:restart|stop|delete)\b/i,
 	},
 	{
 		rule: "disk_destructive",
@@ -512,18 +512,18 @@ const COMMAND_WRAPPERS =
 	"(?:(?:(?:sudo|doas)(?:\\s+-(?:[ugChprtUT]|-user|-group)\\s+\\S+|\\s+-(?!(?:[ugChprtUT]|-user|-group)(?:\\s|$))\\S+)*|nohup|exec(?:\\s+-a\\s+\\S+|\\s+-(?!a(?:\\s|$))\\S+)*|time|nice(?:\\s+-\\S+(?:\\s+\\d+)?)*|command|xargs(?:\\s+-\\S+)*|env(?:\\s+-(?:[uCS]|-unset|-chdir|-split-string)\\s+\\S+|\\s+-(?!(?:[uCS]|-unset|-chdir|-split-string)(?:\\s|$))\\S+|\\s+[A-Za-z_]\\w*=\\S*)*|timeout(?:\\s+-(?:[ks]|-kill-after|-signal)\\s+\\S+|\\s+-(?!(?:[ks]|-kill-after|-signal)(?:\\s|$))\\S+)*\\s+\\d\\S*|[A-Za-z_]\\w*=\\S*)\\s+)*";
 /** After a power word: the line or command ends, or an option, `now`, `+N` or `HH:MM` follows — not more prose. */
 const POWER_ARGS = "(?=\\s*$|\\s*[;&|)`]|\\s+(?:-{1,2}\\w|now\\b|\\+\\d|\\d{1,2}:\\d{2}))";
-const POWER_COMMAND = new RegExp(
-	`${COMMAND_START}${COMMAND_WRAPPERS}(reboot|poweroff|halt|shutdown)${POWER_ARGS}`,
+const POWER_OR_SERVICE_COMMAND = new RegExp(
+	`${COMMAND_START}${COMMAND_WRAPPERS}(?:(?:reboot|poweroff|halt|shutdown)${POWER_ARGS}|service\\s+[\\w@.-]+\\s+(?:stop|restart|reload)\\b)`,
 	"gi",
 );
 
-/** `service_control` through a power command (`sudo reboot`, `shutdown -h now`) in command position, not in prose. */
+/** `service_control` through a power command (`sudo reboot`, `shutdown -h now`) or `service <unit> stop` — the SysV wrapper for the same daemons — in command position, not in prose. */
 function powerCommands(line: string): Hit[] {
-	if (!/\b(?:reboot|poweroff|halt|shutdown)\b/i.test(line)) return [];
-	return Array.from(line.matchAll(POWER_COMMAND), (m) => {
-		const end = m.index + m[0].length;
-		return { rule: "service_control", start: end - (m[1] ?? "").length, end };
-	});
+	return Array.from(line.matchAll(POWER_OR_SERVICE_COMMAND), (m) => ({
+		rule: "service_control",
+		start: m.index + m[0].search(/\b(?:reboot|poweroff|halt|shutdown|service)\b/i),
+		end: m.index + m[0].length,
+	}));
 }
 
 /** A cd that changes where the following lines run, with its target word (empty for `cd` alone). */

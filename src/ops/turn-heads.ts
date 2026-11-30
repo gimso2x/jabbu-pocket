@@ -1,3 +1,4 @@
+import { killTree } from "../core/terminate-tree";
 import type { Logger } from "../log";
 
 /**
@@ -30,7 +31,7 @@ const LITERAL_PATHSPECS = { GIT_LITERAL_PATHSPECS: "1" };
  * Runs git in `repo`; a timeout is a non-zero outcome, never a throw (the caller decides what a failure means). An
  * inherited `GIT_*` (`GIT_DIR`, `GIT_WORK_TREE`) would point git at another repository, so none is passed on; extra
  * environment comes in through `options.env` only (qa-j #23). git runs in its own process group: at the deadline the
- * whole group (a clean filter and what it started, which hold the pipes) is killed and the pipes are abandoned
+ * whole tree (a clean filter and what it started, which hold the pipes) is killed and the pipes are abandoned
  * (qa-j #70/#22).
  */
 export const runGit: GitRunner = async (repo, args, options = {}) => {
@@ -48,11 +49,7 @@ export const runGit: GitRunner = async (repo, args, options = {}) => {
 		});
 		const timedOut = Promise.withResolvers<"timeout">();
 		timer = setTimeout(() => {
-			try {
-				process.kill(-proc.pid, "SIGKILL");
-			} catch {
-				proc.kill("SIGKILL");
-			}
+			killTree(proc.pid, "SIGKILL");
 			timedOut.resolve("timeout");
 		}, timeoutMs);
 		const finished = Promise.all([

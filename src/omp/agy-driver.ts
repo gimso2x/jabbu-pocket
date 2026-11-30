@@ -191,11 +191,9 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		await turn.settled.promise;
 	}
 
-	/**
-	 * `session/cancel`, then the prompt's reply (`cancelled`) ends the turn and agy keeps running. No reply within
+	/** `session/cancel`, then the prompt's reply (`cancelled`) ends the turn and agy keeps running. No reply within
 	 * `cancelTimeoutMs` (omp's CANCEL_TIMEOUT_MS): the child's process group gets SIGKILL like omp's `close()`, without
-	 * an `onExit`, and the next prompt restarts it on the same session.
-	 */
+	 * an `onExit`, and the next prompt restarts it on the same session. */
 	#cancel(turn: PendingTurn, client: AgyAcpClient): Promise<void> {
 		this.#toolKeepalive.clear();
 		const keepQueued = turn.rateLimit !== undefined && !turn.hadToolCall && this.#options.accounts !== undefined;
@@ -230,14 +228,15 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		return turn.cancelling;
 	}
 
-	/** `/new`: drop the resume pointer and restart on a new session. */
+	/** `/new`: restart on a new session. No drop up front: the spawn overwrites the pointer on success (#openConversation), so a failed spawn keeps the old session resumable instead of orphaning it. */
 	async newSession(): Promise<{ cancelled: boolean }> {
 		this.#requireStarted();
-		this.#dropSession(false);
 		this.#switchedBeforePrompt = false;
-		if (this.#client) await this.#spawn(undefined, "new session");
-		else {
+		if (this.#client) {
+			await this.#spawn(undefined, "new session");
+		} else {
 			// No live child, so no #launch runs to clear them: drop the transcript and open tools.
+			this.#dropSession(false);
 			this.#entries = [];
 			this.#tools.clear();
 		}
@@ -423,7 +422,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		}
 	}
 
-	/** Starts a child when none is live, or switches to a better/unblocked pool account before prompting. */
+	/** Starts a child when none is live, or switches to a better/unblocked pool account before prompting. The switch is marked only once the replacement child is up, so a failed spawn keeps the old session resumable (pointer + #sessionId untouched) and prepends no rotation context for a switch that never happened. */
 	async #ensureChild(): Promise<void> {
 		while (this.#respawning) await this.#respawning;
 		if (this.#turn !== undefined) return;
@@ -433,8 +432,9 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			const wanted = accounts.selectAvailable(now);
 			if (wanted === null) throw allAccountsExhaustedError(accounts, now, this.#options.timezone);
 			if (this.#client && shouldSwitchAgyAccount(this.#account, wanted, accounts, now)) {
-				this.#dropSession(true);
-				return this.#spawn(undefined, "account switch");
+				await this.#spawn(undefined, "account switch");
+				this.#switchedBeforePrompt = true;
+				return;
 			}
 		}
 		if (this.#client) return;
@@ -442,11 +442,9 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		await this.#spawn(this.#sessionId, "child restart", account);
 	}
 
-	/**
-	 * Ends the current child (if any) and waits for its exit, so two agy processes never hold one session, then starts
+	/** Ends the current child (if any) and waits for its exit, so two agy processes never hold one session, then starts
 	 * a new one on `resume` (or a new session). A turn still running ends `aborted` (`reason` in the error) once the new
-	 * child is up or failed to start, so a prompt sent on that final reaches the new child.
-	 */
+	 * child is up or failed to start, so a prompt sent on that final reaches the new child. */
 	async #spawn(resume: string | undefined, reason: string, resumeAccount?: string): Promise<void> {
 		const env = buildChildEnv(this.#options.env, this.#options.baseEnv);
 		const executable = resolveAgyExecutable(this.#options.agyExecutable, env);
@@ -770,9 +768,11 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		this.#dropSession(false);
 		this.#resumedCurrent = false;
 		// Same child, new session: the lost session's open tools can never complete, and their keepalive
-		// entries must not fire in the reopened turn.
+		// entries must not fire in the reopened turn; its context window died with it too.
 		this.#toolKeepalive.clear();
 		this.#tools.clear();
+		this.#context = undefined;
+		this.#contextBlindWarned = false;
 		try {
 			await this.#openConversation(client, undefined);
 		} catch (cause) {
@@ -819,12 +819,10 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		turn.settled.resolve();
 	}
 
-	/**
-	 * Between turns only: a session at or over the rotation share of its window drops its pointer, its id and its
+	/** Between turns only: a session at or over the rotation share of its window drops its pointer, its id and its
 	 * child, so `#ensureChild` starts the next turn on a new session. `usage_update` is the only source of the
 	 * window: a turn that called the model without one leaves rotation blind (no reading, or the previous turn's),
-	 * so it warns once per episode instead of silently never rotating.
-	 */
+	 * so it warns once per episode instead of silently never rotating. */
 	#rotateIfFull(calls: number): boolean {
 		const context = this.#context;
 		if ((context === undefined || !this.#usageUpdatedThisTurn) && calls > 0 && !this.#contextBlindWarned) {

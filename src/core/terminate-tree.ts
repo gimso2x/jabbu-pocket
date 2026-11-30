@@ -142,3 +142,24 @@ export function killTree(
 ): void {
 	signalTree(captureTree(leaderPid, proc), signal, proc, send);
 }
+
+/**
+ * A signaller for one leader's tree, refreshed before every wave: descendants spawned since the last wave are
+ * caught, and members recorded earlier keep their starttime — a pid reused since is left alone by `signalTree`'s
+ * guard, and a leader already gone still leaves its recorded members signalled by pid.
+ */
+export function treeSignaller(
+	leaderPid: number,
+	proc: ProcSource = linuxProc,
+	send: SignalSender = sendSignal,
+): (signal: NodeJS.Signals) => void {
+	let recorded: ProcessTree | undefined;
+	return (signal) => {
+		const fresh = captureTree(leaderPid, proc);
+		const members = new Map<number, ProcStat>();
+		for (const member of fresh.members) members.set(member.pid, member);
+		for (const member of recorded?.members ?? []) members.set(member.pid, member);
+		recorded = { leaderPid, members: [...members.values()] };
+		signalTree(recorded, signal, proc, send);
+	};
+}

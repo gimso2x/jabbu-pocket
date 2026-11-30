@@ -192,6 +192,21 @@ describe("monitors: claim against a disabled row", () => {
 	});
 });
 
+describe("monitors: tick after stop", () => {
+	test("a tick after stop() still claims the due slot but dispatches nothing", async () => {
+		cronMonitor("* * * * *");
+		clock.advance(MINUTE);
+		scheduler.stop();
+		const summary = await scheduler.tick();
+		// The claim is kept (the event stays admitted for the next boot, as the verbatim-command test pins);
+		// what must not happen is a dispatch whose turn never runs.
+		expect(summary.claimed).toBe(1);
+		expect(summary.dispatched).toBe(0);
+		expect(stages()).toEqual(["admitted"]);
+		expect(prompts()).toHaveLength(0);
+	});
+});
+
 describe("monitors: exactly once", () => {
 	test("a slot claimed twice, or replayed from a rewound cursor, produces one event and one prompt", async () => {
 		const monitor = cronMonitor("* * * * *");
@@ -2051,6 +2066,30 @@ describe("monitors: script edge triggering", () => {
 		// The recovery resolved the incident: the next run of three errors alerts again.
 		rmSync(join(scriptsRoot(), "flag.sh"));
 		for (let i = 0; i < 3; i++) await interval();
+		expect(notices()).toHaveLength(2);
+	});
+
+	test("an expired check-error notice re-arms the streak: the next error alerts again", async () => {
+		const monitor = addWatch();
+		const row = () => store.monitors.getMonitor(monitor.id);
+		const notices = () => store.listDeliveries({ originKey: monitorOrigin(monitor.id) });
+		rmSync(join(scriptsRoot(), "flag.sh"));
+		for (let i = 0; i < 3; i++) await interval();
+		expect(row()?.checkErrorStreak).toBe(3);
+		expect(notices()).toHaveLength(1);
+		const [notice] = notices();
+		if (notice === undefined) throw new Error("no notice");
+		// Five definitive failures expire the notice undelivered.
+		for (let i = 0; i < 5; i++) {
+			clock.advance(MINUTE);
+			expect(store.claimDue().map((r) => r.deliveryId)).toContain(notice.deliveryId);
+			expect(store.failDelivery(notice.deliveryId, "down").state).toBe(i === 4 ? "expired" : "pending");
+		}
+		expect(notices()[0]?.state).toBe("expired");
+		// The expiry re-armed the streak one short of the threshold, so one more error alerts again.
+		expect(row()?.checkErrorStreak).toBe(2);
+		await interval();
+		expect(row()?.checkErrorStreak).toBe(3);
 		expect(notices()).toHaveLength(2);
 	});
 

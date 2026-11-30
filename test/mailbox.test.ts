@@ -730,6 +730,53 @@ describe("mailbox: turn HEADs", () => {
 		expect(git.calls).toEqual([]);
 		expect(heard).toBe(0);
 	});
+
+	test("a turn killed by a driver exit still reaches onCommitted with the commits it made", async () => {
+		const heads: Record<string, string> = { "/r/a": "aaa1" };
+		const git = scriptedGit(heads);
+		const committed: Array<{ opRef: string; threadRef: string; rows: readonly unknown[] }> = [];
+		turnHeads = {
+			headRepos: () => ["/r/a"],
+			run: git.run,
+			onCommitted: async (turn) => {
+				committed.push({ opRef: turn.opRef, threadRef: turn.threadRef, rows: turn.rows });
+			},
+		};
+		driverOptions = { holdTurns: true };
+		await router.close();
+		router = buildRouter();
+		const mailbox = router.mailbox(ORIGIN);
+		await router.route(msg("커밋해줘"));
+		heads["/r/a"] = "aaa2";
+		(drivers[0] as SteerFailingDriver).crash(137);
+		await mailbox.sweepIdle();
+		expect(committed).toHaveLength(1);
+		expect(committed[0]?.rows).toEqual([{ repo: "/r/a", headBefore: "aaa1", headAfter: "aaa2", endedAt: clock.now() }]);
+	});
+
+	test("a turn aborted by /new still reaches onCommitted with the commits it made", async () => {
+		const heads: Record<string, string> = { "/r/a": "aaa1" };
+		const git = scriptedGit(heads);
+		const committed: Array<{ opRef: string; threadRef: string; rows: readonly unknown[] }> = [];
+		turnHeads = {
+			headRepos: () => ["/r/a"],
+			run: git.run,
+			onCommitted: async (turn) => {
+				committed.push({ opRef: turn.opRef, threadRef: turn.threadRef, rows: turn.rows });
+			},
+		};
+		driverOptions = { holdTurns: true };
+		failLeafIds = 1;
+		await router.close();
+		router = buildRouter();
+		const mailbox = router.mailbox(ORIGIN);
+		await router.route(msg("커밋해줘"));
+		heads["/r/a"] = "aaa2";
+		await router.route(msg("/new-jabbu"));
+		await mailbox.sweepIdle();
+		expect(committed).toHaveLength(1);
+		expect(committed[0]?.rows).toEqual([{ repo: "/r/a", headBefore: "aaa1", headAfter: "aaa2", endedAt: clock.now() }]);
+	});
 });
 
 describe("mailbox: /new, /status, failures", () => {
@@ -1722,6 +1769,27 @@ describe("mailbox: every stop-ended answer of a turn is delivered", () => {
 		await router.route(msg("go", { originKey: origin }));
 		await router.mailbox(origin).sweepIdle();
 		expect(answered).toEqual([[SHORT]]);
+	});
+
+	test("r26 F4: a monitor origin whose last text is blank answers (응답 없음), not whitespace", async () => {
+		driverOptions = { script: () => [{ role: "assistant", text: " \n ", stopReason: "stop" }] };
+		const answered: string[][] = [];
+		const recordAnswer = store.recordAnswer.bind(store);
+		store.recordAnswer = (input) => {
+			answered.push([...input.parts]);
+			return recordAnswer(input);
+		};
+		const id = store.monitors.addMonitor({
+			name: "brief",
+			trigger: { kind: "cron", schedule: "0 9 * * *", timezone: "UTC" },
+			instruction: "x",
+			overlap: "queue",
+			enabled: true,
+		}).id;
+		const origin = monitorOrigin(id);
+		await router.route(msg("go", { originKey: origin }));
+		await router.mailbox(origin).sweepIdle();
+		expect(answered).toEqual([[NO_ANSWER]]);
 	});
 
 	test("an unreadable turn-start cursor (unknown_since) falls back to the last text and warns", async () => {

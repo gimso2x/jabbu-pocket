@@ -115,6 +115,8 @@ function gateState(name: string): { state: string; detail: string } {
 /** Writes a stamp whose ts field is `ageMs` in the past. */
 function writeStamp(ageMs: number): void {
 	mkdirSync(join(home, "backups"), { recursive: true });
+	// The stamp names a file the gate now checks exists (r31 F1): a stamp alone is no evidence.
+	writeFileSync(join(home, "backups", "jabbu-x.db"), "x");
 	writeFileSync(
 		join(home, "backups", STAMP_FILE),
 		`ts=${new Date(now - ageMs).toISOString()} file=jabbu-x.db bytes=1 sha256=abc integrity=ok check=quick_check\n`,
@@ -317,6 +319,13 @@ describe("collectGates", () => {
 		expect(gateState("backup_age").state).toBe("open");
 		writeStamp(1 * 3_600_000);
 		expect(gateState("backup_age").state).toBe("closed");
+	});
+
+	test("backup_age opens when the stamped db file is gone, even with a fresh stamp (r31 F1)", () => {
+		writeStamp(1 * 3_600_000);
+		expect(gateState("backup_age").state).toBe("closed");
+		rmSync(join(home, "backups", "jabbu-x.db"));
+		expect(gateState("backup_age")).toEqual({ state: "open", detail: "file=missing" });
 	});
 
 	test("sweep_stalled: missing stamp is unknown (nothing to judge); the gate opens past 3 sweeps", () => {

@@ -3,7 +3,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { timezoneOfHome } from "../config";
 import { acquireLock, LockHeldError } from "../daemon/lock";
 import { BACKUP_FILE_PATTERN, backupStamp, fsyncPath } from "./backup";
-import { RestoreError, verifyRestoreCopy } from "./restore-verify";
+import { installError, RestoreError, verifyRestoreCopy } from "./restore-verify";
 
 export { RestoreError } from "./restore-verify";
 
@@ -160,9 +160,8 @@ function install(plan: RestorePlan, rename: (from: string, to: string) => void, 
 				rollbackErrors.push(`${basename(to)}: ${e instanceof Error ? e.message : String(e)}`);
 			}
 		if (placed && !targetRestored) rmSync(target, { force: true });
-		const detail = error instanceof Error ? error.message : String(error);
 		const rollback = rollbackErrors.length > 0 ? `; rollback also failed: ${rollbackErrors.join("; ")}` : "";
 		if (error instanceof RestoreError && rollback === "") throw error;
-		throw new RestoreError(error instanceof RestoreError ? error.code : "restore_failed", `${detail}${rollback}`);
+		throw installError(error, rollback);
 	}
 }
