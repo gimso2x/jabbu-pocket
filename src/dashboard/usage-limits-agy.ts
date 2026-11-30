@@ -22,6 +22,10 @@ import type { Section } from "./snapshot";
 
 const AGY_ACCOUNT_TIMEOUT_MS = 30_000;
 const STDOUT_CAP = 1_000_000;
+/** At most this many accounts are queried at once; the rest wait for a free slot. */
+export const USAGE_QUERY_CONCURRENCY = 4;
+/** At most this many names are read from the `order` file; further names are skipped. */
+const MAX_AGY_ACCOUNTS = 32;
 const ACCOUNT_CHARS = 40;
 const ACCOUNT_NAME = /^[A-Za-z0-9_-]+$/;
 const DEFAULT_APP_DATA_PREFIX = "antigravity-cli-acct-";
@@ -96,6 +100,7 @@ function readOrderAccounts(accountsDir: string): string[] | undefined {
 		if (!existsSync(join(accountsDir, `${name}.token`))) continue;
 		seen.add(name);
 		names.push(name);
+		if (names.length >= MAX_AGY_ACCOUNTS) break;
 	}
 	return names.length === 0 ? undefined : names;
 }
@@ -209,7 +214,30 @@ async function queryAgyAccount(
 	}
 }
 
-/** Queries every valid `<name>.token` listed in `<accountsDir>/order` in parallel using isolated temp `HOME` dirs. */
+/** Runs `jobs` with at most `limit` in flight (default {@link USAGE_QUERY_CONCURRENCY}), keeping result order. */
+export async function runBounded<T>(
+	jobs: ReadonlyArray<() => Promise<T>>,
+	limit: number = USAGE_QUERY_CONCURRENCY,
+): Promise<T[]> {
+	const results: T[] = [];
+	let next = 0;
+	await Promise.all(
+		Array.from({ length: Math.min(limit, jobs.length) }, async () => {
+			for (;;) {
+				const index = next;
+				next += 1;
+				if (index >= jobs.length) return;
+				const job = jobs[index];
+				if (job === undefined) return;
+				results[index] = await job();
+			}
+		}),
+	);
+	return results;
+}
+
+/** Queries every valid `<name>.token` listed in `<accountsDir>/order` (at most {@link MAX_AGY_ACCOUNTS}, at most
+ * {@link USAGE_QUERY_CONCURRENCY} at once) using isolated temp `HOME` dirs. */
 export async function collectAgyAccounts(
 	argv: string[],
 	accountsDir: string,
@@ -222,10 +250,11 @@ export async function collectAgyAccounts(
 	const resolvedActive = activeName ?? readCurrentFile(accountsDir);
 	const geminiDir = options?.geminiDir ?? join(homedir(), ".gemini");
 	const appDataPrefix = options?.appDataPrefix ?? DEFAULT_APP_DATA_PREFIX;
-	const accounts = await Promise.all(
-		names.map((name) =>
-			queryAgyAccount(argv, accountsDir, name, name === resolvedActive, run, geminiDir, appDataPrefix),
+	const accounts = await runBounded(
+		names.map(
+			(name) => () => queryAgyAccount(argv, accountsDir, name, name === resolvedActive, run, geminiDir, appDataPrefix),
 		),
+		USAGE_QUERY_CONCURRENCY,
 	);
 	return { ...(resolvedActive === undefined ? {} : { account: resolvedActive }), accounts };
 }

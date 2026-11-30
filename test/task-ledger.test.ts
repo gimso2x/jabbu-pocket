@@ -331,6 +331,34 @@ describe("TaskLedger", () => {
 		});
 	});
 
+	test("r27 F2: a pre-core-land ledger with an orphan transition row still migrates with foreign keys on", () => {
+		const db = new Database(":memory:", { strict: true });
+		db.run("PRAGMA foreign_keys = ON");
+		db.run(TASK_SCHEMA.replace("'bot','human','core-land'", "'bot','human'"));
+		db.run(
+			`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, host, repo, worktree, branch, agent, status,
+				acceptance_json, created_at, updated_at) VALUES ('T-20261001-01', 't', 'L2', 'o', '111111111111111111:700000000000000001', NULL, '/r', '/r-t', 'b', 'a', 'review', '[]', 5, 6)`,
+		);
+		db.run(
+			`INSERT INTO task_transitions (task_id, from_status, to_status, actor, reason, at) VALUES
+				('T-20261001-01', NULL, 'working', 'bot', 'registered', 5),
+				('T-20261001-01', 'working', 'review', 'bot', 'reached', 6)`,
+		);
+		// An orphan row: the task is gone (manual SQL repair, a pre-FK backup) while its history line survives.
+		db.run("PRAGMA foreign_keys = OFF");
+		db.run("DELETE FROM tasks WHERE task_id = 'T-20261001-01'");
+		db.run("PRAGMA foreign_keys = ON");
+		// The rebuild runs under FK enforcement (Store sets it before migrate): without the fix this throws
+		// `FOREIGN KEY constraint failed` and the daemon cannot start.
+		expect(() => migrateTaskSchema(db)).not.toThrow();
+		expect(db.query("SELECT COUNT(*) AS n FROM task_transitions").get()).toEqual({ n: 2 });
+		expect(
+			db.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'task_transitions'").get() as {
+				sql: string;
+			},
+		).toMatchObject({ sql: expect.stringContaining("'core-land'") });
+	});
+
 	test("worker tier: register keeps model, tier and reason; a row without one reads three nulls", () => {
 		const ledger = ledgerAt({ ms: Date.parse("2026-11-15T00:00:00Z") });
 		const tiered = ledger.register({

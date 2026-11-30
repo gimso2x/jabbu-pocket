@@ -508,6 +508,8 @@ const JOB_TITLE_CHARS = 120;
 const JOB_DETAIL_CHARS = 200;
 const JOB_FIELD_CHARS = 200;
 const PROGRESS_MAX_BYTES = 64 * 1024;
+/** A job file past this is not parsed at all: job files are small status objects, and their writers are outside the dashboard. */
+const JOB_FILE_MAX_BYTES = 1_000_000;
 const PROGRESS_TAIL_LINES = 40;
 const ISO_8601 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 
@@ -1154,6 +1156,7 @@ function readJobEntry(
 	};
 	let parsed: unknown;
 	try {
+		if (statSync(path).size > JOB_FILE_MAX_BYTES) return invalid("파일이 너무 큼");
 		parsed = JSON.parse(readFileSync(path, "utf8"));
 	} catch (error) {
 		return invalid(`읽기 실패: ${message(error)}`);

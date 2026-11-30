@@ -17,6 +17,7 @@ import {
 import { listOmpModels, readJudgeRole } from "./doctor-omp";
 import { checkConfigRepos } from "./doctor-repos";
 import { checkSupervisorDefault } from "./doctor-supervisor";
+import { checkLogs } from "./log-health";
 import { readVersion } from "./tools";
 
 export {
@@ -31,8 +32,7 @@ export {
 /** Config errors that only concern the token files; doctor reports those per file and keeps going. */
 const isTokenFileError = (error: unknown): error is ConfigError =>
 	error instanceof ConfigError &&
-	(error.code === "secret_missing" ||
-		error.code === "secret_permissions" ||
+	(["secret_missing", "secret_permissions"].includes(error.code) ||
 		(error.code === "config_invalid" && error.message.includes("field=channels.discord.botTokenFile")));
 
 /** The network calls `runDoctor` makes; tests pass fakes so the report never reaches Discord. */
@@ -192,6 +192,7 @@ export async function runDoctor(
 	report(bunPath !== null, "bun", bunDetail);
 
 	checkBackupBundle(homeDir, report, warn);
+	checkLogs(homeDir, report, warn);
 	if (config !== undefined) checkRecordsBackup(config, homeDir, warn);
 	checkInjectedFiles(homeDir, warn);
 	checkCoreDumpLimit(join(process.env.HOME || homedir(), ".config", "systemd", "user"), warn);

@@ -8,6 +8,7 @@ import type { HostLoadReader, StatfsReader } from "../ops/host-resources";
 import { type HostSessionsInfo, hostSessionsInfo } from "../ops/host-sessions";
 import { type DeliveryState, INBOUND_COUNT_SQL, type InboundState, type Store } from "../store/db";
 import type { DetachedAdapter } from "./adapter-loss";
+import { type LogHealth, logHealth } from "./log-health";
 
 export { renderStatusText } from "./status-render";
 
@@ -38,8 +39,9 @@ export interface StatusReport {
 	hostSessions?: HostSessionsInfo;
 	/** Active and blocked aliases of the `agy` account pool, when enabled. */
 	agyAccounts?: AgyAccountsStatus;
-	/** Chat adapters dropped since boot (fatal gateway close, failed start); absent when none lost. */
-	detachedAdapters?: DetachedAdapter[];
+	/** Live log file (`<home>/logs/jabbu.log`): path, size and writability; absent before the first daemon start. */
+	log?: LogHealth;
+	detachedAdapters?: DetachedAdapter[]; // chat adapters dropped since boot; absent when none lost
 }
 
 /** Unfinished work a restart drain waits for; the drain completes when all three are 0. */
@@ -180,6 +182,7 @@ export function readStatusFromDb(
 			openGates: gates.some((gate) => gate.name === "ledger_unreadable")
 				? gates
 				: [{ name: "ledger_unreadable", detail: `error=${reason.replace(/\s+/g, " ").slice(0, 120)}` }, ...gates],
+			log: logHealth(dirname(dbPath)),
 			...frozenField(dirname(dbPath)),
 		};
 	} finally {
@@ -192,11 +195,13 @@ export function readStatusFromDb(
 		...counts,
 		openGates: openGates(),
 		hostSessions: hostSessionsInfo(gateOptions.hostSessionCeiling),
+		log: logHealth(dirname(dbPath)),
 		...frozenField(dirname(dbPath)),
 	};
 }
 
 type StateCount<S extends string> = { state: S; n: number };
+type OriginRow = { origin_key: string; epoch: number };
 
 /** Inbound and delivery counts, origins and monitors of a read-only handle; throws on an unreadable ledger. */
 function readCoreCounts(db: Database): Pick<StatusReport, "inbound" | "ledger" | "origins" | "monitors"> {
@@ -204,14 +209,10 @@ function readCoreCounts(db: Database): Pick<StatusReport, "inbound" | "ledger" |
 	const inbound = Object.assign(Object.create(null) as Record<InboundState, number>, emptyInbound());
 	for (const row of db.query(INBOUND_COUNT_SQL).all() as StateCount<InboundState>[]) inbound[row.state] = row.n;
 	const deliveryCounts: Partial<Record<DeliveryState, number>> = {};
-	const deliverySql = "SELECT state, COUNT(*) AS n FROM deliveries GROUP BY state";
-	for (const row of db.query(deliverySql).all() as StateCount<DeliveryState>[]) deliveryCounts[row.state] = row.n;
-	const origins = (
-		db.query("SELECT origin_key, epoch FROM origins ORDER BY origin_key").all() as Array<{
-			origin_key: string;
-			epoch: number;
-		}>
-	).map((row) => ({ originKey: row.origin_key, epoch: row.epoch, ompPid: null, busy: false }));
+	const deliveryRows = db.query("SELECT state, COUNT(*) AS n FROM deliveries GROUP BY state").all();
+	for (const row of deliveryRows as StateCount<DeliveryState>[]) deliveryCounts[row.state] = row.n;
+	const originRows = db.query("SELECT origin_key, epoch FROM origins ORDER BY origin_key").all() as OriginRow[];
+	const origins = originRows.map((r) => ({ originKey: r.origin_key, epoch: r.epoch, ompPid: null, busy: false }));
 	return { inbound, ledger: ledgerFrom(deliveryCounts), origins, monitors: readMonitorsStatus(db) };
 }
 
