@@ -172,17 +172,22 @@ export class RpcOmpDriver implements OmpSessionDriver {
 			env,
 			...(options.hostTools === undefined ? {} : { hostTools: options.hostTools }),
 			...(options.spawn === undefined ? {} : { spawn: options.spawn }),
-			onUnreadable: (line) => { if (this.#active === client) this.#onUnreadable(line); },
-			onMalformedToolCall: (frame) => {
+			// A stdout line that is not one JSON object is skipped by the client; it is only logged.
+			onUnreadable: (line) => {
 				if (this.#active === client)
-					this.#options.log?.warn("omp_tool_call_malformed", { frame: JSON.stringify(frame).slice(0, 200) });
+					this.#options.log?.warn("omp_stream_unreadable", { line: line.slice(0, 120), prompts: this.#admitted.size });
+			},
+			onMalformedToolCall: (frame) => {
+				if (this.#active === client) this.#options.log?.warn("omp_tool_call_malformed", { frame });
 			},
 		});
 		const tap = new ExtensionUiTap(
 			(event) => this.#emit(event),
 			(frame) => this.#writeRaw(client, frame),
 			options.answerDialog,
-			(id, output) => { if (this.#active === client) this.#onLocalCommand(id, output); },
+			(id, output) => {
+				if (this.#active === client) this.#onLocalCommand(id, output);
+			},
 		);
 		this.#tap = tap;
 		this.#active = client;
@@ -248,11 +253,6 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	#emitExit(code: number | null, stderr: string): void {
 		this.#exited = true;
 		for (const listener of this.#exitListeners) listener({ code, expected: this.#stopping, stderr });
-	}
-
-	/** A stdout line that is not one JSON object is skipped by the client; it is only logged. */
-	#onUnreadable(line: string): void {
-		this.#options.log?.warn("omp_stream_unreadable", { line: line.slice(0, 120), prompts: this.#admitted.size });
 	}
 
 	/**

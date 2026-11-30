@@ -209,8 +209,8 @@ export interface OmpRpcClientOptions {
 	hostTools?: readonly RpcHostTool[];
 	/** Every non-blank stdout line that is not one JSON object; the line is skipped. */
 	onUnreadable?: (line: string) => void;
-	/** A `host_tool_call` frame too malformed to answer (no usable `id`); nothing is sent for it. */
-	onMalformedToolCall?: (frame: Record<string, unknown>) => void;
+	/** A `host_tool_call` frame too malformed to answer (no usable `id`), as truncated JSON; nothing is sent for it. */
+	onMalformedToolCall?: (frame: string) => void;
 	/** Process launcher (tests); default `spawnProcessGroup`. */
 	spawn?: (argv: string[], options: RpcSpawnOptions) => RpcChild;
 	/** Response deadline per command (tests); default 30 s. */
@@ -430,7 +430,7 @@ export class OmpRpcClient {
 			const reason =
 				typeof toolCallId !== "string" ? "toolCallId" : typeof toolName !== "string" ? "toolName" : "arguments";
 			if (typeof id === "string") this.#toolError(id, `malformed host_tool_call: ${reason} has the wrong type`);
-			else this.#options.onMalformedToolCall?.(frame);
+			else this.#options.onMalformedToolCall?.(JSON.stringify(frame).slice(0, 200));
 			return;
 		}
 		// A re-delivered frame replays the stored result instead of running the tool twice; a
