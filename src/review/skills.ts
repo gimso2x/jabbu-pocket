@@ -1,18 +1,15 @@
-import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { open, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Logger } from "../log";
 import type { OmpFinal, OmpSessionDriver } from "../omp/driver";
 import { redact } from "../redact";
-import {
-	assertSafeSkillPath,
-	stageTempPath,
-	withSkillLock,
-	writeAtomicNoFollow,
-	writeExclusiveNoFollow,
-} from "./skill-io";
+import { assertSafeSkillPath, withSkillLock, writeAtomicNoFollow, writeExclusiveNoFollow } from "./skill-io";
 import { jsonListCandidates } from "./skill-json";
+import { SKILL_REVISIONS_DIR } from "./skill-rollback";
+
+export { listSkillRevisions, rollbackSkill, SKILL_REVISIONS_DIR } from "./skill-rollback";
 
 export interface SkillCheck {
 	/** A case where the skill should — or should not — fire, stated so a later session can replay it. */
@@ -62,8 +59,6 @@ export const MAX_EVIDENCE = 2_000;
 export const MIN_CHECKS = 2;
 export const MAX_CHECKS = 4;
 export const MAX_CHECK_TEXT = 500;
-/** Revisions of one skill live at `<skills>/<name>/revisions/<install-time>.md` — so no skill may be named `revisions`, or the lock scan (which skips that directory) could never see it. */
-export const SKILL_REVISIONS_DIR = "revisions";
 /** Every line terminator a frontmatter reader may honour (CRLF first so it collapses to one space). */
 const LINE_BREAKS = /\r\n|[\r\n\u2028\u2029\u0085]/g;
 
@@ -493,68 +488,5 @@ export function installSkill(dir: string, proposal: SkillProposal, now: number):
 		const revision = backupSkillRevision(dir, now);
 		writeAtomicNoFollow(current, renderSkillFile(proposal), 0o600);
 		return revision;
-	});
-}
-
-/** `<stamp>.md` or `<stamp>-<n>.md` (a second revision in the same millisecond) as `[stamp, n]`. */
-function revisionOrder(name: string): [string, number] {
-	const match = /^(.*?)(?:-(\d+))?\.md$/.exec(name);
-	return [match?.[1] ?? name, match?.[2] === undefined ? 1 : Number(match[2])];
-}
-
-/** Revision files of a skill, newest first (timestamp, then the same-millisecond counter); empty when there are none. */
-export function listSkillRevisions(dir: string): string[] {
-	try {
-		return readdirSync(join(dir, SKILL_REVISIONS_DIR))
-			.filter((name) => name.endsWith(".md"))
-			.sort((a, b) => {
-				const [stampA, nA] = revisionOrder(a);
-				const [stampB, nB] = revisionOrder(b);
-				return stampA < stampB ? 1 : stampA > stampB ? -1 : nB - nA;
-			})
-			.map((name) => join(dir, SKILL_REVISIONS_DIR, name));
-	} catch {
-		return [];
-	}
-}
-
-/** Rolls the skill back to its newest revision (`jabbu-pocket skills rollback`). The swap keeps today's content in
- * the revision slot, so running it again restores it: an approved patch stays reversible both ways. */
-export function rollbackSkill(dir: string): string {
-	return withSkillLock(dir, () => {
-		const current = join(dir, "SKILL.md");
-		const revisions = join(dir, SKILL_REVISIONS_DIR);
-		assertSafeSkillPath(dir, "rollback", { requireDir: true });
-		if (!assertSafeSkillPath(current, "rollback", { requireFile: true, checkHardLink: true }))
-			throw new Error(`skill not installed: ${dir}`);
-		assertSafeSkillPath(revisions, "rollback", { requireDir: true });
-		const newest = listSkillRevisions(dir)[0];
-		if (newest === undefined) throw new Error(`no saved revision for ${dir}`);
-		assertSafeSkillPath(newest, "rollback", { requireFile: true, checkHardLink: true });
-		const outgoing = readFileSync(current);
-		const previous = readFileSync(newest);
-		const currentMode = lstatSync(current).mode & 0o777;
-		const slotMode = lstatSync(newest).mode & 0o777;
-		// Random exclusive temp files prevent pre-planted symlinks or concurrent writes from redirecting I/O outside `dir`.
-		const stagedSlot = stageTempPath(newest, "rollback-tmp");
-		const stagedCurrent = stageTempPath(current, "rollback-tmp");
-		try {
-			writeExclusiveNoFollow(stagedSlot, outgoing, slotMode);
-			writeExclusiveNoFollow(stagedCurrent, previous, currentMode);
-			renameSync(stagedSlot, newest);
-		} catch (error) {
-			rmSync(stagedSlot, { force: true });
-			rmSync(stagedCurrent, { force: true });
-			throw error;
-		}
-		try {
-			renameSync(stagedCurrent, current);
-		} catch (error) {
-			// The slot already holds today's content: put the old revision back atomically so nothing is lost.
-			writeAtomicNoFollow(newest, previous, slotMode);
-			rmSync(stagedCurrent, { force: true });
-			throw error;
-		}
-		return newest;
 	});
 }
