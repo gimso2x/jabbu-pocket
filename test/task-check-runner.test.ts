@@ -374,14 +374,7 @@ describe("TaskCheckRunner: the sweep never waits for a check process", () => {
 					? { sha: HEAD_B, clean: false }
 					: { sha: HEAD_B, clean: true };
 		};
-		const r = rig(
-			1,
-			async () => ({ code: 0, output: "5 pass\n 0 fail\n" }),
-			undefined,
-			null,
-			undefined,
-			headState,
-		);
+		const r = rig(1, async () => ({ code: 0, output: "5 pass\n 0 fail\n" }), undefined, null, undefined, headState);
 		const row = r.fix.rows[0] as TaskRow;
 		await r.sweeper.sweep();
 		await r.ended(1);
