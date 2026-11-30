@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, normalize, sep } from "node:path";
 import { buildChildEnv } from "../omp/env";
 import { oneLine } from "../tasks/docs";
+import { runTreeProc } from "./proc-runner";
 import type { LaneExternalPr } from "./status";
 
 /**
@@ -58,33 +59,15 @@ function envWithoutGit(): Record<string, string | undefined> {
 function spawnRunner(program: string): ProcRunner {
 	return async (argv, { cwd, signal }) => {
 		if (signal.aborted) throw new Error(`${program} aborted`);
-		const proc = Bun.spawn([program, ...argv], {
+		const result = await runTreeProc([program, ...argv], {
 			cwd,
-			stdin: "ignore",
-			stdout: "pipe",
-			stderr: "pipe",
 			env: buildChildEnv({ GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", LC_ALL: "C" }, envWithoutGit()),
+			signal,
+			timeoutMs: PR_TIMEOUT_MS,
+			program,
 		});
-		let cause: string | undefined;
-		const kill = (why: string) => {
-			cause = why;
-			proc.kill("SIGKILL");
-		};
-		const onAbort = () => kill("aborted");
-		signal.addEventListener("abort", onAbort, { once: true });
-		const timer = setTimeout(() => kill(`timed out after ${PR_TIMEOUT_MS}ms`), PR_TIMEOUT_MS);
-		try {
-			const [stdout, stderr, code] = await Promise.all([
-				new Response(proc.stdout).text(),
-				new Response(proc.stderr).text(),
-				proc.exited,
-			]);
-			if (cause !== undefined) throw new Error(`${program} ${cause}`);
-			return { code, stdout, stderr };
-		} finally {
-			clearTimeout(timer);
-			signal.removeEventListener("abort", onAbort);
-		}
+		if (result.cause !== undefined) throw new Error(`${program} ${result.cause}`);
+		return result;
 	};
 }
 
