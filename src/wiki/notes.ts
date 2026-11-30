@@ -125,6 +125,13 @@ export class WikiNotes {
 			.map(([sha, ...subject]) => ({ sha: (sha as string).slice(0, 12), subject: oneLine(subject.join("\t"), 120) }));
 	}
 
+	/** The `docs(task): <id> 4문서` commit reachable from `ref`, if any. */
+	async #docsCommit(dir: string, taskId: string, ref: string): Promise<string | undefined> {
+		const args = ["log", "-1", "--format=%H", "--fixed-strings", `--grep=docs(task): ${taskId} 4문서`, ref];
+		const sha = (await this.#git(dir, args))?.trim();
+		return sha === "" ? undefined : sha;
+	}
+
 	/** The wiki project of a repository: the directory name of its git common dir's parent (the client's `project_for`). */
 	async #projectOf(repo: string): Promise<string> {
 		const parts = (await gitCommonDir(repo, this.#run))?.replace(/\/+$/, "").split("/") ?? [];
@@ -305,10 +312,23 @@ export class WikiNotes {
 
 	async #taskDraftOf(config: WikiNotesConfig, row: TaskRow): Promise<NoteDraft | undefined> {
 		if (!(await this.#wanted(config, row.repo))) return undefined;
-		const [specText, outcomeText] = await Promise.all([
+		let [specText, outcomeText] = await Promise.all([
 			this.#deps.readTaskDoc(row, "spec.md"),
 			this.#deps.readTaskDoc(row, "outcome.md"),
 		]);
+		let commits: DraftCommit[] = [];
+		let docs: string | undefined;
+		if (row.host === null) {
+			docs = await this.#docsCommit(row.repo, row.taskId, `refs/heads/${row.branch}`);
+			const end = docs === undefined ? (row.checks?.head ?? "HEAD") : `refs/heads/${row.branch}`;
+			docs ??= await this.#docsCommit(row.repo, row.taskId, "--all");
+			if (docs !== undefined && (await this.#git(row.repo, ["merge-base", "--is-ancestor", docs, end])) !== undefined)
+				commits = await this.#commitsOf(row.repo, `${docs}..${end}`);
+		}
+		if (docs !== undefined && (specText === undefined || outcomeText === undefined)) {
+			specText ??= await this.#git(row.repo, ["show", `${docs}:docs/tasks/${row.taskId}/spec.md`]);
+			outcomeText ??= await this.#git(row.repo, ["show", `${docs}:docs/tasks/${row.taskId}/outcome.md`]);
+		}
 		const spec = specText === undefined ? undefined : parseSpec(specText);
 		const outcome = outcomeText === undefined ? undefined : parseOutcome(outcomeText);
 		const checked = new Map((spec?.acceptance ?? []).map((item) => [item.id, item.checked]));
@@ -324,30 +344,13 @@ export class WikiNotes {
 				evidence: lines.map((l) => oneLine(l, EVIDENCE_MAX)),
 			};
 		});
-		let commits: DraftCommit[] = [];
-		if (row.host === null) {
-			const docs = (
-				await this.#git(row.repo, [
-					"log",
-					"-1",
-					"--format=%H",
-					"--fixed-strings",
-					`--grep=docs(task): ${row.taskId} 4문서`,
-					`refs/heads/${row.branch}`,
-				])
-			)?.trim();
-			if (docs !== undefined && docs !== "")
-				commits = await this.#commitsOf(row.repo, `${docs}..refs/heads/${row.branch}`);
-		}
 		if (commits.length === 0) {
 			const seen = new Set<string>();
-			for (const section of outcome?.sections.values() ?? []) {
-				for (const value of section.commits) {
-					const [sha, ...subject] = value.split(/\s+/);
-					if (sha === undefined || seen.has(sha)) continue;
-					seen.add(sha);
-					commits.push({ sha: sha.slice(0, 12), subject: oneLine(subject.join(" "), 120) });
-				}
+			for (const value of [...(outcome?.sections.values() ?? [])].flatMap((section) => section.commits)) {
+				const [sha, ...subject] = value.split(/\s+/);
+				if (sha === undefined || seen.has(sha)) continue;
+				seen.add(sha);
+				commits.push({ sha: sha.slice(0, 12), subject: oneLine(subject.join(" "), 120) });
 			}
 		}
 		const goal = spec === undefined ? undefined : goalOf(specText ?? "");
