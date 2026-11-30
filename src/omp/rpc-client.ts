@@ -209,6 +209,8 @@ export interface OmpRpcClientOptions {
 	hostTools?: readonly RpcHostTool[];
 	/** Every non-blank stdout line that is not one JSON object; the line is skipped. */
 	onUnreadable?: (line: string) => void;
+	/** A `host_tool_call` frame too malformed to answer (no usable `id`); nothing is sent for it. */
+	onMalformedToolCall?: (frame: Record<string, unknown>) => void;
 	/** Process launcher (tests); default `spawnProcessGroup`. */
 	spawn?: (argv: string[], options: RpcSpawnOptions) => RpcChild;
 	/** Response deadline per command (tests); default 30 s. */
@@ -423,14 +425,12 @@ export class OmpRpcClient {
 		const { id, toolCallId, toolName } = frame;
 		const args = frame.arguments;
 		if (typeof id !== "string" || typeof toolCallId !== "string" || typeof toolName !== "string" || !isRecord(args)) {
-			// Every other failure mode answers the child; a malformed frame must too when it can still be
-			// addressed by `id`. Without a usable `id` there is nothing to answer with, so it stays silent
-			// (the frame already reached the frame listeners; the protocol-error channel would stop the child).
-			if (typeof id === "string")
-				this.#toolError(
-					id,
-					`malformed host_tool_call: ${typeof toolCallId !== "string" ? "toolCallId" : typeof toolName !== "string" ? "toolName" : "arguments"} has the wrong type`,
-				);
+			// A malformed frame is answered when it can still be addressed by `id`; without a usable `id`
+			// it stays silent (it already reached the frame listeners) and the hook records it for the log.
+			const reason =
+				typeof toolCallId !== "string" ? "toolCallId" : typeof toolName !== "string" ? "toolName" : "arguments";
+			if (typeof id === "string") this.#toolError(id, `malformed host_tool_call: ${reason} has the wrong type`);
+			else this.#options.onMalformedToolCall?.(frame);
 			return;
 		}
 		// A re-delivered frame replays the stored result instead of running the tool twice; a
