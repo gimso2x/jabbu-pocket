@@ -11,13 +11,13 @@ import {
 	type PrLandDeps,
 	type PrLandInput,
 	type PrRun,
-	type PrView,
 	prTextOf,
 	requiredChecksOf,
 	shortSha,
 	syncLocalBase,
 	tool,
 	trackingRef,
+	tryViewPr,
 	viewPr,
 } from "./pr-land-steps";
 import type { LanePrLand, PrLandOutcome, PrStep } from "./pr-land-types";
@@ -151,6 +151,8 @@ async function ensurePr(run: PrRun): Promise<void> {
 		input.branch,
 		"--state",
 		"open",
+		"--limit",
+		"100",
 		"--json",
 		"number,url,headRefOid,headRepositoryOwner",
 	]);
@@ -244,6 +246,10 @@ function judgeCi(run: PrRun, ci: CiRead): PrLandOutcome | undefined {
 	}
 }
 
+/** A GitHub rate-limit / abuse-detection failure: it heals on its own, so it must not consume the read-failure budget. */
+const isRateLimit = (error: unknown): boolean =>
+	/rate limit|abuse detection|HTTP 429/i.test(error instanceof Error ? error.message : String(error));
+
 /** `pr-created`: the PR's state and head, then the CI of the pushed commit. */
 async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
 	const { state, deps, input } = run;
@@ -263,21 +269,16 @@ async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
 		});
 	} catch (error) {
 		const warn = String(error).slice(0, 300);
+		if (isRateLimit(error)) {
+			deps.save({ ...state, lastPolledAt: deps.now() });
+			return { kind: "waiting", warn };
+		}
 		const readFails = (state.readFails ?? 0) + 1;
 		deps.save({ ...state, lastPolledAt: deps.now(), readFails });
 		if (readFails >= READ_FAILS_MAX) return held(`PR 상태를 ${READ_FAILS_MAX}번 연속 읽지 못했습니다: ${warn}`);
 		return { kind: "waiting", warn };
 	}
 	return judgeCi(run, ci);
-}
-
-/** `viewPr` as a read: a transient failure waits for the next poll instead of consuming the merge error budget. */
-async function tryViewPr(run: PrRun): Promise<{ ok: true; view: PrView } | { ok: false; warn: string }> {
-	try {
-		return { ok: true, view: await viewPr(run) };
-	} catch (error) {
-		return { ok: false, warn: String(error).slice(0, 300) };
-	}
 }
 
 /** `ci-green` and `merging`: the leak check once more, then the squash merge pinned to the checked commit. */
@@ -287,7 +288,7 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	if (input.frozen) return { kind: "waiting" };
 	const first = await tryViewPr(run);
 	if (!first.ok) return { kind: "waiting", warn: first.warn };
-	const view = first.view;
+	const { view } = first;
 	if (view.state === "MERGED") {
 		advance(run, { ...(view.mergeCommit === undefined ? {} : { mergedSha: view.mergeCommit }), step: "merged" });
 		return undefined;
@@ -326,8 +327,7 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 		pinned,
 	]);
 	deps.crash?.("merge-done");
-	// The exit code is not trusted (`--delete-branch` may fail on the local branch after the merge): the PR says.
-	// A read failure here is the same transient read, not a failed merge: wait for the next poll to re-read.
+	// Exit code is not trusted (`--delete-branch` may fail after merge); a read error waits for the next poll.
 	const afterRead = await tryViewPr(run);
 	if (!afterRead.ok) return { kind: "waiting", warn: afterRead.warn };
 	const after = afterRead.view;

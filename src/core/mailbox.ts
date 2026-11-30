@@ -123,6 +123,7 @@ import {
 	STALL_NOTIFY_COUNT,
 	STALL_NOTIFY_MS,
 	STALL_RELEASE_MS,
+	STATUS_SIDE_SUFFIX,
 } from "./types";
 
 export type {
@@ -817,6 +818,8 @@ export class OriginMailbox {
 		const command = parseCommand(record.text);
 		// Before the drain and attach deferrals: a held `!restart` would run again in the next process.
 		if (command?.kind === "restart") return this.#runCommand(row, command);
+		// `!status` only reads: a drain holds every other command but answers it at once.
+		if (command?.kind === "status" && this.#deps.isDraining?.()) return this.#runCommand(row, command);
 		if (this.#deps.isDraining?.()) {
 			log.info("drain_deferred", { origin: originKey, id: record.platformMessageId });
 			return;
@@ -869,11 +872,11 @@ export class OriginMailbox {
 	/** Dispatch pending rows in arrival order; unsteerable rows wait and block later ones (`followup` waits for idle). */
 	async #drain(): Promise<void> {
 		const { store, originKey } = this.#deps;
-		// Restart drain or paused lane: pending rows wait, while `!restart` still runs now.
+		// Restart drain or paused lane: pending rows wait, while `!restart` and the read-only `!status` still run now.
 		if (this.#deps.isDraining?.() || this.#deps.isHeld?.()) {
 			for (const row of store.listInbound({ originKey, state: "pending" })) {
 				const command = row.peerUserId === null ? parseCommand(row.textRef) : undefined;
-				if (command?.kind === "restart") await this.#runCommand(row, command);
+				if (command?.kind === "restart" || command?.kind === "status") await this.#runCommand(row, command);
 			}
 			return;
 		}
@@ -1576,7 +1579,7 @@ export class OriginMailbox {
 	): Promise<{ body: string; whole: string }> {
 		const { store, originKey, log } = this.#deps;
 		if (originKey.startsWith(MONITOR_ORIGIN_PREFIX))
-			return { body: finalText === "" ? NO_ANSWER : finalText, whole: finalText };
+			return { body: finalText.trim() === "" ? NO_ANSWER : finalText, whole: finalText };
 		let parts: string[] = [];
 		try {
 			parts = turnAnswerParts((await driver.entriesSince(turn.entryCursor ?? undefined)).entries);
@@ -1637,7 +1640,9 @@ export class OriginMailbox {
 	async #runCommand(row: InboundRow, command: ParsedCommand): Promise<void> {
 		const { store, originKey, log } = this.#deps;
 		const threadRef = row.threadRef;
-		const opRef = `${command.kind}:${row.platformMessageId}`;
+		// A `!status` answered in the thread of the running turn is a side post: it must not finish that turn's status.
+		const side = command.kind === "status" && this.#turn?.threadRef === threadRef ? STATUS_SIDE_SUFFIX : "";
+		const opRef = `${command.kind}:${row.platformMessageId}${side}`;
 		if (command.kind === "new") return this.#newEpoch(opRef, threadRef);
 		if (command.kind === "stop") return this.#stopTurn(row, opRef);
 		// Mark first so a failing command can never leave its text pending for a later prompt.

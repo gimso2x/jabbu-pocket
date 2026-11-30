@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { saveWebUpload, webUploadRoot } from "../src/web/upload";
 
+/** How long any awaited event may take before the test fails (a bound, not a sleep). */
+const WAIT_MS = 5_000;
+
 let home = "";
 
 beforeEach(() => {
@@ -66,5 +69,50 @@ describe("web uploads run one at a time", () => {
 		expect(first.ok).toBe(true);
 		expect(second.ok).toBe(true);
 		expect(readdirSync(webUploadRoot(home))).toHaveLength(2);
+	});
+
+	test("uploads past a queue of 4 waiting are refused 429 at once", async () => {
+		let releaseFirst!: () => void;
+		const firstReleased = new Promise<void>((resolve) => {
+			releaseFirst = resolve;
+		});
+		let firstStarted!: () => void;
+		const firstStartedPromise = new Promise<void>((resolve) => {
+			firstStarted = resolve;
+		});
+		// Bun pulls a stream body eagerly, so the first pull marks the upload as streaming, not as read.
+		let started = false;
+		const firstBody = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				firstStarted();
+				if (started) return;
+				started = true;
+				void firstReleased.then(() => {
+					controller.enqueue(new TextEncoder().encode("x"));
+					controller.close();
+				});
+			},
+		});
+
+		const first = saveWebUpload(uploadRequest(firstBody), home);
+		await firstStartedPromise;
+		// Four more queue behind the stalled head; the fifth is refused at once instead of queueing.
+		const queued = Array.from({ length: 4 }, () => saveWebUpload(uploadRequest(new TextEncoder().encode("y")), home));
+		const refused = saveWebUpload(uploadRequest(new TextEncoder().encode("z")), home);
+		// The refusal resolves promptly while the head is still stalled: had it queued, this would hang.
+		const { promise: expired, reject } = Promise.withResolvers<never>();
+		const timer = setTimeout(() => reject(new Error("the excess upload queued instead of refusing 429")), WAIT_MS);
+		try {
+			await Promise.race([refused, expired]);
+		} finally {
+			clearTimeout(timer);
+		}
+		expect(await refused).toEqual({ ok: false, status: 429, error: "upload_busy" });
+
+		releaseFirst();
+		const [head, ...rest] = await Promise.all([first, ...queued]);
+		expect(head.ok).toBe(true);
+		expect(rest.every((result) => result.ok)).toBe(true);
+		expect(readdirSync(webUploadRoot(home))).toHaveLength(5);
 	});
 });
