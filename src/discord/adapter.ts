@@ -1206,9 +1206,8 @@ export class DiscordAdapter implements ChannelAdapter {
 				kind: "deferred",
 				error: err,
 				retry: {
-					// `untilOf` also returns a block that already passed (one parked by an unrelated call): a 429 raised
-					// off the gate's path (a channel lookup inside `destination()`) must not schedule the retry in the
-					// past — the row would be claimable again at once and spin without ever counting a failure.
+					// `untilOf` may return an already-passed block, so an off-path 429 must not schedule in the past:
+					// the row would be instantly claimable again and spin without counting a failure.
 					at: Math.max(this.#gate.untilOf(key) ?? 0, this.#clock.now() + err.retryAfterMs),
 					sentParts: sent,
 					...(topLevel && replyTo !== undefined ? { replyTs: replyTo } : {}),
@@ -1226,8 +1225,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			const issues = parts.cardIssues?.slice(0, 5).map((issue) => issue.slice(0, 200));
 			if (issues !== undefined) this.#log.warn("card_spec_invalid", { id: delivery.deliveryId, issues });
 			sent = Math.min(sent, parts.length);
-			// A resume that re-rendered into no more parts than were already sent has nothing left to post: confirming
-			// it would mark an answer sent that never went out (round 14 F1). Hold it for the owner instead.
+			// A resume with no unposted parts must not be confirmed sent (round 14 F1): hold it for the owner instead.
 			if (sent >= parts.length)
 				return failedDelivery(`resume rendered ${parts.length} parts, ${sent} already sent`, sent);
 			// A thread the ledger knows that Discord no longer has is deleted, not not-yet-created (a restart lost the
@@ -1264,8 +1262,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		} catch (err) {
 			if (err instanceof DiscordRateLimitedError)
 				return deferred(err, `post:${destination?.channelId ?? target.channel}`);
-			// Discord refused the first message (4xx): nothing of the answer exists. Anything else — a network or 5xx
-			// error, or a refusal after parts went out — may leave a partial answer, so it is never resent blindly.
+			// A first-message 4xx leaves nothing; any later failure may leave a partial answer, so never resend blindly.
 			return failedDelivery(err, sent, (e) => e instanceof DiscordCallError && e.kind === "definitive", replyTo);
 		}
 	}
