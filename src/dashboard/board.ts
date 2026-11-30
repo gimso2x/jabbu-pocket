@@ -69,10 +69,7 @@ export interface BoardCard {
 	column: ColumnId;
 	/** herdr reported a status the board does not know: shown as attention, never as done. */
 	unknown: boolean;
-	/**
-	 * Epoch ms at which the pane was first seen in this status, kept across dashboard restarts by the since file; 0 when
-	 * unknown (the pane was already in this status when its machine was first seen and no saved record matched).
-	 */
+	/** Epoch ms the pane was first seen in this status (0 when unknown), kept across restarts by the since file. */
 	since: number;
 	cwd: string | null;
 	/** TASK whose agent or worktree is this pane's. */
@@ -169,8 +166,8 @@ const text = (value: unknown): string => (typeof value === "string" ? value : ""
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
 /**
- * One card per pane that runs an agent; `since` keeps a status's first sighting across recomputations. A card with no
- * record of the same status gets `firstSight`: `now` for a change seen live, 0 when its time is unknown.
+ * One card per pane that runs an agent; `since` keeps a status's first sighting across recomputations: `now` for a
+ * change seen live, 0 when its time is unknown.
  */
 export function buildCards(
 	machine: MachineRecord,
@@ -264,6 +261,9 @@ interface SinceRecord {
 
 /** A card that left the board this long ago is dropped from the since file. */
 const SINCE_GONE_KEEP_MS = 7 * 24 * 3_600_000;
+const MAX_STREAM_MS = 10 * 60_000; // re-open a stream this old even if keep-alives keep it up: the board must not go stale
+/** A single SSE line longer than this (chars) is a broken or hostile stream, not a machines event: a newline-less drip would otherwise grow the buffer forever while each chunk re-arms the watchdog. */
+const SSE_LINE_MAX_CHARS = 1 * 1024 * 1024;
 
 /** The since file's records; an absent or unreadable file is no records (bad entries are skipped). */
 function readSinceFile(file: string): Map<string, SinceRecord> {
@@ -310,8 +310,8 @@ export class BoardSource {
 	private abort: AbortController | undefined;
 	private retry: NodeJS.Timeout | undefined;
 	private idle: NodeJS.Timeout | undefined;
-	/** The clock's time of the last stream chunk the watchdog counted as traffic (`0` before the first). */
-	private lastTrafficAt = 0;
+	private consecutiveLosses = 0; // lost streams since the last good batch; the retry doubles per loss, jittered
+	private lastTrafficAt = 0; // the clock's time of the last chunk the watchdog counted as traffic
 	private stopped = false;
 
 	constructor(options: BoardSourceOptions) {
@@ -403,11 +403,14 @@ export class BoardSource {
 		const reader = response.body.getReader();
 		const decoder = new TextDecoder();
 		let buffer = "";
+		const startedAt = this.now();
 		while (!signal.aborted) {
 			const { done, value } = await reader.read();
 			if (done) return;
 			this.arm(abort); // any chunk, a comment line too, shows the connection is alive
 			buffer += decoder.decode(value, { stream: true });
+			if (this.now() - startedAt >= MAX_STREAM_MS) abort.abort(); // lost() re-opens the stream
+			if (buffer.length > SSE_LINE_MAX_CHARS) throw new Error("herdr-web-ui sent an SSE line over 1 MiB");
 			let newline = buffer.indexOf("\n");
 			while (newline >= 0) {
 				const line = buffer.slice(0, newline).replace(/\r$/, "");
@@ -429,10 +432,11 @@ export class BoardSource {
 			this.cardsByKey = new Map();
 			this.emit();
 		}
+		const wait = Math.min(60_000, this.retryMs * 2 ** this.consecutiveLosses++) * (0.75 + Math.random() * 0.5);
 		this.retry = setTimeout(() => {
 			this.retry = undefined;
 			this.connect();
-		}, this.retryMs);
+		}, wait);
 	}
 
 	private dispatch(line: string): void {
@@ -445,6 +449,7 @@ export class BoardSource {
 		}
 		if (event === null || typeof event !== "object") return;
 		if (event.type === "machines" && Array.isArray(event.machines)) {
+			this.consecutiveLosses = 0; // a good event batch resets the backoff
 			this.machines = new Map(
 				(event.machines as MachineRecord[])
 					.filter((machine) => machine !== null && typeof machine === "object" && typeof machine.id === "string")

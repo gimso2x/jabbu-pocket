@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { closeSync, openSync, readSync, statSync } from "node:fs";
-import { errorFields } from "../channel/text";
+import { errorFields, errorText, oneLine } from "../channel/text";
 import { TOP_LEVEL_TS, threadRefOf, wrapQuoted } from "../core/normalize";
 import type { InboundRecord, MailboxClock } from "../core/types";
 import type { Logger } from "../log";
@@ -18,6 +18,8 @@ export const CATCHUP_MAX_AGE_MS = 24 * 60 * 60_000;
 /** Bounds the work of recording skipped slots after a very long outage. */
 const MAX_OLD_SKIPPED_RECORDED = 1000;
 const MAX_RECENT_SLOTS = 2000;
+/** At most this many monitor turns run at once; further heads wait for the next tick. */
+const MAX_MONITOR_TURNS = 4;
 
 export interface MonitorSchedulerDeps {
 	store: Store;
@@ -42,7 +44,6 @@ export interface MonitorSchedulerDeps {
 	 */
 	frozen?: (() => FreezeState | undefined) | undefined;
 }
-
 export interface TickSummary {
 	claimed: number;
 	skippedOverlap: number;
@@ -100,7 +101,6 @@ export function buildProcedureBlocks(
 	}
 	return blocks.join("\n\n");
 }
-
 /** The turn text of one fire: instruction, procedure files, fenced payload, the NO_REPORT rule. */
 export function buildMonitorPrompt(
 	monitor: Pick<MonitorRow, "name" | "instruction">,
@@ -155,7 +155,6 @@ export class MonitorScheduler {
 	readonly #commands = new Set<AbortController>();
 	/** Set by `stop()`: no new cron command starts, so the daemon's shutdown never waits for one. */
 	#stopping = false;
-
 	constructor(deps: MonitorSchedulerDeps) {
 		this.#deps = deps;
 	}
@@ -306,12 +305,14 @@ export class MonitorScheduler {
 		// A freeze lifted while the daemon was down leaves no in-memory hold record; the lift stamp is the durable
 		// evidence. A slot that came due during the freeze effectively came due at the lift, so the catch-up age runs
 		// from there — but only for a day after the lift, after which the fire is stale like any other. A slot stale
-		// from before the freeze started was never held by it, so the grace needs the freeze's start stamp too.
+		// from before the freeze started was never held by it, so the grace needs the freeze's start stamp too —
+		// and when that stamp is missing (e.g. the lift of an unreadable FROZEN clears it) the grace cannot be
+		// proven and does not apply: a freeze whose start is unknown cannot vouch for a stale slot.
 		const stale = now - slotAt > CATCHUP_MAX_AGE_MS && !this.#heldAt.has(monitor.id);
 		const unfrozenAt = stale ? readUnfrozenAt(this.#deps.homeDir) : undefined;
 		const frozenSince = unfrozenAt === undefined ? undefined : readUnfrozenFrom(this.#deps.homeDir);
 		const grace = unfrozenAt !== undefined && slotAt <= unfrozenAt && now - unfrozenAt <= CATCHUP_MAX_AGE_MS;
-		if (stale && (!grace || (frozenSince !== undefined && slotAt < frozenSince))) {
+		if (stale && (!grace || frozenSince === undefined || slotAt < frozenSince)) {
 			store.monitors.recordSkippedSlot(monitor.id, slotAt, "catchup_age");
 			summary.skippedCatchUp += 1;
 			log.warn("monitor_slots_skipped", { monitor: monitor.id, count: 1, replayed: 0 });
@@ -445,6 +446,9 @@ export class MonitorScheduler {
 					continue;
 				}
 				const inboundId = `monitor:${monitor.id}:${event.eventId}:${event.attempts + 1}`;
+				// At the cap: the head stays admitted for the next tick instead of starting another turn. Events
+				// already `dispatched` are the running turns (a turn leaves that stage when its answer is recorded).
+				if (store.monitors.listEvents({ stage: "dispatched" }).length >= MAX_MONITOR_TURNS) continue;
 				if (!store.monitors.markDispatched(event.eventId, inboundId)) continue;
 				dispatched += 1;
 				log.info("monitor_dispatch", { monitor: monitor.id, event: event.eventId, attempt: event.attempts + 1 });
@@ -473,7 +477,7 @@ export class MonitorScheduler {
 							})
 							.catch((error: unknown) => {
 								log.error("monitor_route_failed", { monitor: monitor.id, event: event.eventId, ...errorFields(error) });
-								store.failMonitorEvent(event.eventId, `[turn failed] route_error`);
+								store.failMonitorEvent(event.eventId, `[turn failed] route_error: ${oneLine(errorText(error), 120)}`);
 							});
 					})(),
 				);
