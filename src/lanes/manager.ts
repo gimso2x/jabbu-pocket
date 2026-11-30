@@ -20,7 +20,7 @@ import { createTaskHostOps, type TaskHostOps } from "../tasks/host";
 import { cardMessage } from "../tasks/notify";
 import { repoMatchesCommonDir } from "../tasks/repo-match";
 import { applyRiskFloor } from "../tasks/risk-floor";
-import { CHECK_TIMEOUT_MS, type SignalCheck } from "../tasks/signals";
+import { CHECK_JOB_TIMEOUT_MS, CHECK_TIMEOUT_MS, JOB_TIMEOUT_DETAIL, type SignalCheck } from "../tasks/signals";
 import { resolveWorkerTier } from "../tasks/worker-tier";
 import { localDay } from "../time";
 import { changedFilesSince, fileSize, headOf, sessionDelta } from "./attach";
@@ -1429,12 +1429,11 @@ export class LaneManager {
 					const failed = run.results.filter((result) => !result.ok && !result.inconclusive);
 					inconclusive = run.results.filter((result) => result.inconclusive === true);
 					capped = cappedAt === run.head;
-					if (inconclusive.length > 0) {
+					if (inconclusive.length > 0)
 						tries =
 							capped && prior !== undefined
 								? prior
 								: { head: run.head, runs: (prior?.head === run.head ? prior.runs : 0) + 1, lastAt: clock.now() };
-					}
 					store.patchLane(
 						lane.name,
 						{
@@ -1491,7 +1490,8 @@ export class LaneManager {
 		held: string | undefined,
 	): Promise<SettleOutcome> {
 		const { log, approvals } = this.#deps;
-		const limit = `${CHECK_TIMEOUT_MS / 1000}초 초과`;
+		const budgetCut = checks.some((check) => check.detail === JOB_TIMEOUT_DETAIL);
+		const limit = budgetCut ? `작업 제한 ${CHECK_JOB_TIMEOUT_MS / 1000}초` : `${CHECK_TIMEOUT_MS / 1000}초 초과`;
 		const refused = () =>
 			this.#heldByFreeze(lane.name, fromTick) ??
 			this.#notDone(
