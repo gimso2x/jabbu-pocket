@@ -244,6 +244,7 @@ export async function handleWebRequest(
 		const body = await readJsonBody(request, taskOp !== null, ctx.options.jsonReadTimeoutMs);
 		if (!body.ok) {
 			if (body.timedOut) return jsonReply({ error: "body_read_timeout" }, 408, false, commonHeaders);
+			if (body.readError) return jsonReply({ error: "body_read_failed" }, 502, false, commonHeaders);
 			const error = body.tooLarge ? "body_too_large" : "invalid_json";
 			return jsonReply({ error }, body.tooLarge ? 413 : 400, false, commonHeaders);
 		}
