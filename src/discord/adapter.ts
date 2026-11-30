@@ -329,12 +329,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		);
 		const wait = Promise.withResolvers<"pending">();
 		const timer = setTimeout(() => wait.resolve("pending"), this.#startWaitMs);
-		let first: string | undefined | "pending";
-		try {
-			first = await Promise.race([this.#ready, wait.promise]);
-		} finally {
-			clearTimeout(timer);
-		}
+		const first = await Promise.race([this.#ready, wait.promise]).finally(() => clearTimeout(timer));
 		const startError = this.#startError;
 		if (first === undefined)
 			throw new Error(`discord gateway did not come up: ${oneLine(errorText(startError), 200)}`, { cause: startError });
