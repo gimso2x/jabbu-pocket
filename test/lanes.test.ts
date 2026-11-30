@@ -6,6 +6,7 @@ import { ChannelRegistry } from "../src/channel/registry";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import { Daemon } from "../src/daemon/daemon";
 import { DiscordChannel } from "../src/discord/channel";
+import { DiscordCallError, DiscordRateLimitedError } from "../src/discord/transport";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
 import { LaneManager } from "../src/lanes/manager";
 import {
@@ -1369,6 +1370,125 @@ describe("status message cadence", () => {
 		await h.manager.tick();
 		expect(h.store.getLane(lane.name)?.meta.renderedRoot).toBe("🔍 retry");
 		expect(h.updates(rootTs).at(-1)).toBe("🔍 retry");
+		h.close();
+	});
+});
+
+/** How many times `thread`'s name was read from the platform: one read per attempt to set its state word. */
+function threadNameReads(h: Harness, thread: string): number {
+	return h.transport.calls.filter((call) => call.method === "getChannel" && call.channelId === thread).length;
+}
+
+/** The names `thread` was renamed to, in order. */
+function threadRenames(h: Harness, thread: string): string[] {
+	return h.transport.calls.flatMap((call) =>
+		call.method === "patchChannel" && call.channelId === thread && call.name !== undefined ? [call.name] : [],
+	);
+}
+
+async function ticks(h: Harness, times: number): Promise<void> {
+	for (let i = 0; i < times; i++) {
+		h.advance(15_000);
+		await h.manager.tick();
+	}
+}
+
+describe("the thread name's state word", () => {
+	test("a closed lane's thread name is not asked for again: 10 ticks make no read and no rename", async () => {
+		const repo = makeRepo(repos);
+		const h = harness();
+		const lane = await h.manager.start({ title: "quiet", cwd: repo, channel: CHANNEL });
+		const thread = lane.threadRef.slice(lane.threadRef.indexOf(":") + 1);
+		await h.settle();
+		commitMore(lane.cwd);
+		await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "s" });
+		expect(h.store.getLane(lane.name)?.status).toBe("closed");
+		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("done");
+		expect(threadRenames(h, thread)).toEqual(["[done] quiet"]);
+		const reads = threadNameReads(h, thread);
+
+		await ticks(h, 10);
+		expect(threadNameReads(h, thread)).toBe(reads);
+		expect(threadRenames(h, thread)).toEqual(["[done] quiet"]);
+		h.close();
+	});
+
+	test("each state change renames the thread exactly once: working → waiting → working → done", async () => {
+		const repo = makeRepo(repos);
+		const h = harness();
+		const lane = await h.manager.start({ title: "words", cwd: repo, channel: CHANNEL });
+		const thread = lane.threadRef.slice(lane.threadRef.indexOf(":") + 1);
+		await h.settle();
+		// The lane opens its thread already named `[working] …`; the first tick records that word without a rename.
+		await ticks(h, 1);
+		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("working");
+		expect(threadRenames(h, thread)).toEqual([]);
+		let reads = threadNameReads(h, thread);
+
+		await h.manager.pause(lane.name, "owner-message");
+		await h.settle();
+		expect(threadRenames(h, thread)).toEqual(["[waiting] words"]);
+		expect(threadNameReads(h, thread)).toBe(reads + 1);
+		await ticks(h, 3);
+		expect(threadNameReads(h, thread)).toBe(reads + 1);
+		reads = threadNameReads(h, thread);
+
+		await h.manager.resume(lane.name, "owner-message");
+		await h.settle();
+		expect(threadRenames(h, thread)).toEqual(["[waiting] words", "[working] words"]);
+		expect(threadNameReads(h, thread)).toBe(reads + 1);
+		reads = threadNameReads(h, thread);
+
+		commitMore(lane.cwd);
+		await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "s" });
+		expect(threadRenames(h, thread)).toEqual(["[waiting] words", "[working] words", "[done] words"]);
+		expect(threadNameReads(h, thread)).toBe(reads + 1);
+		h.close();
+	});
+
+	test("an archived thread's refusal (50083) is taken as written: the word is recorded and not asked for again", async () => {
+		const repo = makeRepo(repos);
+		const h = harness();
+		const lane = await h.manager.start({ title: "archived", cwd: repo, channel: CHANNEL });
+		const thread = lane.threadRef.slice(lane.threadRef.indexOf(":") + 1);
+		await h.settle();
+		commitMore(lane.cwd);
+		h.transport.failNext.patchChannel = [
+			new DiscordCallError("definitive", "discord_http_400:50083 Thread is archived", 400, 50083),
+		];
+		await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "s" });
+		await h.settle();
+		expect(h.store.getLane(lane.name)?.status).toBe("closed");
+		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("done");
+		expect(h.logs.filter((line) => line.includes("lane_thread_status_archived"))).toHaveLength(1);
+		expect(h.logs.filter((line) => line.includes("lane_thread_status_failed"))).toEqual([]);
+		const reads = threadNameReads(h, thread);
+
+		await ticks(h, 10);
+		expect(threadNameReads(h, thread)).toBe(reads);
+		h.close();
+	});
+
+	test("a rate-limited rename is not taken as written: the next tick sets it, once", async () => {
+		const h = harness();
+		const lane = await h.manager.start({ title: "limited", cwd: cwdOf(), channel: CHANNEL });
+		const thread = lane.threadRef.slice(lane.threadRef.indexOf(":") + 1);
+		await h.settle();
+		await ticks(h, 1);
+		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("working");
+		h.transport.failNext.getChannel = [new DiscordRateLimitedError(60_000)];
+		await h.manager.pause(lane.name, "owner-message");
+		await h.settle();
+		expect(h.store.getLane(lane.name)?.status).toBe("paused");
+		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("working");
+		expect(h.logs.filter((line) => line.includes("lane_thread_status_failed"))).toHaveLength(1);
+
+		await ticks(h, 2);
+		expect(threadRenames(h, thread)).toEqual(["[waiting] limited"]);
+		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("waiting");
+		const reads = threadNameReads(h, thread);
+		await ticks(h, 3);
+		expect(threadNameReads(h, thread)).toBe(reads);
 		h.close();
 	});
 });

@@ -16,6 +16,9 @@ import { OWNER_DM } from "./helpers/bot-home";
 const HOUR = 3_600_000;
 const DM_ORIGIN = `discord/dm/${OWNER_DM}`;
 
+/** A high surrogate not followed by a low one, or a low one not preceded by a high one. */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
 const escalation = (overrides: Partial<TurnFailureEscalation> = {}): TurnFailureEscalation => ({
 	originKey: DM_ORIGIN,
 	threadRef: `${OWNER_DM}:1700`,
@@ -157,5 +160,17 @@ describe("formatProviderLimitNotice", () => {
 		expect(text.endsWith(" (처음 감지 뒤 4회)")).toBe(true);
 		expect(text).not.toContain("24시간 동안");
 		expect(text).not.toContain("\n");
+	});
+
+	test("r26 F6: an astral character straddling the 160-char cut leaves no lone surrogate", () => {
+		const text = formatProviderLimitNotice(info(`${"x".repeat(159)}🔥${"y".repeat(50)}`), 1);
+		expect(text).not.toMatch(LONE_SURROGATE);
+		expect(text).not.toContain("🔥");
+	});
+
+	test("an astral character that fits exactly survives the cut whole", () => {
+		const text = formatProviderLimitNotice(info(`${"x".repeat(158)}🔥${"y".repeat(50)}`), 1);
+		expect(text).toContain("🔥");
+		expect(text).not.toMatch(LONE_SURROGATE);
 	});
 });

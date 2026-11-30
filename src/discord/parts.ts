@@ -42,6 +42,19 @@ export function chunkPlain(body: string, limit: number): string[] {
 	return chunkText(text, limit, whole);
 }
 
+/**
+ * `text` cut to `limit` with a trailing `…` when longer, never landing inside a markdown link, code span, emphasis
+ * run, spoiler or timestamp: a cut inside one moves back to the span's start, so the construct is dropped whole. A
+ * span opening the text keeps the plain cut (an empty content would be worse than a broken span).
+ */
+export function cutSpanMarked(text: string, limit: number): string {
+	if (text.length <= limit) return text;
+	const cut = cutCodePointSafe(text, limit - 1);
+	const span = inlineSpans(text).find(([start, end]) => start < cut.length && cut.length < end);
+	if (span === undefined || span[0] === 0) return `${cut}…`;
+	return `${cutCodePointSafe(text, span[0])}…`;
+}
+
 /** One quoted item's cap, and the cap on all quoted items together (reply-context scale). */
 const QUOTED_ITEM_MAX = 500;
 const QUOTED_TOTAL_MAX = 2000;

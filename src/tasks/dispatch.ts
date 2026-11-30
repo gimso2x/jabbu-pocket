@@ -266,13 +266,18 @@ export async function startTask(
 	let paneId = "";
 	let base: BaseInfo | undefined;
 	const fail = async (error: string): Promise<string> => {
-		if (worktreeCreated) await ops.removeWorktree(git).catch(() => undefined);
+		let cleanupError: string | undefined;
+		if (worktreeCreated)
+			await ops.removeWorktree(git).catch((cleanupFailure: unknown) => {
+				cleanupError = cleanupFailure instanceof Error ? cleanupFailure.message : String(cleanupFailure);
+				deps.log.warn("task_worktree_cleanup_failed", { task: row.taskId, error: cleanupError });
+			});
 		await rollbackRecords(row, ops, deps.recordsRepo, recorded, undefined, deps.log).catch((rollbackError: unknown) =>
 			deps.log.warn("task_rollback_failed", { task: row.taskId, error: String(rollbackError) }),
 		);
 		deps.ledger.discard(row.taskId);
 		deps.log.warn("task_start_failed", { task: row.taskId, error });
-		return `시작 실패: ${error} (${row.taskId} 등록을 되돌렸습니다)`;
+		return `시작 실패: ${error} (${row.taskId} 등록${cleanupError === undefined ? "을 되돌렸습니다" : ` 되돌리기 중 워크트리 정리 실패: ${cleanupError} — 워크트리 ${git.worktree}가 남아 있을 수 있습니다`})`;
 	};
 
 	try {

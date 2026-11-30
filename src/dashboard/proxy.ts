@@ -1,8 +1,8 @@
 import { redact } from "../redact";
 import type { BoardCard } from "./board";
+import { fetchPaneUpstream, type UpstreamPaneOptions } from "./proxy-fetch";
 
-/** herdr-web-ui gets this long to answer; only paging query params are forwarded. */
-const UPSTREAM_TIMEOUT_MS = 10_000;
+/** Only paging query params are forwarded. */
 const CONVERSATION_QUERY = ["before", "since", "from"] as const;
 const HEADERS = {
 	"content-type": "application/json; charset=utf-8",
@@ -41,6 +41,7 @@ export async function proxyPaneGet(
 	origin: string,
 	card: Pick<BoardCard, "local" | "machineId" | "paneId">,
 	params: URLSearchParams,
+	options: UpstreamPaneOptions = {},
 ): Promise<Response> {
 	const query = new URLSearchParams({ pane_id: card.paneId });
 	if (kind === "conversation") {
@@ -50,20 +51,12 @@ export async function proxyPaneGet(
 		}
 	}
 	const path = card.local ? `/api/pane/${kind}` : `/api/machines/${encodeURIComponent(card.machineId)}/pane/${kind}`;
-	let upstream: Response;
-	let body: string;
-	try {
-		upstream = await fetch(`${origin}${path}?${query}`, {
-			method: "GET",
-			signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-			headers: { accept: "application/json" },
-		});
-		body = await upstream.text();
-	} catch {
+	const fetched = await fetchPaneUpstream(`${origin}${path}?${query}`, origin, options);
+	if (!fetched.ok) {
 		return Response.json({ error: "herdr_unreachable" }, { status: 502, headers: HEADERS });
 	}
-	if ((upstream.status >= 200 && upstream.status < 300) || upstream.status === 409) {
-		return new Response(maskedBody(body), { status: upstream.status, headers: HEADERS });
+	if ((fetched.status >= 200 && fetched.status < 300) || fetched.status === 409) {
+		return new Response(maskedBody(fetched.body), { status: fetched.status, headers: HEADERS });
 	}
-	return Response.json({ error: "upstream", status: upstream.status }, { status: 502, headers: HEADERS });
+	return Response.json({ error: "upstream", status: fetched.status }, { status: 502, headers: HEADERS });
 }

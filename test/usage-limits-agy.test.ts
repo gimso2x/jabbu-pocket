@@ -155,6 +155,38 @@ describe("collectAgyAccounts", () => {
 		expect(result?.accounts.find((a) => a.name === "one")?.active).toBeUndefined();
 	});
 
+	test("at most 4 accounts run at once; results stay in order", async () => {
+		const names = Array.from({ length: 10 }, (_, i) => `acct${i}`);
+		const dir = accountsDir(`${names.join("\n")}\n`, Object.fromEntries(names.map((name) => [name, "T".repeat(12)])));
+		let inFlight = 0;
+		let maxInFlight = 0;
+		const run: ProcessRunner = async () => {
+			inFlight += 1;
+			maxInFlight = Math.max(maxInFlight, inFlight);
+			await new Promise<void>((resolve) => setTimeout(resolve, 0));
+			inFlight -= 1;
+			return { code: 0, stdout: "g\tFive hour limit\t50%\tx", timedOut: false };
+		};
+		const result = await collectAgyAccounts(ARGV, dir, undefined, run);
+		expect(result?.accounts.map((a) => a.name)).toEqual(names);
+		expect(result?.accounts.every((a) => a.ok)).toBe(true);
+		expect(maxInFlight).toBeLessThanOrEqual(4);
+		expect(maxInFlight).toBeGreaterThan(1);
+	});
+
+	test("the order file is read up to 32 accounts; further names are skipped", async () => {
+		const names = Array.from({ length: 40 }, (_, i) => `acct${i}`);
+		const dir = accountsDir(`${names.join("\n")}\n`, Object.fromEntries(names.map((name) => [name, "T".repeat(12)])));
+		let calls = 0;
+		const run: ProcessRunner = async () => {
+			calls += 1;
+			return { code: 0, stdout: "g\tFive hour limit\t50%\tx", timedOut: false };
+		};
+		const result = await collectAgyAccounts(ARGV, dir, undefined, run);
+		expect(result?.accounts).toHaveLength(32);
+		expect(calls).toBe(32);
+	});
+
 	test("prefers newer isolated app-data-dir token with matching email and ignores mismatched email", async () => {
 		const root = mkdtempSync(join(tmpdir(), "agy-usage-iso-"));
 		dirs.push(root);
