@@ -225,7 +225,6 @@ export class TaskSweeper {
 	 */
 	async sweep(due: ReadonlySet<string> = new Set()): Promise<TaskCheckResult[]> {
 		const results: TaskCheckResult[] = [];
-		const judged = new Set<string>();
 		const startedAt = this.#deps.now();
 		let skippedRemote = 0;
 		this.#prompted.clear();
@@ -233,29 +232,18 @@ export class TaskSweeper {
 		this.#sweepQuestions.clear();
 		const active = this.#deps.ledger.listActive();
 		const ordered = [...active.filter((row) => due.has(row.taskId)), ...active.filter((row) => !due.has(row.taskId))]; // due first
-		const keep = new Set([...active, ...this.#deps.ledger.listInReview()].map((row) => row.taskId));
+		const inReview = this.#deps.ledger.listInReview();
+		const keep = new Set([...active, ...inReview].map((row) => row.taskId));
 		this.#deps.checkRunner?.retain(keep);
 		this.#deps.remoteCheckRunner?.retain(keep);
 		// Poll review PRs before the active pass; tasks reaching review here are polled next tick.
-		for (const row of this.#deps.ledger.listInReview()) {
-			if (judged.has(row.taskId)) continue; // reached in this very pass
-			try {
-				results.push(await this.#reviewWaiting(row));
-			} catch (error) {
-				this.#deps.log.warn("task_sweep_failed", { task: row.taskId, error: String(error) });
-			}
-		}
+		for (const row of inReview) await this.#judge(results, row, () => this.#reviewWaiting(row));
 		for (const row of ordered) {
-			judged.add(row.taskId);
 			if (await this.#remoteClock.waits(row, startedAt, due.has(row.taskId), () => this.#sweepAgent(row))) {
 				skippedRemote += 1;
 				continue;
 			}
-			try {
-				results.push(await this.check(row));
-			} catch (error) {
-				this.#deps.log.warn("task_sweep_failed", { task: row.taskId, error: String(error) });
-			}
+			await this.#judge(results, row, () => this.check(row));
 			this.#remoteClock.judged(row, startedAt, this.#sweepAgents.get(row.taskId));
 		}
 		try {
@@ -270,6 +258,15 @@ export class TaskSweeper {
 			skippedRemote,
 		});
 		return results;
+	}
+
+	/** One task's judgement, logged and skipped on failure so the rest of the sweep continues. */
+	async #judge(results: TaskCheckResult[], row: TaskRow, run: () => Promise<TaskCheckResult>): Promise<void> {
+		try {
+			results.push(await run());
+		} catch (error) {
+			this.#deps.log.warn("task_sweep_failed", { task: row.taskId, error: String(error) });
+		}
 	}
 
 	/** A review task is judged no more: it tells the owner once per full day waited since its last move to review (no freeze hold). */
