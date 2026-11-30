@@ -119,11 +119,18 @@ export function checkBackupBundle(homeDir: string, report: Report, warn: (name: 
 		report(false, "backup bundle", `bundle=${escapeControl(stamp.bundle)} missing`);
 	} else {
 		const hours = (Date.now() - stamp.ts.getTime()) / 3_600_000;
-		report(
-			hours <= BACKUP_MAX_AGE_MS / 3_600_000,
-			"backup bundle",
-			`bundle=${escapeControl(stamp.bundle)} hours=${hours.toFixed(1)}`,
-		);
+		if (hours < -BACKUP_FUTURE_TOLERANCE_MS / 3_600_000) {
+			// A stamp dated past the future tolerance is a clock jump or corruption, not a fresh backup: the
+			// `backup_age` gate opens `ts_in_future` on the same stamp, so doctor must fail it too instead of
+			// printing an ok line with a negative age.
+			report(false, "backup bundle", `bundle=${escapeControl(stamp.bundle)} ts_in_future hours=${hours.toFixed(1)}`);
+		} else {
+			report(
+				hours <= BACKUP_MAX_AGE_MS / 3_600_000,
+				"backup bundle",
+				`bundle=${escapeControl(stamp.bundle)} hours=${hours.toFixed(1)}`,
+			);
+		}
 	}
 }
 
