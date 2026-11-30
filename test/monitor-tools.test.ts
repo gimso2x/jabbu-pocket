@@ -231,6 +231,12 @@ describe("jabbu_monitor_add / list / remove", () => {
 		expect(await remove({ id, name: "alpha" })).toContain("removed");
 		expect(ledger.listMonitors()).toHaveLength(1);
 	});
+
+	test("round 35 F1: a wrong-typed id or name is a type error, not 'id or name is required'", async () => {
+		const { remove } = tools();
+		await expect(remove({ id: 123 })).rejects.toThrow("id must be a string");
+		await expect(remove({ name: 123 })).rejects.toThrow("name must be a string");
+	});
 });
 
 describe("who gets the tools", () => {

@@ -46,12 +46,14 @@ const TOOL_NAME = /^[A-Za-z0-9._-]{1,64}$/;
 
 function stringParam(params: Record<string, unknown>, key: string): string | undefined {
 	const value = params[key];
+	if (value !== undefined && typeof value !== "string") throw new OnboardingError(`${key} must be a string`);
 	return typeof value === "string" ? value : undefined;
 }
 
 function requireString(params: Record<string, unknown>, key: string): string {
+	if (params[key] === undefined) throw new OnboardingError(`${key} is required`);
 	const value = stringParam(params, key);
-	if (value === undefined || value.trim() === "") throw new OnboardingError(`${key} is required`);
+	if (value === undefined || value.trim() === "") throw new OnboardingError(`${key} must be a non-empty string`);
 	return value;
 }
 

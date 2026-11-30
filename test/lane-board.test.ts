@@ -185,6 +185,8 @@ describe("lane board channels and reads", () => {
 		expect(await board(a).post({ text: "reply", replyTo: 1, channel: BOARD_GENERAL })).toBe("posted #2 to general");
 		expect(store.getLaneBoardPost(2)?.replyTo).toBe(1);
 		await expect(board(a).post({ text: "   " })).rejects.toThrow(/text is required/);
+		// Round 35 F1: a supplied-but-wrong-typed text is a type error, not "required".
+		await expect(board(a).post({ text: 123 })).rejects.toThrow(/text must be a non-empty string/);
 		// An old lane without `meta.repo` posts to general by default.
 		expect(await board(addLane("lane-old", undefined)).post({ text: "old" })).toBe("posted #3 to general");
 	});
