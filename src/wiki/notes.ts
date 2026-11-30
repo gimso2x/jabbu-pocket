@@ -424,6 +424,8 @@ export class WikiNotes {
 		this.#flushing = true;
 		try {
 			await retryDrafts(this, store, clock.now() - KEEP_MS);
+			// Retention is independent of turn writing: turns off must not stop the 30-day prune.
+			store.pruneWikiNotes(clock.now() - KEEP_MS);
 			if (config.turns === false) return;
 			const today = localDay(clock.now(), timezone);
 			const groups = new Map<string, WikiTurnRow[]>();
@@ -439,7 +441,6 @@ export class WikiNotes {
 				for (let n = 2; store.wikiNoteState(target)?.state === "sent"; n += 1) target = `${sourceId}-${n}`;
 				if (await this.#writeTurns(config, target, rows)) store.markWikiTurnsSent(rows.map((row) => row.id));
 			}
-			store.pruneWikiNotes(clock.now() - KEEP_MS);
 		} catch (error) {
 			this.#fail("turns", error);
 		} finally {
