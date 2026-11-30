@@ -270,7 +270,7 @@ describe("loadConfig", () => {
 		// The same key in different objects is not a duplicate.
 		writeFileSync(
 			join(home, "config.json"),
-			`{${base}, "model": "a/b", "workerAgy": {"model": "gemini-4-hydrogen-high"}}`,
+			`{${base}, "herdr": {}, "model": "a/b", "workerAgy": {"model": "gemini-4-hydrogen-high"}}`,
 		);
 		expect(loadConfig(home).model).toBe("a/b");
 		// An escaped spelling of the same key counts as a duplicate.
