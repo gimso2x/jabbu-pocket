@@ -158,6 +158,71 @@ describe("failed wiki note retry", () => {
 			laneWiki.remove();
 		}
 	});
+	test("a lane merged outside with no saved draft still keeps its note for retry when the write fails", async () => {
+		const repo = makeRepo(repos);
+		const harnessHome = makeHome("jabbu-wiki-retry-lane-home-");
+		let laneWiki!: WikiFixture;
+		const h: LaneHarness = laneHarness(harnessHome.dir, {
+			wikiNotes: {
+				laneDraft: (lane) => laneWiki.notes.laneDraft(lane),
+				laneDropDraft: (lane) => laneWiki.notes.laneDropDraft(lane),
+				laneLanded: (lane) => laneWiki.notes.laneLanded(lane),
+			},
+		});
+		laneWiki = wikiFixture(h.store, { now: () => now });
+		const missingLaneClient = (): void => {
+			laneWiki.config = {
+				...(laneWiki.config as NonNullable<typeof laneWiki.config>),
+				client: join(laneWiki.dir, "missing-client"),
+			};
+		};
+		const restoreLaneClient = (): void => {
+			laneWiki.config = {
+				...(laneWiki.config as NonNullable<typeof laneWiki.config>),
+				client: join(laneWiki.dir, "client"),
+			};
+		};
+		try {
+			const started = await h.manager.start({
+				title: "a.txt 추가",
+				cwd: repo,
+				channel: CHANNEL,
+				acceptance: ['a.txt가 있다 [check: command ["sh","-c","test -f a.txt"]]'],
+				risk: "L2",
+			});
+			await h.settle();
+			writeFileSync(join(started.cwd, "a.txt"), "a.txt\n");
+			git(started.cwd, "add", "a.txt");
+			git(started.cwd, "commit", "-q", "-m", "add a.txt");
+			await h.manager.claimDone(started.originKey, { repo: started.cwd, commit: "HEAD", summary: "a.txt 추가" });
+			await h.settle();
+			const lane = h.store.getLane(started.name);
+			if (lane === undefined) throw new Error("lane missing");
+			const id = `jabbu-lane-${lane.meta.laneId}`;
+			// No landing ever started, so `laneDraft` never ran: nothing is saved yet.
+			expect(h.store.wikiNoteState(id)).toBeUndefined();
+
+			// The owner merges the lane branch outside; the tick closes it landed.
+			missingLaneClient();
+			git(repo, "merge", "-q", "--ff-only", started.meta.branch ?? "");
+			await h.manager.tick();
+			await h.settle();
+			expect(h.store.getLane(lane.name)?.meta.land?.state).toBe("landed");
+			expect(laneWiki.outbox()).toEqual([id]);
+			expect(laneWiki.sweeps).toEqual([]);
+			expect(h.store.wikiNoteState(id)?.state).toBe("draft");
+
+			restoreLaneClient();
+			await laneWiki.notes.flushTurns();
+			expect(h.store.wikiNoteState(id)).toEqual({ state: "sent" });
+			expect(laneWiki.sweeps).toHaveLength(1);
+			expect(laneWiki.read(id).summary).toContain("add a.txt");
+		} finally {
+			h.close();
+			harnessHome.remove();
+			laneWiki.remove();
+		}
+	});
 });
 
 describe("wiki note pruning", () => {
