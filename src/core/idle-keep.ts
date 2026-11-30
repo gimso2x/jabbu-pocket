@@ -178,6 +178,29 @@ export interface IdleSweepable {
 	stopForPressure(): Promise<boolean>;
 }
 
+/** What mailbox eviction reads (structural, so this module needs no mailbox import). */
+export interface EvictableMailbox {
+	readonly turnPending: boolean;
+	readonly state: { readonly driverRunning: boolean };
+}
+
+/**
+ * Drops mailboxes whose origin row is gone (the GC freed it: `REMOVE_IDLE` only deletes an origin with no waiting
+ * inbound rows) and nothing runs; a later message recreates the mailbox. Returns how many were dropped.
+ */
+export function evictGoneMailboxes(
+	mailboxes: Map<string, EvictableMailbox>,
+	isGone: (originKey: string) => boolean,
+): number {
+	let dropped = 0;
+	for (const [key, mailbox] of mailboxes) {
+		if (mailbox.turnPending || mailbox.state.driverRunning || !isGone(key)) continue;
+		mailboxes.delete(key);
+		dropped++;
+	}
+	return dropped;
+}
+
 /**
  * One router idle sweep over `[originKey, mailbox]` pairs; returns how many stopped. Every mailbox first judges itself
  * (legacy time, high context, a changed omp executable), each caught alone so one failing `state()` never stops the

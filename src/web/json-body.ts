@@ -9,12 +9,14 @@ export async function readJsonBody(
 	request: Request,
 	allowEmpty = false,
 	readTimeoutMs: number = JSON_READ_TIMEOUT_MS,
-): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; tooLarge: boolean; timedOut: boolean }> {
+): Promise<
+	{ ok: true; value: Record<string, unknown> } | { ok: false; tooLarge: boolean; timedOut: boolean; readError: boolean }
+> {
 	// The cap is enforced while streaming, like the upload path: a body far past 64KiB is cancelled after one chunk
 	// too many instead of being buffered whole first. A lying Content-Length is caught by the same streaming check.
 	const declared = Number(request.headers.get("content-length"));
 	if (Number.isFinite(declared) && declared > MAX_POST_BODY_BYTES)
-		return { ok: false, tooLarge: true, timedOut: false };
+		return { ok: false, tooLarge: true, timedOut: false, readError: false };
 	const decoder = new TextDecoder();
 	let raw = "";
 	let total = 0;
@@ -28,7 +30,7 @@ export async function readJsonBody(
 				const remaining = deadline - Date.now();
 				if (remaining <= 0) {
 					await reader.cancel().catch(() => undefined);
-					return { ok: false, tooLarge: false, timedOut: true };
+					return { ok: false, tooLarge: false, timedOut: true, readError: false };
 				}
 				let timer: ReturnType<typeof setTimeout> | undefined;
 				const next = await Promise.race([
@@ -45,13 +47,14 @@ export async function readJsonBody(
 				total += next.value.byteLength;
 				if (total > MAX_POST_BODY_BYTES) {
 					await reader.cancel().catch(() => undefined);
-					return { ok: false, tooLarge: true, timedOut: false };
+					return { ok: false, tooLarge: true, timedOut: false, readError: false };
 				}
 				raw += decoder.decode(next.value, { stream: true });
 			}
 		} catch (error) {
-			if (error === JSON_READ_TIMEOUT) return { ok: false, tooLarge: false, timedOut: true };
-			return { ok: false, tooLarge: false, timedOut: false };
+			if (error === JSON_READ_TIMEOUT) return { ok: false, tooLarge: false, timedOut: true, readError: false };
+			// A transport error mid-body is a server-side fault, not a malformed body: the caller answers 502.
+			return { ok: false, tooLarge: false, timedOut: false, readError: true };
 		} finally {
 			reader.releaseLock();
 		}
@@ -61,9 +64,9 @@ export async function readJsonBody(
 	try {
 		const parsed = JSON.parse(raw) as unknown;
 		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
-			return { ok: false, tooLarge: false, timedOut: false };
+			return { ok: false, tooLarge: false, timedOut: false, readError: false };
 		return { ok: true, value: parsed as Record<string, unknown> };
 	} catch {
-		return { ok: false, tooLarge: false, timedOut: false };
+		return { ok: false, tooLarge: false, timedOut: false, readError: false };
 	}
 }

@@ -3,7 +3,7 @@ import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import type { ChannelAdapter, ChannelPolicy, OwnerIngest } from "../channel/adapter";
 import { sniffImageMime } from "../channel/attachments";
-import { resolveThreadLinks } from "../channel/inbound";
+import { resolveThreadLinks, settleCardReply } from "../channel/inbound";
 import { renderMentions } from "../channel/port";
 import {
 	answerFooter,
@@ -22,12 +22,12 @@ import { WEB_OWNER_USER_ID } from "../config-web";
 import type { TurnProgress } from "../core/mailbox";
 import { normalizeInbound, parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { chatOriginKey, GRAMMAR } from "../core/origin-key";
-import { parseCommand } from "../core/types";
 import type { Logger } from "../log";
 import { scanForInjection } from "../safety/injection";
 import type { WebMessageStore } from "../store/web-messages";
 import type { WebChannel } from "./channel";
 import { retireStaleWebStatus } from "./stale-status";
+import { beginWebStatus } from "./status-begin";
 
 const TEXT_ATTACHMENT_EXT = /\.(?:txt|md|csv|json|log|yaml|yml|html|xml)$/i;
 const MAX_SCANNED_TEXT_BYTES = 1024 * 1024;
@@ -201,15 +201,13 @@ export class WebAdapter implements ChannelAdapter {
 			...(input.threadId === undefined ? {} : { threadId: input.threadId }),
 		});
 		if (input.threadId !== undefined && this.#core.onCardReply !== undefined) {
-			const card = this.#core.onCardReply({
-				threadRef,
-				platformMessageId: input.messageId,
-				text: input.text,
-				injected: input.injected,
-			});
-			if (card?.kind === "injected_rejected") return "card_rejected";
-			if (card?.kind === "settled") return "recorded";
-			if (card?.kind === "duplicate") return "duplicate";
+			const settled = await settleCardReply(
+				this.#core,
+				this.#log,
+				{ threadRef, platformMessageId: input.messageId, text: input.text, injected: input.injected ?? false },
+				(origin) => beginWebStatus(this.#status, threadRef, origin, input),
+			);
+			if (settled !== undefined) return settled;
 		}
 		const normalized = normalizeInbound({
 			userId: WEB_OWNER_USER_ID,
@@ -230,6 +228,8 @@ export class WebAdapter implements ChannelAdapter {
 			threadRef,
 			...(input.injected === undefined ? {} : { injected: input.injected }),
 		});
+		if (outcome?.duplicate !== true && this.#core.isDraining?.() !== true)
+			await beginWebStatus(this.#status, threadRef, this.#core.inboundOrigin?.(input.messageId) ?? originKey, input);
 		return outcome?.duplicate === true ? "duplicate" : "recorded";
 	}
 
@@ -302,12 +302,11 @@ export class WebAdapter implements ChannelAdapter {
 		const result = await this.#core.onInbound({ ...normalized.inbound, originKey, threadRef });
 		if (result?.duplicate !== true && this.#core.isDraining?.() !== true) {
 			const statusOrigin = this.#core.inboundOrigin?.(normalized.inbound.platformMessageId) ?? originKey;
-			await this.#status.begin(threadRef, statusOrigin, {
-				channel: input.conversation,
-				root: input.thread ?? TOP_LEVEL_TS,
-				reaction: { channelId: input.conversation, messageId: String(row.id) },
-				showStatus: parseCommand(inboundText) === undefined,
-				setup: Promise.resolve(),
+			await beginWebStatus(this.#status, threadRef, statusOrigin, {
+				conversationId: input.conversation,
+				threadId: input.thread,
+				messageId: String(row.id),
+				text: inboundText,
 			});
 		}
 		return {
