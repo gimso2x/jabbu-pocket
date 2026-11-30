@@ -45,3 +45,32 @@ export function packageVersion(): string {
 	}
 	return cachedPackageVersion;
 }
+
+/** The `engines.bun` floor of the checkout at `repoDir` (this checkout when omitted); `undefined` when unreadable. */
+function bunFloor(repoDir?: string): string | undefined {
+	try {
+		const pkg = JSON.parse(
+			readFileSync(join(repoDir ?? join(import.meta.dir, "..", ".."), "package.json"), "utf8"),
+		) as {
+			engines?: { bun?: unknown };
+		};
+		const range = typeof pkg.engines?.bun === "string" ? pkg.engines.bun : undefined;
+		return range === undefined ? undefined : (/^>=?(\d+\.\d+\.\d+)$/.exec(range)?.[1] ?? undefined);
+	} catch {
+		return undefined;
+	}
+}
+
+/** True when `version` is at least `floor` (numeric major.minor.patch; missing parts are 0). */
+function versionAtLeast(version: string, floor: string): boolean {
+	const parts = (value: string): number[] => value.split(".").map((part) => Number.parseInt(part, 10) || 0);
+	const [a, b] = [parts(version), parts(floor)];
+	for (let i = 0; i < 3; i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+	return true;
+}
+
+/** ` (needs bun >=X)` when the running bun is below this checkout's `engines.bun` floor, else ``. */
+export function bunFloorNote(repoDir?: string): string {
+	const floor = bunFloor(repoDir);
+	return floor !== undefined && !versionAtLeast(Bun.version, floor) ? ` (needs bun >=${floor})` : "";
+}

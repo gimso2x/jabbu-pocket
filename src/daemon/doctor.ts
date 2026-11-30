@@ -19,6 +19,7 @@ import { listOmpModels, readJudgeRole } from "./doctor-omp";
 import { checkConfigRepos } from "./doctor-repos";
 import { checkSupervisorDefault } from "./doctor-supervisor";
 import { checkLogs } from "./log-health";
+import { bunFloorNote } from "./package-version";
 import { readVersion } from "./tools";
 
 export {
@@ -183,11 +184,12 @@ export async function runDoctor(
 	// The version beside the path is that bun's own answer; the bun running this report is named only when it differs.
 	const bunPath = Bun.which("bun");
 	const pathBunVersion = bunPath === null ? undefined : await readVersion([bunPath, "--version"]);
+	const floorNote = bunFloorNote(repoDir);
 	const bunDetail =
 		bunPath === null
 			? `not on PATH (running ${Bun.version})`
-			: `${bunPath} ${pathBunVersion}${pathBunVersion === Bun.version ? "" : ` (running ${Bun.version})`}`;
-	report(bunPath !== null, "bun", bunDetail);
+			: `${bunPath} ${pathBunVersion}${pathBunVersion === Bun.version ? "" : ` (running ${Bun.version})`}${floorNote}`;
+	report(bunPath !== null && floorNote === "", "bun", bunDetail);
 
 	checkBackupBundle(homeDir, report, warn);
 	checkLogs(homeDir, report, warn);
