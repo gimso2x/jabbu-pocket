@@ -311,7 +311,8 @@ export class MonitorScheduler {
 		const stale = now - slotAt > CATCHUP_MAX_AGE_MS && !this.#heldAt.has(monitor.id);
 		const unfrozenAt = stale ? readUnfrozenAt(this.#deps.homeDir) : undefined;
 		const frozenSince = unfrozenAt === undefined ? undefined : readUnfrozenFrom(this.#deps.homeDir);
-		const grace = unfrozenAt !== undefined && slotAt <= unfrozenAt && now - unfrozenAt <= CATCHUP_MAX_AGE_MS;
+		const liftIsRecent = unfrozenAt !== undefined && now - unfrozenAt <= CATCHUP_MAX_AGE_MS;
+		const grace = liftIsRecent && unfrozenAt !== undefined && slotAt <= unfrozenAt && monitor.createdAt <= unfrozenAt;
 		if (stale && (!grace || frozenSince === undefined || slotAt < frozenSince)) {
 			store.monitors.recordSkippedSlot(monitor.id, slotAt, "catchup_age");
 			summary.skippedCatchUp += 1;
