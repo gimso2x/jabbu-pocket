@@ -99,6 +99,8 @@ describe("recallTokens", () => {
 		]);
 		// A particle is only removed when two characters remain; duplicates collapse.
 		expect(recallTokens("서버가 서버 이가 그거 좀 a")).toEqual(["서버", "이가"]);
+		// Stacked particles strip fully (에서+부터, 이랑+도).
+		expect(recallTokens("서버에서부터 친구이랑도 배포")).toEqual(["서버", "친구", "배포"]);
 	});
 });
 
@@ -165,6 +167,13 @@ describe("rankRecall", () => {
 			mk("배포 설정 가이드 주의 배포 설정 가이드 주의 배포 설정 가이드 주의", 2),
 		]);
 		expect(ranked[0]?.candidate.createdAt).toBe(2);
+
+	test("a stacked-particle form matches the bare stem (서버에서부터 = 서버)", () => {
+		// At base the stacked form kept a residual particle and scored 0.18 vs 0.88; after the
+		// looped strip both docs share 서버+배포 and score identically.
+		const ranked = rankRecall("저번에 서버 배포", [mk("서버 배포 설정", 1), mk("서버에서부터 배포 설정", 2)]);
+		expect(ranked[0]?.score).toBeGreaterThan(0);
+		expect(ranked[0]?.score).toBe(ranked[1]?.score);
 	});
 });
 
