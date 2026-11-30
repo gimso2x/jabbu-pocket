@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AGY_LAST_ANSWER_FILE, AgyPrintDriver, type AgyPrintDriverOptions } from "../src/omp/agy-print-driver";
@@ -153,6 +153,38 @@ test("two turns on one child: floors on the first only, --settings, env, log fil
 		SSH_TTY: "jabbu-agy-file-auth",
 		OMP_WIKI_NOTE_DISABLE: "1",
 	});
+	await driver.stop();
+});
+
+test("a step with empty usage counts no model call and leaves no usage on the final", async () => {
+	const h = harness();
+	const driver = h.make();
+	await driver.start();
+	const final = await started(driver, "@empty-usage");
+	expect(final).toEqual({ opRef: final.opRef, status: "completed", text: "ok" });
+	await driver.stop();
+});
+
+test("a step with only output tokens counts the call but leaves contextTokens unset", async () => {
+	const h = harness();
+	const driver = h.make();
+	await driver.start();
+	const final = await started(driver, "@output-only-usage");
+	expect(final).toEqual({
+		opRef: final.opRef,
+		status: "completed",
+		text: "done",
+		usage: { calls: 1, input: 0, cacheRead: 0, output: 5, rotated: false },
+	});
+	await driver.stop();
+});
+
+test("the last-answer file is written 0600, not world-readable", async () => {
+	const h = harness();
+	const driver = h.make();
+	await driver.start();
+	await started(driver, "first task");
+	expect(statSync(join(h.sessionDir, AGY_LAST_ANSWER_FILE)).mode & 0o777).toBe(0o600);
 	await driver.stop();
 });
 
