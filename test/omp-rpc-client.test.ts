@@ -391,6 +391,34 @@ describe("host tools", () => {
 		}
 	});
 
+	test("round 35 F8: a tool that forbids extra parameters but declares no properties record is refused at registration", async () => {
+		const peer = new FakeOmpPeer();
+		const broken: RpcHostTool = {
+			name: "broken",
+			description: "broken",
+			parameters: { type: "object", additionalProperties: false },
+			execute: () => "done",
+		};
+		await expect(startedClient(peer, { hostTools: [broken] })).rejects.toThrow(
+			'host tool "broken" forbids extra parameters but declares no properties record',
+		);
+		expect(peer.commands.some((c) => c.type === "set_host_tools")).toBe(false);
+		// A tool without additionalProperties: false is unaffected: parameters {} still registers.
+		const peer2 = new FakeOmpPeer();
+		const echo: RpcHostTool = {
+			name: "echo",
+			description: "echo",
+			parameters: {},
+			execute: (params) => `done ${String(params.x)}`,
+		};
+		const client = await startedClient(peer2, { hostTools: [echo] });
+		try {
+			expect(peer2.commands.some((c) => c.type === "set_host_tools")).toBe(true);
+		} finally {
+			await client.stop();
+		}
+	});
+
 	test("a re-delivered host_tool_call replays its result instead of re-executing", async () => {
 		const peer = new FakeOmpPeer();
 		let calls = 0;
