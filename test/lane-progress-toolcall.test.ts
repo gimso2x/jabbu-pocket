@@ -111,4 +111,18 @@ describe("lane progress: tool call evidence (AC-1)", () => {
 		expect(reply).toBe("progress recorded");
 		h.close();
 	});
+
+	// Round 35 F4: a wrong-typed needsOwner is a type error, not a silent downgrade to a milestone —
+	// the owner question would otherwise never be asked while the reply says "progress recorded".
+	test("a wrong-typed needsOwner refuses instead of recording a plain milestone", async () => {
+		const { h, lane } = await laneWithSession(call("c4", "bash") + result("c4", "ok", { toolName: "bash" }));
+		const [progress] = buildLaneTools(h.manager, lane.originKey);
+		for (const bad of ["true", 1]) {
+			await expect(
+				progress?.execute({ text: "decide this", needsOwner: bad }, { signal: new AbortController().signal }),
+			).rejects.toThrow("needsOwner must be true or false");
+		}
+		expect(h.store.getLane(lane.name)?.meta.milestone).toBeUndefined();
+		h.close();
+	});
 });
