@@ -1,7 +1,7 @@
 // T-20261120-23: qa-x core session fixes. One reproduction per defect.
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OriginRouter, openBotStore } from "../src/core/origin";
@@ -15,6 +15,7 @@ import type { OmpEvent } from "../src/omp/driver";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
+import { isRoot } from "./helpers/privileges";
 
 let dir: string;
 beforeEach(() => {
@@ -54,6 +55,43 @@ console.log(JSON.stringify(listSavedSessions(${JSON.stringify(originDir)}).map((
 		writeFileSync(join(epoch, "good.jsonl"), sessionFile("good0000", "안녕"));
 		mkdirSync(join(epoch, "dir.jsonl"));
 		symlinkSync(join(dir, "missing"), join(epoch, "dangling.jsonl"));
+		expect(listSavedSessions(originDir).map((s) => s.id)).toEqual(["good0000"]);
+	});
+
+	test("#3 an unreadable session file is skipped instead of blocking the listing", () => {
+		if (isRoot) return; // root reads a 0o000 file
+		const { originDir, epoch } = origin();
+		writeFileSync(join(epoch, "good.jsonl"), sessionFile("good0000", "안녕"));
+		const locked = join(epoch, "locked.jsonl");
+		writeFileSync(locked, sessionFile("locked00", "잠김"));
+		try {
+			chmodSync(locked, 0o000);
+			expect(listSavedSessions(originDir).map((s) => s.id)).toEqual(["good0000"]);
+		} finally {
+			chmodSync(locked, 0o600);
+		}
+	});
+
+	test("#6 an unreadable epoch directory is skipped, the other epochs still list", () => {
+		if (isRoot) return; // root reads a 0o000 directory
+		const { originDir, epoch } = origin();
+		writeFileSync(join(epoch, "good.jsonl"), sessionFile("good0000", "안녕"));
+		const lockedDir = join(originDir, "e2");
+		mkdirSync(lockedDir);
+		writeFileSync(join(lockedDir, "locked.jsonl"), sessionFile("locked00", "잠김"));
+		try {
+			chmodSync(lockedDir, 0o000);
+			expect(listSavedSessions(originDir).map((s) => s.id)).toEqual(["good0000"]);
+		} finally {
+			chmodSync(lockedDir, 0o700);
+		}
+	});
+
+	test("#7 a symlink loop named *.jsonl is skipped instead of throwing mid-scan", () => {
+		const { originDir, epoch } = origin();
+		writeFileSync(join(epoch, "good.jsonl"), sessionFile("good0000", "안녕"));
+		symlinkSync(join(epoch, "loop2.jsonl"), join(epoch, "loop1.jsonl"));
+		symlinkSync(join(epoch, "loop1.jsonl"), join(epoch, "loop2.jsonl"));
 		expect(listSavedSessions(originDir).map((s) => s.id)).toEqual(["good0000"]);
 	});
 

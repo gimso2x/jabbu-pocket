@@ -183,6 +183,44 @@ describe("host tools", () => {
 		}
 	});
 
+	test("a host_tool_call arriving after the child's exit is not executed", async () => {
+		const peer = new FakeOmpPeer();
+		let calls = 0;
+		const tool: RpcHostTool = {
+			name: "echo",
+			description: "echo",
+			parameters: {},
+			execute: () => {
+				calls += 1;
+				return "done";
+			},
+		};
+		// The leader is dead but a descendant holds stdout open: `exited` resolves while the stream stays open.
+		const exited = Promise.withResolvers<number | null>();
+		const client = new OmpRpcClient({
+			executable: "omp",
+			args: ["--mode", "rpc"],
+			cwd: root,
+			env: {},
+			spawn: (argv, options) => ({
+				...peer.spawn(argv, options),
+				exited: exited.promise,
+				signal: () => undefined,
+			}),
+			hostTools: [tool],
+		});
+		await client.start();
+		const onExit = new Promise<void>((resolve) => client.onExit(() => resolve()));
+		exited.resolve(9);
+		await within(onExit, 2000, "onExit");
+		peer.push({ type: "host_tool_call", id: "call-late", toolCallId: "tc-late", toolName: "echo", arguments: {} });
+		// sleep-ok: the reader needs a turn to pull the late frame; without the guard the tool runs inside this window
+		await Bun.sleep(100);
+		expect(calls).toBe(0);
+		expect(peer.commands.filter((c) => c.type === "host_tool_result")).toEqual([]);
+		await client.stop();
+	});
+
 	test("host_tool_cancel aborts the running call and nothing is written for it afterwards", async () => {
 		const peer = new FakeOmpPeer();
 		const aborted = Promise.withResolvers<void>();

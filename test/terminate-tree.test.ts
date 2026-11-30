@@ -11,6 +11,7 @@ import {
 	type ProcStat,
 	parseStat,
 	signalTree,
+	treeSignaller,
 } from "../src/core/terminate-tree";
 import { GitOutputCapError, gitRunner } from "../src/lanes/verify";
 import { runScript } from "../src/monitors/script";
@@ -166,6 +167,63 @@ describe("signalTree", () => {
 			[-10, "SIGKILL"],
 			[11, "SIGKILL"],
 		]);
+	});
+});
+
+describe("treeSignaller", () => {
+	/** A recording `SignalSender`: every (pid, signal) it was asked, in order. */
+	function recordingSend(): { calls: KillCall[]; send: (pid: number, signal: NodeJS.Signals) => void } {
+		const calls: KillCall[] = [];
+		return { calls, send: (pid, signal) => void calls.push([pid, signal]) };
+	}
+
+	test("a later wave reaches a member added after the first wave", () => {
+		const proc = fakeProc([
+			{ pid: 10, ppid: 1, starttime: "10" },
+			{ pid: 11, ppid: 10, starttime: "11" },
+		]);
+		const { calls, send } = recordingSend();
+		const signal = treeSignaller(10, proc, send);
+		signal("SIGTERM");
+		expect(calls).toEqual([
+			[-10, "SIGTERM"],
+			[11, "SIGTERM"],
+		]);
+		// A descendant spawned since wave 1, through the recorded member 11.
+		proc.table = [
+			{ pid: 10, ppid: 1, starttime: "10" },
+			{ pid: 11, ppid: 10, starttime: "11" },
+			{ pid: 12, ppid: 11, starttime: "12" },
+		];
+		signal("SIGKILL");
+		expect(calls.slice(2)).toEqual([
+			[-10, "SIGKILL"],
+			[11, "SIGKILL"],
+			[12, "SIGKILL"],
+		]);
+	});
+
+	test("a later wave does not signal a pid whose start time changed since it was recorded (reuse)", () => {
+		const proc = fakeProc([
+			{ pid: 10, ppid: 1, starttime: "10" },
+			{ pid: 11, ppid: 10, starttime: "11" },
+		]);
+		const { calls, send } = recordingSend();
+		const signal = treeSignaller(10, proc, send);
+		signal("SIGTERM");
+		expect(calls).toEqual([
+			[-10, "SIGTERM"],
+			[11, "SIGTERM"],
+		]);
+		// pid 11 died and its number went to a process started later that is a descendant too: the fresh read
+		// holds the new start time, the recorded one the old — the recorded entry wins the merge, so the guard
+		// (current start time against the recorded one) leaves the reused pid alone.
+		proc.table = [
+			{ pid: 10, ppid: 1, starttime: "10" },
+			{ pid: 11, ppid: 10, starttime: "999" },
+		];
+		signal("SIGKILL");
+		expect(calls.slice(2)).toEqual([[-10, "SIGKILL"]]);
 	});
 });
 

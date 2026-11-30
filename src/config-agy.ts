@@ -2,7 +2,7 @@
 
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { asRecord, invalid, optionalString } from "./config-validate";
+import { asRecord, CONTROL_CHARS, invalid, optionalString } from "./config-validate";
 import { RESERVED_ENV_PREFIXES } from "./omp/env";
 
 export interface WorkerAgyConfig {
@@ -34,7 +34,9 @@ export interface AgyMcpServer {
 
 const nonEmpty = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
 const argvOk = (value: unknown): value is string[] =>
-	Array.isArray(value) && value.length > 0 && value.every((part) => typeof part === "string" && part !== "");
+	Array.isArray(value) &&
+	value.length > 0 &&
+	value.every((part) => typeof part === "string" && part !== "" && !CONTROL_CHARS.test(part));
 const APP_DATA_PREFIX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$/;
 
 function resolveUserDir(configPath: string, field: string, raw: unknown): string {
@@ -141,7 +143,8 @@ export function agyMcpServersOf(configPath: string, value: unknown): AgyMcpServe
 		if (!nonEmpty(record.name)) invalid(configPath, `${field}.name`);
 		if (!nonEmpty(record.command)) invalid(configPath, `${field}.command`);
 		const args = record.args ?? [];
-		if (!Array.isArray(args) || !args.every((arg) => typeof arg === "string")) invalid(configPath, `${field}.args`);
+		if (!Array.isArray(args) || !args.every((arg) => typeof arg === "string" && arg !== "" && !CONTROL_CHARS.test(arg)))
+			invalid(configPath, `${field}.args`);
 		const env = record.env ?? [];
 		if (!Array.isArray(env)) invalid(configPath, `${field}.env`);
 		return {
@@ -154,7 +157,9 @@ export function agyMcpServersOf(configPath: string, value: unknown): AgyMcpServe
 				if (
 					pair === undefined ||
 					!nonEmpty(name) ||
+					CONTROL_CHARS.test(name) ||
 					typeof pair.value !== "string" ||
+					CONTROL_CHARS.test(pair.value) ||
 					RESERVED_ENV_PREFIXES.some((prefix) => name.startsWith(prefix))
 				) {
 					invalid(configPath, `${field}.env[${envIndex}]`);

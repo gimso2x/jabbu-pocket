@@ -1,5 +1,5 @@
 /**
- * Credential parts of a `*_URL` value: the userinfo password, path segments and query/fragment values. The scheme
+ * Credential parts of a URL value: the userinfo password, path segments and query/fragment values. The scheme
  * and host stay unindexed, so hostnames never mask. A value that is not a URL is indexed whole — over-masking a
  * path beats leaking a password.
  */

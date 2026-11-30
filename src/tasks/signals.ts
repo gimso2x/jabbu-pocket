@@ -13,6 +13,11 @@ import { CHECK_OPEN, closingBracket, skipString, trailingCheckOpen, unescapedQuo
 
 export const CHECK_TIMEOUT_MS = 900_000;
 
+/** One job's total budget (60 min): past it, unstarted signals are inconclusive and the job ends unsettled. */
+export const CHECK_JOB_TIMEOUT_MS = 3_600_000;
+/** A signal the job budget cut off before it started: not a violation, never reused. */
+export const JOB_TIMEOUT_DETAIL = `작업 제한 ${CHECK_JOB_TIMEOUT_MS / 1000}초 안에 끝나지 않았습니다(확인 불가)`;
+
 export type Signal =
 	| { kind: "command"; argv: string[]; stdout?: RegExp }
 	| { kind: "file"; path: string; sha256?: string; json?: { path: (string | number)[]; value: unknown } };
