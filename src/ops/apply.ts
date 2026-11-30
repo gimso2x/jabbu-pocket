@@ -604,9 +604,7 @@ function plainReportText(input: {
 				? "gates 이상 없음"
 				: `gates 열림 ${gates.open}/${gates.total} (${gates.opened.join(", ")})`;
 		first = `✅ 재시작 ${input.status === "ok" ? "완료" : "이미 반영됨"} · ${head} · ${health}`;
-	} else {
-		first = `⚠️ 재시작 ${input.status} · ${head}${failed.length > 0 ? ` · ${failed.join("; ")}` : ""}`;
-	}
+	} else first = `⚠️ 재시작 ${input.status} · ${head}${failed.length > 0 ? ` · ${failed.join("; ")}` : ""}`;
 	return redact(`${first}${input.reverted}\n영수증 ${input.receiptPath}`);
 }
 
@@ -830,7 +828,8 @@ async function applyUnderLock(
 	let checkout = "";
 	const preflightNotes: string[] = [];
 	await step("preflight", async () => {
-		const exists = existsSync(join(repoDir, "src", "main.ts"));
+		const mainTs = join(repoDir, "src", "main.ts");
+		const exists = existsSync(mainTs);
 		if (!exists) skipReasons.push(`src/main.ts not found in ${repoDir}`);
 		else {
 			const check = await checkCheckout(git, options);
@@ -850,7 +849,9 @@ async function applyUnderLock(
 			if (active.code !== 0) {
 				const why = (await noUserSessionHint(deps.run, systemctlOptions)) ?? "daemon not active";
 				skipReasons.push(`systemctl --user is-active ${unit} rc=${active.code} (${why})`);
-			} else if (!shown.stdout.includes(`${join(repoDir, "src", "main.ts")} daemon `)) {
+			} else if (shown.stdout.includes("ExecStart=") && !shown.stdout.includes(`${mainTs} daemon `)) {
+				// Skip only on positive evidence: a shown ExecStart running another checkout; no ExecStart
+				// (failed/stubbed show) is no evidence, so it must not SKIP. Raw check, not a line parse, as a path may hold a newline (r34 F3 repair).
 				skipReasons.push(`unit ${unit} does not run this checkout (${repoDir})`);
 			}
 			// The last verified commit is the revert target; without one, the reflog's previous position.
@@ -931,14 +932,13 @@ async function applyUnderLock(
 	// After waiting, the apply waited for may already have put this HEAD in place (here and on the peers): its receipt
 	// decides. Anything short of a finished ok/already_applied receipt on this HEAD runs the full apply below.
 	if (waitedFor !== undefined) {
-		const prior = waitedFor;
 		let covered = false;
 		await step("prior_apply", () => {
-			const gap = priorReceiptGap(receiptPathFor(homeDir, prior), receipt.head);
+			const gap = priorReceiptGap(receiptPathFor(homeDir, waitedFor), receipt.head);
 			covered = gap === undefined;
 			return {
 				ok: true,
-				detail: covered ? `applied by apply-${prior}` : `apply-${prior} not reused (${gap}): full apply`,
+				detail: covered ? `applied by apply-${waitedFor}` : `apply-${waitedFor} not reused (${gap}): full apply`,
 			};
 		});
 		if (covered) return finish("already_applied", 0);

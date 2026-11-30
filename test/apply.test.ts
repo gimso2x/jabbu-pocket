@@ -133,7 +133,7 @@ interface World {
 	/** `systemctl --user list-units` output and the `show -p Id …` blocks of those units (default: none). */
 	listUnits: string;
 	unitsShow: string;
-	/** `systemctl show -p ExecStart --value` answer for the unit (default: this checkout's daemon argv). */
+	/** `systemctl show -p ExecStart` answer for the unit (default: this checkout's daemon argv). */
 	execStart: string | undefined;
 	/** `systemctl restart` of a dashboard unit. */
 	dashboardRestartRc: number;
@@ -895,11 +895,18 @@ describe("runApply rollback and drain safety", () => {
 
 	test("a jabbu unit running another checkout SKIPs before any change (r34 F3)", async () => {
 		const world = makeWorld();
-		world.execStart = `{ path=/usr/bin/bun ; argv[]=/usr/bin/bun --no-env-file ${join(root, "other-checkout", "src", "main.ts")} daemon ; }\n`;
+		world.execStart = `ExecStart={ path=/usr/bin/bun ; argv[]=/usr/bin/bun --no-env-file ${join(root, "other-checkout", "src", "main.ts")} daemon ; }\n`;
 		const { exitCode, receipt } = await runApply(base, makeDeps(world));
 		expect(exitCode).toBe(3);
 		expect(receipt.steps[0]?.detail).toContain("does not run this checkout");
 		expect(world.backups).toBe(0);
+	});
+
+	test("a show with no ExecStart is no evidence of another checkout: the apply proceeds (r34 F3 repair)", async () => {
+		const world = makeWorld();
+		world.execStart = "";
+		const { exitCode } = await runApply(base, makeDeps(world));
+		expect(exitCode).toBe(0);
 	});
 
 	test("with no systemd user session the SKIP says to restart the daemon by hand", async () => {
