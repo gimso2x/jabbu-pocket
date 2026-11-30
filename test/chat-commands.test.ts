@@ -298,6 +298,23 @@ describe("② compact and resume", () => {
 		expect(store.getOrigin(ORIGIN)?.sessionFile).toBeNull();
 	});
 
+	test("a resume omp refuses fails the command but leaves no pin, and the next turn works", async () => {
+		writeSession("e1", "11111111-aaaa", "옛날 작업", 1_700_000_000);
+		writeSession("e2", "22222222-bbbb", "최근 작업", 1_800_000_000);
+		await send("/resume-jabbu");
+		const epochBefore = store.getOrigin(ORIGIN)?.epoch ?? 0;
+		driverOptions = { switchError: new OmpDriverError("rpc_error", "Could not restore model: fake/dead") };
+		expect(await send("/resume-jabbu 1111")).toContain("[turn failed]");
+		const origin = store.getOrigin(ORIGIN);
+		expect(origin?.sessionFile).toBeNull();
+		expect(origin?.epoch).toBe(epochBefore + 2);
+		driverOptions = {};
+		await router.route(msg("이어서 해줘"));
+		const session = sessionStore.sessions.get(sessionDirFor(sessionsRoot, ORIGIN, 1));
+		expect(session?.entries.some((e) => JSON.stringify(e.message ?? "").includes("이어서 해줘"))).toBe(true);
+		expect(session?.entries.some((e) => JSON.stringify(e.message ?? "").includes("ECHO"))).toBe(true);
+	});
+
 	test("pickSession: index, unique id prefix of 4+ chars", () => {
 		const sessions = [
 			{ file: "a", id: "abcd1", epochDir: "e1", modifiedAt: 2, preview: "" },

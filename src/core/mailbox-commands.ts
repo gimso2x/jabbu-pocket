@@ -193,7 +193,14 @@ export async function resumeCommand(host: MailboxHost, arg: string, threadRef: s
 	store.newEpoch(originKey, dirname(picked.file), undefined, picked.file);
 	host.resetCache();
 	log.info("session_resumed", { origin: originKey, session: picked.id });
-	await host.ensureDriver(threadRef);
+	try {
+		await host.ensureDriver(threadRef);
+	} catch (error) {
+		// The pin was committed before the session proved openable: clear it (at the cost of one more epoch bump),
+		// or every later turn fails the same way at openOriginSession until the owner runs /new.
+		store.newEpoch(originKey, dirname(picked.file), undefined);
+		throw error;
+	}
 	return `▶️ 세션 ${picked.id.slice(0, 8)}을(를) 이어갑니다. ${picked.preview}`;
 }
 

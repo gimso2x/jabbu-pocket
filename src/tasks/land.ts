@@ -84,7 +84,9 @@ export interface TaskLandDeps {
 }
 
 /** A reason for the card: masked whole first (a key spans lines, a cut token escapes its shape), one line, capped. */
-export const clip = (text: string): string => redact(text).replace(/\s+/g, " ").trim().slice(0, REASON_MAX);
+const CUT_HIGH_HALF = /[\uD800-\uDBFF]$/;
+export const clip = (text: string): string =>
+	redact(text).replace(/\s+/g, " ").trim().slice(0, REASON_MAX).replace(CUT_HIGH_HALF, "");
 const handoff = (reason: string, rebase?: TaskLandRebase): TaskLandResult => {
 	const base = { state: "handoff" as const, reason: clip(reason) };
 	return rebase === undefined ? base : { ...base, rebase };

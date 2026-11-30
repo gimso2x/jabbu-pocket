@@ -3,6 +3,7 @@ import type { DaemonContext } from "./daemon-context";
 import type { DaemonTaskLanding } from "./daemon-task-land";
 import { webIpc } from "./daemon-task-web";
 import type { InjectRequest, InjectResult } from "./daemon-types";
+import { packageVersion } from "./package-version";
 import type { ReloadResult } from "./reload";
 import type { DrainCounts, StatusReport } from "./status";
 
@@ -129,5 +130,5 @@ export async function handleIpc(
 		}
 		return { ok: true, ...(await ctx.taskSweeper.check(row)) };
 	}
-	return { ok: false, error: `unknown op` };
+	return { ok: false, error: "unknown op", version: packageVersion() };
 }

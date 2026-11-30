@@ -399,6 +399,10 @@ export class MonitorScheduler {
 	 * a verbatim event settles here and frees the next, so the pass repeats; one failure does not hold back the rest.
 	 */
 	#dispatchReady(): number {
+		// Stopping: a tick may still claim (the event stays admitted for the next boot), but nothing is marked
+		// dispatched or routed once the shutdown has begun — otherwise `idle()` would be defeated by a dispatch
+		// whose turn never runs, and the owner would see a `monitor_dispatch` for a fire that never ran.
+		if (this.#stopping) return 0;
 		let dispatched = 0;
 		for (;;) {
 			const pass = this.#dispatchPass();

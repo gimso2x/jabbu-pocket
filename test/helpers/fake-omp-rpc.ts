@@ -1,5 +1,6 @@
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { FAKE_COMMANDS } from "../../src/omp/fake-driver";
 import type { RpcChild, RpcSpawnOptions } from "../../src/omp/rpc-client";
 import { MAX_RPC_FRAME_BYTES, MAX_RPC_REASSEMBLED_BYTES } from "../../src/omp/rpc-client";
 
@@ -34,12 +35,22 @@ const DEFAULT_DATA: Record<string, (command: Command) => unknown> = {
 		isSettled: true,
 		queuedMessageCount: 0,
 		messageCount: 0,
+		model: { provider: "fake", id: "alpha" },
+		thinkingLevel: "medium",
 	}),
 	get_entries: () => ({ entries: [], leafId: null }),
 	open_session: () => ({ cancelled: false, resumed: false, sessionId: "fake-session" }),
 	new_session: () => ({ cancelled: false }),
 	switch_session: () => ({ cancelled: false }),
 	abort_and_restore_queue: () => ({ steering: [], followUp: [] }),
+	get_available_models: () => ({
+		models: [
+			{ provider: "fake", id: "alpha" },
+			{ provider: "fake", id: "beta" },
+		],
+	}),
+	get_available_thinking_levels: () => ({ levels: ["off", "low", "medium", "high"] }),
+	get_available_commands: () => ({ commands: [...FAKE_COMMANDS] }),
 };
 
 /**

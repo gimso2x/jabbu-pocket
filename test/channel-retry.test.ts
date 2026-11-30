@@ -32,7 +32,8 @@ describe("RetryAfterGate", () => {
 		expect(parks).toEqual([["chat.postMessage", 2_000]]);
 		clock.advance(2_000);
 		expect(gate.isBlocked("chat.postMessage")).toBe(false);
-		expect(gate.untilOf("chat.postMessage")).toBe(START + 2_000);
+		// The expired entry is pruned on read, so it no longer reports an end time.
+		expect(gate.untilOf("chat.postMessage")).toBeUndefined();
 	});
 
 	test("a later park never shortens a block still running, and replaces one that ended", () => {
@@ -159,5 +160,33 @@ describe("RetryAfterGate", () => {
 		expect(thrown).toBe(failure);
 		expect(gate.isBlocked("typing")).toBe(false);
 		expect(parks).toEqual([]);
+	});
+
+	test("a new park sweeps expired entries of other keys and keeps live ones", () => {
+		const clock = clockAt();
+		const { gate } = gateWith(clock);
+		gate.park("post:111", 1_000);
+		gate.park("post:222", 100_000);
+		clock.advance(2_000);
+		gate.park("post:333", 1_000);
+		expect(gate.untilOf("post:111")).toBeUndefined();
+		expect(gate.untilOf("post:222")).toBe(START + 100_000);
+		expect(gate.untilOf("post:333")).toBe(START + 3_000);
+	});
+
+	test("call prunes an expired entry and runs the request", async () => {
+		const clock = clockAt();
+		const { gate } = gateWith(clock);
+		gate.park("post", 1_000);
+		clock.advance(2_000);
+		expect(
+			await gate.call(
+				"post",
+				async () => "sent",
+				() => new Error("blocked"),
+				() => undefined,
+			),
+		).toBe("sent");
+		expect(gate.untilOf("post")).toBeUndefined();
 	});
 });

@@ -1,5 +1,5 @@
 import { isAbsolute } from "node:path";
-import { asRecord, invalid } from "./config-validate";
+import { asRecord, CONTROL_CHARS, invalid } from "./config-validate";
 
 const DASHBOARD_KEYS = new Set([
 	"port",
@@ -20,7 +20,7 @@ export function validateDashboardExtras(configPath: string, record: Record<strin
 		if (
 			!Array.isArray(ops.command) ||
 			ops.command.length === 0 ||
-			!ops.command.every((part) => typeof part === "string" && part !== "")
+			!ops.command.every((part) => typeof part === "string" && part !== "" && !CONTROL_CHARS.test(part))
 		) {
 			invalid(configPath, "dashboard.opsStatus.command");
 		}

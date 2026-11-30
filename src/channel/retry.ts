@@ -16,7 +16,9 @@ export class RetryAfterGate {
 
 	isBlocked(key: string): boolean {
 		const until = this.#until.get(key);
-		return until !== undefined && this.clock.now() < until;
+		const now = this.clock.now();
+		if (until !== undefined && now >= until) this.#until.delete(key);
+		return until !== undefined && now < until;
 	}
 
 	/** When the current block on `key` ends; undefined when it was never blocked. */
@@ -27,9 +29,11 @@ export class RetryAfterGate {
 	/** Parks `key` for `retryAfterMs` (logged via the adapter). A running block is never shortened: in-flight 429s arrive in any order. */
 	park(key: string, retryAfterMs: number): void {
 		const now = this.clock.now();
+		for (const [parked, until] of this.#until) {
+			if (now >= until) this.#until.delete(parked);
+		}
 		const running = this.#until.get(key);
-		if (running === undefined || running <= now || now + retryAfterMs > running)
-			this.#until.set(key, now + retryAfterMs);
+		if (running === undefined || now + retryAfterMs > running) this.#until.set(key, now + retryAfterMs);
 		this.#park(key, retryAfterMs);
 	}
 
@@ -44,9 +48,7 @@ export class RetryAfterGate {
 		blocked: (remainingMs: number) => Error,
 		rateLimited: (err: unknown) => number | undefined,
 	): Promise<T> {
-		const until = this.#until.get(key);
-		const now = this.clock.now();
-		if (until !== undefined && now < until) throw blocked(until - now);
+		if (this.isBlocked(key)) throw blocked((this.untilOf(key) ?? this.clock.now()) - this.clock.now());
 		try {
 			return await fn();
 		} catch (err) {
