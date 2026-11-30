@@ -4,6 +4,7 @@ import { basename, join } from "node:path";
 import { createPendingBundle, type PendingBundle, TAR_CREATE_TIMEOUT_MS, TAR_LIST_TIMEOUT_MS } from "./backup-bundle";
 import { BackupError } from "./backup-error";
 import { fsyncFile, fsyncPath, placeFile, sha256File } from "./backup-files";
+import { reapStaleBackupTmps } from "./backup-reap";
 import { readStampFields, writeAtomic0600 } from "./stamp";
 
 export { BUNDLE_SOURCES } from "./backup-bundle";
@@ -101,6 +102,8 @@ export function runBackup(options: BackupOptions): BackupResult {
 	if (!backupsStat?.isDirectory() && lstatSync(backupsDir, { throwIfNoEntry: false }) !== undefined)
 		throw new BackupError("backups_not_a_directory", backupsDir);
 	mkdirSync(backupsDir, { recursive: true, mode: 0o700 });
+	// Orphans from a killed run are reaped before this run mints its own tmp (r34 F7).
+	reapStaleBackupTmps(backupsDir);
 
 	const now = options.now ?? new Date();
 	const stamp = backupStamp(now);
@@ -159,10 +162,7 @@ export function runBackup(options: BackupOptions): BackupResult {
 		}
 		fsyncPath(backupsDir);
 	} catch (error) {
-		rmSync(tmp, { force: true });
-		rmSync(`${tmp}-wal`, { force: true });
-		rmSync(`${tmp}-shm`, { force: true });
-		rmSync(`${tmp}-journal`, { force: true });
+		for (const suffix of ["", "-wal", "-shm", "-journal"]) rmSync(`${tmp}${suffix}`, { force: true });
 		if (bundle !== undefined) rmSync(bundle.tmp, { force: true });
 		// A placed target without its bundle or stamp is a newest-mtime file that would fake a good backup, so
 		// this run's own placed files go too — but never a target another run placed.
