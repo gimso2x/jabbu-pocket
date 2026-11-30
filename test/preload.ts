@@ -213,9 +213,11 @@ export function installNetworkGuard(
 	};
 }
 
-// Stage 1 records only: the count from a full suite run decides when `block` becomes the
-// default. `JABBU_TEST_NET_GUARD=block` opts in today.
-const guardMode: GuardMode = process.env.JABBU_TEST_NET_GUARD === "block" ? "block" : "record";
+// `block` is the default: the per-process record list can only ever cover its own worker (CI runs
+// `bun test --parallel=3`), so an emptiness assertion in one file cannot speak for the other workers —
+// but a refusal throws in whichever worker makes the attempt, so the suite itself is the coverage.
+// `JABBU_TEST_NET_GUARD=record` opts back into record-only for debugging.
+const guardMode: GuardMode = process.env.JABBU_TEST_NET_GUARD === "record" ? "record" : "block";
 const guardFile = join(scratchDir, "network-attempts.jsonl");
 installNetworkGuard(globalThis, guardMode, (attempt) => {
 	networkAttempts.push(attempt);

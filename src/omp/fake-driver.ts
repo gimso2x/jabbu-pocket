@@ -14,18 +14,16 @@ import {
 	type TodoPhase,
 } from "./driver";
 
-const FAKE_COMMANDS: readonly OmpCommand[] = "super super-graph super-plan super-loop super-run super-research"
+export const FAKE_COMMANDS: readonly OmpCommand[] = "super super-graph super-plan super-loop super-run super-research"
 	.split(" ")
 	.map((name) => ({ name, source: "extension", description: `Run the ${name} workflow` }));
 
 /** Conversation storage shared between fake drivers, so stop/start + openSession resumes like a real sessionDir. */
 export class FakeSessionStore {
 	readonly sessions = new Map<string, { sessionId: string; entries: OmpEntry[]; nextId: number }>();
-	/**
-	 * Prompt op-ref counter shared by every driver on this store. Real omp op refs (`<child>:req_<n>`) never
+	/** Prompt op-ref counter shared by every driver on this store. Real omp op refs (`<child>:req_<n>`) never
 	 * repeat across children, so a session change that starts a new child (per-epoch monitor fires, `/new`,
-	 * resume) keeps op refs — and the (origin, op_ref) keys built on them — collision-free here too.
-	 */
+	 * resume) keeps op refs — and the (origin, op_ref) keys built on them — collision-free here too. */
 	#prompts = 0;
 
 	nextOpRefNumber = (): number => ++this.#prompts;
@@ -56,6 +54,8 @@ export interface FakeOmpDriverOptions {
 	setTodosError?: OmpDriverError; // make `setTodos()` fail (broken pipe, missing op)
 	/** Models `availableModels` reports and `setModel` accepts; the first is active at start. */
 	models?: readonly string[];
+	/** Thinking levels `thinkingLevels` reports and `setThinking` accepts; absent = off/low/medium/high. */
+	thinkingLevels?: readonly string[];
 	/** Commands `availableCommands` reports; absent = the six SUPER workflows an omp with omp-superkit offers. */
 	commands?: readonly OmpCommand[];
 	/** Active model at start, overriding `models[0]` — may be absent from `models`, like a session restored with a model the provider removed. */
@@ -72,16 +72,12 @@ export interface FakeOmpDriverOptions {
 	events?: readonly OmpEvent[];
 	/** Reported as `tool_execution_start` events right after each turn starts (omp payload shape). */
 	toolCalls?: readonly { name: string; args?: unknown }[];
-	/**
-	 * Messages a completed turn appends instead of the single `respond` reply, e.g. stop answer -> developer todo
-	 * reminder -> toolUse -> toolResult -> stop answer. `onFinal.text` is the last assistant text, like real omp.
-	 */
+	/** Messages a completed turn appends instead of the single `respond` reply, e.g. stop answer -> developer todo
+	 * reminder -> toolUse -> toolResult -> stop answer. `onFinal.text` is the last assistant text, like real omp. */
 	script?: (prompt: string, steers: readonly string[]) => readonly FakeTurnMessage[];
-	/**
-	 * Like real omp, emit `{ type: "message_end", message }` for every `script` message while the turn runs: the
+	/** Like real omp, emit `{ type: "message_end", message }` for every `script` message while the turn runs: the
 	 * messages are appended and emitted right after the turn's start events, before a held turn waits for `release()`
-	 * (the script then sees no steers). `untilScripted()` resolves once they all went out.
-	 */
+	 * (the script then sees no steers). `untilScripted()` resolves once they all went out. */
 	messageEvents?: boolean;
 	/** `usage` of each completed turn's final, like the agy driver reports it; absent = none (omp). */
 	turnUsage?: (prompt: string) => OmpTurnUsage | undefined;
@@ -110,12 +106,10 @@ interface ActiveTurn {
 	scripted: PromiseWithResolvers<void>;
 }
 
-/**
- * Test double mirroring the real driver's observable semantics: entry ids and
+/** Test double mirroring the real driver's observable semantics: entry ids and
  * `leafId`, `entriesSince` strictness (unknown cursor rejects with
  * `unknown_since`, never "everything"), `onFinal` strictly after `prompt`
- * resolves, one turn at a time, and process exit via `crash()`.
- */
+ * resolves, one turn at a time, and process exit via `crash()`. */
 export class FakeOmpDriver implements OmpSessionDriver {
 	readonly #options: FakeOmpDriverOptions;
 	readonly #store: FakeSessionStore;
@@ -340,7 +334,7 @@ export class FakeOmpDriver implements OmpSessionDriver {
 
 	async thinkingLevels(): Promise<string[]> {
 		this.#require();
-		return [...FAKE_THINKING_LEVELS];
+		return [...(this.#options.thinkingLevels ?? FAKE_THINKING_LEVELS)];
 	}
 
 	async availableCommands(): Promise<OmpCommand[]> {
@@ -350,6 +344,8 @@ export class FakeOmpDriver implements OmpSessionDriver {
 
 	async setThinking(level: string): Promise<void> {
 		this.#require();
+		if (!(this.#options.thinkingLevels ?? FAKE_THINKING_LEVELS).includes(level))
+			throw new OmpDriverError("rpc_error", `Thinking level "${level}" is not offered`);
 		this.calls.push(`setThinking:${level}`);
 		this.#thinking = level;
 		this.#append({ type: "thinking_level_change" });

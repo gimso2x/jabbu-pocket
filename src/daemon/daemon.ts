@@ -59,6 +59,7 @@ import type { TaskRow } from "../tasks/ledger";
 import { TASK_SWEEP_MS, type TaskSweeper } from "../tasks/sweeper";
 import { notifyWebOwnerTurn } from "../web/notify";
 import { turnNoteRepos, WikiNotes } from "../wiki/notes";
+import { type AdapterLoss, lossOfAdapter, toDetachedAdapters } from "./adapter-loss";
 import { type BootBackupHandle, startBootBackup } from "./boot-backup";
 import { readBotUsageSummary } from "./bot-driver";
 import { DIALOG_AMBIGUOUS_NOTICE, MEDIA_SWEEP_INTERVAL_MS, STOP_DRAIN_MS, WIKI_FLUSH_MS } from "./daemon-constants";
@@ -67,13 +68,12 @@ import {
 	autoLandPolicy,
 	type DaemonContext,
 	dispatchPending,
-	ownerTarget,
 	postThreadNotices,
 } from "./daemon-context";
 import { answerDialogsFor, cwdFor, floorsSurfaceFor, hostToolsFor, peerTouched } from "./daemon-host-tools";
 import { handleIpc } from "./daemon-ipc";
 import { DaemonOpsPanel } from "./daemon-ops-panel";
-import { escalateTurnFailures, notifyProviderLimit } from "./daemon-owner-post";
+import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
 import { DaemonQuotaGate } from "./daemon-quota";
 import { DaemonSkillReview } from "./daemon-review";
@@ -91,8 +91,9 @@ import { DEFAULT_SWEEP_MS, EVENT_LOOP_WARN_MS, SweepHeartbeatWriter } from "./he
 import { type IpcServer, startIpcServer } from "./ipc";
 import { pidAlive } from "./lock";
 import { logHealth } from "./log-health";
-import { formatSessionMismatchNotice, formatStallNotice } from "./notices";
+import { formatSessionMismatchNotice } from "./notices";
 import { NamespacedDriver } from "./opref";
+import { packageVersion } from "./package-version";
 import { type RestartCutEntry, recoverDispatched, writeRestartCut } from "./recovery";
 import { planReload, type ReloadResult } from "./reload";
 import { NOTIFY_OP_PREFIX, RestartLauncher } from "./restart";
@@ -109,6 +110,8 @@ import { buildStatus, type DrainCounts, frozenField, openGateSummary, type Statu
 import { renderContextLine, renderStatusText } from "./status-render";
 
 /** Wires store, origin router, channel adapters, unix socket and timers; owns recovery on start and graceful stop. */
+type AdapterDropEvent = "adapter_start_failed" | "adapter_detached";
+
 export class Daemon {
 	readonly #options: DaemonOptions;
 	readonly #clock: MailboxClock;
@@ -122,6 +125,7 @@ export class Daemon {
 	#router: OriginRouter | undefined;
 	#monitors: MonitorScheduler | undefined;
 	readonly #adapters = new Map<ChatPlatform, ChannelAdapter>(); // one adapter per bound platform, built at start
+	readonly #detachedAdapters = new Map<string, AdapterLoss>(); // tombstones of dropped adapters, kept for status/heartbeat/doctor
 	#ipc: IpcServer | undefined;
 	#timer: NodeJS.Timeout | undefined;
 	#lastMediaSweep = 0;
@@ -137,11 +141,13 @@ export class Daemon {
 	#checkRunner: TaskCheckRunner | undefined; // the `[check: …]` queues: the sweep asks them for checks instead of running them
 	#remoteCheckRunner: TaskCheckRunner | undefined;
 	#herdrHealth: HerdrHealthProbe | undefined; // local `herdr status server` check on the sweep cadence (herdr on only); feeds `herdr_unreachable`
-	/** Background lane tick / mailbox idle sweep in flight: the sweep never awaits them, and never overlaps them. */
-	readonly #bgSweeps = new Set<"lane" | "idle">();
+	/** Background lane tick / mailbox idle sweep in flight: the shutdown awaits them, and the sweep never overlaps them. */
+	readonly #bgSweeps = new Map<"lane" | "idle", Promise<unknown>>();
 	/** The peer silence sweep runs only once the startup Discord recovery pass has fed in the posts missed meanwhile. */
 	#peerSilenceArmed = false;
 	#pumping: Promise<void> = Promise.resolve();
+	/** The sweep chain in flight: the shutdown waits for it, so a sweep cannot start work after the idle-waits resolve. */
+	#sweeping: Promise<void> = Promise.resolve();
 	#stopped = false;
 	#stopPromise: Promise<void> | undefined; // the in-flight shutdown; a re-entering stop() awaits it instead of returning
 	#heartbeat: SweepHeartbeatWriter | undefined;
@@ -402,9 +408,8 @@ export class Daemon {
 				log.info("inbound_discarded", { reason: "platform_removed", id: row.platformMessageId, origin: row.originKey });
 			}
 		}
-		for (const row of store.closeRemovedPlatformDeliveries(REMOVED_PLATFORM_PREFIXES)) {
+		for (const row of store.closeRemovedPlatformDeliveries(REMOVED_PLATFORM_PREFIXES))
 			log.info("delivery_discarded", { reason: "platform_removed", id: row.deliveryId, origin: row.originKey });
-		}
 
 		// Rule (2): settle dispatched rows of the dead process before any new child is started.
 		const recovered = await recoverDispatched({
@@ -530,10 +535,7 @@ export class Daemon {
 				this.#approval.dropInput(info.originKey, "turn_ended");
 				noteAgyTaskLimit(this.#ctx, info); // a headless agy 429: blocked + one card, in the background
 			},
-			onStallEscalate: (info) => {
-				const owner = ownerTarget(this.#ctx, "stall");
-				void owner?.adapter.postNotice(owner.channel, formatStallNotice(info));
-			},
+			onStallEscalate: (info) => notifyStall(this.#ctx, info),
 			dialogs: {
 				open: (originKey) => this.#approval.openDialogs(originKey),
 				answer: (originKey, text) => this.#approval.answerDialog(originKey, text),
@@ -726,7 +728,10 @@ export class Daemon {
 			dispatchPending(this.#ctx, originKey);
 		// A [TASK] closed `done` while the daemon was down gets its note now.
 		await wikiNotes.backfillTasks();
-		this.#timer = setInterval(() => void this.sweep(), this.#options.sweepMs ?? DEFAULT_SWEEP_MS);
+		this.#timer = setInterval(() => {
+			// Chained, so the shutdown wait sees every sweep: an overlapping tick waits behind the running one.
+			this.#sweeping = this.#sweeping.then(() => this.sweep());
+		}, this.#options.sweepMs ?? DEFAULT_SWEEP_MS);
 		this.#nudgePump();
 		// Proof of life from the very first moment: a fresh stamp means the sweep_stalled gate starts closed.
 		this.#beat();
@@ -744,12 +749,9 @@ export class Daemon {
 	}
 
 	/** Stops one detached/failed platform adapter while keeping the remaining platforms and daemon services up. */
-	async #dropAdapter(
-		adapter: ChannelAdapter,
-		event: "adapter_start_failed" | "adapter_detached",
-		error: unknown,
-	): Promise<void> {
+	async #dropAdapter(adapter: ChannelAdapter, event: AdapterDropEvent, error: unknown): Promise<void> {
 		this.#log.error(event, { platform: adapter.platform, ...errorFields(error) });
+		this.#detachedAdapters.set(adapter.platform, lossOfAdapter(error, this.#clock.now()));
 		if (this.#adapters.get(adapter.platform) === adapter) this.#adapters.delete(adapter.platform);
 		await adapter
 			.stop()
@@ -781,6 +783,8 @@ export class Daemon {
 
 	/** One sweep of the interval chain; never rejects so a failed step only skips the beat and logs `sweep_failed`. */
 	async sweep(): Promise<void> {
+		// A stop already landed: no step runs, so the shutdown's idle-waits are not defeated by work starting after them.
+		if (this.#stopped) return;
 		// The step a failure is attributed to: the outer catch cannot tell pump from the media sweep from the beat.
 		let step = "pump";
 		const run = async (name: string, work: () => void) => {
@@ -830,10 +834,10 @@ export class Daemon {
 	/** Run lane tick / idle sweep in the background without awaiting or overlapping them. */
 	#runBgSweep(kind: "lane" | "idle", work: () => Promise<unknown>, errEvent: string): void {
 		if (this.#bgSweeps.has(kind) || this.#stopped) return;
-		this.#bgSweeps.add(kind);
-		void work()
+		const run = work()
 			.catch((error: unknown) => this.#log.error(errEvent, { ...errorFields(error) }))
 			.finally(() => this.#bgSweeps.delete(kind));
+		this.#bgSweeps.set(kind, run);
 	}
 
 	#startLaneTick(): void {
@@ -852,6 +856,7 @@ export class Daemon {
 		try {
 			const loopMs = this.#heartbeat.beat(this.#clock.now(), {
 				discord: this.#adapters.get("discord")?.connectionState(),
+				detachedSince: this.#detachedAdapters.get("discord")?.at,
 				draining: this.#router?.draining === true,
 			});
 			if (loopMs > EVENT_LOOP_WARN_MS) this.#log.warn("event_loop_blocked", { loop_ms: loopMs });
@@ -981,11 +986,8 @@ export class Daemon {
 		this.#router.draining = on;
 		this.#drainDeferNoticed.clear();
 		this.#log.info(on ? "drain_started" : "drain_cancelled", { ...this.drainCounts() });
-		if (on) {
-			this.#announceDrain();
-			return;
-		}
-		this.#announceMarker("cancelled");
+		if (on) this.#announceDrain();
+		else this.#announceMarker("cancelled");
 		for (const originKey of new Set(this.store.listInbound({ state: "pending" }).map((row) => row.originKey)))
 			dispatchPending(this.#ctx, originKey);
 	}
@@ -1027,10 +1029,8 @@ export class Daemon {
 		return { ok: true, opRefs: opRefs.length, approvals: cancelled };
 	}
 
-	/**
-	 * `jabbu-pocket reload` / SIGHUP: re-reads config.json and applies the live fields (see `LIVE_FIELDS`); restart-bound
-	 * fields are reported, not applied. An unreadable or invalid file keeps the running config untouched.
-	 */
+	/** `jabbu-pocket reload` / SIGHUP: re-reads config.json and applies the live fields (see `LIVE_FIELDS`); restart-bound
+	 * fields are reported, not applied. An unreadable or invalid file keeps the running config untouched. */
 	reloadConfig(trigger: "ipc" | "sighup"): ReloadResult {
 		const current = this.#options.config;
 		let fresh: JabbuConfig;
@@ -1096,10 +1096,8 @@ export class Daemon {
 		postThreadNotices(this.#ctx, threads, RESTART_NOTICE_TEXT.draining);
 	}
 
-	/**
-	 * Consumes the drain marker: "back" at the next start (a marker older than {@link RESTART_NOTICE_STALE_MS} is an
-	 * unrelated leftover and is dropped silently), "cancelled" when the drain ends without a restart.
-	 */
+	/** Consumes the drain marker: "back" at the next start (a marker older than {@link RESTART_NOTICE_STALE_MS} is an
+	 * unrelated leftover and is dropped silently), "cancelled" when the drain ends without a restart. */
 	#announceMarker(kind: "back" | "cancelled"): void {
 		const { config } = this.#options;
 		const marker = takeRestartMarker(config.homeDir, (reason) =>
@@ -1147,6 +1145,7 @@ export class Daemon {
 				this.#options.hostLoad,
 				this.#options.statfs,
 			),
+			packageVersion(),
 		);
 		const withFreeze = {
 			...report,
@@ -1156,14 +1155,13 @@ export class Daemon {
 		withFreeze.hostSessions = hostSessionsInfo(gateOptionsFromConfig(this.#options.config).hostSessionCeiling);
 		const agyAccounts = this.#options.agyStatus?.();
 		if (agyAccounts !== undefined) withFreeze.agyAccounts = agyAccounts;
+		if (this.#detachedAdapters.size > 0) withFreeze.detachedAdapters = toDetachedAdapters(this.#detachedAdapters);
 		return router?.draining ? { ...withFreeze, drain: this.drainCounts() } : withFreeze;
 	}
 
-	/**
-	 * `jabbu-pocket inject`: the bot posts a `🧪 inject <nonce>` root message in the conversation and feeds the owner
+	/** `jabbu-pocket inject`: the bot posts a `🧪 inject <nonce>` root message in the conversation and feeds the owner
 	 * message through that platform adapter's own path (same normalizeInbound, same fencing of `quoted`), threaded under
-	 * that root (with `thread`: a reply in that existing thread, and the owner message a reply of it).
-	 */
+	 * that root (with `thread`: a reply in that existing thread, and the owner message a reply of it). */
 	async inject(request: InjectRequest): Promise<InjectResult> {
 		if (this.#adapters.size === 0) throw new Error("daemon not started");
 		if (request.asOwner !== true) throw new Error("inject requires --as-owner");
@@ -1275,6 +1273,8 @@ export class Daemon {
 		await this.#ipc?.stop();
 		for (const adapter of this.#adapters.values()) await adapter.stop();
 		await this.#pumping;
+		await this.#boundedIdle(this.#sweeping, "stop_sweep_timeout");
+		await this.#boundedIdle(Promise.allSettled(this.#bgSweeps.values()), "stop_sweep_timeout");
 		await this.#monitors?.idle();
 		await this.#drainRunningTurns();
 		await this.#reviewIdleBounded();
@@ -1285,18 +1285,18 @@ export class Daemon {
 		this.#log.info("daemon_stop", { boot: this.#options.bootId });
 	}
 
-	/**
-	 * The bounded wait for a running skill review: the fence in `stop()` starts nothing new, so this only waits out
-	 * a review already in flight (still orphaned past the bound); a candidate pass waits on a click, its writes done.
-	 */
+	/** The bounded wait for a running skill review: the fence in `stop()` starts nothing new, so this only waits out
+	 * a review already in flight (still orphaned past the bound); a candidate pass waits on a click, its writes done. */
 	async #reviewIdleBounded(): Promise<void> {
+		await this.#boundedIdle(this.#review.idle(), "stop_review_timeout");
+	}
+
+	/** Runs `work` under the stop-drain bound; a bound expiry warns `event` instead of hanging the stop. */
+	async #boundedIdle(work: Promise<unknown>, event: string): Promise<void> {
 		const boundMs = this.#options.stopDrainMs ?? STOP_DRAIN_MS;
-		if (boundMs <= 0) return;
-		const late = Promise.withResolvers<boolean>();
-		const timer = setTimeout(() => late.resolve(false), boundMs);
-		const done = await Promise.race([this.#review.idle().then(() => true), late.promise]);
-		clearTimeout(timer);
-		if (!done) this.#log.warn("stop_review_timeout", { boundMs });
+		// A 0 bound waits for nothing (the review/drain pattern); otherwise the race warns instead of hanging the stop.
+		const done = boundMs <= 0 || (await Promise.race([work.then(() => true), Bun.sleep(boundMs).then(() => false)]));
+		if (!done) this.#log.warn(event, { boundMs });
 	}
 
 	/** The bounded wait between intake stop and child stop; a no-op when nothing runs or the bound is 0. */

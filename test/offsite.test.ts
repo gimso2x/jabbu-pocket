@@ -8,6 +8,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -182,6 +183,45 @@ describe("runOffsite", () => {
 		});
 		expect(again.files.map((f) => f.status)).toEqual(["present", "present"]);
 		expect(fake.calls.some((cmd) => cmd[0] === "scp")).toBe(false);
+	});
+
+	test("a no-op rerun keeps the offsite stamp at the content's age, not the run date (r31 F5)", async () => {
+		seedLocal();
+		const fake = fakeRemote();
+		await runOffsite({
+			homeDir: home,
+			target: { ssh: "box", remoteDir: remote },
+			run: fake.run,
+			env: {},
+			now: new Date("2026-11-05T00:00:00.000Z"),
+		});
+		// The local stamp dates the content 2026-10-30: the offsite stamp carries that date, not the run date.
+		expect(readStamp(join(home, "backups"), OFFSITE_STAMP_FILE)?.ts.toISOString()).toBe("2026-10-30T04:30:00.000Z");
+		fake.calls.length = 0;
+		const again = await runOffsite({
+			homeDir: home,
+			target: { ssh: "box", remoteDir: remote },
+			run: fake.run,
+			env: {},
+			now: new Date("2026-11-06T00:00:00.000Z"),
+		});
+		expect(again.files.map((f) => f.status)).toEqual(["present", "present"]);
+		expect(fake.calls.some((cmd) => cmd[0] === "scp")).toBe(false);
+		expect(readStamp(join(home, "backups"), OFFSITE_STAMP_FILE)?.ts.toISOString()).toBe("2026-10-30T04:30:00.000Z");
+	});
+
+	test("without a local stamp the offsite stamp is dated at the db file's mtime (r31 F5)", async () => {
+		seedLocal({ stamp: false });
+		const fake = fakeRemote();
+		const mtime = statSync(join(home, "backups", DB)).mtime;
+		await runOffsite({
+			homeDir: home,
+			target: { ssh: "box", remoteDir: remote },
+			run: fake.run,
+			env: {},
+			now: new Date("2026-11-06T00:00:00.000Z"),
+		});
+		expect(readStamp(join(home, "backups"), OFFSITE_STAMP_FILE)?.ts.getTime()).toBe(mtime.getTime());
 	});
 
 	test("without a backup stamp the local sha is computed from the file", async () => {
