@@ -38,6 +38,11 @@ describe("indexSecretValue + redact", () => {
 		expect(redact(`copy: ${split}`)).toBe(`copy: ${REDACTED}`);
 	});
 
+	test("a NUL-joined indexed value still masks (r24 safety F1)", () => {
+		indexSecretValue(TOKEN);
+		expect(redact(`copy: ${[...TOKEN].join("\0")}`)).toBe(`copy: ${REDACTED}`);
+	});
+
 	test("values shorter than 16 chars are not indexed", () => {
 		expect(indexSecretValue("short")).toBe(false);
 		expect(redact("short")).toBe("short");
@@ -149,6 +154,47 @@ describe("indexRuntimeSecrets", () => {
 		expect(redact("model exampleproxy/glm-5.3-flash")).toBe("model exampleproxy/glm-5.3-flash");
 	});
 
+	test("a UTF-16 guard file is indexed, with and without a BOM", () => {
+		const secret = `utf16-${TOKEN}`;
+		const cases: Array<{ name: string; bytes: Buffer }> = [
+			{
+				name: "utf16le-bom.json",
+				bytes: Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(JSON.stringify({ api_key: secret }), "utf16le")]),
+			},
+			{ name: "utf16le.json", bytes: Buffer.from(JSON.stringify({ api_key: secret }), "utf16le") },
+			{
+				name: "utf16be-bom.json",
+				bytes: Buffer.concat([
+					Buffer.from([0xfe, 0xff]),
+					Buffer.from(Buffer.from(JSON.stringify({ api_key: secret }), "utf16le")).swap16(),
+				]),
+			},
+		];
+		for (const { name, bytes } of cases) {
+			const guardFile = join(home, name);
+			writeFileSync(guardFile, bytes);
+			clearSecretIndex();
+			indexEnvSecrets({ JABBU_SECRET_GUARD_FILES: guardFile });
+			expect(redact(`leak ${secret}`)).toBe(`leak ${REDACTED}`);
+		}
+	});
+
+	test("a guard file past 256 KiB still indexes a secret at its end", () => {
+		const secret = `tail-${TOKEN}`;
+		const guardFile = join(home, "big.txt");
+		writeFileSync(guardFile, `${"x".repeat(260 * 1024)}${secret}\n`);
+		indexEnvSecrets({ JABBU_SECRET_GUARD_FILES: guardFile });
+		expect(redact(`leak ${secret}`)).toBe(`leak ${REDACTED}`);
+	}, 30_000);
+
+	test("a JSON guard file past 256 KiB still indexes a secret at its end", () => {
+		const secret = `tail-${TOKEN}`;
+		const guardFile = join(home, "big.json");
+		writeFileSync(guardFile, JSON.stringify({ padding: "x".repeat(260 * 1024), api_key: secret }));
+		expect(indexEnvSecrets({ JABBU_SECRET_GUARD_FILES: guardFile })).toBe(1);
+		expect(redact(`leak ${secret}`)).toBe(`leak ${REDACTED}`);
+	});
+
 	test("secret-named env vars are indexed but pointer-style names are not read", () => {
 		const value = `plain-${TOKEN}`;
 		const indexed = indexRuntimeSecrets(
@@ -182,5 +228,71 @@ describe("indexRuntimeSecrets", () => {
 		expect(redact(`guard ${guardValue}`)).toBe(`guard ${REDACTED}`);
 		chmodSync(unreadable, 0o600);
 		expect(redact(`file ${tokenValue}`)).toBe(`file ${tokenValue}`);
+	});
+
+	test("JSON guard files: secrets in arrays are indexed, model names are not (r24 safety F2)", () => {
+		const apiValue = `api-${TOKEN}`;
+		const tokValue = `tok-${TOKEN_REVERSED}`;
+		const nestedValue = `nest-${TOKEN}`;
+		const topValue = `top-${TOKEN_REVERSED}`;
+		const arrayFile = join(home, "array.json");
+		writeFileSync(
+			arrayFile,
+			JSON.stringify({ api_keys: [apiValue, [nestedValue]], tokens: [tokValue], models: ["glm-5.3-flash"] }),
+		);
+		const topFile = join(home, "top.json");
+		writeFileSync(topFile, JSON.stringify([topValue]));
+
+		const indexed = indexEnvSecrets({ JABBU_SECRET_GUARD_FILES: `${arrayFile}:${topFile}` });
+		expect(indexed).toBe(4);
+		expect(redact(`a ${apiValue}`)).toBe(`a ${REDACTED}`);
+		expect(redact(`t ${tokValue}`)).toBe(`t ${REDACTED}`);
+		expect(redact(`n ${nestedValue}`)).toBe(`n ${REDACTED}`);
+		expect(redact(`p ${topValue}`)).toBe(`p ${REDACTED}`);
+		// Non-secret metadata from the same JSON is NOT masked (the over-masking guard).
+		expect(redact("model glm-5.3-flash")).toBe("model glm-5.3-flash");
+	});
+});
+
+describe("indexEnvSecrets: bare _KEY names (r24 safety F3)", () => {
+	test("OPENAI_KEY / ANTHROPIC_KEY / GITHUB_KEY are indexed, KEYBOARD / MONKEY / TURKEY are not", () => {
+		const openai = `openai-${TOKEN}`;
+		const anthropic = `anthropic-${TOKEN_REVERSED}`;
+		const github = `github-${TOKEN}`;
+		// Shares no 16-char window with any value above, so it masks only if its own name was indexed.
+		const keyboard = `keyboard-${["QqWwEeRrTtYyUuIi", "OoPpAaSsDdFfGgHh"].join("")}`;
+		const indexed = indexEnvSecrets({
+			OPENAI_KEY: openai,
+			ANTHROPIC_KEY: anthropic,
+			GITHUB_KEY: github,
+			KEYBOARD: keyboard,
+			MONKEY: keyboard,
+			TURKEY: keyboard,
+		});
+		expect(indexed).toBe(3);
+		expect(redact(`o ${openai}`)).toBe(`o ${REDACTED}`);
+		expect(redact(`a ${anthropic}`)).toBe(`a ${REDACTED}`);
+		expect(redact(`g ${github}`)).toBe(`g ${REDACTED}`);
+		expect(redact(`k ${keyboard}`)).toBe(`k ${keyboard}`);
+	});
+});
+
+describe("indexEnvSecrets: *_URL credential parts (r24 safety F4)", () => {
+	test("DATABASE_URL password and webhook path token are indexed, hosts and usernames are not", () => {
+		const dbPassword = `dbpw-${TOKEN}`;
+		const hookToken = `hook-${TOKEN_REVERSED}`;
+		const plainValue = `plain-${["QqWwEeRrTtYyUuIi", "OoPpAaSsDdFfGgHh"].join("")}`;
+		const indexed = indexEnvSecrets({
+			DATABASE_URL: `postgres://dbuser:${dbPassword}@db.example.com:5432/app`,
+			FOO_URL: `https://example.com/hook/${hookToken}`,
+			PLAIN_URL: plainValue,
+		});
+		expect(indexed).toBe(3);
+		expect(redact(`pw ${dbPassword}`)).toBe(`pw ${REDACTED}`);
+		expect(redact(`hook ${hookToken}`)).toBe(`hook ${REDACTED}`);
+		expect(redact(`plain ${plainValue}`)).toBe(`plain ${REDACTED}`);
+		expect(redact("host db.example.com")).toBe("host db.example.com");
+		expect(redact("host example.com")).toBe("host example.com");
+		expect(redact("user dbuser")).toBe("user dbuser");
 	});
 });

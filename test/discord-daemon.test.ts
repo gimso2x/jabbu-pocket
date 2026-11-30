@@ -123,6 +123,25 @@ describe("Discord in one daemon", () => {
 		expect(logged("event=daemon_ready")).toBe(false);
 	});
 
+	test("a failed adapter start names the fatal cause in the aggregate error (r28 F4)", async () => {
+		let caught: unknown;
+		try {
+			await boot(home.config, new FatalDiscordTransport());
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(Error);
+		const error = caught as Error;
+		expect(error.message).toContain("4014");
+		expect(error.message).toContain("discord: discord gateway did not come up");
+		const cause = (error as { cause?: unknown }).cause;
+		expect(cause).toBeInstanceOf(Error);
+		expect((cause as Error).message).toContain("discord gateway did not come up");
+		const inner = (cause as { cause?: unknown }).cause;
+		expect(inner).toBeInstanceOf(DiscordGatewayFatalError);
+		expect((inner as DiscordGatewayFatalError).code).toBe(4014);
+	});
+
 	test("a gateway that never reaches Ready does not hold the daemon: pending, silence armed after the late Ready (qa-q #19)", async () => {
 		const discord = new PendingDiscordTransport();
 		await boot(home.config, discord, { startWaitMs: 10 });

@@ -260,6 +260,24 @@ describe("host assertBranch accepts lane branches (AC-7)", () => {
 		}
 	});
 
+	test("a nonzero `git worktree remove` rejects instead of reporting success", async () => {
+		const run = async (cmd: string[]) => {
+			// The remove fails but the worktree is still listed: the leftover must be reported, not swallowed.
+			if (cmd.includes("remove")) return { code: 1, stdout: "fatal: 'l-20261110-01' is locked\n", timedOut: false };
+			if (cmd.includes("list"))
+				return {
+					code: 0,
+					stdout: "worktree /srv/repo-l-20261110-01\nHEAD eeeeeeee\nbranch refs/heads/lane/L-20261110-01\n\n",
+					timedOut: false,
+				};
+			return { code: 0, stdout: "", timedOut: false };
+		};
+		const ops = createTaskHostOps({ run });
+		await expect(
+			ops.removeWorktree({ repo: "/srv/repo", worktree: "/srv/repo-l-20261110-01", branch: "lane/L-20261110-01" }),
+		).rejects.toThrow("/srv/repo-l-20261110-01 제거 실패");
+	});
+
 	test("a worktree holding a read-only directory is removed whole, branch included", async () => {
 		const repo = makeRepo(repos);
 		const worktree = `${repo}-l-20261110-01`;
