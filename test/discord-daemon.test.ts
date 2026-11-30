@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { ChannelBinding } from "../src/channel/adapter";
 import type { JabbuConfig } from "../src/config";
 import { Daemon } from "../src/daemon/daemon";
+import { readSweepHeartbeat } from "../src/daemon/heartbeat";
+import { renderStatusText } from "../src/daemon/status";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { DiscordGatewayFatalError, type DiscordHandlers } from "../src/discord/transport";
@@ -175,6 +177,30 @@ describe("Discord in one daemon", () => {
 		expect(discord.calls.slice(before)).toHaveLength(0);
 		const state = daemon?.store.listDeliveries().find((r) => r.opRef === "op-after-fatal")?.state;
 		expect(state).toBe("pending");
+	});
+
+	test("a fatal close (4004) after Ready leaves a tombstone: status reports discord detached with the code and the heartbeat keeps a discord= field (r28 F1)", async () => {
+		const discord = new WaitingDiscordTransport();
+		await boot(home.config, discord);
+		discord.emitFatal(new DiscordGatewayFatalError(4004, "Authentication failed"));
+		await waitForLog("event=adapter_detached");
+
+		const report = daemon?.status();
+		expect(report?.detachedAdapters).toEqual([
+			{
+				platform: "discord",
+				at: expect.any(String),
+				code: 4004,
+				reason: "discord gateway closed 4004: Authentication failed",
+			},
+		]);
+		expect(report === undefined ? "" : renderStatusText(report)).toContain("채널 끊김: discord");
+
+		// The next sweep beats from the tombstone, so the stamp still names Discord — `down`, not silent like unconfigured.
+		await daemon?.sweep();
+		const beat = readSweepHeartbeat(home.dir);
+		expect(beat?.discord?.state).toBe("down");
+		expect(beat?.discord?.since.getTime()).toBeLessThanOrEqual(Date.now());
 	});
 
 	test("a fatal close (4004) on the first connection is a failed adapter start, not a detach", async () => {

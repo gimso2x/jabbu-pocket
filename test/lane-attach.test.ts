@@ -250,7 +250,8 @@ describe("lane attach / detach through the daemon", () => {
 		const newer = join(lane.sessionDir, "2027-02-01T00-00-00-000Z_other.jsonl");
 		writeFileSync(newer, "");
 		utimesSync(file, new Date(1_000_000), new Date(1_000_000));
-		expect(newestSessionFile(lane.sessionDir)).toBe(newer);
+		// The empty newer file is no session (omp resumes the first non-empty one), so the attached file stays newest.
+		expect(newestSessionFile(lane.sessionDir)).toBe(file);
 
 		await ownerMessage("터미널 중에 보낸 지시", "1900000000000000100", rootTs);
 		await ownerMessage("!model fake/beta", "1900000000000000200", rootTs);

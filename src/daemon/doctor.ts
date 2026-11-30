@@ -200,6 +200,6 @@ export async function runDoctor(
 		await checkSupervisorDefault(homeDir, repoDir, warn);
 	}
 
-	if (config) await checkDiscord(config, report, fetchImpl);
+	if (config) await checkDiscord(config, report, fetchImpl, homeDir);
 	return failures === 0 ? 0 : 1;
 }
