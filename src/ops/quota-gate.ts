@@ -292,6 +292,16 @@ export class ProviderQuotaGate {
 		return this.#holds.size > 0;
 	}
 
+	/** 부팅 시 저장된 스냅샷으로 보류를 되살린다(만료된 원인은 버린다). */
+	restore(snapshot: QuotaGateSnapshot, now: number): void {
+		this.#holds.clear();
+		for (const hold of snapshot.held) {
+			const causes = hold.causes.filter((cause) => cause.releaseAt > now);
+			if (causes.length > 0) this.#holds.set(hold.provider, [...causes]);
+		}
+		this.#updatedAt = snapshot.updatedAt;
+	}
+
 	updateFromUsage(
 		response: UsageResponse,
 		config: QuotaGateConfig,

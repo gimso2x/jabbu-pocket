@@ -187,6 +187,31 @@ describe("CLI commands without a daemon", () => {
 		}
 	});
 
+	test("status warns when the daemon version differs from this checkout", async () => {
+		const server = startIpcServer(join(home.dir, "jabbu.sock"), async () => ({
+			ok: true,
+			status: {
+				ompVersion: "omp/0.0.0-stub",
+				version: "0.0.0-old",
+				timezone: "Asia/Seoul",
+				daemonRunning: true,
+				origins: [],
+				ledger: { pending: 0, inflight: 0, confirmed: 0, ambiguous: 0, expired: 0 },
+				inbound: { pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 },
+				monitors: { count: 0, next: null },
+				openGates: [],
+			},
+		}));
+		try {
+			const run = await runCliCapture(home.dir, ["status", "--json"]);
+			expect(run.code).toBe(0);
+			expect(JSON.parse(run.stdout).version).toBe("0.0.0-old");
+			expect(run.stderr).toContain("daemon version 0.0.0-old differs from this checkout");
+		} finally {
+			server.stop();
+		}
+	});
+
 	test("status falls back to the database without reading the bot token, and works on a db-only home", async () => {
 		openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul").close();
 		chmodSync(join(home.dir, "secrets", "discord-bot-token"), 0o644);

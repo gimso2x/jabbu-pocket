@@ -336,6 +336,10 @@ export function collectGates(options: GatesOptions): Gate[] {
 	const stamp = readStamp(join(homeDir, "backups"));
 	if (stamp === undefined) {
 		gates.push(gate("backup_age", true, "stamp=missing"));
+	} else if (stamp.file !== undefined && !existsSync(join(homeDir, "backups", stamp.file))) {
+		// The stamp is the only record of the backup: a file deleted after the run (operator cleanup, a prune bug,
+		// disk corruption) must open the gate, not keep reporting a fresh backup. Existence only — no hash here.
+		gates.push(gate("backup_age", true, "file=missing"));
 	} else {
 		const age = now - stamp.ts.getTime();
 		if (age < -BACKUP_FUTURE_TOLERANCE_MS) {

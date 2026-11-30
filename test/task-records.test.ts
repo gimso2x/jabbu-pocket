@@ -280,6 +280,42 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 		expect(git(recordsRepo, "show", "--name-only", "--format=", "HEAD")).toBe(`docs/tasks/${TASK_ID}/PROGRESS.md`);
 	});
 
+	test("원격: a document deleted on the host is deleted from the local mirror and committed as a deletion", async () => {
+		const remote = fakeRemote();
+		const r = rig(remote, { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) });
+		await startTask(r.deps, { spec: remoteSpec, task: "go", host: "wsl", worker: WORKER });
+		const row = r.ledger.require(TASK_ID);
+		const input = { recordsRepo, message: `docs(task): ${TASK_ID} working 기록` };
+
+		expect(await mirrorRecords(row, remote, input)).toEqual({ state: "clean" });
+		remote.files.delete(`${row.docsDir}/outcome.md`);
+		const deleted = await mirrorRecords(row, remote, input);
+		expect(deleted).toMatchObject({ state: "committed" });
+		expect(existsSync(join(docsDirUnder(recordsRepo, TASK_ID), "outcome.md"))).toBe(false);
+		for (const name of ["context.md", "spec.md", "PROGRESS.md"])
+			expect(existsSync(join(docsDirUnder(recordsRepo, TASK_ID), name))).toBe(true);
+		expect(subjects(recordsRepo)[0]).toBe(input.message);
+		expect(git(recordsRepo, "show", "--name-only", "--format=", "HEAD")).toBe(`docs/tasks/${TASK_ID}/outcome.md`);
+		expect(await mirrorRecords(row, remote, input)).toEqual({ state: "clean" });
+	});
+
+	test("원격 호스트 불통: a down host never deletes from the local mirror — unreadable is not absent", async () => {
+		const remote = fakeRemote();
+		const r = rig(remote, { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) });
+		await startTask(r.deps, { spec: remoteSpec, task: "go", host: "wsl", worker: WORKER });
+		const row = r.ledger.require(TASK_ID);
+		const input = { recordsRepo, message: `docs(task): ${TASK_ID} working 기록` };
+
+		expect(await mirrorRecords(row, remote, input)).toEqual({ state: "clean" });
+		remote.down.error = "host unreachable: ssh: no route";
+		expect(await mirrorRecords(row, remote, input)).toEqual({
+			state: "skipped",
+			error: "host unreachable: ssh: no route",
+		});
+		for (const name of TASK_DOC_NAMES) expect(existsSync(join(docsDirUnder(recordsRepo, TASK_ID), name))).toBe(true);
+		expect(subjects(recordsRepo)).toEqual([taskDocsCommitTitle(TASK_ID), "init"]);
+	});
+
 	test("원격 호스트 불통: an unreadable host skips only the mirror — the start stands, the local copy is untouched", async () => {
 		const remote = fakeRemote();
 		remote.down.error = "host unreachable: ssh: no route";

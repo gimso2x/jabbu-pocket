@@ -140,8 +140,9 @@ export interface DeliverySource {
 	takeExpired?(): Promise<DeliveryItem[]> | DeliveryItem[];
 	hasHeld?(threadRef: string, beforeDeliveryId: number): boolean | Promise<boolean>;
 	repostIsIdempotent?: boolean; // a recovered repost cannot duplicate here (web keys its messages), so no hold is needed
-	/** Rate limited (429 or still blocked): nothing more was posted; retry at `retry.at` without counting a failure. */
-	defer(deliveryId: number, error: string, retry: DeliveryRetry): Promise<void> | void;
+	/** Rate limited (429 or still blocked): nothing more was posted; retry at `retry.at` without counting a failure.
+	 * True when the defer expired the row past the freshness window: the answer will not be sent. */
+	defer(deliveryId: number, error: string, retry: DeliveryRetry): Promise<boolean | undefined> | boolean | undefined;
 }
 
 export interface AdapterClock {
