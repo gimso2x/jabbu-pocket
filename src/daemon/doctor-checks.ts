@@ -57,7 +57,8 @@ export async function checkDiscord(
  * The `backup bundle` line. The bundle carries the conversation memory and operator files (sessions/, config.json,
  * workspace/, scripts/); a home that only backs up the ledger is half protected, so the stamp must name a bundle that
  * still exists and is fresh. A ledger-only home has no bundle sources at all — `runBackup` correctly writes no bundle
- * there, so that stamp passes.
+ * there, so that stamp passes. The stamp's db file is checked too: a stamp that survives its file (operator cleanup,
+ * a prune bug, disk corruption) must not keep reporting a fresh backup.
  */
 export function checkBackupBundle(homeDir: string, report: Report, warn: (name: string, detail: string) => void): void {
 	const stamp = readStamp(join(homeDir, "backups"));
@@ -67,6 +68,8 @@ export function checkBackupBundle(homeDir: string, report: Report, warn: (name: 
 		warn("backup bundle", "stamp=missing (first install: the daemon makes the first backup when it starts)");
 	} else if (stamp === undefined) {
 		report(false, "backup bundle", "stamp=missing (run jabbu-pocket backup once and enable jabbu-backup.timer)");
+	} else if (stamp.file !== undefined && !existsSync(join(homeDir, "backups", stamp.file))) {
+		report(false, "backup bundle", `file=${escapeControl(stamp.file)} missing`);
 	} else if (stamp.bundle === undefined && bundleSources.length > 0) {
 		report(false, "backup bundle", "bundle=none (run jabbu-pocket backup again)");
 	} else if (stamp.bundle === undefined) {
