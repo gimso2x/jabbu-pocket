@@ -29,9 +29,9 @@ export function listsBefore(a: ListedSession, b: ListedSession): boolean {
 }
 
 /**
- * The session file omp resumes for a session dir: the first `*.jsonl` of {@link listsBefore}. jabbu keeps one active
+ * The session file omp resumes for a session dir: the first non-empty `*.jsonl` of {@link listsBefore}. jabbu keeps one active
  * session per epoch dir, so the newest file is the resumed one. A `.jsonl` that is not a regular file (a FIFO a child
- * left there) is no session and is skipped: opening it would block the reader (qa-l #78).
+ * left there), or an empty one omp's `open_session` skips, is no session: opening a FIFO would block the reader (qa-l #78).
  */
 export function newestSessionFile(sessionDir: string): string | undefined {
 	let newest: (ListedSession & { file: string }) | undefined;
@@ -39,7 +39,7 @@ export function newestSessionFile(sessionDir: string): string | undefined {
 		if (!name.endsWith(".jsonl")) continue;
 		const file = join(sessionDir, name);
 		const stat = statSync(file, { throwIfNoEntry: false });
-		if (!stat?.isFile()) continue;
+		if (!stat?.isFile() || stat.size === 0) continue;
 		const { mtimeMs, birthtimeMs } = stat;
 		const listed = { file, mtimeMs, createdMs: birthtimeMs, name };
 		if (newest === undefined || listsBefore(listed, newest)) newest = listed;

@@ -87,6 +87,52 @@ describe("claimDue by platform", () => {
 	});
 });
 
+describe("claimDue SQL bound", () => {
+	test("the limit is a query bound: a platform's rows past other platforms' rows are still claimed", () => {
+		for (let i = 0; i < 25; i++)
+			store.recordInterim({
+				originKey: "monitor/web",
+				opRef: `web-${i}`,
+				threadRef: "w_abcdefgh:-",
+				index: i,
+				body: `web ${i}`,
+			});
+		for (let i = 0; i < 25; i++)
+			store.recordInterim({
+				originKey: "monitor/discord",
+				opRef: `dc-${i}`,
+				threadRef: `${DISCORD_CH}:-`,
+				index: i,
+				body: `discord ${i}`,
+			});
+		const claimed = store.claimDue(20, "discord");
+		expect(claimed).toHaveLength(20);
+		expect(claimed.every((row) => row.body.startsWith("discord "))).toBe(true);
+		expect(store.claimDue(20, "discord")).toHaveLength(5);
+	});
+
+	test("thread refs no platform's grammar accepts are claimed by no platform", () => {
+		store.recordInterim({ originKey: "monitor/u1", opRef: "u1", threadRef: "unknown:-", index: 0, body: "unknown" });
+		store.recordInterim({
+			originKey: "monitor/u2",
+			opRef: "u2",
+			threadRef: "123456789012345678901:-",
+			index: 0,
+			body: "21 digits",
+		});
+		store.recordInterim({
+			originKey: "monitor/u3",
+			opRef: "u3",
+			threadRef: "W_ABCDEFGH:-",
+			index: 0,
+			body: "upper web",
+		});
+		expect(store.claimDue(20, "discord")).toEqual([]);
+		expect(store.claimDue(20, "web")).toEqual([]);
+		expect(store.claimDue().map((row) => row.body)).toEqual(["unknown", "21 digits", "upper web"]);
+	});
+});
+
 describe("expired handoff trim", () => {
 	test("the rows trimmed past 200 are reported to the hook instead of dropped silently", () => {
 		const dropped: Array<{ deliveryId: number; body: string }> = [];
@@ -114,6 +160,20 @@ describe("expired handoff trim", () => {
 		const handed = store.takeExpired();
 		expect(handed).toHaveLength(200);
 		expect(handed.some((row) => row.deliveryId === dropped[0]?.deliveryId)).toBe(false);
+	});
+});
+
+describe("expired handoff survives a restart", () => {
+	test("a row expired but never taken is handed over again after the store reopens, exactly once", () => {
+		answer(`discord/dm/${DISCORD_CH}`, `${DISCORD_CH}:-`, `${DISCORD_CH}:777`, "restart answer");
+		now += 25 * 60 * 60_000;
+		expect(store.sweepExpired()).toBe(1);
+		// The daemon restarts before any pump takes the row: the in-memory hand-off is gone with the process.
+		store.close();
+		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => now }, redact });
+		expect(store.listDeliveries().map((row) => row.state)).toEqual(["expired"]);
+		expect(store.takeExpired().map((row) => row.body)).toEqual(["restart answer"]);
+		expect(store.takeExpired()).toEqual([]);
 	});
 });
 
@@ -184,6 +244,29 @@ describe("expired rows go back to their platform's adapter", () => {
 		if (claimed === undefined) throw new Error("nothing claimed");
 		now += DAY;
 		expect(store.failDelivery(claimed.deliveryId, "channel_not_found").state).toBe("expired");
+		expect(store.claimDue(20, "discord")).toEqual([]);
+		expect(store.takeExpired("discord")).toEqual([]);
+	});
+
+	test("a deferred send that expires keeps its sent parts and is not handed over again (r31 F1)", () => {
+		answer(`discord/dm/${DISCORD_CH}`, `${DISCORD_CH}:1.1`, `${DISCORD_CH}:1.1`, "discord answer");
+		const [claimed] = store.claimDue(20, "discord");
+		if (claimed === undefined) throw new Error("nothing claimed");
+		expect(
+			store.deferDelivery(claimed.deliveryId, "ratelimited", { at: now + 5_000, sentParts: 2, replyTs: "9.9" }).state,
+		).toBe("pending");
+		now += 6_000;
+		const [reclaimed] = store.claimDue(20, "discord");
+		if (reclaimed === undefined) throw new Error("nothing reclaimed");
+		now += DAY;
+		const expired = store.deferDelivery(reclaimed.deliveryId, "ratelimited", {
+			at: now + 5_000,
+			sentParts: 2,
+			replyTs: "9.9",
+		});
+		expect(expired.state).toBe("expired");
+		expect(expired.sentParts).toBe(2);
+		expect(expired.replyTs).toBe("9.9");
 		expect(store.claimDue(20, "discord")).toEqual([]);
 		expect(store.takeExpired("discord")).toEqual([]);
 	});
