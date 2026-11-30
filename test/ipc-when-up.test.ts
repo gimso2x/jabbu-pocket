@@ -11,6 +11,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { askDaemon } from "../src/cli/tasks-ipc";
@@ -232,6 +233,51 @@ describe("startIpcServer stop drains in-flight answers", () => {
 			expect(await answered).toEqual({ ok: true });
 			expect(existsSync(path)).toBe(false);
 			await expect(callDaemon(path, { op: "x" }, 1_000)).rejects.toBeInstanceOf(IpcNotListening);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("startIpcServer stop drains a slow reader's reply", () => {
+	test("stop() waits for a large reply to drain onto a paused reader, so the client receives it whole", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-ipc-drain-"));
+		const path = join(dir, "s.sock");
+		const PAD = 1024 * 1024;
+		const started = Promise.withResolvers<void>();
+		const server = startIpcServer(path, async () => {
+			started.resolve();
+			// sleep-ok: the answer must be attempted into a client that already paused, so the reply is only partly written.
+			await Bun.sleep(100);
+			return { ok: true, pad: "x".repeat(PAD) };
+		});
+		try {
+			const chunks: Buffer[] = [];
+			const full = Promise.withResolvers<void>();
+			const expected = Buffer.byteLength(`${JSON.stringify({ ok: true, pad: "x".repeat(PAD) })}\n`);
+			const client = net.connect({ path });
+			client.on("connect", () => {
+				client.pause();
+				client.write('{"op":"x"}\n');
+			});
+			client.on("data", (chunk) => {
+				chunks.push(Buffer.from(chunk));
+				if (Buffer.concat(chunks).length >= expected) full.resolve();
+			});
+			client.on("error", () => full.resolve());
+			await started.promise;
+			// sleep-ok: the handler's 100ms sleep must have elapsed, so the answer was attempted into the paused client.
+			await Bun.sleep(200);
+			const stopping = server.stop();
+			client.resume();
+			await stopping;
+			// sleep-ok: upper bound on waiting for the drained reply.
+			await Promise.race([full.promise, Bun.sleep(5000)]);
+			const received = Buffer.concat(chunks).toString();
+			expect(received.length).toBe(expected);
+			expect(JSON.parse(received).pad).toHaveLength(PAD);
+			expect(existsSync(path)).toBe(false);
+			client.destroy();
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

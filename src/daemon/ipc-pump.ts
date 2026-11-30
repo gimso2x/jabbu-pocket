@@ -220,6 +220,27 @@ export async function drainConnections(
 }
 
 /**
+ * Waits until every tracked connection's reply fully drained onto the wire (no bytes left in `out.rest`), or
+ * `boundMs` passes. The socket's `drain` handler re-pumps and ends the socket when idle, so polling the rest
+ * length is enough; a connection whose reader never drains is closed by the caller when the bound expires.
+ * Without this, `stopIpcServer` closed a connection right after its answers were queued, and the part of a
+ * large reply still in `out.rest` never reached the client.
+ */
+export async function drainOutbound(
+	connections: ReadonlySet<Bun.Socket<ServerConnection>>,
+	boundMs: number,
+): Promise<void> {
+	const deadline = Date.now() + boundMs;
+	for (;;) {
+		const draining = [...connections].filter((socket) => socket.data.out.rest.length > 0);
+		if (draining.length === 0) return;
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) return;
+		await Bun.sleep(Math.min(remaining, 10));
+	}
+}
+
+/**
  * Stops an IPC server the way a daemon shutdown needs: the socket file goes first, so nothing new can connect
  * from here on, while the live connections keep answering; in-flight answers drain up to `STOP_DRAIN_MS`, and
  * only then are the remaining connections closed.
@@ -232,5 +253,6 @@ export async function stopIpcServer(
 	rmSync(path, { force: true });
 	server.stop(false);
 	await drainConnections(connections, STOP_DRAIN_MS);
+	await drainOutbound(connections, STOP_DRAIN_MS);
 	server.stop(true);
 }
