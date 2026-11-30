@@ -252,6 +252,7 @@ export function scoreRecallCandidates(
 	// outranks the topical answer on shared scaffolding alone.
 	const scoringTokens = queryTokens.filter((token) => QUERY_SCAFFOLD_WORDS[token] !== true);
 	const queryEntities = recallEntities(cleanedQuery);
+	const queryPaths = queryEntities.filter((entity) => entity.startsWith("path:"));
 
 	const df = new Map<string, number>();
 	const entityDf = new Map<string, number>();
@@ -288,8 +289,19 @@ export function scoreRecallCandidates(
 				if (freq <= rareDf) sharedRare += 1;
 			}
 
+			// One path mention extracts both `path:X` and `file:<basename>` (recallEntities is unchanged —
+			// its test pins both being returned), so count at most one boost per source span: when the
+			// doc also holds the query's path, the basename boost is the same mention, not a second one.
+			// A basename-only doc still gets its `file:` boost (no query path covers it).
 			for (const entity of queryEntities) {
 				if (!entities.has(entity)) continue;
+				if (entity.startsWith("file:")) {
+					const name = entity.slice("file:".length);
+					const sameMention = queryPaths.some(
+						(path) => path.slice(path.lastIndexOf("/") + 1) === name && entities.has(path),
+					);
+					if (sameMention) continue;
+				}
 				const ef = entityDf.get(entity) ?? 0;
 				score += ENTITY_BOOST_WEIGHT * positiveIdf(n, ef);
 			}
