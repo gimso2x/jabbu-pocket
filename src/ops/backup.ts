@@ -91,7 +91,9 @@ export function runBackup(options: BackupOptions): BackupResult {
 	const homeDir = options.homeDir;
 	const dbPath = join(homeDir, "jabbu.db");
 	// A FIFO in the ledger's place would block the read-only open forever: it counts as missing.
-	if (!existsSync(dbPath) || !statSync(dbPath).isFile()) throw new BackupError("db_missing", dbPath);
+	// Guarded (`throwIfNoEntry: false`): a ledger deleted between the check and the stat must report `db_missing`,
+	// not throw a raw ENOENT — the CLI catches only `BackupError`.
+	if (statSync(dbPath, { throwIfNoEntry: false })?.isFile() !== true) throw new BackupError("db_missing", dbPath);
 
 	const backupsDir = join(homeDir, "backups");
 	// A file or dangling link in the directory's place would die in mkdir with a raw EEXIST.
@@ -171,11 +173,14 @@ export function runBackup(options: BackupOptions): BackupResult {
 
 	// A concurrent run can no longer delete this run's placed targets, but a prune (or an operator) still could:
 	// a vanished target is a BackupError, never a raw ENOENT, and no stamp is written for a missing file.
-	if (!existsSync(target) || (bundle !== undefined && !existsSync(bundle.target)))
-		throw new BackupError("backup_vanished", target);
-	const bytes = statSync(target).size;
+	// The stats are guarded (`throwIfNoEntry: false`), so they are the check themselves: a delete between placement and this point reports `backup_vanished`, not a raw ENOENT from an unguarded stat.
+	// With no bundle the target's stat stands in, so the check below stays one shape.
+	const targetStat = statSync(target, { throwIfNoEntry: false });
+	const bundleStat = bundle === undefined ? targetStat : statSync(bundle.target, { throwIfNoEntry: false });
+	if (targetStat === undefined || bundleStat === undefined) throw new BackupError("backup_vanished", target);
+	const bytes = targetStat.size;
 	const sha256 = sha256File(target);
-	const bundleBytes = bundle === undefined ? undefined : statSync(bundle.target).size;
+	const bundleBytes = bundle === undefined ? undefined : bundleStat?.size;
 	const bundleSha256 = bundle === undefined ? undefined : sha256File(bundle.target);
 	const bundleName = bundle === undefined ? undefined : bundle.target.split("/").pop();
 	let stampPath: string | undefined;
