@@ -31,7 +31,7 @@ export class VerifyUnavailableError extends Error {
 
 const GIT_TIMEOUT_MS = 30_000;
 /** Commit ids and refs only: never an option (`--upload-pack=...`) or a path. */
-const COMMIT_ARG = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
+export const COMMIT_ARG = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 
 /** Parent env minus bot secrets (`buildChildEnv`) and any `GIT_*` that could redirect git to another repository. */
 function gitEnv(): Record<string, string> {
@@ -116,10 +116,10 @@ export const defaultGit: GitRunner = gitRunner(GIT_TIMEOUT_MS);
 export const LANE_DIFF_MAX_BYTES = 512 * 1024;
 export const cappedDiffGit: GitRunner = gitRunner(GIT_TIMEOUT_MS, LANE_DIFF_MAX_BYTES);
 
-const SHA_PATTERN = /^[0-9a-f]{40,64}$/;
+export const SHA_PATTERN = /^[0-9a-f]{40,64}$/;
 
 /** A claim names its repository by absolute path; only an existing directory is worth asking git about. */
-function checkRepoPath(repo: string): { real: string } | { problem: string } {
+export function checkRepoPath(repo: string): { real: string } | { problem: string } {
 	if (!isAbsolute(repo)) return { problem: `repo must be an absolute path: ${repo}` };
 	try {
 		const real = realpathSync(repo);
@@ -131,7 +131,7 @@ function checkRepoPath(repo: string): { real: string } | { problem: string } {
 }
 
 /** Real path of the repository top level containing `dir`; undefined when `dir` is not inside a work tree. */
-async function topLevel(dir: string, git: GitRunner): Promise<string | undefined> {
+export async function topLevel(dir: string, git: GitRunner): Promise<string | undefined> {
 	const result = await git(["-C", dir, "rev-parse", "--show-toplevel"]);
 	if (result.code !== 0) return undefined;
 	try {

@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { type CrashPoint, crashHook } from "../daemon/crash";
+import { cardReason } from "../redact";
 import { type AutoLandPolicy, checkBlockers, type LaneReviewConfident } from "../tasks/auto-land-policy";
 import { TASK_RISKS, type TaskRisk } from "../tasks/docs";
 import { keptIgnoredNote } from "../tasks/host-sync";
@@ -580,9 +581,7 @@ export function confidentBand(risk: TaskRisk | undefined, policy: AutoLandPolicy
 }
 
 /**
- * The review and QA reasons of a reviewable change at `sha` (a lane's claim, a task's tip): with `policy.review` only
- * a `CLEAR` receipt for `sha` lets it through, and in the `confidentBand` of `risk` only one of at least
- * `minConfidence`; with `policy.qa` and `risk` at its `minRisk` or above it needs a `PASS` receipt for `sha` too.
+ * The review and QA reasons of a reviewable change at `sha` (a lane's claim, a task's tip): with `policy.review` only a `CLEAR` receipt for `sha` lets it through, and in the `confidentBand` of `risk` only one of at least `minConfidence`; with `policy.qa` and `risk` at its `minRisk` or above it needs a `PASS` receipt for `sha` too.
  */
 export function receiptBlockers(
 	receipts: { review?: LaneReview | undefined; qa?: LaneQa | undefined },
@@ -599,7 +598,7 @@ export function receiptBlockers(
 		if (review === undefined || review.sha !== sha) blockers.push(REVIEW_MISSING);
 		else if (stale !== undefined) blockers.push(`${REVIEW_STALE}(${stale})`);
 		else if (review.verdict === "BLOCK") blockers.push(REVIEW_BLOCK);
-		else if (review.verdict === "inconclusive") blockers.push(`${REVIEW_INCONCLUSIVE}(${review.reason ?? "?"})`);
+		else if (review.verdict === "inconclusive") blockers.push(`${REVIEW_INCONCLUSIVE}(${cardReason(review.reason)})`);
 		else if (band !== undefined && !(review.confidence !== undefined && review.confidence >= band.minConfidence)) {
 			blockers.push(reviewUnsure(review.confidence, band.minConfidence, risk));
 		}
@@ -610,7 +609,7 @@ export function receiptBlockers(
 		if (qa === undefined || qa.sha !== sha) blockers.push(QA_MISSING);
 		else if (stale !== undefined) blockers.push(`${QA_STALE}(${stale})`);
 		else if (qa.verdict === "FAIL") blockers.push(QA_FAIL);
-		else if (qa.verdict === "inconclusive") blockers.push(`${QA_INCONCLUSIVE}(${qa.reason ?? "?"})`);
+		else if (qa.verdict === "inconclusive") blockers.push(`${QA_INCONCLUSIVE}(${cardReason(qa.reason)})`);
 	}
 	return blockers;
 }

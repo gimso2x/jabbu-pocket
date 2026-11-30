@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { callDaemon } from "../daemon/ipc";
+import { callDaemon, IpcNoResponse } from "../daemon/ipc";
 import type { DrainCounts } from "../daemon/status";
 
 export const DRAIN_USAGE = `  drain [--wait [--timeout <min>]] | --cancel
@@ -67,7 +67,9 @@ export async function waitForDrain(options: DrainWaitOptions): Promise<DrainWait
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		// The daemon has no drain expiry: a drain it accepted must not outlive this wait, or new turns stay held.
-		if (!accepted) return { ok: false, reason: "unreachable", error: message };
+		// A drain request lost to a timeout may already hold it, so an IpcNoResponse cancels too; a never-sent
+		// failure (nothing listening, a bad socket path) sends no cancel.
+		if (!accepted && !(error instanceof IpcNoResponse)) return { ok: false, reason: "unreachable", error: message };
 		let cancel: string;
 		try {
 			await options.call("drain_cancel");

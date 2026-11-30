@@ -38,7 +38,8 @@ const SQL_NAME = '(?:\\w+|"[^"]+"|`[^`]+`|\\[[^\\]]+\\])';
  */
 const GIT_OPTION_ARG = "(?:\"[^\"`\\s]*\\s[^\"`\\n]*\"|'[^'`\\s]*\\s[^'`\\n]*'|[^\\s;&|`]+)";
 /** git global options that may take their value as the next word (`-C <dir>`, `--git-dir <dir>`), past their `-`. */
-const GIT_ARG_OPTION_NAME = "(?:[Cc]|-(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source))";
+const GIT_ARG_OPTION_NAME =
+	"(?:[Cc]|-(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source|exec-path|shallow-file))";
 /**
  * `git` and the global options before its subcommand (`git -C <dir> reset …`): one that takes the next word, or any
  * other word starting with `-` (`--literal-pathspecs`, `--exec-path=/x`), so an option missing from a list does not
@@ -157,7 +158,7 @@ const HIGH_RISK_PATTERNS: readonly PatternRule[] = [
 	{
 		rule: "service_control",
 		pattern:
-			/\bsystemctl(?:\s+(?:--(?:[\w=][\w=-]*)?|-[\w=][\w=-]*))*\s+(?:restart|stop|start|disable|kill|reboot|poweroff|halt|suspend)\b|\b(?:docker|podman)\s+(?:(?:container|compose)\s+)?(?:rm|stop|kill|restart)\b|\bpm2\s+(?:restart|stop|delete)\b/i,
+			/\bsystemctl(?:\s+(?:--(?:[\w=][\w=-]*)?|-[\w=][\w=-]*))*\s+(?:restart|stop|start|disable|kill|reboot|poweroff|halt|suspend)\b|\b(?:docker|podman)\s+(?:(?:container|compose)\s+)?(?:rm|stop|kill|restart)\b|\b(?:docker|podman)\s+compose\s+down\b|\b(?:docker|podman)\s+system\s+prune\b|\bpm2\s+(?:restart|stop|delete)\b/i,
 	},
 	{
 		rule: "disk_destructive",
@@ -331,16 +332,18 @@ function pushesProtected(line: string, branches: readonly string[]): Hit[] {
 
 /**
  * `rm` with recursive and force flags whose target starts at `/`, `~`, `$HOME` or a `${HOME…}` expansion
- * (`${HOME:-/}`); a hit ends at its last such word.
+ * (`${HOME:-/}`), or is the whole tree (`.`, `./`, `*`, `./*`, `..`) while the shell is in the bot home
+ * (the line's own `cd`s on top of `cwd`); a hit ends at its last such word.
  */
-function removesAbsoluteTree(line: string): Hit[] {
+function removesAbsoluteTree(line: string, cwd: Cwd, cds: readonly CdEvent[]): Hit[] {
 	const hits: Hit[] = [];
+	let next = 0;
 	for (const match of line.matchAll(new RegExp(`\\brm\\s(${SEGMENT})`, "gi"))) {
+		for (; (cds[next]?.at ?? Infinity) < match.index; next++) cwd = afterCd(cwd, cds[next] as CdEvent);
 		const segment = match[1] ?? "";
 		const segmentAt = match.index + match[0].length - segment.length;
-		let recursive = false;
-		let force = false;
-		let absolute = false;
+		let [recursive, force, absolute] = [false, false, false];
+		const inHome = cwd !== null && (cwd === "home" || cwd.startsWith("home/"));
 		let end = match.index;
 		for (const found of segment.matchAll(/\S+/g)) {
 			const word = found[0];
@@ -351,6 +354,7 @@ function removesAbsoluteTree(line: string): Hit[] {
 				if (/[rR]/.test(word)) recursive = true;
 				if (/f/i.test(word)) force = true;
 			} else if (/^(?:\\?["'])?(?:\/|~|\$HOME\b|\$\{HOME(?!\w)[^}]*\})/.test(word)) absolute = true;
+			else if (inHome && /^(?:["']?)(?:\.{1,2}\/?|\.\/\*|\*)(?:["']?)$/.test(word)) absolute = true;
 			else continue;
 			// A clause mark glued to the target (`~/work,`) is a boundary, not part of the command.
 			end = segmentAt + found.index + word.replace(/[;,，、.。!?)'"]+$/, "").length;
@@ -508,18 +512,18 @@ const COMMAND_WRAPPERS =
 	"(?:(?:(?:sudo|doas)(?:\\s+-(?:[ugChprtUT]|-user|-group)\\s+\\S+|\\s+-(?!(?:[ugChprtUT]|-user|-group)(?:\\s|$))\\S+)*|nohup|exec(?:\\s+-a\\s+\\S+|\\s+-(?!a(?:\\s|$))\\S+)*|time|nice(?:\\s+-\\S+(?:\\s+\\d+)?)*|command|xargs(?:\\s+-\\S+)*|env(?:\\s+-(?:[uCS]|-unset|-chdir|-split-string)\\s+\\S+|\\s+-(?!(?:[uCS]|-unset|-chdir|-split-string)(?:\\s|$))\\S+|\\s+[A-Za-z_]\\w*=\\S*)*|timeout(?:\\s+-(?:[ks]|-kill-after|-signal)\\s+\\S+|\\s+-(?!(?:[ks]|-kill-after|-signal)(?:\\s|$))\\S+)*\\s+\\d\\S*|[A-Za-z_]\\w*=\\S*)\\s+)*";
 /** After a power word: the line or command ends, or an option, `now`, `+N` or `HH:MM` follows — not more prose. */
 const POWER_ARGS = "(?=\\s*$|\\s*[;&|)`]|\\s+(?:-{1,2}\\w|now\\b|\\+\\d|\\d{1,2}:\\d{2}))";
-const POWER_COMMAND = new RegExp(
-	`${COMMAND_START}${COMMAND_WRAPPERS}(reboot|poweroff|halt|shutdown)${POWER_ARGS}`,
+const POWER_OR_SERVICE_COMMAND = new RegExp(
+	`${COMMAND_START}${COMMAND_WRAPPERS}(?:(?:reboot|poweroff|halt|shutdown)${POWER_ARGS}|service\\s+[\\w@.-]+\\s+(?:stop|restart|reload)\\b)`,
 	"gi",
 );
 
-/** `service_control` through a power command (`sudo reboot`, `shutdown -h now`) in command position, not in prose. */
+/** `service_control` through a power command (`sudo reboot`, `shutdown -h now`) or `service <unit> stop` — the SysV wrapper for the same daemons — in command position, not in prose. */
 function powerCommands(line: string): Hit[] {
-	if (!/\b(?:reboot|poweroff|halt|shutdown)\b/i.test(line)) return [];
-	return Array.from(line.matchAll(POWER_COMMAND), (m) => {
-		const end = m.index + m[0].length;
-		return { rule: "service_control", start: end - (m[1] ?? "").length, end };
-	});
+	return Array.from(line.matchAll(POWER_OR_SERVICE_COMMAND), (m) => ({
+		rule: "service_control",
+		start: m.index + m[0].search(/\b(?:reboot|poweroff|halt|shutdown|service)\b/i),
+		end: m.index + m[0].length,
+	}));
 }
 
 /** A cd that changes where the following lines run, with its target word (empty for `cd` alone). */
@@ -957,7 +961,8 @@ function markdownSpelling(spelling: Spelling): Spelling {
 }
 
 /** Options before a git subcommand that take the next word as their value. */
-const GIT_VALUE_OPTION = /^(?:-[Cc]|--(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source))$/;
+const GIT_VALUE_OPTION =
+	/^(?:-[Cc]|--(?:git-dir|work-tree|namespace|super-prefix|config-env|attr-source|exec-path|shallow-file))$/;
 
 /** The shell word starting at `at`, quotes removed, and where it ends: at a blank or a separator outside quotes. */
 function shellWord(text: string, at: number): { word: string; end: number } {
@@ -1085,7 +1090,7 @@ function scanSpelling(
 	const hits: Hit[] = [
 		...[...found.values()].filter((hit) => !(hit.rule === "secret_path" && inCdTarget(cds, hit))),
 		...pushesProtected(blanked, branches),
-		...removesAbsoluteTree(text),
+		...removesAbsoluteTree(text, cwd, cds),
 		...entersBotHome(text),
 		...[...climbsIntoSecrets(text), ...globsIntoSecrets(text)].filter((hit) => !inCdTarget(cds, hit)),
 		...powerCommands(text),

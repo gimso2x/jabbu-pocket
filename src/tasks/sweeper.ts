@@ -112,6 +112,8 @@ export interface TaskSweepDeps {
 	channels: ChannelRegistry;
 	/** The daemon's check queue: told each sweep which tasks still count, so a closed task's checks are cancelled. */
 	checkRunner?: Pick<TaskCheckRunner, "retain">;
+	/** The remote tasks' check queue (same contract as `checkRunner`). */
+	remoteCheckRunner?: Pick<TaskCheckRunner, "retain">;
 	/** The task's herdr board card link for the reached/blocked/stale notices; absent → no board footer. */
 	boardLink?(row: TaskRow): Promise<string | undefined>;
 	/** The dashboard's diff view of the task for the reached card; absent or undefined → no `변경 보기:` line. */
@@ -230,9 +232,10 @@ export class TaskSweeper {
 		this.#sweepAgents.clear();
 		this.#sweepQuestions.clear();
 		const active = this.#deps.ledger.listActive();
-		// A task whose checks just ended (`due`) is judged before tasks with nothing new; both halves keep creation order.
-		const ordered = [...active.filter((row) => due.has(row.taskId)), ...active.filter((row) => !due.has(row.taskId))];
-		this.#deps.checkRunner?.retain(new Set([...active, ...this.#deps.ledger.listInReview()].map((row) => row.taskId)));
+		const ordered = [...active.filter((row) => due.has(row.taskId)), ...active.filter((row) => !due.has(row.taskId))]; // due first
+		const keep = new Set([...active, ...this.#deps.ledger.listInReview()].map((row) => row.taskId));
+		this.#deps.checkRunner?.retain(keep);
+		this.#deps.remoteCheckRunner?.retain(keep);
 		for (const row of ordered) {
 			judged.add(row.taskId);
 			if (await this.#remoteClock.waits(row, startedAt, due.has(row.taskId), () => this.#sweepAgent(row))) {
