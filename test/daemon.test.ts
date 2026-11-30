@@ -485,6 +485,7 @@ describe("unix socket", () => {
 			ok: true,
 			status: {
 				ompVersion: "omp-test 0",
+				version: "0.2.0",
 				timezone: "Asia/Seoul",
 				daemonRunning: true,
 				origins: [{ originKey: ORIGIN, epoch: 1, ompPid: null, busy: false }],
