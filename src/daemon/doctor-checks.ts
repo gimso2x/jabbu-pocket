@@ -18,6 +18,13 @@ export const octal = (mode: number): string => `0${mode.toString(8)}`;
 type Report = (ok: boolean, name: string, detail: string) => void;
 
 /**
+ * Bound for the git probes below: the same 10 s `requireGitRepo` (`config.ts`) gives its `rev-parse` call, so a
+ * wedged git cannot hang `doctor` past one probe. Kept local to this file rather than shared with `config.ts` —
+ * that file sits exactly on its LOC baseline. The `timeoutMs` parameter on the two checks is the seam for it.
+ */
+const GIT_TIMEOUT_MS = 10_000;
+
+/**
  * `channels.discord` set: the token file's mode, then the token against `GET /users/@me` (bot id and name) and
  * `GET /gateway/bot` (gateway URL). With `homeDir`, the live gateway from the daemon's heartbeat stamp too: the REST
  * checks validate the token, not the gateway. Only ids, names and URLs are printed. Off: no line at all.
@@ -131,6 +138,7 @@ export function checkRecordsBackup(
 	config: Pick<JabbuConfig, "configPath" | "recordsRepo">,
 	homeDir: string,
 	warn: (name: string, detail: string) => void,
+	timeoutMs = GIT_TIMEOUT_MS,
 ): void {
 	const repo = config.recordsRepo;
 	if (repo === undefined) return;
@@ -141,7 +149,9 @@ export function checkRecordsBackup(
 	} catch {
 		return;
 	}
-	const remotes = Bun.spawnSync(["git", "-C", repo, "remote"], { stdout: "pipe", stderr: "pipe" });
+	// A wedged git used to hang the whole doctor run here: the bound kills the probe, and a timeout reports
+	// exitCode null, which the check below already reads as an unreadable repo — so this stays silent.
+	const remotes = Bun.spawnSync(["git", "-C", repo, "remote"], { stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
 	if (remotes.exitCode !== 0 || remotes.stdout.toString().trim() !== "") return;
 	if (isUnderBundleSource(repo, homeDir)) return;
 	warn(
@@ -206,14 +216,27 @@ export function checkInjectedFiles(homeDir: string, warn: (name: string, detail:
  * The `code rollback` line: a `detach` code rollback left the checkout on head.last-good (journal in the absolute git
  * dir), so the owner learns how to come back. Nothing when there is no journal or `repoDir` is not a git checkout.
  */
-export function checkCodeRollbackJournal(repoDir: string, warn: (name: string, detail: string) => void): void {
+export function checkCodeRollbackJournal(
+	repoDir: string,
+	warn: (name: string, detail: string) => void,
+	timeoutMs = GIT_TIMEOUT_MS,
+): void {
 	// qa-z #62: without git on PATH the spawn throws ENOENT and would kill the whole doctor run before the discord
 	// check; a host without git has no checkout to report on anyway.
 	if (Bun.which("git") === null) return;
 	const gitDir = Bun.spawnSync(["git", "-C", repoDir, "rev-parse", "--absolute-git-dir"], {
 		stdout: "pipe",
 		stderr: "pipe",
+		timeout: timeoutMs,
 	});
+	if (gitDir.exitedDueToTimeout) {
+		// Unlike a non-repo (silent below), a timeout means the checkout could not be read at all: say so.
+		warn(
+			"code rollback",
+			`${repoDir} unreadable (git rev-parse timed out): check the checkout, then bun src/main.ts apply --clear-rollback`,
+		);
+		return;
+	}
 	if (gitDir.exitCode !== 0) return;
 	const path = join(gitDir.stdout.toString().trim(), CODE_ROLLBACK_JOURNAL);
 	let journal: CodeRollbackJournal | undefined;
