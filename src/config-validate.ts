@@ -56,7 +56,7 @@ export function asRecord(value: unknown): Record<string, unknown> | undefined {
 }
 
 /** Control characters (NUL included) never belong in a path, argument or name that later reaches spawn or the filesystem. */
-const CONTROL_CHARS = /\p{Cc}/u;
+export const CONTROL_CHARS = /\p{Cc}/u;
 
 export function requiredString(configPath: string, obj: Record<string, unknown>, key: string, field = key): string {
 	const value = obj[key];
