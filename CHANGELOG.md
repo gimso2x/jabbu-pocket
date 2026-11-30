@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- 비용: 턴 상한이 이제 자기 세션 파일의 턴 안 `model_usage` 지출(자동 압축·확장 모델 호출)도 봅니다. 전에는 어시스턴트 `message_end`와 하위 에이전트 지출만 세서, 턴 도중 압축이 일어나면 그 비용만큼 상한을 늦게 보거나 못 봤습니다. `costUsd + subAgentUsd + mainModelUsageUsd`를 매 메시지·`task` 결과·15초 스윕마다 다시 읽어 판단합니다.
 - 정리(다이어트 12차): 쓰이지 않는 채팅 명령 4개(`!btw`·`!budget`·`!brief`/`!브리핑`·`!용도`)와 주기 스킬 리뷰(`skillReviewTurns`)를 뺐습니다(`!followup`·`!distill`과 Discord 자리 블록은 유지). DB 스키마 14 → 15(`conversation_purposes` 표 삭제 — 되돌리려면 백업 복원 필요)로 올렸고, config.json에 남은 `skillReviewTurns`·`briefing` 키는 `unknown_key` 경고만 내고 기동합니다.
 - 대화: 턴이 도구를 쓴 뒤 실패하면 오너 실패 알림(`[turn failed] …`)에 그 턴이 이미 한 일을 한 줄 덧붙입니다(`지금까지 도구 N회 · 마지막: …`). 예전에는 작업을 끝낸 뒤 모델 호출 실패로 턴이 죽으면 실패 알림만 가서 아무것도 안 된 것처럼 보였습니다.
 - 작업 레인: Discord 레인 스레드 이름 앞에 레인 상태 단어를 붙입니다(`[working]`·`[waiting]`·`[done]`). 스레드를 만들 때 `[working]`으로 시작하고, 멈춤·완료 주장·미완료 보고에 `[waiting]`, 닫히면 `[done]`으로 허브가 바꿉니다(이름의 나머지는 그대로). 다른 대화의 스레드를 빌린 레인은 이름을 건드리지 않습니다.

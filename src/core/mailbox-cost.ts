@@ -1,4 +1,5 @@
 import { subAgentWindowCost, TURN_STOP_RATIO, turnCapStopReason, turnCapWarnText } from "../ops/cost-cap";
+import { mainModelUsageCost } from "../ops/main-model-usage";
 
 /** Injected so tests use `FakeOmpDriver`; production builds an `RpcOmpDriver` for (origin, sessionDir). */
 import type { ActiveTurn, MailboxHost } from "./mailbox-types";
@@ -8,15 +9,15 @@ import type { ActiveTurn, MailboxHost } from "./mailbox-types";
 export { chargeSessionWindow, recordDailyCost } from "./mailbox-ledger";
 
 /**
- * Applies `costCap.turnUsd` to the turn's total (its own assistant calls plus the in-window sub-agent
- * transcripts): on reaching the ceiling the thread gets one warning (the turn goes on), on reaching 3x it is
- * aborted and settled as `cost_cap`. Nothing runs without a ceiling or for a settled turn.
+ * Applies `costCap.turnUsd` to the turn's total: its own assistant calls plus the in-window sub-agent transcripts
+ * and its own session file's in-window `model_usage` records: on reaching the ceiling the thread gets one warning
+ * (the turn goes on); at 3x it is aborted and settled as `cost_cap`. Nothing runs without a ceiling or a live turn.
  */
 export function judgeTurnCost(host: MailboxHost, turn: ActiveTurn): void {
 	if (host.turn() !== turn) return;
 	const cap = host.deps.costCap?.()?.turnUsd;
 	if (cap === undefined) return;
-	const spent = turn.costUsd + turn.subAgentUsd;
+	const spent = turn.costUsd + turn.subAgentUsd + turn.mainModelUsageUsd;
 	if (spent <= 0 || turn.costStopReason !== undefined) return;
 	if (spent >= cap * TURN_STOP_RATIO) {
 		// The reason is kept on the turn: the final this abort causes settles with it (`#onFinal`).
@@ -32,10 +33,11 @@ export function judgeTurnCost(host: MailboxHost, turn: ActiveTurn): void {
 }
 
 /**
- * Re-reads the turn's sub-agent transcripts and judges again. Off the actor's chain because it reads files; a
- * read failure is logged as `turn_subagent_cost_failed` and the turn keeps the sub-agent total it had.
+ * Re-reads the turn's sub-agent transcripts and its main session file's `model_usage` records (auto-compaction and
+ * extension model calls, which `#accrueTurnCost` never sees) and judges again. Off the actor's chain because it reads
+ * files; a read failure is logged as `turn_subagent_cost_failed` and the turn keeps the totals it had.
  */
-export function refreshSubAgentCost(host: MailboxHost, turn: ActiveTurn): void {
+export function refreshTurnFileCost(host: MailboxHost, turn: ActiveTurn): void {
 	if (host.deps.costCap?.()?.turnUsd === undefined) return;
 	host.background("turn_subagent_cost_failed", async () => {
 		if (host.turn() !== turn) return;
@@ -68,6 +70,9 @@ export function refreshSubAgentCost(host: MailboxHost, turn: ActiveTurn): void {
 		});
 		if (host.turn() !== turn) return;
 		turn.subAgentUsd = window.cost;
+		const main = await mainModelUsageCost({ sessionFile: file, from: turn.startedAt, to: clock.now() });
+		if (host.turn() !== turn) return;
+		turn.mainModelUsageUsd = main.cost;
 		judgeTurnCost(host, turn);
 	});
 }
@@ -81,7 +86,7 @@ export async function abortCostCap(host: MailboxHost, turn: ActiveTurn, cap: num
 	const driver = host.driver();
 	if (!driver || host.turn() !== turn) return;
 	const { originKey, log } = host.deps;
-	const spent = turn.costUsd + turn.subAgentUsd;
+	const spent = turn.costUsd + turn.subAgentUsd + turn.mainModelUsageUsd;
 	const reason = turn.costStopReason ?? turnCapStopReason(cap, spent);
 	log.warn("cost_cap_turn_stop", { origin: originKey, opRef: turn.opRef, cost: spent, cap });
 	let stopFirst = false;
