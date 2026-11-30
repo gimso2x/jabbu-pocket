@@ -21,6 +21,7 @@ describe("redact", () => {
 		`ghs_${"D".repeat(36)}`,
 		`ghr_${"e".repeat(36)}`,
 		`github_pat_${"F".repeat(22)}_${"g".repeat(59)}`,
+		`ya29.${"A".repeat(80)}`,
 	])("%s is replaced", (token) => {
 		expect(redact(`before ${token} after`)).toBe(`before ${REDACTED} after`);
 	});
@@ -55,6 +56,10 @@ describe("redact", () => {
 	test("a Discord bot token shape is replaced", () => {
 		expect(redact(`토큰 ${discordToken} 끝`)).toBe(`토큰 ${REDACTED} 끝`);
 		expect(redact(`Bot ${discordToken}`)).toBe(`Bot ${REDACTED}`);
+	});
+
+	test("a short ya29 body is not a token", () => {
+		expect(redact("ya29.short and ya29. alone")).toBe("ya29.short and ya29. alone");
 	});
 
 	test("dotted words, versions, hosts and JWT-like headers are not Discord tokens", () => {

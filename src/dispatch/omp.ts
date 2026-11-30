@@ -45,6 +45,8 @@ export function dispatchEnv(inherited: Record<string, string | undefined>): Reco
 /** After a timeout or abort kills the tree, how long a child that has not exited yet gets before the run ends anyway. */
 const KILL_GRACE_MS = 2_000;
 
+const CUT_HIGH_HALF = /[\uD800-\uDBFF]$/; // a head cut never keeps the high half of a split pair
+const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/; // a tail cut never starts on its low half
 const spawnProcess: ProcessRunner = (cmd, opts) => {
 	if (opts.signal?.aborted) return Promise.resolve({ code: null, stdout: "", stderr: "", timedOut: false });
 	let child: ChildProcess;
@@ -71,16 +73,21 @@ const spawnProcess: ProcessRunner = (cmd, opts) => {
 	let stdout = "";
 	let timedOut = false,
 		truncated = false;
-	const stdoutCap = opts.stdoutCap ?? DEFAULT_STDOUT_CAP;
+	let stdoutCap = opts.stdoutCap ?? DEFAULT_STDOUT_CAP;
 	child.stdout?.setEncoding("utf8");
 	child.stdout?.on("data", (chunk: string) => {
 		if (stdout.length + chunk.length > stdoutCap) truncated = true; // one read can cross the cap by itself
-		if (stdout.length < stdoutCap) stdout += chunk.slice(0, stdoutCap - stdout.length);
+		if (stdout.length < stdoutCap) {
+			const room = stdoutCap - stdout.length;
+			stdout += room >= chunk.length ? chunk : chunk.slice(0, room).replace(CUT_HIGH_HALF, "");
+			if (room < chunk.length) stdoutCap = stdout.length; // a clipped pair's slot stays spent: no refill
+		}
 	});
 	let stderr = "";
 	child.stderr?.setEncoding("utf8");
 	child.stderr?.on("data", (chunk: string) => {
-		stderr = `${stderr}${chunk}`.slice(-4_000);
+		const combined = `${stderr}${chunk}`;
+		stderr = combined.length > 4_000 ? combined.slice(-4_000).replace(CUT_LOW_HALF, "") : combined;
 	});
 	const done = Promise.withResolvers<{ code: number | null; spawnError?: string }>();
 	child.once("error", (error) => done.resolve({ code: null, spawnError: error.message }));
@@ -750,6 +757,6 @@ export async function herdrReadAgent(
 ): Promise<{ ok: boolean; output?: string; error?: string }> {
 	const result = await herdrRun(["agent", "read", name], options);
 	return result.code === 0
-		? { ok: true, output: redact(result.stdout.trim()).slice(-4_000) }
+		? { ok: true, output: redact(result.stdout.trim()).slice(-4_000).replace(CUT_LOW_HALF, "") }
 		: { ok: false, error: herdrFailure(result) };
 }
