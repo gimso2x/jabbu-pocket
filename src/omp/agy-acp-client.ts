@@ -34,12 +34,11 @@ const ACP_KILL_GRACE_MS = 2_000;
 
 /** Returns the byte length of the first line (or newline-less residual) over `MAX_RPC_FRAME_BYTES`, or 0. */
 export function oversizedLineBytes(lines: readonly string[], residual = ""): number {
-	for (const line of lines) {
+	for (const line of [...lines, residual]) {
 		const bytes = Buffer.byteLength(line);
 		if (bytes > MAX_RPC_FRAME_BYTES) return bytes;
 	}
-	const bytes = Buffer.byteLength(residual);
-	return bytes > MAX_RPC_FRAME_BYTES ? bytes : 0;
+	return 0;
 }
 
 /** The agy CLI to spawn: a path must be executable, a name is looked up on the child's PATH. */
@@ -187,9 +186,8 @@ export class AgyAcpClient {
 			};
 		this.#pending.set(id, { method, resolve: settle(resolve), reject: settle(reject) });
 		if (timeoutMs !== undefined) {
-			timer = setTimeout(() => {
-				this.#pending.get(id)?.reject(new OmpDriverError("rpc_error", `agy acp ${method}: no reply in ${timeoutMs}ms`));
-			}, timeoutMs);
+			const timeout = new OmpDriverError("rpc_error", `agy acp ${method}: no reply in ${timeoutMs}ms`);
+			timer = setTimeout(() => this.#pending.get(id)?.reject(timeout), timeoutMs);
 		}
 		try {
 			this.#write({ jsonrpc: "2.0", id, method, params });
@@ -205,10 +203,9 @@ export class AgyAcpClient {
 
 	/** Signals the child's whole process tree, a descendant that left the group included; a group already gone is fine. */
 	kill(signal: NodeJS.Signals = "SIGTERM"): void {
-		const fresh = captureTree(this.pid);
 		const members = new Map<number, ProcStat>();
-		for (const member of fresh.members) members.set(member.pid, member);
-		for (const member of this.#tree?.members ?? []) members.set(member.pid, member);
+		for (const member of [...captureTree(this.pid).members, ...(this.#tree?.members ?? [])])
+			members.set(member.pid, member);
 		this.#tree = { leaderPid: this.pid, members: [...members.values()] };
 		signalTree(this.#tree, signal);
 	}
@@ -246,7 +243,15 @@ export class AgyAcpClient {
 			return;
 		}
 		if (method !== undefined) {
-			this.#handlers.onNotification(method, params);
+			try {
+				this.#handlers.onNotification(method, params);
+			} catch (error) {
+				this.#options.log?.warn("agy.acp.line_handler_failed", {
+					origin: this.#options.originKey,
+					method,
+					error: String(error),
+				});
+			}
 			return;
 		}
 		const pending = typeof message.id === "number" ? this.#pending.get(message.id) : undefined;
@@ -315,8 +320,9 @@ export class AgyAcpClient {
 					return;
 				}
 			}
-		} catch {
-			// stream closed with the child
+		} catch (error) {
+			this.#options.log?.warn("agy.acp.stdout_failed", { origin: this.#options.originKey, error: String(error) });
+			if (!this.#exited) void this.end(ACP_KILL_GRACE_MS);
 		}
 		this.#handleLine(buffer);
 	}
@@ -353,11 +359,9 @@ const recordOf = (value: unknown): Record<string, unknown> | undefined => (isRec
  * `--dangerously-skip-permissions`, so a request that still comes (a subagent's) is meant to pass; `allow_always` is
  * never chosen, as agy would keep it as a lasting rule.
  */
-function permissionOutcome(params: Record<string, unknown>):
-	| { outcome: "selected"; optionId: string }
-	| {
-			outcome: "cancelled";
-	  } {
+function permissionOutcome(
+	params: Record<string, unknown>,
+): { outcome: "selected"; optionId: string } | { outcome: "cancelled" } {
 	const options = Array.isArray(params.options) ? params.options.filter(isRecord) : [];
 	const optionId = str(options.find((option) => option.kind === "allow_once")?.optionId);
 	return optionId === undefined ? { outcome: "cancelled" } : { outcome: "selected", optionId };
