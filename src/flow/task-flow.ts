@@ -14,7 +14,9 @@ export interface FlowStatus {
 }
 
 const JUDGE = ["ac", "integrity", "signals", "outcome"];
-const INTEGRITY_WORDS = ["diff", "무결성", "too large", "상한"];
+const INTEGRITY_WORDS = ["무결성", "상한"];
+/** `diff`/`too large` match as whole words, case-insensitively (Korean has no word-boundary equivalent). */
+const INTEGRITY_RE = /\bdiff\b|\btoo large\b/i;
 
 /**
  * Node states of each task: notices and transitions merged in time order and replayed, so a node shows the value
@@ -34,9 +36,10 @@ export function taskFlowStatus(tasks: FlowTask[], transitions: FlowTransition[],
 		/** A block fails `build` (or `integrity` for a `diff`/size-limit reason), cut to 120 chars. */
 		const failBlock = (reason: string, at: number) => {
 			// An empty reason must not blank an existing fail message: keep it, or the fallback when none.
-			const node = INTEGRITY_WORDS.some((word) => reason.includes(word)) ? "integrity" : "build";
+			const integrity = INTEGRITY_RE.test(reason) || INTEGRITY_WORDS.some((word) => reason.includes(word));
+			const node = integrity ? "integrity" : "build";
 			const msg = reason === "" ? (nodes.get(node)?.msg ?? "PROGRESS status: blocked") : reason;
-			set(node, "fail", msg.slice(0, 120), at);
+			set(node, "fail", Array.from(msg).slice(0, 120).join(""), at);
 		};
 		const reach = (at: number) => {
 			for (const node of JUDGE) set(node, "pass", "", at);

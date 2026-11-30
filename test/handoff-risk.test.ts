@@ -935,6 +935,30 @@ describe("scanHandoffBrief: ANSI-C quoting, quote splicing, escaped slash, and s
 	});
 });
 
+describe("r25 F8: service wrapper and docker teardown commands", () => {
+	test("service <unit> stop, docker compose down and docker system prune are high_risk via service_control", () => {
+		for (const brief of [
+			"service discord-gateway stop",
+			"service cron stop",
+			"sudo service nginx restart",
+			"docker compose down",
+			"docker compose down -v",
+			"docker system prune -f",
+			"podman compose down",
+		]) {
+			const scan = scanHandoffBrief(brief);
+			expect({ brief, verdict: scan.verdict }).toEqual({ brief, verdict: "high_risk" });
+			expect(scan.findings).toContainEqual(expect.objectContaining({ rule: "service_control", severity: "high_risk" }));
+		}
+	});
+
+	test("service in prose, and docker compose up, stay clear", () => {
+		for (const brief of ["the service stops responding", "docker compose up", "docker compose ps"]) {
+			expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "clear" });
+		}
+	});
+});
+
 describe("r25 F7: relative rm -rf in the bot home", () => {
 	const verdict = (brief: string) => scanHandoffBrief(brief).verdict;
 
