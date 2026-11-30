@@ -103,15 +103,16 @@ describe("recallTokens", () => {
 });
 
 describe("rankRecall", () => {
+	const mk = (text: string, createdAt: number): RecallCandidate => ({
+		kind: "inbound",
+		originKey: "discord/ch/300000000000000001",
+		threadRef: "300000000000000001:1001",
+		createdAt,
+		text,
+		opRef: null,
+	});
+
 	test("rarer shared words score higher; same score keeps the newer first", () => {
-		const mk = (text: string, createdAt: number): RecallCandidate => ({
-			kind: "inbound",
-			originKey: "discord/ch/300000000000000001",
-			threadRef: "300000000000000001:1001",
-			createdAt,
-			text,
-			opRef: null,
-		});
 		const ranked = rankRecall("배포 스크립트", [
 			mk("배포 로그", 1),
 			mk("배포 로그", 2),
@@ -122,6 +123,20 @@ describe("rankRecall", () => {
 		expect(ranked[1]?.candidate.createdAt).toBe(2);
 		expect(ranked[2]?.candidate.createdAt).toBe(1);
 		expect(ranked[3]?.score).toBe(0);
+	});
+
+	test("past-reference scaffolding words do not score, so the topical answer outranks another past question", () => {
+		const ranked = rankRecall("저번에 말한 배포 스크립트 경로 뭐였지", [
+			mk("배포 스크립트 경로 /opt/x", 1),
+			mk("저번에 말한 거 뭐였지", 2),
+			mk("회의록 정리", 3),
+		]);
+		expect(ranked[0]?.candidate.createdAt).toBe(1);
+		// The past question shares only scaffolding (저번, 말한, 뭐였지), so it scores 0; ties keep newer first.
+		expect(ranked[1]?.candidate.createdAt).toBe(3);
+		expect(ranked[1]?.score).toBe(0);
+		expect(ranked[2]?.candidate.createdAt).toBe(2);
+		expect(ranked[2]?.score).toBe(0);
 	});
 });
 
@@ -174,6 +189,38 @@ describe("listRecallCandidates + buildRecallBlock", () => {
 		expect(result.block).toContain(
 			"- 2026-11-01 09:00 오너 (스레드 300000000000000001:1000001): 배포 스크립트 경로는 /opt/x",
 		);
+	});
+
+	test("(1b) other past questions do not fill the block when only one topical row exists", () => {
+		const candidates: RecallCandidate[] = [
+			{
+				kind: "inbound",
+				originKey: "discord/ch/300000000000000001",
+				threadRef: "300000000000000001:1000001",
+				createdAt: 1,
+				text: "배포 스크립트 경로 /opt/x",
+				opRef: null,
+			},
+			...["저번에 말한 거 기억나", "아까 말한 거 뭐였지", "저번에 얘기한 거 뭐였지", "저번에 말한 거 확인"].map(
+				(text, i) => ({
+					kind: "inbound" as const,
+					originKey: "discord/ch/300000000000000001",
+					threadRef: `300000000000000001:100000${i + 2}`,
+					createdAt: i + 2,
+					text,
+					opRef: null,
+				}),
+			),
+		];
+		const result = buildRecallBlock({
+			timezone: "Asia/Seoul",
+			text: "저번에 말한 배포 스크립트 경로 뭐였지",
+			candidates: () => candidates,
+			freshSession: false,
+			channel: "300000000000000001",
+		});
+		expect(result.hits).toBe(1);
+		expect(result.block).toContain("/opt/x");
 	});
 
 	test("a peer bot's request is never a recall candidate, so it cannot reach another thread labelled 오너", () => {
