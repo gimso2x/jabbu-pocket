@@ -334,6 +334,21 @@ test("renderStatusText formats agyAccounts line with blocked reset time", () => 
 	expect(errored).toContain("agy 계정: 오류 (order 읽기 실패 (ENOENT)) — 기본 계정으로 동작 중");
 });
 
+test("renderStatusText shows the daemon version when the report carries it, nothing when it does not (r36 F5)", () => {
+	const baseReport: StatusReport = {
+		ompVersion: "19.1.1",
+		timezone: "Asia/Seoul",
+		daemonRunning: true,
+		origins: [],
+		ledger: { pending: 0, inflight: 0, confirmed: 0, ambiguous: 0, expired: 0 },
+		inbound: { pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 },
+		monitors: { count: 0, next: null },
+		openGates: [],
+	};
+	expect(renderStatusText({ ...baseReport, version: "0.2.0" })).toContain("데몬 버전 0.2.0");
+	expect(renderStatusText(baseReport)).not.toContain("데몬 버전");
+});
+
 test("AgyAccountPool logs order read failure once, surfaces status error, and recovers when fixed", () => {
 	const root = tempDir("jabbu-pool-order-err-");
 	const accDir = join(root, "agy-accounts");
