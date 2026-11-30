@@ -864,6 +864,8 @@ describe("herdr", () => {
 	test.each([
 		["dispatchHosts without herdr", baseConfig({ dispatchHosts: hosts }), "(field=herdr)"],
 		["herdrBoard without herdr", baseConfig({ herdrBoard: board }), "(field=herdr)"],
+		["workerOmpArgs without herdr", baseConfig({ workerOmpArgs: ["--prewalk"] }), "(field=herdr)"],
+		["workerAgy without herdr", baseConfig({ workerAgy: { model: "gemini-4-hydrogen-high" } }), "(field=herdr)"],
 		["relative herdr.bin", baseConfig({ herdr: { bin: "bin/herdr" } }), "(field=herdr.bin)"],
 		["bare herdr.bin", baseConfig({ herdr: { bin: "herdr" } }), "(field=herdr.bin)"],
 		["non-string herdr.bin", baseConfig({ herdr: { bin: 5 } }), "(field=herdr.bin)"],
