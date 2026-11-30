@@ -72,6 +72,7 @@ import {
 } from "./daemon-context";
 import { answerDialogsFor, cwdFor, floorsSurfaceFor, hostToolsFor, peerTouched } from "./daemon-host-tools";
 import { handleIpc } from "./daemon-ipc";
+import { seedEstablishedOnboarding } from "./daemon-onboarding";
 import { DaemonOpsPanel } from "./daemon-ops-panel";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
@@ -355,6 +356,7 @@ export class Daemon {
 		store.setPeerCallPolicy(peerCallPolicyOf(config));
 		store.setAlertChannel({ discord: config.channels.discord?.alertChannelId });
 		this.#store = store;
+		seedEstablishedOnboarding(store, log);
 		// The wiki result notes; `config.wikiNotes` is read on every use, so a reload turns them on or off.
 		const wikiNotes = new WikiNotes({
 			config: () => this.#options.config.wikiNotes,
@@ -1029,10 +1031,8 @@ export class Daemon {
 		return { ok: true, opRefs: opRefs.length, approvals: cancelled };
 	}
 
-	/**
-	 * `jabbu-pocket reload` / SIGHUP: re-reads config.json and applies the live fields (see `LIVE_FIELDS`); restart-bound
-	 * fields are reported, not applied. An unreadable or invalid file keeps the running config untouched.
-	 */
+	/** `jabbu-pocket reload` / SIGHUP: re-reads config.json and applies the live fields (see `LIVE_FIELDS`); restart-bound
+	 * fields are reported, not applied. An unreadable or invalid file keeps the running config untouched. */
 	reloadConfig(trigger: "ipc" | "sighup"): ReloadResult {
 		const current = this.#options.config;
 		let fresh: JabbuConfig;
@@ -1098,10 +1098,8 @@ export class Daemon {
 		postThreadNotices(this.#ctx, threads, RESTART_NOTICE_TEXT.draining);
 	}
 
-	/**
-	 * Consumes the drain marker: "back" at the next start (a marker older than {@link RESTART_NOTICE_STALE_MS} is an
-	 * unrelated leftover and is dropped silently), "cancelled" when the drain ends without a restart.
-	 */
+	/** Consumes the drain marker: "back" at the next start (a marker older than {@link RESTART_NOTICE_STALE_MS} is an
+	 * unrelated leftover and is dropped silently), "cancelled" when the drain ends without a restart. */
 	#announceMarker(kind: "back" | "cancelled"): void {
 		const { config } = this.#options;
 		const marker = takeRestartMarker(config.homeDir, (reason) =>
@@ -1163,11 +1161,9 @@ export class Daemon {
 		return router?.draining ? { ...withFreeze, drain: this.drainCounts() } : withFreeze;
 	}
 
-	/**
-	 * `jabbu-pocket inject`: the bot posts a `🧪 inject <nonce>` root message in the conversation and feeds the owner
+	/** `jabbu-pocket inject`: the bot posts a `🧪 inject <nonce>` root message in the conversation and feeds the owner
 	 * message through that platform adapter's own path (same normalizeInbound, same fencing of `quoted`), threaded under
-	 * that root (with `thread`: a reply in that existing thread, and the owner message a reply of it).
-	 */
+	 * that root (with `thread`: a reply in that existing thread, and the owner message a reply of it). */
 	async inject(request: InjectRequest): Promise<InjectResult> {
 		if (this.#adapters.size === 0) throw new Error("daemon not started");
 		if (request.asOwner !== true) throw new Error("inject requires --as-owner");
@@ -1291,10 +1287,8 @@ export class Daemon {
 		this.#log.info("daemon_stop", { boot: this.#options.bootId });
 	}
 
-	/**
-	 * The bounded wait for a running skill review: the fence in `stop()` starts nothing new, so this only waits out
-	 * a review already in flight (still orphaned past the bound); a candidate pass waits on a click, its writes done.
-	 */
+	/** The bounded wait for a running skill review: the fence in `stop()` starts nothing new, so this only waits out
+	 * a review already in flight (still orphaned past the bound); a candidate pass waits on a click, its writes done. */
 	async #reviewIdleBounded(): Promise<void> {
 		await this.#boundedIdle(this.#review.idle(), "stop_review_timeout");
 	}
