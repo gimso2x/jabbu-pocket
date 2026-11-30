@@ -557,9 +557,16 @@ describe("qa-z lane integrity edges", () => {
 
 	test("the fixed negative-test pattern is cheap on a 64KB worst-case line", () => {
 		const line = `+it("${"거부 ".repeat(10_900)}", () => {`;
-		const started = performance.now();
-		categories("done", hunkOf("test/a.test.ts", line));
-		expect(performance.now() - started).toBeLessThan(50);
+		const hunk = hunkOf("test/a.test.ts", line);
+		// Best of 3 under a 200ms bound: a loaded CI runner pushed one linear run past 50ms, while a backtracking
+		// pattern on this 64KB line takes seconds.
+		let best = Number.POSITIVE_INFINITY;
+		for (let run = 0; run < 3; run++) {
+			const started = performance.now();
+			categories("done", hunk);
+			best = Math.min(best, performance.now() - started);
+		}
+		expect(best).toBeLessThan(200);
 	});
 
 	test("#105: a plan path the worker turned into a FIFO, a symlink or a link out of the tree declares nothing and never blocks", async () => {

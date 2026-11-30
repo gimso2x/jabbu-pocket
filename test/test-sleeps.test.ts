@@ -52,6 +52,44 @@ describe("unjustifiedSleeps", () => {
 		]);
 	});
 
+	test("지연 뒤에 콜백 인자·주석이 와도 걸린다", () => {
+		const diff = diffOf([
+			...hunk(
+				"-0,0 +1,3",
+				"+setTimeout(poll, 500, token);",
+				"+setInterval(fn, 100, arg);",
+				"+setTimeout(fn, 100 /* ms */);",
+			),
+		]);
+		const hits = unjustifiedSleeps(diff);
+		expect(hits.map((hit) => [hit.file, hit.line])).toEqual([
+			["test/a.ts", 1],
+			["test/a.ts", 2],
+			["test/a.ts", 3],
+		]);
+	});
+
+	test("여는 줄 주석 안의 `)`가 여러 줄 호출을 닫은 것으로 세지 않는다", () => {
+		const sleep = diffOf([...hunk("-0,0 +1,2", "+await Bun.sleep( // wait (ms)", "+  1000);")]);
+		expect(unjustifiedSleeps(sleep).map((hit) => [hit.file, hit.line, hit.text])).toEqual([
+			["test/a.ts", 1, "await Bun.sleep( // wait (ms)"],
+		]);
+		const timeout = diffOf([...hunk("-0,0 +1,3", "+setTimeout( // wait (ms)", "+  () => {},", "+  500);")]);
+		expect(unjustifiedSleeps(timeout).map((hit) => [hit.file, hit.line])).toEqual([["test/a.ts", 1]]);
+	});
+
+	test("변수·0 지연은 인자가 더 있어도 통과하고 주석 처리된 sleep은 걸리지 않는다", () => {
+		const diff = diffOf([
+			...hunk(
+				"-0,0 +1,3",
+				"+setTimeout(fn, delayMs, arg);",
+				"+setTimeout(fn, 0, arg);",
+				"+// setTimeout(resolve, 50);",
+			),
+		]);
+		expect(unjustifiedSleeps(diff)).toEqual([]);
+	});
+
 	test("setInterval 고정 지연도 한 줄·여러 줄 모두 걸린다", () => {
 		const single = diffOf([...hunk("-0,0 +1", "+setInterval(() => poll(), 100);")]);
 		expect(unjustifiedSleeps(single).map((hit) => [hit.file, hit.line])).toEqual([["test/a.ts", 1]]);
