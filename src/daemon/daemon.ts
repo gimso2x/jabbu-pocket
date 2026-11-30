@@ -428,6 +428,7 @@ export class Daemon {
 					return [];
 				}
 			},
+			recordDeadTurnHeads: (turn) => wikiNotes.recordTurn(turn),
 		});
 		log.info("recovery_done", {
 			answered: recovered.answered,
