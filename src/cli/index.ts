@@ -302,10 +302,9 @@ async function statusCommand(
 		process.stderr.write(
 			`status: daemon version ${report.version} differs from this checkout ${packageVersion()} — restart the daemon after pulling\n`,
 		);
-	if (response !== undefined && report === undefined) {
-		// Socket answered with a non-status reply: broken daemon/socket, not down; fall back to DB.
+	// Socket answered with a non-status reply: broken daemon/socket, not down; fall back to DB.
+	if (response !== undefined && report === undefined)
 		process.stderr.write("status: daemon answered a malformed status report; showing the database instead\n");
-	}
 	if (!report) {
 		const dbPath = join(homeDir, "jabbu.db");
 		if (!existsSync(dbPath)) {
