@@ -187,4 +187,27 @@ describe("expired rows go back to their platform's adapter", () => {
 		expect(store.claimDue(20, "discord")).toEqual([]);
 		expect(store.takeExpired("discord")).toEqual([]);
 	});
+
+	test("a deferred send that expires keeps its sent parts and is not handed over again (r31 F1)", () => {
+		answer(`discord/dm/${DISCORD_CH}`, `${DISCORD_CH}:1.1`, `${DISCORD_CH}:1.1`, "discord answer");
+		const [claimed] = store.claimDue(20, "discord");
+		if (claimed === undefined) throw new Error("nothing claimed");
+		expect(
+			store.deferDelivery(claimed.deliveryId, "ratelimited", { at: now + 5_000, sentParts: 2, replyTs: "9.9" }).state,
+		).toBe("pending");
+		now += 6_000;
+		const [reclaimed] = store.claimDue(20, "discord");
+		if (reclaimed === undefined) throw new Error("nothing reclaimed");
+		now += DAY;
+		const expired = store.deferDelivery(reclaimed.deliveryId, "ratelimited", {
+			at: now + 5_000,
+			sentParts: 2,
+			replyTs: "9.9",
+		});
+		expect(expired.state).toBe("expired");
+		expect(expired.sentParts).toBe(2);
+		expect(expired.replyTs).toBe("9.9");
+		expect(store.claimDue(20, "discord")).toEqual([]);
+		expect(store.takeExpired("discord")).toEqual([]);
+	});
 });
