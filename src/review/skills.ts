@@ -118,18 +118,15 @@ function validProposals(list: unknown[]): SkillProposal[] {
 		const rawChecks = Array.isArray(item.checks) ? item.checks : [];
 		if (rawChecks.length < MIN_CHECKS || rawChecks.length > MAX_CHECKS) continue;
 		const checks: SkillCheck[] = [];
-		let checksOk = true;
 		for (const rawCheck of rawChecks) {
 			const check = rawCheck as Record<string, unknown>;
 			const situation = typeof check?.situation === "string" ? check.situation.trim() : "";
 			const expect = typeof check?.expect === "string" ? check.expect.trim() : "";
-			if (situation === "" || expect === "" || situation.length > MAX_CHECK_TEXT || expect.length > MAX_CHECK_TEXT) {
-				checksOk = false;
+			if (situation === "" || expect === "" || situation.length > MAX_CHECK_TEXT || expect.length > MAX_CHECK_TEXT)
 				break;
-			}
 			checks.push({ situation, expect });
 		}
-		if (!checksOk) continue;
+		if (checks.length !== rawChecks.length) continue;
 		// A proposal must not smuggle a known secret into the skills directory (name ends up in file names too).
 		if (redact(name) !== name) continue;
 		const gateText = `${description}\n${content}\n${evidence}\n${JSON.stringify(checks)}`;
@@ -186,9 +183,7 @@ function renderAdoptionChecks(proposal: SkillProposal): string {
 
 /** Renders the SKILL.md that gets installed (frontmatter + body); unsafe name/description are double-quoted. */
 export function renderSkillFile(proposal: SkillProposal): string {
-	const name = yamlScalar(proposal.name);
-	const description = yamlScalar(proposal.description);
-	return `---\nname: ${name}\ndescription: ${description}\n---\n\n${proposal.content}\n${renderAdoptionChecks(proposal)}`;
+	return `---\nname: ${yamlScalar(proposal.name)}\ndescription: ${yamlScalar(proposal.description)}\n---\n\n${proposal.content}\n${renderAdoptionChecks(proposal)}`;
 }
 
 /** One background review: a fresh omp child on its own origin reads the digest and proposes skills; the proposals
@@ -262,7 +257,19 @@ export async function runSkillReview(
 		return { proposals: 0, installed: 0 };
 	}
 
-	const paths = deps.savePending(proposals);
+	// A notify that must never turn a finished review into a thrown error (adapter down after the work is done):
+	// the caller logs the failure instead.
+	const notifyQuiet = (text: string): Promise<void> => deps.notify(text).catch(() => undefined);
+
+	let paths: string[];
+	try {
+		paths = deps.savePending(proposals);
+	} catch (error) {
+		deps.log.warn("skill_pending_failed", { proposals: proposals.length, error: String(error) });
+		if (options.announceEmpty === true)
+			await notifyQuiet(`📝 스킬 제안 ${proposals.length}건을 저장하지 못했어요(설치 안 함).`);
+		return { proposals: proposals.length, installed: 0 };
+	}
 	const lines = proposals.map(
 		(p) =>
 			`- ${p.name} (${p.action === "patch" ? "patch · 기존 스킬 덮어씀" : p.action}): ${p.description}\n  근거: ${p.evidence.length <= 120 ? p.evidence : `${p.evidence.slice(0, 119).replace(/[\ud800-\udbff]$/, "")}…`} · 검증 ${p.checks.length}짝(설치 본문 '채택 검증' 절에 기록)`,
@@ -274,11 +281,9 @@ export async function runSkillReview(
 		);
 	} catch (error) {
 		// The pending files already exist: tell the owner where they are before the failure propagates.
-		await deps
-			.notify(
-				`📝 스킬 제안 ${proposals.length}건을 보류했습니다(승인 요청에 실패했어요 — 설치 안 함):\n${paths.join("\n")}`,
-			)
-			.catch(() => undefined);
+		await notifyQuiet(
+			`📝 스킬 제안 ${proposals.length}건을 보류했습니다(승인 요청에 실패했어요 — 설치 안 함):\n${paths.join("\n")}`,
+		);
 		throw error;
 	}
 	if (verdict !== "approved") {
@@ -288,14 +293,13 @@ export async function runSkillReview(
 		return { proposals: proposals.length, installed: 0 };
 	}
 	const installed: string[] = [];
-	for (const proposal of proposals) {
+	for (const proposal of proposals)
 		try {
 			await deps.install(proposal);
 			installed.push(proposal.name);
 		} catch (error) {
 			deps.log.warn("skill_install_failed", { name: proposal.name, error: String(error) });
 		}
-	}
 	const failed = proposals.length - installed.length;
 	await deps.notify(
 		`📝 스킬 ${installed.length}개 설치: ${installed.join(", ")} — 다음 세션부터 스킬 목록에 나타납니다.${
