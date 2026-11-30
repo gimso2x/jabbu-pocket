@@ -287,6 +287,78 @@ describe("DeliveryPump", () => {
 			`defer:10:chat.postMessage:${JSON.stringify({ at: NOW + 30_000, sentParts: 0 })}`,
 		]);
 	});
+
+	test("the batch budget stops starting new sends: slow sends finish, the rest stay unattempted (r31 F2)", async () => {
+		const calls: string[] = [];
+		let now = NOW;
+		const pump = new DeliveryPump({
+			source: {
+				claimDue: () => {
+					calls.push("claimDue");
+					return [item(41), item(42), item(43)];
+				},
+				confirm: (id) => void calls.push(`confirm:${id}`),
+				fail: (id) => void calls.push(`fail:${id}`),
+				defer: (id) => void calls.push(`defer:${id}`),
+			},
+			sender: {
+				isBlocked: () => false,
+				blockedUntil: () => now,
+				blockedReason: () => "chat.postMessage",
+				send: async (d) => {
+					calls.push(`send:${d.deliveryId}`);
+					now += 20_000;
+					return { kind: "sent", parts: 1 };
+				},
+				afterSent: async (d) => void calls.push(`afterSent:${d.deliveryId}`),
+				afterUndelivered: async (d) => void calls.push(`undelivered:${d.deliveryId}`),
+			},
+			clock: { now: () => now },
+			log: createLogger({ sink: () => undefined, clock: { now: () => now }, redact }),
+		});
+		expect(await pump.pump()).toBe(2);
+		expect(calls).toEqual([
+			"claimDue",
+			"send:41",
+			"confirm:41",
+			"afterSent:41",
+			"send:42",
+			"confirm:42",
+			"afterSent:42",
+		]);
+	});
+
+	test("a send that itself runs past the budget still finishes; only the next send is skipped (r31 F2)", async () => {
+		const calls: string[] = [];
+		let now = NOW;
+		const pump = new DeliveryPump({
+			source: {
+				claimDue: () => {
+					calls.push("claimDue");
+					return [item(51), item(52)];
+				},
+				confirm: (id) => void calls.push(`confirm:${id}`),
+				fail: (id) => void calls.push(`fail:${id}`),
+				defer: (id) => void calls.push(`defer:${id}`),
+			},
+			sender: {
+				isBlocked: () => false,
+				blockedUntil: () => now,
+				blockedReason: () => "chat.postMessage",
+				send: async (d) => {
+					calls.push(`send:${d.deliveryId}`);
+					if (d.deliveryId === 51) now += 40_000;
+					return { kind: "sent", parts: 1 };
+				},
+				afterSent: async (d) => void calls.push(`afterSent:${d.deliveryId}`),
+				afterUndelivered: async (d) => void calls.push(`undelivered:${d.deliveryId}`),
+			},
+			clock: { now: () => now },
+			log: createLogger({ sink: () => undefined, clock: { now: () => now }, redact }),
+		});
+		expect(await pump.pump()).toBe(1);
+		expect(calls).toEqual(["claimDue", "send:51", "confirm:51", "afterSent:51"]);
+	});
 });
 
 describe("finishDeliveryStatus", () => {
