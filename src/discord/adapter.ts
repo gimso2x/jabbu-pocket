@@ -640,8 +640,10 @@ export class DiscordAdapter implements ChannelAdapter {
 			({ conversationId, threadId } = place);
 		}
 		// One thread's intake runs in arrival order: an edit must not overtake the original it fixes, and a
-		// reply must not record before the root that opened its thread (other threads run beside).
-		const intakeKey = threadRefOf(conversationId, threadId ?? event.id);
+		// reply must not record before the root that opened its thread (other threads run beside). A DM has no
+		// thread, so its messages share the conversation's top-level key: a file-carrying message whose download
+		// is slow must not be overtaken by the plain message after it.
+		const intakeKey = threadRefOf(conversationId, dm ? TOP_LEVEL_TS : (threadId ?? event.id));
 		return this.#chain(this.#chains, intakeKey, () =>
 			this.#processMessagePlaced(event, quoted, injected, onThread, editedAt, {
 				conversationId,
