@@ -9,7 +9,9 @@ export async function readJsonBody(
 	request: Request,
 	allowEmpty = false,
 	readTimeoutMs: number = JSON_READ_TIMEOUT_MS,
-): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; tooLarge: boolean; timedOut: boolean; readError: boolean }> {
+): Promise<
+	{ ok: true; value: Record<string, unknown> } | { ok: false; tooLarge: boolean; timedOut: boolean; readError: boolean }
+> {
 	// The cap is enforced while streaming, like the upload path: a body far past 64KiB is cancelled after one chunk
 	// too many instead of being buffered whole first. A lying Content-Length is caught by the same streaming check.
 	const declared = Number(request.headers.get("content-length"));
