@@ -3,7 +3,8 @@
  * documents live in that checkout's `docs/tasks/<id>` (a remote task: its host's plain `recordsDir`, mirrored here) and
  * only the bot commits them there. A worker never commits them, and no task branch ever carries them.
  */
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { planPathsIn } from "../lanes/declared";
 import { defaultGit, type GitRunner } from "../lanes/verify";
@@ -81,7 +82,7 @@ let queue: Promise<unknown> = Promise.resolve();
  * failing must not fail the task, so the caller only logs it.
  */
 export function commitRecords(
-	input: { recordsRepo: string; taskId: string; message: string },
+	input: { recordsRepo: string; taskId: string; message: string; prepare?: () => void },
 	git: GitRunner = defaultGit,
 ): Promise<RecordsCommit> {
 	const run = queue.then(() => commitNow(input, git));
@@ -90,7 +91,12 @@ export function commitRecords(
 }
 
 async function commitNow(
-	{ recordsRepo, taskId, message }: { recordsRepo: string; taskId: string; message: string },
+	{
+		recordsRepo,
+		taskId,
+		message,
+		prepare,
+	}: { recordsRepo: string; taskId: string; message: string; prepare?: () => void },
 	git: GitRunner,
 ): Promise<RecordsCommit> {
 	if (!/^T-\d{8}-\d{2,}$/.test(taskId)) return { state: "failed", error: `unsafe task id: ${taskId}` };
@@ -103,6 +109,8 @@ async function commitNow(
 		const head = await git(["-C", recordsRepo, "symbolic-ref", "-q", "--short", "HEAD"]);
 		if (head.code !== 0 || head.stdout.trim() !== "main")
 			return { state: "failed", error: `기록 저장소가 main이 아님(${head.stdout.trim() || "detached"})` };
+		// A prepare step runs here, inside the queue: the write and its commit are one serialized unit.
+		prepare?.();
 		const status = await git(["-C", recordsRepo, "status", "--porcelain", "--untracked-files=all", "--", dir]);
 		if (status.code !== 0) return failed("status", status);
 		if (status.stdout.trim() === "") return { state: "clean" };
@@ -130,6 +138,8 @@ async function commitNow(
  * A document gone from the host is removed from the local copy (a read that failed is not a missing document) — but
  * all four gone at once means the host directory itself is gone, not four deletions: the mirror skips then, so the
  * local snapshot survives exactly when the first copy vanished.
+ * The mirror is staged beside the task directory and swapped in by the commit queue's prepare step, so a failed
+ * write leaves the local copy untouched and a commit never captures a half-written directory.
  */
 export async function mirrorRecords(
 	row: Pick<TaskRow, "taskId" | "docsDir">,
@@ -151,14 +161,31 @@ export async function mirrorRecords(
 		if (!dir.ok) return { state: "skipped", error: dir.error };
 		if (!dir.value) return { state: "skipped", error: `host records dir gone: ${row.docsDir}` };
 	}
+	const staging = join(input.recordsRepo, "docs", "tasks", `.tmp-${row.taskId}-${randomUUID()}`);
 	try {
-		mkdirSync(local, { recursive: true });
-		for (const [name, text] of texts) writeFileSync(join(local, name), text);
-		for (const name of missing) rmSync(join(local, name), { force: true });
+		mkdirSync(staging, { recursive: true });
+		for (const [name, text] of texts) writeFileSync(join(staging, name), text);
 	} catch (error) {
+		rmSync(staging, { recursive: true, force: true });
 		return { state: "failed", error: error instanceof Error ? error.message : String(error) };
 	}
-	return await commitRecords({ recordsRepo: input.recordsRepo, taskId: row.taskId, message: input.message }, git);
+	try {
+		return await commitRecords(
+			{
+				recordsRepo: input.recordsRepo,
+				taskId: row.taskId,
+				message: input.message,
+				prepare: () => {
+					mkdirSync(local, { recursive: true });
+					for (const [name] of texts) renameSync(join(staging, name), join(local, name));
+					for (const name of missing) rmSync(join(local, name), { force: true });
+				},
+			},
+			git,
+		);
+	} finally {
+		rmSync(staging, { recursive: true, force: true });
+	}
 }
 
 /** The records of a task right now: the local checkout's copy, or a mirror of a remote task's. */
