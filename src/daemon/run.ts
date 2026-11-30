@@ -9,6 +9,7 @@ import { DiscordChannel } from "../discord/channel";
 import { DiscordSocketTransport } from "../discord/socket-transport";
 import { FileFakeDiscordTransport } from "../discord/test-transport";
 import type { DiscordTransport } from "../discord/transport";
+import { ambientOpRef } from "../dispatch/audit";
 import { bootRuntime } from "../lanes/runtime";
 import { createLogger, type Logger } from "../log";
 import { AgyAccountPool } from "../omp/agy-account-pool";
@@ -164,6 +165,7 @@ export async function runDaemon(
 		createLogger({
 			clock,
 			redact,
+			context: ambientOpRef,
 			sink: (line) => {
 				try {
 					logFile(line);
@@ -182,6 +184,7 @@ export async function runDaemon(
 	const lastWords = createLogger({
 		clock,
 		redact,
+		context: ambientOpRef,
 		sink: (line) => {
 			try {
 				logFile(line);

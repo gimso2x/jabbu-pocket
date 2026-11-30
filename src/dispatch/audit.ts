@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { cutCodePointSafe } from "../channel/text";
-import type { Logger } from "../log";
+import type { LogFields, Logger } from "../log";
 import { rotatingFileSink } from "../ops/logfile";
 import { redact } from "../redact";
 
@@ -34,6 +34,11 @@ export type AuditContext = Pick<AuditEntry, "origin" | "turn">;
 /** Who a call is for; set around a tool execution so the single wrapped runner can name the origin. */
 export const auditContext = new AsyncLocalStorage<AuditContext>();
 
+/** Ambient log fields for the turn in scope: its opRef, so `*_failed` lines join to the audit file's turn. */
+export function ambientOpRef(): LogFields {
+	const turn = auditContext.getStore()?.turn;
+	return turn === undefined ? {} : { opRef: turn };
+}
 export const AUDIT_FILE = "dispatch-audit.jsonl";
 export const AUDIT_MAX_BYTES = 5 * 1024 * 1024;
 export const AUDIT_FILES = 4;
