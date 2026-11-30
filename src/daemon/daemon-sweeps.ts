@@ -23,6 +23,8 @@ export class GateSweep {
 		string,
 		{ state: GateState; alerted: boolean; closedSweeps: number; pendingResolve: boolean }
 	>();
+	/** Gates whose recovery the owner was already told for the current open period (one recovery per alerted open). */
+	readonly #closeTold = new Set<string>();
 	#lastGateSweepAt = 0;
 
 	constructor(ctx: DaemonContext) {
@@ -69,25 +71,23 @@ export class GateSweep {
 					// A failed post leaves the owner unaware (the incident is resolved, the next sweep retries).
 					const alerted =
 						posted && (incident.notify || incident.standing || (previous?.state === "open" && previous.alerted));
+					// A fresh open notice re-arms the recovery for the new period; a suppressed reopen does not.
+					if (incident.notify && posted) this.#closeTold.delete(gate.name);
 					this.#gateStates.set(gate.name, { state: "open", alerted, closedSweeps: 0, pendingResolve: false });
 				} else if (previous?.state === "open") {
 					// A close after a quiet open stays quiet; a close after an alerted open reports the recovery —
 					// except the window gates, whose close only means the evidence aged out. Either way an alerted
 					// incident is resolved after the closed sweeps, so a window gate's row does not stay alerted.
-					// A failed close notice leaves the entry open, so the next sweep retries it instead of resolving
-					// the incident as if the owner had been told. (Not via `postOwnerNotice`: it resolves on failure.)
-					if (previous.alerted && !WINDOW_GATES.has(gate.name)) {
+					// A failed close notice leaves the entry open so the next sweep retries instead of resolving.
+					if (previous.alerted && !WINDOW_GATES.has(gate.name) && !this.#closeTold.has(gate.name)) {
 						if (!(await owner.adapter.postNotice(owner.channel, formatGateClosedNotice(gate)))) {
 							this.#ctx.log.warn("gate_close_notice_failed", { gate: gate.name });
 							continue;
 						}
+						this.#closeTold.add(gate.name);
 					}
-					this.#gateStates.set(gate.name, {
-						state: "closed",
-						alerted: false,
-						closedSweeps: 1,
-						pendingResolve: previous.alerted,
-					});
+					const pendingResolve = previous.alerted;
+					this.#gateStates.set(gate.name, { state: "closed", alerted: false, closedSweeps: 1, pendingResolve });
 				} else if (previous?.state === "closed") {
 					previous.closedSweeps += 1;
 					if (previous.pendingResolve && previous.closedSweeps >= GATE_RESOLVE_CLOSED_SWEEPS) {

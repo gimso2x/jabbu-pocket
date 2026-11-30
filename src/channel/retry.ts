@@ -24,9 +24,12 @@ export class RetryAfterGate {
 		return this.#until.get(key);
 	}
 
-	/** Parks `key` for `retryAfterMs`, reporting it to the adapter's rate-limited log. */
+	/** Parks `key` for `retryAfterMs` (logged via the adapter). A running block is never shortened: in-flight 429s arrive in any order. */
 	park(key: string, retryAfterMs: number): void {
-		this.#until.set(key, this.clock.now() + retryAfterMs);
+		const now = this.clock.now();
+		const running = this.#until.get(key);
+		if (running === undefined || running <= now || now + retryAfterMs > running)
+			this.#until.set(key, now + retryAfterMs);
 		this.#park(key, retryAfterMs);
 	}
 

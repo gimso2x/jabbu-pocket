@@ -50,9 +50,10 @@ export type Redactor = (text: string) => string;
 const WINDOW = 16;
 const MIN_SECRET_LENGTH = 16;
 /** Whitespace, quotes, separators and every invisible/format character are ignored on BOTH sides, so a secret
- * split or smudged by formatting (soft hyphens, LRM/RLM, joiners, BOM, …) still matches. */
-const IGNORED = /[\s'"`,+\\\u200b-\u200f\u2060-\u2064\ufeff\u00ad\u180e]|\u034f/gu;
-const IGNORED_CHAR = /[\s'"`,+\\\u200b-\u200f\u2060-\u2064\ufeff\u00ad\u180e]|\u034f/;
+ * split or smudged by formatting (soft hyphens, LRM/RLM, joiners, BOM, …) still matches. NUL is ignored too: a
+ * UTF-16LE file decoded as UTF-8 (or a value with NULs between its characters) still carries the secret. */
+const IGNORED = /[\s\0'"`,+\\\u200b-\u200f\u2060-\u2064\ufeff\u00ad\u180e]|\u034f/gu;
+const IGNORED_CHAR = /[\s\0'"`,+\\\u200b-\u200f\u2060-\u2064\ufeff\u00ad\u180e]|\u034f/;
 
 const secretWindows = new Set<string>();
 
@@ -213,8 +214,12 @@ function maskWrappedShapes(text: string): string {
  * value of a credential-named field in JSON, a form body or an `Authorization` header (a `Basic` base64 user:password, or a non-JWT `Bearer` token — the scheme word goes with the value, the header name stays). Chat masking only: the upload check keeps `secretShapes`.
  */
 const JWT_PATTERN = /eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g;
+/** A credential-named field masks values of 8+ chars: the field name already establishes the credential. */
 const TOKEN_FIELD_PATTERN =
-	/(["']?\b(?:(?:access|refresh|id)_token|client[_-]?secret|api[_-]?key|password|passwd|secret|authorization)["']?\s*[:=]\s*["']?)(?:(?:Basic|Bearer)\s+)?[^"'&\s,}]{16,}/gi;
+	/(["']?\b(?:(?:access|refresh|id)_token|client[_-]?secret|api[_-]?key|password|passwd|secret)["']?\s*[:=]\s*["']?)(?:(?:Basic|Bearer)\s+)?[^"'&\s,}]{8,}/gi;
+/** `Authorization` keeps the 16-char floor: a short Basic value is the documented R15 residual. */
+const AUTHORIZATION_FIELD_PATTERN =
+	/(["']?\bauthorization["']?\s*[:=]\s*["']?)(?:(?:Basic|Bearer)\s+)?[^"'&\s,}]{16,}/gi;
 
 /**
  * A password in a URL's userinfo (`https://user:pass@host`: only the password is masked, up to the last `@` of the
@@ -231,6 +236,7 @@ export const redact: Redactor = (text) =>
 			.replace(SECRET_PATTERN, REDACTED)
 			.replace(JWT_PATTERN, REDACTED)
 			.replace(TOKEN_FIELD_PATTERN, `$1${REDACTED}`)
+			.replace(AUTHORIZATION_FIELD_PATTERN, `$1${REDACTED}`)
 			.replace(URL_USERINFO_PATTERN, `$1${REDACTED}`)
 			.replace(URL_SIGNED_QUERY_PATTERN, `$1${REDACTED}`),
 	);

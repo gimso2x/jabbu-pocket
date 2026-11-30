@@ -8,7 +8,7 @@ import { DEFAULT_APP_DATA_PREFIX } from "../omp/agy-account-pool";
 import { readAgyPointer } from "../omp/agy-quota";
 import { isRecord } from "../omp/type-guards";
 import { maskPersonal, redact } from "../redact";
-import { readJsonlRecords } from "./jsonl";
+import { type Json, readTailJsonlRecords, TAIL_WINDOW_BYTES } from "./jsonl";
 import type { PeerInstall } from "./peers";
 
 /**
@@ -200,9 +200,8 @@ function toolSummaryOf(args: unknown): string {
 	return Object.keys(args).length > 0 ? JSON.stringify(args).replace(/\s+/g, " ") : "";
 }
 
-/** Reads an `agy` `transcript.jsonl` into masked dialog turns matching `readSessionConversation`. */
-export function readAgyConversation(file: string, before?: string): { ok: true; turns: AgyTurn[]; cursor?: string } {
-	const entries = readJsonlRecords(file);
+/** An `agy` transcript's dialogs, in file order. */
+function buildAgyDialogs(entries: Json[]): AgyDialog[] {
 	const dialogs: AgyDialog[] = [];
 	let pendingTools: AgyToolPart[] = [];
 	entries.forEach((entry, index) => {
@@ -269,7 +268,26 @@ export function readAgyConversation(file: string, before?: string): { ok: true; 
 			}
 		}
 	});
-	const end = before === undefined ? dialogs.length : dialogs.findIndex((dialog) => dialog.firstId === before);
+	return dialogs;
+}
+
+/** Reads an `agy` `transcript.jsonl` into masked dialog turns matching `readSessionConversation`. */
+export function readAgyConversation(file: string, before?: string): { ok: true; turns: AgyTurn[]; cursor?: string } {
+	// The page is the last turns: read the transcript's tail and widen the window until the page (plus one guard
+	// dialog the window may have cut mid-turn) is covered; a small transcript reads whole at the first window.
+	let windowBytes = TAIL_WINDOW_BYTES;
+	let wholeFile = false;
+	let end = 0;
+	let dialogs: AgyDialog[] = [];
+	for (;;) {
+		const tail = readTailJsonlRecords(file, windowBytes);
+		wholeFile = tail.wholeFile;
+		dialogs = buildAgyDialogs(tail.records);
+		end = before === undefined ? dialogs.length : dialogs.findIndex((dialog) => dialog.firstId === before);
+		const beforeCount = before === undefined ? dialogs.length : Math.max(0, end);
+		if (wholeFile || beforeCount > PAGE) break;
+		windowBytes *= 2;
+	}
 	const stop = Math.max(0, end);
 	const startAt = Math.max(0, stop - PAGE);
 	const page = dialogs.slice(startAt, stop);
@@ -286,6 +304,6 @@ export function readAgyConversation(file: string, before?: string): { ok: true; 
 			turns.push({ role: "assistant", ts: dialog.assistantAt, parts: dialog.parts });
 		}
 	}
-	const cursor = startAt > 0 ? page[0]?.firstId : undefined;
+	const cursor = !wholeFile || startAt > 0 ? page[0]?.firstId : undefined;
 	return { ok: true, turns, ...(cursor === undefined ? {} : { cursor }) };
 }
