@@ -63,28 +63,42 @@ function writable(deps: OnboardingToolDeps): OnboardingState {
 }
 
 /**
- * Whether `message` is inside an owner message of this conversation (a peer bot's row never counts, and an ask card's
- * auto-picked answer was never an inbound row). `after` keeps only messages newer than it; `last` only the latest ones.
+ * The `createdAt` of the earliest owner message of this conversation carrying `message` (a peer bot's row never
+ * counts, and an ask card's auto-picked answer was never an inbound row), or undefined when none does. `after`
+ * keeps only messages newer than it; `last` only the latest ones. The caller records the returned stamp so one
+ * message cannot carry two records.
  */
-function ownerSaid(deps: OnboardingToolDeps, message: string, after: number | undefined, last?: number): boolean {
+function ownerSaid(
+	deps: OnboardingToolDeps,
+	message: string,
+	after: number | undefined,
+	last?: number,
+): number | undefined {
 	const words = message.trim();
-	if (words === "") return false;
+	if (words === "") return undefined;
 	const rows = deps.store
 		.listInbound({ originKey: deps.originKey })
 		.filter((row) => row.peerUserId === null && (after === undefined || row.createdAt > after));
-	return (last === undefined ? rows : rows.slice(-last)).some((row) => row.textRef.includes(words));
+	return (last === undefined ? rows : rows.slice(-last)).find((row) => row.textRef.includes(words))?.createdAt;
 }
 
-function requireOwnerWords(deps: OnboardingToolDeps, state: OnboardingState, params: Record<string, unknown>): string {
+function requireOwnerWords(
+	deps: OnboardingToolDeps,
+	state: OnboardingState,
+	params: Record<string, unknown>,
+): { message: string; evidenceAt: number } {
 	const message = requireString(params, "message");
 	// A card's own label (a many-question card numbers them `1. 네`), exactly, and only once per record.
 	const label = message.trim().replace(/^\d+\.\s+/, "");
-	if (!ownerSaid(deps, message, state.startedAt) && deps.takeOwnerClick?.(label, state.startedAt) !== true) {
+	// Only a message newer than the last record's evidence counts: one typed answer carries one record.
+	const saidAt = ownerSaid(deps, message, state.lastEvidenceAt ?? state.startedAt);
+	const clicked = saidAt === undefined && deps.takeOwnerClick?.(label, state.startedAt) === true;
+	if (saidAt === undefined && !clicked) {
 		throw new OnboardingError(
 			"message는 온보딩을 연 뒤 이 대화에서 오너가 실제로 보낸 글 원문이거나, 오너가 ask 카드에서 직접 확정한 선택지 이름(한 번만 쓸 수 있음)이어야 한다. 마감 자동 선택은 답이 아니니 다시 묻는다",
 		);
 	}
-	return message;
+	return { message, evidenceAt: saidAt ?? deps.now() };
 }
 
 function requireRunning(state: OnboardingState, op: string): void {
@@ -111,7 +125,7 @@ function start(deps: OnboardingToolDeps, params: Record<string, unknown>): strin
 			throw new OnboardingError("message는 이 대화에서 오너가 실제로 보낸 최근 글 원문이어야 한다");
 		}
 	}
-	const { consent: _consent, summary: _summary, forced: _forced, ...kept } = state;
+	const { consent: _consent, summary: _summary, forced: _forced, lastEvidenceAt: _lastEvidenceAt, ...kept } = state;
 	writeState(deps.store, {
 		...kept,
 		phase: "running",
@@ -127,12 +141,14 @@ function consent(deps: OnboardingToolDeps, params: Record<string, unknown>): str
 	requireRunning(state, "consent");
 	const reply = params.reply;
 	if (reply !== "yes" && reply !== "no") throw new OnboardingError('reply must be "yes" or "no"');
-	const message = requireOwnerWords(deps, state, params);
+	const { message, evidenceAt } = requireOwnerWords(deps, state, params);
 	const { forced: _forced, ...kept } = state;
 	const recorded: OnboardingConsent = { answer: reply, message, at: deps.now() };
 	writeState(
 		deps.store,
-		reply === "no" ? { ...kept, phase: "done", consent: recorded } : { ...kept, consent: recorded },
+		reply === "no"
+			? { ...kept, phase: "done", consent: recorded, lastEvidenceAt: evidenceAt }
+			: { ...kept, consent: recorded, lastEvidenceAt: evidenceAt },
 	);
 	return reply === "no"
 		? "거절을 기록했고 온보딩을 끝냈다. 오너가 먼저 꺼내기 전에는 다시 묻지 않는다"
@@ -148,8 +164,12 @@ function tool(deps: OnboardingToolDeps, params: Record<string, unknown>): string
 	const reply = params.reply;
 	if (reply !== "allowed" && reply !== "declined") throw new OnboardingError('reply must be "allowed" or "declined"');
 	const reads = stringParam(params, "reads") ?? "";
-	const message = requireOwnerWords(deps, state, params);
-	writeState(deps.store, { ...state, tools: { ...state.tools, [name]: { answer: reply, reads, message } } });
+	const { message, evidenceAt } = requireOwnerWords(deps, state, params);
+	writeState(deps.store, {
+		...state,
+		tools: { ...state.tools, [name]: { answer: reply, reads, message } },
+		lastEvidenceAt: evidenceAt,
+	});
 	return `${name}: ${reply}`;
 }
 

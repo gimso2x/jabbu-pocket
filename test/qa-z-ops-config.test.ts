@@ -105,9 +105,9 @@ describe("qa-z #2/#17: wikiNotes paths", () => {
 
 describe("qa-z #3: workerAgy unknown keys", () => {
 	test("an unknown workerAgy key is config_invalid", () => {
-		writeConfig({ workerAgy: { model: "gemini-3", modle: "x" } });
+		writeConfig({ herdr: {}, workerAgy: { model: "gemini-3", modle: "x" } });
 		expect(invalidField()).toContain("field=workerAgy.modle");
-		writeConfig({ workerAgy: { model: "gemini-3" } });
+		writeConfig({ herdr: {}, workerAgy: { model: "gemini-3" } });
 		expect(loadConfig(home).workerAgy).toEqual({ model: "gemini-3" });
 	});
 });
