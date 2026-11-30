@@ -3,10 +3,13 @@ import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../src/config-validate";
+import { PrLandHost } from "../src/lanes/manager-pr-land";
+import type { LaneManagerDeps } from "../src/lanes/manager-types";
+import type { PrTools } from "../src/lanes/pr";
 import { openPrLanding, pollPrLanding } from "../src/lanes/pr-land";
-import { PR_LAND_POLL_MS, type PrLandDeps, type PrLandInput } from "../src/lanes/pr-land-steps";
+import { type LaneLandMode, PR_LAND_POLL_MS, type PrLandDeps, type PrLandInput } from "../src/lanes/pr-land-steps";
 import type { LanePrLand } from "../src/lanes/pr-land-types";
-import type { LaneRow } from "../src/lanes/status";
+import type { LaneLand, LaneRow } from "../src/lanes/status";
 import { checkLeaks } from "../src/release/leak-check";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { FakeGh } from "./helpers/fake-gh";
@@ -892,6 +895,162 @@ describe("AC-8 CI 판정표(호출자 쪽)", () => {
 		await poll(h);
 		expect(landOf(h, lane.name)?.state).toBe("landed");
 		h.close();
+	});
+});
+
+describe("r36 F2 resume resets the failure budgets (stubbed deps)", () => {
+	const NOW = 1_000_000;
+	const SHA = "a".repeat(40);
+
+	/** A `PrLandHost` over a stubbed `gh`, holding a blocked landing with `saved` counters. */
+	function resumeHost(
+		saved: LanePrLand,
+		api: () => { code: number; stdout: string; stderr: string },
+	): {
+		host: PrLandHost;
+		saves: LanePrLand[];
+		lane: LaneRow;
+		at: { repo: string; worktree: string; branch: string; baseBranch: string; sha: string };
+	} {
+		const dir = tempDir("jabbu-pr-land-r36f2-");
+		const land: LaneLand = {
+			state: "blocked",
+			mode: "pr",
+			requestedBy: "owner",
+			attempts: 0,
+			prLand: saved,
+		};
+		const lane = {
+			name: "L-1",
+			title: "land",
+			status: "closed",
+			meta: { checks: { head: SHA, results: [] }, land },
+		} as unknown as LaneRow;
+		const saves: LanePrLand[] = [];
+		const tools: PrTools = {
+			git: async () => ({ code: 0, stdout: "", stderr: "" }),
+			gh: async (argv) =>
+				argv[0] === "api"
+					? api()
+					: {
+							code: 0,
+							stderr: "",
+							stdout: JSON.stringify({ state: "OPEN", headRefOid: SHA, mergeCommit: null, title: "t", body: "b" }),
+						},
+		};
+		const host = new PrLandHost({
+			deps: {
+				clock: { now: () => NOW },
+				frozen: () => undefined,
+				prLandSeams: { git: async () => ({ code: 0, stdout: "", stderr: "" }) },
+				prTools: tools,
+			} as unknown as LaneManagerDeps,
+			removeWorktree: async () => {},
+			patchLand: (_name, patch) => {
+				Object.assign(land, patch);
+				if (patch.prLand !== undefined) saves.push(patch.prLand);
+				return lane;
+			},
+			preserve: async () => {},
+			sync: async (row) => row,
+			showResult: async () => {},
+			editCard: async () => {},
+			post: async () => {},
+			send: async () => false,
+		});
+		return {
+			host,
+			saves,
+			lane,
+			at: { repo: dir, worktree: join(dir, "none"), branch: "lane/x", baseBranch: "main", sha: SHA },
+		};
+	}
+
+	const mode: LaneLandMode = { config: { mode: "pr", requiredChecks: ["test"] } };
+	const failedTest = () => ({
+		code: 0,
+		stderr: "",
+		stdout: JSON.stringify({
+			total_count: 1,
+			check_runs: [
+				{
+					id: 7,
+					name: "test",
+					status: "completed",
+					conclusion: "failure",
+					head_sha: SHA,
+					app: { id: 15368 },
+					html_url: "https://x/y",
+				},
+			],
+		}),
+	});
+
+	test("a landing held after 3 read failures resumes with a fresh budget: one failed read leaves it waiting at readFails 1", async () => {
+		const r = resumeHost(
+			{
+				branch: "lane/x",
+				number: 1,
+				slug: SLUG,
+				pushedSha: SHA,
+				pushedAt: 0,
+				step: "pr-created",
+				readFails: 3,
+				bounces: 3,
+			},
+			() => ({ code: 1, stdout: "", stderr: "boom" }),
+		);
+		const outcome = await r.host.run(r.lane, mode, r.at);
+		expect(outcome).toMatchObject({ kind: "waiting" });
+		// The resume reset the clock and both budgets before the poll.
+		expect(r.saves[0]).toMatchObject({ pushedAt: NOW, readFails: 0, bounces: 0 });
+		expect(r.saves.at(-1)).toMatchObject({ readFails: 1 });
+		expect(r.lane.meta.land?.prLand?.readFails).toBe(1);
+	});
+
+	test("a landing held after 3 bounces resumes with a fresh budget: a new CI failure reworks it at bounces 1", async () => {
+		const r = resumeHost(
+			{
+				branch: "lane/x",
+				number: 1,
+				slug: SLUG,
+				pushedSha: SHA,
+				pushedAt: 0,
+				step: "pr-created",
+				bounces: 3,
+				failedSig: "other#failure",
+				failedSha: SHA,
+			},
+			failedTest,
+		);
+		const outcome = await r.host.run(r.lane, mode, r.at);
+		expect(outcome).toMatchObject({ kind: "rework" });
+		expect(r.saves[0]).toMatchObject({ pushedAt: NOW, readFails: 0, bounces: 0, failedSig: "other#failure" });
+		// The rework's prLand (what `settle` persists) carries the fresh budget, not the held one.
+		expect(outcome).toMatchObject({
+			kind: "rework",
+			prLand: { bounces: 1, failedSig: "test#failure", failedSha: SHA, readFails: 0 },
+		});
+	});
+
+	test("the same CI failure after a resume is still blocked at once: the signature is kept", async () => {
+		const r = resumeHost(
+			{
+				branch: "lane/x",
+				number: 1,
+				slug: SLUG,
+				pushedSha: SHA,
+				pushedAt: 0,
+				step: "pr-created",
+				bounces: 3,
+				failedSig: "test#failure",
+				failedSha: SHA,
+			},
+			failedTest,
+		);
+		const outcome = await r.host.run(r.lane, mode, r.at);
+		expect(outcome).toMatchObject({ kind: "blocked" });
+		expect(r.saves[0]).toMatchObject({ pushedAt: NOW, bounces: 0, failedSig: "test#failure" });
 	});
 });
 

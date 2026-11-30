@@ -75,9 +75,9 @@ export class PrLandHost {
 			return { kind: "blocked", reason: "이 착지는 PR 모드로 시작했지만 lanes.land 설정이 pr이 아닙니다." };
 		const now = deps.clock.now();
 		let prLand = land?.prLand;
-		// The owner's resume of a held landing starts its CI wait afresh.
+		// The owner's resume of a held landing starts its CI wait afresh: the clock and the failure budgets.
 		if (land?.requestedBy === "owner" && prLand !== undefined && isPollStep(prLand))
-			prLand = { ...prLand, pushedAt: now };
+			prLand = { ...prLand, pushedAt: now, readFails: 0, bounces: 0 };
 		if (land?.mode !== "pr" || prLand !== land?.prLand) {
 			this.#ctx.patchLand(name, { mode: "pr", ...(prLand === undefined ? {} : { prLand }) });
 		}
