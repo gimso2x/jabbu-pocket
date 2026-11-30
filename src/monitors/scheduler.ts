@@ -444,7 +444,7 @@ export class MonitorScheduler {
 				const trigger = monitor.trigger;
 				// At the cap: the head stays admitted for the next tick instead of starting another turn or command.
 				// Events already `dispatched` are the running turns and commands.
-				if (store.monitors.listEvents({ stage: "dispatched" }).length >= MAX_MONITOR_TURNS) continue;
+				if (store.monitors.countEvents("dispatched") >= MAX_MONITOR_TURNS) continue;
 				if (monitor.deliver === "verbatim" && trigger.kind === "cron" && trigger.command !== undefined) {
 					if (this.#runCommand(monitor, trigger.command, trigger.timeoutMs, event)) dispatched += 1;
 					continue;

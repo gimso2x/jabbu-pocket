@@ -204,10 +204,9 @@ export function migrateMonitorSchema(db: Database): void {
 	// write lock (busy_timeout is set first by `openMonitorLedger` / `Store`) and re-reads, so the adds are its no-op.
 	db.transaction(() => {
 		const columns = db.query("PRAGMA table_info(monitors)").all() as Array<{ name: string }>;
-		for (const [column, ddl] of LATER_MONITOR_COLUMNS) {
+		for (const [column, ddl] of LATER_MONITOR_COLUMNS)
 			if (!columns.some((existing) => existing.name === column))
 				db.run(`ALTER TABLE monitors ADD COLUMN ${column} ${ddl}`);
-		}
 	}).immediate();
 }
 
@@ -559,6 +558,9 @@ export class MonitorLedger {
 		return (this.#db.query(PENDING_COUNT_SQL).get(monitorId) as { n: number }).n;
 	}
 
+	countEvents(stage: EventStage): number {
+		return (this.#db.query("SELECT COUNT(*) AS n FROM monitor_events WHERE stage = ?").get(stage) as { n: number }).n;
+	}
 	/**
 	 * Claims `(monitorId, slotAt)` exactly once. The slot row, its event and the overlap decision are one transaction; the
 	 * UNIQUE slot key makes a second claim (a rewound cursor, a second process) a `duplicate`. The row is re-read here: a
@@ -598,9 +600,8 @@ export class MonitorLedger {
 				(monitor.overlap === "queue" &&
 					input.manual !== true &&
 					this.pendingEventCount(monitor.id) >= MONITOR_BACKLOG_MAX);
-			const rawPayload =
+			const payload =
 				input.forceSkipReason === undefined ? input.payload : `${input.forceSkipReason}\n${input.payload ?? ""}`;
-			const payload = rawPayload === undefined ? null : this.#redact(rawPayload);
 			const result = this.#db
 				.query(
 					"INSERT INTO monitor_events (monitor_id, slot_at, stage, payload, skipped_by, manual, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -609,7 +610,7 @@ export class MonitorLedger {
 					monitor.id,
 					input.slotAt,
 					skip ? "skipped" : "admitted",
-					payload,
+					payload === undefined ? null : this.#redact(payload),
 					skip ? (predecessor?.event_id ?? null) : null,
 					input.manual === true ? 1 : 0,
 					now,
