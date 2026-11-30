@@ -30,6 +30,8 @@ import { createInterface } from "node:readline";
  *   client replied; "@askalways" offers only allow_always and reject_once; "@askother" asks `fs/read_text_file`.
  * - initialize offers `promptCapabilities.image` unless FAKE_AGY_NO_IMAGE=1.
  * - "@lost": the prompt fails like agy's lost trajectory; "@lostload" only on a session opened by `session/load`.
+ *   "@lost900": like "@lost", but first reports `usage_update` 900/1000 on a loaded session, so the reopened
+ *   session would inherit a full window if the driver kept the dead session's context.
  * - FAKE_AGY_HOLD_NEW=1: `session/new` answers only on `session/cancel` or SIGUSR1.
  * - "@refuse": replies `stopReason: "refusal"`. "@die": exits 3 mid-turn. "@longline": writes a 2MiB line with no newline, then holds the prompt (the client's line cap must end it). "@full" / "@half": `usage_update` used
  *   800 / 500 of size 1000 before the reply (otherwise 100). "@no-usage": the reply still carries usage, but no
@@ -204,6 +206,7 @@ function prompt(id: unknown, text: string): void {
 		});
 		return;
 	}
+	if (text.includes("@lost900") && loaded) update({ sessionUpdate: "usage_update", used: 900, size: 1000 });
 	if (text.includes("@lost") && (loaded || !text.includes("@lostload"))) {
 		send({ id, error: { code: -32603, message: `Trajectory not found: ${sessionId}` } });
 		return;
