@@ -1,14 +1,13 @@
 import type { ProcessRunner } from "../dispatch/omp";
 import { isRecord } from "../omp/type-guards";
-import type { UsageLimit } from "../omp/usage-json";
-import { usedPercentOfLimit } from "../ops/quota-gate";
 import { redact } from "../redact";
 import { cleanError, sectionCache } from "./section-cache";
 import type { Section } from "./snapshot";
 import type { UsageAccount, UsageRow } from "./usage-limits-agy";
-import { clampPct, collectAgyAccounts, parseAgy, runBounded } from "./usage-limits-agy";
+import { collectAgyAccounts, parseAgy, runBounded } from "./usage-limits-agy";
+import { parseOmp } from "./usage-limits-omp";
 
-export { parseAgy, type UsageAccount, type UsageRow };
+export { parseAgy, parseOmp, type UsageAccount, type UsageRow };
 
 /**
  * The "모델 한도" card: config `dashboard.usageLimits` runs `omp usage --json -r -p <provider>` (Claude, GLM)
@@ -152,41 +151,4 @@ function ompEmptyReason(value: unknown): string | undefined {
 			isRecord(item) && typeof item.usageAuthRejected === "number" && Number.isFinite(item.usageAuthRejected),
 	)?.usageAuthRejected;
 	return rejected !== undefined ? `인증 거절 (${rejected} · 재로그인 필요)` : "한도 정보 없음";
-}
-
-/** Weekly `window.id`s: `7d` is Anthropic's, `1w` Zai's (2026-11-16 `omp usage --json`). */
-const WEEKLY_IDS: Record<string, true> = { weekly: true, "7d": true, "1w": true };
-
-/**
- * `omp usage --json` rows of every report (one provider per command), or the path of the first mismatching field.
- * `window.id` `5h` is the five-hour window, {@link WEEKLY_IDS} the weekly one, anything else `other`.
- */
-export function parseOmp(value: unknown): UsageRow[] | string {
-	if (!isRecord(value) || !Array.isArray(value.reports)) return "reports";
-	const rows: UsageRow[] = [];
-	for (const [r, report] of value.reports.entries()) {
-		if (!isRecord(report) || !Array.isArray(report.limits)) return `reports.${r}.limits`;
-		for (const [l, limit] of report.limits.entries()) {
-			const at = `reports.${r}.limits.${l}`;
-			if (!isRecord(limit) || typeof limit.label !== "string") return `${at}.label`;
-			const window = limit.window;
-			if (!isRecord(window) || typeof window.id !== "string") return `${at}.window.id`;
-			const amount = limit.amount;
-			const usedPct = isRecord(amount)
-				? usedPercentOfLimit({ label: limit.label, amount: amount as UsageLimit["amount"] })
-				: undefined;
-			if (usedPct === undefined) return `${at}.amount`;
-			if (window.resetsAt !== undefined && (typeof window.resetsAt !== "number" || !Number.isFinite(window.resetsAt))) {
-				return `${at}.window.resetsAt`;
-			}
-			rows.push({
-				label: limit.label,
-				window: window.id === "5h" ? "5h" : WEEKLY_IDS[window.id] === true ? "weekly" : "other",
-				windowLabel: typeof window.label === "string" ? window.label : window.id,
-				remainingPct: clampPct(Math.round(100 - usedPct)),
-				...(typeof window.resetsAt === "number" ? { resetsAt: window.resetsAt } : {}),
-			});
-		}
-	}
-	return value.reports.length === 0 ? "reports" : rows;
 }

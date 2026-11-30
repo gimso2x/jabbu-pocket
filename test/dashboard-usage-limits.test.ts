@@ -123,6 +123,38 @@ describe("AC-1: omp parser", () => {
 		expect(typeof parseOmp([])).toBe("string");
 	});
 
+	test("a limit with a valid amount but no window parses as `other`, labelled as omp wrote it", () => {
+		const doc = {
+			reports: [
+				{
+					provider: "anthropic",
+					limits: [
+						{ label: "No-window cap", amount: { unit: "percent", usedFraction: 0.4 } },
+						{ label: "5h cap", window: { id: "5h", label: "5h" }, amount: { unit: "percent", usedFraction: 0.1 } },
+					],
+				},
+			],
+		};
+		const rows = parseOmp(doc);
+		if (typeof rows === "string") throw new Error(rows);
+		expect(rows).toEqual([
+			{ label: "No-window cap", window: "other", windowLabel: "No-window cap", remainingPct: 60 },
+			{ label: "5h cap", window: "5h", windowLabel: "5h", remainingPct: 90 },
+		]);
+		// A present window without an id is still a mismatch, as is a window-less limit without an amount.
+		expect(
+			typeof parseOmp({
+				reports: [
+					{
+						provider: "anthropic",
+						limits: [{ label: "x", window: {}, amount: { unit: "percent", usedFraction: 0.1 } }],
+					},
+				],
+			}),
+		).toBe("string");
+		expect(typeof parseOmp({ reports: [{ provider: "anthropic", limits: [{ label: "x" }] }] })).toBe("string");
+	});
+
 	test("a limit without usedFraction still parses from used/limit, remaining, or percent shapes", () => {
 		const doc = (amount: Record<string, unknown>) => ({
 			reports: [{ provider: "anthropic", limits: [{ label: "x", window: { id: "5h", label: "5h" }, amount }] }],
