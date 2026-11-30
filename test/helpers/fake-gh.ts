@@ -157,6 +157,7 @@ export class FakeGh {
 					// A foreign owner's head lives in their fork, not in the bare repository: its oid is the planted one.
 					headRefOid: pr.owner === undefined ? (this.#tip(pr.head) ?? pr.headSha) : pr.headSha,
 					headRepositoryOwner: { login: pr.owner ?? this.#options.slug.split("/")[0] },
+					baseRefName: pr.base,
 				})),
 			),
 		);

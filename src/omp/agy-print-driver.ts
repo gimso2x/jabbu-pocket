@@ -1,6 +1,7 @@
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { treeSignaller } from "../core/terminate-tree";
 import { oversizedLineBytes, resolveAgyExecutable, watchChildExit } from "./agy-acp-client";
 import { appendTurnChunk, resetTurnText } from "./agy-notice";
 import * as Quota from "./agy-quota";
@@ -225,7 +226,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 			clearTimeout(timer);
 		}
 	}
-	/** Ends the live child on purpose: SIGTERM to its process group, SIGKILL after a grace. */
+	/** Ends the live child on purpose: SIGTERM to its whole process tree, SIGKILL after a grace. */
 	#retire(): void {
 		this.#toolKeepalive.clear();
 		const child = this.#child;
@@ -233,8 +234,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		this.#child = undefined;
 		this.#conversationId = undefined;
 		child.ended = true;
-		const signal = (name: NodeJS.Signals) =>
-			Promise.try(() => process.kill(-child.proc.pid, name)).catch(() => child.proc.kill(name));
+		const signal = treeSignaller(child.proc.pid);
 		signal("SIGTERM");
 		const killer = setTimeout(() => signal("SIGKILL"), KILL_GRACE_MS);
 		const retired: Promise<void> = child.gone.finally(() => {

@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { killTree } from "../core/terminate-tree";
 import { buildChildEnv } from "./env";
 
 /**
@@ -49,11 +50,7 @@ function identity(executable: string): string | OmpRuntimeProblem {
 }
 
 function killGroup(pid: number): void {
-	try {
-		process.kill(-pid, "SIGKILL");
-	} catch {
-		/* ESRCH: the group is already gone */
-	}
+	killTree(pid, "SIGKILL");
 }
 
 const timeoutProblem = (executable: string, timeoutMs: number): OmpRuntimeProblem =>
@@ -97,7 +94,7 @@ export async function checkOmpRuntime(
 	if (knownVersions.has(key)) return undefined;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
-		// Own process group: on timeout the whole group is killed, because a launcher's grandchild holding stdout open
+		// Own process group: on timeout the whole tree is killed, because a launcher's grandchild holding stdout open
 		// would keep the read waiting past the limit.
 		const child = Bun.spawn([executable, "--version"], {
 			env,
@@ -141,7 +138,7 @@ export function checkOmpRuntimeSync(
 		dir = mkdtempSync(join(tmpdir(), "jabbu-omp-version-"));
 		outFd = openSync(join(dir, "out"), "w");
 		errFd = openSync(join(dir, "err"), "w");
-		// Own process group and SIGKILL (a launcher may ignore SIGTERM): the whole group dies with the timeout.
+		// Own process group and SIGKILL (a launcher may ignore SIGTERM): the whole tree dies with the timeout.
 		const run = Bun.spawnSync([executable, "--version"], {
 			env,
 			stdin: "ignore",
