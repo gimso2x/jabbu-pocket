@@ -452,7 +452,7 @@ export class MonitorScheduler {
 				const inboundId = `monitor:${monitor.id}:${event.eventId}:${event.attempts + 1}`;
 				// At the cap: the head stays admitted for the next tick instead of starting another turn. Events
 				// already `dispatched` are the running turns (a turn leaves that stage when its answer is recorded).
-				if (store.monitors.listEvents({ stage: "dispatched" }).length >= MAX_MONITOR_TURNS) continue;
+				if (store.monitors.countEvents("dispatched") >= MAX_MONITOR_TURNS) continue;
 				if (!store.monitors.markDispatched(event.eventId, inboundId)) continue;
 				dispatched += 1;
 				log.info("monitor_dispatch", { monitor: monitor.id, event: event.eventId, attempt: event.attempts + 1 });
