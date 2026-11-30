@@ -1090,10 +1090,10 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 				invalid(configPath, `candidates.${key}`);
 			}
 		}
-		// A `minDays` larger than the window can never be due (at most `windowDays` distinct days are counted).
+		// A `minDays` larger than the window can never be due (at most `windowDays` distinct days are counted);
+		// unset keys take the defaults (3 / 14 — see `DEFAULT_CANDIDATES`), so compare the resolved values.
 		const { minDays, windowDays } = candidates;
-		if (minDays !== undefined && windowDays !== undefined && minDays > windowDays)
-			invalid(configPath, "candidates.minDays");
+		if ((minDays ?? 3) > (windowDays ?? 14)) invalid(configPath, "candidates.minDays");
 	}
 
 	const config: JabbuConfig = {
