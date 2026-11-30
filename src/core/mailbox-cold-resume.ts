@@ -139,8 +139,16 @@ export function noticeColdResumeRotated(
 	}
 }
 
-/** `text` on one line, cut to `EXCHANGE_PREVIEW_CHARS` characters (not bytes: a Korean answer survives whole). */
-const preview = (text: string): string => text.replace(/\s+/g, " ").trim().slice(0, EXCHANGE_PREVIEW_CHARS);
+/**
+ * `text` on one line, cut to `EXCHANGE_PREVIEW_CHARS` characters (not bytes: a Korean answer survives whole). A cut
+ * that would split an emoji drops its high half too: the block is a model prompt, and a lone surrogate is invalid in it.
+ */
+const preview = (text: string): string => {
+	const flat = text.replace(/\s+/g, " ").trim();
+	if (flat.length <= EXCHANGE_PREVIEW_CHARS) return flat;
+	const split = (flat.charCodeAt(EXCHANGE_PREVIEW_CHARS - 1) & 0xfc00) === 0xd800;
+	return flat.slice(0, split ? EXCHANGE_PREVIEW_CHARS - 1 : EXCHANGE_PREVIEW_CHARS);
+};
 
 /**
  * The first prompt's context of a rotated omp session: the thread head, the previous epoch's latest exchanges (oldest
