@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { killTree } from "../core/terminate-tree";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { type AssistantTail, lastAssistantProgram, parseLastAssistantOutput, sessionPathOf } from "../omp/session-tail";
-import { redact } from "../redact";
+import { redact, redactThenClip } from "../redact";
 import { recordProcessCall } from "./audit";
 
 export interface RunProcessResult {
@@ -203,8 +203,8 @@ export async function runOmpPrint(options: OmpPrintOptions): Promise<OmpPrintRes
 	});
 	const suffix = result.timedOut ? "\n\n[시간 초과로 중단됨 — 출력 일부만 수집]" : "";
 	// Masked before the cap: a secret straddling the cap would otherwise leave a fragment the shapes no longer match.
-	const output = `${redact(result.stdout.trim()).slice(0, maxChars)}${suffix}`.trim();
-	const said = redact(result.stderr?.trim().split("\n").at(-1) ?? "").slice(0, 160);
+	const output = `${redactThenClip(result.stdout.trim(), maxChars)}${suffix}`.trim();
+	const said = redactThenClip(result.stderr?.trim().split("\n").at(-1) ?? "", 160);
 	const failure = `종료 코드 ${result.code ?? "없음"}${said === "" ? "" : `: ${said}`}`;
 	return {
 		ok: !result.timedOut && result.code === 0,
@@ -321,7 +321,7 @@ function herdrFailure(result: RunProcessResult, max = 160): string {
 			? `${error.code}${typeof error.message === "string" ? `: ${error.message}` : ""}`
 			: stderr || result.stdout.trim() || `exit ${result.code}`;
 	// Masked before the cut, like every other output of these runs: a secret cut short no longer matches its shape.
-	return redact(detail).slice(0, max);
+	return redactThenClip(detail, max);
 }
 
 /** `--env KEY=VALUE` pairs for herdr's `workspace create` / `tab create`: they reach the process launched in the new pane. */
