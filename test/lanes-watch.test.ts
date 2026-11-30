@@ -2,7 +2,8 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type DaemonAnswer, LANES_USAGE, lanesCommand, summarizeEntry } from "../src/cli/lanes";
+import { type DaemonAnswer, LANES_USAGE, lanesCommand } from "../src/cli/lanes";
+import { summarizeEntry } from "../src/cli/session-lines";
 import { openBotStore, sessionDirFor } from "../src/core/origin";
 import { Daemon } from "../src/daemon/daemon";
 import { callDaemon } from "../src/daemon/ipc";
@@ -201,6 +202,50 @@ describe("jabbu-pocket lanes watch", () => {
 		await out.next((line) => line === "(session file gone; stopping watch)", 5_000);
 		expect(await done).toBe(0);
 		expect(out.lines.filter((line) => line === "(session file gone; stopping watch)")).toHaveLength(1);
+	});
+
+	test("r36 F4: the backlog prints only the last --lines lines of a long session file", async () => {
+		const file = join(laneDir, "s.jsonl");
+		const filler = entry("user", [{ type: "text", text: "filler" }]);
+		const tail = [
+			entry("user", "꼬리 하나"),
+			entry("user", "꼬리 둘"),
+			entry("assistant", [{ type: "text", text: "꼬리 셋" }]),
+		];
+		writeFileSync(file, `${filler.repeat(200)}${tail.join("")}`);
+		const out = collector();
+		const controller = new AbortController();
+		const done = lanesCommand(["watch", LANE, "--lines", "3"], home.dir, {
+			write: out.write,
+			error: out.write,
+			signal: controller.signal,
+			askDaemon: async () => ({ kind: "none" }),
+		});
+		await out.next((line) => line.endsWith("assistant: 꼬리 셋"), 2_000);
+		controller.abort();
+		expect(await done).toBe(0);
+		const shown = out.lines.filter((line) => line.includes("user: ") || line.includes("assistant: "));
+		expect(shown).toEqual(["10:02:03 user: 꼬리 하나", "10:02:03 user: 꼬리 둘", "10:02:03 assistant: 꼬리 셋"]);
+	});
+
+	test("r36 F4: a complete-but-unterminated last record stays out of the backlog and prints once via follow", async () => {
+		const file = join(laneDir, "s.jsonl");
+		writeFileSync(file, `${entry("user", "첫 글")}${entry("user", "끝 글").trimEnd()}`);
+		const out = collector();
+		const controller = new AbortController();
+		const done = lanesCommand(["watch", LANE], home.dir, {
+			write: out.write,
+			error: out.write,
+			signal: controller.signal,
+			askDaemon: async () => ({ kind: "none" }),
+		});
+		await out.next((line) => line.endsWith("user: 첫 글"), 2_000);
+		expect(out.lines.some((line) => line.endsWith("user: 끝 글"))).toBe(false);
+		appendFileSync(file, "\n");
+		await out.next((line) => line.endsWith("user: 끝 글"), 2_000);
+		controller.abort();
+		expect(await done).toBe(0);
+		expect(out.lines.filter((line) => line.endsWith("user: 끝 글"))).toHaveLength(1);
 	});
 
 	test("summaries: user string content, tool call without intent, and records that are not messages", () => {

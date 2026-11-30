@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -10,11 +10,11 @@ import { withOmpProfile } from "../omp/env";
 import { ompSessionDirFor } from "../omp/session-dir";
 import { newestSessionFile } from "../omp/session-heal";
 import { isRecord } from "../omp/type-guards";
-import { redact } from "../redact";
 import type { OriginRow } from "../store/db-rows";
 import { TASK_ID_PATTERN } from "../tasks/docs";
 import { orUnreadable } from "./db-error";
 import { sourceAgentDir } from "./omp";
+import { readRange, summarizeEntry, tailBacklog } from "./session-lines";
 
 export const LANES_USAGE = `  lanes watch <lane|origin> [--lines N]   follow a lane's or conversation's omp session read-only: user text, assistant
                                  text and tool calls, one line each (last N, default 10, then new entries); the file is the
@@ -35,7 +35,6 @@ const DAEMON_ASK_MS = 3_000;
 const ATTACH_MS = 60_000;
 /** `lane_attach --wait`: the running turn may take this long to end. */
 const ATTACH_WAIT_MS = 60 * 60_000;
-const PREVIEW_CHARS = 200;
 const DEFAULT_LINES = 10;
 
 /** Test seam of `lanesCommand`. */
@@ -143,57 +142,6 @@ function pickTaskFile(homeDir: string, taskId: string, deps: LanesDeps): WatchPi
 	return { file, label: `TASK ${taskId} (${row.worktree})`, source: "the newest session of the worker's folder" };
 }
 
-const preview = (text: string): string => {
-	const flat = redact(text).replace(/\s+/g, " ").trim();
-	return flat.length > PREVIEW_CHARS ? `${flat.slice(0, PREVIEW_CHARS - 1)}…` : flat;
-};
-
-function textOf(content: unknown): string {
-	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
-	return content
-		.flatMap((part) => (isRecord(part) && part.type === "text" && typeof part.text === "string" ? [part.text] : []))
-		.join(" ");
-}
-
-function toolSummary(part: Record<string, unknown>): string {
-	const name = typeof part.name === "string" ? part.name : "?";
-	const args = isRecord(part.arguments) ? part.arguments : undefined;
-	const intent = typeof part.intent === "string" ? part.intent : typeof args?.i === "string" ? args.i : undefined;
-	const detail = intent ?? (args === undefined ? "" : JSON.stringify(args));
-	return detail === "" ? name : `${name} ${preview(detail)}`;
-}
-
-/**
- * One omp session record as watch lines: a user message, each assistant text part and each tool call get one line
- * (`HH:MM:SS user: …`, `assistant: …`, `tool: <name> <intent or arguments>`); every other record prints nothing.
- */
-export function summarizeEntry(record: unknown, timezone: string): string[] {
-	if (!isRecord(record) || record.type !== "message" || !isRecord(record.message)) return [];
-	const { role, content } = record.message;
-	const at = typeof record.timestamp === "string" ? new Date(record.timestamp) : undefined;
-	const clock =
-		at === undefined || Number.isNaN(at.getTime())
-			? "--:--:--"
-			: at.toLocaleTimeString("en-GB", { timeZone: timezone, hour12: false });
-	if (role === "user") {
-		const text = preview(textOf(content));
-		return text === "" ? [] : [`${clock} user: ${text}`];
-	}
-	if (role !== "assistant" || !Array.isArray(content)) return [];
-	const lines: string[] = [];
-	for (const part of content) {
-		if (!isRecord(part)) continue;
-		if (part.type === "text" && typeof part.text === "string") {
-			const text = preview(part.text);
-			if (text !== "") lines.push(`${clock} assistant: ${text}`);
-		} else if (part.type === "toolCall") {
-			lines.push(`${clock} tool: ${toolSummary(part)}`);
-		}
-	}
-	return lines;
-}
-
 function linesOf(chunk: string, timezone: string): string[] {
 	const out: string[] = [];
 	for (const raw of chunk.split("\n")) {
@@ -208,23 +156,6 @@ function linesOf(chunk: string, timezone: string): string[] {
 		out.push(...summarizeEntry(record, timezone));
 	}
 	return out;
-}
-
-/** Bytes `[from, to)` of `file`, read through a read-only descriptor. */
-function readRange(file: string, from: number, to: number): Buffer {
-	const buffer = Buffer.alloc(to - from);
-	const fd = openSync(file, "r");
-	try {
-		let done = 0;
-		while (done < buffer.length) {
-			const n = readSync(fd, buffer, done, buffer.length - done, from + done);
-			if (n === 0) break;
-			done += n;
-		}
-		return buffer.subarray(0, done);
-	} finally {
-		closeSync(fd);
-	}
 }
 
 /**
@@ -316,11 +247,10 @@ async function watchCommand(args: string[], homeDir: string, deps: LanesDeps): P
 	write(`watching ${label}`);
 	write(`file ${file} — ${source}`);
 	// A partial last line is left for `follow`: the backlog ends, and following starts, right after the last newline.
-	const head = readRange(file, 0, size);
-	const start = head.lastIndexOf(0x0a) + 1;
-	if (backlog > 0) {
-		for (const line of linesOf(head.subarray(0, start).toString("utf8"), timezone).slice(-backlog)) write(line);
-	}
+	// The backlog is read from the tail, never the whole file (a 300 MB session used to cost ~30 s before the
+	// first line); `tailBacklog` returns no lines when the backlog is 0.
+	const { lines, start } = tailBacklog(file, size, backlog, timezone);
+	for (const line of lines) write(line);
 	await follow(file, start, timezone, write, deps.signal ?? processSignal());
 	return 0;
 }
