@@ -22,10 +22,9 @@ export function deadlineOf(request: OmpDialogRequest): number | undefined {
 /** A reply naming an option: its 1-based number or its exact label. */
 export function optionOf(labels: readonly string[], text: string): number | undefined {
 	const trimmed = text.trim();
-	if (/^\d+$/.test(trimmed)) {
-		const index = Number(trimmed) - 1;
-		return index >= 0 && index < labels.length ? index : undefined;
-	}
+	// A bare number is a row index when in range; otherwise it may still be an exact label ("2024").
+	const index = /^\d+$/.test(trimmed) ? Number(trimmed) - 1 : -1;
+	if (index >= 0 && index < labels.length) return index;
 	const exact = labels.indexOf(trimmed);
 	return exact === -1 ? undefined : exact;
 }
