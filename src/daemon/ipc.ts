@@ -83,7 +83,8 @@ export function startIpcServer(path: string, handler: IpcHandler): IpcServer {
 
 /** The daemon took the request but gave no answer (timeout, or it closed first): it may still be acting on it. */
 export class IpcNoResponse extends Error {}
-
+/** The daemon answered, but the reply was not usable JSON (truncated or garbled): the request may have been applied. */
+export class IpcBadReply extends IpcNoResponse {}
 /** Nothing listened on the socket: the request never went out, so sending it again cannot repeat it. */
 export class IpcNotListening extends Error {}
 
@@ -114,7 +115,7 @@ export async function callDaemonWhenUp(
 
 /**
  * Sends one request to the daemon socket and resolves with its response; rejects when nothing is listening, and with
- * `IpcNoResponse` when the request went out but no answer came (a reply line past `IPC_MAX_LINE_BYTES` likewise).
+ * `IpcNoResponse` when the request went out but no answer came (bad JSON is `IpcBadReply`; over `IPC_MAX_LINE_BYTES` likewise).
  */
 export async function callDaemon(path: string, request: unknown, timeoutMs = 120_000): Promise<unknown> {
 	const { promise, resolve, reject } = Promise.withResolvers<unknown>();
@@ -150,14 +151,18 @@ export async function callDaemon(path: string, request: unknown, timeoutMs = 120
 				try {
 					finish(undefined, JSON.parse(buffer.slice(0, newline)));
 				} catch (error) {
-					finish(error instanceof Error ? error : new Error(String(error)));
+					// A reply line arrived, so the daemon ran the request: a parse failure is a lost answer, not "nothing listening".
+					finish(
+						new IpcBadReply(`ipc reply is not valid JSON: ${error instanceof Error ? error.message : String(error)}`),
+					);
 				}
 			},
 			close() {
 				finish(new IpcNoResponse("ipc connection closed without a response"));
 			},
 			error(_s, error) {
-				finish(error);
+				// Post-connect (`Bun.connect` already made a pre-connect failure `IpcNotListening`): the answer was lost after the request went out.
+				finish(new IpcNoResponse(`ipc connection error: ${error instanceof Error ? error.message : String(error)}`));
 			},
 		},
 	}).catch((error: unknown) => {
