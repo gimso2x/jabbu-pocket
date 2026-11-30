@@ -560,6 +560,9 @@ export class AgyOmpDriver implements OmpSessionDriver {
 				this.#resumedCurrent = true;
 				this.#loadedUnanswered = true;
 			} catch (error) {
+				// Only a refusal ("Session not found") means the session is gone: a timeout or a dead child is
+				// evidence about the child, not the session, so it fails the start and the pointer keeps naming it.
+				if (!/Session not found/i.test(error instanceof Error ? error.message : String(error))) throw error;
 				const fields = { origin: this.#options.originKey, sessionId: resume, error: String(error) };
 				this.#options.log?.warn("agy.acp.load_failed", fields);
 			}
