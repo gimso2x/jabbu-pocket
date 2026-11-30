@@ -1,6 +1,9 @@
 // Discord inbound: the owner gate, addressing, thread creation, 👀 and the ⏳ status,
 // all on FakeDiscordTransport.
 import { beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PEER_HOP_NOTICE } from "../src/channel/inbound";
 import type { PeerInboundOutcome } from "../src/channel/peer-outcome";
 import type { CoreSink, DeliverySource, InboundMessage, PeerInboundMessage } from "../src/channel/types";
@@ -134,6 +137,48 @@ describe("owner DM", () => {
 		expect(calls("addReaction")).toHaveLength(1);
 		expect(calls("createMessage")).toHaveLength(1);
 		expect(logged("event=inbound_duplicate")).toBe(true);
+	});
+
+	test("DM messages whose attachment download is slow still record in arrival order", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-dm-intake-"));
+		try {
+			await adapter({ mediaRoot: dir });
+			const url = "https://cdn.discordapp.com/attachments/1/2/note.txt";
+			transport.downloads.set(url, new TextEncoder().encode("note"));
+			// The first message's download resolves only after the second message arrives, as a slow CDN can.
+			// Microtask order puts the first message on its intake chain before the second, so no polling is
+			// needed to stage the race: the second must wait for the first's chain to settle.
+			const origDownload = transport.downloadAttachment.bind(transport);
+			let releaseFirst!: () => void;
+			const firstHeld = new Promise<void>((resolve) => {
+				releaseFirst = resolve;
+			});
+			transport.downloadAttachment = async (args) => {
+				await firstHeld;
+				return origDownload(args);
+			};
+			const first = message("첨부 봐줘", {
+				channel_id: DM,
+				guild_id: undefined,
+				attachments: [{ id: "400000000000000001", filename: "note.txt", size: 4, url, content_type: "text/plain" }],
+			});
+			const creating = transport.emitMessage(first);
+			const second = message("그리고 이거", { channel_id: DM, guild_id: undefined });
+			const following = transport.emitMessage(second);
+			for (let i = 0; i < 200; i++) await Promise.resolve();
+			releaseFirst();
+			await creating;
+			await following;
+			expect(inbound).toHaveLength(2);
+			expect(inbound[0]?.platformMessageId).toBe(`${DM}:${first.id}`);
+			expect(inbound[1]?.platformMessageId).toBe(`${DM}:${second.id}`);
+			// The first message really went through its download: its text carries the attachment note.
+			expect(inbound[0]?.text.startsWith("첨부 봐줘\n[첨부:")).toBe(true);
+			expect(calls("downloadAttachment")).toHaveLength(1);
+			expect(failures).toBe(0);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	test("ingestOwner on a DM the daemon calls `ch`: taken as a DM, no bot mention in the text", async () => {
@@ -1608,6 +1653,52 @@ describe("owner edits", () => {
 			expect(edited?.threadRef).toBe(original?.threadRef ?? "");
 			expect(edited?.text.startsWith(`${MARKER}\n`)).toBe(true);
 		}
+	});
+
+	test("an edit of a message in a lane's thread keeps the lane origin, not the thread's", async () => {
+		const LANE = "jabbu/work/alpha";
+		const THREAD = "744444444444444444";
+		transport.setChannel({ id: THREAD, type: 11, parentId: CH, guildId: GUILD });
+		const inLane = message(`<@${BOT}> 레인에게`, { channel_id: THREAD });
+		await adapter({
+			core: {
+				...core(),
+				// The core records a lane-thread message under the lane's origin.
+				inboundOrigin: (id) => (id === `${CH}:${inLane.id}` ? LANE : undefined),
+			},
+		});
+		await transport.emitMessage(inLane);
+		await transport.emitMessageUpdate(edit(inLane, `<@${BOT}> 레인에게 수정`));
+		expect(inbound).toHaveLength(2);
+		expect(inbound[0]?.originKey).not.toBe(LANE);
+		expect(inbound[1]?.originKey).toBe(LANE);
+		expect(inbound[1]?.threadRef).toBe(inbound[0]?.threadRef ?? "");
+		expect(inbound[1]?.text.startsWith(`${MARKER}\n`)).toBe(true);
+		expect(failures).toBe(0);
+	});
+
+	test("an edit of a routed card reply keeps the asking origin, not the card thread's", async () => {
+		const ASKING = `discord/ch/${CH}/t/755555555555555555`;
+		transport.setChannel({ id: CARD, type: 11, parentId: CH, guildId: GUILD });
+		const reply = message("그래 진행해", { channel_id: CARD, message_reference: { message_id: CARD } });
+		await adapter({
+			core: {
+				...core(),
+				// A pending card's reply is routed to the asking origin, not the card thread's.
+				onCardReply: ({ threadRef }) =>
+					threadRef === `${CH}:${CARD}` ? { kind: "route", originKey: ASKING } : undefined,
+				inboundOrigin: (id) => (id === `${CH}:${reply.id}` ? ASKING : undefined),
+			},
+		});
+		await transport.emitMessage(reply);
+		expect(inbound).toHaveLength(1);
+		expect(inbound[0]?.originKey).toBe(ASKING);
+		await transport.emitMessageUpdate(edit(reply, "그래 말고 중단해"));
+		expect(inbound).toHaveLength(2);
+		expect(inbound[1]?.originKey).toBe(ASKING);
+		expect(inbound[1]?.threadRef).toBe(inbound[0]?.threadRef ?? "");
+		expect(inbound[1]?.text.startsWith(`${MARKER}\n`)).toBe(true);
+		expect(failures).toBe(0);
 	});
 
 	test("what is not an owner's recorded plain edit is dropped, never a card reply, never a new thread", async () => {

@@ -1,7 +1,7 @@
 import { accessSync, constants } from "node:fs";
 import { resolve } from "node:path";
 import type { AgyMcpServer } from "../config-agy";
-import { captureTree, type ProcessTree, signalTree } from "../core/terminate-tree";
+import { captureTree, type ProcessTree, type ProcStat, signalTree } from "../core/terminate-tree";
 import type { Logger } from "../log";
 import { OmpDriverError, type OmpUsage } from "./driver";
 import { MAX_RPC_FRAME_BYTES } from "./rpc-client";
@@ -139,7 +139,7 @@ export class AgyAcpClient {
 	#nextId = 0;
 	#stderrTail = "";
 	#exited = false;
-	/** Read from `/proc` before the first kill, kept for the next ones: the leader may be gone by the SIGKILL. */
+	/** Re-read from `/proc` before every kill and unioned with the members already recorded: the leader may be gone by the SIGKILL. */
 	#tree: ProcessTree | undefined;
 
 	constructor(options: AgyAcpSpawnOptions, handlers: AgyAcpHandlers) {
@@ -203,7 +203,11 @@ export class AgyAcpClient {
 
 	/** Signals the child's whole process tree, a descendant that left the group included; a group already gone is fine. */
 	kill(signal: NodeJS.Signals = "SIGTERM"): void {
-		this.#tree ??= captureTree(this.pid);
+		const fresh = captureTree(this.pid);
+		const members = new Map<number, ProcStat>();
+		for (const member of fresh.members) members.set(member.pid, member);
+		for (const member of this.#tree?.members ?? []) members.set(member.pid, member);
+		this.#tree = { leaderPid: this.pid, members: [...members.values()] };
 		signalTree(this.#tree, signal);
 	}
 

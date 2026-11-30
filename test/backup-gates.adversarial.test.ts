@@ -169,6 +169,8 @@ function resetLedger(): void {
 
 function writeStampAt(dir: string, ts: Date, mtime?: Date): void {
 	mkdirSync(join(dir, "backups"), { recursive: true });
+	// The stamp names a file the gate now checks exists (r31 F1): a stamp alone is no evidence.
+	writeFileSync(join(dir, "backups", "jabbu-x.db"), "x");
 	const path = join(dir, "backups", STAMP_FILE);
 	writeFileSync(path, `ts=${ts.toISOString()} file=jabbu-x.db bytes=1 sha256=abc integrity=ok check=quick_check\n`);
 	if (mtime) utimesSync(path, mtime, mtime);

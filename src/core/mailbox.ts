@@ -256,12 +256,12 @@ export class OriginMailbox {
 	}
 
 	get state(): MailboxState {
-		const turn = this.#turn;
 		return {
 			originKey: this.#deps.originKey,
 			driverRunning: this.#driver !== undefined,
-			busy: turn !== undefined,
-			...(turn === undefined ? {} : { threadRef: turn.threadRef }),
+			busy: this.#turn !== undefined,
+			...(this.#driver?.pid === undefined ? {} : { ompPid: this.#driver.pid }),
+			...(this.#turn === undefined ? {} : { threadRef: this.#turn.threadRef }),
 		};
 	}
 
@@ -369,23 +369,21 @@ export class OriginMailbox {
 			log.info("stall_released", { origin: originKey, opRef: turn.opRef, count: turn.stallCount });
 			onStall?.({ originKey, threadRef: turn.threadRef, stalled: false, silentMs });
 		}
-		this.#judgeStall(turn, now);
+		void this.#judgeStall(turn, now);
 		refreshSubAgentCost(this.#host, turn);
 		return began;
 	}
 
-	/** Owner DM (conversation) or abort (monitor) once a turn's stalls pass the configured threshold; once per turn. */
-	#judgeStall(turn: ActiveTurn, now: number): void {
+	/** Owner DM (conversation) or abort (monitor) once a turn's stalls pass the threshold; once per turn, re-armed when the notice was not delivered. */
+	async #judgeStall(turn: ActiveTurn, now: number): Promise<void> {
 		if (turn.stallEscalated || turn.stallCount === 0) return;
 		const { originKey, log, onStallEscalate } = this.#deps;
 		const totalSilentMs = turn.stallSilentMs + (this.#stalled ? now - this.#lastEventAt : 0);
-		const monitor = originKey.startsWith(MONITOR_ORIGIN_PREFIX);
-		const over = monitor
-			? totalSilentMs >= MONITOR_STALL_ABORT_MS
-			: turn.stallCount >= STALL_NOTIFY_COUNT || totalSilentMs >= STALL_NOTIFY_MS;
+		const kind = originKey.startsWith(MONITOR_ORIGIN_PREFIX) ? "abort" : "notify";
+		const over =
+			(kind === "abort" && totalSilentMs >= MONITOR_STALL_ABORT_MS) ||
+			(kind === "notify" && (turn.stallCount >= STALL_NOTIFY_COUNT || totalSilentMs >= STALL_NOTIFY_MS));
 		if (!over) return;
-		turn.stallEscalated = true;
-		const kind = monitor ? "abort" : "notify";
 		const info: StallEscalation = {
 			originKey,
 			threadRef: turn.threadRef,
@@ -395,9 +393,11 @@ export class OriginMailbox {
 			totalSilentMs,
 		};
 		log.warn("stall_escalated", { origin: originKey, opRef: turn.opRef, kind, count: info.count, totalSilentMs });
-		onStallEscalate?.(info);
+		const outcome = onStallEscalate?.(info);
+		turn.stallEscalated = true;
 		// driver.abort() failures are caught inside (`stall_abort_failed`); what escapes is settling the turn.
-		if (monitor) this.#background("stall_abort_settle_failed", () => this.#abortStalled(turn, totalSilentMs));
+		if (kind === "abort") this.#background("stall_abort_settle_failed", () => this.#abortStalled(turn, totalSilentMs));
+		if ((await outcome) === false) turn.stallEscalated = false;
 	}
 
 	/**
