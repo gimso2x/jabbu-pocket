@@ -58,6 +58,7 @@ export const AGY_ROTATE_RATIO = 0.7;
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 60_000;
 const DEFAULT_CANCEL_TIMEOUT_MS = 5_000;
+const DEFAULT_PROMPT_TIMEOUT_MS = 30 * 60_000; // `session/prompt` silence bound (`promptTimeoutMs`; 0 disables)
 const KILL_GRACE_MS = 2_000;
 const STOP_GRACE_MS = 5_000;
 // A kept stderr tail can start mid-pair; the orphaned low half at the window edge goes.
@@ -267,9 +268,8 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		const slash = model.indexOf("/");
 		if (slash <= 0 || slash === model.length - 1)
 			throw new OmpDriverError("rpc_error", `model must be provider/id: ${model}`);
-		if (model.slice(0, slash) !== AGY_PROVIDER || !(await this.availableModels()).includes(model)) {
+		if (model.slice(0, slash) !== AGY_PROVIDER || !(await this.availableModels()).includes(model))
 			throw new OmpDriverError("rpc_error", `Model not found: ${model}`);
-		}
 		const id = model.slice(slash + 1);
 		const client = this.#client;
 		if (client !== undefined) await this.#applyConfig(client, id);
@@ -703,8 +703,9 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		turn.promptReplied = Promise.withResolvers<void>();
 		if (entry !== undefined)
 			this.#entries.push({ id: `ag-${++this.#entrySeq}`, type: "message", message: { role: "user", content: entry } });
+		const timeoutMs = this.#options.promptTimeoutMs ?? DEFAULT_PROMPT_TIMEOUT_MS;
 		try {
-			client.request("session/prompt", { sessionId: this.#sessionId, prompt }).then(
+			client.request("session/prompt", { sessionId: this.#sessionId, prompt }, timeoutMs).then(
 				(result) => this.#onPromptReply(client, turn, prompt, result, undefined),
 				(error: unknown) => this.#onPromptReply(client, turn, prompt, undefined, error),
 			);
@@ -757,6 +758,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		// Before the final: a prompt sent on it must already find the conversation dropped.
 		turn.usage.rotated = this.#rotateIfFull(turn.usage.calls);
 		this.#finish(turn, { opRef: turn.opRef, text: turn.text, ...end });
+		if (failure instanceof OmpDriverError && failure.code === "request_timeout") this.#retireChild();
 	}
 
 	/**

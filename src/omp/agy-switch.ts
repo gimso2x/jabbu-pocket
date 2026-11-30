@@ -39,6 +39,7 @@ export interface AgyOmpDriverOptions {
 	startupTimeoutMs?: number;
 	/** How long an abort waits for agy's `cancelled` reply before killing the child. */
 	cancelTimeoutMs?: number;
+	promptTimeoutMs?: number; // `session/prompt` silence bound (default 30 min; 0 disables).
 	/** Where an unsupported `setTodos`, a rotation and the ACP lifecycle are reported; absent → not reported. */
 	log?: Logger;
 	/** Origin the driver serves; named in its log events. */
