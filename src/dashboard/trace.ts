@@ -11,6 +11,7 @@ import type { TaskStatus } from "../tasks/ledger";
 import { agyModelOf } from "../tasks/worker-tier";
 import { hostTimezone } from "../time";
 import type { BoardCard } from "./board";
+import { readTailJsonlRecordsUntil } from "./jsonl";
 import { hasSecretsSegment, isAllowedJobCwd, type JobInfo, jobAllowedRoots, readJobFile } from "./snapshot";
 import { readTraceLanes } from "./trace-lanes";
 import {
@@ -19,7 +20,6 @@ import {
 	maskText,
 	oneLineText,
 	readBrief,
-	readJsonlRecords,
 	readTranscript,
 	type Transcript,
 } from "./trace-transcript";
@@ -147,7 +147,8 @@ function turnRoot(main: Transcript, live: boolean, failed: boolean, workers: Tra
  * `user` message has no turn (`no_session`).
  */
 export function readSessionTrace(file: string, now: number, live: boolean): TurnTrace {
-	const records = readJsonlRecords(file);
+	// Only the last turn is traced: widen the session's tail window until its last `user` message is covered.
+	const { records } = readTailJsonlRecordsUntil(file, (entries) => lastUserAt(entries) !== undefined);
 	const startedAt = lastUserAt(records);
 	if (startedAt === undefined) return { ok: false, error: "no_session" };
 	const window = { from: startedAt, to: Number.POSITIVE_INFINITY, live, origin: startedAt };

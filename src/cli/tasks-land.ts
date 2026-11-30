@@ -29,6 +29,10 @@ export async function tasksLand(
 		);
 		return 1;
 	}
+	if (answered === "bad_response") {
+		process.stderr.write(`tasks land: malformed daemon reply — 착지 여부 모름, \`tasks show ${row.taskId}\`로 확인\n`);
+		return 1;
+	}
 	process.stdout.write(`${JSON.stringify(answered)}\n`);
 	if (answered.ok !== true) {
 		process.stderr.write(`tasks land: refused: ${String(answered.error)}\n`);

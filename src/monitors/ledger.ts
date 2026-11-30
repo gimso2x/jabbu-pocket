@@ -5,6 +5,7 @@ import { countIncident, resolveIncidents } from "../store/incidents";
 import { checkSchemaVersion } from "../store/schema-version";
 import { type CronSchedule, nextFire, parseCron } from "./cron";
 import {
+	MONITOR_BACKLOG_MAX,
 	type MonitorDeliver,
 	type MonitorOverlap,
 	type MonitorSpec,
@@ -20,14 +21,10 @@ export const SILENT = "[SILENT]";
 export const MONITOR_ORIGIN_PREFIX = "monitor/";
 /** The same monitor failing with the same normalized error re-alerts after this long, not on every fire. */
 export const MONITOR_INCIDENT_REPEAT_MS = 24 * 60 * 60_000;
-
 export const monitorOrigin = (monitorId: string): string => `${MONITOR_ORIGIN_PREFIX}${monitorId}`;
-
 /** The whole-response / first-line / last-line markers that keep a monitor answer off the chat delivery. */
 const SILENT_MARKERS: ReadonlySet<string> = new Set([NO_REPORT, SILENT]);
-
 const isMarkerLine = (line: string | undefined): boolean => SILENT_MARKERS.has(line?.trim() ?? "");
-
 /** Whether the first or last line of the answer is `NO_REPORT` / `[SILENT]` (the monitor has nothing to deliver). */
 export const isSilentAnswer = (answer: string): boolean => {
 	const lines = answer.trim().split("\n");
@@ -594,7 +591,10 @@ export class MonitorLedger {
 				.get(monitor.id) as { event_id: number } | null;
 			const skip =
 				input.forceSkipReason !== undefined ||
-				(monitor.overlap === "skip" && predecessor !== null && input.manual !== true);
+				(monitor.overlap === "skip" && predecessor !== null && input.manual !== true) ||
+				(monitor.overlap === "queue" &&
+					input.manual !== true &&
+					this.pendingEventCount(monitor.id) >= MONITOR_BACKLOG_MAX);
 			const rawPayload =
 				input.forceSkipReason === undefined ? input.payload : `${input.forceSkipReason}\n${input.payload ?? ""}`;
 			const payload = rawPayload === undefined ? null : this.#redact(rawPayload);
@@ -988,9 +988,9 @@ export class MonitorLedger {
 /** Standalone connection for the CLI. Unlike `Store` it never touches deliveries or inbound rows; it redacts like the daemon's. */
 export function openMonitorLedger(path: string, clock: MonitorClock = { now: () => Date.now() }): MonitorLedger {
 	const db = new Database(path, { create: true, strict: true });
+	db.run("PRAGMA busy_timeout = 5000");
 	checkSchemaVersion(db);
 	db.run("PRAGMA journal_mode = WAL");
 	db.run("PRAGMA foreign_keys = ON");
-	db.run("PRAGMA busy_timeout = 5000");
 	return new MonitorLedger(db, { clock, redact });
 }

@@ -222,24 +222,3 @@ export function countFiresBetween(cron: CronSchedule, timezone: string, fromMs: 
 	}
 	return count;
 }
-
-/**
- * UTC instant of a local wall-clock time in `timezone` (used for `at` values written without an offset). A local
- * time that does not exist (spring-forward gap) resolves to the instant just after the gap; an ambiguous one takes
- * the earlier instant.
- */
-export function zonedToUtc(
-	local: { year: number; month: number; day: number; hour: number; minute: number; second: number; ms: number },
-	timezone: string,
-): number {
-	// Offsets are whole minutes; two refinement rounds settle every real zone including DST edges.
-	let guess = Date.UTC(local.year, local.month - 1, local.day, local.hour, local.minute, local.second, local.ms);
-	for (let round = 0; round < 3; round += 1) {
-		const w = wallClock(guess, timezone);
-		const shown = Date.UTC(w.year, w.month - 1, w.day, w.hour, w.minute, 0, 0);
-		const wanted = Date.UTC(local.year, local.month - 1, local.day, local.hour, local.minute, 0, 0);
-		if (wanted === shown) break;
-		guess += wanted - shown;
-	}
-	return guess;
-}
