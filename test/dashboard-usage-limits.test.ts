@@ -223,6 +223,25 @@ describe("AC-1: source isolation and the 15-minute cache", () => {
 		expect(fake.calls).toHaveLength(6);
 	});
 
+	test("ten omp providers run at most 4 at once, in config order", async () => {
+		clearUsageLimitsCache();
+		const providers = Array.from({ length: 10 }, (_, i) => `prov${i}`);
+		let inFlight = 0;
+		let maxInFlight = 0;
+		const run: ProcessRunner = async () => {
+			inFlight += 1;
+			maxInFlight = Math.max(maxInFlight, inFlight);
+			await new Promise<void>((resolve) => setTimeout(resolve, 0));
+			inFlight -= 1;
+			return { code: 0, stdout: anthropic, timedOut: false };
+		};
+		const section = await readUsageLimits({ omp: providers.map((p) => ["omp", "usage", "-p", p]) }, run, () => NOW);
+		if (!section.ok) throw new Error(section.error);
+		expect(section.sources.map((s) => s.name)).toEqual(providers);
+		expect(maxInFlight).toBeLessThanOrEqual(4);
+		expect(maxInFlight).toBeGreaterThan(1);
+	});
+
 	test("a snapshot without deps.usageLimits never runs a limit command", async () => {
 		const fake = fakeRun(healthy);
 		const config: DashboardConfig = { dashboard: { port: 7331, usageLimits: CONFIG } };

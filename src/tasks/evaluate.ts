@@ -152,11 +152,10 @@ export async function runCheckJob(
 	return { kind: "done", head: run.head, ok: run.results.every((result) => result.ok) };
 }
 
-/**
- * Checks for a local task through the runner: results already cached at the HEAD answer at once, otherwise a job is
- * asked for and the judgement is `pending` — it never waits for a check process. A job that ended without a verdict
- * answers with its run (or throws its error) until it may run again.
- */
+/** Checks for a task through the runner: results already cached at the HEAD answer at once, otherwise a job is asked
+ * for and the judgement is `pending` — it never waits for a check process. A job that ended without a verdict answers
+ * with its run (or throws its error) until it may run again. The runner must serve the task's host (local and remote
+ * tasks have separate queues); without one the checks run in place, as before. */
 async function queuedTaskChecks(
 	row: TaskRow,
 	ops: TaskHostOps,
@@ -201,8 +200,8 @@ async function readBranchDiff(
  * Reads spec.md, PROGRESS.md and outcome.md from the task's host and judges them. Any read that cannot be answered
  * (host down, timeout) is a failed evaluation — never a verdict; a file that is simply absent is judged as absent.
  * `checks` (the sweep's cache) turns on the `[check: …]` runs and the branch-diff integrity read (from `integrityBase`,
- * else `baseSha`); other readers (CLI, dashboard) judge the documents only. With a `runner`, a local task's missing
- * check results are queued there (the judgement is pending); a remote task still runs them in place.
+ * else `baseSha`); other readers (CLI, dashboard) judge the documents only. With a `runner`, a task's missing check
+ * results are queued there (the judgement is pending); without one they run in place.
  */
 export async function evaluateTask(
 	row: TaskRow,
@@ -232,7 +231,7 @@ export async function evaluateTask(
 				? {}
 				: {
 						runChecks: (requests) =>
-							runner !== undefined && row.host === null
+							runner !== undefined
 								? queuedTaskChecks(row, ops, checks, requests, runner)
 								: runTaskChecks(row, ops, checks, requests),
 						integrity: () => readBranchDiff(row, ops, text(spec), integrityBase),

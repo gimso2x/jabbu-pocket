@@ -213,9 +213,22 @@ describe("scanHandoffBrief: git global options before the subcommand", () => {
 			"git --git-dir=/srv/x/.git reset --hard HEAD",
 			"git --work-tree /srv/x --no-pager reset --hard HEAD",
 			'git -C "/tmp/a b" --namespace=n -P --bare --no-replace-objects reset --hard HEAD',
+			// r24 safety F8: `--exec-path` and `--shallow-file` take a space-separated value too.
+			"git --exec-path /tmp/x reset --hard HEAD",
+			"git --shallow-file /tmp/x push --force origin feature",
+			"git --exec-path=/tmp/x reset --hard HEAD",
 		]) {
-			expect({ brief, rules: rulesOf(brief) }).toEqual({ brief, rules: ["git_reset_hard"] });
+			expect({ brief, rules: rulesOf(brief) }).toEqual({
+				brief,
+				rules: [brief.includes("push") ? "git_push_force" : "git_reset_hard"],
+			});
 		}
+	});
+
+	test("a bare --exec-path swallows the next word, so no subcommand follows it (r24 safety F8)", () => {
+		// Real git prints the exec path and exits for a bare `--exec-path`, so `reset` right after it never
+		// runs; the scanner reads it as the option's value and stays clear (before this fix it flagged it).
+		expect(rulesOf("git --exec-path reset --hard HEAD")).toEqual([]);
 	});
 
 	test("safe subcommands behind global options stay clear", () => {
@@ -918,6 +931,55 @@ describe("scanHandoffBrief: ANSI-C quoting, quote splicing, escaped slash, and s
 		// The same decoding still splits commands for every other rule, and harmless SQL stays clear.
 		for (const brief of ["psql -c $'SELECT\\n1'", "echo $'a\\nb'"]) {
 			expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "clear" });
+		}
+	});
+});
+
+describe("r25 F8: service wrapper and docker teardown commands", () => {
+	test("service <unit> stop, docker compose down and docker system prune are high_risk via service_control", () => {
+		for (const brief of [
+			"service discord-gateway stop",
+			"service cron stop",
+			"sudo service nginx restart",
+			"docker compose down",
+			"docker compose down -v",
+			"docker system prune -f",
+			"podman compose down",
+		]) {
+			const scan = scanHandoffBrief(brief);
+			expect({ brief, verdict: scan.verdict }).toEqual({ brief, verdict: "high_risk" });
+			expect(scan.findings).toContainEqual(expect.objectContaining({ rule: "service_control", severity: "high_risk" }));
+		}
+	});
+
+	test("service in prose, and docker compose up, stay clear", () => {
+		for (const brief of ["the service stops responding", "docker compose up", "docker compose ps"]) {
+			expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "clear" });
+		}
+	});
+});
+
+describe("r25 F7: relative rm -rf in the bot home", () => {
+	const verdict = (brief: string) => scanHandoffBrief(brief).verdict;
+
+	test("rm -rf . / * / .. after cd into the bot home is high_risk via rm_rf_absolute", () => {
+		for (const brief of [
+			"cd ~/.jabbu\nrm -rf .",
+			"cd ~/.jabbu\nrm -rf *",
+			"cd ~/.jabbu\nrm -rf ./",
+			"cd ~/.jabbu\nrm -rf ..",
+			"cd ~/.jabbu && rm -rf .",
+			"cd ~/.jabbu; rm -rf *",
+		]) {
+			const scan = scanHandoffBrief(brief);
+			expect({ brief, verdict: scan.verdict }).toEqual({ brief, verdict: "high_risk" });
+			expect(scan.findings).toContainEqual(expect.objectContaining({ rule: "rm_rf_absolute", severity: "high_risk" }));
+		}
+	});
+
+	test("a relative rm -rf with unknown cwd, or outside the bot home, stays clear", () => {
+		for (const brief of ["rm -rf node_modules", "rm -rf .", "cd /tmp\nrm -rf .", "cd /tmp\nrm -rf *"]) {
+			expect({ brief, verdict: verdict(brief) }).toEqual({ brief, verdict: "clear" });
 		}
 	});
 });

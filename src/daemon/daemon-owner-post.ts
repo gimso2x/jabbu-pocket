@@ -1,3 +1,4 @@
+import { classifyFailure } from "../core/failure-kind";
 import type { ProviderLimitInfo, StallEscalation, TurnFailureEscalation } from "../core/mailbox";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { redact } from "../redact";
@@ -49,11 +50,14 @@ export function notifyStall(ctx: DaemonContext, info: StallEscalation): Promise<
 /**
  * Owner DM for a run of failed turns — the bot reporting "나 망가짐" by itself, the missing half of the 2026-10-24
  * outage. The same failure sign notifies once per 24h (monitor incident cadence); monitor origins are skipped
- * because their failures already retry with backoff and get their own terminal notice.
+ * because their failures already retry with backoff and get their own terminal notice. A provider-limit reason is
+ * skipped too: `notifyProviderLimit` already owns that cause with its own 24h incident, so a sustained quota
+ * outage must not also read as the bot itself failing.
  */
 export function escalateTurnFailures(ctx: DaemonContext, info: TurnFailureEscalation): void {
 	const store = ctx.store;
 	if (store === undefined || info.originKey.startsWith(MONITOR_ORIGIN_PREFIX)) return;
+	if (classifyFailure(info.reason).kind === "provider_limit") return;
 	const owner = ownerTarget(ctx, "turn_failures");
 	if (owner === undefined) return;
 	const now = ctx.clock.now();
