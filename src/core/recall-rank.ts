@@ -80,8 +80,13 @@ function recallTermList(text: string): string[] {
 	const tokens: string[] = [];
 	for (const raw of text.toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
 		let word = raw;
-		const particle = PARTICLES.find((p) => word.endsWith(p) && [...word].length - [...p].length >= 2);
-		if (particle !== undefined) word = word.slice(0, -particle.length);
+		// Korean stacks particles (에서+부터, 이랑+도): strip repeatedly until none applies or fewer
+		// than 2 characters would remain. Each strip shortens the word, so the loop terminates.
+		let particle = PARTICLES.find((p) => word.endsWith(p) && [...word].length - [...p].length >= 2);
+		while (particle !== undefined) {
+			word = word.slice(0, -particle.length);
+			particle = PARTICLES.find((p) => word.endsWith(p) && [...word].length - [...p].length >= 2);
+		}
 		if ([...word].length < 2 || STOP_WORDS[word] === true) continue;
 		tokens.push(word);
 	}
