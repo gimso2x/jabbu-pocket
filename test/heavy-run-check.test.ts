@@ -9,6 +9,8 @@ import { createTaskHostOps } from "../src/tasks/host";
 const FULL = [
 	["bun", "test"],
 	["bun", "test", "test/"],
+	["bun", "test", "test"],
+	["bun", "test", "./test"],
 	["bun", "run", "test"],
 	["bun", "test", "--parallel=3"],
 ];
@@ -58,12 +60,16 @@ describe("runCheck queues whole-suite runs on heavy-run", () => {
 		for (const argv of [
 			["bun", "test"],
 			["bun", "test", "test/"],
+			["bun", "test", "test"],
+			["bun", "test", "./test"],
 			["bun", "run", "test"],
 		])
 			await ops.runCheck({ worktree: dir, argv, timeoutMs: 900_000 });
 		expect(calls).toEqual([
 			["scripts/heavy-run", "--max-wait", "960", "--", "bun", "test"],
 			["scripts/heavy-run", "--max-wait", "960", "--", "bun", "test", "test/"],
+			["scripts/heavy-run", "--max-wait", "960", "--", "bun", "test", "test"],
+			["scripts/heavy-run", "--max-wait", "960", "--", "bun", "test", "./test"],
 			["scripts/heavy-run", "--max-wait", "960", "--", "bun", "run", "test"],
 		]);
 	});
