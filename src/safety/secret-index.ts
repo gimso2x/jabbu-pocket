@@ -16,7 +16,7 @@ const POINTER_ENV_NAME = /_(FILES?|PATH|DIR|ENV)$/i;
 const SECRET_JSON_KEY =
 	/token|secret|key|password|passwd|passphrase|pass|pwd|credential|refresh|access|private|cookie|auth|session/i;
 /** Value shapes that are never secrets: dates, URLs, email addresses. */
-const NOT_A_SECRET = /^\d{4}-\d{2}-\d{2}(T| )|https?:\/\/|^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const NOT_A_SECRET = /^\d{4}-\d{2}-\d{2}(T| )|^https?:\/\/[^\s]*$|^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_FILE_BYTES = 256 * 1024;
 
 function walkJson(value: unknown, index: (candidate: string) => void, secretParent = true): void {
@@ -34,6 +34,7 @@ function walkJson(value: unknown, index: (candidate: string) => void, secretPare
 			// Field-level extraction keeps non-secret metadata (model names etc.) out of the index: masking whole
 			// config files caused over-masking upstream before this was tightened.
 			if (SECRET_JSON_KEY.test(key) && !NOT_A_SECRET.test(item)) index(item);
+			else if (SECRET_JSON_KEY.test(key) && /^https?:\/\//i.test(item)) indexUrlValue(item, index);
 		} else {
 			walkJson(item, index, SECRET_JSON_KEY.test(key));
 		}

@@ -4,6 +4,7 @@ import { delimiter, join, resolve } from "node:path";
 import type { DrainWaitResult } from "../cli/drain";
 import { type CodeRollbackMode, defaultHomeDir } from "../config";
 import { parseChatOrigin } from "../core/origin-key";
+import { killTree } from "../core/terminate-tree";
 import { type CrashPoint, crashHook } from "../daemon/crash";
 import type { SweepHeartbeat } from "../daemon/heartbeat";
 import { currentBootId } from "../daemon/lock";
@@ -1397,18 +1398,20 @@ export function isExecutableFile(path: string): boolean {
 	}
 }
 
-/** Signals process group `pgid`; a group already gone (ESRCH) is fine. */
-function signalGroup(pgid: number, signal: NodeJS.Signals): void {
-	try {
-		process.kill(-pgid, signal);
-	} catch {
-		// ESRCH: every member already exited
+/** All of a pipe as text; a cancelled reader ends it early with what was read so far. */
+async function readPipeText(reader: { read(): Promise<{ done: boolean; value?: Uint8Array }> }): Promise<string> {
+	const decoder = new TextDecoder();
+	let text = "";
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) return text + decoder.decode();
+		text += decoder.decode(value, { stream: true });
 	}
 }
 
 /**
  * Runs `cmd` to completion. With `timeoutMs` the command gets its own process group, and past the limit the whole
- * group gets SIGTERM, then SIGKILL after the grace: a grandchild holding stdout open (an ssh under `git push`) would
+ * tree gets SIGTERM, then SIGKILL after the grace: a grandchild holding stdout open (an ssh under `git push`) would
  * otherwise keep the read waiting. A timed-out run ends `code: 124, timedOut: true`, the limit named in `stderr`.
  */
 export async function spawnRunner(cmd: string[], options: RunOptions = {}): Promise<RunResult> {
@@ -1421,27 +1424,24 @@ export async function spawnRunner(cmd: string[], options: RunOptions = {}): Prom
 		stderr: "pipe",
 		detached: timeoutMs !== undefined,
 	});
+	const [out, err] = [proc.stdout.getReader(), proc.stderr.getReader()];
 	let killedWith: "SIGTERM" | "SIGKILL" | undefined;
-	let termTimer: ReturnType<typeof setTimeout> | undefined;
-	let killTimer: ReturnType<typeof setTimeout> | undefined;
+	let termTimer: Timer | undefined, killTimer: Timer | undefined;
 	if (timeoutMs !== undefined) {
 		termTimer = setTimeout(() => {
 			killedWith = "SIGTERM";
-			signalGroup(proc.pid, "SIGTERM");
+			killTree(proc.pid, "SIGTERM");
 			killTimer = setTimeout(() => {
 				killedWith = "SIGKILL";
-				signalGroup(proc.pid, "SIGKILL");
+				killTree(proc.pid, "SIGKILL");
+				for (const reader of [out, err]) reader.cancel().catch(() => undefined);
 			}, options.killGraceMs ?? KILL_GRACE_MS);
 		}, timeoutMs);
 	}
 	try {
-		const [stdout, stderr, code] = await Promise.all([
-			new Response(proc.stdout).text(),
-			new Response(proc.stderr).text(),
-			proc.exited,
-		]);
+		const [stdout, stderr, code] = await Promise.all([readPipeText(out), readPipeText(err), proc.exited]);
 		if (killedWith === undefined) return { code, stdout, stderr };
-		const note = `timed out after ${(timeoutMs ?? 0) / 1000}s: process group killed (${killedWith})`;
+		const note = `timed out after ${(timeoutMs ?? 0) / 1000}s: process tree killed (${killedWith})`;
 		return { code: 124, stdout, stderr: stderr.trim() === "" ? note : `${stderr.trimEnd()}\n${note}`, timedOut: true };
 	} finally {
 		clearTimeout(termTimer);

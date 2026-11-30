@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { listSavedSessions } from "../src/core/sessions";
@@ -43,9 +43,25 @@ describe("qa50b-low lane L", () => {
 	test("a dangling .jsonl symlink is skipped by newestSessionFile", () => {
 		const dir = join(root, "heal-dangling");
 		mkdirSync(dir);
-		writeFileSync(join(dir, "b.jsonl"), "");
+		writeFileSync(join(dir, "b.jsonl"), '{"type":"session","id":"b"}\n');
 		symlinkSync(join(dir, "gone"), join(dir, "a.jsonl"));
 		expect(newestSessionFile(dir)).toBe(join(dir, "b.jsonl"));
+	});
+
+	test("an empty .jsonl is skipped by newestSessionFile (omp resumes the first non-empty session)", () => {
+		const dir = join(root, "heal-empty");
+		mkdirSync(dir);
+		const older = join(dir, "a.jsonl");
+		const empty = join(dir, "b.jsonl");
+		writeFileSync(older, '{"type":"session","id":"a"}\n');
+		writeFileSync(empty, "");
+		utimesSync(older, new Date(1_000_000), new Date(1_000_000));
+		utimesSync(empty, new Date(2_000_000), new Date(2_000_000));
+		expect(newestSessionFile(dir)).toBe(older);
+		const onlyEmpty = join(root, "heal-empty-only");
+		mkdirSync(onlyEmpty);
+		writeFileSync(join(onlyEmpty, "only.jsonl"), "");
+		expect(newestSessionFile(onlyEmpty)).toBeUndefined();
 	});
 
 	test("L-7 a full tie lists the later path first, as omp's own listing does", () => {

@@ -584,6 +584,45 @@ test("AgyAcpClient.kill ends a descendant that left the process group, not the g
 	}
 });
 
+test("AgyAcpClient.end kills a descendant spawned between the SIGTERM and SIGKILL waves", async () => {
+	const harness = makeHarness();
+	const exited = Promise.withResolvers<number>();
+	const client = new AgyAcpClient(
+		{
+			executable: join(harness.root, "bin", "agy"),
+			cwd: harness.root,
+			env: { FAKE_AGY_LOG: harness.logFile, HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+		},
+		{
+			onNotification: () => undefined,
+			onExit: (code) => exited.resolve(code),
+		},
+	);
+	let grand: number | undefined;
+	try {
+		await client.request("initialize", { protocolVersion: 1 });
+		const opened = await client.request("session/new", { cwd: harness.root, mcpServers: [] });
+		void client
+			.request("session/prompt", { sessionId: opened.sessionId, prompt: [{ type: "text", text: "@spawn-on-term" }] })
+			.catch(() => undefined);
+		// The fake logs the prompt in the same turn it arms the SIGTERM trap, so the log proves the trap is armed.
+		await until(
+			() => harness.readLog().some((entry) => entry.dir === "in" && entry.message?.method === "session/prompt"),
+			"the trap prompt",
+		);
+		await client.end(200);
+		await exited.promise;
+		// The trap spawns the setsid sleeper on SIGTERM and the fake stays alive for the SIGKILL wave: only a
+		// fresh tree read at that wave sees the sleeper, so with the one-shot cache it survives.
+		const late = harness.readLog().find((entry) => entry.dir === "grand-late")?.pid;
+		if (late === undefined) throw new Error("missing setsid sleeper pid");
+		grand = late;
+		await until(() => !alive(late), "the between-waves sleeper dies with the child");
+	} finally {
+		if (grand !== undefined && alive(grand)) process.kill(grand, "SIGKILL");
+	}
+}, 30_000);
+
 test("a resumed session is reused without session/new; one agy cannot read falls back to session/new", async () => {
 	const harness = makeHarness();
 	const first = harness.make();
@@ -1048,6 +1087,141 @@ test("switchSession keeps the old pointer when the spawn fails; the next prompt 
 		expect(await next).toMatchObject({ status: "completed", text: "REPLY1:[antigravity-cli-acct-acct1] after" });
 		expect((await driver.state()).sessionId).toBe(old);
 		expect(sent(harness, "session/load").map((params) => params.sessionId)).toEqual([old]);
+		await driver.stop();
+	} finally {
+		server.stop();
+	}
+});
+
+test("newSession keeps the old pointer when the spawn fails; the next prompt resumes the old session", async () => {
+	const clock = { t: 1_795_500_000_000 };
+	const { harness, pool, log } = makePoolHarness(
+		"acct1 agy/gemini-pro-orchestrator-neon\nacct2 agy/gemini-pro-orchestrator-neon\n",
+		["acct1", "acct2"],
+		clock,
+	);
+	const sock = join(harness.root, "init-newsession.sock");
+	const initHeld = Promise.withResolvers<void>();
+	const server = Bun.listen({
+		unix: sock,
+		socket: {
+			open() {
+				initHeld.resolve();
+			},
+			data() {},
+		},
+	});
+	const driver = harness.make({
+		accounts: pool,
+		timezone: "Asia/Seoul",
+		now: () => clock.t,
+		log,
+		env: {
+			FAKE_AGY_ECHO_DIR: "1",
+			FAKE_AGY_HOLD_INIT_DIR: "antigravity-cli-acct-acct2",
+			FAKE_AGY_HOLD_INIT_SOCK: sock,
+		},
+	});
+	try {
+		await driver.start();
+		const first = nextFinal(driver);
+		await driver.prompt("hello");
+		expect(await first).toMatchObject({ status: "completed", text: "REPLY1:[antigravity-cli-acct-acct1] hello" });
+		const old = (await driver.state()).sessionId;
+		expect(old).not.toBe("");
+		expect(pointerOf(harness)).toBe(old);
+
+		// Blocking acct1 steers the newSession respawn onto acct2, whose initialize hangs; killing the
+		// held child fails the spawn, and the old session must stay resumable.
+		pool.markExhausted("acct1", clock.t + 3_600_000);
+		const renewing = driver.newSession();
+		await initHeld.promise;
+		process.kill(childPid(driver), "SIGKILL");
+		const err = await renewing.catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(OmpDriverError);
+		expect(String((err as Error).message)).toContain("agy acp start failed");
+		expect(pointerOf(harness)).toBe(old);
+		expect((await driver.state()).sessionId).toBe(old);
+
+		// After the reset the next prompt respawns on acct1 and resumes the old session.
+		pool.markExhausted("acct2", clock.t + 3_600_000);
+		pool.clearBlocked("acct1", clock.t);
+		const next = nextFinal(driver);
+		await driver.prompt("after");
+		expect(await next).toMatchObject({ status: "completed", text: "REPLY1:[antigravity-cli-acct-acct1] after" });
+		expect((await driver.state()).sessionId).toBe(old);
+		expect(sent(harness, "session/load").map((params) => params.sessionId)).toEqual([old]);
+		await driver.stop();
+	} finally {
+		server.stop();
+	}
+});
+
+test("account switch keeps the old pointer when the spawn fails; the next prompt resumes the old session", async () => {
+	const clock = { t: 1_795_500_000_000 };
+	const { harness, pool, log } = makePoolHarness(
+		"acct1 agy/gemini-pro-orchestrator-neon\nacct2 agy/gemini-pro-orchestrator-neon\n",
+		["acct1", "acct2"],
+		clock,
+	);
+	const sock = join(harness.root, "init-switch2.sock");
+	const initHeld = Promise.withResolvers<void>();
+	const server = Bun.listen({
+		unix: sock,
+		socket: {
+			open() {
+				initHeld.resolve();
+			},
+			data() {},
+		},
+	});
+	const driver = harness.make({
+		accounts: pool,
+		rotationContext: () => "[회전 맥락 — 대화가 길어 새 대화로 시작했다]",
+		timezone: "Asia/Seoul",
+		now: () => clock.t,
+		log,
+		env: {
+			FAKE_AGY_ECHO_DIR: "1",
+			FAKE_AGY_HOLD_INIT_DIR: "antigravity-cli-acct-acct2",
+			FAKE_AGY_HOLD_INIT_SOCK: sock,
+		},
+	});
+	try {
+		await driver.start();
+		const first = nextFinal(driver);
+		await driver.prompt("hello");
+		expect(await first).toMatchObject({ status: "completed", text: "REPLY1:[antigravity-cli-acct-acct1] hello" });
+		const old = (await driver.state()).sessionId;
+		expect(old).not.toBe("");
+		expect(pointerOf(harness)).toBe(old);
+
+		// Blocking acct1 makes the next prompt switch to acct2, whose initialize hangs; killing the
+		// held child fails the switch spawn, and the old session must stay resumable.
+		pool.markExhausted("acct1", clock.t + 3_600_000);
+		const switching = driver.prompt("after");
+		await initHeld.promise;
+		process.kill(childPid(driver), "SIGKILL");
+		const err = await switching.catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(OmpDriverError);
+		expect(String((err as Error).message)).toContain("agy acp start failed");
+		expect(pointerOf(harness)).toBe(old);
+		expect((await driver.state()).sessionId).toBe(old);
+
+		// After the reset the next prompt respawns on acct1, resumes the old session, and prepends
+		// no rotation context for the switch that never happened.
+		pool.markExhausted("acct2", clock.t + 3_600_000);
+		pool.clearBlocked("acct1", clock.t);
+		const next = nextFinal(driver);
+		await driver.prompt("after");
+		expect(await next).toMatchObject({ status: "completed", text: "REPLY1:[antigravity-cli-acct-acct1] after" });
+		expect((await driver.state()).sessionId).toBe(old);
+		expect(sent(harness, "session/load").map((params) => params.sessionId)).toEqual([old]);
+		const prompts = sent(harness, "session/prompt").map((p) => {
+			const arr = p.prompt as Array<{ text?: string }>;
+			return arr.map((x) => x.text ?? "").join("");
+		});
+		expect(prompts.at(-1)).toBe("after");
 		await driver.stop();
 	} finally {
 		server.stop();
@@ -2331,6 +2505,47 @@ test("trajectory loss is retried once, and only on a resumed session before its 
 	expect(await lost).toMatchObject({ status: "error" });
 	expect(sent(answered, "session/new")).toHaveLength(1);
 	await resumed.stop();
+});
+
+test("a prompt reply with empty usage counts no model call and leaves no usage on the final", async () => {
+	const harness = makeHarness();
+	const driver = harness.make();
+	await driver.start();
+	const done = nextFinal(driver);
+	const opRef = await driver.prompt("@empty-usage");
+	const final = await done;
+	expect(final).toEqual({ opRef, status: "completed", text: "" });
+	// No assistant entry for the empty text (usage is undefined, not `{}`), only the user entry.
+	expect((await driver.entriesSince()).entries).toHaveLength(1);
+	await driver.stop();
+});
+
+test("a reopened session is not rotated on the dead session's context window", async () => {
+	const harness = makeHarness();
+	const old = await pinSession(harness);
+	const driver = harness.make();
+	await driver.start();
+	expect(await driver.openSession()).toEqual({ resumed: true, sessionId: old });
+	const done = nextFinal(driver);
+	// The resumed session reports usage 900/1000, then loses its trajectory; the retry on the fresh
+	// session reports no usage_update, so only the dead session's numbers could rotate it.
+	await driver.prompt("@lostload @lost900 hi @no-usage");
+	const final = await done;
+	expect(final).toMatchObject({ status: "completed", text: "REPLY2:@lostload @lost900 hi @no-usage" });
+	expect(final.usage?.rotated).toBe(false);
+	const fresh = pointerOf(harness) as string;
+	expect(fresh).not.toBe(old);
+	expect((await driver.state()).sessionId).toBe(fresh);
+	expect(await driver.state()).not.toHaveProperty("context");
+	// The fresh session survives: the next prompt reuses it on the same child.
+	const next = nextFinal(driver);
+	await driver.prompt("after");
+	expect(await next).toMatchObject({ status: "completed" });
+	expect(sent(harness, "session/prompt").at(-1)?.sessionId).toBe(fresh);
+	// Two spawns total: pinSession's child plus this driver's; a rotation would have retired the
+	// child and forced a third spawn for the next prompt.
+	expect(spawns(harness)).toHaveLength(2);
+	await driver.stop();
 });
 
 test("abort while the lost trajectory is being reopened ends the turn aborted without a retry prompt", async () => {

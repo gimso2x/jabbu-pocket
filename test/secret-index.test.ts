@@ -154,6 +154,32 @@ describe("indexRuntimeSecrets", () => {
 		expect(redact("model exampleproxy/glm-5.3-flash")).toBe("model exampleproxy/glm-5.3-flash");
 	});
 
+	test("JSON guard files index the credential part of a URL value", () => {
+		const token = ["QqWwEeRrTtYyUuIi", "OoPpAaSsDdFfGgHh"].join("");
+		const guardFile = join(home, "url.json");
+		writeFileSync(guardFile, JSON.stringify({ api_key: `https://example.com/callback?token=${token}` }));
+		expect(indexEnvSecrets({ JABBU_SECRET_GUARD_FILES: guardFile })).toBe(1);
+		expect(redact(`leak ${token}`)).toBe(`leak ${REDACTED}`);
+		expect(redact("example.com")).toBe("example.com");
+	});
+
+	test("JSON guard files index the userinfo password of a URL value", () => {
+		const password = ["QqWwEeRrTtYyUuIi", "OoPpAaSsDdFfGgHh"].join("");
+		const guardFile = join(home, "url-userinfo.json");
+		writeFileSync(guardFile, JSON.stringify({ api_key: `https://user:${password}@example.com/db` }));
+		expect(indexEnvSecrets({ JABBU_SECRET_GUARD_FILES: guardFile })).toBe(1);
+		expect(redact(`leak ${password}`)).toBe(`leak ${REDACTED}`);
+	});
+
+	test("a plain URL under a secret key, or under a non-secret key, stays unindexed", () => {
+		const guardFile = join(home, "plain-url.json");
+		writeFileSync(
+			guardFile,
+			JSON.stringify({ api_key: "https://example.com/callback", homepage: "https://example.com/" }),
+		);
+		expect(indexEnvSecrets({ JABBU_SECRET_GUARD_FILES: guardFile })).toBe(0);
+	});
+
 	test("a UTF-16 guard file is indexed, with and without a BOM", () => {
 		const secret = `utf16-${TOKEN}`;
 		const cases: Array<{ name: string; bytes: Buffer }> = [
