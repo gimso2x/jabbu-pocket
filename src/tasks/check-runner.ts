@@ -18,7 +18,7 @@ export type CheckJobEnd =
 	 * HEAD moved while the checks ran: those results are for a commit that is no longer the task's, so the job runs
 	 * again. `run` is what a second move in a row reports (a check that commits would otherwise loop).
 	 */
-	| { kind: "stale"; run: TaskChecksRun }
+	| { kind: "stale"; head?: string; run: TaskChecksRun }
 	/** The task is no longer one to check (closed, gone). */
 	| { kind: "skipped" };
 
@@ -143,18 +143,21 @@ export class TaskCheckRunner {
 		const { log } = this.#deps;
 		let end: CheckJobEnd | undefined;
 		let error: string | undefined;
+		let failedHead: string | undefined;
 		try {
 			end = await this.#deps.execute(taskId, controller.signal);
 		} catch (thrown) {
 			error = thrown instanceof Error ? thrown.message : String(thrown);
+			failedHead = (thrown as { head?: string } | null)?.head;
 		}
 		// A killed job (cancel, stop, task left) is no verdict and tells nobody.
 		if (controller.signal.aborted || this.#stopped) return;
 		const ms = this.#deps.now() - startedAt;
 		const at = this.#deps.now();
 		if (end === undefined) {
-			log.warn("task_checks_done", { task: taskId, head: requestedHead.slice(0, 12), ms, error });
-			this.#settled.set(taskId, { head: requestedHead, at, outcome: { error: error ?? "check 실행 실패" } });
+			const head = failedHead ?? requestedHead;
+			log.warn("task_checks_done", { task: taskId, head: head.slice(0, 12), ms, error });
+			this.#settled.set(taskId, { head, at, outcome: { error: error ?? "check 실행 실패" } });
 			return;
 		}
 		switch (end.kind) {
@@ -180,7 +183,7 @@ export class TaskCheckRunner {
 			case "stale":
 				log.info("task_checks_stale", { task: taskId, ms });
 				if (this.#stale.delete(taskId)) {
-					this.#settled.set(taskId, { head: requestedHead, at, outcome: { run: end.run } });
+					this.#settled.set(taskId, { head: end.head ?? requestedHead, at, outcome: { run: end.run } });
 					return;
 				}
 				this.#stale.add(taskId);

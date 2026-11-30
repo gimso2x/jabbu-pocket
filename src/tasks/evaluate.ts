@@ -1,5 +1,5 @@
 import { planPathsIn } from "../lanes/declared";
-import type { CheckJobEnd, TaskCheckRunner } from "./check-runner";
+import type { TaskCheckRunner } from "./check-runner";
 import {
 	checkTask,
 	type TaskCheck,
@@ -7,7 +7,6 @@ import {
 	type TaskChecksPending,
 	type TaskChecksRun,
 	type TaskJudgement,
-	taskChecksOf,
 } from "./checker";
 import { docsDirOf } from "./docs";
 import type { TaskHostOps } from "./host";
@@ -110,7 +109,7 @@ export async function runWorktreeChecks(
  * finished run stores that HEAD's results in one write (replacing the entry even when none is left); an aborted or
  * failed run stores nothing, an uncommitted worktree never reaches the HEAD read and keeps the entry.
  */
-async function runTaskChecks(
+export async function runTaskChecks(
 	row: TaskRow,
 	ops: TaskHostOps,
 	cache: TaskCheckCache,
@@ -133,26 +132,6 @@ async function runTaskChecks(
 	);
 	if (at !== undefined) cache.write(row.taskId, { head: at.head, results: [...at.known.values()] });
 	return run;
-}
-
-/**
- * The runner's job for one task (`TaskCheckRunner.execute`): its checks at the HEAD of the moment, stored in `cache`.
- * `stale`: HEAD moved while they ran; `unsettled`: no verdict can be cached (timed out, dirty or changed worktree).
- */
-export async function runCheckJob(
-	row: TaskRow,
-	ops: TaskHostOps,
-	cache: TaskCheckCache,
-	signal: AbortSignal,
-): Promise<CheckJobEnd> {
-	const before = await ops.headOf(row.worktree);
-	const run = await runTaskChecks(row, ops, cache, taskChecksOf(row.acceptance), signal);
-	// Whatever the run came to, a HEAD that is not the one it started at (a worker commit) makes it no verdict.
-	if ((await ops.headOf(row.worktree)).sha !== before.sha) return { kind: "stale", run };
-	if ("deferred" in run || run.results.some((result) => result.inconclusive)) {
-		return { kind: "unsettled", ...("head" in run ? { head: run.head } : {}), run };
-	}
-	return { kind: "done", head: run.head, ok: run.results.every((result) => result.ok) };
 }
 
 /** Checks for a task through the runner: results already cached at the HEAD answer at once, otherwise a job is asked

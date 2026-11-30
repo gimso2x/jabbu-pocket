@@ -4,9 +4,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DiscordChannel } from "../src/discord/channel";
+import { runCheckJob } from "../src/tasks/check-job";
 import { CHECK_RETRY_MS, type CheckJobEnd, TaskCheckRunner } from "../src/tasks/check-runner";
+import type { TaskChecksRun } from "../src/tasks/checker";
 import { acceptanceItems, docsDirOf, renderProgress, renderSpec } from "../src/tasks/docs";
-import { evaluateTask, ledgerTaskChecks, runCheckJob } from "../src/tasks/evaluate";
+import { evaluateTask, ledgerTaskChecks } from "../src/tasks/evaluate";
 import type { TaskHostOps } from "../src/tasks/host";
 import { landTask } from "../src/tasks/land";
 import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
@@ -485,6 +487,93 @@ describe("TaskCheckRunner: the sweep never waits for a check process", () => {
 		expect(started[1]).toBe(a.worktree);
 		await r.jobsDone(3);
 		expect(runs).toBe(4);
+	});
+
+	test("r36 F1: a twice-stale job settles under the HEAD of its second run, so the retry window holds there", async () => {
+		const HEAD_B = "b".repeat(40);
+		const runA: TaskChecksRun = { head: HEAD, results: [] };
+		const runB: TaskChecksRun = { head: HEAD_B, results: [] };
+		const ends: CheckJobEnd[] = [
+			{ kind: "stale", head: HEAD, run: runA },
+			{ kind: "stale", head: HEAD_B, run: runB },
+			{ kind: "done", head: HEAD_B, ok: true },
+		];
+		const now = { ms: T0 };
+		let calls = 0;
+		const done: string[] = [];
+		const settledGate = gate();
+		const doneGate = gate();
+		let stales = 0;
+		const runner = new TaskCheckRunner({
+			execute: async () => ends[calls++] ?? { kind: "skipped" },
+			onDone: (taskId) => {
+				done.push(taskId);
+				doneGate.open();
+			},
+			now: () => now.ms,
+			log: {
+				info(event: string) {
+					if (event !== "task_checks_stale") return;
+					stales += 1;
+					if (stales === 2) settledGate.open();
+				},
+				warn() {},
+			},
+		});
+		runner.request("T-1", HEAD);
+		await settledGate.promise;
+		// One more turn: the gate fires before `#job`'s `finally` clears `#running`.
+		await Promise.resolve();
+		expect(calls).toBe(2);
+		// The second run started at HEAD_B: a sweep at HEAD_B reports the settled run instead of starting a third.
+		expect(runner.request("T-1", HEAD_B)).toEqual({ state: "settled", run: runB });
+		expect(calls).toBe(2);
+		// Past the window the same HEAD runs again and finishes.
+		now.ms += CHECK_RETRY_MS;
+		expect(runner.request("T-1", HEAD_B)).toEqual({ state: "running" });
+		expect(calls).toBe(3);
+		await doneGate.promise;
+		expect(done).toEqual(["T-1"]);
+	});
+
+	test("r36 F1: a job that threw after reaching a HEAD settles under that HEAD, so the retry window holds there", async () => {
+		const HEAD_B = "b".repeat(40);
+		const now = { ms: T0 };
+		let calls = 0;
+		let settles = 0;
+		const firstSettle = gate();
+		const secondSettle = gate();
+		const runner = new TaskCheckRunner({
+			execute: async () => {
+				calls += 1;
+				throw Object.assign(new Error("host down"), { head: HEAD_B });
+			},
+			onDone: () => {},
+			now: () => now.ms,
+			log: {
+				info() {},
+				warn(event: string) {
+					if (event !== "task_checks_done") return;
+					settles += 1;
+					if (settles === 1) firstSettle.open();
+					if (settles === 2) secondSettle.open();
+				},
+			},
+		});
+		runner.request("T-1", HEAD);
+		await firstSettle.promise;
+		// One more turn: the gate fires before `#job`'s `finally` clears `#running`.
+		await Promise.resolve();
+		expect(calls).toBe(1);
+		// Settled under HEAD_B, the HEAD the job reached: the same HEAD reports the failure and starts nothing.
+		expect(runner.request("T-1", HEAD_B)).toEqual({ state: "failed", error: "host down" });
+		expect(calls).toBe(1);
+		// Past the window the same HEAD runs again.
+		now.ms += CHECK_RETRY_MS;
+		expect(runner.request("T-1", HEAD_B)).toEqual({ state: "running" });
+		expect(calls).toBe(2);
+		await secondSettle.promise;
+		expect(runner.request("T-1", HEAD_B)).toEqual({ state: "failed", error: "host down" });
 	});
 
 	test("cancel drops a waiting job and kills the running one, resolving once it is gone", async () => {
