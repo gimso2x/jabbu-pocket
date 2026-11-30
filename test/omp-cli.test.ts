@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
 	chmodSync,
 	existsSync,
+	linkSync,
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
@@ -515,6 +516,24 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(code).toBe(0);
 		expect(readFileSync(join(target, "managed-skills", "m2", "SKILL.md"), "utf8")).toBe("m2 by bot\n");
 		expect(lines.some((l) => l.startsWith("warn managed-skills/m2: owner's SKILL.md differs"))).toBe(true);
+	});
+
+	test("an overwritten skill file is replaced, not truncated in place, so a hard-linked copy keeps the old content (r29 F6)", () => {
+		put(join(source, "managed-skills", "m1", "helper.sh"), "helper v1\n");
+		sync(true);
+		const dstHelper = join(target, "managed-skills", "m1", "helper.sh");
+		const linked = join(root, "linked-helper");
+		linkSync(dstHelper, linked);
+		const later = new Date(Date.now() + 60_000);
+		put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
+		utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+		put(join(source, "managed-skills", "m1", "helper.sh"), "helper v2\n");
+		expect(sync().code).toBeGreaterThan(0);
+		expect(readFileSync(dstHelper, "utf8")).toBe("helper v2\n");
+		// copyFileSync truncated the destination in place, so a hard-linked copy saw the new bytes too; the
+		// atomic rename replaces the inode, leaving the linked copy at the old content.
+		expect(readFileSync(linked, "utf8")).toBe("helper v1\n");
+		expect(readdirSync(join(target, "managed-skills", "m1")).filter((n) => n.includes(".tmp"))).toEqual([]);
 	});
 
 	test("when the pre-overwrite snapshot fails the mirror is skipped and the profile copy survives (r29 F4)", () => {
