@@ -194,4 +194,19 @@ describe("I-12: the crash exit path", () => {
 		).toBe(true);
 		expect(lines.findIndex((line) => line.includes("daemon_fatal"))).toBeGreaterThanOrEqual(0);
 	});
+
+	test("daemon_fatal carries the cause chain", () => {
+		const clock = { now: () => 0 };
+		const lines: string[] = [];
+		const sink = (line: string) => lines.push(line);
+		const log = createAggregatingLogger(createLogger({ sink, clock, redact }), { clock, schedule: () => () => {} });
+		const fatal = fatalHandler(createLogger({ sink, clock, redact }), log, () => {});
+		fatal(
+			"uncaughtException",
+			new Error("omp did not become ready", { cause: new Error("connect ECONNREFUSED 127.0.0.1:11434") }),
+		);
+		const line = lines.find((l) => l.includes("daemon_fatal")) ?? "";
+		expect(line).toContain("cause=");
+		expect(line).toContain("ECONNREFUSED");
+	});
 });

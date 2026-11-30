@@ -429,10 +429,12 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 		const stable = this.#acked && this.#upSince !== undefined && this.now() - this.#upSince >= STABLE_MS;
 		if (stable) this.resetBackoff();
 		// A gateway host that never comes up (dead host, retired endpoint): after a few such connections,
-		// forget the cached URL so the next connect re-runs the GET /gateway/bot lookup.
+		// forget the cached URL so the next connect re-runs the GET /gateway/bot lookup. A session held on a dead resume
+		// host goes too: the next connect Identifies on the base URL instead of resuming on the same dead host again.
 		if (this.#upSince === undefined && ++this.#unreadyReconnects >= 3) {
 			this.#unreadyReconnects = 0;
 			this.#baseUrl = undefined;
+			this.#dropSession();
 		}
 		this.#upSince = undefined;
 		this.#acked = false;
