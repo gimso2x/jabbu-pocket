@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { statSync } from "node:fs";
 import type { LaneHistoryEntry, LaneMeta, LaneStatus } from "../lanes/status";
 
 /** One `lanes` row of the turn window whose `meta` and `history` read as the shapes the trace uses. */
@@ -26,16 +27,18 @@ function shaped(meta: unknown, history: unknown): meta is LaneMeta {
 }
 
 /**
- * The lanes created in `[from, to)`. A row whose `meta` or `history` is not JSON, or parses to another shape, is left
- * out and counted in `skipped`: its parent origin cannot be read, so the trace cannot say whether it was this turn's
- * worker, and the caller shows that the list may be incomplete.
+ * The lanes created in `[from, to)`, plus `working` lanes created earlier: a long-lived lane works across turns,
+ * so creation alone cannot say whether it belongs to this turn (its activity is checked by the caller). A row
+ * whose `meta` or `history` is not JSON, or parses to another shape, is left out and counted in `skipped`: its
+ * parent origin cannot be read, so the trace cannot say whether it was this turn's worker, and the caller shows
+ * that the list may be incomplete.
  */
 export function readTraceLanes(db: Database, from: number, to: number): { lanes: TraceLaneRow[]; skipped: number } {
 	const rows = db
 		.query<Omit<TraceLaneRow, "meta" | "history"> & { meta: string; history: string }, [number, number]>(
-			"SELECT name, status, history, meta, session_dir, created_at FROM lanes WHERE created_at >= ? AND created_at < ?",
+			"SELECT name, status, history, meta, session_dir, created_at FROM lanes WHERE created_at < ? AND (created_at >= ? OR status = 'working')",
 		)
-		.all(from, to);
+		.all(to, from);
 	const lanes: TraceLaneRow[] = [];
 	for (const row of rows) {
 		try {
@@ -49,4 +52,17 @@ export function readTraceLanes(db: Database, from: number, to: number): { lanes:
 		}
 	}
 	return { lanes, skipped: rows.length - lanes.length };
+}
+
+/** A lane created before the turn worked inside it: still `working`, with a history event or a session write in-window. */
+export function laneActiveInWindow(lane: TraceLaneRow, from: number, to: number, file: string | undefined): boolean {
+	if (lane.status !== "working") return false;
+	if (lane.history.some((entry) => entry.at >= from && entry.at < to)) return true;
+	if (file === undefined) return false;
+	try {
+		const mtime = statSync(file).mtimeMs;
+		return mtime >= from && mtime < to;
+	} catch {
+		return false;
+	}
 }
