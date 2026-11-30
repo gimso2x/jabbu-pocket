@@ -185,6 +185,29 @@ describe("state machine", () => {
 		await refused({ op: "tool", name: "mail", reply: "allowed", reads: "제목", message: "메일 읽어" }, consented);
 	});
 
+	test("AC-3: one typed 네 carries the consent but not a later tool record; a newer 네 carries it", async () => {
+		await call({ op: "start" });
+		says("네");
+		await call({ op: "consent", reply: "yes", message: "네" });
+		await refused({ op: "tool", name: "calendar", reply: "allowed", reads: "일정", message: "네" });
+		says("네");
+		await call({ op: "tool", name: "calendar", reply: "allowed", reads: "일정", message: "네" });
+		expect(stateOf().tools.calendar).toMatchObject({ answer: "allowed" });
+	});
+
+	test("AC-3: a new run does not reuse an answer typed before it started", async () => {
+		await call({ op: "start" });
+		says("네");
+		await call({ op: "consent", reply: "yes", message: "네" });
+		await call({ op: "finish", text: "하나" });
+		says("네"); // typed while done, before the new run
+		says("다시 온보딩 하자");
+		await call({ op: "start", reopen: true, message: "다시 온보딩" });
+		await refused({ op: "consent", reply: "yes", message: "네" });
+		says("네");
+		await call({ op: "consent", reply: "yes", message: "네" });
+	});
+
 	test("AC-3: a message from before start does not carry a consent", async () => {
 		says("읽어도 좋아요");
 		await call({ op: "start" });
