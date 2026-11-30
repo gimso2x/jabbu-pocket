@@ -454,6 +454,7 @@ export class OmpRpcClient {
 		try {
 			for await (const line of readLines(child.stdout)) {
 				if (line.trim() === "") continue;
+				if (this.#exitError !== undefined) return;
 				const value = parseObject(line);
 				if (value === undefined) {
 					this.#options.onUnreadable?.(line);
