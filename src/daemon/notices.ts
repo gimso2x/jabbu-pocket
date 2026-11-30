@@ -1,13 +1,11 @@
 import { basename } from "node:path";
+import { oneLine } from "../channel/text";
 import type { ProviderLimitInfo, SessionMismatchInfo, StallEscalation, TurnFailureEscalation } from "../core/mailbox";
 import { COMMAND_TEXT } from "../core/types";
 import type { Gate } from "../ops/gates";
 import { redact } from "../redact";
 
 /** Owner-DM texts of the unattended reliability loop (turn-failure escalation, gate self-report). Korean, one glance. */
-
-/** One line, always: chat clients collapse whitespace and error text is attacker-influenced. */
-const oneLine = (text: string, max = 160): string => text.replace(/\s+/g, " ").trim().slice(0, max);
 
 /**
  * `🚨 [자가보고] … N번 연속 실패`: what a run of failed turns looks like to the owner. `count` is the incident's
@@ -20,7 +18,7 @@ export function formatTurnEscalationNotice(info: TurnFailureEscalation, count: n
 		: "";
 	return [
 		`🚨 [자가보고] ${info.originKey} 작업이 ${info.failures}번 연속 실패했습니다${repeat}`,
-		`마지막 사인: ${oneLine(info.reason)}${healed}`,
+		`마지막 사인: ${oneLine(info.reason, 160)}${healed}`,
 	].join("\n");
 }
 
@@ -30,7 +28,7 @@ export function formatTurnEscalationNotice(info: TurnFailureEscalation, count: n
  */
 export function formatProviderLimitNotice(info: ProviderLimitInfo, count: number): string {
 	const repeat = count > 1 ? ` (처음 감지 뒤 ${count}회)` : "";
-	return `⚠️ 모델 공급자 한도 소진(${info.originKey}): ${oneLine(redact(info.errorMessage))} — omp가 재시도·폴백 중이라 응답이 늦어질 수 있습니다.${repeat}`;
+	return `⚠️ 모델 공급자 한도 소진(${info.originKey}): ${oneLine(redact(info.errorMessage), 160)} — omp가 재시도·폴백 중이라 응답이 늦어질 수 있습니다.${repeat}`;
 }
 
 /**
@@ -67,7 +65,7 @@ export function formatPendingDispatchNotice(
 	const waiting = Math.max(1, Math.round(waitingMs / 60_000));
 	return [
 		`🚨 [자가보고] ${originKey}의 메시지를 ${waiting}분째 보내지 못하고 있습니다${repeat}`,
-		`마지막 사인: ${oneLine(reason)}`,
+		`마지막 사인: ${oneLine(reason, 160)}`,
 		"스위프가 계속 재시도합니다 — 원인이 해소되면 자동으로 전송됩니다.",
 		// The queue list only numbers plain and followup rows (mailbox #waitingRows): a stranded chat command
 		// (/new-jabbu with a wedged abort) is invisible there, so the hint must not promise it can be cancelled.
@@ -86,7 +84,7 @@ export function formatGateOpenNotice(gate: Gate, firstAt: number, now: number): 
 	const persist = hours >= 24 ? ` · ${hours}시간째 지속` : "";
 	return [
 		`🚨 [자가진단] 게이트 ${gate.name} 열림${persist}`,
-		`상태: ${oneLine(gate.detail)}`,
+		`상태: ${oneLine(gate.detail, 160)}`,
 		...(gate.name === "backup_age" && gate.detail === "stamp=missing" ? [NO_BACKUP_YET_HINT] : []),
 		"회복되면 다시 알립니다.",
 	].join("\n");

@@ -224,11 +224,16 @@ describe("[TASK] dispatch capacity", () => {
 	function taskHarness(
 		hostLoad: Partial<HostLoadReader>,
 		hostSessions?: SessionCeilingGate,
+		overrides?: {
+			headOf?: TaskHostOps["headOf"];
+			removeWorktree?: TaskHostOps["removeWorktree"];
+		},
 	): {
 		deps: TaskDispatchDeps;
 		ledger: TaskLedger;
 		opsCalls: string[];
 		herdr: string[][];
+		logs: string[];
 	} {
 		const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
 			timezone: "Asia/Seoul",
@@ -249,6 +254,7 @@ describe("[TASK] dispatch capacity", () => {
 				return { ok: true, value: null };
 			},
 			removeWorktree: async (input) => {
+				if (overrides?.removeWorktree !== undefined) return overrides.removeWorktree(input);
 				opsCalls.push(`remove ${input.branch}`);
 			},
 			writeFile: async (path) => {
@@ -274,7 +280,8 @@ describe("[TASK] dispatch capacity", () => {
 				throw new Error("not used by a start");
 			},
 			// A start stores the new worktree's HEAD as the row's base.
-			headOf: async () => ({ sha: "e".repeat(40), clean: true }),
+			headOf: async (worktree) =>
+				overrides?.headOf !== undefined ? overrides.headOf(worktree) : { sha: "e".repeat(40), clean: true },
 		};
 		const run: ProcessRunner = async (cmd) => {
 			herdr.push(cmd);
@@ -314,7 +321,7 @@ describe("[TASK] dispatch capacity", () => {
 				warn: (event, fields) => logs.push(JSON.stringify({ event, fields })),
 			},
 		};
-		return { deps, ledger, opsCalls, herdr };
+		return { deps, ledger, opsCalls, herdr, logs };
 	}
 
 	test("a tight host refuses before anything is registered, created or started", async () => {
@@ -336,6 +343,28 @@ describe("[TASK] dispatch capacity", () => {
 		});
 		expect(out).toContain("T-20261026-01 등록·시작했습니다");
 		expect(ledger.require("T-20261026-01").status).toBe("working");
+	});
+
+	test("a failed worktree cleanup is logged and named instead of claiming the rollback", async () => {
+		let cleaned: string | undefined;
+		const { deps, logs } = taskHarness(tighteningHost({ value: false }), undefined, {
+			headOf: async () => {
+				throw new Error("head boom");
+			},
+			removeWorktree: async (input) => {
+				cleaned = input.worktree;
+				throw new Error("worktree locked");
+			},
+		});
+		const out = await startTask(deps, { spec: SPEC, task: "회전을 구현해", host: null, worker: WORKER });
+		expect(out).toContain("head boom");
+		expect(out).not.toContain("등록을 되돌렸습니다");
+		expect(out).toContain("워크트리 정리 실패");
+		expect(out).toContain("worktree locked");
+		expect(cleaned).toBeDefined();
+		expect(out).toContain(cleaned ?? "");
+		expect(out).toContain("남아 있을 수 있습니다");
+		expect(logs.some((line) => line.includes("task_worktree_cleanup_failed"))).toBe(true);
 	});
 
 	test("a host omp session at its ceiling refuses before anything is registered", async () => {
