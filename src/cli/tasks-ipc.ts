@@ -17,7 +17,8 @@ export function checkIpcTimeoutMs(row: TaskRow): number {
 
 /**
  * Asks the running daemon to act on a task (post, react). `unreachable`: nothing listens, so nothing was done;
- * `no_response`: the request went out but no answer came in `timeoutMs`, so the daemon may still be acting on it.
+ * `no_response`: the request went out but no usable answer came in `timeoutMs` (timeout, close, or a malformed reply),
+ * so the daemon may still be acting on it.
  * `bad_response`: the daemon answered, but not with an object — it finished, and the reply cannot be used.
  */
 export async function askDaemon(
