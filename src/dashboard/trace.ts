@@ -13,7 +13,7 @@ import { hostTimezone } from "../time";
 import type { BoardCard } from "./board";
 import { readTailJsonlRecordsSince, readTailJsonlRecordsUntil } from "./jsonl";
 import { hasSecretsSegment, isAllowedJobCwd, type JobInfo, jobAllowedRoots, readJobFile } from "./snapshot";
-import { readTraceLanes } from "./trace-lanes";
+import { laneActiveInWindow, readTraceLanes } from "./trace-lanes";
 import {
 	BRIEF_PREVIEW_CHARS,
 	lastUserAt,
@@ -386,6 +386,8 @@ function findWorkers(
 		const closed = lane.status === "working" ? undefined : history.findLast((entry) => entry.event === "closed")?.at;
 		const status = LANE_SPAN_STATUS[lane.status];
 		const laneFile = sessionOf(lane.session_dir);
+		// A lane created before the turn joins only when it worked inside the window, like a TASK prompted here.
+		if (lane.created_at < from && !laneActiveInWindow(lane, from, to, laneFile)) continue;
 		const laneBrief = laneFile === undefined ? undefined : readBrief(laneFile);
 		workers.push({
 			id: meta.laneId ?? lane.name,
