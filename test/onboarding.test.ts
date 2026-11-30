@@ -1,6 +1,7 @@
 // First-run onboarding: the state machine and its owner-words check (store + tool), the daemon's read-only guard and
 // prompt line on a real daemon ledger, the owner notes append, the CLI reset and the Cataly marker gate.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +21,7 @@ import {
 	ONBOARDING_TOOL_DENIED,
 	OnboardingError,
 	type OnboardingState,
+	ownerNotesBlank,
 	readState,
 } from "../src/onboarding/state";
 import { buildOnboardingTool, FINISH_TEXT_MAX_CHARS } from "../src/onboarding/tools";
@@ -259,6 +261,19 @@ describe("state machine", () => {
 		expect(statSync(notes).mode & 0o777).toBe(0o600);
 	});
 
+	test("AC-5: a FIFO, a directory or a huge whitespace-prefixed notes file still reads as blank, promptly", () => {
+		execFileSync("mkfifo", [notes]);
+		expect(ownerNotesBlank(notes)).toBe(true);
+		rmSync(notes);
+		mkdirSync(notes);
+		expect(ownerNotesBlank(notes)).toBe(true);
+		rmSync(notes, { recursive: true });
+		writeFileSync(notes, `${" ".repeat(1 << 20)}내용\n`);
+		expect(ownerNotesBlank(notes)).toBe(true);
+		writeFileSync(notes, `${" ".repeat(100)}내용\n`);
+		expect(ownerNotesBlank(notes)).toBe(false);
+	});
+
 	test("AC-8: --reset forces a first run (phase new, forced) even with notes; finish drops forced", async () => {
 		writeFileSync(notes, "기존 관찰\n");
 		store.setCursor(ONBOARDING_CURSOR, JSON.stringify({ phase: "done", tools: {} }));
@@ -378,6 +393,12 @@ describe("daemon: prompt line, tools and the read-only guard", () => {
 		expect(made.floorsSurfaceFor(ORIGIN).onboarding).toBeUndefined();
 		await run(toolOf(made, "jabbu_board_post"), { text: "그대로 동작" });
 		expect(posts(made)).toHaveLength(1);
+	});
+
+	test("AC-5: a FIFO owner.md does not hang the first-run line", async () => {
+		execFileSync("mkfifo", [notesFile()]);
+		const made = await boot(home.config);
+		expect(made.floorsSurfaceFor(ORIGIN).onboarding).toContain("첫 실행");
 	});
 
 	test("AC-5: the first-run line reaches the prompt as the dynamic line tagged onboarding", async () => {
