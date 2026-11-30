@@ -200,6 +200,24 @@ describe("loadConfig", () => {
 		expect(err.message).toContain("field=agyExecutable");
 	});
 
+	test("agyAccounts and agyMcpServers load with agent agy, and are refused with the default agent omp", () => {
+		const accounts = { dir: "/srv/agy-accounts" };
+		const servers = [{ name: "mcp", command: "/usr/local/bin/mcp", args: ["--fast"], env: [] }];
+		writeConfig(baseConfig({ agent: "agy", agyAccounts: accounts, agyMcpServers: servers }));
+		const cfg = loadConfig(home);
+		expect(cfg.agyAccounts).toEqual(accounts);
+		expect(cfg.agyMcpServers).toEqual(servers);
+		writeConfig(baseConfig({ agyAccounts: accounts }));
+		expect(catchError(() => loadConfig(home)).message).toContain("field=agent");
+		writeConfig(baseConfig({ agyMcpServers: servers }));
+		expect(catchError(() => loadConfig(home)).message).toContain("field=agent");
+		writeConfig(baseConfig({ agent: "omp", agyAccounts: accounts, agyMcpServers: servers }));
+		expect(catchError(() => loadConfig(home)).message).toContain("field=agent");
+		// `agyExecutable` stays usable with agent omp: [TASK] workers with `workerModel: agy:<model>` need it.
+		writeConfig(baseConfig({ agyExecutable: "/home/u/.local/bin/agy" }));
+		expect(loadConfig(home).agyExecutable).toBe("/home/u/.local/bin/agy");
+	});
+
 	test("home 0755 refuses to start", () => {
 		chmodSync(home, 0o755);
 		const err = catchError(() => loadConfig(home));

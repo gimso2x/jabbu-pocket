@@ -683,9 +683,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	try {
 		// A FIFO or device would block this synchronous read (the daemon's event loop on a reload) for good.
 		const kind = statSync(configPath);
-		if (!kind.isFile() && !kind.isDirectory()) {
+		if (!kind.isFile() && !kind.isDirectory())
 			throw Object.assign(new Error("not a regular file"), { code: "ENOTREG" });
-		}
 		raw = readFileSync(configPath, "utf8");
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
@@ -800,14 +799,15 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	const workerOmpArgs = optionalArgList(configPath, root, "workerOmpArgs");
 	const workerAgy = workerAgyOf(configPath, root.workerAgy);
 	const agyMcpServers = agyMcpServersOf(configPath, root.agyMcpServers);
+	// The agy pool and MCP servers are only built when `agent` is "agy"; with "omp" they would be silently dead.
+	if (agent !== "agy" && (agyAccounts !== undefined || agyMcpServers !== undefined)) invalid(configPath, "agent");
 
 	const offsiteRaw = root.offsite;
 	let offsite: JabbuConfig["offsite"];
 	if (offsiteRaw !== undefined) {
 		const record = asRecord(offsiteRaw);
-		if (record === undefined || typeof record.ssh !== "string" || !OFFSITE_SSH.test(record.ssh)) {
+		if (record === undefined || typeof record.ssh !== "string" || !OFFSITE_SSH.test(record.ssh))
 			invalid(configPath, "offsite.ssh");
-		}
 		if (
 			typeof record?.remoteDir !== "string" ||
 			!OFFSITE_DIR.test(record.remoteDir) ||
