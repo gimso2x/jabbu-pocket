@@ -102,7 +102,8 @@ export async function recordDailyCost(
  * Writes one `usage_daily` increment and logs `usage_daily_failed` instead of throwing so a ledger failure never
  * blocks an answer or queued work. Returns whether the write succeeded. With `cursor` the increment and the
  * charged-cursor move land in one transaction (`null` deletes it): a cursor write failing after the increment
- * landed would leave a stale cursor behind it, so the next charge counts the same window twice.
+ * landed would leave a stale cursor behind it, so the next charge counts the same window twice. With `day` the
+ * increment lands on that ledger day (a midnight-spanning window's per-day split); otherwise it lands on today.
  */
 export function addDailyUsage(
 	deps: MailboxDeps,
@@ -110,10 +111,11 @@ export function addDailyUsage(
 	cost: number,
 	calls: number,
 	cursor?: { key: string; value: string | null },
+	day?: string,
 ): boolean {
 	const { store, originKey, log, clock } = deps;
 	try {
-		const input = { day: ledgerDay(clock.now(), deps.timezone), originKey, cost, calls };
+		const input = { day: day ?? ledgerDay(clock.now(), deps.timezone), originKey, cost, calls };
 		if (cursor === undefined) store.addDailyUsage(input);
 		else store.chargeDailyUsage(input, cursor.key, cursor.value);
 		return true;
@@ -128,7 +130,10 @@ export function addDailyUsage(
  * still in the file) or `fallbackAfterEntryId` (`turn.entryCursor` or pre-compact `leafId`) and adds the cost to
  * `usage_daily`. Advances the cursor only when both reading and `addDailyUsage` succeed and `lastEntryId` exists;
  * clears the cursor on window-read or `driver.state()` failure (after a successful fallback charge when provided) so
- * the next charge starts from `fallbackAfterEntryId` instead of recounting from a stale marker.
+ * the next charge starts from `fallbackAfterEntryId` instead of recounting from a stale marker. A window straddling
+ * midnight charges each day its own spend (`window.byDay`, earliest first): the cursor moves with the first day's
+ * write, so a failure there leaves the whole window uncharged for a clean retry, and a later day failing loses only
+ * that day's sliver, never double-counts the days already charged. A window with no spend still advances the cursor.
  */
 export async function chargeSessionWindow(
 	deps: MailboxDeps,
@@ -176,7 +181,7 @@ export async function chargeSessionWindow(
 	const saved = parseChargedCursor(store.getCursor(key));
 	const preferred = saved !== undefined && saved.sessionFile === file ? saved.entryId : undefined;
 	const readWindow = (afterEntryId: string | null): Promise<WindowCost> =>
-		sessionWindowCost({ sessionFile: file, afterEntryId, from: input.from, to });
+		sessionWindowCost({ sessionFile: file, afterEntryId, from: input.from, to, timezone: deps.timezone });
 	let window: WindowCost;
 	try {
 		window =
@@ -193,5 +198,11 @@ export async function chargeSessionWindow(
 		return;
 	}
 	const cursor = window.lastEntryId === undefined ? undefined : { key, value: `${file}\t${window.lastEntryId}` };
-	addDailyUsage(deps, input.opRef, window.cost, window.calls, cursor);
+	if (window.byDay.length === 0) {
+		addDailyUsage(deps, input.opRef, 0, 0, cursor);
+		return;
+	}
+	for (const [index, day] of window.byDay.entries()) {
+		addDailyUsage(deps, input.opRef, day.cost, day.calls, index === 0 ? cursor : undefined, day.day);
+	}
 }

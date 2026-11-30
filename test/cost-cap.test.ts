@@ -498,6 +498,50 @@ describe("AC-2: daily ledger", () => {
 		expect(logLines.some((line) => line.includes("event=usage_daily_failed"))).toBe(false);
 	});
 
+	test("a turn straddling KST midnight charges each day its own spend, not all of it to the new day", async () => {
+		// 2026-11-10T14:59:00Z is 23:59 KST; the turn's two calls land on either side of midnight.
+		clock.t = Date.parse("2026-11-10T14:59:00Z");
+		const turnStart = clock.now();
+		const sessionFile = join(dir, "sessions", "session.jsonl");
+		mkdirSync(dirname(sessionFile), { recursive: true });
+		// `e2` is the leaf the fake store reports as the start cursor; `a1` is the old day's call, `a2` the new day's.
+		writeFileSync(
+			sessionFile,
+			`${[
+				{ id: "e1", type: "model_change", timestamp: new Date(turnStart - 60_000).toISOString() },
+				{ id: "e2", type: "thinking_level_change", timestamp: new Date(turnStart - 30_000).toISOString() },
+				{
+					id: "a1",
+					type: "message",
+					timestamp: new Date(turnStart + 30_000).toISOString(),
+					message: { role: "assistant", usage: { cost: { total: 1 } } },
+				},
+				{
+					id: "a2",
+					type: "message",
+					timestamp: new Date(turnStart + 90_000).toISOString(),
+					message: { role: "assistant", usage: { cost: { total: 2 } } },
+				},
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		sessionStore = new FakeSessionStore();
+		router = buildRouter({ sessionFile });
+		const driver = await startTurn("자정을 넘는 턴");
+		driver.emitTestEvent(usageEvent(1));
+		clock.advance(120_000);
+		await finishTurn(driver);
+
+		const oldDay = localDay(turnStart, "Asia/Seoul");
+		const newDay = localDay(turnStart + 120_000, "Asia/Seoul");
+		expect(newDay).not.toBe(oldDay);
+		expect(store.dailyCost(oldDay, ORIGIN)).toBeCloseTo(1, 6);
+		expect(store.dailyCost(newDay, ORIGIN)).toBeCloseTo(2, 6);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${sessionFile}\ta2`);
+		expect(logLines.some((line) => line.includes("event=usage_daily_failed"))).toBe(false);
+	});
+
 	test("depth 2 sub-agents count once each: own $1 + child $1 + grandchild $2 = $4, past the depth cap skipped", async () => {
 		const t0 = Date.parse("2026-11-10T12:00:00Z");
 		const at = (ms: number): string => new Date(t0 + ms).toISOString();
@@ -524,8 +568,14 @@ describe("AC-2: daily ledger", () => {
 		writeFileSync(join(stem, "sub-a", "nested-b.jsonl"), usageLine(3_000, 2));
 		writeFileSync(join(stem, "sub-a", "nested-b", "too-deep.jsonl"), usageLine(4_000, 8));
 
-		const got = await sessionWindowCost({ sessionFile, afterEntryId: "u0", from: t0, to: t0 + 10_000 });
-		expect(got).toEqual({ cost: 4, calls: 3, lastEntryId: "a1" });
+		const got = await sessionWindowCost({
+			sessionFile,
+			afterEntryId: "u0",
+			from: t0,
+			to: t0 + 10_000,
+			timezone: "Asia/Seoul",
+		});
+		expect(got).toEqual({ cost: 4, calls: 3, lastEntryId: "a1", byDay: [{ day: "20261110", cost: 4, calls: 3 }] });
 	});
 
 	test("sessionWindowCost returns lastEntryId across non-usage entries, ignores session headers, and throws EntryNotFoundError", async () => {
@@ -550,28 +600,41 @@ describe("AC-2: daily ledger", () => {
 				.map((record) => JSON.stringify(record))
 				.join("\n")}\n`,
 		);
-		expect(await sessionWindowCost({ sessionFile, afterEntryId: "u0", from: t0, to: t0 + 10_000 })).toEqual({
+		expect(
+			await sessionWindowCost({ sessionFile, afterEntryId: "u0", from: t0, to: t0 + 10_000, timezone: "Asia/Seoul" }),
+		).toEqual({
 			cost: 0.5,
 			calls: 1,
 			lastEntryId: "c1",
+			byDay: [{ day: "20261110", cost: 0.5, calls: 1 }],
 		});
-		expect(await sessionWindowCost({ sessionFile, afterEntryId: "c1", from: t0, to: t0 + 10_000 })).toEqual({
+		expect(
+			await sessionWindowCost({ sessionFile, afterEntryId: "c1", from: t0, to: t0 + 10_000, timezone: "Asia/Seoul" }),
+		).toEqual({
 			cost: 0,
 			calls: 0,
 			lastEntryId: "c1",
+			byDay: [],
 		});
 		await expect(
-			sessionWindowCost({ sessionFile, afterEntryId: "missing", from: t0, to: t0 + 10_000 }),
+			sessionWindowCost({ sessionFile, afterEntryId: "missing", from: t0, to: t0 + 10_000, timezone: "Asia/Seoul" }),
 		).rejects.toThrow(EntryNotFoundError);
 
 		const headerOnly = join(dir, "sessions", "header-only.jsonl");
 		writeFileSync(headerOnly, `${JSON.stringify({ type: "session", id: "sess-hdr", timestamp: at(0) })}\n`);
-		expect(await sessionWindowCost({ sessionFile: headerOnly, afterEntryId: null, from: t0, to: t0 + 10_000 })).toEqual(
-			{
-				cost: 0,
-				calls: 0,
-			},
-		);
+		expect(
+			await sessionWindowCost({
+				sessionFile: headerOnly,
+				afterEntryId: null,
+				from: t0,
+				to: t0 + 10_000,
+				timezone: "Asia/Seoul",
+			}),
+		).toEqual({
+			cost: 0,
+			calls: 0,
+			byDay: [],
+		});
 	});
 
 	test("sessionWindowCost defers usage past the last id-bearing record and charges it once on the next call", async () => {
@@ -594,10 +657,13 @@ describe("AC-2: daily ledger", () => {
 				.map((record) => JSON.stringify(record))
 				.join("\n")}\n`,
 		);
-		expect(await sessionWindowCost({ sessionFile, afterEntryId: "u0", from: t0, to: t0 + 10_000 })).toEqual({
+		expect(
+			await sessionWindowCost({ sessionFile, afterEntryId: "u0", from: t0, to: t0 + 10_000, timezone: "Asia/Seoul" }),
+		).toEqual({
 			cost: 1,
 			calls: 1,
 			lastEntryId: "a1",
+			byDay: [{ day: "20261110", cost: 1, calls: 1 }],
 		});
 		appendFileSync(
 			sessionFile,
@@ -608,10 +674,13 @@ describe("AC-2: daily ledger", () => {
 				message: { role: "assistant", usage: { cost: { total: 0.25 } } },
 			})}\n`,
 		);
-		expect(await sessionWindowCost({ sessionFile, afterEntryId: "a1", from: t0, to: t0 + 10_000 })).toEqual({
+		expect(
+			await sessionWindowCost({ sessionFile, afterEntryId: "a1", from: t0, to: t0 + 10_000, timezone: "Asia/Seoul" }),
+		).toEqual({
 			cost: 0.75,
 			calls: 2,
 			lastEntryId: "a2",
+			byDay: [{ day: "20261110", cost: 0.75, calls: 2 }],
 		});
 	});
 

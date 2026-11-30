@@ -23,7 +23,7 @@ import {
 	CacheMonitor,
 	cacheCallOf,
 } from "../ops/cache-monitor";
-import { COST_CAP_STOP_PREFIX, messageCost } from "../ops/cost-cap";
+import { COST_CAP_STOP_PREFIX, messageCost } from "../ops/turn-cap";
 import { captureHeads } from "../ops/turn-heads";
 import { byteLength, redact } from "../redact";
 import { injectionWarning, scanForInjection } from "../safety/injection";
