@@ -524,6 +524,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		} catch (error) {
 			await this.#dropClient(client);
 			this.#account = undefined;
+			if (error instanceof OmpDriverError && error.code === "request_timeout") throw error;
 			const stderr = client.stderrTail.trim().slice(-400).replace(CUT_LOW_HALF, "");
 			throw new OmpDriverError("rpc_error", `agy acp start failed: ${String(error)}${stderr ? ` | ${stderr}` : ""}`, {
 				cause: error,

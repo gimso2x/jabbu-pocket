@@ -172,7 +172,7 @@ export class AgyAcpClient {
 		return this.#stderrTail;
 	}
 
-	/** Sends a request; resolves with its `result`, rejects with `rpc_error` on an error reply, exit or `timeoutMs`. A failed stdin write throws synchronously instead (the caller ends the turn on it). */
+	/** Sends a request; resolves with its `result`, rejects with `rpc_error` on an error reply or exit, `request_timeout` on `timeoutMs` (the mailbox's timeout path keys on that code). A failed stdin write throws synchronously instead (the caller ends the turn on it). */
 	request(method: string, params: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>> {
 		if (this.#exited) return Promise.reject(new OmpDriverError("rpc_error", `agy acp is gone (${method})`));
 		const id = ++this.#nextId;
@@ -187,7 +187,7 @@ export class AgyAcpClient {
 			};
 		this.#pending.set(id, { method, resolve: settle(resolve), reject: settle(reject) });
 		if (timeoutMs !== undefined) {
-			const timeout = new OmpDriverError("rpc_error", `agy acp ${method}: no reply in ${timeoutMs}ms`);
+			const timeout = new OmpDriverError("request_timeout", `agy acp ${method}: no reply in ${timeoutMs}ms`);
 			timer = setTimeout(() => this.#pending.get(id)?.reject(timeout), timeoutMs);
 		}
 		try {
