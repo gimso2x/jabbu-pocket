@@ -132,4 +132,12 @@ describe("tail reads of large session files", () => {
 		expect(children).toHaveLength(1);
 		expect(children[0]).toMatchObject({ kind: "llm", name: "opus" });
 	});
+
+	test("a session file that is gone reads as no_session, not a throw (r34 F8)", () => {
+		dir = mkdtempSync(join(tmpdir(), "jabbu-tail-reads-"));
+		expect(readSessionTrace(join(dir, "gone.jsonl"), T0 + 1000, false)).toEqual({
+			ok: false,
+			error: "no_session",
+		});
+	});
 });
