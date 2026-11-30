@@ -10,6 +10,7 @@ import {
 	checkDiscord,
 	checkInjectedFiles,
 	checkRecordsBackup,
+	checkSweepHeartbeat,
 	escapeControl,
 	modeOf,
 	octal,
@@ -112,15 +113,12 @@ export async function runDoctor(
 				problem === undefined ? `executable=${config.ompExecutable}` : `${problem.code} ${problem.message}`,
 			);
 			const models = await listOmpModels(config.ompExecutable, 30_000, config.ompProfile);
-			report(
-				Array.isArray(models) && models.length > 0,
-				"omp models",
-				Array.isArray(models)
-					? models.length > 0
-						? `available=${models.length}`
-						: "available=0 (run: omp login, or set a provider API key, as the account that runs jabbu)"
-					: models,
-			);
+			const modelsDetail = Array.isArray(models)
+				? models.length > 0
+					? `available=${models.length}`
+					: "available=0 (run: omp login, or set a provider API key, as the account that runs jabbu)"
+				: models;
+			report(Array.isArray(models) && models.length > 0, "omp models", modelsDetail);
 			// The configured default model is what the first turn asks for: a typo passes the count above and
 			// fails only at the first turn (or a `model_stale_no_fallback` warn at session restore).
 			if (config.model !== undefined && Array.isArray(models) && models.length > 0) {
@@ -193,6 +191,7 @@ export async function runDoctor(
 
 	checkBackupBundle(homeDir, report, warn);
 	checkLogs(homeDir, report, warn);
+	checkSweepHeartbeat(homeDir, warn);
 	if (config !== undefined) checkRecordsBackup(config, homeDir, warn);
 	checkInjectedFiles(homeDir, warn);
 	checkCoreDumpLimit(join(process.env.HOME || homedir(), ".config", "systemd", "user"), warn);

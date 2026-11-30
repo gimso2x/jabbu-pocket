@@ -4,8 +4,9 @@ import { ConfigError, type JabbuConfig, readDiscordToken, requireGitRepo, SECRET
 import { DiscordRest } from "../discord/rest";
 import { CODE_ROLLBACK_JOURNAL, type CodeRollbackJournal, readCodeRollbackJournal } from "../ops/apply";
 import { BUNDLE_SOURCES, readStamp } from "../ops/backup";
-import { BACKUP_MAX_AGE_MS } from "../ops/gates";
+import { BACKUP_FUTURE_TOLERANCE_MS, BACKUP_MAX_AGE_MS, SWEEP_STALLED_MS } from "../ops/gates";
 import { OWNER_NOTES_MAX_BYTES, PERSONA_MAX_BYTES, SOUL_MAX_BYTES } from "../safety/prompt";
+import { readSweepHeartbeat } from "./heartbeat";
 
 /** `\uXXXX` for every control and format character, so a value read from a file cannot start a new doctor line. */
 export const escapeControl = (text: string): string =>
@@ -80,6 +81,40 @@ export function checkBackupBundle(homeDir: string, report: Report, warn: (name: 
 			"backup bundle",
 			`bundle=${escapeControl(stamp.bundle)} hours=${hours.toFixed(1)}`,
 		);
+	}
+}
+
+/**
+ * The `sweep stalled` line: the daemon's sweep heartbeat is its proof of life — a loop blocked mid-sweep, a sweep
+ * that throws before the beat, or a dead process behind a still-`active` unit all leave the stamp ageing, while the
+ * supervisor check only sees the unit. Judged only once the daemon has run before (`jabbu.db` exists — a fresh
+ * install has neither stamp nor ledger and stays silent, like `checkBackupBundle`'s first-install warn). A `warn`,
+ * never a failure: a deliberately stopped daemon must not fail doctor. A fresh stamp says nothing is wrong; a stale,
+ * missing, or future-dated one cannot say why, only that the sweep chain is not beating (the future case mirrors
+ * the `sweep_stalled` gate's `ts_in_future`).
+ */
+export function checkSweepHeartbeat(
+	homeDir: string,
+	warn: (name: string, detail: string) => void,
+	now = Date.now(),
+): void {
+	if (!existsSync(join(homeDir, "jabbu.db"))) return;
+	const heartbeat = readSweepHeartbeat(homeDir);
+	if (heartbeat === undefined) {
+		warn("sweep stalled", "stamp=missing (jabbu.db exists but no sweep heartbeat: the daemon may be wedged or dead)");
+		return;
+	}
+	const ageMs = now - heartbeat.ts.getTime();
+	if (ageMs < -BACKUP_FUTURE_TOLERANCE_MS) {
+		warn(
+			"sweep stalled",
+			`ts_in_future seconds=${Math.round(ageMs / 1000)} (the heartbeat stamp is dated in the future)`,
+		);
+		return;
+	}
+	if (ageMs > SWEEP_STALLED_MS) {
+		const seconds = Math.max(0, Math.round(ageMs / 1000));
+		warn("sweep stalled", `seconds=${seconds} (last sweep ${seconds}s ago: the daemon may be wedged or dead)`);
 	}
 }
 
