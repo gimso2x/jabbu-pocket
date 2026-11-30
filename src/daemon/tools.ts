@@ -1,3 +1,4 @@
+import { killTree } from "../core/terminate-tree";
 import { buildChildEnv } from "../omp/env";
 
 /** Bound on waiting for a killed group's orphans to be reaped by init after the group SIGKILL. */
@@ -21,7 +22,7 @@ async function groupGone(pgid: number): Promise<void> {
 
 /**
  * First stdout line of `<command...>` (e.g. `omp --version`); `unknown` when it cannot be run, exits non-zero or is
- * still running after `timeoutMs`. The command runs in its own process group, and on timeout the whole group is
+ * still running after `timeoutMs`. The command runs in its own process group, and on timeout the whole tree is
  * killed (a launcher's grandchild holding stdout open would otherwise keep the read waiting) and the child reaped.
  * The command gets `env`, by default the turn child's env (`buildChildEnv`: no `SLACK_`/`JABBU_` keys), never the
  * daemon's own.
@@ -40,11 +41,7 @@ export async function readVersion(
 		const finished = Promise.all([new Response(proc.stdout).text(), proc.exited]);
 		const result = await Promise.race([finished, timedOut]);
 		if (result === "timeout") {
-			try {
-				process.kill(-proc.pid, "SIGKILL");
-			} catch {
-				// ESRCH: the group is already gone
-			}
+			killTree(proc.pid, "SIGKILL");
 			await proc.exited;
 			await groupGone(proc.pid);
 			return "unknown";

@@ -70,6 +70,7 @@ export interface ColdCacheInfo {
 	prefixTokens: number;
 	idleMs: number; // time since the baseline call
 	estimatedCost?: number; // dollars to rewrite the prefix at the last known cache write price; absent when unknown
+	sessionBytes?: number; // a rotation forced by the session file's size (`SESSION_ROTATE_MAX_BYTES`)
 }
 
 /**
@@ -189,8 +190,8 @@ export interface MailboxDeps {
 	idleStopMs?: number;
 	/** Consecutive failed turns that fire `onEscalate` (default 3); 0 disables escalation. */
 	escalateAfter?: number;
-	/** Owner escalation of a stalled turn: at most once per turn (`opRef`). */
-	onStallEscalate?: (info: StallEscalation) => void;
+	/** Owner escalation of a stalled turn: at most once per turn (`opRef`), re-armed when the notice was not delivered. */
+	onStallEscalate?: (info: StallEscalation) => boolean | Promise<boolean> | undefined;
 	/** Status text switches to stalled on first stall and back after `STALL_RELEASE_MS` without another stall. */
 	onStall?: (info: { originKey: string; threadRef: string; stalled: boolean; silentMs: number }) => void;
 	/**
@@ -212,6 +213,8 @@ export interface MailboxDeps {
 	coldResumeRotateTokens?: () => number;
 	/** A conversation turn started a new session at resume (cold cache, `shouldRotateOnColdResume`); once per rotation. */
 	onColdResumeRotated?: (info: ColdCacheInfo) => void;
+	/** A lane's session file reached `SESSION_ROTATE_MAX_BYTES` (lanes never rotate); once per session file per process. */
+	onLargeLaneSession?: (info: { originKey: string; threadRef: string; sessionBytes: number }) => void;
 	/** True while a restart drain runs: messages are recorded `pending` only — no new turn, no steer, no command. */
 	isDraining?: () => boolean;
 	/** True while held (paused lane): pending rows wait until resumed (`!` commands still run). */
@@ -519,6 +522,8 @@ export interface MailboxState {
 	originKey: string;
 	driverRunning: boolean;
 	busy: boolean;
+	/** Pid of the live omp child; absent when no child runs or it exposes none. */
+	ompPid?: number;
 	/** Thread of the running turn's lead message; absent when no turn runs. */
 	threadRef?: string;
 }

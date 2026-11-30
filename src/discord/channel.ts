@@ -1,5 +1,4 @@
 import { stat } from "node:fs/promises";
-import { toneColorInt } from "../channel/card";
 import type {
 	ActionButton,
 	ChannelPort,
@@ -10,11 +9,14 @@ import type {
 } from "../channel/port";
 import { cutCodePointSafe } from "../channel/text";
 import { TOP_LEVEL_TS } from "../core/normalize";
-import { type DiscordEmbed, embedMentionText, fitEmbed, subtext } from "./card";
+import { type DiscordEmbed, embedMentionText } from "./card";
 import { buttonRows, componentRows } from "./components";
 import { toDiscordEmoji } from "./emoji";
 import { mrkdwnToDiscord } from "./format";
-import { cutSpanMarked } from "./parts";
+import { isCard, messageOf } from "./message-of";
+
+export { messageOf } from "./message-of";
+
 import { THREAD_NAME_MAX, threadStatusOf } from "./thread-status";
 import {
 	type AllowedMentions,
@@ -63,29 +65,6 @@ export interface Destination {
 	messageReference?: MessageReference | undefined;
 }
 
-const isCard = (msg: OutboundMessage): boolean =>
-	msg.title !== undefined || msg.body !== undefined || msg.fields !== undefined;
-
-/** Converts an OutboundMessage to Discord content + optional embed (`title`/`body`/`fields`/`tone`). */
-export function messageOf(msg: OutboundMessage): { content: string; embeds?: DiscordEmbed[] } {
-	if (isCard(msg)) {
-		const note = msg.buttonsNote === undefined ? [] : [subtext(mrkdwnToDiscord(msg.buttonsNote))];
-		const embed = fitEmbed({
-			...(msg.title === undefined ? {} : { title: msg.title }),
-			description: [mrkdwnToDiscord(msg.body ?? msg.text), ...note].join("\n"),
-			fields: (msg.fields ?? []).map((field) => ({ name: field.label, value: mrkdwnToDiscord(field.value) })),
-			...(msg.tone === undefined ? {} : { color: toneColorInt(msg.tone) }),
-		});
-		return { content: cutSpanMarked(mrkdwnToDiscord(msg.text), MESSAGE_CONTENT_LIMIT), embeds: [embed] };
-	}
-	const hasComponents = (msg.buttons?.length ?? 0) > 0 || (msg.selectMenus?.length ?? 0) > 0;
-	const lines = [
-		mrkdwnToDiscord(msg.text),
-		...(msg.buttonsNote !== undefined && hasComponents ? [mrkdwnToDiscord(msg.buttonsNote)] : []),
-	];
-	return { content: cutSpanMarked(lines.join("\n"), MESSAGE_CONTENT_LIMIT) };
-}
-
 /** Discord `ChannelPort` over `DiscordTransport`: maps conversation/thread/message ids and caches channel metadata. */
 export class DiscordChannel implements ChannelPort {
 	readonly platform = "discord";
@@ -95,6 +74,8 @@ export class DiscordChannel implements ChannelPort {
 	readonly #peerUserIds: readonly string[];
 	/** `null`: Discord said there is no such channel (a message id taken for a thread). */
 	readonly #channels = new Map<string, DiscordChannelInfo | null>();
+	/** Ids the gateway reported deleted: `destination()` fails them instead of replying in the parent channel. */
+	readonly #deleted = new Map<string, true>();
 	/** Channel each message is in, from posts and clicks: a message id alone does not say which thread holds it. */
 	readonly #messageChannels = new Map<string, string>();
 	#buttonValues: ButtonValueLedger | undefined;
@@ -135,7 +116,14 @@ export class DiscordChannel implements ChannelPort {
 
 	/** Records what the adapter learnt without asking (an inbound DM, a thread it started). */
 	remember(info: DiscordChannelInfo): void {
+		this.#deleted.delete(info.id);
 		setBounded(this.#channels, info.id, info);
+	}
+
+	/** Remembers `id` as deleted (a `THREAD_DELETE`/`CHANNEL_DELETE` the gateway reported): its cache entry goes too. */
+	noteDeleted(id: string): void {
+		this.#channels.delete(id);
+		setBounded(this.#deleted, id, true);
 	}
 
 	/** Drops what is cached for `id` (a deleted channel or thread). */
@@ -165,7 +153,7 @@ export class DiscordChannel implements ChannelPort {
 		if (known !== undefined && (known !== null || remember404)) return known ?? undefined;
 		try {
 			const info = await this.transport.getChannel(id);
-			setBounded(this.#channels, id, info);
+			this.remember(info);
 			return info;
 		} catch (err) {
 			if (!(err instanceof DiscordCallError && err.kind === "definitive" && err.status === 404)) throw err;
@@ -201,6 +189,10 @@ export class DiscordChannel implements ChannelPort {
 			// can open a thread from that message later.
 			const info = await this.channelInfo(threadId, false);
 			if (info !== undefined && THREAD_TYPES.has(info.type)) return { channelId: threadId };
+			// A thread the gateway reported deleted is not a not-yet-created one: fail instead of replying in the
+			// parent channel, where the thread-scoped answer would leak into the channel body.
+			if (this.#deleted.has(threadId))
+				throw new DiscordCallError("definitive", `discord thread deleted: ${threadId}`, 404);
 		}
 		return { channelId: conversationId, messageReference: { messageId: threadId } };
 	}
