@@ -7,6 +7,7 @@ import { redact } from "../redact";
 import type { CardAnswerStore } from "../store/card-answers";
 import { ownerTurnInfo, type WebOwnerTurnInfo } from "../web/notify";
 import { type AnswerLedgerContext, answerSeen, recordAnswer } from "./answer-ledger";
+import { ExpiryRetryQueue, editCardRef } from "./approval-expire";
 import { deadlineNote, mirrorNote } from "./approval-notes";
 import type { ChoiceCard, ChoiceCardHandle, ChoicePending, ChoiceResult, ChoiceSource } from "./choice-types";
 import { OwnerClicks } from "./owner-clicks";
@@ -322,6 +323,8 @@ export class ApprovalBroker {
 	readonly #heldInput = new Map<string, { text: string; opRef: string | undefined; at: number }>();
 	/** Requests withdrawn by `cancelForRestart`: their final card keeps the restart text, not the abort/timeout one. */
 	readonly #cut = new Set<string>();
+	/** Cards whose expiry rewrite failed: retried on later sweeps, dropped after ten tries. */
+	readonly #failedExpiry = new ExpiryRetryQueue();
 	/** The `ask` labels the owner confirmed, the evidence the onboarding tool takes. */
 	readonly ownerClicks = new OwnerClicks(() => this.#clock.now());
 	#escalation: EscalationChannels = {};
@@ -987,6 +990,9 @@ export class ApprovalBroker {
 	 */
 	async expireStale(due = true): Promise<number> {
 		const { store, log } = this.#options;
+		const portFor = (channel: string) => this.#port(channel);
+		// A failed rewrite is retried on later sweeps (a transient outage must not leave a live-buttoned card).
+		await this.#failedExpiry.retry((ref, message) => editCardRef(portFor, log, ref, message), log);
 		const expired = store.expirePendingApprovals(this.#clock.now(), due);
 		for (const row of expired) {
 			// A choice card's ledger summary is its own body, which always opens with its ❓/🔒 head (`choose`);
@@ -1003,12 +1009,7 @@ export class ApprovalBroker {
 				buttons: !choice && row.originThreadRef !== null ? [retryButton(row.channel, row.messageTs)] : [],
 			};
 			for (const ref of [`${row.channel}:${row.messageTs}`, ...(row.mirrorRef === null ? [] : [row.mirrorRef])]) {
-				const [channel = "", ts = ""] = ref.split(":");
-				try {
-					await this.#port(channel).edit(this.#ref(channel, ts), message);
-				} catch (error) {
-					log.warn("approval_expire_card_failed", { channel, ts, error: String(error) });
-				}
+				if (!(await editCardRef(portFor, log, ref, message))) this.#failedExpiry.add(ref, message);
 			}
 		}
 		return expired.length;
@@ -1021,6 +1022,7 @@ export class ApprovalBroker {
 	 */
 	async redrawCards(approvalId: string, note: string, clicked?: { channel: string; ts: string }): Promise<void> {
 		const { store, log } = this.#options;
+		const portFor = (channel: string) => this.#port(channel);
 		const row = store.getApproval(approvalId);
 		const message = {
 			text: `🔐 승인 요청\n${row === undefined ? note : `${row.summary}\n${note}`}`,
@@ -1029,14 +1031,7 @@ export class ApprovalBroker {
 		};
 		const refs = new Set([approvalId, ...(row === undefined || row.mirrorRef === null ? [] : [row.mirrorRef])]);
 		if (clicked !== undefined) refs.add(`${clicked.channel}:${clicked.ts}`);
-		for (const ref of refs) {
-			const [channel = "", ts = ""] = ref.split(":");
-			try {
-				await this.#port(channel).edit(this.#ref(channel, ts), message);
-			} catch (error) {
-				log.warn("approval_redraw_failed", { channel, ts, error: String(error) });
-			}
-		}
+		for (const ref of refs) await editCardRef(portFor, log, ref, message, "approval_redraw_failed");
 	}
 
 	/** A message of the approval conversation (card or asking thread) on its platform's port. */
