@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import { killTree } from "../core/terminate-tree";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { type AssistantTail, lastAssistantProgram, parseLastAssistantOutput, sessionPathOf } from "../omp/session-tail";
@@ -74,19 +75,20 @@ const spawnProcess: ProcessRunner = (cmd, opts) => {
 	let timedOut = false,
 		truncated = false;
 	let stdoutCap = opts.stdoutCap ?? DEFAULT_STDOUT_CAP;
-	child.stdout?.setEncoding("utf8");
-	child.stdout?.on("data", (chunk: string) => {
-		if (stdout.length + chunk.length > stdoutCap) truncated = true; // one read can cross the cap by itself
+	// Decoded here, not with `setEncoding`: on bun 1.4.5 a pipe read that ends mid-sequence sometimes swallows the rest and never emits `end`, so `close` never fires.
+	const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
+	child.stdout?.on("data", (chunk: Buffer) => {
+		const text = decoders.stdout.write(chunk);
+		if (stdout.length + text.length > stdoutCap) truncated = true; // one read can cross the cap by itself
 		if (stdout.length < stdoutCap) {
 			const room = stdoutCap - stdout.length;
-			stdout += room >= chunk.length ? chunk : chunk.slice(0, room).replace(CUT_HIGH_HALF, "");
-			if (room < chunk.length) stdoutCap = stdout.length; // a clipped pair's slot stays spent: no refill
+			stdout += room >= text.length ? text : text.slice(0, room).replace(CUT_HIGH_HALF, "");
+			if (room < text.length) stdoutCap = stdout.length; // a clipped pair's slot stays spent: no refill
 		}
 	});
 	let stderr = "";
-	child.stderr?.setEncoding("utf8");
-	child.stderr?.on("data", (chunk: string) => {
-		const combined = `${stderr}${chunk}`;
+	child.stderr?.on("data", (chunk: Buffer) => {
+		const combined = `${stderr}${decoders.stderr.write(chunk)}`;
 		stderr = combined.length > 4_000 ? combined.slice(-4_000).replace(CUT_LOW_HALF, "") : combined;
 	});
 	const done = Promise.withResolvers<{ code: number | null; spawnError?: string }>();
@@ -495,7 +497,8 @@ export async function herdrRemoteStart(
 		tabId = createdWs?.result?.tab?.tab_id ?? "";
 		paneId = createdWs?.result?.root_pane?.pane_id ?? "";
 		createdWorkspace = true;
-		if (workspaceId === "" || paneId === "") return { ok: false, error: "workspace create returned no ids" };
+		if (workspaceId === "" || tabId === "" || paneId === "")
+			return { ok: false, error: "workspace create returned no ids" };
 	} else {
 		const tab = await herdrRun(
 			["tab", "create", "--workspace", workspaceId, "--cwd", cwd, "--label", name, "--no-focus", ...envArgs(input.env)],
@@ -506,9 +509,6 @@ export async function herdrRemoteStart(
 		tabId = createdTab?.result?.tab?.tab_id ?? "";
 		paneId = createdTab?.result?.root_pane?.pane_id ?? "";
 		if (tabId === "" || paneId === "") return { ok: false, error: "tab create returned no ids" };
-	}
-	if (workspaceId === "" || tabId === "") {
-		return { ok: false, error: createdWorkspace ? "workspace create returned no ids" : "tab create returned no ids" };
 	}
 
 	await herdrRun(["tab", "rename", tabId, name], runner);
