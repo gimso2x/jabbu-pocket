@@ -446,7 +446,9 @@ export class RpcOmpDriver implements OmpSessionDriver {
 
 	async prompt(text: string): Promise<string> {
 		// One turn at a time (ACP driver, fake): a second prompt's finally would wipe the first turn's buffered end.
-		if (this.#prompting > 0) throw new OmpDriverError("rpc_error", "a turn is already running");
+		// Admission alone is not the turn: an admitted turn still runs until its final (or tail wait) ends.
+		if (this.#prompting > 0 || this.#admitted.size > 0 || this.#finalizing.size > 0 || this.#tail !== undefined)
+			throw new OmpDriverError("rpc_error", "a turn is already running");
 		this.#prompting += 1;
 		try {
 			const opRef = await this.#call((client) => client.prompt(text));
