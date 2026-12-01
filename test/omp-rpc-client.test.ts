@@ -8,11 +8,13 @@ import {
 	MAX_RPC_FRAME_BYTES,
 	OmpRpcClient,
 	RPC_CHUNK_PAYLOAD_BYTES,
+	type RpcChild,
 	RpcChunkAssembler,
 	RpcCommandError,
 	type RpcHostTool,
 	RpcProtocolError,
 	readLines,
+	spawnProcessGroup,
 } from "../src/omp/rpc-client";
 import { RpcOmpDriver } from "../src/omp/rpc-driver";
 import { redact } from "../src/redact";
@@ -859,5 +861,93 @@ describe("stop() kill waves", () => {
 		// sleep-ok: proving a cleared timer never fires requires waiting past its 20ms deadline
 		await Bun.sleep(100);
 		expect(peer.signals).toEqual(["SIGTERM", "SIGTERM"]);
+	});
+});
+
+describe("stderr tail cuts keep whole surrogate pairs", () => {
+	const lone = (text: string): boolean => {
+		for (let i = 0; i < text.length; i++) {
+			const c = text.charCodeAt(i);
+			if (
+				c >= 0xdc00 &&
+				c <= 0xdfff &&
+				!(i > 0 && text.charCodeAt(i - 1) >= 0xd800 && text.charCodeAt(i - 1) <= 0xdbff)
+			)
+				return true;
+			if (
+				c >= 0xd800 &&
+				c <= 0xdbff &&
+				!(i + 1 < text.length && text.charCodeAt(i + 1) >= 0xdc00 && text.charCodeAt(i + 1) <= 0xdfff)
+			)
+				return true;
+		}
+		return false;
+	};
+
+	test("the rolling 64 KiB tail drops an orphaned low half at the window edge", async () => {
+		const dir = join(root, `tail-${dirCounter++}`);
+		mkdirSync(dir);
+		const script = join(dir, "emit.js");
+		writeFileSync(
+			script,
+			'process.stderr.write("A".repeat(999) + "\\uD83D\\uDE00" + "B".repeat(65535), () => process.exit(1));\n',
+		);
+		const child = spawnProcessGroup([process.execPath, script], { cwd: dir, env: { PATH: "/usr/bin:/bin" } });
+		await child.exited;
+		const tail = child.stderr();
+		expect(tail.length).toBeLessThanOrEqual(64 * 1024);
+		expect(lone(tail)).toBe(false);
+		expect(tail.startsWith("B")).toBe(true);
+	});
+
+	test("the rolling tail stays pair-aligned as the window evicts across chunk appends", async () => {
+		const dir = join(root, `tail-evict-${dirCounter++}`);
+		mkdirSync(dir);
+		const script = join(dir, "emit.js");
+		// Four writes: after the third the window starts on the HIGH half (pair intact); the fourth write
+		// evicts that half, leaving the LOW half orphaned at the edge until the guard drops it.
+		writeFileSync(
+			script,
+			'const w = (s, cb) => process.stderr.write(s, cb);\nw("A".repeat(999), () => w("\\uD83D\\uDE00", () => w("B".repeat(65534), () => w("B", () => process.exit(1)))));\n',
+		);
+		const child = spawnProcessGroup([process.execPath, script], { cwd: dir, env: { PATH: "/usr/bin:/bin" } });
+		await child.exited;
+		const tail = child.stderr();
+		expect(tail.length).toBeLessThanOrEqual(64 * 1024);
+		expect(lone(tail)).toBe(false);
+		expect(tail.startsWith("B")).toBe(true);
+	});
+
+	test("the exit message's 2000-char cut drops an orphaned low half but keeps an aligned pair", async () => {
+		const run = async (stderr: string): Promise<string> => {
+			const child = {
+				pid: 999999,
+				stdout: new ReadableStream<Uint8Array>({ start() {} }),
+				write() {},
+				stderr: () => stderr,
+				exited: Promise.resolve(1),
+				signal() {},
+			};
+			const client = new OmpRpcClient({
+				executable: "omp",
+				args: [],
+				cwd: root,
+				env: {},
+				spawn: () => child as RpcChild,
+			});
+			await expect(client.start()).rejects.toThrow();
+			const message = await client.steer("ping").then(
+				() => "",
+				(error: unknown) => (error instanceof Error ? error.message : String(error)),
+			);
+			await client.stop();
+			return message;
+		};
+		const split = await run(`${"A".repeat(1998)}😀${"B".repeat(1999)}`);
+		expect(lone(split)).toBe(false);
+		expect(split).not.toContain("😀");
+		const aligned = await run(`${"A".repeat(1997)}😀${"B".repeat(1998)}`);
+		expect(lone(aligned)).toBe(false);
+		expect(aligned).toContain("😀");
 	});
 });

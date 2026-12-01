@@ -28,6 +28,7 @@ export const workerField = (row: TaskRow) => ({ label: "워커", value: ownerTag
 /** Button ids of a card's `머지`, `추천대로`, and `취소` buttons; the task id carries no colon. */
 const TASK_MERGE_ACTION_PREFIX = "jabbu:task:merge:";
 const TASK_RECOMMEND_ACTION_PREFIX = "jabbu:task:recommend:";
+const TASK_FIX_ACTION_PREFIX = "jabbu:task:fix:";
 const TASK_CANCEL_ACTION_PREFIX = "jabbu:task:cancel:";
 const TASK_CANCEL_CONFIRM_ACTION_PREFIX = "jabbu:task:cancel-confirm:";
 const TASK_CANCEL_KEEP_ACTION_PREFIX = "jabbu:task:cancel-keep:";
@@ -35,6 +36,7 @@ const TASK_ID = /^T-\d{8}-\d{2,}$/;
 
 export const taskMergeActionId = (taskId: string): string => `${TASK_MERGE_ACTION_PREFIX}${taskId}`;
 export const taskRecommendActionId = (taskId: string): string => `${TASK_RECOMMEND_ACTION_PREFIX}${taskId}`;
+export const taskFixActionId = (taskId: string): string => `${TASK_FIX_ACTION_PREFIX}${taskId}`;
 export const taskCancelActionId = (taskId: string): string => `${TASK_CANCEL_ACTION_PREFIX}${taskId}`;
 export const taskCancelConfirmActionId = (taskId: string): string => `${TASK_CANCEL_CONFIRM_ACTION_PREFIX}${taskId}`;
 export const taskCancelKeepActionId = (taskId: string): string => `${TASK_CANCEL_KEEP_ACTION_PREFIX}${taskId}`;
@@ -53,6 +55,10 @@ export const parseTaskMergeActionId = (actionId: string): string | undefined =>
 /** The task id of a `추천대로` button click; `undefined` for any other action id. */
 export const parseTaskRecommendActionId = (actionId: string): string | undefined =>
 	taskIdOf(actionId, TASK_RECOMMEND_ACTION_PREFIX);
+
+/** The task id of a `워커가 고치기` click; `undefined` for any other action id. */
+export const parseTaskFixActionId = (actionId: string): string | undefined =>
+	taskIdOf(actionId, TASK_FIX_ACTION_PREFIX);
 
 export interface TaskCancelAction {
 	kind: "prompt" | "confirm" | "keep";
@@ -118,6 +124,17 @@ export const recommendButton = (row: TaskRow, recommend: string): ActionButton =
 	actionId: taskRecommendActionId(row.taskId),
 	label: "추천대로",
 	value: cutCodePointSafe(redact(recommend), RECOMMEND_VALUE_MAX),
+	style: "primary",
+});
+
+/** What one click on `워커가 고치기` does: the stop reason goes to the thread as an owner answer, which hands it to the worker. */
+export const FIX_NOTE = "워커가 고치기 = 멈춘 사유를 워커에게 넘겨 고치게 함 · 고친 뒤 다시 착지";
+
+/** `워커가 고치기` on a stopped PR landing's card; `value` carries the stop line (redacted) so the click can quote it. */
+export const fixButton = (row: TaskRow, reason: string): ActionButton => ({
+	actionId: taskFixActionId(row.taskId),
+	label: "워커가 고치기",
+	value: cutCodePointSafe(redact(reason), RECOMMEND_VALUE_MAX),
 	style: "primary",
 });
 
