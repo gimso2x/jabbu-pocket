@@ -43,7 +43,7 @@ import type { DaemonCommandPicker } from "./daemon-picker";
 import type { DaemonStore } from "./daemon-store";
 import type { PendingDispatchSweep } from "./daemon-sweeps";
 import type { DaemonTaskLanding } from "./daemon-task-land";
-import { taskHostConfigured, taskMailboxPort, taskRuntimeOf } from "./daemon-task-resume";
+import { SWEEP_HERDR_TIMEOUT_MS, taskHostConfigured, taskMailboxPort, taskRuntimeOf } from "./daemon-task-resume";
 import { withControlSource } from "./daemon-task-web";
 import { type LaneTriggerLine, laneInbound, laneTriggerLine } from "./lane-sibling";
 import { isSideOpRef } from "./restart";
@@ -478,7 +478,7 @@ export class DaemonInbound {
 		if ((row.runtime === "herdr" && this.#ctx.options.config.herdr === undefined) || hostGone) {
 			worker = hostGone ? "호스트를 찾을 수 없어 Esc를 보내지 않았습니다" : "herdr가 꺼져 있어 Esc를 보내지 않았습니다";
 		} else {
-			const interrupted = await taskRuntimeOf(this.#ctx, row).interrupt(row);
+			const interrupted = await taskRuntimeOf(this.#ctx, row, SWEEP_HERDR_TIMEOUT_MS).interrupt(row);
 			this.#ctx.log.info(
 				"task_interrupt",
 				withControlSource({ task: taskId, confirmed: interrupted.confirmed, status: interrupted.status }),
