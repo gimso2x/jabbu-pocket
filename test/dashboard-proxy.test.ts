@@ -39,6 +39,18 @@ describe("proxyPaneGet", () => {
 		expect(await res.json()).toEqual({ history_id: "h1", turns: [] });
 	});
 
+	test("a deeply-nested JSON body still answers 200 instead of throwing", async () => {
+		const depth = 30_000;
+		const body = "[".repeat(depth) + "]".repeat(depth);
+		const origin = serve(() => new Response(body, { headers: { "content-type": "application/json" } }));
+		const res = await bounded(
+			proxyPaneGet("conversation", origin, CARD, new URLSearchParams()),
+			"the deep-body answer",
+		);
+		expect(res.status).toBe(200);
+		expect(await res.text()).toBe(body);
+	});
+
 	test("a redirect to another origin is not followed", async () => {
 		let secondHits = 0;
 		const second = serve(() => {
