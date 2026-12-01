@@ -13,6 +13,7 @@ import {
 	formatCacheMissNotice,
 	formatColdCacheNotice,
 } from "../src/ops/cache-monitor";
+import { diskHeadroom, diskLow } from "../src/ops/host-resources";
 import { pruneSessionBackups } from "../src/ops/session-backups";
 import { redact } from "../src/redact";
 import { MONITOR_CHECK_ERROR_OP_PREFIX, openStore, type Store } from "../src/store/db";
@@ -297,5 +298,15 @@ describe("the cache monitor reads only well-formed usage", () => {
 		expect(formatColdCacheNotice({ prefixTokens: -5, idleMs: 2 * 60 * 60_000 })).toBe(
 			"ℹ️ 캐시가 식은 대화입니다(마지막 호출 2시간 전). 새로 시작하려면 /new-jabbu",
 		);
+	});
+});
+
+describe("a filesystem that reports no size is not judged low", () => {
+	test("diskLow is false when totalBytes is 0 however little is free", () => {
+		expect(diskLow({ path: "/proc", freeBytes: 0, totalBytes: 0 })).toBe(false);
+		// The real thing: a pseudo filesystem such as /proc reports 0 blocks.
+		const proc = diskHeadroom("/proc");
+		expect(proc.totalBytes).toBe(0);
+		expect(diskLow(proc)).toBe(false);
 	});
 });
