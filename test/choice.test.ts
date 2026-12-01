@@ -1229,4 +1229,29 @@ describe("omp 19.1 form dialogs on choice cards", () => {
 		expect(h.port.writes.items).toHaveLength(0);
 		await h.close();
 	});
+
+	test("a required choice with no live options cancels at once, without a card", async () => {
+		const h = harness();
+		h.send({
+			method: "form",
+			id: "f9",
+			html: `<form><label>Region <select name="region" required><option value="us" disabled selected>US</option><option value="eu" disabled>EU</option></select></label><label>Name <input name="svc" required></label></form>`,
+		});
+		expect(await h.replies.waitFor((r) => r.id === "f9")).toEqual(reply("f9", { cancelled: true }));
+		expect(h.port.writes.items).toHaveLength(0);
+		await h.close();
+	});
+
+	test("a non-required choice with no live options does not doom the form", async () => {
+		const h = harness();
+		h.send({
+			method: "form",
+			id: "f10",
+			html: `<form><label>Region <select name="region"><option value="us" disabled>US</option></select></label><label>Name <input name="svc" required></label></form>`,
+		});
+		await h.requested(1);
+		expect(await h.broker.answerDialog(ORIGIN.originKey, "web")).toBe(true);
+		expect(await h.replies.waitFor((r) => r.id === "f10")).toEqual(reply("f10", { data: { svc: "web" } }));
+		await h.close();
+	});
 });
