@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { treeSignaller } from "../core/terminate-tree";
 import { writeAtomic0600 } from "../ops/stamp";
 import { oversizedLineBytes, resolveAgyExecutable, watchChildExit } from "./agy-acp-client";
+import { prepareAgyLogDir } from "./agy-log-prune";
 import { appendTurnChunk, resetTurnText } from "./agy-notice";
 import * as Quota from "./agy-quota";
 import * as Switch from "./agy-switch";
@@ -38,7 +39,7 @@ type SharedOption = "agyExecutable" | "cwd" | "sessionDir" | "env" | "baseEnv" |
 type ChildIo = { proc: Bun.Subprocess<"pipe", "pipe", "pipe">; init: PromiseWithResolvers<string> };
 type Child = ChildIo & { gone: Promise<void>; stderr: string; ended: boolean; ready: boolean };
 const str = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
-const num = (value: unknown): number => (typeof value === "number" ? value : 0);
+const num = (value: unknown): number | undefined => (typeof value === "number" ? value : undefined);
 const subscribe = <T>(set: Set<(value: T) => void>, listener: (value: T) => void) => {
 	set.add(listener);
 	return () => set.delete(listener);
@@ -195,8 +196,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		this.#tools.clear(); // tool-call ids restart at step 0 in a new child; stale states would suppress its first calls
 		const { log, originKey, ...options } = this.#options;
 		const env = this.#env();
-		const logDir = options.logDir ?? join(env.HOME ?? homedir(), ".gemini", "antigravity-cli", "log");
-		mkdirSync(logDir, { recursive: true });
+		const logDir = prepareAgyLogDir(options.logDir, env.HOME ?? homedir(), log, originKey);
 		const logFile = join(logDir, `cli-task-${options.logName}-${Date.now()}-${process.pid}-${++this.#spawns}.log`);
 		const args = [...STREAM_ARGS, "--settings", options.settings, "--disable-slash-commands", "--log-file", logFile];
 		for (const dir of options.addDirs ?? []) args.push("--add-dir", dir);
@@ -300,7 +300,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		if (isRecord(step.usage)) {
 			const [input, cacheRead] = [num(step.usage.input_tokens), num(step.usage.cache_read_tokens)];
 			Switch.addAgyUsage(turn.usage, { input, cacheRead, output: num(step.usage.output_tokens) });
-			turn.usage.contextTokens = input + cacheRead;
+			if (input !== undefined || cacheRead !== undefined) turn.usage.contextTokens = (input ?? 0) + (cacheRead ?? 0);
 		}
 		const delta = str(step.text_delta);
 		if (delta === undefined || delta === "") return;
@@ -315,7 +315,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		const info = isRecord(step.tool_info) ? step.tool_info : {};
 		Switch.applyAgyToolUpdate({
 			update: {
-				toolCallId: `${str(step.conversation_id) ?? ""}#${num(step.step_index)}`,
+				toolCallId: `${str(step.conversation_id) ?? ""}#${num(step.step_index) ?? 0}`,
 				name: str(step.tool_name) ?? str(info.name) ?? "tool",
 				rawInput: info.parameters ?? {},
 				status: str(step.state) === "DONE" ? "completed" : str(step.state) === "ERROR" ? "failed" : "in_progress",
@@ -355,13 +355,13 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 	}
 	/** One stream-json input line; a new conversation's first one carries the worker floors. */
 	#send(child: Child, turn: Switch.PendingTurn, text: string): void {
-		this.#entries.push({ id: `agp-${++this.#seq}`, type: "message", message: { role: "user", content: text } });
-		resetTurnText(turn);
 		const content = this.#fresh ? `${this.#options.workerFloors}\n\n${text}` : text;
-		this.#fresh = false;
 		try {
 			child.proc.stdin.write(`${JSON.stringify({ event: "user", message: { role: "user", content } })}\n`);
 			child.proc.stdin.flush();
+			this.#fresh = false;
+			this.#entries.push({ id: `agp-${++this.#seq}`, type: "message", message: { role: "user", content: text } });
+			resetTurnText(turn);
 		} catch (cause) {
 			this.#retire();
 			const error = `agy stdin closed: ${String(cause)}`; // Delivered after prompt() resolves: the mailbox creates its turn only then.
