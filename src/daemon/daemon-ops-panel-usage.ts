@@ -5,6 +5,7 @@ import { realProcessRunner } from "../dispatch/omp";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { readOmpUsage, type UsageResponse } from "../omp/usage-json";
 import type { OpsUsageInput } from "../ops/ops-panel-fields";
+import { usedPercentOfLimit } from "../ops/quota-gate";
 import { redact } from "../redact";
 import type { DaemonContext } from "./daemon-context";
 
@@ -59,21 +60,33 @@ function usageForPanel(collection: UsageCollection): OpsUsageInput {
 					failure ??= source.error;
 					continue;
 				}
+				if (source.accounts !== undefined) {
+					// A multi-account provider runs on its best unblocked account (the pool promotes the
+					// next account when the active one is exhausted), so the line shows the best account's
+					// most-used window; the primary's exhaustion alone must not make the provider look dead.
+					let best: { used: number; label: string; resetsAt: number | undefined } | undefined;
+					for (const account of source.accounts) {
+						if (!account.ok) continue;
+						let worst: { used: number; label: string; resetsAt: number | undefined } | undefined;
+						for (const row of account.rows) {
+							const used = 100 - row.remainingPct;
+							if (worst === undefined || used > worst.used)
+								worst = { used, label: row.windowLabel, resetsAt: row.resetsAt };
+						}
+						if (worst !== undefined && (best === undefined || worst.used < best.used)) best = worst;
+					}
+					if (best !== undefined) {
+						offer(source.name, best.label, best.used, best.resetsAt);
+						continue;
+					}
+				}
 				for (const row of source.rows) offer(source.name, row.windowLabel, 100 - row.remainingPct, row.resetsAt);
 			}
 		}
 	} else if (ompUsage !== undefined) {
 		for (const report of ompUsage.reports) {
 			for (const limit of report.limits) {
-				const { amount } = limit;
-				const used =
-					amount.usedFraction !== undefined
-						? amount.usedFraction * 100
-						: amount.remainingFraction !== undefined
-							? 100 - amount.remainingFraction * 100
-							: amount.used !== undefined && amount.limit !== undefined && amount.limit > 0
-								? (amount.used / amount.limit) * 100
-								: undefined;
+				const used = usedPercentOfLimit(limit);
 				if (used !== undefined)
 					offer(report.provider, limit.window?.label ?? limit.label, used, limit.window?.resetsAt);
 			}

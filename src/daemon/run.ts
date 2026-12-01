@@ -1,6 +1,7 @@
-import { lstatSync, writeSync } from "node:fs";
+import { writeSync } from "node:fs";
 import { join } from "node:path";
 import type { ChannelBinding } from "../channel/adapter";
+import { errorCause } from "../channel/error-fields";
 import { errorFields } from "../channel/text";
 import { type JabbuConfig, readDiscordToken } from "../config";
 import { DiscordBinding } from "../discord/binding";
@@ -8,13 +9,13 @@ import { DiscordChannel } from "../discord/channel";
 import { DiscordSocketTransport } from "../discord/socket-transport";
 import { FileFakeDiscordTransport } from "../discord/test-transport";
 import type { DiscordTransport } from "../discord/transport";
+import { ambientOpRef } from "../dispatch/audit";
 import { bootRuntime } from "../lanes/runtime";
-import { createLogger, type Logger } from "../log";
+import { createLogger, type Logger, parseLogLevel } from "../log";
 import { AgyAccountPool } from "../omp/agy-account-pool";
 import { withOmpProfile } from "../omp/env";
 import { type AggregatingLogger, createAggregatingLogger, startServiceAlive } from "../ops/log-hygiene";
 import { LogDirError, openLogSink } from "../ops/logfile";
-import { readRegularText, writeAtomic0600 } from "../ops/stamp";
 import { testHostLoad, testStatfs } from "../ops/test-host-hooks";
 import { redact } from "../redact";
 import { indexRuntimeSecrets } from "../safety/secret-index";
@@ -24,8 +25,9 @@ import { createBotDriverFactory } from "./bot-driver";
 import { crashHook } from "./crash";
 import { Daemon } from "./daemon";
 import { acquireLock, type Lock, LockHeldError } from "./lock";
-import { testFatal, testStartStall } from "./run-test-hooks";
-import { readVersion } from "./tools";
+import { assertOmpRunnable, checkOmpVersion } from "./omp-boot";
+import { shutdownTimeoutMs, testFatal, testStartDelayMs, testStartStall } from "./run-test-hooks";
+import { createShutdown, stopBounded } from "./shutdown";
 import { startWatchdog, watchdogStallMs } from "./watchdog";
 
 /** `provider/model` in config.json becomes the two RpcClient options. */
@@ -50,10 +52,8 @@ export function botRpcEnv(
 	return ompProfile === undefined ? { env } : { env, baseEnv: withOmpProfile(base, ompProfile) };
 }
 
-/**
- * The Discord binding when `channels.discord` is set: the real gateway, or the file-logging fake for test runs
- * (`JABBU_TEST_DISCORD_TRANSPORT`). A non-retryable gateway close stops Discord alone and is logged.
- */
+/** The Discord binding when `channels.discord` is set: the real gateway, or the file-logging fake for test runs
+ * (`JABBU_TEST_DISCORD_TRANSPORT`). A non-retryable gateway close stops Discord alone and is logged. */
 function discordBindings(config: JabbuConfig, env: Record<string, string | undefined>, log: Logger): ChannelBinding[] {
 	const discord = config.channels.discord;
 	if (discord === undefined) return [];
@@ -88,29 +88,8 @@ export function channelBindings(
 	return [...discordBindings(config, env, log), ...(config.channels.web?.enabled === true ? [new WebBinding()] : [])];
 }
 
-/** Logs the omp version on every start and warns when it differs from the one recorded by the previous start. */
-export async function checkOmpVersion(config: JabbuConfig, log: Logger): Promise<string> {
-	const version = await readVersion([config.ompExecutable, "--version"]);
-	const recorded = join(config.homeDir, "omp-version");
-	let previous: string | undefined;
-	try {
-		if (lstatSync(recorded, { throwIfNoEntry: false })?.isFile() === true) previous = readRegularText(recorded).trim();
-	} catch {
-		/* unreadable or non-regular */
-	}
-	if (previous !== undefined && previous !== version) log.warn("omp_version_changed", { from: previous, to: version });
-	try {
-		writeAtomic0600(recorded, `${version}\n`);
-	} catch (error) {
-		log.warn("omp_version_write_failed", { path: recorded, error: String(error) });
-	}
-	return version;
-}
-
-/**
- * The crash exit: one synchronous `daemon_fatal` line, then the folded counts (`log_summary`) the hourly flush would
- * have written, then exit 1 — the code Bun itself exits with on an uncaught error or an unhandled rejection.
- */
+/** The crash exit: one synchronous `daemon_fatal` line, then the folded counts (`log_summary`) the hourly flush would
+ * have written, then exit 1 — the code Bun itself exits with on an uncaught error or an unhandled rejection. */
 export function fatalHandler(
 	lastWords: Logger,
 	log: AggregatingLogger,
@@ -120,6 +99,7 @@ export function fatalHandler(
 		lastWords.error("daemon_fatal", {
 			kind,
 			error: String(error).slice(0, 500),
+			cause: errorCause(error),
 			stack: error instanceof Error ? error.stack?.split("\n").slice(0, 5).join("\n") : undefined,
 		});
 		try {
@@ -131,18 +111,29 @@ export function fatalHandler(
 	};
 }
 
-/**
- * `jabbu-pocket daemon`: holds the single-instance lock, runs until SIGTERM/SIGINT, then stops gracefully.
- * Resolves with the process exit code.
- */
+/** SIGHUP reload: a throw inside `reloadConfig` (a closed or busy store when the signal lands mid-shutdown,
+ * a quota poll hitting the same store) must not become a fatal exit — the IPC `reload` op already answers
+ * `{ ok: false }` for the same failure, and `reloadConfig` itself only guards the config load. */
+export function reloadOnSighup(daemon: Daemon, log: Logger): void {
+	try {
+		daemon.reloadConfig("sighup");
+	} catch (error) {
+		log.warn("config_reload_failed", {
+			trigger: "sighup",
+			error: error instanceof Error ? error.message : String(error),
+		});
+	}
+}
+
+/** `jabbu-pocket daemon`: holds the single-instance lock, runs until SIGTERM/SIGINT, then stops gracefully.
+ * Resolves with the process exit code. */
 export async function runDaemon(
 	config: JabbuConfig,
 	env: Record<string, string | undefined> = process.env,
 	/** The config.json text read right before `loadConfig` produced `config` (the only text last-good may record). */
 	bootConfigText?: string,
 ): Promise<number> {
-	let logFile: (line: string) => void;
-	let logPath: string;
+	let logFile: (line: string) => void, logPath: string;
 	try {
 		({ sink: logFile, path: logPath } = openLogSink(config.homeDir));
 	} catch (error) {
@@ -166,6 +157,8 @@ export async function runDaemon(
 		createLogger({
 			clock,
 			redact,
+			minLevel: parseLogLevel(env.JABBU_LOG_LEVEL),
+			context: ambientOpRef,
 			sink: (line) => {
 				try {
 					logFile(line);
@@ -184,6 +177,7 @@ export async function runDaemon(
 	const lastWords = createLogger({
 		clock,
 		redact,
+		context: ambientOpRef,
 		sink: (line) => {
 			try {
 				logFile(line);
@@ -203,29 +197,16 @@ export async function runDaemon(
 	process.on("exit", (code) => lastWords.info("daemon_exit", { code }));
 
 	const model = splitModel(config.model);
-	const agyModel = model.provider === undefined || model.provider === "agy" ? model.model : undefined;
-	const secretsDir = join(config.homeDir, "secrets");
 	const personaFiles = {
 		persona: join(config.homeDir, "workspace", "persona.md"),
 		soul: join(config.homeDir, "workspace", "soul.md"),
 		owner: join(config.homeDir, "workspace", "owner.md"),
-		secrets: { secretsDir, configFile: join(config.homeDir, "config.json") },
+		secrets: { secretsDir: join(config.homeDir, "secrets"), configFile: join(config.homeDir, "config.json") },
 	};
-	const onPersonaError = (error: unknown, path: string) =>
-		log.warn("persona_unreadable", { path, error: String(error) });
 	// Seed the known-secret value index before anything can answer: masking sits below the agent.
 	indexRuntimeSecrets(config, env, log);
 	const exited = Promise.withResolvers<number>();
-	const shutdown = (signal: string) => {
-		log.info("signal", { signal });
-		daemon.stop().then(
-			() => exited.resolve(0),
-			(error: unknown) => {
-				log.error("stop_failed", { ...errorFields(error) });
-				exited.resolve(1);
-			},
-		);
-	};
+	const shutdown = createShutdown({ stop: () => daemon.stop(), log, env, exited });
 	const hostLoad = testHostLoad(env); // test-only idle host, behind JABBU_TEST_HOOKS=1
 	const statfs = testStatfs(env); // test-only roomy disk, behind JABBU_TEST_HOOKS=1
 	const ompVersion = await checkOmpVersion(config, log);
@@ -256,12 +237,12 @@ export async function runDaemon(
 		...(agyPool === undefined ? {} : { agyPool, agyStatus: () => agyPool.status(clock.now()) }),
 		driverFactory: createBotDriverFactory({
 			getConfig: () => daemonOptions.config,
-			secretsDir,
+			secretsDir: join(config.homeDir, "secrets"),
 			personaFiles,
-			onPersonaError,
+			onPersonaError: (error: unknown, path: string) => log.warn("persona_unreadable", { path, error: String(error) }),
 			clock,
 			log,
-			agyModel,
+			agyModel: model.provider === undefined || model.provider === "agy" ? model.model : undefined,
 			ompModel: model,
 			agyPool,
 			cwdFor: (origin) => daemon.cwdFor(origin),
@@ -279,19 +260,21 @@ export async function runDaemon(
 	for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
 		process.removeAllListeners(signal);
 		process.on(signal, () => {
-			if (signal !== "SIGHUP") return shutdown(signal);
+			if (signal !== "SIGHUP") return shutdown.handle(signal);
 			log.info("signal", { signal });
-			daemon.reloadConfig("sighup");
+			reloadOnSighup(daemon, log);
 		});
 	}
 	// Before `start()`: a main thread stuck while booting is killed too.
 	const watchdog = startWatchdog({ stallMs: watchdogStallMs(env), logPath });
 	testStartStall(env);
 	try {
+		await testStartDelayMs(env);
+		await assertOmpRunnable(config, ompVersion);
 		await daemon.start();
 	} catch (error) {
-		watchdog.stop();
-		if (error instanceof NewerSchemaError) {
+		if (shutdown.stopping) log.info("daemon_start_interrupted", { ...errorFields(error) });
+		else if (error instanceof NewerSchemaError) {
 			// One line with both versions and the remedy: `apply` only sees IPC readiness, so journalctl is where this shows.
 			log.error("daemon_fatal", {
 				kind: "newer_schema",
@@ -302,10 +285,13 @@ export async function runDaemon(
 		} else {
 			log.error("daemon_start_failed", { ...errorFields(error) });
 		}
-		await daemon.stop().catch(() => undefined);
+		// The cleanup stop is bounded like the signal path's: a hung stop must not wedge the process with the
+		// lock held. The watchdog stays alive until the stop settles, so a stuck main thread is still killed.
+		await stopBounded(() => daemon.stop(), shutdownTimeoutMs(env, 60_000), log);
+		watchdog.stop();
 		log.stop();
 		lock.release();
-		return 1;
+		return shutdown.stopping ? 0 : 1;
 	}
 	const stopAlive = startServiceAlive({ log, clock, snapshot: () => daemon.aliveFields() });
 	testFatal(env);

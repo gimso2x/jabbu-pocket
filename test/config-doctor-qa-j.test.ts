@@ -156,6 +156,8 @@ describe("doctor (qa-j #11 #12 #13 #107)", () => {
 	test("#13 a control character in the stamp's bundle name is escaped on the doctor line", () => {
 		seedDb(home.dir);
 		mkdirSync(join(home.dir, "backups"), { recursive: true });
+		// The stamp's db file must exist for the check to reach the bundle branch (r31 F1).
+		writeFileSync(join(home.dir, "backups", "x"), "x");
 		writeFileSync(
 			join(home.dir, "backups", STAMP_FILE),
 			`ts=${new Date().toISOString()} file=x bundle=jabbu\u001b[2Jbundle.tar.gz\n`,

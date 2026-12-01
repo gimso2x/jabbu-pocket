@@ -1,11 +1,15 @@
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { treeSignaller } from "../core/terminate-tree";
+import { writeAtomic0600 } from "../ops/stamp";
 import { oversizedLineBytes, resolveAgyExecutable, watchChildExit } from "./agy-acp-client";
+import { prepareAgyLogDir } from "./agy-log-prune";
 import { appendTurnChunk, resetTurnText } from "./agy-notice";
 import * as Quota from "./agy-quota";
 import * as Switch from "./agy-switch";
 import { AgyToolKeepalive } from "./agy-tool-keepalive";
+import { noteDroppedSteers } from "./agy-trajectory";
 import type * as Omp from "./driver";
 import { OmpDriverError } from "./driver";
 import { buildChildEnv } from "./env";
@@ -35,7 +39,7 @@ type SharedOption = "agyExecutable" | "cwd" | "sessionDir" | "env" | "baseEnv" |
 type ChildIo = { proc: Bun.Subprocess<"pipe", "pipe", "pipe">; init: PromiseWithResolvers<string> };
 type Child = ChildIo & { gone: Promise<void>; stderr: string; ended: boolean; ready: boolean };
 const str = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
-const num = (value: unknown): number => (typeof value === "number" ? value : 0);
+const num = (value: unknown): number | undefined => (typeof value === "number" ? value : undefined);
 const subscribe = <T>(set: Set<(value: T) => void>, listener: (value: T) => void) => {
 	set.add(listener);
 	return () => set.delete(listener);
@@ -131,15 +135,14 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		return { sessionId: this.#conversationId ?? "", idle, settled: idle, ...counts, model: this.#model() };
 	}
 	async entriesSince(since?: string): Promise<Omp.OmpEntries> {
-		const leafId = this.#entries.at(-1)?.id ?? null;
-		if (since === undefined) return { entries: [...this.#entries], leafId };
+		if (since === undefined) return { entries: [...this.#entries], leafId: this.#entries.at(-1)?.id ?? null };
 		const index = this.#entries.findIndex((entry) => entry.id === since);
 		if (index === -1) throw new OmpDriverError("unknown_since", `no such entry: ${since}`);
-		return { entries: this.#entries.slice(index + 1), leafId };
+		return { entries: this.#entries.slice(index + 1), leafId: this.#entries.at(-1)?.id ?? null };
 	}
 	async stop(): Promise<void> {
 		this.#started = false;
-		this.#dropTurn();
+		this.#dropTurn("agy.print.stop_steers_dropped");
 		this.#retire();
 		await this.#retiring;
 	}
@@ -156,10 +159,15 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		const turn = this.#turn; // a running turn cannot outlive its child: abort() ends it `aborted`
 		if (turn !== undefined) await this.abort();
 		else this.#retire();
+		// The conversation changes: the old transcript belongs to no live conversation (entries of the
+		// CURRENT conversation only, like the ACP driver's #launch clear). Same-conversation restarts
+		// keep theirs: they go through #spawn, not here.
+		this.#entries = [];
 		return { cancelled: turn !== undefined };
 	}
-	#dropTurn(): void {
+	#dropTurn(event?: string): void {
 		if (this.#turn !== undefined) Object.assign(this.#turn, { finished: true }).settled.resolve();
+		if (event !== undefined) noteDroppedSteers(this.#options, event, this.#turn, this.#queued);
 		this.#turn = undefined;
 		this.#queued = [];
 	}
@@ -172,6 +180,8 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		if (wanted !== undefined && opened !== wanted) {
 			this.#options.log?.warn("agy.print.conversation_lost", { origin: this.#options.originKey, wanted, opened });
 			Quota.clearAgyPointer(this.#pointerPath);
+			// agy opened a new conversation in place of the wanted one: the wanted transcript is gone.
+			this.#entries = [];
 			this.#retire();
 			while (this.#retiring !== undefined) await this.#retiring;
 			opened = await this.#spawn(undefined);
@@ -186,8 +196,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		this.#tools.clear(); // tool-call ids restart at step 0 in a new child; stale states would suppress its first calls
 		const { log, originKey, ...options } = this.#options;
 		const env = this.#env();
-		const logDir = options.logDir ?? join(env.HOME ?? homedir(), ".gemini", "antigravity-cli", "log");
-		mkdirSync(logDir, { recursive: true });
+		const logDir = prepareAgyLogDir(options.logDir, env.HOME ?? homedir(), log, originKey);
 		const logFile = join(logDir, `cli-task-${options.logName}-${Date.now()}-${process.pid}-${++this.#spawns}.log`);
 		const args = [...STREAM_ARGS, "--settings", options.settings, "--disable-slash-commands", "--log-file", logFile];
 		for (const dir of options.addDirs ?? []) args.push("--add-dir", dir);
@@ -218,7 +227,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 			clearTimeout(timer);
 		}
 	}
-	/** Ends the live child on purpose: SIGTERM to its process group, SIGKILL after a grace. */
+	/** Ends the live child on purpose: SIGTERM to its whole process tree, SIGKILL after a grace. */
 	#retire(): void {
 		this.#toolKeepalive.clear();
 		const child = this.#child;
@@ -226,8 +235,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		this.#child = undefined;
 		this.#conversationId = undefined;
 		child.ended = true;
-		const signal = (name: NodeJS.Signals) =>
-			Promise.try(() => process.kill(-child.proc.pid, name)).catch(() => child.proc.kill(name));
+		const signal = treeSignaller(child.proc.pid);
 		signal("SIGTERM");
 		const killer = setTimeout(() => signal("SIGKILL"), KILL_GRACE_MS);
 		const retired: Promise<void> = child.gone.finally(() => {
@@ -242,7 +250,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		if (child.ended || this.#child !== child) return;
 		this.#child = undefined;
 		this.#toolKeepalive.clear();
-		this.#dropTurn();
+		this.#dropTurn("agy.print.child_died_steers_dropped");
 		if (!this.#started || !child.ready) return;
 		for (const listener of this.#exits) listener({ code, expected: false, stderr: child.stderr });
 	}
@@ -292,7 +300,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		if (isRecord(step.usage)) {
 			const [input, cacheRead] = [num(step.usage.input_tokens), num(step.usage.cache_read_tokens)];
 			Switch.addAgyUsage(turn.usage, { input, cacheRead, output: num(step.usage.output_tokens) });
-			turn.usage.contextTokens = input + cacheRead;
+			if (input !== undefined || cacheRead !== undefined) turn.usage.contextTokens = (input ?? 0) + (cacheRead ?? 0);
 		}
 		const delta = str(step.text_delta);
 		if (delta === undefined || delta === "") return;
@@ -307,7 +315,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		const info = isRecord(step.tool_info) ? step.tool_info : {};
 		Switch.applyAgyToolUpdate({
 			update: {
-				toolCallId: `${str(step.conversation_id) ?? ""}#${num(step.step_index)}`,
+				toolCallId: `${str(step.conversation_id) ?? ""}#${num(step.step_index) ?? 0}`,
 				name: str(step.tool_name) ?? str(info.name) ?? "tool",
 				rawInput: info.parameters ?? {},
 				status: str(step.state) === "DONE" ? "completed" : str(step.state) === "ERROR" ? "failed" : "in_progress",
@@ -329,19 +337,12 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		const error = str(result.error) ?? `agy turn failed (${str(result.status) ?? "?"})`;
 		const text = str(result.response) || turn.text;
 		const quota = Quota.resultQuotaDetail(succeeded, error, text);
-		if (quota !== undefined) {
-			this.#rateLimited(child, turn, quota);
-			return;
-		}
+		if (quota !== undefined) return void this.#rateLimited(child, turn, quota);
 		const { model } = this.#options;
 		const entry = { entries: this.#entries, nextSeq: () => ++this.#seq, provider: "agy", model, usage: undefined };
 		Switch.pushAgyAssistantEntry({ ...entry, text, succeeded });
-		const queued = this.#queued.join("\n\n");
-		if (succeeded && queued !== "") {
-			this.#queued = [];
-			this.#send(child, turn, queued);
-			return;
-		}
+		const queued = this.#queued.splice(0).join("\n\n");
+		if (succeeded && queued !== "") return void this.#send(child, turn, queued);
 		const final = { opRef: turn.opRef, text, ...(succeeded ? {} : { error }) };
 		this.#finish(turn, { ...final, status: succeeded ? "completed" : "error" });
 	}
@@ -354,13 +355,13 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 	}
 	/** One stream-json input line; a new conversation's first one carries the worker floors. */
 	#send(child: Child, turn: Switch.PendingTurn, text: string): void {
-		this.#entries.push({ id: `agp-${++this.#seq}`, type: "message", message: { role: "user", content: text } });
-		resetTurnText(turn);
 		const content = this.#fresh ? `${this.#options.workerFloors}\n\n${text}` : text;
-		this.#fresh = false;
 		try {
 			child.proc.stdin.write(`${JSON.stringify({ event: "user", message: { role: "user", content } })}\n`);
 			child.proc.stdin.flush();
+			this.#fresh = false;
+			this.#entries.push({ id: `agp-${++this.#seq}`, type: "message", message: { role: "user", content: text } });
+			resetTurnText(turn);
 		} catch (cause) {
 			this.#retire();
 			const error = `agy stdin closed: ${String(cause)}`; // Delivered after prompt() resolves: the mailbox creates its turn only then.
@@ -382,8 +383,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 	#keepAnswer(text: string): void {
 		const path = join(resolve(this.#options.sessionDir), AGY_LAST_ANSWER_FILE);
 		try {
-			writeFileSync(`${path}.tmp`, text);
-			renameSync(`${path}.tmp`, path);
+			writeAtomic0600(path, text);
 		} catch (error) {
 			this.#options.log?.warn("agy.print.answer_failed", { origin: this.#options.originKey, error: String(error) });
 		}

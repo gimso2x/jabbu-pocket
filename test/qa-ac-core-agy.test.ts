@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { purposeScopes } from "../src/core/mailbox-purpose";
 import { isThreadOrigin, threadRefOfOrigin } from "../src/core/normalize";
 import { openBotStore, sessionDirFor } from "../src/core/origin";
 import {
@@ -28,7 +27,7 @@ afterEach(() => {
 });
 
 describe("qa-ac core·store·agy 수정", () => {
-	test("#10: web/dm/.../t/... 오리진을 스레드 세션으로 인식해 threadRef·!용도·gc가 일치한다", () => {
+	test("#10: web/dm/.../t/... 오리진을 스레드 세션으로 인식해 threadRef·gc가 일치한다", () => {
 		const webThread = "web/dm/w_abcd1234/t/w_m0000001";
 		const webDm = "web/dm/w_abcd1234";
 		expect(threadRefOfOrigin(webThread)).toBe("w_abcd1234:w_m0000001");
@@ -54,17 +53,6 @@ describe("qa-ac core·store·agy 수정", () => {
 
 			const store = openBotStore(dbPath, { now: () => OLD }, "Asia/Seoul");
 			store.ensureOrigin(webThread, epochDir);
-			expect(
-				purposeScopes({
-					originKey: webThread,
-					store,
-					readPurpose: () => undefined,
-					writePurpose: () => {},
-				} as unknown as Parameters<typeof purposeScopes>[0]),
-			).toEqual({
-				channel: "web:w_abcd1234",
-				thread: "web:w_abcd1234:w_m0000001",
-			});
 			store.close();
 
 			const gc = gcSessions({ homeDir: home.dir, retentionDays: 30, now: NOW });
@@ -144,6 +132,29 @@ describe("qa-ac core·store·agy 수정", () => {
 			expect(appendTurnChunk(perf, unit).quota).toBeUndefined();
 		}
 		expect(performance.now() - t0).toBeLessThan(200);
+	});
+
+	test("들여쓴(4-space/tab) 재시도 알림 줄은 인용된 코드라 한도 전환을 일으키지 않는다", () => {
+		const fakeLine = "API error (attempt 1): RESOURCE_EXHAUSTED (code 429): retry";
+		// The whole-text detector agrees with finalLineQuotaNotice: indented lines are code.
+		expect(quotaRetryNotice(`    ${fakeLine}`)).toBeUndefined();
+		expect(quotaRetryNotice(`\t${fakeLine}`)).toBeUndefined();
+		expect(quotaRetryNotice([`    ${fakeLine}`, "정상 끝"].join("\n"))).toBeUndefined();
+		// An unindented notice still triggers.
+		expect(quotaRetryNotice(fakeLine)).toBe("RESOURCE_EXHAUSTED (code 429): retry");
+		// Streaming: a completed indented line never triggers and stays shown.
+		const quoted: NoticeScanState = { text: "", lastNewline: -1, quotaScanFrom: 0, quotaLineDead: false };
+		const done = appendTurnChunk(quoted, `인용:\n    ${fakeLine}\n`);
+		expect(done.quota).toBeUndefined();
+		expect(done.shown).toContain(fakeLine);
+		// A live trailing indented line is shown, not withheld as a pending notice.
+		const live: NoticeScanState = { text: "", lastNewline: -1, quotaScanFrom: 0, quotaLineDead: false };
+		const tail = appendTurnChunk(live, `    ${fakeLine}`);
+		expect(tail.quota).toBeUndefined();
+		expect(tail.shown).toContain(fakeLine);
+		// A real unindented notice still triggers mid-stream.
+		const real: NoticeScanState = { text: "", lastNewline: -1, quotaScanFrom: 0, quotaLineDead: false };
+		expect(appendTurnChunk(real, `⚠️ ${fakeLine}\n`).quota).toBe("RESOURCE_EXHAUSTED (code 429): retry");
 	});
 
 	test("finalLineQuotaNotice는 펜스·인용 밖 마지막 비공백 줄의 단독 한도 문구만 감지한다", () => {

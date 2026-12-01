@@ -1,30 +1,40 @@
-import { chmodSync, rmSync } from "node:fs";
+import { chmodSync, lstatSync, rmSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
-import { IPC_MAX_LINE_BYTES, type Outgoing, overCap, pump } from "./ipc-pump";
+import {
+	armIdleTimer,
+	clearIdleTimer,
+	endWhenIdle,
+	handleServerData,
+	IPC_IDLE_TIMEOUT_MS,
+	IPC_MAX_LINE_BYTES,
+	type IpcServerOptions,
+	type Outgoing,
+	openConnection,
+	pump,
+	type ServerConnection,
+	stopIpcServer,
+} from "./ipc-pump";
 
 /** The largest delay `setTimeout` keeps; a longer one is cut to 1 ms with a warning. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
-interface ServerConnection {
-	/** Decodes across chunk boundaries, so a multibyte character split between two chunks stays whole. */
-	decoder: StringDecoder;
-	buffer: string;
-	/** Bytes of the request line so far, and whether it went over the cap. */
-	bytes: number;
-	dropped: boolean;
-	out: Outgoing;
-}
-
 export { IPC_MAX_LINE_BYTES };
 
-/** One JSON request line in, one JSON response line out, then the connection closes. */
+/** JSON request lines in, one JSON response line out per request, then the connection closes once the lines received are answered. */
 export type IpcHandler = (request: unknown) => Promise<unknown>;
 
 export interface IpcServer {
-	stop(): void;
+	stop(): Promise<void>;
 }
 
-export function startIpcServer(path: string, handler: IpcHandler): IpcServer {
+export function startIpcServer(path: string, handler: IpcHandler, options: IpcServerOptions = {}): IpcServer {
+	const connections = new Set<Bun.Socket<ServerConnection>>();
+	let stopPromise: Promise<void> | undefined;
+	// A non-file at the socket path is never ours to remove (like the lock's notFile refusal); a symlink is unlinked as before,
+	// and so is a socket: a previous daemon's live socket (a restart in the same home) is stale once the lock is held.
+	const st = lstatSync(path, { throwIfNoEntry: false });
+	if (st !== undefined && !st.isFile() && !st.isSymbolicLink() && !st.isSocket())
+		throw new Error(`ipc socket path ${path} is not a regular file (remove or move it by hand)`);
 	rmSync(path, { force: true }); // the single-instance lock is held, so a leftover socket file is stale
 	// Created under umask 0177 so the socket is never visible with wider permissions, then pinned to 0600.
 	const previousUmask = process.umask(0o177);
@@ -34,38 +44,21 @@ export function startIpcServer(path: string, handler: IpcHandler): IpcServer {
 			unix: path,
 			socket: {
 				open(socket) {
-					socket.data = {
-						decoder: new StringDecoder("utf8"),
-						buffer: "",
-						bytes: 0,
-						dropped: false,
-						out: { rest: Buffer.alloc(0), endWhenDone: true },
-					};
+					openConnection(socket, options);
+					connections.add(socket);
+				},
+				close(socket) {
+					clearIdleTimer(socket);
+					connections.delete(socket);
 				},
 				drain(socket) {
 					pump(socket, socket.data.out);
+					// A reply still draining is a client still reading: the idle clock restarts with it.
+					armIdleTimer(socket, options.idleTimeoutMs ?? IPC_IDLE_TIMEOUT_MS);
+					endWhenIdle(socket);
 				},
 				data(socket, chunk) {
-					if (overCap(socket.data, chunk, IPC_MAX_LINE_BYTES)) {
-						socket.data.buffer = "";
-						socket.end();
-						return;
-					}
-					socket.data.buffer += socket.data.decoder.write(chunk);
-					const newline = socket.data.buffer.indexOf("\n");
-					if (newline === -1) return;
-					const line = socket.data.buffer.slice(0, newline);
-					socket.data.buffer = "";
-					void (async () => {
-						let response: unknown;
-						try {
-							response = await handler(JSON.parse(line));
-						} catch (error) {
-							response = { ok: false, error: error instanceof Error ? error.message : String(error) };
-						}
-						socket.data.out.rest = Buffer.from(`${JSON.stringify(response)}\n`);
-						pump(socket, socket.data.out);
-					})();
+					handleServerData(socket, chunk, handler, options);
 				},
 			},
 		});
@@ -74,16 +67,15 @@ export function startIpcServer(path: string, handler: IpcHandler): IpcServer {
 	}
 	chmodSync(path, 0o600);
 	return {
-		stop() {
-			server.stop(true);
-			rmSync(path, { force: true });
-		},
+		// A second stop() awaits the first one's drain instead of closing under it.
+		stop: () => (stopPromise ??= stopIpcServer(server, path, connections)),
 	};
 }
 
 /** The daemon took the request but gave no answer (timeout, or it closed first): it may still be acting on it. */
 export class IpcNoResponse extends Error {}
-
+/** The daemon answered, but the reply was not usable JSON (truncated or garbled): the request may have been applied. */
+export class IpcBadReply extends IpcNoResponse {}
 /** Nothing listened on the socket: the request never went out, so sending it again cannot repeat it. */
 export class IpcNotListening extends Error {}
 
@@ -114,13 +106,14 @@ export async function callDaemonWhenUp(
 
 /**
  * Sends one request to the daemon socket and resolves with its response; rejects when nothing is listening, and with
- * `IpcNoResponse` when the request went out but no answer came.
+ * `IpcNoResponse` when the request went out but no answer came (bad JSON is `IpcBadReply`; over `IPC_MAX_LINE_BYTES` likewise).
  */
 export async function callDaemon(path: string, request: unknown, timeoutMs = 120_000): Promise<unknown> {
 	const { promise, resolve, reject } = Promise.withResolvers<unknown>();
 	const decoder = new StringDecoder("utf8");
-	const out: Outgoing = { rest: Buffer.from(`${JSON.stringify(request)}\n`), endWhenDone: false };
+	const out: Outgoing = { rest: Buffer.from(`${JSON.stringify(request)}\n`) };
 	let buffer = "";
+	let bytes = 0;
 	let settled = false;
 	const timer = setTimeout(
 		() => finish(new IpcNoResponse(`ipc timeout after ${timeoutMs}ms`)),
@@ -136,27 +129,31 @@ export async function callDaemon(path: string, request: unknown, timeoutMs = 120
 	const socket = await Bun.connect({
 		unix: path,
 		socket: {
-			open(s) {
-				pump(s, out);
-			},
-			drain(s) {
-				pump(s, out);
-			},
+			open: (s) => pump(s, out),
+			drain: (s) => pump(s, out),
 			data(_s, chunk) {
+				const at = chunk.indexOf(0x0a);
+				bytes += at === -1 ? chunk.byteLength : at;
+				if (bytes > IPC_MAX_LINE_BYTES)
+					return finish(new IpcNoResponse(`ipc response over ${IPC_MAX_LINE_BYTES} bytes`));
 				buffer += decoder.write(chunk);
 				const newline = buffer.indexOf("\n");
 				if (newline === -1) return;
 				try {
 					finish(undefined, JSON.parse(buffer.slice(0, newline)));
 				} catch (error) {
-					finish(error instanceof Error ? error : new Error(String(error)));
+					// A reply line arrived, so the daemon ran the request: a parse failure is a lost answer, not "nothing listening".
+					finish(
+						new IpcBadReply(`ipc reply is not valid JSON: ${error instanceof Error ? error.message : String(error)}`),
+					);
 				}
 			},
 			close() {
 				finish(new IpcNoResponse("ipc connection closed without a response"));
 			},
 			error(_s, error) {
-				finish(error);
+				// Post-connect (`Bun.connect` already made a pre-connect failure `IpcNotListening`): the answer was lost after the request went out.
+				finish(new IpcNoResponse(`ipc connection error: ${error instanceof Error ? error.message : String(error)}`));
 			},
 		},
 	}).catch((error: unknown) => {

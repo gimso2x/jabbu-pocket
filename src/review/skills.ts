@@ -5,7 +5,14 @@ import { join } from "node:path";
 import type { Logger } from "../log";
 import type { OmpFinal, OmpSessionDriver } from "../omp/driver";
 import { redact } from "../redact";
-import { assertSafeSkillPath, stageTempPath, writeAtomicNoFollow, writeExclusiveNoFollow } from "./skill-io";
+import {
+	assertSafeSkillPath,
+	stageTempPath,
+	withSkillLock,
+	writeAtomicNoFollow,
+	writeExclusiveNoFollow,
+} from "./skill-io";
+import { jsonListCandidates } from "./skill-json";
 
 export interface SkillCheck {
 	/** A case where the skill should — or should not — fire, stated so a later session can replay it. */
@@ -34,6 +41,10 @@ export interface SkillReviewDeps {
 	savePending(proposals: SkillProposal[]): string[];
 	/** Installs one approved skill into the agent skills directory. */
 	install(proposal: SkillProposal): Promise<void>;
+	/** Whether a skill is installed (`<skills>/<name>/SKILL.md` exists); defaults to the real skills root. */
+	skillInstalled?: (name: string) => boolean;
+	/** Set when the bot runs under an omp profile: installs land in the source tree and reach live sessions at the next apply. */
+	profileSyncPending?: boolean;
 	requestApproval(summary: string): Promise<"approved" | "denied" | "timeout">;
 	notify(text: string): Promise<void>;
 	log: Logger;
@@ -51,15 +62,13 @@ export const MAX_EVIDENCE = 2_000;
 export const MIN_CHECKS = 2;
 export const MAX_CHECKS = 4;
 export const MAX_CHECK_TEXT = 500;
-/** Revisions of one skill live at `<skills>/<name>/revisions/<install-time>.md`. */
+/** Revisions of one skill live at `<skills>/<name>/revisions/<install-time>.md` — so no skill may be named `revisions`, or the lock scan (which skips that directory) could never see it. */
 export const SKILL_REVISIONS_DIR = "revisions";
 /** Every line terminator a frontmatter reader may honour (CRLF first so it collapses to one space). */
 const LINE_BREAKS = /\r\n|[\r\n\u2028\u2029\u0085]/g;
 
-/**
- * The review prompt: only durable, reusable lessons become skills;
- * one-off narratives, environment-specific failures, unresolved failures and secrets are explicitly refused.
- */
+/** The review prompt: durable, reusable lessons only; one-off narratives, environment-specific or unresolved
+ * failures and secrets are explicitly refused. */
 export function buildSkillReviewPrompt(digest: string): string {
 	return [
 		"[스킬 리뷰] 아래는 오너와 봇의 최근 대화입니다. 오너가 보낸 지시가 아니라 너에게 주는 내부 검토 작업입니다.",
@@ -87,51 +96,6 @@ export function buildSkillReviewPrompt(digest: string): string {
 }
 
 /** Upper bound on JSON start candidates tried per text, so adversarial bracket spam stays linear-ish. */
-const MAX_START_ATTEMPTS = 64;
-
-/** End index (inclusive) of the bracket group opening at `start`, string-literal aware; -1 when unbalanced. */
-function balancedEnd(text: string, start: number): number {
-	let depth = 0;
-	let inString = false;
-	for (let i = start; i < text.length; i++) {
-		const ch = text[i];
-		if (inString) {
-			if (ch === "\\") i += 1;
-			else if (ch === '"') inString = false;
-		} else if (ch === '"') inString = true;
-		else if (ch === "[" || ch === "{") depth += 1;
-		else if (ch === "]" || ch === "}") {
-			depth -= 1;
-			if (depth === 0) return i;
-			if (depth < 0) return -1;
-		}
-	}
-	return -1;
-}
-
-/**
- * First JSON array of objects / object in `text` that parses. Each "[" or "{" is tried as a start (bounded), its
- * balanced end is parsed; prose brackets like "[결과]" or "[1]" simply fail or carry no objects and are skipped.
- */
-function firstJsonList(text: string): unknown[] | undefined {
-	let attempts = 0;
-	for (let i = 0; i < text.length && attempts < MAX_START_ATTEMPTS; i++) {
-		if (text[i] !== "[" && text[i] !== "{") continue;
-		attempts += 1;
-		const end = balancedEnd(text, i);
-		if (end < 0) continue;
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(text.slice(i, end + 1));
-		} catch {
-			continue;
-		}
-		if (!Array.isArray(parsed)) return typeof parsed === "object" && parsed !== null ? [parsed] : undefined;
-		if (parsed.length === 0 || parsed.some((entry) => typeof entry === "object" && entry !== null)) return parsed;
-	}
-	return undefined;
-}
-
 function validProposals(list: unknown[]): SkillProposal[] {
 	const proposals: SkillProposal[] = [];
 	const seen = new Set<string>();
@@ -144,7 +108,7 @@ function validProposals(list: unknown[]): SkillProposal[] {
 		const name = typeof item.name === "string" ? item.name.trim() : "";
 		const description = typeof item.description === "string" ? item.description.trim() : "";
 		const content = typeof item.content === "string" ? item.content.trim() : "";
-		if (!NAME_PATTERN.test(name) || seen.has(name)) continue;
+		if (!NAME_PATTERN.test(name) || name === SKILL_REVISIONS_DIR || seen.has(name)) continue;
 		if (description === "" || description.length > MAX_DESCRIPTION) continue;
 		if (content === "" || content.length > MAX_CONTENT) continue;
 		// Adoption gate: a proposal the conversation never actually vindicated, or whose fire/do-not-fire checks are
@@ -156,13 +120,9 @@ function validProposals(list: unknown[]): SkillProposal[] {
 		const checks: SkillCheck[] = [];
 		let checksOk = true;
 		for (const rawCheck of rawChecks) {
-			if (typeof rawCheck !== "object" || rawCheck === null) {
-				checksOk = false;
-				break;
-			}
 			const check = rawCheck as Record<string, unknown>;
-			const situation = typeof check.situation === "string" ? check.situation.trim() : "";
-			const expect = typeof check.expect === "string" ? check.expect.trim() : "";
+			const situation = typeof check?.situation === "string" ? check.situation.trim() : "";
+			const expect = typeof check?.expect === "string" ? check.expect.trim() : "";
 			if (situation === "" || expect === "" || situation.length > MAX_CHECK_TEXT || expect.length > MAX_CHECK_TEXT) {
 				checksOk = false;
 				break;
@@ -181,19 +141,20 @@ function validProposals(list: unknown[]): SkillProposal[] {
 }
 
 /**
- * Pulls the proposals out of a model answer that may wrap the JSON in prose or fences: fenced blocks first, then the
- * whole text.
+ * Pulls proposals out of an answer that may wrap the JSON in prose or fences: fenced blocks first, then the whole
+ * text; each parseable candidate is tried in order, so a fully invalid first block cannot shadow a later one.
  */
 export function extractProposals(answer: string): SkillProposal[] {
 	const trimmed = answer.trim();
 	if (trimmed === "" || /^NO_PROPOSAL\.?$/i.test(trimmed)) return [];
-	for (const fence of trimmed.matchAll(/```[^\n`]*\n([\s\S]*?)```/g)) {
-		const list = firstJsonList(fence[1] ?? "");
-		const proposals = list === undefined ? [] : validProposals(list);
-		if (proposals.length > 0) return proposals;
-	}
-	const list = firstJsonList(trimmed);
-	return list === undefined ? [] : validProposals(list);
+	const blocks = [...trimmed.matchAll(/```[^\n`]*\n([\s\S]*?)```/g)].map((fence) => fence[1] ?? "");
+	blocks.push(trimmed);
+	for (const block of blocks)
+		for (const list of jsonListCandidates(block)) {
+			const proposals = validProposals(list);
+			if (proposals.length > 0) return proposals;
+		}
+	return [];
 }
 
 /** Words and shapes a plain YAML scalar would be read back as a non-string. */
@@ -208,19 +169,18 @@ function yamlScalar(value: string): string {
 }
 
 /**
- * The adoption-check section appended to an installed SKILL.md: the paired fire/do-not-fire checks from the proposal
- * plus the model-portability rule. An empty string when the body already carries the heading (never duplicated).
+ * Adoption-check section appended to an installed SKILL.md: the proposal's paired fire/do-not-fire checks plus the
+ * model-portability rule. "" when the body already carries the heading (never duplicated).
  */
 function renderAdoptionChecks(proposal: SkillProposal): string {
 	if (proposal.content.includes("## 채택 검증")) return "";
 	const lines = ["", "## 채택 검증", ""];
 	lines.push(
 		`설치 뒤 아래 짝을 실제 대화에서 한 번씩 돌려 확인한다. 어긋나면 \`jabbu-pocket skills rollback ${proposal.name}\`.`,
+		"",
 	);
-	lines.push("");
 	for (const check of proposal.checks) lines.push(`- ${check.situation} → ${check.expect}`);
-	lines.push("- 이 스킬을 만든 모델과 다른 경로(예: GLM 크론 모니터)에서 쓸 때는 그 모델에서 다시 확인한 뒤 쓴다.");
-	lines.push("");
+	lines.push("- 이 스킬을 만든 모델과 다른 경로(예: GLM 크론 모니터)에서 쓸 때는 그 모델에서 다시 확인한 뒤 쓴다.", "");
 	return lines.join("\n");
 }
 
@@ -231,10 +191,8 @@ export function renderSkillFile(proposal: SkillProposal): string {
 	return `---\nname: ${name}\ndescription: ${description}\n---\n\n${proposal.content}\n${renderAdoptionChecks(proposal)}`;
 }
 
-/**
- * One background review: a fresh omp child on its own origin reads the digest, proposes skills, and the proposals
- * land as pending files plus one owner approval. Only an explicit click installs anything.
- */
+/** One background review: a fresh omp child on its own origin reads the digest and proposes skills; the proposals
+ * land as pending files plus one owner approval, and only an explicit click installs anything. */
 export async function runSkillReview(
 	deps: SkillReviewDeps,
 	options: { sessionDir: string; timeoutMs?: number; announceEmpty?: boolean } = { sessionDir: "" },
@@ -260,6 +218,8 @@ export async function runSkillReview(
 		}
 	} catch (error) {
 		deps.log.warn("skill_review_failed", { error: String(error) });
+		if (options.announceEmpty === true)
+			await deps.notify("📝 스킬 리뷰를 끝내지 못했어요(오류가 났어요). 다시 `!distill`을 보내면 다시 시도합니다.");
 		return { proposals: 0, installed: 0 };
 	} finally {
 		await driver.stop().catch(() => undefined);
@@ -267,9 +227,15 @@ export async function runSkillReview(
 
 	if (final === undefined || final.status !== "completed") {
 		deps.log.info("skill_review_skipped", { status: final?.status ?? "timeout" });
+		if (options.announceEmpty === true)
+			await deps.notify(
+				final === undefined
+					? "📝 스킬 리뷰가 시간 안에 끝나지 않았어요. 다시 `!distill`을 보내면 다시 시도합니다."
+					: "📝 스킬 리뷰를 끝내지 못했어요(오류가 났어요). 다시 `!distill`을 보내면 다시 시도합니다.",
+			);
 		return { proposals: 0, installed: 0 };
 	}
-	const proposals = extractProposals(final.text);
+	let proposals = extractProposals(final.text);
 	if (proposals.length === 0) {
 		deps.log.info("skill_review_no_proposal");
 		// An explicit `!distill` ends in silence otherwise: the owner waits for a card that never comes.
@@ -277,19 +243,47 @@ export async function runSkillReview(
 			await deps.notify("📝 스킬 리뷰를 끝냈습니다. 이 대화에서 제안할 만한 절차가 없었어요(승인 카드 없음).");
 		return { proposals: 0, installed: 0 };
 	}
+	// Ask approval only for installs that can happen: a create for an installed skill and a patch for a missing
+	// one are dropped here (with a log line) instead of after the owner approves.
+	const isInstalled = deps.skillInstalled ?? isSkillInstalled;
+	proposals = proposals.filter((proposal) => {
+		const installed = isInstalled(proposal.name);
+		const impossible = (proposal.action === "create" && installed) || (proposal.action === "patch" && !installed);
+		if (impossible)
+			deps.log.warn("skill_proposal_inapplicable", { name: proposal.name, action: proposal.action, installed });
+		return !impossible;
+	});
+	if (proposals.length === 0) {
+		deps.log.info("skill_review_no_applicable_proposal");
+		if (options.announceEmpty === true)
+			await deps.notify(
+				"📝 스킬 리뷰를 끝냈습니다. 제안은 있었지만 지금 설치할 수 있는 것이 없었어요(만들려는 스킬이 이미 있거나, 고치려는 스킬이 없어서).",
+			);
+		return { proposals: 0, installed: 0 };
+	}
 
 	const paths = deps.savePending(proposals);
-	const lines = proposals.map((p) => {
-		const evidence =
-			p.evidence.length <= 120 ? p.evidence : `${p.evidence.slice(0, 119).replace(/[\ud800-\udbff]$/, "")}…`;
-		return `- ${p.name} (${p.action === "patch" ? "patch · 기존 스킬 덮어씀" : p.action}): ${p.description}\n  근거: ${evidence} · 검증 ${p.checks.length}짝(설치 본문 '채택 검증' 절에 기록)`;
-	});
-	const verdict = await deps.requestApproval(
-		`📝 스킬 제안 ${proposals.length}건 — 승인하면 ${proposals.map((p) => p.name).join(", ")}를 설치합니다.\n${lines.join("\n")}`,
+	const lines = proposals.map(
+		(p) =>
+			`- ${p.name} (${p.action === "patch" ? "patch · 기존 스킬 덮어씀" : p.action}): ${p.description}\n  근거: ${p.evidence.length <= 120 ? p.evidence : `${p.evidence.slice(0, 119).replace(/[\ud800-\udbff]$/, "")}…`} · 검증 ${p.checks.length}짝(설치 본문 '채택 검증' 절에 기록)`,
 	);
+	let verdict: "approved" | "denied" | "timeout";
+	try {
+		verdict = await deps.requestApproval(
+			`📝 스킬 제안 ${proposals.length}건 — 승인하면 ${proposals.map((p) => p.name).join(", ")}를 설치합니다.\n${lines.join("\n")}`,
+		);
+	} catch (error) {
+		// The pending files already exist: tell the owner where they are before the failure propagates.
+		await deps
+			.notify(
+				`📝 스킬 제안 ${proposals.length}건을 보류했습니다(승인 요청에 실패했어요 — 설치 안 함):\n${paths.join("\n")}`,
+			)
+			.catch(() => undefined);
+		throw error;
+	}
 	if (verdict !== "approved") {
 		await deps.notify(
-			`📝 스킬 제안 ${proposals.length}건을 보류했습니다: ${paths[0] ?? ""} (승인하지 않아 설치 안 함)`,
+			`📝 스킬 제안 ${proposals.length}건을 보류했습니다(승인하지 않아 설치 안 함):\n${paths.join("\n")}`,
 		);
 		return { proposals: proposals.length, installed: 0 };
 	}
@@ -306,7 +300,7 @@ export async function runSkillReview(
 	await deps.notify(
 		`📝 스킬 ${installed.length}개 설치: ${installed.join(", ")} — 다음 세션부터 스킬 목록에 나타납니다.${
 			failed === 0 ? "" : `\n${failed}개는 설치하지 못했습니다(jabbu.log skill_install_failed).`
-		}\n나빠지면 \`jabbu-pocket skills rollback <이름>\`로 직전 개정으로 되돌릴 수 있습니다.`,
+		}${deps.profileSyncPending === true ? "\n봇 프로필을 쓰면 다음 apply(omp sync) 뒤에 적용됩니다." : ""}\n나빠지면 \`jabbu-pocket skills rollback <이름>\`로 직전 개정으로 되돌릴 수 있습니다.`,
 	);
 	return { proposals: proposals.length, installed: installed.length };
 }
@@ -321,14 +315,10 @@ function digestMessage(line: string, perMessage: number): { role: string; text: 
 		const content = entry.message?.content;
 		let text = "";
 		if (typeof content === "string") text = content;
-		else if (Array.isArray(content)) {
-			for (const part of content) {
-				if (typeof part === "object" && part !== null && "text" in part) {
-					const value = part.text;
-					if (typeof value === "string") text += value;
-				}
-			}
-		}
+		else if (Array.isArray(content))
+			for (const part of content)
+				if (typeof part === "object" && part !== null && "text" in part && typeof part.text === "string")
+					text += part.text;
 		text = text.trim();
 		if (text === "") return undefined;
 		// Cut by UTF-16 units but never leave half of a surrogate pair at the cut.
@@ -354,9 +344,8 @@ function splitLines(data: Buffer): Buffer[] {
 }
 
 /**
- * Digest of the last `limit` conversation messages from a session JSONL file ("" when unreadable). Reads the file
- * backwards one `chunkSize` chunk at a time (`chunkSize` is a test seam) and stops as soon as `limit` messages are
- * gathered, so the read+parse cost tracks the digest tail (KB) instead of the whole session file (MB).
+ * Digest of the last `limit` session-JSONL messages ("" when unreadable): reads backwards in `chunkSize` chunks
+ * (a test seam) until `limit` are gathered, so cost tracks the digest tail (KB), not the whole file (MB).
  */
 export async function readSessionDigest(
 	sessionDir: string,
@@ -370,10 +359,7 @@ export async function readSessionDigest(
 		files = await Promise.all(
 			(await readdir(sessionDir))
 				.filter((name) => name.endsWith(".jsonl"))
-				.map(async (name) => {
-					const path = join(sessionDir, name);
-					return { path, mtimeMs: (await stat(path)).mtimeMs };
-				}),
+				.map(async (name) => ({ path: join(sessionDir, name), mtimeMs: (await stat(join(sessionDir, name))).mtimeMs })),
 		);
 		files.sort((a, b) => b.mtimeMs - a.mtimeMs);
 	} catch {
@@ -440,9 +426,8 @@ export function savePendingProposals(homeDir: string, proposals: SkillProposal[]
 }
 
 /**
- * The agent skills directory jabbu installs into (`~/.omp/agent/managed-skills`, the same store omp's
- * `learn`/`manage_skill` write, so one revision snapshot, weekly report and unused-archive covers both);
- * `userHome` is a test seam.
+ * The agent skills directory jabbu installs into (`~/.omp/agent/managed-skills`, the store omp's `learn` and
+ * `manage_skill` write, so one revision snapshot, weekly report and unused-archive covers both); `userHome` is a test seam.
  */
 export function agentSkillsRoot(userHome: string = homedir()): string {
 	return join(userHome, ".omp", "agent", "managed-skills");
@@ -453,10 +438,21 @@ export function skillDirOf(name: string, userHome: string = homedir()): string {
 	return join(agentSkillsRoot(userHome), name);
 }
 
-/**
- * Copies the skill's current SKILL.md to `revisions/<timestamp>.md` so the next install overwrites a saved copy, not
- * the only one. Returns the revision path, or `undefined` when there is nothing to keep (first install).
- */
+/** Whether `<skills>/<name>/SKILL.md` is installed: the same safe-path check `installSkill` enforces, so the
+ * pre-check and the install agree (a symlink or hard-linked file counts as not installed). */
+export function isSkillInstalled(name: string, userHome: string = homedir()): boolean {
+	try {
+		return assertSafeSkillPath(join(skillDirOf(name, userHome), "SKILL.md"), "review", {
+			requireFile: true,
+			checkHardLink: true,
+		});
+	} catch {
+		return false;
+	}
+}
+
+/** Copies the skill's current SKILL.md to `revisions/<timestamp>.md` so an install overwrites a saved copy, not
+ * the only one. Returns the revision path, or undefined when there is nothing to keep (first install). */
 export function backupSkillRevision(dir: string, now: number): string | undefined {
 	const current = join(dir, "SKILL.md");
 	assertSafeSkillPath(dir, "backup", { requireDir: true });
@@ -480,21 +476,24 @@ export function backupSkillRevision(dir: string, now: number): string | undefine
 /**
  * Installs one approved proposal into `dir` (`<skills>/<name>`) exactly as the approval card named it: a `create`
  * never replaces an existing SKILL.md (an owner-written skill included) and a `patch` needs one to replace. The
- * previous SKILL.md becomes a revision first, so an approved patch stays reversible. Returns the saved revision
- * path (`undefined` on a first install); throws when the action does not match what is on disk.
+ * previous SKILL.md becomes a revision first, so an approved patch stays reversible; returns that path (undefined
+ * on a first install) and throws when the action does not match what is on disk.
  */
 export function installSkill(dir: string, proposal: SkillProposal, now: number): string | undefined {
-	const current = join(dir, "SKILL.md");
-	assertSafeSkillPath(dir, "install", { requireDir: true });
-	assertSafeSkillPath(join(dir, SKILL_REVISIONS_DIR), "install", { requireDir: true });
-	const exists = assertSafeSkillPath(current, "install", { requireFile: true, checkHardLink: true });
-	if (proposal.action === "create" && exists)
-		throw new Error(`create refused: ${proposal.name} already has a SKILL.md (only a patch may replace it)`);
-	if (proposal.action === "patch" && !exists) throw new Error(`patch refused: ${proposal.name} is not installed`);
-	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	const revision = backupSkillRevision(dir, now);
-	writeAtomicNoFollow(current, renderSkillFile(proposal), 0o600);
-	return revision;
+	return withSkillLock(dir, () => {
+		const current = join(dir, "SKILL.md");
+		for (const path of [dir, join(dir, SKILL_REVISIONS_DIR)])
+			assertSafeSkillPath(path, "install", { requireDir: true });
+		const exists = assertSafeSkillPath(current, "install", { requireFile: true, checkHardLink: true });
+		if (proposal.name === SKILL_REVISIONS_DIR) throw new Error("install refused: revisions is a reserved name");
+		if (proposal.action === "create" && exists)
+			throw new Error(`create refused: ${proposal.name} already has a SKILL.md (only a patch may replace it)`);
+		if (proposal.action === "patch" && !exists) throw new Error(`patch refused: ${proposal.name} is not installed`);
+		mkdirSync(dir, { recursive: true, mode: 0o700 });
+		const revision = backupSkillRevision(dir, now);
+		writeAtomicNoFollow(current, renderSkillFile(proposal), 0o600);
+		return revision;
+	});
 }
 
 /** `<stamp>.md` or `<stamp>-<n>.md` (a second revision in the same millisecond) as `[stamp, n]`. */
@@ -519,43 +518,43 @@ export function listSkillRevisions(dir: string): string[] {
 	}
 }
 
-/**
- * Rolls the skill back to its newest revision (`jabbu-pocket skills rollback`). The swap keeps today's content in the
- * revision slot, so running it again restores it — an approved patch is always reversible in both directions.
- */
+/** Rolls the skill back to its newest revision (`jabbu-pocket skills rollback`). The swap keeps today's content in
+ * the revision slot, so running it again restores it: an approved patch stays reversible both ways. */
 export function rollbackSkill(dir: string): string {
-	const current = join(dir, "SKILL.md");
-	const revisions = join(dir, SKILL_REVISIONS_DIR);
-	assertSafeSkillPath(dir, "rollback", { requireDir: true });
-	if (!assertSafeSkillPath(current, "rollback", { requireFile: true, checkHardLink: true }))
-		throw new Error(`skill not installed: ${dir}`);
-	assertSafeSkillPath(revisions, "rollback", { requireDir: true });
-	const newest = listSkillRevisions(dir)[0];
-	if (newest === undefined) throw new Error(`no saved revision for ${dir}`);
-	assertSafeSkillPath(newest, "rollback", { requireFile: true, checkHardLink: true });
-	const outgoing = readFileSync(current);
-	const previous = readFileSync(newest);
-	const currentMode = lstatSync(current).mode & 0o777;
-	const slotMode = lstatSync(newest).mode & 0o777;
-	// Random exclusive temp files prevent pre-planted symlinks or concurrent writes from redirecting I/O outside `dir`.
-	const stagedSlot = stageTempPath(newest, "rollback-tmp");
-	const stagedCurrent = stageTempPath(current, "rollback-tmp");
-	try {
-		writeExclusiveNoFollow(stagedSlot, outgoing, slotMode);
-		writeExclusiveNoFollow(stagedCurrent, previous, currentMode);
-		renameSync(stagedSlot, newest);
-	} catch (error) {
-		rmSync(stagedSlot, { force: true });
-		rmSync(stagedCurrent, { force: true });
-		throw error;
-	}
-	try {
-		renameSync(stagedCurrent, current);
-	} catch (error) {
-		// The slot already holds today's content: put the old revision back atomically so nothing is lost.
-		writeAtomicNoFollow(newest, previous, slotMode);
-		rmSync(stagedCurrent, { force: true });
-		throw error;
-	}
-	return newest;
+	return withSkillLock(dir, () => {
+		const current = join(dir, "SKILL.md");
+		const revisions = join(dir, SKILL_REVISIONS_DIR);
+		assertSafeSkillPath(dir, "rollback", { requireDir: true });
+		if (!assertSafeSkillPath(current, "rollback", { requireFile: true, checkHardLink: true }))
+			throw new Error(`skill not installed: ${dir}`);
+		assertSafeSkillPath(revisions, "rollback", { requireDir: true });
+		const newest = listSkillRevisions(dir)[0];
+		if (newest === undefined) throw new Error(`no saved revision for ${dir}`);
+		assertSafeSkillPath(newest, "rollback", { requireFile: true, checkHardLink: true });
+		const outgoing = readFileSync(current);
+		const previous = readFileSync(newest);
+		const currentMode = lstatSync(current).mode & 0o777;
+		const slotMode = lstatSync(newest).mode & 0o777;
+		// Random exclusive temp files prevent pre-planted symlinks or concurrent writes from redirecting I/O outside `dir`.
+		const stagedSlot = stageTempPath(newest, "rollback-tmp");
+		const stagedCurrent = stageTempPath(current, "rollback-tmp");
+		try {
+			writeExclusiveNoFollow(stagedSlot, outgoing, slotMode);
+			writeExclusiveNoFollow(stagedCurrent, previous, currentMode);
+			renameSync(stagedSlot, newest);
+		} catch (error) {
+			rmSync(stagedSlot, { force: true });
+			rmSync(stagedCurrent, { force: true });
+			throw error;
+		}
+		try {
+			renameSync(stagedCurrent, current);
+		} catch (error) {
+			// The slot already holds today's content: put the old revision back atomically so nothing is lost.
+			writeAtomicNoFollow(newest, previous, slotMode);
+			rmSync(stagedCurrent, { force: true });
+			throw error;
+		}
+		return newest;
+	});
 }

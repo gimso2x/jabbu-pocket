@@ -36,7 +36,7 @@ import {
 	shouldSwitchAgyAccount,
 } from "./agy-switch";
 import { AgyToolKeepalive } from "./agy-tool-keepalive";
-import { isTrajectoryLoss, promptReplyEnd, withDroppedSteers } from "./agy-trajectory";
+import { isTrajectoryLoss, noteDroppedSteers, promptReplyEnd, withDroppedSteers } from "./agy-trajectory";
 import {
 	type OmpCommand,
 	type OmpCompactResult,
@@ -191,17 +191,14 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		await turn.settled.promise;
 	}
 
-	/**
-	 * `session/cancel`, then the prompt's reply (`cancelled`) ends the turn and agy keeps running. No reply within
+	/** `session/cancel`, then the prompt's reply (`cancelled`) ends the turn and agy keeps running. No reply within
 	 * `cancelTimeoutMs` (omp's CANCEL_TIMEOUT_MS): the child's process group gets SIGKILL like omp's `close()`, without
-	 * an `onExit`, and the next prompt restarts it on the same session.
-	 */
+	 * an `onExit`, and the next prompt restarts it on the same session. */
 	#cancel(turn: PendingTurn, client: AgyAcpClient): Promise<void> {
 		this.#toolKeepalive.clear();
 		const keepQueued = turn.rateLimit !== undefined && !turn.hadToolCall && this.#options.accounts !== undefined;
 		if (!keepQueued && this.#queued.length > 0) turn.droppedSteers = (turn.droppedSteers ?? 0) + this.#queued.length;
 		if (!keepQueued) this.#queued = [];
-		const reply = turn.promptReplied;
 		turn.cancelling ??= (async () => {
 			try {
 				client.notify("session/cancel", { sessionId: this.#sessionId });
@@ -212,7 +209,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			const ms = this.#options.cancelTimeoutMs ?? DEFAULT_CANCEL_TIMEOUT_MS;
 			const timer = setTimeout(() => unanswered.resolve(false), ms);
 			const answered = await Promise.race([
-				Promise.race([turn.settled.promise, reply.promise]).then(() => true),
+				Promise.race([turn.settled.promise, turn.promptReplied.promise]).then(() => true),
 				unanswered.promise,
 			]);
 			clearTimeout(timer);
@@ -231,12 +228,18 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		return turn.cancelling;
 	}
 
-	/** `/new`: drop the resume pointer and restart on a new session. */
+	/** `/new`: restart on a new session. No drop up front: the spawn overwrites the pointer on success (#openConversation), so a failed spawn keeps the old session resumable instead of orphaning it. */
 	async newSession(): Promise<{ cancelled: boolean }> {
 		this.#requireStarted();
-		this.#dropSession(false);
 		this.#switchedBeforePrompt = false;
-		if (this.#client) await this.#spawn(undefined, "new session");
+		if (this.#client) {
+			await this.#spawn(undefined, "new session");
+		} else {
+			// No live child, so no #launch runs to clear them: drop the transcript and open tools.
+			this.#dropSession(false);
+			this.#entries = [];
+			this.#tools.clear();
+		}
 		return { cancelled: false };
 	}
 
@@ -258,7 +261,6 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	async switchSession(sessionFile: string): Promise<{ cancelled: boolean }> {
 		this.#requireStarted();
 		const stem = parseAgySessionStem(sessionFile);
-		writeAgyPointer(this.#options.sessionDir, this.#pointerPath, stem);
 		this.#switchedBeforePrompt = false;
 		await this.#spawn(stem, "session switch");
 		return { cancelled: false };
@@ -324,7 +326,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	async state(): Promise<OmpState> {
 		const model = this.#option("model")?.currentValue ?? this.#userModel ?? this.#account?.model ?? this.#defaultModel;
 		const thinking = this.#option("thought_level")?.currentValue;
-		const c = this.#context;
+		const c = this.#sessionId === undefined ? undefined : this.#context;
 		return {
 			sessionId: this.#sessionId ?? "",
 			idle: this.#turn === undefined,
@@ -367,13 +369,13 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		this.#started = false;
 		this.#toolKeepalive.clear();
 		const turn = this.#turn;
-		if (turn !== undefined) {
-			turn.finished = true;
-			turn.promptReplied.resolve();
-			turn.settled.resolve();
-		}
+		if (turn !== undefined) turn.finished = true;
+		turn?.promptReplied.resolve();
+		turn?.settled.resolve();
+		noteDroppedSteers(this.#options, "agy.acp.stop_steers_dropped", turn, this.#queued);
 		this.#turn = undefined;
 		this.#queued = [];
+		if (this.#launching !== undefined) await this.#endClient(this.#launching, STOP_GRACE_MS); // else #respawning waits out its timeouts
 		await this.#respawning;
 		const client = this.#client;
 		this.#stopping = true;
@@ -420,7 +422,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		}
 	}
 
-	/** Starts a child when none is live, or switches to a better/unblocked pool account before prompting. */
+	/** Starts a child when none is live, or switches to a better/unblocked pool account before prompting. The switch is marked only once the replacement child is up, so a failed spawn keeps the old session resumable (pointer + #sessionId untouched) and prepends no rotation context for a switch that never happened. */
 	async #ensureChild(): Promise<void> {
 		while (this.#respawning) await this.#respawning;
 		if (this.#turn !== undefined) return;
@@ -428,16 +430,11 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		if (accounts !== undefined) {
 			const now = this.#now();
 			const wanted = accounts.selectAvailable(now);
-			if (wanted === null) {
-				if (this.#client || readAgyPointer(this.#pointerPath) !== undefined) {
-					this.#dropSession(true);
-					this.#retireChild();
-				}
-				throw allAccountsExhaustedError(accounts, now, this.#options.timezone);
-			}
+			if (wanted === null) throw allAccountsExhaustedError(accounts, now, this.#options.timezone);
 			if (this.#client && shouldSwitchAgyAccount(this.#account, wanted, accounts, now)) {
-				this.#dropSession(true);
-				return this.#spawn(undefined, "account switch");
+				await this.#spawn(undefined, "account switch");
+				this.#switchedBeforePrompt = true;
+				return;
 			}
 		}
 		if (this.#client) return;
@@ -445,11 +442,9 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		await this.#spawn(this.#sessionId, "child restart", account);
 	}
 
-	/**
-	 * Ends the current child (if any) and waits for its exit, so two agy processes never hold one session, then starts
+	/** Ends the current child (if any) and waits for its exit, so two agy processes never hold one session, then starts
 	 * a new one on `resume` (or a new session). A turn still running ends `aborted` (`reason` in the error) once the new
-	 * child is up or failed to start, so a prompt sent on that final reaches the new child.
-	 */
+	 * child is up or failed to start, so a prompt sent on that final reaches the new child. */
 	async #spawn(resume: string | undefined, reason: string, resumeAccount?: string): Promise<void> {
 		const env = buildChildEnv(this.#options.env, this.#options.baseEnv);
 		const executable = resolveAgyExecutable(this.#options.agyExecutable, env);
@@ -483,9 +478,9 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		const options = this.#options;
 		const picked = selectLaunchAccount(options, this.#now());
 		this.#account = picked.account;
-		const appDataDir = picked.appDataDir;
 		this.#entries = [];
 		this.#tools.clear();
+		this.#toolKeepalive.clear(); // a cut turn's open tool must not keep ticking on the new child
 		this.#configOptions = [];
 		this.#context = undefined;
 		this.#contextBlindWarned = false;
@@ -500,7 +495,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 				env,
 				log: options.log,
 				originKey: options.originKey,
-				...(appDataDir === undefined ? {} : { appDataDir }),
+				...(picked.appDataDir === undefined ? {} : { appDataDir: picked.appDataDir }),
 			},
 			{
 				onNotification: (method, params) => {
@@ -515,6 +510,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		const timeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
 		try {
 			const init = await client.request("initialize", { protocolVersion: 1, clientCapabilities: {} }, timeoutMs);
+			this.#requireStarted();
 			this.#imageInput = recordOf(recordOf(init.agentCapabilities)?.promptCapabilities)?.image === true;
 			const accountMismatch = resume !== undefined && verifyAccount && resumeAccount !== this.#account?.name;
 			if (accountMismatch) {
@@ -526,6 +522,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 				});
 			}
 			await this.#openConversation(client, accountMismatch ? undefined : resume);
+			this.#requireStarted();
 			options.log?.info("agy.acp.started", {
 				origin: options.originKey,
 				pid: client.pid,
@@ -535,6 +532,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			});
 		} catch (error) {
 			await this.#dropClient(client);
+			this.#account = undefined;
 			const stderr = client.stderrTail.trim().slice(-400);
 			throw new OmpDriverError("rpc_error", `agy acp start failed: ${String(error)}${stderr ? ` | ${stderr}` : ""}`, {
 				cause: error,
@@ -602,8 +600,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			{ sessionId: this.#sessionId, configId, value },
 			this.#options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS,
 		);
-		const options = configOptionsOf(result.configOptions);
-		if (options !== undefined) this.#configOptions = options;
+		this.#configOptions = configOptionsOf(result.configOptions) ?? this.#configOptions;
 		const current = this.#option(configId)?.currentValue;
 		if (current !== value)
 			throw new OmpDriverError("rpc_error", `agy did not apply ${configId}=${value} (now ${current ?? "unset"})`);
@@ -615,10 +612,9 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		this.#toolKeepalive.clear();
 		// The dead turn gets no final (the mailbox fails it on `onExit`); an abort waiting on it returns.
 		const turn = this.#turn;
-		if (turn !== undefined) {
-			turn.finished = true;
-			turn.settled.resolve();
-		}
+		if (turn !== undefined) turn.finished = true;
+		turn?.settled.resolve();
+		noteDroppedSteers(this.#options, "agy.acp.child_died_steers_dropped", turn, this.#queued);
 		this.#turn = undefined;
 		this.#queued = [];
 		if (!this.#stopping) for (const listener of this.#exitListeners) listener({ code, expected: false, stderr });
@@ -663,8 +659,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 				return;
 			}
 			case "config_option_update": {
-				const options = configOptionsOf(update.configOptions);
-				if (options !== undefined) this.#configOptions = options;
+				this.#configOptions = configOptionsOf(update.configOptions) ?? this.#configOptions;
 				return;
 			}
 			// The `-p` driver emitted no thinking either.
@@ -696,20 +691,20 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	// ---- prompts ----
 
 	/** Records the user entry (text only), then sends `session/prompt` with the attached images the child takes. */
-	#sendPrompt(client: AgyAcpClient, turn: PendingTurn, text: string): void {
-		this.#entries.push({ id: `ag-${++this.#entrySeq}`, type: "message", message: { role: "user", content: text } });
+	#sendPrompt(client: AgyAcpClient, turn: PendingTurn, text: string, entry: string = text): void {
+		this.#entries.push({ id: `ag-${++this.#entrySeq}`, type: "message", message: { role: "user", content: entry } });
 		const prompt: Array<Record<string, unknown>> = [{ type: "text", text }];
 		const { inboundRoot, log, originKey } = this.#options;
-		if (!this.#imageInput || inboundRoot === undefined) this.#request(client, turn, prompt);
-		else
-			void promptImageBlocks(text, inboundRoot, log, originKey).then((images) => {
-				if (this.#turn !== turn) return;
-				if (!turn.abortRequested) return this.#request(client, turn, [...prompt, ...images]);
-				this.#abortTurn(turn);
-			});
+		if (!this.#imageInput || inboundRoot === undefined) return void this.#request(client, turn, prompt);
+		void promptImageBlocks(text, inboundRoot, log, originKey).then((images) => {
+			if (this.#turn !== turn) return;
+			if (!turn.abortRequested) return this.#request(client, turn, [...prompt, ...images]);
+			this.#abortTurn(turn);
+		});
 	}
 
 	#request(client: AgyAcpClient, turn: PendingTurn, prompt: Array<Record<string, unknown>>): void {
+		this.#usageUpdatedThisTurn = false; // each session/prompt gets its own usage window
 		resetTurnText(turn);
 		turn.promptReplied = Promise.withResolvers<void>();
 		client.request("session/prompt", { sessionId: this.#sessionId, prompt }).then(
@@ -732,10 +727,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		const stopReason = str(result?.stopReason);
 		recordQuotaFailure(turn, failure);
 		recordFinalQuotaNotice(turn, stopReason, turn.text);
-		if (turn.rateLimit !== undefined) {
-			void this.#handleQuotaSwitch(turn, client);
-			return;
-		}
+		if (turn.rateLimit !== undefined) return void this.#handleQuotaSwitch(turn, client);
 		if (this.#loadedUnanswered && !turn.abortRequested && isTrajectoryLoss(result, failure)) {
 			void this.#reopenLostTrajectory(client, turn, prompt);
 			return;
@@ -760,7 +752,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		}
 		const dropped = (turn.droppedSteers ?? 0) + this.#queued.length;
 		const end = promptReplyEnd({ ...turn, stopReason, failure, dropped });
-		if (this.#context !== undefined) turn.usage.contextTokens = this.#context.used;
+		if (this.#context !== undefined && this.#usageUpdatedThisTurn) turn.usage.contextTokens = this.#context.used;
 		// Before the final: a prompt sent on it must already find the conversation dropped.
 		turn.usage.rotated = this.#rotateIfFull(turn.usage.calls);
 		this.#finish(turn, { opRef: turn.opRef, text: turn.text, ...end });
@@ -775,6 +767,12 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		log?.warn("agy.acp.trajectory_reset", { origin, sessionId: this.#sessionId });
 		this.#dropSession(false);
 		this.#resumedCurrent = false;
+		// Same child, new session: the lost session's open tools can never complete, and their keepalive
+		// entries must not fire in the reopened turn; its context window died with it too.
+		this.#toolKeepalive.clear();
+		this.#tools.clear();
+		this.#context = undefined;
+		this.#contextBlindWarned = false;
 		try {
 			await this.#openConversation(client, undefined);
 		} catch (cause) {
@@ -800,7 +798,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 				retireChild: () => this.#retireChild(),
 				endClient: (old) => this.#dropClient(old),
 				launch: (executable, env) => this.#launch(executable, env, undefined),
-				sendPrompt: (nextClient, activeTurn, text) => this.#sendPrompt(nextClient, activeTurn, text),
+				sendPrompt: (client, turn, text, entry) => this.#sendPrompt(client, turn, text, entry),
 				finish: (activeTurn, final) => this.#finish(activeTurn, final),
 				withRespawnLock: (fn) => this.#withRespawnLock(fn),
 			},
@@ -821,12 +819,10 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		turn.settled.resolve();
 	}
 
-	/**
-	 * Between turns only: a session at or over the rotation share of its window drops its pointer, its id and its
+	/** Between turns only: a session at or over the rotation share of its window drops its pointer, its id and its
 	 * child, so `#ensureChild` starts the next turn on a new session. `usage_update` is the only source of the
 	 * window: a turn that called the model without one leaves rotation blind (no reading, or the previous turn's),
-	 * so it warns once per episode instead of silently never rotating.
-	 */
+	 * so it warns once per episode instead of silently never rotating. */
 	#rotateIfFull(calls: number): boolean {
 		const context = this.#context;
 		if ((context === undefined || !this.#usageUpdatedThisTurn) && calls > 0 && !this.#contextBlindWarned) {
@@ -834,15 +830,14 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			this.#options.log?.warn("agy_rotation_blind", { origin: this.#options.originKey, calls });
 		}
 		if (context === undefined || context.size <= 0 || context.used < context.size * AGY_ROTATE_RATIO) return false;
-		const conversationId = this.#sessionId;
-		this.#dropSession(false);
-		this.#retireChild();
 		this.#options.log?.info("agy_conversation_rotated", {
 			origin: this.#options.originKey,
-			conversationId,
+			conversationId: this.#sessionId,
 			contextTokens: context.used,
 			window: context.size,
 		});
+		this.#dropSession(false);
+		this.#retireChild();
 		return true;
 	}
 

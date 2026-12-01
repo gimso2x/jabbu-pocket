@@ -89,7 +89,7 @@ function repoWithFork(): { repo: string; fork: string; base: string } {
 }
 
 /** One open PR as `gh pr list/view --json` prints it. */
-const prJson = (number: number, branch: string, oid: string, owner = LOGIN, base = "") => ({
+const prJson = (number: number, branch: string, oid: string, owner = LOGIN, base = "", draft = false) => ({
 	number,
 	url: `https://github.com/${UPSTREAM}/pull/${number}`,
 	state: "OPEN",
@@ -97,6 +97,7 @@ const prJson = (number: number, branch: string, oid: string, owner = LOGIN, base
 	headRefOid: oid,
 	headRepositoryOwner: { login: owner },
 	baseRefName: base,
+	isDraft: draft,
 });
 
 interface GhState {
@@ -191,13 +192,19 @@ async function closedExternal(
 		prep?: (repo: string) => void;
 		/** Makes `pr-body.md` in the worktree itself (a link) instead of the plain file. */
 		body?: (worktree: string) => void;
+		/** The PR-head `fetch` fails (a dead remote): the local objects are stale, not proof of anything. */
+		fetchFails?: boolean;
 	} = {},
 ): Promise<Setup> {
 	const { repo, fork, base } = repoWithFork();
 	options.prep?.(repo);
 	const gh = fakeGh();
 	const gitRec = recordingGit();
-	const h = laneHarness(home.dir, { requestApproval: approve, prTools: { git: gitRec.run, gh: gh.run } });
+	const prGit: ProcRunner = (argv, run) =>
+		options.fetchFails === true && argv[0] === "fetch"
+			? Promise.resolve({ code: 128, stdout: "", stderr: "fatal: unable to connect to the remote\n" })
+			: gitRec.run(argv, run);
+	const h = laneHarness(home.dir, { requestApproval: approve, prTools: { git: prGit, gh: gh.run } });
 	const started = await h.manager.start({
 		title: "ext",
 		cwd: repo,
@@ -533,13 +540,97 @@ describe("LaneManager external PR publish", () => {
 		s.h.close();
 	});
 
-	test("⑦ only another owner's PR of the same branch name is open: a new PR is created", async () => {
+	test("⑦ a PR of the same branch name is open: a new PR is created", async () => {
 		const s = await closedExternal(approvals("approved").fn);
 		const branch = s.lane.meta.externalPr?.branch ?? "";
 		s.gh.state.byHead = [prJson(9, branch, "0".repeat(40), "someone-else", s.base)];
 		await publish(s);
 		expect(s.gh.creates()).toHaveLength(1);
 		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/77` });
+		s.h.close();
+	});
+
+	test("r25 F6: an own PR of the branch to another base is not adopted — a new PR is created", async () => {
+		const s = await closedExternal(approvals("approved").fn);
+		const branch = s.lane.meta.externalPr?.branch ?? "";
+		s.gh.state.byHead = [prJson(3, branch, s.sha, LOGIN, "develop")];
+		await publish(s);
+		expect(s.gh.creates()).toHaveLength(1);
+		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/77` });
+		s.h.close();
+	});
+
+	test("r25 F6: naming a PR whose base differs is refused with the base named", async () => {
+		const s = await closedExternal(approvals("approved").fn);
+		s.gh.state.view = { 8: prJson(8, "side", "0".repeat(40), LOGIN, "develop") };
+		expect(await s.h.manager.attachExternalPr(s.lane.name, { prNumber: 8 })).toMatchObject({ handled: true });
+		await publish(s);
+		expect(prOf(s)).toMatchObject({ state: "failed" });
+		expect(prOf(s)?.reason).toContain("base가 develop");
+		expect(s.gh.creates()).toEqual([]);
+		s.h.close();
+	});
+
+	test("r25 F7: a draft PR of the branch is not adopted — a new PR is created", async () => {
+		const s = await closedExternal(approvals("approved").fn);
+		const branch = s.lane.meta.externalPr?.branch ?? "";
+		s.gh.state.byHead = [prJson(3, branch, s.sha, LOGIN, s.base, true)];
+		await publish(s);
+		expect(s.gh.creates()).toHaveLength(1);
+		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/77` });
+		s.h.close();
+	});
+
+	test("r25 F7: a draft PR in the author list is skipped and a new PR is created", async () => {
+		const s = await closedExternal(approvals("approved").fn);
+		// The draft's head already contains the lane commit: without the fix it would be adopted (no create).
+		git(s.repo, "push", "-q", "fork", `${s.sha}:refs/heads/feature-y`);
+		s.gh.state.mine = [prJson(5, "feature-y", s.sha, LOGIN, s.base, true)];
+		await publish(s);
+		expect(s.gh.creates()).toHaveLength(1);
+		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/77` });
+		s.h.close();
+	});
+
+	test("r25 F7: naming a draft PR is refused with the draft named", async () => {
+		const s = await closedExternal(approvals("approved").fn);
+		s.gh.state.view = { 8: prJson(8, "side", "0".repeat(40), LOGIN, s.base, true) };
+		expect(await s.h.manager.attachExternalPr(s.lane.name, { prNumber: 8 })).toMatchObject({ handled: true });
+		await publish(s);
+		expect(prOf(s)).toMatchObject({ state: "failed" });
+		expect(prOf(s)?.reason).toContain("초안(draft)");
+		expect(s.gh.creates()).toEqual([]);
+		s.h.close();
+	});
+
+	test("r25 F1: the own PR 31st in the by-head list is still found (gh pr list --limit 100)", async () => {
+		const s = await closedExternal(approvals("approved").fn);
+		const branch = s.lane.meta.externalPr?.branch ?? "";
+		const decoys = Array.from({ length: 30 }, (_, i) =>
+			prJson(100 + i, branch, "0".repeat(40), "someone-else", s.base),
+		);
+		s.gh.state.byHead = [...decoys, prJson(3, branch, "0".repeat(40), LOGIN, s.base)];
+		await publish(s);
+		expect(s.gh.creates()).toEqual([]);
+		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/3` });
+		expect(
+			s.gh.calls.filter((argv) => argv[0] === "pr" && argv[1] === "list").every((argv) => argv.includes("--limit")),
+		).toBe(true);
+		s.h.close();
+	});
+
+	test("r25 F1: the own PR 31st in the author list is still found (gh pr list --limit 100)", async () => {
+		const s = await closedExternal(approvals("approved").fn);
+		git(s.repo, "push", "-q", "fork", `${s.sha}:refs/heads/feature-y`);
+		const decoys = Array.from({ length: 30 }, (_, i) => prJson(100 + i, `other-${i}`, "0".repeat(40), LOGIN, "other"));
+		s.gh.state.mine = [...decoys, prJson(5, "feature-y", s.sha, LOGIN, s.base)];
+		await publish(s);
+		expect(s.gh.creates()).toEqual([]);
+		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/5` });
+		expect(s.gitRec.pushes()).toEqual([]);
+		expect(
+			s.gh.calls.filter((argv) => argv[0] === "pr" && argv[1] === "list").every((argv) => argv.includes("--limit")),
+		).toBe(true);
 		s.h.close();
 	});
 
@@ -595,6 +686,21 @@ describe("LaneManager external PR publish", () => {
 		expect(s.gh.creates()).toEqual([]);
 		// Nothing goes out, so no approval card either.
 		expect(ap.asked).toEqual([]);
+		s.h.close();
+	});
+
+	test("⑫b the PR-head fetch fails: stale local objects do not say 'contains' — the lane pushes", async () => {
+		const ap = approvals("approved");
+		const s = await closedExternal(ap.fn, { fetchFails: true });
+		git(s.repo, "push", "-q", "fork", `${s.sha}:refs/heads/feature-y`);
+		s.gh.state.view = { 6: prJson(6, "feature-y", s.sha, LOGIN, s.base) };
+		expect(await s.h.manager.attachExternalPr(s.lane.name, { prNumber: 6 })).toMatchObject({ handled: true });
+		await publish(s);
+		expect(prOf(s)).toMatchObject({ state: "published", url: `https://github.com/${UPSTREAM}/pull/6` });
+		// The push ran (a no-op fast-forward: the fork already has the commit) instead of "(이미 반영됨)".
+		expect(s.gitRec.pushes()).toHaveLength(1);
+		expect(s.gh.creates()).toEqual([]);
+		expect(ap.asked).toHaveLength(1);
 		s.h.close();
 	});
 

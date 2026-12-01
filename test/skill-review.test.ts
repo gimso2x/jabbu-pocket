@@ -17,6 +17,7 @@ import type { OmpFinal, OmpSessionDriver } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { writeFreeze } from "../src/ops/freeze";
 import { redact } from "../src/redact";
+import { withSkillLock } from "../src/review/skill-io";
 import {
 	backupSkillRevision,
 	buildSkillReviewPrompt,
@@ -118,6 +119,25 @@ describe("extractProposals", () => {
 		expect(extractProposals("nothing useful")).toEqual([]);
 		expect(extractProposals('[{"name":"Bad Name","description":"d","content":"c"}]')).toEqual([]);
 		expect(extractProposals('[{"name":"ok","description":"","content":"c"}]')).toEqual([]);
+	});
+
+	test("a first JSON candidate with no valid proposal does not shadow a later valid one", () => {
+		const bad = JSON.stringify([{ action: "create", name: "leak", description: "d", content: "c" }]);
+		expect(extractProposals(`${bad}\n${PROPOSAL_JSON}`).map((p) => p.name)).toEqual(["release-checklist"]);
+		expect(extractProposals(`\`\`\`json\n${bad}\n${PROPOSAL_JSON}\n\`\`\``).map((p) => p.name)).toEqual([
+			"release-checklist",
+		]);
+		// A wrapper object first, then a valid array: the wrapper is skipped, not unwrapped.
+		expect(
+			extractProposals(`${JSON.stringify({ proposals: [JSON.parse(bad)[0]] })}\n${PROPOSAL_JSON}`).map((p) => p.name),
+		).toEqual(["release-checklist"]);
+		expect(extractProposals(bad)).toEqual([]);
+	});
+
+	test("a skill named revisions is dropped: it would collide with the revisions directory", () => {
+		const item = (JSON.parse(PROPOSAL_JSON) as Array<Record<string, unknown>>)[0] as Record<string, unknown>;
+		item.name = "revisions";
+		expect(extractProposals(JSON.stringify([item]))).toEqual([]);
 	});
 
 	test("adoption gate: a proposal without session evidence or with unpaired checks is dropped", () => {
@@ -272,6 +292,7 @@ describe("runSkillReview", () => {
 				installed.push(proposal.name);
 				return Promise.resolve();
 			},
+			skillInstalled: (name) => existsSync(join(skillDirOf(name, dir), "SKILL.md")),
 			requestApproval: () => Promise.resolve(verdict),
 			notify: (text) => {
 				notices.push(text);
@@ -296,6 +317,62 @@ describe("runSkillReview", () => {
 		expect(result).toEqual({ proposals: 1, installed: 0 });
 		expect(d.installed).toEqual([]);
 		expect(d.notices.at(-1)).toContain("승인하지 않아 설치 안 함");
+	});
+
+	test("a timed-out review with announceEmpty tells the owner, without it stays quiet", async () => {
+		const d = deps("approved");
+		const driver = fakeDriver(PROPOSAL_JSON);
+		driver.prompt = async () => "op1";
+		d.makeDriver = () => driver;
+		const options = { sessionDir: join(dir, "review"), timeoutMs: 10 };
+		expect(await runSkillReview(d, options)).toEqual({ proposals: 0, installed: 0 });
+		expect(d.notices).toEqual([]);
+		expect(await runSkillReview(d, { ...options, announceEmpty: true })).toEqual({ proposals: 0, installed: 0 });
+		expect(d.notices.at(-1)).toContain("시간 안에 끝나지 않았어요");
+	});
+
+	test("a failed review with announceEmpty tells the owner, without it stays quiet", async () => {
+		const failed = deps("approved", "boom");
+		failed.makeDriver = () => fakeDriver("boom", "error");
+		expect(await runSkillReview(failed, { sessionDir: join(dir, "review") })).toEqual({
+			proposals: 0,
+			installed: 0,
+		});
+		expect(failed.notices).toEqual([]);
+		expect(await runSkillReview(failed, { sessionDir: join(dir, "review"), announceEmpty: true })).toEqual({
+			proposals: 0,
+			installed: 0,
+		});
+		expect(failed.notices.at(-1)).toContain("끝내지 못했어요");
+	});
+
+	test("denied proposals name every pending path, not just the first", async () => {
+		const three = JSON.stringify(
+			["first-skill", "second-skill", "third-skill"].map((name) => ({
+				action: "create",
+				name,
+				description: `Use when ${name}`,
+				content: "body",
+				evidence: "이 대화에서 통한 근거",
+				checks: [
+					{ situation: "s1", expect: "e1" },
+					{ situation: "s2", expect: "e2" },
+				],
+			})),
+		);
+		const d = deps("denied", three);
+		expect(await runSkillReview(d, { sessionDir: join(dir, "review") })).toEqual({ proposals: 3, installed: 0 });
+		const notice = d.notices.at(-1) ?? "";
+		expect(notice).toContain("승인하지 않아 설치 안 함");
+		for (const name of ["first-skill", "second-skill", "third-skill"]) expect(notice).toContain(name);
+	});
+
+	test("a throwing approval request still notifies with the pending paths before propagating", async () => {
+		const d = deps("approved");
+		d.requestApproval = () => Promise.reject(new Error("broker down"));
+		await expect(runSkillReview(d, { sessionDir: join(dir, "review") })).rejects.toThrow("broker down");
+		expect(d.notices.at(-1)).toContain("승인 요청에 실패했어요");
+		expect(d.notices.at(-1)).toContain("release-checklist");
 	});
 
 	test("NO_PROPOSAL and failed reviews install nothing", async () => {
@@ -330,18 +407,19 @@ describe("runSkillReview", () => {
 		return Object.assign(d, { summaries });
 	}
 
-	test("an approved create for a name that already has a SKILL.md leaves the owner's file untouched", async () => {
+	test("a create for a name that already has a SKILL.md is dropped before any approval card", async () => {
 		const skill = skillDirOf("release-checklist", dir);
 		mkdirSync(skill, { recursive: true });
 		writeFileSync(join(skill, "SKILL.md"), "오너가 직접 쓴 스킬\n");
 		const d = realInstall(PROPOSAL_JSON);
-		expect(await runSkillReview(d, { sessionDir: join(dir, "review") })).toEqual({ proposals: 1, installed: 0 });
+		expect(await runSkillReview(d, { sessionDir: join(dir, "review") })).toEqual({ proposals: 0, installed: 0 });
+		expect(d.summaries).toEqual([]);
+		expect(d.installed).toEqual([]);
 		expect(readFileSync(join(skill, "SKILL.md"), "utf8")).toBe("오너가 직접 쓴 스킬\n");
 		expect(listSkillRevisions(skill)).toEqual([]);
-		expect(d.notices.at(-1)).not.toContain("release-checklist");
 	});
 
-	test("a patch needs an installed skill, and the approval card says it overwrites one", async () => {
+	test("a patch for a skill that is not installed is dropped before any approval card", async () => {
 		const patch = JSON.stringify([
 			{
 				action: "patch",
@@ -356,10 +434,62 @@ describe("runSkillReview", () => {
 			},
 		]);
 		const d = realInstall(patch);
-		expect(await runSkillReview(d, { sessionDir: join(dir, "review") })).toEqual({ proposals: 1, installed: 0 });
+		expect(await runSkillReview(d, { sessionDir: join(dir, "review") })).toEqual({ proposals: 0, installed: 0 });
+		expect(d.summaries).toEqual([]);
 		expect(existsSync(join(skillDirOf("missing-skill", dir), "SKILL.md"))).toBe(false);
+	});
+
+	test("a patch for an installed skill reaches a card that says it overwrites one", async () => {
+		const skill = skillDirOf("missing-skill", dir);
+		mkdirSync(skill, { recursive: true });
+		writeFileSync(join(skill, "SKILL.md"), "기존 스킬\n");
+		const patch = JSON.stringify([
+			{
+				action: "patch",
+				name: "missing-skill",
+				description: "Use when x",
+				content: "body",
+				evidence: "이 대화에서 통한 근거",
+				checks: [
+					{ situation: "s1", expect: "e1" },
+					{ situation: "s2", expect: "e2" },
+				],
+			},
+		]);
+		const d = realInstall(patch);
+		expect(await runSkillReview(d, { sessionDir: join(dir, "review") })).toEqual({ proposals: 1, installed: 1 });
+		expect(d.summaries).toHaveLength(1);
 		expect(d.summaries[0]).toContain("- missing-skill (patch · 기존 스킬 덮어씀): Use when x");
 		expect(d.summaries[0]).toContain("근거: 이 대화에서 통한 근거 · 검증 2짝");
+		expect(readFileSync(join(skill, "SKILL.md"), "utf8")).toContain("body");
+		expect(listSkillRevisions(skill)).toHaveLength(1);
+	});
+
+	test("an inapplicable proposal is dropped while the applicable one still reaches a card", async () => {
+		const skill = skillDirOf("release-checklist", dir);
+		mkdirSync(skill, { recursive: true });
+		writeFileSync(join(skill, "SKILL.md"), "오너가 직접 쓴 스킬\n");
+		const two = JSON.stringify([
+			(JSON.parse(PROPOSAL_JSON) as Array<Record<string, unknown>>)[0],
+			{
+				action: "create",
+				name: "second-skill",
+				description: "Use when second",
+				content: "body",
+				evidence: "이 대화에서 통한 근거",
+				checks: [
+					{ situation: "s1", expect: "e1" },
+					{ situation: "s2", expect: "e2" },
+				],
+			},
+		]);
+		const d = realInstall(two);
+		expect(await runSkillReview(d, { sessionDir: join(dir, "review") })).toEqual({ proposals: 1, installed: 1 });
+		expect(d.summaries).toHaveLength(1);
+		expect(d.summaries[0]).toContain("second-skill");
+		expect(d.summaries[0]).not.toContain("release-checklist");
+		expect(d.installed).toEqual(["second-skill"]);
+		expect(readFileSync(join(skill, "SKILL.md"), "utf8")).toBe("오너가 직접 쓴 스킬\n");
 	});
 
 	test("when the 2nd of 3 installs fails the notice names only the 1st and 3rd", async () => {
@@ -385,6 +515,33 @@ describe("runSkillReview", () => {
 		const notice = d.notices.at(-1) ?? "";
 		expect(notice).toContain("스킬 2개 설치: first-skill, third-skill —");
 		expect(notice).not.toContain("second-skill");
+	});
+
+	test("with a bot profile the install notice says the skill lands after the next apply", async () => {
+		const d = realInstall(PROPOSAL_JSON);
+		d.profileSyncPending = true;
+		expect(await runSkillReview(d, { sessionDir: join(dir, "review") })).toEqual({ proposals: 1, installed: 1 });
+		expect(d.notices.at(-1)).toContain("다음 apply(omp sync) 뒤에 적용됩니다");
+		const plain = realInstall(
+			JSON.stringify([
+				{
+					action: "create",
+					name: "second-skill",
+					description: "Use when second",
+					content: "body",
+					evidence: "이 대화에서 통한 근거",
+					checks: [
+						{ situation: "s1", expect: "e1" },
+						{ situation: "s2", expect: "e2" },
+					],
+				},
+			]),
+		);
+		expect(await runSkillReview(plain, { sessionDir: join(dir, "review") })).toEqual({
+			proposals: 1,
+			installed: 1,
+		});
+		expect(plain.notices.at(-1)).not.toContain("다음 apply");
 	});
 
 	test("the review prompt refuses one-off narratives, secrets and ungated proposals", () => {
@@ -443,6 +600,40 @@ describe("skill revisions (install safety net)", () => {
 		).toEqual(["v1", "v2"]);
 	});
 
+	test("install and rollback refuse while another writer holds the skill lock", () => {
+		const path = skillDir();
+		writeFileSync(join(path, "SKILL.md"), "v1", { mode: 0o600 });
+		const patch: SkillProposal = {
+			action: "patch",
+			name: "release-checklist",
+			description: "d",
+			content: "v2",
+			evidence: "e",
+			checks: [],
+		};
+		expect(() => withSkillLock(path, () => installSkill(path, patch, 1_700_000_000_000))).toThrow("already_running");
+		expect(readFileSync(join(path, "SKILL.md"), "utf8")).toBe("v1");
+		expect(backupSkillRevision(path, 1_700_000_500_000)).toBeDefined();
+		writeFileSync(join(path, "SKILL.md"), "v2", { mode: 0o600 });
+		expect(() => withSkillLock(path, () => rollbackSkill(path))).toThrow("already_running");
+		expect(readFileSync(join(path, "SKILL.md"), "utf8")).toBe("v2");
+		// The lock is released after each call: a plain rollback works.
+		rollbackSkill(path);
+		expect(readFileSync(join(path, "SKILL.md"), "utf8")).toBe("v1");
+	});
+
+	test("installing a skill named revisions is refused", () => {
+		const path = skillDirOf("revisions", dir);
+		expect(() =>
+			installSkill(
+				path,
+				{ action: "create", name: "revisions", description: "d", content: "c", evidence: "e", checks: [] },
+				1_700_000_000_000,
+			),
+		).toThrow("reserved");
+		expect(existsSync(join(path, "SKILL.md"))).toBe(false);
+	});
+
 	test("rollback refuses a skill without an install or without revisions", () => {
 		expect(() => rollbackSkill(join(dir, "never-installed"))).toThrow("skill not installed");
 		const path = skillDir();
@@ -491,7 +682,7 @@ describe("!distill (daemon)", () => {
 	let built: Array<{ origin: string; sessionDir: string; driver: FakeOmpDriver }>;
 	let holdReview: boolean;
 
-	async function boot(): Promise<Daemon> {
+	async function boot(opts: { stopDrainMs?: number } = {}): Promise<Daemon> {
 		const sessions = new FakeSessionStore();
 		const clock = { now: () => Date.now() };
 		const started = new Daemon({
@@ -509,7 +700,7 @@ describe("!distill (daemon)", () => {
 			}),
 			ompVersion: "omp-test 0",
 			bootId: "boot-distill",
-			stopDrainMs: 0,
+			stopDrainMs: opts.stopDrainMs ?? 0,
 			sweepMs: 3_600_000,
 			gateSweepMs: 0,
 			taskSweepMs: 0,
@@ -620,5 +811,25 @@ describe("!distill (daemon)", () => {
 		await transport.waitForPosts((text) => text.includes("동결 중이라 하지 않았습니다"));
 		expect(reviews()).toHaveLength(0);
 		expect(started.drainCounts().turns).toBe(0);
+	});
+
+	test("stop() waits for a running review: the review finishes before daemon_stop", async () => {
+		holdReview = true;
+		const started = await boot({ stopDrainMs: 5000 });
+		await chatThenSessionFile(started);
+		await started.inject({ origin: DM, asOwner: true, text: "!distill" });
+		await transport.waitForPosts((text) => text.includes("스킬 리뷰를 시작했습니다"));
+		await until(() => reviews().length === 1, "review driver");
+
+		const stopping = started.stop();
+		// sleep-ok: the review is held, so stop() must still be pending after this window.
+		expect(await Promise.race([stopping.then(() => "stopped"), Bun.sleep(300).then(() => "waiting")])).toBe("waiting");
+		reviews()[0]?.driver.release();
+		await stopping;
+		const noProposal = lines.findIndex((l) => l.includes("event=skill_review_no_proposal"));
+		const stopped = lines.findIndex((l) => l.includes("event=daemon_stop"));
+		expect(noProposal).toBeGreaterThanOrEqual(0);
+		expect(stopped).toBeGreaterThanOrEqual(0);
+		expect(noProposal).toBeLessThan(stopped);
 	});
 });

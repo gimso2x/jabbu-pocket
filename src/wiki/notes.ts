@@ -12,6 +12,7 @@ import type { TaskRow } from "../tasks/ledger";
 import { gitCommonDir, repoMatchesCommonDir } from "../tasks/repo-match";
 import { localDay } from "../time";
 import { type SweepSpawner, type WikiNote, type WikiNotesConfig, writeNote } from "./outbox";
+import { retryDrafts } from "./retry-drafts";
 
 /**
  * Work-unit result notes for the wiki: one structured note when a [TASK] is
@@ -32,6 +33,7 @@ const GIT_TIMEOUT_MS = 20_000;
 const BACKFILL_MS = 3 * 24 * 60 * 60 * 1000;
 /** Sent notes and rows are forgotten after this long. */
 const KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+const NOT_CORE_LANDING = "코어 착지가 아니라 `jabbu-pocket tasks close --as done`으로 닫힘";
 const UNASSIGNED = "unassigned";
 
 type Result = "통과" | "실패" | "확인 불가";
@@ -73,6 +75,7 @@ export interface WikiNotesDeps {
 		| "pruneWikiNotes"
 		| "turnTexts"
 		| "getLaneByOrigin"
+		| "listLanes"
 	> & { tasks: Pick<Store["tasks"], "get" | "listDoneSince" | "hasOrigin"> };
 	log: Logger;
 	clock: { now(): number };
@@ -87,7 +90,9 @@ export interface WikiNotesDeps {
 /** One line of a note, capped at `max`: masked whole before the flattening and the cut, which a secret would escape. */
 export const oneLine = (text: string, max: number): string => {
 	const flat = redact(text).replace(/\s+/g, " ").trim();
-	return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+	if (flat.length <= max) return flat;
+	const end = max - 1; // a cut between the halves of an emoji drops the whole emoji
+	return `${flat.slice(0, (flat.charCodeAt(end - 1) & 0xfc00) === 0xd800 ? end - 1 : end)}…`;
 };
 const hashOf = (text: string): string => createHash("sha1").update(text).digest("hex").slice(0, 10);
 
@@ -106,10 +111,8 @@ export class WikiNotes {
 	// ---- git helpers ----
 
 	async #git(dir: string, args: string[]): Promise<string | undefined> {
-		const result = await this.#run(["git", "-C", dir, ...args], {
-			timeoutMs: GIT_TIMEOUT_MS,
-			env: dispatchEnv(process.env),
-		});
+		const argv = ["git", "-C", dir, ...args];
+		const result = await this.#run(argv, { timeoutMs: GIT_TIMEOUT_MS, env: dispatchEnv(process.env) });
 		return result.code === 0 ? result.stdout : undefined;
 	}
 
@@ -118,38 +121,40 @@ export class WikiNotes {
 		return (out ?? "")
 			.split("\n")
 			.filter((line) => line.includes("\t"))
-			.map((line) => {
-				const [sha, ...subject] = line.split("\t");
-				return { sha: (sha as string).slice(0, 12), subject: oneLine(subject.join("\t"), 120) };
-			});
+			.map((line) => line.split("\t"))
+			.map(([sha, ...subject]) => ({ sha: (sha as string).slice(0, 12), subject: oneLine(subject.join("\t"), 120) }));
+	}
+
+	/** The `docs(task): <id> 4문서` commit reachable from `ref`, if any. */
+	async #docsCommit(dir: string, taskId: string, ref: string): Promise<string | undefined> {
+		const args = ["log", "-1", "--format=%H", "--fixed-strings", `--grep=docs(task): ${taskId} 4문서`, ref];
+		return (await this.#git(dir, args))?.trim() || undefined;
 	}
 
 	/** The wiki project of a repository: the directory name of its git common dir's parent (the client's `project_for`). */
 	async #projectOf(repo: string): Promise<string> {
-		const common = await gitCommonDir(repo, this.#run);
-		if (common === undefined) return UNASSIGNED;
-		const parts = common.replace(/\/+$/, "").split("/");
+		const parts = (await gitCommonDir(repo, this.#run))?.replace(/\/+$/, "").split("/") ?? [];
 		return parts.length >= 2 ? (parts[parts.length - 2] as string) : UNASSIGNED;
 	}
 
 	/** Whether `wikiNotes.repos` lets this repository's work through (no list = all). */
 	async #wanted(config: WikiNotesConfig, repo: string): Promise<boolean> {
-		return config.repos === undefined || config.repos.length === 0
-			? true
-			: await repoMatchesCommonDir(repo, config.repos, this.#run);
+		const repos = config.repos;
+		return repos === undefined || repos.length === 0 ? true : await repoMatchesCommonDir(repo, repos, this.#run);
 	}
 
 	// ---- writing ----
 
-	/** Writes the note and records it as sent; a failure is the warning only. Returns whether the file was written. */
+	/** Writes the note and records it as sent; a sweep that never started leaves it unsent for a later retry. Returns whether it was sent. */
 	#write(config: WikiNotesConfig, note: WikiNote): boolean {
 		const { store, log } = this.#deps;
 		try {
 			const { sweepError } = writeNote(config, note, this.#deps.spawnSweep);
-			store.markWikiNoteSent(note.sourceId);
 			if (sweepError !== undefined) {
 				log.warn("wiki_note_failed", { source: note.sourceId, stage: "sweep", error: sweepError });
+				return false;
 			}
+			store.markWikiNoteSent(note.sourceId);
 			return true;
 		} catch (error) {
 			log.warn("wiki_note_failed", { source: note.sourceId, stage: "outbox", error: String(error).slice(0, 200) });
@@ -289,9 +294,8 @@ export class WikiNotes {
 					? (JSON.parse(known.draft) as NoteDraft)
 					: await this.#taskDraftOf(config, row);
 			if (draft === undefined) return;
-			draft.landing = {
-				lines: landing ?? ["코어 착지가 아니라 `jabbu-pocket tasks close --as done`으로 닫힘"],
-			};
+			draft.landing = { lines: landing ?? draft.landing?.lines ?? [NOT_CORE_LANDING] };
+			this.#deps.store.saveWikiDraft(sourceId, JSON.stringify(draft));
 			this.#write(config, renderNote(draft));
 		} catch (error) {
 			this.#fail(sourceId, error);
@@ -301,17 +305,29 @@ export class WikiNotes {
 	/** Startup pass: `done` tasks of the last three days that never got their note (closed while the daemon was down). */
 	async backfillTasks(): Promise<void> {
 		if (this.#deps.config() === undefined) return;
-		for (const row of this.#deps.store.tasks.listDoneSince(this.#deps.clock.now() - BACKFILL_MS)) {
+		for (const row of this.#deps.store.tasks.listDoneSince(this.#deps.clock.now() - BACKFILL_MS))
 			await this.taskDone(row.taskId);
-		}
 	}
 
 	async #taskDraftOf(config: WikiNotesConfig, row: TaskRow): Promise<NoteDraft | undefined> {
 		if (!(await this.#wanted(config, row.repo))) return undefined;
-		const [specText, outcomeText] = await Promise.all([
+		let [specText, outcomeText] = await Promise.all([
 			this.#deps.readTaskDoc(row, "spec.md"),
 			this.#deps.readTaskDoc(row, "outcome.md"),
 		]);
+		let commits: DraftCommit[] = [];
+		let docs: string | undefined;
+		if (row.host === null) {
+			docs = await this.#docsCommit(row.repo, row.taskId, `refs/heads/${row.branch}`);
+			const end = docs === undefined ? (row.checks?.head ?? "HEAD") : `refs/heads/${row.branch}`;
+			docs ??= await this.#docsCommit(row.repo, row.taskId, "--all");
+			if (docs !== undefined && (await this.#git(row.repo, ["merge-base", "--is-ancestor", docs, end])) !== undefined)
+				commits = await this.#commitsOf(row.repo, `${docs}..${end}`);
+		}
+		if (docs !== undefined && (specText === undefined || outcomeText === undefined)) {
+			specText ??= await this.#git(row.repo, ["show", `${docs}:docs/tasks/${row.taskId}/spec.md`]);
+			outcomeText ??= await this.#git(row.repo, ["show", `${docs}:docs/tasks/${row.taskId}/outcome.md`]);
+		}
 		const spec = specText === undefined ? undefined : parseSpec(specText);
 		const outcome = outcomeText === undefined ? undefined : parseOutcome(outcomeText);
 		const checked = new Map((spec?.acceptance ?? []).map((item) => [item.id, item.checked]));
@@ -327,30 +343,13 @@ export class WikiNotes {
 				evidence: lines.map((l) => oneLine(l, EVIDENCE_MAX)),
 			};
 		});
-		let commits: DraftCommit[] = [];
-		if (row.host === null) {
-			const docs = (
-				await this.#git(row.repo, [
-					"log",
-					"-1",
-					"--format=%H",
-					"--fixed-strings",
-					`--grep=docs(task): ${row.taskId} 4문서`,
-					`refs/heads/${row.branch}`,
-				])
-			)?.trim();
-			if (docs !== undefined && docs !== "")
-				commits = await this.#commitsOf(row.repo, `${docs}..refs/heads/${row.branch}`);
-		}
 		if (commits.length === 0) {
 			const seen = new Set<string>();
-			for (const section of outcome?.sections.values() ?? []) {
-				for (const value of section.commits) {
-					const [sha, ...subject] = value.split(/\s+/);
-					if (sha === undefined || seen.has(sha)) continue;
-					seen.add(sha);
-					commits.push({ sha: sha.slice(0, 12), subject: oneLine(subject.join(" "), 120) });
-				}
+			for (const value of [...(outcome?.sections.values() ?? [])].flatMap((section) => section.commits)) {
+				const [sha, ...subject] = value.split(/\s+/);
+				if (sha === undefined || seen.has(sha)) continue;
+				seen.add(sha);
+				commits.push({ sha: sha.slice(0, 12), subject: oneLine(subject.join(" "), 120) });
 			}
 		}
 		const goal = spec === undefined ? undefined : goalOf(specText ?? "");
@@ -394,18 +393,22 @@ export class WikiNotes {
 					: `turn:${turn.originKey}:${turn.opRef}`;
 			for (const row of turn.rows) {
 				if (row.headBefore === row.headAfter || !(await this.#wanted(config, row.repo))) continue;
-				store.addWikiTurn({
-					originKey: turn.originKey,
-					opRef: turn.opRef,
-					repo: row.repo,
-					threadRef: turn.threadRef,
-					groupKey,
-					day: localDay(row.endedAt, timezone),
-					inbound: texts.inbound,
-					conclusion: texts.conclusion,
-					commits: (await this.#commitsOf(row.repo, `${row.headBefore}..${row.headAfter}`)).slice(0, COMMITS_MAX),
-					endedAt: row.endedAt,
-				});
+				try {
+					store.addWikiTurn({
+						originKey: turn.originKey,
+						opRef: turn.opRef,
+						repo: row.repo,
+						threadRef: turn.threadRef,
+						groupKey,
+						day: localDay(row.endedAt, timezone),
+						inbound: texts.inbound,
+						conclusion: texts.conclusion,
+						commits: (await this.#commitsOf(row.repo, `${row.headBefore}..${row.headAfter}`)).slice(0, COMMITS_MAX),
+						endedAt: row.endedAt,
+					});
+				} catch (error) {
+					this.#fail(`turn:${turn.originKey}:${turn.opRef}:${row.repo}`, error);
+				}
 			}
 		} catch (error) {
 			this.#fail(`turn:${turn.originKey}:${turn.opRef}`, error);
@@ -414,14 +417,18 @@ export class WikiNotes {
 
 	/**
 	 * Writes the turn notes that are due: a channel thread's day once the day is over, a DM or thread-less turn at the
-	 * first call after it ended. Rows of a group that was already written are just marked.
+	 * first call after it ended. Rows of a group that was already written go out as a follow-up note (`-2`, `-3`, …).
 	 */
 	async flushTurns(): Promise<void> {
 		const config = this.#deps.config();
 		const { store, clock, timezone } = this.#deps;
-		if (config === undefined || config.turns === false || this.#flushing) return;
+		if (config === undefined || this.#flushing) return;
 		this.#flushing = true;
 		try {
+			await retryDrafts(this, store, clock.now() - KEEP_MS);
+			// Retention is independent of turn writing: turns off must not stop the 30-day prune.
+			store.pruneWikiNotes(clock.now() - KEEP_MS);
+			if (config.turns === false) return;
 			const today = localDay(clock.now(), timezone);
 			const groups = new Map<string, WikiTurnRow[]>();
 			for (const row of store.listUnsentWikiTurns()) {
@@ -432,11 +439,10 @@ export class WikiNotes {
 				const first = rows[0] as WikiTurnRow;
 				if (first.groupKey.startsWith("thread:") && first.day >= today) continue;
 				const sourceId = `jabbu-turns-${hashOf(first.groupKey)}-${first.day}`;
-				if (store.wikiNoteState(sourceId)?.state === "sent" || (await this.#writeTurns(config, sourceId, rows))) {
-					store.markWikiTurnsSent(rows.map((row) => row.id));
-				}
+				let target = sourceId;
+				for (let n = 2; store.wikiNoteState(target)?.state === "sent"; n += 1) target = `${sourceId}-${n}`;
+				if (await this.#writeTurns(config, target, rows)) store.markWikiTurnsSent(rows.map((row) => row.id));
 			}
-			store.pruneWikiNotes(clock.now() - KEEP_MS);
 		} catch (error) {
 			this.#fail("turns", error);
 		} finally {
@@ -446,7 +452,6 @@ export class WikiNotes {
 
 	async #writeTurns(config: WikiNotesConfig, sourceId: string, rows: WikiTurnRow[]): Promise<boolean> {
 		const first = rows[0] as WikiTurnRow;
-		const commits = rows.flatMap((row) => row.commits);
 		const lines = [
 			"## 대화 작업",
 			...rows.map((row, index) => {
@@ -456,7 +461,7 @@ export class WikiNotes {
 			"",
 			"## 출처",
 			`- 스레드 ${first.threadRef}`,
-			`- 턴 ${rows.length}개 · 커밋 ${commits.length}개 · 날짜 ${first.day}`,
+			`- 턴 ${rows.length}개 · 커밋 ${rows.flatMap((row) => row.commits).length}개 · 날짜 ${first.day}`,
 		];
 		return this.#write(config, {
 			sourceId,

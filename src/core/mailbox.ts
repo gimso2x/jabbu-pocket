@@ -39,7 +39,7 @@ import {
 	rotateOnColdResume,
 	warnColdCache,
 } from "./mailbox-cold-resume";
-import { askBtw, commandReply, startBrief, waitingRows } from "./mailbox-commands";
+import { commandReply, waitingRows } from "./mailbox-commands";
 import { ContextMemory, type LiveViewWithContext } from "./mailbox-context";
 import { judgeTurnCost, recordDailyCost, refreshSubAgentCost } from "./mailbox-cost";
 import { toolActivityText } from "./mailbox-helpers";
@@ -48,13 +48,14 @@ import {
 	NO_MODEL_NOTICE,
 	NO_MODEL_SIGN,
 	NOTHING_TO_STOP_TEXT,
+	noticeWithProgress,
 	OWNER_STOP_ERROR,
 	OWNER_STOPPED_TEXT,
 	STEER_BEFORE_ANSWER_SEEN_NOTE,
 	turnPeerOf,
 } from "./mailbox-notices";
 import { markOrPark, parkUncertain } from "./mailbox-park";
-import { purposeBlockOf, runPurposeCommand, setHome } from "./mailbox-purpose";
+import { purposeBlockOf, setHome } from "./mailbox-purpose";
 import {
 	beginSend,
 	parkInterruptedSends,
@@ -118,11 +119,11 @@ import {
 	MONITOR_STALL_ABORT_MS,
 	type ParsedCommand,
 	parseCommand,
-	parsePurposeCommand,
 	STALL_MS,
 	STALL_NOTIFY_COUNT,
 	STALL_NOTIFY_MS,
 	STALL_RELEASE_MS,
+	STATUS_SIDE_SUFFIX,
 } from "./types";
 
 export type {
@@ -155,6 +156,12 @@ function seedCallOf(entry: OmpEntry | undefined): CacheCall | undefined {
  * the bound, so callers do not slice further. Classification still uses the full text (`classifyReason`). */
 const REASON_HEAD_CHARS = 1000;
 const REASON_TAIL_CHARS = 1000;
+/**
+ * Ledger cursor holding the epoch whose driver rotation is still owed its context: the durable half of
+ * `#rotatedSession`, so a daemon restart between the rotation and the next turn keeps the flag.
+ */
+const ROTATION_CURSOR_PREFIX = "rotation:";
+const rotationCursorKey = (originKey: string): string => `${ROTATION_CURSOR_PREFIX}${originKey}`;
 
 function headTailReason(text: string): string {
 	const chars = [...text];
@@ -249,12 +256,12 @@ export class OriginMailbox {
 	}
 
 	get state(): MailboxState {
-		const turn = this.#turn;
 		return {
 			originKey: this.#deps.originKey,
 			driverRunning: this.#driver !== undefined,
-			busy: turn !== undefined,
-			...(turn === undefined ? {} : { threadRef: turn.threadRef }),
+			busy: this.#turn !== undefined,
+			...(this.#driver?.pid === undefined ? {} : { ompPid: this.#driver.pid }),
+			...(this.#turn === undefined ? {} : { threadRef: this.#turn.threadRef }),
 		};
 	}
 
@@ -275,13 +282,18 @@ export class OriginMailbox {
 			const driver = this.#driver;
 			if (driver !== undefined) {
 				const turn = this.#turn;
+				// An abort that failed may leave the run going: stop the child before the drain, like
+				// `#abortTurnWith` does, so the next turn never starts on the wedged child.
+				let abortFailed = false;
 				try {
 					await driver.abort();
 				} catch (error) {
+					abortFailed = true;
 					log.warn("pause_abort_failed", { origin: originKey, opRef: turn?.opRef, error: String(error) });
 				}
 				if (turn !== undefined && this.#turn === turn && this.#driver === driver) {
-					await this.#onFinal(driver, { opRef: turn.opRef, status: "aborted", text: "", error: "lane_paused" });
+					const final: OmpFinal = { opRef: turn.opRef, status: "aborted", text: "", error: "lane_paused" };
+					await this.#onFinal(driver, final, abortFailed);
 				}
 			}
 			const settled = this.#driver === undefined || (await this.#driver.state()).settled !== false;
@@ -319,7 +331,7 @@ export class OriginMailbox {
 	}
 
 	/**
-	 * Reports a running turn that has emitted no omp event for `STALL_MS`. Synchronous and clock-driven, so the daemon
+	 * Reports a running turn that has emitted no omp event for `STALL_MS`, and re-reads its sub-agent transcripts so a quiet turn whose sub-agent is spending still gets judged against the turn cap. Synchronous and clock-driven, so the daemon
 	 * sweep and fake-clock tests both call it; returns whether a new stall just began. Never while a host tool runs
 	 * (the child waits on jabbu, not its model) and never during a `tailWaiting` wait (that wait is expected).
 	 * Stalls of one turn merge: the first logs `stall_alert` and shows the stalled text; later ones log `stall_repeat`
@@ -357,22 +369,21 @@ export class OriginMailbox {
 			log.info("stall_released", { origin: originKey, opRef: turn.opRef, count: turn.stallCount });
 			onStall?.({ originKey, threadRef: turn.threadRef, stalled: false, silentMs });
 		}
-		this.#judgeStall(turn, now);
+		void this.#judgeStall(turn, now);
+		refreshSubAgentCost(this.#host, turn);
 		return began;
 	}
 
-	/** Owner DM (conversation) or abort (monitor) once a turn's stalls pass the configured threshold; once per turn. */
-	#judgeStall(turn: ActiveTurn, now: number): void {
+	/** Owner DM (conversation) or abort (monitor) once a turn's stalls pass the threshold; once per turn, re-armed when the notice was not delivered. */
+	async #judgeStall(turn: ActiveTurn, now: number): Promise<void> {
 		if (turn.stallEscalated || turn.stallCount === 0) return;
 		const { originKey, log, onStallEscalate } = this.#deps;
 		const totalSilentMs = turn.stallSilentMs + (this.#stalled ? now - this.#lastEventAt : 0);
-		const monitor = originKey.startsWith(MONITOR_ORIGIN_PREFIX);
-		const over = monitor
-			? totalSilentMs >= MONITOR_STALL_ABORT_MS
-			: turn.stallCount >= STALL_NOTIFY_COUNT || totalSilentMs >= STALL_NOTIFY_MS;
+		const kind = originKey.startsWith(MONITOR_ORIGIN_PREFIX) ? "abort" : "notify";
+		const over =
+			(kind === "abort" && totalSilentMs >= MONITOR_STALL_ABORT_MS) ||
+			(kind === "notify" && (turn.stallCount >= STALL_NOTIFY_COUNT || totalSilentMs >= STALL_NOTIFY_MS));
 		if (!over) return;
-		turn.stallEscalated = true;
-		const kind = monitor ? "abort" : "notify";
 		const info: StallEscalation = {
 			originKey,
 			threadRef: turn.threadRef,
@@ -382,9 +393,11 @@ export class OriginMailbox {
 			totalSilentMs,
 		};
 		log.warn("stall_escalated", { origin: originKey, opRef: turn.opRef, kind, count: info.count, totalSilentMs });
-		onStallEscalate?.(info);
+		const outcome = onStallEscalate?.(info);
+		turn.stallEscalated = true;
 		// driver.abort() failures are caught inside (`stall_abort_failed`); what escapes is settling the turn.
-		if (monitor) this.#background("stall_abort_settle_failed", () => this.#abortStalled(turn, totalSilentMs));
+		if (kind === "abort") this.#background("stall_abort_settle_failed", () => this.#abortStalled(turn, totalSilentMs));
+		if ((await outcome) === false) turn.stallEscalated = false;
 	}
 
 	/**
@@ -522,7 +535,7 @@ export class OriginMailbox {
 			return true;
 		turn.providerLimitSeen = true;
 		const attempt = typeof event.attempt === "number" ? event.attempt : 0;
-		log.warn("provider_limit_hit", { origin: originKey, attempt, error: redact(headTailReason(errorMessage)) });
+		log.warn("provider_limit_hit", { origin: originKey, attempt, error: headTailReason(redact(errorMessage)) });
 		this.#deps.onProviderLimit?.({ originKey, threadRef: turn.threadRef, attempt, maxAttempts, errorMessage });
 		return true;
 	}
@@ -568,12 +581,9 @@ export class OriginMailbox {
 		if (event.type === "message_end") this.#observeCache(event.message);
 		if (event.type === "message_end" && turn) this.#accrueTurnCost(turn, event.message);
 		// A `task` result is where sub-agent spend lands: re-read before the turn goes on, so the cap sees it.
-		if (event.type === "tool_execution_end" && event.toolName === "task" && turn) {
-			refreshSubAgentCost(this.#host, turn);
-		}
-		if (turn && (event.type === "tool_execution_start" || event.type === "tool_execution_end")) {
+		if (event.type === "tool_execution_end" && event.toolName === "task" && turn) refreshSubAgentCost(this.#host, turn);
+		if (turn && (event.type === "tool_execution_start" || event.type === "tool_execution_end"))
 			this.#observeTool(turn, event);
-		}
 		if (turn) this.#sendInterimOf(turn, event);
 		if (event.type === "tool_execution_start") {
 			const tool = typeof event.toolName === "string" ? event.toolName : undefined;
@@ -807,12 +817,13 @@ export class OriginMailbox {
 		const command = parseCommand(record.text);
 		// Before the drain and attach deferrals: a held `!restart` would run again in the next process.
 		if (command?.kind === "restart") return this.#runCommand(row, command);
+		// `!status` only reads: a drain holds every other command but answers it at once.
+		if (command?.kind === "status" && this.#deps.isDraining?.()) return this.#runCommand(row, command);
 		if (this.#deps.isDraining?.()) {
 			log.info("drain_deferred", { origin: originKey, id: record.platformMessageId });
 			return;
 		}
-		// A `btw` with no turn to ask beside is a plain message: it stays pending and the drain starts a turn with it.
-		const viaDrain = command?.kind === "followup" || (command?.kind === "btw" && command.arg !== "" && !this.#turn);
+		const viaDrain = command?.kind === "followup";
 		if (command && !viaDrain && this.#deps.isAttached?.()) {
 			// The session is open in a terminal omp: the command waits for it like a held message (the drain runs it).
 			log.info("attached_command_deferred", { origin: originKey, id: record.platformMessageId });
@@ -860,11 +871,11 @@ export class OriginMailbox {
 	/** Dispatch pending rows in arrival order; unsteerable rows wait and block later ones (`followup` waits for idle). */
 	async #drain(): Promise<void> {
 		const { store, originKey } = this.#deps;
-		// Restart drain or paused lane: pending rows wait, while `!restart` still runs now.
+		// Restart drain or paused lane: pending rows wait, while `!restart` and the read-only `!status` still run now.
 		if (this.#deps.isDraining?.() || this.#deps.isHeld?.()) {
 			for (const row of store.listInbound({ originKey, state: "pending" })) {
 				const command = row.peerUserId === null ? parseCommand(row.textRef) : undefined;
-				if (command?.kind === "restart") await this.#runCommand(row, command);
+				if (command?.kind === "restart" || command?.kind === "status") await this.#runCommand(row, command);
 			}
 			return;
 		}
@@ -875,11 +886,6 @@ export class OriginMailbox {
 			if (row?.state !== "pending") continue;
 			// A frozen bot's autonomous rows wait without blocking the owner's rows behind them.
 			if (this.#frozenHold(row)) continue;
-			const purpose = parsePurposeCommand(row.textRef);
-			if (purpose !== undefined) {
-				runPurposeCommand(this.#deps, row, purpose.arg);
-				continue;
-			}
 			if (row.peerUserId !== null) {
 				// Peer bot requests never steer a running turn or consume commands; they wait for idle like followup.
 				if (this.#turn || this.#deps.quotaHoldReason?.() !== undefined) continue;
@@ -896,14 +902,7 @@ export class OriginMailbox {
 				if (!(await this.#dispatch(row, command.arg))) break;
 				continue;
 			}
-			if (command?.kind === "btw" && command.arg !== "" && !this.#turn) {
-				// No turn to ask beside: the question itself (without the command word) starts a turn.
-				if (this.#deps.quotaHoldReason?.() !== undefined) continue;
-				if (!(await this.#dispatch(row, command.arg))) break;
-				continue;
-			}
 			if (command) {
-				if (command.kind === "btw" && command.arg !== "" && this.#deps.quotaHoldReason?.() !== undefined) continue;
 				await this.#runCommand(row, command);
 				continue;
 			}
@@ -1222,6 +1221,7 @@ export class OriginMailbox {
 		this.#freshSession = false;
 		const rotated = this.#rotatedSession;
 		this.#rotatedSession = false;
+		if (rotated) store.deleteCursor(rotationCursorKey(originKey));
 		const coldResume = this.#coldResume;
 		this.#coldResume = undefined;
 		const blocks: string[] = peerNotice ? [peerTouchedTurnNotice(originKey)] : [];
@@ -1348,9 +1348,8 @@ export class OriginMailbox {
 		if (file === undefined) return undefined;
 		try {
 			const healed = healSessionModelFile(file, fallback, join(sessionBackupsRoot, encodeURIComponent(originKey)));
-			if (healed !== undefined) {
+			if (healed !== undefined)
 				log.warn("model_file_healed", { origin: originKey, from: healed.from, to: healed.to, file });
-			}
 			return healed;
 		} catch (error) {
 			log.warn("model_file_heal_failed", { origin: originKey, file, error: String(error) });
@@ -1369,6 +1368,12 @@ export class OriginMailbox {
 		if (!origin) throw new OmpDriverError("not_started", `unknown origin ${originKey}`);
 		// Freshness must be read before the child exists: an empty epoch dir means this session is brand-new.
 		this.#freshSession = epochDirIsFresh(origin.sessionDir);
+		// The marker the rotation wrote is the only durable record of it: the session dir alone cannot tell a first
+		// session from a post-rotation restart, and an epoch bump (`/new`, cold-resume) leaves the marker stale.
+		if (store.getCursor(rotationCursorKey(originKey)) === String(origin.epoch)) {
+			this.#freshSession = false;
+			this.#rotatedSession = true;
+		}
 		const expected = sessionToResume(origin);
 		this.#spawn = spawnSnapshot(origin.sessionDir, expected);
 		const peerTouched = store.originHasPeerInbound(originKey);
@@ -1443,7 +1448,7 @@ export class OriginMailbox {
 			origin: originKey,
 			failures: this.#consecFailures,
 			modelHealed,
-			reason: headTailReason(reason.replace(/\s+/g, " ")),
+			reason: headTailReason(redact(reason).replace(/\s+/g, " ")),
 		});
 		onEscalate?.({ originKey, threadRef, failures: this.#consecFailures, reason, modelHealed });
 	}
@@ -1491,75 +1496,76 @@ export class OriginMailbox {
 		this.#driver = undefined;
 	}
 
-	/** `stopFirst`: the wedged child is stopped before the drain, so a queued next row starts on a fresh child. */
+	/** `stopFirst`: the wedged child is stopped before the drain, so a queued next row starts on a fresh child. A ledger write that throws still runs the tail: the error surfaces as `final_failed`, but queued rows drain. A `completed` final that arrives after a 3x crossing was found settles as that `cost_cap` reason instead (the abort lost the FIFO race to it). */
 	async #onFinal(driver: OmpSessionDriver, final: OmpFinal, stopFirst = false): Promise<void> {
 		const { store, originKey, log } = this.#deps;
 		const turn = this.#turn;
-		if (driver !== this.#driver || !turn || turn.opRef !== final.opRef) {
-			log.info("final_ignored", { origin: originKey, opRef: final.opRef });
-			return;
-		}
+		if (driver !== this.#driver || !turn || turn.opRef !== final.opRef)
+			return log.info("final_ignored", { origin: originKey, opRef: final.opRef });
+		if (final.status === "completed" && turn.costStopReason !== undefined)
+			final = { ...final, status: "aborted", text: "", error: turn.costStopReason };
 		this.#turn = undefined;
 		this.#wakeTurnEndWaiters();
 		this.#lastActivityAt = this.#deps.clock.now();
-		if (final.usage?.rotated === true) this.#rotatedSession = true;
-		await recordDailyCost(this.#deps, driver, turn, stopFirst, final.usage);
-		const base = { originKey, opRef: turn.opRef, threadRef: turn.threadRef };
-		if (final.status === "completed") {
-			const answer = await this.#turnAnswer(driver, turn, final.text);
-			store.recordAnswer({ ...base, parts: [answer.body], answer: answer.whole });
-			log.info("turn_completed", {
-				origin: originKey,
-				opRef: turn.opRef,
-				ms: this.#deps.clock.now() - turn.startedAt,
-				chars: answer.whole.length,
+		try {
+			if (final.usage?.rotated === true) {
+				// Persist the epoch so a restart before the next turn still re-feeds the rotation context.
+				this.#rotatedSession = true;
+				const epoch = store.getOrigin(originKey)?.epoch;
+				if (epoch !== undefined) store.setCursor(rotationCursorKey(originKey), String(epoch));
+			}
+			await recordDailyCost(this.#deps, driver, turn, stopFirst, final.usage);
+			const base = { originKey, opRef: turn.opRef, threadRef: turn.threadRef };
+			if (final.status === "completed") {
+				const answer = await this.#turnAnswer(driver, turn, final.text);
+				store.recordAnswer({ ...base, parts: [answer.body], answer: answer.whole });
+				log.info("turn_completed", {
+					origin: originKey,
+					opRef: turn.opRef,
+					ms: this.#deps.clock.now() - turn.startedAt,
+					chars: answer.whole.length,
+				});
+				if (isTaskOrigin(originKey))
+					log.info("task_turn_output_dropped", { origin: originKey, chars: answer.whole.length });
+				this.#consecFailures = 0;
+			} else if (final.error === OWNER_STOP_ERROR) {
+				// The owner's `!stop`: its answer (the `stop:` op) is the one message — no notice, no failure count.
+				log.info("owner_stop_settled", { origin: originKey, opRef: turn.opRef });
+			} else if (final.error === "lane_paused") {
+				// The owner's own hold, not a failure: no notice, no failure count — one short line in the thread.
+				store.recordAnswer({
+					...base,
+					parts: ["⏸ 이 턴은 오너 멈춤 요청으로 중단됐습니다(레인 일시정지). 재개는 오너만 합니다."],
+				});
+			} else {
+				const rawReason = final.error ?? final.status;
+				this.#logTurnFailed(rawReason);
+				store.recordTurnFailure({
+					...base,
+					notice: noticeWithProgress(failedNotice(rawReason, turn.peer, this.#threadSource()), turn),
+				});
+				// A spend brake, not a breakage: the notice carries the reason, the failure run stays as it was.
+				if (!rawReason.startsWith(COST_CAP_STOP_PREFIX)) {
+					this.#noteQuotaErrorIfLimit(turn.threadRef, rawReason, turn.model);
+					await this.#noteTurnFailure(turn.threadRef, rawReason);
+				}
+			}
+			this.#deps.onTurnSettled?.({
+				originKey,
+				text: final.text,
+				openDialogs: this.#deps.dialogs?.open(originKey) ?? 0,
+				...(final.status === "completed" && final.error === undefined ? {} : { error: final.error ?? final.status }),
 			});
-			if (isTaskOrigin(originKey))
-				log.info("task_turn_output_dropped", { origin: originKey, chars: answer.whole.length });
-			this.#consecFailures = 0;
-		} else if (final.error === OWNER_STOP_ERROR) {
-			// The owner's `!stop`: its answer (the `stop:` op, which took over the turn's rows) is the one message —
-			// no notice, no failure count.
-			log.info("owner_stop_settled", { origin: originKey, opRef: turn.opRef });
-		} else if (final.error === "lane_paused") {
-			// The owner's own hold, not a failure: no notice, no failure count — one short line in the thread.
-			store.recordAnswer({
-				...base,
-				parts: ["⏸ 이 턴은 오너 멈춤 요청으로 중단됐습니다(레인 일시정지). 재개는 오너만 합니다."],
-			});
-		} else if ((final.error ?? "").startsWith(COST_CAP_STOP_PREFIX)) {
-			// A spend brake, not a breakage: the notice carries the reason, the failure run stays as it was.
-			const rawReason = final.error ?? final.status;
-			this.#logTurnFailed(rawReason);
-			store.recordTurnFailure({
-				...base,
-				notice: failedNotice(rawReason, turn.peer, this.#threadSource()),
-			});
-		} else {
-			const rawReason = final.error ?? final.status;
-			this.#logTurnFailed(rawReason);
-			store.recordTurnFailure({
-				...base,
-				notice: failedNotice(rawReason, turn.peer, this.#threadSource()),
-			});
-			this.#noteQuotaErrorIfLimit(turn.threadRef, rawReason, turn.model);
-			await this.#noteTurnFailure(turn.threadRef, rawReason);
-		}
-		const error = final.error ?? (final.status === "completed" ? undefined : final.status);
-		this.#deps.onTurnSettled?.({
-			originKey,
-			text: final.text,
-			openDialogs: this.#deps.dialogs?.open(originKey) ?? 0,
-			...(error === undefined ? {} : { error }),
-		});
-		if (stopFirst) await this.#stopDriver();
-		// Record heads after saving answer and before draining so any newly opened turn sees this turn's commits.
-		await this.#recordHeadsAfter(turn);
-		this.#sweepToolFreeUncertain();
-		await this.#drain();
-		if (this.#stopAfterTurn && !this.#turn) {
-			this.#stopAfterTurn = false;
-			await this.#stopDriver();
+		} finally {
+			if (stopFirst) await this.#stopDriver();
+			// Record heads after saving answer and before draining so any newly opened turn sees this turn's commits.
+			await this.#recordHeadsAfter(turn);
+			this.#sweepToolFreeUncertain();
+			await this.#drain();
+			if (this.#stopAfterTurn && !this.#turn) {
+				this.#stopAfterTurn = false;
+				await this.#stopDriver();
+			}
 		}
 	}
 
@@ -1571,7 +1577,7 @@ export class OriginMailbox {
 	): Promise<{ body: string; whole: string }> {
 		const { store, originKey, log } = this.#deps;
 		if (originKey.startsWith(MONITOR_ORIGIN_PREFIX))
-			return { body: finalText === "" ? NO_ANSWER : finalText, whole: finalText };
+			return { body: finalText.trim() === "" ? NO_ANSWER : finalText, whole: finalText };
 		let parts: string[] = [];
 		try {
 			parts = turnAnswerParts((await driver.entriesSince(turn.entryCursor ?? undefined)).entries);
@@ -1590,31 +1596,34 @@ export class OriginMailbox {
 			origin: originKey,
 			code: info.code,
 			expected: info.expected,
-			...(info.stderr === "" ? {} : { stderr: redact(headTailReason(info.stderr)) }),
+			...(info.stderr === "" ? {} : { stderr: headTailReason(redact(info.stderr)) }),
 		});
 		const turn = this.#turn;
 		this.#turn = undefined;
 		this.#wakeTurnEndWaiters();
-		// The dispatched rows of the dead turn are answered with one notice; the prompt is never resent.
-		if (turn) {
-			// The dead child spent money too: charge the day as `#onFinal` does (its live total when the state is gone).
-			await recordDailyCost(this.#deps, driver, turn);
-			const codeReason = `omp_exited code=${info.code ?? "null"}`;
-			const stderrTail = info.stderr.trim();
-			const classifyReason = stderrTail === "" ? codeReason : `${codeReason}: ${stderrTail}`;
-			// Full text: #logTurnFailed keeps the head + tail — a pre-cut copy would miscount the dropped chars.
-			this.#logTurnFailed(classifyReason);
-			store.recordTurnFailure({
-				originKey,
-				opRef: turn.opRef,
-				threadRef: turn.threadRef,
-				notice: failedNotice(codeReason, turn.peer, this.#threadSource(), classifyReason),
-			});
-			this.#noteQuotaErrorIfLimit(turn.threadRef, classifyReason, turn.model);
-			await this.#noteTurnFailure(turn.threadRef, codeReason);
+		try {
+			// The dispatched rows of the dead turn are answered with one notice; the prompt is never resent.
+			if (turn) {
+				// The dead child spent money too: charge the day as `#onFinal` does (its live total when the state is gone).
+				await recordDailyCost(this.#deps, driver, turn);
+				const codeReason = `omp_exited code=${info.code ?? "null"}`;
+				const classifyReason = info.stderr.trim() === "" ? codeReason : `${codeReason}: ${info.stderr.trim()}`;
+				// Full text: #logTurnFailed keeps the head + tail — a pre-cut copy would miscount the dropped chars.
+				this.#logTurnFailed(classifyReason);
+				store.recordTurnFailure({
+					originKey,
+					opRef: turn.opRef,
+					threadRef: turn.threadRef,
+					notice: noticeWithProgress(failedNotice(codeReason, turn.peer, this.#threadSource(), classifyReason), turn),
+				});
+				this.#noteQuotaErrorIfLimit(turn.threadRef, classifyReason, turn.model);
+				await this.#noteTurnFailure(turn.threadRef, codeReason);
+			}
+		} finally {
+			if (turn) await this.#recordHeadsAfter(turn);
+			this.#sweepToolFreeUncertain();
+			await this.#drain();
 		}
-		this.#sweepToolFreeUncertain();
-		await this.#drain();
 	}
 
 	#logTurnFailed(rawReason: string, classifyReason = rawReason, error?: unknown): void {
@@ -1622,7 +1631,7 @@ export class OriginMailbox {
 		this.#deps.log.error("turn_failed", {
 			origin: this.#deps.originKey,
 			kind,
-			reason: redact(headTailReason(rawReason)),
+			reason: headTailReason(redact(rawReason)),
 			...(error === undefined ? {} : errorFields(error)),
 		});
 	}
@@ -1630,15 +1639,11 @@ export class OriginMailbox {
 	async #runCommand(row: InboundRow, command: ParsedCommand): Promise<void> {
 		const { store, originKey, log } = this.#deps;
 		const threadRef = row.threadRef;
-		const opRef = `${command.kind}:${row.platformMessageId}`;
-		if (command.kind === "new") {
-			await this.#newEpoch(opRef, threadRef);
-			return;
-		}
-		if (command.kind === "stop") {
-			await this.#stopTurn(row, opRef);
-			return;
-		}
+		// A `!status` answered in the thread of the running turn is a side post: it must not finish that turn's status.
+		const side = command.kind === "status" && this.#turn?.threadRef === threadRef ? STATUS_SIDE_SUFFIX : "";
+		const opRef = `${command.kind}:${row.platformMessageId}${side}`;
+		if (command.kind === "new") return this.#newEpoch(opRef, threadRef);
+		if (command.kind === "stop") return this.#stopTurn(row, opRef);
 		// Mark first so a failing command can never leave its text pending for a later prompt.
 		store.markDispatched(row.platformMessageId, { opRef, entryCursor: null });
 		if (command.arg === "" && this.#deps.commandPicker !== undefined && isPickerCommand(command.kind)) {
@@ -1659,16 +1664,6 @@ export class OriginMailbox {
 				store.discard(row.platformMessageId, opRef);
 				return;
 			}
-		}
-		if (command.kind === "btw" && command.arg !== "" && this.#driver?.btw !== undefined) {
-			askBtw(this.#deps, this.#driver.btw(command.arg), row.platformMessageId, opRef, threadRef);
-			return;
-		}
-		if (command.kind === "brief") {
-			// Two chromium runs (up to 2x20s): it must not hold the serial chain, so a message that comes
-			// while the picture is drawn still starts its turn.
-			startBrief(this.#deps, row.platformMessageId, opRef, threadRef);
-			return;
 		}
 		let text: string;
 		try {
@@ -1796,6 +1791,7 @@ export class OriginMailbox {
 			if (turn) await recordDailyCost(this.#deps, driver, turn);
 			await this.#stopDriver();
 		}
+		if (turn) await this.#recordHeadsAfter(turn);
 		const origin = store.getOrigin(originKey);
 		if (!origin) throw new OmpDriverError("not_started", `unknown origin ${originKey}`);
 		const epoch = origin.epoch + 1;

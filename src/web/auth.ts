@@ -27,8 +27,16 @@ export type AuthOutcome =
 
 const JWKS_TTL_MS = 10 * 60_000;
 const JWKS_FORCE_COOLDOWN_MS = 10_000;
+/** An expired JWKS cache stays usable this long while its fetch is down (key rotation is rare). */
+const JWKS_STALE_MAX_MS = 24 * 60 * 60 * 1000;
+/** Largest JWKS body accepted (a key set is a few kilobytes). */
+const JWKS_BODY_MAX_BYTES = 1 * 1024 * 1024;
 const CLOCK_SKEW_SEC = 60;
+/** An Access JWT must not live longer than this: a stolen token stays usable until its `exp` otherwise. */
+const MAX_JWT_LIFETIME_SEC = 24 * 60 * 60;
 const CSRF_COOKIE_NAME = "jabbu_csrf";
+/** A CSRF token stays usable this long after it is minted; older tokens are rejected and replaced. */
+const CSRF_MAX_AGE_SEC = 24 * 60 * 60;
 const CSRF_TOKEN_PATTERN = /^([0-9a-f]{32})\.([0-9a-f]{64})$/;
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]*$/;
 
@@ -67,10 +75,39 @@ function verifyLocalToken(tokenPath: string, provided: string): boolean {
 	}
 }
 
+/** Reads a body with a byte cap; a declared length past it is refused before any byte is read. */
+async function readCappedText(res: Response): Promise<string> {
+	const declared = Number(res.headers.get("content-length") ?? "");
+	if (Number.isFinite(declared) && declared > JWKS_BODY_MAX_BYTES) {
+		throw new Error(`jwks body too large: ${declared} bytes`);
+	}
+	const reader = res.body?.getReader();
+	if (reader === undefined) return "";
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		total += value.byteLength;
+		if (total > JWKS_BODY_MAX_BYTES) {
+			await reader.cancel().catch(() => undefined);
+			throw new Error(`jwks body over ${JWKS_BODY_MAX_BYTES} bytes`);
+		}
+		chunks.push(value);
+	}
+	const out = new Uint8Array(total);
+	let at = 0;
+	for (const chunk of chunks) {
+		out.set(chunk, at);
+		at += chunk.byteLength;
+	}
+	return new TextDecoder().decode(out);
+}
+
 async function defaultFetchJwks(url: string): Promise<{ keys: webcrypto.JsonWebKey[] }> {
 	const response = await fetch(url, { signal: AbortSignal.timeout(5_000) });
 	if (!response.ok) throw new Error(`jwks fetch failed: ${response.status}`);
-	const data = (await response.json()) as { keys?: unknown };
+	const data = JSON.parse(await readCappedText(response)) as { keys?: unknown };
 	if (!Array.isArray(data.keys)) throw new Error("jwks missing keys");
 	return { keys: data.keys as webcrypto.JsonWebKey[] };
 }
@@ -89,9 +126,19 @@ async function loadJwks(state: WebAuthState, forceRefresh: boolean): Promise<Nam
 	if (forceRefresh) state.lastForcedFetchAt = now;
 	const url = `https://${state.config.accessTeamDomain}/cdn-cgi/access/certs`;
 	const fetchImpl = state.config.fetchJwks ?? defaultFetchJwks;
-	const { keys } = await fetchImpl(url);
-	state.jwksCache = { keys, fetchedAt: now };
-	return keys as NamedJwk[];
+	try {
+		const { keys } = await fetchImpl(url);
+		state.jwksCache = { keys, fetchedAt: now };
+		return keys as NamedJwk[];
+	} catch (error) {
+		// A transient fetch failure must not lock out every Access login: keys rotate rarely, so an expired cache
+		// stays usable for a day while the fetch is down; only a total absence of usable keys is unavailable.
+		if (cache !== undefined && now - cache.fetchedAt < JWKS_STALE_MAX_MS) {
+			process.stderr.write(`jwks_fetch_failed_using_stale_cache: ${error instanceof Error ? error.name : "Error"}\n`);
+			return cache.keys as NamedJwk[];
+		}
+		throw error;
+	}
 }
 
 async function resolveSigningKey(
@@ -142,7 +189,7 @@ async function verifyAccessJwt(jwt: string, state: WebAuthState): Promise<AuthOu
 	}
 
 	let header: { alg?: unknown; kid?: unknown };
-	let payload: { exp?: unknown; nbf?: unknown; aud?: unknown; iss?: unknown; email?: unknown };
+	let payload: { exp?: unknown; iat?: unknown; nbf?: unknown; aud?: unknown; iss?: unknown; email?: unknown };
 	try {
 		header = JSON.parse(headerBuf.toString("utf8")) as { alg?: unknown; kid?: unknown };
 		payload = JSON.parse(payloadBuf.toString("utf8")) as typeof payload;
@@ -170,6 +217,15 @@ async function verifyAccessJwt(jwt: string, state: WebAuthState): Promise<AuthOu
 	const nowSec = Math.floor((state.config.now ?? Date.now)() / 1000);
 	if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp) || payload.exp <= nowSec) {
 		return { ok: false, status: 401, error: "jwt_expired" };
+	}
+	if (typeof payload.iat !== "number" || !Number.isFinite(payload.iat)) {
+		return { ok: false, status: 401, error: "jwt_invalid_iat" };
+	}
+	if (payload.iat > nowSec + CLOCK_SKEW_SEC) {
+		return { ok: false, status: 401, error: "jwt_not_yet_valid" };
+	}
+	if (payload.exp - payload.iat > MAX_JWT_LIFETIME_SEC) {
+		return { ok: false, status: 401, error: "jwt_lifetime_too_long" };
 	}
 	if (
 		payload.nbf !== undefined &&
@@ -199,16 +255,19 @@ async function verifyAccessJwt(jwt: string, state: WebAuthState): Promise<AuthOu
 /** Authenticates a web chat request via local 0600 bearer token or Cloudflare Access JWT (no loopback bypass). */
 export async function authenticateWebRequest(request: Request, state: WebAuthState): Promise<AuthOutcome> {
 	const auth = request.headers.get("authorization");
+	let bearerInvalid = false;
 	if (auth !== null) {
 		const bearer = /^Bearer\s+(\S+)$/i.exec(auth.trim());
 		if (bearer?.[1] !== undefined) {
-			return verifyLocalToken(state.config.localTokenPath, bearer[1])
-				? { ok: true, kind: "local" }
-				: { ok: false, status: 401, error: "invalid_token" };
+			if (verifyLocalToken(state.config.localTokenPath, bearer[1])) {
+				return { ok: true, kind: "local" };
+			}
+			// A stale local token must not mask a valid Access JWT: fall through to the JWT check below.
+			bearerInvalid = true;
 		}
 	}
 	const jwt = request.headers.get("cf-access-jwt-assertion")?.trim();
-	if (!jwt) return { ok: false, status: 401, error: "auth_required" };
+	if (!jwt) return { ok: false, status: 401, error: bearerInvalid ? "invalid_token" : "auth_required" };
 	return verifyAccessJwt(jwt, state);
 }
 
@@ -227,19 +286,34 @@ function signCsrfNonce(nonce: string, secret: Buffer): string {
 	return `${nonce}.${createHmac("sha256", secret).update(nonce).digest("hex")}`;
 }
 
-function validCsrfToken(token: string | undefined, secret: Buffer): boolean {
+/**
+ * Mints a CSRF nonce whose first 8 hex digits are the issued-at second, so the token carries its own expiry
+ * while keeping the established 32-hex-char nonce shape.
+ */
+function mintCsrfNonce(nowMs: number): string {
+	return `${Math.floor(nowMs / 1000)
+		.toString(16)
+		.padStart(8, "0")}${randomBytes(12).toString("hex")}`;
+}
+
+function validCsrfToken(token: string | undefined, secret: Buffer, nowMs: number): boolean {
 	if (token === undefined) return false;
 	const match = CSRF_TOKEN_PATTERN.exec(token);
 	if (match?.[1] === undefined) return false;
-	return constantTimeEquals(token, signCsrfNonce(match[1], secret));
+	if (!constantTimeEquals(token, signCsrfNonce(match[1], secret))) return false;
+	const issued = Number.parseInt(match[1].slice(0, 8), 16);
+	if (!Number.isFinite(issued)) return false;
+	const nowSec = Math.floor(nowMs / 1000);
+	return issued <= nowSec + CLOCK_SKEW_SEC && nowSec - issued <= CSRF_MAX_AGE_SEC;
 }
 
 /** Issues (or reuses) an HMAC-signed CSRF token and formats its `HttpOnly; Secure; SameSite=Strict` cookie. */
 export function issueCsrfCookie(request: Request, state: WebAuthState): { token: string; cookie: string } {
 	const existing = readCookie(request, CSRF_COOKIE_NAME);
-	const token = validCsrfToken(existing, state.csrfSecret)
+	const nowMs = (state.config.now ?? Date.now)();
+	const token = validCsrfToken(existing, state.csrfSecret, nowMs)
 		? (existing as string)
-		: signCsrfNonce(randomBytes(16).toString("hex"), state.csrfSecret);
+		: signCsrfNonce(mintCsrfNonce(nowMs), state.csrfSecret);
 	return {
 		token,
 		cookie: `${CSRF_COOKIE_NAME}=${token}; Path=/; HttpOnly; Secure; SameSite=Strict`,
@@ -253,7 +327,8 @@ export function verifyWebCsrf(request: Request, state: WebAuthState): { ok: true
 	}
 	const cookieToken = readCookie(request, CSRF_COOKIE_NAME);
 	const headerToken = request.headers.get("x-jabbu-csrf")?.trim();
-	if (!validCsrfToken(cookieToken, state.csrfSecret) || headerToken === undefined) {
+	const nowMs = (state.config.now ?? Date.now)();
+	if (!validCsrfToken(cookieToken, state.csrfSecret, nowMs) || headerToken === undefined) {
 		return { ok: false, error: "csrf_mismatch" };
 	}
 	return constantTimeEquals(cookieToken as string, headerToken) ? { ok: true } : { ok: false, error: "csrf_mismatch" };

@@ -6,6 +6,7 @@ import { ChannelRegistry } from "../src/channel/registry";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import { Daemon } from "../src/daemon/daemon";
 import { DiscordChannel } from "../src/discord/channel";
+import { DiscordCallError, DiscordRateLimitedError } from "../src/discord/transport";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
 import { LaneManager } from "../src/lanes/manager";
 import {
@@ -15,6 +16,7 @@ import {
 	LaneInputError,
 	PROGRESS_INTERVAL_MS,
 } from "../src/lanes/manager-constants";
+import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import { buildLaneTools, buildWorkStartTool } from "../src/lanes/tools";
 import { buildLanePrompt, buildLaneTodos, isReopenCommand, parseLaneTrigger } from "../src/lanes/trigger";
 import { laneTriggerRefusal, spacedPathRefusal } from "../src/lanes/trigger-format";
@@ -101,6 +103,8 @@ function harness(
 		channels?: ChannelRegistry;
 		laneModels?: LaneModelTiers;
 		idStart?: () => number | undefined;
+		/** Owner-card answers for the lane brief's handoff gate (and forced starts); absent: no approver. */
+		requestApproval?: LaneManagerDeps["requestApproval"];
 	} = {},
 ): Harness {
 	let now = START;
@@ -165,6 +169,7 @@ function harness(
 		...(options.verify === undefined ? {} : { verify: options.verify as never }),
 		...(options.laneModels === undefined ? {} : { laneModels: () => options.laneModels }),
 		...(options.idStart === undefined ? {} : { idStart: options.idStart }),
+		...(options.requestApproval === undefined ? {} : { requestApproval: options.requestApproval }),
 	});
 	return {
 		manager,
@@ -656,6 +661,99 @@ describe("lane start and registry", () => {
 		expect(kept).toContain("[브리프 16003자 중 앞 16000자만 남김");
 		expect(reply).toContain("브리프 16003자 중 앞 16000자만 독립 리뷰에 남겼습니다.");
 		expect(h.logs.some((line) => line.includes("lane_brief_cut"))).toBe(true);
+		h.close();
+	});
+
+	test("brief gate: a high-risk brief asks the owner on a card and starts once approved", async () => {
+		const asked: Array<{ summary: string; action: string | undefined }> = [];
+		const h = harness({
+			requestApproval: async (request) => {
+				asked.push({ summary: request.summary, action: request.detail.action });
+				return "approved";
+			},
+		});
+		const start = buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN);
+		const reply = await start.execute(
+			{ title: "reset lane", cwd: makeRepo(repos), brief: "git reset --hard HEAD~1 을 실행해" },
+			{ signal: new AbortController().signal },
+		);
+		await h.settle();
+		expect(asked).toHaveLength(1);
+		expect(asked[0]?.summary).toContain("고위험 명령");
+		expect(asked[0]?.action ?? "").toContain("git_reset_hard");
+		expect(h.store.listLanes()).toHaveLength(1);
+		expect(reply).toContain("위험 검사: high_risk 승인됨 (git_reset_hard)");
+		h.close();
+	});
+
+	test("brief gate: a high-risk brief without an approver is refused and creates nothing", async () => {
+		const h = harness();
+		const start = buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN);
+		await expect(
+			start.execute(
+				{ title: "reset lane", cwd: makeRepo(repos), brief: "git reset --hard HEAD~1 을 실행해" },
+				{ signal: new AbortController().signal },
+			),
+		).rejects.toThrow("위험 검사에서 막혔습니다(no_approver)");
+		await h.settle();
+		expect(h.store.listLanes()).toHaveLength(0);
+		h.close();
+	});
+
+	test("brief gate: a denied card refuses the start and creates nothing", async () => {
+		const h = harness({ requestApproval: async () => "denied" });
+		const start = buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN);
+		await expect(
+			start.execute(
+				{ title: "reset lane", cwd: makeRepo(repos), brief: "git reset --hard HEAD~1 을 실행해" },
+				{ signal: new AbortController().signal },
+			),
+		).rejects.toThrow("위험 검사에서 막혔습니다(denied)");
+		await h.settle();
+		expect(h.store.listLanes()).toHaveLength(0);
+		h.close();
+	});
+
+	test("brief gate: a clear brief starts without asking, an advisory one notes the scan", async () => {
+		const asked: string[] = [];
+		const h = harness({
+			requestApproval: async (request) => {
+				asked.push(request.summary);
+				return "approved";
+			},
+		});
+		const start = buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN);
+		const clear = await start.execute(
+			{ title: "readme lane", cwd: makeRepo(repos), brief: "README를 정리해" },
+			{ signal: new AbortController().signal },
+		);
+		await h.settle();
+		expect(asked).toHaveLength(0);
+		expect(clear).not.toContain("위험 검사");
+		const advisory = await start.execute(
+			{ title: "deps lane", cwd: makeRepo(repos), brief: "npm install lodash를 실행해" },
+			{ signal: new AbortController().signal },
+		);
+		await h.settle();
+		expect(asked).toHaveLength(0);
+		expect(advisory).toContain("위험 검사: advisory (package_install)");
+		expect(h.store.listLanes()).toHaveLength(2);
+		h.close();
+	});
+
+	test("risk floor: a keyword past the 16k cut still raises the floor (the floor reads the full brief)", async () => {
+		const h = harness();
+		const start = buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN);
+		const brief = `${"가".repeat(16_000)} 결제 시스템을 마이그레이션합니다`;
+		const reply = await start.execute(
+			{ title: "long spec", cwd: makeRepo(repos), brief, risk: "L1" },
+			{ signal: new AbortController().signal },
+		);
+		await h.settle();
+		expect(h.store.listLanes()[0]?.meta.risk).toBe("L3");
+		expect(reply).toContain("위험등급을 L1→L3으로 올렸습니다(키워드: 결제, 마이그레이션).");
+		// The review copy is still the cut one: only the floor reads the full brief.
+		expect(h.store.listLanes()[0]?.meta.brief ?? "").not.toContain("결제");
 		h.close();
 	});
 
@@ -1272,6 +1370,125 @@ describe("status message cadence", () => {
 		await h.manager.tick();
 		expect(h.store.getLane(lane.name)?.meta.renderedRoot).toBe("🔍 retry");
 		expect(h.updates(rootTs).at(-1)).toBe("🔍 retry");
+		h.close();
+	});
+});
+
+/** How many times `thread`'s name was read from the platform: one read per attempt to set its state word. */
+function threadNameReads(h: Harness, thread: string): number {
+	return h.transport.calls.filter((call) => call.method === "getChannel" && call.channelId === thread).length;
+}
+
+/** The names `thread` was renamed to, in order. */
+function threadRenames(h: Harness, thread: string): string[] {
+	return h.transport.calls.flatMap((call) =>
+		call.method === "patchChannel" && call.channelId === thread && call.name !== undefined ? [call.name] : [],
+	);
+}
+
+async function ticks(h: Harness, times: number): Promise<void> {
+	for (let i = 0; i < times; i++) {
+		h.advance(15_000);
+		await h.manager.tick();
+	}
+}
+
+describe("the thread name's state word", () => {
+	test("a closed lane's thread name is not asked for again: 10 ticks make no read and no rename", async () => {
+		const repo = makeRepo(repos);
+		const h = harness();
+		const lane = await h.manager.start({ title: "quiet", cwd: repo, channel: CHANNEL });
+		const thread = lane.threadRef.slice(lane.threadRef.indexOf(":") + 1);
+		await h.settle();
+		commitMore(lane.cwd);
+		await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "s" });
+		expect(h.store.getLane(lane.name)?.status).toBe("closed");
+		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("done");
+		expect(threadRenames(h, thread)).toEqual(["[done] quiet"]);
+		const reads = threadNameReads(h, thread);
+
+		await ticks(h, 10);
+		expect(threadNameReads(h, thread)).toBe(reads);
+		expect(threadRenames(h, thread)).toEqual(["[done] quiet"]);
+		h.close();
+	});
+
+	test("each state change renames the thread exactly once: working → waiting → working → done", async () => {
+		const repo = makeRepo(repos);
+		const h = harness();
+		const lane = await h.manager.start({ title: "words", cwd: repo, channel: CHANNEL });
+		const thread = lane.threadRef.slice(lane.threadRef.indexOf(":") + 1);
+		await h.settle();
+		// The lane opens its thread already named `[working] …`; the first tick records that word without a rename.
+		await ticks(h, 1);
+		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("working");
+		expect(threadRenames(h, thread)).toEqual([]);
+		let reads = threadNameReads(h, thread);
+
+		await h.manager.pause(lane.name, "owner-message");
+		await h.settle();
+		expect(threadRenames(h, thread)).toEqual(["[waiting] words"]);
+		expect(threadNameReads(h, thread)).toBe(reads + 1);
+		await ticks(h, 3);
+		expect(threadNameReads(h, thread)).toBe(reads + 1);
+		reads = threadNameReads(h, thread);
+
+		await h.manager.resume(lane.name, "owner-message");
+		await h.settle();
+		expect(threadRenames(h, thread)).toEqual(["[waiting] words", "[working] words"]);
+		expect(threadNameReads(h, thread)).toBe(reads + 1);
+		reads = threadNameReads(h, thread);
+
+		commitMore(lane.cwd);
+		await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "s" });
+		expect(threadRenames(h, thread)).toEqual(["[waiting] words", "[working] words", "[done] words"]);
+		expect(threadNameReads(h, thread)).toBe(reads + 1);
+		h.close();
+	});
+
+	test("an archived thread's refusal (50083) is taken as written: the word is recorded and not asked for again", async () => {
+		const repo = makeRepo(repos);
+		const h = harness();
+		const lane = await h.manager.start({ title: "archived", cwd: repo, channel: CHANNEL });
+		const thread = lane.threadRef.slice(lane.threadRef.indexOf(":") + 1);
+		await h.settle();
+		commitMore(lane.cwd);
+		h.transport.failNext.patchChannel = [
+			new DiscordCallError("definitive", "discord_http_400:50083 Thread is archived", 400, 50083),
+		];
+		await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "s" });
+		await h.settle();
+		expect(h.store.getLane(lane.name)?.status).toBe("closed");
+		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("done");
+		expect(h.logs.filter((line) => line.includes("lane_thread_status_archived"))).toHaveLength(1);
+		expect(h.logs.filter((line) => line.includes("lane_thread_status_failed"))).toEqual([]);
+		const reads = threadNameReads(h, thread);
+
+		await ticks(h, 10);
+		expect(threadNameReads(h, thread)).toBe(reads);
+		h.close();
+	});
+
+	test("a rate-limited rename is not taken as written: the next tick sets it, once", async () => {
+		const h = harness();
+		const lane = await h.manager.start({ title: "limited", cwd: cwdOf(), channel: CHANNEL });
+		const thread = lane.threadRef.slice(lane.threadRef.indexOf(":") + 1);
+		await h.settle();
+		await ticks(h, 1);
+		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("working");
+		h.transport.failNext.getChannel = [new DiscordRateLimitedError(60_000)];
+		await h.manager.pause(lane.name, "owner-message");
+		await h.settle();
+		expect(h.store.getLane(lane.name)?.status).toBe("paused");
+		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("working");
+		expect(h.logs.filter((line) => line.includes("lane_thread_status_failed"))).toHaveLength(1);
+
+		await ticks(h, 2);
+		expect(threadRenames(h, thread)).toEqual(["[waiting] limited"]);
+		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("waiting");
+		const reads = threadNameReads(h, thread);
+		await ticks(h, 3);
+		expect(threadNameReads(h, thread)).toBe(reads);
 		h.close();
 	});
 });

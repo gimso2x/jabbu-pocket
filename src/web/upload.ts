@@ -9,6 +9,8 @@ import { isInside } from "../safety/inside";
 /** Maximum uploaded file size on web chat (25 MiB per file, matching `MAX_INBOUND_IMAGE_BYTES`). */
 export const WEB_UPLOAD_MAX_BYTES = MAX_INBOUND_IMAGE_BYTES;
 const MULTIPART_OVERHEAD_BYTES = 512 * 1024;
+/** Total wall time allowed for reading one upload body: a trickling head must not wedge later uploads forever. */
+const UPLOAD_READ_TIMEOUT_MS = 60_000;
 const CONTROL_CHARS = /\p{Cc}/u;
 
 const FORBIDDEN_PATH_TOKENS =
@@ -23,7 +25,7 @@ export interface UploadedWebFile {
 
 export type WebUploadOutcome =
 	| { ok: true; path: string; files: UploadedWebFile[] }
-	| { ok: false; status: 400 | 403 | 413; error: string };
+	| { ok: false; status: 400 | 403 | 408 | 413 | 429 | 500 | 507; error: string };
 
 /** Directory holding inbound attachments uploaded via `/api/web/upload`. */
 export function webUploadRoot(homeDir: string): string {
@@ -47,7 +49,7 @@ function ensureSafeDir(dirPath: string): void {
 
 class UploadRefusedError extends Error {
 	constructor(
-		readonly status: 400 | 403 | 413,
+		readonly status: 400 | 403 | 408 | 413,
 		readonly code: string,
 	) {
 		super(code);
@@ -94,7 +96,7 @@ function safeExtension(filename: string, mime: string): string {
 	return "bin";
 }
 
-async function readBoundedBody(request: Request, maxBytes: number): Promise<Uint8Array> {
+async function readBoundedBody(request: Request, maxBytes: number, readTimeoutMs: number): Promise<Uint8Array> {
 	const rawLength = request.headers.get("content-length");
 	if (rawLength !== null) {
 		const declared = Number(rawLength);
@@ -104,9 +106,26 @@ async function readBoundedBody(request: Request, maxBytes: number): Promise<Uint
 	const reader = request.body.getReader();
 	const chunks: Uint8Array[] = [];
 	let total = 0;
+	// A client trickling bytes must not hold the upload queue forever: the whole body read has one deadline.
+	const deadline = Date.now() + readTimeoutMs;
 	try {
 		for (;;) {
-			const next = await reader.read();
+			const remaining = deadline - Date.now();
+			if (remaining <= 0) {
+				await reader.cancel().catch(() => undefined);
+				throw new UploadRefusedError(408, "upload_timeout");
+			}
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const next = await Promise.race([
+				reader.read(),
+				new Promise<never>((_resolve, reject) => {
+					timer = setTimeout(() => reject(new UploadRefusedError(408, "upload_timeout")), remaining);
+				}),
+			]).catch(async (error) => {
+				await reader.cancel().catch(() => undefined);
+				throw error;
+			});
+			clearTimeout(timer);
 			if (next.done) break;
 			if (next.value.byteLength === 0) continue;
 			total += next.value.byteLength;
@@ -169,11 +188,42 @@ export function adoptWebFile(sourcePath: string, homeDir: string, userHome = hom
 	}
 }
 
+/** Uploads run one at a time: each buffers up to ~150 MiB in memory (whole body + form parse + file copies), so concurrent uploads would multiply the peak. */
+let uploadQueue: Promise<unknown> = Promise.resolve();
+/** Uploads waiting behind the running one: past this the queue refuses instead of growing without bound. */
+let uploadWaiting = 0;
+const MAX_WAITING_UPLOADS = 4;
+
 /** Validates, size-caps (25 MiB), and stores uploaded files from `/api/web/upload` under `<home>/media/inbound/web/`. */
 export async function saveWebUpload(
 	request: Request,
 	homeDir: string,
 	userHome = homedir(),
+	options: { readTimeoutMs?: number | undefined } = {},
+): Promise<WebUploadOutcome> {
+	// The 60 s read deadline starts only when the body read starts, so without a cap an upload queued behind a
+	// trickling head would wait indefinitely before its own clock even started.
+	if (uploadWaiting >= MAX_WAITING_UPLOADS) {
+		return { ok: false, status: 429, error: "upload_busy" };
+	}
+	uploadWaiting += 1;
+	const run = uploadQueue.then(() => {
+		uploadWaiting -= 1;
+		return saveWebUploadInner(request, homeDir, userHome, options.readTimeoutMs ?? UPLOAD_READ_TIMEOUT_MS);
+	});
+	// A refused upload must not break the chain for later ones.
+	uploadQueue = run.then(
+		() => undefined,
+		() => undefined,
+	);
+	return run;
+}
+
+async function saveWebUploadInner(
+	request: Request,
+	homeDir: string,
+	userHome = homedir(),
+	readTimeoutMs: number = UPLOAD_READ_TIMEOUT_MS,
 ): Promise<WebUploadOutcome> {
 	try {
 		const root = resolveUploadDir(homeDir, userHome);
@@ -182,7 +232,7 @@ export async function saveWebUpload(
 		const streamCap = isMultipart
 			? MAX_INBOUND_FILES * WEB_UPLOAD_MAX_BYTES + MULTIPART_OVERHEAD_BYTES
 			: WEB_UPLOAD_MAX_BYTES;
-		const body = await readBoundedBody(request, streamCap);
+		const body = await readBoundedBody(request, streamCap, readTimeoutMs);
 		const saved: UploadedWebFile[] = [];
 
 		if (isMultipart) {
@@ -225,7 +275,10 @@ export async function saveWebUpload(
 		if (error instanceof UploadRefusedError) {
 			return { ok: false, status: error.status, error: error.code };
 		}
-		return { ok: false, status: 400, error: "upload_failed" };
+		// A server-side fault (disk full, read-only root, reset body) is not the client's bad request: the
+		// error code stays `upload_failed` but the status says 5xx (507 while out of space).
+		const code = (error as NodeJS.ErrnoException | undefined)?.code;
+		return { ok: false, status: code === "ENOSPC" ? 507 : 500, error: "upload_failed" };
 	}
 }
 

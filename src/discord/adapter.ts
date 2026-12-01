@@ -58,15 +58,23 @@ import {
 	threadRefOf,
 } from "../core/normalize";
 import { parseChatOrigin } from "../core/origin-key";
-import { isHomeCommand, parseCommand, parsePurposeCommand, TAKES_ARG } from "../core/types";
+import { isHomeCommand, parseCommand, TAKES_ARG } from "../core/types";
 import type { Logger } from "../log";
 import { redact } from "../redact";
-import { type BackfillCursors, type BackfillTarget, DiscordBackfill, snowflakeTime } from "./backfill";
-import { type Destination, type DiscordChannel, PUBLIC_THREAD, THREAD_EXISTS, THREAD_NAME_MAX } from "./channel";
+import type { DiscordAdapterOptions } from "./adapter-options";
+
+export type { DiscordAdapterOptions } from "./adapter-options";
+
+import { DiscordBackfill, snowflakeTime } from "./backfill";
+import { type Destination, type DiscordChannel, PUBLIC_THREAD, THREAD_EXISTS } from "./channel";
+import { throwIfThreadDeleted } from "./deleted-thread";
 import { toDiscordEmoji } from "./emoji";
 import { InlineRoots } from "./inline-root";
-import { type DiscordPart, renderDiscordMessages } from "./messages";
+import { ackInteraction } from "./interaction-ack";
+import { type DiscordParts, renderDiscordMessages } from "./messages";
+import { capQuoted } from "./parts";
 import { mergeBackfillPeerParts, notePeerSeen, PEER_PART_WAIT_MS, PeerParts } from "./peer-posts";
+import { THREAD_NAME_MAX } from "./thread-status";
 import {
 	type DiscordAttachment,
 	DiscordCallError,
@@ -103,48 +111,6 @@ const SEEN_INTERACTIONS_MAX = 1000;
 const THREAD_NOTICE_MEMORY = 1000;
 /** Characters of the replied-to post put in the prompt's context line. */
 const REPLY_CONTEXT_MAX = 300;
-export interface DiscordAdapterOptions {
-	/** The port: its transport carries every call, its channel cache tells threads from messages. */
-	channel: DiscordChannel;
-	core: CoreSink;
-	deliveries: DeliverySource;
-	ownerUserId: string;
-	clock: AdapterClock;
-	log: Logger;
-	/** Servers whose messages are taken; absent: every server. DMs are not affected. */
-	guildIds?: readonly string[] | undefined;
-	/** Channel ids where the owner's message counts as addressed without a mention. */
-	mentionFreeChannels?: readonly string[] | undefined;
-	/** The Discord #log ledger channel (`channels.discord.logChannelId`): inbound there or in its threads never becomes a turn. */
-	logChannel?: string | undefined;
-	/** `channels.discord.inlineReplyChannels` and a lookup of a message's recorded origin (an edit goes where its original went). */
-	inline?: ConstructorParameters<typeof InlineRoots>[0];
-	/** In a server channel only a mention addresses the bot. */
-	requireMention?: boolean | undefined;
-	/** Peer bots whose server channel messages that mention this bot are taken (`channels.discord.peerBots`). */
-	peerBots?: PeerBotList | undefined;
-	/** Peer input cap per thread (top-level `peerHopLimit`). Default `DEFAULT_PEER_HOP_LIMIT`. */
-	peerHopLimit?: { turns: number; windowMinutes: number } | undefined;
-	/** Whether a thread root is a registered [TASK]: its status reaction belongs to the task sweep. */
-	isTaskRoot?: ((threadRef: string) => boolean) | undefined;
-	/** Called after a live message failed as `inbound_failed` (the missed-message recovery trigger). */
-	onInboundFailure?: (() => void) | undefined;
-	/**
-	 * Missed-message recovery behind `recover()`: the watermarks and the channels to read (asked at every pass).
-	 * Absent: `recover()` does nothing.
-	 */
-	recovery?: { cursors: BackfillCursors; targets(): BackfillTarget[]; maxPages?: number | undefined } | undefined;
-	/** Directory for downloaded inbound attachments (`<home>/media`); without it attachments are skipped with a note. */
-	mediaRoot?: string | undefined;
-	/** The typing indicator's interval timer (tests fire it by hand). Default `setInterval`/`clearInterval`, unref'd. */
-	typingTimers?: TypingTimers | undefined;
-	/** How long `start()` waits for the first Ready before it lets the daemon go on. Default `START_WAIT_MS`. */
-	startWaitMs?: number | undefined;
-	/** How long a mentioned peer post waits for the rest of its split answer. Default `PEER_PART_WAIT_MS`; 0: no wait. */
-	peerPartWaitMs?: number | undefined;
-	/** A fatal gateway close after `start()` returned: the daemon drops this adapter (see `AdapterDeps.detach`). */
-	onFatal?: ((error: Error) => void) | undefined;
-}
 
 /** The longest `start()` waits for the first Ready; a gateway that is still failing to connect goes on in the background. */
 export const START_WAIT_MS = 30_000;
@@ -155,8 +121,8 @@ interface MessageSpot {
 	messageId: string;
 }
 
-/** One adapter-level block per kind of call: a 429 on posting must not stop status edits, and the other way round. */
-type Route = "post" | "edit" | "delete" | "react" | "typing";
+/** One adapter-level block per kind of call, and per destination channel for posts: a 429 on one channel must not stop another channel's posts or status edits. */
+type Route = `post:${string}` | "edit" | "delete" | "react" | "typing";
 
 export class DiscordAdapter implements ChannelAdapter {
 	readonly platform = "discord" as const;
@@ -187,7 +153,10 @@ export class DiscordAdapter implements ChannelAdapter {
 	readonly #seenInteractions = new Set<string>();
 	readonly #threadNoticeSent = new Set<string>();
 	readonly #recoveredThreads = new Set<string>();
+	/** Serialized chains in flight: `place:<channel>` for placement, thread refs for intake. */
+	readonly #chains = new Map<string, Promise<void>>();
 	#ready: Promise<string | undefined> = Promise.resolve(undefined);
+	#startError: unknown; // what transport.start() rejected with; start() throws it as the cause
 	readonly #startWaitMs: number;
 	readonly #peerParts: PeerParts;
 	readonly #onFatal: ((error: Error) => void) | undefined;
@@ -195,7 +164,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	#startReturned = false;
 	#botUserId: string | undefined;
 	/** Managed bot roles seen on the gateway (`tags.bot_id`): role id → the bot's user id. */
-	readonly #botRoles = new Map<string, string>();
+	readonly #botRoles = new Map<string, { botId: string; guildId: string | undefined }>();
 
 	constructor(options: DiscordAdapterOptions) {
 		this.#port = options.channel;
@@ -226,10 +195,13 @@ export class DiscordAdapter implements ChannelAdapter {
 			source: options.deliveries,
 			sender: deliverySender({
 				gate: this.#gate,
-				key: "post",
+				key: (delivery) => {
+					const target = delivery === undefined ? undefined : parseThreadRef(delivery.threadRef);
+					return `post:${target === undefined ? "" : target.threadTs === TOP_LEVEL_TS ? target.channel : target.threadTs}`;
+				},
 				blockedReason: "discord createMessage",
 				send: (delivery) => this.#send(delivery),
-				finish: (delivery, result) => this.#finishDelivered(delivery, result),
+				finish: (delivery, result) => this.#finishDelivered(delivery, result, options.deliveries),
 			}),
 			clock: options.clock,
 			log: options.log,
@@ -274,7 +246,12 @@ export class DiscordAdapter implements ChannelAdapter {
 						ready: async () => (await this.#ready) !== undefined,
 						locate: (channelId) => this.#port.locate(channelId),
 						preparePage: (msgs) =>
-							mergeBackfillPeerParts(msgs, this.#botUserId, new Set(this.#peerBots.map((p) => p.userId))),
+							mergeBackfillPeerParts(
+								msgs,
+								this.#botUserId,
+								new Set(this.#peerBots.map((p) => p.userId)),
+								this.#roleTokensOf(this.#botUserId ?? ""),
+							),
 						ingest: async (event) => {
 							let opened = false;
 							const outcome = await this.#processMessage(
@@ -300,9 +277,7 @@ export class DiscordAdapter implements ChannelAdapter {
 
 	/** `<@&role>` tokens of the managed roles of the bot with this user id. */
 	#roleTokensOf(userId: string): string[] {
-		const tokens: string[] = [];
-		for (const [roleId, botId] of this.#botRoles) if (botId === userId) tokens.push(`<@&${roleId}>`);
-		return tokens;
+		return [...this.#botRoles].filter(([, role]) => role.botId === userId).map(([roleId]) => `<@&${roleId}>`);
 	}
 
 	/**
@@ -326,14 +301,19 @@ export class DiscordAdapter implements ChannelAdapter {
 				if (this.#startReturned) this.#onFatal?.(error);
 			},
 			channel: (info) => this.#inline.remember(info),
-			channelGone: (id) => this.#port.forget(id),
-			roles: (roles) => {
+			channelGone: (id) => this.#port.noteDeleted(id),
+			roles: (guildId, roles) => {
 				for (const role of roles) {
 					// Gateway payloads are not validated upstream: a role that is not an object is skipped.
 					if (typeof role !== "object" || role === null || typeof role.id !== "string") continue;
-					const botId = role.tags?.bot_id;
-					if (typeof botId === "string") this.#botRoles.set(role.id, botId);
+					if (typeof role.tags?.bot_id === "string") this.#botRoles.set(role.id, { botId: role.tags.bot_id, guildId });
 				}
+			},
+			guildSnapshot: (guildId, channelIds, roleIds) => {
+				if (guildId === undefined || (channelIds.length === 0 && roleIds.length === 0)) return;
+				this.#port.forgetGuildChannels(guildId, new Set(channelIds));
+				for (const [roleId, role] of this.#botRoles)
+					if (role.guildId === guildId && !roleIds.includes(roleId)) this.#botRoles.delete(roleId);
 			},
 		};
 		this.#ready = this.#transport.start(handlers).then(
@@ -344,18 +324,16 @@ export class DiscordAdapter implements ChannelAdapter {
 			},
 			(err: unknown) => {
 				this.#log.error("discord_start_failed", { ...errorFields(err) });
+				this.#startError = err;
 				return undefined;
 			},
 		);
 		const wait = Promise.withResolvers<"pending">();
 		const timer = setTimeout(() => wait.resolve("pending"), this.#startWaitMs);
-		let first: string | undefined | "pending";
-		try {
-			first = await Promise.race([this.#ready, wait.promise]);
-		} finally {
-			clearTimeout(timer);
-		}
-		if (first === undefined) throw new Error("discord gateway did not come up");
+		const first = await Promise.race([this.#ready, wait.promise]).finally(() => clearTimeout(timer));
+		const startError = this.#startError;
+		if (first === undefined)
+			throw new Error(`discord gateway did not come up: ${oneLine(errorText(startError), 200)}`, { cause: startError });
 		if (first === "pending") this.#log.warn("discord_start_pending", { wait_ms: this.#startWaitMs });
 		this.#startReturned = true;
 	}
@@ -395,12 +373,13 @@ export class DiscordAdapter implements ChannelAdapter {
 		const conversation = input.kind === "ch" ? await this.#port.channelInfo(input.conversationId) : undefined;
 		const inChannel = conversation?.guildId !== undefined;
 		const isDm = input.kind === "dm" || (conversation !== undefined && !inChannel);
+		if (isDm) this.#port.remember({ id: input.conversationId, type: DM_CHANNEL });
+		const dest = await this.#port.destination(input.conversationId, input.threadId);
 		return this.#processMessage(
 			{
 				id: input.messageId,
-				// A DM has no threads: its `threadId` is the message the marker replied to, not a channel.
-				channel_id: isDm ? input.conversationId : (input.threadId ?? input.conversationId),
-				...(isDm && input.threadId !== undefined ? { message_reference: { message_id: input.threadId } } : {}),
+				channel_id: dest.channelId,
+				...(dest.messageReference ? { message_reference: { message_id: dest.messageReference.messageId } } : {}),
 				guild_id: inChannel ? conversation?.guildId : undefined,
 				author: { id: this.#owner },
 				content: `${inChannel && botUserId !== undefined ? `<@${botUserId}> ` : ""}${input.text}`,
@@ -426,7 +405,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	async #postText(conversationId: string, threadId: string | undefined, text: string, event: string): Promise<boolean> {
 		try {
 			const destination = await this.#port.destination(conversationId, threadId);
-			await this.#call("post", () =>
+			await this.#call(`post:${destination.channelId}`, () =>
 				this.#transport.createMessage({
 					channelId: destination.channelId,
 					content: cutCodePointSafe(text, MESSAGE_CONTENT_LIMIT),
@@ -471,10 +450,8 @@ export class DiscordAdapter implements ChannelAdapter {
 			return;
 		}
 		this.#seenInteractions.add(interaction.id);
-		if (this.#seenInteractions.size > SEEN_INTERACTIONS_MAX) {
-			const oldest = this.#seenInteractions.values().next().value;
-			if (oldest !== undefined) this.#seenInteractions.delete(oldest);
-		}
+		if (this.#seenInteractions.size > SEEN_INTERACTIONS_MAX)
+			this.#seenInteractions.delete(this.#seenInteractions.values().next().value as string);
 		const userId = (interaction.member?.user ?? interaction.user)?.id ?? "";
 		const actionContext = {
 			customId: interaction.data?.custom_id,
@@ -484,7 +461,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		};
 		try {
 			const respond = (response: { type: number; data?: Record<string, unknown> }) =>
-				this.#transport.respondInteraction({ interactionId: interaction.id, token: interaction.token, response });
+				ackInteraction(this.#transport, this.#clock, this.#log, interaction, response);
 			if (!isOwner(userId, this.#owner)) {
 				this.#log.warn("action_denied", { user: userId });
 				await respond({ type: CHANNEL_MESSAGE, data: { content: DENIED_TEXT, flags: EPHEMERAL } });
@@ -492,12 +469,9 @@ export class DiscordAdapter implements ChannelAdapter {
 			}
 			const customId = interaction.data?.custom_id;
 			const message = interaction.message;
-			try {
-				await respond({ type: DEFERRED_UPDATE_MESSAGE });
-			} catch (err) {
-				// The click is the owner's either way; only Discord's "interaction failed" hint shows.
-				this.#log.warn("interaction_ack_failed", { id: interaction.id, error: errorText(err) });
-			}
+			// Discord refused the ACK, so the owner saw this click fail: running the action would execute it blind,
+			// and the owner's re-click would run it a second time. An ambiguous failure may have landed, so it runs.
+			if ((await respond({ type: DEFERRED_UPDATE_MESSAGE })) === "failed-definitive") return;
 			if (customId === undefined || message === undefined) return;
 			try {
 				this.#port.rememberMessage(message.id, message.channel_id);
@@ -523,10 +497,16 @@ export class DiscordAdapter implements ChannelAdapter {
 		}
 	}
 
-	/** Sends an ephemeral follow-up via webhook without overwriting `@original` (the card message itself). */
+	/** Sends an ephemeral follow-up via webhook without overwriting `@original` (the card message itself). Past the token's near-expiry — 14 of its 15 minutes from the interaction id's own snowflake — the confirmation goes as a normal reply under the card instead, so a slow action's confirmation is not silently lost. An id that is not a snowflake takes the webhook path (its age is unknown). */
 	async #followupEphemeral(interaction: DiscordInteraction, text: string, logEvent: string): Promise<void> {
+		const message = interaction.message;
+		const created = /^\d+$/.test(interaction.id) ? snowflakeTime(interaction.id) : undefined;
+		if (message !== undefined && created !== undefined && this.#clock.now() - created >= 14 * 60_000) {
+			await this.#postText(message.channel_id, message.id, redact(text), "action_reply_fallback_failed");
+			return;
+		}
 		try {
-			await this.#call("post", () =>
+			await this.#call("post:interaction", () =>
 				this.#transport.followupInteraction({
 					applicationId: interaction.application_id,
 					token: interaction.token,
@@ -564,8 +544,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			const editedMs = Date.parse(editedAt);
 			if (Number.isNaN(editedMs)) return drop("edit_partial");
 			if (editedMs - snowflakeTime(event.id) > EDIT_WINDOW_MS) return drop("edit_too_late");
-			if (parseCommand(content) !== undefined || parsePurposeCommand(content) !== undefined)
-				return drop("edit_command");
+			if (parseCommand(content) !== undefined) return drop("edit_command");
 			await this.#processMessage(event, [], false, undefined, editedAt);
 		});
 	}
@@ -604,6 +583,15 @@ export class DiscordAdapter implements ChannelAdapter {
 		return `답장 대상(${label}): ${cutCodePointSafe(content, REPLY_CONTEXT_MAX)}`;
 	}
 
+	/** Runs `work` after the previous run on `key` settles; the chain survives a rejection. */
+	#chain<T>(map: Map<string, Promise<void>>, key: string, work: () => Promise<T>): Promise<T> {
+		const run = (map.get(key) ?? Promise.resolve()).then(work);
+		const chained = run.then(() => undefined).catch(() => undefined);
+		map.set(key, chained);
+		void chained.finally(() => void (map.get(key) === chained && map.delete(key)));
+		return run;
+	}
+
 	/**
 	 * `injected`: a `jabbu-pocket inject` message (`OwnerIngest.injected`), which may not answer a card. `onThread`: told when
 	 * the message opened its own thread (recovery picks its notice's place by it).
@@ -634,29 +622,55 @@ export class DiscordAdapter implements ChannelAdapter {
 		let threadId: string | undefined;
 		if (dm) this.#port.remember({ id: event.channel_id, type: DM_CHANNEL });
 		else {
-			const info = await this.#port.channelInfo(event.channel_id);
-			if (info === undefined) throw new Error(`unknown channel ${event.channel_id}`);
-			if (info.parentId !== undefined && info.type !== 0) {
-				conversationId = info.parentId;
-				threadId = event.channel_id;
+			// One chain per channel places messages in arrival order (an edit must not overtake its original).
+			const place = await this.#chain(this.#chains, `place:${event.channel_id}`, async () => {
+				const { conversationId, threadId } = await this.#serverPlace(event);
 				// Warm the parent (cached per channel) so the prompt can name it; a failed lookup costs only that line.
-				await this.#port.channelInfo(conversationId).catch((err: unknown) => {
-					this.#log.warn("channel_info_failed", { channel: conversationId, error: errorText(err) });
-				});
-			}
+				if (threadId !== undefined)
+					await this.#port.channelInfo(conversationId).catch((err: unknown) => {
+						this.#log.warn("channel_info_failed", { channel: conversationId, error: errorText(err) });
+					});
+				return { conversationId, threadId };
+			});
 			// The log channel is a ledger, not a conversation: nothing said there or in its threads reaches omp.
-			if (conversationId === this.#logChannel) return this.#drop(event, "log_channel");
+			if (place.conversationId === this.#logChannel) return this.#drop(event, "log_channel");
+			({ conversationId, threadId } = place);
 		}
+		// One thread's intake runs in arrival order: an edit must not overtake the original it fixes, and a
+		// reply must not record before the root that opened its thread (other threads run beside). A DM has no
+		// thread, so its messages share the conversation's top-level key: a file-carrying message whose download
+		// is slow must not be overtaken by the plain message after it.
+		// A thread reply waits out its root's placement first: the root resumes from its own placement (and
+		// takes its intake slot) before a waiter on that placement chain does, so the reply queues behind it.
+		if (threadId !== undefined) await this.#chains.get(`place:${conversationId}`);
+		const intakeKey = threadRefOf(conversationId, dm ? TOP_LEVEL_TS : (threadId ?? event.id));
+		return this.#chain(this.#chains, intakeKey, () =>
+			this.#processMessagePlaced(event, quoted, injected, onThread, editedAt, {
+				conversationId,
+				threadId,
+				dm,
+				botUserId,
+			}),
+		);
+	}
+
+	/** The rest of `#processMessage` once the thread is known, run serialized per thread ref (see there). */
+	async #processMessagePlaced(
+		event: DiscordMessageEvent,
+		quoted: readonly string[],
+		injected: boolean,
+		onThread: (() => void) | undefined,
+		editedAt: string | undefined,
+		place: { conversationId: string; threadId: string | undefined; dm: boolean; botUserId: string },
+	): Promise<IngestOutcome> {
+		const { conversationId, threadId, dm, botUserId } = place;
 		// Only an original taken as plain owner input can be edited: a card reply the card consumed leaves no row.
 		if (editedAt !== undefined) {
 			const original = threadRefOf(conversationId, event.id);
 			if (this.#core.hasInbound?.(original) !== true) return this.#drop(event, "edit_no_original");
 			// A command is never run again: an original that was one stays one, whatever it was fixed into.
 			const originalText = this.#core.inboundText?.(original);
-			if (
-				originalText !== undefined &&
-				(parseCommand(originalText) !== undefined || parsePurposeCommand(originalText) !== undefined)
-			)
+			if (originalText !== undefined && parseCommand(originalText) !== undefined)
 				return this.#drop(event, "edit_command");
 		}
 		const spot: MessageSpot = { channelId: event.channel_id, messageId: event.id };
@@ -719,7 +733,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			botUserId,
 			ownerUserId: this.#owner,
 			text,
-			quoted: [...quoted, ...forwarded, ...(replyContext === undefined ? [] : [replyContext])],
+			quoted: capQuoted([...quoted, ...forwarded, ...(replyContext === undefined ? [] : [replyContext])]),
 			channel: conversationId,
 			ts: event.id,
 			threadTs: threadId,
@@ -770,6 +784,9 @@ export class DiscordAdapter implements ChannelAdapter {
 	 * The edit as an owner input. `normalizeInbound` sees the original id and the edited text only, so the origin key
 	 * and thread ref come out as the original's; then the id gets its `#edit:` tail (a redelivery is a duplicate) and the
 	 * text its marker. A channel root's edit goes where the original went (the channel session or the thread it opened); none is opened here.
+	 * The origin is the one the original was recorded under, not the place-derived one: a lane-thread message was
+	 * recorded under the lane's origin and a routed card reply under the asking origin, and the edit's correction
+	 * belongs to that same session.
 	 */
 	async #recordEdit(
 		event: DiscordMessageEvent,
@@ -779,16 +796,14 @@ export class DiscordAdapter implements ChannelAdapter {
 		editedAt: string,
 	): Promise<IngestOutcome> {
 		const { conversationId, dm, botUserId } = place;
-		let origin: string | undefined;
-		if (!dm && place.threadId === undefined) {
-			origin = this.#inline.originOf(conversationId, event.id);
-			if (origin === undefined) return this.#drop(event, "edit_no_thread");
-		}
+		const origin = !dm && place.threadId === undefined ? this.#inline.originOf(conversationId, event.id) : undefined;
+		if (origin === undefined && !dm && place.threadId === undefined) return this.#drop(event, "edit_no_thread");
+		const files = event.attachments ?? [];
 		const gate = normalizeInbound({
 			userId: event.author.id,
 			botUserId,
 			ownerUserId: this.#owner,
-			text,
+			text: files.length > 0 && text.trim() === "" ? "[file]" : text,
 			quoted: [],
 			channel: conversationId,
 			ts: event.id,
@@ -797,11 +812,14 @@ export class DiscordAdapter implements ChannelAdapter {
 			platform: "discord",
 		});
 		if (!gate.accept) return this.#drop(event, gate.reason);
+		// An edit that adds (or replaces) a file fetches it like the original did; the download is
+		// idempotent (same `<message id>` dir, existing files skipped), so an unchanged file costs nothing.
+		const notes = files.length === 0 ? [] : await this.#collectAttachments(event, files);
 		const recorded = {
 			...gate.inbound,
-			originKey: origin ?? gate.inbound.originKey,
+			originKey: this.#core.inboundOrigin?.(gate.inbound.platformMessageId) ?? origin ?? gate.inbound.originKey,
 			platformMessageId: `${gate.inbound.platformMessageId}#edit:${editedAt}`,
-			text: `${EDIT_MARKER}\n${gate.inbound.text}`,
+			text: `${EDIT_MARKER}\n${gate.inbound.text}${notes.length === 0 ? "" : `\n${notes.join("\n")}`}`,
 		};
 		return recordInbound(this.#core, this.#log, recorded, (thread, showStatus, originKey) =>
 			this.#beginStatus(recorded.threadRef, thread.channel, thread.threadTs, spot, originKey, {
@@ -821,7 +839,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		const drop = (reason: string): IngestOutcome => this.#drop(event, reason, peer.userId);
 		if (event.guild_id === undefined) return drop("peer_dm");
 		if (this.#guildIds !== undefined && !this.#guildIds.has(event.guild_id)) return drop("guild_not_allowed");
-		const tokens = [`<@${botUserId}>`, `<@!${botUserId}>`];
+		const tokens = [`<@${botUserId}>`, `<@!${botUserId}>`, ...this.#roleTokensOf(botUserId)];
 		const partKey = `${event.channel_id}:${peer.userId}`;
 		if (!tokens.some((token) => event.content.includes(token))) {
 			if (!fromBackfill && this.#peerParts.join(partKey, event, this.#log)) return "recorded";
@@ -841,9 +859,11 @@ export class DiscordAdapter implements ChannelAdapter {
 		let text = content;
 		for (const token of tokens) text = text.split(token).join(" ");
 		text = text.trim();
-		const quoted = (event.embeds ?? [])
-			.flatMap((embed) => [embed.title, embed.description])
-			.filter((part): part is string => typeof part === "string" && part !== "");
+		const quoted = capQuoted(
+			(event.embeds ?? [])
+				.flatMap((embed) => [embed.title, embed.description])
+				.filter((part): part is string => typeof part === "string" && part !== ""),
+		);
 		const opensThread = threadId === undefined && this.#core.knowsThread?.(threadRef) !== true;
 		const result = normalizePeerInbound({
 			peer,
@@ -895,8 +915,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			files,
 			saveOne: (file, dir) => {
 				const where = { channel: event.channel_id, id: event.id };
-				const image = (file.content_type ?? "").startsWith("image/");
-				const cap = image ? MAX_INBOUND_IMAGE_BYTES : MAX_INBOUND_DOC_BYTES;
+				const cap = (file.content_type ?? "").startsWith("image/") ? MAX_INBOUND_IMAGE_BYTES : MAX_INBOUND_DOC_BYTES;
 				if (file.size > cap) {
 					this.#log.warn("attachment_too_large", { ...where, size: file.size, max: cap });
 					return `[첨부 실패: ${oneLine(file.filename, 120)} — too_large (${file.size} > ${cap} bytes)]`;
@@ -965,7 +984,6 @@ export class DiscordAdapter implements ChannelAdapter {
 		injected: boolean,
 	): Promise<IngestOutcome | undefined> {
 		if (this.#core.onCardReply === undefined || text === "") return undefined;
-		const platformMessageId = threadRefOf(conversationId, event.id);
 		const cards = [this.#refInOtherChannel(event) ? undefined : event.message_reference?.message_id, threadId].filter(
 			(id): id is string => id !== undefined && id !== event.id,
 		);
@@ -974,7 +992,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			const settled = await settleCardReply(
 				this.#core,
 				this.#log,
-				{ threadRef, platformMessageId, text, injected },
+				{ threadRef, platformMessageId: threadRefOf(conversationId, event.id), text, injected },
 				(originKey) =>
 					this.#beginStatus(threadRef, conversationId, card, spot, originKey, { showStatus: true, typing: true }),
 			);
@@ -1080,7 +1098,7 @@ export class DiscordAdapter implements ChannelAdapter {
 
 	#haltTyping(typing: TypingEntry): void {
 		typing.stopped = true;
-		if (typing.handle !== undefined) this.#typingTimers.clear(typing.handle);
+		this.#typingTimers.clear(typing.handle);
 		typing.handle = undefined;
 	}
 
@@ -1095,7 +1113,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	async #createStatus(entry: StatusEntry, text: string): Promise<void> {
 		return createStatusMessage(entry, this.#log, async () => {
 			const destination = await this.#port.destination(entry.channel, entry.root);
-			const posted = await this.#call("post", () =>
+			const posted = await this.#call(`post:${destination.channelId}`, () =>
 				this.#transport.createMessage({
 					channelId: destination.channelId,
 					content: text,
@@ -1176,65 +1194,62 @@ export class DiscordAdapter implements ChannelAdapter {
 
 	async #send(delivery: DeliveryItem): Promise<DeliverySendResult> {
 		const target = parseThreadRef(delivery.threadRef);
-		if (target === undefined)
-			return { kind: "failed", error: `invalid thread_ref ${delivery.threadRef}`, outcome: "definitive", sentParts: 0 };
+		if (target === undefined) return failedDelivery(`invalid thread_ref ${delivery.threadRef}`, 0, () => true);
 		const topLevel = target.threadTs === TOP_LEVEL_TS;
 		const footer = answerFooter(delivery, (ref, origin, outcome) => this.#status.footer(ref, origin, outcome));
 		let sent = delivery.sentParts ?? 0;
 		// A top-level answer is one message: parts 2+ reply to part 1 instead of standing alone.
 		let replyTo = topLevel && sent > 0 ? (delivery.replyTs ?? undefined) : undefined;
-		const deferred = (err: DiscordRateLimitedError): DeliverySendResult => ({
-			kind: "deferred",
-			error: err,
-			retry: {
-				// `untilOf` also returns a block that already passed (one parked by an unrelated call): a 429 raised
-				// off the gate's path (a channel lookup inside `destination()`) must not schedule the retry in the
-				// past — the row would be claimable again at once and spin without ever counting a failure.
-				at: Math.max(this.#gate.untilOf("post") ?? 0, this.#clock.now() + err.retryAfterMs),
-				sentParts: sent,
-				...(topLevel && replyTo !== undefined ? { replyTs: replyTo } : {}),
-			},
-		});
-		let parts: DiscordPart[];
-		let destination: Destination | undefined;
+		const deferred = (err: DiscordRateLimitedError, key: string): DeliverySendResult => {
+			// Park the delivery key too: the pump checks `post:<threadTs>`, not the post's `post:<channel>`.
+			if (!topLevel && key !== `post:${target.threadTs}`) this.#gate.park(`post:${target.threadTs}`, err.retryAfterMs);
+			return {
+				kind: "deferred",
+				error: err,
+				retry: {
+					// `untilOf` may return an already-passed block, so an off-path 429 must not schedule in the past:
+					// the row would be instantly claimable again and spin without counting a failure.
+					at: Math.max(this.#gate.untilOf(key) ?? 0, this.#clock.now() + err.retryAfterMs),
+					sentParts: sent,
+					...(topLevel && replyTo !== undefined ? { replyTs: replyTo } : {}),
+				},
+			};
+		};
+		let parts: DiscordParts, destination: Destination | undefined;
 		try {
 			// Mention tokens in the port's syntax, then thread-link tokens.
 			const links = /\{\{thread-link:([0-9]+):([0-9]+)\}\}/g;
 			const body = await resolveThreadLinks(renderMentions(delivery.body, this.#port), links, this.#log, (id, root) =>
 				this.#port.permalink({ platform: "discord", conversationId: id, messageId: root, threadId: root }),
 			);
-			const rendered = renderDiscordMessages(body, delivery.redelivered, footer);
-			if (rendered.cardIssues !== undefined) {
-				this.#log.warn("card_spec_invalid", {
-					id: delivery.deliveryId,
-					issues: rendered.cardIssues.slice(0, 5).map((issue) => issue.slice(0, 200)),
-				});
-			}
-			parts = rendered;
+			parts = renderDiscordMessages(body, delivery.redelivered, footer);
+			const issues = parts.cardIssues?.slice(0, 5).map((issue) => issue.slice(0, 200));
+			if (issues !== undefined) this.#log.warn("card_spec_invalid", { id: delivery.deliveryId, issues });
 			sent = Math.min(sent, parts.length);
+			// A resume with no unposted parts must not be confirmed sent (round 14 F1): hold it for the owner instead.
+			if (sent >= parts.length)
+				return failedDelivery(`resume rendered ${parts.length} parts, ${sent} already sent`, sent);
+			// A thread the ledger knows that Discord no longer has is deleted, not not-yet-created (a restart lost the
+			// tombstone): fail it before `destination()` can reply in the parent channel.
+			if (!topLevel) await throwIfThreadDeleted(this.#port, this.#core, target, delivery.originKey);
 			destination = topLevel ? undefined : await this.#port.destination(target.channel, target.threadTs);
 		} catch (err) {
 			// Nothing was posted for this attempt: a failed lookup is a definitive failure, retried with backoff.
-			if (err instanceof DiscordRateLimitedError) return deferred(err);
+			if (err instanceof DiscordRateLimitedError) return deferred(err, `post:${target.channel}`);
 			return { kind: "failed", error: errorText(err), outcome: "definitive", sentParts: sent };
 		}
 		try {
 			for (let index = sent; index < parts.length; index++) {
 				const part = parts[index];
 				if (part === undefined) continue;
-				const channelId = destination?.channelId ?? target.channel;
-				const messageReference =
-					destination === undefined
-						? replyTo === undefined
-							? undefined
-							: { messageId: replyTo }
-						: destination.messageReference;
-				const posted = await this.#call("post", () =>
+				const topRef = replyTo === undefined ? undefined : { messageId: replyTo };
+				const messageReference = topLevel ? topRef : index === 0 ? destination?.messageReference : undefined;
+				const posted = await this.#call(`post:${destination?.channelId ?? target.channel}`, () =>
 					this.#transport.createMessage({
-						channelId,
+						channelId: destination?.channelId ?? target.channel,
 						content: part.content,
 						messageReference,
-						allowedMentions: this.#port.allowedMentions(part.content),
+						allowedMentions: this.#port.allowedMentions(part.content, part.embeds),
 						...(part.embeds === undefined ? {} : { embeds: part.embeds }),
 						// A repost of the same delivery part (a restart's drain) carries the same nonce, so Discord drops it.
 						nonce: deliveryNonce(`${delivery.deliveryId}:${index}`),
@@ -1246,18 +1261,19 @@ export class DiscordAdapter implements ChannelAdapter {
 			}
 			return { kind: "sent", parts: parts.length };
 		} catch (err) {
-			if (err instanceof DiscordRateLimitedError) return deferred(err);
-			// Discord refused the first message (4xx): nothing of the answer exists. Anything else — a network or 5xx
-			// error, or a refusal after parts went out — may leave a partial answer, so it is never resent blindly.
+			if (err instanceof DiscordRateLimitedError)
+				return deferred(err, `post:${destination?.channelId ?? target.channel}`);
+			// A first-message 4xx leaves nothing; any later failure may leave a partial answer, so never resend blindly.
 			return failedDelivery(err, sent, (e) => e instanceof DiscordCallError && e.kind === "definitive", replyTo);
 		}
 	}
 
 	/** After the confirm or once the answer is given up: the shared status finish over this adapter's statuses. */
-	#finishDelivered(delivery: DeliveryItem, result: "sent" | "undelivered"): Promise<void> {
+	#finishDelivered(delivery: DeliveryItem, result: "sent" | "undelivered", deliveries: DeliverySource): Promise<void> {
 		return finishDeliveryStatus(delivery, result, {
 			finishStatus: (threadRef, originKey, outcome, action) => this.finishStatus(threadRef, originKey, outcome, action),
 			tracks: (threadRef, originKey) => this.#status.tracks(threadRef, originKey),
+			hasHeld: deliveries.hasHeld,
 		});
 	}
 }

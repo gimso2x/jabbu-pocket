@@ -70,6 +70,7 @@ export interface ColdCacheInfo {
 	prefixTokens: number;
 	idleMs: number; // time since the baseline call
 	estimatedCost?: number; // dollars to rewrite the prefix at the last known cache write price; absent when unknown
+	sessionBytes?: number; // a rotation forced by the session file's size (`SESSION_ROTATE_MAX_BYTES`)
 }
 
 /**
@@ -162,17 +163,13 @@ export interface MailboxDeps {
 	usageProvider?: (originKey: string) => Promise<string>;
 	/** `!distill` answer for an origin: starts a skill review of its session and says so (or why not); absent = not wired. */
 	distillProvider?: (originKey: string) => Promise<string>;
-	/**
-	 * `!budget` answer: today's ledger total, top origins and both ceilings; absent = not wired.
-	 */
-	budgetProvider?: () => Promise<string>;
 	/** Read on every new turn: whether its prompt may carry channel-scoped recall. Absent = never. */
 	recallEnabled?: () => boolean;
 	/** Read when a child starts: whether it gets jabbu host tools (an omp child; agy gets none). Absent = yes. */
 	hostTools?: () => boolean;
 	/**
 	 * Live `costCap` from config, read per assistant call: `turnUsd` steers a turn at the ceiling and stops it at
-	 * 1.5x. Absent, or a key absent, = that ceiling is off. `dailyUsd` is not read here (`src/ops/cost-cap.ts`).
+	 * 3x. Absent, or a key absent, = that ceiling is off. `dailyUsd` is not read here (`src/ops/cost-cap.ts`).
 	 */
 	costCap?: () => { turnUsd?: number; dailyUsd?: number } | undefined;
 	/**
@@ -193,8 +190,8 @@ export interface MailboxDeps {
 	idleStopMs?: number;
 	/** Consecutive failed turns that fire `onEscalate` (default 3); 0 disables escalation. */
 	escalateAfter?: number;
-	/** Owner escalation of a stalled turn: at most once per turn (`opRef`). */
-	onStallEscalate?: (info: StallEscalation) => void;
+	/** Owner escalation of a stalled turn: at most once per turn (`opRef`), re-armed when the notice was not delivered. */
+	onStallEscalate?: (info: StallEscalation) => boolean | Promise<boolean> | undefined;
 	/** Status text switches to stalled on first stall and back after `STALL_RELEASE_MS` without another stall. */
 	onStall?: (info: { originKey: string; threadRef: string; stalled: boolean; silentMs: number }) => void;
 	/**
@@ -216,6 +213,8 @@ export interface MailboxDeps {
 	coldResumeRotateTokens?: () => number;
 	/** A conversation turn started a new session at resume (cold cache, `shouldRotateOnColdResume`); once per rotation. */
 	onColdResumeRotated?: (info: ColdCacheInfo) => void;
+	/** A lane's session file reached `SESSION_ROTATE_MAX_BYTES` (lanes never rotate); once per session file per process. */
+	onLargeLaneSession?: (info: { originKey: string; threadRef: string; sessionBytes: number }) => void;
 	/** True while a restart drain runs: messages are recorded `pending` only — no new turn, no steer, no command. */
 	isDraining?: () => boolean;
 	/** True while held (paused lane): pending rows wait until resumed (`!` commands still run). */
@@ -272,11 +271,6 @@ export interface MailboxDeps {
 	onTurnSettled?: (info: TurnSettledInfo) => void;
 	/** The repository HEADs around a conversation turn (wiki turn notes); absent = no git is started. */
 	turnHeads?: TurnHeadsDeps;
-	/**
-	 * `!brief`: draws the origin's one-page status picture and uploads it to `threadRef`. Resolving = the image is in
-	 * the thread; throwing = nothing was uploaded and the reason becomes the one failure line. Absent = not wired.
-	 */
-	briefingProvider?: (originKey: string, threadRef: string) => Promise<void>;
 	/** `!restart`: called with the row's origin and thread, its line becomes the answer. Absent = not wired. */
 	restartProvider?: RestartProvider;
 	/** `/usage-reset-jabbu`: resets quota holds/usage blocks; absent = not wired. */
@@ -528,6 +522,8 @@ export interface MailboxState {
 	originKey: string;
 	driverRunning: boolean;
 	busy: boolean;
+	/** Pid of the live omp child; absent when no child runs or it exposes none. */
+	ompPid?: number;
 	/** Thread of the running turn's lead message; absent when no turn runs. */
 	threadRef?: string;
 }

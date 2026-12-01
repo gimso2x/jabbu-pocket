@@ -1,38 +1,23 @@
 import { Database } from "bun:sqlite";
-import { createHash } from "node:crypto";
-import {
-	chmodSync,
-	closeSync,
-	existsSync,
-	fsyncSync,
-	lstatSync,
-	mkdirSync,
-	openSync,
-	readdirSync,
-	readFileSync,
-	readSync,
-	realpathSync,
-	renameSync,
-	rmSync,
-	statSync,
-} from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
+import { createPendingBundle, type PendingBundle, TAR_CREATE_TIMEOUT_MS, TAR_LIST_TIMEOUT_MS } from "./backup-bundle";
 import { BackupError } from "./backup-error";
-import { refuseSecretHardLink, secretInodes, treeBytes } from "./backup-tree";
-import { parseStampFields, parseStampTs, writeAtomic0600 } from "./stamp";
+import { fsyncFile, fsyncPath, placeFile, sha256File } from "./backup-files";
+import { readStampFields, writeAtomic0600 } from "./stamp";
+
+export { BUNDLE_SOURCES } from "./backup-bundle";
+export { fsyncPath, sha256File };
 
 /** Daily backup files live at `<home>/backups/jabbu-YYYYMMDD-HHMMSS.db`; the stamp sits next to them. */
 export const BACKUP_FILE_PATTERN = /^jabbu-\d{8}-\d{6}\.db$/;
 /** Daily bundle files live next to the db snapshots with the same timestamp: `jabbu-bundle-YYYYMMDD-HHMMSS.tar.gz`. */
 export const BUNDLE_FILE_PATTERN = /^jabbu-bundle-\d{8}-\d{6}\.tar\.gz$/;
+export const PRE_RESTORE_PATTERN = /^pre-restore-\d{8}-\d{6}(-\d+)?$/; // `backups/pre-restore-<stamp>` generations
+/** How many `pre-restore-*` generations pruning keeps (newest first). */
+export const PRE_RESTORE_KEEP = 5;
 export const STAMP_FILE = "last-backup.ok";
 export const DEFAULT_KEEP = 14;
-/**
- * What the daily bundle carries next to the ledger: the omp session originals (the bot's conversation memory), the
- * config, and the non-git `workspace/` (persona, retros) and `scripts/` (monitor collectors). `<home>/secrets` is deliberately NOT on this list — backups must never grow a copy of the tokens.
- * Exported so `jabbu-pocket doctor` can tell "nothing to bundle" (a ledger-only home) from "should have bundled".
- */
-export const BUNDLE_SOURCES = ["sessions", "config.json", "workspace", "scripts"] as const;
 /** Combined size ceiling of the bundle sources (sessions measured 88MB on 2026-11-03, workspace/ + scripts/ ~120KB; 512MB is two orders of headroom). */
 export const DEFAULT_MAX_BUNDLE_BYTES = 512 * 1024 * 1024;
 
@@ -49,6 +34,10 @@ export interface BackupOptions {
 	maxBundleBytes?: number;
 	/** The tar binary (tests inject this). Default `tar` on PATH. */
 	tarBin?: string;
+	/** Bound on the bundle's `tar -czf` (tests inject a small one). Default `TAR_CREATE_TIMEOUT_MS`. */
+	tarCreateTimeoutMs?: number;
+	/** Bound on the bundle's `tar -tzf` listing (tests inject a small one). Default `TAR_LIST_TIMEOUT_MS`. */
+	tarListTimeoutMs?: number;
 	/**
 	 * Snapshot the db only (`apply`'s pre-restart backup): no bundle, and the stamp is left as it is - a stamp without a
 	 * bundle would fail doctor's `backup bundle` check, and the daily backup keeps the stamp and its bundle fresh.
@@ -80,185 +69,9 @@ export function backupStamp(date: Date): string {
 	return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
 }
 
-/** Bytes per readSync chunk when hashing a backup file: RAM stays at this size regardless of file size. */
-const HASH_CHUNK_BYTES = 1024 * 1024;
-
-export function sha256File(path: string): string {
-	const hash = createHash("sha256");
-	const buf = Buffer.alloc(HASH_CHUNK_BYTES);
-	const fd = openSync(path, "r");
-	try {
-		let position = 0;
-		for (;;) {
-			const read = readSync(fd, buf, 0, HASH_CHUNK_BYTES, position);
-			if (read === 0) break;
-			hash.update(read === HASH_CHUNK_BYTES ? buf : buf.subarray(0, read));
-			position += read;
-		}
-	} finally {
-		closeSync(fd);
-	}
-	return hash.digest("hex");
-}
-
-function fsyncFile(path: string): void {
-	const fd = openSync(path, "r+");
-	try {
-		fsyncSync(fd);
-	} finally {
-		closeSync(fd);
-	}
-}
-
-/** fsync through a read-only handle: works for a directory and for a file alike. */
-export function fsyncPath(path: string): void {
-	const fd = openSync(path, "r");
-	try {
-		fsyncSync(fd);
-	} finally {
-		closeSync(fd);
-	}
-}
-
 /** Atomic 0600 write: temp file + rename, so a half-written stamp is never observable. */
 export function writeStampAtomic(backupsDir: string, content: string, name: string = STAMP_FILE): string {
 	return writeAtomic0600(join(backupsDir, name), content);
-}
-
-interface PendingBundle {
-	tmp: string;
-	target: string;
-}
-
-/** GNU tar's only warning that still leaves a complete archive: a file (a live session log) grew while it was read. */
-const FILE_CHANGED_WARNING = /^tar: .+: file changed as we read it$/;
-
-/** `tar -c` exit 0, or exit 1 whose every stderr line is the file-changed warning; anything else is a failure. */
-function tarCreateSucceeded(exitCode: number | null, stderr: string): boolean {
-	if (exitCode === 0) return true;
-	if (exitCode !== 1) return false;
-	const lines = stderr.split("\n").filter((line) => line.trim() !== "");
-	return lines.length > 0 && lines.every((line) => FILE_CHANGED_WARNING.test(line));
-}
-
-/**
- * Tars the bundle sources (`sessions/`, `config.json`, `workspace/`, `scripts/`) of `<homeDir>` into a temp file and verifies the archive
- * lists every source. `undefined` when the home has no sources at all (a ledger-only home has nothing to bundle).
- * Anything that goes wrong fails the whole backup: a stamp must never claim a bundle that was not verified.
- */
-function createPendingBundle(
-	homeDir: string,
-	backupsDir: string,
-	stamp: string,
-	maxBytes: number,
-	tarBin: string,
-): PendingBundle | undefined {
-	// lstat, not existsSync: a dangling or cyclic top-level link is a source that must fail, not one to skip.
-	const sources = BUNDLE_SOURCES.filter((name) => lstatSync(join(homeDir, name), { throwIfNoEntry: false }));
-	if (sources.length === 0) return undefined;
-	let tmp: string | undefined;
-	try {
-		const secretsDir = join(homeDir, "secrets");
-		const secretsReal = existsSync(secretsDir) ? realpathSync(secretsDir) : secretsDir;
-		const secrets = secretInodes(secretsReal);
-		/** Top-level symlinked sources and their real targets: only that one link is followed, never links inside it. */
-		const linked = new Map<string, string>();
-		/** Real path of every source seen so far, plain ones included: a link into a plain source would archive it twice. */
-		const reals = new Map<string, string>();
-		const homeReal = realpathSync(homeDir);
-		/** Directory sources that had entries before tar ran: their archive must carry at least one member below them. */
-		const nonEmpty = new Set<string>();
-		let bytes = 0;
-		for (const source of sources) {
-			const path = join(homeDir, source);
-			let stat = lstatSync(path);
-			let real = path;
-			if (stat.isSymbolicLink()) {
-				try {
-					real = realpathSync(path);
-				} catch (error) {
-					throw new BackupError("bundle_failed", `${source} link does not resolve: ${(error as Error).message}`);
-				}
-				if (isWithin(real, secretsReal) || isWithin(secretsReal, real)) {
-					throw new BackupError("bundle_failed", `${source} links to or around secrets/`);
-				}
-				stat = statSync(real);
-				// A linked source must be what the plain one would be: config.json a file, the rest directories.
-				if (stat.isDirectory() !== (source !== "config.json")) {
-					throw new BackupError("bundle_failed", `${source} links to the wrong kind of file`);
-				}
-				linked.set(source, real);
-			} else if (stat.isDirectory() !== (source !== "config.json")) {
-				throw new BackupError("bundle_failed", `${source} is the wrong kind of file`);
-			}
-			const here = linked.get(source) ?? join(homeReal, source);
-			for (const [other, otherReal] of reals) {
-				if (isWithin(here, otherReal) || isWithin(otherReal, here)) {
-					throw new BackupError("bundle_failed", `${source} and ${other} link to overlapping paths`);
-				}
-			}
-			// secrets/ may itself be a link: one that lands inside a source would put the tokens into the bundle.
-			if (isWithin(secretsReal, here)) {
-				throw new BackupError("bundle_failed", `secrets/ resolves inside ${source}`);
-			}
-			reals.set(source, here);
-			if (stat.isDirectory()) {
-				bytes += treeBytes(real, source, secrets);
-				// tar skips sockets ("socket ignored"): a source holding only those archives no member below itself.
-				if (readdirSync(real, { withFileTypes: true }).some((entry) => !entry.isSocket())) nonEmpty.add(source);
-			} else {
-				refuseSecretHardLink(stat, source, secrets);
-				bytes += stat.size;
-			}
-		}
-		if (bytes > maxBytes) throw new BackupError("bundle_too_large", `${bytes} > ${maxBytes}`);
-
-		const target = join(backupsDir, `jabbu-bundle-${stamp}.tar.gz`);
-		if (existsSync(target)) throw new BackupError("target_exists", target);
-		tmp = `${target}.tmp-${crypto.randomUUID()}`;
-		// No global -h: that would follow links inside the sources too (out of home, into secrets/). A linked source is
-		// archived from / as `./<real path>` - a name no plain source under -C home can carry - and GNU tar's
-		// --transform (global, not positional) renames it back to the source name; S leaves symlink targets alone.
-		const transforms = [...linked].map(
-			([source, real]) =>
-				`--transform=s,^\\./${real.slice(1).replace(/[\\.[\]*^$,]/g, "\\$&")}\\(/\\|$\\),${source}\\1,S`,
-		);
-		const plain = sources.filter((source) => !linked.has(source));
-		const create = Bun.spawnSync([
-			tarBin,
-			"-czf",
-			tmp,
-			// GNU tar unquotes backslash escapes in member names given on the command line: a literal `\` in a real path must stay one.
-			"--no-unquote",
-			...transforms,
-			...(plain.length > 0 ? ["-C", homeDir, ...plain] : []),
-			...(linked.size > 0 ? ["-C", "/", ...[...linked.values()].map((real) => `.${real}`)] : []),
-		]);
-		if (!tarCreateSucceeded(create.exitCode, create.stderr.toString())) {
-			throw new BackupError("bundle_failed", create.stderr.toString().trim().slice(0, 200));
-		}
-		const list = Bun.spawnSync([tarBin, "-tzf", tmp]);
-		if (list.exitCode !== 0) {
-			throw new BackupError("bundle_failed", list.stderr.toString().trim().slice(0, 200));
-		}
-		const entries = list.stdout.toString().split("\n");
-		for (const source of sources) {
-			const listed = entries.some((line) => line === source || line.startsWith(`${source}/`));
-			if (!listed) throw new BackupError("bundle_failed", `archive is missing ${source}`);
-			if (
-				nonEmpty.has(source) &&
-				!entries.some((line) => line.startsWith(`${source}/`) && line.length > source.length + 1)
-			) {
-				throw new BackupError("bundle_failed", `archive is missing the contents of ${source}`);
-			}
-		}
-		chmodSync(tmp, 0o600);
-		return { tmp, target };
-	} catch (error) {
-		if (tmp !== undefined) rmSync(tmp, { force: true });
-		if (error instanceof BackupError) throw error;
-		throw new BackupError("bundle_failed", error instanceof Error ? error.message : String(error));
-	}
 }
 
 /**
@@ -267,8 +80,8 @@ function createPendingBundle(
  *
  * The snapshot is made with SQLite `VACUUM INTO` from a read-only connection, so the live WAL/SHM sidecars are never
  * copied and the daemon does not have to be involved (or even running). The copy is written to a temp name, checked
- * with `PRAGMA quick_check`, and only then renamed into place - a failed backup never leaves a newest-mtime file
- * behind that a freshness check could mistake for a good one. The bundle is built and listed before either rename,
+ * with `PRAGMA quick_check`, and only then linked into place - a failed backup never leaves a newest-mtime file
+ * behind that a freshness check could mistake for a good one. The bundle is built and listed before either link,
  * so a bundle failure leaves no partial backup at all. The success stamp (`last-backup.ok`, including the bundle's
  * name and sha256) is written last, and pruning runs only after the new backup is on disk. `skipBundle` makes and
  * verifies the db snapshot alone and writes no stamp.
@@ -278,16 +91,15 @@ export function runBackup(options: BackupOptions): BackupResult {
 	const homeDir = options.homeDir;
 	const dbPath = join(homeDir, "jabbu.db");
 	// A FIFO in the ledger's place would block the read-only open forever: it counts as missing.
-	if (!existsSync(dbPath) || !statSync(dbPath).isFile()) throw new BackupError("db_missing", dbPath);
+	// Guarded (`throwIfNoEntry: false`): a ledger deleted between the check and the stat must report `db_missing`,
+	// not throw a raw ENOENT — the CLI catches only `BackupError`.
+	if (statSync(dbPath, { throwIfNoEntry: false })?.isFile() !== true) throw new BackupError("db_missing", dbPath);
 
 	const backupsDir = join(homeDir, "backups");
 	// A file or dangling link in the directory's place would die in mkdir with a raw EEXIST.
-	if (
-		!statSync(backupsDir, { throwIfNoEntry: false })?.isDirectory() &&
-		lstatSync(backupsDir, { throwIfNoEntry: false })
-	) {
+	const backupsStat = statSync(backupsDir, { throwIfNoEntry: false });
+	if (!backupsStat?.isDirectory() && lstatSync(backupsDir, { throwIfNoEntry: false }) !== undefined)
 		throw new BackupError("backups_not_a_directory", backupsDir);
-	}
 	mkdirSync(backupsDir, { recursive: true, mode: 0o700 });
 
 	const now = options.now ?? new Date();
@@ -297,6 +109,9 @@ export function runBackup(options: BackupOptions): BackupResult {
 	const tmp = `${target}.tmp-${crypto.randomUUID()}`;
 
 	let bundle: PendingBundle | undefined;
+	// Targets this run linked into place: only those are this run's to remove on failure.
+	let placedDb = false;
+	let placedBundle = false;
 	try {
 		const source = new Database(dbPath, { readonly: true, strict: true });
 		try {
@@ -312,14 +127,13 @@ export function runBackup(options: BackupOptions): BackupResult {
 		chmodSync(tmp, 0o600);
 		fsyncFile(tmp);
 
-		const sidecar = ["-wal", "-shm"].map((suffix) => `${tmp}${suffix}`).find((path) => existsSync(path));
+		const sidecar = ["-wal", "-shm", "-journal"].map((suffix) => `${tmp}${suffix}`).find((path) => existsSync(path));
 		if (sidecar !== undefined) throw new BackupError("not_self_contained", sidecar);
 
 		const copy = new Database(tmp, { readonly: true, strict: true });
 		let check: string;
 		try {
-			const row = copy.query("PRAGMA quick_check").get() as { quick_check?: string } | undefined;
-			check = row?.quick_check ?? "";
+			check = (copy.query("PRAGMA quick_check").get() as { quick_check?: string } | undefined)?.quick_check ?? "";
 		} finally {
 			copy.close();
 		}
@@ -334,41 +148,54 @@ export function runBackup(options: BackupOptions): BackupResult {
 						stamp,
 						options.maxBundleBytes ?? DEFAULT_MAX_BUNDLE_BYTES,
 						options.tarBin ?? "tar",
+						options.tarCreateTimeoutMs ?? TAR_CREATE_TIMEOUT_MS,
+						options.tarListTimeoutMs ?? TAR_LIST_TIMEOUT_MS,
 					);
-		renameSync(tmp, target);
-		if (bundle !== undefined) renameSync(bundle.tmp, bundle.target);
+		placeFile(tmp, target);
+		placedDb = true;
+		if (bundle !== undefined) {
+			placeFile(bundle.tmp, bundle.target);
+			placedBundle = true;
+		}
 		fsyncPath(backupsDir);
 	} catch (error) {
 		rmSync(tmp, { force: true });
 		rmSync(`${tmp}-wal`, { force: true });
 		rmSync(`${tmp}-shm`, { force: true });
+		rmSync(`${tmp}-journal`, { force: true });
 		if (bundle !== undefined) rmSync(bundle.tmp, { force: true });
-		// The db rename may already have landed when a later step (the bundle rename) failed: a newest-mtime file
-		// behind would fake a good backup for the freshness check, so it goes too. Both targets were checked absent
-		// before the run, so deleting them cannot destroy a previous good backup.
-		rmSync(target, { force: true });
-		if (bundle !== undefined) rmSync(bundle.target, { force: true });
+		// A placed target without its bundle or stamp is a newest-mtime file that would fake a good backup, so
+		// this run's own placed files go too — but never a target another run placed.
+		if (placedDb) rmSync(target, { force: true });
+		if (bundle !== undefined && placedBundle) rmSync(bundle.target, { force: true });
 		throw error;
 	}
 
-	const bytes = statSync(target).size;
+	// A concurrent run can no longer delete this run's placed targets, but a prune (or an operator) still could:
+	// a vanished target is a BackupError, never a raw ENOENT, and no stamp is written for a missing file.
+	// The stats are guarded (`throwIfNoEntry: false`), so they are the check themselves: a delete between placement and this point reports `backup_vanished`, not a raw ENOENT from an unguarded stat.
+	// With no bundle the target's stat stands in, so the check below stays one shape.
+	const targetStat = statSync(target, { throwIfNoEntry: false });
+	const bundleStat = bundle === undefined ? targetStat : statSync(bundle.target, { throwIfNoEntry: false });
+	if (targetStat === undefined || bundleStat === undefined) throw new BackupError("backup_vanished", target);
+	const bytes = targetStat.size;
 	const sha256 = sha256File(target);
-	const bundleBytes = bundle === undefined ? undefined : statSync(bundle.target).size;
+	const bundleBytes = bundle === undefined ? undefined : bundleStat?.size;
 	const bundleSha256 = bundle === undefined ? undefined : sha256File(bundle.target);
 	const bundleName = bundle === undefined ? undefined : bundle.target.split("/").pop();
 	let stampPath: string | undefined;
 	if (options.skipBundle !== true) {
 		try {
+			const bundlePart =
+				bundle === undefined ? "" : ` bundle=${bundleName} bundle_bytes=${bundleBytes} bundle_sha256=${bundleSha256}`;
 			stampPath = writeStampAtomic(
 				backupsDir,
-				`ts=${now.toISOString()} file=${target.split("/").pop()} bytes=${bytes} sha256=${sha256} integrity=ok check=quick_check${
-					bundle === undefined ? "" : ` bundle=${bundleName} bundle_bytes=${bundleBytes} bundle_sha256=${bundleSha256}`
-				}\n`,
+				`ts=${now.toISOString()} file=${target.split("/").pop()} bytes=${bytes} sha256=${sha256} integrity=ok check=quick_check${bundlePart}\n`,
 			);
 		} catch (error) {
-			// Both targets were checked absent before the run: without their stamp they are leftovers, not a backup.
-			rmSync(target, { force: true });
-			if (bundle !== undefined) rmSync(bundle.target, { force: true });
+			// Without their stamp only this run's own placed files are leftovers, never another run's backup.
+			if (placedDb) rmSync(target, { force: true });
+			if (bundle !== undefined && placedBundle) rmSync(bundle.target, { force: true });
 			throw error;
 		}
 	}
@@ -407,25 +234,21 @@ export function retentionDoomed(
 	protect: readonly string[],
 	pattern: RegExp,
 ): string[] {
-	const daily = names
-		.filter((name) => pattern.test(name))
-		.sort()
-		.reverse();
+	const daily = names.filter((name) => pattern.test(name));
+	daily.sort().reverse();
 	const dayOf = (name: string) => name.match(/(\d{8})-\d{6}/)?.[1] ?? "";
 	const baseDays = new Set(protect.filter((name) => pattern.test(name)).map(dayOf));
 	if (baseDays.size === 0 && daily[0] !== undefined) baseDays.add(dayOf(daily[0]));
 	const otherDays = [...new Set(daily.map(dayOf))].filter((day) => !baseDays.has(day));
 	const keptDays = new Set(otherDays.slice(0, Math.max(0, keep - baseDays.size)));
-	const doomed: string[] = [];
-	for (const name of daily) {
+	// A protected name's day is a base day, so protect is never doomed; daily is newest-first, so the first name
+	// seen of a kept day is its latest.
+	return daily.filter((name) => {
 		const day = dayOf(name);
-		// a protected name's day is a base day, so protect is never doomed
-		if (baseDays.has(day)) continue;
-		// daily is newest-first, so the first name seen of a kept day is its latest
-		if (keptDays.delete(day)) continue;
-		doomed.push(name);
-	}
-	return doomed;
+		if (baseDays.has(day)) return false;
+		if (keptDays.delete(day)) return false;
+		return true;
+	});
 }
 
 /**
@@ -435,21 +258,26 @@ export function retentionDoomed(
  */
 export function pruneBackups(backupsDir: string, keep: number, protect: string | readonly string[]): string[] {
 	const guarded = (typeof protect === "string" ? [protect] : protect).map((path) => basename(path));
-	const names = readdirSync(backupsDir, { withFileTypes: true })
-		.filter((e) => e.isFile())
-		.map((e) => e.name);
+	const entries = readdirSync(backupsDir, { withFileTypes: true });
+	const names = entries.filter((e) => e.isFile()).map((e) => e.name);
 	const removed: string[] = [];
-	for (const kind of [BACKUP_FILE_PATTERN, BUNDLE_FILE_PATTERN]) {
-		for (const name of retentionDoomed(names, keep, guarded, kind)) {
-			const path = join(backupsDir, name);
-			try {
-				rmSync(path, { force: true });
-				removed.push(path);
-			} catch {
-				// retention is best effort: the new backup is already verified and stamped
-			}
+	const remove = (path: string): void => {
+		try {
+			rmSync(path, { recursive: true, force: true });
+			removed.push(path);
+		} catch {
+			// retention is best effort: the new backup is already verified and stamped
 		}
-	}
+	};
+	for (const kind of [BACKUP_FILE_PATTERN, BUNDLE_FILE_PATTERN])
+		for (const name of retentionDoomed(names, keep, guarded, kind)) remove(join(backupsDir, name));
+	// `pre-restore-*` generations are directories, so the file retention above never sees them: keep the newest few.
+	const preRestore = entries
+		.filter((e) => e.isDirectory() && PRE_RESTORE_PATTERN.test(e.name))
+		.map((e) => e.name)
+		.sort()
+		.reverse();
+	for (const name of preRestore.slice(PRE_RESTORE_KEEP)) remove(join(backupsDir, name));
 	return removed;
 }
 
@@ -465,25 +293,11 @@ export interface StampInfo {
 	bundleSha256: string | undefined;
 }
 
-/** `child` is `parent` or below it (`/` as parent holds everything: `${parent}/` would be `//`). */
-function isWithin(child: string, parent: string): boolean {
-	return child === parent || child.startsWith(parent === "/" ? "/" : `${parent}/`);
-}
-
 /** Reads the success stamp written by `runBackup`; `undefined` when it does not exist or is unreadable. */
 export function readStamp(backupsDir: string, name: string = STAMP_FILE): StampInfo | undefined {
-	const stampPath = join(backupsDir, name);
-	let text: string;
-	try {
-		// A FIFO in the stamp's place would block the read forever.
-		if (!statSync(stampPath).isFile()) return undefined;
-		text = readFileSync(stampPath, "utf8");
-	} catch {
-		return undefined;
-	}
-	const fields = parseStampFields(text);
-	const ts = parseStampTs(fields);
-	if (ts === undefined) return undefined;
+	const stamp = readStampFields(join(backupsDir, name));
+	if (stamp === undefined) return undefined;
+	const { fields, ts } = stamp;
 	return {
 		ts,
 		file: fields.get("file"),

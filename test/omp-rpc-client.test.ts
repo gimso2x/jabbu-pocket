@@ -8,26 +8,22 @@ import {
 	MAX_RPC_FRAME_BYTES,
 	OmpRpcClient,
 	RPC_CHUNK_PAYLOAD_BYTES,
+	type RpcChild,
 	RpcChunkAssembler,
 	RpcCommandError,
 	type RpcHostTool,
 	RpcProtocolError,
 	readLines,
+	spawnProcessGroup,
 } from "../src/omp/rpc-client";
 import { RpcOmpDriver } from "../src/omp/rpc-driver";
 import { redact } from "../src/redact";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
+import { within } from "./helpers/within";
 
 const root = mkdtempSync(join(tmpdir(), "jabbu-rpc-client-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 let dirCounter = 0;
-
-/** Rejects when `promise` has not settled within `ms` (a failure deadline, never a wait for time to pass). */
-function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-	const deadline = Promise.withResolvers<never>();
-	const timer = setTimeout(() => deadline.reject(new Error(`timeout after ${ms}ms waiting for ${what}`)), ms);
-	return Promise.race([promise, deadline.promise]).finally(() => clearTimeout(timer));
-}
 
 async function startedClient(
 	peer: FakeOmpPeer,
@@ -189,6 +185,44 @@ describe("host tools", () => {
 		}
 	});
 
+	test("a host_tool_call arriving after the child's exit is not executed", async () => {
+		const peer = new FakeOmpPeer();
+		let calls = 0;
+		const tool: RpcHostTool = {
+			name: "echo",
+			description: "echo",
+			parameters: {},
+			execute: () => {
+				calls += 1;
+				return "done";
+			},
+		};
+		// The leader is dead but a descendant holds stdout open: `exited` resolves while the stream stays open.
+		const exited = Promise.withResolvers<number | null>();
+		const client = new OmpRpcClient({
+			executable: "omp",
+			args: ["--mode", "rpc"],
+			cwd: root,
+			env: {},
+			spawn: (argv, options) => ({
+				...peer.spawn(argv, options),
+				exited: exited.promise,
+				signal: () => undefined,
+			}),
+			hostTools: [tool],
+		});
+		await client.start();
+		const onExit = new Promise<void>((resolve) => client.onExit(() => resolve()));
+		exited.resolve(9);
+		await within(onExit, 2000, "onExit");
+		peer.push({ type: "host_tool_call", id: "call-late", toolCallId: "tc-late", toolName: "echo", arguments: {} });
+		// sleep-ok: the reader needs a turn to pull the late frame; without the guard the tool runs inside this window
+		await Bun.sleep(100);
+		expect(calls).toBe(0);
+		expect(peer.commands.filter((c) => c.type === "host_tool_result")).toEqual([]);
+		await client.stop();
+	});
+
 	test("host_tool_cancel aborts the running call and nothing is written for it afterwards", async () => {
 		const peer = new FakeOmpPeer();
 		const aborted = Promise.withResolvers<void>();
@@ -246,6 +280,153 @@ describe("host tools", () => {
 			await client.stop();
 		}
 	});
+
+	test("a malformed host_tool_call is answered isError when its id is usable; without an id nothing is sent", async () => {
+		const peer = new FakeOmpPeer();
+		const tool: RpcHostTool = {
+			name: "echo",
+			description: "echo",
+			parameters: {},
+			execute: (params) => `done ${String(params.x)}`,
+		};
+		const client = await startedClient(peer, { hostTools: [tool] });
+		try {
+			const badArgs = peer.command((c) => c.type === "host_tool_result" && c.id === "call-bad-args");
+			peer.push({ type: "host_tool_call", id: "call-bad-args", toolCallId: "tc-1", toolName: "echo", arguments: "x" });
+			expect(await within(badArgs, 2000, "malformed arguments result")).toEqual({
+				type: "host_tool_result",
+				id: "call-bad-args",
+				result: {
+					content: [{ type: "text", text: "malformed host_tool_call: arguments has the wrong type" }],
+					details: {},
+				},
+				isError: true,
+			});
+			const badId = peer.command((c) => c.type === "host_tool_result" && c.id === "call-bad-id");
+			peer.push({ type: "host_tool_call", id: "call-bad-id", toolName: "echo", arguments: {} });
+			expect(await within(badId, 2000, "malformed toolCallId result")).toMatchObject({
+				isError: true,
+				result: { content: [{ type: "text", text: "malformed host_tool_call: toolCallId has the wrong type" }] },
+			});
+			// No usable id: nothing is sent for it, and the client still answers a later good call.
+			peer.push({ type: "host_tool_call", toolCallId: "tc-2", toolName: "echo", arguments: {} });
+			const good = peer.command((c) => c.type === "host_tool_result" && c.id === "call-good");
+			peer.push({ type: "host_tool_call", id: "call-good", toolCallId: "tc-3", toolName: "echo", arguments: { x: 1 } });
+			expect(await within(good, 2000, "good call result")).toMatchObject({
+				result: { content: [{ type: "text", text: "done 1" }] },
+			});
+			expect(peer.commands.filter((c) => c.type === "host_tool_result" && c.id === undefined)).toEqual([]);
+		} finally {
+			await client.stop();
+		}
+	});
+
+	test("an unknown top-level argument is refused when the tool declares additionalProperties false", async () => {
+		const peer = new FakeOmpPeer();
+		const calls: unknown[] = [];
+		const strict: RpcHostTool = {
+			name: "strict",
+			description: "strict",
+			parameters: {
+				type: "object",
+				properties: { x: { type: "string" } },
+				additionalProperties: false,
+			},
+			execute: (params) => {
+				calls.push(params);
+				return `done ${String(params.x)}`;
+			},
+		};
+		const lax: RpcHostTool = {
+			name: "lax",
+			description: "lax",
+			parameters: { type: "object", properties: { x: { type: "string" } } },
+			execute: (params) => {
+				calls.push(params);
+				return `done ${String(params.x)}`;
+			},
+		};
+		const client = await startedClient(peer, { hostTools: [strict, lax] });
+		try {
+			const refused = peer.command((c) => c.type === "host_tool_result" && c.id === "call-strict");
+			peer.push({
+				type: "host_tool_call",
+				id: "call-strict",
+				toolCallId: "tc-1",
+				toolName: "strict",
+				arguments: { x: "a", y: "b" },
+			});
+			expect(await within(refused, 2000, "unknown parameter result")).toEqual({
+				type: "host_tool_result",
+				id: "call-strict",
+				result: {
+					content: [{ type: "text", text: 'unknown parameter "y" for host tool "strict"' }],
+					details: {},
+				},
+				isError: true,
+			});
+			const ok = peer.command((c) => c.type === "host_tool_result" && c.id === "call-strict-ok");
+			peer.push({
+				type: "host_tool_call",
+				id: "call-strict-ok",
+				toolCallId: "tc-2",
+				toolName: "strict",
+				arguments: { x: "a" },
+			});
+			expect(await within(ok, 2000, "declared-only call result")).toMatchObject({
+				result: { content: [{ type: "text", text: "done a" }] },
+			});
+			const laxOk = peer.command((c) => c.type === "host_tool_result" && c.id === "call-lax");
+			peer.push({
+				type: "host_tool_call",
+				id: "call-lax",
+				toolCallId: "tc-3",
+				toolName: "lax",
+				arguments: { x: "a", y: "b" },
+			});
+			expect(await within(laxOk, 2000, "lax call result")).toMatchObject({
+				result: { content: [{ type: "text", text: "done a" }] },
+			});
+			expect(calls).toEqual([{ x: "a" }, { x: "a", y: "b" }]);
+		} finally {
+			await client.stop();
+		}
+	});
+
+	test("a re-delivered host_tool_call replays its result instead of re-executing", async () => {
+		const peer = new FakeOmpPeer();
+		let calls = 0;
+		const tool: RpcHostTool = {
+			name: "count",
+			description: "count",
+			parameters: {},
+			execute: () => {
+				calls += 1;
+				return `call ${calls}`;
+			},
+		};
+		const client = await startedClient(peer, { hostTools: [tool] });
+		try {
+			const first = peer.command((c) => c.type === "host_tool_result" && c.id === "call-1");
+			peer.push({ type: "host_tool_call", id: "call-1", toolCallId: "tc-1", toolName: "count", arguments: {} });
+			expect(await within(first, 2000, "first result")).toMatchObject({
+				result: { content: [{ type: "text", text: "call 1" }] },
+			});
+			peer.push({ type: "host_tool_call", id: "call-1", toolCallId: "tc-1", toolName: "count", arguments: {} });
+			// A later answered call proves the replay was written by now.
+			const marker = peer.command((c) => c.type === "host_tool_result" && c.id === "call-2");
+			peer.push({ type: "host_tool_call", id: "call-2", toolCallId: "tc-2", toolName: "count", arguments: {} });
+			expect(await within(marker, 2000, "marker result")).toMatchObject({
+				result: { content: [{ type: "text", text: "call 2" }] },
+			});
+			expect(calls).toBe(2);
+			const replays = peer.commands.filter((c) => c.type === "host_tool_result" && c.id === "call-1");
+			expect(replays).toHaveLength(2);
+			expect(replays[0]).toEqual(replays[1]);
+		} finally {
+			await client.stop();
+		}
+	});
 });
 
 describe("session commands", () => {
@@ -299,6 +480,40 @@ describe("session commands", () => {
 			expect(error).toBeInstanceOf(OmpDriverError);
 			expect(error).toMatchObject({ code: "unknown_since", rpcCode: "unknown_since" });
 			expect(await driver.setModel("a/b").catch((e: unknown) => e)).toMatchObject({ code: "rpc_error" });
+		} finally {
+			await driver.stop();
+		}
+	});
+
+	test("steer, abort and set_thinking_level reject on success:false instead of swallowing the refusal", async () => {
+		const peer = new FakeOmpPeer();
+		peer.replies.set("steer", () => ({ error: "turn already ended", code: "turn_ended" }));
+		peer.replies.set("abort", () => ({ error: "nothing to abort" }));
+		peer.replies.set("set_thinking_level", () => ({ error: "level not offered" }));
+		const client = await startedClient(peer);
+		try {
+			const steer = await client.steer("x").catch((e: unknown) => e);
+			expect(steer).toBeInstanceOf(RpcCommandError);
+			expect(steer).toMatchObject({ code: "turn_ended", command: "steer", message: "turn already ended" });
+			const abort = await client.abort().catch((e: unknown) => e);
+			expect(abort).toBeInstanceOf(RpcCommandError);
+			expect(abort).toMatchObject({ command: "abort", message: "nothing to abort" });
+			const thinking = await client.setThinkingLevel("high").catch((e: unknown) => e);
+			expect(thinking).toBeInstanceOf(RpcCommandError);
+			expect(thinking).toMatchObject({ command: "set_thinking_level", message: "level not offered" });
+		} finally {
+			await client.stop();
+		}
+
+		const second = new FakeOmpPeer();
+		for (const [type, rule] of peer.replies) second.replies.set(type, rule);
+		const driver = await startedDriver(second);
+		try {
+			const error = await driver.steer("x").catch((e: unknown) => e);
+			expect(error).toBeInstanceOf(OmpDriverError);
+			expect(error).toMatchObject({ code: "rpc_error", rpcCode: "turn_ended" });
+			await expect(driver.abort()).rejects.toBeInstanceOf(OmpDriverError);
+			await expect(driver.setThinking("high")).rejects.toBeInstanceOf(OmpDriverError);
 		} finally {
 			await driver.stop();
 		}
@@ -605,4 +820,134 @@ describe("process group", () => {
 			expect(existsSync(`/proc/${pid}/cmdline`) && Bun.file(`/proc/${pid}/stat`).size > 0).toBe(false);
 		}, 20_000);
 	}
+});
+
+describe("stop() kill waves", () => {
+	/** The peer's child with a pid no process group can ever have (above the kernel's pid_max). */
+	const goneGroupSpawn =
+		(peer: FakeOmpPeer) => (argv: string[], options: { cwd: string; env: Record<string, string> }) => ({
+			...peer.spawn(argv, options),
+			pid: 4_194_305,
+		});
+
+	test("stop() skips the post-exit SIGKILL when the process group is already gone", async () => {
+		const peer = new FakeOmpPeer();
+		const client = new OmpRpcClient({
+			executable: "omp",
+			args: ["--mode", "rpc"],
+			cwd: root,
+			env: {},
+			spawn: goneGroupSpawn(peer),
+		});
+		await client.start();
+		await client.stop();
+		expect(peer.signals).toEqual(["SIGTERM"]);
+	});
+
+	test("stop() clears the SIGKILL timer #onExit armed when the child died on its own", async () => {
+		const peer = new FakeOmpPeer();
+		const client = new OmpRpcClient({
+			executable: "omp",
+			args: ["--mode", "rpc"],
+			cwd: root,
+			env: {},
+			terminationGraceMs: 20,
+			spawn: goneGroupSpawn(peer),
+		});
+		await client.start();
+		peer.exit(3);
+		await Promise.resolve(); // let #onExit run and arm its SIGKILL timer
+		await client.stop();
+		// sleep-ok: proving a cleared timer never fires requires waiting past its 20ms deadline
+		await Bun.sleep(100);
+		expect(peer.signals).toEqual(["SIGTERM", "SIGTERM"]);
+	});
+});
+
+describe("stderr tail cuts keep whole surrogate pairs", () => {
+	const lone = (text: string): boolean => {
+		for (let i = 0; i < text.length; i++) {
+			const c = text.charCodeAt(i);
+			if (
+				c >= 0xdc00 &&
+				c <= 0xdfff &&
+				!(i > 0 && text.charCodeAt(i - 1) >= 0xd800 && text.charCodeAt(i - 1) <= 0xdbff)
+			)
+				return true;
+			if (
+				c >= 0xd800 &&
+				c <= 0xdbff &&
+				!(i + 1 < text.length && text.charCodeAt(i + 1) >= 0xdc00 && text.charCodeAt(i + 1) <= 0xdfff)
+			)
+				return true;
+		}
+		return false;
+	};
+
+	test("the rolling 64 KiB tail drops an orphaned low half at the window edge", async () => {
+		const dir = join(root, `tail-${dirCounter++}`);
+		mkdirSync(dir);
+		const script = join(dir, "emit.js");
+		writeFileSync(
+			script,
+			'process.stderr.write("A".repeat(999) + "\\uD83D\\uDE00" + "B".repeat(65535), () => process.exit(1));\n',
+		);
+		const child = spawnProcessGroup([process.execPath, script], { cwd: dir, env: { PATH: "/usr/bin:/bin" } });
+		await child.exited;
+		const tail = child.stderr();
+		expect(tail.length).toBeLessThanOrEqual(64 * 1024);
+		expect(lone(tail)).toBe(false);
+		expect(tail.startsWith("B")).toBe(true);
+	});
+
+	test("the rolling tail stays pair-aligned as the window evicts across chunk appends", async () => {
+		const dir = join(root, `tail-evict-${dirCounter++}`);
+		mkdirSync(dir);
+		const script = join(dir, "emit.js");
+		// Four writes: after the third the window starts on the HIGH half (pair intact); the fourth write
+		// evicts that half, leaving the LOW half orphaned at the edge until the guard drops it.
+		writeFileSync(
+			script,
+			'const w = (s, cb) => process.stderr.write(s, cb);\nw("A".repeat(999), () => w("\\uD83D\\uDE00", () => w("B".repeat(65534), () => w("B", () => process.exit(1)))));\n',
+		);
+		const child = spawnProcessGroup([process.execPath, script], { cwd: dir, env: { PATH: "/usr/bin:/bin" } });
+		await child.exited;
+		const tail = child.stderr();
+		expect(tail.length).toBeLessThanOrEqual(64 * 1024);
+		expect(lone(tail)).toBe(false);
+		expect(tail.startsWith("B")).toBe(true);
+	});
+
+	test("the exit message's 2000-char cut drops an orphaned low half but keeps an aligned pair", async () => {
+		const run = async (stderr: string): Promise<string> => {
+			const child = {
+				pid: 999999,
+				stdout: new ReadableStream<Uint8Array>({ start() {} }),
+				write() {},
+				stderr: () => stderr,
+				exited: Promise.resolve(1),
+				signal() {},
+			};
+			const client = new OmpRpcClient({
+				executable: "omp",
+				args: [],
+				cwd: root,
+				env: {},
+				spawn: () => child as RpcChild,
+			});
+			await expect(client.start()).rejects.toThrow();
+			const message = await client.steer("ping").then(
+				() => "",
+				(error: unknown) => (error instanceof Error ? error.message : String(error)),
+			);
+			await client.stop();
+			return message;
+		};
+		const split = await run(`${"A".repeat(1998)}😀${"B".repeat(1999)}`);
+		expect(lone(split)).toBe(false);
+		expect(split).not.toContain("😀");
+		const aligned = await run(`${"A".repeat(1997)}😀${"B".repeat(1998)}`);
+		expect(lone(aligned)).toBe(false);
+		expect(aligned).toContain("😀");
+	});
 });

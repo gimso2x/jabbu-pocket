@@ -5,8 +5,7 @@
  * jumping), re-reads every 5 seconds, and answers the tree's keys and clicks.
  */
 export const TRACE_CLIENT = `function traceController(host) {
-	let id = null;
-	let url = "";
+	let id = null, url = "";
 	let notes = null;
 	let title = "";
 	let answer = null;
@@ -133,7 +132,7 @@ export const TRACE_CLIENT = `function traceController(host) {
 	async function load() {
 		const mine = generation;
 		try {
-			const response = await fetch(url, { cache: "no-store" });
+			const response = await fetchTimeout(url, { cache: "no-store" }, 8000);
 			if (!response.ok && response.status !== 404) throw new Error("HTTP " + response.status);
 			const body = await response.json();
 			if (mine !== generation) return;
@@ -152,9 +151,10 @@ export const TRACE_CLIENT = `function traceController(host) {
 			for (const spanId of ids) known.add(spanId);
 		} catch (error) {
 			if (mine !== generation || answer) return;
+			console.error(error);
 			const line = document.createElement("p");
 			line.className = "note";
-			line.textContent = "트레이스를 읽지 못했어요 (" + (error && error.message ? error.message : String(error)) + ")";
+			line.textContent = "트레이스를 읽지 못했어요. 다시 시도해 주세요.";
 			bar.hidden = true;
 			view.replaceChildren(line);
 		}
@@ -221,10 +221,10 @@ export const TRACE_CLIENT = `function traceController(host) {
 		},
 		/** Every second: running bars and the "now" line move; every fifth, the trace is read again. */
 		tick() {
-			if (id === null || !answer || !answer.ok || !answer.live || document.visibilityState !== "visible") return;
+			if (id === null || document.visibilityState !== "visible") return;
 			ticks += 1;
-			draw();
-			if (ticks % 5 === 0) load();
+			if (answer?.ok && answer.live) draw();
+			if (ticks % 5 === 0 && (answer?.live || !answer || !answer.ok)) load();
 		},
 		/** A key inside the waterfall; true = handled (the page's own keys stay out). */
 		key(event) {

@@ -16,7 +16,7 @@ import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import type { TaskCheck, TaskJudgement } from "../src/tasks/checker";
 import { acceptanceItems } from "../src/tasks/docs";
-import { gateRuntimeKey, type TaskGateEnd, type TaskGateHooks } from "../src/tasks/gate";
+import { GATE_STALE_REASON, gateRuntimeKey, type TaskGateEnd, type TaskGateHooks } from "../src/tasks/gate";
 import { landTask, type TaskLandResult } from "../src/tasks/land";
 import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
 import { migrateTaskSchema } from "../src/tasks/ledger-schema";
@@ -374,6 +374,9 @@ describe("[TASK] review·QA gate (task-review-qa-gate)", () => {
 	let answers: { review: RunProcessResult; qa: RunProcessResult };
 	let hold: Promise<void> | undefined;
 	let qaEntered: PromiseWithResolvers<void>;
+	/** When set, the core landing waits on it (entered via `landEntered`) instead of landing at once. */
+	let landHold: Promise<void> | undefined;
+	let landEntered: PromiseWithResolvers<void>;
 	const g = (dir: string, ...args: string[]): string =>
 		execFileSync("git", ["-C", dir, ...args], { env: dispatchEnv(process.env), encoding: "utf8" }).trim();
 	const ok = (stdout: string): RunProcessResult => ({ code: 0, stdout, timedOut: false });
@@ -403,6 +406,8 @@ describe("[TASK] review·QA gate (task-review-qa-gate)", () => {
 		answers = { review: ok(CLEAR90), qa: ok(PASS) };
 		hold = undefined;
 		qaEntered = Promise.withResolvers<void>();
+		landHold = undefined;
+		landEntered = Promise.withResolvers<void>();
 		gh = makeHome("jabbu-gate-home-");
 		gt = threadTransport();
 		const run: ProcessRunner = async (cmd, opts) => {
@@ -434,8 +439,12 @@ describe("[TASK] review·QA gate (task-review-qa-gate)", () => {
 			bootId: "boot",
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: new FakeSessionStore() }),
 			laneReviewRun: run,
-			taskLand: (row, deps) => {
+			taskLand: async (row, deps) => {
 				order.push("land");
+				if (landHold !== undefined) {
+					landEntered.resolve();
+					await landHold;
+				}
 				return landTask(row, { ...deps, judge: async () => ({ ok: true, judgement: clean([]) }) });
 			},
 		});
@@ -613,6 +622,43 @@ describe("[TASK] review·QA gate (task-review-qa-gate)", () => {
 		expect(after.status).toBe("done");
 		expect(after.gate?.qa).toBeUndefined();
 		expect(h.calls()).toBe(0);
+	});
+
+	test("AC-9: a gate whose task leaves review mid-run ends stopped: no land, no QA receipt, the end is reported", async () => {
+		const release = Promise.withResolvers<void>();
+		hold = release.promise;
+		const row = seedGated("L3");
+		const h = hooks();
+		await gd.autoLand(row, h.gate);
+		await qaEntered.promise;
+		gd.store.tasks.transition(row.taskId, "working", "bot", "resume dispatch");
+		release.resolve();
+		const end = await h.ended;
+		expect(order).toEqual(["review", "qa"]);
+		expect(end).toMatchObject({ blockers: [GATE_STALE_REASON] });
+		expect(end.landed).toBeUndefined();
+		expect(h.calls()).toBe(1);
+		const after = gd.store.tasks.require(row.taskId);
+		expect(after.status).toBe("working");
+		expect(after.gate?.qa).toBeUndefined();
+	});
+
+	test("AC-8: stop() waits for a cleared gate's landing, not just the run's finally", async () => {
+		const release = Promise.withResolvers<void>();
+		landHold = release.promise;
+		const row = seedGated("L3");
+		const h = hooks();
+		expect(await gd.autoLand(row, h.gate)).toEqual({ state: "gating" });
+		await landEntered.promise;
+		const stopping = gd.stop();
+		// sleep-ok: the landing is held, so stop() must still be pending after this window.
+		expect(await Promise.race([stopping.then(() => "done"), Bun.sleep(100).then(() => "waiting")])).toBe("waiting");
+		release.resolve();
+		await stopping;
+		const end = await h.ended;
+		expect(order).toEqual(["review", "qa", "land"]);
+		expect(end).toMatchObject({ blockers: [], landed: { state: "landed" } });
+		expect(h.calls()).toBe(1);
 	});
 
 	test("AC-8: stop() aborts a running TASK gate and waits for it; nothing recorded, no copy left", async () => {

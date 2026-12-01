@@ -7,6 +7,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	statSync,
 	writeFileSync,
@@ -50,6 +51,20 @@ const HEAD = "a".repeat(40);
 const PREV = "b".repeat(40);
 const T0 = Date.UTC(2026, 9, 30, 5, 0, 0);
 
+/** A minimal config that loads: last-good fixtures must be restorable now that rollback validates them. */
+const GOOD_CONFIG = JSON.stringify({
+	schemaVersion: 1,
+	channels: {
+		discord: {
+			ownerUserId: "100000000000000001",
+			botTokenFile: "secrets/discord-bot-token",
+			applicationId: "600000000000000000",
+		},
+	},
+	ompExecutable: "/usr/local/bin/omp",
+	workspaceDir: "workspace",
+});
+
 let root: string;
 let home: string;
 let repo: string;
@@ -87,6 +102,8 @@ interface World {
 	activeEnterUnix: string;
 	restartRc: number;
 	activeRc: number;
+	/** `systemctl --user show-environment` answers (a systemd user session exists). */
+	userSession: boolean;
 	drainCancels: number;
 	/** `drain_cut` requests the daemon got; each one writes the cut record as the daemon would. */
 	drainCuts: unknown[];
@@ -130,6 +147,7 @@ function makeWorld(): World {
 		activeEnterUnix: "@0",
 		restartRc: 0,
 		activeRc: 0,
+		userSession: true,
 		drainCancels: 0,
 		drainCuts: [],
 		drainCutResponse: { ok: true, opRefs: 1, approvals: 1 },
@@ -170,9 +188,22 @@ function makeDeps(world: World, over: Partial<ApplyDeps> = {}): ApplyDeps {
 			if (sub[0] === "rev-parse" && sub.at(-1) === "main") return ok(`${world.mainSha}\n`);
 			if (sub[0] === "rev-parse" && sub.at(-1) === "--absolute-git-dir") return ok(`${join(root, "gitdir")}\n`);
 			if (sub[0] === "rev-parse") return ok(`${PREV}\n`);
-			if (sub[0] === "status") return ok(world.srcStatus);
+			if (sub[0] === "status") {
+				// The pathspecs after `--` scope the output, as real git does.
+				const sep = sub.indexOf("--");
+				if (sep === -1) return ok(world.srcStatus);
+				const specs = sub.slice(sep + 1);
+				const lines = world.srcStatus.split("\n").filter((line) => {
+					if (line.trim() === "") return false;
+					const path = line.slice(3).split(" -> ").at(-1) ?? "";
+					return specs.some((spec) => path === spec || path.startsWith(`${spec}/`));
+				});
+				return ok(lines.length > 0 ? `${lines.join("\n")}\n` : "");
+			}
 		}
 		if (cmd[0] === "systemctl" && cmd[2] === "is-active") return { code: world.activeRc, stdout: "", stderr: "" };
+		if (cmd[0] === "systemctl" && cmd[2] === "show-environment")
+			return { code: world.userSession ? 0 : 1, stdout: "", stderr: "" };
 		if (cmd[0] === "systemctl" && cmd[2] === "list-units") return ok(world.listUnits);
 		if (cmd[0] === "systemctl" && cmd[2] === "show" && cmd.includes("Id")) {
 			// Only the blocks of the units asked for, as systemctl answers.
@@ -311,6 +342,17 @@ describe("runApply precheck", () => {
 		expect(outcome.receipt.steps[0]?.detail).toContain("bun not found");
 	});
 
+	test("a dirty package.json + bun.lock pair is refused at preflight (F5)", async () => {
+		const world = makeWorld();
+		world.srcStatus = " M package.json\n M bun.lock\n";
+		const { exitCode, receipt } = await runApply(base, makeDeps(world));
+		expect(exitCode).toBe(3);
+		expect(receipt.status).toBe("skipped");
+		expect(receipt.steps[0]?.detail).toContain("uncommitted changes to package.json, bun.lock");
+		expect(world.backups).toBe(0);
+		expect(restartCommands(world)).toHaveLength(0);
+	});
+
 	test("children run with ~/.local/bin and ~/.bun/bin first on PATH", async () => {
 		const world = makeWorld();
 		await runApply(base, makeDeps(world));
@@ -438,9 +480,36 @@ describe("runApply execution", () => {
 		expect(statSync(configCopy).mode & 0o777).toBe(0o600);
 	});
 
+	test("a receipt that cannot be written (logs is a file) does not fail the apply (F1)", async () => {
+		const world = makeWorld();
+		writeFileSync(join(home, "logs"), "not a directory");
+		const logged: string[] = [];
+		const { exitCode, receipt } = await runApply(base, makeDeps(world, { log: (line) => logged.push(line) }));
+		expect(exitCode).toBe(0);
+		expect(receipt.status).toBe("ok");
+		expect(receipt.receiptWriteFailed).toMatch(/ENOTDIR|EEXIST/);
+		expect(existsSync(receipt.receiptPath)).toBe(false);
+		expect(logged.some((line) => line.startsWith("apply receipt write failed"))).toBe(true);
+		expect(restartCommands(world)).toHaveLength(1);
+	});
+
+	test("last_good records the config the restarted daemon loaded, not an edit made during apply", async () => {
+		const world = makeWorld();
+		const deps = makeDeps(world, {
+			doctor: async () => {
+				writeFileSync(join(home, "config.json"), '{"v":"edited-during-apply"}');
+				return { code: 1, lines: ["ok home: x", "fail omp: missing"] };
+			},
+		});
+		const { exitCode, receipt } = await runApply(base, deps);
+		expect(exitCode).toBe(0);
+		expect(receipt.steps.find((s) => s.name === "last_good")?.ok).toBe(true);
+		expect(readFileSync(join(home, "config.json.last-good"), "utf8")).toBe('{"v":"before"}');
+	});
+
 	test("transports: a stamp from before the restart never counts; a fresh one with a transport down rolls back", async () => {
 		const world = makeWorld();
-		writeFileSync(join(home, "config.json.last-good"), '{"v":"good"}', { mode: 0o600 });
+		writeFileSync(join(home, "config.json.last-good"), GOOD_CONFIG, { mode: 0o600 });
 		const oldStamp = new Date(T0 - 1_000); // the old daemon's last beat: transports up, but before the restart
 		// The rollback restart's daemon beats with every transport up: only then is the config rollback a success.
 		world.heartbeat = (w) => {
@@ -471,13 +540,13 @@ describe("runApply execution", () => {
 		expect(stale.receipt.steps.find((s) => s.name === "transports")?.detail).toContain("from before the restart");
 		expect(stale.receipt.steps.at(-1)?.detail).toContain("transports ok: discord=up");
 		expect(restartCommands(world)).toHaveLength(2);
-		expect(readFileSync(join(home, "config.json"), "utf8")).toBe('{"v":"good"}');
+		expect(readFileSync(join(home, "config.json"), "utf8")).toBe(GOOD_CONFIG);
 
 		// The rollback restart answers IPC but no fresh heartbeat ever shows the transports: not a recovery, the
 		// config rollback fails and the code rollback branch decides (no head.last-good here, so it is skipped).
 		rmSync(join(home, "logs"), { recursive: true, force: true });
 		const dead = makeWorld();
-		writeFileSync(join(home, "config.json.last-good"), '{"v":"good"}', { mode: 0o600 });
+		writeFileSync(join(home, "config.json.last-good"), GOOD_CONFIG, { mode: 0o600 });
 		dead.heartbeat = (w) =>
 			restartCommands(w).length === 1
 				? {
@@ -627,7 +696,7 @@ describe("runApply execution", () => {
 	test("an old daemon still answering is not ready: waits, then rolls back config with one more restart", async () => {
 		const world = makeWorld();
 		world.restartMakesFreshDaemon = false; // restart returns 0 but no new process ever takes the lock
-		writeFileSync(join(home, "config.json.last-good"), '{"v":"good"}', { mode: 0o600 });
+		writeFileSync(join(home, "config.json.last-good"), GOOD_CONFIG, { mode: 0o600 });
 		world.onRestart = (n) => {
 			if (n === 1) writeFileSync(join(home, "config.json"), '{"v":"after-bad-edit"}');
 		};
@@ -643,7 +712,7 @@ describe("runApply execution", () => {
 			["rollback", false],
 		]);
 		expect(restartCommands(world)).toHaveLength(2);
-		expect(readFileSync(join(home, "config.json"), "utf8")).toBe('{"v":"good"}');
+		expect(readFileSync(join(home, "config.json"), "utf8")).toBe(GOOD_CONFIG);
 		expect(world.drainCancels).toBe(1); // no fresh daemon ever came up: the old one must leave drain
 		const rollback = receipt.steps.at(-1);
 		expect(rollback?.detail).toContain("config restored");
@@ -755,6 +824,18 @@ describe("runApply rollback and drain safety", () => {
 		expect(receipt.steps.at(-1)?.detail).toContain("복원할 정상 config 없음");
 	});
 
+	test("rollback does not restore a last-good config that no longer loads", async () => {
+		const world = makeWorld();
+		world.restartMakesFreshDaemon = false;
+		writeFileSync(join(home, "config.json.last-good"), '{"v":"corrupt"}', { mode: 0o600 });
+		const { exitCode, receipt } = await runApply(base, makeDeps(world));
+		expect(exitCode).toBe(1);
+		expect(readFileSync(join(home, "config.json"), "utf8")).toBe('{"v":"before"}');
+		expect(receipt.steps.find((s) => s.name === "rollback")?.detail).toContain(
+			"last-good config invalid, not restored",
+		);
+	});
+
 	test("a failed apply never records the failing config as last-good", async () => {
 		const world = makeWorld();
 		world.restartMakesFreshDaemon = false;
@@ -798,6 +879,31 @@ describe("runApply rollback and drain safety", () => {
 		const { exitCode, receipt } = await runApply(base, makeDeps(world));
 		expect(exitCode).toBe(3);
 		expect(receipt.steps[0]?.detail).toContain("is-active");
+		expect(receipt.steps[0]?.detail).toContain("(daemon not active)");
+		expect(world.backups).toBe(0);
+	});
+
+	test("with no systemd user session the SKIP says to restart the daemon by hand", async () => {
+		const world = makeWorld();
+		world.activeRc = 1;
+		world.userSession = false;
+		const { exitCode, receipt } = await runApply(base, makeDeps(world));
+		expect(exitCode).toBe(3);
+		expect(receipt.steps[0]?.detail).toContain("no systemd user session: restart the daemon by hand");
+		expect(world.backups).toBe(0);
+	});
+
+	test("an is-active that cannot spawn systemctl (ENOENT) SKIPs with the no-session reason instead of throwing", async () => {
+		const world = makeWorld();
+		world.userSession = false;
+		const inner = makeDeps(world);
+		const run: ApplyDeps["run"] = async (cmd, opts) => {
+			if (cmd[0] === "systemctl") throw Object.assign(new Error("spawn systemctl ENOENT"), { code: "ENOENT" });
+			return inner.run(cmd, opts);
+		};
+		const { exitCode, receipt } = await runApply(base, { ...inner, run });
+		expect(exitCode).toBe(3);
+		expect(receipt.steps[0]?.detail).toContain("no systemd user session: restart the daemon by hand");
 		expect(world.backups).toBe(0);
 	});
 });
@@ -1100,6 +1206,34 @@ describe("revertCommandFor", () => {
 		sh("echo staged > staged.txt && git add staged.txt");
 		expect(() => sh(revertCommandFor(r, prev))).toThrow();
 		expect(sh("git rev-parse HEAD")).toBe(head);
+	});
+
+	test("a checkout path with a space, a quote or a shell character still restores the previous tree and runs nothing else", () => {
+		expect(revertCommandFor("/home/u/jabbu-pocket", "abc123")).toStartWith("git -C /home/u/jabbu-pocket diff --cached");
+		for (const name of ["my repo", "it's repo", "a$b", "semi;touch pwned"]) {
+			const r = join(root, `rev ${name}`);
+			mkdirSync(r);
+			const run = (cmd: string, cwd: string) => {
+				const out = Bun.spawnSync(["sh", "-c", cmd], {
+					cwd,
+					env: {
+						...process.env,
+						GIT_AUTHOR_NAME: "t",
+						GIT_AUTHOR_EMAIL: "t@t",
+						GIT_COMMITTER_NAME: "t",
+						GIT_COMMITTER_EMAIL: "t@t",
+					},
+				});
+				if (out.exitCode !== 0) throw new Error(`${cmd}: ${out.stderr.toString()}`);
+				return out.stdout.toString().trim();
+			};
+			run("git init -q -b main && echo a > a && git add a && git commit -qm base", r);
+			const prev = run("git rev-parse HEAD", r);
+			run("echo b > b && git add b && git commit -qm two", r);
+			run(revertCommandFor(r, prev), root);
+			expect({ name, tree: run("git ls-tree -r --name-only HEAD", r) }).toEqual({ name, tree: "a" });
+			expect(existsSync(join(root, "pwned"))).toBe(false);
+		}
 	});
 });
 
@@ -1453,11 +1587,29 @@ describe("runApply apply lock (one apply per home)", () => {
 		expect(parseApplyLock(readFileSync(lockPath(), "utf8"))).toEqual(direct);
 	});
 
+	test("a lock whose pid was reused after it was written is taken over, not waited for (F3)", async () => {
+		const text = `${JSON.stringify({ pid: 777, stamp: OTHER, startedAt: new Date(T0).toISOString() })}\n`;
+		writeFileSync(lockPath(), text, { mode: 0o600 });
+		const world = makeWorld();
+		// The process at pid 777 now started an hour after the lock was written: it is not the holder.
+		const { exitCode, receipt } = await runApply(
+			base,
+			makeDeps(world, { isAlive: () => true, processStartedAt: () => T0 + 3_600_000 }),
+		);
+		expect(exitCode).toBe(0);
+		expect(receipt.steps[0]).toMatchObject({ name: "wait_apply", ok: true });
+		expect(receipt.steps[0]?.detail).toBe(`stale lock ${OTHER} taken over`);
+		expect(world.clock).toBe(T0); // never slept
+		expect(restartCommands(world)).toHaveLength(1);
+		expect(existsSync(lockPath())).toBe(false);
+	});
+
 	test("a live lock past the limit fails with no drain and leaves the other lock as it was", async () => {
 		const text = `${JSON.stringify({ pid: 777, stamp: OTHER, startedAt: new Date(T0).toISOString() })}\n`;
 		writeFileSync(lockPath(), text, { mode: 0o600 });
 		const world = makeWorld();
-		const { exitCode, receipt } = await runApply(base, makeDeps(world));
+		// The holder really started when the lock was written: the pid is its own, so it is waited for.
+		const { exitCode, receipt } = await runApply(base, makeDeps(world, { processStartedAt: () => T0 }));
 		expect(exitCode).toBe(1);
 		expect(receipt.status).toBe("failed");
 		expect(receipt.steps).toHaveLength(1);
@@ -1475,7 +1627,10 @@ describe("runApply apply lock (one apply per home)", () => {
 		const text = `${JSON.stringify({ pid: 777, stamp: OTHER, startedAt: new Date(T0).toISOString() })}\n`;
 		writeFileSync(lockPath(), text, { mode: 0o600 });
 		const world = makeWorld();
-		const { exitCode, receipt } = await runApply({ ...base, peerOf: "20261125-101634" }, makeDeps(world));
+		const { exitCode, receipt } = await runApply(
+			{ ...base, peerOf: "20261125-101634" },
+			makeDeps(world, { processStartedAt: () => T0 }),
+		);
 		expect(exitCode).toBe(0);
 		expect(receipt.status).toBe("skipped");
 		expect(receipt.steps).toHaveLength(1);
@@ -2127,6 +2282,30 @@ describe("runApply code rollback in a real git repository (AC-2..AC-5)", () => {
 		expect(existsSync(join(home, "autoland.hold"))).toBe(true);
 	});
 
+	test.each(["spaced repo", "it's a repo", "a$b `c`", "semi;touch pwned", "new\nline", "tab\tname"])(
+		"AC-4: the manual command of a failed install after a code rollback cds into a checkout at %j and runs nothing else",
+		async (name) => {
+			const plain = repo;
+			repo = join(root, name);
+			mkdirSync(join(repo, "src"), { recursive: true });
+			writeFileSync(join(repo, "src", "main.ts"), "");
+			writeFileSync(join(repo, "package.json"), '{"name":"x"}\n');
+			writeFileSync(join(repo, "bun.lock"), "lock-1\n");
+			markDepsInstalled();
+			initRepo({ lockChanges: true });
+			const { deps } = repoDeps(failingWorld(), { installRc: 1 });
+			const { receipt } = await runApply(base, deps);
+			const detail = codeStep(receipt)?.detail ?? "";
+			// Only the `cd` part is run: the rest of the line is the fixed install and restart text.
+			const cd = /by hand: (cd [\s\S]*?) && bun install/.exec(detail)?.[1] ?? "";
+			const out = Bun.spawnSync(["sh", "-c", `${cd} && pwd -P`], { cwd: root });
+			expect(out.stderr.toString()).toBe("");
+			expect(out.stdout.toString().trim()).toBe(realpathSync(repo));
+			expect(existsSync(join(root, "pwned"))).toBe(false);
+			repo = plain;
+		},
+	);
+
 	test("AC-4: rolled-back code that does not come up either: no second code rollback, failed, no peers", async () => {
 		const r = initRepo();
 		const world = failingWorld(99);
@@ -2526,6 +2705,32 @@ describe("runApply code rollback in a real git repository (AC-2..AC-5)", () => {
 			expect(restartCommands(world)).toHaveLength(2);
 		});
 
+		test.each(["spaced repo", "it's a repo", "a$b `c`", "semi;touch pwned", "new\nline", "tab\tname"])(
+			"AC-6: the revert command a failed apply prints works for a checkout at %j and runs nothing else",
+			async (name) => {
+				// The fixture's checkout moves to a path that needs quoting; the apply and its receipt see only that path.
+				const plain = repo;
+				repo = join(root, name);
+				mkdirSync(join(repo, "src"), { recursive: true });
+				writeFileSync(join(repo, "src", "main.ts"), "");
+				writeFileSync(join(repo, "package.json"), '{"name":"x"}\n');
+				writeFileSync(join(repo, "bun.lock"), "lock-1\n");
+				markDepsInstalled();
+				const r = initRepo();
+				const { deps } = repoDeps(failingWorld());
+				const { exitCode, receipt } = await runApply({ ...base, codeRollback: "off" }, deps);
+				expect(exitCode).toBe(1);
+				expect(sh("git rev-parse HEAD")).toBe(r.bad);
+				expect(receipt.revertCommand).toBeDefined();
+				sh(receipt.revertCommand as string, root);
+				expect(sh("git show HEAD:src/main.ts")).toBe("good");
+				expect(sh("git rev-parse HEAD^")).toBe(r.bad);
+				expect(readFileSync(join(repo, "scratch.txt"), "utf8")).toBe("untracked\n");
+				expect(existsSync(join(root, "pwned"))).toBe(false);
+				repo = plain;
+			},
+		);
+
 		test("AC-7: --allow-detached applies a hand-picked detached commit, also on the peers, keeping head.last-good and hold", async () => {
 			const r = initRepo();
 			sh(`git checkout -q --detach ${r.good}`);
@@ -2733,6 +2938,31 @@ describe("ensureDeps install marker (apply-deps-install)", () => {
 		expect(marker()).toBe(`${depsHash(repo)}\n`);
 	});
 
+	test.each(["spaced repo", "it's a repo", "a$b `c`", "semi;touch pwned", "new\nline", "tab\tname"])(
+		"the manual command of a failed forward install cds into a checkout at %j and runs nothing else",
+		async (name) => {
+			const plain = repo;
+			repo = join(root, name);
+			mkdirSync(join(repo, "src"), { recursive: true });
+			writeFileSync(join(repo, "src", "main.ts"), "");
+			writeFileSync(join(repo, "package.json"), '{"name":"x"}\n');
+			writeFileSync(join(repo, "bun.lock"), "lock-1\n");
+			markDepsInstalled();
+			writeFileSync(join(repo, "bun.lock"), "lock-2\n");
+			const world = makeWorld();
+			world.installRc = 1;
+			const { receipt } = await runApply(base, makeDeps(world));
+			const detail = readReceipt(receipt).steps.at(-1)?.detail ?? "";
+			// Only the `cd` part is run: the rest of the line is the fixed install and restart text.
+			const cd = /by hand: (cd [\s\S]*?) && bun install/.exec(detail)?.[1] ?? "";
+			const out = Bun.spawnSync(["sh", "-c", `${cd} && pwd -P`], { cwd: root });
+			expect(out.stderr.toString()).toBe("");
+			expect(out.stdout.toString().trim()).toBe(realpathSync(repo));
+			expect(existsSync(join(root, "pwned"))).toBe(false);
+			repo = plain;
+		},
+	);
+
 	test("AC-2: a failed forward install cancels the drain, restarts nothing and fails with the manual command", async () => {
 		writeFileSync(join(repo, "bun.lock"), "lock-2\n");
 		const world = makeWorld();
@@ -2809,7 +3039,7 @@ describe("spawnRunner time limit", () => {
 			killGraceMs: 5_000,
 		});
 		expect(result).toMatchObject({ code: 124, timedOut: true });
-		expect(result.stderr).toContain("timed out after 0.2s: process group killed (SIGTERM)");
+		expect(result.stderr).toContain("timed out after 0.2s: process tree killed (SIGTERM)");
 		expect(await processGone(Number(readFileSync(pidFile, "utf8")))).toBe(true);
 	});
 
@@ -2820,7 +3050,25 @@ describe("spawnRunner time limit", () => {
 			killGraceMs: 200,
 		});
 		expect(result.timedOut).toBe(true);
-		expect(result.stderr).toContain("process group killed (SIGKILL)");
+		expect(result.stderr).toContain("process tree killed (SIGKILL)");
+		expect(await processGone(Number(readFileSync(pidFile, "utf8")))).toBe(true);
+	});
+
+	test("a setsid descendant that ignores SIGTERM and holds stdout still ends as timed out", async () => {
+		const pidFile = join(root, "setsid-grandchild.pid");
+		// The leader ignores SIGTERM too, so it is still there to root the tree when the SIGKILL wave re-captures
+		// it: a leader that dies on SIGTERM reparents the setsid child to init, and a fresh capture from the dead
+		// leader finds nothing (the run still ends promptly then, via the cancelled readers).
+		const result = await within(
+			spawnRunner(["sh", "-c", `trap "" TERM; setsid sh -c 'trap "" TERM; echo $$ > ${pidFile}; sleep 30' & wait`], {
+				timeoutMs: 200,
+				killGraceMs: 200,
+			}),
+			5_000,
+			"setsid descendant holding stdout",
+		);
+		expect(result).toMatchObject({ code: 124, timedOut: true });
+		expect(result.stderr).toContain("process tree killed (SIGKILL)");
 		expect(await processGone(Number(readFileSync(pidFile, "utf8")))).toBe(true);
 	});
 
@@ -2859,7 +3107,7 @@ describe("spawnRunner time limit", () => {
 		const restart = onDisk.steps.find((s) => s.name === "restart");
 		expect(restart?.ok).toBe(false);
 		expect(restart?.detail).toContain("systemctl restart rc=124");
-		expect(restart?.detail).toContain("timed out after 0.2s: process group killed");
+		expect(restart?.detail).toContain("timed out after 0.2s: process tree killed");
 		expect(await processGone(Number(readFileSync(pidFile, "utf8")))).toBe(true);
 	});
 

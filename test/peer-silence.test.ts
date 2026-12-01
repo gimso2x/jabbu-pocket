@@ -323,3 +323,32 @@ describe("AC-4: a store reopen neither repeats nor loses an alert", () => {
 		expect(alerts(store)).toEqual([]);
 	});
 });
+
+describe("AC-5: an expired alert is re-armed (r28 F3)", () => {
+	test("expiring the silence notice moves the calls back to pending and the next sweep alerts again", () => {
+		const store = open();
+		answer(store, `<@${PEER}> 호출`, { opRef: "op1" });
+		now += 10 * MINUTE;
+		expect(store.alertSilentPeers()).toBe(1);
+		const [first] = alerts(store);
+		if (first === undefined) throw new Error("no alert");
+		expect(first.opRef).toBe(`${PEER_SILENCE_OP_PREFIX}1`);
+		expect(calls().map((c) => c.state)).toEqual(["alerted"]);
+		// Five definitive failures expire the notice undelivered.
+		for (let i = 0; i < 5; i++) {
+			now += MINUTE;
+			expect(store.claimDue().map((r) => r.deliveryId)).toContain(first.deliveryId);
+			expect(store.failDelivery(first.deliveryId, "down").state).toBe(i === 4 ? "expired" : "pending");
+		}
+		expect(alerts(store)[0]?.state).toBe("expired");
+		// The expiry moved the calls back to pending, so the next sweep alerts again — under a fresh opRef, since
+		// the canonical one still names the expired row.
+		expect(calls().map((c) => c.state)).toEqual(["pending"]);
+		expect(store.alertSilentPeers()).toBe(1);
+		expect(alerts(store)).toHaveLength(2);
+		const [, second] = alerts(store);
+		expect(second?.opRef.startsWith(`${PEER_SILENCE_OP_PREFIX}1:`)).toBe(true);
+		expect(second?.state).toBe("pending");
+		expect(calls().map((c) => c.state)).toEqual(["alerted"]);
+	});
+});

@@ -27,7 +27,7 @@ const OUTPUT_MAX = 64_000;
 export const REVIEW_TOOLS = "read,grep,glob";
 
 /**
- * omp 18.18.7 discovery provider ids the reviewer's overlay disables, so nothing in the lane's worktree (or the user's
+ * omp 19.3 discovery provider ids the reviewer's overlay disables, so nothing in the lane's worktree (or the user's
  * agent configs) becomes the reviewer's context, rules, MCP servers or plugins. `cursor` is also a model provider id:
  * `taskAutoLand.review.model` may not start with `cursor/` (config validation).
  */
@@ -39,6 +39,7 @@ export const REVIEW_DISABLED_DISCOVERY = [
 	"custom-context",
 	"mcp-json",
 	"ssh-json",
+	"ssh-config",
 	"omp-plugins",
 	"agent-plugins",
 	"claude",
@@ -46,6 +47,7 @@ export const REVIEW_DISABLED_DISCOVERY = [
 	"codex",
 	"gemini",
 	"opencode",
+	"skillshare",
 	"cursor",
 	"windsurf",
 	"vscode",
@@ -66,6 +68,8 @@ export const ISOLATION_OVERLAY_YAML = [
 	"  enabled: false",
 	"memory:",
 	'  backend: "off"',
+	"async:",
+	"  printWake: false",
 	"",
 ].join("\n");
 

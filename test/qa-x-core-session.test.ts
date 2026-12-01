@@ -1,7 +1,7 @@
 // T-20261120-23: qa-x core session fixes. One reproduction per defect.
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OriginRouter, openBotStore } from "../src/core/origin";
@@ -9,13 +9,13 @@ import { epochDirIsFresh, listSavedSessions } from "../src/core/sessions";
 import { toolFingerprint } from "../src/core/stuck";
 import { CURRENT_REQUEST_MARKER, type InboundRecord } from "../src/core/types";
 import { readTurnTrace, type TurnTrace } from "../src/dashboard/trace";
-import { dispatchEnv, type ProcessRunner } from "../src/dispatch/omp";
+import { dispatchEnv } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
 import type { OmpEvent } from "../src/omp/driver";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
-import { renderPng } from "../src/ops/screenshot";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
+import { isRoot } from "./helpers/privileges";
 
 let dir: string;
 beforeEach(() => {
@@ -58,18 +58,41 @@ console.log(JSON.stringify(listSavedSessions(${JSON.stringify(originDir)}).map((
 		expect(listSavedSessions(originDir).map((s) => s.id)).toEqual(["good0000"]);
 	});
 
-	test("#3 a symlink to another origin's session file is not listed", () => {
+	test("#3 an unreadable session file is skipped instead of blocking the listing", () => {
+		if (isRoot) return; // root reads a 0o000 file
 		const { originDir, epoch } = origin();
-		const other = join(dir, "other", "e1");
-		mkdirSync(other, { recursive: true });
-		writeFileSync(join(other, "foreign.jsonl"), sessionFile("foreign0", "남의 세션"));
-		symlinkSync(join(other, "foreign.jsonl"), join(epoch, "link.jsonl"));
 		writeFileSync(join(epoch, "good.jsonl"), sessionFile("good0000", "안녕"));
+		const locked = join(epoch, "locked.jsonl");
+		writeFileSync(locked, sessionFile("locked00", "잠김"));
+		try {
+			chmodSync(locked, 0o000);
+			expect(listSavedSessions(originDir).map((s) => s.id)).toEqual(["good0000"]);
+		} finally {
+			chmodSync(locked, 0o600);
+		}
+	});
+
+	test("#6 an unreadable epoch directory is skipped, the other epochs still list", () => {
+		if (isRoot) return; // root reads a 0o000 directory
+		const { originDir, epoch } = origin();
+		writeFileSync(join(epoch, "good.jsonl"), sessionFile("good0000", "안녕"));
+		const lockedDir = join(originDir, "e2");
+		mkdirSync(lockedDir);
+		writeFileSync(join(lockedDir, "locked.jsonl"), sessionFile("locked00", "잠김"));
+		try {
+			chmodSync(lockedDir, 0o000);
+			expect(listSavedSessions(originDir).map((s) => s.id)).toEqual(["good0000"]);
+		} finally {
+			chmodSync(lockedDir, 0o700);
+		}
+	});
+
+	test("#7 a symlink loop named *.jsonl is skipped instead of throwing mid-scan", () => {
+		const { originDir, epoch } = origin();
+		writeFileSync(join(epoch, "good.jsonl"), sessionFile("good0000", "안녕"));
+		symlinkSync(join(epoch, "loop2.jsonl"), join(epoch, "loop1.jsonl"));
+		symlinkSync(join(epoch, "loop1.jsonl"), join(epoch, "loop2.jsonl"));
 		expect(listSavedSessions(originDir).map((s) => s.id)).toEqual(["good0000"]);
-		// A symlinked origin root itself is the origin's own root, not an escape.
-		const linkedRoot = join(dir, "linked-origin");
-		symlinkSync(realpathSync(originDir), linkedRoot);
-		expect(listSavedSessions(linkedRoot).map((s) => s.id)).toEqual(["good0000"]);
 	});
 
 	test("#4 the preview of a session whose first prompt carries context blocks is the owner's request", () => {
@@ -112,19 +135,12 @@ function msg(text: string): InboundRecord {
 	return { platformMessageId: id, originKey: ORIGIN, ownerVerified: true, text, threadRef: `t-${id}` };
 }
 
-/** A fake driver whose side questions stay open until the test settles them. */
-class BtwFakeDriver extends FakeOmpDriver {
-	readonly asked: Array<PromiseWithResolvers<string>> = [];
-	/** Resolves at the child's first final, whenever it comes (the events option plays after a macrotask hop). */
+/** A fake driver that surfaces the child's first final, whenever it comes (the events option plays after a macrotask hop). */
+class SessionFakeDriver extends FakeOmpDriver {
 	readonly firstFinal = Promise.withResolvers<void>();
 	constructor(options: FakeOmpDriverOptions) {
 		super(options);
 		this.onFinal(() => this.firstFinal.resolve());
-	}
-	btw(_question: string): Promise<string> {
-		const answer = Promise.withResolvers<string>();
-		this.asked.push(answer);
-		return answer.promise;
 	}
 }
 
@@ -150,7 +166,7 @@ describe("mailbox turns", () => {
 			log: createLogger({ sink: () => undefined, clock, redact }),
 			statusProvider: () => "status",
 			driverFactory: (_origin, sessionDir) => {
-				const driver = new BtwFakeDriver({ ...driverOptions, sessionDir, store: sessions });
+				const driver = new SessionFakeDriver({ ...driverOptions, sessionDir, store: sessions });
 				drivers.push(driver);
 				return driver;
 			},
@@ -168,22 +184,6 @@ describe("mailbox turns", () => {
 			.filter((d) => d.threadRef === threadRef)
 			.map((d) => d.body)
 			.join("\n");
-
-	test("#6 a side question answered after /new is not delivered", async () => {
-		driverOptions = { holdTurns: true };
-		await router.route(msg("long job"));
-		const question = msg("!btw 질문");
-		await router.route(question);
-		const driver = drivers[0] as BtwFakeDriver;
-		const asked = driver.asked[0];
-		if (!asked) throw new Error("btw was not asked");
-		await router.route(msg("!new"));
-		expect(store.getInbound(question.platformMessageId)?.state).toBe("discarded");
-		asked.resolve("늦은 답");
-		await asked.promise;
-		await router.mailbox(ORIGIN).sweepIdle();
-		expect(bodies(question.threadRef)).toBe("");
-	});
 
 	test("#7 a channel topic holding a private key cut by the length limit leaks no key body into the prompt", async () => {
 		const body = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo".repeat(12);
@@ -212,46 +212,15 @@ describe("mailbox turns", () => {
 		driverOptions = { events };
 		const row = msg("깊은 인자");
 		await router.route(row);
-		await (drivers[0] as BtwFakeDriver).firstFinal.promise;
+		await (drivers[0] as SessionFakeDriver).firstFinal.promise;
 		await router.mailbox(ORIGIN).sweepIdle();
 		expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");
 		expect(bodies(row.threadRef)).toBe("ECHO 깊은 인자");
 	});
 });
 
-describe("#10 !brief chromium environment", () => {
-	test("the child gets the bot's sanitized environment, not Slack/bot credentials", async () => {
-		const envs: Array<Record<string, string> | undefined> = [];
-		const run: ProcessRunner = async (cmd, opts) => {
-			envs.push(opts.env);
-			const out = cmd.find((arg) => arg.startsWith("--screenshot="))?.slice("--screenshot=".length);
-			if (out !== undefined) await Bun.write(out, new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
-			return { code: 0, stdout: "<html><head><title>1234</title></head></html>", timedOut: false };
-		};
-		const before = { slack: process.env.SLACK_BOT_TOKEN, bot: process.env.JABBU_TEST_SECRET };
-		process.env.SLACK_BOT_TOKEN = "xoxb-TEST-0";
-		process.env.JABBU_TEST_SECRET = "secret-TEST";
-		try {
-			await renderPng("<html></html>", join(dir, "out.png"), {
-				chromium: "chromium",
-				width: 1080,
-				timeoutMs: 1000,
-				run,
-			});
-		} finally {
-			for (const [key, value] of [
-				["SLACK_BOT_TOKEN", before.slack],
-				["JABBU_TEST_SECRET", before.bot],
-			] as const) {
-				if (value === undefined) delete process.env[key];
-				else process.env[key] = value;
-			}
-		}
-		expect(envs).toHaveLength(2);
-		for (const env of envs) {
-			expect(env).toBeDefined();
-			expect(Object.keys(env ?? {}).filter((key) => key.startsWith("SLACK_") || key.startsWith("JABBU_"))).toEqual([]);
-		}
+describe("#10 dispatchEnv environment", () => {
+	test("dispatchEnv strips Slack/bot credentials", () => {
 		expect(dispatchEnv({ SLACK_BOT_TOKEN: "x" }).SLACK_BOT_TOKEN).toBeUndefined();
 	});
 });

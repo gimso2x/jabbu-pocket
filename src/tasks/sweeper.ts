@@ -14,7 +14,7 @@ import type { TaskGateHooks } from "./gate";
 import { gateCardHooks } from "./gate-cards";
 import type { TaskLandOutcome } from "./land";
 import type { TaskLedger, TaskRow } from "./ledger";
-import { taskPausedAt } from "./ledger";
+import { TaskTransitionError, taskPausedAt } from "./ledger";
 import {
 	agyLimitLine,
 	autoLandBlockers,
@@ -91,6 +91,7 @@ export interface TaskSweepDeps {
 	ledger: TaskLedger;
 	/** Judges a task; `checks` is the sweeper's check-result cache, to hand to `evaluateTask` so checks run. */
 	evaluate(row: TaskRow, checks: TaskCheckCache): Promise<TaskEvaluation>;
+	recordClosed?(): Promise<void>; // retries the final records commit of recently closed tasks (not `listActive`)
 	/** Freeze switch (`<home>/FROZEN`): while it returns a state no reminder is sent to the agent. */
 	frozen?: () => FreezeState | undefined;
 	/**
@@ -111,6 +112,8 @@ export interface TaskSweepDeps {
 	channels: ChannelRegistry;
 	/** The daemon's check queue: told each sweep which tasks still count, so a closed task's checks are cancelled. */
 	checkRunner?: Pick<TaskCheckRunner, "retain">;
+	/** The remote tasks' check queue (same contract as `checkRunner`). */
+	remoteCheckRunner?: Pick<TaskCheckRunner, "retain">;
 	/** The task's herdr board card link for the reached/blocked/stale notices; absent → no board footer. */
 	boardLink?(row: TaskRow): Promise<string | undefined>;
 	/** The dashboard's diff view of the task for the reached card; absent or undefined → no `변경 보기:` line. */
@@ -222,25 +225,25 @@ export class TaskSweeper {
 	 */
 	async sweep(due: ReadonlySet<string> = new Set()): Promise<TaskCheckResult[]> {
 		const results: TaskCheckResult[] = [];
-		const judged = new Set<string>();
 		const startedAt = this.#deps.now();
 		let skippedRemote = 0;
 		this.#prompted.clear();
 		this.#sweepAgents.clear();
 		this.#sweepQuestions.clear();
 		const active = this.#deps.ledger.listActive();
-		this.#deps.checkRunner?.retain(new Set([...active, ...this.#deps.ledger.listInReview()].map((row) => row.taskId)));
-		for (const row of active) {
-			judged.add(row.taskId);
+		const ordered = [...active.filter((row) => due.has(row.taskId)), ...active.filter((row) => !due.has(row.taskId))]; // due first
+		const inReview = this.#deps.ledger.listInReview();
+		const keep = new Set([...active, ...inReview].map((row) => row.taskId));
+		this.#deps.checkRunner?.retain(keep);
+		this.#deps.remoteCheckRunner?.retain(keep);
+		// Poll review PRs before the active pass; tasks reaching review here are polled next tick.
+		for (const row of inReview) await this.#judge(results, row, () => this.#reviewWaiting(row));
+		for (const row of ordered) {
 			if (await this.#remoteClock.waits(row, startedAt, due.has(row.taskId), () => this.#sweepAgent(row))) {
 				skippedRemote += 1;
 				continue;
 			}
-			try {
-				results.push(await this.check(row));
-			} catch (error) {
-				this.#deps.log.warn("task_sweep_failed", { task: row.taskId, error: String(error) });
-			}
+			await this.#judge(results, row, () => this.check(row));
 			this.#remoteClock.judged(row, startedAt, this.#sweepAgents.get(row.taskId));
 		}
 		try {
@@ -248,20 +251,22 @@ export class TaskSweeper {
 		} catch (error) {
 			this.#deps.log.warn("task_overlap_failed", { error: String(error) });
 		}
-		for (const row of this.#deps.ledger.listInReview()) {
-			if (judged.has(row.taskId)) continue; // reached in this very pass
-			try {
-				results.push(await this.#reviewWaiting(row));
-			} catch (error) {
-				this.#deps.log.warn("task_sweep_failed", { task: row.taskId, error: String(error) });
-			}
-		}
+		await this.#deps.recordClosed?.();
 		this.#deps.log.info("task_sweep_done", {
 			ms: this.#deps.now() - startedAt,
 			judged: results.length,
 			skippedRemote,
 		});
 		return results;
+	}
+
+	/** One task's judgement, logged and skipped on failure so the rest of the sweep continues. */
+	async #judge(results: TaskCheckResult[], row: TaskRow, run: () => Promise<TaskCheckResult>): Promise<void> {
+		try {
+			results.push(await run());
+		} catch (error) {
+			this.#deps.log.warn("task_sweep_failed", { task: row.taskId, error: String(error) });
+		}
 	}
 
 	/** A review task is judged no more: it tells the owner once per full day waited since its last move to review (no freeze hold). */
@@ -308,6 +313,11 @@ export class TaskSweeper {
 		this.#checking.set(row.taskId, run);
 		try {
 			return await run;
+		} catch (error) {
+			// A post-evaluation transition lost the race with a human close: the clean "already moved" result.
+			if (!(error instanceof TaskTransitionError)) throw error;
+			const status = this.#deps.ledger.get(row.taskId)?.status ?? row.status;
+			return { taskId: row.taskId, status, read: true, summary: "이미 전환됨", actions: [] };
 		} finally {
 			if (this.#checking.get(row.taskId) === run) this.#checking.delete(row.taskId);
 		}
@@ -316,7 +326,7 @@ export class TaskSweeper {
 	async #checkSerialized(staleRow: TaskRow): Promise<TaskCheckResult> {
 		const { ledger, log } = this.#deps;
 		const row = ledger.get(staleRow.taskId);
-		if (row === undefined) {
+		if (row === undefined)
 			return {
 				taskId: staleRow.taskId,
 				status: staleRow.status,
@@ -324,10 +334,8 @@ export class TaskSweeper {
 				summary: "작업을 찾지 못했습니다",
 				actions: [],
 			};
-		}
-		if (row.status !== staleRow.status && row.status !== "working" && row.status !== "blocked") {
+		if (row.status !== staleRow.status && row.status !== "working" && row.status !== "blocked")
 			return { taskId: row.taskId, status: row.status, read: true, summary: "이미 전환됨", actions: [] };
-		}
 		const now = this.#deps.now();
 		const actions: string[] = [];
 		let evaluation: TaskEvaluation;
@@ -816,9 +824,7 @@ export class TaskSweeper {
 				await this.#post(row, buildAgentWaitingCard(row, screen, this.#deps.ownerUserId, await this.#boardLink(row)));
 				actions.push("agent waiting notice");
 			}
-		} else if (agent.ok) {
-			this.#waitingSince.delete(row.taskId);
-		}
+		} else if (agent.ok) this.#waitingSince.delete(row.taskId);
 		// Paused task worker is herdr-working past interrupt grace: told once per pause.
 		if (
 			pausedAt !== undefined &&
@@ -945,9 +951,8 @@ export class TaskSweeper {
 		const local = ledger.listActive().filter((row) => row.host === null);
 		const pairs: Array<[TaskRow, TaskRow]> = [];
 		for (const [i, a] of local.entries()) {
-			for (const b of local.slice(i + 1)) {
+			for (const b of local.slice(i + 1))
 				if (a.repo === b.repo || (await this.#repoMatches(a, [b.repo]))) pairs.push([a, b]);
-			}
 		}
 		const paths = new Map<string, ReadonlySet<string> | undefined>();
 		const pathsOf = async (row: TaskRow): Promise<ReadonlySet<string> | undefined> => {
@@ -981,20 +986,18 @@ export class TaskSweeper {
 			[b, a],
 		];
 		for (const [own, other] of pair) {
-			if (!ledger.recordNotice(own.taskId, `overlap:${other.taskId}:${hash}`)) continue;
+			// Recorded only after the post went out, like `#restated`: a failed post is tried again next sweep.
+			const key = `overlap:${other.taskId}:${hash}`;
+			if (key in ledger.require(own.taskId).notices) continue;
 			log.info("task_overlap", { task: own.taskId, other: other.taskId, paths: shared.length });
-			await this.#post(
-				own,
-				`⚠️ 파일 겹침: ${a.taskId}와 ${b.taskId}가 ${shown}를 함께 고칩니다. 먼저 끝나는 쪽을 랜딩한 뒤 다른 쪽을 rebase하세요.`,
-			);
+			const warning = `⚠️ 파일 겹침: ${a.taskId}와 ${b.taskId}가 ${shown}를 함께 고칩니다. 먼저 끝나는 쪽을 랜딩한 뒤 다른 쪽을 rebase하세요.`;
+			if (await this.#post(own, warning)) ledger.recordNotice(own.taskId, key);
 		}
 		for (const [own, other] of pair) {
 			const key = `overlapworker:${other.taskId}:${hash}`;
 			if (key in ledger.require(own.taskId).notices) continue;
-			const deferred = await this.#overlapPrompt(
-				own,
-				`다른 TASK ${other.taskId}가 같은 파일(${shown})을 고치고 있습니다. 그 파일 변경은 범위 안에서 최소로 하고, 겹치는 함수·절을 PROGRESS.md 메모에 적으세요.`,
-			);
+			const ask = `다른 TASK ${other.taskId}가 같은 파일(${shown})을 고치고 있습니다. 그 파일 변경은 범위 안에서 최소로 하고, 겹치는 함수·절을 PROGRESS.md 메모에 적으세요.`;
+			const deferred = await this.#overlapPrompt(own, ask);
 			if (deferred === undefined) ledger.recordNotice(own.taskId, key);
 			else log.info("task_overlap_remind_deferred", { task: own.taskId, other: other.taskId, reason: deferred });
 		}

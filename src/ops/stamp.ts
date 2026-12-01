@@ -11,25 +11,25 @@ export function readRegularText(path: string): string {
 	return readFileSync(path, "utf8");
 }
 
-/** Parses whitespace-separated `k=v` stamp fields into a map (a part without `=` past position 0 is ignored). */
-export function parseStampFields(text: string): Map<string, string> {
+/**
+ * Reads a `k=v k=v` stamp file: its fields plus the `ts=` field as a `Date`. `undefined` when the file is missing,
+ * not a regular file, unreadable, or has no parseable `ts=`. The mtime is no stand-in: an empty or truncated stamp
+ * would read as a sweep or backup that just succeeded (qa-l #12).
+ */
+export function readStampFields(path: string): { fields: Map<string, string>; ts: Date } | undefined {
+	let text: string;
+	try {
+		text = readRegularText(path);
+	} catch {
+		return undefined;
+	}
 	const fields = new Map<string, string>();
 	for (const part of text.trim().split(/\s+/)) {
 		const eq = part.indexOf("=");
 		if (eq > 0) fields.set(part.slice(0, eq), part.slice(eq + 1));
 	}
-	return fields;
-}
-
-/**
- * The stamp's `ts=` field as a `Date`; `undefined` when it is absent or unparseable. The file's mtime is no stand-in:
- * an empty or truncated stamp would read as a sweep or backup that just succeeded (qa-l #12).
- */
-export function parseStampTs(fields: Map<string, string>): Date | undefined {
-	const rawTs = fields.get("ts");
-	if (rawTs === undefined) return undefined;
-	const parsed = new Date(rawTs);
-	return Number.isNaN(parsed.getTime()) ? undefined : parsed;
+	const ts = new Date(fields.get("ts") ?? Number.NaN);
+	return Number.isNaN(ts.getTime()) ? undefined : { fields, ts };
 }
 
 /** Atomic 0600 write (temp + fsync + rename), so a half-written stamp is never observable; returns the final path. */

@@ -139,9 +139,9 @@ export function evaluateUsageResponse(
 	return holds;
 }
 
-/** 보류 사유를 한국어 1줄 거절 문구로 포맷한다. */
-export function formatHoldRefusal(hold: ProviderHold, timezone: string): string {
-	const fmt = new Intl.DateTimeFormat("ko-KR", {
+/** 보류 해제 시각 표시용 포매터(ko-KR, 월일 시분). */
+export const holdResetFormat = (timezone: string): Intl.DateTimeFormat =>
+	new Intl.DateTimeFormat("ko-KR", {
 		timeZone: timezone,
 		month: "numeric",
 		day: "numeric",
@@ -149,6 +149,10 @@ export function formatHoldRefusal(hold: ProviderHold, timezone: string): string 
 		minute: "2-digit",
 		hourCycle: "h23",
 	});
+
+/** 보류 사유를 한국어 1줄 거절 문구로 포맷한다. */
+export function formatHoldRefusal(hold: ProviderHold, timezone: string): string {
+	const fmt = holdResetFormat(timezone);
 	const details = hold.causes.map(
 		(cause) =>
 			`${cause.label} ${Math.round(cause.usedPct)}% 사용 · ${fmt.format(new Date(cause.releaseAt))} 초기화 예정`,
@@ -221,7 +225,7 @@ export function clearQuotaLift(homeDir: string, provider?: string): number {
 	const { exists, lifts } = readAllLifts(homeDir);
 	if (!exists) return 0;
 	if (provider === undefined) {
-		const count = Math.max(1, lifts.size);
+		const count = lifts.size;
 		rmSync(path, { force: true });
 		return count;
 	}
@@ -286,6 +290,16 @@ export class ProviderQuotaGate {
 
 	get hasHolds(): boolean {
 		return this.#holds.size > 0;
+	}
+
+	/** 부팅 시 저장된 스냅샷으로 보류를 되살린다(만료된 원인은 버린다). */
+	restore(snapshot: QuotaGateSnapshot, now: number): void {
+		this.#holds.clear();
+		for (const hold of snapshot.held) {
+			const causes = hold.causes.filter((cause) => cause.releaseAt > now);
+			if (causes.length > 0) this.#holds.set(hold.provider, [...causes]);
+		}
+		this.#updatedAt = snapshot.updatedAt;
 	}
 
 	updateFromUsage(

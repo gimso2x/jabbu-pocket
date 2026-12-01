@@ -5,7 +5,7 @@ import type { Logger } from "../log";
 import type { OmpSessionDriver, OmpState, TodoPhase } from "../omp/driver";
 import { redact } from "../redact";
 import { openStore, type Store } from "../store/db";
-import { type IdleKeepOptions, sweepIdleMailboxes } from "./idle-keep";
+import { evictGoneMailboxes, type IdleKeepOptions, sweepIdleMailboxes } from "./idle-keep";
 import type { LiveView } from "./live-turn";
 import { type BoardNotice, type DriverFactory, type MailboxDeps, OriginMailbox } from "./mailbox";
 import { isThreadOrigin } from "./normalize";
@@ -40,8 +40,6 @@ export interface OriginRouterDeps {
 	hostTools?: MailboxDeps["hostTools"];
 	/** Passed to every mailbox: live `costCap` for the per-turn brake; see `MailboxDeps.costCap`. */
 	costCap?: MailboxDeps["costCap"];
-	/** Passed to every mailbox: the `!budget` answer; see `MailboxDeps.budgetProvider`. */
-	budgetProvider?: MailboxDeps["budgetProvider"];
 	/** Passed to every mailbox: Thread reader for turn context; see `MailboxDeps.threadSource`. */
 	threadSource?: MailboxDeps["threadSource"];
 	log: Logger;
@@ -69,6 +67,7 @@ export interface OriginRouterDeps {
 	onColdCache?: MailboxDeps["onColdCache"];
 	coldResumeRotateTokens?: MailboxDeps["coldResumeRotateTokens"]; // see `MailboxDeps`
 	onColdResumeRotated?: MailboxDeps["onColdResumeRotated"];
+	onLargeLaneSession?: MailboxDeps["onLargeLaneSession"];
 	onSessionMismatch?: MailboxDeps["onSessionMismatch"];
 	/** Thread notice for a turn aborted on a tool repeat loop; see `MailboxDeps`. */
 	onStuckLoop?: MailboxDeps["onStuckLoop"];
@@ -78,8 +77,6 @@ export interface OriginRouterDeps {
 	dialogs?: MailboxDeps["dialogs"];
 	/** Turn HEADs for the wiki turn notes; passed to every mailbox (`MailboxDeps.turnHeads`). */
 	turnHeads?: MailboxDeps["turnHeads"];
-	/** `!brief` renderer; passed to every mailbox (`MailboxDeps.briefingProvider`). */
-	briefingProvider?: MailboxDeps["briefingProvider"];
 	/** `!restart` launcher; passed to every mailbox (`MailboxDeps.restartProvider`). */
 	restartProvider?: MailboxDeps["restartProvider"];
 	/** `/usage-reset-jabbu` handler; passed to every mailbox (`MailboxDeps.usageResetProvider`). */
@@ -177,9 +174,11 @@ export class OriginRouter {
 		return this.mailbox(originKey).newEpochIfIdle();
 	}
 
-	/** Stops omp children of quiet origins (`sweepIdleMailboxes`); returns how many stopped. */
-	sweepIdle(): Promise<number> {
-		return sweepIdleMailboxes([...this.#mailboxes], this.#deps.idleKeep, this.#deps.log);
+	/** Stops omp children of quiet origins (`sweepIdleMailboxes`) and drops mailboxes whose origin row the GC freed; returns how many stopped. */
+	async sweepIdle(): Promise<number> {
+		const stopped = await sweepIdleMailboxes([...this.#mailboxes], this.#deps.idleKeep, this.#deps.log);
+		evictGoneMailboxes(this.#mailboxes, (key) => this.#deps.store.getOrigin(key) === undefined);
+		return stopped;
 	}
 
 	/** Alerts origins whose running turn has gone silent; returns how many alerted now. */
@@ -228,9 +227,9 @@ export class OriginRouter {
 		for (const m of this.#mailboxes.values()) m.stopDispatching();
 	}
 
-	/** Origins whose mailbox currently has a turn running. */
+	/** Origins with a running turn, or one whose child is still starting (spawn and prompt not yet through). */
 	busyOrigins(): string[] {
-		return [...this.#mailboxes.entries()].filter(([, m]) => m.state.busy).map(([k]) => k);
+		return [...this.#mailboxes.entries()].filter(([, m]) => m.turnPending).map(([k]) => k);
 	}
 
 	/** Shutdown drain: wait bounded for running turns to settle; returns origins still busy at timeout. */

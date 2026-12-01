@@ -161,6 +161,22 @@ describe("jabbu-pocket drain", () => {
 		expect(daemon.status().drain).toBeUndefined();
 	});
 
+	test("AC-A1: a drain answers !status at once with the drain line while another command stays pending", async () => {
+		daemon = await boot(true);
+		const started = untilLog("turn_start");
+		await say("1700000000000000001", "first");
+		await started;
+		expect((await runCliCapture(home.dir, ["drain"])).code).toBe(0);
+
+		const deferred = untilLog("drain_deferred");
+		await say("1700000000000000002", "!queue");
+		await deferred;
+		await say("1700000000000000003", "!status");
+		await transport.waitForPosts((text) => text.includes("재시작 대기(drain) 중"));
+		expect(inboundState("1700000000000000003")).toBe("answered");
+		expect(inboundState("1700000000000000002")).toBe("pending");
+	});
+
 	test("a timeout cancels the drain and exits 1; what waited is dispatched", async () => {
 		daemon = await boot(true);
 		const started = untilLog("turn_start");
@@ -193,6 +209,21 @@ describe("jabbu-pocket drain", () => {
 		expect(cancelled.stdout).toContain("drain cancelled");
 		await transport.waitForPosts((text) => text.includes("ECHO hello"));
 		expect(inboundState("1700000000000000001")).toBe("answered");
+	});
+
+	test("--timeout without --wait, and --cancel combined with --wait/--timeout, are usage errors", async () => {
+		daemon = await boot(false);
+		const stray = await runCliCapture(home.dir, ["drain", "--timeout", "5"]);
+		expect(stray.code).toBe(2);
+		expect(stray.stderr).toContain("used with --wait");
+		const cancelWait = await runCliCapture(home.dir, ["drain", "--cancel", "--wait"]);
+		expect(cancelWait.code).toBe(2);
+		expect(cancelWait.stderr).toContain("--cancel cannot be combined");
+		const cancelTimeout = await runCliCapture(home.dir, ["drain", "--cancel", "--timeout", "5"]);
+		expect(cancelTimeout.code).toBe(2);
+		expect(cancelTimeout.stderr).toContain("--cancel cannot be combined");
+		// Nothing was drained or cancelled by the refused runs.
+		expect(daemon.status().drain).toBeUndefined();
 	});
 
 	describe("restart notices", () => {

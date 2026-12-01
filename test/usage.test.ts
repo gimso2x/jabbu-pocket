@@ -182,6 +182,58 @@ describe("formatLimits / limitLine", () => {
 		expect(text).not.toContain("계정 1");
 	});
 
+	test("a passed timezone renders the reset in that zone, and names it in the header", () => {
+		const resetsAt = Date.UTC(2026, 10, 21, 8, 30, 0);
+		const text = formatLimits(
+			response({
+				generatedAt: Date.UTC(2026, 10, 21, 0, 0, 0),
+				reports: [
+					{
+						provider: "zai",
+						limits: [
+							{
+								label: "ZAI 5 Hours Token Quota",
+								amount: { unit: "tokens", usedFraction: 1, remainingFraction: 0 },
+								window: { id: "5h", label: "5 Hours", resetsAt, resetLabel: "tick" },
+								status: "exhausted",
+							},
+						],
+					},
+				],
+			}),
+			"Asia/Seoul",
+		);
+		expect(text).toContain("OMP 사용량 · Asia/Seoul");
+		// 08:30 UTC is 17:30 in Seoul, on the same Seoul day as the 00:00 UTC generation.
+		expect(text).toContain("오늘 17:30 충전");
+	});
+
+	test("a reset past midnight in the passed zone is a date, not 오늘", () => {
+		const resetsAt = Date.UTC(2026, 10, 20, 16, 30, 0);
+		const text = formatLimits(
+			response({
+				generatedAt: Date.UTC(2026, 10, 20, 14, 0, 0),
+				reports: [
+					{
+						provider: "zai",
+						limits: [
+							{
+								label: "ZAI 5 Hours Token Quota",
+								amount: { unit: "tokens", remainingFraction: 0.5 },
+								window: { id: "5h", label: "5 Hours", resetsAt, resetLabel: "tick" },
+							},
+						],
+					},
+				],
+			}),
+			"Asia/Seoul",
+		);
+		// 14:00 UTC is 23:00 in Seoul on the 20th; the 01:30 reset is already the next Seoul day,
+		// while both instants are still the 20th in UTC — the host zone would say 오늘.
+		expect(text).toContain("11. 21. (토) 01:30 충전");
+		expect(text).not.toContain("오늘");
+	});
+
 	test("a weekly window is 주간; a remaining count is shown; expires/tick pick 만료/충전", () => {
 		const resetsAt = new Date(2026, 10, 21, 8, 30, 0).getTime();
 		const text = formatLimits(
@@ -239,12 +291,13 @@ describe("formatLimits / limitLine", () => {
 					{ provider: "anthropic", limits: [one] },
 					{ provider: "openai-codex", limits: [] },
 				],
-				accountsWithoutUsage: [{ provider: "google-antigravity" }],
+				accountsWithoutUsage: [{ provider: "google-antigravity" }, { provider: "anthropic", usageAuthRejected: 401 }],
 				disabledCredentials: [{ provider: "zai" }],
 			}),
 		);
 		expect(text).toContain("Claude · 계정 1\n• Claude Weekly  50% 남음");
 		expect(text).toContain("Claude · 계정 2\n• Claude Weekly  50% 남음");
+		expect(text).toContain("Claude · 계정 3\n• 인증 거절 (401 · 재로그인 필요)");
 		expect(text).toContain("Codex\n• 남은 한도 미확인");
 		expect(text).toContain("google-antigravity\n• 남은 한도 미확인");
 		expect(text).toContain("ZAI\n• 계정 비활성화됨");
@@ -252,6 +305,25 @@ describe("formatLimits / limitLine", () => {
 
 	test("no account at all says so instead of printing an empty block", () => {
 		expect(formatLimits(response())).toBe("OMP 사용량\n\n설정된 OMP 프로필에서 보고된 계정 한도가 없습니다.");
+	});
+
+	test("an out-of-range remaining fraction clamps to 0-100%, never 150% 남음", () => {
+		const text = formatLimits(
+			response({
+				reports: [
+					{
+						provider: "zai",
+						limits: [
+							{ label: "Over", amount: { unit: "percent", remainingFraction: 1.5 } },
+							{ label: "Under", amount: { unit: "percent", remainingFraction: -0.5 } },
+						],
+					},
+				],
+			}),
+		);
+		expect(text).toContain("• Over  100% 남음");
+		expect(text).toContain("• Under  0% 남음");
+		expect(text).not.toContain("150%");
 	});
 });
 
@@ -261,6 +333,20 @@ describe("parseUsageResponse", () => {
 			reports: [{ provider: "zai", limits: [{ label: "L", amount: { unit: "tokens", usedFraction: 0.25 } }] }],
 		});
 		expect(parsed?.reports[0]?.limits[0]?.amount).toEqual({ unit: "tokens", usedFraction: 0.25 });
+	});
+
+	test("preserves numeric usageAuthRejected in accountsWithoutUsage and ignores non-numeric values", () => {
+		const parsed = parseUsageResponse({
+			reports: [],
+			accountsWithoutUsage: [
+				{ provider: "anthropic", usageAuthRejected: 401 },
+				{ provider: "zai", usageAuthRejected: "403" },
+			],
+		});
+		expect(parsed?.accountsWithoutUsage).toEqual([
+			{ provider: "anthropic", usageAuthRejected: 401 },
+			{ provider: "zai" },
+		]);
 	});
 
 	test("a shape this formatter cannot read is undefined, not an empty report list", () => {
@@ -309,11 +395,47 @@ describe("usageLimitsBlock (a fake omp executable)", () => {
 		expect(text).not.toContain("확인 실패");
 	});
 
+	test("a passed timezone reaches the reset times (the !usage caller passes config.timezone)", async () => {
+		const payload = JSON.stringify({
+			generatedAt: Date.UTC(2026, 10, 21, 0, 0, 0),
+			reports: [
+				{
+					provider: "zai",
+					limits: [
+						{
+							label: "ZAI 5 Hours Token Quota",
+							amount: { unit: "tokens", remainingFraction: 0.5 },
+							window: { id: "5h", label: "5 Hours", resetsAt: Date.UTC(2026, 10, 21, 8, 30, 0), resetLabel: "tick" },
+						},
+					],
+				},
+			],
+		});
+		const text = await usageLimitsBlock({
+			executable: fakeOmp(`echo '${payload}'`),
+			env: {},
+			timezone: "Asia/Seoul",
+			run: realProcessRunner,
+		});
+		expect(text).toContain("OMP 사용량 · Asia/Seoul");
+		expect(text).toContain("오늘 17:30 충전");
+	});
+
 	test("a failing, garbled or unsupported answer is one 확인 실패 line with the reason", async () => {
 		expect(await limits(fakeOmp("exit 3"))).toBe("모델 한도: 확인 실패 (omp usage exited 3)");
 		expect(await limits(fakeOmp("echo not-json"))).toBe("모델 한도: 확인 실패 (omp usage answered no JSON)");
 		expect(await limits(fakeOmp(`echo '{"reports":[{"provider":"zai","limits":[{"label":"L"}]}]}'`))).toBe(
 			"모델 한도: 확인 실패 (unsupported omp usage response)",
+		);
+	});
+
+	test("a failing omp's last stderr line joins the 확인 실패 reason", async () => {
+		expect(await limits(fakeOmp("echo auth-failed >&2; exit 3"))).toBe(
+			"모델 한도: 확인 실패 (omp usage exited 3: auth-failed)",
+		);
+		// Only the last line: earlier lines stay out of the one-line reason.
+		expect(await limits(fakeOmp("echo first >&2; echo last >&2; exit 3"))).toBe(
+			"모델 한도: 확인 실패 (omp usage exited 3: last)",
 		);
 	});
 

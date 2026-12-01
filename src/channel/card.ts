@@ -2,7 +2,7 @@
 import { CardSpecError, standardComponentDefinitions, toCard } from "@json-render/chat";
 import type { CardChild, CardElement } from "chat";
 import { isRecord } from "../omp/type-guards";
-import { graphIssues, reservedIds } from "./card-graph";
+import { graphIssues, repeatIssues, reservedIds } from "./card-graph";
 import { type FenceMark, fenceCloses, fenceOpen } from "./fence";
 import { type ColumnAlign, displayWidth } from "./text";
 
@@ -42,7 +42,7 @@ export function splitCards(body: string): CardSegment[] {
 	let fence: FenceMark | undefined;
 	let cards = 0;
 	let noClose = false;
-	for (let i = 0; i < lines.length; i++) {
+	scan: for (let i = 0; i < lines.length; i++) {
 		const line = lines[i] ?? "";
 		if (fence !== undefined) {
 			text.push(line);
@@ -53,7 +53,12 @@ export function splitCards(body: string): CardSegment[] {
 		if (!noClose && opens !== undefined && (opens === "copy" || cards < MAX_CARDS)) {
 			let close = -1;
 			for (let j = i + 1; j < lines.length; j++) {
-				if (/^```\s*$/.test(lines[j] ?? "")) {
+				// A later card/copy opener means this fence never closed: its lines stay text, scanning restarts there.
+				if (/^```(card|copy)\s*$/.test(lines[j] ?? "")) {
+					text.push(...lines.slice(i, j));
+					i = j - 1;
+					continue scan;
+				} else if (/^```\s*$/.test(lines[j] ?? "")) {
 					close = j;
 					break;
 				}
@@ -215,8 +220,8 @@ function withoutStrayClosers(json: string): string | undefined {
  */
 export function cardUrlIssues(card: CardElement): string[] {
 	const issues: string[] = [];
-	const check = (kind: "image" | "link", url: string): void => {
-		if (!/^https?:\/\//i.test(url)) issues.push(`${kind} url "${url.slice(0, 60)}" must be an http(s) URL`);
+	const check = (k: "image" | "link", u: string): void => {
+		if (!/^https?:\/\/[^\s\p{Cc}]*$/iu.test(u)) issues.push(`${k} url "${u.slice(0, 60)}" must be an http(s) URL`);
 	};
 	const walk = (children: readonly CardChild[]): void => {
 		for (const child of children) {
@@ -266,7 +271,7 @@ export function validateCard(json: string): ValidatedCard {
 	repairSpec(spec);
 	const reserved = reservedIds(spec);
 	if (reserved.length > 0) return { ok: false, issues: reserved.map((id) => `element id "${id}" is reserved`) };
-	const graph = graphIssues(spec);
+	const graph = [...graphIssues(spec), ...repeatIssues(spec)];
 	if (graph.length > 0) return { ok: false, issues: graph };
 	const tone = takeTone(spec);
 	try {

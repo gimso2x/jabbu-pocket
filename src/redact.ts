@@ -9,19 +9,22 @@ export const REDACTED = "[REDACTED]";
  */
 const DISCORD_TOKEN_SHAPE = "(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{23,28}\\.[A-Za-z0-9_-]{6,7}\\.[A-Za-z0-9_-]{27,}";
 
+/** Google OAuth access token: `ya29.` plus the opaque body (the agy CLI's Google login). */
+const GOOGLE_OAUTH_TOKEN_SHAPE = "(?<![A-Za-z0-9_-])ya29\\.[A-Za-z0-9_-]{20,}";
+
 /** Entra (Azure AD) client secret: 3 chars, a digit, `Q~`, then 31–34 chars. */
 const ENTRA_SECRET_SHAPE = "(?<![A-Za-z0-9_~.-])[A-Za-z0-9_~.]{3}[0-9]Q~[A-Za-z0-9_~.-]{31,34}";
 
-/** A PEM private key (`RSA`, `EC`, `OPENSSH`, `ENCRYPTED`, bare), BEGIN through END; the body stops at a next BEGIN, so repeated markers stay linear. */
+/** A PEM private key (`RSA`, `EC`, `OPENSSH`, `ENCRYPTED`, bare), BEGIN through END; the body stops at a next BEGIN, so repeated markers stay linear. A BEGIN with base64 lines but no END (a key cut off by a log cap or a paste) masks the same way, stopping at the first non-base64 line. */
 const PEM_PRIVATE_KEY_SHAPE =
-	"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----(?:(?!-----BEGIN )[\\s\\S])*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----";
+	"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----(?:(?!-----BEGIN )[\\s\\S])*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----(?:\\r?\\n[A-Za-z0-9+/]{16,}={0,2})+";
 
 /**
  * Cloud and forge keys: AWS key id, Google API key, GitLab `glpat-`, npm `npm_` (GitHub's 2021 token format) and Stripe
- * `sk_`/`rk_` + `live_`/`test_`, each at an alphanumeric edge so a longer word holding the prefix survives.
+ * `sk_`/`rk_` + `live_`/`test_`, Hugging Face `hf_`, SendGrid `SG.`, Groq `gsk_`, DigitalOcean `dop_v1_`, xAI `xai-`, each at an alphanumeric edge so a longer word holding the prefix survives.
  */
 const CLOUD_KEY_SHAPES =
-	"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])|(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])|(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}|(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{30,}|(?<![A-Za-z0-9_])[sr]k_(?:live|test)_[A-Za-z0-9]{16,}";
+	"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])|(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])|(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}|(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{30,}|(?<![A-Za-z0-9_])[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|(?<![A-Za-z0-9_])hf_[A-Za-z0-9]{20,}|(?<![A-Za-z0-9])SG\\.[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_])gsk_[A-Za-z0-9]{20,}|(?<![A-Za-z0-9_])dop_v1_[0-9a-f]{32,}|(?<![A-Za-z0-9])xai-[A-Za-z0-9]{20,}";
 
 /** Incoming webhook URLs, whose path is the credential: Slack (`hooks.slack.com/...`) and Discord (`/api/webhooks/<id>/<token>`). */
 const WEBHOOK_URL_SHAPES =
@@ -35,7 +38,7 @@ const WEBHOOK_URL_SHAPES =
  * the upload check (`safety/host-tools.ts`) sets differently.
  */
 export const secretShapes = (skRun: string): string =>
-	`${PEM_PRIVATE_KEY_SHAPE}|${WEBHOOK_URL_SHAPES}|xox[a-z]-[A-Za-z0-9_-]*|xapp-[A-Za-z0-9_-]*|(?<![A-Za-z0-9])sk-(?:ant-)?[A-Za-z0-9_-]${skRun}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|${CLOUD_KEY_SHAPES}|${DISCORD_TOKEN_SHAPE}|${ENTRA_SECRET_SHAPE}`;
+	`${PEM_PRIVATE_KEY_SHAPE}|${WEBHOOK_URL_SHAPES}|xox[a-z]-[A-Za-z0-9_-]*|xapp-[A-Za-z0-9_-]*|(?<![A-Za-z0-9])sk-(?:ant-)?[A-Za-z0-9_-]${skRun}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|${CLOUD_KEY_SHAPES}|${DISCORD_TOKEN_SHAPE}|${ENTRA_SECRET_SHAPE}|${GOOGLE_OAUTH_TOKEN_SHAPE}`;
 const SECRET_PATTERN = new RegExp(secretShapes("+"), "g");
 
 export type Redactor = (text: string) => string;
@@ -50,9 +53,10 @@ export type Redactor = (text: string) => string;
 const WINDOW = 16;
 const MIN_SECRET_LENGTH = 16;
 /** Whitespace, quotes, separators and every invisible/format character are ignored on BOTH sides, so a secret
- * split or smudged by formatting (soft hyphens, LRM/RLM, joiners, BOM, …) still matches. */
-const IGNORED = /[\s'"`,+\\\u200b-\u200f\u2060-\u2064\ufeff\u00ad\u180e]|\u034f/gu;
-const IGNORED_CHAR = /[\s'"`,+\\\u200b-\u200f\u2060-\u2064\ufeff\u00ad\u180e]|\u034f/;
+ * split or smudged by formatting (soft hyphens, LRM/RLM, joiners, BOM, …) still matches. NUL is ignored too: a
+ * UTF-16LE file decoded as UTF-8 (or a value with NULs between its characters) still carries the secret. */
+const IGNORED = /[\s\0'"`,+\\\u200b-\u200f\u2060-\u2064\ufeff\u00ad\u180e]|\u034f/gu;
+const IGNORED_CHAR = /[\s\0'"`,+\\\u200b-\u200f\u2060-\u2064\ufeff\u00ad\u180e]|\u034f/;
 
 const secretWindows = new Set<string>();
 
@@ -209,21 +213,25 @@ function maskWrappedShapes(text: string): string {
 }
 
 /**
- * OAuth bearer credentials: a JWT (Entra access tokens, so also any
- * `Authorization: Bearer eyJ…` header), and the value of an `access_token` / `refresh_token` / `id_token` field in JSON
- * or a form body. Chat masking only: the upload check keeps `secretShapes`.
+ * OAuth bearer credentials: a JWT (Entra access tokens, so also any `Authorization: Bearer eyJ…` header), and the
+ * value of a credential-named field in JSON, a form body or an `Authorization` header (a `Basic` base64 user:password, or a non-JWT `Bearer` token — the scheme word goes with the value, the header name stays). Chat masking only: the upload check keeps `secretShapes`.
  */
 const JWT_PATTERN = /eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g;
-const TOKEN_FIELD_PATTERN = /(["']?\b(?:access|refresh|id)_token["']?\s*[:=]\s*["']?)[^"'&\s,}]{16,}/gi;
+/** A credential-named field masks values of 8+ chars: the field name already establishes the credential. */
+const TOKEN_FIELD_PATTERN =
+	/(["']?\b(?:(?:access|refresh|id)_token|client[_-]?secret|api[_-]?key|password|passwd|secret)["']?\s*[:=]\s*["']?)(?:(?:Basic|Bearer)\s+)?[^"'&\s,}]{8,}/gi;
+/** `Authorization` keeps the 16-char floor: a short Basic value is the documented R15 residual. */
+const AUTHORIZATION_FIELD_PATTERN =
+	/(["']?\bauthorization["']?\s*[:=]\s*["']?)(?:(?:Basic|Bearer)\s+)?[^"'&\s,}]{16,}/gi;
 
 /**
  * A password in a URL's userinfo (`https://user:pass@host`: only the password is masked, up to the last `@` of the
- * authority) and the value of a signing or token query parameter (`X-Amz-Signature=`, `sig=`, `token=` ...): the rest of
- * the link stays readable. Chat masking only: the upload check keeps `secretShapes`.
+ * authority) and the value of a signing/credential query parameter (`X-Amz-Signature=`, `sig=`, `token=`, `api_key=`, …):
+ * the rest of the link stays readable. Chat masking only: the upload check keeps `secretShapes`.
  */
-const URL_USERINFO_PATTERN = /(\b[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/:@?#]+:)[^\s/?#]+(?=@)/g;
+const URL_USERINFO_PATTERN = /(?<![A-Za-z0-9+.-])([A-Za-z0-9+.-]+:\/\/[^\s/:@?#]+:)[^\s/?#]+(?=@)/g;
 const URL_SIGNED_QUERY_PATTERN =
-	/([?&](?:X-Amz-Signature|X-Amz-Security-Token|X-Goog-Signature|Signature|sig|token|access_token)=)[^&\s#"'<>)]+/gi;
+	/([?&](?:X-Amz-Signature|X-Amz-Security-Token|X-Goog-Signature|Signature|sig|token|access_token|api[_-]?key|client[_-]?secret|password|passwd|secret)=)[^&\s#"'<>)]+/gi;
 
 export const redact: Redactor = (text) =>
 	maskKnownFragments(
@@ -231,36 +239,21 @@ export const redact: Redactor = (text) =>
 			.replace(SECRET_PATTERN, REDACTED)
 			.replace(JWT_PATTERN, REDACTED)
 			.replace(TOKEN_FIELD_PATTERN, `$1${REDACTED}`)
+			.replace(AUTHORIZATION_FIELD_PATTERN, `$1${REDACTED}`)
 			.replace(URL_USERINFO_PATTERN, `$1${REDACTED}`)
 			.replace(URL_SIGNED_QUERY_PATTERN, `$1${REDACTED}`),
 	);
 
-export const PERSONAL_MASK = "[PII]";
-
-// Personal data shapes, matched only when no digit touches them (timestamps, snowflakes and hashes keep their digit runs).
-const PERSONAL_PATTERN = new RegExp(
-	[
-		String.raw`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+`,
-		String.raw`(?<!\d)\d{6}-[1-4]\d{6}(?!\d)`,
-		String.raw`(?<!\d)01[016789][- ]?\d{3,4}[- ]?\d{4}(?!\d)`,
-		String.raw`(?<!\d)0[2-6]\d?[- ]\d{3,4}[- ]\d{4}(?!\d)`,
-	].join("|"),
-	"g",
-);
-
-/**
- * E-mail addresses, Korean mobile and landline numbers and resident registration numbers as `[PII]`. A separate step
- * after `redact` (which stays secrets-only, so delivery output is unchanged) and before any cut.
- */
-export function maskPersonal(text: string): string {
-	return text.replace(PERSONAL_PATTERN, PERSONAL_MASK);
-}
+export { maskPersonal } from "./redact-personal";
 
 /** The first `max` characters of `text`, masked whole first (a pre-mask cut leaves a token head too short for its shape); never ends on a lone high surrogate (channel/text.ts cuts the same way). */
 export const redactThenClip = (text: string, max: number): string => {
 	const clipped = redact(text).slice(0, max);
 	return /[\uD800-\uDBFF]$/.test(clipped) ? clipped.slice(0, -1) : clipped;
 };
+
+/** A gate receipt's reason as a card shows it: masked, at most 200 characters, `?` when there is none. */
+export const cardReason = (reason = "?"): string => redactThenClip(reason, 200);
 
 const encoder = new TextEncoder();
 

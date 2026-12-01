@@ -35,10 +35,10 @@ export function failedDelivery(
 }
 
 export interface DeliverySender {
-	/** Whether this platform's post path is rate limited right now. */
-	isBlocked(): boolean;
+	/** Whether this platform's post path is rate limited right now; `delivery` narrows it to that delivery's destination. */
+	isBlocked(delivery?: DeliveryItem): boolean;
 	/** When the current block ends (the retry time of a delivery deferred by it). */
-	blockedUntil(): number;
+	blockedUntil(delivery?: DeliveryItem): number;
 	/** The error text a delivery deferred by the block carries. */
 	blockedReason(): string;
 	send(delivery: DeliveryItem): Promise<DeliverySendResult>;
@@ -53,6 +53,8 @@ export interface StatusFinisher {
 	finishStatus(threadRef: string, originKey: string, outcome: FinalOutcome, action: "delete" | "update"): Promise<void>;
 	/** Absent: every thread of the delivery is finished, tracked or not. */
 	tracks?(threadRef: string, originKey: string): boolean;
+	/** Whether an earlier delivery for this thread is held (`failed_ambiguous`). Absent: the finish never downgrades. */
+	hasHeld?(threadRef: string, beforeDeliveryId: number): boolean | Promise<boolean>;
 }
 
 /**
@@ -75,7 +77,9 @@ export async function finishDeliveryStatus(
 	let firstError: unknown;
 	for (const threadRef of new Set([delivery.threadRef, ...(delivery.finishThreadRefs ?? [])])) {
 		if (delivery.finishUntracked === false && finisher.tracks?.(threadRef, delivery.originKey) === false) continue;
-		const final = cancelled.has(threadRef) ? "cancelled" : outcome;
+		// A sent answer must not stamp ✅ on a thread whose earlier delivery is still held: the turn is not whole.
+		const held = outcome === "done" && (await finisher.hasHeld?.(threadRef, delivery.deliveryId)) === true;
+		const final = cancelled.has(threadRef) ? "cancelled" : held ? "failed" : outcome;
 		const action = threadRef === delivery.threadRef && (final === "done" || final === "failed") ? "delete" : "update";
 		await finisher.finishStatus(threadRef, delivery.originKey, final, action).catch((error) => {
 			firstError ??= error;
@@ -90,8 +94,11 @@ export async function finishDeliveryStatus(
  */
 export function deliverySender(options: {
 	gate: RetryAfterGate;
-	/** The gate key the post path is parked under (`chat.postMessage`, `post`). */
-	key: string;
+	/**
+	 * The gate key the post path is parked under: one fixed key, or one per delivery (`chat.postMessage`, `post:<channelId>`).
+	 * A per-delivery key gets `undefined` for the pump's pre-batch check and must answer a key that is never parked.
+	 */
+	key: string | ((delivery: DeliveryItem | undefined) => string);
 	/** The error text a delivery deferred by the block carries (the platform's own wording). */
 	blockedReason: string;
 	send(delivery: DeliveryItem): Promise<DeliverySendResult>;
@@ -100,8 +107,8 @@ export function deliverySender(options: {
 }): DeliverySender {
 	const { gate, key, send, finish } = options;
 	return {
-		isBlocked: () => gate.isBlocked(key),
-		blockedUntil: () => gate.untilOf(key) ?? gate.clock.now(),
+		isBlocked: (delivery) => gate.isBlocked(typeof key === "function" ? key(delivery) : key),
+		blockedUntil: (delivery) => gate.untilOf(typeof key === "function" ? key(delivery) : key) ?? gate.clock.now(),
 		blockedReason: () => options.blockedReason,
 		send,
 		afterSent: (delivery) => finish(delivery, "sent"),
@@ -109,18 +116,7 @@ export function deliverySender(options: {
 	};
 }
 
-/**
- * The footer an answer carries in place of its thread's `⏳` status message: none for an interim delivery (the status
- * keeps running) or a thread the same op cancelled, otherwise the platform's own `footerOf` for the answer's thread.
- */
-export function answerFooter(
-	delivery: DeliveryItem,
-	footerOf: (threadRef: string, originKey: string, outcome: "done" | "failed") => string | undefined,
-): string | undefined {
-	if (delivery.keepStatus === true || (delivery.cancelThreadRefs ?? []).includes(delivery.threadRef)) return undefined;
-	const outcome = failureNoticeBody(delivery.body) ? "failed" : "done";
-	return footerOf(delivery.threadRef, delivery.originKey, outcome);
-}
+export { answerFooter } from "./answer-footer";
 
 export interface DeliveryPumpOptions {
 	source: DeliverySource;
@@ -129,6 +125,7 @@ export interface DeliveryPumpOptions {
 	log: Logger;
 }
 
+const PUMP_BATCH_BUDGET_MS = 30_000; // under the 45s sweep-stalled gate; the rest wait for the next sweep
 export class DeliveryPump {
 	readonly #options: DeliveryPumpOptions;
 
@@ -141,31 +138,30 @@ export class DeliveryPump {
 	 * (a 429) sends the rest of the batch back unsent to wait for it. Returns how many were confirmed.
 	 */
 	async pump(): Promise<number> {
-		const { source, sender, log } = this.#options;
+		const { source, sender, clock, log } = this.#options;
 		// Finishing a status does not post an answer, so expired rows are finished even while posting is blocked.
 		await this.#finishExpired();
 		if (sender.isBlocked()) return 0;
 		let confirmed = 0;
+		const startedAt = clock.now();
 		for (const delivery of await source.claimDue()) {
-			if (sender.isBlocked()) {
-				const retry = { at: sender.blockedUntil(), sentParts: delivery.sentParts ?? 0 };
+			if (clock.now() - startedAt >= PUMP_BATCH_BUDGET_MS) break;
+			if (sender.isBlocked(delivery)) {
+				const retry = { at: sender.blockedUntil(delivery), sentParts: delivery.sentParts ?? 0 };
 				await this.#defer(delivery, sender.blockedReason(), retry);
 				continue;
 			}
-			let result: DeliverySendResult;
-			try {
-				result = await sender.send(delivery);
-			} catch (err) {
-				// The claim already holds it in flight. A send that throws instead of answering may have posted any number
-				// of parts, so it is ambiguous (never resent blindly); the rest of the batch still goes out.
-				await this.#fail(delivery, failedDelivery(err, delivery.sentParts ?? 0));
-				continue;
-			}
+			// The claim holds it in flight; a send that throws may have posted some parts, so it is ambiguous (never resent blindly).
+			const result = await sender.send(delivery).catch((err: unknown) => failedDelivery(err, delivery.sentParts ?? 0));
 			if (result.kind === "deferred") await this.#defer(delivery, errorText(result.error), result.retry);
 			if (result.kind === "failed") await this.#fail(delivery, result);
 			if (result.kind !== "sent") continue;
-			// The answer is out either way: a confirm that throws is logged, never resent, and the status still finishes.
-			if (await this.#ledger(delivery, "confirm", () => source.confirm(delivery.deliveryId))) {
+			const confirmError = await this.#ledger(delivery, "confirm", () => source.confirm(delivery.deliveryId));
+			if (confirmError !== null && source.repostIsIdempotent !== true) {
+				await this.#fail(delivery, failedDelivery(confirmError, result.parts));
+				continue;
+			}
+			if (confirmError === null) {
 				log.info("delivery_sent", {
 					id: delivery.deliveryId,
 					parts: result.parts,
@@ -196,20 +192,17 @@ export class DeliveryPump {
 		const written = await this.#ledger(delivery, "fail", async () => {
 			if ((await source.fail(delivery.deliveryId, error, outcome, sentParts, replyTs)) === true) gaveUp = true;
 		});
-		if (written && gaveUp) await this.#undelivered(delivery);
+		if (written === null && gaveUp) await this.#undelivered(delivery);
 	}
 
 	/** Rows the ledger expired since the last pump: their threads' statuses end as undelivered. */
 	async #finishExpired(): Promise<void> {
 		const { source, log } = this.#options;
 		if (source.takeExpired === undefined) return;
-		let expired: DeliveryItem[];
-		try {
-			expired = await source.takeExpired();
-		} catch (err) {
+		const expired = await Promise.resolve(source.takeExpired()).catch((err) => {
 			log.error("delivery_take_expired_failed", { ...errorFields(err) });
-			return;
-		}
+			return [];
+		});
 		for (const delivery of expired) {
 			log.warn("delivery_expired", { id: delivery.deliveryId });
 			await this.#undelivered(delivery);
@@ -225,7 +218,8 @@ export class DeliveryPump {
 		}
 	}
 
-	/** Back to pending until the block ends; `retry.sentParts` messages of it are already posted. */
+	/** Back to pending until the block ends; `retry.sentParts` messages of it are already posted. A defer past the
+	 * freshness window expires the row instead: like `#fail`'s gave-up path, its status ends as undelivered. */
 	async #defer(delivery: DeliveryItem, error: string, retry: DeliveryRetry): Promise<void> {
 		const { source, clock, log } = this.#options;
 		log.warn("delivery_deferred", {
@@ -234,18 +228,25 @@ export class DeliveryPump {
 			error,
 			retry_in_ms: Math.max(0, retry.at - clock.now()),
 		});
-		await this.#ledger(delivery, "defer", () => source.defer(delivery.deliveryId, error, retry));
+		let expired = false;
+		const written = await this.#ledger(delivery, "defer", async () => {
+			expired = (await source.defer(delivery.deliveryId, error, retry)) === true;
+		});
+		if (written === null && expired) {
+			log.warn("delivery_expired", { id: delivery.deliveryId });
+			await this.#undelivered(delivery);
+		}
 	}
 
 	/** One ledger write (confirm/fail/defer): a throw (SQLITE_FULL/BUSY) is logged and the batch goes on; the row
-	 * stays in flight as claimed, which the next start recovers. False when it threw. */
-	async #ledger(delivery: DeliveryItem, call: string, write: () => Promise<unknown> | unknown): Promise<boolean> {
+	 * stays in flight as claimed, which the next start recovers. Null when it wrote, the error when it threw. */
+	async #ledger(delivery: DeliveryItem, call: string, write: () => Promise<unknown> | unknown): Promise<unknown> {
 		try {
 			await write();
-			return true;
+			return null;
 		} catch (err) {
 			this.#options.log.error("delivery_ledger_failed", { id: delivery.deliveryId, call, ...errorFields(err) });
-			return false;
+			return err;
 		}
 	}
 }

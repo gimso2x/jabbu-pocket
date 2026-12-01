@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { sniffImageMime } from "../src/channel/attachments";
+import { retryAfterDelayMs, sniffImageMime } from "../src/channel/attachments";
 import type { CoreSink, DeliverySource } from "../src/channel/types";
 import { DiscordAdapter } from "../src/discord/adapter";
 import { discordCdnAllowed, downloadDiscordAttachment } from "../src/discord/attachments";
@@ -62,6 +62,39 @@ describe("discordCdnAllowed / sniffImageMime", () => {
 	test("sniffs image magic bytes and rejects HTML", () => {
 		expect(sniffImageMime(PNG)).toBe("image/png");
 		expect(sniffImageMime(new Uint8Array([0x3c, 0x68, 0x74, 0x6d, 0x6c]))).toBeUndefined();
+	});
+});
+
+describe("retryAfterDelayMs", () => {
+	const res = (retryAfter: string | null) =>
+		new Response("slow down", { status: 429, headers: retryAfter === null ? {} : { "retry-after": retryAfter } });
+
+	test("caps a huge Retry-After at 60 s instead of parking the ingest for hours", () => {
+		expect(retryAfterDelayMs(res("3600"))).toBe(60_000);
+		expect(retryAfterDelayMs(res("86400"))).toBe(60_000);
+	});
+
+	test("passes small waits through, and reads the HTTP-date form", () => {
+		expect(retryAfterDelayMs(res("0.05"))).toBe(50);
+		expect(retryAfterDelayMs(res("5"))).toBe(5_000);
+		const now = Date.now();
+		const future = new Date(now + 120_000).toUTCString();
+		expect(retryAfterDelayMs(res(future), now)).toBe(60_000);
+		// toUTCString() keeps whole seconds, so compare against the parsed date, not the pre-truncation `now`.
+		const near = new Date(now + 2_000).toUTCString();
+		expect(retryAfterDelayMs(res(near), now)).toBe(Date.parse(near) - now);
+		const past = new Date(now - 60_000).toUTCString();
+		expect(retryAfterDelayMs(res(past), now)).toBe(0);
+	});
+
+	test("falls back to 1 s when the header is absent or unparseable", () => {
+		expect(retryAfterDelayMs(res(null))).toBe(1_000);
+		expect(retryAfterDelayMs(res("tomorrow-ish"))).toBe(1_000);
+	});
+
+	test('an empty Retry-After is unparseable too, not a 0 s wait (Number("") is 0)', () => {
+		expect(retryAfterDelayMs(res(""))).toBe(1_000);
+		expect(retryAfterDelayMs(res("0"))).toBe(0);
 	});
 });
 
@@ -136,6 +169,52 @@ describe("downloadDiscordAttachment", () => {
 		});
 		expect(fail).toEqual({ ok: false, error: "http_500" });
 		expect(always).toBe(3);
+	});
+
+	test("a 429 waits out Retry-After before retrying, and waits 1 s when it is absent", async () => {
+		let calls = 0;
+		const at: number[] = [];
+		const limited = (async () => {
+			at.push(performance.now());
+			calls += 1;
+			return calls < 3
+				? jsonResponse(429, "slow down", { "retry-after": "0.05" })
+				: streamingResponse(200, PNG, { "content-type": "image/png" });
+		}) as unknown as typeof fetch;
+		const ok = await downloadDiscordAttachment({
+			url: "https://cdn.discordapp.com/attachments/1/2/f",
+			destPath: join(dir, "waited.png"),
+			maxBytes: 1024,
+			fetchImpl: limited,
+		});
+		expect(ok).toMatchObject({ ok: true });
+		expect(calls).toBe(3);
+		const [first, second, third] = at;
+		if (first === undefined || second === undefined || third === undefined) throw new Error("missing call timestamps");
+		expect(second - first).toBeGreaterThanOrEqual(40);
+		expect(third - second).toBeGreaterThanOrEqual(40);
+
+		let bareCalls = 0;
+		const bareAt: number[] = [];
+		const bare = (async () => {
+			bareAt.push(performance.now());
+			bareCalls += 1;
+			return bareCalls < 2
+				? jsonResponse(429, "slow down")
+				: streamingResponse(200, PNG, { "content-type": "image/png" });
+		}) as unknown as typeof fetch;
+		const bareOk = await downloadDiscordAttachment({
+			url: "https://cdn.discordapp.com/attachments/1/2/f",
+			destPath: join(dir, "bare.png"),
+			maxBytes: 1024,
+			retries: 1,
+			fetchImpl: bare,
+		});
+		expect(bareOk).toMatchObject({ ok: true });
+		expect(bareCalls).toBe(2);
+		const [bareFirst, bareSecond] = bareAt;
+		if (bareFirst === undefined || bareSecond === undefined) throw new Error("missing call timestamps");
+		expect(bareSecond - bareFirst).toBeGreaterThanOrEqual(900);
 	});
 
 	test("rejects an HTML login page and a non-image body when image magic is required", async () => {

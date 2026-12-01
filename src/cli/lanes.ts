@@ -13,6 +13,7 @@ import { isRecord } from "../omp/type-guards";
 import { redact } from "../redact";
 import type { OriginRow } from "../store/db-rows";
 import { TASK_ID_PATTERN } from "../tasks/docs";
+import { orUnreadable } from "./db-error";
 import { sourceAgentDir } from "./omp";
 
 export const LANES_USAGE = `  lanes watch <lane|origin> [--lines N]   follow a lane's or conversation's omp session read-only: user text, assistant
@@ -252,11 +253,8 @@ function follow(
 		const data = Buffer.concat([pending, readRange(file, offset, size)]);
 		offset = size;
 		const cut = data.lastIndexOf(0x0a);
-		if (cut === -1) {
-			pending = data;
-			return;
-		}
-		pending = data.subarray(cut + 1);
+		pending = cut === -1 ? data : data.subarray(cut + 1);
+		if (cut === -1) return;
 		for (const line of linesOf(data.subarray(0, cut).toString("utf8"), timezone)) write(line);
 	};
 	const { promise, resolve } = Promise.withResolvers<void>();
@@ -300,9 +298,10 @@ async function watchCommand(args: string[], homeDir: string, deps: LanesDeps): P
 		error(`lanes watch: no jabbu.db in ${homeDir}`);
 		return 1;
 	}
-	const picked = TASK_ID_PATTERN.test(target)
-		? pickTaskFile(homeDir, target, deps)
-		: await pickOriginFile(homeDir, target, deps);
+	const picked = await orUnreadable(
+		() => (TASK_ID_PATTERN.test(target) ? pickTaskFile(homeDir, target, deps) : pickOriginFile(homeDir, target, deps)),
+		(caught) => `jabbu.db cannot be opened: ${caught.message}`,
+	);
 	if (typeof picked === "string") {
 		error(`lanes watch: ${picked}`);
 		return 1;
@@ -423,6 +422,7 @@ async function attachCommand(args: string[], homeDir: string, deps: LanesDeps): 
 	}
 	write(`handed lane ${lane} back${newFiles.length > 0 ? ` (new session files: ${newFiles.join(", ")})` : ""}`);
 	if (typeof back.text === "string") write(back.text);
+	if (code > 0) error(`lanes attach: omp exited ${code}`);
 	return code === 0 ? 0 : 1;
 }
 
@@ -431,6 +431,11 @@ export async function lanesCommand(args: string[], homeDir: string, deps: LanesD
 	const [sub, ...rest] = args;
 	if (sub === "watch") return await watchCommand(rest, homeDir, deps);
 	if (sub === "attach") return await attachCommand(rest, homeDir, deps);
-	process.stderr.write(`usage: jabbu-pocket lanes\n${LANES_USAGE}`);
-	return sub === undefined || sub === "--help" ? 0 : 2;
+	// No subcommand (or `--help`) prints usage; an unknown one is a one-line usage error like every other command.
+	if (sub === undefined || sub === "--help") {
+		process.stderr.write(`usage: jabbu-pocket lanes\n${LANES_USAGE}`);
+		return 0;
+	}
+	process.stderr.write(`lanes: unknown subcommand ${sub} (jabbu-pocket --help)\n`);
+	return 2;
 }

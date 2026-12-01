@@ -7,6 +7,7 @@ import {
 	failureOf,
 	fetchBase,
 	ghJson,
+	mergedStep,
 	newRun,
 	type PrLandDeps,
 	type PrLandInput,
@@ -17,21 +18,19 @@ import {
 	syncLocalBase,
 	tool,
 	trackingRef,
+	tryViewPr,
 	viewPr,
 } from "./pr-land-steps";
 import type { LanePrLand, PrLandOutcome, PrStep } from "./pr-land-types";
 import { ghApiOf } from "./pr-watch";
 
-/**
- * A closed lane's own-repository landing as a pull request: leak check, push of the
- * lane branch, `gh pr create`, CI wait, squash merge pinned to the checked commit, local base sync, cleanup. Plain
- * functions over injected git/gh: each step is saved the moment it is done (`deps.save`) and a run continues from the
- * saved step, so a process cut off anywhere finds its way on without a second push, PR or merge.
- */
-
+/** Own-repository landing: leak check, push, PR, pinned squash merge after CI, local base sync, cleanup.
+ * Injected git/gh steps persist via deps.save and resume after interruption without duplicate pushes, PRs or merges. */
 const CI_GRACE_MS = 300_000;
 const CI_TIMEOUT_MS = 3_600_000;
 export const BOUNCES_MAX = 3;
+/** Consecutive PR/CI read failures while polling before the landing is held. */
+const READ_FAILS_MAX = 3;
 const HITS_SHOWN = 5;
 const POLL_STEPS: ReadonlySet<PrStep | undefined> = new Set(["pr-created", "ci-green", "merging", "merged", "synced"]);
 
@@ -40,7 +39,7 @@ const held = (reason: string): PrLandOutcome => ({ kind: "held", reason: `보류
 
 /** What a lane sent back for a new commit keeps: the PR and the failure it was sent back for, no step. */
 export function reworkedPrLand(prLand: LanePrLand): LanePrLand {
-	const { number, url, branch, slug, pushedSha, failedSig, bounces } = prLand;
+	const { number, url, branch, slug, pushedSha, failedSig, failedSha, bounces } = prLand;
 	return {
 		branch,
 		...(number === undefined ? {} : { number }),
@@ -48,6 +47,7 @@ export function reworkedPrLand(prLand: LanePrLand): LanePrLand {
 		...(slug === undefined ? {} : { slug }),
 		...(pushedSha === undefined ? {} : { pushedSha }),
 		...(failedSig === undefined ? {} : { failedSig }),
+		...(failedSha === undefined ? {} : { failedSha }),
 		...(bounces === undefined ? {} : { bounces }),
 	};
 }
@@ -58,7 +58,9 @@ export const isPollStep = (prLand: LanePrLand | undefined): boolean => POLL_STEP
 /** Gate: re-run checks on this commit, a clean worktree at the claim, the base not ahead, the leak check. */
 async function gate(run: PrRun): Promise<PrLandOutcome | undefined> {
 	const { input, deps } = run;
-	if (input.checksHead !== input.sha)
+	// No recorded checks (`meta.checks` is only written when `[check:]` requests ran): the lane has no acceptance
+	// checks to re-run, so there is nothing to gate on — as in the direct landing, which has no such gate.
+	if (input.checksHead !== undefined && input.checksHead !== input.sha)
 		return blocked("재실행 검사가 이 커밋에서 돌지 않았습니다 — 레인이 다시 완료를 주장해야 합니다.");
 	const drift = await (deps.worktree === undefined
 		? worktreeDrift(deps.git, input.worktree, input.sha)
@@ -145,8 +147,10 @@ async function ensurePr(run: PrRun): Promise<void> {
 		input.branch,
 		"--state",
 		"open",
+		"--limit",
+		"100",
 		"--json",
-		"number,url,headRefOid,headRepositoryOwner",
+		"number,url,headRefOid,headRepositoryOwner,baseRefName,isDraft",
 	]);
 	// `--head` matches the branch name across forks too: adopt only this repository's own PR whose head is the
 	// pushed commit — a foreign PR of the same name would wedge the landing in `held` ("PR head가 바뀜") forever.
@@ -159,13 +163,17 @@ async function ensurePr(run: PrRun): Promise<void> {
 			url?: unknown;
 			headRefOid?: unknown;
 			headRepositoryOwner?: { login?: unknown };
+			baseRefName?: unknown;
+			isDraft?: unknown;
 		};
 		return (
 			typeof pr.number === "number" &&
 			typeof pr.url === "string" &&
 			pr.headRefOid === pushed &&
 			typeof pr.headRepositoryOwner?.login === "string" &&
-			pr.headRepositoryOwner.login.toLowerCase() === slugOwner.toLowerCase()
+			pr.headRepositoryOwner.login.toLowerCase() === slugOwner.toLowerCase() &&
+			pr.baseRefName === input.baseBranch &&
+			pr.isDraft !== true
 		);
 	}) as { number: number; url: string } | undefined;
 	if (open !== undefined) {
@@ -195,9 +203,10 @@ export async function openPrLanding(input: PrLandInput, deps: PrLandDeps): Promi
 	return { kind: "pr-open", prLand: run.state };
 }
 
+/** Which jobs failed, by stable identity: the name and conclusion. A GitHub check-run id is per run, so it must not be part of the signature — every re-run would look like a new failure. */
 const failureSig = (ci: CiRead): string =>
 	ci.failed
-		.map((job) => `${job.name}#${ci.jobs.find((entry) => entry.name === job.name)?.id ?? 0}`)
+		.map((job) => `${job.name}#${job.conclusion}`)
 		.sort()
 		.join("|");
 
@@ -207,12 +216,12 @@ function judgeCi(run: PrRun, ci: CiRead): PrLandOutcome | undefined {
 	const now = deps.now();
 	const waited = now - (state.pushedAt ?? 0);
 	const keep = (): PrLandOutcome => {
-		deps.save({ ...state, lastPolledAt: now, ci: { verdict: ci.verdict, sha: ci.sha } });
+		deps.save({ ...state, lastPolledAt: now, ci: { verdict: ci.verdict, sha: ci.sha }, readFails: 0 });
 		return { kind: "waiting" };
 	};
 	switch (ci.verdict) {
 		case "success":
-			advance(run, { lastPolledAt: now, ci: { verdict: "success", sha: ci.sha }, step: "ci-green" });
+			advance(run, { lastPolledAt: now, ci: { verdict: "success", sha: ci.sha }, step: "ci-green", readFails: 0 });
 			return undefined;
 		case "none":
 			return waited < (input.config.ciGraceMs ?? CI_GRACE_MS)
@@ -223,7 +232,7 @@ function judgeCi(run: PrRun, ci: CiRead): PrLandOutcome | undefined {
 		case "failure": {
 			const sig = failureSig(ci);
 			const bounces = (state.bounces ?? 0) + 1;
-			if (sig === state.failedSig)
+			if (sig === state.failedSig && ci.sha === state.failedSha)
 				return blocked("같은 CI 실패가 고쳐지지 않음 — 레인이 새 커밋 없이 다시 완료를 주장했습니다.");
 			if (bounces > BOUNCES_MAX) return blocked(`CI가 ${BOUNCES_MAX}번 반송된 뒤에도 빨강입니다.`);
 			const lines = ci.failed.map((job) => `• ${job.name} (${job.conclusion})${job.url === "" ? "" : ` ${job.url}`}`);
@@ -231,11 +240,15 @@ function judgeCi(run: PrRun, ci: CiRead): PrLandOutcome | undefined {
 				kind: "rework",
 				reason: `CI 실패: ${ci.failed.map((job) => job.name).join(", ")}`,
 				notice: ["🔴 CI가 실패했습니다:", ...lines].join("\n"),
-				prLand: { ...state, failedSig: sig, bounces },
+				prLand: { ...state, failedSig: sig, failedSha: ci.sha, bounces, readFails: 0 },
 			};
 		}
 	}
 }
+
+/** A GitHub rate-limit / abuse-detection failure: it heals on its own, so it must not consume the read-failure budget. */
+const isRateLimit = (error: unknown): boolean =>
+	/rate limit|abuse detection|HTTP 429/i.test(error instanceof Error ? error.message : String(error));
 
 /** `pr-created`: the PR's state and head, then the CI of the pushed commit. */
 async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
@@ -243,10 +256,7 @@ async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
 	let ci: CiRead;
 	try {
 		const view = await viewPr(run);
-		if (view.state === "MERGED") {
-			advance(run, { ...(view.mergeCommit === undefined ? {} : { mergedSha: view.mergeCommit }), step: "merged" });
-			return undefined;
-		}
+		if (view.state === "MERGED") return mergedStep(run, view);
 		if (view.state === "CLOSED") return held("PR이 머지 없이 닫혔습니다.");
 		if (view.headRefOid !== state.pushedSha)
 			return held(`PR head가 바뀜(${shortSha(view.headRefOid)}) — 검사한 커밋이 아닙니다.`);
@@ -255,7 +265,15 @@ async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
 			required: await requiredChecksOf(run, String(state.pushedSha)),
 		});
 	} catch (error) {
-		return { kind: "waiting", warn: String(error).slice(0, 300) };
+		const warn = String(error).slice(0, 300);
+		if (isRateLimit(error)) {
+			deps.save({ ...state, lastPolledAt: deps.now() });
+			return { kind: "waiting", warn };
+		}
+		const readFails = (state.readFails ?? 0) + 1;
+		deps.save({ ...state, lastPolledAt: deps.now(), readFails });
+		if (readFails >= READ_FAILS_MAX) return held(`PR 상태를 ${READ_FAILS_MAX}번 연속 읽지 못했습니다: ${warn}`);
+		return { kind: "waiting", warn };
 	}
 	return judgeCi(run, ci);
 }
@@ -265,11 +283,10 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	const { input, deps } = run;
 	const pinned = String(run.state.pushedSha);
 	if (input.frozen) return { kind: "waiting" };
-	const view = await viewPr(run);
-	if (view.state === "MERGED") {
-		advance(run, { ...(view.mergeCommit === undefined ? {} : { mergedSha: view.mergeCommit }), step: "merged" });
-		return undefined;
-	}
+	const first = await tryViewPr(run);
+	if (!first.ok) return { kind: "waiting", warn: first.warn };
+	const { view } = first;
+	if (view.state === "MERGED") return mergedStep(run, view);
 	if (view.state === "CLOSED") return held("PR이 머지 없이 닫혔습니다.");
 	if (run.state.step === "ci-green") {
 		if (view.headRefOid !== pinned)
@@ -304,8 +321,10 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 		pinned,
 	]);
 	deps.crash?.("merge-done");
-	// The exit code is not trusted (`--delete-branch` may fail on the local branch after the merge): the PR says.
-	const after = await viewPr(run);
+	// Exit code is not trusted (`--delete-branch` may fail after merge); a read error waits for the next poll.
+	const afterRead = await tryViewPr(run);
+	if (!afterRead.ok) return { kind: "waiting", warn: afterRead.warn };
+	const after = afterRead.view;
 	if (after.state !== "MERGED") return held(`머지 실패: ${failureOf(merged)}`);
 	advance(run, { ...(after.mergeCommit === undefined ? {} : { mergedSha: after.mergeCommit }), step: "merged" });
 	return undefined;

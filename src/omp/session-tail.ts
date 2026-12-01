@@ -3,9 +3,10 @@
  * read backwards line by line on this machine or, through {@link LAST_ASSISTANT_PY}, on a remote one. Shared by the
  * dashboard (what a pane says) and the task sweeper (did the worker stop on a question).
  */
-import { closeSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { closeSync, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { isAbsolute, sep } from "node:path";
 import { redact } from "../redact";
+import { scanLinesBackward, splitLines } from "./tail-scan";
 import { isRecord } from "./type-guards";
 
 export type JsonRecord = Record<string, unknown>;
@@ -26,6 +27,15 @@ export function sessionPathOf(value: unknown): string | undefined {
 	const session = value as { kind?: unknown; value?: unknown };
 	if (session.kind !== "path" || typeof session.value !== "string") return undefined;
 	return isAbsolute(session.value) && session.value.endsWith(".jsonl") ? session.value : undefined;
+}
+
+/** `file`'s real path stays inside `dir`'s real path; false when either vanished mid-scan, so a scan never throws. */
+export function staysInDir(file: string, dir: string): boolean {
+	try {
+		return realpathSync(file).startsWith(`${realpathSync(dir)}${sep}`);
+	} catch {
+		return false;
+	}
 }
 
 /** One session line as a record; a broken or half-written line is `undefined` (skipped). */
@@ -52,17 +62,6 @@ export function lastAssistantIn(lines: ReadonlyArray<JsonRecord | undefined>): A
 		}
 	}
 	return undefined;
-}
-
-function splitLines(data: Buffer): Buffer[] {
-	const parts: Buffer[] = [];
-	let start = 0;
-	for (let at = data.indexOf(0x0a); at >= 0; at = data.indexOf(0x0a, start)) {
-		parts.push(data.subarray(start, at));
-		start = at + 1;
-	}
-	parts.push(data.subarray(start));
-	return parts;
 }
 
 /**
@@ -149,13 +148,8 @@ export function lastAssistantProgram(path: string): string {
 
 /** {@link LAST_ASSISTANT_PY} output read back as the same tail the local reader gives; throws on an error or bad output. */
 export function parseLastAssistantOutput(stdout: string): AssistantTail | undefined {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(stdout);
-	} catch {
-		throw new Error("session tail output is not JSON");
-	}
-	if (!isRecord(parsed)) throw new Error("session tail output is not an object");
+	const parsed = parseSessionLine(stdout);
+	if (parsed === undefined) throw new Error("session tail output is not JSON");
 	if (typeof parsed.error === "string") throw new Error(parsed.error);
 	if (parsed.lines === null) return undefined;
 	if (!Array.isArray(parsed.lines)) throw new Error("session tail output has no lines");
@@ -186,21 +180,25 @@ export interface ToolCallResult {
 /**
  * The finished tool call `toolCallId` of a local session file, or undefined when the file holds no `toolResult` with
  * that id (a call still running has none). The tool name comes from the result, else from the assistant's call. Only
- * lines that mention the id are parsed. Throws when the file cannot be read.
+ * lines that mention the id are parsed, and the file is read backwards from its end (`scanLinesBackward`), so a
+ * result near the end costs one tail window instead of the whole file. Throws when the file cannot be read.
  */
 export function findToolCallResult(path: string, toolCallId: string): ToolCallResult | undefined {
 	let tool: string | undefined;
 	let result: JsonRecord | undefined;
-	for (const line of readFileSync(path, "utf8").split("\n")) {
-		if (!line.includes(toolCallId)) continue;
+	scanLinesBackward(path, (line) => {
+		if (!line.includes(toolCallId)) return true;
 		const message = messageOf(parseSessionLine(line));
-		if (message === undefined) continue;
-		if (message.role === "toolResult" && message.toolCallId === toolCallId) result = message;
-		else if (message.role === "assistant" && Array.isArray(message.content)) {
+		if (message === undefined) return true;
+		// Newest first: the first match from the end is the last one in file order, so a later (earlier in the
+		// file) duplicate must not overwrite it.
+		if (message.role === "toolResult" && message.toolCallId === toolCallId && result === undefined) result = message;
+		else if (message.role === "assistant" && Array.isArray(message.content) && tool === undefined) {
 			const call = message.content.filter(isRecord).find((part) => part.type === "toolCall" && part.id === toolCallId);
 			if (typeof call?.name === "string") tool = call.name;
 		}
-	}
+		return result === undefined || tool === undefined;
+	});
 	if (result === undefined) return undefined;
 	const content = Array.isArray(result.content) ? result.content.filter(isRecord) : [];
 	return {

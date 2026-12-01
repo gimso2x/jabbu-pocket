@@ -3,9 +3,9 @@ import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../src/config-validate";
-import { pollPrLanding } from "../src/lanes/pr-land";
+import { openPrLanding, pollPrLanding } from "../src/lanes/pr-land";
 import { PR_LAND_POLL_MS, type PrLandDeps, type PrLandInput } from "../src/lanes/pr-land-steps";
-import type { LanePrLand } from "../src/lanes/pr-land-types";
+import type { LanePrLand, PrStep } from "../src/lanes/pr-land-types";
 import type { LaneRow } from "../src/lanes/status";
 import { checkLeaks } from "../src/release/leak-check";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
@@ -237,6 +237,56 @@ describe("AC-3 게이트: push·gh 호출 0회로 blocked", () => {
 		h.close();
 	});
 
+	test("AC-3 검사가 없는 레인(checksHead 없음)은 게이트에 막히지 않고 PR이 열린다", async () => {
+		const dir = tempDir("jabbu-pr-land-nochecks-");
+		const sha = "b".repeat(40);
+		const input: PrLandInput = {
+			repo: dir,
+			worktree: dir,
+			branch: "lane/x",
+			baseBranch: "main",
+			sha,
+			// No `[check:]` acceptance: `#closeIfChecksPass` records no `meta.checks`, so the gate has no head to pin.
+			checksHead: undefined,
+			title: "t",
+			summary: "s",
+			config: { mode: "pr" },
+			denylistFile: join(dir, "denylist.txt"),
+			frozen: false,
+		};
+		let saved: LanePrLand | undefined;
+		const deps: PrLandDeps = {
+			git: async (argv) =>
+				argv.includes("--get")
+					? { code: 0, stdout: `${GITHUB_URL}\n`, stderr: "" }
+					: { code: 0, stdout: "", stderr: "" },
+			tools: {
+				git: async (argv) =>
+					argv.includes("ls-remote")
+						? { code: 0, stdout: `${sha}\trefs/heads/lane/x\n`, stderr: "" }
+						: { code: 0, stdout: "", stderr: "" },
+				gh: async (argv) =>
+					argv[0] === "pr" && argv[1] === "list"
+						? { code: 0, stdout: "[]", stderr: "" }
+						: argv[0] === "pr" && argv[1] === "create"
+							? { code: 0, stdout: `https://github.com/${SLUG}/pull/7\n`, stderr: "" }
+							: { code: 1, stdout: "", stderr: `unexpected gh ${argv.join(" ")}` },
+			},
+			signal: new AbortController().signal,
+			checkLeaks: async () => ({ ok: true }),
+			gitleaks: undefined,
+			worktree: { drift: async () => undefined, cleanUp: async () => undefined },
+			removeWorktree: async () => {},
+			now: () => 10,
+			save: (state) => {
+				saved = state;
+			},
+		};
+		const outcome = await openPrLanding(input, deps);
+		expect(outcome).toMatchObject({ kind: "pr-open", prLand: { step: "pr-created", number: 7 } });
+		expect(saved?.step).toBe("pr-created");
+	});
+
 	test("AC-3 base가 앞서 있으면 레인으로 되돌린다(`git merge`로 합치라고, rebase·force push 금지): push·gh 0회", async () => {
 		const fx = fixture();
 		const h = prHarness(fx);
@@ -302,6 +352,72 @@ describe("AC-6 PR 생성", () => {
 		h.close();
 	});
 
+	test("r25 F6+F7: ensurePr ignores a PR to another base or a draft PR, and adopts a ready PR on the same base (stubbed deps)", async () => {
+		const dir = tempDir("jabbu-pr-land-r25f6f7-");
+		const sha = "b".repeat(40);
+		const listedPr = (base: string, draft: boolean) => ({
+			number: 9,
+			url: `https://github.com/${SLUG}/pull/9`,
+			headRefOid: sha,
+			headRepositoryOwner: { login: "acme" },
+			baseRefName: base,
+			isDraft: draft,
+		});
+		let listed: unknown[] = [listedPr("develop", false)];
+		let creates = 0;
+		const input: PrLandInput = {
+			repo: dir,
+			worktree: dir,
+			branch: "lane/x",
+			baseBranch: "main",
+			sha,
+			checksHead: undefined,
+			title: "t",
+			summary: "s",
+			config: { mode: "pr" },
+			denylistFile: join(dir, "denylist.txt"),
+			frozen: false,
+		};
+		const deps: PrLandDeps = {
+			git: async (argv) =>
+				argv.includes("--get")
+					? { code: 0, stdout: `${GITHUB_URL}\n`, stderr: "" }
+					: { code: 0, stdout: "", stderr: "" },
+			tools: {
+				git: async (argv) =>
+					argv.includes("ls-remote")
+						? { code: 0, stdout: `${sha}\trefs/heads/lane/x\n`, stderr: "" }
+						: { code: 0, stdout: "", stderr: "" },
+				gh: async (argv) => {
+					if (argv[0] === "pr" && argv[1] === "list") return { code: 0, stdout: JSON.stringify(listed), stderr: "" };
+					if (argv[0] === "pr" && argv[1] === "create") {
+						creates += 1;
+						return { code: 0, stdout: `https://github.com/${SLUG}/pull/7\n`, stderr: "" };
+					}
+					return { code: 1, stdout: "", stderr: `unexpected gh ${argv.join(" ")}` };
+				},
+			},
+			signal: new AbortController().signal,
+			checkLeaks: async () => ({ ok: true }),
+			gitleaks: undefined,
+			worktree: { drift: async () => undefined, cleanUp: async () => undefined },
+			removeWorktree: async () => {},
+			now: () => 10,
+			save: () => {},
+		};
+		const otherBase = await openPrLanding(input, deps);
+		expect(otherBase).toMatchObject({ kind: "pr-open", prLand: { step: "pr-created", number: 7 } });
+		expect(creates).toBe(1);
+		listed = [listedPr("main", true)];
+		const draft = await openPrLanding(input, deps);
+		expect(draft).toMatchObject({ kind: "pr-open", prLand: { step: "pr-created", number: 7 } });
+		expect(creates).toBe(2);
+		listed = [listedPr("main", false)];
+		const ready = await openPrLanding(input, deps);
+		expect(ready).toMatchObject({ kind: "pr-open", prLand: { step: "pr-created", number: 9 } });
+		expect(creates).toBe(2);
+	});
+
 	test("AC-6 이미 열린 PR이 있으면 `gh pr create`를 부르지 않고 그 번호를 쓴다", async () => {
 		const fx = fixture();
 		const h = prHarness(fx);
@@ -321,6 +437,58 @@ describe("AC-6 PR 생성", () => {
 		expect(fx.fake.callsOf("gh", "pr", "create")).toHaveLength(0);
 		expect(landOf(h, lane.name)?.prLand).toMatchObject({ number: 7, step: "pr-created" });
 		h.close();
+	});
+
+	test("r25 F1: ensurePr asks `gh pr list` with --limit 100 (stubbed deps: the fixture's insteadOf is dropped by the local git wrapper, CI is the gate for it)", async () => {
+		const dir = tempDir("jabbu-pr-land-r25f1-");
+		const sha = "b".repeat(40);
+		const ghCalls: string[][] = [];
+		const input: PrLandInput = {
+			repo: dir,
+			worktree: dir,
+			branch: "lane/x",
+			baseBranch: "main",
+			sha,
+			checksHead: undefined,
+			title: "t",
+			summary: "s",
+			config: { mode: "pr" },
+			denylistFile: join(dir, "denylist.txt"),
+			frozen: false,
+		};
+		const deps: PrLandDeps = {
+			git: async (argv) =>
+				argv.includes("--get")
+					? { code: 0, stdout: `${GITHUB_URL}\n`, stderr: "" }
+					: { code: 0, stdout: "", stderr: "" },
+			tools: {
+				git: async (argv) =>
+					argv.includes("ls-remote")
+						? { code: 0, stdout: `${sha}\trefs/heads/lane/x\n`, stderr: "" }
+						: { code: 0, stdout: "", stderr: "" },
+				gh: async (argv) => {
+					ghCalls.push(argv);
+					return argv[0] === "pr" && argv[1] === "list"
+						? { code: 0, stdout: "[]", stderr: "" }
+						: argv[0] === "pr" && argv[1] === "create"
+							? { code: 0, stdout: `https://github.com/${SLUG}/pull/7\n`, stderr: "" }
+							: { code: 1, stdout: "", stderr: `unexpected gh ${argv.join(" ")}` };
+				},
+			},
+			signal: new AbortController().signal,
+			checkLeaks: async () => ({ ok: true }),
+			gitleaks: undefined,
+			worktree: { drift: async () => undefined, cleanUp: async () => undefined },
+			removeWorktree: async () => {},
+			now: () => 10,
+			save: () => {},
+		};
+		const outcome = await openPrLanding(input, deps);
+		expect(outcome).toMatchObject({ kind: "pr-open", prLand: { step: "pr-created", number: 7 } });
+		const lists = ghCalls.filter((argv) => argv[0] === "pr" && argv[1] === "list");
+		expect(lists).toHaveLength(1);
+		expect(lists[0]).toContain("--limit");
+		expect(lists[0]?.[lists[0].indexOf("--limit") + 1]).toBe("100");
 	});
 });
 
@@ -429,6 +597,36 @@ describe("AC-8 CI 판정표(호출자 쪽)", () => {
 		h.close();
 	});
 
+	test("r33 F1: a held landing resumed by the owner rejoins pr-open once: pushedAt is not reset on later polls, so the grace hold fires", async () => {
+		const fx = fixture({ ciGraceMs: 10 * 60_000 });
+		const h = prHarness(fx);
+		const lane = await openLane(fx, h);
+		await poll(h);
+		expect(landOf(h, lane.name)?.state).toBe("pr-open");
+		h.advance(10 * 60_000);
+		await poll(h);
+		expect(landOf(h, lane.name)?.state).toBe("blocked");
+		expect(reasonOf(h, lane.name)).toMatch(/^보류: CI가 돌지 않음/);
+		// The owner resumes the held landing: it rejoins the pr-open polling regime at once.
+		await land(h, lane.name);
+		expect(landOf(h, lane.name)?.state).toBe("pr-open");
+		expect(landOf(h, lane.name)?.requestedBy).toBeUndefined();
+		const resumedAt = landOf(h, lane.name)?.prLand?.pushedAt ?? 0;
+		// Polls inside the grace window never reset pushedAt again.
+		await poll(h);
+		expect(landOf(h, lane.name)?.prLand?.pushedAt).toBe(resumedAt);
+		h.advance(5 * 60_000);
+		await poll(h);
+		expect(landOf(h, lane.name)).toMatchObject({ state: "pr-open", prLand: { pushedAt: resumedAt } });
+		// Past the grace window from the resume: the hold fires.
+		h.advance(5 * 60_000);
+		await poll(h);
+		expect(landOf(h, lane.name)?.state).toBe("blocked");
+		expect(reasonOf(h, lane.name)).toMatch(/^보류: CI가 돌지 않음/);
+		expect(fx.fake.callsOf("gh", "merge")).toHaveLength(0);
+		h.close();
+	});
+
 	test("AC-8 GitHub Actions가 아닌 앱의 success로는 머지하지 않고, 필수 체크가 하나라도 빠지면 기다린다", async () => {
 		const fx = fixture({ requiredChecks: ["test", "e2e"] });
 		const h = prHarness(fx);
@@ -455,6 +653,274 @@ describe("AC-8 CI 판정표(호출자 쪽)", () => {
 		const warnings = h.transport.posts().filter((post) => (post.content ?? "").includes("PR 착지 읽기 실패"));
 		expect(warnings).toHaveLength(1);
 		expect(landOf(h, lane.name)?.state).toBe("pr-open");
+		h.close();
+	});
+
+	test("AC-8 CI 읽기가 3번 연속 실패하면 보류한다: 그 전에는 pr-open 그대로", async () => {
+		const fx = fixture();
+		const h = prHarness(fx);
+		const lane = await openLane(fx, h);
+		const realGh = fx.fake.tools.gh;
+		fx.fake.tools.gh = async (argv, options) =>
+			argv[0] === "api" ? { code: 1, stdout: "", stderr: "boom" } : realGh(argv, options);
+		await poll(h);
+		expect(landOf(h, lane.name)).toMatchObject({ state: "pr-open", prLand: { readFails: 1 } });
+		await poll(h);
+		expect(landOf(h, lane.name)).toMatchObject({ state: "pr-open", prLand: { readFails: 2 } });
+		await poll(h);
+		expect(landOf(h, lane.name)?.state).toBe("blocked");
+		expect(reasonOf(h, lane.name)).toMatch(/^보류: PR 상태를 3번 연속 읽지 못했습니다/);
+		expect(fx.fake.callsOf("gh", "merge")).toHaveLength(0);
+		h.close();
+	});
+
+	test("AC-8 CI 읽기가 실패하다 성공하면 실패 횟수가 초기화된다", async () => {
+		const fx = fixture();
+		const h = prHarness(fx);
+		const lane = await openLane(fx, h);
+		const realGh = fx.fake.tools.gh;
+		const failingGh: typeof realGh = async (argv, options) =>
+			argv[0] === "api" ? { code: 1, stdout: "", stderr: "boom" } : realGh(argv, options);
+		fx.fake.tools.gh = failingGh;
+		await poll(h);
+		await poll(h);
+		expect(landOf(h, lane.name)).toMatchObject({ state: "pr-open", prLand: { readFails: 2 } });
+		fx.fake.tools.gh = realGh;
+		await poll(h);
+		expect(landOf(h, lane.name)).toMatchObject({ state: "pr-open", prLand: { readFails: 0 } });
+		fx.fake.tools.gh = failingGh;
+		await poll(h);
+		await poll(h);
+		expect(landOf(h, lane.name)).toMatchObject({ state: "pr-open", prLand: { readFails: 2 } });
+		h.close();
+	});
+
+	test("r25 F5: a transient viewPr failure during the merge waits for the next poll instead of blocking (the fixture twin cannot run locally: the git wrapper drops insteadOf)", async () => {
+		const fx = fixture();
+		const h = prHarness(fx);
+		const lane = await openLane(fx, h);
+		fx.fake.setCi(lane.sha, "success");
+		const realGh = fx.fake.tools.gh;
+		let views = 0;
+		fx.fake.tools.gh = async (argv, options) => {
+			if (argv[0] === "pr" && argv[1] === "view") {
+				views += 1;
+				// Call 1 is watchCi's read (it must succeed to reach ci-green); calls 2-4 are mergePr's reads.
+				if (views >= 2 && views <= 4) return { code: 1, stdout: "", stderr: "boom" };
+			}
+			return realGh(argv, options);
+		};
+		await poll(h);
+		await poll(h);
+		await poll(h);
+		expect(landOf(h, lane.name)?.state).toBe("pr-open");
+		expect(landOf(h, lane.name)?.prLand?.step).toBe("ci-green");
+		expect(fx.fake.callsOf("gh", "merge")).toHaveLength(0);
+		fx.fake.tools.gh = realGh;
+		await poll(h);
+		expect(landOf(h, lane.name)?.state).toBe("landed");
+		h.close();
+	});
+
+	test("r25 F4 (stubbed): a rate-limit read failure does not consume the 3-strike budget (the fixture twin above cannot run locally: the git wrapper drops insteadOf)", async () => {
+		const dir = tempDir("jabbu-pr-land-r25f4-");
+		const sha = "a".repeat(40);
+		const input: PrLandInput = {
+			repo: dir,
+			worktree: join(dir, "none"),
+			branch: "lane/x",
+			baseBranch: "main",
+			sha,
+			checksHead: sha,
+			title: "t",
+			summary: "s",
+			config: { mode: "pr" },
+			denylistFile: join(dir, "denylist.txt"),
+			frozen: false,
+		};
+		let saved: LanePrLand = {
+			branch: "lane/x",
+			number: 1,
+			slug: SLUG,
+			pushedSha: sha,
+			pushedAt: 0,
+			step: "pr-created",
+		};
+		let apiCalls = 0;
+		const deps: PrLandDeps = {
+			git: async () => ({ code: 0, stdout: "", stderr: "" }),
+			tools: {
+				git: async () => ({ code: 0, stdout: "", stderr: "" }),
+				gh: async (argv) => {
+					if (argv[0] === "api") {
+						apiCalls += 1;
+						return apiCalls <= 3
+							? { code: 1, stdout: "", stderr: "HTTP 403: API rate limit exceeded for user ID 1." }
+							: {
+									code: 0,
+									stderr: "",
+									stdout: JSON.stringify({
+										total_count: 1,
+										check_runs: [
+											{
+												id: 7,
+												name: "test",
+												status: "in_progress",
+												conclusion: null,
+												head_sha: sha,
+												app: { id: 15368 },
+												html_url: "https://x/y",
+											},
+										],
+									}),
+								};
+					}
+					return {
+						code: 0,
+						stderr: "",
+						stdout: JSON.stringify({ state: "OPEN", headRefOid: sha, mergeCommit: null, title: "t", body: "b" }),
+					};
+				},
+			},
+			signal: new AbortController().signal,
+			checkLeaks: async () => ({ ok: true }),
+			gitleaks: undefined,
+			removeWorktree: async () => {},
+			now: () => 10,
+			save: (state) => {
+				saved = state;
+			},
+		};
+		for (let i = 0; i < 3; i++) {
+			const outcome = await pollPrLanding({ ...input, prLand: saved }, deps);
+			expect(outcome).toMatchObject({ kind: "waiting" });
+			expect(saved.readFails ?? 0).toBe(0);
+		}
+		const fourth = await pollPrLanding({ ...input, prLand: saved }, deps);
+		expect(fourth).toMatchObject({ kind: "waiting" });
+		expect(saved.readFails ?? 0).toBe(0);
+		expect(saved.ci?.verdict).toBe("pending");
+	});
+
+	test("r31 F1 (stubbed): a matrix ci.yml's legs satisfy the required job and the landing proceeds", async () => {
+		const dir = tempDir("jabbu-pr-land-r31f1-");
+		const sha = "a".repeat(40);
+		const input: PrLandInput = {
+			repo: dir,
+			worktree: join(dir, "none"),
+			branch: "lane/x",
+			baseBranch: "main",
+			sha,
+			checksHead: sha,
+			title: "t",
+			summary: "s",
+			config: { mode: "pr" },
+			denylistFile: join(dir, "denylist.txt"),
+			frozen: true,
+		};
+		let saved: LanePrLand = {
+			branch: "lane/x",
+			number: 1,
+			slug: SLUG,
+			pushedSha: sha,
+			pushedAt: 0,
+			step: "pr-created",
+		};
+		const ciYml = [
+			"jobs:",
+			"  test:",
+			"    strategy:",
+			"      matrix:",
+			"        os: [ubuntu-latest, windows-latest]",
+			`    runs-on: \${{ matrix.os }}`,
+			"  lint:",
+			"    runs-on: ubuntu-latest",
+			"",
+		].join("\n");
+		const deps: PrLandDeps = {
+			git: async (args) => ({ code: 0, stdout: args.includes("show") ? ciYml : "", stderr: "" }),
+			tools: {
+				git: async () => ({ code: 0, stdout: "", stderr: "" }),
+				gh: async (argv) => {
+					if (argv[0] === "api") {
+						return {
+							code: 0,
+							stderr: "",
+							stdout: JSON.stringify({
+								total_count: 3,
+								check_runs: [
+									{
+										id: 1,
+										name: "test (ubuntu-latest)",
+										status: "completed",
+										conclusion: "success",
+										head_sha: sha,
+										app: { id: 15368 },
+										html_url: "https://x/1",
+									},
+									{
+										id: 2,
+										name: "test (windows-latest)",
+										status: "completed",
+										conclusion: "success",
+										head_sha: sha,
+										app: { id: 15368 },
+										html_url: "https://x/2",
+									},
+									{
+										id: 3,
+										name: "lint",
+										status: "completed",
+										conclusion: "success",
+										head_sha: sha,
+										app: { id: 15368 },
+										html_url: "https://x/3",
+									},
+								],
+							}),
+						};
+					}
+					return {
+						code: 0,
+						stderr: "",
+						stdout: JSON.stringify({ state: "OPEN", headRefOid: sha, mergeCommit: null, title: "t", body: "b" }),
+					};
+				},
+			},
+			signal: new AbortController().signal,
+			checkLeaks: async () => ({ ok: true }),
+			gitleaks: undefined,
+			removeWorktree: async () => {},
+			now: () => 10,
+			save: (state) => {
+				saved = state;
+			},
+		};
+		const outcome = await pollPrLanding({ ...input, prLand: saved }, deps);
+		// `frozen` stops the poll at the merge step: reaching `ci-green` is the assertion.
+		expect(outcome).toMatchObject({ kind: "waiting" });
+		expect(saved.step).toBe("ci-green");
+		expect(saved.ci?.verdict).toBe("success");
+	});
+
+	test("r25 F4: a rate-limit read failure does not consume the 3-strike budget, and the landing proceeds when it lifts", async () => {
+		const fx = fixture();
+		const h = prHarness(fx);
+		const lane = await openLane(fx, h);
+		const realGh = fx.fake.tools.gh;
+		fx.fake.tools.gh = async (argv, options) =>
+			argv[0] === "api"
+				? { code: 1, stdout: "", stderr: "HTTP 403: API rate limit exceeded for user ID 1." }
+				: realGh(argv, options);
+		await poll(h);
+		await poll(h);
+		await poll(h);
+		expect(landOf(h, lane.name)?.state).toBe("pr-open");
+		expect(landOf(h, lane.name)?.prLand?.readFails ?? 0).toBe(0);
+		fx.fake.tools.gh = realGh;
+		fx.fake.setCi(lane.sha, "success");
+		await poll(h);
+		expect(landOf(h, lane.name)?.state).toBe("landed");
 		h.close();
 	});
 });
@@ -517,11 +983,12 @@ describe("AC-9 빨강 반송", () => {
 	});
 
 	test("AC-9 같은 CI 실패가 고쳐지지 않으면 반송하지 않고 blocked, 반송이 3번을 넘어도 blocked", async () => {
-		const fx = fixture();
+		// Fully stubbed deps: no repository is touched (`fixture()` would push to a fake GitHub remote).
+		const dir = tempDir("jabbu-pr-land-ac9-");
 		const lane = "lane/x";
 		const input: PrLandInput = {
-			repo: fx.repo,
-			worktree: join(fx.repo, "none"),
+			repo: dir,
+			worktree: join(dir, "none"),
 			branch: lane,
 			baseBranch: "main",
 			sha: "a".repeat(40),
@@ -529,7 +996,7 @@ describe("AC-9 빨강 반송", () => {
 			title: "t",
 			summary: "s",
 			config: { mode: "pr", requiredChecks: ["test"] },
-			denylistFile: fx.denylistFile,
+			denylistFile: join(dir, "denylist.txt"),
 			frozen: false,
 		};
 		const saved = (over: Partial<LanePrLand>): LanePrLand => ({
@@ -541,6 +1008,9 @@ describe("AC-9 빨강 반송", () => {
 			step: "pr-created",
 			...over,
 		});
+		// A real GitHub re-run mints new check-run ids: every read answers a fresh one for the same failing job,
+		// so the same-failure fast path must not depend on the id.
+		let runId = 5;
 		const deps = (): PrLandDeps => ({
 			git: async () => ({ code: 0, stdout: "", stderr: "" }),
 			tools: {
@@ -554,7 +1024,7 @@ describe("AC-9 빨강 반송", () => {
 									total_count: 1,
 									check_runs: [
 										{
-											id: 5,
+											id: runId++,
 											name: "test",
 											status: "completed",
 											conclusion: "failure",
@@ -587,10 +1057,196 @@ describe("AC-9 빨강 반송", () => {
 		const first = await pollPrLanding({ ...input, prLand: saved({}) }, deps());
 		expect(first.kind).toBe("rework");
 		const sig = first.kind === "rework" ? first.prLand.failedSig : undefined;
-		const again = await pollPrLanding({ ...input, prLand: saved({ failedSig: sig, bounces: 1 }) }, deps());
+		const again = await pollPrLanding(
+			{ ...input, prLand: saved({ failedSig: sig, failedSha: "a".repeat(40), bounces: 1 }) },
+			deps(),
+		);
 		expect(again).toMatchObject({ kind: "blocked", reason: expect.stringContaining("같은 CI 실패") });
 		const many = await pollPrLanding({ ...input, prLand: saved({ failedSig: "other", bounces: 3 }) }, deps());
 		expect(many).toMatchObject({ kind: "blocked", reason: expect.stringContaining("3번") });
+	});
+});
+
+describe("r25 F5 mergePr viewPr guard (stubbed deps)", () => {
+	test("a transient viewPr failure in mergePr waits instead of throwing, and the next poll merges", async () => {
+		const dir = tempDir("jabbu-pr-land-r25f5-");
+		const sha = "a".repeat(40);
+		const input: PrLandInput = {
+			repo: dir,
+			worktree: join(dir, "none"),
+			branch: "lane/x",
+			baseBranch: "main",
+			sha,
+			checksHead: sha,
+			title: "t",
+			summary: "s",
+			config: { mode: "pr" },
+			denylistFile: join(dir, "denylist.txt"),
+			frozen: false,
+		};
+		const prLand: LanePrLand = {
+			branch: "lane/x",
+			number: 1,
+			slug: SLUG,
+			pushedSha: sha,
+			pushedAt: 0,
+			step: "ci-green",
+		};
+		let views = 0;
+		let merges = 0;
+		const viewJson = (state: string) =>
+			JSON.stringify({ state, headRefOid: sha, mergeCommit: null, title: "t", body: "b" });
+		const deps: PrLandDeps = {
+			git: async () => ({ code: 0, stdout: "", stderr: "" }),
+			tools: {
+				git: async () => ({ code: 0, stdout: "", stderr: "" }),
+				gh: async (argv) => {
+					if (argv[0] === "pr" && argv[1] === "view") {
+						views += 1;
+						// The first read fails transiently; afterwards the PR reads OPEN, then MERGED.
+						if (views === 1) return { code: 1, stdout: "", stderr: "boom" };
+						return { code: 0, stdout: viewJson(merges === 0 ? "OPEN" : "MERGED"), stderr: "" };
+					}
+					if (argv[0] === "pr" && argv[1] === "merge") {
+						merges += 1;
+						return { code: 0, stdout: "", stderr: "" };
+					}
+					return { code: 1, stdout: "", stderr: `unexpected gh ${argv.join(" ")}` };
+				},
+			},
+			signal: new AbortController().signal,
+			checkLeaks: async () => ({ ok: true }),
+			gitleaks: undefined,
+			removeWorktree: async () => {},
+			now: () => 10,
+			save: () => {},
+		};
+		// The first poll must not throw: a read failure waits.
+		const first = await pollPrLanding({ ...input, prLand }, deps);
+		expect(first).toMatchObject({ kind: "waiting" });
+		expect(merges).toBe(0);
+		// The next poll reads the PR, merges, re-reads MERGED — and lands via the stubbed sync/cleanup path.
+		const second = await pollPrLanding({ ...input, prLand: { ...prLand, step: "ci-green" } }, deps);
+		expect(second).toMatchObject({ kind: "landed" });
+		expect(merges).toBe(1);
+	});
+});
+
+describe("r33 F3 merged PR with a foreign head (stubbed deps)", () => {
+	const sha = "a".repeat(40);
+	const foreign = "b".repeat(40);
+	const merged = "c".repeat(40);
+
+	/** Stubbed landing deps: `gh pr view` reads MERGED on `head` (default: a foreign head), `git cherry` answers `cherry`. */
+	function stub(
+		cherry: string,
+		head = foreign,
+	): { deps: PrLandDeps; gitCalls: string[][]; seen: { views: number; merges: number } } {
+		const gitCalls: string[][] = [];
+		const seen = { views: 0, merges: 0 };
+		const deps: PrLandDeps = {
+			git: async (argv) => {
+				gitCalls.push(argv);
+				if (argv.includes("merge-base")) return { code: 1, stdout: "", stderr: "" };
+				if (argv.includes("cherry")) return { code: 0, stdout: cherry, stderr: "" };
+				return { code: 0, stdout: "", stderr: "" };
+			},
+			tools: {
+				git: async () => ({ code: 0, stdout: "", stderr: "" }),
+				gh: async (argv) => {
+					if (argv[0] === "pr" && argv[1] === "view") {
+						seen.views += 1;
+						return {
+							code: 0,
+							stdout: JSON.stringify({
+								state: "MERGED",
+								headRefOid: head,
+								mergeCommit: { oid: merged },
+								title: "t",
+								body: "b",
+							}),
+							stderr: "",
+						};
+					}
+					if (argv[0] === "pr" && argv[1] === "merge") {
+						seen.merges += 1;
+						return { code: 0, stdout: "", stderr: "" };
+					}
+					return { code: 1, stdout: "", stderr: `unexpected gh ${argv.join(" ")}` };
+				},
+			},
+			signal: new AbortController().signal,
+			checkLeaks: async () => ({ ok: true }),
+			gitleaks: undefined,
+			removeWorktree: async () => {},
+			now: () => 10,
+			save: () => {},
+		};
+		return { deps, gitCalls, seen };
+	}
+
+	function input(dir: string, step: PrStep): PrLandInput {
+		return {
+			repo: dir,
+			worktree: join(dir, "none"),
+			branch: "lane/x",
+			baseBranch: "main",
+			sha,
+			checksHead: sha,
+			title: "t",
+			summary: "s",
+			config: { mode: "pr" },
+			denylistFile: join(dir, "denylist.txt"),
+			frozen: false,
+			prLand: {
+				branch: "lane/x",
+				number: 1,
+				slug: SLUG,
+				pushedSha: sha,
+				pushedAt: 0,
+				step,
+			},
+		};
+	}
+
+	test("watchCi: a PR merged on a foreign head whose judged commit never reached the base holds, without merging", async () => {
+		const dir = tempDir("jabbu-pr-land-r33f3-");
+		const { deps, seen } = stub(`+ ${sha}\n`);
+		const outcome = await pollPrLanding(input(dir, "pr-created"), deps);
+		expect(outcome).toMatchObject({
+			kind: "held",
+			reason: "보류: PR이 다른 커밋으로 머지됨 — 검사한 커밋이 아닙니다.",
+		});
+		expect(seen).toMatchObject({ views: 1, merges: 0 });
+	});
+
+	test("watchCi: a PR merged on a foreign head whose judged commit is in the base by equal patch still lands", async () => {
+		const dir = tempDir("jabbu-pr-land-r33f3-");
+		const { deps, seen } = stub(`- ${sha}\n`);
+		const outcome = await pollPrLanding(input(dir, "pr-created"), deps);
+		expect(outcome).toMatchObject({ kind: "landed", mergedSha: merged });
+		expect(seen).toMatchObject({ views: 1, merges: 0 });
+	});
+
+	test("mergePr: a PR merged on a foreign head whose judged commit never reached the base holds, without merging", async () => {
+		const dir = tempDir("jabbu-pr-land-r33f3-");
+		const { deps, seen } = stub(`+ ${sha}\n`);
+		const outcome = await pollPrLanding(input(dir, "ci-green"), deps);
+		expect(outcome).toMatchObject({
+			kind: "held",
+			reason: "보류: PR이 다른 커밋으로 머지됨 — 검사한 커밋이 아닙니다.",
+		});
+		expect(seen).toMatchObject({ views: 1, merges: 0 });
+	});
+
+	test("a PR merged on the judged head lands without a cherry check", async () => {
+		const dir = tempDir("jabbu-pr-land-r33f3-");
+		const { deps, gitCalls, seen } = stub(`+ ${sha}\n`, sha);
+		const outcome = await pollPrLanding(input(dir, "pr-created"), deps);
+		expect(outcome).toMatchObject({ kind: "landed", mergedSha: merged });
+		expect(seen).toMatchObject({ views: 1, merges: 0 });
+		expect(gitCalls.some((argv) => argv.includes("cherry"))).toBe(false);
+		expect(gitCalls.some((argv) => argv.includes("merge-base"))).toBe(false);
 	});
 });
 

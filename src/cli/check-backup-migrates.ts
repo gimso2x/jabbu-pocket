@@ -2,8 +2,7 @@
 // ledger snapshot (schema migration included). apply spawns it in a fresh process when HEAD moved after preflight:
 // this process loaded its modules before the merge, so an in-process check would test the old code.
 import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { defaultHomeDir, timezoneOfHome } from "../config";
 import { openBotStore } from "../core/origin";
@@ -18,7 +17,10 @@ const REPO_DIR = resolve(import.meta.dir, "..", "..");
  * restarted daemon: a crash loop, then the code rollback).
  */
 export function checkBackupMigrates(backupFile: string, timezone: string): void {
-	const dir = mkdtempSync(join(tmpdir(), "jabbu-apply-schema-"));
+	// The scratch lives next to the backup file (same filesystem, the home's headroom), never in os.tmpdir():
+	// on this VM /tmp is a 512 MB tmpfs, and a ledger bigger than its free space failed the check as a migration
+	// failure when it was only out of disk. Same shape as restore's `verifyRestoreCopy`.
+	const dir = mkdtempSync(join(dirname(backupFile), "jabbu-apply-schema-"));
 	try {
 		const copy = join(dir, "jabbu.db");
 		copyFileSync(backupFile, copy);
@@ -49,13 +51,25 @@ export async function revalidateBackup(homeDir: string, pathEnv: string, backupF
 	throw new BackupUnusableError(backupFile, `the new code cannot open the ledger snapshot: ${cause}`);
 }
 
+export const CHECK_BACKUP_MIGRATES_USAGE =
+	"  check-backup-migrates <backup> [--home <dir>]   exit 0 when this checkout's code can open that backup (1 cannot)\n";
+
 /** Runs `checkBackupMigrates` and reports the outcome as an exit code (0 opens, 1 cannot, 2 usage). */
 export function checkBackupMigratesCommand(args: string[]): number {
 	const { values, positionals } = parseArgs({
 		args,
-		options: { home: { type: "string" } },
+		options: { home: { type: "string" }, help: { type: "boolean" } },
 		allowPositionals: true,
 	});
+	// `--help` takes no arguments: `check-backup-migrates --help extra` used to print usage and exit 0.
+	if (values.help === true && positionals.length > 0) {
+		process.stderr.write("check-backup-migrates: --help takes no arguments\n");
+		return 2;
+	}
+	if (values.help === true) {
+		process.stdout.write(`usage:\n${CHECK_BACKUP_MIGRATES_USAGE}`);
+		return 0;
+	}
 	const [backupFile] = positionals;
 	if (backupFile === undefined || positionals.length > 1) {
 		process.stderr.write("check-backup-migrates: <backup> is required\n");

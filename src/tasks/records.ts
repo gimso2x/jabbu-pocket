@@ -11,7 +11,26 @@ import { redactThenClip } from "../redact";
 import { docsDirOf, docsDirUnder, type ParsedProgress, parseProgress, taskDocsCommitTitle } from "./docs";
 import { type HostResult, readRegularFile, resolveTaskHost, type TaskHostOps, type TaskResumeOps } from "./host";
 import type { TaskRow } from "./ledger";
+import {
+	closedRecordsNoticeKey,
+	insideWorktree,
+	RECORDS_CLOSE_RETRY_MS,
+	RECORDS_CLOSED_SKIP_BACKOFF_MS,
+	RECORDS_TICKER_MAX_TRACKED,
+	type RecordStatusResult,
+	type RecordsCommit,
+	recordClosedTasks,
+} from "./records-closed";
 import { checkResume, type ResumeCheck } from "./resume-check";
+
+export {
+	closedRecordsNoticeKey,
+	insideWorktree,
+	RECORDS_CLOSE_RETRY_MS,
+	RECORDS_CLOSED_SKIP_BACKOFF_MS,
+	type RecordsCommit,
+	recordClosedTasks,
+};
 
 /** A host read that throws (unsafe input, ssh spawn) is a failed read like any other. */
 export async function settled<T>(read: () => Promise<HostResult<T>>): Promise<HostResult<T>> {
@@ -48,19 +67,10 @@ export const RECORDS_COMMIT_INTERVAL_MS = 30 * 60_000;
 /** `index.lock` held by somebody else (the owner committing a spec in the same checkout): tries before giving up. */
 const LOCK_TRIES = 3;
 
-/** The one switch between the two modes: the documents sit inside the worktree (committed on the branch) or not. */
-export const insideWorktree = (row: Pick<TaskRow, "worktree" | "docsDir">): boolean =>
-	row.docsDir.startsWith(`${row.worktree}/`);
-
 /** The records root a task's `docsDir` is under: `recordsRepo` for a local task, a host's `recordsDir` for a remote one. */
 export function recordsRootOf(row: Pick<TaskRow, "taskId" | "docsDir">): string {
 	return row.docsDir.slice(0, row.docsDir.length - docsDirUnder("", row.taskId).length);
 }
-
-export type RecordsCommit =
-	| { state: "committed"; sha: string }
-	| { state: "clean" }
-	| { state: "failed"; error: string };
 
 /** One records commit at a time in this process: two tasks committing to one checkout would race on `index.lock`. */
 let queue: Promise<unknown> = Promise.resolve();
@@ -117,6 +127,7 @@ async function commitNow(
 /**
  * A remote task's records (its host's `recordsDir`) copied over `<recordsRepo>/docs/tasks/<id>` and committed there. The
  * remote copy is the original; a host that cannot be read skips this round (`skipped`), the local snapshot stays.
+ * A document gone from the host is removed from the local copy (a read that failed is not a missing document).
  */
 export async function mirrorRecords(
 	row: Pick<TaskRow, "taskId" | "docsDir">,
@@ -126,14 +137,17 @@ export async function mirrorRecords(
 ): Promise<RecordsCommit | { state: "skipped"; error: string }> {
 	const local = docsDirUnder(input.recordsRepo, row.taskId);
 	const texts: Array<[string, string]> = [];
+	const missing: string[] = [];
 	for (const name of TASK_DOC_NAMES) {
 		const read = await ops.readFile(`${row.docsDir}/${name}`);
 		if (!read.ok) return { state: "skipped", error: read.error };
 		if (read.value !== undefined) texts.push([name, read.value]);
+		else missing.push(name);
 	}
 	try {
 		mkdirSync(local, { recursive: true });
 		for (const [name, text] of texts) writeFileSync(join(local, name), text);
+		for (const name of missing) rmSync(join(local, name), { force: true });
 	} catch (error) {
 		return { state: "failed", error: error instanceof Error ? error.message : String(error) };
 	}
@@ -156,7 +170,8 @@ export function recordNow(
  * The sweep's records commits of a records-mode task: at once when its status differs from the one last recorded
  * (`review`, `blocked`, a resume), otherwise at most every `RECORDS_COMMIT_INTERVAL_MS` (a clean directory commits
  * nothing), reading `recordsRepo` from the live config. A failed or skipped commit is only logged; the next round tries
- * again. Memory only: a restart records once.
+ * again — so a failure records no attempt, instead of buying the task 30 minutes of silence. Memory only: a restart
+ * records once. The remembered attempts are bounded: closed tasks never visit the sweep again.
  */
 export function recordsTicker(
 	ctx: {
@@ -166,7 +181,7 @@ export function recordsTicker(
 	},
 	ops: (row: TaskRow) => Pick<TaskHostOps, "readFile">,
 	git: GitRunner = defaultGit,
-): (row: TaskRow) => Promise<void> {
+): (row: TaskRow) => Promise<RecordStatusResult> {
 	const last = new Map<string, { status: string; at: number }>();
 	return async (row) => {
 		const repo = ctx.options.config.recordsRepo;
@@ -174,10 +189,19 @@ export function recordsTicker(
 		const seen = last.get(row.taskId);
 		const at = ctx.clock.now();
 		if (seen?.status === row.status && at - seen.at < RECORDS_COMMIT_INTERVAL_MS) return;
-		last.set(row.taskId, { status: row.status, at });
 		const result = await recordStatus(row, ops(row), repo, git);
-		if (result?.state === "failed" || result?.state === "skipped")
+		if (result?.state === "failed" || result?.state === "skipped") {
+			// Not marked: the next round tries again instead of waiting out the interval on a transient failure.
 			ctx.log.warn("records_commit_failed", { task: row.taskId, ...result });
+			return result;
+		}
+		if (result === undefined) return;
+		last.set(row.taskId, { status: row.status, at });
+		if (last.size > RECORDS_TICKER_MAX_TRACKED) {
+			const oldest = last.keys().next().value;
+			if (oldest !== undefined) last.delete(oldest);
+		}
+		return result;
 	};
 }
 
@@ -187,9 +211,27 @@ export const taskHostOf = (
 	host: string | null,
 ) => resolveTaskHost(host, config.dispatchHosts, { recordsRepo: config.recordsRepo });
 
-/** `recordStatus` with the ops and `recordsRepo` of a config: the last commit of a closed task (`closeTaskAgent`). */
-export const recordWithConfig = (config: Parameters<typeof taskHostOf>[0], row: TaskRow) =>
-	recordStatus(row, taskHostOf(config, row.host), config.recordsRepo);
+/**
+ * `recordStatus` with the ops and `recordsRepo` of a config: the last commit of a closed task (`closeTaskAgent`). A
+ * failed or skipped commit is warned here: the sweep never visits a closed task, so nobody else would see it.
+ */
+export const recordWithConfig = async (
+	config: Parameters<typeof taskHostOf>[0],
+	row: TaskRow,
+	log: { warn(event: string, fields?: Record<string, unknown>): void },
+	ledger?: { get?: (taskId: string) => TaskRow | undefined; recordNotice(taskId: string, key: string): boolean },
+) => {
+	const current = ledger?.get?.(row.taskId) ?? row;
+	const result = await recordStatus(current, taskHostOf(config, current.host), config.recordsRepo);
+	if (result !== undefined && (result.state === "failed" || result.state === "skipped"))
+		log.warn("records_commit_failed", { task: current.taskId, ...result });
+	else if (
+		(current.status === "done" || current.status === "cancelled") &&
+		(result?.state === "committed" || result?.state === "clean")
+	)
+		ledger?.recordNotice(current.taskId, closedRecordsNoticeKey(current.status));
+	return result;
+};
 
 /**
  * One records commit of a records-mode task as it is now (`docs(task): <id> <status> 기록`); `undefined` outside records
@@ -213,7 +255,10 @@ export async function recordStatus(
 /**
  * Undoes the records of a task whose start failed (records mode only; the worktree's own copy goes with the worktree):
  * the documents (the remote copy too) are removed, and when they were already committed, a commit removing them follows
- * (history is never rewritten).
+ * (history is never rewritten). Best-effort per side: a failed remote removal still attempts the local removal and
+ * the removal commit, and warns which side survived instead of aborting the whole rollback. Whether a removal commit
+ * is needed is asked of the repo, not of the caller's `committed` flag: the sweep ticker can commit the same directory
+ * first, so a flag from `writeTaskDocs` alone would leave the checkout dirty — committed history with the files gone.
  */
 export async function rollbackRecords(
 	row: Pick<TaskRow, "taskId" | "docsDir" | "worktree">,
@@ -221,11 +266,31 @@ export async function rollbackRecords(
 	recordsRepo: string | undefined,
 	committed: boolean,
 	git: GitRunner = defaultGit,
+	log: { warn(event: string, fields?: Record<string, unknown>): void } = { warn: () => {} },
 ): Promise<RecordsCommit | undefined> {
 	if (recordsRepo === undefined || insideWorktree(row)) return undefined;
-	await ops.removeRecords(row.docsDir);
-	rmSync(docsDirUnder(recordsRepo, row.taskId), { recursive: true, force: true });
-	if (!committed) return undefined;
+	try {
+		await ops.removeRecords(row.docsDir);
+	} catch (error) {
+		log.warn("records_rollback_failed", {
+			task: row.taskId,
+			side: "remote",
+			error: error instanceof Error ? error.message : String(error),
+		});
+	}
+	try {
+		rmSync(docsDirUnder(recordsRepo, row.taskId), { recursive: true, force: true });
+	} catch (error) {
+		log.warn("records_rollback_failed", {
+			task: row.taskId,
+			side: "local",
+			error: error instanceof Error ? error.message : String(error),
+		});
+	}
+	if (!committed) {
+		const tracked = await git(["-C", recordsRepo, "ls-files", "--", `docs/tasks/${row.taskId}`]);
+		if (tracked.code !== 0 || tracked.stdout.trim() === "") return undefined;
+	}
 	const message = `docs(task): ${row.taskId} 시작 실패로 기록 되돌림`;
 	return await commitRecords({ recordsRepo, taskId: row.taskId, message }, git);
 }

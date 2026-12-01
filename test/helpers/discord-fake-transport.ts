@@ -1,5 +1,6 @@
 import { downloadDiscordAttachment } from "../../src/discord/attachments";
 import { FAKE_ID_BASE } from "../../src/discord/test-transport";
+import type { PatchChannelArgs } from "../../src/discord/thread-status";
 import {
 	type CreateMessageArgs,
 	DiscordCallError,
@@ -31,7 +32,7 @@ export type FakeDiscordCall =
 	| ({ method: "deleteMessage" } & MessageTarget)
 	| ({ method: "addReaction" | "removeReaction" } & ReactionArgs)
 	| ({ method: "startThread"; id: string } & StartThreadArgs)
-	| { method: "archiveThread"; threadId: string }
+	| ({ method: "patchChannel" } & PatchChannelArgs)
 	| ({ method: "pinMessage" } & MessageTarget)
 	| ({ method: "uploadFile"; id: string } & UploadFileArgs)
 	| ({ method: "downloadAttachment" } & DownloadAttachmentArgs)
@@ -53,6 +54,12 @@ export class FakeDiscordTransport implements DiscordTransport {
 	readonly history: Map<string, DiscordMessageEvent[]> = new Map();
 	/** CDN files `downloadAttachment` serves, by URL (anything else is a 404). */
 	readonly downloads: Map<string, Uint8Array> = new Map();
+	/**
+	 * Statuses served before the canned body, per URL, first-in-first-out: a queued 503 lets a test watch the
+	 * retry loop (one 503 then 200 succeeds, three 503s spend the budget). Without a queued status the canned
+	 * body is a 200 and anything else a 404, as before.
+	 */
+	readonly downloadStatuses: Map<string, number[]> = new Map();
 	/** Every HTTP request the downloads made, with its headers (no credentials may appear). */
 	readonly downloadRequests: Array<{ url: string; headers: Record<string, string> }> = [];
 	handlers: DiscordHandlers | undefined;
@@ -78,6 +85,11 @@ export class FakeDiscordTransport implements DiscordTransport {
 	/** Channel metadata `getChannel` returns (threads, parents, DMs). */
 	setChannel(info: DiscordChannelInfo): void {
 		this.#channels.set(info.id, info);
+	}
+
+	/** Drops a channel `getChannel` would have returned (a deletion the gateway reported). */
+	deleteChannel(id: string): void {
+		this.#channels.delete(id);
 	}
 
 	count(method: FakeDiscordCall["method"]): number {
@@ -130,13 +142,16 @@ export class FakeDiscordTransport implements DiscordTransport {
 			type: PUBLIC_THREAD,
 			parentId: args.channelId,
 			guildId: this.#channels.get(args.channelId)?.guildId,
+			name: args.name,
 		});
 		return { id };
 	}
 
-	async archiveThread(args: { threadId: string }): Promise<void> {
-		this.calls.push({ method: "archiveThread", ...args });
-		this.#maybeFail("archiveThread");
+	async patchChannel(args: PatchChannelArgs): Promise<void> {
+		this.calls.push({ method: "patchChannel", ...args });
+		this.#maybeFail("patchChannel");
+		const info = this.#channels.get(args.channelId);
+		if (info !== undefined && args.name !== undefined) this.#channels.set(args.channelId, { ...info, name: args.name });
 	}
 
 	async pinMessage(args: MessageTarget): Promise<void> {
@@ -179,9 +194,12 @@ export class FakeDiscordTransport implements DiscordTransport {
 			const url = String(input);
 			this.downloadRequests.push({ url, headers: Object.fromEntries(new Headers(init?.headers)) });
 			const body = this.downloads.get(url);
+			const queued = this.downloadStatuses.get(url)?.shift();
+			if (queued !== undefined) return new Response(body ?? "not found", { status: queued });
 			return body === undefined ? new Response("not found", { status: 404 }) : new Response(body, { status: 200 });
 		}) as typeof fetch;
-		const result = await downloadDiscordAttachment({ ...args, fetchImpl, retries: 0 });
+		// No `retries` override: the fake downloads with the real default (2), like the socket transport does.
+		const result = await downloadDiscordAttachment({ ...args, fetchImpl });
 		if (!result.ok) throw new DiscordCallError("definitive", `attachment_download_failed:${result.error}`);
 	}
 
@@ -211,8 +229,13 @@ export class FakeDiscordTransport implements DiscordTransport {
 	}
 
 	/** Guild roles as GUILD_CREATE / GUILD_ROLE_CREATE would bring them. */
-	emitRoles(roles: ReadonlyArray<DiscordRole>): void {
-		this.handlers?.roles?.(roles);
+	emitRoles(roles: ReadonlyArray<DiscordRole>, guildId?: string): void {
+		this.handlers?.roles?.(guildId, roles);
+	}
+
+	/** A GUILD_CREATE snapshot: the guild's current channel/thread ids and role ids. */
+	emitGuildSnapshot(guildId: string | undefined, channelIds: readonly string[], roleIds: readonly string[]): void {
+		this.handlers?.guildSnapshot?.(guildId, channelIds, roleIds);
 	}
 
 	/** A channel or thread as `CHANNEL_UPDATE`, `THREAD_UPDATE` and the `GUILD_CREATE` lists bring it. */

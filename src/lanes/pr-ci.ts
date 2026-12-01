@@ -27,12 +27,19 @@ export type CiApi = (endpoint: string) => Promise<unknown>;
 /** The GitHub Actions app: a check run of any other app never makes a commit green. */
 export const GITHUB_ACTIONS_APP_ID = 15368;
 const FAILING = new Set(["failure", "timed_out", "cancelled", "action_required", "startup_failure"]);
-const PASSING = new Set(["success", "neutral", "skipped"]);
+/** `stale` is a finished run (GitHub marked it stale for taking too long): neither pass nor fail, like `neutral`. */
+const PASSING = new Set(["success", "neutral", "skipped", "stale"]);
 const PAGE = 100;
-const PAGES_MAX = 5;
+/** `filter=latest` can return well past 500 rows on a big matrix (cli/cli HEAD: 571); read up to 2000. */
+const PAGES_MAX = 20;
 
 const rec = (value: unknown): Record<string, unknown> | undefined =>
 	typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+
+/** A required name is met by a run of exactly that name, or by one of its matrix legs (`name (…)`): GitHub reports a
+ * matrix job's legs as `<job name> (<matrix values>)`, never as the bare job name. */
+const matchesRequired = (name: string, required: string): boolean =>
+	name === required || (name.startsWith(`${required} (`) && name.endsWith(")"));
 
 /** Every check run of `sha` (`filter=latest`), all pages; throws when the pages do not add up to `total_count`. */
 async function checkRuns(api: CiApi, repo: string, sha: string): Promise<Record<string, unknown>[]> {
@@ -68,7 +75,8 @@ function stateOf(run: Record<string, unknown>): CiJob["state"] {
 /**
  * The verdict of `sha`: only GitHub Actions runs whose `head_sha` is `sha` count, the latest per name. `failure` =
  * a counted job failed; `pending` = one still runs, or a `required` name has no run; `none` = no run at all;
- * `success` = everything counted passed. With `required` only those names are counted.
+ * `success` = everything counted passed. With `required` only those names are counted; a required name is met by a
+ * run of that name or by its matrix legs (`name (…)`).
  */
 export async function readCi(
 	api: CiApi,
@@ -90,14 +98,17 @@ export async function readCi(
 	const jobs = [...latest.values()].map((entry) => entry.job);
 	const required = opts.required ?? [];
 	const counted =
-		required.length === 0 ? [...latest.values()] : [...latest.values()].filter((e) => required.includes(e.job.name));
+		required.length === 0
+			? [...latest.values()]
+			: [...latest.values()].filter((e) => required.some((name) => matchesRequired(e.job.name, name)));
 	const failed = counted
 		.filter((entry) => entry.job.state === "failure")
 		.map((entry) => ({ name: entry.job.name, conclusion: entry.conclusion, url: entry.job.url }));
+	const hasRequired = (name: string): boolean => [...latest.keys()].some((job) => matchesRequired(job, name));
 	let verdict: CiVerdict;
 	if (jobs.length === 0) verdict = "none";
 	else if (failed.length > 0) verdict = "failure";
-	else if (counted.some((entry) => entry.job.state === "pending") || required.some((name) => !latest.has(name))) {
+	else if (counted.some((entry) => entry.job.state === "pending") || required.some((name) => !hasRequired(name))) {
 		verdict = "pending";
 	} else verdict = "success";
 	return { sha, verdict, jobs, failed };

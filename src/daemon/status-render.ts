@@ -59,6 +59,17 @@ export function renderStatusText(report: StatusReport): string {
 		`입수 pending=${inbound.pending} dispatched=${inbound.dispatched} answered=${inbound.answered} failed=${inbound.failed_notified} discarded=${inbound.discarded} uncertain=${inbound.uncertain}`,
 		renderMonitorsLine(report.monitors, report.timezone),
 	];
+	if (report.log !== undefined) {
+		const { path, sizeBytes, writable, rotated } = report.log;
+		lines.push(`로그 ${path} ${sizeBytes}바이트 · 회전 ${rotated}개 · ${writable ? "쓰기 가능" : "쓰기 불가"}`);
+	}
+	if (report.detachedAdapters !== undefined) {
+		for (const adapter of report.detachedAdapters) {
+			lines.push(
+				`채널 끊김: ${adapter.platform} · ${formatLocal(Date.parse(adapter.at), report.timezone)} (${report.timezone})부터${adapter.code === undefined ? "" : ` · 종료 코드 ${adapter.code}`} · ${adapter.reason} (데몬 재시작 시 다시 연결)`,
+			);
+		}
+	}
 	if (report.frozen !== undefined) {
 		const { since, reason, by } = report.frozen;
 		lines.push(

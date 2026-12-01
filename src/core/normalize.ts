@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { injectionWarning, scanForInjection } from "../safety/injection";
 import { type ChatPlatform, chatOriginKey, parseChatOrigin, platformOfConversationId } from "./origin-key";
 import { fenced } from "./turn-prompt-guard";
-import { isHomeCommand, parseCommand, parsePurposeCommand, TAKES_ARG } from "./types";
+import { isHomeCommand, parseCommand } from "./types";
 
 export interface NormalizeInput {
 	userId: string | undefined;
@@ -68,7 +68,7 @@ export function originKeyForMessage(
 ): string {
 	if (channelType === undefined || channelType === "im") return originKeyForChannel(channel, channelType, platform);
 	const root = threadTs === undefined || threadTs === "" || threadTs === ts;
-	if (root && (parseCommand(text) !== undefined || parsePurposeCommand(text) !== undefined || isHomeCommand(text)))
+	if (root && (parseCommand(text) !== undefined || isHomeCommand(text)))
 		return originKeyForChannel(channel, channelType, platform);
 	return `${originKeyForChannel(channel, channelType, platform)}/t/${root ? ts : threadTs}`;
 }
@@ -178,12 +178,10 @@ export function normalizeInbound(input: NormalizeInput): NormalizeResult {
 	const body = input.text.trim();
 	const quotedBlock = wrapQuoted(input.quoted, fence, "전달·인용된 Discord 글");
 	if (body === "" && quotedBlock === "") return { accept: false, reason: "empty" };
-	// Commands are judged on the owner's words: a quote after `!new` would break it; one with an argument keeps the quote.
+	// Commands are judged on the owner's words: a quote after `!queue drop 1` or a bare `!model` would become part of the
+	// argument. Only `!followup` keeps the quote: it is the instruction's material.
 	const command = parseCommand(body);
-	const bodyOnly =
-		command === undefined
-			? parsePurposeCommand(body) !== undefined || isHomeCommand(body)
-			: !TAKES_ARG.has(command.kind);
+	const bodyOnly = command === undefined ? isHomeCommand(body) : command.kind !== "followup";
 	const text = bodyOnly ? body : [body, quotedBlock].filter((part) => part !== "").join("\n\n");
 	return {
 		accept: true,

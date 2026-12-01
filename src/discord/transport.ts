@@ -63,11 +63,7 @@ export interface DiscordInteraction {
 	channel_id?: string | undefined;
 	guild_id?: string | undefined;
 	data?:
-		| {
-				custom_id?: string | undefined;
-				component_type?: number | undefined;
-				values?: readonly string[] | undefined;
-		  }
+		| { custom_id?: string | undefined; component_type?: number | undefined; values?: readonly string[] | undefined }
 		| undefined;
 	/** Guild interactions carry the user under `member`, DM interactions under `user`. */
 	member?: { user: DiscordUser } | undefined;
@@ -85,7 +81,9 @@ export interface DiscordHandlers {
 	/** A non-retryable gateway close (4004, 4014 ...): the gateway has stopped and will not reconnect. */
 	fatal?(error: DiscordGatewayFatalError): void;
 	/** Guild roles from `GUILD_CREATE` and `GUILD_ROLE_CREATE`/`GUILD_ROLE_UPDATE`. */
-	roles?(roles: ReadonlyArray<DiscordRole>): void;
+	roles?(guildId: string | undefined, roles: ReadonlyArray<DiscordRole>): void;
+	/** A `GUILD_CREATE` snapshot: the guild's current channel/thread ids and role ids, for reconciling caches. */
+	guildSnapshot?(guildId: string | undefined, channelIds: ReadonlyArray<string>, roleIds: ReadonlyArray<string>): void;
 	/** A channel or thread from `CHANNEL_UPDATE`, `THREAD_UPDATE` and the `GUILD_CREATE` channel and thread lists. */
 	channel?(info: DiscordChannelInfo): void;
 	/** `CHANNEL_DELETE` and `THREAD_DELETE`: the channel id is gone. */
@@ -241,8 +239,8 @@ export interface DiscordTransport {
 	removeReaction(args: ReactionArgs): Promise<void>;
 	/** Thread from a message; Discord gives the thread the message's id. */
 	startThread(args: StartThreadArgs): Promise<{ id: string }>;
-	/** Archives a thread (`PATCH /channels/{threadId}` with `archived: true`); a new message in it reopens it. */
-	archiveThread(args: { threadId: string }): Promise<void>;
+	/** `PATCH /channels/{id}`: a new name, an archived state, or both (a new message reopens an archived thread). */
+	patchChannel(args: { channelId: string; name?: string; archived?: boolean }): Promise<void>;
 	pinMessage(args: MessageTarget): Promise<void>;
 	getChannel(channelId: string): Promise<DiscordChannelInfo>;
 	/** Oldest-first page of a channel's messages after the watermark (missed-message backfill). */
@@ -281,12 +279,15 @@ export class DiscordCallError extends Error {
 	readonly status: number | undefined;
 	/** Discord JSON error code (e.g. 50001 Missing Access, 160004 thread already exists). */
 	readonly code: number | undefined;
-	constructor(kind: "definitive" | "ambiguous", message: string, status?: number, code?: number) {
+	/** The transport failure underneath an `ambiguous` error (timeout, TLS, DNS, truncated body). */
+	readonly cause: unknown;
+	constructor(kind: "definitive" | "ambiguous", message: string, status?: number, code?: number, cause?: unknown) {
 		super(message);
 		this.name = "DiscordCallError";
 		this.kind = kind;
 		this.status = status;
 		this.code = code;
+		this.cause = cause;
 	}
 }
 

@@ -13,6 +13,7 @@ import {
 } from "./agy-quota";
 import type { AgyToolKeepalive, AgyToolKeepaliveOptions } from "./agy-tool-keepalive";
 import type { OmpEntry, OmpEvent, OmpFinal, OmpTurnUsage, OmpUsage } from "./driver";
+import { OmpDriverError } from "./driver";
 import { buildChildEnv } from "./env";
 
 export interface AgyOmpDriverOptions {
@@ -108,13 +109,13 @@ export interface QuotaSwitchHost {
 	readonly retireChild: () => void;
 	readonly endClient: (client: AgyAcpClient) => Promise<void>;
 	readonly launch: (executable: string, env: Record<string, string>) => Promise<void>;
-	readonly sendPrompt: (client: AgyAcpClient, turn: PendingTurn, text: string) => void;
+	readonly sendPrompt: (client: AgyAcpClient, turn: PendingTurn, text: string, entry?: string) => void;
 	readonly finish: (turn: PendingTurn, final: Omit<OmpFinal, "usage">) => void;
 	readonly withRespawnLock: (fn: () => Promise<void>) => Promise<void>;
 }
 
-/** Resolves effective model id and thinking level (`user` overrides `account`, which overrides `default`). */
-export function resolveAgyConfigTarget(params: {
+/** Model and thinking inputs of {@link resolveAgyConfigTarget}. */
+type AgyConfigTargetParams = {
 	overrideModel?: string;
 	userModel?: string;
 	accountModel?: string;
@@ -122,7 +123,10 @@ export function resolveAgyConfigTarget(params: {
 	userThinking?: string;
 	defaultThinking?: string;
 	modelValues: readonly string[];
-}): { modelId?: string; thinking?: string } {
+};
+
+/** Resolves effective model id and thinking level (`user` overrides `account`, which overrides `default`). */
+export function resolveAgyConfigTarget(params: AgyConfigTargetParams): { modelId?: string; thinking?: string } {
 	const { overrideModel, userModel, accountModel, defaultModel, userThinking, defaultThinking, modelValues } = params;
 	let level = userThinking ?? defaultThinking;
 	const configured = overrideModel ?? userModel ?? accountModel ?? defaultModel;
@@ -139,20 +143,16 @@ export function resolveAgyConfigTarget(params: {
 }
 
 /** Applies the resolved model and (when supported) thought_level onto the live session. */
-export async function applyAgyConfig(params: {
-	overrideModel?: string;
-	userModel?: string;
-	accountModel?: string;
-	defaultModel?: string;
-	userThinking?: string;
-	defaultThinking?: string;
-	modelValues: readonly string[];
-	option: (id: string) => { currentValue?: string } | undefined;
-	setOption: (configId: string, value: string) => Promise<void>;
-	log?: Logger;
-	originKey?: string;
-}): Promise<void> {
+export async function applyAgyConfig(
+	params: AgyConfigTargetParams & {
+		option: (id: string) => { currentValue?: string } | undefined;
+		setOption: (configId: string, value: string) => Promise<void>;
+		log?: Logger;
+		originKey?: string;
+	},
+): Promise<void> {
 	const target = resolveAgyConfigTarget(params);
+	const previousModel = params.option("model")?.currentValue;
 	if (target.modelId !== undefined) await params.setOption("model", target.modelId);
 	if (target.thinking === undefined) return;
 	if (params.option("thought_level") === undefined) {
@@ -163,10 +163,14 @@ export async function applyAgyConfig(params: {
 		});
 		return;
 	}
-	await params.setOption("thought_level", target.thinking);
+	await params.setOption("thought_level", target.thinking).catch(async (error: unknown) => {
+		if (previousModel !== undefined && previousModel !== target.modelId)
+			await params.setOption("model", previousModel).catch(() => {});
+		throw error;
+	});
 }
 
-/** Selects the account for a new ACP launch (`undefined` = pool off; throws when every account is blocked). */
+/** Selects the account for a new ACP launch (pool off = no account; throws when every account is blocked or the pool is configured but broken). */
 export function selectLaunchAccount(
 	options: AgyOmpDriverOptions,
 	now: number,
@@ -177,9 +181,7 @@ export function selectLaunchAccount(
 	if (picked === null) throw allAccountsExhaustedError(accounts, now, options.timezone);
 	if (picked === undefined) {
 		const err = accounts.status(now)?.error;
-		if (err !== undefined) {
-			options.log?.warn("agy.account.fallback_default", { origin: options.originKey, reason: err });
-		}
+		if (err !== undefined) throw new OmpDriverError("rpc_error", `agy account pool unavailable: ${err}`);
 		return {};
 	}
 	return { account: picked, appDataDir: accounts.prepareAccountDir(picked) };
@@ -255,6 +257,8 @@ export function applyAgyToolUpdate(params: {
 /** Accumulates one prompt reply's token usage into the turn summary. */
 export function addAgyUsage(target: OmpTurnUsage, usage: OmpUsage | undefined): void {
 	if (usage === undefined) return;
+	// No numeric field means no model call (e.g. `usage: {}`): counting it inflates call counts and blocks quota-switch retries.
+	if (!Object.values(usage).some((value) => typeof value === "number")) return;
 	target.calls += 1;
 	target.input += usage.input ?? 0;
 	target.cacheRead += usage.cacheRead ?? 0;
@@ -378,7 +382,7 @@ export async function handleAgyQuotaSwitch(
 			});
 			turn.switching = false;
 			const retryPrompt = prependRotationContext(turn.originalPrompt, host.options.rotationContext?.() ?? null);
-			host.sendPrompt(nextClient, turn, retryPrompt);
+			host.sendPrompt(nextClient, turn, retryPrompt, turn.originalPrompt);
 		} catch (error) {
 			host.dropSession(true);
 			turn.usage.rotated = true;

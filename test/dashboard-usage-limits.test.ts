@@ -122,6 +122,23 @@ describe("AC-1: omp parser", () => {
 		expect(typeof parseOmp({ reports: [] })).toBe("string");
 		expect(typeof parseOmp([])).toBe("string");
 	});
+
+	test("a limit without usedFraction still parses from used/limit, remaining, or percent shapes", () => {
+		const doc = (amount: Record<string, unknown>) => ({
+			reports: [{ provider: "anthropic", limits: [{ label: "x", window: { id: "5h", label: "5h" }, amount }] }],
+		});
+		const remaining = (amount: Record<string, unknown>): number => {
+			const rows = parseOmp(doc(amount));
+			if (typeof rows === "string") throw new Error(rows);
+			return rows[0]?.remainingPct ?? -1;
+		};
+		expect(remaining({ unit: "tokens", used: 950, limit: 1000 })).toBe(5);
+		expect(remaining({ unit: "tokens", remaining: 50, limit: 1000 })).toBe(5);
+		expect(remaining({ unit: "percent", remainingFraction: 0.05 })).toBe(5);
+		expect(remaining({ unit: "percent", used: 95 })).toBe(5);
+		expect(remaining({ unit: "percent", remaining: 5 })).toBe(5);
+		expect(typeof parseOmp(doc({ unit: "tokens" }))).toBe("string");
+	});
 });
 
 describe("AC-1: agy parser", () => {
@@ -206,7 +223,26 @@ describe("AC-1: source isolation and the 15-minute cache", () => {
 		expect(fake.calls).toHaveLength(6);
 	});
 
-	test("a snapshot without deps.usageLimits (the !brief path) never runs a limit command", async () => {
+	test("ten omp providers run at most 4 at once, in config order", async () => {
+		clearUsageLimitsCache();
+		const providers = Array.from({ length: 10 }, (_, i) => `prov${i}`);
+		let inFlight = 0;
+		let maxInFlight = 0;
+		const run: ProcessRunner = async () => {
+			inFlight += 1;
+			maxInFlight = Math.max(maxInFlight, inFlight);
+			await new Promise<void>((resolve) => setTimeout(resolve, 0));
+			inFlight -= 1;
+			return { code: 0, stdout: anthropic, timedOut: false };
+		};
+		const section = await readUsageLimits({ omp: providers.map((p) => ["omp", "usage", "-p", p]) }, run, () => NOW);
+		if (!section.ok) throw new Error(section.error);
+		expect(section.sources.map((s) => s.name)).toEqual(providers);
+		expect(maxInFlight).toBeLessThanOrEqual(4);
+		expect(maxInFlight).toBeGreaterThan(1);
+	});
+
+	test("a snapshot without deps.usageLimits never runs a limit command", async () => {
 		const fake = fakeRun(healthy);
 		const config: DashboardConfig = { dashboard: { port: 7331, usageLimits: CONFIG } };
 		const base = (extra: Partial<SnapshotDeps>): SnapshotDeps => ({
@@ -237,6 +273,62 @@ describe("AC-1: source isolation and the 15-minute cache", () => {
 			assembleSnapshotDeps({ homeDir: home, config: undefined, ...(usageLimits === undefined ? {} : { usageLimits }) });
 		expect(assembled().usageLimits).toBeUndefined();
 		expect(assembled(true).usageLimits).toBe(true);
+	});
+
+	test("empty reports with disabledCredentials or accountsWithoutUsage yields auth reason instead of shape error", async () => {
+		const cases: Array<{ payload: unknown; expected: string; reject?: RegExp }> = [
+			{
+				payload: {
+					reports: [],
+					disabledCredentials: [
+						{
+							provider: "anthropic",
+							email: "user@example.test",
+							accountId: "acc-1234",
+							orgId: "org-99",
+							orgName: "SecretOrg",
+							cause: 'OAuthError: 400 {"error": "invalid_grant", "error_description": "Refresh token expired"}',
+						},
+					],
+				},
+				expected: "인증 만료 (재로그인 필요)",
+				reject: /example\.test|acc-1234|org-99|SecretOrg/,
+			},
+			{
+				payload: { reports: [], disabledCredentials: [{ cause: "revoked xoxb-TEST-0" }] },
+				expected: "인증 비활성: revoked [REDACTED]",
+				reject: /xoxb-TEST-0/,
+			},
+			{
+				payload: { reports: [], disabledCredentials: [{ provider: "anthropic" }] },
+				expected: "인증 비활성 (재로그인 필요)",
+			},
+			{
+				payload: { reports: [], accountsWithoutUsage: [{ provider: "anthropic" }] },
+				expected: "한도 정보 없음",
+			},
+			{
+				payload: { reports: [], accountsWithoutUsage: [{ provider: "anthropic", usageAuthRejected: 401 }] },
+				expected: "인증 거절 (401 · 재로그인 필요)",
+			},
+			{
+				payload: { reports: [], accountsWithoutUsage: [{ provider: "anthropic", usageAuthRejected: 403 }] },
+				expected: "인증 거절 (403 · 재로그인 필요)",
+			},
+			{
+				payload: { reports: [] },
+				expected: "모양이 다름: reports",
+			},
+		];
+		for (const c of cases) {
+			clearUsageLimitsCache();
+			const fake = fakeRun({ ...healthy, anthropic: { stdout: JSON.stringify(c.payload) } });
+			const section = await readUsageLimits(CONFIG, fake.run, () => NOW);
+			if (!section.ok) throw new Error(section.error);
+			const src = section.sources[0];
+			expect(src).toEqual({ name: "Claude", ok: false, error: c.expected });
+			if (c.reject !== undefined && !src?.ok) expect(src?.error).not.toMatch(c.reject);
+		}
 	});
 });
 

@@ -17,6 +17,8 @@ import { dailyBackupNames, seedDb } from "./helpers/backup-fixtures";
 
 const sha256OfFile = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex");
 
+const REPO_ROOT = join(import.meta.dir, "..");
+
 let home: string;
 
 beforeEach(() => {
@@ -58,6 +60,44 @@ describe("runBackup", () => {
 		const now = new Date(2026, 9, 23, 4, 30, 0);
 		runBackup({ homeDir: home, now });
 		expect(() => runBackup({ homeDir: home, now })).toThrow(/target_exists/);
+		const leftovers = readdirSync(join(home, "backups")).filter((name) => name.includes(".tmp-"));
+		expect(leftovers).toEqual([]);
+	});
+
+	test("a failed VACUUM INTO leaves no -journal behind (F7)", () => {
+		seedDb(home);
+		// Grow the ledger past the file-size limit below, so VACUUM INTO fails mid-write. One transaction:
+		// 20000 autocommit inserts would fsync each row on this VM's slow disk.
+		const db = new Database(join(home, "jabbu.db"));
+		db.run("CREATE TABLE bulk (id INTEGER PRIMARY KEY, v TEXT)");
+		const ins = db.query("INSERT INTO bulk VALUES (?, ?)");
+		db.run("BEGIN");
+		for (let i = 0; i < 20000; i++) ins.run(i, "x".repeat(200));
+		db.run("COMMIT");
+		db.close();
+		const backupSrc = JSON.stringify(join(import.meta.dir, "..", "src", "ops", "backup.ts"));
+		const script = join(home, "run-backup.ts");
+		writeFileSync(
+			script,
+			`import { runBackup } from ${backupSrc};\n` +
+				`try {\n` +
+				`	const result = runBackup({ homeDir: process.argv[2] as string, now: new Date(process.argv[3] as string) });\n` +
+				`	console.log("ok " + result.file);\n` +
+				`} catch (error) {\n` +
+				`	console.log("err " + (error instanceof Error ? error.message : String(error)));\n` +
+				`	process.exit(1);\n` +
+				`}\n`,
+		);
+		const run = Bun.spawnSync([
+			"prlimit",
+			"--fsize=1048576",
+			"bun",
+			script,
+			home,
+			new Date(2026, 9, 23, 4, 30, 0).toISOString(),
+		]);
+		expect(run.stdout.toString()).toContain("vacuum_failed");
+		expect(run.exitCode).not.toBe(0);
 		const leftovers = readdirSync(join(home, "backups")).filter((name) => name.includes(".tmp-"));
 		expect(leftovers).toEqual([]);
 	});
@@ -171,6 +211,55 @@ describe("backup bundle (sessions + config.json)", () => {
 		const tarBin = warningTar("tar: sessions/discord-dm-200000000000000001/e1/s.jsonl: Cannot open: Permission denied");
 		expect(() => runBackup({ homeDir: home, now: new Date(2026, 9, 23, 4, 30, 0), tarBin })).toThrow(/bundle_failed/);
 		expect(readStamp(join(home, "backups"))).toBeUndefined();
+	});
+
+	/**
+	 * A `tar` that never finishes: sleeps past the injected timeout on the create call, or — for the list call —
+	 * does the real create and then sleeps. The timeout is injected (200 ms), so the test fails fast instead of
+	 * hanging on the 30 s sleep; without the timeout the backup would hang until the test runner kills it.
+	 */
+	function sleepingTar(sleepOn: "-czf" | "-tzf"): string {
+		const realTar = Bun.which("tar");
+		if (realTar === null) throw new Error("tar not on PATH");
+		const bin = join(home, "fake-bin");
+		mkdirSync(bin, { recursive: true });
+		const script = join(bin, "tar");
+		writeFileSync(script, `#!/bin/sh\nif [ "$1" = "${sleepOn}" ]; then sleep 30; fi\n"${realTar}" "$@"\n`, {
+			mode: 0o755,
+		});
+		return script;
+	}
+
+	test("a tar wedged on create fails as bundle_failed instead of hanging the backup (r31 F2)", () => {
+		seedDb(home);
+		seedSources();
+		expect(() =>
+			runBackup({
+				homeDir: home,
+				now: new Date(2026, 9, 23, 4, 30, 0),
+				tarBin: sleepingTar("-czf"),
+				tarCreateTimeoutMs: 200,
+				tarListTimeoutMs: 200,
+			}),
+		).toThrow(/bundle_failed: tar -czf timed out after 200ms/);
+		expect(readStamp(join(home, "backups"))).toBeUndefined();
+		expect(readdirSync(join(home, "backups")).filter((name) => name.includes(".tmp-"))).toEqual([]);
+	});
+
+	test("a tar wedged on the verification listing fails as bundle_failed (r31 F2)", () => {
+		seedDb(home);
+		seedSources();
+		expect(() =>
+			runBackup({
+				homeDir: home,
+				now: new Date(2026, 9, 23, 4, 30, 0),
+				tarBin: sleepingTar("-tzf"),
+				tarCreateTimeoutMs: 200,
+				tarListTimeoutMs: 200,
+			}),
+		).toThrow(/bundle_failed: tar -tzf timed out after 200ms/);
+		expect(readStamp(join(home, "backups"))).toBeUndefined();
+		expect(readdirSync(join(home, "backups")).filter((name) => name.includes(".tmp-"))).toEqual([]);
 	});
 
 	test("a verified tar.gz lands next to the db and the stamp records its name and sha256", () => {
@@ -401,23 +490,23 @@ describe("backup bundle (sessions + config.json)", () => {
 		expect(readdirSync(backupsDir).some((name) => BUNDLE_FILE_PATTERN.test(name))).toBe(false);
 	});
 
-	test("a bundle rename failure after the db rename leaves no newest-mtime file behind", async () => {
+	test("a bundle placement failure after the db placement leaves no newest-mtime file behind", async () => {
 		seedDb(home);
 		seedSources();
-		// The db rename (call 1) lands, the bundle rename (call 2) fails: the catch must remove both targets or a
-		// newest-mtime db survives that a freshness check could mistake for a good backup.
+		// The db link (call 1) lands, the bundle link (call 2) fails: the catch must remove this run's own placed
+		// db or a newest-mtime file survives that a freshness check could mistake for a good backup.
 		const original = { ...nodeFs };
-		let renames = 0;
+		let links = 0;
 		await mock.module("node:fs", () => ({
 			...original,
-			renameSync: (from: string, to: string) => {
-				renames += 1;
-				if (renames === 2) throw new Error(`rename #2 failed (injected): ${from} -> ${to}`);
-				return original.renameSync(from, to);
+			linkSync: (existingPath: string, newPath: string) => {
+				links += 1;
+				if (links === 2) throw new Error(`link #2 failed (injected): ${existingPath} -> ${newPath}`);
+				return original.linkSync(existingPath, newPath);
 			},
 		}));
 		try {
-			expect(() => runBackup({ homeDir: home, now: new Date(2026, 9, 23, 4, 30, 0) })).toThrow(/rename #2 failed/);
+			expect(() => runBackup({ homeDir: home, now: new Date(2026, 9, 23, 4, 30, 0) })).toThrow(/link #2 failed/);
 		} finally {
 			await mock.module("node:fs", () => original);
 		}
@@ -539,4 +628,142 @@ describe("backup bundle (sessions + config.json)", () => {
 		nodeFs.linkSync(join(home, "workspace", "a.md"), join(home, "workspace", "b.md"));
 		expect(runBackup({ homeDir: home, now: new Date(2026, 9, 26, 4, 32, 0) }).bundle).toBeDefined();
 	});
+
+	test("a hard link to a token under a symlinked secrets/ subdirectory fails the backup (r31 F3)", () => {
+		seedDb(home);
+		seedSources();
+		const outside = join(home, "outside-tokens");
+		mkdirSync(outside);
+		writeFileSync(join(outside, "token3"), "TEST-discord-0\n", { mode: 0o600 });
+		nodeFs.symlinkSync(outside, join(home, "secrets", "ext"));
+		mkdirSync(join(home, "workspace"), { recursive: true });
+		nodeFs.linkSync(join(outside, "token3"), join(home, "workspace", "hardlink3"));
+		expect(() => runBackup({ homeDir: home, now: new Date(2026, 9, 26, 4, 30, 0) })).toThrow(
+			/bundle_failed: workspace\/hardlink3 is a hard link to a secrets\/ file/,
+		);
+		expect(readStamp(join(home, "backups"))).toBeUndefined();
+		expect(readdirSync(join(home, "backups")).some((n) => BUNDLE_FILE_PATTERN.test(n))).toBe(false);
+	});
+
+	test("a cyclic symlink inside secrets/ still backs up (r31 F3)", () => {
+		seedDb(home);
+		seedSources();
+		nodeFs.symlinkSync(join(home, "secrets"), join(home, "secrets", "loop"));
+		const result = runBackup({ homeDir: home, now: new Date(2026, 9, 26, 4, 30, 0) });
+		expect(result.bundle).toBeDefined();
+		expect(readStamp(join(home, "backups"))?.bundle).toBeDefined();
+	});
+});
+
+describe("concurrent same-second runBackup runs (r20 F2)", () => {
+	/** A ledger big enough that `VACUUM INTO` takes ~1.3s: both children are past the pre-check before either places its target. */
+	function seedLargeDb(): void {
+		seedDb(home);
+		const db = new Database(join(home, "jabbu.db"), { create: true, strict: true });
+		db.run("CREATE TABLE pad (id INTEGER PRIMARY KEY, data BLOB NOT NULL)");
+		const insert = db.prepare("INSERT INTO pad (data) VALUES (zeroblob(65536))");
+		db.transaction(() => {
+			for (let i = 0; i < 2048; i++) insert.run();
+		})();
+		db.close();
+	}
+
+	function seedBundleSources(): void {
+		mkdirSync(join(home, "sessions", "discord-dm-200000000000000001", "e1"), { recursive: true });
+		writeFileSync(
+			join(home, "sessions", "discord-dm-200000000000000001", "e1", "s.jsonl"),
+			'{"message":{"role":"user","content":"안녕"}}\n',
+		);
+		writeFileSync(join(home, "config.json"), '{"schemaVersion":1}\n', { mode: 0o600 });
+	}
+
+	/** A child that runs one `runBackup` and prints its result as JSON, or its error on stderr with exit 1. */
+	function writeChildScript(): string {
+		const script = join(home, "child-backup.ts");
+		writeFileSync(
+			script,
+			[
+				`import { runBackup } from ${JSON.stringify(join(REPO_ROOT, "src/ops/backup.ts"))};`,
+				"const [homeDir, nowMs, skipBundle] = process.argv.slice(2);",
+				"try {",
+				'	const result = runBackup({ homeDir, now: new Date(Number(nowMs)), skipBundle: skipBundle === "1" });',
+				"	console.log(JSON.stringify({ file: result.file, sha256: result.sha256, bundle: result.bundle ?? null }));",
+				"} catch (error) {",
+				"	console.error(error instanceof Error ? error.message : String(error));",
+				"	process.exit(1);",
+				"}",
+				"",
+			].join("\n"),
+		);
+		return script;
+	}
+
+	interface ChildOutcome {
+		code: number;
+		stdout: string;
+		stderr: string;
+	}
+
+	async function runChild(script: string, now: Date, skipBundle: boolean): Promise<ChildOutcome> {
+		const proc = Bun.spawn(["bun", script, home, String(now.getTime()), skipBundle ? "1" : "0"], {
+			stdin: "ignore",
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		const [stdout, stderr, code] = await Promise.all([
+			new Response(proc.stdout).text(),
+			new Response(proc.stderr).text(),
+			proc.exited,
+		]);
+		return { code, stdout, stderr };
+	}
+
+	/** Two children with the same stamp, the second started while the first is mid-VACUUM; returns [winner, loser]. */
+	async function runConcurrent(script: string, now: Date, skipBundle: boolean): Promise<[ChildOutcome, ChildOutcome]> {
+		const first = runChild(script, now, skipBundle);
+		// Stagger the starts so the first child is mid-VACUUM when the second passes its pre-check; the second's
+		// VACUUM then ends after the first placed its target.
+		await Bun.sleep(300); // sleep-ok: stagger for the race window, not waiting on an event
+		const second = runChild(script, now, skipBundle);
+		const [a, b] = await Promise.all([first, second]);
+		return a.code === 0 ? [a, b] : [b, a];
+	}
+
+	test("the loser fails target_exists at placement and the winner's db survives", async () => {
+		seedLargeDb();
+		const script = writeChildScript();
+		const now = new Date(2026, 9, 23, 4, 30, 0);
+		const [winner, loser] = await runConcurrent(script, now, true);
+
+		expect(winner.code).toBe(0);
+		expect(loser.code).toBe(1);
+		expect(loser.stderr).toMatch(/target_exists/);
+		const result = JSON.parse(winner.stdout) as { file: string; sha256: string; bundle: string | null };
+		expect(result.bundle).toBeNull();
+		expect(existsSync(result.file)).toBe(true);
+		expect(sha256OfFile(result.file)).toBe(result.sha256);
+		expect(readdirSync(join(home, "backups")).filter((name) => name.includes(".tmp-"))).toEqual([]);
+	}, 120000);
+
+	test("with a bundle the loser never deletes the winner's verified backup", async () => {
+		seedLargeDb();
+		seedBundleSources();
+		const script = writeChildScript();
+		const now = new Date(2026, 9, 23, 4, 30, 0);
+		const [winner, loser] = await runConcurrent(script, now, false);
+
+		expect(winner.code).toBe(0);
+		expect(loser.code).toBe(1);
+		expect(loser.stderr).toMatch(/target_exists/);
+		const result = JSON.parse(winner.stdout) as { file: string; sha256: string; bundle: string | null };
+		expect(result.bundle).not.toBeNull();
+		expect(existsSync(result.file)).toBe(true);
+		expect(sha256OfFile(result.file)).toBe(result.sha256);
+		expect(existsSync(result.bundle as string)).toBe(true);
+		const stamp = readStamp(join(home, "backups"));
+		expect(stamp?.file).toBe(result.file.split("/").pop());
+		expect(stamp?.sha256).toBe(result.sha256);
+		expect(stamp?.bundle).toBe((result.bundle as string).split("/").pop());
+		expect(readdirSync(join(home, "backups")).filter((name) => name.includes(".tmp-"))).toEqual([]);
+	}, 120000);
 });

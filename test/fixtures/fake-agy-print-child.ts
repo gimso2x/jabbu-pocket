@@ -15,6 +15,9 @@ import { createInterface } from "node:readline";
  * - "@quota": `result` status ERROR with agy's 429 executor error text; "@notice": a text delta carrying agy's quota
  *   retry notice, then the turn hangs. Both keep the child running (the driver must end it).
  * - "@hold": a text delta `working`, then the turn waits for SIGUSR1 (answers `HELD`).
+ * - "@empty-usage": the DONE `agent_response` step carries `usage: {}` (no numeric token field); it must count
+ *   no model call and leave `contextTokens` unset. "@output-only-usage": the step carries only `output_tokens`;
+ *   it counts one call, but `contextTokens` stays unset (no input/cacheRead reported).
  * - "@close-stdin": after answering, the child closes its stdin but stays alive (keep-alive timer), so the driver's
  *   next stdin write hits EPIPE: the stdin-closed path of `#send`.
  * - "@hold-stdout": a detached bun sleeper holding stdout, then the turn never answers: the driver's exit must
@@ -86,6 +89,16 @@ function turn(content: string): void {
 		result("SUCCESS", "");
 		return;
 	}
+	if (content.includes("@empty-usage")) {
+		stepUpdate({ state: "DONE", step_type: "agent_response", text_delta: "ok", usage: {} });
+		result("SUCCESS", "ok");
+		return;
+	}
+	if (content.includes("@output-only-usage")) {
+		stepUpdate({ state: "DONE", step_type: "agent_response", text_delta: "done", usage: { output_tokens: 5 } });
+		result("SUCCESS", "done");
+		return;
+	}
 	if (content.includes("@end-quota")) {
 		answer(
 			"작업 중\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 15m59s.\n",
@@ -117,7 +130,7 @@ function turn(content: string): void {
 		// Detached (its own session, out of the driver's process group) and holding stdout: the sleeper is a
 		// bun `-e` so no new binary is needed (cf. @deaf in the ACP fake). The delta goes after the spawn, so
 		// a test waiting for it knows the sleeper already exists.
-		// sleep-ok: the sleeper's 30s bound is a safety cap, not a wait; the test kills it in cleanup.
+		// sleep-ok: the sleeper's 30s bound is a safety cap, not a wait; the driver's tree kill ends it, the test's cleanup is a guard.
 		const grand = spawn(process.execPath, ["-e", "await Bun.sleep(30_000);"], {
 			detached: true,
 			stdio: ["ignore", "inherit", "ignore"],
@@ -156,6 +169,9 @@ process.on("SIGTERM", () => {
 });
 
 const lines = createInterface({ input: process.stdin });
+// Closing fd 0 under the interface ("@close-stdin") raises EBADF on its epoll watcher: swallow it, or
+// the child dies instead of staying alive with stdin closed as the marker promises.
+lines.on("error", () => {});
 lines.on("line", (line) => {
 	log({ kind: "in", pid: process.pid, line });
 	const message = JSON.parse(line) as { event?: string; message?: { content?: string } };
@@ -167,7 +183,7 @@ lines.on("line", (line) => {
 		// Close fd 0 at the OS level: Bun's stdin.destroy() only stops the stream, the pipe stays open.
 		closeSync(0);
 		// Liveness handle, not a sleep: the child must stay up with stdin closed so the next write hits EPIPE.
-		setInterval(() => {}, 1000);
+		setInterval(() => {}, 1000); // sleep-ok: process keep-alive handle, not a wait
 		turn(content);
 	}
 });

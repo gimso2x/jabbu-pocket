@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { toneColorInt } from "../src/channel/card";
 import { DENIED_TEXT } from "../src/channel/text";
 import { ConfigError, loadConfig } from "../src/config";
 import { Daemon } from "../src/daemon/daemon";
+import type { DaemonContext } from "../src/daemon/daemon-context";
 import { OPS_PANEL_CURSOR } from "../src/daemon/daemon-ops-panel";
+import { OpsUsageCache } from "../src/daemon/daemon-ops-panel-usage";
 import { LIVE_FIELDS, planReload } from "../src/daemon/reload";
 import { clearUsageLimitsCache } from "../src/dashboard/usage-limits";
+import { snowflakeAt } from "../src/discord/backfill";
 import { DiscordChannel } from "../src/discord/channel";
 import { DiscordRest } from "../src/discord/rest";
 import { DiscordCallError, type DiscordInteraction } from "../src/discord/transport";
@@ -25,6 +28,7 @@ import {
 	parseOpsPanelActionId,
 	renderOpsPanel,
 } from "../src/ops/ops-panel";
+import type { OpsUsageInput } from "../src/ops/ops-panel-fields";
 import { quotaGatePath, writeQuotaLift } from "../src/ops/quota-gate";
 import { redact } from "../src/redact";
 import {
@@ -107,8 +111,9 @@ function makeHostLoad(initial: { load15?: number; cpus?: number; memAvailPct?: n
 
 function clickButton(customId: string, messageId: string, userId = OWNER): DiscordInteraction {
 	seq += 1n;
+	// Interaction ids are snowflakes minted at the test clock, so the follow-up token reads as fresh.
 	return {
-		id: String(810_000_000_000_000_000n + seq),
+		id: String(BigInt(snowflakeAt(now)) + seq),
 		application_id: APP,
 		type: 3,
 		token: `tok-${seq}`,
@@ -912,5 +917,127 @@ describe("Daemon #ops panel monitors, usage collection and pin retry", () => {
 		now = BASE_NOW + 130 * MIN;
 		await refresh(transport);
 		expect(transport.count("pinMessage")).toBe(2);
+	});
+});
+
+describe("OpsUsageCache limits-branch multi-account agy", () => {
+	const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+	const agyOut = (fivePct: number, weekPct: number): string =>
+		[
+			`Gemini Models\tWeekly Limit Remaining\t${weekPct}%\t2026-11-20T23:00:32Z`,
+			`Gemini Models\tFive Hour Limit Remaining\t${fivePct}%\t2026-11-16T04:00:00Z`,
+			"Claude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z",
+			"Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z",
+		].join("\n");
+
+	test("an exhausted primary account does not make the provider look dead while a secondary has headroom", async () => {
+		const accountsDir = join(home.dir, "agy-accounts");
+		mkdirSync(accountsDir, { recursive: true, mode: 0o700 });
+		writeFileSync(join(accountsDir, "order"), "acct1\nacct2\n");
+		writeFileSync(join(accountsDir, "current"), "acct1\n");
+		for (const [name, email] of [
+			["acct1", "one@example.test"],
+			["acct2", "two@example.test"],
+		] as const) {
+			const tokPath = join(accountsDir, `${name}.token`);
+			writeFileSync(tokPath, JSON.stringify({ id_token_email: email, refresh_token: `TEST-tok-${name}` }));
+			chmodSync(tokPath, 0o600);
+		}
+		const run: ProcessRunner = async (_cmd, opts) => {
+			const tok = JSON.parse(
+				readFileSync(join(opts.env?.HOME ?? "", ".gemini", "antigravity-cli", "antigravity-oauth-token"), "utf8"),
+			) as { id_token_email: string };
+			if (tok.id_token_email.startsWith("one")) return { code: 0, stdout: agyOut(0, 0), timedOut: false };
+			return { code: 0, stdout: agyOut(80, 90), timedOut: false };
+		};
+		const ctx = {
+			options: {
+				config: {
+					agent: "omp",
+					ompExecutable: "omp",
+					homeDir: home.dir,
+					timezone: "Asia/Seoul",
+					dashboard: { usageLimits: { agy: ["agy", "-p", "/usage"], agyAccountsDir: accountsDir } },
+				},
+				usageLimitsRun: run,
+			},
+		} as unknown as DaemonContext;
+		const cache = new OpsUsageCache(ctx);
+		expect(cache.read(BASE_NOW)).toBeUndefined();
+		for (let i = 0; i < 5; i++) await settle();
+		expect(cache.read(BASE_NOW)).toEqual({
+			state: "ok",
+			rows: [
+				{
+					provider: "Antigravity",
+					label: "Five Hour Limit Remaining",
+					usedPct: 20,
+					resetsAt: Date.parse("2026-11-16T04:00:00Z"),
+				},
+			],
+		});
+	});
+});
+
+describe("OpsUsageCache ompUsage percent shapes", () => {
+	const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+	async function panelUsage(reports: unknown[]): Promise<OpsUsageInput | undefined> {
+		const run: ProcessRunner = async () => ({
+			code: 0,
+			signal: null,
+			timedOut: false,
+			stdout: JSON.stringify({ reports }),
+			stderr: "",
+		});
+		const ctx = {
+			options: {
+				config: { agent: "omp", ompExecutable: "omp", homeDir: home.dir, timezone: "Asia/Seoul" },
+				usageLimitsRun: run,
+			},
+		} as unknown as DaemonContext;
+		const cache = new OpsUsageCache(ctx);
+		expect(cache.read(BASE_NOW)).toBeUndefined();
+		for (let i = 0; i < 5; i++) await settle();
+		return cache.read(BASE_NOW);
+	}
+
+	test("remaining-only, percent-unit, and exhausted limits reach the panel", async () => {
+		const usage = await panelUsage([
+			{
+				provider: "anthropic",
+				limits: [
+					{
+						label: "5h",
+						amount: { unit: "tokens", remaining: 50, limit: 1000 },
+						window: { id: "5h", label: "5h" },
+					},
+				],
+			},
+			{
+				provider: "zai",
+				limits: [{ label: "5h", amount: { unit: "percent", used: 95 }, window: { id: "5h", label: "5h" } }],
+			},
+			{
+				provider: "openai-codex",
+				limits: [
+					{
+						label: "5h",
+						status: "exhausted",
+						amount: { unit: "percent", usedFraction: 0.5 },
+						window: { id: "5h", label: "5h" },
+					},
+				],
+			},
+		]);
+		expect(usage).toEqual({
+			state: "ok",
+			rows: [
+				{ provider: "anthropic", label: "5h", usedPct: 95 },
+				{ provider: "openai-codex", label: "5h", usedPct: 100 },
+				{ provider: "zai", label: "5h", usedPct: 95 },
+			],
+		});
 	});
 });

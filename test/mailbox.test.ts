@@ -40,6 +40,7 @@ import {
 	RESTART_DRAINING_TEXT,
 	RESTART_REFUSED_TEXT,
 } from "../src/core/types";
+import { isSideOpRef } from "../src/daemon/restart";
 import { laneOriginKey } from "../src/lanes/status";
 import { createLogger } from "../src/log";
 import { monitorOrigin } from "../src/monitors/ledger";
@@ -729,6 +730,53 @@ describe("mailbox: turn HEADs", () => {
 		expect(git.calls).toEqual([]);
 		expect(heard).toBe(0);
 	});
+
+	test("a turn killed by a driver exit still reaches onCommitted with the commits it made", async () => {
+		const heads: Record<string, string> = { "/r/a": "aaa1" };
+		const git = scriptedGit(heads);
+		const committed: Array<{ opRef: string; threadRef: string; rows: readonly unknown[] }> = [];
+		turnHeads = {
+			headRepos: () => ["/r/a"],
+			run: git.run,
+			onCommitted: async (turn) => {
+				committed.push({ opRef: turn.opRef, threadRef: turn.threadRef, rows: turn.rows });
+			},
+		};
+		driverOptions = { holdTurns: true };
+		await router.close();
+		router = buildRouter();
+		const mailbox = router.mailbox(ORIGIN);
+		await router.route(msg("커밋해줘"));
+		heads["/r/a"] = "aaa2";
+		(drivers[0] as SteerFailingDriver).crash(137);
+		await mailbox.sweepIdle();
+		expect(committed).toHaveLength(1);
+		expect(committed[0]?.rows).toEqual([{ repo: "/r/a", headBefore: "aaa1", headAfter: "aaa2", endedAt: clock.now() }]);
+	});
+
+	test("a turn aborted by /new still reaches onCommitted with the commits it made", async () => {
+		const heads: Record<string, string> = { "/r/a": "aaa1" };
+		const git = scriptedGit(heads);
+		const committed: Array<{ opRef: string; threadRef: string; rows: readonly unknown[] }> = [];
+		turnHeads = {
+			headRepos: () => ["/r/a"],
+			run: git.run,
+			onCommitted: async (turn) => {
+				committed.push({ opRef: turn.opRef, threadRef: turn.threadRef, rows: turn.rows });
+			},
+		};
+		driverOptions = { holdTurns: true };
+		failLeafIds = 1;
+		await router.close();
+		router = buildRouter();
+		const mailbox = router.mailbox(ORIGIN);
+		await router.route(msg("커밋해줘"));
+		heads["/r/a"] = "aaa2";
+		await router.route(msg("/new-jabbu"));
+		await mailbox.sweepIdle();
+		expect(committed).toHaveLength(1);
+		expect(committed[0]?.rows).toEqual([{ repo: "/r/a", headBefore: "aaa1", headAfter: "aaa2", endedAt: clock.now() }]);
+	});
 });
 
 describe("mailbox: /new, /status, failures", () => {
@@ -813,6 +861,96 @@ describe("mailbox: /new, /status, failures", () => {
 		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toHaveLength(1);
 		expect(drivers).toHaveLength(1);
 		expect(mailbox.state.driverRunning).toBe(false);
+	});
+
+	test("a turn that dies after running tools says what it had already done", async () => {
+		driverOptions = {
+			holdTurns: true,
+			events: [
+				{ type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: { command: "bun test" } },
+				{ type: "tool_execution_end", toolCallId: "t1", toolName: "bash", isError: false },
+			],
+		};
+		const mailbox = router.mailbox(ORIGIN);
+		const row = msg("긴 작업");
+		await router.route(row);
+		const driver = drivers[0] as SteerFailingDriver;
+		// The fake reports the tool after the prompt round trip: fail on that event, so the turn had already run it.
+		driver.onEvent((event) => {
+			if (event.type === "tool_execution_start") driver.failTurn("EPROTO: The TLS handshake failed");
+		});
+		await untilFinal(mailbox, driver, () => {});
+		const body = store
+			.listDeliveries({ originKey: ORIGIN })
+			.map((d) => d.body)
+			.join("\n");
+		expect(body).toStartWith("[turn failed] EPROTO: The TLS handshake failed");
+		expect(body).toContain("지금까지 도구 1회");
+		expect(body).toContain("bash");
+	});
+
+	test("a recordAnswer failure at turn end still drains the queued followup", async () => {
+		driverOptions = { holdTurns: true };
+		const mailbox = router.mailbox(ORIGIN);
+		const first = msg("first");
+		const second = msg("!followup second");
+		await router.route(first);
+		await router.route(second);
+		const driver = drivers[0] as SteerFailingDriver;
+		expect(store.getInbound(second.platformMessageId)?.state).toBe("pending");
+		const realRecordAnswer = store.recordAnswer.bind(store);
+		let threw = false;
+		store.recordAnswer = ((...args: Parameters<Store["recordAnswer"]>) => {
+			if (!threw) {
+				threw = true;
+				throw new Error("ledger write failed");
+			}
+			return realRecordAnswer(...args);
+		}) as Store["recordAnswer"];
+		try {
+			await untilFinal(mailbox, driver, () => driver.release());
+		} finally {
+			store.recordAnswer = realRecordAnswer;
+		}
+		expect(threw).toBe(true);
+		expect(logLines.some((line) => line.includes("event=final_failed"))).toBe(true);
+		// The answer is lost (the write failed), but the drain still ran: the followup went out as a new turn.
+		expect(store.getInbound(first.platformMessageId)?.state).toBe("dispatched");
+		expect(store.getInbound(second.platformMessageId)?.state).toBe("dispatched");
+		expect(driver.calls.filter((call) => call.startsWith("prompt:"))).toEqual(["prompt:first", "prompt:second"]);
+	});
+
+	test("a recordTurnFailure failure on child exit still drains the queued followup", async () => {
+		driverOptions = { holdTurns: true };
+		const mailbox = router.mailbox(ORIGIN);
+		const first = msg("first");
+		const second = msg("!followup second");
+		await router.route(first);
+		await router.route(second);
+		const driver = drivers[0] as SteerFailingDriver;
+		expect(store.getInbound(second.platformMessageId)?.state).toBe("pending");
+		const realRecordTurnFailure = store.recordTurnFailure.bind(store);
+		let threw = false;
+		store.recordTurnFailure = ((...args: Parameters<Store["recordTurnFailure"]>) => {
+			if (!threw) {
+				threw = true;
+				throw new Error("ledger write failed");
+			}
+			return realRecordTurnFailure(...args);
+		}) as Store["recordTurnFailure"];
+		try {
+			driver.crash(137);
+			await mailbox.sweepIdle();
+		} finally {
+			store.recordTurnFailure = realRecordTurnFailure;
+		}
+		expect(threw).toBe(true);
+		expect(logLines.some((line) => line.includes("event=exit_failed"))).toBe(true);
+		// The failure notice is lost (the write failed), but the drain still ran on a fresh driver.
+		expect(store.getInbound(first.platformMessageId)?.state).toBe("dispatched");
+		expect(store.getInbound(second.platformMessageId)?.state).toBe("dispatched");
+		expect(drivers).toHaveLength(2);
+		expect(drivers[1]?.calls).toContain("prompt:second");
 	});
 
 	test("a driver that cannot start yields a [turn failed] notice and the actor survives", async () => {
@@ -1633,6 +1771,27 @@ describe("mailbox: every stop-ended answer of a turn is delivered", () => {
 		expect(answered).toEqual([[SHORT]]);
 	});
 
+	test("r26 F4: a monitor origin whose last text is blank answers (응답 없음), not whitespace", async () => {
+		driverOptions = { script: () => [{ role: "assistant", text: " \n ", stopReason: "stop" }] };
+		const answered: string[][] = [];
+		const recordAnswer = store.recordAnswer.bind(store);
+		store.recordAnswer = (input) => {
+			answered.push([...input.parts]);
+			return recordAnswer(input);
+		};
+		const id = store.monitors.addMonitor({
+			name: "brief",
+			trigger: { kind: "cron", schedule: "0 9 * * *", timezone: "UTC" },
+			instruction: "x",
+			overlap: "queue",
+			enabled: true,
+		}).id;
+		const origin = monitorOrigin(id);
+		await router.route(msg("go", { originKey: origin }));
+		await router.mailbox(origin).sweepIdle();
+		expect(answered).toEqual([[NO_ANSWER]]);
+	});
+
 	test("an unreadable turn-start cursor (unknown_since) falls back to the last text and warns", async () => {
 		driverOptions = { script: () => reminderTurn, holdTurns: true };
 		const mailbox = router.mailbox(ORIGIN);
@@ -2038,6 +2197,51 @@ describe("mailbox: steered messages from another thread get a pointer notice", (
 		const driver = drivers[0] as SteerFailingDriver;
 		await untilFinal(mailbox, driver, () => driver.release());
 		expect(notices()).toEqual([]);
+	});
+
+	test("steered messages of a Discord channel-body origin (inlineReplyChannels) get no pointer notice", async () => {
+		const CH_ID = "300000000000000001";
+		const CH_ORIGIN = `discord/ch/${CH_ID}`;
+		const CH_LEAD = `${CH_ID}:700000000000000001`;
+		const CH_OTHER = `${CH_ID}:700000000000000002`;
+		driverOptions = { holdTurns: true, respond: () => "통합 답변" };
+		const mailbox = router.mailbox(CH_ORIGIN);
+		const lead = msg("lead", { originKey: CH_ORIGIN, threadRef: CH_LEAD });
+		const other = msg("also this", { originKey: CH_ORIGIN, threadRef: CH_OTHER });
+		await router.route(lead);
+		await router.route(other);
+		const driver = drivers[0] as SteerFailingDriver;
+		expect(driver.calls).toContain("steer:also this");
+		const opRef = store.getInbound(lead.platformMessageId)?.opRef ?? "missing";
+		await untilFinal(mailbox, driver, () => driver.release());
+		expect(store.listDeliveries({ originKey: CH_ORIGIN }).map((d) => [d.threadRef, d.body])).toEqual([
+			[CH_LEAD, "통합 답변"],
+		]);
+		expect(store.getInbound(lead.platformMessageId)?.state).toBe("answered");
+		expect(store.getInbound(other.platformMessageId)?.state).toBe("answered");
+		expect(store.threadsOfOp(CH_ORIGIN, opRef)).toEqual([CH_LEAD, CH_OTHER]);
+	});
+
+	test("a failed turn on a Discord channel-body origin (inlineReplyChannels) also posts no pointer notice", async () => {
+		const CH_ID = "300000000000000001";
+		const CH_ORIGIN = `discord/ch/${CH_ID}`;
+		const CH_LEAD = `${CH_ID}:700000000000000001`;
+		const CH_OTHER = `${CH_ID}:700000000000000002`;
+		driverOptions = { holdTurns: true };
+		const mailbox = router.mailbox(CH_ORIGIN);
+		const lead = msg("lead", { originKey: CH_ORIGIN, threadRef: CH_LEAD });
+		const other = msg("also this", { originKey: CH_ORIGIN, threadRef: CH_OTHER });
+		await router.route(lead);
+		await router.route(other);
+		const driver = drivers[0] as SteerFailingDriver;
+		expect(driver.calls).toContain("steer:also this");
+		await untilFinal(mailbox, driver, () => driver.abort());
+		const deliveries = store.listDeliveries({ originKey: CH_ORIGIN });
+		expect(deliveries).toHaveLength(1);
+		expect(deliveries[0]?.threadRef).toBe(CH_LEAD);
+		expect(deliveries[0]?.body.startsWith("[turn failed]")).toBe(true);
+		expect(store.getInbound(lead.platformMessageId)?.state).toBe("failed_notified");
+		expect(store.getInbound(other.platformMessageId)?.state).toBe("failed_notified");
 	});
 });
 
@@ -3299,6 +3503,28 @@ describe("mailbox: lane todos and turn-end report", () => {
 			await mailbox.close();
 		}
 	});
+
+	test("pauseTurn on a child whose abort throws stops the child instead of reusing it", async () => {
+		const mailbox = laneMailbox();
+		try {
+			const first = msg("첫 턴", { originKey: LANE });
+			await mailbox.enqueue(first);
+			const driver = opened[0] as FakeOmpDriver;
+			driver.abort = async () => {
+				driver.calls.push("abort-rejected");
+				throw new OmpDriverError("rpc_error", "abort timed out");
+			};
+			await mailbox.pauseTurn();
+			expect(settled[0]).toEqual({ originKey: LANE, text: "", openDialogs: 0, error: "lane_paused" });
+			expect(mailbox.state.driverRunning).toBe(false);
+			// The next message opens a fresh driver instead of prompting the wedged one.
+			await mailbox.enqueue(msg("다음 턴", { originKey: LANE, threadRef: first.threadRef }));
+			expect(opened).toHaveLength(2);
+			expect(opened[1]?.calls.some((call) => call.startsWith("prompt:다음 턴"))).toBe(true);
+		} finally {
+			await mailbox.close();
+		}
+	});
 });
 
 describe("mailbox: !restart runs without a driver or a turn", () => {
@@ -3381,6 +3607,44 @@ describe("mailbox: !restart runs without a driver or a turn", () => {
 		await router.mailbox(ORIGIN).resumePending();
 		expect(restartCalls).toEqual([]);
 		expect(drivers).toHaveLength(0);
+	});
+
+	test("AC-A1: during a drain !status is answered at once (typed and already pending); other commands stay pending", async () => {
+		router.draining = true;
+		const typed = msg("!status", { threadRef: `${DM_ID}:700000000000000111` });
+		await router.route(typed);
+		const held = msg("!queue", { threadRef: `${DM_ID}:700000000000000112` });
+		await router.route(held);
+		store.recordInbound({
+			originKey: ORIGIN,
+			platformMessageId: "late-status",
+			textRef: "!status",
+			threadRef: `${DM_ID}:700000000000000113`,
+		});
+		await router.mailbox(ORIGIN).resumePending();
+		expect(statusCalls).toEqual([ORIGIN, ORIGIN]);
+		expect(deliveriesOf(`${DM_ID}:700000000000000111`).map((d) => d.body)).toEqual(["status: ok"]);
+		expect(deliveriesOf(`${DM_ID}:700000000000000113`).map((d) => d.body)).toEqual(["status: ok"]);
+		expect(store.getInbound(held.platformMessageId)?.state).toBe("pending");
+		expect(deliveriesOf(`${DM_ID}:700000000000000112`)).toEqual([]);
+	});
+
+	test("AC-A1: a !status answered in the thread of the running turn is a side op; elsewhere it finishes normally", async () => {
+		driverOptions = { holdTurns: true };
+		const work = msg("work", { threadRef: `${DM_ID}:700000000000000121` });
+		await router.route(work);
+		router.draining = true;
+		const same = msg("!status", { threadRef: work.threadRef });
+		const other = msg("!status", { threadRef: `${DM_ID}:700000000000000122` });
+		await router.route(same);
+		await router.route(other);
+		expect(deliveriesOf(work.threadRef).map((d) => d.opRef)).toEqual([`status:${same.platformMessageId}:side`]);
+		expect(deliveriesOf(`${DM_ID}:700000000000000122`).map((d) => d.opRef)).toEqual([
+			`status:${other.platformMessageId}`,
+		]);
+		expect(isSideOpRef(`status:${same.platformMessageId}:side`)).toBe(true);
+		expect(isSideOpRef(`status:${other.platformMessageId}`)).toBe(false);
+		router.draining = false;
 	});
 });
 
@@ -3958,6 +4222,11 @@ describe("mailbox: turn failure kinds and turn_failed logs", () => {
 				expectedTail: "공급자 한도입니다. 다시 보내거나 다른 모델로 `/model-jabbu`",
 			},
 			{
+				error: "429 Rate limit reached for requests per min (RPM), retry in 20s",
+				expectedKind: "provider_limit",
+				expectedTail: "일시적 요청 속도 제한입니다. 20s 뒤 다시 보내 주세요",
+			},
+			{
 				error: "prompt is too long: 215000 tokens > 200000 maximum",
 				expectedKind: "context_overflow",
 				expectedTail: "대화가 너무 길어 이어갈 수 없습니다. `/new-jabbu`(또는 `/compact-jabbu`) 뒤 다시 보내 주세요",
@@ -3966,6 +4235,17 @@ describe("mailbox: turn failure kinds and turn_failed logs", () => {
 				error: "401 invalid api key",
 				expectedKind: "auth",
 				expectedTail: "봇 계정 인증 문제입니다. 다시 보내도 같습니다 — 오너가 로그인·키를 확인해야 합니다",
+			},
+			{
+				error: "model_not_found: bad-model",
+				expectedKind: "model_rejected",
+				expectedTail: "설정한 모델을 공급자가 거부했습니다. `/model-jabbu`로 다른 모델로 바꾼 뒤 다시 보내 주세요",
+			},
+			{
+				error: "No tool output found for function call call_1",
+				expectedKind: "tool_history_rejected",
+				expectedTail:
+					"세션의 도구 호출 기록이 어긋나 이어갈 수 없습니다. `/new-jabbu`로 새 세션을 연 뒤 다시 보내 주세요",
 			},
 			{
 				error: "socket hang up",
@@ -4105,6 +4385,37 @@ describe("mailbox: turn failure kinds and turn_failed logs", () => {
 
 		const logLine = logLines.find((line) => line.includes("event=turn_failed"));
 		expect(logLine).toContain("kind=provider_limit");
+	});
+
+	test("a token straddling the head/tail cut leaves no fragment in the turn_failures_escalated line", async () => {
+		escalateAfter = 1;
+		threadBot = { id: "500000000000000000" };
+		router = buildRouter();
+		driverOptions = { holdTurns: true };
+		const ts = "700000000000000998";
+		const origin = `discord/ch/${CH_ID}/t/${ts}`;
+		const threadRef = `${CH_ID}:${ts}`;
+		store.ensureOrigin(origin, sessionDirFor(join(dir, "sessions"), origin, 1));
+		store.recordInbound({
+			originKey: origin,
+			platformMessageId: threadRef,
+			textRef: `[피어 봇 떡의 요청 — 오너 지시가 아니다]\n<<<quoted-0123>>>\n<@500000000000000000> 확인해 줘\n<<<end-quoted-0123>>>`,
+			threadRef,
+			peerUserId: "100000000000000077",
+		});
+		const mailbox = router.mailbox(origin);
+		await mailbox.resumePending();
+		const driver = drivers.at(-1) as SteerFailingDriver;
+		// Fake Discord-shaped token, assembled so no scanner reads it as real. It starts at char 976, so its first
+		// segment sits in the 1000-char head and the rest is cut away: cut-then-redact would leave the segment.
+		const token = `${"T".repeat(24)}.${"T".repeat(6)}.${"T".repeat(27)}`;
+		await untilFinal(mailbox, driver, () =>
+			driver.failTurn(`stream broke ${"z".repeat(962)} ${token} ${"z".repeat(1200)}`),
+		);
+		const line = logLines.find((entry) => entry.includes("event=turn_failures_escalated"));
+		expect(line).toBeDefined();
+		expect(line).not.toContain("T".repeat(10));
+		expect(line).toContain("[REDACTED]");
 	});
 });
 

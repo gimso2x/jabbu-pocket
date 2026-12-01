@@ -3,9 +3,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
 	chmodSync,
 	existsSync,
+	linkSync,
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	readlinkSync,
 	realpathSync,
@@ -24,10 +26,12 @@ import {
 	TRIAL_PROMPT,
 	type TrialResult,
 } from "../src/cli/omp";
+import { syncProfile } from "../src/cli/omp-sync";
 import { loadConfig } from "../src/config";
-import { countOmpModels } from "../src/daemon/doctor";
+import { countOmpModels } from "../src/daemon/doctor-omp";
 import type { RunProcessOptions, RunProcessResult } from "../src/dispatch/omp";
 import { defaultDiskPaths } from "../src/ops/gates";
+import { withSkillLock } from "../src/review/skill-io";
 
 let root: string;
 let home: string;
@@ -235,7 +239,7 @@ describe("AC-6b: login check and profile-aware doctor/gates", () => {
 		const script = join(root, "omp-models");
 		writeFileSync(
 			script,
-			'#!/bin/sh\nif [ "$OMP_PROFILE" = jabbu ] && [ -z "$PI_CODING_AGENT_DIR" ]; then echo \'{"models":[1,2]}\'; else echo \'{"models":[]}\'; fi\n',
+			'#!/bin/sh\nif [ "$OMP_PROFILE" = jabbu ] && [ -z "$PI_CODING_AGENT_DIR" ]; then echo \'{"models":[{"id":"a"},{"id":"b"}]}\'; else echo \'{"models":[]}\'; fi\n',
 		);
 		chmodSync(script, 0o755);
 		const base = { PATH: "/usr/bin:/bin", PI_CODING_AGENT_DIR: "/inherited/agent" };
@@ -412,6 +416,286 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(readFileSync(join(target, "managed-skills", "m2", "SKILL.md"), "utf8")).toBe("m2 by bot\n");
 		expect(sync(true).code).toBe(1);
 		expect(readFileSync(join(target, "managed-skills", "m2", "SKILL.md"), "utf8")).toBe("m2 v1\n");
+	});
+
+	test("a sync mirror refuses while another writer holds the skill lock; a dry run takes no lock", () => {
+		sync(true);
+		const m1 = join(target, "managed-skills", "m1");
+		put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
+		const later = new Date(Date.now() + 60_000);
+		utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+		expect(() => withSkillLock(m1, () => sync())).toThrow("already_running");
+		expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v1\n");
+		// A dry run only lists changes, so it takes no lock and succeeds under the same hold.
+		const listed = withSkillLock(m1, () => syncProfile({ source, target, userHome, dryRun: true }));
+		expect(listed.changed).toContain("copied managed-skills/m1/SKILL.md");
+	});
+
+	test("a failed sync prints its partial record and leaves last-sync at the last success (r29 F7)", () => {
+		sync(true);
+		const before = readFileSync(join(home, "omp", "last-sync"), "utf8");
+		const later = new Date(Date.now() + 60_000);
+		put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
+		utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+		// m1 mirrors, then m2's held lock throws: the profile is half-synced.
+		const m2 = join(target, "managed-skills", "m2");
+		const lines: string[] = [];
+		expect(() =>
+			withSkillLock(m2, () =>
+				runProfileSync({
+					homeDir: home,
+					profile: "jabbu",
+					env: { HOME: userHome },
+					out: (line) => lines.push(line),
+					now: () => Date.UTC(2026, 10, 12),
+				}),
+			),
+		).toThrow("already_running");
+		expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v2\n");
+		// Warnings first, then the applied changes as `partial ...`; no `omp_profile_sync` line: the sync threw.
+		expect(lines).toContain("warn skipped broken link skills/broken -> ../nowhere");
+		expect(lines.at(-1)).toBe("partial copied managed-skills/m1/SKILL.md");
+		expect(lines.some((l) => l.startsWith("omp_profile_sync"))).toBe(false);
+		expect(readFileSync(join(home, "omp", "last-sync"), "utf8")).toBe(before);
+	});
+
+	test("syncProfile attaches the partial result to the error it throws (r29 F7)", () => {
+		sync(true);
+		const later = new Date(Date.now() + 60_000);
+		put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
+		utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+		const m2 = join(target, "managed-skills", "m2");
+		let caught: unknown;
+		withSkillLock(m2, () => {
+			try {
+				syncProfile({ source, target, userHome });
+			} catch (error) {
+				caught = error;
+			}
+		});
+		expect(caught).toBeInstanceOf(Error);
+		const partial = (caught as { partialSyncResult?: { changed: string[]; warnings: string[] } }).partialSyncResult;
+		expect(partial?.changed).toEqual(["copied managed-skills/m1/SKILL.md"]);
+		expect(partial?.warnings).toContain("skipped broken link skills/broken -> ../nowhere");
+	});
+
+	test("an overwriting sync snapshots the profile SKILL.md into revisions/ first", () => {
+		sync(true);
+		const later = new Date(Date.now() + 60_000);
+		put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
+		utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+		expect(sync().code).toBeGreaterThan(0);
+		expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v2\n");
+		const revisions = readdirSync(join(target, "managed-skills", "m1", "revisions"));
+		expect(revisions).toHaveLength(1);
+		expect(readFileSync(join(target, "managed-skills", "m1", "revisions", revisions[0] as string), "utf8")).toBe(
+			"m1 v1\n",
+		);
+	});
+
+	test("--init overwriting a bot-side skill snapshots it into revisions/ first", () => {
+		sync(true);
+		const later = new Date(Date.now() + 60_000);
+		put(join(target, "managed-skills", "m2", "SKILL.md"), "m2 by bot\n");
+		utimesSync(join(target, "managed-skills", "m2", "SKILL.md"), later, later);
+		expect(sync(true).code).toBe(1);
+		expect(readFileSync(join(target, "managed-skills", "m2", "SKILL.md"), "utf8")).toBe("m2 v1\n");
+		const revisions = readdirSync(join(target, "managed-skills", "m2", "revisions"));
+		expect(revisions).toHaveLength(1);
+		expect(readFileSync(join(target, "managed-skills", "m2", "revisions", revisions[0] as string), "utf8")).toBe(
+			"m2 by bot\n",
+		);
+	});
+
+	test("a differing but older source SKILL.md warns instead of silently keeping the profile copy", () => {
+		sync(true);
+		const later = new Date(Date.now() + 60_000);
+		put(join(target, "managed-skills", "m2", "SKILL.md"), "m2 by bot\n");
+		utimesSync(join(target, "managed-skills", "m2", "SKILL.md"), later, later);
+		const { code, lines } = sync();
+		expect(code).toBe(0);
+		expect(readFileSync(join(target, "managed-skills", "m2", "SKILL.md"), "utf8")).toBe("m2 by bot\n");
+		expect(lines.some((l) => l.startsWith("warn managed-skills/m2: owner's SKILL.md differs"))).toBe(true);
+	});
+
+	test("companion files sync too: added, edited and owner-deleted, with SKILL.md untouched (r29 F2)", () => {
+		sync(true);
+		const helper = join(source, "managed-skills", "m1", "helper.sh");
+		put(helper, "helper v1\n");
+		expect(sync().code).toBeGreaterThan(0);
+		expect(readFileSync(join(target, "managed-skills", "m1", "helper.sh"), "utf8")).toBe("helper v1\n");
+		put(helper, "helper v2\n");
+		expect(sync().code).toBeGreaterThan(0);
+		expect(readFileSync(join(target, "managed-skills", "m1", "helper.sh"), "utf8")).toBe("helper v2\n");
+		rmSync(helper);
+		expect(sync().code).toBeGreaterThan(0);
+		expect(existsSync(join(target, "managed-skills", "m1", "helper.sh"))).toBe(false);
+		// SKILL.md itself never changed, so no snapshot was taken for these companion-only mirrors.
+		expect(existsSync(join(target, "managed-skills", "m1", "revisions"))).toBe(false);
+	});
+
+	test("an overwritten skill file is replaced, not truncated in place, so a hard-linked copy keeps the old content (r29 F6)", () => {
+		put(join(source, "managed-skills", "m1", "helper.sh"), "helper v1\n");
+		sync(true);
+		const dstHelper = join(target, "managed-skills", "m1", "helper.sh");
+		const linked = join(root, "linked-helper");
+		linkSync(dstHelper, linked);
+		const later = new Date(Date.now() + 60_000);
+		put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
+		utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+		put(join(source, "managed-skills", "m1", "helper.sh"), "helper v2\n");
+		expect(sync().code).toBeGreaterThan(0);
+		expect(readFileSync(dstHelper, "utf8")).toBe("helper v2\n");
+		// copyFileSync truncated the destination in place, so a hard-linked copy saw the new bytes too; the
+		// atomic rename replaces the inode, leaving the linked copy at the old content.
+		expect(readFileSync(linked, "utf8")).toBe("helper v1\n");
+		expect(readdirSync(join(target, "managed-skills", "m1")).filter((n) => n.includes(".tmp"))).toEqual([]);
+	});
+
+	test("when the pre-overwrite snapshot fails the mirror is skipped and the profile copy survives (r29 F4)", () => {
+		sync(true);
+		const later = new Date(Date.now() + 60_000);
+		put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
+		utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+		// Plant a symlinked revisions/ so backupSkillRevision refuses the snapshot.
+		const victim = join(root, "victim");
+		mkdirSync(victim);
+		writeFileSync(join(victim, "sentinel"), "keep\n");
+		const revisions = join(target, "managed-skills", "m1", "revisions");
+		symlinkSync(victim, revisions);
+		const { lines } = sync();
+		expect(lines.some((l) => l.startsWith("warn managed-skills/m1: could not snapshot"))).toBe(true);
+		expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v1\n");
+		expect(readdirSync(victim)).toEqual(["sentinel"]);
+		// Once the cause is fixed a later sync retries and succeeds, snapshotting the old copy first.
+		rmSync(revisions);
+		expect(sync().code).toBeGreaterThan(0);
+		expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v2\n");
+		const saved = readdirSync(join(target, "managed-skills", "m1", "revisions"));
+		expect(saved).toHaveLength(1);
+		expect(readFileSync(join(target, "managed-skills", "m1", "revisions", saved[0] as string), "utf8")).toBe("m1 v1\n");
+	});
+
+	test("no 'profile version kept' warning when the owner's newer SKILL.md overwrites the profile copy (r29 F1)", () => {
+		sync(true);
+		const later = new Date(Date.now() + 60_000);
+		put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
+		utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+		const { lines } = sync();
+		expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v2\n");
+		expect(lines.some((l) => l.includes("profile version kept"))).toBe(false);
+	});
+
+	test("a differing but older SKILL.md keeps the whole skill, companion files included (r29 F1+F2)", () => {
+		sync(true);
+		const later = new Date(Date.now() + 60_000);
+		put(join(target, "managed-skills", "m2", "SKILL.md"), "m2 by bot\n");
+		utimesSync(join(target, "managed-skills", "m2", "SKILL.md"), later, later);
+		put(join(source, "managed-skills", "m2", "helper.sh"), "owner helper\n");
+		const { code, lines } = sync();
+		expect(code).toBe(0);
+		expect(existsSync(join(target, "managed-skills", "m2", "helper.sh"))).toBe(false);
+		expect(readFileSync(join(target, "managed-skills", "m2", "SKILL.md"), "utf8")).toBe("m2 by bot\n");
+		expect(lines.some((l) => l.startsWith("warn managed-skills/m2: owner's SKILL.md differs"))).toBe(true);
+	});
+
+	test("no 'profile version kept' warning when --init overwrites a bot-side skill (r29 F1)", () => {
+		sync(true);
+		const later = new Date(Date.now() + 60_000);
+		put(join(target, "managed-skills", "m2", "SKILL.md"), "m2 by bot\n");
+		utimesSync(join(target, "managed-skills", "m2", "SKILL.md"), later, later);
+		const { lines } = sync(true);
+		expect(readFileSync(join(target, "managed-skills", "m2", "SKILL.md"), "utf8")).toBe("m2 v1\n");
+		expect(lines.some((l) => l.includes("profile version kept"))).toBe(false);
+	});
+
+	test("a profile-only companion file survives an owner SKILL.md update; an owner-deleted one stays too (r29 F5)", () => {
+		sync(true);
+		put(join(target, "managed-skills", "m1", "notes.md"), "bot notes\n");
+		put(join(source, "managed-skills", "m1", "helper.sh"), "helper\n");
+		const later = new Date(Date.now() + 60_000);
+		put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
+		utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+		expect(sync().code).toBeGreaterThan(0);
+		expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v2\n");
+		expect(readFileSync(join(target, "managed-skills", "m1", "helper.sh"), "utf8")).toBe("helper\n");
+		expect(readFileSync(join(target, "managed-skills", "m1", "notes.md"), "utf8")).toBe("bot notes\n");
+		// The mirror's snapshot covers SKILL.md only, so deleting profile-only files would destroy bot-side
+		// work with no backup: they are preserved, and an owner-deleted companion file therefore stays.
+		rmSync(join(source, "managed-skills", "m1", "helper.sh"));
+		put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v3\n");
+		utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+		expect(sync().code).toBeGreaterThan(0);
+		expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v3\n");
+		expect(readFileSync(join(target, "managed-skills", "m1", "helper.sh"), "utf8")).toBe("helper\n");
+		expect(readFileSync(join(target, "managed-skills", "m1", "notes.md"), "utf8")).toBe("bot notes\n");
+	});
+
+	test("a symlinked profile root is refused and nothing is copied through it (r28 F2)", () => {
+		const victim = join(root, "victim");
+		mkdirSync(victim);
+		writeFileSync(join(victim, "sentinel"), "keep\n");
+		mkdirSync(dirname(target), { recursive: true });
+		symlinkSync(victim, target);
+		expect(() => sync(true)).toThrow("is a symbolic link, refusing to sync through it");
+		// A dry run writes nothing, but it must still refuse: the check is not a write.
+		expect(() => syncProfile({ source, target, userHome, dryRun: true })).toThrow("is a symbolic link");
+		expect(readdirSync(victim)).toEqual(["sentinel"]);
+		expect(readFileSync(join(victim, "sentinel"), "utf8")).toBe("keep\n");
+	});
+
+	test("a symlinked managed-skills root is refused and the victim dir is untouched (r28 F2)", () => {
+		sync(true);
+		const victim = join(root, "victim");
+		mkdirSync(victim);
+		writeFileSync(join(victim, "sentinel"), "keep\n");
+		const dstRoot = join(target, "managed-skills");
+		rmSync(dstRoot, { recursive: true, force: true });
+		symlinkSync(victim, dstRoot);
+		expect(() => sync()).toThrow("is a symbolic link, refusing to sync through it");
+		expect(readdirSync(victim)).toEqual(["sentinel"]);
+	});
+
+	test("a symlinked memory bank dir is refused on --init (r28 F2)", () => {
+		sync(true);
+		const victim = join(root, "victim");
+		mkdirSync(victim);
+		writeFileSync(join(victim, "sentinel"), "keep\n");
+		const bank = join(target, "memories", "mnemopi", "banks", "b1");
+		rmSync(join(target, "memories", "mnemopi", "mnemopi.db"));
+		rmSync(bank, { recursive: true, force: true });
+		symlinkSync(victim, bank);
+		expect(() => sync(true)).toThrow("is a symbolic link, refusing to sync through it");
+		expect(readdirSync(victim)).toEqual(["sentinel"]);
+	});
+
+	test("a symlinked managed skill and a plain-file entry are skipped with a warning, profile untouched (r29 F3)", () => {
+		const elsewhere = join(root, "elsewhere-skill");
+		put(join(elsewhere, "SKILL.md"), "elsewhere\n");
+		symlinkSync(elsewhere, join(source, "managed-skills", "m-sym"));
+		put(join(source, "managed-skills", "not-a-dir"), "just a file\n");
+		const { lines } = sync(true);
+		expect(existsSync(join(target, "managed-skills", "m-sym"))).toBe(false);
+		expect(existsSync(join(target, "managed-skills", "not-a-dir"))).toBe(false);
+		expect(lines.some((l) => l.startsWith("warn managed-skills/m-sym: skipped symlinked skill"))).toBe(true);
+		expect(lines.some((l) => l.startsWith("warn managed-skills/not-a-dir: skipped non-directory skill entry"))).toBe(
+			true,
+		);
+		// The real skills still sync, and the skipped entries stay skipped on a later sync.
+		expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v1\n");
+		expect(sync().lines.some((l) => l.startsWith("warn managed-skills/m-sym: skipped symlinked skill"))).toBe(true);
+	});
+
+	test("a skill whose name contains '.bak' syncs; backup files inside mirrored trees are still skipped (r29 F8)", () => {
+		put(join(source, "managed-skills", "demo.bak", "SKILL.md"), "demo bak\n");
+		put(join(source, "managed-skills", "my.bakery-notes", "SKILL.md"), "bakery\n");
+		const { lines } = sync(true);
+		expect(readFileSync(join(target, "managed-skills", "demo.bak", "SKILL.md"), "utf8")).toBe("demo bak\n");
+		expect(readFileSync(join(target, "managed-skills", "my.bakery-notes", "SKILL.md"), "utf8")).toBe("bakery\n");
+		// The file-level skip is unchanged: RULES.md.bak-1 / extensions/a/index.ts.bak never land.
+		expect(existsSync(join(target, "RULES.md.bak-1"))).toBe(false);
+		expect(existsSync(join(target, "extensions", "a", "index.ts.bak"))).toBe(false);
+		expect(lines.some((l) => l.includes("managed-skills/demo.bak"))).toBe(true);
 	});
 
 	test("jabbu-pocket omp sync: --init flag through the command, and a home without ompProfile is refused", async () => {

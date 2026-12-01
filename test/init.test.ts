@@ -3,7 +3,6 @@ import {
 	chmodSync,
 	existsSync,
 	mkdirSync,
-	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
@@ -11,20 +10,16 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 const MAIN = join(import.meta.dir, "..", "src", "main.ts");
 const OWNER = "100000000000000001"; // gitleaks:allow (fake snowflake)
 const APP = "100000000000000002"; // gitleaks:allow (fake snowflake)
 
 const dirs: string[] = [];
-function tempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	dirs.push(dir);
-	return dir;
-}
+const tempDir = (prefix: string): string => trackedTempDir(dirs, prefix);
 afterAll(() => {
 	for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
@@ -80,6 +75,7 @@ describe("jabbu-pocket init", () => {
 		expect(mode(home)).toBe(0o700);
 		expect(mode(join(home, "secrets"))).toBe(0o700);
 		expect(statSync(join(home, "workspace")).isDirectory()).toBe(true);
+		expect(mode(join(home, "workspace"))).toBe(0o700);
 		expect(mode(join(home, "config.json"))).toBe(0o600);
 		expect(run.out).toContain(join(home, "secrets", "discord-bot-token"));
 		expect(run.out).toContain("doctor");
@@ -142,6 +138,7 @@ describe("jabbu-pocket init", () => {
 		expect(raw.ompExecutable).toBe(omp);
 		expect(raw.workspaceDir).toBe(workspace);
 		expect(statSync(workspace).isDirectory()).toBe(true);
+		expect(mode(workspace)).toBe(0o700);
 	});
 
 	test("AC-2: an existing config.json is left byte-identical and init exits 2", () => {
@@ -233,6 +230,16 @@ describe("jabbu-pocket init", () => {
 			const run = init(args, home);
 			expect(run.code).toBe(2);
 			expect(run.err).toContain(message);
+			expect(existsSync(home)).toBe(false);
+		}
+	});
+
+	test("a relative --omp exits 2 and creates nothing", () => {
+		const home = freshHome();
+		for (const omp of ["./omp", "omp", "bin/omp"]) {
+			const run = init(["--owner", OWNER, "--app-id", APP, "--omp", omp], home);
+			expect(run.code).toBe(2);
+			expect(run.err).toContain("--omp must be an absolute path");
 			expect(existsSync(home)).toBe(false);
 		}
 	});

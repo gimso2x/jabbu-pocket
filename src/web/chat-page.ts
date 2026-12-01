@@ -1,3 +1,4 @@
+import { acceptsGzip } from "../dashboard/assets";
 import { esc } from "../dashboard/text";
 import {
 	threadIdForMessage,
@@ -5,7 +6,7 @@ import {
 	type WebMessageRow,
 	type WebThreadSummary,
 } from "../store/web-messages";
-import type { WebBotSummary } from "./bots";
+import { DEFAULT_BOT_NAME, type WebBotSummary } from "./bots";
 import { renderWebMessageHtml } from "./card-html";
 import { CHAT_SCRIPT } from "./chat-client";
 import { CHAT_CSS } from "./chat-style";
@@ -58,8 +59,16 @@ export function serveWebChatAsset(
 			headers: { ...commonHeaders, "content-type": "text/plain; charset=utf-8" },
 		});
 	}
-	return new Response(request.method === "HEAD" ? null : found.body, {
-		headers: { ...commonHeaders, "content-type": found.type, "cache-control": "public, max-age=31536000, immutable" },
+	// The level-9 gzip built in `buildAsset` goes out when the client accepts it, like the `app-*` assets.
+	const gzip = acceptsGzip(request);
+	return new Response(request.method === "HEAD" ? null : gzip ? found.gzip : found.body, {
+		headers: {
+			...commonHeaders,
+			"content-type": found.type,
+			"cache-control": "public, max-age=31536000, immutable",
+			vary: "accept-encoding",
+			...(gzip ? { "content-encoding": "gzip" } : {}),
+		},
 	});
 }
 
@@ -192,21 +201,17 @@ export function renderWebChatPage(options: {
 	parentMessage?: WebMessageRow | undefined;
 }): string {
 	const assets = webChatAssets();
-	const bots: WebBotSummary[] =
-		options.bots && options.bots.length > 0
-			? options.bots
-			: [
-					{
-						id: "songbak",
-						name: "송박",
-						accent: "#58A6FF",
-						conversationCount: options.conversations.length,
-						openApprovals: 0,
-						inProgress: false,
-					},
-				];
-	const activeBot = options.activeBot ?? bots[0]?.id ?? "songbak";
-	const botInfo = bots.find((b) => b.id === activeBot) ?? bots[0] ?? { id: "songbak", name: "송박", accent: "#58A6FF" };
+	const sole: WebBotSummary = {
+		id: "main",
+		name: DEFAULT_BOT_NAME,
+		accent: "#58A6FF",
+		conversationCount: options.conversations.length,
+		openApprovals: 0,
+		inProgress: false,
+	};
+	const bots: WebBotSummary[] = options.bots && options.bots.length > 0 ? options.bots : [sole];
+	const activeBot = options.activeBot ?? bots[0]?.id ?? sole.id;
+	const botInfo = bots.find((b) => b.id === activeBot) ?? bots[0] ?? sole;
 	const threads = options.threads ?? [];
 	const threadsByParent = new Map<number, WebThreadSummary>();
 	for (const t of threads) {

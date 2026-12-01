@@ -5,11 +5,18 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync 
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { checkCoreDumpLimit } from "../src/daemon/core-dump";
-import { checkDiscord, checkInjectedFiles, countOmpModels, readJudgeRole, runDoctor } from "../src/daemon/doctor";
+import { checkBackupBundle, checkDiscord, checkInjectedFiles, runDoctor } from "../src/daemon/doctor";
+import { checkDiscordGateway, checkSweepHeartbeat } from "../src/daemon/doctor-checks";
+import { countOmpModels, listOmpModels, readJudgeRole } from "../src/daemon/doctor-omp";
+import { checkConfigRepos } from "../src/daemon/doctor-repos";
+import { SWEEP_HEARTBEAT_FILE } from "../src/daemon/heartbeat";
 import { readVersion } from "../src/daemon/tools";
+import { STAMP_FILE } from "../src/ops/backup";
+import { SWEEP_STALLED_MS } from "../src/ops/gates";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { runBounded } from "./helpers/bounded-child";
 import { OFFLINE_DOCTOR } from "./helpers/doctor-network";
+import { git, makeRepo } from "./helpers/git-fixtures";
 
 let home: TestHome;
 let lines: string[];
@@ -73,6 +80,19 @@ describe("doctor: omp models", () => {
 	test("counts the models a logged-in omp lists, and 0 when no provider is logged in", async () => {
 		expect(await countOmpModels(fakeOmp(`echo '{"models":[{"id":"a"},{"id":"b"}]}'`))).toBe(2);
 		expect(await countOmpModels(fakeOmp(`echo '{"models":[]}'`))).toBe(0);
+	});
+
+	test("lists the models as provider/id, or the bare id when no provider is named", async () => {
+		expect(await listOmpModels(fakeOmp(`echo '{"models":[{"provider":"anthropic","id":"a"},{"id":"b"}]}'`))).toEqual([
+			"anthropic/a",
+			"b",
+		]);
+		expect(await listOmpModels(fakeOmp(`echo '{"models":[]}'`))).toEqual([]);
+	});
+
+	test("an entry without an id is unparsable, not counted", async () => {
+		expect(await listOmpModels(fakeOmp(`echo '{"models":[{"id":"a"},{}]}'`))).toBe("unparsable output");
+		expect(await listOmpModels(fakeOmp(`echo '{"models":"nope"}'`))).toBe("unparsable output");
 	});
 
 	test("a failing, garbled or hanging omp is a reason, not a count", async () => {
@@ -156,7 +176,12 @@ describe("doctor: omp --version probe env", () => {
 		);
 		expect(line).toContain("omp 9.9.9");
 		expect(secretNamesIn(dump)).toEqual([]);
-		for (const value of Object.values(FAKE_SECRETS)) expect(readFileSync(dump, "utf8")).not.toContain(value);
+		// Compare whole env values, not substrings: a secret value must never appear as an env value, but
+		// an unrelated variable (e.g. GITHUB_HEAD_REF=...-fake-...) may legitimately contain it as a substring.
+		const dumpedValues = readFileSync(dump, "utf8")
+			.split("\n")
+			.map((entry) => entry.slice(entry.indexOf("=") + 1));
+		for (const value of Object.values(FAKE_SECRETS)) expect(dumpedValues).not.toContain(value);
 	});
 });
 
@@ -191,6 +216,72 @@ describe("doctor: home", () => {
 		const missing = join(home.dir, "no-such-home");
 		await runDoctor(missing, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
 		expect(out).toContain(`fail home: ${missing} missing (no home yet: run the \`init\` command first)`);
+	});
+});
+
+describe("doctor: logs", () => {
+	test("a missing logs dir is ok when the home is writable; a file in its place fails", async () => {
+		const out: string[] = [];
+		await runDoctor(home.dir, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
+		expect(out).toContain(`ok logs: ${join(home.dir, "logs")} not created yet (the daemon creates it at start)`);
+		writeFileSync(join(home.dir, "logs"), "x");
+		const failed: string[] = [];
+		await runDoctor(home.dir, (line) => failed.push(line), undefined, OFFLINE_DOCTOR);
+		expect(failed).toContain(
+			`fail logs: ${join(home.dir, "logs")} is not a directory (the daemon cannot create jabbu.log there)`,
+		);
+	});
+
+	test("a live log file reports its size and rotations; a world-readable one warns", async () => {
+		const dir = join(home.dir, "logs");
+		mkdirSync(dir);
+		writeFileSync(join(dir, "jabbu.log"), "line1\n");
+		writeFileSync(join(dir, "jabbu.log.1"), "");
+		chmodSync(join(dir, "jabbu.log"), 0o644);
+		const out: string[] = [];
+		await runDoctor(home.dir, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
+		expect(out).toContain(`ok logs: ${join(dir, "jabbu.log")} 6 bytes, 1 rotation, writable`);
+		expect(out).toContain(
+			`warn logs: ${join(dir, "jabbu.log")} is world-readable (the daemon tightens it to 0600 on open)`,
+		);
+	});
+});
+
+describe("doctor: agy accounts", () => {
+	test("a missing order file is a fail line; a readable one is ok", async () => {
+		const configPath = join(home.dir, "config.json");
+		const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+		config.agent = "agy";
+		const accountsDir = join(home.dir, "agy-accounts");
+		mkdirSync(accountsDir);
+		config.agyAccounts = { dir: accountsDir };
+		writeFileSync(configPath, JSON.stringify(config));
+		const order = join(accountsDir, "order");
+		const missing: string[] = [];
+		await runDoctor(home.dir, (line) => missing.push(line), undefined, OFFLINE_DOCTOR);
+		expect(missing).toContain(
+			`fail agy accounts: ${order} is not a readable file (check "agyAccounts.dir" in ${configPath})`,
+		);
+		writeFileSync(order, "default\n");
+		const present: string[] = [];
+		await runDoctor(home.dir, (line) => present.push(line), undefined, OFFLINE_DOCTOR);
+		expect(present).toContain(`ok agy accounts: ${order} readable`);
+	});
+});
+
+describe("doctor: config warnings", () => {
+	test("an unknown key is one warn line per warning and never changes the exit code", async () => {
+		const clean: string[] = [];
+		const before = await runDoctor(home.dir, (line) => clean.push(line), undefined, OFFLINE_DOCTOR);
+		expect(clean.filter((line) => line.startsWith("warn config:"))).toEqual([]);
+		const configPath = join(home.dir, "config.json");
+		const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+		config.bogusKey = true;
+		writeFileSync(configPath, JSON.stringify(config));
+		const warned: string[] = [];
+		const code = await runDoctor(home.dir, (line) => warned.push(line), undefined, OFFLINE_DOCTOR);
+		expect(code).toBe(before);
+		expect(warned).toContain("warn config: bogusKey (unknown_key)");
 	});
 });
 
@@ -236,6 +327,44 @@ describe("doctor: discord", () => {
 		await checkDiscord({ ...home.config, channels: {} }, report, fakeFetch(healthy));
 		expect(lines).toEqual([]);
 		expect(seen).toHaveLength(0);
+	});
+
+	/** A heartbeat stamp as the daemon writes it, with the given Discord field and age. */
+	function writeHeartbeat(discord: string | undefined, ageMs: number, now: number): void {
+		const ts = new Date(now - ageMs).toISOString();
+		const field = discord === undefined ? "" : ` discord=${discord} discord_since=${ts}`;
+		writeFileSync(join(home.dir, SWEEP_HEARTBEAT_FILE), `ts=${ts} loop_ms=1${field} draining=0\n`);
+	}
+
+	test("a fresh stamp with discord=down fails the gateway line: REST passes a 4014, doctor must not (r28 F1)", () => {
+		const now = Date.parse("2026-11-30T02:00:00.000Z");
+		writeHeartbeat("down", 1_000, now);
+		checkDiscordGateway(home.dir, home.config, report, now);
+		expect(lines).toHaveLength(1);
+		expect(lines[0]?.startsWith("fail discord gateway: detached since=2026-11-30T01:59:59.000Z")).toBe(true);
+	});
+
+	test("a fresh stamp with discord=up is one ok gateway line", () => {
+		const now = Date.parse("2026-11-30T02:00:00.000Z");
+		writeHeartbeat("up", 1_000, now);
+		checkDiscordGateway(home.dir, home.config, report, now);
+		expect(lines).toEqual(["ok discord gateway: connected since=2026-11-30T01:59:59.000Z"]);
+	});
+
+	test("a stale stamp says nothing: the daemon is not running, so there is no live gateway to judge", () => {
+		const now = Date.parse("2026-11-30T02:00:00.000Z");
+		writeHeartbeat("down", 10 * 60_000, now);
+		checkDiscordGateway(home.dir, home.config, report, now);
+		expect(lines).toEqual([]);
+	});
+
+	test("no stamp, no discord field, or Discord off: no gateway line", () => {
+		const now = Date.parse("2026-11-30T02:00:00.000Z");
+		checkDiscordGateway(home.dir, home.config, report, now);
+		writeHeartbeat(undefined, 1_000, now);
+		checkDiscordGateway(home.dir, home.config, report, now);
+		checkDiscordGateway(home.dir, { ...home.config, channels: {} }, report, now);
+		expect(lines).toEqual([]);
 	});
 
 	test("a missing token file names the path and what to put there", async () => {
@@ -508,6 +637,75 @@ esac
 	}, 60_000);
 });
 
+describe("doctor: omp model line", () => {
+	const SRC = join(import.meta.dir, "..", "src");
+	/** A stand-in omp for the probes: `--version`, `models --json` and `config list --json`. */
+	function probedOmp(): void {
+		const path = home.config.ompExecutable;
+		writeFileSync(
+			path,
+			`#!/bin/sh
+case "$1" in
+--version) echo 'omp 9.9.9' ;;
+models) echo '{"models":[{"provider":"anthropic","id":"claude-x"},{"id":"local-y"}]}' ;;
+*) echo '{"modelRoles":{"value":{}}}' ;;
+esac
+`,
+		);
+		chmodSync(path, 0o755);
+	}
+
+	/** Writes (or removes, with `undefined`) `model` in the test home's config.json. */
+	function writeModel(model: string | undefined): void {
+		const configPath = join(home.dir, "config.json");
+		const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+		if (model === undefined) delete config.model;
+		else config.model = model;
+		writeFileSync(configPath, JSON.stringify(config, null, 2));
+	}
+
+	async function modelLine(): Promise<string | undefined> {
+		const proc = Bun.spawn(
+			[
+				process.execPath,
+				"-e",
+				`import { runDoctor } from ${JSON.stringify(join(SRC, "daemon", "doctor"))};
+				import { OFFLINE_DOCTOR } from ${JSON.stringify(join(import.meta.dir, "helpers", "doctor-network"))};
+				const out = [];
+				await runDoctor(${JSON.stringify(home.dir)}, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
+				console.log(JSON.stringify(out.filter((line) => line.includes(" omp model: "))));`,
+			],
+			{ env: process.env, stdout: "pipe", stderr: "pipe" },
+		);
+		const out = JSON.parse((await new Response(proc.stdout).text()).trim() || "[]") as string[];
+		await proc.exited;
+		return out[0];
+	}
+
+	test("a configured model among the listed ones is an ok line", async () => {
+		writeModel("anthropic/claude-x");
+		probedOmp();
+		expect(await modelLine()).toBe("ok omp model: anthropic/claude-x");
+		writeModel("local-y");
+		expect(await modelLine()).toBe("ok omp model: local-y");
+	}, 60_000);
+
+	test("a configured model omp does not list is a fail line naming the model", async () => {
+		writeModel("anthropic/claude-typo");
+		probedOmp();
+		expect(await modelLine()).toBe(
+			'fail omp model: anthropic/claude-typo is not among the 2 models omp lists (check "model" in ' +
+				`${home.dir}/config.json)`,
+		);
+	}, 60_000);
+
+	test("no configured model is no line", async () => {
+		writeModel(undefined);
+		probedOmp();
+		expect(await modelLine()).toBeUndefined();
+	}, 60_000);
+});
+
 describe("doctor: code rollback journal", () => {
 	test("qa-z #62 a host without git skips the journal check instead of dying", () => {
 		// The child gets a PATH that holds no git. Mutating process.env.PATH in this process would not reach the
@@ -536,4 +734,322 @@ describe("doctor: code rollback journal", () => {
 		expect(out).toContain("quiet");
 		expect(out).not.toContain("threw");
 	});
+});
+
+describe("doctor: config repos", () => {
+	const repos: string[] = [];
+	afterEach(() => {
+		for (const dir of repos.splice(0)) rmSync(dir, { recursive: true, force: true });
+	});
+
+	test("a readable git repo is ok, a missing path fails naming the key", () => {
+		const repo = makeRepo(repos);
+		const fake = join(home.dir, "no-such-repo");
+		const config = {
+			...home.config,
+			taskAutoLand: { repos: [repo, fake] },
+			lanes: { land: { [fake]: { mode: "pr" as const } } },
+		};
+		checkConfigRepos(config, report, (name, detail) => lines.push(`warn ${name}: ${detail}`));
+		expect(lines).toContain(`ok config repo: ${repo}`);
+		expect(lines).toContain(`fail config repo: ${fake} is not a readable git repository (check taskAutoLand.repos)`);
+		// the fake path is named once: the lanes.land entry for it is the same repo
+		expect(lines.filter((line) => line.includes(" config repo: "))).toHaveLength(2);
+	});
+
+	test("a lanes.land key on its own is checked, and no repos is no line", () => {
+		const repo = makeRepo(repos);
+		const config = { ...home.config, lanes: { land: { [repo]: { mode: "ff" as const } } } };
+		checkConfigRepos(config, report, (name, detail) => lines.push(`warn ${name}: ${detail}`));
+		expect(lines).toContain(`ok config repo: ${repo}`);
+		checkConfigRepos(home.config, report, (name, detail) => lines.push(`warn ${name}: ${detail}`));
+		expect(lines.filter((line) => line.includes(" config repo: "))).toHaveLength(1);
+	});
+
+	test("a repo without a commit is not readable", () => {
+		const empty = join(home.dir, "empty-repo");
+		mkdirSync(empty);
+		Bun.spawnSync(["git", "init", "-q", "-b", "main", empty]);
+		const config = { ...home.config, taskAutoLand: { repos: [empty] } };
+		checkConfigRepos(config, report, (name, detail) => lines.push(`warn ${name}: ${detail}`));
+		expect(lines).toContain(`fail config repo: ${empty} is not a readable git repository (check taskAutoLand.repos)`);
+	});
+});
+
+describe("doctor: config repos in a full run", () => {
+	const SRC = join(import.meta.dir, "..", "src");
+	const repos: string[] = [];
+	afterEach(() => {
+		for (const dir of repos.splice(0)) rmSync(dir, { recursive: true, force: true });
+	});
+
+	function writeTaskAutoLand(paths: string[]): void {
+		const configPath = join(home.dir, "config.json");
+		const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+		config.taskAutoLand = { repos: paths };
+		writeFileSync(configPath, JSON.stringify(config, null, 2));
+	}
+
+	async function repoLines(): Promise<string[]> {
+		const proc = Bun.spawn(
+			[
+				process.execPath,
+				"-e",
+				`import { runDoctor } from ${JSON.stringify(join(SRC, "daemon", "doctor"))};
+				import { OFFLINE_DOCTOR } from ${JSON.stringify(join(import.meta.dir, "helpers", "doctor-network"))};
+				const out = [];
+				await runDoctor(${JSON.stringify(home.dir)}, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
+				console.log(JSON.stringify(out.filter((line) => line.includes(" config repo: "))));`,
+			],
+			{ env: process.env, stdout: "pipe", stderr: "pipe" },
+		);
+		const out = JSON.parse((await new Response(proc.stdout).text()).trim() || "[]") as string[];
+		await proc.exited;
+		return out;
+	}
+
+	test("a real repo is ok and a typo'd one fails in the full report", async () => {
+		const repo = makeRepo(repos);
+		const fake = join(home.dir, "no-such-repo");
+		writeTaskAutoLand([repo, fake]);
+		expect(await repoLines()).toEqual([
+			`ok config repo: ${repo}`,
+			`fail config repo: ${fake} is not a readable git repository (check taskAutoLand.repos)`,
+		]);
+	}, 60_000);
+});
+
+describe("doctor: records backup", () => {
+	const repos: string[] = [];
+	afterEach(() => {
+		for (const dir of repos.splice(0)) rmSync(dir, { recursive: true, force: true });
+	});
+
+	function writeRecordsRepo(repo: string | undefined): void {
+		const configPath = join(home.dir, "config.json");
+		const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+		if (repo === undefined) delete config.recordsRepo;
+		else config.recordsRepo = repo;
+		writeFileSync(configPath, JSON.stringify(config, null, 2));
+	}
+
+	async function doctorRecords(): Promise<{ code: number; records: string[] }> {
+		const out: string[] = [];
+		const code = await runDoctor(home.dir, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
+		return { code, records: out.filter((line) => line.startsWith("warn records:")) };
+	}
+
+	test("a recordsRepo with no remote outside the bundle warns, and never changes the exit code", async () => {
+		const before = (await doctorRecords()).code;
+		const repo = makeRepo(repos);
+		writeRecordsRepo(repo);
+		const { code, records } = await doctorRecords();
+		expect(code).toBe(before);
+		expect(records).toEqual([
+			`warn records: ${repo} has no git remote and is not in the daily bundle (task records are only committed locally: add a remote, or move recordsRepo under workspace/ or sessions/)`,
+		]);
+	});
+
+	test("a remote silences the warning", async () => {
+		const repo = makeRepo(repos);
+		git(repo, "remote", "add", "origin", "https://example.invalid/records.git");
+		writeRecordsRepo(repo);
+		expect((await doctorRecords()).records).toEqual([]);
+	});
+
+	test("a recordsRepo under workspace/ is covered by the bundle", async () => {
+		const ws = join(home.dir, "workspace", "records");
+		mkdirSync(ws, { recursive: true });
+		git(ws, "init", "-q", "-b", "main");
+		writeFileSync(join(ws, "README.md"), "hello\n");
+		git(ws, "add", "--", "README.md");
+		git(ws, "commit", "-q", "-m", "init");
+		writeRecordsRepo(ws);
+		expect((await doctorRecords()).records).toEqual([]);
+	});
+
+	test("no recordsRepo is silent", async () => {
+		expect((await doctorRecords()).records).toEqual([]);
+	});
+
+	test("a recordsRepo that is not a git checkout is silent", async () => {
+		const plain = join(home.dir, "not-a-repo");
+		mkdirSync(plain);
+		writeRecordsRepo(plain);
+		expect((await doctorRecords()).records).toEqual([]);
+	});
+});
+
+describe("doctor: backup bundle future stamp (r30 F2)", () => {
+	const BUNDLE = "jabbu-bundle-20261130-000000.tar.gz";
+
+	/** A stamp naming an existing bundle, dated `ts`. */
+	function writeStamp(ts: Date): void {
+		mkdirSync(join(home.dir, "backups"), { recursive: true });
+		writeFileSync(join(home.dir, "backups", STAMP_FILE), `ts=${ts.toISOString()} bundle=${BUNDLE}\n`);
+		writeFileSync(join(home.dir, "backups", BUNDLE), "");
+	}
+
+	function bundleLines(): string[] {
+		const out: string[] = [];
+		checkBackupBundle(
+			home.dir,
+			(ok, name, detail) => out.push(`${ok ? "ok" : "fail"} ${name}: ${detail}`),
+			(name, detail) => out.push(`warn ${name}: ${detail}`),
+		);
+		return out;
+	}
+
+	test("a stamp 2h in the future fails ts_in_future, matching the backup_age gate", () => {
+		writeStamp(new Date(Date.now() + 2 * 60 * 60_000));
+		expect(bundleLines()).toEqual([`fail backup bundle: bundle=${BUNDLE} ts_in_future hours=-2.0`]);
+	});
+
+	test("a stamp just past the 1h future tolerance fails; inside it stays ok", () => {
+		writeStamp(new Date(Date.now() + 61 * 60_000));
+		expect(bundleLines()[0]).toContain("fail backup bundle: ");
+		expect(bundleLines()[0]).toContain("ts_in_future");
+		writeStamp(new Date(Date.now() + 59 * 60_000));
+		expect(bundleLines()).toEqual([`ok backup bundle: bundle=${BUNDLE} hours=-1.0`]);
+	});
+
+	test("a fresh stamp is still ok", () => {
+		writeStamp(new Date(Date.now() - 60_000));
+		expect(bundleLines()[0]).toStartWith(`ok backup bundle: bundle=${BUNDLE} hours=0.0`);
+	});
+});
+describe("doctor: sweep heartbeat (r30 F1)", () => {
+	/** A heartbeat stamp dated `ts`, as the daemon's `#beat` writes it. */
+	function writeHeartbeat(ts: Date): void {
+		writeFileSync(join(home.dir, SWEEP_HEARTBEAT_FILE), `ts=${ts.toISOString()} loop_ms=3 draining=0\n`);
+	}
+
+	/** Marks the home as one the daemon has run in (the file's presence is all the check reads). */
+	function seedLedger(): void {
+		writeFileSync(join(home.dir, "jabbu.db"), "");
+	}
+
+	function sweepLines(now: number): string[] {
+		const out: string[] = [];
+		checkSweepHeartbeat(home.dir, (name, detail) => out.push(`warn ${name}: ${detail}`), now);
+		return out;
+	}
+
+	test("a fresh install (no jabbu.db, no stamp) is silent", () => {
+		expect(sweepLines(Date.now())).toEqual([]);
+	});
+
+	test("a home the daemon ran in but with no stamp warns stamp=missing", () => {
+		seedLedger();
+		expect(sweepLines(Date.now())).toEqual([
+			"warn sweep stalled: stamp=missing (jabbu.db exists but no sweep heartbeat: the daemon may be wedged or dead)",
+		]);
+	});
+
+	test("a fresh stamp is silent; a stamp at the stall bound is silent, past it warns", () => {
+		seedLedger();
+		const now = Date.now();
+		writeHeartbeat(new Date(now - 1_000));
+		expect(sweepLines(now)).toEqual([]);
+		writeHeartbeat(new Date(now - SWEEP_STALLED_MS));
+		expect(sweepLines(now)).toEqual([]);
+		writeHeartbeat(new Date(now - SWEEP_STALLED_MS - 1_000));
+		expect(sweepLines(now)).toEqual([
+			"warn sweep stalled: seconds=46 (last sweep 46s ago: the daemon may be wedged or dead)",
+		]);
+	});
+
+	test("a future-dated stamp warns ts_in_future", () => {
+		seedLedger();
+		const now = Date.now();
+		writeHeartbeat(new Date(now + 2 * 60 * 60_000));
+		expect(sweepLines(now)).toEqual([
+			"warn sweep stalled: ts_in_future seconds=-7200 (the heartbeat stamp is dated in the future)",
+		]);
+	});
+
+	test("runDoctor surfaces the stall warn line without changing the exit code", async () => {
+		const clean: string[] = [];
+		const before = await runDoctor(home.dir, (line) => clean.push(line), undefined, OFFLINE_DOCTOR);
+		expect(clean.filter((line) => line.startsWith("warn sweep stalled:"))).toEqual([]);
+		seedLedger();
+		writeHeartbeat(new Date(Date.now() - 120_000));
+		const out: string[] = [];
+		const code = await runDoctor(home.dir, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
+		expect(code).toBe(before);
+		expect(out.some((line) => line.startsWith("warn sweep stalled: seconds="))).toBe(true);
+	});
+});
+
+describe("doctor: git spawn timeout (r30 F3)", () => {
+	const repos: string[] = [];
+	afterEach(() => {
+		for (const dir of repos.splice(0)) rmSync(dir, { recursive: true, force: true });
+	});
+
+	/**
+	 * A `git` that answers instantly except for the two doctor probes, where it sleeps: `remote` (records backup)
+	 * and `rev-parse --absolute-git-dir` (code rollback journal). `rev-parse --verify -q HEAD` (requireGitRepo)
+	 * answers at once, so the records check reaches its own probe.
+	 */
+	function fakeGitBin(): string {
+		const bin = join(home.dir, "fakebin");
+		mkdirSync(bin);
+		writeFileSync(
+			join(bin, "git"),
+			[
+				"#!/bin/sh",
+				'if [ "$3" = "remote" ]; then exec sleep 30; fi',
+				'if [ "$3" = "rev-parse" ] && [ "$4" = "--absolute-git-dir" ]; then exec sleep 30; fi',
+				"exit 0",
+				"",
+			].join("\n"),
+		);
+		chmodSync(join(bin, "git"), 0o755);
+		return bin;
+	}
+
+	/** Runs `code` in a child bun whose PATH starts at the fake git; the outer timeout bounds a missing fix. */
+	function runWithFakeGit(bin: string, code: string): { exitCode: number | null; out: string } {
+		const run = Bun.spawnSync(["env", `PATH=${bin}:${process.env.PATH ?? ""}`, process.execPath, "-e", code], {
+			stdout: "pipe",
+			stderr: "pipe",
+			timeout: 15_000,
+		});
+		return { exitCode: run.exitCode, out: run.stdout.toString() };
+	}
+
+	test("a wedged `git remote` does not hang the records check", async () => {
+		const repo = makeRepo(repos);
+		const { exitCode, out } = runWithFakeGit(
+			fakeGitBin(),
+			[
+				`const { checkRecordsBackup } = await import(${JSON.stringify(join(import.meta.dir, "..", "src", "daemon", "doctor-checks.ts"))});`,
+				"const t0 = Date.now();",
+				`checkRecordsBackup({ configPath: ${JSON.stringify(home.config.configPath)}, recordsRepo: ${JSON.stringify(repo)} }, ${JSON.stringify(home.dir)}, (name, detail) => console.log("warn " + name + ": " + detail), 300);`,
+				'console.log("quiet ms=" + (Date.now() - t0));',
+			].join("\n"),
+		);
+		expect(exitCode).toBe(0);
+		expect(out).toContain("quiet");
+		expect(out).not.toContain("warn records:");
+		expect(Number(out.match(/quiet ms=(\d+)/)?.[1])).toBeLessThan(5_000);
+	}, 30_000);
+
+	test("a wedged `git rev-parse` warns code rollback instead of hanging", async () => {
+		const repo = makeRepo(repos);
+		const { exitCode, out } = runWithFakeGit(
+			fakeGitBin(),
+			[
+				`const { checkCodeRollbackJournal } = await import(${JSON.stringify(join(import.meta.dir, "..", "src", "daemon", "doctor-checks.ts"))});`,
+				"const t0 = Date.now();",
+				`checkCodeRollbackJournal(${JSON.stringify(repo)}, (name, detail) => console.log("warn " + name + ": " + detail), 300);`,
+				'console.log("done ms=" + (Date.now() - t0));',
+			].join("\n"),
+		);
+		expect(exitCode).toBe(0);
+		expect(out).toContain("warn code rollback: ");
+		expect(out).toContain("timed out");
+		expect(Number(out.match(/done ms=(\d+)/)?.[1])).toBeLessThan(5_000);
+	}, 30_000);
 });

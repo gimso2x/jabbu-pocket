@@ -10,17 +10,11 @@ import { ExtensionUiTap } from "../src/omp/rpc-ui-tap";
 import type { ApprovalBroker } from "../src/safety/approval";
 import { answerDialog } from "../src/safety/choice";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
+import { within } from "./helpers/within";
 
 const root = mkdtempSync(join(tmpdir(), "jabbu-qa-x-core-rpc-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 let dirCounter = 0;
-
-/** Rejects when `promise` has not settled within `ms` (a failure deadline, never a wait for time to pass). */
-function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-	const deadline = Promise.withResolvers<never>();
-	const timer = setTimeout(() => deadline.reject(new Error(`timeout after ${ms}ms waiting for ${what}`)), ms);
-	return Promise.race([promise, deadline.promise]).finally(() => clearTimeout(timer));
-}
 
 describe("rpc client", () => {
 	test("#1 a request the child never answers fails with request_timeout, the code the mailbox replaces the child on", async () => {

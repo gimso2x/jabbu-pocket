@@ -16,6 +16,13 @@ export function isPickerCommand(kind: CommandKind): kind is PickerCommandKind {
 /** Cursor key prefix for per-origin `/fast-jabbu` choice (`"on"` | `"off"`). */
 export const FAST_CURSOR_PREFIX = "origin_fast:";
 
+/** Owner-facing label of the session's fast-mode state. */
+export function fastModeLabel(state: Awaited<ReturnType<OmpSessionDriver["state"]>>): string {
+	if (state.fastModeEnabled === undefined) return "(알 수 없음)";
+	if (!state.fastModeEnabled) return "꺼짐(off)";
+	return state.fastModeActive === false ? "켜짐(on · 현재 모델 미적용)" : "켜짐(on)";
+}
+
 /** Parses `/fast-jabbu <arg>` into boolean, or `undefined` when invalid. */
 export function parseFastArg(arg: string): boolean | undefined {
 	const normalized = arg.trim().toLowerCase();
@@ -175,16 +182,8 @@ export async function fastCommand(host: MailboxHost, arg: string, threadRef: str
 	}
 	if (arg === "") {
 		const state = await driver.state();
-		const current =
-			state.fastModeEnabled === undefined
-				? "(알 수 없음)"
-				: state.fastModeEnabled
-					? state.fastModeActive === false
-						? "켜짐(on · 현재 모델 미적용)"
-						: "켜짐(on)"
-					: "꺼짐(off)";
 		return [
-			`현재 fast 모드: ${current} · 모델 ${state.model ?? "?"}`,
+			`현재 fast 모드: ${fastModeLabel(state)} · 모델 ${state.model ?? "?"}`,
 			`바꾸기: \`${COMMAND_TEXT.fast} <on|off>\``,
 		].join("\n");
 	}

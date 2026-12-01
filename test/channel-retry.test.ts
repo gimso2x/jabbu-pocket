@@ -32,7 +32,54 @@ describe("RetryAfterGate", () => {
 		expect(parks).toEqual([["chat.postMessage", 2_000]]);
 		clock.advance(2_000);
 		expect(gate.isBlocked("chat.postMessage")).toBe(false);
-		expect(gate.untilOf("chat.postMessage")).toBe(START + 2_000);
+		// The expired entry is pruned on read, so it no longer reports an end time.
+		expect(gate.untilOf("chat.postMessage")).toBeUndefined();
+	});
+
+	test("a later park never shortens a block still running, and replaces one that ended", () => {
+		const clock = clockAt();
+		const { gate } = gateWith(clock);
+		gate.park("post", 60_000);
+		gate.park("post", 1_000);
+		expect(gate.untilOf("post")).toBe(START + 60_000);
+		gate.park("post", 90_000);
+		expect(gate.untilOf("post")).toBe(START + 90_000);
+		clock.advance(90_000);
+		gate.park("post", 1_000);
+		expect(gate.untilOf("post")).toBe(START + 91_000);
+	});
+
+	test("two calls in flight on one key keep the longer window whichever 429 comes back last", async () => {
+		const clock = clockAt();
+		const { gate } = gateWith(clock);
+		const settle: Array<(err: Error) => void> = [];
+		const run = () =>
+			gate
+				.call(
+					"post",
+					() => new Promise<string>((_, reject) => settle.push(reject)),
+					(ms) => new Error(`blocked ${ms}`),
+					(err) => (err instanceof Error ? Number(err.message) : undefined),
+				)
+				.catch(() => undefined);
+		const first = run();
+		const second = run();
+		settle[0]?.(new Error("60000"));
+		await first;
+		settle[1]?.(new Error("1000"));
+		await second;
+		expect(gate.untilOf("post")).toBe(START + 60_000);
+		clock.advance(30_000);
+		expect(gate.isBlocked("post")).toBe(true);
+	});
+
+	test("a longer block on one key leaves another key on its own deadline", () => {
+		const { gate } = gateWith(clockAt());
+		gate.park("post:A", 60_000);
+		gate.park("post:B", 2_000);
+		gate.park("post:A", 1_000);
+		expect(gate.untilOf("post:A")).toBe(START + 60_000);
+		expect(gate.untilOf("post:B")).toBe(START + 2_000);
 	});
 
 	test("an unblocked key has no end time (a sender falls back to its own now)", () => {
@@ -113,5 +160,33 @@ describe("RetryAfterGate", () => {
 		expect(thrown).toBe(failure);
 		expect(gate.isBlocked("typing")).toBe(false);
 		expect(parks).toEqual([]);
+	});
+
+	test("a new park sweeps expired entries of other keys and keeps live ones", () => {
+		const clock = clockAt();
+		const { gate } = gateWith(clock);
+		gate.park("post:111", 1_000);
+		gate.park("post:222", 100_000);
+		clock.advance(2_000);
+		gate.park("post:333", 1_000);
+		expect(gate.untilOf("post:111")).toBeUndefined();
+		expect(gate.untilOf("post:222")).toBe(START + 100_000);
+		expect(gate.untilOf("post:333")).toBe(START + 3_000);
+	});
+
+	test("call prunes an expired entry and runs the request", async () => {
+		const clock = clockAt();
+		const { gate } = gateWith(clock);
+		gate.park("post", 1_000);
+		clock.advance(2_000);
+		expect(
+			await gate.call(
+				"post",
+				async () => "sent",
+				() => new Error("blocked"),
+				() => undefined,
+			),
+		).toBe("sent");
+		expect(gate.untilOf("post")).toBeUndefined();
 	});
 });

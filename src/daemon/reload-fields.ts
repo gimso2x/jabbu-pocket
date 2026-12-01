@@ -5,7 +5,6 @@ import type { JabbuConfig } from "../config";
 
 /** Read by the running daemon on every use (after reload: the next inbound, card, answer, omp child or sweep). */
 export const LIVE_FIELDS = [
-	"skillReviewTurns",
 	"ownerSilenceFallbackMinutes",
 	"dispatchHosts",
 	"recordsRepo",
@@ -36,12 +35,11 @@ export const LIVE_FIELDS = [
 	"opsPanel",
 	// The lane manager reads `lanes.models` at every lane start.
 	"lanes",
-	// The briefing renderer reads it on every `!brief` (a moved chromium applies without a restart).
-	"briefing",
 	// The candidate pass reads it on every sweep.
 	"candidates",
-	// `!brief` reads `dashboard.opsStatus` for its host-check card on every call; the `jabbu-pocket dashboard` service still
-	// reads port/bind/herdrWebUrl only when it starts (`systemctl --user restart jabbu-dashboard`).
+	// The `#ops` panel reads `dashboard.usageLimits` on every collection; the server fields are read only when the
+	// `jabbu-pocket dashboard` service starts. `applyDashboardReload` splits the field, so a server-only change
+	// is restart-bound, not live — the field stays listed here so the live subfield is still reported.
 	"dashboard",
 ] as const satisfies ReadonlyArray<keyof JabbuConfig>;
 
@@ -80,3 +78,34 @@ export const RESTART_FIELDS = [
 export const CLI_FIELDS = ["sessionRetentionDays", "maxBundleBytes", "apply"] as const satisfies ReadonlyArray<
 	keyof JabbuConfig
 >;
+
+/**
+ * `dashboard` is split across the reload classes: only `usageLimits` is live (the #ops panel reads it on every
+ * collection), while the server fields (`port`, `bind`, `allowedHosts`, `peerHomes`, `channelNames`, `opsStatus`,
+ * `herdrWebUrl`) are read only when the `jabbu-pocket dashboard` service starts. A server-only change is therefore
+ * restart-bound — and the file is not recorded last-good — never reported as applied. Mirrors
+ * `applyLiveChannelsReload`: mutates `next`/`restartRequired`, returns the added `changed` entries.
+ */
+export function applyDashboardReload(
+	next: JabbuConfig,
+	current: JabbuConfig,
+	fresh: JabbuConfig,
+	restartRequired: string[],
+): string[] {
+	const serverOf = (dashboard: JabbuConfig["dashboard"]): Record<string, unknown> => {
+		if (dashboard === undefined) return {};
+		const { usageLimits: _live, ...server } = dashboard;
+		return server;
+	};
+	const live = JSON.stringify(current.dashboard?.usageLimits) !== JSON.stringify(fresh.dashboard?.usageLimits);
+	const server = JSON.stringify(serverOf(current.dashboard)) !== JSON.stringify(serverOf(fresh.dashboard));
+	if (!live && !server) return [];
+	if (live) {
+		const merged: Record<string, unknown> = serverOf(current.dashboard);
+		if (fresh.dashboard?.usageLimits !== undefined) merged.usageLimits = fresh.dashboard.usageLimits;
+		if (Object.keys(merged).length === 0) delete next.dashboard;
+		else next.dashboard = merged as NonNullable<JabbuConfig["dashboard"]>;
+	}
+	if (server) restartRequired.push("dashboard");
+	return live ? ["dashboard"] : [];
+}

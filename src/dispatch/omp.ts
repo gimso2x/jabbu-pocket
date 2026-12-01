@@ -1,7 +1,9 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
+import { killTree } from "../core/terminate-tree";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { type AssistantTail, lastAssistantProgram, parseLastAssistantOutput, sessionPathOf } from "../omp/session-tail";
-import { redact } from "../redact";
+import { redact, redactThenClip } from "../redact";
 import { recordProcessCall } from "./audit";
 
 export interface RunProcessResult {
@@ -21,7 +23,7 @@ export interface RunProcessOptions {
 	stdoutCap?: number;
 	/** Drops Slack and bot credential prefixes plus inherited git overrides, like every other child jabbu spawns. */
 	env?: Record<string, string>;
-	/** Aborting it kills the whole process group like the timeout does (`timedOut` stays false); the run still resolves. */
+	/** Aborting it kills the whole process tree like the timeout does (`timedOut` stays false); the run still resolves. */
 	signal?: AbortSignal;
 	/** Written to the child's stdin, which is then closed (absent: stdin is not connected). */
 	stdin?: string;
@@ -41,10 +43,13 @@ export function dispatchEnv(inherited: Record<string, string | undefined>): Reco
 	return env;
 }
 
-/** After a timeout or abort kills the group, how long a child that has not exited yet gets before the run ends anyway. */
+/** After a timeout or abort kills the tree, how long a child that has not exited yet gets before the run ends anyway. */
 const KILL_GRACE_MS = 2_000;
 
+const CUT_HIGH_HALF = /[\uD800-\uDBFF]$/; // a head cut never keeps the high half of a split pair
+const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/; // a tail cut never starts on its low half
 const spawnProcess: ProcessRunner = (cmd, opts) => {
+	if (opts.signal?.aborted) return Promise.resolve({ code: null, stdout: "", stderr: "", timedOut: false });
 	let child: ChildProcess;
 	try {
 		child = spawn(cmd[0] as string, cmd.slice(1), {
@@ -69,16 +74,22 @@ const spawnProcess: ProcessRunner = (cmd, opts) => {
 	let stdout = "";
 	let timedOut = false,
 		truncated = false;
-	const stdoutCap = opts.stdoutCap ?? DEFAULT_STDOUT_CAP;
-	child.stdout?.setEncoding("utf8");
-	child.stdout?.on("data", (chunk: string) => {
-		if (stdout.length + chunk.length > stdoutCap) truncated = true; // one read can cross the cap by itself
-		if (stdout.length < stdoutCap) stdout += chunk.slice(0, stdoutCap - stdout.length);
+	let stdoutCap = opts.stdoutCap ?? DEFAULT_STDOUT_CAP;
+	// Decoded here, not with `setEncoding`: on bun 1.4.5 a pipe read that ends mid-sequence sometimes swallows the rest and never emits `end`, so `close` never fires.
+	const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
+	child.stdout?.on("data", (chunk: Buffer) => {
+		const text = decoders.stdout.write(chunk);
+		if (stdout.length + text.length > stdoutCap) truncated = true; // one read can cross the cap by itself
+		if (stdout.length < stdoutCap) {
+			const room = stdoutCap - stdout.length;
+			stdout += room >= text.length ? text : text.slice(0, room).replace(CUT_HIGH_HALF, "");
+			if (room < text.length) stdoutCap = stdout.length; // a clipped pair's slot stays spent: no refill
+		}
 	});
 	let stderr = "";
-	child.stderr?.setEncoding("utf8");
-	child.stderr?.on("data", (chunk: string) => {
-		stderr = `${stderr}${chunk}`.slice(-4_000);
+	child.stderr?.on("data", (chunk: Buffer) => {
+		const combined = `${stderr}${decoders.stderr.write(chunk)}`;
+		stderr = combined.length > 4_000 ? combined.slice(-4_000).replace(CUT_LOW_HALF, "") : combined;
 	});
 	const done = Promise.withResolvers<{ code: number | null; spawnError?: string }>();
 	child.once("error", (error) => done.resolve({ code: null, spawnError: error.message }));
@@ -97,12 +108,9 @@ const spawnProcess: ProcessRunner = (cmd, opts) => {
 		exited = true;
 		if (killed) endKilled();
 	});
-	const killGroup = () => {
-		try {
-			if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
-		} catch {
-			child.kill("SIGKILL");
-		}
+	const killProcessTree = () => {
+		if (child.pid !== undefined) killTree(child.pid, "SIGKILL");
+		else child.kill("SIGKILL");
 		if (killed) return;
 		killed = true;
 		if (exited) endKilled();
@@ -110,21 +118,20 @@ const spawnProcess: ProcessRunner = (cmd, opts) => {
 	};
 	const timer = setTimeout(() => {
 		timedOut = true;
-		killGroup();
+		killProcessTree();
 	}, opts.timeoutMs ?? 600_000);
 	const { signal } = opts;
-	signal?.addEventListener("abort", killGroup, { once: true });
-	if (signal?.aborted) killGroup();
+	signal?.addEventListener("abort", killProcessTree, { once: true });
 	return done.promise.then(({ code, spawnError }) => {
 		clearTimeout(timer);
 		clearTimeout(grace);
-		signal?.removeEventListener("abort", killGroup);
+		signal?.removeEventListener("abort", killProcessTree);
 		if (spawnError !== undefined) return { code: null, stdout: `spawn failed: ${spawnError}`, timedOut };
 		return { code, stdout, stderr, timedOut, ...(truncated ? { truncated: true } : {}) };
 	});
 };
 
-/** One process with a hard timeout: the whole process group is killed, stdout is capped by the collector. Every external call of the bot passes here (herdr, ssh, task git), so this is where the dispatch audit line is written. */
+/** One process with a hard timeout: the whole process tree is killed, stdout is capped by the collector. Every external call of the bot passes here (herdr, ssh, task git), so this is where the dispatch audit line is written. */
 export const realProcessRunner: ProcessRunner = async (cmd, opts) => {
 	const startedAt = Date.now();
 	const result = await spawnProcess(cmd, opts);
@@ -146,7 +153,7 @@ export interface OmpPrintOptions {
 	model?: string;
 	/** `--tools <list>`, e.g. `read,grep,glob` for a read-only run (absent: omp's own default). */
 	tools?: string;
-	/** Aborting it kills the run's process group (the runner's `signal`). */
+	/** Aborting it kills the run's process tree (the runner's `signal`). */
 	signal?: AbortSignal;
 	/**
 	 * A run that must not take anything from its cwd or the user's discovery (the lane reviewer): `--config <configPath>`
@@ -194,7 +201,7 @@ export function ompPrintArgs(
 	];
 }
 
-/** `omp -p … -- <task>`: one-shot agent run for simple tasks. The task comes last after `--`, so a task starting with `-` is the prompt, never an omp flag. Output is capped; timeout kills the process group. */
+/** `omp -p … -- <task>`: one-shot agent run for simple tasks. The task comes last after `--`, so a task starting with `-` is the prompt, never an omp flag. Output is capped; timeout kills the process tree. */
 export async function runOmpPrint(options: OmpPrintOptions): Promise<OmpPrintResult> {
 	const maxChars = options.maxChars ?? 8_000;
 	const result = await (options.run ?? realProcessRunner)([...ompPrintArgs(options), "--", options.task], {
@@ -205,8 +212,8 @@ export async function runOmpPrint(options: OmpPrintOptions): Promise<OmpPrintRes
 	});
 	const suffix = result.timedOut ? "\n\n[시간 초과로 중단됨 — 출력 일부만 수집]" : "";
 	// Masked before the cap: a secret straddling the cap would otherwise leave a fragment the shapes no longer match.
-	const output = `${redact(result.stdout.trim()).slice(0, maxChars)}${suffix}`.trim();
-	const said = redact(result.stderr?.trim().split("\n").at(-1) ?? "").slice(0, 160);
+	const output = `${redactThenClip(result.stdout.trim(), maxChars)}${suffix}`.trim();
+	const said = redactThenClip(result.stderr?.trim().split("\n").at(-1) ?? "", 160);
 	const failure = `종료 코드 ${result.code ?? "없음"}${said === "" ? "" : `: ${said}`}`;
 	return {
 		ok: !result.timedOut && result.code === 0,
@@ -323,7 +330,7 @@ function herdrFailure(result: RunProcessResult, max = 160): string {
 			? `${error.code}${typeof error.message === "string" ? `: ${error.message}` : ""}`
 			: stderr || result.stdout.trim() || `exit ${result.code}`;
 	// Masked before the cut, like every other output of these runs: a secret cut short no longer matches its shape.
-	return redact(detail).slice(0, max);
+	return redactThenClip(detail, max);
 }
 
 /** `--env KEY=VALUE` pairs for herdr's `workspace create` / `tab create`: they reach the process launched in the new pane. */
@@ -463,18 +470,18 @@ export async function herdrRemoteStart(
 	}
 	const cleanup = uncancellable(runner);
 
-	const list = await herdrRun(["agent", "list"], runner);
-	if (list.code !== 0) return { ok: false, error: `agent list failed: ${herdrFailure(list, 120)}` };
-	if (parseHerdrAgents(list.stdout)?.some((agent) => agent.name === name) === true) {
-		return { ok: false, error: `herdr already has an agent named ${name}` };
-	}
+	const found = await herdrAgentEntry(name, runner);
+	if (!found.ok) return found;
+	if (found.agent !== undefined) return { ok: false, error: `herdr already has an agent named ${name}` };
 
 	const label = "jabbu-owners";
 	const wsList = await herdrRun(["workspace", "list"], runner);
 	if (wsList.code !== 0) return { ok: false, error: `workspace list failed: ${herdrFailure(wsList)}` };
 	const listedWorkspaces = parseHerdrJson<HerdrWorkspaceList>(wsList.stdout);
+	// Not JSON is an error, not an empty list: no silent duplicate owners workspace.
+	if (listedWorkspaces === undefined) return { ok: false, error: "workspace list output is not JSON" };
 	let workspaceId =
-		listedWorkspaces?.result?.workspaces?.find((workspace) => workspace.label === label)?.workspace_id ?? "";
+		listedWorkspaces.result?.workspaces?.find((workspace) => workspace.label === label)?.workspace_id ?? "";
 
 	let createdWorkspace = false;
 	let tabId = "";
@@ -490,7 +497,8 @@ export async function herdrRemoteStart(
 		tabId = createdWs?.result?.tab?.tab_id ?? "";
 		paneId = createdWs?.result?.root_pane?.pane_id ?? "";
 		createdWorkspace = true;
-		if (workspaceId === "" || paneId === "") return { ok: false, error: "workspace create returned no ids" };
+		if (workspaceId === "" || tabId === "" || paneId === "")
+			return { ok: false, error: "workspace create returned no ids" };
 	} else {
 		const tab = await herdrRun(
 			["tab", "create", "--workspace", workspaceId, "--cwd", cwd, "--label", name, "--no-focus", ...envArgs(input.env)],
@@ -501,9 +509,6 @@ export async function herdrRemoteStart(
 		tabId = createdTab?.result?.tab?.tab_id ?? "";
 		paneId = createdTab?.result?.root_pane?.pane_id ?? "";
 		if (tabId === "" || paneId === "") return { ok: false, error: "tab create returned no ids" };
-	}
-	if (workspaceId === "" || tabId === "") {
-		return { ok: false, error: createdWorkspace ? "workspace create returned no ids" : "tab create returned no ids" };
 	}
 
 	await herdrRun(["tab", "rename", tabId, name], runner);
@@ -752,6 +757,6 @@ export async function herdrReadAgent(
 ): Promise<{ ok: boolean; output?: string; error?: string }> {
 	const result = await herdrRun(["agent", "read", name], options);
 	return result.code === 0
-		? { ok: true, output: redact(result.stdout.trim()).slice(-4_000) }
+		? { ok: true, output: redact(result.stdout.trim()).slice(-4_000).replace(CUT_LOW_HALF, "") }
 		: { ok: false, error: herdrFailure(result) };
 }

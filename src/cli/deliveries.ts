@@ -10,12 +10,15 @@ const USAGE_LINE = "usage: jabbu-pocket deliveries <list|ack|resend>";
 type Verb = "list" | "ack" | "resend";
 
 /** What the owner mistyped, or the verb to run: the two failure shapes the command line may take. */
-function readCall(args: string[]): Verb | { error: string } {
-	const [verb, idText, ...rest] = args;
-	if (verb !== "list" && verb !== "ack" && verb !== "resend") return { error: USAGE_LINE };
-	if (rest.length > 0) return { error: `${USAGE_LINE} (too many arguments)` };
+function readCall(args: string[]): Verb | { error: string; usage: boolean } {
+	const [verb, idText] = args;
+	// No verb is a usage error; an unknown one is a one-line usage error like every other command.
+	if (verb === undefined) return { error: USAGE_LINE, usage: true };
+	if (verb !== "list" && verb !== "ack" && verb !== "resend")
+		return { error: `deliveries: unknown subcommand ${verb} (jabbu-pocket --help)`, usage: false };
+	if (args.length > (verb === "list" ? 1 : 2)) return { error: `${USAGE_LINE} (too many arguments)`, usage: true };
 	if (verb !== "list" && (idText === undefined || !/^\d+$/.test(idText)))
-		return { error: `deliveries ${verb}: needs a delivery id` };
+		return { error: `deliveries ${verb}: needs a delivery id`, usage: true };
 	return verb;
 }
 
@@ -23,7 +26,7 @@ function readCall(args: string[]): Verb | { error: string } {
 export function deliveriesCommand(args: string[], homeDir: string): number {
 	const call = readCall(args);
 	if (typeof call !== "string") {
-		process.stderr.write(`${call.error}\n${DELIVERIES_USAGE}`);
+		process.stderr.write(call.usage ? `${call.error}\n${DELIVERIES_USAGE}` : `${call.error}\n`);
 		return 2;
 	}
 	const ledger = openDeliveriesLedgerFor(homeDir);

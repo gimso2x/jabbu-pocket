@@ -1,292 +1,40 @@
-import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { ConfigError, HOME_MODE, type JabbuConfig, loadConfig, readDiscordToken, SECRET_MODE } from "../config";
-import { DiscordRest } from "../discord/rest";
-import { buildChildEnv, withOmpProfile } from "../omp/env";
+import { ConfigError, HOME_MODE, type JabbuConfig, loadConfig } from "../config";
 import { checkOmpRuntime } from "../omp/runtime-check";
-import { CODE_ROLLBACK_JOURNAL, type CodeRollbackJournal, readCodeRollbackJournal } from "../ops/apply";
-import { BUNDLE_SOURCES, readStamp } from "../ops/backup";
-import { BACKUP_MAX_AGE_MS } from "../ops/gates";
-import { OWNER_NOTES_MAX_BYTES, PERSONA_MAX_BYTES, SOUL_MAX_BYTES } from "../safety/prompt";
 import { checkCoreDumpLimit } from "./core-dump";
+import {
+	checkBackupBundle,
+	checkCodeRollbackJournal,
+	checkDiscord,
+	checkInjectedFiles,
+	checkRecordsBackup,
+	checkSweepHeartbeat,
+	escapeControl,
+	modeOf,
+	octal,
+} from "./doctor-checks";
+import { listOmpModels, readJudgeRole } from "./doctor-omp";
+import { checkConfigRepos } from "./doctor-repos";
+import { checkSupervisorDefault } from "./doctor-supervisor";
+import { checkLogs } from "./log-health";
 import { readVersion } from "./tools";
 
-/** What a short `omp` probe printed, or why it could not be read (spawn error, time limit, unreadable stdout). */
-type OmpProbe = { out: string; code: number } | { failure: string };
-
-/**
- * Runs `omp <args>` with the env the RPC driver gives omp, under a time limit. The child gets its own process group:
- * a launcher's grandchild holding stdout open would keep the read waiting past the limit, so the whole group is killed.
- */
-async function probeOmp(
-	ompExecutable: string,
-	args: string[],
-	timeoutMs: number,
-	ompProfile: string | undefined,
-	base: Record<string, string | undefined>,
-): Promise<OmpProbe> {
-	let proc: Bun.Subprocess<"ignore", "pipe", "ignore">;
-	try {
-		proc = Bun.spawn([ompExecutable, ...args], {
-			stdout: "pipe",
-			stderr: "ignore",
-			stdin: "ignore",
-			detached: true,
-			env: withOmpProfile(buildChildEnv({}, base), ompProfile),
-		});
-	} catch (error) {
-		return { failure: `cannot run ${ompExecutable} (${(error as NodeJS.ErrnoException).code ?? String(error)})` };
-	}
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	try {
-		const timedOut = new Promise<"timeout">((resolve) => {
-			timer = setTimeout(() => resolve("timeout"), timeoutMs);
-		});
-		const result = await Promise.race([Promise.all([new Response(proc.stdout).text(), proc.exited]), timedOut]);
-		if (result === "timeout") {
-			try {
-				process.kill(-proc.pid, "SIGKILL");
-			} catch {
-				// ESRCH: the group is already gone
-			}
-			await proc.exited;
-			return { failure: `timeout after ${timeoutMs / 1000}s` };
-		}
-		return { out: result[0], code: result[1] };
-	} catch {
-		return { failure: "unparsable output" };
-	} finally {
-		clearTimeout(timer);
-	}
-}
-
-/**
- * How many chat models `omp models --json` lists, run with the env the RPC driver gives omp. Zero means no provider
- * login and no API key: every turn would fail with "No default model selected", so doctor says so before the first DM.
- * A string is the reason the count could not be read (timeout, exit code, unparsable output).
- */
-export async function countOmpModels(
-	ompExecutable: string,
-	timeoutMs = 30_000,
-	/** Config `ompProfile`: the bot profile's models and login (`withOmpProfile`). */
-	ompProfile?: string,
-	base: Record<string, string | undefined> = process.env,
-): Promise<number | string> {
-	const probe = await probeOmp(ompExecutable, ["models", "--json"], timeoutMs, ompProfile, base);
-	if ("failure" in probe) return probe.failure;
-	if (probe.code !== 0) return `omp models exited ${probe.code}`;
-	try {
-		const parsed = JSON.parse(probe.out) as { models?: unknown };
-		return Array.isArray(parsed.models) ? parsed.models.length : "unparsable output";
-	} catch {
-		return "unparsable output";
-	}
-}
-
-/** The result of the judge-role probe: what the role resolves to, or why the role could not be read. */
-export type JudgeRole = { model: string } | { unreadable: string } | { missing: true };
-
-/**
- * `modelRoles.judge` as `omp --config <overlay> config list --json` resolves it. A read-only probe: no model is chosen
- * and no call is made (the source's rule: recommend the role, never pick or call a model). A config list that does not
- * come back (exit code, timeout, unparsable output) is `unreadable` — a missing role and an unreadable answer are
- * different lines in the report, since only the first is the owner's to set. Without an overlay the bot omp reads its
- * own global config, which is not this install's judge, so that case is `unreadable` too. A missing probe answer is
- * cross-checked against the overlay file itself (qa-z #9 — the children run with `--config <overlay>`).
- */
-export async function readJudgeRole(
-	ompExecutable: string,
-	overlayConfig: string | undefined,
-	timeoutMs = 30_000,
-	ompProfile?: string,
-	base: Record<string, string | undefined> = process.env,
-): Promise<JudgeRole> {
-	if (overlayConfig === undefined) return { unreadable: "no ompConfigOverlay for this install" };
-	const args = ["--config", overlayConfig, "config", "list", "--json"];
-	const probe = await probeOmp(ompExecutable, args, timeoutMs, ompProfile, base);
-	if ("failure" in probe) return { unreadable: probe.failure };
-	if (probe.code !== 0) return { unreadable: `omp config list exited ${probe.code}` };
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(probe.out);
-	} catch {
-		return { unreadable: "unparsable output" };
-	}
-	if (typeof parsed !== "object" || parsed === null) return { unreadable: "unparsable output" };
-	const roles = (parsed as { modelRoles?: { value?: unknown } }).modelRoles?.value;
-	// No role storage at all reads as an unset role: omp keeps roles inside `modelRoles`, and an overlay that sets
-	// none leaves the global ones in place — so what is read here is the effective value.
-	const judge = typeof roles === "object" && roles !== null ? (roles as Record<string, unknown>).judge : undefined;
-	if (typeof judge === "string" && judge.trim() !== "") return { model: judge };
-	// qa-z #9: the probe does not always merge the overlay — the file itself is checked as the effective role.
-	const fromOverlay = overlayJudgeRole(overlayConfig);
-	return fromOverlay === undefined ? { missing: true } : { model: fromOverlay };
-}
-
-/** A YAML value as a mapping, or undefined for anything else (a list, a scalar, null). */
-const mappingOf = (value: unknown): Record<string, unknown> | undefined =>
-	typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
-
-/** `modelRoles.judge` straight from the overlay file (qa-z #9), or undefined when the file sets none or is unreadable. */
-function overlayJudgeRole(overlayConfig: string): string | undefined {
-	let parsed: unknown;
-	try {
-		parsed = Bun.YAML.parse(readFileSync(overlayConfig, "utf8"));
-	} catch {
-		return undefined;
-	}
-	const judge = mappingOf(mappingOf(parsed)?.modelRoles)?.judge;
-	return typeof judge === "string" && judge.trim() !== "" ? judge : undefined;
-}
+export {
+	checkBackupBundle,
+	checkCodeRollbackJournal,
+	checkDiscord,
+	checkInjectedFiles,
+	checkRecordsBackup,
+	escapeControl,
+};
 
 /** Config errors that only concern the token files; doctor reports those per file and keeps going. */
 const isTokenFileError = (error: unknown): error is ConfigError =>
 	error instanceof ConfigError &&
-	(error.code === "secret_missing" ||
-		error.code === "secret_permissions" ||
+	(["secret_missing", "secret_permissions"].includes(error.code) ||
 		(error.code === "config_invalid" && error.message.includes("field=channels.discord.botTokenFile")));
-
-/** `\uXXXX` for every control and format character, so a value read from a file cannot start a new doctor line. */
-export const escapeControl = (text: string): string =>
-	text.replace(/[\p{Cc}\p{Cf}]/gu, (c) => `\\u${(c.codePointAt(0) ?? 0).toString(16).padStart(4, "0")}`);
-
-const modeOf = (path: string): number => statSync(path).mode & 0o777;
-const octal = (mode: number): string => `0${mode.toString(8)}`;
-
-type Report = (ok: boolean, name: string, detail: string) => void;
-
-/**
- * `channels.discord` set: the token file's mode, then the token against `GET /users/@me` (bot id and name) and
- * `GET /gateway/bot` (gateway URL). Only ids, names and URLs are printed. Off: no line at all.
- */
-export async function checkDiscord(
-	config: JabbuConfig,
-	report: Report,
-	fetchImpl: typeof fetch = fetch,
-): Promise<void> {
-	const discord = config.channels.discord;
-	if (discord === undefined) return;
-	const tokenMissing = `missing: ${discord.botTokenFile} (put the bot token there, mode 0600)`;
-	let token: string;
-	try {
-		const mode = modeOf(discord.botTokenFile);
-		report(mode === SECRET_MODE, "discord token", `mode=${octal(mode)} expected=${octal(SECRET_MODE)}`);
-		if (mode !== SECRET_MODE) return;
-		token = readDiscordToken(config);
-	} catch (error) {
-		report(false, "discord token", error instanceof ConfigError ? error.code : tokenMissing);
-		return;
-	}
-	const rest = new DiscordRest({ token, fetchImpl });
-	try {
-		const user = await rest.getCurrentUser();
-		report(true, "discord users/@me", escapeControl(`bot_user_id=${user.id} username=${user.username ?? "?"}`));
-	} catch (error) {
-		report(false, "discord users/@me", escapeControl(error instanceof Error ? error.message : String(error)));
-	}
-	try {
-		const gateway = await rest.getGatewayBot();
-		report(true, "discord gateway/bot", escapeControl(`url=${gateway.url}`));
-	} catch (error) {
-		report(false, "discord gateway/bot", escapeControl(error instanceof Error ? error.message : String(error)));
-	}
-}
-
-/**
- * The `backup bundle` line. The bundle carries the conversation memory and operator files (sessions/, config.json,
- * workspace/, scripts/); a home that only backs up the ledger is half protected, so the stamp must name a bundle that
- * still exists and is fresh. A ledger-only home has no bundle sources at all — `runBackup` correctly writes no bundle
- * there, so that stamp passes.
- */
-export function checkBackupBundle(homeDir: string, report: Report, warn: (name: string, detail: string) => void): void {
-	const stamp = readStamp(join(homeDir, "backups"));
-	const bundleSources = BUNDLE_SOURCES.filter((name) => existsSync(join(homeDir, name)));
-	if (stamp === undefined && !existsSync(join(homeDir, "jabbu.db"))) {
-		// The daemon has never started: there is nothing to back up yet, and its first start makes the first backup.
-		warn("backup bundle", "stamp=missing (first install: the daemon makes the first backup when it starts)");
-	} else if (stamp === undefined) {
-		report(false, "backup bundle", "stamp=missing (run jabbu-pocket backup once and enable jabbu-backup.timer)");
-	} else if (stamp.bundle === undefined && bundleSources.length > 0) {
-		report(false, "backup bundle", "bundle=none (run jabbu-pocket backup again)");
-	} else if (stamp.bundle === undefined) {
-		report(true, "backup bundle", "sources=none (ledger-only home)");
-	} else if (!existsSync(join(homeDir, "backups", stamp.bundle))) {
-		report(false, "backup bundle", `bundle=${escapeControl(stamp.bundle)} missing`);
-	} else {
-		const hours = (Date.now() - stamp.ts.getTime()) / 3_600_000;
-		report(
-			hours <= BACKUP_MAX_AGE_MS / 3_600_000,
-			"backup bundle",
-			`bundle=${escapeControl(stamp.bundle)} hours=${hours.toFixed(1)}`,
-		);
-	}
-}
-
-/** Share of an injected file's cap from which doctor warns that it is about to be cut. */
-const INJECTED_WARN_RATIO = 0.9;
-
-/**
- * `warn` lines for the workspace files the floors prompt injects (`persona.md`, `soul.md`, `owner.md`) at or over 90%
- * of their cap, or past it (then their tail is cut off). Sizes are of the symlink target; a missing file says nothing.
- */
-export function checkInjectedFiles(homeDir: string, warn: (name: string, detail: string) => void): void {
-	const caps: ReadonlyArray<[string, number]> = [
-		["persona.md", PERSONA_MAX_BYTES],
-		["soul.md", SOUL_MAX_BYTES],
-		["owner.md", OWNER_NOTES_MAX_BYTES],
-	];
-	for (const [name, cap] of caps) {
-		let size: number;
-		try {
-			const stat = statSync(join(homeDir, "workspace", name));
-			if (!stat.isFile()) {
-				warn(`injected ${name}`, `${stat.isDirectory() ? "EISDIR: " : ""}not a regular file`);
-				continue;
-			}
-			size = stat.size;
-		} catch {
-			continue;
-		}
-		const percent = Math.floor((size / cap) * 100);
-		if (size > cap) {
-			warn(`injected ${name}`, `${size}/${cap} bytes (${percent}%): over the cap, injected with its tail cut off`);
-		} else if (size >= cap * INJECTED_WARN_RATIO) {
-			warn(`injected ${name}`, `${size}/${cap} bytes (${percent}%): near the cap, trim it before it is cut off`);
-		}
-	}
-}
-
-/**
- * The `code rollback` line: a `detach` code rollback left the checkout on head.last-good (journal in the absolute git
- * dir), so the owner learns how to come back. Nothing when there is no journal or `repoDir` is not a git checkout.
- */
-export function checkCodeRollbackJournal(repoDir: string, warn: (name: string, detail: string) => void): void {
-	// qa-z #62: without git on PATH the spawn throws ENOENT and would kill the whole doctor run before the discord
-	// check; a host without git has no checkout to report on anyway.
-	if (Bun.which("git") === null) return;
-	const gitDir = Bun.spawnSync(["git", "-C", repoDir, "rev-parse", "--absolute-git-dir"], {
-		stdout: "pipe",
-		stderr: "pipe",
-	});
-	if (gitDir.exitCode !== 0) return;
-	const path = join(gitDir.stdout.toString().trim(), CODE_ROLLBACK_JOURNAL);
-	let journal: CodeRollbackJournal | undefined;
-	try {
-		journal = readCodeRollbackJournal(gitDir.stdout.toString().trim());
-	} catch (error) {
-		warn(
-			"code rollback",
-			`${path} unreadable (${error instanceof Error ? error.message : String(error)}): check the checkout, then bun src/main.ts apply --clear-rollback`,
-		);
-		return;
-	}
-	if (journal === undefined) return;
-	warn(
-		"code rollback",
-		`${escapeControl(journal.lastGood.slice(0, 7))}로 되돌린 상태(원인 ${escapeControl(journal.head.slice(0, 7))}, apply ${escapeControl(journal.stamp)}), 복귀: git checkout main && git pull --ff-only && bun src/main.ts apply`,
-	);
-}
 
 /** The network calls `runDoctor` makes; tests pass fakes so the report never reaches Discord. */
 export interface DoctorNetwork {
@@ -339,6 +87,9 @@ export async function runDoctor(
 		if (config === undefined) report(false, "config", failure instanceof ConfigError ? failure.message : "unreadable");
 	}
 	if (config) {
+		// Warnings are probable mistakes (an unknown key, an ignored key): doctor is the owner's way to validate a
+		// config edit, so each gets a line here; a warning never counts as a failed check.
+		for (const warning of config.warnings ?? []) warn("config", `${warning.field} (${warning.reason})`);
 		try {
 			accessSync(config.ompExecutable, constants.X_OK);
 			const version = await readVersion([config.ompExecutable, "--version"]);
@@ -361,17 +112,26 @@ export async function runDoctor(
 				"omp runtime",
 				problem === undefined ? `executable=${config.ompExecutable}` : `${problem.code} ${problem.message}`,
 			);
-			const models = await countOmpModels(config.ompExecutable, 30_000, config.ompProfile);
-			report(
-				typeof models === "number" && models > 0,
-				"omp models",
-				typeof models === "number"
-					? models > 0
-						? `available=${models}`
-						: "available=0 (run: omp login, or set a provider API key, as the account that runs jabbu)"
-					: models,
-			);
-			// A missing judge role fails at runtime (worker-tier calls, auto review), so it is a `warn` here: the role is
+			const models = await listOmpModels(config.ompExecutable, 30_000, config.ompProfile);
+			const modelsDetail = Array.isArray(models)
+				? models.length > 0
+					? `available=${models.length}`
+					: "available=0 (run: omp login, or set a provider API key, as the account that runs jabbu)"
+				: models;
+			report(Array.isArray(models) && models.length > 0, "omp models", modelsDetail);
+			// The configured default model is what the first turn asks for: a typo passes the count above and
+			// fails only at the first turn (or a `model_stale_no_fallback` warn at session restore).
+			if (config.model !== undefined && Array.isArray(models) && models.length > 0) {
+				const listed = models.includes(config.model);
+				report(
+					listed,
+					"omp model",
+					listed
+						? config.model
+						: `${config.model} is not among the ${models.length} models omp lists (check "model" in ${config.configPath})`,
+				);
+			}
+			// A missing judge role fails when a turn runs an omp-side judge call (e.g. worker-tier evaluation), so it is a `warn` here: the role is
 			// the owner's to set and a warning never counts as a failed check. An unreadable answer is its own line: only
 			// the missing role is actionable.
 			const judge = await readJudgeRole(config.ompExecutable, config.ompConfigOverlay, 30_000, config.ompProfile);
@@ -399,24 +159,47 @@ export async function runDoctor(
 			const credentials = join(homedir(), ".gemini", "oauth_creds.json");
 			const present = existsSync(credentials);
 			report(present, "agy auth", present ? `${credentials} present` : `no ${credentials} (run: agy, then sign in)`);
+			// The accounts pool reads <dir>/order at the first agy turn: a typo'd dir passes load and fails only then.
+			if (config.agyAccounts !== undefined) {
+				const order = join(config.agyAccounts.dir, "order");
+				let readable = false;
+				try {
+					readable = statSync(order).isFile();
+					if (readable) accessSync(order, constants.R_OK);
+				} catch {
+					readable = false;
+				}
+				report(
+					readable,
+					"agy accounts",
+					readable
+						? `${order} readable`
+						: `${order} is not a readable file (check "agyAccounts.dir" in ${config.configPath})`,
+				);
+			}
 		}
+		checkConfigRepos(config, report, warn);
 	}
 	// The version beside the path is that bun's own answer; the bun running this report is named only when it differs.
 	const bunPath = Bun.which("bun");
 	const pathBunVersion = bunPath === null ? undefined : await readVersion([bunPath, "--version"]);
-	report(
-		bunPath !== null,
-		"bun",
+	const bunDetail =
 		bunPath === null
 			? `not on PATH (running ${Bun.version})`
-			: `${bunPath} ${pathBunVersion}${pathBunVersion === Bun.version ? "" : ` (running ${Bun.version})`}`,
-	);
+			: `${bunPath} ${pathBunVersion}${pathBunVersion === Bun.version ? "" : ` (running ${Bun.version})`}`;
+	report(bunPath !== null, "bun", bunDetail);
 
 	checkBackupBundle(homeDir, report, warn);
+	checkLogs(homeDir, report, warn);
+	checkSweepHeartbeat(homeDir, warn);
+	if (config !== undefined) checkRecordsBackup(config, homeDir, warn);
 	checkInjectedFiles(homeDir, warn);
 	checkCoreDumpLimit(join(process.env.HOME || homedir(), ".config", "systemd", "user"), warn);
-	if (repoDir !== undefined) checkCodeRollbackJournal(repoDir, warn);
+	if (repoDir !== undefined) {
+		checkCodeRollbackJournal(repoDir, warn);
+		await checkSupervisorDefault(homeDir, repoDir, warn);
+	}
 
-	if (config) await checkDiscord(config, report, fetchImpl);
+	if (config) await checkDiscord(config, report, fetchImpl, homeDir);
 	return failures === 0 ? 0 : 1;
 }

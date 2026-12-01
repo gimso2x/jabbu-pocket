@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 /**
  * Fake `agy acp` for wire tests: JSON-RPC 2.0 over stdio as agy 1.5.16 speaks it. Driven by env plus prompt markers:
  * - FAKE_AGY_LOG: argv, every in/out message and marker events are appended there as JSON lines.
+ * - FAKE_AGY_FLASH_LEVELS="low,medium": `gemini-3.8-flash` offers only those `thought_level` values.
  * - FAKE_AGY_UNKNOWN_SESSION=1: `session/load` fails like agy for a session it cannot find; a load that works replays
  *   the conversation as updates (a user chunk, an agent chunk, a tool call, usage 900/1000) before it answers.
  * - "@quota": streams agy's quota retry notice (RESOURCE_EXHAUSTED, code 429) split over two chunks and holds the
@@ -18,6 +19,9 @@ import { createInterface } from "node:readline";
  * - "@hold-stdout": a detached bun sleeper holding stdout, then the prompt never answers (cancel is ignored
  *   too): the client's exit must settle on the exit code, not on stdout EOF. A text chunk goes after the spawn,
  *   so a test waiting for it knows the sleeper already exists.
+ * - "@spawn-on-term": arms a SIGTERM trap that spawns a setsid sleeper (logged as `grand-late`, holding no pipe)
+ *   and otherwise ignores the signal, so the prompt stays held: the SIGKILL wave must re-read the tree to reach
+ *   a descendant spawned after the SIGTERM wave.
  * - "@holdmsg": emits a text chunk before waiting on SIGUSR1 / `session/cancel` (no tool call).
  * - "@holdtool": a tool call in_progress until SIGUSR1 (completes it, answers HELD-TOOL-DONE) or `session/cancel`.
  * - "@deaf": starts a grandchild that connects to the unix socket FAKE_AGY_GRAND_SOCK and stays, reports a tool call
@@ -26,10 +30,13 @@ import { createInterface } from "node:readline";
  *   client replied; "@askalways" offers only allow_always and reject_once; "@askother" asks `fs/read_text_file`.
  * - initialize offers `promptCapabilities.image` unless FAKE_AGY_NO_IMAGE=1.
  * - "@lost": the prompt fails like agy's lost trajectory; "@lostload" only on a session opened by `session/load`.
+ *   "@lost900": like "@lost", but first reports `usage_update` 900/1000 on a loaded session, so the reopened
+ *   session would inherit a full window if the driver kept the dead session's context.
  * - FAKE_AGY_HOLD_NEW=1: `session/new` answers only on `session/cancel` or SIGUSR1.
  * - "@refuse": replies `stopReason: "refusal"`. "@die": exits 3 mid-turn. "@longline": writes a 2MiB line with no newline, then holds the prompt (the client's line cap must end it). "@full" / "@half": `usage_update` used
  *   800 / 500 of size 1000 before the reply (otherwise 100). "@no-usage": the reply still carries usage, but no
- *   `usage_update` arrives, so the driver cannot judge rotation.
+ *   `usage_update` arrives, so the driver cannot judge rotation. "@empty-usage": the reply carries `usage: {}` and
+ *   no text, like a no-model-call reply; it must count no model call.
  * - anything else: answers `REPLY<n>:<last line of the prompt>` in two chunks (n = prompts of this process).
  */
 
@@ -76,11 +83,35 @@ log({ dir: "argv", argv: process.argv.slice(2) });
 
 const MODELS = ["gemini-4-neon", "gemini-pro-orchestrator-neon", "gemini-3.8-flash"];
 const LEVELS = ["low", "medium", "high", "xhigh"];
+/** Narrowed `thought_level` set for gemini-3.8-flash (a model offering fewer levels than the persisted one). */
+const FLASH_LEVELS = (process.env.FAKE_AGY_FLASH_LEVELS ?? "")
+	.split(",")
+	.map((s) => s.trim())
+	.filter((s) => s !== "");
+const levelsFor = (name: string): readonly string[] =>
+	name === "gemini-3.8-flash" && FLASH_LEVELS.length > 0 ? FLASH_LEVELS : LEVELS;
 let model = "gemini-4-neon";
 let level = "high";
 let sessionId = "";
 /** Whether the current session was opened by `session/load` (what "@lostload" fails on). */
 let loaded = false;
+/** Armed by "@spawn-on-term": the next SIGTERM spawns a setsid sleeper and is otherwise ignored. */
+let spawnOnTerm = false;
+process.on("SIGTERM", () => {
+	if (!spawnOnTerm) {
+		// No trap armed: die by the signal as if no handler ran.
+		process.removeAllListeners("SIGTERM");
+		process.kill(process.pid, "SIGTERM");
+		return;
+	}
+	spawnOnTerm = false;
+	const grand = spawn(process.execPath, ["-e", "setInterval(() => {}, 1e9);"], {
+		detached: true,
+		stdio: "ignore",
+	});
+	grand.unref();
+	log({ dir: "grand-late", pid: grand.pid });
+});
 let prompts = 0;
 let held: { id: unknown; onSignal: () => void; onCancel?: () => void } | undefined;
 
@@ -90,7 +121,11 @@ function configOptions(): Array<Record<string, unknown>> {
 		{ id: "mode", currentValue: "default", options: [{ value: "default", name: "Default" }] },
 	];
 	if (!model.includes("orchestrator")) {
-		options.splice(1, 0, { id: "thought_level", currentValue: level, options: LEVELS.map((value) => ({ value })) });
+		options.splice(1, 0, {
+			id: "thought_level",
+			currentValue: level,
+			options: levelsFor(model).map((value) => ({ value })),
+		});
 	}
 	return options;
 }
@@ -172,6 +207,7 @@ function prompt(id: unknown, text: string): void {
 		});
 		return;
 	}
+	if (text.includes("@lost900") && loaded) update({ sessionUpdate: "usage_update", used: 900, size: 1000 });
 	if (text.includes("@lost") && (loaded || !text.includes("@lostload"))) {
 		send({ id, error: { code: -32603, message: `Trajectory not found: ${sessionId}` } });
 		return;
@@ -211,6 +247,12 @@ function prompt(id: unknown, text: string): void {
 		held = { id, onSignal: () => finish("HELD-DONE") };
 		return;
 	}
+	if (text.includes("@spawn-on-term")) {
+		spawnOnTerm = true;
+		held = { id, onSignal: () => finish("HELD-DONE"), onCancel: () => reply(id, "cancelled") };
+		update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "WAIT\n" } });
+		return;
+	}
 	if (text.includes("@holdmsg")) {
 		held = { id, onSignal: () => finish("HELD-DONE"), onCancel: () => reply(id, "cancelled") };
 		update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "WAIT\n" } });
@@ -246,6 +288,10 @@ function prompt(id: unknown, text: string): void {
 		const status = text.includes("@failtool") ? "failed" : "completed";
 		const output = text.includes("@nooutput") ? {} : { rawOutput: { output: "hi\n", exit_code: 0 } };
 		update({ sessionUpdate: "tool_call_update", ...tool, status, rawInput, ...output });
+	}
+	if (text.includes("@empty-usage")) {
+		send({ id, result: { stopReason: "end_turn", usage: {} } });
+		return;
 	}
 	const last = text.split("\n").at(-1) ?? "";
 	const tag = ECHO_DIR ? `[${APP_DATA_DIR ?? "default"}] ` : "";
@@ -341,7 +387,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 					}
 					model = value;
 				} else if (params.configId === "thought_level") {
-					if (model.includes("orchestrator") || !LEVELS.includes(value)) {
+					if (model.includes("orchestrator") || !levelsFor(model).includes(value)) {
 						return send({
 							id: message.id,
 							error: { code: -32602, message: `Thinking level "${value}" is not offered` },

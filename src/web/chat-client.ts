@@ -1,13 +1,15 @@
+import { FETCH_TIMEOUT_CLIENT } from "../dashboard/client-ui-helpers";
 import { CHAT_RENDER_SCRIPT } from "./chat-client-render";
 
 /** Standalone browser script loaded only on `?view=chat` (keeps main dashboard script budget intact). */
 export const CHAT_SCRIPT = `(() => {
+${FETCH_TIMEOUT_CLIENT}
   const initEl = document.getElementById("wc-init");
   if (!initEl) return;
   const state = JSON.parse(initEl.textContent || "{}");
   let csrfToken = document.querySelector('meta[name="jabbu-csrf"]')?.getAttribute("content") || "";
   let bots = Array.isArray(state.bots) ? state.bots : [];
-  let activeBot = state.activeBot || bots[0]?.id || "songbak";
+  let activeBot = state.activeBot || bots[0]?.id || "main";
   let activeConv = state.activeConversation || "";
   let conversations = Array.isArray(state.conversations) ? state.conversations : [];
   let messages = Array.isArray(state.messages) ? state.messages : [];
@@ -17,8 +19,9 @@ export const CHAT_SCRIPT = `(() => {
   let parentMessage = state.parentMessage || null;
   let searchQuery = "";
   let es = null;
+  let loadGen = 0;
   let seenThreadIds = new Set(threadMessages.map((m) => m.id));
-  const queues = { main: { files: [], uploading: 0 }, thread: { files: [], uploading: 0 } };
+  const queues = { main: { files: [], uploading: 0, sending: false }, thread: { files: [], uploading: 0, sending: false } };
   const $ = (id) => document.getElementById(id);
   const bodyEl = $("wc-body"), side = $("wc-sidebar"), backdrop = $("wc-backdrop");
   const botListEl = $("wc-bot-list"), convListEl = $("wc-conv-list"), sigEl = $("wc-sig-summary"), sseEl = $("wc-sse-state");
@@ -32,14 +35,15 @@ export const CHAT_SCRIPT = `(() => {
   };
   ${CHAT_RENDER_SCRIPT}
 
-  const botInfo = () => bots.find((b) => b.id === activeBot) || bots[0] || { id: activeBot, name: "송박", accent: "#58A6FF" };
+  const botInfo = () => bots.find((b) => b.id === activeBot) || bots[0] || { id: activeBot, name: "봇", accent: "#58A6FF" };
   const botQs = () => "bot=" + encodeURIComponent(activeBot);
   const setErr = (scope, msg) => {
     const el = scopes[scope].err;
     if (!el) return;
-    el.textContent = msg || "";
-    el.hidden = !msg;
+    el.textContent = msg || ""; el.hidden = !msg;
   };
+  /** A failed request shows one fixed Korean line; the raw failure goes to the console, never the screen. */
+  const showErr = (scope, err, line) => { console.error(err); setErr(scope, line); };
   const setSseState = (live) => {
     if (!sseEl) return;
     sseEl.className = "wc-sig wc-sig-sse " + (live ? "is-live" : "is-wait");
@@ -52,26 +56,23 @@ export const CHAT_SCRIPT = `(() => {
     const parts = ["?view=chat", botQs()];
     if (activeConv) parts.push("c=" + encodeURIComponent(activeConv));
     if (activeThread) parts.push("t=" + encodeURIComponent(activeThread));
-    const url = parts.join("&");
-    if (replace) history.replaceState(null, "", url);
-    else history.pushState(null, "", url);
+    const url = parts.join("&"); if (replace) history.replaceState(null, "", url); else history.pushState(null, "", url);
   };
 
   const threadMap = () => {
-    const map = new Map();
-    for (const t of threads) if (t.parentMessageId) map.set(t.parentMessageId, t);
+    const map = new Map(); for (const t of threads) if (t.parentMessageId) map.set(t.parentMessageId, t);
     return map;
   };
 
   const headerEls = { titleEl, chanBotEl, inputEl: scopes.main.input, tToggleBtn };
-  const renderAllMessages = (scrollMain, scrollThread) => {
+  const renderAllMessages = (scrollMain, scrollThread, forceScroll) => {
     const b = botInfo();
     const conv = conversations.find((c) => c.conversation === activeConv);
     syncHeaderUi(headerEls, conv, b, threads.length, activeThread);
     const emptyMain = !activeConv
       ? '<div class="wc-empty">왼쪽에서 대화를 고르거나 새 대화를 여세요.</div>'
       : '<div class="wc-empty">대화를 시작해 보세요. 파일 첨부나 이미지 붙여넣기도 됩니다.</div>';
-    renderTimeline(msgBox, activeConv ? messages : [], b, threadMap(), true, emptyMain, scrollMain);
+    renderTimeline(msgBox, activeConv ? messages : [], b, threadMap(), true, emptyMain, scrollMain, forceScroll);
     bodyEl?.classList.toggle("has-thread", Boolean(activeThread));
     if (activeThread) {
       if (tTitleEl) tTitleEl.textContent = "🧵 스레드";
@@ -82,36 +83,37 @@ export const CHAT_SCRIPT = `(() => {
           tParentEl.hidden = false;
         } else tParentEl.hidden = true;
       }
-      renderTimeline(tMsgBox, threadMessages, b, new Map(), false, '<div class="wc-empty">첫 답글을 남겨 보세요.</div>', scrollThread);
+      renderTimeline(tMsgBox, threadMessages, b, new Map(), false, '<div class="wc-empty">첫 답글을 남겨 보세요.</div>', scrollThread, forceScroll);
     }
   };
 
   const renderPending = (scope) => renderPendingChips(scopes[scope].pending, queues[scope], scope);
 
   const apiGet = async (path) => {
-    const res = await fetch(path, { credentials: "same-origin", cache: "no-store" });
-    const hdr = res.headers.get("x-jabbu-csrf");
-    if (hdr) csrfToken = hdr;
+    const res = await fetchTimeout(path, { credentials: "same-origin", cache: "no-store" }, 8000);
+    const hdr = res.headers.get("x-jabbu-csrf"); if (hdr) csrfToken = hdr;
     if (!res.ok) throw new Error("HTTP " + res.status);
     return res.json();
   };
 
   const apiPost = async (path, body, isForm) => {
-    const res = await fetch(path, {
+    const res = await fetchTimeout(path, {
       method: "POST",
       credentials: "same-origin",
       headers: isForm ? { "x-jabbu-csrf": csrfToken } : { "x-jabbu-csrf": csrfToken, "content-type": "application/json" },
       body: isForm ? body : JSON.stringify(body),
-    });
+    }, 30000);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
     return data;
   };
 
+  let refreshTicket = 0;
   const refreshConversations = async () => {
+    const mine = ++refreshTicket;
     const data = await apiGet("api/web/conversations?" + botQs());
-    bots = data.bots || bots;
-    conversations = data.conversations || [];
+    if (mine !== refreshTicket) return;
+    bots = data.bots || bots; conversations = data.conversations || [];
     renderBots(botListEl, bots, activeBot);
     renderConversations(convListEl, sigEl, conversations, activeConv, searchQuery);
     syncHeaderUi(headerEls, conversations.find((c) => c.conversation === activeConv), botInfo(), threads.length, activeThread);
@@ -121,13 +123,9 @@ export const CHAT_SCRIPT = `(() => {
     if (es) { es.close(); es = null; }
     if (!activeConv) { setSseState(false); return; }
     let maxId = 0, maxEdited = 0;
-    for (const m of [...messages, ...threadMessages]) {
-      if (m.id > maxId) maxId = m.id;
-      if (m.editedAt && m.editedAt > maxEdited) maxEdited = m.editedAt;
-    }
+    for (const m of [...messages, ...threadMessages]) { if (m.id > maxId) maxId = m.id; if (m.editedAt && m.editedAt > maxEdited) maxEdited = m.editedAt; }
     es = new EventSource("api/web/stream?" + botQs() + "&c=" + encodeURIComponent(activeConv) + "&after=" + maxId + "&afterEdited=" + maxEdited);
-    es.onopen = () => setSseState(true);
-    es.onerror = () => setSseState(false);
+    es.onopen = () => setSseState(true); es.onerror = () => setSseState(false);
     es.addEventListener("messages", (ev) => {
       setSseState(true);
       const list = Array.isArray(JSON.parse(ev.data).messages) ? JSON.parse(ev.data).messages : [];
@@ -155,19 +153,26 @@ export const CHAT_SCRIPT = `(() => {
 
   const openThread = async (threadId, parentId) => {
     if (!activeConv || !threadId) return;
+    const mine = ++loadGen;
     activeThread = threadId;
     parentMessage = messages.find((m) => m.id === Number(parentId)) || null;
     if (!parentMessage) {
       const sum = threads.find((t) => t.thread === threadId);
       if (sum?.parentMessageId) parentMessage = messages.find((m) => m.id === sum.parentMessageId) || null;
     }
-    threadMessages = [];
-    renderAllMessages(false, true);
+    threadMessages = []; renderAllMessages(false, true, true);
     pushRoute(false);
-    const data = await apiGet("api/web/messages?" + botQs() + "&c=" + encodeURIComponent(activeConv) + "&t=" + encodeURIComponent(threadId));
+    let data;
+    try {
+      data = await apiGet("api/web/messages?" + botQs() + "&c=" + encodeURIComponent(activeConv) + "&t=" + encodeURIComponent(threadId));
+      if (mine !== loadGen) return;
+    } catch (err) {
+      showErr("thread", err, "대화를 읽지 못했어요. 다시 시도해 주세요.");
+      return;
+    }
     threadMessages = data.messages || [];
     for (const m of threadMessages) seenThreadIds.add(m.id);
-    renderAllMessages(false, true);
+    renderAllMessages(false, true, true);
     scopes.thread.input?.focus();
   };
 
@@ -180,18 +185,26 @@ export const CHAT_SCRIPT = `(() => {
   };
 
   const selectConversation = async (conv, pushUrl = true) => {
+    const mine = ++loadGen;
     activeConv = conv;
     activeThread = "";
     threadMessages = [];
     parentMessage = null;
     toggleDrawer(false);
     renderConversations(convListEl, sigEl, conversations, activeConv, searchQuery);
-    const data = conv ? await apiGet("api/web/messages?" + botQs() + "&c=" + encodeURIComponent(conv)) : { messages: [], threads: [] };
+    let data;
+    try {
+      data = conv ? await apiGet("api/web/messages?" + botQs() + "&c=" + encodeURIComponent(conv)) : { messages: [], threads: [] };
+      if (mine !== loadGen) return;
+    } catch (err) {
+      showErr("main", err, "대화를 읽지 못했어요. 다시 시도해 주세요.");
+      return;
+    }
     messages = data.messages || [];
     threads = data.threads || [];
     seenThreadIds = new Set();
     if (pushUrl) pushRoute(false);
-    renderAllMessages(true, false);
+    renderAllMessages(true, false, true);
     openStream();
   };
 
@@ -203,9 +216,14 @@ export const CHAT_SCRIPT = `(() => {
     messages = [];
     threads = [];
     threadMessages = [];
-    await refreshConversations();
-    const firstConv = conversations[0]?.conversation || "";
-    await selectConversation(firstConv, false);
+    try {
+      await refreshConversations();
+      const firstConv = conversations[0]?.conversation || "";
+      await selectConversation(firstConv, false);
+    } catch (err) {
+      showErr("main", err, "대화를 읽지 못했어요. 다시 시도해 주세요.");
+      return;
+    }
     pushRoute(false);
   };
 
@@ -222,7 +240,7 @@ export const CHAT_SCRIPT = `(() => {
       const out = await apiPost("api/web/upload?" + botQs(), form, true);
       q.files.push(...(out.files || []));
     } catch (err) {
-      setErr(scope, "업로드 실패: " + (err instanceof Error ? err.message : String(err)));
+      showErr(scope, err, "업로드에 실패했습니다. 다시 시도해 주세요.");
     } finally {
       q.uploading = Math.max(0, q.uploading - picked.length);
       renderPending(scope);
@@ -231,10 +249,11 @@ export const CHAT_SCRIPT = `(() => {
 
   const sendMessage = async (scope) => {
     const q = queues[scope], ui = scopes[scope];
-    if (q.uploading > 0) return;
+    if (q.uploading > 0 || q.sending) return;
     const text = (ui.input?.value || "").trim();
     if (!text && q.files.length === 0) return;
     setErr(scope, "");
+    q.sending = true;
     if (ui.send) ui.send.disabled = true;
     try {
       if (!activeConv) {
@@ -244,9 +263,6 @@ export const CHAT_SCRIPT = `(() => {
         openStream();
       }
       const files = q.files.map((f) => f.path);
-      if (ui.input) { ui.input.value = ""; ui.input.style.height = ""; }
-      q.files = [];
-      renderPending(scope);
       await apiPost("api/web/send", {
         bot: activeBot,
         conversation: activeConv,
@@ -254,10 +270,14 @@ export const CHAT_SCRIPT = `(() => {
         text,
         ...(files.length ? { files } : {}),
       }, false);
+      if (ui.input) { ui.input.value = ""; ui.input.style.height = ""; }
+      q.files = [];
+      renderPending(scope);
       await refreshConversations();
     } catch (err) {
-      setErr(scope, "전송 실패: " + (err instanceof Error ? err.message : String(err)));
+      showErr(scope, err, "전송에 실패했습니다. 다시 시도해 주세요.");
     } finally {
+      q.sending = false;
       if (ui.send) ui.send.disabled = false;
     }
   };
@@ -293,7 +313,7 @@ export const CHAT_SCRIPT = `(() => {
       actBtn.disabled = true;
       void apiPost("api/web/action", { bot: activeBot, actionId: actBtn.getAttribute("data-action-id"), messageId: actBtn.getAttribute("data-message-id") }, false).catch((err) => {
         actBtn.disabled = false;
-        setErr("main", "버튼 처리 실패: " + (err instanceof Error ? err.message : String(err)));
+        showErr("main", err, "버튼 처리에 실패했습니다. 다시 시도해 주세요.");
       });
       return;
     }
@@ -330,11 +350,20 @@ export const CHAT_SCRIPT = `(() => {
     searchQuery = searchEl.value || "";
     renderConversations(convListEl, sigEl, conversations, activeConv, searchQuery);
   });
-  $("wc-new")?.addEventListener("click", async () => {
+  const newBtn = $("wc-new");
+  newBtn?.addEventListener("click", async () => {
+    if (newBtn.disabled) return;
+    newBtn.disabled = true;
     setErr("main", "");
-    const created = await apiPost("api/web/new", { bot: activeBot }, false);
-    await refreshConversations();
-    await selectConversation(created.conversation);
+    try {
+      const created = await apiPost("api/web/new", { bot: activeBot }, false);
+      await refreshConversations();
+      await selectConversation(created.conversation);
+    } catch (err) {
+      showErr("main", err, "새 대화를 열지 못했어요. 다시 시도해 주세요.");
+    } finally {
+      newBtn.disabled = false;
+    }
   });
   $("wc-theme")?.addEventListener("click", () => {
     const cur = localStorage.getItem("jabbu_chat_theme") || "";
@@ -365,7 +394,7 @@ export const CHAT_SCRIPT = `(() => {
 
   renderBots(botListEl, bots, activeBot);
   renderConversations(convListEl, sigEl, conversations, activeConv, searchQuery);
-  renderAllMessages(true, Boolean(activeThread));
+  renderAllMessages(true, Boolean(activeThread), true);
   if (document.readyState === "complete") openStream();
   else window.addEventListener("load", openStream, { once: true });
 })();`;

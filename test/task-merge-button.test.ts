@@ -146,7 +146,7 @@ describe("TASK merge button", () => {
 		expect(logs.some((l) => l.includes("event=action_ignored"))).toBe(false);
 	});
 
-	test("two clicks on the same card without awaiting the first: one inbound, the second is a logged duplicate", async () => {
+	test("merge button: two clicks on the same card without awaiting the first: one inbound, the second is a logged duplicate", async () => {
 		const { taskId, cardTs } = await seedTask("review");
 		await Promise.all([click(taskId, cardTs), click(taskId, cardTs)]);
 		expect(markers()).toHaveLength(1);
@@ -246,6 +246,8 @@ describe("TASK merge button: 막힌 PR 착지는 다시 시도 버튼을 남긴�
 			const last = cardEdits(cardTs).at(-1);
 			expect(buttons(last)).toContain(`jabbu:task:merge:${taskId}`);
 			expect(buttons(last)).toContain("PR 다시 올리기");
+			expect(buttons(last)).toContain(`jabbu:task:fix:${taskId}`);
+			expect(buttons(last)).toContain(`jabbu:task:cancel:${taskId}`);
 			expect(cardText(last)).toContain(taskLandNote(landAnswer));
 			expect(landCalls).toBe(1);
 			await click(taskId, cardTs);
@@ -255,6 +257,40 @@ describe("TASK merge button: 막힌 PR 착지는 다시 시도 버튼을 남긴�
 			expect(markers()).toHaveLength(0);
 		},
 	);
+
+	describe("워커가 고치기", () => {
+		const fixClick = (taskId: string, cardTs: string): Promise<void> => pressButton(`jabbu:task:fix:${taskId}`, cardTs);
+		const fixMarkers = () => transport.posts((text: string) => text === "🔘 워커가 고치기 (버튼)");
+		const fixInbounds = (taskId: string) =>
+			daemon.store.listInbound().filter((row) => row.textRef.trim().startsWith(`${taskId} PR 착지가 멈췄어`));
+
+		test("멈춘 PR 착지 카드의 클릭: 스레드에 표지 1개와 멈춘 사유를 담은 오너 답 1개, 카드 버튼은 빠지고 착지는 다시 부르지 않는다", async () => {
+			landAnswer = { state: "blocked", reason: "누출 검사 실패 1건: docs/guide.md:344" };
+			const { taskId, cardTs } = await seedTask("review");
+			stopped(taskId, "blocked");
+			await click(taskId, cardTs);
+			await fixClick(taskId, cardTs);
+			expect(fixMarkers()).toHaveLength(1);
+			const inbound = fixInbounds(taskId);
+			expect(inbound).toHaveLength(1);
+			expect(inbound[0]?.textRef).toContain("누출 검사 실패 1건: docs/guide.md:344");
+			expect(inbound[0]).toMatchObject({ threadRef: `${CHANNEL}:${THREAD}` });
+			const last = cardEdits(cardTs).at(-1);
+			expect(last?.components).toEqual([]);
+			expect(cardText(last)).toMatch(/▶ 워커에게 고치기 요청됨 · \d\d:\d\d/);
+			expect(landCalls).toBe(1);
+		});
+
+		test("PR 착지가 멈추지 않은 TASK: 답을 넣지 않고 이미 처리됐다고 카드에 적는다", async () => {
+			const { taskId, cardTs } = await seedTask("review");
+			stopped(taskId, "active");
+			await fixClick(taskId, cardTs);
+			expect(fixMarkers()).toHaveLength(0);
+			expect(fixInbounds(taskId)).toHaveLength(0);
+			expect(cardText(cardEdits(cardTs).at(-1))).toContain("이미 처리됐거나 PR 착지가 멈춘 상태가 아님 (review)");
+			expect(logs.some((l) => l.includes("event=task_fix_ignored"))).toBe(true);
+		});
+	});
 
 	test("한 번 더 막힌 뒤 landed로 끝나면 버튼이 빠진다", async () => {
 		landAnswer = { state: "blocked", reason: "누출 검사 실패" };
@@ -374,7 +410,7 @@ describe("TASK recommend button (막힘 카드 추천대로)", () => {
 		expect(logs.some((l) => l.includes("event=action_ignored"))).toBe(false);
 	});
 
-	test("two clicks on the same card without awaiting the first: one inbound, the second is a logged duplicate", async () => {
+	test("recommend button: two clicks on the same card without awaiting the first: one inbound, the second is a logged duplicate", async () => {
 		const { taskId, cardTs } = await seedTask("blocked");
 		await Promise.all([recommendClick(taskId, cardTs), recommendClick(taskId, cardTs)]);
 		expect(recommendMarkers()).toHaveLength(1);

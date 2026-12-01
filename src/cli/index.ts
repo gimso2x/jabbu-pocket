@@ -1,13 +1,16 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { ConfigError, defaultHomeDir, type JabbuConfig, loadConfig, timezoneOfHome } from "../config";
 import { escapeControl, runDoctor } from "../daemon/doctor";
 import { callDaemon, callDaemonWhenUp, IpcNoResponse } from "../daemon/ipc";
+import { packageVersion } from "../daemon/package-version";
 import { runDaemon } from "../daemon/run";
 import { frozenField, readStatusFromDb, renderStatusText, type StatusReport } from "../daemon/status";
 import { readVersion } from "../daemon/tools";
+import type { RunProcessResult } from "../dispatch/omp";
 import { dispatchEnv, herdrSshArgv, type ProcessRunner, realProcessRunner } from "../dispatch/omp";
+import { isRecord } from "../omp/type-guards";
 import { readConfigText } from "../ops/apply";
 import { type BackupResult, DEFAULT_KEEP, runBackup } from "../ops/backup";
 import { BackupError } from "../ops/backup-error";
@@ -17,7 +20,7 @@ import { DEFAULT_SESSION_RETENTION_DAYS, gcSessions } from "../ops/gc";
 import { OffsiteError, type OffsiteResult, runOffsite } from "../ops/offsite";
 import { testHostLoad, testStatfs } from "../ops/test-host-hooks";
 import { APPLY_USAGE, applyCommand } from "./apply";
-import { checkBackupMigratesCommand } from "./check-backup-migrates";
+import { CHECK_BACKUP_MIGRATES_USAGE, checkBackupMigratesCommand } from "./check-backup-migrates";
 import { DASHBOARD_USAGE, dashboardCommand } from "./dashboard";
 import { DELIVERIES_USAGE, deliveriesCommand } from "./deliveries";
 import { DRAIN_USAGE, drainCommand } from "./drain";
@@ -25,7 +28,7 @@ import { GATES_USAGE, type GatesCommandDeps, gatesCommand } from "./gates";
 import { hasHomeDatabase, loadConfigIfPresent } from "./home-config";
 import { INIT_USAGE, initCommand } from "./init";
 import { LANES_USAGE, lanesCommand } from "./lanes";
-import { joinLines, stripExtensionPath } from "./linear-text";
+import { joinLines, parseArgsReason, stripExtensionPath } from "./linear-text";
 import { MONITORS_USAGE, monitorsCommand } from "./monitors";
 import { OMP_USAGE, ompCommand } from "./omp";
 import { ONBOARDING_USAGE, onboardingCommand } from "./onboarding";
@@ -41,7 +44,10 @@ const DISPATCH_HOST_CHECK_MS = 10_000;
 /** How long `inject` keeps trying while no daemon listens (a restart takes up to about two minutes). */
 const INJECT_WAIT_MS = 180_000;
 
-const USAGE = `usage: jabbu-pocket <command>
+/** This checkout (src/cli/index.ts → repo root): the daemon's code and any code rollback journal. */
+const REPO_DIR = resolve(import.meta.dir, "..", "..");
+
+const USAGE = `usage: jabbu-pocket <command> [--version]
 ${INIT_USAGE}${UNITS_USAGE}  daemon                         run the bot (single instance)
   status [--json]                ledger counts, origins, omp version
   doctor                         check home, secrets, omp, omp runtime, bun, Discord auth, backup bundle; then herdr --version and the herdr omp
@@ -63,7 +69,7 @@ ${GATES_USAGE}  inject --origin discord/<dm|ch>/ID --as-owner --text <t> [--quot
                                  while no daemon listens (a restart) it tries again every 2s for up to 3 minutes
   reload                         running daemon re-reads config.json (also SIGHUP): policy fields apply live,
                                  startup-bound fields are listed as restart_required; an invalid file changes nothing
-${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${DASHBOARD_USAGE}${TRACE_INPUTS_USAGE}`;
+${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${DASHBOARD_USAGE}${TRACE_INPUTS_USAGE}`;
 
 /** The fields `renderStatusText` and `--json` readers rely on; a reply without them is not a status report. */
 function isStatusReport(value: unknown): value is StatusReport {
@@ -92,25 +98,26 @@ function gcCommand(args: string[], homeDir: string): number {
 	const { values } = parseArgs({ args, options: { "dry-run": { type: "boolean" } } });
 	if (!hasHomeDatabase("gc", homeDir)) return 1;
 	const dryRun = values["dry-run"] === true;
-	const result = gcSessions({
-		homeDir,
-		retentionDays:
-			loadConfigIfPresent(homeDir, { checkTokens: false })?.sessionRetentionDays ?? DEFAULT_SESSION_RETENTION_DAYS,
-		now: Date.now(),
-		dryRun,
-	});
+	const retentionDays =
+		loadConfigIfPresent(homeDir, { checkTokens: false })?.sessionRetentionDays ?? DEFAULT_SESSION_RETENTION_DAYS;
+	const result = gcSessions({ homeDir, retentionDays, now: Date.now(), dryRun });
 	const verb = dryRun ? "would_remove" : "removed";
 	for (const path of result.removed) process.stdout.write(`gc ${verb} path=${path}\n`);
 	for (const key of result.threadOriginsRemoved) process.stdout.write(`gc thread_${verb} origin=${key}\n`);
 	for (const key of result.monitorOriginsRemoved) process.stdout.write(`gc monitor_${verb} origin=${key}\n`);
 	for (const path of result.laneArtifactsRemoved) process.stdout.write(`gc lane_artifacts_${verb} path=${path}\n`);
+	for (const name of result.applyReceiptsRemoved) process.stdout.write(`gc apply_receipt_${verb} name=${name}\n`);
+	for (const name of result.sessionBackupsRemoved) process.stdout.write(`gc session_backup_${verb} name=${name}\n`);
 	process.stdout.write(
-		`gc_done ${verb}=${result.removed.length} retained=${result.retained.length} threads=${result.threadOriginsRemoved.length} monitors=${result.monitorOriginsRemoved.length} lane_artifacts=${result.laneArtifactsRemoved.length} lane_artifacts_skipped=${result.laneArtifactsSkipped.length} sessions_skipped=${result.sessionsSkipped.length} inbound=${result.ledgerRemoved.inbound} inbound_orphans=${result.ledgerRemoved.inboundOrphans} deliveries=${result.ledgerRemoved.deliveries} monitor_events=${result.ledgerRemoved.monitorEvents} monitor_slots=${result.ledgerRemoved.monitorSlots} inbound_conflicts=${result.ledgerRemoved.inboundConflicts} web_messages=${result.ledgerRemoved.webMessages}\n`,
+		`gc_done ${verb}=${result.removed.length} retained=${result.retained.length} threads=${result.threadOriginsRemoved.length} monitors=${result.monitorOriginsRemoved.length} lane_artifacts=${result.laneArtifactsRemoved.length} lane_artifacts_skipped=${result.laneArtifactsSkipped.length} sessions_skipped=${result.sessionsSkipped.length} apply_receipts=${result.applyReceiptsRemoved.length} session_backups=${result.sessionBackupsRemoved.length} inbound=${result.ledgerRemoved.inbound} inbound_orphans=${result.ledgerRemoved.inboundOrphans} deliveries=${result.ledgerRemoved.deliveries} monitor_events=${result.ledgerRemoved.monitorEvents} monitor_slots=${result.ledgerRemoved.monitorSlots} inbound_conflicts=${result.ledgerRemoved.inboundConflicts} web_messages=${result.ledgerRemoved.webMessages}\n`,
 	);
 	return 0;
 }
 
 const firstLine = (text: string | undefined): string => escapeControl(text?.trim().split("\n")[0]?.trim() ?? "");
+
+const failReason = (result: RunProcessResult): string =>
+	result.timedOut ? "timed out" : firstLine(result.stderr) || firstLine(result.stdout) || `exit ${result.code}`;
 
 /**
  * Reach check per `dispatchHosts` entry, run together: one `ok`/`fail <ssh's first stderr line>` line each, in config
@@ -131,9 +138,7 @@ async function checkDispatchHosts(config: JabbuConfig, run: ProcessRunner): Prom
 			const integrationLine = `${integration.ok ? "ok" : "fail"} herdr omp integration on ${name}: ${integration.detail}`;
 			if (result.code === 0 && !result.timedOut)
 				return [`ok dispatch host ${name}: ssh ${escapeControl(host.ssh)}`, integrationLine];
-			const reason = result.timedOut
-				? "timed out"
-				: firstLine(result.stderr) || firstLine(result.stdout) || `exit ${result.code}`;
+			const reason = failReason(result);
 			return [`fail dispatch host ${name}: ${reason} (warning only)`, integrationLine];
 		}),
 	);
@@ -149,9 +154,7 @@ async function checkHerdrIntegration(cmd: string[], run: ProcessRunner): Promise
 	const result = await run(cmd, { timeoutMs: DISPATCH_HOST_CHECK_MS, env: dispatchEnv(process.env) });
 	const fix = "— herdr integration install omp (warning only)";
 	if (result.code !== 0 || result.timedOut) {
-		const reason = result.timedOut
-			? "timed out"
-			: firstLine(result.stderr) || firstLine(result.stdout) || `exit ${result.code}`;
+		const reason = failReason(result);
 		return { ok: false, detail: `integration status failed: ${reason} ${fix}` };
 	}
 	const omp = result.stdout
@@ -166,14 +169,11 @@ async function checkHerdrIntegration(cmd: string[], run: ProcessRunner): Promise
 /** Local herdr (config `herdr` on): `<bin> --version` must answer; the line carries its first output line or why not. */
 async function checkLocalHerdr(herdr: { bin?: string }, run: ProcessRunner): Promise<{ ok: boolean; line: string }> {
 	const bin = herdr.bin ?? "herdr";
-	const safeBin = escapeControl(bin);
 	const result = await run([bin, "--version"], { timeoutMs: DISPATCH_HOST_CHECK_MS, env: dispatchEnv(process.env) });
 	if (result.code === 0 && !result.timedOut)
-		return { ok: true, line: `ok herdr: ${safeBin} ${firstLine(result.stdout)}`.trim() };
-	const reason = result.timedOut
-		? "timed out"
-		: firstLine(result.stderr) || firstLine(result.stdout) || `exit ${result.code}`;
-	return { ok: false, line: `fail herdr: ${safeBin} ${reason}` };
+		return { ok: true, line: `ok herdr: ${escapeControl(bin)} ${firstLine(result.stdout)}`.trim() };
+	const reason = failReason(result);
+	return { ok: false, line: `fail herdr: ${escapeControl(bin)} ${reason}` };
 }
 
 /** `jabbu-pocket doctor`: runs doctor checks, local/remote herdr status, and dispatchHost reachability (host lines warn only). */
@@ -182,8 +182,7 @@ export async function doctorCommand(
 	write: (line: string) => void,
 	deps: { doctor?: typeof runDoctor; run?: ProcessRunner } = {},
 ): Promise<number> {
-	// This checkout (src/cli/index.ts → repo root) holds the daemon's code and any code rollback journal.
-	const code = await (deps.doctor ?? runDoctor)(homeDir, write, resolve(import.meta.dir, "..", ".."));
+	const code = await (deps.doctor ?? runDoctor)(homeDir, write, REPO_DIR);
 	let config: JabbuConfig | undefined;
 	try {
 		// runDoctor already reports a broken token file; reading it again here would end the herdr and dispatch checks.
@@ -284,8 +283,7 @@ async function backupCommand(args: string[], homeDir: string): Promise<number> {
 
 /** The `JABBU_TEST_HOOKS=1` host readers as gates and status deps; none in production. */
 function hostLoadDeps(env: Record<string, string | undefined>): GatesCommandDeps {
-	const hostLoad = testHostLoad(env);
-	const statfs = testStatfs(env);
+	const [hostLoad, statfs] = [testHostLoad(env), testStatfs(env)];
 	return { ...(hostLoad === undefined ? {} : { hostLoad }), ...(statfs === undefined ? {} : { statfs }) };
 }
 
@@ -296,13 +294,17 @@ async function statusCommand(
 ): Promise<number> {
 	const { values } = parseArgs({ args, options: { json: { type: "boolean" } } });
 	const socketPath = join(homeDir, "jabbu.sock");
-	let report: StatusReport | undefined;
-	try {
-		const response = await callDaemon(socketPath, { op: "status" }, 10_000);
-		if (isStatusResponse(response)) report = response.status;
-	} catch {
-		report = undefined; // no daemon answering: fall back to the database file
-	}
+	// No daemon answering: fall back to the database file.
+	const response = await callDaemon(socketPath, { op: "status" }, 10_000).catch(() => undefined);
+	let report = isStatusResponse(response) ? response.status : undefined;
+	// A daemon older (or newer) than this checkout may not know the ops this CLI sends; say so before the report.
+	if (report?.version !== undefined && report.version !== packageVersion())
+		process.stderr.write(
+			`status: daemon version ${report.version} differs from this checkout ${packageVersion()} — restart the daemon after pulling\n`,
+		);
+	// Socket answered with a non-status reply: broken daemon/socket, not down; fall back to DB.
+	if (response !== undefined && report === undefined)
+		process.stderr.write("status: daemon answered a malformed status report; showing the database instead\n");
 	if (!report) {
 		const dbPath = join(homeDir, "jabbu.db");
 		if (!existsSync(dbPath)) {
@@ -425,19 +427,11 @@ async function injectCommand(args: string[], homeDir: string): Promise<number> {
 		} else process.stderr.write(`inject: daemon not reachable (${message})\n`);
 		return 1;
 	}
-	if (
-		typeof response === "object" &&
-		response !== null &&
-		"ok" in response &&
-		response.ok === true &&
-		"nonce" in response &&
-		"threadRef" in response
-	) {
+	if (isRecord(response) && response.ok === true && "nonce" in response && "threadRef" in response) {
 		process.stdout.write(`${JSON.stringify({ nonce: response.nonce, threadRef: response.threadRef })}\n`);
 		return 0;
 	}
-	const reason =
-		typeof response === "object" && response !== null && "error" in response ? String(response.error) : "unknown";
+	const reason = isRecord(response) && "error" in response ? String(response.error) : "unknown";
 	process.stderr.write(`inject failed: ${reason}\n`);
 	return 1;
 }
@@ -478,11 +472,27 @@ async function reloadCommand(homeDir: string): Promise<number> {
 	return 0;
 }
 
+/** `jabbu-pocket --version`: the package.json version of this checkout; a damaged file names itself on stderr instead of throwing. */
+export function versionCommand(pkgPath: string = join(REPO_DIR, "package.json")): number {
+	try {
+		const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: unknown };
+		process.stdout.write(`jabbu-pocket ${typeof pkg.version === "string" ? pkg.version : "unknown"}\n`);
+		return 0;
+	} catch (error) {
+		process.stderr.write(`--version: cannot read ${pkgPath}: ${error}\n`);
+		return 1;
+	}
+}
+
 /** Entry point of `jabbu`; resolves with the process exit code. */
 export async function runCli(argv: string[], env: Record<string, string | undefined> = process.env): Promise<number> {
 	const [command, ...rest] = argv;
-	const homeDir = resolve(defaultHomeDir(env));
 	try {
+		const homeDir = resolve(defaultHomeDir(env));
+		// `daemon`, `doctor` and `reload` take no arguments: refuse any stray one here, so
+		// `daemon --help` cannot boot the daemon and `doctor --json` cannot run unchecked.
+		if (["daemon", "doctor", "reload"].includes(command ?? "") && rest.length > 0)
+			parseArgs({ args: rest, options: {} });
 		switch (command) {
 			case "init":
 				return initCommand(rest, env);
@@ -540,13 +550,19 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 			case "trace-inputs":
 				return traceInputsCommand(rest, homeDir, env);
 			default:
+				if ((command === "version" || command === "--version") && rest.length === 0) return versionCommand();
 				process.stderr.write(USAGE);
-				return command === undefined || command === "--help" || command === "help" ? 0 : 2;
+				return command === undefined || ((command === "--help" || command === "help") && rest.length === 0) ? 0 : 2;
 		}
 	} catch (error) {
 		// node:util parseArgs (unknown option, missing value, `--days -1`): an argument mistake, so a usage error.
 		if (isParseArgsError(error)) {
-			process.stderr.write(`${command}: ${joinLines(error.message)} (jabbu-pocket --help)\n`);
+			process.stderr.write(`${command}: ${parseArgsReason(joinLines(error.message))} (jabbu-pocket --help)\n`);
+			return 2;
+		}
+		// A relative JABBU_HOME names a different home per cwd: a usage error, like a bad flag.
+		if (error instanceof ConfigError && error.code === "home_relative") {
+			process.stderr.write(`${command}: ${error.message}\n`);
 			return 2;
 		}
 		process.stderr.write(`${command}: ${error instanceof ConfigError ? error.message : String(error)}\n`);

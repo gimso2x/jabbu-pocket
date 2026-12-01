@@ -178,6 +178,14 @@ describe("jabbu_monitor_add / list / remove", () => {
 		expect(line).toContain(" deliver=verbatim ");
 	});
 
+	test("add accepts enabled: false — the schema declares what parseMonitorSpec accepts", async () => {
+		const { add, built } = tools();
+		const addTool = built.find((tool) => tool.name === "jabbu_monitor_add");
+		expect(Object.keys((addTool?.parameters.properties ?? {}) as Record<string, unknown>)).toContain("enabled");
+		await add({ name: "off", trigger: AT, instruction: "x", enabled: false });
+		expect(ledger.getMonitor("off")?.enabled).toBe(false);
+	});
+
 	test("list shows each monitor with its next fire; remove works by id or by name", async () => {
 		const { add, list, remove } = tools();
 		expect(await list({})).toBe("no monitors");
@@ -211,6 +219,17 @@ describe("jabbu_monitor_add / list / remove", () => {
 		expect(ledger.listMonitors()).toHaveLength(1);
 		await expect(remove({ name: "daily" })).rejects.toThrow(/not found/);
 		await expect(remove({})).rejects.toThrow(/required/);
+	});
+
+	test("remove with both id and name refuses when they disagree; agreeing both still removes", async () => {
+		const { add, remove } = tools();
+		await add({ name: "alpha", trigger: AT, instruction: "x" });
+		await add({ name: "beta", trigger: AT, instruction: "y" });
+		const id = ledger.getMonitor("alpha")?.id ?? "?";
+		await expect(remove({ id, name: "beta" })).rejects.toThrow(/id and name disagree/);
+		expect(ledger.listMonitors()).toHaveLength(2);
+		expect(await remove({ id, name: "alpha" })).toContain("removed");
+		expect(ledger.listMonitors()).toHaveLength(1);
 	});
 });
 
@@ -285,6 +304,26 @@ describe("who gets the tools", () => {
 		expect(buildFloorsPrompt("/s", `${CHANNEL_ORIGIN}/t/222222222222222222`)).not.toContain("jabbu_monitor_add");
 		expect(buildFloorsPrompt("/s", monitorOrigin("mabc12345"))).not.toContain("jabbu_monitor_add");
 		expect(buildFloorsPrompt("/s")).not.toContain("jabbu_monitor_add");
+	});
+});
+
+describe("status shows log health", () => {
+	test("the read-only report carries the live log file and renders its line", () => {
+		const dbPath = join(home.dir, "logs.db");
+		const store = openBotStore(dbPath, { now: () => NOW }, "Asia/Seoul");
+		try {
+			store.ensureOrigin(ORIGIN, "/s/dm");
+		} finally {
+			store.close();
+		}
+		const noLog = readStatusFromDb(dbPath, "omp-test 0", "Asia/Seoul", {}, IDLE_HOST_LOAD, ROOMY_STATFS);
+		expect(noLog.log).toBeUndefined();
+		const dir = join(home.dir, "logs");
+		mkdirSync(dir);
+		writeFileSync(join(dir, "jabbu.log"), "x".repeat(10));
+		const report = readStatusFromDb(dbPath, "omp-test 0", "Asia/Seoul", {}, IDLE_HOST_LOAD, ROOMY_STATFS);
+		expect(report.log).toEqual({ path: join(dir, "jabbu.log"), sizeBytes: 10, writable: true, rotated: 0 });
+		expect(renderStatusText(report)).toContain(`로그 ${join(dir, "jabbu.log")} 10바이트 · 회전 0개 · 쓰기 가능`);
 	});
 });
 

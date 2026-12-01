@@ -1,8 +1,10 @@
 import { mentionToken, renderMentions } from "../channel/port";
+import { cutCodePointSafe } from "../channel/text";
 import { redact } from "../redact";
 import type { InboundRow } from "../store/db-rows";
-import { classifyFailure, formatResetHint } from "./failure-kind";
+import { ownerFailureTail } from "./failure-notice";
 import type { ThreadSource } from "./mailbox-thread-context";
+import type { ActiveTurn, TurnProgress } from "./mailbox-types";
 import { PEER_FAILURE_MARK } from "./types";
 
 /**
@@ -47,23 +49,6 @@ export function turnPeerOf(row: InboundRow): TurnPeer | undefined {
 	return { userId: row.peerUserId, fromFailureNotice: marked };
 }
 
-function ownerFailureTail(reason: string): string {
-	const { kind, resetAt } = classifyFailure(reason);
-	switch (kind) {
-		case "provider_limit": {
-			const reset = resetAt === undefined ? "" : `${formatResetHint(resetAt)} `;
-			return `공급자 한도입니다. ${reset}다시 보내거나 다른 모델로 \`/model-jabbu\``;
-		}
-		case "context_overflow":
-			return "대화가 너무 길어 이어갈 수 없습니다. `/new-jabbu`(또는 `/compact-jabbu`) 뒤 다시 보내 주세요";
-		case "auth":
-			return "봇 계정 인증 문제입니다. 다시 보내도 같습니다 — 오너가 로그인·키를 확인해야 합니다";
-		case "transient":
-		case "unknown":
-			return "다시 보내 주세요";
-	}
-}
-
 /**
  * The notice of a failed turn. A turn a peer bot opened answers that bot by mention on one line (`<@peer> <@this bot>
  * 응답 실패(<reason, redacted, 80 chars>) — …`), since a peer hears only messages that mention it; the owner's turns,
@@ -82,4 +67,22 @@ export function failedNotice(reason: string, peer?: TurnPeer, source?: ThreadSou
 	const notice = `${mentionToken(peer.userId)}${self} ${PEER_FAILURE_MARK}${short}) — 다시 요청하거나 ${PEER_FAILURE_TAIL}`;
 	// Rendered here, in the platform's own syntax: the peer reads the posted text, and the ledger keeps it as posted.
 	return source === undefined ? notice : renderMentions(notice, source);
+}
+
+/** The progress line of a failed turn: tools it ran, the last one, and its to-do count (masked when posted). */
+function progressLine(progress: TurnProgress): string {
+	const last = progress.recentTools.at(-1);
+	const tail = last === undefined ? "" : ` · 마지막: ${last.text}${last.state === "error" ? " (실패)" : ""}`;
+	const todo = progress.todo === undefined ? "" : ` · 할 일 ${progress.todo.done}/${progress.todo.total}`;
+	return cutCodePointSafe(`지금까지 도구 ${progress.tools}회${tail}${todo}`, 300);
+}
+
+/**
+ * A failed turn's notice with one line on the work it had already done, so a turn that died after making the change
+ * still says so (the notice alone reads as "nothing happened"). A peer notice stays one line: it is an answer to a bot.
+ */
+export function noticeWithProgress(notice: string, turn: Pick<ActiveTurn, "peer" | "progress">): string {
+	if (turn.peer !== undefined || turn.progress.tools === 0) return notice;
+	return `${notice}
+${progressLine(turn.progress)}`;
 }

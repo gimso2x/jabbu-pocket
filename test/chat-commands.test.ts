@@ -144,24 +144,24 @@ describe("command parsing", () => {
 		expect(parseCommand("!restart now")).toBeUndefined();
 	});
 
-	test("!brief, /brief-jabbu and !브리핑 parse as the brief command and take no argument", () => {
-		expect(parseCommand("!brief")).toEqual({ kind: "brief", arg: "" });
-		expect(parseCommand("/brief-jabbu")).toEqual({ kind: "brief", arg: "" });
-		expect(parseCommand("!브리핑")).toEqual({ kind: "brief", arg: "" });
-		expect(parseCommand("  !brief  ")).toEqual({ kind: "brief", arg: "" });
-		// No argument: anything after the word is a prompt, not this command.
-		expect(parseCommand("!brief x")).toBeUndefined();
-		expect(parseCommand("/brief-jabbu now")).toBeUndefined();
-		expect(parseCommand("브리핑 해줘")).toBeUndefined();
-	});
-
-	test("!budget and /budget-jabbu are bare commands; `!budget off` is not a command", () => {
-		expect(parseCommand("!budget")).toEqual({ kind: "budget", arg: "" });
-		expect(parseCommand("/budget-jabbu")).toEqual({ kind: "budget", arg: "" });
-		expect(parseCommand("!budget off")).toBeUndefined();
-		expect(parseCommand("!budget on")).toBeUndefined();
-		// A bare `!budget` in the middle of a sentence is a prompt, not a command.
-		expect(parseCommand("예산 보려면 !budget")).toBeUndefined();
+	test("removed commands (!btw, !budget, !brief, !브리핑, !용도) are not commands while !followup remains one", () => {
+		for (const input of [
+			"!btw x",
+			"/btw-jabbu x",
+			"!btw",
+			"!budget",
+			"/budget-jabbu",
+			"!brief",
+			"/brief-jabbu",
+			"!브리핑",
+			"!용도",
+			"!용도 메모",
+		]) {
+			expect(parseCommand(input)).toBeUndefined();
+		}
+		expect(promptTextOf("!btw x")).toBe("!btw x");
+		expect(parseCommand("!followup 이어서")).toEqual({ kind: "followup", arg: "이어서" });
+		expect(promptTextOf("!followup 이어서")).toBe("이어서");
 	});
 });
 
@@ -277,10 +277,42 @@ describe("② compact and resume", () => {
 		expect(session?.entries.some((e) => JSON.stringify(e.message ?? "").includes("이어서 해줘"))).toBe(true);
 	});
 
+	test("a number picks the session the list showed, even after a newer session appears", async () => {
+		writeSession("e1", "11111111-aaaa", "옛날 작업", 1_700_000_000);
+		const listedFirst = writeSession("e2", "22222222-bbbb", "최근 작업", 1_800_000_000);
+		const listed = await send("/resume-jabbu");
+		expect(listed.split("\n").slice(0, 2)).toEqual([
+			expect.stringContaining("1. 22222222"),
+			expect.stringContaining("2. 11111111"),
+		]);
+		// A newer session appears between the list and the pick: the number still means the listed one.
+		writeSession("e3", "33333333-cccc", "가장 최근 작업", 1_900_000_000);
+		expect(await send("/resume-jabbu 1")).toContain("이어갑니다");
+		expect(store.getOrigin(ORIGIN)?.sessionFile).toBe(listedFirst);
+		expect(lastDriver().calls).toContain(`switchSession:${listedFirst}`);
+	});
+
 	test("unknown pick changes nothing", async () => {
 		writeSession("e1", "11111111-aaaa", "옛날 작업", 1_700_000_000);
 		expect(await send("/resume-jabbu 9")).toContain("찾지 못했습니다");
 		expect(store.getOrigin(ORIGIN)?.sessionFile).toBeNull();
+	});
+
+	test("a resume omp refuses fails the command but leaves no pin, and the next turn works", async () => {
+		writeSession("e1", "11111111-aaaa", "옛날 작업", 1_700_000_000);
+		writeSession("e2", "22222222-bbbb", "최근 작업", 1_800_000_000);
+		await send("/resume-jabbu");
+		const epochBefore = store.getOrigin(ORIGIN)?.epoch ?? 0;
+		driverOptions = { switchError: new OmpDriverError("rpc_error", "Could not restore model: fake/dead") };
+		expect(await send("/resume-jabbu 1111")).toContain("[turn failed]");
+		const origin = store.getOrigin(ORIGIN);
+		expect(origin?.sessionFile).toBeNull();
+		expect(origin?.epoch).toBe(epochBefore + 2);
+		driverOptions = {};
+		await router.route(msg("이어서 해줘"));
+		const session = sessionStore.sessions.get(sessionDirFor(sessionsRoot, ORIGIN, 1));
+		expect(session?.entries.some((e) => JSON.stringify(e.message ?? "").includes("이어서 해줘"))).toBe(true);
+		expect(session?.entries.some((e) => JSON.stringify(e.message ?? "").includes("ECHO"))).toBe(true);
 	});
 
 	test("pickSession: index, unique id prefix of 4+ chars", () => {

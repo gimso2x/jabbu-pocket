@@ -200,6 +200,24 @@ describe("loadConfig", () => {
 		expect(err.message).toContain("field=agyExecutable");
 	});
 
+	test("agyAccounts and agyMcpServers load with agent agy, and are refused with the default agent omp", () => {
+		const accounts = { dir: "/srv/agy-accounts" };
+		const servers = [{ name: "mcp", command: "/usr/local/bin/mcp", args: ["--fast"], env: [] }];
+		writeConfig(baseConfig({ agent: "agy", agyAccounts: accounts, agyMcpServers: servers }));
+		const cfg = loadConfig(home);
+		expect(cfg.agyAccounts).toEqual(accounts);
+		expect(cfg.agyMcpServers).toEqual(servers);
+		writeConfig(baseConfig({ agyAccounts: accounts }));
+		expect(catchError(() => loadConfig(home)).message).toContain("field=agent");
+		writeConfig(baseConfig({ agyMcpServers: servers }));
+		expect(catchError(() => loadConfig(home)).message).toContain("field=agent");
+		writeConfig(baseConfig({ agent: "omp", agyAccounts: accounts, agyMcpServers: servers }));
+		expect(catchError(() => loadConfig(home)).message).toContain("field=agent");
+		// `agyExecutable` stays usable with agent omp: [TASK] workers with `workerModel: agy:<model>` need it.
+		writeConfig(baseConfig({ agyExecutable: "/home/u/.local/bin/agy" }));
+		expect(loadConfig(home).agyExecutable).toBe("/home/u/.local/bin/agy");
+	});
+
 	test("home 0755 refuses to start", () => {
 		chmodSync(home, 0o755);
 		const err = catchError(() => loadConfig(home));
@@ -235,6 +253,29 @@ describe("loadConfig", () => {
 		expect(err.message).toContain("look for a trailing comma");
 		writeFileSync(join(home, "config.json"), `{"schemaVersion": 1, "x": "${TOKEN}-1" "y": 2}`);
 		expect(catchError(() => loadConfig(home)).message).not.toContain(`${TOKEN}-1`);
+	});
+
+	test("a duplicated key is rejected naming the key, never its value", () => {
+		const base = `"schemaVersion": 1, "channels": {"discord": {"ownerUserId": "${OWNER_ID}", "botTokenFile": "secrets/discord.token", "applicationId": "${APP_ID}"}}, "ompExecutable": "/usr/local/bin/omp", "workspaceDir": "workspace"`;
+		const withDup = (first: string, second: string) => `{${base}, ${first}, ${second}}`;
+		writeFileSync(join(home, "config.json"), withDup(`"model": "a/b"`, `"model": "c/d"`));
+		const err = catchError(() => loadConfig(home));
+		expect(err.code).toBe("config_invalid_json");
+		expect(err.message).toContain(`duplicate key "model"`);
+		expect(err.message).not.toContain("a/b");
+		expect(err.message).not.toContain("c/d");
+		// A duplicate nested in a block counts too.
+		writeFileSync(join(home, "config.json"), `{${base}, "costCap": {"turnUsd": 20, "turnUsd": 30}}`);
+		expect(catchError(() => loadConfig(home)).message).toContain(`duplicate key "turnUsd"`);
+		// The same key in different objects is not a duplicate.
+		writeFileSync(
+			join(home, "config.json"),
+			`{${base}, "herdr": {}, "model": "a/b", "workerAgy": {"model": "gemini-4-hydrogen-high"}}`,
+		);
+		expect(loadConfig(home).model).toBe("a/b");
+		// An escaped spelling of the same key counts as a duplicate.
+		writeFileSync(join(home, "config.json"), withDup(`"model": "a/b"`, `"\\u006dodel": "c/d"`));
+		expect(catchError(() => loadConfig(home)).message).toContain(`duplicate key "model"`);
 	});
 
 	test.each([
@@ -285,6 +326,10 @@ describe("loadConfig", () => {
 		["lanes.land./r.remote", baseConfig({ lanes: { land: { "/r": { mode: "pr", remote: "-x" } } } })],
 		["lanes.land./r.ciGraceMs", baseConfig({ lanes: { land: { "/r": { mode: "pr", ciGraceMs: 0 } } } })],
 		["lanes.land./r.ciTimeoutMs", baseConfig({ lanes: { land: { "/r": { mode: "pr", ciTimeoutMs: "1h" } } } })],
+		[
+			"lanes.land./r.ciGraceMs",
+			baseConfig({ lanes: { land: { "/r": { mode: "pr", ciGraceMs: 7200000, ciTimeoutMs: 3600000 } } } }),
+		],
 		["lanes.land./r.requiredChecks", baseConfig({ lanes: { land: { "/r": { mode: "pr", requiredChecks: [""] } } } })],
 	])("invalid field %s is reported by name", (field, cfg) => {
 		writeConfig(cfg);
@@ -341,6 +386,24 @@ describe("loadConfig", () => {
 		expect(loadConfig(home).costCap).toEqual({ turnUsd: 20, dailyUsd: 300 });
 	});
 
+	test("candidates.minDays larger than windowDays is rejected; equal or smaller loads", () => {
+		writeConfig(baseConfig({ candidates: { minDays: 3, windowDays: 14 } }));
+		expect(loadConfig(home).candidates).toEqual({ minDays: 3, windowDays: 14 });
+		writeConfig(baseConfig({ candidates: { minDays: 14, windowDays: 14 } }));
+		expect(loadConfig(home).candidates).toEqual({ minDays: 14, windowDays: 14 });
+		writeConfig(baseConfig({ candidates: { minDays: 14, windowDays: 3 } }));
+		expect(catchError(() => loadConfig(home)).message).toContain("field=candidates.minDays");
+	});
+
+	test("candidates.minDays above the default windowDays is rejected even when windowDays is unset", () => {
+		writeConfig(baseConfig({ candidates: { minDays: 20 } }));
+		expect(catchError(() => loadConfig(home)).message).toContain("field=candidates.minDays");
+		writeConfig(baseConfig({ candidates: { minDays: 14 } }));
+		expect(loadConfig(home).candidates).toEqual({ minDays: 14 });
+		writeConfig(baseConfig({ candidates: { minDays: 20, windowDays: 30 } }));
+		expect(loadConfig(home).candidates).toEqual({ minDays: 20, windowDays: 30 });
+	});
+
 	test("lanes.completionNudges was removed: any value loads with one config_key_ignored warning and is dropped", () => {
 		for (const value of [0, 3, "2", -1]) {
 			writeConfig(baseConfig({ lanes: { completionNudges: value } }));
@@ -372,6 +435,20 @@ describe("loadConfig", () => {
 				"/work/b": { mode: "ff" },
 				"/work/c": { mode: "ff" },
 			},
+		});
+	});
+
+	test("lanes.land ciGraceMs equal to ciTimeoutMs loads (no inversion: both hold at the same wait)", () => {
+		writeConfig(baseConfig({ lanes: { land: { "/r": { mode: "pr", ciGraceMs: 3600000, ciTimeoutMs: 3600000 } } } }));
+		expect(loadConfig(home).lanes?.land?.["/r"]).toEqual({ mode: "pr", ciGraceMs: 3600000, ciTimeoutMs: 3600000 });
+	});
+
+	test("two lanes.land keys that collide after the trailing-slash strip are rejected", () => {
+		writeConfig(baseConfig({ lanes: { land: { "/work/a": { mode: "ff" }, "/work/a/": { mode: "pr" } } } }));
+		expect(catchError(() => loadConfig(home)).message).toContain("field=lanes.land./work/a/");
+		writeConfig(baseConfig({ lanes: { land: { "/work/a": { mode: "ff" }, "/work/b/": { mode: "pr" } } } }));
+		expect(loadConfig(home).lanes).toEqual({
+			land: { "/work/a": { mode: "ff" }, "/work/b": { mode: "pr" } },
 		});
 	});
 
@@ -828,6 +905,8 @@ describe("herdr", () => {
 	test.each([
 		["dispatchHosts without herdr", baseConfig({ dispatchHosts: hosts }), "(field=herdr)"],
 		["herdrBoard without herdr", baseConfig({ herdrBoard: board }), "(field=herdr)"],
+		["workerOmpArgs without herdr", baseConfig({ workerOmpArgs: ["--prewalk"] }), "(field=herdr)"],
+		["workerAgy without herdr", baseConfig({ workerAgy: { model: "gemini-4-hydrogen-high" } }), "(field=herdr)"],
 		["relative herdr.bin", baseConfig({ herdr: { bin: "bin/herdr" } }), "(field=herdr.bin)"],
 		["bare herdr.bin", baseConfig({ herdr: { bin: "herdr" } }), "(field=herdr.bin)"],
 		["non-string herdr.bin", baseConfig({ herdr: { bin: 5 } }), "(field=herdr.bin)"],
@@ -856,6 +935,7 @@ describe("herdr", () => {
 		["an empty-string workerOmpArgs element", { workerOmpArgs: ["--prewalk", ""] }, "(field=workerOmpArgs)"],
 		["a blank workerOmpArgs element", { workerOmpArgs: ["  "] }, "(field=workerOmpArgs)"],
 		["a non-string workerOmpArgs element", { workerOmpArgs: [1] }, "(field=workerOmpArgs)"],
+		["a workerOmpArgs element with a NUL byte", { workerOmpArgs: ["a\u0000b"] }, "(field=workerOmpArgs)"],
 		[
 			"an object ompArgs",
 			{ dispatchHosts: { wsl: { ssh: "wsl", ompArgs: { a: 1 } } } },
@@ -864,6 +944,11 @@ describe("herdr", () => {
 		[
 			"an empty-string ompArgs element",
 			{ dispatchHosts: { wsl: { ssh: "wsl", ompArgs: [""] } } },
+			"(field=dispatchHosts.wsl.ompArgs)",
+		],
+		[
+			"an ompArgs element with a NUL byte",
+			{ dispatchHosts: { wsl: { ssh: "wsl", ompArgs: ["a\u0000b"] } } },
 			"(field=dispatchHosts.wsl.ompArgs)",
 		],
 	])("%s is rejected naming the key", (_name, extra, field) => {
@@ -923,6 +1008,53 @@ describe("herdr", () => {
 		["a model read as an option", { workerAgy: { model: "--yolo" } }, "(field=workerAgy.model)"],
 	])("workerAgy: %s is rejected naming the key", (_name, extra, field) => {
 		writeConfig(baseConfig({ herdr: {}, ...extra }));
+		const err = catchError(() => loadConfig(home));
+		expect(err.code).toBe("config_invalid");
+		expect(err.message).toContain(field);
+	});
+
+	test("agyMcpServers loads as given; absent stays absent", () => {
+		expect(loadConfig(home).agyMcpServers).toBeUndefined();
+		const servers = [
+			{ name: "mcp", command: "/usr/local/bin/mcp", args: ["--fast"], env: [{ name: "X", value: "y" }] },
+		];
+		writeConfig(baseConfig({ agent: "agy", agyMcpServers: servers }));
+		expect(loadConfig(home).agyMcpServers).toEqual(servers);
+	});
+
+	test.each([
+		[
+			"an empty-string arg",
+			{ agyMcpServers: [{ name: "mcp", command: "/bin/mcp", args: [""] }] },
+			"(field=agyMcpServers[0].args)",
+		],
+		[
+			"a NUL byte in an arg",
+			{ agyMcpServers: [{ name: "mcp", command: "/bin/mcp", args: ["a\u0000b"] }] },
+			"(field=agyMcpServers[0].args)",
+		],
+		[
+			"a NUL byte in an env value",
+			{ agyMcpServers: [{ name: "mcp", command: "/bin/mcp", env: [{ name: "X", value: "a\u0000b" }] }] },
+			"(field=agyMcpServers[0].env[0])",
+		],
+		[
+			"a control character in an env name",
+			{ agyMcpServers: [{ name: "mcp", command: "/bin/mcp", env: [{ name: "X\u0001", value: "y" }] }] },
+			"(field=agyMcpServers[0].env[0])",
+		],
+		[
+			"a NUL byte in a usageLimits omp argv",
+			{ dashboard: { port: 7331, usageLimits: { omp: [["omp", "a\u0000b"]] } } },
+			"(field=dashboard.usageLimits.omp)",
+		],
+		[
+			"a NUL byte in an opsStatus command part",
+			{ dashboard: { port: 7331, opsStatus: { command: ["ops", "a\u0000b"] } } },
+			"(field=dashboard.opsStatus.command)",
+		],
+	])("spawn-bound config strings: %s is rejected naming the key", (_name, extra, field) => {
+		writeConfig(baseConfig(extra));
 		const err = catchError(() => loadConfig(home));
 		expect(err.code).toBe("config_invalid");
 		expect(err.message).toContain(field);
@@ -1339,6 +1471,12 @@ describe("qa50b lane I", () => {
 		const fallback = defaultHomeDir({});
 		expect(defaultHomeDir({ JABBU_HOME: "" })).toBe(fallback);
 		expect(defaultHomeDir({ JABBU_HOME: "/x/home" })).toBe("/x/home");
+	});
+
+	test("a relative JABBU_HOME is refused: the same value would name a different home per cwd", () => {
+		for (const value of ["myhome", "./myhome", "a/b/.jabbu"]) {
+			expect(() => defaultHomeDir({ JABBU_HOME: value })).toThrow("JABBU_HOME must be absolute");
+		}
 	});
 
 	test("I-6: a dispatchHosts name with control characters loads but is flagged", () => {

@@ -12,7 +12,7 @@ import {
 	platformOfConversationId,
 } from "../core/origin-key";
 import { previewLine } from "../core/preview-line";
-import { COMMAND_OP_REF, parseCommand, parsePurposeCommand } from "../core/types";
+import { COMMAND_OP_REF, parseCommand } from "../core/types";
 import type { LaneReservation, ReservationState } from "../lanes/reservations";
 import {
 	assertLaneTransition,
@@ -24,6 +24,7 @@ import {
 	type LaneStatus,
 } from "../lanes/status";
 import {
+	CHECK_ERROR_ALERT_STREAK,
 	type CheckErrorAlert,
 	MONITOR_ORIGIN_PREFIX,
 	MonitorLedger,
@@ -34,6 +35,7 @@ import {
 import type { ApprovalDetail, ApprovalInput, AutoChoiceInput, ExpiredApproval } from "../safety/approval";
 import { TaskLedger } from "../tasks/ledger";
 import { type CardAnswerVerdict, insertCardAnswer, judgeCardAnswer } from "./card-answers";
+import { applyDeliveryFacts, listAmbiguousDeliveries } from "./db-delivery-facts";
 import { bumpEpoch } from "./db-epoch";
 import {
 	type ApprovalRow,
@@ -72,6 +74,7 @@ import {
 	SCHEMA,
 } from "./db-schema";
 import { columnsOf, migrateInbound } from "./db-sending";
+import { deliveryClaimWhere } from "./delivery-claim";
 import { countIncident, readOpsIncidents, resolveIncidents } from "./incidents";
 import { laneDurationSamples, TURN_SAMPLE_LIMIT, TURN_SAMPLE_WINDOW_MS } from "./lane-duration";
 import { dropRemovedTables } from "./removed-tables";
@@ -88,14 +91,13 @@ import {
 	transitionDelivery,
 	type UncertainReason,
 } from "./transitions";
-import { WebMessageStore } from "./web-messages";
+import { WEB_MESSAGES_DELIVERY_KEY_INDEX_DDL, WebMessageStore } from "./web-messages";
 
-/** Schema 13: tables of removed features that nothing reads or writes; `dropRemovedTables` drops them on open. */
+/** Schema 13/15: tables of removed features that nothing reads or writes; `dropRemovedTables` drops them on open. */
 const DROPPED_AT_13 = ["thread_mutes", "turn_feedback", "discord_board_posts", "delivery_posts", "turn_snapshots"];
-
+const DROPPED_AT_15 = ["conversation_purposes"];
 /** Words a placeholder answer uses when omp returned no text (mailbox writes it); a monitor treats it as a failure. */
 const EMPTY_ANSWER = "(응답 없음)";
-
 /** Op ref suffix of the copy delivery of a completion report / monitor event (same origin, distinct unique key). */
 export const LOG_COPY_SUFFIX = ":log-copy";
 const MONITOR_COPY_SUFFIX = ":copy";
@@ -112,7 +114,6 @@ const EXPIRED_HANDOFF_MAX = 200;
 const CHAT_ORIGIN_PREFIXES = Object.keys({ discord: 1, web: 1 } satisfies Record<ChatPlatform, 1>).map((p) => `${p}/%`);
 /** First line of a chat answer that closes a task: only these are copied to the log channel. */
 const COMPLETION_MARKER = /^(?:✅|:white_check_mark:) 완료/;
-
 /** The same alert scope+sign stays quiet for this long after an owner notice (monitor incident cadence). */
 export const ALERT_INCIDENT_REPEAT_MS = 24 * 60 * 60_000;
 
@@ -149,6 +150,10 @@ export interface LogChannels {
 
 /** Op ref prefix of a peer silence alert (`peer-silence:<first call_id>`); it never finishes a thread's status. */
 export const PEER_SILENCE_OP_PREFIX = "peer-silence:";
+/** Op ref prefix of a terminal monitor failure notice (`monitor-notice:<event_id>`). */
+export const MONITOR_NOTICE_OP_PREFIX = "monitor-notice:";
+/** Op ref prefix of a check-error notice (`monitor-check-error:<ms>`). */
+export const MONITOR_CHECK_ERROR_OP_PREFIX = "monitor-check-error:";
 /** Op ref prefix of the one owner notice a held delivery gets (`ambiguous-notice:<delivery_id>`); like a peer alert it never finishes a thread's status. */
 export const AMBIGUOUS_NOTICE_OP_PREFIX = "ambiguous-notice:";
 
@@ -185,6 +190,7 @@ export interface StoreOptions {
 		onDeliveryState?: (change: { deliveryId: number; from: DeliveryState | "new"; to: DeliveryState }) => void;
 		onInboundConflict?: (info: InboundConflict) => void; // a message id came again with other content (the first row stays); must not throw
 		onOwnerNoticeUnroutable?: (info: { originKey: string; opRef: string }) => void; // an owner notice had no destination and was not recorded; must not throw
+		onExpiredDropped?: (dropped: readonly DeliveryRow[]) => void; // expired rows trimmed from the handoff; must not throw
 	};
 }
 
@@ -224,6 +230,8 @@ export const HERDR_PROMPT_PREVIEW_CHARS = 120;
 /** The registry keeps the newest entries only; a lane that lives for weeks must not grow without bound. */
 const MAX_LANE_HISTORY = 200;
 
+type DailyUsageInput = { day: string; originKey: string; cost: number; calls: number };
+
 export class Store {
 	private readonly db: Database;
 	private readonly clock: StoreClock;
@@ -238,7 +246,7 @@ export class Store {
 	readonly web: WebMessageStore;
 	private logChannels: LogChannels = {};
 	private alertChannels: LogChannels = {};
-	/** Rows `sweepExpired` expired that no adapter took yet (`takeExpired`); memory only, like the statuses they end. */
+	/** Rows `sweepExpired` expired that no adapter took yet (`takeExpired`); memory only, like the statuses they end. Re-seeded from `expired` rows at open, so a restart before any pump took them does not lose their status finish. */
 	private expiredUnfinished: DeliveryRow[] = [];
 	private peerCallPolicy: PeerCallPolicy | undefined;
 
@@ -272,6 +280,7 @@ export class Store {
 		this.hooks = options.hooks ?? {};
 		this.db = new Database(options.path, { create: true, strict: true });
 		try {
+			this.db.run("PRAGMA busy_timeout = 5000");
 			checkSchemaVersion(this.db);
 		} catch (error) {
 			this.db.close();
@@ -280,7 +289,6 @@ export class Store {
 		this.db.run("PRAGMA journal_mode = WAL");
 		this.db.run("PRAGMA synchronous = NORMAL");
 		this.db.run("PRAGMA foreign_keys = ON");
-		this.db.run("PRAGMA busy_timeout = 5000");
 		this.db.run(SCHEMA);
 		try {
 			this.migrate();
@@ -297,9 +305,11 @@ export class Store {
 		this.tasks = new TaskLedger(this.db, { clock: options.clock, timezone: options.timezone });
 		this.web = new WebMessageStore(this.db, options.clock, options.redact);
 		stampSchemaVersion(this.db);
-		this.recoveredInflight = this.db
-			.query("UPDATE deliveries SET state = 'pending', redelivered = 1, next_at = ? WHERE state = 'inflight'")
-			.run(this.clock.now()).changes;
+		this.recoveredInflight = this.recoverInflight();
+		// Already-`expired` rows re-join the hand-off (newest 200, like the trim); a restart must not lose their finish.
+		this.expiredUnfinished = this.selectDeliveries("state = 'expired' ORDER BY delivery_id", []).slice(
+			-EXPIRED_HANDOFF_MAX,
+		);
 	}
 
 	close(): void {
@@ -699,8 +709,7 @@ export class Store {
 
 	/** pending -> dispatched. Records the op_ref and the omp leafId cursor taken just before dispatch. */
 	markDispatched(platformMessageId: string, input: { opRef: string; entryCursor: string | null }): InboundRow {
-		const current = this.requireInbound(platformMessageId);
-		assertInboundTransition(current.state, "dispatched");
+		assertInboundTransition(this.requireInbound(platformMessageId).state, "dispatched");
 		this.db
 			.query(
 				"UPDATE inbound SET state = 'dispatched', dispatched_at = ?, op_ref = ?, entry_cursor = ? WHERE platform_message_id = ?",
@@ -726,8 +735,7 @@ export class Store {
 
 	/** pending|sending -> uncertain: the input may already have reached the omp child, so nothing replays it until the owner decides. */
 	markUncertain(platformMessageId: string, reason: UncertainReason): InboundRow {
-		const current = this.requireInbound(platformMessageId);
-		assertInboundTransition(current.state, "uncertain");
+		assertInboundTransition(this.requireInbound(platformMessageId).state, "uncertain");
 		this.db
 			.query(
 				"UPDATE inbound SET state = 'uncertain', uncertain_reason = ?, uncertain_at = ? WHERE platform_message_id = ?",
@@ -755,8 +763,7 @@ export class Store {
 
 	/** pending|dispatched|uncertain -> discarded. With `opRef` the row is re-linked to that op (see `newEpoch`). */
 	discard(platformMessageId: string, opRef?: string): InboundRow {
-		const current = this.requireInbound(platformMessageId);
-		assertInboundTransition(current.state, "discarded");
+		assertInboundTransition(this.requireInbound(platformMessageId).state, "discarded");
 		this.db
 			.query("UPDATE inbound SET state = 'discarded', op_ref = COALESCE(?, op_ref) WHERE platform_message_id = ?")
 			.run(opRef ?? null, platformMessageId);
@@ -862,7 +869,7 @@ export class Store {
 		for (const row of rows) {
 			const bookkeeping =
 				row.kind === "inbound"
-					? parseCommand(row.text) !== undefined || parsePurposeCommand(row.text) !== undefined
+					? parseCommand(row.text) !== undefined
 					: (row.op_ref !== null && COMMAND_OP_REF.test(row.op_ref)) ||
 						row.text.startsWith(STEER_NOTICE_HEAD) ||
 						failureNoticeBody(row.text);
@@ -975,9 +982,13 @@ export class Store {
 	/**
 	 * Other threads of a chat turn's still-dispatched rows: messages steered into a turn another thread started. Read
 	 * before the rows close, so a replayed answer (rows already answered) finds none and notifies nothing twice.
+	 * Discord channel-body origins (`discord/ch/<C>`, e.g. `inlineReplyChannels`) answer in the same channel body, so
+	 * differing `thread_ref`s are inline replies in one channel rather than separate threads and get no pointer.
 	 */
 	private steeredThreads(input: { originKey: string; opRef: string; threadRef: string }): string[] {
 		if (chatPlatformOf(input.originKey) === undefined) return [];
+		const origin = parseChatOrigin(input.originKey);
+		if (origin?.platform === "discord" && origin.kind === "ch" && origin.threadId === undefined) return [];
 		const rows = this.db
 			.query(
 				"SELECT DISTINCT thread_ref FROM inbound WHERE origin_key = ? AND op_ref = ? AND state = 'dispatched' AND thread_ref != ? ORDER BY thread_ref",
@@ -996,7 +1007,6 @@ export class Store {
 		body: string,
 	): void {
 		if (threads.length === 0) return;
-		const first = cutCodePointSafe((body.split("\n").find((line) => line.trim() !== "") ?? "").trim(), 200);
 		const answered = parseThreadRef(input.threadRef);
 		const link =
 			answered === undefined || answered.threadTs === TOP_LEVEL_TS
@@ -1006,7 +1016,7 @@ export class Store {
 			this.insertDelivery(
 				{ originKey: input.originKey, opRef: `${input.opRef}${STEER_NOTICE_SUFFIX}${n}`, threadRef },
 				0,
-				`${STEER_NOTICE_HEAD}\n> ${first}${link}`,
+				`${STEER_NOTICE_HEAD}\n> ${cutCodePointSafe((body.split("\n").find((line) => line.trim() !== "") ?? "").trim(), 200)}${link}`,
 			);
 		});
 	}
@@ -1123,28 +1133,6 @@ export class Store {
 			.run(home.platform, home.conversationId, this.clock.now());
 	}
 
-	/** `!용도`: the purpose memo of a channel (`<platform>:<conversationId>`) or thread (`<platform>:<threadRef>`). */
-	setPurpose(scopeKey: string, text: string): void {
-		this.db
-			.query(
-				`INSERT INTO conversation_purposes (scope_key, text, updated_at) VALUES (?, ?, ?)
-				 ON CONFLICT(scope_key) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at`,
-			)
-			.run(scopeKey, text, this.clock.now());
-	}
-
-	getPurpose(scopeKey: string): string | undefined {
-		const row = this.db.query("SELECT text FROM conversation_purposes WHERE scope_key = ?").get(scopeKey) as {
-			text: string;
-		} | null;
-		return row?.text;
-	}
-
-	/** True when a memo existed. */
-	clearPurpose(scopeKey: string): boolean {
-		return this.db.query("DELETE FROM conversation_purposes WHERE scope_key = ?").run(scopeKey).changes > 0;
-	}
-
 	/**
 	 * Where daemon-level owner notices and channel-less monitor reports go: ① the home registered with `!home`, ② the
 	 * owner's newest 1:1 conversation on any platform, ③ the conversation the owner last wrote in. `undefined` before
@@ -1253,10 +1241,9 @@ export class Store {
 			if (settled === undefined) return false;
 			this.monitors.resolveMonitorIncidents(settled.event.monitorId);
 			if (!settled.report) return true;
-			const originKey = monitorOrigin(settled.event.monitorId);
 			const monitor = this.monitors.getMonitor(settled.event.monitorId);
 			this.postMonitorReport(
-				{ originKey, opRef },
+				{ originKey: monitorOrigin(settled.event.monitorId), opRef },
 				0,
 				eventId,
 				settled.monitorName,
@@ -1287,7 +1274,8 @@ export class Store {
 			threadRef === undefined
 				? undefined
 				: this.insertDelivery({ originKey: input.originKey, opRef: input.opRef, threadRef }, part, body);
-		if (row !== undefined) this.monitors.attachDelivery(eventId, row.deliveryId);
+		if (row === undefined) this.failMonitorEvent(eventId, "[report failed] no owner home");
+		else this.monitors.attachDelivery(eventId, row.deliveryId);
 		this.insertMonitorCopy(input, part, monitor, body);
 		return row;
 	}
@@ -1330,7 +1318,8 @@ export class Store {
 			const settled = this.monitors.settleFailed(eventId, error, options);
 			if (!settled?.terminal) return undefined;
 			// Without an owner destination the incident is not consumed: a later failure must still alert.
-			const target = { originKey: monitorOrigin(settled.event.monitorId), opRef: `monitor-notice:${eventId}` };
+			const opRef = `${MONITOR_NOTICE_OP_PREFIX}${eventId}`;
+			const target = { originKey: monitorOrigin(settled.event.monitorId), opRef };
 			const threadRef = this.ownerAlertThreadRef(target);
 			if (threadRef === undefined) return undefined;
 			// Same monitor + same normalized error inside the repeat window stays quiet.
@@ -1357,7 +1346,8 @@ export class Store {
 
 	/** A script check or watch that keeps failing: one notice at the top of the owner home, like a failed_no_retry one. */
 	private postCheckErrorNotice(alert: CheckErrorAlert): void {
-		const target = { originKey: monitorOrigin(alert.monitorId), opRef: `monitor-check-error:${this.clock.now()}` };
+		const opRef = `${MONITOR_CHECK_ERROR_OP_PREFIX}${this.clock.now()}`;
+		const target = { originKey: monitorOrigin(alert.monitorId), opRef };
 		const threadRef = this.ownerAlertThreadRef(target);
 		if (threadRef === undefined) return;
 		const repeat = alert.count > 1 ? ` · 반복 ${alert.count}회차` : "";
@@ -1368,10 +1358,43 @@ export class Store {
 		);
 	}
 
+	/**
+	 * A notice delivery that expired never reached the owner, so the alert it carried is not spent: a terminal
+	 * monitor failure re-arms its incident for the next failure, a check-error notice re-arms its streak, and a
+	 * peer-silence notice moves its calls back to pending for the next sweep. Anything else expires silently, as
+	 * before; a delivery expires exactly once, so this runs once per notice. The `ambiguous-notice:` case is left
+	 * out on purpose: the held row stays visible through the `deliveries_ambiguous_stuck` gate and the owner can
+	 * still list it, while re-notifying would need a new dedup scheme for its opRef.
+	 */
+	private rearmExpiredNotice(row: DeliveryRow): void {
+		if (row.opRef.startsWith(MONITOR_NOTICE_OP_PREFIX)) {
+			const event = this.monitors.getEvent(Number(row.opRef.slice(MONITOR_NOTICE_OP_PREFIX.length)));
+			if (event !== undefined) this.monitors.resolveMonitorIncidents(event.monitorId);
+		} else if (row.opRef.startsWith(MONITOR_CHECK_ERROR_OP_PREFIX) && row.originKey.startsWith(MONITOR_ORIGIN_PREFIX)) {
+			const monitorId = row.originKey.slice(MONITOR_ORIGIN_PREFIX.length);
+			// The streak lives in the ledger's table on this same connection, so it is re-armed here inside the
+			// ledger's transaction: the streak and the incident resolve together, or neither does.
+			this.monitors.transaction(() => {
+				const rearmed = this.db
+					.query("UPDATE monitors SET check_error_streak = ? WHERE id = ? AND check_error_streak >= ?")
+					.run(CHECK_ERROR_ALERT_STREAK - 1, monitorId, CHECK_ERROR_ALERT_STREAK).changes;
+				if (rearmed > 0) this.monitors.resolveMonitorIncidents(monitorId);
+			});
+		} else if (row.opRef.startsWith(PEER_SILENCE_OP_PREFIX)) {
+			// The alert's first call names its group; a re-alert's `:<ms>` suffix is stripped back to it.
+			const firstId = Number(row.opRef.slice(PEER_SILENCE_OP_PREFIX.length).split(":")[0]);
+			this.db
+				.query(
+					"UPDATE peer_calls SET state = 'pending', settled_at = NULL WHERE state = 'alerted' AND (thread_ref, peer_user_id) IN (SELECT thread_ref, peer_user_id FROM peer_calls WHERE call_id = ?)",
+				)
+				.run(firstId);
+		}
+	}
+
 	// ---- daily cost ledger (`costCap`, src/ops/cost-cap.ts) ----
 
 	/** Adds one finished turn's priced cost to the day's row of its origin (`day` keyed in the bot's zone). */
-	addDailyUsage(input: { day: string; originKey: string; cost: number; calls: number }): void {
+	addDailyUsage(input: DailyUsageInput): void {
 		this.db
 			.query(
 				`INSERT INTO usage_daily (day, origin_key, cost, calls) VALUES (?, ?, ?, ?)
@@ -1380,15 +1403,23 @@ export class Store {
 			.run(input.day, input.originKey, input.cost, input.calls);
 	}
 
+	/**
+	 * One transaction: the day's increment plus the charged-cursor move (`null` deletes it). Both roll back
+	 * together, so a failed cursor write cannot leave a stale cursor behind a landed increment.
+	 */
+	chargeDailyUsage(input: DailyUsageInput, cursorKey: string, cursorValue: string | null): void {
+		this.db.transaction(() => {
+			this.addDailyUsage(input);
+			if (cursorValue === null) this.deleteCursor(cursorKey);
+			else this.setCursor(cursorKey, cursorValue);
+		})();
+	}
+
 	/** The day's total cost, or the sum of its rows when `originKey` is given. */
 	dailyCost(day: string, originKey?: string): number {
-		const row = (
-			originKey === undefined
-				? this.db.query("SELECT COALESCE(SUM(cost), 0) AS cost FROM usage_daily WHERE day = ?").get(day)
-				: this.db
-						.query("SELECT COALESCE(SUM(cost), 0) AS cost FROM usage_daily WHERE day = ? AND origin_key = ?")
-						.get(day, originKey)
-		) as { cost: number } | null;
+		const row = this.db
+			.query("SELECT COALESCE(SUM(cost), 0) AS cost FROM usage_daily WHERE day = ? AND (? IS NULL OR origin_key = ?)")
+			.get(day, originKey ?? null, originKey ?? null) as { cost: number } | null;
 		return row?.cost ?? 0;
 	}
 
@@ -1513,14 +1544,12 @@ export class Store {
 				).changes > 0
 		);
 	}
-
 	/** Turns not yet part of a written note, oldest first. */
 	listUnsentWikiTurns(): WikiTurnRow[] {
 		return (
 			this.db.query("SELECT * FROM wiki_turn_notes WHERE sent_at IS NULL ORDER BY ended_at, id").all() as WikiTurnSql[]
 		).map(toWikiTurn);
 	}
-
 	markWikiTurnsSent(ids: readonly number[]): void {
 		const mark = this.db.query("UPDATE wiki_turn_notes SET sent_at = ? WHERE id = ?");
 		const now = this.clock.now();
@@ -1529,10 +1558,10 @@ export class Store {
 		})();
 	}
 
-	/** Drops sent turn rows and `sent` notes older than `before`, and unsent rows that never went out for as long. */
+	/** Drops sent turn rows and `sent` notes older than `before`, and unsent rows that never went out for as long. Drafts are never dropped: the note is the only copy of the work. */
 	pruneWikiNotes(before: number): void {
 		this.db.query("DELETE FROM wiki_turn_notes WHERE COALESCE(sent_at, ended_at) < ?").run(before);
-		this.db.query("DELETE FROM wiki_notes WHERE at < ?").run(before);
+		this.db.query("DELETE FROM wiki_notes WHERE at < ? AND state = 'sent'").run(before);
 	}
 
 	/**
@@ -1626,6 +1655,13 @@ export class Store {
 		return counts;
 	}
 
+	/** Inflight rows left by a dead process back to pending, for re-delivery: the boot recovery, and the daemon sweep. */
+	recoverInflight(): number {
+		return this.db
+			.query("UPDATE deliveries SET state = 'pending', redelivered = 1, next_at = ? WHERE state = 'inflight'")
+			.run(this.clock.now()).changes;
+	}
+
 	/**
 	 * Expires pending rows older than 24h. failed_ambiguous rows are never touched. Each expired row waits for its
 	 * platform's adapter in `takeExpired` (its thread's status is finished there). Returns how many expired.
@@ -1637,21 +1673,40 @@ export class Store {
 				.map((row) => this.applyEvent(row, "expire_check", now))
 				.filter((row) => row.state === "expired"),
 		)();
-		// Rows of a platform no adapter takes would wait forever: only the newest are kept.
+		// Rows of a platform no adapter takes would wait forever: only the newest are kept; the trimmed ones are reported.
 		this.expiredUnfinished.push(...expired);
-		this.expiredUnfinished.splice(0, Math.max(0, this.expiredUnfinished.length - EXPIRED_HANDOFF_MAX));
+		const dropped = this.expiredUnfinished.splice(0, Math.max(0, this.expiredUnfinished.length - EXPIRED_HANDOFF_MAX));
+		if (dropped.length > 0) {
+			try {
+				this.hooks.onExpiredDropped?.(dropped);
+			} catch {
+				// observers only; the trim already happened
+			}
+		}
 		return expired.length;
 	}
 
 	/** The rows `sweepExpired` expired whose thread ref posts to `platform` (all without one), each handed over once. */
 	takeExpired(platform?: ChatPlatform): DeliveryRow[] {
-		const taken: DeliveryRow[] = [];
-		const kept: DeliveryRow[] = [];
-		for (const row of this.expiredUnfinished) {
-			(platform === undefined || platformOfThreadRef(row.threadRef) === platform ? taken : kept).push(row);
-		}
-		this.expiredUnfinished = kept;
+		const taken = this.expiredUnfinished.filter(
+			(row) => platform === undefined || platformOfThreadRef(row.threadRef) === platform,
+		);
+		this.expiredUnfinished = this.expiredUnfinished.filter((row) => !taken.includes(row));
 		return taken;
+	}
+
+	/** Expires pending deliveries of removed platforms at boot: no adapter will ever take them. */
+	closeRemovedPlatformDeliveries(prefixes: readonly string[]): DeliveryRow[] {
+		return this.db.transaction(() =>
+			this.selectDeliveries(
+				`state = 'pending' AND (${prefixes.map(() => "origin_key LIKE ?").join(" OR ")})`,
+				prefixes.map((prefix) => `${prefix}%`),
+			).map((row) => {
+				applyDeliveryFacts(this.db, row.deliveryId, { ...row, state: "expired" }, "platform removed");
+				this.emitDeliveryState(row.deliveryId, row.state, "expired");
+				return this.requireDelivery(row.deliveryId);
+			}),
+		)();
 	}
 
 	/**
@@ -1663,9 +1718,9 @@ export class Store {
 		const now = this.clock.now();
 		this.sweepExpired();
 		return this.db.transaction(() =>
-			this.selectDeliveries("state = 'pending' AND next_at <= ? ORDER BY delivery_id", [now])
+			this.selectDeliveries(deliveryClaimWhere(platform), [now, limit])
+				// The SQL predicate already selects the platform; the filter stays as a belt-and-braces check.
 				.filter((row) => platform === undefined || platformOfThreadRef(row.threadRef) === platform)
-				.slice(0, limit)
 				.map((row) => this.applyEvent(row, "claim", now)),
 		)();
 	}
@@ -1698,7 +1753,8 @@ export class Store {
 	/**
 	 * The calls left unanswered past the policy's silence, one alert per thread and peer: every pending call of that
 	 * pair becomes `alerted` and one delivery (`peer-silence:<first call_id>`, so a replay inserts nothing) mentions the
-	 * owner in the thread. One transaction. Returns the alerts.
+	 * owner in the thread. A re-alert after that delivery expired uses `peer-silence:<first call_id>:<ms>`, since the
+	 * canonical opRef still names the expired row. One transaction. Returns the alerts.
 	 */
 	alertSilentPeers(): number {
 		const policy = this.peerCallPolicy;
@@ -1729,17 +1785,20 @@ export class Store {
 				if (thread === undefined || platform === undefined) continue;
 				const name = policy.peers.find((peer) => peer.userId === group.peer_user_id)?.name ?? group.peer_user_id;
 				const minutes = Math.floor((now - group.first_at) / 60_000);
+				const originKey = chatOriginKey({
+					platform,
+					kind: "ch",
+					conversationId: thread.channel,
+					threadId: thread.threadTs,
+				});
+				const canonicalOpRef = `${PEER_SILENCE_OP_PREFIX}${group.first_id}`;
+				// The first notice expired undelivered: its opRef still names that row, so the re-alert needs a fresh one.
+				const expired = this.db
+					.query("SELECT 1 FROM deliveries WHERE origin_key = ? AND op_ref = ? AND part = 0 AND state = 'expired'")
+					.get(originKey, canonicalOpRef);
+				const opRef = expired === null ? canonicalOpRef : `${canonicalOpRef}:${now}`;
 				this.insertDelivery(
-					{
-						originKey: chatOriginKey({
-							platform,
-							kind: "ch",
-							conversationId: thread.channel,
-							threadId: thread.threadTs,
-						}),
-						opRef: `${PEER_SILENCE_OP_PREFIX}${group.first_id}`,
-						threadRef: group.thread_ref,
-					},
+					{ originKey, opRef, threadRef: group.thread_ref },
 					0,
 					`<@${policy.ownerUserId}> ⚠️ ${name} 무응답 ${minutes}분 — 재시작·VM 교체 뒤 복원 중일 수 있습니다`,
 				);
@@ -1812,17 +1871,18 @@ export class Store {
 		})();
 	}
 
-	/**
-	 * Startup recovery only: a `failed_ambiguous` delivery younger than the freshness window goes back to `pending`
-	 * with redelivered=1, so the owner gets it again with the "중복 가능" header. Returns how many were requeued.
-	 */
-	requeueAmbiguous(): number {
-		const now = this.clock.now();
-		return this.db
-			.query(
-				"UPDATE deliveries SET state = 'pending', redelivered = 1, next_at = ? WHERE state = 'failed_ambiguous' AND ? - created_at < ?",
-			)
-			.run(now, now, FRESHNESS_MS).changes;
+	/** Hold + owner notice in one transaction (nested calls run as savepoints): a notice failure leaves the row `inflight`. */
+	markAmbiguousWithNotice(
+		deliveryId: number,
+		error: string,
+		sentParts = 0,
+		replyTs?: string,
+		ownerUserId?: string,
+	): boolean {
+		return this.db.transaction(() => {
+			this.markAmbiguous(deliveryId, error, sentParts, replyTs);
+			return this.noticeAmbiguous(deliveryId, ownerUserId);
+		})();
 	}
 
 	// ---- owner resolution of held deliveries (`jabbu-pocket deliveries`) ----
@@ -1830,6 +1890,14 @@ export class Store {
 	/** The held rows waiting for the owner, oldest id first. */
 	listAmbiguous(): DeliveryRow[] {
 		return listAmbiguousDeliveries(this.db);
+	}
+
+	/** Whether an earlier delivery for this thread is held (`failed_ambiguous`). */
+	hasHeldDelivery(threadRef: string, beforeDeliveryId: number): boolean {
+		const held = this.db
+			.query("SELECT 1 FROM deliveries WHERE thread_ref = ? AND delivery_id < ? AND state = 'failed_ambiguous' LIMIT 1")
+			.get(threadRef, beforeDeliveryId);
+		return held !== null;
 	}
 
 	/**
@@ -2009,8 +2077,7 @@ export class Store {
 
 	/** Lanes that still occupy a slot of the concurrency cap (everything but `closed`). */
 	countOpenLanes(): number {
-		const row = this.db.query("SELECT COUNT(*) AS n FROM lanes WHERE status != 'closed'").get() as { n: number };
-		return row.n;
+		return (this.db.query("SELECT COUNT(*) AS n FROM lanes WHERE status != 'closed'").get() as { n: number }).n;
 	}
 
 	/** Changes the status (validated against the lane state machine) and appends a history entry in one write. */
@@ -2045,9 +2112,12 @@ export class Store {
 				].slice(-MAX_LANE_HISTORY)
 			: current.history;
 		const meta = { ...current.meta, ...metaPatch };
+		// A closed lane stays closed: its `updated_at` is its close time, so patching it (e.g. discarding its
+		// land record) must not move it — `laneDurationSamples` reads `updated_at - created_at` as the duration.
+		const updatedAt = current.status === "closed" && status === "closed" ? current.updatedAt : now;
 		this.db
 			.query("UPDATE lanes SET status = ?, history = ?, meta = ?, updated_at = ? WHERE name = ?")
-			.run(status, JSON.stringify(history), JSON.stringify(meta), now, current.name);
+			.run(status, JSON.stringify(history), JSON.stringify(meta), updatedAt, current.name);
 		return this.requireLane(current.name);
 	}
 
@@ -2091,9 +2161,8 @@ export class Store {
 
 	/** Reservations in any of `states`, oldest first. */
 	listLaneReservations(states: readonly ReservationState[]): LaneReservation[] {
-		const marks = states.map(() => "?").join(",");
 		const rows = this.db
-			.query(`SELECT * FROM lane_reservations WHERE state IN (${marks}) ORDER BY id`)
+			.query(`SELECT * FROM lane_reservations WHERE state IN (${states.map(() => "?").join(",")}) ORDER BY id`)
 			.all(...states) as LaneReservationSql[];
 		return rows.map(toLaneReservation);
 	}
@@ -2127,33 +2196,28 @@ export class Store {
 	 * approvals rebuild may have replaced the table.
 	 */
 	private migrate(): void {
-		const originColumns = this.db.query("PRAGMA table_info(origins)").all() as Array<{ name: string }>;
+		const originColumns = new Set(columnsOf(this.db, "origins"));
 		for (const column of ["session_file", "model", "thinking"]) {
-			if (!originColumns.some((existing) => existing.name === column)) {
-				this.db.run(`ALTER TABLE origins ADD COLUMN ${column} TEXT`);
-			}
+			if (!originColumns.has(column)) this.db.run(`ALTER TABLE origins ADD COLUMN ${column} TEXT`);
 		}
 		const columns = this.db.query("PRAGMA table_info(inbound)").all() as Array<{ name: string }>;
-		if (!columns.some((column) => column.name === "thread_ref")) {
-			this.db.run("ALTER TABLE inbound ADD COLUMN thread_ref TEXT");
-		}
-		if (!columns.some((column) => column.name === "last_event_at")) {
-			this.db.run("ALTER TABLE inbound ADD COLUMN last_event_at INTEGER");
-		}
-		if (!columns.some((column) => column.name === "peer_user_id")) {
-			this.db.run("ALTER TABLE inbound ADD COLUMN peer_user_id TEXT");
-		}
-		if (!columns.some((column) => column.name === "injected")) {
-			this.db.run("ALTER TABLE inbound ADD COLUMN injected INTEGER NOT NULL DEFAULT 0");
+		for (const [column, ddl] of [
+			["thread_ref", "TEXT"],
+			["last_event_at", "INTEGER"],
+			["peer_user_id", "TEXT"],
+			["injected", "INTEGER NOT NULL DEFAULT 0"],
+		]) {
+			if (!columns.some((c) => c.name === column)) this.db.run(`ALTER TABLE inbound ADD COLUMN ${column} ${ddl}`);
 		}
 		const deliveryColumns = this.db.query("PRAGMA table_info(deliveries)").all() as Array<{ name: string }>;
-		if (!deliveryColumns.some((column) => column.name === "sent_parts")) {
+		if (!deliveryColumns.some((column) => column.name === "sent_parts"))
 			this.db.run("ALTER TABLE deliveries ADD COLUMN sent_parts INTEGER");
-		}
-		if (!deliveryColumns.some((column) => column.name === "reply_ts")) {
+		if (!deliveryColumns.some((column) => column.name === "reply_ts"))
 			this.db.run("ALTER TABLE deliveries ADD COLUMN reply_ts TEXT");
-		}
-		dropRemovedTables(this.db, DROPPED_AT_13);
+		if (!columnsOf(this.db, "web_messages").includes("delivery_key"))
+			this.db.run("ALTER TABLE web_messages ADD COLUMN delivery_key TEXT");
+		this.db.run(WEB_MESSAGES_DELIVERY_KEY_INDEX_DDL);
+		dropRemovedTables(this.db, [...DROPPED_AT_13, ...DROPPED_AT_15]);
 		this.db.run("UPDATE inbound SET thread_ref = platform_message_id WHERE thread_ref IS NULL");
 		this.db.run(INBOUND_THREAD_INDEX_DDL);
 		migrateInbound(this.db);
@@ -2163,9 +2227,8 @@ export class Store {
 		// table lacks `mirror_ref` until this adds it.
 		const approvalColumns = this.db.query("PRAGMA table_info(approvals)").all() as Array<{ name: string }>;
 		for (const column of ["detail_json", "card_url", "origin_url", "mirror_ref"]) {
-			if (!approvalColumns.some((existing) => existing.name === column)) {
+			if (!approvalColumns.some((existing) => existing.name === column))
 				this.db.run(`ALTER TABLE approvals ADD COLUMN ${column} TEXT`);
-			}
 		}
 		// The approvals status index lives here, not in SCHEMA: the rebuild above drops the old table's indexes, so a
 		// pre-'replied' ledger would end this open without it; run on every open, the 'pending' scan stays indexed.
@@ -2280,6 +2343,8 @@ export class Store {
 		if (next === facts) return row;
 		applyDeliveryFacts(this.db, row.deliveryId, next, error === undefined ? null : this.redact(error));
 		this.emitDeliveryState(row.deliveryId, row.state, next.state);
+		// A delivery expires exactly once: an expired notice re-arms the alert it carried instead of consuming it.
+		if (next.state === "expired") this.rearmExpiredNotice(row);
 		return this.requireDelivery(row.deliveryId);
 	}
 
@@ -2293,89 +2358,8 @@ export class Store {
 	}
 }
 
-/** The one UPDATE every delivery transition writes; a null error keeps the row's stored one. */
-function applyDeliveryFacts(db: Database, deliveryId: number, next: DeliveryFacts, error: string | null): void {
-	db.query(
-		"UPDATE deliveries SET state = ?, attempts = ?, next_at = ?, redelivered = ?, last_error = COALESCE(?, last_error) WHERE delivery_id = ?",
-	).run(next.state, next.attempts, next.nextAt, next.redelivered ? 1 : 0, error, deliveryId);
-}
-
-const deliveryFactsOf = (row: DeliverySql): DeliveryFacts => ({
-	state: row.state,
-	attempts: row.attempts,
-	nextAt: row.next_at,
-	redelivered: row.redelivered === 1,
-	createdAt: row.created_at,
-});
-
-/** The `failed_ambiguous` rows waiting for the owner, oldest id first (the `jabbu-pocket deliveries list` list). */
-export function listAmbiguousDeliveries(db: Database): DeliveryRow[] {
-	return (
-		db.query("SELECT * FROM deliveries WHERE state = 'failed_ambiguous' ORDER BY delivery_id").all() as DeliverySql[]
-	).map(toDelivery);
-}
-
-/**
- * The owner's manual resolution on a bare connection: `transitionDelivery` refuses any row that is not
- * `failed_ambiguous`, so the UPDATE only ever closes a held row. Shared by `Store.resolveAmbiguous` semantics; no
- * hooks fire on this path (the CLI process has none).
- */
-export function resolveAmbiguousDelivery(
-	db: Database,
-	now: number,
-	deliveryId: number,
-	how: "ack" | "resend",
-): DeliveryRow {
-	const raw = db.query("SELECT * FROM deliveries WHERE delivery_id = ?").get(deliveryId) as DeliverySql | null;
-	if (raw === null) throw new StoreError("not_found", `delivery ${deliveryId}`);
-	applyDeliveryFacts(db, deliveryId, transitionDelivery(deliveryFactsOf(raw), how, now), null);
-	return toDelivery(db.query("SELECT * FROM deliveries WHERE delivery_id = ?").get(deliveryId) as DeliverySql);
-}
-
 export function openStore(options: StoreOptions): Store {
 	return new Store(options);
 }
 
-/**
- * A second process's view of the ledger for `jabbu-pocket deliveries`: it resolves held rows the daemon owns without taking
- * over its work. The file must already exist (`create: false`), a newer schema is refused, and no boot recovery runs —
- * the daemon's inflight rows and its recovered ones are none of this connection's business.
- */
-export class DeliveryLedger {
-	readonly #db: Database;
-	readonly #clock: StoreClock;
-
-	constructor(db: Database, clock: StoreClock = { now: () => Date.now() }) {
-		this.#db = db;
-		this.#clock = clock;
-	}
-
-	listAmbiguous(): DeliveryRow[] {
-		return listAmbiguousDeliveries(this.#db);
-	}
-
-	resolveAmbiguous(deliveryId: number, how: "ack" | "resend"): DeliveryRow {
-		// IMMEDIATE: the resolve reads the row, then writes it. A deferred transaction that reads first fails at once with
-		// SQLITE_BUSY (busy_timeout never applies) when the daemon commits in between; this one waits for the lock.
-		return this.#db
-			.transaction(() => resolveAmbiguousDelivery(this.#db, this.#clock.now(), deliveryId, how))
-			.immediate();
-	}
-
-	close(): void {
-		this.#db.close();
-	}
-}
-
-/** Opens the ledger of an existing home for {@link DeliveryLedger}; missing file, bad schema and open errors throw. */
-export function openDeliveryLedger(path: string, clock?: StoreClock): DeliveryLedger {
-	const db = new Database(path, { create: false, strict: true });
-	try {
-		checkSchemaVersion(db);
-		db.run("PRAGMA busy_timeout = 30000"); // owner CLI: a daemon busy on a slow disk (WSL2) can hold it past 5s
-	} catch (error) {
-		db.close();
-		throw error;
-	}
-	return new DeliveryLedger(db, clock);
-}
+export { DeliveryLedger, openDeliveryLedger } from "./delivery-ledger";

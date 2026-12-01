@@ -11,10 +11,12 @@ import {
 	type ProcStat,
 	parseStat,
 	signalTree,
+	treeSignaller,
 } from "../src/core/terminate-tree";
 import { GitOutputCapError, gitRunner } from "../src/lanes/verify";
 import { runScript } from "../src/monitors/script";
 import { spawnProcessGroup } from "../src/omp/rpc-client";
+import { within } from "./helpers/within";
 
 const root = mkdtempSync(join(tmpdir(), "jabbu-terminate-tree-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -168,6 +170,63 @@ describe("signalTree", () => {
 	});
 });
 
+describe("treeSignaller", () => {
+	/** A recording `SignalSender`: every (pid, signal) it was asked, in order. */
+	function recordingSend(): { calls: KillCall[]; send: (pid: number, signal: NodeJS.Signals) => void } {
+		const calls: KillCall[] = [];
+		return { calls, send: (pid, signal) => void calls.push([pid, signal]) };
+	}
+
+	test("a later wave reaches a member added after the first wave", () => {
+		const proc = fakeProc([
+			{ pid: 10, ppid: 1, starttime: "10" },
+			{ pid: 11, ppid: 10, starttime: "11" },
+		]);
+		const { calls, send } = recordingSend();
+		const signal = treeSignaller(10, proc, send);
+		signal("SIGTERM");
+		expect(calls).toEqual([
+			[-10, "SIGTERM"],
+			[11, "SIGTERM"],
+		]);
+		// A descendant spawned since wave 1, through the recorded member 11.
+		proc.table = [
+			{ pid: 10, ppid: 1, starttime: "10" },
+			{ pid: 11, ppid: 10, starttime: "11" },
+			{ pid: 12, ppid: 11, starttime: "12" },
+		];
+		signal("SIGKILL");
+		expect(calls.slice(2)).toEqual([
+			[-10, "SIGKILL"],
+			[11, "SIGKILL"],
+			[12, "SIGKILL"],
+		]);
+	});
+
+	test("a later wave does not signal a pid whose start time changed since it was recorded (reuse)", () => {
+		const proc = fakeProc([
+			{ pid: 10, ppid: 1, starttime: "10" },
+			{ pid: 11, ppid: 10, starttime: "11" },
+		]);
+		const { calls, send } = recordingSend();
+		const signal = treeSignaller(10, proc, send);
+		signal("SIGTERM");
+		expect(calls).toEqual([
+			[-10, "SIGTERM"],
+			[11, "SIGTERM"],
+		]);
+		// pid 11 died and its number went to a process started later that is a descendant too: the fresh read
+		// holds the new start time, the recorded one the old — the recorded entry wins the merge, so the guard
+		// (current start time against the recorded one) leaves the reused pid alone.
+		proc.table = [
+			{ pid: 10, ppid: 1, starttime: "10" },
+			{ pid: 11, ppid: 10, starttime: "999" },
+		];
+		signal("SIGKILL");
+		expect(calls.slice(2)).toEqual([[-10, "SIGKILL"]]);
+	});
+});
+
 // ---- real processes ----
 
 /** The real `/proc`, `setsid`, `sh` and `sleep`: a test with a live tree needs all of them. */
@@ -197,13 +256,6 @@ async function until(ready: () => boolean, what: string, ms: number): Promise<vo
 		setTimeout(resolve, 0);
 		await promise;
 	}
-}
-
-/** Rejects when `promise` has not settled within `ms`. */
-function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-	const deadline = Promise.withResolvers<never>();
-	const timer = setTimeout(() => deadline.reject(new Error(`timeout after ${ms}ms waiting for ${what}`)), ms);
-	return Promise.race([promise, deadline.promise]).finally(() => clearTimeout(timer));
 }
 
 /** AC-1's "dead": no such pid any more, or a zombie (dead, waiting to be reaped). */
@@ -257,9 +309,71 @@ async function withSleeper(pidFile: string, body: (sleeper: number) => Promise<v
 	try {
 		await body(sleeper);
 	} finally {
-		if (!gone(sleeper)) process.kill(sleeper, "SIGKILL");
+		killIfAlive(sleeper);
 	}
 }
+
+/**
+ * SIGKILLs `pid` unless it is gone. The check and the kill are two steps, so the sleeper can die between them: that
+ * ESRCH is the state wanted, not a failure. Any other error is still thrown. `isGone` and `kill` are injectable so the
+ * race can be forced.
+ */
+function killIfAlive(
+	pid: number,
+	isGone: (pid: number) => boolean = gone,
+	kill: (pid: number, signal: "SIGKILL") => void = (target, signal) => void process.kill(target, signal),
+): void {
+	if (isGone(pid)) return;
+	try {
+		kill(pid, "SIGKILL");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+	}
+}
+
+describe("killIfAlive (the cleanup of a real-tree test)", () => {
+	const errno = (code: string): Error => Object.assign(new Error(code), { code });
+
+	test("a sleeper that dies between the check and the kill (ESRCH) is not an error", () => {
+		const signalled: number[] = [];
+		killIfAlive(
+			4242,
+			() => false,
+			(pid) => {
+				signalled.push(pid);
+				throw errno("ESRCH");
+			},
+		);
+		expect(signalled).toEqual([4242]);
+	});
+
+	test("any other kill error is still thrown", () => {
+		expect(() =>
+			killIfAlive(
+				4242,
+				() => false,
+				() => {
+					throw errno("EPERM");
+				},
+			),
+		).toThrow("EPERM");
+	});
+
+	test("a live sleeper is signalled once with SIGKILL, a gone one never", () => {
+		const calls: Array<[number, string]> = [];
+		killIfAlive(
+			7,
+			() => false,
+			(pid, signal) => void calls.push([pid, signal]),
+		);
+		killIfAlive(
+			8,
+			() => true,
+			(pid, signal) => void calls.push([pid, signal]),
+		);
+		expect(calls).toEqual([[7, "SIGKILL"]]);
+	});
+});
 
 describe("a real tree", () => {
 	// Not skipped: on a host that cannot build the tree these tests fail instead of passing unrun.

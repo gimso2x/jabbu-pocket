@@ -43,8 +43,10 @@ const UPLOAD_SECRET_PATTERN = new RegExp(secretShapes("{20,}"), "g"); // global:
  * scanned span; chat masking (`secretShapes`) masks whole BEGIN–END blocks only.
  */
 const PRIVATE_KEY_HEADER = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/;
+/** A lone NUL between two other characters — the UTF-16 interleave (`g\0h\0p\0_…`). */
+const LONE_NUL = /(?<=[^\0])\0(?=[^\0])/g;
 /** How deep and how many files of one protected directory the hard-link check walks. */
-const HARD_LINK_SCAN_DEPTH = 3;
+const HARD_LINK_SCAN_DEPTH = 8;
 const HARD_LINK_SCAN_FILES = 2000;
 
 /**
@@ -57,36 +59,38 @@ export function hasUploadSecret(text: string, contextChars = 0): boolean {
 }
 
 /**
- * Whether a regular file under `root` (the root itself when it is a file; depth 3, at most 2,000 files, symlinks not
- * followed) is the same inode as `target`. A missing or unreadable entry is simply not a match.
+ * Whether a regular file under `root` (the root itself when it is a file; depth 8, at most 2,000 files, symlinks not
+ * followed) is the same inode as `target`. An exhausted scan fails closed, like a match; a missing entry is not a match.
  */
 function protectedInodeMatches(root: string, target: { dev: number; ino: number }): boolean {
 	let budget = HARD_LINK_SCAN_FILES;
-	const visit = (path: string, depth: number): boolean => {
+	// The walk reports 1 for a match, -1 for an exhausted budget, 0 otherwise.
+	const visit = (path: string, depth: number): number => {
 		let entry: Stats;
 		try {
 			entry = lstatSync(path);
 		} catch {
-			return false;
+			return 0;
 		}
 		if (entry.isFile()) {
 			budget--;
-			return entry.dev === target.dev && entry.ino === target.ino;
+			return entry.dev === target.dev && entry.ino === target.ino ? 1 : 0;
 		}
-		if (!entry.isDirectory() || depth >= HARD_LINK_SCAN_DEPTH) return false;
+		if (!entry.isDirectory() || depth >= HARD_LINK_SCAN_DEPTH) return 0;
 		let names: string[];
 		try {
 			names = readdirSync(path);
 		} catch {
-			return false;
+			return 0;
 		}
 		for (const name of names) {
-			if (budget <= 0) return false;
-			if (visit(join(path, name), depth + 1)) return true;
+			if (budget <= 0) return -1;
+			const hit = visit(join(path, name), depth + 1);
+			if (hit !== 0) return hit;
 		}
-		return false;
+		return 0;
 	};
-	return visit(root, 0);
+	return visit(root, 0) !== 0;
 }
 
 /** How a tool description names each platform. */
@@ -152,7 +156,7 @@ export function checkUploadable(
 	} catch {
 		throw new Error(`file not found: ${absolute}`);
 	}
-	const forbidden = protectedDirs(deps.homeDir, userHome, deps.extraForbiddenPaths?.() ?? []);
+	const forbidden = protectedDirs(deps.homeDir, userHome, deps.extraForbiddenPaths?.() ?? [], deps.workspaceDir);
 	if (forbidden.some((dir) => isInside(real, dir))) throw new Error("upload refused: path is in a protected directory");
 	const stat = statSync(real);
 	if (!stat.isFile()) throw new Error("upload refused: not a regular file");
@@ -169,7 +173,8 @@ export function checkUploadable(
 		let carry = "";
 		for (;;) {
 			const read = readSync(fd, chunk, 0, chunk.length, null);
-			const text = carry + decoder.decode(chunk.subarray(0, read), { stream: read > 0 });
+			// Lone NULs are stripped before scanning (and before the carry is cut); NUL runs still separate binary fields.
+			const text = (carry + decoder.decode(chunk.subarray(0, read), { stream: read > 0 })).replace(LONE_NUL, "");
 			if (hasUploadSecret(text, carry.length > UPLOAD_SCAN_CARRY_CHARS ? 1 : 0))
 				throw new Error("upload refused: file contains a token-like secret");
 			if (read === 0) break;

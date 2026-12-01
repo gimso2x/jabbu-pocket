@@ -2,11 +2,13 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
 	chmodSync,
+	copyFileSync,
 	existsSync,
 	linkSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
+	readFileSync,
 	renameSync,
 	rmSync,
 	symlinkSync,
@@ -18,6 +20,7 @@ import { restoreCommand } from "../src/cli/restore";
 import { acquireLock } from "../src/daemon/lock";
 import { runBackup } from "../src/ops/backup";
 import { RestoreError, runRestore } from "../src/ops/restore";
+import { installError, migrationCheckError, verifyRestoreCopy } from "../src/ops/restore-verify";
 import { openStore } from "../src/store/db";
 import { readSchemaVersion, SCHEMA_VERSION } from "../src/store/schema-version";
 
@@ -190,6 +193,31 @@ describe("runRestore", () => {
 		expect(readdirSync(home).filter((n) => n.includes(".tmp"))).toEqual([]);
 	});
 
+	test("a failure during the move-back still restores the rest and keeps the original error (F4)", async () => {
+		const file = goodBackupThenDrift();
+		let renames = 0;
+		const error = await runRestore({
+			homeDir: home,
+			source: file,
+			yes: true,
+			probeDaemon: noDaemon,
+			rename: (from, to) => {
+				renames += 1;
+				if (renames === 3 || renames === 4) throw new Error("EXDEV simulated"); // install, then the -wal move-back
+				renameSync(from, to);
+			},
+		}).catch((e) => e);
+		expect(error.code).toBe("restore_failed");
+		expect(error.message).toContain("EXDEV simulated");
+		expect(error.message).toContain("rollback also failed: jabbu.db-wal");
+		expect(markerOf(join(home, "jabbu.db"))).toBe("drifted");
+		// The -wal move-back failed, so it stays parked; the empty -wal beside the db is the markerOf read itself.
+		const preRestore = readdirSync(join(home, "backups")).filter((n) => n.startsWith("pre-restore-"));
+		expect(preRestore).toHaveLength(1);
+		expect(readFileSync(join(home, "backups", preRestore[0] as string, "jabbu.db-wal"), "utf8")).toBe("stale-wal");
+		expect(readdirSync(home).filter((n) => n.includes(".tmp"))).toEqual([]);
+	});
+
 	test("rejects sources that are neither a daily backup name nor an absolute file", async () => {
 		goodBackupThenDrift();
 		for (const source of [
@@ -323,6 +351,46 @@ describe("runRestore", () => {
 		const result = await runRestore({ homeDir: home, source: file, yes: true, probeDaemon: noDaemon });
 		expect(result.plan.moves).toEqual([]);
 		expect(markerOf(join(home, "jabbu.db"))).toBe("good");
+	});
+});
+
+describe("verifyRestoreCopy scratch location and disk-full reporting (F6)", () => {
+	test("the migration check scratches next to the install copy, not in os.tmpdir()", () => {
+		seed("good");
+		const copy = join(home, "jabbu.db.copy");
+		copyFileSync(join(home, "jabbu.db"), copy);
+		const saved = process.env.TMPDIR;
+		process.env.TMPDIR = join(home, "no-such-tmpdir");
+		try {
+			verifyRestoreCopy(copy, "Asia/Seoul");
+		} finally {
+			if (saved === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = saved;
+		}
+	});
+
+	test("a disk-full migration check reports disk_full, not migration_failed", () => {
+		const full = migrationCheckError(Object.assign(new Error("No space left on device"), { code: "ENOSPC" }));
+		expect(full.code).toBe("disk_full");
+		expect(full.message).toContain("disk space");
+		expect(migrationCheckError(new Error("boom")).code).toBe("migration_failed");
+	});
+
+	test("a disk-full install copy reports disk_full, not restore_failed (r31 F6)", () => {
+		const full = installError(Object.assign(new Error("No space left on device"), { code: "ENOSPC" }), "");
+		expect(full.code).toBe("disk_full");
+		expect(full.message).toContain("disk space");
+		expect(installError(new Error("boom"), "").code).toBe("restore_failed");
+		// The rollback suffix still rides along, and a RestoreError keeps its own code.
+		expect(
+			installError(
+				Object.assign(new Error("No space left on device"), { code: "ENOSPC" }),
+				"; rollback also failed: jabbu.db: boom",
+			).message,
+		).toContain("rollback also failed");
+		expect(installError(new RestoreError("migration_failed", "x"), "; rollback also failed: y").code).toBe(
+			"migration_failed",
+		);
 	});
 });
 

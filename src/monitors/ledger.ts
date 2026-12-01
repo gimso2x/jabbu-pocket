@@ -5,6 +5,7 @@ import { countIncident, resolveIncidents } from "../store/incidents";
 import { checkSchemaVersion } from "../store/schema-version";
 import { type CronSchedule, nextFire, parseCron } from "./cron";
 import {
+	MONITOR_BACKLOG_MAX,
 	type MonitorDeliver,
 	type MonitorOverlap,
 	type MonitorSpec,
@@ -20,14 +21,10 @@ export const SILENT = "[SILENT]";
 export const MONITOR_ORIGIN_PREFIX = "monitor/";
 /** The same monitor failing with the same normalized error re-alerts after this long, not on every fire. */
 export const MONITOR_INCIDENT_REPEAT_MS = 24 * 60 * 60_000;
-
 export const monitorOrigin = (monitorId: string): string => `${MONITOR_ORIGIN_PREFIX}${monitorId}`;
-
 /** The whole-response / first-line / last-line markers that keep a monitor answer off the chat delivery. */
 const SILENT_MARKERS: ReadonlySet<string> = new Set([NO_REPORT, SILENT]);
-
 const isMarkerLine = (line: string | undefined): boolean => SILENT_MARKERS.has(line?.trim() ?? "");
-
 /** Whether the first or last line of the answer is `NO_REPORT` / `[SILENT]` (the monitor has nothing to deliver). */
 export const isSilentAnswer = (answer: string): boolean => {
 	const lines = answer.trim().split("\n");
@@ -182,38 +179,36 @@ CREATE TABLE IF NOT EXISTS monitor_incidents (
 );
 `;
 
-/**
- * Creates the monitor tables in a database that may predate them (every statement is idempotent, so opening an old
- * ledger only adds what is missing and never touches its rows).
- */
+/** Columns added after the first `monitors` schema, as `[name, ddl]`; rows that predate them read null. Rows that
+ * predate edge triggering start with no observation (null); monitors that predate verbatim delivery keep running turns. */
+const LATER_MONITOR_COLUMNS: Array<readonly [string, string]> = [
+	["last_script_state", "TEXT CHECK (last_script_state IN ('met','unmet'))"],
+	["last_output_hash", "TEXT"],
+	["channel", "TEXT"],
+	["copy_channel", "TEXT"],
+	["model", "TEXT"],
+	["thinking", "TEXT"],
+	["deliver", "TEXT NOT NULL DEFAULT 'turn' CHECK (deliver IN ('turn','verbatim'))"],
+	["procedure_files", "TEXT"],
+	["last_check_error", "TEXT"],
+	["last_check_error_at", "INTEGER"],
+	["check_error_streak", "INTEGER NOT NULL DEFAULT 0"],
+];
+
+/** Creates the monitor tables in a database that may predate them (every statement is idempotent, so opening an old
+ * ledger only adds what is missing and never touches its rows). */
 export function migrateMonitorSchema(db: Database): void {
 	db.run(MONITOR_SCHEMA);
-	const columns = db.query("PRAGMA table_info(monitors)").all() as Array<{ name: string }>;
-	// Rows that predate edge triggering start with no observation (null).
-	if (!columns.some((column) => column.name === "last_script_state")) {
-		db.run("ALTER TABLE monitors ADD COLUMN last_script_state TEXT CHECK (last_script_state IN ('met','unmet'))");
-	}
-	if (!columns.some((column) => column.name === "last_output_hash"))
-		db.run("ALTER TABLE monitors ADD COLUMN last_output_hash TEXT");
-	if (!columns.some((column) => column.name === "channel")) db.run("ALTER TABLE monitors ADD COLUMN channel TEXT");
-	if (!columns.some((column) => column.name === "copy_channel"))
-		db.run("ALTER TABLE monitors ADD COLUMN copy_channel TEXT");
-	if (!columns.some((column) => column.name === "model")) db.run("ALTER TABLE monitors ADD COLUMN model TEXT");
-	if (!columns.some((column) => column.name === "thinking")) db.run("ALTER TABLE monitors ADD COLUMN thinking TEXT");
-	// Monitors that predate verbatim delivery keep running turns.
-	if (!columns.some((column) => column.name === "deliver")) {
-		db.run(
-			"ALTER TABLE monitors ADD COLUMN deliver TEXT NOT NULL DEFAULT 'turn' CHECK (deliver IN ('turn','verbatim'))",
-		);
-	}
-	if (!columns.some((column) => column.name === "procedure_files"))
-		db.run("ALTER TABLE monitors ADD COLUMN procedure_files TEXT");
-	if (!columns.some((column) => column.name === "last_check_error"))
-		db.run("ALTER TABLE monitors ADD COLUMN last_check_error TEXT");
-	if (!columns.some((column) => column.name === "last_check_error_at"))
-		db.run("ALTER TABLE monitors ADD COLUMN last_check_error_at INTEGER");
-	if (!columns.some((column) => column.name === "check_error_streak"))
-		db.run("ALTER TABLE monitors ADD COLUMN check_error_streak INTEGER NOT NULL DEFAULT 0");
+	// BEGIN IMMEDIATE, then re-read the columns inside it: two openers on an unmigrated ledger used to read the columns
+	// and then race their ADD COLUMNs, and the loser threw `duplicate column name`. The second opener now waits on the
+	// write lock (busy_timeout is set first by `openMonitorLedger` / `Store`) and re-reads, so the adds are its no-op.
+	db.transaction(() => {
+		const columns = db.query("PRAGMA table_info(monitors)").all() as Array<{ name: string }>;
+		for (const [column, ddl] of LATER_MONITOR_COLUMNS) {
+			if (!columns.some((existing) => existing.name === column))
+				db.run(`ALTER TABLE monitors ADD COLUMN ${column} ${ddl}`);
+		}
+	}).immediate();
 }
 
 export interface MonitorSql {
@@ -317,9 +312,9 @@ export function nextFireOf(row: MonitorRow): number | null {
 }
 
 /**
- * The `[...]` trigger text of a monitor row, shared by the CLI `monitors list` and the `jabbu_monitor_list` tool —
- * the single place a trigger kind is described. `formatAt` renders an `at` trigger's stored ISO instant (the CLI
- * keeps it raw; the tool shows the bot zone's wall clock) and a script monitor with fire=edge shows its last check state.
+ * The `[...]` trigger text of a monitor row, shared by the CLI `monitors list` and the `jabbu_monitor_list` tool — the
+ * single place a trigger kind is described. `formatAt` renders an `at` trigger's stored ISO instant (the CLI keeps it
+ * raw; the tool shows the bot zone's wall clock) and a script monitor with fire=edge shows its last check state.
  */
 export function describeMonitorTrigger(row: MonitorRow, formatAt: (at: string) => string): string {
 	const { trigger } = row;
@@ -341,17 +336,32 @@ export function monitorOptionSuffixes(
 	row: Pick<MonitorRow, "channel" | "copyChannel" | "model" | "thinking" | "procedureFiles">,
 	sep: string,
 ): string {
-	return (
-		(row.channel === null ? "" : `${sep}channel=${row.channel}`) +
-		(row.copyChannel === null ? "" : `${sep}copyChannel=${row.copyChannel}`) +
-		(row.model === null ? "" : `${sep}model=${row.model}`) +
-		(row.thinking === null ? "" : `${sep}thinking=${row.thinking}`) +
-		(row.procedureFiles.length === 0 ? "" : `${sep}procedureFiles=${row.procedureFiles.length}`)
-	);
+	return [
+		row.channel === null ? "" : `${sep}channel=${row.channel}`,
+		row.copyChannel === null ? "" : `${sep}copyChannel=${row.copyChannel}`,
+		row.model === null ? "" : `${sep}model=${row.model}`,
+		row.thinking === null ? "" : `${sep}thinking=${row.thinking}`,
+		row.procedureFiles.length === 0 ? "" : `${sep}procedureFiles=${row.procedureFiles.length}`,
+	].join("");
 }
 
 const procedureJson = (spec: MonitorSpec): string | null =>
 	spec.procedureFiles === undefined || spec.procedureFiles.length === 0 ? null : JSON.stringify(spec.procedureFiles);
+
+/** The spec's bound columns, from `name` through `procedure_files`, in the order both monitor writes bind them. */
+const specColumns = (spec: MonitorSpec, triggerJson: string): Array<string | number | null> => [
+	spec.name,
+	triggerJson,
+	spec.instruction,
+	spec.overlap,
+	spec.enabled ? 1 : 0,
+	spec.channel ?? null,
+	spec.copyChannel ?? null,
+	spec.model ?? null,
+	spec.thinking ?? null,
+	spec.deliver ?? "turn",
+	procedureJson(spec),
+];
 
 export interface SettleFailure {
 	event: MonitorEventRow;
@@ -382,8 +392,8 @@ export interface SettleAnswer {
 }
 
 /**
- * Durable state of monitors: definitions, claimed slots and the event pipeline. It works on any database handle, so
- * the CLI can use it on its own connection without opening the full bot `Store`.
+ * Durable state of monitors: definitions, claimed slots and the event pipeline. It works on any database handle, so the
+ * CLI can use it on its own connection without opening the full bot `Store`.
  */
 export class MonitorLedger {
 	readonly #db: Database;
@@ -452,23 +462,7 @@ export class MonitorLedger {
 			.query(
 				"INSERT INTO monitors (id, name, trigger_json, instruction, overlap, enabled, channel, copy_channel, model, thinking, deliver, procedure_files, cursor_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 			)
-			.run(
-				id,
-				spec.name,
-				JSON.stringify(spec.trigger),
-				spec.instruction,
-				spec.overlap,
-				spec.enabled ? 1 : 0,
-				spec.channel ?? null,
-				spec.copyChannel ?? null,
-				spec.model ?? null,
-				spec.thinking ?? null,
-				spec.deliver ?? "turn",
-				procedureJson(spec),
-				now,
-				now,
-				now,
-			);
+			.run(id, ...specColumns(spec, JSON.stringify(spec.trigger)), now, now, now);
 		return this.requireMonitor(id);
 	}
 
@@ -485,8 +479,8 @@ export class MonitorLedger {
 	}
 
 	/**
-	 * Replaces the stored spec. The cursor moves to now when the trigger changed or the monitor was just re-enabled,
-	 * so a schedule edit or a pause never replays the time in between.
+	 * Replaces the stored spec. The cursor moves to now when the trigger changed or the monitor was just re-enabled, so a
+	 * schedule edit or a pause never replays the time in between.
 	 */
 	updateMonitor(id: string, spec: MonitorSpec): MonitorRow {
 		const current = this.requireMonitor(id);
@@ -499,17 +493,7 @@ export class MonitorLedger {
 				"UPDATE monitors SET name = ?, trigger_json = ?, instruction = ?, overlap = ?, enabled = ?, channel = ?, copy_channel = ?, model = ?, thinking = ?, deliver = ?, procedure_files = ?, cursor_at = ?, last_script_state = ?, last_output_hash = ?, updated_at = ? WHERE id = ?",
 			)
 			.run(
-				spec.name,
-				triggerJson,
-				spec.instruction,
-				spec.overlap,
-				spec.enabled ? 1 : 0,
-				spec.channel ?? null,
-				spec.copyChannel ?? null,
-				spec.model ?? null,
-				spec.thinking ?? null,
-				spec.deliver ?? "turn",
-				procedureJson(spec),
+				...specColumns(spec, triggerJson),
 				resetCursor ? now : current.cursorAt,
 				resetCursor ? null : current.lastScriptState,
 				resetCursor ? null : current.lastOutputHash,
@@ -576,10 +560,10 @@ export class MonitorLedger {
 	}
 
 	/**
-	 * Claims `(monitorId, slotAt)` exactly once. The slot row, its event and the overlap decision are one
-	 * transaction; the UNIQUE slot key makes a second claim (a rewound cursor, a second process) a `duplicate`.
-	 * The row is re-read here: a monitor disabled since the caller's snapshot answers `disabled` (a manual
-	 * claim is an explicit act and still goes through).
+	 * Claims `(monitorId, slotAt)` exactly once. The slot row, its event and the overlap decision are one transaction; the
+	 * UNIQUE slot key makes a second claim (a rewound cursor, a second process) a `duplicate`. The row is re-read here: a
+	 * monitor disabled since the caller's snapshot answers `disabled` (a manual claim is an explicit act and still goes
+	 * through).
 	 */
 	claimSlot(input: {
 		monitorId: string;
@@ -607,7 +591,10 @@ export class MonitorLedger {
 				.get(monitor.id) as { event_id: number } | null;
 			const skip =
 				input.forceSkipReason !== undefined ||
-				(monitor.overlap === "skip" && predecessor !== null && input.manual !== true);
+				(monitor.overlap === "skip" && predecessor !== null && input.manual !== true) ||
+				(monitor.overlap === "queue" &&
+					input.manual !== true &&
+					this.pendingEventCount(monitor.id) >= MONITOR_BACKLOG_MAX);
 			const rawPayload =
 				input.forceSkipReason === undefined ? input.payload : `${input.forceSkipReason}\n${input.payload ?? ""}`;
 			const payload = rawPayload === undefined ? null : this.#redact(rawPayload);
@@ -634,10 +621,10 @@ export class MonitorLedger {
 	}
 
 	/**
-	 * Applies one finished script check. The state change, the fire (a claimed slot with its event) and the `once`
-	 * disable are one transaction, so a crash can neither refire a met condition nor lose the fire. `error` (timeout,
-	 * spawn or path failure) says nothing about the condition and leaves the state alone; it only counts in the check
-	 * error streak (`recordCheckError`), which a definitive check ends. Returns the claim when it fired.
+	 * Applies one finished script check. The state change, the fire (a claimed slot with its event) and the `once` disable
+	 * are one transaction, so a crash can neither refire a met condition nor lose the fire. `error` (timeout, spawn or
+	 * path failure) says nothing about the condition and leaves the state alone; it only counts in the check error streak
+	 * (`recordCheckError`), which a definitive check ends. Returns the claim when it fired.
 	 */
 	recordScriptCheck(input: {
 		monitorId: string;
@@ -653,16 +640,18 @@ export class MonitorLedger {
 		/** A fired check that must not wake the agent (`wake_gate` from the script itself, or `no_change`). */
 		suppressReason?: string | undefined;
 	}): ClaimResult | undefined {
-		// Stale runs from an edited trigger or disabled monitor must not mutate state or resurrect check_error_streak.
-		const current = this.getMonitor(input.monitorId);
-		if (!current?.enabled || JSON.stringify(current.trigger) !== JSON.stringify(input.ranTrigger)) return undefined;
+		// An `error` check only bumps a streak, so its staleness check stays outside the transaction. A definitive check's staleness check lives inside it: an edit landing between the outer read and the transaction opens must not slip a stale result in.
 		if (input.outcome === "error") {
+			const current = this.getMonitor(input.monitorId);
+			if (!current?.enabled || JSON.stringify(current.trigger) !== JSON.stringify(input.ranTrigger)) return undefined;
 			this.recordCheckError(input.monitorId, input.error ?? "script check failed");
 			return undefined;
 		}
 		return this.#db.transaction((): ClaimResult | undefined => {
 			const monitor = this.getMonitor(input.monitorId);
 			if (monitor?.trigger.kind !== "script" || !monitor.enabled) return undefined;
+			// A result whose monitor was edited while it ran is dropped; compared against the re-read trigger here, inside the atomic section, so the edit cannot land in between.
+			if (JSON.stringify(monitor.trigger) !== JSON.stringify(input.ranTrigger)) return undefined;
 			this.clearCheckError(monitor.id);
 			const { fire = "edge", once = false } = monitor.trigger;
 			const suppressUnchanged = monitor.trigger.suppressUnchanged === true;
@@ -691,7 +680,7 @@ export class MonitorLedger {
 			// An overlap skip never reached the agent: its output is not "seen" (else the next identical one is `no_change`).
 			if (claim.status === "skipped_overlap" && !suppressReason && input.outcome === "met")
 				this.#db.query("UPDATE monitors SET last_output_hash = ? WHERE id = ?").run(monitor.lastOutputHash, monitor.id);
-			if (once && (claim.status === "admitted" || claim.status === "skipped_overlap"))
+			if (once && (claim.status === "admitted" || (claim.status === "skipped_overlap" && suppressReason !== undefined)))
 				this.setEnabled(monitor.id, false);
 			return claim;
 		})();
@@ -700,9 +689,9 @@ export class MonitorLedger {
 	// ---- incidents (failure repeat suppression) ----
 
 	/**
-	 * Counts one terminal monitor failure and decides whether the owner should be told (the shared incident state
-	 * machine — see `store/incidents`): the first occurrence alerts, the same (monitor, normalized error) within
-	 * `repeatMs` stays quiet, a re-alert refreshes the window, and a resolved incident that comes back reopens loudly.
+	 * Counts one terminal monitor failure and decides whether the owner should be told (the shared incident state machine
+	 * — see `store/incidents`): the first occurrence alerts, the same (monitor, normalized error) within `repeatMs` stays
+	 * quiet, a re-alert refreshes the window, and a resolved incident that comes back reopens loudly.
 	 */
 	recordMonitorIncident(
 		monitorId: string,
@@ -718,8 +707,8 @@ export class MonitorLedger {
 	 * One script check or watch that failed: the error and its time are kept and the streak grows. The moment the streak
 	 * reaches `CHECK_ERROR_ALERT_STREAK` it counts as a monitor incident, and an incident that alerts goes to the owner
 	 * through `onCheckErrorAlert` in the same transaction; later errors of the same streak stay quiet. While `canAlert`
-	 * says the alert has no destination, the incident is left unrecorded and the streak stays one short of the
-	 * threshold, so the next error tries again once there is somewhere to send it. Returns the streak.
+	 * says the alert has no destination, the incident is left unrecorded and the streak stays one short of the threshold,
+	 * so the next error tries again once there is somewhere to send it. Returns the streak.
 	 */
 	recordCheckError(monitorId: string, error: string): number {
 		return this.#db.transaction((): number => {
@@ -739,7 +728,7 @@ export class MonitorLedger {
 					return row.check_error_streak - 1;
 				}
 				const incident = this.recordMonitorIncident(monitorId, `check_error: ${text}`, now);
-				if (incident.notify) {
+				if (incident.notify)
 					this.#onCheckErrorAlert?.({
 						monitorId,
 						monitorName: row.name,
@@ -747,7 +736,6 @@ export class MonitorLedger {
 						streak: row.check_error_streak,
 						count: incident.count,
 					});
-				}
 			}
 			return row.check_error_streak;
 		})();
@@ -770,13 +758,12 @@ export class MonitorLedger {
 
 	/** Records a slot that is deliberately not run (catch-up bounds). Returns false when it was already claimed. */
 	recordSkippedSlot(monitorId: string, slotAt: number, reason: string): boolean {
-		return (
-			this.#db
-				.query(
-					"INSERT INTO monitor_slots (monitor_id, slot_at, state, reason, created_at) VALUES (?, ?, 'skipped', ?, ?) ON CONFLICT DO NOTHING",
-				)
-				.run(monitorId, slotAt, reason, this.#clock.now()).changes === 1
-		);
+		const inserted = this.#db
+			.query(
+				"INSERT INTO monitor_slots (monitor_id, slot_at, state, reason, created_at) VALUES (?, ?, 'skipped', ?, ?) ON CONFLICT DO NOTHING",
+			)
+			.run(monitorId, slotAt, reason, this.#clock.now());
+		return inserted.changes === 1;
 	}
 
 	/** Manual fire (`monitors test`): never skipped by overlap and never collides with a real slot. */
@@ -789,11 +776,10 @@ export class MonitorLedger {
 	}
 
 	listSlots(monitorId: string): Array<{ slotAt: number; state: "claimed" | "skipped"; reason: string | null }> {
-		return (
-			this.#db
-				.query("SELECT slot_at, state, reason FROM monitor_slots WHERE monitor_id = ? ORDER BY slot_at")
-				.all(monitorId) as Array<{ slot_at: number; state: "claimed" | "skipped"; reason: string | null }>
-		).map((r) => ({ slotAt: r.slot_at, state: r.state, reason: r.reason }));
+		const rows = this.#db
+			.query("SELECT slot_at, state, reason FROM monitor_slots WHERE monitor_id = ? ORDER BY slot_at")
+			.all(monitorId) as Array<{ slot_at: number; state: "claimed" | "skipped"; reason: string | null }>;
+		return rows.map((r) => ({ slotAt: r.slot_at, state: r.state, reason: r.reason }));
 	}
 
 	// ---- events ----
@@ -810,18 +796,17 @@ export class MonitorLedger {
 	}
 
 	listEvents(filter: { monitorId?: string; stage?: EventStage } = {}): MonitorEventRow[] {
-		return (
-			this.#db
-				.query(
-					"SELECT * FROM monitor_events WHERE (?1 IS NULL OR monitor_id = ?1) AND (?2 IS NULL OR stage = ?2) ORDER BY event_id",
-				)
-				.all(filter.monitorId ?? null, filter.stage ?? null) as EventSql[]
-		).map(toEvent);
+		const rows = this.#db
+			.query(
+				"SELECT * FROM monitor_events WHERE (?1 IS NULL OR monitor_id = ?1) AND (?2 IS NULL OR stage = ?2) ORDER BY event_id",
+			)
+			.all(filter.monitorId ?? null, filter.stage ?? null) as EventSql[];
+		return rows.map(toEvent);
 	}
 
 	/**
-	 * The event each monitor should dispatch now: the oldest one that still owes a turn, if it is admitted or a failed
-	 * one whose backoff has passed. A running or backing-off head holds back everything behind it (queue order).
+	 * The event each monitor should dispatch now: the oldest one that still owes a turn, if it is admitted or a failed one
+	 * whose backoff has passed. A running or backing-off head holds back everything behind it (queue order).
 	 */
 	dispatchable(now: number): MonitorEventRow[] {
 		const heads = this.#db
@@ -857,8 +842,8 @@ export class MonitorLedger {
 	}
 
 	/**
-	 * dispatched -> authored, and straight on to `no_report` when the first or last line of the answer is `NO_REPORT` or `[SILENT]`. Returns
-	 * `undefined` when the event is gone or no longer waiting for an answer.
+	 * dispatched -> authored, and straight on to `no_report` when the first or last line of the answer is `NO_REPORT` or
+	 * `[SILENT]`. Returns `undefined` when the event is gone or no longer waiting for an answer.
 	 */
 	settleAnswered(eventId: number, answer: string): SettleAnswer | undefined {
 		const settled = this.#db.transaction((): SettleAnswer | undefined => {
@@ -906,13 +891,14 @@ export class MonitorLedger {
 	}
 
 	/**
-	 * dispatched -> failed (retry after the backoff) or failed_no_retry once the retries are spent; `retry: false` (a
-	 * cron command) ends it as failed_no_retry on the first failure.
+	 * dispatched|authored -> failed (retry after the backoff) or failed_no_retry once the retries are spent; `retry:
+	 * false` (a cron command) ends it as failed_no_retry on the first failure. An `authored` event fails the same way when
+	 * its report had nowhere to go (no owner home); the retry re-runs the turn, the terminal failure posts the notice.
 	 */
 	settleFailed(eventId: number, error: string, options: { retry?: boolean } = {}): SettleFailure | undefined {
 		const settled = this.#db.transaction((): SettleFailure | undefined => {
 			const event = this.getEvent(eventId);
-			if (event?.stage !== "dispatched") return undefined;
+			if (event?.stage !== "dispatched" && event?.stage !== "authored") return undefined;
 			const now = this.#clock.now();
 			const attempts = event.attempts + 1;
 			const backoff = options.retry === false ? undefined : RETRY_BACKOFF_MS[attempts - 1];
@@ -944,32 +930,36 @@ export class MonitorLedger {
 	}
 
 	/** authored -> delivered once the ledger delivery was confirmed; an expired delivery ends the event as failed. */
-	reconcileDeliveries(): number {
+	reconcileDeliveries(onExpired?: (eventId: number) => void): number {
 		const rows = this.#db
 			.query(
 				"SELECT e.event_id AS event_id, d.state AS state FROM monitor_events e JOIN deliveries d ON d.delivery_id = e.delivery_id WHERE e.stage = 'authored' AND d.state IN ('confirmed','failed_ambiguous','expired')",
 			)
 			.all() as Array<{ event_id: number; state: string }>;
 		for (const row of rows) {
-			const [stage, error] =
-				row.state === "confirmed"
-					? ["delivered", null]
-					: row.state === "failed_ambiguous"
-						? ["delivered", "delivery_ambiguous"]
-						: ["failed_no_retry", "delivery_expired"];
-			this.#db
-				.query(
-					"UPDATE monitor_events SET stage = ?, error = ?, updated_at = ? WHERE event_id = ? AND stage = 'authored'",
-				)
-				.run(stage, error, this.#clock.now(), row.event_id);
-			this.#emit(row.event_id);
+			// With a handler the expired case routes through it (retry/backoff + terminal notice), not the bare update.
+			if (row.state === "expired" && onExpired !== undefined) onExpired(row.event_id);
+			else {
+				const [stage, error] =
+					row.state === "confirmed"
+						? ["delivered", null]
+						: row.state === "failed_ambiguous"
+							? ["delivered", "delivery_ambiguous"]
+							: ["failed_no_retry", "delivery_expired"];
+				this.#db
+					.query(
+						"UPDATE monitor_events SET stage = ?, error = ?, updated_at = ? WHERE event_id = ? AND stage = 'authored'",
+					)
+					.run(stage, error, this.#clock.now(), row.event_id);
+				this.#emit(row.event_id);
+			}
 		}
 		return rows.length;
 	}
 
 	/**
-	 * Startup: an event marked dispatched whose inbound message was never recorded (the process died in between) goes
-	 * back to admitted. Events whose inbound row exists are settled by the daemon's own inbound recovery.
+	 * Startup: an event marked dispatched whose inbound message was never recorded (the process died in between) goes back
+	 * to admitted. Events whose inbound row exists are settled by the daemon's own inbound recovery.
 	 */
 	reconcileDispatched(): number {
 		const rows = this.#db
@@ -994,9 +984,9 @@ export class MonitorLedger {
 /** Standalone connection for the CLI. Unlike `Store` it never touches deliveries or inbound rows; it redacts like the daemon's. */
 export function openMonitorLedger(path: string, clock: MonitorClock = { now: () => Date.now() }): MonitorLedger {
 	const db = new Database(path, { create: true, strict: true });
+	db.run("PRAGMA busy_timeout = 5000");
 	checkSchemaVersion(db);
 	db.run("PRAGMA journal_mode = WAL");
 	db.run("PRAGMA foreign_keys = ON");
-	db.run("PRAGMA busy_timeout = 5000");
 	return new MonitorLedger(db, { clock, redact });
 }

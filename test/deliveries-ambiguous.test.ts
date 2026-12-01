@@ -153,7 +153,7 @@ describe("transitions: the owner's manual way out of a held row", () => {
 		// Only an owner event moves it: a repeated failure report is not one either (the send is inflight only once).
 		expect(store.markAmbiguous(id, "again").state).toBe("failed_ambiguous");
 		expect(row(id)?.state).toBe("failed_ambiguous");
-		// A reopen (boot recovery) only re-queues rows younger than the freshness window.
+		// A reopen never moves a held row: only the owner's ack/resend does, at any age.
 		store.close();
 		store = openStore({ timezone: "Asia/Seoul", path: dbPath, clock, redact });
 		expect(row(id)?.state).toBe("failed_ambiguous");
@@ -233,6 +233,10 @@ describe("jabbu-pocket deliveries (CLI)", () => {
 		expect((await cli("ack", "abc")).code).toBe(2);
 		expect((await cli("ack")).code).toBe(2);
 		expect((await cli("nope")).code).toBe(2);
+		// `list` takes no id: one stray argument used to be silently ignored.
+		const listExtra = await cli("list", "12");
+		expect(listExtra.code).toBe(2);
+		expect(listExtra.stderr).toContain("too many arguments");
 	});
 
 	test("no ledger yet: a plain sentence, exit 1 (never an empty database)", async () => {
@@ -368,6 +372,36 @@ describe("notice: one owner notice per held delivery", () => {
 	});
 });
 
+describe("markAmbiguousWithNotice: hold and notice commit together (round 14 F6)", () => {
+	test("a notice failure leaves the row inflight: no held row without its owner notice", () => {
+		store.ensureOrigin(DM_ORIGIN, "/s/dm");
+		const answer = only(store.recordAnswer({ originKey: DM_ORIGIN, opRef: "op-1", threadRef: "t", parts: ["답"] }));
+		store.claimDue();
+		expect(row(answer.deliveryId)).toMatchObject({ state: "inflight" });
+		// Fault injection: the notice insert throws (a contended ledger) after the hold committed — the two steps
+		// must roll back together, or the owner never learns the row is held.
+		const patched = store as unknown as { insertDelivery: (...args: never[]) => never };
+		const original = patched.insertDelivery;
+		patched.insertDelivery = () => {
+			throw new Error("SQLITE_BUSY");
+		};
+		try {
+			expect(() => store.markAmbiguousWithNotice(answer.deliveryId, "socket hang up", 0, undefined, OWNER)).toThrow(
+				"SQLITE_BUSY",
+			);
+		} finally {
+			patched.insertDelivery = original;
+		}
+		// The hold rolled back with the notice: the row is inflight, so boot recovery re-attempts the send.
+		expect(row(answer.deliveryId)).toMatchObject({ state: "inflight" });
+		expect(store.listAmbiguous()).toEqual([]);
+		// With the ledger healthy again, the same call holds the row and inserts its one notice.
+		expect(store.markAmbiguousWithNotice(answer.deliveryId, "socket hang up", 0, undefined, OWNER)).toBe(true);
+		expect(row(answer.deliveryId)).toMatchObject({ state: "failed_ambiguous" });
+		expect(store.listDeliveries().find((r) => r.opRef === `ambiguous-notice:${answer.deliveryId}`)).toBeDefined();
+	});
+});
+
 describe("held rows in the ledger another process reads", () => {
 	test("a bare connection resolves without the Store's boot recovery touching inflight rows", () => {
 		const inflight = held(DM_ORIGIN, "보내는 중");
@@ -405,9 +439,7 @@ describe("held rows in the ledger another process reads", () => {
 describe("the daemon holds and notices (real pump, real adapter)", () => {
 	const BOOT_ID = "kernel-boot-id";
 
-	async function startDaemon(transport: WaitingDiscordTransport): Promise<Daemon> {
-		const home: TestHome = makeHome("jabbu-deliveries-daemon-");
-		homes.push(home);
+	async function startDaemonOn(home: TestHome, transport: WaitingDiscordTransport): Promise<Daemon> {
 		const sessions = new FakeSessionStore();
 		const daemon = new Daemon({
 			...daemonTestOptions(),
@@ -421,6 +453,12 @@ describe("the daemon holds and notices (real pump, real adapter)", () => {
 		daemons.push(daemon);
 		await daemon.start();
 		return daemon;
+	}
+
+	async function startDaemon(transport: WaitingDiscordTransport): Promise<Daemon> {
+		const home: TestHome = makeHome("jabbu-deliveries-daemon-");
+		homes.push(home);
+		return startDaemonOn(home, transport);
 	}
 
 	test("an ambiguous send is held with its sent parts and gets exactly one owner notice, then no more", async () => {
@@ -458,5 +496,39 @@ describe("the daemon holds and notices (real pump, real adapter)", () => {
 		expect(transport.posts((text) => text === "답")).toHaveLength(1);
 		await daemon.pump();
 		expect(transport.posts((text) => text === "답")).toHaveLength(1);
+	});
+
+	test("a restart never requeues a held row: boot leaves it failed_ambiguous for the owner (round 14 F2)", async () => {
+		const home: TestHome = makeHome("jabbu-deliveries-daemon-");
+		homes.push(home);
+		const first = await startDaemonOn(home, new WaitingDiscordTransport());
+		const origin = `discord/dm/${OWNER_DM}`;
+		first.store.ensureOrigin(origin, "sess/held-restart");
+		const answer = only(
+			first.store.recordAnswer({
+				originKey: origin,
+				opRef: "op-held-restart",
+				threadRef: `${OWNER_DM}:700000000000000001`,
+				parts: ["붙잡힌 답"],
+			}),
+		);
+		first.store.claimDue();
+		first.store.markAmbiguous(answer.deliveryId, "socket hang up");
+		first.store.noticeAmbiguous(answer.deliveryId, OWNER);
+		expect(first.store.getDelivery(answer.deliveryId)).toMatchObject({ state: "failed_ambiguous" });
+		await first.stop();
+
+		// A restart (a VM replacement) must not silently requeue the held row: the owner deliberately left it held
+		// (it may already be on Discord) and only `ack`/`resend` moves it.
+		const secondTransport = new WaitingDiscordTransport();
+		const second = await startDaemonOn(home, secondTransport);
+		expect(second.store.getDelivery(answer.deliveryId)).toMatchObject({
+			state: "failed_ambiguous",
+			redelivered: false,
+		});
+		await second.pump();
+		expect(second.store.getDelivery(answer.deliveryId)?.state).toBe("failed_ambiguous");
+		expect(secondTransport.posts((text) => text === "붙잡힌 답")).toHaveLength(0);
+		await second.stop();
 	});
 });

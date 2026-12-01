@@ -60,8 +60,9 @@ export interface TaskCheck extends TaskCheckRequest {
 	inconclusive?: true;
 }
 
-/** `deferred`: the checks were not run (e.g. uncommitted changes) and this is why; otherwise every result at `head`. */
-export type TaskChecksRun = { deferred: string } | { head: string; results: TaskCheck[] };
+/** `deferred`: the checks were not run (e.g. uncommitted changes) and this is why; otherwise every result at `head`. A
+ * deferred run carries the HEAD it ran at, so the retry suppression can tell it from a run at another HEAD. */
+export type TaskChecksRun = { deferred: string; head?: string } | { head: string; results: TaskCheck[] };
 
 /**
  * The checks are queued or running outside the judgement (`TaskCheckRunner`): the judgement does not wait for them and
@@ -296,11 +297,11 @@ export async function checkTask(input: CheckInput): Promise<TaskJudgement> {
 		...(blockedChecksPassHead === undefined ? {} : { blockedChecksPassHead }),
 		integrityWarnings,
 		// `head`/`checks`/`integrityWarnings` are absent (dropped by JSON) without a check run or a warning, so such a
-		// task keeps its former key.
+		// task keeps its former key. `updatedAt` stays out: a clock-only rewrite is not a new reach, so the sweep
+		// stays silent instead of posting a second reached card and re-running auto-land on the same tip.
 		reachKey: digest({
 			spec: specDoc?.acceptance,
 			evidence,
-			updatedAt,
 			head: checkRun?.head,
 			checks: checkRun?.results,
 			integrityWarnings: integrityWarnings.length === 0 ? undefined : integrityWarnings,

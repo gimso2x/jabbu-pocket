@@ -4,6 +4,7 @@ import { delimiter, join, resolve } from "node:path";
 import type { DrainWaitResult } from "../cli/drain";
 import { type CodeRollbackMode, defaultHomeDir } from "../config";
 import { parseChatOrigin } from "../core/origin-key";
+import { killTree } from "../core/terminate-tree";
 import { type CrashPoint, crashHook } from "../daemon/crash";
 import type { SweepHeartbeat } from "../daemon/heartbeat";
 import { currentBootId } from "../daemon/lock";
@@ -28,8 +29,10 @@ import { acquireApplyLock, type LockWaitResult } from "./apply-lock-wait";
 import { type RollbackDbResult, restoreLedgerForRollback } from "./apply-rollback-db";
 import { type EnsureDepsResult, ensureDeps } from "./deps";
 import type { Gate } from "./gates";
+import { restoreLastGoodDetail } from "./last-good";
 import type { Runner, RunOptions, RunResult } from "./run-types";
 import { UnitHomeUnreadableError, unitJabbuHome } from "./unit-home";
+import { noUserSessionHint } from "./user-session";
 
 /** How long the restarted daemon gets to answer IPC `status` from a fresh start. */
 export const READY_TIMEOUT_MS = 120_000;
@@ -86,10 +89,7 @@ export interface ApplyOptions {
 	 * first home's apply owns the shared checkout). Absent: the code rollback is on.
 	 */
 	codeRollbackOff?: string;
-	/**
-	 * How the code goes back (config `apply.codeRollback`, which the CLI always passes; its default is `detach`).
-	 * Absent: `push`, the behaviour from before the setting existed.
-	 */
+	/** How the code goes back (config `apply.codeRollback`, which the CLI always passes; its default is `detach`); absent: `push`. */
 	codeRollback?: CodeRollbackMode;
 	/** `--clear-rollback`: the detach journal is removed first, then the ordinary checks run. */
 	clearRollback?: boolean;
@@ -158,6 +158,8 @@ export interface ApplyDeps {
 	 * whose recorded boot id is not this boot's.
 	 */
 	isAlive: (pid: number) => boolean;
+	/** Start time of a process (ms), for the apply lock's recorded start check; absent: the real `/proc` read. */
+	processStartedAt?: (pid: number) => number | undefined;
 	isExecutable: (path: string) => boolean;
 	log: (line: string) => void;
 	/**
@@ -288,6 +290,7 @@ export interface ApplyReceipt {
 	doctor: { code: number; failed: string[] } | undefined;
 	report: { origin: string; thread: string | undefined; ok: boolean; detail: string } | undefined;
 	receiptPath: string;
+	receiptWriteFailed?: string; // the receipt file could not be written; the outcome still stands
 }
 
 export interface ApplyOutcome {
@@ -304,9 +307,8 @@ export function receiptPathFor(homeDir: string, stamp: string): string {
 /** PATH directories a systemd user unit lacks; `~/.local/bin` and `~/.bun/bin` come first. */
 export function applyPathEnv(env: Record<string, string | undefined>): string {
 	const home = env.HOME ?? homedir();
-	return [join(home, ".local", "bin"), join(home, ".bun", "bin"), ...(env.PATH ? env.PATH.split(delimiter) : [])].join(
-		delimiter,
-	);
+	const inherited = env.PATH ? env.PATH.split(delimiter) : [];
+	return [join(home, ".local", "bin"), join(home, ".bun", "bin"), ...inherited].join(delimiter);
 }
 
 /** First executable `bun` along the prepended PATH. */
@@ -322,8 +324,10 @@ export function findBun(pathEnv: string, isExecutable: (path: string) => boolean
  * `read-tree -m -u HEAD prev` only touches paths that differ between the two, so unrelated local edits and untracked
  * files survive (and a conflicting local edit makes it refuse instead of overwriting). */
 export function revertCommandFor(repoDir: string, prev: string): string {
+	// The owner pastes this into a shell: a checkout path with a space or a shell character goes out single-quoted.
+	const dir = /^[\w/.,:@+=-]+$/.test(repoDir) ? repoDir : `'${repoDir.replaceAll("'", `'\\''`)}'`;
 	// Staged changes would ride along in the revert commit (its tree would no longer be prev's): refuse instead.
-	return `git -C ${repoDir} diff --cached --quiet && git -C ${repoDir} read-tree -m -u HEAD ${prev} && git -C ${repoDir} commit -m "revert: restore tree of ${prev}"`;
+	return `git -C ${dir} diff --cached --quiet && git -C ${dir} read-tree -m -u HEAD ${prev} && git -C ${dir} commit -m "revert: restore tree of ${prev}"`;
 }
 
 const LAST_GOOD_SUFFIX = ".last-good";
@@ -564,10 +568,14 @@ export async function checkCheckout(
 		result.checkout = `detached@${current} (--allow-detached)`;
 	} else if (branch !== "main") skipReasons.push(`checkout is on branch "${branch || "(detached)"}", not main`);
 	else if (!onMain) skipReasons.push("HEAD differs from main");
-	const dirty = await git("status", "--porcelain", "--", "src");
+	// The deps hash covers package.json + bun.lock too; split without trimming (it eats the first line's `XY ` prefix).
+	const dirty = await git("status", "--porcelain", "--", "src", "package.json", "bun.lock");
+	const paths = dirty.stdout.split("\n").flatMap((line) => (line.trim() === "" ? [] : [line.slice(3)]));
+	const srcFiles = paths.filter((path) => path.startsWith("src/")).length;
+	const depFiles = paths.filter((path) => !path.startsWith("src/"));
 	if (dirty.code !== 0) skipReasons.push(`git status failed: ${dirty.stderr.trim()}`);
-	else if (dirty.stdout.trim() !== "")
-		skipReasons.push(`uncommitted changes under src: ${dirty.stdout.trim().split("\n").length} file(s)`);
+	else if (srcFiles > 0) skipReasons.push(`uncommitted changes under src: ${srcFiles} file(s)`);
+	if (dirty.code === 0 && depFiles.length > 0) skipReasons.push(`uncommitted changes to ${depFiles.join(", ")}`);
 	return result;
 }
 
@@ -626,12 +634,17 @@ export async function runApply(options: ApplyOptions, deps: ApplyDeps): Promise<
 	}
 }
 
+/** A path for a command the owner pastes into a shell: plain paths stay as they are, anything else is single-quoted. */
+function shellPathArg(path: string): string {
+	return /^[\w/.,:@+=-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`;
+}
+
 /**
  * Applies a merged change to the running daemon in one auditable pass: precheck → backup (db + config copy) →
- * drain → restart → wait for a fresh daemon and its chat transports → record gates/doctor → roll back config and restart once on failure.
- * When that restart fails too, the code goes back once to `head.last-good` (`apply.codeRollback`: a revert commit on
- * main, pushed, or a detached checkout with main untouched) with one more restart; otherwise (`off`, or no safe
- * target) the receipt carries the previous HEAD and the revert command.
+ * drain → restart → wait for a fresh daemon and its transports → record gates/doctor → roll back config and restart
+ * once on failure. A failed restart goes back once to `head.last-good` (`apply.codeRollback`: a revert commit on
+ * main, pushed, or a detached checkout with main untouched) plus one restart; otherwise (`off`, no safe target) the
+ * receipt carries the previous HEAD and the revert command.
  */
 async function applyUnderLock(
 	options: ApplyOptions & { stamp: string },
@@ -679,10 +692,16 @@ async function applyUnderLock(
 		return result.ok;
 	};
 
+	// A receipt that cannot be written (disk full, read-only home) must not fail the apply it records.
 	const writeReceipt = (): void => {
 		receipt.finishedAt = new Date(deps.now()).toISOString();
-		mkdirSync(join(homeDir, "logs"), { recursive: true, mode: 0o700 });
-		writeAtomic0600(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`);
+		try {
+			mkdirSync(join(homeDir, "logs"), { recursive: true, mode: 0o700 });
+			writeAtomic0600(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`);
+		} catch (error) {
+			receipt.receiptWriteFailed = msg(error);
+			deps.log(`apply receipt write failed ${receiptPath}: ${msg(error)}`);
+		}
 	};
 
 	// A test asks the environment to kill this process at a point (`JABBU_TEST_HOOKS=1` + `JABBU_TEST_CRASH_AT`);
@@ -822,9 +841,13 @@ async function applyUnderLock(
 			preflightNotes.push(...check.notes);
 			receipt.head = check.head;
 			({ journalPath, journalOnMain, detached, checkout } = check);
-			const active = await deps.run(["systemctl", "--user", "is-active", unit], systemctlOptions);
-			if (active.code !== 0)
-				skipReasons.push(`systemctl --user is-active ${unit} rc=${active.code} (daemon not active or no user bus)`);
+			const active = await deps
+				.run(["systemctl", "--user", "is-active", unit], systemctlOptions)
+				.catch(() => ({ code: -1 }));
+			if (active.code !== 0) {
+				const why = (await noUserSessionHint(deps.run, systemctlOptions)) ?? "daemon not active";
+				skipReasons.push(`systemctl --user is-active ${unit} rc=${active.code} (${why})`);
+			}
 			// The last verified commit is the revert target; without one, the reflog's previous position.
 			receipt.lastGoodHead = readHeadLastGood(homeDir);
 			let prev = receipt.lastGoodHead;
@@ -1106,13 +1129,15 @@ async function applyUnderLock(
 	if (ensured.noted) {
 		const detail = ensured.ok
 			? ensured.detail
-			: `${ensured.detail}\nnot restarted; by hand: cd ${repoDir} && bun install --frozen-lockfile && bun src/main.ts apply; ${await cancelDrain()}`;
+			: `${ensured.detail}\nnot restarted; by hand: cd ${shellPathArg(repoDir)} && bun install --frozen-lockfile && bun src/main.ts apply; ${await cancelDrain()}`;
 		steps.push({ name: "deps", ok: ensured.ok, detail, ms: deps.now() - depsT0 });
 		deps.log(`apply step=deps ok=${ensured.ok} detail=${detail}`);
 	} else deps.log(`apply deps ${ensured.detail}`);
 	if (!ensured.ok) return finish("failed", 1);
 	crash("apply_after_deps");
 
+	// The text the restarted daemon is about to load: only this text may become last-good at the end.
+	const validatedConfigText = readConfigText(homeDir);
 	let restartAt = 0;
 	const restarted = await step("restart", async () => {
 		const r = await restartAndWait();
@@ -1168,10 +1193,8 @@ async function applyUnderLock(
 			details.push(`${AUTOLAND_HOLD_FILE} write failed: ${msg(error)}`);
 		}
 		const installed = await installDeps();
-		if (!installed.ok)
-			return failed(
-				`${installed.detail}\nnot restarted; by hand: cd ${repoDir} && bun install --frozen-lockfile && systemctl --user restart ${unit}`,
-			);
+		const byHand = `cd ${shellPathArg(repoDir)} && bun install --frozen-lockfile && systemctl --user restart ${unit}`;
+		if (!installed.ok) return failed(`${installed.detail}\nnot restarted; by hand: ${byHand}`);
 		details.push(installed.detail);
 		// A migrated ledger would make the rolled-back code exit on `newer_schema`: restore the snapshot first.
 		const restoredDb = await restoreLedgerForRollback(deps, { homeDir, repoDir, unit }, receipt.backupFile);
@@ -1256,10 +1279,8 @@ async function applyUnderLock(
 		const recovered = await step("rollback", async () => {
 			const details: string[] = [];
 			const lastGood = `${configPath}${LAST_GOOD_SUFFIX}`;
-			if (existsSync(lastGood)) {
-				writeAtomic0600(configPath, readFileSync(lastGood));
-				details.push(`config restored from ${lastGood}`);
-			} else details.push("복원할 정상 config 없음 (config untouched)");
+			if (existsSync(lastGood)) details.push(restoreLastGoodDetail(configPath, lastGood));
+			else details.push("복원할 정상 config 없음 (config untouched)");
 			const r = await restartAndWait();
 			let ok = r.ok;
 			if (!r.ok) details.push(r.detail);
@@ -1319,9 +1340,8 @@ async function applyUnderLock(
 	// ends here only on main: a detached apply (a peer or a retry after a code rollback, `--allow-detached`) runs code
 	// that is not main, so it keeps both and records no head.last-good.
 	await step("last_good", () => {
-		const details = [
-			recordLastGoodConfig(homeDir) ? `${configPath}${LAST_GOOD_SUFFIX}` : "no config.json or copy failed",
-		];
+		const recorded = recordLastGoodConfig(homeDir, undefined, validatedConfigText);
+		const details = [recorded ? `${configPath}${LAST_GOOD_SUFFIX}` : "no config.json or copy failed"];
 		if (detached) {
 			details.push(`${HEAD_LAST_GOOD_FILE}, ${AUTOLAND_HOLD_FILE} and journal kept (detached HEAD)`);
 			return { ok: true, detail: details.join("; ") };
@@ -1378,18 +1398,20 @@ export function isExecutableFile(path: string): boolean {
 	}
 }
 
-/** Signals process group `pgid`; a group already gone (ESRCH) is fine. */
-function signalGroup(pgid: number, signal: NodeJS.Signals): void {
-	try {
-		process.kill(-pgid, signal);
-	} catch {
-		// ESRCH: every member already exited
+/** All of a pipe as text; a cancelled reader ends it early with what was read so far. */
+async function readPipeText(reader: { read(): Promise<{ done: boolean; value?: Uint8Array }> }): Promise<string> {
+	const decoder = new TextDecoder();
+	let text = "";
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) return text + decoder.decode();
+		text += decoder.decode(value, { stream: true });
 	}
 }
 
 /**
  * Runs `cmd` to completion. With `timeoutMs` the command gets its own process group, and past the limit the whole
- * group gets SIGTERM, then SIGKILL after the grace: a grandchild holding stdout open (an ssh under `git push`) would
+ * tree gets SIGTERM, then SIGKILL after the grace: a grandchild holding stdout open (an ssh under `git push`) would
  * otherwise keep the read waiting. A timed-out run ends `code: 124, timedOut: true`, the limit named in `stderr`.
  */
 export async function spawnRunner(cmd: string[], options: RunOptions = {}): Promise<RunResult> {
@@ -1402,27 +1424,24 @@ export async function spawnRunner(cmd: string[], options: RunOptions = {}): Prom
 		stderr: "pipe",
 		detached: timeoutMs !== undefined,
 	});
+	const [out, err] = [proc.stdout.getReader(), proc.stderr.getReader()];
 	let killedWith: "SIGTERM" | "SIGKILL" | undefined;
-	let termTimer: ReturnType<typeof setTimeout> | undefined;
-	let killTimer: ReturnType<typeof setTimeout> | undefined;
+	let termTimer: Timer | undefined, killTimer: Timer | undefined;
 	if (timeoutMs !== undefined) {
 		termTimer = setTimeout(() => {
 			killedWith = "SIGTERM";
-			signalGroup(proc.pid, "SIGTERM");
+			killTree(proc.pid, "SIGTERM");
 			killTimer = setTimeout(() => {
 				killedWith = "SIGKILL";
-				signalGroup(proc.pid, "SIGKILL");
+				killTree(proc.pid, "SIGKILL");
+				for (const reader of [out, err]) reader.cancel().catch(() => undefined);
 			}, options.killGraceMs ?? KILL_GRACE_MS);
 		}, timeoutMs);
 	}
 	try {
-		const [stdout, stderr, code] = await Promise.all([
-			new Response(proc.stdout).text(),
-			new Response(proc.stderr).text(),
-			proc.exited,
-		]);
+		const [stdout, stderr, code] = await Promise.all([readPipeText(out), readPipeText(err), proc.exited]);
 		if (killedWith === undefined) return { code, stdout, stderr };
-		const note = `timed out after ${(timeoutMs ?? 0) / 1000}s: process group killed (${killedWith})`;
+		const note = `timed out after ${(timeoutMs ?? 0) / 1000}s: process tree killed (${killedWith})`;
 		return { code: 124, stdout, stderr: stderr.trim() === "" ? note : `${stderr.trimEnd()}\n${note}`, timedOut: true };
 	} finally {
 		clearTimeout(termTimer);

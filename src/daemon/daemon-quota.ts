@@ -13,6 +13,7 @@ import {
 	providerOfModel,
 	QUOTA_LIFT_CACHE_MS,
 	type QuotaLiftEntry,
+	readQuotaGateSnapshot,
 	readQuotaLifts,
 	writeQuotaGateSnapshot,
 } from "../ops/quota-gate";
@@ -34,6 +35,8 @@ export class DaemonQuotaGate {
 	readonly #gate = new ProviderQuotaGate();
 	readonly #recovery = new QuotaRecoveryTracker();
 	readonly #holdNoticed = new Set<string>();
+	/** Hold-notice keys whose post is still in flight (the key joins `#holdNoticed` only once it lands). */
+	readonly #holdNoticePending = new Set<string>();
 	#loaded = false;
 	#lastPollAt = Number.NEGATIVE_INFINITY;
 	#lastConfigKey: string | undefined;
@@ -105,6 +108,16 @@ export class DaemonQuotaGate {
 		const config = this.#ctx.options.config;
 		const cfg = config.quotaGate;
 		this.#ensureLoaded();
+		// Notice keys for holds that are gone would stay forever: drop them. A key survives while any live
+		// hold with the same hit time still covers its origin, so a live hold still notices only once.
+		const liveHolds = this.#recovery.listHolds();
+		for (const key of [...this.#holdNoticed]) {
+			const sep = key.lastIndexOf(":");
+			const live = liveHolds.some(
+				(hold) => hold.hitAt === Number(key.slice(sep + 1)) && hold.origins.includes(key.slice(0, sep)),
+			);
+			if (!live) this.#holdNoticed.delete(key);
+		}
 		const now = this.#ctx.clock.now();
 		this.#releaseEvents(this.#recovery.checkLiftsAndExpiry(now, this.#currentLifts(now)));
 
@@ -221,7 +234,12 @@ export class DaemonQuotaGate {
 		this.#ensureLoaded();
 		const now = this.#ctx.clock.now();
 		const provider = providerOfModel(info.model) ?? this.#effectiveProvider(info.originKey) ?? "*";
-		const resetAt = parseResetAtMs(classifyFailure(info.reason).resetAt, now, config.timezone);
+		const classification = classifyFailure(info.reason);
+		if (classification.kind === "provider_limit" && classification.limitScope === "rate_limited") {
+			this.#ctx.log.info("quota_error_hold_skipped", { provider, origin: info.originKey, reason: "rate_limited" });
+			return;
+		}
+		const resetAt = parseResetAtMs(classification.resetAt, now, config.timezone);
 		const recorded = this.#recovery.recordQuotaError({
 			provider,
 			originKey: info.originKey,
@@ -239,14 +257,20 @@ export class DaemonQuotaGate {
 		if (store === undefined) return;
 		if (store.listInbound({ originKey: info.originKey, state: "pending" }).length === 0) return;
 		const noticeKey = `${info.originKey}:${recorded.hold.hitAt}`;
-		if (this.#holdNoticed.has(noticeKey)) return;
-		this.#holdNoticed.add(noticeKey);
+		if (this.#holdNoticed.has(noticeKey) || this.#holdNoticePending.has(noticeKey)) return;
 		const label = provider === "*" ? "현재 모델" : provider;
-		postThreadNotices(
+		// The key joins `#holdNoticed` only once the post lands: a failed post must not consume the notice
+		// for the whole hold, and the in-flight set keeps a second error for the same hold from double-posting.
+		this.#holdNoticePending.add(noticeKey);
+		void postThreadNotices(
 			this.#ctx,
 			[info.threadRef],
 			`⏸ 공급자 한도(${label})로 대기열을 보류했습니다. 여유 회복이 확인되면 자동 재개합니다(\`/model-jabbu\`로 즉시 전환 가능).`,
-		);
+		)
+			.then((posted) => {
+				if (posted) this.#holdNoticed.add(noticeKey);
+			})
+			.finally(() => this.#holdNoticePending.delete(noticeKey));
 	}
 
 	/** 해당 대화방의 유효 모델이 런타임 한도 오류 보류 중이면 안내 문구를 반환한다. */
@@ -288,9 +312,11 @@ export class DaemonQuotaGate {
 
 	#ensureLoaded(): void {
 		if (this.#loaded) return;
+		this.#loaded = true;
+		const now = this.#ctx.clock.now();
+		this.#gate.restore(readQuotaGateSnapshot(this.#ctx.options.config.homeDir, now), now);
 		const store = this.#ctx.store;
 		if (store === undefined) return;
-		this.#loaded = true;
 		this.#recovery.restore(store.getCursor(QUOTA_RECOVERY_CURSOR));
 	}
 

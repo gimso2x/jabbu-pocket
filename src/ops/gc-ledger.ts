@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { rmSync } from "node:fs";
+import { columnsOf } from "../store/db-sending";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -48,11 +49,13 @@ export function emptyLedgerRemoved(): LedgerRemoved {
  *   origins expire at 30 days, inbound at 90, and the orphans would fail a foreign-key table rebuild. The gc
  *   connection never turns `foreign_keys` on, so the origin delete before them is not refused.
  * - deliveries: `confirmed`/`failed_ambiguous`/`expired`.
- * - monitor_events: the final stages only, aged by `updated_at`; monitor_slots and inbound_conflicts: every row aged
- *   by `created_at`.
+ * - monitor_events: the final stages only, aged by `updated_at`; inbound_conflicts: every row aged by `created_at`.
+ *   monitor_slots: every row aged by `created_at` whose event is not still owing (`admitted`/`dispatched`/
+ *   `authored`/`failed`) — the slot row is `claimSlot`'s exactly-once guard while its event lives.
  * - web_messages: rows older than `LEDGER_RETENTION_DAYS` unless referenced by a pending approval card.
  * Waiting, running and uncertain rows, approvals, usage and alert incidents are never touched. A table missing from an
- * old home makes its rule empty instead of failing.
+ * old home makes its rule empty instead of failing; so does a column the migration has not added yet (`thread_ref`):
+ * an unmigrated ledger has no `thread_ref` backfill, so the pending-card carve-out cannot apply there.
  */
 export function removeOriginWithDir(
 	db: Database,
@@ -79,9 +82,12 @@ export function removeOriginWithDir(
 
 export function gcLedger(db: Database, options: LedgerGcOptions): LedgerRemoved {
 	const cutoff = options.now - LEDGER_RETENTION_DAYS * DAY_MS;
+	// `thread_ref` arrives only with `Store.migrate()`; a ledger that was never migrated has the `approvals` table
+	// but no column to join it on, so the pending-card term is omitted rather than throwing `no such column`.
+	const hasThreadRef = columnsOf(db, "inbound").includes("thread_ref");
 	const finished = [
 		"i.state IN ('answered','failed_notified','discarded')",
-		hasTable(db, "approvals")
+		hasTable(db, "approvals") && hasThreadRef
 			? "NOT EXISTS (SELECT 1 FROM approvals a WHERE a.status = 'pending' AND a.origin_thread_ref = i.thread_ref)"
 			: undefined,
 	]
@@ -96,6 +102,11 @@ export function gcLedger(db: Database, options: LedgerGcOptions): LedgerRemoved 
 	const web = hasTable(db, "web_messages");
 	const conflicts = hasTable(db, "inbound_conflicts");
 	const eventsWhere = "stage IN ('delivered','failed_no_retry','skipped','no_report') AND updated_at < ?";
+	// The live-event stages of PENDING_COUNT_SQL (src/monitors/ledger.ts): a slot whose event still owes a turn
+	// stays, so `claimSlot` keeps its exactly-once guard. Without `monitor_events` there is no live event to keep.
+	const slotsWhere = events
+		? "s.created_at < ? AND NOT EXISTS (SELECT 1 FROM monitor_events e WHERE e.monitor_id = s.monitor_id AND e.slot_at = s.slot_at AND e.stage IN ('admitted','dispatched','authored','failed'))"
+		: "s.created_at < ?";
 	const webWhere = [
 		"w.created_at < ?",
 		hasTable(db, "approvals")
@@ -110,7 +121,7 @@ export function gcLedger(db: Database, options: LedgerGcOptions): LedgerRemoved 
 		inboundOrphans: count(`inbound i WHERE ${orphansWhere}`),
 		deliveries: hasDeliveries ? count(`deliveries d WHERE ${deliveriesWhere}`) : 0,
 		monitorEvents: events ? count(`monitor_events WHERE ${eventsWhere}`) : 0,
-		monitorSlots: slots ? count("monitor_slots WHERE created_at < ?") : 0,
+		monitorSlots: slots ? count(`monitor_slots AS s WHERE ${slotsWhere}`) : 0,
 		webMessages: web ? count(`web_messages w WHERE ${webWhere}`) : 0,
 		inboundConflicts: conflicts ? count("inbound_conflicts WHERE created_at < ?") : 0,
 	};
@@ -133,7 +144,7 @@ export function gcLedger(db: Database, options: LedgerGcOptions): LedgerRemoved 
 		db.query(`DELETE FROM inbound AS i WHERE ${inboundWhere}`).run(cutoff);
 		db.query(`DELETE FROM inbound AS i WHERE ${orphansWhere}`).run(cutoff);
 		if (events) db.query(`DELETE FROM monitor_events WHERE ${eventsWhere}`).run(cutoff);
-		if (slots) db.query("DELETE FROM monitor_slots WHERE created_at < ?").run(cutoff);
+		if (slots) db.query(`DELETE FROM monitor_slots AS s WHERE ${slotsWhere}`).run(cutoff);
 		if (web) db.query(`DELETE FROM web_messages AS w WHERE ${webWhere}`).run(cutoff);
 		if (conflicts) db.query("DELETE FROM inbound_conflicts WHERE created_at < ?").run(cutoff);
 	})();

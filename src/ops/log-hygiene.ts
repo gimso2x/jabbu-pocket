@@ -12,17 +12,16 @@ export const realSchedule: Schedule = (fn, ms) => {
 	return () => clearInterval(timer);
 };
 
-/** `inbound_dropped` reasons that are routine traffic (bots talking, messages not meant for the bot), not signals. */
-const NOISY_DROP_REASONS: Record<string, true> = { bot_message: true, not_addressed: true };
+/** Routine `reason`s per event: traffic not meant for the bot, and a gate already closed at the first sweep of a boot. */
+const NOISY_REASONS: ReadonlyMap<string, readonly string[]> = new Map([
+	["inbound_dropped", ["bot_message", "not_addressed", "not_owner", "peer_not_mentioned", "edit_partial", "subtype"]],
+	["gate_incident_resolved", ["closed_at_boot"]],
+]);
 
-/**
- * The counter key of a log call that is steady-state noise, `undefined` for everything else. Only `info` lines can
- * be folded: a warning or an error is always a line of its own.
- */
+/** The counter key of steady-state noise, else `undefined`. Only `info` is folded: a warning is always its own line. */
 export function noiseKey(event: string, fields: LogFields | undefined): string | undefined {
-	if (event !== "inbound_dropped") return undefined;
 	const reason = fields?.reason;
-	return typeof reason === "string" && NOISY_DROP_REASONS[reason] === true ? `${event}_${reason}` : undefined;
+	return typeof reason === "string" && NOISY_REASONS.get(event)?.includes(reason) ? `${event}_${reason}` : undefined;
 }
 
 export interface AggregatingLogger extends Logger {

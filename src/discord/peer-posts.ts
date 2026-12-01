@@ -4,7 +4,7 @@ import { errorText } from "../channel/text";
 import type { CoreSink } from "../channel/types";
 import { threadRefOf } from "../core/normalize";
 import type { Logger } from "../log";
-import { snowflakeTime } from "./backfill";
+import { PAGE_LIMIT, snowflakeTime } from "./backfill";
 import type { DiscordMessageEvent } from "./transport";
 
 /**
@@ -71,23 +71,28 @@ export interface BackfillPeerBatch {
 
 /**
  * Joins split peer replies inside a backfill page (`fromBackfill` skips `PeerParts.gather`'s 8s wait): a mentioned
- * peer post absorbs consecutive unmentioned posts by the same author within `PEER_PART_WAIT_MS` in the page.
+ * peer post absorbs consecutive unmentioned posts by the same author within `PEER_PART_WAIT_MS` in the page. A full
+ * page may cut a split answer in two (its later parts open the next page unmentioned and would be dropped): a closing
+ * peer batch that follows other posts is left out, and the watermark stays before it until that next page.
  */
 export function mergeBackfillPeerParts(
 	messages: readonly DiscordMessageEvent[],
 	botUserId: string | undefined,
 	peerUserIds: ReadonlySet<string>,
+	roleTokens: readonly string[] = [],
 ): BackfillPeerBatch[] {
 	if (botUserId === undefined || peerUserIds.size === 0) {
 		return messages.map((event) => ({ event, watermarkId: event.id }));
 	}
-	const tokens = [`<@${botUserId}>`, `<@!${botUserId}>`];
+	const tokens = [`<@${botUserId}>`, `<@!${botUserId}>`, ...roleTokens];
 	const out: BackfillPeerBatch[] = [];
+	let closesWithPeer = false;
 	for (let i = 0; i < messages.length; i += 1) {
 		const head = messages[i] as DiscordMessageEvent;
 		const authorId = head.author?.id;
 		const isPeerMention =
 			authorId !== undefined && peerUserIds.has(authorId) && tokens.some((token) => head.content.includes(token));
+		closesWithPeer = isPeerMention;
 		if (!isPeerMention) {
 			out.push({ event: head, watermarkId: head.id });
 			continue;
@@ -110,6 +115,7 @@ export function mergeBackfillPeerParts(
 			watermarkId: last.id,
 		});
 	}
+	if (closesWithPeer && out.length > 1 && messages.length === PAGE_LIMIT) out.pop();
 	return out;
 }
 

@@ -39,9 +39,9 @@ export interface TaskHostOps {
 	pathExists(path: string): Promise<HostResult<boolean>>;
 	/** Forks `branch` into `worktree` from `base` (default `HEAD`; a remote-tracking base is fetched first), `--no-track`; fails when the base, branch or path is unusable. */
 	createWorktree(input: { repo: string; worktree: string; branch: string; base?: string }): Promise<HostResult<null>>;
-	/** Best-effort removal of a worktree and its branch (a failed registration, a landed or discarded lane). */
+	/** Removal of a worktree and its branch (a failed registration, a landed or discarded lane); throws when a step fails, so the caller can say what survived. */
 	removeWorktree(input: { repo: string; worktree: string; branch: string }): Promise<void>;
-	/** Best-effort removal of a failed start's records directory (a `…/docs/tasks/<id>` path only). */
+	/** Removal of a failed start's records directory (a `…/docs/tasks/<id>` path only); throws when `rm` fails, so the caller can say which side survived. */
 	removeRecords(dir: string): Promise<void>;
 	/** Creates parent directories; refuses to overwrite an existing file. */
 	writeFile(path: string, content: string): Promise<HostResult<null>>;
@@ -50,7 +50,7 @@ export interface TaskHostOps {
 	/**
 	 * `readFile` as the file's bytes (a `sha256` file check hashes them); over ssh they travel as base64. On the local host only
 	 * a regular file is read (a symlink, FIFO or device is a failure, never a wait) and `within` keeps the read inside
-	 * that directory.
+	 * that directory (over ssh it is checked textually: `..` is refused by the path check).
 	 */
 	readBytes(path: string, within?: string): Promise<HostResult<Uint8Array | undefined>>;
 	/**
@@ -134,7 +134,8 @@ export function sshCommand(sshTarget: string, remote: string[]): string[] {
 }
 
 function assertPath(...paths: string[]): void {
-	for (const path of paths) if (!TASK_PATH_PATTERN.test(path)) throw new Error(`unsafe path: ${path}`);
+	for (const path of paths)
+		if (!TASK_PATH_PATTERN.test(path) || path.includes("..")) throw new Error(`unsafe path: ${path}`);
 }
 
 /** A task row's `baseSha`: a full object name, never an option or a range. */
@@ -146,7 +147,7 @@ function assertSha(sha: string): void {
  * A regular file's bytes, read without ever blocking or following the last path component: a FIFO opens at once
  * (`O_NONBLOCK`) and is refused by `fstat`, a symlink fails to open (`O_NOFOLLOW`), `/dev/zero` is not a regular file.
  * With `within`, the file's directory must resolve inside that directory (a symlinked directory leads out of it).
- * `undefined` = the path does not exist.
+ * `undefined` = the path does not exist. Files past 64 KiB are refused, as the SSH read path refuses them.
  */
 export async function readRegularFile(path: string, within?: string): Promise<Buffer | undefined> {
 	if (within !== undefined) {
@@ -171,7 +172,9 @@ export async function readRegularFile(path: string, within?: string): Promise<Bu
 		throw error;
 	}
 	try {
-		if (!(await handle.stat()).isFile()) throw new Error(`${path} is not a regular file`);
+		const stat = await handle.stat();
+		if (!stat.isFile()) throw new Error(`${path} is not a regular file`);
+		if (stat.size > DEFAULT_STDOUT_CAP) throw new Error(`${path} is too large to read`);
 		return await handle.readFile();
 	} finally {
 		await handle.close();
@@ -195,6 +198,11 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 			: run(sshCommand(sshTarget, [...argv.map(remoteShellQuote), "2>&1"]), { timeoutMs, stdoutCap });
 	const unreachable = (result: { code: number | null; timedOut: boolean }): boolean =>
 		result.timedOut || result.code === null || (sshTarget !== undefined && result.code === SSH_FAILURE);
+	/** A removal step that fails throws unless the target is already gone: `there` says whether it still stands — a retry after the first attempt (lane-land (d)/(g)) leaves it gone; pass `() => true` when there is nothing to re-check, like `rm -rf`. */
+	const mustRemove = async (cmd: string[], what: string, there: () => Promise<boolean>, timeout = GIT_TIMEOUT_MS) => {
+		const r = await exec(cmd, timeout);
+		if ((r.timedOut || r.code !== 0) && (await there())) throw new Error(`${what} 제거 실패: ${unreachableReason(r)}`);
+	};
 	/** ssh writes its own connection errors to stderr; the remote command's output is on stdout. */
 	const unreachableReason = (result: { stdout: string; stderr?: string }): string =>
 		redactThenClip(result.stderr?.trim() || result.stdout.trim(), 120);
@@ -215,16 +223,20 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 		async removeWorktree({ repo, worktree, branch }) {
 			assertPath(repo, worktree);
 			assertBranchSafe(branch);
-			// A read-only dir inside stops `worktree remove` halfway (`.git` gone, tree left): restore u+w first.
+			// A read-only dir inside stops `worktree remove` halfway (`.git` gone, tree left): restore u+w first — best-effort, since a worktree already gone fails chmod and the git steps below report the real outcome.
 			await exec(["chmod", "-R", "u+w", "--", worktree], GIT_TIMEOUT_MS);
-			await exec(["git", "-C", repo, "worktree", "remove", "--force", worktree], GIT_TIMEOUT_MS);
-			await exec(["git", "-C", repo, "branch", "-D", branch], GIT_TIMEOUT_MS);
+			const git = (...args: string[]) => exec(["git", "-C", repo, ...args], GIT_TIMEOUT_MS);
+			const listed = async () =>
+				(await git("worktree", "list", "--porcelain")).stdout.includes(`worktree ${worktree}\n`);
+			const branched = async () => (await git("rev-parse", "--verify", "-q", `refs/heads/${branch}`)).code === 0;
+			await mustRemove(["git", "-C", repo, "worktree", "remove", "--force", worktree], worktree, listed);
+			await mustRemove(["git", "-C", repo, "branch", "-D", branch], branch, branched);
 		},
 
 		async removeRecords(dir) {
 			assertPath(dir);
 			if (!/\/docs\/tasks\/T-\d{8}-\d{2,}$/.test(dir)) throw new Error(`unsafe records dir: ${dir}`);
-			await exec(["rm", "-rf", "--", dir], IO_TIMEOUT_MS);
+			await mustRemove(["rm", "-rf", "--", dir], `records ${dir}`, async () => true, IO_TIMEOUT_MS);
 		},
 
 		async writeFile(path, content) {
@@ -266,6 +278,9 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 					return fail(error);
 				}
 			}
+			// The remote host cannot `realpath` the path, so `within` is checked textually here (`..` is already refused).
+			if (within !== undefined && path !== within && !path.startsWith(`${within}${sep}`))
+				return { ok: false, error: `${path} is outside ${within}` };
 			// The runner collects stdout as UTF-8 text, which would mangle a binary file: base64 keeps every byte.
 			const result = await run(sshCommand(sshTarget, ["base64", path]), { timeoutMs: IO_TIMEOUT_MS });
 			if (unreachable(result)) return { ok: false, error: `host unreachable: ${unreachableReason(result)}` };
@@ -342,22 +357,18 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 			const add = ["git", "-C", worktree, "add", "--", dir];
 			const commit = (text: string) => ["git", "-C", worktree, "commit", "-q", "-m", text, "--", dir];
 			const added = await exec(add, GIT_TIMEOUT_MS);
-			if (added.code !== 0 || added.timedOut) {
+			if (added.code !== 0 || added.timedOut)
 				return { ok: false, error: `git add failed: ${redactThenClip(added.stdout.trim(), 200)}` };
-			}
 			let committed = await exec(commit(message), GIT_TIMEOUT_MS);
 			// A repository's commit-msg hook may demand a `[<branch>]` head: the second try carries it.
-			if ((committed.code !== 0 || committed.timedOut) && !unreachable(committed) && branch !== undefined) {
+			if ((committed.code !== 0 || committed.timedOut) && !unreachable(committed) && branch !== undefined)
 				committed = await exec(commit(`[${branch}] ${message}`), GIT_TIMEOUT_MS);
-			}
-			if (committed.code !== 0 || committed.timedOut) {
+			if (committed.code !== 0 || committed.timedOut)
 				return { ok: false, error: `git commit failed: ${redactThenClip(committed.stdout.trim(), 200)}` };
-			}
 			const head = await exec(["git", "-C", worktree, "rev-parse", "HEAD"], GIT_TIMEOUT_MS);
 			const hash = head.stdout.trim();
-			if (head.code !== 0 || head.timedOut || !HEX_HASH.test(hash)) {
+			if (head.code !== 0 || head.timedOut || !HEX_HASH.test(hash))
 				return { ok: false, error: `git rev-parse failed: ${redactThenClip(hash, 200)}` };
-			}
 			return { ok: true, value: hash };
 		},
 

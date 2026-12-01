@@ -3,8 +3,12 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { openBotStore } from "../src/core/origin";
+import { MONITOR_SCHEMA, openMonitorLedger } from "../src/monitors/ledger";
+import { openDeliveryLedger } from "../src/store/db";
+import { SCHEMA_VERSION } from "../src/store/schema-version";
 import { openTaskLedger } from "../src/tasks/ledger";
-import { migrateTaskSchema } from "../src/tasks/ledger-schema";
+import { migrateTaskSchema, TASK_SCHEMA } from "../src/tasks/ledger-schema";
 
 interface ChildTalk {
 	stdout: string;
@@ -121,6 +125,146 @@ test("a readonly open also waits for another process's write lock instead of fai
 		const ledger = openTaskLedger(path, "Asia/Seoul", undefined, { readonly: true });
 		await finishHolder();
 		expect(ledger.list()).toEqual([]);
+		ledger.close();
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}, 60_000);
+
+// r27 F5: two openers on an unmigrated ledger used to read the columns and race their ADD COLUMNs; the loser
+// threw `duplicate column name`. Both children are released at once, so their read→ALTER windows overlap, and
+// the BEGIN IMMEDIATE + re-read makes the second opener wait and re-read instead. One round can slip past the
+// race by scheduling luck, so the race is repeated: all rounds must pass.
+const RACE_TASK_COLUMNS = [
+	"worker_model",
+	"tier",
+	"tier_reason",
+	"tier_confidence",
+	"gate_json",
+	"check_json",
+	"base_sha",
+	"docs_dir",
+	"land_json",
+	"runtime",
+];
+const RACE_MONITOR_COLUMNS = [
+	// `last_output_hash` is not in MONITOR_SCHEMA's CREATE TABLE at all (only the migration adds it), so there
+	// is nothing to drop for it; the other ten columns are the race window.
+	"last_script_state",
+	"channel",
+	"copy_channel",
+	"model",
+	"thinking",
+	"deliver",
+	"procedure_files",
+	"last_check_error",
+	"last_check_error_at",
+	"check_error_streak",
+];
+
+/** A ledger predating the later columns (full current schema with the later columns dropped). */
+function unmigratedLedger(kind: "task" | "monitor", path: string): void {
+	const db = new Database(path, { create: true, strict: true });
+	if (kind === "task") {
+		db.run(TASK_SCHEMA);
+		for (const column of RACE_TASK_COLUMNS) db.run(`ALTER TABLE tasks DROP COLUMN ${column}`);
+	} else {
+		db.run(MONITOR_SCHEMA);
+		for (const column of RACE_MONITOR_COLUMNS) db.run(`ALTER TABLE monitors DROP COLUMN ${column}`);
+	}
+	db.close();
+}
+
+async function raceMigration(dir: string, kind: "task" | "monitor", rounds: number): Promise<void> {
+	const child = join(import.meta.dir, "fixtures", "ledger-migrate-race-child.ts");
+	for (let round = 0; round < rounds; round++) {
+		const path = join(dir, `race-${kind}-${round}.db`);
+		unmigratedLedger(kind, path);
+		const spawn = () =>
+			Bun.spawn([process.execPath, child, kind, path], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+		const a = spawn();
+		const b = spawn();
+		for (const proc of [a, b]) {
+			const reader = proc.stdout.getReader();
+			const first = await reader.read();
+			reader.releaseLock();
+			expect(new TextDecoder().decode(first.value)).toContain("ready");
+		}
+		a.stdin?.end();
+		b.stdin?.end();
+		const [ca, cb] = await Promise.all([a.exited, b.exited]);
+		const [ea, eb] = await Promise.all([new Response(a.stderr).text(), new Response(b.stderr).text()]);
+		expect(ca, `round ${round} first migrator: ${ea.trim().slice(-500)}`).toBe(0);
+		expect(cb, `round ${round} second migrator: ${eb.trim().slice(-500)}`).toBe(0);
+	}
+}
+
+test("r27 F5: two processes migrating the same unmigrated task ledger at once both succeed", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "jabbu-xproc-migrate-task-"));
+	try {
+		await raceMigration(dir, "task", 8);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}, 60_000);
+
+test("r27 F5: two processes migrating the same unmigrated monitor ledger at once both succeed", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "jabbu-xproc-migrate-monitor-"));
+	try {
+		await raceMigration(dir, "monitor", 8);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}, 60_000);
+
+// r27 F4: `Store`, `openDeliveryLedger` and `openMonitorLedger` used to run `checkSchemaVersion` before
+// `busy_timeout`, so their first statement threw SQLITE_BUSY at once under another writer's lock — the exact
+// failure `openTaskLedger`'s ordering exists to prevent. Each opener below must wait the lock out instead.
+function stampedLedger(path: string): void {
+	const db = new Database(path, { create: true, strict: true });
+	db.run(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+	db.close();
+}
+
+test("r27 F4: a Store open waits for another process's write lock instead of failing with SQLITE_BUSY", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "jabbu-xproc-store-lock-"));
+	try {
+		const path = join(dir, "jabbu.db");
+		stampedLedger(path); // an older ledger still in rollback-journal mode: nothing has switched it to WAL yet
+		const finishHolder = await spawnLockHolder(path);
+		const store = openBotStore(path, { now: () => Date.now() }, "Asia/Seoul");
+		await finishHolder();
+		expect(store).toBeDefined();
+		store.close();
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}, 60_000);
+
+test("r27 F4: an openDeliveryLedger open waits for another process's write lock instead of failing with SQLITE_BUSY", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "jabbu-xproc-delivery-lock-"));
+	try {
+		const path = join(dir, "jabbu.db");
+		stampedLedger(path); // an older ledger still in rollback-journal mode: nothing has switched it to WAL yet
+		const finishHolder = await spawnLockHolder(path);
+		const ledger = openDeliveryLedger(path);
+		await finishHolder();
+		expect(ledger).toBeDefined();
+		ledger.close();
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}, 60_000);
+
+test("r27 F4: an openMonitorLedger open waits for another process's write lock instead of failing with SQLITE_BUSY", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "jabbu-xproc-monitor-lock-"));
+	try {
+		const path = join(dir, "jabbu.db");
+		stampedLedger(path); // an older ledger still in rollback-journal mode: nothing has switched it to WAL yet
+		const finishHolder = await spawnLockHolder(path);
+		const ledger = openMonitorLedger(path);
+		await finishHolder();
+		expect(ledger.listMonitors()).toEqual([]);
 		ledger.close();
 	} finally {
 		rmSync(dir, { recursive: true, force: true });

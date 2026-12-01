@@ -4,6 +4,7 @@
 import { join } from "node:path";
 import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import { parseChatOrigin, platformOfConversationId } from "../core/origin-key";
+import { STATUS_SIDE_SUFFIX } from "../core/types";
 import { isLaneOrigin } from "../lanes/status";
 import type { Logger } from "../log";
 import {
@@ -18,17 +19,18 @@ import { APPLY_LOCK_FILE, parseApplyLock } from "../ops/apply-lock";
 import { backupStamp } from "../ops/backup";
 import type { Runner } from "../ops/run-types";
 import { readRegularText } from "../ops/stamp";
+import { withNoUserSessionHint } from "../ops/user-session";
 
 /** Op ref prefix of an apply's `--report-plain` line (IPC `notify`): `notify:<stamp>`. */
 export const NOTIFY_OP_PREFIX = "notify:";
 
 /**
- * A `!restart` answer or a `notify` line: a side post in a thread whose turn may still run. Its delivery — live, or
- * resent from the outbox by the next process — keeps that thread's ⏳ status and 👀 going (`keepStatus`) and never
- * stamps a thread it did not open (`finishUntracked: false`).
+ * A `!restart` answer, a `notify` line or a `!status` answer beside a running turn: a side post in a thread whose
+ * turn may still run. Its delivery — live, or resent from the outbox by the next process — keeps that thread's ⏳
+ * status and 👀 going (`keepStatus`) and never stamps a thread it did not open (`finishUntracked: false`).
  */
 export const isSideOpRef = (opRef: string): boolean =>
-	opRef.startsWith("restart:") || opRef.startsWith(NOTIFY_OP_PREFIX);
+	opRef.startsWith("restart:") || opRef.startsWith(NOTIFY_OP_PREFIX) || opRef.endsWith(STATUS_SIDE_SUFFIX);
 
 /** Where an apply started by `!restart` reports: `--report-origin` and, unless the command came at top level, its root. */
 export interface ReportTarget {
@@ -137,8 +139,10 @@ export class RestartLauncher {
 			],
 			env,
 		);
-		if (units.code !== 0)
-			return { text: refused(`systemctl --user list-units rc=${units.code}: ${units.stderr.trim()}`) };
+		if (units.code !== 0) {
+			const why = refused(`systemctl --user list-units rc=${units.code}: ${units.stderr.trim()}`);
+			return { text: await withNoUserSessionHint(why, run, env, true) };
+		}
 		const active = units.stdout
 			.split("\n")
 			.map((line) => line.trim().split(/\s+/)[0] ?? "")
@@ -176,7 +180,8 @@ export class RestartLauncher {
 		const started = await run(argv, env);
 		if (started.code !== 0) {
 			const reason = started.stderr.trim().split("\n")[0] ?? "";
-			return { text: `⚠️ 재시작을 시작하지 못했습니다: systemd-run rc=${started.code} ${reason}`.trim() };
+			const why = `⚠️ 재시작을 시작하지 못했습니다: systemd-run rc=${started.code} ${reason}`.trim();
+			return { text: await withNoUserSessionHint(why, run, env, true) };
 		}
 		const turns = this.#deps.turnsRunning();
 		const text = [

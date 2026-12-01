@@ -5,6 +5,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
 	chmodSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	realpathSync,
@@ -13,6 +14,7 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { renderUnit, unitsCommand } from "../src/cli/units";
@@ -310,6 +312,26 @@ describe("tree-snapshot sees content, not timestamps", () => {
 		expect(after.get("current")?.mode).toBe(before.get("current")?.mode);
 		expect(after.get("current")?.sha256).not.toBe(before.get("current")?.sha256);
 	});
+
+	test("an empty directory, a FIFO and a socket show in the snapshot", async () => {
+		const dir = scratch();
+		const before = treeSnapshot(dir);
+		const empty = join(dir, "empty");
+		mkdirSync(empty);
+		expect(Bun.spawnSync(["mkfifo", join(dir, "pipe")]).exitCode).toBe(0);
+		const server = createServer();
+		try {
+			await new Promise<void>((resolve) => server.listen(join(dir, "sock"), resolve));
+			const after = treeSnapshot(dir);
+			expect([...after.keys()].sort()).toEqual([...before.keys(), "empty", "pipe", "sock"].sort());
+			// No content to hash: the entry records presence and mode, so the residue cannot hide.
+			expect(after.get("empty")).toEqual({ mode: lstatSync(empty).mode, sha256: "" });
+			expect(after.get("pipe")?.sha256).toBe("");
+			expect(after.get("sock")?.sha256).toBe("");
+		} finally {
+			server.close();
+		}
+	});
 });
 
 describe("the network guard separates this machine from the outside", () => {
@@ -408,8 +430,16 @@ describe("the network guard separates this machine from the outside", () => {
 	});
 
 	test("no test in this run has reached outside this machine", () => {
-		// The preload installs the guard in record mode for the whole worker, before any test file in it runs: an empty
-		// list is what lets `block` become the default.
+		// The preload installs the guard in block mode for every worker, before any test file in it runs: an
+		// external attempt throws in the test that makes it, so an empty list here (and a green suite) is what
+		// lets `block` stay the default. (Record mode still exists for debugging via JABBU_TEST_NET_GUARD=record.)
 		expect(networkAttempts).toEqual([]);
+	});
+
+	test("the preload's own guard blocks external fetches by default", async () => {
+		// The live guard on globalThis: in record mode this would run a real fetch, so the test only runs
+		// under the default.
+		if (process.env.JABBU_TEST_NET_GUARD === "record") return;
+		await expect(fetch("https://example.com/x")).rejects.toThrow(/test-net-guard/);
 	});
 });

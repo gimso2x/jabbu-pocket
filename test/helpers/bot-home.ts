@@ -130,6 +130,11 @@ export class WaitingDiscordTransport extends FakeDiscordTransport {
 		for (const waiter of [...this.#waiters]) waiter();
 	}
 
+	override async patchChannel(args: { channelId: string; name?: string; archived?: boolean }): Promise<void> {
+		await super.patchChannel(args);
+		for (const waiter of [...this.#waiters]) waiter();
+	}
+
 	/** Resolves with the first createMessage/editMessage call that satisfies `match` (bounded, no polling). */
 	waitForCall(match: (call: FakeDiscordCall) => boolean, timeoutMs = 10_000): Promise<FakeDiscordCall> {
 		const { promise, resolve, reject } = Promise.withResolvers<FakeDiscordCall>();

@@ -262,6 +262,8 @@ export interface OmpSessionDriver {
 	setTodos(phases: TodoPhase[]): Promise<void>;
 	/** Summarize older context while idle. */
 	compact(instructions?: string): Promise<OmpCompactResult>;
+	/** Pid of the omp child when the driver runs one (`RpcOmpDriver`/`AgyDriver`); absent otherwise (agy print). */
+	pid?: number;
 	state(): Promise<OmpState>;
 	/** Current cursor (`get_entries.leafId`); `null` for an empty session. */
 	leafId(): Promise<string | null>;
@@ -270,9 +272,4 @@ export interface OmpSessionDriver {
 	onEvent(listener: (event: OmpEvent) => void): () => void;
 	onExit(listener: (info: OmpExitInfo) => void): () => void;
 	stop(): Promise<void>;
-	/**
-	 * Ask a side question against the current conversation without touching the running turn or the session
-	 * history; resolves with the answer text. Absent on drivers that cannot (the mailbox then says so).
-	 */
-	btw?(question: string): Promise<string>;
 }

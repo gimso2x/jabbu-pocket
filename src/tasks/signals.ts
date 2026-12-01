@@ -13,6 +13,11 @@ import { CHECK_OPEN, closingBracket, skipString, trailingCheckOpen, unescapedQuo
 
 export const CHECK_TIMEOUT_MS = 900_000;
 
+/** One job's total budget (60 min): past it, unstarted signals are inconclusive and the job ends unsettled. */
+export const CHECK_JOB_TIMEOUT_MS = 3_600_000;
+/** A signal the job budget cut off before it started: not a violation, never reused. */
+export const JOB_TIMEOUT_DETAIL = `작업 제한 ${CHECK_JOB_TIMEOUT_MS / 1000}초 안에 끝나지 않았습니다(확인 불가)`;
+
 export type Signal =
 	| { kind: "command"; argv: string[]; stdout?: RegExp }
 	| { kind: "file"; path: string; sha256?: string; json?: { path: (string | number)[]; value: unknown } };
@@ -188,7 +193,7 @@ function parseCommand(s: string, at: number): Signal {
 		throw new SignalSyntaxError("command argv는 비어 있지 않은 문자열 배열이어야 합니다");
 	const stdout = readOptions(s, end, "command", (key) => key === "stdout")[0];
 	if (stdout === undefined) return { kind: "command", argv: value as string[] };
-	if (stdout.op !== "~" || typeof stdout.value !== "string")
+	if (stdout.op !== "~" || typeof stdout.value !== "string" || stdout.value === "")
 		throw new SignalSyntaxError('stdout은 ~"정규식"을 받습니다');
 	try {
 		return { kind: "command", argv: value as string[], stdout: new RegExp(stdout.value) };
@@ -215,7 +220,7 @@ function parseFile(s: string, at: number): Signal {
 			signal.sha256 = option.text.toLowerCase();
 			continue;
 		}
-		if (option.op !== "=") throw new SignalSyntaxError("json:<경로>는 =<json 값>을 받습니다");
+		if (option.op !== "=" || option.text === "") throw new SignalSyntaxError("json:<경로>는 =<json 값>을 받습니다");
 		if (signal.json !== undefined) throw new SignalSyntaxError("file에는 json: 옵션을 하나만 쓸 수 있습니다");
 		const fields = option.key
 			.slice("json:".length)

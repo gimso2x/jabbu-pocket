@@ -26,6 +26,7 @@ export interface PeerInboundMessage {
 	peer: { userId: string; name: string };
 }
 
+type InboundResult = { duplicate?: boolean } | undefined;
 /** The adapter's whole view of the core. Owner input arrives through `onInbound`, peer bot input through `onPeerInbound`. */
 export interface CoreSink {
 	/**
@@ -40,9 +41,7 @@ export interface CoreSink {
 	 */
 	onPeerSeen?(seen: { threadRef: string; peerUserId: string; at: number }): void;
 	/** `duplicate: true` (redelivery of a message already recorded) suppresses the 👀 and the status message. */
-	onInbound(
-		message: InboundMessage,
-	): Promise<{ duplicate?: boolean } | undefined> | { duplicate?: boolean } | undefined;
+	onInbound(message: InboundMessage): Promise<InboundResult> | InboundResult;
 	/** Ephemeral reply text; `undefined` sends an empty ack because the answer is posted as its own message. */
 	onCommand(command: {
 		command: CommandKind;
@@ -136,13 +135,14 @@ export interface DeliverySource {
 		sentParts: number,
 		replyTs?: string,
 	): Promise<boolean | undefined> | boolean | undefined;
-	/**
-	 * This platform's rows the ledger expired since the last call (past the freshness window while pending), each handed
-	 * over once. Absent: expiry finishes nothing.
-	 */
+	/** This platform's rows the ledger expired since the last call (past the window while pending), handed over once.
+	 * Absent: expiry finishes nothing. */
 	takeExpired?(): Promise<DeliveryItem[]> | DeliveryItem[];
-	/** Rate limited (429 or still blocked): nothing more was posted; retry at `retry.at` without counting a failure. */
-	defer(deliveryId: number, error: string, retry: DeliveryRetry): Promise<void> | void;
+	hasHeld?(threadRef: string, beforeDeliveryId: number): boolean | Promise<boolean>;
+	repostIsIdempotent?: boolean; // a recovered repost cannot duplicate here (web keys its messages), so no hold is needed
+	/** Rate limited (429 or still blocked): nothing more was posted; retry at `retry.at` without counting a failure.
+	 * True when the defer expired the row past the freshness window: the answer will not be sent. */
+	defer(deliveryId: number, error: string, retry: DeliveryRetry): Promise<boolean | undefined> | boolean | undefined;
 }
 
 export interface AdapterClock {

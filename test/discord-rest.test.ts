@@ -107,14 +107,86 @@ describe("DiscordRest", () => {
 	});
 
 	test("a fetch failure keeps the method, route family and cause", async () => {
-		const fetchImpl = (() =>
-			Promise.reject(new DOMException("The operation timed out", "TimeoutError"))) as unknown as typeof fetch;
+		const failure = new DOMException("The operation timed out", "TimeoutError");
+		const fetchImpl = (() => Promise.reject(failure)) as unknown as typeof fetch;
 		const client = new DiscordRest({ token: TOKEN, baseUrl: "http://discord.invalid", fetchImpl, now: () => 1_000 });
 		const error = await caught(client.createMessage({ channelId: CHANNEL, content: "hi" }));
 		expect(error).toBeInstanceOf(DiscordCallError);
 		expect((error as DiscordCallError).message).toBe(
 			"discord request failed: POST /channels: TimeoutError: The operation timed out",
 		);
+		expect((error as DiscordCallError).cause).toBe(failure);
+	});
+
+	test("a body that fails to read is an ambiguous error, never an empty body", async () => {
+		const failing = () =>
+			new Response(
+				new ReadableStream({
+					start(controller) {
+						controller.error(new Error("connection reset"));
+					},
+				}),
+				{ status: 200, headers: { "content-type": "application/json" } },
+			);
+		const fetchImpl = (async () => failing()) as unknown as typeof fetch;
+		const client = new DiscordRest({ token: TOKEN, baseUrl: "http://discord.invalid", fetchImpl, now: () => 1_000 });
+		const created = await caught(client.createMessage({ channelId: CHANNEL, content: "hi" }));
+		expect(created).toBeInstanceOf(DiscordCallError);
+		expect((created as DiscordCallError).kind).toBe("ambiguous");
+		expect((created as DiscordCallError).message).toContain("body unreadable");
+		expect((created as DiscordCallError).cause).toBeInstanceOf(Error);
+		// A void call must not report success when its response was never read.
+		const edited = await caught(client.editMessage({ channelId: CHANNEL, messageId: "2", content: "x" }));
+		expect(edited).toBeInstanceOf(DiscordCallError);
+		expect((edited as DiscordCallError).message).toContain("body unreadable");
+	});
+
+	test("a body over the cap is rejected instead of buffered", async () => {
+		const oversized = "x".repeat(2 * 1024 * 1024 + 1);
+		const byLength = (async () => new Response(oversized, { status: 200 })) as unknown as typeof fetch;
+		const client = new DiscordRest({
+			token: TOKEN,
+			baseUrl: "http://discord.invalid",
+			fetchImpl: byLength,
+			now: () => 1_000,
+		});
+		const declared = await caught(client.createMessage({ channelId: CHANNEL, content: "hi" }));
+		expect(declared).toBeInstanceOf(DiscordCallError);
+		expect((declared as DiscordCallError).message).toContain("over 2097152 bytes");
+		// A declared Content-Length past the cap is refused before any byte is read.
+		const lying = (async () =>
+			new Response("small", { status: 200, headers: { "content-length": "99999999" } })) as unknown as typeof fetch;
+		const liar = new DiscordRest({
+			token: TOKEN,
+			baseUrl: "http://discord.invalid",
+			fetchImpl: lying,
+			now: () => 1_000,
+		});
+		const refused = await caught(liar.createMessage({ channelId: CHANNEL, content: "hi" }));
+		expect(refused).toBeInstanceOf(DiscordCallError);
+		expect((refused as DiscordCallError).message).toContain("too large");
+		// And without a Content-Length the streaming read still stops at the cap.
+		const streamed = (async () =>
+			new Response(
+				new ReadableStream({
+					start(controller) {
+						controller.enqueue(new TextEncoder().encode("y".repeat(1024 * 1024)));
+						controller.enqueue(new TextEncoder().encode("y".repeat(1024 * 1024)));
+						controller.enqueue(new TextEncoder().encode("y"));
+						controller.close();
+					},
+				}),
+				{ status: 200 },
+			)) as unknown as typeof fetch;
+		const streaming = new DiscordRest({
+			token: TOKEN,
+			baseUrl: "http://discord.invalid",
+			fetchImpl: streamed,
+			now: () => 1_000,
+		});
+		const undeclared = await caught(streaming.createMessage({ channelId: CHANNEL, content: "hi" }));
+		expect(undeclared).toBeInstanceOf(DiscordCallError);
+		expect((undeclared as DiscordCallError).message).toContain("over 2097152 bytes");
 	});
 
 	test("patchCurrentUser PATCHes the global display name onto /users/@me", async () => {
@@ -162,6 +234,88 @@ describe("DiscordRest", () => {
 		]);
 		expect(JSON.parse(server.seen[2]?.body ?? "")).toEqual({ content: "x", components: [] });
 		expect(JSON.parse(server.seen[4]?.body ?? "")).toEqual({ name: "질문", auto_archive_duration: 1440 });
+	});
+
+	test("a later 429 on the same route does not shorten the block a longer one already set", async () => {
+		const waits: Array<(res: Response) => void> = [];
+		let wire = 0;
+		const fetchImpl = (() => {
+			wire++;
+			return new Promise<Response>((resolve) => waits.push(resolve));
+		}) as unknown as typeof fetch;
+		let now = 1_000;
+		const client = new DiscordRest({ token: TOKEN, baseUrl: "http://discord.invalid", fetchImpl, now: () => now });
+		const first = caught(client.createMessage({ channelId: CHANNEL, content: "a" }));
+		const second = caught(client.createMessage({ channelId: CHANNEL, content: "b" }));
+		await Promise.resolve();
+		expect(wire).toBe(2);
+		waits[0]?.(Response.json({ retry_after: 60 }, { status: 429 }));
+		await first;
+		waits[1]?.(Response.json({ retry_after: 1 }, { status: 429 }));
+		await second;
+		expect(client.blockedUntil()).toBe(61_000);
+		now = 31_000;
+		const third = await caught(client.createMessage({ channelId: CHANNEL, content: "c" }));
+		expect(third).toBeInstanceOf(DiscordRateLimitedError);
+		expect((third as DiscordRateLimitedError).retryAfterMs).toBe(30_000);
+		expect(wire).toBe(2);
+	});
+
+	test("a remaining=0 success that arrives after a longer 429 does not shorten the block, in either order", async () => {
+		const spent = () =>
+			Response.json({ id: "9" }, { headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset-after": "1" } });
+		for (const successFirst of [false, true]) {
+			const waits: Array<(res: Response) => void> = [];
+			const fetchImpl = (() => new Promise<Response>((resolve) => waits.push(resolve))) as unknown as typeof fetch;
+			const client = new DiscordRest({ token: TOKEN, baseUrl: "http://discord.invalid", fetchImpl, now: () => 1_000 });
+			const limited = caught(client.createMessage({ channelId: CHANNEL, content: "a" }));
+			const ok = client.createMessage({ channelId: CHANNEL, content: "b" });
+			await Promise.resolve();
+			const answers = [
+				() => waits[0]?.(Response.json({ retry_after: 30 }, { status: 429 })),
+				() => waits[1]?.(spent()),
+			];
+			for (const answer of successFirst ? answers.reverse() : answers) {
+				answer();
+				await Promise.resolve();
+			}
+			await Promise.all([limited, ok]);
+			expect(client.blockedUntil()).toBe(31_000);
+		}
+	});
+
+	test("keeping a longer block leaves other route keys, and a 429 on another route, on their own deadlines", async () => {
+		const waits: Array<(res: Response) => void> = [];
+		const fetchImpl = (() => new Promise<Response>((resolve) => waits.push(resolve))) as unknown as typeof fetch;
+		const client = new DiscordRest({ token: TOKEN, baseUrl: "http://discord.invalid", fetchImpl, now: () => 1_000 });
+		const calls = [
+			caught(client.createMessage({ channelId: CHANNEL, content: "a" })),
+			caught(client.createMessage({ channelId: CHANNEL, content: "b" })),
+			caught(client.editMessage({ channelId: CHANNEL, messageId: "5", content: "c" })),
+		];
+		await Promise.resolve();
+		waits[0]?.(Response.json({ retry_after: 60 }, { status: 429 }));
+		waits[1]?.(Response.json({ retry_after: 1 }, { status: 429 }));
+		waits[2]?.(Response.json({ retry_after: 2 }, { status: 429 }));
+		await Promise.all(calls);
+		const post = await caught(client.createMessage({ channelId: CHANNEL, content: "d" }));
+		const edit = await caught(client.editMessage({ channelId: CHANNEL, messageId: "5", content: "e" }));
+		expect((post as DiscordRateLimitedError).retryAfterMs).toBe(60_000);
+		expect((edit as DiscordRateLimitedError).retryAfterMs).toBe(2_000);
+	});
+
+	test("a later global 429 does not shorten a longer global block", async () => {
+		const waits: Array<(res: Response) => void> = [];
+		const fetchImpl = (() => new Promise<Response>((resolve) => waits.push(resolve))) as unknown as typeof fetch;
+		const client = new DiscordRest({ token: TOKEN, baseUrl: "http://discord.invalid", fetchImpl, now: () => 1_000 });
+		const first = caught(client.createMessage({ channelId: CHANNEL, content: "a" }));
+		const second = caught(client.createMessage({ channelId: "222222222222222222", content: "b" }));
+		await Promise.resolve();
+		waits[0]?.(Response.json({ retry_after: 30, global: true }, { status: 429 }));
+		await first;
+		waits[1]?.(Response.json({ retry_after: 2, global: true }, { status: 429 }));
+		await second;
+		expect(client.blockedUntil()).toBe(31_000);
 	});
 
 	test("a success response that arrives after a 429 does not lift the block", async () => {
@@ -236,6 +390,43 @@ describe("DiscordRest", () => {
 		expect(server.seen).toHaveLength(2);
 	});
 
+	test("expired route blocks are pruned on the next request instead of piling up", async () => {
+		let clock = 1_000;
+		let calls = 0;
+		const fetchImpl = (async () => {
+			calls += 1;
+			return calls === 1
+				? Response.json({ message: "You are being rate limited.", retry_after: 10, global: false }, { status: 429 })
+				: Response.json({ id: "900" });
+		}) as unknown as typeof fetch;
+		const client = new DiscordRest({ token: TOKEN, baseUrl: "http://discord.invalid", fetchImpl, now: () => clock });
+		// An interaction ACK has a unique route key (id + token stay whole), so its block is the pile-up case.
+		const limited = await caught(
+			client.respondInteraction({ interactionId: "77", token: "itok", response: { type: 6 } }),
+		);
+		expect(limited).toBeInstanceOf(DiscordRateLimitedError);
+		expect(client.blockedCount()).toBe(1);
+		clock = 11_000;
+		await client.createMessage({ channelId: "222222222222222222", content: "other" });
+		expect(calls).toBe(2);
+		expect(client.blockedCount()).toBe(0);
+	});
+
+	test("a 429 with no retry_after anywhere doubles the route's last wait, capped at 60 s", async () => {
+		let clock = 0;
+		const fetchImpl = (async () => new Response("slow down", { status: 429 })) as unknown as typeof fetch;
+		const client = new DiscordRest({ token: TOKEN, baseUrl: "http://discord.invalid", fetchImpl, now: () => clock });
+		const waits: number[] = [];
+		for (let i = 0; i < 8; i++) {
+			const error = await caught(client.createMessage({ channelId: CHANNEL, content: "x" }));
+			expect(error).toBeInstanceOf(DiscordRateLimitedError);
+			const wait = (error as DiscordRateLimitedError).retryAfterMs;
+			waits.push(wait);
+			clock += wait;
+		}
+		expect(waits).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000]);
+	});
+
 	test("400/401/403/404 are definitive and never retried; 500 is ambiguous", async () => {
 		let status = 400;
 		server = startServer(() => Response.json({ message: "nope", code: 50001 }, { status }));
@@ -305,6 +496,32 @@ describe("DiscordRest", () => {
 			message_reference: { message_id: "222222222222222222", fail_if_not_exists: false },
 			allowed_mentions: { parse: [] },
 		});
+	});
+
+	test("a large upload outlives the default timeout while bytes are flowing", async () => {
+		tmp = mkdtempSync(join(tmpdir(), "discord-rest-"));
+		const filePath = join(tmp, "slow.bin");
+		writeFileSync(filePath, Buffer.alloc(128 * 1024, 1));
+		let seenSignal: AbortSignal | undefined;
+		const fetchImpl = ((_url: string, init: { signal: AbortSignal }) => {
+			seenSignal = init.signal;
+			return new Promise((_resolve, reject) => {
+				init.signal.addEventListener(
+					"abort",
+					() => reject(new DOMException("The operation timed out", "TimeoutError")),
+					{ once: true },
+				);
+			});
+		}) as unknown as typeof fetch;
+		// A 50 ms base deadline with a 128 KiB file: the size-proportional deadline is 500 ms.
+		const client = new DiscordRest({ token: TOKEN, baseUrl: "http://discord.invalid", fetchImpl, timeoutMs: 50 });
+		const uploading = client.uploadFile({ channelId: CHANNEL, filePath });
+		// sleep-ok: the wait proves the 50 ms base deadline did not fire for this upload.
+		await Bun.sleep(120);
+		expect(seenSignal?.aborted).toBe(false);
+		const error = await caught(uploading);
+		expect(error).toBeInstanceOf(DiscordCallError);
+		expect((error as DiscordCallError).kind).toBe("ambiguous");
 	});
 
 	test("a file over 25 MiB fails before any request", async () => {

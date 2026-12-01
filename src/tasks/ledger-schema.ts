@@ -80,20 +80,29 @@ const LATER_TASK_COLUMNS = [
  */
 export function migrateTaskSchema(db: Database): void {
 	db.run(TASK_SCHEMA);
-	const columns = db.query("PRAGMA table_info(tasks)").all() as Array<{ name: string }>;
-	for (const column of LATER_TASK_COLUMNS) {
-		if (!columns.some((existing) => existing.name === column)) db.run(`ALTER TABLE tasks ADD COLUMN ${column} TEXT`);
-	}
-	// Every task from before `runtime` ran on herdr and keeps doing so to its end (`src/tasks/runtime.ts`).
-	if (!columns.some((existing) => existing.name === "runtime"))
-		db.run("ALTER TABLE tasks ADD COLUMN runtime TEXT NOT NULL DEFAULT 'herdr'");
+	// BEGIN IMMEDIATE, then re-read the columns inside it: two openers on an unmigrated ledger used to read the
+	// columns and then race their ADD COLUMNs, and the loser threw `duplicate column name`. The second opener now
+	// waits on the write lock (busy_timeout is set first by `openTaskLedger` / `Store`) and re-reads, so the adds
+	// are its no-op; the CREATE TABLEs above are already race-safe (`IF NOT EXISTS`).
+	writeTx(db, () => {
+		const columns = db.query("PRAGMA table_info(tasks)").all() as Array<{ name: string }>;
+		for (const column of LATER_TASK_COLUMNS) {
+			if (!columns.some((existing) => existing.name === column)) db.run(`ALTER TABLE tasks ADD COLUMN ${column} TEXT`);
+		}
+		// Every task from before `runtime` ran on herdr and keeps doing so to its end (`src/tasks/runtime.ts`).
+		if (!columns.some((existing) => existing.name === "runtime"))
+			db.run("ALTER TABLE tasks ADD COLUMN runtime TEXT NOT NULL DEFAULT 'herdr'");
+	});
 	db.run("UPDATE tasks SET docs_dir = worktree || '/docs/tasks/' || task_id WHERE docs_dir IS NULL");
 	migrateTransitionActors(db);
 }
 
 /**
  * The `core-land` actor widens a CHECK constraint, which SQLite cannot ALTER: a task_transitions table without it is
- * rebuilt (rename, create, copy, drop) in one transaction. Existing rows keep their ids and data.
+ * rebuilt (rename, create, copy, drop) in one transaction. Existing rows keep their ids and data. The copy runs with
+ * `foreign_keys` off, like `migrateInbound`: a long-lived ledger can hold a transition whose task is gone (manual SQL
+ * repair, a pre-FK backup, a deleter that forgot the history lines), and with FK on the copy would fail and the daemon
+ * could not start at all. The pragma is a no-op inside a transaction, so it is switched around it.
  */
 function migrateTransitionActors(db: Database): void {
 	const current = db
@@ -103,15 +112,20 @@ function migrateTransitionActors(db: Database): void {
 	} | null;
 	if (current === null || current.sql.includes("'core-land'")) return;
 	const ddl = TASK_SCHEMA.slice(TASK_SCHEMA.indexOf("CREATE TABLE IF NOT EXISTS task_transitions"));
-	db.transaction(() => {
-		db.run("DROP INDEX IF EXISTS task_transitions_task");
-		db.run("ALTER TABLE task_transitions RENAME TO task_transitions_old");
-		db.run(ddl);
-		db.run(
-			"INSERT INTO task_transitions (transition_id, task_id, from_status, to_status, actor, reason, at) SELECT transition_id, task_id, from_status, to_status, actor, reason, at FROM task_transitions_old",
-		);
-		db.run("DROP TABLE task_transitions_old");
-	})();
+	db.run("PRAGMA foreign_keys = OFF");
+	try {
+		db.transaction(() => {
+			db.run("DROP INDEX IF EXISTS task_transitions_task");
+			db.run("ALTER TABLE task_transitions RENAME TO task_transitions_old");
+			db.run(ddl);
+			db.run(
+				"INSERT INTO task_transitions (transition_id, task_id, from_status, to_status, actor, reason, at) SELECT transition_id, task_id, from_status, to_status, actor, reason, at FROM task_transitions_old",
+			);
+			db.run("DROP TABLE task_transitions_old");
+		})();
+	} finally {
+		db.run("PRAGMA foreign_keys = ON");
+	}
 }
 
 /**

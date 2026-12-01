@@ -1,13 +1,13 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { TurnFailureEscalation } from "../src/core/mailbox";
 import { OriginRouter } from "../src/core/origin";
 import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
-import type { OmpEvent, OmpTurnUsage } from "../src/omp/driver";
+import { OmpDriverError, type OmpEvent, type OmpTurnUsage } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { EntryNotFoundError, sessionWindowCost } from "../src/ops/cost-cap";
 import { redact } from "../src/redact";
@@ -166,6 +166,24 @@ describe("AC-1: per-turn cost cap", () => {
 		expect(logLines.some((line) => line.includes("event=turn_failures_escalated"))).toBe(false);
 	});
 
+	test("a 3x abort whose abort throws still settles as cost_cap and stops the child", async () => {
+		costCap = { turnUsd: 1 };
+		const driver = await startTurn("폭주하는 작업");
+		driver.abort = async () => {
+			driver.calls.push("abort-rejected");
+			throw new OmpDriverError("rpc_error", "abort timed out");
+		};
+		driver.emitTestEvent(usageEvent(3.2));
+		await router.mailbox(ORIGIN).sweepIdle();
+		expect(driver.calls).toContain("abort-rejected");
+		expect(router.mailbox(ORIGIN).state.driverRunning).toBe(false);
+		expect(bodies()).toHaveLength(1);
+		expect(bodies()[0]).toContain("비용 상한 $1.00의 3배를 넘어 턴을 멈췄습니다");
+		// The next message opens a fresh driver instead of prompting the wedged one.
+		await router.route(msg("다음 작업"));
+		expect(drivers).toHaveLength(2);
+	});
+
 	test("without `costCap` a turn never warns nor aborts", async () => {
 		const driver = await startTurn("평범한 작업");
 		driver.emitTestEvent(usageEvent(9.9));
@@ -309,6 +327,94 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 
 		const day = localDay(clock.now(), "Asia/Seoul");
 		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(3, 6);
+	});
+
+	test("a 3x crossing found after the final was queued still settles as cost_cap", async () => {
+		costCap = { turnUsd: 1 };
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const turnStart = clock.now();
+		router = buildRouter({ sessionFile: sessionWithSubAgent("sub-race", [usageLine(turnStart + 2_000, 3)]) });
+		const driver = await startTurn("마지막에 끝나는 하위 턴");
+		const settled = Promise.withResolvers<void>();
+		const off = driver.onFinal(() => {
+			off();
+			settled.resolve();
+		});
+		clock.advance(5_000);
+		driver.emitTestEvent(usageEvent(0.2));
+		// The child finishes while the sub-agent re-read is still in flight: the final queues behind the refresh.
+		driver.release();
+		await settled.promise;
+		await router.mailbox(ORIGIN).sweepIdle();
+		// The abort lost the race (the settlement already happened) — but the settlement carries the reason.
+		expect(driver.calls).not.toContain("abort");
+		expect(bodies()).toHaveLength(1);
+		expect(bodies()[0]).toContain("비용 상한 $1.00의 3배를 넘어 턴을 멈췄습니다");
+		expect(bodies()[0]).toContain("이번 턴 $3.20");
+	});
+
+	test("a turn whose sub-agent spends while the child is quiet is stopped by the sweep", async () => {
+		costCap = { turnUsd: 1 };
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const turnStart = clock.now();
+		router = buildRouter({ sessionFile: sessionWithSubAgent("sub-quiet", [usageLine(turnStart + 2_000, 3)]) });
+		const driver = await startTurn("조용히 하위를 돌리는 턴");
+		const settled = Promise.withResolvers<void>();
+		const off = driver.onFinal(() => {
+			off();
+			settled.resolve();
+		});
+		clock.advance(5_000);
+		// No omp event at all: the sub-agent works while the child is silent, so only the sweep can judge.
+		expect(router.sweepStalls()).toBe(0);
+		await settled.promise;
+		await router.mailbox(ORIGIN).sweepIdle();
+		expect(driver.calls).toContain("abort");
+		expect(bodies()).toHaveLength(1);
+		expect(bodies()[0]).toContain("비용 상한 $1.00의 3배를 넘어 턴을 멈췄습니다");
+		expect(bodies()[0]).toContain("이번 턴 $3.00");
+	});
+
+	test("a wedged turn still charges in-window sub-agent spend from the cached session file", async () => {
+		costCap = { turnUsd: 10 };
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const turnStart = clock.now();
+		const sessionFile = sessionWithSubAgent("sub-wedged", [usageLine(turnStart + 2_000, 2)]);
+		router = buildRouter({ sessionFile });
+		const driver = await startTurn("하위 지출이 있는 멈춘 턴");
+		clock.advance(5_000);
+		driver.emitTestEvent(usageEvent(0.5));
+		await router.mailbox(ORIGIN).sweepIdle(); // the refresh caches the session file and reads sub-agent $2
+		// The owner's !stop aborts, and the abort throws: the turn settles wedged.
+		driver.abort = async () => {
+			driver.calls.push("abort-rejected");
+			throw new OmpDriverError("rpc_error", "abort timed out");
+		};
+		await router.route(msg("!stop"));
+		await router.mailbox(ORIGIN).sweepIdle();
+		const day = localDay(clock.now(), "Asia/Seoul");
+		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(2.5, 6); // live $0.5 + sub-agent $2
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
+	});
+
+	test("a state-read failure still charges in-window sub-agent spend from the cached session file", async () => {
+		costCap = { turnUsd: 10 };
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const turnStart = clock.now();
+		const sessionFile = sessionWithSubAgent("sub-state-failed", [usageLine(turnStart + 2_000, 2)]);
+		router = buildRouter({ sessionFile });
+		const driver = await startTurn("상태 조회가 실패하는 턴");
+		clock.advance(5_000);
+		driver.emitTestEvent(usageEvent(0.5));
+		await router.mailbox(ORIGIN).sweepIdle(); // the refresh caches the session file and reads sub-agent $2
+		// The settlement's state() read now fails: the fallback charges the live total plus the sub-agent files.
+		driver.state = async () => {
+			throw new OmpDriverError("rpc_error", "state failed");
+		};
+		await finishTurn(driver);
+		const day = localDay(clock.now(), "Asia/Seoul");
+		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(2.5, 6); // live $0.5 + sub-agent $2
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
 	});
 });
 
@@ -468,6 +574,47 @@ describe("AC-2: daily ledger", () => {
 		);
 	});
 
+	test("sessionWindowCost defers usage past the last id-bearing record and charges it once on the next call", async () => {
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		const at = (ms: number): string => new Date(t0 + ms).toISOString();
+		const sessionFile = join(dir, "sessions", "trailing-usage.jsonl");
+		mkdirSync(dirname(sessionFile), { recursive: true });
+		writeFileSync(
+			sessionFile,
+			`${[
+				{ id: "u0", type: "message", timestamp: at(0), message: { role: "user" } },
+				{
+					id: "a1",
+					type: "message",
+					timestamp: at(1000),
+					message: { role: "assistant", usage: { cost: { total: 1 } } },
+				},
+				{ type: "model_usage", timestamp: at(2000), usage: { cost: { total: 0.5 } } },
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		expect(await sessionWindowCost({ sessionFile, afterEntryId: "u0", from: t0, to: t0 + 10_000 })).toEqual({
+			cost: 1,
+			calls: 1,
+			lastEntryId: "a1",
+		});
+		appendFileSync(
+			sessionFile,
+			`${JSON.stringify({
+				id: "a2",
+				type: "message",
+				timestamp: at(3000),
+				message: { role: "assistant", usage: { cost: { total: 0.25 } } },
+			})}\n`,
+		);
+		expect(await sessionWindowCost({ sessionFile, afterEntryId: "a1", from: t0, to: t0 + 10_000 })).toEqual({
+			cost: 0.75,
+			calls: 2,
+			lastEntryId: "a2",
+		});
+	});
+
 	test("a child dying mid-turn still adds the turn's live total to the day, once (#49)", async () => {
 		clock.t = Date.parse("2026-11-10T12:00:00Z");
 		const driver = await startTurn("도중에 죽는 턴");
@@ -506,6 +653,116 @@ describe("AC-2: daily ledger", () => {
 		const day = localDay(clock.now(), "Asia/Seoul");
 		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1.25, 6);
 		expect(logLines.some((line) => line.includes("event=usage_daily_failed"))).toBe(true);
+	});
+
+	test("a failing charge transaction drops the charge, still settles the turn, and the next turn charges the window once", async () => {
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const sessionFile = join(dir, "sessions", "session.jsonl");
+		mkdirSync(dirname(sessionFile), { recursive: true });
+		const seed = (records: readonly Record<string, unknown>[]): void => {
+			appendFileSync(sessionFile, `${records.map((record) => JSON.stringify(record)).join("\n")}\n`);
+		};
+		const at = (ms: number): string => new Date(clock.now() + ms).toISOString();
+		writeFileSync(
+			sessionFile,
+			`${[
+				{ id: "e1", type: "model_change", timestamp: at(0) },
+				{ id: "e2", type: "thinking_level_change", timestamp: at(0) },
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		router = buildRouter({ sessionFile });
+		const day = localDay(clock.now(), "Asia/Seoul");
+		// A cursor from an earlier turn: the failed charge must not advance it, so the next turn re-reads the window.
+		store.setCursor(`charged:${ORIGIN}`, `${sessionFile}\te2`);
+		const origCharge = store.chargeDailyUsage.bind(store);
+		store.chargeDailyUsage = () => {
+			throw new Error("SQLITE_BUSY: database is locked");
+		};
+		const driver1 = await startTurn("첫 턴");
+		seed([
+			{ id: "e3", type: "message", timestamp: at(1000), message: { role: "user" } },
+			{
+				id: "e4",
+				type: "message",
+				timestamp: at(2000),
+				message: { role: "assistant", usage: { cost: { total: 1 } } },
+			},
+		]);
+		driver1.emitTestEvent(usageEvent(1));
+		await finishTurn(driver1);
+		expect(logLines.some((line) => line.includes("event=usage_daily_failed"))).toBe(true);
+		expect(store.dailyCost(day, ORIGIN)).toBe(0);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${sessionFile}\te2`);
+		expect(bodies()).toHaveLength(1);
+		store.chargeDailyUsage = origCharge;
+		const driver2 = await startTurn("둘째 턴");
+		seed([
+			{ id: "e5", type: "message", timestamp: at(3000), message: { role: "user" } },
+			{
+				id: "e6",
+				type: "message",
+				timestamp: at(4000),
+				message: { role: "assistant", usage: { cost: { total: 0.5 } } },
+			},
+		]);
+		driver2.emitTestEvent(usageEvent(0.5));
+		await finishTurn(driver2);
+		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1.5, 6);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${sessionFile}\te6`);
+		expect(bodies()).toHaveLength(2);
+	});
+
+	test("a trailing id-less model_usage is charged once across two turns, not twice", async () => {
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const sessionFile = join(dir, "sessions", "session.jsonl");
+		mkdirSync(dirname(sessionFile), { recursive: true });
+		const seed = (records: readonly Record<string, unknown>[]): void => {
+			appendFileSync(sessionFile, `${records.map((record) => JSON.stringify(record)).join("\n")}\n`);
+		};
+		const at = (ms: number): string => new Date(clock.now() + ms).toISOString();
+		writeFileSync(
+			sessionFile,
+			`${[
+				{ id: "e1", type: "model_change", timestamp: at(0) },
+				{ id: "e2", type: "thinking_level_change", timestamp: at(0) },
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		router = buildRouter({ sessionFile });
+		const day = localDay(clock.now(), "Asia/Seoul");
+		store.setCursor(`charged:${ORIGIN}`, `${sessionFile}\te2`);
+		const driver1 = await startTurn("첫 턴");
+		seed([
+			{ id: "e3", type: "message", timestamp: at(1000), message: { role: "user" } },
+			{
+				id: "e4",
+				type: "message",
+				timestamp: at(2000),
+				message: { role: "assistant", usage: { cost: { total: 1 } } },
+			},
+			{ type: "model_usage", timestamp: at(2500), usage: { cost: { total: 0.5 } } },
+		]);
+		driver1.emitTestEvent(usageEvent(1));
+		await finishTurn(driver1);
+		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1, 6);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${sessionFile}\te4`);
+		const driver2 = await startTurn("둘째 턴");
+		seed([
+			{ id: "e5", type: "message", timestamp: at(3000), message: { role: "user" } },
+			{
+				id: "e6",
+				type: "message",
+				timestamp: at(4000),
+				message: { role: "assistant", usage: { cost: { total: 0.25 } } },
+			},
+		]);
+		driver2.emitTestEvent(usageEvent(0.25));
+		await finishTurn(driver2);
+		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1.75, 6);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${sessionFile}\te6`);
 	});
 });
 

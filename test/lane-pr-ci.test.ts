@@ -72,6 +72,39 @@ describe("readCi verdicts", () => {
 		expect((await readCi(api, REPO, SHA, { required: ["test"] })).verdict).toBe("success");
 	});
 
+	test("r31 F1: a required matrix job is met by its legs", async () => {
+		const legs = apiOf([
+			run(1, "test (ubuntu-latest)", "success"),
+			run(2, "test (windows-latest)", "success"),
+			run(3, "lint", "success"),
+		]);
+		expect((await readCi(legs, REPO, SHA, { required: ["test", "lint"] })).verdict).toBe("success");
+	});
+
+	test("r31 F1: one failing matrix leg fails the verdict and names the leg", async () => {
+		const legs = apiOf([run(1, "test (ubuntu-latest)", "success"), run(2, "test (windows-latest)", "failure")]);
+		const read = await readCi(legs, REPO, SHA, { required: ["test"] });
+		expect(read.verdict).toBe("failure");
+		expect(read.failed).toEqual([
+			{ name: "test (windows-latest)", conclusion: "failure", url: `https://github.com/${REPO}/actions/runs/2` },
+		]);
+	});
+
+	test("r31 F1: one pending matrix leg keeps the verdict pending", async () => {
+		const legs = apiOf([run(1, "test (ubuntu-latest)", "success"), run(2, "test (windows-latest)", null)]);
+		expect((await readCi(legs, REPO, SHA, { required: ["test"] })).verdict).toBe("pending");
+	});
+
+	test("r31 F1: a name that merely starts with the required name does not count", async () => {
+		const api = apiOf([run(1, "test-unit", "success")]);
+		expect((await readCi(api, REPO, SHA, { required: ["test"] })).verdict).toBe("pending");
+	});
+
+	test("r31 F1: a run literally named `test (unit)` also satisfies `test` (fail-closed edge: it must pass too)", async () => {
+		const api = apiOf([run(1, "test (unit)", "success")]);
+		expect((await readCi(api, REPO, SHA, { required: ["test"] })).verdict).toBe("success");
+	});
+
 	test("runs of another head_sha are strangers and do not count", async () => {
 		const api = apiOf([run(1, "test", "success", { head_sha: OTHER }), run(2, "test", "failure", { head_sha: OTHER })]);
 		expect((await readCi(api, REPO, SHA)).verdict).toBe("none");
@@ -97,12 +130,33 @@ describe("readCi verdicts", () => {
 		expect(api.calls[0]).toContain(`repos/${REPO}/commits/${SHA}/check-runs?filter=latest`);
 	});
 
+	test("r25 F2: more than 500 latest check runs still read (6 pages of 100, total 550)", async () => {
+		const runs = Array.from({ length: 550 }, (_, i) => run(i + 1, `job-${i + 1}`, "success"));
+		const api = apiOf(runs, { perPage: 100 });
+		const read = await readCi(api, REPO, SHA);
+		expect(read.verdict).toBe("success");
+		expect(read.jobs).toHaveLength(550);
+		expect(api.calls).toHaveLength(6);
+	});
+
 	test("AC-19: a success from another app (not GitHub Actions) never makes it green", async () => {
 		expect((await readCi(apiOf([run(1, "test", "success", { app: 99 })]), REPO, SHA)).verdict).toBe("none");
 		const required = await readCi(apiOf([run(1, "test", "success", { app: 99 })]), REPO, SHA, { required: ["test"] });
 		expect(required.verdict).not.toBe("success");
 		const mixed = apiOf([run(1, "test", "success", { app: 99 }), run(2, "lint", "success")]);
 		expect((await readCi(mixed, REPO, SHA, { required: ["test", "lint"] })).verdict).toBe("pending");
+	});
+
+	test("r25 F3: a stale check run is finished, not pending", async () => {
+		const mixed = await readCi(apiOf([run(1, "test", "success"), run(2, "e2e", "stale")]), REPO, SHA);
+		expect(mixed.verdict).toBe("success");
+		expect(mixed.jobs.map((job) => [job.name, job.state])).toEqual([
+			["test", "success"],
+			["e2e", "neutral"],
+		]);
+		const only = await readCi(apiOf([run(1, "e2e", "stale")]), REPO, SHA);
+		expect(only.verdict).toBe("success");
+		expect(only.jobs[0]?.state).toBe("neutral");
 	});
 
 	test("the latest run of a name wins", async () => {

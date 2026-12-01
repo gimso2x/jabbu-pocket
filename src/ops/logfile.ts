@@ -1,5 +1,6 @@
 import { accessSync, appendFileSync, constants, existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { tightenLogMode } from "./log-mode";
 
 /** `logs/jabbu.log` is capped at 10 MB per file and 5 files in total (the live file plus `.1` .. `.4`). */
 export const LOG_MAX_BYTES = 10 * 1024 * 1024;
@@ -11,7 +12,7 @@ export interface RotationOptions {
 	files?: number;
 }
 
-/** The log directory cannot be created or written; the message names the path and the OS error code only. */
+/** The log directory (or file-slot directory) cannot be written; names the path and OS error code only. */
 export class LogDirError extends Error {
 	constructor(path: string, cause: unknown) {
 		const code = typeof cause === "object" && cause !== null && "code" in cause ? String(cause.code) : String(cause);
@@ -42,6 +43,7 @@ export function rotatingFileSink(path: string, options: RotationOptions = {}): (
 	const maxBytes = options.maxBytes ?? LOG_MAX_BYTES;
 	const files = options.files ?? LOG_FILES;
 	let size = existsSync(path) ? statSync(path).size : 0;
+	tightenLogMode(path);
 	return (line) => {
 		const bytes = Buffer.byteLength(line) + 1;
 		if (size > 0 && size + bytes > maxBytes) {
@@ -69,7 +71,7 @@ export function openLogSink(
 		accessSync(dir, constants.W_OK | constants.X_OK);
 		appendFileSync(path, "", { mode: 0o600 });
 	} catch (error) {
-		throw new LogDirError(dir, error);
+		throw new LogDirError(existsSync(path) && statSync(path).isDirectory() ? path : dir, error);
 	}
 	return { path, sink: rotatingFileSink(path, options) };
 }

@@ -1,5 +1,6 @@
 import { stat } from "node:fs/promises";
 import { basename } from "node:path";
+import { readCappedResponseText } from "./response-body";
 import {
 	type AllowedMentions,
 	type CreateMessageArgs,
@@ -47,11 +48,9 @@ const GLOBAL_EXEMPT = /^\/(interactions|webhooks)\//;
 function routeKey(method: string, path: string): string {
 	const parts = (path.split("?")[0] ?? "").split("/");
 	const normalized = parts.map((segment, i) => {
-		const parent = parts[i - 1] ?? "";
-		const grandparent = parts[i - 2] ?? "";
-		if (MAJOR_PARENTS[parent] === true) return segment;
-		if (grandparent === "webhooks" || grandparent === "interactions") return segment;
-		if (parent === "reactions") return ":emoji";
+		if (MAJOR_PARENTS[parts[i - 1] ?? ""] === true) return segment;
+		if (parts[i - 2] === "webhooks" || parts[i - 2] === "interactions") return segment;
+		if (parts[i - 1] === "reactions") return ":emoji";
 		return /^[0-9]+$/.test(segment) ? ":id" : segment;
 	});
 	return `${method} ${normalized.join("/")}`;
@@ -59,10 +58,7 @@ function routeKey(method: string, path: string): string {
 
 function checkContent(content: string | undefined): void {
 	if (content !== undefined && content.length > MESSAGE_CONTENT_LIMIT)
-		throw new DiscordCallError(
-			"definitive",
-			`discord content too long: ${content.length} > ${MESSAGE_CONTENT_LIMIT} characters`,
-		);
+		throw new DiscordCallError("definitive", `discord content too long: ${content.length} > ${MESSAGE_CONTENT_LIMIT}`);
 }
 
 /** A delivery nonce goes out together with `enforce_nonce`, so Discord drops a repost of the same part. */
@@ -95,6 +91,7 @@ export class DiscordRest {
 	readonly #timeoutMs: number;
 	/** Route key → epoch ms when its spent bucket resets. */
 	readonly #blocked = new Map<string, number>();
+	readonly #nextWait = new Map<string, { ms: number; at: number }>();
 	#globalUntil = 0;
 
 	constructor(options: DiscordRestOptions) {
@@ -116,9 +113,15 @@ export class DiscordRest {
 		return until;
 	}
 
-	async #request(method: string, path: string, body?: RequestBody): Promise<unknown> {
+	blockedCount(): number {
+		return this.#blocked.size;
+	}
+
+	async #request(method: string, path: string, body?: RequestBody, timeoutMs: number = this.#timeoutMs) {
 		const key = routeKey(method, path);
 		const now = this.#now();
+		// Per-interaction keys never repeat: drop entries whose reset has passed, or they pile up.
+		for (const [blockedKey, reset] of this.#blocked) if (reset <= now) this.#blocked.delete(blockedKey);
 		const globalUntil = GLOBAL_EXEMPT.test(path) ? 0 : this.#globalUntil;
 		const until = Math.max(globalUntil, this.#blocked.get(key) ?? 0);
 		if (until > now) throw new DiscordRateLimitedError(until - now, globalUntil > now);
@@ -128,51 +131,55 @@ export class DiscordRest {
 		if (body !== undefined && "json" in body) {
 			headers["content-type"] = "application/json";
 			payload = JSON.stringify(body.json);
-		} else if (body !== undefined) {
-			payload = body.form;
-		}
+		} else if (body !== undefined) payload = body.form;
 		let res: Response;
 		try {
 			res = await this.#fetch(`${this.#baseUrl}${path}`, {
 				method,
 				headers,
 				body: payload,
-				signal: AbortSignal.timeout(this.#timeoutMs),
+				signal: AbortSignal.timeout(timeoutMs),
 			});
 		} catch (err) {
 			const error = err as Error;
 			throw new DiscordCallError(
 				"ambiguous",
 				`discord request failed: ${method} /${path.split("/")[1] ?? ""}: ${error.name}: ${error.message}`,
+				undefined,
+				undefined,
+				err,
 			);
 		}
 
-		const text = await res.text().catch(() => "");
+		const text = await readCappedResponseText(res);
 		let parsed: unknown;
 		try {
-			parsed = text === "" ? undefined : JSON.parse(text);
+			parsed = JSON.parse(text);
 		} catch {
 			parsed = undefined;
 		}
 		const fields = (typeof parsed === "object" && parsed !== null ? parsed : {}) as Record<string, unknown>;
 
 		if (res.status === 429) {
-			const retryAfterMs = secondsToMs(fields.retry_after) ?? secondsToMs(res.headers.get("retry-after")) ?? 1_000;
+			// A 429 with no retry_after anywhere (a non-API limiter): double the route's last wait, capped at 60 s.
+			for (const [waitKey, wait] of this.#nextWait) if (now - wait.at > 60_000) this.#nextWait.delete(waitKey);
+			const fallback = this.#nextWait.get(key)?.ms ?? 1_000;
+			const retryAfterMs = secondsToMs(fields.retry_after) ?? secondsToMs(res.headers.get("retry-after")) ?? fallback;
+			this.#nextWait.set(key, { ms: Math.min(Math.max(retryAfterMs * 2, 1_000), 60_000), at: now });
 			const global =
 				fields.global === true ||
 				res.headers.get("x-ratelimit-global") === "true" ||
 				res.headers.get("x-ratelimit-scope") === "global";
 			const reset = this.#now() + retryAfterMs;
-			if (global) this.#globalUntil = reset;
-			else this.#blocked.set(key, reset);
+			// A block still running is never shortened: an answer that was in flight with an earlier 429 may carry less.
+			if (global) this.#globalUntil = Math.max(this.#globalUntil, reset);
+			else this.#blocked.set(key, Math.max(this.#blocked.get(key) ?? 0, reset));
 			throw new DiscordRateLimitedError(retryAfterMs, global);
 		}
 
 		const resetAfter = secondsToMs(res.headers.get("x-ratelimit-reset-after"));
 		if (res.headers.get("x-ratelimit-remaining") === "0" && resetAfter !== undefined) {
-			// Per-interaction keys never repeat: drop expired entries so they do not pile up.
-			for (const [other, reset] of this.#blocked) if (reset <= now) this.#blocked.delete(other);
-			this.#blocked.set(key, this.#now() + resetAfter);
+			this.#blocked.set(key, Math.max(this.#blocked.get(key) ?? 0, this.#now() + resetAfter));
 		} else if ((this.#blocked.get(key) ?? 0) <= now) {
 			// Only an expired block goes: a response that was in flight when a 429 set one must not lift it.
 			this.#blocked.delete(key);
@@ -264,8 +271,8 @@ export class DiscordRest {
 		return { id: messageId(body, "start thread") };
 	}
 
-	async archiveThread(args: { threadId: string }): Promise<void> {
-		await this.#request("PATCH", `/channels/${args.threadId}`, { json: { archived: true } });
+	async patchChannel({ channelId, ...json }: { channelId: string; name?: string; archived?: boolean }): Promise<void> {
+		await this.#request("PATCH", `/channels/${channelId}`, { json });
 	}
 
 	async pinMessage(args: MessageTarget): Promise<void> {
@@ -304,18 +311,19 @@ export class DiscordRest {
 			throw new DiscordCallError("definitive", `discord upload too large: ${size} bytes > 25 MiB`);
 		const filename = args.filename ?? basename(args.filePath);
 		const form = new FormData();
-		form.append(
-			"payload_json",
-			JSON.stringify({
-				...(args.content === undefined ? {} : { content: args.content }),
-				attachments: [{ id: 0, filename }],
-				...reference(args.messageReference),
-				...mentions(args.allowedMentions),
-				...nonce(args.nonce),
-			}),
-		);
+		const payloadJson = JSON.stringify({
+			...(args.content === undefined ? {} : { content: args.content }),
+			attachments: [{ id: 0, filename }],
+			...reference(args.messageReference),
+			...mentions(args.allowedMentions),
+			...nonce(args.nonce),
+		});
+		form.append("payload_json", payloadJson);
 		form.append("files[0]", Bun.file(args.filePath), filename);
-		const body = await this.#request("POST", `/channels/${args.channelId}/messages`, { form });
+		// A wall-clock deadline kills a progressing upload too: an upload gets a size-proportional deadline at a
+		// 256 KiB/s floor (a 25 MiB file gets ~100 s), capped at 5 minutes, never less than the default.
+		const timeoutMs = Math.min(300_000, Math.max(this.#timeoutMs, Math.ceil((size / 262_144) * 1000)));
+		const body = await this.#request("POST", `/channels/${args.channelId}/messages`, { form }, timeoutMs);
 		return { id: messageId(body, "upload") };
 	}
 

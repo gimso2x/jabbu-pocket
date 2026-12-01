@@ -22,6 +22,7 @@ import {
 import { turnAnswerParts } from "../src/omp/answers";
 import { OmpDriverError, type OmpEvent, type OmpExitInfo, type OmpFinal } from "../src/omp/driver";
 import { redact } from "../src/redact";
+import { within } from "./helpers/within";
 
 const tempDirs: string[] = [];
 const FAKE_SCRIPT = join(import.meta.dir, "helpers", "fake-agy.ts");
@@ -182,7 +183,8 @@ const configCalls = (harness: Harness): string[] =>
 function captureLog(): { log: Logger; lines: string[] } {
 	const lines: string[] = [];
 	const clock = { now: () => Date.now() };
-	return { log: createLogger({ sink: (line) => lines.push(line), clock, redact }), lines };
+	// The unknown-update test below asserts a `debug` line reaches the sink: the default floor is `info`.
+	return { log: createLogger({ sink: (line) => lines.push(line), clock, redact, minLevel: "debug" }), lines };
 }
 
 test("start fails fast with agy_executable_missing", async () => {
@@ -496,7 +498,8 @@ test("watchChildExit settles immediately when stdoutDone closes before the grace
 		codeSeen = code;
 	});
 	expect(codeSeen).toBe(7);
-	expect(performance.now() - start).toBeLessThan(200);
+	// Waiting out STREAM_CLOSE_GRACE_MS (1000 ms) would fail this; the solo run takes under 1 ms.
+	expect(performance.now() - start).toBeLessThan(500);
 });
 
 test("AgyAcpClient ignores stdout notifications written after exit settles", async () => {
@@ -581,6 +584,45 @@ test("AgyAcpClient.kill ends a descendant that left the process group, not the g
 		if (grand !== undefined && alive(grand)) process.kill(grand, "SIGKILL");
 	}
 });
+
+test("AgyAcpClient.end kills a descendant spawned between the SIGTERM and SIGKILL waves", async () => {
+	const harness = makeHarness();
+	const exited = Promise.withResolvers<number>();
+	const client = new AgyAcpClient(
+		{
+			executable: join(harness.root, "bin", "agy"),
+			cwd: harness.root,
+			env: { FAKE_AGY_LOG: harness.logFile, HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+		},
+		{
+			onNotification: () => undefined,
+			onExit: (code) => exited.resolve(code),
+		},
+	);
+	let grand: number | undefined;
+	try {
+		await client.request("initialize", { protocolVersion: 1 });
+		const opened = await client.request("session/new", { cwd: harness.root, mcpServers: [] });
+		void client
+			.request("session/prompt", { sessionId: opened.sessionId, prompt: [{ type: "text", text: "@spawn-on-term" }] })
+			.catch(() => undefined);
+		// The fake logs the prompt in the same turn it arms the SIGTERM trap, so the log proves the trap is armed.
+		await until(
+			() => harness.readLog().some((entry) => entry.dir === "in" && entry.message?.method === "session/prompt"),
+			"the trap prompt",
+		);
+		await client.end(200);
+		await exited.promise;
+		// The trap spawns the setsid sleeper on SIGTERM and the fake stays alive for the SIGKILL wave: only a
+		// fresh tree read at that wave sees the sleeper, so with the one-shot cache it survives.
+		const late = harness.readLog().find((entry) => entry.dir === "grand-late")?.pid;
+		if (late === undefined) throw new Error("missing setsid sleeper pid");
+		grand = late;
+		await until(() => !alive(late), "the between-waves sleeper dies with the child");
+	} finally {
+		if (grand !== undefined && alive(grand)) process.kill(grand, "SIGKILL");
+	}
+}, 30_000);
 
 test("a resumed session is reused without session/new; one agy cannot read falls back to session/new", async () => {
 	const harness = makeHarness();
@@ -738,6 +780,41 @@ test("setModel and setThinking change the live session without a restart", async
 	await driver.stop();
 });
 
+test("setModel to a model without the persisted thinking level fails without half-applying", async () => {
+	const harness = makeHarness();
+	const driver = harness.make({
+		model: "gemini-4-neon",
+		thinking: "low",
+		env: { FAKE_AGY_FLASH_LEVELS: "low,medium" },
+	});
+	await driver.start();
+	expect(await driver.thinkingLevels()).toEqual(["low", "medium", "high", "xhigh"]);
+	await driver.setThinking("xhigh");
+	expect(await driver.state()).toMatchObject({ model: "agy/gemini-4-neon", thinking: "xhigh" });
+
+	// gemini-3.8-flash offers only low/medium here: the switch must fail and leave the old model live.
+	const err = await driver.setModel("agy/gemini-3.8-flash").catch((e: unknown) => e);
+	expect(err).toBeInstanceOf(OmpDriverError);
+	expect(String((err as Error).message)).toContain("is not offered");
+	expect(await driver.state()).toMatchObject({ model: "agy/gemini-4-neon", thinking: "xhigh" });
+	expect(configCalls(harness).at(-1)).toBe("model=gemini-4-neon");
+
+	// The failed switch left no divergence behind: a rotation respawn still re-applies neon/xhigh.
+	const full = nextFinal(driver);
+	await driver.prompt("@full");
+	expect((await full).usage?.rotated).toBe(true);
+	const afterRotate = nextFinal(driver);
+	await driver.prompt("after rotate");
+	expect(await afterRotate).toMatchObject({ status: "completed" });
+	expect(await driver.state()).toMatchObject({ model: "agy/gemini-4-neon", thinking: "xhigh" });
+
+	// A level the new model offers still switches fine.
+	await driver.setThinking("low");
+	expect(await driver.setModel("agy/gemini-3.8-flash")).toBe("agy/gemini-3.8-flash");
+	expect(await driver.state()).toMatchObject({ model: "agy/gemini-3.8-flash", thinking: "low" });
+	await driver.stop();
+});
+
 test("a turn that ends at 70% of usage_update size rotates the session before the next turn", async () => {
 	const harness = makeHarness();
 	const { log, lines } = captureLog();
@@ -755,7 +832,12 @@ test("a turn that ends at 70% of usage_update size rotates the session before th
 	await driver.prompt("@full");
 	expect((await full).usage).toMatchObject({ contextTokens: 800, rotated: true });
 	expect(existsSync(join(harness.sessionDir, "agy-conversation.json"))).toBe(false);
-	expect(lines.some((line) => line.includes("event=agy_conversation_rotated"))).toBe(true);
+	expect(lines.some((line) => line.includes("event=agy_conversation_rotated") && line.includes(first))).toBe(true);
+
+	// Between rotation and respawn the dropped session's context must not linger in state().
+	const between = await driver.state();
+	expect(between.sessionId).toBe("");
+	expect(between.context).toBeUndefined();
 
 	const next = nextFinal(driver);
 	await driver.prompt("fresh");
@@ -765,6 +847,22 @@ test("a turn that ends at 70% of usage_update size rotates the session before th
 	expect(second).not.toBe(first);
 	expect(spawns(harness)).toHaveLength(2);
 	expect(sent(harness, "session/load")).toEqual([]);
+	await driver.stop();
+});
+
+test("newSession without a live child drops the rotated-away session's entries", async () => {
+	const harness = makeHarness();
+	const driver = harness.make();
+	await driver.start();
+	const first = nextFinal(driver);
+	await driver.prompt("@full");
+	expect((await first).usage).toMatchObject({ contextTokens: 800, rotated: true });
+	// Rotation retired the child: until the next spawn, the dropped transcript still lingers.
+	expect((await driver.entriesSince()).entries).toHaveLength(2);
+	expect((await driver.state()).messageCount).toBe(2);
+	await driver.newSession();
+	expect((await driver.entriesSince()).entries).toEqual([]);
+	expect(await driver.state()).toMatchObject({ sessionId: "", messageCount: 0 });
 	await driver.stop();
 });
 
@@ -785,6 +883,24 @@ test("a turn that calls the model without a usage_update warns once that rotatio
 	await driver.prompt("@no-usage again");
 	expect((await second).usage).toMatchObject({ calls: 1, rotated: false });
 	expect(lines.filter((line) => line.includes("event=agy_rotation_blind"))).toHaveLength(1);
+	await driver.stop();
+});
+
+test("a turn without a usage_update does not report the previous turn's contextTokens", async () => {
+	const harness = makeHarness();
+	const driver = harness.make();
+	await driver.start();
+
+	const half = nextFinal(driver);
+	await driver.prompt("@half");
+	expect((await half).usage).toMatchObject({ contextTokens: 500, rotated: false });
+
+	// No usage_update this turn: the final must not carry the previous turn's 500.
+	const blind = nextFinal(driver);
+	await driver.prompt("@no-usage again");
+	const blindFinal = await blind;
+	expect(blindFinal.usage).toMatchObject({ calls: 1, rotated: false });
+	expect(blindFinal.usage?.contextTokens).toBeUndefined();
 	await driver.stop();
 });
 
@@ -861,6 +977,30 @@ test("steer while a turn runs is sent as the next session/prompt within the same
 	await driver.stop();
 });
 
+test("a steered follow-up without a usage_update does not report the first prompt's contextTokens", async () => {
+	const harness = makeHarness();
+	const driver = harness.make();
+	await driver.start();
+	const finals: OmpFinal[] = [];
+	driver.onFinal((final) => finals.push(final));
+	const started = nextEvent(driver, (event) => event.type === "tool_execution_start");
+	const opRef = await driver.prompt("@holdtool");
+	await started;
+	await driver.steer("@no-usage followup");
+	process.kill(childPid(driver), "SIGUSR1");
+	// The held tool completes, then the steered prompt answers with no usage_update of its own.
+	await until(() => finals.length > 0, "the steered turn's final");
+	expect(finals).toEqual([
+		{
+			opRef,
+			status: "completed",
+			text: "REPLY2:@no-usage followup",
+			usage: { calls: 2, input: 200, cacheRead: 80, output: 14, rotated: false },
+		},
+	]);
+	await driver.stop();
+});
+
 test("newSession during a turn ends it aborted and starts a new session; switchSession resumes the given id", async () => {
 	const harness = makeHarness();
 	const driver = harness.make();
@@ -887,6 +1027,208 @@ test("newSession during a turn ends it aborted and starts a new session; switchS
 	await driver.stop();
 });
 
+test("switchSession keeps the old pointer when the spawn fails; the next prompt resumes the old session", async () => {
+	const clock = { t: 1_795_500_000_000 };
+	const { harness, pool, log } = makePoolHarness(
+		"acct1 agy/gemini-pro-orchestrator-neon\nacct2 agy/gemini-pro-orchestrator-neon\n",
+		["acct1", "acct2"],
+		clock,
+	);
+	const sock = join(harness.root, "init-switch.sock");
+	const initHeld = Promise.withResolvers<void>();
+	const server = Bun.listen({
+		unix: sock,
+		socket: {
+			open() {
+				initHeld.resolve();
+			},
+			data() {},
+		},
+	});
+	const driver = harness.make({
+		accounts: pool,
+		timezone: "Asia/Seoul",
+		now: () => clock.t,
+		log,
+		env: {
+			FAKE_AGY_ECHO_DIR: "1",
+			FAKE_AGY_HOLD_INIT_DIR: "antigravity-cli-acct-acct2",
+			FAKE_AGY_HOLD_INIT_SOCK: sock,
+		},
+	});
+	try {
+		await driver.start();
+		const first = nextFinal(driver);
+		await driver.prompt("hello");
+		expect(await first).toMatchObject({ status: "completed", text: "REPLY1:[antigravity-cli-acct-acct1] hello" });
+		const old = (await driver.state()).sessionId;
+		expect(old).not.toBe("");
+		expect(pointerOf(harness)).toBe(old);
+
+		// Blocking acct1 steers the switch respawn onto acct2, whose initialize hangs; killing the held
+		// child fails the spawn.
+		pool.markExhausted("acct1", clock.t + 3_600_000);
+		const switching = driver.switchSession("fake-target-1234");
+		await initHeld.promise;
+		process.kill(childPid(driver), "SIGKILL");
+		const err = await switching.catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(OmpDriverError);
+		expect(String((err as Error).message)).toContain("agy acp start failed");
+		// The failed switch did not clobber the pointer: it still names the old session. (The pointer is
+		// only rewritten by #openConversation on success, and a failed launch clears #account so the
+		// next start's account check compares the pointer's account, not the never-started one.)
+		expect(pointerOf(harness)).toBe(old);
+
+		// After the reset the next prompt respawns on acct1 and resumes the old session (acct2 stays
+		// blocked so the pool's current-account stickiness does not steer the respawn onto it).
+		pool.markExhausted("acct2", clock.t + 3_600_000);
+		pool.clearBlocked("acct1", clock.t);
+		const next = nextFinal(driver);
+		await driver.prompt("after");
+		expect(await next).toMatchObject({ status: "completed", text: "REPLY1:[antigravity-cli-acct-acct1] after" });
+		expect((await driver.state()).sessionId).toBe(old);
+		expect(sent(harness, "session/load").map((params) => params.sessionId)).toEqual([old]);
+		await driver.stop();
+	} finally {
+		server.stop();
+	}
+});
+
+test("newSession keeps the old pointer when the spawn fails; the next prompt resumes the old session", async () => {
+	const clock = { t: 1_795_500_000_000 };
+	const { harness, pool, log } = makePoolHarness(
+		"acct1 agy/gemini-pro-orchestrator-neon\nacct2 agy/gemini-pro-orchestrator-neon\n",
+		["acct1", "acct2"],
+		clock,
+	);
+	const sock = join(harness.root, "init-newsession.sock");
+	const initHeld = Promise.withResolvers<void>();
+	const server = Bun.listen({
+		unix: sock,
+		socket: {
+			open() {
+				initHeld.resolve();
+			},
+			data() {},
+		},
+	});
+	const driver = harness.make({
+		accounts: pool,
+		timezone: "Asia/Seoul",
+		now: () => clock.t,
+		log,
+		env: {
+			FAKE_AGY_ECHO_DIR: "1",
+			FAKE_AGY_HOLD_INIT_DIR: "antigravity-cli-acct-acct2",
+			FAKE_AGY_HOLD_INIT_SOCK: sock,
+		},
+	});
+	try {
+		await driver.start();
+		const first = nextFinal(driver);
+		await driver.prompt("hello");
+		expect(await first).toMatchObject({ status: "completed", text: "REPLY1:[antigravity-cli-acct-acct1] hello" });
+		const old = (await driver.state()).sessionId;
+		expect(old).not.toBe("");
+		expect(pointerOf(harness)).toBe(old);
+
+		// Blocking acct1 steers the newSession respawn onto acct2, whose initialize hangs; killing the
+		// held child fails the spawn, and the old session must stay resumable.
+		pool.markExhausted("acct1", clock.t + 3_600_000);
+		const renewing = driver.newSession();
+		await initHeld.promise;
+		process.kill(childPid(driver), "SIGKILL");
+		const err = await renewing.catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(OmpDriverError);
+		expect(String((err as Error).message)).toContain("agy acp start failed");
+		expect(pointerOf(harness)).toBe(old);
+		expect((await driver.state()).sessionId).toBe(old);
+
+		// After the reset the next prompt respawns on acct1 and resumes the old session.
+		pool.markExhausted("acct2", clock.t + 3_600_000);
+		pool.clearBlocked("acct1", clock.t);
+		const next = nextFinal(driver);
+		await driver.prompt("after");
+		expect(await next).toMatchObject({ status: "completed", text: "REPLY1:[antigravity-cli-acct-acct1] after" });
+		expect((await driver.state()).sessionId).toBe(old);
+		expect(sent(harness, "session/load").map((params) => params.sessionId)).toEqual([old]);
+		await driver.stop();
+	} finally {
+		server.stop();
+	}
+});
+
+test("account switch keeps the old pointer when the spawn fails; the next prompt resumes the old session", async () => {
+	const clock = { t: 1_795_500_000_000 };
+	const { harness, pool, log } = makePoolHarness(
+		"acct1 agy/gemini-pro-orchestrator-neon\nacct2 agy/gemini-pro-orchestrator-neon\n",
+		["acct1", "acct2"],
+		clock,
+	);
+	const sock = join(harness.root, "init-switch2.sock");
+	const initHeld = Promise.withResolvers<void>();
+	const server = Bun.listen({
+		unix: sock,
+		socket: {
+			open() {
+				initHeld.resolve();
+			},
+			data() {},
+		},
+	});
+	const driver = harness.make({
+		accounts: pool,
+		rotationContext: () => "[회전 맥락 — 대화가 길어 새 대화로 시작했다]",
+		timezone: "Asia/Seoul",
+		now: () => clock.t,
+		log,
+		env: {
+			FAKE_AGY_ECHO_DIR: "1",
+			FAKE_AGY_HOLD_INIT_DIR: "antigravity-cli-acct-acct2",
+			FAKE_AGY_HOLD_INIT_SOCK: sock,
+		},
+	});
+	try {
+		await driver.start();
+		const first = nextFinal(driver);
+		await driver.prompt("hello");
+		expect(await first).toMatchObject({ status: "completed", text: "REPLY1:[antigravity-cli-acct-acct1] hello" });
+		const old = (await driver.state()).sessionId;
+		expect(old).not.toBe("");
+		expect(pointerOf(harness)).toBe(old);
+
+		// Blocking acct1 makes the next prompt switch to acct2, whose initialize hangs; killing the
+		// held child fails the switch spawn, and the old session must stay resumable.
+		pool.markExhausted("acct1", clock.t + 3_600_000);
+		const switching = driver.prompt("after");
+		await initHeld.promise;
+		process.kill(childPid(driver), "SIGKILL");
+		const err = await switching.catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(OmpDriverError);
+		expect(String((err as Error).message)).toContain("agy acp start failed");
+		expect(pointerOf(harness)).toBe(old);
+		expect((await driver.state()).sessionId).toBe(old);
+
+		// After the reset the next prompt respawns on acct1, resumes the old session, and prepends
+		// no rotation context for the switch that never happened.
+		pool.markExhausted("acct2", clock.t + 3_600_000);
+		pool.clearBlocked("acct1", clock.t);
+		const next = nextFinal(driver);
+		await driver.prompt("after");
+		expect(await next).toMatchObject({ status: "completed", text: "REPLY1:[antigravity-cli-acct-acct1] after" });
+		expect((await driver.state()).sessionId).toBe(old);
+		expect(sent(harness, "session/load").map((params) => params.sessionId)).toEqual([old]);
+		const prompts = sent(harness, "session/prompt").map((p) => {
+			const arr = p.prompt as Array<{ text?: string }>;
+			return arr.map((x) => x.text ?? "").join("");
+		});
+		expect(prompts.at(-1)).toBe("after");
+		await driver.stop();
+	} finally {
+		server.stop();
+	}
+});
+
 test("a child that dies on its own is reported through onExit", async () => {
 	const harness = makeHarness();
 	const driver = harness.make();
@@ -898,6 +1240,37 @@ test("a child that dies on its own is reported through onExit", async () => {
 	expect(await driver.state()).toMatchObject({ idle: true });
 	expect(driver.pid).toBeUndefined();
 	await driver.stop();
+});
+
+test("a child that dies with a steer queued logs the dropped steer instead of losing it silently", async () => {
+	const harness = makeHarness();
+	const { log, lines } = captureLog();
+	const driver = harness.make({ log });
+	const exited = Promise.withResolvers<OmpExitInfo>();
+	driver.onExit((info) => exited.resolve(info));
+	await driver.start();
+	await driver.prompt("@hold");
+	await driver.steer("lost follow-up");
+	process.kill(childPid(driver), "SIGKILL");
+	expect(await exited.promise).toMatchObject({ expected: false });
+	expect(
+		lines.some((line) => line.includes("event=agy.acp.child_died_steers_dropped") && line.includes("dropped=1")),
+	).toBe(true);
+	expect(await driver.state()).toMatchObject({ idle: true, queuedMessageCount: 0 });
+	await driver.stop();
+});
+
+test("stop() with a steer queued logs the dropped steer", async () => {
+	const harness = makeHarness();
+	const { log, lines } = captureLog();
+	const driver = harness.make({ log });
+	await driver.start();
+	await driver.prompt("@hold");
+	await driver.steer("lost follow-up");
+	await driver.stop();
+	expect(lines.some((line) => line.includes("event=agy.acp.stop_steers_dropped") && line.includes("dropped=1"))).toBe(
+		true,
+	);
 });
 
 test("a stdout line past 1MiB ends the child; the next prompt starts a new one", async () => {
@@ -1191,6 +1564,47 @@ test("abort() during @holdtool clears keepalive timer immediately", async () => 
 	await driver.stop();
 });
 
+test("switching session mid-turn drops the cut turn's tool keepalive", async () => {
+	const harness = makeHarness();
+	const intervals = createFakeIntervals();
+	let now = 1_000_000;
+	const driver = harness.make({
+		toolKeepalive: {
+			intervalMs: 50,
+			maxMs: 60_000,
+			now: () => now,
+			setIntervalFn: intervals.setIntervalFn,
+			clearIntervalFn: intervals.clearIntervalFn,
+		},
+	});
+	await driver.start();
+	const keepalives: OmpEvent[] = [];
+	driver.onEvent((event) => {
+		if (event.type === AGY_TOOL_KEEPALIVE_EVENT) keepalives.push(event);
+	});
+	const first = nextFinal(driver);
+	const firstTool = nextEvent(driver, (event) => event.type === "tool_execution_start");
+	await driver.prompt("@holdtool");
+	await firstTool;
+	// The cut turn's tool is live: a tick proves its keepalive fires, aged from its start.
+	now += 1000;
+	intervals.tickAll();
+	expect(keepalives).toMatchObject([{ toolCallId: "call_1", elapsedMs: 1000 }]);
+	await driver.switchSession("other-session-1234");
+	expect(await first).toMatchObject({ status: "aborted" });
+	// The second turn's tool starts now: its keepalive must be young, not the stale entry's age.
+	const second = nextFinal(driver);
+	const secondTool = nextEvent(driver, (event) => event.type === "tool_execution_start");
+	await driver.prompt("@holdtool");
+	await secondTool;
+	now += 100;
+	intervals.tickAll();
+	expect(keepalives.at(-1)).toMatchObject({ toolCallId: "call_1", elapsedMs: 100 });
+	process.kill(childPid(driver), "SIGUSR1");
+	expect(await second).toMatchObject({ status: "completed" });
+	await driver.stop();
+});
+
 function makePoolHarness(order: string, names: readonly string[], nowRef: { t: number }) {
 	const harness = makeHarness();
 	const accDir = join(harness.root, "agy-accounts");
@@ -1249,6 +1663,10 @@ test("account pool: pre-tool 429 switches account seamlessly on same opRef, prep
 	expect(prompts[1]).toContain("[회전 맥락");
 	expect(prompts[1]).toEndWith("first question");
 	expect(prompts[2]).toBe("follow up");
+	// The retry re-sends the same turn: no second user entry for "first question" (the steer stays its own entry).
+	const users = (await driver.entriesSince()).entries.filter((entry) => entry.message?.role === "user");
+	expect(users).toHaveLength(2);
+	expect(users.map((entry) => entry.message?.content)).toEqual(["first question", "follow up"]);
 	expect(lines.some((line) => line.includes("event=agy.account.switched") && line.includes("retry=true"))).toBe(true);
 	await driver.stop();
 });
@@ -1312,6 +1730,82 @@ test("account pool: all accounts exhausted reports soonest reset and blocks next
 	expect((err as Error).message).toContain("모든 계정 한도 소진");
 	expect(spawns(harness)).toHaveLength(before);
 	await driver.stop();
+});
+
+test("account pool: all accounts blocked does not drop the live session; it resumes after reset", async () => {
+	const clock = { t: 1_795_500_000_000 };
+	const { harness, pool, log } = makePoolHarness("acct1 agy/gemini-pro-orchestrator-neon\n", ["acct1"], clock);
+	const driver = harness.make({
+		accounts: pool,
+		timezone: "Asia/Seoul",
+		now: () => clock.t,
+		log,
+		env: { FAKE_AGY_ECHO_DIR: "1" },
+	});
+	await driver.start();
+	const first = nextFinal(driver);
+	await driver.prompt("hello");
+	expect(await first).toMatchObject({ status: "completed", text: "REPLY1:[antigravity-cli-acct-acct1] hello" });
+	const sessionId = (await driver.state()).sessionId;
+	expect(sessionId).not.toBe("");
+	const pid = driver.pid;
+
+	// Another origin's quota event blocks the shared account while this origin sits idle with a live child.
+	pool.markExhausted("acct1", clock.t + 3_600_000);
+	expect(pool.isBlocked("acct1", clock.t)).toBe(true);
+	const err = await driver.prompt("too soon").catch((e: unknown) => e);
+	expect(err).toBeInstanceOf(OmpDriverError);
+	expect((err as Error).message).toContain("모든 계정 한도 소진");
+	// The failed prompt leaves the session, pointer and child intact: the block is temporary, the drop was permanent.
+	expect((await driver.state()).sessionId).toBe(sessionId);
+	expect(existsSync(join(harness.sessionDir, "agy-conversation.json"))).toBe(true);
+	expect(pointerOf(harness)).toBe(sessionId);
+	expect(driver.pid).toBe(pid);
+	expect(spawns(harness)).toHaveLength(1);
+
+	// After the reset the same session resumes on the same child, with no respawn.
+	pool.clearBlocked("acct1", clock.t);
+	const second = nextFinal(driver);
+	await driver.prompt("after reset");
+	expect(await second).toMatchObject({ status: "completed", text: "REPLY2:[antigravity-cli-acct-acct1] after reset" });
+	expect((await driver.state()).sessionId).toBe(sessionId);
+	expect(spawns(harness)).toHaveLength(1);
+	await driver.stop();
+});
+
+test("account pool: unreadable or empty order fails the start instead of falling back to the default account", async () => {
+	const clock = { t: 1_795_500_000_000 };
+	const harness = makeHarness();
+	const accDir = join(harness.root, "agy-accounts");
+	const geminiDir = join(harness.root, ".gemini");
+	mkdirSync(accDir, { recursive: true });
+	mkdirSync(geminiDir, { recursive: true });
+	const { log } = captureLog();
+	const makePool = () =>
+		new AgyAccountPool({
+			config: () => ({ dir: accDir }),
+			statePath: join(harness.root, "agy-quota-state.json"),
+			geminiDir,
+			now: () => clock.t,
+			log,
+		});
+
+	// No `order` file at all: the pool is configured but broken.
+	const driver = harness.make({ accounts: makePool(), timezone: "Asia/Seoul", now: () => clock.t, log });
+	const error = await driver.start().catch((e: unknown) => e);
+	expect(error).toBeInstanceOf(OmpDriverError);
+	expect(String((error as Error).message)).toContain("order 읽기 실패");
+	expect(spawns(harness)).toHaveLength(0);
+	await driver.stop();
+
+	// An order naming an account with no token anywhere is the same failure, not a default fallback.
+	writeFileSync(join(accDir, "order"), "ghost\n");
+	const driver2 = harness.make({ accounts: makePool(), timezone: "Asia/Seoul", now: () => clock.t, log });
+	const error2 = await driver2.start().catch((e: unknown) => e);
+	expect(error2).toBeInstanceOf(OmpDriverError);
+	expect(String((error2 as Error).message)).toContain("유효한 계정 없음");
+	expect(spawns(harness)).toHaveLength(0);
+	await driver2.stop();
 });
 
 test("account pool: demotes to fallback tier and automatically promotes back to primary after reset", async () => {
@@ -1478,6 +1972,51 @@ test("account pool: stop() during account switch waits cleanly and sends no prom
 		heldSocket?.write("go");
 		heldSocket?.end();
 		await stopping;
+
+		expect(driver.pid).toBeUndefined();
+		expect(sent(harness, "session/prompt")).toHaveLength(1);
+		expect(existsSync(join(harness.sessionDir, "agy-conversation.json"))).toBe(false);
+	} finally {
+		server.stop(true);
+	}
+});
+
+test("account pool: stop() during a held launch ends the launching child instead of waiting out the launch", async () => {
+	const clock = { t: 1_795_500_000_000 };
+	const { harness, pool, log } = makePoolHarness(
+		"acct1 agy/gemini-pro-orchestrator-neon\nacct2 agy/gemini-pro-orchestrator-neon\n",
+		["acct1", "acct2"],
+		clock,
+	);
+	const sock = join(harness.root, "init-stop-held.sock");
+	const initHeld = Promise.withResolvers<void>();
+	const server = Bun.listen({
+		unix: sock,
+		socket: {
+			open() {
+				initHeld.resolve();
+			},
+			data() {},
+		},
+	});
+	const driver = harness.make({
+		accounts: pool,
+		timezone: "Asia/Seoul",
+		now: () => clock.t,
+		log,
+		env: {
+			FAKE_AGY_QUOTA_DIRS: "antigravity-cli-acct-acct1",
+			FAKE_AGY_HOLD_INIT_DIR: "antigravity-cli-acct-acct2",
+			FAKE_AGY_HOLD_INIT_SOCK: sock,
+		},
+	});
+	try {
+		await driver.start();
+		await driver.prompt("first");
+		await initHeld.promise;
+
+		// The launch is held: stop() must not wait for its timeouts to run out.
+		await within(driver.stop(), 4000, "stop() during held launch");
 
 		expect(driver.pid).toBeUndefined();
 		expect(sent(harness, "session/prompt")).toHaveLength(1);
@@ -1967,6 +2506,47 @@ test("trajectory loss is retried once, and only on a resumed session before its 
 	expect(await lost).toMatchObject({ status: "error" });
 	expect(sent(answered, "session/new")).toHaveLength(1);
 	await resumed.stop();
+});
+
+test("a prompt reply with empty usage counts no model call and leaves no usage on the final", async () => {
+	const harness = makeHarness();
+	const driver = harness.make();
+	await driver.start();
+	const done = nextFinal(driver);
+	const opRef = await driver.prompt("@empty-usage");
+	const final = await done;
+	expect(final).toEqual({ opRef, status: "completed", text: "" });
+	// No assistant entry for the empty text (usage is undefined, not `{}`), only the user entry.
+	expect((await driver.entriesSince()).entries).toHaveLength(1);
+	await driver.stop();
+});
+
+test("a reopened session is not rotated on the dead session's context window", async () => {
+	const harness = makeHarness();
+	const old = await pinSession(harness);
+	const driver = harness.make();
+	await driver.start();
+	expect(await driver.openSession()).toEqual({ resumed: true, sessionId: old });
+	const done = nextFinal(driver);
+	// The resumed session reports usage 900/1000, then loses its trajectory; the retry on the fresh
+	// session reports no usage_update, so only the dead session's numbers could rotate it.
+	await driver.prompt("@lostload @lost900 hi @no-usage");
+	const final = await done;
+	expect(final).toMatchObject({ status: "completed", text: "REPLY2:@lostload @lost900 hi @no-usage" });
+	expect(final.usage?.rotated).toBe(false);
+	const fresh = pointerOf(harness) as string;
+	expect(fresh).not.toBe(old);
+	expect((await driver.state()).sessionId).toBe(fresh);
+	expect(await driver.state()).not.toHaveProperty("context");
+	// The fresh session survives: the next prompt reuses it on the same child.
+	const next = nextFinal(driver);
+	await driver.prompt("after");
+	expect(await next).toMatchObject({ status: "completed" });
+	expect(sent(harness, "session/prompt").at(-1)?.sessionId).toBe(fresh);
+	// Two spawns total: pinSession's child plus this driver's; a rotation would have retired the
+	// child and forced a third spawn for the next prompt.
+	expect(spawns(harness)).toHaveLength(2);
+	await driver.stop();
 });
 
 test("abort while the lost trajectory is being reopened ends the turn aborted without a retry prompt", async () => {

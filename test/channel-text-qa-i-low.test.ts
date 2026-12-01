@@ -41,6 +41,18 @@ describe("cutCodePointSafe qa-l", () => {
 		expect(cutCodePointSafe("abcdef", 0)).toBe("");
 		expect(cutCodePointSafe("abcdef", 3)).toBe("abc");
 	});
+
+	test("r23 F8: a cut inside a ZWJ emoji or combining-mark sequence moves back to the grapheme boundary", () => {
+		expect(cutCodePointSafe("ab👨‍👩‍👧‍👦cd", 5)).toBe("ab");
+		expect(cutCodePointSafe("ab👨‍👩‍👧‍👦cd", 13)).toBe("ab👨‍👩‍👧‍👦");
+		expect(cutCodePointSafe("abe\u0301cd", 3)).toBe("ab");
+		expect(cutCodePointSafe("abe\u0301cd", 4)).toBe("abe\u0301");
+		expect(cutCodePointSafe("abe\u0301cd", 5)).toBe("abe\u0301c");
+		// A lone surrogate pair is still kept whole, and ASCII cuts are unchanged.
+		expect(cutCodePointSafe("ab😀cd", 3)).toBe("ab");
+		expect(cutCodePointSafe("ab😀cd", 4)).toBe("ab😀");
+		expect(cutCodePointSafe("abcdef", 3)).toBe("abc");
+	});
 });
 
 describe("chunkText limits (qa-q #3, #4)", () => {

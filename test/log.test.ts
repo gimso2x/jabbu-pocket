@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { errorFields } from "../src/channel/text";
-import { createLogger } from "../src/log";
-import { createAggregatingLogger, startServiceAlive } from "../src/ops/log-hygiene";
-import { openLogSink } from "../src/ops/logfile";
+import { ambientOpRef, auditContext } from "../src/dispatch/audit";
+import { createLogger, parseLogLevel } from "../src/log";
+import { createAggregatingLogger, noiseKey, startServiceAlive } from "../src/ops/log-hygiene";
+import { openLogSink, rotatingFileSink } from "../src/ops/logfile";
 import { byteLength, clearSecretIndex, indexSecretValue, redact } from "../src/redact";
 
 const clock = { now: () => Date.UTC(2026, 9, 19, 12, 0, 0) };
@@ -55,6 +56,88 @@ describe("logger", () => {
 		const all = lines.join("\n");
 		expect(all).not.toMatch(/xox[a-z]-TEST|xapp-TEST|sk-ant-TEST/);
 		expect(all).toContain("[REDACTED]");
+	});
+
+	test("minLevel filters below the floor, and parseLogLevel reads level names", () => {
+		const lines: string[] = [];
+		const log = createLogger({ sink: (l) => lines.push(l), clock, redact, minLevel: "warn" });
+		log.debug("turn_detail", { tool: "read" });
+		log.info("turn_start", { ok: true });
+		log.warn("slow_turn", { ms: 100 });
+		log.error("turn_failed", { error: "boom" });
+		expect(lines.map((l) => /event=(\w+)/.exec(l)?.[1])).toEqual(["slow_turn", "turn_failed"]);
+		expect(parseLogLevel("debug")).toBe("debug");
+		expect(parseLogLevel("warn")).toBe("warn");
+		expect(parseLogLevel("bogus")).toBeUndefined();
+		expect(parseLogLevel(undefined)).toBeUndefined();
+		const verbose = createLogger({ sink: (l) => lines.push(l), clock, redact, minLevel: "debug" });
+		verbose.debug("turn_detail", { tool: "read" });
+		expect(lines).toHaveLength(3);
+		expect(lines[2]).toContain("event=turn_detail");
+	});
+
+	test("ambient context fields join the line; explicit fields win; a throwing provider loses nothing", () => {
+		const lines: string[] = [];
+		const log = createLogger({
+			sink: (l) => lines.push(l),
+			clock,
+			redact,
+			context: () => ({ opRef: "op-1", origin: "dm:U1" }),
+		});
+		log.info("tool_failed", { error: "boom" });
+		log.info("tool_failed", { opRef: "op-9" });
+		expect(lines[0]).toContain("event=tool_failed");
+		expect(lines[0]).toContain("opRef=op-1");
+		expect(lines[0]).toContain("origin=dm:U1");
+		expect(lines[1]).toContain("opRef=op-9");
+		const throwing = createLogger({
+			sink: (l) => lines.push(l),
+			clock,
+			redact,
+			context: () => {
+				throw new Error("nope");
+			},
+		});
+		throwing.info("still_here", { ok: true });
+		expect(lines[2]).toContain("event=still_here");
+	});
+
+	test("ambientOpRef reads the turn from auditContext, and nothing outside a turn", () => {
+		const lines: string[] = [];
+		const log = createLogger({ sink: (l) => lines.push(l), clock, redact, context: ambientOpRef });
+		auditContext.run({ origin: "dm:U1", turn: "op-42" }, () => {
+			log.error("dispatch_pending_failed", { error: "boom" });
+		});
+		log.error("outside_turn", { error: "boom" });
+		expect(lines[0]).toContain("event=dispatch_pending_failed");
+		expect(lines[0]).toContain("opRef=op-42");
+		expect(lines[1]).toContain("event=outside_turn");
+		expect(lines[1]).not.toContain("opRef");
+	});
+
+	test("an unstringifiable field degrades to a marker instead of dropping the event", () => {
+		const { lines, log } = capture();
+		const circ: Record<string, unknown> = { a: 1 };
+		circ.self = circ;
+		log.info("turn_finished", { origin: "dm:U1", detail: circ });
+		log.info("quota_checked", { remaining: 10n as unknown as number });
+		log.error("sweep_failed", {
+			detail: {
+				toJSON() {
+					throw new Error("nope");
+				},
+			},
+		});
+		log.info("normal_after", { ok: true });
+		expect(lines).toHaveLength(4);
+		expect(lines[0]).toContain("event=turn_finished");
+		expect(lines[0]).toContain("origin=dm:U1");
+		expect(lines[0]).toContain("[circular]");
+		expect(lines[1]).toContain("event=quota_checked");
+		expect(lines[1]).toContain("remaining=10");
+		expect(lines[2]).toContain("event=sweep_failed");
+		expect(lines[2]).toContain("[unstringifiable]");
+		expect(lines[3]).toContain("event=normal_after");
 	});
 
 	test("injected redact is what runs, and a throwing redact never leaks the payload", () => {
@@ -113,6 +196,36 @@ describe("logger", () => {
 		expect(errorFields(undefined)).toEqual({ error: "undefined" });
 	});
 
+	test("errorFields carries the cause chain, at most two levels, and a string cause", () => {
+		const inner = new Error("connect ECONNREFUSED 127.0.0.1:11434");
+		const outer = new Error("omp did not become ready", { cause: inner });
+		outer.stack = "Error: omp did not become ready\nat alpha (/a.ts:1:1)";
+		expect(errorFields(outer)).toEqual({
+			error: "omp did not become ready",
+			stack: "at alpha (/a.ts:1:1)",
+			cause: "connect ECONNREFUSED 127.0.0.1:11434",
+		});
+		const deep = new Error("c");
+		const mid2 = new Error("b", { cause: deep });
+		const mid1 = new Error("a", { cause: mid2 });
+		const top = new Error("top", { cause: mid1 });
+		expect(errorFields(top).cause).toBe("a: b");
+		expect(errorFields(new Error("plain", { cause: "plain reason" })).cause).toBe("plain reason");
+		expect("cause" in errorFields(new Error("no cause"))).toBe(false);
+		expect("cause" in errorFields(new Error("weird", { cause: 42 }))).toBe(false);
+	});
+
+	test("an error log line carries the cause on one redacted line", () => {
+		const { lines, log } = capture();
+		const inner = new Error("connect ECONNREFUSED 127.0.0.1:11434");
+		const outer = new Error("omp did not become ready", { cause: inner });
+		log.error("omp_failed", { ...errorFields(outer) });
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain("event=omp_failed");
+		expect(lines[0]).toContain("cause=");
+		expect(lines[0]).toContain("ECONNREFUSED");
+	});
+
 	test("an error log line carries the stack on one redacted line", () => {
 		const { lines, log } = capture();
 		const err = new Error("boom");
@@ -131,6 +244,26 @@ describe("logger", () => {
 		expect(byteLength(`${line}\n`)).toBeLessThanOrEqual(120);
 		expect(line.endsWith(" truncated=1")).toBe(true);
 		expect(line).toContain("[REDACTED]");
+	});
+
+	test("a pre-existing world-readable log file is tightened to 0600 on open", () => {
+		const logs = join(dir, "logs");
+		mkdirSync(logs);
+		const path = join(logs, "jabbu.log");
+		writeFileSync(path, "old\n");
+		chmodSync(path, 0o644);
+		const { sink } = openLogSink(dir);
+		sink("ts=x level=info event=probe");
+		expect(statSync(path).mode & 0o777).toBe(0o600);
+		expect(readFileSync(path, "utf8")).toContain("old\n");
+	});
+
+	test("rotatingFileSink tightens an existing 0644 file, so the audit sink is covered too", () => {
+		const path = join(dir, "audit.jsonl");
+		writeFileSync(path, "");
+		chmodSync(path, 0o644);
+		rotatingFileSink(path)("line");
+		expect(statSync(path).mode & 0o777).toBe(0o600);
 	});
 
 	test("file sink writes a 0600 log with no token pattern (grep -c = 0)", () => {
@@ -171,7 +304,8 @@ describe("log hygiene", () => {
 		const lines: string[] = [];
 		let now = Date.UTC(2026, 9, 30, 0, 0, 0);
 		const clk = { now: () => now };
-		const inner = createLogger({ sink: (l) => lines.push(l), clock: clk, redact });
+		// The passthrough test below asserts a `debug` line reaches the sink: the default floor is `info`.
+		const inner = createLogger({ sink: (l) => lines.push(l), clock: clk, redact, minLevel: "debug" });
 		const timer = manualSchedule();
 		const log = createAggregatingLogger(inner, { clock: clk, schedule: timer.schedule });
 		return {
@@ -200,6 +334,29 @@ describe("log hygiene", () => {
 		// counters reset: a quiet hour writes nothing
 		timer.tick();
 		expect(lines).toHaveLength(1);
+	});
+
+	test("stranger, unmentioned-peer, partial-edit and subtype drops and boot-time gate closes are folded too", () => {
+		const { lines, log, timer, advance } = setup();
+		for (const reason of ["not_owner", "not_owner", "peer_not_mentioned", "edit_partial", "subtype"]) {
+			log.info("inbound_dropped", { reason, channel: "C1", id: "1" });
+		}
+		for (const gate of ["sweep_stalled", "backup_age"])
+			log.info("gate_incident_resolved", { gate, reason: "closed_at_boot" });
+		// A gate that closes after an alert is a signal: it keeps its own line.
+		log.info("gate_incident_resolved", { gate: "sweep_stalled" });
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain("event=gate_incident_resolved gate=sweep_stalled");
+		advance(3_600_000);
+		timer.tick();
+		expect(lines).toHaveLength(2);
+		expect(lines[1]).toContain("event=log_summary window_s=3600 total=7");
+		for (const key of ["not_owner=2", "peer_not_mentioned=1", "edit_partial=1", "subtype=1"]) {
+			expect(lines[1]).toContain(`inbound_dropped_${key}`);
+		}
+		expect(lines[1]).toContain("gate_incident_resolved_closed_at_boot=2");
+		expect(noiseKey("constructor", { reason: "x" })).toBeUndefined();
+		expect(noiseKey("toString", { reason: "x" })).toBeUndefined();
 	});
 
 	test("warn/error, other info events and other drop reasons pass through as their own lines", () => {

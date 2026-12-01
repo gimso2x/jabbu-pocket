@@ -136,14 +136,6 @@ describe("I-14/I-15: inject arguments", () => {
 		}
 		expect(transport.posts()).toHaveLength(0);
 	});
-
-	test("an origin of the removed Slack platform is refused before anything is posted", async () => {
-		const d = await startDaemon();
-		await expect(d.inject({ origin: "slack/dm/D1", asOwner: true, text: "x" })).rejects.toThrow(
-			"inject origin must be discord/dm/<id> or discord/ch/<id>",
-		);
-		expect(transport.posts()).toHaveLength(0);
-	});
 });
 
 describe("I-19: a lane whose worktree was deleted by hand", () => {
@@ -201,5 +193,20 @@ describe("I-12: the crash exit path", () => {
 			lines.some((line) => line.includes("event=log_summary") && line.includes("inbound_dropped_bot_message=1")),
 		).toBe(true);
 		expect(lines.findIndex((line) => line.includes("daemon_fatal"))).toBeGreaterThanOrEqual(0);
+	});
+
+	test("daemon_fatal carries the cause chain", () => {
+		const clock = { now: () => 0 };
+		const lines: string[] = [];
+		const sink = (line: string) => lines.push(line);
+		const log = createAggregatingLogger(createLogger({ sink, clock, redact }), { clock, schedule: () => () => {} });
+		const fatal = fatalHandler(createLogger({ sink, clock, redact }), log, () => {});
+		fatal(
+			"uncaughtException",
+			new Error("omp did not become ready", { cause: new Error("connect ECONNREFUSED 127.0.0.1:11434") }),
+		);
+		const line = lines.find((l) => l.includes("daemon_fatal")) ?? "";
+		expect(line).toContain("cause=");
+		expect(line).toContain("ECONNREFUSED");
 	});
 });

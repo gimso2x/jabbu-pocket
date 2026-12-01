@@ -3,20 +3,18 @@ import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { ChannelAdapter } from "../channel/adapter";
 import { ChannelRegistry } from "../channel/registry";
-import { cutCodePointSafe, errorFields, escapeMrkdwn } from "../channel/text";
+import { cutCodePointSafe, errorFields, errorText, escapeMrkdwn, oneLine } from "../channel/text";
 import { type JabbuConfig, loadConfig, primaryOwnerUserId, WEB_OWNER_USER_ID } from "../config";
 import { idleKeepOptions } from "../core/idle-keep";
-import { coldResumeTokens, formatColdResumeNotice } from "../core/mailbox-cold-resume";
+import { coldResumeTokens, formatColdResumeNotice, formatLargeLaneSessionNotice } from "../core/mailbox-cold-resume";
 import type { ThreadSource } from "../core/mailbox-thread-context";
 import { TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { OriginRouter, sessionDirFor } from "../core/origin";
 import { type ChatPlatform, parseChatOrigin, REMOVED_PLATFORM_PREFIXES } from "../core/origin-key";
 import { COMMAND_OP_REF, type MailboxClock } from "../core/types";
-import { briefingFileName, briefingSummaryLine, renderBriefingHtml } from "../dashboard/briefing";
-import { snapshotReader } from "../dashboard/snapshot-assembly";
 import { escapeDiscordMarkdown } from "../discord/format";
 import { createDispatchAudit, installProcessAudit } from "../dispatch/audit";
-import { realProcessRunner, setLocalHerdrBin } from "../dispatch/omp";
+import { setLocalHerdrBin } from "../dispatch/omp";
 import { boardNoticeFor } from "../lanes/board";
 import { createLaneLander, type LandLane } from "../lanes/land";
 import { LaneManager } from "../lanes/manager";
@@ -38,16 +36,14 @@ import {
 	reportThreadPattern,
 	spawnRunner,
 } from "../ops/apply";
-import { readStamp, runBackup } from "../ops/backup";
+import { readStamp } from "../ops/backup";
 import { formatCacheMissNotice, formatColdCacheNotice } from "../ops/cache-monitor";
-import { type DailyBudgetState, dailyBudgetState, ledgerDay, renderBudget } from "../ops/cost-cap";
 import { createFreezeProbe, type FreezeState } from "../ops/freeze";
 import { gateOptionsFromConfig } from "../ops/gates";
 import { HERDR_HEALTH_CHECK_MS, type HerdrHealthProbe } from "../ops/herdr-health";
 import { resolvedCeiling } from "../ops/host-resources";
 import { hostSessionsInfo } from "../ops/host-sessions";
 import { sweepMedia } from "../ops/media-prune";
-import { BRIEFING_TIMEOUT_MS, BRIEFING_WIDTH, renderPng } from "../ops/screenshot";
 import { redact } from "../redact";
 import { ApprovalBroker } from "../safety/approval";
 import type { HostToolDef } from "../safety/host-tools";
@@ -61,9 +57,10 @@ import type { TaskLandOutcome } from "../tasks/land";
 import { repoMatchesTask } from "../tasks/land-remote";
 import type { TaskRow } from "../tasks/ledger";
 import { TASK_SWEEP_MS, type TaskSweeper } from "../tasks/sweeper";
-import { localIso } from "../time";
 import { notifyWebOwnerTurn } from "../web/notify";
 import { turnNoteRepos, WikiNotes } from "../wiki/notes";
+import { type AdapterLoss, lossOfAdapter, toDetachedAdapters } from "./adapter-loss";
+import { type BootBackupHandle, startBootBackup } from "./boot-backup";
 import { readBotUsageSummary } from "./bot-driver";
 import { DIALOG_AMBIGUOUS_NOTICE, MEDIA_SWEEP_INTERVAL_MS, STOP_DRAIN_MS, WIKI_FLUSH_MS } from "./daemon-constants";
 import {
@@ -71,13 +68,13 @@ import {
 	autoLandPolicy,
 	type DaemonContext,
 	dispatchPending,
-	ownerTarget,
 	postThreadNotices,
 } from "./daemon-context";
 import { answerDialogsFor, cwdFor, floorsSurfaceFor, hostToolsFor, peerTouched } from "./daemon-host-tools";
 import { handleIpc } from "./daemon-ipc";
+import { seedEstablishedOnboarding } from "./daemon-onboarding";
 import { DaemonOpsPanel } from "./daemon-ops-panel";
-import { escalateTurnFailures, notifyProviderLimit } from "./daemon-owner-post";
+import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
 import { DaemonQuotaGate } from "./daemon-quota";
 import { DaemonSkillReview } from "./daemon-review";
@@ -89,12 +86,15 @@ import { ingestOwnerText } from "./daemon-task-land-entry";
 import { noteAgyTaskLimit, type TaskRpcEnv, taskDriver, taskHeld } from "./daemon-task-resume";
 import { createTaskSweep } from "./daemon-task-sweep";
 import type { DaemonOptions, InjectRequest, InjectResult } from "./daemon-types";
+import { sweepDeliveries } from "./delivery-sweep";
 import { discordPolicyOf } from "./discord-policy";
 import { DEFAULT_SWEEP_MS, EVENT_LOOP_WARN_MS, SweepHeartbeatWriter } from "./heartbeat";
 import { type IpcServer, startIpcServer } from "./ipc";
 import { pidAlive } from "./lock";
-import { formatSessionMismatchNotice, formatStallNotice } from "./notices";
+import { logHealth } from "./log-health";
+import { formatSessionMismatchNotice } from "./notices";
 import { NamespacedDriver } from "./opref";
+import { packageVersion } from "./package-version";
 import { type RestartCutEntry, recoverDispatched, writeRestartCut } from "./recovery";
 import { planReload, type ReloadResult } from "./reload";
 import { NOTIFY_OP_PREFIX, RestartLauncher } from "./restart";
@@ -111,13 +111,14 @@ import { buildStatus, type DrainCounts, frozenField, openGateSummary, type Statu
 import { renderContextLine, renderStatusText } from "./status-render";
 
 /** Wires store, origin router, channel adapters, unix socket and timers; owns recovery on start and graceful stop. */
+type AdapterDropEvent = "adapter_start_failed" | "adapter_detached";
+
 export class Daemon {
 	readonly #options: DaemonOptions;
 	readonly #clock: MailboxClock;
 	/** `HH:MM` in the bot's zone (`config.timezone`), for a card's result line. */
 	readonly #clockFormat: Intl.DateTimeFormat;
 	readonly #log: Logger;
-	readonly #drivers = new Map<string, NamespacedDriver>();
 	/** Unique per Daemon instance; `bootId` is the kernel boot id and repeats across daemon restarts. */
 	readonly #incarnation = randomUUID().slice(0, 8);
 	#driverCount = 0;
@@ -125,6 +126,7 @@ export class Daemon {
 	#router: OriginRouter | undefined;
 	#monitors: MonitorScheduler | undefined;
 	readonly #adapters = new Map<ChatPlatform, ChannelAdapter>(); // one adapter per bound platform, built at start
+	readonly #detachedAdapters = new Map<string, AdapterLoss>(); // tombstones of dropped adapters, kept for status/heartbeat/doctor
 	#ipc: IpcServer | undefined;
 	#timer: NodeJS.Timeout | undefined;
 	#lastMediaSweep = 0;
@@ -137,16 +139,20 @@ export class Daemon {
 	#taskSweeping = false;
 	#taskSweepAgain = false; // a sweep was asked for while one ran (a check job ended): it runs once more right after
 	readonly #taskSweepDue = new Set<string>(); // tasks whose check job just ended: the next sweep judges them whatever their cadence
-	#checkRunner: TaskCheckRunner | undefined; // the `[check: …]` queue of local tasks: the sweep asks it for checks instead of running them
+	#checkRunner: TaskCheckRunner | undefined; // the `[check: …]` queues: the sweep asks them for checks instead of running them
+	#remoteCheckRunner: TaskCheckRunner | undefined;
 	#herdrHealth: HerdrHealthProbe | undefined; // local `herdr status server` check on the sweep cadence (herdr on only); feeds `herdr_unreachable`
-	/** Background lane tick / mailbox idle sweep in flight: the sweep never awaits them, and never overlaps them. */
-	readonly #bgSweeps = new Set<"lane" | "idle">();
+	/** Background lane tick / mailbox idle sweep in flight: the shutdown awaits them, and the sweep never overlaps them. */
+	readonly #bgSweeps = new Map<"lane" | "idle", Promise<unknown>>();
 	/** The peer silence sweep runs only once the startup Discord recovery pass has fed in the posts missed meanwhile. */
 	#peerSilenceArmed = false;
 	#pumping: Promise<void> = Promise.resolve();
+	/** The sweep chain in flight: the shutdown waits for it, so a sweep cannot start work after the idle-waits resolve. */
+	#sweeping: Promise<void> = Promise.resolve();
 	#stopped = false;
 	#stopPromise: Promise<void> | undefined; // the in-flight shutdown; a re-entering stop() awaits it instead of returning
 	#heartbeat: SweepHeartbeatWriter | undefined;
+	#bootBackupWorker: BootBackupHandle | undefined;
 	/** `<home>/FROZEN` re-read within seconds; autonomous paths (dispatch, monitors, lanes, task reminders) consult it. */
 	readonly #frozen: () => FreezeState | undefined;
 	#broker: ApprovalBroker | undefined;
@@ -213,6 +219,9 @@ export class Daemon {
 			},
 			get checkRunner() {
 				return daemon.#checkRunner;
+			},
+			get remoteCheckRunner() {
+				return daemon.#remoteCheckRunner;
 			},
 			get taskSweeper() {
 				return daemon.#taskSweeper;
@@ -322,11 +331,11 @@ export class Daemon {
 			this.#options.driverFactory(originKey, sessionDir),
 			`${this.#incarnation}-${this.#driverCount}`,
 		);
-		this.#drivers.set(originKey, driver);
 		return driver;
 	}
 
 	async start(): Promise<void> {
+		if (this.#stopped) throw new Error("daemon stopped before start");
 		const config = this.#options.config;
 		// The text this boot runs on: recorded as last-good at ready only if nobody edited the file meanwhile.
 		const bootConfigText =
@@ -347,6 +356,7 @@ export class Daemon {
 		store.setPeerCallPolicy(peerCallPolicyOf(config));
 		store.setAlertChannel({ discord: config.channels.discord?.alertChannelId });
 		this.#store = store;
+		seedEstablishedOnboarding(store, log);
 		// The wiki result notes; `config.wikiNotes` is read on every use, so a reload turns them on or off.
 		const wikiNotes = new WikiNotes({
 			config: () => this.#options.config.wikiNotes,
@@ -388,10 +398,9 @@ export class Daemon {
 			pid: process.pid,
 			omp_version: this.#options.ompVersion,
 			recovered_inflight: store.recoveredInflight,
-			requeued_ambiguous: store.requeueAmbiguous(),
 		});
 		for (const { field, reason } of config.warnings ?? []) log.warn("config_warning", { field, reason });
-		this.#bootBackup();
+		await this.#bootBackup();
 
 		// Rows of a removed platform (`slack/…`, `teams/…`) have no adapter to answer on: close them without running a turn.
 		for (const state of ["pending", "dispatched"] as const) {
@@ -401,6 +410,8 @@ export class Daemon {
 				log.info("inbound_discarded", { reason: "platform_removed", id: row.platformMessageId, origin: row.originKey });
 			}
 		}
+		for (const row of store.closeRemovedPlatformDeliveries(REMOVED_PLATFORM_PREFIXES))
+			log.info("delivery_discarded", { reason: "platform_removed", id: row.deliveryId, origin: row.originKey });
 
 		// Rule (2): settle dispatched rows of the dead process before any new child is started.
 		const recovered = await recoverDispatched({
@@ -463,8 +474,6 @@ export class Daemon {
 					? undefined
 					: boardNoticeFor(store, originKey),
 			costCap: () => this.#options.config.costCap,
-			budgetProvider: () => this.#budgetCommand(),
-			briefingProvider: (originKey, threadRef) => this.#brief(originKey, threadRef),
 			restartProvider: (originKey, threadRef) => restart.request(originKey, threadRef),
 			usageResetProvider: (arg) => this.#quota.resetUsage(arg),
 			commandPicker: (info) => this.#picker.open(info),
@@ -504,6 +513,7 @@ export class Daemon {
 			onColdCache: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatColdCacheNotice(info)),
 			coldResumeRotateTokens: () => coldResumeTokens(this.#options.config),
 			onColdResumeRotated: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatColdResumeNotice(info)),
+			onLargeLaneSession: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatLargeLaneSessionNotice(info)),
 			onSessionMismatch: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatSessionMismatchNotice(info)),
 			// A monitor's turn has no thread to warn: the log line is its record.
 			onTurnCostCap: (info) => {
@@ -528,10 +538,7 @@ export class Daemon {
 				this.#approval.dropInput(info.originKey, "turn_ended");
 				noteAgyTaskLimit(this.#ctx, info); // a headless agy 429: blocked + one card, in the background
 			},
-			onStallEscalate: (info) => {
-				const owner = ownerTarget(this.#ctx, "stall");
-				void owner?.adapter.postNotice(owner.channel, formatStallNotice(info));
-			},
+			onStallEscalate: (info) => notifyStall(this.#ctx, info),
 			dialogs: {
 				open: (originKey) => this.#approval.openDialogs(originKey),
 				answer: (originKey, text) => this.#approval.answerDialog(originKey, text),
@@ -607,7 +614,8 @@ export class Daemon {
 					: platform === "web"
 						? WEB_OWNER_USER_ID
 						: undefined,
-			laneBusy: (originKey) => this.#router?.mailbox(originKey).state.busy ?? false,
+			// A turn still starting counts as busy: `state.busy` is set only once the prompt resolves.
+			laneBusy: (originKey) => this.#router?.mailbox(originKey).turnPending ?? false,
 			laneModels: () => this.#options.config.lanes?.models,
 			ownerSilenceConfig: () => this.#options.config,
 			// A merged lane's non-blocking leftovers (`leftovers`) go to followups.jsonl; a closing lane's file evidence to lanes/.
@@ -650,12 +658,11 @@ export class Daemon {
 			picker: this.#picker,
 			statusText: (originKey) => this.#statusText(originKey),
 		});
-		const deliveriesOf = deliverySources(store, config, crash);
 		for (const binding of this.#options.channels) {
 			const platform = binding.port.platform;
 			const adapter = binding.createAdapter({
 				core,
-				deliveries: deliveriesOf(platform),
+				deliveries: deliverySources(store, config, crash)(platform),
 				clock: this.#clock,
 				log,
 				config,
@@ -666,21 +673,24 @@ export class Daemon {
 		}
 		// One failed platform is stopped and dropped; pending rows stay for next boot unless all adapters fail.
 		const started = [...this.#adapters.values()];
-		const failed = (
-			await Promise.all(
-				started.map(async (adapter) => {
-					try {
-						await adapter.start();
-						return [];
-					} catch (error) {
-						await this.#dropAdapter(adapter, "adapter_start_failed", error);
-						return [adapter.platform];
-					}
-				}),
-			)
-		).flat();
+		const failed: string[] = [];
+		let firstError: unknown;
+		await Promise.all(
+			started.map((adapter) =>
+				adapter.start().then(
+					() => undefined,
+					(error: unknown) =>
+						this.#dropAdapter(adapter, "adapter_start_failed", error).then(() => {
+							firstError ??= error;
+							failed.push(`${adapter.platform}: ${oneLine(errorText(error), 200)}`);
+						}),
+				),
+			),
+		);
 		if (started.length > 0 && failed.length === started.length)
-			throw new Error(`every chat adapter failed to start: ${failed.join(", ")}`);
+			throw new Error(`every chat adapter failed to start: ${failed.join(", ")}`, { cause: firstError });
+		// A stop that landed during adapter start ends the boot here: the tail below must not run after the shutdown.
+		if (this.#stopped) throw new Error("daemon stopped before start");
 
 		// A waiting click cannot outlive the process: expire every pending card and say so on them.
 		void this.#broker.expireStale(false).catch((error) => log.warn("approval_expire_failed", { error: String(error) }));
@@ -711,6 +721,7 @@ export class Daemon {
 		});
 		this.#herdrHealth = sweep.herdrHealth;
 		this.#checkRunner = sweep.checkRunner;
+		this.#remoteCheckRunner = sweep.remoteCheckRunner;
 		this.#taskSweeper = sweep.taskSweeper;
 		this.#ipc = startIpcServer(this.socketPath, (request) => handleIpc(this.#ctx, this, this.#landing, request));
 		// "Back" is told once the process can be reached (an earlier failed start leaves the marker), before a recovered turn's post.
@@ -722,7 +733,12 @@ export class Daemon {
 			dispatchPending(this.#ctx, originKey);
 		// A [TASK] closed `done` while the daemon was down gets its note now.
 		await wikiNotes.backfillTasks();
-		this.#timer = setInterval(() => void this.sweep(), this.#options.sweepMs ?? DEFAULT_SWEEP_MS);
+		// A stop that landed during the backfill ends the boot here: no re-armed timer, no daemon_ready after the stop.
+		if (this.#stopped) throw new Error("daemon stopped before start");
+		this.#timer = setInterval(() => {
+			// Chained, so the shutdown wait sees every sweep: an overlapping tick waits behind the running one.
+			this.#sweeping = this.#sweeping.then(() => this.sweep());
+		}, this.#options.sweepMs ?? DEFAULT_SWEEP_MS);
 		this.#nudgePump();
 		// Proof of life from the very first moment: a fresh stamp means the sweep_stalled gate starts closed.
 		this.#beat();
@@ -740,12 +756,9 @@ export class Daemon {
 	}
 
 	/** Stops one detached/failed platform adapter while keeping the remaining platforms and daemon services up. */
-	async #dropAdapter(
-		adapter: ChannelAdapter,
-		event: "adapter_start_failed" | "adapter_detached",
-		error: unknown,
-	): Promise<void> {
+	async #dropAdapter(adapter: ChannelAdapter, event: AdapterDropEvent, error: unknown): Promise<void> {
 		this.#log.error(event, { platform: adapter.platform, ...errorFields(error) });
+		this.#detachedAdapters.set(adapter.platform, lossOfAdapter(error, this.#clock.now()));
 		if (this.#adapters.get(adapter.platform) === adapter) this.#adapters.delete(adapter.platform);
 		await adapter
 			.stop()
@@ -777,6 +790,8 @@ export class Daemon {
 
 	/** One sweep of the interval chain; never rejects so a failed step only skips the beat and logs `sweep_failed`. */
 	async sweep(): Promise<void> {
+		// A stop already landed: no step runs, so the shutdown's idle-waits are not defeated by work starting after them.
+		if (this.#stopped) return;
 		// The step a failure is attributed to: the outer catch cannot tell pump from the media sweep from the beat.
 		let step = "pump";
 		const run = async (name: string, work: () => void) => {
@@ -785,6 +800,7 @@ export class Daemon {
 		};
 		try {
 			await run("pump", () => this.pump());
+			await run("delivery_sweep", () => sweepDeliveries(this.#store, this.#log));
 			await run("sweep_stalls", () => this.#router?.sweepStalls());
 			await run("lane_tick", () => this.#startLaneTick());
 			try {
@@ -815,7 +831,6 @@ export class Daemon {
 				?.expireStale()
 				.catch((error: unknown) => this.#log.warn("approval_expire_failed", { error: String(error) }));
 			await run("media_sweep", () => this.#sweepMedia());
-			await run("review_skills", () => this.#review.maybeReviewSkills());
 			await run("review_candidates", () => this.#review.maybeProposeCandidates());
 			await run("beat", () => this.#beat());
 		} catch (error) {
@@ -826,10 +841,10 @@ export class Daemon {
 	/** Run lane tick / idle sweep in the background without awaiting or overlapping them. */
 	#runBgSweep(kind: "lane" | "idle", work: () => Promise<unknown>, errEvent: string): void {
 		if (this.#bgSweeps.has(kind) || this.#stopped) return;
-		this.#bgSweeps.add(kind);
-		void work()
+		const run = work()
 			.catch((error: unknown) => this.#log.error(errEvent, { ...errorFields(error) }))
 			.finally(() => this.#bgSweeps.delete(kind));
+		this.#bgSweeps.set(kind, run);
 	}
 
 	#startLaneTick(): void {
@@ -844,11 +859,11 @@ export class Daemon {
 
 	/** Records a finished sweep in the heartbeat stamp; a stale stamp opens the `sweep_stalled` gate. */
 	#beat(): void {
-		const heartbeat = this.#heartbeat;
-		if (heartbeat === undefined) return;
+		if (this.#heartbeat === undefined) return;
 		try {
-			const loopMs = heartbeat.beat(this.#clock.now(), {
+			const loopMs = this.#heartbeat.beat(this.#clock.now(), {
 				discord: this.#adapters.get("discord")?.connectionState(),
+				detachedSince: this.#detachedAdapters.get("discord")?.at,
 				draining: this.#router?.draining === true,
 			});
 			if (loopMs > EVENT_LOOP_WARN_MS) this.#log.warn("event_loop_blocked", { loop_ms: loopMs });
@@ -858,31 +873,17 @@ export class Daemon {
 	}
 
 	/** First install without a backup stamp runs one boot backup before the first gate sweep. */
-	#bootBackup(): void {
-		const { homeDir, maxBundleBytes } = this.#options.config;
-		if (readStamp(join(homeDir, "backups")) !== undefined) return;
+	async #bootBackup(): Promise<void> {
+		if (readStamp(join(this.#options.config.homeDir, "backups")) !== undefined) return;
+		// The daemon's clock keeps the gates fresh; a synchronous backup of a slow, large home would stall the watchdog beat and boot-loop.
+		const worker = startBootBackup(this.#options.config, new Date(this.#clock.now()), this.#options.bootBackup);
+		this.#bootBackupWorker = worker;
 		try {
-			// The daemon's clock, so the gates (judged on the same clock) see a fresh stamp.
-			const result = (this.#options.bootBackup ?? runBackup)({
-				homeDir,
-				now: new Date(this.#clock.now()),
-				...(maxBundleBytes === undefined ? {} : { maxBundleBytes }),
-			});
+			const result = await worker.done;
 			this.#log.info("boot_backup_done", { file: result.file, bundle: result.bundle ?? "none" });
 		} catch (error) {
 			this.#log.warn("boot_backup_failed", { error: String(error) });
 		}
-	}
-
-	/** The day's cost state (ledger total, ceiling), read on every `!budget` so a reload or midnight needs no restart; none before the store. */
-	#dailyBudget(now = this.#clock.now()): DailyBudgetState | undefined {
-		const store = this.#store;
-		if (store === undefined) return undefined;
-		return dailyBudgetState({
-			store,
-			day: ledgerDay(now, this.#options.config.timezone),
-			cap: this.#options.config.costCap?.dailyUsd,
-		});
 	}
 
 	/** Peer silence alerts, from the first sweep after the startup recovery. */
@@ -892,60 +893,6 @@ export class Daemon {
 		if (alerts === 0) return;
 		this.#log.info("peer_silence_alerted", { count: alerts });
 		this.#nudgePump();
-	}
-
-	/**
-	 * `!brief`: the status the page shows, as one PNG uploaded to the asking thread — no model call. Assembled like the
-	 * dashboard CLI's snapshot, except the daemon answers its own `status` op and no herdr board is started here.
-	 */
-	async #brief(originKey: string, threadRef: string): Promise<void> {
-		const store = this.#store;
-		if (store === undefined) throw new Error("장부가 아직 열리지 않았습니다");
-		const config = this.#options.config;
-		const route = this.#channels.forThreadRef(threadRef);
-		if (route === undefined) throw new Error("이 대화의 채널을 찾지 못했습니다");
-		const now = this.#clock.now();
-		// The daemon's own line to itself: the same shape the socket returns, so the snapshot sections read the same.
-		const snapshot = await snapshotReader({
-			homeDir: config.homeDir,
-			config,
-			now: () => this.#clock.now(),
-			callDaemon: async () => ({ ok: true, status: this.status() }),
-			// The snapshot's own herdr/ssh/git calls always use the real runner: `briefingRun` is the capture seam only.
-			run: realProcessRunner,
-		})();
-		const dir = join(config.homeDir, "media", "briefing");
-		mkdirSync(dir, { recursive: true });
-		// `<YYYYMMDD-HHmmss in the bot's zone>-<suffix>`: the suffix is per render, so two briefings in the same second never collide.
-		const out = join(dir, `${briefingFileName(now, this.#options.config.timezone)}-${randomUUID().slice(0, 8)}.png`);
-		const startedAt = Date.now();
-		const size = await renderPng(renderBriefingHtml(snapshot, now), out, {
-			chromium: config.briefing?.chromium ?? "chromium",
-			width: BRIEFING_WIDTH,
-			timeoutMs: BRIEFING_TIMEOUT_MS,
-			...(this.#options.briefingRun === undefined ? {} : { run: this.#options.briefingRun }),
-		});
-		await route.port.uploadFile(route.target, {
-			path: out,
-			title: `jabbu 브리핑 ${localIso(now, this.#options.config.timezone).slice(11, 16)}`,
-			comment: briefingSummaryLine(snapshot),
-		});
-		this.#log.info("briefing_rendered", { origin: originKey, ms: Date.now() - startedAt, height: size.height });
-	}
-
-	/** `!budget`: today's totals, top origins and both ceilings. The ceilings only warn; nothing is stopped by them. */
-	async #budgetCommand(): Promise<string> {
-		const store = this.#store;
-		if (store === undefined) return "비용 장부가 아직 열리지 않았습니다.";
-		const state = this.#dailyBudget();
-		if (state === undefined) return "비용 장부가 아직 열리지 않았습니다.";
-		return renderBudget({
-			day: state.day,
-			total: state.cost,
-			top: store.topDailyOrigins(state.day, 3),
-			turnCap: this.#options.config.costCap?.turnUsd,
-			dailyCap: state.cap,
-		});
 	}
 
 	/** Once a minute, in the background: the wiki notes of conversation turns whose day (or turn) is over. */
@@ -1022,10 +969,9 @@ export class Daemon {
 
 	/** The cheap counts the hourly `service_alive` log line carries. */
 	aliveFields(): Record<string, number> {
-		const store = this.#store;
-		const inbound = store?.countInboundByState();
+		const inbound = this.#store?.countInboundByState();
 		return {
-			origins: store?.distinctInboundOrigins().length ?? 0,
+			origins: this.#store?.distinctInboundOrigins().length ?? 0,
 			busy: this.#router?.busyOrigins().length ?? 0,
 			pending: inbound?.pending ?? 0,
 			dispatched: inbound?.dispatched ?? 0,
@@ -1043,16 +989,12 @@ export class Daemon {
 
 	/** `jabbu-pocket drain`: hold new turns, steers, monitor fires and skill reviews back so a restart cuts nothing (inbound stays `pending`; memory only, the restart ends it, ending it early dispatches what waited). */
 	setDraining(on: boolean): void {
-		const router = this.#router;
-		if (router === undefined || router.draining === on) return;
-		router.draining = on;
+		if (this.#router === undefined || this.#router.draining === on) return;
+		this.#router.draining = on;
 		this.#drainDeferNoticed.clear();
 		this.#log.info(on ? "drain_started" : "drain_cancelled", { ...this.drainCounts() });
-		if (on) {
-			this.#announceDrain();
-			return;
-		}
-		this.#announceMarker("cancelled");
+		if (on) this.#announceDrain();
+		else this.#announceMarker("cancelled");
 		for (const originKey of new Set(this.store.listInbound({ state: "pending" }).map((row) => row.originKey)))
 			dispatchPending(this.#ctx, originKey);
 	}
@@ -1065,10 +1007,9 @@ export class Daemon {
 	async drainCut(
 		applyStamp: string,
 	): Promise<{ ok: true; opRefs: number; approvals: number } | { ok: false; error: string }> {
-		const router = this.#router;
 		const store = this.#store;
 		const broker = this.#broker;
-		if (router?.draining !== true || store === undefined || broker === undefined)
+		if (this.#router?.draining !== true || store === undefined || broker === undefined)
 			return { ok: false, error: "not draining" };
 		const approvals = new Map<string, string>();
 		for (const request of broker.pendingRequests()) {
@@ -1095,10 +1036,8 @@ export class Daemon {
 		return { ok: true, opRefs: opRefs.length, approvals: cancelled };
 	}
 
-	/**
-	 * `jabbu-pocket reload` / SIGHUP: re-reads config.json and applies the live fields (see `LIVE_FIELDS`); restart-bound
-	 * fields are reported, not applied. An unreadable or invalid file keeps the running config untouched.
-	 */
+	/** `jabbu-pocket reload` / SIGHUP: re-reads config.json and applies the live fields (see `LIVE_FIELDS`); restart-bound
+	 * fields are reported, not applied. An unreadable or invalid file keeps the running config untouched. */
 	reloadConfig(trigger: "ipc" | "sighup"): ReloadResult {
 		const current = this.#options.config;
 		let fresh: JabbuConfig;
@@ -1164,10 +1103,8 @@ export class Daemon {
 		postThreadNotices(this.#ctx, threads, RESTART_NOTICE_TEXT.draining);
 	}
 
-	/**
-	 * Consumes the drain marker: "back" at the next start (a marker older than {@link RESTART_NOTICE_STALE_MS} is an
-	 * unrelated leftover and is dropped silently), "cancelled" when the drain ends without a restart.
-	 */
+	/** Consumes the drain marker: "back" at the next start (a marker older than {@link RESTART_NOTICE_STALE_MS} is an
+	 * unrelated leftover and is dropped silently), "cancelled" when the drain ends without a restart. */
 	#announceMarker(kind: "back" | "cancelled"): void {
 		const { config } = this.#options;
 		const marker = takeRestartMarker(config.homeDir, (reason) =>
@@ -1204,7 +1141,7 @@ export class Daemon {
 			(originKey) => {
 				const state = router?.mailbox(originKey).state;
 				return {
-					ompPid: state?.driverRunning ? (this.#drivers.get(originKey)?.pid ?? null) : null,
+					ompPid: state?.ompPid ?? null,
 					busy: state?.busy ?? false,
 				};
 			},
@@ -1215,20 +1152,23 @@ export class Daemon {
 				this.#options.hostLoad,
 				this.#options.statfs,
 			),
+			packageVersion(),
 		);
-		const withFreeze = { ...report, ...frozenField(this.#options.config.homeDir) };
+		const withFreeze = {
+			...report,
+			...frozenField(this.#options.config.homeDir),
+			log: logHealth(this.#options.config.homeDir),
+		};
 		withFreeze.hostSessions = hostSessionsInfo(gateOptionsFromConfig(this.#options.config).hostSessionCeiling);
 		const agyAccounts = this.#options.agyStatus?.();
 		if (agyAccounts !== undefined) withFreeze.agyAccounts = agyAccounts;
+		if (this.#detachedAdapters.size > 0) withFreeze.detachedAdapters = toDetachedAdapters(this.#detachedAdapters);
 		return router?.draining ? { ...withFreeze, drain: this.drainCounts() } : withFreeze;
 	}
 
-	/**
-	 * `jabbu-pocket inject`: the bot posts a `🧪 inject <nonce>` root message in the conversation and an owner message is fed
-	 * through that platform adapter's own message path (same normalizeInbound, same fencing of `quoted`), threaded under
-	 * that root. With `thread` the marker is a reply in that existing thread (a Discord DM: a reply to that message) and
-	 * the owner message a reply of it.
-	 */
+	/** `jabbu-pocket inject`: the bot posts a `🧪 inject <nonce>` root message in the conversation and feeds the owner
+	 * message through that platform adapter's own path (same normalizeInbound, same fencing of `quoted`), threaded under
+	 * that root (with `thread`: a reply in that existing thread, and the owner message a reply of it). */
 	async inject(request: InjectRequest): Promise<InjectResult> {
 		if (this.#adapters.size === 0) throw new Error("daemon not started");
 		if (request.asOwner !== true) throw new Error("inject requires --as-owner");
@@ -1318,6 +1258,7 @@ export class Daemon {
 	async stop(): Promise<void> {
 		if (this.#stopPromise === undefined) {
 			this.#stopped = true;
+			this.#review.stop();
 			this.#router?.stopDispatching();
 			// Stop monitors before any await so an in-flight sweep cannot start a new cron command.
 			this.#monitors?.stop();
@@ -1327,19 +1268,25 @@ export class Daemon {
 	}
 
 	async #shutdown(): Promise<void> {
+		this.#bootBackupWorker?.terminate(); // a stop requested mid-backup ends the worker, so `start()` resumes
 		clearInterval(this.#timer);
 		this.#lanes?.stop();
 		this.#landing.stop();
 		await this.#taskGates?.stop();
-		await this.#checkRunner?.stop();
+		await Promise.all([this.#checkRunner?.stop(), this.#remoteCheckRunner?.stop()]);
 		this.#heartbeat?.stop();
 		this.#heartbeat = undefined;
 		installProcessAudit(undefined);
-		this.#ipc?.stop();
+		await this.#ipc?.stop();
 		for (const adapter of this.#adapters.values()) await adapter.stop();
 		await this.#pumping;
+		await this.#boundedIdle(this.#sweeping, "stop_sweep_timeout");
+		await this.#boundedIdle(Promise.allSettled(this.#bgSweeps.values()), "stop_sweep_timeout");
 		await this.#monitors?.idle();
 		await this.#drainRunningTurns();
+		// Bounded, because the fence in `stop()` starts nothing new: this only waits out a review already in flight
+		// (still orphaned past the bound); a candidate pass waits on a click, its writes done.
+		await this.#boundedIdle(this.#review.idle(), "stop_review_timeout");
 		await this.#opsPanel.idle();
 		await this.#quota.idle();
 		await this.#router?.close();
@@ -1347,15 +1294,22 @@ export class Daemon {
 		this.#log.info("daemon_stop", { boot: this.#options.bootId });
 	}
 
+	/** Runs `work` under the stop-drain bound; a bound expiry warns `event` instead of hanging the stop. */
+	async #boundedIdle(work: Promise<unknown>, event: string): Promise<void> {
+		const boundMs = this.#options.stopDrainMs ?? STOP_DRAIN_MS;
+		// A 0 bound waits for nothing (the review/drain pattern); otherwise the race warns instead of hanging the stop.
+		const done = boundMs <= 0 || (await Promise.race([work.then(() => true), Bun.sleep(boundMs).then(() => false)]));
+		if (!done) this.#log.warn(event, { boundMs });
+	}
+
 	/** The bounded wait between intake stop and child stop; a no-op when nothing runs or the bound is 0. */
 	async #drainRunningTurns(): Promise<void> {
-		const router = this.#router;
 		const boundMs = this.#options.stopDrainMs ?? STOP_DRAIN_MS;
-		if (router === undefined || boundMs <= 0) return;
-		const busy = router.busyOrigins();
+		if (this.#router === undefined || boundMs <= 0) return;
+		const busy = this.#router.busyOrigins();
 		if (busy.length === 0) return;
 		const startedAt = this.#clock.now();
-		const stillBusy = await router.drainRunning(boundMs);
+		const stillBusy = await this.#router.drainRunning(boundMs);
 		if (stillBusy.length > 0) this.#log.warn("stop_drain_timeout", { origins: stillBusy, boundMs });
 		else this.#log.info("stop_drained", { origins: busy, drainMs: this.#clock.now() - startedAt });
 	}

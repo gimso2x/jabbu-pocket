@@ -14,6 +14,7 @@ import {
 	workerAgyOf,
 } from "./config-agy";
 import { validateDashboardExtras } from "./config-dashboard";
+import { assertNoDuplicateKeys } from "./config-json";
 import { type OpsPanelConfig, opsPanelOf } from "./config-ops-panel";
 import { costCapOf, type QuotaGateConfig, quotaGateOf } from "./config-quota";
 import { SLACK_KEYS } from "./config-removed-keys";
@@ -141,7 +142,6 @@ const ROOT_KEYS = new Set([
 	"coldResumeRotateTokens",
 	"idleKeepResident",
 	"idStart",
-	"skillReviewTurns",
 	"ownerSilenceFallbackMinutes",
 	"peerHopLimit",
 	"peerSilenceAlert",
@@ -161,7 +161,6 @@ const ROOT_KEYS = new Set([
 	"wikiNotes",
 	"hostTools",
 	"dashboard",
-	"briefing",
 	"lanes",
 	"candidates",
 	"timezone",
@@ -235,8 +234,6 @@ export interface JabbuConfig {
 	/** Keeps idle conversation children resident until 50% context, binary change, or pressure (default true). */
 	idleKeepResident?: boolean;
 	idStart?: number; // first daily [TASK]/lane number: bots sharing a records repo or repo split the day (default 1)
-	/** Owner DM turns between background skill reviews; 0 disables. Default 10 (each review costs tokens). */
-	skillReviewTurns?: number;
 	/** Minutes a reversible owner question waits before recommendation goes ahead; 0 disables. Default 30. */
 	ownerSilenceFallbackMinutes?: number;
 	/** Peer input cap per thread: more than `turns` peer messages within `windowMinutes` are dropped. Default 3 per 30. */
@@ -326,7 +323,7 @@ export interface JabbuConfig {
 	 * Read-only status page of `jabbu-pocket dashboard` (a separate process; `--port`/`--bind` override). `bind` must be a
 	 * loopback address; the default is 127.0.0.1. Absent = the command needs `--port`. `herdrWebUrl` is herdr-web-ui's
 	 * address for the agent board's "herdr에서 답하기" links (absent = no link). `opsStatus` is a command printing the
-	 * ops-status JSON for the system view's "호스트 점검" card and a `!brief` line (absent = no card, no command run);
+	 * ops-status JSON for the system view's "호스트 점검" card (absent = no card, no command run);
 	 * `url` links the card head. `usageLimits` lists the commands of the "모델 한도" card (`omp`: argv per provider, `agy`: one argv, `agyAccount`: argv printing the agy account label, `agyAccountsDir`: multi-account dir; absent = no card, no command run). `peerHomes`: other installs on this host (`name` one word, no `:`; `home` absolute)
 	 * whose enabled monitors the monitors view lists read-only beside this install's own.
 	 */
@@ -343,11 +340,6 @@ export interface JabbuConfig {
 	};
 	/** `jabbu-pocket apply` (CLI only). `codeRollback`: code fate when a failed apply's config rollback fails too; see `CodeRollbackMode`. */
 	apply?: { codeRollback?: CodeRollbackMode };
-	/**
-	 * `!brief`: the chromium that draws the picture. `chromium` is a name on PATH or an absolute path
-	 * (default `chromium`). No existence check at load: a missing browser is reported by the briefing's failure line.
-	 */
-	briefing?: { chromium?: string };
 	/**
 	 * Improvement-candidate ledger (`<workspace>/candidates.jsonl`): a problem the self-retro saw on `minDays` distinct
 	 * days within `windowDays` is raised as a #log line (`mode` "log", default) or an owner approval card ("card", at
@@ -388,7 +380,11 @@ export function defaultHomeDir(env: Record<string, string | undefined> = process
 	// An empty value is "unset", never "" (which `resolve` would turn into the current directory).
 	const raw = env.JABBU_HOME;
 	if (!raw) return join(homedir(), ".jabbu");
-	return raw === "~" ? homedir() : raw.startsWith("~/") ? join(homedir(), raw.slice(2)) : raw;
+	if (raw === "~") return homedir();
+	if (raw.startsWith("~/")) return join(homedir(), raw.slice(2));
+	// A relative value would resolve against the process cwd (and "~other/…" is never expanded): refuse it.
+	if (!isAbsolute(raw)) throw new ConfigError("home_relative", "JABBU_HOME", "JABBU_HOME must be absolute");
+	return raw;
 }
 
 function modeString(mode: number): string {
@@ -650,7 +646,7 @@ export function readDiscordToken(config: JabbuConfig): string {
 }
 
 /** A repository entry must be a git work tree with a commit now: a wrong path would otherwise fail mid-turn, long after startup. */
-function requireGitRepo(configPath: string, repo: string, field: string): void {
+export function requireGitRepo(configPath: string, repo: string, field: string): void {
 	let workTree = false;
 	try {
 		workTree = statSync(join(repo, ".git")).isDirectory() || statSync(join(repo, ".git")).isFile();
@@ -658,10 +654,12 @@ function requireGitRepo(configPath: string, repo: string, field: string): void {
 		workTree = false;
 	}
 	if (!workTree) invalid(configPath, field);
-	// A repo without a commit never yields a HEAD (qa-l #19): require HEAD to resolve.
-	if (spawnSync("git", ["-C", repo, "rev-parse", "--verify", "-q", "HEAD"], { stdio: "ignore" }).status !== 0) {
+	// A repo without a commit never yields a HEAD (qa-l #19): require HEAD to resolve; the 10 s bound stops a wedged git hanging boot before any watchdog exists.
+	if (
+		spawnSync("git", ["-C", repo, "rev-parse", "--verify", "-q", "HEAD"], { stdio: "ignore", timeout: 10_000 })
+			.status !== 0
+	)
 		invalid(configPath, field);
-	}
 }
 
 /**
@@ -686,9 +684,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	try {
 		// A FIFO or device would block this synchronous read (the daemon's event loop on a reload) for good.
 		const kind = statSync(configPath);
-		if (!kind.isFile() && !kind.isDirectory()) {
+		if (!kind.isFile() && !kind.isDirectory())
 			throw Object.assign(new Error("not a regular file"), { code: "ENOTREG" });
-		}
 		raw = readFileSync(configPath, "utf8");
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
@@ -696,6 +693,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 		throw new ConfigError("config_unreadable", configPath, code ?? "read failed");
 	}
 	let parsed: unknown;
+	// `JSON.parse` silently keeps the last of a duplicated key; scan first so a stale duplicate fails loudly.
+	assertNoDuplicateKeys(configPath, raw.replace(/^\uFEFF/, ""));
 	try {
 		// A Windows editor may save a byte-order mark first; JSON.parse refuses it as an unnamed token.
 		parsed = JSON.parse(raw.replace(/^\uFEFF/, ""));
@@ -724,16 +723,13 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	if (ompProfile !== undefined && !OMP_PROFILE_PATTERN.test(ompProfile)) invalid(configPath, "ompProfile");
 	const overlayValue = optionalString(configPath, root, "ompConfigOverlay");
 	const ompConfigOverlay = overlayValue === undefined ? undefined : resolve(home, overlayValue);
-	if (ompConfigOverlay !== undefined) {
-		const problem = overlayProblem(ompConfigOverlay);
-		if (problem !== undefined)
-			throw new ConfigError("config_invalid", ompConfigOverlay, `field=ompConfigOverlay ${problem}`);
-	}
+	const problem = ompConfigOverlay === undefined ? undefined : overlayProblem(ompConfigOverlay);
+	if (ompConfigOverlay !== undefined && problem !== undefined)
+		throw new ConfigError("config_invalid", ompConfigOverlay, `field=ompConfigOverlay ${problem}`);
 
 	const agent = root.agent;
-	if (agent !== undefined && agent !== "omp" && agent !== "agy") {
+	if (agent !== undefined && agent !== "omp" && agent !== "agy")
 		throw new ConfigError("config_invalid", configPath, "field=agent (omp·agy만; claude 에이전트는 제거됨)");
-	}
 	const agyExecutable = agyExecutableOf(configPath, root);
 	const agyAccounts = agyAccountsOf(configPath, root.agyAccounts);
 
@@ -747,7 +743,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	const coldResumeRotateTokens = optionalInt(configPath, root, "coldResumeRotateTokens", 0);
 	const idleKeepResident = root.idleKeepResident;
 	if (idleKeepResident !== undefined && typeof idleKeepResident !== "boolean") invalid(configPath, "idleKeepResident");
-	const skillReviewTurns = optionalInt(configPath, root, "skillReviewTurns", 0);
 	const ownerSilenceFallbackMinutes = optionalInt(configPath, root, "ownerSilenceFallbackMinutes", 0);
 	const hostSessionCeiling = optionalInt(configPath, root, "hostSessionCeiling", 0);
 
@@ -779,10 +774,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	if (peerHopLimit !== undefined) {
 		const record = asRecord(peerHopLimit);
 		if (record === undefined) invalid(configPath, "peerHopLimit");
-		for (const key of ["turns", "windowMinutes"]) {
-			const value = record[key];
-			if (!Number.isSafeInteger(value) || (value as number) < 1) invalid(configPath, `peerHopLimit.${key}`);
-		}
+		for (const key of ["turns", "windowMinutes"])
+			if (!Number.isSafeInteger(record[key]) || (record[key] as number) < 1) invalid(configPath, `peerHopLimit.${key}`);
 		for (const key of Object.keys(record)) {
 			if (key !== "turns" && key !== "windowMinutes") invalid(configPath, `peerHopLimit.${key}`);
 		}
@@ -795,14 +788,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 			if (key !== "minutes") invalid(configPath, `peerSilenceAlert.${key}`);
 		}
 		const minutes = record.minutes;
-		if (
-			typeof minutes !== "number" ||
-			!Number.isInteger(minutes) ||
-			minutes < 0 ||
-			minutes > PEER_SILENCE_MAX_MINUTES
-		) {
+		if (typeof minutes !== "number" || !Number.isInteger(minutes) || minutes < 0 || minutes > PEER_SILENCE_MAX_MINUTES)
 			invalid(configPath, "peerSilenceAlert.minutes");
-		}
 		peerSilenceAlert = { minutes };
 	}
 
@@ -812,21 +799,21 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	const workerOmpArgs = optionalArgList(configPath, root, "workerOmpArgs");
 	const workerAgy = workerAgyOf(configPath, root.workerAgy);
 	const agyMcpServers = agyMcpServersOf(configPath, root.agyMcpServers);
+	// The agy pool and MCP servers are only built when `agent` is "agy"; with "omp" they would be silently dead.
+	if (agent !== "agy" && (agyAccounts !== undefined || agyMcpServers !== undefined)) invalid(configPath, "agent");
 
 	const offsiteRaw = root.offsite;
 	let offsite: JabbuConfig["offsite"];
 	if (offsiteRaw !== undefined) {
 		const record = asRecord(offsiteRaw);
-		if (record === undefined || typeof record.ssh !== "string" || !OFFSITE_SSH.test(record.ssh)) {
+		if (record === undefined || typeof record.ssh !== "string" || !OFFSITE_SSH.test(record.ssh))
 			invalid(configPath, "offsite.ssh");
-		}
 		if (
 			typeof record?.remoteDir !== "string" ||
 			!OFFSITE_DIR.test(record.remoteDir) ||
 			record.remoteDir.split("/").some((part) => part === "..")
-		) {
+		)
 			invalid(configPath, "offsite.remoteDir");
-		}
 		// `~//x` would make scp's path absolute and `//` leave no directory: repeated slashes collapse here, and a
 		// value that is only slashes still loads (it always did) but is flagged, and the off-site run refuses it.
 		const remoteDir = (record.remoteDir as string).replace(/\/{2,}/g, "/");
@@ -847,12 +834,10 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	const herdrBoard = root.herdrBoard;
 	if (herdrBoard !== undefined) {
 		const record = asRecord(herdrBoard);
-		if (record === undefined || typeof record.url !== "string" || !/^https?:\/\/\S+$/.test(record.url)) {
+		if (record === undefined || typeof record.url !== "string" || !/^https?:\/\/\S+$/.test(record.url))
 			invalid(configPath, "herdrBoard.url");
-		}
-		if (record?.api !== undefined && (typeof record.api !== "string" || !/^https?:\/\/\S+$/.test(record.api))) {
+		if (record?.api !== undefined && (typeof record.api !== "string" || !/^https?:\/\/\S+$/.test(record.api)))
 			invalid(configPath, "herdrBoard.api");
-		}
 		for (const key of Object.keys(record ?? {})) {
 			if (key !== "url" && key !== "api") invalid(configPath, `herdrBoard.${key}`);
 		}
@@ -975,8 +960,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 		const bin = optionalString(configPath, record, "bin", "herdr.bin");
 		if (bin !== undefined && !isAbsolute(bin)) invalid(configPath, "herdr.bin");
 		herdr = bin === undefined ? {} : { bin };
-	} else if (dispatchHosts !== undefined || herdrBoard !== undefined) {
-		// Both are herdr features: without the switch they would be silently dead, so refuse the file instead.
+	} else if ([dispatchHosts, herdrBoard, workerOmpArgs, workerAgy].some((value) => value !== undefined)) {
+		// All four are herdr features: without the switch they would be silently dead, so refuse the file instead.
 		// `taskAutoLand` is not one of them: work lanes land without herdr.
 		invalid(configPath, "herdr");
 	}
@@ -1046,16 +1031,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 		}
 	}
 
-	const briefingRaw = root.briefing;
-	let briefing: { chromium?: string } | undefined;
-	if (briefingRaw !== undefined) {
-		const record = asRecord(briefingRaw);
-		if (record === undefined) invalid(configPath, "briefing");
-		for (const key of Object.keys(record)) if (key !== "chromium") invalid(configPath, `briefing.${key}`);
-		const chromium = optionalString(configPath, record, "chromium", "briefing.chromium");
-		briefing = chromium === undefined ? {} : { chromium };
-	}
-
 	const applyRaw = root.apply;
 	let apply: NonNullable<JabbuConfig["apply"]> | undefined;
 	if (applyRaw !== undefined) {
@@ -1089,9 +1064,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 		if (record.allowedHosts !== undefined && !validAllowedHosts(record.allowedHosts)) {
 			invalid(configPath, "dashboard.allowedHosts");
 		}
-		if (record.usageLimits !== undefined) {
-			dashboardUsageLimits = usageLimitsOf(configPath, record.usageLimits);
-		}
+		if (record.usageLimits !== undefined) dashboardUsageLimits = usageLimitsOf(configPath, record.usageLimits);
 		validateDashboardExtras(configPath, record);
 	}
 
@@ -1117,6 +1090,10 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 				invalid(configPath, `candidates.${key}`);
 			}
 		}
+		// A `minDays` larger than the window can never be due (at most `windowDays` distinct days are counted);
+		// unset keys take the defaults (3 / 14 — see `DEFAULT_CANDIDATES`), so compare the resolved values.
+		const { minDays, windowDays } = candidates;
+		if ((minDays ?? 3) > (windowDays ?? 14)) invalid(configPath, "candidates.minDays");
 	}
 
 	const config: JabbuConfig = {
@@ -1141,7 +1118,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	if (ompConfigOverlay !== undefined) config.ompConfigOverlay = ompConfigOverlay;
 	if (sessionRetentionDays !== undefined) config.sessionRetentionDays = sessionRetentionDays;
 	if (offsite !== undefined) config.offsite = offsite;
-	const plain = { maxBundleBytes, idleTimeoutMinutes, idleKeepResident, idStart, skillReviewTurns, hostSessionCeiling };
+	const plain = { maxBundleBytes, idleTimeoutMinutes, idleKeepResident, idStart, hostSessionCeiling };
 	for (const [key, value] of Object.entries(plain)) if (value !== undefined) Object.assign(config, { [key]: value });
 	if (coldResumeRotateTokens !== undefined) config.coldResumeRotateTokens = coldResumeRotateTokens;
 	if (ownerSilenceFallbackMinutes !== undefined) config.ownerSilenceFallbackMinutes = ownerSilenceFallbackMinutes;
@@ -1154,7 +1131,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	if (recallEnabled !== undefined) config.recallEnabled = recallEnabled;
 	if (hostTools !== undefined) config.hostTools = hostTools;
 	if (wikiNotes !== undefined) config.wikiNotes = wikiNotes;
-	if (briefing !== undefined) config.briefing = briefing;
 	if (candidates !== undefined) config.candidates = candidates;
 	if (apply !== undefined) config.apply = apply;
 	if (dashboard !== undefined) {

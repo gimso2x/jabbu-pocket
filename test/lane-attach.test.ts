@@ -250,7 +250,8 @@ describe("lane attach / detach through the daemon", () => {
 		const newer = join(lane.sessionDir, "2027-02-01T00-00-00-000Z_other.jsonl");
 		writeFileSync(newer, "");
 		utimesSync(file, new Date(1_000_000), new Date(1_000_000));
-		expect(newestSessionFile(lane.sessionDir)).toBe(newer);
+		// The empty newer file is no session (omp resumes the first non-empty one), so the attached file stays newest.
+		expect(newestSessionFile(lane.sessionDir)).toBe(file);
 
 		await ownerMessage("터미널 중에 보낸 지시", "1900000000000000100", rootTs);
 		await ownerMessage("!model fake/beta", "1900000000000000200", rootTs);
@@ -402,6 +403,23 @@ describe("lane attach / detach through the daemon", () => {
 		expect(d.store.getLane(lane.name)?.status).toBe("working");
 		expect(d.store.getLane(lane.name)?.meta.attach).toBeUndefined();
 		expect(d.store.getOrigin(lane.originKey)?.sessionFile).toBe(file);
+	});
+
+	test("CLI: omp exiting non-zero still hands the lane back, but says so and exits 1", async () => {
+		alivePids.add(process.pid);
+		const d = await startDaemon();
+		const { lane } = await runningLane(d, "cli-attach-fail");
+		const out: string[] = [];
+		const code = await lanesCommand(["attach", lane.name], home.dir, {
+			write: (line) => out.push(line),
+			error: (line) => out.push(`ERR ${line}`),
+			ompCommand: ["false"],
+		});
+		expect(code).toBe(1);
+		expect(out).toContain(`handed lane ${lane.name} back`);
+		expect(out).toContain("ERR lanes attach: omp exited 1");
+		expect(d.store.getLane(lane.name)?.status).toBe("working");
+		expect(d.store.getLane(lane.name)?.meta.attach).toBeUndefined();
 	});
 
 	test("CLI: a new session file omp created is sent as newFiles and keeps the lane paused for the owner's pick", async () => {

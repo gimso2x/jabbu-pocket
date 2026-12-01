@@ -6,6 +6,7 @@ import { runDoctor } from "../daemon/doctor";
 import { readSweepHeartbeat } from "../daemon/heartbeat";
 import { callDaemon } from "../daemon/ipc";
 import { pidAlive } from "../daemon/lock";
+import { processStartedAt } from "../daemon/proc-start";
 import {
 	type ApplyDeps,
 	type ApplyOptions,
@@ -30,6 +31,7 @@ import { STAMP_PATTERN } from "../ops/apply-lock";
 import { restoreBackupFile } from "../ops/apply-rollback-db";
 import { backupStamp, runBackup } from "../ops/backup";
 import { collectGates, gateOptionsFromConfig } from "../ops/gates";
+import { noUserSessionHint } from "../ops/user-session";
 import { checkBackupMigrates, revalidateBackup } from "./check-backup-migrates";
 import { DrainSignalGuard, socketDrainCall, waitForDrain } from "./drain";
 import { runProfileSync } from "./omp";
@@ -267,6 +269,7 @@ export function homeDeps(homeDir: string, unit: string, pathEnv: string, guard?:
 		heartbeat: () => readSweepHeartbeat(homeDir),
 		pid: process.pid,
 		isAlive: pidAlive,
+		processStartedAt,
 		isExecutable: isExecutableFile,
 		log: (line) => process.stderr.write(`${line}\n`),
 	};
@@ -322,9 +325,12 @@ async function detach(input: {
 		childArgs,
 		...(env.JABBU_HOME === undefined ? {} : { homeEnv: homeDir }),
 	});
-	const result = await spawnRunner(argv, { env: { PATH: pathEnv }, timeoutMs: SYSTEMCTL_TIMEOUT_MS });
+	const options = { env: { PATH: pathEnv }, timeoutMs: SYSTEMCTL_TIMEOUT_MS };
+	const result = await spawnRunner(argv, options);
 	if (result.code !== 0) {
 		process.stderr.write(`apply: systemd-run failed rc=${result.code}: ${result.stderr.trim()}\n`);
+		const hint = await noUserSessionHint(spawnRunner, options);
+		if (hint !== undefined) process.stderr.write(`apply: ${hint}\n`);
 		return 1;
 	}
 	process.stdout.write(`apply_detached unit=${unit} receipt=${receiptPathFor(homeDir, stamp)}\n`);

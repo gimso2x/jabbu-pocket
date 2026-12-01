@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli } from "../src/cli/index";
+import { loadConfig } from "../src/config";
 import { openBotStore } from "../src/core/origin";
 import { Daemon } from "../src/daemon/daemon";
 import { PENDING_ALERT_AFTER } from "../src/daemon/daemon-constants";
@@ -47,6 +48,21 @@ describe("FROZEN file", () => {
 		expect(clearFreeze(dir)).toBe(true);
 		expect(readFreeze(dir)).toBeUndefined();
 		expect(clearFreeze(dir)).toBe(false);
+	});
+
+	test("clearing a freeze also stamps unfrozen-from with the freeze's start (the unfreeze grace's lower bound)", () => {
+		writeFreeze(dir, { reason: "maintenance", by: "cli", now: Date.parse("2026-11-12T01:00:00Z") });
+		expect(clearFreeze(dir, Date.parse("2026-11-12T01:05:00Z"))).toBe(true);
+		expect(readFileSync(join(dir, "unfrozen-at"), "utf8").trim()).toBe("2026-11-12T01:05:00.000Z");
+		expect(readFileSync(join(dir, "unfrozen-from"), "utf8").trim()).toBe("2026-11-12T01:00:00.000Z");
+	});
+
+	test("lifting an unreadable FROZEN clears a stale unfrozen-from instead of stamping it", () => {
+		writeFileSync(join(dir, "unfrozen-from"), "2026-11-10T01:00:00.000Z\n");
+		writeFileSync(freezePath(dir), "{not json");
+		expect(clearFreeze(dir, Date.parse("2026-11-12T01:00:00Z"))).toBe(true);
+		expect(existsSync(join(dir, "unfrozen-from"))).toBe(false);
+		expect(readFileSync(join(dir, "unfrozen-at"), "utf8").trim()).toBe("2026-11-12T01:00:00.000Z");
 	});
 
 	test("a FROZEN directory: freeze fails with a clear error and no tmp, unfreeze removes it and stamps unfrozen-at (J-4)", () => {
@@ -312,11 +328,31 @@ describe("daemon under freeze", () => {
 		expect(daemon.status().frozen?.reason).toBe("test");
 	});
 
-	/**
-	 * A daemon with skillReviewTurns=1 whose owner DM already has one answered turn when the first sweep runs (the
-	 * baseline), then one more answered turn and a second sweep. Returns the driver origins and log lines.
-	 */
-	async function reviewAfterOneTurn(): Promise<{ origins: string[]; lines: string[] }> {
+	test("leftover skillReviewTurns in config.json warns unknown_key and still boots", async () => {
+		const configPath = join(home.dir, "config.json");
+		const parsed = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+		writeFileSync(configPath, JSON.stringify({ ...parsed, skillReviewTurns: 10 }), { mode: 0o600 });
+		const loaded = loadConfig(home.dir, { checkTokens: false });
+		expect(loaded.warnings).toContainEqual({ field: "skillReviewTurns", reason: "unknown_key" });
+
+		const transport = new WaitingDiscordTransport();
+		const sessions = new FakeSessionStore();
+		daemon = new Daemon({
+			...daemonTestOptions(),
+			config: loaded,
+			channels: [discordBinding(transport)],
+			log: createLogger({ sink: () => undefined, clock: { now: () => Date.now() }, redact }),
+			ompVersion: "omp-test 0",
+			bootId: "boot",
+			gateSweepMs: 0,
+			taskSweepMs: 0,
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
+		await daemon.start();
+	});
+
+	test("!distill does not start a skill review while frozen (skill_review_skipped_frozen)", async () => {
+		writeFreeze(home.dir, { reason: "test", by: "cli", now: Date.now() });
 		const sessions = new FakeSessionStore();
 		const transport = new WaitingDiscordTransport();
 		const lines: string[] = [];
@@ -324,7 +360,7 @@ describe("daemon under freeze", () => {
 		const clock = { now: () => Date.now() };
 		daemon = new Daemon({
 			...daemonTestOptions(),
-			config: { ...home.config, skillReviewTurns: 1 },
+			config: home.config,
 			channels: [discordBinding(transport)],
 			clock,
 			log: createLogger({ sink: (line) => void lines.push(line), clock, redact }),
@@ -339,29 +375,11 @@ describe("daemon under freeze", () => {
 			},
 		});
 		await daemon.start();
-		const answer = async (text: string) => {
-			await daemon?.inject({ origin: `discord/dm/${OWNER_DM}`, asOwner: true, text });
-			await transport.waitForPosts((posted) => posted.includes(`ECHO ${text}`));
-		};
-		await answer("하나");
-		await daemon.sweep(); // first look at the DM: records answered=1 as the baseline, no review yet
-		expect(origins).not.toContain(SKILL_REVIEW_ORIGIN);
-		await answer("둘");
-		await daemon.sweep(); // one more answered turn since the baseline: a review is due
-		return { origins, lines };
-	}
-
-	test("unfrozen: after the baseline sweep, skillReviewTurns more answered DM turns start a skill review", async () => {
-		const { origins } = await reviewAfterOneTurn();
-		expect(origins).toContain(SKILL_REVIEW_ORIGIN);
-	});
-
-	test("a due skill review does not start an omp turn while frozen (skill_review_skipped_frozen)", async () => {
-		writeFreeze(home.dir, { reason: "test", by: "cli", now: Date.now() });
-		const { origins, lines } = await reviewAfterOneTurn();
+		await daemon.inject({ origin: `discord/dm/${OWNER_DM}`, asOwner: true, text: "!distill" });
+		await transport.waitForPosts((posted) => posted.includes("동결 중"));
 		expect(origins).not.toContain(SKILL_REVIEW_ORIGIN);
 		expect(lines.filter((line) => line.includes("event=skill_review_skipped_frozen"))).toHaveLength(1);
-		expect(daemon?.drainCounts().turns).toBe(0);
+		expect(daemon.drainCounts().turns).toBe(0);
 	});
 });
 

@@ -88,6 +88,7 @@ export function herdrRuntime(optionsOf: (row: TaskRow) => HerdrRunnerOptions, st
 }
 
 const READ_TAIL_CHARS = 4_000;
+const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/; // a tail cut never starts on the low half of a split pair
 
 /** The Mailbox worker: origin `jabbu/task/<agent>` driven through `port`. `warn` gets a send that failed. */
 export function headlessRuntime(
@@ -138,11 +139,19 @@ export function headlessRuntime(
 			try {
 				// An agy worker has no omp session: its print driver keeps the last answer in the origin's session dir.
 				if (agyModelOf(row.workerModel) !== undefined)
-					return { ok: true, output: redact(port.lastAgyAnswer(origin) ?? "").slice(-READ_TAIL_CHARS) };
+					return {
+						ok: true,
+						output: redact(port.lastAgyAnswer(origin) ?? "")
+							.slice(-READ_TAIL_CHARS)
+							.replace(CUT_LOW_HALF, ""),
+					};
 				const found = path === undefined ? undefined : readLastAssistant(path);
 				return {
 					ok: true,
-					output: found === undefined ? "" : redact(lastAnswerOf(found).text).slice(-READ_TAIL_CHARS),
+					output:
+						found === undefined
+							? ""
+							: redact(lastAnswerOf(found).text).slice(-READ_TAIL_CHARS).replace(CUT_LOW_HALF, ""),
 				};
 			} catch (error) {
 				// A session the child has not written yet has no file: nothing to read, not a failed read.
@@ -191,9 +200,30 @@ export function runtimeFor(
 	return headlessRuntime(using.headless, using.warn);
 }
 
-/** An owner-paused task takes new work only after the hold is lifted. */
-export function releaseHold(ledger: Pick<TaskLedger, "isPaused" | "unpauseTask">, row: TaskRow): void {
-	if (ledger.isPaused(row)) ledger.unpauseTask(row.taskId);
+/**
+ * Lifts the owner pause of a task and returns a `fail` that re-applies it: the lift runs before the send, so a
+ * headless worker takes the prompt at once (its Mailbox holds rows while paused); a send that fails reports through
+ * `fail`, which puts the hold back first — a task whose resume failed stays paused instead of silently unpausing.
+ * When the task was not paused `fail` just returns its text.
+ */
+export function releaseHold(
+	ledger: Pick<TaskLedger, "get" | "isPaused" | "unpauseTask" | "pauseTask">,
+	row: TaskRow,
+): (text: string) => string {
+	if (!ledger.isPaused(row)) return (text) => text;
+	ledger.unpauseTask(row.taskId);
+	return (text) => {
+		const fresh = ledger.get(row.taskId);
+		if (fresh !== undefined && (fresh.status === "working" || fresh.status === "blocked")) {
+			try {
+				ledger.pauseTask(row.taskId);
+			} catch {
+				// The task left working/blocked while the send was in flight (e.g. it reached review): the hold
+				// has nothing to go back onto, and the failed resume still reports its failure instead of throwing.
+			}
+		}
+		return text;
+	};
 }
 
 /**

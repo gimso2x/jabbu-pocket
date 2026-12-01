@@ -1,19 +1,10 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import {
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { renderUnit } from "../src/cli/units";
 import { runCliCapture } from "./helpers/daemon-process";
 import { isRoot } from "./helpers/privileges";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 const REPO = resolve(import.meta.dir, "..");
 const MAIN = join(REPO, "src", "main.ts");
@@ -28,11 +19,7 @@ const UNITS = [
 const SERVICES = UNITS.filter((name) => name.endsWith(".service"));
 
 const dirs: string[] = [];
-function tempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	dirs.push(dir);
-	return dir;
-}
+const tempDir = (prefix: string): string => trackedTempDir(dirs, prefix);
 afterAll(() => {
 	for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
@@ -90,6 +77,9 @@ describe("jabbu-pocket units render --dry-run", () => {
 		expect(units.get("jabbu.service")?.split("\n")).toEqual(
 			expect.arrayContaining(["KillMode=mixed", "TimeoutStopSec=90"]),
 		);
+		// r34 F1: gc must pull the backup into the same transaction (After= alone orders
+		// nothing when no backup job is running), so it never prunes what was not just backed up.
+		expect(units.get("jabbu-gc.service")).toContain("\nRequires=jabbu-backup.service\n");
 		const path =
 			units
 				.get("jabbu.service")
@@ -143,6 +133,7 @@ describe("jabbu-pocket units render --instance", () => {
 		}
 		expect(units.get("jabbu-tteok.service")).toContain("Description=jabbu-tteok (chat bot");
 		expect(units.get("jabbu-tteok-gc.service")).toContain("\nAfter=jabbu-tteok-backup.service\n");
+		expect(units.get("jabbu-tteok-gc.service")).toContain("\nRequires=jabbu-tteok-backup.service\n");
 		expect(units.get("jabbu-tteok-backup.timer")).toContain("Description=jabbu-tteok daily backup timer");
 	});
 

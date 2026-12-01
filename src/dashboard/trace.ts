@@ -11,6 +11,7 @@ import type { TaskStatus } from "../tasks/ledger";
 import { agyModelOf } from "../tasks/worker-tier";
 import { hostTimezone } from "../time";
 import type { BoardCard } from "./board";
+import { readTailJsonlRecordsUntil } from "./jsonl";
 import { hasSecretsSegment, isAllowedJobCwd, type JobInfo, jobAllowedRoots, readJobFile } from "./snapshot";
 import { readTraceLanes } from "./trace-lanes";
 import {
@@ -19,7 +20,6 @@ import {
 	maskText,
 	oneLineText,
 	readBrief,
-	readJsonlRecords,
 	readTranscript,
 	type Transcript,
 } from "./trace-transcript";
@@ -30,7 +30,7 @@ import {
  */
 
 export type SpanKind = "agent" | "subagent" | "llm" | "tool" | "compaction";
-export type SpanStatus = "running" | "done" | "failed";
+export type SpanStatus = "running" | "done" | "failed" | "paused" | "blocked";
 
 export interface TraceSpan {
 	id: string;
@@ -147,7 +147,8 @@ function turnRoot(main: Transcript, live: boolean, failed: boolean, workers: Tra
  * `user` message has no turn (`no_session`).
  */
 export function readSessionTrace(file: string, now: number, live: boolean): TurnTrace {
-	const records = readJsonlRecords(file);
+	// Only the last turn is traced: widen the session's tail window until its last `user` message is covered.
+	const { records } = readTailJsonlRecordsUntil(file, (entries) => lastUserAt(entries) !== undefined);
 	const startedAt = lastUserAt(records);
 	if (startedAt === undefined) return { ok: false, error: "no_session" };
 	const window = { from: startedAt, to: Number.POSITIVE_INFINITY, live, origin: startedAt };
@@ -194,9 +195,8 @@ export function readJobTrace(
 	where: { userHome: string; sessionsRoot: string; now: number; homeDir?: string },
 ): TurnTrace {
 	const cwd = job.cwd;
-	if (cwd === null || cwd === undefined || cwd === "" || hasSecretsSegment(cwd)) {
+	if (cwd === null || cwd === undefined || cwd === "" || hasSecretsSegment(cwd))
 		return { ok: false, error: "no_session" };
-	}
 	if (where.homeDir !== undefined) {
 		const roots = jobAllowedRoots(where.homeDir, where.userHome);
 		if (!isAllowedJobCwd(cwd, roots)) return { ok: false, error: "no_session" };
@@ -227,7 +227,7 @@ export interface TraceWhere {
 /**
  * The dispatch times of the conversation's real turns, oldest first. Not every dispatched row starts a turn: a steer
  * (mailbox.ts `#steer`, `markDispatched` with the running turn's `opRef`) and a dialog answer (the same `opRef`) join
- * the turn already running, and an inline command (`!stop`, `!btw`, `!home`: mailbox.ts `markDispatched(…, entryCursor:
+ * the turn already running, and an inline command (`!stop`, `!home`: mailbox.ts `markDispatched(…, entryCursor:
  * null)`) or a failed dispatch (`failed:` op_ref, `entryCursor: null`) never reaches omp. Only `#dispatch`'s
  * `markDispatched(row, { opRef, entryCursor })` (driver.prompt) leaves a cursor and a fresh `op_ref`.
  */
@@ -243,12 +243,12 @@ function turnStarts(db: Database, originKey: string): number[] {
 		.map((row) => row.at);
 }
 
-/** What a worker's status shows: only `working` runs; `review` waits for a verdict, the worker itself is finished. */
+/** What a worker's status shows: only `working` runs; `review` waits for a verdict, the worker itself is finished; `blocked` waits on the owner and `paused` is the owner's hold — neither is a failure. */
 const TASK_SPAN_STATUS: Record<TaskStatus, SpanStatus> = {
 	working: "running",
 	review: "done",
 	done: "done",
-	blocked: "failed",
+	blocked: "blocked",
 	cancelled: "failed",
 };
 const LANE_SPAN_STATUS: Record<LaneStatus, SpanStatus> = {
@@ -256,7 +256,7 @@ const LANE_SPAN_STATUS: Record<LaneStatus, SpanStatus> = {
 	"done-claimed": "done",
 	closed: "done",
 	"not-done": "failed",
-	paused: "failed",
+	paused: "paused",
 };
 
 /** One worker found for the turn, before its span is built. */
@@ -527,6 +527,7 @@ function locateTurn(
 ):
 	| { ok: true; originKey: string; state: string; startedAt: number; to: number; starts: number[]; file: string }
 	| { ok: false; error: TraceError } {
+	if (!db.query("SELECT 1 FROM sqlite_master WHERE name='inbound'").get()) return { ok: false, error: "unknown_turn" };
 	const turn = db
 		.query<{ origin_key: string; state: string; dispatched_at: number | null }, [number]>(
 			"SELECT origin_key, state, dispatched_at FROM inbound WHERE inbound_id = ?",

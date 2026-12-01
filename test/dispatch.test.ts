@@ -109,6 +109,38 @@ describe("realProcessRunner signal", () => {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	test("an aborted signal kills a setsid grandchild too, not just the child's process group", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-abort-setsid-"));
+		let grandchild: number | undefined;
+		try {
+			const ready = fileAppears(dir, "pid");
+			const abort = new AbortController();
+			const run = realProcessRunner(["sh", "-c", "setsid sleep 300 & echo $! > pid.tmp && mv pid.tmp pid; wait"], {
+				cwd: dir,
+				timeoutMs: 600_000,
+				signal: abort.signal,
+			});
+			await within(ready, 4_000, "the grandchild pid file");
+			const pidText = readFileSync(join(dir, "pid"), "utf8").trim();
+			if (!/^\d+$/.test(pidText)) {
+				throw new Error(`no grandchild pid recorded before the abort (pid file holds ${JSON.stringify(pidText)})`);
+			}
+			grandchild = Number(pidText);
+			if (!alive(grandchild)) {
+				throw new Error(`grandchild ${grandchild} was not alive before the abort`);
+			}
+			abort.abort();
+			const result = await within(run, 4_000, "the aborted run returning");
+			expect(result.timedOut).toBe(false);
+			expect(result.code).toBeNull();
+			await goneWithin(grandchild, 4_000);
+		} finally {
+			// A runner that missed the setsid sleeper leaves it behind: clean it up so the failure is the only effect.
+			if (grandchild !== undefined && alive(grandchild)) process.kill(grandchild, "SIGKILL");
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });
 
 describe("dispatchEnv", () => {
@@ -377,6 +409,36 @@ describe("remote dispatch (host qualifier)", () => {
 		);
 		expect(log.some((line) => line.startsWith(`${ssh} 'herdr' 'agent' 'start'`))).toBe(true);
 		expect(log.some((line) => line.includes("'agent' 'prompt'") && line.includes("'복잡한 리팩터링'"))).toBe(true);
+	});
+
+	test("an agent list that is not JSON is an error, not an empty list (no name-check bypass)", async () => {
+		const run: ProcessRunner = async (cmd) =>
+			cmd.includes("'agent'") && cmd.includes("'list'")
+				? { code: 0, stdout: "herdr 0.9.5 (warning: update available)\n", timedOut: false }
+				: remoteRun(cmd, {});
+		const result = await herdrRemoteStart({
+			sshTarget: "wsl",
+			name: "jabbu-x-1",
+			task: "t",
+			cwd: "/home/dev/work",
+			options: { run },
+		});
+		expect(result).toEqual({ ok: false, error: "agent list output is not JSON" });
+	});
+
+	test("a workspace list that is not JSON is an error, not a fresh owners workspace", async () => {
+		const run: ProcessRunner = async (cmd) =>
+			cmd.includes("'workspace'") && cmd.includes("'list'")
+				? { code: 0, stdout: "herdr 0.9.5 (warning: update available)\n", timedOut: false }
+				: remoteRun(cmd, {});
+		const result = await herdrRemoteStart({
+			sshTarget: "wsl",
+			name: "jabbu-x-1",
+			task: "t",
+			cwd: "/home/dev/work",
+			options: { run },
+		});
+		expect(result).toEqual({ ok: false, error: "workspace list output is not JSON" });
 	});
 
 	test("every remote herdr word is single-quoted so ssh delivers it verbatim", async () => {

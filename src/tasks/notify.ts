@@ -5,7 +5,7 @@ import { cutCodePointSafe } from "../channel/text";
 import { parseThreadRef } from "../core/normalize";
 import { confidentBand, type ReceiptNow, receiptBlockers, receiptNowOf } from "../lanes/land";
 import { formatConfidence } from "../lanes/review";
-import { redact, redactThenClip } from "../redact";
+import { cardReason, redact, redactThenClip } from "../redact";
 import { type AutoLandPolicy, checkBlockers } from "./auto-land-policy";
 import { type BaseInfo, baseLine } from "./base-ref";
 import {
@@ -295,15 +295,15 @@ export function gateReceiptLines(gate: TaskGate | null): string[] {
 	const lines: string[] = [];
 	const review = gate?.review;
 	if (review !== undefined) {
-		const label = review.verdict === "inconclusive" ? `확인 불가(${review.reason ?? "?"})` : review.verdict;
+		const label = review.verdict === "inconclusive" ? `확인 불가(${cardReason(review.reason)})` : review.verdict;
 		const scored = review.confidence === undefined ? label : `${label} ${formatConfidence(review.confidence)}`;
 		lines.push(`🔎 독립 리뷰 ${scored} · ${review.model}`);
 	}
 	const qa = gate?.qa;
 	if (qa !== undefined) {
-		const label = qa.verdict === "inconclusive" ? `확인 불가(${qa.reason ?? "?"})` : qa.verdict;
+		const label = qa.verdict === "inconclusive" ? `확인 불가(${cardReason(qa.reason)})` : qa.verdict;
 		lines.push(`🧪 실행 QA(${qa.model.replace(/^.*\//, "").replace(/:[^:]*$/, "")}): ${label}`);
-		lines.push(...qa.findings.slice(0, 3).map((finding) => `> ${clip(finding, 200)}`));
+		lines.push(...qa.findings.slice(0, 3).map((finding) => `> ${clip(redact(finding), 200)}`));
 	}
 	return lines;
 }
@@ -592,6 +592,8 @@ export function buildLostCard(row: TaskRow, ownerUserId: string, link?: string):
 /** Screen lines a wait notice carries (the last non-empty ones), and the length each is cut to. */
 const WAIT_SCREEN_LINES = 12;
 const WAIT_SCREEN_LINE_MAX = 200;
+/** A cut inside a surrogate pair leaves its high half last; drop just that half (everything else keeps the raw cut). */
+const CUT_HIGH_HALF = /[\uD800-\uDBFF]$/;
 
 /**
  * A provider refusal on the screen tail: rate or usage limit, 429, quota, overload. Phrased as errors, so a bare
@@ -688,7 +690,7 @@ function cardTailLines(text: string): string[] {
 		.split("\n")
 		.filter((line) => line.trim() !== "")
 		.slice(-WAIT_SCREEN_LINES)
-		.map((line) => line.slice(0, WAIT_SCREEN_LINE_MAX).replaceAll("```", "ʼʼʼ"));
+		.map((line) => line.slice(0, WAIT_SCREEN_LINE_MAX).replace(CUT_HIGH_HALF, "").replaceAll("```", "ʼʼʼ"));
 }
 
 /**

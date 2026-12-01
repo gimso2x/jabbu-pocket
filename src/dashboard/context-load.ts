@@ -66,8 +66,8 @@ function readTailTokens(file: string, scan: (lines: string[]) => number | undefi
 	return tokens;
 }
 
-/** Context tokens of the newest assistant message with usage in the tail of `file`; undefined when it has none. */
-function lastUsageTokens(file: string): number | undefined {
+/** First positive `pick(record)` walking the JSONL tail newest-first (unparseable lines skipped); undefined when none. */
+function newestTokens(file: string, pick: (record: Record<string, unknown>) => number): number | undefined {
 	return readTailTokens(file, (lines) => {
 		for (const line of lines.reverse()) {
 			if (line === "") continue;
@@ -77,34 +77,30 @@ function lastUsageTokens(file: string): number | undefined {
 			} catch {
 				continue;
 			}
-			const usage = isRecord(record) && record.type === "message" ? usageOf(record) : undefined;
-			const total = (count(usage?.input) ?? 0) + (count(usage?.cacheRead) ?? 0) + (count(usage?.cacheWrite) ?? 0);
+			const total = isRecord(record) ? pick(record) : 0;
 			if (total > 0) return total;
 		}
 		return undefined;
 	});
 }
 
+/** Context tokens of the newest assistant message with usage in the tail of `file`; undefined when it has none. */
+function lastUsageTokens(file: string): number | undefined {
+	return newestTokens(file, (record) => {
+		const usage = record.type === "message" ? usageOf(record) : undefined;
+		return (count(usage?.input) ?? 0) + (count(usage?.cacheRead) ?? 0) + (count(usage?.cacheWrite) ?? 0);
+	});
+}
+
 /** Context tokens of the newest `PLANNER_RESPONSE` in an `agy` `transcript.jsonl` (`input_tokens + cache_read_tokens`). */
 function lastAgyUsageTokens(file: string): number | undefined {
-	return readTailTokens(file, (lines) => {
-		for (const line of lines.reverse()) {
-			if (line === "") continue;
-			let record: unknown;
-			try {
-				record = JSON.parse(line);
-			} catch {
-				continue;
-			}
-			if (!isRecord(record) || record.type !== "PLANNER_RESPONSE") continue;
-			const total =
-				(count(record.input_tokens) ?? 0) +
+	return newestTokens(file, (record) =>
+		record.type !== "PLANNER_RESPONSE"
+			? 0
+			: (count(record.input_tokens) ?? 0) +
 				(count(record.cache_read_tokens) ?? 0) +
-				(count(record.cache_write_tokens) ?? 0);
-			if (total > 0) return total;
-		}
-		return undefined;
-	});
+				(count(record.cache_write_tokens) ?? 0),
+	);
 }
 
 /** `{ tokens, window, percent }` of a `live` answer (`{ ok, live: { context } }`); undefined when it carries none. */
@@ -163,7 +159,7 @@ async function loadOf(
 
 /**
  * `section` with a {@link ContextLoad} on own and peer threads that have one. Display only: a thread whose session file
- * cannot be read simply has no bar. The daemon is asked only with `deps.usageLimits` (never in its own `!brief`).
+ * cannot be read simply has no bar. The daemon is asked only with `deps.usageLimits`.
  */
 export async function withContextLoad<T extends { threads: ThreadInfo[] }>(
 	section: T,

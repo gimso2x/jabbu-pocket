@@ -26,12 +26,14 @@ export type WikiNotesConfig = NonNullable<JabbuConfig["wikiNotes"]>;
 export type SweepSpawner = (argv: string[], env: Record<string, string>) => void;
 
 export const spawnDetached: SweepSpawner = (argv, env) => {
+	if (argv[0] !== undefined && !argv[0].includes("/") && Bun.which(argv[0]) === null)
+		throw new Error(`${argv[0]} not found on PATH`);
 	const child = spawn(argv[0] as string, argv.slice(1), {
 		stdio: "ignore",
 		detached: true,
 		env: { ...process.env, ...env },
 	});
-	// A missing binary is an `error` event on the child, not a throw: swallow it here, the next sweep finds the file.
+	// Past the PATH lookup, a failed spawn is an `error` event on the child, not a throw: swallow it here, the next sweep finds the file.
 	child.on("error", () => {});
 	child.unref();
 };
@@ -39,10 +41,6 @@ export const spawnDetached: SweepSpawner = (argv, env) => {
 export const agentDirOf = (config: WikiNotesConfig): string => config.agentDir ?? join(homedir(), ".omp", "agent");
 export const clientScriptOf = (config: WikiNotesConfig): string =>
 	join(config.client, "integrations", "omp", "omp-wiki-session-note.py");
-
-/** Where a note's file lies: `sourceId` is built from ids and hex, never from free text. */
-const outboxFile = (config: WikiNotesConfig, sourceId: string): string =>
-	join(agentDirOf(config), "wiki-outbox", `${sourceId}.json`);
 
 /**
  * Writes the note (title and summary masked by `redact`) atomically (`.tmp`, then rename) and starts the sweep.
@@ -54,7 +52,8 @@ export function writeNote(
 	note: WikiNote,
 	spawnSweep: SweepSpawner = spawnDetached,
 ): { sweepError?: string } {
-	const file = outboxFile(config, note.sourceId);
+	// Where a note's file lies: `sourceId` is built from ids and hex, never from free text.
+	const file = join(agentDirOf(config), "wiki-outbox", `${note.sourceId}.json`);
 	mkdirSync(join(agentDirOf(config), "wiki-outbox"), { recursive: true });
 	const body = {
 		sourceId: note.sourceId,

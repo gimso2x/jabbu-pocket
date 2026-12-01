@@ -1,10 +1,14 @@
 import type { ActionButton } from "../channel/port";
 import { escapeMrkdwn, formatElapsed } from "../channel/text";
 import { parseThreadRef } from "../core/normalize";
+import { DiscordCallError } from "../discord/transport";
 import { closedMarkOf, PROGRESS_INTERVAL_MS } from "./manager-constants";
 import { failedChecksOf, pauseButton, resumeButton } from "./manager-text";
 import type { LaneManagerDeps } from "./manager-types";
 import type { LaneMeta, LaneRow } from "./status";
+
+/** Discord's answer to renaming an archived thread: its name stays as it is for good. */
+const THREAD_ARCHIVED = 50083;
 
 /** The texts a closed lane's root and status message show once drawn (`syncLane` draws exactly these). */
 export function closedTexts(lane: LaneRow): { root: string; status: string } {
@@ -80,8 +84,31 @@ export async function syncLane(
 	const statusButtons: readonly ActionButton[] =
 		closed || attached ? [] : [paused ? resumeButton(name) : pauseButton(name)];
 	const patch: Partial<LaneMeta> = {};
+	const port = channels.portFor(channel);
+	// The thread name carries the lane's state word. `meta.renderedThreadWord` remembers the word last set, so the
+	// platform is asked only when the word changes (every 15 s it was asked, closed lanes included). A borrowed thread
+	// is the conversation's: it keeps its name.
+	const word = lane.status === "working" ? "working" : lane.status === "closed" ? "done" : "waiting";
+	if (
+		lane.meta.borrowedThread !== true &&
+		port.setThreadStatus !== undefined &&
+		lane.meta.renderedThreadWord !== word
+	) {
+		try {
+			await port.setThreadStatus(
+				{ platform: port.platform, conversationId: channel, messageId: rootTs, threadId: rootTs },
+				word,
+			);
+			patch.renderedThreadWord = word;
+		} catch (error) {
+			// An archived thread is not renamed: the word is as written as it will be, so the name is not asked for again.
+			if (error instanceof DiscordCallError && error.code === THREAD_ARCHIVED) {
+				patch.renderedThreadWord = word;
+				log.info("lane_thread_status_archived", { lane: name, word });
+			} else log.warn("lane_thread_status_failed", { lane: name, error: String(error) });
+		}
+	}
 	try {
-		const port = channels.portFor(channel);
 		// A borrowed thread's first message is the owner's: there is no root to draw, only the status.
 		if (lane.meta.borrowedThread !== true && lane.meta.renderedRoot !== rootText) {
 			await port.edit({ platform: port.platform, conversationId: channel, messageId: rootTs }, { text: rootText });

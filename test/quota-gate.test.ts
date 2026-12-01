@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { quotaCommand } from "../src/cli/quota";
@@ -29,6 +29,8 @@ import {
 	usedPercentOfLimit,
 	writeQuotaLift,
 } from "../src/ops/quota-gate";
+import { QUOTA_RECOVERY_CURSOR, QuotaRecoveryTracker } from "../src/ops/quota-recovery";
+import { executeQuotaReset } from "../src/ops/quota-reset";
 import { redact } from "../src/redact";
 import { startTask, type TaskDispatchDeps } from "../src/tasks/dispatch";
 import { createTaskHostOps, type TaskHostOps, type TaskResumeOps } from "../src/tasks/host";
@@ -125,6 +127,33 @@ describe("ProviderQuotaGate isolation, auto-release, and manual lifts", () => {
 		expect(gate.checkModel("zai/glm-5.4", BASE_NOW)).toBeUndefined();
 		expect(gate.checkModel("openai-codex/gpt-5", BASE_NOW)).toBeUndefined();
 		expect(gate.checkModel("bare-model", BASE_NOW)).toBeUndefined();
+	});
+
+	test("restore seeds holds from a snapshot and drops expired causes", () => {
+		const gate = new ProviderQuotaGate();
+		gate.restore(
+			{
+				updatedAt: BASE_NOW - 60_000,
+				held: [
+					{
+						provider: "anthropic",
+						causes: [{ provider: "anthropic", label: "5시간", usedPct: 97, releaseAt: BASE_NOW + 3_600_000 }],
+					},
+					{
+						provider: "zai",
+						causes: [{ provider: "zai", label: "주간", usedPct: 96, releaseAt: BASE_NOW - 1_000 }],
+					},
+				],
+			},
+			BASE_NOW,
+		);
+		expect(gate.hasHolds).toBe(true);
+		expect(gate.checkModel("anthropic/claude-opus-5-5", BASE_NOW)?.provider).toBe("anthropic");
+		expect(gate.checkModel("zai/glm-5.4", BASE_NOW)).toBeUndefined();
+		expect(gate.snapshot(BASE_NOW).held.map((entry) => entry.provider)).toEqual(["anthropic"]);
+		// Restoring again replaces stale holds instead of merging them.
+		gate.restore({ updatedAt: BASE_NOW, held: [] }, BASE_NOW);
+		expect(gate.hasHolds).toBe(false);
 	});
 
 	test("auto-releases on recovery, reset timestamp expiry even across poll failures, and 5h fallback", () => {
@@ -254,6 +283,21 @@ describe("ProviderQuotaGate isolation, auto-release, and manual lifts", () => {
 		expect(clearQuotaLift(home.dir, "*")).toBe(1);
 		lifts = readQuotaLifts(home.dir, BASE_NOW + 10_000);
 		expect(gate.checkModel("zai/glm-5.4", BASE_NOW + 10_000, lifts)).toBeDefined();
+	});
+
+	test("clearing all lifts counts only the lifts in the file, never a phantom one", () => {
+		// No file at all: nothing cleared.
+		expect(clearQuotaLift(home.dir)).toBe(0);
+		// A file that exists but holds no lifts (empty or torn): still 0, and the file goes away.
+		writeFileSync(join(home.dir, "quota-lift.json"), JSON.stringify({ lifts: {} }));
+		expect(clearQuotaLift(home.dir)).toBe(0);
+		expect(existsSync(join(home.dir, "quota-lift.json"))).toBe(false);
+		writeFileSync(join(home.dir, "quota-lift.json"), "not json{");
+		expect(clearQuotaLift(home.dir)).toBe(0);
+		// Two real lifts: both counted.
+		writeQuotaLift(home.dir, { provider: "anthropic", untilMs: BASE_NOW + 60_000, now: BASE_NOW });
+		writeQuotaLift(home.dir, { provider: "zai", untilMs: BASE_NOW + 60_000, now: BASE_NOW });
+		expect(clearQuotaLift(home.dir)).toBe(2);
 	});
 
 	test("keeps multi-account providers open while any account remains below holdPct", () => {
@@ -646,6 +690,61 @@ describe("DaemonQuotaGate and CLI quota command", () => {
 		expect(readQuotaGateSnapshot(home.dir, now).held).toEqual([]);
 	});
 
+	test("a quota-hold thread notice whose post fails is retried on the next quota error for the same hold", async () => {
+		const now = BASE_NOW;
+		const logs: string[] = [];
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
+		try {
+			const originKey = "discord/dm/200000000000000001";
+			store.ensureOrigin(originKey, "sess/e1");
+			store.recordInbound({ originKey, platformMessageId: "m1", textRef: "job", threadRef: `${CHANNEL}:-` });
+			const posts: string[] = [];
+			let fails = 1;
+			const adapter = {
+				platform: "discord",
+				postNotice: async (): Promise<boolean> => {
+					if (fails > 0) {
+						fails--;
+						return false;
+					}
+					posts.push("held");
+					return true;
+				},
+			};
+			const ctx = {
+				get options() {
+					return { config: home.config };
+				},
+				clock: { now: () => now },
+				log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),
+				store,
+				adapters: new Map([["discord", adapter]]),
+			} as unknown as DaemonContext;
+			const daemonQuota = new DaemonQuotaGate(ctx);
+			const info = {
+				originKey,
+				threadRef: `${CHANNEL}:-`,
+				model: "anthropic/claude-opus-5-5",
+				reason: "[1310][Weekly/Monthly Limit Exhausted]",
+			};
+			// The notice is fire-and-forget behind a promise: let each attempt settle before the next error.
+			const settle = async () => {
+				for (let i = 0; i < 20; i++) await Promise.resolve();
+			};
+			daemonQuota.noteQuotaError(info);
+			await settle();
+			expect(posts).toHaveLength(0); // the first post failed: the notice is not consumed
+			daemonQuota.noteQuotaError(info);
+			await settle();
+			expect(posts).toHaveLength(1); // the next error for the same hold retries it
+			daemonQuota.noteQuotaError(info);
+			await settle();
+			expect(posts).toHaveLength(1); // told once: no duplicate
+		} finally {
+			store.close();
+		}
+	});
+
 	test("DaemonQuotaGate.maybePoll re-polls immediately when quotaGate config changes before pollMinutes", async () => {
 		const now = BASE_NOW;
 		const logs: string[] = [];
@@ -747,6 +846,201 @@ describe("DaemonQuotaGate and CLI quota command", () => {
 
 		const badMinutes = await runCliCapture(tmp, ["quota", "lift", "anthropic", "--minutes", "0"]);
 		expect(badMinutes.code).toBe(2);
+	});
+
+	test("quota status lists runtime holds restored from the store cursor", async () => {
+		const tmp = mkdtempSync(join(tmpdir(), "jabbu-quota-runtime-"));
+		tempDirs.push(tmp);
+		const liveNow = Date.now();
+		const tracker = new QuotaRecoveryTracker();
+		tracker.recordQuotaError({
+			provider: "anthropic",
+			originKey: "discord/dm/1",
+			reason: "429",
+			resetAt: liveNow + 3_600_000,
+			now: liveNow,
+		});
+		// A hold whose safety window already elapsed is not blocking anymore, so status omits it.
+		tracker.recordQuotaError({
+			provider: "zai",
+			originKey: "discord/dm/2",
+			reason: "429",
+			now: liveNow - 6 * 3_600_000,
+		});
+		const db = new Database(join(tmp, "jabbu.db"));
+		db.exec(
+			"CREATE TABLE slack_cursors (cursor_key TEXT PRIMARY KEY, last_ts TEXT NOT NULL, updated_at INTEGER NOT NULL)",
+		);
+		db.query("INSERT INTO slack_cursors (cursor_key, last_ts, updated_at) VALUES (?, ?, ?)").run(
+			QUOTA_RECOVERY_CURSOR,
+			tracker.serialize(),
+			liveNow,
+		);
+		db.close();
+
+		const statusJson = await runCliCapture(tmp, ["quota", "status", "--json"]);
+		expect(statusJson.code).toBe(0);
+		const parsed = JSON.parse(statusJson.stdout) as {
+			runtimeHolds: Array<{ provider: string; origins: string[]; resetAt?: number }>;
+		};
+		expect(parsed.runtimeHolds.map((hold) => hold.provider)).toEqual(["anthropic"]);
+		expect(parsed.runtimeHolds[0]?.origins).toEqual(["discord/dm/1"]);
+		expect(parsed.runtimeHolds[0]?.resetAt).toBe(liveNow + 3_600_000);
+
+		const statusPlain = await runCliCapture(tmp, ["quota", "status"]);
+		expect(statusPlain.code).toBe(0);
+		expect(statusPlain.stdout).toContain("runtime_held=1");
+		expect(statusPlain.stdout).toContain("runtime_hold provider=anthropic origins=1");
+	});
+
+	test("DaemonQuotaGate restores provider holds from the saved snapshot before the first poll", async () => {
+		const now = BASE_NOW;
+		const logs: string[] = [];
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
+		try {
+			// Snapshot persisted by the previous run: anthropic still held, zai already expired.
+			writeFileSync(
+				quotaGatePath(home.dir),
+				JSON.stringify({
+					updatedAt: now - 60_000,
+					held: [
+						{
+							provider: "anthropic",
+							causes: [{ provider: "anthropic", label: "5시간", usedPct: 97, releaseAt: now + 3_600_000 }],
+						},
+						{
+							provider: "zai",
+							causes: [{ provider: "zai", label: "주간", usedPct: 96, releaseAt: now - 1_000 }],
+						},
+					],
+				}),
+				{ mode: 0o600 },
+			);
+			const currentConfig: JabbuConfig = { ...home.config, quotaGate: { holdPct: 95, pollMinutes: 60 } };
+			const ctx = {
+				get options() {
+					return { config: currentConfig };
+				},
+				clock: { now: () => now },
+				log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),
+				store,
+			} as unknown as DaemonContext;
+			let polls = 0;
+			const runner: ProcessRunner = async () => {
+				polls += 1;
+				throw new Error("must not poll yet");
+			};
+			const daemonQuota = new DaemonQuotaGate(ctx, runner);
+			// No poll has run: the refusal comes from the restored snapshot alone.
+			expect(daemonQuota.refusalFor("anthropic/claude-opus-5-5")).toContain("프로바이더 쿼터 보류(anthropic:");
+			expect(daemonQuota.refusalFor("zai/glm-5.4")).toBeUndefined();
+			expect(polls).toBe(0);
+		} finally {
+			store.close();
+		}
+	});
+
+	test("DaemonQuotaGate treats a corrupt quota snapshot as an empty gate", () => {
+		const now = BASE_NOW;
+		const logs: string[] = [];
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
+		try {
+			writeFileSync(quotaGatePath(home.dir), "{not json", { mode: 0o600 });
+			const currentConfig: JabbuConfig = { ...home.config, quotaGate: { holdPct: 95, pollMinutes: 60 } };
+			const ctx = {
+				get options() {
+					return { config: currentConfig };
+				},
+				clock: { now: () => now },
+				log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),
+				store,
+			} as unknown as DaemonContext;
+			const daemonQuota = new DaemonQuotaGate(ctx);
+			expect(daemonQuota.refusalFor("anthropic/claude-opus-5-5")).toBeUndefined();
+		} finally {
+			store.close();
+		}
+	});
+
+	test("single-provider reset saves the snapshot and re-polls at once", () => {
+		const tmp = mkdtempSync(join(tmpdir(), "jabbu-quota-reset-"));
+		tempDirs.push(tmp);
+		const now = BASE_NOW;
+		const gate = new ProviderQuotaGate();
+		gate.updateFromUsage(
+			usagePayload([
+				{ provider: "anthropic", limits: [{ label: "5h", amount: { unit: "percent", usedFraction: 0.97 } }] },
+			]),
+			{ holdPct: 95 },
+			now,
+		);
+		expect(gate.hasHolds).toBe(true);
+		const recovery = new QuotaRecoveryTracker();
+		let saved = 0;
+		let polled = 0;
+		let liftsCleared = 0;
+		const result = executeQuotaReset({
+			rawArg: "anthropic",
+			homeDir: tmp,
+			now,
+			isAgy: false,
+			agyPool: undefined,
+			recovery,
+			gate,
+			log: createLogger({ sink: () => {}, clock: { now: () => now }, redact }),
+			resetSnapshot: () => ({ providers: [], holdCount: 0, liftCount: 0, isAgy: false }),
+			onClearLifts: () => {
+				liftsCleared += 1;
+			},
+			onReleaseEvents: () => {},
+			onSaveSnapshot: () => {
+				saved += 1;
+			},
+			onPollNow: () => {
+				polled += 1;
+			},
+		});
+		expect(result).toContain("게이트 1시간 수동 해제(anthropic)");
+		expect(readQuotaLifts(tmp, now).has("anthropic")).toBe(true);
+		expect(liftsCleared).toBe(1);
+		expect(saved).toBe(1);
+		expect(polled).toBe(1);
+	});
+
+	test("DaemonQuotaGate.resetUsage for one provider re-polls at once, so a recovered provider clears now", async () => {
+		const now = BASE_NOW;
+		const logs: string[] = [];
+		const currentConfig: JabbuConfig = { ...home.config, quotaGate: { holdPct: 95, pollMinutes: 60 } };
+		const ctx = {
+			get options() {
+				return { config: currentConfig };
+			},
+			clock: { now: () => now },
+			log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => now }, redact }),
+		} as unknown as DaemonContext;
+
+		let usedFraction = 0.97;
+		const runner: ProcessRunner = async () => ({
+			code: 0,
+			timedOut: false,
+			stdout: JSON.stringify(
+				usagePayload([{ provider: "anthropic", limits: [{ label: "5h", amount: { unit: "percent", usedFraction } }] }]),
+			),
+		});
+
+		const daemonQuota = new DaemonQuotaGate(ctx, runner);
+		await daemonQuota.pollNow();
+		expect(daemonQuota.refusalFor("anthropic/claude-opus-5-5")).toBeDefined();
+		expect(readQuotaGateSnapshot(home.dir, now).held.map((entry) => entry.provider)).toEqual(["anthropic"]);
+
+		// The owner resets one provider; usage has since recovered, so the immediate re-poll clears the hold now
+		// instead of up to `pollMinutes` later.
+		usedFraction = 0.35;
+		const result = await daemonQuota.resetUsage("anthropic");
+		expect(result).toContain("게이트 1시간 수동 해제(anthropic)");
+		await daemonQuota.idle();
+		expect(daemonQuota.refusalFor("anthropic/claude-opus-5-5")).toBeUndefined();
+		expect(readQuotaGateSnapshot(home.dir, now).held).toEqual([]);
 	});
 
 	test("quotaGate mode=warn records snapshot and logs without blocking starts, and switches live to hold", async () => {

@@ -1,7 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import type { ChannelAdapter, ChannelPolicy, OwnerIngest } from "../channel/adapter";
+import { sniffImageMime } from "../channel/attachments";
+import { resolveThreadLinks, settleCardReply } from "../channel/inbound";
 import { renderMentions } from "../channel/port";
 import {
 	answerFooter,
@@ -20,17 +22,50 @@ import { WEB_OWNER_USER_ID } from "../config-web";
 import type { TurnProgress } from "../core/mailbox";
 import { normalizeInbound, parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { chatOriginKey, GRAMMAR } from "../core/origin-key";
-import { parseCommand } from "../core/types";
 import type { Logger } from "../log";
 import { scanForInjection } from "../safety/injection";
 import type { WebMessageStore } from "../store/web-messages";
 import type { WebChannel } from "./channel";
 import { retireStaleWebStatus } from "./stale-status";
+import { beginWebStatus } from "./status-begin";
 
 const TEXT_ATTACHMENT_EXT = /\.(?:txt|md|csv|json|log|yaml|yml|html|xml)$/i;
 const MAX_SCANNED_TEXT_BYTES = 1024 * 1024;
 
+/**
+ * SQLite errors a web post can retry past: the ledger is contended (`SQLITE_BUSY`/`SQLITE_LOCKED`, the 5 s
+ * `busy_timeout` already waited) or the disk is full/unwritable — the row may not have landed, so it is held for the
+ * owner instead of burning one of the 5 definitive attempts. Anything else (a channel that was never attached, a
+ * malformed message) definitely did not post and is definitive.
+ */
+const WEB_TRANSIENT_SQLITE_CODES = new Set(["SQLITE_BUSY", "SQLITE_LOCKED", "SQLITE_FULL", "SQLITE_IOERR"]);
+
+/** `true`: this post error is definitive — nothing was posted and retrying with backoff is safe. */
+function isWebDefinitiveError(err: unknown): boolean {
+	const code = (err as { code?: unknown } | null)?.code;
+	return typeof code !== "string" || !WEB_TRANSIENT_SQLITE_CODES.has(code);
+}
+
+/** The sniffed image mime of a file's first bytes, or undefined when it is not a known image. */
+function sniffedImageMime(filePath: string): string | undefined {
+	let fd: number | undefined;
+	try {
+		fd = openSync(filePath, "r");
+		const head = Buffer.alloc(12);
+		const read = readSync(fd, head, 0, 12, 0);
+		return read === 0 ? undefined : sniffImageMime(head.subarray(0, read));
+	} catch {
+		return undefined;
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
+}
+
 function webAttachmentNote(filePath: string): string {
+	// An image note carries its mimetype, like the Discord adapter's: `promptImageBlocks` only turns
+	// `[첨부: <path> (image/…)]` lines into image blocks, so a bare path would never reach the model as bytes.
+	const imageMime = sniffedImageMime(filePath);
+	if (imageMime !== undefined) return `[첨부: ${filePath} (${imageMime})]`;
 	const base = `[첨부: ${filePath}]`;
 	if (!TEXT_ATTACHMENT_EXT.test(filePath)) return base;
 	try {
@@ -116,6 +151,7 @@ export class WebAdapter implements ChannelAdapter {
 						finishStatus: (threadRef, originKey, outcome, action) =>
 							this.#status.finish(threadRef, originKey, outcome, action),
 						tracks: (threadRef, originKey) => this.#status.tracks(threadRef, originKey),
+						hasHeld: deps.deliveries.hasHeld,
 					}),
 			}),
 		});
@@ -165,15 +201,13 @@ export class WebAdapter implements ChannelAdapter {
 			...(input.threadId === undefined ? {} : { threadId: input.threadId }),
 		});
 		if (input.threadId !== undefined && this.#core.onCardReply !== undefined) {
-			const card = this.#core.onCardReply({
-				threadRef,
-				platformMessageId: input.messageId,
-				text: input.text,
-				injected: input.injected,
-			});
-			if (card?.kind === "injected_rejected") return "card_rejected";
-			if (card?.kind === "settled") return "recorded";
-			if (card?.kind === "duplicate") return "duplicate";
+			const settled = await settleCardReply(
+				this.#core,
+				this.#log,
+				{ threadRef, platformMessageId: input.messageId, text: input.text, injected: input.injected ?? false },
+				(origin) => beginWebStatus(this.#status, threadRef, origin, input),
+			);
+			if (settled !== undefined) return settled;
 		}
 		const normalized = normalizeInbound({
 			userId: WEB_OWNER_USER_ID,
@@ -194,6 +228,8 @@ export class WebAdapter implements ChannelAdapter {
 			threadRef,
 			...(input.injected === undefined ? {} : { injected: input.injected }),
 		});
+		if (outcome?.duplicate !== true && this.#core.isDraining?.() !== true)
+			await beginWebStatus(this.#status, threadRef, this.#core.inboundOrigin?.(input.messageId) ?? originKey, input);
 		return outcome?.duplicate === true ? "duplicate" : "recorded";
 	}
 
@@ -266,12 +302,11 @@ export class WebAdapter implements ChannelAdapter {
 		const result = await this.#core.onInbound({ ...normalized.inbound, originKey, threadRef });
 		if (result?.duplicate !== true && this.#core.isDraining?.() !== true) {
 			const statusOrigin = this.#core.inboundOrigin?.(normalized.inbound.platformMessageId) ?? originKey;
-			await this.#status.begin(threadRef, statusOrigin, {
-				channel: input.conversation,
-				root: input.thread ?? TOP_LEVEL_TS,
-				reaction: { channelId: input.conversation, messageId: String(row.id) },
-				showStatus: parseCommand(inboundText) === undefined,
-				setup: Promise.resolve(),
+			await beginWebStatus(this.#status, threadRef, statusOrigin, {
+				conversationId: input.conversation,
+				threadId: input.thread,
+				messageId: String(row.id),
+				text: inboundText,
 			});
 		}
 		return {
@@ -341,15 +376,23 @@ export class WebAdapter implements ChannelAdapter {
 		const footer = answerFooter(delivery, (ref, origin, outcome) => this.#status.footer(ref, origin, outcome));
 		const prefix = delivery.redelivered ? `${REDELIVERED_PREFIX}\n` : "";
 		const suffix = footer === undefined ? "" : `\n_${footer}_`;
-		const text = `${prefix}${renderMentions(delivery.body, this.#channel)}${suffix}`;
+		// Steered-thread pointers arrive as `{{thread-link:…}}` tokens; Discord resolves them in its `#send`,
+		// so the web side does the same with web ids (`w_…`, not Discord snowflakes) instead of posting raw tokens.
+		const links = /\{\{thread-link:(w_[a-z0-9]+):(w_[a-z0-9]+)\}\}/g;
+		const body = await resolveThreadLinks(renderMentions(delivery.body, this.#channel), links, this.#log, (id, root) =>
+			this.#channel.permalink({ platform: "web", conversationId: id, messageId: root, threadId: root }),
+		);
+		const text = `${prefix}${body}${suffix}`;
 		try {
 			await this.#channel.post(
 				{ conversationId: target.channel, ...(threadId === undefined ? {} : { threadId }) },
-				{ text },
+				// Web posts the whole body as one message: the delivery id (+ part 0) is its idempotency key, so a
+				// repost after a failed confirm returns the row the first post wrote instead of duplicating it.
+				{ text, idempotencyKey: `delivery:${delivery.deliveryId}:0` },
 			);
 			return { kind: "sent", parts: 1 };
 		} catch (err) {
-			return failedDelivery(err, 0, () => true);
+			return failedDelivery(err, 0, isWebDefinitiveError);
 		}
 	}
 }

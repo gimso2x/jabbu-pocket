@@ -1,6 +1,8 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
 import {
+	appendFileSync,
 	chmodSync,
 	existsSync,
 	lutimesSync,
@@ -86,6 +88,8 @@ class OpsDriver extends FakeOmpDriver {
 	/** Rejects the next cursor reads: nothing was sent yet, so the mailbox leaves the row pending. */
 	failLeafIds = 0;
 	failPrompts = 0;
+	/** Message a failing prompt throws; the default is the stale-model sign. */
+	failPromptMessage?: string;
 	readonly #listeners = new Set<(event: OmpEvent) => void>();
 
 	override async leafId(): Promise<string | null> {
@@ -99,7 +103,7 @@ class OpsDriver extends FakeOmpDriver {
 	override async prompt(text: string): Promise<string> {
 		if (this.failPrompts > 0) {
 			this.failPrompts--;
-			throw new OmpDriverError("rpc_error", "Could not restore model: fake/alpha");
+			throw new OmpDriverError("rpc_error", this.failPromptMessage ?? "Could not restore model: fake/alpha");
 		}
 		return super.prompt(text);
 	}
@@ -137,6 +141,7 @@ async function untilLine(predicate: () => boolean): Promise<void> {
 	const deadline = Date.now() + 5_000;
 	while (!predicate()) {
 		if (Date.now() > deadline) throw new Error("timed out waiting for a log line");
+		// sleep-ok: finite poll: 5 ms step under a 5 s deadline
 		await new Promise((resolve) => setTimeout(resolve, 5));
 	}
 }
@@ -150,6 +155,8 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 	let lines: string[];
 	let stalls: Array<{ originKey: string; threadRef: string; stalled: boolean; silentMs: number }>;
 	let escalations: StallEscalation[];
+	/** What `onStallEscalate` reports back: `false` = the notice was not delivered (re-arm); `undefined` = delivered. */
+	let stallEscalateResult: boolean | Promise<boolean> | undefined;
 	let providerLimits: ProviderLimitInfo[];
 	let activities: Array<{ originKey: string; threadRef: string; progress: TurnProgress }>;
 	let driverOptions: FakeOmpDriverOptions;
@@ -162,6 +169,7 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		lines = [];
 		stalls = [];
 		escalations = [];
+		stallEscalateResult = undefined;
 		providerLimits = [];
 		activities = [];
 		driverOptions = { holdTurns: true };
@@ -174,7 +182,10 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
 			statusProvider: () => "status",
 			onStall: (info) => stalls.push(info),
-			onStallEscalate: (info) => escalations.push(info),
+			onStallEscalate: (info) => {
+				escalations.push(info);
+				return stallEscalateResult;
+			},
 			onProviderLimit: (info) => providerLimits.push(info),
 			onProgress: (info) => activities.push(info),
 			driverFactory: (_origin, sessionDir) => {
@@ -307,6 +318,31 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		expect(escalations).toHaveLength(1);
 		expect(driver.calls).not.toContain("abort");
 		expect(lines.filter((l) => l.includes("event=stall_escalated"))).toHaveLength(1);
+	});
+
+	test("a stall escalation whose notice was not delivered re-arms: the next stall check asks the owner again", async () => {
+		stallEscalateResult = false; // the first post is not delivered
+		await router.route(msg("long task"));
+		const driver = drivers[0];
+		if (!driver) throw new Error("no driver was started");
+		for (let round = 0; round < STALL_NOTIFY_COUNT; round++) {
+			clock.advance(STALL_MS);
+			router.sweepStalls();
+			clock.advance(60_000);
+			driver.fire({ type: "tool_execution_update" });
+		}
+		expect(escalations).toHaveLength(1);
+		await Promise.resolve(); // let the re-arm (a promise continuation) land before the next check
+		// The undelivered notice re-arms the escalation: the next stall check asks again.
+		stallEscalateResult = Promise.resolve(true);
+		clock.advance(STALL_MS);
+		router.sweepStalls();
+		expect(escalations).toHaveLength(2);
+		expect(lines.filter((l) => l.includes("event=stall_escalated"))).toHaveLength(2);
+		// A delivered notice stays once per turn.
+		clock.advance(STALL_MS);
+		router.sweepStalls();
+		expect(escalations).toHaveLength(2);
 	});
 
 	test("conversation origin: one long silence past the time threshold asks the owner once", async () => {
@@ -975,6 +1011,8 @@ describe("alert incidents: owner-notice repeat suppression (store)", () => {
 /** Writes a backup stamp dated now, so the backup_age gate closes. */
 function writeBackupStamp(homeDir: string): void {
 	mkdirSync(join(homeDir, "backups"), { recursive: true });
+	// The stamp names a file the gate now checks exists (r31 F1): a stamp alone is no evidence.
+	writeFileSync(join(homeDir, "backups", "jabbu-x.db"), "x");
 	writeFileSync(
 		join(homeDir, "backups", STAMP_FILE),
 		`ts=${new Date().toISOString()} file=jabbu-x.db bytes=1 sha256=abc integrity=ok check=quick_check\n`,
@@ -1009,7 +1047,17 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 	 * gate they open and close. The boot backup itself is tested with `runBackup`.
 	 */
 	async function startDaemon(
-		options: { gateSweepMs?: number; failPrompts?: number; bootBackup?: DaemonOptions["bootBackup"] } = {},
+		options: {
+			gateSweepMs?: number;
+			failPrompts?: number;
+			/** The fake omp holds its turn (no final) so the mailbox can stall. */
+			holdTurns?: boolean;
+			/** omp events every turn emits (e.g. an `auto_retry_start` limit hit). */
+			driverEvents?: readonly OmpEvent[];
+			bootBackup?: DaemonOptions["bootBackup"];
+			/** Pass the default backup through: the worker path, not an injected runner. */
+			defaultBootBackup?: boolean;
+		} = {},
 	): Promise<void> {
 		const sessions = new FakeSessionStore();
 		const failPrompts = options.failPrompts ?? 0;
@@ -1022,13 +1070,20 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 			ompVersion: "omp-test 0",
 			bootId: "boot",
 			bootBackup:
-				options.bootBackup ??
-				(() => {
-					throw new BackupError("vacuum_failed", "boot backup off in this test");
-				}),
+				options.defaultBootBackup === true
+					? undefined
+					: (options.bootBackup ??
+						(() => {
+							throw new BackupError("vacuum_failed", "boot backup off in this test");
+						})),
 			...(options.gateSweepMs === undefined ? {} : { gateSweepMs: options.gateSweepMs }),
 			driverFactory: (_origin, sessionDir) => {
-				const driver = new OpsDriver({ sessionDir, store: sessions });
+				const driver = new OpsDriver({
+					sessionDir,
+					store: sessions,
+					...(options.holdTurns === true ? { holdTurns: true } : {}),
+					...(options.driverEvents === undefined ? {} : { events: options.driverEvents }),
+				});
 				driver.failPrompts = failPrompts;
 				drivers.push(driver);
 				return driver;
@@ -1058,6 +1113,65 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		expect(transport.posts((text) => text.includes("게이트 backup_age 열림"))).toHaveLength(1);
 	});
 
+	test("a failed gate-close notice is retried on the next sweep and the incident stays alerted until it lands", async () => {
+		await startDaemon({ gateSweepMs: 5_000 }); // no backup stamp -> backup_age is open from boot
+		await daemon.sweep();
+		await transport.waitForPosts((text) => text.includes("게이트 backup_age 열림"));
+		const real = transport.createMessage.bind(transport);
+		let dropped = 0;
+		transport.createMessage = async (args) => {
+			if ((args.content ?? "").includes("게이트 backup_age 회복") && dropped === 0) {
+				dropped++;
+				throw new Error("discord_http_500");
+			}
+			return real(args);
+		};
+		writeBackupStamp(home.dir);
+		await sweepOnce(); // close: the post is dropped, the gate stays open-adjacent for a retry
+		expect(dropped).toBe(1);
+		expect(transport.posts((text) => text.includes("게이트 backup_age 회복"))).toHaveLength(0);
+		expect(gateIncidentStatus("backup_age")).toBe("alerted");
+		expect(lines.some((line) => line.includes("event=gate_close_notice_failed"))).toBe(true);
+
+		await sweepOnce(); // retry: the close notice lands
+		await transport.waitForPosts((text) => text.includes("게이트 backup_age 회복"));
+		expect(transport.posts((text) => text.includes("게이트 backup_age 회복"))).toHaveLength(1);
+		expect(gateIncidentStatus("backup_age")).toBe("alerted"); // resolves only after 3 closed sweeps
+		await sweepOnce(); // closedSweeps=2
+		await sweepOnce(); // closedSweeps=3 -> resolved
+		expect(gateIncidentStatus("backup_age")).toBe("resolved");
+	});
+
+	test("a flapping gate sends one recovery DM per alerted open, not one per close", async () => {
+		await startDaemon({ gateSweepMs: 5_000 }); // no backup stamp -> backup_age is open from boot
+		await daemon.sweep();
+		await transport.waitForPosts((text) => text.includes("게이트 backup_age 열림"));
+
+		writeBackupStamp(home.dir);
+		await sweepOnce(); // close: recovery DM 1
+		await transport.waitForPosts((text) => text.includes("게이트 backup_age 회복"));
+
+		rmSync(join(home.dir, "backups", STAMP_FILE)); // flaps open again within 24h: silent
+		await sweepOnce();
+		expect(transport.posts((text) => text.includes("게이트 backup_age 열림"))).toHaveLength(1);
+
+		writeBackupStamp(home.dir);
+		await sweepOnce(); // close again: no second recovery DM for the same suppressed open
+		expect(transport.posts((text) => text.includes("게이트 backup_age 회복"))).toHaveLength(1);
+
+		await sweepOnce(); // closedSweeps=2
+		await sweepOnce(); // closedSweeps=3 -> incident resolved
+		expect(gateIncidentStatus("backup_age")).toBe("resolved");
+
+		rmSync(join(home.dir, "backups", STAMP_FILE)); // a fresh open after the resolve alerts again
+		await sweepOnce();
+		await transport.waitForPosts((text) => text.includes("게이트 backup_age 열림"), 2);
+		writeBackupStamp(home.dir);
+		await sweepOnce(); // close: recovery DM 2, one per alerted open
+		await transport.waitForPosts((text) => text.includes("게이트 backup_age 회복"), 2);
+		expect(transport.posts((text) => text.includes("게이트 backup_age 회복"))).toHaveLength(2);
+	});
+
 	// a first start makes the first backup before the first gate check.
 	test("boot without a stamp: the daemon backs up before the first gate check, so backup_age never opens", async () => {
 		expect(readStamp(join(home.dir, "backups"))).toBeUndefined();
@@ -1069,6 +1183,30 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		expect(transport.posts((text) => text.includes("backup_age"))).toHaveLength(0);
 		expect(lines.some((line) => line.includes("event=boot_backup_done"))).toBe(true);
 	});
+
+	test("boot without a stamp: a slow backup runs off the event loop, so the daemon stays live while it runs", async () => {
+		expect(readStamp(join(home.dir, "backups"))).toBeUndefined();
+		// A bundle source big enough that tarring it takes seconds: incompressible, so gzip cannot shortcut it.
+		mkdirSync(join(home.dir, "sessions"), { recursive: true });
+		const chunk = randomBytes(1024 * 1024);
+		const big = join(home.dir, "sessions", "big.bin");
+		writeFileSync(big, chunk);
+		for (let i = 1; i < 120; i++) appendFileSync(big, chunk);
+		let beats = 0;
+		// sleep-ok: a liveness probe, not a wait — it only fires while the event loop is free during the backup.
+		const timer = setInterval(() => {
+			beats += 1;
+		}, 50);
+		try {
+			await startDaemon({ gateSweepMs: 5_000, defaultBootBackup: true });
+		} finally {
+			clearInterval(timer);
+		}
+		expect(readStamp(join(home.dir, "backups"))).toBeDefined();
+		expect(lines.some((line) => line.includes("event=boot_backup_done"))).toBe(true);
+		// The backup took seconds; a synchronous backup would have blocked the loop for all of it (0 beats).
+		expect(beats).toBeGreaterThan(10);
+	}, 60_000);
 
 	test("a failed boot backup is logged and backup_age still opens and DMs the owner", async () => {
 		await startDaemon({ gateSweepMs: 5_000 }); // the helper's boot backup fails
@@ -1100,6 +1238,99 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		const status = renderStatusText(daemon.status());
 		expect(status).toContain("자가진단 게이트");
 		expect(status).toContain("turns_failing recent=4");
+	});
+
+	test("a stall DM lost to a failed post is retried on the next stall check, exactly once", async () => {
+		await startDaemon({ holdTurns: true });
+		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "long job" });
+		await untilLine(() => lines.some((line) => line.includes("event=turn_start")));
+		const real = transport.createMessage.bind(transport);
+		let dropped = 0;
+		transport.createMessage = async (args) => {
+			if ((args.content ?? "").includes("응답 없이") && dropped === 0) {
+				dropped++;
+				throw new Error("discord_http_500");
+			}
+			return real(args);
+		};
+		const driver = drivers[0];
+		if (driver === undefined) throw new Error("no driver was started");
+		try {
+			for (let round = 0; round < STALL_NOTIFY_COUNT; round++) {
+				clock.advance(STALL_MS);
+				await daemon.sweep();
+				clock.advance(60_000);
+				driver.fire({ type: "tool_execution_update" });
+			}
+			await Promise.resolve(); // let the failed post's re-arm land before the next check
+			expect(dropped).toBe(1);
+			expect(transport.posts((text) => text.includes("응답 없이"))).toHaveLength(0);
+			// The incident row is the retry memory: recorded before the post, resolved by the failed post so
+			// the next escalation re-notifies instead of staying quiet for 24h.
+			const opRef = daemon.store.listInbound({ originKey: ORIGIN })[0]?.opRef;
+			expect(opRef).toBeDefined();
+			const stallIncidentStatus = (): string | undefined => {
+				const db = new Database(join(home.dir, "jabbu.db"), { readonly: true });
+				try {
+					const row = db.query("select status from alert_incidents where scope = ?").get(`stall:${opRef}`) as {
+						status: string;
+					} | null;
+					return row?.status;
+				} finally {
+					db.close();
+				}
+			};
+			expect(stallIncidentStatus()).toBe("resolved");
+			// The next stall check retries the escalation: the DM lands exactly once, and the re-recorded
+			// incident stays alerted.
+			clock.advance(STALL_MS);
+			await daemon.sweep();
+			await transport.waitForPosts((text) => text.includes("응답 없이"));
+			expect(transport.posts((text) => text.includes("응답 없이"))).toHaveLength(1);
+			expect(stallIncidentStatus()).toBe("alerted");
+			// A delivered stall notice stays once per turn.
+			clock.advance(STALL_MS);
+			await daemon.sweep();
+			expect(transport.posts((text) => text.includes("응답 없이"))).toHaveLength(1);
+		} finally {
+			// Release the held turn so the daemon can stop even when an assertion above fails.
+			driver.release();
+		}
+		await transport.waitForPosts((text) => text.includes("ECHO long job"));
+	});
+
+	test("a sustained provider-limit outage DMs the owner once for the limit, not again as turn failures", async () => {
+		// Short-window 429: the quota gate skips its hold for `rate_limited`, so the failing turns keep running.
+		const limitMessage =
+			'429 {"error":{"type":"rate_limit_error","message":"Rate limit exceeded, retry in 60 seconds"}}';
+		const limitEvent: OmpEvent = {
+			type: "auto_retry_start",
+			attempt: 1,
+			maxAttempts: 10,
+			delayMs: 500,
+			errorMessage: limitMessage,
+		};
+		await startDaemon({ gateSweepMs: 5_000, driverEvents: [limitEvent] });
+		// The first turn hits the limit (retry event) but answers: one provider-limit DM.
+		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "job 0" });
+		await transport.waitForPosts((text) => text.startsWith("⚠️ 모델 공급자 한도 소진("));
+		await transport.waitForPosts((text) => text.includes("ECHO job 0"));
+		// The limit now fails the prompt outright: three consecutive failures would escalate on any other cause.
+		const driver = drivers[0];
+		if (driver === undefined) throw new Error("no driver was started");
+		driver.failPrompts = 99;
+		driver.failPromptMessage = limitMessage;
+		for (let i = 1; i <= 3; i++) {
+			await daemon.inject({ origin: ORIGIN, asOwner: true, text: `job ${i}` });
+		}
+		await transport.waitForPosts((text) => text.startsWith("[turn failed]"), 3);
+		expect(transport.posts((text) => text.startsWith("⚠️ 모델 공급자 한도 소진("))).toHaveLength(1);
+		expect(transport.posts((text) => text.includes("연속 실패"))).toHaveLength(0);
+		expect(lines.some((line) => line.includes("event=turn_failures_notified"))).toBe(false);
+		// The gate leg is a different lens and still reports: three failures in an hour open turns_failing.
+		clock.advance(6_000);
+		await daemon.sweep();
+		await transport.waitForPosts((text) => text.includes("게이트 turns_failing 열림"));
 	});
 
 	test("a failed owner DM of the turn-failure escalation re-arms the incident: the next failure notifies again, not 24h later", async () => {
@@ -1219,7 +1450,7 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 
 		// A pending resolve must not survive an interruption: close again, then it needs a fresh run of 3 sweeps.
 		writeBackupStamp(home.dir);
-		await sweepOnce(); // closedSweeps=1 (recovery DM)
+		await sweepOnce(); // closedSweeps=1 (no second recovery DM: the reopen stayed quiet)
 		await sweepOnce(); // 2
 		expect(gateIncidentStatus("backup_age")).toBe("alerted");
 		await sweepOnce(); // 3
@@ -1463,6 +1694,8 @@ describe("jabbu-pocket doctor backup bundle check", () => {
 	/** A ledger-only home: a stamp from a backup that had no bundle sources, and none since. */
 	function writeBundlessStamp(): void {
 		mkdirSync(join(dir, "backups"), { recursive: true });
+		// The stamp names a file the doctor now checks exists (r31 F1).
+		writeFileSync(join(dir, "backups", "jabbu-x.db"), "x");
 		writeFileSync(
 			join(dir, "backups", STAMP_FILE),
 			`ts=${new Date().toISOString()} file=jabbu-x.db bytes=1 sha256=abc integrity=ok check=quick_check\n`,
@@ -1487,6 +1720,19 @@ describe("jabbu-pocket doctor backup bundle check", () => {
 
 		mkdirSync(join(dir, "sessions"), { recursive: true });
 		expect(await bundleLine()).toBe("fail backup bundle: bundle=none (run jabbu-pocket backup again)");
+	});
+
+	test("a stamp whose db file was deleted fails, even with its bundle still there (r31 F1)", async () => {
+		mkdirSync(join(dir, "backups"), { recursive: true });
+		writeFileSync(join(dir, "backups", "jabbu-x.db"), "db");
+		writeFileSync(join(dir, "backups", "jabbu-bundle-x.tar.gz"), "bundle");
+		writeFileSync(
+			join(dir, "backups", STAMP_FILE),
+			`ts=${new Date().toISOString()} file=jabbu-x.db bytes=1 sha256=abc integrity=ok check=quick_check bundle=jabbu-bundle-x.tar.gz bundle_bytes=6 bundle_sha256=def\n`,
+		);
+		expect(await bundleLine()).toContain("ok backup bundle: bundle=jabbu-bundle-x.tar.gz");
+		rmSync(join(dir, "backups", "jabbu-x.db"));
+		expect(await bundleLine()).toBe("fail backup bundle: file=jabbu-x.db missing");
 	});
 
 	// before the daemon's first start there is no DB to back up.
@@ -1919,6 +2165,44 @@ describe("jabbu-pocket gc", () => {
 		}
 	});
 
+	test("prunes apply receipts past the newest 30 and keeps the newest", () => {
+		const logs = join(home.dir, "logs");
+		mkdirSync(logs);
+		const stamps: string[] = [];
+		for (let day = 1; day <= 31; day++) stamps.push(`202601${String(day).padStart(2, "0")}-000000`);
+		for (let day = 1; day <= 4; day++) stamps.push(`202602${String(day).padStart(2, "0")}-000000`);
+		for (const stamp of stamps) writeFileSync(join(logs, `apply-${stamp}.json`), "{}\n");
+		const options = { homeDir: home.dir, retentionDays: 30, now: Date.now() };
+		const dry = gcSessions({ ...options, dryRun: true });
+		expect(dry.applyReceiptsRemoved).toEqual(stamps.slice(0, 5).map((stamp) => `apply-${stamp}.json`));
+		expect(existsSync(join(logs, `apply-${stamps[0]}.json`))).toBe(true);
+		const result = gcSessions(options);
+		expect(result.applyReceiptsRemoved).toEqual(stamps.slice(0, 5).map((stamp) => `apply-${stamp}.json`));
+		for (const stamp of stamps.slice(0, 5)) expect(existsSync(join(logs, `apply-${stamp}.json`))).toBe(false);
+		for (const stamp of stamps.slice(5)) expect(existsSync(join(logs, `apply-${stamp}.json`))).toBe(true);
+	});
+
+	test("prunes pre-heal session backups past the newest 5 per origin and keeps the newest", () => {
+		const backups = join(home.dir, "session-backups", encodeURIComponent(ORIGIN));
+		mkdirSync(backups, { recursive: true });
+		const stamps: string[] = [];
+		for (let n = 1; n <= 7; n++) stamps.push(`2026112${n}T000000000Z`);
+		for (const stamp of stamps) writeFileSync(join(backups, `${stamp}.jsonl`), "{}\n");
+		const other = join(home.dir, "session-backups", encodeURIComponent("discord/dm/200000000000000002"));
+		mkdirSync(other, { recursive: true });
+		writeFileSync(join(other, "20261129T000000000Z.jsonl"), "{}\n");
+		const options = { homeDir: home.dir, retentionDays: 30, now: Date.now() };
+		const expected = stamps.slice(0, 2).map((stamp) => `session-backups/${encodeURIComponent(ORIGIN)}/${stamp}.jsonl`);
+		const dry = gcSessions({ ...options, dryRun: true });
+		expect(dry.sessionBackupsRemoved).toEqual(expected);
+		expect(existsSync(join(backups, `${stamps[0]}.jsonl`))).toBe(true);
+		const result = gcSessions(options);
+		expect(result.sessionBackupsRemoved).toEqual(expected);
+		for (const stamp of stamps.slice(0, 2)) expect(existsSync(join(backups, `${stamp}.jsonl`))).toBe(false);
+		for (const stamp of stamps.slice(2)) expect(existsSync(join(backups, `${stamp}.jsonl`))).toBe(true);
+		expect(existsSync(join(other, "20261129T000000000Z.jsonl"))).toBe(true);
+	});
+
 	test("gc prunes monitor_slots past the ledger retention window and keeps fresh ones", () => {
 		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
 		const monitor = store.monitors.addMonitor({
@@ -1945,6 +2229,50 @@ describe("jabbu-pocket gc", () => {
 			expect(after.query("SELECT COUNT(*) AS n FROM monitor_slots").get()).toEqual({ n: 1 });
 		} finally {
 			after.close();
+		}
+	});
+
+	test("gc keeps an old claimed slot while its event still owes a turn, and the re-claim stays a duplicate", () => {
+		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+		const monitor = store.monitors.addMonitor({
+			name: "slots-live",
+			trigger: { kind: "cron", schedule: "* * * * *", timezone: "UTC" },
+			instruction: "check",
+			overlap: "queue",
+			enabled: true,
+		});
+		store.close();
+		const now = Date.now();
+		const liveSlotAt = now - 100 * DAY_MS;
+		const doneSlotAt = now - 100 * DAY_MS + 1;
+		const orphanSlotAt = now - 100 * DAY_MS + 2;
+		const db = new Database(join(home.dir, "jabbu.db"));
+		const insertSlot = db.query(
+			"INSERT INTO monitor_slots (monitor_id, slot_at, state, created_at) VALUES (?, ?, 'claimed', ?)",
+		);
+		insertSlot.run(monitor.id, liveSlotAt, liveSlotAt);
+		insertSlot.run(monitor.id, doneSlotAt, doneSlotAt);
+		insertSlot.run(monitor.id, orphanSlotAt, orphanSlotAt);
+		const insertEvent = db.query(
+			"INSERT INTO monitor_events (monitor_id, slot_at, stage, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+		);
+		insertEvent.run(monitor.id, liveSlotAt, "admitted", liveSlotAt, liveSlotAt);
+		insertEvent.run(monitor.id, doneSlotAt, "delivered", doneSlotAt, doneSlotAt);
+		db.close();
+		const result = gcSessions({ homeDir: home.dir, retentionDays: 30, now });
+		expect(result.ledgerRemoved.monitorSlots).toBe(2);
+		const reopened = openBotStore(join(home.dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
+		try {
+			const kept = reopened.monitors.claimSlot({ monitorId: monitor.id, slotAt: liveSlotAt });
+			expect(kept).toEqual({ status: "duplicate" });
+			const slots = new Database(join(home.dir, "jabbu.db"), { readonly: true });
+			try {
+				expect(slots.query("SELECT COUNT(*) AS n FROM monitor_slots").get()).toEqual({ n: 1 });
+			} finally {
+				slots.close();
+			}
+		} finally {
+			reopened.close();
 		}
 	});
 
@@ -2277,7 +2605,7 @@ describe.each([
 		home.remove();
 	});
 
-	test("its pending and dispatched rows are discarded at start with inbound_discarded reason=platform_removed, and no turn runs", async () => {
+	test("its pending and dispatched rows and pending deliveries are discarded at start with reason=platform_removed, and no turn runs", async () => {
 		const seed = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
 		seed.ensureOrigin(dm, join(home.dir, "sessions", "removed-dm"));
 		seed.ensureOrigin(thread, join(home.dir, "sessions", "removed-thread"));
@@ -2289,6 +2617,14 @@ describe.each([
 			threadRef: "C1:10.1",
 		});
 		seed.markDispatched("C1:10.1", { opRef: "op-removed-1", entryCursor: null });
+		const deliveries = seed.recordAnswer({
+			originKey: dm,
+			opRef: "op-removed-delivery",
+			threadRef: "D1:1.0",
+			parts: ["보낼 답"],
+		});
+		expect(deliveries).toHaveLength(1);
+		const deliveryId = deliveries[0]?.deliveryId ?? 0;
 		seed.close();
 
 		const lines: string[] = [];
@@ -2323,6 +2659,11 @@ describe.each([
 		for (const line of discarded) expect(line).toContain("reason=platform_removed");
 		expect(discarded.some((line) => line.endsWith(`origin=${dm}`))).toBe(true);
 		expect(discarded.some((line) => line.endsWith(`origin=${thread}`))).toBe(true);
+		expect(daemon.store.getDelivery(deliveryId)?.state).toBe("expired");
+		const deliveryDiscarded = lines.filter((line) => line.includes("event=delivery_discarded"));
+		expect(deliveryDiscarded).toHaveLength(1);
+		expect(deliveryDiscarded[0]).toContain("reason=platform_removed");
+		expect(deliveryDiscarded[0]).toContain(`origin=${dm}`);
 		await daemon.sweep();
 		expect(prompts).toEqual([]);
 		expect(lines.some((line) => line.includes("event=turn_start"))).toBe(false);

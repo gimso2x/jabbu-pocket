@@ -51,17 +51,16 @@ export function taskGateStep(
 	policy: AutoLandPolicy,
 	now: ReceiptNow = receiptNowOf(policy),
 ): TaskGateStep {
-	const receipts = gate ?? {};
-	const { review, qa } = receipts;
+	const { review, qa } = gate ?? {};
 	if (policy.review !== undefined && (review?.sha !== sha || receiptStaleOf("review", review, now) !== undefined)) {
 		return { run: "review" };
 	}
 	const { qa: _qa, ...reviewOnly } = policy;
-	const reviewed = receiptBlockers(receipts, sha, risk, reviewOnly, now);
+	const reviewed = receiptBlockers(gate ?? {}, sha, risk, reviewOnly, now);
 	if (reviewed.length > 0) return { blockers: reviewed };
 	if (laneQaRisk(risk, policy) && (qa?.sha !== sha || receiptStaleOf("qa", qa, now) !== undefined))
 		return { run: "qa" };
-	return { blockers: receiptBlockers(receipts, sha, risk, policy, now) };
+	return { blockers: receiptBlockers(gate ?? {}, sha, risk, policy, now) };
 }
 
 /** The `rt` of the gate's notice keys: the runtime, models and overlays a receipt made now would be bound to. */
@@ -129,6 +128,7 @@ export interface TaskGateEnd {
 	blockers: string[];
 	landed?: TaskLandOutcome;
 }
+export const GATE_STALE_REASON = "게이트 중단됨: 작업이 review를 벗어남";
 
 export interface TaskGateDeps {
 	ledger: TaskLedger;
@@ -145,7 +145,7 @@ export interface TaskGateDeps {
 	land(row: TaskRow): Promise<TaskLandOutcome>;
 }
 
-/** The running gates by task: their abort switch and when the run (not the landing after it) has ended. */
+/** The running gates by task: their abort switch and when the run — landing included — has ended. */
 export class TaskGateRunner {
 	readonly #deps: TaskGateDeps;
 	readonly #running = new Map<string, { abort: AbortController; ended: Promise<void> }>();
@@ -199,7 +199,7 @@ export class TaskGateRunner {
 		return "run" in taskGateStep(row.gate, tip.sha, row.risk, policy, now);
 	}
 
-	/** Aborts the task's running gate and waits until it ended (nothing recorded); at once when none runs. */
+	/** Aborts the task's running gate and waits until it ended — landing included (nothing recorded); at once when none runs. */
 	async abort(taskId: string): Promise<void> {
 		const running = this.#running.get(taskId);
 		if (running === undefined) return;
@@ -228,7 +228,8 @@ export class TaskGateRunner {
 		ctx: { abort: AbortController; end: () => void; card: Promise<MessageRef | undefined>; hooks: TaskGateHooks },
 	): Promise<void> {
 		const { ledger, log } = this.#deps;
-		let blockers: string[];
+		let blockers: string[] = [GATE_STALE_REASON]; // a stale break keeps this default; every other break sets its own
+		let endOutcome: TaskGateEnd | undefined; // set on a break, so an aborted run posts no end card
 		try {
 			let kind = first;
 			for (;;) {
@@ -239,7 +240,7 @@ export class TaskGateRunner {
 				}
 				if (ledger.get(row.taskId)?.status !== "review") {
 					log.info("task_gate_stale", { task: row.taskId, kind, sha: subject.sha });
-					return;
+					break;
 				}
 				const gate = ledger.recordGate(
 					row.taskId,
@@ -258,17 +259,21 @@ export class TaskGateRunner {
 				}
 				kind = step.run;
 			}
+			// The landing is part of this run, not after it: `abort()` waits for it too, so a stop during a cleared
+			// gate's landing does not tear the daemon down underneath it. An owner's merge that comes now waits in
+			// `abort()` instead, then finds the landed task and refuses. The end card still follows after the run
+			// ends, as before — its post is a best-effort Discord write, and keeping it outside keeps a decided
+			// gate from answering `in_flight` once its end was delivered.
+			const current = ledger.require(row.taskId);
+			const landed = blockers.length === 0 ? await this.#deps.land(current) : undefined;
+			endOutcome = { gate: current.gate, blockers, ...(landed === undefined ? {} : { landed }) };
 		} finally {
-			// Before the landing: an owner's 머지 that comes now finds the landing lock, not this gate.
 			this.#running.delete(row.taskId);
 			ctx.end();
 		}
-		const current = ledger.require(row.taskId);
-		const landed = blockers.length === 0 ? await this.#deps.land(current) : undefined;
-		await ctx.hooks.ended(
-			{ gate: current.gate, blockers, ...(landed === undefined ? {} : { landed }) },
-			await ctx.card,
-		);
+		if (endOutcome !== undefined) {
+			await ctx.hooks.ended(endOutcome, await ctx.card);
+		}
 	}
 
 	/** One review or QA in the shared slot; `undefined` when aborted (waiting or running). */

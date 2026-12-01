@@ -19,6 +19,12 @@ describe("mrkdwnToDiscord", () => {
 			"<https://good.example|click](https://evil.example) [x>",
 			"<https://good.example|click](https://evil.example) [x>",
 		],
+		// The same `](` in a `<!word|label>` label must not become a link either (r26 F1, D2's sibling).
+		[
+			"[click here <!date|me](https://evil.example)> for details",
+			"[click here <!date|me](https://evil.example)> for details",
+		],
+		["<!date|2026-11-29> 마감", "2026-11-29 마감"],
 		["<https://x.y>", "https://x.y"],
 		["보기: <https://x.y/a?b=1&amp;c=2|링크>", "보기: [링크](https://x.y/a?b=1&c=2)"],
 		["&lt;a&gt;", "<a>"],
@@ -63,6 +69,33 @@ describe("renderDiscordParts", () => {
 		for (const part of parts) expect(part.length).toBeLessThanOrEqual(2000);
 	});
 
+	test("r23 F7: a bare URL straddling the boundary stays whole; one longer than a part still splits", () => {
+		const url = `https://x.test/${"u".repeat(280)}`;
+		const body = `${"a".repeat(1900)}${url} tail ${"b".repeat(800)}`;
+		const parts = renderDiscordParts(body, false);
+		expect(parts.length).toBeGreaterThan(1);
+		for (const part of parts) expect(part.length).toBeLessThanOrEqual(2000);
+		expect(parts.some((part) => part.includes(url))).toBe(true);
+		const long = `https://x.test/${"u".repeat(2100)}`;
+		const longParts = renderDiscordParts(`${"a".repeat(100)} ${long} tail`, false);
+		expect(longParts.some((part) => part.includes(long))).toBe(false);
+	});
+
+	test("r23 F8: a ZWJ emoji and a combining-mark sequence straddling the boundary stay whole in one part", () => {
+		const family = "👨‍👩‍👧‍👦";
+		const body = `${"a".repeat(1910)}${family} tail ${"b".repeat(800)}`;
+		const parts = renderDiscordParts(body, false);
+		expect(parts.length).toBeGreaterThan(1);
+		for (const part of parts) expect(part.length).toBeLessThanOrEqual(2000);
+		expect(parts.some((part) => part.includes(family))).toBe(true);
+		expect(parts.filter((part) => part.includes("👨") || part.includes("👩")).length).toBe(1);
+		const comb = "e\u0301";
+		const body2 = `${"a".repeat(1914)}${comb} tail ${"b".repeat(800)}`;
+		const parts2 = renderDiscordParts(body2, false);
+		expect(parts2.some((part) => part.includes(comb))).toBe(true);
+		expect(parts2.filter((part) => part.includes("e") && part.includes("\u0301")).length).toBe(1);
+	});
+
 	test("a code fence cut by a split is closed in every part", () => {
 		const code = Array.from({ length: 300 }, (_, i) => `line ${i} ${"x".repeat(20)}`).join("\n");
 		const parts = renderDiscordParts(`앞\n\n\`\`\`ts\n${code}\n\`\`\`\n\n뒤`, false);
@@ -71,6 +104,24 @@ describe("renderDiscordParts", () => {
 			expect(part.length).toBeLessThanOrEqual(2000);
 			expect((part.match(/```/g) ?? []).length % 2).toBe(0);
 		}
+	});
+
+	test("r23 F3: an inline code span and a bold span straddling the boundary stay whole in one part", () => {
+		const code = `\`${"x --verbose --all ".repeat(15).trim()}\``;
+		const body = `${"a ".repeat(950)}${code} tail ${"b ".repeat(900)}`;
+		const parts = renderDiscordParts(body, false);
+		expect(parts.length).toBeGreaterThan(1);
+		for (const part of parts) expect(part.length).toBeLessThanOrEqual(2000);
+		const holder = parts.find((part) => part.includes(code));
+		expect(holder).toBeDefined();
+		expect(parts.filter((part) => part.includes("`")).length).toBe(1);
+		const bold = `**${"강조 ".repeat(99)}강조**`;
+		const body2 = `${"가 ".repeat(950)}${bold} 끝 ${"나 ".repeat(900)}`;
+		const parts2 = renderDiscordParts(body2, false);
+		expect(parts2.length).toBeGreaterThan(1);
+		for (const part of parts2) expect(part.length).toBeLessThanOrEqual(2000);
+		expect(parts2.find((part) => part.includes(bold))).toBeDefined();
+		expect(parts2.filter((part) => part.includes("**")).length).toBe(1);
 	});
 
 	test("emoji (surrogate pairs) are never cut in half", () => {
@@ -94,6 +145,36 @@ describe("renderDiscordParts", () => {
 		});
 		const single = renderDiscordParts("짧은 답", false, "✅ 00:01");
 		expect(single).toEqual(["짧은 답\n_✅ 00:01_"]);
+	});
+
+	test("a resume re-renders the same body chunks whatever the footer became (round 14 F1)", () => {
+		// A long paragraph with no line break: the cut is a hard cut at the chunk limit, so any limit change moves
+		// every boundary. The first send carried a footer; after a restart the status is gone, so the resume has no
+		// footer but the redelivered mark — with a per-render limit the two renders chunk differently and `sentParts`
+		// then skips the wrong text (a slice is lost or posted twice).
+		const body = "가".repeat(4000);
+		const chunksOf = (parts: string[], redelivered: boolean, footer: string | undefined): string[] =>
+			parts.map((part, i) => {
+				const head = i === 0 && redelivered ? `${REDELIVERED_PREFIX}\n` : "";
+				const tail = i === parts.length - 1 && footer !== undefined ? `\n_${footer}_` : "";
+				expect(part.startsWith(head)).toBe(true);
+				expect(part.endsWith(tail)).toBe(true);
+				return part.slice(head.length, part.length - tail.length);
+			});
+		const footer = "✅ 00:42 · 도구 6회";
+		const first = chunksOf(renderDiscordParts(body, false, footer), false, footer);
+		const resumed = chunksOf(renderDiscordParts(body, true), true, undefined);
+		expect(resumed).toEqual(first);
+		for (const part of [...renderDiscordParts(body, false, footer), ...renderDiscordParts(body, true)]) {
+			expect(part.length).toBeLessThanOrEqual(MESSAGE_CONTENT_LIMIT);
+		}
+	});
+
+	test("even the longest footer the reserve covers keeps every part within 2000", () => {
+		const body = "가".repeat(4000);
+		for (const part of renderDiscordParts(body, false, "x".repeat(61))) {
+			expect(part.length).toBeLessThanOrEqual(MESSAGE_CONTENT_LIMIT);
+		}
 	});
 
 	/** No part carries a cut fence mark or a language tag torn from its fence. */
@@ -240,6 +321,16 @@ describe("renderDiscordMessages", () => {
 			spy.mockRestore();
 		}
 	});
+
+	test("r23 F1: an unclosed card fence stays text and the valid card after it still becomes an embed", () => {
+		const body = `앞\n\`\`\`card\n{"root":\n${card("정상")}\n뒤`;
+		const parts = renderDiscordMessages(body, false);
+		expect(parts.cardIssues).toBeUndefined();
+		expect(parts.map((p) => p.embeds?.length ?? 0)).toEqual([0, 1, 0]);
+		expect(parts[1]?.embeds?.[0]?.title).toBe("정상");
+		expect(parts[0]?.content).toContain('```card\n{"root":');
+		expect(parts[2]?.content).toBe("뒤");
+	});
 });
 
 describe("qa50b K-9: tables without outer pipes", () => {
@@ -366,24 +457,30 @@ describe("renderDiscordMessages copy blocks", () => {
 	const contents = (body: string, redelivered = false, footer?: string): string[] =>
 		renderDiscordMessages(body, redelivered, footer).map((part) => part.content);
 
-	test("a copy fence is a message of its own with the bare text; text around it stays apart", () => {
+	test("a copy fence stays inline as a code block in the same message with surrounding text", () => {
 		const id = "/resolve discord:1234567890123456789/9876543210987654321";
-		expect(contents(`앞 글\n${copy(`\n${id}\n\n`)}\n뒷 글`)).toEqual(["앞 글", id, "뒷 글"]);
+		const body = `앞 글\n${copy(id)}\n뒷 글`;
+		expect(contents(body)).toEqual([body]);
 	});
 
-	test("several copy fences go out one by one, in order, with cards between", () => {
+	test("several copy fences stay in one text message; only cards become separate embeds", () => {
 		const card = '```card\n{"root":"c","elements":{"c":{"type":"Card","props":{"title":"T"},"children":[]}}}\n```';
 		const parts = renderDiscordMessages(`${copy("a")}\n${card}\n${copy("b c")}\n${copy("d")}`, false);
-		expect(parts.map((p) => (p.embeds ? "embed" : p.content))).toEqual(["a", "embed", "b c", "d"]);
+		expect(parts.map((p) => (p.embeds ? "embed" : p.content))).toEqual([
+			copy("a"),
+			"embed",
+			`${copy("b c")}\n${copy("d")}`,
+		]);
 	});
 
-	test("a blank or over-long copy fence stays an ordinary code block in the text", () => {
+	test("blank and over-long copy fences stay inline and chunk within MESSAGE_CONTENT_LIMIT", () => {
 		const long = "x".repeat(MESSAGE_CONTENT_LIMIT + 1);
 		expect(contents(`가\n${copy("")}\n나`)).toEqual([`가\n${copy("")}\n나`]);
 		const out = contents(copy(long));
 		expect(out.length).toBeGreaterThan(1);
 		expect(out.every((part) => part.length <= MESSAGE_CONTENT_LIMIT)).toBe(true);
-		expect(contents(copy("x".repeat(MESSAGE_CONTENT_LIMIT)))).toEqual(["x".repeat(MESSAGE_CONTENT_LIMIT)]);
+		const fit = copy("x".repeat(1900));
+		expect(contents(fit)).toEqual([fit]);
 	});
 
 	test("a plain code block stays inside its text message", () => {
@@ -395,9 +492,9 @@ describe("renderDiscordMessages copy blocks", () => {
 		expect(contents(body)).toEqual([body]);
 	});
 
-	test("redelivered line and footer never join a copy message", () => {
-		expect(contents(copy("cmd"), true, "3s")).toEqual([REDELIVERED_PREFIX, "cmd", "_3s_"]);
-		expect(contents(`${copy("cmd")}\n끝`, false, "3s")).toEqual(["cmd", "끝\n_3s_"]);
-		expect(contents(`시작\n${copy("cmd")}`, true)).toEqual([`${REDELIVERED_PREFIX}\n시작`, "cmd"]);
+	test("redelivered line and footer attach directly to the message containing a copy fence", () => {
+		expect(contents(copy("cmd"), true, "3s")).toEqual([`${REDELIVERED_PREFIX}\n${copy("cmd")}\n_3s_`]);
+		expect(contents(`${copy("cmd")}\n끝`, false, "3s")).toEqual([`${copy("cmd")}\n끝\n_3s_`]);
+		expect(contents(`시작\n${copy("cmd")}`, true)).toEqual([`${REDELIVERED_PREFIX}\n시작\n${copy("cmd")}`]);
 	});
 });

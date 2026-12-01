@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import type { DiscordChannelConfig, JabbuConfig } from "../src/config";
 import { Daemon } from "../src/daemon/daemon";
+import { DiscordChannel } from "../src/discord/channel";
+import { type PrWatchCtx, PrWatchRunner } from "../src/lanes/manager-pr-watch";
+import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import type { ProcResult, ProcRunner, PrTools } from "../src/lanes/pr";
 import {
 	diffPr,
@@ -28,6 +31,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
+import { registryOf } from "./helpers/channels";
 import { daemonTestOptions } from "./helpers/disk";
 import { makeRepo } from "./helpers/git-fixtures";
 import { LANE_START, type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
@@ -140,11 +144,23 @@ function fakeGitHub(pr: FakePr, login: string | null = "me"): FakeGitHub {
 		const m = /^repos\/([^/]+\/[^/]+)\/(pulls|issues|commits)\/([^/]+)(?:\/(.+))?$/.exec(path);
 		if (!m) throw new Error(`unexpected read ${endpoint}`);
 		const [, , kind, id, rest] = m;
-		if (kind === "commits" && rest === "check-runs")
+		if (kind === "commits" && rest === "check-runs") {
+			const all = pr.checks[id as string] ?? [];
+			let rows = all;
+			if (new URLSearchParams(query).get("filter") === "latest") {
+				// The real API returns only the newest run of each name, in the same order as the full list.
+				const byName = new Map<string, (typeof all)[number]>();
+				for (const c of all) {
+					const held = byName.get(c.name);
+					if (held === undefined || held.id < c.id) byName.set(c.name, c);
+				}
+				rows = [...byName.values()].sort((x, y) => x.id - y.id);
+			}
 			return ok({
-				total_count: pr.checksTotal ?? (pr.checks[id as string] ?? []).length,
-				check_runs: slice(pr.checks[id as string] ?? []).map((c) => ({ head_sha: id, ...c })),
+				total_count: pr.checksTotal ?? rows.length,
+				check_runs: slice(rows).map((c) => ({ head_sha: id, ...c })),
 			});
+		}
 		if (kind === "commits" && rest === "statuses") return ok(slice(pr.statuses[id as string] ?? []));
 		if (kind === "issues" && rest === "timeline")
 			return ok(
@@ -507,6 +523,37 @@ describe("prWatchPass 읽기 무결성(가짜 gh)", () => {
 		expect(closed.entry?.closedAt).toBeDefined();
 	});
 
+	test("r31 F4: 재실행이 쌓인 커밋도 최신만 읽어 부분 스냅샷이 되지 않고 새 실패를 알린다", async () => {
+		await run();
+		const rows: { id: number; name: string; conclusion: string | null; html_url: string }[] = [];
+		for (let i = 0; i < 300; i++) {
+			rows.push(
+				{ id: i * 2 + 1, name: `job-${i}`, conclusion: "success", html_url: `https://github.com/x/${i * 2 + 1}` },
+				{ id: i * 2 + 2, name: `job-${i}`, conclusion: "success", html_url: `https://github.com/x/${i * 2 + 2}` },
+			);
+		}
+		// Without `filter=latest` this commit has 601 runs and the pass would go partial.
+		rows.push({ id: 601, name: "flaky", conclusion: "failure", html_url: "https://github.com/x/601" });
+		pr.checks[pr.head] = rows;
+		const result = await run();
+		expect(result.reason).toBeUndefined();
+		expect(result.events).toHaveLength(1);
+		expect(result.events[0]).toContain("flaky(failure)");
+	});
+
+	test("r31 F4: 최신만으로 500줄을 넘기면 부분 스냅샷으로 버린다", async () => {
+		await run();
+		pr.checks[pr.head] = Array.from({ length: 501 }, (_, i) => ({
+			id: i + 1,
+			name: `job-${i + 1}`,
+			conclusion: "success",
+			html_url: `https://github.com/x/${i + 1}`,
+		}));
+		const partial = await run();
+		expect(partial.events).toEqual([]);
+		expect(partial.reason).toContain("more than 500 rows");
+	});
+
 	test("페이지 상한(500줄)을 넘기면 부분 스냅샷으로 알림 없이 버리고, 정확히 500줄은 전부 읽는다", async () => {
 		await run();
 		const saved = cursor;
@@ -684,6 +731,57 @@ describe("레인 매니저 통합(가짜 gh)", () => {
 		await tick(s, PR_WATCH_INTERVAL_MS);
 		expect(okSent("SECOND-NEWS")).toBe(1);
 		expect(okSent("THIRD-NEWS")).toBe(1);
+	});
+
+	test("채널이 등록되지 않으면 소식은 게시되지 않은 것으로 커서를 두고, 채널이 돌아오면 다시 올린다", async () => {
+		const s = await publishedLane();
+		const lane = s.h.store.getLane(s.lane);
+		if (lane === undefined) throw new Error("no lane");
+		let now = LANE_START + PR_WATCH_INTERVAL_MS;
+		const log = createLogger({ sink: () => {}, clock: { now: () => now }, redact });
+		const registry = registryOf(new DiscordChannel(s.h.transport, { ownerUserId: OWNER }));
+		let routed = false;
+		const deps = {
+			store: s.h.store,
+			log,
+			clock: { now: () => now },
+			prTools: { git: async () => ({ code: 1, stdout: "", stderr: "unused" }), gh: s.gh.gh },
+			channels: {
+				forThreadRef: (threadRef: string) => (routed ? registry.forThreadRef(threadRef) : undefined),
+			},
+		} as unknown as LaneManagerDeps;
+		const patchPr: PrWatchCtx["patchPr"] = (name, patch, entry) => {
+			const current = s.h.store.getLane(name)?.meta.pr;
+			return s.h.store.patchLane(name, entry, { pr: { ...current, reason: undefined, ...patch } });
+		};
+		let pending: Promise<void> | undefined;
+		const runner = new PrWatchRunner({
+			deps,
+			patchPr,
+			spawn: (_lane, work) => {
+				pending = work();
+			},
+		});
+		const pass = async () => {
+			now += PR_WATCH_INTERVAL_MS;
+			runner.tick(s.h.store.getLane(s.lane) ?? lane, now);
+			await pending;
+			pending = undefined;
+		};
+		// The channel is down: the baseline line is not delivered and the cursor stays empty.
+		await pass();
+		expect(lines(s)).toHaveLength(0);
+		expect(s.h.store.getLane(s.lane)?.meta.pr?.watch).toBeUndefined();
+		// The channel is back: the baseline is posted and the cursor saved; new news follows on the next pass.
+		routed = true;
+		await pass();
+		expect(lines(s)).toHaveLength(1);
+		expect(lines(s)[0]?.content).toContain("PR 추적을 시작합니다");
+		expect(s.h.store.getLane(s.lane)?.meta.pr?.watch?.head).toBe(sha("a"));
+		s.pr.comments.push(row(11, "maintainer", "돌아왔어요"));
+		await pass();
+		expect(lines(s)).toHaveLength(2);
+		expect(lines(s)[1]?.content).toContain("댓글 by maintainer");
 	});
 
 	test("`!prwatch off <레인>`은 추적을 끄고, 그 뒤 tick은 gh를 부르지 않는다", async () => {

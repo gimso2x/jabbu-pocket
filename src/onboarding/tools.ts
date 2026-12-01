@@ -31,9 +31,15 @@ export interface OnboardingToolDeps {
 	timezone: string;
 	now: () => number;
 	log: Logger;
+	/** Uses up one label the owner confirmed on an `ask` card after `after`; absent: only the owner's own words count. */
+	takeOwnerClick?: (label: string, after: number | undefined) => boolean;
 }
 
 export const FINISH_TEXT_MAX_CHARS = 2000;
+/** The longest `reads` text a tool record may carry (mirrors the `finish` text cap). */
+export const READS_MAX_CHARS = 500;
+/** The most distinct tools a run may record; re-recording an existing name stays allowed. */
+export const TOOLS_MAX_ENTRIES = 64;
 /** How many of the owner's latest messages can carry the words that reopen a finished or already-noted bot. */
 const REOPEN_WINDOW = 20;
 const TOOL_NAME = /^[A-Za-z0-9._-]{1,64}$/;
@@ -61,24 +67,42 @@ function writable(deps: OnboardingToolDeps): OnboardingState {
 }
 
 /**
- * Whether `message` is inside an owner message of this conversation (a peer bot's row never counts, and an ask card's
- * auto-picked answer was never an inbound row). `after` keeps only messages newer than it; `last` only the latest ones.
+ * The `createdAt` of the earliest owner message of this conversation carrying `message` (a peer bot's row never
+ * counts, and an ask card's auto-picked answer was never an inbound row), or undefined when none does. `after`
+ * keeps only messages newer than it; `last` only the latest ones. The caller records the returned stamp so one
+ * message cannot carry two records.
  */
-function ownerSaid(deps: OnboardingToolDeps, message: string, after: number | undefined, last?: number): boolean {
+function ownerSaid(
+	deps: OnboardingToolDeps,
+	message: string,
+	after: number | undefined,
+	last?: number,
+): number | undefined {
 	const words = message.trim();
-	if (words === "") return false;
+	if (words === "") return undefined;
 	const rows = deps.store
 		.listInbound({ originKey: deps.originKey })
 		.filter((row) => row.peerUserId === null && (after === undefined || row.createdAt > after));
-	return (last === undefined ? rows : rows.slice(-last)).some((row) => row.textRef.includes(words));
+	return (last === undefined ? rows : rows.slice(-last)).find((row) => row.textRef.includes(words))?.createdAt;
 }
 
-function requireOwnerWords(deps: OnboardingToolDeps, state: OnboardingState, params: Record<string, unknown>): string {
+function requireOwnerWords(
+	deps: OnboardingToolDeps,
+	state: OnboardingState,
+	params: Record<string, unknown>,
+): { message: string; evidenceAt: number } {
 	const message = requireString(params, "message");
-	if (!ownerSaid(deps, message, state.startedAt)) {
-		throw new OnboardingError("message는 온보딩을 연 뒤 이 대화에서 오너가 실제로 보낸 글 원문이어야 한다");
+	// A card's own label (a many-question card numbers them `1. 네`), exactly, and only once per record.
+	const label = message.trim().replace(/^\d+\.\s+/, "");
+	// Only a message newer than the last record's evidence counts: one typed answer carries one record.
+	const saidAt = ownerSaid(deps, message, state.lastEvidenceAt ?? state.startedAt);
+	const clicked = saidAt === undefined && deps.takeOwnerClick?.(label, state.startedAt) === true;
+	if (saidAt === undefined && !clicked) {
+		throw new OnboardingError(
+			"message는 온보딩을 연 뒤 이 대화에서 오너가 실제로 보낸 글 원문이거나, 오너가 ask 카드에서 직접 확정한 선택지 이름(한 번만 쓸 수 있음)이어야 한다. 마감 자동 선택은 답이 아니니 다시 묻는다",
+		);
 	}
-	return message;
+	return { message, evidenceAt: saidAt ?? deps.now() };
 }
 
 function requireRunning(state: OnboardingState, op: string): void {
@@ -105,7 +129,7 @@ function start(deps: OnboardingToolDeps, params: Record<string, unknown>): strin
 			throw new OnboardingError("message는 이 대화에서 오너가 실제로 보낸 최근 글 원문이어야 한다");
 		}
 	}
-	const { consent: _consent, summary: _summary, forced: _forced, ...kept } = state;
+	const { consent: _consent, summary: _summary, forced: _forced, lastEvidenceAt: _lastEvidenceAt, ...kept } = state;
 	writeState(deps.store, {
 		...kept,
 		phase: "running",
@@ -113,7 +137,7 @@ function start(deps: OnboardingToolDeps, params: Record<string, unknown>): strin
 		startedAt: deps.now(),
 		...(reopenedBy === undefined ? {} : { reopenedBy }),
 	});
-	return "온보딩을 시작했다. 왜 읽는지 밝힌 동의 질문 하나를 일반 답장으로 묻고, 오너 글 답을 받으면 consent로 기록한다";
+	return "온보딩을 시작했다. 왜 읽는지 밝힌 동의 질문 하나를 ask 버튼(네·아니요, 추천 아니요)으로 묻고, 오너가 확정한 답을 받으면 consent로 기록한다. 시간 초과 자동 선택은 답이 아니니 다시 묻는다";
 }
 
 function consent(deps: OnboardingToolDeps, params: Record<string, unknown>): string {
@@ -121,16 +145,18 @@ function consent(deps: OnboardingToolDeps, params: Record<string, unknown>): str
 	requireRunning(state, "consent");
 	const reply = params.reply;
 	if (reply !== "yes" && reply !== "no") throw new OnboardingError('reply must be "yes" or "no"');
-	const message = requireOwnerWords(deps, state, params);
+	const { message, evidenceAt } = requireOwnerWords(deps, state, params);
 	const { forced: _forced, ...kept } = state;
 	const recorded: OnboardingConsent = { answer: reply, message, at: deps.now() };
 	writeState(
 		deps.store,
-		reply === "no" ? { ...kept, phase: "done", consent: recorded } : { ...kept, consent: recorded },
+		reply === "no"
+			? { ...kept, phase: "done", consent: recorded, lastEvidenceAt: evidenceAt }
+			: { ...kept, consent: recorded, lastEvidenceAt: evidenceAt },
 	);
 	return reply === "no"
 		? "거절을 기록했고 온보딩을 끝냈다. 오너가 먼저 꺼내기 전에는 다시 묻지 않는다"
-		: "동의를 기록했다. 도구마다 일반 답장으로 먼저 묻고 tool로 기록한다";
+		: "동의를 기록했다. 도구마다 ask 버튼(허용·거절, 추천 거절)으로 먼저 묻고 tool로 기록한다. 시간 초과 자동 선택은 답이 아니니 다시 묻는다";
 }
 
 function tool(deps: OnboardingToolDeps, params: Record<string, unknown>): string {
@@ -142,8 +168,18 @@ function tool(deps: OnboardingToolDeps, params: Record<string, unknown>): string
 	const reply = params.reply;
 	if (reply !== "allowed" && reply !== "declined") throw new OnboardingError('reply must be "allowed" or "declined"');
 	const reads = stringParam(params, "reads") ?? "";
-	const message = requireOwnerWords(deps, state, params);
-	writeState(deps.store, { ...state, tools: { ...state.tools, [name]: { answer: reply, reads, message } } });
+	if (reads.length > READS_MAX_CHARS) {
+		throw new OnboardingError(`tool: reads는 ${READS_MAX_CHARS}자 이하여야 한다(${reads.length}자)`);
+	}
+	if (state.tools[name] === undefined && Object.keys(state.tools).length >= TOOLS_MAX_ENTRIES) {
+		throw new OnboardingError(`tool: 도구는 ${TOOLS_MAX_ENTRIES}개까지만 기록한다`);
+	}
+	const { message, evidenceAt } = requireOwnerWords(deps, state, params);
+	writeState(deps.store, {
+		...state,
+		tools: { ...state.tools, [name]: { answer: reply, reads, message } },
+		lastEvidenceAt: evidenceAt,
+	});
 	return `${name}: ${reply}`;
 }
 
@@ -165,7 +201,16 @@ function appendNotes(path: string, section: string): void {
 		entry === undefined
 			? constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW
 			: constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW;
-	const fd = openSync(path, flags, 0o600);
+	let fd: number;
+	try {
+		fd = openSync(path, flags, 0o600);
+	} catch (error) {
+		// The workspace folder is made by `init` and nothing recreates it: a missing folder must be an onboarding
+		// refusal with a usable message, not a raw ENOENT for the model to guess at.
+		throw new OnboardingError(
+			`finish: 관찰지를 열 수 없다(${(error as NodeJS.ErrnoException).code ?? "error"}): workspace 폴더를 확인한다`,
+		);
+	}
 	try {
 		if (!fstatSync(fd).isFile()) throw new OnboardingError("finish: 관찰지가 일반 파일이 아니다");
 		writeSync(fd, bytes);
@@ -202,7 +247,7 @@ export function buildOnboardingTool(deps: OnboardingToolDeps): HostToolDef {
 		name: "jabbu_onboarding",
 		label: "First-run onboarding",
 		description:
-			"First-run onboarding record. op=view: the state. op=start {reopen?, message?}: begin (an existing bot needs reopen:true and the owner's own words in message). op=consent {reply: yes|no, message}: the owner's answer to the consent question. op=tool {name, reply: allowed|declined, reads, message}: the owner's answer for one tool. op=finish {text}: append the summary (<=2000 chars) to the owner notes and end. message must be a verbatim quote of the owner's written message in this conversation; ask-card answers do not count. While onboarding runs, dispatch, work start, board post, monitor add/remove and file upload are refused.",
+			"First-run onboarding record. op=view: the state. op=start {reopen?, message?}: begin (an existing bot needs reopen:true and the owner's own words in message). op=consent {reply: yes|no, message}: the owner's answer to the consent question. op=tool {name, reply: allowed|declined, reads, message}: the owner's answer for one tool. op=finish {text}: append the summary (<=2000 chars) to the owner notes and end. message must be a verbatim quote of the owner's written message in this conversation, or the exact label the owner confirmed on an ask card (button, card reply or number; a many-question card's `1. ` prefix is dropped), used for one record only. Ask the consent as an ask card with buttons 네/아니요 (recommended 아니요) and each tool as 허용/거절 (recommended 거절); a deadline auto-pick is not an answer, ask again. While onboarding runs, dispatch, work start, board post, monitor add/remove and file upload are refused.",
 		parameters: {
 			type: "object",
 			properties: {

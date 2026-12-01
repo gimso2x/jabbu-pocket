@@ -2,7 +2,6 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { ActionButton, ChannelPort, MessageRef, OutboundMessage, PostTarget } from "../src/channel/port";
-import { renderBriefingHtml } from "../src/dashboard/briefing";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { buildSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import { createLogger } from "../src/log";
@@ -242,14 +241,11 @@ describe("auto choices are shown", () => {
 		expect(list).toContain(`https://discord.com/channels/@me/${OWNER_DM}/${ORIGIN.threadTs}`);
 		expect(html).not.toContain("xoxb-TEST-0");
 
-		const briefing = renderBriefingHtml(snapshot, now);
-		expect(briefing).toContain("지난 24시간 시간 초과로 자동 선택된 질문 2건");
-
-		// Past 24 hours: still listed (7 days), no longer counted, so the briefing line is gone.
+		// Past 24 hours: still listed (7 days), no longer counted in `last24h`.
 		const later = await buildSnapshot({ ...deps, now: () => START + 30 * HOUR });
 		if (!later.autoChoices?.ok) throw new Error("autoChoices section missing");
 		expect(later.autoChoices.items).toHaveLength(2);
-		expect(renderBriefingHtml(later, START + 30 * HOUR)).not.toContain("자동 선택된 질문");
+		expect(later.autoChoices.last24h).toBe(0);
 		// Past 7 days: gone from the list.
 		const old = await buildSnapshot({ ...deps, now: () => START + 8 * 24 * HOUR });
 		if (!old.autoChoices?.ok) throw new Error("autoChoices section missing");

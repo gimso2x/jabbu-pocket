@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { StallEscalation } from "../src/core/mailbox";
@@ -20,7 +20,9 @@ import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { leafIdViaCursor, RpcOmpDriver, type RpcOmpDriverOptions, TAIL_WAIT_MS } from "../src/omp/rpc-driver";
 import { ExtensionUiTap } from "../src/omp/rpc-ui-tap";
 import { redact } from "../src/redact";
+import type { HostToolDef } from "../src/safety/host-tools";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
+import { within } from "./helpers/within";
 
 const tempDirs: string[] = [];
 function tempDir(prefix: string): string {
@@ -31,6 +33,14 @@ function tempDir(prefix: string): string {
 afterAll(() => {
 	for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
 });
+
+/** An omp stand-in whose `--version` answers only after a slow shell sleep. */
+function slowOmpExecutable(dir: string, delaySeconds = 2): string {
+	const path = join(dir, "omp");
+	writeFileSync(path, `#!/bin/sh\nsleep ${delaySeconds}\necho omp/19.0.0\n`);
+	chmodSync(path, 0o755);
+	return path;
+}
 
 function nextFinal(driver: FakeOmpDriver): Promise<OmpFinal> {
 	const { promise, resolve } = Promise.withResolvers<OmpFinal>();
@@ -178,6 +188,129 @@ test("FakeOmpDriver: sessions persist across stop/start through a shared store",
 	await second.start();
 	expect((await second.openSession()).resumed).toBe(true);
 	expect(await second.leafId()).toBe(leaf);
+});
+
+test("FakeOmpDriver: state() counts steers queued mid-turn and clears them when the turn ends", async () => {
+	const driver = new FakeOmpDriver({ holdTurns: true });
+	await driver.start();
+	try {
+		expect((await driver.state()).queuedMessageCount).toBe(0);
+		await driver.prompt("first");
+		await driver.steer("second");
+		await driver.steer("third");
+		expect((await driver.state()).queuedMessageCount).toBe(2);
+		const done = nextFinal(driver);
+		driver.release();
+		await done;
+		expect((await driver.state()).queuedMessageCount).toBe(0);
+		// An idle steer starts no turn, so it is never queued.
+		await driver.steer("idle");
+		expect((await driver.state()).queuedMessageCount).toBe(0);
+	} finally {
+		await driver.stop();
+	}
+});
+
+test("FakeOmpDriver: a throwing respond ends the turn `error` and the driver takes the next prompt", async () => {
+	const driver = new FakeOmpDriver({
+		respond: (prompt) => {
+			if (prompt === "hi") throw new Error("boom");
+			return `ECHO ${prompt}`;
+		},
+	});
+	await driver.start();
+	try {
+		const done = nextFinal(driver);
+		const opRef = await driver.prompt("hi");
+		expect(await done).toEqual({ opRef, status: "error", text: "", error: "Error: boom" });
+		expect((await driver.state()).idle).toBe(true);
+		const second = nextFinal(driver);
+		await driver.prompt("again");
+		expect(await second).toMatchObject({ status: "completed", text: "ECHO again" });
+	} finally {
+		await driver.stop();
+	}
+});
+
+test("FakeOmpDriver: a throwing script with messageEvents ends the turn `error` and untilScripted() resolves", async () => {
+	const driver = new FakeOmpDriver({
+		messageEvents: true,
+		script: () => {
+			throw new Error("script boom");
+		},
+	});
+	await driver.start();
+	try {
+		const done = nextFinal(driver);
+		const opRef = await driver.prompt("hi");
+		await driver.untilScripted();
+		expect(await done).toEqual({ opRef, status: "error", text: "", error: "Error: script boom" });
+		expect((await driver.state()).idle).toBe(true);
+	} finally {
+		await driver.stop();
+	}
+});
+
+test("FakeOmpDriver: a throwing turnUsage ends the turn `error` instead of hanging on the final", async () => {
+	const driver = new FakeOmpDriver({
+		turnUsage: () => {
+			throw new Error("usage boom");
+		},
+	});
+	await driver.start();
+	try {
+		const done = nextFinal(driver);
+		const opRef = await driver.prompt("hi");
+		expect(await done).toEqual({ opRef, status: "error", text: "", error: "Error: usage boom" });
+		expect((await driver.state()).idle).toBe(true);
+	} finally {
+		await driver.stop();
+	}
+});
+
+test("FakeOmpDriver: a throwing script without messageEvents emits agent_end once and an error final", async () => {
+	const driver = new FakeOmpDriver({
+		script: () => {
+			throw new Error("script boom");
+		},
+	});
+	await driver.start();
+	try {
+		const events: string[] = [];
+		driver.onEvent((event) => events.push(event.type));
+		const done = nextFinal(driver);
+		const opRef = await driver.prompt("hi");
+		expect(await done).toEqual({ opRef, status: "error", text: "", error: "Error: script boom" });
+		expect(events).toEqual(["agent_start", "agent_end"]);
+		expect((await driver.state()).idle).toBe(true);
+	} finally {
+		await driver.stop();
+	}
+});
+
+test("FakeOmpDriver: setThinking rejects a level the model does not offer", async () => {
+	const driver = new FakeOmpDriver({ thinkingLevels: ["off", "low"] });
+	await driver.start();
+	try {
+		expect(await driver.thinkingLevels()).toEqual(["off", "low"]);
+		await expect(driver.setThinking("medium")).rejects.toMatchObject({ code: "rpc_error" });
+		await expect(driver.setThinking("medium")).rejects.toThrow('Thinking level "medium" is not offered');
+		expect(driver.calls).not.toContain("setThinking:medium");
+		await driver.setThinking("low");
+		expect((await driver.state()).thinking).toBe("low");
+	} finally {
+		await driver.stop();
+	}
+
+	const stock = new FakeOmpDriver();
+	await stock.start();
+	try {
+		await expect(stock.setThinking("xhigh")).rejects.toThrow('Thinking level "xhigh" is not offered');
+		await stock.setThinking("high");
+		expect((await stock.state()).thinking).toBe("high");
+	} finally {
+		await stock.stop();
+	}
 });
 
 /** In-memory get_entries mirroring omp's selectRpcEntries: delta after `since`, unknown cursor rejects. */
@@ -437,6 +570,88 @@ test("RpcOmpDriver buffers a final that arrives before prompt() resolves, then d
 	}
 });
 
+test("stop() during start() tears the child down instead of publishing it", async () => {
+	const peer = new FakeOmpPeer();
+	// Hold the first negotiation only: a second start that slips past the guard answers at once instead of hanging.
+	let negotiationHeld = false;
+	peer.replies.set("negotiate_protocol", () => {
+		if (negotiationHeld) return { data: { protocolVersion: 2 } };
+		negotiationHeld = true;
+		return "hold";
+	});
+	const dir = tempDir("jabbu-peer-");
+	// The peer's exit promise is single-use, so the restart below swaps in a fresh peer.
+	let currentPeer = peer;
+	const driver = new RpcOmpDriver({
+		ompExecutable: fakeOmpExecutable(dir),
+		cwd: join(dir, "ws"),
+		sessionDir: join(dir, "s"),
+		spawn: (argv, options) => currentPeer.spawn(argv, options),
+		log: createLogger({ sink: () => undefined, clock: { now: () => 0 }, redact }),
+	});
+	let release: () => void = () => undefined;
+	try {
+		const starting = driver.start();
+		const negotiation = await peer.command((c) => c.type === "negotiate_protocol");
+		release = () => peer.respond(negotiation, { data: { protocolVersion: 2 } });
+		// A second start() while one is in flight refuses.
+		await within(
+			Promise.resolve(expect(driver.start()).rejects.toMatchObject({ code: "already_started" })),
+			4000,
+			"second start refused",
+		);
+		// stop() waits for the start to settle, then the start tears the child down instead of publishing it.
+		const stopping = within(driver.stop(), 4000, "stop() during start()");
+		release();
+		release = () => undefined;
+		await stopping;
+		await starting;
+		expect(driver.pid).toBeUndefined();
+		expect(peer.signals).toContain("SIGTERM");
+		await expect(driver.prompt("x")).rejects.toMatchObject({ code: "not_started" });
+		// A fresh start() still works after the torn-down one.
+		currentPeer = new FakeOmpPeer();
+		await driver.start();
+		expect(driver.pid).toBe(4242);
+		await expect(driver.prompt("go")).resolves.toBeDefined();
+	} finally {
+		release();
+		await driver.stop();
+	}
+});
+
+test("stop() during the --version check tears the child down with no exit report", async () => {
+	const peer = new FakeOmpPeer();
+	const dir = tempDir("jabbu-version-");
+	const exits: Array<{ code: number | null; expected: boolean }> = [];
+	// The peer's exit promise is single-use, so the restart below swaps in a fresh peer.
+	let currentPeer = peer;
+	const driver = new RpcOmpDriver({
+		ompExecutable: slowOmpExecutable(dir),
+		cwd: join(dir, "ws"),
+		sessionDir: join(dir, "s"),
+		spawn: (argv, options) => currentPeer.spawn(argv, options),
+		log: createLogger({ sink: () => undefined, clock: { now: () => 0 }, redact }),
+	});
+	driver.onExit((info) => exits.push(info));
+	try {
+		const starting = driver.start();
+		// stop() while #startInner still awaits the slow --version check.
+		await within(driver.stop(), 5000, "stop() during --version");
+		await starting;
+		expect(driver.pid).toBeUndefined();
+		expect(peer.signals).toContain("SIGTERM");
+		// A child that never served reports no exit at all — in particular no `expected: false` crash report.
+		expect(exits).toEqual([]);
+		// A fresh start() still works after the torn-down one.
+		currentPeer = new FakeOmpPeer();
+		await driver.start();
+		expect(driver.pid).toBe(4242);
+	} finally {
+		await driver.stop();
+	}
+});
+
 test("RpcOmpDriver forwards retry/fallback session events once and agent events through the agent listener", async () => {
 	const { driver, peer, readAll } = await startPeerDriver();
 	const received: OmpEvent[] = [];
@@ -492,6 +707,26 @@ test("RpcOmpDriver.abortAndClearQueue sends abort_and_restore_queue (not a plain
 		const types = peer.commands.map((c) => c.type);
 		expect(types).toContain("abort_and_restore_queue");
 		expect(types).not.toContain("abort");
+	} finally {
+		await driver.stop();
+	}
+});
+
+test("a bare FakeOmpPeer answers the discovery commands like real omp", async () => {
+	const { driver } = await startPeerDriver();
+	try {
+		expect(await driver.availableModels()).toEqual(["fake/alpha", "fake/beta"]);
+		expect(await driver.thinkingLevels()).toEqual(["off", "low", "medium", "high"]);
+		expect(await driver.availableCommands()).toEqual([
+			{ name: "super", source: "extension", description: "Run the super workflow" },
+			{ name: "super-graph", source: "extension", description: "Run the super-graph workflow" },
+			{ name: "super-plan", source: "extension", description: "Run the super-plan workflow" },
+			{ name: "super-loop", source: "extension", description: "Run the super-loop workflow" },
+			{ name: "super-run", source: "extension", description: "Run the super-run workflow" },
+			{ name: "super-research", source: "extension", description: "Run the super-research workflow" },
+		]);
+		const state = await driver.state();
+		expect([state.model, state.thinking]).toEqual(["fake/alpha", "medium"]);
 	} finally {
 		await driver.stop();
 	}
@@ -769,6 +1004,141 @@ describe("osa-session-settled: a prompt whose session is not settled keeps its t
 		}
 	});
 
+	test("a steer in the finalize window throws and sends nothing: the turn already ended at omp", async () => {
+		const peer = tailPeer({ settled: true });
+		peer.replies.set("get_last_assistant_text", () => "hold");
+		const { driver, finals, untilFinals } = await startPeerDriver(peer);
+		try {
+			const opRef = await driver.prompt("go");
+			peer.push(promptResult(opRef, "completed"));
+			// The final is being read: the window is open and no final has arrived yet.
+			const read = await peer.command((c) => c.type === "get_last_assistant_text");
+			expect(finals).toEqual([]);
+			await expect(driver.steer("follow up")).rejects.toMatchObject({
+				code: "rpc_error",
+				message: expect.stringContaining("final pending"),
+			});
+			expect(peer.commands.filter((c) => c.type === "steer")).toEqual([]);
+			peer.respond(read, { data: { text: "late answer" } });
+			await untilFinals(1);
+			expect(finals).toEqual([{ opRef, status: "completed", text: "late answer" }]);
+		} finally {
+			await driver.stop();
+		}
+	});
+
+	test("#finalize keeps a completed turn completed when get_last_assistant_text fails (child alive)", async () => {
+		const peer = new FakeOmpPeer();
+		peer.replies.set("get_last_assistant_text", () => ({ error: "timed out" }));
+		const { driver, finals, untilFinals, warns } = await startPeerDriver(peer);
+		try {
+			const opRef = await driver.prompt("go");
+			peer.push(promptResult(opRef, "completed"));
+			await untilFinals(1);
+			// The mailbox rebuilds the answer from the entries; the failed read only costs the text.
+			expect(finals).toEqual([{ opRef, status: "completed", text: "" }]);
+			expect(warns.some((line) => line.includes("event=get_last_assistant_text_failed"))).toBe(true);
+		} finally {
+			await driver.stop();
+		}
+	});
+
+	test("#finalize demotes a completed turn to error only when the child is gone", async () => {
+		const peer = new FakeOmpPeer();
+		peer.replies.set("get_last_assistant_text", () => "hold");
+		const { driver, finals, untilFinals } = await startPeerDriver(peer);
+		try {
+			const opRef = await driver.prompt("go");
+			peer.push(promptResult(opRef, "completed"));
+			// The read is in flight when the child dies: its rejection must demote, not deliver an empty answer.
+			await peer.command((c) => c.type === "get_last_assistant_text");
+			peer.exit(9);
+			await untilFinals(1);
+			expect(finals).toEqual([
+				{ opRef, status: "error", text: "", error: expect.stringContaining("get_last_assistant_text failed") },
+			]);
+		} finally {
+			await driver.stop();
+		}
+	});
+
+	test("a prompt_result with no prompt in flight is dropped, not buffered for the next prompt", async () => {
+		const peer = tailPeer({ settled: true });
+		const { driver, finals, untilFinals, readAll } = await startPeerDriver(peer);
+		try {
+			const first = await driver.prompt("a");
+			peer.push(promptResult(first, "completed"));
+			await untilFinals(1);
+			expect(finals).toHaveLength(1);
+			// No prompt is in flight: the next prompt's id is one past the largest request id seen so far.
+			const seen = peer.commands
+				.map((c) => /^req_(\d+)$/.exec(c.id ?? "")?.[1])
+				.filter((n): n is string => n !== undefined)
+				.map(Number);
+			const nextId = `req_${Math.max(...seen) + 1}`;
+			// The stale end would finalize with the text read now; the real end reads the text below.
+			let textNow = "stale text";
+			peer.replies.set("get_last_assistant_text", () => ({ data: { text: textNow } }));
+			peer.push(promptResult(nextId, "completed"));
+			await readAll();
+			const second = await driver.prompt("b");
+			expect(second).toBe(nextId);
+			// The stale end was dropped: no final yet — the turn waits for its own prompt_result.
+			expect(finals).toHaveLength(1);
+			textNow = "real text";
+			peer.push(promptResult(second, "completed"));
+			await untilFinals(2);
+			expect(finals[1]).toEqual({ opRef: second, status: "completed", text: "real text" });
+		} finally {
+			await driver.stop();
+		}
+	});
+
+	test("a prompt that rejects drops its buffered end: the next prompt completes with its own final", async () => {
+		const peer = tailPeer({ settled: true });
+		peer.replies.set("prompt", () => "hold");
+		const { driver, finals, untilFinals, readAll } = await startPeerDriver(peer);
+		try {
+			const promptPromise = driver.prompt("a");
+			const command = await peer.command((c) => c.type === "prompt");
+			const opRef = command.id ?? "";
+			peer.push(promptResult(opRef, "completed"));
+			await readAll();
+			peer.respond(command, { error: "boom" });
+			await expect(promptPromise).rejects.toThrow("boom");
+			expect(finals).toEqual([]);
+			peer.replies.delete("prompt");
+			const second = await driver.prompt("b");
+			peer.push(promptResult(second, "completed"));
+			await untilFinals(1);
+			expect(finals).toEqual([{ opRef: second, status: "completed", text: "late answer" }]);
+		} finally {
+			await driver.stop();
+		}
+	});
+
+	test("a second concurrent prompt() rejects with rpc_error; the running turn still ends with its own final", async () => {
+		const peer = tailPeer({ settled: true });
+		peer.replies.set("prompt", () => "hold");
+		const { driver, finals, untilFinals, readAll } = await startPeerDriver(peer);
+		try {
+			const first = driver.prompt("a");
+			const command = await peer.command((c) => c.type === "prompt");
+			const opRef = command.id ?? "";
+			await expect(driver.prompt("b")).rejects.toMatchObject({ code: "rpc_error" });
+			// The rejected call sent no prompt: the peer saw exactly one.
+			expect(peer.commands.filter((c) => c.type === "prompt")).toHaveLength(1);
+			peer.push(promptResult(opRef, "completed"));
+			await readAll();
+			peer.respond(command, { data: {} });
+			expect(await first).toBe(opRef);
+			await untilFinals(1);
+			expect(finals).toEqual([{ opRef, status: "completed", text: "late answer" }]);
+		} finally {
+			await driver.stop();
+		}
+	});
+
 	test("AC-1 ②: the wait is capped: no event for tailWaitMs ends the turn normally with tail_wait_timeout", async () => {
 		const peer = tailPeer({ settled: false });
 		const { driver, finals, untilFinals, warns } = await startPeerDriver(peer, { tailWaitMs: 20 });
@@ -813,6 +1183,89 @@ describe("osa-session-settled: a prompt whose session is not settled keeps its t
 			await untilFinals(1);
 			expect(finals).toEqual([{ opRef, status: "completed", text: "late answer" }]);
 		} finally {
+			await driver.stop();
+		}
+	});
+
+	test("an active host tool call at the cap keeps the wait open; settling after the tool finishes ends the turn", async () => {
+		const peer = tailPeer({ settled: false });
+		const waiting = Promise.withResolvers<string>();
+		const started = Promise.withResolvers<void>();
+		const capHit = Promise.withResolvers<void>();
+		const tool: HostToolDef = {
+			name: "approve",
+			label: "Approve",
+			description: "wait for owner",
+			parameters: { type: "object", properties: {}, additionalProperties: false },
+			async execute() {
+				started.resolve();
+				return waiting.promise;
+			},
+		};
+		const lines: string[] = [];
+		const log = createLogger({
+			sink: (line) => {
+				lines.push(line);
+				if (line.includes("event=tail_wait_host_tool_open")) capHit.resolve();
+			},
+			clock: { now: () => 0 },
+			redact,
+		});
+		const { driver, finals, untilFinals } = await startPeerDriver(peer, { tailWaitMs: 20, hostTools: [tool], log });
+		try {
+			const opRef = await driver.prompt("go");
+			peer.push(promptResult(opRef, "completed", { sessionSettled: false }));
+			peer.push({ type: "host_tool_call", id: "ht-1", toolCallId: "tc-1", toolName: "approve", arguments: {} });
+			await started.promise;
+			await capHit.promise;
+			expect(finals).toEqual([]);
+			expect(lines.filter((line) => line.includes("event=tail_wait_timeout"))).toEqual([]);
+			waiting.resolve("approved");
+			await peer.command((c) => c.type === "host_tool_result" && c.id === "ht-1");
+			peer.push({ type: "session_settled" });
+			await untilFinals(1);
+			expect(finals).toEqual([{ opRef, status: "completed", text: "late answer" }]);
+		} finally {
+			waiting.resolve("approved");
+			await driver.stop();
+		}
+	});
+
+	test("a host tool cancelled via host_tool_cancel no longer extends tail wait even if execute ignores abort", async () => {
+		const peer = tailPeer({ settled: false });
+		const waiting = Promise.withResolvers<string>();
+		const started = Promise.withResolvers<void>();
+		let sawAbort = false;
+		const tool: HostToolDef = {
+			name: "stuck",
+			label: "Stuck",
+			description: "ignores abort signal",
+			parameters: { type: "object", properties: {}, additionalProperties: false },
+			async execute(_params, context) {
+				context.signal.addEventListener("abort", () => {
+					sawAbort = true;
+				});
+				started.resolve();
+				return waiting.promise;
+			},
+		};
+		const { driver, finals, untilFinals, warns, readAll } = await startPeerDriver(peer, {
+			tailWaitMs: 20,
+			hostTools: [tool],
+		});
+		try {
+			const opRef = await driver.prompt("go");
+			peer.push({ type: "host_tool_call", id: "ht-cancel", toolCallId: "tc-cancel", toolName: "stuck", arguments: {} });
+			await started.promise;
+			peer.push(promptResult(opRef, "completed", { sessionSettled: false }));
+			peer.push({ type: "host_tool_cancel", targetId: "ht-cancel" });
+			await readAll();
+			expect(sawAbort).toBe(true);
+			await untilFinals(1);
+			expect(finals).toEqual([{ opRef, status: "completed", text: "late answer" }]);
+			expect(warns.filter((line) => line.includes("event=tail_wait_timeout"))).toHaveLength(1);
+		} finally {
+			waiting.resolve("done");
 			await driver.stop();
 		}
 	});
@@ -898,7 +1351,9 @@ function tailRouter(peer: FakeOmpPeer) {
 			redact,
 		}),
 		statusProvider: () => "status",
-		onStallEscalate: (info) => escalations.push(info),
+		onStallEscalate: (info) => {
+			escalations.push(info);
+		},
 		driverFactory: (_origin, sessionDir) =>
 			new RpcOmpDriver({
 				ompExecutable: fakeOmpExecutable(dir),

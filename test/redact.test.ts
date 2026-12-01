@@ -21,6 +21,7 @@ describe("redact", () => {
 		`ghs_${"D".repeat(36)}`,
 		`ghr_${"e".repeat(36)}`,
 		`github_pat_${"F".repeat(22)}_${"g".repeat(59)}`,
+		`ya29.${"A".repeat(80)}`,
 	])("%s is replaced", (token) => {
 		expect(redact(`before ${token} after`)).toBe(`before ${REDACTED} after`);
 	});
@@ -57,6 +58,10 @@ describe("redact", () => {
 		expect(redact(`Bot ${discordToken}`)).toBe(`Bot ${REDACTED}`);
 	});
 
+	test("a short ya29 body is not a token", () => {
+		expect(redact("ya29.short and ya29. alone")).toBe("ya29.short and ya29. alone");
+	});
+
 	test("dotted words, versions, hosts and JWT-like headers are not Discord tokens", () => {
 		const plain = "v1.2.3 api.discord.com a.b.c jabbu.config.json eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.abc";
 		expect(redact(plain)).toBe(plain);
@@ -78,6 +83,11 @@ describe("fable IMP-13: cloud keys, webhook URLs and private keys", () => {
 		["https://hooks.slack.com/services/", "T00000000/B00000000/TESTTESTTESTTESTTESTTEST"],
 		["https://discord.com/api/webhooks/", `123456789012345678/${"T".repeat(68)}`],
 		["https://discordapp.com/api/webhooks/", `123456789012345678/${"t".repeat(68)}`],
+		["hf_", "T".repeat(34)],
+		["SG.", `${"T".repeat(22)}.${"U".repeat(43)}`],
+		["gsk_", "T".repeat(52)],
+		["dop_v1_", "a1".repeat(32)],
+		["xai-", "T".repeat(48)],
 	])("%s… is replaced", (head, tail) => {
 		expect(redact(`before ${head}${tail} after`)).toBe(`before ${REDACTED} after`);
 	});
@@ -97,6 +107,16 @@ describe("fable IMP-13: cloud keys, webhook URLs and private keys", () => {
 		);
 	});
 
+	test("a PEM private key cut off before its END line is masked up to the first non-base64 line", () => {
+		const kind = "RSA PRIVATE KEY";
+		const cut = [`-----BEGIN ${kind}-----`, "MIIEowIBAAKCAQEAtesttest", "TESTTESTTESTTESTTEST=="].join("\n");
+		expect(redact(`key:\n${cut}\ndone`)).toBe(`key:\n${REDACTED}\ndone`);
+		// A lone header with no body line is not a key fragment: it stays.
+		expect(redact(`error: missing -----BEGIN ${kind}----- in file`)).toBe(
+			`error: missing -----BEGIN ${kind}----- in file`,
+		);
+	});
+
 	test("lookalikes survive: a public key, AKIA in a word, a webhook docs URL", () => {
 		const text =
 			"-----BEGIN PUBLIC KEY----- AKIAX https://discord.com/api/webhooks docs https://hooks.slack.com/ glpat-x";
@@ -113,6 +133,11 @@ describe("fable IMP-13: cloud keys, webhook URLs and private keys", () => {
 			"0".repeat(20) +
 			" pk_live_" +
 			"0".repeat(20);
+		expect(redact(text)).toBe(text);
+	});
+
+	test("new provider lookalikes survive: short bodies and a longer word holding the prefix", () => {
+		const text = "hf_short xhf_012345678901234567890 gsk_short dop_v1_abc xai-short SG.a.b";
 		expect(redact(text)).toBe(text);
 	});
 });
@@ -183,6 +208,63 @@ describe("byte budget", () => {
 		])
 			expect(redact(text)).toBe(text);
 	});
+
+	test("credential-named field values are masked, short values and other fields stay", () => {
+		const value = "correct-horse-battery-staple-99";
+		for (const [field, input] of [
+			["password", `{"user":"a","password":"${value}"}`],
+			["passwd", `{"passwd": "${value}"}`],
+			["client_secret", `{"client_secret": "${value}"}`],
+			["api_key", `{"api_key": "${value}"}`],
+			["apiKey", `{"apiKey": "${value}"}`],
+			["secret", `{"secret": "${value}"}`],
+			["form", `client_secret=${value}&grant_type=client_credentials`],
+		] as const) {
+			const out = redact(input);
+			expect(out).not.toContain(value);
+			expect(out).toContain(REDACTED);
+			expect(out).toContain(field === "form" ? "grant_type" : field);
+		}
+		expect(redact(`{"password": "short"}`)).toBe(`{"password": "short"}`);
+		expect(redact(`{"username": "${value}"}`)).toBe(`{"username": "${value}"}`);
+	});
+
+	test("short credential-named field values are masked, down to 8 chars", () => {
+		expect(redact(`{"password": "s3cret-pw-99"}`)).toBe(`{"password": "${REDACTED}"}`);
+		expect(redact("password=s3cret-pw-99")).toBe(`password=${REDACTED}`);
+		expect(redact(`{"api_key": "short-key-123"}`)).toBe(`{"api_key": "${REDACTED}"}`);
+		// Below the 8-char floor a value is not a usable credential.
+		expect(redact(`{"password": "hunter2"}`)).toBe(`{"password": "hunter2"}`);
+		// No field syntax, no masking.
+		expect(redact("the password is hunter2")).toBe("the password is hunter2");
+		// The Authorization header keeps the 16-char floor (the documented R15 residual).
+		expect(redact("Authorization: Basic dXNlcjpwYXNz")).toBe("Authorization: Basic dXNlcjpwYXNz");
+		expect(redact("Authorization: Bearer abcdef012345678")).toBe("Authorization: Bearer abcdef012345678");
+	});
+
+	test("credential query params are masked, the rest of the link stays", () => {
+		const value = "abcdef0123456789abcdef0123456789";
+		expect(redact(`https://api.example.com/v1/x?api_key=${value}&other=1`)).toBe(
+			`https://api.example.com/v1/x?api_key=${REDACTED}&other=1`,
+		);
+		expect(redact(`https://example.com/cb?client_secret=${value}`)).toBe(
+			`https://example.com/cb?client_secret=${REDACTED}`,
+		);
+		expect(redact(`https://example.com/x?password=${value}`)).toBe(`https://example.com/x?password=${REDACTED}`);
+		expect(redact(`https://example.com/?mytoken=${value}`)).toBe(`https://example.com/?mytoken=${value}`);
+	});
+
+	test("Authorization header values are masked, the header name stays", () => {
+		const basic = "dXNlcjpodW50ZXIyLXBhc3N3b3JkMTIzNDU2";
+		expect(redact(`fetch failed: 401 Authorization: Basic ${basic}`)).toBe(
+			`fetch failed: 401 Authorization: ${REDACTED}`,
+		);
+		expect(redact(`{"Authorization": "Basic ${basic}"}`)).toBe(`{"Authorization": "${REDACTED}"}`);
+		expect(redact(`Proxy-Authorization: Basic ${basic}`)).toBe(`Proxy-Authorization: ${REDACTED}`);
+		expect(redact("Authorization: Bearer abcdef0123456789abcdef0123456789")).toBe(`Authorization: ${REDACTED}`);
+		// A Basic value under the 16-char floor is the documented residual (same floor as every other field).
+		expect(redact("Authorization: Basic dXNlcjpwYXNz")).toBe("Authorization: Basic dXNlcjpwYXNz");
+	});
 });
 
 describe("HTML entity and URL-encoded secret index masking (AC-3)", () => {
@@ -242,5 +324,28 @@ describe("redactThenClip", () => {
 		expect(redactThenClip(`${"a".repeat(118)}🎉tail`, 120)).toBe(`${"a".repeat(118)}🎉`);
 		expect(redactThenClip("abc", 0)).toBe("");
 		expect(redactThenClip("", 10)).toBe("");
+	});
+});
+
+describe("redact on a long unbroken run", () => {
+	test("a long run of scheme-like characters is masked in linear time and a real URL password still is", () => {
+		// Before the scheme match was anchored at the start of its run, every word boundary in the run rescanned the rest of it: ~21 s at 400 KB.
+		const run = "a-".repeat(200_000);
+		const start = performance.now();
+		expect(redact(run)).toBe(run);
+		expect(performance.now() - start).toBeLessThan(2_000);
+		const password = "hunter2-correct-horse-9";
+		expect(redact(`${run} https://deploy:${password}@git.example.com/o/r.git`)).toBe(
+			`${run} https://deploy:${REDACTED}@git.example.com/o/r.git`,
+		);
+	});
+
+	test("a URL scheme of any length (RFC 3986 sets no limit) keeps its password masked", () => {
+		for (const length of [63, 64, 65, 200]) {
+			const scheme = `s${"a".repeat(length - 1)}`;
+			expect(redact(`${scheme}://deploy:hunter2pass@host.example/x`)).toBe(
+				`${scheme}://deploy:${REDACTED}@host.example/x`,
+			);
+		}
 	});
 });

@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, mock, test } from "bun:test";
+import * as fsSync from "node:fs";
 import {
 	chmodSync,
 	cpSync,
@@ -516,5 +517,65 @@ describe("monitors portable apply/export on odd entries (qa-i low)", () => {
 		expect(() => applyMonitors(ledger, dir, portableCtx(h), { prune: true })).toThrow("boom");
 		ledger.addMonitor = original;
 		expect(ledger.listMonitors().map((row) => row.name)).toEqual(["gone"]);
+	});
+});
+
+describe("monitors export atomicity (r21 F7)", () => {
+	const ctxOf = (h: TestHome) => ({
+		scriptsRoot: join(h.dir, "scripts"),
+		workspaceDir: h.config.workspaceDir,
+		defaultTimezone: "Asia/Seoul",
+	});
+
+	test("a failed rewrite keeps the previous good *.json and leaves no .tmp- litter", async () => {
+		const h = home("jabbu-portable-f7-");
+		seedSource(h);
+		const dir = tempDir("jabbu-export-f7-");
+		const ctx = ctxOf(h);
+		const ledger = ledgerOf(h);
+		const first = exportMonitors(ledger, dir, ctx);
+		expect(first).toMatchObject({ written: 3, failed: 0 });
+		const before = jsonFiles(dir);
+		// Simulate the disk filling up mid-write: the temp file is torn and the write fails.
+		const originalFs = { ...fsSync };
+		await mock.module("node:fs", () => ({
+			...originalFs,
+			writeFileSync: ((path: string, data: string) => {
+				if (path.includes(".tmp-")) {
+					originalFs.writeFileSync(path, "");
+					throw new Error("ENOSPC: no space left on device, write");
+				}
+				originalFs.writeFileSync(path, data);
+			}) as typeof fsSync.writeFileSync,
+		}));
+		try {
+			const second = exportMonitors(ledger, dir, ctx);
+			expect(second.failed).toBe(3);
+			expect(second.written).toBe(0);
+			expect(jsonFiles(dir)).toEqual(before);
+			expect(readdirSync(dir).filter((name) => name.includes(".tmp-"))).toEqual([]);
+		} finally {
+			await mock.module("node:fs", () => originalFs);
+		}
+	});
+
+	test("a referenced file deleted between exports keeps its previous copy, and other files still update", () => {
+		const h = home("jabbu-portable-f7-files-");
+		seedSource(h);
+		const dir = tempDir("jabbu-export-f7-files-");
+		const ctx = ctxOf(h);
+		const ledger = ledgerOf(h);
+		const first = exportMonitors(ledger, dir, ctx, { withFiles: true });
+		expect(first.failed).toBe(0);
+		const script = join(dir, "files", "scripts", "check.sh");
+		expect(readFileSync(script, "utf8")).toBe("#!/bin/sh\nexit 1\n");
+		// The monitor still names the script, but it is gone from the source home; another file changed.
+		rmSync(join(h.dir, "scripts", "check.sh"));
+		writeFileSync(join(h.dir, "scripts", "steps.md"), "steps v2\n");
+		const second = exportMonitors(ledger, dir, ctx, { withFiles: true });
+		expect(second.warnings.some((warning) => warning.includes("previous copy kept"))).toBe(true);
+		expect(readFileSync(script, "utf8")).toBe("#!/bin/sh\nexit 1\n");
+		expect(readFileSync(join(dir, "files", "scripts", "steps.md"), "utf8")).toBe("steps v2\n");
+		expect(readdirSync(dir).filter((name) => name.includes(".tmp-"))).toEqual([]);
 	});
 });

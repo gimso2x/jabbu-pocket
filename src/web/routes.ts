@@ -19,10 +19,9 @@ import {
 	type WebAuthState,
 } from "./auth";
 import {
-	accentForBot,
 	resolveBotTarget,
 	resolveWebBots,
-	slugOfBotHome,
+	soleWebBot,
 	summarizeWebBots,
 	WEB_IPC_TIMEOUT_MS,
 	type WebBotTarget,
@@ -30,6 +29,7 @@ import {
 import { renderWebMessageHtml } from "./card-html";
 import { renderWebChatPage, serveWebChatAsset } from "./chat-page";
 import { serveWebFile } from "./file-serve";
+import { readJsonBody } from "./json-body";
 import { type EventStreamFn, handleWebStream, nonNegInt } from "./stream";
 import { saveWebUpload } from "./upload";
 
@@ -47,6 +47,8 @@ export interface WebDashboardOptions {
 	/** Test seam: schedules the next stream poll and returns its cancel function. */
 	streamSchedule?: ((fn: () => void, ms: number) => () => void) | undefined;
 	keepAliveMs?: number | undefined;
+	/** Wall-clock deadline for reading a JSON POST body (default 60 000 ms); tests pass a short one. */
+	jsonReadTimeoutMs?: number | undefined;
 }
 
 export interface WebRouterContext {
@@ -55,7 +57,6 @@ export interface WebRouterContext {
 	bots: readonly WebBotTarget[];
 }
 
-const MAX_POST_BODY_BYTES = 64 * 1024;
 /**
  * `POST api/web/task/<TASK-ID>/followup|pause|resume`: the dashboard's 작업 내역 panel. The main bot's [TASK]s only
  * (the panel's `api/thread/*` reads are the main home's), each a daemon IPC op that waits like `jabbu-pocket tasks`.
@@ -66,19 +67,10 @@ const WEB_TASK_IPC_TIMEOUT_MS = 60_000;
 
 export function createWebRouterContext(options: WebDashboardOptions | undefined): WebRouterContext | undefined {
 	if (options === undefined) return undefined;
-	const defaultId = slugOfBotHome(options.homeDir, "main");
 	const bots =
 		options.bots && options.bots.length > 0
 			? options.bots
-			: [
-					{
-						id: defaultId,
-						name: options.botName ?? "송박",
-						homeDir: options.homeDir,
-						callDaemon: options.callDaemon,
-						accent: accentForBot(defaultId, 0),
-					},
-				];
+			: [soleWebBot(options.homeDir, options.botName, options.callDaemon)];
 	return { options, auth: createWebAuthState(options.auth), bots };
 }
 
@@ -119,48 +111,6 @@ function jsonReply(
 	});
 }
 
-/** The POST body as a JSON object; `allowEmpty` reads an empty body as `{}` (a pause or resume carries nothing). */
-async function readJsonBody(
-	request: Request,
-	allowEmpty = false,
-): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; tooLarge: boolean }> {
-	// The cap is enforced while streaming, like the upload path: a body far past 64KiB is cancelled after one chunk
-	// too many instead of being buffered whole first. A lying Content-Length is caught by the same streaming check.
-	const declared = Number(request.headers.get("content-length"));
-	if (Number.isFinite(declared) && declared > MAX_POST_BODY_BYTES) return { ok: false, tooLarge: true };
-	const decoder = new TextDecoder();
-	let raw = "";
-	let total = 0;
-	if (request.body !== null) {
-		const reader = request.body.getReader();
-		try {
-			for (;;) {
-				const next = await reader.read();
-				if (next.done) break;
-				total += next.value.byteLength;
-				if (total > MAX_POST_BODY_BYTES) {
-					await reader.cancel().catch(() => undefined);
-					return { ok: false, tooLarge: true };
-				}
-				raw += decoder.decode(next.value, { stream: true });
-			}
-		} catch {
-			return { ok: false, tooLarge: false };
-		} finally {
-			reader.releaseLock();
-		}
-	}
-	raw += decoder.decode();
-	if (allowEmpty && raw.trim() === "") return { ok: true, value: {} };
-	try {
-		const parsed = JSON.parse(raw) as unknown;
-		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return { ok: false, tooLarge: false };
-		return { ok: true, value: parsed as Record<string, unknown> };
-	} catch {
-		return { ok: false, tooLarge: false };
-	}
-}
-
 /** Compact router bundle used by the dashboard HTTP server to keep route wiring minimal. */
 export function webDashboardRouter(
 	options: WebDashboardOptions | undefined,
@@ -191,8 +141,12 @@ export async function webChatPageResponse(
 	const auth = await authenticateWebRequest(request, ctx.auth);
 	if (!auth.ok) return jsonReply({ error: auth.error }, auth.status, head, commonHeaders);
 	const csrf = issueCsrfCookie(request, ctx.auth);
-	const target = resolveBotTarget(ctx.bots, url.searchParams.get("bot")) ?? ctx.bots[0];
-	if (target === undefined) return jsonReply({ error: "web_disabled" }, 404, head, commonHeaders);
+	const rawBot = url.searchParams.get("bot");
+	const target = resolveBotTarget(ctx.bots, rawBot);
+	if (target === undefined) {
+		const unknown = rawBot !== null && rawBot.trim() !== "";
+		return jsonReply({ error: unknown ? "invalid_bot" : "web_disabled" }, unknown ? 400 : 404, head, commonHeaders);
+	}
 	const conversations = readWebConversations(target.homeDir);
 	const requestedConv = url.searchParams.get("c") ?? "";
 	const activeConversation =
@@ -287,8 +241,10 @@ export async function handleWebRequest(
 				: jsonReply({ error: uploaded.error }, uploaded.status, false, commonHeaders);
 		}
 		const taskOp = WEB_TASK_OP.exec(pathname);
-		const body = await readJsonBody(request, taskOp !== null);
+		const body = await readJsonBody(request, taskOp !== null, ctx.options.jsonReadTimeoutMs);
 		if (!body.ok) {
+			if (body.timedOut) return jsonReply({ error: "body_read_timeout" }, 408, false, commonHeaders);
+			if (body.readError) return jsonReply({ error: "body_read_failed" }, 502, false, commonHeaders);
 			const error = body.tooLarge ? "body_too_large" : "invalid_json";
 			return jsonReply({ error }, body.tooLarge ? 413 : 400, false, commonHeaders);
 		}

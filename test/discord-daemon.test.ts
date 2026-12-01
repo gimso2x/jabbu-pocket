@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { ChannelBinding } from "../src/channel/adapter";
 import type { JabbuConfig } from "../src/config";
 import { Daemon } from "../src/daemon/daemon";
+import { readSweepHeartbeat } from "../src/daemon/heartbeat";
+import { renderStatusText } from "../src/daemon/status";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { DiscordGatewayFatalError, type DiscordHandlers } from "../src/discord/transport";
@@ -123,6 +125,25 @@ describe("Discord in one daemon", () => {
 		expect(logged("event=daemon_ready")).toBe(false);
 	});
 
+	test("a failed adapter start names the fatal cause in the aggregate error (r28 F4)", async () => {
+		let caught: unknown;
+		try {
+			await boot(home.config, new FatalDiscordTransport());
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(Error);
+		const error = caught as Error;
+		expect(error.message).toContain("4014");
+		expect(error.message).toContain("discord: discord gateway did not come up");
+		const cause = (error as { cause?: unknown }).cause;
+		expect(cause).toBeInstanceOf(Error);
+		expect((cause as Error).message).toContain("discord gateway did not come up");
+		const inner = (cause as { cause?: unknown }).cause;
+		expect(inner).toBeInstanceOf(DiscordGatewayFatalError);
+		expect((inner as DiscordGatewayFatalError).code).toBe(4014);
+	});
+
 	test("a gateway that never reaches Ready does not hold the daemon: pending, silence armed after the late Ready (qa-q #19)", async () => {
 		const discord = new PendingDiscordTransport();
 		await boot(home.config, discord, { startWaitMs: 10 });
@@ -156,6 +177,30 @@ describe("Discord in one daemon", () => {
 		expect(discord.calls.slice(before)).toHaveLength(0);
 		const state = daemon?.store.listDeliveries().find((r) => r.opRef === "op-after-fatal")?.state;
 		expect(state).toBe("pending");
+	});
+
+	test("a fatal close (4004) after Ready leaves a tombstone: status reports discord detached with the code and the heartbeat keeps a discord= field (r28 F1)", async () => {
+		const discord = new WaitingDiscordTransport();
+		await boot(home.config, discord);
+		discord.emitFatal(new DiscordGatewayFatalError(4004, "Authentication failed"));
+		await waitForLog("event=adapter_detached");
+
+		const report = daemon?.status();
+		expect(report?.detachedAdapters).toEqual([
+			{
+				platform: "discord",
+				at: expect.any(String),
+				code: 4004,
+				reason: "discord gateway closed 4004: Authentication failed",
+			},
+		]);
+		expect(report === undefined ? "" : renderStatusText(report)).toContain("채널 끊김: discord");
+
+		// The next sweep beats from the tombstone, so the stamp still names Discord — `down`, not silent like unconfigured.
+		await daemon?.sweep();
+		const beat = readSweepHeartbeat(home.dir);
+		expect(beat?.discord?.state).toBe("down");
+		expect(beat?.discord?.since.getTime()).toBeLessThanOrEqual(Date.now());
 	});
 
 	test("a fatal close (4004) on the first connection is a failed adapter start, not a detach", async () => {

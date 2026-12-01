@@ -596,7 +596,7 @@ describe("AC-11e TaskHostOps.removeWorktree 불변", () => {
 		>();
 	});
 
-	test("removeWorktree는 여전히 best-effort다: 쓰기 권한 복구·worktree remove·branch -D를 돌리고 실패해도 던지지 않는다", async () => {
+	test("removeWorktree는 실패한 단계 뒤 남았는지 다시 확인한다: 아무것도 남아 있지 않으면 세 단계를 돌리고 던지지 않는다", async () => {
 		const seen: string[][] = [];
 		const run: ProcessRunner = async (cmd) => {
 			seen.push(cmd.slice(7, -1).map(unquote));
@@ -608,7 +608,21 @@ describe("AC-11e TaskHostOps.removeWorktree 불변", () => {
 		expect(seen).toEqual([
 			["chmod", "-R", "u+w", "--", input.worktree],
 			["git", "-C", input.repo, "worktree", "remove", "--force", input.worktree],
+			["git", "-C", input.repo, "worktree", "list", "--porcelain"],
 			["git", "-C", input.repo, "branch", "-D", input.branch],
+			["git", "-C", input.repo, "rev-parse", "--verify", "-q", `refs/heads/${input.branch}`],
 		]);
+	});
+
+	test("removeWorktree는 worktree remove가 실패하고 워크트리가 여전히 목록에 있으면 던진다", async () => {
+		const run: ProcessRunner = async (cmd) => {
+			if (cmd.some((part) => part.includes("list")))
+				return { code: 0, stdout: "worktree /home/u/work/app-t-1\nHEAD eeeeeeee\n\n", timedOut: false };
+			return { code: 1, stdout: "fatal: 't-1' is locked", timedOut: false };
+		};
+		const ops = createTaskHostOps({ sshTarget: SSH_TARGET, run });
+		await expect(
+			ops.removeWorktree({ repo: "/home/u/work/app", worktree: "/home/u/work/app-t-1", branch: "task/T-20261124-13" }),
+		).rejects.toThrow("/home/u/work/app-t-1 제거 실패");
 	});
 });

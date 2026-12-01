@@ -1,18 +1,16 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { errorFields } from "../channel/text";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { type OmpCompactResult, OmpDriverError } from "../omp/driver";
 import type { InboundRow } from "../store/db-rows";
 /** Injected so tests use `FakeOmpDriver`; production builds an `RpcOmpDriver` for (origin, sessionDir). */
 import { chargeSessionWindow } from "./mailbox-cost";
-import { briefingReason, pickOption } from "./mailbox-helpers";
-import { failedNotice } from "./mailbox-notices";
+import { pickOption } from "./mailbox-helpers";
 import { UNCERTAIN_REASON_TEXT } from "./mailbox-sending";
 import { fastCommand, usageResetCommand } from "./mailbox-settings";
-import { MAX_LISTED, type MailboxDeps, type MailboxHost, minutes, preview } from "./mailbox-types";
+import { MAX_LISTED, type MailboxHost, minutes, preview } from "./mailbox-types";
 import { platformOfThreadRef } from "./normalize";
-import { listSavedSessions, pickSession } from "./sessions";
+import { listSavedSessions, pickSession, type SavedSession } from "./sessions";
 import { COMMAND_TEXT, type ParsedCommand, parseCommand, RESTART_DRAINING_TEXT, RESTART_REFUSED_TEXT } from "./types";
 
 /** Answer text of a command; throws when omp refuses it (the caller turns that into a `[turn failed]` notice). */
@@ -32,13 +30,6 @@ export async function commandReply(
 		case "distill":
 			if (host.deps.distillProvider === undefined) return "스킬 리뷰가 연결되지 않았습니다";
 			return await host.deps.distillProvider(host.deps.originKey);
-		case "budget":
-			if (host.deps.budgetProvider === undefined) return "비용 장부가 연결되지 않았습니다";
-			return await host.deps.budgetProvider();
-		case "btw":
-			// A question with a turn and capable driver ran in #runCommand; idle turns reach here as plain prompts.
-			if (arg !== "") return "이 대화의 에이전트는 곁질문을 지원하지 않습니다.";
-			return "사용법: `!btw <질문>` — 진행 중인 작업에 끼워 넣지 않고 그 질문에만 바로 답합니다. 작업 중이 아니면 일반 메시지로 보냅니다.";
 		case "queue":
 			return await queueCommand(host, arg, opRef);
 		case "followup":
@@ -62,8 +53,6 @@ export async function commandReply(
 			return await resumeCommand(host, arg, threadRef);
 		case "new":
 			throw new Error("unreachable: /new is handled by #newEpoch");
-		case "brief":
-			throw new Error("unreachable: brief is handled by #startBrief");
 		case "stop":
 			throw new Error("unreachable: stop is handled by #stopTurn");
 		case "restart":
@@ -73,12 +62,11 @@ export async function commandReply(
 
 /** `!restart`: refuses monitor/draining origins; otherwise launches detached apply via daemon provider. */
 export async function restartCommand(host: MailboxHost, threadRef: string): Promise<string> {
-	const { originKey, restartProvider } = host.deps;
 	if (host.deps.isDraining?.()) return RESTART_DRAINING_TEXT;
 	const platform = platformOfThreadRef(threadRef);
-	if (originKey.startsWith(MONITOR_ORIGIN_PREFIX) || platform === undefined) return RESTART_REFUSED_TEXT;
-	if (restartProvider === undefined) return "재시작이 연결되지 않았습니다";
-	return await restartProvider(originKey, threadRef);
+	if (host.deps.originKey.startsWith(MONITOR_ORIGIN_PREFIX) || platform === undefined) return RESTART_REFUSED_TEXT;
+	if (host.deps.restartProvider === undefined) return "재시작이 연결되지 않았습니다";
+	return await host.deps.restartProvider(host.deps.originKey, threadRef);
 }
 
 export async function modelCommand(host: MailboxHost, arg: string, threadRef: string): Promise<string> {
@@ -100,10 +88,8 @@ export async function modelCommand(host: MailboxHost, arg: string, threadRef: st
 	if (picked === undefined) {
 		const needle = arg.toLowerCase();
 		const candidates = models.filter((model) => model.toLowerCase().includes(needle)).slice(0, MAX_LISTED);
-		return [
-			`모델을 하나로 고를 수 없습니다: ${arg}`,
-			...(candidates.length > 0 ? ["후보:", ...candidates] : [`\`${COMMAND_TEXT.model}\`로 목록을 보세요.`]),
-		].join("\n");
+		const hint = candidates.length > 0 ? ["후보:", ...candidates] : [`\`${COMMAND_TEXT.model}\`로 목록을 보세요.`];
+		return [`모델을 하나로 고를 수 없습니다: ${arg}`, ...hint].join("\n");
 	}
 	const applied = await driver.setModel(picked);
 	host.deps.store.setOriginSettings(host.deps.originKey, { model: applied });
@@ -139,36 +125,40 @@ export async function compactCommand(
 ): Promise<string> {
 	const driver = await host.ensureDriver(threadRef);
 	const compactStartedAt = host.deps.clock.now();
-	let leafBefore: string | null = null;
-	try {
-		leafBefore = await driver.leafId();
-	} catch {
-		// A dead child fails `compact()` next; otherwise the charge falls back to the `[compactStartedAt, now]` window.
-	}
+	// A dead child fails `compact()` next; otherwise the charge falls back to the `[compactStartedAt, now]` window.
+	const leafBefore = await driver.leafId().catch(() => null);
 	let result: OmpCompactResult;
 	try {
 		result = await driver.compact(instructions === "" ? undefined : instructions);
 	} catch (error) {
 		// omp refuses a short session ("Nothing to compact (session too small)"): an answer, not a failure.
-		if (error instanceof Error && /nothing to compact/i.test(error.message)) {
+		if (error instanceof Error && /nothing to compact/i.test(error.message))
 			return "🗜 아직 압축할 만큼 대화가 길지 않습니다.";
-		}
 		// A driver without compaction (agy) refuses by name: tell the owner, a resend would not help.
-		if (error instanceof OmpDriverError && /compact를 지원하지 않습니다/.test(error.message)) {
+		if (error instanceof OmpDriverError && /compact를 지원하지 않습니다/.test(error.message))
 			return `🗜 ${error.message}.`;
-		}
 		throw error;
 	}
 	host.markCompacted();
 	host.deps.log.info("compacted", { origin: host.deps.originKey, tokens_before: result.tokensBefore });
-	await chargeSessionWindow(host.deps, {
-		driver,
-		opRef,
-		fallbackAfterEntryId: leafBefore,
-		from: compactStartedAt,
-	});
+	await chargeSessionWindow(host.deps, { driver, opRef, fallbackAfterEntryId: leafBefore, from: compactStartedAt });
 	const summary = preview(result.summary);
 	return `🗜 컨텍스트를 압축했습니다 (압축 전 약 ${result.tokensBefore.toLocaleString("en-US")} 토큰).${summary === "" ? "" : `\n요약: ${summary}`}`;
+}
+
+/** Files of the last `/resume-jabbu` list shown per origin, so a number picks the session the owner saw. */
+const resumeSnapshots = new Map<string, string[]>();
+
+/** A number resolves against the displayed snapshot when it still matches the fresh listing, else the fresh listing. */
+function pickResumeSession(sessions: SavedSession[], arg: string, originKey: string): SavedSession | undefined {
+	if (!/^\d+$/.test(arg)) return pickSession(sessions, arg);
+	const snapshot = resumeSnapshots.get(originKey);
+	const live = snapshot?.some((file) => sessions.some((session) => session.file === file)) ?? false;
+	if (!live || snapshot === undefined) return pickSession(sessions, arg);
+	const file = snapshot[Number(arg) - 1];
+	if (file !== undefined) return sessions.find((session) => session.file === file);
+	// An id prefix can start with digits ("1111"): fall back only when the number cannot index the fresh list either.
+	return Number(arg) > sessions.length ? pickSession(sessions, arg) : undefined;
 }
 
 export async function resumeCommand(host: MailboxHost, arg: string, threadRef: string): Promise<string> {
@@ -178,26 +168,36 @@ export async function resumeCommand(host: MailboxHost, arg: string, threadRef: s
 	const current = driver ? (await driver.state()).sessionFile : undefined;
 	// agy keeps its conversation in agy itself (a pointer file here), never an omp `.jsonl`: there is no list to show.
 	const sessionDir = store.getOrigin(originKey)?.sessionDir;
-	if (sessions.length === 0 && sessionDir !== undefined && existsSync(join(sessionDir, "agy-conversation.json"))) {
+	if (sessions.length === 0 && sessionDir !== undefined && existsSync(join(sessionDir, "agy-conversation.json")))
 		return `agy 세션은 저장된 세션 목록·이어가기를 지원하지 않습니다. 새로 시작하려면 \`${COMMAND_TEXT.new}\`를 쓰세요.`;
-	}
 	if (arg === "") {
+		const listed = sessions.slice(0, 10);
+		resumeSnapshots.set(
+			originKey,
+			listed.map((session) => session.file),
+		);
 		if (sessions.length === 0) return "저장된 세션이 없습니다.";
-		const lines = sessions.slice(0, 10).map((session, i) => {
+		const lines = listed.map((session, i) => {
 			const when = new Date(session.modifiedAt).toISOString().slice(0, 16).replace("T", " ");
-			const mark = session.file === current ? " ◀ 현재" : "";
-			return `${i + 1}. ${session.id.slice(0, 8)} · ${when}Z · ${session.preview || "(메시지 없음)"}${mark}`;
+			return `${i + 1}. ${session.id.slice(0, 8)} · ${when}Z · ${session.preview || "(메시지 없음)"}${session.file === current ? " ◀ 현재" : ""}`;
 		});
 		return [...lines, `이어가기: \`${COMMAND_TEXT.resume} <번호|세션 ID 앞부분>\``].join("\n");
 	}
-	const picked = pickSession(sessions, arg);
+	const picked = pickResumeSession(sessions, arg, originKey);
 	if (!picked) return `세션을 찾지 못했습니다: ${arg} — \`${COMMAND_TEXT.resume}\`로 목록을 보세요.`;
 	if (picked.file === current) return `이미 이 세션입니다: ${picked.id.slice(0, 8)}`;
 	await host.stopDriver();
 	store.newEpoch(originKey, dirname(picked.file), undefined, picked.file);
 	host.resetCache();
 	log.info("session_resumed", { origin: originKey, session: picked.id });
-	await host.ensureDriver(threadRef);
+	try {
+		await host.ensureDriver(threadRef);
+	} catch (error) {
+		// The pin was committed before the session proved openable: clear it (at the cost of one more epoch bump),
+		// or every later turn fails the same way at openOriginSession until the owner runs /new.
+		store.newEpoch(originKey, dirname(picked.file), undefined);
+		throw error;
+	}
 	return `▶️ 세션 ${picked.id.slice(0, 8)}을(를) 이어갑니다. ${picked.preview}`;
 }
 
@@ -244,10 +244,8 @@ export async function queueText(host: MailboxHost): Promise<string> {
 		);
 	}
 	const driver = host.driver();
-	if (turn && driver) {
-		const state = await driver.state();
-		if (state.queuedMessageCount > 0) lines.push(`omp 안에서 처리 대기 중인 끼워넣기 ${state.queuedMessageCount}건`);
-	}
+	const queued = turn && driver ? (await driver.state()).queuedMessageCount : 0;
+	if (queued > 0) lines.push(`omp 안에서 처리 대기 중인 끼워넣기 ${queued}건`);
 	return lines.join("\n");
 }
 
@@ -255,19 +253,16 @@ export async function queueText(host: MailboxHost): Promise<string> {
 export async function queueCommand(host: MailboxHost, arg: string, opRef: string): Promise<string> {
 	if (arg === "") return await queueText(host);
 	const sub = /^(drop|close|retry)\s+(\S+)$/.exec(arg);
-	if (!sub) {
+	if (sub === null)
 		return `사용법: \`${COMMAND_TEXT.queue} drop <번호>\` — 대기 항목 하나를 취소합니다. 전달 불확실 항목은 \`close <번호>\`(다시 보내지 않고 닫기)나 \`retry <번호>\`(한 번 다시 보내기)를 쓰세요. \`${COMMAND_TEXT.queue}\`로 목록을 보세요.`;
-	}
-	const verb = sub[1];
-	const number = sub[2] ?? "";
+	const [, verb = "", number = ""] = sub;
 	const waiting = waitingRows(host);
 	const index = /^\d+$/.test(number) ? Number(number) - 1 : -1;
 	if (verb === "close" || verb === "retry") return resolveUncertain(host, verb, number, index - waiting.length, opRef);
 	const picked = waiting[index];
 	if (picked === undefined) {
-		if (uncertainRows(host)[index - waiting.length] !== undefined) {
+		if (uncertainRows(host)[index - waiting.length] !== undefined)
 			return `${number}번은 전달 불확실 항목입니다. \`${COMMAND_TEXT.queue} close ${number}\`(다시 보내지 않고 닫기)나 \`${COMMAND_TEXT.queue} retry ${number}\`(한 번 다시 보내기)를 쓰세요.`;
-		}
 		return `대기 ${number}번이 없습니다. \`${COMMAND_TEXT.queue}\`로 목록을 보세요.`;
 	}
 	// Linked to this command's op like #newEpoch does: the command's delivery also finishes the dropped
@@ -291,9 +286,7 @@ export function resolveUncertain(
 ): string {
 	const { store, originKey, log } = host.deps;
 	const picked = slot >= 0 ? uncertainRows(host)[slot] : undefined;
-	if (picked === undefined) {
-		return `전달 불확실 ${number}번이 없습니다. \`${COMMAND_TEXT.queue}\`로 목록을 보세요.`;
-	}
+	if (picked === undefined) return `전달 불확실 ${number}번이 없습니다. \`${COMMAND_TEXT.queue}\`로 목록을 보세요.`;
 	const shown = preview(picked.textRef);
 	if (verb === "close") {
 		// Linked to this command's op like `drop`, so the thread's ⏳ status message ends as 🚫.
@@ -305,74 +298,4 @@ export function resolveUncertain(
 	host.requestRedrain();
 	log.info("queue_uncertain_retried", { origin: originKey, id: picked.platformMessageId, number: Number(number) });
 	return `🔁 전달 불확실 ${number}번을 다시 보냅니다: ${shown}\n이미 처리됐다면 답이 두 번 나올 수 있습니다.`;
-}
-
-/** Records a side question's outcome off the serial chain (`#serial`/`#background`); store writes are synchronous. */
-export function askBtw(
-	deps: MailboxDeps,
-	pending: Promise<string>,
-	messageId: string,
-	opRef: string,
-	threadRef: string,
-): void {
-	const { store, originKey, log } = deps;
-	// `/new` discards the dispatched rows, this question included: nothing of the old epoch is delivered.
-	const discarded = (): boolean => store.getInbound(messageId)?.state === "discarded";
-	pending
-		.then(
-			(answer) => {
-				if (discarded()) return;
-				store.recordAnswer({ originKey, opRef, threadRef, parts: [`💬 곁질문: ${answer}`] });
-			},
-			(error: unknown) => {
-				const reason = error instanceof OmpDriverError ? error.message : String(error);
-				log.error("command_failed", { origin: originKey, command: "btw", ...errorFields(error) });
-				if (discarded()) return;
-				store.recordTurnFailure({ originKey, opRef, threadRef, notice: failedNotice(`btw: ${reason}`) });
-			},
-		)
-		.catch((error: unknown) => {
-			log.error("btw_settle_failed", { origin: originKey, opRef, ...errorFields(error) });
-		});
-}
-
-/** `!brief`: renders the origin's one-page status PNG and uploads it off the serial chain. */
-export function startBrief(deps: MailboxDeps, platformMessageId: string, opRef: string, threadRef: string): void {
-	const { store, originKey, log } = deps;
-	const provider = deps.briefingProvider;
-	if (provider === undefined) {
-		store.recordAnswer({
-			originKey,
-			opRef,
-			threadRef,
-			parts: ["브리핑 이미지를 만들지 못했습니다: 브리핑이 연결되지 않았습니다"],
-		});
-		return;
-	}
-	const startedAt = Date.now();
-	// Like `askBtw`: a `!new` during the render discards this row — nothing of the old epoch is delivered,
-	// and discarding an already-discarded row would throw only to be logged as a settle failure.
-	const discarded = (): boolean => store.getInbound(platformMessageId)?.state === "discarded";
-	provider(originKey, threadRef)
-		.then(
-			() => {
-				if (discarded()) return;
-				store.discard(platformMessageId, opRef);
-				log.info("briefing_rendered", { origin: originKey, ms: Date.now() - startedAt });
-			},
-			(error: unknown) => {
-				const reason = briefingReason(error);
-				log.warn("briefing_failed", { origin: originKey, error: reason });
-				if (discarded()) return;
-				store.recordAnswer({
-					originKey,
-					opRef,
-					threadRef,
-					parts: [`브리핑 이미지를 만들지 못했습니다: ${reason}`],
-				});
-			},
-		)
-		.catch((error: unknown) => {
-			log.error("briefing_settle_failed", { origin: originKey, opRef, ...errorFields(error) });
-		});
 }
