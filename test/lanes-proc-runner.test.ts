@@ -41,6 +41,20 @@ async function goneWithin(pid: number, ms: number): Promise<void> {
 }
 
 /**
+ * Best-effort cleanup kill. The sleeper can die between the alive check and the kill - the runner's own SIGKILL
+ * reaches it on the kernel's schedule - and killing an already-gone pid throws ESRCH, failing the test in its
+ * finally instead of its body. A dead sleeper is the cleanup's goal already met.
+ */
+function killIfAlive(pid: number): void {
+	if (!alive(pid)) return;
+	try {
+		process.kill(pid, "SIGKILL");
+	} catch {
+		// died between the check and the kill: nothing left to clean up
+	}
+}
+
+/**
  * A shell that leaves its group (`setsid`) and holds the run's stdout open, recording the sleeper's pid so the
  * test can tell whether the kill reached it. The old leader-only kill leaves this sleeper alive and the pipe
  * reads pending forever, so both tests below hang on the unfixed runner.
@@ -80,7 +94,7 @@ describe("runTreeProc", () => {
 			await goneWithin(sleeper, 4_000);
 		} finally {
 			// A runner that ignored the signal leaves the sleep behind: clean it up so the failure is the only effect.
-			if (sleeper !== undefined && alive(sleeper)) process.kill(sleeper, "SIGKILL");
+			if (sleeper !== undefined) killIfAlive(sleeper);
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
@@ -101,7 +115,7 @@ describe("runTreeProc", () => {
 			expect(result.cause).toBe("timed out after 1000ms");
 			await goneWithin(sleeper, 4_000);
 		} finally {
-			if (sleeper !== undefined && alive(sleeper)) process.kill(sleeper, "SIGKILL");
+			if (sleeper !== undefined) killIfAlive(sleeper);
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
@@ -153,7 +167,43 @@ describe("bunRunner", () => {
 			await within(run, 8_000, "the aborted bun run returning");
 			await goneWithin(sleeper, 4_000);
 		} finally {
-			if (sleeper !== undefined && alive(sleeper)) process.kill(sleeper, "SIGKILL");
+			if (sleeper !== undefined) killIfAlive(sleeper);
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("killIfAlive", () => {
+	test("tolerates the sleeper dying between the alive check and the kill", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-kill-if-alive-"));
+		const origKill = process.kill.bind(process);
+		try {
+			// The inner shell records its own pid and execs the sleep, so the pid file names the sleeper even
+			// when setsid forks (it does when it is already a process group leader).
+			const HOLD_PID = "setsid sh -c 'echo $$ > pid.tmp && mv pid.tmp pid; exec sleep 30'";
+			Bun.spawn(["sh", "-c", HOLD_PID], { cwd: dir, env: { PATH: "/usr/bin:/bin" } });
+			const pid = await sleeperPid(dir);
+			// Force the lost race: when killIfAlive's process.kill runs, the sleeper is already gone. The setsid
+			// sleeper is reaped by its own parent shell, so /proc clears without an event-loop turn.
+			process.kill = ((target: number, signal?: string | number): boolean => {
+				if (target === pid) {
+					origKill(pid, "SIGKILL");
+					const deadline = Date.now() + 4_000;
+					const slot = new Int32Array(new SharedArrayBuffer(4));
+					while (alive(pid)) {
+						if (Date.now() > deadline) throw new Error(`forced-ordering sleeper ${pid} did not die`);
+						Atomics.wait(slot, 0, 0, 5);
+					}
+				}
+				return origKill(target, signal);
+			}) as typeof process.kill;
+			try {
+				killIfAlive(pid);
+			} finally {
+				process.kill = origKill;
+			}
+		} finally {
+			process.kill = origKill;
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
