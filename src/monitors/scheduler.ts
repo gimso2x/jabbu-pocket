@@ -168,11 +168,14 @@ export class MonitorScheduler {
 		for (const command of this.#commands) command.abort();
 	}
 
-	/** Startup: events whose prompt never reached the ledger (or whose command was cut off) are admitted again. */
+	/** Startup: events whose prompt never reached the ledger (or whose command was cut off) are admitted again; a dispatched event whose inbound row parked `uncertain` is failed instead — the row is never re-sent and no notice exists for monitor origins, so leaving it would head-block its monitor (and one dispatch slot) forever. */
 	start(): number {
 		this.#stopping = false;
 		const requeued = this.#deps.store.monitors.reconcileDispatched();
 		if (requeued > 0) this.#deps.log.info("monitor_requeued", { count: requeued });
+		for (const event of this.#deps.store.monitors.listEvents({ stage: "dispatched" }))
+			if (event.inboundId !== null && this.#deps.store.getInbound(event.inboundId)?.state === "uncertain")
+				this.#deps.store.failMonitorEvent(event.eventId, "[turn failed] send_interrupted");
 		return requeued;
 	}
 
@@ -273,8 +276,7 @@ export class MonitorScheduler {
 		// A span with no slot needs no cursor move: the next fire after the old cursor and after `now` is the same.
 		if (tooOld.length + recent.length > 0) store.monitors.setCursor(monitor.id, now, monitor.cursorAt);
 		const skipped = tooOldCount + overLimit.length;
-		if (unroutable) summary.skippedCatchUp += skipped + run.length;
-		else if (skipped > 0) summary.skippedCatchUp += skipped;
+		summary.skippedCatchUp += unroutable ? skipped + run.length : skipped;
 		if (!unroutable && skipped > 0)
 			log.warn("monitor_slots_skipped", { monitor: monitor.id, count: skipped, replayed: run.length });
 		if (unroutable && run.length > 0 && !this.#unroutableSkippedWarned.has(monitor.id)) {
@@ -457,6 +459,10 @@ export class MonitorScheduler {
 				if (!store.monitors.markDispatched(event.eventId, inboundId)) continue;
 				dispatched += 1;
 				log.info("monitor_dispatch", { monitor: monitor.id, event: event.eventId, attempt: event.attempts + 1 });
+				const procedures = buildProcedureBlocks(monitor.procedureFiles, {
+					workspaceDir: this.#deps.workspaceDir,
+					scriptsRoot: this.#deps.scriptsRoot,
+				});
 				this.#track(
 					(async () => {
 						// Every fire would otherwise pay the session's whole accumulated context again, and monitor
@@ -470,14 +476,7 @@ export class MonitorScheduler {
 								platformMessageId: inboundId,
 								originKey: monitorOrigin(monitor.id),
 								ownerVerified: true,
-								text: buildMonitorPrompt(
-									monitor,
-									event,
-									buildProcedureBlocks(monitor.procedureFiles, {
-										workspaceDir: this.#deps.workspaceDir,
-										scriptsRoot: this.#deps.scriptsRoot,
-									}),
-								),
+								text: buildMonitorPrompt(monitor, event, procedures),
 								threadRef: threadRefOf(destination, TOP_LEVEL_TS),
 							})
 							.catch((error: unknown) => {
