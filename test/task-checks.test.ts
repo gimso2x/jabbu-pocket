@@ -365,6 +365,33 @@ describe("[check: …] signals in the judgement", () => {
 		expect(host.runs).toHaveLength(4);
 	});
 
+	test("r31 F3: a deferred run carries the HEAD it ran at", async () => {
+		// Uncommitted changes at the start: the deferred run names the dirty HEAD.
+		const dirty = fakeHost({}, { head: () => ({ sha: HEAD_A, clean: false }) });
+		const uncommitted = await runWorktreeChecks(dirty.ops, "/r/wt", () => new Map(), [
+			{ id: "AC-1", signal: 'command ["true"]' },
+		]);
+		expect(uncommitted).toEqual({ deferred: "미커밋 변경이 있어 check를 미룹니다", head: HEAD_A });
+		expect(dirty.runs).toHaveLength(0);
+
+		// The worktree changed while the checks ran: the deferred run names the HEAD they started at.
+		let reads = 0;
+		const moved = fakeHost(
+			{},
+			{
+				head: () => {
+					reads += 1;
+					return reads === 1 ? { sha: HEAD_A, clean: true } : { sha: HEAD_B, clean: true };
+				},
+			},
+		);
+		const changed = await runWorktreeChecks(moved.ops, "/r/wt", () => new Map(), [
+			{ id: "AC-1", signal: 'command ["true"]' },
+		]);
+		expect(changed).toMatchObject({ head: HEAD_A });
+		expect("deferred" in changed && changed.deferred).toMatch(/worktree를 변경했습니다/);
+	});
+
 	test("r31 F2: a job past its budget reports the remaining signals inconclusive without running them", async () => {
 		setSystemTime(new Date(T0));
 		try {
