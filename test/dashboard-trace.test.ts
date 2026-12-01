@@ -144,6 +144,39 @@ describe("turn trace reader", () => {
 		seed("dispatched");
 		expect(readTurnTrace(home, id, NOW, where())).toEqual({ ok: false, error });
 	});
+
+	test("a turn in a large session file is traced from the tail, with no compaction count from the partial tail (r34 F7)", () => {
+		seed("answered", 20_000);
+		const pad = "x".repeat(100_000);
+		for (let n = 0; n < 12; n += 1) put(sessionFile, { type: "custom", timestamp: iso(-1000 + n), pad });
+		put(sessionFile, {
+			type: "message",
+			id: "u-turn",
+			timestamp: iso(500),
+			message: { role: "user", content: [{ type: "text", text: "do it" }] },
+		});
+		put(sessionFile, assistant("a1", 1000, 2000, { stopReason: "toolUse", content: [call("t1", "read", "Reading")] }));
+		put(sessionFile, result("t1", 2500));
+		put(sessionFile, {
+			type: "compaction",
+			id: "comp-1",
+			timestamp: iso(3000),
+			firstKeptEntryId: "u1",
+			tokensBefore: 9000,
+			tokensAfter: 1000,
+		});
+		put(sessionFile, assistant("a2", 4000, 5000, { stopReason: "stop", content: [] }));
+		const trace = traceOf();
+		const children = trace.root.children ?? [];
+		expect(children.map(shape)).toEqual([
+			["a1", "llm", "done", 1000, 2000],
+			["t1", "tool", "done", 2000, 2500],
+			["comp-1", "compaction", "done", 3000, 3000],
+			["a2", "llm", "done", 4000, 5000],
+		]);
+		// The kept entry predates the tail, so the count is unknown here (a whole-file read would say 0).
+		expect(children.find((span) => span.id === "a2")?.compactedTools).toBeUndefined();
+	});
 });
 
 /** Rows the delegated workers leave: TASKs, their prompts, lanes, and the omp session files they wrote. */

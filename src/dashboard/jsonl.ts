@@ -78,6 +78,13 @@ export function readTailJsonlRecordsUntil(
 	}
 }
 
+/** The tail records reaching back to (or past) `at`: every record from `at` on, without a whole-file parse. */
+export function readTailJsonlRecordsSince(file: string, at: number): { records: Json[]; wholeFile: boolean } {
+	return readTailJsonlRecordsUntil(file, (entries) =>
+		entries.some((entry) => Date.parse(typeof entry.timestamp === "string" ? entry.timestamp : "") <= at),
+	);
+}
+
 /**
  * The records in the last `maxBytes` of a session `.jsonl`, and whether that covers the whole file. The first line
  * is dropped when the window starts mid-file (it may be a torn record); a torn last line is skipped like the
