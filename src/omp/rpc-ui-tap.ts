@@ -14,7 +14,8 @@ import { isRecord } from "./type-guards";
  * `localCommand` hears about a prompt omp handled as a local slash command: its `prompt` response says
  * `agentInvoked: false` and no `prompt_result` follows. The text is the `command_output` frames written since the
  * previous `prompt` response — omp writes a command's output before answering the prompt that ran it — joined by
- * newlines, "" when there were none.
+ * newlines, falling back to `notify` messages emitted during that prompt when there is no `command_output`, or ""
+ * when there were none.
  */
 export class ExtensionUiTap {
 	readonly #emit: (event: OmpEvent) => void;
@@ -23,6 +24,8 @@ export class ExtensionUiTap {
 	readonly #localCommand: ((id: string, output: string) => void) | undefined;
 	readonly #waiting = new Map<string, AbortController>();
 	readonly #commandOutput: string[] = [];
+	readonly #promptNotices: string[] = [];
+	#inPrompt = false;
 
 	constructor(
 		emit: (event: OmpEvent) => void,
@@ -36,6 +39,16 @@ export class ExtensionUiTap {
 		this.#localCommand = localCommand;
 	}
 
+	beginPrompt(): void {
+		this.#inPrompt = true;
+		this.#promptNotices.length = 0;
+	}
+
+	endPrompt(): void {
+		this.#inPrompt = false;
+		this.#promptNotices.length = 0;
+	}
+
 	frame(frame: Record<string, unknown>): void {
 		if (frame.type === "command_output") {
 			if (typeof frame.text === "string") this.#commandOutput.push(frame.text);
@@ -43,9 +56,12 @@ export class ExtensionUiTap {
 		}
 		if (frame.type === "response") {
 			if (frame.command !== "prompt") return;
-			const output = this.#commandOutput.splice(0).join("\n");
+			const output = this.#commandOutput.splice(0);
+			const notices = this.#promptNotices.splice(0);
+			this.#inPrompt = false;
 			const local = frame.success === true && isRecord(frame.data) && frame.data.agentInvoked === false;
-			if (local && typeof frame.id === "string") this.#localCommand?.(frame.id, output);
+			if (local && typeof frame.id === "string")
+				this.#localCommand?.(frame.id, (output.length > 0 ? output : notices).join("\n"));
 			return;
 		}
 		if (frame.type !== "extension_ui_request") return;
@@ -55,6 +71,8 @@ export class ExtensionUiTap {
 			this.#waiting.delete(frame.targetId);
 			return;
 		}
+		if (frame.method === "notify" && this.#inPrompt && typeof frame.message === "string" && frame.message !== "")
+			this.#promptNotices.push(frame.message);
 		if (typeof frame.method !== "string" || NOTICE_METHODS.has(frame.method)) return;
 		if (!DIALOG_METHODS.has(frame.method)) {
 			if (typeof frame.id === "string") this.#reply({ type: "extension_ui_response", id: frame.id, cancelled: true });
@@ -82,6 +100,8 @@ export class ExtensionUiTap {
 
 	/** The child is gone: nobody reads an answer anymore, so close the cards still waiting. */
 	close(): void {
+		this.#inPrompt = false;
+		this.#promptNotices.length = 0;
 		for (const controller of this.#waiting.values()) controller.abort();
 		this.#waiting.clear();
 	}

@@ -1521,9 +1521,12 @@ describe("TaskSweeper: worker prose with a secret never reaches the ledger or th
 		expect(lines).toContain("**질문**: [REDACTED]를 바꿀까요?");
 		expect(lines).toContain("**추천**: [REDACTED] 회전");
 		expect(lines).toContain("**영향**: [REDACTED] 무효");
+		// The key carries the reason's digest, not the text: it can never leak the token even if redaction
+		// missed a pattern, and the masked reason itself is nowhere in the key.
 		expect(
-			Object.keys(r.ledger.require(r.row.taskId).notices).some((key) => key.endsWith(":토큰 [REDACTED] 만료")),
+			Object.keys(r.ledger.require(r.row.taskId).notices).some((key) => /^blocked:\d+:[0-9a-f]{12}$/.test(key)),
 		).toBe(true);
+		expect(Object.keys(r.ledger.require(r.row.taskId).notices).join()).not.toContain("토큰");
 	});
 
 	test("AC-2b: an outcome summary with a token: the reached card and notices_json are masked", async () => {

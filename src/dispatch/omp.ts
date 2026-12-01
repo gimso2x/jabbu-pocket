@@ -5,6 +5,14 @@ import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { type AssistantTail, lastAssistantProgram, parseLastAssistantOutput, sessionPathOf } from "../omp/session-tail";
 import { redact, redactThenClip } from "../redact";
 import { recordProcessCall } from "./audit";
+import {
+	type HerdrAgentList,
+	type HerdrTabCreated,
+	type HerdrWorkspaceCreated,
+	type HerdrWorkspaceList,
+	parseHerdrAgents,
+	parseHerdrJson,
+} from "./herdr-output";
 
 export interface RunProcessResult {
 	code: number | null;
@@ -33,6 +41,9 @@ export type ProcessRunner = (cmd: string[], opts: RunProcessOptions) => Promise<
 
 /** Default stdout collection cap; callers that legitimately need more (a whole task-branch diff) pass `stdoutCap`. */
 export const DEFAULT_STDOUT_CAP = 64_000;
+
+/** `agent list` / `workspace list` stdout cap: a busy host's listing must fit (one entry runs ~300–500 bytes). */
+export const HERDR_LIST_STDOUT_CAP = 1_000_000;
 
 /** The bot's own child hygiene: `buildChildEnv`'s rules plus no inherited git redirects. */
 export function dispatchEnv(inherited: Record<string, string | undefined>): Record<string, string> {
@@ -228,6 +239,7 @@ export interface HerdrRunnerOptions {
 	herdrBin?: string;
 	cwd?: string;
 	timeoutMs?: number;
+	stdoutCap?: number;
 	run?: ProcessRunner;
 	/** Run herdr on a remote host over ssh (hub fleet pattern); args are appended after the ssh command. */
 	sshTarget?: string;
@@ -235,13 +247,21 @@ export interface HerdrRunnerOptions {
 	signal?: AbortSignal;
 }
 
+/** A start-path herdr call tops out here; a whole start (local or remote) tops out at the deadline below. */
+export const START_HERDR_TIMEOUT_MS = 60_000;
+export const START_HERDR_DEADLINE_MS = 180_000;
+
 /** One argv element tops out at 128KB: a task above this (UTF-8 bytes, after any ssh quoting) would make the spawn throw E2BIG. */
 export const MAX_TASK_BYTES = 100_000;
 
 /** The same runner without the abort signal: cleanup of what an aborted start created must still run. */
-function uncancellable(options: HerdrRunnerOptions): HerdrRunnerOptions {
-	const { signal: _signal, ...rest } = options;
-	return rest;
+const uncancellable = ({ signal: _signal, ...rest }: HerdrRunnerOptions): HerdrRunnerOptions => rest;
+
+/** A start's whole-run deadline composed with the caller's abort signal: stalled calls cannot stack. The per-call timeout is left to `herdrRun`'s default inside a start (an agent start legitimately runs up to herdr's own 60 s wait); the deadline is the bound. */
+function withStartDeadline(options: HerdrRunnerOptions, timeoutMs?: number): HerdrRunnerOptions {
+	const { timeoutMs: _perCall, signal, ...rest } = options;
+	const deadline = AbortSignal.timeout(timeoutMs ?? START_HERDR_DEADLINE_MS);
+	return { ...rest, signal: signal === undefined ? deadline : AbortSignal.any([signal, deadline]) };
 }
 
 /** POSIX single-quote one argument so the remote login shell (ssh joins argv with spaces) sees it verbatim. */
@@ -271,6 +291,7 @@ async function herdrRun(args: string[], options: HerdrRunnerOptions): Promise<Ru
 	const cmd = options.sshTarget === undefined ? [bin, ...args] : herdrSshArgv(options.sshTarget, bin, args);
 	return (options.run ?? realProcessRunner)(cmd, {
 		timeoutMs: options.timeoutMs ?? 120_000,
+		stdoutCap: options.stdoutCap,
 		cwd: options.cwd,
 		env: dispatchEnv(process.env),
 		...(options.signal === undefined ? {} : { signal: options.signal }),
@@ -279,46 +300,6 @@ async function herdrRun(args: string[], options: HerdrRunnerOptions): Promise<Ru
 
 /** Owner agent names: short, lowercase, no surprises — they become herdr agent names and tab labels. */
 export const OWNER_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/;
-
-/** Shapes of herdr's JSON outputs (outside-controlled data, read at one boundary). */
-type HerdrAgentList = {
-	result?: {
-		agents?: Array<{
-			name?: string;
-			pane_id?: string;
-			tab_id?: string;
-			workspace_id?: string;
-			agent_status?: string;
-			agent_session?: unknown;
-		}>;
-	};
-};
-type HerdrWorkspaceList = { result?: { workspaces?: Array<{ workspace_id?: string; label?: string }> } };
-type HerdrWorkspaceCreated = {
-	result?: { workspace?: { workspace_id?: string }; tab?: { tab_id?: string }; root_pane?: { pane_id?: string } };
-};
-type HerdrTabCreated = { result?: { tab?: { tab_id?: string }; root_pane?: { pane_id?: string } } };
-
-/** JSON.parse at the herdr output boundary: unparseable output reads as `undefined`, never throws. */
-function parseHerdrJson<T>(stdout: string): T | undefined {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(stdout);
-	} catch {
-		return undefined;
-	}
-	// herdr answers with an object; `null` or a bare number is as unusable as text that is not JSON.
-	return parsed !== null && typeof parsed === "object" ? (parsed as T) : undefined;
-}
-
-/** `result.agents` of a herdr agent list: `undefined` when the output is not JSON, else only its object entries (a non-array reads as empty). */
-function parseHerdrAgents(stdout: string): NonNullable<NonNullable<HerdrAgentList["result"]>["agents"]> | undefined {
-	const parsed = parseHerdrJson<HerdrAgentList>(stdout);
-	if (parsed === undefined) return undefined;
-	const agents: unknown = parsed.result?.agents;
-	if (!Array.isArray(agents)) return [];
-	return agents.filter((agent) => agent !== null && typeof agent === "object");
-}
 
 /** Why a herdr call failed, at most `max` chars: herdr's stderr `{"error":{code,message}}` as `code: message` (e.g. `agent_blocked` when the agent waits on an approval), else the raw stderr/stdout, else the exit code. */
 function herdrFailure(result: RunProcessResult, max = 160): string {
@@ -347,7 +328,7 @@ export async function herdrCreateWorkspace(
 	label: string,
 	options: HerdrRunnerOptions = {},
 	env?: Record<string, string>,
-): Promise<{ paneId: string; workspaceId: string | undefined } | { error: string }> {
+): Promise<{ paneId: string; workspaceId: string | undefined } | { error: string; workspaceId?: string }> {
 	const result = await herdrRun(
 		["workspace", "create", "--cwd", cwd, "--label", label, "--no-focus", ...envArgs(env)],
 		options,
@@ -359,7 +340,7 @@ export async function herdrCreateWorkspace(
 	const workspaceId = parsed.result?.workspace?.workspace_id;
 	return paneId
 		? { paneId, workspaceId: workspaceId === "" ? undefined : workspaceId }
-		: { error: "workspace create returned no root pane" };
+		: { error: "workspace create returned no root pane", workspaceId: workspaceId === "" ? undefined : workspaceId };
 }
 
 /** The agent herdr starts: omp, or agy for the agy [TASK] worker trial. */
@@ -395,15 +376,20 @@ export async function herdrStartAgent(input: {
 	 * worktree). Default false: a plain herdr dispatch keeps the agent up so the same name can be prompted again.
 	 */
 	closeOnPromptFailure?: boolean;
+	/** Whole-start deadline override (tests); absent: `START_HERDR_DEADLINE_MS`. */
+	startTimeoutMs?: number;
 	options?: HerdrRunnerOptions;
 }): Promise<{ ok: true; agentName: string; paneId: string } | { ok: false; error: string }> {
 	const { name, task, cwd } = input;
-	const options = input.options ?? {};
+	const options = withStartDeadline(input.options ?? {}, input.startTimeoutMs);
 	if (options.signal?.aborted === true) return { ok: false, error: "aborted before the agent started" };
 	const cleanup = uncancellable(options);
 	const label = `jabbu · ${name}`;
 	const ws = await herdrCreateWorkspace(cwd, label, options, input.env);
-	if ("error" in ws) return { ok: false, error: ws.error };
+	if ("error" in ws) {
+		if (ws.workspaceId !== undefined) await herdrRun(["workspace", "close", ws.workspaceId], cleanup);
+		return { ok: false, error: ws.error };
+	}
 	const started = await herdrRun(agentStartArgs(name, ws.paneId, input.agentArgs, input.kind), options);
 	if (started.code !== 0) {
 		// Like the remote start: close only the workspace this call created.
@@ -432,6 +418,8 @@ export interface RemoteHerdrStartInput {
 	env?: Record<string, string>;
 	/** Close the tab (or the workspace) this call created when the first prompt fails; see `herdrStartAgent`. */
 	closeOnPromptFailure?: boolean;
+	/** Whole-start deadline override (tests); absent: `START_HERDR_DEADLINE_MS`. */
+	startTimeoutMs?: number;
 	options?: HerdrRunnerOptions;
 }
 
@@ -456,12 +444,16 @@ export async function herdrRemoteStart(
 	const { sshTarget, name, task, cwd } = input;
 	const run = input.options?.run;
 	const herdrBin = input.options?.herdrBin;
-	const runner: HerdrRunnerOptions = {
-		sshTarget,
-		...(run === undefined ? {} : { run }),
-		...(herdrBin === undefined ? {} : { herdrBin }),
-		...(input.options?.signal === undefined ? {} : { signal: input.options.signal }),
-	};
+	const runner = withStartDeadline(
+		{
+			sshTarget,
+			...(run === undefined ? {} : { run }),
+			...(herdrBin === undefined ? {} : { herdrBin }),
+			...(input.options?.timeoutMs === undefined ? {} : { timeoutMs: input.options.timeoutMs }),
+			...(input.options?.signal === undefined ? {} : { signal: input.options.signal }),
+		},
+		input.startTimeoutMs,
+	);
 	if (runner.signal?.aborted === true) return { ok: false, error: "aborted before the agent started" };
 	// ssh hands the quoted prompt over as one argument: the quote expansion counts against the same argv limit.
 	const quotedBytes = Buffer.byteLength(remoteShellQuote(task));
@@ -475,7 +467,7 @@ export async function herdrRemoteStart(
 	if (found.agent !== undefined) return { ok: false, error: `herdr already has an agent named ${name}` };
 
 	const label = "jabbu-owners";
-	const wsList = await herdrRun(["workspace", "list"], runner);
+	const wsList = await herdrRun(["workspace", "list"], { ...runner, stdoutCap: HERDR_LIST_STDOUT_CAP });
 	if (wsList.code !== 0) return { ok: false, error: `workspace list failed: ${herdrFailure(wsList)}` };
 	const listedWorkspaces = parseHerdrJson<HerdrWorkspaceList>(wsList.stdout);
 	// Not JSON (or a list that is not an array) is an error, not an empty list; a missing list is empty.
@@ -501,6 +493,8 @@ export async function herdrRemoteStart(
 		tabId = createdWs?.result?.tab?.tab_id ?? "";
 		paneId = createdWs?.result?.root_pane?.pane_id ?? "";
 		createdWorkspace = true;
+		if (workspaceId !== "" && (tabId === "" || paneId === ""))
+			await herdrRun(["workspace", "close", workspaceId], cleanup);
 		if (workspaceId === "" || tabId === "" || paneId === "")
 			return { ok: false, error: "workspace create returned no ids" };
 	} else {
@@ -512,12 +506,13 @@ export async function herdrRemoteStart(
 		const createdTab = parseHerdrJson<HerdrTabCreated>(tab.stdout);
 		tabId = createdTab?.result?.tab?.tab_id ?? "";
 		paneId = createdTab?.result?.root_pane?.pane_id ?? "";
+		if (tabId !== "" && paneId === "") await herdrRun(["tab", "close", tabId], cleanup);
 		if (tabId === "" || paneId === "") return { ok: false, error: "tab create returned no ids" };
 	}
-
-	await herdrRun(["tab", "rename", tabId, name], runner);
 	// Hub fleet cleanup: close only what this call created above; the shared owners workspace is never closed.
 	const closeCreated = createdWorkspace ? ["workspace", "close", workspaceId] : ["tab", "close", tabId];
+
+	await herdrRun(["tab", "rename", tabId, name], runner);
 	const start = await herdrRun(agentStartArgs(name, paneId, input.agentArgs), runner);
 	if (start.code !== 0) {
 		await herdrRun(closeCreated, cleanup);
@@ -538,7 +533,7 @@ async function herdrAgentEntry(
 	name: string,
 	options: HerdrRunnerOptions,
 ): Promise<{ ok: true; agent: HerdrAgentEntry | undefined } | { ok: false; error: string }> {
-	const list = await herdrRun(["agent", "list"], options);
+	const list = await herdrRun(["agent", "list"], { ...options, stdoutCap: HERDR_LIST_STDOUT_CAP });
 	if (list.code !== 0) return { ok: false, error: `agent list failed: ${herdrFailure(list, 120)}` };
 	const agents = parseHerdrAgents(list.stdout);
 	if (agents === undefined) return { ok: false, error: "agent list output is not JSON" };
@@ -590,16 +585,11 @@ export type HerdrAgentStatusResult =
 	| { ok: true; status: HerdrAgentStatus; sessionPath?: string }
 	| { ok: false; error: string };
 
-const HERDR_REPORTED_STATUSES: Record<Exclude<HerdrAgentStatus, "gone">, true> = {
-	idle: true,
-	working: true,
-	blocked: true,
-	done: true,
-	unknown: true,
-};
+type ReportedHerdrStatus = Exclude<HerdrAgentStatus, "gone">;
+const HERDR_REPORTED_STATUSES = new Set(["idle", "working", "blocked", "done", "unknown"]);
 
-const isReportedStatus = (value: unknown): value is Exclude<HerdrAgentStatus, "gone"> =>
-	typeof value === "string" && Object.hasOwn(HERDR_REPORTED_STATUSES, value);
+const isReportedStatus = (value: unknown): value is ReportedHerdrStatus =>
+	typeof value === "string" && HERDR_REPORTED_STATUSES.has(value);
 
 /** What herdr says an agent is doing; a herdr that cannot be asked is an error, a missing name is `gone`. */
 export async function herdrAgentStatus(

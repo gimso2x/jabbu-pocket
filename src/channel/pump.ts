@@ -2,6 +2,7 @@
 // or once the ledger gave up on it (ambiguous, retries spent, expired). The platform part (how one delivery is posted,
 // whether its post path is rate limited) is the `DeliverySender`.
 import type { Logger } from "../log";
+import { classifyStorageError } from "../store/sqlite-error";
 import { failureNoticeBody } from "./failure-notice";
 import type { RetryAfterGate } from "./retry";
 import { errorFields, errorText, type FinalOutcome } from "./text";
@@ -134,9 +135,8 @@ export class DeliveryPump {
 	}
 
 	/**
-	 * Claims due deliveries and sends them until the batch budget; rows claimed past it are handed back as they were.
-	 * Does nothing while the post path is blocked; a block that starts mid-batch (a 429) sends the rest of the batch
-	 * back unsent to wait for it. Returns how many were confirmed.
+	 * Claims due deliveries and sends them until the batch budget (rows past it go back unsent); nothing runs while
+	 * the post path is blocked, and a mid-batch block (a 429) sends the rest back too. Returns how many were confirmed.
 	 */
 	async pump(): Promise<number> {
 		const { source, sender, clock, log } = this.#options;
@@ -246,7 +246,8 @@ export class DeliveryPump {
 			await write();
 			return null;
 		} catch (err) {
-			this.#options.log.error("delivery_ledger_failed", { id: delivery.deliveryId, call, ...errorFields(err) });
+			const fields = { id: delivery.deliveryId, call, kind: classifyStorageError(err), ...errorFields(err) };
+			this.#options.log.error("delivery_ledger_failed", fields);
 			return err;
 		}
 	}

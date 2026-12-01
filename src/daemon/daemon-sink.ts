@@ -24,7 +24,6 @@ import {
 import { assertNoSpacedPath } from "../lanes/trigger-format";
 import { triggerWorkflow } from "../lanes/workflow";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
-import { parseOpsPanelActionId } from "../ops/ops-panel";
 import { parsePickerActionId } from "../ops/picker";
 import { parseApprovalRetryActionId } from "../safety/approval";
 import { AMBIGUOUS_NOTICE_OP_PREFIX, INTERIM_INFIX, LOG_COPY_SUFFIX, PEER_SILENCE_OP_PREFIX } from "../store/db";
@@ -38,7 +37,6 @@ import {
 	PEER_HOP_RESET_CURSOR,
 } from "./daemon-constants";
 import { approvalOf, type DaemonContext, dispatchPending, postThreadNotices, startedStore } from "./daemon-context";
-import type { DaemonOpsPanel } from "./daemon-ops-panel";
 import type { DaemonCommandPicker } from "./daemon-picker";
 import type { DaemonStore } from "./daemon-store";
 import type { PendingDispatchSweep } from "./daemon-sweeps";
@@ -57,7 +55,6 @@ export interface CoreSinkDeps {
 	drainDeferNoticed: Set<string>;
 	pending: PendingDispatchSweep;
 	landing: DaemonTaskLanding;
-	opsPanel?: DaemonOpsPanel;
 	picker?: DaemonCommandPicker;
 	statusText: (originKey: string) => Promise<string>;
 }
@@ -253,8 +250,6 @@ export class DaemonInbound {
 			},
 			onAction: ({ actionId, value, values, userId, channel, messageTs, interactionId, replyEphemeral }) => {
 				if (approvalOf(ctx).handleAction({ actionId, userId, answerId: interactionId })) return;
-				const opsAction = parseOpsPanelActionId(actionId);
-				if (opsAction !== undefined) return deps.opsPanel?.handleAction(opsAction, replyEphemeral);
 				const pickerAction = parsePickerActionId(actionId);
 				if (pickerAction !== undefined)
 					return deps.picker?.handleAction(pickerAction, { values, channel, messageTs, replyEphemeral });

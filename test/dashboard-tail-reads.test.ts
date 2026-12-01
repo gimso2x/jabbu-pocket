@@ -171,4 +171,12 @@ describe("tail reads of large session files", () => {
 		dir = "";
 		expect(afterOf(build(true))?.compactedTools).toBeUndefined();
 	});
+
+	test("a session file that is gone reads as no_session, not a throw (r34 F8)", () => {
+		dir = mkdtempSync(join(tmpdir(), "jabbu-tail-reads-"));
+		expect(readSessionTrace(join(dir, "gone.jsonl"), T0 + 1000, false)).toEqual({
+			ok: false,
+			error: "no_session",
+		});
+	});
 });
