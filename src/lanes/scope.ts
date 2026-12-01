@@ -50,6 +50,8 @@ export function parseLaneLeftovers(raw: unknown): LaneCheck<LaneLeftover[]> {
 		if (typeof item !== "object" || item === null) return { ok: false, problem };
 		const { text, blocking } = item as Record<string, unknown>;
 		if (typeof text !== "string" || typeof blocking !== "boolean") return { ok: false, problem };
+		if (Object.keys(item as Record<string, unknown>).some((key) => key !== "text" && key !== "blocking"))
+			return { ok: false, problem };
 		const shown = redact(text.replace(/\s+/g, " ").trim()).slice(0, LEFTOVER_CHARS);
 		if (shown === "") return { ok: false, problem };
 		value.push({ text: shown, blocking });
