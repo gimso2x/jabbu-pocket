@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { errorFields } from "../src/channel/text";
 import { ambientOpRef, auditContext } from "../src/dispatch/audit";
-import { createLogger } from "../src/log";
+import { createLogger, parseLogLevel } from "../src/log";
 import { createAggregatingLogger, noiseKey, startServiceAlive } from "../src/ops/log-hygiene";
 import { openLogSink, rotatingFileSink } from "../src/ops/logfile";
 import { byteLength, clearSecretIndex, indexSecretValue, redact } from "../src/redact";
@@ -56,6 +56,24 @@ describe("logger", () => {
 		const all = lines.join("\n");
 		expect(all).not.toMatch(/xox[a-z]-TEST|xapp-TEST|sk-ant-TEST/);
 		expect(all).toContain("[REDACTED]");
+	});
+
+	test("minLevel filters below the floor, and parseLogLevel reads level names", () => {
+		const lines: string[] = [];
+		const log = createLogger({ sink: (l) => lines.push(l), clock, redact, minLevel: "warn" });
+		log.debug("turn_detail", { tool: "read" });
+		log.info("turn_start", { ok: true });
+		log.warn("slow_turn", { ms: 100 });
+		log.error("turn_failed", { error: "boom" });
+		expect(lines.map((l) => /event=(\w+)/.exec(l)?.[1])).toEqual(["slow_turn", "turn_failed"]);
+		expect(parseLogLevel("debug")).toBe("debug");
+		expect(parseLogLevel("warn")).toBe("warn");
+		expect(parseLogLevel("bogus")).toBeUndefined();
+		expect(parseLogLevel(undefined)).toBeUndefined();
+		const verbose = createLogger({ sink: (l) => lines.push(l), clock, redact, minLevel: "debug" });
+		verbose.debug("turn_detail", { tool: "read" });
+		expect(lines).toHaveLength(3);
+		expect(lines[2]).toContain("event=turn_detail");
 	});
 
 	test("ambient context fields join the line; explicit fields win; a throwing provider loses nothing", () => {
@@ -286,7 +304,8 @@ describe("log hygiene", () => {
 		const lines: string[] = [];
 		let now = Date.UTC(2026, 9, 30, 0, 0, 0);
 		const clk = { now: () => now };
-		const inner = createLogger({ sink: (l) => lines.push(l), clock: clk, redact });
+		// The passthrough test below asserts a `debug` line reaches the sink: the default floor is `info`.
+		const inner = createLogger({ sink: (l) => lines.push(l), clock: clk, redact, minLevel: "debug" });
 		const timer = manualSchedule();
 		const log = createAggregatingLogger(inner, { clock: clk, schedule: timer.schedule });
 		return {

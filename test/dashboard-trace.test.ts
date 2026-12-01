@@ -419,6 +419,44 @@ describe("delegated workers in the turn trace", () => {
 	});
 });
 
+describe("cross-window tool calls (r34 F1)", () => {
+	test("a tool asked before dispatch whose result lands inside the window is shown done, not dropped", () => {
+		seed("answered", 20_000);
+		put(
+			sessionFile,
+			assistant("pre", -2000, -1000, { stopReason: "toolUse", content: [call("c1", "read", "Reading before")] }),
+		);
+		put(sessionFile, result("c1", 2000));
+		const trace = traceOf();
+		expect((trace.root.children ?? []).map(shape)).toEqual([["c1", "tool", "done", 0, 2000]]);
+		const tool = (trace.root.children ?? [])[0];
+		expect([tool?.detail, tool?.resultBytes]).toEqual(["Reading before", 2]);
+	});
+
+	test("a tool answered after the next dispatch reads done (clamped to the window end), not failed", () => {
+		seed("answered", 10_000);
+		put(sessionFile, assistant("a1", 1000, 2000, { stopReason: "toolUse", content: [call("c2", "bash", "x")] }));
+		put(sessionFile, result("c2", 15_000));
+		const trace = traceOf();
+		expect((trace.root.children ?? []).map(shape)).toEqual([
+			["a1", "llm", "done", 1000, 2000],
+			["c2", "tool", "done", 2000, 10_000],
+		]);
+		expect((trace.root.children ?? [])[1]?.resultBytes).toBe(2);
+	});
+
+	test("a tool with no result anywhere still fails on a finished turn (pinned behaviour kept)", () => {
+		seed("answered", 10_000);
+		put(sessionFile, assistant("a1", 1000, 2000, { stopReason: "toolUse", content: [call("c3", "bash", "x")] }));
+		put(sessionFile, result("c3", 15_000, true, "boom"));
+		const trace = traceOf();
+		expect((trace.root.children ?? []).map(shape)).toEqual([
+			["a1", "llm", "done", 1000, 2000],
+			["c3", "tool", "failed", 2000, 10_000],
+		]);
+	});
+});
+
 describe("a damaged lanes row in the turn trace", () => {
 	const damage = (name: string, column: "meta" | "history", value: string): void => {
 		addLane(name, 5000, { parent: ORIGIN });
