@@ -72,6 +72,10 @@ export function handleWebStream(
 		let cancel: (() => void) | undefined;
 		let lastId = after;
 		let lastEditedAt = afterEdited;
+		// Where the next tick resumes a capped catch-up: rows up to this id were
+		// already delivered, so the next tick must skip them without re-asking
+		// from the (unchanged) edit cursor. Reset to 0 once a tick completes.
+		let pageAfterId = 0;
 
 		const poll = (): void => {
 			cancel = undefined;
@@ -81,8 +85,8 @@ export function handleWebStream(
 				// Page through rows changed since the cursors by id, so edits to older rows
 				// cannot make a full page repeat forever and starve the rows behind it.
 				// At most MAX_PAGES_PER_POLL pages per tick: the rest waits for the next tick.
-				let pageAfterId = 0;
 				let pages = 0;
+				let capped = false;
 				while (open) {
 					const changes = readWebChanges(target.homeDir, lastId, lastEditedAt, conversation, 200, pageAfterId);
 					if (changes.length > 0) {
@@ -98,9 +102,19 @@ export function handleWebStream(
 					if (changes.length < 200 || tail === undefined) break;
 					pageAfterId = tail.id;
 					pages += 1;
-					if (pages >= MAX_PAGES_PER_POLL) break;
+					if (pages >= MAX_PAGES_PER_POLL) {
+						capped = true;
+						break;
+					}
 				}
-				lastEditedAt = Math.max(lastEditedAt, mark.maxEditedAt);
+				// Advance the edit cursor only on a tick that completed: on a capped tick
+				// the watermark covers edited rows the cap never delivered, and jumping
+				// past them would drop them — an edited old row matches neither cursor
+				// afterwards. The next tick resumes from pageAfterId instead.
+				if (!capped) {
+					lastEditedAt = Math.max(lastEditedAt, mark.maxEditedAt);
+					pageAfterId = 0;
+				}
 			}
 			if (open) cancel = schedule(poll, pollMs);
 		};
