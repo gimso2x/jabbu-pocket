@@ -113,8 +113,12 @@ function initMemory(source: string, target: string, ctx: SyncContext): void {
 	const banks = existsSync(banksDir)
 		? readdirSync(banksDir, { withFileTypes: true }).filter((entry) => entry.isDirectory())
 		: [];
-	ctx.result.changed.push(`copied memories/mnemopi (banks=${banks.length})`);
-	if (ctx.dryRun) return;
+	// The `copied` line is recorded only after the copies succeed: a failed init's partial record must not claim
+	// the memory was copied when it was not. A dry run lists what would be copied, so it records the line first.
+	if (ctx.dryRun) {
+		ctx.result.changed.push(`copied memories/mnemopi (banks=${banks.length})`);
+		return;
+	}
 	ensureRealDir(dstDir);
 	for (const bank of banks) {
 		const from = join(banksDir, bank.name);
@@ -128,6 +132,7 @@ function initMemory(source: string, target: string, ctx: SyncContext): void {
 	}
 	// The main db last: its presence marks a finished init.
 	vacuumInto(join(srcDir, "mnemopi.db"), join(dstDir, "mnemopi.db"));
+	ctx.result.changed.push(`copied memories/mnemopi (banks=${banks.length})`);
 }
 
 /**
