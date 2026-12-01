@@ -163,3 +163,16 @@ export function treeSignaller(
 		signalTree(recorded, signal, proc, send);
 	};
 }
+
+/** All of a pipe as text; a cancelled reader ends it early with what was read so far. */
+export async function readPipeText(reader: {
+	read(): Promise<{ done: boolean; value?: Uint8Array }>;
+}): Promise<string> {
+	const decoder = new TextDecoder();
+	let text = "";
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) return text + decoder.decode();
+		text += decoder.decode(value, { stream: true });
+	}
+}

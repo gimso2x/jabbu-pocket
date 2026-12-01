@@ -9,7 +9,8 @@ import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
 import { OmpDriverError, type OmpEvent, type OmpTurnUsage } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
-import { EntryNotFoundError, sessionWindowCost } from "../src/ops/cost-cap";
+import { EntryNotFoundError, sessionWindowCost, subAgentWindowCost } from "../src/ops/cost-cap";
+import { mainModelUsageCost } from "../src/ops/main-model-usage";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
 import { localDay } from "../src/time";
@@ -741,6 +742,28 @@ describe("AC-2: daily ledger", () => {
 			timezone: "Asia/Seoul",
 		});
 		expect(got).toEqual({ cost: 4, calls: 3, lastEntryId: "a1", byDay: [{ day: "20261110", cost: 4, calls: 3 }] });
+	});
+
+	test("bad lines (broken JSON, blank, a bare number) are skipped: only the good lines' cost is summed, no throw", async () => {
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		const at = (ms: number): string => new Date(t0 + ms).toISOString();
+		const usageLine = (ms: number, total: number): string =>
+			JSON.stringify({ type: "model_usage", timestamp: at(ms), usage: { cost: { total } } });
+		const messy = `${[usageLine(1_000, 1), '{"type":"model_usage",', "", "   ", "42", usageLine(2_000, 2)].join("\n")}\n`;
+		const sessionFile = join(dir, "sessions", "messy.jsonl");
+		const stem = join(dir, "sessions", "messy");
+		mkdirSync(stem, { recursive: true });
+		writeFileSync(sessionFile, messy);
+		writeFileSync(join(stem, "sub-a.jsonl"), messy);
+		const window = { sessionFile, from: t0, to: t0 + 10_000 };
+
+		expect(await mainModelUsageCost(window)).toEqual({ cost: 3, calls: 2 });
+		const readErrors: string[] = [];
+		expect(await subAgentWindowCost({ ...window, onReadError: (file) => readErrors.push(file) })).toEqual({
+			cost: 3,
+			calls: 2,
+		});
+		expect(readErrors).toEqual([]);
 	});
 
 	test("sessionWindowCost returns lastEntryId across non-usage entries, ignores session headers, and throws EntryNotFoundError", async () => {

@@ -11,7 +11,7 @@ import { readSchemaVersion } from "./schema-version";
  */
 /** The schema version this rename landed in; `SCHEMA_VERSION` must cover it (see `test/schema-version.test.ts`). */
 export const RENAMED_AT = 9;
-const OLD_LANE_ORIGIN = "ompbot/work/";
+export const OLD_LANE_ORIGIN = "ompbot/work/";
 const NEW_LANE_ORIGIN = "jabbu/work/";
 const WIKI_SOURCE_PREFIXES: ReadonlyArray<readonly [string, string]> = [
 	["ompbot-task-", "jabbu-task-"],
