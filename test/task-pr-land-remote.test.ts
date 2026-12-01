@@ -32,7 +32,7 @@ import { discordBinding, GUILD, makeHome, type TestHome, WaitingDiscordTransport
 import { daemonTestOptions } from "./helpers/disk";
 import { FakeGh } from "./helpers/fake-gh";
 import { git } from "./helpers/git-fixtures";
-import { CHANNEL, GITHUB_URL, passed, SLUG, THREAD } from "./helpers/task-pr-harness";
+import { CHANNEL, commitFiles, initRepoOf, landElsewhere, passed, SLUG, THREAD } from "./helpers/task-pr-harness";
 
 // A reached [TASK] on a `dispatchHosts` host lands through a PR when `lanes.land[<local repo>].remotes[<host>]` names its
 // repository: the real daemon, real git in temp directories (the host's repository is
@@ -108,26 +108,10 @@ class RemoteWorld {
 	/** `entry`: the repository's `lanes.land` entry (default: pr with the host's repository as `remotes[h1]`). */
 	static async start(entry?: (hostRepo: string) => LandEntry): Promise<RemoteWorld> {
 		const root = realpathSync(mkdtempSync(join(tmpdir(), "jabbu-task-pr-remote-")));
-		const bare = join(root, "origin.git");
-		mkdirSync(bare);
-		git(bare, "init", "-q", "--bare", "-b", "main");
-		const repo = join(root, "repo");
-		mkdirSync(repo);
-		git(repo, "init", "-q", "-b", "main");
-		writeFileSync(join(repo, "README.md"), "hello\n");
-		git(repo, "add", "--", "README.md");
-		git(repo, "commit", "-q", "-m", "init");
-		git(repo, "remote", "add", "origin", GITHUB_URL);
-		git(repo, "config", `url.${bare}.insteadOf`, GITHUB_URL);
-		git(repo, "push", "-q", "origin", "main");
-		git(repo, "fetch", "-q", "origin", "main");
+		const { bare, repo, records } = initRepoOf(root);
 		// The host's own clone of the repository: the task's worktree and branch live here.
 		git(root, "clone", "-q", bare, "hostrepo");
 		const hostRepo = join(root, "hostrepo");
-		const records = join(root, "records");
-		mkdirSync(join(records, "release"), { recursive: true });
-		git(records, "init", "-q", "-b", "main");
-		writeFileSync(join(records, "release", "denylist.txt"), "# planted\nplanted-owner-marker-7310\n");
 		// The sweep's own reads of a remote task (`taskHostOf`) run the real `ssh` from PATH: this one logs the call and runs the command line locally.
 		mkdirSync(join(root, "bin"));
 		const guard = join(root, "bin", "ssh");
@@ -264,29 +248,12 @@ class RemoteWorld {
 	}
 
 	commit(dir: string, files: string[], content?: string): string {
-		for (const file of files) {
-			mkdirSync(join(dir, file, ".."), { recursive: true });
-			writeFileSync(join(dir, file), content ?? `${file}\n`);
-		}
-		git(dir, "add", "--", ...files);
-		git(dir, "commit", "-q", "-m", `add ${files.join(" ")}`);
-		return git(dir, "rev-parse", "HEAD");
+		return commitFiles(dir, files, content);
 	}
 
 	/** Someone else lands `files` on the remote base branch. */
 	moveBaseAhead(files: string[], content?: string): string {
-		const scratch = mkdtempSync(join(this.root, "other-"));
-		git(scratch, "clone", "-q", this.bare, "w");
-		const work = join(scratch, "w");
-		return this.#pushed(work, files, content);
-	}
-
-	#pushed(work: string, files: string[], content: string | undefined): string {
-		git(work, "config", "user.name", "someone else");
-		git(work, "config", "user.email", "else@jabbu.invalid");
-		const sha = this.commit(work, files, content);
-		git(work, "push", "-q", "origin", "HEAD:refs/heads/main");
-		return sha;
+		return landElsewhere(this.root, this.bare, files, content);
 	}
 
 	/** The worker's next move: a new commit on the same branch and the task reaches review again. */
