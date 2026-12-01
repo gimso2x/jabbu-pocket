@@ -62,7 +62,7 @@ export interface WebRouterContext {
  * (the panel's `api/thread/*` reads are the main home's), each a daemon IPC op that waits like `jabbu-pocket tasks`.
  */
 const WEB_TASK_OP = /^\/(?:.*\/)?api\/web\/task\/(T-\d{8}-\d{2,})\/(followup|pause|resume)$/;
-/** The [TASK] ops' IPC wait (`IPC_TIMEOUT_MS` of `src/cli/tasks.ts`): a pause waits for the worker's turn to stop. */
+/** The [TASK] ops' IPC wait (`IPC_TIMEOUT_MS` of `src/cli/tasks-ipc.ts`): a pause waits for the worker's turn to stop. */
 const WEB_TASK_IPC_TIMEOUT_MS = 60_000;
 
 export function createWebRouterContext(options: WebDashboardOptions | undefined): WebRouterContext | undefined {
