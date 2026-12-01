@@ -153,8 +153,7 @@ export function readSessionTrace(file: string, now: number, live: boolean): Turn
 	if (startedAt === undefined) return { ok: false, error: "no_session" };
 	const window = { from: startedAt, to: Number.POSITIVE_INFINITY, live, origin: startedAt };
 	const main = readTranscript(file, window, undefined, records);
-	// A partial tail cannot tell a kept entry from a summarised one (its id may predate the tail): report no
-	// count rather than the inflated fallback count.
+	// A partial tail cannot tell kept from summarised entries (ids may predate it): no count, not an inflated one.
 	if (!wholeFile) for (const span of main.spans) delete span.compactedTools;
 	return {
 		ok: true,

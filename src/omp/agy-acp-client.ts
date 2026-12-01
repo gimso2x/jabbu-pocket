@@ -3,7 +3,8 @@ import { resolve } from "node:path";
 import type { AgyMcpServer } from "../config-agy";
 import { captureTree, type ProcessTree, type ProcStat, signalTree } from "../core/terminate-tree";
 import type { Logger } from "../log";
-import { OmpDriverError, type OmpUsage } from "./driver";
+import { recordOf, str } from "./agy-acp-wire";
+import { OmpDriverError } from "./driver";
 import { MAX_RPC_FRAME_BYTES } from "./rpc-client";
 import { isRecord } from "./type-guards";
 
@@ -344,19 +345,6 @@ export class AgyAcpClient {
 	}
 }
 
-// ---- ACP payloads ----
-
-/** One `configOptions` entry (`model`, `thought_level`, `mode`) with its offered values. */
-export interface AcpConfigOption {
-	id: string;
-	currentValue?: string;
-	values: string[];
-}
-
-const str = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
-const num = (value: unknown): number | undefined => (typeof value === "number" ? value : undefined);
-const recordOf = (value: unknown): Record<string, unknown> | undefined => (isRecord(value) ? value : undefined);
-
 /**
  * The answer to `session/request_permission`: its first `allow_once` option, else `cancelled`. The child runs with
  * `--dangerously-skip-permissions`, so a request that still comes (a subagent's) is meant to pass; `allow_always` is
@@ -368,40 +356,4 @@ function permissionOutcome(
 	const options = Array.isArray(params.options) ? params.options.filter(isRecord) : [];
 	const optionId = str(options.find((option) => option.kind === "allow_once")?.optionId);
 	return optionId === undefined ? { outcome: "cancelled" } : { outcome: "selected", optionId };
-}
-
-/** ACP prompt `usage` → omp `Usage`; agy reports no cost, so `cost` stays unset. */
-export function acpUsageOf(value: unknown): OmpUsage | undefined {
-	const usage = recordOf(value);
-	if (usage === undefined) return undefined;
-	const fields = {
-		input: num(usage.inputTokens),
-		output: num(usage.outputTokens),
-		cacheRead: num(usage.cachedReadTokens),
-		cacheWrite: num(usage.cachedWriteTokens),
-	};
-	const present = Object.entries(fields).filter(([, value]) => value !== undefined);
-	if (present.length === 0) return undefined;
-	return Object.fromEntries(present) as OmpUsage;
-}
-
-export function configOptionsOf(value: unknown): AcpConfigOption[] | undefined {
-	if (!Array.isArray(value)) return undefined;
-	return value.filter(isRecord).map((option) => ({
-		id: str(option.id) ?? "",
-		...(str(option.currentValue) === undefined ? {} : { currentValue: str(option.currentValue) }),
-		values: (Array.isArray(option.options) ? option.options.filter(isRecord) : []).flatMap((o) => str(o.value) ?? []),
-	}));
-}
-
-/** Tool output: agy's `rawOutput.output`, else the text of its `content` blocks; undefined when it sent none. */
-export function toolOutputOf(update: Record<string, unknown>): string | undefined {
-	const raw = recordOf(update.rawOutput);
-	if (raw !== undefined && typeof raw.output === "string") return raw.output;
-	if (!Array.isArray(update.content)) return undefined;
-	const texts = update.content.flatMap((block) => {
-		const inner = recordOf(recordOf(block)?.content);
-		return inner?.type === "text" && typeof inner.text === "string" ? [inner.text] : [];
-	});
-	return texts.length === 0 ? undefined : texts.join("\n");
 }

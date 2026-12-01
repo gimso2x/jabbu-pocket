@@ -1,14 +1,8 @@
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { AgyAccountEntry } from "./agy-account-pool";
-import {
-	type AcpConfigOption,
-	AgyAcpClient,
-	acpSessionParams,
-	acpUsageOf,
-	configOptionsOf,
-	resolveAgyExecutable,
-} from "./agy-acp-client";
+import { AgyAcpClient, acpSessionParams, resolveAgyExecutable } from "./agy-acp-client";
+import { type AcpConfigOption, acpUsageOf, configOptionsOf, num, recordOf, str } from "./agy-acp-wire";
 import { promptImageBlocks } from "./agy-images";
 import { appendTurnChunk, resetTurnText } from "./agy-notice";
 import {
@@ -53,7 +47,6 @@ import {
 	type TodoPhase,
 } from "./driver";
 import { buildChildEnv } from "./env";
-import { isRecord } from "./type-guards";
 
 export type { AgyOmpDriverOptions };
 // Antigravity CLI ACP child (`agy acp`) boundary per origin: initialize/load|new, prompt/update -> OmpFinal, rotate on usage_update.
@@ -70,9 +63,6 @@ const STOP_GRACE_MS = 5_000;
 // A kept stderr tail can start mid-pair; the orphaned low half at the window edge goes.
 const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
 
-const str = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
-const num = (value: unknown): number | undefined => (typeof value === "number" ? value : undefined);
-const recordOf = (value: unknown): Record<string, unknown> | undefined => (isRecord(value) ? value : undefined);
 const isThinkingLevel = (level: string): boolean => (AGY_THINKING_LEVELS as readonly string[]).includes(level);
 
 /** The final's `usage`: absent when the turn neither called the model nor rotated. */

@@ -273,9 +273,8 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 		if (params.mode !== undefined && params.mode !== "simple" && params.mode !== "worker")
 			throw new Error(`mode는 simple 또는 worker입니다: ${String(params.mode)}`);
 		// A wrong-typed scalar is a type error, not an absent value: coercing it misroutes the call.
-		for (const key of ["task", "name", "host", "cwd"] as const) {
+		for (const key of ["task", "name", "host", "cwd"] as const)
 			if (params[key] !== undefined && typeof params[key] !== "string") throw new Error(`${key} must be a string`);
-		}
 		if (params.force !== undefined && typeof params.force !== "boolean") throw new Error("force must be true or false");
 		const workerArgs =
 			params.mode === "worker" || ["name", "host", "cwd", "taskSpec"].some((key) => params[key] !== undefined);
@@ -374,9 +373,8 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 			const approvedRisk = gate.approved && ["L0", "L1", "L2"].includes(spec.risk) ? "L3" : spec.risk;
 			// Topic keywords put a floor under the class (raise only); `task` is the how, not the topic.
 			const floored = applyRiskFloor(approvedRisk, topics);
-			if (floored.note !== undefined) {
+			if (floored.note !== undefined)
 				deps.log.info("dispatch_risk_floor_raised", { origin: deps.originKey, from: approvedRisk, to: floored.risk });
-			}
 			// The tier follows the final risk (approval and floor applied) and the live `lanes.models` of this call.
 			const tier = resolveWorkerTier(floored.risk, spec, deps.laneModels?.());
 			const agyOptions = {
@@ -426,9 +424,8 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 			if (existing.exists) {
 				const follow = await herdrPromptExisting(name, task, sshOptions);
 				const check = `진행 확인: jabbu_dispatch {host:"${host}", name:"${name}"}`;
-				if (follow.ok || follow.unconfirmed === true) {
+				if (follow.ok || follow.unconfirmed === true)
 					notePrompt(deps, { host, agent: name, kind: "followup", text: task, originKey: deps.originKey });
-				}
 				if (follow.unconfirmed === true) {
 					deps.log.warn("dispatch_remote_prompt_unconfirmed", { host, agent: name, error: follow.error });
 					return `전달은 했지만 작업 시작이 확인되지 않았습니다(${follow.error?.replace("agent prompt unconfirmed: ", "")}). ${check}${gate.suffix}`;

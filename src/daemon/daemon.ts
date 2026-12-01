@@ -671,9 +671,8 @@ export class Daemon {
 			});
 			this.#adapters.set(platform, adapter);
 		}
-		// A waiting click cannot outlive the process: expire every pending card and say so on them before any
-		// adapter starts taking clicks — a click on a stale card in the old window was ACKed and then ignored.
-		// The broker's ports live in the ChannelRegistry since construction, so this needs no live adapter.
+		// A waiting click cannot outlive the process: expire (and mark) every pending card before any adapter takes
+		// clicks — a stale card's click was ACKed and ignored. The broker's ports need no live adapter (ChannelRegistry).
 		const broker = this.#broker;
 		await broker.expireStale(false).catch((error) => log.warn("approval_expire_failed", { error: String(error) }));
 		// One failed platform is stopped and dropped; pending rows stay for next boot unless all adapters fail.
@@ -726,11 +725,8 @@ export class Daemon {
 		this.#remoteCheckRunner = sweep.remoteCheckRunner;
 		this.#taskSweeper = sweep.taskSweeper;
 		this.#ipc = startIpcServer(this.socketPath, (request) => handleIpc(this.#ctx, this, this.#landing, request));
-		// The boot backup runs after IPC is up (it used to run before it): `apply`'s 120 s ready wait polls IPC
-		// status, and a stamp-less home's backup may run up to 10 min, so IPC must answer while it runs.
-		// `start()` still awaits it here, before the sweep timer is armed, so the first gate sweep still sees the stamp.
+		// After IPC (`apply`'s ready wait polls it during a ≤10 min backup), before the sweep timer (gate sees the stamp).
 		await this.#bootBackup();
-
 		// Rule (1): rows still pending in the ledger are dispatched again (a frozen bot's mailboxes hold autonomous rows).
 		this.#pending.noteFrozenHeld(store.listInbound({ state: "pending" }));
 		for (const originKey of new Set(store.listInbound({ state: "pending" }).map((row) => row.originKey)))
@@ -739,8 +735,7 @@ export class Daemon {
 		await wikiNotes.backfillTasks();
 		// A stop that landed during the backfill ends the boot here: no re-armed timer, no daemon_ready after the stop.
 		if (this.#stopped) throw new Error("daemon stopped before start");
-		// "Back" is told only once the boot is known to survive (an earlier failed start leaves the marker), before a
-		// recovered turn's post: announcing before the check above would tell the owner the bot is back and then exit.
+		// "Back" only once the boot survived the stop check above; a failed start keeps the marker for the next boot.
 		this.#announceMarker("back");
 		this.#timer = setInterval(() => {
 			// Chained, so the shutdown wait sees every sweep: an overlapping tick waits behind the running one.
@@ -1292,8 +1287,7 @@ export class Daemon {
 		await this.#boundedIdle(Promise.allSettled(this.#bgSweeps.values()), "stop_sweep_timeout");
 		await this.#monitors?.idle();
 		await this.#drainRunningTurns();
-		// Bounded, because the fence in `stop()` starts nothing new: this only waits out a review already in flight
-		// (still orphaned past the bound); a candidate pass waits on a click, its writes done.
+		// Bounded: `stop()`'s fence starts nothing new; this waits out an in-flight review (a candidate pass, writes done).
 		await this.#boundedIdle(this.#review.idle(), "stop_review_timeout");
 		await this.#opsPanel.idle();
 		await this.#quota.idle();
