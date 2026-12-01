@@ -64,6 +64,7 @@ export class ColdResumeHarness {
 	readonly logLines: string[] = [];
 	readonly rotated: ColdCacheInfo[] = [];
 	readonly coldCaches: ColdCacheInfo[] = [];
+	readonly largeLanes: Array<{ originKey: string; threadRef: string; sessionBytes: number }> = [];
 	events: OmpEvent[] = [];
 	/** What the stand-in `bot-driver` hashes at each spawn. */
 	spawnPrompt = "spawn prompt v1";
@@ -89,6 +90,7 @@ export class ColdResumeHarness {
 			statusProvider: () => "status: ok",
 			onColdCache: (info) => this.coldCaches.push(info),
 			onColdResumeRotated: (info) => this.rotated.push(info),
+			onLargeLaneSession: (info) => this.largeLanes.push(info),
 			...(knobs.tokens === undefined ? {} : { coldResumeRotateTokens: () => knobs.tokens ?? 0 }),
 			driverFactory: (_origin, sessionDir) => {
 				recordSpawnPrompt(sessionDir, this.spawnPrompt);

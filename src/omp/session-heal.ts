@@ -1,5 +1,6 @@
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { parseSessionLine, staysInDir } from "./session-tail";
 
 /** What `healSessionModelFile` changed: the patched file and the model swap it made. */
 export interface HealedSessionModel {
@@ -11,11 +12,7 @@ export interface HealedSessionModel {
 }
 
 /** A session file as omp's listing sorts it. */
-export interface ListedSession {
-	mtimeMs: number;
-	createdMs: number;
-	name: string;
-}
+export type ListedSession = { mtimeMs: number; createdMs: number; name: string };
 
 /**
  * Whether `a` lists before `b` in omp's own session listing order — mtime descending, then creation time descending,
@@ -31,7 +28,8 @@ export function listsBefore(a: ListedSession, b: ListedSession): boolean {
 /**
  * The session file omp resumes for a session dir: the first non-empty `*.jsonl` of {@link listsBefore}. jabbu keeps one active
  * session per epoch dir, so the newest file is the resumed one. A `.jsonl` that is not a regular file (a FIFO a child
- * left there), or an empty one omp's `open_session` skips, is no session: opening a FIFO would block the reader (qa-l #78).
+ * left there), or an empty one omp's `open_session` skips, is no session: opening a FIFO would block the reader (qa-l #78),
+ * and resuming a link out of the dir would read (and heal) another origin's session, like `listSavedSessions` guards.
  */
 export function newestSessionFile(sessionDir: string): string | undefined {
 	let newest: (ListedSession & { file: string }) | undefined;
@@ -39,9 +37,8 @@ export function newestSessionFile(sessionDir: string): string | undefined {
 		if (!name.endsWith(".jsonl")) continue;
 		const file = join(sessionDir, name);
 		const stat = statSync(file, { throwIfNoEntry: false });
-		if (!stat?.isFile() || stat.size === 0) continue;
-		const { mtimeMs, birthtimeMs } = stat;
-		const listed = { file, mtimeMs, createdMs: birthtimeMs, name };
+		if (!stat?.isFile() || stat.size === 0 || stat.nlink > 1 || !staysInDir(file, sessionDir)) continue;
+		const listed = { file, mtimeMs: stat.mtimeMs, createdMs: stat.birthtimeMs, name };
 		if (newest === undefined || listsBefore(listed, newest)) newest = listed;
 	}
 	return newest?.file;
@@ -50,9 +47,7 @@ export function newestSessionFile(sessionDir: string): string | undefined {
 /** `line` with its `"model"` value swapped; a full re-stringify only when the exact needle is not unique. */
 function rewriteModel(line: string, from: string, to: string): string {
 	const needle = `"model":${JSON.stringify(from)}`;
-	if (line.includes(needle) && line.indexOf(needle) === line.lastIndexOf(needle)) {
-		return line.replace(needle, `"model":${JSON.stringify(to)}`);
-	}
+	if (line.split(needle).length === 2) return line.replace(needle, `"model":${JSON.stringify(to)}`);
 	const record = JSON.parse(line) as { model?: unknown };
 	return JSON.stringify({ ...record, model: to });
 }
@@ -75,13 +70,8 @@ export function healSessionModelFile(
 	const changes: Array<{ index: number; model: string; role: string }> = [];
 	for (const [index, line] of lines.entries()) {
 		if (line === "") continue;
-		let record: { type?: unknown; model?: unknown; role?: unknown };
-		try {
-			record = JSON.parse(line) as { type?: unknown; model?: unknown; role?: unknown };
-		} catch {
-			continue;
-		}
-		if (record?.type !== "model_change" || typeof record.model !== "string") continue;
+		const record = parseSessionLine(line);
+		if (record === undefined || record.type !== "model_change" || typeof record.model !== "string") continue;
 		changes.push({ index, model: record.model, role: typeof record.role === "string" ? record.role : "default" });
 	}
 	const target =
