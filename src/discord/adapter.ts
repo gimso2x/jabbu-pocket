@@ -1,12 +1,5 @@
 // Discord's inbound path and delivery sender (owner gate, addressing, 👀 + ⏳ status, shared delivery pump).
-import { join } from "node:path";
 import type { ChannelAdapter, ChannelPolicy, OwnerIngest } from "../channel/adapter";
-import {
-	collectInboundNotes,
-	MAX_INBOUND_DOC_BYTES,
-	MAX_INBOUND_IMAGE_BYTES,
-	saveInboundAttachment,
-} from "../channel/attachments";
 import { recoveryNotice } from "../channel/backfill";
 import {
 	DEFAULT_PEER_HOP_LIMIT,
@@ -69,6 +62,7 @@ import { DiscordBackfill, snowflakeTime } from "./backfill";
 import { type Destination, type DiscordChannel, PUBLIC_THREAD, THREAD_EXISTS } from "./channel";
 import { isLedgerKnownThread, throwIfThreadDeleted } from "./deleted-thread";
 import { toDiscordEmoji } from "./emoji";
+import { type AttachmentDeps, collectDiscordAttachments } from "./inbound-attachments";
 import { InlineRoots } from "./inline-root";
 import { ackInteraction } from "./interaction-ack";
 import { type DiscordParts, renderDiscordMessages } from "./messages";
@@ -76,7 +70,6 @@ import { capQuoted } from "./parts";
 import { mergeBackfillPeerParts, notePeerSeen, PEER_PART_WAIT_MS, PeerParts } from "./peer-posts";
 import { THREAD_NAME_MAX } from "./thread-status";
 import {
-	type DiscordAttachment,
 	DiscordCallError,
 	type DiscordHandlers,
 	type DiscordInteraction,
@@ -95,6 +88,19 @@ const READ_TYPES: ReadonlySet<number> = new Set([0, 19]);
 const EDIT_WINDOW_MS = 30 * 60_000;
 /** First line of an edited owner message's text: the model sees an edit, not a new request. */
 const EDIT_MARKER = "[오너가 앞 글을 고쳤다 — 이미 답했다면 바뀐 부분만 반영한다]";
+
+/**
+ * `edited_timestamp` of a backfill history row that is an edit to take: the owner edited it within the window after
+ * it was posted and the edited text is no command (the live path's rules), and `recorded` says the bot took the
+ * original (the edit came while the bot was down). A row the bot never took is the message itself, edited text included.
+ */
+function backfillEditAt(event: DiscordMessageEvent, recorded: boolean): string | undefined {
+	const editedAt = event.edited_timestamp;
+	if (!recorded || typeof editedAt !== "string" || parseCommand(event.content) !== undefined) return undefined;
+	const editedMs = Date.parse(editedAt);
+	return Number.isNaN(editedMs) || editedMs - snowflakeTime(event.id) > EDIT_WINDOW_MS ? undefined : editedAt;
+}
+
 const DM_CHANNEL = 1;
 /** Interaction type of a message component (button click). */
 const MESSAGE_COMPONENT = 3;
@@ -141,7 +147,8 @@ export class DiscordAdapter implements ChannelAdapter {
 	#peerHopLimit: { turns: number; windowMinutes: number };
 	readonly #isTaskRoot: ((threadRef: string) => boolean) | undefined;
 	readonly #onInboundFailure: (() => void) | undefined;
-	readonly #mediaRoot: string | undefined;
+	/** Where inbound attachments go and how they are fetched (see `collectDiscordAttachments`). */
+	readonly #attachments: AttachmentDeps;
 	readonly #status: StatusTracker;
 	/** Typing per thread ref; a stopped entry stays until finishStatus so the same turn is not typed again. */
 	readonly #typing = new Map<string, TypingEntry>();
@@ -183,7 +190,11 @@ export class DiscordAdapter implements ChannelAdapter {
 		this.#peerHopLimit = options.peerHopLimit ?? DEFAULT_PEER_HOP_LIMIT;
 		this.#isTaskRoot = options.isTaskRoot;
 		this.#onInboundFailure = options.onInboundFailure;
-		this.#mediaRoot = options.mediaRoot;
+		this.#attachments = {
+			mediaRoot: options.mediaRoot,
+			log: this.#log,
+			download: (args) => this.#transport.downloadAttachment(args),
+		};
 		this.#typingTimers = options.typingTimers ?? INTERVAL_TIMERS;
 		this.#startWaitMs = options.startWaitMs ?? START_WAIT_MS;
 		this.#peerParts = new PeerParts(options.peerPartWaitMs ?? PEER_PART_WAIT_MS);
@@ -246,12 +257,14 @@ export class DiscordAdapter implements ChannelAdapter {
 						maxPages: recovery.maxPages,
 						ready: async () => (await this.#ready) !== undefined,
 						locate: (channelId) => this.#port.locate(channelId),
-						preparePage: (msgs) =>
+						preparePage: (msgs, carried, hold) =>
 							mergeBackfillPeerParts(
 								msgs,
 								this.#botUserId,
 								new Set(this.#peerBots.map((p) => p.userId)),
 								this.#roleTokensOf(this.#botUserId ?? ""),
+								carried,
+								hold,
 							),
 						ingest: async (event) => {
 							let opened = false;
@@ -646,12 +659,18 @@ export class DiscordAdapter implements ChannelAdapter {
 		if (threadId !== undefined) await this.#chains.get(`place:${conversationId}`);
 		const intakeKey = threadRefOf(conversationId, dm ? TOP_LEVEL_TS : (threadId ?? event.id));
 		return this.#chain(this.#chains, intakeKey, () =>
-			this.#processMessagePlaced(event, quoted, injected, onThread, editedAt, {
-				conversationId,
-				threadId,
-				dm,
-				botUserId,
-			}),
+			this.#processMessagePlaced(
+				event,
+				quoted,
+				injected,
+				onThread,
+				// Inside the chain, like the edit checks below it: a backfill row the owner edited meanwhile goes the
+				// edit way when the bot took its original.
+				fromBackfill
+					? backfillEditAt(event, this.#core.hasInbound?.(threadRefOf(conversationId, event.id)) === true)
+					: editedAt,
+				{ conversationId, threadId, dm, botUserId },
+			),
 		);
 	}
 
@@ -765,7 +784,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		const command = parseCommand(inbound.text);
 		const argless = (command !== undefined && !TAKES_ARG.has(command.kind)) || isHomeCommand(inbound.text);
 		if (!argless && (opensThread || files.length > 0)) {
-			const notes = files.length === 0 ? [] : await this.#collectAttachments(event, files);
+			const notes = files.length === 0 ? [] : await collectDiscordAttachments(this.#attachments, event, files);
 			const body = [text.trim(), ...forwardNote, ...notes].filter((line) => line !== "").join("\n");
 			const final = normalizeInbound({ ...args, text: body, ...(opensThread ? { threadTs: event.id } : {}) });
 			if (!final.accept) return this.#drop(event, final.reason);
@@ -815,7 +834,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		if (!gate.accept) return this.#drop(event, gate.reason);
 		// An edit that adds (or replaces) a file fetches it like the original did; the download is
 		// idempotent (same `<message id>` dir, existing files skipped), so an unchanged file costs nothing.
-		const notes = files.length === 0 ? [] : await this.#collectAttachments(event, files);
+		const notes = files.length === 0 ? [] : await collectDiscordAttachments(this.#attachments, event, files);
 		const recorded = {
 			...gate.inbound,
 			originKey: this.#core.inboundOrigin?.(gate.inbound.platformMessageId) ?? origin ?? gate.inbound.originKey,
@@ -903,33 +922,6 @@ export class DiscordAdapter implements ChannelAdapter {
 		return info.parentId !== undefined && info.type !== 0
 			? { conversationId: info.parentId, threadId: event.channel_id }
 			: { conversationId: event.channel_id, threadId: undefined };
-	}
-
-	/**
-	 * Downloads an owner message's attachments (at most `MAX_INBOUND_FILES`) into `<mediaRoot>/inbound/<message id>/`
-	 * and returns their prompt notes. A file whose declared size is over its cap is refused without a download.
-	 */
-	#collectAttachments(event: DiscordMessageEvent, files: ReadonlyArray<DiscordAttachment>): Promise<string[]> {
-		return collectInboundNotes({
-			mediaRoot: this.#mediaRoot,
-			dir: (root) => join(root, "inbound", event.id),
-			files,
-			saveOne: (file, dir) => {
-				const where = { channel: event.channel_id, id: event.id };
-				const cap = (file.content_type ?? "").startsWith("image/") ? MAX_INBOUND_IMAGE_BYTES : MAX_INBOUND_DOC_BYTES;
-				if (file.size > cap) {
-					this.#log.warn("attachment_too_large", { ...where, size: file.size, max: cap });
-					return `[첨부 실패: ${oneLine(file.filename, 120)} — too_large (${file.size} > ${cap} bytes)]`;
-				}
-				return saveInboundAttachment({
-					file: { id: file.id, name: file.filename, mimetype: file.content_type, url: file.url },
-					dir,
-					where,
-					log: this.#log,
-					download: (args) => this.#transport.downloadAttachment(args),
-				});
-			},
-		});
 	}
 
 	/**

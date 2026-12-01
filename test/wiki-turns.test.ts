@@ -4,9 +4,11 @@ import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { openBotStore } from "../src/core/origin";
 import { Daemon } from "../src/daemon/daemon";
+import { realProcessRunner } from "../src/dispatch/omp";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { turnNoteRepos } from "../src/ops/turn-heads";
+import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import { acceptanceItems } from "../src/tasks/docs";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
@@ -14,28 +16,58 @@ import { daemonTestOptions } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { type WikiFixture, wikiFixture } from "./helpers/wiki-fixture";
 
-// Notes of committing conversation turns: one per channel thread and day, one
-// per DM turn, kept in their own ledger until the day is over.
+// Notes of conversation turns (committing, or answered with a substantive body):
+// one per channel thread, thread-less channel or DM and day, kept in their own
+// ledger until the day is over.
 
 /** 2027-01-15 12:00 KST. */
 const NOON = 1_800_000_000_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const THREAD_ORIGIN = "discord/ch/300000000000000001/t/400000000000000100";
 const THREAD_REF = "300000000000000001:400000000000000100";
+const DM_ORIGIN = "discord/dm/200000000000000001";
+const CHANNEL_ORIGIN = "discord/ch/300000000000000001";
+/** An answer body long enough to be recorded without a commit. */
+const LONG = `답 본문 ${"가".repeat(300)}`;
 
 let home: TestHome;
 let store: Store;
 let wiki: WikiFixture;
 let repos: string[];
 let now: number;
+/** Request and answer of a turn as the ledger would give them (`turnTexts`), by `<origin>|<op>`. */
+let texts: Map<string, { inbound: string; conclusion: string }>;
 
 beforeEach(() => {
 	home = makeHome("jabbu-wiki-turns-home-");
 	now = NOON;
 	store = openBotStore(join(home.dir, "jabbu.db"), { now: () => now }, "Asia/Seoul");
+	texts = new Map();
+	const ledger = store.turnTexts.bind(store);
+	spyOn(store, "turnTexts").mockImplementation((origin, op) => texts.get(`${origin}|${op}`) ?? ledger(origin, op));
 	wiki = wikiFixture(store, { now: () => now });
 	repos = [];
 });
+
+/** A conversation turn without commits that ended with `answer` (`answered` unless said otherwise). */
+async function talk(input: {
+	origin: string;
+	op: string;
+	threadRef: string;
+	answer: string;
+	inbound?: string;
+	answered?: boolean;
+	rows?: { repo: string; headBefore: string; headAfter: string; endedAt: number }[];
+}): Promise<void> {
+	texts.set(`${input.origin}|${input.op}`, { inbound: input.inbound ?? `요청 ${input.op}`, conclusion: input.answer });
+	await wiki.notes.recordTurn({
+		originKey: input.origin,
+		opRef: input.op,
+		threadRef: input.threadRef,
+		rows: input.rows ?? [],
+		answered: input.answered ?? true,
+	});
+}
 afterEach(() => {
 	store.close();
 	home.remove();
@@ -71,7 +103,7 @@ describe("conversation turn notes", () => {
 		expect(ids).toHaveLength(1);
 		expect(ids[0]).toMatch(/^jabbu-turns-[0-9a-f]{10}-20270115$/);
 		const note = wiki.read(ids[0] as string);
-		expect(note.tags).toEqual(["jabbu", "work-outcome", "turns"]);
+		expect(note.tags).toEqual(["jabbu", "session-log", "turns"]);
 		expect(note.summary).toContain("feat: 첫 번째");
 		expect(note.summary).toContain("feat: 두 번째");
 		expect(note.project).toBe(repo.split("/").pop() ?? "");
@@ -113,6 +145,7 @@ describe("conversation turn notes", () => {
 		});
 		// The wiki client is missing: the file is written but no sweep starts.
 		wiki.config = { ...(wiki.config as NonNullable<typeof wiki.config>), client: join(wiki.dir, "missing-client") };
+		now += DAY_MS;
 		await wiki.notes.flushTurns();
 		const ids = wiki.outbox();
 		expect(ids).toHaveLength(1);
@@ -180,27 +213,32 @@ describe("conversation turn notes", () => {
 		expect(store.listUnsentWikiTurns()).toEqual([]);
 	});
 
-	test("AC-3: a DM turn is its own note at the next flush, even on the same day", async () => {
+	test("AC3: DM turns and thread-less channel turns of a day each become one note, after the day", async () => {
 		const repo = makeRepo(repos);
-		const one = commitTurn(repo, "fix: 하나");
-		const two = commitTurn(repo, "fix: 둘");
 		await wiki.notes.recordTurn({
-			originKey: "discord/dm/200000000000000001",
+			originKey: DM_ORIGIN,
 			opRef: "op1",
 			threadRef: "200000000000000001:400000000000000001",
-			rows: [one],
+			rows: [commitTurn(repo, "fix: 하나")],
 		});
-		await wiki.notes.recordTurn({
-			originKey: "discord/dm/200000000000000001",
-			opRef: "op2",
-			threadRef: "200000000000000001:400000000000000002",
-			rows: [two],
-		});
+		await talk({ origin: DM_ORIGIN, op: "op2", threadRef: "200000000000000001:400000000000000002", answer: LONG });
+		await talk({ origin: CHANNEL_ORIGIN, op: "op3", threadRef: "300000000000000001:500000000000000001", answer: LONG });
+		await talk({ origin: CHANNEL_ORIGIN, op: "op4", threadRef: "300000000000000001:500000000000000002", answer: LONG });
+		// Same day: neither group goes out yet, DMs included.
 		await wiki.notes.flushTurns();
-		const ids = wiki.outbox();
-		expect(ids).toHaveLength(2);
-		expect(ids.map((id) => wiki.read(id).summary).join("\n")).toContain("fix: 하나");
-		expect(ids.map((id) => wiki.read(id).summary).join("\n")).toContain("fix: 둘");
+		expect(wiki.outbox()).toEqual([]);
+
+		now += DAY_MS;
+		await wiki.notes.flushTurns();
+		const notes = wiki.outbox().map((id) => wiki.read(id));
+		expect(notes).toHaveLength(2);
+		const dm = notes.find((note) => note.summary.includes("fix: 하나"));
+		const channel = notes.find((note) => note.summary.includes("요청 op3"));
+		expect(dm?.summary).toContain("요청 op2");
+		expect(dm?.summary).toContain("### 대화 (턴 2개)");
+		expect(channel?.summary).toContain("요청 op4");
+		expect(channel?.summary).toContain("### 대화 (턴 2개)");
+		expect(store.listUnsentWikiTurns()).toEqual([]);
 	});
 
 	test("AC-3: a turn in a lane's or a [TASK]'s own origin and a turn that did not commit are left out", async () => {
@@ -233,9 +271,175 @@ describe("conversation turn notes", () => {
 			threadRef: "200000000000000001:400000000000000002",
 			rows: [{ repo, headBefore: head, headAfter: head, endedAt: now }],
 		});
+		// AC3: an answered substantive turn of a [TASK]'s or a lane's own thread is left out as well.
+		await talk({ origin: THREAD_ORIGIN, op: "op3", threadRef: THREAD_REF, answer: LONG });
+		await talk({ origin: "lane/L-20270115-01", op: "op4", threadRef: THREAD_REF, answer: LONG });
+		const laneOrigin = "discord/ch/300000000000000002/t/400000000000000200";
+		store.insertLane({
+			name: "L-20270115-02",
+			title: "lane",
+			threadRef: "300000000000000002:400000000000000200",
+			originKey: laneOrigin,
+			cwd: repo,
+			sessionDir: join(home.dir, "lane-session"),
+			meta: { startedAt: 0, lastProgressAt: 0, steerSeq: 0 },
+		});
+		await talk({ origin: laneOrigin, op: "op5", threadRef: "300000000000000002:400000000000000200", answer: LONG });
+		expect(store.listUnsentWikiTurns()).toEqual([]);
 		now += DAY_MS;
 		await wiki.notes.flushTurns();
 		expect(wiki.outbox()).toEqual([]);
+	});
+});
+
+describe("thread notes of answered turns", () => {
+	test("AC1: an answered turn without commits is kept from 300 characters of body outside card fences", async () => {
+		await talk({ origin: DM_ORIGIN, op: "op1", threadRef: "200000000000000001:1", answer: "가".repeat(300) });
+		await talk({ origin: DM_ORIGIN, op: "op2", threadRef: "200000000000000001:2", answer: "나".repeat(299) });
+		const card = `\`\`\`card\n${JSON.stringify({ text: "다".repeat(400) })}\n\`\`\``;
+		await talk({
+			origin: DM_ORIGIN,
+			op: "op3",
+			threadRef: "200000000000000001:3",
+			answer: `${"라".repeat(200)}\n${card}`,
+		});
+		await talk({ origin: DM_ORIGIN, op: "op4", threadRef: "200000000000000001:4", answer: LONG, answered: false });
+		const rows = store.listUnsentWikiTurns();
+		expect(rows.map((row) => row.opRef)).toEqual(["op1"]);
+		expect(rows[0]?.repo).toBe("");
+		expect(rows[0]?.commits).toEqual([]);
+	});
+
+	test("AC2: request and answer keep their lines; the answer is cut at 6,000 characters, whole emoji, secrets masked", async () => {
+		const head = "답 첫 줄\n\n답 셋째 줄 sk-TEST0000000000000000000000\n";
+		// The cut keeps 5,995 characters of the masked text and `…(잘림)`: the emoji straddles that edge and is dropped whole.
+		const fill = 5994 - redact(head).length;
+		const answer = `${head}${"나".repeat(fill)}😀${"꼬리".repeat(100)}`;
+		await talk({
+			origin: DM_ORIGIN,
+			op: "op1",
+			threadRef: "200000000000000001:1",
+			inbound: "요청 첫 줄\n요청 둘째 줄 sk-TEST1111111111111111111111",
+			answer,
+		});
+		now += DAY_MS;
+		await wiki.notes.flushTurns();
+		const [id] = wiki.outbox();
+		const { summary, title } = wiki.read(id as string);
+		expect(summary).toContain("**1. 요청**: 요청 첫 줄\n요청 둘째 줄 [REDACTED]");
+		expect(summary).toContain("**응답**:\n답 첫 줄\n\n답 셋째 줄 [REDACTED]\n");
+		expect(summary).toContain(`${"나".repeat(fill)}…(잘림)`);
+		expect(summary).not.toContain("꼬리");
+		expect(summary).not.toContain("sk-TEST");
+		expect(summary).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+		expect(title).toBe("대화 작업: 요청 첫 줄 요청 둘째 줄 [REDACTED]");
+	});
+
+	test("AC4: a day over 20,480 bytes is cut at turn edges; a failed second chunk is retried without the first", async () => {
+		wiki.remove();
+		wiki = wikiFixture(store, { now: () => now, spawnFails: (n) => n === 2 });
+		for (let i = 1; i <= 8; i += 1)
+			await talk({ origin: DM_ORIGIN, op: `op${i}`, threadRef: `200000000000000001:${i}`, answer: "가".repeat(2000) });
+		now += DAY_MS;
+		await wiki.notes.flushTurns();
+		// The second chunk's sweep failed: its rows stay unsent, and nothing after it went out.
+		const first = wiki.outbox();
+		expect(first).toHaveLength(2);
+		const [base] = first;
+		expect(base).toMatch(/^jabbu-turns-[0-9a-f]{10}-20270115$/);
+		expect(store.wikiNoteState(base as string)).toEqual({ state: "sent" });
+		expect(store.wikiNoteState(`${base}-2`)).toBeUndefined();
+		const unsent = store.listUnsentWikiTurns().length;
+		expect(unsent).toBeGreaterThan(0);
+		expect(unsent).toBeLessThan(8);
+		const sent = wiki.read(base as string).summary;
+		expect(Buffer.byteLength(sent, "utf8")).toBeLessThanOrEqual(20_480);
+		expect(sent).toContain(`### 대화 (턴 ${8 - unsent}개)`);
+		for (const id of first) rmSync(join(wiki.config?.agentDir ?? "", "wiki-outbox", `${id}.json`));
+
+		await wiki.notes.flushTurns();
+		const rest = wiki.outbox();
+		expect(rest).not.toContain(base as string);
+		expect(rest[0]).toBe(`${base}-2`);
+		expect(rest.length).toBeGreaterThanOrEqual(2);
+		expect(store.listUnsentWikiTurns()).toEqual([]);
+		let turns = 8 - unsent;
+		for (const id of rest) {
+			const { summary } = wiki.read(id);
+			expect(Buffer.byteLength(summary, "utf8")).toBeLessThanOrEqual(20_480);
+			turns += Number(/### 대화 \(턴 (\d+)개\)/.exec(summary)?.[1]);
+		}
+		expect(turns).toBe(8);
+	});
+
+	test("AC4: one turn over 20,480 bytes is a note of its own", async () => {
+		const answer = "가".repeat(7000);
+		await talk({ origin: DM_ORIGIN, op: "op1", threadRef: "200000000000000001:1", inbound: "나".repeat(1000), answer });
+		await talk({ origin: DM_ORIGIN, op: "op2", threadRef: "200000000000000001:2", answer: LONG });
+		now += DAY_MS;
+		await wiki.notes.flushTurns();
+		const notes = wiki.outbox().map((id) => wiki.read(id).summary);
+		expect(notes).toHaveLength(2);
+		expect(notes[0]).toContain("### 대화 (턴 1개)");
+		expect(Buffer.byteLength(notes[0] as string, "utf8")).toBeGreaterThan(20_480);
+		expect(notes[1]).toContain("요청 op2");
+	});
+
+	test("AC6: no line of the note starts a `#`/`##` heading; the source is `### 출처`", async () => {
+		await talk({
+			origin: DM_ORIGIN,
+			op: "op1",
+			threadRef: "200000000000000001:1",
+			inbound: "## 요청 제목\n# 큰 제목",
+			answer: `## 결론\n본문\n# 큰\n### 작은\n#### 더 작은\n${LONG}`,
+		});
+		now += DAY_MS;
+		await wiki.notes.flushTurns();
+		const [id] = wiki.outbox();
+		const { summary } = wiki.read(id as string);
+		expect(summary).not.toMatch(/^##? /m);
+		expect(summary).toContain("\n### 결론\n본문\n### 큰\n### 작은\n#### 더 작은\n");
+		expect(summary).toContain("### 요청 제목\n### 큰 제목");
+		expect(summary).toMatch(/\n### 출처\n- 스레드 200000000000000001:1 · 날짜 20270115 · 턴 1 · 커밋 0$/);
+	});
+
+	test("AC7: no commit repository means the default project without git; commits pick their repository; two repositories are one turn", async () => {
+		const gitRuns: string[][] = [];
+		wiki.remove();
+		wiki = wikiFixture(store, {
+			now: () => now,
+			run: (argv, options) => {
+				gitRuns.push([...argv]);
+				return realProcessRunner(argv, options);
+			},
+		});
+		await talk({ origin: DM_ORIGIN, op: "op1", threadRef: "200000000000000001:1", answer: LONG });
+		now += DAY_MS;
+		await wiki.notes.flushTurns();
+		const [plain] = wiki.outbox();
+		expect(wiki.read(plain as string).project).toBe("unassigned");
+		expect(gitRuns).toEqual([]);
+
+		const repoA = makeRepo(repos);
+		const repoB = makeRepo(repos);
+		await talk({
+			origin: CHANNEL_ORIGIN,
+			op: "op2",
+			threadRef: "300000000000000001:1",
+			answer: "짧은 답",
+			rows: [commitTurn(repoA, "feat: A쪽"), commitTurn(repoB, "feat: B쪽")],
+		});
+		now += DAY_MS;
+		await wiki.notes.flushTurns();
+		const committed = wiki
+			.outbox()
+			.map((id) => wiki.read(id))
+			.find((note) => note.summary.includes("feat: A쪽"));
+		expect(committed?.project).toBe(repoA.split("/").pop() ?? "");
+		expect(committed?.summary).toContain("feat: B쪽");
+		expect(committed?.summary).toContain("### 대화 (턴 1개)");
+		expect(committed?.summary).not.toContain("**2. 요청**");
+		expect(committed?.summary).toContain("턴 1 · 커밋 2");
 	});
 });
 
@@ -280,6 +484,7 @@ describe("wiki turn notes from turn HEADs (daemon wiring)", () => {
 	const ORIGIN = `discord/dm/${OWNER_DM}`;
 	let transport: WaitingDiscordTransport;
 	let daemon: Daemon | undefined;
+	let instance: FakeOmpDriver;
 
 	beforeEach(() => {
 		transport = new WaitingDiscordTransport();
@@ -290,7 +495,7 @@ describe("wiki turn notes from turn HEADs (daemon wiring)", () => {
 	});
 
 	async function boot(config: JabbuConfig, driver: FakeOmpDriverOptions = {}): Promise<Daemon> {
-		const instance = new FakeOmpDriver({ ...driver, sessionDir: join(home.dir, "s"), store: new FakeSessionStore() });
+		instance = new FakeOmpDriver({ ...driver, sessionDir: join(home.dir, "s"), store: new FakeSessionStore() });
 		const d = new Daemon({
 			...daemonTestOptions(),
 			config,
@@ -341,6 +546,68 @@ describe("wiki turn notes from turn HEADs (daemon wiring)", () => {
 		expect(row?.repo).toBe(repo);
 		expect(row?.inbound).toBe("커밋해줘");
 		expect(row?.commits.map((commit) => commit.subject)).toEqual(["feat: 대화 커밋"]);
+	});
+
+	test("AC1: an answered chat turn without commits or repositories is kept from 300 characters of answer", async () => {
+		let turn = 0;
+		const d = await boot(
+			{ ...home.config, wikiNotes: { client: wikiClient() } },
+			{
+				respond: () => {
+					turn += 1;
+					return turn === 1 ? "짧은 답" : `긴 답 ${"가".repeat(300)}`;
+				},
+			},
+		);
+		await d.inject({ origin: ORIGIN, asOwner: true, text: "짧게 답해줘" });
+		await d.inject({ origin: ORIGIN, asOwner: true, text: "길게 답해줘" });
+		// Turns run one after another: once the second turn's row is there, the first one's chance has passed.
+		await until(() => d.store.listUnsentWikiTurns().length > 0, "the long turn's wiki row");
+		const rows = d.store.listUnsentWikiTurns();
+		expect(rows.map((row) => row.inbound)).toEqual(["길게 답해줘"]);
+		expect(rows[0]?.repo).toBe("");
+		expect(rows[0]?.groupKey).toBe(`dm:${ORIGIN}`);
+	});
+
+	test("AC1: a failed chat turn without commits leaves no wiki row", async () => {
+		const d = await boot(
+			{ ...home.config, wikiNotes: { client: wikiClient() } },
+			{ holdTurns: true, respond: () => `긴 답 ${"가".repeat(300)}` },
+		);
+		await d.inject({ origin: ORIGIN, asOwner: true, text: "실패할 턴" });
+		await until(() => d.store.listInbound({ originKey: ORIGIN, state: "dispatched" }).length === 1, "the first turn");
+		await instance.abort();
+		await transport.waitForPosts((text) => text.startsWith("[turn failed]"));
+		await d.inject({ origin: ORIGIN, asOwner: true, text: "성공할 턴" });
+		await until(() => instance.calls.filter((call) => call.startsWith("prompt:")).length === 2, "the second turn");
+		instance.release();
+		await until(() => d.store.listUnsentWikiTurns().length > 0, "the second turn's wiki row");
+		expect(d.store.listUnsentWikiTurns().map((row) => row.inbound)).toEqual(["성공할 턴"]);
+	});
+
+	test("refuses a failed or aborted turn with no commit", async () => {
+		const d = await boot(
+			{ ...home.config, wikiNotes: { client: wikiClient() } },
+			{ holdTurns: true, respond: () => `긴 답 ${"가".repeat(400)}` },
+		);
+		// Every turn's answer is long here, an aborted or crashed one too: only the mailbox's `answered` keeps them out.
+		const turnTexts = d.store.turnTexts.bind(d.store);
+		spyOn(d.store, "turnTexts").mockImplementation((origin, op) => ({ ...turnTexts(origin, op), conclusion: LONG }));
+		const prompted = (text: string) => instance.calls.includes(`prompt:${text}`);
+		await d.inject({ origin: ORIGIN, asOwner: true, text: "중단될 턴" });
+		await until(() => prompted("중단될 턴"), "the aborted turn's prompt");
+		await instance.abort();
+		await transport.waitForPosts((text) => text.startsWith("[turn failed]"));
+		await d.inject({ origin: ORIGIN, asOwner: true, text: "죽을 턴" });
+		await until(() => prompted("죽을 턴"), "the crashed turn's prompt");
+		instance.crash(137);
+		await d.inject({ origin: ORIGIN, asOwner: true, text: "성공할 턴" });
+		await until(() => prompted("성공할 턴"), "the completed turn's prompt");
+		instance.release();
+		await until(() => d.store.listUnsentWikiTurns().length > 0, "the completed turn's wiki row");
+		const rows = d.store.listUnsentWikiTurns();
+		expect(rows.map((row) => row.inbound)).toEqual(["성공할 턴"]);
+		expect(rows.map((row) => row.repo)).toEqual([""]);
 	});
 
 	test("the turn's before-HEADs are persisted while it runs and dropped once its commits are recorded", async () => {

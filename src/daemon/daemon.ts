@@ -487,7 +487,7 @@ export class Daemon {
 			// Reloadable repository list; real git runs here (no test seam in production).
 			turnHeads: {
 				headRepos: () => turnNoteRepos(this.#options.config),
-				onCommitted: (turn) => wikiNotes.recordTurn(turn),
+				onTurnEnded: (turn) => wikiNotes.recordTurn(turn),
 			},
 			threadSource: this.#threadSources(),
 			idleStopMs: config.idleTimeoutMinutes === undefined ? undefined : config.idleTimeoutMinutes * 60_000,

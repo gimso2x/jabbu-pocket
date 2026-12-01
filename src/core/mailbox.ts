@@ -1069,20 +1069,19 @@ export class OriginMailbox {
 		return heads.size === 0 ? undefined : heads;
 	}
 
-	/** The heads after a turn captured by `#captureHeadsBefore`: the repositories it committed in go to `onCommitted`. */
-	async #recordHeadsAfter(turn: ActiveTurn): Promise<void> {
+	/** After a turn: repos it committed in (since `#captureHeadsBefore`) go to `onTurnEnded`; none too if `answered`. */
+	async #recordHeadsAfter(turn: ActiveTurn, answered = false): Promise<void> {
 		const before = turn.headsBefore;
-		const turnHeads = this.#deps.turnHeads;
-		if (before === undefined) return;
-		const { originKey, log } = this.#deps;
+		const { originKey, log, turnHeads } = this.#deps;
+		const chat = answered && parseChatOrigin(originKey) !== undefined;
+		if (before === undefined && !chat) return;
 		try {
-			dropTurnHeads(this.#deps.store, turn.opRef);
-			if (turnHeads?.onCommitted === undefined) return;
-			const after = await captureHeads([...before.keys()], { run: turnHeads.run, log });
-			const endedAt = this.#deps.clock.now();
-			const rows = changedHeadRows(before, after, endedAt);
-			if (rows.length > 0)
-				await turnHeads.onCommitted({ originKey, opRef: turn.opRef, threadRef: turn.threadRef, rows });
+			if (before !== undefined) dropTurnHeads(this.#deps.store, turn.opRef);
+			if (turnHeads?.onTurnEnded === undefined) return;
+			const after = await captureHeads([...(before?.keys() ?? [])], { run: turnHeads.run, log });
+			const rows = before === undefined ? [] : changedHeadRows(before, after, this.#deps.clock.now());
+			if (rows.length > 0 || chat)
+				await turnHeads.onTurnEnded({ originKey, opRef: turn.opRef, threadRef: turn.threadRef, rows, answered });
 		} catch (error) {
 			log.warn("turn_head_failed", { origin: originKey, opRef: turn.opRef, error: String(error) });
 		}
@@ -1558,7 +1557,7 @@ export class OriginMailbox {
 		} finally {
 			if (stopFirst) await this.#stopDriver();
 			// Record heads after saving answer and before draining so any newly opened turn sees this turn's commits.
-			await this.#recordHeadsAfter(turn);
+			await this.#recordHeadsAfter(turn, final.status === "completed");
 			this.#sweepToolFreeUncertain();
 			await this.#drain();
 			if (this.#stopAfterTurn && !this.#turn) {

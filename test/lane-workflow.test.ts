@@ -54,10 +54,11 @@ describe("lane prompt first line", () => {
 		expect(prompt).not.toMatch(/\bulw\b|\bsuper\b|ultrathink|orchestrate|workflowz|jevify/i);
 	});
 
-	test("each of the seven workflows opens the prompt with its name and omp's default keyword", () => {
+	test("each of the eight workflows opens the prompt with its name and omp's default keyword", () => {
 		const expected: Record<WorkflowName, string> = {
 			jevify: "jevify",
 			super: "super",
+			superstack: "superstack",
 			"super-plan": "super-plan ultrathink",
 			"super-run": "super-run orchestrate",
 			"super-loop": "super-loop orchestrate",
@@ -79,6 +80,10 @@ describe("workflow choice", () => {
 	test("needs a known name and a non-empty reason, nothing else", () => {
 		expect(workflowChoice(undefined)).toBeUndefined();
 		expect(workflowChoice({ name: "super", reason: "wide change" })).toEqual({ name: "super", reason: "wide change" });
+		expect(workflowChoice({ name: "superstack", reason: "ambitious" })).toEqual({
+			name: "superstack",
+			reason: "ambitious",
+		});
 		for (const bad of [
 			null,
 			"super",
@@ -113,9 +118,12 @@ describe("workflow choice", () => {
 		expect(advertisedWorkflow([{ ...command, source: "skill" }], "super-plan")).toBe(false);
 		expect(advertisedWorkflow([{ ...command, name: "ulw-plan" }], "super-plan")).toBe(false);
 		expect(advertisedWorkflow([command], "super")).toBe(false);
+		expect(
+			advertisedWorkflow([{ name: "superstack", source: "extension", description: "anything" }], "superstack"),
+		).toBe(true);
 	});
 
-	test("the tool schema offers the seven names", () => {
+	test("the tool schema offers the eight names", () => {
 		const tool = buildWorkStartTool({} as never, CHANNEL, "o");
 		const schema = (tool.parameters as { properties: { workflow: { properties: { name: { enum: string[] } } } } })
 			.properties.workflow;
@@ -140,6 +148,24 @@ describe("`작업:` trigger brief", () => {
 			choice: { name: "jevify", reason: "오너 직접 호출" },
 			brief: "the plan",
 		});
+		expect(triggerWorkflow("/superstack 문샷: 콜드 스타트")).toEqual({
+			choice: { name: "superstack", reason: "오너 직접 호출" },
+			brief: "문샷: 콜드 스타트",
+		});
+		expect(triggerWorkflow("superstack 문샷: 콜드 스타트")).toEqual({
+			choice: { name: "superstack", reason: "오너 직접 호출" },
+			brief: "문샷: 콜드 스타트",
+		});
+		expect(triggerWorkflow("/superstack")).toEqual({
+			choice: { name: "superstack", reason: "오너 직접 호출" },
+			brief: "",
+		});
+		expect(triggerWorkflow("/superstack off by one")).toEqual({
+			choice: { name: "superstack", reason: "오너 직접 호출" },
+			brief: "off by one",
+		});
+		expect(triggerWorkflow("/superstack off")).toBeUndefined();
+		expect(triggerWorkflow("superstack off")).toBeUndefined();
 		expect(triggerWorkflow("ulw")?.brief).toBe("");
 	});
 
@@ -159,6 +185,11 @@ describe("`작업:` trigger brief", () => {
 			"superb work",
 			"super-planner is a name",
 			"/super://host/path",
+			"/superstack: foo",
+			"/superstack-other x",
+			"superstack/SKILL.md",
+			"superstack.md",
+			"/superstack://x",
 			"",
 		]) {
 			expect(triggerWorkflow(brief)).toBeUndefined();
@@ -278,5 +309,41 @@ describe("lane start with a workflow", () => {
 		expect(h.store.getLane(lane.name)?.status).toBe("working");
 		expect(drivers.flatMap((driver) => driver.calls).some((call) => call.startsWith("prompt:jevify\n"))).toBe(true);
 		h.close();
+	});
+
+	test("superstack opens a lane with its workflow line", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir);
+		const lane = await h.manager.start({
+			title: "moonshot",
+			cwd: repo,
+			channel: CHANNEL,
+			workflow: { name: "superstack", reason: "moonshot" },
+		});
+		await h.settle();
+		expect(h.store.getLane(lane.name)?.status).toBe("working");
+		expect(h.prompts(lane.originKey)[0]?.startsWith("prompt:superstack\n\n작업: moonshot\n")).toBe(true);
+		h.close();
+	});
+
+	test("superstack is refused when unloaded and closes the lane without worktree or branch", async () => {
+		const repo = makeRepo(repos);
+		const hMissing = laneHarness(home.dir, {
+			driver: (_origin, sessionDir) =>
+				new FakeOmpDriver({ sessionDir, store: new FakeSessionStore(), holdTurns: true, commands: [] }),
+		});
+		const refused = await hMissing.manager.start({
+			title: "missing stack",
+			cwd: repo,
+			channel: CHANNEL,
+			workflow: { name: "superstack", reason: "moonshot" },
+		});
+		await hMissing.settle();
+		const row = hMissing.store.getLane(refused.name);
+		expect(row?.status).toBe("closed");
+		expect(row?.meta.launchFailed).toContain("superstack");
+		expect(existsSync(refused.meta.worktree ?? "")).toBe(false);
+		expect(git(repo, "branch", "--list", refused.meta.branch ?? "")).toBe("");
+		hMissing.close();
 	});
 });

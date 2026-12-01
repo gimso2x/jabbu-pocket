@@ -8,6 +8,7 @@ import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Logger } from "../log";
 import { scanForInjection } from "../safety/injection";
+import { isInside } from "../safety/inside";
 import { errorText, oneLine } from "./text";
 
 /** Inbound attachment budget (images get more room than documents). */
@@ -39,14 +40,8 @@ function attachmentExtension(name: string | undefined, mimetype: string | undefi
 	const fromName = name === undefined ? undefined : /\.([A-Za-z0-9]{1,8})$/.exec(name)?.[1]?.toLowerCase();
 	if (fromName !== undefined) return fromName;
 	if (mimetype !== undefined && Object.hasOwn(KNOWN_MIME_EXT, mimetype)) return KNOWN_MIME_EXT[mimetype] as string;
-	if (mimetype?.startsWith("image/"))
-		return (
-			mimetype
-				.slice(6)
-				.replace(/[^a-z0-9]/g, "")
-				.slice(0, 5) || "bin"
-		);
-	return "bin";
+	const stem = mimetype?.startsWith("image/") ? mimetype.slice(6).replace(/[^a-z0-9]/g, "") : "";
+	return stem.slice(0, 5) || "bin";
 }
 
 const RIFF_HEAD = { offset: 0, bytes: [0x52, 0x49, 0x46, 0x46] };
@@ -88,7 +83,7 @@ export interface DownloadFileArgs {
 	maxBytes: number;
 	/** Require the body to start with a known image magic (for image/* mimetypes). */
 	requireImageMagic?: boolean | undefined;
-	/** The hosts this download may reach, checked on the URL and on every redirect hop (https only). */
+	/** The hosts this download may reach, checked on the URL and on every redirect hop; https holds on each one. */
 	hostAllowed: (url: URL) => boolean;
 	/** Request headers (an allowed host is the only kind ever contacted). */
 	headers?: Record<string, string> | undefined;
@@ -128,6 +123,7 @@ export async function downloadFile(args: DownloadFileArgs): Promise<DownloadResu
 			let current: URL = url;
 			let response: Response | undefined;
 			for (let hop = 0; hop <= 3; hop++) {
+				if (current.protocol !== "https:") return await cleanup("redirect_not_https");
 				if (!hostAllowed(current)) return await cleanup(`redirect_host_not_allowed:${current.hostname}`);
 				response = await fetchImpl(current, {
 					redirect: "manual",
@@ -327,6 +323,9 @@ export async function collectInboundNotes<T>(input: {
 		return [`[첨부 실패: ${input.files.length}개 — 미디어 저장이 구성되지 않았습니다]`];
 	}
 	const dir = input.dir(input.mediaRoot);
+	// A directory outside the media root (an id a platform never mints) must not place files elsewhere.
+	if (!isInside(dir, input.mediaRoot))
+		return [`[첨부 실패: ${input.files.length}개 — 메시지 디렉터리가 미디어 루트 밖입니다]`];
 	const notes = await Promise.all(input.files.slice(0, MAX_INBOUND_FILES).map((file) => input.saveOne(file, dir)));
 	if (input.files.length > MAX_INBOUND_FILES) {
 		notes.push(`[첨부 생략: ${input.files.length - MAX_INBOUND_FILES}개 — 메시지당 최대 ${MAX_INBOUND_FILES}개]`);

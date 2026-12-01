@@ -101,7 +101,7 @@
 	"src/dev/check-loc.ts": 63,
 	"src/dev/check-test-fixtures.ts": 51,
 	"src/dev/test-sleeps.ts": 59,
-	"src/discord/adapter.ts": 1275,
+	"src/discord/adapter.ts": 1272,
 	"src/discord/attachments.ts": 22,
 	"src/discord/backfill.ts": 286,
 	"src/discord/binding.ts": 90,
@@ -163,7 +163,7 @@
 	"src/omp/fake-driver.ts": 438,
 	"src/omp/form.ts": 569,
 	"src/omp/rpc-client.ts": 735,
-	"src/omp/rpc-driver.ts": 569,
+	"src/omp/rpc-driver.ts": 571,
 	"src/omp/runtime-check.ts": 169,
 	"src/omp/session-dir.ts": 36,
 	"src/omp/session-heal.ts": 99,
@@ -230,6 +230,6 @@
 	"src/tasks/sweeper.ts": 1130,
 	"src/tasks/worker-tier.ts": 160,
 	"src/time.ts": 105,
-	"src/wiki/notes.ts": 517,
+	"src/wiki/notes.ts": 508,
 	"src/wiki/outbox.ts": 76
 }

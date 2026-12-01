@@ -48,6 +48,9 @@ export interface DiscordGatewayOptions {
 /** No HELLO this long after connecting, or no READY/RESUMED this long after HELLO: closed, retried after the backoff. */
 const HELLO_TIMEOUT_MS = 30_000;
 
+/** The longest delay a timer takes (2^31-1 ms); above it the runtime clamps to 1 ms, a beat per millisecond. Discord sends about 41250. */
+const MAX_HEARTBEAT_MS = 2 ** 31 - 1;
+
 /** A connection counts as stable once it was acknowledged and has been up this long since READY/RESUMED. */
 const STABLE_MS = 60_000;
 
@@ -246,8 +249,8 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 					if (gen === this.generation) this.#reconnect("ready timeout", { newSession: false, delay: "backoff" });
 				}, HELLO_TIMEOUT_MS);
 				const interval = record(frame.d).heartbeat_interval;
-				if (typeof interval !== "number" || !(interval > 0)) {
-					this.report(new Error("discord hello without heartbeat_interval"));
+				if (typeof interval !== "number" || !(interval > 0) || interval > MAX_HEARTBEAT_MS) {
+					this.report(new Error("discord hello with an unusable heartbeat_interval"));
 					this.#reconnect("bad hello", { newSession: false, delay: "backoff" });
 					return;
 				}
