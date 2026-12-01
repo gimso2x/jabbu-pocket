@@ -255,10 +255,7 @@ export const START_HERDR_DEADLINE_MS = 180_000;
 export const MAX_TASK_BYTES = 100_000;
 
 /** The same runner without the abort signal: cleanup of what an aborted start created must still run. */
-function uncancellable(options: HerdrRunnerOptions): HerdrRunnerOptions {
-	const { signal: _signal, ...rest } = options;
-	return rest;
-}
+const uncancellable = ({ signal: _signal, ...rest }: HerdrRunnerOptions): HerdrRunnerOptions => rest;
 
 /** A start's whole-run deadline composed with the caller's abort signal: stalled calls cannot stack. The per-call timeout is left to `herdrRun`'s default inside a start (an agent start legitimately runs up to herdr's own 60 s wait); the deadline is the bound. */
 function withStartDeadline(options: HerdrRunnerOptions, timeoutMs?: number): HerdrRunnerOptions {
@@ -331,7 +328,7 @@ export async function herdrCreateWorkspace(
 	label: string,
 	options: HerdrRunnerOptions = {},
 	env?: Record<string, string>,
-): Promise<{ paneId: string; workspaceId: string | undefined } | { error: string }> {
+): Promise<{ paneId: string; workspaceId: string | undefined } | { error: string; workspaceId?: string }> {
 	const result = await herdrRun(
 		["workspace", "create", "--cwd", cwd, "--label", label, "--no-focus", ...envArgs(env)],
 		options,
@@ -343,7 +340,7 @@ export async function herdrCreateWorkspace(
 	const workspaceId = parsed.result?.workspace?.workspace_id;
 	return paneId
 		? { paneId, workspaceId: workspaceId === "" ? undefined : workspaceId }
-		: { error: "workspace create returned no root pane" };
+		: { error: "workspace create returned no root pane", workspaceId: workspaceId === "" ? undefined : workspaceId };
 }
 
 /** The agent herdr starts: omp, or agy for the agy [TASK] worker trial. */
@@ -389,7 +386,10 @@ export async function herdrStartAgent(input: {
 	const cleanup = uncancellable(options);
 	const label = `jabbu · ${name}`;
 	const ws = await herdrCreateWorkspace(cwd, label, options, input.env);
-	if ("error" in ws) return { ok: false, error: ws.error };
+	if ("error" in ws) {
+		if (ws.workspaceId !== undefined) await herdrRun(["workspace", "close", ws.workspaceId], cleanup);
+		return { ok: false, error: ws.error };
+	}
 	const started = await herdrRun(agentStartArgs(name, ws.paneId, input.agentArgs, input.kind), options);
 	if (started.code !== 0) {
 		// Like the remote start: close only the workspace this call created.
@@ -493,6 +493,8 @@ export async function herdrRemoteStart(
 		tabId = createdWs?.result?.tab?.tab_id ?? "";
 		paneId = createdWs?.result?.root_pane?.pane_id ?? "";
 		createdWorkspace = true;
+		if (workspaceId !== "" && (tabId === "" || paneId === ""))
+			await herdrRun(["workspace", "close", workspaceId], cleanup);
 		if (workspaceId === "" || tabId === "" || paneId === "")
 			return { ok: false, error: "workspace create returned no ids" };
 	} else {
@@ -504,12 +506,13 @@ export async function herdrRemoteStart(
 		const createdTab = parseHerdrJson<HerdrTabCreated>(tab.stdout);
 		tabId = createdTab?.result?.tab?.tab_id ?? "";
 		paneId = createdTab?.result?.root_pane?.pane_id ?? "";
+		if (tabId !== "" && paneId === "") await herdrRun(["tab", "close", tabId], cleanup);
 		if (tabId === "" || paneId === "") return { ok: false, error: "tab create returned no ids" };
 	}
-
-	await herdrRun(["tab", "rename", tabId, name], runner);
 	// Hub fleet cleanup: close only what this call created above; the shared owners workspace is never closed.
 	const closeCreated = createdWorkspace ? ["workspace", "close", workspaceId] : ["tab", "close", tabId];
+
+	await herdrRun(["tab", "rename", tabId, name], runner);
 	const start = await herdrRun(agentStartArgs(name, paneId, input.agentArgs), runner);
 	if (start.code !== 0) {
 		await herdrRun(closeCreated, cleanup);
