@@ -191,6 +191,59 @@ describe("6. hiddenChanges: a mode change under assume-unchanged (qa-x #74)", ()
 	});
 });
 
+describe("6b. hiddenChanges: gitlinks (a submodule's HEAD is the content)", () => {
+	let dir: string;
+	let srcRepo: string;
+	let sub: string;
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "jabbu-qa-x-gitlink-"));
+		srcRepo = mkdtempSync(join(tmpdir(), "jabbu-qa-x-subsrc-"));
+		git(srcRepo, "init", "-q");
+		writeFileSync(join(srcRepo, "s.txt"), "sub\n");
+		git(srcRepo, "add", "-A");
+		git(srcRepo, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "sub init");
+		git(dir, "init", "-q");
+		git(dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", srcRepo, "sub");
+		git(dir, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "with sub");
+		sub = join(dir, "sub");
+	});
+	afterEach(() => {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(srcRepo, { recursive: true, force: true });
+	});
+
+	test("an assume-unchanged submodule with a matching HEAD is not a hidden change", async () => {
+		git(dir, "update-index", "--assume-unchanged", "sub");
+		expect(git(dir, "status", "--porcelain")).toBe("");
+		expect(await hiddenChanges(defaultGit, dir)).toEqual([]);
+	});
+
+	test("a skip-worktree submodule with a matching HEAD is not a hidden change", async () => {
+		git(dir, "update-index", "--skip-worktree", "sub");
+		expect(git(dir, "status", "--porcelain")).toBe("");
+		expect(await hiddenChanges(defaultGit, dir)).toEqual([]);
+	});
+
+	test("an unflagged submodule is left to status", async () => {
+		expect(await hiddenChanges(defaultGit, dir)).toEqual([]);
+	});
+
+	test("a flagged submodule whose HEAD moved is a hidden change", async () => {
+		git(dir, "update-index", "--assume-unchanged", "sub");
+		writeFileSync(join(sub, "s.txt"), "moved\n");
+		git(sub, "add", "s.txt");
+		git(sub, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "sub moved");
+		expect(git(dir, "status", "--porcelain")).toBe("");
+		expect(await hiddenChanges(defaultGit, dir)).toEqual(["sub"]);
+	});
+
+	test("a flagged submodule git cannot read is reported", async () => {
+		git(dir, "update-index", "--assume-unchanged", "sub");
+		rmSync(join(sub, ".git"), { recursive: true, force: true });
+		expect(await hiddenChanges(defaultGit, dir)).toEqual(["sub"]);
+	});
+});
+
 describe("7. check output secrets are masked before the ledger (qa-x #39)", () => {
 	const SECRET = `xoxb-${"1".repeat(12)}-${"A".repeat(24)}`;
 	const io = (code: number, output: string): SignalIo => ({
