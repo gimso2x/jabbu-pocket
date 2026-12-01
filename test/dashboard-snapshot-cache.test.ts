@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LiveView } from "../src/core/live-turn";
 import { gatedLive, IDLE_RECHECK_MS } from "../src/dashboard/live-gate";
+import { type PeerInstall, resolvePeers } from "../src/dashboard/peers";
 import { cacheSlowCommands, SLOW_COMMAND_TTL_MS } from "../src/dashboard/run-cache";
 import type { DashboardSnapshot } from "../src/dashboard/snapshot";
 import { createStampedSnapshotCache, homeChangeStamp, SNAPSHOT_MAX_AGE_MS } from "../src/dashboard/snapshot-cache";
@@ -157,6 +158,20 @@ describe("gated live read", () => {
 			expect(await gated()).toBeNull();
 			expect(reads).toBe(5);
 			writer.close();
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("peer resolution memo", () => {
+	test("a peer is read once while its config.json stays the same, also when it has none", () => {
+		const home = mkdtempSync(join(tmpdir(), "jabbu-peer-memo-"));
+		try {
+			const dashboard = { port: 1, peerHomes: [{ name: "bot-b", home }] };
+			const first = resolvePeers(dashboard, "Asia/Seoul");
+			expect(first[0]?.configError).toBeDefined();
+			expect(resolvePeers(dashboard, "Asia/Seoul")[0]).toBe(first[0] as PeerInstall);
 		} finally {
 			rmSync(home, { recursive: true, force: true });
 		}
