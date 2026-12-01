@@ -141,8 +141,18 @@ function addFileBasename(entities: Set<string>, path: string): void {
 	}
 }
 
+const NON_REPO_SLUGS: Record<string, true> = {
+	"and/or": true,
+	"client/server": true,
+	"dev/prod": true,
+	"ios/android": true,
+	"frontend/backend": true,
+};
+
 function addRepoSlug(entities: Set<string>, rawSlug: string, allowFileExt: boolean): void {
 	const slug = rawSlug.replace(/\.git$/, "");
+	// Bare `word/word` phrases that are not repositories: slash-joined ordinary words, not owners/repos.
+	if (NON_REPO_SLUGS[slug] === true) return;
 	const slash = slug.indexOf("/");
 	if (slash <= 0) return;
 	const owner = slug.slice(0, slash);
@@ -203,7 +213,13 @@ export function recallEntities(text: string): string[] {
 	});
 
 	eachMatch(ISSUE_REF_RE, stripped, (m) => {
-		if (m[1] !== undefined) entities.add(`ref:${m[1]}`);
+		if (m[1] === undefined) return;
+		// A `#n` at line start followed by a space is a numbered-list marker, not a PR ref. The
+		// regex's prefix char (or zero-width `^`) is part of the match, so find the `#` itself.
+		const hashAt = m.index + (m[0].startsWith("#") ? 0 : 1);
+		const atLineStart = hashAt === 0 || stripped[hashAt - 1] === "\n";
+		if (atLineStart && stripped[hashAt + m[1].length] === " ") return;
+		entities.add(`ref:${m[1]}`);
 	});
 
 	eachMatch(COMMIT_SHA_RE, stripped, (m) => {
