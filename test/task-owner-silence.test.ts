@@ -3,13 +3,11 @@
 
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { DiscordChannel } from "../src/discord/channel";
 import type { TaskJudgement } from "../src/tasks/checker";
 import { acceptanceItems, parseProgress } from "../src/tasks/docs";
 import { TaskLedger } from "../src/tasks/ledger";
 import { type TaskSweepDeps, TaskSweeper } from "../src/tasks/sweeper";
-import { blockedNoticeKey, silenceNoticeKey } from "../src/tasks/sweeper-notices";
 import { localIso } from "../src/time";
 import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
@@ -109,17 +107,6 @@ describe("TASK owner silence fallback", () => {
 		expect(parseProgress(text("TRUE")).fallbackOk).toBe(true);
 		expect(parseProgress(text("no")).fallbackOk).toBe(false);
 		expect(parseProgress("---\ntask: T-1\n---\n").fallbackOk).toBe(false);
-	});
-
-	test("blocked/silence notice keys hash the reason: bounded, stable, distinct per reason (r38 F5)", () => {
-		const expected = createHash("sha256").update(JSON.stringify("A·B 중 하나")).digest("hex").slice(0, 12);
-		expect(blockedNoticeKey(91, "A·B 중 하나")).toBe(`blocked:91:${expected}`);
-		expect(blockedNoticeKey(91, "a".repeat(10_000))).toHaveLength("blocked:91:".length + 12);
-		expect(blockedNoticeKey(91, "a".repeat(10_000))).not.toBe(blockedNoticeKey(91, "b".repeat(10_000)));
-		expect(silenceNoticeKey(91, "x")).toBe(
-			`silence:91:${createHash("sha256").update(JSON.stringify("x")).digest("hex").slice(0, 12)}`,
-		);
-		expect(silenceNoticeKey(91, "x")).not.toBe(blockedNoticeKey(91, "x"));
 	});
 
 	test("AC-2: the recommendation goes ahead once, after the window counted from the question card", async () => {

@@ -2,7 +2,6 @@ import type { JabbuConfig } from "../config";
 import { ownerSilenceFallbackMinutes, silenceFailedNotice, silenceNotice, silencePrompt } from "../owner-silence";
 import type { TaskJudgement } from "./checker";
 import type { TaskLedger, TaskRow } from "./ledger";
-import { blockedNoticeKey, silenceNoticeKey } from "./sweeper-notices";
 
 /**
  * A reversible owner question (`needs_owner: yes` + `fallback_ok: yes` + `recommend`) the owner left unanswered for
@@ -24,9 +23,9 @@ export async function silenceFallback(
 	if (minutes <= 0 || !judgement.needsOwner || !judgement.decision.fallbackOk || recommend === "") return undefined;
 	const fresh = ledger.require(row.taskId);
 	if (deps.frozen || ledger.isPaused(fresh)) return undefined;
-	const askedAt = fresh.notices[blockedNoticeKey(since, judgement.blockedReason)];
+	const askedAt = fresh.notices[`blocked:${since}:${judgement.blockedReason}`];
 	if (askedAt === undefined || now - askedAt < minutes * 60_000) return undefined;
-	if (!ledger.recordNotice(row.taskId, silenceNoticeKey(since, judgement.blockedReason))) return undefined;
+	if (!ledger.recordNotice(row.taskId, `silence:${since}:${judgement.blockedReason}`)) return undefined;
 	const sent = await act.remind(silencePrompt(minutes, recommend));
 	const subject = `TASK ${row.taskId}를 `;
 	await act.post(sent ? silenceNotice(minutes, recommend, subject) : silenceFailedNotice(minutes, recommend, subject));
