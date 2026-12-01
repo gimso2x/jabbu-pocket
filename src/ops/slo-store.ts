@@ -1,0 +1,108 @@
+import { Database } from "bun:sqlite";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { classifyFailure } from "../core/failure-kind";
+import {
+	evaluateSlo,
+	type FailedTurnsByCause,
+	SLO_WINDOW_DAYS,
+	type SloKind,
+	type SloReport,
+	type SloRow,
+} from "./slo";
+
+/** Liveness ledger of the daemon, in its own `<home>/slo.db` (not `jabbu.db`: no schema version to raise there). */
+const SLO_LEDGER_DDL = `CREATE TABLE IF NOT EXISTS slo_ledger (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	at INTEGER NOT NULL,
+	kind TEXT NOT NULL CHECK (kind IN ('alive','boot','restart'))
+);
+CREATE INDEX IF NOT EXISTS slo_ledger_at ON slo_ledger(at);`;
+
+/** Rows older than this are dropped at boot; the report only reads the last `SLO_WINDOW_DAYS`. */
+const KEEP_MS = 30 * 24 * 60 * 60_000;
+const SLO_DB_FILE = "slo.db";
+const DAY_MS = 24 * 60 * 60_000;
+
+/** One synchronous insert: the whole cost of a tick. */
+export function insertSloRow(db: Database, at: number, kind: SloKind): void {
+	db.query("INSERT INTO slo_ledger (at, kind) VALUES (?, ?)").run(at, kind);
+}
+
+/** Records a planned restart window starting at `at`, once: a window already recorded at that instant is kept. */
+export function insertRestartWindow(db: Database, at: number): void {
+	db.query(
+		"INSERT INTO slo_ledger (at, kind) SELECT ?1, 'restart' WHERE NOT EXISTS (SELECT 1 FROM slo_ledger WHERE kind = 'restart' AND at = ?1)",
+	).run(at);
+}
+
+export function pruneSlo(db: Database, now: number): void {
+	db.query("DELETE FROM slo_ledger WHERE at < ?").run(now - KEEP_MS);
+}
+
+function readRows(db: Database): SloRow[] {
+	return db.query("SELECT at, kind FROM slo_ledger ORDER BY at, id").all() as SloRow[];
+}
+
+/** Cause of a failed turn from its owner notice (`[turn failed] <reason> — …`); a turn without a notice is `other`. */
+export function failureCauseOf(notice: string | null): keyof FailedTurnsByCause {
+	if (notice === null) return "other";
+	if (/interrupted_by_restart/.test(notice)) return "restart";
+	if (classifyFailure(notice).kind === "provider_limit") return "limit";
+	if (/\bloop|루프/i.test(notice)) return "loop";
+	return "other";
+}
+
+/** `failed_notified` inbound rows of the last window by cause, read from the notice delivery of their turn. */
+function failedTurnsByCause(db: Database, now: number): FailedTurnsByCause {
+	const counts: FailedTurnsByCause = { limit: 0, loop: 0, restart: 0, other: 0 };
+	let rows: Array<{ notice: string | null }>;
+	try {
+		rows = db
+			.query(
+				`SELECT d.body AS notice FROM inbound i
+			LEFT JOIN deliveries d ON d.origin_key = i.origin_key AND d.op_ref = i.op_ref AND d.part = 0
+			WHERE i.state = 'failed_notified' AND COALESCE(i.last_event_at, i.dispatched_at, i.created_at) >= ?`,
+			)
+			.all(now - SLO_WINDOW_DAYS * DAY_MS) as Array<{ notice: string | null }>;
+	} catch (error) {
+		// A ledger from before these tables or columns has no failed turns to count (the same stance as the monitors line).
+		if (error instanceof Error && /no such (table|column)/.test(error.message)) return counts;
+		throw error;
+	}
+	for (const row of rows) counts[failureCauseOf(row.notice)] += 1;
+	return counts;
+}
+
+/** Opens (creating) `<home>/slo.db` for writing; the ledger lives apart from the mailbox ledger. */
+export function openSloDb(homeDir: string): Database {
+	const db = new Database(join(homeDir, SLO_DB_FILE), { create: true, strict: true });
+	db.run("PRAGMA busy_timeout = 1000");
+	db.run("PRAGMA journal_mode = WAL");
+	db.run("PRAGMA synchronous = NORMAL");
+	db.run(SLO_LEDGER_DDL);
+	return db;
+}
+
+/**
+ * The 7-day report of a home, read-only: liveness rows from `slo.db` (none before the daemon first wrote it) and
+ * failed turns from `jabbu.db`. Opens and closes its own handles, so the daemon's and the CLI's `status` share it.
+ */
+export function readSlo(homeDir: string, now: number): SloReport {
+	const sloPath = join(homeDir, SLO_DB_FILE);
+	let rows: SloRow[] = [];
+	if (existsSync(sloPath)) {
+		const slo = new Database(sloPath, { readonly: true, strict: true });
+		try {
+			rows = readRows(slo);
+		} finally {
+			slo.close();
+		}
+	}
+	const ledger = new Database(join(homeDir, "jabbu.db"), { readonly: true, strict: true });
+	try {
+		return { ...evaluateSlo(rows, now), failedTurnsByCause: failedTurnsByCause(ledger, now) };
+	} finally {
+		ledger.close();
+	}
+}
