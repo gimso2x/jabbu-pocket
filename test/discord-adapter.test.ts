@@ -615,12 +615,12 @@ describe("peer bots", () => {
 	test("backfill merge: a peer post mentioning the bot by role absorbs its unmentioned continuation", () => {
 		const head = peerMessage(`<@&900000000000000001> 검토 1~4번`, { channel_id: THREAD });
 		const tail = peerMessage("검토 5번", { channel_id: THREAD });
-		const merged = mergeBackfillPeerParts([head, tail], BOT, new Set([PEER]), ["<@&900000000000000001>"]);
+		const merged = mergeBackfillPeerParts([head, tail], BOT, new Set([PEER]), ["<@&900000000000000001>"]).batches;
 		expect(merged).toHaveLength(1);
 		expect(merged[0]?.event.content).toBe("<@&900000000000000001> 검토 1~4번\n검토 5번");
 		expect(merged[0]?.watermarkId).toBe(tail.id);
 		// Without the role token the head is not a mention, so nothing merges.
-		expect(mergeBackfillPeerParts([head, tail], BOT, new Set([PEER]))).toHaveLength(2);
+		expect(mergeBackfillPeerParts([head, tail], BOT, new Set([PEER])).batches).toHaveLength(2);
 	});
 
 	test("a split peer answer: the unmentioned later parts posted during the wait join the mentioned post as one request", async () => {
