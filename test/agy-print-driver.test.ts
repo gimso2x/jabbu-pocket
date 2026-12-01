@@ -324,6 +324,34 @@ test("a stdin failure ends the turn after prompt() resolves, never inside it", a
 	expect(final).toMatchObject({ status: "error" });
 	expect(final.error).toContain("agy stdin closed");
 	expect(deliveredBeforeReturn).toBe(false);
+	// The failed send leaves no phantom entry: agy never saw "second".
+	const { entries } = await driver.entriesSince();
+	expect(entries).toHaveLength(2);
+	expect(JSON.stringify(entries)).not.toContain("second");
+	expect((await driver.state()).messageCount).toBe(2);
+	await driver.stop();
+});
+
+test("a stdin failure on the steered leg ends the turn as an error and leaves no phantom steer entry", async () => {
+	const h = harness();
+	const driver = h.make();
+	await driver.start();
+	const working = Promise.withResolvers<void>();
+	driver.onEvent((event) => event.type === "message_update" && working.resolve());
+	const final = nextFinal(driver);
+	// "@close-stdin" closes the child's stdin on receipt, so by the time the held turn's result
+	// triggers the re-send of the queued steer, the close is long observed and the write throws.
+	await driver.prompt("@hold @close-stdin");
+	await working.promise;
+	await driver.steer("steered");
+	process.kill(h.lastPid(), "SIGUSR1");
+	const done = await final;
+	expect(done).toMatchObject({ status: "error" });
+	expect(done.error).toContain("agy stdin closed");
+	const { entries } = await driver.entriesSince();
+	expect(entries).toHaveLength(2);
+	expect(JSON.stringify(entries)).not.toContain("steered");
+	expect((await driver.state()).messageCount).toBe(2);
 	await driver.stop();
 });
 

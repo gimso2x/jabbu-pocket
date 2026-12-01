@@ -355,13 +355,13 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 	}
 	/** One stream-json input line; a new conversation's first one carries the worker floors. */
 	#send(child: Child, turn: Switch.PendingTurn, text: string): void {
-		this.#entries.push({ id: `agp-${++this.#seq}`, type: "message", message: { role: "user", content: text } });
-		resetTurnText(turn);
 		const content = this.#fresh ? `${this.#options.workerFloors}\n\n${text}` : text;
-		this.#fresh = false;
 		try {
 			child.proc.stdin.write(`${JSON.stringify({ event: "user", message: { role: "user", content } })}\n`);
 			child.proc.stdin.flush();
+			this.#fresh = false;
+			this.#entries.push({ id: `agp-${++this.#seq}`, type: "message", message: { role: "user", content: text } });
+			resetTurnText(turn);
 		} catch (cause) {
 			this.#retire();
 			const error = `agy stdin closed: ${String(cause)}`; // Delivered after prompt() resolves: the mailbox creates its turn only then.
