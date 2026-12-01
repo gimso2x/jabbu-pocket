@@ -191,6 +191,7 @@ export async function syncRemoteBase(
 	if (fetched.code !== 0) return note(failureOf(fetched, `fetch ${name} ${baseBranch}`));
 	const tracking = `${name}/${baseBranch}`;
 	const listed = await git("worktree", "list", "--porcelain");
+	if (listed.down) return note(unreachable(listed));
 	if (listed.code !== 0) return note(failureOf(listed, "worktree list"));
 	const checkout = checkoutOfBranch(listed.lines, baseBranch);
 	if (checkout !== undefined) {
@@ -202,21 +203,31 @@ export async function syncRemoteBase(
 			"--porcelain",
 			"--untracked-files=all",
 		]);
+		if (status.down) return note(unreachable(status));
 		if (status.code !== 0) return note(failureOf(status, "status"));
 		if (status.lines.length > 0) return note(`${checkout}에 미커밋 변경 ${status.lines.length}건`);
 		const merged = await remote(run, sshTarget, ["git", "-C", checkout, "merge", "--ff-only", tracking]);
+		if (merged.down) return note(unreachable(merged));
 		return merged.code === 0 ? undefined : note(failureOf(merged, "merge --ff-only"));
 	}
-	const rev = async (ref: string) => {
+	// A dropped host is not a missing ref: `rev` carries the drop out, so the caller reports the host as
+	// unreachable instead of treating two missing shas as "nothing to do".
+	const rev = async (ref: string): Promise<{ sha?: string; down?: RemoteResult }> => {
 		const result = await git("rev-parse", "--verify", "-q", `${ref}^{commit}`);
-		return result.code === 0 ? result.lines[0] : undefined;
+		if (result.down) return { down: result };
+		return { sha: result.code === 0 ? result.lines[0] : undefined };
 	};
 	const current = await rev(`refs/heads/${baseBranch}`);
+	if (current.down !== undefined) return note(unreachable(current.down));
 	const target = await rev(`refs/remotes/${tracking}`);
-	if (current === undefined || target === undefined || current === target) return undefined;
-	if ((await git("merge-base", "--is-ancestor", current, target)).code !== 0) {
+	if (target.down !== undefined) return note(unreachable(target.down));
+	if (current.sha === undefined || target.sha === undefined || current.sha === target.sha) return undefined;
+	const base = await git("merge-base", "--is-ancestor", current.sha, target.sha);
+	if (base.down) return note(unreachable(base));
+	if (base.code !== 0) {
 		return note(`${baseBranch}가 ${tracking}의 조상이 아님`);
 	}
-	const moved = await git("update-ref", `refs/heads/${baseBranch}`, target, current);
+	const moved = await git("update-ref", `refs/heads/${baseBranch}`, target.sha, current.sha);
+	if (moved.down) return note(unreachable(moved));
 	return moved.code === 0 ? undefined : note(failureOf(moved, "update-ref"));
 }
