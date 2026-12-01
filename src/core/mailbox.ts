@@ -333,7 +333,7 @@ export class OriginMailbox {
 	/**
 	 * Reports a running turn that has emitted no omp event for `STALL_MS`, and re-reads its cost files (sub-agent transcripts, own `model_usage`) so a quiet turn still gets judged against the turn cap. Synchronous and clock-driven, so the daemon
 	 * sweep and fake-clock tests both call it; returns whether a new stall just began. Never while a host tool runs
-	 * (the child waits on jabbu, not its model) and never during a `tailWaiting` wait (that wait is expected).
+	 * (the child waits on jabbu, not its model) and never during a `tailWaiting` wait (that wait is expected) — the cost re-read still runs there.
 	 * Stalls of one turn merge: the first logs `stall_alert` and shows the stalled text; later ones log `stall_repeat`
 	 * (count, totalSilentMs) and leave the text alone until `STALL_RELEASE_MS` of calm. Every call also judges the
 	 * accumulated silence: a conversation turn past the threshold asks the owner once (never aborted), a monitor turn
@@ -341,25 +341,20 @@ export class OriginMailbox {
 	 */
 	checkStall(): boolean {
 		const turn = this.#turn;
-		if (!turn || this.#hostToolsRunning > 0 || turn.tailWaiting) return false;
+		if (!turn || this.#hostToolsRunning > 0) return false;
+		refreshTurnFileCost(this.#host, turn);
+		if (turn.tailWaiting) return false;
 		const { originKey, log, onStall, clock } = this.#deps;
 		const now = clock.now();
 		const silentMs = now - this.#lastEventAt;
-		let began = false;
-		if (!this.#stalled && silentMs >= STALL_MS) {
+		const began = !this.#stalled && silentMs >= STALL_MS;
+		if (began) {
 			this.#stalled = true;
-			began = true;
 			turn.stallCount += 1;
-			if (turn.stallCount === 1) log.warn("stall_alert", { origin: originKey, silentMs, opRef: turn.opRef });
-			else {
-				log.info("stall_repeat", {
-					origin: originKey,
-					silentMs,
-					opRef: turn.opRef,
-					count: turn.stallCount,
-					totalSilentMs: turn.stallSilentMs + silentMs,
-				});
-			}
+			const stallFields = { origin: originKey, silentMs, opRef: turn.opRef };
+			const totalSilentMs = turn.stallSilentMs + silentMs;
+			if (turn.stallCount === 1) log.warn("stall_alert", stallFields);
+			else log.info("stall_repeat", { ...stallFields, count: turn.stallCount, totalSilentMs });
 			if (!turn.stallShown) {
 				turn.stallShown = true;
 				onStall?.({ originKey, threadRef: turn.threadRef, stalled: true, silentMs });
@@ -370,7 +365,6 @@ export class OriginMailbox {
 			onStall?.({ originKey, threadRef: turn.threadRef, stalled: false, silentMs });
 		}
 		void this.#judgeStall(turn, now);
-		refreshTurnFileCost(this.#host, turn);
 		return began;
 	}
 
