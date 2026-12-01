@@ -538,6 +538,17 @@ describe("recallEntities", () => {
 		expect(recallEntities("커밋 6bdbce5 확인")).toEqual(expect.arrayContaining(["sha:6bdbce5"]));
 	});
 
+	test("extracts entities directly after a colon label (경로:/파일:/저장소: with no space)", () => {
+		expect(recallEntities("경로:src/core/recall.ts 고침")).toEqual(
+			expect.arrayContaining(["path:src/core/recall.ts", "file:recall.ts"]),
+		);
+		expect(recallEntities("경로:/srv/backup 확인")).toEqual(expect.arrayContaining(["path:/srv/backup"]));
+		expect(recallEntities("파일:recall.ts 확인")).toEqual(expect.arrayContaining(["file:recall.ts"]));
+		expect(recallEntities("저장소:gimso2x/jabbu-pocket 참고")).toEqual(
+			expect.arrayContaining(["repo:gimso2x/jabbu-pocket"]),
+		);
+	});
+
 	test("ignores list markers, dates, versions, plain numbers and Discord CDN signed URLs", () => {
 		expect(
 			recallEntities(
