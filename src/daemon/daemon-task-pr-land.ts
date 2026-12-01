@@ -24,6 +24,7 @@ import { taskLandNote } from "../tasks/notify";
 import { postPrLandStop, prLandNoticeKey } from "../tasks/pr-land-retry";
 import { openPrAtTip, prepareLocal, prLandInputOf, reworkPrompt } from "../tasks/pr-land-task";
 import { type DaemonContext, postThreadNotices } from "./daemon-context";
+import { reworkRecord, stoppedRecord } from "./daemon-task-pr-rework";
 import { taskResumeDeps } from "./daemon-task-resume";
 
 /** Consecutive failed runs (git or gh could not run) after which a landing is left to the owner (`blocked`). */
@@ -149,7 +150,7 @@ export class DaemonTaskPrLand {
 			const prepared = isRemoteMode(landMode)
 				? await prepareRemote(this.#remoteEnv(deps.git ?? defaultGit), row, landMode, deps)
 				: await prepareLocal(row, deps, this.#tools(), landMode.config, record?.prLand, this.#ctx.log);
-			if ("stop" in prepared) return this.#stopped(row, prepared.stop);
+			if ("stop" in prepared) return await this.#stopped(row, prepared.stop, deps);
 			const { sha, baseBranch } = prepared;
 			if ("rework" in prepared) {
 				return await this.#settle(row, { requestedBy, sha, baseBranch }, { kind: "rework", ...prepared.rework });
@@ -176,9 +177,8 @@ export class DaemonTaskPrLand {
 				),
 			);
 			this.#errors.delete(row.taskId);
-			if (outcome.kind === "waiting" || outcome.kind === "landed") {
-				return this.#stopped(row, `PR 열기가 예상 밖의 결과로 끝났습니다: ${outcome.kind}`);
-			}
+			if (outcome.kind === "waiting" || outcome.kind === "landed")
+				return await this.#stopped(row, `PR 열기가 예상 밖의 결과로 끝났습니다: ${outcome.kind}`, deps, sha);
 			return await this.#settle(row, at, outcome, latest);
 		} catch (error) {
 			await this.#failed(row.taskId, error);
@@ -194,10 +194,10 @@ export class DaemonTaskPrLand {
 	}
 
 	/** A landing that stopped before the PR: the record that exists (a landing of an earlier commit) waits for the owner too. */
-	#stopped(row: TaskRow, reason: string): TaskLandResult {
+	async #stopped(row: TaskRow, reason: string, deps: TaskLandDeps, sha?: string): Promise<TaskLandResult> {
 		const record = this.#store().get(row.taskId)?.land;
 		const clipped = clip(reason);
-		if (record) this.#store().setLand(row.taskId, { ...record, state: "blocked", reason: clipped });
+		if (record) this.#store().setLand(row.taskId, await stoppedRecord(this.#ctx, row, record, clipped, deps.git, sha));
 		return { state: "blocked", reason: clipped };
 	}
 
@@ -253,10 +253,10 @@ export class DaemonTaskPrLand {
 		const prLand = reworkedPrLand(saved);
 		if ((saved.bounces ?? 0) > BOUNCES_MAX) {
 			const stop = `${BOUNCES_MAX}번 반송된 뒤에도 고쳐지지 않음: ${clipped}`;
-			tasks.setLand(row.taskId, { mode: "pr", state: "blocked", requestedBy: at.requestedBy, reason: stop, prLand });
+			tasks.setLand(row.taskId, reworkRecord(at, "blocked", stop, prLand));
 			return { state: "blocked", reason: stop };
 		}
-		tasks.setLand(row.taskId, { mode: "pr", state: "rework", requestedBy: at.requestedBy, reason: clipped, prLand });
+		tasks.setLand(row.taskId, reworkRecord(at, "rework", clipped, prLand));
 		log.info("task_pr_land_rework", { task: row.taskId, reason: clipped });
 		this.#tell(row, notice);
 		if (frozen() !== undefined) {
