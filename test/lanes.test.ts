@@ -1161,6 +1161,17 @@ describe("done claims are verified by the core", () => {
 		expect(await progress?.execute({ text: "tests written", evidence: { file: "notes.txt" } }, { signal })).toBe(
 			"progress recorded",
 		);
+		// Round 35 F7: unknown keys inside evidence and leftovers items are refused, not silently dropped —
+		// a typo'd `bloking` must not turn a merge-holding leftover into a non-blocking one.
+		expect(
+			await progress?.execute({ text: "tests written", evidence: { file: "notes.txt", extra: 1 } }, { signal }),
+		).toBe("progress not recorded: evidence has an unknown key: extra");
+		expect(
+			await claim?.execute(
+				{ repo: wt, commit: "HEAD", summary: "s", leftovers: [{ text: "x", blocking: true, bloking: true }] },
+				{ signal },
+			),
+		).toStartWith("claim not recorded: leftovers는");
 		commitMore(wt);
 		expect(await claim?.execute({ repo: wt, commit: "HEAD", summary: "s" }, { signal })).toContain("검증 통과");
 		h.close();
