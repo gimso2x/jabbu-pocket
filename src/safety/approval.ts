@@ -973,12 +973,11 @@ export class ApprovalBroker {
 		// only touches `pending` rows, so the card would keep live-looking buttons forever. Route instead; the sweep
 		// expires the row and rewrites the card.
 		if (row.status === "pending" && pending !== undefined && !pending.isSettled()) {
-			if (store.replyApproval(reply.approvalId, reply.ts, reply.text, this.#clock.now())) {
-				recordAnswer(this.#answers, reply.approvalId, reply.ts, "replied");
-				log.info("approval_reply", { id: reply.approvalId, ts: reply.ts });
-				pending.settle({ replied: reply.text });
-				return { kind: "settled" };
-			}
+			if (!store.replyApproval(reply.approvalId, reply.ts, reply.text, this.#clock.now())) return { kind: "duplicate" };
+			recordAnswer(this.#answers, reply.approvalId, reply.ts, "replied");
+			log.info("approval_reply", { id: reply.approvalId, ts: reply.ts });
+			pending.settle({ replied: reply.text });
+			return { kind: "settled" };
 		}
 		return row.originKey === null ? undefined : { kind: "route", originKey: row.originKey };
 	}
