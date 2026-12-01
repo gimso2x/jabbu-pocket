@@ -44,7 +44,6 @@ import { HERDR_HEALTH_CHECK_MS, type HerdrHealthProbe } from "../ops/herdr-healt
 import { resolvedCeiling } from "../ops/host-resources";
 import { hostSessionsInfo } from "../ops/host-sessions";
 import { sweepMedia } from "../ops/media-prune";
-import { turnNoteRepos } from "../ops/turn-heads";
 import { redact } from "../redact";
 import { ApprovalBroker } from "../safety/approval";
 import type { HostToolDef } from "../safety/host-tools";
@@ -59,7 +58,7 @@ import { repoMatchesTask } from "../tasks/land-remote";
 import type { TaskRow } from "../tasks/ledger";
 import { TASK_SWEEP_MS, type TaskSweeper } from "../tasks/sweeper";
 import { notifyWebOwnerTurn } from "../web/notify";
-import { WikiNotes } from "../wiki/notes";
+import { turnNoteRepos, WikiNotes } from "../wiki/notes";
 import { type AdapterLoss, lossOfAdapter, toDetachedAdapters } from "./adapter-loss";
 import { type BootBackupHandle, startBootBackup } from "./boot-backup";
 import { readBotUsageSummary } from "./bot-driver";
