@@ -58,7 +58,7 @@ interface AgyDialog {
 const mask = (text: string): string => maskPersonal(redact(text));
 const cut = (text: string, limit: number): string => {
 	const masked = mask(text);
-	return masked.length > limit ? masked.slice(0, limit) : masked;
+	return masked.length > limit ? masked.slice(0, limit).replace(/[\uD800-\uDBFF]$/, "") : masked;
 };
 const isValidPrefix = (value: unknown): value is string =>
 	typeof value === "string" && APP_DATA_PREFIX.test(value) && !value.includes("..");
