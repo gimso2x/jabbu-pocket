@@ -389,6 +389,49 @@ describe("drain_cut", () => {
 		}
 	}
 
+	test("a drain cancelled after a successful cut settles the cut approval waits as timeouts", async () => {
+		daemon = await boot(true);
+		const started = untilLog("turn_start");
+		await say("1700000000000000001", "long job");
+		await started;
+		const tool = daemon.hostToolsFor(ORIGIN).find((t) => t.name === "jabbu_request_approval");
+		if (!tool) throw new Error("tool missing");
+		const abort = new AbortController();
+		const asked = tool.execute({ summary: "force push main" }, { signal: abort.signal });
+		try {
+			await transport.waitForPosts((text) => text.startsWith("🔐 승인 요청"), 1);
+			const socket = join(home.dir, "jabbu.sock");
+			expect(await callDaemon(socket, { op: "drain" })).toMatchObject({ draining: true, turns: 1, approvals: 1 });
+			expect(await callDaemon(socket, { op: "drain_cut", applyStamp: STAMP })).toEqual({
+				ok: true,
+				opRefs: 1,
+				approvals: 1,
+			});
+			expect(cutCards()).toHaveLength(1);
+
+			// The cut cards are withdrawn and the wait is still open — cancelling the drain must settle it as a timeout,
+			// not leave it unanswerable until the 30-minute approval timeout.
+			expect(await callDaemon(socket, { op: "drain_cancel" })).toMatchObject({ ok: true, draining: false });
+			const settled = await Promise.race([
+				asked,
+				// sleep-ok: without the fix the wait never settles; the race bounds the failure instead of hanging the file
+				new Promise<string>((resolve) => setTimeout(() => resolve("NOT_SETTLED"), 2_000)),
+			]);
+			expect(settled).toBe("denied (timeout)");
+			// The card is rewritten with the timeout line, not left on the restart-cancelled text.
+			expect(
+				transport.calls.filter(
+					(c) => c.method === "editMessage" && (c.content ?? "").includes("⌛ 시간 초과: 거부로 처리됨"),
+				),
+			).toHaveLength(1);
+		} finally {
+			// Without the fix the wait never settles and its 30-minute timer keeps the test process alive: abort the
+			// ask (a no-op once settled) and release the held turn so the failure stays a failure, not a hang.
+			abort.abort();
+			drivers[0]?.release();
+		}
+	});
+
 	test("records the dispatched turn atomically (0600, no temp file left) and withdraws each pending card once", async () => {
 		await busyWithApprovals(["force push main", "delete branch x"]);
 		const socket = join(home.dir, "jabbu.sock");
