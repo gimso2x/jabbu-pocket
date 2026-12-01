@@ -52,17 +52,6 @@ export class GateSweep {
 			...(this.#ctx.options.hostLoad === undefined ? {} : { hostLoad: this.#ctx.options.hostLoad }),
 			...(this.#ctx.options.statfs === undefined ? {} : { statfs: this.#ctx.options.statfs }),
 		})) {
-			// The #ops panel owns `host_pressure` alerting from here on: hand the gate over instead of freezing it.
-			// A hold alerted before the panel was enabled would otherwise stay `alerted` in the ledger indefinitely
-			// (the panel never resolves the gate's incident), and a later un-skip would resume from the frozen entry and
-			// post a stale recovery for pressure that cleared under the panel's watch. Resolving on every skip also covers
-			// a restart with the panel already enabled, when the map is empty but the ledger still holds the stale row.
-			if (gate.name === "host_pressure" && config.opsPanel !== undefined) {
-				const handedOver = this.#gateStates.delete(gate.name);
-				store.resolveAlertIncidents("gate:host_pressure");
-				if (handedOver) this.#ctx.log.info("gate_incident_resolved", { gate: gate.name, reason: "ops_panel_handover" });
-				continue;
-			}
 			// Nothing to judge (stamp or ledger missing): keep the previous state untouched so a deleted stamp never reads as recovery.
 			if (gate.state === "unknown") continue;
 			const previous = this.#gateStates.get(gate.name);

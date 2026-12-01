@@ -275,10 +275,6 @@ export class DiscordRest {
 		await this.#request("PATCH", `/channels/${channelId}`, { json });
 	}
 
-	async pinMessage(args: MessageTarget): Promise<void> {
-		await this.#request("PUT", `/channels/${args.channelId}/pins/${args.messageId}`);
-	}
-
 	async getChannel(channelId: string): Promise<DiscordChannelInfo> {
 		return channelInfo(await this.#request("GET", `/channels/${channelId}`), "GET /channels");
 	}

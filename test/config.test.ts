@@ -1542,6 +1542,13 @@ describe("qa-l low config (#1 #2 #3 #19)", () => {
 		}
 	});
 
+	test("a leftover opsPanel block does not block loading: one unknown_key warning, the key is dropped", () => {
+		writeConfig(baseConfig({ opsPanel: { channelId: "ops-channel" } }));
+		const loaded = loadConfig(home);
+		expect(loaded.warnings).toContainEqual({ field: "opsPanel", reason: "unknown_key" });
+		expect("opsPanel" in loaded).toBe(false);
+	});
+
 	test("taskAutoLand.commitEmails was removed: it loads with a config_key_ignored warning and is dropped", () => {
 		writeConfig(baseConfig({ taskAutoLand: { repos: ["/srv/repo"], commitEmails: { "/srv/repo": ["a@b.c"] } } }));
 		const loaded = loadConfig(home);

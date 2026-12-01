@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, loadConfig } from "../src/config";
 import { checkCodeRollbackJournal, runDoctor } from "../src/daemon/doctor";
-import { CLI_FIELDS, LIVE_FIELDS, planReload } from "../src/daemon/reload";
+import { CLI_FIELDS, LIVE_FIELDS, planReload, RESTART_FIELDS } from "../src/daemon/reload";
 import { herdrSshArgv } from "../src/dispatch/omp";
 import { CODE_ROLLBACK_JOURNAL } from "../src/ops/apply";
 import { sshCommand } from "../src/tasks/host";
@@ -64,36 +64,10 @@ describe("config.json that is no regular file", () => {
 });
 
 describe("dashboard in reload", () => {
-	test("the #ops panel reads dashboard.usageLimits, so a usageLimits change is live, not cli", () => {
-		expect(LIVE_FIELDS as readonly string[]).toContain("dashboard");
+	test("a dashboard change is restart-bound, not live and not cli: the running daemon keeps the old value", () => {
+		expect(RESTART_FIELDS as readonly string[]).toContain("dashboard");
+		expect(LIVE_FIELDS as readonly string[]).not.toContain("dashboard");
 		expect(CLI_FIELDS as readonly string[]).not.toContain("dashboard");
-		const current = {
-			...home.config,
-			dashboard: { port: 7331, usageLimits: { omp: [["omp", "usage", "--json"]] } },
-		};
-		const fresh = {
-			...current,
-			dashboard: { ...current.dashboard, usageLimits: { omp: [["omp", "usage", "--json", "--all"]] } },
-		};
-		const plan = planReload(current, fresh);
-		expect(plan.changed).toEqual(["dashboard"]);
-		expect(plan.restartRequired).toEqual([]);
-		expect(plan.cli).toEqual([]);
-		expect(plan.next.dashboard?.usageLimits).toEqual({ omp: [["omp", "usage", "--json", "--all"]] });
-		expect(plan.next.dashboard?.port).toBe(7331);
-	});
-
-	test("a dashboard.port change is restart-bound, not live: the running dashboard keeps the old port", () => {
-		const current = { ...home.config, dashboard: { port: 7331 } };
-		const fresh = { ...current, dashboard: { port: 7332 } };
-		const plan = planReload(current, fresh);
-		expect(plan.changed).toEqual([]);
-		expect(plan.restartRequired).toEqual(["dashboard"]);
-		expect(plan.cli).toEqual([]);
-		expect(plan.next.dashboard?.port).toBe(7331);
-	});
-
-	test("a dashboard change touching both parts applies only usageLimits live", () => {
 		const current = {
 			...home.config,
 			dashboard: { port: 7331, usageLimits: { omp: [["omp", "usage", "--json"]] } },
@@ -103,10 +77,10 @@ describe("dashboard in reload", () => {
 			dashboard: { port: 7332, usageLimits: { omp: [["omp", "usage", "--json", "--all"]] } },
 		};
 		const plan = planReload(current, fresh);
-		expect(plan.changed).toEqual(["dashboard"]);
+		expect(plan.changed).toEqual([]);
 		expect(plan.restartRequired).toEqual(["dashboard"]);
-		expect(plan.next.dashboard?.port).toBe(7331);
-		expect(plan.next.dashboard?.usageLimits).toEqual({ omp: [["omp", "usage", "--json", "--all"]] });
+		expect(plan.cli).toEqual([]);
+		expect(plan.next.dashboard).toEqual(current.dashboard);
 	});
 });
 
