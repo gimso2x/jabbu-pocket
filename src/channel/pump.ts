@@ -137,7 +137,6 @@ export class DeliveryPump {
 	/**
 	 * Claims due deliveries and sends them. Does nothing while the post path is blocked; a block that starts mid-batch
 	 * (a 429) sends the rest of the batch back unsent to wait for it. Returns how many were confirmed.
-	 * Rows claimed past the batch budget go back unsent too.
 	 */
 	async pump(): Promise<number> {
 		const { source, sender, clock, log } = this.#options;
@@ -177,12 +176,10 @@ export class DeliveryPump {
 				});
 				confirmed += 1;
 			}
-			try {
-				await sender.afterSent(delivery);
-			} catch (err) {
+			await sender.afterSent(delivery).catch((err: unknown) => {
 				// The answer is out and confirmed with its parts; only the status finish failed.
 				log.warn("delivery_after_sent_failed", { id: delivery.deliveryId, parts: result.parts, error: errorText(err) });
-			}
+			});
 		}
 		return confirmed;
 	}
@@ -218,11 +215,9 @@ export class DeliveryPump {
 
 	/** The answer is not going out: a status finish that throws is one warn line, never a stop of the batch. */
 	async #undelivered(delivery: DeliveryItem): Promise<void> {
-		try {
-			await this.#options.sender.afterUndelivered(delivery);
-		} catch (err) {
+		await this.#options.sender.afterUndelivered(delivery).catch((err: unknown) => {
 			this.#options.log.warn("delivery_undelivered_finish_failed", { id: delivery.deliveryId, error: errorText(err) });
-		}
+		});
 	}
 
 	/** Back to pending until the block ends; `retry.sentParts` messages of it are already posted. A defer past the
