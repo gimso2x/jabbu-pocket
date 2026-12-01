@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createStuckDetector } from "../src/core/stuck";
 import { AGY_LOG_KEEP } from "../src/omp/agy-log-prune";
 import { AGY_LAST_ANSWER_FILE, AgyPrintDriver, type AgyPrintDriverOptions } from "../src/omp/agy-print-driver";
 import { OmpDriverError, type OmpEvent, type OmpExitInfo, type OmpFinal } from "../src/omp/driver";
@@ -287,6 +288,25 @@ test("stream and tool events reach onEvent; an unknown step kind is logged, not 
 	const results = entries.filter((entry) => entry.message?.role === "toolResult");
 	expect(JSON.stringify(results.at(-1))).toContain("Matches user-configured deny rule");
 	expect(lines).toContain("agy.print.unknown_event");
+	await driver.stop();
+});
+
+test("output-less edit_file steps reach the stuck detector without a result, so six edits of one file are not a loop", async () => {
+	const h = harness();
+	const driver = h.make();
+	await driver.start();
+	const detector = createStuckDetector();
+	const hits: unknown[] = [];
+	const ends: OmpEvent[] = [];
+	driver.onEvent((event) => {
+		if (event.type === "tool_execution_end") ends.push(event);
+		const hit = detector.observe(event);
+		if (hit !== null) hits.push(hit);
+	});
+	expect(await started(driver, "@edits")).toMatchObject({ status: "completed" });
+	expect(ends).toHaveLength(6);
+	expect(ends.every((event) => event.result === undefined)).toBe(true);
+	expect(hits).toEqual([]);
 	await driver.stop();
 });
 
