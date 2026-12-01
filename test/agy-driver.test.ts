@@ -2868,3 +2868,110 @@ function hasLoneSurrogate(text: string): boolean {
 	}
 	return false;
 }
+
+test("AgyAcpClient timeouts reject as request_timeout, not rpc_error (r34 F2)", async () => {
+	const harness = makeHarness();
+	const client = new AgyAcpClient(
+		{
+			executable: join(harness.root, "bin", "agy"),
+			cwd: harness.root,
+			env: { FAKE_AGY_LOG: harness.logFile, HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+		},
+		{ onNotification: () => undefined, onExit: () => undefined },
+	);
+	try {
+		await client.request("initialize", { protocolVersion: 1 });
+		const opened = await client.request("session/new", { cwd: harness.root, mcpServers: [] });
+		const error = await client
+			.request("session/prompt", { sessionId: opened.sessionId, prompt: [{ type: "text", text: "@hold" }] }, 100)
+			.catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(OmpDriverError);
+		expect(error).toMatchObject({ code: "request_timeout" });
+		expect(String((error as Error).message)).toContain("no reply in 100ms");
+	} finally {
+		await client.end(200).catch(() => undefined);
+	}
+});
+
+test("a start timeout surfaces request_timeout from start(), not a wrapped rpc_error (r34 F2)", async () => {
+	const harness = makeHarness();
+	const driver = new AgyOmpDriver({
+		agyExecutable: join(harness.root, "bin", "agy"),
+		cwd: join(harness.root, "workspace"),
+		sessionDir: harness.sessionDir,
+		env: { FAKE_AGY_LOG: harness.logFile, FAKE_AGY_HOLD_NEW: "1" },
+		baseEnv: { HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+		startupTimeoutMs: 300,
+	});
+	try {
+		const error = await driver.start().catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(OmpDriverError);
+		expect(error).toMatchObject({ code: "request_timeout" });
+		expect(String((error as Error).message)).toContain("session/new");
+	} finally {
+		await driver.stop().catch(() => undefined);
+	}
+}, 30_000);
+
+test("a silent prompt times out as request_timeout and retires the wedged child (r34 F1)", async () => {
+	const harness = makeHarness();
+	const driver = new AgyOmpDriver({
+		agyExecutable: join(harness.root, "bin", "agy"),
+		cwd: join(harness.root, "workspace"),
+		sessionDir: harness.sessionDir,
+		env: { FAKE_AGY_LOG: harness.logFile },
+		baseEnv: { HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+		startupTimeoutMs: 10_000,
+		promptTimeoutMs: 300,
+	});
+	try {
+		await driver.start();
+		const done = nextFinal(driver);
+		await driver.prompt("@hold");
+		const final = await done;
+		expect(final).toMatchObject({ status: "error" });
+		expect(final.error).toContain("no reply in 300ms");
+		expect(driver.pid).toBeUndefined();
+		expect(spawns(harness)).toHaveLength(1);
+		// The next prompt starts a new child on the same session and completes.
+		const second = nextFinal(driver);
+		await driver.prompt("after");
+		expect(await second).toMatchObject({ status: "completed", text: "REPLY1:after" });
+		expect(spawns(harness)).toHaveLength(2);
+	} finally {
+		await driver.stop().catch(() => undefined);
+	}
+}, 30_000);
+
+test("a chatty prompt is not timed out while updates keep arriving (r34 F1)", async () => {
+	const harness = makeHarness();
+	const driver = new AgyOmpDriver({
+		agyExecutable: join(harness.root, "bin", "agy"),
+		cwd: join(harness.root, "workspace"),
+		sessionDir: harness.sessionDir,
+		env: { FAKE_AGY_LOG: harness.logFile },
+		baseEnv: { HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+		startupTimeoutMs: 10_000,
+		promptTimeoutMs: 300,
+	});
+	try {
+		await driver.start();
+		const done = nextFinal(driver);
+		let drips = 0;
+		const five = Promise.withResolvers<void>();
+		driver.onEvent((event) => {
+			if (event.type !== "message_update") return;
+			drips += 1;
+			if (drips >= 5) five.resolve();
+		});
+		await driver.prompt("@drip");
+		await five.promise;
+		process.kill(childPid(driver), "SIGUSR1");
+		const final = await done;
+		expect(final).toMatchObject({ status: "completed" });
+		expect(final.text).toContain("DRIP-DONE");
+		expect(driver.pid).not.toBeUndefined();
+	} finally {
+		await driver.stop().catch(() => undefined);
+	}
+}, 30_000);

@@ -1909,6 +1909,19 @@ describe("mailbox: finished answers and wait notes reach the thread before the t
 		expect(store.getInbound(message.platformMessageId)?.state).toBe("answered");
 	});
 
+	test("AC-2: a turn whose child dies still delivers its held last answer before the failure notice", async () => {
+		const { opRef } = await heldTurn(waitTurn);
+		const driver = drivers[0] as SteerFailingDriver;
+		driver.crash(137);
+		await router.mailbox(ORIGIN).sweepIdle(); // runs behind the exit handler on the actor's chain
+		expect(rows()).toEqual([
+			[`${opRef}:interim:0`, FIRST],
+			[`${opRef}:interim:1`, NOTE],
+			[`${opRef}:interim:2`, LAST],
+			[opRef, expect.stringContaining("[turn failed] omp_exited code=137")],
+		]);
+	});
+
 	const CHANGED_FINALS: Array<[string, string, string]> = [
 		[
 			"success to failure",
@@ -3540,6 +3553,24 @@ describe("mailbox: lane todos and turn-end report", () => {
 			await mailbox.enqueue(msg("다음 턴", { originKey: LANE, threadRef: first.threadRef }));
 			expect(opened).toHaveLength(2);
 			expect(opened[1]?.calls.some((call) => call.startsWith("prompt:다음 턴"))).toBe(true);
+		} finally {
+			await mailbox.close();
+		}
+	});
+
+	test("pauseTurn on a child whose state read throws resolves as unconfirmed instead of rejecting", async () => {
+		const mailbox = laneMailbox();
+		try {
+			const first = msg("첫 턴", { originKey: LANE });
+			await mailbox.enqueue(first);
+			const driver = opened[0] as FakeOmpDriver;
+			driver.state = async () => {
+				throw new OmpDriverError("rpc_error", "state timed out");
+			};
+			// The abort itself succeeded and the turn settled as lane_paused; only the closing re-read failed,
+			// so the pause resolves unconfirmed (the lane manager reports that) instead of rejecting.
+			await expect(mailbox.pauseTurn()).resolves.toEqual({ busy: false, settled: false });
+			expect(settled[0]).toEqual({ originKey: LANE, text: "", openDialogs: 0, error: "lane_paused" });
 		} finally {
 			await mailbox.close();
 		}

@@ -128,6 +128,8 @@ interface Pending {
 	method: string;
 	resolve(result: Record<string, unknown>): void;
 	reject(error: unknown): void;
+	/** Re-arms the silence timer; a no-op when the request has none. */
+	reset: () => void;
 }
 
 export class AgyAcpClient {
@@ -172,7 +174,7 @@ export class AgyAcpClient {
 		return this.#stderrTail;
 	}
 
-	/** Sends a request; resolves with its `result`, rejects with `rpc_error` on an error reply, exit or `timeoutMs`. A failed stdin write throws synchronously instead (the caller ends the turn on it). */
+	/** Sends a request; resolves with its `result`, rejects with `rpc_error` on an error reply or exit, `request_timeout` after `timeoutMs` of silence (the mailbox's timeout path keys on that code; a notification restarts a prompt's timer). A failed stdin write throws synchronously instead (the caller ends the turn on it). */
 	request(method: string, params: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>> {
 		if (this.#exited) return Promise.reject(new OmpDriverError("rpc_error", `agy acp is gone (${method})`));
 		const id = ++this.#nextId;
@@ -185,11 +187,14 @@ export class AgyAcpClient {
 				this.#pending.delete(id);
 				fn(value);
 			};
-		this.#pending.set(id, { method, resolve: settle(resolve), reject: settle(reject) });
-		if (timeoutMs !== undefined) {
-			const timeout = new OmpDriverError("rpc_error", `agy acp ${method}: no reply in ${timeoutMs}ms`);
+		const timeout = new OmpDriverError("request_timeout", `agy acp ${method}: no reply in ${timeoutMs}ms`);
+		const reset = (): void => {
+			if (timeoutMs === undefined || timeoutMs <= 0) return;
+			clearTimeout(timer);
 			timer = setTimeout(() => this.#pending.get(id)?.reject(timeout), timeoutMs);
-		}
+		};
+		this.#pending.set(id, { method, resolve: settle(resolve), reject: settle(reject), reset });
+		reset();
 		try {
 			this.#write({ jsonrpc: "2.0", id, method, params });
 		} catch (error) {
@@ -246,6 +251,7 @@ export class AgyAcpClient {
 			return;
 		}
 		if (method !== undefined) {
+			for (const pending of this.#pending.values()) if (pending.method === "session/prompt") pending.reset();
 			try {
 				this.#handlers.onNotification(method, params);
 			} catch (error) {

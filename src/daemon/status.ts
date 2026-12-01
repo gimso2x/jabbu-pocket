@@ -24,6 +24,7 @@ export interface OriginStatus {
 export interface StatusReport {
 	ompVersion: string;
 	version?: string; // daemon package.json version; absent when report is not from a daemon
+	head?: string; // the HEAD the daemon loaded at boot; absent when the report is not from a daemon
 	/** The bot's zone (`config.timezone`) and whether the report came from the running daemon. */
 	timezone: string;
 	daemonRunning: boolean;
@@ -125,6 +126,7 @@ export function buildStatus(
 	live: (originKey: string) => LiveOrigin,
 	openGates: OpenGateSummary[] = [],
 	version?: string,
+	head?: string,
 ): StatusReport {
 	const counts = store.countInboundByState();
 	const inbound = emptyInbound();
@@ -138,6 +140,7 @@ export function buildStatus(
 	return {
 		ompVersion,
 		...(version === undefined ? {} : { version }),
+		...(head === undefined ? {} : { head }),
 		timezone,
 		daemonRunning: true,
 		origins,

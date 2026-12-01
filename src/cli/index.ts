@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 import { ConfigError, defaultHomeDir, type JabbuConfig, loadConfig, timezoneOfHome } from "../config";
 import { escapeControl, runDoctor } from "../daemon/doctor";
 import { callDaemon, callDaemonWhenUp, IpcNoResponse } from "../daemon/ipc";
-import { packageVersion } from "../daemon/package-version";
+import { staleDaemonDetail } from "../daemon/package-version";
 import { runDaemon } from "../daemon/run";
 import { frozenField, readStatusFromDb, renderStatusText, type StatusReport } from "../daemon/status";
 import { readVersion } from "../daemon/tools";
@@ -302,10 +302,8 @@ async function statusCommand(
 	});
 	let report = isStatusResponse(response) ? response.status : undefined;
 	// A daemon older (or newer) than this checkout may not know the ops this CLI sends; say so before the report.
-	if (report?.version !== undefined && report.version !== packageVersion())
-		process.stderr.write(
-			`status: daemon version ${report.version} differs from this checkout ${packageVersion()} — restart the daemon after pulling\n`,
-		);
+	const stale = staleDaemonDetail(report?.head, report?.version);
+	if (stale !== undefined) process.stderr.write(`status: daemon ${stale} — restart the daemon after pulling\n`);
 	// Socket answered with a non-status reply: broken daemon/socket, not down; fall back to DB.
 	if (response !== undefined && report === undefined)
 		process.stderr.write("status: daemon answered a malformed status report; showing the database instead\n");

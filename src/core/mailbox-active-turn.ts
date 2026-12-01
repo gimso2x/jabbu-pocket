@@ -19,6 +19,7 @@ export function newActiveTurn(
 		startedAt: clock.now(),
 		costUsd: 0,
 		subAgentUsd: 0,
+		mainModelUsageUsd: 0,
 		subAgentCache: createSubAgentCostCache(),
 		subAgentSessionFile: undefined,
 		costSoftSent: false,
