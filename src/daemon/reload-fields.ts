@@ -33,6 +33,8 @@ export const LIVE_FIELDS = [
 	"coldResumeRotateTokens",
 	"quotaGate",
 	"opsPanel",
+	// The daemon's sweep reads cron and since on every beat, so adding, changing or removing the block applies at once.
+	"morningBrief",
 	// The lane manager reads `lanes.models` at every lane start.
 	"lanes",
 	// The candidate pass reads it on every sweep.

@@ -20,6 +20,7 @@ import { DEFAULT_SESSION_RETENTION_DAYS, gcSessions } from "../ops/gc";
 import { OffsiteError, type OffsiteResult, runOffsite } from "../ops/offsite";
 import { testHostLoad, testStatfs } from "../ops/test-host-hooks";
 import { APPLY_USAGE, applyCommand } from "./apply";
+import { BRIEF_USAGE, briefCommand } from "./brief";
 import { CHECK_BACKUP_MIGRATES_USAGE, checkBackupMigratesCommand } from "./check-backup-migrates";
 import { DASHBOARD_USAGE, dashboardCommand } from "./dashboard";
 import { DELIVERIES_USAGE, deliveriesCommand } from "./deliveries";
@@ -33,6 +34,7 @@ import { MONITORS_USAGE, monitorsCommand } from "./monitors";
 import { OMP_USAGE, ompCommand } from "./omp";
 import { ONBOARDING_USAGE, onboardingCommand } from "./onboarding";
 import { QUOTA_USAGE, quotaCommand } from "./quota";
+import { reloadCommand } from "./reload";
 import { RESTORE_USAGE, restoreCommand } from "./restore";
 import { SKILLS_USAGE, skillsCommand } from "./skills";
 import { TASKS_USAGE, tasksCommand } from "./tasks";
@@ -69,7 +71,7 @@ ${GATES_USAGE}  inject --origin discord/<dm|ch>/ID --as-owner --text <t> [--quot
                                  while no daemon listens (a restart) it tries again every 2s for up to 3 minutes
   reload                         running daemon re-reads config.json (also SIGHUP): policy fields apply live,
                                  startup-bound fields are listed as restart_required; an invalid file changes nothing
-${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${DASHBOARD_USAGE}${TRACE_INPUTS_USAGE}`;
+${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${DASHBOARD_USAGE}${TRACE_INPUTS_USAGE}${BRIEF_USAGE}`;
 
 /** The fields `renderStatusText` and `--json` readers rely on; a reply without them is not a status report. */
 function isStatusReport(value: unknown): value is StatusReport {
@@ -435,42 +437,6 @@ async function injectCommand(args: string[], homeDir: string): Promise<number> {
 	return 1;
 }
 
-/** `jabbu-pocket reload`: the running daemon re-reads config.json (same as SIGHUP); exit 1 when it kept the old config. */
-async function reloadCommand(homeDir: string): Promise<number> {
-	let answer: unknown;
-	try {
-		answer = await callDaemon(join(homeDir, "jabbu.sock"), { op: "reload" }, 10_000);
-	} catch (error) {
-		process.stderr.write(`reload: daemon not reachable (${error instanceof Error ? error.message : String(error)})\n`);
-		return 1;
-	}
-	if (typeof answer === "object" && answer !== null && "ok" in answer && answer.ok === false) {
-		process.stderr.write(`reload failed, config unchanged: ${"error" in answer ? String(answer.error) : "unknown"}\n`);
-		return 1;
-	}
-	const isNames = (value: unknown): value is string[] =>
-		Array.isArray(value) && value.every((item) => typeof item === "string");
-	if (typeof answer !== "object" || answer === null) {
-		process.stderr.write("reload: unexpected daemon answer\n");
-		return 1;
-	}
-	const response: { ok?: unknown; changed?: unknown; restartRequired?: unknown; cli?: unknown } = answer;
-	if (
-		response.ok !== true ||
-		!isNames(response.changed) ||
-		!isNames(response.restartRequired) ||
-		!isNames(response.cli)
-	) {
-		process.stderr.write("reload: unexpected daemon answer\n");
-		return 1;
-	}
-	const list = (fields: string[]) => (fields.length === 0 ? "-" : fields.join(","));
-	process.stdout.write(
-		`config_reloaded changed=${list(response.changed)} restart_required=${list(response.restartRequired)} cli=${list(response.cli)}\n`,
-	);
-	return 0;
-}
-
 /** `jabbu-pocket --version`: the package.json version of this checkout; a damaged file names itself on stderr instead of throwing. */
 export function versionCommand(pkgPath: string = join(REPO_DIR, "package.json")): number {
 	try {
@@ -544,6 +510,8 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 				return await lanesCommand(rest, homeDir);
 			case "skills":
 				return skillsCommand(rest, env);
+			case "brief":
+				return briefCommand(rest, homeDir, hostLoadDeps(env));
 			case "dashboard":
 				return await dashboardCommand(rest, homeDir);
 			case "trace-inputs":
