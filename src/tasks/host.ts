@@ -18,11 +18,7 @@ import { hiddenOnHost } from "./host-hidden";
 
 export type HostResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
-/**
- * Task-branch diffs are collected whole (still `--unified=0`, still without `docs/tasks`): the integrity classifier
- * is local string work with no model context, and a real task branch (T-20261109-04) measured ~150 KB. Past this a
- * task keeps the commit-unit review hand-off instead of an ever-larger read.
- */
+/** Task-branch diffs are collected whole (`--unified=0`, without `docs/tasks`; a real branch measured ~150 KB); past this a task keeps the commit-unit review hand-off. */
 const DIFF_STDOUT_CAP = 512_000;
 const GIT_TIMEOUT_MS = 60_000;
 const IO_TIMEOUT_MS = 20_000;
@@ -63,6 +59,8 @@ export interface TaskHostOps {
 	 * (raised) stdout cap, any git or host failure as its error — never an empty diff for "unknown".
 	 */
 	branchDiff(input: { worktree: string; branch: string; baseSha: string }): Promise<HostResult<string>>;
+	/** `git show <baseSha>:<path>`: a file at the task's base (optional: a reader without it judges the diff line by line); `file too large` at the diff's stdout cap. */
+	fileAtBase?(input: { worktree: string; baseSha: string; path: string }): Promise<HostResult<string>>;
 	/** Commits `docs/tasks/<taskId>` on the worktree's branch as its first commit (`taskDocsCommitTitle`); the value is the hash. */
 	commitDocs(input: { worktree: string; taskId: string; branch?: string }): Promise<HostResult<string>>;
 	/** A `doc/plans/<name>.md` a task names: a regular file inside `recordsRepo` when set, else `<worktree>/<path>` on its host. */
@@ -77,16 +75,9 @@ export interface TaskHostOps {
 	headOf(worktree: string): Promise<{ sha: string; clean: boolean }>;
 }
 
-/**
- * Resume-time reads of a task worktree (`resumeTask` only), apart from `TaskHostOps` so its read-only fakes elsewhere
- * (the dashboard's) need not answer them.
- */
+/** Resume-time reads of a task worktree (`resumeTask` only), apart from `TaskHostOps` so the dashboard's read-only fakes need not answer them. */
 export interface TaskResumeOps {
-	/**
-	 * Where PROGRESS.md was last committed and what came after it: `git log -1 -- docs/tasks/<id>/PROGRESS.md`, the
-	 * commits since then outside `docs/tasks/`, and `git status --porcelain`. A `progressFile` outside the worktree
-	 * (records mode) is measured by its mtime instead. Any git or host failure is `ok: false`.
-	 */
+	/** Where PROGRESS.md was last committed and what came after it (`git log -1`, commits since outside `docs/tasks/`, `git status`); records mode measures its mtime instead. Any failure is `ok: false`. */
 	progressLag(input: { worktree: string; taskId: string; progressFile: string }): Promise<HostResult<ProgressLag>>;
 }
 
@@ -125,8 +116,7 @@ export interface TaskHostOptions {
 /** Seconds a `[check:]` run may wait for the heavy-run lock beyond its own timeout: expiry then always ends as `timedOut`. */
 const HEAVY_RUN_WAIT_SLACK_S = 60;
 const HEAVY_RUN = "scripts/heavy-run";
-
-/** PATH assignment a remote `[check:]` line exports first; double quotes so the remote shell expands `$HOME`/`$PATH`. */
+/** PATH a remote `[check:]` line exports first; double quotes so the remote shell expands `$HOME`/`$PATH`. */
 const REMOTE_CHECK_PATH = 'PATH="$HOME/.local/bin:$PATH"';
 
 export function sshCommand(sshTarget: string, remote: string[]): string[] {
@@ -144,9 +134,8 @@ function assertSha(sha: string): void {
 }
 
 /**
- * A regular file's bytes, read without ever blocking or following the last path component: a FIFO opens at once
- * (`O_NONBLOCK`) and is refused by `fstat`, a symlink fails to open (`O_NOFOLLOW`), `/dev/zero` is not a regular file.
- * With `within`, the file's directory must resolve inside that directory (a symlinked directory leads out of it).
+ * A regular file's bytes, read without blocking or following the last path component (`O_NONBLOCK` + `fstat` refuse a
+ * FIFO or device, `O_NOFOLLOW` a symlink). With `within`, the file's directory must resolve inside it.
  * `undefined` = the path does not exist. Files past 64 KiB are refused, as the SSH read path refuses them.
  */
 export async function readRegularFile(path: string, within?: string): Promise<Buffer | undefined> {
@@ -352,6 +341,16 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 			if (diff.code !== 0) return { ok: false, error: `git diff failed: ${redactThenClip(diff.stdout.trim(), 160)}` };
 			if (diff.stdout.length >= DIFF_STDOUT_CAP) return { ok: false, error: "diff too large" };
 			return { ok: true, value: diff.stdout };
+		},
+
+		async fileAtBase({ worktree, baseSha, path }) {
+			assertPath(worktree);
+			assertSha(baseSha);
+			const shown = await exec(["git", "-C", worktree, "show", `${baseSha}:${path}`], GIT_TIMEOUT_MS, DIFF_STDOUT_CAP);
+			if (unreachable(shown)) return { ok: false, error: `host unreachable: ${unreachableReason(shown)}` };
+			if (shown.code !== 0) return { ok: false, error: `git show failed: ${redactThenClip(shown.stdout.trim(), 160)}` };
+			if (shown.stdout.length >= DIFF_STDOUT_CAP) return { ok: false, error: "file too large" };
+			return { ok: true, value: shown.stdout };
 		},
 
 		async commitDocs({ worktree, taskId, branch }) {
