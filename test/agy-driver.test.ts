@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AgyMcpServer, agyMcpServersOf } from "../src/config-agy";
 import { ConfigError } from "../src/config-validate";
@@ -22,17 +21,14 @@ import {
 import { turnAnswerParts } from "../src/omp/answers";
 import { OmpDriverError, type OmpEvent, type OmpExitInfo, type OmpFinal } from "../src/omp/driver";
 import { redact } from "../src/redact";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 import { within } from "./helpers/within";
 
 const tempDirs: string[] = [];
 const FAKE_SCRIPT = join(import.meta.dir, "helpers", "fake-agy.ts");
 const BUN = process.execPath;
 
-function tempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
+const tempDir = (prefix: string): string => trackedTempDir(tempDirs, prefix);
 afterAll(() => {
 	for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
 });
