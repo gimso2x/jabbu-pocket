@@ -67,6 +67,8 @@ const DEFAULT_STARTUP_TIMEOUT_MS = 60_000;
 const DEFAULT_CANCEL_TIMEOUT_MS = 5_000;
 const KILL_GRACE_MS = 2_000;
 const STOP_GRACE_MS = 5_000;
+// A kept stderr tail can start mid-pair; the orphaned low half at the window edge goes.
+const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
 
 const str = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
 const num = (value: unknown): number | undefined => (typeof value === "number" ? value : undefined);
@@ -535,7 +537,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		} catch (error) {
 			await this.#dropClient(client);
 			this.#account = undefined;
-			const stderr = client.stderrTail.trim().slice(-400);
+			const stderr = client.stderrTail.trim().slice(-400).replace(CUT_LOW_HALF, "");
 			throw new OmpDriverError("rpc_error", `agy acp start failed: ${String(error)}${stderr ? ` | ${stderr}` : ""}`, {
 				cause: error,
 			});
