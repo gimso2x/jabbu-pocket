@@ -1,8 +1,9 @@
 // Cards on Discord are embeds: a validated ```card fence (here) and an OutboundMessage card (`DiscordChannel`) both
 // become one embed, cut to Discord's embed limits instead of being refused.
 import type { CardChild } from "chat";
-import { type CardElement, type CardTone, chartToAscii, tableToAscii, toneColorInt } from "../channel/card";
+import { type CardElement, type CardTone, chartToAscii, toneColorInt } from "../channel/card";
 import { cutCodePointSafe, cutMarked, fenceCloseRun, fenceOpenRun } from "../channel/text";
+import { formatStackedTable } from "./table";
 
 /** Embed limits (Embed Limits table): title, description, field count, field name and value, all text together. */
 export const EMBED_LIMITS = {
@@ -145,7 +146,7 @@ function childLines(child: CardChild, embed: { fields: DiscordEmbedField[]; imag
 			for (const field of child.children) embed.fields.push({ name: field.label, value: field.value, inline: true });
 			return [];
 		case "table":
-			return [codeBlock(tableToAscii(child))];
+			return [formatStackedTable(child.headers, child.rows)];
 		case "chart":
 			return [codeBlock(chartToAscii(child))];
 		case "divider":
@@ -166,8 +167,7 @@ function childLines(child: CardChild, embed: { fields: DiscordEmbedField[]; imag
 	}
 }
 
-/** A validated card as one embed: Text → description, Fields → fields, Table/Chart → ASCII code blocks,
- * Image → image, `tone` → the embed's colour. */
+/** A validated card as one embed: Text → description, Fields → fields, Table → stacked Markdown, Chart → ASCII, Image/tone. */
 export function cardToEmbed(card: CardElement, tone?: CardTone): DiscordEmbed {
 	const parts: { fields: DiscordEmbedField[]; image?: { url: string } } = {
 		fields: [],

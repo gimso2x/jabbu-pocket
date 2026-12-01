@@ -82,11 +82,22 @@ describe("discord qa-j", () => {
 		expect(out.endsWith("**a**: 1\n- b: 2")).toBe(true);
 	});
 
-	test("31: a card table cut at 4096 characters closes a longer fence with the same length", () => {
-		const rows = Array.from({ length: 99 }, () => ["```", "x".repeat(60)]);
-		const card = { type: "card", children: [{ type: "table", headers: ["a", "b"], rows }] } as unknown as Parameters<
-			typeof cardToEmbed
-		>[0];
+	test("31: a card chart cut at 4096 characters closes a longer fence with the same length", () => {
+		const categories = Array.from({ length: 80 }, (_, i) => `c${i}-${"x".repeat(50)}`);
+		const card = {
+			type: "card",
+			children: [
+				{
+					type: "chart",
+					title: "```",
+					chart: {
+						type: "bar",
+						categories,
+						series: [{ name: "n", data: categories.map((label, value) => ({ label, value })) }],
+					},
+				},
+			],
+		} as unknown as Parameters<typeof cardToEmbed>[0];
 		const description = fitEmbed(cardToEmbed(card)).description ?? "";
 		expect(description.length).toBeLessThanOrEqual(4096);
 		const lines = description.split("\n");
