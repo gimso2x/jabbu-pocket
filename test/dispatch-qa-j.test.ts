@@ -113,6 +113,26 @@ describe("dispatch tool (qa-j)", () => {
 		expect(runs).toEqual([]);
 	});
 
+	// round 35 F2: host is a worker argument too, so mode=simple with one is refused instead of silently
+	// running a remote worker dispatch (or, with no task, a remote read) while claiming a one-shot print.
+	test("mode simple with a host is refused", async () => {
+		const runs: string[][] = [];
+		const { tasks } = localTask();
+		const tool = toolWith(
+			async (cmd) => {
+				runs.push(cmd);
+				return { code: 0, stdout: "{}", timedOut: false };
+			},
+			{ herdr: {}, tasks },
+		);
+		await expect(tool.execute({ mode: "simple", host: "wsl", name: "w", task: "x" }, SIGNAL)).rejects.toThrow(
+			"simple 모드",
+		);
+		// Host alone, no task: without the refusal this became a remote read instead of a one-shot run.
+		await expect(tool.execute({ mode: "simple", host: "wsl" }, SIGNAL)).rejects.toThrow("simple 모드");
+		expect(runs).toEqual([]);
+	});
+
 	// round 16 (dispatch F3): a cwd on a taskSpec resume was silently ignored (the local worker dir comes from
 	// the registered row), so it is refused like name; nothing runs.
 	test("a taskSpec resume with a cwd is refused", async () => {
