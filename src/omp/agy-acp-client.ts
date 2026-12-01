@@ -241,7 +241,7 @@ export class AgyAcpClient {
 		if (!isRecord(message)) return;
 		const method = typeof message.method === "string" ? message.method : undefined;
 		const params = isRecord(message.params) ? message.params : {};
-		if (method !== undefined && message.id !== undefined && message.id !== null) {
+		if (method !== undefined && message.id !== undefined) {
 			this.#answerAgentRequest(message.id, method, params);
 			return;
 		}
@@ -251,10 +251,9 @@ export class AgyAcpClient {
 		}
 		const pending = typeof message.id === "number" ? this.#pending.get(message.id) : undefined;
 		if (pending === undefined) return;
-		if ("error" in message && message.error !== undefined) {
-			const err = recordOf(message.error);
-			const code = err !== undefined && typeof err.code === "number" ? err.code : "?";
-			const text = err !== undefined && typeof err.message === "string" ? err.message : String(message.error);
+		if (isRecord(message.error)) {
+			const code = typeof message.error.code === "number" ? message.error.code : "?";
+			const text = typeof message.error.message === "string" ? message.error.message : "error";
 			pending.reject(new OmpDriverError("rpc_error", `agy acp ${pending.method} failed (${code}): ${text}`));
 			return;
 		}
