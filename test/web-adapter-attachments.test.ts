@@ -3,11 +3,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DeliveryItem, DeliverySource } from "../src/channel/types";
+import type { DaemonContext } from "../src/daemon/daemon-context";
 import { createLogger } from "../src/log";
 import { promptImageBlocks } from "../src/omp/agy-images";
 import { openStore, type Store } from "../src/store/db";
 import { WebAdapter } from "../src/web/adapter";
 import { WebChannel } from "../src/web/channel";
+import { handleWebIpc } from "../src/web/ipc";
 
 const PNG_HEAD = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]);
 
@@ -72,6 +74,27 @@ describe("web: attachment notes", () => {
 		const blocks = await promptImageBlocks(inboundTexts[0] ?? "", inboundRoot);
 		expect(blocks).toHaveLength(1);
 		expect(blocks[0]?.mimeType).toBe("image/png");
+	});
+
+	test("web_send with the same file path twice forwards it once", async () => {
+		const { dir, adapter, inboundTexts } = setup();
+		const inboundRoot = join(dir, "media", "inbound");
+		mkdirSync(join(inboundRoot, "web"), { recursive: true });
+		const image = join(inboundRoot, "web", "img_0123456789ab_abcdef.png");
+		writeFileSync(image, Buffer.concat([PNG_HEAD, Buffer.from("pixels")]));
+		const ctx = {
+			adapters: new Map([["web", adapter]]),
+			options: { config: { homeDir: dir } },
+		} as unknown as DaemonContext;
+		const result = await handleWebIpc(ctx, {
+			op: "web_send",
+			conversation: "w_aaaaaaaa",
+			text: "이거 봐줘",
+			files: [image, image, image],
+		});
+		expect(result).toMatchObject({ ok: true });
+		expect(inboundTexts).toHaveLength(1);
+		expect(inboundTexts[0]).toBe(`이거 봐줘\n[첨부: ${image} (image/png)]`);
 	});
 
 	test("a non-image file keeps the plain note without a mimetype", async () => {

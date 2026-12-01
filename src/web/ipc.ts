@@ -42,7 +42,9 @@ export async function handleWebIpc(ctx: DaemonContext, request: Record<string, u
 			}
 			if (files.length > MAX_INBOUND_FILES) return { ok: false, error: "too_many_files" };
 			verifiedFiles = [];
-			for (const file of files) {
+			// The same path twice would otherwise produce duplicate notes, repeat the scan reads, and
+			// attach the same image up to the prompt-image cap for one file.
+			for (const file of [...new Set(files)]) {
 				const check = validateWebAttachmentPath(file, ctx.options.config.homeDir);
 				if (!check.ok) return { ok: false, error: check.error };
 				verifiedFiles.push(check.path);
