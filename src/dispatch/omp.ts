@@ -478,10 +478,14 @@ export async function herdrRemoteStart(
 	const wsList = await herdrRun(["workspace", "list"], runner);
 	if (wsList.code !== 0) return { ok: false, error: `workspace list failed: ${herdrFailure(wsList)}` };
 	const listedWorkspaces = parseHerdrJson<HerdrWorkspaceList>(wsList.stdout);
-	// Not JSON is an error, not an empty list: no silent duplicate owners workspace.
-	if (listedWorkspaces === undefined) return { ok: false, error: "workspace list output is not JSON" };
+	// Not JSON (or a list that is not an array) is an error, not an empty list; a missing list is empty.
+	const workspaces: unknown = listedWorkspaces?.result?.workspaces;
+	if (listedWorkspaces === undefined || (workspaces !== undefined && !Array.isArray(workspaces))) {
+		return { ok: false, error: "workspace list output is not JSON" };
+	}
 	let workspaceId =
-		listedWorkspaces.result?.workspaces?.find((workspace) => workspace.label === label)?.workspace_id ?? "";
+		(workspaces ?? []).filter((w) => w !== null && typeof w === "object").find((w) => w.label === label)
+			?.workspace_id ?? "";
 
 	let createdWorkspace = false;
 	let tabId = "";
@@ -686,17 +690,13 @@ export async function herdrInterruptAgent(
 			text: `Esc는 보냈지만 멈춤을 확인하지 못했습니다(herdr 상태: 읽기 실패 — ${reread.error})`,
 		};
 	}
-	if (STOPPED_STATUSES[reread.status] === true) {
-		return {
-			confirmed: true,
-			status: reread.status,
-			text: `Esc를 보냈고 멈춤을 확인했습니다(herdr 상태: ${reread.status})`,
-		};
-	}
+	const stopped = STOPPED_STATUSES[reread.status] === true;
 	return {
-		confirmed: false,
+		confirmed: stopped,
 		status: reread.status,
-		text: `Esc는 보냈지만 멈춤을 확인하지 못했습니다(herdr 상태: ${reread.status})`,
+		text: stopped
+			? `Esc를 보냈고 멈춤을 확인했습니다(herdr 상태: ${reread.status})`
+			: `Esc는 보냈지만 멈춤을 확인하지 못했습니다(herdr 상태: ${reread.status})`,
 	};
 }
 

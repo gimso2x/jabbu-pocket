@@ -767,3 +767,92 @@ test("a lost conversation drops its transcript on the next prompt", async () => 
 	expect((await driver.state()).messageCount).toBe(2);
 	await driver.stop();
 });
+
+test("agy print stderr pump keeps split multibyte characters whole across chunks", async () => {
+	const h = harness();
+	const child = join(h.root, "emit-split.js");
+	// init, then on the first prompt line the emoji's 4 UTF-8 bytes go out as two separate writes.
+	writeFileSync(
+		child,
+		`process.stdout.write(JSON.stringify({event:"init",conversation_id:"c1",init:{}})+"\\n");process.stdin.once("data",()=>process.stderr.write(Buffer.from([0xf0,0x9f]),()=>process.stderr.write(Buffer.from([0x98,0x80]),()=>process.exit(1))));\n`,
+	);
+	const driver = h.make({ agyExecutable: wrap(h.root, "agy-split", child) });
+	const exited = Promise.withResolvers<OmpExitInfo>();
+	driver.onExit((info) => exited.resolve(info));
+	await driver.start();
+	await driver.prompt("hi").catch(() => "");
+	const info = await exited.promise;
+	expect(info.stderr).toContain("😀");
+	expect(hasLoneSurrogate(info.stderr ?? "")).toBe(false);
+	await driver.stop().catch(() => undefined);
+});
+
+test("agy print rolling stderr tail never starts mid-pair as the window evicts across appends", async () => {
+	const h = harness();
+	const child = join(h.root, "emit-evict.js");
+	// Four writes: after the third the window starts on the HIGH half (pair intact); the fourth evicts
+	// that half, leaving the LOW half orphaned at the edge until the guard drops it.
+	writeFileSync(
+		child,
+		`process.stdout.write(JSON.stringify({event:"init",conversation_id:"c1",init:{}})+"\\n");process.stdin.once("data",()=>{const w=(s,cb)=>process.stderr.write(s,cb);w("A".repeat(49),()=>w("\\uD83D\\uDE00",()=>w("B".repeat(3998),()=>w("B",()=>process.exit(1)))));});\n`,
+	);
+	const driver = h.make({ agyExecutable: wrap(h.root, "agy-evict", child) });
+	const exited = Promise.withResolvers<OmpExitInfo>();
+	driver.onExit((info) => exited.resolve(info));
+	await driver.start();
+	await driver.prompt("hi").catch(() => "");
+	const info = await exited.promise;
+	const kept = info.stderr ?? "";
+	expect(kept.length).toBeLessThanOrEqual(4_000);
+	expect(kept.startsWith("B")).toBe(true);
+	expect(hasLoneSurrogate(kept)).toBe(false);
+	await driver.stop().catch(() => undefined);
+});
+
+test("agy print start-failure message keeps whole surrogate pairs at the 400-char cut", async () => {
+	const h = harness();
+	const start = async (stderr: string, tag: string): Promise<string> => {
+		const child = join(h.root, `emit-${tag}.js`);
+		writeFileSync(child, `process.stderr.write(${JSON.stringify(stderr)},()=>process.exit(1));\n`);
+		const driver = h.make({ agyExecutable: wrap(h.root, `agy-${tag}`, child) });
+		await driver.start();
+		let message = "";
+		try {
+			await driver.prompt("hi");
+		} catch (error) {
+			message = error instanceof Error ? error.message : String(error);
+		}
+		await driver.stop().catch(() => undefined);
+		return message;
+	};
+	const split = await start(`${"A".repeat(49)}😀${"B".repeat(399)}`, "split");
+	expect(hasLoneSurrogate(split)).toBe(false);
+	expect(split).not.toContain("😀");
+	const aligned = await start(`${"A".repeat(48)}😀${"B".repeat(398)}`, "aligned");
+	expect(hasLoneSurrogate(aligned)).toBe(false);
+	expect(aligned).toContain("😀");
+});
+
+/** A wrapper executable that runs the given child script under bun, like the fixture's. */
+function wrap(root: string, name: string, script: string): string {
+	const bin = join(root, "bin", name);
+	mkdirSync(join(root, "bin"), { recursive: true });
+	writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
+	chmodSync(bin, 0o755);
+	return bin;
+}
+
+function hasLoneSurrogate(text: string): boolean {
+	for (let i = 0; i < text.length; i++) {
+		const c = text.charCodeAt(i);
+		if (c >= 0xdc00 && c <= 0xdfff && !(i > 0 && text.charCodeAt(i - 1) >= 0xd800 && text.charCodeAt(i - 1) <= 0xdbff))
+			return true;
+		if (
+			c >= 0xd800 &&
+			c <= 0xdbff &&
+			!(i + 1 < text.length && text.charCodeAt(i + 1) >= 0xdc00 && text.charCodeAt(i + 1) <= 0xdfff)
+		)
+			return true;
+	}
+	return false;
+}

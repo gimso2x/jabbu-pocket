@@ -334,10 +334,40 @@ describe("gate", () => {
 		expect(await runCandidateProposals(h.deps, OPEN)).toEqual(["a", "b"]);
 		expect(h.notes).toHaveLength(1);
 		expect(h.notes[0]).toContain("[개선 후보] a ");
-		expect(ledger(h).filter((e) => e.event === "proposed")).toHaveLength(1);
-		expect(ledger(h).at(-1)).toMatchObject({ key: "a", event: "proposed", via: "log" });
+		// The proposed line is recorded before the post, so the failed post leaves a proposed line plus a
+		// failed line for b (not a bare missing record).
+		expect(ledger(h).filter((e) => e.event === "proposed")).toHaveLength(2);
+		expect(ledger(h).filter((e) => e.event === "failed")).toHaveLength(1);
+		expect(ledger(h).at(-1)).toMatchObject({ key: "b", event: "failed" });
 		// The failed candidate stays open, so the next pass raises it again.
 		expect(due(ledger(h))).toEqual(["b"]);
+	});
+
+	test("gate: log mode with a failing ledger record posts nothing and warns", async () => {
+		const h = harness(seenDays("a", 3));
+		const captured: string[] = [];
+		h.deps.log = createLogger({ sink: (line) => captured.push(line), clock: { now: () => NOW }, redact });
+		h.deps.recordEvent = () => {
+			throw new Error("ledger read-only");
+		};
+		expect(await runCandidateProposals(h.deps, OPEN)).toEqual(["a"]);
+		expect(h.notes).toEqual([]);
+		expect(captured.some((line) => line.includes("event=candidate_record_failed"))).toBe(true);
+		expect(ledger(h).map((e) => e.event)).toEqual(["seen", "seen", "seen"]);
+		// Nothing was recorded, so the candidate stays open and the next pass tries again instead of snoozing it.
+		expect(due(ledger(h))).toEqual(["a"]);
+	});
+
+	test("gate: log mode records failed when the post throws, so the candidate is due again at once", async () => {
+		const h = harness(seenDays("a", 3));
+		h.deps.postLog = async () => {
+			throw new Error("#log down");
+		};
+		expect(await runCandidateProposals(h.deps, OPEN)).toEqual(["a"]);
+		expect(h.notes).toEqual([]);
+		expect(ledger(h).map((e) => e.event)).toEqual(["seen", "seen", "seen", "proposed", "failed"]);
+		expect(fold(ledger(h))[0]?.status).toBe("open");
+		expect(due(ledger(h))).toEqual(["a"]);
 	});
 
 	test("gate: log mode posts one line and records proposed(via=log) without asking for approval", async () => {

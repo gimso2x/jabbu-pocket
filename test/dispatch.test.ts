@@ -674,6 +674,55 @@ describe("herdr remote start cleanup on a failed first prompt (B-4)", () => {
 	});
 });
 
+describe("herdr workspace list shape", () => {
+	/** A remote start whose `workspace list` answers `listAnswer`; every other step answers ok. */
+	async function remoteWithList(listAnswer: unknown) {
+		const run: ProcessRunner = async (cmd) => {
+			const args = cmd.slice(cmd.indexOf("--") + 3).map((word) => word.slice(1, -1));
+			const ok = (result: unknown) => ({ code: 0, stdout: JSON.stringify({ result }), timedOut: false });
+			if (args[0] === "agent" && args[1] === "list") return ok({ agents: [] });
+			if (args[0] === "workspace" && args[1] === "list") return ok({ workspaces: listAnswer });
+			if (args[0] === "tab" && args[1] === "create") {
+				return ok({ tab: { tab_id: "T1" }, root_pane: { pane_id: "P1" } });
+			}
+			if (args[0] === "workspace" && args[1] === "create") {
+				return ok({ workspace: { workspace_id: "W1" }, tab: { tab_id: "T1" }, root_pane: { pane_id: "P1" } });
+			}
+			return ok({});
+		};
+		return herdrRemoteStart({ sshTarget: "wsl", name: "w-1", task: "작업", cwd: "/r", options: { run } });
+	}
+
+	test("a workspace list that is not an array is a clean JSON error, not a throw", async () => {
+		await expect(remoteWithList({})).resolves.toEqual({
+			ok: false,
+			error: "workspace list output is not JSON",
+		});
+	});
+
+	test("null entries in the workspace list are skipped and the owners workspace is found", async () => {
+		await expect(remoteWithList([null, { label: "jabbu-owners", workspace_id: "WS1" }])).resolves.toEqual({
+			ok: true,
+			agentName: "w-1",
+			paneId: "P1",
+			tabId: "T1",
+			workspaceId: "WS1",
+			createdWorkspace: false,
+		});
+	});
+
+	test("a workspace list without a workspaces field is an empty list, not an error", async () => {
+		await expect(remoteWithList(undefined)).resolves.toEqual({
+			ok: true,
+			agentName: "w-1",
+			paneId: "P1",
+			tabId: "T1",
+			workspaceId: "W1",
+			createdWorkspace: true,
+		});
+	});
+});
+
 describe("herdr follow-up delivery check", () => {
 	const fail = (code: string): RunProcessResult => ({
 		code: 1,

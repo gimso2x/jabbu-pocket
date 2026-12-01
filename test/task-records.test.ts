@@ -485,6 +485,25 @@ describe("TASK 기록 분리: 시작 실패 되돌림 (AC-14)", () => {
 		expect(git(repo, "branch", "--list", `task/${TASK_ID}`)).toBe("");
 	});
 
+	test("시작 실패: 제거 커밋이 실패하면 fail()이 records_rollback_failed를 경고한다 (r35 F2)", async () => {
+		const r = rig(createTaskHostOps({ recordsRepo }), { recordsRepo });
+		r.failAgentStart.value = true;
+		const run = r.deps.run as ProcessRunner;
+		r.deps.run = async (cmd, opts) => {
+			if (cmd[1] === "agent" && cmd[2] === "start") git(recordsRepo, "checkout", "-q", "-b", "other"); // the removal commit below runs off main
+			return run(cmd, opts);
+		};
+		const out = await startTask(r.deps, { spec: { ...SPEC, repo }, task: "go", host: null, worker: WORKER });
+		expect(out).toContain("시작 실패");
+		expect(r.ledger.list()).toEqual([]);
+		expect(existsSync(docsDirUnder(recordsRepo, TASK_ID))).toBe(false);
+		expect(subjects(recordsRepo)).toEqual([taskDocsCommitTitle(TASK_ID), "init"]); // no revert commit landed
+		expect(git(recordsRepo, "status", "--porcelain")).not.toBe(""); // the checkout is left dirty
+		expect(r.logs.find((entry) => entry.event === "records_rollback_failed")).toMatchObject({
+			fields: { task: TASK_ID, side: "commit" },
+		});
+	});
+
 	test("시작 실패: a failure before the documents exist makes no records commit at all", async () => {
 		const r = rig(createTaskHostOps({ recordsRepo }), { recordsRepo });
 		mkdirSync(`${repo}-t-${DAY}-01`);
@@ -777,6 +796,43 @@ describe("rollbackRecords: 되돌림 커밋은 호출자의 committed 플래그�
 		const result = await rollbackRecords(row, createTaskHostOps(), recordsRepo, false);
 		expect(result).toBeUndefined();
 		expect(subjects(recordsRepo)).toEqual(["init"]);
+		expect(existsSync(dir)).toBe(false);
+	});
+
+	test("제거 커밋이 실패하면 records_rollback_failed를 경고하고 failed를 돌려준다 (r35 F2)", async () => {
+		const row = registeredRow();
+		const dir = writeDocs(row);
+		git(recordsRepo, "add", "--", `docs/tasks/${row.taskId}`);
+		git(recordsRepo, "commit", "-q", "-m", `docs(task): ${row.taskId} working 기록`);
+		git(recordsRepo, "checkout", "-q", "-b", "other"); // main이 아니면 제거 커밋이 실패한다
+		const warns: { event: string; fields?: Record<string, unknown> }[] = [];
+		const log = { warn: (event: string, fields?: Record<string, unknown>) => warns.push({ event, fields }) };
+		const result = await rollbackRecords(row, createTaskHostOps(), recordsRepo, true, undefined, log);
+		expect(result).toMatchObject({ state: "failed" });
+		expect(warns).toEqual([
+			{
+				event: "records_rollback_failed",
+				fields: expect.objectContaining({ task: row.taskId, side: "commit" }),
+			},
+		]);
+		expect(existsSync(dir)).toBe(false); // the local files are gone, the checkout is left dirty
+		expect(git(recordsRepo, "status", "--porcelain")).not.toBe("");
+	});
+
+	test("ls-files 조사가 실패하면 제거 커밋 여부를 알 수 없어 경고한다 (r35 F2)", async () => {
+		const row = registeredRow();
+		const dir = writeDocs(row);
+		const warns: { event: string; fields?: Record<string, unknown> }[] = [];
+		const log = { warn: (event: string, fields?: Record<string, unknown>) => warns.push({ event, fields }) };
+		const gitStub: GitRunner = async () => ({ code: 128, stdout: "", stderr: "fatal: not a git repository" });
+		const result = await rollbackRecords(row, createTaskHostOps(), recordsRepo, false, gitStub, log);
+		expect(result).toBeUndefined();
+		expect(warns).toEqual([
+			{
+				event: "records_rollback_failed",
+				fields: expect.objectContaining({ task: row.taskId, side: "local" }),
+			},
+		]);
 		expect(existsSync(dir)).toBe(false);
 	});
 });

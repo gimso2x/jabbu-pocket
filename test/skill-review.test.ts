@@ -18,6 +18,7 @@ import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { writeFreeze } from "../src/ops/freeze";
 import { redact } from "../src/redact";
 import { withSkillLock } from "../src/review/skill-io";
+import { verifySkillLock, writeSkillLock } from "../src/review/skill-lock";
 import {
 	backupSkillRevision,
 	buildSkillReviewPrompt,
@@ -617,6 +618,43 @@ describe("skill revisions (install safety net)", () => {
 				.map((p) => readFileSync(p, "utf8"))
 				.sort(),
 		).toEqual(["v1", "v2"]);
+	});
+
+	test("rollback refuses when the newest revision already equals the current file", () => {
+		const path = skillDir();
+		expect(backupSkillRevision(path, 1_700_000_000_000)).toBeUndefined();
+		writeFileSync(join(path, "SKILL.md"), "v1", { mode: 0o600 });
+		expect(backupSkillRevision(path, 1_700_000_500_000)).toBeDefined();
+		writeFileSync(join(path, "SKILL.md"), "v2", { mode: 0o600 });
+		// The newest revision already holds the current bytes (a patch that changed nothing): swapping would be
+		// a silent no-op reported as a success.
+		const newest = listSkillRevisions(path)[0] as string;
+		writeFileSync(newest, "v2", { mode: 0o600 });
+		expect(() => rollbackSkill(path)).toThrow("already at its newest revision");
+		expect(readFileSync(join(path, "SKILL.md"), "utf8")).toBe("v2");
+	});
+
+	test("rollback recovers a stale rollback-tmp orphan as a revision instead of leaving it to pollute verify", () => {
+		const path = skillDir();
+		expect(backupSkillRevision(path, 1_700_000_000_000)).toBeUndefined();
+		writeFileSync(join(path, "SKILL.md"), "v1", { mode: 0o600 });
+		expect(backupSkillRevision(path, 1_700_000_500_000)).toBeDefined();
+		writeFileSync(join(path, "SKILL.md"), "v2", { mode: 0o600 });
+		const lockPath = join(path, "lock.json");
+		writeSkillLock(path, lockPath);
+		// A rollback killed between its two renames leaves the previous revision in an orphan temp file.
+		writeFileSync(join(path, "SKILL.md.00000000-0000-4000-8000-000000000000.rollback-tmp"), "v0", {
+			mode: 0o600,
+		});
+		expect(rollbackSkill(path)).toBeDefined();
+		expect(readFileSync(join(path, "SKILL.md"), "utf8")).toBe("v0");
+		expect(readdirSync(path).filter((name) => name.endsWith(".rollback-tmp"))).toEqual([]);
+		expect(
+			listSkillRevisions(path)
+				.map((p) => readFileSync(p, "utf8"))
+				.sort(),
+		).toEqual(["v1", "v2"]);
+		expect(verifySkillLock(path, lockPath).added).toEqual([]);
 	});
 
 	test("install and rollback refuse while another writer holds the skill lock", () => {

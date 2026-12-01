@@ -7,6 +7,7 @@ import { oversizedLineBytes, resolveAgyExecutable, watchChildExit } from "./agy-
 import { prepareAgyLogDir } from "./agy-log-prune";
 import { appendTurnChunk, resetTurnText } from "./agy-notice";
 import * as Quota from "./agy-quota";
+import { keepTail, readTail } from "./agy-stderr-tail";
 import * as Switch from "./agy-switch";
 import { AgyToolKeepalive } from "./agy-tool-keepalive";
 import { noteDroppedSteers } from "./agy-trajectory";
@@ -208,7 +209,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		const init = Promise.withResolvers<string>();
 		const child: Child = { proc, init, gone: Promise.resolve(), stderr: "", ended: false, ready: false };
 		const stdoutDone = this.#pumpStdout(child);
-		void this.#pumpStderr(child);
+		void readTail(child.proc.stderr, child, 4_000);
 		child.gone = watchChildExit(proc.exited, stdoutDone, (code) => this.#onExit(child, code));
 		this.#child = child;
 		const timeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
@@ -220,7 +221,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		} catch (error) {
 			this.#retire();
 			await this.#retiring;
-			const tail = child.stderr.trim().slice(-400);
+			const tail = keepTail(child.stderr.trim(), 400);
 			const message = `agy print start failed: ${String(error)}${tail ? ` | ${tail}` : ""}`;
 			throw new OmpDriverError("rpc_error", message, { cause: error });
 		} finally {
@@ -272,10 +273,6 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 			for (const line of lines) this.#onLine(child, line);
 		}
 		if (!child.ended && child === this.#child) this.#onLine(child, buffer);
-	}
-	async #pumpStderr(child: Child): Promise<void> {
-		const decoder = new TextDecoder();
-		for await (const chunk of child.proc.stderr) child.stderr = (child.stderr + decoder.decode(chunk)).slice(-4_000);
 	}
 	#onLine(child: Child, line: string): void {
 		const message = parseObject(line);

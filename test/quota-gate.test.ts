@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { quotaCommand } from "../src/cli/quota";
@@ -24,6 +24,7 @@ import {
 	ProviderQuotaGate,
 	providerOfModel,
 	quotaGatePath,
+	quotaLiftPath,
 	readQuotaGateSnapshot,
 	readQuotaLifts,
 	usedPercentOfLimit,
@@ -298,6 +299,98 @@ describe("ProviderQuotaGate isolation, auto-release, and manual lifts", () => {
 		writeQuotaLift(home.dir, { provider: "anthropic", untilMs: BASE_NOW + 60_000, now: BASE_NOW });
 		writeQuotaLift(home.dir, { provider: "zai", untilMs: BASE_NOW + 60_000, now: BASE_NOW });
 		expect(clearQuotaLift(home.dir)).toBe(2);
+	});
+
+	test("a lift write waits out a held lift lock, then throws without touching the file", () => {
+		writeQuotaLift(home.dir, { provider: "anthropic", untilMs: BASE_NOW + 60_000, now: BASE_NOW });
+		const before = readFileSync(join(home.dir, "quota-lift.json"), "utf8");
+		// A foreign process holds the lock right now (fresh mtime: not a stale leftover).
+		writeFileSync(`${quotaLiftPath(home.dir)}.lock`, "foreign-process:1:token");
+		expect(() => writeQuotaLift(home.dir, { provider: "zai", untilMs: BASE_NOW + 60_000, now: BASE_NOW })).toThrow(
+			/locked by another process/,
+		);
+		expect(readFileSync(join(home.dir, "quota-lift.json"), "utf8")).toBe(before);
+		expect(readQuotaLifts(home.dir, BASE_NOW).has("zai")).toBe(false);
+	});
+
+	test("a lift clear waits out a held lift lock, then throws without touching the file", () => {
+		writeQuotaLift(home.dir, { provider: "anthropic", untilMs: BASE_NOW + 60_000, now: BASE_NOW });
+		const before = readFileSync(join(home.dir, "quota-lift.json"), "utf8");
+		writeFileSync(`${quotaLiftPath(home.dir)}.lock`, "foreign-process:1:token");
+		expect(() => clearQuotaLift(home.dir, "anthropic")).toThrow(/locked by another process/);
+		expect(readFileSync(join(home.dir, "quota-lift.json"), "utf8")).toBe(before);
+		expect(readQuotaLifts(home.dir, BASE_NOW).has("anthropic")).toBe(true);
+	});
+
+	test("a stale lift lock is stolen: a write succeeds and removes the leftover lock", () => {
+		writeQuotaLift(home.dir, { provider: "anthropic", untilMs: BASE_NOW + 60_000, now: BASE_NOW });
+		const lockPath = `${quotaLiftPath(home.dir)}.lock`;
+		writeFileSync(lockPath, "crashed-process:1:token");
+		const old = new Date(Date.now() - 60_000);
+		utimesSync(lockPath, old, old);
+		writeQuotaLift(home.dir, { provider: "zai", untilMs: BASE_NOW + 60_000, now: BASE_NOW });
+		expect(readQuotaLifts(home.dir, BASE_NOW).has("zai")).toBe(true);
+		expect(existsSync(lockPath)).toBe(false);
+	});
+
+	test("a lift cleared while another process holds the lock stays cleared (two processes)", async () => {
+		writeQuotaLift(home.dir, { provider: "anthropic", untilMs: BASE_NOW + 3_600_000, now: BASE_NOW });
+		const raceDir = mkdtempSync(join(tmpdir(), "jabbu-lift-race-"));
+		tempDirs.push(raceDir);
+		const src = join(import.meta.dir, "..", "src");
+		// The daemon side: reads the lifts under the lock, works 200ms, then writes back its stale copy
+		// plus its own lift — the exact interleaving that used to resurrect a cleared lift.
+		const daemonScript = join(raceDir, "daemon-sim.ts");
+		writeFileSync(
+			daemonScript,
+			[
+				`import { readQuotaLifts, quotaLiftPath } from "${src}/ops/quota-gate.ts";`,
+				`import { withFileLock } from "${src}/ops/file-lock.ts";`,
+				`import { writeAtomic0600 } from "${src}/ops/stamp.ts";`,
+				`import { writeFileSync } from "node:fs";`,
+				`import { join } from "node:path";`,
+				`const [homeDir, raceDir, nowRaw] = process.argv.slice(2);`,
+				`const now = Number(nowRaw);`,
+				`withFileLock(\`\${quotaLiftPath(homeDir)}.lock\`, () => {`,
+				`  writeFileSync(join(raceDir, "ready"), "ready");`,
+				`  const lifts = readQuotaLifts(homeDir, now);`,
+				`  Bun.sleepSync(200);`,
+				`  lifts.set("zai", { provider: "zai", untilMs: now + 60_000, setAt: now });`,
+				`  writeAtomic0600(quotaLiftPath(homeDir), \`\${JSON.stringify({ lifts: Object.fromEntries(lifts) }, null, "\\t")}\\n\`);`,
+				`});`,
+				``,
+			].join("\n"),
+		);
+		// The CLI side: waits until the daemon holds the lock, then clears the anthropic lift.
+		const cliScript = join(raceDir, "cli-sim.ts");
+		writeFileSync(
+			cliScript,
+			[
+				`import { clearQuotaLift } from "${src}/ops/quota-gate.ts";`,
+				`import { existsSync } from "node:fs";`,
+				`import { join } from "node:path";`,
+				`const [homeDir, raceDir] = process.argv.slice(2);`,
+				`const ready = join(raceDir, "ready");`,
+				`const startedAt = Date.now();`,
+				`while (!existsSync(ready)) {`,
+				`  if (Date.now() - startedAt > 5_000) throw new Error("daemon never became ready");`,
+				`  Bun.sleepSync(5);`,
+				`}`,
+				`const cleared = clearQuotaLift(homeDir, "anthropic");`,
+				`if (cleared !== 1) throw new Error(\`expected to clear 1 lift, cleared \${cleared}\`);`,
+				``,
+			].join("\n"),
+		);
+		const daemon = Bun.spawn([process.execPath, daemonScript, home.dir, raceDir, String(BASE_NOW)], {
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		const cli = Bun.spawn([process.execPath, cliScript, home.dir, raceDir], { stdout: "pipe", stderr: "pipe" });
+		const [daemonCode, cliCode] = await Promise.all([daemon.exited, cli.exited]);
+		if (daemonCode !== 0) throw new Error(`daemon sim failed: ${await new Response(daemon.stderr).text()}`);
+		if (cliCode !== 0) throw new Error(`cli sim failed: ${await new Response(cli.stderr).text()}`);
+		// The clear waited for the lock and applied to the fresh state: anthropic stays cleared, zai survives.
+		expect([...readQuotaLifts(home.dir, BASE_NOW).keys()].sort()).toEqual(["zai"]);
 	});
 
 	test("keeps multi-account providers open while any account remains below holdPct", () => {

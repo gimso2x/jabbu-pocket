@@ -1,5 +1,6 @@
+import { runCheckJob } from "../tasks/check-job";
 import { TaskCheckRunner, type TaskCheckRunnerDeps } from "../tasks/check-runner";
-import { ledgerTaskChecks, runCheckJob } from "../tasks/evaluate";
+import { ledgerTaskChecks } from "../tasks/evaluate";
 import type { TaskHostOps } from "../tasks/host";
 import type { TaskLedger } from "../tasks/ledger";
 
