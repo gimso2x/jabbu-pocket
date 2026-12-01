@@ -1278,7 +1278,10 @@ describe("r39 B-F2 land.errors is consecutive, not cumulative", () => {
 			fetchFails = false;
 			frozen = true;
 			await poll(h);
-			expect(landOf(h, lane.name)).toMatchObject({ state: "pr-open", errors: undefined });
+			// `errors: undefined` cannot be asserted with toMatchObject: the store's JSON round-trip drops the
+			// key, so a missing key must be read directly.
+			expect(landOf(h, lane.name)?.state).toBe("pr-open");
+			expect(landOf(h, lane.name)?.errors).toBeUndefined();
 		}
 		// Three failures with no successful poll between: blocked on the third.
 		fetchFails = true;
