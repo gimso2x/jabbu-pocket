@@ -841,6 +841,18 @@ describe("omp dialogs answered on choice cards", () => {
 		await h.close();
 	});
 
+	test("ask: a question with zero options is cancelled at once, without a card", async () => {
+		const h = harness();
+		h.send({
+			method: "ask",
+			id: "e1",
+			questions: [{ id: "q1", question: "어디로?", options: [] }],
+		});
+		expect(await h.replies.waitFor((r) => r.id === "e1")).toEqual(reply("e1", { cancelled: true }));
+		expect(h.port.writes.items).toHaveLength(0);
+		await h.close();
+	});
+
 	test("ask: a blank reply answers nothing and the question stays open", async () => {
 		const h = harness();
 		h.send({
