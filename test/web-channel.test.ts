@@ -9,7 +9,6 @@ import { chatOriginKey } from "../src/core/origin-key";
 import { Daemon } from "../src/daemon/daemon";
 import { callDaemon } from "../src/daemon/ipc";
 import { startDashboardServer } from "../src/dashboard/server";
-import type { DashboardSnapshot } from "../src/dashboard/snapshot";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { createLogger } from "../src/log";
@@ -22,6 +21,7 @@ import { readWebMessages, type WebMessageRow } from "../src/store/web-messages";
 import { WebBinding } from "../src/web/binding";
 import { WebChannel } from "../src/web/channel";
 import type { WebDashboardOptions } from "../src/web/routes";
+import { emptySnapshot } from "./helpers/dashboard-snapshot";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { daemonTestOptions } from "./helpers/disk";
 
@@ -244,21 +244,7 @@ function createTestEnv(
 		port: 0,
 		hostname: "127.0.0.1",
 		web,
-		snapshot: async (): Promise<DashboardSnapshot> => ({
-			generatedAt: "2026-11-25T12:00:00+09:00",
-			timezone: "Asia/Seoul",
-			daemon: { ok: false, error: "daemon_down" },
-			turns: { ok: false, error: "no_db" },
-			tasks: { ok: false, error: "no_db" },
-			lanes: { ok: false, error: "no_db" },
-			herdr: { ok: false, error: "off" },
-			approvals: { ok: false, error: "no_db" },
-			monitors: { ok: false, error: "no_db" },
-			alerts: { ok: false, error: "no_db" },
-			gates: { ok: false, error: "no_db" },
-			backup: { ok: false, error: "no_db" },
-			jobs: { ok: false, error: "no_db" },
-		}),
+		snapshot: async () => emptySnapshot(),
 	});
 	stops.push(() => server.stop(true));
 	stops.push(() => daemon.stop());

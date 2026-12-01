@@ -3,31 +3,16 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startDashboardServer } from "../src/dashboard/server";
-import type { DashboardSnapshot } from "../src/dashboard/snapshot";
 import type { JwkKey } from "../src/web/auth";
 import { resolveWebBots } from "../src/web/bots";
 import { type WebDashboardOptions, webDashboardOptionsFor } from "../src/web/routes";
+import { emptySnapshot } from "./helpers/dashboard-snapshot";
 
 const TOKEN = "web-task-test-token";
 const TASK = "T-20261126-01";
 const AUD = "aud-task";
 const TEAM = "team.cloudflareaccess.com";
 const WEB_CONFIG = { enabled: true, ownerEmails: ["owner@example.com"], accessTeamDomain: TEAM, accessAud: AUD };
-const STUB_SNAPSHOT: DashboardSnapshot = {
-	generatedAt: "2026-11-26T00:00:00+09:00",
-	timezone: "Asia/Seoul",
-	daemon: { ok: false, error: "daemon_down" },
-	turns: { ok: false, error: "no_db" },
-	tasks: { ok: false, error: "no_db" },
-	lanes: { ok: false, error: "no_db" },
-	herdr: { ok: false, error: "off" },
-	approvals: { ok: false, error: "no_db" },
-	monitors: { ok: false, error: "no_db" },
-	alerts: { ok: false, error: "no_db" },
-	gates: { ok: false, error: "no_db" },
-	backup: { ok: false, error: "no_db" },
-	jobs: { ok: false, error: "no_db" },
-};
 
 interface Call {
 	path: string;
@@ -77,7 +62,12 @@ function start(
 							}
 						: {}),
 				};
-	const server = startDashboardServer({ port: 0, hostname: "127.0.0.1", web, snapshot: async () => STUB_SNAPSHOT });
+	const server = startDashboardServer({
+		port: 0,
+		hostname: "127.0.0.1",
+		web,
+		snapshot: async () => emptySnapshot({ generatedAt: "2026-11-26T00:00:00+09:00" }),
+	});
 	stops.push(() => server.stop(true));
 	const base = `http://127.0.0.1:${server.port}`;
 	const auth = { authorization: `Bearer ${TOKEN}` };

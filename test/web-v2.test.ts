@@ -7,7 +7,6 @@ import { chatOriginKey, GRAMMAR } from "../src/core/origin-key";
 import { Daemon } from "../src/daemon/daemon";
 import { callDaemon } from "../src/daemon/ipc";
 import { startDashboardServer } from "../src/dashboard/server";
-import type { DashboardSnapshot } from "../src/dashboard/snapshot";
 import { DiscordChannel } from "../src/discord/channel";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
@@ -27,24 +26,11 @@ import { notifyWebOwnerTurn } from "../src/web/notify";
 import { type WebDashboardOptions, webDashboardOptionsFor } from "../src/web/routes";
 import { webUploadRoot } from "../src/web/upload";
 import { OWNER, OWNER_DM, WaitingDiscordTransport } from "./helpers/bot-home";
+import { emptySnapshot } from "./helpers/dashboard-snapshot";
 import { daemonTestOptions } from "./helpers/disk";
 
 const LOCAL_TOKEN = "v2-test-token";
-const STUB_SNAPSHOT: DashboardSnapshot = {
-	generatedAt: "2026-11-25T22:30:00+09:00",
-	timezone: "Asia/Seoul",
-	daemon: { ok: false, error: "daemon_down" },
-	turns: { ok: false, error: "no_db" },
-	tasks: { ok: false, error: "no_db" },
-	lanes: { ok: false, error: "no_db" },
-	herdr: { ok: false, error: "off" },
-	approvals: { ok: false, error: "no_db" },
-	monitors: { ok: false, error: "no_db" },
-	alerts: { ok: false, error: "no_db" },
-	gates: { ok: false, error: "no_db" },
-	backup: { ok: false, error: "no_db" },
-	jobs: { ok: false, error: "no_db" },
-};
+const STUB_SNAPSHOT = emptySnapshot({ generatedAt: "2026-11-25T22:30:00+09:00" });
 
 const VALID_PNG = new Uint8Array([
 	0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00,
