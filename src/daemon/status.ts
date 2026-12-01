@@ -178,6 +178,8 @@ export function readStatusFromDb(
 			openGates: gates.some((gate) => gate.name === "ledger_unreadable")
 				? gates
 				: [{ name: "ledger_unreadable", detail: `error=${reason.replace(/\s+/g, " ").slice(0, 120)}` }, ...gates],
+			// hostSessions reads /proc, not the ledger, so it belongs here too.
+			hostSessions: hostSessionsInfo(gateOptions.hostSessionCeiling),
 			log: logHealth(dirname(dbPath)),
 			...frozenField(dirname(dbPath)),
 		};
