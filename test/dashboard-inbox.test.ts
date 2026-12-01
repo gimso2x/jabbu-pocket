@@ -267,8 +267,8 @@ describe("dashboard inbox", () => {
 		expect(html).toMatch(/<header class="topbar"[^>]*>/);
 		expect(html).toMatch(/<nav class="crumbs" aria-label="위치"><span>jabbu<\/span>.*<span[^>]*>인박스<\/span><\/nav>/);
 		expect(html).toContain('class="status-chips"');
-		expect(html).toMatch(/data-layout="board"[^>]*>Board</);
-		expect(html).toMatch(/data-layout="list"[^>]*>List</);
+		expect(html).toMatch(/data-layout="board"[^>]*>보드</);
+		expect(html).toMatch(/data-layout="list"[^>]*>목록</);
 		expect(html).toMatch(/<input[^>]*type="search"/);
 		const nav = /<nav class="sidenav"[^>]*>([\s\S]*?)<\/nav>/.exec(html)?.[1] ?? "";
 		for (const [view, label, count] of [

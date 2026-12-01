@@ -150,8 +150,8 @@ describe("the system view's 7일 비용 card", () => {
 		const snapshot = await snapshotOf(true);
 		const server = renderDashboardMain(snapshot, undefined, NOW, { view: "system" });
 		const card = cardOf(server);
-		expect(card.match(/<div class="limit-row" data-day=/g)).toHaveLength(7);
-		expect(card).toContain('data-day="11-24"><span class="limit-name">11-24</span>');
+		expect(card.match(/<button type="button" class="limit-row" data-day=/g)).toHaveLength(7);
+		expect(card).toContain('data-day="11-24" aria-pressed="false"><span class="limit-name">11-24</span>');
 		expect(card).toContain('<b class="limit-pct">$4.00</b>');
 		expect(card).toContain(
 			'<span class="gate-word">대화</span><span class="gate-label">배포 점검</span><code class="gate-detail">$5.00</code>',

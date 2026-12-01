@@ -49,7 +49,7 @@ export function costCardBody(cost: Section<CostLedgerInfo>): string {
 	const days = cost.days
 		.map(
 			(day) =>
-				`<div class="limit-row" data-day="${esc(day.day)}"><span class="limit-name">${esc(day.day)}</span><span class="meter" role="img" aria-label="${esc(day.day)} ${usd(day.cost)}"><i style="width:${Math.round((day.cost / peak) * 100)}%"></i>${marker}</span><b class="limit-pct">${usd(day.cost)}</b></div>`,
+				`<button type="button" class="limit-row" data-day="${esc(day.day)}" aria-pressed="false"><span class="limit-name">${esc(day.day)}</span><span class="meter" role="img" aria-label="${esc(day.day)} ${usd(day.cost)}"><i style="width:${Math.round((day.cost / peak) * 100)}%"></i>${marker}</span><b class="limit-pct">${usd(day.cost)}</b></button>`,
 		)
 		.join("");
 	const row = (session: { kind: string; title: string; cost: number }): string =>
@@ -92,7 +92,7 @@ export function renderLimitsPop(
 ): string {
 	if (usage === undefined) return "";
 	const wrap = (chips: string, tiles: string): string =>
-		`<div class="limits-pop"><button type="button" class="limits-trigger" aria-label="모델 한도 자세히" aria-expanded="false">${chips}</button><div class="limits-panel" role="tooltip">${tiles}</div></div>`;
+		`<div class="limits-pop"><button type="button" class="limits-trigger" aria-label="모델 한도 자세히" aria-expanded="false">${chips}</button><div class="limits-panel" role="region" aria-label="모델 한도 상세">${tiles}</div></div>`;
 	if (!usage.ok) {
 		return wrap(
 			`<span class="limit-chip is-muted"><i class="dot is-muted" aria-hidden="true"></i>한도 ?</span>`,
