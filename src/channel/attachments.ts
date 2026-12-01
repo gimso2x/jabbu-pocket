@@ -47,7 +47,6 @@ function attachmentExtension(name: string | undefined, mimetype: string | undefi
 	return "bin";
 }
 
-/** The shared `RIFF` head segment: WebP and AVIF differ only in the tag at offset 8. */
 const RIFF_HEAD = { offset: 0, bytes: [0x52, 0x49, 0x46, 0x46] };
 /** Every segment must match at its offset; WebP is `RIFF....WEBP` (a bare RIFF header is also WAVE/AVI). */
 export const IMAGE_MAGIC: Array<{ mime: string; segments: Array<{ offset: number; bytes: number[] }> }> = [
@@ -268,8 +267,7 @@ export async function saveInboundAttachment(input: {
 	const name = oneLine(file.name ?? file.id ?? "file", 120);
 	const url = file.url;
 	if (url === undefined) return `[첨부 실패: ${name} — url 없음]`;
-	// SVG is XML text, not raster magic: it is saved as a document (and scanned as text) instead of failing
-	// `not_an_image`, so a genuine SVG a user or Discord sends reaches the turn.
+	// SVG is XML text, not raster magic: it is saved as a document instead of failing `not_an_image`.
 	const isImage = (file.mimetype ?? "").startsWith("image/") && file.mimetype !== "image/svg+xml";
 	const maxBytes = isImage ? MAX_INBOUND_IMAGE_BYTES : MAX_INBOUND_DOC_BYTES;
 	const ext = attachmentExtension(file.name, file.mimetype);
