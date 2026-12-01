@@ -34,7 +34,7 @@ describe("CLI argument errors are usage errors (exit 2, one line)", () => {
 	test("unknown options, missing values and dash-leading values of every parser", async () => {
 		const runs = await Promise.all([
 			runMain(home.dir, ["drain", "--bogus"]),
-			runMain(home.dir, ["drain", "--help"]),
+			runMain(home.dir, ["drain", "--help", "x"]),
 			runMain(home.dir, ["drain", "--timeout"]),
 			runMain(home.dir, ["backup", "--keep", "-1"]),
 			runMain(home.dir, ["inject", "--bogus"]),
@@ -126,7 +126,7 @@ describe("CLI commands without a daemon", () => {
 		const bare = mkdtempSync(join(tmpdir(), "jabbu-cli-bare-"));
 		try {
 			const runs = [
-				await runMain(bare, ["daemon", "--help"]),
+				await runMain(bare, ["daemon", "--help", "x"]),
 				await runCliCapture(home.dir, ["doctor", "extra"]),
 				await runCliCapture(home.dir, ["reload", "--force"]),
 			];
