@@ -33,6 +33,7 @@ import {
 	MAX_TASK_BYTES,
 	OWNER_NAME_PATTERN,
 	runOmpPrint,
+	START_HERDR_TIMEOUT_MS,
 } from "./omp";
 import { secretsCwdProblem } from "./secrets-cwd";
 import { TASK_SPEC_SCHEMA } from "./task-spec-schema";
@@ -393,6 +394,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 		}
 		const herdrOptions = {
 			cwd: deps.workspaceDir,
+			timeoutMs: START_HERDR_TIMEOUT_MS,
 			...(deps.run === undefined ? {} : { run: deps.run }),
 			...(hostEntry?.herdrBin === undefined ? {} : { herdrBin: hostEntry.herdrBin }),
 		};

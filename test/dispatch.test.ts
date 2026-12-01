@@ -674,6 +674,54 @@ describe("herdr remote start cleanup on a failed first prompt (B-4)", () => {
 	});
 });
 
+describe("herdr start deadline", () => {
+	/** A runner that never answers until its abort signal fires. */
+	const hanging: ProcessRunner = (_cmd, opts) =>
+		new Promise((resolve) => {
+			opts.signal?.addEventListener("abort", () => resolve({ code: null, stdout: "", timedOut: false }), {
+				once: true,
+			});
+		});
+
+	test("a wedged remote herdr fails the start at the deadline instead of hanging", async () => {
+		const result = await within(
+			herdrRemoteStart({
+				sshTarget: "wsl",
+				name: "jabbu-x-1",
+				task: "t",
+				cwd: "/home/dev/work",
+				startTimeoutMs: 50,
+				options: { run: hanging },
+			}),
+			5_000,
+			"the wedged remote start failing",
+		);
+		expect(result.ok).toBe(false);
+	});
+
+	test("a wedged local herdr fails the start at the deadline instead of hanging", async () => {
+		const result = await within(
+			herdrStartAgent({ name: "t-1", task: "t", cwd: "/ws", startTimeoutMs: 50, options: { run: hanging } }),
+			5_000,
+			"the wedged local start failing",
+		);
+		expect(result.ok).toBe(false);
+	});
+
+	test("a caller's abort still refuses the start before the deadline", async () => {
+		const controller = new AbortController();
+		controller.abort();
+		const result = await herdrRemoteStart({
+			sshTarget: "wsl",
+			name: "jabbu-x-1",
+			task: "t",
+			cwd: "/home/dev/work",
+			options: { run: hanging, signal: controller.signal },
+		});
+		expect(result).toEqual({ ok: false, error: "aborted before the agent started" });
+	});
+});
+
 describe("herdr follow-up delivery check", () => {
 	const fail = (code: string): RunProcessResult => ({
 		code: 1,

@@ -13,6 +13,7 @@ import {
 	herdrInterruptAgent,
 	herdrPromptExisting,
 	herdrReadAgent,
+	START_HERDR_TIMEOUT_MS,
 } from "../dispatch/omp";
 import { taskOriginKey } from "../lanes/status";
 import type { LogFields } from "../log";
@@ -73,17 +74,22 @@ export type HerdrStart = (row: TaskRow, prompt: string, closeOnPromptFailure: bo
 
 /** The herdr worker: the herdr CLI functions as they are. `startHerdr` is the caller's herdr start (local, remote, agy). */
 export function herdrRuntime(optionsOf: (row: TaskRow) => HerdrRunnerOptions, startHerdr?: HerdrStart): TaskRuntime {
+	// Non-start calls carry the start-path bound unless the caller set its own (the sweep's 20 s).
+	const options = (row: TaskRow): HerdrRunnerOptions => {
+		const base = optionsOf(row);
+		return base.timeoutMs === undefined ? { ...base, timeoutMs: START_HERDR_TIMEOUT_MS } : base;
+	};
 	return {
 		start: (row, prompt, closeOnPromptFailure = false) =>
 			startHerdr === undefined
 				? Promise.resolve({ ok: false, error: "herdr 시작 함수가 주어지지 않았습니다" })
 				: startHerdr(row, prompt, closeOnPromptFailure),
-		exists: (row) => herdrAgentExists(row.agent, optionsOf(row)),
-		status: (row) => herdrAgentStatus(row.agent, optionsOf(row)),
-		prompt: (row, text) => herdrPromptExisting(row.agent, text, optionsOf(row)),
-		read: (row) => herdrReadAgent(row.agent, optionsOf(row)),
-		interrupt: (row) => herdrInterruptAgent(row.agent, optionsOf(row)),
-		close: (row) => herdrCloseTaskAgent(row.agent, optionsOf(row)),
+		exists: (row) => herdrAgentExists(row.agent, options(row)),
+		status: (row) => herdrAgentStatus(row.agent, options(row)),
+		prompt: (row, text) => herdrPromptExisting(row.agent, text, options(row)),
+		read: (row) => herdrReadAgent(row.agent, options(row)),
+		interrupt: (row) => herdrInterruptAgent(row.agent, options(row)),
+		close: (row) => herdrCloseTaskAgent(row.agent, options(row)),
 	};
 }
 
