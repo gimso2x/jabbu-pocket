@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
@@ -10,7 +10,7 @@ import type { OmpFinal } from "../omp/driver";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { RpcOmpDriver } from "../omp/rpc-driver";
 import { checkOmpRuntime, type OmpRuntimeProblem } from "../omp/runtime-check";
-import { lastSyncPath, profileAgentDir, runProfileSync, sourceAgentDir, syncProfile, userHomeOf } from "./omp-sync";
+import { lastSyncText, profileAgentDir, runProfileSync, sourceAgentDir, syncProfile, userHomeOf } from "./omp-sync";
 
 /** Profile-sync helpers, still reachable from `omp.ts` for the other CLI modules that import them here. */
 export { profileAgentDir, runProfileSync, sourceAgentDir } from "./omp-sync";
@@ -120,9 +120,7 @@ async function ompStatus(deps: OmpCliDeps): Promise<number> {
 	else {
 		const target = profileAgentDir(userHomeOf(deps.env), profile);
 		deps.out(`profile=${profile} dir=${target} exists=${existsSync(target) ? "yes" : "no"}`);
-		const lastSync = existsSync(lastSyncPath(deps.homeDir))
-			? readFileSync(lastSyncPath(deps.homeDir), "utf8").trim()
-			: "never";
+		const lastSync = lastSyncText(deps.homeDir);
 		let pending: string;
 		try {
 			pending = String(

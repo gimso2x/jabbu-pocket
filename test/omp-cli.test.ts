@@ -228,6 +228,18 @@ describe("AC-6b: login check and profile-aware doctor/gates", () => {
 		expect(f.lines.some((l) => /current|previous|installed/.test(l))).toBe(false);
 	});
 
+	test("omp status shows last_sync=never for a torn stamp (r38 F8)", async () => {
+		writeConfig({ ompProfile: "jabbu" });
+		const f = fake();
+		// A torn stamp (no parseable ts=) reads as never, not as raw garbage.
+		mkdirSync(join(home, "omp"), { recursive: true });
+		writeFileSync(join(home, "omp", "last-sync"), "2026-11-12T00:00:00.000Z changed=\n");
+		expect(await omp(f, "status")).toBe(0);
+		expect(f.lines).toContain(
+			"last_sync=never pending_changes=unknown (source agent dir /inherited/agent does not exist)",
+		);
+	});
+
 	test("omp status without a config checks the omp on PATH, and fails when there is none", async () => {
 		const f = fake();
 		expect(await ompCommand(["status"], home, {}, deps(f, { HOME: userHome, PATH: "/nonexistent" }))).toBe(1);
@@ -370,6 +382,37 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		const quiet = ["warn skipped broken link skills/broken -> ../nowhere", "omp_profile_sync changed=0"];
 		expect(sync().lines).toEqual(quiet);
 		expect(sync(true).lines).toEqual(quiet);
+	});
+
+	test("a dry run with a missing profile dir lists every change instead of just 'created' (r38 F8)", () => {
+		const listed = syncProfile({ source, target, userHome, dryRun: true });
+		expect(listed.changed).toContain(`created ${target}`);
+		expect(listed.changed).toContain("copied RULES.md");
+		expect(listed.changed).toContain("copied managed-skills/m1/SKILL.md");
+		expect(listed.changed).toContain("copied config.yml (agent paths rewritten)");
+		expect(listed.changed).toContain(`linked agent.db -> ${join(source, "agent.db")}`);
+		expect(existsSync(target)).toBe(false);
+		// The dry-run list is exactly what the real sync applies.
+		const applied = syncProfile({ source, target, userHome });
+		expect([...listed.changed].sort()).toEqual([...applied.changed].sort());
+		expect([...listed.warnings].sort()).toEqual([...applied.warnings].sort());
+	});
+
+	test("a stamp write failure warns instead of failing a sync that applied (r38 F8)", () => {
+		// last-sync is a directory, so the atomic stamp rename cannot land.
+		mkdirSync(join(home, "omp", "last-sync"), { recursive: true });
+		const { code, lines } = sync(true);
+		expect(code).toBeGreaterThan(0);
+		expect(lines.some((l) => l.startsWith("warn last-sync stamp not written"))).toBe(true);
+		expect(lines.at(-1)).toBe(`omp_profile_sync changed=${code}`);
+		expect(lstatSync(join(home, "omp", "last-sync")).isDirectory()).toBe(true);
+		expect(readdirSync(join(home, "omp")).filter((name) => name.includes(".tmp-"))).toEqual([]);
+	});
+
+	test("a successful sync writes last-sync in the validated ts= shape (r38 F8)", () => {
+		const { code } = sync(true);
+		expect(code).toBeGreaterThan(0);
+		expect(readFileSync(join(home, "omp", "last-sync"), "utf8")).toBe(`ts=2026-11-12T00:00:00.000Z changed=${code}\n`);
 	});
 
 	test("later syncs: deletions mirrored, owner skills added/updated, the bot's own skills and memory kept", () => {
