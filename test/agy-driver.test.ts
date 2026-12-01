@@ -2469,6 +2469,28 @@ test("a resumed session whose first prompt finds no trajectory reopens a new ses
 	await driver.stop();
 });
 
+test("a reopened session keeps only the reopened turn's user entry, not the dead session's transcript", async () => {
+	const harness = makeHarness();
+	const old = await pinSession(harness);
+	const driver = harness.make();
+	await driver.start();
+	expect(await driver.openSession()).toEqual({ resumed: true, sessionId: old });
+	// A failed first turn leaves entries behind but no answer, so the next prompt still reopens.
+	const failed = nextFinal(driver);
+	await driver.prompt("@refuse first");
+	expect(await failed).toMatchObject({ status: "error" });
+	const deadLeaf = await driver.leafId();
+	expect(deadLeaf).not.toBeNull();
+	const done = nextFinal(driver);
+	await driver.prompt("@lostload second");
+	expect(await done).toMatchObject({ status: "completed", text: "REPLY3:@lostload second" });
+	const entries = (await driver.entriesSince()).entries;
+	expect(entries.filter((entry) => entry.message?.role === "user")).toHaveLength(1);
+	expect(entries).toHaveLength(2);
+	await expect(driver.entriesSince(deadLeaf ?? "")).rejects.toMatchObject({ code: "unknown_since" });
+	await driver.stop();
+});
+
 test("trajectory loss is retried once, and only on a resumed session before its first answer", async () => {
 	// Both attempts fail: the turn ends error, and no turn is left open.
 	const harness = makeHarness();
