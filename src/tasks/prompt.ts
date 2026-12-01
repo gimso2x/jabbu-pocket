@@ -1,4 +1,5 @@
 import { relative } from "node:path";
+import { contextMapPointer } from "../safety/prompt-files";
 import { offsetLabel } from "../time";
 
 export interface TaskPromptInput {
@@ -20,6 +21,8 @@ export interface TaskPromptInput {
 	/** The bot's zone (`config.timezone`) and the prompt's time: `updated` is written with the offset in force now. */
 	timezone: string;
 	now: number;
+	/** The owner's context map file (`<home>/workspace/context-map.md`): when it exists the worker is told where it is. */
+	contextMap?: string;
 }
 
 /** The pre-resume check as prompt and result lines: findings with the instruction to fix first, notes without one. */
@@ -35,6 +38,7 @@ export function buildTaskPrompt(input: TaskPromptInput): string {
 	const header = [
 		...(input.plans ?? []).map((plan) => `스펙: ${plan}`),
 		`너는 ${input.taskId} 담당이다. 작업 디렉터리는 ${input.worktree} (branch ${input.branch}), 기준 문서는 ${where}다.`,
+		...[contextMapPointer(input.contextMap)].filter((line) => line !== ""),
 		...(input.mode === "new"
 			? ["시작: spec.md를 읽고 PROGRESS.md의 단계 목록부터 채운다. 단계마다 확인할 수 있는 완료 조건을 붙인다."]
 			: [

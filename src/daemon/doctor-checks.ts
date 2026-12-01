@@ -6,6 +6,7 @@ import { CODE_ROLLBACK_JOURNAL, type CodeRollbackJournal, readCodeRollbackJourna
 import { BUNDLE_SOURCES, readStamp } from "../ops/backup";
 import { BACKUP_FUTURE_TOLERANCE_MS, BACKUP_MAX_AGE_MS, SWEEP_STALLED_MS } from "../ops/gates";
 import { OWNER_NOTES_MAX_BYTES, PERSONA_MAX_BYTES, SOUL_MAX_BYTES } from "../safety/prompt";
+import { CONTEXT_MAP_MAX_BYTES } from "../safety/prompt-files";
 import { readSweepHeartbeat } from "./heartbeat";
 
 /** `\uXXXX` for every control and format character, so a value read from a file cannot start a new doctor line. */
@@ -230,7 +231,7 @@ function isUnderBundleSource(path: string, homeDir: string): boolean {
 }
 
 /**
- * `warn` lines for the workspace files the floors prompt injects (`persona.md`, `soul.md`, `owner.md`) at or over 90%
+ * `warn` lines for the workspace files the floors prompt injects (`persona.md`, `soul.md`, `owner.md`, `context-map.md`) at or over 90%
  * of their cap, or past it (then their tail is cut off). Sizes are of the symlink target; a missing file says nothing.
  */
 export function checkInjectedFiles(homeDir: string, warn: (name: string, detail: string) => void): void {
@@ -238,6 +239,7 @@ export function checkInjectedFiles(homeDir: string, warn: (name: string, detail:
 		["persona.md", PERSONA_MAX_BYTES],
 		["soul.md", SOUL_MAX_BYTES],
 		["owner.md", OWNER_NOTES_MAX_BYTES],
+		["context-map.md", CONTEXT_MAP_MAX_BYTES],
 	];
 	for (const [name, cap] of caps) {
 		let size: number;

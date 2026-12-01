@@ -18,6 +18,7 @@ import { type AggregatingLogger, createAggregatingLogger, startServiceAlive } fr
 import { LogDirError, openLogSink } from "../ops/logfile";
 import { testHostLoad, testStatfs } from "../ops/test-host-hooks";
 import { redact } from "../redact";
+import { contextMapFile } from "../safety/prompt-files";
 import { indexRuntimeSecrets } from "../safety/secret-index";
 import { NewerSchemaError, SCHEMA_VERSION } from "../store/schema-version";
 import { WebBinding } from "../web/binding";
@@ -201,6 +202,7 @@ export async function runDaemon(
 		persona: join(config.homeDir, "workspace", "persona.md"),
 		soul: join(config.homeDir, "workspace", "soul.md"),
 		owner: join(config.homeDir, "workspace", "owner.md"),
+		contextMap: contextMapFile(config.homeDir),
 		secrets: { secretsDir: join(config.homeDir, "secrets"), configFile: join(config.homeDir, "config.json") },
 	};
 	// Seed the known-secret value index before anything can answer: masking sits below the agent.

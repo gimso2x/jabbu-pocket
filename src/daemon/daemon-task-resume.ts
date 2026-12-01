@@ -9,6 +9,7 @@ import { AGY_RATE_LIMIT_HEAD } from "../omp/agy-quota";
 import type { OmpSessionDriver } from "../omp/driver";
 import { RpcOmpDriver } from "../omp/rpc-driver";
 import { buildWorkerFloorsPrompt } from "../safety/prompt";
+import { contextMapFile } from "../safety/prompt-files";
 import type { TaskDispatchDeps } from "../tasks/dispatch";
 import type { TaskLedger, TaskRow } from "../tasks/ledger";
 import { agyWorkspacesOf } from "../tasks/records";
@@ -145,6 +146,7 @@ export function taskResumeDeps(ctx: DaemonContext, ledger: TaskLedger, row: Task
 		now: () => clock.now(),
 		timezone: config.timezone,
 		workspaceDir: config.workspaceDir,
+		contextMap: contextMapFile(config.homeDir),
 		...(config.dispatchHosts === undefined ? {} : { dispatchHosts: config.dispatchHosts }),
 		...(config.recordsRepo === undefined ? {} : { recordsRepo: config.recordsRepo }),
 		...(config.workerOmpArgs === undefined ? {} : { workerOmpArgs: config.workerOmpArgs }),

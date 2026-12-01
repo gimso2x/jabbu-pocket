@@ -29,6 +29,7 @@ import { resolveTaskHost, type TaskHostOps, type TaskResumeOps } from "./host";
 import type { TaskLedger, TaskRow } from "./ledger";
 import { buildAcceptedCard, postToThread, setStatusReaction, type TaskChatLog } from "./notify";
 import { buildTaskPrompt, resumeCheckLines } from "./prompt";
+import { promptClockOf } from "./prompt-clock";
 import {
 	agyWorkspacesOf,
 	promptDocsOf,
@@ -59,6 +60,7 @@ export interface TaskDispatchDeps {
 	/** Config `idStart` as of now (a getter: a reload applies to the next [TASK]). */
 	idStart?: () => number | undefined;
 	workspaceDir: string;
+	contextMap?: string;
 	dispatchHosts?: Record<string, HostEntry>;
 	/** Config `recordsRepo`: the task records go there (a remote task's to its host's `recordsDir`), never on the branch. */
 	recordsRepo?: string;
@@ -322,8 +324,7 @@ export async function startTask(
 			worktree: row.worktree,
 			branch: row.branch,
 			instruction: input.task,
-			timezone: deps.timezone,
-			now: deps.now(),
+			...promptClockOf(deps),
 		});
 		const started = await startAgent(deps, row, prompt, true);
 		if (!started.ok) return await fail(started.error);
@@ -392,8 +393,7 @@ export async function resumeTask(
 			resumeFindings: check.findings,
 			resumeNotes: check.notes,
 			...(handoff === undefined ? {} : { handoff }),
-			timezone: deps.timezone,
-			now: deps.now(),
+			...promptClockOf(deps),
 		});
 	const fail = releaseHold(deps.ledger, row); // lift an owner hold on the task before sending the resume
 	let how: string;

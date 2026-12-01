@@ -16,7 +16,6 @@ import { type BackupResult, DEFAULT_KEEP, runBackup } from "../ops/backup";
 import { BackupError } from "../ops/backup-error";
 import { clearFreeze, freezePath, readFreeze, writeFreeze } from "../ops/freeze";
 import { gateOptionsFromConfig } from "../ops/gates";
-import { DEFAULT_SESSION_RETENTION_DAYS, gcSessions } from "../ops/gc";
 import { OffsiteError, type OffsiteResult, runOffsite } from "../ops/offsite";
 import { testHostLoad, testStatfs } from "../ops/test-host-hooks";
 import { APPLY_USAGE, applyCommand } from "./apply";
@@ -25,7 +24,8 @@ import { DASHBOARD_USAGE, dashboardCommand } from "./dashboard";
 import { DELIVERIES_USAGE, deliveriesCommand } from "./deliveries";
 import { DRAIN_USAGE, drainCommand } from "./drain";
 import { GATES_USAGE, type GatesCommandDeps, gatesCommand } from "./gates";
-import { hasHomeDatabase, loadConfigIfPresent } from "./home-config";
+import { gcCommand } from "./gc";
+import { loadConfigIfPresent } from "./home-config";
 import { INIT_USAGE, initCommand } from "./init";
 import { LANES_USAGE, lanesCommand } from "./lanes";
 import { joinLines, parseArgsReason, stripExtensionPath } from "./linear-text";
@@ -34,6 +34,7 @@ import { OMP_USAGE, ompCommand } from "./omp";
 import { ONBOARDING_USAGE, onboardingCommand } from "./onboarding";
 import { QUOTA_USAGE, quotaCommand } from "./quota";
 import { RESTORE_USAGE, restoreCommand } from "./restore";
+import { SKILLMAP_USAGE, skillmapCommand } from "./skillmap";
 import { SKILLS_USAGE, skillsCommand } from "./skills";
 import { TASKS_USAGE, tasksCommand } from "./tasks";
 import { TRACE_INPUTS_USAGE, traceInputsCommand } from "./trace-inputs";
@@ -69,7 +70,7 @@ ${GATES_USAGE}  inject --origin discord/<dm|ch>/ID --as-owner --text <t> [--quot
                                  while no daemon listens (a restart) it tries again every 2s for up to 3 minutes
   reload                         running daemon re-reads config.json (also SIGHUP): policy fields apply live,
                                  startup-bound fields are listed as restart_required; an invalid file changes nothing
-${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${DASHBOARD_USAGE}${TRACE_INPUTS_USAGE}`;
+${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${SKILLMAP_USAGE}${DASHBOARD_USAGE}${TRACE_INPUTS_USAGE}`;
 
 /** The fields `renderStatusText` and `--json` readers rely on; a reply without them is not a status report. */
 function isStatusReport(value: unknown): value is StatusReport {
@@ -92,26 +93,6 @@ function isStatusResponse(value: unknown): value is { ok: true; status: StatusRe
 	if (typeof value !== "object" || value === null) return false;
 	const res = value as { ok?: unknown; status?: unknown };
 	return res.ok === true && isStatusReport(res.status);
-}
-
-function gcCommand(args: string[], homeDir: string): number {
-	const { values } = parseArgs({ args, options: { "dry-run": { type: "boolean" } } });
-	if (!hasHomeDatabase("gc", homeDir)) return 1;
-	const dryRun = values["dry-run"] === true;
-	const retentionDays =
-		loadConfigIfPresent(homeDir, { checkTokens: false })?.sessionRetentionDays ?? DEFAULT_SESSION_RETENTION_DAYS;
-	const result = gcSessions({ homeDir, retentionDays, now: Date.now(), dryRun });
-	const verb = dryRun ? "would_remove" : "removed";
-	for (const path of result.removed) process.stdout.write(`gc ${verb} path=${path}\n`);
-	for (const key of result.threadOriginsRemoved) process.stdout.write(`gc thread_${verb} origin=${key}\n`);
-	for (const key of result.monitorOriginsRemoved) process.stdout.write(`gc monitor_${verb} origin=${key}\n`);
-	for (const path of result.laneArtifactsRemoved) process.stdout.write(`gc lane_artifacts_${verb} path=${path}\n`);
-	for (const name of result.applyReceiptsRemoved) process.stdout.write(`gc apply_receipt_${verb} name=${name}\n`);
-	for (const name of result.sessionBackupsRemoved) process.stdout.write(`gc session_backup_${verb} name=${name}\n`);
-	process.stdout.write(
-		`gc_done ${verb}=${result.removed.length} retained=${result.retained.length} threads=${result.threadOriginsRemoved.length} monitors=${result.monitorOriginsRemoved.length} lane_artifacts=${result.laneArtifactsRemoved.length} lane_artifacts_skipped=${result.laneArtifactsSkipped.length} sessions_skipped=${result.sessionsSkipped.length} apply_receipts=${result.applyReceiptsRemoved.length} session_backups=${result.sessionBackupsRemoved.length} inbound=${result.ledgerRemoved.inbound} inbound_orphans=${result.ledgerRemoved.inboundOrphans} deliveries=${result.ledgerRemoved.deliveries} monitor_events=${result.ledgerRemoved.monitorEvents} monitor_slots=${result.ledgerRemoved.monitorSlots} inbound_conflicts=${result.ledgerRemoved.inboundConflicts} web_messages=${result.ledgerRemoved.webMessages}\n`,
-	);
-	return 0;
 }
 
 const firstLine = (text: string | undefined): string => escapeControl(text?.trim().split("\n")[0]?.trim() ?? "");
@@ -544,6 +525,8 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 				return await lanesCommand(rest, homeDir);
 			case "skills":
 				return skillsCommand(rest, env);
+			case "skillmap":
+				return skillmapCommand(rest, homeDir);
 			case "dashboard":
 				return await dashboardCommand(rest, homeDir);
 			case "trace-inputs":

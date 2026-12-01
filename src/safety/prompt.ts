@@ -10,6 +10,7 @@ import { isPersonaOrigin } from "../monitors/tools";
 import { newestSessionFile } from "../omp/session-heal";
 import { cacheCallOf, cacheTtlMs } from "../ops/cache-monitor";
 import {
+	contextMapPointer,
 	OWNER_DOCS_MAX_BYTES,
 	OWNER_NOTES_MAX_BYTES,
 	openRegularFile,
@@ -618,7 +619,9 @@ export function spawnSystemPrompt(options: SpawnPromptOptions): string {
 					report,
 					options.key,
 				);
-	const text = prefix.floors + prefix.owner + floors.dynamic;
+	// A lane has no owner docs (and no pin): it is only told where the context map is, so it can read it when needed.
+	const pointer = isLaneOrigin(originKey) ? contextMapPointer(options.files?.contextMap) : "";
+	const text = prefix.floors + prefix.owner + (pointer === "" ? "" : `\n\n${pointer}`) + floors.dynamic;
 	const epoch = /^e(\d+)$/.exec(basename(sessionDir))?.[1];
 	log.info("omp_spawn_prompt", {
 		origin: originKey,

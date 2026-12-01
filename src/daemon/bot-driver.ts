@@ -24,6 +24,7 @@ export interface BotDriverFactoryDeps {
 		persona: string;
 		soul: string;
 		owner: string;
+		contextMap?: string;
 		secrets: { secretsDir: string; configFile: string };
 	};
 	onPersonaError: (error: unknown, path: string) => void;

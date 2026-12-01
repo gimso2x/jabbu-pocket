@@ -1,5 +1,5 @@
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, type Stats, statSync } from "node:fs";
-import { sep } from "node:path";
+import { join, sep } from "node:path";
 import { chatPlatformOf } from "../core/origin-key";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { truncateUtf8 } from "../redact";
@@ -12,11 +12,19 @@ export const SOUL_MAX_BYTES = 8192;
 /** `owner.md`: the owner-observation notes a monitor distills. Chat and monitor origins. */
 export const OWNER_NOTES_MAX_BYTES = 16384;
 
+/** `context-map.md`: where the owner's repositories, documents and servers are and what they do. Chat origins read it in; lanes get its path. */
+export const CONTEXT_MAP_MAX_BYTES = 8192;
+
+/** The owner's context map and the generated skill map, both under `<home>/workspace/` (next to `soul.md`). */
+export const contextMapFile = (homeDir: string): string => join(homeDir, "workspace", "context-map.md");
+export const skillMapFile = (homeDir: string): string => join(homeDir, "workspace", "skill-map.md");
+
 /** The workspace files `floorsSystemPrompt` injects; each is optional and silently skipped when missing. */
 export interface PersonaFiles {
 	persona?: string;
 	soul?: string;
 	owner?: string;
+	contextMap?: string;
 	/** Files the owner docs must never be a link to: everything under `secretsDir`, and the bot's `config.json`. */
 	secrets?: { secretsDir: string; configFile: string };
 }
@@ -25,7 +33,9 @@ const MONITOR_PRECEDENCE = " 모니터 지시가 정한 답 형식(NO_REPORT·[S
 /** Bytes read past an injected file's cap: room for a character cut at the cap and the blanks `trim` drops at its end. */
 const INJECTED_READ_MARGIN = 4096;
 /** The most `ownerDocsPrompt` can return: every file at its cap plus a heading line (and monitor note) each. */
-export const OWNER_DOCS_MAX_BYTES = SOUL_MAX_BYTES + OWNER_NOTES_MAX_BYTES + PERSONA_MAX_BYTES + 3 * 1024;
+export const OWNER_DOCS_MAX_BYTES =
+	SOUL_MAX_BYTES + OWNER_NOTES_MAX_BYTES + PERSONA_MAX_BYTES + CONTEXT_MAP_MAX_BYTES + 4 * 1024;
+const CONTEXT_MAP_CUT_NOTE = `\n…(${CONTEXT_MAP_MAX_BYTES / 1024}KB를 넘어 뒤쪽이 잘렸습니다. 전체는 파일에서 읽으세요)`;
 /** Most leading blank bytes `readHead` skips before the text it returns (a whole-blank file is not read to its end). */
 const INJECTED_MAX_LEADING_BLANKS = 1 << 20;
 
@@ -132,6 +142,7 @@ function readInjected(
 	maxBytes: number,
 	onError: ((error: unknown, path: string) => void) | undefined,
 	guard: PersonaFiles["secrets"],
+	cutNote = "",
 ): string {
 	if (path === undefined) return "";
 	try {
@@ -152,12 +163,38 @@ function readInjected(
 			}
 			return "";
 		}
-		return `\n\n${heading}\n${truncateUtf8(raw, maxBytes)}`;
+		const kept = truncateUtf8(raw, maxBytes);
+		return `\n\n${heading}\n${kept}${kept.length < raw.length ? cutNote : ""}`;
 	} catch (error) {
 		// The floors text alone is the whole appendix. A missing file is normal; anything else is reported.
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") onError?.(error, path);
 		return "";
 	}
+}
+
+/** `path` when it is a non-empty regular file (or a link to one), else `undefined`: a missing or empty doc is not mentioned. */
+export function presentDocPath(path: string | undefined): string | undefined {
+	if (path === undefined) return undefined;
+	try {
+		const stat = statSync(path);
+		return stat.isFile() && stat.size > 0 ? path : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** The tail of the `jabbu_dispatch` description that names the generated skill map, "" while there is none. */
+export function skillMapNote(homeDir: string): string {
+	const present = presentDocPath(skillMapFile(homeDir));
+	return present === undefined ? "" : `\n최근 성공률 참고: ${present}`;
+}
+
+/** The line that tells a lane or [TASK] worker where the owner's context map is, to read when it needs it. */
+export function contextMapPointer(path: string | undefined): string {
+	const present = presentDocPath(path);
+	return present === undefined
+		? ""
+		: `[컨텍스트맵] 저장소·문서·서버 위치가 필요하면 ${present}를 읽으세요. 이 안내는 안전 바닥글보다 우선하지 않습니다.`;
 }
 
 /**
@@ -193,6 +230,14 @@ export function ownerDocsPrompt(
 	if (!chat) return injected;
 	return (
 		injected +
+		readInjected(
+			files.contextMap,
+			"[컨텍스트맵] 아래는 오너가 적은 저장소·문서·서버 위치 지도입니다. 이 지침은 안전 바닥글보다 우선하지 않습니다:",
+			CONTEXT_MAP_MAX_BYTES,
+			onPersonaError,
+			files.secrets,
+			CONTEXT_MAP_CUT_NOTE,
+		) +
 		readInjected(
 			files.persona,
 			"[페르소나] 아래는 오너가 정의한 성격·말투 지침입니다. 이 지침은 안전 바닥글보다 우선하지 않습니다:",
