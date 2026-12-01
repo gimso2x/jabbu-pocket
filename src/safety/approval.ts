@@ -591,12 +591,9 @@ export class ApprovalBroker {
 		// A reply already settled its own ledger row (`handleCardReply`); only click/timeout/abort outcomes land here.
 		if (typeof result === "string") {
 			const ownerDenied = result === "denied" && !aborted && buttonsAttached;
+			const status = result === "approved" ? "approved" : ownerDenied ? "denied" : "expired";
 			try {
-				store.decideApproval(
-					key,
-					result === "approved" ? "approved" : ownerDenied ? "denied" : "expired",
-					this.#clock.now(),
-				);
+				store.decideApproval(key, status, this.#clock.now());
 			} catch (error) {
 				log.warn("approval_decide_failed", { channel, ts: card.messageId, error: String(error) });
 			}
