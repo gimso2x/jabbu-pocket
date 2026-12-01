@@ -5,8 +5,12 @@ import { parseProcStat } from "../scripts/bench/dashboard-idle";
 const SCRIPT = join(resolve(import.meta.dir, ".."), "scripts", "bench", "dashboard-idle.ts");
 
 test("AC-A1: a short run prints one JSON line whose tick fields are finite and total adds up", async () => {
-	const child = Bun.spawn([process.execPath, SCRIPT, "--seconds", "3"], { stdout: "pipe", stderr: "pipe" });
+	const child = Bun.spawn([process.execPath, SCRIPT, "--seconds", "3", "--warmup", "2"], {
+		stdout: "pipe",
+		stderr: "pipe",
+	});
 	// A hung run is killed, which ends the reads below; this is a bound, not a pause.
+	// sleep-ok: kill bound of a hung child, not a wait for a state
 	const timer = setTimeout(() => child.kill("SIGKILL"), 14_000);
 	const [out, err, code] = await Promise.all([
 		new Response(child.stdout).text(),

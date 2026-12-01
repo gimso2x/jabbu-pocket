@@ -3,6 +3,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { LiveView } from "../src/core/live-turn";
+import { gatedLive, IDLE_RECHECK_MS } from "../src/dashboard/live-gate";
 import { cacheSlowCommands, SLOW_COMMAND_TTL_MS } from "../src/dashboard/run-cache";
 import type { DashboardSnapshot } from "../src/dashboard/snapshot";
 import { createStampedSnapshotCache, homeChangeStamp, SNAPSHOT_MAX_AGE_MS } from "../src/dashboard/snapshot-cache";
@@ -109,6 +111,51 @@ describe("home change stamp", () => {
 			mkdirSync(join(home, "jobs"));
 			writeFileSync(join(home, "jobs", "a.json"), "{}");
 			expect(stamp()).not.toBe(second);
+			writer.close();
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+});
+
+const running = (seq: number): LiveView => ({
+	seq,
+	updatedAt: seq,
+	inboundId: "m1",
+	text: "",
+	thinking: "",
+	toolCalls: [],
+	running: [],
+	done: [],
+});
+
+describe("gated live read", () => {
+	test("an idle answer is reused until the ledger is committed to or the recheck time passes; a running turn is always read", async () => {
+		const home = mkdtempSync(join(tmpdir(), "jabbu-live-gate-"));
+		try {
+			const writer = new Database(join(home, "jabbu.db"), { create: true });
+			writer.run("CREATE TABLE t (x INTEGER)");
+			const clock = { t: 1_000 };
+			const answers: Array<LiveView | null> = [null, null, running(1), running(1), null, null];
+			let reads = 0;
+			const read = async () => {
+				reads++;
+				return answers.shift() ?? null;
+			};
+			const gated = () => gatedLive(home, "origin", read, () => clock.t);
+			expect(await gated()).toBeNull();
+			expect(await gated()).toBeNull();
+			expect(reads).toBe(1);
+			writer.run("INSERT INTO t VALUES (1)");
+			expect(await gated()).toBeNull();
+			expect(reads).toBe(2);
+			clock.t += IDLE_RECHECK_MS;
+			expect((await gated())?.seq).toBe(1);
+			expect((await gated())?.seq).toBe(1);
+			expect(reads).toBe(4);
+			expect(await gated()).toBeNull();
+			expect(await gated()).toBeNull();
+			expect(reads).toBe(5);
 			writer.close();
 		} finally {
 			rmSync(home, { recursive: true, force: true });

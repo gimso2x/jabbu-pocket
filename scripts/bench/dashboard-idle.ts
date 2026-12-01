@@ -21,8 +21,8 @@ const ROOT = resolve(import.meta.dir, "..", "..");
 const TAB_POLL_MS = 15_000;
 /** The second tab polls half a period after the first, as two tabs opened at different times do. */
 const SECOND_TAB_OFFSET_MS = 7_500;
-/** A fresh process keeps compiling and collecting for a few seconds; the window opens after that. */
-const WARMUP_MS = 5_000;
+/** A fresh process keeps compiling and collecting for a while; the window opens after this many seconds (`--warmup`). */
+const DEFAULT_WARMUP_SECONDS = 15;
 const LIVE_ORIGIN = "review/skills";
 
 export interface IdleResult {
@@ -189,7 +189,7 @@ async function readSnapshot(base: string): Promise<void> {
 }
 
 /** One measurement of the checkout `repo`: `seconds` of two open tabs after the first snapshot is in. */
-export async function measureIdle(repo: string, seconds: number): Promise<IdleResult> {
+export async function measureIdle(repo: string, seconds: number, warmupSeconds = DEFAULT_WARMUP_SECONDS): Promise<IdleResult> {
 	const board = startFakeBoard();
 	const port = freePort();
 	const seed = seedHome(repo, board.port, port);
@@ -216,7 +216,7 @@ export async function measureIdle(repo: string, seconds: number): Promise<IdleRe
 				timers.push(setInterval(poll, TAB_POLL_MS));
 			}, SECOND_TAB_OFFSET_MS),
 		);
-		await Bun.sleep(WARMUP_MS);
+		await Bun.sleep(warmupSeconds * 1000);
 		const before = readTicks(child.pid);
 		// The measuring window itself: the tabs act on their own timers meanwhile.
 		await Bun.sleep(seconds * 1000);
@@ -264,6 +264,7 @@ async function compare(
 	baseSha: string,
 	runs: number,
 	seconds: number,
+	warmupSeconds: number,
 	maxRatio: number,
 	maxSpread: number,
 ): Promise<number> {
@@ -272,8 +273,8 @@ async function compare(
 	const workTotals: number[] = [];
 	try {
 		for (let run = 0; run < runs; run++) {
-			baseTotals.push((await measureIdle(base.dir, seconds)).totalTicks);
-			workTotals.push((await measureIdle(ROOT, seconds)).totalTicks);
+			baseTotals.push((await measureIdle(base.dir, seconds, warmupSeconds)).totalTicks);
+			workTotals.push((await measureIdle(ROOT, seconds, warmupSeconds)).totalTicks);
 		}
 	} finally {
 		base.remove();
@@ -295,6 +296,7 @@ if (import.meta.main) {
 		args: Bun.argv.slice(2),
 		options: {
 			seconds: { type: "string", default: "60" },
+			warmup: { type: "string", default: String(DEFAULT_WARMUP_SECONDS) },
 			repo: { type: "string" },
 			"compare-base": { type: "string" },
 			runs: { type: "string", default: "3" },
@@ -303,16 +305,18 @@ if (import.meta.main) {
 		},
 	});
 	const seconds = Number(values.seconds);
+	const warmup = Number(values.warmup);
 	if (!Number.isFinite(seconds) || seconds <= 0) throw new Error("--seconds must be a positive number");
 	if (values["compare-base"] !== undefined) {
 		process.exitCode = await compare(
 			values["compare-base"],
 			Number(values.runs),
 			seconds,
+			warmup,
 			Number(values["max-ratio"]),
 			Number(values["max-spread"]),
 		);
 	} else {
-		process.stdout.write(`${JSON.stringify(await measureIdle(values.repo === undefined ? ROOT : resolve(values.repo), seconds))}\n`);
+		process.stdout.write(`${JSON.stringify(await measureIdle(values.repo === undefined ? ROOT : resolve(values.repo), seconds, warmup))}\n`);
 	}
 }
