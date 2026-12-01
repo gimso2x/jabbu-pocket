@@ -296,7 +296,8 @@ export class OriginMailbox {
 					await this.#onFinal(driver, final, abortFailed);
 				}
 			}
-			const settled = this.#driver === undefined || (await this.#driver.state()).settled !== false;
+			const settled =
+				this.#driver === undefined || (await this.#driver.state().catch(() => ({ settled: false }))).settled !== false;
 			return { busy: this.#turn !== undefined, settled };
 		});
 	}
