@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
+import { readStampFields, writeAtomic0600 } from "../ops/stamp";
 import { withSkillLock } from "../review/skill-io";
 import { backupSkillRevision, SKILL_REVISIONS_DIR } from "../review/skills";
 import { lstatOrUndefined, mirror, readLink, remove, SKIPPED_NAME } from "./omp-sync-mirror";
@@ -26,6 +27,13 @@ import { skillTreesDiffer } from "./omp-sync-trees";
 
 /** `<home>/omp/last-sync`: when `omp sync` last ran. */
 export const lastSyncPath = (homeDir: string): string => join(homeDir, "omp", "last-sync");
+/** The `last-sync` stamp as `omp status` prints it (`<ISO> changed=<n>`), or `never` when no valid stamp exists:
+ * a torn or half-written stamp is never printed raw, and a stamp deleted between the check and the read never fails
+ * the whole status command. */
+export function lastSyncText(homeDir: string): string {
+	const stamp = readStampFields(lastSyncPath(homeDir));
+	return stamp === undefined ? "never" : `${stamp.ts.toISOString()} changed=${stamp.fields.get("changed") ?? "?"}`;
+}
 /** omp's agent dir of `OMP_PROFILE=<profile>` (`~/.omp/profiles/<profile>/agent`). */
 export const profileAgentDir = (userHome: string, profile: string): string =>
 	join(userHome, ".omp", "profiles", profile, "agent");
@@ -271,10 +279,9 @@ function syncProfileInto(ctx: SyncContext, input: Parameters<typeof syncProfile>
 	const { source, target } = input;
 	if (!existsSync(source)) throw new Error(`source agent dir ${source} does not exist`);
 	assertRealDir(target);
-	if (!existsSync(target)) {
-		ctx.result.changed.push(`created ${target}`);
-		if (ctx.dryRun) return ctx.result;
-	}
+	// A dry run lists every change the real sync would apply, so it does not stop at the missing target: the
+	// mirror steps below already handle a missing destination by listing what they would create.
+	if (!existsSync(target)) ctx.result.changed.push(`created ${target}`);
 	if (!ctx.dryRun) {
 		ensureRealDir(target);
 		chmodSync(target, 0o700);
@@ -346,14 +353,18 @@ export function runProfileSync(input: {
 	}
 	for (const warning of result.warnings) input.out(`warn ${warning}`);
 	for (const line of result.changed) input.out(line);
-	mkdirSync(dirname(lastSyncPath(input.homeDir)), { recursive: true, mode: 0o700 });
-	writeFileSync(
-		lastSyncPath(input.homeDir),
-		`${new Date(input.now()).toISOString()} changed=${result.changed.length}\n`,
-		{
-			mode: 0o600,
-		},
-	);
+	// The stamp is atomic (temp + fsync + rename), so a half-written stamp is never observable, and it carries a
+	// `ts=` field so `lastSyncText` can validate it. The sync already applied: a stamp failure warns instead of
+	// reporting the sync itself as failed.
+	try {
+		mkdirSync(dirname(lastSyncPath(input.homeDir)), { recursive: true, mode: 0o700 });
+		writeAtomic0600(
+			lastSyncPath(input.homeDir),
+			`ts=${new Date(input.now()).toISOString()} changed=${result.changed.length}\n`,
+		);
+	} catch (error) {
+		input.out(`warn last-sync stamp not written: ${error instanceof Error ? error.message : String(error)}`);
+	}
 	input.out(`omp_profile_sync changed=${result.changed.length}`);
 	return result.changed.length;
 }
