@@ -277,7 +277,7 @@ export function renderDashboardMain(
 		const title = line.length > 24 ? `${line.slice(0, 23)}…` : line;
 		const where = [next.machine, next.task?.branch || next.taskId].filter((part) => part).join(" · ");
 		const reply = next.card?.replyUrl;
-		return `<div class="next-line${attention.length === 1 && !reply && q === "" ? " is-single" : ""}"><a class="next-up" ${linkOf(next)}><span class="next-label">다음</span><span class="next-title">${esc(
+		return `<div class="next-line"><a class="next-up" ${linkOf(next)}><span class="next-label">다음</span><span class="next-title">${esc(
 			title,
 		)}</span><span class="next-why">${esc([turnFor(next).reason, next.task?.overlap ?? []].flat().join(" · "))}${
 			where === "" ? "" : ` · ${esc(where)}`

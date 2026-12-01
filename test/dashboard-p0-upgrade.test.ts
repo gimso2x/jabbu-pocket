@@ -634,7 +634,7 @@ describe("P0 dashboard main-view rendering and SSR/client parity", () => {
 		const searched = renderDashboardMain(snap, undefined, NOW, { view: "inbox", q: "T-20261127-04" });
 		expect(searched).not.toContain('class="dash-rail"');
 		expect(searched).not.toContain('class="active-sec"');
-		expect(searched).not.toContain('class="quota-sec"');
+		expect(searched).not.toContain("quota-sec");
 
 		const turnsHtml = renderDashboardMain(snap, undefined, NOW, { view: "turns" });
 		expect(turnsHtml).toContain('<small class="ctx-ratio">54.7k / 1.0M</small>');

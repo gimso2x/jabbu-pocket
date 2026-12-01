@@ -200,7 +200,10 @@ export function renderQuotaGrid(usage: Section<UsageLimitsInfo>, clock: number):
 	return `<div class="quota-grid">${cards.join("")}</div>`;
 }
 
-/** Persistent quota section rendered in the `인박스` view. */
+/**
+ * The `인박스` quota line: folded to one line, and drawn only while an account is blocked, a window runs low or a
+ * source failed; the full grid stays in `시스템`.
+ */
 export function renderQuotaSection(usage: Section<UsageLimitsInfo> | undefined, clock: number): string {
 	if (usage === undefined) return "";
 	return `<section class="quota-sec" aria-label="계정 토큰 상태"><h2 class="col-head"><span>계정 토큰 상태</span></h2>${renderQuotaGrid(usage, clock)}</section>`;
@@ -250,8 +253,9 @@ export function renderActiveCards(
 	ago: (since: number) => string,
 	dur: (ms: number | null | undefined) => string,
 	badge: (text: string, tone: string) => string,
+	jobsOnly = false,
 ): { count: number; html: string } {
-	const threads = s.turns.ok ? s.turns.threads.filter((t) => t.column === "working") : [];
+	const threads = s.turns.ok && !jobsOnly ? s.turns.threads.filter((t) => t.column === "working") : [];
 	const runningJobs = s.jobs.ok ? s.jobs.items.filter((j) => j.state === "running" && j.health !== "dead") : [];
 	const total = threads.length + runningJobs.length;
 	if (total === 0) return { count: 0, html: "" };
@@ -298,14 +302,19 @@ export function renderActiveCards(
 	return { count: total, html: `<div class="active-grid">${cards.join("")}</div>` };
 }
 
-/** Persistent `현재 활성` section rendered in non-idle `인박스` when turns or jobs are running. */
+/**
+ * The non-idle `인박스` section for what works now. With a live board (`jobs`) its working threads already sit in
+ * `진행 중`, so only the background jobs come here; without one it is the whole `현재 활성`.
+ */
 export function renderActiveTurnsSection(
 	s: DashboardSnapshot,
 	ago: (since: number) => string,
 	dur: (ms: number | null | undefined) => string,
 	badge: (text: string, tone: string) => string,
+	jobsOnly = false,
 ): string {
-	const { count, html } = renderActiveCards(s, ago, dur, badge);
+	const { count, html } = renderActiveCards(s, ago, dur, badge, jobsOnly);
 	if (count === 0) return "";
-	return `<section class="active-sec" aria-label="현재 활성"><h2 class="col-head"><span>현재 활성</span><span class="count-chip">${count}</span></h2>${html}</section>`;
+	const name = jobsOnly ? "백그라운드 작업" : "현재 활성";
+	return `<section class="active-sec" aria-label="${name}"><h2 class="col-head"><span>${name}</span><span class="count-chip">${count}</span></h2>${html}</section>`;
 }

@@ -87,7 +87,7 @@ beforeEach(() => {
 afterEach(() => rmSync(tempDir, { recursive: true, force: true }));
 
 describe("P0 & P1 dashboard UX improvements", () => {
-	test("P0: topbar uses status-pop, mobile nav uses .nav-sheet, and single-item next-line is hidden", () => {
+	test("P0: topbar uses status-pop, mobile nav uses .nav-sheet, and the next line stays for a single item", () => {
 		const snap = baseSnap({
 			tasks: {
 				ok: true,
@@ -114,7 +114,9 @@ describe("P0 & P1 dashboard UX improvements", () => {
 		expect(html).not.toContain('class="nav-count is-warn">!<');
 		expect(html).toContain('<div class="nav-sheet">');
 		expect(html).toContain('<span class="view-tools">');
-		expect(html).toContain('<div class="next-line is-single">');
+		expect(html).toContain('<div class="next-line">');
+		expect(html).not.toContain("is-single");
+		expect(PAGE_CSS).not.toContain("is-single");
 		expect(PAGE_CSS).toContain("@media (max-width:1023px){.hint-bar{display:none}");
 	});
 
