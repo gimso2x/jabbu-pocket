@@ -3538,6 +3538,24 @@ describe("mailbox: lane todos and turn-end report", () => {
 			await mailbox.close();
 		}
 	});
+
+	test("pauseTurn on a child whose state read throws resolves as unconfirmed instead of rejecting", async () => {
+		const mailbox = laneMailbox();
+		try {
+			const first = msg("첫 턴", { originKey: LANE });
+			await mailbox.enqueue(first);
+			const driver = opened[0] as FakeOmpDriver;
+			driver.state = async () => {
+				throw new OmpDriverError("rpc_error", "state timed out");
+			};
+			// The abort itself succeeded and the turn settled as lane_paused; only the closing re-read failed,
+			// so the pause resolves unconfirmed (the lane manager reports that) instead of rejecting.
+			await expect(mailbox.pauseTurn()).resolves.toEqual({ busy: false, settled: false });
+			expect(settled[0]).toEqual({ originKey: LANE, text: "", openDialogs: 0, error: "lane_paused" });
+		} finally {
+			await mailbox.close();
+		}
+	});
 });
 
 describe("mailbox: !restart runs without a driver or a turn", () => {
