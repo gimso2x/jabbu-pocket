@@ -560,6 +560,31 @@ describe("wiki turn notes from turn HEADs (daemon wiring)", () => {
 		expect(d.store.listUnsentWikiTurns().map((row) => row.inbound)).toEqual(["성공할 턴"]);
 	});
 
+	test("refuses a failed or aborted turn with no commit", async () => {
+		const d = await boot(
+			{ ...home.config, wikiNotes: { client: wikiClient() } },
+			{ holdTurns: true, respond: () => `긴 답 ${"가".repeat(400)}` },
+		);
+		// Every turn's answer is long here, an aborted or crashed one too: only the mailbox's `answered` keeps them out.
+		const turnTexts = d.store.turnTexts.bind(d.store);
+		spyOn(d.store, "turnTexts").mockImplementation((origin, op) => ({ ...turnTexts(origin, op), conclusion: LONG }));
+		const prompted = (text: string) => instance.calls.includes(`prompt:${text}`);
+		await d.inject({ origin: ORIGIN, asOwner: true, text: "중단될 턴" });
+		await until(() => prompted("중단될 턴"), "the aborted turn's prompt");
+		await instance.abort();
+		await transport.waitForPosts((text) => text.startsWith("[turn failed]"));
+		await d.inject({ origin: ORIGIN, asOwner: true, text: "죽을 턴" });
+		await until(() => prompted("죽을 턴"), "the crashed turn's prompt");
+		instance.crash(137);
+		await d.inject({ origin: ORIGIN, asOwner: true, text: "성공할 턴" });
+		await until(() => prompted("성공할 턴"), "the completed turn's prompt");
+		instance.release();
+		await until(() => d.store.listUnsentWikiTurns().length > 0, "the completed turn's wiki row");
+		const rows = d.store.listUnsentWikiTurns();
+		expect(rows.map((row) => row.inbound)).toEqual(["성공할 턴"]);
+		expect(rows.map((row) => row.repo)).toEqual([""]);
+	});
+
 	test("wikiNotes without repos falls back to taskAutoLand.repos", async () => {
 		const repo = makeRepo(repos);
 		const d = await boot(
