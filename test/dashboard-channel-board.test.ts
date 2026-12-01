@@ -184,10 +184,10 @@ describe("channel strip and lane-aware work board", () => {
 				"L-20261128-01",
 				"대시보드 개편",
 				"working",
-				"/home/ubuntu/work/wt/seopak-dash",
+				"/home/user/work/wt/seopak-dash",
 				NOW - 3 * MIN,
 				{
-					repo: "/home/ubuntu/work/jabbu-pocket",
+					repo: "/home/user/work/jabbu-pocket",
 				},
 			);
 			addInbound(
@@ -244,7 +244,7 @@ describe("channel strip and lane-aware work board", () => {
 				"L-20261125-01",
 				"오래된 머지 대기 레인",
 				"closed",
-				"/home/ubuntu/work/wt/kencrew-old",
+				"/home/user/work/wt/kencrew-old",
 				NOW - 3 * DAY,
 				{
 					repo: "gimso2x/kencrew",
@@ -257,7 +257,7 @@ describe("channel strip and lane-aware work board", () => {
 				"L-20261125-02",
 				"완전 종료 레인",
 				"closed",
-				"/home/ubuntu/work/wt/kencrew-done",
+				"/home/user/work/wt/kencrew-done",
 				NOW - 3 * DAY,
 				{
 					land: { state: "merged" },
@@ -271,10 +271,10 @@ describe("channel strip and lane-aware work board", () => {
 				"L-20261128-09",
 				"뚱기 PR 열린 레인",
 				"closed",
-				"/home/ubuntu/work/wt/ttungi-pr",
+				"/home/user/work/wt/ttungi-pr",
 				NOW - 30 * MIN,
 				{
-					repo: "/home/ubuntu/work/jabbu-pocket",
+					repo: "/home/user/work/jabbu-pocket",
 					land: { state: "pr-open", prLand: { url: "https://github.com/gimso2x/jabbu-pocket/pull/9" } },
 				},
 			);
@@ -402,15 +402,7 @@ describe("channel strip and lane-aware work board", () => {
 		registerTask(ownHome, "본체 작업", CH_ROOT, `${CH_ROOT}:300000000000000001`, "/srv/jabbu-pocket", false);
 		const pt = registerTask(peerHome, "뚱기 작업", CH_TTUNGI, `${CH_TTUNGI}:300000000000000002`, "/srv/kencrew");
 		withDb(peerHome, (db) => {
-			addLane(
-				db,
-				peerHome,
-				"L-20261128-11",
-				"뚱기 작업 레인",
-				"working",
-				"/home/ubuntu/work/wt/ttungi-work",
-				NOW - MIN,
-			);
+			addLane(db, peerHome, "L-20261128-11", "뚱기 작업 레인", "working", "/home/user/work/wt/ttungi-work", NOW - MIN);
 			addInbound(
 				db,
 				peerHome,
