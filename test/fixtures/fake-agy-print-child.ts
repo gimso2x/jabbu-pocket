@@ -15,6 +15,9 @@ import { createInterface } from "node:readline";
  * - "@quota": `result` status ERROR with agy's 429 executor error text; "@notice": a text delta carrying agy's quota
  *   retry notice, then the turn hangs. Both keep the child running (the driver must end it).
  * - "@hold": a text delta `working`, then the turn waits for SIGUSR1 (answers `HELD`).
+ * - "@empty-usage": the DONE `agent_response` step carries `usage: {}` (no numeric token field); it must count
+ *   no model call and leave `contextTokens` unset. "@output-only-usage": the step carries only `output_tokens`;
+ *   it counts one call, but `contextTokens` stays unset (no input/cacheRead reported).
  * - "@close-stdin": after answering, the child closes its stdin but stays alive (keep-alive timer), so the driver's
  *   next stdin write hits EPIPE: the stdin-closed path of `#send`.
  * - "@hold-stdout": a detached bun sleeper holding stdout, then the turn never answers: the driver's exit must
@@ -84,6 +87,16 @@ function turn(content: string): void {
 		stepUpdate({ state: "ACTIVE", step_type: "agent_response", text_delta: "STREAMED" });
 		stepUpdate({ state: "DONE", step_type: "agent_response", text_delta: "-OK", usage });
 		result("SUCCESS", "");
+		return;
+	}
+	if (content.includes("@empty-usage")) {
+		stepUpdate({ state: "DONE", step_type: "agent_response", text_delta: "ok", usage: {} });
+		result("SUCCESS", "ok");
+		return;
+	}
+	if (content.includes("@output-only-usage")) {
+		stepUpdate({ state: "DONE", step_type: "agent_response", text_delta: "done", usage: { output_tokens: 5 } });
+		result("SUCCESS", "done");
 		return;
 	}
 	if (content.includes("@end-quota")) {

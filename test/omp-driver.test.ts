@@ -20,6 +20,7 @@ import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { leafIdViaCursor, RpcOmpDriver, type RpcOmpDriverOptions, TAIL_WAIT_MS } from "../src/omp/rpc-driver";
 import { ExtensionUiTap } from "../src/omp/rpc-ui-tap";
 import { redact } from "../src/redact";
+import type { HostToolDef } from "../src/safety/host-tools";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
 import { within } from "./helpers/within";
 
@@ -1105,6 +1106,89 @@ describe("osa-session-settled: a prompt whose session is not settled keeps its t
 			await untilFinals(1);
 			expect(finals).toEqual([{ opRef, status: "completed", text: "late answer" }]);
 		} finally {
+			await driver.stop();
+		}
+	});
+
+	test("an active host tool call at the cap keeps the wait open; settling after the tool finishes ends the turn", async () => {
+		const peer = tailPeer({ settled: false });
+		const waiting = Promise.withResolvers<string>();
+		const started = Promise.withResolvers<void>();
+		const capHit = Promise.withResolvers<void>();
+		const tool: HostToolDef = {
+			name: "approve",
+			label: "Approve",
+			description: "wait for owner",
+			parameters: { type: "object", properties: {}, additionalProperties: false },
+			async execute() {
+				started.resolve();
+				return waiting.promise;
+			},
+		};
+		const lines: string[] = [];
+		const log = createLogger({
+			sink: (line) => {
+				lines.push(line);
+				if (line.includes("event=tail_wait_host_tool_open")) capHit.resolve();
+			},
+			clock: { now: () => 0 },
+			redact,
+		});
+		const { driver, finals, untilFinals } = await startPeerDriver(peer, { tailWaitMs: 20, hostTools: [tool], log });
+		try {
+			const opRef = await driver.prompt("go");
+			peer.push(promptResult(opRef, "completed", { sessionSettled: false }));
+			peer.push({ type: "host_tool_call", id: "ht-1", toolCallId: "tc-1", toolName: "approve", arguments: {} });
+			await started.promise;
+			await capHit.promise;
+			expect(finals).toEqual([]);
+			expect(lines.filter((line) => line.includes("event=tail_wait_timeout"))).toEqual([]);
+			waiting.resolve("approved");
+			await peer.command((c) => c.type === "host_tool_result" && c.id === "ht-1");
+			peer.push({ type: "session_settled" });
+			await untilFinals(1);
+			expect(finals).toEqual([{ opRef, status: "completed", text: "late answer" }]);
+		} finally {
+			waiting.resolve("approved");
+			await driver.stop();
+		}
+	});
+
+	test("a host tool cancelled via host_tool_cancel no longer extends tail wait even if execute ignores abort", async () => {
+		const peer = tailPeer({ settled: false });
+		const waiting = Promise.withResolvers<string>();
+		const started = Promise.withResolvers<void>();
+		let sawAbort = false;
+		const tool: HostToolDef = {
+			name: "stuck",
+			label: "Stuck",
+			description: "ignores abort signal",
+			parameters: { type: "object", properties: {}, additionalProperties: false },
+			async execute(_params, context) {
+				context.signal.addEventListener("abort", () => {
+					sawAbort = true;
+				});
+				started.resolve();
+				return waiting.promise;
+			},
+		};
+		const { driver, finals, untilFinals, warns, readAll } = await startPeerDriver(peer, {
+			tailWaitMs: 20,
+			hostTools: [tool],
+		});
+		try {
+			const opRef = await driver.prompt("go");
+			peer.push({ type: "host_tool_call", id: "ht-cancel", toolCallId: "tc-cancel", toolName: "stuck", arguments: {} });
+			await started.promise;
+			peer.push(promptResult(opRef, "completed", { sessionSettled: false }));
+			peer.push({ type: "host_tool_cancel", targetId: "ht-cancel" });
+			await readAll();
+			expect(sawAbort).toBe(true);
+			await untilFinals(1);
+			expect(finals).toEqual([{ opRef, status: "completed", text: "late answer" }]);
+			expect(warns.filter((line) => line.includes("event=tail_wait_timeout"))).toHaveLength(1);
+		} finally {
+			waiting.resolve("done");
 			await driver.stop();
 		}
 	});

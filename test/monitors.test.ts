@@ -2069,6 +2069,30 @@ describe("monitors: script edge triggering", () => {
 		expect(notices()).toHaveLength(2);
 	});
 
+	test("an expired check-error notice re-arms the streak: the next error alerts again", async () => {
+		const monitor = addWatch();
+		const row = () => store.monitors.getMonitor(monitor.id);
+		const notices = () => store.listDeliveries({ originKey: monitorOrigin(monitor.id) });
+		rmSync(join(scriptsRoot(), "flag.sh"));
+		for (let i = 0; i < 3; i++) await interval();
+		expect(row()?.checkErrorStreak).toBe(3);
+		expect(notices()).toHaveLength(1);
+		const [notice] = notices();
+		if (notice === undefined) throw new Error("no notice");
+		// Five definitive failures expire the notice undelivered.
+		for (let i = 0; i < 5; i++) {
+			clock.advance(MINUTE);
+			expect(store.claimDue().map((r) => r.deliveryId)).toContain(notice.deliveryId);
+			expect(store.failDelivery(notice.deliveryId, "down").state).toBe(i === 4 ? "expired" : "pending");
+		}
+		expect(notices()[0]?.state).toBe("expired");
+		// The expiry re-armed the streak one short of the threshold, so one more error alerts again.
+		expect(row()?.checkErrorStreak).toBe(2);
+		await interval();
+		expect(row()?.checkErrorStreak).toBe(3);
+		expect(notices()).toHaveLength(2);
+	});
+
 	test("rows from before the check error columns gain them with a zero streak", () => {
 		const monitor = addWatch();
 		const path = join(dir, "jabbu.db");
