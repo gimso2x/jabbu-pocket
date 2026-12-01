@@ -438,7 +438,7 @@ export class LaneManager {
 		try {
 			// A lane brief goes to an unattended worker like a [TASK] handoff brief: the same risk scan gates it
 			// before anything is created (a reuse above sends no new brief, so it is not gated).
-			const gateSuffix = await gateLaneBrief(this.#deps, input);
+			const gateSuffix = await gateLaneBrief(this.#deps, { ...input, acceptance });
 			const found = await resolveLaneRepo(cwd);
 			if (!found.ok) throw new LaneInputError(found.problem);
 			const { repo, baseBranch, sub } = found.value;

@@ -505,6 +505,26 @@ describe("ledger compaction", () => {
 		expect(due(after)).toEqual(["a"]);
 	});
 
+	test("compaction skips the rename when the ledger grows mid-compaction, keeping the new line", () => {
+		const events: LedgerEvent[] = [
+			seen("ghost", dayOf(NOW - 42 * DAY)),
+			seen("ghost", dayOf(NOW - 40 * DAY)),
+			...seenDays("a", 3),
+		];
+		const path = writeLedger(events);
+		const captured: string[] = [];
+		const capturing = createLogger({ sink: (line) => captured.push(line), clock: { now: () => NOW }, redact });
+		const kept = compactLedger(path, NOW, S, capturing, () => {
+			appendEvent(path, seen("b", dayOf(NOW - DAY)));
+		});
+		const afterText = readFileSync(path, "utf8");
+		// The append landed after the read: the file still holds the stale day (no compaction happened) and the new line.
+		expect(afterText).toContain(dayOf(NOW - 42 * DAY));
+		expect(afterText).toContain('"key":"b"');
+		expect(captured.some((line) => line.includes("event=candidate_ledger_compact_skipped"))).toBe(true);
+		expect(kept).toHaveLength(4);
+	});
+
 	test("compaction keeps a proposed line still within its snooze and a no-op pass leaves the file alone", () => {
 		const snoozed = [...seenDays("snoozed", 3), proposed("snoozed", NOW - DAY)];
 		expect(due(snoozed)).toEqual([]);
