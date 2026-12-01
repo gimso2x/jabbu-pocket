@@ -58,10 +58,12 @@ export function digJsonPath(value: unknown, path: readonly (string | number)[]):
 	return { found: true, value: current };
 }
 
+const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/; // a tail cut never starts on the low half of a split pair
+
 /** The last characters of an output on one line, masked before clipping so secrets never leak into check_json. */
 export const signalTail = (text: string): string => {
 	const line = redact(text).replace(/\s+/g, " ").trim();
-	return line.length > 80 ? `…${line.slice(-80)}` : line;
+	return line.length > 80 ? `…${line.slice(-80).replace(CUT_LOW_HALF, "")}` : line;
 };
 
 /** Checks `json:` expectation against `bytes`; returns the Korean mismatch reason or `undefined` when it matches. */

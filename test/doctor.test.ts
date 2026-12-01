@@ -5,12 +5,14 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync 
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { checkCoreDumpLimit } from "../src/daemon/core-dump";
-import { checkDiscord, checkInjectedFiles, runDoctor } from "../src/daemon/doctor";
-import { checkDiscordGateway } from "../src/daemon/doctor-checks";
+import { checkBackupBundle, checkDiscord, checkInjectedFiles, runDoctor } from "../src/daemon/doctor";
+import { checkDiscordGateway, checkSweepHeartbeat } from "../src/daemon/doctor-checks";
 import { countOmpModels, listOmpModels, readJudgeRole } from "../src/daemon/doctor-omp";
 import { checkConfigRepos } from "../src/daemon/doctor-repos";
 import { SWEEP_HEARTBEAT_FILE } from "../src/daemon/heartbeat";
 import { readVersion } from "../src/daemon/tools";
+import { STAMP_FILE } from "../src/ops/backup";
+import { SWEEP_STALLED_MS } from "../src/ops/gates";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { runBounded } from "./helpers/bounded-child";
 import { OFFLINE_DOCTOR } from "./helpers/doctor-network";
@@ -875,6 +877,107 @@ describe("doctor: records backup", () => {
 		mkdirSync(plain);
 		writeRecordsRepo(plain);
 		expect((await doctorRecords()).records).toEqual([]);
+	});
+});
+
+describe("doctor: backup bundle future stamp (r30 F2)", () => {
+	const BUNDLE = "jabbu-bundle-20261130-000000.tar.gz";
+
+	/** A stamp naming an existing bundle, dated `ts`. */
+	function writeStamp(ts: Date): void {
+		mkdirSync(join(home.dir, "backups"), { recursive: true });
+		writeFileSync(join(home.dir, "backups", STAMP_FILE), `ts=${ts.toISOString()} bundle=${BUNDLE}\n`);
+		writeFileSync(join(home.dir, "backups", BUNDLE), "");
+	}
+
+	function bundleLines(): string[] {
+		const out: string[] = [];
+		checkBackupBundle(
+			home.dir,
+			(ok, name, detail) => out.push(`${ok ? "ok" : "fail"} ${name}: ${detail}`),
+			(name, detail) => out.push(`warn ${name}: ${detail}`),
+		);
+		return out;
+	}
+
+	test("a stamp 2h in the future fails ts_in_future, matching the backup_age gate", () => {
+		writeStamp(new Date(Date.now() + 2 * 60 * 60_000));
+		expect(bundleLines()).toEqual([`fail backup bundle: bundle=${BUNDLE} ts_in_future hours=-2.0`]);
+	});
+
+	test("a stamp just past the 1h future tolerance fails; inside it stays ok", () => {
+		writeStamp(new Date(Date.now() + 61 * 60_000));
+		expect(bundleLines()[0]).toContain("fail backup bundle: ");
+		expect(bundleLines()[0]).toContain("ts_in_future");
+		writeStamp(new Date(Date.now() + 59 * 60_000));
+		expect(bundleLines()).toEqual([`ok backup bundle: bundle=${BUNDLE} hours=-1.0`]);
+	});
+
+	test("a fresh stamp is still ok", () => {
+		writeStamp(new Date(Date.now() - 60_000));
+		expect(bundleLines()[0]).toStartWith(`ok backup bundle: bundle=${BUNDLE} hours=0.0`);
+	});
+});
+describe("doctor: sweep heartbeat (r30 F1)", () => {
+	/** A heartbeat stamp dated `ts`, as the daemon's `#beat` writes it. */
+	function writeHeartbeat(ts: Date): void {
+		writeFileSync(join(home.dir, SWEEP_HEARTBEAT_FILE), `ts=${ts.toISOString()} loop_ms=3 draining=0\n`);
+	}
+
+	/** Marks the home as one the daemon has run in (the file's presence is all the check reads). */
+	function seedLedger(): void {
+		writeFileSync(join(home.dir, "jabbu.db"), "");
+	}
+
+	function sweepLines(now: number): string[] {
+		const out: string[] = [];
+		checkSweepHeartbeat(home.dir, (name, detail) => out.push(`warn ${name}: ${detail}`), now);
+		return out;
+	}
+
+	test("a fresh install (no jabbu.db, no stamp) is silent", () => {
+		expect(sweepLines(Date.now())).toEqual([]);
+	});
+
+	test("a home the daemon ran in but with no stamp warns stamp=missing", () => {
+		seedLedger();
+		expect(sweepLines(Date.now())).toEqual([
+			"warn sweep stalled: stamp=missing (jabbu.db exists but no sweep heartbeat: the daemon may be wedged or dead)",
+		]);
+	});
+
+	test("a fresh stamp is silent; a stamp at the stall bound is silent, past it warns", () => {
+		seedLedger();
+		const now = Date.now();
+		writeHeartbeat(new Date(now - 1_000));
+		expect(sweepLines(now)).toEqual([]);
+		writeHeartbeat(new Date(now - SWEEP_STALLED_MS));
+		expect(sweepLines(now)).toEqual([]);
+		writeHeartbeat(new Date(now - SWEEP_STALLED_MS - 1_000));
+		expect(sweepLines(now)).toEqual([
+			"warn sweep stalled: seconds=46 (last sweep 46s ago: the daemon may be wedged or dead)",
+		]);
+	});
+
+	test("a future-dated stamp warns ts_in_future", () => {
+		seedLedger();
+		const now = Date.now();
+		writeHeartbeat(new Date(now + 2 * 60 * 60_000));
+		expect(sweepLines(now)).toEqual([
+			"warn sweep stalled: ts_in_future seconds=-7200 (the heartbeat stamp is dated in the future)",
+		]);
+	});
+
+	test("runDoctor surfaces the stall warn line without changing the exit code", async () => {
+		const clean: string[] = [];
+		const before = await runDoctor(home.dir, (line) => clean.push(line), undefined, OFFLINE_DOCTOR);
+		expect(clean.filter((line) => line.startsWith("warn sweep stalled:"))).toEqual([]);
+		seedLedger();
+		writeHeartbeat(new Date(Date.now() - 120_000));
+		const out: string[] = [];
+		const code = await runDoctor(home.dir, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
+		expect(code).toBe(before);
+		expect(out.some((line) => line.startsWith("warn sweep stalled: seconds="))).toBe(true);
 	});
 });
 
