@@ -65,7 +65,7 @@ describe("<command> --help", () => {
 		}
 	});
 
-	test("--help with another argument is still a usage error (exit 2, nothing on stdout)", async () => {
+	test("--help with another argument is refused as a usage error (exit 2, nothing on stdout)", async () => {
 		const bare = mkdtempSync(join(tmpdir(), "jabbu-cli-help-extra-"));
 		try {
 			const runs = await Promise.all([
