@@ -52,7 +52,11 @@ function noticeWebIntervention(
 ): void {
 	const line =
 		what.kind === "followup"
-			? `🌐 웹에서 ${row.taskId} 지시 넣음: ${redact(what.text).replace(/\s+/g, " ").trim().slice(0, WEB_NOTICE_QUOTE_CHARS)}`
+			? `🌐 웹에서 ${row.taskId} 지시 넣음: ${redact(what.text)
+					.replace(/\s+/g, " ")
+					.trim()
+					.slice(0, WEB_NOTICE_QUOTE_CHARS)
+					.replace(/[\uD800-\uDBFF]$/, "")}`
 			: `🌐 웹에서 ${row.taskId} ${what.kind === "pause" ? "멈춤" : "재개"}`;
 	const failed = (error?: unknown): void =>
 		ctx.log.warn("task_web_notice_failed", {
