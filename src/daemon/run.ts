@@ -11,7 +11,7 @@ import { FileFakeDiscordTransport } from "../discord/test-transport";
 import type { DiscordTransport } from "../discord/transport";
 import { ambientOpRef } from "../dispatch/audit";
 import { bootRuntime } from "../lanes/runtime";
-import { createLogger, type Logger } from "../log";
+import { createLogger, type Logger, parseLogLevel } from "../log";
 import { AgyAccountPool } from "../omp/agy-account-pool";
 import { withOmpProfile } from "../omp/env";
 import { type AggregatingLogger, createAggregatingLogger, startServiceAlive } from "../ops/log-hygiene";
@@ -52,10 +52,8 @@ export function botRpcEnv(
 	return ompProfile === undefined ? { env } : { env, baseEnv: withOmpProfile(base, ompProfile) };
 }
 
-/**
- * The Discord binding when `channels.discord` is set: the real gateway, or the file-logging fake for test runs
- * (`JABBU_TEST_DISCORD_TRANSPORT`). A non-retryable gateway close stops Discord alone and is logged.
- */
+/** The Discord binding when `channels.discord` is set: the real gateway, or the file-logging fake for test runs
+ * (`JABBU_TEST_DISCORD_TRANSPORT`). A non-retryable gateway close stops Discord alone and is logged. */
 function discordBindings(config: JabbuConfig, env: Record<string, string | undefined>, log: Logger): ChannelBinding[] {
 	const discord = config.channels.discord;
 	if (discord === undefined) return [];
@@ -90,10 +88,8 @@ export function channelBindings(
 	return [...discordBindings(config, env, log), ...(config.channels.web?.enabled === true ? [new WebBinding()] : [])];
 }
 
-/**
- * The crash exit: one synchronous `daemon_fatal` line, then the folded counts (`log_summary`) the hourly flush would
- * have written, then exit 1 — the code Bun itself exits with on an uncaught error or an unhandled rejection.
- */
+/** The crash exit: one synchronous `daemon_fatal` line, then the folded counts (`log_summary`) the hourly flush would
+ * have written, then exit 1 — the code Bun itself exits with on an uncaught error or an unhandled rejection. */
 export function fatalHandler(
 	lastWords: Logger,
 	log: AggregatingLogger,
@@ -115,11 +111,9 @@ export function fatalHandler(
 	};
 }
 
-/**
- * SIGHUP reload: a throw inside `reloadConfig` (a closed or busy store when the signal lands mid-shutdown,
+/** SIGHUP reload: a throw inside `reloadConfig` (a closed or busy store when the signal lands mid-shutdown,
  * a quota poll hitting the same store) must not become a fatal exit — the IPC `reload` op already answers
- * `{ ok: false }` for the same failure, and `reloadConfig` itself only guards the config load.
- */
+ * `{ ok: false }` for the same failure, and `reloadConfig` itself only guards the config load. */
 export function reloadOnSighup(daemon: Daemon, log: Logger): void {
 	try {
 		daemon.reloadConfig("sighup");
@@ -131,10 +125,8 @@ export function reloadOnSighup(daemon: Daemon, log: Logger): void {
 	}
 }
 
-/**
- * `jabbu-pocket daemon`: holds the single-instance lock, runs until SIGTERM/SIGINT, then stops gracefully.
- * Resolves with the process exit code.
- */
+/** `jabbu-pocket daemon`: holds the single-instance lock, runs until SIGTERM/SIGINT, then stops gracefully.
+ * Resolves with the process exit code. */
 export async function runDaemon(
 	config: JabbuConfig,
 	env: Record<string, string | undefined> = process.env,
@@ -165,6 +157,7 @@ export async function runDaemon(
 		createLogger({
 			clock,
 			redact,
+			minLevel: parseLogLevel(env.JABBU_LOG_LEVEL),
 			context: ambientOpRef,
 			sink: (line) => {
 				try {

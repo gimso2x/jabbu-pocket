@@ -87,6 +87,52 @@ describe("claimDue by platform", () => {
 	});
 });
 
+describe("claimDue SQL bound", () => {
+	test("the limit is a query bound: a platform's rows past other platforms' rows are still claimed", () => {
+		for (let i = 0; i < 25; i++)
+			store.recordInterim({
+				originKey: "monitor/web",
+				opRef: `web-${i}`,
+				threadRef: "w_abcdefgh:-",
+				index: i,
+				body: `web ${i}`,
+			});
+		for (let i = 0; i < 25; i++)
+			store.recordInterim({
+				originKey: "monitor/discord",
+				opRef: `dc-${i}`,
+				threadRef: `${DISCORD_CH}:-`,
+				index: i,
+				body: `discord ${i}`,
+			});
+		const claimed = store.claimDue(20, "discord");
+		expect(claimed).toHaveLength(20);
+		expect(claimed.every((row) => row.body.startsWith("discord "))).toBe(true);
+		expect(store.claimDue(20, "discord")).toHaveLength(5);
+	});
+
+	test("thread refs no platform's grammar accepts are claimed by no platform", () => {
+		store.recordInterim({ originKey: "monitor/u1", opRef: "u1", threadRef: "unknown:-", index: 0, body: "unknown" });
+		store.recordInterim({
+			originKey: "monitor/u2",
+			opRef: "u2",
+			threadRef: "123456789012345678901:-",
+			index: 0,
+			body: "21 digits",
+		});
+		store.recordInterim({
+			originKey: "monitor/u3",
+			opRef: "u3",
+			threadRef: "W_ABCDEFGH:-",
+			index: 0,
+			body: "upper web",
+		});
+		expect(store.claimDue(20, "discord")).toEqual([]);
+		expect(store.claimDue(20, "web")).toEqual([]);
+		expect(store.claimDue().map((row) => row.body)).toEqual(["unknown", "21 digits", "upper web"]);
+	});
+});
+
 describe("expired handoff trim", () => {
 	test("the rows trimmed past 200 are reported to the hook instead of dropped silently", () => {
 		const dropped: Array<{ deliveryId: number; body: string }> = [];

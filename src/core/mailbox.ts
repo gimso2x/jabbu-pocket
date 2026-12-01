@@ -582,9 +582,8 @@ export class OriginMailbox {
 		if (event.type === "message_end" && turn) this.#accrueTurnCost(turn, event.message);
 		// A `task` result is where sub-agent spend lands: re-read before the turn goes on, so the cap sees it.
 		if (event.type === "tool_execution_end" && event.toolName === "task" && turn) refreshSubAgentCost(this.#host, turn);
-		if (turn && (event.type === "tool_execution_start" || event.type === "tool_execution_end")) {
+		if (turn && (event.type === "tool_execution_start" || event.type === "tool_execution_end"))
 			this.#observeTool(turn, event);
-		}
 		if (turn) this.#sendInterimOf(turn, event);
 		if (event.type === "tool_execution_start") {
 			const tool = typeof event.toolName === "string" ? event.toolName : undefined;
@@ -693,15 +692,15 @@ export class OriginMailbox {
 
 	/**
 	 * Interim delivery of a running conversation turn (never a monitor's: its answer is machine-read at the turn end).
-	 * A note next to a `wait` call goes out at its `message_end`. A stop-ended answer waits for the next message or tool
-	 * call — proof the turn goes on (rule-guards continuation, incomplete-items reminder) — so a turn's last answer
-	 * still goes out at the turn end under the turn's op ref. The wait-start for an unsettled session (`tail_wait_start`)
-	 * is such proof too: the prompt's answer goes out now, not after the background work.
+	 * A `wait`/`ask` note goes out at `message_end`; a stop-ended answer waits for proof the turn goes on (`message_start`,
+	 * `message_end`, `tool_execution_start`, `tail_wait_start`, or a tailed `agent_end` with `awaitingAsyncWork: true`) so
+	 * the last answer goes out at the turn end under the turn's op ref.
 	 */
 	#sendInterimOf(turn: ActiveTurn, event: OmpEvent): void {
 		if (this.#deps.originKey.startsWith(MONITOR_ORIGIN_PREFIX) || isTaskOrigin(this.#deps.originKey)) return;
+		const awaitingMore = turn.tailWaiting && event.type === "agent_end" && event.awaitingAsyncWork === true;
 		const flushes = ["message_start", "message_end", "tool_execution_start", TAIL_WAIT_START_EVENT];
-		if (!flushes.includes(event.type)) return;
+		if (!awaitingMore && !flushes.includes(event.type)) return;
 		const pending = turn.pendingAnswer;
 		turn.pendingAnswer = undefined;
 		if (pending !== undefined && this.#recordInterim(turn, pending))
@@ -1349,9 +1348,8 @@ export class OriginMailbox {
 		if (file === undefined) return undefined;
 		try {
 			const healed = healSessionModelFile(file, fallback, join(sessionBackupsRoot, encodeURIComponent(originKey)));
-			if (healed !== undefined) {
+			if (healed !== undefined)
 				log.warn("model_file_healed", { origin: originKey, from: healed.from, to: healed.to, file });
-			}
 			return healed;
 		} catch (error) {
 			log.warn("model_file_heal_failed", { origin: originKey, file, error: String(error) });
@@ -1622,6 +1620,7 @@ export class OriginMailbox {
 				await this.#noteTurnFailure(turn.threadRef, codeReason);
 			}
 		} finally {
+			if (turn) await this.#recordHeadsAfter(turn);
 			this.#sweepToolFreeUncertain();
 			await this.#drain();
 		}
@@ -1792,6 +1791,7 @@ export class OriginMailbox {
 			if (turn) await recordDailyCost(this.#deps, driver, turn);
 			await this.#stopDriver();
 		}
+		if (turn) await this.#recordHeadsAfter(turn);
 		const origin = store.getOrigin(originKey);
 		if (!origin) throw new OmpDriverError("not_started", `unknown origin ${originKey}`);
 		const epoch = origin.epoch + 1;

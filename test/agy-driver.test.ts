@@ -183,7 +183,8 @@ const configCalls = (harness: Harness): string[] =>
 function captureLog(): { log: Logger; lines: string[] } {
 	const lines: string[] = [];
 	const clock = { now: () => Date.now() };
-	return { log: createLogger({ sink: (line) => lines.push(line), clock, redact }), lines };
+	// The unknown-update test below asserts a `debug` line reaches the sink: the default floor is `info`.
+	return { log: createLogger({ sink: (line) => lines.push(line), clock, redact, minLevel: "debug" }), lines };
 }
 
 test("start fails fast with agy_executable_missing", async () => {
@@ -1014,6 +1015,7 @@ test("newSession during a turn ends it aborted and starts a new session; switchS
 		status: "aborted",
 		text: "",
 		error: "agy restarted (new session) (steer 1건 미전달)",
+		droppedSteers: 1,
 	});
 	const second = (await driver.state()).sessionId;
 	expect(second).not.toBe(first);
@@ -2505,6 +2507,19 @@ test("trajectory loss is retried once, and only on a resumed session before its 
 	expect(await lost).toMatchObject({ status: "error" });
 	expect(sent(answered, "session/new")).toHaveLength(1);
 	await resumed.stop();
+});
+
+test("a prompt reply with empty usage counts no model call and leaves no usage on the final", async () => {
+	const harness = makeHarness();
+	const driver = harness.make();
+	await driver.start();
+	const done = nextFinal(driver);
+	const opRef = await driver.prompt("@empty-usage");
+	const final = await done;
+	expect(final).toEqual({ opRef, status: "completed", text: "" });
+	// No assistant entry for the empty text (usage is undefined, not `{}`), only the user entry.
+	expect((await driver.entriesSince()).entries).toHaveLength(1);
+	await driver.stop();
 });
 
 test("a reopened session is not rotated on the dead session's context window", async () => {

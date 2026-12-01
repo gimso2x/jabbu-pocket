@@ -128,8 +128,7 @@ export class WikiNotes {
 	/** The `docs(task): <id> 4문서` commit reachable from `ref`, if any. */
 	async #docsCommit(dir: string, taskId: string, ref: string): Promise<string | undefined> {
 		const args = ["log", "-1", "--format=%H", "--fixed-strings", `--grep=docs(task): ${taskId} 4문서`, ref];
-		const sha = (await this.#git(dir, args))?.trim();
-		return sha === "" ? undefined : sha;
+		return (await this.#git(dir, args))?.trim() || undefined;
 	}
 
 	/** The wiki project of a repository: the directory name of its git common dir's parent (the client's `project_for`). */

@@ -12,7 +12,7 @@ export const WORKFLOW_NAMES = [
 ] as const;
 export type WorkflowName = (typeof WORKFLOW_NAMES)[number];
 
-/** The pre-SUPER name of each workflow; omp-superkit still registers these as legacy alias commands. */
+/** The pre-SUPER name of each workflow, accepted as legacy input aliases and normalized to canonical SUPER names. */
 const LEGACY_NAMES: Record<Exclude<WorkflowName, "jevify">, string> = {
 	super: "ulw",
 	"super-graph": "mass-ulw",

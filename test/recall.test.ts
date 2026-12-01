@@ -9,6 +9,7 @@ import {
 	RECALL_EMPTY,
 	RECALL_HEADER,
 	rankRecall,
+	recallEntities,
 	recallTokens,
 } from "../src/core/recall";
 import { byteLength, redact } from "../src/redact";
@@ -102,15 +103,16 @@ describe("recallTokens", () => {
 });
 
 describe("rankRecall", () => {
+	const mk = (text: string, createdAt: number): RecallCandidate => ({
+		kind: "inbound",
+		originKey: "discord/ch/300000000000000001",
+		threadRef: "300000000000000001:1001",
+		createdAt,
+		text,
+		opRef: null,
+	});
+
 	test("rarer shared words score higher; same score keeps the newer first", () => {
-		const mk = (text: string, createdAt: number): RecallCandidate => ({
-			kind: "inbound",
-			originKey: "discord/ch/300000000000000001",
-			threadRef: "300000000000000001:1001",
-			createdAt,
-			text,
-			opRef: null,
-		});
 		const ranked = rankRecall("배포 스크립트", [
 			mk("배포 로그", 1),
 			mk("배포 로그", 2),
@@ -121,6 +123,27 @@ describe("rankRecall", () => {
 		expect(ranked[1]?.candidate.createdAt).toBe(2);
 		expect(ranked[2]?.candidate.createdAt).toBe(1);
 		expect(ranked[3]?.score).toBe(0);
+	});
+
+	test("a list-marker candidate no longer outranks the topical doc on #12", () => {
+		// At base the list marker `#12` added a ref-entity boost (1.92 vs 0.88); after the
+		// line-start guard the marker is not an entity, the scores tie, and the newer topical doc wins.
+		const ranked = rankRecall("저번에 #12 항목 확인", [mk("#12 항목 정리", 1), mk("항목 확인 정리", 2)]);
+		expect(ranked[0]?.candidate.createdAt).toBe(2);
+	});
+
+	test("past-reference scaffolding words do not score, so the topical answer outranks another past question", () => {
+		const ranked = rankRecall("저번에 말한 배포 스크립트 경로 뭐였지", [
+			mk("배포 스크립트 경로 /opt/x", 1),
+			mk("저번에 말한 거 뭐였지", 2),
+			mk("회의록 정리", 3),
+		]);
+		expect(ranked[0]?.candidate.createdAt).toBe(1);
+		// The past question shares only scaffolding (저번, 말한, 뭐였지), so it scores 0; ties keep newer first.
+		expect(ranked[1]?.candidate.createdAt).toBe(3);
+		expect(ranked[1]?.score).toBe(0);
+		expect(ranked[2]?.candidate.createdAt).toBe(2);
+		expect(ranked[2]?.score).toBe(0);
 	});
 });
 
@@ -173,6 +196,38 @@ describe("listRecallCandidates + buildRecallBlock", () => {
 		expect(result.block).toContain(
 			"- 2026-11-01 09:00 오너 (스레드 300000000000000001:1000001): 배포 스크립트 경로는 /opt/x",
 		);
+	});
+
+	test("(1b) other past questions do not fill the block when only one topical row exists", () => {
+		const candidates: RecallCandidate[] = [
+			{
+				kind: "inbound",
+				originKey: "discord/ch/300000000000000001",
+				threadRef: "300000000000000001:1000001",
+				createdAt: 1,
+				text: "배포 스크립트 경로 /opt/x",
+				opRef: null,
+			},
+			...["저번에 말한 거 기억나", "아까 말한 거 뭐였지", "저번에 얘기한 거 뭐였지", "저번에 말한 거 확인"].map(
+				(text, i) => ({
+					kind: "inbound" as const,
+					originKey: "discord/ch/300000000000000001",
+					threadRef: `300000000000000001:100000${i + 2}`,
+					createdAt: i + 2,
+					text,
+					opRef: null,
+				}),
+			),
+		];
+		const result = buildRecallBlock({
+			timezone: "Asia/Seoul",
+			text: "저번에 말한 배포 스크립트 경로 뭐였지",
+			candidates: () => candidates,
+			freshSession: false,
+			channel: "300000000000000001",
+		});
+		expect(result.hits).toBe(1);
+		expect(result.block).toContain("/opt/x");
 	});
 
 	test("a peer bot's request is never a recall candidate, so it cannot reach another thread labelled 오너", () => {
@@ -421,5 +476,173 @@ describe("buildRecallBlock lazy candidates", () => {
 		});
 		expect(calls).toBe(1);
 		expect(result.trigger).toBe("past");
+	});
+});
+
+describe("BM25 TF saturation and length normalization", () => {
+	const mk = (text: string, createdAt: number): RecallCandidate => ({
+		kind: "inbound",
+		originKey: "discord/ch/300000000000000001",
+		threadRef: `300000000000000001:${1000 + createdAt}`,
+		createdAt,
+		text,
+		opRef: null,
+	});
+
+	test("repeated query term scores higher with saturation without beating broader multi-term match", () => {
+		const single = mk("배포 설정 alpha beta", 1);
+		const repeated = mk("배포 배포 배포 alpha beta", 2);
+		const twoTerms = mk("배포 스크립트 alpha beta", 3);
+		const filler = mk("회의록 정리 alpha beta", 4);
+		const ranked = rankRecall("배포 스크립트", [single, repeated, twoTerms, filler]);
+		expect(ranked[0]?.candidate).toBe(twoTerms);
+		expect(ranked[1]?.candidate).toBe(repeated);
+		expect(ranked[2]?.candidate).toBe(single);
+		expect(ranked[3]?.score).toBe(0);
+	});
+
+	test("concise match outranks a much longer noisy candidate", () => {
+		const noise = Array.from({ length: 40 }, (_, i) => `잡음${i}`).join(" ");
+		const longDoc = mk(`배포 설정 관련 ${noise}`, 20);
+		const conciseDoc = mk("배포 설정", 10);
+		const ranked = rankRecall("배포 설정", [longDoc, conciseDoc]);
+		expect(ranked[0]?.candidate).toBe(conciseDoc);
+		expect(ranked[0]?.score ?? 0).toBeGreaterThan(ranked[1]?.score ?? 0);
+	});
+
+	test("single-candidate corpus produces positive score and empty/stop-word text stays safe", () => {
+		const single = rankRecall("배포 스크립트", [mk("배포 스크립트 확인", 1)]);
+		expect(single[0]?.score ?? 0).toBeGreaterThan(0);
+
+		const emptyRanked = rankRecall("배포", [mk("", 1), mk("the and for", 2)]);
+		for (const item of emptyRanked) {
+			expect(item.score).toBe(0);
+			expect(Number.isFinite(item.score)).toBe(true);
+		}
+	});
+});
+
+describe("recallEntities", () => {
+	test("extracts paths, basenames, repos, GitHub URLs, task IDs, PR refs, SHAs and ignores particles", () => {
+		expect(recallEntities("src/core/recall.ts에서 ./scripts/check.ts 수정")).toEqual(
+			expect.arrayContaining(["path:src/core/recall.ts", "file:recall.ts", "path:scripts/check.ts", "file:check.ts"]),
+		);
+		expect(recallEntities("경로는 /srv/backup 이고 ~/work/foo.sh 실행")).toEqual(
+			expect.arrayContaining(["path:/srv/backup", "path:~/work/foo.sh", "file:foo.sh"]),
+		);
+		expect(recallEntities("db.ts와 package.json 확인")).toEqual(
+			expect.arrayContaining(["file:db.ts", "file:package.json"]),
+		);
+		expect(recallEntities("gimso2x/jabbu-pocket에 mem0ai/mem0 반영")).toEqual(
+			expect.arrayContaining(["repo:gimso2x/jabbu-pocket", "repo:mem0ai/mem0"]),
+		);
+		expect(recallEntities("https://github.com/gimso2x/jabbu-pocket/pull/403 참고")).toEqual(
+			expect.arrayContaining(["repo:gimso2x/jabbu-pocket", "ref:#403"]),
+		);
+		expect(recallEntities("T-20261130-01의 #749을 6bdbce50676596086cbf7c4cf837bc161bedf264에서 고침")).toEqual(
+			expect.arrayContaining(["task:t-20261130-01", "ref:#749", "sha:6bdbce5"]),
+		);
+		expect(recallEntities("커밋 6bdbce5 확인")).toEqual(expect.arrayContaining(["sha:6bdbce5"]));
+	});
+
+	test("slash-joined ordinary words are not repos", () => {
+		expect(
+			recallEntities("client/server 구조와 and/or 조건 dev/prod 배포 ios/android 지원 frontend/backend 비교"),
+		).toEqual([]);
+	});
+
+	test("a #n at line start followed by a space is a list marker, not a PR ref", () => {
+		expect(recallEntities("#12 항목 정리")).toEqual([]);
+		expect(recallEntities("#12 항목\n#13 항목 정리")).toEqual([]);
+		// Mid-line refs still extract.
+		expect(recallEntities("이슈 #749 확인")).toEqual(expect.arrayContaining(["ref:#749"]));
+	});
+
+	test("extracts entities directly after a colon label (경로:/파일:/저장소: with no space)", () => {
+		expect(recallEntities("경로:src/core/recall.ts 고침")).toEqual(
+			expect.arrayContaining(["path:src/core/recall.ts", "file:recall.ts"]),
+		);
+		expect(recallEntities("경로:/srv/backup 확인")).toEqual(expect.arrayContaining(["path:/srv/backup"]));
+		expect(recallEntities("파일:recall.ts 확인")).toEqual(expect.arrayContaining(["file:recall.ts"]));
+		expect(recallEntities("저장소:gimso2x/jabbu-pocket 참고")).toEqual(
+			expect.arrayContaining(["repo:gimso2x/jabbu-pocket"]),
+		);
+	});
+
+	test("ignores list markers, dates, versions, plain numbers and Discord CDN signed URLs", () => {
+		expect(
+			recallEntities(
+				"#1 목록 #2 항목 11/30 3/5 v0.2.0 1234567 https://cdn.discordapp.com/attachments/1/2/a.png?ex=69a7f123&hm=abcdef123456",
+			),
+		).toEqual([]);
+	});
+});
+
+describe("entity boost in rankRecall and buildRecallBlock", () => {
+	test("exact path candidate outranks newer message with another file and separate word", () => {
+		inbound("discord/ch/300000000000000001/t/1000001", "300000000000000001:1000001", "src/core/recall.ts 고침");
+		clock.t += 1000;
+		inbound(
+			"discord/ch/300000000000000001/t/1000002",
+			"300000000000000001:1000002",
+			"src/core/mailbox.ts에서 recall 언급",
+		);
+		const ranked = rankRecall("저번에 src/core/recall.ts 고친 거", candidatesOf("300000000000000001"));
+		expect(ranked[0]?.candidate.text).toBe("src/core/recall.ts 고침");
+	});
+
+	test("basename query boosts full-path candidate and short SHA matches full SHA", () => {
+		inbound("discord/ch/300000000000000001/t/1000001", "300000000000000001:1000001", "src/core/recall.ts 로직 정리");
+		inbound(
+			"discord/ch/300000000000000001/t/1000002",
+			"300000000000000001:1000002",
+			"배포 6bdbce50676596086cbf7c4cf837bc161bedf264 머지 완료",
+		);
+		inbound("discord/ch/300000000000000001/t/1000003", "300000000000000001:1000003", "다른 일반 메모");
+
+		const byBasename = buildRecallBlock({
+			timezone: "Asia/Seoul",
+			text: "저번에 recall.ts 고친 거",
+			candidates: () => candidatesOf("300000000000000001"),
+			freshSession: false,
+			channel: "300000000000000001",
+		});
+		expect(byBasename.hits).toBe(1);
+		expect(byBasename.block).toContain("src/core/recall.ts 로직 정리");
+
+		const byShortSha = buildRecallBlock({
+			timezone: "Asia/Seoul",
+			text: "저번에 6bdbce5 커밋",
+			candidates: () => candidatesOf("300000000000000001"),
+			freshSession: false,
+			channel: "300000000000000001",
+		});
+		expect(byShortSha.hits).toBe(1);
+		expect(byShortSha.block).toContain("6bdbce50676596086cbf7c4cf837bc161bedf264");
+	});
+
+	test("fresh session still requires two shared rare words even when an entity or single marker exists", () => {
+		inbound("discord/ch/300000000000000001/t/1000001", "300000000000000001:1000001", "#1 #749 grafana 설정");
+		// Single word ("grafana") + single-digit marker ("#1") must not trigger fresh recall.
+		expect(
+			buildRecallBlock({
+				timezone: "Asia/Seoul",
+				text: "#1 grafana",
+				candidates: () => candidatesOf("300000000000000001"),
+				freshSession: true,
+				channel: "300000000000000001",
+			}),
+		).toEqual({ block: null, trigger: null, hits: 0, items: [] });
+
+		// Matching entity ref:#749 yields only 1 word token ("749"), so freshSession still stays silent.
+		expect(
+			buildRecallBlock({
+				timezone: "Asia/Seoul",
+				text: "#749 확인",
+				candidates: () => candidatesOf("300000000000000001"),
+				freshSession: true,
+				channel: "300000000000000001",
+			}),
+		).toEqual({ block: null, trigger: null, hits: 0, items: [] });
 	});
 });
