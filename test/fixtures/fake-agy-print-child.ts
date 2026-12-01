@@ -169,6 +169,9 @@ process.on("SIGTERM", () => {
 });
 
 const lines = createInterface({ input: process.stdin });
+// Closing fd 0 under the interface ("@close-stdin") raises EBADF on its epoll watcher: swallow it, or
+// the child dies instead of staying alive with stdin closed as the marker promises.
+lines.on("error", () => {});
 lines.on("line", (line) => {
 	log({ kind: "in", pid: process.pid, line });
 	const message = JSON.parse(line) as { event?: string; message?: { content?: string } };

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openMonitorLedger } from "../src/monitors/ledger";
+import { monitorOrigin, openMonitorLedger } from "../src/monitors/ledger";
 import { applyMonitors, exportMonitors, type PortableContext } from "../src/monitors/portable";
 import { parseMonitorSpec } from "../src/monitors/spec";
 import { redact } from "../src/redact";
@@ -203,5 +203,42 @@ describe("owner notice incidents (qa-j)", () => {
 		const rows = raw.query("SELECT body FROM deliveries").all() as Array<{ body: string }>;
 		raw.close();
 		expect(rows.map((r) => r.body).join("\n")).toContain("점검이");
+	});
+
+	// r28 F3: an expired terminal-failure notice must not consume the incident; the next failure alerts again.
+	test("an expired monitor notice re-arms the incident: the next terminal failure alerts again", () => {
+		let t = 1_700_000_000_000;
+		const store = openStore({ timezone: "Asia/Seoul", path: join(dir, "store3.db"), clock: { now: () => t }, redact });
+		const mon = store.monitors.addMonitor(scriptSpec("m3", [join(dir, "scripts", "t3.sh")]));
+		store.ensureOrigin(DM_ORIGIN, "sess/e1");
+		store.recordInbound({
+			originKey: DM_ORIGIN,
+			platformMessageId: `${OWNER_DM}:1`,
+			textRef: "hi",
+			threadRef: `${OWNER_DM}:1`,
+		});
+		const failOnce = () => {
+			t += 60_000;
+			const { eventId } = store.monitors.admitManual(mon.id, "x");
+			store.monitors.markDispatched(eventId, `monitor:${mon.id}:${eventId}:1`);
+			return store.failMonitorEvent(eventId, "[turn failed] boom", { retry: false });
+		};
+		const notices = () => store.listDeliveries({ originKey: monitorOrigin(mon.id) });
+		const first = failOnce();
+		if (first === undefined) throw new Error("no first notice");
+		expect(first.body).toContain("failed_no_retry");
+		expect(notices()).toHaveLength(1);
+		// Five definitive failures expire the notice undelivered (the backoff between attempts is a minute at most).
+		for (let i = 0; i < 5; i++) {
+			t += 60_000;
+			expect(store.claimDue().map((r) => r.deliveryId)).toContain(first.deliveryId);
+			expect(store.failDelivery(first.deliveryId, "down").state).toBe(i === 4 ? "expired" : "pending");
+		}
+		expect(notices()[0]?.state).toBe("expired");
+		// The incident was re-armed by the expiry: the next terminal failure of the same monitor and error alerts again.
+		const second = failOnce();
+		if (second === undefined) throw new Error("no second notice");
+		expect(second.body).toContain("failed_no_retry");
+		expect(notices()).toHaveLength(2);
 	});
 });

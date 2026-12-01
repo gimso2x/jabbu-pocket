@@ -72,6 +72,7 @@ import { toDiscordEmoji } from "./emoji";
 import { InlineRoots } from "./inline-root";
 import { ackInteraction } from "./interaction-ack";
 import { type DiscordParts, renderDiscordMessages } from "./messages";
+import { capQuoted } from "./parts";
 import { mergeBackfillPeerParts, notePeerSeen, PEER_PART_WAIT_MS, PeerParts } from "./peer-posts";
 import { THREAD_NAME_MAX } from "./thread-status";
 import {
@@ -372,12 +373,13 @@ export class DiscordAdapter implements ChannelAdapter {
 		const conversation = input.kind === "ch" ? await this.#port.channelInfo(input.conversationId) : undefined;
 		const inChannel = conversation?.guildId !== undefined;
 		const isDm = input.kind === "dm" || (conversation !== undefined && !inChannel);
+		if (isDm) this.#port.remember({ id: input.conversationId, type: DM_CHANNEL });
+		const dest = await this.#port.destination(input.conversationId, input.threadId);
 		return this.#processMessage(
 			{
 				id: input.messageId,
-				// A DM has no threads: its `threadId` is the message the marker replied to, not a channel.
-				channel_id: isDm ? input.conversationId : (input.threadId ?? input.conversationId),
-				...(isDm && input.threadId !== undefined ? { message_reference: { message_id: input.threadId } } : {}),
+				channel_id: dest.channelId,
+				...(dest.messageReference ? { message_reference: { message_id: dest.messageReference.messageId } } : {}),
 				guild_id: inChannel ? conversation?.guildId : undefined,
 				author: { id: this.#owner },
 				content: `${inChannel && botUserId !== undefined ? `<@${botUserId}> ` : ""}${input.text}`,
@@ -731,7 +733,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			botUserId,
 			ownerUserId: this.#owner,
 			text,
-			quoted: [...quoted, ...forwarded, ...(replyContext === undefined ? [] : [replyContext])],
+			quoted: capQuoted([...quoted, ...forwarded, ...(replyContext === undefined ? [] : [replyContext])]),
 			channel: conversationId,
 			ts: event.id,
 			threadTs: threadId,
@@ -857,9 +859,11 @@ export class DiscordAdapter implements ChannelAdapter {
 		let text = content;
 		for (const token of tokens) text = text.split(token).join(" ");
 		text = text.trim();
-		const quoted = (event.embeds ?? [])
-			.flatMap((embed) => [embed.title, embed.description])
-			.filter((part): part is string => typeof part === "string" && part !== "");
+		const quoted = capQuoted(
+			(event.embeds ?? [])
+				.flatMap((embed) => [embed.title, embed.description])
+				.filter((part): part is string => typeof part === "string" && part !== ""),
+		);
 		const opensThread = threadId === undefined && this.#core.knowsThread?.(threadRef) !== true;
 		const result = normalizePeerInbound({
 			peer,
@@ -1203,9 +1207,8 @@ export class DiscordAdapter implements ChannelAdapter {
 				kind: "deferred",
 				error: err,
 				retry: {
-					// `untilOf` also returns a block that already passed (one parked by an unrelated call): a 429 raised
-					// off the gate's path (a channel lookup inside `destination()`) must not schedule the retry in the
-					// past — the row would be claimable again at once and spin without ever counting a failure.
+					// `untilOf` may return an already-passed block, so an off-path 429 must not schedule in the past:
+					// the row would be instantly claimable again and spin without counting a failure.
 					at: Math.max(this.#gate.untilOf(key) ?? 0, this.#clock.now() + err.retryAfterMs),
 					sentParts: sent,
 					...(topLevel && replyTo !== undefined ? { replyTs: replyTo } : {}),
@@ -1223,8 +1226,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			const issues = parts.cardIssues?.slice(0, 5).map((issue) => issue.slice(0, 200));
 			if (issues !== undefined) this.#log.warn("card_spec_invalid", { id: delivery.deliveryId, issues });
 			sent = Math.min(sent, parts.length);
-			// A resume that re-rendered into no more parts than were already sent has nothing left to post: confirming
-			// it would mark an answer sent that never went out (round 14 F1). Hold it for the owner instead.
+			// A resume with no unposted parts must not be confirmed sent (round 14 F1): hold it for the owner instead.
 			if (sent >= parts.length)
 				return failedDelivery(`resume rendered ${parts.length} parts, ${sent} already sent`, sent);
 			// A thread the ledger knows that Discord no longer has is deleted, not not-yet-created (a restart lost the
@@ -1261,8 +1263,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		} catch (err) {
 			if (err instanceof DiscordRateLimitedError)
 				return deferred(err, `post:${destination?.channelId ?? target.channel}`);
-			// Discord refused the first message (4xx): nothing of the answer exists. Anything else — a network or 5xx
-			// error, or a refusal after parts went out — may leave a partial answer, so it is never resent blindly.
+			// A first-message 4xx leaves nothing; any later failure may leave a partial answer, so never resend blindly.
 			return failedDelivery(err, sent, (e) => e instanceof DiscordCallError && e.kind === "definitive", replyTo);
 		}
 	}
