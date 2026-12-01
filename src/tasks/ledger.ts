@@ -16,6 +16,7 @@ import {
 } from "./docs";
 import { migrateTaskSchema, type TaskLandRecord, writeTx } from "./ledger-schema";
 import { BOT_TRANSITIONS, HUMAN_ONLY } from "./ledger-transitions";
+import { pruneNotices } from "./sweeper-notices";
 import { objectBroken, parseChecks, parseObject, parseTaskJson, type TaskChecks } from "./task-json";
 
 export type { TaskChecks } from "./task-json";
@@ -400,7 +401,7 @@ export class TaskLedger {
 	/** One `<kind>:<ms>` mark, strictly later than every `<opposite>:` mark even within one clock millisecond. */
 	#writePauseMark(row: TaskRow, kind: "pause" | "unpause", opposite: "pause" | "unpause"): TaskRow {
 		const at = Math.max(this.#clock.now(), latestMark(row, opposite) + 1);
-		const notices = { ...row.notices, [`${kind}:${at}`]: at };
+		const notices = pruneNotices({ ...row.notices, [`${kind}:${at}`]: at }, this.#clock.now());
 		this.#db.query("UPDATE tasks SET notices_json = ? WHERE task_id = ?").run(JSON.stringify(notices), row.taskId);
 		return this.require(row.taskId);
 	}
@@ -463,7 +464,7 @@ export class TaskLedger {
 		return writeTx(this.#db, () => {
 			const row = this.require(taskId);
 			if (key in row.notices) return false;
-			const notices = { ...row.notices, [key]: this.#clock.now() };
+			const notices = pruneNotices({ ...row.notices, [key]: this.#clock.now() }, this.#clock.now());
 			this.#db.query("UPDATE tasks SET notices_json = ? WHERE task_id = ?").run(JSON.stringify(notices), taskId);
 			return true;
 		});

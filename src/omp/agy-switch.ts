@@ -1,7 +1,8 @@
 import type { AgyMcpServer } from "../config-agy";
 import type { Logger } from "../log";
 import type { AgyAccountEntry, AgyAccountPool } from "./agy-account-pool";
-import { type AgyAcpClient, resolveAgyExecutable, toolOutputOf } from "./agy-acp-client";
+import { type AgyAcpClient, resolveAgyExecutable } from "./agy-acp-client";
+import { toolOutputOf } from "./agy-acp-wire";
 import { type NoticeScanState, resetTurnText } from "./agy-notice";
 import {
 	allAccountsExhaustedError,
