@@ -1,0 +1,54 @@
+name: bench
+
+# 성능 회귀 측정(report only): 같은 러너에서 base(main)와 PR을 `bun run bench`로 재서 job summary 표로 남긴다.
+# 실패시키지 않는다. 회귀 임계값은 2주 측정 뒤 오너가 정한다.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+concurrency:
+  group: bench-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.repository.default_branch }}
+          path: base
+          persist-credentials: false
+      # 기준 커밋에 하네스가 없으면(이 하네스의 첫 PR) 기준 측정을 건너뛰고 PR 값만 남긴다.
+      - name: Measure base
+        working-directory: base
+        run: |
+          if [ -f scripts/bench/harness.ts ] && grep -q '"bench"' package.json; then
+            bun install --frozen-lockfile
+            bun run bench -- --seconds 60 > "$RUNNER_TEMP/base.json"
+          else
+            echo "::notice::base has no bench harness; reporting the PR values only"
+          fi
+      - name: Measure PR
+        run: bun run bench -- --seconds 60 > "$RUNNER_TEMP/pr.json"
+      - name: Report
+        run: |
+          {
+            echo "## bench: main vs PR"
+            if [ -s "$RUNNER_TEMP/base.json" ]; then
+              bun scripts/bench/harness-report.ts "$RUNNER_TEMP/pr.json" "$RUNNER_TEMP/base.json"
+            else
+              bun scripts/bench/harness-report.ts "$RUNNER_TEMP/pr.json"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
