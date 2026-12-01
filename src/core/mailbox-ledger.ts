@@ -173,6 +173,7 @@ export async function chargeSessionWindow(
 					afterEntryId: input.fallbackAfterEntryId,
 					from: input.from,
 					to: clock.now(),
+					timezone: deps.timezone,
 				});
 				const cost = Math.max(window.cost, liveCost);
 				const calls = window.cost >= liveCost ? window.calls : 1 + sub.calls;

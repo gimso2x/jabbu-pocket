@@ -29,15 +29,8 @@ import { resolveTaskHost, type TaskHostOps, type TaskResumeOps } from "./host";
 import type { TaskLedger, TaskRow } from "./ledger";
 import { buildAcceptedCard, postToThread, setStatusReaction, type TaskChatLog } from "./notify";
 import { buildTaskPrompt, resumeCheckLines } from "./prompt";
-import {
-	agyWorkspacesOf,
-	promptDocsOf,
-	readResumeCheck,
-	recordsRootFor,
-	rollbackRecords,
-	settled,
-	writeTaskDocs,
-} from "./records";
+import { readResumeCheck, recordsRootFor, rollbackRecords, settled } from "./records";
+import { agyWorkspacesOf, promptDocsOf, writeTaskDocs } from "./records-docs";
 import { restatedHash } from "./resume-check";
 import { releaseHold, runtimeFor, type TaskMailboxPort, type TaskRuntime, type TaskStartResult } from "./runtime";
 import { threadLink } from "./thread-link";

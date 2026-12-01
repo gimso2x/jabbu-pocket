@@ -390,10 +390,7 @@ export interface SettleAnswer {
 	report: boolean;
 }
 
-/**
- * Durable state of monitors: definitions, claimed slots and the event pipeline. It works on any database handle, so the
- * CLI can use it on its own connection without opening the full bot `Store`.
- */
+/** Durable monitor state (definitions, claimed slots, event pipeline) on any handle: the CLI's own needs no `Store`. */
 export class MonitorLedger {
 	readonly #db: Database;
 	readonly #clock: MonitorClock;

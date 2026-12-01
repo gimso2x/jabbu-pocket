@@ -24,8 +24,7 @@ export interface OriginStatus {
 export interface StatusReport {
 	ompVersion: string;
 	version?: string; // daemon package.json version; absent when report is not from a daemon
-	/** The HEAD the daemon loaded at boot; absent when the report is not from a daemon. */
-	head?: string;
+	head?: string; // the HEAD the daemon loaded at boot; absent when the report is not from a daemon
 	/** The bot's zone (`config.timezone`) and whether the report came from the running daemon. */
 	timezone: string;
 	daemonRunning: boolean;

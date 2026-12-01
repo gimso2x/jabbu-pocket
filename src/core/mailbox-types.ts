@@ -355,10 +355,7 @@ export interface TurnProgress {
 /** Tool lines a status message lists. */
 export const RECENT_TOOLS = 3;
 
-/**
- * Owner messages steered into one turn at most; later ones wait for the next turn. The value follows
- * dinobot-labs/dinobot fc54718 (설계 참고, 코드 미복사).
- */
+/** Owner messages steered into one turn at most (later ones wait); follows dinobot-labs/dinobot fc54718 (설계 참고, 코드 미복사). */
 export const MAX_STEERS = 4;
 
 /**

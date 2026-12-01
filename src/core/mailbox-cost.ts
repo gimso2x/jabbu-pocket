@@ -34,9 +34,8 @@ export function judgeTurnCost(host: MailboxHost, turn: ActiveTurn): void {
 }
 
 /**
- * Re-reads the turn's sub-agent transcripts and its main session file's `model_usage` records (auto-compaction and
- * extension model calls, which `#accrueTurnCost` never sees) and judges again. Off the actor's chain because it reads
- * files; a read failure is logged as `turn_subagent_cost_failed` and the turn keeps the totals it had.
+ * Re-reads the sub-agent transcripts and the own session's `model_usage` (compaction, extension calls: never in
+ * `#accrueTurnCost`), then judges. Off the actor's chain (file reads); a failure logs `turn_subagent_cost_failed`.
  */
 export function refreshTurnFileCost(host: MailboxHost, turn: ActiveTurn): void {
 	if (host.deps.costCap?.()?.turnUsd === undefined) return;
