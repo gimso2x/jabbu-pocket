@@ -116,4 +116,26 @@ describe("monitors: unroutable recurring monitor", () => {
 		expect(store.monitors.listSlots(monitor.id).filter((slot) => slot.reason === "unroutable")).toEqual([]);
 		expect(unroutableSkipped()).toEqual([]);
 	});
+
+	test("an admitted event warns once no matter how many ticks pass while it stays unroutable", async () => {
+		// A one-shot waits (unlike a recurring monitor, its slot is not skipped as unroutable), so its
+		// admitted event sits in the dispatch pass tick after tick — and the warn-once prune sweep runs
+		// on every pass. The entry must survive while the event still owes a dispatch.
+		store.monitors.addMonitor({
+			name: "once",
+			trigger: { kind: "at", at: new Date(T0 + MINUTE).toISOString() },
+			instruction: "do it",
+			overlap: "queue",
+			enabled: true,
+		});
+		clock.advance(MINUTE);
+		for (let i = 0; i < 3; i++) {
+			const summary = await scheduler.tick();
+			await scheduler.idle();
+			expect(summary.claimed).toBe(i === 0 ? 1 : 0);
+			expect(summary.dispatched).toBe(0);
+		}
+		expect(store.monitors.listEvents().map((event) => event.stage)).toEqual(["admitted"]);
+		expect(logLines.filter((line) => line.includes("event=owner_notice_unroutable"))).toHaveLength(1);
+	});
 });

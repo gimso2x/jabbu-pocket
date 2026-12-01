@@ -7,7 +7,7 @@ import type { Logger } from "../log";
 import { type FreezeState, readUnfrozenAt, readUnfrozenFrom } from "../ops/freeze";
 import type { Store } from "../store/db";
 import { countFiresBetween, firesBetween } from "./cron";
-import { type ClaimResult, type MonitorEventRow, type MonitorRow, monitorOrigin, NO_REPORT, SILENT } from "./ledger";
+import { type MonitorEventRow, type MonitorRow, monitorOrigin, NO_REPORT, SILENT } from "./ledger";
 import { runScript, type ScriptResult } from "./script";
 import { MAX_PROCEDURE_BYTES, parseAt, resolveProcedureFile, SCRIPT_TIMEOUT_MS } from "./spec";
 
@@ -227,16 +227,12 @@ export class MonitorScheduler {
 		return summary;
 	}
 
-	/** A claim made while held is a forced skip (`frozen`), so it counts as held back, not as claimed. */
-	#count(claim: ClaimResult, summary: TickSummary, skip: string | undefined): void {
-		if (claim.status === "skipped_overlap") summary[skip === undefined ? "skippedOverlap" : "skippedFrozen"] += 1;
-		else if (skip === undefined && claim.status === "admitted") summary.claimed += 1;
-	}
-
-	/** Claims one slot and counts it in the summary. */
+	/** Claims one slot and counts it in the summary; a claim made while held counts as held back, not claimed. */
 	#claim(monitor: MonitorRow, slotAt: number, summary: TickSummary, skip: string | undefined): void {
 		const slot = { monitorId: monitor.id, slotAt, ...(skip === undefined ? {} : { forceSkipReason: skip }) };
-		this.#count(this.#deps.store.monitors.claimSlot(slot), summary, skip);
+		const claim = this.#deps.store.monitors.claimSlot(slot);
+		if (claim.status === "skipped_overlap") summary[skip === undefined ? "skippedOverlap" : "skippedFrozen"] += 1;
+		else if (skip === undefined && claim.status === "admitted") summary.claimed += 1;
 	}
 
 	#claimCron(
@@ -311,7 +307,8 @@ export class MonitorScheduler {
 		const stale = now - slotAt > CATCHUP_MAX_AGE_MS && !this.#heldAt.has(monitor.id);
 		const unfrozenAt = stale ? readUnfrozenAt(this.#deps.homeDir) : undefined;
 		const frozenSince = unfrozenAt === undefined ? undefined : readUnfrozenFrom(this.#deps.homeDir);
-		const grace = unfrozenAt !== undefined && slotAt <= unfrozenAt && now - unfrozenAt <= CATCHUP_MAX_AGE_MS;
+		const liftIsRecent = unfrozenAt !== undefined && now - unfrozenAt <= CATCHUP_MAX_AGE_MS;
+		const grace = liftIsRecent && unfrozenAt !== undefined && slotAt <= unfrozenAt && monitor.createdAt <= unfrozenAt;
 		if (stale && (!grace || frozenSince === undefined || slotAt < frozenSince)) {
 			store.monitors.recordSkippedSlot(monitor.id, slotAt, "catchup_age");
 			summary.skippedCatchUp += 1;
@@ -415,6 +412,10 @@ export class MonitorScheduler {
 		const { store, router, clock, log } = this.#deps;
 		let dispatched = 0,
 			settledVerbatim = false;
+		// Warn-once entries for settled events would stay forever; a still-owing event keeps its entry.
+		for (const eventId of [...this.#unroutableWarned])
+			if (!["admitted", "dispatched", "failed"].includes(store.monitors.getEvent(eventId)?.stage ?? ""))
+				this.#unroutableWarned.delete(eventId);
 		const skip = this.#deps.frozen?.() === undefined ? undefined : FROZEN_SKIP;
 		for (const event of store.monitors.dispatchable(clock.now())) {
 			const monitor = store.monitors.getMonitor(event.monitorId);

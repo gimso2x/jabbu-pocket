@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AutoLandPolicy } from "../src/tasks/auto-land-policy";
+import { CANCEL_NOTE, FIX_NOTE } from "../src/tasks/card-buttons";
 import type { TaskJudgement } from "../src/tasks/checker";
 import { acceptanceItems } from "../src/tasks/docs";
 import type { TaskLandOutcome } from "../src/tasks/land";
@@ -143,15 +144,26 @@ beforeEach(() => {
 });
 
 describe("retry card (AC-1)", () => {
-	test("the card has the 머지 action id with the PR 다시 올리기 label and the settled card's header and note", () => {
+	test("the card offers 워커가 고치기 (carrying the stop line), PR 다시 올리기 (the 머지 action id) and 취소, under the settled card's header", () => {
 		const row = rig().row();
 		const card = prLandRetryCard(row, "⛔ PR 착지 멈춤: x");
 		const settled = buildMergeSettledCard(row, "⛔ PR 착지 멈춤: x");
 		expect(card.buttons).toEqual([
-			{ actionId: `jabbu:task:merge:${row.taskId}`, label: "PR 다시 올리기", value: row.taskId, style: "primary" },
+			{
+				actionId: `jabbu:task:fix:${row.taskId}`,
+				label: "워커가 고치기",
+				value: "⛔ PR 착지 멈춤: x",
+				style: "primary",
+			},
+			{ actionId: `jabbu:task:merge:${row.taskId}`, label: "PR 다시 올리기", value: row.taskId },
+			{ actionId: `jabbu:task:cancel:${row.taskId}`, label: "취소", value: "pr", style: "danger" },
 		]);
-		expect({ ...card, buttons: undefined }).toEqual({ ...settled, buttons: undefined });
-		expect(card.note).toContain("PR 착지 멈춤");
+		expect({ ...card, buttons: undefined, note: undefined }).toEqual({
+			...settled,
+			buttons: undefined,
+			note: undefined,
+		});
+		expect(card.note?.split("\n")).toEqual(["⛔ PR 착지 멈춤: x", `${FIX_NOTE} · ${CANCEL_NOTE}`]);
 	});
 
 	test("only a blocked or held PR record is retryable; other states, ff-less rows and no record are not", () => {

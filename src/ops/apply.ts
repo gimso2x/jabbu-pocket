@@ -604,9 +604,7 @@ function plainReportText(input: {
 				? "gates 이상 없음"
 				: `gates 열림 ${gates.open}/${gates.total} (${gates.opened.join(", ")})`;
 		first = `✅ 재시작 ${input.status === "ok" ? "완료" : "이미 반영됨"} · ${head} · ${health}`;
-	} else {
-		first = `⚠️ 재시작 ${input.status} · ${head}${failed.length > 0 ? ` · ${failed.join("; ")}` : ""}`;
-	}
+	} else first = `⚠️ 재시작 ${input.status} · ${head}${failed.length > 0 ? ` · ${failed.join("; ")}` : ""}`;
 	return redact(`${first}${input.reverted}\n영수증 ${input.receiptPath}`);
 }
 
@@ -681,12 +679,9 @@ async function applyUnderLock(
 
 	const step = async (name: string, fn: () => Promise<StepResult> | StepResult): Promise<boolean> => {
 		const t0 = deps.now();
-		let result: StepResult;
-		try {
-			result = await fn();
-		} catch (error) {
-			result = { ok: false, detail: msg(error) };
-		}
+		const result = await Promise.resolve()
+			.then(fn)
+			.catch((error: unknown) => ({ ok: false, detail: msg(error) }));
 		steps.push({ name, ok: result.ok, detail: result.detail, ms: deps.now() - t0 });
 		deps.log(`apply step=${name} ok=${result.ok} detail=${result.detail}`);
 		return result.ok;
@@ -833,7 +828,8 @@ async function applyUnderLock(
 	let checkout = "";
 	const preflightNotes: string[] = [];
 	await step("preflight", async () => {
-		const exists = existsSync(join(repoDir, "src", "main.ts"));
+		const mainTs = join(repoDir, "src", "main.ts");
+		const exists = existsSync(mainTs);
 		if (!exists) skipReasons.push(`src/main.ts not found in ${repoDir}`);
 		else {
 			const check = await checkCheckout(git, options);
@@ -841,12 +837,22 @@ async function applyUnderLock(
 			preflightNotes.push(...check.notes);
 			receipt.head = check.head;
 			({ journalPath, journalOnMain, detached, checkout } = check);
+			const shown = await deps
+				.run(
+					["systemctl", "--user", "show", "-p", "ExecStart", "-p", "ActiveEnterTimestamp", "--timestamp=unix", unit],
+					systemctlOptions,
+				)
+				.catch(() => ({ code: -1, stdout: "" }));
 			const active = await deps
 				.run(["systemctl", "--user", "is-active", unit], systemctlOptions)
 				.catch(() => ({ code: -1 }));
 			if (active.code !== 0) {
 				const why = (await noUserSessionHint(deps.run, systemctlOptions)) ?? "daemon not active";
 				skipReasons.push(`systemctl --user is-active ${unit} rc=${active.code} (${why})`);
+			} else if (shown.stdout.includes("ExecStart=") && !shown.stdout.includes(`${mainTs} daemon `)) {
+				// Skip only on positive evidence: a shown ExecStart running another checkout; no ExecStart
+				// (failed/stubbed show) is no evidence, so it must not SKIP. Raw check, not a line parse, as a path may hold a newline (r34 F3 repair).
+				skipReasons.push(`unit ${unit} does not run this checkout (${repoDir})`);
 			}
 			// The last verified commit is the revert target; without one, the reflog's previous position.
 			receipt.lastGoodHead = readHeadLastGood(homeDir);
@@ -859,18 +865,14 @@ async function applyUnderLock(
 				receipt.previousHead = prev;
 				receipt.revertCommand = revertCommandFor(repoDir, prev);
 			}
+			if (skipReasons.length === 0 && options.mergedAt !== undefined) {
+				const enteredAt = parseUnixTimestamp(/^ActiveEnterTimestamp=(.*)$/m.exec(shown.stdout)?.[1] ?? "");
+				if (enteredAt !== undefined && enteredAt > options.mergedAt.getTime())
+					alreadyApplied = `daemon active since ${new Date(enteredAt).toISOString()} is after merge ${options.mergedAt.toISOString()}`;
+			}
 		}
 		bun = findBun(deps.pathEnv, deps.isExecutable);
 		if (bun === undefined) skipReasons.push(`bun not found on PATH (${deps.pathEnv})`);
-		if (skipReasons.length === 0 && options.mergedAt !== undefined) {
-			const show = await deps.run(
-				["systemctl", "--user", "show", "-p", "ActiveEnterTimestamp", "--value", "--timestamp=unix", unit],
-				systemctlOptions,
-			);
-			const enteredAt = show.code === 0 ? parseUnixTimestamp(show.stdout) : undefined;
-			if (enteredAt !== undefined && enteredAt > options.mergedAt.getTime())
-				alreadyApplied = `daemon active since ${new Date(enteredAt).toISOString()} is after merge ${options.mergedAt.toISOString()}`;
-		}
 		if (skipReasons.length > 0) return { ok: false, detail: [...skipReasons, ...preflightNotes].join("; ") };
 		const ready = alreadyApplied ?? `${checkout || `main@${receipt.head}`} clean, bun=${bun}`;
 		return { ok: true, detail: [`${ready} codeRollback=${mode}`, ...preflightNotes].join("; ") };
@@ -899,9 +901,8 @@ async function applyUnderLock(
 	const restartDashboard = (): Promise<boolean> =>
 		step("dashboard", async () => {
 			try {
-				const pages = (
-					await findCheckoutUnits(deps.run, deps.pathEnv, repoDir, defaultHomeDir({}), "dashboard")
-				).filter((page) => resolve(page.homeDir) === resolve(homeDir));
+				const allPages = await findCheckoutUnits(deps.run, deps.pathEnv, repoDir, defaultHomeDir({}), "dashboard");
+				const pages = allPages.filter((page) => resolve(page.homeDir) === resolve(homeDir));
 				if (pages.length === 0) return { ok: true, detail: "skipped: no active dashboard unit of this home" };
 				const show = await deps.run(
 					["systemctl", "--user", "show", "-p", "ActiveEnterTimestamp", "--value", "--timestamp=unix", unit],
@@ -931,14 +932,13 @@ async function applyUnderLock(
 	// After waiting, the apply waited for may already have put this HEAD in place (here and on the peers): its receipt
 	// decides. Anything short of a finished ok/already_applied receipt on this HEAD runs the full apply below.
 	if (waitedFor !== undefined) {
-		const prior = waitedFor;
 		let covered = false;
 		await step("prior_apply", () => {
-			const gap = priorReceiptGap(receiptPathFor(homeDir, prior), receipt.head);
+			const gap = priorReceiptGap(receiptPathFor(homeDir, waitedFor), receipt.head);
 			covered = gap === undefined;
 			return {
 				ok: true,
-				detail: covered ? `applied by apply-${prior}` : `apply-${prior} not reused (${gap}): full apply`,
+				detail: covered ? `applied by apply-${waitedFor}` : `apply-${waitedFor} not reused (${gap}): full apply`,
 			};
 		});
 		if (covered) return finish("already_applied", 0);
