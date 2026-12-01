@@ -196,11 +196,11 @@ export class DiscordChannel implements ChannelPort {
 			// can open a thread from that message later.
 			const info = await this.channelInfo(threadId, false);
 			if (info !== undefined && THREAD_TYPES.has(info.type)) return { channelId: threadId };
-			// A thread the gateway reported deleted is not a not-yet-created one: fail instead of replying in the
-			// parent channel, where the thread-scoped answer would leak into the channel body. A ledger-known thread
-			// that 404s is the same case after a restart, when the tombstone is gone.
-			const ledgerKnown = info === undefined && this.#knownThread?.(threadRefOf(conversationId, threadId)) === true;
-			if (this.#deleted.has(threadId) || ledgerKnown)
+			// A thread the gateway reported deleted is not a not-yet-created one: fail instead of replying in the parent
+			// channel (the answer would leak there). So is a ledger-known thread that 404s after a restart, but only in a
+			// server channel: a DM has no threads (its ref is a reply) and is not known as one until looked up.
+			const known = info === undefined && this.#knownThread?.(threadRefOf(conversationId, threadId)) === true;
+			if (this.#deleted.has(threadId) || (known && (await this.locate(conversationId))?.dm === false))
 				throw new DiscordCallError("definitive", `discord thread deleted: ${threadId}`, 404);
 		}
 		return { channelId: conversationId, messageReference: { messageId: threadId } };
