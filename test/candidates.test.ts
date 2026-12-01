@@ -507,7 +507,9 @@ describe("ledger compaction", () => {
 	});
 
 	test("compaction skips the rename when the ledger grows mid-compaction, keeping the new line", () => {
+		// A key's first line is always kept, so the stale middle day (−42) is the one a compaction would drop.
 		const events: LedgerEvent[] = [
+			seen("ghost", dayOf(NOW - 44 * DAY)),
 			seen("ghost", dayOf(NOW - 42 * DAY)),
 			seen("ghost", dayOf(NOW - 40 * DAY)),
 			...seenDays("a", 3),
@@ -523,7 +525,7 @@ describe("ledger compaction", () => {
 		expect(afterText).toContain(dayOf(NOW - 42 * DAY));
 		expect(afterText).toContain('"key":"b"');
 		expect(captured.some((line) => line.includes("event=candidate_ledger_compact_skipped"))).toBe(true);
-		expect(kept).toHaveLength(4);
+		expect(kept).toHaveLength(5);
 	});
 
 	test("compaction keeps a proposed line still within its snooze and a no-op pass leaves the file alone", () => {

@@ -727,13 +727,13 @@ export class Daemon {
 		this.#ipc = startIpcServer(this.socketPath, (request) => handleIpc(this.#ctx, this, this.#landing, request));
 		// After IPC (`apply`'s ready wait polls it during a ≤10 min backup), before the sweep timer (gate sees the stamp).
 		await this.#bootBackup();
+		// A stop that landed during the backup or the backfill ends the boot: no re-armed timer, no daemon_ready after it.
+		if (this.#stopped) throw new Error("daemon stopped before start");
 		// Rule (1): rows still pending in the ledger are dispatched again (a frozen bot's mailboxes hold autonomous rows).
 		this.#pending.noteFrozenHeld(store.listInbound({ state: "pending" }));
 		for (const originKey of new Set(store.listInbound({ state: "pending" }).map((row) => row.originKey)))
 			dispatchPending(this.#ctx, originKey);
-		// A [TASK] closed `done` while the daemon was down gets its note now.
-		await wikiNotes.backfillTasks();
-		// A stop that landed during the backfill ends the boot here: no re-armed timer, no daemon_ready after the stop.
+		await wikiNotes.backfillTasks(); // A [TASK] closed `done` while the daemon was down gets its note now.
 		if (this.#stopped) throw new Error("daemon stopped before start");
 		// "Back" only once the boot survived the stop check above; a failed start keeps the marker for the next boot.
 		this.#announceMarker("back");
