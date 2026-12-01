@@ -37,7 +37,7 @@ const usageCache = new Map<string, { size: number; mtimeMs: number; tokens: numb
 const count = (value: unknown): number | undefined =>
 	typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 
-/** Test only: forget every learned window and read usage. */
+/** Test seam: module-level learned windows and read usage persist across tests with no TTL, so each test must start empty. */
 export function clearContextLoad(): void {
 	windows.clear();
 	usageCache.clear();

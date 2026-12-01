@@ -278,5 +278,5 @@ export function readCostLedger(home: string, now: () => number, timezone: string
 	return cache.read(home, now, async () => ({ ok: true, ...updateCostLedger(home, now(), timezone).info }));
 }
 
-/** Test only: forget the cached card. */
+/** Test seam: the module-level card cache is keyed by a fixed key and has no TTL a test can wait out, so tests drop it. */
 export const clearCostLedgerCache = (): void => cache.clear();

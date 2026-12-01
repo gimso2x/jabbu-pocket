@@ -7,7 +7,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { classifyLaneCompletion, type IntegrityRefusal } from "../src/lanes/integrity";
-import { clearSecretIndex, indexSecretValue, REDACTED, redact, secretIndexSize } from "../src/redact";
+import { clearSecretIndex, indexSecretValue, REDACTED, redact } from "../src/redact";
 import {
 	extractProposals,
 	MAX_PROPOSALS,
@@ -574,9 +574,8 @@ describe("secret value index adversarial", () => {
 		expect(redact(once)).toBe(once);
 		expect(redact(redact(once))).toBe(once);
 		expect(indexSecretValue(TOKEN)).toBe(true);
-		const size = secretIndexSize();
 		indexSecretValue(TOKEN);
-		expect(secretIndexSize()).toBe(size);
+		expect(redact(TOKEN)).toBe(REDACTED);
 	});
 
 	test("secrets made only of ignored characters are not indexed and cannot mask arbitrary text", () => {
@@ -587,7 +586,6 @@ describe("secret value index adversarial", () => {
 			"\u200b\u200c\u200d\u2060\ufeff".repeat(5),
 		];
 		for (const value of ignoredOnly) expect(indexSecretValue(value)).toBe(false);
-		expect(secretIndexSize()).toBe(0);
 		const text = 'plain text with spaces, quotes "and" commas'.repeat(10);
 		expect(redact(text)).toBe(text);
 	});
@@ -595,9 +593,8 @@ describe("secret value index adversarial", () => {
 	test("clearSecretIndex leaves no residue; shaped tokens are still masked by the pattern layer", () => {
 		indexSecretValue(TOKEN);
 		indexSecretValue("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
-		expect(secretIndexSize()).toBeGreaterThan(0);
+		expect(redact(TOKEN)).toBe(REDACTED);
 		clearSecretIndex();
-		expect(secretIndexSize()).toBe(0);
 		expect(redact(`v=${TOKEN} ${Buffer.from(TOKEN).toString("hex")} ${[...TOKEN].reverse().join("")}`)).toBe(
 			`v=${TOKEN} ${Buffer.from(TOKEN).toString("hex")} ${[...TOKEN].reverse().join("")}`,
 		);

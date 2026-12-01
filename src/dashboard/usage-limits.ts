@@ -43,7 +43,7 @@ type Kind = "omp" | "agy";
 const PROVIDER_NAMES: Record<string, string> = { anthropic: "Claude", zai: "GLM" };
 
 const cache = sectionCache<UsageLimitsInfo>(USAGE_LIMITS_TTL_MS);
-/** Test only: forget every cached run. */
+/** Test seam: the module-level cache (shared TTL, real clock) would carry one test's run into the next, so tests drop it. */
 export const clearUsageLimitsCache = (): void => cache.clear();
 /** The card's section, one run per config within {@link USAGE_LIMITS_TTL_MS}. Never rejects. */
 export function readUsageLimits(
