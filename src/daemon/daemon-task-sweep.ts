@@ -18,6 +18,7 @@ import { autoLandPolicy, type DaemonContext } from "./daemon-context";
 import type { DaemonStore } from "./daemon-store";
 import { herdrOptionsOf, ledgerOf, SWEEP_HERDR_TIMEOUT_MS, taskRuntimeOf } from "./daemon-task-resume";
 import { createTaskCheckRunners } from "./task-check-runners";
+import { taskThreadStatusSync } from "./task-thread-status";
 
 /** What the [TASK] sweep needs from the daemon beyond its context. */
 export interface TaskSweepDeps {
@@ -83,17 +84,17 @@ export function createTaskSweep(
 			return evaluateTask(row, hostOf(row.host), checks, row.host === null ? checkRunner : remoteCheckRunner, base);
 		},
 		recordClosed: () => recordClosedTasks(store.tasks, recordTask, ctx.clock.now(), closedOpts()),
+		afterSweep: taskThreadStatusSync({ tasks: store.tasks, channels: ctx.channels, log }),
 		pollTaskPrLand: (row) => deps.pollTaskPrLand(row),
 		retryPrLand: (row) => deps.retryPrLand(row),
 		landsViaPr: (row) => landsViaPr(ctx.options.config, row),
 		remind: async (row, text) => {
 			const sent = await taskRuntimeOf(ctx, row, SWEEP_HERDR_TIMEOUT_MS).prompt(row, text);
-			if (sent.ok || sent.unconfirmed === true) {
+			if (sent.ok || sent.unconfirmed === true)
 				notePrompt(
 					{ recordPrompt: (input) => store.recordHerdrPrompt(input), log },
 					{ host: row.host, agent: row.agent, kind: "remind", text, originKey: row.originKey },
 				);
-			}
 			return sent;
 		},
 		agentStatus: (row) => taskRuntimeOf(ctx, row, SWEEP_HERDR_TIMEOUT_MS).status(row),

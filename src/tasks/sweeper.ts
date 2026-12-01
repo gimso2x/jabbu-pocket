@@ -92,6 +92,7 @@ export interface TaskSweepDeps {
 	/** Judges a task; `checks` is the sweeper's check-result cache, to hand to `evaluateTask` so checks run. */
 	evaluate(row: TaskRow, checks: TaskCheckCache): Promise<TaskEvaluation>;
 	recordClosed?(): Promise<void>; // retries the final records commit of recently closed tasks (not `listActive`)
+	afterSweep?(): Promise<void>; // runs once the tasks are judged (the threads' state words); must not throw
 	/** Freeze switch (`<home>/FROZEN`): while it returns a state no reminder is sent to the agent. */
 	frozen?: () => FreezeState | undefined;
 	/**
@@ -252,6 +253,7 @@ export class TaskSweeper {
 			this.#deps.log.warn("task_overlap_failed", { error: String(error) });
 		}
 		await this.#deps.recordClosed?.();
+		await this.#deps.afterSweep?.();
 		this.#deps.log.info("task_sweep_done", {
 			ms: this.#deps.now() - startedAt,
 			judged: results.length,
