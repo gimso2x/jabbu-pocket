@@ -222,7 +222,9 @@ describe("P0 & P1 dashboard UX improvements", () => {
 			NOW,
 		);
 		expect(head).toContain('data-reply-url="https://herdr.test/r/1"');
-		expect(head).toContain("<li>1안</li><li>2안</li>");
+		expect(head).toContain(
+			'<li><button type="button" title="눌러서 답변 복사">1안</button></li><li><button type="button" title="눌러서 답변 복사">2안</button></li>',
+		);
 		expect(head).toContain("say-hint");
 	});
 
@@ -477,7 +479,11 @@ describe("P2 dashboard trace, diff, system & cost improvements", () => {
 
 		const llmOpen = renderTrace(trace, { ...baseState, open: "m1" });
 		expect(llmOpen).toContain("tw-tok-bar");
-		expect(llmOpen).toContain("입력 100 · 캐시 읽기 800 · 캐시 쓰기 100 · 출력 50 · 캐시 적중 80%");
+		expect(llmOpen).toContain('class="tk-dot tk-in"');
+		expect(llmOpen).toContain('class="tk-dot tk-out"');
+		expect(llmOpen.replace(/<[^>]+>/g, "")).toContain(
+			"입력 100 · 캐시 읽기 800 · 캐시 쓰기 100 · 출력 50 · 캐시 적중 80%",
+		);
 		const toolOpen = renderTrace(trace, { ...baseState, open: "t1" });
 		expect(toolOpen).toContain("tw-payload");
 		expect(toolOpen).toContain('<pre class="tw-pre">cmd: ls</pre>');
