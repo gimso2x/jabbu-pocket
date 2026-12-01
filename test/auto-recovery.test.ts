@@ -341,6 +341,63 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 		]);
 		expect(tracker.holdForProvider("zai", BASE_NOW + FALLBACK_QUOTA_RELEASE_MS)).toBeUndefined();
 	});
+
+	test("a repeat quota error re-arms the 5h safety timeout from the last error", () => {
+		const tracker = new QuotaRecoveryTracker();
+		const first = tracker.recordQuotaError({
+			provider: "zai",
+			originKey: "discord/dm/1",
+			reason: "429",
+			now: BASE_NOW,
+		});
+		expect(first.opened).toBe(true);
+		expect(first.hold.hitAt).toBe(BASE_NOW);
+		expect(first.hold.lastErrorAt).toBeUndefined(); // a fresh hold arms off `hitAt` until a repeat error lands
+		// A second error 4h later: the hold stays open, the first hit stays the notice key, the clock moves.
+		const second = tracker.recordQuotaError({
+			provider: "zai",
+			originKey: "discord/dm/1",
+			reason: "429",
+			now: BASE_NOW + 4 * 3_600_000,
+		});
+		expect(second.opened).toBe(false);
+		expect(second.hold.hitAt).toBe(BASE_NOW);
+		expect(second.hold.lastErrorAt).toBe(BASE_NOW + 4 * 3_600_000);
+		// At first-hit + 5h the provider errored only an hour ago: still held, no safety release.
+		expect(tracker.holdForProvider("zai", BASE_NOW + FALLBACK_QUOTA_RELEASE_MS)).toBeDefined();
+		expect(tracker.checkLiftsAndExpiry(BASE_NOW + FALLBACK_QUOTA_RELEASE_MS)).toEqual([]);
+		// 5h after the last error it releases.
+		expect(tracker.checkLiftsAndExpiry(BASE_NOW + 9 * 3_600_000)).toEqual([
+			{ provider: "zai", origins: ["discord/dm/1"], reason: "safety_timeout" },
+		]);
+		expect(tracker.holdForProvider("zai", BASE_NOW + 9 * 3_600_000)).toBeUndefined();
+	});
+
+	test("a restored hold without lastErrorAt arms the safety window off its first hit", () => {
+		const oldCursor = JSON.stringify({
+			version: 1,
+			holds: [{ provider: "zai", reason: "429", hitAt: BASE_NOW, origins: ["discord/dm/1"] }],
+		});
+		const restored = new QuotaRecoveryTracker();
+		restored.restore(oldCursor);
+		// No `lastErrorAt` on the old cursor: the snapshot carries none and the window arms off the first hit.
+		expect(restored.listHolds()).toEqual([
+			{ provider: "zai", reason: "429", hitAt: BASE_NOW, origins: ["discord/dm/1"] },
+		]);
+		expect(restored.holdForProvider("zai", BASE_NOW + FALLBACK_QUOTA_RELEASE_MS - 1)).toBeDefined();
+		expect(restored.checkLiftsAndExpiry(BASE_NOW + FALLBACK_QUOTA_RELEASE_MS)).toEqual([
+			{ provider: "zai", origins: ["discord/dm/1"], reason: "safety_timeout" },
+		]);
+		// The re-armed clock survives a serialize/restore round-trip.
+		const tracker = new QuotaRecoveryTracker();
+		tracker.recordQuotaError({ provider: "zai", originKey: "discord/dm/1", reason: "429", now: BASE_NOW });
+		tracker.recordQuotaError({ provider: "zai", originKey: "discord/dm/1", reason: "429", now: BASE_NOW + 60_000 });
+		const roundTripped = new QuotaRecoveryTracker();
+		roundTripped.restore(tracker.serialize());
+		expect(roundTripped.listHolds()[0]?.lastErrorAt).toBe(BASE_NOW + 60_000);
+		expect(roundTripped.holdForProvider("zai", BASE_NOW + FALLBACK_QUOTA_RELEASE_MS)).toBeDefined();
+		expect(roundTripped.checkLiftsAndExpiry(BASE_NOW + FALLBACK_QUOTA_RELEASE_MS)).toEqual([]);
+	});
 });
 
 describe("mailbox & recovery tool-free auto-closure", () => {

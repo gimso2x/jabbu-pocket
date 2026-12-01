@@ -102,6 +102,38 @@ describe("runBackup", () => {
 		expect(leftovers).toEqual([]);
 	});
 
+	test("a killed run's stale temp files are reaped; a fresh tmp and look-alikes survive (r34 F7)", () => {
+		seedDb(home);
+		const backupsDir = join(home, "backups");
+		mkdirSync(backupsDir, { recursive: true });
+		const uuid = crypto.randomUUID();
+		const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+		const stale = [
+			`jabbu-20261020-043000.db.tmp-${uuid}`,
+			`jabbu-20261020-043000.db.tmp-${uuid}-wal`,
+			`jabbu-20261020-043000.db.tmp-${uuid}-shm`,
+			`jabbu-bundle-20261020-043000.tar.gz.tmp-${uuid}`,
+			`${STAMP_FILE}.tmp-${uuid}`,
+		];
+		for (const name of stale) {
+			const path = join(backupsDir, name);
+			writeFileSync(path, "orphan");
+			nodeFs.utimesSync(path, old, old);
+		}
+		// A fresh tmp might be a concurrent run's: it must survive, as must the look-alike the prune test pins.
+		const fresh = `jabbu-20261020-043000.db.tmp-${crypto.randomUUID()}`;
+		writeFileSync(join(backupsDir, fresh), "a live concurrent run's tmp");
+		const lookalike = "jabbu-20261020-043000.db.tmp-abc";
+		writeFileSync(join(backupsDir, lookalike), "x");
+
+		const result = runBackup({ homeDir: home, now: new Date(2026, 9, 23, 4, 30, 0) });
+		expect(result.file.endsWith("jabbu-20261023-043000.db")).toBe(true);
+		const left = new Set(readdirSync(backupsDir));
+		for (const name of stale) expect(left.has(name)).toBe(false);
+		expect(left.has(fresh)).toBe(true);
+		expect(left.has(lookalike)).toBe(true);
+	});
+
 	test("fails without a stamp when the database is missing", () => {
 		expect(() => runBackup({ homeDir: home })).toThrow(/db_missing/);
 		expect(existsSync(join(home, "backups", STAMP_FILE))).toBe(false);

@@ -84,7 +84,7 @@ export interface RpcOmpDriverOptions {
 	tailWaitMs?: number;
 	/** `get_state` interval during that wait; default `TAIL_POLL_MS`. */
 	tailPollMs?: number;
-	/** Where `omp_stream_unreadable` warnings go. */
+	/** Where `omp_stream_unreadable` and `omp_tool_call_malformed` warnings go. */
 	log?: Logger;
 	/** Process launcher (tests: an in-memory RPC peer); default a new process group of the executable. */
 	spawn?: (argv: string[], options: RpcSpawnOptions) => RpcChild;
@@ -172,8 +172,13 @@ export class RpcOmpDriver implements OmpSessionDriver {
 			env,
 			...(options.hostTools === undefined ? {} : { hostTools: options.hostTools }),
 			...(options.spawn === undefined ? {} : { spawn: options.spawn }),
+			// A stdout line that is not one JSON object is skipped by the client; it is only logged.
 			onUnreadable: (line) => {
-				if (this.#active === client) this.#onUnreadable(line);
+				if (this.#active === client)
+					this.#options.log?.warn("omp_stream_unreadable", { line: line.slice(0, 120), prompts: this.#admitted.size });
+			},
+			onMalformedToolCall: (frame) => {
+				if (this.#active === client) this.#options.log?.warn("omp_tool_call_malformed", { frame });
 			},
 		});
 		const tap = new ExtensionUiTap(
@@ -248,11 +253,6 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	#emitExit(code: number | null, stderr: string): void {
 		this.#exited = true;
 		for (const listener of this.#exitListeners) listener({ code, expected: this.#stopping, stderr });
-	}
-
-	/** A stdout line that is not one JSON object is skipped by the client; it is only logged. */
-	#onUnreadable(line: string): void {
-		this.#options.log?.warn("omp_stream_unreadable", { line: line.slice(0, 120), prompts: this.#admitted.size });
 	}
 
 	/**

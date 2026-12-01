@@ -301,6 +301,40 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 		expect(await mirrorRecords(row, remote, input)).toEqual({ state: "clean" });
 	});
 
+	test("원격: all four docs gone with the host dir gone skips the mirror and keeps the local copy (r35 F6)", async () => {
+		const remote = fakeRemote();
+		const r = rig(remote, { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) });
+		await startTask(r.deps, { spec: remoteSpec, task: "go", host: "wsl", worker: WORKER });
+		const row = r.ledger.require(TASK_ID);
+		const input = { recordsRepo, message: `docs(task): ${TASK_ID} working 기록` };
+
+		expect(await mirrorRecords(row, remote, input)).toEqual({ state: "clean" });
+		for (const name of TASK_DOC_NAMES) remote.files.delete(`${row.docsDir}/${name}`);
+		// The fake remote's `pathExists` always answers false: the host directory itself is gone.
+		expect(await mirrorRecords(row, remote, input)).toEqual({
+			state: "skipped",
+			error: `host records dir gone: ${row.docsDir}`,
+		});
+		for (const name of TASK_DOC_NAMES) expect(existsSync(join(docsDirUnder(recordsRepo, TASK_ID), name))).toBe(true);
+		expect(subjects(recordsRepo)).toEqual([taskDocsCommitTitle(TASK_ID), "init"]);
+	});
+
+	test("원격: all four docs deleted while the host dir stands are still deleted from the mirror (r35 F6)", async () => {
+		const remote = fakeRemote();
+		const r = rig(remote, { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) });
+		await startTask(r.deps, { spec: remoteSpec, task: "go", host: "wsl", worker: WORKER });
+		const row = r.ledger.require(TASK_ID);
+		const input = { recordsRepo, message: `docs(task): ${TASK_ID} working 기록` };
+
+		expect(await mirrorRecords(row, remote, input)).toEqual({ state: "clean" });
+		for (const name of TASK_DOC_NAMES) remote.files.delete(`${row.docsDir}/${name}`);
+		const dirPresent = { ...remote, pathExists: async () => ({ ok: true as const, value: true }) };
+		const deleted = await mirrorRecords(row, dirPresent, input);
+		expect(deleted).toMatchObject({ state: "committed" });
+		for (const name of TASK_DOC_NAMES) expect(existsSync(join(docsDirUnder(recordsRepo, TASK_ID), name))).toBe(false);
+		expect(subjects(recordsRepo)[0]).toBe(input.message);
+	});
+
 	test("원격 호스트 불통: a down host never deletes from the local mirror — unreadable is not absent", async () => {
 		const remote = fakeRemote();
 		const r = rig(remote, { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) });
@@ -589,7 +623,10 @@ describe("TASK 기록 분리: recordsTicker 실패 재시도", () => {
 				clock: { now: () => clock.ms },
 				log: { warn: (event) => warnings.push(event) },
 			},
-			() => ({ readFile: async () => ({ ok: true as const, value: "" }) }),
+			() => ({
+				readFile: async () => ({ ok: true as const, value: "" }),
+				pathExists: async () => ({ ok: true as const, value: true }),
+			}),
 			git,
 		);
 		const row = {
@@ -663,7 +700,10 @@ describe("recordsTicker: 실패한 커밋은 다음 스윕에 다시 시도한�
 				clock: { now: () => now },
 				log: { warn: (event: string, fields?: Record<string, unknown>) => logs.push({ event, fields }) },
 			},
-			() => ({ readFile: async () => ({ ok: true as const, value: undefined }) }),
+			() => ({
+				readFile: async () => ({ ok: true as const, value: undefined }),
+				pathExists: async () => ({ ok: true as const, value: true }),
+			}),
 			git,
 		);
 		return { row, ticker, commits, logs, advance: (ms: number) => (now += ms) };

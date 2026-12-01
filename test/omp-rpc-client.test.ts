@@ -27,7 +27,11 @@ let dirCounter = 0;
 
 async function startedClient(
 	peer: FakeOmpPeer,
-	extra: { hostTools?: RpcHostTool[]; onUnreadable?: (line: string) => void } = {},
+	extra: {
+		hostTools?: RpcHostTool[];
+		onUnreadable?: (line: string) => void;
+		onMalformedToolCall?: (frame: string) => void;
+	} = {},
 ) {
 	const client = new OmpRpcClient({
 		executable: "omp",
@@ -289,7 +293,11 @@ describe("host tools", () => {
 			parameters: {},
 			execute: (params) => `done ${String(params.x)}`,
 		};
-		const client = await startedClient(peer, { hostTools: [tool] });
+		const malformed: string[] = [];
+		const client = await startedClient(peer, {
+			hostTools: [tool],
+			onMalformedToolCall: (frame) => malformed.push(frame),
+		});
 		try {
 			const badArgs = peer.command((c) => c.type === "host_tool_result" && c.id === "call-bad-args");
 			peer.push({ type: "host_tool_call", id: "call-bad-args", toolCallId: "tc-1", toolName: "echo", arguments: "x" });
@@ -316,6 +324,12 @@ describe("host tools", () => {
 				result: { content: [{ type: "text", text: "done 1" }] },
 			});
 			expect(peer.commands.filter((c) => c.type === "host_tool_result" && c.id === undefined)).toEqual([]);
+			// Round 35 F6: the wire stays silent, but the host records the frame: the hook fires once,
+			// with the unusable-id frame as truncated JSON, and not for the malformed calls answered above.
+			expect(malformed).toHaveLength(1);
+			const frame = JSON.parse(malformed[0] ?? "{}") as Record<string, unknown>;
+			expect(frame).toMatchObject({ type: "host_tool_call", toolCallId: "tc-2", toolName: "echo" });
+			expect(frame.id).toBeUndefined();
 		} finally {
 			await client.stop();
 		}

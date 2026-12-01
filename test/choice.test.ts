@@ -294,6 +294,27 @@ describe("omp dialogs answered on choice cards", () => {
 		await h.close();
 	});
 
+	test("select with numeric labels: an out-of-range number naming a label picks that label", async () => {
+		const options = ["2023", "2024", "2025", "2026", "2027", "2028"];
+		const h = harness();
+		h.send({ method: "select", id: "y1", title: "연도", options });
+		const posted = await h.card(false);
+		expect(posted.msg.text).toContain("6. 2028");
+		await h.requested(1);
+		expect(await h.broker.answerDialog(ORIGIN.originKey, "2024")).toBe(true);
+		expect(await h.replies.waitFor((r) => r.id === "y1")).toEqual(reply("y1", { value: "2024" }));
+		h.send({ method: "select", id: "y2", title: "연도", options: ["10", "20"] });
+		await h.requested(2);
+		expect(await h.broker.answerDialog(ORIGIN.originKey, "10")).toBe(true);
+		expect(await h.replies.waitFor((r) => r.id === "y2")).toEqual(reply("y2", { value: "10" }));
+		// An in-range number still picks its row, even when a label looks the same.
+		h.send({ method: "select", id: "y3", title: "수", options: ["2", "3"] });
+		await h.requested(3);
+		expect(await h.broker.answerDialog(ORIGIN.originKey, "2")).toBe(true);
+		expect(await h.replies.waitFor((r) => r.id === "y3")).toEqual(reply("y3", { value: "3" }));
+		await h.close();
+	});
+
 	const OTHER = "Other (type your own)";
 	const FOUR = ["a", "b", "c", "d"];
 
@@ -930,6 +951,22 @@ describe("omp dialogs answered on choice cards", () => {
 		expect(await h.broker.answerDialog(ORIGIN.originKey, "1, 2")).toBe(true);
 		expect(await h.replies.waitFor((r) => r.id === "n2")).toEqual(
 			reply("n2", { answers: [{ id: "q1", selectedOptions: ["discord", "mail"] }] }),
+		);
+		await h.close();
+	});
+
+	test("ask single: a numeric label is answerable by typing the label", async () => {
+		const h = harness();
+		h.send({
+			method: "ask",
+			id: "y4",
+			questions: [{ id: "q1", question: "연도?", options: [{ label: "2023" }, { label: "2024" }] }],
+		});
+		await h.card(true);
+		await h.requested(1);
+		expect(await h.broker.answerDialog(ORIGIN.originKey, "2024")).toBe(true);
+		expect(await h.replies.waitFor((r) => r.id === "y4")).toEqual(
+			reply("y4", { answers: [{ id: "q1", selectedOptions: ["2024"] }] }),
 		);
 		await h.close();
 	});

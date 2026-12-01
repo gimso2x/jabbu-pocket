@@ -127,11 +127,13 @@ async function commitNow(
 /**
  * A remote task's records (its host's `recordsDir`) copied over `<recordsRepo>/docs/tasks/<id>` and committed there. The
  * remote copy is the original; a host that cannot be read skips this round (`skipped`), the local snapshot stays.
- * A document gone from the host is removed from the local copy (a read that failed is not a missing document).
+ * A document gone from the host is removed from the local copy (a read that failed is not a missing document) — but
+ * all four gone at once means the host directory itself is gone, not four deletions: the mirror skips then, so the
+ * local snapshot survives exactly when the first copy vanished.
  */
 export async function mirrorRecords(
 	row: Pick<TaskRow, "taskId" | "docsDir">,
-	ops: Pick<TaskHostOps, "readFile">,
+	ops: Pick<TaskHostOps, "readFile" | "pathExists">,
 	input: { recordsRepo: string; message: string },
 	git: GitRunner = defaultGit,
 ): Promise<RecordsCommit | { state: "skipped"; error: string }> {
@@ -143,6 +145,11 @@ export async function mirrorRecords(
 		if (!read.ok) return { state: "skipped", error: read.error };
 		if (read.value !== undefined) texts.push([name, read.value]);
 		else missing.push(name);
+	}
+	if (missing.length === TASK_DOC_NAMES.length) {
+		const dir = await ops.pathExists(row.docsDir);
+		if (!dir.ok) return { state: "skipped", error: dir.error };
+		if (!dir.value) return { state: "skipped", error: `host records dir gone: ${row.docsDir}` };
 	}
 	try {
 		mkdirSync(local, { recursive: true });
@@ -157,7 +164,7 @@ export async function mirrorRecords(
 /** The records of a task right now: the local checkout's copy, or a mirror of a remote task's. */
 export function recordNow(
 	row: Pick<TaskRow, "taskId" | "docsDir" | "host">,
-	ops: Pick<TaskHostOps, "readFile">,
+	ops: Pick<TaskHostOps, "readFile" | "pathExists">,
 	input: { recordsRepo: string; message: string },
 	git: GitRunner = defaultGit,
 ): Promise<RecordsCommit | { state: "skipped"; error: string }> {
@@ -179,7 +186,7 @@ export function recordsTicker(
 		clock: { now(): number };
 		log: { warn(event: string, fields?: Record<string, unknown>): void };
 	},
-	ops: (row: TaskRow) => Pick<TaskHostOps, "readFile">,
+	ops: (row: TaskRow) => Pick<TaskHostOps, "readFile" | "pathExists">,
 	git: GitRunner = defaultGit,
 ): (row: TaskRow) => Promise<RecordStatusResult> {
 	const last = new Map<string, { status: string; at: number }>();
@@ -240,7 +247,7 @@ export const recordWithConfig = async (
  */
 export async function recordStatus(
 	row: TaskRow,
-	ops: Pick<TaskHostOps, "readFile">,
+	ops: Pick<TaskHostOps, "readFile" | "pathExists">,
 	recordsRepo: string | undefined,
 	git: GitRunner = defaultGit,
 ): Promise<RecordsCommit | { state: "skipped"; error: string } | undefined> {
@@ -325,7 +332,7 @@ export const agyWorkspacesOf = (row: Pick<TaskRow, "worktree" | "docsDir">): str
  */
 export async function writeTaskDocs(
 	row: TaskRow,
-	ops: Pick<TaskHostOps, "writeFile" | "readFile" | "commitDocs">,
+	ops: Pick<TaskHostOps, "writeFile" | "readFile" | "commitDocs" | "pathExists">,
 	input: {
 		docs: ReadonlyArray<readonly [string, string]>;
 		recordsRepo: string | undefined;

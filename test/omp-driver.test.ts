@@ -822,6 +822,22 @@ test("an unreadable stdout line during a prompt is logged and skipped; the turn 
 	}
 });
 
+test("round 35 F6: a malformed host_tool_call with no usable id is logged as omp_tool_call_malformed and sends nothing", async () => {
+	const { driver, peer, finals, untilFinals, warns, readAll } = await startPeerDriver();
+	try {
+		const opRef = await driver.prompt("hi");
+		peer.push({ type: "host_tool_call", toolCallId: "tc-2", toolName: "echo", arguments: {} });
+		await readAll();
+		expect(warns.filter((line) => line.includes("omp_tool_call_malformed"))).toHaveLength(1);
+		expect(peer.commands.filter((c) => c.type === "host_tool_result")).toEqual([]);
+		peer.push(promptResult(opRef, "completed"));
+		await untilFinals(1);
+		expect(finals).toEqual([{ opRef, status: "completed", text: "fake assistant text" }]);
+	} finally {
+		await driver.stop();
+	}
+});
+
 test("blank lines and unknown event types are neither logged nor routed (#88)", async () => {
 	const { driver, peer, finals, untilFinals, warns, readAll } = await startPeerDriver();
 	try {

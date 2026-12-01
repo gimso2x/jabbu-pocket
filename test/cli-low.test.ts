@@ -212,6 +212,20 @@ describe("CLI commands without a daemon", () => {
 		}
 	});
 
+	test("status warns when the daemon accepts but never answers, and still falls back to the database (r36 F1)", async () => {
+		openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul").close();
+		// The handler never replies, so the CLI waits out its real 10s IPC timeout.
+		const server = startIpcServer(join(home.dir, "jabbu.sock"), () => new Promise(() => {}));
+		try {
+			const run = await runCliCapture(home.dir, ["status", "--json"]);
+			expect(run.code).toBe(0);
+			expect(JSON.parse(run.stdout).daemonRunning).toBe(false);
+			expect(run.stderr).toContain("did not answer within 10s");
+		} finally {
+			server.stop();
+		}
+	}, 30_000);
+
 	test("status falls back to the database without reading the bot token, and works on a db-only home", async () => {
 		openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul").close();
 		chmodSync(join(home.dir, "secrets", "discord-bot-token"), 0o644);

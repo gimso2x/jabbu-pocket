@@ -154,10 +154,38 @@ export async function chargeSessionWindow(
 			onReadError: (path, error) =>
 				log.warn("usage_daily_failed", { origin: originKey, opRef: input.opRef, file: path, error: String(error) }),
 		});
-		const cost = (input.fallbackCost ?? 0) + sub.cost;
+		const liveCost = (input.fallbackCost ?? 0) + sub.cost;
+		// When driver.state() failed but the turn's session file is cached, the durable record may hold priced
+		// model_usage the live total never accrued (compaction, extension calls, a message whose message_end
+		// never arrived): prefer the file when it records more, keep the live total when the file lags it
+		// (rotation, flush lag). The cursor is still deleted either way — the next turn's entryCursor bounds
+		// its window, so no double-count. When the window read itself failed the file was already tried, so
+		// this only runs on the state() failure path (`file === undefined`).
+		if (file === undefined && input.sessionFile !== undefined) {
+			try {
+				const window = await sessionWindowCost({
+					sessionFile: input.sessionFile,
+					afterEntryId: input.fallbackAfterEntryId,
+					from: input.from,
+					to: clock.now(),
+				});
+				const cost = Math.max(window.cost, liveCost);
+				const calls = window.cost >= liveCost ? window.calls : 1 + sub.calls;
+				if (input.fallbackCost === undefined && cost === 0) store.deleteCursor(key);
+				else addDailyUsage(deps, input.opRef, cost, calls, { key, value: null });
+				return;
+			} catch (error) {
+				log.warn("usage_daily_failed", {
+					origin: originKey,
+					opRef: input.opRef,
+					file: input.sessionFile,
+					error: String(error),
+				});
+			}
+		}
 		try {
 			if (input.fallbackCost === undefined && sub.cost === 0) store.deleteCursor(key);
-			else addDailyUsage(deps, input.opRef, cost, 1 + sub.calls, { key, value: null });
+			else addDailyUsage(deps, input.opRef, liveCost, 1 + sub.calls, { key, value: null });
 		} catch (error) {
 			// Nothing was charged, so a stale cursor only re-reads the window next time; never abort the settlement.
 			log.warn("usage_daily_failed", { origin: originKey, opRef: input.opRef, error: String(error) });

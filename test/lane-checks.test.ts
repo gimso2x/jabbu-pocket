@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CLAIM_GRACE_MS } from "../src/lanes/manager-constants";
 import { bootRuntime } from "../src/lanes/runtime";
 import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, type LaneRow } from "../src/lanes/status";
 import { type CheckRun, createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
+import { CHECK_JOB_TIMEOUT_MS, JOB_TIMEOUT_DETAIL } from "../src/tasks/signals";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import {
@@ -516,6 +517,64 @@ describe("a timed-out check is inconclusive, not a violation", () => {
 		expect(asked.asked).toHaveLength(0);
 		expect(host.slowRuns()).toBe(2);
 		h.close();
+	});
+
+	test("(g) r36 F3: a check cut off by the job budget is labelled as a budget cut, not a 900-second timeout", async () => {
+		// No fixed clock: freezing time backwards stalls the tick's real-time waits. The burn below advances the
+		// clock forward from real time instead; the `finally` restores it.
+		try {
+			const real = createTaskHostOps();
+			const runs: string[][] = [];
+			const ops: TaskHostOps = {
+				...real,
+				async runCheck(input) {
+					runs.push(input.argv);
+					if (input.argv[0] === "slow") {
+						// The first signal burns the whole job budget, then times out.
+						setSystemTime(new Date(Date.now() + CHECK_JOB_TIMEOUT_MS + 1));
+						return { code: null, output: "", timedOut: true };
+					}
+					if (input.argv[0] === "never") throw new Error("must not run");
+					return real.runCheck(input);
+				},
+			};
+			const asked = fakeApprovals("approved");
+			const h = laneHarness(home.dir, { hostOps: ops, approvals: asked.approvals });
+			const lane = await startLane(h, [
+				'첫째가 통과한다 [check: command ["slow"]]',
+				'둘째가 통과한다 [check: command ["never"]]',
+			]);
+			commitIn(lane.cwd, "a.txt");
+
+			const text = await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "a 추가" });
+			await h.settle();
+			expect(text).toContain("작업 제한 3600초");
+			expect(text).not.toContain("900초 초과");
+			expect(h.store.getLane(lane.name)?.meta.checks?.results).toEqual([
+				expect.objectContaining({
+					id: "AC-1",
+					ok: false,
+					inconclusive: true,
+					detail: "900초 안에 끝나지 않았습니다(확인 불가)",
+				}),
+				expect.objectContaining({ id: "AC-2", ok: false, inconclusive: true, detail: JOB_TIMEOUT_DETAIL }),
+			]);
+			expect(runs.map((argv) => argv[0])).toEqual(["slow"]);
+
+			h.advance(CLAIM_GRACE_MS);
+			await h.manager.tick();
+			await h.settle();
+			expect(asked.asked).toHaveLength(1);
+			expect(asked.asked[0]).toContain("작업 제한 3600초");
+			expect(asked.asked[0]).not.toContain("900초 초과");
+			expect(runs.map((argv) => argv[0])).toEqual(["slow", "slow"]);
+			const closed = h.store.getLane(lane.name);
+			expect(closed?.status).toBe("closed");
+			expect(closed?.meta.land?.autoLandHeld).toBe(INCONCLUSIVE_APPROVED);
+			h.close();
+		} finally {
+			setSystemTime();
+		}
 	});
 });
 

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { saveWebUpload, webUploadRoot } from "../src/web/upload";
+import { saveWebUpload, WEB_UPLOAD_MAX_BYTES, webUploadRoot } from "../src/web/upload";
 
 /** How long any awaited event may take before the test fails (a bound, not a sleep). */
 const WAIT_MS = 5_000;
@@ -114,5 +114,72 @@ describe("web uploads run one at a time", () => {
 		expect(head.ok).toBe(true);
 		expect(rest.every((result) => result.ok)).toBe(true);
 		expect(readdirSync(webUploadRoot(home))).toHaveLength(5);
+	});
+
+	test("an oversized declared body is refused 413 at once instead of queueing behind a stalled upload", async () => {
+		let releaseFirst!: () => void;
+		const firstReleased = new Promise<void>((resolve) => {
+			releaseFirst = resolve;
+		});
+		let firstStarted!: () => void;
+		const firstStartedPromise = new Promise<void>((resolve) => {
+			firstStarted = resolve;
+		});
+		// Bun pulls a stream body eagerly, so the first pull marks the upload as streaming, not as read.
+		let started = false;
+		const firstBody = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				firstStarted();
+				if (started) return;
+				started = true;
+				void firstReleased.then(() => {
+					controller.enqueue(new TextEncoder().encode("x"));
+					controller.close();
+				});
+			},
+		});
+
+		const first = saveWebUpload(uploadRequest(firstBody), home);
+		await firstStartedPromise;
+		// A declared body over the cap (25 MiB + 1 raw, 200 MiB multipart) with only 1 byte actually behind
+		// it: the refusal must come from the header alone, while the head is still stalled.
+		const overRaw = saveWebUpload(
+			new Request("http://x/api/web/upload", {
+				method: "POST",
+				headers: {
+					"content-type": "application/octet-stream",
+					"content-length": String(WEB_UPLOAD_MAX_BYTES + 1),
+					"x-filename": "huge.bin",
+				},
+				body: new TextEncoder().encode("x"),
+				duplex: "half",
+			}),
+			home,
+		);
+		const overMultipart = saveWebUpload(
+			new Request("http://x/api/web/upload", {
+				method: "POST",
+				headers: {
+					"content-type": "multipart/form-data; boundary=----test",
+					"content-length": String(200 * 1024 * 1024),
+				},
+				body: new TextEncoder().encode("x"),
+				duplex: "half",
+			}),
+			home,
+		);
+		// Either refusal resolves promptly while the head is still stalled: had it queued, this would hang.
+		const { promise: expired, reject } = Promise.withResolvers<never>();
+		const timer = setTimeout(() => reject(new Error("the oversized upload queued instead of refusing 413")), WAIT_MS);
+		try {
+			await Promise.race([Promise.all([overRaw, overMultipart]), expired]);
+		} finally {
+			clearTimeout(timer);
+		}
+		expect(await overRaw).toEqual({ ok: false, status: 413, error: "file_too_large" });
+		expect(await overMultipart).toEqual({ ok: false, status: 413, error: "file_too_large" });
+
+		releaseFirst();
+		expect((await first).ok).toBe(true);
 	});
 });

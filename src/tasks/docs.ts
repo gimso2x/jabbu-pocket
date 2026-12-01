@@ -364,7 +364,8 @@ function splitFrontmatter(text: string): Parsed {
 }
 
 /** Lines of the `# <heading>` section (up to the next top-level heading). */
-function section(body: readonly string[], heading: string): string[] | undefined {
+/** The lines under a `# <heading>` section, up to the next `# ` heading; undefined when absent. */
+export function specSection(body: readonly string[], heading: string): string[] | undefined {
 	const start = body.findIndex((line) => line.trim() === `# ${heading}`);
 	if (start === -1) return undefined;
 	const rest = body.slice(start + 1);
@@ -388,7 +389,7 @@ const AC_LINE = /^- \[( |x|X)\] (AC-\d+): (.*)$/;
 
 export function parseSpec(text: string): ParsedSpec {
 	const { front, body } = splitFrontmatter(text);
-	const lines = section(body, "수락기준");
+	const lines = specSection(body, "수락기준");
 	const acceptance: SpecAcceptance[] = [];
 	const malformed: string[] = [];
 	for (const raw of lines ?? []) {
@@ -436,7 +437,7 @@ const STEP_LINE = /^- \[( |x|X)\] (S\d+): (.*)$/;
 export function parseProgress(text: string): ParsedProgress {
 	const { front, body } = splitFrontmatter(text);
 	const steps: ProgressStep[] = [];
-	for (const raw of section(body, "단계") ?? []) {
+	for (const raw of specSection(body, "단계") ?? []) {
 		const match = STEP_LINE.exec(raw.trim());
 		if (match === null) continue;
 		const [stepText = "", ...parts] = (match[3] as string).split(" | ");

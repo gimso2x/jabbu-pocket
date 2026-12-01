@@ -416,6 +416,50 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(2.5, 6); // live $0.5 + sub-agent $2
 		expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
 	});
+
+	test("a state-read failure charges the session file's unaccrued model_usage, not just the live total", async () => {
+		costCap = { turnUsd: 10 };
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const turnStart = clock.now();
+		const sessionFile = sessionWithSubAgent("sub-fallback-file", [usageLine(turnStart + 2_000, 2)]);
+		// The turn's own call sits after the cursor the fake store reports as its leaf (`e2`); the
+		// `model_usage` record after it never produced a `message_end`, so the live total misses it.
+		writeFileSync(
+			sessionFile,
+			`${[
+				{ id: "e1", type: "model_change", timestamp: new Date(turnStart - 60_000).toISOString() },
+				{ id: "e2", type: "thinking_level_change", timestamp: new Date(turnStart - 30_000).toISOString() },
+				{
+					id: "a1",
+					type: "message",
+					timestamp: new Date(turnStart + 1_000).toISOString(),
+					message: { role: "assistant", usage: { cost: { total: 0.5 } } },
+				},
+				{
+					id: "mu1",
+					type: "model_usage",
+					timestamp: new Date(turnStart + 2_000).toISOString(),
+					usage: { cost: { total: 0.7 } },
+				},
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		router = buildRouter({ sessionFile });
+		const driver = await startTurn("파일에만 남은 지출이 있는 턴");
+		clock.advance(5_000);
+		driver.emitTestEvent(usageEvent(0.5));
+		await router.mailbox(ORIGIN).sweepIdle(); // the refresh caches the session file and reads sub-agent $2
+		// The settlement's state() read now fails: the fallback reads the cached session file instead of
+		// charging only the live total ($0.5 + sub-agent $2 = $2.5).
+		driver.state = async () => {
+			throw new OmpDriverError("rpc_error", "state failed");
+		};
+		await finishTurn(driver);
+		const day = localDay(clock.now(), "Asia/Seoul");
+		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(3.2, 6); // file $0.5 + $0.7 + sub-agent $2
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
+	});
 });
 
 describe("AC-2: daily ledger", () => {
