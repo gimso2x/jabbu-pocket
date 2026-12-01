@@ -77,6 +77,9 @@ describe("jabbu-pocket units render --dry-run", () => {
 		expect(units.get("jabbu.service")?.split("\n")).toEqual(
 			expect.arrayContaining(["KillMode=mixed", "TimeoutStopSec=90"]),
 		);
+		// r34 F1: gc must pull the backup into the same transaction (After= alone orders
+		// nothing when no backup job is running), so it never prunes what was not just backed up.
+		expect(units.get("jabbu-gc.service")).toContain("\nRequires=jabbu-backup.service\n");
 		const path =
 			units
 				.get("jabbu.service")
@@ -130,6 +133,7 @@ describe("jabbu-pocket units render --instance", () => {
 		}
 		expect(units.get("jabbu-tteok.service")).toContain("Description=jabbu-tteok (chat bot");
 		expect(units.get("jabbu-tteok-gc.service")).toContain("\nAfter=jabbu-tteok-backup.service\n");
+		expect(units.get("jabbu-tteok-gc.service")).toContain("\nRequires=jabbu-tteok-backup.service\n");
 		expect(units.get("jabbu-tteok-backup.timer")).toContain("Description=jabbu-tteok daily backup timer");
 	});
 

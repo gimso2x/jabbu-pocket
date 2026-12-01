@@ -111,6 +111,30 @@ describe("monitors: frozen one-shot hold across an unfreeze-while-down restart",
 		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
 	});
 
+	test("a one-shot created after the lift does not get the freeze-lift grace", async () => {
+		writeFreeze(dir, { by: "cli", now: T0 });
+		clock.advance(25 * HOUR);
+		expect(clearFreeze(dir, clock.now())).toBe(true);
+		clock.advance(23 * HOUR); // still inside the day-after-lift grace window
+		// Created after the lift, for a slot inside the freeze window: the freeze never held this monitor.
+		const monitor = store.monitors.addMonitor({
+			name: "late",
+			trigger: { kind: "at", at: new Date(T0 + 12 * HOUR).toISOString() },
+			instruction: "do it",
+			overlap: "queue",
+			enabled: true,
+		});
+		store.setOwnerHome({ platform: "discord", conversationId: "123456789012345678" }); // gitleaks:allow (fake snowflake)
+		scheduler = makeScheduler();
+		const summary = await scheduler.tick();
+		await scheduler.idle();
+		expect(summary.claimed).toBe(0);
+		expect(summary.skippedCatchUp).toBe(1);
+		expect(store.monitors.listEvents()).toEqual([]);
+		expect(store.monitors.listSlots(monitor.id).filter((slot) => slot.reason === "catchup_age")).toHaveLength(1);
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
+	});
+
 	test("a slot that came due after the lift was never held, so it still skips as stale", async () => {
 		const monitor = addDueOneShot();
 		writeFreeze(dir, { by: "cli", now: T0 });

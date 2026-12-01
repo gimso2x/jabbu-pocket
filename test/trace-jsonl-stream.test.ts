@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { readTailJsonlRecords } from "../src/dashboard/jsonl";
 import { iterJsonlRecords, readBrief, readJsonlRecords } from "../src/dashboard/trace-transcript";
 
 function sessionFile(lines: string[]): string {
@@ -51,4 +52,24 @@ test("one very long line stays near whole-file read time, not quadratic in its l
 	const base = time(wholeFile);
 	const streamed = time(() => readJsonlRecords(file));
 	expect(streamed).toBeLessThan(Math.max(base * 3, 50));
+});
+
+test("a tail window starting exactly on a line boundary keeps that line (r34 F3)", () => {
+	const first = user("first");
+	const second = user("second");
+	const file = sessionFile([first, second]);
+	tempDirs.push(dirname(file));
+	// maxBytes ends exactly at the second line's first byte: start lands on a line boundary, not mid-line.
+	const tail = readTailJsonlRecords(file, second.length);
+	expect(tail).toEqual({ records: [JSON.parse(second)], wholeFile: false });
+});
+
+test("a tail window starting mid-line still drops the torn first line", () => {
+	const first = user("first");
+	const second = user("second");
+	const file = sessionFile([first, second]);
+	tempDirs.push(dirname(file));
+	// start lands inside the first line, so its torn head is dropped and the whole second line survives.
+	const tail = readTailJsonlRecords(file, second.length + 3);
+	expect(tail).toEqual({ records: [JSON.parse(second)], wholeFile: false });
 });

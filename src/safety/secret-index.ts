@@ -1,14 +1,12 @@
 import { readFileSync } from "node:fs";
-import type { JabbuConfig } from "../config";
-import { readDiscordToken } from "../config";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { type JabbuConfig, readDiscordToken } from "../config";
 import type { Logger } from "../log";
 import { indexSecretValue } from "../redact";
 import { indexUrlValue } from "./secret-url";
 
-/**
- * Names that hold secret VALUES. Pointer-style names (`*_FILE`, `*_PATH`, …) hold
- * locations, not values, and are skipped. `*_URL` values are parsed for their credential parts instead.
- */
+/** Secret-value env names. `*_FILE`/`*_PATH`/… point to locations and are skipped; `*_URL` indexes credential parts. */
 const SECRET_ENV_NAME =
 	/API_KEY|TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?|AUTH|COOKIE|SESSION|(?:^|_)KEY$|(?:^|_)PASS(?:WORD|WD|PHRASE)?$|(?:^|_)PWD$/i;
 const POINTER_ENV_NAME = /_(FILES?|PATH|DIR|ENV)$/i;
@@ -69,31 +67,33 @@ function indexFile(path: string, index: (candidate: string) => void): void {
 }
 
 /**
- * Seeds the redaction value index with everything the daemon can legitimately know at startup: the Discord token
- * file, secret-named environment variables, and extra files listed in `JABBU_SECRET_GUARD_FILES`
- * (colon-separated, like upstream's guard-files env). Returns how many values were indexed.
- *
- * Startup-only on purpose: a rotated token invalidates the socket connection anyway, so the daemon restarts and
- * re-reads everything. Nothing here can be turned off per turn — the index lives below the agent.
+ * Seeds the redaction value index at startup from the Discord token, agy/web token files, secret env vars and
+ * `JABBU_SECRET_GUARD_FILES` (colon-separated). Startup-only and always on. Returns the indexed value count.
  */
 export function indexRuntimeSecrets(config: JabbuConfig, env: Record<string, string | undefined>, log: Logger): number {
 	let known = 0;
+	const index = (candidate: string): void => {
+		if (indexSecretValue(candidate)) known += 1;
+	};
 	if (config.channels.discord !== undefined) {
 		try {
-			if (indexSecretValue(readDiscordToken(config))) known += 1;
+			index(readDiscordToken(config));
 		} catch {
 			// Token problems are doctor's job; masking simply stays pattern-only until they are fixed.
 		}
 	}
+	// Bearer-token files the daemon itself uses: the agy Google OAuth creds, the live Antigravity token, the local web token.
+	const osHome = env.HOME ?? homedir(); // test seam: tests pass a fake HOME in env
+	indexFile(join(osHome, ".gemini", "oauth_creds.json"), index);
+	indexFile(join(osHome, ".gemini", "antigravity-cli", "antigravity-oauth-token"), index);
+	indexFile(join(config.homeDir, "state", "web-local.token"), index);
 	known += indexEnvSecrets(env);
 	log.info("secret_index_loaded", { known });
 	return known;
 }
 
 /**
- * The part of {@link indexRuntimeSecrets} that never touches the token files: secret-named environment
- * variables and the files listed in `JABBU_SECRET_GUARD_FILES`. The dashboard seeds its index with this alone, so its
- * masking goes past the patterns without the dashboard reading the tokens. Returns how many values were indexed.
+ * Like {@link indexRuntimeSecrets} without token files (env vars + `JABBU_SECRET_GUARD_FILES`), for the dashboard.
  */
 export function indexEnvSecrets(env: Record<string, string | undefined>): number {
 	let known = 0;
@@ -105,7 +105,6 @@ export function indexEnvSecrets(env: Record<string, string | undefined>): number
 		if (/_URL$/i.test(name)) indexUrlValue(value, index);
 		else if (SECRET_ENV_NAME.test(name)) index(value);
 	}
-
 	for (const path of (env.JABBU_SECRET_GUARD_FILES ?? "").split(":")) {
 		if (path !== "") indexFile(path, index);
 	}

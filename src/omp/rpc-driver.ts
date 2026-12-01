@@ -24,9 +24,11 @@ import {
 	type RpcProtocolError,
 	type RpcSpawnOptions,
 } from "./rpc-client";
-import { contextOf, listen, runFailure, type TurnEnd, toDriverError } from "./rpc-helpers";
+import { contextOf, leafIdViaCursor, listen, runFailure, type TurnEnd, toDriverError } from "./rpc-helpers";
 import { ExtensionUiTap } from "./rpc-ui-tap";
 import { checkOmpRuntime } from "./runtime-check";
+
+export { leafIdViaCursor };
 
 /**
  * Longest silence (no omp event) a turn waits after a `prompt_result` with `sessionSettled:false` before it ends
@@ -86,28 +88,6 @@ export interface RpcOmpDriverOptions {
 	log?: Logger;
 	/** Process launcher (tests: an in-memory RPC peer); default a new process group of the executable. */
 	spawn?: (argv: string[], options: RpcSpawnOptions) => RpcChild;
-}
-
-/**
- * `leafId()` without moving the whole session through the pipe: reads `get_entries(since=cache.since)` so only the
- * entries after the last-seen cursor are serialized, and remembers the returned `leafId`. An `unknown_since` error
- * (cursor gone after a session switch or compaction) falls back to one full read and re-seeds the cache. A `null`
- * leafId (empty session) is never fed back as a cursor: omp only treats an absent `since` as "everything".
- */
-export async function leafIdViaCursor(
-	getEntries: (since?: string) => Promise<OmpEntries>,
-	cache: { since?: string },
-): Promise<string | null> {
-	try {
-		const slice = await getEntries(cache.since);
-		cache.since = slice.leafId ?? undefined;
-		return slice.leafId;
-	} catch (error) {
-		if (!(error instanceof OmpDriverError) || error.code !== "unknown_since") throw error;
-		const full = await getEntries(undefined);
-		cache.since = full.leafId ?? undefined;
-		return full.leafId;
-	}
 }
 
 /** The wait of one prompt for its unsettled session: the silence cap timer and the next `get_state` poll. */
@@ -333,14 +313,15 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		this.#pollTail(tail);
 	}
 
-	/** (Re)starts the silence cap: every omp event of the wait, and an owner dialog still open at the cap, push it back. */
+	/** (Re)starts the silence cap: omp events, an open owner dialog, and a running host tool push the cap back. */
 	#armTailSilence(tail: TailWait): void {
 		clearTimeout(tail.silence);
 		const waitMs = this.#options.tailWaitMs ?? TAIL_WAIT_MS;
 		tail.silence = setTimeout(() => {
 			if (this.#tail !== tail) return;
-			if (this.#tap?.open === true) {
-				this.#options.log?.info("tail_wait_dialog_open", { opRef: tail.opRef });
+			if (this.#tap?.open === true || this.#client?.hasActiveToolCall === true) {
+				const reason = this.#tap?.open === true ? "tail_wait_dialog_open" : "tail_wait_host_tool_open";
+				this.#options.log?.info(reason, { opRef: tail.opRef });
 				return this.#armTailSilence(tail);
 			}
 			this.#options.log?.warn("tail_wait_timeout", { opRef: tail.opRef, silentMs: waitMs });

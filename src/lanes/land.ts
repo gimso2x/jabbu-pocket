@@ -385,8 +385,8 @@ async function abortRebase(
 	}
 }
 
-/** Branch reflog subjects of a commit made on that branch (not a reset, merge, pull or the branch's creation). */
-const MADE_ON_BRANCH = /^(commit|commit \(amend\)|rebase( -i)? \(finish\)|cherry-pick):/;
+/** Branch reflog subjects of a commit made on that branch (not a reset, pull or the branch's creation). A merge commit counts — `merge <branch>: …` — since merging the base in to catch up is ordinary branch work; it is still gated by the later checks (every branch commit in the base branch as-is or by equal patch). */
+const MADE_ON_BRANCH = /^(commit|commit \(amend\)|merge[^:]*|rebase( -i)? \(finish\)|cherry-pick):/;
 export const CLAIM_SHA = /^[0-9a-f]{7,64}$/;
 
 export interface ExternalLandInput {
