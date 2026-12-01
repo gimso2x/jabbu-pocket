@@ -492,6 +492,79 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(readFileSync(join(home, "omp", "last-sync"), "utf8")).toBe(`ts=2026-11-12T00:00:00.000Z changed=${code}\n`);
 	});
 
+	test("a corrupt partial memory db from a failed init recovers on the next --init (r38 F1)", () => {
+		sync(true);
+		// Wedge the profile the way a mid-copy failure would: a truncated main db and a corrupt bank db.
+		const dstMain = join(target, "memories", "mnemopi", "mnemopi.db");
+		const dstBank = join(target, "memories", "mnemopi", "banks", "b1", "mnemopi.db");
+		writeFileSync(dstMain, Buffer.alloc(16_384, 0x58));
+		writeFileSync(dstBank, "not a database");
+		const { code } = sync(true);
+		expect(code).toBeGreaterThan(0);
+		expect(rows(dstMain)).toEqual(["owner-1"]);
+		expect(rows(dstBank)).toEqual(["bank-1"]);
+		// The recovery converges: a second sync has nothing to do.
+		expect(sync(true).code).toBe(0);
+		// A 0-byte main db is the other failure shape (the first write never landed): it recovers too.
+		writeFileSync(dstMain, "");
+		expect(sync(true).code).toBeGreaterThan(0);
+		expect(rows(dstMain)).toEqual(["owner-1"]);
+	});
+
+	test("a failed memory vacuum leaves no partial db or temp file behind (r38 F1)", async () => {
+		// A source db bigger than the child's file-size cap: the VACUUM INTO dies mid-write. The cap (128 x 512-byte
+		// blocks = 64 KiB) still fits the 32 KiB -shm a WAL bank db recreates on open, so the bank copies and only
+		// the 200 KiB main db fails.
+		const srcDb = join(source, "memories", "mnemopi", "mnemopi.db");
+		rmSync(srcDb);
+		const big = new Database(srcDb, { create: true });
+		big.run("CREATE TABLE m (v TEXT)");
+		big.run("INSERT INTO m VALUES (?)", ["x".repeat(200_000)]);
+		big.close();
+		const script = join(root, "sync-under-limit.ts");
+		writeFileSync(
+			script,
+			`import { syncProfile } from ${JSON.stringify(join(import.meta.dir, "..", "src", "cli", "omp-sync.ts"))};\nconst [src, dst, userHome] = Bun.argv.slice(2);\ntry {\n\tsyncProfile({ source: src as string, target: dst as string, userHome: userHome as string, init: true });\n} catch (error) {\n\tconsole.error(error instanceof Error ? error.message : String(error));\n\tprocess.exit(1);\n}\n`,
+		);
+		const child = Bun.spawn(
+			["/bin/sh", "-c", `ulimit -f 128; exec "${process.execPath}" "$@"`, "sh", script, source, target, userHome],
+			{ stdout: "pipe", stderr: "pipe" },
+		);
+		const [exitCode, out, err] = await Promise.all([
+			child.exited,
+			new Response(child.stdout).text(),
+			new Response(child.stderr).text(),
+		]);
+		expect(exitCode).toBe(1);
+		expect(err).toContain("disk I/O error");
+		expect(out).toBe("");
+		// The small bank copied fine; the main db never landed, and no temp file is left behind.
+		const dstDir = join(target, "memories", "mnemopi");
+		expect(rows(join(dstDir, "banks", "b1", "mnemopi.db"))).toEqual(["bank-1"]);
+		expect(existsSync(join(dstDir, "mnemopi.db"))).toBe(false);
+		expect(readdirSync(dstDir).filter((name) => name.includes(".tmp-"))).toEqual([]);
+	});
+
+	test("a live source journal file is not copied into a bank (r38 F1)", () => {
+		// A journal next to the db being vacuumed itself breaks the readonly open (SQLite tries to recover it), so
+		// the filter's case is a journal for another db in the same bank dir.
+		put(join(source, "memories", "mnemopi", "banks", "b1", "other.db-journal"), "journal\n");
+		put(join(source, "memories", "mnemopi", "banks", "b1", "notes.db-wal"), "wal\n");
+		expect(sync(true).code).toBeGreaterThan(0);
+		expect(existsSync(join(target, "memories", "mnemopi", "banks", "b1", "other.db-journal"))).toBe(false);
+		expect(existsSync(join(target, "memories", "mnemopi", "banks", "b1", "notes.db-wal"))).toBe(false);
+	});
+
+	test("a valid bank db is never overwritten by --init, even when the main db is missing (r38 F1)", () => {
+		sync(true);
+		// The bot added a row to its bank copy; the main db is gone, so init runs again.
+		sqlite(join(target, "memories", "mnemopi", "banks", "b1", "mnemopi.db"), "bot-bank-1");
+		rmSync(join(target, "memories", "mnemopi", "mnemopi.db"));
+		expect(sync(true).code).toBeGreaterThan(0);
+		expect(rows(join(target, "memories", "mnemopi", "banks", "b1", "mnemopi.db"))).toEqual(["bank-1", "bot-bank-1"]);
+		expect(rows(join(target, "memories", "mnemopi", "mnemopi.db"))).toEqual(["owner-1"]);
+	});
+
 	test("later syncs: deletions mirrored, owner skills added/updated, the bot's own skills and memory kept", () => {
 		sync(true);
 		rmSync(join(source, "models.yml"));
