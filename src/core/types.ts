@@ -28,6 +28,7 @@ export type CommandKind =
 	| "usage"
 	| "usage-reset"
 	| "distill"
+	| "council"
 	| "stop"
 	| "restart";
 
@@ -49,6 +50,7 @@ export const COMMAND_TEXT: Record<CommandKind, string> = {
 	usage: "/usage-jabbu",
 	"usage-reset": "/usage-reset-jabbu",
 	distill: "/distill-jabbu",
+	council: "/council-jabbu",
 	stop: "/stop-jabbu",
 	restart: "/restart-jabbu",
 };
@@ -76,7 +78,7 @@ export function isHomeCommand(text: string): boolean {
 
 /** Kinds that take an argument after the command word; the others only count when they are the whole message. */
 export const TAKES_ARG: ReadonlySet<CommandKind> = new Set(
-	"model thinking fast compact resume queue followup usage-reset".split(" ") as CommandKind[],
+	"model thinking fast compact resume queue followup usage-reset council".split(" ") as CommandKind[],
 );
 
 export interface ParsedCommand {

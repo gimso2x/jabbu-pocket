@@ -13,6 +13,7 @@ import {
 	type WorkerAgyConfig,
 	workerAgyOf,
 } from "./config-agy";
+import { type CouncilConfig, councilOf } from "./config-council";
 import { validateDashboardExtras } from "./config-dashboard";
 import { assertNoDuplicateKeys } from "./config-json";
 import { type OpsPanelConfig, opsPanelOf } from "./config-ops-panel";
@@ -148,6 +149,7 @@ const ROOT_KEYS = new Set([
 	"hostSessionCeiling",
 	"costCap",
 	"quotaGate",
+	"council",
 	"opsPanel",
 	"herdr",
 	"workerOmpArgs",
@@ -246,6 +248,7 @@ export interface JabbuConfig {
 	costCap?: { turnUsd?: number; dailyUsd?: number };
 	/** Per-provider quota gate for new lanes and [TASK] starts (`holdPct`, `pollMinutes`, `providers`). */
 	quotaGate?: QuotaGateConfig;
+	council?: CouncilConfig;
 	/** Discord `#ops` pinned status panel and hysteresis load-alert settings (`config.opsPanel`). */
 	opsPanel?: OpsPanelConfig;
 	/** herdr switch: `{}` enables herdr/taskSpec and [TASK] sweep (`bin` overrides path). */
@@ -750,6 +753,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 
 	const costCap = costCapOf(configPath, root.costCap);
 	const quotaGate = quotaGateOf(configPath, root.quotaGate);
+	const council = councilOf(configPath, root.council);
 	const opsPanel = opsPanelOf(configPath, root.opsPanel, channels.discord);
 
 	const lanes = root.lanes;
@@ -1126,6 +1130,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	if (peerSilenceAlert !== undefined) config.peerSilenceAlert = peerSilenceAlert;
 	if (costCap !== undefined) config.costCap = costCap;
 	if (quotaGate !== undefined) config.quotaGate = quotaGate;
+	if (council !== undefined) config.council = council;
 	if (opsPanel !== undefined) config.opsPanel = opsPanel;
 	if (restartNotice !== undefined) config.restartNotice = restartNotice;
 	if (recallEnabled !== undefined) config.recallEnabled = recallEnabled;

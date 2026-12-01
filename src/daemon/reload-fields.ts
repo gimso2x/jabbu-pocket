@@ -32,6 +32,8 @@ export const LIVE_FIELDS = [
 	// Each new conversation turn reads it through a getter (`coldResumeRotateTokens`), never a captured copy.
 	"coldResumeRotateTokens",
 	"quotaGate",
+	// Each `!council` command reads it when it starts, never a captured copy.
+	"council",
 	"opsPanel",
 	// The lane manager reads `lanes.models` at every lane start.
 	"lanes",

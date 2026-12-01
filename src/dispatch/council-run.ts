@@ -1,0 +1,101 @@
+// `!council` 시작 관문과 진행 알림: 설정·동결·쿼터·비용 상한·origin당 하나를 확인한 뒤 협의를 백그라운드로 돌린다.
+import type { CouncilConfig } from "../config-council";
+import type { Logger } from "../log";
+import { type CouncilCall, type CouncilOutcome, runCouncil } from "./council";
+
+export const COUNCIL_OP_PREFIX = "council:run:";
+
+export const COUNCIL_UNCONFIGURED_TEXT = [
+	"`council`이 설정되지 않았습니다. `config.json`에 협의할 모델(2~4개)을 넣으면 `!council <질문>`을 쓸 수 있습니다. 예:",
+	'```json\n"council": { "models": ["anthropic/claude-sonnet-5", "openai/gpt-5", "google/gemini-3-pro"], "synthModel": "anthropic/claude-sonnet-5", "critiqueRounds": 1, "timeoutSec": 600 }\n```',
+].join("\n");
+
+export const COUNCIL_USAGE_TEXT =
+	"사용법: `!council <질문>` — 설정한 모델들이 독립 답변 → 상호 비판 → 종합으로 협의합니다.";
+
+export interface CouncilServiceDeps {
+	config: () => CouncilConfig | undefined;
+	call: CouncilCall;
+	/** 협의 상태·결과를 질문을 받은 스레드에 올린다(전달 장부). */
+	post: (input: { originKey: string; threadRef: string; opRef: string; text: string }) => void;
+	/** 동결 중이면 그 안내 문구. */
+	frozenReason: () => string | undefined;
+	/** 모델 하나의 쿼터 보류 문구(`quotaGate`). */
+	quotaRefusal: (model: string) => string | undefined;
+	/** 하루 비용 상한(`costCap.dailyUsd`)을 넘었으면 그 안내 문구. */
+	costRefusal: () => string | undefined;
+	/** 원문 보고서를 파일로 남기고 경로를 돌려준다(못 남기면 undefined). */
+	saveReport: (stamp: string, report: string) => string | undefined;
+	now: () => number;
+	log: Pick<Logger, "info" | "warn">;
+}
+
+/** origin마다 하나의 협의만 돌린다. 시작 관문을 통과하면 진행 안내를 답으로 돌려주고 결과는 스레드에 따로 올린다. */
+export class CouncilService {
+	readonly #deps: CouncilServiceDeps;
+	readonly #running = new Map<string, Promise<void>>();
+	readonly #abort = new AbortController();
+	#seq = 0;
+
+	constructor(deps: CouncilServiceDeps) {
+		this.#deps = deps;
+	}
+
+	async request(originKey: string, threadRef: string, question: string): Promise<string> {
+		const { config, frozenReason, quotaRefusal, costRefusal, log } = this.#deps;
+		const settings = config();
+		if (settings === undefined) return COUNCIL_UNCONFIGURED_TEXT;
+		if (question.trim() === "") return COUNCIL_USAGE_TEXT;
+		if (this.#running.has(originKey)) return "이미 이 대화방에서 협의가 진행 중입니다. 끝난 뒤 다시 보내 주세요.";
+		const frozen = frozenReason();
+		if (frozen !== undefined) return `협의를 시작하지 않았습니다. ${frozen}`;
+		const synthModel = settings.synthModel ?? settings.models[0] ?? "";
+		for (const model of new Set([...settings.models, synthModel])) {
+			const held = quotaRefusal(model);
+			if (held !== undefined) return `협의를 시작하지 않았습니다. ${model}: ${held}`;
+		}
+		const spent = costRefusal();
+		if (spent !== undefined) return `협의를 시작하지 않았습니다. ${spent}`;
+		const stamp = `${this.#deps.now().toString(36)}-${(this.#seq++).toString(36)}`;
+		const opRef = `${COUNCIL_OP_PREFIX}${stamp}`;
+		const post = (suffix: string, text: string): void =>
+			this.#deps.post({ originKey, threadRef, opRef: `${opRef}:${suffix}`, text });
+		const task = this.#run(settings, question, post, stamp).catch((error) =>
+			log.warn("council_failed", { origin: originKey, error: String(error) }),
+		);
+		const tracked = task.finally(() => this.#running.delete(originKey));
+		this.#running.set(originKey, tracked);
+		log.info("council_started", { origin: originKey, models: settings.models.length });
+		const rounds = settings.critiqueRounds ?? 1;
+		return `🧑‍⚖️ 협의를 시작했습니다: 모델 ${settings.models.length}개 · 독립 답변${rounds > 0 ? " → 상호 비판" : ""} → 종합(${synthModel}). 끝나면 이 스레드에 결과를 올립니다.`;
+	}
+
+	async #run(
+		settings: CouncilConfig,
+		question: string,
+		post: (suffix: string, text: string) => void,
+		stamp: string,
+	): Promise<void> {
+		let step = 0;
+		const outcome: CouncilOutcome = await runCouncil({
+			config: settings,
+			question,
+			call: this.#deps.call,
+			signal: this.#abort.signal,
+			progress: (line) => post(`step${++step}`, `⏳ ${line}`),
+		});
+		const path = this.#deps.saveReport(stamp, outcome.report);
+		post("done", `${outcome.text}${path === undefined ? "" : `\n\n원문: \`${path}\``}`);
+		this.#deps.log.info("council_done", { ok: outcome.ok });
+	}
+
+	/** 종료: 돌고 있는 협의의 omp 자식을 끊는다. */
+	stop(): void {
+		this.#abort.abort();
+	}
+
+	/** 돌고 있는 협의가 모두 끝날 때까지(시험·종료 동기화용). */
+	async idle(): Promise<void> {
+		await Promise.all([...this.#running.values()]);
+	}
+}

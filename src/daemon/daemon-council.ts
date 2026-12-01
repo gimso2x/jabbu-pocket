@@ -1,0 +1,77 @@
+// `!council`을 데몬에 잇는다: 읽기 전용 격리 `omp -p` 호출(모델마다 새 빈 cwd), 전달 장부 게시, 동결·쿼터·비용 관문.
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { CouncilService } from "../dispatch/council-run";
+import { type ProcessRunner, runOmpPrint } from "../dispatch/omp";
+import { REVIEW_OVERLAY_YAML, REVIEW_TOOLS } from "../lanes/review";
+import { ledgerDay, usd } from "../ops/cost-cap";
+import { frozenMessage } from "../ops/freeze";
+import { buildFloorsPrompt } from "../safety/prompt";
+import { type DaemonContext, startedStore } from "./daemon-context";
+
+const COUNCIL_OUTPUT_MAX = 24_000;
+
+/** `!council`의 서비스: 설정은 호출 때마다 `ctx`에서 읽으므로 reload가 바로 반영된다. */
+export function createCouncilService(ctx: DaemonContext, run?: ProcessRunner): CouncilService {
+	const home = (): string => ctx.options.config.homeDir;
+	const dir = (): string => join(home(), "council");
+	return new CouncilService({
+		config: () => ctx.options.config.council,
+		call: async ({ model, task, timeoutMs, signal }) => {
+			const config = ctx.options.config;
+			// 호출마다 새 0700 작업 디렉터리와 격리 overlay: 작업 트리·사용자 규칙·확장이 협의 문맥이 되지 않는다.
+			mkdirSync(dir(), { recursive: true, mode: 0o700 });
+			const work = mkdtempSync(join(dir(), "run-"));
+			try {
+				chmodSync(work, 0o700);
+				const configPath = join(work, "overlay.yml");
+				writeFileSync(configPath, REVIEW_OVERLAY_YAML, { mode: 0o600 });
+				const cwd = join(work, "cwd");
+				mkdirSync(cwd, { mode: 0o700 });
+				return await runOmpPrint({
+					task,
+					cwd,
+					isolation: { configPath },
+					systemPromptAppendix: buildFloorsPrompt(join(home(), "secrets"), undefined, false, false, false, {}, false),
+					ompBin: config.ompExecutable,
+					timeoutMs,
+					maxChars: COUNCIL_OUTPUT_MAX,
+					model,
+					tools: REVIEW_TOOLS,
+					inheritedEnv: process.env,
+					...(config.ompProfile === undefined ? {} : { ompProfile: config.ompProfile }),
+					...(signal === undefined ? {} : { signal }),
+					...(run === undefined ? {} : { run }),
+				});
+			} finally {
+				rmSync(work, { force: true, recursive: true });
+			}
+		},
+		post: ({ originKey, threadRef, opRef, text }) =>
+			void startedStore(ctx).recordAnswer({ originKey, opRef, threadRef, parts: [text] }),
+		frozenReason: () => {
+			const state = ctx.frozen();
+			return state === undefined ? undefined : frozenMessage(state);
+		},
+		quotaRefusal: (model) => ctx.quotaRefusal?.(model),
+		costRefusal: () => {
+			const cap = ctx.options.config.costCap?.dailyUsd;
+			if (cap === undefined) return undefined;
+			const spent = startedStore(ctx).dailyCost(ledgerDay(ctx.clock.now(), ctx.options.config.timezone));
+			return spent >= cap ? `오늘 비용이 하루 상한에 닿았습니다(${usd(spent)} / ${usd(cap)}).` : undefined;
+		},
+		saveReport: (stamp, report) => {
+			try {
+				mkdirSync(dir(), { recursive: true, mode: 0o700 });
+				const file = `${stamp}.md`;
+				writeFileSync(join(dir(), file), report, { mode: 0o600 });
+				return `council/${file}`;
+			} catch (error) {
+				ctx.log.warn("council_report_failed", { error: String(error) });
+				return undefined;
+			}
+		},
+		now: () => ctx.clock.now(),
+		log: ctx.log,
+	});
+}
