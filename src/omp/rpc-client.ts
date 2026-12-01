@@ -299,12 +299,11 @@ export class OmpRpcClient {
 			}
 			const tools = options.hostTools ?? [];
 			if (tools.length > 0) {
-				const definitions = tools.map(({ name, label, description, parameters }) => ({
-					name,
-					label,
-					description,
-					parameters,
-				}));
+				const definitions = tools.map(({ name, label, description, parameters }) => {
+					if (parameters.additionalProperties === false && !isRecord(parameters.properties))
+						throw new Error(`host tool "${name}" forbids extra parameters but declares no properties record`);
+					return { name, label, description, parameters };
+				});
 				this.#data(await this.#request({ type: "set_host_tools", tools: definitions }));
 			}
 		} catch (error) {
