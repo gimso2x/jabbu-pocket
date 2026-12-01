@@ -381,10 +381,10 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 	});
 
 	test("a failed memory copy does not claim the memory was copied (r38 F3)", () => {
-		// A destination bank db that is a directory: the bank vacuum cannot place it, so init fails there.
-		const dstBankDb = join(target, "memories", "mnemopi", "banks", "b1", "mnemopi.db");
-		mkdirSync(dstBankDb, { recursive: true });
-		writeFileSync(join(dstBankDb, "sentinel"), "keep\n");
+		// A bank the profile has no db for yet, holding bytes that are not a database: the bank vacuum fails there.
+		const srcBankDb = join(source, "memories", "mnemopi", "banks", "b2", "mnemopi.db");
+		mkdirSync(dirname(srcBankDb), { recursive: true });
+		writeFileSync(srcBankDb, "garbage-not-a-database-bytes");
 		let caught: unknown;
 		try {
 			syncProfile({ source, target, userHome, init: true });
@@ -392,9 +392,16 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 			caught = error;
 		}
 		expect(caught).toBeInstanceOf(Error);
-		const partial = (caught as { partialSyncResult?: { changed: string[]; warnings: string[] } }).partialSyncResult;
-		expect(partial?.changed).not.toContain("copied memories/mnemopi (banks=1)");
-		expect(readdirSync(dstBankDb)).toEqual(["sentinel"]);
+		const partial =
+			typeof caught === "object" && caught !== null && "partialSyncResult" in caught
+				? caught.partialSyncResult
+				: undefined;
+		const changed =
+			typeof partial === "object" && partial !== null && "changed" in partial && Array.isArray(partial.changed)
+				? partial.changed
+				: [];
+		expect(changed).not.toContain("copied memories/mnemopi (banks=1)");
+		expect(existsSync(join(target, "memories", "mnemopi", "banks", "b2", "mnemopi.db"))).toBe(false);
 	});
 
 	test("a bank added after the first --init reaches the profile on the next --init (r38 F4)", () => {
