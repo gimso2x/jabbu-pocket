@@ -86,7 +86,7 @@ function createHome(withDiscord = false): {
 		},
 		dashboard: {
 			port: 0,
-			allowedHosts: ["ompbot.gimso2x.com"],
+			allowedHosts: ["example.test"],
 		},
 		ompExecutable,
 		workspaceDir,
@@ -631,7 +631,7 @@ describe("Spec §6: Discord DM notification when web conversation awaits owner a
 		expect(dmPosts).toHaveLength(1);
 		expect(dmPosts[0]?.channelId).toBe(OWNER_DM);
 		expect(dmPosts[0]?.content).toContain("prod deploy");
-		expect(dmPosts[0]?.content).toContain(`https://ompbot.gimso2x.com/?view=chat&c=${conversation}`);
+		expect(dmPosts[0]?.content).toContain(`https://example.test/?view=chat&c=${conversation}`);
 
 		// Choice card notification via broker + notifyWebOwnerTurn callback
 		const store = openStore({
@@ -678,7 +678,7 @@ describe("Spec §6: Discord DM notification when web conversation awaits owner a
 		);
 		await transport.waitForPosts((text) => text.includes("웹 대화 질문 대기"));
 		const choiceDm = transport.posts((text) => text.includes("웹 대화 질문 대기"));
-		expect(choiceDm[0]?.content).toContain(`https://ompbot.gimso2x.com/?view=chat&c=${conversation}`);
+		expect(choiceDm[0]?.content).toContain(`https://example.test/?view=chat&c=${conversation}`);
 		await choiceHandle.close("선택됨", "완료");
 
 		// Cleanly reject held approval before shutdown

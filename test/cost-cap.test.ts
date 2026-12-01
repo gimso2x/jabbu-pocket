@@ -962,7 +962,7 @@ describe("agy turns in the daily ledger", () => {
 		router = buildRouter({ turnUsage: () => AGY_TURN });
 		const day = localDay(clock.now(), "Asia/Seoul");
 
-		await finishTurn(await startTurn("서팍 검토 한 번"));
+		await finishTurn(await startTurn("피어 검토 한 번"));
 		expect(ledgerRow(day)).toEqual({ cost: 0, calls: 3 });
 		await finishTurn(await startTurn("두 번째 턴"));
 		expect(ledgerRow(day)).toEqual({ cost: 0, calls: 6 });

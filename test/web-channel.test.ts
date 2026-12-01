@@ -314,18 +314,16 @@ describe("AC-4, AC-5, AC-7, AC-9: web channel end-to-end delivery, approvals, re
 		const sendRes = await fetch(`${env.baseUrl}/api/web/send`, {
 			method: "POST",
 			headers,
-			body: JSON.stringify({ conversation: created.conversation, text: "안녕 서팍" }),
+			body: JSON.stringify({ conversation: created.conversation, text: "안녕 봇" }),
 		});
 		expect(sendRes.status).toBe(200);
 		await delivered;
 
 		env.scheduler.tickDue();
-		const frame = await sse.waitForFrame(
-			(entry) => entry.event === "messages" && entry.data.includes("ECHO 안녕 서팍"),
-		);
+		const frame = await sse.waitForFrame((entry) => entry.event === "messages" && entry.data.includes("ECHO 안녕 봇"));
 		const sseMessages = (JSON.parse(frame.data) as { messages: WebMessageRow[] }).messages;
-		expect(sseMessages.some((m) => m.role === "owner" && m.text === "안녕 서팍")).toBe(true);
-		expect(sseMessages.some((m) => m.role === "assistant" && m.text.includes("ECHO 안녕 서팍"))).toBe(true);
+		expect(sseMessages.some((m) => m.role === "owner" && m.text === "안녕 봇")).toBe(true);
+		expect(sseMessages.some((m) => m.role === "assistant" && m.text.includes("ECHO 안녕 봇"))).toBe(true);
 
 		const listRes = await fetch(`${env.baseUrl}/api/web/messages?c=${created.conversation}`, {
 			headers: env.authHeaders,
@@ -334,8 +332,8 @@ describe("AC-4, AC-5, AC-7, AC-9: web channel end-to-end delivery, approvals, re
 		const listBody = (await listRes.json()) as { messages: WebMessageRow[] };
 		expect(listBody.messages.filter((m) => m.role !== "status").map((m) => [m.role, m.text.split("\n")[0]])).toEqual([
 			["system", "첫 웹 대화"],
-			["owner", "안녕 서팍"],
-			["assistant", "ECHO 안녕 서팍"],
+			["owner", "안녕 봇"],
+			["assistant", "ECHO 안녕 봇"],
 		]);
 
 		const convRes = await fetch(`${env.baseUrl}/api/web/conversations`, { headers: env.authHeaders });

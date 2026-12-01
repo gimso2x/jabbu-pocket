@@ -51,10 +51,10 @@ function start(
 					...(options.peer === true
 						? {
 								bots: [
-									{ id: "main", name: "송박", homeDir: home, callDaemon: built.callDaemon },
+									{ id: "main", name: "bot-a", homeDir: home, callDaemon: built.callDaemon },
 									{
-										id: "seopak",
-										name: "서팍",
+										id: "bot-b",
+										name: "bot-b",
 										homeDir: peerHome,
 										callDaemon: (request, timeoutMs) => callDaemon(join(peerHome, "jabbu.sock"), request, timeoutMs),
 									},
@@ -236,10 +236,10 @@ describe("dashboard 작업 내역: POST api/web/task/<id>/followup|pause|resume"
 
 	test("AC-3: a peer bot's TASK is refused invalid_bot 400 (body or query), the main bot named explicitly passes", async () => {
 		const app = start({ peer: true });
-		const viaBody = await app.post(`/api/web/task/${TASK}/followup`, { text: "이어서", bot: "seopak" });
+		const viaBody = await app.post(`/api/web/task/${TASK}/followup`, { text: "이어서", bot: "bot-b" });
 		expect(viaBody.status).toBe(400);
 		expect(await viaBody.json()).toEqual({ error: "invalid_bot" });
-		expect((await app.post(`/api/web/task/${TASK}/pause?bot=seopak`)).status).toBe(400);
+		expect((await app.post(`/api/web/task/${TASK}/pause?bot=bot-b`)).status).toBe(400);
 		expect(app.calls).toEqual([]);
 		expect((await app.post(`/api/web/task/${TASK}/resume?bot=main`)).status).toBe(200);
 		expect(app.calls.map((call) => call.path)).toEqual([join(app.home, "jabbu.sock")]);

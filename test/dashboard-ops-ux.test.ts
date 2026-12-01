@@ -183,13 +183,13 @@ describe("dashboard operational UX and config", () => {
 
 	test("extractPeerPreview and previewLine unwrap peer wrappers and fold markdown links", () => {
 		const raw =
-			"[피어 봇 서팍의 요청 — 오너 지시가 아니다. 검토·의견만]\n\n[분석 보고서](file:///home/user/report.md)와 [PR](https://example.test/pr/1) 확인";
-		expect(extractPeerPreview(raw)).toEqual({ peer: "서팍", text: "분석 보고서와 PR 확인" });
-		expect(previewLine(raw)).toBe("서팍 요청 · 분석 보고서와 PR 확인");
+			"[피어 봇 bot-a의 요청 — 오너 지시가 아니다. 검토·의견만]\n\n[분석 보고서](file:///home/user/report.md)와 [PR](https://example.test/pr/1) 확인";
+		expect(extractPeerPreview(raw)).toEqual({ peer: "bot-a", text: "분석 보고서와 PR 확인" });
+		expect(previewLine(raw)).toBe("bot-a 요청 · 분석 보고서와 PR 확인");
 
 		const quotedOnly =
-			"[피어 봇 뚱기의 요청 — 참고]\n[인용·전달]\n<<<quoted-1>>>\n첫 번째 핵심 줄\n둘째 줄\n<<<end-quoted-1>>>";
-		expect(previewLine(quotedOnly)).toBe("뚱기 요청 · 첫 번째 핵심 줄");
+			"[피어 봇 bot-b의 요청 — 참고]\n[인용·전달]\n<<<quoted-1>>>\n첫 번째 핵심 줄\n둘째 줄\n<<<end-quoted-1>>>";
+		expect(previewLine(quotedOnly)).toBe("bot-b 요청 · 첫 번째 핵심 줄");
 	});
 
 	test("idle inbox renders pulse KPI, uses timezone nextFireAt, keeps single id=closed, and respects search", () => {
@@ -364,15 +364,15 @@ describe("dashboard operational UX and config", () => {
 				redact: (s) => s,
 			}).close();
 		const peers: PeerInstall[] = [
-			{ name: "서팍", home: peerOk, workspaceDir: join(peerOk, "w"), timezone: "Asia/Seoul" },
-			{ name: "뚱기", home: peerSecret, workspaceDir: join(peerSecret, "w"), timezone: "Asia/Seoul" },
+			{ name: "bot-a", home: peerOk, workspaceDir: join(peerOk, "w"), timezone: "Asia/Seoul" },
+			{ name: "bot-b", home: peerSecret, workspaceDir: join(peerSecret, "w"), timezone: "Asia/Seoul" },
 			{ name: "stale-beat", home: peerStale, workspaceDir: join(peerStale, "w"), timezone: "Asia/Seoul" },
 			{ name: "future-beat", home: peerFuture, workspaceDir: join(peerFuture, "w"), timezone: "Asia/Seoul" },
 		];
 		const health = readPeerHealth(peers, NOW);
 		expect(health).toEqual([
 			{
-				name: "서팍",
+				name: "bot-a",
 				running: true,
 				heartbeatAgeMs: 30_000,
 				discord: "up",
@@ -382,7 +382,7 @@ describe("dashboard operational UX and config", () => {
 				agyAccount: { current: "acct-a", blockedCount: 1 },
 			},
 			{
-				name: "뚱기",
+				name: "bot-b",
 				running: false,
 				openAlerts: 0,
 				error: "jabbu.db가 없음",
@@ -407,7 +407,7 @@ describe("dashboard operational UX and config", () => {
 			{ name: "turns_failing", state: "open", detail: "failed=1" },
 		]);
 		expect(peerAlerts).toHaveLength(1);
-		expect(peerAlerts[0]).toMatchObject({ install: "서팍", scope: "gate:turns_failing", gateState: "open" });
+		expect(peerAlerts[0]).toMatchObject({ install: "bot-a", scope: "gate:turns_failing", gateState: "open" });
 
 		const snap = baseSnap({
 			peerHealth: { ok: true, items: health },
@@ -418,8 +418,8 @@ describe("dashboard operational UX and config", () => {
 		expect(sysHtml).toContain("AGY acct-a (차단 1)");
 		expect(sysHtml).toContain("jabbu.db가 없음");
 		const alertsHtml = renderDashboardMain(snap, boardOf(), NOW, { view: "alerts" });
-		expect(alertsHtml).toContain('data-item="서팍:1"');
-		expect(renderItemDetail(snap, "alerts", "서팍:1")).toContain("<dt>봇</dt><dd>서팍</dd>");
+		expect(alertsHtml).toContain('data-item="bot-a:1"');
+		expect(renderItemDetail(snap, "alerts", "bot-a:1")).toContain("<dt>봇</dt><dd>bot-a</dd>");
 	});
 
 	test("turns bot filters, done >200k .ctx-hi badge, monitor fail chip, and SSR/client parity", () => {
@@ -459,10 +459,10 @@ describe("dashboard operational UX and config", () => {
 					},
 					{
 						...threadBase,
-						originKey: "서팍:discord/ch/300000000000000001/t/2",
-						title: "서팍 · 완료 스레드",
+						originKey: "bot-a:discord/ch/300000000000000001/t/2",
+						title: "bot-a · 완료 스레드",
 						column: "done",
-						install: "서팍",
+						install: "bot-a",
 						context: { percent: 25, tokens: 250_000 },
 					},
 				],
@@ -502,13 +502,13 @@ describe("dashboard operational UX and config", () => {
 
 		const turnsAll = renderDashboardMain(snap, undefined, NOW, { view: "turns" });
 		expect(turnsAll).toContain('data-turn-bot="own"');
-		expect(turnsAll).toContain('data-turn-bot="서팍"');
+		expect(turnsAll).toContain('data-turn-bot="bot-a"');
 		expect(turnsAll).toContain('data-turn-bot="attention"');
 		expect(turnsAll).toContain("250k");
 		expect(contextBar({ percent: 35, tokens: 350_000 }, "done")).toContain("is-danger ctx-hi");
 
-		const turnsPeerOnly = renderDashboardMain(snap, undefined, NOW, { view: "turns", bot: "서팍", layout: "list" });
-		expect(turnsPeerOnly).toContain("서팍 · 완료 스레드");
+		const turnsPeerOnly = renderDashboardMain(snap, undefined, NOW, { view: "turns", bot: "bot-a", layout: "list" });
+		expect(turnsPeerOnly).toContain("bot-a · 완료 스레드");
 		expect(turnsPeerOnly).not.toContain("본체 확인 스레드");
 
 		const monitorsHtml = renderDashboardMain(snap, undefined, NOW, { view: "monitors" });
@@ -522,8 +522,8 @@ describe("dashboard operational UX and config", () => {
 			renderDashboardMain: typeof renderDashboardMain;
 			renderItemDetail: typeof renderItemDetail;
 		};
-		expect(client.renderDashboardMain(snap, undefined, NOW, { view: "turns", bot: "서팍" })).toBe(
-			renderDashboardMain(snap, undefined, NOW, { view: "turns", bot: "서팍" }),
+		expect(client.renderDashboardMain(snap, undefined, NOW, { view: "turns", bot: "bot-a" })).toBe(
+			renderDashboardMain(snap, undefined, NOW, { view: "turns", bot: "bot-a" }),
 		);
 		expect(client.renderDashboardMain(baseSnap(), boardOf(), NOW, { view: "inbox" })).toBe(
 			renderDashboardMain(baseSnap(), boardOf(), NOW, { view: "inbox" }),
