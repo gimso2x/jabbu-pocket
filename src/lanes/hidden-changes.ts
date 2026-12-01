@@ -119,9 +119,10 @@ export async function liveCheckoutRefusal(git: Git, repo: string): Promise<strin
 	if (origin.code !== 0) return undefined;
 	const url = origin.stdout.trim().replace(/\/+$/, "");
 	const path = url.startsWith("file://") ? url.slice("file://".length) : url;
-	// A remote URL (another scheme, or scp-like `host:path` without a `.git` ending, as the task landing refuses it)
-	// is not a local checkout; a `.git` ending is a bare repository by convention.
-	if ((!url.startsWith("file://") && url.includes("://")) || /^[^/\s]+:/.test(path)) {
+	// A remote URL is not a local checkout; only an scp-like `host:path` without a `.git` ending is refused, as the
+	// task landing refuses it. A `.git` ending is a bare repository by convention.
+	if (!url.startsWith("file://") && url.includes("://")) return undefined;
+	if (/^[^/\s]+:/.test(path)) {
 		return path.endsWith(".git") ? undefined : `비베어 원격 가능성: origin ${url}`;
 	}
 	const deny = await git(["-C", repo, "-C", path, "config", "--get", "receive.denyCurrentBranch"]);
