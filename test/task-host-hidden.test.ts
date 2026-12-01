@@ -69,3 +69,56 @@ describe("headOf hidden changes (the remote landing's cleanliness gate)", () => 
 		expect((await headOf()).clean).toBe(false);
 	});
 });
+
+describe("headOf hidden changes: gitlinks (a submodule's HEAD is the content)", () => {
+	const headOf = () => createTaskHostOps().headOf(repo);
+
+	const addSubmodule = (): string => {
+		const srcRepo = join(root, "sub-src");
+		execFileSync("git", ["init", "-q", "-b", "main", srcRepo], { env: dispatchEnv(process.env) });
+		git(srcRepo, "config", "user.name", "t");
+		git(srcRepo, "config", "user.email", "t@example.test");
+		git(srcRepo, "config", "commit.gpgsign", "false");
+		writeFileSync(join(srcRepo, "s.txt"), "sub\n");
+		git(srcRepo, "add", "s.txt");
+		git(srcRepo, "commit", "-q", "-m", "sub init");
+		git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", srcRepo, "sub");
+		git(repo, "commit", "-q", "-m", "add sub");
+		return join(repo, "sub");
+	};
+
+	const moveSubmoduleHead = (sub: string): void => {
+		writeFileSync(join(sub, "s.txt"), "moved\n");
+		git(sub, "add", "s.txt");
+		git(sub, "-c", "user.email=t@example.test", "-c", "user.name=t", "commit", "-q", "-m", "sub moved");
+	};
+
+	test("an assume-unchanged but unmodified readable submodule reads clean", async () => {
+		addSubmodule();
+		git(repo, "update-index", "--assume-unchanged", "sub");
+		expect(git(repo, "status", "--porcelain")).toBe("");
+		expect((await headOf()).clean).toBe(true);
+	});
+
+	test("a skip-worktree unmodified readable submodule reads clean", async () => {
+		addSubmodule();
+		git(repo, "update-index", "--skip-worktree", "sub");
+		expect(git(repo, "status", "--porcelain")).toBe("");
+		expect((await headOf()).clean).toBe(true);
+	});
+
+	test("a flagged submodule whose HEAD moved reads not clean", async () => {
+		const sub = addSubmodule();
+		git(repo, "update-index", "--assume-unchanged", "sub");
+		moveSubmoduleHead(sub);
+		expect(git(repo, "status", "--porcelain")).toBe("");
+		expect((await headOf()).clean).toBe(false);
+	});
+
+	test("a flagged submodule git cannot read keeps the refusal", async () => {
+		const sub = addSubmodule();
+		git(repo, "update-index", "--assume-unchanged", "sub");
+		rmSync(join(sub, ".git"), { recursive: true, force: true });
+		expect((await headOf()).clean).toBe(false);
+	});
+});
