@@ -27,13 +27,15 @@ export interface IntegrityInput {
 	 * (`planPathsIn` of `declared.ts`). An export named here was removed on purpose, like one named in the summary.
 	 */
 	declared?: string;
+	/** Whether old file line `oldLine` starts inside a block comment (undefined = unknown: a leading `*` stays code). */
+	oldBlockAt?: (oldPath: string, oldLine: number) => boolean | undefined;
 }
 
 /** Files whose added lines are judged: code only. Markdown/docs are not code and stay exempt; code under docs/ or examples/ is judged. */
 export const CODE_EXT =
 	/\.(?:ts|tsx|js|jsx|mjs|cjs|py|sh|bash|zsh|ps1|go|rs|rb|java|kt|kts|scala|groovy|php|c|h|cc|cpp|cxx|hpp|cs|swift|m|mm|dart|lua|pl|ex|exs|zig|vue|svelte|sql|json|toml|yaml|yml|css|scss|html)$/i;
 /** JavaScript-family files: `#name` is a private member there (code) and backtick strings may span lines. */
-const JS_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs|vue|svelte)$/i;
+export const JS_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs|vue|svelte)$/i;
 const TEST_PATH =
 	/(?:^|\/)(?:tests?|__tests__|specs?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.(?:go|py|rs)$/i;
 const LINKED_REASON = /(?:#\d+|https?:\/\/)/;
@@ -43,12 +45,12 @@ const SKIPPED_TEST =
 /** A stub is a throwing/panicking body, judged on the raw line (its message is a string), or a stub macro/call outside string literals. */
 const STUB_THROW = /\b(?:throw|raise|panic)\b.*not[ _-]?implemented/i;
 const STUB_CALL = /(?:\btodo\s*![([{]|unimplemented[!]|\bnot_?implemented\s*\()/i;
-const GUARD_WORD =
+export const GUARD_WORD =
 	/\b(?:throw|refuse|deny|reject|validate|sanitize|permission|allowlist|forbid|guard|assert)\b|권한|거부|검증|금지/i;
 /** A line that declares or asserts in a test, so a negative word there names a case rather than a variable or comment. */
 const TEST_DECLARATION =
 	/\b(?:test|it|describe|specify)\s*(?:\.\w+)*\s*\(|\bexpect\s*\(|\bassert\w*|\bdef\s+test_|\bfn\s+\w+|\bfunc\s+Test|\bpytest\.raises|@Test\b/;
-const NEGATIVE_TEST = /\b(?:refuses?|rejects?|denies?|blocks?|invalid)|권한 없음|거부/i;
+export const NEGATIVE_TEST = /\b(?:refuses?|rejects?|denies?|blocks?|invalid)|권한 없음|거부/i;
 const CLAIM_WORD =
 	/(?:통과|검증 완료|수정 완료|고쳤|해결됐|해결됨|(?<![A-Za-z0-9_-])(?:verified|passing|passed|fixed|green)(?![A-Za-z0-9_-]))/i;
 const COMMAND_TOKEN =
@@ -74,7 +76,7 @@ interface DiffLine {
 const OCTAL_ESCAPE_RUN = /(?:\\[0-3][0-7]{2})+/g;
 
 /** Decodes git's C-style quoted path (`"b/src/\355\225\234.ts"`): octal byte runs are UTF-8, plus the usual escapes. */
-function unquoteGitPath(raw: string): string {
+export function unquoteGitPath(raw: string): string {
 	let path = raw.replace(/\t.*$/, "").replace(/\r$/, "");
 	if (!(path.length >= 2 && path.startsWith('"') && path.endsWith('"'))) return path;
 	path = path.slice(1, -1).replace(OCTAL_ESCAPE_RUN, (run) => {
@@ -94,7 +96,7 @@ function unquoteGitPath(raw: string): string {
  * inside a hunk, `--- x`/`+++ x` are a removed `-- x` and an added `++ x` line. For a deleted file the `+++` side is
  * /dev/null, so the `---` path names the file.
  */
-function parseDiff(diff: string): { added: DiffLine[]; removed: DiffLine[] } {
+function parseDiff(diff: string, oldBlockAt: IntegrityInput["oldBlockAt"]): { added: DiffLine[]; removed: DiffLine[] } {
 	const added: DiffLine[] = [];
 	const removed: DiffLine[] = [];
 	const lines = diff.split("\n");
@@ -103,7 +105,7 @@ function parseDiff(diff: string): { added: DiffLine[]; removed: DiffLine[] } {
 	let newFile = "";
 	let inHunk = false;
 	let hunk = 0;
-	// Block-comment state of the old side (context and removed lines); a hunk starts outside any comment.
+	// Block-comment state of the old side (context and removed lines); a hunk starts where `oldBlockAt` says, else outside.
 	let oldInBlock = false;
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i] as string;
@@ -123,7 +125,7 @@ function parseDiff(diff: string): { added: DiffLine[]; removed: DiffLine[] } {
 		if (line.startsWith("@@")) {
 			inHunk = true;
 			hunk += 1;
-			oldInBlock = false;
+			oldInBlock = oldBlockAt?.(oldFile, Number(/^@@ -(\d+)/.exec(line)?.[1])) ?? false;
 			continue;
 		}
 		if (line.startsWith("+")) {
@@ -280,7 +282,7 @@ function refusal(
  */
 export function classifyLaneCompletion(input: IntegrityInput): IntegrityRefusal[] {
 	const refusals: IntegrityRefusal[] = [];
-	const { added, removed } = parseDiff(input.diff);
+	const { added, removed } = parseDiff(input.diff, input.oldBlockAt);
 
 	let blockKey = "";
 	let inBlock = false;

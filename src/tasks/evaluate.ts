@@ -1,4 +1,5 @@
 import { planPathsIn } from "../lanes/declared";
+import { type OldBlockAt, oldBlockLookup } from "../lanes/old-block-lookup";
 import type { TaskCheckRunner } from "./check-runner";
 import {
 	checkTask,
@@ -164,7 +165,7 @@ async function readBranchDiff(
 	ops: TaskHostOps,
 	spec: string | undefined,
 	integrityBase?: string | (() => Promise<string | undefined>),
-): Promise<{ diff: string; declared: string } | { error: string }> {
+): Promise<{ diff: string; declared: string; oldBlockAt?: OldBlockAt } | { error: string }> {
 	if (row.baseSha === null) return { error: "no_base" };
 	const base = (typeof integrityBase === "function" ? await integrityBase() : integrityBase) ?? row.baseSha;
 	const read = await ops.branchDiff({ worktree: row.worktree, branch: row.branch, baseSha: base });
@@ -175,7 +176,12 @@ async function readBranchDiff(
 		const plan = await ops.readPlan(path, row.worktree);
 		if (plan.ok && plan.value !== undefined) texts.push(plan.value);
 	}
-	return { diff: read.value, declared: texts.join("\n") };
+	// Old files are read at `base` only for hunks that delete a guard word; a failed read leaves that file unknown.
+	const readOld = async (path: string): Promise<string | undefined> => {
+		const shown = await ops.fileAtBase?.({ worktree: row.worktree, baseSha: base, path });
+		return shown?.ok ? shown.value : undefined;
+	};
+	return { diff: read.value, declared: texts.join("\n"), oldBlockAt: await oldBlockLookup(read.value, readOld) };
 }
 
 /**
