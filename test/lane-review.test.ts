@@ -13,7 +13,7 @@ import {
 	QA_FAIL,
 	QA_MISSING,
 } from "../src/lanes/land";
-import { parseQaVerdict, qaOverlayPath, qaWorktreePath } from "../src/lanes/qa";
+import { parseQaVerdict } from "../src/lanes/qa";
 import {
 	buildReviewPrompt,
 	ISOLATION_OVERLAY_YAML,
@@ -640,15 +640,15 @@ describe("run QA after the review", () => {
 		// AC-5: review → CLEAR → QA → PASS → merge, in one go.
 		expect(order).toEqual(["review", "qa"]);
 		const call = fake.calls.find(isQa) as ReviewCall;
-		const copy = qaWorktreePath(qaDir(), lane, sha);
-		expect(copy).toBe(join(home.dir, "qa-worktrees", `${lane.meta.laneId}-${sha}`));
+		const copy = join(qaDir(), `${lane.meta.laneId ?? lane.name}-${sha}`);
+		expect(copy).toBe(join(home.dir, "qa-worktrees", `${lane.meta.laneId ?? lane.name}-${sha}`));
 		expect(call.opts.cwd).toBe(copy);
 		expect(call.opts.timeoutMs).toBe(60_000);
 		// AC-6: --model <qa.model>, the reviewer's isolation overlay and then qa.overlay; the default tools (bash).
 		const at = call.cmd.indexOf("--no-session");
 		expect(call.cmd.slice(at + 1, at + 9)).toEqual([
 			"--config",
-			qaOverlayPath(reviewsDir(), lane, sha),
+			join(reviewsDir(), `${lane.meta.laneId ?? lane.name}-${sha.slice(0, 12)}.qa.omp.yml`),
 			...ISOLATION_FLAGS,
 			"--config",
 			policy.qa?.overlay ?? "",
@@ -705,7 +705,7 @@ describe("run QA after the review", () => {
 			expect(cards).toHaveLength(1);
 			expect(cards[0]?.content).toContain(`자동 머지 안 함: ${reason}`);
 			expect(leftCopies()).toEqual([]);
-			expect(worktreeList(repo)).not.toContain(qaWorktreePath(qaDir(), lane, sha));
+			expect(worktreeList(repo)).not.toContain(join(qaDir(), `${lane.meta.laneId ?? lane.name}-${sha}`));
 			const worktree = after.meta.worktree ?? "";
 			expect(git(worktree, "rev-parse", "HEAD")).toBe(sha);
 			expect(git(worktree, "status", "--porcelain")).toBe("");

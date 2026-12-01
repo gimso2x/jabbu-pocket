@@ -2,7 +2,7 @@
 // character prints, and how a table cell is read. Each case is one thing a reader saw go wrong in a real message.
 import { describe, expect, test } from "bun:test";
 import { tableToAscii } from "../src/channel/card";
-import { chunkText, delimiterAligns, displayWidth, oneLine } from "../src/channel/text";
+import { chunkText, displayWidth, oneLine } from "../src/channel/text";
 import { splitRowCells } from "../src/channel/text-row";
 
 const LIMIT = 2000;
@@ -104,15 +104,9 @@ describe("table cells: backtick spans and column alignment", () => {
 		expect(splitRowCells("| `a | b |")).toEqual(["`a", "b"]);
 	});
 
-	test("a fenced table keeps a code cell whole and aligns the :---: / ---: columns", () => {
-		expect(delimiterAligns("| :---: | ---: | --- |")).toEqual(["center", "right", "left"]);
-		expect(delimiterAligns("| :--- |")).toEqual(["left"]);
-	});
-
 	test("a header cell is aligned by its column like the body cells", () => {
-		// The delimiter row decides every column's side, the header row included: the header is padded the same way.
-		const align = delimiterAligns("| :-- | :-: | --: |");
-		expect(align).toEqual(["left", "center", "right"]);
+		// The column sides decide every cell, the header row included: the header is padded the same way.
+		const align = ["left", "center", "right"] as const;
 		const priced = tableToAscii(
 			{
 				headers: ["name", "note", "num"],
@@ -122,19 +116,6 @@ describe("table cells: backtick spans and column alignment", () => {
 		);
 		const [headerLine] = priced.split("\n");
 		expect(headerLine).toBe("name     | note |   num");
-	});
-
-	test("a delimiter row without colons is left alignment; a non-delimiter row yields undefined", () => {
-		expect(delimiterAligns("| --- | --- |")).toEqual(["left", "left"]);
-		expect(delimiterAligns("| a | b |")).toBeUndefined();
-		// A row with one non-hyphen cell is not a delimiter row at all.
-		expect(delimiterAligns("| --- | x |")).toBeUndefined();
-	});
-
-	test("a card table stays left-aligned", () => {
-		// A card's table is written without colons: every column is left-aligned, never inherited from a neighbour.
-		expect(delimiterAligns("| 항목 | 값 |")).toBeUndefined();
-		expect(delimiterAligns("| --- | --- |")).toEqual(["left", "left"]);
 	});
 });
 

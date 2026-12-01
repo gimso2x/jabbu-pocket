@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { validateCard } from "../src/channel/card";
-import { inlineSpans, tableSpans } from "../src/channel/text";
+import { inlineSpans } from "../src/channel/text";
 import { cardToEmbed, fitEmbed } from "../src/discord/card";
 import { renderDiscordParts } from "../src/discord/format";
+import { renderStackedTables } from "../src/discord/table";
 
 const el = (type: string, props: Record<string, unknown> = {}, children: string[] = []) => ({ type, props, children });
 const spec = (elements: Record<string, unknown>, root = "c"): string => JSON.stringify({ root, elements });
@@ -12,15 +13,16 @@ const issues = (json: string): string[] => {
 };
 
 describe("channel text qa-j", () => {
-	test("29: a lone ``` inside prose does not hide the table after it from tableSpans", () => {
+	test("29: a lone ``` inside prose does not hide the table after it from renderStackedTables", () => {
 		const table = ["| a | b |", "| - | - |", "| 1 | 2 |"].join("\n");
-		const spans = tableSpans(`그냥 문장 \`\`\` 하나\n\n${table}`);
-		expect(spans).toHaveLength(1);
+		const prose = "그냥 문장 ``` 하나";
+		expect(renderStackedTables(`${prose}\n\n${table}`).text).toBe(`${prose}\n\n**a**: 1\n- b: 2`);
 	});
 
 	test("29: a table inside a real fence is still skipped", () => {
 		const table = ["| a | b |", "| - | - |", "| 1 | 2 |"].join("\n");
-		expect(tableSpans(`\`\`\`\n${table}\n\`\`\`\n`)).toHaveLength(0);
+		const fenced = `\`\`\`\n${table}\n\`\`\`\n`;
+		expect(renderStackedTables(fenced).text).toBe(fenced);
 	});
 
 	test("31: inlineSpans finds links, timestamps, spoilers and autolinks, each as one span", () => {

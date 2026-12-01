@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { createLogger } from "../src/log";
-import { clearSecretIndex, indexSecretValue, REDACTED, redact, secretIndexSize } from "../src/redact";
+import { clearSecretIndex, indexSecretValue, REDACTED, redact } from "../src/redact";
 import { indexEnvSecrets, indexRuntimeSecrets } from "../src/safety/secret-index";
 
 // Assembled at runtime so secret scanners (gitleaks) do not flag the fixture; the value is unchanged.
@@ -71,12 +71,12 @@ describe("indexSecretValue + redact", () => {
 		expect(redact(`t ${patterned}`)).toBe(`t ${REDACTED}`);
 	});
 
-	test("secretIndexSize reflects the window count and clears", () => {
-		expect(secretIndexSize()).toBe(0);
+	test("clearSecretIndex drops the indexed value", () => {
+		expect(redact(TOKEN)).toBe(TOKEN);
 		indexSecretValue(TOKEN);
-		expect(secretIndexSize()).toBeGreaterThan(0);
+		expect(redact(TOKEN)).toBe(REDACTED);
 		clearSecretIndex();
-		expect(secretIndexSize()).toBe(0);
+		expect(redact(TOKEN)).toBe(TOKEN);
 	});
 });
 
