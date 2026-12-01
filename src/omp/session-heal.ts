@@ -44,12 +44,12 @@ export function newestSessionFile(sessionDir: string): string | undefined {
 	return newest?.file;
 }
 
-/** `line` with its `"model"` value swapped; a full re-stringify only when the exact needle is not unique. */
+/** `line` with its `"model"` value swapped; a full re-stringify only when the exact needle is not unique (a trailing `\r` stays). */
 function rewriteModel(line: string, from: string, to: string): string {
 	const needle = `"model":${JSON.stringify(from)}`;
 	if (line.split(needle).length === 2) return line.replace(needle, `"model":${JSON.stringify(to)}`);
 	const record = JSON.parse(line) as { model?: unknown };
-	return JSON.stringify({ ...record, model: to });
+	return `${JSON.stringify({ ...record, model: to })}${line.endsWith("\r") ? "\r" : ""}`;
 }
 
 /**
