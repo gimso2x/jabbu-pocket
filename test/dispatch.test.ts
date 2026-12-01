@@ -425,9 +425,9 @@ describe("round 35 F3: dispatch scalar types", () => {
 			herdr: {},
 			dispatchHosts: () => ({ wsl: { ssh: "wsl-ssh", workDir: "/r" } }),
 		});
-		await expect(tool.execute({ host: "wsl", name: "w", task: "x", cwd: 123 }, { signal })).rejects.toThrow(
-			"cwd must be a string",
-		);
+		await expect(
+			tool.execute({ host: "wsl", name: "w", task: "x", cwd: 123 }, { signal }),
+		).rejects.toThrow("cwd must be a string");
 	});
 });
 
