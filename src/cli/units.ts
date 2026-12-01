@@ -88,7 +88,7 @@ const instanceUnitName = (name: string, instance: string): string =>
 
 /**
  * Every unit template under packaging/, rendered, in file-name order. With `instance` the units are renamed
- * (file names, the `After=`/`Description=` references) and the dashboard unit is left out.
+ * (file names, the `After=`/`Requires=`/`Description=` references) and the dashboard unit is left out.
  */
 function renderUnits(values: UnitValues, instance?: string): RenderedUnit[] {
 	return readdirSync(PACKAGING_DIR)
@@ -103,7 +103,7 @@ function renderUnits(values: UnitValues, instance?: string): RenderedUnit[] {
 				text: text
 					.replace(/^Description=jabbu(?=[ :])/m, `Description=jabbu-${instance}`)
 					.replace(
-						/^(After=|Unit=)(jabbu-\S+)$/gm,
+						/^(After=|Requires=|Unit=)(jabbu-\S+)$/gm,
 						(_m, key: string, unit: string) => `${key}${instanceUnitName(unit, instance)}`,
 					),
 			};
