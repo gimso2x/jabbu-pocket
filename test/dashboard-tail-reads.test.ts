@@ -132,4 +132,43 @@ describe("tail reads of large session files", () => {
 		expect(children).toHaveLength(1);
 		expect(children[0]).toMatchObject({ kind: "llm", name: "opus" });
 	});
+
+	test("a compaction whose kept entry predates the tail does not inflate compactedTools (r34 F4)", () => {
+		// The kept entry sits before the 1 MiB tail; the tool result it kept arrives after it, so a full
+		// read counts 0 summarised tools while a tail read must report no count, not the `-1` fallback 1.
+		const build = (padded: boolean): string => {
+			dir = mkdtempSync(join(tmpdir(), "jabbu-tail-reads-"));
+			const file = join(dir, "s.jsonl");
+			const lines: string[] = [JSON.stringify(userEntry("keep-me", 100, "kept"))];
+			if (padded) {
+				for (let n = 0; n < 12; n += 1)
+					lines.push(JSON.stringify({ type: "custom", timestamp: iso(150 + n), pad: PAD }));
+			}
+			lines.push(JSON.stringify(userEntry("u-turn", 2000, "do the thing")));
+			lines.push(
+				JSON.stringify(assistantEntry("a-call", 2500, [toolCallPart("c9")])),
+				JSON.stringify(toolResultEntry("c9", 3000, "kept result")),
+				JSON.stringify({
+					type: "compaction",
+					id: "comp-1",
+					timestamp: iso(4000),
+					firstKeptEntryId: "keep-me",
+					tokensBefore: 9000,
+					tokensAfter: 1000,
+				}),
+				JSON.stringify(assistantEntry("a-after", 5000, [textPart("done")])),
+			);
+			writeFileSync(file, lines.join("\n"));
+			return file;
+		};
+		const afterOf = (file: string) => {
+			const trace = readSessionTrace(file, T0 + 6000, false);
+			if (!trace.ok) throw new Error(trace.error);
+			return (trace.root.children ?? []).find((span) => span.id === "a-after");
+		};
+		expect(afterOf(build(false))?.compactedTools).toBe(0);
+		rmSync(dir, { recursive: true, force: true });
+		dir = "";
+		expect(afterOf(build(true))?.compactedTools).toBeUndefined();
+	});
 });

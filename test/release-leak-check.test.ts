@@ -2,7 +2,13 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { checkLeaks, findGitleaks, type LeakCheckResult, secretPathHits } from "../src/release/leak-check";
+import {
+	checkLeaks,
+	deadLinkHits,
+	findGitleaks,
+	type LeakCheckResult,
+	secretPathHits,
+} from "../src/release/leak-check";
 import { git, makeRepo } from "./helpers/git-fixtures";
 
 // Planted denylist marker (not an owner identifier: the real denylist is never read here).
@@ -57,6 +63,20 @@ describe("secretPathHits", () => {
 	test("credential names and odd characters, not their look-alikes", () => {
 		const paths = ["a/.env", ".env.local", "k/id_ed25519.pub", "x.pem", "auth.json", "a\\b", "c:d", ".env.example"];
 		expect(secretPathHits([...paths, "src/env.ts", "docs/key.md"])).toEqual(paths.slice(0, 7));
+	});
+});
+
+describe("deadLinkHits: code spans", () => {
+	const hits = (line: string) => deadLinkHits([{ path: "docs/a.md", lines: [line] }], () => false);
+
+	test("a link inside a code span after spans that hold longer backtick runs is no link", () => {
+		expect(hits("` ```copy ` 펜스, ` ```card ` 카드, ` ```card ` 펜스, `[표시명](URL)` 한 줄")).toEqual([]);
+		expect(hits("``a ` b`` and `[x](gone.md)`")).toEqual([]);
+	});
+
+	test("a link outside code spans still counts, and a backtick run with no closer is literal text", () => {
+		expect(hits("` ```copy ` then [x](gone.md)")).toEqual(["docs/a.md:1"]);
+		expect(hits("an open `` run then [x](gone.md)")).toEqual(["docs/a.md:1"]);
 	});
 });
 

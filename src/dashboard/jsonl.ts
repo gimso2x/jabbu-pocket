@@ -103,7 +103,12 @@ export function readTailJsonlRecords(file: string, maxBytes: number): { records:
 			filled += read;
 		}
 		const lines = new TextDecoder().decode(bytes.subarray(0, filled)).split("\n");
-		if (start > 0) lines.shift();
+		if (start > 0) {
+			// The first line is torn only when the window starts mid-line; on an exact line boundary it is
+			// complete and must be kept.
+			const prev = Buffer.allocUnsafe(1);
+			if (readSync(fd, prev, 0, 1, start - 1) !== 1 || prev[0] !== 0x0a) lines.shift();
+		}
 		const records: Json[] = [];
 		for (const line of lines) {
 			const entry = parseJsonlLine(line);
