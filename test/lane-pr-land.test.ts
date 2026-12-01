@@ -7,12 +7,7 @@ import { type PrLandCtx, PrLandHost } from "../src/lanes/manager-pr-land";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import type { PrTools } from "../src/lanes/pr";
 import { openPrLanding, pollPrLanding } from "../src/lanes/pr-land";
-import {
-	type LaneLandMode,
-	PR_LAND_POLL_MS,
-	type PrLandDeps,
-	type PrLandInput,
-} from "../src/lanes/pr-land-steps";
+import { type LaneLandMode, PR_LAND_POLL_MS, type PrLandDeps, type PrLandInput } from "../src/lanes/pr-land-steps";
 import type { LanePrLand, PrStep } from "../src/lanes/pr-land-types";
 import type { LaneLand, LaneRow } from "../src/lanes/status";
 import { checkLeaks } from "../src/release/leak-check";
