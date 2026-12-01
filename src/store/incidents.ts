@@ -34,6 +34,16 @@ export interface IncidentDecision {
 }
 
 /**
+ * The incident's identity in `table`: the key plus its normalized sign, hashed. A sign that differs only in a
+ * duration or a long number is the same condition (see `normalizeIncidentError`).
+ */
+export function incidentSignature(key: string, sign: string): string {
+	return createHash("sha256")
+		.update(`${key}\n${normalizeIncidentError(sign)}`)
+		.digest("hex");
+}
+
+/**
  * Counts one occurrence of the (key, normalized sign) condition in `table` and decides whether the owner should be
  * told. Callers keep their own default for `repeatMs` (both 24h today) and their own return projection.
  */
@@ -46,9 +56,7 @@ export function countIncident(
 	repeatMs: number,
 ): IncidentDecision {
 	const keyCol = KEY_COLUMN[table];
-	const signature = createHash("sha256")
-		.update(`${key}\n${normalizeIncidentError(sign)}`)
-		.digest("hex");
+	const signature = incidentSignature(key, sign);
 	return db.transaction((): IncidentDecision => {
 		const row = db
 			.query(`SELECT status, count, first_at, alerted_at FROM ${table} WHERE ${keyCol} = ? AND signature = ?`)
@@ -88,10 +96,18 @@ export function countIncident(
 
 /**
  * Marks the key's open incidents resolved, so the same condition re-alerts when it comes back. `last_at` moves to
- * `now`, so a resolution lists at its own time in the recent-incident view.
+ * `now`, so a resolution lists at its own time in the recent-incident view. With `signature` only that condition's
+ * incident resolves: the key's other open conditions keep standing, for a notice that stood for one of them.
  */
-export function resolveIncidents(db: Database, table: IncidentTable, key: string, now: number): void {
+export function resolveIncidents(
+	db: Database,
+	table: IncidentTable,
+	key: string,
+	now: number,
+	signature?: string,
+): void {
+	const only = signature === undefined ? "" : " AND signature = ?";
 	db.query(
-		`UPDATE ${table} SET status = 'resolved', last_at = ? WHERE ${KEY_COLUMN[table]} = ? AND status = 'alerted'`,
-	).run(now, key);
+		`UPDATE ${table} SET status = 'resolved', last_at = ? WHERE ${KEY_COLUMN[table]} = ? AND status = 'alerted'${only}`,
+	).run(...(signature === undefined ? [now, key] : [now, key, signature]));
 }
