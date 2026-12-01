@@ -317,6 +317,49 @@ function readReceipt(receipt: ApplyReceipt): ApplyReceipt {
 	return JSON.parse(readFileSync(receipt.receiptPath, "utf8")) as ApplyReceipt;
 }
 
+function depsMovingHeadOnDrain(world: World, moved: string, over: Partial<ApplyDeps> = {}): ApplyDeps {
+	const deps = makeDeps(world, over);
+	return {
+		...deps,
+		drain: async (timeoutMin) => {
+			const result = await deps.drain(timeoutMin);
+			world.headSha = moved;
+			world.mainSha = moved;
+			return result;
+		},
+	};
+}
+
+async function captureStderr(fn: () => Promise<void>): Promise<string> {
+	const written: string[] = [];
+	const write = process.stderr.write;
+	process.stderr.write = ((chunk: string) => {
+		written.push(String(chunk));
+		return true;
+	}) as typeof process.stderr.write;
+	try {
+		await fn();
+	} finally {
+		process.stderr.write = write;
+	}
+	return written.join("");
+}
+
+async function withNamedRepo(name: string, fn: () => Promise<void>): Promise<void> {
+	const plain = repo;
+	repo = join(root, name);
+	mkdirSync(join(repo, "src"), { recursive: true });
+	writeFileSync(join(repo, "src", "main.ts"), "");
+	writeFileSync(join(repo, "package.json"), '{"name":"x"}\n');
+	writeFileSync(join(repo, "bun.lock"), "lock-1\n");
+	markDepsInstalled();
+	try {
+		await fn();
+	} finally {
+		repo = plain;
+	}
+}
+
 const base: ApplyOptions = { timeoutMin: 5, stamp: "20261030-140000" };
 
 describe("runApply precheck", () => {
@@ -606,16 +649,7 @@ describe("runApply execution", () => {
 	test("a merge landing during drain: the receipt head is the commit the restart loads, preflight head kept", async () => {
 		const world = makeWorld();
 		const moved = "c".repeat(40);
-		const deps = makeDeps(world);
-		const { exitCode, receipt } = await runApply(base, {
-			...deps,
-			drain: async (timeoutMin) => {
-				const result = await deps.drain(timeoutMin);
-				world.headSha = moved;
-				world.mainSha = moved;
-				return result;
-			},
-		});
+		const { exitCode, receipt } = await runApply(base, depsMovingHeadOnDrain(world, moved));
 		expect(exitCode).toBe(0);
 		expect(receipt.head).toBe(moved);
 		expect(receipt.headAtPreflight).toBe(HEAD);
@@ -628,19 +662,14 @@ describe("runApply execution", () => {
 	test("a merge landing during drain whose new code cannot migrate the backup: refuses the restart, cancels the drain, no rollback", async () => {
 		const world = makeWorld();
 		const moved = "c".repeat(40);
-		const deps = makeDeps(world);
-		const { exitCode, receipt } = await runApply(base, {
-			...deps,
-			drain: async (timeoutMin) => {
-				const result = await deps.drain(timeoutMin);
-				world.headSha = moved;
-				world.mainSha = moved;
-				return result;
-			},
-			revalidateBackup: async () => {
-				throw new Error("migration fails: boom");
-			},
-		});
+		const { exitCode, receipt } = await runApply(
+			base,
+			depsMovingHeadOnDrain(world, moved, {
+				revalidateBackup: async () => {
+					throw new Error("migration fails: boom");
+				},
+			}),
+		);
 		expect(exitCode).toBe(1);
 		expect(receipt.status).toBe("failed");
 		expect(receipt.head).toBe(moved);
@@ -663,17 +692,10 @@ describe("runApply execution", () => {
 	test("a merge landing during drain whose new code can migrate the backup: proceeds as pinned", async () => {
 		const world = makeWorld();
 		const moved = "c".repeat(40);
-		const deps = makeDeps(world);
-		const { exitCode, receipt } = await runApply(base, {
-			...deps,
-			drain: async (timeoutMin) => {
-				const result = await deps.drain(timeoutMin);
-				world.headSha = moved;
-				world.mainSha = moved;
-				return result;
-			},
-			revalidateBackup: async () => {},
-		});
+		const { exitCode, receipt } = await runApply(
+			base,
+			depsMovingHeadOnDrain(world, moved, { revalidateBackup: async () => {} }),
+		);
 		expect(exitCode).toBe(0);
 		expect(receipt.head).toBe(moved);
 		expect(receipt.headAtPreflight).toBe(HEAD);
@@ -1014,20 +1036,12 @@ describe("apply backup wiring (C-02)", () => {
 describe("apply on a home `jabbu-pocket init` never set up", () => {
 	test("the CLI fails fast naming the cause and creates no home (no lock, no receipt)", async () => {
 		const missing = join(root, "never-initialized");
-		const written: string[] = [];
-		const write = process.stderr.write;
-		process.stderr.write = ((chunk: string) => {
-			written.push(String(chunk));
-			return true;
-		}) as typeof process.stderr.write;
-		let code: number;
-		try {
+		let code = 0;
+		const stderr = await captureStderr(async () => {
 			code = await applyCommand(["--stamp", "20261121-120000"], missing);
-		} finally {
-			process.stderr.write = write;
-		}
+		});
 		expect(code).toBe(1);
-		expect(written.join("")).toContain(`apply: home not initialized: ${missing} has no config.json`);
+		expect(stderr).toContain(`apply: home not initialized: ${missing} has no config.json`);
 		expect(existsSync(missing)).toBe(false);
 	});
 });
@@ -1648,8 +1662,8 @@ describe("runApply apply lock (one apply per home)", () => {
 		expect(readFileSync(lockPath(), "utf8")).toBe(text);
 	});
 
-	// 11-25: songbak's apply waited for ttungi's home inside its peer step while ttungi's own apply, holding that home,
-	// waited for songbak's home in its peer step; both sat until the limit.
+	// 11-25: bot-a's apply waited for bot-b's home inside its peer step while bot-b's own apply, holding that home,
+	// waited for bot-a's home in its peer step; both sat until the limit.
 	test("a peer apply does not wait for a live holder of its home: it leaves the home to it, skipped with exit 0", async () => {
 		const text = `${JSON.stringify({ pid: 777, stamp: OTHER, startedAt: new Date(T0).toISOString() })}\n`;
 		writeFileSync(lockPath(), text, { mode: 0o600 });
@@ -1809,13 +1823,7 @@ describe("apply report origin on Discord", () => {
 	});
 
 	test("the CLI refuses a Slack-form thread or origin with a usage error naming the Discord forms", async () => {
-		const written: string[] = [];
-		const write = process.stderr.write;
-		process.stderr.write = ((chunk: string) => {
-			written.push(String(chunk));
-			return true;
-		}) as typeof process.stderr.write;
-		try {
+		const text = await captureStderr(async () => {
 			const home = mkdtempSync(join(tmpdir(), "jabbu-apply-cli-"));
 			const codes = [
 				await applyCommand(["--report-origin", `discord/dm/${DM}`, "--report-thread", "1793318305.840629"], home),
@@ -1824,10 +1832,7 @@ describe("apply report origin on Discord", () => {
 			];
 			rmSync(home, { recursive: true, force: true });
 			expect(codes).toEqual([2, 2, 2]);
-		} finally {
-			process.stderr.write = write;
-		}
-		const text = written.join("");
+		});
 		expect(text).toContain("--report-origin must be discord/ch/<channel id> or discord/dm/<dm id>");
 		expect(text).toContain("--report-thread needs --report-origin and a Discord message id");
 	});
@@ -1976,16 +1981,7 @@ describe("runApply head.last-good (AC-1)", () => {
 	test("the head recorded is the commit the restart loaded, not the preflight HEAD", async () => {
 		const world = makeWorld();
 		const moved = "c".repeat(40);
-		const deps = makeDeps(world, healthy());
-		await runApply(base, {
-			...deps,
-			drain: async (timeoutMin) => {
-				const result = await deps.drain(timeoutMin);
-				world.headSha = moved;
-				world.mainSha = moved;
-				return result;
-			},
-		});
+		await runApply(base, depsMovingHeadOnDrain(world, moved, healthy()));
 		expect(readFileSync(headFile(), "utf8").trim()).toBe(moved);
 	});
 
@@ -2312,24 +2308,18 @@ describe("runApply code rollback in a real git repository (AC-2..AC-5)", () => {
 	test.each(["spaced repo", "it's a repo", "a$b `c`", "semi;touch pwned", "new\nline", "tab\tname"])(
 		"AC-4: the manual command of a failed install after a code rollback cds into a checkout at %j and runs nothing else",
 		async (name) => {
-			const plain = repo;
-			repo = join(root, name);
-			mkdirSync(join(repo, "src"), { recursive: true });
-			writeFileSync(join(repo, "src", "main.ts"), "");
-			writeFileSync(join(repo, "package.json"), '{"name":"x"}\n');
-			writeFileSync(join(repo, "bun.lock"), "lock-1\n");
-			markDepsInstalled();
-			initRepo({ lockChanges: true });
-			const { deps } = repoDeps(failingWorld(), { installRc: 1 });
-			const { receipt } = await runApply(base, deps);
-			const detail = codeStep(receipt)?.detail ?? "";
-			// Only the `cd` part is run: the rest of the line is the fixed install and restart text.
-			const cd = /by hand: (cd [\s\S]*?) && bun install/.exec(detail)?.[1] ?? "";
-			const out = Bun.spawnSync(["sh", "-c", `${cd} && pwd -P`], { cwd: root });
-			expect(out.stderr.toString()).toBe("");
-			expect(out.stdout.toString().trim()).toBe(realpathSync(repo));
-			expect(existsSync(join(root, "pwned"))).toBe(false);
-			repo = plain;
+			await withNamedRepo(name, async () => {
+				initRepo({ lockChanges: true });
+				const { deps } = repoDeps(failingWorld(), { installRc: 1 });
+				const { receipt } = await runApply(base, deps);
+				const detail = codeStep(receipt)?.detail ?? "";
+				// Only the `cd` part is run: the rest of the line is the fixed install and restart text.
+				const cd = /by hand: (cd [\s\S]*?) && bun install/.exec(detail)?.[1] ?? "";
+				const out = Bun.spawnSync(["sh", "-c", `${cd} && pwd -P`], { cwd: root });
+				expect(out.stderr.toString()).toBe("");
+				expect(out.stdout.toString().trim()).toBe(realpathSync(repo));
+				expect(existsSync(join(root, "pwned"))).toBe(false);
+			});
 		},
 	);
 
@@ -2736,25 +2726,19 @@ describe("runApply code rollback in a real git repository (AC-2..AC-5)", () => {
 			"AC-6: the revert command a failed apply prints works for a checkout at %j and runs nothing else",
 			async (name) => {
 				// The fixture's checkout moves to a path that needs quoting; the apply and its receipt see only that path.
-				const plain = repo;
-				repo = join(root, name);
-				mkdirSync(join(repo, "src"), { recursive: true });
-				writeFileSync(join(repo, "src", "main.ts"), "");
-				writeFileSync(join(repo, "package.json"), '{"name":"x"}\n');
-				writeFileSync(join(repo, "bun.lock"), "lock-1\n");
-				markDepsInstalled();
-				const r = initRepo();
-				const { deps } = repoDeps(failingWorld());
-				const { exitCode, receipt } = await runApply({ ...base, codeRollback: "off" }, deps);
-				expect(exitCode).toBe(1);
-				expect(sh("git rev-parse HEAD")).toBe(r.bad);
-				expect(receipt.revertCommand).toBeDefined();
-				sh(receipt.revertCommand as string, root);
-				expect(sh("git show HEAD:src/main.ts")).toBe("good");
-				expect(sh("git rev-parse HEAD^")).toBe(r.bad);
-				expect(readFileSync(join(repo, "scratch.txt"), "utf8")).toBe("untracked\n");
-				expect(existsSync(join(root, "pwned"))).toBe(false);
-				repo = plain;
+				await withNamedRepo(name, async () => {
+					const r = initRepo();
+					const { deps } = repoDeps(failingWorld());
+					const { exitCode, receipt } = await runApply({ ...base, codeRollback: "off" }, deps);
+					expect(exitCode).toBe(1);
+					expect(sh("git rev-parse HEAD")).toBe(r.bad);
+					expect(receipt.revertCommand).toBeDefined();
+					sh(receipt.revertCommand as string, root);
+					expect(sh("git show HEAD:src/main.ts")).toBe("good");
+					expect(sh("git rev-parse HEAD^")).toBe(r.bad);
+					expect(readFileSync(join(repo, "scratch.txt"), "utf8")).toBe("untracked\n");
+					expect(existsSync(join(root, "pwned"))).toBe(false);
+				});
 			},
 		);
 
@@ -2968,25 +2952,19 @@ describe("ensureDeps install marker (apply-deps-install)", () => {
 	test.each(["spaced repo", "it's a repo", "a$b `c`", "semi;touch pwned", "new\nline", "tab\tname"])(
 		"the manual command of a failed forward install cds into a checkout at %j and runs nothing else",
 		async (name) => {
-			const plain = repo;
-			repo = join(root, name);
-			mkdirSync(join(repo, "src"), { recursive: true });
-			writeFileSync(join(repo, "src", "main.ts"), "");
-			writeFileSync(join(repo, "package.json"), '{"name":"x"}\n');
-			writeFileSync(join(repo, "bun.lock"), "lock-1\n");
-			markDepsInstalled();
-			writeFileSync(join(repo, "bun.lock"), "lock-2\n");
-			const world = makeWorld();
-			world.installRc = 1;
-			const { receipt } = await runApply(base, makeDeps(world));
-			const detail = readReceipt(receipt).steps.at(-1)?.detail ?? "";
-			// Only the `cd` part is run: the rest of the line is the fixed install and restart text.
-			const cd = /by hand: (cd [\s\S]*?) && bun install/.exec(detail)?.[1] ?? "";
-			const out = Bun.spawnSync(["sh", "-c", `${cd} && pwd -P`], { cwd: root });
-			expect(out.stderr.toString()).toBe("");
-			expect(out.stdout.toString().trim()).toBe(realpathSync(repo));
-			expect(existsSync(join(root, "pwned"))).toBe(false);
-			repo = plain;
+			await withNamedRepo(name, async () => {
+				writeFileSync(join(repo, "bun.lock"), "lock-2\n");
+				const world = makeWorld();
+				world.installRc = 1;
+				const { receipt } = await runApply(base, makeDeps(world));
+				const detail = readReceipt(receipt).steps.at(-1)?.detail ?? "";
+				// Only the `cd` part is run: the rest of the line is the fixed install and restart text.
+				const cd = /by hand: (cd [\s\S]*?) && bun install/.exec(detail)?.[1] ?? "";
+				const out = Bun.spawnSync(["sh", "-c", `${cd} && pwd -P`], { cwd: root });
+				expect(out.stderr.toString()).toBe("");
+				expect(out.stdout.toString().trim()).toBe(realpathSync(repo));
+				expect(existsSync(join(root, "pwned"))).toBe(false);
+			});
 		},
 	);
 

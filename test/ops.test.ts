@@ -74,6 +74,40 @@ const T = (text: string) => expect.objectContaining({ text, state: "running" });
 const ORIGIN = `discord/dm/${OWNER_DM}`;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+function makeBackdatedSession(
+	path: string,
+	ageDays: number,
+	opts: { backdateParent?: boolean; fileAgeDays?: number } = {},
+): void {
+	mkdirSync(path, { recursive: true });
+	const file = join(path, "session.jsonl");
+	writeFileSync(file, "{}\n");
+	const fileTime = new Date(Date.now() - (opts.fileAgeDays ?? ageDays) * DAY_MS);
+	const dirTime = new Date(Date.now() - ageDays * DAY_MS);
+	utimesSync(file, fileTime, fileTime);
+	utimesSync(path, dirTime, dirTime);
+	if (opts.backdateParent) utimesSync(dirname(path), dirTime, dirTime);
+}
+
+function writeOpsConfig(homeDir: string, extra: Record<string, unknown>): void {
+	writeFileSync(
+		join(homeDir, "config.json"),
+		JSON.stringify({
+			schemaVersion: 1,
+			channels: {
+				discord: {
+					ownerUserId: OWNER,
+					applicationId: "600000000000000000",
+					botTokenFile: "secrets/discord-bot-token",
+				},
+			},
+			workspaceDir: "workspace",
+			...extra,
+		}),
+		{ mode: 0o600 },
+	);
+}
+
 class FakeClock {
 	t = 1_000_000;
 	now(): number {
@@ -405,24 +439,33 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		expect(escalations).toHaveLength(0);
 	});
 
-	test("monitor origin: silence past the abort threshold aborts the turn, fails the monitor event and tells the owner once", async () => {
-		const monitor = store.monitors.addMonitor({
+	const addWatchMonitor = () =>
+		store.monitors.addMonitor({
 			name: "watch",
 			trigger: { kind: "cron", schedule: "0 0 1 1 *", timezone: "UTC" },
 			instruction: "check",
 			overlap: "queue",
 			enabled: true,
 		});
-		const event = store.monitors.admitManual(monitor.id);
-		const origin = `monitor/${monitor.id}`;
-		expect(store.monitors.markDispatched(event.eventId, `monitor:${monitor.id}:${event.eventId}:1`)).toBe(true);
+
+	const fireWatchEvent = async (monitorId: string) => {
+		const event = store.monitors.admitManual(monitorId);
+		const origin = `monitor/${monitorId}`;
+		const id = `monitor:${monitorId}:${event.eventId}:1`;
+		expect(store.monitors.markDispatched(event.eventId, id)).toBe(true);
 		await router.route({
-			platformMessageId: `monitor:${monitor.id}:${event.eventId}:1`,
+			platformMessageId: id,
 			originKey: origin,
 			ownerVerified: true,
 			text: "check",
 			threadRef: threadRefOf(OWNER_DM, TOP_LEVEL_TS),
 		});
+		return { event, origin };
+	};
+
+	test("monitor origin: silence past the abort threshold aborts the turn, fails the monitor event and tells the owner once", async () => {
+		const monitor = addWatchMonitor();
+		const { event, origin } = await fireWatchEvent(monitor.id);
 		await untilLine(() => lines.some((l) => l.includes("event=turn_start")));
 		const driver = drivers[0];
 		if (!driver) throw new Error("no driver was started");
@@ -447,23 +490,8 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 	});
 
 	test("monitor origin: a failure while settling the aborted turn is logged as stall_abort_settle_failed", async () => {
-		const monitor = store.monitors.addMonitor({
-			name: "watch",
-			trigger: { kind: "cron", schedule: "0 0 1 1 *", timezone: "UTC" },
-			instruction: "check",
-			overlap: "queue",
-			enabled: true,
-		});
-		const event = store.monitors.admitManual(monitor.id);
-		const origin = `monitor/${monitor.id}`;
-		expect(store.monitors.markDispatched(event.eventId, `monitor:${monitor.id}:${event.eventId}:1`)).toBe(true);
-		await router.route({
-			platformMessageId: `monitor:${monitor.id}:${event.eventId}:1`,
-			originKey: origin,
-			ownerVerified: true,
-			text: "check",
-			threadRef: threadRefOf(OWNER_DM, TOP_LEVEL_TS),
-		});
+		const monitor = addWatchMonitor();
+		await fireWatchEvent(monitor.id);
 		await untilLine(() => lines.some((l) => l.includes("event=turn_start")));
 		store.recordTurnFailure = () => {
 			throw new Error("ledger write failed");
@@ -478,32 +506,13 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 	});
 
 	test("monitor origin: a fire queued behind the stalled turn runs on a fresh child after the abort", async () => {
-		const monitor = store.monitors.addMonitor({
-			name: "watch",
-			trigger: { kind: "cron", schedule: "0 0 1 1 *", timezone: "UTC" },
-			instruction: "check",
-			overlap: "queue",
-			enabled: true,
-		});
-		const origin = `monitor/${monitor.id}`;
-		const fire = async (): Promise<void> => {
-			const event = store.monitors.admitManual(monitor.id);
-			const id = `monitor:${monitor.id}:${event.eventId}:1`;
-			expect(store.monitors.markDispatched(event.eventId, id)).toBe(true);
-			await router.route({
-				platformMessageId: id,
-				originKey: origin,
-				ownerVerified: true,
-				text: "check",
-				threadRef: threadRefOf(OWNER_DM, TOP_LEVEL_TS),
-			});
-		};
-		await fire();
+		const monitor = addWatchMonitor();
+		await fireWatchEvent(monitor.id);
 		await untilLine(() => lines.some((l) => l.includes("event=turn_start")));
 		const first = drivers[0];
 		if (!first) throw new Error("no driver was started");
 		first.failLeafIds = 1; // the steer cannot start: the row stays pending behind the running turn
-		await fire();
+		await fireWatchEvent(monitor.id);
 
 		clock.advance(MONITOR_STALL_ABORT_MS);
 		router.sweepStalls();
@@ -1648,24 +1657,7 @@ describe("jabbu-pocket doctor agy agent", () => {
 		writeFileSync(join(dir, "secrets", "discord-bot-token"), "TEST-discord-0\n", { mode: 0o600 });
 		const fakeAgy = join(dir, "agy");
 		writeFileSync(fakeAgy, "#!/bin/sh\necho '1.0.0'\n", { mode: 0o755 });
-		writeFileSync(
-			join(dir, "config.json"),
-			JSON.stringify({
-				schemaVersion: 1,
-				channels: {
-					discord: {
-						ownerUserId: OWNER,
-						applicationId: "600000000000000000",
-						botTokenFile: "secrets/discord-bot-token",
-					},
-				},
-				ompExecutable: process.execPath,
-				workspaceDir: "workspace",
-				agent: "agy",
-				agyExecutable: fakeAgy,
-			}),
-			{ mode: 0o600 },
-		);
+		writeOpsConfig(dir, { ompExecutable: process.execPath, agent: "agy", agyExecutable: fakeAgy });
 	});
 	afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -1689,22 +1681,7 @@ describe("jabbu-pocket doctor omp runtime check", () => {
 	afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 	async function runtimeLine(ompExecutable: string): Promise<string | undefined> {
-		writeFileSync(
-			join(dir, "config.json"),
-			JSON.stringify({
-				schemaVersion: 1,
-				channels: {
-					discord: {
-						ownerUserId: OWNER,
-						applicationId: "600000000000000000",
-						botTokenFile: "secrets/discord-bot-token",
-					},
-				},
-				ompExecutable,
-				workspaceDir: "workspace",
-			}),
-			{ mode: 0o600 },
-		);
+		writeOpsConfig(dir, { ompExecutable });
 		const lines: string[] = [];
 		await runDoctor(dir, (line) => lines.push(line), undefined, OFFLINE_DOCTOR);
 		return lines.find((line) => line.includes("omp runtime"));
@@ -1724,22 +1701,7 @@ describe("jabbu-pocket doctor omp runtime check", () => {
 
 	test("an ompExecutable that is a directory is a failed line, and the rest of the report still runs", async () => {
 		const folder = mkdtempSync(join(dir, "omp-dir-"));
-		writeFileSync(
-			join(dir, "config.json"),
-			JSON.stringify({
-				schemaVersion: 1,
-				channels: {
-					discord: {
-						ownerUserId: OWNER,
-						applicationId: "600000000000000000",
-						botTokenFile: "secrets/discord-bot-token",
-					},
-				},
-				ompExecutable: folder,
-				workspaceDir: "workspace",
-			}),
-			{ mode: 0o600 },
-		);
+		writeOpsConfig(dir, { ompExecutable: folder });
 		const lines: string[] = [];
 		await runDoctor(dir, (line) => lines.push(line), undefined, OFFLINE_DOCTOR);
 		// checkOmpRuntime reports the directory as a problem (the same code the gate and the RPC driver give).
@@ -2055,23 +2017,7 @@ describe("jabbu-pocket backup bundle size cap (config maxBundleBytes + --max-bun
 	}
 
 	test("config maxBundleBytes reaches the backup and the flag overrides it", async () => {
-		writeFileSync(
-			join(home.dir, "config.json"),
-			JSON.stringify({
-				schemaVersion: 1,
-				channels: {
-					discord: {
-						ownerUserId: OWNER,
-						applicationId: "600000000000000000",
-						botTokenFile: "secrets/discord-bot-token",
-					},
-				},
-				ompExecutable: join(home.dir, "fake-omp"),
-				workspaceDir: "workspace",
-				maxBundleBytes: 10,
-			}),
-			{ mode: 0o600 },
-		);
+		writeOpsConfig(home.dir, { ompExecutable: join(home.dir, "fake-omp"), maxBundleBytes: 10 });
 		seedBackedUpHome();
 
 		const capped = await runMain(home.dir, ["backup"]);
@@ -2090,23 +2036,7 @@ describe("jabbu-pocket backup bundle size cap (config maxBundleBytes + --max-bun
 		expect(flag.code).toBe(2);
 		expect(flag.stderr).toContain("--max-bundle-bytes must be a positive integer");
 
-		writeFileSync(
-			join(home.dir, "config.json"),
-			JSON.stringify({
-				schemaVersion: 1,
-				channels: {
-					discord: {
-						ownerUserId: OWNER,
-						applicationId: "600000000000000000",
-						botTokenFile: "secrets/discord-bot-token",
-					},
-				},
-				ompExecutable: join(home.dir, "fake-omp"),
-				workspaceDir: "workspace",
-				maxBundleBytes: -5,
-			}),
-			{ mode: 0o600 },
-		);
+		writeOpsConfig(home.dir, { ompExecutable: join(home.dir, "fake-omp"), maxBundleBytes: -5 });
 		const config = await runMain(home.dir, ["backup"]);
 		expect(config.code).toBe(1);
 		expect(config.stderr).toContain("field=maxBundleBytes");
@@ -2190,15 +2120,6 @@ describe("jabbu-pocket gc", () => {
 	const sessionsRoot = () => join(home.dir, "sessions");
 	const sessionOf = (origin: string, epoch: number) => sessionDirFor(sessionsRoot(), origin, epoch);
 
-	/** A session directory with one file, the directory and the file last modified `ageDays` ago. */
-	function makeSession(path: string, ageDays: number, fileAgeDays = ageDays): void {
-		mkdirSync(path, { recursive: true });
-		const file = join(path, "session.jsonl");
-		writeFileSync(file, "{}\n");
-		utimesSync(file, new Date(Date.now() - fileAgeDays * DAY_MS), new Date(Date.now() - fileAgeDays * DAY_MS));
-		utimesSync(path, new Date(Date.now() - ageDays * DAY_MS), new Date(Date.now() - ageDays * DAY_MS));
-	}
-
 	beforeEach(() => {
 		home = makeHome("jabbu-ops-gc-");
 		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
@@ -2207,12 +2128,12 @@ describe("jabbu-pocket gc", () => {
 		store.newEpoch(ORIGIN, sessionOf(ORIGIN, 3));
 		store.ensureOrigin("discord/dm/200000000000000002", sessionOf("discord/dm/200000000000000002", 1));
 		store.close();
-		makeSession(sessionOf(ORIGIN, 1), 60); // previous epoch, old: the only one to delete
-		makeSession(sessionOf(ORIGIN, 2), 60, 2); // previous epoch, directory old but a file written 2 days ago
-		makeSession(sessionOf(ORIGIN, 3), 60); // CURRENT epoch, old: never deleted
-		makeSession(sessionOf("discord/dm/200000000000000002", 1), 60); // current (only) epoch of another origin
-		makeSession(sessionOf("discord/dm/200000000000000099", 1), 60); // origin unknown to the ledger
-		makeSession(join(dirname(sessionOf(ORIGIN, 1)), "notes"), 60); // not named e<N>
+		makeBackdatedSession(sessionOf(ORIGIN, 1), 60); // previous epoch, old: the only one to delete
+		makeBackdatedSession(sessionOf(ORIGIN, 2), 60, { fileAgeDays: 2 }); // previous epoch, directory old but a file written 2 days ago
+		makeBackdatedSession(sessionOf(ORIGIN, 3), 60); // CURRENT epoch, old: never deleted
+		makeBackdatedSession(sessionOf("discord/dm/200000000000000002", 1), 60); // current (only) epoch of another origin
+		makeBackdatedSession(sessionOf("discord/dm/200000000000000099", 1), 60); // origin unknown to the ledger
+		makeBackdatedSession(join(dirname(sessionOf(ORIGIN, 1)), "notes"), 60); // not named e<N>
 	});
 	afterEach(() => {
 		killSpawned();
@@ -2430,18 +2351,6 @@ describe("jabbu-pocket gc: thread-scoped sessions", () => {
 	let home: TestHome;
 	const sessionOf = (origin: string, epoch = 1) => sessionDirFor(join(home.dir, "sessions"), origin, epoch);
 
-	/** A session directory with one file; the session dir and its parent origin dir are backdated together. */
-	function makeSession(path: string, ageDays: number): void {
-		mkdirSync(path, { recursive: true });
-		const file = join(path, "session.jsonl");
-		writeFileSync(file, "{}\n");
-		const old = new Date(Date.now() - ageDays * DAY_MS);
-		utimesSync(file, old, old);
-		utimesSync(path, old, old);
-		// gc reads the origin dir's own newest mtime too (an epoch bump there is real activity).
-		utimesSync(dirname(path), old, old);
-	}
-
 	beforeEach(() => {
 		home = makeHome("jabbu-ops-gc-thread-");
 		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
@@ -2450,10 +2359,10 @@ describe("jabbu-pocket gc: thread-scoped sessions", () => {
 		store.ensureOrigin("discord/ch/300000000000000001/t/50", sessionOf("discord/ch/300000000000000001/t/50")); // expired thread: removed
 		store.ensureOrigin(ORIGIN, sessionOf(ORIGIN));
 		store.close();
-		makeSession(sessionOf(`discord/ch/${CHANNEL}`), 60);
-		makeSession(sessionOf("discord/ch/300000000000000001/t/100"), 1);
-		makeSession(sessionOf("discord/ch/300000000000000001/t/50"), 60);
-		makeSession(sessionOf(ORIGIN), 1);
+		makeBackdatedSession(sessionOf(`discord/ch/${CHANNEL}`), 60, { backdateParent: true });
+		makeBackdatedSession(sessionOf("discord/ch/300000000000000001/t/100"), 1, { backdateParent: true });
+		makeBackdatedSession(sessionOf("discord/ch/300000000000000001/t/50"), 60, { backdateParent: true });
+		makeBackdatedSession(sessionOf(ORIGIN), 1, { backdateParent: true });
 	});
 	afterEach(() => {
 		killSpawned();
@@ -2498,12 +2407,12 @@ describe("jabbu-pocket gc: thread-scoped sessions", () => {
 		store.newEpoch(ORIGIN, sessionOf(ORIGIN, 2));
 		store.close();
 		const outside = join(home.dir, "outside");
-		makeSession(join(outside, "e1"), 60);
+		makeBackdatedSession(join(outside, "e1"), 60, { backdateParent: true });
 		rmSync(dirname(sessionOf(ORIGIN)), { recursive: true });
 		symlinkSync(outside, dirname(sessionOf(ORIGIN)));
 		// The expired thread origin's directory is a link too (backdated, so it reads as expired).
 		const threadOutside = join(home.dir, "thread-outside");
-		makeSession(join(threadOutside, "e1"), 60);
+		makeBackdatedSession(join(threadOutside, "e1"), 60, { backdateParent: true });
 		const threadDir = dirname(sessionOf("discord/ch/300000000000000001/t/50"));
 		rmSync(threadDir, { recursive: true });
 		symlinkSync(threadOutside, threadDir);
@@ -2624,17 +2533,6 @@ describe.each([
 	let home: TestHome;
 	const sessionOf = (origin: string, epoch = 1) => sessionDirFor(join(home.dir, "sessions"), origin, epoch);
 
-	/** A session directory with one file, backdated together with its origin directory. */
-	function makeSession(path: string, ageDays: number): void {
-		mkdirSync(path, { recursive: true });
-		const file = join(path, "session.jsonl");
-		writeFileSync(file, "{}\n");
-		const old = new Date(Date.now() - ageDays * DAY_MS);
-		utimesSync(file, old, old);
-		utimesSync(path, old, old);
-		utimesSync(dirname(path), old, old);
-	}
-
 	beforeEach(() => {
 		home = makeHome("jabbu-ops-gc-slack-");
 		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
@@ -2642,9 +2540,9 @@ describe.each([
 		store.newEpoch(DM_KEY, sessionOf(DM_KEY, 2));
 		store.ensureOrigin(THREAD_KEY, sessionOf(THREAD_KEY));
 		store.close();
-		makeSession(sessionOf(DM_KEY, 1), 60);
-		makeSession(sessionOf(DM_KEY, 2), 1);
-		makeSession(sessionOf(THREAD_KEY), 60);
+		makeBackdatedSession(sessionOf(DM_KEY, 1), 60, { backdateParent: true });
+		makeBackdatedSession(sessionOf(DM_KEY, 2), 1, { backdateParent: true });
+		makeBackdatedSession(sessionOf(THREAD_KEY), 60, { backdateParent: true });
 	});
 	afterEach(() => home.remove());
 
@@ -2749,16 +2647,6 @@ describe("jabbu-pocket gc: deleted-monitor origins", () => {
 	let home: TestHome;
 	const sessionOf = (origin: string, epoch = 1) => sessionDirFor(join(home.dir, "sessions"), origin, epoch);
 
-	function makeSession(path: string, ageDays: number): void {
-		mkdirSync(path, { recursive: true });
-		const file = join(path, "session.jsonl");
-		writeFileSync(file, "{}\n");
-		const old = new Date(Date.now() - ageDays * DAY_MS);
-		utimesSync(file, old, old);
-		utimesSync(path, old, old);
-		utimesSync(dirname(path), old, old);
-	}
-
 	function originRow(key: string): boolean {
 		const check = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
 		try {
@@ -2781,10 +2669,10 @@ describe("jabbu-pocket gc: deleted-monitor origins", () => {
 			"INSERT INTO monitors (id, name, trigger_json, instruction, cursor_at, created_at, updated_at) VALUES ('mlive', 'live', '{}', 'x', 0, 0, 0)",
 		);
 		db.close();
-		makeSession(sessionOf("monitor/mold"), 60); // deleted monitor, expired: removed
-		makeSession(sessionOf("monitor/mnew"), 1); // deleted monitor, recent: retained
-		makeSession(sessionOf("monitor/mlive"), 60); // live monitor: never touched
-		makeSession(sessionOf("discord/ch/300000000000000001/t/50"), 60);
+		makeBackdatedSession(sessionOf("monitor/mold"), 60, { backdateParent: true }); // deleted monitor, expired: removed
+		makeBackdatedSession(sessionOf("monitor/mnew"), 1, { backdateParent: true }); // deleted monitor, recent: retained
+		makeBackdatedSession(sessionOf("monitor/mlive"), 60, { backdateParent: true }); // live monitor: never touched
+		makeBackdatedSession(sessionOf("discord/ch/300000000000000001/t/50"), 60, { backdateParent: true });
 	});
 	afterEach(() => home.remove());
 
@@ -2826,8 +2714,8 @@ describe("jabbu-pocket gc: deleted-monitor origins", () => {
 			sessionOf(key, 2),
 		]);
 		db.close();
-		makeSession(sessionOf(key, 1), 60);
-		makeSession(sessionOf(key, 2), 60);
+		makeBackdatedSession(sessionOf(key, 1), 60, { backdateParent: true });
+		makeBackdatedSession(sessionOf(key, 2), 60, { backdateParent: true });
 		const dry = gcSessions({ homeDir: home.dir, retentionDays: 30, now: Date.now(), dryRun: true });
 		expect(dry.monitorOriginsRemoved).toContain(key);
 		const result = gcSessions({ homeDir: home.dir, retentionDays: 30, now: Date.now() });
