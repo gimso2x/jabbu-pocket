@@ -1,5 +1,5 @@
 // main 초록 게이트: PR을 연달아 머지할 때 직전 머지의 main CI(필수 job을 묶는 `ci-required`)가 초록인지 본다.
-// 사용: `bun scripts/main-green.ts [--wait]`. 종료 코드 0 초록, 1 빨강, 2 아직 결과 없음(`--wait`이면 끝날 때까지 기다린다).
+// 사용: `bun scripts/main-green.ts [--wait]`. 종료 코드 0 초록, 1 빨강, 2 아직 결과 없음(`--wait`이면 `ci-required`가 끝날 때까지 기다린다).
 
 /** 필수 job(`test`·`e2e-omp-mock`)을 묶어 판정하는 CI job 이름. */
 export const GATE_JOB = "ci-required";
@@ -17,6 +17,17 @@ export function mainVerdict(jobs: readonly Job[]): MainVerdict {
 	const gate = jobs.find((job) => job.name === GATE_JOB);
 	if (gate === undefined || gate.status !== "completed") return "pending";
 	return gate.conclusion === "success" ? "green" : "red";
+}
+
+const POLL_GAP_MS = 30_000;
+
+/** `ci-required` 판정이 나올 때까지 30초 간격으로 다시 읽는다. 비필수 job(`test-wsl` 등)이 남아 돌아도 기다리지 않는다. */
+export async function waitVerdict<T extends { jobs: readonly Job[] }>(read: () => T, gapMs = POLL_GAP_MS): Promise<T> {
+	for (;;) {
+		const view = read();
+		if (mainVerdict(view.jobs) !== "pending") return view;
+		await Bun.sleep(gapMs);
+	}
 }
 
 function gh(args: string[]): string {
@@ -49,10 +60,7 @@ if (import.meta.main) {
 	}
 	const read = () => JSON.parse(gh(["run", "view", run, "--json", "jobs,url"])) as { jobs: Job[]; url: string };
 	let view = read();
-	if (wait && mainVerdict(view.jobs) === "pending") {
-		Bun.spawnSync(["gh", "run", "watch", run, "--interval", "30"], { stdout: "ignore", stderr: "inherit" });
-		view = read();
-	}
+	if (wait && mainVerdict(view.jobs) === "pending") view = await waitVerdict(read);
 	const verdict = mainVerdict(view.jobs);
 	const label = { green: "초록", red: "빨강 — main을 고치는 PR만 머지한다", pending: "아직 도는 중" }[verdict];
 	console.log(`[main-green] main ${short} ${GATE_JOB}: ${label} (${view.url})`);
