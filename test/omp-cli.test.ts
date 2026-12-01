@@ -419,6 +419,36 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(sync(true).code).toBe(0);
 	});
 
+	test("a sync racing the owner's write waits out the lock instead of failing instantly (r38 F2)", async () => {
+		// A rollback-journal db: in WAL mode a reader never blocks on the writer, so the lock only bites here.
+		const srcDb = join(source, "memories", "mnemopi", "mnemopi.db");
+		rmSync(srcDb);
+		const writer = new Database(srcDb, { create: true });
+		writer.run("CREATE TABLE m (v TEXT)");
+		writer.run("INSERT INTO m VALUES (?)", ["owner-1"]);
+		writer.close();
+		const script = join(root, "hold-lock.ts");
+		writeFileSync(
+			script,
+			`import { Database } from "bun:sqlite";\nimport { writeFileSync } from "node:fs";\nconst db = new Database(Bun.argv[2] as string);\ndb.run("BEGIN EXCLUSIVE");\nwriteFileSync(Bun.argv[3] as string, "locked");\nawait Bun.sleep(1500);\ndb.run("COMMIT");\ndb.close();\n`,
+		);
+		const ready = join(root, "lock-ready");
+		const child = Bun.spawn([process.execPath, script, srcDb, ready], { stdout: "ignore", stderr: "ignore" });
+		try {
+			const deadline = Date.now() + 10_000;
+			while (!existsSync(ready)) {
+				if (Date.now() > deadline) throw new Error("locker child never took the lock");
+				await Bun.sleep(10); // sleep-ok: poll for the locker child's ready file (the lock is held from then on)
+			}
+			const { code } = sync(true);
+			expect(code).toBeGreaterThan(0);
+			expect(rows(join(target, "memories", "mnemopi", "mnemopi.db"))).toEqual(["owner-1"]);
+		} finally {
+			await child.exited;
+		}
+		expect(child.exitCode).toBe(0);
+	});
+
 	test("later syncs: deletions mirrored, owner skills added/updated, the bot's own skills and memory kept", () => {
 		sync(true);
 		rmSync(join(source, "models.yml"));
