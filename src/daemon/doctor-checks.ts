@@ -81,8 +81,12 @@ export function checkDiscordGateway(
 	const heartbeat = readSweepHeartbeat(homeDir);
 	if (heartbeat === undefined) return;
 	if (now - heartbeat.ts.getTime() > SWEEP_STALLED_MS) return;
+	// Future-dated: a clock jump or a hand-edited stamp; the sweep line already warns ts_in_future on it.
+	if (heartbeat.ts.getTime() - now > BACKUP_FUTURE_TOLERANCE_MS) return;
 	const discord = heartbeat.discord;
 	if (discord === undefined) return;
+	// A future discord_since comes from the same untrustworthy stamp.
+	if (discord.since.getTime() - now > BACKUP_FUTURE_TOLERANCE_MS) return;
 	if (discord.state === "up") {
 		report(true, "discord gateway", `connected since=${discord.since.toISOString()}`);
 		return;
