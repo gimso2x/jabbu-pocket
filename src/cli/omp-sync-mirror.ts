@@ -94,7 +94,12 @@ export function mirror(src: string, dst: string, rel: string, ctx: SyncContext, 
 		}
 		return;
 	}
-	if (!s.isFile()) return;
+	// A FIFO, socket or device is not a file the profile can hold: warn like a broken link instead of dropping it
+	// silently, and leave any destination entry alone.
+	if (!s.isFile()) {
+		ctx.result.warnings.push(`skipped non-file entry ${rel}`);
+		return;
+	}
 	if (d?.isFile() && sameFile(src, dst)) return;
 	// Atomic like the install path: stage next to the destination and rename into place, so a failed copy
 	// (killed process, full disk, unreadable source) leaves the old file intact instead of a torn live SKILL.md.

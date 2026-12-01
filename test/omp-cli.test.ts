@@ -698,6 +698,17 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(lines.some((l) => l.includes("managed-skills/demo.bak"))).toBe(true);
 	});
 
+	test("a non-file entry in a mirrored tree is skipped with a warning, not silently (r38 F7)", () => {
+		const pipe = join(source, "extensions", "f", "pipe");
+		mkdirSync(dirname(pipe), { recursive: true });
+		expect(Bun.spawnSync(["mkfifo", pipe]).exitCode).toBe(0);
+		const { lines } = sync(true);
+		expect(lines.some((l) => l.startsWith("warn skipped non-file entry extensions/f/pipe"))).toBe(true);
+		expect(existsSync(join(target, "extensions", "f", "pipe"))).toBe(false);
+		// The rest of the tree still syncs.
+		expect(readFileSync(join(target, "extensions", "a", "index.ts"), "utf8")).toBe("export {};\n");
+	});
+
 	test("jabbu-pocket omp sync: --init flag through the command, and a home without ompProfile is refused", async () => {
 		const f = fake();
 		expect(await ompCommand(["sync", "--init"], home, {}, deps(f, { HOME: userHome }))).toBe(0);
