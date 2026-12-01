@@ -135,8 +135,9 @@ export class DeliveryPump {
 	}
 
 	/**
-	 * Claims due deliveries and sends them until the batch budget (rows past it go back unsent); nothing runs while
-	 * the post path is blocked, and a mid-batch block (a 429) sends the rest back too. Returns how many were confirmed.
+	 * Claims due deliveries and sends them. Does nothing while the post path is blocked; a block that starts mid-batch
+	 * (a 429) sends the rest of the batch back unsent to wait for it. Returns how many were confirmed.
+	 * Rows claimed past the batch budget go back unsent too.
 	 */
 	async pump(): Promise<number> {
 		const { source, sender, clock, log } = this.#options;
@@ -186,7 +187,10 @@ export class DeliveryPump {
 		return confirmed;
 	}
 
-	/** A failed send — ambiguous, or definitive with its retries spent — ends the thread's status as undelivered; one with retries left waits for them. */
+	/**
+	 * A failed send: an ambiguous one, or a definitive one whose ledger write says its retries are spent, ends the
+	 * thread's status as undelivered. A definitive failure with retries left waits for them.
+	 */
 	async #fail(delivery: DeliveryItem, failed: Extract<DeliverySendResult, { kind: "failed" }>): Promise<void> {
 		const { error, outcome, sentParts, replyTs } = failed;
 		const { source, log } = this.#options;
@@ -221,7 +225,8 @@ export class DeliveryPump {
 		}
 	}
 
-	/** Back to pending until the block ends (`retry.sentParts` messages of it already posted); past the freshness window the row expires instead, its status ending as undelivered like `#fail`'s gave-up path. */
+	/** Back to pending until the block ends; `retry.sentParts` messages of it are already posted. A defer past the
+	 * freshness window expires the row instead: like `#fail`'s gave-up path, its status ends as undelivered. */
 	async #defer(delivery: DeliveryItem, error: string, retry: DeliveryRetry): Promise<void> {
 		const { source, clock, log } = this.#options;
 		log.warn("delivery_deferred", {
