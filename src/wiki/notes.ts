@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import type { JabbuConfig } from "../config";
-import { parseChatOrigin } from "../core/origin-key";
 import { dispatchEnv, type ProcessRunner, realProcessRunner } from "../dispatch/omp";
 import type { LaneRow } from "../lanes/status";
 import type { Logger } from "../log";
@@ -13,10 +12,11 @@ import { gitCommonDir, repoMatchesCommonDir } from "../tasks/repo-match";
 import { localDay } from "../time";
 import { type SweepSpawner, type WikiNote, type WikiNotesConfig, writeNote } from "./outbox";
 import { retryDrafts } from "./retry-drafts";
+import { ANSWER_KEEP, keepText, REQUEST_KEEP, substantiveAnswer, turnGroupKey, turnNoteChunks } from "./turns";
 
 /**
  * Work-unit result notes for the wiki: one structured note when a [TASK] is
- * `done`, a worktree lane `landed`, or a conversation thread's day of commits is over. Collected before a landing
+ * `done`, a worktree lane `landed`, or a conversation's day of turns is over (`./turns`). Collected before a landing
  * removes the worktree (a draft in `wiki_notes`), completed with the landing result, written to the wiki client's
  * outbox once (`wiki_notes` remembers it). A failing write is a `wiki_note_failed` warning and nothing else.
  */
@@ -26,8 +26,6 @@ const GOAL_MAX = 800;
 const CRITERION_MAX = 300;
 const EVIDENCE_MAX = 200;
 const TITLE_MAX = 60;
-const CONCLUSION_MAX = 500;
-const REQUEST_MAX = 300;
 const GIT_TIMEOUT_MS = 20_000;
 /** The startup pass only looks at tasks closed this recently (a note missed while the daemon was down). */
 const BACKFILL_MS = 3 * 24 * 60 * 60 * 1000;
@@ -372,29 +370,30 @@ export class WikiNotes {
 	// ---- conversation turns ----
 
 	/**
-	 * A conversation turn ended with a changed head in `rows`: kept in the turn ledger at once, because the day's note
-	 * goes out later. A lane's or [TASK]'s own thread is left to their result notes.
+	 * A conversation turn ended: kept in the turn ledger at once, because the day's note goes out later — one row per
+	 * repository it committed in, or one `repo=''` row when it committed nowhere but was `answered` with a substantive
+	 * body. A lane's or [TASK]'s own thread is left to their result notes.
 	 */
 	async recordTurn(turn: {
 		originKey: string;
 		opRef: string;
 		threadRef: string;
 		rows: readonly { repo: string; headBefore: string; headAfter: string; endedAt: number }[];
+		answered?: boolean;
 	}): Promise<void> {
 		const config = this.#deps.config();
-		const { store, timezone } = this.#deps;
-		if (config === undefined || config.turns === false) return;
-		const origin = parseChatOrigin(turn.originKey);
-		if (origin === undefined) return;
+		const { store, timezone, clock } = this.#deps;
+		const groupKey = turnGroupKey(turn.originKey, turn.threadRef);
+		if (config === undefined || config.turns === false || groupKey === undefined) return;
 		try {
 			if (store.getLaneByOrigin(turn.originKey) !== undefined || store.tasks.hasOrigin(turn.originKey)) return;
 			const texts = store.turnTexts(turn.originKey, turn.opRef);
-			const groupKey =
-				origin.kind === "ch" && origin.threadId !== undefined
-					? `thread:${turn.threadRef}`
-					: `turn:${turn.originKey}:${turn.opRef}`;
-			for (const row of turn.rows) {
-				if (row.headBefore === row.headAfter || !(await this.#wanted(config, row.repo))) continue;
+			const rows: { repo: string; headBefore: string; headAfter: string; endedAt: number }[] = [];
+			for (const row of turn.rows)
+				if (row.headBefore !== row.headAfter && (await this.#wanted(config, row.repo))) rows.push(row);
+			if (rows.length === 0 && turn.answered === true && substantiveAnswer(texts.conclusion))
+				rows.push({ repo: "", headBefore: "", headAfter: "", endedAt: clock.now() });
+			for (const row of rows) {
 				try {
 					store.addWikiTurn({
 						originKey: turn.originKey,
@@ -403,9 +402,12 @@ export class WikiNotes {
 						threadRef: turn.threadRef,
 						groupKey,
 						day: localDay(row.endedAt, timezone),
-						inbound: texts.inbound,
-						conclusion: texts.conclusion,
-						commits: (await this.#commitsOf(row.repo, `${row.headBefore}..${row.headAfter}`)).slice(0, COMMITS_MAX),
+						inbound: keepText(texts.inbound, REQUEST_KEEP),
+						conclusion: keepText(texts.conclusion, ANSWER_KEEP),
+						commits:
+							row.repo === ""
+								? []
+								: (await this.#commitsOf(row.repo, `${row.headBefore}..${row.headAfter}`)).slice(0, COMMITS_MAX),
 						endedAt: row.endedAt,
 					});
 				} catch (error) {
@@ -418,8 +420,9 @@ export class WikiNotes {
 	}
 
 	/**
-	 * Writes the turn notes that are due: a channel thread's day once the day is over, a DM or thread-less turn at the
-	 * first call after it ended. Rows of a group that was already written go out as a follow-up note (`-2`, `-3`, …).
+	 * Writes the turn notes that are due: a thread's, thread-less channel's or DM's day once the day is over, cut at turn
+	 * edges into follow-up notes (`-2`, `-3`, …) when long; rows of a group already written go out as a follow-up too.
+	 * Each written chunk's rows are marked at once, so a later failure never sends an earlier chunk again.
 	 */
 	async flushTurns(): Promise<void> {
 		const config = this.#deps.config();
@@ -439,39 +442,32 @@ export class WikiNotes {
 			}
 			for (const rows of groups.values()) {
 				const first = rows[0] as WikiTurnRow;
-				if (first.groupKey.startsWith("thread:") && first.day >= today) continue;
+				if (first.day >= today) continue;
 				const sourceId = `jabbu-turns-${hashOf(first.groupKey)}-${first.day}`;
+				// `repo=''` is no repository: `git -C ""` would answer for the daemon's own cwd.
+				const repo = rows.find((row) => row.repo !== "")?.repo;
+				const project = repo === undefined ? UNASSIGNED : await this.#projectOf(repo);
+				let n = 1;
 				let target = sourceId;
-				for (let n = 2; store.wikiNoteState(target)?.state === "sent"; n += 1) target = `${sourceId}-${n}`;
-				if (await this.#writeTurns(config, target, rows)) store.markWikiTurnsSent(rows.map((row) => row.id));
+				for (const chunk of turnNoteChunks(rows)) {
+					while (store.wikiNoteState(target)?.state === "sent") target = `${sourceId}-${++n}`;
+					const title = `대화 작업: ${oneLine((chunk.rows[0] as WikiTurnRow).inbound, TITLE_MAX)}`;
+					const note = {
+						sourceId: target,
+						title,
+						summary: chunk.body,
+						project,
+						tags: ["jabbu", "session-log", "turns"],
+					};
+					if (!this.#write(config, note)) break;
+					store.markWikiTurnsSent(chunk.rows.map((row) => row.id));
+				}
 			}
 		} catch (error) {
 			this.#fail("turns", error);
 		} finally {
 			this.#flushing = false;
 		}
-	}
-
-	async #writeTurns(config: WikiNotesConfig, sourceId: string, rows: WikiTurnRow[]): Promise<boolean> {
-		const first = rows[0] as WikiTurnRow;
-		const lines = [
-			"## 대화 작업",
-			...rows.map((row, index) => {
-				const own = row.commits.map((commit) => `\`${commit.sha}\` ${commit.subject}`).join("; ");
-				return `${index + 1}. 요청: ${oneLine(row.inbound, REQUEST_MAX)}\n   - 저장소: ${row.repo}\n   - 커밋: ${own === "" ? "없음" : own}\n   - 결론: ${oneLine(row.conclusion, CONCLUSION_MAX)}`;
-			}),
-			"",
-			"## 출처",
-			`- 스레드 ${first.threadRef}`,
-			`- 턴 ${rows.length}개 · 커밋 ${rows.flatMap((row) => row.commits).length}개 · 날짜 ${first.day}`,
-		];
-		return this.#write(config, {
-			sourceId,
-			title: `대화 작업: ${oneLine(first.inbound, TITLE_MAX)}`,
-			summary: lines.join("\n"),
-			project: await this.#projectOf(first.repo),
-			tags: ["jabbu", "work-outcome", "turns"],
-		});
 	}
 }
 

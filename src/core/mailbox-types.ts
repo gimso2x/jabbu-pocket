@@ -287,19 +287,17 @@ export interface MailboxDeps {
 
 /** What the turn HEAD reading needs from the daemon (the mailbox only decides when to read). */
 export interface TurnHeadsDeps {
-	/**
-	 * Read on every conversation turn (a config reload changes it without a restart): the repositories whose HEAD is
-	 * read before and after the turn. Empty = no git at all.
-	 */
+	/** Read every turn (reloadable): repositories whose HEAD is read before and after it. Empty = no git at all. */
 	headRepos: () => readonly string[];
 	/** Git runner (tests inject one that counts or fails); absent = the real git. */
 	run?: GitRunner;
-	/** Commits observed around a turn (`src/wiki` turns); must not throw. */
-	onCommitted?: (turn: {
+	/** A turn ended (`src/wiki` turns): with the repos it committed in, or none if `answered` (completed); no throw. */
+	onTurnEnded?: (turn: {
 		originKey: string;
 		opRef: string;
 		threadRef: string;
 		rows: readonly TurnHeads[];
+		answered: boolean;
 	}) => Promise<void>;
 }
 

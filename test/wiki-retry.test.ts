@@ -267,8 +267,7 @@ describe("wiki note pruning", () => {
 
 		wiki.config = { ...(wiki.config as NonNullable<typeof wiki.config>), turns: false };
 		restoreClient();
-		// The first flush (client missing) already left the turn file in the
-		// outbox; turns off must not write another one.
+		// The turn's day is over at the next flush; turns off must not write its note.
 		const outboxBefore = wiki.outbox();
 		now += 31 * DAY_MS;
 		await wiki.notes.flushTurns();
