@@ -8,6 +8,7 @@ import type { CoreSink, DeliverySource } from "../src/channel/types";
 import { DiscordAdapter } from "../src/discord/adapter";
 import { discordCdnAllowed, downloadDiscordAttachment } from "../src/discord/attachments";
 import { DiscordChannel } from "../src/discord/channel";
+import { DiscordSocketTransport } from "../src/discord/socket-transport";
 import type { DiscordAttachment, DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
@@ -215,6 +216,26 @@ describe("downloadDiscordAttachment", () => {
 		const [bareFirst, bareSecond] = bareAt;
 		if (bareFirst === undefined || bareSecond === undefined) throw new Error("missing call timestamps");
 		expect(bareSecond - bareFirst).toBeGreaterThanOrEqual(900);
+	});
+
+	test("the socket transport backs off 1 s before retrying a 5xx, instead of retrying immediately", async () => {
+		const at: number[] = [];
+		let calls = 0;
+		const flaky = (async () => {
+			at.push(performance.now());
+			calls += 1;
+			return calls < 2 ? jsonResponse(503, "nope") : streamingResponse(200, PNG, { "content-type": "image/png" });
+		}) as unknown as typeof fetch;
+		const transport = new DiscordSocketTransport({ botToken: "TEST-discord-0" }, { fetchImpl: flaky });
+		await transport.downloadAttachment({
+			url: "https://cdn.discordapp.com/attachments/1/2/f",
+			destPath: join(dir, "backed-off.png"),
+			maxBytes: 1024,
+		});
+		expect(calls).toBe(2);
+		const [first, second] = at;
+		if (first === undefined || second === undefined) throw new Error("missing call timestamps");
+		expect(second - first).toBeGreaterThanOrEqual(800);
 	});
 
 	test("rejects an HTML login page and a non-image body when image magic is required", async () => {
