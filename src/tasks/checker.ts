@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { classifyLaneCompletion, type IntegrityRefusal } from "../lanes/integrity";
+import type { OldBlockAt } from "../lanes/old-block-lookup";
 import { redactThenClip } from "../redact";
 import {
 	type AcceptanceItem,
@@ -35,7 +36,7 @@ export interface CheckInput {
 	 * `runChecks`). Called once all other conditions are met, before the checks; absent → the diff is not read.
 	 * `declared`: the task's context and the plan files its spec names (spec.md and outcome.md, whose `## 지운 export`
 	 * lists intended removals, are added here). */
-	integrity?(): Promise<{ diff: string; declared?: string } | { error: string }>;
+	integrity?(): Promise<{ diff: string; declared?: string; oldBlockAt?: OldBlockAt } | { error: string }>;
 }
 
 /** Integrity refusals that hold a task short of the outcome; the other categories only warn on the card. */
@@ -232,6 +233,7 @@ export async function checkTask(input: CheckInput): Promise<TaskJudgement> {
 			const refusals = classifyLaneCompletion({
 				summary: (outcome?.summary ?? []).join("\n"),
 				diff: read.diff,
+				oldBlockAt: read.oldBlockAt,
 				declared: `${input.spec ?? ""}\n${input.outcome ?? ""}\n${read.declared ?? ""}`,
 			});
 			for (const refusal of refusals) {
