@@ -458,8 +458,9 @@ describe("ledger compaction", () => {
 		expect(kept).toEqual(after);
 		expect(fold(after)).toEqual(foldedBefore);
 		expect(due(after)).toEqual(dueBefore);
-		// Stale days are gone, the latest stale day stays (the fold reads kind/summary from it).
-		expect(afterText).not.toContain(dayOf(NOW - 32 * DAY));
+		// Stale middle days are gone; the first and latest stale days stay (fold order anchor, and the fold reads
+		// kind/summary from the latest).
+		expect(afterText).toContain(dayOf(NOW - 32 * DAY));
 		expect(afterText).not.toContain(dayOf(NOW - 31 * DAY));
 		expect(afterText).toContain(dayOf(NOW - 30 * DAY));
 		expect(afterText).not.toContain("{not json");
@@ -498,8 +499,8 @@ describe("ledger compaction", () => {
 		const path = writeLedger(events);
 		compactLedger(path, NOW, S, silentLog);
 		const after = parseLedger(readFileSync(path, "utf8"));
-		// The stale ghost day proves a compaction really happened (a line was dropped and the file rewritten).
-		expect(after.filter((e) => e.key === "ghost")).toHaveLength(1);
+		// The stale ghost middle day proves a compaction really happened (a line was dropped and the file rewritten).
+		expect(after.filter((e) => e.key === "ghost")).toHaveLength(2);
 		expect(after.filter((e) => e.event === "failed")).toHaveLength(1);
 		expect(fold(after)).toEqual(fold(events));
 		expect(due(after)).toEqual(["a"]);
@@ -521,14 +522,16 @@ describe("ledger compaction", () => {
 	});
 
 	test("compaction keeps unknown fields on kept lines byte-identical", () => {
-		const staleOld = JSON.stringify(seen("ghost", dayOf(NOW - 41 * DAY)));
-		const staleLatest = JSON.stringify(seen("ghost", dayOf(NOW - 40 * DAY)));
+		const staleFirst = JSON.stringify(seen("ghost", dayOf(NOW - 41 * DAY)));
+		const staleMid = JSON.stringify(seen("ghost", dayOf(NOW - 40 * DAY)));
+		const staleLatest = JSON.stringify(seen("ghost", dayOf(NOW - 39 * DAY)));
 		const live = JSON.stringify({ ...seen("live", dayOf(NOW - DAY)), note: "keep-me" });
 		const path = join(dir, "candidates.jsonl");
-		writeFileSync(path, `${staleOld}\n${staleLatest}\n${live}\n`);
+		writeFileSync(path, `${staleFirst}\n${staleMid}\n${staleLatest}\n${live}\n`);
 		compactLedger(path, NOW, S, silentLog);
 		const afterText = readFileSync(path, "utf8");
-		expect(afterText).not.toContain(dayOf(NOW - 41 * DAY));
+		expect(afterText).not.toContain(dayOf(NOW - 40 * DAY));
+		expect(afterText).toContain(dayOf(NOW - 41 * DAY));
 		expect(afterText).toContain('"note":"keep-me"');
 		expect(afterText).toContain(live);
 	});
@@ -545,9 +548,52 @@ describe("ledger compaction", () => {
 		expect(h.notes).toHaveLength(1);
 		expect(h.notes[0]).toContain("live");
 		const afterText = readFileSync(h.deps.ledgerPath, "utf8");
-		expect(afterText).not.toContain(dayOf(NOW - 42 * DAY));
+		expect(afterText).toContain(dayOf(NOW - 42 * DAY));
 		expect(afterText).not.toContain(dayOf(NOW - 41 * DAY));
 		expect(afterText).toContain(dayOf(NOW - 40 * DAY));
+	});
+
+	test("compaction keeps each key's first line: an approved key does not vanish and the fold order holds", () => {
+		// a: old seen, approved, in-window seen. Dropping the first (old) seen would put the kept approved first, the
+		// fold's approved-guard would skip the in-window seen, and the key would vanish from the fold.
+		const events: LedgerEvent[] = [
+			seen("a", dayOf(NOW - 30 * DAY)),
+			{ v: 1, ts: iso(NOW - 20 * DAY), key: "a", event: "approved", experiment: "E-1" },
+			seen("a", dayOf(NOW - DAY)),
+			// b's first line is old (dropped without the anchor) and c's only line sits before b's in-window one:
+			// without the anchor the fold order flips to a, c, b (first occurrence decides).
+			seen("b", dayOf(NOW - 30 * DAY)),
+			seen("c", dayOf(NOW - DAY)),
+			seen("b", dayOf(NOW - DAY)),
+		];
+		const path = writeLedger(events);
+		const before = parseLedger(readFileSync(path, "utf8"));
+		expect(fold(before).map((c) => c.key)).toEqual(["a", "b", "c"]);
+		compactLedger(path, NOW, S, silentLog);
+		const after = parseLedger(readFileSync(path, "utf8"));
+		expect(fold(after)).toEqual(fold(before));
+		expect(due(after)).toEqual(due(before));
+		expect(after[0]).toMatchObject({ key: "a", event: "seen", day: dayOf(NOW - 30 * DAY) });
+	});
+
+	test("compaction keeps only the first approved: a second approved cannot pull a proposed past the fold's guard", () => {
+		// Two approved lines for one key (a hand-edited or raced ledger): the fold stops at the first, so the second
+		// approved and the proposed after it are dead lines and drop.
+		const events: LedgerEvent[] = [
+			...seenDays("a", 3),
+			proposed("a", NOW - 20 * DAY),
+			{ v: 1, ts: iso(NOW - 19 * DAY), key: "a", event: "approved", experiment: "E-1" },
+			proposed("a", NOW - 18 * DAY),
+			{ v: 1, ts: iso(NOW - 17 * DAY), key: "a", event: "approved", experiment: "E-2" },
+		];
+		const path = writeLedger(events);
+		const before = parseLedger(readFileSync(path, "utf8"));
+		compactLedger(path, NOW, S, silentLog);
+		const after = parseLedger(readFileSync(path, "utf8"));
+		expect(after.filter((e) => e.event === "approved")).toHaveLength(1);
+		expect(after.filter((e) => e.event === "proposed")).toHaveLength(1);
+		expect(fold(after)).toEqual(fold(before));
+		expect(due(after)).toEqual(due(before));
 	});
 
 	test("a ledger over 1 MiB warns candidate_ledger_large", () => {
