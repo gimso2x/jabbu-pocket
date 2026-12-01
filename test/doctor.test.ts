@@ -330,9 +330,10 @@ describe("doctor: discord", () => {
 	});
 
 	/** A heartbeat stamp as the daemon writes it, with the given Discord field and age. */
-	function writeHeartbeat(discord: string | undefined, ageMs: number, now: number): void {
+	function writeHeartbeat(discord: string | undefined, ageMs: number, now: number, sinceAgeMs = ageMs): void {
 		const ts = new Date(now - ageMs).toISOString();
-		const field = discord === undefined ? "" : ` discord=${discord} discord_since=${ts}`;
+		const since = new Date(now - sinceAgeMs).toISOString();
+		const field = discord === undefined ? "" : ` discord=${discord} discord_since=${since}`;
 		writeFileSync(join(home.dir, SWEEP_HEARTBEAT_FILE), `ts=${ts} loop_ms=1${field} draining=0\n`);
 	}
 
@@ -354,6 +355,21 @@ describe("doctor: discord", () => {
 	test("a stale stamp says nothing: the daemon is not running, so there is no live gateway to judge", () => {
 		const now = Date.parse("2026-11-30T02:00:00.000Z");
 		writeHeartbeat("down", 10 * 60_000, now);
+		checkDiscordGateway(home.dir, home.config, report, now);
+		expect(lines).toEqual([]);
+	});
+
+	test("a future-dated stamp says nothing: the sweep line already warns ts_in_future on it (r36 F4)", () => {
+		const now = Date.parse("2026-11-30T02:00:00.000Z");
+		// Past BACKUP_FUTURE_TOLERANCE_MS (1h): a smaller jump is within tolerance, like the gates' ts_in_future.
+		writeHeartbeat("down", -2 * 60 * 60_000, now);
+		checkDiscordGateway(home.dir, home.config, report, now);
+		expect(lines).toEqual([]);
+	});
+
+	test("a fresh stamp with a future discord_since says nothing (r36 F4)", () => {
+		const now = Date.parse("2026-11-30T02:00:00.000Z");
+		writeHeartbeat("down", 1_000, now, -2 * 60 * 60_000);
 		checkDiscordGateway(home.dir, home.config, report, now);
 		expect(lines).toEqual([]);
 	});
