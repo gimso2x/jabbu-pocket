@@ -197,7 +197,24 @@ export class PrLandHost {
 			log.warn("lane_send_held_frozen", { lane: name });
 			return `🔄 ${reason}. 동결 중이라 레인에 안내를 보내지 않았습니다 — 동결이 풀린 뒤 이 스레드에 지시하세요.`;
 		}
-		void this.#ctx.send(name, "pr-rework", reworkPrompt(branch, reason, notice));
+		const sent = await this.#ctx.send(name, "pr-rework", reworkPrompt(branch, reason, notice));
+		if (!sent) {
+			// The lane is `working` with the failure notice already in its thread, but no worker instruction:
+			// say so in the thread and leave the land record `blocked` instead of `pending`, so the owner can
+			// retry the merge and the lane does not look live while nobody told it to rework.
+			const held = `rework 안내를 레인에 보내지 못했습니다: ${reason}`;
+			this.#ctx.patchLand(
+				name,
+				{ state: "blocked", reason: held },
+				{ event: "pr_land_rework_send_failed", detail: reason },
+			);
+			await this.#ctx.post(
+				working,
+				`⚠️ ${held} — 레인이 working으로 돌아갔지만 지시를 받지 못했습니다. 이 스레드에 직접 지시하세요.`,
+			);
+			log.warn("lane_pr_land_rework_send_failed", { lane: name, reason });
+			return `🔄 ${reason}. ⚠️ rework 안내를 레인에 보내지 못했습니다 — 레인이 지시를 받지 못했으니 이 스레드에 직접 지시하세요.`;
+		}
 		return `🔄 ${reason}. 레인이 같은 브랜치에 새 커밋을 쌓은 뒤 다시 완료를 주장합니다.`;
 	}
 }
