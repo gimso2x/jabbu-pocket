@@ -2610,6 +2610,28 @@ describe("a not-done lane merged into the base branch outside the lane", () => {
 		h.close();
 	});
 
+	test("r33 F2: the claim is a merge commit (the base merged into the branch): the outside merge still closes it landed", async () => {
+		const { repo, base } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		const started = await h.manager.start({ title: "outside", cwd: repo, channel: CHANNEL, acceptance: [CHECK_A] });
+		await h.settle();
+		commitIn(started.cwd, "b.txt");
+		// The base moves ahead, so merging it into the branch is a real merge commit, not a no-op.
+		commitIn(repo, "c.txt");
+		// The lane merges the base branch into its own branch and claims the merge commit.
+		git(started.cwd, "merge", "-q", "--no-ff", "-m", "merge base", base);
+		const sha = headOf(started.cwd);
+		const text = await h.manager.claimDone(started.originKey, { repo: started.cwd, commit: sha, summary: "b.txt" });
+		await h.settle();
+		expect(text).toContain("[not-done]");
+		const lane = requireLane(h, started.name);
+		expect(lane.meta.claim?.commit).toBe(sha);
+		git(repo, "merge", "-q", "--ff-only", lane.meta.branch ?? "");
+		await tick(h);
+		expectLandedOutside(h, lane, sha);
+		h.close();
+	});
+
 	test("(A) qa-ae B3: a `HEAD` claim that failed its check is settled landed after an outside merge, and the claim holds the resolved sha", async () => {
 		const repo = makeRepo(repos);
 		const h = laneHarness(home.dir);
