@@ -46,13 +46,20 @@ async function hasClosedRecordsCommit(
 /**
  * Retries the final records commit of tasks closed (`done`/`cancelled`) in the last `RECORDS_CLOSE_RETRY_MS` (the
  * sweep never visits them: they are not `listActive`). Persists completion via `closedRecordsNoticeKey` (or existing
- * `main` commit) and backs off unreachable `skipped` hosts.
+ * `main` commit) and backs off unreachable `skipped` hosts. One row throwing never stops the others: the failure is
+ * warned and the pass goes on.
  */
 export async function recordClosedTasks(
 	ledger: { listClosedSince(since: number): TaskRow[]; recordNotice?: (taskId: string, key: string) => boolean },
 	record: (row: TaskRow) => Promise<RecordStatusResult>,
 	now: number,
-	options?: { recordsRepo?: string; git?: GitRunner; skipBackoffMs?: number; skippedAt?: Map<string, number> },
+	options?: {
+		recordsRepo?: string;
+		git?: GitRunner;
+		skipBackoffMs?: number;
+		skippedAt?: Map<string, number>;
+		log?: { warn(event: string, fields?: Record<string, unknown>): void };
+	},
 ): Promise<void> {
 	const backoffMs = options?.skipBackoffMs ?? RECORDS_CLOSED_SKIP_BACKOFF_MS;
 	for (const row of ledger.listClosedSince(now - RECORDS_CLOSE_RETRY_MS)) {
@@ -69,7 +76,14 @@ export async function recordClosedTasks(
 		}
 		const lastSkip = options?.skippedAt?.get(row.taskId);
 		if (lastSkip !== undefined && now - lastSkip < backoffMs) continue;
-		const result = await record(row);
+		let result: RecordStatusResult;
+		try {
+			result = await record(row);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			options?.log?.warn("records_closed_retry_failed", { task: row.taskId, error: message });
+			continue;
+		}
 		if (result?.state === "committed" || result?.state === "clean") {
 			options?.skippedAt?.delete(row.taskId);
 			ledger.recordNotice?.(row.taskId, key);

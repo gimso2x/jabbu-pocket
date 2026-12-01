@@ -33,6 +33,7 @@ import {
 	MAX_TASK_BYTES,
 	OWNER_NAME_PATTERN,
 	runOmpPrint,
+	START_HERDR_TIMEOUT_MS,
 } from "./omp";
 import { secretsCwdProblem } from "./secrets-cwd";
 import { TASK_SPEC_SCHEMA } from "./task-spec-schema";
@@ -284,8 +285,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 		const name = typeof params.name === "string" && params.name.trim() !== "" ? params.name.trim() : undefined;
 		const givenCwd = typeof params.cwd === "string" && params.cwd.trim() !== "" ? params.cwd.trim() : undefined;
 		if (host !== undefined && !herdrOn) throw new Error(HERDR_OFF_MESSAGE);
-		// A name, cwd, taskSpec, or host is a worker argument: dropping it on the simple path would run `omp -p` and
-		// forget the agent name, or (taskSpec/host) start or follow up a worker while claiming a one-shot print.
+		// A name, cwd, taskSpec or host is a worker argument: the simple path would drop it and claim a one-shot print.
 		if (
 			params.mode === "simple" &&
 			(name !== undefined || givenCwd !== undefined || params.taskSpec !== undefined || host !== undefined)
@@ -299,8 +299,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 		if (task !== undefined) {
 			const problem = taskTextProblem(task);
 			if (problem !== undefined) throw new Error(problem);
-			// herdr's `agent prompt <name> <task>` has no `--` before the task: a leading `-` would be read as an option.
-			// A taskSpec task goes inside the prompt it builds (`buildTaskPrompt`), never first, so it may start with `-`.
+			// herdr's `agent prompt` has no `--`: a leading `-` reads as an option (a taskSpec task never comes first).
 			if (task.startsWith("-") && params.taskSpec === undefined && (mode === "worker" || host !== undefined))
 				throw new Error(
 					"워커로 보내는 task는 `-`로 시작할 수 없습니다(옵션으로 읽힙니다). 첫 글자를 바꿔 다시 보내세요",
@@ -396,6 +395,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 		}
 		const herdrOptions = {
 			cwd: deps.workspaceDir,
+			timeoutMs: START_HERDR_TIMEOUT_MS,
 			...(deps.run === undefined ? {} : { run: deps.run }),
 			...(hostEntry?.herdrBin === undefined ? {} : { herdrBin: hostEntry.herdrBin }),
 		};

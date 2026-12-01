@@ -346,6 +346,31 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		expect(escalations).toHaveLength(2);
 	});
 
+	test("a stall escalation whose post rejects re-arms: the next stall check asks the owner again", async () => {
+		await router.route(msg("long task"));
+		const driver = drivers[0];
+		if (!driver) throw new Error("no driver was started");
+		for (let round = 0; round < STALL_NOTIFY_COUNT; round++) {
+			// Created on the last round only: a rejected promise with no handler yet would be unhandled.
+			if (round === STALL_NOTIFY_COUNT - 1) stallEscalateResult = Promise.reject(new Error("store locked"));
+			clock.advance(STALL_MS);
+			router.sweepStalls();
+			clock.advance(60_000);
+			driver.fire({ type: "tool_execution_update" });
+		}
+		expect(escalations).toHaveLength(1);
+		// The rejection takes two promise hops to reach the re-arm (await, then the catch on the voided call).
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(lines.some((l) => l.includes("event=stall_escalate_failed"))).toBe(true);
+		// The rejected notice re-arms the escalation: the next stall check asks again.
+		stallEscalateResult = Promise.resolve(true);
+		clock.advance(STALL_MS);
+		router.sweepStalls();
+		expect(escalations).toHaveLength(2);
+		expect(lines.filter((l) => l.includes("event=stall_escalated"))).toHaveLength(2);
+	});
+
 	test("conversation origin: one long silence past the time threshold asks the owner once", async () => {
 		await router.route(msg("stuck forever"));
 		clock.advance(STALL_MS);

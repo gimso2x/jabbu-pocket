@@ -95,7 +95,7 @@ import { pidAlive } from "./lock";
 import { logHealth } from "./log-health";
 import { formatSessionMismatchNotice } from "./notices";
 import { NamespacedDriver } from "./opref";
-import { packageVersion } from "./package-version";
+import { checkoutHead, packageVersion } from "./package-version";
 import { type RestartCutEntry, recoverDispatched, writeRestartCut } from "./recovery";
 import { planReload, type ReloadResult } from "./reload";
 import { NOTIFY_OP_PREFIX, RestartLauncher } from "./restart";
@@ -154,6 +154,7 @@ export class Daemon {
 	#stopPromise: Promise<void> | undefined; // the in-flight shutdown; a re-entering stop() awaits it instead of returning
 	#heartbeat: SweepHeartbeatWriter | undefined;
 	#bootBackupWorker: BootBackupHandle | undefined;
+	readonly #loadedHead = checkoutHead(); // the HEAD this process loaded: `status` reports it to spot a stale daemon
 	/** `<home>/FROZEN` re-read within seconds; autonomous paths (dispatch, monitors, lanes, task reminders) consult it. */
 	readonly #frozen: () => FreezeState | undefined;
 	#broker: ApprovalBroker | undefined;
@@ -424,10 +425,10 @@ export class Daemon {
 				try {
 					return [this.cwdFor(originKey)];
 				} catch {
-					// an open lane without its worktree: nothing there to hold a lock
-					return [];
+					return []; // an open lane without its worktree: nothing there to hold a lock
 				}
 			},
+			recordDeadTurnHeads: (turn) => wikiNotes.recordTurn(turn),
 		});
 		log.info("recovery_done", {
 			answered: recovered.answered,
@@ -671,8 +672,7 @@ export class Daemon {
 			});
 			this.#adapters.set(platform, adapter);
 		}
-		// A waiting click cannot outlive the process: expire (and mark) every pending card before any adapter takes
-		// clicks — a stale card's click was ACKed and ignored. The broker's ports need no live adapter (ChannelRegistry).
+		// Expire (and mark) every pending card before any adapter takes clicks: a stale card's click was ACKed and ignored.
 		const broker = this.#broker;
 		await broker.expireStale(false).catch((error) => log.warn("approval_expire_failed", { error: String(error) }));
 		// One failed platform is stopped and dropped; pending rows stay for next boot unless all adapters fail.
@@ -1003,9 +1003,8 @@ export class Daemon {
 	}
 
 	/**
-	 * `apply` past its drain cut limit, right before its restart: records the op_ref of every dispatched turn (with the
-	 * summary of the approval card its origin waits on) in `<home>/restart-cut.json` — the next process resumes those
-	 * turns — then withdraws the pending approval cards. ok only once the file is durable; a failed write touches no card.
+	 * `apply` past its drain cut, before its restart: every dispatched turn's op_ref (with its origin's pending approval
+	 * summary) goes to `<home>/restart-cut.json` for the next process, then the cards go; ok once the file is durable.
 	 */
 	async drainCut(
 		applyStamp: string,
@@ -1156,6 +1155,7 @@ export class Daemon {
 				this.#options.statfs,
 			),
 			packageVersion(),
+			this.#loadedHead,
 		);
 		const withFreeze = {
 			...report,

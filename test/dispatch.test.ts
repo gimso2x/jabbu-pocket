@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	dispatchEnv,
+	HERDR_LIST_STDOUT_CAP,
 	herdrAgentExists,
 	herdrAgentStatus,
 	herdrCloseTaskAgent,
@@ -723,6 +724,164 @@ describe("herdr remote start cleanup on a failed first prompt (B-4)", () => {
 				expect(closes).toEqual([]);
 			}
 		}
+	});
+});
+
+describe("herdr start deadline", () => {
+	/** A runner that never answers until its abort signal fires. */
+	const hanging: ProcessRunner = (_cmd, opts) =>
+		new Promise((resolve) => {
+			opts.signal?.addEventListener("abort", () => resolve({ code: null, stdout: "", timedOut: false }), {
+				once: true,
+			});
+		});
+
+	test("a wedged remote herdr fails the start at the deadline instead of hanging", async () => {
+		const result = await within(
+			herdrRemoteStart({
+				sshTarget: "wsl",
+				name: "jabbu-x-1",
+				task: "t",
+				cwd: "/home/dev/work",
+				startTimeoutMs: 50,
+				options: { run: hanging },
+			}),
+			5_000,
+			"the wedged remote start failing",
+		);
+		expect(result.ok).toBe(false);
+	});
+
+	test("a wedged local herdr fails the start at the deadline instead of hanging", async () => {
+		const result = await within(
+			herdrStartAgent({ name: "t-1", task: "t", cwd: "/ws", startTimeoutMs: 50, options: { run: hanging } }),
+			5_000,
+			"the wedged local start failing",
+		);
+		expect(result.ok).toBe(false);
+	});
+
+	test("a caller's abort still refuses the start before the deadline", async () => {
+		const controller = new AbortController();
+		controller.abort();
+		const result = await herdrRemoteStart({
+			sshTarget: "wsl",
+			name: "jabbu-x-1",
+			task: "t",
+			cwd: "/home/dev/work",
+			options: { run: hanging, signal: controller.signal },
+		});
+		expect(result).toEqual({ ok: false, error: "aborted before the agent started" });
+	});
+});
+
+describe("herdr list stdout cap", () => {
+	test("agent list is collected with the 1 MB cap", async () => {
+		const caps: Array<number | undefined> = [];
+		const run: ProcessRunner = async (_cmd, opts) => {
+			caps.push(opts?.stdoutCap);
+			return {
+				code: 0,
+				stdout: JSON.stringify({ result: { agents: [{ name: "t-1", agent_status: "idle" }] } }),
+				timedOut: false,
+			};
+		};
+		await expect(herdrAgentStatus("t-1", { run })).resolves.toEqual({ ok: true, status: "idle" });
+		expect(caps).toEqual([HERDR_LIST_STDOUT_CAP]);
+	});
+
+	test("a remote start collects its two lists with the 1 MB cap and nothing else", async () => {
+		const calls: Array<{ cmd: string[]; cap: number | undefined }> = [];
+		const run: ProcessRunner = async (cmd, opts) => {
+			calls.push({ cmd, cap: opts?.stdoutCap });
+			return {
+				code: 0,
+				stdout: JSON.stringify({
+					result: { workspace: { workspace_id: "WS1" }, tab: { tab_id: "T1" }, root_pane: { pane_id: "PN1" } },
+				}),
+				timedOut: false,
+			};
+		};
+		const result = await herdrRemoteStart({
+			sshTarget: "wsl",
+			name: "jabbu-x-1",
+			task: "t",
+			cwd: "/home/dev/work",
+			options: { run },
+		});
+		expect(result.ok).toBe(true);
+		const lists = calls.filter(({ cmd }) => cmd.some((word) => word.includes("list")));
+		expect(lists).toHaveLength(2); // agent list + workspace list
+		expect(lists.every(({ cap }) => cap === HERDR_LIST_STDOUT_CAP)).toBe(true);
+		const rest = calls.filter(({ cmd }) => !cmd.some((word) => word.includes("list")));
+		expect(rest.length).toBeGreaterThan(0);
+		expect(rest.every(({ cap }) => cap === undefined)).toBe(true);
+	});
+});
+
+describe("herdr partial-id cleanup", () => {
+	test("a local start whose workspace create returns an id without a root pane closes that workspace", async () => {
+		const calls: string[][] = [];
+		const run: ProcessRunner = async (cmd) => {
+			calls.push(cmd);
+			if (cmd[1] === "workspace" && cmd[2] === "create") {
+				return {
+					code: 0,
+					stdout: JSON.stringify({ result: { workspace: { workspace_id: "WS9" } } }),
+					timedOut: false,
+				};
+			}
+			return { code: 0, stdout: "{}", timedOut: false };
+		};
+		const result = await herdrStartAgent({ name: "t-1", task: "지시", cwd: "/ws", options: { run } });
+		expect(result).toEqual({ ok: false, error: "workspace create returned no root pane" });
+		expect(calls.filter((cmd) => cmd[2] === "close")).toEqual([["herdr", "workspace", "close", "WS9"]]);
+	});
+
+	/** A remote start whose create step returns `createResult`; `shared` = the owners workspace already exists. */
+	async function remoteWithCreate(createResult: unknown, shared = false) {
+		const words: string[][] = [];
+		const run: ProcessRunner = async (cmd) => {
+			const args = cmd.slice(cmd.indexOf("--") + 3).map((word) => word.slice(1, -1));
+			words.push(args);
+			const ok = (result: unknown) => ({ code: 0, stdout: JSON.stringify({ result }), timedOut: false });
+			if (args[0] === "agent" && args[1] === "list") return ok({ agents: [] });
+			if (args[0] === "workspace" && args[1] === "list") {
+				return ok({ workspaces: shared ? [{ workspace_id: "WS-OWNERS", label: "jabbu-owners" }] : [] });
+			}
+			if (args[0] === "workspace" && args[1] === "create") return ok(createResult);
+			if (args[0] === "tab" && args[1] === "create") return ok(createResult);
+			return ok({});
+		};
+		const result = await herdrRemoteStart({
+			sshTarget: "wsl",
+			name: "t-2",
+			task: "지시",
+			cwd: "/r",
+			options: { run },
+		});
+		return { result, closes: words.filter((args) => args[1] === "close") };
+	}
+
+	test("a remote workspace create returning an id without a root pane closes that workspace", async () => {
+		const { result, closes } = await remoteWithCreate({ workspace: { workspace_id: "WS9" } });
+		expect(result).toEqual({ ok: false, error: "workspace create returned no ids" });
+		expect(closes).toEqual([["workspace", "close", "WS9"]]);
+	});
+
+	test("a remote workspace create returning an id and a pane but no tab closes that workspace", async () => {
+		const { result, closes } = await remoteWithCreate({
+			workspace: { workspace_id: "WS9" },
+			root_pane: { pane_id: "PN1" },
+		});
+		expect(result).toEqual({ ok: false, error: "workspace create returned no ids" });
+		expect(closes).toEqual([["workspace", "close", "WS9"]]);
+	});
+
+	test("a remote tab create returning an id without a root pane closes that tab", async () => {
+		const { result, closes } = await remoteWithCreate({ tab: { tab_id: "T9" } }, true);
+		expect(result).toEqual({ ok: false, error: "tab create returned no ids" });
+		expect(closes).toEqual([["tab", "close", "T9"]]);
 	});
 });
 

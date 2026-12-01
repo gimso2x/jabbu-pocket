@@ -192,14 +192,21 @@ interface FakeRunner {
 	calls: string[][];
 	/** `agent list` calls only. */
 	herdrCalls(): number;
+	/** The `stdoutCap` of each `agent list` call. */
+	herdrCaps(): Array<number | undefined>;
 }
 
 /** herdr answers for the local host; the remote host answers too unless `remoteFails`; git answers a short hash. */
 function fakeRunner(options: { remoteFails?: boolean } = {}): FakeRunner {
 	const calls: string[][] = [];
+	const caps: Array<number | undefined> = [];
 	const ok = (stdout: string): RunProcessResult => ({ code: 0, stdout, timedOut: false });
-	const run: ProcessRunner = async (cmd) => {
+	const isAgentList = (cmd: string[]): boolean =>
+		(cmd.includes("agent") || cmd.some((word) => word.includes("'agent'"))) &&
+		(cmd.includes("list") || cmd.some((word) => word.includes("'list'")));
+	const run: ProcessRunner = async (cmd, opts) => {
 		calls.push(cmd);
+		if (isAgentList(cmd)) caps.push(opts?.stdoutCap);
 		if (cmd[0] === "git") return ok("abc1234\n");
 		if (cmd[0] === "ssh") {
 			if (options.remoteFails) return { code: 255, stdout: "", stderr: "ssh: connect refused", timedOut: false };
@@ -229,6 +236,7 @@ function fakeRunner(options: { remoteFails?: boolean } = {}): FakeRunner {
 		run,
 		calls,
 		herdrCalls: () => calls.filter((cmd) => cmd.includes("agent") || cmd.some((w) => w.includes("'agent'"))).length,
+		herdrCaps: () => [...caps],
 	};
 }
 
@@ -581,6 +589,13 @@ describe("dashboard snapshot", () => {
 		await snapshot();
 		expect(d.ipcCalls).toBe(2);
 		expect(runner.herdrCalls()).toBe(2);
+	});
+
+	test("the dashboard's agent list is collected with the 1 MB cap", async () => {
+		const runner = fakeRunner();
+		const d = deps({ run: runner.run, config: { ompExecutable: home.config.ompExecutable, herdr: {} } });
+		await buildSnapshot(d);
+		expect(runner.herdrCaps()).toEqual([1_000_000]); // must match HERDR_LIST_STDOUT_CAP in dispatch/omp.ts
 	});
 });
 

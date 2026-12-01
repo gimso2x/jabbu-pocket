@@ -3,13 +3,13 @@
  * documents live in that checkout's `docs/tasks/<id>` (a remote task: its host's plain `recordsDir`, mirrored here) and
  * only the bot commits them there. A worker never commits them, and no task branch ever carries them.
  */
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { planPathsIn } from "../lanes/declared";
 import { defaultGit, type GitRunner } from "../lanes/verify";
 import { redactThenClip } from "../redact";
-import { docsDirOf, docsDirUnder, type ParsedProgress, parseProgress, taskDocsCommitTitle } from "./docs";
-import { type HostResult, readRegularFile, resolveTaskHost, type TaskHostOps, type TaskResumeOps } from "./host";
+import { docsDirOf, docsDirUnder, type ParsedProgress, parseProgress } from "./docs";
+import { type HostResult, resolveTaskHost, type TaskHostOps, type TaskResumeOps } from "./host";
 import type { TaskRow } from "./ledger";
 import {
 	closedRecordsNoticeKey,
@@ -81,7 +81,7 @@ let queue: Promise<unknown> = Promise.resolve();
  * failing must not fail the task, so the caller only logs it.
  */
 export function commitRecords(
-	input: { recordsRepo: string; taskId: string; message: string },
+	input: { recordsRepo: string; taskId: string; message: string; prepare?: () => void },
 	git: GitRunner = defaultGit,
 ): Promise<RecordsCommit> {
 	const run = queue.then(() => commitNow(input, git));
@@ -90,7 +90,12 @@ export function commitRecords(
 }
 
 async function commitNow(
-	{ recordsRepo, taskId, message }: { recordsRepo: string; taskId: string; message: string },
+	{
+		recordsRepo,
+		taskId,
+		message,
+		prepare,
+	}: { recordsRepo: string; taskId: string; message: string; prepare?: () => void },
 	git: GitRunner,
 ): Promise<RecordsCommit> {
 	if (!/^T-\d{8}-\d{2,}$/.test(taskId)) return { state: "failed", error: `unsafe task id: ${taskId}` };
@@ -103,6 +108,8 @@ async function commitNow(
 		const head = await git(["-C", recordsRepo, "symbolic-ref", "-q", "--short", "HEAD"]);
 		if (head.code !== 0 || head.stdout.trim() !== "main")
 			return { state: "failed", error: `기록 저장소가 main이 아님(${head.stdout.trim() || "detached"})` };
+		// A prepare step runs here, inside the queue: the write and its commit are one serialized unit.
+		prepare?.();
 		const status = await git(["-C", recordsRepo, "status", "--porcelain", "--untracked-files=all", "--", dir]);
 		if (status.code !== 0) return failed("status", status);
 		if (status.stdout.trim() === "") return { state: "clean" };
@@ -130,6 +137,8 @@ async function commitNow(
  * A document gone from the host is removed from the local copy (a read that failed is not a missing document) — but
  * all four gone at once means the host directory itself is gone, not four deletions: the mirror skips then, so the
  * local snapshot survives exactly when the first copy vanished.
+ * The mirror is staged beside the task directory and swapped in by the commit queue's prepare step, so a failed
+ * write leaves the local copy untouched and a commit never captures a half-written directory.
  */
 export async function mirrorRecords(
 	row: Pick<TaskRow, "taskId" | "docsDir">,
@@ -151,14 +160,31 @@ export async function mirrorRecords(
 		if (!dir.ok) return { state: "skipped", error: dir.error };
 		if (!dir.value) return { state: "skipped", error: `host records dir gone: ${row.docsDir}` };
 	}
+	const staging = join(input.recordsRepo, "docs", "tasks", `.tmp-${row.taskId}-${randomUUID()}`);
 	try {
-		mkdirSync(local, { recursive: true });
-		for (const [name, text] of texts) writeFileSync(join(local, name), text);
-		for (const name of missing) rmSync(join(local, name), { force: true });
+		mkdirSync(staging, { recursive: true });
+		for (const [name, text] of texts) writeFileSync(join(staging, name), text);
 	} catch (error) {
+		rmSync(staging, { recursive: true, force: true });
 		return { state: "failed", error: error instanceof Error ? error.message : String(error) };
 	}
-	return await commitRecords({ recordsRepo: input.recordsRepo, taskId: row.taskId, message: input.message }, git);
+	try {
+		return await commitRecords(
+			{
+				recordsRepo: input.recordsRepo,
+				taskId: row.taskId,
+				message: input.message,
+				prepare: () => {
+					mkdirSync(local, { recursive: true });
+					for (const [name] of texts) renameSync(join(staging, name), join(local, name));
+					for (const name of missing) rmSync(join(local, name), { force: true });
+				},
+			},
+			git,
+		);
+	} finally {
+		rmSync(staging, { recursive: true, force: true });
+	}
 }
 
 /** The records of a task right now: the local checkout's copy, or a mirror of a remote task's. */
@@ -182,7 +208,7 @@ export function recordNow(
  */
 export function recordsTicker(
 	ctx: {
-		options: { config: { recordsRepo?: string } };
+		options: { config: { recordsRepo?: string; dispatchHosts?: Record<string, { ssh: string }> } };
 		clock: { now(): number };
 		log: { warn(event: string, fields?: Record<string, unknown>): void };
 	},
@@ -193,6 +219,9 @@ export function recordsTicker(
 	return async (row) => {
 		const repo = ctx.options.config.recordsRepo;
 		if (repo === undefined || insideWorktree(row)) return;
+		// A removed host is terminal (the close path already decided so): skip it here instead of letting
+		// `resolveTaskHost` throw out of the ticker and abort the whole closed-retry pass.
+		if (row.host !== null && !Object.hasOwn(ctx.options.config.dispatchHosts ?? {}, row.host)) return;
 		const seen = last.get(row.taskId);
 		const at = ctx.clock.now();
 		if (seen?.status === row.status && at - seen.at < RECORDS_COMMIT_INTERVAL_MS) return;
@@ -326,66 +355,4 @@ export function recordsRootFor(
 ): string | null | undefined {
 	if (recordsRepo === undefined) return undefined;
 	return host === null ? recordsRepo : (entry?.recordsDir ?? null);
-}
-
-/** The worker prompt's view of the documents: where they are and whether the worker commits them with its steps. */
-export const promptDocsOf = (row: Pick<TaskRow, "worktree" | "docsDir">) => ({
-	docsDir: row.docsDir,
-	recordsInRepo: insideWorktree(row),
-});
-
-/** What an agy worker trusts: its worktree, and the records directory when the documents are outside it. */
-export const agyWorkspacesOf = (row: Pick<TaskRow, "worktree" | "docsDir">): string[] =>
-	insideWorktree(row) ? [row.worktree] : [row.worktree, row.docsDir];
-
-/**
- * Writes a new task's four documents to its `docsDir` and records them: the branch's first commit (`commitDocs`), or in
- * records mode the spec plans copied beside them and a records commit (only logged when it fails: the task goes on).
- * `recorded`: a records commit exists that a failed start must undo.
- */
-export async function writeTaskDocs(
-	row: TaskRow,
-	ops: Pick<TaskHostOps, "writeFile" | "readFile" | "commitDocs" | "pathExists">,
-	input: {
-		docs: ReadonlyArray<readonly [string, string]>;
-		recordsRepo: string | undefined;
-		log: { warn(event: string, fields?: Record<string, unknown>): void };
-	},
-	git: GitRunner = defaultGit,
-): Promise<{ ok: true; plans: string[]; recorded: boolean } | { ok: false; error: string }> {
-	for (const [name, content] of input.docs) {
-		const written = await ops.writeFile(`${row.docsDir}/${name}`, content);
-		if (!written.ok) return written;
-	}
-	const { recordsRepo } = input;
-	if (recordsRepo === undefined || insideWorktree(row)) {
-		const committed = await ops.commitDocs({ worktree: row.worktree, taskId: row.taskId, branch: row.branch });
-		return committed.ok ? { ok: true, plans: [], recorded: false } : committed;
-	}
-	const named = planPathsIn(input.docs.map(([, content]) => content).join("\n"));
-	const plans = await copyPlans(named, row.docsDir, recordsRepo, ops);
-	const records = await recordNow(row, ops, { recordsRepo, message: taskDocsCommitTitle(row.taskId) }, git);
-	if (records.state !== "committed") input.log.warn("records_commit_failed", { task: row.taskId, ...records });
-	return { ok: true, plans, recorded: records.state === "committed" };
-}
-
-/**
- * The `doc/plans/<name>.md` files a task names, read from the records checkout (a regular file inside it) and copied to
- * `<docsDir>/plans/<name>.md` so the worker reads the spec beside its documents. Returns the copied paths; a plan that
- * cannot be read or written is left out (the integrity check still reads it from `recordsRepo`).
- */
-export async function copyPlans(
-	paths: readonly string[],
-	docsDir: string,
-	recordsRepo: string,
-	ops: Pick<TaskHostOps, "writeFile">,
-): Promise<string[]> {
-	const copied: string[] = [];
-	for (const path of paths) {
-		const text = await readRegularFile(join(recordsRepo, path), recordsRepo).catch(() => undefined);
-		if (text === undefined) continue;
-		const target = `${docsDir}/plans/${path.slice("doc/plans/".length)}`;
-		if ((await ops.writeFile(target, text.toString("utf8"))).ok) copied.push(target);
-	}
-	return copied;
 }

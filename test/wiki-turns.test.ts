@@ -343,6 +343,30 @@ describe("wiki turn notes from turn HEADs (daemon wiring)", () => {
 		expect(row?.commits.map((commit) => commit.subject)).toEqual(["feat: 대화 커밋"]);
 	});
 
+	test("the turn's before-HEADs are persisted while it runs and dropped once its commits are recorded", async () => {
+		const repo = makeRepo(repos);
+		let seenDuringTurn: string[] = [];
+		const d = await boot(
+			{ ...home.config, wikiNotes: { client: wikiClient(), repos: [repo] } },
+			{
+				// The tool call's macrotask hop runs after the mailbox recorded the turn (and persisted its heads).
+				toolCalls: [{ name: "bash" }],
+				respond: () => {
+					seenDuringTurn = daemon?.store.listCursorKeys("wiki-turn-heads:") ?? [];
+					writeFileSync(join(repo, "committed.txt"), "by the turn\n");
+					git(repo, "add", "--", "committed.txt");
+					git(repo, "commit", "-q", "-m", "feat: 대화 커밋");
+					return "커밋했습니다";
+				},
+			},
+		);
+		await d.inject({ origin: ORIGIN, asOwner: true, text: "커밋해줘" });
+		await transport.waitForPosts((text) => text.startsWith("커밋했습니다"));
+		expect(seenDuringTurn).toHaveLength(1);
+		await until(() => d.store.listUnsentWikiTurns().length > 0, "the turn's wiki row");
+		expect(d.store.listCursorKeys("wiki-turn-heads:")).toEqual([]);
+	});
+
 	test("wikiNotes without repos falls back to taskAutoLand.repos", async () => {
 		const repo = makeRepo(repos);
 		const d = await boot(
