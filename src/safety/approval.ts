@@ -7,6 +7,7 @@ import { redact } from "../redact";
 import type { CardAnswerStore } from "../store/card-answers";
 import { ownerTurnInfo, type WebOwnerTurnInfo } from "../web/notify";
 import { type AnswerLedgerContext, answerSeen, recordAnswer } from "./answer-ledger";
+import { cutCard } from "./approval-cut";
 import { deadlineNote, mirrorNote } from "./approval-notes";
 import type { ChoiceCard, ChoiceCardHandle, ChoicePending, ChoiceResult, ChoiceSource } from "./choice-types";
 import { OwnerClicks } from "./owner-clicks";
@@ -352,12 +353,14 @@ export class ApprovalBroker {
 	/**
 	 * A planned restart cut: every pending request's ledger row is expired (a later click is ignored and the next boot
 	 * leaves its card alone) and its cards say {@link RESTART_CUT_CARD_TEXT} without buttons; a card that cannot be
-	 * edited gets the line as a reply in its thread instead. The waiting tool calls stay open — the restart ends them.
-	 * Returns how many requests were withdrawn.
+	 * edited gets the line as a reply in its thread instead. Open choice dialogs are withdrawn the same way: their
+	 * rows expire, their cards say the restart line, and a later answer is no longer taken. The waiting tool calls
+	 * stay open — the restart ends them. Returns how many requests were withdrawn.
 	 */
 	async cancelForRestart(): Promise<number> {
 		const { store, log } = this.#options;
 		const now = this.#clock.now();
+		const portFor = (channel: string) => this.#port(channel);
 		const requests = [...this.#pending].filter(([, p]) => !p.isSettled());
 		for (const [approvalId, p] of requests) {
 			this.#cut.add(approvalId);
@@ -376,28 +379,22 @@ export class ApprovalBroker {
 				buttons: [],
 				buttonsNote: note,
 			};
-			for (const ref of p.cards()) {
-				try {
-					await this.#port(ref.conversationId).edit(ref, message);
-				} catch (error) {
-					log.warn("approval_cut_card_failed", {
-						channel: ref.conversationId,
-						ts: ref.messageId,
-						error: String(error),
-					});
-					try {
-						await this.#port(ref.conversationId).post(
-							{ conversationId: ref.conversationId, threadId: ref.messageId },
-							{ text: RESTART_CUT_CARD_TEXT },
-						);
-					} catch (postError) {
-						log.warn("approval_cut_notice_failed", { channel: ref.conversationId, error: String(postError) });
-					}
-				}
-			}
+			for (const ref of p.cards()) await cutCard(portFor, log, ref, message, RESTART_CUT_CARD_TEXT);
 			log.info("approval_cut", { id: approvalId });
 		}
-		return requests.length;
+		const choices = [...this.#choices].filter(([, c]) => c.isOpen());
+		const choiceMessage = { text: RESTART_CUT_CARD_TEXT, buttons: [] };
+		for (const [key, choice] of choices) {
+			try {
+				store.decideApproval(key, "expired", now);
+			} catch (error) {
+				log.warn("approval_cut_ledger_failed", { id: key, error: String(error) });
+			}
+			await cutCard(portFor, log, choice.card, choiceMessage, RESTART_CUT_CARD_TEXT);
+			this.#choices.delete(key);
+			log.info("approval_cut", { id: key });
+		}
+		return requests.length + choices.length;
 	}
 
 	/** Config reload: cards requested from now on go to the new escalation channels */
@@ -645,7 +642,6 @@ export class ApprovalBroker {
 		const { signal } = options;
 		const { log, store } = this.#options;
 		const port = this.#port(origin.channel);
-		const now = this.#clock.now();
 		// omp's dialog timeout is any number; past the timer limit setTimeout would fire at once and the deadline
 		// line could not format the date (RangeError), so the card is held open at most that long.
 		const timeoutMs = Math.min(
@@ -653,7 +649,7 @@ export class ApprovalBroker {
 			MAX_TIMER_DELAY_MS,
 		);
 		let body = cutCodePointSafe(redact(card.text), CARD_LIMIT);
-		const note = `⏳ ${this.#deadline.format(now + timeoutMs)}까지 답이 없으면 ${card.fallback}로 처리됩니다`;
+		const note = `⏳ ${this.#deadline.format(this.#clock.now() + timeoutMs)}까지 답이 없으면 ${card.fallback}로 처리됩니다`;
 		const target = {
 			conversationId: origin.channel,
 			...(origin.threadTs === undefined ? {} : { threadId: origin.threadTs }),
@@ -663,6 +659,7 @@ export class ApprovalBroker {
 		const channel = posted.conversationId;
 		const ts = posted.messageId;
 		const key = `${channel}:${ts}`;
+		const now = this.#clock.now();
 		const render = (text: string, labels: readonly string[]) =>
 			labels.length === 0
 				? { text: `${text}\n${note}` }
@@ -712,6 +709,7 @@ export class ApprovalBroker {
 		const pending: ChoicePending = {
 			originKey: origin.originKey,
 			buttons: card.buttons.length,
+			card: posted,
 			push: (event, source) => {
 				if (closed || ended !== undefined) return false;
 				if (event.kind === "text" && card.acceptsText?.(event.text) === false) {
@@ -945,7 +943,9 @@ export class ApprovalBroker {
 		const { store, log } = this.#options;
 		if (
 			reply.injected === true &&
-			(this.#choices.has(reply.approvalId) || store.getApproval(reply.approvalId) !== undefined)
+			(this.#choices.has(reply.approvalId) ||
+				this.#pending.has(reply.approvalId) ||
+				store.getApproval(reply.approvalId) !== undefined)
 		) {
 			log.warn("inject_card_reply_refused", { id: reply.approvalId, ts: reply.ts });
 			return { kind: "injected_rejected" };
@@ -971,12 +971,11 @@ export class ApprovalBroker {
 		// only touches `pending` rows, so the card would keep live-looking buttons forever. Route instead; the sweep
 		// expires the row and rewrites the card.
 		if (row.status === "pending" && pending !== undefined && !pending.isSettled()) {
-			if (store.replyApproval(reply.approvalId, reply.ts, reply.text, this.#clock.now())) {
-				recordAnswer(this.#answers, reply.approvalId, reply.ts, "replied");
-				log.info("approval_reply", { id: reply.approvalId, ts: reply.ts });
-				pending.settle({ replied: reply.text });
-				return { kind: "settled" };
-			}
+			if (!store.replyApproval(reply.approvalId, reply.ts, reply.text, this.#clock.now())) return { kind: "duplicate" };
+			recordAnswer(this.#answers, reply.approvalId, reply.ts, "replied");
+			log.info("approval_reply", { id: reply.approvalId, ts: reply.ts });
+			pending.settle({ replied: reply.text });
+			return { kind: "settled" };
 		}
 		return row.originKey === null ? undefined : { kind: "route", originKey: row.originKey };
 	}

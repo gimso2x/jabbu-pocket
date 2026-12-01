@@ -692,15 +692,15 @@ export class OriginMailbox {
 
 	/**
 	 * Interim delivery of a running conversation turn (never a monitor's: its answer is machine-read at the turn end).
-	 * A note next to a `wait` call goes out at its `message_end`. A stop-ended answer waits for the next message or tool
-	 * call — proof the turn goes on (rule-guards continuation, incomplete-items reminder) — so a turn's last answer
-	 * still goes out at the turn end under the turn's op ref. The wait-start for an unsettled session (`tail_wait_start`)
-	 * is such proof too: the prompt's answer goes out now, not after the background work.
+	 * A `wait`/`ask` note goes out at `message_end`; a stop-ended answer waits for proof the turn goes on (`message_start`,
+	 * `message_end`, `tool_execution_start`, `tail_wait_start`, or a tailed `agent_end` with `awaitingAsyncWork: true`) so
+	 * the last answer goes out at the turn end under the turn's op ref.
 	 */
 	#sendInterimOf(turn: ActiveTurn, event: OmpEvent): void {
 		if (this.#deps.originKey.startsWith(MONITOR_ORIGIN_PREFIX) || isTaskOrigin(this.#deps.originKey)) return;
+		const awaitingMore = turn.tailWaiting && event.type === "agent_end" && event.awaitingAsyncWork === true;
 		const flushes = ["message_start", "message_end", "tool_execution_start", TAIL_WAIT_START_EVENT];
-		if (!flushes.includes(event.type)) return;
+		if (!awaitingMore && !flushes.includes(event.type)) return;
 		const pending = turn.pendingAnswer;
 		turn.pendingAnswer = undefined;
 		if (pending !== undefined && this.#recordInterim(turn, pending))
