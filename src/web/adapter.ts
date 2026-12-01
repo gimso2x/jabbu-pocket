@@ -24,6 +24,7 @@ import { normalizeInbound, parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "../
 import { chatOriginKey, GRAMMAR } from "../core/origin-key";
 import type { Logger } from "../log";
 import { scanForInjection } from "../safety/injection";
+import { isTransientStorageError } from "../store/sqlite-error";
 import type { WebMessageStore } from "../store/web-messages";
 import type { WebChannel } from "./channel";
 import { retireStaleWebStatus } from "./stale-status";
@@ -33,17 +34,12 @@ const TEXT_ATTACHMENT_EXT = /\.(?:txt|md|csv|json|log|yaml|yml|html|xml)$/i;
 const MAX_SCANNED_TEXT_BYTES = 1024 * 1024;
 
 /**
- * SQLite errors a web post can retry past: the ledger is contended (`SQLITE_BUSY`/`SQLITE_LOCKED`, the 5 s
- * `busy_timeout` already waited) or the disk is full/unwritable — the row may not have landed, so it is held for the
- * owner instead of burning one of the 5 definitive attempts. Anything else (a channel that was never attached, a
- * malformed message) definitely did not post and is definitive.
+ * Errors a web post cannot retry past: anything outside transient storage failures (`isTransientStorageError`, e.g.
+ * contended `SQLITE_BUSY`/`SQLITE_LOCKED` past the 5 s `busy_timeout`, `SQLITE_FULL`, `SQLITE_IOERR`) definitely did
+ * not post (an unattached channel, a malformed message) and is safe to burn one of the 5 definitive attempts on.
  */
-const WEB_TRANSIENT_SQLITE_CODES = new Set(["SQLITE_BUSY", "SQLITE_LOCKED", "SQLITE_FULL", "SQLITE_IOERR"]);
-
-/** `true`: this post error is definitive — nothing was posted and retrying with backoff is safe. */
 function isWebDefinitiveError(err: unknown): boolean {
-	const code = (err as { code?: unknown } | null)?.code;
-	return typeof code !== "string" || !WEB_TRANSIENT_SQLITE_CODES.has(code);
+	return !isTransientStorageError(err);
 }
 
 /** The sniffed image mime of a file's first bytes, or undefined when it is not a known image. */

@@ -7,6 +7,7 @@ import { assertRegularLedger, type ConfigGateOptions, collectGates } from "../op
 import type { HostLoadReader, StatfsReader } from "../ops/host-resources";
 import { type HostSessionsInfo, hostSessionsInfo } from "../ops/host-sessions";
 import { type DeliveryState, INBOUND_COUNT_SQL, type InboundState, type Store } from "../store/db";
+import { formatLedgerErrorDetail } from "../store/sqlite-error";
 import type { DetachedAdapter } from "./adapter-loss";
 import { type LogHealth, logHealth } from "./log-health";
 
@@ -165,7 +166,6 @@ export function readStatusFromDb(
 		counts = readCoreCounts(db);
 	} catch (error) {
 		// A 0-byte, corrupt or table-less ledger still emits a report naming the open `ledger_unreadable` gate.
-		const reason = error instanceof Error ? error.message : String(error);
 		const gates = openGates();
 		return {
 			ompVersion,
@@ -177,7 +177,7 @@ export function readStatusFromDb(
 			monitors: { count: 0, next: null },
 			openGates: gates.some((gate) => gate.name === "ledger_unreadable")
 				? gates
-				: [{ name: "ledger_unreadable", detail: `error=${reason.replace(/\s+/g, " ").slice(0, 120)}` }, ...gates],
+				: [{ name: "ledger_unreadable", detail: formatLedgerErrorDetail(error) }, ...gates],
 			// hostSessions reads /proc, not the ledger, so it belongs here too.
 			hostSessions: hostSessionsInfo(gateOptions.hostSessionCeiling),
 			log: logHealth(dirname(dbPath)),
