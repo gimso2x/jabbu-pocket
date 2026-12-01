@@ -277,7 +277,7 @@ export function renderDashboardMain(
 		const title = line.length > 24 ? `${line.slice(0, 23)}…` : line;
 		const where = [next.machine, next.task?.branch || next.taskId].filter((part) => part).join(" · ");
 		const reply = next.card?.replyUrl;
-		return `<div class="next-line${attention.length === 1 && !reply && q === "" ? " is-single" : ""}"><a class="next-up" ${linkOf(next)}><span class="next-label">다음</span><span class="next-title">${esc(
+		return `<div class="next-line"><a class="next-up" ${linkOf(next)}><span class="next-label">다음</span><span class="next-title">${esc(
 			title,
 		)}</span><span class="next-why">${esc([turnFor(next).reason, next.task?.overlap ?? []].flat().join(" · "))}${
 			where === "" ? "" : ` · ${esc(where)}`
@@ -397,7 +397,8 @@ export function renderDashboardMain(
 			? ""
 			: renderInboxPulse(s, closedInfo, badge, ago, at, (scope) => alertText(scope).title, dur);
 		const showExtra = q === "" && !staleOn;
-		const activeBlock = !idleInbox && showExtra ? p0.renderActiveTurnsSection(s, ago, dur, badge) : "";
+		const activeBlock =
+			!idleInbox && showExtra ? p0.renderActiveTurnsSection(s, ago, dur, badge, live !== undefined) : "";
 		const quotaBlock = showExtra ? p0.renderQuotaSection(s.usageLimits, clock) : "";
 		const rail = showExtra ? p0.renderLiveRail(s, ago) : "";
 		const top = `${head("에이전트 인박스", undefined, `<span class="view-sum">확인 필요 <b>${attention.length}</b></span>${staleHead}${machines}${viewTools}`)}${banners.join("")}${nextLine()}`;

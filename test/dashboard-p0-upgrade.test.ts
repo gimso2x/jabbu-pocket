@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { BoardPanel } from "../src/dashboard/board";
 import { clearContextLoad, withContextLoad } from "../src/dashboard/context-load";
 import {
 	clearHostMetricsCache,
@@ -619,7 +620,7 @@ describe("P0 dashboard main-view rendering and SSR/client parity", () => {
 		expect(inboxHtml).toContain('class="dash-rail"');
 		expect(inboxHtml).toContain('class="active-sec"');
 		expect(inboxHtml).toContain('class="active-grid"');
-		expect(inboxHtml).toContain('class="quota-sec"');
+		expect(inboxHtml).toContain("quota-sec");
 		expect(inboxHtml).toContain("54.7k / 1.0M (5%)");
 		expect(inboxHtml).toContain("295.9k");
 		expect(inboxHtml).toContain("#루트");
@@ -630,11 +631,80 @@ describe("P0 dashboard main-view rendering and SSR/client parity", () => {
 		expect(activeBlock).not.toContain("data-item=");
 		expect(activeBlock).toContain('href="?view=turns&amp;item=');
 		expect(inboxHtml).not.toMatch(/<main [^>]*>[\s\S]*limit-tile/);
+		// The blocked account keeps the quota line; folded, one line until opened.
+		expect(inboxHtml).toMatch(
+			/<details class="closed quota-sec" id="quota"><summary>계정 토큰 상태 <span class="badge is-danger">위험<\/span><\/summary>/,
+		);
+
+		// Nothing blocked or low: the inbox drops the quota line (the grid stays in 시스템).
+		const quiet = {
+			...snap,
+			usageLimits: {
+				ok: true,
+				sources: [
+					{
+						name: "Claude",
+						ok: true,
+						rows: [{ label: "Claude 5 Hour", window: "5h", windowLabel: "5h", remainingPct: 94, resetsAt: NOW + HOUR }],
+					},
+				],
+			} satisfies Section<UsageLimitsInfo>,
+		};
+		expect(renderDashboardMain(quiet, undefined, NOW, { view: "inbox" })).not.toContain("quota-sec");
+
+		// With a live board the working threads are 진행 중 rows: the active section keeps only the background jobs.
+		const jobSnap = {
+			...snap,
+			jobs: {
+				ok: true,
+				items: [
+					{
+						name: "backup",
+						title: "백업",
+						state: "running",
+						updatedAt: "2026-11-27T13:59:00+09:00",
+						ageMs: MINUTE,
+						health: "ok",
+					},
+				],
+			},
+		} satisfies DashboardSnapshot;
+		const liveBoard = {
+			ok: true,
+			generatedAt: NOW,
+			machines: [],
+			cards: [
+				{
+					key: "w1",
+					local: true,
+					machineId: "local",
+					machineName: "oci",
+					paneId: "w1",
+					workspaceId: "w",
+					workspaceLabel: "main",
+					tabLabel: "t",
+					paneLabel: "본체 작업",
+					name: "agent-w1",
+					agent: "omp",
+					status: "working",
+					column: "working",
+					unknown: false,
+					since: NOW - MINUTE,
+					cwd: null,
+				},
+			],
+		} satisfies BoardPanel;
+		const liveHtml = renderDashboardMain(jobSnap, liveBoard, NOW, { view: "inbox" });
+		const jobsBlock = /<section class="active-sec"[^>]*>[\s\S]*?<\/section>/.exec(liveHtml)?.[0] ?? "";
+		expect(jobsBlock).toContain("백그라운드 작업");
+		expect(jobsBlock).toContain("백업");
+		expect(jobsBlock).not.toContain("본체 작업");
+		expect(jobsBlock).not.toContain("data-row=");
 
 		const searched = renderDashboardMain(snap, undefined, NOW, { view: "inbox", q: "T-20261127-04" });
 		expect(searched).not.toContain('class="dash-rail"');
 		expect(searched).not.toContain('class="active-sec"');
-		expect(searched).not.toContain('class="quota-sec"');
+		expect(searched).not.toContain("quota-sec");
 
 		const turnsHtml = renderDashboardMain(snap, undefined, NOW, { view: "turns" });
 		expect(turnsHtml).toContain('<small class="ctx-ratio">54.7k / 1.0M</small>');
