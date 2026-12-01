@@ -102,7 +102,7 @@ export function listSavedSessions(originDir: string): SavedSession[] {
 					preview,
 				});
 			} catch {
-				continue;
+				// Unreadable or vanished mid-scan: skip this file.
 			}
 		}
 	}

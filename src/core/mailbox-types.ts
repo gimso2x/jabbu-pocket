@@ -70,6 +70,7 @@ export interface ColdCacheInfo {
 	prefixTokens: number;
 	idleMs: number; // time since the baseline call
 	estimatedCost?: number; // dollars to rewrite the prefix at the last known cache write price; absent when unknown
+	sessionBytes?: number; // a rotation forced by the session file's size (`SESSION_ROTATE_MAX_BYTES`)
 }
 
 /**
@@ -212,6 +213,8 @@ export interface MailboxDeps {
 	coldResumeRotateTokens?: () => number;
 	/** A conversation turn started a new session at resume (cold cache, `shouldRotateOnColdResume`); once per rotation. */
 	onColdResumeRotated?: (info: ColdCacheInfo) => void;
+	/** A lane's session file reached `SESSION_ROTATE_MAX_BYTES` (lanes never rotate); once per session file per process. */
+	onLargeLaneSession?: (info: { originKey: string; threadRef: string; sessionBytes: number }) => void;
 	/** True while a restart drain runs: messages are recorded `pending` only — no new turn, no steer, no command. */
 	isDraining?: () => boolean;
 	/** True while held (paused lane): pending rows wait until resumed (`!` commands still run). */

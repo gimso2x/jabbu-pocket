@@ -27,6 +27,8 @@ export const AGY_ACP_ARGS = ["acp", "--disable-telemetry", "--dangerously-skip-p
 const AGY_ENV = { AGY_CLI_DISABLE_AUTO_UPDATE: "1", SSH_TTY: "jabbu-agy-file-auth" };
 
 const STDERR_TAIL_BYTES = 4_000;
+// A kept tail can start mid-pair; the orphaned low half at the window edge goes.
+const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
 /** SIGTERM to SIGKILL grace when a protocol error ends the child (the driver's retire grace). */
 const ACP_KILL_GRACE_MS = 2_000;
 
@@ -323,7 +325,9 @@ export class AgyAcpClient {
 		const decoder = new TextDecoder();
 		try {
 			for await (const chunk of this.#proc.stderr) {
-				this.#stderrTail = (this.#stderrTail + decoder.decode(chunk, { stream: true })).slice(-STDERR_TAIL_BYTES);
+				this.#stderrTail = (this.#stderrTail + decoder.decode(chunk, { stream: true }))
+					.slice(-STDERR_TAIL_BYTES)
+					.replace(CUT_LOW_HALF, "");
 			}
 		} catch {
 			// stream closed with the child
@@ -369,7 +373,9 @@ export function acpUsageOf(value: unknown): OmpUsage | undefined {
 		cacheRead: num(usage.cachedReadTokens),
 		cacheWrite: num(usage.cachedWriteTokens),
 	};
-	return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as OmpUsage;
+	const present = Object.entries(fields).filter(([, value]) => value !== undefined);
+	if (present.length === 0) return undefined;
+	return Object.fromEntries(present) as OmpUsage;
 }
 
 export function configOptionsOf(value: unknown): AcpConfigOption[] | undefined {

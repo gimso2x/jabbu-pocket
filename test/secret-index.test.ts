@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
@@ -115,11 +115,73 @@ describe("indexRuntimeSecrets", () => {
 		const guardFile = join(home, "extra.json");
 		writeFileSync(guardFile, JSON.stringify({ anthropic_key: `sk-ant-${TOKEN}`, model: "exampleproxy/glm-5.3-flash" }));
 
-		indexRuntimeSecrets(fakeConfig(tokenFile("bot", botToken)), { JABBU_SECRET_GUARD_FILES: guardFile }, logger());
+		indexRuntimeSecrets(
+			fakeConfig(tokenFile("bot", botToken)),
+			{ JABBU_SECRET_GUARD_FILES: guardFile, HOME: home },
+			logger(),
+		);
 
 		expect(redact(`bot ${botToken}`)).toBe(`bot ${REDACTED}`);
 		expect(redact(`key sk-ant-${TOKEN}`)).toBe(`key ${REDACTED}`);
 		// Non-secret metadata from the same JSON is NOT masked (the over-masking guard).
+		expect(redact("model exampleproxy/glm-5.3-flash")).toBe("model exampleproxy/glm-5.3-flash");
+	});
+
+	test("indexes the agy OAuth creds, the live Antigravity token and the local web token", () => {
+		const osHome = join(home, "os-home");
+		const agyAccess = `oauth-${TOKEN}`;
+		const agyRefresh = `refresh-${TOKEN_REVERSED}`;
+		const liveAccess = `agy-${TOKEN}`;
+		const webToken = `web-${TOKEN}`;
+		mkdirSync(join(osHome, ".gemini", "antigravity-cli"), { recursive: true });
+		writeFileSync(
+			join(osHome, ".gemini", "oauth_creds.json"),
+			JSON.stringify({ access_token: agyAccess, refresh_token: agyRefresh, account: "owner@example.com" }),
+		);
+		writeFileSync(
+			join(osHome, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+			JSON.stringify({ access_token: liveAccess, id_token_email: "owner@example.com" }),
+		);
+		mkdirSync(join(home, "state"), { recursive: true });
+		writeFileSync(join(home, "state", "web-local.token"), `${webToken}\n`);
+
+		const indexed = indexRuntimeSecrets(fakeConfig(join(home, "missing-bot")), { HOME: osHome }, logger());
+
+		expect(indexed).toBe(4);
+		for (const value of [agyAccess, agyRefresh, liveAccess, webToken])
+			expect(redact(`stderr: agy acp start failed: ${value}`)).toContain(REDACTED);
+		// Non-secret metadata from the same JSON files is NOT masked.
+		expect(redact("account owner@example.com")).toBe("account owner@example.com");
+	});
+
+	test("PASS/PWD/PASSPHRASE env vars are indexed, lookalikes are not", () => {
+		const pass = `db-${TOKEN}`;
+		const pwd = `mysql-${TOKEN_REVERSED}`;
+		const phrase = ["QqWwEeRrTtYyUuIi", "OoPpAaSsDdFfGgHh"].join("");
+		expect(indexEnvSecrets({ DB_PASS: pass, MYSQL_PWD: pwd, SSH_PASSPHRASE: phrase })).toBe(3);
+		expect(redact(`v ${pass}`)).toBe(`v ${REDACTED}`);
+		expect(redact(`v ${pwd}`)).toBe(`v ${REDACTED}`);
+		expect(redact(`v ${phrase}`)).toBe(`v ${REDACTED}`);
+		// COMPASS/PASSAGE/BYPASS hold no credential: the bounded suffix must not match them.
+		clearSecretIndex();
+		expect(indexEnvSecrets({ COMPASS: pass, PASSAGE: pwd, BYPASS: phrase })).toBe(0);
+		expect(redact(`v ${pass}`)).toBe(`v ${pass}`);
+		expect(redact(`v ${pwd}`)).toBe(`v ${pwd}`);
+	});
+
+	test("JSON guard files index pass/pwd/passphrase keys", () => {
+		const dbPass = `db-${TOKEN}`;
+		const dbPwd = `mysql-${TOKEN_REVERSED}`;
+		const phrase = ["QqWwEeRrTtYyUuIi", "OoPpAaSsDdFfGgHh"].join("");
+		const guardFile = join(home, "pass.json");
+		writeFileSync(
+			guardFile,
+			JSON.stringify({ db_pass: dbPass, db_pwd: dbPwd, passphrase: phrase, model: "exampleproxy/glm-5.3-flash" }),
+		);
+		expect(indexEnvSecrets({ JABBU_SECRET_GUARD_FILES: guardFile })).toBe(3);
+		expect(redact(`v ${dbPass}`)).toBe(`v ${REDACTED}`);
+		expect(redact(`v ${dbPwd}`)).toBe(`v ${REDACTED}`);
+		expect(redact(`v ${phrase}`)).toBe(`v ${REDACTED}`);
 		expect(redact("model exampleproxy/glm-5.3-flash")).toBe("model exampleproxy/glm-5.3-flash");
 	});
 
@@ -194,7 +256,7 @@ describe("indexRuntimeSecrets", () => {
 		const value = `plain-${TOKEN}`;
 		const indexed = indexRuntimeSecrets(
 			fakeConfig(join(home, "missing-bot")),
-			{ DEPLOY_TOKEN: value, DEPLOY_TOKEN_FILE: "/etc/other-thing" },
+			{ DEPLOY_TOKEN: value, DEPLOY_TOKEN_FILE: "/etc/other-thing", HOME: home },
 			logger(),
 		);
 		// Missing token files degrade to pattern-only for those; the env var was still indexed.

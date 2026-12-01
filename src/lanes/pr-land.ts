@@ -7,6 +7,7 @@ import {
 	failureOf,
 	fetchBase,
 	ghJson,
+	mergedStep,
 	newRun,
 	type PrLandDeps,
 	type PrLandInput,
@@ -23,13 +24,8 @@ import {
 import type { LanePrLand, PrLandOutcome, PrStep } from "./pr-land-types";
 import { ghApiOf } from "./pr-watch";
 
-/**
- * A closed lane's own-repository landing as a pull request: leak check, push of the
- * lane branch, `gh pr create`, CI wait, squash merge pinned to the checked commit, local base sync, cleanup. Plain
- * functions over injected git/gh: each step is saved the moment it is done (`deps.save`) and a run continues from the
- * saved step, so a process cut off anywhere finds its way on without a second push, PR or merge.
- */
-
+/** Own-repository landing: leak check, push, PR, pinned squash merge after CI, local base sync, cleanup.
+ * Injected git/gh steps persist via deps.save and resume after interruption without duplicate pushes, PRs or merges. */
 const CI_GRACE_MS = 300_000;
 const CI_TIMEOUT_MS = 3_600_000;
 export const BOUNCES_MAX = 3;
@@ -260,10 +256,7 @@ async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
 	let ci: CiRead;
 	try {
 		const view = await viewPr(run);
-		if (view.state === "MERGED") {
-			advance(run, { ...(view.mergeCommit === undefined ? {} : { mergedSha: view.mergeCommit }), step: "merged" });
-			return undefined;
-		}
+		if (view.state === "MERGED") return mergedStep(run, view);
 		if (view.state === "CLOSED") return held("PR이 머지 없이 닫혔습니다.");
 		if (view.headRefOid !== state.pushedSha)
 			return held(`PR head가 바뀜(${shortSha(view.headRefOid)}) — 검사한 커밋이 아닙니다.`);
@@ -293,10 +286,7 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	const first = await tryViewPr(run);
 	if (!first.ok) return { kind: "waiting", warn: first.warn };
 	const { view } = first;
-	if (view.state === "MERGED") {
-		advance(run, { ...(view.mergeCommit === undefined ? {} : { mergedSha: view.mergeCommit }), step: "merged" });
-		return undefined;
-	}
+	if (view.state === "MERGED") return mergedStep(run, view);
 	if (view.state === "CLOSED") return held("PR이 머지 없이 닫혔습니다.");
 	if (run.state.step === "ci-green") {
 		if (view.headRefOid !== pinned)

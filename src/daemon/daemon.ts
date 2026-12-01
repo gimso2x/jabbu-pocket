@@ -6,7 +6,7 @@ import { ChannelRegistry } from "../channel/registry";
 import { cutCodePointSafe, errorFields, errorText, escapeMrkdwn, oneLine } from "../channel/text";
 import { type JabbuConfig, loadConfig, primaryOwnerUserId, WEB_OWNER_USER_ID } from "../config";
 import { idleKeepOptions } from "../core/idle-keep";
-import { coldResumeTokens, formatColdResumeNotice } from "../core/mailbox-cold-resume";
+import { coldResumeTokens, formatColdResumeNotice, formatLargeLaneSessionNotice } from "../core/mailbox-cold-resume";
 import type { ThreadSource } from "../core/mailbox-thread-context";
 import { TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { OriginRouter, sessionDirFor } from "../core/origin";
@@ -72,6 +72,7 @@ import {
 } from "./daemon-context";
 import { answerDialogsFor, cwdFor, floorsSurfaceFor, hostToolsFor, peerTouched } from "./daemon-host-tools";
 import { handleIpc } from "./daemon-ipc";
+import { seedEstablishedOnboarding } from "./daemon-onboarding";
 import { DaemonOpsPanel } from "./daemon-ops-panel";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
@@ -355,6 +356,7 @@ export class Daemon {
 		store.setPeerCallPolicy(peerCallPolicyOf(config));
 		store.setAlertChannel({ discord: config.channels.discord?.alertChannelId });
 		this.#store = store;
+		seedEstablishedOnboarding(store, log);
 		// The wiki result notes; `config.wikiNotes` is read on every use, so a reload turns them on or off.
 		const wikiNotes = new WikiNotes({
 			config: () => this.#options.config.wikiNotes,
@@ -511,6 +513,7 @@ export class Daemon {
 			onColdCache: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatColdCacheNotice(info)),
 			coldResumeRotateTokens: () => coldResumeTokens(this.#options.config),
 			onColdResumeRotated: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatColdResumeNotice(info)),
+			onLargeLaneSession: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatLargeLaneSessionNotice(info)),
 			onSessionMismatch: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatSessionMismatchNotice(info)),
 			// A monitor's turn has no thread to warn: the log line is its record.
 			onTurnCostCap: (info) => {
@@ -686,6 +689,8 @@ export class Daemon {
 		);
 		if (started.length > 0 && failed.length === started.length)
 			throw new Error(`every chat adapter failed to start: ${failed.join(", ")}`, { cause: firstError });
+		// A stop that landed during adapter start ends the boot here: the tail below must not run after the shutdown.
+		if (this.#stopped) throw new Error("daemon stopped before start");
 
 		// A waiting click cannot outlive the process: expire every pending card and say so on them.
 		void this.#broker.expireStale(false).catch((error) => log.warn("approval_expire_failed", { error: String(error) }));
@@ -728,6 +733,8 @@ export class Daemon {
 			dispatchPending(this.#ctx, originKey);
 		// A [TASK] closed `done` while the daemon was down gets its note now.
 		await wikiNotes.backfillTasks();
+		// A stop that landed during the backfill ends the boot here: no re-armed timer, no daemon_ready after the stop.
+		if (this.#stopped) throw new Error("daemon stopped before start");
 		this.#timer = setInterval(() => {
 			// Chained, so the shutdown wait sees every sweep: an overlapping tick waits behind the running one.
 			this.#sweeping = this.#sweeping.then(() => this.sweep());
@@ -1029,10 +1036,8 @@ export class Daemon {
 		return { ok: true, opRefs: opRefs.length, approvals: cancelled };
 	}
 
-	/**
-	 * `jabbu-pocket reload` / SIGHUP: re-reads config.json and applies the live fields (see `LIVE_FIELDS`); restart-bound
-	 * fields are reported, not applied. An unreadable or invalid file keeps the running config untouched.
-	 */
+	/** `jabbu-pocket reload` / SIGHUP: re-reads config.json and applies the live fields (see `LIVE_FIELDS`); restart-bound
+	 * fields are reported, not applied. An unreadable or invalid file keeps the running config untouched. */
 	reloadConfig(trigger: "ipc" | "sighup"): ReloadResult {
 		const current = this.#options.config;
 		let fresh: JabbuConfig;
@@ -1098,10 +1103,8 @@ export class Daemon {
 		postThreadNotices(this.#ctx, threads, RESTART_NOTICE_TEXT.draining);
 	}
 
-	/**
-	 * Consumes the drain marker: "back" at the next start (a marker older than {@link RESTART_NOTICE_STALE_MS} is an
-	 * unrelated leftover and is dropped silently), "cancelled" when the drain ends without a restart.
-	 */
+	/** Consumes the drain marker: "back" at the next start (a marker older than {@link RESTART_NOTICE_STALE_MS} is an
+	 * unrelated leftover and is dropped silently), "cancelled" when the drain ends without a restart. */
 	#announceMarker(kind: "back" | "cancelled"): void {
 		const { config } = this.#options;
 		const marker = takeRestartMarker(config.homeDir, (reason) =>
@@ -1163,11 +1166,9 @@ export class Daemon {
 		return router?.draining ? { ...withFreeze, drain: this.drainCounts() } : withFreeze;
 	}
 
-	/**
-	 * `jabbu-pocket inject`: the bot posts a `🧪 inject <nonce>` root message in the conversation and feeds the owner
+	/** `jabbu-pocket inject`: the bot posts a `🧪 inject <nonce>` root message in the conversation and feeds the owner
 	 * message through that platform adapter's own path (same normalizeInbound, same fencing of `quoted`), threaded under
-	 * that root (with `thread`: a reply in that existing thread, and the owner message a reply of it).
-	 */
+	 * that root (with `thread`: a reply in that existing thread, and the owner message a reply of it). */
 	async inject(request: InjectRequest): Promise<InjectResult> {
 		if (this.#adapters.size === 0) throw new Error("daemon not started");
 		if (request.asOwner !== true) throw new Error("inject requires --as-owner");
@@ -1283,20 +1284,14 @@ export class Daemon {
 		await this.#boundedIdle(Promise.allSettled(this.#bgSweeps.values()), "stop_sweep_timeout");
 		await this.#monitors?.idle();
 		await this.#drainRunningTurns();
-		await this.#reviewIdleBounded();
+		// Bounded, because the fence in `stop()` starts nothing new: this only waits out a review already in flight
+		// (still orphaned past the bound); a candidate pass waits on a click, its writes done.
+		await this.#boundedIdle(this.#review.idle(), "stop_review_timeout");
 		await this.#opsPanel.idle();
 		await this.#quota.idle();
 		await this.#router?.close();
 		this.#store?.close();
 		this.#log.info("daemon_stop", { boot: this.#options.bootId });
-	}
-
-	/**
-	 * The bounded wait for a running skill review: the fence in `stop()` starts nothing new, so this only waits out
-	 * a review already in flight (still orphaned past the bound); a candidate pass waits on a click, its writes done.
-	 */
-	async #reviewIdleBounded(): Promise<void> {
-		await this.#boundedIdle(this.#review.idle(), "stop_review_timeout");
 	}
 
 	/** Runs `work` under the stop-drain bound; a bound expiry warns `event` instead of hanging the stop. */

@@ -81,10 +81,37 @@ export function treeLineHits(tree: string, files: readonly string[], patterns: r
 /** `](target` of an inline markdown link; the target is `<…>` or runs to whitespace or `)`. */
 const MD_LINK = /\]\(\s*(<[^>]*>|[^)\s]*)/g;
 
+/**
+ * `line` without its inline code spans. As in GFM, a run of N backticks opens a span that closes at the next run of
+ * exactly N; a run with no such closer is literal text. (`[^`]*` pairing would let ` ```copy ` flip every later span.)
+ */
+function withoutCodeSpans(line: string): string {
+	let out = "";
+	let i = 0;
+	while (i < line.length) {
+		if (line[i] !== "`") {
+			out += line[i];
+			i += 1;
+			continue;
+		}
+		let end = i;
+		while (line[end] === "`") end += 1;
+		const run = line.slice(i, end);
+		const close = new RegExp(`(?<!\`)${run}(?!\`)`, "g");
+		close.lastIndex = end;
+		const closed = close.exec(line);
+		if (closed === null) {
+			out += run;
+			i = end;
+		} else i = closed.index + run.length;
+	}
+	return out;
+}
+
 /** The relative link targets of one markdown line (code spans dropped), as paths relative to the tree root. */
 function linkTargets(path: string, line: string): string[] {
 	const targets: string[] = [];
-	for (const match of line.replace(/`[^`]*`/g, "").matchAll(MD_LINK)) {
+	for (const match of withoutCodeSpans(line).matchAll(MD_LINK)) {
 		const raw = (match[1] ?? "").replace(/^<|>$/g, "").split(/[#?]/)[0] ?? "";
 		if (raw === "" || raw.startsWith("//") || /^[a-z][a-z0-9+.-]*:/i.test(raw)) continue;
 		let decoded = raw;
