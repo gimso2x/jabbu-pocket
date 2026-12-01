@@ -80,6 +80,22 @@ describe("deadLinkHits: code spans", () => {
 	});
 });
 
+describe("deadLinkHits: code fences", () => {
+	const hits = (lines: string[]) => deadLinkHits([{ path: "docs/a.md", lines }], () => false);
+
+	test("a shorter or other-marker fence run is fence content, not a closer", () => {
+		// GFM: a closer needs the opener's marker at no shorter a run.
+		expect(hits(["````", "```", "[x](gone.md)", "````", "[y](also-gone.md)"])).toEqual(["docs/a.md:5"]);
+		expect(hits(["```", "~~~", "[x](gone.md)", "```", "[y](also-gone.md)"])).toEqual(["docs/a.md:5"]);
+	});
+
+	test("a fence opener allows no more than three spaces of indent", () => {
+		// GFM: 4+ spaces make an indented code block, not a fence.
+		expect(hits(["    ```", "[x](gone.md)"])).toEqual(["docs/a.md:2"]);
+		expect(hits(["   ```", "[x](gone.md)"])).toEqual([]);
+	});
+});
+
 describe("checkLeaks: refusals that are no pass", () => {
 	test("a missing denylist file is ok:false", async () => {
 		const f = fixture();
