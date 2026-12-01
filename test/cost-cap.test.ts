@@ -213,6 +213,18 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 	const usageLine = (ms: number, total: number): string =>
 		JSON.stringify({ type: "model_usage", timestamp: new Date(ms).toISOString(), usage: { cost: { total } } });
 
+	/** A session file holding `lines` after the `e1`/`e2` seed entries the fake store reports as the turn's cursor. */
+	function sessionWithModelUsage(name: string, turnStart: number, lines: string[]): string {
+		const sessionFile = join(dir, "sessions", `${name}.jsonl`);
+		mkdirSync(dirname(sessionFile), { recursive: true });
+		const seed = [
+			{ id: "e1", type: "model_change", timestamp: new Date(turnStart - 60_000).toISOString() },
+			{ id: "e2", type: "thinking_level_change", timestamp: new Date(turnStart - 30_000).toISOString() },
+		].map((record) => JSON.stringify(record));
+		writeFileSync(sessionFile, `${[...seed, ...lines].join("\n")}\n`);
+		return sessionFile;
+	}
+
 	test("own $0.5 stays under turnUsd=1, but + in-window sub-agent $0.6 crosses it: one warning with the summed total", async () => {
 		costCap = { turnUsd: 1 };
 		clock.t = Date.parse("2026-11-10T12:00:00Z");
@@ -373,6 +385,115 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		expect(bodies()).toHaveLength(1);
 		expect(bodies()[0]).toContain("비용 상한 $1.00의 3배를 넘어 턴을 멈췄습니다");
 		expect(bodies()[0]).toContain("이번 턴 $3.00");
+	});
+
+	test("a turn whose own session gains in-window model_usage is stopped by the sweep", async () => {
+		costCap = { turnUsd: 1 };
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const turnStart = clock.now();
+		const sessionFile = sessionWithModelUsage("main-usage-stop", turnStart, []);
+		router = buildRouter({ sessionFile });
+		const driver = await startTurn("도중에 압축되는 턴");
+		const settled = Promise.withResolvers<void>();
+		const off = driver.onFinal(() => {
+			off();
+			settled.resolve();
+		});
+		clock.advance(5_000);
+		driver.emitTestEvent(usageEvent(0.5));
+		await router.mailbox(ORIGIN).sweepIdle();
+		expect(capWarnings).toHaveLength(0);
+		// The compaction spend lands in the session file after the last message: only the sweep's re-read sees it.
+		appendFileSync(sessionFile, `${usageLine(turnStart + 2_000, 2.6)}\n`);
+		expect(router.sweepStalls()).toBe(0);
+		await settled.promise;
+		await router.mailbox(ORIGIN).sweepIdle();
+		expect(driver.calls).toContain("abort");
+		expect(bodies()).toHaveLength(1);
+		expect(bodies()[0]).toContain("비용 상한 $1.00의 3배를 넘어 턴을 멈췄습니다");
+		expect(bodies()[0]).toContain("이번 턴 $3.10");
+	});
+
+	test("a model_usage record from before the turn start is not added: own $0.5 + in-window $0.1 stays under", async () => {
+		costCap = { turnUsd: 1 };
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const turnStart = clock.now();
+		router = buildRouter({
+			sessionFile: sessionWithModelUsage("main-usage-before", turnStart, [
+				usageLine(turnStart - 7_200_000, 5),
+				usageLine(turnStart + 2_000, 0.1),
+			]),
+		});
+		const driver = await startTurn("앞선 턴의 압축 기록이 있는 턴");
+		clock.advance(5_000);
+		driver.emitTestEvent(usageEvent(0.5));
+		await router.mailbox(ORIGIN).sweepIdle();
+		expect(capWarnings).toHaveLength(0);
+		expect(driver.calls).not.toContain("abort");
+		driver.release();
+		await router.mailbox(ORIGIN).sweepIdle();
+	});
+
+	test("a tail-waiting turn whose sub-agent spends is still stopped by the sweep", async () => {
+		costCap = { turnUsd: 1 };
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const turnStart = clock.now();
+		router = buildRouter({ sessionFile: sessionWithSubAgent("sub-tail", [usageLine(turnStart + 2_000, 3)]) });
+		const record = msg("꼬리 대기 중 하위를 돌리는 턴");
+		await router.route(record);
+		const driver = drivers.at(-1);
+		if (driver === undefined) throw new Error("the mailbox started no driver");
+		const opRef = store.getInbound(record.platformMessageId)?.opRef;
+		if (opRef === undefined) throw new Error("the turn has no opRef");
+		const settled = Promise.withResolvers<void>();
+		const off = driver.onFinal(() => {
+			off();
+			settled.resolve();
+		});
+		clock.advance(5_000);
+		// The prompt yielded and the driver entered its tail wait: the silence is expected, so no stall begins —
+		// but the sweep still re-reads the sub-agent spend and judges the turn cap.
+		driver.emitTestEvent({ type: "tail_wait_start", opRef });
+		expect(router.sweepStalls()).toBe(0);
+		await settled.promise;
+		await router.mailbox(ORIGIN).sweepIdle();
+		expect(driver.calls).toContain("abort");
+		expect(bodies()).toHaveLength(1);
+		expect(bodies()[0]).toContain("비용 상한 $1.00의 3배를 넘어 턴을 멈췄습니다");
+		expect(bodies()[0]).toContain("이번 턴 $3.00");
+	});
+
+	test("a turn aborted at 3x still delivers the complete answer it had already written", async () => {
+		costCap = { turnUsd: 1 };
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const turnStart = clock.now();
+		router = buildRouter({ sessionFile: sessionWithSubAgent("sub-abort-answer", [usageLine(turnStart + 2_000, 3)]) });
+		const record = msg("답을 쓰고 멈추는 턴");
+		await router.route(record);
+		const driver = drivers.at(-1);
+		if (driver === undefined) throw new Error("the mailbox started no driver");
+		const opRef = store.getInbound(record.platformMessageId)?.opRef;
+		if (opRef === undefined) throw new Error("the turn has no opRef");
+		const settled = Promise.withResolvers<void>();
+		const off = driver.onFinal(() => {
+			off();
+			settled.resolve();
+		});
+		const answer = "배포 완료: 단계 12개를 모두 확인했고 오류는 없습니다.";
+		// A stop-ended answer is held as pendingAnswer until the next flush event; the cost-cap abort that
+		// follows comes from the sub-agent re-read, with no message_end in between to flush it.
+		clock.advance(5_000);
+		driver.emitTestEvent({
+			type: "message_end",
+			message: { role: "assistant", content: [{ type: "text", text: answer }], stopReason: "stop" },
+		});
+		await settled.promise;
+		await router.mailbox(ORIGIN).sweepIdle();
+		expect(driver.calls).toContain("abort");
+		const rows = store.listDeliveries({ originKey: ORIGIN }).map((d) => [d.opRef, d.body]);
+		expect(rows).toHaveLength(2);
+		expect(rows[0]).toEqual([`${opRef}:interim:0`, answer]);
+		expect(rows[1]).toEqual([opRef, expect.stringContaining("비용 상한 $1.00의 3배를 넘어 턴을 멈췄습니다")]);
 	});
 
 	test("a wedged turn still charges in-window sub-agent spend from the cached session file", async () => {
@@ -542,6 +663,50 @@ describe("AC-2: daily ledger", () => {
 		expect(logLines.some((line) => line.includes("event=usage_daily_failed"))).toBe(false);
 	});
 
+	test("a turn straddling KST midnight charges each day its own spend, not all of it to the new day", async () => {
+		// 2026-11-10T14:59:00Z is 23:59 KST; the turn's two calls land on either side of midnight.
+		clock.t = Date.parse("2026-11-10T14:59:00Z");
+		const turnStart = clock.now();
+		const sessionFile = join(dir, "sessions", "session.jsonl");
+		mkdirSync(dirname(sessionFile), { recursive: true });
+		// `e2` is the leaf the fake store reports as the start cursor; `a1` is the old day's call, `a2` the new day's.
+		writeFileSync(
+			sessionFile,
+			`${[
+				{ id: "e1", type: "model_change", timestamp: new Date(turnStart - 60_000).toISOString() },
+				{ id: "e2", type: "thinking_level_change", timestamp: new Date(turnStart - 30_000).toISOString() },
+				{
+					id: "a1",
+					type: "message",
+					timestamp: new Date(turnStart + 30_000).toISOString(),
+					message: { role: "assistant", usage: { cost: { total: 1 } } },
+				},
+				{
+					id: "a2",
+					type: "message",
+					timestamp: new Date(turnStart + 90_000).toISOString(),
+					message: { role: "assistant", usage: { cost: { total: 2 } } },
+				},
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		sessionStore = new FakeSessionStore();
+		router = buildRouter({ sessionFile });
+		const driver = await startTurn("자정을 넘는 턴");
+		driver.emitTestEvent(usageEvent(1));
+		clock.advance(120_000);
+		await finishTurn(driver);
+
+		const oldDay = localDay(turnStart, "Asia/Seoul");
+		const newDay = localDay(turnStart + 120_000, "Asia/Seoul");
+		expect(newDay).not.toBe(oldDay);
+		expect(store.dailyCost(oldDay, ORIGIN)).toBeCloseTo(1, 6);
+		expect(store.dailyCost(newDay, ORIGIN)).toBeCloseTo(2, 6);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${sessionFile}\ta2`);
+		expect(logLines.some((line) => line.includes("event=usage_daily_failed"))).toBe(false);
+	});
+
 	test("depth 2 sub-agents count once each: own $1 + child $1 + grandchild $2 = $4, past the depth cap skipped", async () => {
 		const t0 = Date.parse("2026-11-10T12:00:00Z");
 		const at = (ms: number): string => new Date(t0 + ms).toISOString();
@@ -568,8 +733,14 @@ describe("AC-2: daily ledger", () => {
 		writeFileSync(join(stem, "sub-a", "nested-b.jsonl"), usageLine(3_000, 2));
 		writeFileSync(join(stem, "sub-a", "nested-b", "too-deep.jsonl"), usageLine(4_000, 8));
 
-		const got = await sessionWindowCost({ sessionFile, afterEntryId: "u0", from: t0, to: t0 + 10_000 });
-		expect(got).toEqual({ cost: 4, calls: 3, lastEntryId: "a1" });
+		const got = await sessionWindowCost({
+			sessionFile,
+			afterEntryId: "u0",
+			from: t0,
+			to: t0 + 10_000,
+			timezone: "Asia/Seoul",
+		});
+		expect(got).toEqual({ cost: 4, calls: 3, lastEntryId: "a1", byDay: [{ day: "20261110", cost: 4, calls: 3 }] });
 	});
 
 	test("sessionWindowCost returns lastEntryId across non-usage entries, ignores session headers, and throws EntryNotFoundError", async () => {
@@ -594,28 +765,41 @@ describe("AC-2: daily ledger", () => {
 				.map((record) => JSON.stringify(record))
 				.join("\n")}\n`,
 		);
-		expect(await sessionWindowCost({ sessionFile, afterEntryId: "u0", from: t0, to: t0 + 10_000 })).toEqual({
+		expect(
+			await sessionWindowCost({ sessionFile, afterEntryId: "u0", from: t0, to: t0 + 10_000, timezone: "Asia/Seoul" }),
+		).toEqual({
 			cost: 0.5,
 			calls: 1,
 			lastEntryId: "c1",
+			byDay: [{ day: "20261110", cost: 0.5, calls: 1 }],
 		});
-		expect(await sessionWindowCost({ sessionFile, afterEntryId: "c1", from: t0, to: t0 + 10_000 })).toEqual({
+		expect(
+			await sessionWindowCost({ sessionFile, afterEntryId: "c1", from: t0, to: t0 + 10_000, timezone: "Asia/Seoul" }),
+		).toEqual({
 			cost: 0,
 			calls: 0,
 			lastEntryId: "c1",
+			byDay: [],
 		});
 		await expect(
-			sessionWindowCost({ sessionFile, afterEntryId: "missing", from: t0, to: t0 + 10_000 }),
+			sessionWindowCost({ sessionFile, afterEntryId: "missing", from: t0, to: t0 + 10_000, timezone: "Asia/Seoul" }),
 		).rejects.toThrow(EntryNotFoundError);
 
 		const headerOnly = join(dir, "sessions", "header-only.jsonl");
 		writeFileSync(headerOnly, `${JSON.stringify({ type: "session", id: "sess-hdr", timestamp: at(0) })}\n`);
-		expect(await sessionWindowCost({ sessionFile: headerOnly, afterEntryId: null, from: t0, to: t0 + 10_000 })).toEqual(
-			{
-				cost: 0,
-				calls: 0,
-			},
-		);
+		expect(
+			await sessionWindowCost({
+				sessionFile: headerOnly,
+				afterEntryId: null,
+				from: t0,
+				to: t0 + 10_000,
+				timezone: "Asia/Seoul",
+			}),
+		).toEqual({
+			cost: 0,
+			calls: 0,
+			byDay: [],
+		});
 	});
 
 	test("sessionWindowCost defers usage past the last id-bearing record and charges it once on the next call", async () => {
@@ -638,10 +822,13 @@ describe("AC-2: daily ledger", () => {
 				.map((record) => JSON.stringify(record))
 				.join("\n")}\n`,
 		);
-		expect(await sessionWindowCost({ sessionFile, afterEntryId: "u0", from: t0, to: t0 + 10_000 })).toEqual({
+		expect(
+			await sessionWindowCost({ sessionFile, afterEntryId: "u0", from: t0, to: t0 + 10_000, timezone: "Asia/Seoul" }),
+		).toEqual({
 			cost: 1,
 			calls: 1,
 			lastEntryId: "a1",
+			byDay: [{ day: "20261110", cost: 1, calls: 1 }],
 		});
 		appendFileSync(
 			sessionFile,
@@ -652,10 +839,13 @@ describe("AC-2: daily ledger", () => {
 				message: { role: "assistant", usage: { cost: { total: 0.25 } } },
 			})}\n`,
 		);
-		expect(await sessionWindowCost({ sessionFile, afterEntryId: "a1", from: t0, to: t0 + 10_000 })).toEqual({
+		expect(
+			await sessionWindowCost({ sessionFile, afterEntryId: "a1", from: t0, to: t0 + 10_000, timezone: "Asia/Seoul" }),
+		).toEqual({
 			cost: 0.75,
 			calls: 2,
 			lastEntryId: "a2",
+			byDay: [{ day: "20261110", cost: 0.75, calls: 2 }],
 		});
 	});
 

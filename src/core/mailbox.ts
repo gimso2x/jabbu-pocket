@@ -23,8 +23,8 @@ import {
 	CacheMonitor,
 	cacheCallOf,
 } from "../ops/cache-monitor";
-import { COST_CAP_STOP_PREFIX, messageCost } from "../ops/cost-cap";
-import { captureHeads } from "../ops/turn-heads";
+import { COST_CAP_STOP_PREFIX, messageCost } from "../ops/turn-cap";
+import { captureHeads, changedHeadRows, dropTurnHeads, saveTurnHeads } from "../ops/turn-heads";
 import { byteLength, redact } from "../redact";
 import { injectionWarning, scanForInjection } from "../safety/injection";
 import { peerTouchedTurnNotice } from "../safety/prompt";
@@ -41,7 +41,7 @@ import {
 } from "./mailbox-cold-resume";
 import { commandReply, waitingRows } from "./mailbox-commands";
 import { ContextMemory, type LiveViewWithContext } from "./mailbox-context";
-import { judgeTurnCost, recordDailyCost, refreshSubAgentCost } from "./mailbox-cost";
+import { judgeTurnCost, recordDailyCost, refreshTurnFileCost } from "./mailbox-cost";
 import { toolActivityText } from "./mailbox-helpers";
 import {
 	failedNotice,
@@ -296,7 +296,8 @@ export class OriginMailbox {
 					await this.#onFinal(driver, final, abortFailed);
 				}
 			}
-			const settled = this.#driver === undefined || (await this.#driver.state()).settled !== false;
+			const settled =
+				this.#driver === undefined || (await this.#driver.state().catch(() => ({ settled: false }))).settled !== false;
 			return { busy: this.#turn !== undefined, settled };
 		});
 	}
@@ -331,9 +332,9 @@ export class OriginMailbox {
 	}
 
 	/**
-	 * Reports a running turn that has emitted no omp event for `STALL_MS`, and re-reads its sub-agent transcripts so a quiet turn whose sub-agent is spending still gets judged against the turn cap. Synchronous and clock-driven, so the daemon
+	 * Reports a running turn that has emitted no omp event for `STALL_MS`, and re-reads its cost files (sub-agent transcripts, own `model_usage`) so a quiet turn still gets judged against the turn cap. Synchronous and clock-driven, so the daemon
 	 * sweep and fake-clock tests both call it; returns whether a new stall just began. Never while a host tool runs
-	 * (the child waits on jabbu, not its model) and never during a `tailWaiting` wait (that wait is expected).
+	 * (the child waits on jabbu, not its model) and never during a `tailWaiting` wait (that wait is expected) — the cost re-read still runs there.
 	 * Stalls of one turn merge: the first logs `stall_alert` and shows the stalled text; later ones log `stall_repeat`
 	 * (count, totalSilentMs) and leave the text alone until `STALL_RELEASE_MS` of calm. Every call also judges the
 	 * accumulated silence: a conversation turn past the threshold asks the owner once (never aborted), a monitor turn
@@ -341,25 +342,20 @@ export class OriginMailbox {
 	 */
 	checkStall(): boolean {
 		const turn = this.#turn;
-		if (!turn || this.#hostToolsRunning > 0 || turn.tailWaiting) return false;
+		if (!turn || this.#hostToolsRunning > 0) return false;
+		refreshTurnFileCost(this.#host, turn);
+		if (turn.tailWaiting) return false;
 		const { originKey, log, onStall, clock } = this.#deps;
 		const now = clock.now();
 		const silentMs = now - this.#lastEventAt;
-		let began = false;
-		if (!this.#stalled && silentMs >= STALL_MS) {
+		const began = !this.#stalled && silentMs >= STALL_MS;
+		if (began) {
 			this.#stalled = true;
-			began = true;
 			turn.stallCount += 1;
-			if (turn.stallCount === 1) log.warn("stall_alert", { origin: originKey, silentMs, opRef: turn.opRef });
-			else {
-				log.info("stall_repeat", {
-					origin: originKey,
-					silentMs,
-					opRef: turn.opRef,
-					count: turn.stallCount,
-					totalSilentMs: turn.stallSilentMs + silentMs,
-				});
-			}
+			const stallFields = { origin: originKey, silentMs, opRef: turn.opRef };
+			const totalSilentMs = turn.stallSilentMs + silentMs;
+			if (turn.stallCount === 1) log.warn("stall_alert", stallFields);
+			else log.info("stall_repeat", { ...stallFields, count: turn.stallCount, totalSilentMs });
 			if (!turn.stallShown) {
 				turn.stallShown = true;
 				onStall?.({ originKey, threadRef: turn.threadRef, stalled: true, silentMs });
@@ -369,8 +365,10 @@ export class OriginMailbox {
 			log.info("stall_released", { origin: originKey, opRef: turn.opRef, count: turn.stallCount });
 			onStall?.({ originKey, threadRef: turn.threadRef, stalled: false, silentMs });
 		}
-		void this.#judgeStall(turn, now);
-		refreshSubAgentCost(this.#host, turn);
+		void this.#judgeStall(turn, now).catch((error: unknown) => {
+			log.warn("stall_escalate_failed", { origin: originKey, opRef: turn.opRef, error: String(error) });
+			turn.stallEscalated = false;
+		});
 		return began;
 	}
 
@@ -443,13 +441,13 @@ export class OriginMailbox {
 
 	/**
 	 * Adds one assistant call's price to the running turn, judges the turn with what is known now, and re-reads the
-	 * turn's sub-agent transcripts off the actor's chain (a sub-agent may be spending while this session is quiet). The
-	 * judgement is repeated after that read, so a total crossing the ceiling only through sub-agents still warns and stops.
+	 * turn's cost files off the actor's chain (a sub-agent may be spending while this session is quiet, and its own
+	 * session file may have gained `model_usage` records). The judgement is repeated after that read, so a total crossing the ceiling only through those files still warns and stops.
 	 */
 	#accrueTurnCost(turn: ActiveTurn, message: unknown): void {
 		turn.costUsd += messageCost(message);
 		judgeTurnCost(this.#host, turn);
-		refreshSubAgentCost(this.#host, turn);
+		refreshTurnFileCost(this.#host, turn);
 	}
 
 	/**
@@ -581,7 +579,7 @@ export class OriginMailbox {
 		if (event.type === "message_end") this.#observeCache(event.message);
 		if (event.type === "message_end" && turn) this.#accrueTurnCost(turn, event.message);
 		// A `task` result is where sub-agent spend lands: re-read before the turn goes on, so the cap sees it.
-		if (event.type === "tool_execution_end" && event.toolName === "task" && turn) refreshSubAgentCost(this.#host, turn);
+		if (event.type === "tool_execution_end" && event.toolName === "task" && turn) refreshTurnFileCost(this.#host, turn);
 		if (turn && (event.type === "tool_execution_start" || event.type === "tool_execution_end"))
 			this.#observeTool(turn, event);
 		if (turn) this.#sendInterimOf(turn, event);
@@ -1075,15 +1073,14 @@ export class OriginMailbox {
 	async #recordHeadsAfter(turn: ActiveTurn): Promise<void> {
 		const before = turn.headsBefore;
 		const turnHeads = this.#deps.turnHeads;
-		if (before === undefined || turnHeads?.onCommitted === undefined) return;
+		if (before === undefined) return;
 		const { originKey, log } = this.#deps;
 		try {
+			dropTurnHeads(this.#deps.store, turn.opRef);
+			if (turnHeads?.onCommitted === undefined) return;
 			const after = await captureHeads([...before.keys()], { run: turnHeads.run, log });
 			const endedAt = this.#deps.clock.now();
-			const rows = [...before].flatMap(([repo, headBefore]) => {
-				const headAfter = after.get(repo);
-				return headAfter === undefined || headAfter === headBefore ? [] : [{ repo, headBefore, headAfter, endedAt }];
-			});
+			const rows = changedHeadRows(before, after, endedAt);
 			if (rows.length > 0)
 				await turnHeads.onCommitted({ originKey, opRef: turn.opRef, threadRef: turn.threadRef, rows });
 		} catch (error) {
@@ -1150,6 +1147,7 @@ export class OriginMailbox {
 		}
 		if (!recorded) return true;
 		this.#turn = newActiveTurn(this.#deps.clock, row, { opRef, entryCursor, headsBefore });
+		saveTurnHeads(store, opRef, headsBefore);
 		const turnModel = this.#turnModel();
 		if (turnModel !== undefined) this.#turn.model = turnModel;
 		this.#lastEventAt = this.#deps.clock.now();
@@ -1538,6 +1536,7 @@ export class OriginMailbox {
 					parts: ["⏸ 이 턴은 오너 멈춤 요청으로 중단됐습니다(레인 일시정지). 재개는 오너만 합니다."],
 				});
 			} else {
+				if (turn.pendingAnswer !== undefined) this.#recordInterim(turn, turn.pendingAnswer);
 				const rawReason = final.error ?? final.status;
 				this.#logTurnFailed(rawReason);
 				store.recordTurnFailure({
@@ -1604,6 +1603,7 @@ export class OriginMailbox {
 		try {
 			// The dispatched rows of the dead turn are answered with one notice; the prompt is never resent.
 			if (turn) {
+				if (turn.pendingAnswer !== undefined) this.#recordInterim(turn, turn.pendingAnswer);
 				// The dead child spent money too: charge the day as `#onFinal` does (its live total when the state is gone).
 				await recordDailyCost(this.#deps, driver, turn);
 				const codeReason = `omp_exited code=${info.code ?? "null"}`;

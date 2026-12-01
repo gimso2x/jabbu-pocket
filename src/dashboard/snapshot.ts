@@ -83,6 +83,7 @@ const SNAPSHOT_BUILD_TIMEOUT_MS = 30_000;
 const IPC_TIMEOUT_MS = 10_000;
 const HERDR_LOCAL_TIMEOUT_MS = 10_000;
 const HERDR_SSH_TIMEOUT_MS = 15_000;
+const HERDR_LIST_STDOUT_CAP = 1_000_000; // `agent list` stdout cap, the 1 MB of dispatch/omp.ts: a busy host's list fits
 const TASK_EVAL_TIMEOUT_MS = 15_000;
 const GIT_TIMEOUT_MS = 5_000;
 const CLOSED_TASK_DAYS = 7;
@@ -500,10 +501,7 @@ export const JOB_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const JOB_LIMIT = 50;
 /** A running job whose `updatedAt` is older than this reads as `stale`. */
 const JOB_STALE_MS = 10 * 60_000;
-/**
- * A `done` or `stopped` job, or a `running` one whose `pid` is gone (`dead`: its writer died without a final state),
- * leaves the list once its `updatedAt` is older than this.
- */
+/** A `done`/`stopped` job, or a `running` one whose `pid` is gone (`dead`), leaves once `updatedAt` is older than this. */
 const JOB_DONE_KEEP_MS = 24 * 3_600_000;
 /** A `failed` job stays longer to be looked at, then leaves once its `updatedAt` is older than this. */
 const JOB_FAILED_KEEP_MS = 7 * 24 * 3_600_000;
@@ -870,7 +868,7 @@ async function listHerdrAgents(target: HerdrTarget, run: ProcessRunner): Promise
 	const args = ["agent", "list"];
 	const cmd =
 		target.sshTarget === undefined ? [target.herdrBin, ...args] : herdrSshArgv(target.sshTarget, target.herdrBin, args);
-	const result = await run(cmd, { timeoutMs: target.timeoutMs });
+	const result = await run(cmd, { timeoutMs: target.timeoutMs, stdoutCap: HERDR_LIST_STDOUT_CAP });
 	if (result.code !== 0 || result.timedOut) {
 		const detail = result.timedOut
 			? "timed out"

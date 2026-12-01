@@ -23,3 +23,16 @@ export async function throwIfThreadDeleted(
 	if ((await port.channelInfo(target.threadTs, false)) === undefined)
 		throw new DiscordCallError("definitive", `discord thread deleted: ${target.threadTs}`, 404);
 }
+
+/**
+ * Whether the ledger knows `threadRef` as a thread (not as a channel-root message): a lane, or an inbound row
+ * recorded under a thread origin. A root command's row shares the thread-ref shape (`<channel>:<message id>`) but
+ * its origin is the channel, so it must keep the reply fallback — that is the AC-5 shape. Without `inboundOrigin`
+ * the two cannot be told apart, so the answer is false and the caller keeps the old fallback.
+ */
+export function isLedgerKnownThread(core: CoreSink, threadRef: string): boolean {
+	if (core.knowsThread?.(threadRef) !== true) return false;
+	if (core.inboundOrigin === undefined) return false;
+	const origin = core.inboundOrigin(threadRef);
+	return origin === undefined || isThreadOrigin(origin);
+}

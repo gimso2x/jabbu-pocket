@@ -1,4 +1,42 @@
+import { digest } from "./checker";
 import type { TaskRow, TaskTransitionRow } from "./ledger";
+
+/** `blocked:<transition id>:<reason hash>`: the reason is worker prose (`blocked_reason`), so the key carries its digest, not the text — otherwise every distinct reason is an ever-longer key. The flow view shows the transition's reason instead (see `taskFlowStatus`). */
+export const blockedNoticeKey = (since: number, reason: string): string => `blocked:${since}:${digest(reason)}`;
+
+/** `silence:<transition id>:<reason hash>`: the same shape as `blockedNoticeKey`, for the owner-silence fallback. */
+export const silenceNoticeKey = (since: number, reason: string): string => `silence:${since}:${digest(reason)}`;
+
+/**
+ * Notice-key families that grow one key per event (`resume:<ms>` on every resume, `pause:`/`unpause:` on every
+ * toggle, `blockretry:` on every retry prompt): only the newest few are ever read (`nudgeBase`, `latestMark`,
+ * `pendingBlockRetry`), so the rest are pruned. Other keys are dedup keys (one per distinct sha/reason) and stay.
+ */
+const PRUNED_NOTICE_FAMILIES = ["resume:", "restated-before:", "pause:", "unpause:", "blockretry:", "model-change:"];
+/** Newest keys kept per timestamped family. */
+const MAX_NOTICE_KEYS_PER_FAMILY = 10;
+/** A timestamped-family key older than this is dropped even when its family is under the cap. */
+const NOTICE_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+
+/**
+ * Drops timestamped-family keys past the per-family cap or the retention window (`now` is the ledger clock).
+ * Pure: `TaskLedger.recordNotice` and `#writePauseMark` apply it before writing, so `notices_json` stops growing forever.
+ */
+export function pruneNotices(notices: Record<string, number>, now: number): Record<string, number> {
+	const kept: Record<string, number> = {};
+	const byFamily = new Map<string, Array<[string, number]>>();
+	for (const [key, at] of Object.entries(notices)) {
+		const family = PRUNED_NOTICE_FAMILIES.find((prefix) => key.startsWith(prefix));
+		if (family === undefined) kept[key] = at;
+		else byFamily.set(family, [...(byFamily.get(family) ?? []), [key, at]]);
+	}
+	for (const list of byFamily.values()) {
+		list.sort((a, b) => b[1] - a[1]);
+		for (const [key, at] of list.slice(0, MAX_NOTICE_KEYS_PER_FAMILY))
+			if (now - at <= NOTICE_RETENTION_MS) kept[key] = at;
+	}
+	return kept;
+}
 
 /** Where the nudge count starts: the latest `resume:<ms>` mark of `resumeTask`, else the registration. */
 export function nudgeBase(row: TaskRow): number {

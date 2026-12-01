@@ -48,6 +48,7 @@ import { RemoteJudgeClock } from "./remote-judge";
 import { restatedHash } from "./resume-check";
 import {
 	agyLimitHeld,
+	blockedNoticeKey,
 	blockRetriesSince,
 	lastResumeAt,
 	nudgeBase,
@@ -417,7 +418,7 @@ export class TaskSweeper {
 			// Keyed by the block itself (its working → blocked transition): a resume and a new block report again,
 			// even for the same reason; repeated sweeps over one block stay silent.
 			const since = ledger.history(row.taskId).findLast((entry) => entry.toStatus === "blocked")?.transitionId ?? 0;
-			if (ledger.recordNotice(row.taskId, `blocked:${since}:${judgement.blockedReason}`)) {
+			if (ledger.recordNotice(row.taskId, blockedNoticeKey(since, judgement.blockedReason))) {
 				await this.#post(
 					row,
 					buildBlockedCard(row, judgement, this.#deps.ownerUserId, await this.#boardLink(row), step === "retried"),
@@ -591,8 +592,7 @@ export class TaskSweeper {
 		// After an apply reverted the code, the commit that broke the daemon must not be merged again unasked.
 		const hold = this.#deps.autoLandHold?.();
 		if (hold !== undefined) log.info("task_autoland_held", { task: row.taskId, reason: hold });
-		// A freeze stops every autonomous action, and merging unasked is one: the owner is asked instead. So does an
-		// owner pause of this one task.
+		// A freeze (or an owner pause of this task) stops autonomous actions, merging unasked too: the owner is asked.
 		const held = [
 			...(hold === undefined ? [] : [`autoland.hold: ${hold}`]),
 			...(this.#deps.frozen?.() === undefined ? [] : ["동결 중"]),

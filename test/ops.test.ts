@@ -38,6 +38,7 @@ import { GATE_RESOLVE_CLOSED_SWEEPS } from "../src/daemon/daemon-constants";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { checkBackupBundle, runDoctor } from "../src/daemon/doctor";
 import { SWEEP_HEARTBEAT_FILE } from "../src/daemon/heartbeat";
+import { callDaemon } from "../src/daemon/ipc";
 import { renderStatusText } from "../src/daemon/status-render";
 import type { EditMessageArgs } from "../src/discord/transport";
 import { herdrSshArgv, type ProcessRunner, type RunProcessResult } from "../src/dispatch/omp";
@@ -343,6 +344,31 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		clock.advance(STALL_MS);
 		router.sweepStalls();
 		expect(escalations).toHaveLength(2);
+	});
+
+	test("a stall escalation whose post rejects re-arms: the next stall check asks the owner again", async () => {
+		await router.route(msg("long task"));
+		const driver = drivers[0];
+		if (!driver) throw new Error("no driver was started");
+		for (let round = 0; round < STALL_NOTIFY_COUNT; round++) {
+			// Created on the last round only: a rejected promise with no handler yet would be unhandled.
+			if (round === STALL_NOTIFY_COUNT - 1) stallEscalateResult = Promise.reject(new Error("store locked"));
+			clock.advance(STALL_MS);
+			router.sweepStalls();
+			clock.advance(60_000);
+			driver.fire({ type: "tool_execution_update" });
+		}
+		expect(escalations).toHaveLength(1);
+		// The rejection takes two promise hops to reach the re-arm (await, then the catch on the voided call).
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(lines.some((l) => l.includes("event=stall_escalate_failed"))).toBe(true);
+		// The rejected notice re-arms the escalation: the next stall check asks again.
+		stallEscalateResult = Promise.resolve(true);
+		clock.advance(STALL_MS);
+		router.sweepStalls();
+		expect(escalations).toHaveLength(2);
+		expect(lines.filter((l) => l.includes("event=stall_escalated"))).toHaveLength(2);
 	});
 
 	test("conversation origin: one long silence past the time threshold asks the owner once", async () => {
@@ -1046,7 +1072,8 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 	 * `bootBackup` defaults to one that fails, so `backup_age` stays open from boot: most tests here use it as the
 	 * gate they open and close. The boot backup itself is tested with `runBackup`.
 	 */
-	async function startDaemon(
+	/** Builds the daemon without starting it, so a test can probe mid-`start()` behaviour. */
+	function buildDaemon(
 		options: {
 			gateSweepMs?: number;
 			failPrompts?: number;
@@ -1058,7 +1085,7 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 			/** Pass the default backup through: the worker path, not an injected runner. */
 			defaultBootBackup?: boolean;
 		} = {},
-	): Promise<void> {
+	): void {
 		const sessions = new FakeSessionStore();
 		const failPrompts = options.failPrompts ?? 0;
 		daemon = new Daemon({
@@ -1089,6 +1116,10 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 				return driver;
 			},
 		});
+	}
+
+	async function startDaemon(options: Parameters<typeof buildDaemon>[0] = {}): Promise<void> {
+		buildDaemon(options);
 		await daemon.start();
 		// Discord has no owner DM known from the config: the notices go to the home the owner has set.
 		daemon.store.setOwnerHome({ platform: "discord", conversationId: OWNER_DM });
@@ -1207,6 +1238,50 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		// The backup took seconds; a synchronous backup would have blocked the loop for all of it (0 beats).
 		expect(beats).toBeGreaterThan(10);
 	}, 60_000);
+
+	test("boot without a stamp: IPC answers while the boot backup is still running (r34 F2)", async () => {
+		expect(readStamp(join(home.dir, "backups"))).toBeUndefined();
+		// A bundle source big enough that tarring it takes seconds: incompressible, so gzip cannot shortcut it.
+		mkdirSync(join(home.dir, "sessions"), { recursive: true });
+		const chunk = randomBytes(1024 * 1024);
+		const big = join(home.dir, "sessions", "big.bin");
+		writeFileSync(big, chunk);
+		for (let i = 1; i < 120; i++) appendFileSync(big, chunk);
+		buildDaemon({ gateSweepMs: 5_000, defaultBootBackup: true });
+		let started = false;
+		const starting = daemon.start().then(() => {
+			started = true;
+		});
+		let answer: unknown;
+		try {
+			// Poll IPC until it answers; the answer must land while the backup is still running, or `apply`'s
+			// 120 s ready wait cannot see the daemon at all while the boot backup runs. The check runs the
+			// moment an answer arrives: on the old code IPC starts only after the backup, and
+			// `boot_backup_done` is logged first in that path, so a late answer fails here deterministically.
+			for (let attempt = 0; ; attempt++) {
+				let answered = false;
+				try {
+					answer = await callDaemon(daemon.socketPath, { op: "status" }, 2_000);
+					answered = true;
+				} catch {
+					if (started) throw new Error("IPC never answered before start() finished");
+					if (attempt > 3000) throw new Error("IPC never answered during the boot backup");
+					// sleep-ok: poll interval between IPC probes while the boot backup runs; bounded by the attempt cap.
+					await Bun.sleep(100);
+				}
+				if (answered) {
+					expect(lines.some((line) => line.includes("event=boot_backup_done"))).toBe(false);
+					break;
+				}
+			}
+		} finally {
+			await starting;
+		}
+		expect(answer).toMatchObject({ ok: true });
+		expect(readStamp(join(home.dir, "backups"))).toBeDefined();
+		expect(lines.some((line) => line.includes("event=boot_backup_done"))).toBe(true);
+		daemon.store.setOwnerHome({ platform: "discord", conversationId: OWNER_DM });
+	}, 120_000);
 
 	test("a failed boot backup is logged and backup_age still opens and DMs the owner", async () => {
 		await startDaemon({ gateSweepMs: 5_000 }); // the helper's boot backup fails

@@ -8,7 +8,7 @@ import type {
 	PostTarget,
 } from "../channel/port";
 import { cutCodePointSafe } from "../channel/text";
-import { TOP_LEVEL_TS } from "../core/normalize";
+import { TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { type DiscordEmbed, embedMentionText } from "./card";
 import { buttonRows, componentRows } from "./components";
 import { toDiscordEmoji } from "./emoji";
@@ -79,6 +79,8 @@ export class DiscordChannel implements ChannelPort {
 	/** Channel each message is in, from posts and clicks: a message id alone does not say which thread holds it. */
 	readonly #messageChannels = new Map<string, string>();
 	#buttonValues: ButtonValueLedger | undefined;
+	/** Ledger-known threads (`useKnownThread`): a 404 for one is a deleted thread, not a not-yet-created one. */
+	#knownThread: ((threadRef: string) => boolean) | undefined;
 
 	constructor(
 		transport: DiscordTransport,
@@ -92,6 +94,11 @@ export class DiscordChannel implements ChannelPort {
 	/** Keeps button values in `ledger` from now on (the binding passes the store). */
 	useButtonValues(ledger: ButtonValueLedger): void {
 		this.#buttonValues = ledger;
+	}
+
+	/** Fails posts to a ledger-known thread Discord no longer has, instead of replying in the parent channel. */
+	useKnownThread(predicate: (threadRef: string) => boolean): void {
+		this.#knownThread = predicate;
 	}
 
 	/** The `value` the button `customId` of `messageId` was posted with; `undefined` when it had none. */
@@ -189,9 +196,11 @@ export class DiscordChannel implements ChannelPort {
 			// can open a thread from that message later.
 			const info = await this.channelInfo(threadId, false);
 			if (info !== undefined && THREAD_TYPES.has(info.type)) return { channelId: threadId };
-			// A thread the gateway reported deleted is not a not-yet-created one: fail instead of replying in the
-			// parent channel, where the thread-scoped answer would leak into the channel body.
-			if (this.#deleted.has(threadId))
+			// A thread the gateway reported deleted is not a not-yet-created one: fail instead of replying in the parent
+			// channel (the answer would leak there). So is a ledger-known thread that 404s after a restart, but only in a
+			// server channel: a DM has no threads (its ref is a reply) and is not known as one until looked up.
+			const known = info === undefined && this.#knownThread?.(threadRefOf(conversationId, threadId)) === true;
+			if (this.#deleted.has(threadId) || (known && (await this.locate(conversationId))?.dm === false))
 				throw new DiscordCallError("definitive", `discord thread deleted: ${threadId}`, 404);
 		}
 		return { channelId: conversationId, messageReference: { messageId: threadId } };
