@@ -29,7 +29,8 @@ import type { WebChannel } from "./channel";
 import { retireStaleWebStatus } from "./stale-status";
 import { beginWebStatus } from "./status-begin";
 
-const TEXT_ATTACHMENT_EXT = /\.(?:txt|md|csv|json|log|yaml|yml|html|xml)$/i;
+const TEXT_ATTACHMENT_EXT =
+	/\.(?:txt|md|csv|json|log|yaml|yml|html|xml|js|ts|py|sh|ps1|rb|go|rs|sql|toml|ini|env|c|h|cpp|css|svg)$/i;
 const MAX_SCANNED_TEXT_BYTES = 1024 * 1024;
 
 /**

@@ -17,7 +17,9 @@ export const MAX_INBOUND_DOC_BYTES = 20 * 1024 * 1024;
 /** Text attachments up to this size are scanned for instruction-like passages. */
 const MAX_SCANNED_TEXT_BYTES = 1024 * 1024;
 /** Extensions (lowercase, from the file name) scanned as text whatever the mimetype says. */
-const SCANNED_TEXT_EXT = new Set(["txt", "md", "csv", "json", "log", "yaml", "yml", "html", "xml"]);
+const SCANNED_TEXT_EXT = new Set(
+	"txt md csv json log yaml yml html xml js ts py sh ps1 rb go rs sql toml ini env c h cpp css svg".split(" "),
+);
 
 const KNOWN_MIME_EXT: Record<string, string> = {
 	"image/png": "png",
