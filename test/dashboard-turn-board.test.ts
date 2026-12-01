@@ -493,6 +493,22 @@ const HERDR_HTML =
 	'<h3 class="h2">대화</h3><button class="more" type="button" data-before="c1">이전 대화 더 보기</button><article class="turn is-user"><p class="turn-head"><b>나</b><span>2분 전</span></p><div class="md"><p>고쳐 줘</p></div></article><article class="turn"><p class="turn-head"><b>omp</b><span>1분 전</span></p><details class="fold"><summary>생각</summary><div class="md"><p>생각 중</p></div></details><details class="fold tool-call"><summary><code class="mono"><b>bash</b></code> <span>ls</span> <span class="badge is-success">완료</span></summary><pre class="md-code"><code>a\nb</code></pre></details><details class="fold tool-call"><summary><code class="mono"><b>read</b></code> <span>x</span> <span class="badge is-danger">실패</span></summary><p class="turn-note">출력 없음</p></details><div class="md"><p><strong>끝</strong></p></div></article>';
 
 describe("conversation renderer", () => {
+	test("a tool output cut at 4000 units inside an emoji drops only the orphaned half and keeps the omitted count", () => {
+		const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+		const render = (output: string): string =>
+			renderConversation(
+				{ turns: [{ role: "assistant", ts: NOW, parts: [{ kind: "tool", name: "bash", summary: "ls", output }] }] },
+				"omp",
+				renderMarkdown,
+				NOW,
+			);
+		const split = render(`${"x".repeat(3_999)}😀 끝`);
+		expect(lone.test(split)).toBe(false);
+		expect(split).toContain(`<code>${"x".repeat(3_999)}</code>`);
+		expect(split).toContain("… 4자 생략");
+		expect(render(`${"x".repeat(3_998)}😀 끝`)).toContain(`<code>${"x".repeat(3_998)}😀</code>`);
+	});
+
 	test("AC-9: a tool part without its result reads 진행 중; herdr conversations draw exactly as before", () => {
 		const running = renderConversation(
 			{
