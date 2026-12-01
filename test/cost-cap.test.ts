@@ -463,6 +463,39 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		expect(bodies()[0]).toContain("이번 턴 $3.00");
 	});
 
+	test("a turn aborted at 3x still delivers the complete answer it had already written", async () => {
+		costCap = { turnUsd: 1 };
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const turnStart = clock.now();
+		router = buildRouter({ sessionFile: sessionWithSubAgent("sub-abort-answer", [usageLine(turnStart + 2_000, 3)]) });
+		const record = msg("답을 쓰고 멈추는 턴");
+		await router.route(record);
+		const driver = drivers.at(-1);
+		if (driver === undefined) throw new Error("the mailbox started no driver");
+		const opRef = store.getInbound(record.platformMessageId)?.opRef;
+		if (opRef === undefined) throw new Error("the turn has no opRef");
+		const settled = Promise.withResolvers<void>();
+		const off = driver.onFinal(() => {
+			off();
+			settled.resolve();
+		});
+		const answer = "배포 완료: 단계 12개를 모두 확인했고 오류는 없습니다.";
+		// A stop-ended answer is held as pendingAnswer until the next flush event; the cost-cap abort that
+		// follows comes from the sub-agent re-read, with no message_end in between to flush it.
+		clock.advance(5_000);
+		driver.emitTestEvent({
+			type: "message_end",
+			message: { role: "assistant", content: [{ type: "text", text: answer }], stopReason: "stop" },
+		});
+		await settled.promise;
+		await router.mailbox(ORIGIN).sweepIdle();
+		expect(driver.calls).toContain("abort");
+		const rows = store.listDeliveries({ originKey: ORIGIN }).map((d) => [d.opRef, d.body]);
+		expect(rows).toHaveLength(2);
+		expect(rows[0]).toEqual([`${opRef}:interim:0`, answer]);
+		expect(rows[1]).toEqual([opRef, expect.stringContaining("비용 상한 $1.00의 3배를 넘어 턴을 멈췄습니다")]);
+	});
+
 	test("a wedged turn still charges in-window sub-agent spend from the cached session file", async () => {
 		costCap = { turnUsd: 10 };
 		clock.t = Date.parse("2026-11-10T12:00:00Z");

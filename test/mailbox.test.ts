@@ -1890,6 +1890,19 @@ describe("mailbox: finished answers and wait notes reach the thread before the t
 		expect(store.getInbound(message.platformMessageId)?.state).toBe("answered");
 	});
 
+	test("AC-2: a turn whose child dies still delivers its held last answer before the failure notice", async () => {
+		const { opRef } = await heldTurn(waitTurn);
+		const driver = drivers[0] as SteerFailingDriver;
+		driver.crash(137);
+		await router.mailbox(ORIGIN).sweepIdle(); // runs behind the exit handler on the actor's chain
+		expect(rows()).toEqual([
+			[`${opRef}:interim:0`, FIRST],
+			[`${opRef}:interim:1`, NOTE],
+			[`${opRef}:interim:2`, LAST],
+			[opRef, expect.stringContaining("[turn failed] omp_exited code=137")],
+		]);
+	});
+
 	const CHANGED_FINALS: Array<[string, string, string]> = [
 		[
 			"success to failure",
