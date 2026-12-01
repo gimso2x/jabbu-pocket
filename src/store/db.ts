@@ -1522,7 +1522,7 @@ export class Store {
 			.run(sourceId, this.clock.now());
 	}
 
-	/** Records a turn once per repository it committed in, `repo=''` without commits (never twice); `true` = a new row. */
+	/** Records a committing turn once per repository (a turn is never recorded twice); `true` = a new row. */
 	addWikiTurn(input: WikiTurnInput): boolean {
 		return (
 			this.db
