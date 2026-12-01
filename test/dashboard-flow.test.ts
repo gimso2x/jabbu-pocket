@@ -315,7 +315,7 @@ describe("flow view", () => {
 		const flows = flowsOf(snapshot);
 		const page = renderDashboardPage(snapshot, { view: "flow" });
 		// The server-drawn view, not the shipped renderer source in the inline script.
-		const html = /<div id="main"[^>]*>([\s\S]*?)<\/div>\n<div class="search">/.exec(page)?.[1] ?? "";
+		const html = /<div id="main"[^>]*>([\s\S]*?)<\/div>\n<aside id="detail"/.exec(page)?.[1] ?? "";
 
 		const cards = html.split('<section class="flow-card').slice(1);
 		expect(cards.length).toBe(flows.length);
@@ -792,7 +792,7 @@ describe("a working TASK's elapsed and typical time", () => {
 	const boxOf = (html: string, id: string): string =>
 		new RegExp(`<a class="flow-box[^"]*" href="\\?view=flow&amp;item=${id}"[\\s\\S]*?</a>`).exec(html)?.[0] ?? "";
 	const flowHtml = (snapshot: DashboardSnapshot): string =>
-		/<div id="main"[^>]*>([\s\S]*?)<\/div>\n<div class="search">/.exec(
+		/<div id="main"[^>]*>([\s\S]*?)<\/div>\n<aside id="detail"/.exec(
 			renderDashboardPage(snapshot, { view: "flow" }),
 		)?.[1] ?? "";
 

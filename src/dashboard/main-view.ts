@@ -353,11 +353,13 @@ export function renderDashboardMain(
 			let order = 0;
 			const drawn = cards.map((entry) => rowOf(entry, id === "mine" && hitOf(entry) && order < 9 ? ++order : 0));
 			const rest = keep === 0 ? [] : drawn.splice(keep);
-			// `id` keeps the fold open across the redraw, like 최근 닫힘.
+			// `id` keeps the fold open across redraws; filtering opens folds with a lit row.
+			const openMore =
+				(q !== "" || staleOn) && cards.slice(keep).some((e) => hitOf(e) && (staleOn || !isStale(e, clock)));
 			const more =
 				rest.length === 0
 					? ""
-					: `<details class="closed" id="more-${id}"><summary>더 보기 <span class="count-chip">${rest.length}</span></summary>${rest.join("")}</details>`;
+					: `<details class="closed" id="more-${id}"${openMore ? " open" : ""}><summary>더 보기 <span class="count-chip">${rest.length}</span></summary>${rest.join("")}</details>`;
 			const body = `${drawn.join("")}${more}`;
 			// Below the head, not in it: the unread count of the rows and a button that reads them all.
 			const unreadCount = cards.filter((entry) => unread.has(entry.id)).length;
@@ -368,7 +370,7 @@ export function renderDashboardMain(
 			const recent =
 				id !== "done" || closed.length === 0 || idleInbox
 					? ""
-					: `<details class="closed" id="closed"><summary>최근 닫힘 <span class="count-chip">${closed.length}</span></summary>${closed
+					: `<details class="closed" id="closed"${q !== "" ? " open" : ""}><summary>최근 닫힘 <span class="count-chip">${closed.length}</span></summary>${closed
 							.map(
 								(task) =>
 									`<a class="closed-row" ${linkOf({ kind: "task", id: task.taskId })} data-row="${esc(task.taskId)}"><b>${esc(
