@@ -157,8 +157,7 @@ export class FakeOmpDriver implements OmpSessionDriver {
 
 	#append(entry: Pick<OmpEntry, "type" | "message">): OmpEntry {
 		const session = this.#require();
-		const parent = session.entries.at(-1);
-		const full: OmpEntry = { ...entry, id: `e${session.nextId++}`, parentId: parent?.id ?? null };
+		const full: OmpEntry = { ...entry, id: `e${session.nextId++}`, parentId: session.entries.at(-1)?.id ?? null };
 		session.entries.push(full);
 		return full;
 	}
@@ -188,6 +187,8 @@ export class FakeOmpDriver implements OmpSessionDriver {
 			scripted: Promise.withResolvers<void>(),
 		};
 		this.#turn = turn;
+		// Whether `agent_end` already went out for this turn; the `.catch` below reads it.
+		let ended = false;
 		void (async () => {
 			// Never settle before `prompt()` has resolved (same guarantee as the real driver).
 			await Promise.resolve();
@@ -219,25 +220,28 @@ export class FakeOmpDriver implements OmpSessionDriver {
 			if (this.#turn !== turn) return;
 			this.#turn = undefined;
 			this.#emit({ type: "agent_end" });
-			if (outcome === "abort") {
-				this.#emitFinal({ opRef, status: "aborted", text: "" });
-				return;
-			}
+			ended = true;
+			if (outcome === "abort") return void this.#emitFinal({ opRef, status: "aborted", text: "" });
 			if (this.#options.script) {
 				last ??= this.#playScript(this.#options.script(text, turn.steers));
-				this.#emitFinal({ opRef, status: "completed", text: last });
-				return;
+				return void this.#emitFinal({ opRef, status: "completed", text: last });
 			}
-			const reply = this.#options.respond
-				? this.#options.respond(text, turn.steers)
-				: `ECHO ${[text, ...turn.steers].join(" | ")}`;
+			const reply = this.#options.respond?.(text, turn.steers) ?? `ECHO ${[text, ...turn.steers].join(" | ")}`;
 			this.#append({
 				type: "message",
 				message: { role: "assistant", content: [{ type: "text", text: reply }], stopReason: "stop" },
 			});
 			const usage = this.#options.turnUsage?.(text);
 			this.#emitFinal({ opRef, status: "completed", text: reply, ...(usage === undefined ? {} : { usage }) });
-		})();
+		})().catch((error: unknown) => {
+			// A throwing `respond`/`script`/`turnUsage` ends the turn `error` instead of wedging the
+			// driver. `ended` tracks the `agent_end` already sent; a turn `stop()`/`crash()` took gets no final.
+			turn.scripted.resolve();
+			if (this.#turn !== turn && !ended) return;
+			this.#turn = undefined;
+			if (!ended) this.#emit({ type: "agent_end" });
+			this.#emitFinal({ opRef, status: "error", text: "", error: String(error) });
+		});
 		return opRef;
 	}
 
