@@ -1248,6 +1248,105 @@ describe("r33 F3 merged PR with a foreign head (stubbed deps)", () => {
 		expect(gitCalls.some((argv) => argv.includes("cherry"))).toBe(false);
 		expect(gitCalls.some((argv) => argv.includes("merge-base"))).toBe(false);
 	});
+
+	/** Stubbed landing deps with a scripted sequence of `gh pr view` answers and a `gh pr merge` exit code. */
+	function stubSeq(
+		views: { state: string; headRefOid: string }[],
+		mergeCode: number,
+		cherry: string,
+	): { deps: PrLandDeps; gitCalls: string[][]; seen: { views: number; merges: number } } {
+		const gitCalls: string[][] = [];
+		const seen = { views: 0, merges: 0 };
+		const deps: PrLandDeps = {
+			git: async (argv) => {
+				gitCalls.push(argv);
+				if (argv.includes("merge-base")) return { code: 1, stdout: "", stderr: "" };
+				if (argv.includes("cherry")) return { code: 0, stdout: cherry, stderr: "" };
+				return { code: 0, stdout: "", stderr: "" };
+			},
+			tools: {
+				git: async () => ({ code: 0, stdout: "", stderr: "" }),
+				gh: async (argv) => {
+					if (argv[0] === "pr" && argv[1] === "view") {
+						const view = views[seen.views] ?? views[views.length - 1];
+						seen.views += 1;
+						return {
+							code: 0,
+							stdout: JSON.stringify({
+								state: view?.state,
+								headRefOid: view?.headRefOid,
+								mergeCommit: { oid: merged },
+								title: "t",
+								body: "b",
+							}),
+							stderr: "",
+						};
+					}
+					if (argv[0] === "pr" && argv[1] === "merge") {
+						seen.merges += 1;
+						return { code: mergeCode, stdout: "", stderr: mergeCode === 0 ? "" : "already merged" };
+					}
+					return { code: 1, stdout: "", stderr: `unexpected gh ${argv.join(" ")}` };
+				},
+			},
+			signal: new AbortController().signal,
+			checkLeaks: async () => ({ ok: true }),
+			gitleaks: undefined,
+			removeWorktree: async () => {},
+			now: () => 10,
+			save: () => {},
+		};
+		return { deps, gitCalls, seen };
+	}
+
+	test("mergePr post-merge read: a PR merged by hand on a foreign head holds, without landing (r39 B-F3)", async () => {
+		const dir = tempDir("jabbu-pr-land-r39f3-");
+		const { deps, seen } = stubSeq(
+			[
+				{ state: "OPEN", headRefOid: sha },
+				{ state: "MERGED", headRefOid: foreign },
+			],
+			1,
+			`+ ${sha}\n`,
+		);
+		const outcome = await pollPrLanding(input(dir, "ci-green"), deps);
+		expect(outcome).toMatchObject({
+			kind: "held",
+			reason: "보류: PR이 다른 커밋으로 머지됨 — 검사한 커밋이 아닙니다.",
+		});
+		expect(seen).toMatchObject({ views: 2, merges: 1 });
+	});
+
+	test("mergePr post-merge read: a foreign head whose judged commit is in the base by equal patch still lands (r39 B-F3)", async () => {
+		const dir = tempDir("jabbu-pr-land-r39f3-");
+		const { deps, seen } = stubSeq(
+			[
+				{ state: "OPEN", headRefOid: sha },
+				{ state: "MERGED", headRefOid: foreign },
+			],
+			1,
+			`- ${sha}\n`,
+		);
+		const outcome = await pollPrLanding(input(dir, "ci-green"), deps);
+		expect(outcome).toMatchObject({ kind: "landed", mergedSha: merged });
+		expect(seen).toMatchObject({ views: 2, merges: 1 });
+	});
+
+	test("mergePr post-merge read: the bot's own merge (exit 0) lands without a cherry check (r39 B-F3)", async () => {
+		const dir = tempDir("jabbu-pr-land-r39f3-");
+		const { deps, gitCalls, seen } = stubSeq(
+			[
+				{ state: "OPEN", headRefOid: sha },
+				{ state: "MERGED", headRefOid: foreign },
+			],
+			0,
+			`+ ${sha}\n`,
+		);
+		const outcome = await pollPrLanding(input(dir, "ci-green"), deps);
+		expect(outcome).toMatchObject({ kind: "landed", mergedSha: merged });
+		expect(seen).toMatchObject({ views: 2, merges: 1 });
+		expect(gitCalls.some((argv) => argv.includes("cherry"))).toBe(false);
+	});
 });
 
 describe("AC-13 동결", () => {
