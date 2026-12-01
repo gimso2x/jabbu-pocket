@@ -964,12 +964,18 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 	/** A minutely cron monitor whose command is `body`, built through the spec parser like `monitors add`. */
 	const commandMonitor = (
 		body: string,
-		extra: { args?: string[]; copyChannel?: string; overlap?: "skip" | "queue"; timeoutMs?: number } = {},
+		extra: {
+			args?: string[];
+			copyChannel?: string;
+			name?: string;
+			overlap?: "skip" | "queue";
+			timeoutMs?: number;
+		} = {},
 	) => {
 		const script = writeScript("cmd.sh", body);
 		const spec = parseMonitorSpec(
 			{
-				name: "brief",
+				name: extra.name ?? "brief",
 				trigger: {
 					kind: "cron",
 					schedule: "* * * * *",
@@ -1333,6 +1339,34 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		release(gate);
 		await scheduler.idle();
 		expect(events()).toEqual(["authored", "skipped"]);
+	});
+
+	test("four running verbatim commands do not consume the turn cap; a turn still dispatches", async () => {
+		behavior.holdTurns = true;
+		const gates: string[] = [];
+		// Four commands: as many as MAX_MONITOR_TURNS (4) in the scheduler.
+		for (let i = 0; i < 4; i++) {
+			const gate = join(dir, `gate-${i}.fifo`);
+			expect(spawnSync("mkfifo", [gate]).status).toBe(0);
+			gates.push(gate);
+			commandMonitor(BLOCKING, { args: [join(dir, `pid-${i}`), gate], name: `cmd-${i}`, timeoutMs: 1_800_000 });
+		}
+		clock.advance(MINUTE);
+		await scheduler.tick();
+		for (let i = 0; i < 4; i++) await fileAppears(join(dir, `pid-${i}`));
+		expect(store.monitors.listEvents().filter((event) => event.stage === "dispatched")).toHaveLength(4);
+
+		// The turn fires only after the four commands already hold their slots.
+		const turn = cronMonitor("* * * * *", { name: "turn" });
+		clock.advance(MINUTE);
+		await scheduler.tick();
+		expect(store.monitors.listEvents({ monitorId: turn.id }).map((event) => event.stage)).toEqual(["dispatched"]);
+		for (const gate of gates) release(gate);
+		await scheduler.idle();
+		expect(prompts()).toHaveLength(1);
+		drivers[0]?.release();
+		await until(() => store.monitors.listEvents({ monitorId: turn.id }).every(answered));
+		expect(store.monitors.listEvents({ monitorId: turn.id }).map((event) => event.stage)).toEqual(["authored"]);
 	});
 
 	test("frozen: the command does not run and the event is skipped `frozen`", async () => {
