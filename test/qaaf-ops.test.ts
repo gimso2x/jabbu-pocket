@@ -3,6 +3,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DeliveryPump, type DeliverySender } from "../src/channel/pump";
+import type { DeliveryItem, DeliverySource } from "../src/channel/types";
+import { createLogger } from "../src/log";
 import { type MonitorRow, monitorOrigin, openMonitorLedger } from "../src/monitors/ledger";
 import { exportMonitors, type PortableContext } from "../src/monitors/portable";
 import { parseMonitorSpec } from "../src/monitors/spec";
@@ -339,6 +342,78 @@ describe("stale export cleanup deletes only a file an export could have written"
 			for (const name of Object.keys(owner)) expect(existsSync(join(dir, name))).toBe(true);
 		} finally {
 			ledger.close();
+		}
+	});
+});
+
+describe("a pump that runs out of batch budget hands back the rows it did not attempt", () => {
+	test("rows claimed past the budget are pending again, so recovery does not flag them redelivered", async () => {
+		let now = 1_800_000_000_000;
+		const store = openStore({
+			path: join(tempDir("qaaf-budget-"), "jabbu.db"),
+			clock: { now: () => now },
+			timezone: "Asia/Seoul",
+			redact,
+		});
+		const DM = "123456789012345678";
+		try {
+			for (let i = 0; i < 20; i++)
+				store.recordInterim({
+					originKey: `discord/dm/${DM}`,
+					opRef: `op-${i}`,
+					threadRef: `${DM}:-`,
+					index: 0,
+					body: `답 ${i}`,
+				});
+			const item = (row: DeliveryRow): DeliveryItem => ({
+				deliveryId: row.deliveryId,
+				originKey: row.originKey,
+				threadRef: row.threadRef,
+				body: row.body,
+				redelivered: row.redelivered,
+				sentParts: row.sentParts,
+				replyTs: row.replyTs,
+			});
+			const source: DeliverySource = {
+				claimDue: () => store.claimDue(undefined, "discord").map(item),
+				releaseClaimed: (ids) => void store.releaseClaimed(ids),
+				confirm: (id) => void store.confirmDelivery(id),
+				fail: (id, error, outcome, sentParts, replyTs) =>
+					outcome === "ambiguous"
+						? store.markAmbiguous(id, error, sentParts, replyTs) !== undefined
+						: store.failDelivery(id, error).state === "expired",
+				defer: (id, error, retry) => store.deferDelivery(id, error, retry).state === "expired",
+			};
+			const sent: number[] = [];
+			// A slow answer: 20s each, so two of the twenty fit the 30s batch budget.
+			const sender: DeliverySender = {
+				isBlocked: () => false,
+				blockedUntil: () => now,
+				blockedReason: () => "none",
+				send: async (d) => {
+					sent.push(d.deliveryId);
+					now += 20_000;
+					return { kind: "sent", parts: 1 };
+				},
+				afterSent: async () => undefined,
+				afterUndelivered: async () => undefined,
+			};
+			const pump = new DeliveryPump({
+				source,
+				sender,
+				clock: { now: () => now },
+				log: createLogger({ sink: () => undefined, clock: { now: () => now }, redact }),
+			});
+			expect(await pump.pump()).toBe(2);
+			expect(sent).toHaveLength(2);
+			const rows = store.listDeliveries();
+			expect(rows.filter((r) => r.state === "inflight")).toEqual([]);
+			expect(rows.filter((r) => r.state === "pending")).toHaveLength(18);
+			// Nothing is left in flight, so the sweep's recovery flags nothing as possibly duplicated.
+			expect(store.recoverInflight()).toBe(0);
+			expect(rows.filter((r) => r.redelivered)).toEqual([]);
+		} finally {
+			store.close();
 		}
 	});
 });

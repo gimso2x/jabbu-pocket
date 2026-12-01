@@ -661,6 +661,7 @@ export function deliverySources(
 	});
 	return (platform: ChatPlatform): DeliverySource => ({
 		claimDue: () => store.claimDue(undefined, platform).map(itemOf),
+		releaseClaimed: (ids) => store.releaseClaimed(ids),
 		repostIsIdempotent: platform === "web",
 		takeExpired: () => store.takeExpired(platform).map(itemOf),
 		hasHeld: (threadRef, beforeDeliveryId) => store.hasHeldDelivery(threadRef, beforeDeliveryId),

@@ -1661,6 +1661,14 @@ export class Store {
 			.run(this.clock.now()).changes;
 	}
 
+	/** Claimed rows a pump did not get to attempt, back as they were: nothing was tried, so `redelivered` stays off. */
+	releaseClaimed(ids: readonly number[]): void {
+		const now = this.clock.now();
+		this.db.transaction(() => {
+			for (const id of ids) this.applyEvent(this.requireDelivery(id), "release", now);
+		})();
+	}
+
 	/**
 	 * Expires pending rows older than 24h. failed_ambiguous rows are never touched. Each expired row waits for its
 	 * platform's adapter in `takeExpired` (its thread's status is finished there). Returns how many expired.
