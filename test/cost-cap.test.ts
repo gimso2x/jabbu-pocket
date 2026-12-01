@@ -375,6 +375,35 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		expect(bodies()[0]).toContain("이번 턴 $3.00");
 	});
 
+	test("a tail-waiting turn whose sub-agent spends is still stopped by the sweep", async () => {
+		costCap = { turnUsd: 1 };
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const turnStart = clock.now();
+		router = buildRouter({ sessionFile: sessionWithSubAgent("sub-tail", [usageLine(turnStart + 2_000, 3)]) });
+		const record = msg("꼬리 대기 중 하위를 돌리는 턴");
+		await router.route(record);
+		const driver = drivers.at(-1);
+		if (driver === undefined) throw new Error("the mailbox started no driver");
+		const opRef = store.getInbound(record.platformMessageId)?.opRef;
+		if (opRef === undefined) throw new Error("the turn has no opRef");
+		const settled = Promise.withResolvers<void>();
+		const off = driver.onFinal(() => {
+			off();
+			settled.resolve();
+		});
+		clock.advance(5_000);
+		// The prompt yielded and the driver entered its tail wait: the silence is expected, so no stall begins —
+		// but the sweep still re-reads the sub-agent spend and judges the turn cap.
+		driver.emitTestEvent({ type: "tail_wait_start", opRef });
+		expect(router.sweepStalls()).toBe(0);
+		await settled.promise;
+		await router.mailbox(ORIGIN).sweepIdle();
+		expect(driver.calls).toContain("abort");
+		expect(bodies()).toHaveLength(1);
+		expect(bodies()[0]).toContain("비용 상한 $1.00의 3배를 넘어 턴을 멈췄습니다");
+		expect(bodies()[0]).toContain("이번 턴 $3.00");
+	});
+
 	test("a wedged turn still charges in-window sub-agent spend from the cached session file", async () => {
 		costCap = { turnUsd: 10 };
 		clock.t = Date.parse("2026-11-10T12:00:00Z");
