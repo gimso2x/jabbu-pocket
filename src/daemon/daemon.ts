@@ -995,6 +995,7 @@ export class Daemon {
 		this.#log.info(on ? "drain_started" : "drain_cancelled", { ...this.drainCounts() });
 		if (on) this.#announceDrain();
 		else this.#announceMarker("cancelled");
+		if (!on) this.#broker?.settleCutWaits();
 		for (const originKey of new Set(this.store.listInbound({ state: "pending" }).map((row) => row.originKey)))
 			dispatchPending(this.#ctx, originKey);
 	}

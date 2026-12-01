@@ -397,6 +397,12 @@ export class ApprovalBroker {
 		return requests.length + choices.length;
 	}
 
+	/** A drain cancelled after a cut settles every cut wait still open as a timeout: its turn proceeds as denied at once (no 30-minute wait on a buttonless card) and the card shows the timeout line instead of the restart-cancelled text. */
+	settleCutWaits(): void {
+		for (const approvalId of this.#cut) this.#pending.get(approvalId)?.settle("timeout");
+		this.#cut.clear();
+	}
+
 	/** Config reload: cards requested from now on go to the new escalation channels */
 	setEscalationChannel(channel: EscalationChannels | undefined): void {
 		this.#escalation = { ...channel };
@@ -774,10 +780,8 @@ export class ApprovalBroker {
 				body = cutCodePointSafe(redact(text), CARD_LIMIT);
 				pending.buttons = labels.length;
 				try {
-					await port.edit(
-						posted,
-						labels.length === 0 ? { ...render(body, labels), buttons: [] } : render(body, labels),
-					);
+					const msg = labels.length === 0 ? { ...render(body, labels), buttons: [] } : render(body, labels);
+					await port.edit(posted, msg);
 				} catch (error) {
 					log.warn("choice_update_failed", { channel, ts, error: String(error) });
 				}
@@ -814,9 +818,7 @@ export class ApprovalBroker {
 
 	/** Choice cards of `originKey` still waiting for the owner. */
 	openDialogs(originKey: string): number {
-		let open = 0;
-		for (const choice of this.#choices.values()) if (choice.originKey === originKey && choice.isOpen()) open += 1;
-		return open;
+		return [...this.#choices.values()].filter((choice) => choice.originKey === originKey && choice.isOpen()).length;
 	}
 
 	/**
