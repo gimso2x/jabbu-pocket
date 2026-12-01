@@ -397,7 +397,8 @@ export function renderDashboardMain(
 			? ""
 			: renderInboxPulse(s, closedInfo, badge, ago, at, (scope) => alertText(scope).title, dur);
 		const showExtra = q === "" && !staleOn;
-		const activeBlock = !idleInbox && showExtra ? p0.renderActiveTurnsSection(s, ago, dur, badge) : "";
+		const activeBlock =
+			!idleInbox && showExtra ? p0.renderActiveTurnsSection(s, ago, dur, badge, live !== undefined) : "";
 		const quotaBlock = showExtra ? p0.renderQuotaSection(s.usageLimits, clock) : "";
 		const rail = showExtra ? p0.renderLiveRail(s, ago) : "";
 		const top = `${head("에이전트 인박스", undefined, `<span class="view-sum">확인 필요 <b>${attention.length}</b></span>${staleHead}${machines}${viewTools}`)}${banners.join("")}${nextLine()}`;

@@ -206,7 +206,11 @@ export function renderQuotaGrid(usage: Section<UsageLimitsInfo>, clock: number):
  */
 export function renderQuotaSection(usage: Section<UsageLimitsInfo> | undefined, clock: number): string {
 	if (usage === undefined) return "";
-	return `<section class="quota-sec" aria-label="계정 토큰 상태"><h2 class="col-head"><span>계정 토큰 상태</span></h2>${renderQuotaGrid(usage, clock)}</section>`;
+	const grid = renderQuotaGrid(usage, clock);
+	// The grid already tones every card and row: a blocked account or a low window is `is-danger`, a failing one `is-failed`.
+	const danger = grid.includes('class="quota-card is-danger"') || grid.includes('quota-row is-danger"');
+	if (usage.ok && !danger && !grid.includes('quota-row is-warn"') && !grid.includes("is-failed")) return "";
+	return `<details class="closed quota-sec" id="quota"><summary>계정 토큰 상태 <span class="badge ${danger ? "is-danger" : "is-warning"}">${danger ? "위험" : "주의"}</span></summary>${grid}</details>`;
 }
 
 /** Wide `계정 한도` card (`data-card="quota"`) in the `시스템` view. */
