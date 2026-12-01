@@ -9,6 +9,9 @@ export const REDACTED = "[REDACTED]";
  */
 const DISCORD_TOKEN_SHAPE = "(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{23,28}\\.[A-Za-z0-9_-]{6,7}\\.[A-Za-z0-9_-]{27,}";
 
+/** Google OAuth access token: `ya29.` plus the opaque body (the agy CLI's Google login). */
+const GOOGLE_OAUTH_TOKEN_SHAPE = "(?<![A-Za-z0-9_-])ya29\\.[A-Za-z0-9_-]{20,}";
+
 /** Entra (Azure AD) client secret: 3 chars, a digit, `Q~`, then 31–34 chars. */
 const ENTRA_SECRET_SHAPE = "(?<![A-Za-z0-9_~.-])[A-Za-z0-9_~.]{3}[0-9]Q~[A-Za-z0-9_~.-]{31,34}";
 
@@ -35,7 +38,7 @@ const WEBHOOK_URL_SHAPES =
  * the upload check (`safety/host-tools.ts`) sets differently.
  */
 export const secretShapes = (skRun: string): string =>
-	`${PEM_PRIVATE_KEY_SHAPE}|${WEBHOOK_URL_SHAPES}|xox[a-z]-[A-Za-z0-9_-]*|xapp-[A-Za-z0-9_-]*|(?<![A-Za-z0-9])sk-(?:ant-)?[A-Za-z0-9_-]${skRun}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|${CLOUD_KEY_SHAPES}|${DISCORD_TOKEN_SHAPE}|${ENTRA_SECRET_SHAPE}`;
+	`${PEM_PRIVATE_KEY_SHAPE}|${WEBHOOK_URL_SHAPES}|xox[a-z]-[A-Za-z0-9_-]*|xapp-[A-Za-z0-9_-]*|(?<![A-Za-z0-9])sk-(?:ant-)?[A-Za-z0-9_-]${skRun}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|${CLOUD_KEY_SHAPES}|${DISCORD_TOKEN_SHAPE}|${ENTRA_SECRET_SHAPE}|${GOOGLE_OAUTH_TOKEN_SHAPE}`;
 const SECRET_PATTERN = new RegExp(secretShapes("+"), "g");
 
 export type Redactor = (text: string) => string;

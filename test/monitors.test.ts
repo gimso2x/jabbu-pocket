@@ -964,12 +964,18 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 	/** A minutely cron monitor whose command is `body`, built through the spec parser like `monitors add`. */
 	const commandMonitor = (
 		body: string,
-		extra: { args?: string[]; copyChannel?: string; overlap?: "skip" | "queue"; timeoutMs?: number } = {},
+		extra: {
+			args?: string[];
+			copyChannel?: string;
+			name?: string;
+			overlap?: "skip" | "queue";
+			timeoutMs?: number;
+		} = {},
 	) => {
 		const script = writeScript("cmd.sh", body);
 		const spec = parseMonitorSpec(
 			{
-				name: "brief",
+				name: extra.name ?? "brief",
 				trigger: {
 					kind: "cron",
 					schedule: "* * * * *",
@@ -1333,6 +1339,52 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		release(gate);
 		await scheduler.idle();
 		expect(events()).toEqual(["authored", "skipped"]);
+	});
+
+	test("at most four verbatim cron commands run at once; the fifth head waits for a free slot", async () => {
+		const pidFiles: string[] = [];
+		const gates: string[] = [];
+		for (let i = 0; i < 5; i++) {
+			const pidFile = join(dir, `cap-${i}.pid`);
+			const gate = join(dir, `cap-${i}.fifo`);
+			expect(spawnSync("mkfifo", [gate]).status).toBe(0);
+			pidFiles.push(pidFile);
+			gates.push(gate);
+			commandMonitor(BLOCKING, { args: [pidFile, gate], name: `cap-${i}` });
+		}
+		clock.advance(MINUTE);
+		const first = await scheduler.tick();
+		expect(first.claimed).toBe(5);
+		expect(first.dispatched).toBe(4);
+		expect(stages()).toEqual(["dispatched", "dispatched", "dispatched", "dispatched", "admitted"]);
+		// The four started commands are really running; the fifth never started. (Which monitor is held is
+		// claim order, not creation order, so find it by the pid file that never appears.)
+		const fourStarted = new Promise<void>((resolve) => {
+			const watcher = watch(dir, () => {
+				if (pidFiles.filter((pidFile) => existsSync(pidFile)).length >= 4) {
+					watcher.close();
+					resolve();
+				}
+			});
+			if (pidFiles.filter((pidFile) => existsSync(pidFile)).length >= 4) {
+				watcher.close();
+				resolve();
+			}
+		});
+		await fourStarted;
+		const started = pidFiles.filter((pidFile) => existsSync(pidFile));
+		expect(started).toHaveLength(4);
+		const held = pidFiles.find((pidFile) => !existsSync(pidFile)) as string;
+		// Freeing one slot starts the held command without another tick (the settle kicks a dispatch).
+		const running = pidFiles.findIndex((pidFile) => existsSync(pidFile));
+		release(gates[running] as string);
+		await until(() => stages()[4] === "dispatched");
+		await fileAppears(held);
+		expect(stages().filter((stage) => stage === "authored")).toHaveLength(1);
+		expect(stages().filter((stage) => stage === "dispatched")).toHaveLength(4);
+		for (const gate of gates) if (gate !== gates[running]) release(gate);
+		await scheduler.idle();
+		expect(stages().every((stage) => stage === "authored")).toBe(true);
 	});
 
 	test("frozen: the command does not run and the event is skipped `frozen`", async () => {
@@ -1876,17 +1928,20 @@ describe("monitors: script edge triggering", () => {
 	const flagScript = () => writeScript("flag.sh", '#!/bin/sh\n[ -f "$1" ]\n');
 	const flag = () => join(dir, "flag");
 	const setFlag = (on: boolean) => (on ? writeFileSync(flag(), "x") : rmSync(flag(), { force: true }));
-	const addWatch = (extra: { fire?: "edge" | "every"; once?: boolean } = {}) =>
-		store.monitors.addMonitor(
+	const addWatch = (extra: { fire?: "edge" | "every"; once?: boolean; overlap?: "skip" | "queue" } = {}) => {
+		const { overlap, ...triggerExtra } = extra;
+		return store.monitors.addMonitor(
 			parseMonitorSpec(
 				{
 					name: "flagwatch",
-					trigger: { kind: "script", command: [flagScript(), flag()], intervalMs: MINUTE, ...extra },
+					trigger: { kind: "script", command: [flagScript(), flag()], intervalMs: MINUTE, ...triggerExtra },
 					instruction: "report the flag",
+					...(overlap === undefined ? {} : { overlap }),
 				},
 				{ scriptsRoot: scriptsRoot(), defaultTimezone: "Asia/Seoul" },
 			),
 		);
+	};
 	const events = () => store.monitors.listEvents().length;
 	/** One interval later, one check. */
 	async function interval() {
@@ -2003,6 +2058,27 @@ describe("monitors: script edge triggering", () => {
 		expect(events()).toBe(1);
 	});
 
+	test("once stays enabled when its first met check is skipped by overlap; it fires once the head settles", async () => {
+		const monitor = addWatch({ once: true, overlap: "skip" });
+		// A manual fire still owing: the next met check claims skipped_overlap, not admitted.
+		const manual = store.monitors.admitManual(monitor.id);
+		expect(manual.stage).toBe("admitted");
+		setFlag(true);
+		await interval();
+		expect(events()).toBe(2);
+		expect(store.monitors.listEvents().map((event) => event.stage)).toEqual(["dispatched", "skipped"]);
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(true);
+		// Settle the manual turn, re-arm the edge, and the next met check fires normally and disables.
+		drivers[0]?.release();
+		await until(() => store.monitors.listEvents().every((event) => answered(event) || event.stage === "skipped"));
+		setFlag(false);
+		await interval();
+		setFlag(true);
+		await interval();
+		expect(events()).toBe(3);
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
+	});
+
 	test("once with every also stops after the first fire; re-enabling re-arms", async () => {
 		const monitor = addWatch({ fire: "every", once: true });
 		setFlag(true);
@@ -2066,6 +2142,30 @@ describe("monitors: script edge triggering", () => {
 		// The recovery resolved the incident: the next run of three errors alerts again.
 		rmSync(join(scriptsRoot(), "flag.sh"));
 		for (let i = 0; i < 3; i++) await interval();
+		expect(notices()).toHaveLength(2);
+	});
+
+	test("an expired check-error notice re-arms the streak: the next error alerts again", async () => {
+		const monitor = addWatch();
+		const row = () => store.monitors.getMonitor(monitor.id);
+		const notices = () => store.listDeliveries({ originKey: monitorOrigin(monitor.id) });
+		rmSync(join(scriptsRoot(), "flag.sh"));
+		for (let i = 0; i < 3; i++) await interval();
+		expect(row()?.checkErrorStreak).toBe(3);
+		expect(notices()).toHaveLength(1);
+		const [notice] = notices();
+		if (notice === undefined) throw new Error("no notice");
+		// Five definitive failures expire the notice undelivered.
+		for (let i = 0; i < 5; i++) {
+			clock.advance(MINUTE);
+			expect(store.claimDue().map((r) => r.deliveryId)).toContain(notice.deliveryId);
+			expect(store.failDelivery(notice.deliveryId, "down").state).toBe(i === 4 ? "expired" : "pending");
+		}
+		expect(notices()[0]?.state).toBe("expired");
+		// The expiry re-armed the streak one short of the threshold, so one more error alerts again.
+		expect(row()?.checkErrorStreak).toBe(2);
+		await interval();
+		expect(row()?.checkErrorStreak).toBe(3);
 		expect(notices()).toHaveLength(2);
 	});
 
