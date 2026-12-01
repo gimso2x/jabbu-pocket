@@ -82,6 +82,8 @@ const SNAPSHOT_BUILD_TIMEOUT_MS = 30_000;
 const IPC_TIMEOUT_MS = 10_000;
 const HERDR_LOCAL_TIMEOUT_MS = 10_000;
 const HERDR_SSH_TIMEOUT_MS = 15_000;
+/** `agent list` stdout cap: a busy host's listing must fit (same 1 MB as `HERDR_LIST_STDOUT_CAP` in dispatch/omp.ts). */
+const HERDR_LIST_STDOUT_CAP = 1_000_000;
 const TASK_EVAL_TIMEOUT_MS = 15_000;
 const GIT_TIMEOUT_MS = 5_000;
 const CLOSED_TASK_DAYS = 7;
@@ -867,7 +869,7 @@ async function listHerdrAgents(target: HerdrTarget, run: ProcessRunner): Promise
 	const args = ["agent", "list"];
 	const cmd =
 		target.sshTarget === undefined ? [target.herdrBin, ...args] : herdrSshArgv(target.sshTarget, target.herdrBin, args);
-	const result = await run(cmd, { timeoutMs: target.timeoutMs });
+	const result = await run(cmd, { timeoutMs: target.timeoutMs, stdoutCap: HERDR_LIST_STDOUT_CAP });
 	if (result.code !== 0 || result.timedOut) {
 		const detail = result.timedOut
 			? "timed out"
