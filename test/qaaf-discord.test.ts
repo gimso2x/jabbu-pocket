@@ -6,8 +6,9 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { collectInboundNotes, downloadFile } from "../src/channel/attachments";
-import type { CoreSink, DeliverySource, InboundMessage } from "../src/channel/types";
+import type { CoreSink, DeliverySource, InboundMessage, PeerInboundMessage } from "../src/channel/types";
 import { DiscordAdapter } from "../src/discord/adapter";
+import type { DiscordAdapterOptions } from "../src/discord/adapter-options";
 import { snowflakeAt, snowflakeTime } from "../src/discord/backfill";
 import { DiscordChannel } from "../src/discord/channel";
 import { mrkdwnToDiscord } from "../src/discord/format";
@@ -60,12 +61,17 @@ function core(inbound: InboundMessage[]): CoreSink {
 	};
 }
 
-/** The adapter over one DM channel, its backfill reading `transport.history` after the `dc:<DM>` cursor. */
+/** The adapter over one channel (a DM by default), its backfill reading `transport.history` after the cursor. */
 async function boot(
 	transport: FakeDiscordTransport,
 	inbound: InboundMessage[],
 	cursors: Map<string, string>,
 	mediaRoot?: string,
+	extra: {
+		adapter?: Partial<DiscordAdapterOptions>;
+		target?: { channelId: string; dm?: boolean };
+		logs?: string[];
+	} = {},
 ) {
 	const made = new DiscordAdapter({
 		channel: new DiscordChannel(transport, { ownerUserId: OWNER }),
@@ -73,7 +79,7 @@ async function boot(
 		deliveries: noDeliveries,
 		ownerUserId: OWNER,
 		clock: { now: () => 1_800_000_000_000 },
-		log: createLogger({ sink: () => {}, clock: { now: () => 0 }, redact }),
+		log: createLogger({ sink: (line) => extra.logs?.push(line), clock: { now: () => 0 }, redact }),
 		mediaRoot,
 		recovery: {
 			cursors: {
@@ -81,8 +87,9 @@ async function boot(
 				setCursor: (key, value) => void cursors.set(key, value),
 				deleteCursor: (key) => void cursors.delete(key),
 			},
-			targets: () => [{ channelId: DM, dm: true }],
+			targets: () => [extra.target ?? { channelId: DM, dm: true }],
 		},
+		...extra.adapter,
 	});
 	await made.start();
 	return made;
@@ -271,4 +278,72 @@ describe("downloadFile redirect hops", () => {
 			}
 		});
 	}
+});
+
+describe("a split peer answer cut by a full backfill page", () => {
+	const GUILD = "900000000000000000";
+	const CH = "111111111111111111";
+	const PEER = "600000000000000000";
+	let seq = 0n;
+	const peerPost = (content: string): DiscordMessageEvent => {
+		seq += 1n;
+		return {
+			id: String(700_000_000_000_000_000n + seq),
+			channel_id: CH,
+			guild_id: GUILD,
+			author: { id: PEER, bot: true },
+			content,
+			type: 0,
+		};
+	};
+
+	/** One recovery pass over `history` on a server channel, the cursor sitting before it; what the peers received. */
+	async function recover(history: DiscordMessageEvent[]) {
+		const transport = new FakeDiscordTransport({ botUserId: BOT });
+		transport.setChannel({ id: CH, type: 0, guildId: GUILD });
+		transport.history.set(CH, history);
+		const peers: PeerInboundMessage[] = [];
+		const logs: string[] = [];
+		const cursors = new Map<string, string>([[`dc:${CH}`, "1"]]);
+		const made = await boot(transport, [], cursors, undefined, {
+			target: { channelId: CH, dm: false },
+			logs,
+			adapter: {
+				peerBots: [{ userId: PEER, name: "떡" }],
+				core: {
+					...core([]),
+					onPeerInbound: (message) => {
+						peers.push(message);
+						return {};
+					},
+					onPeerSeen: () => {},
+				},
+			},
+		});
+		made.recover();
+		await made.recoveryIdle();
+		return { peers, logs, cursors };
+	}
+
+	test("the parts that open the next page join the one peer answer; none is dropped as unmentioned", async () => {
+		const head = peerPost(`<@${BOT}> 긴 답`);
+		const parts = Array.from({ length: 101 }, (_, i) => peerPost(`조각 ${i}`));
+		const { peers, logs, cursors } = await recover([head, ...parts]);
+		expect(peers.map((p) => p.platformMessageId)).toEqual([`${CH}:${head.id}`]);
+		const text = peers[0]?.text ?? "";
+		expect(text).toContain("조각 98");
+		expect(text).toContain("조각 100");
+		expect(logs.some((line) => line.includes("reason=peer_not_mentioned"))).toBe(false);
+		expect(cursors.get(`dc:${CH}`)).toBe(parts[100]?.id);
+	});
+
+	test("a full page that is one peer answer and nothing after it is taken once, as before", async () => {
+		const head = peerPost(`<@${BOT}> 긴 답`);
+		const parts = Array.from({ length: 99 }, (_, i) => peerPost(`조각 ${i}`));
+		const { peers, logs, cursors } = await recover([head, ...parts]);
+		expect(peers.map((p) => p.platformMessageId)).toEqual([`${CH}:${head.id}`]);
+		expect(peers[0]?.text ?? "").toContain("조각 98");
+		expect(logs.some((line) => line.includes("reason=peer_not_mentioned"))).toBe(false);
+		expect(cursors.get(`dc:${CH}`)).toBe(parts[98]?.id);
+	});
 });

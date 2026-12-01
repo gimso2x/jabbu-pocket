@@ -256,12 +256,14 @@ export class DiscordAdapter implements ChannelAdapter {
 						maxPages: recovery.maxPages,
 						ready: async () => (await this.#ready) !== undefined,
 						locate: (channelId) => this.#port.locate(channelId),
-						preparePage: (msgs) =>
+						preparePage: (msgs, carried, hold) =>
 							mergeBackfillPeerParts(
 								msgs,
 								this.#botUserId,
 								new Set(this.#peerBots.map((p) => p.userId)),
 								this.#roleTokensOf(this.#botUserId ?? ""),
+								carried,
+								hold,
 							),
 						ingest: async (event) => {
 							let opened = false;
