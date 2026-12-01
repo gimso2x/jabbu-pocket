@@ -754,9 +754,12 @@ export class MonitorLedger {
 		if (cleared > 0) this.resolveMonitorIncidents(monitorId);
 	}
 
-	/** A successful run (delivered or deliberately silent) resolves the monitor's open incidents. */
-	resolveMonitorIncidents(monitorId: string): void {
-		resolveIncidents(this.#db, "monitor_incidents", monitorId, this.#clock.now());
+	/**
+	 * A successful run (delivered or deliberately silent) resolves the monitor's open incidents; with `signature`
+	 * only that one, for an expired notice that stood for it.
+	 */
+	resolveMonitorIncidents(monitorId: string, signature?: string): void {
+		resolveIncidents(this.#db, "monitor_incidents", monitorId, this.#clock.now(), signature);
 	}
 
 	/** Records a slot that is deliberately not run (catch-up bounds). Returns false when it was already claimed. */
