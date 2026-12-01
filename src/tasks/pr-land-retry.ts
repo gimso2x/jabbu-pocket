@@ -1,5 +1,6 @@
 import type { ChannelRegistry } from "../channel/registry";
 import type { AutoLandPolicy } from "./auto-land-policy";
+import { CANCEL_NOTE, cancelButton, FIX_NOTE, fixButton } from "./card-buttons";
 import { TASK_RISKS } from "./docs";
 import type { TaskLandOutcome } from "./land";
 import type { TaskLedger, TaskRow } from "./ledger";
@@ -12,14 +13,20 @@ const REMOTE_HEAD_MS = 5 * 60_000;
 export const isPrRetryable = (row: TaskRow | undefined): boolean =>
 	row?.land?.state === "blocked" || row?.land?.state === "held";
 
-/** The merge-wait card of a stopped PR landing: `note` as the result line and the `PR 올리기` button (same action id) labelled "PR 다시 올리기". */
+/**
+ * The merge-wait card of a stopped PR landing: `note` as the result line, then `워커가 고치기` (the stop line handed to the
+ * worker), the `PR 올리기` button (same action id) labelled "PR 다시 올리기", and `취소`; the grey line says what each does.
+ */
 export function prLandRetryCard(row: TaskRow, note: string): TaskCard {
 	const card = buildMergeSettledCard(row, note);
 	return {
 		...card,
 		buttons: [
-			{ actionId: taskMergeActionId(row.taskId), label: "PR 다시 올리기", value: row.taskId, style: "primary" },
+			fixButton(row, note),
+			{ actionId: taskMergeActionId(row.taskId), label: "PR 다시 올리기", value: row.taskId },
+			cancelButton(row, { kind: "pr" }),
 		],
+		note: `${note}\n${FIX_NOTE} · ${CANCEL_NOTE}`,
 	};
 }
 

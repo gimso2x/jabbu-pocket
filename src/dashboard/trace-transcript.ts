@@ -1,17 +1,12 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { PURPOSE_HEADER, ROTATION_CONTEXT_HEADER, THREAD_CONTEXT_HEADER } from "../core/mailbox-thread-context";
-import { QUOTED_HEADER } from "../core/normalize";
-import { RECALL_HEADER } from "../core/recall";
-import { CURRENT_REQUEST_MARKER } from "../core/types";
-import { BOARD_NOTICE_HEAD } from "../lanes/board";
 import { isRecord } from "../omp/type-guards";
 import { byteLength, maskPersonal, redact } from "../redact";
-import { INJECTION_WARNING_HEAD } from "../safety/injection";
-import { PEER_NOTICE_HEAD } from "../safety/prompt";
 import { iterJsonlRecords, readJsonlRecords } from "./jsonl";
-import { fencedRanges, isLiftedCall } from "./prompt-fences";
 import type { TraceInput, TraceSpan } from "./trace";
+import { splitTurnPrompt } from "./trace-prompt";
+
+export { splitTurnPrompt } from "./trace-prompt";
 
 export { iterJsonlRecords, readJsonlRecords };
 
@@ -59,55 +54,6 @@ export function readBrief(file: string): { text: string; bytes: number; preview:
 		return { text: body, bytes: byteLength(body), preview: oneLineText(body, BRIEF_PREVIEW_CHARS) ?? "" };
 	}
 	return undefined;
-}
-
-// Heads of what `composeTurnPrompt` puts in front of the request, as far as the header's own words go.
-const headOf = (header: string): string => header.slice(0, header.search(/ —|\]/));
-const BLOCK_HEADS: Array<[string, string]> = [
-	[headOf(PEER_NOTICE_HEAD), "안내"],
-	[headOf(ROTATION_CONTEXT_HEADER), "회전 맥락"],
-	[headOf(THREAD_CONTEXT_HEADER), "스레드 맥락"],
-	[headOf(PURPOSE_HEADER), "용도"],
-	[headOf(RECALL_HEADER), "회상"],
-	[headOf(BOARD_NOTICE_HEAD), "게시판"],
-	[headOf(QUOTED_HEADER), "인용"],
-];
-
-/** The label of a block that starts with an optional injection warning line and then a known head; else undefined. */
-function blockHead(text: string, at: number): { label: string; warned: boolean } | undefined {
-	let rest = text.slice(at);
-	const warned = rest.startsWith(INJECTION_WARNING_HEAD);
-	if (warned) {
-		const lineEnd = rest.indexOf("\n");
-		rest = lineEnd < 0 ? "" : rest.slice(lineEnd + 1);
-	}
-	const known = BLOCK_HEADS.find(([head]) => rest.startsWith(head));
-	return known === undefined ? undefined : { label: known[1], warned };
-}
-
-/** Split `composeTurnPrompt` prefix blocks + final request block (cut at the last request marker outside fences). */
-export function splitTurnPrompt(prompt: string): TraceInput[] {
-	const marker = `\n\n${CURRENT_REQUEST_MARKER}\n`;
-	const cutAt = prompt.lastIndexOf(marker);
-	const request = (body: string): TraceInput => ({ label: "현재 요청", bytes: byteLength(body), warned: false });
-	if (cutAt < 0) return [request(prompt)];
-	const blocks = prompt.slice(0, cutAt);
-	const fenced = fencedRanges(blocks);
-	const starts = [0];
-	for (let at = blocks.indexOf("\n\n"); at >= 0; at = blocks.indexOf("\n\n", at + 1)) {
-		if (fenced.some(([from, to]) => at >= from && at < to)) continue;
-		if (blockHead(blocks, at + 2) !== undefined) starts.push(at + 2);
-	}
-	const inputs = starts.map((start, i): TraceInput => {
-		const piece = blocks.slice(start, i + 1 < starts.length ? (starts[i + 1] as number) - 2 : blocks.length);
-		const head = blockHead(blocks, start);
-		return {
-			label: head?.label ?? (i === 0 && isLiftedCall(piece) ? "워크플로 호출" : "기타"),
-			bytes: byteLength(piece),
-			warned: head?.warned ?? false,
-		};
-	});
-	return [...inputs, request(prompt.slice(cutAt + marker.length))];
 }
 
 /** The part of the session that belongs to the turn. */
@@ -186,6 +132,45 @@ const argsText = (args: unknown): string =>
 			? args
 			: "";
 
+/** A tool span for one `toolCall` part, starting when its model call ended (`start` is already on the turn's clock). */
+function toolSpan(part: Json, start: number, prefix: string): TraceSpan | undefined {
+	if (!isRecord(part) || part.type !== "toolCall" || typeof part.id !== "string") return undefined;
+	const intent = isRecord(part.arguments) ? text(part.arguments.i, DETAIL_CHARS) : undefined;
+	const rawArgs = argsText(part.arguments);
+	const argsPreview = rawArgs === "" ? undefined : oneLineText(rawArgs, 240);
+	return {
+		id: `${prefix}${part.id}`,
+		name: typeof part.name === "string" ? part.name : "tool",
+		kind: "tool",
+		status: "running",
+		start,
+		...(intent === undefined ? {} : { detail: intent }),
+		...(argsPreview !== undefined && argsPreview !== intent ? { argsPreview } : {}),
+	};
+}
+
+/** Fill a tool span from its result message; `endAt` is the result time, or the window end for a late result. */
+function applyToolResult(tool: TraceSpan, message: Json, origin: number, endAt: number): void {
+	tool.end = endAt - origin;
+	tool.status = message.isError === true ? "failed" : "done";
+	const body = messageText(message);
+	tool.resultBytes = byteLength(body);
+	const truncation =
+		isRecord(message.details) && isRecord(message.details.truncation) ? message.details.truncation : undefined;
+	if (truncation?.truncated === true) {
+		tool.truncated = {
+			by: typeof truncation.truncatedBy === "string" ? truncation.truncatedBy : "",
+			shownLines: num(truncation.outputLines) ?? 0,
+			totalLines: num(truncation.totalLines) ?? 0,
+		};
+	}
+	const first = Array.isArray(message.content) ? message.content.find(isRecord) : undefined;
+	const error = tool.status === "failed" ? text(first?.text, ERROR_CHARS) : undefined;
+	if (error !== undefined) tool.error = error;
+	const resPrev = oneLineText(body, 240);
+	if (resPrev !== undefined && resPrev !== error) tool.resultPreview = resPrev;
+}
+
 /** One transcript's spans inside the window, with its sub-agents (the `<stem>/*.jsonl` beside it) as children. */
 export function readTranscript(
 	file: string,
@@ -201,6 +186,21 @@ export function readTranscript(
 	const records = parsed ?? readJsonlRecords(file);
 	const answeredAt: number[] = [];
 	let compacted: number | undefined;
+	// A tool asked before the turn whose result lands inside it: its call is outside the window, so without this
+	// the result would be dropped with the call never registered. Only materialised when its result arrives.
+	const before = new Map<string, TraceSpan>();
+	for (const entry of records) {
+		const at = Date.parse(typeof entry.timestamp === "string" ? entry.timestamp : "");
+		if (Number.isNaN(at) || at >= window.from) continue;
+		const message = entry.type === "message" && isRecord(entry.message) ? entry.message : undefined;
+		if (message?.role !== "assistant" || !Array.isArray(message.content)) continue;
+		const end = modelSpan(message, at, origin).end ?? 0;
+		for (const part of message.content) {
+			if (!isRecord(part) || typeof part.id !== "string") continue;
+			const tool = toolSpan(part, Math.max(0, end), scope.prefix);
+			if (tool !== undefined) before.set(part.id, tool);
+		}
+	}
 	for (const [index, entry] of records.entries()) {
 		const at = Date.parse(typeof entry.timestamp === "string" ? entry.timestamp : "");
 		if (Number.isNaN(at)) continue;
@@ -244,19 +244,9 @@ export function readTranscript(
 			result.ending = message.stopReason === "stop" ? "stop" : span.status === "failed" ? "failed" : undefined;
 			tail = "model";
 			for (const part of Array.isArray(message.content) ? message.content : []) {
-				if (!isRecord(part) || part.type !== "toolCall" || typeof part.id !== "string") continue;
-				const intent = isRecord(part.arguments) ? text(part.arguments.i, DETAIL_CHARS) : undefined;
-				const rawArgs = argsText(part.arguments);
-				const argsPreview = rawArgs === "" ? undefined : oneLineText(rawArgs, 240);
-				const tool: TraceSpan = {
-					id: `${scope.prefix}${part.id}`,
-					name: typeof part.name === "string" ? part.name : "tool",
-					kind: "tool",
-					status: "running",
-					start: span.end ?? span.start,
-					...(intent === undefined ? {} : { detail: intent }),
-					...(argsPreview !== undefined && argsPreview !== intent ? { argsPreview } : {}),
-				};
+				if (!isRecord(part) || typeof part.id !== "string") continue;
+				const tool = toolSpan(part, span.end ?? span.start, scope.prefix);
+				if (tool === undefined) continue;
 				calls.set(part.id, tool);
 				result.spans.push(tool);
 			}
@@ -266,35 +256,36 @@ export function readTranscript(
 				const prompt = messageText(message);
 				if (prompt.trim() !== "") result.inputs = splitTurnPrompt(prompt);
 			}
-			const tool = typeof message.toolCallId === "string" ? calls.get(message.toolCallId) : undefined;
-			if (tool === undefined) continue;
-			tool.end = at - origin;
-			tool.status = message.isError === true ? "failed" : "done";
-			answeredAt.push(index);
-			const body = messageText(message);
-			tool.resultBytes = byteLength(body);
-			const truncation =
-				isRecord(message.details) && isRecord(message.details.truncation) ? message.details.truncation : undefined;
-			if (truncation?.truncated === true) {
-				tool.truncated = {
-					by: typeof truncation.truncatedBy === "string" ? truncation.truncatedBy : "",
-					shownLines: num(truncation.outputLines) ?? 0,
-					totalLines: num(truncation.totalLines) ?? 0,
-				};
+			let tool = typeof message.toolCallId === "string" ? calls.get(message.toolCallId) : undefined;
+			if (tool === undefined && typeof message.toolCallId === "string") {
+				tool = before.get(message.toolCallId);
+				if (tool !== undefined) {
+					calls.set(message.toolCallId, tool);
+					result.spans.push(tool);
+				}
 			}
-			const first = Array.isArray(message.content) ? message.content.find(isRecord) : undefined;
-			const error = tool.status === "failed" ? text(first?.text, ERROR_CHARS) : undefined;
-			if (error !== undefined) tool.error = error;
-			const resPrev = oneLineText(body, 240);
-			if (resPrev !== undefined && resPrev !== error) tool.resultPreview = resPrev;
+			if (tool === undefined) continue;
+			applyToolResult(tool, message, origin, at);
+			answeredAt.push(index);
 		}
 	}
 	// A tool call never answered ran out with the turn (an abort, a restart); only a live turn keeps it running.
-	for (const tool of calls.values()) {
-		if (tool.status === "running" && !window.live) {
-			tool.status = "failed";
-			tool.end = Math.max(tool.start, (lastIn ?? origin) - origin);
+	// A result that exists past the window still answers it: done with the real outcome, ending at the window end.
+	for (const [id, tool] of calls) {
+		if (tool.status !== "running" || window.live) continue;
+		const later = records.find((entry) => {
+			const at = Date.parse(typeof entry.timestamp === "string" ? entry.timestamp : "");
+			if (Number.isNaN(at) || at <= window.to) return false;
+			const message = entry.type === "message" && isRecord(entry.message) ? entry.message : undefined;
+			return message?.role === "toolResult" && message.toolCallId === id;
+		});
+		if (later !== undefined && isRecord(later.message)) {
+			const at = Date.parse(typeof later.timestamp === "string" ? later.timestamp : "");
+			applyToolResult(tool, later.message, origin, Math.min(at, window.to));
+			continue;
 		}
+		tool.status = "failed";
+		tool.end = Math.max(tool.start, (lastIn ?? origin) - origin);
 	}
 	// omp writes a model call when it ends: after a tool result the next one is being generated right now.
 	const waiting = [...calls.values()].some((tool) => tool.status === "running");
@@ -312,6 +303,10 @@ export function readTranscript(
 	result.lastIn = lastIn;
 	if (scope.depth < DEPTH_LIMIT) result.spans.push(...subAgents(file.replace(/\.jsonl$/, ""), window, scope));
 	result.spans.sort((a, b) => a.start - b.start);
+	// A main model call that began before the dispatch belongs to this turn from 0, as worker calls already do.
+	if (scope.depth === 0) {
+		for (const span of result.spans) if (span.kind === "llm" && span.start < 0) span.start = 0;
+	}
 	if (result.spans.length > SPAN_LIMIT) {
 		result.spans = result.spans.slice(-SPAN_LIMIT);
 		result.truncated = true;

@@ -183,7 +183,8 @@ const configCalls = (harness: Harness): string[] =>
 function captureLog(): { log: Logger; lines: string[] } {
 	const lines: string[] = [];
 	const clock = { now: () => Date.now() };
-	return { log: createLogger({ sink: (line) => lines.push(line), clock, redact }), lines };
+	// The unknown-update test below asserts a `debug` line reaches the sink: the default floor is `info`.
+	return { log: createLogger({ sink: (line) => lines.push(line), clock, redact, minLevel: "debug" }), lines };
 }
 
 test("start fails fast with agy_executable_missing", async () => {
@@ -1014,6 +1015,7 @@ test("newSession during a turn ends it aborted and starts a new session; switchS
 		status: "aborted",
 		text: "",
 		error: "agy restarted (new session) (steer 1건 미전달)",
+		droppedSteers: 1,
 	});
 	const second = (await driver.state()).sessionId;
 	expect(second).not.toBe(first);
@@ -2507,6 +2509,19 @@ test("trajectory loss is retried once, and only on a resumed session before its 
 	await resumed.stop();
 });
 
+test("a prompt reply with empty usage counts no model call and leaves no usage on the final", async () => {
+	const harness = makeHarness();
+	const driver = harness.make();
+	await driver.start();
+	const done = nextFinal(driver);
+	const opRef = await driver.prompt("@empty-usage");
+	const final = await done;
+	expect(final).toEqual({ opRef, status: "completed", text: "" });
+	// No assistant entry for the empty text (usage is undefined, not `{}`), only the user entry.
+	expect((await driver.entriesSince()).entries).toHaveLength(1);
+	await driver.stop();
+});
+
 test("a reopened session is not rotated on the dead session's context window", async () => {
 	const harness = makeHarness();
 	const old = await pinSession(harness);
@@ -2619,3 +2634,77 @@ test("account pool: post-tool end_turn quota line blocks account so another live
 	await d1.stop();
 	await d2.stop();
 });
+
+test("AgyAcpClient's rolling stderr tail never starts mid-pair as the window evicts across appends", async () => {
+	const root = tempDir("jabbu-agy-tail-");
+	const emit = join(root, "emit.js");
+	const bin = join(root, "agy");
+	// Four writes: after the third the window starts on the HIGH half (pair intact); the fourth evicts
+	// that half, leaving the LOW half orphaned at the edge until the guard drops it.
+	writeFileSync(
+		emit,
+		'const w=(s,cb)=>process.stderr.write(s,cb);\nw("A".repeat(49),()=>w("\\uD83D\\uDE00",()=>w("B".repeat(3998),()=>w("B",()=>process.exit(1)))));\n',
+	);
+	writeFileSync(bin, `#!/bin/sh\nexec "${BUN}" "${emit}" "$@"\n`);
+	chmodSync(bin, 0o755);
+	const tail = Promise.withResolvers<string>();
+	const client = new AgyAcpClient(
+		{ executable: bin, cwd: root, env: { HOME: root, PATH: process.env.PATH ?? "/usr/bin:/bin" } },
+		{ onNotification: () => {}, onExit: (_code, stderrTail) => tail.resolve(stderrTail) },
+	);
+	await client.gone;
+	const kept = await tail.promise;
+	expect(kept.length).toBeLessThanOrEqual(4_000);
+	expect(kept.startsWith("B")).toBe(true);
+	expect(hasLoneSurrogate(kept)).toBe(false);
+});
+
+test("AgyOmpDriver's start-failure message keeps whole surrogate pairs at the 400-char cut", async () => {
+	const root = tempDir("jabbu-agy-start-");
+	const start = async (stderr: string): Promise<string> => {
+		const dir = join(root, `${Math.random().toString(36).slice(2)}`);
+		mkdirSync(dir);
+		const emit = join(dir, "emit.js");
+		const bin = join(dir, "agy");
+		writeFileSync(emit, `process.stderr.write(${JSON.stringify(stderr)},()=>process.exit(1));\n`);
+		writeFileSync(bin, `#!/bin/sh\nexec "${BUN}" "${emit}" "$@"\n`);
+		chmodSync(bin, 0o755);
+		const driver = new AgyOmpDriver({
+			agyExecutable: bin,
+			cwd: dir,
+			sessionDir: join(dir, "sessions", "e1"),
+			env: {},
+			baseEnv: { HOME: dir, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+			startupTimeoutMs: 10_000,
+		} as AgyOmpDriverOptions);
+		let message = "";
+		try {
+			await driver.start();
+		} catch (error) {
+			message = error instanceof Error ? error.message : String(error);
+		}
+		await driver.stop().catch(() => undefined);
+		return message;
+	};
+	const split = await start(`${"A".repeat(49)}😀${"B".repeat(399)}`);
+	expect(hasLoneSurrogate(split)).toBe(false);
+	expect(split).not.toContain("😀");
+	const aligned = await start(`${"A".repeat(48)}😀${"B".repeat(398)}`);
+	expect(hasLoneSurrogate(aligned)).toBe(false);
+	expect(aligned).toContain("😀");
+});
+
+function hasLoneSurrogate(text: string): boolean {
+	for (let i = 0; i < text.length; i++) {
+		const c = text.charCodeAt(i);
+		if (c >= 0xdc00 && c <= 0xdfff && !(i > 0 && text.charCodeAt(i - 1) >= 0xd800 && text.charCodeAt(i - 1) <= 0xdbff))
+			return true;
+		if (
+			c >= 0xd800 &&
+			c <= 0xdbff &&
+			!(i + 1 < text.length && text.charCodeAt(i + 1) >= 0xdc00 && text.charCodeAt(i + 1) <= 0xdfff)
+		)
+			return true;
+	}
+	return false;
+}
