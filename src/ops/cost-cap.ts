@@ -6,7 +6,7 @@ import { existsSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { localDay } from "../time";
-import { usageOf } from "./usage";
+import { jsonlRecords, num, usageOf } from "./usage";
 
 /** Sub-agents of sub-agents are read this deep for a turn's transcript cost (the dashboard trace uses the same). */
 const SUB_AGENT_DEPTH = 2;
@@ -28,8 +28,6 @@ export class EntryNotFoundError extends Error {
 		this.name = "EntryNotFoundError";
 	}
 }
-
-const num = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
 
 function entryIdOf(record: unknown): string | undefined {
 	if (typeof record !== "object" || record === null) return undefined;
@@ -251,14 +249,7 @@ async function subAgentCalls(
 		return undefined;
 	}
 	const calls: SubAgentCall[] = [];
-	for (const line of text.split("\n")) {
-		if (line.trim() === "") continue;
-		let record: unknown;
-		try {
-			record = JSON.parse(line);
-		} catch {
-			continue;
-		}
+	for (const record of jsonlRecords(text)) {
 		const usage = usageOf(record);
 		if (usage === undefined) continue;
 		let at = Number.NaN;

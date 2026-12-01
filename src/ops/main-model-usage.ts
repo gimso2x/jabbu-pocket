@@ -3,9 +3,7 @@
 // assistant `message_end` usage). The ledger charges these records at turn end (`sessionWindowCost`), so the live
 // total must count them too, windowed by the turn, or the cap judges a smaller spend than the ledger will charge.
 import { readFile } from "node:fs/promises";
-import { usageOf } from "./usage";
-
-const num = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+import { jsonlRecords, num, usageOf } from "./usage";
 
 /**
  * The priced `model_usage` records of the main session file whose `timestamp` falls inside `[from, to]`. Assistant
@@ -25,14 +23,7 @@ export async function mainModelUsageCost(input: {
 		return { cost: 0, calls: 0 };
 	}
 	const totals = { cost: 0, calls: 0 };
-	for (const line of text.split("\n")) {
-		if (line.trim() === "") continue;
-		let record: unknown;
-		try {
-			record = JSON.parse(line);
-		} catch {
-			continue;
-		}
+	for (const record of jsonlRecords(text)) {
 		if (typeof record !== "object" || record === null) continue;
 		const { type, timestamp } = record as { type?: unknown; timestamp?: unknown };
 		if (type !== "model_usage") continue;

@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AgyMcpServer, agyMcpServersOf } from "../src/config-agy";
@@ -2864,6 +2864,37 @@ function hasLoneSurrogate(text: string): boolean {
 	}
 	return false;
 }
+
+describe("stop() with a running turn", () => {
+	test("the turn gets its final first, then the child is ended", async () => {
+		const harness = makeHarness();
+		const driver = harness.make();
+		const finals: OmpFinal[] = [];
+		driver.onFinal((final) => finals.push(final));
+		await driver.start();
+		await driver.openSession();
+		// "@hold" keeps the prompt open until session/cancel: the turn is running when stop() comes.
+		const opRef = await driver.prompt("@hold");
+		await driver.stop();
+		expect(finals).toEqual([{ opRef, status: "aborted", text: "", error: "driver stopped" }]);
+		expect(driver.pid).toBeUndefined();
+	});
+
+	test("a queued steer dropped by stop() is on that final once", async () => {
+		const harness = makeHarness();
+		const driver = harness.make();
+		const finals: OmpFinal[] = [];
+		driver.onFinal((final) => finals.push(final));
+		await driver.start();
+		await driver.openSession();
+		const opRef = await driver.prompt("@hold");
+		await driver.steer("more");
+		await driver.stop();
+		expect(finals).toEqual([
+			{ opRef, status: "aborted", text: "", error: "driver stopped (steer 1건 미전달)", droppedSteers: 1 },
+		]);
+	});
+});
 
 test("AgyAcpClient timeouts reject as request_timeout, not rpc_error (r34 F2)", async () => {
 	const harness = makeHarness();

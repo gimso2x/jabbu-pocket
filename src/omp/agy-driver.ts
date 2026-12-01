@@ -358,12 +358,11 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		this.#started = false;
 		this.#toolKeepalive.clear();
 		const turn = this.#turn;
-		if (turn !== undefined) turn.finished = true;
-		turn?.promptReplied.resolve();
-		turn?.settled.resolve();
 		noteDroppedSteers(this.#options, "agy.acp.stop_steers_dropped", turn, this.#queued);
 		this.#turn = undefined;
 		this.#queued = [];
+		// The running turn gets its final first (a listener still attached learns how it ended); then the child dies.
+		if (turn !== undefined) this.#abortTurn(turn, "driver stopped");
 		if (this.#launching !== undefined) await this.#endClient(this.#launching, STOP_GRACE_MS); // else #respawning waits out its timeouts
 		await this.#respawning;
 		const client = this.#client;

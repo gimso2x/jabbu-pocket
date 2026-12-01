@@ -74,7 +74,6 @@ import {
 import { answerDialogsFor, cwdFor, floorsSurfaceFor, hostToolsFor, peerTouched } from "./daemon-host-tools";
 import { handleIpc } from "./daemon-ipc";
 import { seedEstablishedOnboarding } from "./daemon-onboarding";
-import { DaemonOpsPanel } from "./daemon-ops-panel";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
 import { DaemonQuotaGate } from "./daemon-quota";
@@ -171,7 +170,6 @@ export class Daemon {
 	readonly #gates: GateSweep;
 	readonly #pending: PendingDispatchSweep;
 	readonly #quota: DaemonQuotaGate;
-	readonly #opsPanel: DaemonOpsPanel;
 	readonly #picker: DaemonCommandPicker;
 
 	constructor(options: DaemonOptions) {
@@ -239,7 +237,6 @@ export class Daemon {
 		this.#pending = new PendingDispatchSweep(this.#ctx);
 		this.#quota = new DaemonQuotaGate(this.#ctx);
 		this.#quota.setAgyPool(options.agyPool);
-		this.#opsPanel = new DaemonOpsPanel(this.#ctx, { status: () => this.status() });
 		this.#picker = new DaemonCommandPicker(this.#ctx, this.#quota);
 		this.#options = options;
 		const channels = new ChannelRegistry();
@@ -655,7 +652,6 @@ export class Daemon {
 			drainDeferNoticed: this.#drainDeferNoticed,
 			pending: this.#pending,
 			landing: this.#landing,
-			opsPanel: this.#opsPanel,
 			picker: this.#picker,
 			statusText: (originKey) => this.#statusText(originKey),
 		});
@@ -816,7 +812,6 @@ export class Daemon {
 			await run("wiki_turns", () => this.#maybeFlushWikiTurns());
 			await run("pending_sweep", () => this.#pending.sweep());
 			await run("quota_poll", () => this.#quota.maybePoll());
-			await run("ops_panel_tick", () => this.#opsPanel.maybeTick());
 			await run("picker_prune", () => this.#picker.pruneExpired());
 			try {
 				await this.#gates.sweep();
@@ -1062,7 +1057,6 @@ export class Daemon {
 		this.#store?.setAlertChannel({ discord: plan.next.channels.discord?.alertChannelId });
 		if (plan.changed.includes("peerSilenceAlert")) this.#store?.setPeerCallPolicy(peerCallPolicyOf(plan.next));
 		if (plan.changed.includes("quotaGate")) this.#quota.maybePoll();
-		if (plan.changed.includes("opsPanel")) this.#opsPanel.maybeTick();
 		this.#broker?.setEscalationChannel({ discord: plan.next.channels.discord?.escalationChannelId });
 		// The reload-carried Discord policy: `channels.discord`'s connection keys plus the top-level peer hop cap.
 		this.#adapters.get("discord")?.setChannelPolicy(discordPolicyOf(plan.next));
@@ -1247,11 +1241,6 @@ export class Daemon {
 		return repoMatchesTask(this.#options.config, row, repos);
 	}
 
-	/** `#ops` 패널 직렬 작업이 모두 끝날 때까지 기다린다(테스트·종료 동기화용). */
-	opsPanelIdle(): Promise<void> {
-		return this.#opsPanel.idle();
-	}
-
 	/** 진행 중인 쿼터 복구 폴링이 끝날 때까지 기다린다(테스트·종료 동기화용). */
 	quotaIdle(): Promise<void> {
 		return this.#quota.idle();
@@ -1289,7 +1278,6 @@ export class Daemon {
 		await this.#drainRunningTurns();
 		// Bounded: `stop()`'s fence starts nothing new; this waits out an in-flight review (a candidate pass, writes done).
 		await this.#boundedIdle(this.#review.idle(), "stop_review_timeout");
-		await this.#opsPanel.idle();
 		await this.#quota.idle();
 		await this.#router?.close();
 		this.#store?.close();
