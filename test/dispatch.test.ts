@@ -25,6 +25,7 @@ import type { ApprovalResult } from "../src/safety/approval";
 import { HANDOFF_SCAN_BYTES } from "../src/safety/handoff-risk";
 import { openStore } from "../src/store/db";
 import { localTask } from "./helpers/local-task";
+import { within } from "./helpers/within";
 
 function runner(routes: Array<{ match: (cmd: string[]) => boolean; respond: (cmd: string[]) => RunProcessResult }>) {
 	return async (cmd: string[]): Promise<RunProcessResult> => {
@@ -32,14 +33,6 @@ function runner(routes: Array<{ match: (cmd: string[]) => boolean; respond: (cmd
 		if (hit === undefined) throw new Error(`unexpected command: ${cmd.join(" ")}`);
 		return hit.respond(cmd);
 	};
-}
-
-/** Rejects when `promise` has not settled within `ms` (a bound on the wait, never a fixed delay). */
-function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-	const limit = Promise.withResolvers<never>();
-	// Fires only on failure: the bound of the wait, the test never waits for it.
-	const timer = setTimeout(() => limit.reject(new Error(`${what} did not happen within ${ms} ms`)), ms);
-	return Promise.race([promise, limit.promise]).finally(() => clearTimeout(timer));
 }
 
 /** Resolves once `dir/name` exists (watched, not polled). */

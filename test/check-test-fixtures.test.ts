@@ -2,10 +2,10 @@
 // 실패한다. e2e가 도구 없이 조용히 skip되면 CI가 초록인 채로 RPC 규약이 깨진 omp를 놓치기 때문이다.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { checkOmpOnly, checkTestFixtures } from "../src/dev/check-test-fixtures";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 const REPO = resolve(import.meta.dir, "..");
 const scratch: string[] = [];
@@ -13,11 +13,7 @@ afterAll(() => {
 	for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-const tempDir = (prefix: string): string => {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	scratch.push(dir);
-	return dir;
-};
+const tempDir = (prefix: string): string => trackedTempDir(scratch, prefix);
 
 /** A repo-shaped root whose only content is the omp-host fixture manifest, pinned to `pin`. */
 const fixtureRoot = (pin = "19.0.1"): string => {

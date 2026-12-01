@@ -1,6 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { StallEscalation } from "../src/core/mailbox";
 import { OWNER_STOPPED_TEXT } from "../src/core/mailbox-notices";
@@ -22,14 +21,11 @@ import { ExtensionUiTap } from "../src/omp/rpc-ui-tap";
 import { redact } from "../src/redact";
 import type { HostToolDef } from "../src/safety/host-tools";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 import { within } from "./helpers/within";
 
 const tempDirs: string[] = [];
-function tempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
+const tempDir = (prefix: string): string => trackedTempDir(tempDirs, prefix);
 afterAll(() => {
 	for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
 });

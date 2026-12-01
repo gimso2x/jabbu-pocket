@@ -27,6 +27,7 @@ import { HERDR_HEALTH_FILE, HERDR_HEALTH_STALE_MS, HerdrHealthProbe, readHerdrHe
 import { IDLE_HOST_LOAD } from "../src/ops/host-resources";
 import { ROOMY_STATFS, testHostLoad, testStatfs } from "../src/ops/test-host-hooks";
 import { localDay } from "../src/time";
+import { gateOf, seedLedger, writeStampAt } from "./helpers/gates-ledger";
 
 let home: string;
 let now: number;
@@ -40,88 +41,9 @@ afterEach(() => {
 	rmSync(home, { recursive: true, force: true });
 });
 
-const DDL = `
-CREATE TABLE inbound (
-	inbound_id INTEGER PRIMARY KEY AUTOINCREMENT,
-	platform_message_id TEXT NOT NULL UNIQUE,
-	origin_key TEXT NOT NULL,
-	epoch INTEGER NOT NULL,
-	text_ref TEXT NOT NULL,
-	state TEXT NOT NULL DEFAULT 'pending',
-	created_at INTEGER NOT NULL,
-	dispatched_at INTEGER,
-	last_event_at INTEGER
-);
-CREATE TABLE deliveries (
-	delivery_id INTEGER PRIMARY KEY AUTOINCREMENT,
-	origin_key TEXT NOT NULL,
-	op_ref TEXT NOT NULL,
-	part INTEGER NOT NULL,
-	thread_ref TEXT NOT NULL,
-	body TEXT NOT NULL,
-	state TEXT NOT NULL DEFAULT 'pending',
-	attempts INTEGER NOT NULL DEFAULT 0,
-	next_at INTEGER NOT NULL,
-	redelivered INTEGER NOT NULL DEFAULT 0,
-	created_at INTEGER NOT NULL,
-	last_error TEXT,
-	UNIQUE (origin_key, op_ref, part)
-);
-CREATE TABLE lanes (
-	name TEXT PRIMARY KEY,
-	status TEXT NOT NULL DEFAULT 'working',
-	created_at INTEGER NOT NULL,
-	updated_at INTEGER NOT NULL
-);
-CREATE TABLE monitors (
-	id TEXT PRIMARY KEY,
-	name TEXT NOT NULL UNIQUE,
-	enabled INTEGER NOT NULL DEFAULT 1,
-	created_at INTEGER NOT NULL,
-	updated_at INTEGER NOT NULL
-);
-CREATE TABLE monitor_events (
-	event_id INTEGER PRIMARY KEY AUTOINCREMENT,
-	monitor_id TEXT NOT NULL,
-	slot_at INTEGER NOT NULL,
-	stage TEXT NOT NULL,
-	payload TEXT,
-	attempts INTEGER NOT NULL DEFAULT 0,
-	next_attempt_at INTEGER,
-	inbound_id TEXT,
-	answer TEXT,
-	error TEXT,
-	delivery_id INTEGER,
-	skipped_by INTEGER,
-	manual INTEGER NOT NULL DEFAULT 0,
-	created_at INTEGER NOT NULL,
-	updated_at INTEGER NOT NULL
-);
-`;
-
-function seedDb(mutate: (db: Database) => void): void {
-	const db = new Database(join(home, "jabbu.db"), { create: true, strict: true });
-	db.run(DDL);
-	mutate(db);
-	db.close();
-}
-
-function gateState(name: string): { state: string; detail: string } {
-	const gate = collectGates({ homeDir: home, now }).find((g) => g.name === name);
-	if (gate === undefined) throw new Error(`gate ${name} not found`);
-	return { state: gate.state, detail: gate.detail };
-}
-
-/** Writes a stamp whose ts field is `ageMs` in the past. */
-function writeStamp(ageMs: number): void {
-	mkdirSync(join(home, "backups"), { recursive: true });
-	// The stamp names a file the gate now checks exists (r31 F1): a stamp alone is no evidence.
-	writeFileSync(join(home, "backups", "jabbu-x.db"), "x");
-	writeFileSync(
-		join(home, "backups", STAMP_FILE),
-		`ts=${new Date(now - ageMs).toISOString()} file=jabbu-x.db bytes=1 sha256=abc integrity=ok check=quick_check\n`,
-	);
-}
+const seedDb = (mutate: (db: Database) => void) => seedLedger(home, mutate);
+const gateState = (name: string) => gateOf(home, now, name);
+const writeStamp = (ageMs: number) => writeStampAt(home, new Date(now - ageMs));
 
 /** Writes a sweep heartbeat `ageMs` old (fake clock: no waiting), optionally with an observed loop delay. */
 function writeHeartbeat(ageMs: number, loopMs = 0): void {

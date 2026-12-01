@@ -4,9 +4,9 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startDashboardServer } from "../src/dashboard/server";
-import type { DashboardSnapshot } from "../src/dashboard/snapshot";
 import { authenticateWebRequest, createWebAuthState, issueCsrfCookie, verifyWebCsrf } from "../src/web/auth";
 import type { WebDashboardOptions } from "../src/web/routes";
+import { emptySnapshot } from "./helpers/dashboard-snapshot";
 
 type Jwk = webcrypto.JsonWebKey & { kid?: string; use?: string; alg?: string };
 
@@ -101,21 +101,7 @@ function startAuthServer(overrides: {
 		port: 0,
 		hostname: "127.0.0.1",
 		web,
-		snapshot: async (): Promise<DashboardSnapshot> => ({
-			generatedAt: "2026-11-25T12:00:00+09:00",
-			timezone: "Asia/Seoul",
-			daemon: { ok: false, error: "daemon_down" },
-			turns: { ok: false, error: "no_db" },
-			tasks: { ok: false, error: "no_db" },
-			lanes: { ok: false, error: "no_db" },
-			herdr: { ok: false, error: "off" },
-			approvals: { ok: false, error: "no_db" },
-			monitors: { ok: false, error: "no_db" },
-			alerts: { ok: false, error: "no_db" },
-			gates: { ok: false, error: "no_db" },
-			backup: { ok: false, error: "no_db" },
-			jobs: { ok: false, error: "no_db" },
-		}),
+		snapshot: async () => emptySnapshot(),
 	});
 	servers.push(() => server.stop(true));
 	return { baseUrl: `http://127.0.0.1:${server.port}`, localTokenPath };
