@@ -57,7 +57,6 @@ export class DaemonTaskLanding {
 	pollPrLand(row: TaskRow): Promise<void> {
 		return this.#prLand.poll(row);
 	}
-
 	/** One sweep step of a `blocked` PR landing: retried once when the task branch got a new tip. */
 	async retryPrLand(row: TaskRow): Promise<void> {
 		const tasks = this.#ctx.store?.tasks;
@@ -370,7 +369,7 @@ export class DaemonTaskLanding {
 		messageTs: string | undefined,
 	): Promise<void> {
 		const log = this.#ctx.log;
-		if (this.#retryClicks.has(approvalId)) {
+		if (this.#retryClicks.has(approvalId) || this.#ctx.store?.getCursor(`approval_retry:${approvalId}`) !== undefined) {
 			log.info("approval_retry_ignored", { id: approvalId, reason: "duplicate" });
 			return;
 		}
@@ -405,6 +404,7 @@ export class DaemonTaskLanding {
 			if (outcome !== "dropped" && outcome !== "card_rejected") {
 				await redraw(`▶ 다시 요청됨 · ${this.#ctx.clockFormat.format(this.#ctx.clock.now())}`);
 				log.info("approval_retry_requested", { id: approvalId, marker: posted.ts, outcome });
+				this.#ctx.store?.setCursor(`approval_retry:${approvalId}`, String(this.#ctx.clock.now()));
 				return;
 			}
 			log.warn("approval_retry_inject_rejected", { id: approvalId, reason: "dropped", marker: posted.ts });
