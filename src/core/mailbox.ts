@@ -1532,6 +1532,7 @@ export class OriginMailbox {
 					parts: ["⏸ 이 턴은 오너 멈춤 요청으로 중단됐습니다(레인 일시정지). 재개는 오너만 합니다."],
 				});
 			} else {
+				if (turn.pendingAnswer !== undefined) this.#recordInterim(turn, turn.pendingAnswer);
 				const rawReason = final.error ?? final.status;
 				this.#logTurnFailed(rawReason);
 				store.recordTurnFailure({
@@ -1598,6 +1599,7 @@ export class OriginMailbox {
 		try {
 			// The dispatched rows of the dead turn are answered with one notice; the prompt is never resent.
 			if (turn) {
+				if (turn.pendingAnswer !== undefined) this.#recordInterim(turn, turn.pendingAnswer);
 				// The dead child spent money too: charge the day as `#onFinal` does (its live total when the state is gone).
 				await recordDailyCost(this.#deps, driver, turn);
 				const codeReason = `omp_exited code=${info.code ?? "null"}`;
