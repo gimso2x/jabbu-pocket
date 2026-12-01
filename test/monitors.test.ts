@@ -1383,6 +1383,37 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		expect(events()).toEqual(["authored", "skipped"]);
 	});
 
+	test("a command that fails on its own while stop() lands is a failure, not an abort: no re-run on restart", async () => {
+		// Exits 1 at once but leaves a background sleeper holding stdout open, so `runScript` is still
+		// awaiting its stream-drain grace when `stop()` lands — the race the abort check must get right.
+		const prefix = join(dir, "fail");
+		const monitor = commandMonitor('#!/bin/sh\n(sleep 5 &)\necho boom >&2\n: > "$1.done"\nexit 1\n', {
+			args: [prefix],
+		});
+		clock.advance(MINUTE);
+		await scheduler.tick();
+		await fileAppears(`${prefix}.done`);
+		scheduler.stop();
+		await scheduler.idle();
+		const [event] = store.monitors.listEvents({ monitorId: monitor.id });
+		expect([event?.stage, event?.attempts, event?.error]).toEqual(["failed_no_retry", 1, "[command failed] boom"]);
+		expect(logged("monitor_command_failed")).toHaveLength(1);
+		expect(logged("monitor_command_aborted")).toHaveLength(0);
+		expect(bodies(monitor.id)).toHaveLength(1);
+
+		// A restart does not run it again: the failure is terminal, not a cut-off run.
+		const restarted = new MonitorScheduler({
+			store,
+			router: { route: async () => {}, newEpochIfIdle: async () => false },
+			clock,
+			log: createLogger({ sink: () => {}, clock, redact }),
+			scriptsRoot: scriptsRoot(),
+			workspaceDir: join(dir, "workspace"),
+			homeDir: dir,
+		});
+		expect(restarted.start()).toBe(0);
+	});
+
 	test("at most four verbatim cron commands run at once; the fifth head waits for a free slot", async () => {
 		const pidFiles: string[] = [];
 		const gates: string[] = [];
@@ -1427,6 +1458,34 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		for (const gate of gates) if (gate !== gates[running]) release(gate);
 		await scheduler.idle();
 		expect(stages().every((stage) => stage === "authored")).toBe(true);
+	});
+
+	test("four running verbatim commands do not consume the turn cap; a turn still dispatches", async () => {
+		behavior.holdTurns = true;
+		const gates: string[] = [];
+		// Four commands: as many as MAX_MONITOR_TURNS (4) in the scheduler.
+		for (let i = 0; i < 4; i++) {
+			const gate = join(dir, `gate-${i}.fifo`);
+			expect(spawnSync("mkfifo", [gate]).status).toBe(0);
+			gates.push(gate);
+			commandMonitor(BLOCKING, { args: [join(dir, `pid-${i}`), gate], name: `cmd-${i}`, timeoutMs: 1_800_000 });
+		}
+		clock.advance(MINUTE);
+		await scheduler.tick();
+		for (let i = 0; i < 4; i++) await fileAppears(join(dir, `pid-${i}`));
+		expect(store.monitors.listEvents().filter((event) => event.stage === "dispatched")).toHaveLength(4);
+
+		// The turn fires only after the four commands already hold their slots.
+		const turn = cronMonitor("* * * * *", { name: "turn" });
+		clock.advance(MINUTE);
+		await scheduler.tick();
+		expect(store.monitors.listEvents({ monitorId: turn.id }).map((event) => event.stage)).toEqual(["dispatched"]);
+		for (const gate of gates) release(gate);
+		await scheduler.idle();
+		expect(prompts()).toHaveLength(1);
+		drivers[0]?.release();
+		await until(() => store.monitors.listEvents({ monitorId: turn.id }).every(answered));
+		expect(store.monitors.listEvents({ monitorId: turn.id }).map((event) => event.stage)).toEqual(["authored"]);
 	});
 
 	test("frozen: the command does not run and the event is skipped `frozen`", async () => {

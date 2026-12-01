@@ -19,6 +19,7 @@ import { listOmpModels, readJudgeRole } from "./doctor-omp";
 import { checkConfigRepos } from "./doctor-repos";
 import { checkSupervisorDefault } from "./doctor-supervisor";
 import { checkLogs } from "./log-health";
+import { bunFloorNote } from "./package-version";
 import { readVersion } from "./tools";
 
 export {
@@ -131,9 +132,8 @@ export async function runDoctor(
 						: `${config.model} is not among the ${models.length} models omp lists (check "model" in ${config.configPath})`,
 				);
 			}
-			// A missing judge role fails when a turn runs an omp-side judge call (e.g. worker-tier evaluation), so it is a `warn` here: the role is
-			// the owner's to set and a warning never counts as a failed check. An unreadable answer is its own line: only
-			// the missing role is actionable.
+			// A missing judge role fails only an omp-side judge call (e.g. worker-tier evaluation): a `warn`, the role being
+			// the owner's to set. An unreadable answer is its own line; only the missing role is actionable.
 			const judge = await readJudgeRole(config.ompExecutable, config.ompConfigOverlay, 30_000, config.ompProfile);
 			if ("model" in judge) report(true, "omp judge", `${judge.model}`);
 			else if ("missing" in judge)
@@ -183,11 +183,12 @@ export async function runDoctor(
 	// The version beside the path is that bun's own answer; the bun running this report is named only when it differs.
 	const bunPath = Bun.which("bun");
 	const pathBunVersion = bunPath === null ? undefined : await readVersion([bunPath, "--version"]);
+	const floorNote = bunFloorNote(repoDir);
 	const bunDetail =
 		bunPath === null
 			? `not on PATH (running ${Bun.version})`
-			: `${bunPath} ${pathBunVersion}${pathBunVersion === Bun.version ? "" : ` (running ${Bun.version})`}`;
-	report(bunPath !== null, "bun", bunDetail);
+			: `${bunPath} ${pathBunVersion}${pathBunVersion === Bun.version ? "" : ` (running ${Bun.version})`}${floorNote}`;
+	report(bunPath !== null && floorNote === "", "bun", bunDetail);
 
 	checkBackupBundle(homeDir, report, warn);
 	checkLogs(homeDir, report, warn);

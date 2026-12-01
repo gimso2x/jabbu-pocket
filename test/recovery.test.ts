@@ -25,6 +25,8 @@ import { FakeOmpDriver, FakeSessionStore, type FakeTurnMessage } from "../src/om
 import { redact } from "../src/redact";
 import { peerTouchedTurnNotice } from "../src/safety/prompt";
 import type { Store } from "../src/store/db";
+import { WikiNotes } from "../src/wiki/notes";
+import { git, makeRepo } from "./helpers/git-fixtures";
 
 const ORIGIN = "discord/dm/200000000000000001";
 const SESSION_DIR = "sess/e1";
@@ -35,6 +37,7 @@ let store: Store;
 let sessions: FakeSessionStore;
 let logLines: string[];
 let drivers: FakeOmpDriver[];
+let repos: string[];
 
 beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "jabbu-recovery-"));
@@ -43,11 +46,13 @@ beforeEach(() => {
 	sessions = new FakeSessionStore();
 	logLines = [];
 	drivers = [];
+	repos = [];
 });
 
 afterEach(() => {
 	store.close();
 	rmSync(dir, { recursive: true, force: true });
+	for (const repo of repos) rmSync(repo, { recursive: true, force: true });
 });
 
 const log = () => createLogger({ sink: (line) => logLines.push(line), clock, redact });
@@ -671,6 +676,100 @@ describe("recovery of turns a planned restart cut (restart-cut.json)", () => {
 			`잠금 파일 있음: ${join(gitdir, "index.lock")} — 다른 git 프로세스가 없는지 확인한 뒤 처리하세요`,
 		]);
 		expect(existsSync(join(gitdir, "index.lock"))).toBe(true);
+	});
+});
+
+describe("recovery of a dead turn's wiki turn note (r36 wiki F1)", () => {
+	const notes = (repo: string) =>
+		new WikiNotes({
+			config: () => ({ client: join(dir, "wiki-client"), repos: [repo] }),
+			store,
+			log: log(),
+			clock,
+			timezone: "Asia/Seoul",
+			readTaskDoc: async () => undefined,
+		});
+	const recover = (repo: string, homeDir?: string) =>
+		recoverDispatched({
+			store,
+			driverFactory: factory(),
+			log: log(),
+			now: clock.now,
+			recordDeadTurnHeads: (turn) => notes(repo).recordTurn(turn),
+			...(homeDir === undefined ? {} : { homeDir }),
+		});
+	const seedHeads = (opRef: string, repo: string, head: string) =>
+		store.setCursor(`wiki-turn-heads:${opRef}`, JSON.stringify([[repo, head]]));
+
+	test("an interrupted turn that committed reaches the wiki turn notes from its persisted before-HEADs", async () => {
+		const repo = makeRepo(repos);
+		const headBefore = git(repo, "rev-parse", "HEAD");
+		const { opRef } = await dispatchedTurn("m1", "커밋해줘", { finish: false });
+		seedHeads(opRef, repo, headBefore);
+		git(repo, "commit", "-q", "--allow-empty", "-m", "feat: 죽은 턴의 커밋");
+		const result = await recover(repo);
+		expect(result).toEqual({ answered: 0, interrupted: 1, continued: 0 });
+		const rows = store.listUnsentWikiTurns();
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toMatchObject({ repo, opRef });
+		expect(rows[0]?.commits.map((commit) => commit.subject)).toEqual(["feat: 죽은 턴의 커밋"]);
+		expect(rows[0]?.conclusion).toBe(INTERRUPTED_NOTICE);
+		expect(store.getCursor(`wiki-turn-heads:${opRef}`)).toBeUndefined();
+	});
+
+	test("a recovered answer's turn also records its commits, with the answer as the conclusion", async () => {
+		const repo = makeRepo(repos);
+		const headBefore = git(repo, "rev-parse", "HEAD");
+		const { opRef } = await dispatchedTurn("m1", "ECHO abc", { finish: true });
+		seedHeads(opRef, repo, headBefore);
+		git(repo, "commit", "-q", "--allow-empty", "-m", "feat: 답한 턴의 커밋");
+		const result = await recover(repo);
+		expect(result).toEqual({ answered: 1, interrupted: 0, continued: 0 });
+		const rows = store.listUnsentWikiTurns();
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toMatchObject({ repo, opRef });
+		expect(rows[0]?.commits.map((commit) => commit.subject)).toEqual(["feat: 답한 턴의 커밋"]);
+		expect(rows[0]?.conclusion).toBe("ECHO ECHO abc");
+		expect(store.getCursor(`wiki-turn-heads:${opRef}`)).toBeUndefined();
+	});
+
+	test("no HEAD change -> no turn row, but the cursor is still dropped", async () => {
+		const repo = makeRepo(repos);
+		const head = git(repo, "rev-parse", "HEAD");
+		const { opRef } = await dispatchedTurn("m1", "lost", { finish: false });
+		seedHeads(opRef, repo, head);
+		const result = await recover(repo);
+		expect(result).toEqual({ answered: 0, interrupted: 1, continued: 0 });
+		expect(store.listUnsentWikiTurns()).toEqual([]);
+		expect(store.getCursor(`wiki-turn-heads:${opRef}`)).toBeUndefined();
+	});
+
+	test("an unreadable before-HEADs cursor is dropped with a warning and no turn row", async () => {
+		const repo = makeRepo(repos);
+		const { opRef } = await dispatchedTurn("m1", "lost", { finish: false });
+		store.setCursor(`wiki-turn-heads:${opRef}`, "not json");
+		const result = await recover(repo);
+		expect(result).toEqual({ answered: 0, interrupted: 1, continued: 0 });
+		expect(store.listUnsentWikiTurns()).toEqual([]);
+		expect(store.getCursor(`wiki-turn-heads:${opRef}`)).toBeUndefined();
+		expect(logLines.some((line) => line.includes("turn_head_cursor_bad"))).toBe(true);
+	});
+
+	test("a resumed (continued) turn leaves its dead heads alone: the new turn owns the range", async () => {
+		const repo = makeRepo(repos);
+		const headBefore = git(repo, "rev-parse", "HEAD");
+		const { opRef } = await dispatchedTurn("m1", "긴 작업", { finish: false });
+		seedHeads(opRef, repo, headBefore);
+		git(repo, "commit", "-q", "--allow-empty", "-m", "feat: 죽은 턴의 커밋");
+		writeRestartCut(dir, {
+			at: clock.now() - 60_000,
+			applyStamp: "20261112-210000",
+			opRefs: [{ originKey: ORIGIN, opRef }],
+		});
+		const result = await recover(repo, dir);
+		expect(result).toEqual({ answered: 0, interrupted: 0, continued: 1 });
+		expect(store.listUnsentWikiTurns()).toEqual([]);
+		expect(store.getCursor(`wiki-turn-heads:${opRef}`)).toBe(JSON.stringify([[repo, headBefore]]));
 	});
 });
 

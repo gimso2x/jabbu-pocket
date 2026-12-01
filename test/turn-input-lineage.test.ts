@@ -259,6 +259,43 @@ describe("turn prompt composition", () => {
 		expect(prompt.startsWith(`${THREAD_CONTEXT_HEADER}\n\`\`\`\n`)).toBe(true);
 		expect(isTurnPromptFor(prompt, "/super-plan 설계해 줘")).toBe(true);
 	});
+
+	test("superstack tasks lift to superstack; bare toggles drop context blocks; non-calls and steers keep fences", () => {
+		const lifted = composeTurnPrompt([thread], "/superstack 문샷: 줄여");
+		expect(lifted.startsWith(`superstack\n\n${THREAD_CONTEXT_HEADER}\n`)).toBe(true);
+		expect(isTurnPromptFor(lifted, "/superstack 문샷: 줄여")).toBe(true);
+		expect(splitTurnPrompt(lifted).map((part) => part.label)).toEqual(["워크플로 호출", "스레드 맥락", "현재 요청"]);
+		for (const task of ["superstack 문샷: 줄여", "/superstack off by one", "/superstack OFF"]) {
+			expect(composeTurnPrompt([thread], task).startsWith("superstack\n\n")).toBe(true);
+		}
+		for (const toggle of [
+			"/superstack",
+			"/superstack off",
+			"superstack",
+			"superstack off",
+			"/skill:superstack",
+			"/skill:superstack off",
+		]) {
+			const out = composeTurnPrompt([thread], toggle);
+			expect(out).toBe(toggle);
+			expect(isTurnPromptFor(out, toggle)).toBe(true);
+		}
+		for (const text of [
+			"/superstack: x",
+			"/superstack-other x",
+			"please /superstack x",
+			"/superstack://x",
+			"/skill:SUPERSTACK",
+		]) {
+			expect(composeTurnPrompt([thread], text).startsWith(THREAD_CONTEXT_HEADER)).toBe(true);
+		}
+		expect(composeTurnPrompt([thread], "/superstack off", false).startsWith(`${THREAD_CONTEXT_HEADER}\n\`\`\`\n`)).toBe(
+			true,
+		);
+		expect(
+			composeTurnPrompt([thread], "/superstack 문샷", false).startsWith(`${THREAD_CONTEXT_HEADER}\n\`\`\`\n`),
+		).toBe(true);
+	});
 });
 
 describe("quoted material fences", () => {

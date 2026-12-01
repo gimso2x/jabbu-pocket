@@ -11,7 +11,7 @@ import { RpcOmpDriver } from "../omp/rpc-driver";
 import { buildWorkerFloorsPrompt } from "../safety/prompt";
 import type { TaskDispatchDeps } from "../tasks/dispatch";
 import type { TaskLedger, TaskRow } from "../tasks/ledger";
-import { agyWorkspacesOf } from "../tasks/records";
+import { agyWorkspacesOf } from "../tasks/records-docs";
 import { runtimeFor, type TaskMailboxPort, type TaskRuntime } from "../tasks/runtime";
 import { agyModelOf, agySecretsDirs, agySettings, withWorkerModel } from "../tasks/worker-tier";
 import { type DaemonContext, startedStore } from "./daemon-context";

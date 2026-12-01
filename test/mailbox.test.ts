@@ -687,15 +687,15 @@ describe("mailbox: turn HEADs", () => {
 		return { calls, run };
 	}
 
-	test("a conversation turn that moved a repository's HEAD reaches onCommitted as one {repo, headBefore, headAfter} row", async () => {
+	test("a conversation turn that moved a repository's HEAD reaches onTurnEnded as one {repo, headBefore, headAfter} row", async () => {
 		const heads: Record<string, string> = { "/r/a": "aaa1", "/r/b": "bbb1" };
 		const git = scriptedGit(heads);
-		const committed: Array<{ opRef: string; threadRef: string; rows: readonly unknown[] }> = [];
+		const committed: Array<{ opRef: string; threadRef: string; rows: readonly unknown[]; answered: boolean }> = [];
 		turnHeads = {
 			headRepos: () => ["/r/a", "/r/b"],
 			run: git.run,
-			onCommitted: async (turn) => {
-				committed.push({ opRef: turn.opRef, threadRef: turn.threadRef, rows: turn.rows });
+			onTurnEnded: async (turn) => {
+				committed.push({ opRef: turn.opRef, threadRef: turn.threadRef, rows: turn.rows, answered: turn.answered });
 			},
 		};
 		driverOptions = {
@@ -710,17 +710,18 @@ describe("mailbox: turn HEADs", () => {
 		await router.mailbox(ORIGIN).sweepIdle();
 		expect(committed).toHaveLength(1);
 		expect(committed[0]?.rows).toEqual([{ repo: "/r/a", headBefore: "aaa1", headAfter: "aaa2", endedAt: clock.now() }]);
+		expect(committed[0]?.answered).toBe(true);
 		expect(git.calls.every((call) => call.slice(1).join(" ") === "rev-parse HEAD")).toBe(true);
 	});
 
-	test("no repository listed: git is never run and onCommitted is not called", async () => {
+	test("no repository listed: git is never run, and an answered turn still reaches onTurnEnded with no rows", async () => {
 		const git = scriptedGit({});
-		let heard = 0;
+		const heard: Array<{ rows: readonly unknown[]; answered: boolean }> = [];
 		turnHeads = {
 			headRepos: () => [],
 			run: git.run,
-			onCommitted: async () => {
-				heard += 1;
+			onTurnEnded: async (turn) => {
+				heard.push({ rows: turn.rows, answered: turn.answered });
 			},
 		};
 		await router.close();
@@ -728,17 +729,35 @@ describe("mailbox: turn HEADs", () => {
 		await router.route(msg("hello"));
 		await router.mailbox(ORIGIN).sweepIdle();
 		expect(git.calls).toEqual([]);
+		expect(heard).toEqual([{ rows: [], answered: true }]);
+	});
+
+	test("no repository listed: a turn killed by a driver exit does not reach onTurnEnded", async () => {
+		let heard = 0;
+		turnHeads = {
+			headRepos: () => [],
+			onTurnEnded: async () => {
+				heard += 1;
+			},
+		};
+		driverOptions = { holdTurns: true };
+		await router.close();
+		router = buildRouter();
+		const mailbox = router.mailbox(ORIGIN);
+		await router.route(msg("hello"));
+		(drivers[0] as SteerFailingDriver).crash(137);
+		await mailbox.sweepIdle();
 		expect(heard).toBe(0);
 	});
 
-	test("a turn killed by a driver exit still reaches onCommitted with the commits it made", async () => {
+	test("a turn killed by a driver exit still reaches onTurnEnded with the commits it made", async () => {
 		const heads: Record<string, string> = { "/r/a": "aaa1" };
 		const git = scriptedGit(heads);
 		const committed: Array<{ opRef: string; threadRef: string; rows: readonly unknown[] }> = [];
 		turnHeads = {
 			headRepos: () => ["/r/a"],
 			run: git.run,
-			onCommitted: async (turn) => {
+			onTurnEnded: async (turn) => {
 				committed.push({ opRef: turn.opRef, threadRef: turn.threadRef, rows: turn.rows });
 			},
 		};
@@ -754,14 +773,14 @@ describe("mailbox: turn HEADs", () => {
 		expect(committed[0]?.rows).toEqual([{ repo: "/r/a", headBefore: "aaa1", headAfter: "aaa2", endedAt: clock.now() }]);
 	});
 
-	test("a turn aborted by /new still reaches onCommitted with the commits it made", async () => {
+	test("a turn aborted by /new still reaches onTurnEnded with the commits it made", async () => {
 		const heads: Record<string, string> = { "/r/a": "aaa1" };
 		const git = scriptedGit(heads);
 		const committed: Array<{ opRef: string; threadRef: string; rows: readonly unknown[] }> = [];
 		turnHeads = {
 			headRepos: () => ["/r/a"],
 			run: git.run,
-			onCommitted: async (turn) => {
+			onTurnEnded: async (turn) => {
 				committed.push({ opRef: turn.opRef, threadRef: turn.threadRef, rows: turn.rows });
 			},
 		};
@@ -1888,6 +1907,19 @@ describe("mailbox: finished answers and wait notes reach the thread before the t
 		]);
 		expect(INTERIM_CLOSING).not.toBe(NO_ANSWER);
 		expect(store.getInbound(message.platformMessageId)?.state).toBe("answered");
+	});
+
+	test("AC-2: a turn whose child dies still delivers its held last answer before the failure notice", async () => {
+		const { opRef } = await heldTurn(waitTurn);
+		const driver = drivers[0] as SteerFailingDriver;
+		driver.crash(137);
+		await router.mailbox(ORIGIN).sweepIdle(); // runs behind the exit handler on the actor's chain
+		expect(rows()).toEqual([
+			[`${opRef}:interim:0`, FIRST],
+			[`${opRef}:interim:1`, NOTE],
+			[`${opRef}:interim:2`, LAST],
+			[opRef, expect.stringContaining("[turn failed] omp_exited code=137")],
+		]);
 	});
 
 	const CHANGED_FINALS: Array<[string, string, string]> = [
@@ -3521,6 +3553,24 @@ describe("mailbox: lane todos and turn-end report", () => {
 			await mailbox.enqueue(msg("다음 턴", { originKey: LANE, threadRef: first.threadRef }));
 			expect(opened).toHaveLength(2);
 			expect(opened[1]?.calls.some((call) => call.startsWith("prompt:다음 턴"))).toBe(true);
+		} finally {
+			await mailbox.close();
+		}
+	});
+
+	test("pauseTurn on a child whose state read throws resolves as unconfirmed instead of rejecting", async () => {
+		const mailbox = laneMailbox();
+		try {
+			const first = msg("첫 턴", { originKey: LANE });
+			await mailbox.enqueue(first);
+			const driver = opened[0] as FakeOmpDriver;
+			driver.state = async () => {
+				throw new OmpDriverError("rpc_error", "state timed out");
+			};
+			// The abort itself succeeded and the turn settled as lane_paused; only the closing re-read failed,
+			// so the pause resolves unconfirmed (the lane manager reports that) instead of rejecting.
+			await expect(mailbox.pauseTurn()).resolves.toEqual({ busy: false, settled: false });
+			expect(settled[0]).toEqual({ originKey: LANE, text: "", openDialogs: 0, error: "lane_paused" });
 		} finally {
 			await mailbox.close();
 		}

@@ -624,6 +624,69 @@ test("AgyAcpClient.end kills a descendant spawned between the SIGTERM and SIGKIL
 	}
 }, 30_000);
 
+test("a reply whose error is not an object still fails the turn with the child's error (r34 F3)", async () => {
+	const harness = makeHarness();
+	const driver = harness.make();
+	await driver.start();
+	const done = nextFinal(driver);
+	await driver.prompt("@baderror");
+	const final = await done;
+	expect(final).toMatchObject({ status: "error" });
+	expect(final.error).toContain("boom");
+	await driver.stop();
+});
+
+test("a notification with id null is read as a notification, not answered as an agent request (r34 F3)", async () => {
+	const harness = makeHarness();
+	const driver = harness.make();
+	await driver.start();
+	const done = nextFinal(driver);
+	await driver.prompt("@nullid");
+	const final = await done;
+	expect(final).toMatchObject({ status: "completed" });
+	expect(final.text).toContain("NULLID-CHUNK");
+	await driver.stop();
+});
+
+test("a throwing notification handler does not kill the stdout pump (r34 F5)", async () => {
+	const harness = makeHarness();
+	const { log, lines } = captureLog();
+	let threw = false;
+	const client = new AgyAcpClient(
+		{
+			executable: join(harness.root, "bin", "agy"),
+			cwd: harness.root,
+			env: { FAKE_AGY_LOG: harness.logFile, HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+			log,
+			originKey: "discord/ch/C1/t/T1",
+		},
+		{
+			onNotification: (method) => {
+				if (method === "session/update" && !threw) {
+					threw = true;
+					throw new Error("handler boom");
+				}
+			},
+			onExit: () => undefined,
+		},
+	);
+	try {
+		await client.request("initialize", { protocolVersion: 1 });
+		const opened = await client.request("session/new", { cwd: harness.root, mcpServers: [] });
+		const result = await client.request("session/prompt", {
+			sessionId: opened.sessionId,
+			prompt: [{ type: "text", text: "hello" }],
+		});
+		expect(result.stopReason).toBe("end_turn");
+		expect(threw).toBe(true);
+		expect(lines.some((line) => line.includes("event=agy.acp.line_handler_failed"))).toBe(true);
+		expect(lines.some((line) => line.includes("handler boom"))).toBe(true);
+		expect(lines.some((line) => line.includes("hello") || line.includes("REPLY1"))).toBe(false);
+	} finally {
+		await client.end(200).catch(() => undefined);
+	}
+}, 10_000);
+
 test("a resumed session is reused without session/new; one agy cannot read falls back to session/new", async () => {
 	const harness = makeHarness();
 	const first = harness.make();
@@ -658,6 +721,81 @@ test("a resumed session is reused without session/new; one agy cannot read falls
 	expect(sent(harness, "session/new")).toHaveLength(2);
 	expect(lines.some((line) => line.includes("event=agy.acp.load_failed"))).toBe(true);
 	await third.stop();
+});
+
+test("a timed-out session/load does not fall back to session/new; the pointer keeps the old session (r34 F7)", async () => {
+	const harness = makeHarness();
+	const first = harness.make();
+	await first.start();
+	const { sessionId } = await first.openSession();
+	await first.stop();
+	expect(pointerOf(harness)).toBe(sessionId);
+	const driver = new AgyOmpDriver({
+		agyExecutable: join(harness.root, "bin", "agy"),
+		cwd: join(harness.root, "workspace"),
+		sessionDir: harness.sessionDir,
+		env: { FAKE_AGY_LOG: harness.logFile, FAKE_AGY_HOLD_LOAD: "1" },
+		baseEnv: { HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+		startupTimeoutMs: 300,
+	});
+	try {
+		const error = await driver.start().catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(OmpDriverError);
+		// No fallback: the only session/new is the first driver's.
+		expect(sent(harness, "session/new")).toHaveLength(1);
+		expect(pointerOf(harness)).toBe(sessionId);
+	} finally {
+		await driver.stop().catch(() => undefined);
+	}
+}, 30_000);
+
+test("a stdin failure ends the turn after prompt() resolves, never inside it (r34 F6)", async () => {
+	const harness = makeHarness();
+	const driver = harness.make();
+	await driver.start();
+	const first = nextFinal(driver);
+	await driver.prompt("@close-stdin");
+	expect(await first).toMatchObject({ status: "completed", text: "REPLY1:@close-stdin" });
+	// The failed send leaves no phantom entry: agy never saw "second".
+	let deliveredBeforeReturn = false;
+	const done = nextFinal(driver);
+	const off = driver.onFinal(() => {
+		deliveredBeforeReturn = true;
+	});
+	const opRef = await driver.prompt("second");
+	off();
+	expect(deliveredBeforeReturn).toBe(false);
+	const final = await done;
+	expect(final).toMatchObject({ opRef, status: "error" });
+	expect(final.error).toContain("stdin is closed");
+	const { entries } = await driver.entriesSince();
+	expect(entries).toHaveLength(2);
+	expect(JSON.stringify(entries)).not.toContain("second");
+	expect((await driver.state()).messageCount).toBe(2);
+	await driver.stop();
+});
+
+test("a stdin failure on the steered leg ends the turn as an error and leaves no phantom steer entry (r34 F6)", async () => {
+	const harness = makeHarness();
+	const driver = harness.make();
+	await driver.start();
+	const final = nextFinal(driver);
+	await driver.prompt("@hold @close-stdin");
+	// The fake logs the prompt in the same turn it closes stdin and arms the hold, so the log proves both.
+	await until(
+		() => harness.readLog().some((entry) => entry.dir === "in" && entry.message?.method === "session/prompt"),
+		"the held prompt",
+	);
+	await driver.steer("steered");
+	process.kill(childPid(driver), "SIGUSR1");
+	const done = await final;
+	expect(done).toMatchObject({ status: "error" });
+	expect(done.error).toContain("stdin is closed");
+	const { entries } = await driver.entriesSince();
+	expect(entries).toHaveLength(2);
+	expect(JSON.stringify(entries)).not.toContain("steered");
+	expect((await driver.state()).messageCount).toBe(2);
+	await driver.stop();
 });
 
 test("agy's quota retry notice cancels the turn and ends it as a 429 error; a half-written notice is never shown", async () => {
@@ -2761,3 +2899,110 @@ describe("stop() with a running turn", () => {
 		]);
 	});
 });
+
+test("AgyAcpClient timeouts reject as request_timeout, not rpc_error (r34 F2)", async () => {
+	const harness = makeHarness();
+	const client = new AgyAcpClient(
+		{
+			executable: join(harness.root, "bin", "agy"),
+			cwd: harness.root,
+			env: { FAKE_AGY_LOG: harness.logFile, HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+		},
+		{ onNotification: () => undefined, onExit: () => undefined },
+	);
+	try {
+		await client.request("initialize", { protocolVersion: 1 });
+		const opened = await client.request("session/new", { cwd: harness.root, mcpServers: [] });
+		const error = await client
+			.request("session/prompt", { sessionId: opened.sessionId, prompt: [{ type: "text", text: "@hold" }] }, 100)
+			.catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(OmpDriverError);
+		expect(error).toMatchObject({ code: "request_timeout" });
+		expect(String((error as Error).message)).toContain("no reply in 100ms");
+	} finally {
+		await client.end(200).catch(() => undefined);
+	}
+});
+
+test("a start timeout surfaces request_timeout from start(), not a wrapped rpc_error (r34 F2)", async () => {
+	const harness = makeHarness();
+	const driver = new AgyOmpDriver({
+		agyExecutable: join(harness.root, "bin", "agy"),
+		cwd: join(harness.root, "workspace"),
+		sessionDir: harness.sessionDir,
+		env: { FAKE_AGY_LOG: harness.logFile, FAKE_AGY_HOLD_NEW: "1" },
+		baseEnv: { HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+		startupTimeoutMs: 300,
+	});
+	try {
+		const error = await driver.start().catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(OmpDriverError);
+		expect(error).toMatchObject({ code: "request_timeout" });
+		expect(String((error as Error).message)).toContain("session/new");
+	} finally {
+		await driver.stop().catch(() => undefined);
+	}
+}, 30_000);
+
+test("a silent prompt times out as request_timeout and retires the wedged child (r34 F1)", async () => {
+	const harness = makeHarness();
+	const driver = new AgyOmpDriver({
+		agyExecutable: join(harness.root, "bin", "agy"),
+		cwd: join(harness.root, "workspace"),
+		sessionDir: harness.sessionDir,
+		env: { FAKE_AGY_LOG: harness.logFile },
+		baseEnv: { HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+		startupTimeoutMs: 10_000,
+		promptTimeoutMs: 300,
+	});
+	try {
+		await driver.start();
+		const done = nextFinal(driver);
+		await driver.prompt("@hold");
+		const final = await done;
+		expect(final).toMatchObject({ status: "error" });
+		expect(final.error).toContain("no reply in 300ms");
+		expect(driver.pid).toBeUndefined();
+		expect(spawns(harness)).toHaveLength(1);
+		// The next prompt starts a new child on the same session and completes.
+		const second = nextFinal(driver);
+		await driver.prompt("after");
+		expect(await second).toMatchObject({ status: "completed", text: "REPLY1:after" });
+		expect(spawns(harness)).toHaveLength(2);
+	} finally {
+		await driver.stop().catch(() => undefined);
+	}
+}, 30_000);
+
+test("a chatty prompt is not timed out while updates keep arriving (r34 F1)", async () => {
+	const harness = makeHarness();
+	const driver = new AgyOmpDriver({
+		agyExecutable: join(harness.root, "bin", "agy"),
+		cwd: join(harness.root, "workspace"),
+		sessionDir: harness.sessionDir,
+		env: { FAKE_AGY_LOG: harness.logFile },
+		baseEnv: { HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+		startupTimeoutMs: 10_000,
+		promptTimeoutMs: 300,
+	});
+	try {
+		await driver.start();
+		const done = nextFinal(driver);
+		let drips = 0;
+		const five = Promise.withResolvers<void>();
+		driver.onEvent((event) => {
+			if (event.type !== "message_update") return;
+			drips += 1;
+			if (drips >= 5) five.resolve();
+		});
+		await driver.prompt("@drip");
+		await five.promise;
+		process.kill(childPid(driver), "SIGUSR1");
+		const final = await done;
+		expect(final).toMatchObject({ status: "completed" });
+		expect(final.text).toContain("DRIP-DONE");
+		expect(driver.pid).not.toBeUndefined();
+	} finally {
+		await driver.stop().catch(() => undefined);
+	}
+}, 30_000);

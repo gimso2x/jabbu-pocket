@@ -35,33 +35,25 @@ export function startBootBackup(
 	};
 	if (run !== undefined) return { done: Promise.resolve().then(() => run(options)), terminate() {} };
 	const worker = new Worker(new URL("./boot-backup-worker.ts", import.meta.url), { workerData: options });
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const done = new Promise<BackupResult>((resolve, reject) => {
-		const fail = (error: Error): void => {
-			clearTimeout(timer);
-			void worker.terminate();
-			reject(error);
-		};
-		timer = setTimeout(
-			() => fail(new Error(`boot backup timed out after ${BOOT_BACKUP_TIMEOUT_MS}ms`)),
-			BOOT_BACKUP_TIMEOUT_MS,
-		);
-		worker.once("message", (message: BootBackupWorkerMessage) => {
-			clearTimeout(timer);
-			void worker.terminate();
-			if (message.ok) resolve(message.result);
-			else reject(new Error(message.error));
-		});
-		worker.once("error", fail);
-		worker.once("exit", (code) => {
-			if (code !== 0) fail(new Error(`boot backup worker exited with code ${code}`));
-		});
-	});
-	return {
-		done,
-		terminate() {
-			clearTimeout(timer);
-			void worker.terminate();
-		},
+	const { promise: done, resolve, reject } = Promise.withResolvers<BackupResult>();
+	const fail = (error: Error): void => {
+		clearTimeout(timer);
+		void worker.terminate();
+		reject(error);
 	};
+	const timer = setTimeout(
+		() => fail(new Error(`boot backup timed out after ${BOOT_BACKUP_TIMEOUT_MS}ms`)),
+		BOOT_BACKUP_TIMEOUT_MS,
+	);
+	worker.once("message", (message: BootBackupWorkerMessage) => {
+		clearTimeout(timer);
+		void worker.terminate();
+		if (message.ok) resolve(message.result);
+		else reject(new Error(message.error));
+	});
+	worker.once("error", fail);
+	// An exit after the result is a no-op (`done` is settled); one without it — code 0 included, which is what Bun
+	// reports for a worker terminated before it started — fails, so `done` never hangs.
+	worker.once("exit", (code) => fail(new Error(`boot backup worker exited with code ${code} and no result`)));
+	return { done, terminate: () => fail(new Error("boot backup stopped")) };
 }

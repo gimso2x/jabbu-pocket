@@ -65,7 +65,7 @@ export function createTaskSweep(
 	const hostOf = (host: string | null) => taskHostOf(ctx.options.config, host);
 	const recordTask = recordsTicker(ctx, (row) => hostOf(row.host));
 	const skippedAt = new Map<string, number>();
-	const closedOpts = () => ({ recordsRepo: ctx.options.config.recordsRepo, skippedAt });
+	const closedOpts = () => ({ recordsRepo: ctx.options.config.recordsRepo, skippedAt, log: ctx.log });
 	const { checkRunner, remoteCheckRunner } = createTaskCheckRunners({
 		tasks: store.tasks,
 		hostOf,

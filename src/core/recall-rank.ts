@@ -115,14 +115,24 @@ export interface RankedCandidate {
 	sharedRare: number;
 }
 
+/** A lone Hangul syllable (집, 차, 돈) is a content noun, not a fragment — but a lone particle (에, 가, 도) is not. */
+function isSingleHangulNoun(word: string): boolean {
+	return /^[\uAC00-\uD7A3]$/.test(word) && !PARTICLES.includes(word);
+}
+
 /** Lowercased word stream (duplicates kept for BM25 TF), Korean particles stripped, short/stop words removed. */
 function recallTermList(text: string): string[] {
 	const tokens: string[] = [];
 	for (const raw of text.toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
 		let word = raw;
-		const particle = PARTICLES.find((p) => word.endsWith(p) && [...word].length - [...p].length >= 2);
-		if (particle !== undefined) word = word.slice(0, -particle.length);
-		if ([...word].length < 2 || STOP_WORDS[word] === true) continue;
+		// Korean stacks particles (에서+부터, 이랑+도): strip repeatedly until none applies or fewer
+		// than 2 characters would remain. Each strip shortens the word, so the loop terminates.
+		let particle = PARTICLES.find((p) => word.endsWith(p) && [...word].length - [...p].length >= 2);
+		while (particle !== undefined) {
+			word = word.slice(0, -particle.length);
+			particle = PARTICLES.find((p) => word.endsWith(p) && [...word].length - [...p].length >= 2);
+		}
+		if (([...word].length < 2 && !isSingleHangulNoun(word)) || STOP_WORDS[word] === true) continue;
 		tokens.push(word);
 	}
 	return tokens;
@@ -252,6 +262,7 @@ export function scoreRecallCandidates(
 	// outranks the topical answer on shared scaffolding alone.
 	const scoringTokens = queryTokens.filter((token) => QUERY_SCAFFOLD_WORDS[token] !== true);
 	const queryEntities = recallEntities(cleanedQuery);
+	const queryPaths = queryEntities.filter((entity) => entity.startsWith("path:"));
 
 	const df = new Map<string, number>();
 	const entityDf = new Map<string, number>();
@@ -288,8 +299,19 @@ export function scoreRecallCandidates(
 				if (freq <= rareDf) sharedRare += 1;
 			}
 
+			// One path mention extracts both `path:X` and `file:<basename>` (recallEntities is unchanged —
+			// its test pins both being returned), so count at most one boost per source span: when the
+			// doc also holds the query's path, the basename boost is the same mention, not a second one.
+			// A basename-only doc still gets its `file:` boost (no query path covers it).
 			for (const entity of queryEntities) {
 				if (!entities.has(entity)) continue;
+				if (entity.startsWith("file:")) {
+					const name = entity.slice("file:".length);
+					const sameMention = queryPaths.some(
+						(path) => path.slice(path.lastIndexOf("/") + 1) === name && entities.has(path),
+					);
+					if (sameMention) continue;
+				}
 				const ef = entityDf.get(entity) ?? 0;
 				score += ENTITY_BOOST_WEIGHT * positiveIdf(n, ef);
 			}

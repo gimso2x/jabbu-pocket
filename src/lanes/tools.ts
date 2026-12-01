@@ -87,7 +87,7 @@ export function buildWorkStartTool(
 							type: "string",
 							enum: [...WORKFLOW_NAMES],
 							description:
-								"super-run for a lane that carries out a written spec, super-plan for a lane that only plans; super, super-loop, super-graph, super-research or jevify otherwise",
+								"super-run for a lane that carries out a written spec, super-plan for a lane that only plans; superstack, super, super-loop, super-graph, super-research or jevify otherwise",
 						},
 						reason: { type: "string", description: "Why this workflow (one line, required)" },
 					},
