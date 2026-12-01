@@ -364,7 +364,10 @@ export class OriginMailbox {
 			log.info("stall_released", { origin: originKey, opRef: turn.opRef, count: turn.stallCount });
 			onStall?.({ originKey, threadRef: turn.threadRef, stalled: false, silentMs });
 		}
-		void this.#judgeStall(turn, now);
+		void this.#judgeStall(turn, now).catch((error: unknown) => {
+			log.warn("stall_escalate_failed", { origin: originKey, opRef: turn.opRef, error: String(error) });
+			turn.stallEscalated = false;
+		});
 		return began;
 	}
 
