@@ -372,6 +372,23 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(sync(true).lines).toEqual(quiet);
 	});
 
+	test("a failed memory copy does not claim the memory was copied (r38 F3)", () => {
+		// A destination bank db that is a directory: the bank vacuum cannot place it, so init fails there.
+		const dstBankDb = join(target, "memories", "mnemopi", "banks", "b1", "mnemopi.db");
+		mkdirSync(dstBankDb, { recursive: true });
+		writeFileSync(join(dstBankDb, "sentinel"), "keep\n");
+		let caught: unknown;
+		try {
+			syncProfile({ source, target, userHome, init: true });
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(Error);
+		const partial = (caught as { partialSyncResult?: { changed: string[]; warnings: string[] } }).partialSyncResult;
+		expect(partial?.changed).not.toContain("copied memories/mnemopi (banks=1)");
+		expect(readdirSync(dstBankDb)).toEqual(["sentinel"]);
+	});
+
 	test("later syncs: deletions mirrored, owner skills added/updated, the bot's own skills and memory kept", () => {
 		sync(true);
 		rmSync(join(source, "models.yml"));
