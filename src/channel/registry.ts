@@ -45,7 +45,6 @@ function redacting(port: ChannelPort): ChannelPort {
 		...(archiveThread === undefined ? {} : { archiveThread: (ref) => archiveThread(ref) }),
 		...(port.setThreadStatus === undefined ? {} : { setThreadStatus: port.setThreadStatus.bind(port) }),
 		...(conversationContext === undefined ? {} : { conversationContext }),
-		...(port.pin === undefined ? {} : { pin: port.pin.bind(port) }),
 	};
 }
 
