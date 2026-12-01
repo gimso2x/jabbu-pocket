@@ -607,6 +607,21 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 			expect(rig.herdrCalls).toEqual([]);
 		});
 
+		test("a web follow-up cut at 80 characters inside an emoji drops only the orphaned half in the thread notice", async () => {
+			const rig = await boot({ hold: true });
+			const row = await rig.register();
+			const origin = taskOriginKey(row.agent);
+			await rig.until(() => received(rig, origin).length === 1);
+			const answer = await ipc(rig, { op: "task_followup", id: row.taskId, text: `${"가".repeat(79)}😀 끝` });
+			expect(answer.ok).toBe(true);
+			const lead = `🌐 웹에서 ${row.taskId} 지시 넣음: `;
+			await rig.transport.waitForPosts((t) => t.startsWith(lead));
+			const [notice] = rig.transport.posts((t) => t.startsWith(lead));
+			const quoted = (notice?.content ?? "").slice(lead.length);
+			expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(quoted)).toBe(false);
+			expect(quoted).toBe("가".repeat(79));
+		});
+
 		test("AC-2·AC-3·AC-4: a web pause holds the task (source=web logged, thread told); a web follow-up then lifts the hold and goes in", async () => {
 			const rig = await boot({ hold: true });
 			const row = await rig.register();
