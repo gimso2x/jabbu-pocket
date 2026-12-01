@@ -108,6 +108,20 @@ function withoutCodeSpans(line: string): string {
 	return out;
 }
 
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/; // a GFM fence marker: up to 3 spaces, then a run of 3+ backticks or tildes
+
+function fenceOpened(line: string): { marker: string; length: number } | null {
+	const run = FENCE.exec(line)?.[1] ?? "";
+	return run === "" ? null : { marker: run[0] ?? "`", length: run.length };
+}
+
+/** Whether `line` closes the `open` fence: same marker, no shorter a run, nothing after but blanks. */
+function fenceCloses(line: string, open: { marker: string; length: number }): boolean {
+	const match = FENCE.exec(line);
+	const run = match?.[1] ?? "";
+	return run[0] === open.marker && run.length >= open.length && (match?.[2] ?? "").trim() === "";
+}
+
 /** The relative link targets of one markdown line (code spans dropped), as paths relative to the tree root. */
 function linkTargets(path: string, line: string): string[] {
 	const targets: string[] = [];
@@ -136,10 +150,14 @@ export function deadLinkHits(
 	const hits: string[] = [];
 	for (const { path, lines } of files) {
 		if (!path.endsWith(".md")) continue;
-		let fenced = false;
+		let fence: { marker: string; length: number } | null = null;
 		lines.forEach((line, index) => {
-			if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
-			else if (!fenced && linkTargets(path, line).some((target) => target.startsWith("..") || !exists(target))) {
+			if (fence !== null) {
+				if (fenceCloses(line, fence)) fence = null;
+				return;
+			}
+			fence = fenceOpened(line);
+			if (fence === null && linkTargets(path, line).some((target) => target.startsWith("..") || !exists(target))) {
 				hits.push(`${path}:${index + 1}`);
 			}
 		});
