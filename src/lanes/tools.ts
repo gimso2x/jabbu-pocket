@@ -183,12 +183,15 @@ export function buildLaneTools(manager: LaneManager, originKey: string): HostToo
 				required: ["text"],
 				additionalProperties: false,
 			},
-			execute: async (params) =>
-				manager.progress(originKey, stringParam(params, "text"), {
+			execute: async (params) => {
+				if (params.needsOwner !== undefined && typeof params.needsOwner !== "boolean")
+					throw new LaneInputError("needsOwner must be true or false");
+				return manager.progress(originKey, stringParam(params, "text"), {
 					needsOwner: params.needsOwner === true,
 					evidence: params.evidence,
 					...silenceParams(params),
-				}),
+				});
+			},
 		},
 		{
 			name: "jabbu_claim_done",
