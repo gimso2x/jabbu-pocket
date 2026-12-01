@@ -1250,6 +1250,50 @@ describe("r33 F3 merged PR with a foreign head (stubbed deps)", () => {
 	});
 });
 
+describe("r39 B-F2 land.errors is consecutive, not cumulative", () => {
+	test("fetch failures spread across successful waiting polls do not block; three in a row do", async () => {
+		const fx = fixture();
+		let fetchFails = false;
+		let frozen = false;
+		const realGit = fx.fake.tools.git;
+		const h = prHarness(fx, {
+			prTools: {
+				git: async (argv, opts) => {
+					if (fetchFails && argv.includes("fetch")) throw new Error("git fetch: network down");
+					return realGit(argv, opts);
+				},
+				gh: fx.fake.tools.gh,
+			},
+			frozen: () => (frozen ? { since: "2027-01-15T00:00:00.000Z", reason: "", by: "test" } : undefined),
+		});
+		const lane = await openLane(fx, h);
+		fx.fake.setCi(lane.sha, "success");
+		// A failure, a successful waiting poll (frozen: mergePr waits), a failure, a waiting poll, a failure:
+		// the budget is consecutive, so the lane is still landing-able after each waiting poll.
+		for (let round = 0; round < 3; round += 1) {
+			fetchFails = true;
+			frozen = false;
+			await poll(h);
+			expect(landOf(h, lane.name)).toMatchObject({ state: "pr-open", errors: 1 });
+			fetchFails = false;
+			frozen = true;
+			await poll(h);
+			expect(landOf(h, lane.name)).toMatchObject({ state: "pr-open", errors: undefined });
+		}
+		// Three failures with no successful poll between: blocked on the third.
+		fetchFails = true;
+		frozen = false;
+		await poll(h);
+		expect(landOf(h, lane.name)).toMatchObject({ state: "pr-open", errors: 1 });
+		await poll(h);
+		expect(landOf(h, lane.name)).toMatchObject({ state: "pr-open", errors: 2 });
+		await poll(h);
+		expect(landOf(h, lane.name)?.state).toBe("blocked");
+		expect(reasonOf(h, lane.name)).toContain("머지를 3번 끝내지 못함");
+		h.close();
+	}, 120000);
+});
+
 describe("AC-13 동결", () => {
 	test("AC-13 동결 중에는 ci-green 레인을 머지하지 않고, 풀리면 이어서 머지한다", async () => {
 		const fx = fixture();

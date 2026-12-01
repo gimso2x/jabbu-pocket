@@ -131,7 +131,10 @@ export class PrLandHost {
 				return { state: "blocked", reason: outcome.reason };
 			case "waiting": {
 				const saved = store.getLane(name)?.meta.land?.prLand;
-				if (saved !== undefined) this.#ctx.patchLand(name, { prLand: { ...saved, lastPolledAt: clock.now() } });
+				// A waiting poll is a successful, non-terminal run: it resets the consecutive-error budget, as the
+				// task side deletes its counter on every successful run (guide: "세 번 연속").
+				if (saved !== undefined)
+					this.#ctx.patchLand(name, { errors: undefined, prLand: { ...saved, lastPolledAt: clock.now() } });
 				if (outcome.warn === undefined) this.#warned.delete(name);
 				else if (this.#warned.get(name) !== outcome.warn) {
 					this.#warned.set(name, outcome.warn);
