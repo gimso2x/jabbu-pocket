@@ -1,4 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
 	normalizeInbound,
 	originKeyForMessage,
@@ -7,6 +10,8 @@ import {
 	threadRefOf,
 } from "../src/core/normalize";
 import { chatOriginKey, parseChatOrigin } from "../src/core/origin-key";
+import { AgyOmpDriver } from "../src/omp/agy-driver";
+import type { OmpFinal } from "../src/omp/driver";
 import { BOT, OWNER } from "./helpers/bot-home";
 
 const CH = "300000000000000001";
@@ -61,5 +66,62 @@ describe("thread refs", () => {
 			originKey: `discord/ch/${CH}/t/${TS}`,
 			threadRef: `${CH}:${TS}`,
 		});
+	});
+});
+
+describe("agy driver stop()", () => {
+	const tempDirs: string[] = [];
+	afterAll(() => {
+		for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+	});
+
+	/** A driver on the fake agy child (`test/helpers/fake-agy.ts`), in a temp home of its own. */
+	function makeDriver(): AgyOmpDriver {
+		const root = mkdtempSync(join(tmpdir(), "jabbu-agy-stop-"));
+		tempDirs.push(root);
+		const executable = join(root, "bin", "agy");
+		mkdirSync(join(root, "bin"));
+		writeFileSync(
+			executable,
+			`#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, "helpers", "fake-agy.ts")}" "$@"\n`,
+		);
+		chmodSync(executable, 0o755);
+		const logFile = join(root, "fake-agy.log");
+		writeFileSync(logFile, "");
+		return new AgyOmpDriver({
+			agyExecutable: executable,
+			cwd: join(root, "ws"),
+			sessionDir: join(root, "sessions"),
+			env: { FAKE_AGY_LOG: logFile },
+			baseEnv: { HOME: root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+			startupTimeoutMs: 10_000,
+		});
+	}
+
+	test("a running turn gets its final first, then the child is ended", async () => {
+		const driver = makeDriver();
+		const finals: OmpFinal[] = [];
+		driver.onFinal((final) => finals.push(final));
+		await driver.start();
+		await driver.openSession();
+		// "@hold" keeps the prompt open until session/cancel: the turn is running when stop() comes.
+		const opRef = await driver.prompt("@hold");
+		await driver.stop();
+		expect(finals).toEqual([{ opRef, status: "aborted", text: "", error: "driver stopped" }]);
+		expect(driver.pid).toBeUndefined();
+	});
+
+	test("a queued steer dropped by stop() is on that final once", async () => {
+		const driver = makeDriver();
+		const finals: OmpFinal[] = [];
+		driver.onFinal((final) => finals.push(final));
+		await driver.start();
+		await driver.openSession();
+		const opRef = await driver.prompt("@hold");
+		await driver.steer("more");
+		await driver.stop();
+		expect(finals).toEqual([
+			{ opRef, status: "aborted", text: "", error: "driver stopped (steer 1건 미전달)", droppedSteers: 1 },
+		]);
 	});
 });
