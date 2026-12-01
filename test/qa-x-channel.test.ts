@@ -139,6 +139,45 @@ describe("5. the channel cache forgets the oldest entry past its cap", () => {
 	});
 });
 
+describe("11. a deleted thread fails instead of replying in the parent channel", () => {
+	test("a tombstoned thread id throws a definitive 404", async () => {
+		const transport = new FakeDiscordTransport({ botUserId: BOT });
+		transport.setChannel({ id: CH, type: 0, guildId: GUILD });
+		const channel = new DiscordChannel(transport, { ownerUserId: OWNER });
+		const threadId = "700000000000000009";
+		// Known only from the cache (the bot started it): Discord no longer has it.
+		channel.remember({ id: threadId, type: 11, parentId: CH, guildId: GUILD });
+		expect(await channel.destination(CH, threadId)).toEqual({ channelId: threadId });
+		channel.noteDeleted(threadId);
+		expect(await channel.channelInfo(threadId, false)).toBeUndefined();
+		let error: unknown;
+		try {
+			await channel.destination(CH, threadId);
+		} catch (err) {
+			error = err;
+		}
+		expect(error).toBeInstanceOf(DiscordCallError);
+		expect((error as DiscordCallError).kind).toBe("definitive");
+		expect((error as DiscordCallError).status).toBe(404);
+	});
+
+	test("a thread recreated from the same message clears the tombstone", async () => {
+		const transport = new FakeDiscordTransport({ botUserId: BOT });
+		transport.setChannel({ id: CH, type: 0, guildId: GUILD });
+		const channel = new DiscordChannel(transport, { ownerUserId: OWNER });
+		const threadId = "700000000000000009";
+		channel.remember({ id: threadId, type: 11, parentId: CH, guildId: GUILD });
+		channel.noteDeleted(threadId);
+		// The owner opens the thread again from the same message: a fresh lookup finds it.
+		transport.setChannel({ id: threadId, type: 11, parentId: CH, guildId: GUILD });
+		expect(await channel.destination(CH, threadId)).toEqual({ channelId: threadId });
+		// And so does a remembered entry (a THREAD_CREATE the gateway reported).
+		channel.noteDeleted(threadId);
+		channel.remember({ id: threadId, type: 11, parentId: CH, guildId: GUILD });
+		expect(await channel.destination(CH, threadId)).toEqual({ channelId: threadId });
+	});
+});
+
 interface Frame {
 	op: number;
 	d: unknown;

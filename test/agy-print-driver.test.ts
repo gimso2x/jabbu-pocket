@@ -1,7 +1,19 @@
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AGY_LOG_KEEP } from "../src/omp/agy-log-prune";
 import { AGY_LAST_ANSWER_FILE, AgyPrintDriver, type AgyPrintDriverOptions } from "../src/omp/agy-print-driver";
 import { OmpDriverError, type OmpEvent, type OmpExitInfo, type OmpFinal } from "../src/omp/driver";
 import { agySettings } from "../src/tasks/worker-tier";
@@ -156,12 +168,79 @@ test("two turns on one child: floors on the first only, --settings, env, log fil
 	await driver.stop();
 });
 
+test("a step with empty usage counts no model call and leaves no usage on the final", async () => {
+	const h = harness();
+	const driver = h.make();
+	await driver.start();
+	const final = await started(driver, "@empty-usage");
+	expect(final).toEqual({ opRef: final.opRef, status: "completed", text: "ok" });
+	await driver.stop();
+});
+
+test("a step with only output tokens counts the call but leaves contextTokens unset", async () => {
+	const h = harness();
+	const driver = h.make();
+	await driver.start();
+	const final = await started(driver, "@output-only-usage");
+	expect(final).toEqual({
+		opRef: final.opRef,
+		status: "completed",
+		text: "done",
+		usage: { calls: 1, input: 0, cacheRead: 0, output: 5, rotated: false },
+	});
+	await driver.stop();
+});
+
 test("the last-answer file is written 0600, not world-readable", async () => {
 	const h = harness();
 	const driver = h.make();
 	await driver.start();
 	await started(driver, "first task");
 	expect(statSync(join(h.sessionDir, AGY_LAST_ANSWER_FILE)).mode & 0o777).toBe(0o600);
+	await driver.stop();
+});
+
+test("spawning prunes cli-task-*.log files past the newest 20 and leaves other files alone", async () => {
+	const h = harness();
+	mkdirSync(h.logDir, { recursive: true });
+	const now = Date.now();
+	const seed = (i: number): string => {
+		const name = `cli-task-t-1-${now - (25 - i) * 1000}-1-1.log`;
+		const path = join(h.logDir, name);
+		writeFileSync(path, "old");
+		const at = new Date(now - (25 - i) * 1000);
+		utimesSync(path, at, at);
+		return name;
+	};
+	const names = Array.from({ length: 25 }, (_, i) => seed(i));
+	writeFileSync(join(h.logDir, "keep-me.log"), "keep");
+	writeFileSync(join(h.logDir, "cli-task-notes.txt"), "keep");
+	const driver = h.make();
+	await driver.start();
+	expect(await started(driver, "first task")).toMatchObject({ status: "completed" });
+	const logs = readdirSync(h.logDir).filter((name) => name.startsWith("cli-task-") && name.endsWith(".log"));
+	expect(logs).toHaveLength(AGY_LOG_KEEP);
+	for (const name of names.slice(0, 5)) expect(logs).not.toContain(name);
+	for (const name of names.slice(5)) expect(logs).toContain(name);
+	expect(existsSync(join(h.logDir, "keep-me.log"))).toBe(true);
+	expect(existsSync(join(h.logDir, "cli-task-notes.txt"))).toBe(true);
+	await driver.stop();
+});
+
+test("a log dir whose files cannot be deleted still spawns: the prune never fails the spawn", async () => {
+	const h = harness();
+	mkdirSync(h.logDir, { recursive: true });
+	for (let i = 0; i < AGY_LOG_KEEP + 1; i += 1) writeFileSync(join(h.logDir, `cli-task-t-1-${i}.log`), "stuck");
+	chmodSync(h.logDir, 0o555);
+	const driver = h.make();
+	try {
+		await driver.start();
+		// As root the deletes succeed; on a non-root runner they fail with EACCES. Either way the
+		// spawn must succeed: the prune is best-effort, never fatal.
+		expect(await started(driver, "first task")).toMatchObject({ status: "completed" });
+	} finally {
+		chmodSync(h.logDir, 0o755);
+	}
 	await driver.stop();
 });
 
@@ -245,6 +324,34 @@ test("a stdin failure ends the turn after prompt() resolves, never inside it", a
 	expect(final).toMatchObject({ status: "error" });
 	expect(final.error).toContain("agy stdin closed");
 	expect(deliveredBeforeReturn).toBe(false);
+	// The failed send leaves no phantom entry: agy never saw "second".
+	const { entries } = await driver.entriesSince();
+	expect(entries).toHaveLength(2);
+	expect(JSON.stringify(entries)).not.toContain("second");
+	expect((await driver.state()).messageCount).toBe(2);
+	await driver.stop();
+});
+
+test("a stdin failure on the steered leg ends the turn as an error and leaves no phantom steer entry", async () => {
+	const h = harness();
+	const driver = h.make();
+	await driver.start();
+	const working = Promise.withResolvers<void>();
+	driver.onEvent((event) => event.type === "message_update" && working.resolve());
+	const final = nextFinal(driver);
+	// "@close-stdin" closes the child's stdin on receipt, so by the time the held turn's result
+	// triggers the re-send of the queued steer, the close is long observed and the write throws.
+	await driver.prompt("@hold @close-stdin");
+	await working.promise;
+	await driver.steer("steered");
+	process.kill(h.lastPid(), "SIGUSR1");
+	const done = await final;
+	expect(done).toMatchObject({ status: "error" });
+	expect(done.error).toContain("agy stdin closed");
+	const { entries } = await driver.entriesSince();
+	expect(entries).toHaveLength(2);
+	expect(JSON.stringify(entries)).not.toContain("steered");
+	expect((await driver.state()).messageCount).toBe(2);
 	await driver.stop();
 });
 

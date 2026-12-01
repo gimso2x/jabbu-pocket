@@ -311,7 +311,8 @@ export class MonitorScheduler {
 		const stale = now - slotAt > CATCHUP_MAX_AGE_MS && !this.#heldAt.has(monitor.id);
 		const unfrozenAt = stale ? readUnfrozenAt(this.#deps.homeDir) : undefined;
 		const frozenSince = unfrozenAt === undefined ? undefined : readUnfrozenFrom(this.#deps.homeDir);
-		const grace = unfrozenAt !== undefined && slotAt <= unfrozenAt && now - unfrozenAt <= CATCHUP_MAX_AGE_MS;
+		const liftIsRecent = unfrozenAt !== undefined && now - unfrozenAt <= CATCHUP_MAX_AGE_MS;
+		const grace = liftIsRecent && unfrozenAt !== undefined && slotAt <= unfrozenAt && monitor.createdAt <= unfrozenAt;
 		if (stale && (!grace || frozenSince === undefined || slotAt < frozenSince)) {
 			store.monitors.recordSkippedSlot(monitor.id, slotAt, "catchup_age");
 			summary.skippedCatchUp += 1;
@@ -439,6 +440,9 @@ export class MonitorScheduler {
 					continue;
 				}
 				const trigger = monitor.trigger;
+				// At the cap: the head stays admitted for the next tick instead of starting another turn or command.
+				// Events already `dispatched` are the running turns and commands.
+				if (store.monitors.listEvents({ stage: "dispatched" }).length >= MAX_MONITOR_TURNS) continue;
 				if (monitor.deliver === "verbatim" && trigger.kind === "cron" && trigger.command !== undefined) {
 					if (this.#runCommand(monitor, trigger.command, trigger.timeoutMs, event)) dispatched += 1;
 					continue;
@@ -450,9 +454,6 @@ export class MonitorScheduler {
 					continue;
 				}
 				const inboundId = `monitor:${monitor.id}:${event.eventId}:${event.attempts + 1}`;
-				// At the cap: the head stays admitted for the next tick instead of starting another turn. Events
-				// already `dispatched` are the running turns (a turn leaves that stage when its answer is recorded).
-				if (store.monitors.listEvents({ stage: "dispatched" }).length >= MAX_MONITOR_TURNS) continue;
 				if (!store.monitors.markDispatched(event.eventId, inboundId)) continue;
 				dispatched += 1;
 				log.info("monitor_dispatch", { monitor: monitor.id, event: event.eventId, attempt: event.attempts + 1 });
