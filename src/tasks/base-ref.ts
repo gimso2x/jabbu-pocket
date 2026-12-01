@@ -1,5 +1,5 @@
 import type { BranchRule } from "../config";
-import { redactThenClip } from "../redact";
+import { redact, redactThenClip } from "../redact";
 import { assertBranchSafe, branchProblem, branchRuleFor, parseBranchArg } from "./branch";
 import { TaskSpecError } from "./spec-error";
 
@@ -20,12 +20,18 @@ export function baseProblem(base: string): string | undefined {
 	return branchProblem(base)?.replace("브랜치 이름", "기준 ref");
 }
 
-/** `taskSpec.branch` and `taskSpec.base` as given (new registrations only), each trimmed; absent ones are left out. Safety is judged by {@link resolveTaskBase}. */
+/** `taskSpec.branch` and `taskSpec.base` as given (new registrations only), each trimmed; absent ones are left out. A secret-shaped one is refused: both reach git and the task documents verbatim. Ref safety is judged by {@link resolveTaskBase}. */
 export function parseBranchBase(record: Record<string, unknown>): { branch?: string; base?: string } {
 	const branch = parseBranchArg(record.branch);
 	const { base } = record;
 	if (base !== undefined && (typeof base !== "string" || base.trim() === ""))
 		throw new TaskSpecError("taskSpec.base는 비어 있지 않은 문자열이어야 합니다");
+	for (const [field, value] of [
+		["branch", branch],
+		["base", base],
+	] as const)
+		if (typeof value === "string" && redact(value.trim()) !== value.trim())
+			throw new TaskSpecError(`taskSpec.${field}에 비밀값 모양의 문자열이 있어 등록할 수 없습니다`);
 	return {
 		...(branch === undefined ? {} : { branch }),
 		...(base === undefined ? {} : { base: (base as string).trim() }),
