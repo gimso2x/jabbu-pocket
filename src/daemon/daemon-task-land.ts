@@ -363,7 +363,7 @@ export class DaemonTaskLanding {
 		};
 	}
 
-	/** A `다시 요청` click on a timed-out approval card: the owner asks the requesting thread to put the request up again (a new turn; approving takes a click on the new card). One click per approval per process. */
+	/** A `다시 요청` click on a timed-out approval card: the owner asks the requesting thread to put the request up again (a new turn; approving takes a click on the new card). One successful click per approval per process; a failed re-ask leaves the button live. */
 	async handleApprovalRetry(
 		approvalId: string,
 		channel: string | undefined,
@@ -375,25 +375,22 @@ export class DaemonTaskLanding {
 			return;
 		}
 		this.#retryClicks.add(approvalId);
-		const clicked = channel === undefined || messageTs === undefined ? undefined : { channel, ts: messageTs };
-		const redraw = (note: string) => approvalOf(this.#ctx).redrawCards(approvalId, note, clicked);
+		const clicked = channel === undefined || messageTs === undefined ? undefined : `${channel}:${messageTs}`;
+		const redraw = (note: string, keep = false) => approvalOf(this.#ctx).redrawCards(approvalId, note, clicked, keep);
 		const row = this.#ctx.store?.getApproval(approvalId);
 		const thread = row?.originThreadRef ? parseThreadRef(row.originThreadRef) : undefined;
-		const refused =
-			row === undefined
-				? "승인 기록 없음"
-				: row.status !== "expired"
-					? `상태 ${row.status}`
-					: thread === undefined || thread.threadTs === TOP_LEVEL_TS
-						? "요청 스레드를 알 수 없음"
-						: undefined;
-		if (refused !== undefined || row === undefined || thread === undefined) {
+		if (row === undefined || row.status !== "expired" || thread === undefined || thread.threadTs === TOP_LEVEL_TS) {
 			const reason = row === undefined ? "not_found" : row.status !== "expired" ? row.status : "bad_thread";
+			const why =
+				reason === "not_found"
+					? "승인 기록 없음"
+					: reason === "bad_thread"
+						? "요청 스레드를 알 수 없음"
+						: `상태 ${reason}`;
 			log.info("approval_retry_ignored", { id: approvalId, reason });
-			await redraw(`⚠️ 다시 요청할 수 없음 (${refused})`);
+			await redraw(`⚠️ 다시 요청할 수 없음 (${why})`);
 			return;
 		}
-		await redraw(`▶ 다시 요청됨 · ${this.#ctx.clockFormat.format(this.#ctx.clock.now())}`);
 		const firstLine = row.summary.split("\n")[0] ?? "";
 		const posted: { ts?: string } = {};
 		try {
@@ -406,6 +403,7 @@ export class DaemonTaskLanding {
 				posted,
 			);
 			if (outcome !== "dropped" && outcome !== "card_rejected") {
+				await redraw(`▶ 다시 요청됨 · ${this.#ctx.clockFormat.format(this.#ctx.clock.now())}`);
 				log.info("approval_retry_requested", { id: approvalId, marker: posted.ts, outcome });
 				return;
 			}
@@ -414,10 +412,11 @@ export class DaemonTaskLanding {
 			log.warn("approval_retry_inject_rejected", {
 				id: approvalId,
 				reason: "error",
-				...(posted.ts === undefined ? {} : { marker: posted.ts }),
+				marker: posted.ts,
 				error: String(error),
 			});
 		}
-		await redraw("⚠️ 다시 요청을 넣지 못함 — 스레드에 직접 다시 요청해 주세요");
+		this.#retryClicks.delete(approvalId);
+		await redraw("⚠️ 다시 요청을 넣지 못함 — 스레드에 직접 다시 요청해 주세요", true);
 	}
 }
