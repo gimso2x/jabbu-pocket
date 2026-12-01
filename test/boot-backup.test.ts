@@ -28,4 +28,11 @@ describe("startBootBackup", () => {
 		// No jabbu.db at all: runBackup throws db_missing inside the worker.
 		await expect(startBootBackup({ homeDir: home }, new Date()).done).rejects.toThrow("db_missing");
 	});
+
+	test("a stop before the worker starts rejects instead of hanging (Bun exits such a worker with code 0)", async () => {
+		new Database(join(home, "jabbu.db")).close();
+		const handle = startBootBackup({ homeDir: home }, new Date());
+		handle.terminate();
+		await expect(handle.done).rejects.toThrow("boot backup stopped");
+	});
 });

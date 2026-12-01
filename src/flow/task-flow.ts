@@ -66,8 +66,8 @@ export function taskFlowStatus(tasks: FlowTask[], transitions: FlowTransition[],
 				else if (kind === "silent45")
 					set("progress", nodes.get("progress")?.status ?? "running", "작업 중 45분 무갱신", at);
 				else if (kind === "stale2h") set("progress", nodes.get("progress")?.status ?? "running", "2시간 무갱신", at);
-				// `blocked:<n>:<reason>`; notices written before the counter existed are `blocked:<reason>`.
-				else if (kind === "blocked") failBlock(key.slice(8).replace(/^\d+:/, ""), at);
+				// `blocked:<n>:<reason>` (or legacy `blocked:<reason>`); a 12-hex reason is a hash, not text.
+				else if (kind === "blocked") failBlock(/:[0-9a-f]{12}$/.test(key) ? "" : key.slice(8).replace(/^\d+:/, ""), at);
 				continue;
 			}
 			const { fromStatus: from, toStatus: to, reason } = move;

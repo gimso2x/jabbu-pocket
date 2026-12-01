@@ -110,9 +110,14 @@ export const MAX_LEDGER_BYTES = 1_048_576;
  *   is due again after the snooze only because its status is still `proposed`);
  * - the latest `failed` per key — a failed card request reopens the candidate, so dropping it would re-snooze
  *   the key for `snoozeDays` (the card never showed, yet the kept `proposed` would hide it);
- * - the latest `approved` per key — approved is final, and dropping it would re-raise the key from its `seen`;
+ * - the FIRST `approved` per key — the fold stops reading a key at its first `approved`, so every later line of
+ *   that key is dead and dropped, and "latest" above is taken over the live prefix up to that first `approved`
+ *   (a key approved twice only ever folds its first);
  * - every `rejected` — denials are owner-paced and few, and the count decides whether a key can ever return
- *   (twice-rejected never does).
+ *   (twice-rejected never does);
+ * - each key's first line, whatever its event — the fold orders candidates by first occurrence and reads a first
+ *   `seen` before an `approved`, so dropping it would reorder the fold (a `dueCandidates` tie at the cap raises a
+ *   different card) or vanish an approved key whose later `seen` lines the fold's approved-guard skips.
  * Blank and malformed lines are dropped; they are skipped by the fold anyway. Kept lines are written back
  * byte-identical (the raw line, not a re-serialisation), so fields the parser does not know survive.
  *
@@ -138,17 +143,24 @@ export function compactLedger(
 	// A `seen` counts while its day is inside `now − windowDays`; one extra day of margin keeps a line whose
 	// day crossed the cutoff only because the clock moved since the last pass.
 	const cutoff = now - (cfg.windowDays + 1) * DAY_MS;
-	const latestSeen = new Map<string, number>();
-	const latestProposed = new Map<string, number>();
-	const latestFailed = new Map<string, number>();
-	const latestApproved = new Map<string, number>();
+	const firstOfKey = new Map<string, number>();
+	const firstApproved = new Map<string, number>();
 	const parsed = rawLines.map((line) => (line.trim() === "" ? undefined : parseLedger(line)[0]));
 	parsed.forEach((event, index) => {
 		if (event === undefined) return;
+		if (!firstOfKey.has(event.key)) firstOfKey.set(event.key, index);
+		if (event.event === "approved" && !firstApproved.has(event.key)) firstApproved.set(event.key, index);
+	});
+	// The live region of a key ends at its first `approved` (the fold reads no further). "Latest" is over that prefix.
+	const liveEnd = (key: string): number => firstApproved.get(key) ?? Number.POSITIVE_INFINITY;
+	const latestSeen = new Map<string, number>();
+	const latestProposed = new Map<string, number>();
+	const latestFailed = new Map<string, number>();
+	parsed.forEach((event, index) => {
+		if (event === undefined || index > liveEnd(event.key)) return;
 		if (event.event === "seen") latestSeen.set(event.key, index);
 		else if (event.event === "proposed") latestProposed.set(event.key, index);
 		else if (event.event === "failed") latestFailed.set(event.key, index);
-		else if (event.event === "approved") latestApproved.set(event.key, index);
 	});
 	const kept: LedgerEvent[] = [];
 	const keptLines: string[] = [];
@@ -158,12 +170,14 @@ export function compactLedger(
 		if (line === undefined) return;
 		const keep =
 			event !== undefined &&
-			(event.event === "rejected" ||
-				(event.event === "seen" &&
-					(Date.parse(`${event.day}T00:00:00Z`) >= cutoff || latestSeen.get(event.key) === index)) ||
-				(event.event === "proposed" && latestProposed.get(event.key) === index) ||
-				(event.event === "failed" && latestFailed.get(event.key) === index) ||
-				(event.event === "approved" && latestApproved.get(event.key) === index));
+			(firstOfKey.get(event.key) === index ||
+				event.event === "rejected" ||
+				(event.event === "approved" && firstApproved.get(event.key) === index) ||
+				(index <= liveEnd(event.key) &&
+					((event.event === "seen" &&
+						(Date.parse(`${event.day}T00:00:00Z`) >= cutoff || latestSeen.get(event.key) === index)) ||
+						(event.event === "proposed" && latestProposed.get(event.key) === index) ||
+						(event.event === "failed" && latestFailed.get(event.key) === index))));
 		if (keep) {
 			kept.push(event);
 			keptLines.push(line);
