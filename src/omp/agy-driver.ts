@@ -134,8 +134,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			if (this.#client !== undefined && this.#turn !== undefined) this.#emit(event);
 		}, options.toolKeepalive);
 		this.#defaultModel = options.model === "" ? undefined : options.model;
-		this.#defaultThinking =
-			options.thinking !== undefined && isThinkingLevel(options.thinking) ? options.thinking : undefined;
+		this.#defaultThinking = isThinkingLevel(options.thinking ?? "") ? options.thinking : undefined;
 	}
 
 	/** Pid of the live child (for leftover-process checks); undefined when not running. */
@@ -770,9 +769,10 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		this.#dropSession(false);
 		this.#resumedCurrent = false;
 		// Same child, new session: the lost session's open tools can never complete, and their keepalive
-		// entries must not fire in the reopened turn; its context window died with it too.
+		// entries must not fire in the reopened turn; its context window and transcript died with it too.
 		this.#toolKeepalive.clear();
 		this.#tools.clear();
+		this.#entries = this.#entries.filter((e) => e.message?.role === "user").slice(-1);
 		this.#context = undefined;
 		this.#contextBlindWarned = false;
 		try {
