@@ -524,8 +524,8 @@ export class MonitorScheduler {
 						timeoutMs,
 						signal: controller.signal,
 					});
-					// Killed by shutdown (ours, or a signal to the whole unit): the next process runs it again.
-					if (result.aborted === true || (this.#stopping && result.exitCode !== 0)) {
+					// Only a killed run is aborted (no exit code); a non-zero exit failed on its own, even if a stop raced it.
+					if (result.aborted === true && result.exitCode === null) {
 						log.info("monitor_command_aborted", { monitor: monitor.id, event: event.eventId, exit: result.exitCode });
 						return;
 					}

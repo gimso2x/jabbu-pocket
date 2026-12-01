@@ -1455,6 +1455,36 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		drivers[0]?.release();
 		await until(() => store.monitors.listEvents({ monitorId: turn.id }).every(answered));
 		expect(store.monitors.listEvents({ monitorId: turn.id }).map((event) => event.stage)).toEqual(["authored"]);
+
+	test("a command that fails on its own while stop() lands is a failure, not an abort: no re-run on restart", async () => {
+		// Exits 1 at once but leaves a background sleeper holding stdout open, so `runScript` is still
+		// awaiting its stream-drain grace when `stop()` lands — the race the abort check must get right.
+		const prefix = join(dir, "fail");
+		const monitor = commandMonitor('#!/bin/sh\n(sleep 5 &)\necho boom >&2\n: > "$1.done"\nexit 1\n', {
+			args: [prefix],
+		});
+		clock.advance(MINUTE);
+		await scheduler.tick();
+		await fileAppears(`${prefix}.done`);
+		scheduler.stop();
+		await scheduler.idle();
+		const [event] = store.monitors.listEvents({ monitorId: monitor.id });
+		expect([event?.stage, event?.attempts, event?.error]).toEqual(["failed_no_retry", 1, "[command failed] boom"]);
+		expect(logged("monitor_command_failed")).toHaveLength(1);
+		expect(logged("monitor_command_aborted")).toHaveLength(0);
+		expect(bodies(monitor.id)).toHaveLength(1);
+
+		// A restart does not run it again: the failure is terminal, not a cut-off run.
+		const restarted = new MonitorScheduler({
+			store,
+			router: { route: async () => {}, newEpochIfIdle: async () => false },
+			clock,
+			log: createLogger({ sink: () => {}, clock, redact }),
+			scriptsRoot: scriptsRoot(),
+			workspaceDir: join(dir, "workspace"),
+			homeDir: dir,
+		});
+		expect(restarted.start()).toBe(0);
 	});
 
 	test("frozen: the command does not run and the event is skipped `frozen`", async () => {
