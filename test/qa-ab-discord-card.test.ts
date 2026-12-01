@@ -1,20 +1,25 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { validateCard } from "../src/channel/card";
 import { originKeyForMessage } from "../src/core/normalize";
 import { DiscordBackfill } from "../src/discord/backfill";
-import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { mrkdwnToDiscord, outsideCode, renderDiscordParts } from "../src/discord/format";
 import { PeerParts } from "../src/discord/peer-posts";
 import { DiscordCallError } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
-import { openStore } from "../src/store/db";
 import { OWNER } from "./helpers/bot-home";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
+import {
+	createDiscordRecoveryAdapter,
+	openRecoveryStore,
+	RECOVERY_BOT,
+	RECOVERY_CH,
+	RECOVERY_GUILD,
+	RECOVERY_PEER,
+} from "./helpers/discord-recovery";
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -60,18 +65,8 @@ describe("qa-ab Discord·백필·카드·서식·선택지 수정", () => {
 	});
 
 	test("#29: backfill skips the 8s peer split-answer wait", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-qa-ab-bf-peer-"));
-		tempDirs.push(dir);
-		const store = openStore({
-			timezone: "Asia/Seoul",
-			path: join(dir, "db.sqlite"),
-			clock: { now: () => 1000 },
-			redact,
-		});
-		const BOT = "500000000000000000";
-		const PEER = "200000000000000001";
-		const CH = "111111111111111111";
-		const GUILD = "300000000000000001";
+		const { dir, store } = openRecoveryStore(tempDirs, "jabbu-qa-ab-bf-peer-");
+		const [BOT, PEER, CH, GUILD] = [RECOVERY_BOT, RECOVERY_PEER, RECOVERY_CH, RECOVERY_GUILD];
 		const transport = new FakeDiscordTransport({ botUserId: BOT });
 		transport.setChannel({ id: CH, type: 0, guildId: GUILD });
 		store.ensureOrigin(`discord/ch/${CH}`, join(dir, "s1"));
@@ -95,41 +90,16 @@ describe("qa-ab Discord·백필·카드·서식·선택지 수정", () => {
 			},
 		]);
 		const recorded: string[] = [];
-		const binding = new DiscordBinding(
-			new DiscordChannel(transport, { ownerUserId: OWNER, peerBots: [{ userId: PEER }] }),
-			{ peerPartWaitMs: 8_000 },
-		);
-		const adapter = binding.createAdapter({
-			core: {
-				onInbound: () => undefined,
-				onPeerInbound: (m) => {
-					recorded.push(m.platformMessageId);
-					return {};
-				},
-				onCommand: () => undefined,
-				onAction: () => {},
-			},
-			deliveries: { claimDue: () => [], confirm: () => {}, fail: () => {}, defer: () => {} },
-			clock: { now: () => Date.now() },
-			log: createLogger({ sink: () => {}, clock: { now: () => 0 }, redact }),
-			config: {
-				schemaVersion: 1,
-				homeDir: dir,
-				configPath: join(dir, "config.json"),
-				channels: {
-					discord: {
-						ownerUserId: OWNER,
-						botTokenFile: join(dir, "tok"),
-						applicationId: "6",
-						peerBots: [{ userId: PEER, name: "peer" }],
-					},
-				},
-				ompExecutable: "/bin/true",
-				workspaceDir: dir,
-				timezone: "Asia/Seoul",
-			},
+		const adapter = createDiscordRecoveryAdapter({
+			dir,
 			store,
-			detach: () => {},
+			channel: new DiscordChannel(transport, { ownerUserId: OWNER, peerBots: [{ userId: PEER }] }),
+			peerPartWaitMs: 8_000,
+			discordConfig: { peerBots: [{ userId: PEER, name: "peer" }] },
+			onPeerInbound: (m) => {
+				recorded.push(m.platformMessageId);
+				return {};
+			},
 		});
 		await adapter.start();
 		const t0 = performance.now();
@@ -142,14 +112,7 @@ describe("qa-ab Discord·백필·카드·서식·선택지 수정", () => {
 	});
 
 	test("#11: backfill attempt count persists across restarts so definitive failures still dead-letter on pass 3", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-qa-ab-bf-dl-"));
-		tempDirs.push(dir);
-		const store = openStore({
-			timezone: "Asia/Seoul",
-			path: join(dir, "db.sqlite"),
-			clock: { now: () => 1000 },
-			redact,
-		});
+		const { store } = openRecoveryStore(tempDirs, "jabbu-qa-ab-bf-dl-");
 		const CH = "111111111111111111";
 		store.setCursor(`dc:${CH}`, "99999999999999999");
 		const log = createLogger({ sink: () => {}, clock: { now: () => 0 }, redact });

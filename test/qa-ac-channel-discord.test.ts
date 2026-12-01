@@ -1,19 +1,25 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { saveInboundAttachment } from "../src/channel/attachments";
 import { cardRuns, splitCards } from "../src/channel/card";
 import { graphIssues } from "../src/channel/card-graph";
 import { QUARANTINE_RETRY_MS } from "../src/discord/backfill";
-import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { escapeDiscordMarkdown, mrkdwnToDiscord, renderDiscordParts } from "../src/discord/format";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
-import { openStore } from "../src/store/db";
 import { OWNER } from "./helpers/bot-home";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
+import {
+	createDiscordRecoveryAdapter,
+	openRecoveryStore,
+	RECOVERY_BOT,
+	RECOVERY_CH,
+	RECOVERY_GUILD,
+	RECOVERY_PEER,
+} from "./helpers/discord-recovery";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -68,17 +74,8 @@ describe("qa-ac channel·discord 수정", () => {
 	});
 
 	test("#35: 채널 404 음수 캐시가 있더라도 24시간 격리 만료 뒤 백필은 remember404=false로 재조회해 복구한다", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-qa-ac-404-"));
-		tempDirs.push(dir);
-		const store = openStore({
-			timezone: "Asia/Seoul",
-			path: join(dir, "db.sqlite"),
-			clock: { now: () => 1_000 },
-			redact,
-		});
-		const BOT = "500000000000000000";
-		const CH = "111111111111111111";
-		const GUILD = "300000000000000001";
+		const { dir, store } = openRecoveryStore(tempDirs, "jabbu-qa-ac-404-");
+		const [BOT, CH, GUILD] = [RECOVERY_BOT, RECOVERY_CH, RECOVERY_GUILD];
 		let now = 1_000_000_000;
 		const transport = new FakeDiscordTransport({ botUserId: BOT });
 		const channel = new DiscordChannel(transport, { ownerUserId: OWNER });
@@ -88,38 +85,16 @@ describe("qa-ac channel·discord 수정", () => {
 		expect(transport.count("getChannel")).toBe(1);
 
 		const recorded: string[] = [];
-		const binding = new DiscordBinding(channel);
-		const adapter = binding.createAdapter({
-			core: {
-				onInbound: (m) => {
-					recorded.push(m.text);
-					return {};
-				},
-				onCommand: () => undefined,
-				onAction: () => {},
-			},
-			deliveries: { claimDue: () => [], confirm: () => {}, fail: () => {}, defer: () => {} },
-			clock: { now: () => now },
-			log: createLogger({ sink: () => {}, clock: { now: () => now }, redact }),
-			config: {
-				schemaVersion: 1,
-				homeDir: dir,
-				configPath: join(dir, "config.json"),
-				channels: {
-					discord: {
-						ownerUserId: OWNER,
-						botTokenFile: join(dir, "tok"),
-						applicationId: "6",
-						mentionFreeChannels: [CH],
-						requireMention: false,
-					},
-				},
-				ompExecutable: "/bin/true",
-				workspaceDir: dir,
-				timezone: "Asia/Seoul",
-			},
+		const adapter = createDiscordRecoveryAdapter({
+			dir,
 			store,
-			detach: () => {},
+			channel,
+			clock: { now: () => now },
+			discordConfig: { mentionFreeChannels: [CH], requireMention: false },
+			onInbound: (m) => {
+				recorded.push(m.text);
+				return {};
+			},
 		});
 		await adapter.start();
 		store.ensureOrigin(`discord/ch/${CH}`, join(dir, "s1"));
@@ -145,8 +120,7 @@ describe("qa-ac channel·discord 수정", () => {
 	});
 
 	test("#37: 첨부 mimetype이 constructor여도 프로토타입 값을 확장자로 쓰지 않고 bin으로 저장한다", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-qa-ac-mime-"));
-		tempDirs.push(dir);
+		const dir = trackedTempDir(tempDirs, "jabbu-qa-ac-mime-");
 		const log = createLogger({ sink: () => {}, clock: { now: () => 0 }, redact });
 		let savedDest = "";
 		const note = await saveInboundAttachment({
@@ -164,18 +138,8 @@ describe("qa-ac channel·discord 수정", () => {
 	});
 
 	test("#38: 백필 중 분할된 피어 답장의 무멘션 후속 조각들을 첫 멘션 메시지와 함께 합친다", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-qa-ac-bf-split-"));
-		tempDirs.push(dir);
-		const store = openStore({
-			timezone: "Asia/Seoul",
-			path: join(dir, "db.sqlite"),
-			clock: { now: () => 1000 },
-			redact,
-		});
-		const BOT = "500000000000000000";
-		const PEER = "200000000000000001";
-		const CH = "111111111111111111";
-		const GUILD = "300000000000000001";
+		const { dir, store } = openRecoveryStore(tempDirs, "jabbu-qa-ac-bf-split-");
+		const [BOT, PEER, CH, GUILD] = [RECOVERY_BOT, RECOVERY_PEER, RECOVERY_CH, RECOVERY_GUILD];
 		const transport = new FakeDiscordTransport({ botUserId: BOT });
 		transport.setChannel({ id: CH, type: 0, guildId: GUILD });
 		store.ensureOrigin(`discord/ch/${CH}`, join(dir, "s1"));
@@ -208,40 +172,15 @@ describe("qa-ac channel·discord 수정", () => {
 		]);
 
 		const texts: string[] = [];
-		const binding = new DiscordBinding(
-			new DiscordChannel(transport, { ownerUserId: OWNER, peerBots: [{ userId: PEER }] }),
-		);
-		const adapter = binding.createAdapter({
-			core: {
-				onInbound: () => undefined,
-				onPeerInbound: (m) => {
-					texts.push(m.text);
-					return {};
-				},
-				onCommand: () => undefined,
-				onAction: () => {},
-			},
-			deliveries: { claimDue: () => [], confirm: () => {}, fail: () => {}, defer: () => {} },
-			clock: { now: () => Date.now() },
-			log: createLogger({ sink: () => {}, clock: { now: () => 0 }, redact }),
-			config: {
-				schemaVersion: 1,
-				homeDir: dir,
-				configPath: join(dir, "config.json"),
-				channels: {
-					discord: {
-						ownerUserId: OWNER,
-						botTokenFile: join(dir, "tok"),
-						applicationId: "6",
-						peerBots: [{ userId: PEER, name: "peer" }],
-					},
-				},
-				ompExecutable: "/bin/true",
-				workspaceDir: dir,
-				timezone: "Asia/Seoul",
-			},
+		const adapter = createDiscordRecoveryAdapter({
+			dir,
 			store,
-			detach: () => {},
+			channel: new DiscordChannel(transport, { ownerUserId: OWNER, peerBots: [{ userId: PEER }] }),
+			discordConfig: { peerBots: [{ userId: PEER, name: "peer" }] },
+			onPeerInbound: (m) => {
+				texts.push(m.text);
+				return {};
+			},
 		});
 		await adapter.start();
 		adapter.recover?.();
