@@ -103,6 +103,7 @@ export function askText(
 
 /** Multi-select candidates: comma-separated segments first, so a label may contain spaces; whitespace parts only when no comma segment names an option. */
 function multiParts(text: string, labels: readonly string[]): string[] {
+	if (optionOf(labels, text) !== undefined) return [text];
 	const segments = text.split(/\s*,\s*/).filter((part) => part !== "");
 	if (segments.some((part) => optionOf(labels, part) !== undefined)) return segments;
 	return text.split(/\s+/).filter((part) => part !== "");

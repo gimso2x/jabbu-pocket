@@ -139,6 +139,8 @@ function readChoice(field: ChoiceField, text: string): FormAnswer | string {
 		return field.other && !/^\d+$/.test(text) ? { checked: [], other: text } : index;
 	}
 	if (text === "0") return { checked: [] };
+	const whole = pick(text);
+	if (typeof whole === "number") return { checked: [whole] };
 	const comma = text.split(/\s*,\s*/).filter((part) => part !== "");
 	let parts = text.split(/\s+/).filter((part) => part !== "");
 	if (comma.some((part) => typeof pick(part) === "number")) parts = comma;
