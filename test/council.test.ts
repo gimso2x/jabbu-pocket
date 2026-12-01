@@ -5,6 +5,7 @@ import { parseCommand } from "../src/core/types";
 import { LIVE_FIELDS } from "../src/daemon/reload-fields";
 import { type CouncilCall, type CouncilCallInput, runCouncil } from "../src/dispatch/council";
 import { COUNCIL_UNCONFIGURED_TEXT, CouncilService, type CouncilServiceDeps } from "../src/dispatch/council-run";
+import { runOmpPrintJson } from "../src/dispatch/omp-json";
 
 const MODELS = ["a/one", "b/two", "c/three"];
 
@@ -119,11 +120,13 @@ describe("runCouncil", () => {
 function harness(overrides: Partial<CouncilServiceDeps> = {}) {
 	const posts: Array<{ originKey: string; threadRef: string; opRef: string; text: string }> = [];
 	const saved: string[] = [];
+	const charges: Array<{ originKey: string; costUsd: number; calls: number }> = [];
 	const { call, calls } = fakeCall();
 	const service = new CouncilService({
 		config: () => ({ models: MODELS }),
 		call,
 		post: (input) => void posts.push(input),
+		charge: (originKey, costUsd, calls) => void charges.push({ originKey, costUsd, calls }),
 		frozenReason: () => undefined,
 		quotaRefusal: () => undefined,
 		costRefusal: () => undefined,
@@ -135,7 +138,7 @@ function harness(overrides: Partial<CouncilServiceDeps> = {}) {
 		log: { info: () => {}, warn: () => {} },
 		...overrides,
 	});
-	return { service, posts, saved, calls };
+	return { service, posts, saved, calls, charges };
 }
 
 describe("CouncilService", () => {
@@ -200,6 +203,65 @@ describe("CouncilService", () => {
 		await service.request("o", "t", "Q?");
 		await service.idle();
 		expect(posts.at(-1)?.text).toContain("협의가 끝나지 못했습니다");
+	});
+});
+
+describe("council cost accounting", () => {
+	test("every call's cost, failed ones included, is charged to the asking origin and shown in the result", async () => {
+		const { service, posts, charges } = harness({
+			call: async (input) =>
+				input.model === "b/two" && input.stage === "answer"
+					? { ok: false, output: "", failure: "x", costUsd: 0.25, calls: 1 }
+					: { ok: true, output: input.stage, costUsd: 0.5, calls: 2 },
+		});
+		await service.request("origin-9", "t", "Q?");
+		await service.idle();
+		// a, c answer + a, c critique + synth at 0.5 each, plus b's failed answer at 0.25
+		expect(charges.every((c) => c.originKey === "origin-9")).toBe(true);
+		expect(charges.reduce((sum, c) => sum + c.costUsd, 0)).toBeCloseTo(2.75);
+		expect(charges.reduce((sum, c) => sum + c.calls, 0)).toBe(11);
+		expect(posts.at(-1)?.text).toContain("비용 약 $2.75");
+	});
+
+	test("a call without usage charges nothing", async () => {
+		const { service, charges } = harness();
+		await service.request("o", "t", "Q?");
+		await service.idle();
+		expect(charges).toEqual([]);
+	});
+
+	test("omp json mode: runOmpPrintJson reads the final answer and summed cost", async () => {
+		const event = (role: string, text: string, total?: number) =>
+			JSON.stringify({
+				type: "message_end",
+				message: {
+					role,
+					content: [{ type: "text", text }],
+					...(total === undefined ? {} : { usage: { cost: { total } } }),
+				},
+			});
+		const stdout = [
+			'{"type":"agent_start"}',
+			event("user", "hi"),
+			event("assistant", "thinking", 0.1),
+			event("assistant", "final answer", 0.2),
+			'{"type":"message_end","message":{"role":"assis',
+		].join("\n");
+		let argv: string[] = [];
+		const result = await runOmpPrintJson({
+			task: "T",
+			cwd: "/tmp",
+			systemPromptAppendix: "",
+			ompBin: "omp",
+			model: "a/one",
+			run: async (cmd) => {
+				argv = cmd;
+				return { code: 0, stdout, timedOut: false };
+			},
+		});
+		expect(argv.slice(-4)).toEqual(["--mode", "json", "--", "T"]);
+		expect(result).toMatchObject({ ok: true, output: "final answer", calls: 2 });
+		expect(result.costUsd).toBeCloseTo(0.3);
 	});
 });
 

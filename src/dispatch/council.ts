@@ -23,6 +23,9 @@ export interface CouncilCallResult {
 	output: string;
 	failure?: string;
 	timedOut?: boolean;
+	/** 이 호출이 쓴 비용(달러)과 가격 매겨진 모델 호출 수; 실패한 호출도 쓴 만큼 적는다. */
+	costUsd?: number;
+	calls?: number;
 }
 
 export type CouncilCall = (input: CouncilCallInput) => Promise<CouncilCallResult>;

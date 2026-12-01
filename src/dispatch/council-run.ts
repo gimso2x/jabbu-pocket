@@ -1,6 +1,7 @@
 // `!council` 시작 관문과 진행 알림: 설정·동결·쿼터·비용 상한·origin당 하나를 확인한 뒤 협의를 백그라운드로 돌린다.
 import type { CouncilConfig } from "../config-council";
 import type { Logger } from "../log";
+import { usd } from "../ops/cost-cap";
 import { type CouncilCall, type CouncilOutcome, runCouncil } from "./council";
 
 export const COUNCIL_OP_PREFIX = "council:run:";
@@ -24,6 +25,8 @@ export interface CouncilServiceDeps {
 	quotaRefusal: (model: string) => string | undefined;
 	/** 하루 비용 상한(`costCap.dailyUsd`)을 넘었으면 그 안내 문구. */
 	costRefusal: () => string | undefined;
+	/** 호출이 쓴 비용을 하루 비용 장부(`usage_daily`)에 더한다. 호출마다 바로 불러 `costCap` 판정이 진행 중 지출을 본다. */
+	charge: (originKey: string, costUsd: number, calls: number) => void;
 	/** 원문 보고서를 파일로 남기고 경로를 돌려준다(못 남기면 undefined). */
 	saveReport: (stamp: string, report: string) => string | undefined;
 	now: () => number;
@@ -60,7 +63,7 @@ export class CouncilService {
 		const opRef = `${COUNCIL_OP_PREFIX}${stamp}`;
 		const post = (suffix: string, text: string): void =>
 			this.#deps.post({ originKey, threadRef, opRef: `${opRef}:${suffix}`, text });
-		const task = this.#run(settings, question, post, stamp).catch((error) =>
+		const task = this.#run(originKey, settings, question, post, stamp).catch((error) =>
 			log.warn("council_failed", { origin: originKey, error: String(error) }),
 		);
 		const tracked = task.finally(() => this.#running.delete(originKey));
@@ -71,21 +74,32 @@ export class CouncilService {
 	}
 
 	async #run(
+		originKey: string,
 		settings: CouncilConfig,
 		question: string,
 		post: (suffix: string, text: string) => void,
 		stamp: string,
 	): Promise<void> {
 		let step = 0;
+		let spent = 0;
 		const outcome: CouncilOutcome = await runCouncil({
 			config: settings,
 			question,
-			call: this.#deps.call,
+			call: async (input) => {
+				const result = await this.#deps.call(input);
+				const cost = result.costUsd ?? 0;
+				if (cost > 0 || (result.calls ?? 0) > 0) {
+					spent += cost;
+					this.#deps.charge(originKey, cost, result.calls ?? 0);
+				}
+				return result;
+			},
 			signal: this.#abort.signal,
 			progress: (line) => post(`step${++step}`, `⏳ ${line}`),
 		});
 		const path = this.#deps.saveReport(stamp, outcome.report);
-		post("done", `${outcome.text}${path === undefined ? "" : `\n\n원문: \`${path}\``}`);
+		const costLine = spent > 0 ? `\n\n비용 약 ${usd(spent)}(오늘 비용 집계에 포함)` : "";
+		post("done", `${outcome.text}${costLine}${path === undefined ? "" : `\n원문: \`${path}\``}`);
 		this.#deps.log.info("council_done", { ok: outcome.ok });
 	}
 

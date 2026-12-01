@@ -2,7 +2,8 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CouncilService } from "../dispatch/council-run";
-import { type ProcessRunner, runOmpPrint } from "../dispatch/omp";
+import type { ProcessRunner } from "../dispatch/omp";
+import { runOmpPrintJson } from "../dispatch/omp-json";
 import { REVIEW_OVERLAY_YAML, REVIEW_TOOLS } from "../lanes/review";
 import { ledgerDay, usd } from "../ops/cost-cap";
 import { frozenMessage } from "../ops/freeze";
@@ -28,7 +29,7 @@ export function createCouncilService(ctx: DaemonContext, run?: ProcessRunner): C
 				writeFileSync(configPath, REVIEW_OVERLAY_YAML, { mode: 0o600 });
 				const cwd = join(work, "cwd");
 				mkdirSync(cwd, { mode: 0o700 });
-				return await runOmpPrint({
+				return await runOmpPrintJson({
 					task,
 					cwd,
 					isolation: { configPath },
@@ -49,6 +50,18 @@ export function createCouncilService(ctx: DaemonContext, run?: ProcessRunner): C
 		},
 		post: ({ originKey, threadRef, opRef, text }) =>
 			void startedStore(ctx).recordAnswer({ originKey, opRef, threadRef, parts: [text] }),
+		charge: (originKey, cost, calls) => {
+			try {
+				startedStore(ctx).addDailyUsage({
+					day: ledgerDay(ctx.clock.now(), ctx.options.config.timezone),
+					originKey,
+					cost,
+					calls,
+				});
+			} catch (error) {
+				ctx.log.warn("usage_daily_failed", { origin: originKey, cost, calls, error: String(error) });
+			}
+		},
 		frozenReason: () => {
 			const state = ctx.frozen();
 			return state === undefined ? undefined : frozenMessage(state);
