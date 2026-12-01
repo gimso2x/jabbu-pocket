@@ -211,6 +211,83 @@ test("FakeOmpDriver: state() counts steers queued mid-turn and clears them when 
 	}
 });
 
+test("FakeOmpDriver: a throwing respond ends the turn `error` and the driver takes the next prompt", async () => {
+	const driver = new FakeOmpDriver({
+		respond: (prompt) => {
+			if (prompt === "hi") throw new Error("boom");
+			return `ECHO ${prompt}`;
+		},
+	});
+	await driver.start();
+	try {
+		const done = nextFinal(driver);
+		const opRef = await driver.prompt("hi");
+		expect(await done).toEqual({ opRef, status: "error", text: "", error: "Error: boom" });
+		expect((await driver.state()).idle).toBe(true);
+		const second = nextFinal(driver);
+		await driver.prompt("again");
+		expect(await second).toMatchObject({ status: "completed", text: "ECHO again" });
+	} finally {
+		await driver.stop();
+	}
+});
+
+test("FakeOmpDriver: a throwing script with messageEvents ends the turn `error` and untilScripted() resolves", async () => {
+	const driver = new FakeOmpDriver({
+		messageEvents: true,
+		script: () => {
+			throw new Error("script boom");
+		},
+	});
+	await driver.start();
+	try {
+		const done = nextFinal(driver);
+		const opRef = await driver.prompt("hi");
+		await driver.untilScripted();
+		expect(await done).toEqual({ opRef, status: "error", text: "", error: "Error: script boom" });
+		expect((await driver.state()).idle).toBe(true);
+	} finally {
+		await driver.stop();
+	}
+});
+
+test("FakeOmpDriver: a throwing turnUsage ends the turn `error` instead of hanging on the final", async () => {
+	const driver = new FakeOmpDriver({
+		turnUsage: () => {
+			throw new Error("usage boom");
+		},
+	});
+	await driver.start();
+	try {
+		const done = nextFinal(driver);
+		const opRef = await driver.prompt("hi");
+		expect(await done).toEqual({ opRef, status: "error", text: "", error: "Error: usage boom" });
+		expect((await driver.state()).idle).toBe(true);
+	} finally {
+		await driver.stop();
+	}
+});
+
+test("FakeOmpDriver: a throwing script without messageEvents emits agent_end once and an error final", async () => {
+	const driver = new FakeOmpDriver({
+		script: () => {
+			throw new Error("script boom");
+		},
+	});
+	await driver.start();
+	try {
+		const events: string[] = [];
+		driver.onEvent((event) => events.push(event.type));
+		const done = nextFinal(driver);
+		const opRef = await driver.prompt("hi");
+		expect(await done).toEqual({ opRef, status: "error", text: "", error: "Error: script boom" });
+		expect(events).toEqual(["agent_start", "agent_end"]);
+		expect((await driver.state()).idle).toBe(true);
+	} finally {
+		await driver.stop();
+	}
+});
+
 test("FakeOmpDriver: setThinking rejects a level the model does not offer", async () => {
 	const driver = new FakeOmpDriver({ thinkingLevels: ["off", "low"] });
 	await driver.start();
