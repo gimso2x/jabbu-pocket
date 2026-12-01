@@ -372,6 +372,21 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(sync(true).lines).toEqual(quiet);
 	});
 
+	test("a bank added after the first --init reaches the profile on the next --init (r38 F4)", () => {
+		sync(true);
+		// The owner created a second bank after the first init; the bot added a memory row of its own.
+		sqlite(join(source, "memories", "mnemopi", "banks", "b2", "mnemopi.db"), "bank-2");
+		sqlite(join(target, "memories", "mnemopi", "mnemopi.db"), "bot-1");
+		const { code, lines } = sync(true);
+		expect(code).toBeGreaterThan(0);
+		expect(lines).toContain("copied memories/mnemopi (banks=1)");
+		expect(rows(join(target, "memories", "mnemopi", "banks", "b2", "mnemopi.db"))).toEqual(["bank-2"]);
+		// The existing main db and bank are untouched: the bot's memory and the first bank stay.
+		expect(rows(join(target, "memories", "mnemopi", "mnemopi.db"))).toEqual(["owner-1", "bot-1"]);
+		expect(rows(join(target, "memories", "mnemopi", "banks", "b1", "mnemopi.db"))).toEqual(["bank-1"]);
+		expect(sync(true).code).toBe(0);
+	});
+
 	test("later syncs: deletions mirrored, owner skills added/updated, the bot's own skills and memory kept", () => {
 		sync(true);
 		rmSync(join(source, "models.yml"));

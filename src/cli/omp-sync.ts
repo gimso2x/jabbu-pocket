@@ -101,19 +101,28 @@ function vacuumInto(src: string, dst: string): void {
 	chmodSync(dst, 0o600);
 }
 
-/** `--init` only: the owner's mnemopi memory (main db and `banks/`), copied once when the profile has none. */
+/** `--init` only: the owner's mnemopi memory (main db and `banks/`), copied once when the profile has none. The
+ * main db is copied only when the profile has none (it may hold bot-side memories); banks are copied when the
+ * profile is missing them, so a bank the owner added after the first `--init` still reaches the profile. */
 function initMemory(source: string, target: string, ctx: SyncContext): void {
 	const srcDir = join(source, "memories", "mnemopi");
 	const dstDir = join(target, "memories", "mnemopi");
-	if (!existsSync(join(srcDir, "mnemopi.db")) || existsSync(join(dstDir, "mnemopi.db"))) return;
+	const srcMain = join(srcDir, "mnemopi.db");
+	const dstMain = join(dstDir, "mnemopi.db");
+	if (!existsSync(srcMain)) return;
+	const mainMissing = !existsSync(dstMain);
 	const banksDir = join(srcDir, "banks");
 	const banks = existsSync(banksDir)
 		? readdirSync(banksDir, { withFileTypes: true }).filter((entry) => entry.isDirectory())
 		: [];
-	ctx.result.changed.push(`copied memories/mnemopi (banks=${banks.length})`);
+	// A bank the profile has no db for yet: its directory may already exist from a partial copy, so the db file
+	// itself is the test, not the directory. An existing bank db is never overwritten.
+	const newBanks = banks.filter((bank) => !existsSync(join(dstDir, "banks", bank.name, "mnemopi.db")));
+	if (!mainMissing && newBanks.length === 0) return;
+	ctx.result.changed.push(`copied memories/mnemopi (banks=${newBanks.length})`);
 	if (ctx.dryRun) return;
 	ensureRealDir(dstDir);
-	for (const bank of banks) {
+	for (const bank of newBanks) {
 		const from = join(banksDir, bank.name);
 		const to = join(dstDir, "banks", bank.name);
 		ensureRealDir(to);
@@ -124,7 +133,7 @@ function initMemory(source: string, target: string, ctx: SyncContext): void {
 		}
 	}
 	// The main db last: its presence marks a finished init.
-	vacuumInto(join(srcDir, "mnemopi.db"), join(dstDir, "mnemopi.db"));
+	if (mainMissing) vacuumInto(srcMain, dstMain);
 }
 
 /**
