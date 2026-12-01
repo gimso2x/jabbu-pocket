@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, type Stats, statSync } from "node:fs";
-import { sep } from "node:path";
+import { join, sep } from "node:path";
 import { chatPlatformOf } from "../core/origin-key";
+import { isLaneOrigin } from "../lanes/status";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { truncateUtf8 } from "../redact";
 import { inodesUnder } from "./secret-inodes";
@@ -12,10 +13,27 @@ export const SOUL_MAX_BYTES = 8192;
 /** `owner.md`: the owner-observation notes a monitor distills. Chat and monitor origins. */
 export const OWNER_NOTES_MAX_BYTES = 16384;
 
+/** `souls/<role>.md`: per-role identity files, one per session role. */
+export const ROLE_SOUL_ROLES = ["lane", "task", "review", "monitor"] as const;
+export type SoulRole = (typeof ROLE_SOUL_ROLES)[number];
+/** Cap of one role soul file (a role file is a short brief, not a character sheet). */
+export const ROLE_SOUL_MAX_BYTES = 4096;
+const ROLE_SOUL_CUT = "\n[… 4KB 상한으로 잘림]";
+
+/** The role soul files of a bot home (`<home>/workspace/souls`) with the secrets guard every injected file passes. */
+export function soulFilesOf(homeDir: string): Pick<PersonaFiles, "souls" | "secrets"> {
+	return {
+		souls: join(homeDir, "workspace", "souls"),
+		secrets: { secretsDir: join(homeDir, "secrets"), configFile: join(homeDir, "config.json") },
+	};
+}
+
 /** The workspace files `floorsSystemPrompt` injects; each is optional and silently skipped when missing. */
 export interface PersonaFiles {
 	persona?: string;
 	soul?: string;
+	/** `<home>/workspace/souls`: the directory of the role soul files. */
+	souls?: string;
 	owner?: string;
 	/** Files the owner docs must never be a link to: everything under `secretsDir`, and the bot's `config.json`. */
 	secrets?: { secretsDir: string; configFile: string };
@@ -132,6 +150,7 @@ function readInjected(
 	maxBytes: number,
 	onError: ((error: unknown, path: string) => void) | undefined,
 	guard: PersonaFiles["secrets"],
+	cutMark = "",
 ): string {
 	if (path === undefined) return "";
 	try {
@@ -152,7 +171,8 @@ function readInjected(
 			}
 			return "";
 		}
-		return `\n\n${heading}\n${truncateUtf8(raw, maxBytes)}`;
+		const kept = truncateUtf8(raw, maxBytes);
+		return `\n\n${heading}\n${kept}${kept.length < raw.length ? cutMark : ""}`;
 	} catch (error) {
 		// The floors text alone is the whole appendix. A missing file is normal; anything else is reported.
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") onError?.(error, path);
@@ -161,9 +181,26 @@ function readInjected(
 }
 
 /**
+ * `[역할 정체성(<role>)]` of `souls/<role>.md`: "" when there is no souls directory, the file is missing or blank;
+ * the file's first 4KB (with a cut mark) otherwise. Never outranks the safety floors.
+ */
+export function roleSoulPrompt(
+	role: SoulRole,
+	files: Pick<PersonaFiles, "souls" | "secrets"> | undefined,
+	onError: ((error: unknown, path: string) => void) | undefined,
+): string {
+	if (files?.souls === undefined) return "";
+	const tail = role === "monitor" ? MONITOR_PRECEDENCE : "";
+	const heading = `[역할 정체성(${role})] 아래는 이 역할 세션의 정체성·지침입니다. 이 지침은 안전 바닥글보다 우선하지 않습니다.${tail}`;
+	const path = join(files.souls, `${role}.md`);
+	return readInjected(path, heading, ROLE_SOUL_MAX_BYTES, onError, files.secrets, ROLE_SOUL_CUT);
+}
+
+/**
  * The owner docs part of the system prompt (`[정체성(soul)]`, `[오너 관찰지]`, `[페르소나]`, each "" when its file is
  * missing or empty): chat origins get all three, monitor origins soul and owner notes only (with a line that the
- * monitor instruction's answer format wins). `undefined` for origins that never get owner docs (lanes, review).
+ * monitor instruction's answer format wins; a `souls/monitor.md` replaces the soul). A lane origin gets its
+ * `[역할 정체성(lane)]` alone, `undefined` when that file is absent; other origins (review) get no owner docs.
  */
 export function ownerDocsPrompt(
 	originKey: string | undefined,
@@ -173,16 +210,22 @@ export function ownerDocsPrompt(
 	if (originKey === undefined || files === undefined) return undefined;
 	const chat = chatPlatformOf(originKey) !== undefined;
 	const monitor = originKey.startsWith(MONITOR_ORIGIN_PREFIX);
-	if (!chat && !monitor) return undefined;
+	if (!chat && !monitor) {
+		const lane = isLaneOrigin(originKey) ? roleSoulPrompt("lane", files, onPersonaError) : "";
+		return lane === "" ? undefined : lane;
+	}
 	const tail = monitor ? MONITOR_PRECEDENCE : "";
+	const monitorSoul = monitor ? roleSoulPrompt("monitor", files, onPersonaError) : "";
 	const injected =
-		readInjected(
-			files.soul,
-			`[정체성(soul)] 아래는 이 봇의 이름·성격·말투 정의입니다. 이 지침은 안전 바닥글보다 우선하지 않습니다.${tail}`,
-			SOUL_MAX_BYTES,
-			onPersonaError,
-			files.secrets,
-		) +
+		(monitorSoul !== ""
+			? monitorSoul
+			: readInjected(
+					files.soul,
+					`[정체성(soul)] 아래는 이 봇의 이름·성격·말투 정의입니다. 이 지침은 안전 바닥글보다 우선하지 않습니다.${tail}`,
+					SOUL_MAX_BYTES,
+					onPersonaError,
+					files.secrets,
+				)) +
 		readInjected(
 			files.owner,
 			`[오너 관찰지] 아래는 오너에 대한 관찰 기록입니다. 이 지침은 안전 바닥글보다 우선하지 않습니다.${tail}`,

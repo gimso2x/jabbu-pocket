@@ -17,6 +17,8 @@ export interface TaskPromptInput {
 	resumeNotes?: readonly string[];
 	/** Resume on a changed worker model only: the handoff brief ({@link buildHandoffBrief}), between the rules and the instruction. */
 	handoff?: string;
+	/** `[역할 정체성(task)]` of `souls/task.md` ("" or absent: none): put into the prompt itself so a remote worker needs no file. */
+	roleSoul?: string;
 	/** The bot's zone (`config.timezone`) and the prompt's time: `updated` is written with the offset in force now. */
 	timezone: string;
 	now: number;
@@ -53,6 +55,8 @@ export function buildTaskPrompt(input: TaskPromptInput): string {
 		"9. 조사 전용 요청이면 찾은 것과 근거를 보고하고, 하지 않은 변경·돌리지 않은 테스트를 지어내지 않는다. 확실하지 않은 것은 이유와 함께 모른다고 적는다.",
 		"10. 커밋 메시지는 저장소 규칙(AGENTS.md·commit-msg 훅)을 따른다.",
 	].join("\n");
-	const parts = [input.handoff, input.instruction?.trim()].filter((part): part is string => !!part);
+	const parts = [input.roleSoul?.trim(), input.handoff, input.instruction?.trim()].filter(
+		(part): part is string => !!part,
+	);
 	return [header, ...parts].join("\n\n---\n");
 }

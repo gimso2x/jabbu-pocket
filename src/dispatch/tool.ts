@@ -7,20 +7,15 @@ import type { ApprovalDetail, ApprovalResult } from "../safety/approval";
 import { scanHandoffBrief } from "../safety/handoff-risk";
 import type { HostToolDef } from "../safety/host-tools";
 import { buildFloorsPrompt } from "../safety/prompt";
+import { soulFilesOf } from "../safety/prompt-files";
 import type { HerdrPromptInput } from "../store/db-rows";
 import { resolveTaskBase } from "../tasks/base-ref";
 import { resolveTaskBranch } from "../tasks/branch";
-import {
-	agyOccupant,
-	notePrompt,
-	resumeTask,
-	startTask,
-	type TaskDispatchDeps,
-	taskSummaryLine,
-} from "../tasks/dispatch";
+import { agyOccupant, resumeTask, startTask, type TaskDispatchDeps, taskSummaryLine } from "../tasks/dispatch";
 import { parseTaskSpecInput, TASK_ID_PATTERN } from "../tasks/docs";
 import { followupTask } from "../tasks/followup";
 import type { TaskRow } from "../tasks/ledger";
+import { notePrompt } from "../tasks/prompt-notes";
 import { applyRiskFloor } from "../tasks/risk-floor";
 import { runtimeFor } from "../tasks/runtime";
 import { resolveAgyWorker, resolveWorkerTier, type WorkerTier } from "../tasks/worker-tier";
@@ -315,6 +310,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 						...(hosts === undefined ? {} : { dispatchHosts: hosts }),
 						...(deps.workerOmpArgs === undefined ? {} : { workerOmpArgs: deps.workerOmpArgs }),
 						secretsDir: join(deps.homeDir, "secrets"),
+						soulFiles: soulFilesOf(deps.homeDir),
 						...(deps.run === undefined ? {} : { run: deps.run }),
 						...(boardLink === undefined ? {} : { boardLink }),
 						...(deps.recordPrompt === undefined ? {} : { recordPrompt: deps.recordPrompt }),

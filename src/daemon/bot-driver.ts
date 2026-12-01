@@ -23,6 +23,7 @@ export interface BotDriverFactoryDeps {
 	personaFiles: {
 		persona: string;
 		soul: string;
+		souls?: string;
 		owner: string;
 		secrets: { secretsDir: string; configFile: string };
 	};

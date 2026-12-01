@@ -1,4 +1,4 @@
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { ConfigError, type JabbuConfig, readDiscordToken, requireGitRepo, SECRET_MODE } from "../config";
 import { DiscordRest } from "../discord/rest";
@@ -6,6 +6,7 @@ import { CODE_ROLLBACK_JOURNAL, type CodeRollbackJournal, readCodeRollbackJourna
 import { BUNDLE_SOURCES, readStamp } from "../ops/backup";
 import { BACKUP_FUTURE_TOLERANCE_MS, BACKUP_MAX_AGE_MS, SWEEP_STALLED_MS } from "../ops/gates";
 import { OWNER_NOTES_MAX_BYTES, PERSONA_MAX_BYTES, SOUL_MAX_BYTES } from "../safety/prompt";
+import { ROLE_SOUL_MAX_BYTES, ROLE_SOUL_ROLES } from "../safety/prompt-files";
 import { readSweepHeartbeat } from "./heartbeat";
 
 /** `\uXXXX` for every control and format character, so a value read from a file cannot start a new doctor line. */
@@ -230,15 +231,26 @@ function isUnderBundleSource(path: string, homeDir: string): boolean {
 }
 
 /**
- * `warn` lines for the workspace files the floors prompt injects (`persona.md`, `soul.md`, `owner.md`) at or over 90%
- * of their cap, or past it (then their tail is cut off). Sizes are of the symlink target; a missing file says nothing.
+ * `warn` lines for the workspace files the floors prompt injects (`persona.md`, `soul.md`, `owner.md`, `souls/<role>.md`)
+ * at or over 90% of their cap, or past it (then their tail is cut off). Sizes are of the symlink target; a missing file
+ * says nothing. A file in `souls/` that is no known role (never injected) is a `warn` of its own.
  */
 export function checkInjectedFiles(homeDir: string, warn: (name: string, detail: string) => void): void {
 	const caps: ReadonlyArray<[string, number]> = [
 		["persona.md", PERSONA_MAX_BYTES],
 		["soul.md", SOUL_MAX_BYTES],
 		["owner.md", OWNER_NOTES_MAX_BYTES],
+		...ROLE_SOUL_ROLES.map((role): [string, number] => [`souls/${role}.md`, ROLE_SOUL_MAX_BYTES]),
 	];
+	const known = new Set<string>(ROLE_SOUL_ROLES.map((role) => `${role}.md`));
+	try {
+		for (const entry of readdirSync(join(homeDir, "workspace", "souls"))) {
+			if (!known.has(entry))
+				warn(`injected souls/${entry}`, `unknown role: never injected (roles: ${ROLE_SOUL_ROLES.join(", ")})`);
+		}
+	} catch {
+		// no souls/ directory: nothing to check
+	}
 	for (const [name, cap] of caps) {
 		let size: number;
 		try {

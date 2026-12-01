@@ -200,6 +200,7 @@ export async function runDaemon(
 	const personaFiles = {
 		persona: join(config.homeDir, "workspace", "persona.md"),
 		soul: join(config.homeDir, "workspace", "soul.md"),
+		souls: join(config.homeDir, "workspace", "souls"),
 		owner: join(config.homeDir, "workspace", "owner.md"),
 		secrets: { secretsDir: join(config.homeDir, "secrets"), configFile: join(config.homeDir, "config.json") },
 	};

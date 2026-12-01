@@ -47,7 +47,7 @@ import { sweepMedia } from "../ops/media-prune";
 import { redact } from "../redact";
 import { ApprovalBroker } from "../safety/approval";
 import type { HostToolDef } from "../safety/host-tools";
-import { buildFloorsPrompt, type FloorsSurface } from "../safety/prompt";
+import type { FloorsSurface } from "../safety/prompt";
 import type { Store } from "../store/db";
 import type { TaskCheckRunner } from "../tasks/check-runner";
 import { docsDirOf } from "../tasks/docs";
@@ -78,6 +78,7 @@ import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon
 import { DaemonCommandPicker } from "./daemon-picker";
 import { DaemonQuotaGate } from "./daemon-quota";
 import { DaemonSkillReview } from "./daemon-review";
+import { reviewerDeps } from "./daemon-reviewer";
 import { DaemonInbound, deliverySources } from "./daemon-sink";
 import { DaemonStore, peerCallPolicyOf } from "./daemon-store";
 import { GateSweep, PendingDispatchSweep } from "./daemon-sweeps";
@@ -551,21 +552,7 @@ export class Daemon {
 			this.#options.landLane ?? createLaneLander({ removeWorktree: (input) => localOps.removeWorktree(input) });
 		this.#lander = lander;
 		// The independent review before an auto-merge: a one-shot `omp -p` under the same safety floors.
-		const reviewer = {
-			ompBin: config.ompExecutable,
-			...(config.ompProfile === undefined ? {} : { ompProfile: config.ompProfile }),
-			systemPromptAppendix: buildFloorsPrompt(
-				join(config.homeDir, "secrets"),
-				undefined,
-				false,
-				false,
-				false,
-				{},
-				false,
-			),
-			reviewsDir: join(config.homeDir, "reviews"),
-			...(this.#options.laneReviewRun === undefined ? {} : { run: this.#options.laneReviewRun }),
-		};
+		const reviewer = reviewerDeps(config, log, this.#options.laneReviewRun);
 		const qaWorktreesDir = join(config.homeDir, "qa-worktrees");
 		// One review or QA at a time, lanes and [TASK]s alike: a QA clears every copy in qa-worktrees when it starts.
 		const gateSlot = createGateSlot();
