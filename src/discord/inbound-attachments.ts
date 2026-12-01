@@ -1,5 +1,6 @@
 // An owner message's inbound attachments on the Discord adapter: the shared attachment scaffolding over the
 // transport's CDN download, kept apart so `adapter.ts` stays under its LOC baseline.
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import {
 	type AttachmentDownload,
@@ -9,8 +10,14 @@ import {
 	saveInboundAttachment,
 } from "../channel/attachments";
 import { oneLine } from "../channel/text";
+import { GRAMMAR } from "../core/origin-key";
 import type { Logger } from "../log";
 import type { DiscordAttachment, DiscordMessageEvent } from "./transport";
+
+/** The message's directory under `inbound/`: its snowflake id, or a hash of an id Discord never mints (`..`). */
+function messageDirName(id: string): string {
+	return GRAMMAR.discord.thread.test(id) ? id : createHash("sha256").update(id).digest("hex").slice(0, 16);
+}
 
 /** What the adapter gives the attachment path: where files go, the log, and the transport's fetch. */
 export interface AttachmentDeps {
@@ -30,7 +37,7 @@ export function collectDiscordAttachments(
 ): Promise<string[]> {
 	return collectInboundNotes({
 		mediaRoot: deps.mediaRoot,
-		dir: (root) => join(root, "inbound", event.id),
+		dir: (root) => join(root, "inbound", messageDirName(event.id)),
 		files,
 		saveOne: (file, dir) => {
 			const where = { channel: event.channel_id, id: event.id };

@@ -2,6 +2,10 @@
 // arrived during a downtime, attachment paths and redirect hops, a split peer answer cut by a backfill page, and the
 // gateway's heartbeat interval.
 import { describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { collectInboundNotes, downloadFile } from "../src/channel/attachments";
 import type { CoreSink, DeliverySource, InboundMessage } from "../src/channel/types";
 import { DiscordAdapter } from "../src/discord/adapter";
 import { snowflakeAt, snowflakeTime } from "../src/discord/backfill";
@@ -34,52 +38,59 @@ describe("Slack link tokens to Discord", () => {
 	});
 });
 
+const OWNER = "100000000000000001";
+const BOT = "500000000000000000";
+const DM = "123456789012345678";
+const noDeliveries: DeliverySource = { claimDue: () => [], confirm: () => {}, fail: () => {}, defer: () => {} };
+
+/** A store-like core: the duplicate check, and an edit finding its original's text. */
+function core(inbound: InboundMessage[]): CoreSink {
+	const seen = new Set<string>();
+	return {
+		onInbound: (message) => {
+			if (seen.has(message.platformMessageId)) return { duplicate: true };
+			seen.add(message.platformMessageId);
+			inbound.push(message);
+			return undefined;
+		},
+		onCommand: () => undefined,
+		onAction: () => {},
+		hasInbound: (id) => inbound.some((m) => m.platformMessageId === id),
+		inboundText: (id) => inbound.find((m) => m.platformMessageId === id)?.text,
+	};
+}
+
+/** The adapter over one DM channel, its backfill reading `transport.history` after the `dc:<DM>` cursor. */
+async function boot(
+	transport: FakeDiscordTransport,
+	inbound: InboundMessage[],
+	cursors: Map<string, string>,
+	mediaRoot?: string,
+) {
+	const made = new DiscordAdapter({
+		channel: new DiscordChannel(transport, { ownerUserId: OWNER }),
+		core: core(inbound),
+		deliveries: noDeliveries,
+		ownerUserId: OWNER,
+		clock: { now: () => 1_800_000_000_000 },
+		log: createLogger({ sink: () => {}, clock: { now: () => 0 }, redact }),
+		mediaRoot,
+		recovery: {
+			cursors: {
+				getCursor: (key) => cursors.get(key),
+				setCursor: (key, value) => void cursors.set(key, value),
+				deleteCursor: (key) => void cursors.delete(key),
+			},
+			targets: () => [{ channelId: DM, dm: true }],
+		},
+	});
+	await made.start();
+	return made;
+}
+
 describe("an owner edit that arrived during a downtime", () => {
-	const OWNER = "100000000000000001";
-	const BOT = "500000000000000000";
-	const DM = "123456789012345678";
 	const ORIGINAL = "100000000000000001";
 	const MARKER = "[오너가 앞 글을 고쳤다 — 이미 답했다면 바뀐 부분만 반영한다]";
-	const noDeliveries: DeliverySource = { claimDue: () => [], confirm: () => {}, fail: () => {}, defer: () => {} };
-
-	/** A store-like core: the duplicate check, and an edit finding its original's text. */
-	function core(inbound: InboundMessage[]): CoreSink {
-		const seen = new Set<string>();
-		return {
-			onInbound: (message) => {
-				if (seen.has(message.platformMessageId)) return { duplicate: true };
-				seen.add(message.platformMessageId);
-				inbound.push(message);
-				return undefined;
-			},
-			onCommand: () => undefined,
-			onAction: () => {},
-			hasInbound: (id) => inbound.some((m) => m.platformMessageId === id),
-			inboundText: (id) => inbound.find((m) => m.platformMessageId === id)?.text,
-		};
-	}
-
-	/** The adapter over one DM channel, its backfill reading `transport.history` after the `dc:<DM>` cursor. */
-	async function boot(transport: FakeDiscordTransport, inbound: InboundMessage[], cursors: Map<string, string>) {
-		const made = new DiscordAdapter({
-			channel: new DiscordChannel(transport, { ownerUserId: OWNER }),
-			core: core(inbound),
-			deliveries: noDeliveries,
-			ownerUserId: OWNER,
-			clock: { now: () => 1_800_000_000_000 },
-			log: createLogger({ sink: () => {}, clock: { now: () => 0 }, redact }),
-			recovery: {
-				cursors: {
-					getCursor: (key) => cursors.get(key),
-					setCursor: (key, value) => void cursors.set(key, value),
-					deleteCursor: (key) => void cursors.delete(key),
-				},
-				targets: () => [{ channelId: DM, dm: true }],
-			},
-		});
-		await made.start();
-		return made;
-	}
 
 	const row = (content: string, editedAt?: string): DiscordMessageEvent => ({
 		id: ORIGINAL,
@@ -154,4 +165,110 @@ describe("an owner edit that arrived during a downtime", () => {
 		await recover(transport, inbound, [row("edited while down", editedAt(60_000))]);
 		expect(inbound.map((m) => [m.platformMessageId, m.text])).toEqual([[`${DM}:${ORIGINAL}`, "edited while down"]]);
 	});
+});
+
+describe("inbound attachment paths", () => {
+	const FILE = "https://cdn.discordapp.com/attachments/1/2/note.txt";
+	const withFile = (id: string): DiscordMessageEvent => ({
+		id,
+		channel_id: DM,
+		author: { id: OWNER },
+		content: "look",
+		type: 0,
+		attachments: [{ id: "a1", filename: "note.txt", size: 4, url: FILE, content_type: "text/plain" }],
+	});
+
+	/** The adapter over the DM channel, saving attachments under `mediaRoot`; its one inbound's text. */
+	async function takenAs(mediaRoot: string, event: DiscordMessageEvent): Promise<string> {
+		const inbound: InboundMessage[] = [];
+		const transport = new FakeDiscordTransport({ botUserId: BOT });
+		transport.setChannel({ id: DM, type: 1 });
+		transport.downloads.set(FILE, new TextEncoder().encode("note"));
+		await boot(transport, inbound, new Map(), mediaRoot);
+		await transport.emitMessage(event);
+		return inbound[0]?.text ?? "";
+	}
+
+	test("a message id Discord never mints names a hashed directory under the media root, never a path out of it", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-qaaf-attach-"));
+		try {
+			const mediaRoot = join(dir, "media");
+			const text = await takenAs(mediaRoot, withFile("../.."));
+			const path = /\[첨부: (.*?) \(/.exec(text)?.[1];
+			expect(path).toMatch(/^\/.*\/media\/inbound\/[0-9a-f]{16}\/doc_[0-9a-f]{12}\.txt$/);
+			expect(existsSync(path ?? "")).toBe(true);
+			expect(readdirSync(dir)).toEqual(["media"]);
+			expect(readdirSync(join(mediaRoot, "inbound"))).toHaveLength(1);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a snowflake id names its own directory, as before", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-qaaf-attach-"));
+		try {
+			const mediaRoot = join(dir, "media");
+			const text = await takenAs(mediaRoot, withFile("100000000000000001"));
+			expect(text).toMatch(/\[첨부: \/.*\/media\/inbound\/100000000000000001\/doc_[0-9a-f]{12}\.txt \(text\/plain\)\]/);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a message directory that leaves the media root is refused before any file is saved", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-qaaf-attach-"));
+		try {
+			const mediaRoot = join(dir, "media");
+			const saved: number[] = [];
+			const notes = await collectInboundNotes({
+				mediaRoot,
+				dir: (root) => join(root, "inbound", "..", "..", ".."),
+				files: [1, 2],
+				saveOne: (file) => {
+					saved.push(file);
+					return "saved";
+				},
+			});
+			expect(notes).toEqual(["[첨부 실패: 2개 — 메시지 디렉터리가 미디어 루트 밖입니다]"]);
+			expect(saved).toEqual([]);
+			expect(readdirSync(dir)).toEqual([]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("downloadFile redirect hops", () => {
+	// An allowlist that judges the host only: the download itself must hold every hop to https.
+	const hostOnly = (url: URL) => url.hostname === "cdn.example.com";
+
+	for (const [scheme, location] of [
+		["http", "http://cdn.example.com/f"],
+		["file", "file:///etc/passwd"],
+		["data", "data:text/plain,hi"],
+	]) {
+		test(`a redirect to ${scheme}: is refused before the second request`, async () => {
+			const dir = mkdtempSync(join(tmpdir(), "jabbu-qaaf-hop-"));
+			try {
+				const seen: string[] = [];
+				const fetchImpl = (async (input: string | URL | Request) => {
+					const url = String(input);
+					seen.push(url);
+					return new Response(null, { status: 302, headers: { location } });
+				}) as typeof fetch;
+				const result = await downloadFile({
+					url: "https://cdn.example.com/f",
+					destPath: join(dir, "x"),
+					maxBytes: 1024,
+					hostAllowed: hostOnly,
+					fetchImpl,
+				});
+				expect(result).toEqual({ ok: false, error: "redirect_not_https" });
+				expect(seen).toEqual(["https://cdn.example.com/f"]);
+				expect(readdirSync(dir)).toEqual([]);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		});
+	}
 });
