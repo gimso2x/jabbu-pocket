@@ -5,6 +5,14 @@ import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { type AssistantTail, lastAssistantProgram, parseLastAssistantOutput, sessionPathOf } from "../omp/session-tail";
 import { redact, redactThenClip } from "../redact";
 import { recordProcessCall } from "./audit";
+import {
+	type HerdrAgentList,
+	type HerdrTabCreated,
+	type HerdrWorkspaceCreated,
+	type HerdrWorkspaceList,
+	parseHerdrAgents,
+	parseHerdrJson,
+} from "./herdr-output";
 
 export interface RunProcessResult {
 	code: number | null;
@@ -235,6 +243,10 @@ export interface HerdrRunnerOptions {
 	signal?: AbortSignal;
 }
 
+/** A start-path herdr call tops out here; a whole start (local or remote) tops out at the deadline below. */
+export const START_HERDR_TIMEOUT_MS = 60_000;
+export const START_HERDR_DEADLINE_MS = 180_000;
+
 /** One argv element tops out at 128KB: a task above this (UTF-8 bytes, after any ssh quoting) would make the spawn throw E2BIG. */
 export const MAX_TASK_BYTES = 100_000;
 
@@ -242,6 +254,13 @@ export const MAX_TASK_BYTES = 100_000;
 function uncancellable(options: HerdrRunnerOptions): HerdrRunnerOptions {
 	const { signal: _signal, ...rest } = options;
 	return rest;
+}
+
+/** A start's whole-run deadline composed with the caller's abort signal: stalled calls cannot stack. The per-call timeout is left to `herdrRun`'s default inside a start (an agent start legitimately runs up to herdr's own 60 s wait); the deadline is the bound. */
+function withStartDeadline(options: HerdrRunnerOptions, timeoutMs?: number): HerdrRunnerOptions {
+	const { timeoutMs: _perCall, signal, ...rest } = options;
+	const deadline = AbortSignal.timeout(timeoutMs ?? START_HERDR_DEADLINE_MS);
+	return { ...rest, signal: signal === undefined ? deadline : AbortSignal.any([signal, deadline]) };
 }
 
 /** POSIX single-quote one argument so the remote login shell (ssh joins argv with spaces) sees it verbatim. */
@@ -279,46 +298,6 @@ async function herdrRun(args: string[], options: HerdrRunnerOptions): Promise<Ru
 
 /** Owner agent names: short, lowercase, no surprises — they become herdr agent names and tab labels. */
 export const OWNER_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/;
-
-/** Shapes of herdr's JSON outputs (outside-controlled data, read at one boundary). */
-type HerdrAgentList = {
-	result?: {
-		agents?: Array<{
-			name?: string;
-			pane_id?: string;
-			tab_id?: string;
-			workspace_id?: string;
-			agent_status?: string;
-			agent_session?: unknown;
-		}>;
-	};
-};
-type HerdrWorkspaceList = { result?: { workspaces?: Array<{ workspace_id?: string; label?: string }> } };
-type HerdrWorkspaceCreated = {
-	result?: { workspace?: { workspace_id?: string }; tab?: { tab_id?: string }; root_pane?: { pane_id?: string } };
-};
-type HerdrTabCreated = { result?: { tab?: { tab_id?: string }; root_pane?: { pane_id?: string } } };
-
-/** JSON.parse at the herdr output boundary: unparseable output reads as `undefined`, never throws. */
-function parseHerdrJson<T>(stdout: string): T | undefined {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(stdout);
-	} catch {
-		return undefined;
-	}
-	// herdr answers with an object; `null` or a bare number is as unusable as text that is not JSON.
-	return parsed !== null && typeof parsed === "object" ? (parsed as T) : undefined;
-}
-
-/** `result.agents` of a herdr agent list: `undefined` when the output is not JSON, else only its object entries (a non-array reads as empty). */
-function parseHerdrAgents(stdout: string): NonNullable<NonNullable<HerdrAgentList["result"]>["agents"]> | undefined {
-	const parsed = parseHerdrJson<HerdrAgentList>(stdout);
-	if (parsed === undefined) return undefined;
-	const agents: unknown = parsed.result?.agents;
-	if (!Array.isArray(agents)) return [];
-	return agents.filter((agent) => agent !== null && typeof agent === "object");
-}
 
 /** Why a herdr call failed, at most `max` chars: herdr's stderr `{"error":{code,message}}` as `code: message` (e.g. `agent_blocked` when the agent waits on an approval), else the raw stderr/stdout, else the exit code. */
 function herdrFailure(result: RunProcessResult, max = 160): string {
@@ -395,10 +374,12 @@ export async function herdrStartAgent(input: {
 	 * worktree). Default false: a plain herdr dispatch keeps the agent up so the same name can be prompted again.
 	 */
 	closeOnPromptFailure?: boolean;
+	/** Whole-start deadline override (tests); absent: `START_HERDR_DEADLINE_MS`. */
+	startTimeoutMs?: number;
 	options?: HerdrRunnerOptions;
 }): Promise<{ ok: true; agentName: string; paneId: string } | { ok: false; error: string }> {
 	const { name, task, cwd } = input;
-	const options = input.options ?? {};
+	const options = withStartDeadline(input.options ?? {}, input.startTimeoutMs);
 	if (options.signal?.aborted === true) return { ok: false, error: "aborted before the agent started" };
 	const cleanup = uncancellable(options);
 	const label = `jabbu · ${name}`;
@@ -432,6 +413,8 @@ export interface RemoteHerdrStartInput {
 	env?: Record<string, string>;
 	/** Close the tab (or the workspace) this call created when the first prompt fails; see `herdrStartAgent`. */
 	closeOnPromptFailure?: boolean;
+	/** Whole-start deadline override (tests); absent: `START_HERDR_DEADLINE_MS`. */
+	startTimeoutMs?: number;
 	options?: HerdrRunnerOptions;
 }
 
@@ -456,12 +439,16 @@ export async function herdrRemoteStart(
 	const { sshTarget, name, task, cwd } = input;
 	const run = input.options?.run;
 	const herdrBin = input.options?.herdrBin;
-	const runner: HerdrRunnerOptions = {
-		sshTarget,
-		...(run === undefined ? {} : { run }),
-		...(herdrBin === undefined ? {} : { herdrBin }),
-		...(input.options?.signal === undefined ? {} : { signal: input.options.signal }),
-	};
+	const runner = withStartDeadline(
+		{
+			sshTarget,
+			...(run === undefined ? {} : { run }),
+			...(herdrBin === undefined ? {} : { herdrBin }),
+			...(input.options?.timeoutMs === undefined ? {} : { timeoutMs: input.options.timeoutMs }),
+			...(input.options?.signal === undefined ? {} : { signal: input.options.signal }),
+		},
+		input.startTimeoutMs,
+	);
 	if (runner.signal?.aborted === true) return { ok: false, error: "aborted before the agent started" };
 	// ssh hands the quoted prompt over as one argument: the quote expansion counts against the same argv limit.
 	const quotedBytes = Buffer.byteLength(remoteShellQuote(task));
