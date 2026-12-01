@@ -453,6 +453,23 @@ describe("attachment injection flag (adapter)", () => {
 		for (const text of inbound) expect(text).toContain("⚠️ 지시처럼 보이는 대목");
 	});
 
+	test("a .py file reported as application/octet-stream is scanned like text", async () => {
+		const { transport, adapter, inbound, logs } = await build();
+		const pyUrl = `${CDN}/400000000000000006/script.py`;
+		const py: DiscordAttachment = {
+			id: "400000000000000006",
+			filename: "script.py",
+			size: 64,
+			url: pyUrl,
+			content_type: "application/octet-stream",
+		};
+		transport.downloads.set(pyUrl, new TextEncoder().encode(`# helper\n${ATTACK}\n`));
+		await transport.emitMessage(fileShare("700000000000000600", [py]));
+		await adapter.stop();
+		expect(inbound[0]).toContain("⚠️ 지시처럼 보이는 대목");
+		expect(logs.some((l) => l.includes("injection_flagged"))).toBe(true);
+	});
+
 	test("clean text and non-text attachments keep their plain note", async () => {
 		const { transport, adapter, inbound, logs } = await build();
 		const bin: DiscordAttachment = {
