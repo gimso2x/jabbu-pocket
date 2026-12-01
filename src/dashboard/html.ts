@@ -248,10 +248,10 @@ export function renderDashboardPage(snapshot: DashboardSnapshot, options: Dashbo
 </head>
 <body${open === undefined ? "" : tab === "trace" ? ' class="detail-open detail-trace"' : ' class="detail-open"'}>
 <div class="shell">
+<div class="search"><input id="search" type="search" placeholder="제목·TASK·머신 검색 ( / )" aria-label="제목·TASK ID·머신 검색" autocomplete="off"></div>
 <div id="main" data-board="${board === undefined ? "0" : "1"}">
 ${renderDashboardMain(snapshot, board, undefined, ui)}
 </div>
-<div class="search"><input id="search" type="search" placeholder="제목·TASK·머신 검색 ( / )" aria-label="제목·TASK ID·머신 검색" autocomplete="off"></div>
 ${open === undefined ? `<aside id="detail" class="detail" aria-label="${label}" hidden>` : `<aside id="detail" class="detail is-open" aria-label="${label}">`}
 <div class="detail-bar"><span id="detail-bar-title" class="detail-bar-title"${
 		tab === undefined || tab === "head" || barTitle === "" ? " hidden" : ""

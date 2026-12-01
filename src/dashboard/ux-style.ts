@@ -164,8 +164,9 @@ export const UX_STYLE = `
   .top-tools { order: 2; margin-left: auto; }
   .status-pop { order: 3; flex: 0 1 auto; position: static; }
   .limits-pop { order: 4; margin-left: auto; }
+  .topbar { position: relative; }
   .status-pop[open] > .status-chips {
-    position: fixed; top: 76px; left: var(--page-x); right: var(--page-x); max-width: none;
+    position: absolute; top: calc(100% - 4px); left: var(--sp-3); right: var(--sp-3); max-width: none;
   }
   .view { padding-bottom: calc(74px + env(safe-area-inset-bottom)); }
   .sidenav {
@@ -198,8 +199,17 @@ export const UX_STYLE = `
   .nav-sheet .nav-foot { margin-top: var(--sp-1); padding-top: var(--sp-2); border-top: 1px solid var(--c-line); }
   .nav-sheet .nav-help { display: none; }
 }
-@media (max-width: 639px) {
-  .status-pop[open] > .status-chips { top: 82px; }
+@media (min-width: 1024px) and (max-width: 1279px) {
+  body.detail-open .shell, body.detail-open.detail-trace .shell {
+    grid-template-columns: var(--nav-w) minmax(0, 1fr);
+    grid-template-areas: "top top" "nav view" "hint hint";
+  }
+  .detail {
+    position: fixed; top: 48px; right: 0; bottom: 0; left: auto; z-index: 24;
+    width: min(560px, calc(100vw - var(--nav-w)));
+    box-shadow: -8px 0 24px rgb(0 0 0 / 0.18);
+  }
+  body.detail-open.detail-trace .detail { width: min(720px, calc(100vw - var(--nav-w))); }
 }
 
 .dash-home, .dash-main, .dash-rail { display: flex; flex-direction: column; gap: var(--stack-m); min-width: 0; }

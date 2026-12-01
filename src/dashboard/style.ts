@@ -728,7 +728,7 @@ button.fl-card:focus-visible { outline: 2px solid var(--c-focus); outline-offset
   body.detail-open .shell { grid-template-columns: var(--nav-w) minmax(0, 1fr) minmax(380px, 34%); grid-template-areas: "top top top" "nav view detail" "hint hint hint"; }
   body.detail-open.detail-trace .shell { grid-template-columns: var(--nav-w) minmax(0, 1fr) minmax(560px, 52%); }
   .topbar { grid-area: top; flex-wrap: nowrap; min-height: 48px; padding-right: calc(var(--search-w) + var(--page-x) + var(--stack-m)); }
-  .search { grid-area: top; justify-self: end; align-self: center; width: var(--search-w); padding: 0; margin-right: var(--page-x); }
+  .search { grid-area: top; justify-self: end; align-self: center; width: var(--search-w); padding: 0; margin-right: var(--page-x); z-index: 2; }
   .sidenav { grid-area: nav; flex-direction: column; flex-wrap: nowrap; gap: var(--sp-half); min-height: 0; overflow-y: auto; padding: var(--sp-2) var(--stack-s); border-right: 1px solid var(--c-line); }
   .nav-item { justify-content: space-between; height: 32px; border: 1px solid transparent; border-radius: var(--r-m); background: none; }
   .nav-item:hover { background: var(--c-hover); }
