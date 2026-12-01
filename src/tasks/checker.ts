@@ -60,8 +60,9 @@ export interface TaskCheck extends TaskCheckRequest {
 	inconclusive?: true;
 }
 
-/** `deferred`: the checks were not run (e.g. uncommitted changes) and this is why; otherwise every result at `head`. */
-export type TaskChecksRun = { deferred: string } | { head: string; results: TaskCheck[] };
+/** `deferred`: the checks were not run (e.g. uncommitted changes) and this is why; otherwise every result at `head`. A
+ * deferred run carries the HEAD it ran at, so the retry suppression can tell it from a run at another HEAD. */
+export type TaskChecksRun = { deferred: string; head?: string } | { head: string; results: TaskCheck[] };
 
 /**
  * The checks are queued or running outside the judgement (`TaskCheckRunner`): the judgement does not wait for them and
