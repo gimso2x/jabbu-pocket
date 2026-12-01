@@ -201,6 +201,16 @@ export async function saveWebUpload(
 	userHome = homedir(),
 	options: { readTimeoutMs?: number | undefined } = {},
 ): Promise<WebUploadOutcome> {
+	// An oversized declared body is refused before queueing: it would otherwise wait behind up to 4 uploads
+	// before the same one-line refusal inside (worst case ~5 x 60 s). The in-queue check stays as the
+	// backstop for a lying header.
+	const declaredCap = (request.headers.get("content-type") ?? "").toLowerCase().includes("multipart/form-data")
+		? MAX_INBOUND_FILES * WEB_UPLOAD_MAX_BYTES + MULTIPART_OVERHEAD_BYTES
+		: WEB_UPLOAD_MAX_BYTES;
+	const declared = Number(request.headers.get("content-length") ?? "");
+	if (Number.isFinite(declared) && declared > declaredCap) {
+		return { ok: false, status: 413, error: "file_too_large" };
+	}
 	// The 60 s read deadline starts only when the body read starts, so without a cap an upload queued behind a
 	// trickling head would wait indefinitely before its own clock even started.
 	if (uploadWaiting >= MAX_WAITING_UPLOADS) {
