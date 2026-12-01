@@ -3,6 +3,7 @@
  * compared with the previous call's reusable prefix, and a large shortfall is named by its likeliest cause.
  * Pure functions plus one small per-origin state object; the mailbox feeds it and decides who hears about it.
  */
+import { isCount } from "./cache-notices";
 
 /** A call must have had, and missed, at least this many prefix tokens to count as a miss. */
 export const MIN_MISS_TOKENS = 20_000;
@@ -89,23 +90,39 @@ export function classifyCacheMiss(
 	};
 }
 
-const num = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+/** Largest count a usage report may carry: above it (1e308, Infinity) is a corrupt record, not a call. */
+const MAX_COUNT = Number.MAX_SAFE_INTEGER;
 
-/** The call an omp assistant message (`message_end` payload or session entry message) reports; else `undefined`. */
+/** A usage count as reported: a sane number at most `MAX_COUNT`; `undefined` for anything else, also when absent. */
+const count = (value: unknown): number | undefined =>
+	typeof value === "number" && isCount(value) && value <= MAX_COUNT ? value : undefined;
+
+/**
+ * The call an omp assistant message (`message_end` payload or session entry message) reports; else `undefined`.
+ * The usage must be an object carrying `input`, `cacheRead` and `cacheWrite` as counts — an array, a missing or a
+ * negative count, NaN, Infinity or an absurd size is a corrupt record, which is no call: a zero-count call would read
+ * as a miss of the whole baseline and a huge one would poison the baseline.
+ */
 export function cacheCallOf(message: unknown, at: number): CacheCall | undefined {
 	if (typeof message !== "object" || message === null) return undefined;
 	const { role, usage, provider, model } = message as Record<string, unknown>;
-	if (role !== "assistant" || typeof usage !== "object" || usage === null) return undefined;
+	if (role !== "assistant" || typeof usage !== "object" || usage === null || Array.isArray(usage)) return undefined;
 	const counts = usage as Record<string, unknown>;
-	const cost = typeof counts.cost === "object" && counts.cost !== null ? (counts.cost as Record<string, unknown>) : {};
+	const input = count(counts.input);
+	const cacheRead = count(counts.cacheRead);
+	const cacheWrite = count(counts.cacheWrite);
+	if (input === undefined || cacheRead === undefined || cacheWrite === undefined) return undefined;
+	const costCacheWrite =
+		counts.cost === undefined ? 0 : count((counts.cost as Record<string, unknown> | null)?.cacheWrite);
+	if (costCacheWrite === undefined) return undefined;
 	return {
 		at,
 		provider: typeof provider === "string" ? provider : "",
 		model: typeof model === "string" ? model : "",
-		input: num(counts.input),
-		cacheRead: num(counts.cacheRead),
-		cacheWrite: num(counts.cacheWrite),
-		costCacheWrite: num(cost.cacheWrite),
+		input,
+		cacheRead,
+		cacheWrite,
+		costCacheWrite,
 	};
 }
 
@@ -152,7 +169,9 @@ export class CacheMonitor {
 
 	#setBaseline(call: CacheCall): void {
 		const prefix = call.cacheRead + call.cacheWrite;
-		if (prefix > 0) this.#baseline = { at: call.at, provider: call.provider, model: call.model, prefix };
+		// The finite check guards a call handed in directly (a parsed one already carries sane counts).
+		if (Number.isFinite(prefix) && prefix > 0)
+			this.#baseline = { at: call.at, provider: call.provider, model: call.model, prefix };
 	}
 
 	#learnPrice(call: CacheCall): void {
@@ -171,20 +190,4 @@ export function shouldRotateOnColdResume(baseline: CacheBaseline | undefined, no
 export const isColdCache = (baseline: CacheBaseline | undefined, now: number): boolean =>
 	shouldRotateOnColdResume(baseline, now, COLD_CACHE_WARN_TOKENS);
 
-const kTokens = (tokens: number): string => `${Math.round(tokens / 1000)}k`;
-
-/** Thread line for a large unexpected miss. */
-export function formatCacheMissNotice(
-	miss: Pick<CacheMiss, "reason" | "missedTokens" | "cacheWrite" | "costCacheWrite">,
-): string {
-	const tokens = miss.cacheWrite > 0 ? miss.cacheWrite : miss.missedTokens;
-	const cost = miss.costCacheWrite > 0 ? `(≈$${miss.costCacheWrite.toFixed(2)})` : "";
-	return `⚠️ 프롬프트 캐시 재작성 ${kTokens(tokens)} 토큰${cost} — 원인 ${miss.reason}`;
-}
-
-/** Thread line for a new turn on a cold cache; the cost part is left out when the price is unknown. */
-export function formatColdCacheNotice(info: { prefixTokens: number; idleMs: number; estimatedCost?: number }): string {
-	const hours = Math.floor(info.idleMs / 3_600_000);
-	const cost = info.estimatedCost === undefined ? "" : `이번 턴에 약 $${info.estimatedCost.toFixed(2)} 재작성 — `;
-	return `ℹ️ 캐시가 식은 대화입니다(컨텍스트 ${kTokens(info.prefixTokens)}, 마지막 호출 ${hours}시간 전). ${cost}새로 시작하려면 /new-jabbu`;
-}
+export { formatCacheMissNotice, formatColdCacheNotice } from "./cache-notices";
