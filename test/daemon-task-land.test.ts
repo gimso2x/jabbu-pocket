@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { DaemonTaskLanding } from "../src/daemon/daemon-task-land";
+import { SWEEP_HERDR_TIMEOUT_MS } from "../src/daemon/daemon-task-resume";
 import type { ProcessRunner } from "../src/dispatch/omp";
 import type { TaskRow } from "../src/tasks/ledger";
 
@@ -27,8 +28,10 @@ describe("closeTaskAgent", () => {
 
 	test("a configured host still closes over ssh; a local row with herdr off is skipped", async () => {
 		const calls: string[][] = [];
-		const run: ProcessRunner = async (cmd) => {
+		const timeouts: Array<number | undefined> = [];
+		const run: ProcessRunner = async (cmd, opts) => {
 			calls.push(cmd);
+			timeouts.push(opts?.timeoutMs);
 			return { code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false };
 		};
 		const kept = await landing(
@@ -37,6 +40,7 @@ describe("closeTaskAgent", () => {
 		).closeTaskAgent(row("box1"));
 		expect(kept).toBeUndefined();
 		expect(calls.some((cmd) => cmd.includes("box1"))).toBe(true);
+		expect(timeouts).toEqual([SWEEP_HERDR_TIMEOUT_MS]); // the close's agent list, not herdrRun's 120 s default
 		const local = await landing({ dispatchHosts: {}, herdr: undefined }, run).closeTaskAgent(row(null));
 		expect(local).toBeUndefined();
 	});
