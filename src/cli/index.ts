@@ -38,6 +38,7 @@ import { SKILLS_USAGE, skillsCommand } from "./skills";
 import { TASKS_USAGE, tasksCommand } from "./tasks";
 import { TRACE_INPUTS_USAGE, traceInputsCommand } from "./trace-inputs";
 import { UNITS_USAGE, unitsCommand } from "./units";
+import { UPLOAD_USAGE, uploadCommand } from "./upload";
 
 /** ssh's own ConnectTimeout is 5 s; the whole check gets a little more. */
 const DISPATCH_HOST_CHECK_MS = 10_000;
@@ -48,7 +49,7 @@ const INJECT_WAIT_MS = 180_000;
 const REPO_DIR = resolve(import.meta.dir, "..", "..");
 
 const USAGE = `usage: jabbu-pocket <command> [--version]
-${INIT_USAGE}${UNITS_USAGE}  daemon                         run the bot (single instance)
+${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}  daemon                         run the bot (single instance)
   status [--json]                ledger counts, origins, omp version
   doctor                         check home, secrets, omp, omp runtime, bun, Discord auth, backup bundle; then herdr --version and the herdr omp
                                  integration (herdr on), and ssh reach plus the herdr omp integration per dispatchHosts entry (integration
@@ -518,6 +519,8 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 				return gatesCommand(rest, homeDir, hostLoadDeps(env));
 			case "inject":
 				return await injectCommand(rest, homeDir);
+			case "upload":
+				return await uploadCommand(rest, homeDir);
 			case "onboarding":
 				return onboardingCommand(rest, homeDir);
 			case "drain":
