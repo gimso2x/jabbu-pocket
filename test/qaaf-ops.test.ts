@@ -6,6 +6,13 @@ import { join } from "node:path";
 import { type MonitorRow, monitorOrigin } from "../src/monitors/ledger";
 import type { PortableContext } from "../src/monitors/portable";
 import { parseMonitorSpec } from "../src/monitors/spec";
+import {
+	type CacheCall,
+	CacheMonitor,
+	cacheCallOf,
+	formatCacheMissNotice,
+	formatColdCacheNotice,
+} from "../src/ops/cache-monitor";
 import { pruneSessionBackups } from "../src/ops/session-backups";
 import { redact } from "../src/redact";
 import { MONITOR_CHECK_ERROR_OP_PREFIX, openStore, type Store } from "../src/store/db";
@@ -208,5 +215,87 @@ describe("session backup pruning stays inside the backups root", () => {
 			names.slice(0, 2).map((name) => join("session-backups", "discord%2Fdm%2F1", name)),
 		);
 		expect(readdirSync(join(outside, "discord%2Fdm%2F1")).sort()).toEqual(names.slice(2));
+	});
+});
+
+describe("the cache monitor reads only well-formed usage", () => {
+	const T0 = Date.parse("2026-11-10T03:00:00Z");
+	const message = (usage: unknown) => ({ role: "assistant", provider: "anthropic", model: "m", usage });
+	const good = { input: 12, cacheRead: 300_000, cacheWrite: 30_000 };
+	const call = (over: Partial<CacheCall>): CacheCall => ({
+		at: T0,
+		provider: "anthropic",
+		model: "m",
+		input: 12,
+		cacheRead: 300_000,
+		cacheWrite: 30_000,
+		costCacheWrite: 0,
+		...over,
+	});
+
+	test("an array in place of usage, or usage without the token counts, is no call", () => {
+		expect(cacheCallOf(message([]), T0)).toBeUndefined();
+		expect(cacheCallOf(message({}), T0)).toBeUndefined();
+		expect(cacheCallOf(message({ input: 12 }), T0)).toBeUndefined();
+		// A call with all counts at zero is a call; the cost block stays optional.
+		expect(cacheCallOf(message({ input: 0, cacheRead: 0, cacheWrite: 0 }), T0)).toMatchObject({
+			input: 0,
+			cacheRead: 0,
+		});
+	});
+
+	test("a negative count is no call, not a zero one", () => {
+		expect(cacheCallOf(message({ ...good, cacheRead: -5000 }), T0)).toBeUndefined();
+		expect(cacheCallOf(message({ ...good, input: -1 }), T0)).toBeUndefined();
+	});
+
+	test("a count beyond the safe integer range, NaN or Infinity is no call", () => {
+		const huge = { input: 1e308, cacheRead: 1e308, cacheWrite: 1e308 };
+		expect(cacheCallOf(message(huge), T0)).toBeUndefined();
+		expect(cacheCallOf(message({ ...good, cacheRead: Number.POSITIVE_INFINITY }), T0)).toBeUndefined();
+		expect(cacheCallOf(message({ ...good, cacheWrite: Number.NaN }), T0)).toBeUndefined();
+		expect(cacheCallOf(message({ ...good, cacheWrite: Number.MAX_SAFE_INTEGER + 2 }), T0)).toBeUndefined();
+		expect(cacheCallOf(message({ ...good, cost: { cacheWrite: "1.5" } }), T0)).toBeUndefined();
+	});
+
+	test("a call whose prefix does not add up to a finite number leaves no baseline", () => {
+		const monitor = new CacheMonitor();
+		monitor.seed(call({ cacheRead: 1e308, cacheWrite: 1e308 }));
+		expect(monitor.baseline).toBeUndefined();
+		// Without the poisoned baseline the next good call is not an unexplained miss.
+		expect(monitor.observe(call({ at: T0 + 60_000 }))).toBeUndefined();
+	});
+
+	test("a poisoned baseline does not survive a later call", () => {
+		const monitor = new CacheMonitor();
+		monitor.observe(call({ cacheRead: 1e308, cacheWrite: 1e308 }));
+		expect(monitor.baseline).toBeUndefined();
+		expect(monitor.observe(call({ at: T0 + 60_000, cacheRead: 0 }))).toBeUndefined();
+	});
+
+	test("the miss line leaves out a token count or cost that is not a sane number", () => {
+		expect(
+			formatCacheMissNotice({
+				reason: "unexplained",
+				missedTokens: Number.POSITIVE_INFINITY,
+				cacheWrite: 0,
+				costCacheWrite: Number.NaN,
+			}),
+		).toBe("⚠️ 프롬프트 캐시 재작성 — 원인 unexplained");
+		expect(
+			formatCacheMissNotice({ reason: "unexplained", missedTokens: -1, cacheWrite: 302_000, costCacheWrite: -2 }),
+		).toBe("⚠️ 프롬프트 캐시 재작성 302k 토큰 — 원인 unexplained");
+	});
+
+	test("the cold cache line leaves out a context, idle time or cost that is not a sane number", () => {
+		expect(formatColdCacheNotice({ prefixTokens: Number.NaN, idleMs: Number.NaN, estimatedCost: Number.NaN })).toBe(
+			"ℹ️ 캐시가 식은 대화입니다. 새로 시작하려면 /new-jabbu",
+		);
+		expect(formatColdCacheNotice({ prefixTokens: 312_000, idleMs: Number.POSITIVE_INFINITY, estimatedCost: 2.5 })).toBe(
+			"ℹ️ 캐시가 식은 대화입니다(컨텍스트 312k). 이번 턴에 약 $2.50 재작성 — 새로 시작하려면 /new-jabbu",
+		);
+		expect(formatColdCacheNotice({ prefixTokens: -5, idleMs: 2 * 60 * 60_000 })).toBe(
+			"ℹ️ 캐시가 식은 대화입니다(마지막 호출 2시간 전). 새로 시작하려면 /new-jabbu",
+		);
 	});
 });
