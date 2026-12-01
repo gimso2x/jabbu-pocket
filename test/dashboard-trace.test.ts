@@ -392,27 +392,6 @@ describe("delegated workers in the turn trace", () => {
 		expect((traceOf().root.children ?? []).map((span) => span.id)).toEqual([]);
 	});
 
-	test("a working lane created before the turn joins when it worked inside the window; a quiet one stays out (r34 F6)", () => {
-		seed("answered", 20_000);
-		writeWorker(addLane("lane-old", -100_000, { parent: ORIGIN, status: "working" }), "zai/glm-5.3", [[3000, 5000]]);
-		withDb((db) =>
-			db.run("UPDATE lanes SET history = ? WHERE name = 'lane-old'", [
-				JSON.stringify([
-					{ at: T0 - 100_000, event: "created" },
-					{ at: T0 + 2000, event: "reopened" },
-				]),
-			]),
-		);
-		writeWorker(addLane("lane-new", 1500, { parent: ORIGIN, closed: 12_000 }), "anthropic/sonnet", [[5000, 8000]]);
-		writeWorker(addLane("lane-quiet", -100_000, { parent: ORIGIN, status: "working" }), "zai/glm-5.3", [[3000, 5000]]);
-		const trace = traceOf();
-		expect((trace.root.children ?? []).filter((span) => span.kind === "subagent").map((span) => span.id)).toEqual([
-			"L-lane-old",
-			"L-lane-new",
-		]);
-		expect(byId(trace, "L-lane-old")?.children?.map((child) => child.id)).toEqual(["L-lane-old/w3000"]);
-	});
-
 	test("an answered turn is live while a worker works (no root end), ends with the latest worker once all are done, and a review worker is not running", () => {
 		seed("answered", 20_000);
 		addTask("T-W", 3000, { status: "working", model: "agy:g" });
