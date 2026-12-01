@@ -929,8 +929,10 @@ export function renderConversation(body: unknown, agent: string, md: (text: stri
 				return fold("이전 대화 요약", `<div class="md">${md(text)}</div>`);
 			case "tool": {
 				const output = typeof p.output === "string" ? p.output : "";
+				// A cut inside a surrogate pair drops the orphaned high half, so the omitted count is taken from what is shown.
+				const shown = output.slice(0, OUTPUT_CHARS).replace(/[\uD800-\uDBFF]$/, "");
 				const cut =
-					output.length > OUTPUT_CHARS ? `<p class="turn-note">… ${output.length - OUTPUT_CHARS}자 생략</p>` : "";
+					output.length > OUTPUT_CHARS ? `<p class="turn-note">… ${output.length - shown.length}자 생략</p>` : "";
 				// `running`: a call with no result yet (omp sessions); herdr parts never carry it.
 				const running = p.running === true;
 				return fold(
@@ -943,7 +945,7 @@ export function renderConversation(body: unknown, agent: string, md: (text: stri
 					}`,
 					output === ""
 						? `<p class="turn-note">${running ? "결과를 기다리는 중" : "출력 없음"}</p>`
-						: `<pre class="md-code"><code>${esc(output.slice(0, OUTPUT_CHARS))}</code></pre>${cut}`,
+						: `<pre class="md-code"><code>${esc(shown)}</code></pre>${cut}`,
 					"tool-call",
 				);
 			}

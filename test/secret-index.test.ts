@@ -202,6 +202,16 @@ describe("indexRuntimeSecrets", () => {
 		expect(redact(`leak ${password}`)).toBe(`leak ${REDACTED}`);
 	});
 
+	test("a schemeless user:password@host value under a secret key is not mistaken for an email", () => {
+		const authority = `smtp-user:${TOKEN}@mail.example.com`;
+		const guardFile = join(home, "authority.json");
+		writeFileSync(guardFile, JSON.stringify({ smtp_password: authority, account: "owner@example.com" }));
+		expect(indexEnvSecrets({ JABBU_SECRET_GUARD_FILES: guardFile })).toBe(1);
+		expect(redact(`connect ${authority}`)).toBe(`connect ${REDACTED}`);
+		// A plain email stays unmasked: the exemption's intent is addresses, not userinfo without a scheme.
+		expect(redact("account owner@example.com")).toBe("account owner@example.com");
+	});
+
 	test("a plain URL under a secret key, or under a non-secret key, stays unindexed", () => {
 		const guardFile = join(home, "plain-url.json");
 		writeFileSync(

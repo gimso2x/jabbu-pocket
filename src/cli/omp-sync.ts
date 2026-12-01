@@ -90,11 +90,14 @@ function mtimeOf(path: string): number {
 	}
 }
 
-/** A consistent copy of one SQLite file (`VACUUM INTO`), readable while the owner's omp writes to it. */
+/** A consistent copy of one SQLite file (`VACUUM INTO`), readable while the owner's omp writes to it. A corrupt
+ * source names the file it failed on, so the operator knows which bank (or the main db) to repair or delete. */
 function vacuumInto(src: string, dst: string): void {
 	const db = new Database(src, { readonly: true });
 	try {
 		db.run("VACUUM INTO ?", [dst]);
+	} catch (error) {
+		throw new Error(`cannot copy ${src}: ${error instanceof Error ? error.message : String(error)}`);
 	} finally {
 		db.close();
 	}

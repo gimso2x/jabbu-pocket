@@ -92,4 +92,21 @@ describe("qa50b-low lane L", () => {
 			expect(renderStatusText(report)).toContain("ledger_unreadable");
 		}
 	});
+
+	test("an unreadable ledger still reports hostSessions when a ceiling is set: it reads /proc, not the ledger (r36 F2)", () => {
+		const home = join(root, "status-empty-sessions");
+		mkdirSync(home);
+		const dbPath = join(home, "jabbu.db");
+		writeFileSync(dbPath, "");
+		const report = readStatusFromDb(
+			dbPath,
+			"omp-test 0",
+			"Asia/Seoul",
+			{ hostSessionCeiling: 8 },
+			IDLE_HOST_LOAD,
+			ROOMY_STATFS,
+		);
+		expect(report.openGates.map((gate) => gate.name)).toContain("ledger_unreadable");
+		expect(report.hostSessions).toEqual({ count: expect.any(Number), ceiling: 8 });
+	});
 });

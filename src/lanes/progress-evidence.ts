@@ -32,6 +32,8 @@ export async function verifyProgressEvidence(
 	sessionFile?: string,
 ): Promise<ProgressEvidenceResult> {
 	const given = typeof evidence === "object" && evidence !== null ? (evidence as Record<string, unknown>) : {};
+	const unknownKey = Object.keys(given).find((key) => key !== "file" && key !== "toolCallId");
+	if (unknownKey !== undefined) return { ok: false, reason: `evidence has an unknown key: ${unknownKey}` };
 	const toolCallId = given.toolCallId;
 	if (toolCallId !== undefined) {
 		if (given.file !== undefined) return { ok: false, reason: "evidence takes either file or toolCallId, not both" };
