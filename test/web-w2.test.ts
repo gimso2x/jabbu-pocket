@@ -220,6 +220,39 @@ describe("AC-6: /api/web/upload size cap, secret-path refusal, and IPC path-only
 		expect(JSON.stringify(forwarded)).not.toContain(payloadText);
 	});
 
+	test("genuine AVIF and SVG uploads pass; HTML bytes as image/svg+xml still fail as not_an_image", async () => {
+		const home = createHome();
+		const { baseUrl } = startWebServer(home.dir, home.localTokenPath, async () => ({ ok: true }));
+		const postHeaders = await authAndCsrf(baseUrl);
+
+		const avifBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 20, 0, 0, 0, 0x41, 0x56, 0x49, 0x46, 1, 2, 3]);
+		const avifRes = await fetch(`${baseUrl}/api/web/upload`, {
+			method: "POST",
+			headers: { ...postHeaders, "content-type": "image/avif", "x-filename": "photo.avif" },
+			body: avifBytes,
+		});
+		expect(avifRes.status).toBe(200);
+		const avifJson = (await avifRes.json()) as { path: string };
+		expect(avifJson.path).toMatch(/img_[0-9a-f]{12}_[0-9a-f]{6}\.avif$/);
+
+		const svgRes = await fetch(`${baseUrl}/api/web/upload`, {
+			method: "POST",
+			headers: { ...postHeaders, "content-type": "image/svg+xml", "x-filename": "drawing.svg" },
+			body: new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
+		});
+		expect(svgRes.status).toBe(200);
+		const svgJson = (await svgRes.json()) as { path: string };
+		expect(svgJson.path).toMatch(/doc_[0-9a-f]{12}_[0-9a-f]{6}\.svg$/);
+
+		const fakeSvgRes = await fetch(`${baseUrl}/api/web/upload`, {
+			method: "POST",
+			headers: { ...postHeaders, "content-type": "image/svg+xml", "x-filename": "fake.svg" },
+			body: new TextEncoder().encode("<html>not svg</html>"),
+		});
+		expect(fakeSvgRes.status).toBe(400);
+		expect(await fakeSvgRes.json()).toEqual({ error: "not_an_image" });
+	});
+
 	test("uploads over 25MB return 413 (header & streamed) with no residual files", async () => {
 		const home = createHome();
 		const { baseUrl } = startWebServer(home.dir, home.localTokenPath, async () => ({ ok: true }));

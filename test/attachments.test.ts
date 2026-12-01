@@ -60,6 +60,16 @@ describe("discordCdnAllowed / sniffImageMime", () => {
 		expect(discordCdnAllowed(new URL("http://cdn.discordapp.com/a"))).toBe(false);
 	});
 
+	test("sniffs AVIF, BMP, ICO, and both TIFF byte orders; an unknown RIFF tag is still not an image", () => {
+		const riff = (tag: number[]): Uint8Array => new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, ...tag]);
+		expect(sniffImageMime(riff([0x41, 0x56, 0x49, 0x46]))).toBe("image/avif");
+		expect(sniffImageMime(new Uint8Array([0x42, 0x4d, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))).toBe("image/bmp");
+		expect(sniffImageMime(new Uint8Array([0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0]))).toBe("image/vnd.microsoft.icon");
+		expect(sniffImageMime(new Uint8Array([0x49, 0x49, 0x2a, 0, 0, 0, 0, 0, 0, 0, 0, 0]))).toBe("image/tiff");
+		expect(sniffImageMime(new Uint8Array([0x4d, 0x4d, 0, 0x2a, 0, 0, 0, 0, 0, 0, 0, 0]))).toBe("image/tiff");
+		expect(sniffImageMime(riff([0x41, 0x56, 0x49, 0x58]))).toBeUndefined();
+	});
+
 	test("sniffs image magic bytes and rejects HTML", () => {
 		expect(sniffImageMime(PNG)).toBe("image/png");
 		expect(sniffImageMime(new Uint8Array([0x3c, 0x68, 0x74, 0x6d, 0x6c]))).toBeUndefined();
@@ -170,6 +180,21 @@ describe("downloadDiscordAttachment", () => {
 		});
 		expect(fail).toEqual({ ok: false, error: "http_500" });
 		expect(always).toBe(3);
+	});
+
+	test("genuine AVIF bytes pass the image-magic gate", async () => {
+		const avif = new Uint8Array([0x52, 0x49, 0x46, 0x46, 20, 0, 0, 0, 0x41, 0x56, 0x49, 0x46, 1, 2, 3]);
+		const fake = fakeFetch(() => streamingResponse(200, avif, { "content-type": "image/avif" }));
+		const dest = join(dir, "pic.avif");
+		const result = await downloadDiscordAttachment({
+			url: "https://cdn.discordapp.com/attachments/1/2/f.avif",
+			destPath: dest,
+			maxBytes: 1024,
+			requireImageMagic: true,
+			fetchImpl: fake.fetch,
+		});
+		expect(result).toMatchObject({ ok: true });
+		expect(existsSync(dest)).toBe(true);
 	});
 
 	test("a 429 waits out Retry-After before retrying, and waits 1 s when it is absent", async () => {
@@ -443,5 +468,48 @@ describe("attachment injection flag (adapter)", () => {
 		await adapter.stop();
 		expect(inbound[0]).not.toContain("⚠️");
 		expect(logs.some((l) => l.includes("injection_flagged"))).toBe(false);
+	});
+
+	test("a genuine SVG is saved as a document, not refused as not_an_image", async () => {
+		const { transport, adapter, inbound } = await build();
+		const svgUrl = `${CDN}/400000000000000004/drawing.svg`;
+		const svg: DiscordAttachment = {
+			id: "400000000000000004",
+			filename: "drawing.svg",
+			size: 64,
+			url: svgUrl,
+			content_type: "image/svg+xml",
+		};
+		transport.downloads.set(svgUrl, new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>'));
+		await transport.emitMessage(fileShare("700000000000000400", [svg]));
+		await adapter.stop();
+		const note = (inbound[0] ?? "").split("\n").find((line) => line.includes("doc_")) ?? "";
+		expect(note).toContain("(image/svg+xml)]");
+		expect(note).toMatch(/doc_[0-9a-f]{12}\.svg/);
+		expect(note).not.toContain("첨부 실패");
+		const path = /\[첨부: (.+?) \(/.exec(note)?.[1] ?? "";
+		expect(existsSync(path)).toBe(true);
+	});
+
+	test("an extensionless AVIF is saved as an image with its mimetype extension", async () => {
+		const { transport, adapter, inbound } = await build();
+		const avifUrl = `${CDN}/400000000000000005/photo`;
+		const avif: DiscordAttachment = {
+			id: "400000000000000005",
+			filename: "photo",
+			size: 64,
+			url: avifUrl,
+			content_type: "image/avif",
+		};
+		transport.downloads.set(
+			avifUrl,
+			new Uint8Array([0x52, 0x49, 0x46, 0x46, 20, 0, 0, 0, 0x41, 0x56, 0x49, 0x46, 1, 2, 3]),
+		);
+		await transport.emitMessage(fileShare("700000000000000500", [avif]));
+		await adapter.stop();
+		const note = (inbound[0] ?? "").split("\n").find((line) => line.includes("img_")) ?? "";
+		expect(note).toContain("(image/avif)]");
+		expect(note).toMatch(/img_[0-9a-f]{12}\.avif/);
+		expect(note).not.toContain("첨부 실패");
 	});
 });
