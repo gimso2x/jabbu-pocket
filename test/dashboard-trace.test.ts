@@ -928,8 +928,8 @@ describe("flow view", () => {
 				worker: worker("task", "low", null, null),
 				children: [tool("T-1/x", 9500, "워커 도구", "running")],
 			});
-			const root = span("turn", "agent", 0, "running", { children: [tool("t", 1000, "송박 도구"), delegated] });
-			expect(flowDoing(root)).toBe("송박 도구");
+			const root = span("turn", "agent", 0, "running", { children: [tool("t", 1000, "봇 도구"), delegated] });
+			expect(flowDoing(root)).toBe("봇 도구");
 			expect(flowDoing(span("turn", "agent", 0, "running", { children: [delegated] }))).toBe("기다리는 중");
 		});
 	});
@@ -962,7 +962,7 @@ describe("flow view", () => {
 				start: 0,
 				model: "opus",
 				children: [
-					tool("t1", 500, "송박 도구"),
+					tool("t1", 500, "봇 도구"),
 					span("scout", "subagent", 800, "done", { model: "scout-model" }),
 					span("T-A", "subagent", 1000, "running", {
 						model: "sonnet",
@@ -1030,7 +1030,7 @@ describe("flow view", () => {
 
 		test("no workers and no approvals: the empty line, no branch, zero chips kept", () => {
 			const empty = { ...flowAnswer(), approvals: undefined } as TurnTrace;
-			if (empty.ok) empty.root = { ...empty.root, children: [tool("t1", 500, "송박 도구")] };
+			if (empty.ok) empty.root = { ...empty.root, children: [tool("t1", 500, "봇 도구")] };
 			const html = renderFlow(empty, view());
 			expect(html).toContain("이 턴은 맡긴 워커가 없어요");
 			expect(html).not.toContain("is-approvals");

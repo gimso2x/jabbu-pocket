@@ -650,7 +650,7 @@ describe("channels.discord", () => {
 				mentionFreeChannels: ["456789012345678901"],
 				requireMention: true,
 				laneChannelId: "567890123456789012",
-				displayName: "송박",
+				displayName: "bot-a",
 			}),
 		);
 		const cfg = loadConfig(home);
@@ -662,7 +662,7 @@ describe("channels.discord", () => {
 			mentionFreeChannels: ["456789012345678901"],
 			requireMention: true,
 			laneChannelId: "567890123456789012",
-			displayName: "송박",
+			displayName: "bot-a",
 		});
 		expect(JSON.stringify(cfg)).not.toContain(TOKEN);
 		writeConfig(withDiscord());
@@ -1303,8 +1303,8 @@ describe("dashboard", () => {
 		const dashboard = {
 			port: 7331,
 			peerHomes: [
-				{ name: "서팍", home: "/h/seopak" },
-				{ name: "ttungi", home: "/h/t" },
+				{ name: "bot-a", home: "/h/bot-a" },
+				{ name: "bot-b", home: "/h/t" },
 			],
 		};
 		writeConfig(baseConfig({ dashboard }));
@@ -1312,7 +1312,7 @@ describe("dashboard", () => {
 	});
 
 	test.each([
-		[[{ name: "서팍", home: "rel/path" }], "dashboard.peerHomes.0.home"],
+		[[{ name: "bot-a", home: "rel/path" }], "dashboard.peerHomes.0.home"],
 		[
 			[
 				{ name: "a", home: "/h/a" },
@@ -1326,7 +1326,7 @@ describe("dashboard", () => {
 		[[{ name: "   ", home: "/h/a" }], "dashboard.peerHomes.0.name"],
 		[[{ name: "a".repeat(21), home: "/h/a" }], "dashboard.peerHomes.0.name"],
 		[[{ name: "a", home: "/h/a", extra: 1 }], "dashboard.peerHomes.0.extra"],
-		["서팍", "field=dashboard.peerHomes"],
+		["bot-a", "field=dashboard.peerHomes"],
 	])("AC-5: peerHomes %j is a ConfigError naming %s", (peerHomes, field) => {
 		writeConfig(baseConfig({ dashboard: { port: 7331, peerHomes } }));
 		const err = catchError(() => loadConfig(home));

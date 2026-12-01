@@ -589,7 +589,7 @@ describe("run QA after the review", () => {
 		return path;
 	}
 
-	/** Review (confident band up to L3) and QA from L3, as 송박 will set them after the merge. */
+	/** Review (confident band up to L3) and QA from L3, as the primary bot will set them after the merge. */
 	function qaPolicy(repo: string, withQa = true): AutoLandPolicy {
 		return {
 			repos: [repo],

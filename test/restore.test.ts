@@ -1,3 +1,4 @@
+// keeps legacy names: tests schema-9 pre-rename lane key migration during restore
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {

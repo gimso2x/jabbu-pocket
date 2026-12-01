@@ -1,3 +1,4 @@
+// keeps legacy names: asserts the real repository guard in .github/workflows/*.yml
 // CI 강화 계약: 워크플로가 조용히 느슨해지지 않게 YAML을 직접 읽어 확인한다.
 // 러너에서 실제로 돌려 보는 대신, 고정·권한·경로 필터·설치 경로가 문서한 그대로인지 본다.
 import { describe, expect, test } from "bun:test";

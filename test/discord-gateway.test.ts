@@ -923,7 +923,7 @@ describe("DiscordGateway", () => {
 		const { gw, rec } = make(h, timers);
 		await gw.start();
 		const everyone = { id: "40", name: "@everyone" };
-		const managed = { id: "41", name: "뚱기", tags: { bot_id: "30" } };
+		const managed = { id: "41", name: "bot-b", tags: { bot_id: "30" } };
 		h.send(0, { op: 0, t: "GUILD_CREATE", s: 2, d: { id: "40", roles: [everyone, managed] } });
 		h.send(0, {
 			op: 0,
@@ -1269,7 +1269,7 @@ describe("DiscordSocketTransport", () => {
 				{ botToken: TOKEN },
 				{
 					baseUrl: `http://localhost:${api.port}/api/v10`,
-					displayName: "송박",
+					displayName: "bot-a",
 					onLifecycle: (event) => lifecycle.push(event),
 				},
 			);
@@ -1279,7 +1279,7 @@ describe("DiscordSocketTransport", () => {
 			});
 			expect(started).toEqual({ botUserId: BOT, applicationId: APP });
 			expect(transport.connectionState().state).toBe("up");
-			expect(patches).toEqual([{ name: "송박" }]);
+			expect(patches).toEqual([{ name: "bot-a" }]);
 			expect(lifecycle).toEqual([
 				{ type: "connected" },
 				{ type: "display_name_failed", detail: "discord_http_400 Invalid Form Body" },

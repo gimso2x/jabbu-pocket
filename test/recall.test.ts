@@ -576,11 +576,11 @@ describe("recallEntities", () => {
 		expect(recallEntities("db.ts와 package.json 확인")).toEqual(
 			expect.arrayContaining(["file:db.ts", "file:package.json"]),
 		);
-		expect(recallEntities("gimso2x/jabbu-pocket에 mem0ai/mem0 반영")).toEqual(
-			expect.arrayContaining(["repo:gimso2x/jabbu-pocket", "repo:mem0ai/mem0"]),
+		expect(recallEntities("acme/jabbu-pocket에 mem0ai/mem0 반영")).toEqual(
+			expect.arrayContaining(["repo:acme/jabbu-pocket", "repo:mem0ai/mem0"]),
 		);
-		expect(recallEntities("https://github.com/gimso2x/jabbu-pocket/pull/403 참고")).toEqual(
-			expect.arrayContaining(["repo:gimso2x/jabbu-pocket", "ref:#403"]),
+		expect(recallEntities("https://github.com/acme/jabbu-pocket/pull/403 참고")).toEqual(
+			expect.arrayContaining(["repo:acme/jabbu-pocket", "ref:#403"]),
 		);
 		expect(recallEntities("T-20261130-01의 #749을 6bdbce50676596086cbf7c4cf837bc161bedf264에서 고침")).toEqual(
 			expect.arrayContaining(["task:t-20261130-01", "ref:#749", "sha:6bdbce5"]),
@@ -607,9 +607,7 @@ describe("recallEntities", () => {
 		);
 		expect(recallEntities("경로:/srv/backup 확인")).toEqual(expect.arrayContaining(["path:/srv/backup"]));
 		expect(recallEntities("파일:recall.ts 확인")).toEqual(expect.arrayContaining(["file:recall.ts"]));
-		expect(recallEntities("저장소:gimso2x/jabbu-pocket 참고")).toEqual(
-			expect.arrayContaining(["repo:gimso2x/jabbu-pocket"]),
-		);
+		expect(recallEntities("저장소:acme/jabbu-pocket 참고")).toEqual(expect.arrayContaining(["repo:acme/jabbu-pocket"]));
 	});
 
 	test("ignores list markers, dates, versions, plain numbers and Discord CDN signed URLs", () => {
