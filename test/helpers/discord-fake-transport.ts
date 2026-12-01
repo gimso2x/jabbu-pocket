@@ -87,6 +87,11 @@ export class FakeDiscordTransport implements DiscordTransport {
 		this.#channels.set(info.id, info);
 	}
 
+	/** Drops a channel `getChannel` would have returned (a deletion the gateway reported). */
+	deleteChannel(id: string): void {
+		this.#channels.delete(id);
+	}
+
 	count(method: FakeDiscordCall["method"]): number {
 		return this.calls.filter((c) => c.method === method).length;
 	}

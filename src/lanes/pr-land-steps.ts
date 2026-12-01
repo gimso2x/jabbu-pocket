@@ -5,7 +5,7 @@ import type { LaneLandRepoConfig } from "../config-validate";
 import type { LeakCheckInput, LeakCheckResult } from "../release/leak-check";
 import { checkoutOf, type LanderDeps, statusOf, type worktreeDrift } from "./land";
 import type { ProcResult, PrTools } from "./pr";
-import type { LanePrLand, PrStep } from "./pr-land-types";
+import type { LanePrLand, PrLandOutcome, PrStep } from "./pr-land-types";
 import type { GitRunner } from "./verify";
 
 /** What a PR landing is given (a lane's `meta` and the repository's `lanes.land` entry) and what it may use. */
@@ -267,4 +267,36 @@ export async function syncLocalBase(run: PrRun): Promise<string | undefined> {
 	}
 	const moved = await git(["-C", repo, "update-ref", `refs/heads/${baseBranch}`, target, current]);
 	return moved.code === 0 ? undefined : note(failureOf(moved));
+}
+
+/**
+ * Whether the judged commit reached the base branch through the merged PR: as it is, or by an equal patch. A squash
+ * merge does not make it an ancestor, so an ancestor check alone is the wrong test — the `git cherry` test is the
+ * same one `claimInBase` uses (only the claim's own line counts). Throws when git fails, so the poll retries instead
+ * of holding on a read error.
+ */
+async function claimMerged(run: PrRun): Promise<boolean> {
+	const { input, deps } = run;
+	const pushed = String(run.state.pushedSha);
+	await fetchBase(run);
+	const tracking = trackingRef(run);
+	const ancestor = await deps.git(["-C", input.repo, "merge-base", "--is-ancestor", pushed, tracking]);
+	if (ancestor.code === 0) return true;
+	if (ancestor.code !== 1) throw new Error(`git merge-base 실패: ${failureOf(ancestor)}`);
+	const cherry = await deps.git(["-C", input.repo, "cherry", tracking, pushed]);
+	if (cherry.code !== 0) throw new Error(`git cherry 실패: ${failureOf(cherry)}`);
+	return cherry.stdout.split("\n").some((line) => line.slice(2) === pushed && line.startsWith("-"));
+}
+
+/**
+ * A `MERGED` PR is the landing's success only when the judged commit is what was merged: a foreign head means the PR
+ * was merged on other commits — force-pushed, or a fix commit pushed after the CI run — which the `--match-head-commit`
+ * pin on the landing's own merge never sees. The equal-head fast path reads nothing. (The `보류: ` prefix mirrors
+ * `pr-land.ts`'s `held`.)
+ */
+export async function mergedStep(run: PrRun, view: PrView): Promise<PrLandOutcome | undefined> {
+	if (view.headRefOid !== run.state.pushedSha && !(await claimMerged(run)))
+		return { kind: "held", reason: "보류: PR이 다른 커밋으로 머지됨 — 검사한 커밋이 아닙니다." };
+	advance(run, { ...(view.mergeCommit === undefined ? {} : { mergedSha: view.mergeCommit }), step: "merged" });
+	return undefined;
 }
