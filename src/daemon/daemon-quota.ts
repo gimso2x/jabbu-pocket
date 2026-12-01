@@ -108,6 +108,16 @@ export class DaemonQuotaGate {
 		const config = this.#ctx.options.config;
 		const cfg = config.quotaGate;
 		this.#ensureLoaded();
+		// Notice keys for holds that are gone would stay forever: drop them. A key survives while any live
+		// hold with the same hit time still covers its origin, so a live hold still notices only once.
+		const liveHolds = this.#recovery.listHolds();
+		for (const key of [...this.#holdNoticed]) {
+			const sep = key.lastIndexOf(":");
+			const live = liveHolds.some(
+				(hold) => hold.hitAt === Number(key.slice(sep + 1)) && hold.origins.includes(key.slice(0, sep)),
+			);
+			if (!live) this.#holdNoticed.delete(key);
+		}
 		const now = this.#ctx.clock.now();
 		this.#releaseEvents(this.#recovery.checkLiftsAndExpiry(now, this.#currentLifts(now)));
 
