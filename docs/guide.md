@@ -664,6 +664,8 @@ bun src/main.ts monitors apply --dir <디렉터리> [--prune] [--dry-run]  # 내
 - **`deliver: "verbatim"`**(script 트리거, 또는 `command` 있는 cron 트리거 — 이쪽은 필수이고 실패 재시도가 없습니다. 트리거 절 참고): 발사된 이벤트의 payload(스크립트 stdout 그대로)를 omp 턴 없이 `⏰ <이름>\n<payload>`로 바로 올리므로 모델·provider 장애가 전달을 막지 않습니다. 채널·사본·재시도·전달 확인은 턴 모니터와 같고, 쌓인 이벤트는 한 점검 주기에 차례로 모두 나갑니다. payload를 가공하지 않고 `NO_REPORT`·`[SILENT]`도 해석하지 않습니다(빈 payload만 `no_report`). `instruction`은 필수이지만 설명으로만 남고 `model`·`thinking`은 저장만 됩니다. verbatim 모니터의 trigger를 script가 아닌 것으로 바꾸려면 같은 update에서 `"deliver":"turn"`을 함께 줍니다.
 - **실패**: 10분·1시간·4시간 뒤 재시도하고(`command` 있는 cron은 재시도 없이 첫 실패에서 멈춤), 그래도 실패하면 알림을 한 번 보내고 멈춥니다(`failed_no_retry`). 빈 답도 실패로 셉니다. 같은 모니터가 같은 오류(지속시간과 4자리 이상 숫자는 정규화하고, 3자리 코드는 그대로 비교)로 다시 실패하면 24시간 안에는 조용하고, 성공 실행이 인시던트를 해소하면 다음 실패부터 다시 알립니다.
 - `!status`과 `jabbu-pocket status`는 모니터 개수와 다음 발사(이름·봇 시간대 시각)를 보여 줍니다.
+- 같은 출력에 7일 가용성 두 줄이 붙습니다(`status --json`은 `slo` 객체: `availabilityPct`·`unplannedGaps`·`maxGapMs`·`restarts`·`failedTurnsByCause`). 데몬이 스윕 때 5분마다 살아 있음 행을 `~/.jabbu/slo.db`(`jabbu.db`와 따로)에 한 번의 동기 쓰기로 남기고, 시작할 때 `boot`와 진행 중이거나 30분 안에 시작한 `apply`의 재시작 창을 기록합니다. 15분을 넘게 비면 공백이고, 재시작 창 안의 공백은 세지 않습니다(그 밖은 계획 밖 공백). 실패 턴은 7일 `failed_notified` 입수 행의 알림 글로 한도·루프·재시작·기타를 나누며, 알림이 없는 TASK 워커 턴은 기타입니다. 15분 안에 끝난 재시작은 공백이 아니라 재시작 수에만 들어갑니다. 기록이 없으면 가용성은 `기록 없음`(null)입니다.
+- 회상 블록(`저번에 말한 …`)이 4건·3200바이트 상한 때문에 맞는 기록을 뺐으면 끝에 `(관련 기록 N건 중 M건만 표시)` 한 줄이 붙고, 다 보여 주면 붙지 않습니다.
 - 실제 omp E2E: `JABBU_E2E_OMP=1 bun test test/monitor.e2e.test.ts`(토큰 소모).
 
 ## 운영

@@ -397,6 +397,31 @@ describe("listRecallCandidates + buildRecallBlock", () => {
 		expect(result.items).toHaveLength(result.hits);
 	});
 
+	test("(7b) rows dropped by the ceiling are named on a closing line, and nothing is said when all are shown", () => {
+		const ask = (): ReturnType<typeof buildRecallBlock> =>
+			buildRecallBlock({
+				timezone: "Asia/Seoul",
+				text: "저번에 말한 배포 스크립트",
+				candidates: () => candidatesOf("300000000000000001"),
+				freshSession: false,
+				channel: "300000000000000001",
+			});
+		for (let i = 0; i < 2; i++) {
+			inbound(`discord/ch/300000000000000001/t/200${i}.1`, `300000000000000001:200${i}001`, "배포 스크립트 점검");
+		}
+		const all = ask();
+		expect(all.hits).toBe(2);
+		expect(all.block).not.toContain("건만 표시");
+		for (let i = 0; i < 6; i++) {
+			inbound(`discord/ch/300000000000000001/t/300${i}.1`, `300000000000000001:300${i}001`, "배포 스크립트 점검");
+		}
+		const cut = ask();
+		const lines = (cut.block ?? "").split("\n");
+		expect(cut.hits).toBe(4);
+		expect(lines.at(-1)).toBe("(관련 기록 8건 중 4건만 표시)");
+		expect(lines).toHaveLength(1 + cut.hits + 1);
+	});
+
 	test("(8) a DM-origin delivery posted into a channel thread is not a channel candidate", () => {
 		answer("discord/dm/200000000000000001", "300000000000000001:1000005", ["DM 세션 답이 채널 스레드로 감"]);
 		expect(candidatesOf("300000000000000001")).toEqual([]);

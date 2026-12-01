@@ -4,6 +4,7 @@
 import { isThreadOrigin } from "../core/normalize";
 import { chatOriginKey, parseChatOrigin } from "../core/origin-key";
 import type { OmpState } from "../omp/driver";
+import { renderSloLines } from "../ops/slo-render";
 import { formatLocal } from "../time";
 import type { MonitorsStatus, OriginStatus, StatusReport } from "./status";
 
@@ -58,6 +59,7 @@ export function renderStatusText(report: StatusReport): string {
 		`장부 대기/진행/확정/모호/만료: ${ledger.pending}/${ledger.inflight}/${ledger.confirmed}/${ledger.ambiguous}/${ledger.expired}`,
 		`입수 pending=${inbound.pending} dispatched=${inbound.dispatched} answered=${inbound.answered} failed=${inbound.failed_notified} discarded=${inbound.discarded} uncertain=${inbound.uncertain}`,
 		renderMonitorsLine(report.monitors, report.timezone),
+		...(report.slo === undefined ? [] : renderSloLines(report.slo)),
 	];
 	if (report.log !== undefined) {
 		const { path, sizeBytes, writable, rotated } = report.log;

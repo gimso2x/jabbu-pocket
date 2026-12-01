@@ -78,6 +78,11 @@ function recallLine(candidate: RecallCandidate, timezone: string): string {
 	return `- ${formatLocal(candidate.createdAt, timezone).slice(0, 16)} ${who} (스레드 ${thread}): ${body}`;
 }
 
+/** The closing line naming how many of the matching rows the block shows; none when it shows them all. */
+function omissionLine(found: number, shown: number): string[] {
+	return found > shown ? [`(관련 기록 ${found}건 중 ${shown}건만 표시)`] : [];
+}
+
 /**
  * Recall block for one turn. A past reference gets the top 4 scoring rows (or the not-found block); otherwise only a
  * fresh session's first turn gets rows sharing at least two rare words; anything else gets nothing. Only the
@@ -104,10 +109,12 @@ export function buildRecallBlock(input: {
 	}
 	// One item line is at most ~680 bytes, so the header plus the first item always fits; trim from the back.
 	const lines = items.map((item) => recallLine(item, input.timezone));
-	while (lines.length > 1 && byteLength([RECALL_HEADER, ...lines].join("\n")) > MAX_BLOCK_BYTES) lines.pop();
+	// Rows dropped by the item or byte ceiling are said so; the line counts toward the ceiling.
+	const block = (): string => [RECALL_HEADER, ...lines, ...omissionLine(ranked.length, lines.length)].join("\n");
+	while (lines.length > 1 && byteLength(block()) > MAX_BLOCK_BYTES) lines.pop();
 	const kept = items.slice(0, lines.length);
 	return {
-		block: [RECALL_HEADER, ...lines].join("\n"),
+		block: block(),
 		trigger: past ? "past" : "fresh",
 		hits: kept.length,
 		items: kept,
