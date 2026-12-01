@@ -9,7 +9,9 @@ import { resolveTaskHost } from "../tasks/host";
 import { hostTimezone } from "../time";
 import { BoardSource, type BoardState } from "./board";
 import { resolvePeers } from "./peers";
-import { buildSnapshot, createSnapshotCache, type DashboardSnapshot, type SnapshotDeps } from "./snapshot";
+import { cacheSlowCommands } from "./run-cache";
+import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "./snapshot";
+import { createStampedSnapshotCache, homeChangeStamp } from "./snapshot-cache";
 
 /** The checkout this file belongs to (src/dashboard → repo root): its short HEAD is shown on the page and the picture. */
 export const REPO_DIR = resolve(import.meta.dir, "..", "..");
@@ -77,13 +79,15 @@ export function assembleSnapshotDeps(options: SnapshotAssemblyOptions): Snapshot
 	};
 }
 
-/**
- * One snapshot per {@link SNAPSHOT_TTL_MS} on top of the shared assembly; callers read through
- * this, so a burst of calls does not ask git, herdr and the socket again for the same minute.
- */
+/** The shared assembly behind a cache: one snapshot per change of the home, at most a minute old (see snapshot-cache). */
 export function snapshotReader(options: SnapshotAssemblyOptions): () => Promise<DashboardSnapshot> {
 	const now = options.now ?? Date.now;
-	return createSnapshotCache(() => buildSnapshot(assembleSnapshotDeps(options)), now);
+	const slowRun = cacheSlowCommands(options.run ?? realProcessRunner, now);
+	return createStampedSnapshotCache(
+		() => buildSnapshot(assembleSnapshotDeps({ ...options, run: slowRun })),
+		now,
+		homeChangeStamp(options.homeDir, options.config?.dashboard?.peerHomes),
+	);
 }
 
 /** Whether `<home>/config.json` exists: a home without it is a valid install with no channels and no herdr. */

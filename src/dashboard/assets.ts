@@ -123,5 +123,15 @@ export async function withGzip(request: Request, response: Response): Promise<Re
 	headers.delete("content-length");
 	if (body.byteLength < MIN_GZIP_BYTES) return new Response(body, { status: response.status, headers });
 	headers.set("content-encoding", "gzip");
-	return new Response(Bun.gzipSync(body, { level: 6 }), { status: response.status, headers });
+	return new Response(gzipped(body), { status: response.status, headers });
+}
+
+/** The last body gzipped and its result: tabs polling an unchanged snapshot get the same bytes again. */
+let lastGzip: { input: Uint8Array<ArrayBuffer>; output: Uint8Array<ArrayBuffer> } | undefined;
+
+function gzipped(body: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
+	if (lastGzip !== undefined && Buffer.from(lastGzip.input).equals(body)) return lastGzip.output;
+	const output = Bun.gzipSync(body, { level: 6 });
+	lastGzip = { input: body, output };
+	return output;
 }

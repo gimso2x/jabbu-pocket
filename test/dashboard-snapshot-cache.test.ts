@@ -1,0 +1,117 @@
+import { Database } from "bun:sqlite";
+import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { cacheSlowCommands, SLOW_COMMAND_TTL_MS } from "../src/dashboard/run-cache";
+import type { DashboardSnapshot } from "../src/dashboard/snapshot";
+import { createStampedSnapshotCache, homeChangeStamp, SNAPSHOT_MAX_AGE_MS } from "../src/dashboard/snapshot-cache";
+import type { ProcessRunner } from "../src/dispatch/omp";
+
+const ok = { code: 0, stdout: "x", stderr: "", timedOut: false };
+
+describe("slow command cache", () => {
+	test("a slow command runs once per ttl, other commands every time", async () => {
+		const clock = { t: 1_000 };
+		const calls: string[][] = [];
+		const run: ProcessRunner = async (cmd) => {
+			calls.push(cmd);
+			return ok;
+		};
+		const cached = cacheSlowCommands(run, () => clock.t);
+		for (const cmd of [
+			["git", "rev-parse"],
+			["/opt/bin/herdr", "agent", "list"],
+			["ssh", "h", "herdr"],
+			["systemctl", "show"],
+		]) {
+			await cached(cmd, { timeoutMs: 1 });
+			await cached(cmd, { timeoutMs: 1 });
+		}
+		expect(calls).toHaveLength(4);
+		await cached(["echo", "a"], { timeoutMs: 1 });
+		await cached(["echo", "a"], { timeoutMs: 1 });
+		expect(calls).toHaveLength(6);
+		clock.t += SLOW_COMMAND_TTL_MS;
+		await cached(["git", "rev-parse"], { timeoutMs: 1 });
+		expect(calls).toHaveLength(7);
+	});
+
+	test("a failed run is reused too, and a different argument runs on its own", async () => {
+		let runs = 0;
+		const run: ProcessRunner = async () => {
+			runs++;
+			return { code: null, stdout: "", stderr: "", timedOut: true };
+		};
+		const cached = cacheSlowCommands(run, () => 5);
+		expect((await cached(["ssh", "a"], { timeoutMs: 1 })).timedOut).toBe(true);
+		await cached(["ssh", "a"], { timeoutMs: 1 });
+		expect(runs).toBe(1);
+		await cached(["ssh", "b"], { timeoutMs: 1 });
+		expect(runs).toBe(2);
+	});
+});
+
+describe("stamped snapshot cache", () => {
+	const make = () => {
+		const clock = { t: 100_000 };
+		const state = { stamp: "a", builds: 0 };
+		const read = createStampedSnapshotCache(
+			async () => ({ generatedAt: String(++state.builds) }) as unknown as DashboardSnapshot,
+			() => clock.t,
+			() => state.stamp,
+		);
+		return { clock, state, read };
+	};
+
+	test("a still home is built once a minute, not once per poll", async () => {
+		const { clock, state, read } = make();
+		await read();
+		for (let i = 0; i < 7; i++) {
+			clock.t += 7_500;
+			await read();
+		}
+		expect(state.builds).toBe(1);
+		clock.t += SNAPSHOT_MAX_AGE_MS;
+		await read();
+		expect(state.builds).toBe(2);
+	});
+
+	test("a change is shown at the first read after ten seconds, and not rebuilt inside them", async () => {
+		const { clock, state, read } = make();
+		await read();
+		state.stamp = "b";
+		clock.t += 5_000;
+		await read();
+		expect(state.builds).toBe(1);
+		clock.t += 5_000;
+		expect((await read()).generatedAt).toBe("2");
+		clock.t += 20_000;
+		await read();
+		expect(state.builds).toBe(2);
+	});
+});
+
+describe("home change stamp", () => {
+	test("a ledger commit by another connection and a job file change move the stamp; nothing else does", () => {
+		const home = mkdtempSync(join(tmpdir(), "jabbu-stamp-"));
+		try {
+			const path = join(home, "jabbu.db");
+			const writer = new Database(path, { create: true });
+			writer.run("CREATE TABLE t (x INTEGER)");
+			const stamp = homeChangeStamp(home, [{ home: join(home, "nowhere") }]);
+			const first = stamp();
+			expect(stamp()).toBe(first);
+			writer.run("INSERT INTO t VALUES (1)");
+			const second = stamp();
+			expect(second).not.toBe(first);
+			expect(stamp()).toBe(second);
+			mkdirSync(join(home, "jobs"));
+			writeFileSync(join(home, "jobs", "a.json"), "{}");
+			expect(stamp()).not.toBe(second);
+			writer.close();
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+});

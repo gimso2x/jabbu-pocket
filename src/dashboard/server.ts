@@ -90,7 +90,8 @@ export interface DashboardServerOptions {
 const KEEP_ALIVE_MS = 15_000;
 
 const DEBOUNCE_MS = 200;
-const LIVE_INTERVAL_MS = 1000;
+/** Under a second, so a turn starting or ending reaches a subscriber within one second of the read that sees it. */
+const LIVE_INTERVAL_MS = 900;
 /** At most this many distinct live origins at once: one origin is one daemon read per second while any stream is open. */
 const MAX_LIVE_CHANNELS = 32;
 /** At most this many `api/board/events` streams at once: each one costs a full board build at subscribe time. */
