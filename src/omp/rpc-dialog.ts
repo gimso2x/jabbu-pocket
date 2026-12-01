@@ -7,7 +7,7 @@ const optionalString = (value: unknown): string | undefined => (typeof value ===
 /** One `ask` question from the wire, or undefined when its shape is not omp's. */
 function parseAskQuestion(value: unknown): OmpAskQuestion | undefined {
 	if (!isRecord(value) || typeof value.id !== "string" || typeof value.question !== "string") return undefined;
-	if (!Array.isArray(value.options)) return undefined;
+	if (!Array.isArray(value.options) || value.options.length === 0) return undefined;
 	const options: OmpAskQuestion["options"] = [];
 	for (const option of value.options) {
 		if (!isRecord(option) || typeof option.label !== "string") return undefined;
