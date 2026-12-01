@@ -48,6 +48,7 @@ import { RemoteJudgeClock } from "./remote-judge";
 import { restatedHash } from "./resume-check";
 import {
 	agyLimitHeld,
+	blockedNoticeKey,
 	blockRetriesSince,
 	lastResumeAt,
 	nudgeBase,
@@ -417,7 +418,7 @@ export class TaskSweeper {
 			// Keyed by the block itself (its working → blocked transition): a resume and a new block report again,
 			// even for the same reason; repeated sweeps over one block stay silent.
 			const since = ledger.history(row.taskId).findLast((entry) => entry.toStatus === "blocked")?.transitionId ?? 0;
-			if (ledger.recordNotice(row.taskId, `blocked:${since}:${judgement.blockedReason}`)) {
+			if (ledger.recordNotice(row.taskId, blockedNoticeKey(since, judgement.blockedReason))) {
 				await this.#post(
 					row,
 					buildBlockedCard(row, judgement, this.#deps.ownerUserId, await this.#boardLink(row), step === "retried"),
