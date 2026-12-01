@@ -7,6 +7,7 @@ import {
 	failureOf,
 	fetchBase,
 	ghJson,
+	mergedStep,
 	newRun,
 	type PrLandDeps,
 	type PrLandInput,
@@ -255,10 +256,7 @@ async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
 	let ci: CiRead;
 	try {
 		const view = await viewPr(run);
-		if (view.state === "MERGED") {
-			advance(run, { ...(view.mergeCommit === undefined ? {} : { mergedSha: view.mergeCommit }), step: "merged" });
-			return undefined;
-		}
+		if (view.state === "MERGED") return mergedStep(run, view);
 		if (view.state === "CLOSED") return held("PR이 머지 없이 닫혔습니다.");
 		if (view.headRefOid !== state.pushedSha)
 			return held(`PR head가 바뀜(${shortSha(view.headRefOid)}) — 검사한 커밋이 아닙니다.`);
@@ -288,10 +286,7 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	const first = await tryViewPr(run);
 	if (!first.ok) return { kind: "waiting", warn: first.warn };
 	const { view } = first;
-	if (view.state === "MERGED") {
-		advance(run, { ...(view.mergeCommit === undefined ? {} : { mergedSha: view.mergeCommit }), step: "merged" });
-		return undefined;
-	}
+	if (view.state === "MERGED") return mergedStep(run, view);
 	if (view.state === "CLOSED") return held("PR이 머지 없이 닫혔습니다.");
 	if (run.state.step === "ci-green") {
 		if (view.headRefOid !== pinned)
