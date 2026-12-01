@@ -1,5 +1,6 @@
 import type { ChannelRegistry } from "../channel/registry";
 import type { AutoLandPolicy } from "./auto-land-policy";
+import { digest } from "./checker";
 import { TASK_RISKS } from "./docs";
 import type { TaskLandOutcome } from "./land";
 import type { TaskLedger, TaskRow } from "./ledger";
@@ -36,9 +37,9 @@ export const postPrLandStop = (
 ): Promise<boolean> =>
 	postToThread(ctx.channels, ctx.log, row.threadRef, prLandRetryCard(row, prLandStopText(state, reason)));
 
-/** The notice key of a stopped landing: a new tip (`sha`) tells again even for the same reason. */
+/** The notice key of a stopped landing: a new tip (`sha`) tells again even for the same reason. The reason is hashed with sha256 (`digest`), not `Bun.hash`: a Bun upgrade must not reset every dedup key, and two reasons must not collide on a short non-cryptographic hash. */
 export const prLandNoticeKey = (state: "blocked" | "held", sha: string | undefined, reason: string): string =>
-	`land:${state}:${sha ?? "-"}:${Bun.hash(reason).toString(36)}`;
+	`land:${state}:${sha ?? "-"}:${digest(reason)}`;
 
 type RetryLedger = Pick<TaskLedger, "get" | "isPaused" | "recordNotice">;
 
