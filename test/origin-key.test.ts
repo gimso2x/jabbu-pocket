@@ -120,3 +120,25 @@ describe("parseChatOrigin / chatOriginKey", () => {
 		expect(chatPlatformOf("slack")).toBeUndefined();
 	});
 });
+
+describe("chatOriginKey id grammar", () => {
+	test("an id outside the platform grammar is refused: its key would never parse back, or read as another origin", () => {
+		// `1/t/2` as a conversation id used to build `discord/ch/1/t/2`, the key of channel 1's thread 2.
+		expect(() => chatOriginKey({ platform: "discord", kind: "ch", conversationId: "1/t/2" })).toThrow(
+			/chat origin id outside the discord grammar/,
+		);
+		expect(() => chatOriginKey({ platform: "discord", kind: "ch", conversationId: "111", threadId: "t/2" })).toThrow(
+			/chat origin id outside the discord grammar/,
+		);
+		// The web grammar names its ids `w_…`; a bare number is not one.
+		expect(() => chatOriginKey({ platform: "web", kind: "dm", conversationId: "123" })).toThrow(
+			/chat origin id outside the web grammar/,
+		);
+	});
+
+	test("an id inside the grammar still builds the key that parses back", () => {
+		const ref = { platform: "discord" as const, kind: "ch" as const, conversationId: "111", threadId: "222" };
+		expect(chatOriginKey(ref)).toBe("discord/ch/111/t/222");
+		expect(parseChatOrigin(chatOriginKey(ref))).toEqual(ref);
+	});
+});
