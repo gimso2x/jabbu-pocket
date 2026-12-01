@@ -303,6 +303,10 @@ export function readTranscript(
 	result.lastIn = lastIn;
 	if (scope.depth < DEPTH_LIMIT) result.spans.push(...subAgents(file.replace(/\.jsonl$/, ""), window, scope));
 	result.spans.sort((a, b) => a.start - b.start);
+	// A main model call that began before the dispatch belongs to this turn from 0, as worker calls already do.
+	if (scope.depth === 0) {
+		for (const span of result.spans) if (span.kind === "llm" && span.start < 0) span.start = 0;
+	}
 	if (result.spans.length > SPAN_LIMIT) {
 		result.spans = result.spans.slice(-SPAN_LIMIT);
 		result.truncated = true;
