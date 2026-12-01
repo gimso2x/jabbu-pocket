@@ -42,6 +42,13 @@ describe("startCapacity session ceiling", () => {
 		expect(capacity.warning).toBeUndefined();
 	});
 
+	test("without a gate list the host reader's process list is counted; the idle host has no sessions", () => {
+		const busy = { ...IDLE_HOST_LOAD, procCmdlines: hostList };
+		expect([...startCapacity(busy, [], { ceiling: 2 }).refusals]).toEqual(["호스트 omp 세션 2개 (상한 2)"]);
+		expect([...startCapacity(IDLE_HOST_LOAD, [], { ceiling: 1 }).refusals]).toEqual([]);
+		expect([...startCapacity(busy, [], { ceiling: 2, list: () => [] }).refusals]).toEqual([]);
+	});
+
 	test("a ceiling of 0 turns the gate off", () => {
 		const capacity = startCapacity(IDLE_HOST_LOAD, [], { ceiling: 0, list: hostList });
 		expect([...capacity.refusals]).toEqual([]);

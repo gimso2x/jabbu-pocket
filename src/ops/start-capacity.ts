@@ -69,7 +69,7 @@ export function startCapacity(
 			`주의: 호스트 부하 높음 (load15 ${pressure.load15.toFixed(1)}, 코어 ${pressure.cpus}) — 시작은 계속합니다`,
 		);
 	if (sessions !== undefined && sessions.ceiling > 0) {
-		const count = ompRpcSessions(sessions.list);
+		const count = ompRpcSessions(sessions.list ?? read.procCmdlines);
 		if (count === undefined) {
 			sessionFull = undefined;
 			warnings.push("주의: 호스트 omp 세션 수를 읽지 못했습니다 — 세션 상한 검사를 건너뜁니다");
