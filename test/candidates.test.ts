@@ -428,6 +428,26 @@ describe("ledger compaction", () => {
 		expect(due(after)).toEqual(["twice"]);
 	});
 
+	test("compaction keeps a failed line after a proposed line: the candidate stays open and due", () => {
+		const events: LedgerEvent[] = [
+			seen("ghost", dayOf(NOW - 42 * DAY)),
+			seen("ghost", dayOf(NOW - 40 * DAY)),
+			...seenDays("a", 3),
+			proposed("a", NOW - DAY, "card"),
+			{ v: 1, ts: iso(NOW - 30 * 60_000), key: "a", event: "failed" },
+		];
+		expect(fold(events).find((c) => c.key === "a")?.status).toBe("open");
+		expect(due(events)).toEqual(["a"]);
+		const path = writeLedger(events);
+		compactLedger(path, NOW, S, silentLog);
+		const after = parseLedger(readFileSync(path, "utf8"));
+		// The stale ghost day proves a compaction really happened (a line was dropped and the file rewritten).
+		expect(after.filter((e) => e.key === "ghost")).toHaveLength(1);
+		expect(after.filter((e) => e.event === "failed")).toHaveLength(1);
+		expect(fold(after)).toEqual(fold(events));
+		expect(due(after)).toEqual(["a"]);
+	});
+
 	test("compaction keeps a proposed line still within its snooze and a no-op pass leaves the file alone", () => {
 		const snoozed = [...seenDays("snoozed", 3), proposed("snoozed", NOW - DAY)];
 		expect(due(snoozed)).toEqual([]);
