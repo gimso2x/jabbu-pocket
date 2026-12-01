@@ -1,10 +1,10 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type MonitorRow, monitorOrigin } from "../src/monitors/ledger";
-import type { PortableContext } from "../src/monitors/portable";
+import { type MonitorRow, monitorOrigin, openMonitorLedger } from "../src/monitors/ledger";
+import { exportMonitors, type PortableContext } from "../src/monitors/portable";
 import { parseMonitorSpec } from "../src/monitors/spec";
 import {
 	type CacheCall,
@@ -308,5 +308,37 @@ describe("a filesystem that reports no size is not judged low", () => {
 		const proc = diskHeadroom("/proc");
 		expect(proc.totalBytes).toBe(0);
 		expect(diskLow(proc)).toBe(false);
+	});
+});
+
+describe("stale export cleanup deletes only a file an export could have written", () => {
+	test("an owner's JSON whose keys merely are spec keys, or which is empty, stays", () => {
+		const dir = tempDir("qaaf-stale-");
+		const owner: Record<string, string> = {
+			"empty.json": "{}\n",
+			"named.json": JSON.stringify({ name: "notes" }),
+			"toggle.json": JSON.stringify({ enabled: true }),
+			"trigger-only.json": JSON.stringify({ trigger: { kind: "cron", schedule: "30 9 * * *" } }),
+		};
+		for (const [name, text] of Object.entries(owner)) writeFileSync(join(dir, name), text);
+		const stale = join(dir, "gone.json");
+		writeFileSync(
+			stale,
+			JSON.stringify({ name: "gone", trigger: { kind: "cron", schedule: "30 9 * * *" }, instruction: "x" }),
+		);
+		const home = tempDir("qaaf-stale-home-");
+		const ledger = openMonitorLedger(join(home, "jabbu.db"));
+		try {
+			const res = exportMonitors(ledger, dir, {
+				scriptsRoot: join(home, "scripts"),
+				workspaceDir: join(home, "workspace"),
+				defaultTimezone: "Asia/Seoul",
+			});
+			expect(res.removed).toBe(1);
+			expect(existsSync(stale)).toBe(false);
+			for (const name of Object.keys(owner)) expect(existsSync(join(dir, name))).toBe(true);
+		} finally {
+			ledger.close();
+		}
 	});
 });

@@ -126,9 +126,9 @@ export function writeFileAtomic(dir: string, file: string, content: string): voi
 }
 
 /**
- * A stale file export may delete: a regular file (not a directory, FIFO or link) holding a JSON object whose keys are
- * all monitor spec keys (an empty object included). Any other `*.json` in the directory (a `config.json`, notes)
- * belongs to the owner and stays.
+ * A stale file export may delete: a regular file (not a directory, FIFO or link) holding a JSON object with no key
+ * outside the monitor spec keys and the three required fields an export always writes (`name`, `trigger`,
+ * `instruction`). `{}` or a lone `enabled` is the owner's file, not a stale export, and stays.
  */
 export function isMonitorFile(path: string): boolean {
 	// No entry: a name that is not valid UTF-8 comes back from readdir decoded and no longer names its file.
@@ -136,7 +136,17 @@ export function isMonitorFile(path: string): boolean {
 	try {
 		const input: unknown = JSON.parse(readFileSync(path, "utf8"));
 		if (typeof input !== "object" || input === null || Array.isArray(input)) return false;
-		return Object.keys(input).every((key) => (SPEC_KEYS as readonly string[]).includes(key));
+		const spec = input as Record<string, unknown>;
+		const trigger = spec.trigger;
+		return (
+			Object.keys(spec).every((key) => (SPEC_KEYS as readonly string[]).includes(key)) &&
+			typeof spec.name === "string" &&
+			spec.name !== "" &&
+			typeof trigger === "object" &&
+			trigger !== null &&
+			!Array.isArray(trigger) &&
+			typeof spec.instruction === "string"
+		);
 	} catch {
 		return false;
 	}
