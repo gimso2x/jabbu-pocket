@@ -645,7 +645,6 @@ export class ApprovalBroker {
 		const { signal } = options;
 		const { log, store } = this.#options;
 		const port = this.#port(origin.channel);
-		const now = this.#clock.now();
 		// omp's dialog timeout is any number; past the timer limit setTimeout would fire at once and the deadline
 		// line could not format the date (RangeError), so the card is held open at most that long.
 		const timeoutMs = Math.min(
@@ -653,7 +652,7 @@ export class ApprovalBroker {
 			MAX_TIMER_DELAY_MS,
 		);
 		let body = cutCodePointSafe(redact(card.text), CARD_LIMIT);
-		const note = `⏳ ${this.#deadline.format(now + timeoutMs)}까지 답이 없으면 ${card.fallback}로 처리됩니다`;
+		const note = `⏳ ${this.#deadline.format(this.#clock.now() + timeoutMs)}까지 답이 없으면 ${card.fallback}로 처리됩니다`;
 		const target = {
 			conversationId: origin.channel,
 			...(origin.threadTs === undefined ? {} : { threadId: origin.threadTs }),
@@ -663,6 +662,7 @@ export class ApprovalBroker {
 		const channel = posted.conversationId;
 		const ts = posted.messageId;
 		const key = `${channel}:${ts}`;
+		const now = this.#clock.now();
 		const render = (text: string, labels: readonly string[]) =>
 			labels.length === 0
 				? { text: `${text}\n${note}` }
