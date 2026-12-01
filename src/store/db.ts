@@ -37,6 +37,7 @@ import { TaskLedger } from "../tasks/ledger";
 import { type CardAnswerVerdict, insertCardAnswer, judgeCardAnswer } from "./card-answers";
 import { applyDeliveryFacts, listAmbiguousDeliveries } from "./db-delivery-facts";
 import { bumpEpoch } from "./db-epoch";
+import { migrateSchema } from "./db-migrate";
 import {
 	type ApprovalRow,
 	type ApprovalSql,
@@ -65,20 +66,10 @@ import {
 	type WikiTurnRow,
 	type WikiTurnSql,
 } from "./db-rows";
-import {
-	APPROVALS_DDL,
-	INBOUND_THREAD_INDEX_DDL,
-	LANE_BOARD_TEXT_MAX,
-	LANES_DDL,
-	PEER_CALL_KEEP_MS,
-	SCHEMA,
-} from "./db-schema";
-import { columnsOf, migrateInbound } from "./db-sending";
+import { LANE_BOARD_TEXT_MAX, PEER_CALL_KEEP_MS, SCHEMA } from "./db-schema";
 import { deliveryClaimWhere } from "./delivery-claim";
-import { countIncident, resolveIncidents } from "./incidents";
+import { countIncident, incidentSignature, resolveIncidents } from "./incidents";
 import { laneDurationSamples, TURN_SAMPLE_LIMIT, TURN_SAMPLE_WINDOW_MS } from "./lane-duration";
-import { dropRemovedTables } from "./removed-tables";
-import { migrateOldNames } from "./rename-migration";
 import { checkSchemaVersion, stampSchemaVersion } from "./schema-version";
 import {
 	assertInboundTransition,
@@ -91,11 +82,8 @@ import {
 	transitionDelivery,
 	type UncertainReason,
 } from "./transitions";
-import { WEB_MESSAGES_DELIVERY_KEY_INDEX_DDL, WebMessageStore } from "./web-messages";
+import { WebMessageStore } from "./web-messages";
 
-/** Schema 13/15: tables of removed features that nothing reads or writes; `dropRemovedTables` drops them on open. */
-const DROPPED_AT_13 = ["thread_mutes", "turn_feedback", "discord_board_posts", "delivery_posts", "turn_snapshots"];
-const DROPPED_AT_15 = ["conversation_purposes"];
 /** Words a placeholder answer uses when omp returned no text (mailbox writes it); a monitor treats it as a failure. */
 const EMPTY_ANSWER = "(응답 없음)";
 /** Op ref suffix of the copy delivery of a completion report / monitor event (same origin, distinct unique key). */
@@ -291,7 +279,7 @@ export class Store {
 		this.db.run("PRAGMA foreign_keys = ON");
 		this.db.run(SCHEMA);
 		try {
-			this.migrate();
+			migrateSchema(this.db);
 		} catch (error) {
 			this.db.close();
 			throw error;
@@ -1322,8 +1310,13 @@ export class Store {
 			const target = { originKey: monitorOrigin(settled.event.monitorId), opRef };
 			const threadRef = this.ownerAlertThreadRef(target);
 			if (threadRef === undefined) return undefined;
-			// Same monitor + same normalized error inside the repeat window stays quiet.
-			const incident = this.monitors.recordMonitorIncident(settled.event.monitorId, error, this.clock.now());
+			// Same monitor + same normalized error inside the repeat window stays quiet. The incident is counted under
+			// the error as the event stores it, so this notice (`monitor-notice:<event>`) can name it back on expiry.
+			const incident = this.monitors.recordMonitorIncident(
+				settled.event.monitorId,
+				settled.event.error ?? error,
+				this.clock.now(),
+			);
 			if (!incident.notify) return undefined;
 			const reason = error.replace(/^\[(?:turn|command) failed\]\s*/, "").replace(/\s+—.*$/, "");
 			const repeat = incident.count > 1 ? ` · 반복 ${incident.count}회차` : "";
@@ -1346,7 +1339,9 @@ export class Store {
 
 	/** A script check or watch that keeps failing: one notice at the top of the owner home, like a failed_no_retry one. */
 	private postCheckErrorNotice(alert: CheckErrorAlert): void {
-		const opRef = `${MONITOR_CHECK_ERROR_OP_PREFIX}${this.clock.now()}`;
+		// The op ref ends with the incident's signature: the notice's expiry resolves that incident and no other.
+		const signature = incidentSignature(alert.monitorId, `check_error: ${alert.error}`);
+		const opRef = `${MONITOR_CHECK_ERROR_OP_PREFIX}${this.clock.now()}:${signature}`;
 		const target = { originKey: monitorOrigin(alert.monitorId), opRef };
 		const threadRef = this.ownerAlertThreadRef(target);
 		if (threadRef === undefined) return;
@@ -1369,16 +1364,20 @@ export class Store {
 	private rearmExpiredNotice(row: DeliveryRow): void {
 		if (row.opRef.startsWith(MONITOR_NOTICE_OP_PREFIX)) {
 			const event = this.monitors.getEvent(Number(row.opRef.slice(MONITOR_NOTICE_OP_PREFIX.length)));
-			if (event !== undefined) this.monitors.resolveMonitorIncidents(event.monitorId);
+			// Only the failure the notice stood for (the event's stored error) resolves; the monitor's other incidents stand.
+			if (event !== undefined && event.error !== null)
+				this.monitors.resolveMonitorIncidents(event.monitorId, incidentSignature(event.monitorId, event.error));
 		} else if (row.opRef.startsWith(MONITOR_CHECK_ERROR_OP_PREFIX) && row.originKey.startsWith(MONITOR_ORIGIN_PREFIX)) {
 			const monitorId = row.originKey.slice(MONITOR_ORIGIN_PREFIX.length);
 			// The streak lives in the ledger's table on this same connection, so it is re-armed here inside the
-			// ledger's transaction: the streak and the incident resolve together, or neither does.
+			// ledger's transaction: the streak and the incident resolve together, or neither does. The incident is the
+			// one the op ref carries (a notice from before it carried one resolves them all, as it used to).
+			const signature = row.opRef.slice(MONITOR_CHECK_ERROR_OP_PREFIX.length).split(":")[1];
 			this.monitors.transaction(() => {
 				const rearmed = this.db
 					.query("UPDATE monitors SET check_error_streak = ? WHERE id = ? AND check_error_streak >= ?")
 					.run(CHECK_ERROR_ALERT_STREAK - 1, monitorId, CHECK_ERROR_ALERT_STREAK).changes;
-				if (rearmed > 0) this.monitors.resolveMonitorIncidents(monitorId);
+				if (rearmed > 0) this.monitors.resolveMonitorIncidents(monitorId, signature);
 			});
 		} else if (row.opRef.startsWith(PEER_SILENCE_OP_PREFIX)) {
 			// The alert's first call names its group; a re-alert's `:<ms>` suffix is stripped back to it.
@@ -1656,6 +1655,14 @@ export class Store {
 		return this.db
 			.query("UPDATE deliveries SET state = 'pending', redelivered = 1, next_at = ? WHERE state = 'inflight'")
 			.run(this.clock.now()).changes;
+	}
+
+	/** Claimed rows a pump did not get to attempt, back as they were: nothing was tried, so `redelivered` stays off. */
+	releaseClaimed(ids: readonly number[]): void {
+		const now = this.clock.now();
+		this.db.transaction(() => {
+			for (const id of ids) this.applyEvent(this.requireDelivery(id), "release", now);
+		})();
 	}
 
 	/**
@@ -2183,94 +2190,6 @@ export class Store {
 	}
 
 	// ---- internals ----
-
-	/**
-	 * Adds `inbound.thread_ref` (backfilled from platform_message_id), `inbound.last_event_at` and the `origins`
-	 * session/model columns to databases created before they existed. The `inbound_thread` index lives here too:
-	 * it must be created after the `thread_ref` column may have been added above, so a pre-migration ledger can
-	 * still be opened. The `approvals_status` index lives here for the same reason: it must be created after the
-	 * approvals rebuild may have replaced the table.
-	 */
-	private migrate(): void {
-		const originColumns = new Set(columnsOf(this.db, "origins"));
-		for (const column of ["session_file", "model", "thinking"]) {
-			if (!originColumns.has(column)) this.db.run(`ALTER TABLE origins ADD COLUMN ${column} TEXT`);
-		}
-		const columns = this.db.query("PRAGMA table_info(inbound)").all() as Array<{ name: string }>;
-		for (const [column, ddl] of [
-			["thread_ref", "TEXT"],
-			["last_event_at", "INTEGER"],
-			["peer_user_id", "TEXT"],
-			["injected", "INTEGER NOT NULL DEFAULT 0"],
-		]) {
-			if (!columns.some((c) => c.name === column)) this.db.run(`ALTER TABLE inbound ADD COLUMN ${column} ${ddl}`);
-		}
-		const deliveryColumns = this.db.query("PRAGMA table_info(deliveries)").all() as Array<{ name: string }>;
-		if (!deliveryColumns.some((column) => column.name === "sent_parts"))
-			this.db.run("ALTER TABLE deliveries ADD COLUMN sent_parts INTEGER");
-		if (!deliveryColumns.some((column) => column.name === "reply_ts"))
-			this.db.run("ALTER TABLE deliveries ADD COLUMN reply_ts TEXT");
-		if (!columnsOf(this.db, "web_messages").includes("delivery_key"))
-			this.db.run("ALTER TABLE web_messages ADD COLUMN delivery_key TEXT");
-		this.db.run(WEB_MESSAGES_DELIVERY_KEY_INDEX_DDL);
-		dropRemovedTables(this.db, [...DROPPED_AT_13, ...DROPPED_AT_15]);
-		this.db.run("UPDATE inbound SET thread_ref = platform_message_id WHERE thread_ref IS NULL");
-		this.db.run(INBOUND_THREAD_INDEX_DDL);
-		migrateInbound(this.db);
-		this.migrateApprovals();
-		this.migrateLanes();
-		// After the rebuild (which already creates the dashboard columns): a 'replied'-era table lacks them, and every
-		// table lacks `mirror_ref` until this adds it.
-		const approvalColumns = this.db.query("PRAGMA table_info(approvals)").all() as Array<{ name: string }>;
-		for (const column of ["detail_json", "card_url", "origin_url", "mirror_ref"]) {
-			if (!approvalColumns.some((existing) => existing.name === column))
-				this.db.run(`ALTER TABLE approvals ADD COLUMN ${column} TEXT`);
-		}
-		// The approvals status index lives here, not in SCHEMA: the rebuild above drops the old table's indexes, so a
-		// pre-'replied' ledger would end this open without it; run on every open, the 'pending' scan stays indexed.
-		this.db.run("CREATE INDEX IF NOT EXISTS approvals_status ON approvals(status)");
-		migrateOldNames(this.db);
-	}
-
-	/**
-	 * The `replied` status widens a CHECK constraint, which SQLite cannot ALTER: an approvals table without it is
-	 * rebuilt (rename, create, copy, drop) in one transaction, copying every shared column and leaving new ones NULL.
-	 */
-	private migrateApprovals(): void {
-		const current = this.db
-			.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'approvals'")
-			.get() as {
-			sql: string;
-		} | null;
-		if (current === null || current.sql.includes("'replied'")) return;
-		this.db.transaction(() => {
-			this.db.run("ALTER TABLE approvals RENAME TO approvals_old");
-			this.db.run(APPROVALS_DDL);
-			const fresh = new Set(columnsOf(this.db, "approvals"));
-			const kept = columnsOf(this.db, "approvals_old").filter((name) => fresh.has(name));
-			this.db.run(`INSERT INTO approvals (${kept}) SELECT ${kept} FROM approvals_old`);
-			this.db.run("DROP TABLE approvals_old");
-		})();
-	}
-
-	/**
-	 * The `paused` status widens a CHECK constraint, which SQLite cannot ALTER: a lanes table without it is
-	 * rebuilt (rename, create, copy, drop) in one transaction. Existing rows keep their data.
-	 */
-	private migrateLanes(): void {
-		const current = this.db.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'lanes'").get() as {
-			sql: string;
-		} | null;
-		if (current === null || current.sql.includes("'paused'")) return;
-		this.db.transaction(() => {
-			this.db.run("ALTER TABLE lanes RENAME TO lanes_old");
-			this.db.run(LANES_DDL);
-			this.db.run(
-				"INSERT INTO lanes (name, title, thread_ref, origin_key, cwd, session_dir, status, history, meta, created_at, updated_at) SELECT name, title, thread_ref, origin_key, cwd, session_dir, status, history, meta, created_at, updated_at FROM lanes_old",
-			);
-			this.db.run("DROP TABLE lanes_old");
-		})();
-	}
 
 	private requireOrigin(originKey: string): OriginRow {
 		const origin = this.getOrigin(originKey);

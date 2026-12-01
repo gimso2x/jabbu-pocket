@@ -1226,16 +1226,19 @@ describe("TASK duration samples", () => {
 
 	test("AC-4: at most 200 samples, the newest ones", () => {
 		const db = new Database(dbPath, { strict: true });
-		for (let i = 0; i < 205; i++) {
-			const id = `T-2026110${String(i).padStart(3, "0")}`;
-			db.run(
-				`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, repo, worktree, branch, agent, status,
+		// One transaction: 410 autocommitted writes take far longer than the 15 s test limit on a slow (WSL2) disk.
+		db.transaction(() => {
+			for (let i = 0; i < 205; i++) {
+				const id = `T-2026110${String(i).padStart(3, "0")}`;
+				db.run(
+					`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, repo, worktree, branch, agent, status,
 					acceptance_json, created_at, updated_at)
-				 VALUES (?, 't', 'L1', 'discord/dm/200000000000000001', ?, '/r', ?, ?, ?, 'review', '[]', ?, ?)`,
-				[id, `300000000000000001:${id}`, `/r/${id}`, `task/${id}`, id.toLowerCase(), NOW - DAY, NOW - DAY],
-			);
-			move(db, id, "working", "review", NOW - DAY + (i + 1) * MIN);
-		}
+					 VALUES (?, 't', 'L1', 'discord/dm/200000000000000001', ?, '/r', ?, ?, ?, 'review', '[]', ?, ?)`,
+					[id, `300000000000000001:${id}`, `/r/${id}`, `task/${id}`, id.toLowerCase(), NOW - DAY, NOW - DAY],
+				);
+				move(db, id, "working", "review", NOW - DAY + (i + 1) * MIN);
+			}
+		})();
 		db.close();
 		const ro = new Database(dbPath, { readonly: true, strict: true });
 		try {

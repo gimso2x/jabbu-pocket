@@ -314,6 +314,11 @@ DClaim ==
     /\ DReady /\ dstate = "pending" /\ dstate' = "inflight"
     /\ UNCHANGED <<attempts, defFails, confirms>> /\ DUnchanged
 
+\* claim 되돌리기: pump가 배치 예산에 걸려 시도하지 않은 행을 그대로 pending으로 돌려놓는다(redelivered 아님).
+DRelease ==
+    /\ DReady /\ dstate = "inflight" /\ dstate' = "pending"
+    /\ UNCHANGED <<attempts, defFails, confirms>> /\ DUnchanged
+
 DConfirm ==
     /\ DReady /\ dstate = "inflight" /\ dstate' = "confirmed" /\ confirms' = confirms + 1
     /\ UNCHANGED <<attempts, defFails>> /\ DUnchanged
@@ -346,7 +351,7 @@ DResend ==
     /\ DReady /\ dstate = "failed_ambiguous" /\ dstate' = "pending"
     /\ UNCHANGED <<attempts, defFails, confirms>> /\ DUnchanged
 
-Delivery == DClaim \/ DConfirm \/ DDefinitive \/ DRateLimited \/ DAmbiguous \/ DExpire \/ DAck \/ DResend
+Delivery == DClaim \/ DRelease \/ DConfirm \/ DDefinitive \/ DRateLimited \/ DAmbiguous \/ DExpire \/ DAck \/ DResend
 
 ----------------------------------------------------------------------------
 System ==

@@ -49,13 +49,10 @@ export function diskHeadroom(path: string, statfs: StatfsReader = realStatfs): D
 	}
 }
 
-/** Under 5 GiB or under 10% free; a filesystem that could not be asked is not low. */
+/** Under 5 GiB or under 10% free; a filesystem that could not be asked, or reports no size (a pseudo one), is not low. */
 export function diskLow(view: DiskView): boolean {
-	if (view.freeBytes === null || view.totalBytes === null) return false;
-	return (
-		view.freeBytes < DISK_MIN_FREE_BYTES ||
-		(view.totalBytes > 0 && view.freeBytes / view.totalBytes < DISK_MIN_FREE_RATIO)
-	);
+	if (view.freeBytes === null || view.totalBytes === null || view.totalBytes <= 0) return false;
+	return view.freeBytes < DISK_MIN_FREE_BYTES || view.freeBytes / view.totalBytes < DISK_MIN_FREE_RATIO;
 }
 
 /** `free_gib=<n.n> pct=<n>`: how a disk view reads in a gate detail or a refusal. */

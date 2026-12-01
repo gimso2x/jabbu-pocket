@@ -121,6 +121,9 @@ export interface DeliveryRetry {
 /** Implemented by the daemon on top of the store; the adapter never imports the mailbox or the store. */
 export interface DeliverySource {
 	claimDue(): Promise<DeliveryItem[]> | DeliveryItem[];
+	/** Rows `claimDue` returned that the pump will not attempt (its batch budget ran out), back to pending as they
+	 * were. Absent: they stay in flight until recovery, which marks them `redelivered`. */
+	releaseClaimed?(deliveryIds: readonly number[]): Promise<void> | void;
 	confirm(deliveryId: number): Promise<void> | void;
 	/**
 	 * `definitive`: nothing was posted (backoff and retry). `ambiguous`: a message may exist (sticky, never auto-resent).
