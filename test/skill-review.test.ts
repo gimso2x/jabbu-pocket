@@ -7,6 +7,7 @@ import {
 	readFileSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,6 +35,7 @@ import {
 	type SkillReviewDeps,
 	savePendingProposals,
 	skillDirOf,
+	skillInstallState,
 } from "../src/review/skills";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { killSpawned, runMain } from "./helpers/daemon-process";
@@ -293,7 +295,7 @@ describe("runSkillReview", () => {
 				installed.push(proposal.name);
 				return Promise.resolve();
 			},
-			skillInstalled: (name) => existsSync(join(skillDirOf(name, dir), "SKILL.md")),
+			skillState: (name) => (existsSync(join(skillDirOf(name, dir), "SKILL.md")) ? "installed" : "absent"),
 			requestApproval: () => Promise.resolve(verdict),
 			notify: (text) => {
 				notices.push(text);
@@ -457,6 +459,45 @@ describe("runSkillReview", () => {
 		expect(await runSkillReview(d, { sessionDir: join(dir, "review") })).toEqual({ proposals: 0, installed: 0 });
 		expect(d.summaries).toEqual([]);
 		expect(existsSync(join(skillDirOf("missing-skill", dir), "SKILL.md"))).toBe(false);
+	});
+
+	test("a create for a skill whose SKILL.md is a symlink is dropped before any approval card", async () => {
+		const skill = skillDirOf("release-checklist", dir);
+		mkdirSync(skill, { recursive: true });
+		writeFileSync(join(dir, "real-skill.md"), "오너가 직접 쓴 스킬\n");
+		symlinkSync(join(dir, "real-skill.md"), join(skill, "SKILL.md"));
+		const d = realInstall(PROPOSAL_JSON);
+		d.skillState = (name) => skillInstallState(name, dir);
+		expect(await runSkillReview(d, { sessionDir: join(dir, "review") })).toEqual({ proposals: 0, installed: 0 });
+		expect(d.summaries).toEqual([]);
+		expect(d.installed).toEqual([]);
+		expect(readFileSync(join(dir, "real-skill.md"), "utf8")).toBe("오너가 직접 쓴 스킬\n");
+	});
+
+	test("a patch for a skill whose SKILL.md is a symlink is dropped before any approval card", async () => {
+		const skill = skillDirOf("missing-skill", dir);
+		mkdirSync(skill, { recursive: true });
+		writeFileSync(join(dir, "real-skill.md"), "오너가 직접 쓴 스킬\n");
+		symlinkSync(join(dir, "real-skill.md"), join(skill, "SKILL.md"));
+		const patch = JSON.stringify([
+			{
+				action: "patch",
+				name: "missing-skill",
+				description: "Use when x",
+				content: "body",
+				evidence: "이 대화에서 통한 근거",
+				checks: [
+					{ situation: "s1", expect: "e1" },
+					{ situation: "s2", expect: "e2" },
+				],
+			},
+		]);
+		const d = realInstall(patch);
+		d.skillState = (name) => skillInstallState(name, dir);
+		expect(await runSkillReview(d, { sessionDir: join(dir, "review") })).toEqual({ proposals: 0, installed: 0 });
+		expect(d.summaries).toEqual([]);
+		expect(d.installed).toEqual([]);
+		expect(readFileSync(join(dir, "real-skill.md"), "utf8")).toBe("오너가 직접 쓴 스킬\n");
 	});
 
 	test("a patch for an installed skill reaches a card that says it overwrites one", async () => {

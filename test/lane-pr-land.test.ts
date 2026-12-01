@@ -3,10 +3,11 @@ import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../src/config-validate";
+import { type PrLandCtx, PrLandHost } from "../src/lanes/manager-pr-land";
 import { openPrLanding, pollPrLanding } from "../src/lanes/pr-land";
 import { PR_LAND_POLL_MS, type PrLandDeps, type PrLandInput } from "../src/lanes/pr-land-steps";
 import type { LanePrLand, PrStep } from "../src/lanes/pr-land-types";
-import type { LaneRow } from "../src/lanes/status";
+import type { LaneLand, LaneRow } from "../src/lanes/status";
 import { checkLeaks } from "../src/release/leak-check";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { FakeGh } from "./helpers/fake-gh";
@@ -967,6 +968,26 @@ describe("AC-9 빨강 반송", () => {
 		h.close();
 	});
 
+	test("AC-9 a rework prompt that never lands tells the thread and leaves the land blocked (r38 F1)", async () => {
+		const fx = fixture();
+		const h = prHarness(fx, { routeFails: (record) => record.platformMessageId.includes(":pr-rework:") });
+		const lane = await redLane(fx, h);
+		const back = requireLane(h, lane.name);
+		expect(back.status).toBe("working");
+		expect(back.meta.land?.state).toBe("blocked");
+		expect(back.meta.land?.reason).toContain("rework 안내를 레인에 보내지 못했습니다");
+		const warnings = h.transport
+			.posts()
+			.filter((post) => (post.content ?? "").includes("rework 안내를 레인에 보내지 못했습니다"));
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]?.content).toContain("이 스레드에 직접 지시하세요");
+		const prompts =
+			h.drivers.get(lane.originKey)?.calls.filter((call) => call.includes(`같은 브랜치 \`${lane.branch}\``)) ?? [];
+		expect(prompts).toHaveLength(0);
+		expect(h.logs.some((line) => line.includes("lane_pr_land_rework_send_failed"))).toBe(true);
+		h.close();
+	});
+
 	test("AC-9 레인이 이력을 고쳐 쓰면(비-ff) force push 없이 blocked", async () => {
 		const fx = fixture();
 		const h = prHarness(fx);
@@ -1064,6 +1085,91 @@ describe("AC-9 빨강 반송", () => {
 		expect(again).toMatchObject({ kind: "blocked", reason: expect.stringContaining("같은 CI 실패") });
 		const many = await pollPrLanding({ ...input, prLand: saved({ failedSig: "other", bounces: 3 }) }, deps());
 		expect(many).toMatchObject({ kind: "blocked", reason: expect.stringContaining("3번") });
+	});
+});
+
+describe("r38 F1 rework send failure (stubbed ctx: no git, no daemon)", () => {
+	/** A `PrLandHost` whose seams are recorded; `send` answers `sendResult`. */
+	function reworkRig(sendResult: boolean) {
+		const posts: string[] = [];
+		const patches: Array<{ patch: Partial<LaneLand>; entry: { event: string; detail?: string } | undefined }> = [];
+		const sends: Array<{ kind: string; text: string }> = [];
+		const warns: string[] = [];
+		const row = {
+			name: "x",
+			meta: { branch: "lane/x", land: { cardTs: "111:222", state: "pr-open", attempts: 0 } },
+		} as unknown as LaneRow;
+		const ctx = {
+			deps: {
+				store: { transitionLane: () => row },
+				clock: { now: () => 1000 },
+				log: {
+					info: () => {},
+					warn: (event: string) => {
+						warns.push(event);
+					},
+				},
+				frozen: () => undefined,
+			},
+			removeWorktree: async () => {},
+			patchLand: (_name: string, patch: Partial<LaneLand>, entry?: { event: string; detail?: string }) => {
+				patches.push({ patch, entry });
+				return row;
+			},
+			preserve: async () => {},
+			sync: async (r: LaneRow) => r,
+			showResult: async () => {},
+			editCard: async () => {},
+			post: async (_lane: LaneRow, text: string) => {
+				posts.push(text);
+			},
+			send: async (_name: string, kind: string, text: string) => {
+				sends.push({ kind, text });
+				return sendResult;
+			},
+		} as unknown as PrLandCtx;
+		return { host: new PrLandHost(ctx), row, posts, patches, sends, warns };
+	}
+
+	const saved: LanePrLand = {
+		branch: "lane/x",
+		number: 1,
+		slug: SLUG,
+		pushedSha: "a".repeat(40),
+		pushedAt: 0,
+		step: "pr-created",
+	};
+	const outcome = { kind: "rework" as const, reason: "CI가 실패했습니다", notice: "test 잡 실패", prLand: saved };
+
+	test("a failed rework steer tells the thread and leaves the land blocked", async () => {
+		const rig = reworkRig(false);
+		const result = await rig.host.settle(rig.row, outcome, false);
+		expect(typeof result).toBe("string");
+		expect(result).toContain("rework 안내를 레인에 보내지 못했습니다");
+		expect(rig.sends).toHaveLength(1);
+		expect(rig.sends[0]?.kind).toBe("pr-rework");
+		expect(rig.sends[0]?.text).toContain("lane/x");
+		expect(rig.patches).toEqual([
+			{
+				patch: { state: "blocked", reason: expect.stringContaining("rework 안내를 레인에 보내지 못했습니다") },
+				entry: { event: "pr_land_rework_send_failed", detail: "CI가 실패했습니다" },
+			},
+		]);
+		expect(rig.posts).toHaveLength(2);
+		expect(rig.posts[0]).toBe("test 잡 실패");
+		expect(rig.posts[1]).toContain("rework 안내를 레인에 보내지 못했습니다");
+		expect(rig.posts[1]).toContain("이 스레드에 직접 지시하세요");
+		expect(rig.warns).toContain("lane_pr_land_rework_send_failed");
+	});
+
+	test("a delivered rework steer keeps the land pending and claims the lane will fix it", async () => {
+		const rig = reworkRig(true);
+		const result = await rig.host.settle(rig.row, outcome, false);
+		expect(result).toBe("🔄 CI가 실패했습니다. 레인이 같은 브랜치에 새 커밋을 쌓은 뒤 다시 완료를 주장합니다.");
+		expect(rig.sends).toHaveLength(1);
+		expect(rig.patches).toHaveLength(0);
+		expect(rig.posts).toHaveLength(1);
+		expect(rig.posts[0]).toBe("test 잡 실패");
 	});
 });
 
@@ -1247,6 +1353,105 @@ describe("r33 F3 merged PR with a foreign head (stubbed deps)", () => {
 		expect(seen).toMatchObject({ views: 1, merges: 0 });
 		expect(gitCalls.some((argv) => argv.includes("cherry"))).toBe(false);
 		expect(gitCalls.some((argv) => argv.includes("merge-base"))).toBe(false);
+	});
+
+	/** Stubbed landing deps with a scripted sequence of `gh pr view` answers and a `gh pr merge` exit code. */
+	function stubSeq(
+		views: { state: string; headRefOid: string }[],
+		mergeCode: number,
+		cherry: string,
+	): { deps: PrLandDeps; gitCalls: string[][]; seen: { views: number; merges: number } } {
+		const gitCalls: string[][] = [];
+		const seen = { views: 0, merges: 0 };
+		const deps: PrLandDeps = {
+			git: async (argv) => {
+				gitCalls.push(argv);
+				if (argv.includes("merge-base")) return { code: 1, stdout: "", stderr: "" };
+				if (argv.includes("cherry")) return { code: 0, stdout: cherry, stderr: "" };
+				return { code: 0, stdout: "", stderr: "" };
+			},
+			tools: {
+				git: async () => ({ code: 0, stdout: "", stderr: "" }),
+				gh: async (argv) => {
+					if (argv[0] === "pr" && argv[1] === "view") {
+						const view = views[seen.views] ?? views[views.length - 1];
+						seen.views += 1;
+						return {
+							code: 0,
+							stdout: JSON.stringify({
+								state: view?.state,
+								headRefOid: view?.headRefOid,
+								mergeCommit: { oid: merged },
+								title: "t",
+								body: "b",
+							}),
+							stderr: "",
+						};
+					}
+					if (argv[0] === "pr" && argv[1] === "merge") {
+						seen.merges += 1;
+						return { code: mergeCode, stdout: "", stderr: mergeCode === 0 ? "" : "already merged" };
+					}
+					return { code: 1, stdout: "", stderr: `unexpected gh ${argv.join(" ")}` };
+				},
+			},
+			signal: new AbortController().signal,
+			checkLeaks: async () => ({ ok: true }),
+			gitleaks: undefined,
+			removeWorktree: async () => {},
+			now: () => 10,
+			save: () => {},
+		};
+		return { deps, gitCalls, seen };
+	}
+
+	test("mergePr post-merge read: a PR merged by hand on a foreign head holds, without landing (r39 B-F3)", async () => {
+		const dir = tempDir("jabbu-pr-land-r39f3-");
+		const { deps, seen } = stubSeq(
+			[
+				{ state: "OPEN", headRefOid: sha },
+				{ state: "MERGED", headRefOid: foreign },
+			],
+			1,
+			`+ ${sha}\n`,
+		);
+		const outcome = await pollPrLanding(input(dir, "ci-green"), deps);
+		expect(outcome).toMatchObject({
+			kind: "held",
+			reason: "보류: PR이 다른 커밋으로 머지됨 — 검사한 커밋이 아닙니다.",
+		});
+		expect(seen).toMatchObject({ views: 2, merges: 1 });
+	});
+
+	test("mergePr post-merge read: a foreign head whose judged commit is in the base by equal patch still lands (r39 B-F3)", async () => {
+		const dir = tempDir("jabbu-pr-land-r39f3-");
+		const { deps, seen } = stubSeq(
+			[
+				{ state: "OPEN", headRefOid: sha },
+				{ state: "MERGED", headRefOid: foreign },
+			],
+			1,
+			`- ${sha}\n`,
+		);
+		const outcome = await pollPrLanding(input(dir, "ci-green"), deps);
+		expect(outcome).toMatchObject({ kind: "landed", mergedSha: merged });
+		expect(seen).toMatchObject({ views: 2, merges: 1 });
+	});
+
+	test("mergePr post-merge read: the bot's own merge (exit 0) lands without a cherry check (r39 B-F3)", async () => {
+		const dir = tempDir("jabbu-pr-land-r39f3-");
+		const { deps, gitCalls, seen } = stubSeq(
+			[
+				{ state: "OPEN", headRefOid: sha },
+				{ state: "MERGED", headRefOid: foreign },
+			],
+			0,
+			`+ ${sha}\n`,
+		);
+		const outcome = await pollPrLanding(input(dir, "ci-green"), deps);
+		expect(outcome).toMatchObject({ kind: "landed", mergedSha: merged });
+		expect(seen).toMatchObject({ views: 2, merges: 1 });
+		expect(gitCalls.some((argv) => argv.includes("cherry"))).toBe(false);
 	});
 });
 

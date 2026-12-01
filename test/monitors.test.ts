@@ -554,6 +554,48 @@ describe("monitors: overlap", () => {
 		});
 		expect(manual.status).toBe("admitted");
 	});
+
+	test("skip: a fire after the previous turn failed is admitted behind the failed head, not skipped", async () => {
+		behavior.holdTurns = true;
+		cronMonitor("* * * * *", { overlap: "skip" });
+		clock.advance(MINUTE);
+		await run();
+		const [first] = store.monitors.listEvents();
+		expect(first?.stage).toBe("dispatched");
+		// The turn failed (route error, empty answer, delivery expiry): it waits out its 10m backoff.
+		store.failMonitorEvent(first?.eventId ?? -1, "[turn failed] route_error: boom");
+		expect(stages()).toEqual(["failed"]);
+
+		clock.advance(MINUTE);
+		const second = await run();
+		expect(second.claimed).toBe(1);
+		expect(second.skippedOverlap).toBe(0);
+		expect(second.dispatched).toBe(0);
+		expect(stages()).toEqual(["failed", "admitted"]);
+	});
+
+	test("skip: at most the backlog cap queues behind a failed head; a manual claim still goes through", () => {
+		const monitor = cronMonitor("* * * * *", { overlap: "skip" });
+		const first = store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 });
+		expect(first.status).toBe("admitted");
+		if (first.status !== "admitted") return;
+		expect(store.monitors.markDispatched(first.event.eventId, "monitor:probe:1")).toBe(true);
+		store.failMonitorEvent(first.event.eventId, "[turn failed] route_error: boom");
+		expect(store.monitors.getEvent(first.event.eventId)?.stage).toBe("failed");
+
+		const statuses: string[] = [];
+		for (let i = 0; i < MONITOR_BACKLOG_MAX; i++)
+			statuses.push(store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + (i + 1) * MINUTE }).status);
+		// One failed head plus 23 admitted fires reach the cap of 24 pending events; the 24th new fire is skipped.
+		expect(statuses.slice(0, MONITOR_BACKLOG_MAX - 1).every((status) => status === "admitted")).toBe(true);
+		expect(statuses.at(-1)).toBe("skipped_overlap");
+		const manual = store.monitors.claimSlot({
+			monitorId: monitor.id,
+			slotAt: T0 + (MONITOR_BACKLOG_MAX + 1) * MINUTE,
+			manual: true,
+		});
+		expect(manual.status).toBe("admitted");
+	});
 });
 
 describe("monitors: dispatch concurrency", () => {

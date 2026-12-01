@@ -434,6 +434,69 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 		);
 	});
 
+	test("원격 readFile/readBytes: a nonzero cat/base64 with the file present is unreadable, not missing (r35 F1)", async () => {
+		const doc = "/srv/records/docs/tasks/T-20261124-01/context.md";
+		/** The `test -e` probe's answer: the file stands (unreadable) or is gone (missing). */
+		let exists = true;
+		const run: ProcessRunner = async (argv) => {
+			const words = argv.map((word) => word.replaceAll("'", ""));
+			if (words.includes("test")) return { code: exists ? 0 : 1, stdout: "", timedOut: false };
+			const cmd = words.find((word) => word === "cat" || word === "base64") ?? "cat";
+			return { code: 1, stdout: "", stderr: `${cmd}: ${doc}: Permission denied`, timedOut: false };
+		};
+		const remote = createTaskHostOps({ sshTarget: "w.test", run });
+		await expect(remote.readFile(doc)).resolves.toEqual({
+			ok: false,
+			error: expect.stringContaining("is unreadable on the host"),
+		});
+		await expect(remote.readBytes(doc)).resolves.toEqual({
+			ok: false,
+			error: expect.stringContaining("is unreadable on the host"),
+		});
+		// The same nonzero read with the file gone is still "missing".
+		exists = false;
+		await expect(remote.readFile(doc)).resolves.toEqual({ ok: true, value: undefined });
+		await expect(remote.readBytes(doc)).resolves.toEqual({ ok: true, value: undefined });
+		// A probe the host never answers is a host failure, not "missing" either.
+		const down: ProcessRunner = async (argv) => {
+			const words = argv.map((word) => word.replaceAll("'", ""));
+			if (words.includes("test"))
+				return {
+					code: 255,
+					stdout: "",
+					stderr: "ssh: connect to host w.test port 22: No route to host",
+					timedOut: false,
+				};
+			return { code: 1, stdout: "", stderr: `cat: ${doc}: Permission denied`, timedOut: false };
+		};
+		await expect(createTaskHostOps({ sshTarget: "w.test", run: down }).readFile(doc)).resolves.toEqual({
+			ok: false,
+			error: expect.stringContaining("host unreachable"),
+		});
+	});
+
+	test("원격: a host doc that exists but cannot be read skips the mirror and keeps the local copy (r35 F1)", async () => {
+		const remote = fakeRemote();
+		const r = rig(remote, { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) });
+		await startTask(r.deps, { spec: remoteSpec, task: "go", host: "wsl", worker: WORKER });
+		const row = r.ledger.require(TASK_ID);
+		const input = { recordsRepo, message: `docs(task): ${TASK_ID} working 기록` };
+
+		expect(await mirrorRecords(row, remote, input)).toEqual({ state: "clean" });
+		const unreadable = {
+			...remote,
+			readFile: async (path: string): Promise<HostResult<string | undefined>> =>
+				path.endsWith("/spec.md")
+					? { ok: false, error: "host file unreadable: /srv/records/docs/tasks/T-20261124-01/spec.md" }
+					: remote.readFile(path),
+		};
+		const before = TASK_DOC_NAMES.map((name) => readFileSync(join(docsDirUnder(recordsRepo, TASK_ID), name), "utf8"));
+		expect(await mirrorRecords(row, unreadable, input)).toMatchObject({ state: "skipped" });
+		for (const [index, name] of TASK_DOC_NAMES.entries())
+			expect(readFileSync(join(docsDirUnder(recordsRepo, TASK_ID), name), "utf8")).toBe(before[index] as string);
+		expect(subjects(recordsRepo)).toEqual([taskDocsCommitTitle(TASK_ID), "init"]);
+	});
+
 	test("host paths refuse `..`, and remote readBytes enforces `within` (r28 F1)", async () => {
 		const calls: string[][] = [];
 		const run: ProcessRunner = async (argv) => {

@@ -45,7 +45,7 @@ export interface TaskHostOps {
 	removeRecords(dir: string): Promise<void>;
 	/** Creates parent directories; refuses to overwrite an existing file. */
 	writeFile(path: string, content: string): Promise<HostResult<null>>;
-	/** `value: undefined` = the file does not exist; an unreachable host is a failure, never "missing". */
+	/** `value: undefined` = the file does not exist; an unreachable host, or a file that exists but cannot be read, is a failure, never "missing". */
 	readFile(path: string): Promise<HostResult<string | undefined>>;
 	/**
 	 * `readFile` as the file's bytes (a `sha256` file check hashes them); over ssh they travel as base64. On the local host only
@@ -151,8 +151,7 @@ function assertSha(sha: string): void {
  */
 export async function readRegularFile(path: string, within?: string): Promise<Buffer | undefined> {
 	if (within !== undefined) {
-		let real: string;
-		let root: string;
+		let real: string, root: string;
 		try {
 			real = realpathSync(dirname(path));
 			root = realpathSync(within);
@@ -206,6 +205,13 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 	/** ssh writes its own connection errors to stderr; the remote command's output is on stdout. */
 	const unreachableReason = (result: { stdout: string; stderr?: string }): string =>
 		redactThenClip(result.stderr?.trim() || result.stdout.trim(), 120);
+	/** A nonzero remote read: `test -e` tells a missing file from an unreadable one (a `cat` fails for both). */
+	const remoteReadFailed = async (path: string, result: { stdout: string; stderr?: string }) => {
+		const probe = await exec(["test", "-e", path], IO_TIMEOUT_MS);
+		if (unreachable(probe)) return fail(`host unreachable: ${unreachableReason(probe)}`);
+		if (probe.code !== 0) return { ok: true as const, value: undefined };
+		return fail(`${path} is unreadable on the host: ${unreachableReason(result)}`);
+	};
 	return {
 		async pathExists(path) {
 			assertPath(path);
@@ -264,7 +270,7 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 				return readRegularFile(path).then((bytes) => ({ ok: true as const, value: bytes?.toString("utf8") }), fail);
 			const result = await run(sshCommand(sshTarget, ["cat", path]), { timeoutMs: IO_TIMEOUT_MS });
 			if (unreachable(result)) return { ok: false, error: `host unreachable: ${unreachableReason(result)}` };
-			if (result.code !== 0) return { ok: true, value: undefined };
+			if (result.code !== 0) return remoteReadFailed(path, result);
 			if (result.stdout.length >= DEFAULT_STDOUT_CAP) return { ok: false, error: `${path} is too large to read` };
 			return { ok: true, value: result.stdout };
 		},
@@ -284,7 +290,7 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 			// The runner collects stdout as UTF-8 text, which would mangle a binary file: base64 keeps every byte.
 			const result = await run(sshCommand(sshTarget, ["base64", path]), { timeoutMs: IO_TIMEOUT_MS });
 			if (unreachable(result)) return { ok: false, error: `host unreachable: ${unreachableReason(result)}` };
-			if (result.code !== 0) return { ok: true, value: undefined };
+			if (result.code !== 0) return remoteReadFailed(path, result);
 			if (result.stdout.length >= DEFAULT_STDOUT_CAP) return { ok: false, error: `${path} is too large to read` };
 			return { ok: true, value: Buffer.from(result.stdout, "base64") };
 		},
@@ -375,11 +381,10 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 		async readPlan(path, worktree) {
 			const { recordsRepo } = options;
 			if (recordsRepo === undefined) return await this.readFile(`${worktree}/${path}`);
-			try {
-				return { ok: true, value: (await readRegularFile(join(recordsRepo, path), recordsRepo))?.toString("utf8") };
-			} catch (error) {
-				return fail(error);
-			}
+			return readRegularFile(join(recordsRepo, path), recordsRepo).then(
+				(bytes) => ({ ok: true as const, value: bytes?.toString("utf8") }),
+				fail,
+			);
 		},
 
 		async runCheck({ worktree, argv, timeoutMs, signal }) {

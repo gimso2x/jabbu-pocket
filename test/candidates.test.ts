@@ -303,6 +303,33 @@ describe("approval flow", () => {
 		// No snooze: the owner never saw a card, so the next pass raises it again right away.
 		expect(due(ledger(h))).toEqual(["a"]);
 	});
+	test("approval flow: a card-mode record failure shows no card, claims nothing and warns", async () => {
+		const h = harness(seenDays("a", 3), { mode: "card" }, () => "approved");
+		const captured: string[] = [];
+		h.deps.log = createLogger({ sink: (line) => captured.push(line), clock: { now: () => NOW }, redact });
+		h.deps.recordEvent = () => {
+			throw new Error("ledger read-only");
+		};
+		expect(await runCandidateProposals(h.deps, OPEN)).toEqual([]);
+		expect(h.cards).toEqual([]);
+		expect(captured.some((line) => line.includes("event=candidate_record_failed"))).toBe(true);
+		expect(ledger(h).map((e) => e.event)).toEqual(["seen", "seen", "seen"]);
+	});
+
+	test("approval flow: an approved-append failure is warned instead of silently losing the approval", async () => {
+		const h = harness(seenDays("a", 3), { mode: "card" }, () => "approved");
+		const captured: string[] = [];
+		h.deps.log = createLogger({ sink: (line) => captured.push(line), clock: { now: () => NOW }, redact });
+		h.deps.recordEvent = (path, event) => {
+			if (event.event === "approved") throw new Error("disk full");
+			appendEvent(path, event);
+		};
+		expect(await runCandidateProposals(h.deps, OPEN)).toEqual(["a"]);
+		expect(h.cards).toHaveLength(1);
+		expect(captured.some((line) => line.includes("event=candidate_record_failed"))).toBe(true);
+		expect(ledger(h).map((e) => e.event)).toEqual(["seen", "seen", "seen", "proposed"]);
+		expect(fold(ledger(h))[0]?.status).toBe("proposed");
+	});
 });
 
 describe("gate", () => {

@@ -586,12 +586,15 @@ export class MonitorLedger {
 			if (inserted.changes === 0) return { status: "duplicate" };
 			const predecessor = this.#db
 				.query(
-					`SELECT event_id FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING} ORDER BY event_id LIMIT 1`,
+					`SELECT event_id, stage FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING} ORDER BY event_id LIMIT 1`,
 				)
-				.get(monitor.id) as { event_id: number } | null;
+				.get(monitor.id) as { event_id: number; stage: string } | null;
+			const skipBlocked =
+				predecessor !== null && // a failed head is backing off, not running: it blocks only past the backlog cap
+				(predecessor.stage !== "failed" || this.pendingEventCount(monitor.id) >= MONITOR_BACKLOG_MAX);
 			const skip =
 				input.forceSkipReason !== undefined ||
-				(monitor.overlap === "skip" && predecessor !== null && input.manual !== true) ||
+				(monitor.overlap === "skip" && skipBlocked && input.manual !== true) ||
 				(monitor.overlap === "queue" &&
 					input.manual !== true &&
 					this.pendingEventCount(monitor.id) >= MONITOR_BACKLOG_MAX);
