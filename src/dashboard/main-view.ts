@@ -307,7 +307,7 @@ export function renderDashboardMain(
 	if (!s.tasks.ok) banners.push(failed(s.tasks.error));
 	if (asked !== view) {
 		banners.push(
-			`<p class="notice is-warning" role="status">${badge(" 안내", "is-warning")}<span>모르는 보기 '${esc(asked)}'예요. 인박스를 보여 드려요. 왼쪽 내비나 ⌘K 명령 팔레트에서 다른 보기를 고를 수 있어요.</span></p>`,
+			`<p class="notice is-warning" role="status">${badge("안내", "is-warning")}<span>모르는 보기 '${esc(asked)}'예요. 인박스를 보여 드려요. 왼쪽 내비나 ⌘K 명령 팔레트에서 다른 보기를 고를 수 있어요.</span></p>`,
 		);
 	}
 	const clearBtn =
@@ -845,7 +845,7 @@ export function renderDashboardMain(
 			cards.push(
 				`<section class="sys-card${wide ? " is-wide" : ""} is-${level}" data-card="${id}" aria-label="${esc(title)}"><header class="sys-head"><span class="sys-dot ${tone}" aria-hidden="true"></span><h3 class="h3">${esc(
 					title,
-				)}</h3>${anchor}${badge(word, tone)}</header>${body}</section>`,
+				)}</h3>${anchor}${badge(word, tone)}${level === "ok" && id !== "cost" ? '<button type="button" class="sys-expand">펼치기</button>' : ""}</header>${body}</section>`,
 			);
 		};
 		const note = (text: string): string => `<p class="note">${esc(text)}</p>`;

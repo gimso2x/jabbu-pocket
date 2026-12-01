@@ -369,7 +369,7 @@ export function renderDetailHead(
 						(ask) =>
 							`<p class="lead">${esc(ask.question)}</p>${
 								ask.options.length > 0
-									? `<ul class="say-options">${ask.options.map((option) => `<li>${esc(option)}</li>`).join("")}</ul>`
+									? `<ul class="say-options">${ask.options.map((option) => `<li><button type="button" title="눌러서 답변 복사">${esc(option)}</button></li>`).join("")}</ul>`
 									: ""
 							}`,
 					)

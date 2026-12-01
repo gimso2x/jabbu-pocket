@@ -182,7 +182,8 @@ describe("inbox question: pending ask", () => {
 		// The detail panel lists the question and every choice.
 		const detail = renderDetailHead("p1", { ...card("p1", "blocked"), ...snapshotSay(snapshot, "p1") }, undefined, NOW);
 		expect(detail).toContain(QUESTION);
-		for (const option of ["A안 &lt;b&gt;굵게&lt;/b&gt;", "B안", "C안"]) expect(detail).toContain(`<li>${option}</li>`);
+		for (const option of ["A안 &lt;b&gt;굵게&lt;/b&gt;", "B안", "C안"])
+			expect(detail).toContain(`<li><button type="button" title="눌러서 답변 복사">${option}</button></li>`);
 	});
 
 	test("AC-1: the same id's toolResult after the ask leaves no question", async () => {

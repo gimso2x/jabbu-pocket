@@ -43,7 +43,11 @@ function readUxOpenState(doc) {
 }
 function selectCostDay(card, day) {
 	if (!card) return;
-	for (const r of card.querySelectorAll(".limit-row[data-day]")) r.classList.toggle("is-active", r.getAttribute("data-day") === day);
+	for (const r of card.querySelectorAll(".limit-row[data-day]")) {
+		const on = r.getAttribute("data-day") === day;
+		r.classList.toggle("is-active", on);
+		r.setAttribute("aria-pressed", on ? "true" : "false");
+	}
 	const all = card.querySelector("[data-cost-all]");
 	const reset = card.querySelector("[data-cost-day-reset]");
 	const empty = card.querySelector("[data-cost-day-empty]");
@@ -58,10 +62,6 @@ function selectCostDay(card, day) {
 	if (empty) empty.hidden = !day || matched;
 }
 function restoreUxOpenState(doc, saved) {
-	for (const r of doc.querySelectorAll('[data-card="cost"] .limit-row[data-day]')) {
-		r.setAttribute("role", "button");
-		r.setAttribute("tabindex", "0");
-	}
 	if (!saved) return;
 	if (saved.statusOpen) {
 		const pop = doc.querySelector("details.status-pop");
@@ -139,13 +139,7 @@ function triageRow(doc, mode, ctx) {
 	});
 	return true;
 }
-function uxEnhanceDetail(root) {
-	for (const li of root.querySelectorAll(".say-options li")) {
-		li.setAttribute("role", "button");
-		li.setAttribute("tabindex", "0");
-		li.setAttribute("title", "눌러서 답변 복사");
-	}
-}
+function uxEnhanceDetail() {}
 function uxSelectSayOption(opt, helpers) {
 	const text = (opt.textContent || "").trim();
 	const box = opt.closest(".detail-say");
@@ -167,17 +161,6 @@ function uxHandleKeydown(event, ctx) {
 	if ((event.key === "e" || event.key === "u") && triageRow(ctx.doc, event.key === "e" ? "read" : "unread", ctx)) {
 		event.preventDefault();
 		return true;
-	}
-	if ((event.key === "Enter" || event.key === " ") && event.target instanceof Element) {
-		const opt = event.target.closest(".say-options li");
-		if (opt) { event.preventDefault(); uxSelectSayOption(opt, ctx); return true; }
-		const costRow = event.target.closest('[data-card="cost"] .limit-row[data-day]');
-		if (costRow) {
-			event.preventDefault();
-			const day = costRow.getAttribute("data-day");
-			selectCostDay(costRow.closest('[data-card="cost"]'), costRow.classList.contains("is-active") ? null : day);
-			return true;
-		}
 	}
 	if (event.key === "Enter" && event.target instanceof Element) {
 		const entry = event.target.closest("a[data-card], a[data-task], a[data-item]");
@@ -245,7 +228,7 @@ function uxHandleClick(target, event, doc, helpers) {
 		return true;
 	}
 	const compactHead = target.closest('.sys-grid.is-compact-ok .sys-card.is-ok:not([data-card="cost"]) .sys-head');
-	if (compactHead && !target.closest("a, button")) {
+	if (compactHead && !target.closest("a, button:not(.sys-expand)")) {
 		const btn = doc.querySelector("[data-sys-ok-toggle]");
 		if (btn) { event.preventDefault(); btn.click(); return true; }
 	}
@@ -268,7 +251,7 @@ function uxHandleClick(target, event, doc, helpers) {
 		selectCostDay(costRow.closest('[data-card="cost"]'), costRow.classList.contains("is-active") ? null : day);
 		return true;
 	}
-	const opt = target.closest(".say-options li");
+	const opt = target.closest(".say-options button");
 	if (opt && helpers) {
 		event.preventDefault();
 		uxSelectSayOption(opt, helpers);

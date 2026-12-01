@@ -54,9 +54,9 @@ export function renderViewTools(hasLayout: boolean, boardHref: string, listHref:
 	if (!hasLayout) return "";
 	return `<span class="view-tools"><div class="seg" role="group" aria-label="보기 방식"><a class="seg-item" href="${boardHref}" data-layout="board"${
 		layout === "board" ? ' aria-current="true"' : ""
-	}>Board</a><a class="seg-item" href="${listHref}" data-layout="list"${
+	}>보드</a><a class="seg-item" href="${listHref}" data-layout="list"${
 		layout === "list" ? ' aria-current="true"' : ""
-	}>List</a></div></span>`;
+	}>목록</a></div></span>`;
 }
 
 /** Flow view cards: open chains expanded, completed chains folded into 1-line accordions with a toggle bar. */
@@ -169,7 +169,7 @@ export function renderTraceInspector(
 	const tokHtml =
 		tokAll === 0
 			? ""
-			: `<div class="tw-tok"><div class="tw-tok-bar" role="img" aria-label="토큰 구성"><i class="tk-in" style="width:${pct(tin, tokAll)}"></i><i class="tk-cr" style="width:${pct(cr, tokAll)}"></i><i class="tk-cw" style="width:${pct(cw, tokAll)}"></i><i class="tk-out" style="width:${pct(tout, tokAll)}"></i></div><p class="note-sub">입력 ${esc(fmt(tin))} · 캐시 읽기 ${esc(fmt(cr))} · 캐시 쓰기 ${esc(fmt(cw))} · 출력 ${esc(fmt(tout))}${hitPct}${costNote}</p></div>`;
+			: `<div class="tw-tok"><div class="tw-tok-bar" role="img" aria-label="토큰 구성"><i class="tk-in" style="width:${pct(tin, tokAll)}"></i><i class="tk-cr" style="width:${pct(cr, tokAll)}"></i><i class="tk-cw" style="width:${pct(cw, tokAll)}"></i><i class="tk-out" style="width:${pct(tout, tokAll)}"></i></div><p class="note-sub tw-tok-leg"><span><i class="tk-dot tk-in" aria-hidden="true"></i>입력 ${esc(fmt(tin))}</span> · <span><i class="tk-dot tk-cr" aria-hidden="true"></i>캐시 읽기 ${esc(fmt(cr))}</span> · <span><i class="tk-dot tk-cw" aria-hidden="true"></i>캐시 쓰기 ${esc(fmt(cw))}</span> · <span><i class="tk-dot tk-out" aria-hidden="true"></i>출력 ${esc(fmt(tout))}</span>${hitPct}${costNote}</p></div>`;
 	const hasPay = picked.argsPreview !== undefined || picked.resultPreview !== undefined;
 	const payHtml = !hasPay
 		? ""
