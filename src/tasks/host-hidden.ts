@@ -26,6 +26,17 @@ export async function hiddenOnHost(exec: HostExec, worktree: string, timeoutMs: 
 		const tab = entry.indexOf("\t");
 		const mode = entry.slice(2, tab).split(" ")[0] ?? "";
 		const path = entry.slice(tab + 1);
+		// A gitlink (`160000`) is a directory on disk: `hash-object` cannot read it, so the submodule's own HEAD
+		// answers the content question. One git cannot read keeps the refusal: cannot answer, never assume clean.
+		if (mode === "160000") {
+			const [sub, recorded] = await Promise.all([
+				exec(["git", "-C", `${worktree}/${path}`, "rev-parse", "-q", "--verify", "HEAD"], timeoutMs),
+				git("rev-parse", "-q", "--verify", `HEAD:${path}`),
+			]);
+			if (sub.code !== 0 || sub.timedOut || recorded.code !== 0 || sub.stdout.trim() !== recorded.stdout.trim())
+				return true;
+			continue;
+		}
 		const [disk, head] = await Promise.all([
 			git("hash-object", "--", path),
 			git("rev-parse", "-q", "--verify", `HEAD:${path}`),
@@ -35,8 +46,6 @@ export async function hiddenOnHost(exec: HostExec, worktree: string, timeoutMs: 
 			continue;
 		}
 		if (head.code !== 0 || disk.stdout.trim() !== head.stdout.trim()) return true;
-		// A gitlink (`160000`) is a directory on disk: its mode says nothing.
-		if (mode === "160000") continue;
 		if (looked >= HIDDEN_PATHS_MAX) return true;
 		looked += 1;
 		fileMode ??= (await git("config", "--bool", "core.fileMode")).stdout.trim() !== "false";
