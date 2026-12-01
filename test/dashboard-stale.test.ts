@@ -89,7 +89,8 @@ const litOf = (html: string): string[] =>
 const rowsOf = (html: string): string[] =>
 	[...html.matchAll(/<tr data-row="([^"]+)"[^>]*class="(?![^"]*is-dim)/g)].map((m) => m[1] ?? "");
 /** The server-drawn `#main` of a page, without the inline script. */
-const mainOf = (page: string): string => /<div id="main"[^>]*>([\s\S]*?)<div class="search">/.exec(page)?.[1] ?? "";
+const mainOf = (page: string): string =>
+	/<div id="main"[^>]*>([\s\S]*?)<\/div>\n<aside id="detail"/.exec(page)?.[1] ?? "";
 /** The shared head row of the inbox: from the view head to the next line under it. */
 const headOf = (html: string): string => html.slice(html.indexOf('class="view-head"'), html.indexOf('class="next-'));
 
@@ -176,6 +177,32 @@ describe("방치 herdr 패널 필터", () => {
 		expect(listNone).toContain("검색어와 방치 필터를 모두 만족하는 항목이 없어요");
 		// Other views ignore the flag.
 		expect(renderDashboardMain(SNAP, MIXED, NOW, { view: "approvals", stale: true })).not.toContain("data-stale");
+	});
+
+	test("AC-7: a search or the filter opens a 더 보기 fold that still holds a lit row; a search opens 최근 닫힘", () => {
+		const done = ["d1", "d2", "d3", "d4", "d5"].map((key, i) =>
+			card(key, "done", "done", { since: key === "d5" ? 0 : NOW - i * 60_000 }),
+		);
+		const board = boardOf(done);
+		const snap = snapshotOf({ ok: true, items: [task("T-C", { open: false, status: "done", title: "닫힌 작업" })] });
+		const fold = (html: string): string => /<details class="closed" id="more-done"[^>]*>/.exec(html)?.[0] ?? "";
+		const closedFold = (html: string): string => /<details class="closed" id="closed"[^>]*>/.exec(html)?.[0] ?? "";
+		// 확인함 keeps three; the oldest card sits in the fold, closed while nothing is filtered.
+		expect(fold(renderDashboardMain(snap, board, NOW))).toBe('<details class="closed" id="more-done">');
+		expect(closedFold(renderDashboardMain(snap, board, NOW))).toBe('<details class="closed" id="closed">');
+		// The 방치 filter lights d4 (unknown since) and the search for it too: the fold holding it opens.
+		expect(fold(renderDashboardMain(snap, board, NOW, { stale: true }))).toBe(
+			'<details class="closed" id="more-done" open>',
+		);
+		expect(fold(renderDashboardMain(snap, board, NOW, { q: "d4" }))).toBe(
+			'<details class="closed" id="more-done" open>',
+		);
+		// A match among the first three leaves the fold closed; a search opens 최근 닫힘 only when it holds a match.
+		expect(fold(renderDashboardMain(snap, board, NOW, { q: "d1" }))).toBe('<details class="closed" id="more-done">');
+		expect(closedFold(renderDashboardMain(snap, board, NOW, { q: "닫힌" }))).toBe(
+			'<details class="closed" id="closed" open>',
+		);
+		expect(closedFold(renderDashboardMain(snap, board, NOW, { q: "d1" }))).toBe("");
 	});
 
 	test("AC-5: a 방치 card carries the 방치 badge and an unknown since still reads '-'", () => {
