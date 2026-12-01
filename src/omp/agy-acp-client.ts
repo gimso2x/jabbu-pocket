@@ -369,7 +369,9 @@ export function acpUsageOf(value: unknown): OmpUsage | undefined {
 		cacheRead: num(usage.cachedReadTokens),
 		cacheWrite: num(usage.cachedWriteTokens),
 	};
-	return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as OmpUsage;
+	const present = Object.entries(fields).filter(([, value]) => value !== undefined);
+	if (present.length === 0) return undefined;
+	return Object.fromEntries(present) as OmpUsage;
 }
 
 export function configOptionsOf(value: unknown): AcpConfigOption[] | undefined {

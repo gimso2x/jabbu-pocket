@@ -63,6 +63,8 @@ export function createTaskSweep(
 	// `deps.config` is the boot snapshot: reloadable fields (dispatchHosts, recordsRepo, herdrBoard, taskAutoLand) are read live from `ctx.options.config`.
 	const hostOf = (host: string | null) => taskHostOf(ctx.options.config, host);
 	const recordTask = recordsTicker(ctx, (row) => hostOf(row.host));
+	const skippedAt = new Map<string, number>();
+	const closedOpts = () => ({ recordsRepo: ctx.options.config.recordsRepo, skippedAt });
 	const { checkRunner, remoteCheckRunner } = createTaskCheckRunners({
 		tasks: store.tasks,
 		hostOf,
@@ -80,7 +82,7 @@ export function createTaskSweep(
 			const base = () => integrityBaseOf(ctx.options.config, row, tools, seams?.address);
 			return evaluateTask(row, hostOf(row.host), checks, row.host === null ? checkRunner : remoteCheckRunner, base);
 		},
-		recordClosed: () => recordClosedTasks(store.tasks, recordTask, ctx.clock.now()),
+		recordClosed: () => recordClosedTasks(store.tasks, recordTask, ctx.clock.now(), closedOpts()),
 		pollTaskPrLand: (row) => deps.pollTaskPrLand(row),
 		retryPrLand: (row) => deps.retryPrLand(row),
 		landsViaPr: (row) => landsViaPr(ctx.options.config, row),

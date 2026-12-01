@@ -31,7 +31,10 @@ export const bunRunner: ProcRunner = async (argv, { cwd, signal }) =>
 		program: "bun",
 	});
 
-const tailOf = (result: ProcResult): string => `${result.stdout}\n${result.stderr}`.trim().slice(-TAIL_CHARS);
+const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/; // a tail cut never starts on the low half of a split pair
+
+const tailOf = (result: ProcResult): string =>
+	`${result.stdout}\n${result.stderr}`.trim().slice(-TAIL_CHARS).replace(CUT_LOW_HALF, "");
 
 /** Re-records the covered-file gate of `worktree` after a base merge when the model still holds; see the file header. */
 export async function refreshTlaCovered(

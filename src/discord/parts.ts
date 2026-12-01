@@ -54,3 +54,25 @@ export function cutSpanMarked(text: string, limit: number): string {
 	if (span === undefined || span[0] === 0) return `${cut}…`;
 	return `${cutCodePointSafe(text, span[0])}…`;
 }
+
+/** One quoted item's cap, and the cap on all quoted items together (reply-context scale). */
+const QUOTED_ITEM_MAX = 500;
+const QUOTED_TOTAL_MAX = 2000;
+
+/**
+ * Quoted Discord material, capped per item and in total: a peer embed or a forwarded message cannot flood the model
+ * with unbounded text. Empty items drop out; the cap applies before fencing, so the other `wrapQuoted` callers
+ * (board, monitor payload, thread context) are untouched.
+ */
+export function capQuoted(quoted: readonly string[]): string[] {
+	const kept: string[] = [];
+	let used = 0;
+	for (const item of quoted) {
+		if (used >= QUOTED_TOTAL_MAX) break;
+		const cut = cutCodePointSafe(item, Math.min(QUOTED_ITEM_MAX, QUOTED_TOTAL_MAX - used));
+		if (cut.trim() === "") continue;
+		kept.push(cut);
+		used += cut.length;
+	}
+	return kept;
+}
