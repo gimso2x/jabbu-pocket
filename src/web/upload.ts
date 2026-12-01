@@ -91,6 +91,11 @@ function safeExtension(filename: string, mime: string): string {
 	if (mime === "image/jpeg") return "jpg";
 	if (mime === "image/webp") return "webp";
 	if (mime === "image/gif") return "gif";
+	if (mime === "image/avif") return "avif";
+	if (mime === "image/bmp") return "bmp";
+	if (mime === "image/tiff") return "tiff";
+	if (mime === "image/svg+xml") return "svg";
+	if (mime === "image/vnd.microsoft.icon" || mime === "image/x-icon") return "ico";
 	if (mime === "application/pdf") return "pdf";
 	if (mime.startsWith("text/")) return "txt";
 	return "bin";
@@ -148,15 +153,26 @@ async function readBoundedBody(request: Request, maxBytes: number, readTimeoutMs
 	return out;
 }
 
+/** True when the bytes start with an `<svg` root (after an optional XML declaration). */
+function looksLikeSvg(bytes: Uint8Array): boolean {
+	const head = new TextDecoder()
+		.decode(bytes.subarray(0, 1024))
+		.replace(/^\uFEFF/, "")
+		.trimStart();
+	return head.startsWith("<svg") || (head.startsWith("<?xml") && head.includes("<svg"));
+}
+
 function writeAtomicUpload(root: string, name: string, mime: string, bytes: Uint8Array): UploadedWebFile {
 	if (bytes.byteLength === 0) throw new UploadRefusedError(400, "empty_upload");
 	if (bytes.byteLength > WEB_UPLOAD_MAX_BYTES) throw new UploadRefusedError(413, "file_too_large");
-	if (mime.startsWith("image/") && sniffImageMime(bytes.subarray(0, 12)) === undefined) {
+	// SVG is XML text, not raster magic: an `<svg` root passes, anything else with an image mimetype still fails.
+	const isSvg = mime === "image/svg+xml" && looksLikeSvg(bytes);
+	if (mime.startsWith("image/") && !isSvg && sniffImageMime(bytes.subarray(0, 12)) === undefined) {
 		throw new UploadRefusedError(400, "not_an_image");
 	}
 	const ext = safeExtension(name, mime);
 	const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 12);
-	const prefix = mime.startsWith("image/") ? "img" : "doc";
+	const prefix = mime.startsWith("image/") && !isSvg ? "img" : "doc";
 	const dest = join(root, `${prefix}_${hash}_${randomBytes(3).toString("hex")}.${ext}`);
 	const tmp = join(root, `.tmp-${randomBytes(8).toString("hex")}`);
 	try {

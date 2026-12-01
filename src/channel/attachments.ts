@@ -24,6 +24,8 @@ const KNOWN_MIME_EXT: Record<string, string> = {
 	"image/jpeg": "jpg",
 	"image/gif": "gif",
 	"image/webp": "webp",
+	"image/svg+xml": "svg",
+	"image/vnd.microsoft.icon": "ico",
 	"application/pdf": "pdf",
 	"text/plain": "txt",
 	"text/markdown": "md",
@@ -45,18 +47,19 @@ function attachmentExtension(name: string | undefined, mimetype: string | undefi
 	return "bin";
 }
 
+/** The shared `RIFF` head segment: WebP and AVIF differ only in the tag at offset 8. */
+const RIFF_HEAD = { offset: 0, bytes: [0x52, 0x49, 0x46, 0x46] };
 /** Every segment must match at its offset; WebP is `RIFF....WEBP` (a bare RIFF header is also WAVE/AVI). */
 export const IMAGE_MAGIC: Array<{ mime: string; segments: Array<{ offset: number; bytes: number[] }> }> = [
 	{ mime: "image/png", segments: [{ offset: 0, bytes: [0x89, 0x50, 0x4e, 0x47] }] },
 	{ mime: "image/jpeg", segments: [{ offset: 0, bytes: [0xff, 0xd8, 0xff] }] },
 	{ mime: "image/gif", segments: [{ offset: 0, bytes: [0x47, 0x49, 0x46] }] },
-	{
-		mime: "image/webp",
-		segments: [
-			{ offset: 0, bytes: [0x52, 0x49, 0x46, 0x46] },
-			{ offset: 8, bytes: [0x57, 0x45, 0x42, 0x50] },
-		],
-	},
+	{ mime: "image/webp", segments: [RIFF_HEAD, { offset: 8, bytes: [0x57, 0x45, 0x42, 0x50] }] },
+	{ mime: "image/avif", segments: [RIFF_HEAD, { offset: 8, bytes: [0x41, 0x56, 0x49, 0x46] }] },
+	{ mime: "image/bmp", segments: [{ offset: 0, bytes: [0x42, 0x4d] }] },
+	{ mime: "image/vnd.microsoft.icon", segments: [{ offset: 0, bytes: [0x00, 0x00, 0x01, 0x00] }] },
+	{ mime: "image/tiff", segments: [{ offset: 0, bytes: [0x49, 0x49, 0x2a, 0x00] }] },
+	{ mime: "image/tiff", segments: [{ offset: 0, bytes: [0x4d, 0x4d, 0x00, 0x2a] }] },
 ];
 /** Longest magic prefix any entry needs. */
 const MAGIC_HEAD_BYTES = 12;
@@ -265,7 +268,9 @@ export async function saveInboundAttachment(input: {
 	const name = oneLine(file.name ?? file.id ?? "file", 120);
 	const url = file.url;
 	if (url === undefined) return `[첨부 실패: ${name} — url 없음]`;
-	const isImage = (file.mimetype ?? "").startsWith("image/");
+	// SVG is XML text, not raster magic: it is saved as a document (and scanned as text) instead of failing
+	// `not_an_image`, so a genuine SVG a user or Discord sends reaches the turn.
+	const isImage = (file.mimetype ?? "").startsWith("image/") && file.mimetype !== "image/svg+xml";
 	const maxBytes = isImage ? MAX_INBOUND_IMAGE_BYTES : MAX_INBOUND_DOC_BYTES;
 	const ext = attachmentExtension(file.name, file.mimetype);
 	// The destination is derived from the file identity, so a redelivered or backfilled copy of the same message
