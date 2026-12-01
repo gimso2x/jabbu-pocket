@@ -40,7 +40,6 @@ export const UX_STYLE = `
 .nav-sheet { display: contents; }
 .nav-more-btn { display: none; }
 
-.next-line.is-single { display: none; }
 .group-sum { gap: var(--sp-1); padding-bottom: var(--sp-1); border-bottom: 1px solid var(--c-line); }
 .group-sum .chip {
   height: 24px; padding: 0 var(--sp-2); border: 0; border-radius: var(--r-s);
@@ -235,7 +234,7 @@ export const UX_STYLE = `
 .res-item.is-warn .meter i { background: var(--c-warning-tint-text); }
 .res-item.is-danger .meter i { background: var(--c-danger); }
 .res-sub { font-size: var(--fs-caption); color: var(--c-text-3); font-variant-numeric: tabular-nums; }
-.quota-sec, .active-sec { display: flex; flex-direction: column; gap: var(--sp-2); }
+.active-sec { display: flex; flex-direction: column; gap: var(--sp-2); }
 .quota-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: var(--sp-2); }
 .quota-card { border-left: 3px solid var(--c-success-tint-text); gap: var(--sp-1); }
 .quota-card.is-warn { border-left-color: var(--c-warning-tint-text); }
