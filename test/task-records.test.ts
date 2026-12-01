@@ -1,11 +1,21 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import * as fsSync from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DiscordChannel } from "../src/discord/channel";
 import type { ProcessRunner } from "../src/dispatch/omp";
-import type { GitResult, GitRunner } from "../src/lanes/verify";
+import { defaultGit, type GitResult, type GitRunner } from "../src/lanes/verify";
 import { IDLE_HOST_LOAD } from "../src/ops/host-resources";
 import { startTask, type TaskDispatchDeps } from "../src/tasks/dispatch";
 import { acceptanceItems, docsDirUnder, renderProgress, renderSpec, taskDocsCommitTitle } from "../src/tasks/docs";
@@ -333,6 +343,93 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 		expect(deleted).toMatchObject({ state: "committed" });
 		for (const name of TASK_DOC_NAMES) expect(existsSync(join(docsDirUnder(recordsRepo, TASK_ID), name))).toBe(false);
 		expect(subjects(recordsRepo)[0]).toBe(input.message);
+	});
+
+	test("원격: a write failure mid-mirror leaves the local copy byte-identical (r35 F3)", async () => {
+		const remote = fakeRemote();
+		const r = rig(remote, { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) });
+		await startTask(r.deps, { spec: remoteSpec, task: "go", host: "wsl", worker: WORKER });
+		const row = r.ledger.require(TASK_ID);
+		const input = { recordsRepo, message: `docs(task): ${TASK_ID} working 기록` };
+
+		expect(await mirrorRecords(row, remote, input)).toEqual({ state: "clean" });
+		const before = TASK_DOC_NAMES.map((name) => readFileSync(join(docsDirUnder(recordsRepo, TASK_ID), name), "utf8"));
+		for (const name of TASK_DOC_NAMES) remote.files.set(`${row.docsDir}/${name}`, `${name} v2\n`);
+		// Simulate the disk filling up on the third staged write.
+		const originalFs = { ...fsSync };
+		let writes = 0;
+		await mock.module("node:fs", () => ({
+			...originalFs,
+			writeFileSync: ((path: string, data: string) => {
+				if (++writes === 3) throw new Error("ENOSPC: no space left on device, write");
+				originalFs.writeFileSync(path, data);
+			}) as typeof fsSync.writeFileSync,
+		}));
+		try {
+			expect(await mirrorRecords(row, remote, input)).toMatchObject({ state: "failed" });
+			for (const [index, name] of TASK_DOC_NAMES.entries())
+				expect(readFileSync(join(docsDirUnder(recordsRepo, TASK_ID), name), "utf8")).toBe(before[index] as string);
+			expect(subjects(recordsRepo)).toEqual([taskDocsCommitTitle(TASK_ID), "init"]);
+			expect(readdirSync(join(recordsRepo, "docs", "tasks")).filter((name) => name.includes(".tmp-"))).toEqual([]);
+		} finally {
+			await mock.module("node:fs", () => originalFs);
+		}
+	});
+
+	test("원격: two concurrent mirrors never commit a mixed snapshot (r35 F3)", async () => {
+		const remote = fakeRemote();
+		const r = rig(remote, { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) });
+		await startTask(r.deps, { spec: remoteSpec, task: "go", host: "wsl", worker: WORKER });
+		const row = r.ledger.require(TASK_ID);
+		const input = { recordsRepo, message: `docs(task): ${TASK_ID} working 기록` };
+
+		expect(await mirrorRecords(row, remote, input)).toEqual({ state: "clean" });
+		for (const name of TASK_DOC_NAMES) remote.files.set(`${row.docsDir}/${name}`, `${name} A\n`);
+		// The first mirror's `git add` waits until the second mirror has read B and staged/written it.
+		let atAddResolve!: () => void;
+		const atAdd = new Promise<void>((resolve) => {
+			atAddResolve = resolve;
+		});
+		let addGateResolve!: () => void;
+		const addGate = new Promise<void>((resolve) => {
+			addGateResolve = resolve;
+		});
+		let secondReadsResolve!: () => void;
+		const secondReadsDone = new Promise<void>((resolve) => {
+			secondReadsResolve = resolve;
+		});
+		let reads = 0;
+		let gated = false;
+		const counting = {
+			...remote,
+			readFile: async (path: string): Promise<HostResult<string | undefined>> => {
+				reads += 1;
+				if (reads === 8) secondReadsResolve();
+				return remote.readFile(path);
+			},
+		};
+		const gitStub: GitRunner = async (args) => {
+			if (args.includes("add") && !gated) {
+				gated = true;
+				atAddResolve();
+				await addGate;
+			}
+			return defaultGit(args);
+		};
+		const first = mirrorRecords(row, counting, input, gitStub);
+		await atAdd; // the first mirror read A and is blocked before its add
+		for (const name of TASK_DOC_NAMES) remote.files.set(`${row.docsDir}/${name}`, `${name} B\n`);
+		const second = mirrorRecords(row, counting, input, gitStub);
+		await secondReadsDone; // the second mirror read B; let its writes land before the add runs
+		await Promise.resolve();
+		await Promise.resolve();
+		addGateResolve();
+		expect(await first).toMatchObject({ state: "committed" });
+		expect(await second).toMatchObject({ state: "committed" });
+		for (const name of TASK_DOC_NAMES) {
+			expect(git(recordsRepo, "show", `HEAD~1:docs/tasks/${TASK_ID}/${name}`)).toBe(`${name} A`);
+			expect(git(recordsRepo, "show", `HEAD:docs/tasks/${TASK_ID}/${name}`)).toBe(`${name} B`);
+		}
 	});
 
 	test("원격 호스트 불통: a down host never deletes from the local mirror — unreadable is not absent", async () => {
@@ -791,6 +888,37 @@ describe("recordsTicker: 실패한 커밋은 다음 스윕에 다시 시도한�
 		return { row, ticker, commits, logs, advance: (ms: number) => (now += ms) };
 	}
 
+	test("a row whose host was removed is skipped, never throwing out of the ticker (r35 F4)", async () => {
+		const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
+			timezone: "Asia/Seoul",
+			clock: { now: () => NOW },
+		});
+		const row = ledger.register({
+			title: "제거된 호스트",
+			risk: "L2",
+			originKey: "discord/ch/111111111111111111/t/222222222222222222",
+			threadRef: THREAD,
+			host: "wsl",
+			repo,
+			acceptance: acceptanceItems(["하나"]),
+			recordsRoot: recordsRepo,
+		});
+		const { git, commits } = fakeGit(false);
+		const logs: { event: string; fields?: Record<string, unknown> }[] = [];
+		const ticker = recordsTicker(
+			{
+				options: { config: { recordsRepo } }, // no dispatchHosts: wsl is unknown here
+				clock: { now: () => NOW },
+				log: { warn: (event: string, fields?: Record<string, unknown>) => logs.push({ event, fields }) },
+			},
+			(row) => taskHostOf({ recordsRepo }, row.host),
+			git,
+		);
+		await expect(ticker(row)).resolves.toBeUndefined();
+		expect(commits()).toBe(0); // no git call at all
+		expect(logs).toEqual([]);
+	});
+
 	test("a failed commit is retried on the next sweep, and a committed one is throttled while the status is unchanged", async () => {
 		const r = tickerRig(true);
 		await r.ticker(r.row);
@@ -965,6 +1093,25 @@ describe("TASK 기록 분리: 닫힌 작업의 마지막 기록 (round 21 F1)", 
 		expect(warns).toEqual([]);
 	});
 
+	test("닫힌 작업 재시도: 한 행이 던져도 나머지 행은 시도하고 패스는 끝난다 (r35 F4)", async () => {
+		const first = registerClosed("done");
+		const second = registerClosed("cancelled");
+		const attempted: string[] = [];
+		const record = async (row: TaskRow) => {
+			attempted.push(row.taskId);
+			if (row.taskId === first.taskId) throw new Error("알 수 없는 호스트: wsl");
+			return undefined;
+		};
+		await expect(recordClosedTasks(ledger, record, clockMs, { log })).resolves.toBeUndefined();
+		expect(attempted).toEqual([first.taskId, second.taskId]);
+		expect(warns).toEqual([
+			{
+				event: "records_closed_retry_failed",
+				fields: expect.objectContaining({ task: first.taskId, error: "알 수 없는 호스트: wsl" }),
+			},
+		]);
+	});
+
 	test("닫힌 작업의 실패한 마지막 기록은 뒤의 sweep이 재시도하고, 커밋된 것은 다시 커밋하지 않는다", async () => {
 		const done = registerClosed("done");
 		const cancelled = registerClosed("cancelled");
@@ -1070,7 +1217,11 @@ describe("TASK 기록 분리: 닫힌 작업의 마지막 기록 (round 21 F1)", 
 
 		const skippedAt = new Map<string, number>();
 		const ticker = recordsTicker(
-			{ options: { config: { recordsRepo } }, clock: { now: () => clockMs }, log },
+			{
+				options: { config: { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) } },
+				clock: { now: () => clockMs },
+				log,
+			},
 			() => remote,
 		);
 		let calls = 0;

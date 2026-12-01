@@ -5,14 +5,14 @@ import { pidAlive } from "../daemon/lock";
 import type { LaneStatus } from "../lanes/status";
 import { ompSessionDirFor } from "../omp/session-dir";
 import { newestSessionFile } from "../omp/session-heal";
-import { maskPersonal, redact } from "../redact";
-import { oneLine, readTierConfidence } from "../tasks/docs";
+import { readTierConfidence } from "../tasks/docs";
 import type { TaskStatus } from "../tasks/ledger";
 import { agyModelOf } from "../tasks/worker-tier";
 import { hostTimezone } from "../time";
 import type { BoardCard } from "./board";
 import { readTailJsonlRecordsSince, readTailJsonlRecordsUntil } from "./jsonl";
 import { hasSecretsSegment, isAllowedJobCwd, type JobInfo, jobAllowedRoots, readJobFile } from "./snapshot";
+import { columnsOf, readApprovals } from "./trace-approvals";
 import { laneActiveInWindow, readTraceLanes } from "./trace-lanes";
 import {
 	BRIEF_PREVIEW_CHARS,
@@ -142,17 +142,32 @@ function turnRoot(main: Transcript, live: boolean, failed: boolean, workers: Tra
 	};
 }
 
+/** A session file or dir that vanished mid-read: `gone` instead of throwing (the caller answers `no_session`); anything else still throws. */
+function readOrGone<T>(read: () => T): { value: T } | { gone: true } {
+	try {
+		return { value: read() };
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException)?.code;
+		if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+		return { gone: true };
+	}
+}
+
 /**
  * The trace of a worker's session file: its last turn, from the last `user` message to the end. A session with no
  * `user` message has no turn (`no_session`).
  */
 export function readSessionTrace(file: string, now: number, live: boolean): TurnTrace {
 	// Only the last turn is traced: widen the session's tail window until its last `user` message is covered.
-	const { records, wholeFile } = readTailJsonlRecordsUntil(file, (entries) => lastUserAt(entries) !== undefined);
+	const tail = readOrGone(() => readTailJsonlRecordsUntil(file, (entries) => lastUserAt(entries) !== undefined));
+	if ("gone" in tail) return { ok: false, error: "no_session" };
+	const { records, wholeFile } = tail.value;
 	const startedAt = lastUserAt(records);
 	if (startedAt === undefined) return { ok: false, error: "no_session" };
 	const window = { from: startedAt, to: Number.POSITIVE_INFINITY, live, origin: startedAt };
-	const main = readTranscript(file, window, undefined, records);
+	const mainRead = readOrGone(() => readTranscript(file, window, undefined, records));
+	if ("gone" in mainRead) return { ok: false, error: "no_session" };
+	const main = mainRead.value;
 	// A partial tail cannot tell kept from summarised entries (ids may predate it): no count, not an inflated one.
 	if (!wholeFile) for (const span of main.spans) delete span.compactedTools;
 	return {
@@ -173,7 +188,9 @@ export function readCwdTrace(
 ): TurnTrace {
 	if (cwd === null || cwd === undefined || cwd === "") return { ok: false, error: "no_session" };
 	const dir = ompSessionDirFor(cwd, where.userHome, where.sessionsRoot);
-	const file = existsSync(dir) ? newestSessionFile(dir) : undefined;
+	const fileRead = readOrGone(() => (existsSync(dir) ? newestSessionFile(dir) : undefined));
+	if ("gone" in fileRead) return { ok: false, error: "no_session" };
+	const file = fileRead.value;
 	if (file === undefined) return { ok: false, error: "no_session" };
 	return readSessionTrace(file, where.now, live);
 }
@@ -299,16 +316,6 @@ interface TaskRow {
 	tier: string | null;
 	tier_reason: string | null;
 	tier_confidence: string | null;
-}
-
-/** The columns of `table` (a read-only handle cannot migrate, so an older database may lack newer ones). */
-function columnsOf(db: Database, table: string): Set<string> {
-	return new Set(
-		db
-			.query<{ name: string }, []>(`PRAGMA table_info(${table})`)
-			.all()
-			.map((column) => column.name),
-	);
 }
 
 const sessionOf = (dir: string): string | undefined => (existsSync(dir) ? newestSessionFile(dir) : undefined);
@@ -481,44 +488,6 @@ function workerSpan(worker: Worker, turnStart: number): { span: TraceSpan; trunc
 	};
 }
 
-const APPROVAL_SUMMARY_CHARS = 120;
-
-/**
- * The approvals of `originKey` created in `[from, to)`, oldest first. A pending one past its expiry reads `expired`
- * (the same rule as the snapshot's `waitingOnOwner`). A database without the table or its origin/expiry columns has none.
- */
-function readApprovals(
-	db: Database,
-	originKey: string,
-	window: { from: number; to: number },
-	now: number,
-): TraceApproval[] {
-	const columns = columnsOf(db, "approvals");
-	if (!columns.has("origin_key") || !columns.has("expires_at")) return [];
-	return db
-		.query<
-			{
-				approval_id: string;
-				summary: string;
-				status: ApprovalStatus;
-				created_at: number;
-				expires_at: number;
-				decided_at: number | null;
-			},
-			[string, number, number]
-		>(
-			"SELECT approval_id, summary, status, created_at, expires_at, decided_at FROM approvals WHERE origin_key = ? AND created_at >= ? AND created_at < ? ORDER BY created_at, rowid",
-		)
-		.all(originKey, window.from, window.to)
-		.map((row) => ({
-			id: row.approval_id,
-			summary: maskPersonal(redact(oneLine(row.summary))).slice(0, APPROVAL_SUMMARY_CHARS),
-			status: row.status === "pending" && row.expires_at <= now ? "expired" : row.status,
-			createdAt: row.created_at,
-			decidedAt: row.decided_at,
-		}));
-}
-
 /** Where inbound row `inboundId`'s turn lives: its session file and window, found on an open read-only handle. */
 function locateTurn(
 	db: Database,
@@ -542,7 +511,9 @@ function locateTurn(
 			"SELECT session_dir, session_file FROM origins WHERE origin_key = ?",
 		)
 		.get(turn.origin_key);
-	const file = origin === null ? undefined : (origin.session_file ?? sessionOf(origin.session_dir));
+	let file = origin === null ? undefined : (origin.session_file ?? sessionOf(origin.session_dir));
+	// A recorded file that is gone (rotation, heal, gc) must not hide the live file in the same dir.
+	if (origin !== null && file !== undefined && !existsSync(file)) file = sessionOf(origin.session_dir);
 	if (file === undefined || !existsSync(file)) return { ok: false, error: "no_session" };
 	return { ok: true, originKey: turn.origin_key, state: turn.state, startedAt, to, starts, file };
 }
@@ -562,13 +533,23 @@ export function readTurnTrace(homeDir: string, inboundId: number, now: number, w
 		const { startedAt, to } = turn;
 		const turnLive = turn.state === "dispatched";
 		// The live poll re-reads this every few seconds: trace from the tail reaching back to the dispatch.
-		const { records, wholeFile } = readTailJsonlRecordsSince(turn.file, startedAt);
+		const tail = readOrGone(() => readTailJsonlRecordsSince(turn.file, startedAt));
+		if ("gone" in tail) return { ok: false, error: "no_session" };
+		const { records, wholeFile } = tail.value;
 		const window = { from: startedAt, to, live: turnLive, origin: startedAt };
-		const main = readTranscript(turn.file, window, undefined, records);
+		const mainRead = readOrGone(() => readTranscript(turn.file, window, undefined, records));
+		if ("gone" in mainRead) return { ok: false, error: "no_session" };
+		const main = mainRead.value;
 		// A partial tail cannot tell a kept entry from a summarised one: report no count (see readSessionTrace).
 		if (!wholeFile) for (const span of main.spans) delete span.compactedTools;
-		const found = findWorkers(db, turn.originKey, { from: startedAt, to }, turn.starts, now, where);
-		const built = found.workers.map((worker) => workerSpan(worker, startedAt));
+		const foundRead = readOrGone(() =>
+			findWorkers(db, turn.originKey, { from: startedAt, to }, turn.starts, now, where),
+		);
+		if ("gone" in foundRead) return { ok: false, error: "no_session" };
+		const found = foundRead.value;
+		const builtRead = readOrGone(() => found.workers.map((worker) => workerSpan(worker, startedAt)));
+		if ("gone" in builtRead) return { ok: false, error: "no_session" };
+		const built = builtRead.value;
 		const workers = built.map((entry) => entry.span);
 		const live = turnLive || workers.some((span) => span.status === "running");
 		return {
@@ -603,9 +584,15 @@ export function readTurnSource(homeDir: string, inboundId: number, now: number, 
 	if (!existsSync(dbPath)) return { ok: false, error: "no_database" };
 	const db = new Database(dbPath, { readonly: true, strict: true });
 	try {
-		const turn = locateTurn(db, inboundId);
+		const turnRead = readOrGone(() => locateTurn(db, inboundId));
+		if ("gone" in turnRead) return { ok: false, error: "no_session" };
+		const turn = turnRead.value;
 		if (!turn.ok) return turn;
-		const { workers } = findWorkers(db, turn.originKey, { from: turn.startedAt, to: turn.to }, turn.starts, now, where);
+		const foundRead = readOrGone(() =>
+			findWorkers(db, turn.originKey, { from: turn.startedAt, to: turn.to }, turn.starts, now, where),
+		);
+		if ("gone" in foundRead) return { ok: false, error: "no_session" };
+		const { workers } = foundRead.value;
 		return {
 			ok: true,
 			file: turn.file,

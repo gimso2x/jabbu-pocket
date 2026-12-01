@@ -1,6 +1,7 @@
-// Cost ceiling (`costCap` in config): the ledger day totals and the texts of the turn warning and turn stop.
-// The numbers are omp's own price conversion (`usage.cost.total`), never the provider's bill — an OAuth subscription
-// turn is still priced here, so the ceiling is a runaway brake, not an accounting figure.
+// Cost ceiling (`costCap` in config): the ledger day totals, read from the session files a turn wrote. The live
+// turn-ceiling texts live in `turn-cap.ts`. The numbers are omp's own price conversion (`usage.cost.total`), never
+// the provider's bill — an OAuth subscription turn is still priced here, so the ceiling is a runaway brake, not an
+// accounting figure.
 import { existsSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -16,6 +17,8 @@ export interface WindowCost {
 	calls: number;
 	/** Last entry id read in the main session file, when any entry carries one. */
 	lastEntryId?: string;
+	/** The same totals split by ledger day (`timezone`), earliest first — empty when the window spent nothing. */
+	byDay: Array<{ day: string; cost: number; calls: number }>;
 }
 
 /** `sessionWindowCost` could not find `afterEntryId` inside an existing session file. */
@@ -34,11 +37,6 @@ function entryIdOf(record: unknown): string | undefined {
 	return type === "session" || typeof id !== "string" || id === "" ? undefined : id;
 }
 
-/** `$12.34` — every owner-facing cost text of this module. A positive amount under a cent keeps its significant digits, so a cap of $0.005 never reads "$0.01 passed the cap $0.01". */
-export function usd(value: number): string {
-	return value > 0 && value < 0.01 ? `$${value.toFixed(6).replace(/0+$/, "")}` : `$${value.toFixed(2)}`;
-}
-
 /**
  * The `usage_daily` key of `ms`: the calendar day (`YYYYMMDD`) in the bot's zone (`config.timezone`). The daily
  * ceiling keys on it, so that zone's midnight clears the day's spend.
@@ -47,12 +45,23 @@ export function ledgerDay(ms: number, timezone: string): string {
 	return localDay(ms, timezone);
 }
 
+/** One day's share of a window's cost, keyed by ledger day; `bucketFor` returns a day's bucket, creating it when first seen. */
+type DayShare = { cost: number; calls: number };
+const bucketFor = (map: Record<string, DayShare>, day: string): DayShare => {
+	const bucket = map[day] ?? { cost: 0, calls: 0 };
+	map[day] = bucket;
+	return bucket;
+};
+
 /**
  * The cost of one turn, from the session files it wrote (`src/ops/usage.ts` rules: assistant `message.usage` plus
  * `model_usage` records). The turn's own session counts the entries after `afterEntryId` (the leaf read right before
  * the prompt), so an earlier turn's spend never repeats; sub-agent transcripts (`<stem>/<name>.jsonl`, the files omp
  * writes beside a session) count the records whose `timestamp` falls inside the turn window. Without a cursor (an
  * empty session) the turn's own records are windowed by `timestamp` too.
+ *
+ * `byDay` splits the same totals by ledger day (`timezone`): each record lands on the day of its own `timestamp`,
+ * so a turn straddling midnight charges each day its own spend instead of all of it to the new day.
  *
  * Rejects when the session file is gone or holds no such entry: the caller answers with the live turn total and logs
  * `usage_daily_failed` rather than counting a guess.
@@ -62,6 +71,7 @@ export async function sessionWindowCost(input: {
 	afterEntryId: string | null;
 	from: number;
 	to: number;
+	timezone: string;
 }): Promise<WindowCost> {
 	const text = await readFile(input.sessionFile, "utf8");
 	const records = text.split("\n").flatMap((line) => {
@@ -79,6 +89,13 @@ export async function sessionWindowCost(input: {
 		const ms = Date.parse(at);
 		return Number.isFinite(ms) && ms >= input.from && ms <= input.to;
 	};
+	// The ledger day of one record's own timestamp; a record without a parseable timestamp lands on the charge
+	// day (`to`), as a single-day charge does today.
+	const dayOf = (record: unknown): string => {
+		const raw = typeof record === "object" && record !== null && "timestamp" in record ? record.timestamp : undefined;
+		const at = typeof raw === "string" ? Date.parse(raw) : Number.NaN;
+		return ledgerDay(Number.isFinite(at) ? at : input.to, input.timezone);
+	};
 	let start = 0;
 	if (input.afterEntryId !== null) {
 		const index = records.findIndex((record) => {
@@ -88,37 +105,50 @@ export async function sessionWindowCost(input: {
 		if (index === -1) throw new EntryNotFoundError(input.afterEntryId, input.sessionFile);
 		start = index + 1;
 	}
-	const totals: WindowCost = { cost: 0, calls: 0 };
+	const totals: WindowCost = { cost: 0, calls: 0, byDay: [] };
 	let lastEntryId: string | undefined;
 	// Usage past the last id-bearing record in range is not covered by the cursor the charge advances to, so it
 	// would be charged again on the next turn: hold it until an id-bearing record covers it (its own id covers
-	// its own usage), and let the next charge pick up what is still held then.
-	let pendingCost = 0;
-	let pendingCalls = 0;
+	// its own usage), and let the next charge pick up what is still held then. Held usage keeps its own day, so
+	// a record written before midnight and covered after it still charges to the old day.
+	let pendingDays: Record<string, DayShare> = {};
+	const byDay: Record<string, DayShare> = {};
 	for (const [index, record] of records.entries()) {
 		const usage = usageOf(record);
 		if (usage !== undefined && index >= start && (input.afterEntryId === null ? inWindow(record) : true)) {
-			pendingCalls += 1;
-			pendingCost += num(usage.cost?.total);
+			const day = dayOf(record);
+			const bucket = bucketFor(pendingDays, day);
+			bucket.cost += num(usage.cost?.total);
+			bucket.calls += 1;
 		}
 		const id = entryIdOf(record);
 		if (id !== undefined && (input.afterEntryId !== null ? index >= start - 1 : inWindow(record))) {
 			lastEntryId = id;
-			totals.cost += pendingCost;
-			totals.calls += pendingCalls;
-			pendingCost = pendingCalls = 0;
+			for (const [day, sub] of Object.entries(pendingDays)) {
+				const bucket = bucketFor(byDay, day);
+				bucket.cost += sub.cost;
+				bucket.calls += sub.calls;
+			}
+			pendingDays = {};
 		}
 	}
 	if (lastEntryId !== undefined) totals.lastEntryId = lastEntryId;
 
 	const stem = input.sessionFile.replace(/\.jsonl$/, "");
-	if (stem === input.sessionFile || !existsSync(stem)) return totals;
-	for (const sub of subAgentFiles(stem, 0)) {
-		for (const call of (await subAgentCalls(sub)) ?? []) {
-			if (!inWindowAt(call.at, input.from, input.to)) continue;
-			totals.calls += 1;
-			totals.cost += call.cost;
+	if (stem !== input.sessionFile && existsSync(stem)) {
+		for (const sub of subAgentFiles(stem, 0)) {
+			for (const call of (await subAgentCalls(sub)) ?? []) {
+				if (!inWindowAt(call.at, input.from, input.to)) continue;
+				const bucket = bucketFor(byDay, ledgerDay(call.at, input.timezone));
+				bucket.cost += call.cost;
+				bucket.calls += 1;
+			}
 		}
+	}
+	for (const [day, sub] of Object.entries(byDay).sort(([a], [b]) => (a < b ? -1 : 1))) {
+		totals.cost += sub.cost;
+		totals.calls += sub.calls;
+		totals.byDay.push({ day, cost: sub.cost, calls: sub.calls });
 	}
 	return totals;
 }
@@ -239,30 +269,4 @@ async function subAgentCalls(
 		calls.push({ at, cost: num(usage.cost?.total) });
 	}
 	return calls;
-}
-
-/** The priced cost of one assistant message (`usage.cost.total`); 0 for anything else. */
-export function messageCost(message: unknown): number {
-	if (typeof message !== "object" || message === null) return 0;
-	const { role, usage } = message as { role?: unknown; usage?: unknown };
-	if (role !== "assistant" || typeof usage !== "object" || usage === null) return 0;
-	const costs: unknown = "cost" in usage ? usage.cost : undefined;
-	if (typeof costs !== "object" || costs === null || !("total" in costs)) return 0;
-	return num(costs.total);
-}
-
-/** Multiple of `turnUsd` at which the turn is stopped; below it the cap only warns. */
-export const TURN_STOP_RATIO = 3;
-
-/** Failure-reason prefix of that stop; `#onFinal` reads it as a spend brake, not a broken turn. */
-export const COST_CAP_STOP_PREFIX = "cost_cap: ";
-
-/** The thread notice when a turn first reaches `turnUsd`: the turn goes on, it is only stopped at the multiple. */
-export function turnCapWarnText(cap: number, spent: number): string {
-	return `⚠️ 이번 턴 비용 ${usd(spent)}이 턴 상한 ${usd(cap)}을 넘었습니다. ${usd(cap * TURN_STOP_RATIO)}에서 멈춥니다.`;
-}
-
-/** The failure reason of a turn stopped at 3x the ceiling (`cost_cap`, beside `stuck-loop`). */
-export function turnCapStopReason(cap: number, spent: number): string {
-	return `${COST_CAP_STOP_PREFIX}비용 상한 ${usd(cap)}의 ${TURN_STOP_RATIO}배를 넘어 턴을 멈췄습니다(이번 턴 ${usd(spent)})`;
 }

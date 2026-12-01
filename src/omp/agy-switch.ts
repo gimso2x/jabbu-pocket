@@ -35,10 +35,10 @@ export interface AgyOmpDriverOptions {
 	mcpServers?: () => readonly AgyMcpServer[] | undefined;
 	/** Parent environment source (tests); default `process.env`. */
 	baseEnv?: Record<string, string | undefined>;
-	/** How long each start request (`initialize`, session, config) may take. */
-	startupTimeoutMs?: number;
+	startupTimeoutMs?: number; // how long each start request (`initialize`, session, config) may take
 	/** How long an abort waits for agy's `cancelled` reply before killing the child. */
 	cancelTimeoutMs?: number;
+	promptTimeoutMs?: number; // `session/prompt` silence bound (default 30 min; 0 disables).
 	/** Where an unsupported `setTodos`, a rotation and the ACP lifecycle are reported; absent → not reported. */
 	log?: Logger;
 	/** Origin the driver serves; named in its log events. */

@@ -7,6 +7,7 @@ import type { BranchRule, WorkerAgyConfig } from "../src/config";
 import { DiscordChannel } from "../src/discord/channel";
 import type { HerdrBoardConfig } from "../src/dispatch/board";
 import type { ProcessRunner } from "../src/dispatch/omp";
+import { START_HERDR_TIMEOUT_MS } from "../src/dispatch/omp";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import type { LaneModelTiers } from "../src/model-tiers";
 import { diskHeadroom, type HostLoadReader, IDLE_HOST_LOAD } from "../src/ops/host-resources";
@@ -22,9 +23,9 @@ import {
 	type TaskHostOps,
 	type TaskResumeOps,
 } from "../src/tasks/host";
-import { TaskLedger } from "../src/tasks/ledger";
+import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
 import { buildAcceptedCard, buildAutoLandCard, buildReachedCard } from "../src/tasks/notify";
-import type { TaskMailboxPort } from "../src/tasks/runtime";
+import { herdrRuntime, type TaskMailboxPort } from "../src/tasks/runtime";
 import { agySecretsDirs, agySettings, resolveWorkerTier } from "../src/tasks/worker-tier";
 import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
@@ -153,6 +154,8 @@ interface Harness {
 	logs: string[];
 	/** Every prompt the tool handed to `recordPrompt` (dashboard 마지막 지시). */
 	prompts: HerdrPromptInput[];
+	/** The `timeoutMs` each process run was given. */
+	timeouts: Array<number | undefined>;
 }
 
 function harness(
@@ -203,7 +206,9 @@ function harness(
 	const failFirstPrompt = { value: false };
 	const promptStalled = { value: false };
 	const prompts: HerdrPromptInput[] = [];
-	const run: ProcessRunner = async (cmd) => {
+	const timeouts: Array<number | undefined> = [];
+	const run: ProcessRunner = async (cmd, opts) => {
+		timeouts.push(opts?.timeoutMs);
 		if (options.noHerdr === true && cmd.some((word) => word.endsWith("herdr"))) {
 			throw new Error(`herdr must not run: ${cmd.join(" ")}`);
 		}
@@ -305,6 +310,7 @@ function harness(
 		db,
 		logs,
 		prompts,
+		timeouts,
 	};
 }
 
@@ -702,6 +708,34 @@ describe("jabbu_dispatch taskSpec: resume and read", () => {
 		expect(await call(h, { host: "wsl", name: "remote1", task: "후속" })).toBe(
 			'전달은 했지만 작업 시작이 확인되지 않았습니다(agent_prompt_stalled). 진행 확인: jabbu_dispatch {host:"wsl", name:"remote1"}',
 		);
+	});
+
+	test("non-start herdr calls are bounded at START_HERDR_TIMEOUT_MS (local resume, remote follow-up)", async () => {
+		const h = await started();
+		const beforeResume = h.timeouts.length;
+		await call(h, { taskSpec: { id: "T-20261026-01" }, task: "리뷰 반영해" });
+		const resumeTimeouts = h.timeouts.slice(beforeResume);
+		expect(resumeTimeouts.length).toBeGreaterThan(0);
+		expect(resumeTimeouts.every((timeoutMs) => timeoutMs === START_HERDR_TIMEOUT_MS)).toBe(true);
+		h.agents.add("remote1");
+		const beforeRemote = h.timeouts.length;
+		await call(h, { host: "wsl", name: "remote1", task: "후속" });
+		const remoteTimeouts = h.timeouts.slice(beforeRemote);
+		expect(remoteTimeouts.length).toBeGreaterThan(0);
+		expect(remoteTimeouts.every((timeoutMs) => timeoutMs === START_HERDR_TIMEOUT_MS)).toBe(true);
+	});
+
+	test("herdrRuntime: no caller timeout → START_HERDR_TIMEOUT_MS; an explicit timeout is kept", async () => {
+		const timeouts: Array<number | undefined> = [];
+		const run: ProcessRunner = async (_cmd, opts) => {
+			timeouts.push(opts?.timeoutMs);
+			return { code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false };
+		};
+		const row = { taskId: "T-1", host: null, agent: "t-1", runtime: "herdr" } as unknown as TaskRow;
+		await herdrRuntime(() => ({ run })).status(row);
+		expect(timeouts).toEqual([START_HERDR_TIMEOUT_MS]);
+		await herdrRuntime(() => ({ run, timeoutMs: 20_000 })).status(row);
+		expect(timeouts).toEqual([START_HERDR_TIMEOUT_MS, 20_000]);
 	});
 
 	test("a missing agent is started again in the same worktree", async () => {

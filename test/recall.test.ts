@@ -99,6 +99,12 @@ describe("recallTokens", () => {
 		]);
 		// A particle is only removed when two characters remain; duplicates collapse.
 		expect(recallTokens("서버가 서버 이가 그거 좀 a")).toEqual(["서버", "이가"]);
+		// Stacked particles strip fully (에서+부터, 이랑+도).
+		expect(recallTokens("서버에서부터 친구이랑도 배포")).toEqual(["서버", "친구", "배포"]);
+		// A lone Hangul syllable is a content noun (차), but a lone particle (가) is not a token.
+		expect(recallTokens("저번에 차 얘기")).toEqual(["저번", "차", "얘기"]);
+		// "집에" keeps its 에 (the ≥2-remainder guard), while lone "가" is dropped, not tokenised.
+		expect(recallTokens("집에 가")).toEqual(["집에"]);
 	});
 });
 
@@ -144,6 +150,43 @@ describe("rankRecall", () => {
 		expect(ranked[1]?.score).toBe(0);
 		expect(ranked[2]?.candidate.createdAt).toBe(2);
 		expect(ranked[2]?.score).toBe(0);
+	});
+
+	test("one path mention earns one entity boost, not path: plus file:", () => {
+		// Single doc, n = 1: 4 path-segment tokens (4 × ln(4/3)) + exactly one 1.5 × ln(4/3) boost.
+		const single = rankRecall("src/core/recall.ts", [mk("src/core/recall.ts", 1)]);
+		expect(single[0]?.score).toBeCloseTo(1.5823, 4);
+
+		// A basename-only doc still gets its file: boost: tokens (0.4222) + file: boost (0.2735).
+		const two = rankRecall("src/core/recall.ts", [mk("src/core/recall.ts", 1), mk("recall.ts", 2)]);
+		expect(two[0]?.candidate.createdAt).toBe(1);
+		expect(two[1]?.score).toBeCloseTo(0.6957, 4);
+	});
+
+	test("a dismissive path mention no longer outranks the substantive topical doc", () => {
+		// At base the double boost (2 × 1.5 × ln 2) kept the dismissive mention first (4.85 vs 4.36);
+		// with one boost it falls below the topical doc (3.81 vs 4.36).
+		const ranked = rankRecall("src/core/recall.ts 배포 설정 가이드 주의", [
+			mk("src/core/recall.ts 말고 다른 얘기 길게 채움 채움 채움 채움", 1),
+			mk("배포 설정 가이드 주의 배포 설정 가이드 주의 배포 설정 가이드 주의", 2),
+		]);
+		expect(ranked[0]?.candidate.createdAt).toBe(2);
+	});
+
+	test("a stacked-particle form matches the bare stem (서버에서부터 = 서버)", () => {
+		// At base the stacked form kept a residual particle and scored 0.18 vs 0.88; after the
+		// looped strip both docs share 서버+배포 and score identically.
+		const ranked = rankRecall("저번에 서버 배포", [mk("서버 배포 설정", 1), mk("서버에서부터 배포 설정", 2)]);
+		expect(ranked[0]?.score).toBeGreaterThan(0);
+		expect(ranked[0]?.score).toBe(ranked[1]?.score);
+	});
+
+	test("a one-character Korean noun matches (저번에 차 얘기 finds 차 보험 갱신)", () => {
+		// At base 차 was dropped as a < 2-character token, so the exact-topic doc scored 0.
+		const ranked = rankRecall("저번에 차 얘기", [mk("차 보험 갱신", 1), mk("회의록 정리", 2)]);
+		expect(ranked[0]?.candidate.createdAt).toBe(1);
+		expect(ranked[0]?.score).toBeGreaterThan(0);
+		expect(ranked[1]?.score).toBe(0);
 	});
 });
 

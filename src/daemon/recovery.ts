@@ -8,6 +8,7 @@ import type { Logger } from "../log";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { closingAnswer, turnAnswerParts } from "../omp/answers";
 import { entryText, type OmpEntry, type OmpSessionDriver } from "../omp/driver";
+import { type CommittedTurn, flushDeadTurnHeads } from "../ops/turn-heads";
 import type { Store } from "../store/db";
 import type { InboundRow } from "../store/db-rows";
 import { taskClosed } from "./daemon-task-resume";
@@ -141,6 +142,8 @@ export interface RecoveryDeps {
 	now?: () => number;
 	/** Repositories whose `.git/index.lock` a resumed turn of this origin is told about (its cwd). */
 	lockRepos?: (originKey: string) => readonly string[];
+	/** A dead turn's wiki turn note: the daemon's `recordTurn`; absent = the turn leaves no turn note. */
+	recordDeadTurnHeads?: (turn: CommittedTurn) => Promise<void>;
 }
 
 export interface RecoveryResult {
@@ -272,6 +275,8 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 					result.answered += 1;
 					log.info("recovery_answered", { origin: originKey, id: lead.platformMessageId, opRef });
 				}
+				// A resumed turn owns its own range (its before-HEADs already include the dead turn's commits).
+				if (resumed === undefined) await flushDeadTurnHeads(deps, originKey, opRef, lead.threadRef);
 			}
 		} catch (error) {
 			// One origin's settle failure must not abort the boot: its rows stay dispatched for the next start.
