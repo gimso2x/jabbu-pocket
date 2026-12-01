@@ -1,12 +1,7 @@
 import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import { confidentBand } from "../lanes/land";
 import { readAutoLandHold } from "../ops/apply";
-import {
-	parseTaskCancelAction,
-	parseTaskMergeActionId,
-	parseTaskRecommendActionId,
-	type TaskCard,
-} from "../tasks/card-buttons";
+import { parseTaskCancelAction, parseTaskMergeActionId, type TaskCard } from "../tasks/card-buttons";
 import { evaluateTask, memoryTaskChecks } from "../tasks/evaluate";
 import type { TaskGateHooks } from "../tasks/gate";
 import { landTask, type TaskLandOutcome, type TaskLandResult, taskLandHold } from "../tasks/land";
@@ -17,7 +12,7 @@ import type { PrLandRetry } from "../tasks/pr-land-retry";
 import { recordWithConfig } from "../tasks/records";
 import { AUTO_LAND_MARKER, AUTO_LAND_TEXT, MERGE_REJECTED_NOTE, TASK_LANDING_NOTE } from "./daemon-constants";
 import { approvalOf, autoLandPolicy, type DaemonContext } from "./daemon-context";
-import { handleTaskCancelAction, handleTaskRecommendAction, type TaskCardButtonHost } from "./daemon-task-cancel";
+import { handleTaskAnswerAction, handleTaskCancelAction, type TaskCardButtonHost } from "./daemon-task-cancel";
 import {
 	ingestOwnerText,
 	LAND_DRAINING_NOTE,
@@ -261,7 +256,7 @@ export class DaemonTaskLanding {
 		const config = this.#ctx.options.config; // live: dispatchHosts and recordsRepo are reloadable
 		if (row.runtime === "herdr" && row.host !== null && !Object.hasOwn(config.dispatchHosts ?? {}, row.host))
 			return undefined; // removed host: the commit below throws for it, so skip first
-		await recordWithConfig(config, this.#ctx.store?.tasks.get(row.taskId) ?? row, this.#ctx.log);
+		await recordWithConfig(config, row, this.#ctx.log, this.#ctx.store?.tasks);
 		const hosts = config.dispatchHosts;
 		const entry = row.host !== null && hosts && Object.hasOwn(hosts, row.host) ? hosts[row.host] : undefined;
 		if (row.runtime === "herdr" && (row.host === null ? !config.herdr : !entry)) return undefined;
@@ -303,9 +298,8 @@ export class DaemonTaskLanding {
 	): Promise<void> | undefined {
 		const taskId = parseTaskMergeActionId(actionId);
 		if (taskId !== undefined) return this.handleTaskMerge(taskId, channel, messageTs);
-		const recommended = parseTaskRecommendActionId(actionId);
-		if (recommended !== undefined)
-			return handleTaskRecommendAction(this.#buttonHost(), recommended, value, channel, messageTs);
+		const answered = handleTaskAnswerAction(this.#buttonHost(), actionId, value, channel, messageTs);
+		if (answered !== undefined) return answered;
 		const cancel = parseTaskCancelAction(actionId);
 		if (cancel !== undefined) return handleTaskCancelAction(this.#buttonHost(), cancel, value, channel, messageTs);
 		return undefined;
@@ -368,7 +362,7 @@ export class DaemonTaskLanding {
 		};
 	}
 
-	/** A `다시 요청` click on a timed-out approval card: the owner asks the requesting thread to put the request up again (a new turn; approving takes a click on the new card). One click per approval per process. */
+	/** A `다시 요청` click on a timed-out approval card: the owner asks the requesting thread to put the request up again (a new turn; approving takes a click on the new card). One successful click per approval per process; a failed re-ask leaves the button live. */
 	async handleApprovalRetry(
 		approvalId: string,
 		channel: string | undefined,
@@ -380,25 +374,22 @@ export class DaemonTaskLanding {
 			return;
 		}
 		this.#retryClicks.add(approvalId);
-		const clicked = channel === undefined || messageTs === undefined ? undefined : { channel, ts: messageTs };
-		const redraw = (note: string) => approvalOf(this.#ctx).redrawCards(approvalId, note, clicked);
+		const clicked = channel === undefined || messageTs === undefined ? undefined : `${channel}:${messageTs}`;
+		const redraw = (note: string, keep = false) => approvalOf(this.#ctx).redrawCards(approvalId, note, clicked, keep);
 		const row = this.#ctx.store?.getApproval(approvalId);
 		const thread = row?.originThreadRef ? parseThreadRef(row.originThreadRef) : undefined;
-		const refused =
-			row === undefined
-				? "승인 기록 없음"
-				: row.status !== "expired"
-					? `상태 ${row.status}`
-					: thread === undefined || thread.threadTs === TOP_LEVEL_TS
-						? "요청 스레드를 알 수 없음"
-						: undefined;
-		if (refused !== undefined || row === undefined || thread === undefined) {
+		if (row === undefined || row.status !== "expired" || thread === undefined || thread.threadTs === TOP_LEVEL_TS) {
 			const reason = row === undefined ? "not_found" : row.status !== "expired" ? row.status : "bad_thread";
+			const why =
+				reason === "not_found"
+					? "승인 기록 없음"
+					: reason === "bad_thread"
+						? "요청 스레드를 알 수 없음"
+						: `상태 ${reason}`;
 			log.info("approval_retry_ignored", { id: approvalId, reason });
-			await redraw(`⚠️ 다시 요청할 수 없음 (${refused})`);
+			await redraw(`⚠️ 다시 요청할 수 없음 (${why})`);
 			return;
 		}
-		await redraw(`▶ 다시 요청됨 · ${this.#ctx.clockFormat.format(this.#ctx.clock.now())}`);
 		const firstLine = row.summary.split("\n")[0] ?? "";
 		const posted: { ts?: string } = {};
 		try {
@@ -411,6 +402,7 @@ export class DaemonTaskLanding {
 				posted,
 			);
 			if (outcome !== "dropped" && outcome !== "card_rejected") {
+				await redraw(`▶ 다시 요청됨 · ${this.#ctx.clockFormat.format(this.#ctx.clock.now())}`);
 				log.info("approval_retry_requested", { id: approvalId, marker: posted.ts, outcome });
 				this.#ctx.store?.setCursor(`approval_retry:${approvalId}`, String(this.#ctx.clock.now()));
 				return;
@@ -420,10 +412,11 @@ export class DaemonTaskLanding {
 			log.warn("approval_retry_inject_rejected", {
 				id: approvalId,
 				reason: "error",
-				...(posted.ts === undefined ? {} : { marker: posted.ts }),
+				marker: posted.ts,
 				error: String(error),
 			});
 		}
-		await redraw("⚠️ 다시 요청을 넣지 못함 — 스레드에 직접 다시 요청해 주세요");
+		this.#retryClicks.delete(approvalId);
+		await redraw("⚠️ 다시 요청을 넣지 못함 — 스레드에 직접 다시 요청해 주세요", true);
 	}
 }

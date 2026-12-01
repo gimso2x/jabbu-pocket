@@ -11,7 +11,26 @@ import { redactThenClip } from "../redact";
 import { docsDirOf, docsDirUnder, type ParsedProgress, parseProgress, taskDocsCommitTitle } from "./docs";
 import { type HostResult, readRegularFile, resolveTaskHost, type TaskHostOps, type TaskResumeOps } from "./host";
 import type { TaskRow } from "./ledger";
+import {
+	closedRecordsNoticeKey,
+	insideWorktree,
+	RECORDS_CLOSE_RETRY_MS,
+	RECORDS_CLOSED_SKIP_BACKOFF_MS,
+	RECORDS_TICKER_MAX_TRACKED,
+	type RecordStatusResult,
+	type RecordsCommit,
+	recordClosedTasks,
+} from "./records-closed";
 import { checkResume, type ResumeCheck } from "./resume-check";
+
+export {
+	closedRecordsNoticeKey,
+	insideWorktree,
+	RECORDS_CLOSE_RETRY_MS,
+	RECORDS_CLOSED_SKIP_BACKOFF_MS,
+	type RecordsCommit,
+	recordClosedTasks,
+};
 
 /** A host read that throws (unsafe input, ssh spawn) is a failed read like any other. */
 export async function settled<T>(read: () => Promise<HostResult<T>>): Promise<HostResult<T>> {
@@ -45,26 +64,13 @@ export async function readResumeCheck(
 export const TASK_DOC_NAMES = ["context.md", "spec.md", "PROGRESS.md", "outcome.md"] as const;
 /** A working task's records are committed at most this often (when their content changed). */
 export const RECORDS_COMMIT_INTERVAL_MS = 30 * 60_000;
-/** Attempts the sweep's records ticker remembers, at most (closed tasks never visit it again). */
-const RECORDS_TICKER_MAX_TRACKED = 500;
-/** A closed task's final records commit is retried this long after it closed (the sweep never visits a closed task). */
-export const RECORDS_CLOSE_RETRY_MS = 24 * 60 * 60_000;
 /** `index.lock` held by somebody else (the owner committing a spec in the same checkout): tries before giving up. */
 const LOCK_TRIES = 3;
-
-/** The one switch between the two modes: the documents sit inside the worktree (committed on the branch) or not. */
-export const insideWorktree = (row: Pick<TaskRow, "worktree" | "docsDir">): boolean =>
-	row.docsDir.startsWith(`${row.worktree}/`);
 
 /** The records root a task's `docsDir` is under: `recordsRepo` for a local task, a host's `recordsDir` for a remote one. */
 export function recordsRootOf(row: Pick<TaskRow, "taskId" | "docsDir">): string {
 	return row.docsDir.slice(0, row.docsDir.length - docsDirUnder("", row.taskId).length);
 }
-
-export type RecordsCommit =
-	| { state: "committed"; sha: string }
-	| { state: "clean" }
-	| { state: "failed"; error: string };
 
 /** One records commit at a time in this process: two tasks committing to one checkout would race on `index.lock`. */
 let queue: Promise<unknown> = Promise.resolve();
@@ -175,7 +181,7 @@ export function recordsTicker(
 	},
 	ops: (row: TaskRow) => Pick<TaskHostOps, "readFile">,
 	git: GitRunner = defaultGit,
-): (row: TaskRow) => Promise<void> {
+): (row: TaskRow) => Promise<RecordStatusResult> {
 	const last = new Map<string, { status: string; at: number }>();
 	return async (row) => {
 		const repo = ctx.options.config.recordsRepo;
@@ -187,7 +193,7 @@ export function recordsTicker(
 		if (result?.state === "failed" || result?.state === "skipped") {
 			// Not marked: the next round tries again instead of waiting out the interval on a transient failure.
 			ctx.log.warn("records_commit_failed", { task: row.taskId, ...result });
-			return;
+			return result;
 		}
 		if (result === undefined) return;
 		last.set(row.taskId, { status: row.status, at });
@@ -195,6 +201,7 @@ export function recordsTicker(
 			const oldest = last.keys().next().value;
 			if (oldest !== undefined) last.delete(oldest);
 		}
+		return result;
 	};
 }
 
@@ -205,19 +212,6 @@ export const taskHostOf = (
 ) => resolveTaskHost(host, config.dispatchHosts, { recordsRepo: config.recordsRepo });
 
 /**
- * Retries the final records commit of tasks closed (`done`/`cancelled`) in the last `RECORDS_CLOSE_RETRY_MS` (the
- * sweep never visits them: they are not `listActive`). A failed commit is only a missed retry: the next sweep tries
- * again until it lands.
- */
-export async function recordClosedTasks(
-	ledger: { listClosedSince(since: number): TaskRow[] },
-	record: (row: TaskRow) => Promise<void>,
-	now: number,
-): Promise<void> {
-	for (const row of ledger.listClosedSince(now - RECORDS_CLOSE_RETRY_MS)) await record(row);
-}
-
-/**
  * `recordStatus` with the ops and `recordsRepo` of a config: the last commit of a closed task (`closeTaskAgent`). A
  * failed or skipped commit is warned here: the sweep never visits a closed task, so nobody else would see it.
  */
@@ -225,10 +219,17 @@ export const recordWithConfig = async (
 	config: Parameters<typeof taskHostOf>[0],
 	row: TaskRow,
 	log: { warn(event: string, fields?: Record<string, unknown>): void },
+	ledger?: { get?: (taskId: string) => TaskRow | undefined; recordNotice(taskId: string, key: string): boolean },
 ) => {
-	const result = await recordStatus(row, taskHostOf(config, row.host), config.recordsRepo);
+	const current = ledger?.get?.(row.taskId) ?? row;
+	const result = await recordStatus(current, taskHostOf(config, current.host), config.recordsRepo);
 	if (result !== undefined && (result.state === "failed" || result.state === "skipped"))
-		log.warn("records_commit_failed", { task: row.taskId, ...result });
+		log.warn("records_commit_failed", { task: current.taskId, ...result });
+	else if (
+		(current.status === "done" || current.status === "cancelled") &&
+		(result?.state === "committed" || result?.state === "clean")
+	)
+		ledger?.recordNotice(current.taskId, closedRecordsNoticeKey(current.status));
 	return result;
 };
 
