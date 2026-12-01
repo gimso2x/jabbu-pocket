@@ -75,7 +75,7 @@ import {
 } from "./db-schema";
 import { columnsOf, migrateInbound } from "./db-sending";
 import { deliveryClaimWhere } from "./delivery-claim";
-import { countIncident, readOpsIncidents, resolveIncidents } from "./incidents";
+import { countIncident, resolveIncidents } from "./incidents";
 import { laneDurationSamples, TURN_SAMPLE_LIMIT, TURN_SAMPLE_WINDOW_MS } from "./lane-duration";
 import { dropRemovedTables } from "./removed-tables";
 import { migrateOldNames } from "./rename-migration";
@@ -1453,10 +1453,6 @@ export class Store {
 	/** Marks the scope's open incidents resolved, so the same condition re-alerts when it comes back. */
 	resolveAlertIncidents(scope: string): void {
 		resolveIncidents(this.db, "alert_incidents", scope, this.clock.now());
-	}
-
-	opsIncidents(limit: number) {
-		return readOpsIncidents(this.db, limit);
 	}
 
 	// ---- herdr prompts (dashboard 마지막 지시) ----

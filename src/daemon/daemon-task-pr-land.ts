@@ -148,7 +148,7 @@ export class DaemonTaskPrLand {
 			await deps.stopChecks?.(row.taskId);
 			const prepared = isRemoteMode(landMode)
 				? await prepareRemote(this.#remoteEnv(deps.git ?? defaultGit), row, landMode, deps)
-				: await prepareLocal(row, deps, this.#tools(), landMode.config.remote ?? "origin", record?.prLand);
+				: await prepareLocal(row, deps, this.#tools(), landMode.config, record?.prLand, this.#ctx.log);
 			if ("stop" in prepared) return this.#stopped(row, prepared.stop);
 			const { sha, baseBranch } = prepared;
 			if ("rework" in prepared) {

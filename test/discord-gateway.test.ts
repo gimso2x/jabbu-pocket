@@ -840,6 +840,29 @@ describe("DiscordGateway", () => {
 		expect(timers.delays()).not.toContain(30_000);
 	});
 
+	test("a HELLO whose heartbeat_interval is beyond a timer's reach is a bad hello: no Identify, no beat, backoff", async () => {
+		// Sent as raw JSON: `1e999` only reaches the client as Infinity through the wire, not through `JSON.stringify`.
+		for (const literal of ["1e999", String(2 ** 31), "1e21"]) {
+			const h = startHarness();
+			harness = h;
+			h.hello = false;
+			const timers = new FakeTimers();
+			const { gw, rec } = make(h, timers);
+			void gw.start().catch(() => undefined);
+			await h.until(() => h.conns.length === 1);
+			h.conns[0]?.ws.send(`{"op":10,"d":{"heartbeat_interval":${literal}}}`);
+			await h.until(() => rec.reconnects.length >= 1 || opsOf(h.conns[0]).includes(2));
+			expect(rec.reconnects).toEqual(["bad hello"]);
+			expect(rec.errors).toContain("discord hello with an unusable heartbeat_interval");
+			expect(opsOf(h.conns[0])).not.toContain(2);
+			expect(timers.delays()).toEqual([100]);
+			gateway?.stop();
+			h.stop();
+			gateway = undefined;
+			harness = undefined;
+		}
+	});
+
 	test("a READY without resume_gateway_url is reported, closed and identified anew after the backoff", async () => {
 		const h = startHarness();
 		harness = h;

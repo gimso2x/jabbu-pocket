@@ -43,12 +43,15 @@ function convertPlain(text: string): string {
 			return trimmed !== "" && !trimmed.startsWith("@here") && !trimmed.startsWith("@everyone") ? trimmed : word;
 		})
 		.replace(/<#([0-9]+)\|[^>]{0,200}>/g, "<#$1>")
-		// The label may not contain `[]()`: a label with `](` in it would move the link target into the label's own URL.
+		// A label may carry brackets and parentheses of its own; only `](` is refused, since it would close the link text
+		// early and move the link target into the label's own URL.
 		.replace(
-			/<((?:https?|mailto):[^|>\s]{1,512})\|([^>[\]()]{1,500})>/g,
+			/<((?:https?|mailto):[^|>\s]{1,512})\|((?:(?!\]\()[^>]){1,500})>/g,
 			(_, u: string, t: string) => `[${t}](${stash(u)})`,
 		)
-		.replace(/<((?:https?|mailto):[^|>\s]{1,512})>/g, (_, u: string) => stash(u))
+		// A bare token another `>` follows before any whitespace (`<https://a/b>` cut out of `<https://a/b>` + `b>`) held a
+		// raw `>` in its URL: converting it would stitch the tail onto the URL, so the text stays as written.
+		.replace(/<((?:https?|mailto):[^|>\s]{1,512})>(?![^\s<>]*>)/g, (_, u: string) => stash(u))
 		.replace(/(?:https?|mailto):(?:[^\s<>()[\]]|\([^\s<>()]*\))+/g, (u: string, offset: number, src: string) => {
 			const prev = offset > 0 ? src[offset - 1] : "";
 			if ((prev === "*" || prev === "~") && u.endsWith(prev) && u.length > 1) {

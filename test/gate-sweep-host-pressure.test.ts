@@ -1,3 +1,4 @@
+import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,14 +13,8 @@ import { ROOMY_STATFS } from "../src/ops/test-host-hooks";
 import { redact } from "../src/redact";
 import { Store } from "../src/store/db";
 
-/**
- * R32 F2: skipping `host_pressure` while `config.opsPanel` is set froze the gate's `#gateStates` entry and its
- * `gate:host_pressure` incident row — a hold alerted before the panel was enabled stayed `alerted` in the ledger
- * indefinitely, and disabling the panel later resumed from the frozen entry and posted a stale recovery DM.
- * The skip is now a handover: the state entry is dropped and the incident resolved, so a later un-skip starts from
- * a clean first observation (like the `closed_at_boot` path).
- */
-describe("GateSweep host_pressure handover to the #ops panel", () => {
+/** `host_pressure` alerts and recovers through the ordinary gate path: open notice, recovery notice, incident resolved. */
+describe("GateSweep host_pressure", () => {
 	let home: string;
 	let now: number;
 	let load15: number;
@@ -96,47 +91,33 @@ describe("GateSweep host_pressure handover to the #ops panel", () => {
 		rmSync(home, { recursive: true, force: true });
 	});
 
-	const hostPressureRow = () => store.opsIncidents(5).recent.find((row) => row.scope === "gate:host_pressure");
+	const hostPressureRow = () =>
+		(store as unknown as { db: Database }).db
+			.query("SELECT status FROM alert_incidents WHERE scope = 'gate:host_pressure'")
+			.get() as { status: string } | null;
 
-	test("enabling opsPanel resolves the alerted incident and a later un-skip posts no stale recovery", async () => {
-		// Pressure open with no panel: one open alert, incident alerted.
+	test("an open gate alerts once, quiet repeats stay silent, and recovery posts one notice then resolves the incident", async () => {
 		await sweep.sweep();
 		expect(notices).toHaveLength(1);
 		expect(notices[0]).toContain("게이트 host_pressure 열림");
 		expect(hostPressureRow()).toMatchObject({ status: "alerted" });
 
-		// The panel takes over mid-lifetime (opsPanel is a live reload field): the skip hands the gate over.
-		config.opsPanel = { channelId: "ops-channel" };
 		now += 2000;
 		await sweep.sweep();
 		expect(notices).toHaveLength(1);
-		expect(hostPressureRow()).toMatchObject({ status: "resolved" });
 
-		// The panel is disabled again and the pressure has cleared under its watch: a clean first observation,
-		// not a stale recovery DM for the hold the panel already owned.
-		delete config.opsPanel;
 		load15 = 0;
 		now += 2000;
 		await sweep.sweep();
-		expect(notices).toHaveLength(1);
-		expect(hostPressureRow()).toMatchObject({ status: "resolved" });
-	});
-
-	test("pressure still open after the panel is disabled re-alerts as a fresh first observation", async () => {
-		await sweep.sweep();
-		expect(notices).toHaveLength(1);
-		expect(hostPressureRow()).toMatchObject({ status: "alerted" });
-
-		config.opsPanel = { channelId: "ops-channel" };
-		now += 2000;
-		await sweep.sweep();
-		expect(hostPressureRow()).toMatchObject({ status: "resolved" });
-
-		delete config.opsPanel;
-		now += 2000;
-		await sweep.sweep();
 		expect(notices).toHaveLength(2);
-		expect(notices[1]).toContain("게이트 host_pressure 열림");
+		expect(notices[1]).toContain("게이트 host_pressure 회복");
 		expect(hostPressureRow()).toMatchObject({ status: "alerted" });
+
+		for (let i = 0; i < 2; i++) {
+			now += 2000;
+			await sweep.sweep();
+		}
+		expect(notices).toHaveLength(2);
+		expect(hostPressureRow()).toMatchObject({ status: "resolved" });
 	});
 });
