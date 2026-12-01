@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkOmpRuntime, checkOmpRuntimeSync } from "../src/omp/runtime-check";
+import { isTransientSpawnError } from "../src/omp/runtime-problem";
 import { collectGates } from "../src/ops/gates";
 
 const root = mkdtempSync(join(tmpdir(), "jabbu-r32-gates-f1-"));
@@ -68,5 +69,25 @@ describe("r32 gates F1: failed omp runtime verdicts are remembered like good one
 		const second = collectGates({ homeDir: home, now, ompExecutable: exe }).find((g) => g.name === "omp_runtime");
 		expect(second).toEqual(first);
 		expect(spawns(counter)).toBe(1);
+	});
+});
+
+describe("spawn failures are remembered like other verdicts, unless they may clear by themselves", () => {
+	test("a spawn failure is remembered: the next check returns the same verdict instead of spawning again", async () => {
+		// A directory passes the identity check (realpath, X_OK, stat) but cannot be run.
+		const dir = mkdtempSync(join(root, "dir-"));
+		const first = await checkOmpRuntime(dir);
+		expect(first?.code).toBe("omp_executable_missing");
+		expect(first?.detail).toMatch(/^error=EACCES /);
+		expect(await checkOmpRuntime(dir)).toBe(first);
+		expect(checkOmpRuntimeSync(dir)).toBe(first);
+	});
+
+	test("only an errno that may clear by itself is not a verdict to remember", () => {
+		const spawnError = (code: string) => Object.assign(new Error("spawn failed"), { code });
+		for (const code of ["EAGAIN", "EMFILE", "ENFILE", "ENOMEM"])
+			expect(isTransientSpawnError(spawnError(code))).toBe(true);
+		for (const code of ["ENOENT", "EACCES", "E2BIG"]) expect(isTransientSpawnError(spawnError(code))).toBe(false);
+		expect(isTransientSpawnError(new Error("spawn failed"))).toBe(false);
 	});
 });

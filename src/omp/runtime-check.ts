@@ -13,19 +13,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { killTree } from "../core/terminate-tree";
 import { buildChildEnv } from "./env";
+import { errProblem, isTransientSpawnError, type OmpRuntimeProblem, problem } from "./runtime-problem";
 
-/**
- * Why `ompExecutable` cannot host an RPC child, checked before every spawn, by the `omp_runtime` gate, `jabbu-pocket doctor`
- * and `jabbu-pocket omp trial`. The child is the executable itself (the package's `dist/cli.js` or the standalone binary), so
- * the only requirement is that it runs and names itself `omp/<x.y.z>`.
- */
-export interface OmpRuntimeProblem {
-	code: "omp_executable_missing";
-	/** Short `key=value` detail for gates and logs. */
-	detail: string;
-	/** Human-readable cause with the fix. */
-	message: string;
-}
+export type { OmpRuntimeProblem };
 
 const VERSION_TIMEOUT_MS = 15_000;
 const VERSION_LINE = /^omp\/(\d+\.\d+\.\d+\S*)/;
@@ -38,11 +28,6 @@ const knownProblems = new Map<string, OmpRuntimeProblem>();
 function rememberProblem(key: string, failure: OmpRuntimeProblem): OmpRuntimeProblem {
 	knownProblems.set(key, failure);
 	return failure;
-}
-
-function errProblem(executable: string, error: unknown, verb: string): OmpRuntimeProblem {
-	const reason = error instanceof Error && "code" in error ? String(error.code) : String(error);
-	return problem(executable, `error=${reason}`, `${executable} cannot be ${verb} (${reason})`);
 }
 
 function identity(executable: string): string | OmpRuntimeProblem {
@@ -60,14 +45,6 @@ const killGroup = (pid: number): void => killTree(pid, "SIGKILL");
 
 const timeoutProblem = (executable: string, timeoutMs: number): OmpRuntimeProblem =>
 	problem(executable, "error=timeout", `\`${executable} --version\` did not finish within ${timeoutMs / 1000}s`);
-
-function problem(executable: string, detail: string, cause: string): OmpRuntimeProblem {
-	return {
-		code: "omp_executable_missing",
-		detail: `${detail} path=${executable}`,
-		message: `${cause}; point ompExecutable at an omp executable (\`command -v omp\`, or the standalone binary / dist/cli.js of the package).`,
-	};
-}
 
 /** The verdict on one `--version` run; a version is remembered under `key`. */
 function verdict(
@@ -122,7 +99,8 @@ export async function checkOmpRuntime(
 		const [stdout, stderr, exitCode] = result;
 		return verdict(executable, key, { exitCode, stdout, stderr });
 	} catch (error) {
-		return errProblem(executable, error, "run");
+		const failure = errProblem(executable, error, "run");
+		return isTransientSpawnError(error) ? failure : rememberProblem(key, failure);
 	} finally {
 		// Never fire after a normal exit: the pgid may be reused by then.
 		clearTimeout(timer);
@@ -165,7 +143,8 @@ export function checkOmpRuntimeSync(
 			stderr: readFileSync(join(dir, "err"), "utf8"),
 		});
 	} catch (error) {
-		return errProblem(executable, error, "run");
+		const failure = errProblem(executable, error, "run");
+		return isTransientSpawnError(error) ? failure : rememberProblem(key, failure);
 	} finally {
 		for (const fd of [outFd, errFd]) if (fd !== undefined) closeSync(fd);
 		if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
