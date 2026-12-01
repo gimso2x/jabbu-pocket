@@ -754,10 +754,7 @@ export class MonitorLedger {
 		if (cleared > 0) this.resolveMonitorIncidents(monitorId);
 	}
 
-	/**
-	 * A successful run (delivered or deliberately silent) resolves the monitor's open incidents; with `signature`
-	 * only that one, for an expired notice that stood for it.
-	 */
+	/** A successful run resolves the monitor's open incidents; with `signature` only that one (an expired notice's). */
 	resolveMonitorIncidents(monitorId: string, signature?: string): void {
 		resolveIncidents(this.#db, "monitor_incidents", monitorId, this.#clock.now(), signature);
 	}
