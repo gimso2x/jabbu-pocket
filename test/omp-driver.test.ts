@@ -1370,9 +1370,15 @@ function tailRouter(peer: FakeOmpPeer) {
 		return seen.promise;
 	};
 	let counter = 0;
-	const route = async (text: string): Promise<string> => {
+	const route = async (text: string, threadRef?: string): Promise<string> => {
 		const id = `t${++counter}`;
-		await router.route({ platformMessageId: id, originKey: MAILBOX_ORIGIN, ownerVerified: true, text, threadRef: id });
+		await router.route({
+			platformMessageId: id,
+			originKey: MAILBOX_ORIGIN,
+			ownerVerified: true,
+			text,
+			threadRef: threadRef ?? id,
+		});
 		return id;
 	};
 	const rows = () => store.listDeliveries({ originKey: MAILBOX_ORIGIN }).map((d) => [d.opRef, d.body]);
@@ -1465,6 +1471,49 @@ describe("osa-session-settled: the mailbox side of the wait", () => {
 			expect(failure).toHaveLength(1);
 			expect(failure[0]?.[1]).toContain("provider down");
 			expect(failure[0]?.[1]?.split("\n")).toHaveLength(1);
+		} finally {
+			await harness.close();
+		}
+	});
+
+	test("AC-1 ⑤: during tail wait, a steered/mid run ending with awaitingAsyncWork flushes its answer before session_settled", async () => {
+		const MID = "진행률 50%, 남은 백그라운드 작업 완료 후 이어서 보고할게요.";
+		const peer = tailPeer({ settled: false }, LATE);
+		const harness = tailRouter(peer);
+		try {
+			const { id, opRef } = await unsettledTurn(peer, harness);
+			await harness.route("진행률 어때?", id);
+			await peer.command((c) => c.type === "steer");
+			await harness.untilLog("event=steer_delivered");
+
+			peer.push({ type: "agent_start" });
+			peer.push({ type: "message_start", message: assistant(MID, "stop") });
+			peer.push({ type: "message_end", message: assistant(MID, "stop") });
+			peer.push({
+				type: "agent_end",
+				messages: [assistant(MID, "stop")],
+				isTerminal: false,
+				awaitingAsyncWork: true,
+			});
+			await harness.untilLog("index=1");
+			expect(harness.rows()).toEqual([
+				[`${opRef}:interim:0`, FIRST],
+				[`${opRef}:interim:1`, MID],
+			]);
+
+			const ended = harness.router.mailbox(MAILBOX_ORIGIN).whenTurnEnds();
+			peer.push({ type: "agent_start" });
+			peer.push({ type: "message_start", message: assistant(LATE, "stop") });
+			peer.push({ type: "message_end", message: assistant(LATE, "stop") });
+			peer.push({ type: "agent_end", messages: [assistant(LATE, "stop")] });
+			peer.push({ type: "session_settled" });
+			await ended;
+			await harness.router.sweepIdle();
+			expect(harness.rows()).toEqual([
+				[`${opRef}:interim:0`, FIRST],
+				[`${opRef}:interim:1`, MID],
+				[opRef, LATE],
+			]);
 		} finally {
 			await harness.close();
 		}

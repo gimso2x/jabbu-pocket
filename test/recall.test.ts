@@ -125,6 +125,13 @@ describe("rankRecall", () => {
 		expect(ranked[3]?.score).toBe(0);
 	});
 
+	test("a list-marker candidate no longer outranks the topical doc on #12", () => {
+		// At base the list marker `#12` added a ref-entity boost (1.92 vs 0.88); after the
+		// line-start guard the marker is not an entity, the scores tie, and the newer topical doc wins.
+		const ranked = rankRecall("저번에 #12 항목 확인", [mk("#12 항목 정리", 1), mk("항목 확인 정리", 2)]);
+		expect(ranked[0]?.candidate.createdAt).toBe(2);
+	});
+
 	test("past-reference scaffolding words do not score, so the topical answer outranks another past question", () => {
 		const ranked = rankRecall("저번에 말한 배포 스크립트 경로 뭐였지", [
 			mk("배포 스크립트 경로 /opt/x", 1),
@@ -536,6 +543,19 @@ describe("recallEntities", () => {
 			expect.arrayContaining(["task:t-20261130-01", "ref:#749", "sha:6bdbce5"]),
 		);
 		expect(recallEntities("커밋 6bdbce5 확인")).toEqual(expect.arrayContaining(["sha:6bdbce5"]));
+	});
+
+	test("slash-joined ordinary words are not repos", () => {
+		expect(
+			recallEntities("client/server 구조와 and/or 조건 dev/prod 배포 ios/android 지원 frontend/backend 비교"),
+		).toEqual([]);
+	});
+
+	test("a #n at line start followed by a space is a list marker, not a PR ref", () => {
+		expect(recallEntities("#12 항목 정리")).toEqual([]);
+		expect(recallEntities("#12 항목\n#13 항목 정리")).toEqual([]);
+		// Mid-line refs still extract.
+		expect(recallEntities("이슈 #749 확인")).toEqual(expect.arrayContaining(["ref:#749"]));
 	});
 
 	test("extracts entities directly after a colon label (경로:/파일:/저장소: with no space)", () => {

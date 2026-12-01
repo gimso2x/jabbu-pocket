@@ -465,8 +465,10 @@ export class AgyOmpDriver implements OmpSessionDriver {
 				await this.#launch(executable, env, resume, resumeAccount, reason !== "session switch");
 			});
 		} finally {
-			if (cut !== undefined)
+			if (cut !== undefined) {
+				cut.droppedSteers = (cut.droppedSteers ?? 0) + dropped;
 				this.#abortTurn(cut, `agy restarted (${reason})${dropped > 0 ? ` (steer ${dropped}건 미전달)` : ""}`);
+			}
 		}
 	}
 

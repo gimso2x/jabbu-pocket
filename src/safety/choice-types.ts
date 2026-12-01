@@ -1,3 +1,5 @@
+import type { MessageRef } from "../channel/port";
+
 /** A choice card (`ApprovalBroker.choose`): an omp dialog put to the owner in the asking conversation. */
 export interface ChoiceCard {
 	/** Card body; redacted and cut by the broker. */
@@ -42,6 +44,8 @@ export interface ChoiceSource {
 export interface ChoicePending {
 	originKey: string;
 	buttons: number;
+	/** The posted card, so a restart cut can withdraw it like an approval card. */
+	card: MessageRef;
 	/** Queues one owner input; false once the card is closed or ended. */
 	push: (event: ChoiceEvent, source?: ChoiceSource) => boolean;
 	isOpen: () => boolean;

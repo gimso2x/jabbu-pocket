@@ -567,7 +567,7 @@ export const formatWorkingSilentNotice = (
 		...(noEvidence ? [NO_EVIDENCE_LINE] : []),
 		...(screen.ok
 			? ["*화면 끝부분*:", "```", ...cardTailLines(screen.output ?? ""), "```"]
-			: [`*화면*: 읽지 못함 (${redact(screen.error ?? "unknown").slice(0, 120)})`]),
+			: [`*화면*: 읽지 못함 (${redactThenClip(screen.error ?? "unknown", 120)})`]),
 		...boardFooter(link),
 	].join("\n");
 
@@ -630,7 +630,7 @@ export function buildAgentWaitingCard(
 	const details = [
 		...(screen.ok
 			? ["*화면 끝부분*:", "```", ...lines, "```"]
-			: [`*화면*: 읽지 못함 (${redact(screen.error ?? "unknown").slice(0, 120)})`]),
+			: [`*화면*: 읽지 못함 (${redactThenClip(screen.error ?? "unknown", 120)})`]),
 		howTo,
 	];
 	const note = cardNote(link);

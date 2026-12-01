@@ -133,6 +133,8 @@ interface World {
 	/** `systemctl --user list-units` output and the `show -p Id …` blocks of those units (default: none). */
 	listUnits: string;
 	unitsShow: string;
+	/** `systemctl show -p ExecStart` answer for the unit (default: this checkout's daemon argv). */
+	execStart: string | undefined;
 	/** `systemctl restart` of a dashboard unit. */
 	dashboardRestartRc: number;
 }
@@ -169,6 +171,7 @@ function makeWorld(): World {
 		installRc: 0,
 		listUnits: "",
 		unitsShow: "",
+		execStart: undefined,
 		dashboardRestartRc: 0,
 	};
 }
@@ -212,6 +215,13 @@ function makeDeps(world: World, over: Partial<ApplyDeps> = {}): ApplyDeps {
 				return id !== undefined && cmd.includes(id);
 			});
 			return ok(blocks.join("\n\n"));
+		}
+		if (cmd[0] === "systemctl" && cmd[2] === "show" && cmd.includes("ExecStart")) {
+			// The preflight show asks for ExecStart and ActiveEnterTimestamp together; the answer carries both.
+			const execStart =
+				world.execStart ??
+				`ExecStart={ path=/usr/bin/bun ; argv[]=/usr/bin/bun --no-env-file ${join(repo, "src", "main.ts")} daemon ; }`;
+			return ok(`${execStart.trimEnd()}\nActiveEnterTimestamp=${world.activeEnterUnix}\n`);
 		}
 		if (cmd[0] === "systemctl" && cmd[2] === "show") return ok(`${world.activeEnterUnix}\n`);
 		if (cmd[0] === "systemctl" && cmd[2] === "restart" && cmd[3]?.includes("dashboard")) {
@@ -881,6 +891,22 @@ describe("runApply rollback and drain safety", () => {
 		expect(receipt.steps[0]?.detail).toContain("is-active");
 		expect(receipt.steps[0]?.detail).toContain("(daemon not active)");
 		expect(world.backups).toBe(0);
+	});
+
+	test("a jabbu unit running another checkout SKIPs before any change (r34 F3)", async () => {
+		const world = makeWorld();
+		world.execStart = `ExecStart={ path=/usr/bin/bun ; argv[]=/usr/bin/bun --no-env-file ${join(root, "other-checkout", "src", "main.ts")} daemon ; }\n`;
+		const { exitCode, receipt } = await runApply(base, makeDeps(world));
+		expect(exitCode).toBe(3);
+		expect(receipt.steps[0]?.detail).toContain("does not run this checkout");
+		expect(world.backups).toBe(0);
+	});
+
+	test("a show with no ExecStart is no evidence of another checkout: the apply proceeds (r34 F3 repair)", async () => {
+		const world = makeWorld();
+		world.execStart = "";
+		const { exitCode } = await runApply(base, makeDeps(world));
+		expect(exitCode).toBe(0);
 	});
 
 	test("with no systemd user session the SKIP says to restart the daemon by hand", async () => {

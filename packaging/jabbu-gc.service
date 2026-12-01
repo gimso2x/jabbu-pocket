@@ -2,7 +2,10 @@
 Description=jabbu-pocket gc: prune old conversation and expired thread sessions
 # Both timers are Persistent=true and can fire together after downtime; the backup bundles
 # the sessions/ tree that gc prunes, so run gc only after the backup finished.
+# After= alone orders nothing when no backup job is running, so Requires= pulls the
+# backup into the same transaction first (a failed backup fails gc too, by design).
 After=jabbu-backup.service
+Requires=jabbu-backup.service
 
 [Service]
 Type=oneshot

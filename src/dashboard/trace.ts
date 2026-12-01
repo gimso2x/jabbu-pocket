@@ -11,7 +11,7 @@ import type { TaskStatus } from "../tasks/ledger";
 import { agyModelOf } from "../tasks/worker-tier";
 import { hostTimezone } from "../time";
 import type { BoardCard } from "./board";
-import { readTailJsonlRecordsUntil } from "./jsonl";
+import { readTailJsonlRecordsSince, readTailJsonlRecordsUntil } from "./jsonl";
 import { hasSecretsSegment, isAllowedJobCwd, type JobInfo, jobAllowedRoots, readJobFile } from "./snapshot";
 import { readTraceLanes } from "./trace-lanes";
 import {
@@ -148,11 +148,14 @@ function turnRoot(main: Transcript, live: boolean, failed: boolean, workers: Tra
  */
 export function readSessionTrace(file: string, now: number, live: boolean): TurnTrace {
 	// Only the last turn is traced: widen the session's tail window until its last `user` message is covered.
-	const { records } = readTailJsonlRecordsUntil(file, (entries) => lastUserAt(entries) !== undefined);
+	const { records, wholeFile } = readTailJsonlRecordsUntil(file, (entries) => lastUserAt(entries) !== undefined);
 	const startedAt = lastUserAt(records);
 	if (startedAt === undefined) return { ok: false, error: "no_session" };
 	const window = { from: startedAt, to: Number.POSITIVE_INFINITY, live, origin: startedAt };
 	const main = readTranscript(file, window, undefined, records);
+	// A partial tail cannot tell a kept entry from a summarised one (its id may predate the tail): report no
+	// count rather than the inflated fallback count.
+	if (!wholeFile) for (const span of main.spans) delete span.compactedTools;
 	return {
 		ok: true,
 		startedAt,
@@ -458,13 +461,8 @@ function workerSpan(worker: Worker, turnStart: number): { span: TraceSpan; trunc
 	const children = transcript.spans.map(clampSpan);
 	const shown = model ?? transcript.model;
 	const last = Math.max(0, ...children.map((child) => child.end ?? child.start));
-	const end = running
-		? undefined
-		: Math.max(
-				start - turnStart,
-				transcript.lastIn === undefined ? (worker.barEnd ?? start) - turnStart : transcript.lastIn - turnStart,
-				last,
-			);
+	const lastIn = transcript.lastIn === undefined ? (worker.barEnd ?? start) - turnStart : transcript.lastIn - turnStart;
+	const end = running ? undefined : Math.max(start - turnStart, lastIn, last);
 	return {
 		truncated: transcript.truncated,
 		span: {
@@ -562,7 +560,12 @@ export function readTurnTrace(homeDir: string, inboundId: number, now: number, w
 		if (!turn.ok) return turn;
 		const { startedAt, to } = turn;
 		const turnLive = turn.state === "dispatched";
-		const main = readTranscript(turn.file, { from: startedAt, to, live: turnLive, origin: startedAt });
+		// The live poll re-reads this every few seconds: trace from the tail reaching back to the dispatch.
+		const { records, wholeFile } = readTailJsonlRecordsSince(turn.file, startedAt);
+		const window = { from: startedAt, to, live: turnLive, origin: startedAt };
+		const main = readTranscript(turn.file, window, undefined, records);
+		// A partial tail cannot tell a kept entry from a summarised one: report no count (see readSessionTrace).
+		if (!wholeFile) for (const span of main.spans) delete span.compactedTools;
 		const found = findWorkers(db, turn.originKey, { from: startedAt, to }, turn.starts, now, where);
 		const built = found.workers.map((worker) => workerSpan(worker, startedAt));
 		const workers = built.map((entry) => entry.span);
