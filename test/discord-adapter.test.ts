@@ -1994,6 +1994,65 @@ describe("inline reply channels (channels.discord.inlineReplyChannels)", () => {
 		});
 		expect(inbound.some((m) => m.originKey.startsWith("discord/dm/"))).toBe(false);
 	});
+
+	test("workflow slash command in an inline channel opens a thread automatically while file paths stay inline", async () => {
+		await adapter(inlineOptions());
+		const workflow = message(`<@${BOT}> /superstack moonshot 보고서 참고`);
+		const filePath = message(`<@${BOT}> /home/ubuntu/file.ts 이거 봐줘`);
+		await transport.emitMessage(workflow);
+		await transport.emitMessage(filePath);
+		expect(calls("startThread").map((c) => c.messageId)).toEqual([workflow.id]);
+		expect(inbound.map((m) => [m.originKey, m.threadRef])).toEqual([
+			[`discord/ch/${CH}/t/${workflow.id}`, `${CH}:${workflow.id}`],
+			[`discord/ch/${CH}`, `${CH}:${filePath.id}`],
+		]);
+	});
+
+	test("inline channel delivery mentioning a peer bot in a later split part opens owner thread before posting", async () => {
+		const PEER = "200000000000000001";
+		const { source, failed, confirmed, queue } = (() => {
+			const queue: DeliveryItem[] = [];
+			const failed: Array<{ id: number; outcome: string }> = [];
+			const confirmed: number[] = [];
+			const source: DeliverySource = {
+				claimDue: () => queue.splice(0),
+				confirm: (id) => void confirmed.push(id),
+				fail: (id, _error, outcome) => {
+					failed.push({ id, outcome });
+					return true;
+				},
+				defer: () => {},
+			};
+			return { source, failed, confirmed, queue };
+		})();
+		const made = await adapter({
+			...inlineOptions(),
+			deliveries: source,
+			peerBots: [{ userId: PEER, name: "서팍" }],
+		});
+		const root = message(`<@${BOT}> 업그레이드 계획 세워줘`);
+		await transport.emitMessage(root);
+		expect(calls("startThread")).toHaveLength(0);
+
+		const longBody = `${"분석 본문 ".repeat(400)}\n\n<@${PEER}> 스펙 검토 부탁합니다.`;
+		queue.push({
+			deliveryId: 1,
+			originKey: `discord/ch/${CH}`,
+			threadRef: `${CH}:${root.id}`,
+			body: longBody,
+			redelivered: false,
+		});
+		await made.pumpDeliveries();
+
+		expect(calls("startThread").map((c) => c.messageId)).toEqual([root.id]);
+		const delivered = calls("createMessage").filter(
+			(c) => c.content?.includes("분석 본문") || c.content?.includes(`<@${PEER}>`),
+		);
+		expect(delivered.length).toBeGreaterThanOrEqual(2);
+		expect(delivered.every((c) => c.channelId === root.id)).toBe(true);
+		expect(failed).toHaveLength(0);
+		expect(confirmed).toEqual([1]);
+	});
 });
 
 describe("deleted threads", () => {

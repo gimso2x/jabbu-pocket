@@ -198,6 +198,7 @@ export interface FloorsSurface {
 	laneCwd?: string;
 	/** A Discord owner DM without `channels.discord.laneChannelId`: it has no lane tool and is told why. */
 	noLaneChannel?: boolean;
+	inlineChannel?: boolean; // untouched Discord `inlineReplyChannels` body origin: offers `jabbu_open_thread`
 	/** The bot's zone (`config.timezone`) and its offset now: the persona monitor line tells `at` times in them. */
 	timezone?: { name: string; offset: string };
 	/** The peer bots of the conversation's platform, each with its mention token there (`port.mentionUser`). */
@@ -220,6 +221,8 @@ const NO_HOST_TOOLS_LINE =
 
 /** A Discord DM session without a lane channel: what to tell the owner who asks for a lane. */
 const NO_LANE_CHANNEL_LINE = `- 이 디스코드 DM에는 작업 레인 도구(\`jabbu_work_start\`)가 없고 \`작업: … @…\` 메시지도 레인을 열지 않는다. ${DISCORD_LANE_CHANNEL_MISSING} 오너가 레인을 원하면 이 설정을 안내한다. This Discord DM cannot open work lanes: the owner must set channels.discord.laneChannelId (a server text channel id) or ask from a server channel.`;
+const INLINE =
+	"- 이 채널 본문은 가벼운 질답용이다. 분석·스펙·코드 수정·피어 검토·작업 레인이 따를 요청이면 본문에서 작업하지 말고 시작할 때 `jabbu_open_thread`로 오너 글에 스레드를 열어 개별 스레드 세션으로 넘긴 뒤 한 줄만 답하고 마친다. This channel body is for quick exchanges: when a request needs analysis, specs, edits, peer review or work lanes, call `jabbu_open_thread` up front to hand off to an isolated thread session on the owner's message, then end this turn briefly.";
 
 /** The hard floors 1–5 every floors text opens with; `secretsDir` is this bot home's secrets directory. */
 function hardFloorLines(secretsDir: string): string[] {
@@ -299,7 +302,7 @@ function floorsParts(lines: FloorsLine[]): { static: string; dynamic: string; na
 }
 
 /** Floors lines that can change between two spawns of the same origin without a code change. */
-export type FloorsDynamicLine = "noLaneChannel" | "onboarding" | "peerTouched" | "peers" | "resume";
+export type FloorsDynamicLine = "inlineChannel" | "noLaneChannel" | "onboarding" | "peerTouched" | "peers" | "resume";
 
 /** One floors line; a runtime-dependent one carries its name so the spawn log can tell it apart. */
 type FloorsLine = string | { dynamic: FloorsDynamicLine; text: string };
@@ -355,6 +358,7 @@ function floorsLines(
 			: []),
 		...(persona && platform === "discord" ? [monitorLine(surface.timezone)] : []),
 		...(surface.noLaneChannel === true ? [{ dynamic: "noLaneChannel" as const, text: NO_LANE_CHANNEL_LINE }] : []),
+		...(surface.inlineChannel === true && !peerTouched ? [{ dynamic: "inlineChannel" as const, text: INLINE }] : []),
 		...(peerTouched ? [{ dynamic: "peerTouched" as const, text: peerTouchedToolsLine(fileTool) }] : []),
 		...(surface.onboarding === undefined ? [] : [{ dynamic: "onboarding" as const, text: surface.onboarding }]),
 	];

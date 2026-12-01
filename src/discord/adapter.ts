@@ -68,6 +68,7 @@ import { ackInteraction } from "./interaction-ack";
 import { type DiscordParts, renderDiscordMessages } from "./messages";
 import { capQuoted } from "./parts";
 import { mergeBackfillPeerParts, notePeerSeen, PEER_PART_WAIT_MS, PeerParts } from "./peer-posts";
+import { peerThreadPromoter } from "./peer-thread";
 import { THREAD_NAME_MAX } from "./thread-status";
 import {
 	DiscordCallError,
@@ -166,6 +167,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	#startError: unknown; // what transport.start() rejected with; start() throws it as the cause
 	readonly #startWaitMs: number;
 	readonly #peerParts: PeerParts;
+	readonly #peerThread: ReturnType<typeof peerThreadPromoter>;
 	readonly #onFatal: ((error: Error) => void) | undefined;
 	/** `start()` has returned (Ready, or the wait ran out): a fatal close from here on is for the daemon to handle. */
 	#startReturned = false;
@@ -198,6 +200,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		this.#typingTimers = options.typingTimers ?? INTERVAL_TIMERS;
 		this.#startWaitMs = options.startWaitMs ?? START_WAIT_MS;
 		this.#peerParts = new PeerParts(options.peerPartWaitMs ?? PEER_PART_WAIT_MS);
+		this.#peerThread = peerThreadPromoter(this.#port, this.#peerBots, this.#inline, this.#log);
 		this.#onFatal = options.onFatal;
 		this.#gate = new RetryAfterGate({
 			clock: options.clock,
@@ -1225,6 +1228,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			// A thread the ledger knows that Discord no longer has is deleted, not not-yet-created (a restart lost the
 			// tombstone): fail it before `destination()` can reply in the parent channel.
 			if (!topLevel) await throwIfThreadDeleted(this.#port, this.#core, target, delivery.originKey);
+			if (!topLevel) await this.#peerThread(delivery, target, body);
 			destination = topLevel ? undefined : await this.#port.destination(target.channel, target.threadTs);
 		} catch (err) {
 			// Nothing was posted for this attempt: a failed lookup is a definitive failure, retried with backoff.
