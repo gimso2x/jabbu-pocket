@@ -837,6 +837,25 @@ describe("omp dialogs answered on choice cards", () => {
 		await h.close();
 	});
 
+	test("ask multi: a label containing a comma is picked by name as one option", async () => {
+		const questions = [
+			{
+				id: "q1",
+				question: "무엇을 고를까?",
+				options: [{ label: "A, B" }, { label: "C" }],
+				multi: true,
+			},
+		];
+		const h = harness();
+		h.send({ method: "ask", id: "m3", questions });
+		await h.requested(1);
+		expect(await h.broker.answerDialog(ORIGIN.originKey, "A, B")).toBe(true);
+		expect(await h.replies.waitFor((r) => r.id === "m3")).toEqual(
+			reply("m3", { answers: [{ id: "q1", selectedOptions: ["A, B"] }] }),
+		);
+		await h.close();
+	});
+
 	test("ask multi: a partly-valid reply keeps the valid picks and puts only the rest into customInput", async () => {
 		const questions = [
 			{
@@ -1159,6 +1178,24 @@ describe("omp 19.1 form dialogs on choice cards", () => {
 		expect(await h.replies.waitFor((r) => r.id === "f7")).toEqual(
 			reply("f7", { data: { features: ["run-tests", "cache"] } }),
 		);
+		await h.close();
+	});
+
+	test("form array choice: a label containing a comma is picked by name as one option", async () => {
+		const h = harness();
+		h.send({
+			method: "form",
+			id: "f11",
+			html: `<form><fieldset><legend>Features</legend>
+<label><input type="checkbox" name="features" value="a-b"> A, B</label>
+<label><input type="checkbox" name="features" value="c"> C</label>
+</fieldset></form>`,
+		});
+		const posted = await h.card(false);
+		expect(posted.msg.buttons).toBeUndefined();
+		await h.requested(1);
+		expect(await h.broker.answerDialog(ORIGIN.originKey, "A, B")).toBe(true);
+		expect(await h.replies.waitFor((r) => r.id === "f11")).toEqual(reply("f11", { data: { features: ["a-b"] } }));
 		await h.close();
 	});
 

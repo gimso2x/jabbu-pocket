@@ -388,3 +388,42 @@ describe("8-11. lane reservations", () => {
 		expect(transport.posts((text) => text.includes("만료됐습니다"))).toHaveLength(1);
 	});
 });
+
+describe("12. hiddenChanges: an assume-unchanged submodule at its recorded commit (r39 B-F4)", () => {
+	let dir: string;
+	let sub: string;
+	beforeEach(() => {
+		sub = mkdtempSync(join(tmpdir(), "jabbu-qa-x-sub-"));
+		git(sub, "init", "-q");
+		writeFileSync(join(sub, "inner.txt"), "inner\n");
+		git(sub, "add", "-A");
+		git(sub, "commit", "-q", "-m", "sub init");
+		dir = mkdtempSync(join(tmpdir(), "jabbu-qa-x-sub-parent-"));
+		git(dir, "init", "-q");
+		writeFileSync(join(dir, "top.txt"), "top\n");
+		git(dir, "add", "-A");
+		git(dir, "commit", "-q", "-m", "init");
+		git(dir, "submodule", "add", "-q", sub, "sub2");
+		git(dir, "commit", "-q", "-m", "add submodule");
+	});
+	afterEach(() => {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(sub, { recursive: true, force: true });
+	});
+
+	test("a flagged submodule checked out at the recorded commit is not a hidden change", async () => {
+		git(dir, "update-index", "--assume-unchanged", "sub2");
+		expect(git(dir, "status", "--porcelain")).toBe("");
+		expect(await hiddenChanges(defaultGit, dir)).toEqual([]);
+	}, 30000);
+
+	test("a flagged submodule moved to another commit is a hidden change", async () => {
+		git(dir, "update-index", "--assume-unchanged", "sub2");
+		writeFileSync(join(sub, "second.txt"), "second\n");
+		git(sub, "add", "-A");
+		git(sub, "commit", "-q", "-m", "second");
+		git(join(dir, "sub2"), "fetch", "-q", "origin");
+		git(join(dir, "sub2"), "checkout", "-q", git(sub, "rev-parse", "HEAD"));
+		expect(await hiddenChanges(defaultGit, dir)).toEqual(["sub2"]);
+	}, 30000);
+});

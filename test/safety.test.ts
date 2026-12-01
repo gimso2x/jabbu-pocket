@@ -781,6 +781,20 @@ describe("host tools", () => {
 		expect(last?.method === "uploadFile" ? last.messageReference : "missing").toBeUndefined();
 	});
 
+	test("round 35 F1: a wrong-typed string arg is a type error, not 'required'; a wrong-typed approval detail is refused", async () => {
+		await expect(tool("discord_send_file").execute({ path: 123 }, ctx)).rejects.toThrow(
+			"path must be a non-empty string",
+		);
+		await expect(tool("jabbu_request_approval").execute({ summary: 123 }, ctx)).rejects.toThrow(
+			"summary must be a non-empty string",
+		);
+		// The detail fields used to be silently dropped from the card: a wrong type now refuses before any card.
+		await expect(tool("jabbu_request_approval").execute({ summary: "do it", action: 42 }, ctx)).rejects.toThrow(
+			"action must be a non-empty string",
+		);
+		expect(transport.calls.some((c) => c.method === "createMessage")).toBe(false);
+	});
+
 	test("jabbu_dispatch is registered for chat origins only (lanes and monitors never get it)", () => {
 		const chat = build().find((tool) => tool.name === "jabbu_dispatch");
 		expect(chat).toBeDefined();

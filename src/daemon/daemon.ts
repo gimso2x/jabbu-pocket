@@ -671,6 +671,11 @@ export class Daemon {
 			});
 			this.#adapters.set(platform, adapter);
 		}
+		// A waiting click cannot outlive the process: expire every pending card and say so on them before any
+		// adapter starts taking clicks — a click on a stale card in the old window was ACKed and then ignored.
+		// The broker's ports live in the ChannelRegistry since construction, so this needs no live adapter.
+		const broker = this.#broker;
+		await broker.expireStale(false).catch((error) => log.warn("approval_expire_failed", { error: String(error) }));
 		// One failed platform is stopped and dropped; pending rows stay for next boot unless all adapters fail.
 		const started = [...this.#adapters.values()];
 		const failed: string[] = [];
@@ -691,9 +696,6 @@ export class Daemon {
 			throw new Error(`every chat adapter failed to start: ${failed.join(", ")}`, { cause: firstError });
 		// A stop that landed during adapter start ends the boot here: the tail below must not run after the shutdown.
 		if (this.#stopped) throw new Error("daemon stopped before start");
-
-		// A waiting click cannot outlive the process: expire every pending card and say so on them.
-		void this.#broker.expireStale(false).catch((error) => log.warn("approval_expire_failed", { error: String(error) }));
 
 		// Missed messages since the last run: one recovery pass per platform now (each reconnect runs another).
 		for (const adapter of this.#adapters.values()) adapter.recover();

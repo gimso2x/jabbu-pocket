@@ -197,6 +197,11 @@ describe("state machine", () => {
 		expect(stateOf().consent).toBeUndefined();
 	});
 
+	test("round 35 F1: a wrong-typed message is a type error, not 'is required'", async () => {
+		await call({ op: "start" });
+		await expect(call({ op: "consent", reply: "yes", message: 123 })).rejects.toThrow("message must be a string");
+	});
+
 	test("AC-3: a made-up message, a peer bot's row and an ask auto-pick do not carry a consent", async () => {
 		await call({ op: "start" });
 		const running = raw();

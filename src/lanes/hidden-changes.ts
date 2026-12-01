@@ -49,16 +49,19 @@ export async function hiddenChanges(git: Git, dir: string): Promise<string[] | {
 			break;
 		}
 		looked += 1;
-		const [disk, head] = [
-			await git(["-C", dir, "hash-object", "--", path]),
-			await git(["-C", dir, "rev-parse", "-q", "--verify", `HEAD:${path}`]),
-		];
+		const head = await git(["-C", dir, "rev-parse", "-q", "--verify", `HEAD:${path}`]);
+		// A gitlink (`160000`) is a directory on disk, so `hash-object` cannot hash it: compare the submodule's
+		// checked-out commit with the recorded one instead. An unreadable submodule stays conservative.
+		if (mode === "160000") {
+			const sub = await git(["-C", onDisk, "rev-parse", "-q", "--verify", "HEAD"]);
+			if (head.code !== 0 || sub.code !== 0 || sub.stdout.trim() !== head.stdout.trim()) changed.push(path);
+			continue;
+		}
+		const disk = await git(["-C", dir, "hash-object", "--", path]);
 		if (disk.code !== 0 || head.code !== 0 || disk.stdout.trim() !== head.stdout.trim()) {
 			changed.push(path);
 			continue;
 		}
-		// A gitlink (`160000`) is a directory on disk: its mode says nothing.
-		if (mode === "160000") continue;
 		fileMode ??= (await git(["-C", dir, "config", "--bool", "core.fileMode"])).stdout.trim() !== "false";
 		// Without `core.fileMode` the disk's execute bit is not read (diskMode says 100644), so the index's is not compared.
 		const indexMode = !fileMode && mode === "100755" ? "100644" : mode;

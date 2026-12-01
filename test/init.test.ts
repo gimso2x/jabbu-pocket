@@ -152,6 +152,52 @@ describe("jabbu-pocket init", () => {
 		expect(readdirSync(home)).toEqual(["config.json"]);
 	});
 
+	test("a config created between the pre-check and the write gets the clean refusal, never EEXIST (r34 F6)", async () => {
+		// The home dir appears (mkdir) after the pre-check but before the "wx" write, so a watcher that creates
+		// config.json the moment the home appears lands squarely in the race window — deterministically, where
+		// concurrent inits only collide by luck. A round the watcher loses (init wrote first) is retried.
+		const watcherScript = `
+			import { existsSync, readFileSync, writeFileSync } from "node:fs";
+			import { join } from "node:path";
+			const [home, marker] = Bun.argv.slice(1);
+			const target = join(home, "config.json");
+			const deadline = Date.now() + 5_000;
+			while (Date.now() < deadline) {
+				if (existsSync(target)) process.exit(readFileSync(target, "utf8") === marker ? 0 : 1);
+				if (existsSync(home)) {
+					try { writeFileSync(target, marker, { flag: "wx" }); process.exit(0); } catch { /* init wrote first */ }
+				}
+			}
+			process.exit(1);
+		`;
+		const args = ["--owner", OWNER, "--app-id", APP, "--omp", process.execPath];
+		for (let round = 0; round < 10; round++) {
+			const home = freshHome();
+			const marker = `{"watcher": ${round}}\n`;
+			const watcher = Bun.spawn([process.execPath, "-e", watcherScript, home, marker], {
+				stdout: "pipe",
+				stderr: "pipe",
+			});
+			const proc = Bun.spawn([process.execPath, MAIN, "init", ...args], {
+				env: { HOME: join(home, ".."), JABBU_HOME: home, PATH: "" },
+				stdout: "pipe",
+				stderr: "pipe",
+			});
+			const outP = new Response(proc.stdout).text();
+			const errP = new Response(proc.stderr).text();
+			const [watcherCode, code] = await Promise.all([watcher.exited, proc.exited]);
+			const err = await errP;
+			await outP;
+			if (watcherCode !== 0) continue; // init wrote first this round; retry with a fresh home
+			expect(code).toBe(2);
+			expect(err).toContain("already exists; nothing changed");
+			expect(err).not.toContain("EEXIST");
+			expect(readFileSync(join(home, "config.json"), "utf8")).toBe(marker);
+			return;
+		}
+		throw new Error("the watcher never won the race in 10 rounds");
+	}, 120_000);
+
 	for (const [name, args] of [
 		["missing --owner", ["--app-id", APP, "--omp", process.execPath]],
 		["missing --app-id", ["--owner", OWNER, "--omp", process.execPath]],

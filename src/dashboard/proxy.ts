@@ -25,14 +25,16 @@ function redactJson(value: unknown): unknown {
 
 /** The upstream body as received, unless masking changed a string in it (then the masked JSON). */
 function maskedBody(body: string): string {
-	let parsed: unknown;
+	// One try for parse + redact + stringify: redactJson recurses per nesting level, so a
+	// deeply-nested (but parseable) body throws RangeError; string-level redact keeps the
+	// 200 passthrough instead of escaping the pane route's 502 contract as a bare 500.
 	try {
-		parsed = JSON.parse(body);
+		const parsed: unknown = JSON.parse(body);
+		const masked = JSON.stringify(redactJson(parsed));
+		return masked === JSON.stringify(parsed) ? body : masked;
 	} catch {
 		return redact(body);
 	}
-	const masked = JSON.stringify(redactJson(parsed));
-	return masked === JSON.stringify(parsed) ? body : masked;
 }
 
 /** Read-only GET proxy to herdr-web-ui's pane conversation/plan (2xx/409 pass through masked, others 502). */

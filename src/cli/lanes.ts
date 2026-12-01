@@ -228,8 +228,7 @@ function readRange(file: string, from: number, to: number): Buffer {
 }
 
 /**
- * Follows `file` from its current end: complete new lines are summarized and written as they land; a trailing partial
- * line waits for its newline. Resolves when `signal` aborts. Only ever opens the file read-only.
+ * Follows `file` from its current end: complete new lines are summarized and written as they land; a trailing partial line waits for its newline. Resolves when `signal` aborts, or when the file is deleted mid-watch (gc prunes previous-epoch session dirs): one line, then it stops instead of spewing the ENOENT stack every tick. Only ever opens the file read-only.
  */
 function follow(
 	file: string,
@@ -241,21 +240,26 @@ function follow(
 	let offset = start;
 	let pending = Buffer.alloc(0);
 	const tick = () => {
-		const size = statSync(file).size;
-		if (size < offset) {
-			// Rewritten shorter (not omp's append-only writing): start over from its new end.
-			write(`(session file shrank ${offset} -> ${size} bytes; following from the new end)`);
+		try {
+			const size = statSync(file).size;
+			if (size < offset) {
+				// Rewritten shorter (not omp's append-only writing): start over from its new end.
+				write(`(session file shrank ${offset} -> ${size} bytes; following from the new end)`);
+				offset = size;
+				pending = Buffer.alloc(0);
+				return;
+			}
+			if (size === offset) return;
+			const data = Buffer.concat([pending, readRange(file, offset, size)]);
 			offset = size;
-			pending = Buffer.alloc(0);
-			return;
+			const cut = data.lastIndexOf(0x0a);
+			pending = cut === -1 ? data : data.subarray(cut + 1);
+			if (cut === -1) return;
+			for (const line of linesOf(data.subarray(0, cut).toString("utf8"), timezone)) write(line);
+		} catch {
+			write("(session file gone; stopping watch)");
+			stop();
 		}
-		if (size === offset) return;
-		const data = Buffer.concat([pending, readRange(file, offset, size)]);
-		offset = size;
-		const cut = data.lastIndexOf(0x0a);
-		pending = cut === -1 ? data : data.subarray(cut + 1);
-		if (cut === -1) return;
-		for (const line of linesOf(data.subarray(0, cut).toString("utf8"), timezone)) write(line);
 	};
 	const { promise, resolve } = Promise.withResolvers<void>();
 	const timer = setInterval(tick, POLL_MS);

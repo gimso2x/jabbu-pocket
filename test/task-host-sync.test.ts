@@ -246,6 +246,47 @@ describe("syncRemoteBase", () => {
 		expect(note).toContain("원격 호스트에 닿지 못함");
 	});
 
+	test("호스트가 rev-parse 도중에 끊기면 synced라고 하지 않고 메모를 남긴다 (r38 F6)", async () => {
+		const list = "worktree /home/u/work/app\nHEAD abc\nbranch refs/heads/develop\n";
+		const script: Script = (words) =>
+			words[3] === "rev-parse" ? { code: 255, stderr: "ssh: Connection reset by peer" } : repo({ list })(words);
+		const { run, calls } = fake(script);
+		const note = await syncRemoteBase(run, "wsl", SYNC);
+		expect(note).toContain("merged-not-synced");
+		expect(note).toContain("원격 호스트에 닿지 못함");
+		expect(calls.some((call) => call.words.includes("update-ref"))).toBe(false);
+	});
+
+	test("호스트가 worktree list 도중에 끊기면 메모를 남긴다 (r38 F6)", async () => {
+		const script: Script = (words) =>
+			words[3] === "worktree" ? { code: 255, stderr: "ssh: Connection reset by peer" } : repo({})(words);
+		const { run, calls } = fake(script);
+		const note = await syncRemoteBase(run, "wsl", SYNC);
+		expect(note).toContain("원격 호스트에 닿지 못함");
+		expect(calls.some((call) => call.words.includes("merge"))).toBe(false);
+	});
+
+	test("호스트가 merge --ff-only 도중에 끊기면 실패 메모를 남긴다 (r38 F6)", async () => {
+		const script: Script = (words) =>
+			words[3] === "merge" ? { code: 255, stderr: "ssh: Connection reset by peer" } : repo({})(words);
+		const { run } = fake(script);
+		const note = await syncRemoteBase(run, "wsl", SYNC);
+		expect(note).toContain("merged-not-synced");
+		expect(note).toContain("원격 호스트에 닿지 못함");
+		expect(note).not.toContain("merge --ff-only 실패");
+	});
+
+	test("호스트가 update-ref 도중에 끊기면 메모를 남긴다 (r38 F6)", async () => {
+		const list = "worktree /home/u/work/app\nHEAD abc\nbranch refs/heads/develop\n";
+		const refs = { "refs/heads/main": "a".repeat(40), "refs/remotes/origin/main": "b".repeat(40) };
+		const script: Script = (words) =>
+			words[3] === "update-ref" ? { code: 255, stderr: "ssh: Connection reset by peer" } : repo({ list, refs })(words);
+		const { run, calls } = fake(script);
+		const note = await syncRemoteBase(run, "wsl", SYNC);
+		expect(note).toContain("원격 호스트에 닿지 못함");
+		expect(calls.at(-1)?.words).toContain("update-ref");
+	});
+
 	test("위험 문자는 아무것도 돌리지 않고 거절한다", async () => {
 		const bad = [
 			{ ...SYNC, baseBranch: "main; rm -rf /" },
