@@ -308,6 +308,27 @@ describe("cold-resume rotation", () => {
 			expect(sizeLogs()).toHaveLength(0);
 		});
 
+		test("tokens 0 still rotates a ceiling-size file, for the size reason", async () => {
+			h = new ColdResumeHarness({ tokens: 0 });
+			const file = writeSessionFile(ORIGIN, h.clock.now() - MIN, 101_000);
+			truncateSync(file, SESSION_ROTATE_MAX_BYTES);
+			await h.turn("커진 세션의 다음 턴");
+			expect(h.factoryDirs).toEqual([h.sessionDir(ORIGIN, 2)]);
+			expect(sizeLogs()).toHaveLength(1);
+			expect(h.rotated).toHaveLength(1);
+			expect(h.rotated[0]?.sessionBytes).toBe(SESSION_ROTATE_MAX_BYTES);
+		});
+
+		test("tokens 0 keeps a small warm session", async () => {
+			h = new ColdResumeHarness({ tokens: 0 });
+			const file = writeSessionFile(ORIGIN, h.clock.now() - MIN, 101_000);
+			truncateSync(file, SESSION_ROTATE_MAX_BYTES - 1);
+			await h.turn("아직 작은 세션");
+			expect(h.factoryDirs).toEqual([h.sessionDir(ORIGIN, 1)]);
+			expect(sizeLogs()).toHaveLength(0);
+			expect(h.rotated).toHaveLength(0);
+		});
+
 		test("a lane at the ceiling keeps its session and warns its thread once", async () => {
 			h = new ColdResumeHarness({ tokens: 100_000 });
 			const lane = laneOriginKey("big");

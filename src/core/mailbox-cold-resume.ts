@@ -120,7 +120,7 @@ export function rotateOnColdResume(
 		return undefined;
 	}
 	const tokens = deps.coldResumeRotateTokens?.() ?? 0;
-	if (tokens <= 0 || parseChatOrigin(originKey) === undefined) return undefined;
+	if (parseChatOrigin(originKey) === undefined) return undefined;
 	if (originKey.startsWith(MONITOR_ORIGIN_PREFIX) || isTaskOrigin(originKey)) return undefined;
 	const origin = store.getOrigin(originKey);
 	if (origin === undefined) return undefined;
@@ -133,6 +133,8 @@ export function rotateOnColdResume(
 		const size = previousFile === undefined || !existsSync(previousFile) ? 0 : statSync(previousFile).size;
 		if (size >= SESSION_ROTATE_MAX_BYTES) sessionBytes = size;
 		else {
+			// `0` turns off the cold-cache rotation only: the size ceiling still applies below.
+			if (tokens <= 0) return undefined;
 			if (known === undefined && previousFile !== undefined) known = sessionBaseline(previousFile);
 			if (known === undefined || !shouldRotateOnColdResume(known, now, tokens)) return undefined;
 		}
