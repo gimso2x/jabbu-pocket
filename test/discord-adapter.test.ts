@@ -33,6 +33,7 @@ const CH = "111111111111111111";
 const DM = "123456789012345678";
 
 let transport: FakeDiscordTransport;
+let port: DiscordChannel;
 let inbound: InboundMessage[];
 let logs: string[];
 let failures: number;
@@ -58,11 +59,14 @@ function core(): CoreSink {
 		onAction: () => {},
 		knowsThread: (threadRef) => inbound.some((m) => m.threadRef === threadRef),
 		hasInbound: (platformMessageId) => inbound.some((m) => m.platformMessageId === platformMessageId),
+		// Like the daemon's store: the origin the inbound row was recorded under.
+		inboundOrigin: (id) => inbound.find((m) => m.platformMessageId === id)?.originKey,
 	};
 }
 
 async function adapter(options: Partial<DiscordAdapterOptions> = {}): Promise<DiscordAdapter> {
 	const channel = new DiscordChannel(transport, { ownerUserId: OWNER });
+	port = channel;
 	const made = new DiscordAdapter({
 		channel,
 		core: core(),
@@ -523,6 +527,8 @@ describe("peer bots", () => {
 	let commands: number;
 	let cardReplies: number;
 	let peerSeen: Array<{ threadRef: string; peerUserId: string; at: number }>;
+	/** Thread refs of peer messages the core recorded: a dropped peer message leaves no row (the daemon's store does not know its thread). */
+	let knownPeerThreads: Set<string>;
 
 	/** The recording core with a peer sink whose verdict `verdict` decides (default: recorded). */
 	async function peerAdapter(
@@ -543,11 +549,12 @@ describe("peer bots", () => {
 				},
 				onPeerInbound: (message, hop) => {
 					peers.push({ message, hop });
-					return verdict(message);
+					const outcome = verdict(message);
+					if (outcome.dropped === undefined && outcome.duplicate !== true) knownPeerThreads.add(message.threadRef);
+					return outcome;
 				},
 				onPeerSeen: (seen) => void peerSeen.push(seen),
-				knowsThread: (threadRef) =>
-					base.knowsThread?.(threadRef) === true || peers.some((p) => p.message.threadRef === threadRef),
+				knowsThread: (threadRef) => base.knowsThread?.(threadRef) === true || knownPeerThreads.has(threadRef),
 			},
 			peerBots: [{ userId: PEER, name: "떡" }],
 			peerPartWaitMs: 0,
@@ -561,6 +568,7 @@ describe("peer bots", () => {
 	beforeEach(() => {
 		peers = [];
 		peerSeen = [];
+		knownPeerThreads = new Set();
 		commands = 0;
 		cardReplies = 0;
 		transport.setChannel({ id: THREAD, type: 11, parentId: CH, guildId: GUILD });
@@ -2011,7 +2019,7 @@ describe("deleted threads", () => {
 	/** A recorded inbound for `threadRef`, so `knowsThread` answers true the way the daemon's ledger does. */
 	const seedKnownThread = (threadRef: string, originKey: string) => {
 		inbound.push({
-			platformMessageId: threadRef.split(":")[1] ?? threadRef,
+			platformMessageId: threadRef,
 			originKey,
 			text: "질문",
 			threadRef,
@@ -2130,5 +2138,62 @@ describe("deleted threads", () => {
 		expect(answers()[0]?.messageReference).toEqual({ messageId: threadId });
 		expect(failed).toHaveLength(0);
 		expect(confirmed).toEqual([1]);
+	});
+
+	test("after a restart a ledger-known thread's notice stays out of the parent channel", async () => {
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}/t/${threadId}`);
+		const made = await adapter();
+		expect(await made.postNotice(CH, "알림입니다", threadId)).toBe(false);
+		expect(calls("createMessage")).toHaveLength(0);
+		expect(logged("notice_failed")).toBe(true);
+	});
+
+	test("after a restart a ledger-known thread's port post throws instead of replying in the channel", async () => {
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}/t/${threadId}`);
+		await adapter();
+		await expect(port.post({ conversationId: CH, threadId }, { text: "마커" })).rejects.toThrow(
+			"discord thread deleted",
+		);
+		expect(calls("createMessage")).toHaveLength(0);
+	});
+
+	test("an owner inject into a ledger-known deleted thread fails before its marker leaks", async () => {
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}/t/${threadId}`);
+		const made = await adapter();
+		await expect(
+			made.ingestOwner({ conversationId: CH, kind: "ch", threadId, messageId: nextId(), text: "할 일" }),
+		).rejects.toThrow("discord thread deleted");
+		expect(calls("createMessage")).toHaveLength(0);
+	});
+
+	test("a port post to a thread the ledger does not know still falls back to a reply", async () => {
+		const threadId = "700000000000000009";
+		await adapter();
+		const ref = await port.post({ conversationId: CH, threadId }, { text: "마커" });
+		expect(calls("createMessage")).toHaveLength(1);
+		expect(calls("createMessage")[0]).toMatchObject({
+			channelId: CH,
+			messageReference: { messageId: threadId },
+		});
+		expect(calls("createMessage").map((c) => c.id)).toEqual([ref.messageId]);
+	});
+
+	test("a port post to a channel-origin id (a root command) still replies in the channel", async () => {
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}`);
+		await adapter();
+		await port.post({ conversationId: CH, threadId }, { text: "마커" });
+		expect(calls("createMessage")).toHaveLength(1);
+		expect(calls("createMessage")[0]).toMatchObject({
+			channelId: CH,
+			messageReference: { messageId: threadId },
+		});
 	});
 });
