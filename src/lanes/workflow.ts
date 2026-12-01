@@ -1,8 +1,8 @@
 import { LaneInputError } from "./manager-constants";
 import { leadingWorkflow, WORKFLOW_NAMES, type WorkflowName, workflowNamed } from "./workflow-names";
 
-// Ported from omp-superagent src/workflow.ts (c11a6e4), checked against omp-superkit super.ts: only the six SUPER
-// workflows (their ULW spellings as legacy aliases) and native jevify are recognised, never arbitrary mentions or skill
+// Ported from omp-superagent src/workflow.ts (c11a6e4), checked against omp-superkit super.ts: the SUPER
+// workflows (their ULW spellings as legacy aliases), Superstack, and native jevify are recognised, never arbitrary mentions or skill
 // prose in a brief. A lane prompt needs only the first line, so the runtime-context fence of that file is not carried over.
 
 /** The head's pick (`jabbu_work_start` `workflow`): the name goes on the prompt's first line, the reason is shown. */
@@ -13,7 +13,7 @@ export interface WorkflowChoice {
 
 const nativeWords =
 	/(?<![\p{L}\p{N}_./\\-])(?<!::)(?:ultrathink|orchestrate|workflowz|jevify)(?![\p{L}\p{N}_/\\-])(?!\.[\p{L}\p{N}_-])(?!\()/u;
-/** The omp keyword each workflow adds after its name (`jevify` and plain `super` add none). */
+/** The omp keyword each workflow adds after its name (`jevify`, `superstack`, and plain `super` add none). */
 const nativeWord: Partial<Record<WorkflowName, string>> = {
 	"super-plan": "ultrathink",
 	"super-loop": "orchestrate",
@@ -50,6 +50,7 @@ export function triggerWorkflow(brief: string): { choice: WorkflowChoice; brief:
 	const call = leadingWorkflow(brief);
 	if (call === null) return undefined;
 	let rest = brief.slice(call.length);
+	if (call.name === "superstack" && rest.trim() === "off") return undefined;
 	const keyword = nativeWord[call.name];
 	// Its own default keyword goes back on the first line; any other keyword the owner wrote stays in the brief.
 	if (keyword !== undefined) rest = rest.replace(new RegExp(`^[ \\t]+${keyword}(?![\\p{L}\\p{N}_-])`, "u"), "");
