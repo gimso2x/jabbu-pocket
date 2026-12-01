@@ -96,6 +96,8 @@ export const MAX_LEDGER_BYTES = 1_048_576;
  *   key even when old — the fold takes kind/summary/evidence from it, so dropping it would change the note text;
  * - the latest `proposed` per key — dropping it would end a snooze early (a key proposed, then rejected twice,
  *   is due again after the snooze only because its status is still `proposed`);
+ * - the latest `failed` per key — a failed card request reopens the candidate, so dropping it would re-snooze
+ *   the key for `snoozeDays` (the card never showed, yet the kept `proposed` would hide it);
  * - the latest `approved` per key — approved is final, and dropping it would re-raise the key from its `seen`;
  * - every `rejected` — denials are owner-paced and few, and the count decides whether a key can ever return
  *   (twice-rejected never does).
@@ -117,12 +119,14 @@ export function compactLedger(path: string, now: number, cfg: { windowDays: numb
 	const cutoff = now - (cfg.windowDays + 1) * DAY_MS;
 	const latestSeen = new Map<string, number>();
 	const latestProposed = new Map<string, number>();
+	const latestFailed = new Map<string, number>();
 	const latestApproved = new Map<string, number>();
 	const parsed = rawLines.map((line) => (line.trim() === "" ? undefined : parseLedger(line)[0]));
 	parsed.forEach((event, index) => {
 		if (event === undefined) return;
 		if (event.event === "seen") latestSeen.set(event.key, index);
 		else if (event.event === "proposed") latestProposed.set(event.key, index);
+		else if (event.event === "failed") latestFailed.set(event.key, index);
 		else if (event.event === "approved") latestApproved.set(event.key, index);
 	});
 	const kept: LedgerEvent[] = [];
@@ -137,6 +141,7 @@ export function compactLedger(path: string, now: number, cfg: { windowDays: numb
 				(event.event === "seen" &&
 					(Date.parse(`${event.day}T00:00:00Z`) >= cutoff || latestSeen.get(event.key) === index)) ||
 				(event.event === "proposed" && latestProposed.get(event.key) === index) ||
+				(event.event === "failed" && latestFailed.get(event.key) === index) ||
 				(event.event === "approved" && latestApproved.get(event.key) === index));
 		if (keep) {
 			kept.push(event);
