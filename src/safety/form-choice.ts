@@ -39,8 +39,7 @@ const isToggle = (field: ChoiceField): boolean => field.multi && !isArrayChoice(
 
 /** The default a field opens with, if it has one: a preselected option, a prefilled text. */
 function hasDefault(field: FormField): boolean {
-	if (field.kind === "text") return field.value !== "";
-	return field.options.some((option) => option.checked && !option.disabled);
+	return field.kind === "text" ? field.value !== "" : field.options.some((o) => o.checked && !o.disabled);
 }
 
 /**
@@ -157,8 +156,7 @@ function readAnswer(field: FormField, raw: string): { answer: FormAnswer } | { p
 	else if (field.kind === "text") answer = { text };
 	else answer = text === "" ? "답을 적어 주세요" : readChoice(field, text);
 	if (typeof answer === "string") return { problem: answer };
-	const problem = fieldProblem(field, fieldValue(field, answer));
-	return problem === undefined ? { answer } : { problem };
+	return buttonAnswer(field, answer);
 }
 
 function buttonAnswer(field: FormField, answer: FormAnswer): { answer: FormAnswer } | { problem: string } {
@@ -191,6 +189,10 @@ export async function answerForm(
 	const answers: Array<FormAnswer | undefined> = form.fields.map((field) =>
 		field.kind === "choice" && liveOptions(field).length === 0 ? defaultAnswer(field) : undefined,
 	);
+	// A pre-filled field already invalid (a required choice with nothing to pick) can never be answered: cancel at once.
+	for (const [i, field] of form.fields.entries())
+		if (answers[i] !== undefined && fieldProblem(field, fieldValue(field, answers[i])) !== undefined)
+			return { cancelled: true };
 	const warnings = new Map<number, string>();
 	const buttons = formButtons(form);
 	const labels = buttons.map((button) => button.label);
@@ -203,9 +205,7 @@ export async function answerForm(
 	});
 	const text = () => formText(form, answers, buttoned, warnings);
 	const summary = () =>
-		form.fields
-			.map((field, index) => `${index + 1}) ${answerLabel(field, answers[index] ?? defaultAnswer(field))}`)
-			.join(" · ");
+		form.fields.map((f, i) => `${i + 1}) ${answerLabel(f, answers[i] ?? defaultAnswer(f))}`).join(" · ");
 	const card = await broker.choose(
 		origin,
 		{ text: text(), buttons: labels, recommended, fallback: FALLBACK, timeoutMs: deadlineOf(request) },
