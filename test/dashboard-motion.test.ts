@@ -148,8 +148,9 @@ describe("event stack", () => {
 		expect(stackAt).toBeGreaterThan(0);
 		const mainOpen = page.indexOf('id="main"');
 		const search = page.indexOf('<div class="search">');
-		expect(stackAt).toBeGreaterThan(search);
-		expect(mainOpen).toBeLessThan(search);
+		expect(stackAt).toBeGreaterThan(mainOpen);
+		expect(search).toBeGreaterThan(0);
+		expect(search).toBeLessThan(mainOpen);
 		expect(page.indexOf('id="toast"')).toBeLessThan(stackAt);
 		expect(page.slice(stackAt - 5, stackAt)).toBe("<div ");
 		expect(page).toContain('aria-live="polite"');
