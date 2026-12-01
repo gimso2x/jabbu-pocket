@@ -19,6 +19,8 @@ export const MAX_SCRIPT_STDERR_TAIL_CHARS = 2000;
  * end delays "close" to the timeout (a setsid daemon: forever, which would stall the monitor). */
 const STREAM_CLOSE_GRACE_MS = 1000;
 const TRUNCATION_MARK = "\n...[truncated]...\n";
+const CUT_HIGH_HALF = /[\uD800-\uDBFF]$/;
+const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
 const EMPTY_HASH = createHash("sha256").update("").digest("hex");
 
 export interface ScriptResult {
@@ -185,16 +187,17 @@ export async function runScript(
 /** Cuts `text` to its last `MAX_SCRIPT_STDERR_TAIL_CHARS` chars (the failure reason sits at the end of stderr). */
 function tailOf(text: string): string {
 	if (text.length <= MAX_SCRIPT_STDERR_TAIL_CHARS) return text;
-	return text.slice(-MAX_SCRIPT_STDERR_TAIL_CHARS);
+	return text.slice(-MAX_SCRIPT_STDERR_TAIL_CHARS).replace(CUT_LOW_HALF, "");
 }
 
 /** Cuts `text` to the payload cap but keeps its last non-empty line, so a trailing wake gate survives the cut. */
 function capPayload(text: string): string {
 	if (text.length <= MAX_SCRIPT_OUTPUT_CHARS) return text;
 	const tail = text.slice(text.lastIndexOf("\n") + 1).trim();
-	if (tail === "" || tail.length > MAX_SCRIPT_OUTPUT_CHARS / 2) return text.slice(0, MAX_SCRIPT_OUTPUT_CHARS);
+	if (tail === "" || tail.length > MAX_SCRIPT_OUTPUT_CHARS / 2)
+		return text.slice(0, MAX_SCRIPT_OUTPUT_CHARS).replace(CUT_HIGH_HALF, "");
 	const keep = MAX_SCRIPT_OUTPUT_CHARS - tail.length - TRUNCATION_MARK.length;
-	return `${text.slice(0, keep)}${TRUNCATION_MARK}${tail}`;
+	return `${text.slice(0, keep).replace(CUT_HIGH_HALF, "")}${TRUNCATION_MARK}${tail}`;
 }
 
 /**

@@ -4,11 +4,14 @@ import {
 	buildCancelRestoredCard,
 	buildCancelSettledCard,
 	decodeCancelOrigin,
+	parseTaskFixActionId,
+	parseTaskRecommendActionId,
 	RECOMMEND_VALUE_MAX,
 	type TaskCancelAction,
 } from "../tasks/card-buttons";
 import { type TaskRow, TaskTransitionError } from "../tasks/ledger";
-import { buildBlockedSettledCard, setStatusReaction, type TaskCard } from "../tasks/notify";
+import { buildBlockedSettledCard, buildMergeSettledCard, setStatusReaction, type TaskCard } from "../tasks/notify";
+import { isPrRetryable } from "../tasks/pr-land-retry";
 import { RECOMMEND_REJECTED_NOTE } from "./daemon-constants";
 import type { DaemonContext } from "./daemon-context";
 import { answerInThread } from "./daemon-task-land-entry";
@@ -37,11 +40,77 @@ const missingTaskCard = (taskId: string): { text: string; buttons: [] } => ({
 	buttons: [],
 });
 
+const FIX_REJECTED_NOTE = "⚠️ 고치기 요청을 넣지 못함 — 스레드에 멈춘 사유를 고치라고 답해 주세요";
+
+/** Routes a card button that answers in the task's thread (`추천대로`, `워커가 고치기`); `undefined` for any other action id. */
+export function handleTaskAnswerAction(
+	host: TaskCardButtonHost,
+	actionId: string,
+	value: string | undefined,
+	channel: string | undefined,
+	messageTs: string | undefined,
+): Promise<void> | undefined {
+	const recommended = parseTaskRecommendActionId(actionId);
+	if (recommended !== undefined) return handleTaskRecommendAction(host, recommended, value, channel, messageTs);
+	const fix = parseTaskFixActionId(actionId);
+	if (fix !== undefined) return handleTaskFixAction(host, fix, value, channel, messageTs);
+	return undefined;
+}
+
+/**
+ * A `워커가 고치기` click on a stopped PR landing's card: the same as telling the thread to have the worker fix the stop
+ * reason (the button's `value`) and land again. Only a task in review whose PR landing stopped takes it; one click per
+ * card per process. Every outcome redraws the card.
+ */
+async function handleTaskFixAction(
+	host: TaskCardButtonHost,
+	taskId: string,
+	value: string | undefined,
+	channel: string | undefined,
+	messageTs: string | undefined,
+): Promise<void> {
+	const { ctx } = host;
+	const reason = (value ?? "").replace(/\s+/g, " ").trim().slice(0, RECOMMEND_VALUE_MAX);
+	const key = cardKey(taskId, channel, messageTs);
+	if (host.settledCards.has(key) || host.pendingCards.has(key)) {
+		ctx.log.info("task_fix_ignored", { task: taskId, reason: "duplicate" });
+		return;
+	}
+	host.settledCards.add(key);
+	const row = ctx.store?.tasks.get(taskId);
+	if (row === undefined || row.status !== "review" || !isPrRetryable(row)) {
+		ctx.log.info("task_fix_ignored", { task: taskId, reason: row === undefined ? "not_found" : row.status });
+		await host.redraw(
+			"fix",
+			taskId,
+			channel,
+			messageTs,
+			row === undefined
+				? missingTaskCard(taskId)
+				: buildMergeSettledCard(row, `이미 처리됐거나 PR 착지가 멈춘 상태가 아님 (${row.status})`),
+		);
+		return;
+	}
+	const thread = parseThreadRef(row.threadRef);
+	if (thread === undefined || thread.threadTs === TOP_LEVEL_TS) {
+		ctx.log.warn("task_fix_inject_rejected", { task: taskId, reason: "bad_thread", thread: row.threadRef });
+		await host.redraw("fix", taskId, channel, messageTs, buildMergeSettledCard(row, FIX_REJECTED_NOTE));
+		return;
+	}
+	const requested = `▶ 워커에게 고치기 요청됨 · ${ctx.clockFormat.format(ctx.clock.now())}`;
+	await host.redraw("fix", taskId, channel, messageTs, buildMergeSettledCard(row, `${reason}\n${requested}`));
+	const ownerText = `${taskId} PR 착지가 멈췄어. 워커에게 이 사유를 고치게 하고, 고치면 PR 다시 올려: ${reason}`;
+	const answered = await answerInThread(ctx, "fix", taskId, thread, ownerText, "🔘 워커가 고치기 (버튼)");
+	if (!answered.accepted) {
+		await host.redraw("fix", taskId, channel, messageTs, buildMergeSettledCard(row, FIX_REJECTED_NOTE));
+	}
+}
+
 /**
  * A `추천대로` click on a blocked task's card: the same as answering "추천대로" in the thread, the button's `value`
  * (the recommendation) quoted. Only a blocked task takes it; one click per card per process. Every outcome redraws the card.
  */
-export async function handleTaskRecommendAction(
+async function handleTaskRecommendAction(
 	host: TaskCardButtonHost,
 	taskId: string,
 	value: string | undefined,

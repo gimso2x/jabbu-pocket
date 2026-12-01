@@ -336,13 +336,13 @@ export function monitorOptionSuffixes(
 	row: Pick<MonitorRow, "channel" | "copyChannel" | "model" | "thinking" | "procedureFiles">,
 	sep: string,
 ): string {
-	return (
-		(row.channel === null ? "" : `${sep}channel=${row.channel}`) +
-		(row.copyChannel === null ? "" : `${sep}copyChannel=${row.copyChannel}`) +
-		(row.model === null ? "" : `${sep}model=${row.model}`) +
-		(row.thinking === null ? "" : `${sep}thinking=${row.thinking}`) +
-		(row.procedureFiles.length === 0 ? "" : `${sep}procedureFiles=${row.procedureFiles.length}`)
-	);
+	return [
+		row.channel === null ? "" : `${sep}channel=${row.channel}`,
+		row.copyChannel === null ? "" : `${sep}copyChannel=${row.copyChannel}`,
+		row.model === null ? "" : `${sep}model=${row.model}`,
+		row.thinking === null ? "" : `${sep}thinking=${row.thinking}`,
+		row.procedureFiles.length === 0 ? "" : `${sep}procedureFiles=${row.procedureFiles.length}`,
+	].join("");
 }
 
 const procedureJson = (spec: MonitorSpec): string | null =>
@@ -680,7 +680,7 @@ export class MonitorLedger {
 			// An overlap skip never reached the agent: its output is not "seen" (else the next identical one is `no_change`).
 			if (claim.status === "skipped_overlap" && !suppressReason && input.outcome === "met")
 				this.#db.query("UPDATE monitors SET last_output_hash = ? WHERE id = ?").run(monitor.lastOutputHash, monitor.id);
-			if (once && (claim.status === "admitted" || claim.status === "skipped_overlap"))
+			if (once && (claim.status === "admitted" || (claim.status === "skipped_overlap" && suppressReason !== undefined)))
 				this.setEnabled(monitor.id, false);
 			return claim;
 		})();
@@ -728,7 +728,7 @@ export class MonitorLedger {
 					return row.check_error_streak - 1;
 				}
 				const incident = this.recordMonitorIncident(monitorId, `check_error: ${text}`, now);
-				if (incident.notify) {
+				if (incident.notify)
 					this.#onCheckErrorAlert?.({
 						monitorId,
 						monitorName: row.name,
@@ -736,7 +736,6 @@ export class MonitorLedger {
 						streak: row.check_error_streak,
 						count: incident.count,
 					});
-				}
 			}
 			return row.check_error_streak;
 		})();
@@ -759,13 +758,12 @@ export class MonitorLedger {
 
 	/** Records a slot that is deliberately not run (catch-up bounds). Returns false when it was already claimed. */
 	recordSkippedSlot(monitorId: string, slotAt: number, reason: string): boolean {
-		return (
-			this.#db
-				.query(
-					"INSERT INTO monitor_slots (monitor_id, slot_at, state, reason, created_at) VALUES (?, ?, 'skipped', ?, ?) ON CONFLICT DO NOTHING",
-				)
-				.run(monitorId, slotAt, reason, this.#clock.now()).changes === 1
-		);
+		const inserted = this.#db
+			.query(
+				"INSERT INTO monitor_slots (monitor_id, slot_at, state, reason, created_at) VALUES (?, ?, 'skipped', ?, ?) ON CONFLICT DO NOTHING",
+			)
+			.run(monitorId, slotAt, reason, this.#clock.now());
+		return inserted.changes === 1;
 	}
 
 	/** Manual fire (`monitors test`): never skipped by overlap and never collides with a real slot. */
@@ -778,11 +776,10 @@ export class MonitorLedger {
 	}
 
 	listSlots(monitorId: string): Array<{ slotAt: number; state: "claimed" | "skipped"; reason: string | null }> {
-		return (
-			this.#db
-				.query("SELECT slot_at, state, reason FROM monitor_slots WHERE monitor_id = ? ORDER BY slot_at")
-				.all(monitorId) as Array<{ slot_at: number; state: "claimed" | "skipped"; reason: string | null }>
-		).map((r) => ({ slotAt: r.slot_at, state: r.state, reason: r.reason }));
+		const rows = this.#db
+			.query("SELECT slot_at, state, reason FROM monitor_slots WHERE monitor_id = ? ORDER BY slot_at")
+			.all(monitorId) as Array<{ slot_at: number; state: "claimed" | "skipped"; reason: string | null }>;
+		return rows.map((r) => ({ slotAt: r.slot_at, state: r.state, reason: r.reason }));
 	}
 
 	// ---- events ----
@@ -799,13 +796,12 @@ export class MonitorLedger {
 	}
 
 	listEvents(filter: { monitorId?: string; stage?: EventStage } = {}): MonitorEventRow[] {
-		return (
-			this.#db
-				.query(
-					"SELECT * FROM monitor_events WHERE (?1 IS NULL OR monitor_id = ?1) AND (?2 IS NULL OR stage = ?2) ORDER BY event_id",
-				)
-				.all(filter.monitorId ?? null, filter.stage ?? null) as EventSql[]
-		).map(toEvent);
+		const rows = this.#db
+			.query(
+				"SELECT * FROM monitor_events WHERE (?1 IS NULL OR monitor_id = ?1) AND (?2 IS NULL OR stage = ?2) ORDER BY event_id",
+			)
+			.all(filter.monitorId ?? null, filter.stage ?? null) as EventSql[];
+		return rows.map(toEvent);
 	}
 
 	/**
