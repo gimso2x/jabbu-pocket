@@ -418,7 +418,7 @@ export class LaneManager {
 		} catch {
 			throw new LaneInputError(`프로젝트 경로가 디렉터리가 아니거나 없습니다: ${input.cwd}`);
 		}
-		// Both checks run before the first await: a concurrent start of the same key sees the registration.
+		// Both checks run before the gate's await: a concurrent start of the same key sees the registration.
 		if (input.reuseOpen === true && input.parentOrigin !== undefined) {
 			const open = findReusableOpenLane(store.listLanes(), input.parentOrigin, title, titleHash, cwd);
 			if (open !== undefined) {
@@ -430,15 +430,15 @@ export class LaneManager {
 				};
 			}
 		}
-		// A lane brief goes to an unattended worker like a [TASK] handoff brief: the same risk scan gates it
-		// before anything is created (a reuse above sends no new brief, so it is not gated).
-		const gateSuffix = await gateLaneBrief(this.#deps, input);
 		// A start without a conversation (no `parentOrigin`) has nothing to be the same request of: its key is its own.
 		const startKey = `${input.parentOrigin ?? crypto.randomUUID()}\0${titleHash ?? title}\0${cwd}`;
 		if (this.#startingKeys.has(startKey)) throw new LaneInputError("같은 레인을 시작하는 중입니다");
 		this.#startingKeys.add(startKey);
 		const borrowed = claimBorrowedThread(input, this.#borrowingThreads, this.#deps.store);
 		try {
+			// A lane brief goes to an unattended worker like a [TASK] handoff brief: the same risk scan gates it
+			// before anything is created (a reuse above sends no new brief, so it is not gated).
+			const gateSuffix = await gateLaneBrief(this.#deps, input);
 			const found = await resolveLaneRepo(cwd);
 			if (!found.ok) throw new LaneInputError(found.problem);
 			const { repo, baseBranch, sub } = found.value;
