@@ -3,6 +3,7 @@ import type { DaemonContext } from "./daemon-context";
 import type { DaemonTaskLanding } from "./daemon-task-land";
 import { webIpc } from "./daemon-task-web";
 import type { InjectRequest, InjectResult } from "./daemon-types";
+import { handleUploadIpc } from "./daemon-upload";
 import { packageVersion } from "./package-version";
 import type { ReloadResult } from "./reload";
 import type { DrainCounts, StatusReport } from "./status";
@@ -111,6 +112,7 @@ export async function handleIpc(
 		}
 		return daemon.notify({ origin, text, thread, stamp });
 	}
+	if (request.op === "upload") return handleUploadIpc(ctx, request);
 	if (request.op === "tasks_pause" || request.op === "tasks_resume") {
 		const id = "id" in request ? request.id : undefined;
 		if (typeof id !== "string" || ctx.store?.tasks.get(id) === undefined) return { ok: false, error: "task not found" };

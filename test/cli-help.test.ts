@@ -33,6 +33,7 @@ const COMMANDS = [
 	"dashboard",
 	"trace-inputs",
 	"units",
+	"upload",
 	"daemon",
 ];
 

@@ -39,6 +39,7 @@ import { skillsCommand } from "./skills";
 import { tasksCommand } from "./tasks";
 import { traceInputsCommand } from "./trace-inputs";
 import { unitsCommand } from "./units";
+import { uploadCommand } from "./upload";
 
 /** ssh's own ConnectTimeout is 5 s; the whole check gets a little more. */
 const DISPATCH_HOST_CHECK_MS = 10_000;
@@ -500,6 +501,8 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 				return gatesCommand(rest, homeDir, hostLoadDeps(env));
 			case "inject":
 				return await injectCommand(rest, homeDir);
+			case "upload":
+				return await uploadCommand(rest, homeDir);
 			case "onboarding":
 				return onboardingCommand(rest, homeDir);
 			case "drain":

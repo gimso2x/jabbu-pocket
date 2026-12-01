@@ -15,6 +15,7 @@ import { SKILLS_USAGE } from "./skills";
 import { TASKS_USAGE } from "./tasks";
 import { TRACE_INPUTS_USAGE } from "./trace-inputs";
 import { UNITS_USAGE } from "./units";
+import { UPLOAD_USAGE } from "./upload";
 
 const DAEMON_USAGE = `  daemon                         run the bot (single instance)
 `;
@@ -57,7 +58,7 @@ const RELOAD_USAGE = `  reload                         running daemon re-reads c
 
 /** The whole command list (`jabbu-pocket --help`, and an unknown command). */
 export const USAGE = `usage: jabbu-pocket <command> [--version]
-${INIT_USAGE}${UNITS_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${DASHBOARD_USAGE}${TRACE_INPUTS_USAGE}`;
+${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${DASHBOARD_USAGE}${TRACE_INPUTS_USAGE}`;
 
 /**
  * Commands that did not answer `<cmd> --help` themselves, mapped to their usage lines. `init`, `apply`, `onboarding`,
@@ -85,6 +86,7 @@ const COMMAND_USAGE: Readonly<Record<string, string>> = {
 	dashboard: DASHBOARD_USAGE,
 	"trace-inputs": TRACE_INPUTS_USAGE,
 	units: UNITS_USAGE,
+	upload: UPLOAD_USAGE,
 };
 
 /** `usage:` text of `<command> --help` (exactly that one argument), or undefined when the command is not one of the listed ones. */

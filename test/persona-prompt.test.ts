@@ -270,7 +270,8 @@ describe("chat origin system prompt per platform", () => {
 		expect(buildFloorsPrompt(...args, {}, true)).toContain("파일로 만들어 올리고");
 		const hostless = buildFloorsPrompt(...args, {}, false);
 		expect(hostless).not.toContain("파일로 만들어 올리고");
-		expect(hostless).toContain("워크스페이스 파일로 만들어 경로를 알리고");
+		expect(hostless).toContain("jabbu-pocket upload");
+		expect(hostless).toContain("디스코드 링크");
 	});
 
 	test("a Discord chat origin names its own upload tool and, in the owner DM, the monitor tools", () => {
@@ -281,16 +282,17 @@ describe("chat origin system prompt per platform", () => {
 		expect(discord).toContain("jabbu_monitor_add");
 	});
 
-	test("a Discord chat origin is told it runs on Discord, with Discord links and the card line saying charts go ASCII", () => {
+	test("a Discord chat origin is told it runs on Discord, with Discord links and the card line saying tables stack and charts go ASCII", () => {
 		for (const dialogs of [false, true]) {
 			const discord = buildFloorsPrompt(BASE_SECRETS, "discord/ch/111111111111111111/t/2", false, dialogs);
 			const firstLine = discord.split("\n")[1] ?? "";
 			expect(firstLine).toContain("owner's Discord");
 			expect(firstLine).not.toContain("Slack");
 			expect(discord).toContain("`[표시명](URL)`");
+			expect(discord).toContain("`file://`");
 			expect(discord).not.toContain("<URL|표시명>");
 			expect(discord).toContain("```card 펜스로 json-render spec");
-			expect(discord).toContain("표·차트는 ASCII 코드블록으로 바뀐다");
+			expect(discord).toContain("표는 모바일 목록으로, 차트는 ASCII 코드블록으로 바뀐다");
 			expect(discord).toContain("디스코드 스레드");
 		}
 		// Its `ask` line says the owner answers with buttons.
