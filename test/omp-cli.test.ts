@@ -372,6 +372,14 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(sync(true).lines).toEqual(quiet);
 	});
 
+	test("r36 F5: --init on a corrupt memory db names the file instead of a raw SQLiteError", () => {
+		const corrupt = join(source, "memories", "mnemopi", "mnemopi.db");
+		writeFileSync(corrupt, "garbage-not-a-database-bytes");
+		expect(() => syncProfile({ source, target, userHome, init: true })).toThrow(
+			`cannot copy ${corrupt}: file is not a database`,
+		);
+	});
+
 	test("later syncs: deletions mirrored, owner skills added/updated, the bot's own skills and memory kept", () => {
 		sync(true);
 		rmSync(join(source, "models.yml"));
