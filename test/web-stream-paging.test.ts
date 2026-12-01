@@ -118,4 +118,15 @@ describe("web stream pages through more than 200 changes", () => {
 		expect(new Set(all).size).toBe(1200);
 		expect(all).toEqual(Array.from({ length: 1200 }, (_, i) => i + 1));
 	});
+
+	test("1200 edited old rows all deliver across ticks, none dropped past the page cap", () => {
+		seed(1200, 1200, "asc");
+		const perTick = deliveriesPerTick(1200, 0, 3);
+		expect(perTick[0]).toHaveLength(1000);
+		expect(perTick[1]).toHaveLength(200);
+		expect(perTick[2]).toHaveLength(0);
+		const all = perTick.flat();
+		expect(new Set(all).size).toBe(1200);
+		expect(all).toEqual(Array.from({ length: 1200 }, (_, i) => i + 1));
+	});
 });
