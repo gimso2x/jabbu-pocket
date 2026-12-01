@@ -208,26 +208,6 @@ describe("qa50b I-18: the doctor's bun line", () => {
 		expect(line).toContain(`${join(bin, "bun")} 0.0.1`);
 		expect(line).toContain(`running ${Bun.version}`);
 	}, 30_000); // spawns a bun child that runs every doctor probe: slow on a 2-core machine
-
-	test("fails the bun line when the running bun is below the engines floor (r34 F5)", async () => {
-		const fakeRepo = join(home.dir, "fake-repo");
-		mkdirSync(fakeRepo);
-		writeFileSync(join(fakeRepo, "package.json"), JSON.stringify({ engines: { bun: ">=99.0.0" } }));
-		const out: string[] = [];
-		await runDoctor(home.dir, (line) => out.push(line), fakeRepo, OFFLINE_DOCTOR);
-		const line = out.find((entry) => entry.includes(" bun: "));
-		expect(line).toMatch(/^fail bun: /);
-		expect(line).toContain("needs bun >=99.0.0");
-	});
-
-	test("passes the bun line when the running bun meets the engines floor (r34 F5)", async () => {
-		const fakeRepo = join(home.dir, "fake-repo");
-		mkdirSync(fakeRepo);
-		writeFileSync(join(fakeRepo, "package.json"), JSON.stringify({ engines: { bun: ">=1.0.0" } }));
-		const out: string[] = [];
-		await runDoctor(home.dir, (line) => out.push(line), fakeRepo, OFFLINE_DOCTOR);
-		expect(out.find((entry) => entry.includes(" bun: "))).toMatch(/^ok bun: /);
-	});
 });
 
 describe("doctor: home", () => {

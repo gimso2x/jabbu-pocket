@@ -19,7 +19,6 @@ import { listOmpModels, readJudgeRole } from "./doctor-omp";
 import { checkConfigRepos } from "./doctor-repos";
 import { checkSupervisorDefault } from "./doctor-supervisor";
 import { checkLogs } from "./log-health";
-import { bunFloorNote } from "./package-version";
 import { readVersion } from "./tools";
 
 export {
@@ -114,13 +113,12 @@ export async function runDoctor(
 				problem === undefined ? `executable=${config.ompExecutable}` : `${problem.code} ${problem.message}`,
 			);
 			const models = await listOmpModels(config.ompExecutable, 30_000, config.ompProfile);
-			const modelsOk = Array.isArray(models) && models.length > 0;
 			const modelsDetail = Array.isArray(models)
 				? models.length > 0
 					? `available=${models.length}`
 					: "available=0 (run: omp login, or set a provider API key, as the account that runs jabbu)"
 				: models;
-			report(modelsOk, "omp models", modelsDetail);
+			report(Array.isArray(models) && models.length > 0, "omp models", modelsDetail);
 			// The configured default model is what the first turn asks for: a typo passes the count above and
 			// fails only at the first turn (or a `model_stale_no_fallback` warn at session restore).
 			if (config.model !== undefined && Array.isArray(models) && models.length > 0) {
@@ -185,12 +183,11 @@ export async function runDoctor(
 	// The version beside the path is that bun's own answer; the bun running this report is named only when it differs.
 	const bunPath = Bun.which("bun");
 	const pathBunVersion = bunPath === null ? undefined : await readVersion([bunPath, "--version"]);
-	const floorNote = bunFloorNote(repoDir);
 	const bunDetail =
 		bunPath === null
 			? `not on PATH (running ${Bun.version})`
-			: `${bunPath} ${pathBunVersion}${pathBunVersion === Bun.version ? "" : ` (running ${Bun.version})`}${floorNote}`;
-	report(bunPath !== null && floorNote === "", "bun", bunDetail);
+			: `${bunPath} ${pathBunVersion}${pathBunVersion === Bun.version ? "" : ` (running ${Bun.version})`}`;
+	report(bunPath !== null, "bun", bunDetail);
 
 	checkBackupBundle(homeDir, report, warn);
 	checkLogs(homeDir, report, warn);
