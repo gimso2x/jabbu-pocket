@@ -17,7 +17,7 @@ import {
 	statSync,
 	symlinkSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { assertSafeSkillPath, writeAtomicNoFollow } from "../review/skill-io";
 import { SKILL_REVISIONS_DIR } from "../review/skills";
 import type { SyncContext } from "./omp-sync-partial";
@@ -31,6 +31,24 @@ export type KeepEntry = (name: string, inSrc: boolean) => boolean;
 
 export function lstatOrUndefined(path: string): Stats | undefined {
 	return lstatSync(path, { throwIfNoEntry: false });
+}
+
+/**
+ * Creates `path` (and any missing parents) as real directories, never following a symlink at any level: a symlinked
+ * root would redirect every later copy and deletion under it. `mirror()` lstat-guards every level below its roots;
+ * this is the same guard for the roots themselves.
+ */
+export function ensureRealDir(path: string): void {
+	let current: string = sep;
+	for (const part of resolve(path)
+		.split(sep)
+		.filter((segment) => segment !== "")) {
+		current = join(current, part);
+		const d = lstatOrUndefined(current);
+		if (d?.isSymbolicLink()) throw new Error(`${current} is a symbolic link, refusing to sync through it`);
+		if (d !== undefined && !d.isDirectory()) throw new Error(`${current} is not a directory`);
+		if (d === undefined) mkdirSync(current, { mode: 0o700 });
+	}
 }
 
 export function readLink(path: string): string | undefined {
