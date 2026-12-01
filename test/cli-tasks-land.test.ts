@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { tasksCommand } from "../src/cli/tasks";
+import { tasksLand } from "../src/cli/tasks-land";
 import { Daemon } from "../src/daemon/daemon";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { type LandEntryHost, landReviewed } from "../src/daemon/daemon-task-land-entry";
@@ -301,5 +302,34 @@ describe("landReviewed re-reads the task after the gate stopped", () => {
 		expect(out).toMatchObject({ kind: "landed", result: { state: "blocked" } });
 		expect(fake.lands()).toBe(1);
 		expect(fake.lock.size).toBe(0);
+	});
+});
+
+describe("tasks land exit code for merged-not-pushed (r36 F6)", () => {
+	test("a merged-but-not-pushed answer exits 1 with a stderr line naming the push failure", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-cli-land-f6-"));
+		try {
+			const server = startIpcServer(join(dir, "jabbu.sock"), async () => ({
+				ok: true,
+				result: { state: "merged-not-pushed", reason: "push refused by origin" },
+			}));
+			stops.push(() => server.stop());
+			const out: string[] = [];
+			const err: string[] = [];
+			const write = { out: process.stdout.write, err: process.stderr.write };
+			process.stdout.write = ((chunk: string) => out.push(String(chunk)) > 0) as typeof process.stdout.write;
+			process.stderr.write = ((chunk: string) => err.push(String(chunk)) > 0) as typeof process.stderr.write;
+			try {
+				const row = { taskId: "T-20261113-01", status: "review" } as unknown as TaskRow;
+				expect(await tasksLand(row, dir, 5_000)).toBe(1);
+			} finally {
+				process.stdout.write = write.out;
+				process.stderr.write = write.err;
+			}
+			expect(out.join("")).toContain('"state":"merged-not-pushed"');
+			expect(err.join("")).toBe("tasks land: merged but not pushed: push refused by origin\n");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
