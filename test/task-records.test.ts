@@ -13,8 +13,10 @@ import { evaluateTask, memoryTaskChecks } from "../src/tasks/evaluate";
 import { createTaskHostOps, type HostResult, type TaskHostOps, type TaskResumeOps } from "../src/tasks/host";
 import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
 import {
+	closedRecordsNoticeKey,
 	mirrorRecords,
 	RECORDS_CLOSE_RETRY_MS,
+	RECORDS_CLOSED_SKIP_BACKOFF_MS,
 	recordClosedTasks,
 	recordsTicker,
 	recordWithConfig,
@@ -812,13 +814,13 @@ describe("TASK 기록 분리: 닫힌 작업의 마지막 기록 (round 21 F1)", 
 			mkdirSync(dir, { recursive: true });
 			writeFileSync(join(dir, "outcome.md"), "# outcome\n");
 		}
-		const ticker = recordsTicker({ options: { config: { recordsRepo } }, clock: { now: () => clockMs }, log }, (row) =>
+		let ticker = recordsTicker({ options: { config: { recordsRepo } }, clock: { now: () => clockMs }, log }, (row) =>
 			taskHostOf({ recordsRepo }, row.host),
 		);
 		let calls = 0;
 		const record = async (row: TaskRow) => {
 			calls += 1;
-			await ticker(row);
+			return await ticker(row);
 		};
 		// 닫을 때 커밋이 실패한 상태: main이 아닌 recordsRepo에서는 재시도도 실패하고, 경고만 남는다.
 		git(recordsRepo, "checkout", "-q", "-b", "other");
@@ -827,7 +829,7 @@ describe("TASK 기록 분리: 닫힌 작업의 마지막 기록 (round 21 F1)", 
 		expect(subjects(recordsRepo)).toEqual(["init"]);
 		expect(warns.filter((w) => w.event === "records_commit_failed")).toHaveLength(2);
 
-		// main으로 돌아오면 뒤의 sweep이 두 작업의 마지막 기록을 모두 커밋한다 (30분 스로틀을 넘긴 시각).
+		// main으로 돌아오면 뒤의 sweep이 두 작업의 마지막 기록을 모두 커밋하고 완료 notice를 남긴다 (30분 스로틀을 넘긴 시각).
 		git(recordsRepo, "checkout", "-q", "main");
 		clockMs = NOW + 31 * MIN;
 		await recordClosedTasks(ledger, record, clockMs);
@@ -837,16 +839,108 @@ describe("TASK 기록 분리: 닫힌 작업의 마지막 기록 (round 21 F1)", 
 			`docs(task): ${done.taskId} done 기록`,
 			"init",
 		]);
+		expect(closedRecordsNoticeKey("done") in ledger.require(done.taskId).notices).toBe(true);
+		expect(closedRecordsNoticeKey("cancelled") in ledger.require(cancelled.taskId).notices).toBe(true);
 
-		// 깨끗한 디렉토리는 다시 커밋하지 않는다: 뒤의 sweep은 시도만 하고 커밋을 쌓지 않는다.
+		// 이미 완료 notice가 영속 기록됐으므로 뒤의 sweep이나 새 ticker(재시작 모사)는 다시 시도하지 않는다.
+		ticker = recordsTicker({ options: { config: { recordsRepo } }, clock: { now: () => clockMs }, log }, (row) =>
+			taskHostOf({ recordsRepo }, row.host),
+		);
 		clockMs = NOW + 62 * MIN;
 		await recordClosedTasks(ledger, record, clockMs);
-		expect(calls).toBe(6);
+		expect(calls).toBe(4);
 		expect(subjects(recordsRepo)).toHaveLength(3);
 
 		// 재시도 기한(24시간)이 지나면 닫힌 작업은 시도조차 하지 않는다.
 		clockMs = NOW + RECORDS_CLOSE_RETRY_MS + MIN;
 		await recordClosedTasks(ledger, record, clockMs);
-		expect(calls).toBe(6);
+		expect(calls).toBe(4);
+	});
+
+	test("recordWithConfig가 닫힌 작업 커밋 성공을 원장에 남기면 이후 오프라인 원격 호스트도 재시도하지 않는다", async () => {
+		const closed = registerClosed("done");
+		const dir = docsDirUnder(recordsRepo, closed.taskId);
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "outcome.md"), "# outcome\n");
+		const result = await recordWithConfig({ recordsRepo }, closed, log, ledger);
+		expect(result).toMatchObject({ state: "committed" });
+		expect(closedRecordsNoticeKey("done") in ledger.require(closed.taskId).notices).toBe(true);
+
+		let calls = 0;
+		await recordClosedTasks(
+			ledger,
+			async () => {
+				calls += 1;
+				return undefined;
+			},
+			clockMs + 1_000,
+			{ recordsRepo },
+		);
+		expect(calls).toBe(0);
+	});
+
+	test("notice가 없어도 recordsRepo main에 이미 최종 커밋이 있는 닫힌 원격 작업은 원격 읽기를 건너뛰고 notice를 기록한다", async () => {
+		const closed = registerClosed("done", "wsl", REMOTE_DIR);
+		const dir = docsDirUnder(recordsRepo, closed.taskId);
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "outcome.md"), "# remote outcome\n");
+		git(recordsRepo, "add", "--", `docs/tasks/${closed.taskId}`);
+		git(recordsRepo, "commit", "-q", "-m", `docs(task): ${closed.taskId} done 기록`);
+
+		let calls = 0;
+		await recordClosedTasks(
+			ledger,
+			async () => {
+				calls += 1;
+				return { state: "skipped", error: "host unreachable" };
+			},
+			clockMs,
+			{ recordsRepo },
+		);
+		expect(calls).toBe(0);
+		expect(closedRecordsNoticeKey("done") in ledger.require(closed.taskId).notices).toBe(true);
+	});
+
+	test("미커밋 원격 닫힌 작업이 skipped면 백오프 동안 건너뛰고 복구 후 커밋되면 notice를 남겨 중단한다", async () => {
+		const remote = fakeRemote();
+		const r = rig(remote, { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) });
+		await startTask(r.deps, { spec: remoteSpec, task: "go", host: "wsl", worker: WORKER });
+		const row = r.ledger.require(TASK_ID);
+		const closed = r.ledger.transition(row.taskId, "done", "human");
+		remote.down.error = "host unreachable: ssh: connect to host 127.0.0.1 port 2222: Connection refused";
+
+		const skippedAt = new Map<string, number>();
+		const ticker = recordsTicker(
+			{ options: { config: { recordsRepo } }, clock: { now: () => clockMs }, log },
+			() => remote,
+		);
+		let calls = 0;
+		const record = async (target: TaskRow) => {
+			calls += 1;
+			return await ticker(target);
+		};
+
+		await recordClosedTasks(r.ledger, record, clockMs, { recordsRepo, skippedAt });
+		expect(calls).toBe(1);
+		expect(skippedAt.has(closed.taskId)).toBe(true);
+
+		// 백오프 이내(매분 스윕)에는 원격 접속을 재시도하지 않는다.
+		clockMs += 5 * MIN;
+		await recordClosedTasks(r.ledger, record, clockMs, { recordsRepo, skippedAt });
+		expect(calls).toBe(1);
+
+		// 백오프 경과 후 호스트가 복구되면 다시 시도해 최종 커밋을 남기고, 그 뒤로는 스킵/완료로 더 이상 시도하지 않는다.
+		remote.down.error = undefined;
+		await remote.writeFile(`${closed.docsDir}/outcome.md`, "# done\n");
+		clockMs += RECORDS_CLOSED_SKIP_BACKOFF_MS;
+		await recordClosedTasks(r.ledger, record, clockMs, { recordsRepo, skippedAt });
+		expect(calls).toBe(2);
+		expect(skippedAt.has(closed.taskId)).toBe(false);
+		expect(closedRecordsNoticeKey("done") in r.ledger.require(closed.taskId).notices).toBe(true);
+		expect(subjects(recordsRepo)[0]).toBe(`docs(task): ${closed.taskId} done 기록`);
+
+		clockMs += RECORDS_CLOSED_SKIP_BACKOFF_MS + MIN;
+		await recordClosedTasks(r.ledger, record, clockMs, { recordsRepo, skippedAt });
+		expect(calls).toBe(2);
 	});
 });

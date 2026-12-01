@@ -4,6 +4,7 @@ import { redact } from "../redact";
 export const HANDOFF_SCREEN_LINES = 80;
 /** Characters of PROGRESS.md the brief carries (its tail: the newest steps and decisions). */
 const HANDOFF_PROGRESS_CHARS = 6_000;
+const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/; // a tail cut never starts on the low half of a split pair
 
 /**
  * The brief a worker that replaces another (resume on a changed model) gets as part of its first input: what the
@@ -17,7 +18,8 @@ export function buildHandoffBrief(input: {
 	progress: string | undefined;
 	screen: string | undefined;
 }): string {
-	const tail = (text: string, max: number): string => (text.length > max ? `…${text.slice(-max)}` : text);
+	const tail = (text: string, max: number): string =>
+		text.length > max ? `…${text.slice(-max).replace(CUT_LOW_HALF, "")}` : text;
 	const screen =
 		input.screen === undefined ? undefined : input.screen.split("\n").slice(-HANDOFF_SCREEN_LINES).join("\n").trim();
 	return [

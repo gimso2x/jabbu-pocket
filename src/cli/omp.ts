@@ -15,6 +15,9 @@ import { lastSyncPath, profileAgentDir, runProfileSync, sourceAgentDir, syncProf
 /** Profile-sync helpers, still reachable from `omp.ts` for the other CLI modules that import them here. */
 export { profileAgentDir, runProfileSync, sourceAgentDir } from "./omp-sync";
 
+const CUT_HIGH_HALF = /[\uD800-\uDBFF]$/;
+const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
+
 export const OMP_USAGE = `  omp trial [--executable <abs>] trial-run the omp named by --executable (default: config ompExecutable) with the bot's env (runtime check, one RPC
                                  turn, one omp -p; the answer must contain OK); exit 0 when all three pass, else the failed
                                  stage and the log tail, exit 1. Run it after every omp update
@@ -167,7 +170,9 @@ async function realRpcTrial(
 	// An exit after the answer (the stop below) rejects nothing anyone still waits on.
 	final.promise.catch(() => undefined);
 	driver.onFinal((f) => final.resolve(f));
-	driver.onExit((info) => final.reject(new Error(`omp exited code=${info.code}: ${info.stderr.slice(-2_000)}`)));
+	driver.onExit((info) =>
+		final.reject(new Error(`omp exited code=${info.code}: ${info.stderr.slice(-2_000).replace(CUT_LOW_HALF, "")}`)),
+	);
 	const deadline = Promise.withResolvers<never>();
 	const timer = setTimeout(() => deadline.reject(new Error(`no answer within ${timeoutMs / 1000}s`)), timeoutMs);
 	try {
@@ -177,7 +182,7 @@ async function realRpcTrial(
 		if (answer.status !== "completed") return { ok: false, detail: `turn ${answer.status}: ${answer.error ?? ""}` };
 		// The round trip is what is on trial; a Korean yes(네) is as good an answer as OK.
 		if (!answer.text.includes("OK") && !answer.text.includes("네"))
-			return { ok: false, detail: `no OK in the answer: ${answer.text.slice(0, 500)}` };
+			return { ok: false, detail: `no OK in the answer: ${answer.text.slice(0, 500).replace(CUT_HIGH_HALF, "")}` };
 	} catch (error) {
 		return { ok: false, detail: error instanceof Error ? error.message : String(error) };
 	} finally {
