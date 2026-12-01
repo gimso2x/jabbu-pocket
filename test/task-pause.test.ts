@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { tasksCommand } from "../src/cli/tasks";
 import { Daemon } from "../src/daemon/daemon";
+import { SWEEP_HERDR_TIMEOUT_MS } from "../src/daemon/daemon-task-resume";
 import { DiscordChannel } from "../src/discord/channel";
 import {
 	HERDR_INTERRUPT_WAIT_MS,
@@ -437,6 +438,7 @@ describe("pause from the task thread and the CLI (AC-2)", () => {
 	let transport: WaitingDiscordTransport;
 	let drivers: Map<string, FakeOmpDriver>;
 	let herdrCalls: string[][];
+	let herdrTimeouts: Array<number | undefined>;
 	let agentStatus: Map<string, string>;
 	let repos: string[];
 
@@ -447,14 +449,16 @@ describe("pause from the task thread and the CLI (AC-2)", () => {
 		for (const thread of [T1, T2, T3]) transport.setChannel({ id: thread, type: 11, parentId: CH, guildId: GUILD });
 		drivers = new Map();
 		herdrCalls = [];
+		herdrTimeouts = [];
 		agentStatus = new Map();
 		repos = [];
 		const sessions = new FakeSessionStore();
 		daemon = new Daemon({
 			...daemonTestOptions(),
 			config: { ...home.config, herdr: {} },
-			herdrRun: async (cmd) => {
+			herdrRun: async (cmd, opts) => {
 				herdrCalls.push(cmd);
+				herdrTimeouts.push(opts?.timeoutMs);
 				if (cmd[1] === "agent" && cmd[2] === "list") {
 					const agents = [...agentStatus].map(([name, agent_status]) => ({ name, pane_id: `p-${name}`, agent_status }));
 					return { code: 0, stdout: JSON.stringify({ result: { agents } }), timedOut: false };
@@ -559,6 +563,10 @@ describe("pause from the task thread and the CLI (AC-2)", () => {
 		expect(answer.text).toContain("확인하지 못했습니다(herdr 상태: working)");
 		expect(answer.text).not.toContain("⏸");
 		expect(prompted()).toEqual([]);
+		// The pause's Esc/wait/re-read all carry the lifecycle bound, not herdrRun's 120 s default.
+		expect(sentKeys()).toHaveLength(1);
+		expect(herdrTimeouts.length).toBeGreaterThan(0);
+		expect(herdrTimeouts.every((timeoutMs) => timeoutMs === SWEEP_HERDR_TIMEOUT_MS)).toBe(true);
 	});
 
 	test("`jabbu-pocket tasks pause|resume <id>` does the same through the daemon", async () => {

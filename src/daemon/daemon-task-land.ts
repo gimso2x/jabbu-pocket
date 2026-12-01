@@ -26,7 +26,7 @@ import {
 	landReviewed,
 } from "./daemon-task-land-entry";
 import { DaemonTaskPrLand } from "./daemon-task-pr-land";
-import { taskRuntimeOf } from "./daemon-task-resume";
+import { SWEEP_HERDR_TIMEOUT_MS, taskRuntimeOf } from "./daemon-task-resume";
 import { createPrLandRetry } from "./daemon-task-retry";
 
 /** The landing of reached [TASK]s (auto-merge, `머지` button) and the card buttons that put an owner answer in a thread; owns the landing lock and the one-click-per-card keys. */
@@ -266,7 +266,7 @@ export class DaemonTaskLanding {
 		const hosts = config.dispatchHosts;
 		const entry = row.host !== null && hosts && Object.hasOwn(hosts, row.host) ? hosts[row.host] : undefined;
 		if (row.runtime === "herdr" && (row.host === null ? !config.herdr : !entry)) return undefined;
-		const closed = await taskRuntimeOf(this.#ctx, row).close(row);
+		const closed = await taskRuntimeOf(this.#ctx, row, SWEEP_HERDR_TIMEOUT_MS).close(row);
 		if (closed.ok) return undefined;
 		this.#ctx.log.warn("task_agent_close_failed", {
 			task: row.taskId,
