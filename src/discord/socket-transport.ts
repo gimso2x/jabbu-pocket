@@ -153,8 +153,11 @@ export class DiscordSocketTransport implements DiscordTransport {
 	}
 
 	async downloadAttachment(args: DownloadAttachmentArgs): Promise<void> {
+		// 5xx / network retries wait 1 s, then 2 s: the shared default is 0, which would hit a struggling CDN
+		// with three immediate back-to-back retries. (The 429 path already waits out Retry-After, min 1 s.)
 		const result = await downloadDiscordAttachment({
 			...args,
+			retryDelayMs: 1_000,
 			...(this.#options.fetchImpl === undefined ? {} : { fetchImpl: this.#options.fetchImpl }),
 		});
 		if (!result.ok) throw new DiscordCallError("definitive", `attachment_download_failed:${result.error}`);
