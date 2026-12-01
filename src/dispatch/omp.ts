@@ -42,6 +42,9 @@ export type ProcessRunner = (cmd: string[], opts: RunProcessOptions) => Promise<
 /** Default stdout collection cap; callers that legitimately need more (a whole task-branch diff) pass `stdoutCap`. */
 export const DEFAULT_STDOUT_CAP = 64_000;
 
+/** `agent list` / `workspace list` stdout cap: a busy host's listing must fit (one entry runs ~300–500 bytes). */
+export const HERDR_LIST_STDOUT_CAP = 1_000_000;
+
 /** The bot's own child hygiene: `buildChildEnv`'s rules plus no inherited git redirects. */
 export function dispatchEnv(inherited: Record<string, string | undefined>): Record<string, string> {
 	const env = buildChildEnv({}, inherited);
@@ -236,6 +239,7 @@ export interface HerdrRunnerOptions {
 	herdrBin?: string;
 	cwd?: string;
 	timeoutMs?: number;
+	stdoutCap?: number;
 	run?: ProcessRunner;
 	/** Run herdr on a remote host over ssh (hub fleet pattern); args are appended after the ssh command. */
 	sshTarget?: string;
@@ -290,6 +294,7 @@ async function herdrRun(args: string[], options: HerdrRunnerOptions): Promise<Ru
 	const cmd = options.sshTarget === undefined ? [bin, ...args] : herdrSshArgv(options.sshTarget, bin, args);
 	return (options.run ?? realProcessRunner)(cmd, {
 		timeoutMs: options.timeoutMs ?? 120_000,
+		stdoutCap: options.stdoutCap,
 		cwd: options.cwd,
 		env: dispatchEnv(process.env),
 		...(options.signal === undefined ? {} : { signal: options.signal }),
@@ -462,7 +467,7 @@ export async function herdrRemoteStart(
 	if (found.agent !== undefined) return { ok: false, error: `herdr already has an agent named ${name}` };
 
 	const label = "jabbu-owners";
-	const wsList = await herdrRun(["workspace", "list"], runner);
+	const wsList = await herdrRun(["workspace", "list"], { ...runner, stdoutCap: HERDR_LIST_STDOUT_CAP });
 	if (wsList.code !== 0) return { ok: false, error: `workspace list failed: ${herdrFailure(wsList)}` };
 	const listedWorkspaces = parseHerdrJson<HerdrWorkspaceList>(wsList.stdout);
 	// Not JSON (or a list that is not an array) is an error, not an empty list; a missing list is empty.
@@ -525,7 +530,7 @@ async function herdrAgentEntry(
 	name: string,
 	options: HerdrRunnerOptions,
 ): Promise<{ ok: true; agent: HerdrAgentEntry | undefined } | { ok: false; error: string }> {
-	const list = await herdrRun(["agent", "list"], options);
+	const list = await herdrRun(["agent", "list"], { ...options, stdoutCap: HERDR_LIST_STDOUT_CAP });
 	if (list.code !== 0) return { ok: false, error: `agent list failed: ${herdrFailure(list, 120)}` };
 	const agents = parseHerdrAgents(list.stdout);
 	if (agents === undefined) return { ok: false, error: "agent list output is not JSON" };
@@ -577,16 +582,11 @@ export type HerdrAgentStatusResult =
 	| { ok: true; status: HerdrAgentStatus; sessionPath?: string }
 	| { ok: false; error: string };
 
-const HERDR_REPORTED_STATUSES: Record<Exclude<HerdrAgentStatus, "gone">, true> = {
-	idle: true,
-	working: true,
-	blocked: true,
-	done: true,
-	unknown: true,
-};
+type ReportedHerdrStatus = Exclude<HerdrAgentStatus, "gone">;
+const HERDR_REPORTED_STATUSES = new Set(["idle", "working", "blocked", "done", "unknown"]);
 
-const isReportedStatus = (value: unknown): value is Exclude<HerdrAgentStatus, "gone"> =>
-	typeof value === "string" && Object.hasOwn(HERDR_REPORTED_STATUSES, value);
+const isReportedStatus = (value: unknown): value is ReportedHerdrStatus =>
+	typeof value === "string" && HERDR_REPORTED_STATUSES.has(value);
 
 /** What herdr says an agent is doing; a herdr that cannot be asked is an error, a missing name is `gone`. */
 export async function herdrAgentStatus(

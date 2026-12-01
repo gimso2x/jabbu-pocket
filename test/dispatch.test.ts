@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	dispatchEnv,
+	HERDR_LIST_STDOUT_CAP,
 	herdrAgentExists,
 	herdrAgentStatus,
 	herdrCloseTaskAgent,
@@ -810,6 +811,34 @@ describe("herdr start deadline", () => {
 	test("a caller's abort still refuses the start before the deadline", async () => {
 		const controller = new AbortController();
 		controller.abort();
+
+describe("herdr list stdout cap", () => {
+	test("agent list is collected with the 1 MB cap", async () => {
+		const caps: Array<number | undefined> = [];
+		const run: ProcessRunner = async (_cmd, opts) => {
+			caps.push(opts?.stdoutCap);
+			return {
+				code: 0,
+				stdout: JSON.stringify({ result: { agents: [{ name: "t-1", agent_status: "idle" }] } }),
+				timedOut: false,
+			};
+		};
+		await expect(herdrAgentStatus("t-1", { run })).resolves.toEqual({ ok: true, status: "idle" });
+		expect(caps).toEqual([HERDR_LIST_STDOUT_CAP]);
+	});
+
+	test("a remote start collects its two lists with the 1 MB cap and nothing else", async () => {
+		const calls: Array<{ cmd: string[]; cap: number | undefined }> = [];
+		const run: ProcessRunner = async (cmd, opts) => {
+			calls.push({ cmd, cap: opts?.stdoutCap });
+			return {
+				code: 0,
+				stdout: JSON.stringify({
+					result: { workspace: { workspace_id: "WS1" }, tab: { tab_id: "T1" }, root_pane: { pane_id: "PN1" } },
+				}),
+				timedOut: false,
+			};
+		};
 		const result = await herdrRemoteStart({
 			sshTarget: "wsl",
 			name: "jabbu-x-1",
@@ -818,6 +847,16 @@ describe("herdr start deadline", () => {
 			options: { run: hanging, signal: controller.signal },
 		});
 		expect(result).toEqual({ ok: false, error: "aborted before the agent started" });
+
+			options: { run },
+		});
+		expect(result.ok).toBe(true);
+		const lists = calls.filter(({ cmd }) => cmd.some((word) => word.includes("list")));
+		expect(lists).toHaveLength(2); // agent list + workspace list
+		expect(lists.every(({ cap }) => cap === HERDR_LIST_STDOUT_CAP)).toBe(true);
+		const rest = calls.filter(({ cmd }) => !cmd.some((word) => word.includes("list")));
+		expect(rest.length).toBeGreaterThan(0);
+		expect(rest.every(({ cap }) => cap === undefined)).toBe(true);
 	});
 });
 
