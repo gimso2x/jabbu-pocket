@@ -1,4 +1,4 @@
-// Idle keep-resident (doc/plans/idle-keep-resident.md): a conversation child that rested past the idle time stays up
+// Idle keep-resident: a conversation child that rested past the idle time stays up
 // unless its context use is high, the omp executable changed since it started, or the host is under session/memory
 // pressure. The mailbox judges the first two for itself (`IdleKeeper`); the router judges pressure across mailboxes
 // (`sweepIdleMailboxes`). Monitors, lanes and `idleKeepResident: false` keep the plain idle stop (`reason=legacy`).
