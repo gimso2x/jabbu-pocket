@@ -730,8 +730,6 @@ export class Daemon {
 		// status, and a stamp-less home's backup may run up to 10 min, so IPC must answer while it runs.
 		// `start()` still awaits it here, before the sweep timer is armed, so the first gate sweep still sees the stamp.
 		await this.#bootBackup();
-		// "Back" is told once the process can be reached (an earlier failed start leaves the marker), before a recovered turn's post.
-		this.#announceMarker("back");
 
 		// Rule (1): rows still pending in the ledger are dispatched again (a frozen bot's mailboxes hold autonomous rows).
 		this.#pending.noteFrozenHeld(store.listInbound({ state: "pending" }));
@@ -741,6 +739,9 @@ export class Daemon {
 		await wikiNotes.backfillTasks();
 		// A stop that landed during the backfill ends the boot here: no re-armed timer, no daemon_ready after the stop.
 		if (this.#stopped) throw new Error("daemon stopped before start");
+		// "Back" is told only once the boot is known to survive (an earlier failed start leaves the marker), before a
+		// recovered turn's post: announcing before the check above would tell the owner the bot is back and then exit.
+		this.#announceMarker("back");
 		this.#timer = setInterval(() => {
 			// Chained, so the shutdown wait sees every sweep: an overlapping tick waits behind the running one.
 			this.#sweeping = this.#sweeping.then(() => this.sweep());
