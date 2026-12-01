@@ -1,5 +1,5 @@
 import { workflowLine } from "../lanes/workflow";
-import { leadingWorkflow } from "../lanes/workflow-names";
+import { isSuperstackControl, leadingWorkflow } from "../lanes/workflow-names";
 import { INJECTION_WARNING_HEAD } from "../safety/injection";
 
 /**
@@ -35,8 +35,14 @@ function fencedBlock(block: string): string {
  * superkit would withhold when a keyword sits anywhere in the text, a fenced one included. `lift` off (a steer) keeps
  * the fences only.
  */
-export function guardedBlocks(blocks: readonly string[], text: string, lift: boolean): string {
+function guardedBlocks(blocks: readonly string[], text: string, lift: boolean): string {
 	const call = lift ? leadingWorkflow(text) : null;
 	const first = call === null || call.name === "jevify" ? "" : `${workflowLine(call.name, text)}\n\n`;
 	return `${first}${blocks.map(fencedBlock).join("\n\n")}`;
+}
+
+/** A turn's prompt with guarded context blocks, or raw `text` when no blocks exist or `lift` is on for a bare Superstack toggle. */
+export function guardedPrompt(blocks: readonly string[], text: string, lift: boolean, marker: string): string {
+	if (blocks.length === 0 || (lift && isSuperstackControl(text))) return text;
+	return `${guardedBlocks(blocks, text, lift)}\n\n${marker}\n${text}`;
 }
