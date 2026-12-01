@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AutoLandPolicy } from "../src/tasks/auto-land-policy";
@@ -177,6 +178,15 @@ describe("retry card (AC-1)", () => {
 		expect(prLandNoticeKey("blocked", OLD, "x")).not.toBe(prLandNoticeKey("blocked", NEW, "x"));
 		expect(prLandNoticeKey("blocked", OLD, "x")).toBe(prLandNoticeKey("blocked", OLD, "x"));
 		expect(prLandNoticeKey("held", OLD, "x")).not.toBe(prLandNoticeKey("blocked", OLD, "x"));
+	});
+
+	test("the notice key hashes the reason with sha256: stable across Bun versions, distinct per reason", () => {
+		const expected = createHash("sha256").update(JSON.stringify("x")).digest("hex").slice(0, 12);
+		expect(prLandNoticeKey("blocked", OLD, "x")).toBe(`land:blocked:${OLD}:${expected}`);
+		expect(prLandNoticeKey("blocked", OLD, "a".repeat(10_000))).not.toBe(
+			prLandNoticeKey("blocked", OLD, "b".repeat(10_000)),
+		);
+		expect(prLandNoticeKey("blocked", OLD, "a".repeat(10_000))).toHaveLength(`land:blocked:${OLD}:`.length + 12);
 	});
 
 	test("the reached card labels the same merge action PR 올리기 when the repository lands through a PR", () => {
