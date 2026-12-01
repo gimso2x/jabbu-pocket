@@ -432,7 +432,7 @@ export class LaneManager {
 		}
 		// A lane brief goes to an unattended worker like a [TASK] handoff brief: the same risk scan gates it
 		// before anything is created (a reuse above sends no new brief, so it is not gated).
-		const gateSuffix = await gateLaneBrief(this.#deps, input);
+		const gateSuffix = await gateLaneBrief(this.#deps, { ...input, acceptance });
 		// A start without a conversation (no `parentOrigin`) has nothing to be the same request of: its key is its own.
 		const startKey = `${input.parentOrigin ?? crypto.randomUUID()}\0${titleHash ?? title}\0${cwd}`;
 		if (this.#startingKeys.has(startKey)) throw new LaneInputError("같은 레인을 시작하는 중입니다");

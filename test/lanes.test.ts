@@ -700,6 +700,61 @@ describe("lane start and registry", () => {
 		h.close();
 	});
 
+	test("brief gate: a high-risk title is scanned even with a clear brief (r38 F2)", async () => {
+		const h = harness();
+		const start = buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN);
+		await expect(
+			start.execute(
+				{ title: "git reset --hard", cwd: makeRepo(repos), brief: "README를 정리해" },
+				{ signal: new AbortController().signal },
+			),
+		).rejects.toThrow("위험 검사에서 막혔습니다(no_approver)");
+		await h.settle();
+		expect(h.store.listLanes()).toHaveLength(0);
+		h.close();
+	});
+
+	test("brief gate: a high-risk acceptance item is scanned even with a clear title and brief (r38 F2)", async () => {
+		const h = harness();
+		const start = buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN);
+		await expect(
+			start.execute(
+				{
+					title: "readme lane",
+					cwd: makeRepo(repos),
+					brief: "README를 정리해",
+					acceptance: ["git reset --hard HEAD~1 을 실행해"],
+				},
+				{ signal: new AbortController().signal },
+			),
+		).rejects.toThrow("위험 검사에서 막혔습니다(no_approver)");
+		await h.settle();
+		expect(h.store.listLanes()).toHaveLength(0);
+		h.close();
+	});
+
+	test("brief gate: a high-risk title asks the owner on a card and starts once approved (r38 F2)", async () => {
+		const asked: Array<{ summary: string; action: string | undefined }> = [];
+		const h = harness({
+			requestApproval: async (request) => {
+				asked.push({ summary: request.summary, action: request.detail.action });
+				return "approved";
+			},
+		});
+		const start = buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN);
+		const reply = await start.execute(
+			{ title: "git reset --hard", cwd: makeRepo(repos), brief: "README를 정리해" },
+			{ signal: new AbortController().signal },
+		);
+		await h.settle();
+		expect(asked).toHaveLength(1);
+		expect(asked[0]?.summary).toContain("고위험 명령");
+		expect(asked[0]?.action ?? "").toContain("git_reset_hard");
+		expect(h.store.listLanes()).toHaveLength(1);
+		expect(reply).toContain("위험 검사: high_risk 승인됨 (git_reset_hard)");
+		h.close();
+	});
+
 	test("brief gate: a denied card refuses the start and creates nothing", async () => {
 		const h = harness({ requestApproval: async () => "denied" });
 		const start = buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN);
