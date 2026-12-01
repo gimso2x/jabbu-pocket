@@ -1217,7 +1217,7 @@ describe("TASK 기록 분리: 닫힌 작업의 마지막 기록 (round 21 F1)", 
 
 		const skippedAt = new Map<string, number>();
 		const ticker = recordsTicker(
-			{ options: { config: { recordsRepo } }, clock: { now: () => clockMs }, log },
+			{ options: { config: { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) } }, clock: { now: () => clockMs }, log },
 			() => remote,
 		);
 		let calls = 0;
