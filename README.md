@@ -136,7 +136,6 @@ loginctl enable-linger "$USER"   # (선택) 로그아웃·재부팅 뒤에도 �
 - **agy 워커 시범** — `workerAgy: { model }`: `taskSpec.worker: "agy"`인 로컬 L0·L1 `[TASK]`(동시 1개, 품질 미검증). 데몬에 헤드리스 포트가 있으면 herdr 없이 데몬 Mailbox에서 agy print 모드(`-p` stream-json, 자식 하나로 여러 턴)로 돌고, 없으면 herdr `--kind agy`로 띄움(이미 herdr로 시작한 TASK는 재개해도 herdr). 세션 한정 `--settings`로 그 워크트리(와 기록 디렉터리)만 신뢰하고 `git push`·`git reset --hard`·`git clean`·`systemctl`·`jabbu`·`bun src/main.ts`·`rm -rf /` 명령과 secrets 디렉터리 `read_file`을 거부(agy 1.5.17 print 모드에서 실측, `agy acp`는 이 거부를 적용하지 않아 쓰지 않음), 새 대화의 첫 프롬프트 앞에 워커용 안전 안내를 붙임. 헤드리스 agy는 턴을 입력으로 끊을 수 없어 중단은 자식 종료이고 다음 지시는 `--conversation`으로 같은 대화를 이어 받음(대화를 못 찾으면 새 대화로 시작해 안내를 다시 붙임), 로그는 자식마다 `~/.gemini/antigravity-cli/log/cli-task-<에이전트>-*.log`에 따로 남고 진행 조회는 마지막 답(`agy-last-answer.txt`)을 읽음. 조건 밖이거나 herdr·헤드리스 포트가 다 없으면 omp 등급 워커로 뜨고 답에 이유 한 줄. 한도에 걸리면(herdr는 화면의 `RESOURCE_EXHAUSTED`·`quota`·`rate limit`, 헤드리스는 턴 오류 `agy rate limited (429)`) 그 TASK를 blocked로 두고 `agy 한도` 카드를 한 번 올린 뒤 독촉을 멈춤(재개하면 풀림)
 - **[비용 상한](docs/guide.md#5-설정-파일-jabbuconfigjson)** — `costCap`: 턴·하루 상한은 알리기만 하고(턴은 상한의 3배에서만 중단), 현황판 비용 카드에서 확인
 - **[프로바이더별 쿼터 게이트](docs/guide.md#5-설정-파일-jabbuconfigjson)** — `quotaGate`: `omp usage --json`으로 기준치 이상인 프로바이더의 새 레인·`[TASK]` 시작을 보류(`mode: "warn"`이면 경보·기록 전용). 공급자 한도 오류로 보류된 대기열도 실제 여유 회복이 확인되면 자동 해제하고, `jabbu-pocket quota status|lift|clear`나 `!usage-reset`으로 수동 제어
-- **[Discord `#ops` 상태 패널·부하 경보](docs/guide.md#5-설정-파일-jabbuconfigjson)** — `opsPanel`: 지정 채널에 상태 임베드를 핀으로 고정·제자리 갱신하고, 호스트 CPU·메모리·cgroup 사용률이 지속 임계치를 넘으면 경보를 올렸다가 히스테리시스 회복 시 같은 메시지를 `resolved`로 갱신
 
 ## 작동 방식
 
@@ -165,7 +164,7 @@ loginctl enable-linger "$USER"   # (선택) 로그아웃·재부팅 뒤에도 �
 
 ## Discord(선택)
 
-Discord에서 오너 한 명의 DM·서버 채널 대화를 받습니다. 대화·`!` 명령(인자 없는 `!model`·`!thinking`·`!fast`·`!usage-reset`의 SelectMenu 드롭다운 피커 포함)·모바일 stacked 표 변환·승인/질문/TASK 버튼·`#ops` 고정 상태 패널(`opsPanel`)·파일·놓친 메시지 복구·DM 모니터·서버 채널 스레드의 작업 레인·`inject`가 동작합니다. 게이트·재시작 같은 데몬 알림은 오너의 가장 최근 1:1 대화로 가고 `!home`으로 바꿀 수 있습니다.
+Discord에서 오너 한 명의 DM·서버 채널 대화를 받습니다. 대화·`!` 명령(인자 없는 `!model`·`!thinking`·`!fast`·`!usage-reset`의 SelectMenu 드롭다운 피커 포함)·모바일 stacked 표 변환·승인/질문/TASK 버튼·파일·놓친 메시지 복구·DM 모니터·서버 채널 스레드의 작업 레인·`inject`가 동작합니다. 게이트·재시작 같은 데몬 알림은 오너의 가장 최근 1:1 대화로 가고 `!home`으로 바꿀 수 있습니다.
 
 이미 설치한 봇에 Discord를 더할 때:
 

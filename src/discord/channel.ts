@@ -292,11 +292,6 @@ export class DiscordChannel implements ChannelPort {
 	/** The lane's state word in front of the thread name (`[working] …`): the port keeps the rest of the name. */
 	readonly setThreadStatus = threadStatusOf(this);
 
-	/** Pins `ref` in its channel. */
-	async pin(ref: MessageRef): Promise<void> {
-		await this.transport.pinMessage({ channelId: await this.#messageChannel(ref), messageId: ref.messageId });
-	}
-
 	/** Starts a thread from `ref`'s message (already-started threads succeed idempotently). */
 	async openThread(ref: MessageRef, name: string): Promise<void> {
 		try {
