@@ -44,6 +44,16 @@ export async function hiddenChanges(git: Git, dir: string): Promise<string[] | {
 			if (!skipWorktree) changed.push(path);
 			continue;
 		}
+		// A gitlink (`160000`) is a directory on disk: `hash-object` cannot read it, so the submodule's own HEAD is
+		// the content to compare; one git cannot read differs from HEAD's record or cannot be told apart from a change.
+		if (mode === "160000") {
+			const [sub, head] = [
+				await git(["-C", onDisk, "rev-parse", "-q", "--verify", "HEAD"]),
+				await git(["-C", dir, "rev-parse", "-q", "--verify", `HEAD:${path}`]),
+			];
+			if (sub.code !== 0 || head.code !== 0 || sub.stdout.trim() !== head.stdout.trim()) changed.push(path);
+			continue;
+		}
 		if (looked >= HIDDEN_PATHS_MAX) {
 			changed.push(`${path} (플래그가 ${HIDDEN_PATHS_MAX}개를 넘어 나머지는 대조하지 않았습니다)`);
 			break;
