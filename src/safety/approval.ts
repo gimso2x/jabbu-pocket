@@ -945,7 +945,9 @@ export class ApprovalBroker {
 		const { store, log } = this.#options;
 		if (
 			reply.injected === true &&
-			(this.#choices.has(reply.approvalId) || store.getApproval(reply.approvalId) !== undefined)
+			(this.#choices.has(reply.approvalId) ||
+				this.#pending.has(reply.approvalId) ||
+				store.getApproval(reply.approvalId) !== undefined)
 		) {
 			log.warn("inject_card_reply_refused", { id: reply.approvalId, ts: reply.ts });
 			return { kind: "injected_rejected" };
