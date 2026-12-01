@@ -194,4 +194,39 @@ describe("task result note", () => {
 		expect(note.summary).toContain("AC-1 (통과): 로그가 회전된다");
 		expect(note.summary).toContain("feat: 로그 회전");
 	});
+
+	test("AC-2: a 26-commit branch keeps only the oldest 20 commits in the draft and the note", async () => {
+		const row = seed();
+		for (let n = 1; n <= 24; n += 1)
+			git(row.worktree, "commit", "-q", "--allow-empty", "-m", `feat: extra-${String(n).padStart(2, "0")}`);
+		// The write fails, so the saved draft stays readable.
+		home.config.wikiNotes = {
+			...(home.config.wikiNotes as NonNullable<typeof home.config.wikiNotes>),
+			client: join(root, "missing-client"),
+		};
+		expect(await tasksCommand(["close", row.taskId, "--as", "done"], home.dir)).toBe(0);
+		const id = `jabbu-task-${row.taskId}`;
+		const kept = daemon.store.wikiNoteState(id);
+		expect(kept?.state).toBe("draft");
+		if (kept?.state !== "draft") throw new Error("draft missing");
+		const draft = JSON.parse(kept.draft) as { commits: { subject: string }[] };
+		expect(draft.commits).toHaveLength(20);
+		expect(draft.commits[0]?.subject).toBe("feat: 로그 회전");
+		expect(draft.commits[19]?.subject).toBe("feat: extra-18");
+		const note = noteOf(row.taskId);
+		const commitLines = note.summary.split("\n").filter((line) => /^- `[0-9a-f]{12}` /.test(line));
+		expect(commitLines).toHaveLength(20);
+		expect(note.summary).toContain("feat: 로그 회전");
+		expect(note.summary).toContain("feat: extra-18");
+		expect(note.summary).not.toContain("feat: extra-19");
+		// The cap drops the total, so the `- 외 N개` line cannot be rendered anymore.
+		expect(note.summary).not.toContain("외 ");
+
+		home.config.wikiNotes = {
+			...(home.config.wikiNotes as NonNullable<typeof home.config.wikiNotes>),
+			client: join(root, "client"),
+		};
+		expect(await tasksCommand(["close", row.taskId, "--as", "done"], home.dir)).toBe(0);
+		expect(daemon.store.wikiNoteState(id)).toEqual({ state: "sent" });
+	});
 });
