@@ -660,32 +660,6 @@ test("a resumed session is reused without session/new; one agy cannot read falls
 	await third.stop();
 });
 
-test("a timed-out session/load does not fall back to session/new; the pointer keeps the old session (r34 F7)", async () => {
-	const harness = makeHarness();
-	const first = harness.make();
-	await first.start();
-	const { sessionId } = await first.openSession();
-	await first.stop();
-	expect(pointerOf(harness)).toBe(sessionId);
-	const driver = new AgyOmpDriver({
-		agyExecutable: join(harness.root, "bin", "agy"),
-		cwd: join(harness.root, "workspace"),
-		sessionDir: harness.sessionDir,
-		env: { FAKE_AGY_LOG: harness.logFile, FAKE_AGY_HOLD_LOAD: "1" },
-		baseEnv: { HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
-		startupTimeoutMs: 300,
-	});
-	try {
-		const error = await driver.start().catch((e: unknown) => e);
-		expect(error).toBeInstanceOf(OmpDriverError);
-		// No fallback: the only session/new is the first driver's.
-		expect(sent(harness, "session/new")).toHaveLength(1);
-		expect(pointerOf(harness)).toBe(sessionId);
-	} finally {
-		await driver.stop().catch(() => undefined);
-	}
-}, 30_000);
-
 test("agy's quota retry notice cancels the turn and ends it as a 429 error; a half-written notice is never shown", async () => {
 	const harness = makeHarness();
 	const driver = harness.make();

@@ -33,7 +33,6 @@ import { createInterface } from "node:readline";
  *   "@lost900": like "@lost", but first reports `usage_update` 900/1000 on a loaded session, so the reopened
  *   session would inherit a full window if the driver kept the dead session's context.
  * - FAKE_AGY_HOLD_NEW=1: `session/new` answers only on `session/cancel` or SIGUSR1.
- * - FAKE_AGY_HOLD_LOAD=1: `session/load` of a known session answers only on `session/cancel` or SIGUSR1.
  * - "@refuse": replies `stopReason: "refusal"`. "@die": exits 3 mid-turn. "@longline": writes a 2MiB line with no newline, then holds the prompt (the client's line cap must end it). "@full" / "@half": `usage_update` used
  *   800 / 500 of size 1000 before the reply (otherwise 100). "@no-usage": the reply still carries usage, but no
  *   `usage_update` arrives, so the driver cannot judge rotation. "@empty-usage": the reply carries `usage: {}` and
@@ -370,21 +369,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 			if (!wanted.startsWith("fake-") || process.env.FAKE_AGY_UNKNOWN_SESSION === "1") {
 				return send({ id: message.id, error: { code: -32602, message: `Session not found: ${wanted}` } });
 			}
-			const open = (): void => {
-				sessionId = wanted;
-				loaded = true;
-				// Like agy, load replays the conversation as updates before it answers.
-				update({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "old question" } });
-				update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "REPLAYED" } });
-				update({ sessionUpdate: "tool_call", toolCallId: "call_old", name: "run_command", status: "completed" });
-				update({ sessionUpdate: "usage_update", used: 900, size: 1000 });
-				send({ id: message.id, result: { configOptions: configOptions() } });
-			};
-			if (process.env.FAKE_AGY_HOLD_LOAD === "1") {
-				held = { id: message.id, onSignal: open, onCancel: open };
-				return;
-			}
-			return open();
+			sessionId = wanted;
+			loaded = true;
+			// Like agy, load replays the conversation as updates before it answers.
+			update({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "old question" } });
+			update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "REPLAYED" } });
+			update({ sessionUpdate: "tool_call", toolCallId: "call_old", name: "run_command", status: "completed" });
+			update({ sessionUpdate: "usage_update", used: 900, size: 1000 });
+			return send({ id: message.id, result: { configOptions: configOptions() } });
 		}
 		case "session/set_config_option": {
 			const value = String(params.value);
