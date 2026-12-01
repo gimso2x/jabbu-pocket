@@ -964,12 +964,18 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 	/** A minutely cron monitor whose command is `body`, built through the spec parser like `monitors add`. */
 	const commandMonitor = (
 		body: string,
-		extra: { args?: string[]; copyChannel?: string; overlap?: "skip" | "queue"; timeoutMs?: number } = {},
+		extra: {
+			args?: string[];
+			copyChannel?: string;
+			name?: string;
+			overlap?: "skip" | "queue";
+			timeoutMs?: number;
+		} = {},
 	) => {
 		const script = writeScript("cmd.sh", body);
 		const spec = parseMonitorSpec(
 			{
-				name: "brief",
+				name: extra.name ?? "brief",
 				trigger: {
 					kind: "cron",
 					schedule: "* * * * *",
@@ -1333,6 +1339,52 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		release(gate);
 		await scheduler.idle();
 		expect(events()).toEqual(["authored", "skipped"]);
+	});
+
+	test("at most four verbatim cron commands run at once; the fifth head waits for a free slot", async () => {
+		const pidFiles: string[] = [];
+		const gates: string[] = [];
+		for (let i = 0; i < 5; i++) {
+			const pidFile = join(dir, `cap-${i}.pid`);
+			const gate = join(dir, `cap-${i}.fifo`);
+			expect(spawnSync("mkfifo", [gate]).status).toBe(0);
+			pidFiles.push(pidFile);
+			gates.push(gate);
+			commandMonitor(BLOCKING, { args: [pidFile, gate], name: `cap-${i}` });
+		}
+		clock.advance(MINUTE);
+		const first = await scheduler.tick();
+		expect(first.claimed).toBe(5);
+		expect(first.dispatched).toBe(4);
+		expect(stages()).toEqual(["dispatched", "dispatched", "dispatched", "dispatched", "admitted"]);
+		// The four started commands are really running; the fifth never started. (Which monitor is held is
+		// claim order, not creation order, so find it by the pid file that never appears.)
+		const fourStarted = new Promise<void>((resolve) => {
+			const watcher = watch(dir, () => {
+				if (pidFiles.filter((pidFile) => existsSync(pidFile)).length >= 4) {
+					watcher.close();
+					resolve();
+				}
+			});
+			if (pidFiles.filter((pidFile) => existsSync(pidFile)).length >= 4) {
+				watcher.close();
+				resolve();
+			}
+		});
+		await fourStarted;
+		const started = pidFiles.filter((pidFile) => existsSync(pidFile));
+		expect(started).toHaveLength(4);
+		const held = pidFiles.find((pidFile) => !existsSync(pidFile)) as string;
+		// Freeing one slot starts the held command without another tick (the settle kicks a dispatch).
+		const running = pidFiles.findIndex((pidFile) => existsSync(pidFile));
+		release(gates[running] as string);
+		await until(() => stages()[4] === "dispatched");
+		await fileAppears(held);
+		expect(stages().filter((stage) => stage === "authored")).toHaveLength(1);
+		expect(stages().filter((stage) => stage === "dispatched")).toHaveLength(4);
+		for (const gate of gates) if (gate !== gates[running]) release(gate);
+		await scheduler.idle();
+		expect(stages().every((stage) => stage === "authored")).toBe(true);
 	});
 
 	test("frozen: the command does not run and the event is skipped `frozen`", async () => {
