@@ -379,6 +379,58 @@ describe("simple mode risk gate", () => {
 	});
 });
 
+describe("round 35 F3: dispatch scalar types", () => {
+	const signal = new AbortController().signal;
+	const base = (extra: Partial<DispatchToolDeps> = {}) =>
+		buildDispatchTool({
+			originKey: "discord/dm/200000000000000001",
+			ompExecutable: "omp",
+			homeDir: "/h",
+			workspaceDir: "/h/workspace",
+			log: { info() {}, warn() {} },
+			run: async () => ({ code: 0, stdout: "{}", timedOut: false }),
+			...extra,
+		});
+
+	test("a wrong-typed task is a type error, not 'task is required'", async () => {
+		await expect(base().execute({ task: 123 }, { signal })).rejects.toThrow("task must be a string");
+	});
+
+	test("a wrong-typed name is a type error, not 'name이 필요합니다'", async () => {
+		await expect(base({ herdr: {} }).execute({ mode: "worker", name: 123, task: "x" }, { signal })).rejects.toThrow(
+			"name must be a string",
+		);
+	});
+
+	test("a wrong-typed host is refused instead of falling through to the local branch", async () => {
+		const { row, tasks } = localTask();
+		const run: ProcessRunner = async (cmd) => {
+			if (cmd[1] === "agent" && cmd[2] === "list")
+				return {
+					code: 0,
+					stdout: JSON.stringify({ result: { agents: [{ name: row.agent }] } }),
+					timedOut: false,
+				};
+			return { code: 0, stdout: "{}", timedOut: false };
+		};
+		const tool = base({ herdr: {}, tasks, run });
+		// Without the refusal this follows up the local task of that name instead of the remote agent meant.
+		await expect(tool.execute({ mode: "worker", name: row.agent, host: 123, task: "x" }, { signal })).rejects.toThrow(
+			"host must be a string",
+		);
+	});
+
+	test("a wrong-typed cwd is refused instead of starting in the host default directory", async () => {
+		const tool = base({
+			herdr: {},
+			dispatchHosts: () => ({ wsl: { ssh: "wsl-ssh", workDir: "/r" } }),
+		});
+		await expect(tool.execute({ host: "wsl", name: "w", task: "x", cwd: 123 }, { signal })).rejects.toThrow(
+			"cwd must be a string",
+		);
+	});
+});
+
 describe("remote dispatch (host qualifier)", () => {
 	const log: string[] = [];
 	const remoteRun: ProcessRunner = async (cmd) => {

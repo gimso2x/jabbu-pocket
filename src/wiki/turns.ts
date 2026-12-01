@@ -15,6 +15,8 @@ export const REQUEST_KEEP = 1_000;
 export const ANSWER_KEEP = 6_000;
 /** A note body stays under the summarizer's 24 KiB input cap; a single turn over it is still one note. */
 const NOTE_MAX_BYTES = 20_480;
+/** The turns one note holds; a busier day goes out as follow-up notes (`-2`, `-3`, …) even when short. */
+const TURNS_MAX = 20;
 const CUT_MARK = "…(잘림)";
 
 /**
@@ -86,14 +88,17 @@ function noteBody(turns: readonly TurnBlock[]): string {
 }
 
 /**
- * The notes of one group's day, in order: turns are added to a note while its body stays within `NOTE_MAX_BYTES`
- * (UTF-8), so a long day becomes follow-up notes cut at turn edges. Each chunk carries the rows it covers.
+ * The notes of one group's day, in order: turns are added to a note while it holds fewer than `TURNS_MAX` and its body
+ * stays within `NOTE_MAX_BYTES` (UTF-8), so a long day becomes follow-up notes cut at turn edges. Each chunk carries
+ * the rows it covers.
  */
 export function turnNoteChunks(rows: readonly WikiTurnRow[]): { rows: WikiTurnRow[]; body: string }[] {
 	const chunks: TurnBlock[][] = [];
 	let current: TurnBlock[] = [];
 	for (const turn of turnBlocks(rows)) {
-		if (current.length > 0 && Buffer.byteLength(noteBody([...current, turn]), "utf8") > NOTE_MAX_BYTES) {
+		const full =
+			current.length >= TURNS_MAX || Buffer.byteLength(noteBody([...current, turn]), "utf8") > NOTE_MAX_BYTES;
+		if (current.length > 0 && full) {
 			chunks.push(current);
 			current = [];
 		}

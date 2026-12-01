@@ -3,7 +3,8 @@ import { resolve } from "node:path";
 import type { AgyMcpServer } from "../config-agy";
 import { captureTree, type ProcessTree, type ProcStat, signalTree } from "../core/terminate-tree";
 import type { Logger } from "../log";
-import { OmpDriverError, type OmpUsage } from "./driver";
+import { recordOf, str } from "./agy-acp-wire";
+import { OmpDriverError } from "./driver";
 import { MAX_RPC_FRAME_BYTES } from "./rpc-client";
 import { isRecord } from "./type-guards";
 
@@ -34,12 +35,11 @@ const ACP_KILL_GRACE_MS = 2_000;
 
 /** Returns the byte length of the first line (or newline-less residual) over `MAX_RPC_FRAME_BYTES`, or 0. */
 export function oversizedLineBytes(lines: readonly string[], residual = ""): number {
-	for (const line of lines) {
+	for (const line of [...lines, residual]) {
 		const bytes = Buffer.byteLength(line);
 		if (bytes > MAX_RPC_FRAME_BYTES) return bytes;
 	}
-	const bytes = Buffer.byteLength(residual);
-	return bytes > MAX_RPC_FRAME_BYTES ? bytes : 0;
+	return 0;
 }
 
 /** The agy CLI to spawn: a path must be executable, a name is looked up on the child's PATH. */
@@ -172,7 +172,7 @@ export class AgyAcpClient {
 		return this.#stderrTail;
 	}
 
-	/** Sends a request; resolves with its `result`, rejects with `rpc_error` on an error reply, exit or `timeoutMs`. */
+	/** Sends a request; resolves with its `result`, rejects with `rpc_error` on an error reply, exit or `timeoutMs`. A failed stdin write throws synchronously instead (the caller ends the turn on it). */
 	request(method: string, params: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>> {
 		if (this.#exited) return Promise.reject(new OmpDriverError("rpc_error", `agy acp is gone (${method})`));
 		const id = ++this.#nextId;
@@ -187,14 +187,15 @@ export class AgyAcpClient {
 			};
 		this.#pending.set(id, { method, resolve: settle(resolve), reject: settle(reject) });
 		if (timeoutMs !== undefined) {
-			timer = setTimeout(() => {
-				this.#pending.get(id)?.reject(new OmpDriverError("rpc_error", `agy acp ${method}: no reply in ${timeoutMs}ms`));
-			}, timeoutMs);
+			const timeout = new OmpDriverError("rpc_error", `agy acp ${method}: no reply in ${timeoutMs}ms`);
+			timer = setTimeout(() => this.#pending.get(id)?.reject(timeout), timeoutMs);
 		}
 		try {
 			this.#write({ jsonrpc: "2.0", id, method, params });
 		} catch (error) {
-			this.#pending.get(id)?.reject(error);
+			clearTimeout(timer);
+			this.#pending.delete(id);
+			throw error;
 		}
 		return promise;
 	}
@@ -205,10 +206,9 @@ export class AgyAcpClient {
 
 	/** Signals the child's whole process tree, a descendant that left the group included; a group already gone is fine. */
 	kill(signal: NodeJS.Signals = "SIGTERM"): void {
-		const fresh = captureTree(this.pid);
 		const members = new Map<number, ProcStat>();
-		for (const member of fresh.members) members.set(member.pid, member);
-		for (const member of this.#tree?.members ?? []) members.set(member.pid, member);
+		for (const member of [...captureTree(this.pid).members, ...(this.#tree?.members ?? [])])
+			members.set(member.pid, member);
 		this.#tree = { leaderPid: this.pid, members: [...members.values()] };
 		signalTree(this.#tree, signal);
 	}
@@ -241,19 +241,28 @@ export class AgyAcpClient {
 		if (!isRecord(message)) return;
 		const method = typeof message.method === "string" ? message.method : undefined;
 		const params = isRecord(message.params) ? message.params : {};
-		if (method !== undefined && message.id !== undefined) {
+		if (method !== undefined && message.id !== undefined && message.id !== null) {
 			this.#answerAgentRequest(message.id, method, params);
 			return;
 		}
 		if (method !== undefined) {
-			this.#handlers.onNotification(method, params);
+			try {
+				this.#handlers.onNotification(method, params);
+			} catch (error) {
+				this.#options.log?.warn("agy.acp.line_handler_failed", {
+					origin: this.#options.originKey,
+					method,
+					error: String(error),
+				});
+			}
 			return;
 		}
 		const pending = typeof message.id === "number" ? this.#pending.get(message.id) : undefined;
 		if (pending === undefined) return;
-		if (isRecord(message.error)) {
-			const code = typeof message.error.code === "number" ? message.error.code : "?";
-			const text = typeof message.error.message === "string" ? message.error.message : "error";
+		if ("error" in message && message.error !== undefined) {
+			const err = recordOf(message.error);
+			const code = err !== undefined && typeof err.code === "number" ? err.code : "?";
+			const text = err !== undefined && typeof err.message === "string" ? err.message : String(message.error);
 			pending.reject(new OmpDriverError("rpc_error", `agy acp ${pending.method} failed (${code}): ${text}`));
 			return;
 		}
@@ -315,8 +324,9 @@ export class AgyAcpClient {
 					return;
 				}
 			}
-		} catch {
-			// stream closed with the child
+		} catch (error) {
+			this.#options.log?.warn("agy.acp.stdout_failed", { origin: this.#options.originKey, error: String(error) });
+			if (!this.#exited) void this.end(ACP_KILL_GRACE_MS);
 		}
 		this.#handleLine(buffer);
 	}
@@ -335,66 +345,15 @@ export class AgyAcpClient {
 	}
 }
 
-// ---- ACP payloads ----
-
-/** One `configOptions` entry (`model`, `thought_level`, `mode`) with its offered values. */
-export interface AcpConfigOption {
-	id: string;
-	currentValue?: string;
-	values: string[];
-}
-
-const str = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
-const num = (value: unknown): number | undefined => (typeof value === "number" ? value : undefined);
-const recordOf = (value: unknown): Record<string, unknown> | undefined => (isRecord(value) ? value : undefined);
-
 /**
  * The answer to `session/request_permission`: its first `allow_once` option, else `cancelled`. The child runs with
  * `--dangerously-skip-permissions`, so a request that still comes (a subagent's) is meant to pass; `allow_always` is
  * never chosen, as agy would keep it as a lasting rule.
  */
-function permissionOutcome(params: Record<string, unknown>):
-	| { outcome: "selected"; optionId: string }
-	| {
-			outcome: "cancelled";
-	  } {
+function permissionOutcome(
+	params: Record<string, unknown>,
+): { outcome: "selected"; optionId: string } | { outcome: "cancelled" } {
 	const options = Array.isArray(params.options) ? params.options.filter(isRecord) : [];
 	const optionId = str(options.find((option) => option.kind === "allow_once")?.optionId);
 	return optionId === undefined ? { outcome: "cancelled" } : { outcome: "selected", optionId };
-}
-
-/** ACP prompt `usage` → omp `Usage`; agy reports no cost, so `cost` stays unset. */
-export function acpUsageOf(value: unknown): OmpUsage | undefined {
-	const usage = recordOf(value);
-	if (usage === undefined) return undefined;
-	const fields = {
-		input: num(usage.inputTokens),
-		output: num(usage.outputTokens),
-		cacheRead: num(usage.cachedReadTokens),
-		cacheWrite: num(usage.cachedWriteTokens),
-	};
-	const present = Object.entries(fields).filter(([, value]) => value !== undefined);
-	if (present.length === 0) return undefined;
-	return Object.fromEntries(present) as OmpUsage;
-}
-
-export function configOptionsOf(value: unknown): AcpConfigOption[] | undefined {
-	if (!Array.isArray(value)) return undefined;
-	return value.filter(isRecord).map((option) => ({
-		id: str(option.id) ?? "",
-		...(str(option.currentValue) === undefined ? {} : { currentValue: str(option.currentValue) }),
-		values: (Array.isArray(option.options) ? option.options.filter(isRecord) : []).flatMap((o) => str(o.value) ?? []),
-	}));
-}
-
-/** Tool output: agy's `rawOutput.output`, else the text of its `content` blocks; undefined when it sent none. */
-export function toolOutputOf(update: Record<string, unknown>): string | undefined {
-	const raw = recordOf(update.rawOutput);
-	if (raw !== undefined && typeof raw.output === "string") return raw.output;
-	if (!Array.isArray(update.content)) return undefined;
-	const texts = update.content.flatMap((block) => {
-		const inner = recordOf(recordOf(block)?.content);
-		return inner?.type === "text" && typeof inner.text === "string" ? [inner.text] : [];
-	});
-	return texts.length === 0 ? undefined : texts.join("\n");
 }

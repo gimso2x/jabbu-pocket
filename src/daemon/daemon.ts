@@ -44,6 +44,7 @@ import { HERDR_HEALTH_CHECK_MS, type HerdrHealthProbe } from "../ops/herdr-healt
 import { resolvedCeiling } from "../ops/host-resources";
 import { hostSessionsInfo } from "../ops/host-sessions";
 import { sweepMedia } from "../ops/media-prune";
+import { turnNoteRepos } from "../ops/turn-heads";
 import { redact } from "../redact";
 import { ApprovalBroker } from "../safety/approval";
 import type { HostToolDef } from "../safety/host-tools";
@@ -58,7 +59,7 @@ import { repoMatchesTask } from "../tasks/land-remote";
 import type { TaskRow } from "../tasks/ledger";
 import { TASK_SWEEP_MS, type TaskSweeper } from "../tasks/sweeper";
 import { notifyWebOwnerTurn } from "../web/notify";
-import { turnNoteRepos, WikiNotes } from "../wiki/notes";
+import { WikiNotes } from "../wiki/notes";
 import { type AdapterLoss, lossOfAdapter, toDetachedAdapters } from "./adapter-loss";
 import { type BootBackupHandle, startBootBackup } from "./boot-backup";
 import { readBotUsageSummary } from "./bot-driver";
@@ -400,7 +401,6 @@ export class Daemon {
 			recovered_inflight: store.recoveredInflight,
 		});
 		for (const { field, reason } of config.warnings ?? []) log.warn("config_warning", { field, reason });
-		await this.#bootBackup();
 
 		// Rows of a removed platform (`slack/…`, `teams/…`) have no adapter to answer on: close them without running a turn.
 		for (const state of ["pending", "dispatched"] as const) {
@@ -671,9 +671,8 @@ export class Daemon {
 			});
 			this.#adapters.set(platform, adapter);
 		}
-		// A waiting click cannot outlive the process: expire every pending card and say so on them before any
-		// adapter starts taking clicks — a click on a stale card in the old window was ACKed and then ignored.
-		// The broker's ports live in the ChannelRegistry since construction, so this needs no live adapter.
+		// A waiting click cannot outlive the process: expire (and mark) every pending card before any adapter takes
+		// clicks — a stale card's click was ACKed and ignored. The broker's ports need no live adapter (ChannelRegistry).
 		const broker = this.#broker;
 		await broker.expireStale(false).catch((error) => log.warn("approval_expire_failed", { error: String(error) }));
 		// One failed platform is stopped and dropped; pending rows stay for next boot unless all adapters fail.
@@ -726,17 +725,18 @@ export class Daemon {
 		this.#remoteCheckRunner = sweep.remoteCheckRunner;
 		this.#taskSweeper = sweep.taskSweeper;
 		this.#ipc = startIpcServer(this.socketPath, (request) => handleIpc(this.#ctx, this, this.#landing, request));
-		// "Back" is told once the process can be reached (an earlier failed start leaves the marker), before a recovered turn's post.
-		this.#announceMarker("back");
-
+		// After IPC (`apply`'s ready wait polls it during a ≤10 min backup), before the sweep timer (gate sees the stamp).
+		await this.#bootBackup();
+		// A stop that landed during the backup or the backfill ends the boot: no re-armed timer, no daemon_ready after it.
+		if (this.#stopped) throw new Error("daemon stopped before start");
 		// Rule (1): rows still pending in the ledger are dispatched again (a frozen bot's mailboxes hold autonomous rows).
 		this.#pending.noteFrozenHeld(store.listInbound({ state: "pending" }));
 		for (const originKey of new Set(store.listInbound({ state: "pending" }).map((row) => row.originKey)))
 			dispatchPending(this.#ctx, originKey);
-		// A [TASK] closed `done` while the daemon was down gets its note now.
-		await wikiNotes.backfillTasks();
-		// A stop that landed during the backfill ends the boot here: no re-armed timer, no daemon_ready after the stop.
+		await wikiNotes.backfillTasks(); // A [TASK] closed `done` while the daemon was down gets its note now.
 		if (this.#stopped) throw new Error("daemon stopped before start");
+		// "Back" only once the boot survived the stop check above; a failed start keeps the marker for the next boot.
+		this.#announceMarker("back");
 		this.#timer = setInterval(() => {
 			// Chained, so the shutdown wait sees every sweep: an overlapping tick waits behind the running one.
 			this.#sweeping = this.#sweeping.then(() => this.sweep());
@@ -997,6 +997,7 @@ export class Daemon {
 		this.#log.info(on ? "drain_started" : "drain_cancelled", { ...this.drainCounts() });
 		if (on) this.#announceDrain();
 		else this.#announceMarker("cancelled");
+		if (!on) this.#broker?.settleCutWaits();
 		for (const originKey of new Set(this.store.listInbound({ state: "pending" }).map((row) => row.originKey)))
 			dispatchPending(this.#ctx, originKey);
 	}
@@ -1286,8 +1287,7 @@ export class Daemon {
 		await this.#boundedIdle(Promise.allSettled(this.#bgSweeps.values()), "stop_sweep_timeout");
 		await this.#monitors?.idle();
 		await this.#drainRunningTurns();
-		// Bounded, because the fence in `stop()` starts nothing new: this only waits out a review already in flight
-		// (still orphaned past the bound); a candidate pass waits on a click, its writes done.
+		// Bounded: `stop()`'s fence starts nothing new; this waits out an in-flight review (a candidate pass, writes done).
 		await this.#boundedIdle(this.#review.idle(), "stop_review_timeout");
 		await this.#opsPanel.idle();
 		await this.#quota.idle();

@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import type { JabbuConfig } from "../config";
 import { dispatchEnv, type ProcessRunner, realProcessRunner } from "../dispatch/omp";
 import type { LaneRow } from "../lanes/status";
 import type { Logger } from "../log";
@@ -469,17 +468,6 @@ export class WikiNotes {
 			this.#flushing = false;
 		}
 	}
-}
-
-/**
- * The repositories a conversation turn reads the HEAD of for its turn note: `wikiNotes.repos` when listed, otherwise
- * the bot's own work repositories `taskAutoLand.repos` (a list of every repository would be unbounded and "all" cannot
- * be read). No `wikiNotes`, no repository: no git.
- */
-export function turnNoteRepos(config: Pick<JabbuConfig, "wikiNotes" | "taskAutoLand">): string[] {
-	const notes = config.wikiNotes;
-	if (notes === undefined || notes.turns === false) return [];
-	return notes.repos?.length ? notes.repos : (config.taskAutoLand?.repos ?? []);
 }
 
 const laneSourceId = (lane: LaneRow): string | undefined =>

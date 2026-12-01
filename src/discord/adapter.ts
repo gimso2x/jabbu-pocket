@@ -67,7 +67,7 @@ export type { DiscordAdapterOptions } from "./adapter-options";
 
 import { DiscordBackfill, snowflakeTime } from "./backfill";
 import { type Destination, type DiscordChannel, PUBLIC_THREAD, THREAD_EXISTS } from "./channel";
-import { throwIfThreadDeleted } from "./deleted-thread";
+import { isLedgerKnownThread, throwIfThreadDeleted } from "./deleted-thread";
 import { toDiscordEmoji } from "./emoji";
 import { InlineRoots } from "./inline-root";
 import { ackInteraction } from "./interaction-ack";
@@ -170,6 +170,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		this.#port = options.channel;
 		this.#transport = options.channel.transport;
 		this.#core = options.core;
+		this.#port.useKnownThread((threadRef) => isLedgerKnownThread(this.#core, threadRef));
 		this.#owner = options.ownerUserId;
 		this.#clock = options.clock;
 		this.#log = options.log;

@@ -1,3 +1,4 @@
+import type { JabbuConfig } from "../config";
 import { killTree } from "../core/terminate-tree";
 import type { Logger } from "../log";
 
@@ -6,6 +7,17 @@ import type { Logger } from "../log";
  * reaches the wiki turn notes. Only `git rev-parse HEAD` runs; the index, HEAD and the work tree are never touched. A
  * failed read is logged and skipped — it never blocks the turn.
  */
+
+/**
+ * The repositories a conversation turn reads the HEAD of for its turn note: `wikiNotes.repos` when listed, otherwise
+ * the bot's own work repositories `taskAutoLand.repos` (a list of every repository would be unbounded and "all" cannot
+ * be read). No `wikiNotes`, no repository: no git.
+ */
+export function turnNoteRepos(config: Pick<JabbuConfig, "wikiNotes" | "taskAutoLand">): string[] {
+	const notes = config.wikiNotes;
+	if (notes === undefined || notes.turns === false) return [];
+	return notes.repos?.length ? notes.repos : (config.taskAutoLand?.repos ?? []);
+}
 
 export interface GitOutcome {
 	code: number;

@@ -1752,6 +1752,16 @@ describe("force:true capacity override asks the owner on a card", () => {
 		expect(h.ledger.list()).toEqual([]);
 	});
 
+	// round 35 F3: a wrong-typed force is a type error — without it the override is silently dropped
+	// (coerced to false) and a capacity refusal is raised again with no hint.
+	test("a wrong-typed force is refused instead of being dropped", async () => {
+		const h = harness();
+		await expect(call(h, { taskSpec: GOOD_SPEC, task: "go", force: "true" })).rejects.toThrow(
+			"force must be true or false",
+		);
+		expect(h.ledger.list()).toEqual([]);
+	});
+
 	// round 16 (dispatch F6): a quota hold plus a disk refusal asked the owner twice (one card each); both
 	// reasons go on one card now.
 	test("force:true with a quota hold and a disk refusal asks the owner once, with both reasons", async () => {
