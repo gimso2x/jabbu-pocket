@@ -2085,7 +2085,8 @@ describe("daemon: sweep, IPC and CLI on a real local worktree", () => {
 	test("sweepTasks: nothing while incomplete; once complete exactly one notice and 🔍, then silence", async () => {
 		const row = registerWithDocs(false);
 		await daemon.sweepTasks();
-		expect(transport.calls).toEqual([]);
+		// The only platform call is the thread's state word reading the thread name.
+		expect(transport.calls).toEqual([{ method: "getChannel", channelId: T1 }]);
 		expect(herdrCalls).toContainEqual(["herdr", "agent", "list"]);
 		expect(daemon.store.tasks.require(row.taskId).status).toBe("working");
 
