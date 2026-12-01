@@ -23,7 +23,7 @@ import { fsyncFile } from "../ops/backup-files";
 import { readStampFields, writeAtomic0600 } from "../ops/stamp";
 import { withSkillLock } from "../review/skill-io";
 import { backupSkillRevision, SKILL_REVISIONS_DIR } from "../review/skills";
-import { lstatOrUndefined, mirror, readLink, remove, SKIPPED_NAME } from "./omp-sync-mirror";
+import { lstatOrUndefined, mirror, readLink, remove, SKIPPED_NAME, stashDeletedProfileOnly } from "./omp-sync-mirror";
 import { attachPartialSyncResult, printPartialSyncResult, type SyncContext, type SyncResult } from "./omp-sync-partial";
 import { skillTreesDiffer } from "./omp-sync-trees";
 
@@ -242,6 +242,10 @@ function mirrorSkill(src: string, dst: string, rel: string, ctx: SyncContext, sn
 	// Companion-only changes (SKILL.md untouched) still mirror fully, including owner deletions; preservation
 	// applies only where the snapshot cannot restore a bot-side file.
 	const preserveProfileOnly = snapshot && !ctx.dryRun;
+	// Without a snapshot the mirror deletes every destination-only entry, and the mirror cannot tell a bot-created
+	// file from an owner-deleted one: stash them first, so the deletion stays reversible. When the stash cannot be
+	// taken the mirror is skipped, like a failed snapshot.
+	if (!preserveProfileOnly && !ctx.dryRun && !stashDeletedProfileOnly(src, dst, rel, ctx)) return;
 	mirror(src, dst, rel, ctx, (child, inSrc) => child === SKILL_REVISIONS_DIR || (preserveProfileOnly && !inSrc));
 }
 

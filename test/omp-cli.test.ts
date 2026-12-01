@@ -32,6 +32,7 @@ import { countOmpModels } from "../src/daemon/doctor-omp";
 import type { RunProcessOptions, RunProcessResult } from "../src/dispatch/omp";
 import { defaultDiskPaths } from "../src/ops/gates";
 import { withSkillLock } from "../src/review/skill-io";
+import { verifySkillLock, writeSkillLock } from "../src/review/skill-lock";
 
 let root: string;
 let home: string;
@@ -565,6 +566,58 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(rows(join(target, "memories", "mnemopi", "mnemopi.db"))).toEqual(["owner-1"]);
 	});
 
+	test("a bot-created profile-only file is stashed before a companion-only sync deletes it (r38 F5)", () => {
+		sync(true);
+		put(join(target, "managed-skills", "m1", "notes.md"), "bot notes\n");
+		put(join(source, "managed-skills", "m1", "helper.sh"), "helper\n");
+		const { code, lines } = sync();
+		expect(code).toBeGreaterThan(0);
+		// The companion synced and the bot file left the live tree — but a copy sits in revisions/.
+		expect(readFileSync(join(target, "managed-skills", "m1", "helper.sh"), "utf8")).toBe("helper\n");
+		expect(existsSync(join(target, "managed-skills", "m1", "notes.md"))).toBe(false);
+		expect(lines).toContain("removed managed-skills/m1/notes.md");
+		expect(lines.some((l) => l.startsWith("warn managed-skills/m1: stashed 1 deleted profile-only entry"))).toBe(true);
+		const revisions = join(target, "managed-skills", "m1", "revisions");
+		const stashed = readdirSync(revisions);
+		expect(stashed).toHaveLength(1);
+		expect(stashed[0]?.startsWith("deleted-")).toBe(true);
+		expect(readFileSync(join(revisions, stashed[0] as string, "notes.md"), "utf8")).toBe("bot notes\n");
+		// The stash adds no rollback candidate (no top-level .md file) and `skills verify` skips revisions/,
+		// so a lock taken over the tree still verifies after another file lands under revisions/.
+		expect(readdirSync(revisions).filter((name) => name.endsWith(".md"))).toEqual([]);
+		const lockPath = join(root, "skills.lock");
+		writeSkillLock(join(target, "managed-skills"), lockPath);
+		put(join(revisions, "deleted-2099", "extra.md"), "extra\n");
+		expect(verifySkillLock(join(target, "managed-skills"), lockPath).ok).toBe(true);
+	});
+
+	test("when the stash cannot be taken the companion-only mirror is skipped and the profile copy survives (r38 F5)", () => {
+		sync(true);
+		put(join(target, "managed-skills", "m1", "notes.md"), "bot notes\n");
+		put(join(source, "managed-skills", "m1", "helper.sh"), "helper\n");
+		// Plant a symlinked revisions/ so the stash refuses, like the snapshot-fail test (r29 F4).
+		const victim = join(root, "victim");
+		mkdirSync(victim);
+		writeFileSync(join(victim, "sentinel"), "keep\n");
+		const revisions = join(target, "managed-skills", "m1", "revisions");
+		symlinkSync(victim, revisions);
+		const { lines } = sync();
+		expect(lines.some((l) => l.startsWith("warn managed-skills/m1: could not stash"))).toBe(true);
+		expect(readFileSync(join(target, "managed-skills", "m1", "notes.md"), "utf8")).toBe("bot notes\n");
+		expect(existsSync(join(target, "managed-skills", "m1", "helper.sh"))).toBe(false);
+		expect(readdirSync(victim)).toEqual(["sentinel"]);
+		// Once the cause is fixed a later sync retries: the companion syncs and the bot file is stashed.
+		rmSync(revisions);
+		expect(sync().code).toBeGreaterThan(0);
+		expect(readFileSync(join(target, "managed-skills", "m1", "helper.sh"), "utf8")).toBe("helper\n");
+		expect(existsSync(join(target, "managed-skills", "m1", "notes.md"))).toBe(false);
+		const stashed = readdirSync(join(target, "managed-skills", "m1", "revisions"));
+		expect(stashed).toHaveLength(1);
+		expect(
+			readFileSync(join(target, "managed-skills", "m1", "revisions", stashed[0] as string, "notes.md"), "utf8"),
+		).toBe("bot notes\n");
+	});
+
 	test("later syncs: deletions mirrored, owner skills added/updated, the bot's own skills and memory kept", () => {
 		sync(true);
 		rmSync(join(source, "models.yml"));
@@ -723,8 +776,14 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		rmSync(helper);
 		expect(sync().code).toBeGreaterThan(0);
 		expect(existsSync(join(target, "managed-skills", "m1", "helper.sh"))).toBe(false);
-		// SKILL.md itself never changed, so no snapshot was taken for these companion-only mirrors.
-		expect(existsSync(join(target, "managed-skills", "m1", "revisions"))).toBe(false);
+		// SKILL.md itself never changed, so no snapshot was taken for these companion-only mirrors — but the
+		// deleted companion is stashed under revisions/ first (r38 F5), so it stays recoverable.
+		const stashed = readdirSync(join(target, "managed-skills", "m1", "revisions"));
+		expect(stashed).toHaveLength(1);
+		expect(stashed[0]?.startsWith("deleted-")).toBe(true);
+		expect(
+			readFileSync(join(target, "managed-skills", "m1", "revisions", stashed[0] as string, "helper.sh"), "utf8"),
+		).toBe("helper v2\n");
 	});
 
 	test("an overwritten skill file is replaced, not truncated in place, so a hard-linked copy keeps the old content (r29 F6)", () => {

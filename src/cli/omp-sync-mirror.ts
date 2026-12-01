@@ -3,6 +3,9 @@
  * the rest of the sync) share. Moved verbatim so `omp-sync.ts` stays under its line cap.
  */
 import {
+	chmodSync,
+	copyFileSync,
+	existsSync,
 	lstatSync,
 	mkdirSync,
 	readdirSync,
@@ -14,8 +17,9 @@ import {
 	statSync,
 	symlinkSync,
 } from "node:fs";
-import { join } from "node:path";
-import { writeAtomicNoFollow } from "../review/skill-io";
+import { dirname, join } from "node:path";
+import { assertSafeSkillPath, writeAtomicNoFollow } from "../review/skill-io";
+import { SKILL_REVISIONS_DIR } from "../review/skills";
 import type { SyncContext } from "./omp-sync-partial";
 
 /** Names never copied inside a mirrored tree: actual backup suffixes only (`.bak`, `.bak-1`, ...). Unanchored,
@@ -46,6 +50,96 @@ function sameFile(a: string, b: string): boolean {
 export function remove(path: string, rel: string, ctx: SyncContext): void {
 	ctx.result.changed.push(`removed ${rel}`);
 	if (!ctx.dryRun) rmSync(path, { recursive: true, force: true });
+}
+
+/** Copies one stashed entry (a whole dst-only subtree) into the stash dir, keeping its relative path. Symlinks are
+ * re-created as links, never followed; a FIFO/socket/device has nothing to stash — the mirror drops it anyway. */
+function copyStashEntry(from: string, to: string): void {
+	const st = lstatOrUndefined(from);
+	if (st === undefined) return;
+	if (st.isSymbolicLink()) {
+		const target = readLink(from);
+		if (target === undefined) return;
+		mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
+		symlinkSync(target, to);
+		return;
+	}
+	if (st.isDirectory()) {
+		mkdirSync(to, { mode: st.mode & 0o777 });
+		for (const name of readdirSync(from)) {
+			if (SKIPPED_NAME.test(name)) continue;
+			copyStashEntry(join(from, name), join(to, name));
+		}
+		return;
+	}
+	if (!st.isFile()) return;
+	mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
+	copyFileSync(from, to);
+	chmodSync(to, st.mode & 0o777);
+}
+
+/**
+ * Stashes the destination-only entries of one skill — the files a mirror without a snapshot is about to delete —
+ * under its `revisions/deleted-<timestamp>/`, so the deletion stays reversible. The stash lives in a subdirectory,
+ * not as top-level `.md` files: `skills verify` skips `revisions/` entirely, and `listSkillRevisions` only reads
+ * top-level `.md` files, so no rollback candidate appears. Returns false when the stash cannot be taken, in which
+ * case the caller must not mirror: a warning preserves no content, and the files are often the only copy of
+ * bot-side work. A symlinked destination is removed as a link, not a tree, so there is nothing to stash.
+ */
+export function stashDeletedProfileOnly(src: string, dst: string, rel: string, ctx: SyncContext): boolean {
+	const d = lstatOrUndefined(dst);
+	if (d === undefined || !d.isDirectory()) return true;
+	// Destination-only entries (a whole dst-only subtree counts once): the mirror deletes exactly these.
+	const deleted: { from: string; rel: string }[] = [];
+	const collect = (srcDir: string, dstDir: string, prefix: string): void => {
+		const srcNames = new Set(existsSync(srcDir) ? readdirSync(srcDir) : []);
+		for (const name of readdirSync(dstDir)) {
+			if (name === SKILL_REVISIONS_DIR || SKIPPED_NAME.test(name)) continue;
+			if (srcNames.has(name)) {
+				const s = join(srcDir, name);
+				const t = join(dstDir, name);
+				if (lstatOrUndefined(s)?.isDirectory() === true && lstatOrUndefined(t)?.isDirectory() === true)
+					collect(s, t, prefix === "" ? name : `${prefix}/${name}`);
+				continue;
+			}
+			deleted.push({ from: join(dstDir, name), rel: prefix === "" ? name : `${prefix}/${name}` });
+		}
+	};
+	try {
+		collect(src, dst, "");
+	} catch (error) {
+		ctx.result.warnings.push(
+			`${rel}: could not list deleted profile-only files: ${error instanceof Error ? error.message : String(error)}; profile copy kept`,
+		);
+		return false;
+	}
+	if (deleted.length === 0) return true;
+	let stashName: string | undefined;
+	try {
+		const revisions = join(dst, SKILL_REVISIONS_DIR);
+		if (!assertSafeSkillPath(revisions, "stash deleted", { requireDir: true })) mkdirSync(revisions, { mode: 0o700 });
+		const stamp = new Date(ctx.now()).toISOString().replace(/[:.]/g, "-");
+		for (let n = 1; ; n += 1) {
+			const candidate = n === 1 ? `deleted-${stamp}` : `deleted-${stamp}-${n}`;
+			try {
+				mkdirSync(join(revisions, candidate), { mode: 0o700 });
+				stashName = candidate;
+				break;
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			}
+		}
+		for (const entry of deleted) copyStashEntry(entry.from, join(dst, SKILL_REVISIONS_DIR, stashName, entry.rel));
+	} catch (error) {
+		ctx.result.warnings.push(
+			`${rel}: could not stash deleted profile-only files before the mirror: ${error instanceof Error ? error.message : String(error)}; profile copy kept`,
+		);
+		return false;
+	}
+	ctx.result.warnings.push(
+		`${rel}: stashed ${deleted.length} deleted profile-only ${deleted.length === 1 ? "entry" : "entries"} into ${SKILL_REVISIONS_DIR}/${stashName}`,
+	);
+	return true;
 }
 
 /**
