@@ -115,7 +115,8 @@ export function buildBoardTools(
 			async execute(params) {
 				const seat = requireSeat(store, originKey);
 				const text = params.text;
-				if (typeof text !== "string" || text.trim() === "") throw new Error("text is required");
+				if (typeof text !== "string") throw new Error("text must be a non-empty string");
+				if (text.trim() === "") throw new Error("text is required");
 				const ownRepo = seat.lane?.meta.repo;
 				const channel = checkedChannel(
 					params.channel ?? (ownRepo === undefined ? BOARD_GENERAL : boardRepoChannel(ownRepo)),

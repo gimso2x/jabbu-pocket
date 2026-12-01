@@ -349,9 +349,25 @@ describe("dashboard operational UX and config", () => {
 			join(peerSecret, "config.json"),
 			JSON.stringify({ agyAccounts: { statePath: join(tempDir, "secrets", "q.json") } }),
 		);
+		// r36 F3: a 2-minute-old beat (past the 45s sweep-stalled bound, no lock file) and a future-dated beat.
+		const peerStale = join(tempDir, "peer-stale-beat");
+		const peerFuture = join(tempDir, "peer-future-beat");
+		mkdirSync(peerStale, { recursive: true });
+		mkdirSync(peerFuture, { recursive: true });
+		writeFileSync(join(peerStale, "sweep-heartbeat"), `ts=${new Date(NOW - 2 * MINUTE).toISOString()}\n`);
+		writeFileSync(join(peerFuture, "sweep-heartbeat"), `ts=${new Date(NOW + 5 * MINUTE).toISOString()}\n`);
+		for (const dir of [peerStale, peerFuture])
+			openStore({
+				timezone: "Asia/Seoul",
+				path: join(dir, "jabbu.db"),
+				clock: { now: () => NOW },
+				redact: (s) => s,
+			}).close();
 		const peers: PeerInstall[] = [
 			{ name: "서팍", home: peerOk, workspaceDir: join(peerOk, "w"), timezone: "Asia/Seoul" },
 			{ name: "뚱기", home: peerSecret, workspaceDir: join(peerSecret, "w"), timezone: "Asia/Seoul" },
+			{ name: "stale-beat", home: peerStale, workspaceDir: join(peerStale, "w"), timezone: "Asia/Seoul" },
+			{ name: "future-beat", home: peerFuture, workspaceDir: join(peerFuture, "w"), timezone: "Asia/Seoul" },
 		];
 		const health = readPeerHealth(peers, NOW);
 		expect(health).toEqual([
@@ -371,6 +387,20 @@ describe("dashboard operational UX and config", () => {
 				openAlerts: 0,
 				error: "jabbu.db가 없음",
 			},
+			{
+				name: "stale-beat",
+				running: false,
+				heartbeatAgeMs: 2 * MINUTE,
+				turns24h: { answered: 0, open: 0, failed: 0 },
+				openAlerts: 0,
+			},
+			{
+				name: "future-beat",
+				running: false,
+				heartbeatAgeMs: -5 * MINUTE,
+				turns24h: { answered: 0, open: 0, failed: 0 },
+				openAlerts: 0,
+			},
 		]);
 		const iso = (ms: number) => new Date(ms).toISOString();
 		const peerAlerts = readPeerAlerts(peers, NOW, iso, () => [
@@ -384,7 +414,7 @@ describe("dashboard operational UX and config", () => {
 			alerts: { ok: true, items: peerAlerts },
 		});
 		const sysHtml = renderDashboardMain(snap, boardOf(), NOW, { view: "system" });
-		expect(sysHtml).toContain("피어 봇 2");
+		expect(sysHtml).toContain("피어 봇 4");
 		expect(sysHtml).toContain("AGY acct-a (차단 1)");
 		expect(sysHtml).toContain("jabbu.db가 없음");
 		const alertsHtml = renderDashboardMain(snap, boardOf(), NOW, { view: "alerts" });

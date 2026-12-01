@@ -118,18 +118,15 @@ function validProposals(list: unknown[]): SkillProposal[] {
 		const rawChecks = Array.isArray(item.checks) ? item.checks : [];
 		if (rawChecks.length < MIN_CHECKS || rawChecks.length > MAX_CHECKS) continue;
 		const checks: SkillCheck[] = [];
-		let checksOk = true;
 		for (const rawCheck of rawChecks) {
 			const check = rawCheck as Record<string, unknown>;
 			const situation = typeof check?.situation === "string" ? check.situation.trim() : "";
 			const expect = typeof check?.expect === "string" ? check.expect.trim() : "";
-			if (situation === "" || expect === "" || situation.length > MAX_CHECK_TEXT || expect.length > MAX_CHECK_TEXT) {
-				checksOk = false;
+			if (situation === "" || expect === "" || situation.length > MAX_CHECK_TEXT || expect.length > MAX_CHECK_TEXT)
 				break;
-			}
 			checks.push({ situation, expect });
 		}
-		if (!checksOk) continue;
+		if (checks.length !== rawChecks.length) continue;
 		// A proposal must not smuggle a known secret into the skills directory (name ends up in file names too).
 		if (redact(name) !== name) continue;
 		const gateText = `${description}\n${content}\n${evidence}\n${JSON.stringify(checks)}`;
@@ -186,9 +183,7 @@ function renderAdoptionChecks(proposal: SkillProposal): string {
 
 /** Renders the SKILL.md that gets installed (frontmatter + body); unsafe name/description are double-quoted. */
 export function renderSkillFile(proposal: SkillProposal): string {
-	const name = yamlScalar(proposal.name);
-	const description = yamlScalar(proposal.description);
-	return `---\nname: ${name}\ndescription: ${description}\n---\n\n${proposal.content}\n${renderAdoptionChecks(proposal)}`;
+	return `---\nname: ${yamlScalar(proposal.name)}\ndescription: ${yamlScalar(proposal.description)}\n---\n\n${proposal.content}\n${renderAdoptionChecks(proposal)}`;
 }
 
 /** One background review: a fresh omp child on its own origin reads the digest and proposes skills; the proposals
@@ -282,26 +277,34 @@ export async function runSkillReview(
 		throw error;
 	}
 	if (verdict !== "approved") {
-		await deps.notify(
-			`📝 스킬 제안 ${proposals.length}건을 보류했습니다(승인하지 않아 설치 안 함):\n${paths.join("\n")}`,
-		);
+		try {
+			await deps.notify(
+				`📝 스킬 제안 ${proposals.length}건을 보류했습니다(승인하지 않아 설치 안 함):\n${paths.join("\n")}`,
+			);
+		} catch (error) {
+			deps.log.warn("skill_review_notify_failed", { error: String(error) });
+		}
 		return { proposals: proposals.length, installed: 0 };
 	}
 	const installed: string[] = [];
-	for (const proposal of proposals) {
+	for (const proposal of proposals)
 		try {
 			await deps.install(proposal);
 			installed.push(proposal.name);
 		} catch (error) {
 			deps.log.warn("skill_install_failed", { name: proposal.name, error: String(error) });
 		}
-	}
 	const failed = proposals.length - installed.length;
-	await deps.notify(
-		`📝 스킬 ${installed.length}개 설치: ${installed.join(", ")} — 다음 세션부터 스킬 목록에 나타납니다.${
-			failed === 0 ? "" : `\n${failed}개는 설치하지 못했습니다(jabbu.log skill_install_failed).`
-		}${deps.profileSyncPending === true ? "\n봇 프로필을 쓰면 다음 apply(omp sync) 뒤에 적용됩니다." : ""}\n나빠지면 \`jabbu-pocket skills rollback <이름>\`로 직전 개정으로 되돌릴 수 있습니다.`,
-	);
+	try {
+		await deps.notify(
+			`📝 스킬 ${installed.length}개 설치: ${installed.join(", ")} — 다음 세션부터 스킬 목록에 나타납니다.${
+				failed === 0 ? "" : `\n${failed}개는 설치하지 못했습니다(jabbu.log skill_install_failed).`
+			}${deps.profileSyncPending === true ? "\n봇 프로필을 쓰면 다음 apply(omp sync) 뒤에 적용됩니다." : ""}\n나빠지면 \`jabbu-pocket skills rollback <이름>\`로 직전 개정으로 되돌릴 수 있습니다.`,
+		);
+	} catch (error) {
+		// The installs already landed: a failed announcement must not masquerade as a failed review.
+		deps.log.warn("skill_review_notify_failed", { error: String(error) });
+	}
 	return { proposals: proposals.length, installed: installed.length };
 }
 

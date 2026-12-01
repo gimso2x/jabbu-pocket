@@ -940,6 +940,48 @@ describe("stop() during start()", () => {
 		await Bun.sleep(200);
 		expect(lines.some((line) => line.includes("event=sweep_failed"))).toBe(false);
 	});
+
+	test("stale approval cards are expired before any adapter starts taking clicks", async () => {
+		// A card left pending by the dead process: its buttons must be gone before the gateway can deliver a click.
+		const seed = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
+		seed.createApproval({
+			approvalId: `${OWNER_DM}:${MSG(5)}`,
+			channel: OWNER_DM,
+			messageTs: MSG(5),
+			summary: "git push --force",
+			createdAt: Date.now(),
+			expiresAt: Date.now() + 30 * 60_000,
+		});
+		seed.close();
+		const lines: string[] = [];
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const transport = new WaitingDiscordTransport();
+		const daemon = new Daemon({
+			...daemonTestOptions(),
+			config: home.config,
+			channels: [slowStartBinding(transport, entered, release)],
+			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
+			ompVersion: "omp-test 0",
+			bootId: BOOT_ID,
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
+		daemons.push(daemon);
+		const starting = daemon.start();
+		await entered.promise;
+		// The adapter start is still gated: the stale card must already be rewritten, before any click can arrive.
+		const expired = await transport.waitForCall(
+			(call) =>
+				call.method === "editMessage" &&
+				call.messageId === MSG(5) &&
+				(call.content ?? "").includes("재시작으로 만료됨"),
+		);
+		expect(expired.method).toBe("editMessage");
+		expect(daemon.store.getApproval(`${OWNER_DM}:${MSG(5)}`)?.status).toBe("expired");
+		release.resolve();
+		await starting;
+		expect(lines.some((line) => line.includes("event=daemon_ready"))).toBe(true);
+	});
 });
 
 /** A controllable clock: the sweep retry cadence and the incident repeat window run on `DaemonOptions.clock`. */

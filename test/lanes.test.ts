@@ -741,6 +741,42 @@ describe("lane start and registry", () => {
 		h.close();
 	});
 
+	test("concurrent starts of the same key: the second is refused before its owner is asked (r38 F6)", async () => {
+		const repo = makeRepo(repos);
+		let approve!: (answer: "approved") => void;
+		const approved = new Promise<"approved">((resolve) => {
+			approve = resolve;
+		});
+		let askedResolve!: () => void;
+		const askedOnce = new Promise<void>((resolve) => {
+			askedResolve = resolve;
+		});
+		const asked: string[] = [];
+		const h = harness({
+			requestApproval: async (request) => {
+				asked.push(request.summary);
+				askedResolve();
+				return approved;
+			},
+		});
+		const start = buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN);
+		const run = () =>
+			start.execute(
+				{ title: "race lane", cwd: repo, brief: "git reset --hard HEAD~1 을 실행해" },
+				{ signal: new AbortController().signal },
+			);
+		const first = run();
+		await askedOnce;
+		await expect(run()).rejects.toThrow("같은 레인을 시작하는 중입니다");
+		expect(asked).toHaveLength(1);
+		approve("approved");
+		const reply = await first;
+		await h.settle();
+		expect(h.store.listLanes()).toHaveLength(1);
+		expect(reply).toContain("위험 검사: high_risk 승인됨 (git_reset_hard)");
+		h.close();
+	});
+
 	test("risk floor: a keyword past the 16k cut still raises the floor (the floor reads the full brief)", async () => {
 		const h = harness();
 		const start = buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN);

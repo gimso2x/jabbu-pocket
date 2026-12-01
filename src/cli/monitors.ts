@@ -16,6 +16,7 @@ import { runScript } from "../monitors/script";
 import { MonitorSpecError, mergeMonitorSpec, parseMonitorSpec } from "../monitors/spec";
 import { readFreeze } from "../ops/freeze";
 import { formatLocal, hostTimezone } from "../time";
+import { reportUnreadableDatabase } from "./db-error";
 import { applyPortableMonitors, exportPortableMonitors, monitorsLedger } from "./monitors-ledger";
 
 export const MONITORS_USAGE = `  monitors add --json <spec>     create a monitor ({name, trigger (cron|at|script; a cron with command [+timeoutMs] runs that script per slot and needs deliver "verbatim"), instruction, overlap?, enabled?, channel?, copyChannel?, model?, thinking?, deliver?, procedureFiles? (<=5 files in the workspace or scripts dir, re-read on every fire)}
@@ -119,6 +120,8 @@ function portableCommand(sub: "export" | "apply", args: string[], homeDir: strin
 		);
 		return 0;
 	} catch (error) {
+		// A corrupt jabbu.db throws a raw SQLiteError from the ledger open; name the file (r26 F7).
+		if (reportUnreadableDatabase(error, `monitors ${sub}`)) return 1;
 		if (error instanceof PortableUsageError) {
 			process.stderr.write(`monitors ${sub}: ${error.message}\n`);
 			return 2;
@@ -254,6 +257,8 @@ export async function monitorsCommand(args: string[], homeDir: string): Promise<
 		});
 		return 0;
 	} catch (error) {
+		// A corrupt jabbu.db throws a raw SQLiteError from the ledger open; name the file (r26 F7).
+		if (reportUnreadableDatabase(error, `monitors ${sub}`)) return 1;
 		if (!(error instanceof MonitorSpecError)) throw error;
 		process.stderr.write(`monitors ${sub}: ${error.message}\n`);
 		return 1;

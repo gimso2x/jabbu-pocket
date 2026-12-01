@@ -188,6 +188,7 @@ export function checkUploadable(
 
 function stringParam(params: Record<string, unknown>, key: string): string | undefined {
 	const value = params[key];
+	if (value !== undefined && typeof value !== "string") throw new Error(`${key} must be a non-empty string`);
 	return typeof value === "string" && value !== "" ? value : undefined;
 }
 
@@ -265,9 +266,8 @@ export function buildHostTools(deps: HostToolDeps): HostToolDef[] {
 								id: fileId,
 								...(threadTs === undefined ? {} : { thread: threadTs }),
 							});
-							return `uploaded ${basename(real)} ${
-								threadTs === undefined ? "to the owner DM" : "to the conversation thread"
-							} (file id ${fileId})`;
+							const where = threadTs === undefined ? "to the owner DM" : "to the conversation thread";
+							return `uploaded ${basename(real)} ${where} (file id ${fileId})`;
 						},
 					} satisfies HostToolDef,
 				]),

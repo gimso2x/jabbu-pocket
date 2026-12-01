@@ -200,6 +200,9 @@ export function buildMonitorTools(deps: MonitorToolDeps): HostToolDef[] {
 				additionalProperties: false,
 			},
 			async execute(params) {
+				if (params.id !== undefined && typeof params.id !== "string") throw new MonitorSpecError("id must be a string");
+				if (params.name !== undefined && typeof params.name !== "string")
+					throw new MonitorSpecError("name must be a string");
 				const id = typeof params.id === "string" && params.id !== "" ? params.id : undefined;
 				const name = typeof params.name === "string" && params.name !== "" ? params.name : undefined;
 				if (id === undefined && name === undefined) throw new MonitorSpecError("id or name is required");

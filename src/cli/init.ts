@@ -108,7 +108,12 @@ export function initCommand(args: string[], env: Record<string, string | undefin
 		workspaceDir,
 		sessionRetentionDays: 30,
 	};
-	writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, { mode: SECRET_MODE, flag: "wx" });
+	try {
+		writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, { mode: SECRET_MODE, flag: "wx" });
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+		return fail(`${configPath} already exists; nothing changed`);
+	}
 	chmodSync(configPath, SECRET_MODE);
 
 	const homePrefix = env.JABBU_HOME ? `JABBU_HOME=${remoteShellQuote(homeDir)} ` : "";

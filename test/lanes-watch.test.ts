@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type DaemonAnswer, LANES_USAGE, lanesCommand, summarizeEntry } from "../src/cli/lanes";
 import { openBotStore, sessionDirFor } from "../src/core/origin";
@@ -183,6 +183,24 @@ describe("jabbu-pocket lanes watch", () => {
 		expect([after.mtimeMs, after.size]).toEqual([appended.mtimeMs, appended.size]);
 		expect(out.lines.filter((line) => line.includes("작업 중입니다"))).toEqual(["10:02:03 assistant: 작업 중입니다"]);
 		expect(out.lines.some((line) => line.includes("속생각"))).toBe(false);
+	});
+
+	test("r36 F3: deleting the session file mid-watch stops with one clean line instead of spewing ENOENT stacks", async () => {
+		const file = join(laneDir, "s.jsonl");
+		writeFileSync(file, entry("user", [{ type: "text", text: "처음" }]));
+		const out = collector();
+		const controller = new AbortController();
+		const done = lanesCommand(["watch", LANE], home.dir, {
+			write: out.write,
+			error: out.write,
+			signal: controller.signal,
+			askDaemon: async () => ({ kind: "none" }),
+		});
+		await out.next((line) => line.endsWith("user: 처음"), 2_000);
+		rmSync(file);
+		await out.next((line) => line === "(session file gone; stopping watch)", 5_000);
+		expect(await done).toBe(0);
+		expect(out.lines.filter((line) => line === "(session file gone; stopping watch)")).toHaveLength(1);
 	});
 
 	test("summaries: user string content, tool call without intent, and records that are not messages", () => {
