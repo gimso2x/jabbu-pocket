@@ -164,6 +164,35 @@ describe("agy transcript parsing", () => {
 		});
 	});
 
+	test("a summary or output cut inside an emoji drops only the orphaned half", () => {
+		const file = join(root, "transcript.jsonl");
+		const at = iso(NOW);
+		const records = [
+			{
+				step_index: 0,
+				type: "USER_INPUT",
+				status: "DONE",
+				created_at: at,
+				content: "<USER_REQUEST>\n[현재 요청]\nx\n</USER_REQUEST>",
+			},
+			{
+				step_index: 1,
+				type: "PLANNER_RESPONSE",
+				status: "DONE",
+				created_at: at,
+				tool_calls: [{ name: "run_command", args: { CommandLine: `"${"a".repeat(119)}😀tail"` } }],
+			},
+			{ step_index: 2, type: "GENERIC", status: "DONE", created_at: at, content: `${"b".repeat(3999)}😀tail` },
+		];
+		writeFileSync(file, records.map((record) => `${JSON.stringify(record)}\n`).join(""));
+		const result = readAgyConversation(file);
+		if (!result.ok) throw new Error("expected ok");
+		const tool = result.turns.flatMap((turn) => turn.parts).find((part) => part.kind === "tool");
+		if (tool?.kind !== "tool") throw new Error("expected a tool part");
+		expect(tool.summary).toBe("a".repeat(119));
+		expect(tool.output).toBe("b".repeat(3999));
+	});
+
 	test("paginates 25 user turns into last 20 with cursor then first 5 without one", () => {
 		const file = join(root, "paged.jsonl");
 		let step = 0;
