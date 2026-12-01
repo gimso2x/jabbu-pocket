@@ -90,10 +90,12 @@ function mtimeOf(path: string): number {
 	}
 }
 
-/** A consistent copy of one SQLite file (`VACUUM INTO`), readable while the owner's omp writes to it. */
+/** A consistent copy of one SQLite file (`VACUUM INTO`), readable while the owner's omp writes to it. The
+ * `busy_timeout` waits out a transient owner-side lock instead of failing the whole sync at once. */
 function vacuumInto(src: string, dst: string): void {
 	const db = new Database(src, { readonly: true });
 	try {
+		db.run("PRAGMA busy_timeout = 5000");
 		db.run("VACUUM INTO ?", [dst]);
 	} finally {
 		db.close();
