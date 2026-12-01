@@ -30,19 +30,25 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha || github.event.repository.default_branch }}
           path: base
           persist-credentials: false
-      # base에는 하네스가 아직 없을 수 있어 PR의 scripts/bench를 base 트리에 복사해 base의 src를 잰다.
+      # 기준 커밋에 하네스가 없으면(이 하네스의 첫 PR) 기준 측정을 건너뛰고 PR 값만 남긴다.
       - name: Measure base
         working-directory: base
         run: |
-          bun install --frozen-lockfile
-          mkdir -p scripts/bench
-          cp ../scripts/bench/harness*.ts scripts/bench/
-          bun scripts/bench/harness.ts --seconds 60 > "$RUNNER_TEMP/base.json"
+          if [ -f scripts/bench/harness.ts ] && grep -q '"bench"' package.json; then
+            bun install --frozen-lockfile
+            bun run bench -- --seconds 60 > "$RUNNER_TEMP/base.json"
+          else
+            echo "::notice::base has no bench harness; reporting the PR values only"
+          fi
       - name: Measure PR
         run: bun run bench -- --seconds 60 > "$RUNNER_TEMP/pr.json"
       - name: Report
         run: |
           {
             echo "## bench: main vs PR"
-            bun scripts/bench/harness-report.ts "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/pr.json"
+            if [ -s "$RUNNER_TEMP/base.json" ]; then
+              bun scripts/bench/harness-report.ts "$RUNNER_TEMP/pr.json" "$RUNNER_TEMP/base.json"
+            else
+              bun scripts/bench/harness-report.ts "$RUNNER_TEMP/pr.json"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
