@@ -3,7 +3,7 @@
  * trial/status/command). Mirrors the owner's agent dir into the bot profile.
  */
 import { Database } from "bun:sqlite";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
 	chmodSync,
 	copyFileSync,
@@ -11,6 +11,7 @@ import {
 	mkdirSync,
 	readdirSync,
 	readFileSync,
+	renameSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -18,6 +19,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
+import { fsyncFile } from "../ops/backup-files";
 import { withSkillLock } from "../review/skill-io";
 import { backupSkillRevision, SKILL_REVISIONS_DIR } from "../review/skills";
 import { lstatOrUndefined, mirror, readLink, remove, SKIPPED_NAME } from "./omp-sync-mirror";
@@ -90,22 +92,71 @@ function mtimeOf(path: string): number {
 	}
 }
 
-/** A consistent copy of one SQLite file (`VACUUM INTO`), readable while the owner's omp writes to it. */
-function vacuumInto(src: string, dst: string): void {
-	const db = new Database(src, { readonly: true });
+/** Whether `path` holds a usable SQLite db: non-empty and passing `quick_check`. A partial copy from a failed
+ * vacuum fails this (truncated pages, or a 0-byte file when the first write never landed), so the next `--init`
+ * treats it as not initialised instead of keeping it forever. A successful vacuum never leaves a 0-byte file. */
+function dbValid(path: string): boolean {
 	try {
-		db.run("VACUUM INTO ?", [dst]);
-	} finally {
-		db.close();
+		if (statSync(path).size === 0) return false;
+		const db = new Database(path, { readonly: true });
+		try {
+			return (db.query("PRAGMA quick_check").get() as { quick_check?: string } | undefined)?.quick_check === "ok";
+		} finally {
+			db.close();
+		}
+	} catch {
+		return false;
 	}
-	chmodSync(dst, 0o600);
 }
 
-/** `--init` only: the owner's mnemopi memory (main db and `banks/`), copied once when the profile has none. */
+/**
+ * A consistent copy of one SQLite file (`VACUUM INTO`), readable while the owner's omp writes to it. The copy is
+ * staged next to the destination under a UUID temp name, verified with `quick_check`, then renamed into place — the
+ * same discipline `runBackup` uses — so a failed copy leaves no partial destination behind. Only ever called for a
+ * destination that is missing or corrupt (see `initMemory`), so the rename replaces nothing usable; the old
+ * destination's sidecars go first, since they belong to the file being replaced. The `busy_timeout` waits out a
+ * transient owner-side lock instead of failing the whole sync at once.
+ */
+function vacuumInto(src: string, dst: string): void {
+	const tmp = `${dst}.tmp-${randomUUID()}`;
+	try {
+		const db = new Database(src, { readonly: true });
+		try {
+			db.run("PRAGMA busy_timeout = 5000");
+			db.run("VACUUM INTO ?", [tmp]);
+		} finally {
+			db.close();
+		}
+		for (const suffix of ["-wal", "-shm", "-journal"]) {
+			if (existsSync(`${tmp}${suffix}`)) throw new Error(`VACUUM INTO left a ${suffix} sidecar behind`);
+		}
+		const copy = new Database(tmp, { readonly: true });
+		let check: string;
+		try {
+			check = (copy.query("PRAGMA quick_check").get() as { quick_check?: string } | undefined)?.quick_check ?? "";
+		} finally {
+			copy.close();
+		}
+		if (check !== "ok") throw new Error(`VACUUM INTO copy failed quick_check: ${check}`);
+		chmodSync(tmp, 0o600);
+		fsyncFile(tmp);
+		for (const suffix of ["-wal", "-shm", "-journal"]) rmSync(`${dst}${suffix}`, { force: true });
+		renameSync(tmp, dst);
+	} catch (error) {
+		for (const suffix of ["", "-wal", "-shm", "-journal"]) rmSync(`${tmp}${suffix}`, { force: true });
+		throw error;
+	}
+}
+
+/** `--init` only: the owner's mnemopi memory (main db and `banks/`), copied once when the profile has none. A
+ * destination db that fails `quick_check` counts as not initialised, so a profile wedged by a failed copy recovers
+ * on the next `--init`; a valid destination db is never overwritten (it may hold bot-side memories). */
 function initMemory(source: string, target: string, ctx: SyncContext): void {
 	const srcDir = join(source, "memories", "mnemopi");
 	const dstDir = join(target, "memories", "mnemopi");
-	if (!existsSync(join(srcDir, "mnemopi.db")) || existsSync(join(dstDir, "mnemopi.db"))) return;
+	const srcMain = join(srcDir, "mnemopi.db");
+	const dstMain = join(dstDir, "mnemopi.db");
+	if (!existsSync(srcMain) || (existsSync(dstMain) && dbValid(dstMain))) return;
 	const banksDir = join(srcDir, "banks");
 	const banks = existsSync(banksDir)
 		? readdirSync(banksDir, { withFileTypes: true }).filter((entry) => entry.isDirectory())
@@ -118,13 +169,17 @@ function initMemory(source: string, target: string, ctx: SyncContext): void {
 		const to = join(dstDir, "banks", bank.name);
 		ensureRealDir(to);
 		for (const entry of readdirSync(from, { withFileTypes: true })) {
-			if (!entry.isFile() || /\.db-(?:wal|shm)$/.test(entry.name) || SKIPPED_NAME.test(entry.name)) continue;
-			if (entry.name.endsWith(".db")) vacuumInto(join(from, entry.name), join(to, entry.name));
-			else copyFileSync(join(from, entry.name), join(to, entry.name));
+			if (!entry.isFile() || /\.db-(?:wal|shm|journal)$/.test(entry.name) || SKIPPED_NAME.test(entry.name)) continue;
+			if (entry.name.endsWith(".db")) {
+				// A live source journal is not a copyable file; a valid destination bank is the bot's own memory.
+				const dstBankDb = join(to, entry.name);
+				if (existsSync(dstBankDb) && dbValid(dstBankDb)) continue;
+				vacuumInto(join(from, entry.name), dstBankDb);
+			} else copyFileSync(join(from, entry.name), join(to, entry.name));
 		}
 	}
 	// The main db last: its presence marks a finished init.
-	vacuumInto(join(srcDir, "mnemopi.db"), join(dstDir, "mnemopi.db"));
+	vacuumInto(srcMain, dstMain);
 }
 
 /**
