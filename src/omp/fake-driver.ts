@@ -14,16 +14,16 @@ import {
 	type TodoPhase,
 } from "./driver";
 
-export const FAKE_COMMANDS: readonly OmpCommand[] = "super super-graph super-plan super-loop super-run super-research"
-	.split(" ")
-	.map((name) => ({ name, source: "extension", description: `Run the ${name} workflow` }));
+export const FAKE_COMMANDS: readonly OmpCommand[] =
+	"super superstack super-graph super-plan super-loop super-run super-research"
+		.split(" ")
+		.map((name) => ({ name, source: "extension", description: `Run the ${name} workflow` }));
 
 /** Conversation storage shared between fake drivers, so stop/start + openSession resumes like a real sessionDir. */
 export class FakeSessionStore {
 	readonly sessions = new Map<string, { sessionId: string; entries: OmpEntry[]; nextId: number }>();
-	/** Prompt op-ref counter shared by every driver on this store. Real omp op refs (`<child>:req_<n>`) never
-	 * repeat across children, so a session change that starts a new child (per-epoch monitor fires, `/new`,
-	 * resume) keeps op refs — and the (origin, op_ref) keys built on them — collision-free here too. */
+	/** Shared op-ref counter across drivers on this store (`<child>:req_<n>` stays unique across epoch bumps,
+	 * `/new`, and resume so `(origin, op_ref)` keys never collide). */
 	#prompts = 0;
 
 	nextOpRefNumber = (): number => ++this.#prompts;
@@ -56,7 +56,7 @@ export interface FakeOmpDriverOptions {
 	models?: readonly string[];
 	/** Thinking levels `thinkingLevels` reports and `setThinking` accepts; absent = off/low/medium/high. */
 	thinkingLevels?: readonly string[];
-	/** Commands `availableCommands` reports; absent = the six SUPER workflows an omp with omp-superkit offers. */
+	/** Commands `availableCommands` reports; absent = the seven SUPER/Superstack workflows an omp with omp-superkit offers. */
 	commands?: readonly OmpCommand[];
 	/** Active model at start, overriding `models[0]` — may be absent from `models`, like a session restored with a model the provider removed. */
 	restoredModel?: string;
