@@ -32,6 +32,7 @@ import { countOmpModels } from "../src/daemon/doctor-omp";
 import type { RunProcessOptions, RunProcessResult } from "../src/dispatch/omp";
 import { defaultDiskPaths } from "../src/ops/gates";
 import { withSkillLock } from "../src/review/skill-io";
+import { verifySkillLock, writeSkillLock } from "../src/review/skill-lock";
 
 let root: string;
 let home: string;
@@ -228,6 +229,18 @@ describe("AC-6b: login check and profile-aware doctor/gates", () => {
 		expect(f.lines.some((l) => /current|previous|installed/.test(l))).toBe(false);
 	});
 
+	test("omp status shows last_sync=never for a torn stamp (r38 F8)", async () => {
+		writeConfig({ ompProfile: "jabbu" });
+		const f = fake();
+		// A torn stamp (no parseable ts=) reads as never, not as raw garbage.
+		mkdirSync(join(home, "omp"), { recursive: true });
+		writeFileSync(join(home, "omp", "last-sync"), "2026-11-12T00:00:00.000Z changed=\n");
+		expect(await omp(f, "status")).toBe(0);
+		expect(f.lines).toContain(
+			"last_sync=never pending_changes=unknown (source agent dir /inherited/agent does not exist)",
+		);
+	});
+
 	test("omp status without a config checks the omp on PATH, and fails when there is none", async () => {
 		const f = fake();
 		expect(await ompCommand(["status"], home, {}, deps(f, { HOME: userHome, PATH: "/nonexistent" }))).toBe(1);
@@ -378,6 +391,231 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(() => syncProfile({ source, target, userHome, init: true })).toThrow(
 			`cannot copy ${corrupt}: file is not a database`,
 		);
+	});
+
+	test("a failed memory copy does not claim the memory was copied (r38 F3)", () => {
+		// A bank the profile has no db for yet, holding bytes that are not a database: the bank vacuum fails there.
+		const srcBankDb = join(source, "memories", "mnemopi", "banks", "b2", "mnemopi.db");
+		mkdirSync(dirname(srcBankDb), { recursive: true });
+		writeFileSync(srcBankDb, "garbage-not-a-database-bytes");
+		let caught: unknown;
+		try {
+			syncProfile({ source, target, userHome, init: true });
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(Error);
+		const partial =
+			typeof caught === "object" && caught !== null && "partialSyncResult" in caught
+				? caught.partialSyncResult
+				: undefined;
+		const changed =
+			typeof partial === "object" && partial !== null && "changed" in partial && Array.isArray(partial.changed)
+				? partial.changed
+				: [];
+		expect(changed).not.toContain("copied memories/mnemopi (banks=1)");
+		expect(existsSync(join(target, "memories", "mnemopi", "banks", "b2", "mnemopi.db"))).toBe(false);
+	});
+
+	test("a bank added after the first --init reaches the profile on the next --init (r38 F4)", () => {
+		sync(true);
+		// The owner created a second bank after the first init; the bot added a memory row of its own.
+		sqlite(join(source, "memories", "mnemopi", "banks", "b2", "mnemopi.db"), "bank-2");
+		sqlite(join(target, "memories", "mnemopi", "mnemopi.db"), "bot-1");
+		const { code, lines } = sync(true);
+		expect(code).toBeGreaterThan(0);
+		expect(lines).toContain("copied memories/mnemopi (banks=1)");
+		expect(rows(join(target, "memories", "mnemopi", "banks", "b2", "mnemopi.db"))).toEqual(["bank-2"]);
+		// The existing main db and bank are untouched: the bot's memory and the first bank stay.
+		expect(rows(join(target, "memories", "mnemopi", "mnemopi.db"))).toEqual(["owner-1", "bot-1"]);
+		expect(rows(join(target, "memories", "mnemopi", "banks", "b1", "mnemopi.db"))).toEqual(["bank-1"]);
+		expect(sync(true).code).toBe(0);
+	});
+
+	test("a sync racing the owner's write waits out the lock instead of failing instantly (r38 F2)", async () => {
+		// A rollback-journal db: in WAL mode a reader never blocks on the writer, so the lock only bites here.
+		const srcDb = join(source, "memories", "mnemopi", "mnemopi.db");
+		rmSync(srcDb);
+		const writer = new Database(srcDb, { create: true });
+		writer.run("CREATE TABLE m (v TEXT)");
+		writer.run("INSERT INTO m VALUES (?)", ["owner-1"]);
+		writer.close();
+		const script = join(root, "hold-lock.ts");
+		writeFileSync(
+			script,
+			`import { Database } from "bun:sqlite";\nimport { writeFileSync } from "node:fs";\nconst db = new Database(Bun.argv[2] as string);\ndb.run("BEGIN EXCLUSIVE");\nwriteFileSync(Bun.argv[3] as string, "locked");\nawait Bun.sleep(1500);\ndb.run("COMMIT");\ndb.close();\n`,
+		);
+		const ready = join(root, "lock-ready");
+		const child = Bun.spawn([process.execPath, script, srcDb, ready], { stdout: "ignore", stderr: "ignore" });
+		try {
+			const deadline = Date.now() + 10_000;
+			while (!existsSync(ready)) {
+				if (Date.now() > deadline) throw new Error("locker child never took the lock");
+				await Bun.sleep(10); // sleep-ok: poll for the locker child's ready file (the lock is held from then on)
+			}
+			const { code } = sync(true);
+			expect(code).toBeGreaterThan(0);
+			expect(rows(join(target, "memories", "mnemopi", "mnemopi.db"))).toEqual(["owner-1"]);
+		} finally {
+			await child.exited;
+		}
+		expect(child.exitCode).toBe(0);
+	});
+
+	test("a dry run with a missing profile dir lists every change instead of just 'created' (r38 F8)", () => {
+		const listed = syncProfile({ source, target, userHome, dryRun: true });
+		expect(listed.changed).toContain(`created ${target}`);
+		expect(listed.changed).toContain("copied RULES.md");
+		expect(listed.changed).toContain("copied managed-skills/m1/SKILL.md");
+		expect(listed.changed).toContain("copied config.yml (agent paths rewritten)");
+		expect(listed.changed).toContain(`linked agent.db -> ${join(source, "agent.db")}`);
+		expect(existsSync(target)).toBe(false);
+		// The dry-run list is exactly what the real sync applies.
+		const applied = syncProfile({ source, target, userHome });
+		expect([...listed.changed].sort()).toEqual([...applied.changed].sort());
+		expect([...listed.warnings].sort()).toEqual([...applied.warnings].sort());
+	});
+
+	test("a stamp write failure warns instead of failing a sync that applied (r38 F8)", () => {
+		// last-sync is a directory, so the atomic stamp rename cannot land.
+		mkdirSync(join(home, "omp", "last-sync"), { recursive: true });
+		const { code, lines } = sync(true);
+		expect(code).toBeGreaterThan(0);
+		expect(lines.some((l) => l.startsWith("warn last-sync stamp not written"))).toBe(true);
+		expect(lines.at(-1)).toBe(`omp_profile_sync changed=${code}`);
+		expect(lstatSync(join(home, "omp", "last-sync")).isDirectory()).toBe(true);
+		expect(readdirSync(join(home, "omp")).filter((name) => name.includes(".tmp-"))).toEqual([]);
+	});
+
+	test("a successful sync writes last-sync in the validated ts= shape (r38 F8)", () => {
+		const { code } = sync(true);
+		expect(code).toBeGreaterThan(0);
+		expect(readFileSync(join(home, "omp", "last-sync"), "utf8")).toBe(`ts=2026-11-12T00:00:00.000Z changed=${code}\n`);
+	});
+
+	test("a corrupt partial memory db from a failed init recovers on the next --init (r38 F1)", () => {
+		sync(true);
+		// Wedge the profile the way a mid-copy failure would: a truncated main db and a corrupt bank db.
+		const dstMain = join(target, "memories", "mnemopi", "mnemopi.db");
+		const dstBank = join(target, "memories", "mnemopi", "banks", "b1", "mnemopi.db");
+		writeFileSync(dstMain, Buffer.alloc(16_384, 0x58));
+		writeFileSync(dstBank, "not a database");
+		const { code } = sync(true);
+		expect(code).toBeGreaterThan(0);
+		expect(rows(dstMain)).toEqual(["owner-1"]);
+		expect(rows(dstBank)).toEqual(["bank-1"]);
+		// The recovery converges: a second sync has nothing to do.
+		expect(sync(true).code).toBe(0);
+		// A 0-byte main db is the other failure shape (the first write never landed): it recovers too.
+		writeFileSync(dstMain, "");
+		expect(sync(true).code).toBeGreaterThan(0);
+		expect(rows(dstMain)).toEqual(["owner-1"]);
+	});
+
+	test("a failed memory vacuum leaves no partial db or temp file behind (r38 F1)", async () => {
+		// A source db bigger than the child's file-size cap: the VACUUM INTO dies mid-write. The cap (128 x 512-byte
+		// blocks = 64 KiB) still fits the 32 KiB -shm a WAL bank db recreates on open, so the bank copies and only
+		// the 200 KiB main db fails.
+		const srcDb = join(source, "memories", "mnemopi", "mnemopi.db");
+		rmSync(srcDb);
+		const big = new Database(srcDb, { create: true });
+		big.run("CREATE TABLE m (v TEXT)");
+		big.run("INSERT INTO m VALUES (?)", ["x".repeat(200_000)]);
+		big.close();
+		const script = join(root, "sync-under-limit.ts");
+		writeFileSync(
+			script,
+			`import { syncProfile } from ${JSON.stringify(join(import.meta.dir, "..", "src", "cli", "omp-sync.ts"))};\nconst [src, dst, userHome] = Bun.argv.slice(2);\ntry {\n\tsyncProfile({ source: src as string, target: dst as string, userHome: userHome as string, init: true });\n} catch (error) {\n\tconsole.error(error instanceof Error ? error.message : String(error));\n\tprocess.exit(1);\n}\n`,
+		);
+		const child = Bun.spawn(
+			["/bin/sh", "-c", `ulimit -f 128; exec "${process.execPath}" "$@"`, "sh", script, source, target, userHome],
+			{ stdout: "pipe", stderr: "pipe" },
+		);
+		const [exitCode, out, err] = await Promise.all([
+			child.exited,
+			new Response(child.stdout).text(),
+			new Response(child.stderr).text(),
+		]);
+		expect(exitCode).toBe(1);
+		expect(err).toContain("disk I/O error");
+		expect(out).toBe("");
+		// The small bank copied fine; the main db never landed, and no temp file is left behind.
+		const dstDir = join(target, "memories", "mnemopi");
+		expect(rows(join(dstDir, "banks", "b1", "mnemopi.db"))).toEqual(["bank-1"]);
+		expect(existsSync(join(dstDir, "mnemopi.db"))).toBe(false);
+		expect(readdirSync(dstDir).filter((name) => name.includes(".tmp-"))).toEqual([]);
+	});
+
+	test("a live source journal file is not copied into a bank (r38 F1)", () => {
+		// A journal next to the db being vacuumed itself breaks the readonly open (SQLite tries to recover it), so
+		// the filter's case is a journal for another db in the same bank dir.
+		put(join(source, "memories", "mnemopi", "banks", "b1", "other.db-journal"), "journal\n");
+		put(join(source, "memories", "mnemopi", "banks", "b1", "notes.db-wal"), "wal\n");
+		expect(sync(true).code).toBeGreaterThan(0);
+		expect(existsSync(join(target, "memories", "mnemopi", "banks", "b1", "other.db-journal"))).toBe(false);
+		expect(existsSync(join(target, "memories", "mnemopi", "banks", "b1", "notes.db-wal"))).toBe(false);
+	});
+
+	test("a valid bank db is never overwritten by --init, even when the main db is missing (r38 F1)", () => {
+		sync(true);
+		// The bot added a row to its bank copy; the main db is gone, so init runs again.
+		sqlite(join(target, "memories", "mnemopi", "banks", "b1", "mnemopi.db"), "bot-bank-1");
+		rmSync(join(target, "memories", "mnemopi", "mnemopi.db"));
+		expect(sync(true).code).toBeGreaterThan(0);
+		expect(rows(join(target, "memories", "mnemopi", "banks", "b1", "mnemopi.db"))).toEqual(["bank-1", "bot-bank-1"]);
+		expect(rows(join(target, "memories", "mnemopi", "mnemopi.db"))).toEqual(["owner-1"]);
+	});
+
+	test("a bot-created profile-only file is stashed before a companion-only sync deletes it (r38 F5)", () => {
+		sync(true);
+		put(join(target, "managed-skills", "m1", "notes.md"), "bot notes\n");
+		put(join(source, "managed-skills", "m1", "helper.sh"), "helper\n");
+		const { code, lines } = sync();
+		expect(code).toBeGreaterThan(0);
+		// The companion synced and the bot file left the live tree — but a copy sits in revisions/.
+		expect(readFileSync(join(target, "managed-skills", "m1", "helper.sh"), "utf8")).toBe("helper\n");
+		expect(existsSync(join(target, "managed-skills", "m1", "notes.md"))).toBe(false);
+		expect(lines).toContain("removed managed-skills/m1/notes.md");
+		expect(lines.some((l) => l.startsWith("warn managed-skills/m1: stashed 1 deleted profile-only entry"))).toBe(true);
+		const revisions = join(target, "managed-skills", "m1", "revisions");
+		const stashed = readdirSync(revisions);
+		expect(stashed).toHaveLength(1);
+		expect(stashed[0]?.startsWith("deleted-")).toBe(true);
+		expect(readFileSync(join(revisions, stashed[0] as string, "notes.md"), "utf8")).toBe("bot notes\n");
+		// The stash adds no rollback candidate (no top-level .md file) and `skills verify` skips revisions/,
+		// so a lock taken over the tree still verifies after another file lands under revisions/.
+		expect(readdirSync(revisions).filter((name) => name.endsWith(".md"))).toEqual([]);
+		const lockPath = join(root, "skills.lock");
+		writeSkillLock(join(target, "managed-skills"), lockPath);
+		put(join(revisions, "deleted-2099", "extra.md"), "extra\n");
+		expect(verifySkillLock(join(target, "managed-skills"), lockPath).ok).toBe(true);
+	});
+
+	test("when the stash cannot be taken the companion-only mirror is skipped and the profile copy survives (r38 F5)", () => {
+		sync(true);
+		put(join(target, "managed-skills", "m1", "notes.md"), "bot notes\n");
+		put(join(source, "managed-skills", "m1", "helper.sh"), "helper\n");
+		// Plant a symlinked revisions/ so the stash refuses, like the snapshot-fail test (r29 F4).
+		const victim = join(root, "victim");
+		mkdirSync(victim);
+		writeFileSync(join(victim, "sentinel"), "keep\n");
+		const revisions = join(target, "managed-skills", "m1", "revisions");
+		symlinkSync(victim, revisions);
+		const { lines } = sync();
+		expect(lines.some((l) => l.startsWith("warn managed-skills/m1: could not stash"))).toBe(true);
+		expect(readFileSync(join(target, "managed-skills", "m1", "notes.md"), "utf8")).toBe("bot notes\n");
+		expect(existsSync(join(target, "managed-skills", "m1", "helper.sh"))).toBe(false);
+		expect(readdirSync(victim)).toEqual(["sentinel"]);
+		// Once the cause is fixed a later sync retries: the companion syncs and the bot file is stashed.
+		rmSync(revisions);
+		expect(sync().code).toBeGreaterThan(0);
+		expect(readFileSync(join(target, "managed-skills", "m1", "helper.sh"), "utf8")).toBe("helper\n");
+		expect(existsSync(join(target, "managed-skills", "m1", "notes.md"))).toBe(false);
+		const stashed = readdirSync(join(target, "managed-skills", "m1", "revisions"));
+		expect(stashed).toHaveLength(1);
+		expect(
+			readFileSync(join(target, "managed-skills", "m1", "revisions", stashed[0] as string, "notes.md"), "utf8"),
+		).toBe("bot notes\n");
 	});
 
 	test("later syncs: deletions mirrored, owner skills added/updated, the bot's own skills and memory kept", () => {
@@ -538,8 +776,14 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		rmSync(helper);
 		expect(sync().code).toBeGreaterThan(0);
 		expect(existsSync(join(target, "managed-skills", "m1", "helper.sh"))).toBe(false);
-		// SKILL.md itself never changed, so no snapshot was taken for these companion-only mirrors.
-		expect(existsSync(join(target, "managed-skills", "m1", "revisions"))).toBe(false);
+		// SKILL.md itself never changed, so no snapshot was taken for these companion-only mirrors — but the
+		// deleted companion is stashed under revisions/ first (r38 F5), so it stays recoverable.
+		const stashed = readdirSync(join(target, "managed-skills", "m1", "revisions"));
+		expect(stashed).toHaveLength(1);
+		expect(stashed[0]?.startsWith("deleted-")).toBe(true);
+		expect(
+			readFileSync(join(target, "managed-skills", "m1", "revisions", stashed[0] as string, "helper.sh"), "utf8"),
+		).toBe("helper v2\n");
 	});
 
 	test("an overwritten skill file is replaced, not truncated in place, so a hard-linked copy keeps the old content (r29 F6)", () => {

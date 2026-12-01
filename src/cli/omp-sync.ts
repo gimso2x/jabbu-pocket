@@ -2,11 +2,9 @@
  * `jabbu-pocket omp sync`: the profile-sync half of the omp CLI (split out of `omp.ts`, which keeps
  * trial/status/command). Mirrors the owner's agent dir into the bot profile.
  */
-import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import {
 	chmodSync,
-	copyFileSync,
 	existsSync,
 	mkdirSync,
 	readdirSync,
@@ -17,15 +15,24 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { readStampFields, writeAtomic0600 } from "../ops/stamp";
 import { withSkillLock } from "../review/skill-io";
 import { backupSkillRevision, SKILL_REVISIONS_DIR } from "../review/skills";
-import { lstatOrUndefined, mirror, readLink, remove, SKIPPED_NAME } from "./omp-sync-mirror";
+import { initMemory } from "./omp-sync-memory";
+import { ensureRealDir, lstatOrUndefined, mirror, readLink, remove, stashDeletedProfileOnly } from "./omp-sync-mirror";
 import { attachPartialSyncResult, printPartialSyncResult, type SyncContext, type SyncResult } from "./omp-sync-partial";
 import { skillTreesDiffer } from "./omp-sync-trees";
 
 /** `<home>/omp/last-sync`: when `omp sync` last ran. */
 export const lastSyncPath = (homeDir: string): string => join(homeDir, "omp", "last-sync");
+/** The `last-sync` stamp as `omp status` prints it (`<ISO> changed=<n>`), or `never` when no valid stamp exists:
+ * a torn or half-written stamp is never printed raw, and a stamp deleted between the check and the read never fails
+ * the whole status command. */
+export function lastSyncText(homeDir: string): string {
+	const stamp = readStampFields(lastSyncPath(homeDir));
+	return stamp === undefined ? "never" : `${stamp.ts.toISOString()} changed=${stamp.fields.get("changed") ?? "?"}`;
+}
 /** omp's agent dir of `OMP_PROFILE=<profile>` (`~/.omp/profiles/<profile>/agent`). */
 export const profileAgentDir = (userHome: string, profile: string): string =>
 	join(userHome, ".omp", "profiles", profile, "agent");
@@ -45,24 +52,6 @@ function assertRealDir(path: string): void {
 	const d = lstatOrUndefined(path);
 	if (d?.isSymbolicLink()) throw new Error(`${path} is a symbolic link, refusing to sync through it`);
 	if (d !== undefined && !d.isDirectory()) throw new Error(`${path} is not a directory`);
-}
-
-/**
- * Creates `path` (and any missing parents) as real directories, never following a symlink at any level: a symlinked
- * root would redirect every later copy and deletion under it. `mirror()` lstat-guards every level below its roots;
- * this is the same guard for the roots themselves.
- */
-function ensureRealDir(path: string): void {
-	let current: string = sep;
-	for (const part of resolve(path)
-		.split(sep)
-		.filter((segment) => segment !== "")) {
-		current = join(current, part);
-		const d = lstatOrUndefined(current);
-		if (d?.isSymbolicLink()) throw new Error(`${current} is a symbolic link, refusing to sync through it`);
-		if (d !== undefined && !d.isDirectory()) throw new Error(`${current} is not a directory`);
-		if (d === undefined) mkdirSync(current, { mode: 0o700 });
-	}
 }
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -88,46 +77,6 @@ function mtimeOf(path: string): number {
 	} catch {
 		return 0;
 	}
-}
-
-/** A consistent copy of one SQLite file (`VACUUM INTO`), readable while the owner's omp writes to it. A corrupt
- * source names the file it failed on, so the operator knows which bank (or the main db) to repair or delete. */
-function vacuumInto(src: string, dst: string): void {
-	const db = new Database(src, { readonly: true });
-	try {
-		db.run("VACUUM INTO ?", [dst]);
-	} catch (error) {
-		throw new Error(`cannot copy ${src}: ${error instanceof Error ? error.message : String(error)}`);
-	} finally {
-		db.close();
-	}
-	chmodSync(dst, 0o600);
-}
-
-/** `--init` only: the owner's mnemopi memory (main db and `banks/`), copied once when the profile has none. */
-function initMemory(source: string, target: string, ctx: SyncContext): void {
-	const srcDir = join(source, "memories", "mnemopi");
-	const dstDir = join(target, "memories", "mnemopi");
-	if (!existsSync(join(srcDir, "mnemopi.db")) || existsSync(join(dstDir, "mnemopi.db"))) return;
-	const banksDir = join(srcDir, "banks");
-	const banks = existsSync(banksDir)
-		? readdirSync(banksDir, { withFileTypes: true }).filter((entry) => entry.isDirectory())
-		: [];
-	ctx.result.changed.push(`copied memories/mnemopi (banks=${banks.length})`);
-	if (ctx.dryRun) return;
-	ensureRealDir(dstDir);
-	for (const bank of banks) {
-		const from = join(banksDir, bank.name);
-		const to = join(dstDir, "banks", bank.name);
-		ensureRealDir(to);
-		for (const entry of readdirSync(from, { withFileTypes: true })) {
-			if (!entry.isFile() || /\.db-(?:wal|shm)$/.test(entry.name) || SKIPPED_NAME.test(entry.name)) continue;
-			if (entry.name.endsWith(".db")) vacuumInto(join(from, entry.name), join(to, entry.name));
-			else copyFileSync(join(from, entry.name), join(to, entry.name));
-		}
-	}
-	// The main db last: its presence marks a finished init.
-	vacuumInto(join(srcDir, "mnemopi.db"), join(dstDir, "mnemopi.db"));
 }
 
 /**
@@ -159,6 +108,10 @@ function mirrorSkill(src: string, dst: string, rel: string, ctx: SyncContext, sn
 	// Companion-only changes (SKILL.md untouched) still mirror fully, including owner deletions; preservation
 	// applies only where the snapshot cannot restore a bot-side file.
 	const preserveProfileOnly = snapshot && !ctx.dryRun;
+	// Without a snapshot the mirror deletes every destination-only entry, and the mirror cannot tell a bot-created
+	// file from an owner-deleted one: stash them first, so the deletion stays reversible. When the stash cannot be
+	// taken the mirror is skipped, like a failed snapshot.
+	if (!preserveProfileOnly && !ctx.dryRun && !stashDeletedProfileOnly(src, dst, rel, ctx)) return;
 	mirror(src, dst, rel, ctx, (child, inSrc) => child === SKILL_REVISIONS_DIR || (preserveProfileOnly && !inSrc));
 }
 
@@ -255,10 +208,9 @@ function syncProfileInto(ctx: SyncContext, input: Parameters<typeof syncProfile>
 	const { source, target } = input;
 	if (!existsSync(source)) throw new Error(`source agent dir ${source} does not exist`);
 	assertRealDir(target);
-	if (!existsSync(target)) {
-		ctx.result.changed.push(`created ${target}`);
-		if (ctx.dryRun) return ctx.result;
-	}
+	// A dry run lists every change the real sync would apply, so it does not stop at the missing target: the
+	// mirror steps below already handle a missing destination by listing what they would create.
+	if (!existsSync(target)) ctx.result.changed.push(`created ${target}`);
 	if (!ctx.dryRun) {
 		ensureRealDir(target);
 		chmodSync(target, 0o700);
@@ -330,14 +282,18 @@ export function runProfileSync(input: {
 	}
 	for (const warning of result.warnings) input.out(`warn ${warning}`);
 	for (const line of result.changed) input.out(line);
-	mkdirSync(dirname(lastSyncPath(input.homeDir)), { recursive: true, mode: 0o700 });
-	writeFileSync(
-		lastSyncPath(input.homeDir),
-		`${new Date(input.now()).toISOString()} changed=${result.changed.length}\n`,
-		{
-			mode: 0o600,
-		},
-	);
+	// The stamp is atomic (temp + fsync + rename), so a half-written stamp is never observable, and it carries a
+	// `ts=` field so `lastSyncText` can validate it. The sync already applied: a stamp failure warns instead of
+	// reporting the sync itself as failed.
+	try {
+		mkdirSync(dirname(lastSyncPath(input.homeDir)), { recursive: true, mode: 0o700 });
+		writeAtomic0600(
+			lastSyncPath(input.homeDir),
+			`ts=${new Date(input.now()).toISOString()} changed=${result.changed.length}\n`,
+		);
+	} catch (error) {
+		input.out(`warn last-sync stamp not written: ${error instanceof Error ? error.message : String(error)}`);
+	}
 	input.out(`omp_profile_sync changed=${result.changed.length}`);
 	return result.changed.length;
 }
