@@ -326,8 +326,13 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	if (!afterRead.ok) return { kind: "waiting", warn: afterRead.warn };
 	const after = afterRead.view;
 	if (after.state !== "MERGED") return held(`머지 실패: ${failureOf(merged)}`);
-	advance(run, { ...(after.mergeCommit === undefined ? {} : { mergedSha: after.mergeCommit }), step: "merged" });
-	return undefined;
+	// The bot's own merge exited 0, so the `--match-head-commit` pin guarantees the merged head is the judged
+	// commit. Otherwise the merge may have happened by hand on other commits: the foreign-head check applies.
+	if (merged.code === 0) {
+		advance(run, { ...(after.mergeCommit === undefined ? {} : { mergedSha: after.mergeCommit }), step: "merged" });
+		return undefined;
+	}
+	return mergedStep(run, after);
 }
 
 /** Continues a landing whose PR exists, step by step, up to `landed` or the point it has to wait or stop. */
