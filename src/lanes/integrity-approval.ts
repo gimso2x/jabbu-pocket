@@ -9,7 +9,7 @@ import {
 	laneDiffUnavailableRefusal,
 	laneDiffUnreadRefusal,
 } from "./integrity";
-import { collectLaneDiff } from "./lane-diff";
+import { collectLaneDiff, type LaneDiff } from "./lane-diff";
 import { capRefusals } from "./refusal-cap";
 import type { LaneClaim, LaneRow } from "./status";
 
@@ -74,9 +74,10 @@ export async function integrityRefusalsOf(
 	const range: LaneDiffRange = { baseSha, baseBranch };
 	let diff = "";
 	let unread: string[] = [];
+	let oldBlockAt: LaneDiff["oldBlockAt"];
 	if (baseSha !== undefined || baseBranch !== undefined) {
 		try {
-			({ diff, unread } = await (readers.collectDiff ?? collectLaneDiff)(lane.cwd, range, sha));
+			({ diff, unread, oldBlockAt } = await (readers.collectDiff ?? collectLaneDiff)(lane.cwd, range, sha));
 		} catch (error) {
 			readers.warn("lane_diff_unavailable", { lane: lane.name, error: String(error) });
 			if (error instanceof LaneDiffUnavailable) {
@@ -84,7 +85,12 @@ export async function integrityRefusalsOf(
 			}
 		}
 	}
-	const refusals = classify({ summary: claim.summary, diff, declared: await laneDeclared(lane, readers.plansRoot()) });
+	const refusals = classify({
+		summary: claim.summary,
+		diff,
+		declared: await laneDeclared(lane, readers.plansRoot()),
+		oldBlockAt,
+	});
 	const unreadRefusals = unread.length > 0 ? [laneDiffUnreadRefusal(unread)] : [];
 	return capRefusals([...unreadRefusals, ...refusals]);
 }
