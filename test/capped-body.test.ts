@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { readCappedText } from "../src/core/capped-body";
 import { fetchPaneUpstream, type UpstreamPaneResult } from "../src/dashboard/proxy-fetch";
 import { type AuthOutcome, authenticateWebRequest, createWebAuthState } from "../src/web/auth";
 
@@ -111,5 +112,27 @@ describe("capped body read: Access JWKS", () => {
 	test("a key set within the cap is read and used (no matching kid → unknown_jwt_kid)", async () => {
 		stubFetch(() => Response.json({ keys: [] }));
 		expect(await accessLogin()).toEqual({ ok: false, status: 401, error: "unknown_jwt_kid" });
+	});
+});
+
+describe("readCappedText: the error text names its source", () => {
+	test("declared past the cap → `<label> body too large: <n> bytes`, nothing read", async () => {
+		const body = trackedBody([MIB]);
+		const res = new Response(body.stream, { headers: { "content-length": String(JWKS_MAX + 1) } });
+		await expect(readCappedText(res, JWKS_MAX, "jwks")).rejects.toThrow(`jwks body too large: ${JWKS_MAX + 1} bytes`);
+		expect(body.pulls).toBe(0);
+	});
+
+	test("grown past the cap while read → `<label> body over <max> bytes`, reader cancelled", async () => {
+		const body = trackedBody([MIB, new Uint8Array(1).fill(0x61)]);
+		await expect(readCappedText(new Response(body.stream), JWKS_MAX, "jwks")).rejects.toThrow(
+			`jwks body over ${JWKS_MAX} bytes`,
+		);
+		expect(body.cancelled).toBe(true);
+	});
+
+	test("exactly at the cap → the body as text", async () => {
+		const body = trackedBody([MIB]);
+		expect(await readCappedText(new Response(body.stream), JWKS_MAX, "jwks")).toBe("a".repeat(JWKS_MAX));
 	});
 });

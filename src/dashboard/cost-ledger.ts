@@ -15,7 +15,8 @@ import { CURRENT_REQUEST_MARKER } from "../core/types";
 import { LANE_ORIGIN_PREFIX, TASK_ORIGIN_PREFIX } from "../lanes/status";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { isRecord } from "../omp/type-guards";
-import { allSessionFiles, usageOf } from "../ops/usage";
+import { allSessionFiles, num, usageOf } from "../ops/usage";
+import { OLD_LANE_ORIGIN } from "../store/rename-migration";
 import { localDay } from "../time";
 import { iterJsonlRecords } from "./jsonl";
 import { sectionCache } from "./section-cache";
@@ -31,7 +32,6 @@ import type { Section } from "./snapshot";
 export const COST_LEDGER_TTL_MS = 15 * 60_000;
 const DAYS = 7;
 const TOP = 5;
-const OLD_LANE_PREFIX = "ompbot/work/";
 
 /** Per local day (`YYYYMMDD`): cost in dollars and the cache-write part of it. */
 type DayCosts = Record<string, { cost: number; cacheWrite: number }>;
@@ -72,8 +72,6 @@ function loadState(file: string): LedgerState {
 	}
 	return { files: {} };
 }
-
-const num = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
 
 /** Reads `file` from `entry.offset` to its last newline, adding each model call's cost to its day. Returns bytes read. */
 function readAppended(file: string, entry: FileEntry, size: number, timezone: string): number {
@@ -131,7 +129,7 @@ const originOf = (sessionsRoot: string, file: string): string =>
 
 function kindOf(origin: string): CostSessionKind {
 	if (origin.startsWith(TASK_ORIGIN_PREFIX)) return "TASK";
-	if (origin.startsWith(LANE_ORIGIN_PREFIX) || origin.startsWith(OLD_LANE_PREFIX)) return "레인";
+	if (origin.startsWith(LANE_ORIGIN_PREFIX) || origin.startsWith(OLD_LANE_ORIGIN)) return "레인";
 	return origin.startsWith(MONITOR_ORIGIN_PREFIX) ? "모니터" : "대화";
 }
 
@@ -144,7 +142,7 @@ function stripPromptHeader(text: string): string {
 
 /** The session's omp title, else its first user text, else the origin key — one masked line. */
 function titleOf(origin: string, files: string[]): string {
-	const prefix = [TASK_ORIGIN_PREFIX, LANE_ORIGIN_PREFIX, OLD_LANE_PREFIX].find((p) => origin.startsWith(p));
+	const prefix = [TASK_ORIGIN_PREFIX, LANE_ORIGIN_PREFIX, OLD_LANE_ORIGIN].find((p) => origin.startsWith(p));
 	if (prefix !== undefined) return origin.slice(prefix.length);
 	for (const file of files) {
 		try {
