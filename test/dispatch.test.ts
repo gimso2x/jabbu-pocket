@@ -674,6 +674,72 @@ describe("herdr remote start cleanup on a failed first prompt (B-4)", () => {
 	});
 });
 
+describe("herdr partial-id cleanup", () => {
+	test("a local start whose workspace create returns an id without a root pane closes that workspace", async () => {
+		const calls: string[][] = [];
+		const run: ProcessRunner = async (cmd) => {
+			calls.push(cmd);
+			if (cmd[1] === "workspace" && cmd[2] === "create") {
+				return {
+					code: 0,
+					stdout: JSON.stringify({ result: { workspace: { workspace_id: "WS9" } } }),
+					timedOut: false,
+				};
+			}
+			return { code: 0, stdout: "{}", timedOut: false };
+		};
+		const result = await herdrStartAgent({ name: "t-1", task: "지시", cwd: "/ws", options: { run } });
+		expect(result).toEqual({ ok: false, error: "workspace create returned no root pane" });
+		expect(calls.filter((cmd) => cmd[2] === "close")).toEqual([["herdr", "workspace", "close", "WS9"]]);
+	});
+
+	/** A remote start whose create step returns `createResult`; `shared` = the owners workspace already exists. */
+	async function remoteWithCreate(createResult: unknown, shared = false) {
+		const words: string[][] = [];
+		const run: ProcessRunner = async (cmd) => {
+			const args = cmd.slice(cmd.indexOf("--") + 3).map((word) => word.slice(1, -1));
+			words.push(args);
+			const ok = (result: unknown) => ({ code: 0, stdout: JSON.stringify({ result }), timedOut: false });
+			if (args[0] === "agent" && args[1] === "list") return ok({ agents: [] });
+			if (args[0] === "workspace" && args[1] === "list") {
+				return ok({ workspaces: shared ? [{ workspace_id: "WS-OWNERS", label: "jabbu-owners" }] : [] });
+			}
+			if (args[0] === "workspace" && args[1] === "create") return ok(createResult);
+			if (args[0] === "tab" && args[1] === "create") return ok(createResult);
+			return ok({});
+		};
+		const result = await herdrRemoteStart({
+			sshTarget: "wsl",
+			name: "t-2",
+			task: "지시",
+			cwd: "/r",
+			options: { run },
+		});
+		return { result, closes: words.filter((args) => args[1] === "close") };
+	}
+
+	test("a remote workspace create returning an id without a root pane closes that workspace", async () => {
+		const { result, closes } = await remoteWithCreate({ workspace: { workspace_id: "WS9" } });
+		expect(result).toEqual({ ok: false, error: "workspace create returned no ids" });
+		expect(closes).toEqual([["workspace", "close", "WS9"]]);
+	});
+
+	test("a remote workspace create returning an id and a pane but no tab closes that workspace", async () => {
+		const { result, closes } = await remoteWithCreate({
+			workspace: { workspace_id: "WS9" },
+			root_pane: { pane_id: "PN1" },
+		});
+		expect(result).toEqual({ ok: false, error: "workspace create returned no ids" });
+		expect(closes).toEqual([["workspace", "close", "WS9"]]);
+	});
+
+	test("a remote tab create returning an id without a root pane closes that tab", async () => {
+		const { result, closes } = await remoteWithCreate({ tab: { tab_id: "T9" } }, true);
+		expect(result).toEqual({ ok: false, error: "tab create returned no ids" });
+		expect(closes).toEqual([["tab", "close", "T9"]]);
+	});
+});
+
 describe("herdr follow-up delivery check", () => {
 	const fail = (code: string): RunProcessResult => ({
 		code: 1,

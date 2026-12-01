@@ -239,10 +239,7 @@ export interface HerdrRunnerOptions {
 export const MAX_TASK_BYTES = 100_000;
 
 /** The same runner without the abort signal: cleanup of what an aborted start created must still run. */
-function uncancellable(options: HerdrRunnerOptions): HerdrRunnerOptions {
-	const { signal: _signal, ...rest } = options;
-	return rest;
-}
+const uncancellable = ({ signal: _signal, ...rest }: HerdrRunnerOptions): HerdrRunnerOptions => rest;
 
 /** POSIX single-quote one argument so the remote login shell (ssh joins argv with spaces) sees it verbatim. */
 export function remoteShellQuote(arg: string): string {
@@ -347,7 +344,7 @@ export async function herdrCreateWorkspace(
 	label: string,
 	options: HerdrRunnerOptions = {},
 	env?: Record<string, string>,
-): Promise<{ paneId: string; workspaceId: string | undefined } | { error: string }> {
+): Promise<{ paneId: string; workspaceId: string | undefined } | { error: string; workspaceId?: string }> {
 	const result = await herdrRun(
 		["workspace", "create", "--cwd", cwd, "--label", label, "--no-focus", ...envArgs(env)],
 		options,
@@ -359,7 +356,7 @@ export async function herdrCreateWorkspace(
 	const workspaceId = parsed.result?.workspace?.workspace_id;
 	return paneId
 		? { paneId, workspaceId: workspaceId === "" ? undefined : workspaceId }
-		: { error: "workspace create returned no root pane" };
+		: { error: "workspace create returned no root pane", workspaceId: workspaceId === "" ? undefined : workspaceId };
 }
 
 /** The agent herdr starts: omp, or agy for the agy [TASK] worker trial. */
@@ -403,7 +400,10 @@ export async function herdrStartAgent(input: {
 	const cleanup = uncancellable(options);
 	const label = `jabbu · ${name}`;
 	const ws = await herdrCreateWorkspace(cwd, label, options, input.env);
-	if ("error" in ws) return { ok: false, error: ws.error };
+	if ("error" in ws) {
+		if (ws.workspaceId !== undefined) await herdrRun(["workspace", "close", ws.workspaceId], cleanup);
+		return { ok: false, error: ws.error };
+	}
 	const started = await herdrRun(agentStartArgs(name, ws.paneId, input.agentArgs, input.kind), options);
 	if (started.code !== 0) {
 		// Like the remote start: close only the workspace this call created.
@@ -497,6 +497,8 @@ export async function herdrRemoteStart(
 		tabId = createdWs?.result?.tab?.tab_id ?? "";
 		paneId = createdWs?.result?.root_pane?.pane_id ?? "";
 		createdWorkspace = true;
+		if (workspaceId !== "" && (tabId === "" || paneId === ""))
+			await herdrRun(["workspace", "close", workspaceId], cleanup);
 		if (workspaceId === "" || tabId === "" || paneId === "")
 			return { ok: false, error: "workspace create returned no ids" };
 	} else {
@@ -508,12 +510,13 @@ export async function herdrRemoteStart(
 		const createdTab = parseHerdrJson<HerdrTabCreated>(tab.stdout);
 		tabId = createdTab?.result?.tab?.tab_id ?? "";
 		paneId = createdTab?.result?.root_pane?.pane_id ?? "";
+		if (tabId !== "" && paneId === "") await herdrRun(["tab", "close", tabId], cleanup);
 		if (tabId === "" || paneId === "") return { ok: false, error: "tab create returned no ids" };
 	}
-
-	await herdrRun(["tab", "rename", tabId, name], runner);
 	// Hub fleet cleanup: close only what this call created above; the shared owners workspace is never closed.
 	const closeCreated = createdWorkspace ? ["workspace", "close", workspaceId] : ["tab", "close", tabId];
+
+	await herdrRun(["tab", "rename", tabId, name], runner);
 	const start = await herdrRun(agentStartArgs(name, paneId, input.agentArgs), runner);
 	if (start.code !== 0) {
 		await herdrRun(closeCreated, cleanup);
@@ -686,17 +689,13 @@ export async function herdrInterruptAgent(
 			text: `Esc는 보냈지만 멈춤을 확인하지 못했습니다(herdr 상태: 읽기 실패 — ${reread.error})`,
 		};
 	}
-	if (STOPPED_STATUSES[reread.status] === true) {
-		return {
-			confirmed: true,
-			status: reread.status,
-			text: `Esc를 보냈고 멈춤을 확인했습니다(herdr 상태: ${reread.status})`,
-		};
-	}
+	const stopped = STOPPED_STATUSES[reread.status] === true;
 	return {
-		confirmed: false,
+		confirmed: stopped,
 		status: reread.status,
-		text: `Esc는 보냈지만 멈춤을 확인하지 못했습니다(herdr 상태: ${reread.status})`,
+		text: stopped
+			? `Esc를 보냈고 멈춤을 확인했습니다(herdr 상태: ${reread.status})`
+			: `Esc는 보냈지만 멈춤을 확인하지 못했습니다(herdr 상태: ${reread.status})`,
 	};
 }
 
