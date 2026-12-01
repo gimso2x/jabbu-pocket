@@ -46,7 +46,7 @@ import {
 } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
 import { daemonTestOptions } from "./helpers/disk";
-import { git, makeRepo } from "./helpers/git-fixtures";
+import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
 // Lane landing: every git effect below is a real git repository in a temp
@@ -97,14 +97,6 @@ function addOrigin(repo: string): string {
 function repoWithOrigin(): { repo: string; bare: string; base: string } {
 	const repo = makeRepo(repos);
 	return { repo, bare: addOrigin(repo), base: baseOf(repo) };
-}
-
-/** Commits `files` in `dir` (a lane worktree or the repository itself); returns the new HEAD. */
-function commitIn(dir: string, ...files: string[]): string {
-	for (const file of files) writeFileSync(join(dir, file), `${file}\n`);
-	git(dir, "add", "--", ...files);
-	git(dir, "commit", "-q", "-m", `add ${files.join(" ")}`);
-	return headOf(dir);
 }
 
 /** The real landing over `git`; every worktree removal is appended to `removals` (the last step of a landing). */

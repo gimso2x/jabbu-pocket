@@ -7,7 +7,7 @@ import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, type LaneRow } from "../src/
 import { type CheckRun, createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
 import { CHECK_JOB_TIMEOUT_MS, JOB_TIMEOUT_DETAIL } from "../src/tasks/signals";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
-import { git, makeRepo } from "./helpers/git-fixtures";
+import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import {
 	LANE_START,
 	type LaneHarness,
@@ -15,6 +15,7 @@ import {
 	laneHarness,
 	removeRepoAndWorktrees,
 } from "./helpers/lane-harness";
+import { within } from "./helpers/within";
 
 const CHECK_A = 'a.txt가 있다 [check: command ["sh","-c","test -f a.txt"]]';
 const CHECK_B = 'b.txt가 있다 [check: command ["sh","-c","test -f b.txt"]]';
@@ -65,14 +66,6 @@ function recordingOps(overrides: Partial<TaskHostOps> = {}) {
 		...overrides,
 	};
 	return { ops, calls, maxInFlight: () => maxInFlight };
-}
-
-/** Commits `files` in the lane's worktree, as the lane itself would; returns the new HEAD. */
-function commitIn(worktree: string, ...files: string[]): string {
-	for (const file of files) writeFileSync(join(worktree, file), `${file}\n`);
-	git(worktree, "add", "--", ...files);
-	git(worktree, "commit", "-q", "-m", `add ${files.join(" ")}`);
-	return git(worktree, "rev-parse", "HEAD");
 }
 
 async function startLane(h: LaneHarness, acceptance: string[]): Promise<LaneRow> {
@@ -580,14 +573,6 @@ describe("a timed-out check is inconclusive, not a violation", () => {
 
 const SHA = "c".repeat(40);
 const OVERLAP_REPLY = "검증이 돌고 있어 끝나는 대로 새 클레임을 바로 판정합니다.";
-
-/** Rejects when `promise` has not settled within `ms` (a bound on the wait, never a fixed delay). */
-function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-	const limit = Promise.withResolvers<never>();
-	// Fires only on failure: the bound of the wait, the test never waits for it.
-	const timer = setTimeout(() => limit.reject(new Error(`${what} did not happen within ${ms} ms`)), ms);
-	return Promise.race([promise, limit.promise]).finally(() => clearTimeout(timer));
-}
 
 /** Lets every queued promise continuation run (one event-loop turn, no clock involved). */
 async function drain(): Promise<void> {

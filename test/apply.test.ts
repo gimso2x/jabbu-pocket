@@ -46,6 +46,7 @@ import { DEPS_MARKER, depsHash, ensureDeps, INSTALL_LOCK_FILE, INSTALL_LOCK_WAIT
 import type { Gate } from "../src/ops/gates";
 import type { RunResult } from "../src/ops/run-types";
 import { SCHEMA_VERSION } from "../src/store/schema-version";
+import { within } from "./helpers/within";
 
 const HEAD = "a".repeat(40);
 const PREV = "b".repeat(40);
@@ -3042,19 +3043,6 @@ async function processGone(pid: number): Promise<boolean> {
 		await Bun.sleep(10); // sleep-ok: /proc 상태가 Z로 보이기까지의 찰나를 10ms씩만 기다리는 유한 폴
 	}
 	return false;
-}
-
-/** `promise`, or a rejection naming `what` after `ms`: a hung child fails the test instead of the suite. */
-async function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const limit = new Promise<never>((_, reject) => {
-		timer = setTimeout(() => reject(new Error(`${what}: not within ${ms} ms`)), ms);
-	});
-	try {
-		return await Promise.race([promise, limit]);
-	} finally {
-		clearTimeout(timer);
-	}
 }
 
 describe("spawnRunner time limit", () => {

@@ -23,6 +23,7 @@ import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
 import { openStore } from "../src/store/db";
 import type { TaskHostOps } from "../src/tasks/host";
 import { makeHome, type TestHome } from "./helpers/bot-home";
+import { within } from "./helpers/within";
 
 const NOW = Date.parse("2026-11-04T00:00:00Z");
 const INBOUND_BODY = "INBOUND-BODY-must-not-leak";
@@ -998,13 +999,6 @@ describe("dashboard server", () => {
 		expect(await (await fetch(`${base}/task/healthz`)).text()).toBe("ok");
 	});
 });
-
-/** Rejects when `promise` has not settled within `ms` (a bound on a wait, not a sleep). */
-function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-	const { promise: late, reject } = Promise.withResolvers<never>();
-	const timer = setTimeout(() => reject(new Error(`${what} still pending after ${ms}ms`)), ms);
-	return Promise.race([promise, late]).finally(() => clearTimeout(timer));
-}
 
 const MINUTE = 60_000;
 
