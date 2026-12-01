@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CLAIM_GRACE_MS } from "../src/lanes/manager-constants";
+import { bootRuntime } from "../src/lanes/runtime";
 import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, type LaneRow } from "../src/lanes/status";
 import { type CheckRun, createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
@@ -22,7 +23,14 @@ const CHECK_SLOW = 'bun test가 통과한다 [check: command ["sh","-c","exit 0 
 let home: TestHome;
 let repos: string[];
 
-beforeEach(() => {
+beforeEach(async () => {
+	// The process runtime is module state that a daemon test earlier in the same `bun test` run leaves booted: the
+	// receipts asserted below record "unknown", so start from that identity as receipt-runtime.test.ts does.
+	await bootRuntime({
+		omp: "unknown",
+		sourceDir: "/nonexistent",
+		git: async () => ({ code: 1, stdout: "", stderr: "" }),
+	});
 	home = makeHome("jabbu-lane-checks-home-");
 	repos = [];
 });

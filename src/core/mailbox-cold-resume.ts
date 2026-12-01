@@ -3,9 +3,9 @@
  * new epoch's empty session instead of rewriting the whole old context into the cache. The pending row keeps its place
  * (`Store.rotateEpochKeepPending`); the first prompt re-feeds the thread head and the previous epoch's latest exchanges.
  */
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { COLD_RESUME_ROTATE_DEFAULT_TOKENS, type JabbuConfig } from "../config";
-import { isTaskOrigin } from "../lanes/status";
+import { isLaneOrigin, isTaskOrigin } from "../lanes/status";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { SESSION_TAIL_MAX_BYTES } from "../omp/session-tail";
 import {
@@ -30,10 +30,16 @@ import { parseChatOrigin } from "./origin-key";
 export const ROTATION_BLOCK_MAX_CHARS = 8000;
 /** Characters of one question or answer in the block (the agy path keeps its own, byte-based preview). */
 const EXCHANGE_PREVIEW_CHARS = 1000;
+/**
+ * A chat session file this large rotates at its next turn, idle or not: a fresh omp child answers the driver's first
+ * `get_entries` with the whole session, and omp refuses a response over 64 MiB (`MAX_RPC_REASSEMBLED_BYTES`), so a
+ * session past that fails every turn after a restart. Half of the ceiling leaves room for the entries' JSON framing.
+ */
+export const SESSION_ROTATE_MAX_BYTES = 32 * 1024 * 1024;
 
 type RotationDeps = Pick<
 	MailboxDeps,
-	"store" | "originKey" | "clock" | "log" | "sessionDirFor" | "coldResumeRotateTokens"
+	"store" | "originKey" | "clock" | "log" | "sessionDirFor" | "coldResumeRotateTokens" | "onLargeLaneSession"
 >;
 
 /** What a rotation leaves for the turn's first prompt: the old epoch and the session file it ran in. */
@@ -43,6 +49,8 @@ export interface ColdResumeRotation {
 	previousFile: string | undefined;
 	prefixTokens: number;
 	idleMs: number;
+	/** Set when the rotation came from the session file's size (`SESSION_ROTATE_MAX_BYTES`), not a cold cache. */
+	sessionBytes?: number;
 }
 
 /** The token threshold the daemon hands every mailbox: the config's (default on), off for an agy bot (it rotates itself). */
@@ -51,7 +59,10 @@ export function coldResumeTokens(config: Pick<JabbuConfig, "agent" | "coldResume
 }
 
 /** Thread line of a rotated turn. */
-export function formatColdResumeNotice(info: { prefixTokens: number }): string {
+export function formatColdResumeNotice(info: { prefixTokens: number; sessionBytes?: number }): string {
+	if (info.sessionBytes !== undefined) {
+		return `-# 세션 기록이 커져(${Math.round(info.sessionBytes / (1024 * 1024))}MB) 새 세션으로 이어 갑니다`;
+	}
 	return `-# 오래 쉰 대화라 새 세션으로 이어 갑니다(이전 문맥 ${Math.round(info.prefixTokens / 1000)}k)`;
 }
 
@@ -91,10 +102,12 @@ function sessionBaseline(file: string): CacheBaseline | undefined {
 }
 
 /**
- * Rotates the origin to a new epoch when its new turn resumes a cold cache of `coldResumeRotateTokens` or more. The
+ * Rotates the origin to a new epoch when its new turn resumes a cold cache of `coldResumeRotateTokens` or more, or
+ * when its session file has reached `SESSION_ROTATE_MAX_BYTES` (cache state then does not matter). The
  * baseline is the mailbox's own, else the session file's last assistant record (no child is started for it; an
- * unreadable file means no rotation). Chat conversations only: monitors, [TASK]s and lanes never rotate. `row` of the
- * result is the pending row after the move to the new epoch; the caller stops the idle child and resets its cache state.
+ * unreadable file means no rotation). Chat conversations only: monitors, [TASK]s and lanes never rotate; a lane at the
+ * size ceiling is warned instead (`warnLargeLaneSession`). `row` of the result is the pending row after the move to the
+ * new epoch; the caller stops the idle child and resets its cache state.
  */
 export function rotateOnColdResume(
 	deps: RotationDeps,
@@ -102,6 +115,10 @@ export function rotateOnColdResume(
 	row: InboundRow,
 ): ColdResumeRotation | undefined {
 	const { store, originKey, clock, log } = deps;
+	if (isLaneOrigin(originKey)) {
+		warnLargeLaneSession(deps, row.threadRef);
+		return undefined;
+	}
 	const tokens = deps.coldResumeRotateTokens?.() ?? 0;
 	if (tokens <= 0 || parseChatOrigin(originKey) === undefined) return undefined;
 	if (originKey.startsWith(MONITOR_ORIGIN_PREFIX) || isTaskOrigin(originKey)) return undefined;
@@ -110,30 +127,67 @@ export function rotateOnColdResume(
 	const now = clock.now();
 	let previousFile: string | undefined;
 	let known = baseline;
+	let sessionBytes: number | undefined;
 	try {
 		previousFile = sessionToResume(origin);
-		if (known === undefined && previousFile !== undefined) known = sessionBaseline(previousFile);
-		if (known === undefined || !shouldRotateOnColdResume(known, now, tokens)) return undefined;
+		const size = previousFile === undefined || !existsSync(previousFile) ? 0 : statSync(previousFile).size;
+		if (size >= SESSION_ROTATE_MAX_BYTES) sessionBytes = size;
+		else {
+			if (known === undefined && previousFile !== undefined) known = sessionBaseline(previousFile);
+			if (known === undefined || !shouldRotateOnColdResume(known, now, tokens)) return undefined;
+		}
 	} catch (error) {
 		log.warn("cold_resume_baseline_failed", { origin: originKey, error: String(error) });
 		return undefined;
 	}
 	const rotated = store.rotateEpochKeepPending(originKey, deps.sessionDirFor(originKey, origin.epoch + 1));
-	const idleMs = now - known.at;
+	const idleMs = known === undefined ? 0 : now - known.at;
 	log.info("epoch_new", {
 		origin: originKey,
 		epoch: rotated.epoch,
-		reason: "cold_resume",
-		prefix: known.prefix,
+		reason: sessionBytes === undefined ? "cold_resume" : "session_size",
+		prefix: known?.prefix ?? 0,
 		idleSec: Math.round(idleMs / 1000),
+		...(sessionBytes === undefined ? {} : { sessionBytes }),
 	});
 	return {
 		row: store.getInbound(row.platformMessageId) ?? row,
 		previousEpoch: origin.epoch,
 		previousFile,
-		prefixTokens: known.prefix,
+		prefixTokens: known?.prefix ?? 0,
 		idleMs,
+		sessionBytes,
 	};
+}
+
+/** Thread line of a lane whose session file reached `SESSION_ROTATE_MAX_BYTES` (lanes keep their session). */
+export function formatLargeLaneSessionNotice(info: { sessionBytes: number }): string {
+	const mb = Math.round(info.sessionBytes / (1024 * 1024));
+	return `⚠️ 레인 세션 기록이 ${mb}MB입니다. 64MB를 넘으면 재시작 뒤 이 레인의 턴이 모두 실패하니, 마무리하거나 새 레인으로 나눠 주세요.`;
+}
+
+/** Lane session files already warned in this process (`warnLargeLaneSession` fires once per file). */
+const warnedLaneSessions = new Set<string>();
+
+/**
+ * Warns a lane's thread once when its session file has reached `SESSION_ROTATE_MAX_BYTES`: a lane never rotates (its
+ * work lives in the session), so the owner decides. A failing stat or notice is logged and never stops the turn.
+ */
+function warnLargeLaneSession(deps: RotationDeps, threadRef: string): void {
+	const { store, originKey, log, onLargeLaneSession } = deps;
+	if (onLargeLaneSession === undefined) return;
+	try {
+		const origin = store.getOrigin(originKey);
+		const file = origin === undefined ? undefined : sessionToResume(origin);
+		if (file === undefined || warnedLaneSessions.has(file) || !existsSync(file)) return;
+		const sessionBytes = statSync(file).size;
+		if (sessionBytes < SESSION_ROTATE_MAX_BYTES) return;
+		warnedLaneSessions.add(file);
+		log.warn("lane_session_large", { origin: originKey, sessionBytes });
+		onLargeLaneSession({ originKey, threadRef, sessionBytes });
+	} catch (error) {
+		log.warn("lane_session_large_failed", { origin: originKey, error: String(error) });
+	}
 }
 
 /** Tells the owner's thread about the rotation; a failing notice is logged and never stops the turn. */
@@ -144,7 +198,14 @@ export function noticeColdResumeRotated(
 ): void {
 	const { originKey, log, onColdResumeRotated } = deps;
 	try {
-		onColdResumeRotated?.({ originKey, threadRef, prefixTokens: rotation.prefixTokens, idleMs: rotation.idleMs });
+		const { prefixTokens, idleMs, sessionBytes } = rotation;
+		onColdResumeRotated?.({
+			originKey,
+			threadRef,
+			prefixTokens,
+			idleMs,
+			...(sessionBytes === undefined ? {} : { sessionBytes }),
+		});
 	} catch (error) {
 		log.warn("cold_resume_notice_failed", { origin: originKey, error: String(error) });
 	}

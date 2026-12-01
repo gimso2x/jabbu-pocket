@@ -20,6 +20,7 @@ import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { leafIdViaCursor, RpcOmpDriver, type RpcOmpDriverOptions, TAIL_WAIT_MS } from "../src/omp/rpc-driver";
 import { ExtensionUiTap } from "../src/omp/rpc-ui-tap";
 import { redact } from "../src/redact";
+import type { HostToolDef } from "../src/safety/host-tools";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
 import { within } from "./helpers/within";
 
@@ -205,6 +206,83 @@ test("FakeOmpDriver: state() counts steers queued mid-turn and clears them when 
 		// An idle steer starts no turn, so it is never queued.
 		await driver.steer("idle");
 		expect((await driver.state()).queuedMessageCount).toBe(0);
+	} finally {
+		await driver.stop();
+	}
+});
+
+test("FakeOmpDriver: a throwing respond ends the turn `error` and the driver takes the next prompt", async () => {
+	const driver = new FakeOmpDriver({
+		respond: (prompt) => {
+			if (prompt === "hi") throw new Error("boom");
+			return `ECHO ${prompt}`;
+		},
+	});
+	await driver.start();
+	try {
+		const done = nextFinal(driver);
+		const opRef = await driver.prompt("hi");
+		expect(await done).toEqual({ opRef, status: "error", text: "", error: "Error: boom" });
+		expect((await driver.state()).idle).toBe(true);
+		const second = nextFinal(driver);
+		await driver.prompt("again");
+		expect(await second).toMatchObject({ status: "completed", text: "ECHO again" });
+	} finally {
+		await driver.stop();
+	}
+});
+
+test("FakeOmpDriver: a throwing script with messageEvents ends the turn `error` and untilScripted() resolves", async () => {
+	const driver = new FakeOmpDriver({
+		messageEvents: true,
+		script: () => {
+			throw new Error("script boom");
+		},
+	});
+	await driver.start();
+	try {
+		const done = nextFinal(driver);
+		const opRef = await driver.prompt("hi");
+		await driver.untilScripted();
+		expect(await done).toEqual({ opRef, status: "error", text: "", error: "Error: script boom" });
+		expect((await driver.state()).idle).toBe(true);
+	} finally {
+		await driver.stop();
+	}
+});
+
+test("FakeOmpDriver: a throwing turnUsage ends the turn `error` instead of hanging on the final", async () => {
+	const driver = new FakeOmpDriver({
+		turnUsage: () => {
+			throw new Error("usage boom");
+		},
+	});
+	await driver.start();
+	try {
+		const done = nextFinal(driver);
+		const opRef = await driver.prompt("hi");
+		expect(await done).toEqual({ opRef, status: "error", text: "", error: "Error: usage boom" });
+		expect((await driver.state()).idle).toBe(true);
+	} finally {
+		await driver.stop();
+	}
+});
+
+test("FakeOmpDriver: a throwing script without messageEvents emits agent_end once and an error final", async () => {
+	const driver = new FakeOmpDriver({
+		script: () => {
+			throw new Error("script boom");
+		},
+	});
+	await driver.start();
+	try {
+		const events: string[] = [];
+		driver.onEvent((event) => events.push(event.type));
+		const done = nextFinal(driver);
+		const opRef = await driver.prompt("hi");
+		expect(await done).toEqual({ opRef, status: "error", text: "", error: "Error: script boom" });
+		expect(events).toEqual(["agent_start", "agent_end"]);
+		expect((await driver.state()).idle).toBe(true);
 	} finally {
 		await driver.stop();
 	}
@@ -1105,6 +1183,89 @@ describe("osa-session-settled: a prompt whose session is not settled keeps its t
 			await untilFinals(1);
 			expect(finals).toEqual([{ opRef, status: "completed", text: "late answer" }]);
 		} finally {
+			await driver.stop();
+		}
+	});
+
+	test("an active host tool call at the cap keeps the wait open; settling after the tool finishes ends the turn", async () => {
+		const peer = tailPeer({ settled: false });
+		const waiting = Promise.withResolvers<string>();
+		const started = Promise.withResolvers<void>();
+		const capHit = Promise.withResolvers<void>();
+		const tool: HostToolDef = {
+			name: "approve",
+			label: "Approve",
+			description: "wait for owner",
+			parameters: { type: "object", properties: {}, additionalProperties: false },
+			async execute() {
+				started.resolve();
+				return waiting.promise;
+			},
+		};
+		const lines: string[] = [];
+		const log = createLogger({
+			sink: (line) => {
+				lines.push(line);
+				if (line.includes("event=tail_wait_host_tool_open")) capHit.resolve();
+			},
+			clock: { now: () => 0 },
+			redact,
+		});
+		const { driver, finals, untilFinals } = await startPeerDriver(peer, { tailWaitMs: 20, hostTools: [tool], log });
+		try {
+			const opRef = await driver.prompt("go");
+			peer.push(promptResult(opRef, "completed", { sessionSettled: false }));
+			peer.push({ type: "host_tool_call", id: "ht-1", toolCallId: "tc-1", toolName: "approve", arguments: {} });
+			await started.promise;
+			await capHit.promise;
+			expect(finals).toEqual([]);
+			expect(lines.filter((line) => line.includes("event=tail_wait_timeout"))).toEqual([]);
+			waiting.resolve("approved");
+			await peer.command((c) => c.type === "host_tool_result" && c.id === "ht-1");
+			peer.push({ type: "session_settled" });
+			await untilFinals(1);
+			expect(finals).toEqual([{ opRef, status: "completed", text: "late answer" }]);
+		} finally {
+			waiting.resolve("approved");
+			await driver.stop();
+		}
+	});
+
+	test("a host tool cancelled via host_tool_cancel no longer extends tail wait even if execute ignores abort", async () => {
+		const peer = tailPeer({ settled: false });
+		const waiting = Promise.withResolvers<string>();
+		const started = Promise.withResolvers<void>();
+		let sawAbort = false;
+		const tool: HostToolDef = {
+			name: "stuck",
+			label: "Stuck",
+			description: "ignores abort signal",
+			parameters: { type: "object", properties: {}, additionalProperties: false },
+			async execute(_params, context) {
+				context.signal.addEventListener("abort", () => {
+					sawAbort = true;
+				});
+				started.resolve();
+				return waiting.promise;
+			},
+		};
+		const { driver, finals, untilFinals, warns, readAll } = await startPeerDriver(peer, {
+			tailWaitMs: 20,
+			hostTools: [tool],
+		});
+		try {
+			const opRef = await driver.prompt("go");
+			peer.push({ type: "host_tool_call", id: "ht-cancel", toolCallId: "tc-cancel", toolName: "stuck", arguments: {} });
+			await started.promise;
+			peer.push(promptResult(opRef, "completed", { sessionSettled: false }));
+			peer.push({ type: "host_tool_cancel", targetId: "ht-cancel" });
+			await readAll();
+			expect(sawAbort).toBe(true);
+			await untilFinals(1);
+			expect(finals).toEqual([{ opRef, status: "completed", text: "late answer" }]);
+			expect(warns.filter((line) => line.includes("event=tail_wait_timeout"))).toHaveLength(1);
+		} finally {
+			waiting.resolve("done");
 			await driver.stop();
 		}
 	});
