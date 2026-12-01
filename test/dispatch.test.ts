@@ -727,53 +727,6 @@ describe("herdr remote start cleanup on a failed first prompt (B-4)", () => {
 	});
 });
 
-describe("herdr workspace list shape", () => {
-	/** A remote start whose `workspace list` answers `listAnswer`; every other step answers ok. */
-	async function remoteWithList(listAnswer: unknown) {
-		const run: ProcessRunner = async (cmd) => {
-			const args = cmd.slice(cmd.indexOf("--") + 3).map((word) => word.slice(1, -1));
-			const ok = (result: unknown) => ({ code: 0, stdout: JSON.stringify({ result }), timedOut: false });
-			if (args[0] === "agent" && args[1] === "list") return ok({ agents: [] });
-			if (args[0] === "workspace" && args[1] === "list") return ok({ workspaces: listAnswer });
-			if (args[0] === "tab" && args[1] === "create") {
-				return ok({ tab: { tab_id: "T1" }, root_pane: { pane_id: "P1" } });
-			}
-			if (args[0] === "workspace" && args[1] === "create") {
-				return ok({ workspace: { workspace_id: "W1" }, tab: { tab_id: "T1" }, root_pane: { pane_id: "P1" } });
-			}
-			return ok({});
-		};
-		return herdrRemoteStart({ sshTarget: "wsl", name: "w-1", task: "작업", cwd: "/r", options: { run } });
-	}
-
-	test("a workspace list that is not an array is a clean JSON error, not a throw", async () => {
-		await expect(remoteWithList({})).resolves.toEqual({
-			ok: false,
-			error: "workspace list output is not JSON",
-		});
-	});
-
-	test("null entries in the workspace list are skipped and the owners workspace is found", async () => {
-		await expect(remoteWithList([null, { label: "jabbu-owners", workspace_id: "WS1" }])).resolves.toEqual({
-			ok: true,
-			agentName: "w-1",
-			paneId: "P1",
-			tabId: "T1",
-			workspaceId: "WS1",
-			createdWorkspace: false,
-		});
-	});
-
-	test("a workspace list without a workspaces field is an empty list, not an error", async () => {
-		await expect(remoteWithList(undefined)).resolves.toEqual({
-			ok: true,
-			agentName: "w-1",
-			paneId: "P1",
-			tabId: "T1",
-			workspaceId: "W1",
-			createdWorkspace: true,
-		});
-
 describe("herdr start deadline", () => {
 	/** A runner that never answers until its abort signal fires. */
 	const hanging: ProcessRunner = (_cmd, opts) =>
@@ -811,6 +764,16 @@ describe("herdr start deadline", () => {
 	test("a caller's abort still refuses the start before the deadline", async () => {
 		const controller = new AbortController();
 		controller.abort();
+		const result = await herdrRemoteStart({
+			sshTarget: "wsl",
+			name: "jabbu-x-1",
+			task: "t",
+			cwd: "/home/dev/work",
+			options: { run: hanging, signal: controller.signal },
+		});
+		expect(result).toEqual({ ok: false, error: "aborted before the agent started" });
+	});
+});
 
 describe("herdr list stdout cap", () => {
 	test("agent list is collected with the 1 MB cap", async () => {
@@ -844,10 +807,6 @@ describe("herdr list stdout cap", () => {
 			name: "jabbu-x-1",
 			task: "t",
 			cwd: "/home/dev/work",
-			options: { run: hanging, signal: controller.signal },
-		});
-		expect(result).toEqual({ ok: false, error: "aborted before the agent started" });
-
 			options: { run },
 		});
 		expect(result.ok).toBe(true);
@@ -857,6 +816,8 @@ describe("herdr list stdout cap", () => {
 		const rest = calls.filter(({ cmd }) => !cmd.some((word) => word.includes("list")));
 		expect(rest.length).toBeGreaterThan(0);
 		expect(rest.every(({ cap }) => cap === undefined)).toBe(true);
+	});
+});
 
 describe("herdr partial-id cleanup", () => {
 	test("a local start whose workspace create returns an id without a root pane closes that workspace", async () => {
@@ -921,6 +882,55 @@ describe("herdr partial-id cleanup", () => {
 		const { result, closes } = await remoteWithCreate({ tab: { tab_id: "T9" } }, true);
 		expect(result).toEqual({ ok: false, error: "tab create returned no ids" });
 		expect(closes).toEqual([["tab", "close", "T9"]]);
+	});
+});
+
+describe("herdr workspace list shape", () => {
+	/** A remote start whose `workspace list` answers `listAnswer`; every other step answers ok. */
+	async function remoteWithList(listAnswer: unknown) {
+		const run: ProcessRunner = async (cmd) => {
+			const args = cmd.slice(cmd.indexOf("--") + 3).map((word) => word.slice(1, -1));
+			const ok = (result: unknown) => ({ code: 0, stdout: JSON.stringify({ result }), timedOut: false });
+			if (args[0] === "agent" && args[1] === "list") return ok({ agents: [] });
+			if (args[0] === "workspace" && args[1] === "list") return ok({ workspaces: listAnswer });
+			if (args[0] === "tab" && args[1] === "create") {
+				return ok({ tab: { tab_id: "T1" }, root_pane: { pane_id: "P1" } });
+			}
+			if (args[0] === "workspace" && args[1] === "create") {
+				return ok({ workspace: { workspace_id: "W1" }, tab: { tab_id: "T1" }, root_pane: { pane_id: "P1" } });
+			}
+			return ok({});
+		};
+		return herdrRemoteStart({ sshTarget: "wsl", name: "w-1", task: "작업", cwd: "/r", options: { run } });
+	}
+
+	test("a workspace list that is not an array is a clean JSON error, not a throw", async () => {
+		await expect(remoteWithList({})).resolves.toEqual({
+			ok: false,
+			error: "workspace list output is not JSON",
+		});
+	});
+
+	test("null entries in the workspace list are skipped and the owners workspace is found", async () => {
+		await expect(remoteWithList([null, { label: "jabbu-owners", workspace_id: "WS1" }])).resolves.toEqual({
+			ok: true,
+			agentName: "w-1",
+			paneId: "P1",
+			tabId: "T1",
+			workspaceId: "WS1",
+			createdWorkspace: false,
+		});
+	});
+
+	test("a workspace list without a workspaces field is an empty list, not an error", async () => {
+		await expect(remoteWithList(undefined)).resolves.toEqual({
+			ok: true,
+			agentName: "w-1",
+			paneId: "P1",
+			tabId: "T1",
+			workspaceId: "W1",
+			createdWorkspace: true,
+		});
 	});
 });
 

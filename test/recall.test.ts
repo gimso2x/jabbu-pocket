@@ -101,7 +101,6 @@ describe("recallTokens", () => {
 		expect(recallTokens("서버가 서버 이가 그거 좀 a")).toEqual(["서버", "이가"]);
 		// Stacked particles strip fully (에서+부터, 이랑+도).
 		expect(recallTokens("서버에서부터 친구이랑도 배포")).toEqual(["서버", "친구", "배포"]);
-
 		// A lone Hangul syllable is a content noun (차), but a lone particle (가) is not a token.
 		expect(recallTokens("저번에 차 얘기")).toEqual(["저번", "차", "얘기"]);
 		// "집에" keeps its 에 (the ≥2-remainder guard), while lone "가" is dropped, not tokenised.
@@ -172,6 +171,7 @@ describe("rankRecall", () => {
 			mk("배포 설정 가이드 주의 배포 설정 가이드 주의 배포 설정 가이드 주의", 2),
 		]);
 		expect(ranked[0]?.candidate.createdAt).toBe(2);
+	});
 
 	test("a stacked-particle form matches the bare stem (서버에서부터 = 서버)", () => {
 		// At base the stacked form kept a residual particle and scored 0.18 vs 0.88; after the
@@ -179,6 +179,7 @@ describe("rankRecall", () => {
 		const ranked = rankRecall("저번에 서버 배포", [mk("서버 배포 설정", 1), mk("서버에서부터 배포 설정", 2)]);
 		expect(ranked[0]?.score).toBeGreaterThan(0);
 		expect(ranked[0]?.score).toBe(ranked[1]?.score);
+	});
 
 	test("a one-character Korean noun matches (저번에 차 얘기 finds 차 보험 갱신)", () => {
 		// At base 차 was dropped as a < 2-character token, so the exact-topic doc scored 0.
