@@ -258,7 +258,7 @@ async function fitOnBase(git: GitRunner, row: TaskRow, baseBranch: string): Prom
  * rebased branch are paired by stable patch id with a `base..NEW` commit and replaced by its sha cut to the same
  * length, then committed. Merges and empty commits have no patch id: they are neither pair candidates nor replaced.
  */
-async function refreshEvidence(
+export async function refreshEvidence(
 	git: GitRunner,
 	row: TaskRow,
 	baseRef: string,

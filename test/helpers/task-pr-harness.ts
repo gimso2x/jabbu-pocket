@@ -61,6 +61,8 @@ export class TaskPrWorld {
 	readonly gitCalls: string[][] = [];
 	readonly leakInputs: Parameters<typeof checkLeaks>[0][] = [];
 	readonly crashes: PrLandCrashPoint[] = [];
+	/** Every line the daemon logged. */
+	readonly logLines: string[] = [];
 	readonly judgeCalls: { row: TaskRow; options: { integrityBase?: string } | undefined }[] = [];
 	crashAt: PrLandCrashPoint | undefined;
 	judge: (row: TaskRow, options?: { integrityBase?: string }) => Promise<TaskEvaluation> = async () => passed();
@@ -84,8 +86,14 @@ export class TaskPrWorld {
 		this.transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD });
 	}
 
-	/** `autoLand`: `taskAutoLand` is on for the pr-mode repository (a `blocked` landing is then retried on a new tip). */
-	static async start(options: { autoLand?: boolean } = {}): Promise<TaskPrWorld> {
+	/** Runs before every git call of the core's own landing steps (a test moves the remote base branch at a chosen call). */
+	beforeGit: ((args: string[]) => void) | undefined;
+
+	/**
+	 * `autoLand`: `taskAutoLand` is on for the pr-mode repository (a `blocked` landing is then retried on a new tip);
+	 * `requiredChecks`: the repository's `lanes.land` entry names the PR CI's required checks.
+	 */
+	static async start(options: { autoLand?: boolean; requiredChecks?: string[] } = {}): Promise<TaskPrWorld> {
 		const root = realpathSync(mkdtempSync(join(tmpdir(), "jabbu-task-pr-")));
 		// The bare repository's name ends in `.git`: the core refuses an origin that may be a live checkout.
 		const bare = join(root, "origin.git");
@@ -121,7 +129,7 @@ export class TaskPrWorld {
 		git(records, "add", "--", "release/denylist.txt");
 		git(records, "commit", "-q", "-m", "records init");
 		const world = new TaskPrWorld(root, repo, bare, records, denylistFile);
-		await world.#boot(options.autoLand === true);
+		await world.#boot(options.autoLand === true, options.requiredChecks);
 		return world;
 	}
 
@@ -132,9 +140,10 @@ export class TaskPrWorld {
 		this.#offset += ms;
 	}
 
-	async #boot(autoLand: boolean): Promise<void> {
+	async #boot(autoLand: boolean, requiredChecks: string[] | undefined): Promise<void> {
 		const gitSeam: GitRunner = async (args) => {
 			this.gitCalls.push(args);
+			this.beforeGit?.(args);
 			return defaultGit(args);
 		};
 		const herdrRun: ProcessRunner = async (cmd) => {
@@ -153,11 +162,11 @@ export class TaskPrWorld {
 				...this.home.config,
 				herdr: { bin: "herdr" },
 				recordsRepo: this.records,
-				lanes: { land: { [this.repo]: { mode: "pr" } } },
+				lanes: { land: { [this.repo]: { mode: "pr", ...(requiredChecks === undefined ? {} : { requiredChecks }) } } },
 				...(autoLand ? { taskAutoLand: { repos: [this.repo] } } : {}),
 			},
 			channels: [discordBinding(this.transport)],
-			log: createLogger({ sink: () => {}, clock: this.clock, redact }),
+			log: createLogger({ sink: (line) => this.logLines.push(line), clock: this.clock, redact }),
 			ompVersion: "omp-test 0",
 			bootId: "boot",
 			clock: this.clock,
