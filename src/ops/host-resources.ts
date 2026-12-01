@@ -1,7 +1,7 @@
 import { readFileSync, statfsSync } from "node:fs";
 import { cpus, loadavg } from "node:os";
 import { type CgroupMemory, sampleCgroupMemory } from "./cgroup-memory";
-import { DEFAULT_HOST_SESSION_CEILING } from "./host-sessions";
+import { DEFAULT_HOST_SESSION_CEILING, type ProcCmdlineReader } from "./host-sessions";
 
 /** Below this much free space a filesystem is low (5 GiB or 10%, whichever trips first). */
 export const DISK_MIN_FREE_BYTES = 5 * 1024 ** 3;
@@ -74,14 +74,17 @@ export interface HostLoadReader {
 	meminfo(): string | undefined;
 	/** The visible cgroup memory hierarchy; `undefined` when this machine has none to read (test seam, non-Linux). */
 	cgroup(): CgroupMemory | undefined;
+	/** Every process's argv for the host-wide omp session count (`SessionCeilingGate.list` overrides it; default `/proc`). */
+	procCmdlines?: ProcCmdlineReader;
 }
 
-/** An idle 4-CPU host with unreadable meminfo: `host_pressure` stays closed whatever this machine is doing. */
+/** An idle 4-CPU host, unreadable meminfo, no omp sessions: no host gate trips, whatever this machine is doing. */
 export const IDLE_HOST_LOAD: HostLoadReader = {
 	loadavg: () => [0, 0, 0],
 	cpuCount: () => 4,
 	meminfo: () => undefined,
 	cgroup: () => undefined,
+	procCmdlines: () => [],
 };
 
 export interface HostPressure {
