@@ -442,10 +442,9 @@ export class MonitorScheduler {
 					continue;
 				}
 				const trigger = monitor.trigger;
-				// At the cap: the head stays admitted for the next tick instead of starting another turn or command.
-				// Events already `dispatched` are the running turns and commands.
-				if (store.monitors.countEvents("dispatched") >= MAX_MONITOR_TURNS) continue;
+				// At a cap the head stays admitted for the next tick; commands and turns are capped apart (no shared slots).
 				if (monitor.deliver === "verbatim" && trigger.kind === "cron" && trigger.command !== undefined) {
+					if (store.monitors.countDispatched(true) >= MAX_MONITOR_TURNS) continue;
 					if (this.#runCommand(monitor, trigger.command, trigger.timeoutMs, event)) dispatched += 1;
 					continue;
 				}
@@ -456,6 +455,7 @@ export class MonitorScheduler {
 					continue;
 				}
 				const inboundId = `monitor:${monitor.id}:${event.eventId}:${event.attempts + 1}`;
+				if (store.monitors.countDispatched(false) >= MAX_MONITOR_TURNS) continue;
 				if (!store.monitors.markDispatched(event.eventId, inboundId)) continue;
 				dispatched += 1;
 				log.info("monitor_dispatch", { monitor: monitor.id, event: event.eventId, attempt: event.attempts + 1 });

@@ -558,8 +558,10 @@ export class MonitorLedger {
 		return (this.#db.query(PENDING_COUNT_SQL).get(monitorId) as { n: number }).n;
 	}
 
-	countEvents(stage: EventStage): number {
-		return (this.#db.query("SELECT COUNT(*) AS n FROM monitor_events WHERE stage = ?").get(stage) as { n: number }).n;
+	/** Running cron commands (`commands`, opRef `…:verbatim`) or running turns: each has its own dispatch cap. */
+	countDispatched(commands: boolean): number {
+		const sql = `SELECT COUNT(*) AS n FROM monitor_events WHERE stage = 'dispatched' AND (COALESCE(inbound_id, '') LIKE '%:verbatim') = ?`;
+		return this.#db.query<{ n: number }, [number]>(sql).get(commands ? 1 : 0)?.n ?? 0;
 	}
 	/**
 	 * Claims `(monitorId, slotAt)` exactly once. The slot row, its event and the overlap decision are one transaction; the
