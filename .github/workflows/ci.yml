@@ -49,7 +49,7 @@ jobs:
         with:
           path: ~/.cache/jabbu-pocket/tla2tools-v1.7.4.jar
           key: tla2tools-v1.7.4-936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-      - name: TLA+ mailbox model
+      - name: TLA+ models (mailbox, land)
         run: bun scripts/tla-check.ts --strict
       - if: github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.ref == 'refs/heads/main' && steps.tla-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

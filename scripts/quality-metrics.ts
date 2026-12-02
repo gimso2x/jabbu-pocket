@@ -1,14 +1,14 @@
-// 품질 지표(P0, 이슈 #989 보류 항목): git 이력에서 수정 커밋의 범위 분포, 테스트 동반율, 줄 나이 보정 재수정률,
+// 품질 지표(P0, 이슈 #989 보류 항목): git 이력에서 수정 커밋의 범위 분포, 테스트 동반율, 파일 손길 나이 보정 재수정률,
 // finding-classes 재발을 센다. 보고만 하고 실패시키지 않는다(추세를 보는 값이다). 네트워크·모델 호출은 없다.
 //
 //   bun scripts/quality-metrics.ts [--commits N] [--young-days D] [--json]
 //
-// 재수정률 = 수정(fix) 커밋이 이전에 누군가 만진 파일을 다시 만진 비율. 줄 나이 보정값은 그 이전 손길이
+// 재수정률 = 수정(fix) 커밋이 이전에 누군가 만진 파일을 다시 만진 비율. 손길 나이 보정값은 그 이전 손길이
 // `--young-days`(기본 14일) 안쪽인 경우만 센다: 최근에 바꾼 줄을 또 고치는 것이 실제로 비싼 재작업이다.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import type { FindingClass } from "./check-finding-gate";
+import { type FindingClass, REPEAT_LIMIT } from "./check-finding-gate";
 
 /** `git log` 항목 하나: 커밋과 그 커밋이 바꾼 파일. */
 export interface CommitEntry {
@@ -54,9 +54,6 @@ export interface QualityMetrics {
 	classes: ClassMetric[];
 }
 
-/** `REPEAT_LIMIT`(check-finding-gate)와 같은 값: 같은 종류가 이 횟수 이상이면 test만으로 통과하지 못한다. */
-export const REPEATED_AT = 3;
-
 const RECORD = "\u001e";
 const FIELD = "\u001f";
 const DAY_MS = 86_400_000;
@@ -99,7 +96,7 @@ export function fixScopeOf(subject: string): string {
 
 const rate = (part: number, whole: number): number => (whole === 0 ? 0 : Math.round((part / whole) * 1000) / 1000);
 
-/** 커밋 목록과 finding-classes를 지표로 접는다. `youngDays`: 줄 나이 보정값의 상한(일). */
+/** 커밋 목록과 finding-classes를 지표로 접는다. `youngDays`: 손길 나이 보정값의 상한(일). */
 export function summarize(
 	entries: readonly CommitEntry[],
 	classes: Readonly<Record<string, FindingClass>>,
@@ -165,7 +162,7 @@ export function summarize(
 				title: entry.title,
 				count: entry.count,
 				examples: entry.examples.length,
-				repeated: entry.count >= REPEATED_AT,
+				repeated: entry.count >= REPEAT_LIMIT,
 			}))
 			.sort((a, b) => b.count - a.count || a.id.localeCompare(b.id)),
 	};
@@ -176,7 +173,7 @@ const pct = (value: number): string => `${(value * 100).toFixed(1)}%`;
 /** PR 본문·job summary에 붙일 Markdown. */
 export function renderMetrics(metrics: QualityMetrics, youngDays = 14): string {
 	const lines = [
-		`## 품질 지표 (커밋 ${metrics.commits}건, 줄 나이 상한 ${youngDays}일)`,
+		`## 품질 지표 (커밋 ${metrics.commits}건, 손길 나이 상한 ${youngDays}일)`,
 		"",
 		"| 지표 | 값 |",
 		"| --- | ---: |",
@@ -204,7 +201,7 @@ if (import.meta.main) {
 		args: process.argv.slice(2),
 		options: {
 			commits: { type: "string" },
-			youngDays: { type: "string" },
+			"young-days": { type: "string" },
 			json: { type: "boolean" },
 			help: { type: "boolean", short: "h" },
 		},
@@ -214,11 +211,11 @@ if (import.meta.main) {
 		process.exit(0);
 	}
 	const limit = values.commits === undefined ? 500 : Number(values.commits);
-	const youngDays = values.youngDays === undefined ? 14 : Number(values.youngDays);
+	const youngDays = values["young-days"] === undefined ? 14 : Number(values["young-days"]);
 	if (!Number.isInteger(limit) || limit < 1)
 		throw new Error(`--commits는 1 이상의 정수여야 합니다: ${values.commits}`);
 	if (!Number.isInteger(youngDays) || youngDays < 1)
-		throw new Error(`--young-days는 1 이상의 정수여야 합니다: ${values.youngDays}`);
+		throw new Error(`--young-days는 1 이상의 정수여야 합니다: ${values["young-days"]}`);
 	const root = join(import.meta.dir, "..");
 	const classes = JSON.parse(readFileSync(join(root, "src", "dev", "finding-classes.json"), "utf8")) as Record<
 		string,

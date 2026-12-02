@@ -222,6 +222,8 @@ describe("tla-covered", () => {
 		const moved = new Map(blobs).set("src/store/db.ts", "f".repeat(40));
 		expect(changedFiles(blobs, moved)).toEqual(["src/store/db.ts"]);
 		expect(() => parseBlobs("zz  src/x.ts")).toThrow("읽을 수 없는 줄");
+		// 착지 모델의 기록 파일이 깨지면 그 파일 이름으로 알린다(메일박스 파일이 아니라).
+		expect(() => parseBlobs("zz  src/x.ts", "spec/tla/land/covered.blobs")).toThrow("spec/tla/land/covered.blobs: ");
 	});
 
 	test("a temp git repo: same → 0, one line changed → 1 naming the file, --record → 0", () => {

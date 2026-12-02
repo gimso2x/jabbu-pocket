@@ -1135,7 +1135,7 @@ bun run ui-smoke                           # 루프백 현황판·웹 대화를 
 이력 지표는 따로 돌립니다(보고 전용, 실패시키지 않음).
 
 ```sh
-bun scripts/quality-metrics.ts --commits 500   # 테스트 동반율·재수정률(줄 나이 보정)·수정 범위·결함 종류
+bun scripts/quality-metrics.ts --commits 500   # 테스트 동반율·재수정률(파일 손길 나이 보정)·수정 범위·결함 종류
 bun scripts/hotspot-review.ts --top 10         # 반복 수정이 많은 디렉터리와 그 PR이 적을 Gate:/Class:
 bun scripts/scenario-fuzz.ts --seed 7 --variants 4 --out /tmp/fuzz   # 같은 seed는 같은 코퍼스
 ```

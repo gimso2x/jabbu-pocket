@@ -82,7 +82,7 @@ if (import.meta.main) {
 		},
 	});
 	if (values.help === true) {
-		process.stdout.write("usage: bun scripts/hotspot-review.ts [--top N] [--commits N] [--json]\\n");
+		process.stdout.write("usage: bun scripts/hotspot-review.ts [--top N] [--commits N] [--json]\n");
 		process.exit(0);
 	}
 	const top = values.top === undefined ? 10 : Number(values.top);
@@ -95,5 +95,5 @@ if (import.meta.main) {
 		FindingClass
 	>;
 	const hotspots = rankHotspots(readLog(root, limit), classes);
-	process.stdout.write(values.json === true ? `${JSON.stringify(hotspots, null, 2)}\\n` : renderHotspots(hotspots, top));
+	process.stdout.write(values.json === true ? `${JSON.stringify(hotspots, null, 2)}\n` : renderHotspots(hotspots, top));
 }

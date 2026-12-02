@@ -23,7 +23,7 @@ bun scripts/tla-covered.ts --record # 모델을 다시 본 뒤 covered.blobs를 
 | `LandAtMostOnce` | 클레임 커밋은 기준 브랜치에 많아야 한 번 들어간다. 머지와 그 기록 사이에 프로세스가 끊겨(`MergeUnrecorded`) 다음 실행이 같은 단계에서 다시 시작해도 같다. | 같은 클레임이 두 번 머지돼 기준 브랜치 이력이 갈라지거나, 이미 들어간 변경을 다시 합치려다 충돌한다. |
 | `NoMergeOnRedMain` | 고정한 커밋(`pushedSha`)의 필수 검사가 초록일 때만 머지한다. | 빨강 CI 커밋이 기준 브랜치에 들어간다. |
 | `HeldNotRetried` | 오너에게 넘긴(`held`) 착지는 자동으로 다시 돌지 않는다. | CI가 돌지 않거나 head가 바뀐 PR을, 멈춘 줄 알았는데 자동 머지가 다시 집어간다. |
-| `StaleBaseReworked` | 기준 브랜치가 앞선 채로는 머지하지 않고 워커에게 되돌린다(`gate`의 `merge-base --is-ancestor` 실패). | 검사한 기준이 아닌 위에서 머지돼, 검증되지 않은 합쳐진 결과가 기준에 들어간다. |
+| `StaleBaseReworked` | 게이트(`gate`의 `merge-base --is-ancestor`)가 기준 브랜치가 앞선 것을 본 실행은 머지로 가지 않고 워커에게 되돌린다. 게이트 **뒤**(CI 대기 중)에 앞선 기준은 다시 보지 않고 그대로 머지하므로 이 규칙 밖이다(main 보호 `strict:false`, `docs/architecture.md` §6-5). | 워커가 기준을 합치지 않은 브랜치가 착지해, 이미 뒤처진 줄 알고 있던 결과가 기준에 들어간다. |
 
 ## 일부러 깬 모델 (`broken-*.cfg`)
 
@@ -32,12 +32,13 @@ bun scripts/tla-covered.ts --record # 모델을 다시 본 뒤 covered.blobs를 
 | `broken-double-merge.cfg` | 다시 시작한 실행이 클레임이 이미 기준에 있는 것을 보지 못한다(`is-ancestor`·`MERGED` 가드 없음) | `LandAtMostOnce` |
 | `broken-merge-on-red.cfg` | CI 결과를 보지 않고 머지한다 | `NoMergeOnRedMain` |
 | `broken-held-retry.cfg` | `held`로 멈춘 착지를 자동으로 다시 돌린다 | `HeldNotRetried` |
-| `broken-stale-merge.cfg` | 기준이 앞섰는지 보지 않고 머지한다 | `StaleBaseReworked` |
+| `broken-stale-merge.cfg` | 게이트가 기준이 앞선 것을 보고도 통과시킨다 | `StaleBaseReworked` |
 
 ## 모델 범위와 줄인 것
 
 - 단계는 `gate → leak → push → pr → ci → merge → sync`이고, 각 단계의 결과는 다음 실행을 위해 저장된다(`pr-land-types.ts`의 `PrStep`).
-- 모델이 보는 경합: CI 대기 중 기준 브랜치가 앞서는 경우, CI가 초록/빨강/멈춤으로 갈리는 경우, 머지와 기록 사이의 끊김, 다시 시작한 실행이 같은 단계에서 도는 경우.
+- 모델이 보는 경합: 게이트 전·CI 대기 중에 기준 브랜치가 앞서는 경우, CI가 초록/빨강/멈춤으로 갈리는 경우, 머지와 기록 사이의 끊김, 다시 시작한 실행이 같은 단계에서 도는 경우.
+- 게이트 뒤에 기준이 앞서도 머지는 막지 않는다. 코드에 머지 직전 재확인이 없고(`mergePr`는 `--match-head-commit`만 건다), 모델도 그 동작을 그대로 둔다.
 - 줄인 것: 누출 검사·push·PR 생성의 내부 실패(각각 `blocked`로 끝나 머지에 닿지 않는다), 반송 횟수 상한(`BOUNCES_MAX`), 로컬 기준 브랜치 동기화(`syncLocalBase`)의 부분 실패. 이들은 머지 가드가 아니라 그 앞뒤의 실패 처리이고 테스트가 덮는다.
 - `sync`·`done` 단계는 머지 뒤 정리이므로 규칙에 들어가지 않는다.
 

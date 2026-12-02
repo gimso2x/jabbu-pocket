@@ -1,5 +1,6 @@
 // 핫스팟 적대 리뷰(P7): 디렉터리 추출, 수정 커밋 순위, 결함 종류 연결, PR 안내 렌더.
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
 import type { FindingClass } from "../scripts/check-finding-gate";
 import { hotspotOf, rankHotspots, renderHotspots } from "../scripts/hotspot-review";
 
@@ -65,5 +66,21 @@ describe("renderHotspots", () => {
 		expect(text).toContain("## 핫스팟 적대 리뷰 (상위 2개)");
 		expect(text).toContain("`Gate: test, property` `Class: omp-sync-mirror`");
 		expect(text).toContain("| `src/daemon` | 2 | — | `Gate: test` |");
+	});
+});
+
+describe("the hotspot-review CLI", () => {
+	test("--json prints JSON that parses, ending in a real newline", () => {
+		const run = Bun.spawnSync([
+			"bun",
+			join(import.meta.dir, "..", "scripts", "hotspot-review.ts"),
+			"--commits",
+			"20",
+			"--json",
+		]);
+		expect(run.exitCode).toBe(0);
+		const out = run.stdout.toString();
+		expect(out.endsWith("]\n")).toBe(true);
+		expect(Array.isArray(JSON.parse(out))).toBe(true);
 	});
 });

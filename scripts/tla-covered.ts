@@ -43,13 +43,13 @@ export const MODELS: readonly CoveredModel[] = [
 export const BLOBS_FILE = "spec/tla/mailbox/covered.blobs";
 
 /** `<blob>  <경로>` 줄들 → 경로별 blob. 빈 줄과 `#` 줄은 건너뛴다. */
-export function parseBlobs(text: string): Map<string, string> {
+export function parseBlobs(text: string, file = BLOBS_FILE): Map<string, string> {
 	const blobs = new Map<string, string>();
 	for (const line of text.split(/\r?\n/)) {
 		const trimmed = line.trim();
 		if (trimmed === "" || trimmed.startsWith("#")) continue;
 		const match = /^([0-9a-f]{40,64})\s+(\S+)$/.exec(trimmed);
-		if (match?.[1] === undefined || match[2] === undefined) throw new Error(`${BLOBS_FILE}: 읽을 수 없는 줄: ${line}`);
+		if (match?.[1] === undefined || match[2] === undefined) throw new Error(`${file}: 읽을 수 없는 줄: ${line}`);
 		blobs.set(match[2], match[1]);
 	}
 	return blobs;
@@ -98,7 +98,7 @@ function main(): number {
 			console.log(`[tla-covered] ${model.name}: ${model.paths.length}개 파일을 ${model.blobsFile}에 기록했습니다`);
 			continue;
 		}
-		const recorded = existsSync(file) ? parseBlobs(readFileSync(file, "utf8")) : new Map<string, string>();
+		const recorded = existsSync(file) ? parseBlobs(readFileSync(file, "utf8"), model.blobsFile) : new Map<string, string>();
 		const changed = changedFiles(recorded, current, model.paths);
 		changedTotal += changed.length;
 		if (changed.length === 0) {

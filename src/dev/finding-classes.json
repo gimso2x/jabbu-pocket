@@ -21,8 +21,8 @@
 	},
 	"lanes-landing-guard": {
 		"title": "레인 PR 착지 가드가 다시 시작·다른 head·merge 클레임에서 어긋남(다시 시작한 착지의 중복 합류·남의 head로 머지된 PR·merge 클레임)",
-		"count": 6,
-		"examples": [793, 799, 803, 850, 852, 861]
+		"count": 3,
+		"examples": [793, 799, 803]
 	},
 	"dashboard-stream-bounds": {
 		"title": "현황판 스트림·읽기가 상한 없이 돌거나 끊긴 뒤 다시 붙지 않음(SSE 재연결·꼬리 읽기·1MiB 상한·fetch 타임아웃·쿼터 팬아웃)",
@@ -31,22 +31,22 @@
 	},
 	"monitors-turn-budget": {
 		"title": "모니터 턴·동결 해제·한 번만 알림의 수명이 디스패치 예산과 어긋남(동시 턴 상한·cron 명령 상한·동결 해제 유예·warn-once 정리)",
-		"count": 6,
-		"examples": [667, 674, 804, 807, 808, 809]
+		"count": 5,
+		"examples": [667, 804, 807, 808, 809]
 	},
 	"daemon-stop-drain": {
 		"title": "데몬 시작·정지·IPC 정리가 진행 중인 일과 어긋남(부팅 중 stop·진행 중 sweep 대기·IPC 바이트 drain·시작 실패 정리)",
-		"count": 6,
-		"examples": [716, 719, 720, 722, 779, 658]
+		"count": 4,
+		"examples": [716, 719, 720, 722]
 	},
 	"web-request-bounds": {
 		"title": "웹 요청·업로드·인증이 상한·실패 표시에서 어긋남(본문 읽기 기한·HEAD 오류 본문·5xx 보고·JWKS 만료 캐시·경로 중복)",
-		"count": 6,
-		"examples": [585, 590, 591, 596, 613, 925]
+		"count": 5,
+		"examples": [590, 591, 596, 613, 925]
 	},
 	"tasks-queue-budget": {
 		"title": "TASK 검사·스윕이 실행 시점·예산·순서에서 어긋남(미뤄진 check의 HEAD·60분 예산·게이트 착지 대기·스윕 순서)",
-		"count": 6,
-		"examples": [659, 669, 752, 754, 778, 919]
+		"count": 5,
+		"examples": [659, 669, 752, 754, 778]
 	}
 }

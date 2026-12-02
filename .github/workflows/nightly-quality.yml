@@ -23,6 +23,8 @@ on:
       - scripts/ui-smoke.ts
       - scripts/scenario-fuzz.ts
       - scripts/hotspot-review.ts
+      - scripts/quality-metrics.ts
+      - src/eval/**
       - examples/evals/**
       - docs/feature-map.md
       - src/dashboard/**
@@ -72,6 +74,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # 핫스팟 표는 git 이력(--commits 500)을 센다. 얕은 클론(깊이 1)이면 커밋 1개만 보인다.
+          fetch-depth: 0
       - uses: ./.github/actions/setup
       # 모델을 부르지 않는 절반: 적대 변형 시나리오 코퍼스를 만들고(진짜 파서로 검증) 핫스팟 표를 낸다.
       # 생성물을 실제 omp로 돌리는 것은 모델 비용이 들어 오너가 `jabbu-pocket eval <코퍼스>`로 한다.
