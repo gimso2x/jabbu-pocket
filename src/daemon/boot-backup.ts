@@ -26,7 +26,7 @@ export interface BootBackupHandle {
 export function startBootBackup(
 	config: Pick<JabbuConfig, "homeDir" | "maxBundleBytes">,
 	now: Date,
-	run?: (options: BackupOptions) => BackupResult,
+	run?: (options: BackupOptions) => BackupResult | Promise<BackupResult>,
 ): BootBackupHandle {
 	const options: BackupOptions = {
 		homeDir: config.homeDir,

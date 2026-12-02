@@ -555,6 +555,7 @@ describe("unix socket", () => {
 				slo: expect.objectContaining({ availabilityPct: 100, unplannedGaps: 0, restarts: 0 }),
 				timezone: "Asia/Seoul",
 				daemonRunning: true,
+				phase: "ready",
 				origins: [{ originKey: ORIGIN, epoch: 1, ompPid: null, busy: false }],
 				ledger: {
 					pending: expect.any(Number),

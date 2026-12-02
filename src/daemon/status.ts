@@ -22,13 +22,15 @@ export interface OriginStatus {
 	busy: boolean;
 }
 
+export type DaemonPhase = "starting" | "boot_backup" | "ready";
+
 export interface StatusReport {
 	ompVersion: string;
 	version?: string; // daemon package.json version; absent when report is not from a daemon
 	head?: string; // the HEAD the daemon loaded at boot; absent when the report is not from a daemon
-	/** The bot's zone (`config.timezone`) and whether the report came from the running daemon. */
-	timezone: string;
+	timezone: string; // the bot's zone (`config.timezone`) and whether the report came from the running daemon
 	daemonRunning: boolean;
+	phase?: DaemonPhase; // boot lifecycle phase when from a daemon
 	origins: OriginStatus[];
 	ledger: { pending: number; inflight: number; confirmed: number; ambiguous: number; expired: number };
 	inbound: Record<Exclude<InboundState, "sending">, number>; // a `sending` row counts as dispatched (running)
@@ -95,15 +97,12 @@ export function frozenField(homeDir: string): { frozen?: FreezeState } {
 	return frozen === undefined ? {} : { frozen };
 }
 
-/** Open gates of a home, as the status lines list them; the daemon and the CLI fallback use the same projection. */
+/** Open gates of a home, as the status lines list them (`gateOptions` and optional `hostLoad`/`statfs` test seams). */
 export function openGateSummary(
 	dbPath: string,
 	now = Date.now(),
-	/** `gateOptionsFromConfig(config)`: the same gates the daemon's sweep judges. */
 	gateOptions: ConfigGateOptions = {},
-	/** Test seam for `host_pressure` (default this machine's readings). */
 	hostLoad?: Partial<HostLoadReader>,
-	/** Test seam for `disk_low` (default `statfsSync`). */
 	statfs?: StatfsReader,
 ): OpenGateSummary[] {
 	return collectGates({

@@ -1,5 +1,4 @@
 import { Database } from "bun:sqlite";
-import { createHash } from "node:crypto";
 import { failureNoticeBody } from "../channel/failure-notice";
 import { mentionToken } from "../channel/port";
 import { cutCodePointSafe } from "../channel/text";
@@ -35,6 +34,7 @@ import {
 import type { ApprovalDetail, ApprovalInput, AutoChoiceInput, ExpiredApproval } from "../safety/approval";
 import { TaskLedger } from "../tasks/ledger";
 import { type CardAnswerVerdict, insertCardAnswer, judgeCardAnswer } from "./card-answers";
+import { type DeliveryConflict, DeliveryConflictTracker, sha12 } from "./db-delivery-conflict";
 import { applyDeliveryFacts, listAmbiguousDeliveries } from "./db-delivery-facts";
 import { bumpEpoch } from "./db-epoch";
 import { migrateSchema } from "./db-migrate";
@@ -120,6 +120,7 @@ interface AlertIncident {
 	standing: boolean;
 }
 
+export type { DeliveryConflict } from "./db-delivery-conflict";
 export type { DeliveryState, InboundState, UncertainReason } from "./transitions";
 export { StoreError } from "./transitions";
 
@@ -176,6 +177,7 @@ export interface StoreOptions {
 		afterInboundAnswered?: () => void; // inside the answer transaction after inbound rows became `answered`, before delivery rows exist
 		/** Observes every delivery state change (`from` is "new" for a freshly inserted row). Must not throw. */
 		onDeliveryState?: (change: { deliveryId: number; from: DeliveryState | "new"; to: DeliveryState }) => void;
+		onDeliveryConflict?: (info: DeliveryConflict) => void; // duplicate (origin, opRef, part) with differing body/thread/parts; must not throw
 		onInboundConflict?: (info: InboundConflict) => void; // a message id came again with other content (the first row stays); must not throw
 		onOwnerNoticeUnroutable?: (info: { originKey: string; opRef: string }) => void; // an owner notice had no destination and was not recorded; must not throw
 		onExpiredDropped?: (dropped: readonly DeliveryRow[]) => void; // expired rows trimmed from the handoff; must not throw
@@ -199,8 +201,6 @@ const SIGNED_URL_PARAM = /([?&](?:ex|is|hm)=)[^&\s"'<>)\]]*/g;
 function inboundIdentity(text: string): string {
 	return text.replace(SIGNED_URL_PARAM, "$1").replace(/^(<<<(?:end-)?quoted-)[0-9a-f]+>>>$/gm, "$1>>>");
 }
-
-const sha12 = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 12);
 
 /** Where owner notices go when nothing else names a conversation (`Store.ownerHome()`). */
 interface OwnerHome {
@@ -232,6 +232,7 @@ export class Store {
 	/** [TASK] registry; shares this connection. */
 	readonly tasks: TaskLedger;
 	readonly web: WebMessageStore;
+	readonly deliveryConflicts: DeliveryConflictTracker;
 	private logChannels: LogChannels = {};
 	private alertChannels: LogChannels = {};
 	/** Rows `sweepExpired` expired that no adapter took yet (`takeExpired`); memory only, like the statuses they end. Re-seeded from `expired` rows at open, so a restart before any pump took them does not lose their status finish. */
@@ -292,6 +293,7 @@ export class Store {
 		});
 		this.tasks = new TaskLedger(this.db, { clock: options.clock, timezone: options.timezone });
 		this.web = new WebMessageStore(this.db, options.clock, options.redact);
+		this.deliveryConflicts = new DeliveryConflictTracker(this.db, this.hooks.onDeliveryConflict);
 		stampSchemaVersion(this.db);
 		this.recoveredInflight = this.recoverInflight();
 		// Already-`expired` rows re-join the hand-off (newest 200, like the trim); a restart must not lose their finish.
@@ -930,9 +932,9 @@ export class Store {
 			const steered = this.steeredThreads(input);
 			this.closeDispatched(input.originKey, input.opRef, "answered");
 			this.hooks.afterInboundAnswered?.();
-			const rows = isTaskOrigin(input.originKey)
-				? []
-				: input.parts.map((b, part) => this.insertDelivery(input, part, b));
+			const task = isTaskOrigin(input.originKey);
+			if (!task) this.deliveryConflicts.checkParts(input.originKey, input.opRef, input.parts.length);
+			const rows = task ? [] : input.parts.map((b, part) => this.insertDelivery(input, part, b));
 			const whole = input.answer ?? input.parts.join("\n");
 			this.notifySteeredThreads(input, steered, whole);
 			this.copyCompletion(input, whole);
@@ -2225,18 +2227,8 @@ export class Store {
 		part: number,
 		body: string,
 	): DeliveryRow {
-		const now = this.clock.now();
-		const inserted = this.db
-			.query(
-				"INSERT INTO deliveries (origin_key, op_ref, part, thread_ref, body, next_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(origin_key, op_ref, part) DO NOTHING",
-			)
-			.run(input.originKey, input.opRef, part, input.threadRef, this.redact(body), now, now);
-		const row = toDelivery(
-			this.db
-				.query("SELECT * FROM deliveries WHERE origin_key = ? AND op_ref = ? AND part = ?")
-				.get(input.originKey, input.opRef, part) as DeliverySql,
-		);
-		if (inserted.changes === 1) this.emitDeliveryState(row.deliveryId, "new", row.state);
+		const { row, inserted } = this.deliveryConflicts.insert(input, part, this.redact(body), this.clock.now());
+		if (inserted) this.emitDeliveryState(row.deliveryId, "new", row.state);
 		return row;
 	}
 
