@@ -199,12 +199,34 @@ describe("scope check and leftovers", () => {
 		const result = await checkLaneScope(row, sha);
 		expect(result.scopeError).toBeUndefined();
 		expect(result.scopeViolations?.slice().sort()).toEqual(Object.keys(outside).sort());
-		// Inside the scope only: nothing recorded; no scope: no git at all.
+		// Inside the scope only: nothing recorded; no scope: no violations (and no protected file, so no raise).
 		expect(outsideScope(["src/lanes/a.ts", "src/lanes/sub/b.ts"], ["src/lanes/**"])).toEqual([]);
-		const unscoped = await checkLaneScope(laneRow("me", repo, base, { sha }), sha, () => {
-			throw new Error("git must not run");
-		});
+		const unscoped = await checkLaneScope(laneRow("me", repo, base, { sha }), sha);
 		expect(unscoped).toEqual({ scopeViolations: undefined, scopeError: undefined });
+	});
+
+	test("a protected file in the claim raises the lane's risk to its path floor, never an unrated lane to its default", async () => {
+		const repo = makeRepo(repos, "jabbu-lane-path-risk-");
+		const base = baseOf(repo);
+		mkdirSync(join(repo, "src", "safety"), { recursive: true });
+		mkdirSync(join(repo, "src", "web"), { recursive: true });
+		const l3 = branchWith(repo, base, "lane/a", { "src/safety/approval.ts": lines(1), "README.md": "x\n" });
+		const rated = laneRow("a", repo, base, { sha: l3 });
+		rated.meta.risk = "L1";
+		expect(await checkLaneScope(rated, l3)).toEqual({
+			scopeViolations: undefined,
+			scopeError: undefined,
+			risk: "L3",
+			riskRaisedBy: ["src/safety/approval.ts"],
+		});
+		// Unrated counts as DEFAULT_LANE_RISK (L3): an L3 floor leaves it unrated, an L4 one raises it.
+		expect((await checkLaneScope(laneRow("a", repo, base, { sha: l3 }), l3)).risk).toBeUndefined();
+		const l4 = branchWith(repo, base, "lane/b", { "src/web/auth.ts": lines(1) });
+		expect((await checkLaneScope(laneRow("b", repo, base, { sha: l4 }), l4)).risk).toBe("L4");
+		// A git failure holds the merge for an unscoped lane too: the path floor could not be read.
+		const failing: GitRunner = async (args) =>
+			args.includes("--name-only") ? { code: 128, stdout: "", stderr: "fatal: bad object\n" } : defaultGit(args);
+		expect((await checkLaneScope(laneRow("b", repo, base, { sha: l4 }), l4, failing)).scopeError).toContain("fatal");
 	});
 
 	test("AC-3: a git failure is scopeError (one line), never an empty violation list", async () => {

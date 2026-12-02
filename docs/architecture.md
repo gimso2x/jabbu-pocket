@@ -72,6 +72,8 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 아래 파일은 위 불변식을 직접 들고 있다. 고치는 PR은 일반 변경보다 한 단계 더 한다.
 
+자동 착지도 이 목록을 본다. 경로 목록의 기준은 `src/tasks/protected-paths.ts`이고(이 표를 바꾸면 같이 고친다), 변경 파일이 보호 구역에 닿으면 위험 하한이 L3(`release/leak-check.ts`·`web/auth.ts`는 L4)이 된다. 레인은 닫을 때 변경 파일로 `meta.risk`를 그 하한까지 올리고(내리지 않는다. Outcome 카드에 이유 줄), [TASK]는 등록 위험이 브랜치 diff의 하한보다 낮으면 자동 머지하지 않고 오너에게 묻는다. 변경 파일을 읽지 못하면 범위 지정이 없는 레인도 `scopeError`로 자동 머지를 막는다.
+
 | 파일 | 함께 할 일 |
 | --- | --- |
 | `scripts/tla-covered.ts`의 `COVERED` 목록(`core/mailbox.ts`·`mailbox-active-turn.ts`·`mailbox-types.ts`·`mailbox-commands.ts`·`mailbox-sending.ts`·`mailbox-park.ts`, `store/transitions.ts`·`db.ts`, `daemon/recovery.ts`, `channel/pump.ts`) | `Mailbox.tla`가 바뀐 동작을 여전히 모델링하는지 보고, `bun scripts/tla-check.ts --strict`가 통과한 뒤에만 `bun scripts/tla-covered.ts --record`. 모델이 실패하면 기록하지 않는다. 모델이 다루는 소스 파일을 새로 만들거나 쪼개면 `COVERED`에도 넣는다 |

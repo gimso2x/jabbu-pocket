@@ -1,9 +1,10 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { redact } from "../redact";
+import { type RaisedLaneRisk, raisedLaneRisk } from "../tasks/protected-paths";
 import { laneChangedFiles } from "./changes";
 import type { LaneLeftover, LaneRow } from "./status";
 import type { GitRunner } from "./verify";
-import type { LaneCheck } from "./worktree";
+import { DEFAULT_LANE_RISK, type LaneCheck } from "./worktree";
 
 /**
  * The scope and leftovers of a work lane: the start names the paths the lane
@@ -65,23 +66,25 @@ export function outsideScope(files: readonly string[], scope: readonly string[])
 	return files.filter((file) => !globs.some((glob) => glob.match(file)));
 }
 
-export type LaneScopeResult = { scopeViolations?: string[]; scopeError?: string };
+export type LaneScopeResult = { scopeViolations?: string[]; scopeError?: string } & Partial<RaisedLaneRisk>;
 
 /**
- * The scope check of a closing lane at its claim commit: the meta patch to record (both keys present, one or both
- * undefined). A lane without a scope gets neither; a git failure is `scopeError`, never a pass.
+ * The close's check of every file the claim commit changed: the meta patch to record (both scope keys present, one or
+ * both undefined). Files outside a set scope are violations; a protected file raises the lane's risk to its path floor
+ * (`risk`·`riskRaisedBy`, only on a raise). A git failure is `scopeError`, never a pass — with or without a scope.
  */
 export async function checkLaneScope(lane: LaneRow, sha: string, git?: GitRunner): Promise<LaneScopeResult> {
-	const { scope, repo, baseBranch } = lane.meta;
-	if (scope === undefined || scope.length === 0) return { scopeViolations: undefined, scopeError: undefined };
+	const { scope = [], repo, baseBranch } = lane.meta;
 	if (repo === undefined || baseBranch === undefined) {
-		return { scopeViolations: undefined, scopeError: "레인에 worktree가 없음" };
+		return { scopeViolations: undefined, scopeError: scope.length === 0 ? undefined : "레인에 worktree가 없음" };
 	}
 	try {
-		const outside = outsideScope(await laneChangedFiles(repo, baseBranch, sha, git), scope);
+		const files = await laneChangedFiles(repo, baseBranch, sha, git);
+		const outside = scope.length === 0 ? [] : outsideScope(files, scope);
 		return {
 			scopeViolations: outside.length === 0 ? undefined : outside.slice(0, SCOPE_VIOLATIONS_MAX).map((p) => redact(p)),
 			scopeError: undefined,
+			...raisedLaneRisk(lane.meta.risk, DEFAULT_LANE_RISK, files),
 		};
 	} catch (error) {
 		const reason = error instanceof Error ? error.message : String(error);

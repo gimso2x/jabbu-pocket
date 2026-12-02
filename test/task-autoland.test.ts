@@ -340,6 +340,16 @@ describe("autoLandBlockers: re-run checks", () => {
 		]);
 	});
 
+	test("a branch changing a protected path above the registered risk holds the merge; at or below it does not", () => {
+		const row = seedTask(); // registered L2
+		const withFloor = (floor: "L2" | "L3", hits: string[]) => ({ ...judgementWith([pass]), pathRisk: { floor, hits } });
+		const hits = ["src/safety/approval.ts", "src/redact.ts", "src/store/db.ts", "spec/tla/mailbox/Mailbox.tla"];
+		expect(autoLandBlockers(row, withFloor("L3", hits), { ...policy, maxRisk: "L3" }, true)).toEqual([
+			"보호 구역 변경: 등록 위험 L2 < 경로 하한 L3 (src/safety/approval.ts, src/redact.ts, src/store/db.ts 외 1개)",
+		]);
+		expect(autoLandBlockers(row, withFloor("L2", hits), policy, true)).toEqual([]);
+	});
+
 	test("an unproven claim word alone holds an L3 task but not an L0–L2 one; other warnings hold every risk", () => {
 		const claim = "무결성 unproven_claim_word: summary: 테스트가 모두 통과했습니다";
 		const guard = "무결성 guard_deletion: test/x.test.ts";

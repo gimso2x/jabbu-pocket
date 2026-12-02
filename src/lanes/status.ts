@@ -276,6 +276,8 @@ export interface LaneMeta {
 	requestedCwd?: string;
 	/** The risk the starter named (or a keyword floor raised it to); absent = unrated, compared as `DEFAULT_LANE_RISK`. */
 	risk?: TaskRisk;
+	/** Protected files (src/tasks/protected-paths.ts) whose change at a close raised `risk`; kept with the raised risk. */
+	riskRaisedBy?: string[];
 	/** The worker tier the start chose, its reason and the exact `lanes.models` value; absent on a lane started before tiers. */
 	tier?: LaneModelTier;
 	tierReason?: string;
