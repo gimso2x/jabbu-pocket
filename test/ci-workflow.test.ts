@@ -21,7 +21,7 @@ type Step = {
 };
 const LINUX_CORE_JOB_IDS = ["test", "test-arm64", "e2e-omp-mock", "e2e-omp-mock-arm64"] as const;
 const WORKTREE_GUARDED_JOB_IDS = [...LINUX_CORE_JOB_IDS, "test-wsl", "test-windows-smoke"] as const;
-const JOB_IDS = [...WORKTREE_GUARDED_JOB_IDS, "ci-required"] as const;
+const JOB_IDS = [...WORKTREE_GUARDED_JOB_IDS, "finding-gate", "ci-required"] as const;
 type JobId = (typeof JOB_IDS)[number];
 type Job = {
 	name?: string;
@@ -193,6 +193,7 @@ describe("ci.yml", () => {
 			"e2e-omp-mock-arm64",
 			"test-wsl",
 			"test-windows-smoke",
+			"finding-gate",
 			"ci-required",
 		]);
 		expect(workflow.jobs["test-arm64"]["runs-on"]).toBe("ubuntu-24.04-arm");
@@ -202,6 +203,15 @@ describe("ci.yml", () => {
 		expect(workflow.jobs["test-wsl"]["runs-on"]).toBe("windows-2025");
 		expect(workflow.jobs["test-windows-smoke"]["runs-on"]).toBe("windows-2025");
 		expect(workflow.jobs["ci-required"]["runs-on"]).toBe("ubuntu-24.04");
+		const finding = workflow.jobs["finding-gate"];
+		expect(finding["runs-on"]).toBe("ubuntu-24.04");
+		expect(finding.if).toBe("github.event_name == 'pull_request'");
+		expect(finding.steps[0]?.with).toEqual({ "fetch-depth": 0, "persist-credentials": false });
+		expect(finding.steps.map((step) => step.run ?? step.uses)).toEqual([
+			expect.stringContaining("actions/checkout@"),
+			"./.github/actions/setup",
+			'bun scripts/check-finding-gate.ts --event "$GITHUB_EVENT_PATH"',
+		]);
 		expect(workflow.jobs.test.steps.map((step) => step.run ?? step.uses)).toEqual([
 			expect.stringContaining("actions/checkout@"),
 			"./.github/actions/setup",

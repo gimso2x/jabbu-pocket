@@ -246,6 +246,19 @@ jobs:
       - if: always() && !cancelled()
         uses: ./.github/actions/check-clean-worktree
 
+  # 리뷰 지적 PR(제목 `(rNN Fk)`)이 본문에 Gate:/Class:를 선언하고 대응 변경을 담았는지 본다. PR에서만 돌고 비필수다.
+  finding-gate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bun scripts/check-finding-gate.ts --event "$GITHUB_EVENT_PATH"
+
   # 필수 체크 집계 게이트: 브랜치 보호에서 하위 잡 대신 이 단일 이름만 요구할 수 있다.
   ci-required:
     name: ci-required
