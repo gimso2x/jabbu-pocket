@@ -55,18 +55,23 @@ export function ompFileIdentity(path: string): OmpFileIdentity | undefined {
 	}
 }
 
-/** The daemon's wiring: agy has no executable whose replacement matters; pressure is `startCapacity`'s two floors. */
+/**
+ * The daemon's wiring; pressure is `startCapacity`'s two floors. An agy child is not an omp session: the host session
+ * ceiling neither bounds how many rest nor falls when one stops, so agy keeps the plain idle stop by default and its
+ * pressure is memory only. agy also has no executable whose replacement matters.
+ */
 export function idleKeepOptions(
 	config: Pick<JabbuConfig, "idleKeepResident" | "agent" | "ompExecutable">,
 	ceiling: number | undefined,
 	hostLoad: Partial<HostLoadReader> | undefined,
 ): IdleKeepOptions {
+	const agy = config.agent === "agy";
 	return {
-		keepResident: config.idleKeepResident ?? true,
-		...(config.agent === "agy" ? {} : { ompIdentity: () => ompFileIdentity(config.ompExecutable) }),
+		keepResident: config.idleKeepResident ?? !agy,
+		...(agy ? {} : { ompIdentity: () => ompFileIdentity(config.ompExecutable) }),
 		hostPressure: () => {
 			const { sessionFull, memoryLow } = startCapacity(hostLoad, [], { ceiling: resolvedCeiling(ceiling) });
-			return { sessionFull, memoryLow };
+			return { sessionFull: agy ? false : sessionFull, memoryLow };
 		},
 	};
 }

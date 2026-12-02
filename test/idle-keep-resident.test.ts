@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { IdleHostPressure } from "../src/core/idle-keep";
+import { type IdleHostPressure, idleKeepOptions } from "../src/core/idle-keep";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import { IDLE_STOP_MS, type InboundRecord, MONITOR_IDLE_STOP_MS } from "../src/core/types";
 import { LaneInputError } from "../src/lanes/manager-constants";
@@ -273,5 +273,39 @@ describe("a lane start under pressure asks for a sweep", () => {
 		await roomy.settle();
 		expect(requests).toBe(1);
 		roomy.close();
+	});
+});
+
+describe("the daemon's idle wiring by agent", () => {
+	// Two omp RPC sessions against a ceiling of 2, and 5% memory available: both host floors trip.
+	const fullLowHost = {
+		loadavg: () => [0, 0, 0],
+		cpuCount: () => 4,
+		meminfo: () => "MemTotal:       1000 kB\nMemAvailable:   50 kB\n",
+		cgroup: () => undefined,
+		procCmdlines: () => [
+			["omp", "--mode", "rpc"],
+			["/home/u/.bun/bin/omp", "--mode", "rpc-ui"],
+		],
+	};
+	const wiring = (agent: "omp" | "agy", idleKeepResident?: boolean) =>
+		idleKeepOptions({ agent, ompExecutable: "omp", idleKeepResident }, 2, fullLowHost);
+
+	test("omp keeps resting children by default and feels both floors", () => {
+		const omp = wiring("omp");
+		expect(omp.keepResident).toBe(true);
+		expect(omp.hostPressure?.()).toEqual({ sessionFull: true, memoryLow: true });
+	});
+
+	test("agy stops resting children by default and feels memory only (its children are not omp sessions)", () => {
+		const agy = wiring("agy");
+		expect(agy.keepResident).toBe(false);
+		expect(agy.ompIdentity).toBeUndefined();
+		expect(agy.hostPressure?.()).toEqual({ sessionFull: false, memoryLow: true });
+	});
+
+	test("an explicit idleKeepResident wins over the agent default", () => {
+		expect(wiring("agy", true).keepResident).toBe(true);
+		expect(wiring("omp", false).keepResident).toBe(false);
 	});
 });

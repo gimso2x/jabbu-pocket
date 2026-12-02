@@ -187,7 +187,7 @@ export interface JabbuConfig {
 	idleTimeoutMinutes?: number;
 	/** A conversation of this many tokens resumed past its cache TTL starts a new session (0: off). Default `COLD_RESUME_ROTATE_DEFAULT_TOKENS`. */
 	coldResumeRotateTokens?: number;
-	/** Keeps idle conversation children resident until 50% context, binary change, or pressure (default true). */
+	/** Keeps idle conversation children resident until 50% context, binary change, or pressure (default true; false for `agent: "agy"`). */
 	idleKeepResident?: boolean;
 	idStart?: number; // first daily [TASK]/lane number: bots sharing a records repo or repo split the day (default 1)
 	/** Minutes a reversible owner question waits before recommendation goes ahead; 0 disables. Default 30. */
