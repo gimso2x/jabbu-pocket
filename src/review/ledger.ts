@@ -1,18 +1,6 @@
-import { randomUUID } from "node:crypto";
-import {
-	appendFileSync,
-	closeSync,
-	existsSync,
-	fstatSync,
-	openSync,
-	readFileSync,
-	readSync,
-	renameSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import type { Logger } from "../log";
+import { writeFileAtomic } from "../ops/atomic-write";
 
 /**
  * The improvement-candidate ledger (`<workspace>/candidates.jsonl`): one JSON line per event, appended by the
@@ -193,12 +181,9 @@ export function compactLedger(
 		log.warn("candidate_ledger_compact_skipped", { bytesBefore, bytesAfter: after.size });
 		return kept;
 	}
-	const tmp = `${path}.compact-${process.pid}-${randomUUID()}`;
 	try {
-		writeFileSync(tmp, compacted);
-		renameSync(tmp, path);
+		writeFileAtomic(path, compacted);
 	} catch (error) {
-		rmSync(tmp, { force: true });
 		log.warn("candidate_ledger_compact_failed", { error: String(error) });
 		return kept;
 	}

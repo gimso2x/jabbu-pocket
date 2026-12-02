@@ -1,20 +1,11 @@
-import {
-	closeSync,
-	mkdirSync,
-	openSync,
-	readFileSync,
-	readSync,
-	renameSync,
-	type Stats,
-	statSync,
-	writeFileSync,
-} from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, readSync, type Stats, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { previewLine } from "../core/preview-line";
 import { CURRENT_REQUEST_MARKER } from "../core/types";
 import { LANE_ORIGIN_PREFIX, TASK_ORIGIN_PREFIX } from "../lanes/status";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { isRecord } from "../omp/type-guards";
+import { writeFileAtomic } from "../ops/atomic-write";
 import { allSessionFiles, num, usageOf } from "../ops/usage";
 import { localDay } from "../time";
 import { iterJsonlRecords } from "./jsonl";
@@ -197,8 +188,7 @@ export function updateCostLedger(
 	}
 	try {
 		mkdirSync(dirname(stateFile), { recursive: true });
-		writeFileSync(`${stateFile}.tmp`, JSON.stringify(next));
-		renameSync(`${stateFile}.tmp`, stateFile);
+		writeFileAtomic(stateFile, JSON.stringify(next));
 	} catch (error) {
 		process.stderr.write(
 			`dashboard: cost ledger not saved: ${error instanceof Error ? error.message : String(error)}\n`,

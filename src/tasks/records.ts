@@ -176,7 +176,7 @@ export async function mirrorRecords(
 				message: input.message,
 				prepare: () => {
 					mkdirSync(local, { recursive: true });
-					for (const [name] of texts) renameSync(join(staging, name), join(local, name));
+					for (const [name] of texts) renameSync(join(staging, name), join(local, name)); // atomic-ok: 기록 미러(staging 디렉터리)를 파일별로 옮기는 교체다
 					for (const name of missing) rmSync(join(local, name), { force: true });
 				},
 			},

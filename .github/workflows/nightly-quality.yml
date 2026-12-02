@@ -1,0 +1,123 @@
+name: nightly-quality
+
+# 야간 품질 게이트: 무작위 seed 속성 테스트(PBT)와 헤드리스 Chromium UI 스모크를 매일 실행한다.
+# UI·PBT 경로 PR과 수동 실행(workflow_dispatch)에서도 동작한다.
+on:
+  schedule:
+    - cron: "15 19 * * *" # 04:15 KST
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: "PBT replay seed (integer; empty for random)"
+        required: false
+        type: string
+      runs:
+        description: "PBT runs per property (integer; default 300)"
+        required: false
+        type: string
+  pull_request:
+    paths:
+      - .github/workflows/nightly-quality.yml
+      - test/helpers/prop.ts
+      - test/*.prop.test.ts
+      - scripts/ui-smoke.ts
+      - scripts/scenario-fuzz.ts
+      - scripts/hotspot-review.ts
+      - examples/evals/**
+      - docs/feature-map.md
+      - src/dashboard/**
+      - src/web/**
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+concurrency:
+  group: nightly-quality-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pbt-nightly:
+    if: github.event_name != 'schedule' || github.repository == 'gimso2x/jabbu-pocket'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Run property-based tests with seed
+        env:
+          INPUT_SEED: ${{ inputs.seed }}
+          INPUT_RUNS: ${{ inputs.runs }}
+        run: |
+          set -euo pipefail
+          SEED="${INPUT_SEED:-$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')}"
+          RUNS="${INPUT_RUNS:-300}"
+          echo "## PBT nightly" >> "$GITHUB_STEP_SUMMARY"
+          echo "- seed: \`$SEED\` (replay: \`JABBU_PROP_SEED=$SEED JABBU_PROP_RUNS=$RUNS bun run test:prop\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- runs: \`$RUNS\`" >> "$GITHUB_STEP_SUMMARY"
+          JABBU_PROP_SEED="$SEED" JABBU_PROP_RUNS="$RUNS" bun run test:prop
+      - name: Check clean worktree
+        if: always() && !cancelled()
+        uses: ./.github/actions/check-clean-worktree
+
+  fuzz-hotspots:
+    if: github.event_name != 'schedule' || github.repository == 'gimso2x/jabbu-pocket'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # 모델을 부르지 않는 절반: 적대 변형 시나리오 코퍼스를 만들고(진짜 파서로 검증) 핫스팟 표를 낸다.
+      # 생성물을 실제 omp로 돌리는 것은 모델 비용이 들어 오너가 `jabbu-pocket eval <코퍼스>`로 한다.
+      - name: Generate the fuzz corpus and the hotspot table
+        run: |
+          set -euo pipefail
+          SEED=$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')
+          echo "## 시나리오 퍼징 + 핫스팟 (seed $SEED)" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          bun scripts/scenario-fuzz.ts --seed "$SEED" --variants 4 --out "$RUNNER_TEMP/fuzz" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          bun scripts/hotspot-review.ts --top 10 --commits 500 >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the fuzz corpus
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scenario-fuzz-${{ github.run_id }}
+          path: ${{ runner.temp }}/fuzz
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Check clean worktree
+        if: always() && !cancelled()
+        uses: ./.github/actions/check-clean-worktree
+
+  ui-smoke:
+    if: github.event_name != 'schedule' || github.repository == 'gimso2x/jabbu-pocket'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Run UI smoke
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ui-smoke"
+          bun run ui-smoke -- --out "$RUNNER_TEMP/ui-smoke" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload UI smoke screenshots
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ui-smoke-${{ github.run_id }}
+          path: ${{ runner.temp }}/ui-smoke
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Check clean worktree
+        if: always() && !cancelled()
+        uses: ./.github/actions/check-clean-worktree

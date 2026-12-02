@@ -57,7 +57,7 @@ export function writeRestartCut(homeDir: string, cut: RestartCut): void {
 		} finally {
 			closeSync(fd);
 		}
-		renameSync(tmp, target);
+		renameSync(tmp, target); // atomic-ok: 쓰기 뒤 홈 디렉터리까지 fsync하는 순서를 지켜야 해 writeFileAtomic을 쓰지 않는다
 	} catch (error) {
 		rmSync(tmp, { force: true });
 		throw error;

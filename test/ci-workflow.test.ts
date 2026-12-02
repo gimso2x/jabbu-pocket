@@ -72,6 +72,7 @@ const ompLatest = readYaml(".github/workflows/omp-latest.yml") as OmpLatest;
 const workflowLint = readYaml(".github/workflows/workflow-lint.yml") as WorkflowLint;
 const dependencyAudit = readYaml(".github/workflows/dependency-audit.yml") as DependencyAudit;
 const bench = readYaml(".github/workflows/bench.yml") as WorkflowLint;
+const nightlyQuality = readYaml(".github/workflows/nightly-quality.yml") as WorkflowLint;
 const dependabot = readYaml(".github/dependabot.yml") as {
 	version: number;
 	updates: {
@@ -99,6 +100,7 @@ const WORKFLOW_FILES = [
 	".github/workflows/workflow-lint.yml",
 	".github/workflows/dependency-audit.yml",
 	".github/workflows/bench.yml",
+	".github/workflows/nightly-quality.yml",
 ] as const;
 const ACTION_FILES = [".github/actions/setup/action.yml", ".github/actions/check-clean-worktree/action.yml"] as const;
 
@@ -115,7 +117,7 @@ describe("ci.yml", () => {
 
 	test("the token is read-only and Node 24 JS actions are forced across workflows", () => {
 		expect(workflow.permissions).toEqual({ contents: "read" });
-		for (const wf of [workflow, ompLatest, workflowLint, dependencyAudit, bench]) {
+		for (const wf of [workflow, ompLatest, workflowLint, dependencyAudit, bench, nightlyQuality]) {
 			expect(String(wf.env?.FORCE_JAVASCRIPT_ACTIONS_TO_NODE24)).toBe("true");
 		}
 	});
@@ -157,6 +159,7 @@ describe("ci.yml", () => {
 			["workflow-lint.yml", workflowLint.jobs],
 			["dependency-audit.yml", dependencyAudit.jobs],
 			["bench.yml", bench.jobs],
+			["nightly-quality.yml", nightlyQuality.jobs],
 		];
 		for (const [file, jobs] of workflows) {
 			for (const [jobId, job] of Object.entries(jobs)) {
@@ -442,6 +445,30 @@ describe("bench.yml", () => {
 		const runs = job.steps.map((step) => step.run ?? "").join("\n");
 		expect(runs).toContain("bun run bench");
 		expect(runs).toContain("scripts/bench/harness-report.ts");
+	});
+});
+
+describe("nightly-quality.yml", () => {
+	test("runs random-seed PBT and UI smoke nightly with a fork guard and read-only token", () => {
+		expect(nightlyQuality.permissions).toEqual({ contents: "read" });
+		expect(Object.keys(nightlyQuality.jobs)).toEqual(["pbt-nightly", "fuzz-hotspots", "ui-smoke"]);
+		const pbt = nightlyQuality.jobs["pbt-nightly"] as Job;
+		const fuzz = nightlyQuality.jobs["fuzz-hotspots"] as Job;
+		const ui = nightlyQuality.jobs["ui-smoke"] as Job;
+		for (const job of [pbt, fuzz, ui]) {
+			expect(job.if).toBe("github.event_name != 'schedule' || github.repository == 'gimso2x/jabbu-pocket'");
+			expect(job["runs-on"]).toBe("ubuntu-24.04");
+			expect(job["timeout-minutes"]).toBeGreaterThan(0);
+			expect(job.steps.some((step) => step.uses === "./.github/actions/setup")).toBe(true);
+			expect(job.steps.at(-1)?.uses).toBe("./.github/actions/check-clean-worktree");
+		}
+		expect(
+			pbt.steps.some((step) => step.run?.includes("JABBU_PROP_SEED=") && step.run?.includes("bun run test:prop")),
+		).toBe(true);
+		expect(fuzz.steps.some((step) => step.run?.includes("scripts/scenario-fuzz.ts"))).toBe(true);
+		expect(fuzz.steps.some((step) => step.run?.includes("scripts/hotspot-review.ts"))).toBe(true);
+		expect(ui.steps.some((step) => step.run?.includes("bun run ui-smoke"))).toBe(true);
+		expect(ui.steps.some((step) => step.uses?.startsWith("actions/upload-artifact@"))).toBe(true);
 	});
 });
 

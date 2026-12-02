@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { JabbuConfig } from "../config";
+import { writeFileAtomic } from "../ops/atomic-write";
 import { redact } from "../redact";
 
 /**
@@ -62,9 +63,7 @@ export function writeNote(
 		project: note.project,
 		tags: note.tags,
 	};
-	const tmp = `${file}.tmp`;
-	writeFileSync(tmp, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600 });
-	renameSync(tmp, file);
+	writeFileAtomic(file, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600 });
 	const script = clientScriptOf(config);
 	if (!existsSync(script)) return { sweepError: `wiki client not found: ${script}` };
 	try {

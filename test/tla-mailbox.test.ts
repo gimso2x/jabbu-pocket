@@ -1,6 +1,6 @@
 // 메일박스 TLA+ 모델의 게이트 스크립트: tla-check의 Java 없음 처리와 판정, tla-covered의 blob 대조, README 규칙 표.
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -9,10 +9,18 @@ import {
 	judgeRun,
 	MAX_DISTINCT_STATES,
 	MODEL_DIR,
+	MODELS,
 	modelConfigs,
 	temporalNames,
 } from "../scripts/tla-check";
-import { BLOBS_FILE, COVERED, changedFiles, formatBlobs, parseBlobs } from "../scripts/tla-covered";
+import {
+	COVERED,
+	MODELS as COVERED_MODELS,
+	changedFiles,
+	formatBlobs,
+	LAND_COVERED,
+	parseBlobs,
+} from "../scripts/tla-covered";
 
 const REPO = join(import.meta.dir, "..");
 const MODEL = join(REPO, MODEL_DIR);
@@ -153,6 +161,59 @@ describe("the mailbox model files", () => {
 	});
 });
 
+describe("the land model files", () => {
+	const LAND = join(REPO, "spec", "tla", "land");
+	/** Land.cfg의 INVARIANTS 이름(TypeOK 제외). */
+	const landChecked = (): string[] => {
+		const names: string[] = [];
+		let inList = false;
+		for (const raw of readFileSync(join(LAND, "Land.cfg"), "utf8").split("\n")) {
+			const line = raw.replace(/\\\*.*$/, "").trim();
+			if (line === "") continue;
+			if (/^[A-Z_]+$/.test(line)) {
+				inList = ["INVARIANT", "INVARIANTS"].includes(line);
+				continue;
+			}
+			if (inList) names.push(...line.split(/\s+/).filter((name) => name !== "TypeOK"));
+		}
+		return names.sort();
+	};
+	/** README.md `## 규칙` 표 첫 칸의 규칙 이름. */
+	const landReadme = (): string[] => {
+		const text = readFileSync(join(LAND, "README.md"), "utf8");
+		const section = text.split("## 규칙\n")[1]?.split("\n## ")[0] ?? "";
+		return [...section.matchAll(/^\| `(\w+)` \|/gm)].map((match) => match[1] ?? "").sort();
+	};
+
+	test("the README names exactly the four rules Land.cfg checks, each defined in Land.tla", () => {
+		const tla = readFileSync(join(LAND, "Land.tla"), "utf8");
+		const rules = landReadme();
+		expect(rules).toEqual(["HeldNotRetried", "LandAtMostOnce", "NoMergeOnRedMain", "StaleBaseReworked"]);
+		expect(rules).toEqual(landChecked());
+		for (const rule of rules) expect(tla).toMatch(new RegExp(`^${rule} ==`, "m"));
+	});
+
+	test("every rule has a broken model and Land.cfg is the only cfg without an expected violation", () => {
+		const broken = readdirSync(LAND).filter((name) => name.startsWith("broken-") && name.endsWith(".cfg"));
+		const expected = broken.map((name) => expectedViolation(readFileSync(join(LAND, name), "utf8")));
+		expect([...new Set(expected)].sort()).toEqual(landReadme());
+		const cfgs = modelConfigs(LAND, "Land.cfg");
+		expect(cfgs[0]).toBe("Land.cfg");
+		const withoutExpect = cfgs.filter(
+			(name) => expectedViolation(readFileSync(join(LAND, name), "utf8")) === undefined,
+		);
+		expect(withoutExpect).toEqual(["Land.cfg"]);
+	});
+
+	test("the land covered list names files that exist", () => {
+		for (const path of LAND_COVERED) expect(existsSync(join(REPO, path)), path).toBe(true);
+	});
+
+	test("MODELS lists both the mailbox and the land model", () => {
+		expect(MODELS.map((m) => m.name)).toEqual(["mailbox", "land"]);
+	});
+});
+
 describe("tla-covered", () => {
 	test("parse and format round-trip in COVERED order", () => {
 		const blobs = new Map(COVERED.map((path, i) => [path, i.toString(16).padStart(40, "0")]));
@@ -167,11 +228,11 @@ describe("tla-covered", () => {
 		const repo = tempDir("tla-covered-");
 		const env = { PATH: process.env.PATH ?? "", HOME: tempDir("tla-home-"), GIT_CONFIG_NOSYSTEM: "1" };
 		expect(Bun.spawnSync(["git", "init", "-q"], { cwd: repo, env }).exitCode).toBe(0);
-		for (const path of COVERED) {
+		for (const path of [...COVERED, ...LAND_COVERED]) {
 			mkdirSync(join(repo, path, ".."), { recursive: true });
 			writeFileSync(join(repo, path), `// ${path}\n`);
 		}
-		mkdirSync(join(repo, BLOBS_FILE, ".."), { recursive: true });
+		for (const model of COVERED_MODELS) mkdirSync(join(repo, model.blobsFile, ".."), { recursive: true });
 
 		expect(run("tla-covered.ts", ["--record"], { cwd: repo, env }).code).toBe(0);
 		const same = run("tla-covered.ts", [], { cwd: repo, env });
@@ -180,8 +241,8 @@ describe("tla-covered", () => {
 		writeFileSync(join(repo, "src/store/db.ts"), "// src/store/db.ts\n// one more line\n");
 		const changed = run("tla-covered.ts", [], { cwd: repo, env });
 		expect(changed.code).toBe(1);
-		expect(changed.err).toContain("바뀜: src/store/db.ts");
-		expect(changed.err).not.toContain("바뀜: src/core/mailbox.ts");
+		expect(changed.err).toContain("바뀜(mailbox): src/store/db.ts");
+		expect(changed.err).not.toContain("src/core/mailbox.ts");
 		expect(changed.err).toContain("--record");
 
 		expect(run("tla-covered.ts", ["--record"], { cwd: repo, env }).code).toBe(0);

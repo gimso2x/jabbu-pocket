@@ -119,7 +119,7 @@
 	"src/dispatch/omp.ts": 752,
 	"src/dispatch/tool.ts": 514,
 	"src/flow/task-flow.ts": 150,
-	"src/heavy-run.ts": 133,
+	"src/heavy-run.ts": 129,
 	"src/lanes/attach.ts": 83,
 	"src/lanes/board.ts": 229,
 	"src/lanes/card.ts": 483,
@@ -166,7 +166,7 @@
 	"src/omp/rpc-driver.ts": 571,
 	"src/omp/runtime-check.ts": 152,
 	"src/omp/session-dir.ts": 36,
-	"src/omp/session-heal.ts": 89,
+	"src/omp/session-heal.ts": 87,
 	"src/omp/session-tail.ts": 254,
 	"src/omp/type-guards.ts": 4,
 	"src/omp/usage-json.ts": 305,
@@ -176,7 +176,7 @@
 	"src/ops/cache-monitor.ts": 190,
 	"src/ops/cgroup-memory.ts": 85,
 	"src/ops/cost-cap.ts": 263,
-	"src/ops/deps.ts": 147,
+	"src/ops/deps.ts": 146,
 	"src/ops/freeze.ts": 139,
 	"src/ops/gates.ts": 628,
 	"src/ops/gc.ts": 171,
@@ -231,5 +231,5 @@
 	"src/tasks/worker-tier.ts": 160,
 	"src/time.ts": 94,
 	"src/wiki/notes.ts": 508,
-	"src/wiki/outbox.ts": 76
+	"src/wiki/outbox.ts": 75
 }

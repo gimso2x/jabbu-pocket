@@ -2,7 +2,8 @@
  * Agent board of the dashboard: card rules (columnFor, cardKey, buildCards, sortCards, displayLabel, deepLink)
  * and the machines stream reader.
  */
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { writeFileAtomic } from "../ops/atomic-write";
 import { redact } from "../redact";
 
 /** herdr-web-ui's own machine: its cards are keyed by the bare pane id. */
@@ -529,9 +530,7 @@ export class BoardSource {
 		const body = JSON.stringify(Object.fromEntries(next));
 		if (body === this.savedSince) return;
 		try {
-			const tmp = `${this.sinceFile}.${process.pid}.tmp`;
-			writeFileSync(tmp, body, { mode: 0o600 });
-			renameSync(tmp, this.sinceFile);
+			writeFileAtomic(this.sinceFile, body, { mode: 0o600 });
 			this.savedSince = body;
 		} catch (error) {
 			// The board goes on with the times in memory; the next change tries the file again.

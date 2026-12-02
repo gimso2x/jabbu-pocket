@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
 	type ApplyLockInfo,
@@ -8,6 +8,7 @@ import {
 	reclaimStaleApplyLock,
 	releaseApplyLock,
 } from "./apply-lock";
+import { writeFileAtomic } from "./atomic-write";
 import type { Runner } from "./run-types";
 
 /** The install marker: the deps hash of the package.json/bun.lock that `node_modules` was last installed from. */
@@ -133,9 +134,7 @@ export async function ensureDeps(repoDir: string, deps: EnsureDepsDeps): Promise
 			};
 		}
 		mkdirSync(join(repoDir, "node_modules"), { recursive: true });
-		const tmp = `${marker}.tmp-${deps.pid}-${crypto.randomUUID().slice(0, 8)}`;
-		writeFileSync(tmp, `${hash}\n`);
-		renameSync(tmp, marker);
+		writeFileAtomic(marker, `${hash}\n`);
 		return {
 			ok: true,
 			detail: [...notes, `bun install --frozen-lockfile ok, deps ${hash.slice(0, 8)}`].join("; "),
