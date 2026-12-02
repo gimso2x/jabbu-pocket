@@ -3,7 +3,8 @@ import { collectBrief } from "../brief/collect";
 import { renderBrief } from "../brief/render";
 import { DEFAULT_BRIEF_SINCE, parseBriefSince } from "../config-morning-brief";
 import { firesBetween, parseCron } from "../monitors/cron";
-import { readStampFields, writeAtomic0600 } from "../ops/stamp";
+import { PRIVATE_DURABLE, writeFileAtomic } from "../ops/atomic-write";
+import { readStampFields } from "../ops/stamp";
 import { type DaemonContext, ownerTarget } from "./daemon-context";
 
 /** 발송 시각을 이만큼 넘기면(재시작·장애로 놓침) 그 회차는 건너뛴다: 아침 요약이 오후에 오는 것보다 낫다. */
@@ -49,14 +50,14 @@ export class DaemonMorningBrief {
 		const last = readStampFields(stamp)?.ts.getTime();
 		if (last === undefined) {
 			// 처음 켠 때: 지난 회차를 소급해 보내지 않고 지금부터 센다.
-			writeAtomic0600(stamp, `ts=${new Date(now).toISOString()}\n`);
+			writeFileAtomic(stamp, `ts=${new Date(now).toISOString()}\n`, PRIVATE_DURABLE);
 			return;
 		}
 		const slot = firesBetween(parseCron(brief.cron), config.timezone, last, now, 1_000).at(-1);
 		if (slot === undefined) return;
 		if (now - slot > LATE_GRACE_MS) {
 			this.#ctx.log.warn("morning_brief_skipped_late", { slot: new Date(slot).toISOString() });
-			writeAtomic0600(stamp, `ts=${new Date(now).toISOString()}\n`);
+			writeFileAtomic(stamp, `ts=${new Date(now).toISOString()}\n`, PRIVATE_DURABLE);
 			return;
 		}
 		const owner = ownerTarget(this.#ctx, "morning_brief");
@@ -74,7 +75,7 @@ export class DaemonMorningBrief {
 			this.#ctx.log.warn("morning_brief_post_failed", { slot: new Date(slot).toISOString() });
 			return;
 		}
-		writeAtomic0600(stamp, `ts=${new Date(now).toISOString()}\n`);
+		writeFileAtomic(stamp, `ts=${new Date(now).toISOString()}\n`, PRIVATE_DURABLE);
 		this.#ctx.log.info("morning_brief_sent", { slot: new Date(slot).toISOString(), sections: report.sections.length });
 	}
 }

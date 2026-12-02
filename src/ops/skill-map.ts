@@ -1,8 +1,9 @@
 import { Database } from "bun:sqlite";
-import { mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { skillMapFile } from "../safety/prompt-files";
 import { agyModelOf } from "../tasks/worker-tier";
+import { writeFileAtomic } from "./atomic-write";
 
 /** Window of the generated map unless `--days` says otherwise. */
 export const SKILL_MAP_DEFAULT_DAYS = 30;
@@ -204,15 +205,7 @@ export function buildSkillMap(dbPath: string, now: number, days: number, generat
 export function writeSkillMap(homeDir: string, text: string): string {
 	const path = skillMapFile(homeDir);
 	mkdirSync(dirname(path), { recursive: true });
-	const tmp = join(dirname(path), `.skill-map.md.${process.pid}.tmp`);
-	try {
-		writeFileSync(tmp, text);
-		renameSync(tmp, path);
-	} catch (error) {
-		rmSync(tmp, { force: true });
-		throw error;
-	}
-	return path;
+	return writeFileAtomic(path, text);
 }
 
 /** The daemon's daily refresh: rewrites the map when it is missing or older than a day. True when it wrote. */
