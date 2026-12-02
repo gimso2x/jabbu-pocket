@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { packageVersion } from "../src/daemon/package-version";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { killSpawned, runMain, spawnDaemon } from "./helpers/daemon-process";
 
@@ -30,7 +31,7 @@ test("real daemon process: status --json schema, second instance refused, SIGTER
 	parsed.openGates = homeGates(parsed.openGates);
 	expect(parsed).toEqual({
 		ompVersion: "omp/0.0.0-stub",
-		version: "0.2.0",
+		version: packageVersion(),
 		head: expect.stringMatching(/^[0-9a-f]{40}$|^unknown$/), // r34 F4: the daemon reports the HEAD it loaded
 		slo: expect.objectContaining({ availabilityPct: 100, unplannedGaps: 0, restarts: 0 }),
 		timezone: "Asia/Seoul",
