@@ -9,6 +9,7 @@ import { readAgyPointer } from "../omp/agy-quota";
 import { isRecord } from "../omp/type-guards";
 import { maskPersonal, redact } from "../redact";
 import { type Json, readTailJsonlRecords, TAIL_WINDOW_BYTES } from "./jsonl";
+import { gatedLive } from "./live-gate";
 import type { PeerInstall } from "./peers";
 
 /**
@@ -87,11 +88,13 @@ export async function readThreadLive(
 ): Promise<LiveView | null> {
 	const target = resolvePeerOrigin(homeDir, originKey, peers);
 	if (target === undefined) return null;
-	const answer = await ask(join(target.homeDir, "jabbu.sock"), { op: "live", origin: target.originKey }, 800);
-	if (typeof answer !== "object" || answer === null || !("ok" in answer) || answer.ok !== true) {
-		throw new Error("daemon live op failed");
-	}
-	return "live" in answer ? (answer.live as LiveView | null) : null;
+	return gatedLive(target.homeDir, target.originKey, async () => {
+		const answer = await ask(join(target.homeDir, "jabbu.sock"), { op: "live", origin: target.originKey }, 800);
+		if (typeof answer !== "object" || answer === null || !("ok" in answer) || answer.ok !== true) {
+			throw new Error("daemon live op failed");
+		}
+		return "live" in answer ? (answer.live as LiveView | null) : null;
+	});
 }
 
 /** Opens the own or peer `jabbu.db` read-only and returns `{ homeDir, sessionDir, sessionFile }` for `originKey`. */

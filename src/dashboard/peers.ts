@@ -1,6 +1,5 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
-import { type JabbuConfig, loadConfig } from "../config";
+import type { JabbuConfig } from "../config";
+import { resolvePeer } from "./peer-config";
 
 /** Another install on this host whose monitors and open turns the dashboard reads (config `dashboard.peerHomes`), read-only. */
 export interface PeerInstall {
@@ -19,17 +18,5 @@ export interface PeerInstall {
  * still gets its monitors listed, with `<home>/workspace` and the dashboard's zone, and the reason in `configError`.
  */
 export function resolvePeers(dashboard: JabbuConfig["dashboard"], timezone: string): PeerInstall[] {
-	return (dashboard?.peerHomes ?? []).map(({ name, home }) => {
-		const fallback = { name, home, workspaceDir: join(home, "workspace"), timezone };
-		if (!existsSync(join(home, "config.json"))) return { ...fallback, configError: "config.json이 없음" };
-		try {
-			const config = loadConfig(home, { checkTokens: false });
-			return { name, home, workspaceDir: config.workspaceDir, timezone: config.timezone };
-		} catch (error) {
-			return {
-				...fallback,
-				configError: `config.json을 읽지 못함: ${error instanceof Error ? error.message : String(error)}`,
-			};
-		}
-	});
+	return (dashboard?.peerHomes ?? []).map(({ name, home }) => resolvePeer(name, home, timezone));
 }
