@@ -74,7 +74,10 @@ function createStepsDb(
 			"CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, metadata blob)",
 		);
 		const stmt = db.query("INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)");
-		for (const row of rows) stmt.run(row.idx, row.stepType, row.status, row.metadata);
+		const insertAll = db.transaction(() => {
+			for (const row of rows) stmt.run(row.idx, row.stepType, row.status, row.metadata);
+		});
+		insertAll();
 	} finally {
 		db.close();
 	}
