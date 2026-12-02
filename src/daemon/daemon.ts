@@ -505,6 +505,7 @@ export class Daemon {
 			idleStopMs: config.idleTimeoutMinutes === undefined ? undefined : config.idleTimeoutMinutes * 60_000,
 			idleKeep: idleKeepOptions(config, gateOptionsFromConfig(config).hostSessionCeiling, this.#options.hostLoad),
 			...(config.model === undefined ? {} : { defaultModel: config.model }),
+			...(config.thinking === undefined ? {} : { defaultThinking: config.thinking }),
 			onStall: (info) =>
 				void adapterOfThread(this.#ctx, info.threadRef)?.setStalled(info.threadRef, info.originKey, info.stalled),
 			onProgress: ({ originKey, threadRef, progress }) =>

@@ -42,6 +42,7 @@ import {
 import { commandReply, waitingRows } from "./mailbox-commands";
 import { ContextMemory, type LiveViewWithContext } from "./mailbox-context";
 import { judgeTurnCost, recordDailyCost, refreshTurnFileCost } from "./mailbox-cost";
+import { RefusalFallbackTracker } from "./mailbox-fallback";
 import { toolActivityText } from "./mailbox-helpers";
 import {
 	failedNotice,
@@ -179,6 +180,7 @@ export class OriginMailbox {
 	#tail: Promise<unknown> = Promise.resolve();
 	#driver: OmpSessionDriver | undefined;
 	#activeModel: string | undefined;
+	readonly #refusalFallback = new RefusalFallbackTracker();
 	readonly #context = new ContextMemory();
 	#unsubscribe: Array<() => void> = [];
 	#turn: ActiveTurn | undefined;
@@ -503,16 +505,7 @@ export class OriginMailbox {
 	 */
 	#onRetryEvent(event: OmpEvent): boolean {
 		const { log, originKey } = this.#deps;
-		if (event.type === "retry_fallback_applied") {
-			const text = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
-			log.info("retry_fallback_applied", {
-				origin: originKey,
-				from: text(event.from),
-				to: text(event.to),
-				reason: text(event.reason),
-			});
-			return true;
-		}
+		if (this.#refusalFallback.observe(event, this.#deps)) return true;
 		let errorMessage: unknown;
 		let maxAttempts = 0;
 		if (event.type === "auto_retry_start") {
@@ -1115,6 +1108,8 @@ export class OriginMailbox {
 		const { store, log, originKey } = this.#deps;
 		const row = await this.#coldResumeRotate(startRow);
 		const driver = await this.#ensureDriver(row.threadRef);
+		const restored = await this.#refusalFallback.restoreBeforeTurn(driver, this.#deps);
+		if (restored !== undefined) this.#activeModel = restored;
 		// A child started before a peer bot wrote here is kept: it is told once, in front of its next prompt.
 		const peerNotice = !this.#skipPeerNotice && store.originHasPeerInbound(originKey);
 		// Only a lane's first prompt has anything to check; every other turn goes on without an extra await.
@@ -1491,6 +1486,7 @@ export class OriginMailbox {
 		for (const off of this.#unsubscribe) off();
 		this.#unsubscribe = [];
 		this.#driver = undefined;
+		this.#refusalFallback.clear();
 	}
 
 	/** `stopFirst`: the wedged child is stopped before the drain, so a queued next row starts on a fresh child. A ledger write that throws still runs the tail: the error surfaces as `final_failed`, but queued rows drain. A `completed` final that arrives after a 3x crossing was found settles as that `cost_cap` reason instead (the abort lost the FIFO race to it). */
@@ -1674,7 +1670,10 @@ export class OriginMailbox {
 			store.recordTurnFailure({ originKey, opRef, threadRef, notice });
 			return;
 		}
-		if (command.kind === "model") this.#activeModel = undefined;
+		if (command.kind === "model") {
+			this.#activeModel = undefined;
+			this.#refusalFallback.clear();
+		}
 		store.recordAnswer({ originKey, opRef, threadRef, parts: [text] });
 		// `/queue retry` made a row pending after any drain listed its rows: send it now. An enclosing drain skips rows
 		// that are no longer pending, so the nesting cannot send anything twice.
@@ -1696,6 +1695,7 @@ export class OriginMailbox {
 				(cmd, opRef) => commandReply(this.#host, cmd, opRef, threadRef),
 				async () => {
 					this.#activeModel = undefined;
+					this.#refusalFallback.clear();
 					if (!this.#redrain) return;
 					this.#redrain = false;
 					await this.#drain();
