@@ -155,6 +155,7 @@ describe("failure patterns: whitespace gaps", () => {
 			"error code",
 			"code:",
 			"429 resets in 1 s",
+			"403 reset after 1 m",
 			"retry again in 1 m",
 		]) {
 			const started = performance.now();
@@ -171,5 +172,6 @@ describe("failure patterns: whitespace gaps", () => {
 		expect(classifyFailure(`status code${gap}402`).kind).toBe("provider_limit");
 		expect(classifyFailure(`HTTP${gap}529`).kind).toBe("transient");
 		expect(extractResetDurationOrTime(`resets in 5${gap}min`)).toBe(`${`5${gap}min`.slice(0, 40)} 뒤`);
+		expect(extractResetDurationOrTime(`reset after 5${gap}min`)).toBe(`${`5${gap}min`.slice(0, 40)} 뒤`);
 	});
 });
