@@ -3,7 +3,7 @@ import type { JabbuConfig } from "../config";
 import type { ProcessRunner } from "../dispatch/omp";
 import type { LaneReviewDeps } from "../lanes/review";
 import type { Logger } from "../log";
-import { buildFloorsPrompt } from "../safety/prompt";
+import { headlessFloorsPrompt } from "../safety/prompt";
 import { roleSoulPrompt, soulFilesOf } from "../safety/prompt-files";
 
 /**
@@ -19,7 +19,7 @@ export function reviewerDeps(
 	return {
 		ompBin: config.ompExecutable,
 		...(config.ompProfile === undefined ? {} : { ompProfile: config.ompProfile }),
-		systemPromptAppendix: buildFloorsPrompt(join(config.homeDir, "secrets"), undefined, false, false, false, {}, false),
+		systemPromptAppendix: headlessFloorsPrompt(join(config.homeDir, "secrets"), undefined, config.promptLanguage),
 		roleSoul: () =>
 			roleSoulPrompt("review", souls, (error, path) => log.warn("persona_unreadable", { path, error: String(error) })),
 		reviewsDir: join(config.homeDir, "reviews"),

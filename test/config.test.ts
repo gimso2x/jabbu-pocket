@@ -19,6 +19,7 @@ import { landModeOfRemote } from "../src/lanes/pr-land-remote";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import { PROMPT_LANGUAGES } from "../src/safety/prompt-language";
 import { daemonTestOptions } from "./helpers/disk";
 
 let home: string;
@@ -122,6 +123,21 @@ describe("loadConfig", () => {
 		expect(error.code).toBe("config_invalid");
 		expect(error.message).toContain("field=timezone");
 		expect(RESTART_FIELDS).toContain("timezone");
+	});
+
+	test("promptLanguage: absent → unset, both|ko|en kept, anything else → config error, restart-bound", () => {
+		expect("promptLanguage" in loadConfig(home)).toBe(false);
+		for (const language of PROMPT_LANGUAGES) {
+			writeConfig(baseConfig({ promptLanguage: language }));
+			expect(loadConfig(home).promptLanguage).toBe(language);
+		}
+		for (const bad of ["KO", "korean", "", 1, null, ["ko"]]) {
+			writeConfig(baseConfig({ promptLanguage: bad }));
+			const error = catchError(() => loadConfig(home));
+			expect(error.code).toBe("config_invalid");
+			expect(error.message).toContain("field=promptLanguage");
+		}
+		expect(RESTART_FIELDS).toContain("promptLanguage");
 	});
 
 	test("ompConfigOverlay: absent → unset, relative → resolved against the home, absolute kept, no file → config error", () => {

@@ -7,7 +7,7 @@ import * as discordCard from "../src/discord/card";
 import { DiscordChannel, messageOf } from "../src/discord/channel";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
-import { CARD_SKELETONS } from "../src/safety/prompt";
+import { CARD_SKELETONS } from "../src/safety/floors-text";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
 
 const OWNER = "100000000000000001";

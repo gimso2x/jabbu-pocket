@@ -2,6 +2,7 @@
 // messages carry the offending path and field names only, never file contents or values.
 import { isAbsolute } from "node:path";
 import { LANE_MODEL_TIERS } from "./model-tiers";
+import { PROMPT_LANGUAGES, type PromptLanguage } from "./safety/prompt-language";
 import { baseProblem } from "./tasks/base-ref";
 import { TASK_PATH_PATTERN } from "./tasks/docs";
 
@@ -38,6 +39,14 @@ export interface ConfigWarning {
 
 export function invalid(path: string, field: string): never {
 	throw new ConfigError("config_invalid", path, `field=${field}`);
+}
+
+/** `promptLanguage`: one of `PROMPT_LANGUAGES`; absent stays absent (the floors read it as "both"). */
+export function promptLanguageOf(configPath: string, value: unknown): PromptLanguage | undefined {
+	if (value === undefined) return undefined;
+	const language = PROMPT_LANGUAGES.find((candidate) => candidate === value);
+	if (language === undefined) invalid(configPath, "promptLanguage");
+	return language;
 }
 
 /** A gate's optional `timeoutMs`: a positive integer of at most `LANE_REVIEW_TIMEOUT_MAX_MS`. */

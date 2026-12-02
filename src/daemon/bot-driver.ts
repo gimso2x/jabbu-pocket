@@ -63,6 +63,7 @@ export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactor
 			peerTouched: omp && deps.peerTouched(origin),
 			surface: deps.floorsSurfaceFor(origin),
 			hostTools: omp,
+			...(config.promptLanguage === undefined ? {} : { promptLanguage: config.promptLanguage }),
 			now: deps.clock.now(),
 			log: deps.log,
 		});

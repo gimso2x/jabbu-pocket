@@ -30,6 +30,7 @@ import {
 	approvalActionId,
 	parseApprovalActionId,
 } from "../src/safety/approval";
+import { WAIT_INTERIM_LINE } from "../src/safety/floors-text";
 import { protectedDirs } from "../src/safety/forbidden-paths";
 import {
 	buildHostTools,
@@ -47,7 +48,6 @@ import {
 	JABBU_MAIN,
 	JABBU_NO_ENV_FILE,
 	jabbuCli,
-	WAIT_INTERIM_LINE,
 } from "../src/safety/prompt";
 import {
 	discordBinding,

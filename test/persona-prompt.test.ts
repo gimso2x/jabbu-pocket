@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { CARD_SKELETONS } from "../src/safety/floors-text";
 import {
 	buildFloorsPrompt,
-	CARD_SKELETONS,
 	FLOORS_DYNAMIC_HEADING,
 	floorsSystemPrompt,
 	jabbuCli,

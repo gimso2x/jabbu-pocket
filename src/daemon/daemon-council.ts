@@ -8,7 +8,7 @@ import { REVIEW_OVERLAY_YAML, REVIEW_TOOLS } from "../lanes/review";
 import { ledgerDay } from "../ops/cost-cap";
 import { frozenMessage } from "../ops/freeze";
 import { usd } from "../ops/turn-cap";
-import { buildFloorsPrompt } from "../safety/prompt";
+import { headlessFloorsPrompt } from "../safety/prompt";
 import { type DaemonContext, startedStore } from "./daemon-context";
 
 const COUNCIL_OUTPUT_MAX = 24_000;
@@ -34,7 +34,7 @@ export function createCouncilService(ctx: DaemonContext, run?: ProcessRunner): C
 					task,
 					cwd,
 					isolation: { configPath },
-					systemPromptAppendix: buildFloorsPrompt(join(home(), "secrets"), undefined, false, false, false, {}, false),
+					systemPromptAppendix: headlessFloorsPrompt(join(home(), "secrets"), undefined, config.promptLanguage),
 					ompBin: config.ompExecutable,
 					timeoutMs,
 					maxChars: COUNCIL_OUTPUT_MAX,

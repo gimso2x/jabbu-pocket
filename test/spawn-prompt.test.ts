@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LogFields, Logger } from "../src/log";
 import { newestSessionFile } from "../src/omp/session-heal";
+import { CARD_SKELETONS } from "../src/safety/floors-text";
 import {
 	buildFloorsPrompt,
 	FLOORS_DYNAMIC_HEADING,
@@ -17,6 +18,7 @@ import {
 	spawnSystemPrompt,
 } from "../src/safety/prompt";
 import { runBounded } from "./helpers/bounded-child";
+import { floorsScenarios } from "./helpers/floors-scenarios";
 
 const NOW = Date.parse("2026-11-11T08:00:00.000Z");
 const MINUTE = 60_000;
@@ -691,5 +693,132 @@ describe("owner docs survive a daemon restart (another key, same floors)", () =>
 		expect(text).not.toContain("OWNER-FORGED");
 		expect(lastSpawnLog().pin).toBe("none");
 		expect(records.filter((r) => r.level === "warn" && r.event === "pinned_owner_docs_unusable")).toHaveLength(1);
+	});
+});
+
+/** sha256 of every `floorsScenarios()` text before `promptLanguage` existed: "both" must reproduce them byte for byte. */
+const BOTH_GOLDEN: Record<string, string> = {
+	noOrigin: "37e4242e58369a6eb8f6e0c07c830a212d48e781345c3cfc01c8ca0ea574c870",
+	dmAskable: "63bb375085abf5f0c728be09efbbc545466f783d605c2b44c42cb96400e1fa96",
+	dmForbidden: "4ee89643355ecde03ef0712726a7b4f7eb4067a5c491fc27bdba82a95191d3f9",
+	dmNoHostTools: "f74bd3f2d2bb64df56a515b1477f3bdef144da6bdeb68e5d6327325b47d26c42",
+	dmNoZone: "13a8c4076b2917bf0fa29d5fb08b9007524ae21538196ceb91537f6ac306952d",
+	threadPeerTouched: "5a3d379028bc6fbf752d2cb89ddf4841dced437d3761e0c85cbd0ebfec1b9934",
+	threadNoLane: "3f2faaa508cf19db8c352ef9c890943c5a69b5d481a0ab1b3ccbc24d41a4ccbb",
+	lane: "6ee6176ae248ec42ce43e3d35fd166ff16194b2ec4ad1683c5a010b3c1264e94",
+	monitor: "70d868695f317929a3d364f5541337ef119369a2129e2807a56f0ae7bacb27d5",
+	worker: "692d7b20bb37d99a5c31242f730fcfb7359d5254e2ed6dbf2d2984980492d89c",
+	peerNotice: "c24975ed954b24c98003d703a03d1ad8a4260a1681df3a3cedd5d5109d588563",
+	resume: "822c795c141a5e63de5160431936cbe92916ba53c76e39522243c90f6bc13acc",
+};
+
+const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
+
+/** Sentences of `text` that carry no Hangul once code spans are dropped yet still hold an English word. */
+function englishSentences(text: string): string[] {
+	return text
+		.split(/\n|(?<=[.!?])\s+/)
+		.map((sentence) => sentence.replace(/```[^`]*```|`[^`]*`/g, "").replace(/\{"root".*$/, ""))
+		.filter((sentence) => !/[가-힣]/.test(sentence) && /[A-Za-z]{3,}/.test(sentence));
+}
+
+describe("promptLanguage", () => {
+	test("both and an absent key keep every floors text byte for byte", () => {
+		const absent = floorsScenarios();
+		const both = floorsScenarios("both");
+		expect(Object.keys(absent).sort()).toEqual(Object.keys(BOTH_GOLDEN).sort());
+		for (const [name, golden] of Object.entries(BOTH_GOLDEN)) {
+			expect(sha(absent[name] as string)).toBe(golden);
+			expect(sha(both[name] as string)).toBe(golden);
+		}
+	});
+
+	test("spawnSystemPrompt: an absent key and both give the same prompt", () => {
+		const absent = spawn({ sessionDir: sessionDir(2) });
+		expect(spawn({ sessionDir: sessionDir(3), promptLanguage: "both" })).toBe(absent);
+	});
+
+	test("ko has no English sentence and is at least 35% shorter than both", () => {
+		const both = floorsScenarios("both");
+		const ko = floorsScenarios("ko");
+		for (const [name, text] of Object.entries(ko)) {
+			// ONBOARDING-LINE is the fixture's opaque dynamic line, not floors text.
+			expect(
+				englishSentences(text).filter((sentence) => sentence !== "ONBOARDING-LINE"),
+				name,
+			).toEqual([]);
+		}
+		expect((ko.dmAskable as string).length).toBeLessThanOrEqual((both.dmAskable as string).length * 0.65);
+		const koSpawn = spawn({ sessionDir: sessionDir(4), promptLanguage: "ko" });
+		const bothSpawn = spawn({ sessionDir: sessionDir(5) });
+		expect(koSpawn).not.toContain("You are driven from");
+		expect(koSpawn.length).toBeLessThan(bothSpawn.length);
+		expect(koSpawn).toContain(OWNER_V1);
+	});
+
+	test("en has no Korean sentence of the floors, only the Korean output tokens it must reproduce", () => {
+		for (const [name, text] of Object.entries(floorsScenarios("en"))) {
+			expect(text, name).not.toMatch(/[가-힣]다[.\n]/);
+			expect(text, name).not.toContain("절대 하지 않는 일");
+		}
+		expect(floorsScenarios("en").worker).toContain("## Hard floors");
+	});
+
+	test("en keeps what the card, thread lookup, herdr intake and monitor lines tell in Korean", () => {
+		const en = floorsScenarios("en").dmAskable as string;
+		// CARD_LINE: components, per-message limits, title and label lengths, the fence and the card cap.
+		for (const part of [
+			"```card",
+			"Card, Section, Text, Fields/Field, Table, Chart (pie, bar, line, area), Divider and Image",
+		]) {
+			expect(en).toContain(part);
+		}
+		expect(en).toContain("at most 1 table and 2 charts per message");
+		expect(en).toContain("chart title 50 characters, label 20 characters");
+		expect(en).toContain("At most 3 cards per answer");
+		expect(en).toContain(CARD_SKELETONS[0]);
+		expect(en).toContain(CARD_SKELETONS[1]);
+		// discordThreadLookupLine: the db path, both tables and both columns.
+		for (const part of [
+			"/tmp/jabbu-floors-home/jabbu.db",
+			"`inbound`",
+			"`deliveries`",
+			"`thread_ref`",
+			"`origin_key`",
+		]) {
+			expect(en).toContain(part);
+		}
+		// HERDR_INTAKE_LINE: the report shape and the three result headings.
+		for (const part of [
+			"진행 보기: <링크>",
+			"`[목표]`",
+			"`[가정]`",
+			"`워커가 한 일`",
+			"`내가 한 일`",
+			"`오너가 할 일`",
+			"'없음'",
+		]) {
+			expect(en).toContain(part);
+		}
+		// monitorLine: `date`, the zone and its offset, the next fire time and once.
+		for (const part of ["`date`", "Asia/Seoul (+09:00)", "next fire time", "`once: true`"]) expect(en).toContain(part);
+	});
+
+	test("the peer notice follows the language", () => {
+		const scenarios = { both: floorsScenarios("both"), ko: floorsScenarios("ko"), en: floorsScenarios("en") };
+		expect(scenarios.en.peerNotice).not.toBe(scenarios.both.peerNotice);
+		expect(scenarios.ko.peerNotice?.length).toBeLessThan(scenarios.both.peerNotice?.length ?? 0);
+	});
+
+	test("every language keeps the dynamic lines out of the static part", () => {
+		for (const language of ["both", "ko", "en"] as const) {
+			const text = spawn({
+				sessionDir: sessionDir(6 + ["both", "ko", "en"].indexOf(language)),
+				promptLanguage: language,
+				peerTouched: true,
+			});
+			const heading = text.slice(text.lastIndexOf("\n\n## "));
+			expect(heading).toContain(language === "en" ? "This conversation" : "이 대화");
+		}
 	});
 });

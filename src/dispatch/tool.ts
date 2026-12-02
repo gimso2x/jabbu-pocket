@@ -6,8 +6,9 @@ import { redact } from "../redact";
 import type { ApprovalDetail, ApprovalResult } from "../safety/approval";
 import { scanHandoffBrief } from "../safety/handoff-risk";
 import type { HostToolDef } from "../safety/host-tools";
-import { buildFloorsPrompt } from "../safety/prompt";
+import { headlessFloorsPrompt } from "../safety/prompt";
 import { contextMapFile, skillMapNote, soulFilesOf } from "../safety/prompt-files";
+import type { PromptLanguage } from "../safety/prompt-language";
 import type { HerdrPromptInput } from "../store/db-rows";
 import { resolveTaskBase } from "../tasks/base-ref";
 import { resolveTaskBranch } from "../tasks/branch";
@@ -36,6 +37,7 @@ import { TASK_SPEC_SCHEMA } from "./task-spec-schema";
 export interface DispatchToolDeps {
 	originKey: string;
 	ompExecutable: string;
+	promptLanguage?: PromptLanguage;
 	/** Config `ompProfile` of the simple `omp -p` run (absent: the inherited agent dir). */
 	ompProfile?: string;
 	/** Config `ompConfigOverlay`: the simple `omp -p` run's `--config` (absent: none). */
@@ -501,7 +503,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 			task,
 			cwd: deps.workspaceDir,
 			...(deps.run === undefined ? {} : { run: deps.run }),
-			systemPromptAppendix: buildFloorsPrompt(secrets, deps.originKey, false, false, false, {}, false),
+			systemPromptAppendix: headlessFloorsPrompt(secrets, deps.originKey, deps.promptLanguage),
 			ompBin: deps.ompExecutable,
 			...(deps.ompProfile === undefined ? {} : { ompProfile: deps.ompProfile }),
 			...(deps.ompConfigOverlay === undefined ? {} : { overlayConfig: deps.ompConfigOverlay }),

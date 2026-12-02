@@ -123,6 +123,7 @@ function hostToolSet(ctx: DaemonContext, originKey: string, peerTouched: boolean
 		workspaceDir: config.workspaceDir,
 		extraForbiddenPaths: () => ctx.options.config.hostTools?.extraForbiddenPaths ?? [],
 		...(chatOrigin !== undefined ? { ompExecutable: config.ompExecutable } : {}),
+		...(config.promptLanguage === undefined ? {} : { promptLanguage: config.promptLanguage }),
 		...(config.ompProfile === undefined ? {} : { ompProfile: config.ompProfile }),
 		...(config.ompConfigOverlay === undefined ? {} : { ompConfigOverlay: config.ompConfigOverlay }),
 		...(channel === undefined ? {} : { channel }),
@@ -146,6 +147,7 @@ function hostToolSet(ctx: DaemonContext, originKey: string, peerTouched: boolean
 						headless: taskMailboxPort(ctx),
 						now: () => ctx.clock.now(),
 						timezone: config.timezone,
+						...(config.promptLanguage === undefined ? {} : { promptLanguage: config.promptLanguage }),
 						idStart: () => ctx.options.config.idStart, // live: each new [TASK] reads it
 						...(config.recordsRepo === undefined ? {} : { recordsRepo: config.recordsRepo }),
 						...(ctx.options.statfs === undefined
@@ -237,8 +239,7 @@ export function cwdFor(ctx: DaemonContext, originKey: string): string {
 	const lane = isLaneOrigin(originKey) ? ctx.store?.getLaneByOrigin(originKey) : undefined;
 	if (lane === undefined) return ctx.options.config.workspaceDir;
 	if (existsSync(lane.cwd)) return lane.cwd;
-	// An open lane without its worktree was damaged by hand: the live checkout must not be changed, so the child is refused.
+	// Open without its worktree: damaged by hand, so the child is refused. Landed or discarded: no worktree, and its session answers from the repository it was merged into.
 	if (lane.status !== "closed") throw new Error(`lane_worktree_missing: ${lane.name} ${lane.cwd}`);
-	// A landed or discarded lane has no worktree: its session answers later questions from the repository it was merged into.
 	return lane.meta.repo ?? ctx.options.config.workspaceDir;
 }

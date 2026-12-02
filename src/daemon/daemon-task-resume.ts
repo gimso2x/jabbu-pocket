@@ -82,7 +82,7 @@ export function taskDriver(
 			model: agy,
 			settings: agySettings(workspaces, agySecretsDirs(secretsDir)),
 			addDirs: workspaces.filter((dir) => dir !== row.worktree),
-			workerFloors: buildWorkerFloorsPrompt(secretsDir, row),
+			workerFloors: buildWorkerFloorsPrompt(secretsDir, row, config.promptLanguage),
 			logName: row.agent,
 			// The worker's session note would repeat the brief, as for a herdr worker (`startHerdrAgent`).
 			env: { ...rpcEnv.env, OMP_WIKI_NOTE_DISABLE: "1" },
@@ -99,7 +99,7 @@ export function taskDriver(
 		...(config.ompConfigOverlay === undefined ? {} : { overlayConfig: config.ompConfigOverlay }),
 		extraArgs: [
 			"--append-system-prompt",
-			buildWorkerFloorsPrompt(secretsDir, row),
+			buildWorkerFloorsPrompt(secretsDir, row, config.promptLanguage),
 			...(withWorkerModel(config.workerOmpArgs, row.workerModel) ?? []),
 		],
 		hostTools: [],
@@ -145,6 +145,7 @@ export function taskResumeDeps(ctx: DaemonContext, ledger: TaskLedger, row: Task
 		channels,
 		now: () => clock.now(),
 		timezone: config.timezone,
+		...(config.promptLanguage === undefined ? {} : { promptLanguage: config.promptLanguage }),
 		workspaceDir: config.workspaceDir,
 		contextMap: contextMapFile(config.homeDir),
 		...(config.dispatchHosts === undefined ? {} : { dispatchHosts: config.dispatchHosts }),

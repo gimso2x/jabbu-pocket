@@ -40,6 +40,7 @@ export function evalSystemPrompt(config: JabbuConfig, now: number): string {
 		true,
 		false,
 		surface,
+		config.promptLanguage,
 	);
 }
 
