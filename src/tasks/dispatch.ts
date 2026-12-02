@@ -11,6 +11,7 @@ import { type StartCapacity, startCapacity } from "../ops/start-capacity";
 import { redact } from "../redact";
 import { buildWorkerFloorsPrompt } from "../safety/prompt";
 import type { PersonaFiles } from "../safety/prompt-files";
+import type { PromptLanguage } from "../safety/prompt-language";
 import type { HerdrPromptInput } from "../store/db-rows";
 import { type BaseInfo, resolveTaskBase } from "./base-ref";
 import { summarizeJudgement } from "./checker";
@@ -52,6 +53,8 @@ export interface TaskDispatchDeps {
 	now(): number;
 	/** The bot's zone (`config.timezone`): document times and the worker prompt's offset. */
 	timezone: string;
+	/** Config `promptLanguage` of the agy worker prompt's floors (absent: "both"). */
+	promptLanguage?: PromptLanguage;
 	/** Config `idStart` as of now (a getter: a reload applies to the next [TASK]). */
 	idStart?: () => number | undefined;
 	workspaceDir: string;
@@ -150,7 +153,8 @@ async function startHerdrAgent(
 	// An agy worker is local only (the trial's bound, `resolveAgyWorker`). agy takes no system prompt flag: its floors go
 	// ahead of the first prompt of every start, a new one and a restart by resume alike.
 	const agy = agyModelOf(row.workerModel);
-	const task = agy === undefined ? prompt : `${buildWorkerFloorsPrompt(deps.secretsDir, row)}\n\n${prompt}`;
+	const task =
+		agy === undefined ? prompt : `${buildWorkerFloorsPrompt(deps.secretsDir, row, deps.promptLanguage)}\n\n${prompt}`;
 	// The model fixed at registration, on a start and on every restart by resume alike.
 	const agentArgs =
 		agy === undefined

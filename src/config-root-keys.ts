@@ -44,5 +44,6 @@ export const ROOT_KEYS = new Set([
 	"lanes",
 	"candidates",
 	"timezone",
+	"promptLanguage",
 	"apply",
 ]);

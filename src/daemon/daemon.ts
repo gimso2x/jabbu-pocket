@@ -411,7 +411,6 @@ export class Daemon {
 			recovered_inflight: store.recoveredInflight,
 		});
 		for (const { field, reason } of config.warnings ?? []) log.warn("config_warning", { field, reason });
-
 		// Rows of a removed platform (`slack/…`, `teams/…`) have no adapter to answer on: close them without running a turn.
 		for (const state of ["pending", "dispatched"] as const) {
 			for (const row of store.listInbound({ state })) {
@@ -466,6 +465,7 @@ export class Daemon {
 			store,
 			clock: this.#clock,
 			timezone: config.timezone,
+			...(config.promptLanguage === undefined ? {} : { promptLanguage: config.promptLanguage }),
 			log,
 			sessionsRoot,
 			sessionBackupsRoot: join(config.homeDir, "session-backups"),

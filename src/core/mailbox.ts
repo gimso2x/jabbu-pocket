@@ -1217,7 +1217,7 @@ export class OriginMailbox {
 		if (rotated) store.deleteCursor(rotationCursorKey(originKey));
 		const coldResume = this.#coldResume;
 		this.#coldResume = undefined;
-		const blocks: string[] = peerNotice ? [peerTouchedTurnNotice(originKey)] : [];
+		const blocks: string[] = peerNotice ? [peerTouchedTurnNotice(originKey, this.#deps.promptLanguage)] : [];
 		// The rotation block already holds the thread head the fresh-session block would give.
 		const context = coldResume
 			? coldResumeContextBlock(this.#deps, row, coldResume)

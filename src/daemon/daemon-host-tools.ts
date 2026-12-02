@@ -41,13 +41,9 @@ export function floorsSurfaceFor(ctx: DaemonContext, originKey: string): FloorsS
 	const lanePlatform = lane === undefined ? undefined : platformOfThreadRef(lane.threadRef);
 	if (lanePlatform !== undefined) return { lanePlatform, laneCwd: cwdFor(ctx, originKey) };
 	// A persona session's monitor line quotes the bot's zone and the offset in force when it starts.
+	const { config } = ctx.options;
 	const timezone = isPersonaOrigin(originKey)
-		? {
-				timezone: {
-					name: ctx.options.config.timezone,
-					offset: offsetLabel(ctx.clock.now(), ctx.options.config.timezone),
-				},
-			}
+		? { timezone: { name: config.timezone, offset: offsetLabel(ctx.clock.now(), config.timezone) } }
 		: {};
 	const ref = parseChatOrigin(originKey);
 	const noLaneChannel =
@@ -57,7 +53,6 @@ export function floorsSurfaceFor(ctx: DaemonContext, originKey: string): FloorsS
 		laneChannelOf(ctx, originKey, ref.conversationId) === undefined &&
 		!peerTouched(ctx, originKey);
 	// The peer bots of the conversation's platform in its mention syntax (Discord's `channels.discord.peerBots`; none elsewhere).
-	const { config } = ctx.options;
 	const peerBots = ref?.platform === "discord" ? config.channels.discord?.peerBots : undefined;
 	const port = ctx.options.channels.find((binding) => binding.port.platform === ref?.platform)?.port;
 	const peers =
@@ -123,6 +118,7 @@ function hostToolSet(ctx: DaemonContext, originKey: string, peerTouched: boolean
 		workspaceDir: config.workspaceDir,
 		extraForbiddenPaths: () => ctx.options.config.hostTools?.extraForbiddenPaths ?? [],
 		...(chatOrigin !== undefined ? { ompExecutable: config.ompExecutable } : {}),
+		...(config.promptLanguage === undefined ? {} : { promptLanguage: config.promptLanguage }),
 		...(config.ompProfile === undefined ? {} : { ompProfile: config.ompProfile }),
 		...(config.ompConfigOverlay === undefined ? {} : { ompConfigOverlay: config.ompConfigOverlay }),
 		...(channel === undefined ? {} : { channel }),
@@ -146,6 +142,7 @@ function hostToolSet(ctx: DaemonContext, originKey: string, peerTouched: boolean
 						headless: taskMailboxPort(ctx),
 						now: () => ctx.clock.now(),
 						timezone: config.timezone,
+						...(config.promptLanguage === undefined ? {} : { promptLanguage: config.promptLanguage }),
 						idStart: () => ctx.options.config.idStart, // live: each new [TASK] reads it
 						...(config.recordsRepo === undefined ? {} : { recordsRepo: config.recordsRepo }),
 						...(ctx.options.statfs === undefined

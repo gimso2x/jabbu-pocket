@@ -36,11 +36,13 @@ import {
 	optionalArgList,
 	optionalInt,
 	optionalString,
+	promptLanguageOf,
 	requiredString,
 } from "./config-validate";
 import { parseWebChannel, WEB_OWNER_USER_ID, type WebChannelConfig } from "./config-web";
 import { validAllowedHosts } from "./dashboard/host-guard";
 import type { LaneModelTiers } from "./model-tiers";
+import type { PromptLanguage } from "./safety/prompt-language";
 import type { LaneReviewConfident } from "./tasks/auto-land-policy";
 import { TASK_RISKS, type TaskRisk } from "./tasks/docs";
 import { hostTimezone, isTimezone } from "./time";
@@ -168,6 +170,7 @@ export interface JabbuConfig {
 	 * loaded config: the file's value, else the host zone (`UTC` when the host reports none).
 	 */
 	timezone: string;
+	promptLanguage?: PromptLanguage; // safety floors language: "both" (default), "ko" or "en"; restart needed
 	/** Child agent behind chat origins: omp (`omp --mode rpc`) or the Antigravity CLI. Default "omp". */
 	agent?: AgentKind;
 	/** Absolute agy CLI path for `agent: "agy"`; default resolves `agy` on the child PATH. */
@@ -1069,6 +1072,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	if (model !== undefined) config.model = model;
 	if (thinking !== undefined) config.thinking = thinking;
 	if (agent !== undefined) config.agent = agent;
+	const promptLanguage = promptLanguageOf(configPath, root.promptLanguage);
+	if (promptLanguage !== undefined) config.promptLanguage = promptLanguage;
 	if (agyExecutable !== undefined) config.agyExecutable = agyExecutable;
 	if (agyAccounts !== undefined) config.agyAccounts = agyAccounts;
 	if (agyMcpServers !== undefined) config.agyMcpServers = agyMcpServers;

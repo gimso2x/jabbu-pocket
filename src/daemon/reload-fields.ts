@@ -54,6 +54,8 @@ export const RESTART_FIELDS = [
 	"workspaceDir",
 	// Day keys, prompts and monitor tool descriptions take it when the daemon starts.
 	"timezone",
+	// The safety floors text is pinned per conversation epoch and built when a child spawns, with the language fixed at boot.
+	"promptLanguage",
 	"agent",
 	"agyExecutable",
 	"model",
