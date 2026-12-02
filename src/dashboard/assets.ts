@@ -24,8 +24,8 @@ export const WEB_MANIFEST = JSON.stringify({
 	start_url: "./",
 	scope: "./",
 	display: "standalone",
-	background_color: "#0D0F12",
-	theme_color: "#15181D",
+	background_color: "#0F100E",
+	theme_color: "#171915",
 	lang: "ko",
 	icons: [
 		{ src: "icons/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },

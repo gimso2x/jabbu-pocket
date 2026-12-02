@@ -8,33 +8,33 @@
 
 /** The dark palette: applied by the OS preference unless the page forces light, and by `data-theme="dark"`. */
 const DARK_TOKENS = `color-scheme: dark;
-  --c-bg: #0D0F12; --c-surface: #15181D; --c-hover: #1C2027;
-  --c-line: #262B33; --c-line-strong: #383F4B;
-  --c-text-1: #F3F4F6; --c-text-2: #C2C8D0; --c-text-3: #969FA9;
-  --c-brand-text: #58A6FF; --c-btn-bg: #1F6FEB; --c-btn-fg: #FFFFFF;
-  --c-danger: #F87171; --c-danger-tint: #351619; --c-danger-tint-text: #FCA5A5;
-  --c-success-tint: #102C22; --c-success-tint-text: #6EE7B7;
-  --c-warning-tint: #31210E; --c-warning-tint-text: #FCD34D;
-  --c-info-tint: #16243E; --c-info-tint-text: #93C5FD;
-  --c-focus: #58A6FF;
-  --c-tw-agent: #94A3B8; --c-tw-llm: #A78BFA; --c-tw-tool: #2DD4BF;
-  --c-backdrop: rgba(0, 0, 0, 0.65);`;
+  --c-bg: #0F100E; --c-surface: #171915; --c-hover: #21241E;
+  --c-line: #292D25; --c-line-strong: #3D4237;
+  --c-text-1: #F4F4EF; --c-text-2: #C5C8BE; --c-text-3: #969C8E;
+  --c-brand-text: #D4F268; --c-btn-bg: #D4F268; --c-btn-fg: #141513;
+  --c-danger: #F87171; --c-danger-tint: #361618; --c-danger-tint-text: #FCA5A5;
+  --c-success-tint: #122A20; --c-success-tint-text: #6EE7B7;
+  --c-warning-tint: #351E10; --c-warning-tint-text: #F5A362;
+  --c-info-tint: #212B14; --c-info-tint-text: #D4F268;
+  --c-focus: #D4F268;
+  --c-tw-agent: #A3A89C; --c-tw-llm: #E87B3E; --c-tw-tool: #D4F268;
+  --c-backdrop: rgba(0, 0, 0, 0.72); --p-shadow: 0 2px 12px rgb(0 0 0 / 0.30);`;
 
 /** Light & dark tokens, high-density typography, 1px border cards, modals, skeleton and reduced-motion rules. */
 export const STYLE = `
 :root, :root[data-theme="light"] {
   color-scheme: light;
-  --c-bg: #F3F4F6; --c-surface: #FFFFFF; --c-hover: #F8F9FA;
-  --c-line: #E1E4E8; --c-line-strong: #C8CDD4;
-  --c-text-1: #111315; --c-text-2: #3A3F45; --c-text-3: #525860;
-  --c-brand-text: #0860CA; --c-btn-bg: #0860CA; --c-btn-fg: #FFFFFF;
+  --c-bg: #ECECE8; --c-surface: #FFFFFF; --c-hover: #F5F5F1;
+  --c-line: #DFDFD7; --c-line-strong: #C5C6BB;
+  --c-text-1: #141513; --c-text-2: #3E4239; --c-text-3: #595E53;
+  --c-brand-text: #456000; --c-btn-bg: #D4F268; --c-btn-fg: #141513;
   --c-danger: #B91C1C; --c-danger-tint: #FEE2E2; --c-danger-tint-text: #991B1B;
   --c-success-tint: #DCFCE7; --c-success-tint-text: #14532D;
-  --c-warning-tint: #FEF3C7; --c-warning-tint-text: #78350F;
-  --c-info-tint: #DBEAFE; --c-info-tint-text: #1E40AF;
-  --c-focus: #0860CA;
-  --c-tw-agent: #64748B; --c-tw-llm: #7C3AED; --c-tw-tool: #0D9488;
-  --c-backdrop: rgba(15, 18, 22, 0.45);
+  --c-warning-tint: #FFEDD5; --c-warning-tint-text: #9A3412;
+  --c-info-tint: #ECFCCB; --c-info-tint-text: #365314;
+  --c-focus: #456000;
+  --c-tw-agent: #64685E; --c-tw-llm: #C2581E; --c-tw-tool: #456000;
+  --c-backdrop: rgba(20, 21, 19, 0.45); --p-shadow: 0 2px 10px rgb(20 21 19 / 0.05);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) { ${DARK_TOKENS} }
@@ -53,7 +53,7 @@ export const STYLE = `
   --sp-half: 2px; --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-6: 24px; --sp-8: 32px;
   --page-x: var(--sp-4); --block-gap: var(--sp-3); --row-py: var(--sp-2);
   --stack-s: var(--sp-2); --stack-m: var(--sp-3); --stack-l: var(--sp-6);
-  --r-xs: 2px; --r-s: 4px; --r-m: 6px; --r-l: 8px; --r-pill: 999px;
+  --r-xs: 3px; --r-s: 8px; --r-m: 12px; --r-l: 14px; --r-pill: 999px; --p-lime: #D4F268; --p-tangerine: #E87B3E; --p-ink: #141513;
   --nav-w: 196px; --search-w: 220px;
   --dur-panel: 180ms; --dur-fast: 150ms; --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
 }
@@ -62,7 +62,7 @@ html { -webkit-text-size-adjust: 100%; }
 body {
   font-family: var(--font); letter-spacing: var(--tracking);
   font-size: var(--fs-body); font-weight: var(--fw-body); line-height: var(--lh-body);
-  color: var(--c-text-1); background: var(--c-surface);
+  color: var(--c-text-1); background: var(--c-bg);
   -webkit-font-smoothing: antialiased;
   font-variant-numeric: tabular-nums;
   word-break: keep-all; overflow-wrap: anywhere;
