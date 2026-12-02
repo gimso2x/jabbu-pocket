@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { ConfigError } from "../src/config";
 import { councilOf } from "../src/config-council";
 import { parseCommand } from "../src/core/types";
+import type { DaemonContext } from "../src/daemon/daemon-context";
+import { createCouncilService } from "../src/daemon/daemon-council";
 import { LIVE_FIELDS } from "../src/daemon/reload-fields";
 import { type CouncilCall, type CouncilCallInput, oneLine, runCouncil } from "../src/dispatch/council";
 import { COUNCIL_UNCONFIGURED_TEXT, CouncilService, type CouncilServiceDeps } from "../src/dispatch/council-run";
@@ -262,6 +267,31 @@ describe("council cost accounting", () => {
 		expect(argv.slice(-4)).toEqual(["--mode", "json", "--", "T"]);
 		expect(result).toMatchObject({ ok: true, output: "final answer", calls: 2 });
 		expect(result.costUsd).toBeCloseTo(0.3);
+	});
+});
+
+describe("createCouncilService", () => {
+	test("a logger the daemon sets after creating the service is the one a request uses", async () => {
+		let log: { info: (event: string) => void; warn: (event: string) => void } | undefined;
+		const events: string[] = [];
+		const home = mkdtempSync(join(tmpdir(), "jabbu-council-svc-"));
+		const ctx = {
+			options: { config: { homeDir: home, timezone: "UTC", council: { models: ["a/one", "b/two"] } } },
+			clock: { now: () => 0 },
+			frozen: () => undefined,
+			get log() {
+				return log;
+			},
+		} as unknown as DaemonContext;
+		const service = createCouncilService(ctx, async () => ({ code: 1, stdout: "", stderr: "x" }) as never);
+		log = { info: (event) => events.push(event), warn: (event) => events.push(event) };
+		try {
+			expect(await service.request("o", "t", "Q?")).toContain("협의를 시작했습니다");
+			expect(events).toContain("council_started");
+			await service.idle();
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
 	});
 });
 

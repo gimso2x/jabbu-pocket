@@ -86,6 +86,9 @@ export function createCouncilService(ctx: DaemonContext, run?: ProcessRunner): C
 			}
 		},
 		now: () => ctx.clock.now(),
-		log: ctx.log,
+		// 데몬은 로거를 이 서비스를 만든 뒤에 넣으므로 쓸 때 읽는다(만들 때 읽으면 undefined).
+		get log() {
+			return ctx.log;
+		},
 	});
 }
