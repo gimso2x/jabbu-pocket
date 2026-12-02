@@ -204,6 +204,7 @@ describe("ci.yml", () => {
 		expect(workflow.jobs["e2e-omp-mock"]["runs-on"]).toBe("ubuntu-24.04");
 		expect(workflow.jobs["e2e-omp-mock-arm64"]["runs-on"]).toBe("ubuntu-24.04-arm");
 		expect(workflow.jobs["test-wsl"]["runs-on"]).toBe("windows-2025");
+		expect(workflow.jobs["test-wsl"].if).toBe("github.event_name != 'pull_request'");
 		expect(workflow.jobs["test-windows-smoke"]["runs-on"]).toBe("windows-2025");
 		expect(workflow.jobs["ci-required"]["runs-on"]).toBe("ubuntu-24.04");
 		const finding = workflow.jobs["finding-gate"];
