@@ -92,6 +92,7 @@ export const CHAT_RENDER_SCRIPT = `
       }
       if (m.role === "status") {
         let deleted = false, final = false;
+        // catch-ok: a malformed card keeps deleted/final false, so the row renders as a plain status line
         if (m.cardJson) { try { const c = JSON.parse(m.cardJson); deleted = Boolean(c.deleted); final = Boolean(c.final); } catch {} }
         const st = document.createElement("div");
         st.className = "wc-msg-status" + (deleted ? " is-deleted" : "") + (final ? " is-final" : "");
@@ -209,6 +210,7 @@ export const CHAT_RENDER_SCRIPT = `
     const hit = threads.find((t) => t.thread === msg.thread);
     if (msg.role === "status") {
       let del = false;
+      // catch-ok: a malformed card keeps del false, so the row stays in progress
       if (msg.cardJson) { try { const c = JSON.parse(msg.cardJson); del = Boolean(c.deleted) || Boolean(c.final); } catch {} }
       if (hit) hit.inProgress = !del;
       return;

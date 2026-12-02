@@ -103,6 +103,7 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 				}
 			},
 		};
+		// catch-ok: storage unusable at probe time; unreadStore stays null, which turns the read marks off
 	} catch {}
 	// The entry the read marks last recorded as opened (kind:id), so opening it marks it read once.
 	let seenOpen = "";
@@ -117,6 +118,7 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 		if (save) {
 			try {
 				localStorage.setItem("jabbu-theme", valid);
+				// catch-ok: the theme still applies for this page when storage is blocked; only persistence is lost
 			} catch {}
 		}
 		document.documentElement.setAttribute("data-theme", resolveTheme(valid));
@@ -144,6 +146,7 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 			try {
 				await navigator.clipboard.writeText(value);
 				ok = true;
+				// catch-ok: a refused clipboard write falls through to the execCommand fallback below
 			} catch {}
 		}
 		if (!ok) {
@@ -156,6 +159,7 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 				area.select();
 				ok = document.execCommand("copy");
 				area.remove();
+				// catch-ok: ok stays false and the toast reports 복사 실패
 			} catch {}
 		}
 		showToast((label || "값") + (ok ? " 복사됨: " + value : " 복사 실패"), ok ? action : undefined);
