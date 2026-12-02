@@ -55,7 +55,7 @@ import {
 	turnPeerOf,
 } from "./mailbox-notices";
 import { markOrPark, parkUncertain } from "./mailbox-park";
-import { purposeBlockOf, setHome } from "./mailbox-purpose";
+import { purposeMemo, setHome } from "./mailbox-purpose";
 import {
 	beginSend,
 	parkInterruptedSends,
@@ -206,6 +206,7 @@ export class OriginMailbox {
 	#cache = new CacheMonitor();
 	#cacheNoticedAt: number | undefined;
 	#coldWarned: CacheBaseline | undefined;
+	#purpose = purposeMemo();
 	/** Set by a cold-resume rotation: the turn's first prompt re-feeds the previous epoch (`coldResumeContextBlock`). */
 	#coldResume: { previousEpoch: number; previousFile: string | undefined } | undefined;
 	/** The session file's digests when the live child was spawned: `child_restart` misses name their cause from it. */
@@ -1238,7 +1239,7 @@ export class OriginMailbox {
 		}
 		const threadContext = await this.#threadContextBlock(row);
 		if (threadContext !== null) blocks.push(threadContext);
-		const purposeBlock = purposeBlockOf(this.#deps);
+		const purposeBlock = this.#purpose(this.#deps, fresh || rotated || coldResume !== undefined);
 		if (purposeBlock !== null) blocks.push(purposeBlock);
 		const channel = parseChatOrigin(originKey)?.conversationId;
 		// A peer bot's request never pulls recall: its fixed header would match other peer rows as rare words.
