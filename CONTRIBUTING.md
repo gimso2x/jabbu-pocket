@@ -9,7 +9,7 @@
 ```sh
 bun install
 bun test          # 0 fail이어야 합니다(실제 omp E2E는 기본으로 건너뜁니다)
-bun run check     # biome check → tsc → test-sleeps → check-loc → check-layers → tla-covered
+bun run check     # biome check → tsc → test-sleeps → check-loc → check-layers → tla-covered → check-doc-drift(문서가 말하는 명령·설정 키·경로·링크·게이트 이름과 개수가 코드와 맞는지)
 bun run knip      # 쓰이지 않는 export 검사
 ```
 

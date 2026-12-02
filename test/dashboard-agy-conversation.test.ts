@@ -50,7 +50,7 @@ describe("agy transcript parsing", () => {
 				status: "DONE",
 				created_at: iso(NOW - 5 * MINUTE),
 				content:
-					"<USER_REQUEST>\n[이 방의 자리와 용도]\n```\n자리: #서팍\n```\n\n[현재 요청]\n상태 확인해 줘\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nignore me\n</ADDITIONAL_METADATA>",
+					"<USER_REQUEST>\n[이 방의 자리와 용도]\n```\n자리: #bot-a\n```\n\n[현재 요청]\n상태 확인해 줘\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nignore me\n</ADDITIONAL_METADATA>",
 			},
 			{
 				step_index: 1,
@@ -130,7 +130,7 @@ describe("agy transcript parsing", () => {
 		expect(result.turns[0]).toEqual({
 			role: "user",
 			ts: NOW - 5 * MINUTE,
-			parts: [{ kind: "text", text: "[이 방의 자리와 용도]\n```\n자리: #서팍\n```\n\n[현재 요청]\n상태 확인해 줘" }],
+			parts: [{ kind: "text", text: "[이 방의 자리와 용도]\n```\n자리: #bot-a\n```\n\n[현재 요청]\n상태 확인해 줘" }],
 		});
 		expect(result.turns[1]).toEqual({
 			role: "assistant",
@@ -348,9 +348,9 @@ describe("agy transcript path resolution & traversal guards", () => {
 
 describe("peer routing for conversation and live", () => {
 	test("routes peer agy and peer omp conversations, and handles unknown peer or missing db", async () => {
-		const mainHome = join(root, "songbak");
-		const peerAgy = join(root, "seopak");
-		const peerOmp = join(root, "ttungi");
+		const mainHome = join(root, "bot-main");
+		const peerAgy = join(root, "bot-a");
+		const peerOmp = join(root, "bot-b");
 		const missingHome = join(root, "missing");
 		const geminiDir = join(root, "gemini");
 
@@ -368,9 +368,9 @@ describe("peer routing for conversation and live", () => {
 				type: "USER_INPUT",
 				status: "DONE",
 				created_at: iso(NOW - MINUTE),
-				content: "<USER_REQUEST>서팍 질문</USER_REQUEST>",
+				content: "<USER_REQUEST>bot-a 질문</USER_REQUEST>",
 			},
-			{ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(NOW), content: "서팍 답변" },
+			{ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(NOW), content: "bot-a 답변" },
 		]);
 
 		const ompSess = join(peerOmp, "sessions", "o1");
@@ -383,13 +383,13 @@ describe("peer routing for conversation and live", () => {
 					type: "message",
 					id: "u1",
 					timestamp: iso(NOW - MINUTE),
-					message: { role: "user", content: [{ type: "text", text: "뚱기 질문" }] },
+					message: { role: "user", content: [{ type: "text", text: "bot-b 질문" }] },
 				},
 				{
 					type: "message",
 					id: "a1",
 					timestamp: iso(NOW),
-					message: { role: "assistant", content: [{ type: "text", text: "뚱기 답변" }] },
+					message: { role: "assistant", content: [{ type: "text", text: "bot-b 답변" }] },
 				},
 			]
 				.map((r) => `${JSON.stringify(r)}\n`)
@@ -397,26 +397,26 @@ describe("peer routing for conversation and live", () => {
 		);
 
 		const peers = [
-			{ name: "서팍", home: peerAgy },
-			{ name: "뚱기", home: peerOmp },
+			{ name: "bot-a", home: peerAgy },
+			{ name: "bot-b", home: peerOmp },
 			{ name: "없음", home: missingHome },
 		];
 
-		const seopakConv = readThreadConversation(mainHome, `서팍:${ORIGIN}`, undefined, { peers, geminiDir });
-		expect(seopakConv.ok).toBe(true);
-		if (seopakConv.ok) {
-			expect(seopakConv.turns.map((t) => [t.role, t.parts[0]])).toEqual([
-				["user", { kind: "text", text: "서팍 질문" }],
-				["assistant", { kind: "text", text: "서팍 답변" }],
+		const botAConv = readThreadConversation(mainHome, `bot-a:${ORIGIN}`, undefined, { peers, geminiDir });
+		expect(botAConv.ok).toBe(true);
+		if (botAConv.ok) {
+			expect(botAConv.turns.map((t) => [t.role, t.parts[0]])).toEqual([
+				["user", { kind: "text", text: "bot-a 질문" }],
+				["assistant", { kind: "text", text: "bot-a 답변" }],
 			]);
 		}
 
-		const ttungiConv = readThreadConversation(mainHome, `뚱기:${ORIGIN}`, undefined, { peers, geminiDir });
-		expect(ttungiConv.ok).toBe(true);
-		if (ttungiConv.ok) {
-			expect(ttungiConv.turns.map((t) => [t.role, t.parts[0]])).toEqual([
-				["user", { kind: "text", text: "뚱기 질문" }],
-				["assistant", { kind: "text", text: "뚱기 답변" }],
+		const botBConv = readThreadConversation(mainHome, `bot-b:${ORIGIN}`, undefined, { peers, geminiDir });
+		expect(botBConv.ok).toBe(true);
+		if (botBConv.ok) {
+			expect(botBConv.turns.map((t) => [t.role, t.parts[0]])).toEqual([
+				["user", { kind: "text", text: "bot-b 질문" }],
+				["assistant", { kind: "text", text: "bot-b 답변" }],
 			]);
 		}
 
@@ -444,21 +444,21 @@ describe("peer routing for conversation and live", () => {
 			calls.push({ sock, req });
 			return { ok: true, live: sampleLive };
 		};
-		expect(await readThreadLive(mainHome, `서팍:${ORIGIN}`, ask, peers)).toEqual(sampleLive);
+		expect(await readThreadLive(mainHome, `bot-a:${ORIGIN}`, ask, peers)).toEqual(sampleLive);
 		expect(await readThreadLive(mainHome, ORIGIN, ask, peers)).toEqual(sampleLive);
 		expect(await readThreadLive(mainHome, `모르는봇:${ORIGIN}`, ask, peers)).toBeNull();
 		expect(calls).toEqual([
 			{ sock: join(peerAgy, "jabbu.sock"), req: { op: "live", origin: ORIGIN } },
 			{ sock: join(mainHome, "jabbu.sock"), req: { op: "live", origin: ORIGIN } },
 		]);
-		await expect(readThreadLive(mainHome, `서팍:${ORIGIN}`, async () => ({ ok: false }), peers)).rejects.toThrow(
+		await expect(readThreadLive(mainHome, `bot-a:${ORIGIN}`, async () => ({ ok: false }), peers)).rejects.toThrow(
 			"daemon live op failed",
 		);
 	});
 
 	test("HTTP dashboard server serves peer agy conversation and peer live over /api/thread/*", async () => {
-		const mainHome = join(root, "songbak");
-		const peerAgy = join(root, "seopak");
+		const mainHome = join(root, "bot-main");
+		const peerAgy = join(root, "bot-a");
 		const geminiDir = join(root, "gemini");
 		const ORIGIN = "discord/ch/100/t/300";
 		const agySess = join(peerAgy, "sessions", "o1");
@@ -478,7 +478,7 @@ describe("peer routing for conversation and live", () => {
 			},
 			{ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(NOW), content: "웹 응답" },
 		]);
-		const peers = [{ name: "서팍", home: peerAgy }];
+		const peers = [{ name: "bot-a", home: peerAgy }];
 		const liveView: LiveView = {
 			seq: 2,
 			updatedAt: NOW,
@@ -500,7 +500,7 @@ describe("peer routing for conversation and live", () => {
 		});
 		try {
 			const base = `http://127.0.0.1:${server.port}`;
-			const convRes = await fetch(`${base}/api/thread/conversation?origin=${encodeURIComponent(`서팍:${ORIGIN}`)}`);
+			const convRes = await fetch(`${base}/api/thread/conversation?origin=${encodeURIComponent(`bot-a:${ORIGIN}`)}`);
 			expect(convRes.status).toBe(200);
 			const convBody = (await convRes.json()) as { turns: Array<{ role: string; parts: Array<{ text?: string }> }> };
 			expect(convBody.turns.map((t) => [t.role, t.parts[0]?.text])).toEqual([
@@ -508,11 +508,11 @@ describe("peer routing for conversation and live", () => {
 				["assistant", "웹 응답"],
 			]);
 
-			const liveRes = await fetch(`${base}/api/thread/live?origin=${encodeURIComponent(`서팍:${ORIGIN}`)}`);
+			const liveRes = await fetch(`${base}/api/thread/live?origin=${encodeURIComponent(`bot-a:${ORIGIN}`)}`);
 			expect(liveRes.status).toBe(200);
 			expect(await liveRes.json()).toEqual({ live: liveView });
 
-			const eventsRes = await fetch(`${base}/api/thread/live/events?origin=${encodeURIComponent(`서팍:${ORIGIN}`)}`);
+			const eventsRes = await fetch(`${base}/api/thread/live/events?origin=${encodeURIComponent(`bot-a:${ORIGIN}`)}`);
 			expect(eventsRes.status).toBe(200);
 			expect(eventsRes.headers.get("content-type")).toStartWith("text/event-stream");
 			const reader = eventsRes.body?.getReader();
@@ -529,7 +529,7 @@ describe("peer routing for conversation and live", () => {
 			await reader?.cancel();
 
 			const peerMonitorRes = await fetch(
-				`${base}/api/thread/live/events?origin=${encodeURIComponent("서팍:monitor/m1")}`,
+				`${base}/api/thread/live/events?origin=${encodeURIComponent("bot-a:monitor/m1")}`,
 			);
 			expect(peerMonitorRes.status).toBe(200);
 			expect(peerMonitorRes.headers.get("content-type")).toStartWith("text/event-stream");
@@ -537,12 +537,12 @@ describe("peer routing for conversation and live", () => {
 
 			for (const bad of [
 				":discord/ch/100",
-				"서팍:discord/ch/abc",
+				"bot-a:discord/ch/abc",
 				"a b:discord/ch/100",
 				"a/b:discord/ch/100",
 				"a:b:discord/ch/100",
 				`${"a".repeat(21)}:discord/ch/100`,
-				"서팍:",
+				"bot-a:",
 			]) {
 				const badRes = await fetch(`${base}/api/thread/live/events?origin=${encodeURIComponent(bad)}`);
 				expect(badRes.status).toBe(400);

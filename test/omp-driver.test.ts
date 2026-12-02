@@ -1,6 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { StallEscalation } from "../src/core/mailbox";
 import { OWNER_STOPPED_TEXT } from "../src/core/mailbox-notices";
@@ -22,14 +21,11 @@ import { ExtensionUiTap } from "../src/omp/rpc-ui-tap";
 import { redact } from "../src/redact";
 import type { HostToolDef } from "../src/safety/host-tools";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 import { within } from "./helpers/within";
 
 const tempDirs: string[] = [];
-function tempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
+const tempDir = (prefix: string): string => trackedTempDir(tempDirs, prefix);
 afterAll(() => {
 	for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
 });
@@ -719,6 +715,7 @@ test("a bare FakeOmpPeer answers the discovery commands like real omp", async ()
 		expect(await driver.thinkingLevels()).toEqual(["off", "low", "medium", "high"]);
 		expect(await driver.availableCommands()).toEqual([
 			{ name: "super", source: "extension", description: "Run the super workflow" },
+			{ name: "superstack", source: "extension", description: "Run the superstack workflow" },
 			{ name: "super-graph", source: "extension", description: "Run the super-graph workflow" },
 			{ name: "super-plan", source: "extension", description: "Run the super-plan workflow" },
 			{ name: "super-loop", source: "extension", description: "Run the super-loop workflow" },
@@ -893,6 +890,78 @@ test("qa-h n79: an ordinary prompt response (no agentInvoked:false) still waits 
 		peer.push(promptResult(opRef, "completed"));
 		await untilFinals(1);
 		expect(finals).toEqual([{ opRef, status: "completed", text: "fake assistant text" }]);
+	} finally {
+		await driver.stop();
+	}
+});
+
+test("a local slash command without command_output falls back to notify messages emitted during its prompt", async () => {
+	const peer = new FakeOmpPeer();
+	peer.replies.set("prompt", () => "hold");
+	const { driver, finals, untilFinals, readAll } = await startPeerDriver(peer);
+	try {
+		// Startup notify before any prompt must not leak into a later local command.
+		peer.push({
+			type: "extension_ui_request",
+			id: "n0",
+			method: "notify",
+			message: "Startup notice",
+			notifyType: "info",
+		});
+		await readAll();
+
+		const p1 = driver.prompt("/superstack");
+		const c1 = await peer.command((c) => c.type === "prompt");
+		peer.push({
+			type: "extension_ui_request",
+			id: "n1",
+			method: "notify",
+			message: "Superstack enabled for this branch.",
+			notifyType: "info",
+		});
+		peer.respond(c1, { data: { agentInvoked: false } });
+		const op1 = await p1;
+		await untilFinals(1);
+		expect(finals[0]).toEqual({ opRef: op1, status: "completed", text: "Superstack enabled for this branch." });
+
+		// Mid-turn notify after agentInvoked: true must not leak into the next no-output local command.
+		const p2 = driver.prompt("hi");
+		const c2 = await peer.command((c) => c.type === "prompt" && c.id !== op1);
+		peer.respond(c2, { data: { agentInvoked: true } });
+		const op2 = await p2;
+		peer.push({
+			type: "extension_ui_request",
+			id: "n2",
+			method: "notify",
+			message: "Mid-turn notice",
+			notifyType: "info",
+		});
+		await readAll();
+		peer.push(promptResult(op2, "completed"));
+		await untilFinals(2);
+
+		const p3 = driver.prompt("/clear-todos");
+		const c3 = await peer.command((c) => c.type === "prompt" && c.id !== op1 && c.id !== op2);
+		peer.respond(c3, { data: { agentInvoked: false } });
+		const op3 = await p3;
+		await untilFinals(3);
+		expect(finals[2]).toEqual({ opRef: op3, status: "completed", text: "" });
+
+		// command_output takes precedence over notify in the same local command.
+		const p4 = driver.prompt("/usage");
+		const c4 = await peer.command((c) => c.type === "prompt" && c.id !== op1 && c.id !== op2 && c.id !== op3);
+		peer.push({
+			type: "extension_ui_request",
+			id: "n3",
+			method: "notify",
+			message: "Ignored notify",
+			notifyType: "info",
+		});
+		peer.push({ type: "command_output", text: "Usage: 12 requests" });
+		peer.respond(c4, { data: { agentInvoked: false } });
+		const op4 = await p4;
+		await untilFinals(4);
+		expect(finals[3]).toEqual({ opRef: op4, status: "completed", text: "Usage: 12 requests" });
 	} finally {
 		await driver.stop();
 	}

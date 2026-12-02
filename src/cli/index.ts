@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 import { ConfigError, defaultHomeDir, type JabbuConfig, loadConfig, timezoneOfHome } from "../config";
 import { escapeControl, runDoctor } from "../daemon/doctor";
 import { callDaemon, callDaemonWhenUp, IpcNoResponse } from "../daemon/ipc";
-import { packageVersion } from "../daemon/package-version";
+import { staleDaemonDetail } from "../daemon/package-version";
 import { runDaemon } from "../daemon/run";
 import { frozenField, readStatusFromDb, renderStatusText, type StatusReport } from "../daemon/status";
 import { readVersion } from "../daemon/tools";
@@ -19,25 +19,27 @@ import { gateOptionsFromConfig } from "../ops/gates";
 import { DEFAULT_SESSION_RETENTION_DAYS, gcSessions } from "../ops/gc";
 import { OffsiteError, type OffsiteResult, runOffsite } from "../ops/offsite";
 import { testHostLoad, testStatfs } from "../ops/test-host-hooks";
-import { APPLY_USAGE, applyCommand } from "./apply";
-import { CHECK_BACKUP_MIGRATES_USAGE, checkBackupMigratesCommand } from "./check-backup-migrates";
-import { DASHBOARD_USAGE, dashboardCommand } from "./dashboard";
-import { DELIVERIES_USAGE, deliveriesCommand } from "./deliveries";
-import { DRAIN_USAGE, drainCommand } from "./drain";
-import { GATES_USAGE, type GatesCommandDeps, gatesCommand } from "./gates";
+import { applyCommand } from "./apply";
+import { checkBackupMigratesCommand } from "./check-backup-migrates";
+import { dashboardCommand } from "./dashboard";
+import { deliveriesCommand } from "./deliveries";
+import { drainCommand } from "./drain";
+import { type GatesCommandDeps, gatesCommand } from "./gates";
+import { commandHelp, USAGE } from "./help";
 import { hasHomeDatabase, loadConfigIfPresent } from "./home-config";
-import { INIT_USAGE, initCommand } from "./init";
-import { LANES_USAGE, lanesCommand } from "./lanes";
+import { initCommand } from "./init";
+import { lanesCommand } from "./lanes";
 import { joinLines, parseArgsReason, stripExtensionPath } from "./linear-text";
-import { MONITORS_USAGE, monitorsCommand } from "./monitors";
-import { OMP_USAGE, ompCommand } from "./omp";
-import { ONBOARDING_USAGE, onboardingCommand } from "./onboarding";
-import { QUOTA_USAGE, quotaCommand } from "./quota";
-import { RESTORE_USAGE, restoreCommand } from "./restore";
-import { SKILLS_USAGE, skillsCommand } from "./skills";
-import { TASKS_USAGE, tasksCommand } from "./tasks";
-import { TRACE_INPUTS_USAGE, traceInputsCommand } from "./trace-inputs";
-import { UNITS_USAGE, unitsCommand } from "./units";
+import { monitorsCommand } from "./monitors";
+import { ompCommand } from "./omp";
+import { onboardingCommand } from "./onboarding";
+import { quotaCommand } from "./quota";
+import { restoreCommand } from "./restore";
+import { skillsCommand } from "./skills";
+import { tasksCommand } from "./tasks";
+import { traceInputsCommand } from "./trace-inputs";
+import { unitsCommand } from "./units";
+import { uploadCommand } from "./upload";
 
 /** ssh's own ConnectTimeout is 5 s; the whole check gets a little more. */
 const DISPATCH_HOST_CHECK_MS = 10_000;
@@ -46,30 +48,6 @@ const INJECT_WAIT_MS = 180_000;
 
 /** This checkout (src/cli/index.ts → repo root): the daemon's code and any code rollback journal. */
 const REPO_DIR = resolve(import.meta.dir, "..", "..");
-
-const USAGE = `usage: jabbu-pocket <command> [--version]
-${INIT_USAGE}${UNITS_USAGE}  daemon                         run the bot (single instance)
-  status [--json]                ledger counts, origins, omp version
-  doctor                         check home, secrets, omp, omp runtime, bun, Discord auth, backup bundle; then herdr --version and the herdr omp
-                                 integration (herdr on), and ssh reach plus the herdr omp integration per dispatchHosts entry (integration
-                                 and host lines are warnings and do not change the exit code)
-  gc [--dry-run]                 delete previous-epoch session dirs, idle thread origins and deleted-monitor origins older than sessionRetentionDays (default 30)
-  backup [--keep N] [--max-bundle-bytes N]    consistent jabbu.db snapshot (VACUUM INTO), quick_check, retention: 14 days (one per day, all of the run's day) + stamp
-                                 + sessions/config.json/workspace/scripts bundle (tar.gz, sha256 in the stamp) when they exist; the
-                                 bundle source-bytes cap (sum of the sources, not the tar.gz size) defaults to 512MB (config maxBundleBytes, --max-bundle-bytes overrides)
-                                 with config offsite {ssh, remoteDir, keep?}, a good backup is then copied off-site
-                                 (exit 4 when only the off-site copy failed; the local backup and its stamp stay)
-  freeze [--reason <t>]          write <home>/FROZEN: remote dispatch, monitor fires, new work lanes, running lanes' automatic
-                                 re-prompts, pending autonomous rows (peer mentions, monitor and lane-directive rows), task
-                                 reminders and skill reviews stop within seconds (owner chat turns keep
-                                 working); a due 'at' monitor waits and fires once after unfreeze; the 'frozen' gate stays
-                                 open until unfreeze
-  unfreeze                       remove <home>/FROZEN
-${GATES_USAGE}  inject --origin discord/<dm|ch>/ID --as-owner --text <t> [--quoted <q>] [--thread <message id>]
-                                 while no daemon listens (a restart) it tries again every 2s for up to 3 minutes
-  reload                         running daemon re-reads config.json (also SIGHUP): policy fields apply live,
-                                 startup-bound fields are listed as restart_required; an invalid file changes nothing
-${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${DASHBOARD_USAGE}${TRACE_INPUTS_USAGE}`;
 
 /** The fields `renderStatusText` and `--json` readers rely on; a reply without them is not a status report. */
 function isStatusReport(value: unknown): value is StatusReport {
@@ -302,10 +280,8 @@ async function statusCommand(
 	});
 	let report = isStatusResponse(response) ? response.status : undefined;
 	// A daemon older (or newer) than this checkout may not know the ops this CLI sends; say so before the report.
-	if (report?.version !== undefined && report.version !== packageVersion())
-		process.stderr.write(
-			`status: daemon version ${report.version} differs from this checkout ${packageVersion()} — restart the daemon after pulling\n`,
-		);
+	const stale = staleDaemonDetail(report?.head, report?.version);
+	if (stale !== undefined) process.stderr.write(`status: daemon ${stale} — restart the daemon after pulling\n`);
 	// Socket answered with a non-status reply: broken daemon/socket, not down; fall back to DB.
 	if (response !== undefined && report === undefined)
 		process.stderr.write("status: daemon answered a malformed status report; showing the database instead\n");
@@ -488,6 +464,11 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 	const [command, ...rest] = argv;
 	try {
 		const homeDir = resolve(defaultHomeDir(env));
+		const help = commandHelp(command, rest);
+		if (help !== undefined) {
+			process.stdout.write(help);
+			return 0;
+		}
 		// `daemon`, `doctor` and `reload` take no arguments: refuse any stray one here, so
 		// `daemon --help` cannot boot the daemon and `doctor --json` cannot run unchecked.
 		if (["daemon", "doctor", "reload"].includes(command ?? "") && rest.length > 0)
@@ -520,6 +501,8 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 				return gatesCommand(rest, homeDir, hostLoadDeps(env));
 			case "inject":
 				return await injectCommand(rest, homeDir);
+			case "upload":
+				return await uploadCommand(rest, homeDir);
 			case "onboarding":
 				return onboardingCommand(rest, homeDir);
 			case "drain":

@@ -562,8 +562,3 @@ export function formData(model: FormModel, answers: ReadonlyMap<string, FormAnsw
 	}
 	return data;
 }
-
-/** Data the form submits untouched (omp `defaultFormData`). */
-export function formDefaults(model: FormModel): FormSubmission {
-	return formData(model, new Map());
-}

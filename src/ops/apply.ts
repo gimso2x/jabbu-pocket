@@ -4,7 +4,7 @@ import { delimiter, join, resolve } from "node:path";
 import type { DrainWaitResult } from "../cli/drain";
 import { type CodeRollbackMode, defaultHomeDir } from "../config";
 import { parseChatOrigin } from "../core/origin-key";
-import { killTree } from "../core/terminate-tree";
+import { killTree, readPipeText } from "../core/terminate-tree";
 import { type CrashPoint, crashHook } from "../daemon/crash";
 import type { SweepHeartbeat } from "../daemon/heartbeat";
 import { currentBootId } from "../daemon/lock";
@@ -1395,17 +1395,6 @@ export function isExecutableFile(path: string): boolean {
 		return statSync(path).isFile() && (statSync(path).mode & 0o111) !== 0;
 	} catch {
 		return false;
-	}
-}
-
-/** All of a pipe as text; a cancelled reader ends it early with what was read so far. */
-async function readPipeText(reader: { read(): Promise<{ done: boolean; value?: Uint8Array }> }): Promise<string> {
-	const decoder = new TextDecoder();
-	let text = "";
-	for (;;) {
-		const { done, value } = await reader.read();
-		if (done) return text + decoder.decode();
-		text += decoder.decode(value, { stream: true });
 	}
 }
 

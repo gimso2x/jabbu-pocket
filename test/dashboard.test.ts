@@ -23,6 +23,7 @@ import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
 import { openStore } from "../src/store/db";
 import type { TaskHostOps } from "../src/tasks/host";
 import { makeHome, type TestHome } from "./helpers/bot-home";
+import { within } from "./helpers/within";
 
 const NOW = Date.parse("2026-11-04T00:00:00Z");
 const INBOUND_BODY = "INBOUND-BODY-must-not-leak";
@@ -192,14 +193,21 @@ interface FakeRunner {
 	calls: string[][];
 	/** `agent list` calls only. */
 	herdrCalls(): number;
+	/** The `stdoutCap` of each `agent list` call. */
+	herdrCaps(): Array<number | undefined>;
 }
 
 /** herdr answers for the local host; the remote host answers too unless `remoteFails`; git answers a short hash. */
 function fakeRunner(options: { remoteFails?: boolean } = {}): FakeRunner {
 	const calls: string[][] = [];
+	const caps: Array<number | undefined> = [];
 	const ok = (stdout: string): RunProcessResult => ({ code: 0, stdout, timedOut: false });
-	const run: ProcessRunner = async (cmd) => {
+	const isAgentList = (cmd: string[]): boolean =>
+		(cmd.includes("agent") || cmd.some((word) => word.includes("'agent'"))) &&
+		(cmd.includes("list") || cmd.some((word) => word.includes("'list'")));
+	const run: ProcessRunner = async (cmd, opts) => {
 		calls.push(cmd);
+		if (isAgentList(cmd)) caps.push(opts?.stdoutCap);
 		if (cmd[0] === "git") return ok("abc1234\n");
 		if (cmd[0] === "ssh") {
 			if (options.remoteFails) return { code: 255, stdout: "", stderr: "ssh: connect refused", timedOut: false };
@@ -229,6 +237,7 @@ function fakeRunner(options: { remoteFails?: boolean } = {}): FakeRunner {
 		run,
 		calls,
 		herdrCalls: () => calls.filter((cmd) => cmd.includes("agent") || cmd.some((w) => w.includes("'agent'"))).length,
+		herdrCaps: () => [...caps],
 	};
 }
 
@@ -581,6 +590,13 @@ describe("dashboard snapshot", () => {
 		await snapshot();
 		expect(d.ipcCalls).toBe(2);
 		expect(runner.herdrCalls()).toBe(2);
+	});
+
+	test("the dashboard's agent list is collected with the 1 MB cap", async () => {
+		const runner = fakeRunner();
+		const d = deps({ run: runner.run, config: { ompExecutable: home.config.ompExecutable, herdr: {} } });
+		await buildSnapshot(d);
+		expect(runner.herdrCaps()).toEqual([1_000_000]); // must match HERDR_LIST_STDOUT_CAP in dispatch/omp.ts
 	});
 });
 
@@ -984,13 +1000,6 @@ describe("dashboard server", () => {
 	});
 });
 
-/** Rejects when `promise` has not settled within `ms` (a bound on a wait, not a sleep). */
-function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-	const { promise: late, reject } = Promise.withResolvers<never>();
-	const timer = setTimeout(() => reject(new Error(`${what} still pending after ${ms}ms`)), ms);
-	return Promise.race([promise, late]).finally(() => clearTimeout(timer));
-}
-
 const MINUTE = 60_000;
 
 /** Two dispatched turns past the starvation limit (one on a live approval) and one 9 minutes quiet. */
@@ -1211,16 +1220,19 @@ describe("TASK duration samples", () => {
 
 	test("AC-4: at most 200 samples, the newest ones", () => {
 		const db = new Database(dbPath, { strict: true });
-		for (let i = 0; i < 205; i++) {
-			const id = `T-2026110${String(i).padStart(3, "0")}`;
-			db.run(
-				`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, repo, worktree, branch, agent, status,
+		// One transaction: 410 autocommitted writes take far longer than the 15 s test limit on a slow (WSL2) disk.
+		db.transaction(() => {
+			for (let i = 0; i < 205; i++) {
+				const id = `T-2026110${String(i).padStart(3, "0")}`;
+				db.run(
+					`INSERT INTO tasks (task_id, title, risk, origin_key, thread_ref, repo, worktree, branch, agent, status,
 					acceptance_json, created_at, updated_at)
-				 VALUES (?, 't', 'L1', 'discord/dm/200000000000000001', ?, '/r', ?, ?, ?, 'review', '[]', ?, ?)`,
-				[id, `300000000000000001:${id}`, `/r/${id}`, `task/${id}`, id.toLowerCase(), NOW - DAY, NOW - DAY],
-			);
-			move(db, id, "working", "review", NOW - DAY + (i + 1) * MIN);
-		}
+					 VALUES (?, 't', 'L1', 'discord/dm/200000000000000001', ?, '/r', ?, ?, ?, 'review', '[]', ?, ?)`,
+					[id, `300000000000000001:${id}`, `/r/${id}`, `task/${id}`, id.toLowerCase(), NOW - DAY, NOW - DAY],
+				);
+				move(db, id, "working", "review", NOW - DAY + (i + 1) * MIN);
+			}
+		})();
 		db.close();
 		const ro = new Database(dbPath, { readonly: true, strict: true });
 		try {

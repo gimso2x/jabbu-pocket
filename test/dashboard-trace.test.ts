@@ -1,13 +1,13 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { BoardSource } from "../src/dashboard/board";
 import { SCRIPT } from "../src/dashboard/html";
 import { startDashboardServer } from "../src/dashboard/server";
 import type { DashboardSnapshot } from "../src/dashboard/snapshot";
-import { readTurnTrace, type TraceError, type TraceSpan, type TurnTrace } from "../src/dashboard/trace";
+import { readCwdTrace, readTurnTrace, type TraceError, type TraceSpan, type TurnTrace } from "../src/dashboard/trace";
 import { flowDoing, renderFlow, renderTrace, type TraceViewState } from "../src/dashboard/trace-view";
 import { ompSessionDirFor } from "../src/omp/session-dir";
 import { openStore } from "../src/store/db";
@@ -176,6 +176,41 @@ describe("turn trace reader", () => {
 		]);
 		// The kept entry predates the tail, so the count is unknown here (a whole-file read would say 0).
 		expect(children.find((span) => span.id === "a2")?.compactedTools).toBeUndefined();
+	});
+
+	test("a recorded session file that is gone falls back to the dir's live file, while an existing one stays preferred (r34 F5)", () => {
+		seed("dispatched");
+		put(sessionFile, assistant("a1", 1000, 2000, { stopReason: "stop", content: [] }));
+		const live = join(dirname(sessionFile), "live.jsonl");
+		put(live, assistant("aLive", 3000, 4000, { stopReason: "stop", content: [] }));
+		utimesSync(sessionFile, new Date(T0 - 1000), new Date(T0 - 1000));
+		utimesSync(live, new Date(T0 + 5000), new Date(T0 + 5000));
+		withDb((db) =>
+			db.run("UPDATE origins SET session_file = ? WHERE origin_key = 'discord/dm/200000000000000001'", [
+				join(dirname(sessionFile), "gone.jsonl"),
+			]),
+		);
+		expect((traceOf().root.children ?? []).map((span) => span.id)).toEqual(["aLive"]);
+		withDb((db) =>
+			db.run("UPDATE origins SET session_file = ? WHERE origin_key = 'discord/dm/200000000000000001'", [sessionFile]),
+		);
+		expect((traceOf().root.children ?? []).map((span) => span.id)).toEqual(["a1"]);
+	});
+
+	test("a session file that disappears mid-read reads as no_session, not a throw (r34 F8)", () => {
+		seed("dispatched");
+		// A plain file where the sub-agent dir should be stands in for the mid-read race: its listing throws
+		// ENOTDIR on the same catch a file vanishing between the existence check and the parse takes.
+		writeFileSync(sessionFile.replace(/\.jsonl$/, ""), "not a dir");
+		expect(readTurnTrace(home, 1, NOW, where())).toEqual({ ok: false, error: "no_session" });
+	});
+
+	test("a session dir removed mid-read reads as no_session, not a throw (r34 F8)", () => {
+		const cwd = join(home, "work");
+		const dir = ompSessionDirFor(cwd, where().userHome, where().sessionsRoot);
+		mkdirSync(join(dir, ".."), { recursive: true });
+		writeFileSync(dir, "not a dir");
+		expect(readCwdTrace(cwd, true, { ...where(), now: NOW })).toEqual({ ok: false, error: "no_session" });
 	});
 });
 
@@ -390,6 +425,27 @@ describe("delegated workers in the turn trace", () => {
 		addPrompt("someone-else", "followup", 6000);
 		addPrompt("np", "remind", 6000);
 		expect((traceOf().root.children ?? []).map((span) => span.id)).toEqual([]);
+	});
+
+	test("a working lane created before the turn joins when it worked inside the window; a quiet one stays out (r34 F6)", () => {
+		seed("answered", 20_000);
+		writeWorker(addLane("lane-old", -100_000, { parent: ORIGIN, status: "working" }), "zai/glm-5.3", [[3000, 5000]]);
+		withDb((db) =>
+			db.run("UPDATE lanes SET history = ? WHERE name = 'lane-old'", [
+				JSON.stringify([
+					{ at: T0 - 100_000, event: "created" },
+					{ at: T0 + 2000, event: "reopened" },
+				]),
+			]),
+		);
+		writeWorker(addLane("lane-new", 1500, { parent: ORIGIN, closed: 12_000 }), "anthropic/sonnet", [[5000, 8000]]);
+		writeWorker(addLane("lane-quiet", -100_000, { parent: ORIGIN, status: "working" }), "zai/glm-5.3", [[3000, 5000]]);
+		const trace = traceOf();
+		expect((trace.root.children ?? []).filter((span) => span.kind === "subagent").map((span) => span.id)).toEqual([
+			"L-lane-old",
+			"L-lane-new",
+		]);
+		expect(byId(trace, "L-lane-old")?.children?.map((child) => child.id)).toEqual(["L-lane-old/w3000"]);
 	});
 
 	test("an answered turn is live while a worker works (no root end), ends with the latest worker once all are done, and a review worker is not running", () => {
@@ -872,8 +928,8 @@ describe("flow view", () => {
 				worker: worker("task", "low", null, null),
 				children: [tool("T-1/x", 9500, "워커 도구", "running")],
 			});
-			const root = span("turn", "agent", 0, "running", { children: [tool("t", 1000, "송박 도구"), delegated] });
-			expect(flowDoing(root)).toBe("송박 도구");
+			const root = span("turn", "agent", 0, "running", { children: [tool("t", 1000, "봇 도구"), delegated] });
+			expect(flowDoing(root)).toBe("봇 도구");
 			expect(flowDoing(span("turn", "agent", 0, "running", { children: [delegated] }))).toBe("기다리는 중");
 		});
 	});
@@ -906,7 +962,7 @@ describe("flow view", () => {
 				start: 0,
 				model: "opus",
 				children: [
-					tool("t1", 500, "송박 도구"),
+					tool("t1", 500, "봇 도구"),
 					span("scout", "subagent", 800, "done", { model: "scout-model" }),
 					span("T-A", "subagent", 1000, "running", {
 						model: "sonnet",
@@ -974,7 +1030,7 @@ describe("flow view", () => {
 
 		test("no workers and no approvals: the empty line, no branch, zero chips kept", () => {
 			const empty = { ...flowAnswer(), approvals: undefined } as TurnTrace;
-			if (empty.ok) empty.root = { ...empty.root, children: [tool("t1", 500, "송박 도구")] };
+			if (empty.ok) empty.root = { ...empty.root, children: [tool("t1", 500, "봇 도구")] };
 			const html = renderFlow(empty, view());
 			expect(html).toContain("이 턴은 맡긴 워커가 없어요");
 			expect(html).not.toContain("is-approvals");

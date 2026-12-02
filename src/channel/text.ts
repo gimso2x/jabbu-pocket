@@ -262,20 +262,6 @@ export const displayWidth = (text: string): number => Bun.stringWidth(text);
 // from dbc-hbin/omp-superagent (MIT): `parseDelimiter` in src/discord-markdown.ts
 export type ColumnAlign = "left" | "center" | "right";
 
-/**
- * Per-column alignment of a delimiter row (`splitRowCells` of the row between header and body). Undefined when the row
- * is not a delimiter row at all; a cell without colons is left-aligned.
- */
-export function delimiterAligns(line: string): ColumnAlign[] | undefined {
-	const cells = splitRowCells(line);
-	if (cells.length === 0) return undefined;
-	const rule = /^:?-+:?$/;
-	if (!cells.every((cell) => rule.test(cell))) return undefined;
-	return cells.map((cell) =>
-		cell.startsWith(":") && cell.endsWith(":") ? "center" : cell.endsWith(":") ? "right" : "left",
-	);
-}
-
 const INDENTED_CODE = /^(?: {4}|\t)/;
 const BLOCK_START = /^(?: {4}|\t| {0,3}(?:>|#{1,6}(?:[ \t]|$)|(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)))/;
 
@@ -332,32 +318,5 @@ export function inlineSpans(text: string): Array<readonly [number, number]> {
 		offset += line.length + 1;
 	}
 	if (fence === undefined) flush(text.length);
-	return spans;
-}
-
-/** `[start, end)` character spans of the GFM tables outside code fences: a chunk cut must not fall inside one. */
-export function tableSpans(text: string): Array<readonly [number, number]> {
-	const lines = text.split("\n");
-	const starts: number[] = [];
-	let offset = 0;
-	for (const line of lines) {
-		starts.push(offset);
-		offset += line.length + 1;
-	}
-	const spans: Array<readonly [number, number]> = [];
-	// Fences follow the line-head rule of `fenceOpen`/`fenceCloses` (backtick or tilde); prose ``` opens nothing.
-	let fence: FenceMark | undefined;
-	let i = 0;
-	while (i < lines.length) {
-		const end = fence !== undefined ? undefined : tableEndAt(lines, i);
-		if (end !== undefined) spans.push([starts[i] ?? 0, (starts[end - 1] ?? 0) + (lines[end - 1] ?? "").length]);
-		else {
-			const line = lines[i] ?? "";
-			if (fence === undefined) fence = fenceOpen(line);
-			else if (fenceCloses(line, fence)) fence = undefined;
-			i++;
-		}
-		if (end !== undefined) i = end;
-	}
 	return spans;
 }

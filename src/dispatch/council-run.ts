@@ -1,7 +1,7 @@
 // `!council` 시작 관문과 진행 알림: 설정·동결·쿼터·비용 상한·origin당 하나를 확인한 뒤 협의를 백그라운드로 돌린다.
 import type { CouncilConfig } from "../config-council";
 import type { Logger } from "../log";
-import { usd } from "../ops/cost-cap";
+import { usd } from "../ops/turn-cap";
 import { type CouncilCall, type CouncilOutcome, runCouncil } from "./council";
 
 export const COUNCIL_OP_PREFIX = "council:run:";

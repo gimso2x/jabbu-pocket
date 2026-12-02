@@ -9,7 +9,6 @@ import { chatOriginKey } from "../src/core/origin-key";
 import { Daemon } from "../src/daemon/daemon";
 import { callDaemon } from "../src/daemon/ipc";
 import { startDashboardServer } from "../src/dashboard/server";
-import type { DashboardSnapshot } from "../src/dashboard/snapshot";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
 import { createLogger } from "../src/log";
@@ -22,6 +21,7 @@ import { readWebMessages, type WebMessageRow } from "../src/store/web-messages";
 import { WebBinding } from "../src/web/binding";
 import { WebChannel } from "../src/web/channel";
 import type { WebDashboardOptions } from "../src/web/routes";
+import { emptySnapshot } from "./helpers/dashboard-snapshot";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { daemonTestOptions } from "./helpers/disk";
 
@@ -244,21 +244,7 @@ function createTestEnv(
 		port: 0,
 		hostname: "127.0.0.1",
 		web,
-		snapshot: async (): Promise<DashboardSnapshot> => ({
-			generatedAt: "2026-11-25T12:00:00+09:00",
-			timezone: "Asia/Seoul",
-			daemon: { ok: false, error: "daemon_down" },
-			turns: { ok: false, error: "no_db" },
-			tasks: { ok: false, error: "no_db" },
-			lanes: { ok: false, error: "no_db" },
-			herdr: { ok: false, error: "off" },
-			approvals: { ok: false, error: "no_db" },
-			monitors: { ok: false, error: "no_db" },
-			alerts: { ok: false, error: "no_db" },
-			gates: { ok: false, error: "no_db" },
-			backup: { ok: false, error: "no_db" },
-			jobs: { ok: false, error: "no_db" },
-		}),
+		snapshot: async () => emptySnapshot(),
 	});
 	stops.push(() => server.stop(true));
 	stops.push(() => daemon.stop());
@@ -328,18 +314,16 @@ describe("AC-4, AC-5, AC-7, AC-9: web channel end-to-end delivery, approvals, re
 		const sendRes = await fetch(`${env.baseUrl}/api/web/send`, {
 			method: "POST",
 			headers,
-			body: JSON.stringify({ conversation: created.conversation, text: "안녕 서팍" }),
+			body: JSON.stringify({ conversation: created.conversation, text: "안녕 봇" }),
 		});
 		expect(sendRes.status).toBe(200);
 		await delivered;
 
 		env.scheduler.tickDue();
-		const frame = await sse.waitForFrame(
-			(entry) => entry.event === "messages" && entry.data.includes("ECHO 안녕 서팍"),
-		);
+		const frame = await sse.waitForFrame((entry) => entry.event === "messages" && entry.data.includes("ECHO 안녕 봇"));
 		const sseMessages = (JSON.parse(frame.data) as { messages: WebMessageRow[] }).messages;
-		expect(sseMessages.some((m) => m.role === "owner" && m.text === "안녕 서팍")).toBe(true);
-		expect(sseMessages.some((m) => m.role === "assistant" && m.text.includes("ECHO 안녕 서팍"))).toBe(true);
+		expect(sseMessages.some((m) => m.role === "owner" && m.text === "안녕 봇")).toBe(true);
+		expect(sseMessages.some((m) => m.role === "assistant" && m.text.includes("ECHO 안녕 봇"))).toBe(true);
 
 		const listRes = await fetch(`${env.baseUrl}/api/web/messages?c=${created.conversation}`, {
 			headers: env.authHeaders,
@@ -348,8 +332,8 @@ describe("AC-4, AC-5, AC-7, AC-9: web channel end-to-end delivery, approvals, re
 		const listBody = (await listRes.json()) as { messages: WebMessageRow[] };
 		expect(listBody.messages.filter((m) => m.role !== "status").map((m) => [m.role, m.text.split("\n")[0]])).toEqual([
 			["system", "첫 웹 대화"],
-			["owner", "안녕 서팍"],
-			["assistant", "ECHO 안녕 서팍"],
+			["owner", "안녕 봇"],
+			["assistant", "ECHO 안녕 봇"],
 		]);
 
 		const convRes = await fetch(`${env.baseUrl}/api/web/conversations`, { headers: env.authHeaders });

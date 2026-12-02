@@ -19,24 +19,24 @@ describe("liveCheckoutRefusal", () => {
 
 	test("a remote URL: nothing to refuse", async () => {
 		expect(
-			await liveCheckoutRefusal(gitFor("https://github.com/gimso2x/jabbu-pocket.git", undefined), "/repo"),
+			await liveCheckoutRefusal(gitFor("https://github.com/acme/jabbu-pocket.git", undefined), "/repo"),
 		).toBeUndefined();
 		expect(
-			await liveCheckoutRefusal(gitFor("git@github.com:gimso2x/jabbu-pocket.git", undefined), "/repo"),
+			await liveCheckoutRefusal(gitFor("git@github.com:acme/jabbu-pocket.git", undefined), "/repo"),
 		).toBeUndefined();
 	});
 
 	test("a remote URL without a .git ending: nothing to refuse (a plain clone URL is not a local checkout)", async () => {
 		expect(
-			await liveCheckoutRefusal(gitFor("https://github.com/gimso2x/jabbu-pocket", undefined), "/repo"),
+			await liveCheckoutRefusal(gitFor("https://github.com/acme/jabbu-pocket", undefined), "/repo"),
 		).toBeUndefined();
 		expect(
-			await liveCheckoutRefusal(gitFor("ssh://git@github.com/gimso2x/jabbu-pocket", undefined), "/repo"),
+			await liveCheckoutRefusal(gitFor("ssh://git@github.com/acme/jabbu-pocket", undefined), "/repo"),
 		).toBeUndefined();
 	});
 
 	test("an scp-like remote without a .git ending: refused, as the task landing refuses it", async () => {
-		expect(await liveCheckoutRefusal(gitFor("git@github.com:gimso2x/jabbu-pocket", undefined), "/repo")).toContain(
+		expect(await liveCheckoutRefusal(gitFor("git@github.com:acme/jabbu-pocket", undefined), "/repo")).toContain(
 			"비베어",
 		);
 	});

@@ -5,8 +5,9 @@ import { CouncilService } from "../dispatch/council-run";
 import type { ProcessRunner } from "../dispatch/omp";
 import { runOmpPrintJson } from "../dispatch/omp-json";
 import { REVIEW_OVERLAY_YAML, REVIEW_TOOLS } from "../lanes/review";
-import { ledgerDay, usd } from "../ops/cost-cap";
+import { ledgerDay } from "../ops/cost-cap";
 import { frozenMessage } from "../ops/freeze";
+import { usd } from "../ops/turn-cap";
 import { buildFloorsPrompt } from "../safety/prompt";
 import { type DaemonContext, startedStore } from "./daemon-context";
 

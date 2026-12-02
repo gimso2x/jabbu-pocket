@@ -3,31 +3,16 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startDashboardServer } from "../src/dashboard/server";
-import type { DashboardSnapshot } from "../src/dashboard/snapshot";
 import type { JwkKey } from "../src/web/auth";
 import { resolveWebBots } from "../src/web/bots";
 import { type WebDashboardOptions, webDashboardOptionsFor } from "../src/web/routes";
+import { emptySnapshot } from "./helpers/dashboard-snapshot";
 
 const TOKEN = "web-task-test-token";
 const TASK = "T-20261126-01";
 const AUD = "aud-task";
 const TEAM = "team.cloudflareaccess.com";
 const WEB_CONFIG = { enabled: true, ownerEmails: ["owner@example.com"], accessTeamDomain: TEAM, accessAud: AUD };
-const STUB_SNAPSHOT: DashboardSnapshot = {
-	generatedAt: "2026-11-26T00:00:00+09:00",
-	timezone: "Asia/Seoul",
-	daemon: { ok: false, error: "daemon_down" },
-	turns: { ok: false, error: "no_db" },
-	tasks: { ok: false, error: "no_db" },
-	lanes: { ok: false, error: "no_db" },
-	herdr: { ok: false, error: "off" },
-	approvals: { ok: false, error: "no_db" },
-	monitors: { ok: false, error: "no_db" },
-	alerts: { ok: false, error: "no_db" },
-	gates: { ok: false, error: "no_db" },
-	backup: { ok: false, error: "no_db" },
-	jobs: { ok: false, error: "no_db" },
-};
 
 interface Call {
 	path: string;
@@ -66,10 +51,10 @@ function start(
 					...(options.peer === true
 						? {
 								bots: [
-									{ id: "main", name: "송박", homeDir: home, callDaemon: built.callDaemon },
+									{ id: "main", name: "bot-a", homeDir: home, callDaemon: built.callDaemon },
 									{
-										id: "seopak",
-										name: "서팍",
+										id: "bot-b",
+										name: "bot-b",
 										homeDir: peerHome,
 										callDaemon: (request, timeoutMs) => callDaemon(join(peerHome, "jabbu.sock"), request, timeoutMs),
 									},
@@ -77,7 +62,12 @@ function start(
 							}
 						: {}),
 				};
-	const server = startDashboardServer({ port: 0, hostname: "127.0.0.1", web, snapshot: async () => STUB_SNAPSHOT });
+	const server = startDashboardServer({
+		port: 0,
+		hostname: "127.0.0.1",
+		web,
+		snapshot: async () => emptySnapshot({ generatedAt: "2026-11-26T00:00:00+09:00" }),
+	});
 	stops.push(() => server.stop(true));
 	const base = `http://127.0.0.1:${server.port}`;
 	const auth = { authorization: `Bearer ${TOKEN}` };
@@ -246,10 +236,10 @@ describe("dashboard 작업 내역: POST api/web/task/<id>/followup|pause|resume"
 
 	test("AC-3: a peer bot's TASK is refused invalid_bot 400 (body or query), the main bot named explicitly passes", async () => {
 		const app = start({ peer: true });
-		const viaBody = await app.post(`/api/web/task/${TASK}/followup`, { text: "이어서", bot: "seopak" });
+		const viaBody = await app.post(`/api/web/task/${TASK}/followup`, { text: "이어서", bot: "bot-b" });
 		expect(viaBody.status).toBe(400);
 		expect(await viaBody.json()).toEqual({ error: "invalid_bot" });
-		expect((await app.post(`/api/web/task/${TASK}/pause?bot=seopak`)).status).toBe(400);
+		expect((await app.post(`/api/web/task/${TASK}/pause?bot=bot-b`)).status).toBe(400);
 		expect(app.calls).toEqual([]);
 		expect((await app.post(`/api/web/task/${TASK}/resume?bot=main`)).status).toBe(200);
 		expect(app.calls.map((call) => call.path)).toEqual([join(app.home, "jabbu.sock")]);

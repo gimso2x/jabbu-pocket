@@ -63,8 +63,9 @@ export function withDroppedSteers(final: Omit<OmpFinal, "usage">, dropped: numbe
 }
 
 /**
- * Queued steers dropped with no final to carry them (child death, driver stop): count them on the turn and log
- * them, or they vanish silently — the mailbox already marked them delivered when `steer()` resolved on enqueue.
+ * Queued steers left by a turn whose end carries no prompt reply (child death, driver stop): count them on the turn and
+ * log them, or they vanish silently — the mailbox already marked them delivered when `steer()` resolved on enqueue. A
+ * stop's final carries the count too; a dead child's turn gets no final.
  */
 export function noteDroppedSteers(
 	options: { log?: Logger; originKey?: string },

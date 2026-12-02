@@ -1,6 +1,6 @@
 // What the platform backfills share: the scan budget's platform-neutral constants, the recovery notice, the
 // dead-letter verdict and the single-flight pass runner. Each platform keeps only its own page size (`PAGE_LIMIT`).
-import { errorText } from "./text";
+import { isTransientStorageError } from "../store/sqlite-error";
 
 /** How far back the very first pass reaches when a target has no watermark (24h bounded bootstrap). */
 export const BOOTSTRAP_LOOKBACK_MS = 24 * 60 * 60_000;
@@ -14,17 +14,13 @@ export function recoveryNotice(recovered: number): string {
 	return `⏬ 봇이 응답하지 못한 동안 도착한 메시지 ${recovered}건을 처리합니다`;
 }
 
-const TRANSIENT_STORE_ERROR = /SQLITE_(BUSY|LOCKED|FULL|IOERR)/;
-
 /**
  * Whether an ingest failure counts toward the message's dead-letter budget. `platform`: the verdict on the platform's
  * own errors (`undefined` for any other); a busy/locked/full/io ledger is not the message's fault.
  */
 export function countsTowardDeadLetter(err: unknown, platform: boolean | undefined): boolean {
 	if (platform !== undefined) return platform;
-	const code = (err as { code?: unknown } | null)?.code;
-	if (typeof code === "string" && TRANSIENT_STORE_ERROR.test(code)) return false;
-	return !TRANSIENT_STORE_ERROR.test(errorText(err));
+	return !isTransientStorageError(err);
 }
 
 /** Single-flight passes: a trigger while a pass runs asks for one follow-up pass instead of a second one beside it. */

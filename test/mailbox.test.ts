@@ -434,6 +434,28 @@ async function untilFinal(mailbox: OriginMailbox, driver: FakeOmpDriver, action:
 	await mailbox.sweepIdle(); // runs behind the final handler on the actor's chain
 }
 
+function briefMonitorOrigin(): string {
+	return monitorOrigin(
+		store.monitors.addMonitor({
+			name: "brief",
+			trigger: { kind: "cron", schedule: "0 9 * * *", timezone: "UTC" },
+			instruction: "x",
+			overlap: "queue",
+			enabled: true,
+		}).id,
+	);
+}
+
+function recordedAnswers(): string[][] {
+	const answered: string[][] = [];
+	const recordAnswer = store.recordAnswer.bind(store);
+	store.recordAnswer = (input) => {
+		answered.push([...input.parts]);
+		return recordAnswer(input);
+	};
+	return answered;
+}
+
 describe("mailbox: prompt vs steer", () => {
 	test("idle -> prompt once; answer + delivery recorded; entry_cursor is the leaf read right before the prompt", async () => {
 		const mailbox = router.mailbox(ORIGIN);
@@ -687,64 +709,74 @@ describe("mailbox: turn HEADs", () => {
 		return { calls, run };
 	}
 
-	test("a conversation turn that moved a repository's HEAD reaches onCommitted as one {repo, headBefore, headAfter} row", async () => {
-		const heads: Record<string, string> = { "/r/a": "aaa1", "/r/b": "bbb1" };
+	async function watchHeads(
+		heads: Record<string, string>,
+		opts: { holdTurns?: boolean; respond?: () => string; failLeafIds?: number } = {},
+	) {
 		const git = scriptedGit(heads);
-		const committed: Array<{ opRef: string; threadRef: string; rows: readonly unknown[] }> = [];
+		const committed: Array<{ opRef: string; threadRef: string; rows: readonly unknown[]; answered: boolean }> = [];
 		turnHeads = {
-			headRepos: () => ["/r/a", "/r/b"],
+			headRepos: () => Object.keys(heads),
 			run: git.run,
-			onCommitted: async (turn) => {
-				committed.push({ opRef: turn.opRef, threadRef: turn.threadRef, rows: turn.rows });
+			onTurnEnded: async (turn) => {
+				committed.push({ opRef: turn.opRef, threadRef: turn.threadRef, rows: turn.rows, answered: turn.answered });
 			},
 		};
 		driverOptions = {
+			...(opts.holdTurns ? { holdTurns: true } : {}),
+			...(opts.respond ? { respond: opts.respond } : {}),
+		};
+		if (opts.failLeafIds !== undefined) failLeafIds = opts.failLeafIds;
+		await router.close();
+		router = buildRouter();
+		return { git, committed };
+	}
+
+	test("a conversation turn that moved a repository's HEAD reaches onTurnEnded as one {repo, headBefore, headAfter} row", async () => {
+		const heads: Record<string, string> = { "/r/a": "aaa1", "/r/b": "bbb1" };
+		const { git, committed } = await watchHeads(heads, {
 			respond: () => {
 				heads["/r/a"] = "aaa2";
 				return "커밋했습니다";
 			},
-		};
-		await router.close();
-		router = buildRouter();
+		});
 		await router.route(msg("커밋해줘"));
 		await router.mailbox(ORIGIN).sweepIdle();
 		expect(committed).toHaveLength(1);
 		expect(committed[0]?.rows).toEqual([{ repo: "/r/a", headBefore: "aaa1", headAfter: "aaa2", endedAt: clock.now() }]);
+		expect(committed[0]?.answered).toBe(true);
 		expect(git.calls.every((call) => call.slice(1).join(" ") === "rev-parse HEAD")).toBe(true);
 	});
 
-	test("no repository listed: git is never run and onCommitted is not called", async () => {
-		const git = scriptedGit({});
-		let heard = 0;
-		turnHeads = {
-			headRepos: () => [],
-			run: git.run,
-			onCommitted: async () => {
-				heard += 1;
-			},
-		};
-		await router.close();
-		router = buildRouter();
+	test("no repository listed: git is never run, and an answered turn still reaches onTurnEnded with no rows", async () => {
+		const { git, committed } = await watchHeads({});
 		await router.route(msg("hello"));
 		await router.mailbox(ORIGIN).sweepIdle();
 		expect(git.calls).toEqual([]);
-		expect(heard).toBe(0);
+		expect(committed.map(({ rows, answered }) => ({ rows, answered }))).toEqual([{ rows: [], answered: true }]);
 	});
 
-	test("a turn killed by a driver exit still reaches onCommitted with the commits it made", async () => {
-		const heads: Record<string, string> = { "/r/a": "aaa1" };
-		const git = scriptedGit(heads);
-		const committed: Array<{ opRef: string; threadRef: string; rows: readonly unknown[] }> = [];
+	test("no repository listed: a turn killed by a driver exit does not reach onTurnEnded", async () => {
+		let heard = 0;
 		turnHeads = {
-			headRepos: () => ["/r/a"],
-			run: git.run,
-			onCommitted: async (turn) => {
-				committed.push({ opRef: turn.opRef, threadRef: turn.threadRef, rows: turn.rows });
+			headRepos: () => [],
+			onTurnEnded: async () => {
+				heard += 1;
 			},
 		};
 		driverOptions = { holdTurns: true };
 		await router.close();
 		router = buildRouter();
+		const mailbox = router.mailbox(ORIGIN);
+		await router.route(msg("hello"));
+		(drivers[0] as SteerFailingDriver).crash(137);
+		await mailbox.sweepIdle();
+		expect(heard).toBe(0);
+	});
+
+	test("a turn killed by a driver exit still reaches onTurnEnded with the commits it made", async () => {
+		const heads: Record<string, string> = { "/r/a": "aaa1" };
+		const { committed } = await watchHeads(heads, { holdTurns: true });
 		const mailbox = router.mailbox(ORIGIN);
 		await router.route(msg("커밋해줘"));
 		heads["/r/a"] = "aaa2";
@@ -754,21 +786,9 @@ describe("mailbox: turn HEADs", () => {
 		expect(committed[0]?.rows).toEqual([{ repo: "/r/a", headBefore: "aaa1", headAfter: "aaa2", endedAt: clock.now() }]);
 	});
 
-	test("a turn aborted by /new still reaches onCommitted with the commits it made", async () => {
+	test("a turn aborted by /new still reaches onTurnEnded with the commits it made", async () => {
 		const heads: Record<string, string> = { "/r/a": "aaa1" };
-		const git = scriptedGit(heads);
-		const committed: Array<{ opRef: string; threadRef: string; rows: readonly unknown[] }> = [];
-		turnHeads = {
-			headRepos: () => ["/r/a"],
-			run: git.run,
-			onCommitted: async (turn) => {
-				committed.push({ opRef: turn.opRef, threadRef: turn.threadRef, rows: turn.rows });
-			},
-		};
-		driverOptions = { holdTurns: true };
-		failLeafIds = 1;
-		await router.close();
-		router = buildRouter();
+		const { committed } = await watchHeads(heads, { holdTurns: true, failLeafIds: 1 });
 		const mailbox = router.mailbox(ORIGIN);
 		await router.route(msg("커밋해줘"));
 		heads["/r/a"] = "aaa2";
@@ -1752,20 +1772,8 @@ describe("mailbox: every stop-ended answer of a turn is delivered", () => {
 
 	test("a monitor origin answers with the last text only", async () => {
 		driverOptions = { script: () => reminderTurn };
-		const answered: string[][] = [];
-		const recordAnswer = store.recordAnswer.bind(store);
-		store.recordAnswer = (input) => {
-			answered.push([...input.parts]);
-			return recordAnswer(input);
-		};
-		const id = store.monitors.addMonitor({
-			name: "brief",
-			trigger: { kind: "cron", schedule: "0 9 * * *", timezone: "UTC" },
-			instruction: "x",
-			overlap: "queue",
-			enabled: true,
-		}).id;
-		const origin = monitorOrigin(id);
+		const answered = recordedAnswers();
+		const origin = briefMonitorOrigin();
 		await router.route(msg("go", { originKey: origin }));
 		await router.mailbox(origin).sweepIdle();
 		expect(answered).toEqual([[SHORT]]);
@@ -1773,20 +1781,8 @@ describe("mailbox: every stop-ended answer of a turn is delivered", () => {
 
 	test("r26 F4: a monitor origin whose last text is blank answers (응답 없음), not whitespace", async () => {
 		driverOptions = { script: () => [{ role: "assistant", text: " \n ", stopReason: "stop" }] };
-		const answered: string[][] = [];
-		const recordAnswer = store.recordAnswer.bind(store);
-		store.recordAnswer = (input) => {
-			answered.push([...input.parts]);
-			return recordAnswer(input);
-		};
-		const id = store.monitors.addMonitor({
-			name: "brief",
-			trigger: { kind: "cron", schedule: "0 9 * * *", timezone: "UTC" },
-			instruction: "x",
-			overlap: "queue",
-			enabled: true,
-		}).id;
-		const origin = monitorOrigin(id);
+		const answered = recordedAnswers();
+		const origin = briefMonitorOrigin();
 		await router.route(msg("go", { originKey: origin }));
 		await router.mailbox(origin).sweepIdle();
 		expect(answered).toEqual([[NO_ANSWER]]);
@@ -1888,6 +1884,19 @@ describe("mailbox: finished answers and wait notes reach the thread before the t
 		]);
 		expect(INTERIM_CLOSING).not.toBe(NO_ANSWER);
 		expect(store.getInbound(message.platformMessageId)?.state).toBe("answered");
+	});
+
+	test("AC-2: a turn whose child dies still delivers its held last answer before the failure notice", async () => {
+		const { opRef } = await heldTurn(waitTurn);
+		const driver = drivers[0] as SteerFailingDriver;
+		driver.crash(137);
+		await router.mailbox(ORIGIN).sweepIdle(); // runs behind the exit handler on the actor's chain
+		expect(rows()).toEqual([
+			[`${opRef}:interim:0`, FIRST],
+			[`${opRef}:interim:1`, NOTE],
+			[`${opRef}:interim:2`, LAST],
+			[opRef, expect.stringContaining("[turn failed] omp_exited code=137")],
+		]);
 	});
 
 	const CHANGED_FINALS: Array<[string, string, string]> = [
@@ -2023,20 +2032,8 @@ describe("mailbox: finished answers and wait notes reach the thread before the t
 
 	test("AC-4: a monitor turn makes no interim delivery and answers with its last text", async () => {
 		driverOptions = { script: () => waitTurn, messageEvents: true, holdTurns: true };
-		const id = store.monitors.addMonitor({
-			name: "brief",
-			trigger: { kind: "cron", schedule: "0 9 * * *", timezone: "UTC" },
-			instruction: "x",
-			overlap: "queue",
-			enabled: true,
-		}).id;
-		const origin = monitorOrigin(id);
-		const answered: string[][] = [];
-		const recordAnswer = store.recordAnswer.bind(store);
-		store.recordAnswer = (input) => {
-			answered.push([...input.parts]);
-			return recordAnswer(input);
-		};
+		const origin = briefMonitorOrigin();
+		const answered = recordedAnswers();
 		await router.route(msg("go", { originKey: origin }));
 		const driver = drivers[0] as SteerFailingDriver;
 		await driver.untilScripted();
@@ -3525,6 +3522,24 @@ describe("mailbox: lane todos and turn-end report", () => {
 			await mailbox.close();
 		}
 	});
+
+	test("pauseTurn on a child whose state read throws resolves as unconfirmed instead of rejecting", async () => {
+		const mailbox = laneMailbox();
+		try {
+			const first = msg("첫 턴", { originKey: LANE });
+			await mailbox.enqueue(first);
+			const driver = opened[0] as FakeOmpDriver;
+			driver.state = async () => {
+				throw new OmpDriverError("rpc_error", "state timed out");
+			};
+			// The abort itself succeeded and the turn settled as lane_paused; only the closing re-read failed,
+			// so the pause resolves unconfirmed (the lane manager reports that) instead of rejecting.
+			await expect(mailbox.pauseTurn()).resolves.toEqual({ busy: false, settled: false });
+			expect(settled[0]).toEqual({ originKey: LANE, text: "", openDialogs: 0, error: "lane_paused" });
+		} finally {
+			await mailbox.close();
+		}
+	});
 });
 
 describe("mailbox: !restart runs without a driver or a turn", () => {
@@ -3731,24 +3746,51 @@ describe("mailbox: compaction and between-turn model_usage ledger (compaction-co
 		}
 	}
 
+	const jsonl = (records: readonly Record<string, unknown>[]): string =>
+		`${records.map((r) => JSON.stringify(r)).join("\n")}\n`;
+
 	function appendRecords(file: string, records: readonly Record<string, unknown>[]): void {
 		mkdirSync(dirname(file), { recursive: true });
-		const body = records.map((r) => JSON.stringify(r)).join("\n");
-		appendFileSync(file, `${body}\n`);
+		appendFileSync(file, jsonl(records));
 	}
 
 	function seedSessionFile(file: string, sessionId = "s1"): void {
 		mkdirSync(dirname(file), { recursive: true });
 		writeFileSync(
 			file,
-			`${[
+			jsonl([
 				{ type: "session", version: 3, id: sessionId, timestamp: new Date(clock.now()).toISOString() },
 				{ id: "e1", type: "model_change", timestamp: new Date(clock.now()).toISOString() },
 				{ id: "e2", type: "thinking_level_change", timestamp: new Date(clock.now()).toISOString() },
-			]
-				.map((r) => JSON.stringify(r))
-				.join("\n")}\n`,
+			]),
 		);
+	}
+
+	function turnRecords(nextId: () => string, cost: number): Record<string, unknown>[] {
+		clock.advance(1_000);
+		const ts = new Date(clock.now()).toISOString();
+		return [
+			{ id: nextId(), type: "message", timestamp: ts, message: { role: "user" } },
+			{
+				id: nextId(),
+				type: "message",
+				timestamp: ts,
+				message: { role: "assistant", usage: { cost: { total: cost } } },
+			},
+		];
+	}
+
+	function modelUsage(
+		cost: number,
+		opts: { id?: string; purpose?: string; timestamp?: string } = {},
+	): Record<string, unknown> {
+		return {
+			...(opts.id === undefined ? {} : { id: opts.id }),
+			type: "model_usage",
+			...(opts.purpose === undefined ? {} : { purpose: opts.purpose }),
+			timestamp: opts.timestamp ?? new Date(clock.now()).toISOString(),
+			usage: { cost: { total: cost } },
+		};
 	}
 
 	function makeTranscriptRouter(hooks: {
@@ -3791,27 +3833,11 @@ describe("mailbox: compaction and between-turn model_usage ledger (compaction-co
 
 	test("AC-1: model_usage (compaction:soft, 0.5) appended after a turn is charged once on the next turn", async () => {
 		let seq = 2;
+		const nextId = () => `e${++seq}`;
 		const e1File = join(sessionDirFor(join(dir, "sessions"), ORIGIN, 1), "session.jsonl");
 		seedSessionFile(e1File);
 		const { router: r } = makeTranscriptRouter({
-			onRespond: (file) => {
-				const cost = seq === 2 ? 1.0 : 0.25;
-				clock.advance(1_000);
-				appendRecords(file, [
-					{
-						id: `e${++seq}`,
-						type: "message",
-						timestamp: new Date(clock.now()).toISOString(),
-						message: { role: "user" },
-					},
-					{
-						id: `e${++seq}`,
-						type: "message",
-						timestamp: new Date(clock.now()).toISOString(),
-						message: { role: "assistant", usage: { cost: { total: cost } } },
-					},
-				]);
-			},
+			onRespond: (file) => appendRecords(file, turnRecords(nextId, seq === 2 ? 1.0 : 0.25)),
 		});
 		try {
 			const day = localDay(clock.now(), "Asia/Seoul");
@@ -3823,15 +3849,7 @@ describe("mailbox: compaction and between-turn model_usage ledger (compaction-co
 
 			// Between turns: soft compaction writes a model_usage record directly to the session file.
 			clock.advance(5_000);
-			appendRecords(e1File, [
-				{
-					id: `e${++seq}`,
-					type: "model_usage",
-					purpose: "compaction:soft",
-					timestamp: new Date(clock.now()).toISOString(),
-					usage: { cost: { total: 0.5 } },
-				},
-			]);
+			appendRecords(e1File, [modelUsage(0.5, { id: nextId(), purpose: "compaction:soft" })]);
 			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1.0, 6);
 
 			await r.route(msg("turn 2"));
@@ -3850,38 +3868,16 @@ describe("mailbox: compaction and between-turn model_usage ledger (compaction-co
 
 	test("AC-2: idle /compact immediately adds between-turn + compaction model_usage and is not charged again on the next turn", async () => {
 		let seq = 2;
+		const nextId = () => `e${++seq}`;
 		const e1File = join(sessionDirFor(join(dir, "sessions"), ORIGIN, 1), "session.jsonl");
 		seedSessionFile(e1File);
 		const { router: r } = makeTranscriptRouter({
-			onRespond: (file) => {
-				const cost = seq === 2 ? 1.0 : 0.25;
-				clock.advance(1_000);
-				appendRecords(file, [
-					{
-						id: `e${++seq}`,
-						type: "message",
-						timestamp: new Date(clock.now()).toISOString(),
-						message: { role: "user" },
-					},
-					{
-						id: `e${++seq}`,
-						type: "message",
-						timestamp: new Date(clock.now()).toISOString(),
-						message: { role: "assistant", usage: { cost: { total: cost } } },
-					},
-				]);
-			},
+			onRespond: (file) => appendRecords(file, turnRecords(nextId, seq === 2 ? 1.0 : 0.25)),
 			onCompact: (file) => {
 				clock.advance(1_000);
 				appendRecords(file, [
-					{
-						id: `e${++seq}`,
-						type: "model_usage",
-						purpose: "compaction:remote",
-						timestamp: new Date(clock.now()).toISOString(),
-						usage: { cost: { total: 0.6 } },
-					},
-					{ id: `e${++seq}`, type: "compaction", timestamp: new Date(clock.now()).toISOString() },
+					modelUsage(0.6, { id: nextId(), purpose: "compaction:remote" }),
+					{ id: nextId(), type: "compaction", timestamp: new Date(clock.now()).toISOString() },
 				]);
 			},
 		});
@@ -3893,15 +3889,7 @@ describe("mailbox: compaction and between-turn model_usage ledger (compaction-co
 			expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1.0, 6);
 
 			clock.advance(5_000);
-			appendRecords(e1File, [
-				{
-					id: `e${++seq}`,
-					type: "model_usage",
-					purpose: "compaction:soft",
-					timestamp: new Date(clock.now()).toISOString(),
-					usage: { cost: { total: 0.4 } },
-				},
-			]);
+			appendRecords(e1File, [modelUsage(0.4, { id: nextId(), purpose: "compaction:soft" })]);
 
 			const compactCmd = msg("/compact-jabbu");
 			await r.route(compactCmd);
@@ -3922,24 +3910,9 @@ describe("mailbox: compaction and between-turn model_usage ledger (compaction-co
 	test("AC-3: mismatched sessionFile or missing charged entryId falls back cleanly to turn.entryCursor without error", async () => {
 		const e1File = join(sessionDirFor(join(dir, "sessions"), ORIGIN, 1), "session.jsonl");
 		let seq = 2;
+		const nextId = () => `e${++seq}`;
 		const { router: r } = makeTranscriptRouter({
-			onRespond: (file) => {
-				clock.advance(1_000);
-				appendRecords(file, [
-					{
-						id: `e${++seq}`,
-						type: "message",
-						timestamp: new Date(clock.now()).toISOString(),
-						message: { role: "user" },
-					},
-					{
-						id: `e${++seq}`,
-						type: "message",
-						timestamp: new Date(clock.now()).toISOString(),
-						message: { role: "assistant", usage: { cost: { total: 1.0 } } },
-					},
-				]);
-			},
+			onRespond: (file) => appendRecords(file, turnRecords(nextId, 1.0)),
 		});
 		try {
 			const day = localDay(clock.now(), "Asia/Seoul");
@@ -3967,39 +3940,15 @@ describe("mailbox: compaction and between-turn model_usage ledger (compaction-co
 
 	test("AC-4: turn.costUsd fallback deletes the cursor so the next turn does not recount; addDailyUsage failure leaves cursor unchanged", async () => {
 		let seq = 2;
+		const nextId = () => `e${++seq}`;
 		const e1File = join(sessionDirFor(join(dir, "sessions"), ORIGIN, 1), "session.jsonl");
 		seedSessionFile(e1File);
 		const { router: r, created } = makeTranscriptRouter({
 			holdTurns: true,
-			onRespond: (file) => {
-				const cost = seq === 2 ? 1.0 : seq === 4 ? 0.8 : 0.25;
-				clock.advance(1_000);
-				appendRecords(file, [
-					{
-						id: `e${++seq}`,
-						type: "message",
-						timestamp: new Date(clock.now()).toISOString(),
-						message: { role: "user" },
-					},
-					{
-						id: `e${++seq}`,
-						type: "message",
-						timestamp: new Date(clock.now()).toISOString(),
-						message: { role: "assistant", usage: { cost: { total: cost } } },
-					},
-				]);
-			},
+			onRespond: (file) => appendRecords(file, turnRecords(nextId, seq === 2 ? 1.0 : seq === 4 ? 0.8 : 0.25)),
 			onCompact: (file) => {
 				clock.advance(1_000);
-				appendRecords(file, [
-					{
-						id: `e${++seq}`,
-						type: "model_usage",
-						purpose: "compaction:soft",
-						timestamp: new Date(clock.now()).toISOString(),
-						usage: { cost: { total: 0.5 } },
-					},
-				]);
+				appendRecords(file, [modelUsage(0.5, { id: nextId(), purpose: "compaction:soft" })]);
 			},
 		});
 		try {
@@ -4078,40 +4027,19 @@ describe("mailbox: compaction and between-turn model_usage ledger (compaction-co
 		const e2File = join(sessionDirFor(join(dir, "sessions"), ORIGIN, 2), "2026-11-19_22222222.jsonl");
 		const e3File = join(sessionDirFor(join(dir, "sessions"), ORIGIN, 3), "2026-11-19_33333333.jsonl");
 		let seq = 2;
+		const nextId = () => `e${++seq}`;
 		const { router: r } = makeTranscriptRouter({
 			fileForDir: (sessionDir) => {
 				if (sessionDir.endsWith("/e1")) return e1File;
 				if (sessionDir.endsWith("/e2")) return e2File;
 				return e3File;
 			},
-			onRespond: (file) => {
-				clock.advance(1_000);
-				appendRecords(file, [
-					{
-						id: `e${++seq}`,
-						type: "message",
-						timestamp: new Date(clock.now()).toISOString(),
-						message: { role: "user" },
-					},
-					{
-						id: `e${++seq}`,
-						type: "message",
-						timestamp: new Date(clock.now()).toISOString(),
-						message: { role: "assistant", usage: { cost: { total: 1.0 } } },
-					},
-				]);
-			},
+			onRespond: (file) => appendRecords(file, turnRecords(nextId, 1.0)),
 			onCompact: (file) => {
 				clock.advance(1_000);
 				appendRecords(file, [
-					{
-						id: `e${++seq}`,
-						type: "model_usage",
-						purpose: "compaction:soft",
-						timestamp: new Date(clock.now()).toISOString(),
-						usage: { cost: { total: 0.5 } },
-					},
-					{ id: `e${++seq}`, type: "compaction", timestamp: new Date(clock.now()).toISOString() },
+					modelUsage(0.5, { id: nextId(), purpose: "compaction:soft" }),
+					{ id: nextId(), type: "compaction", timestamp: new Date(clock.now()).toISOString() },
 				]);
 			},
 		});
@@ -4129,30 +4057,19 @@ describe("mailbox: compaction and between-turn model_usage ledger (compaction-co
 			// Prepare epoch 2 session file (used after /new) with pre-compact assistant cost 5.0 and an earlier sub-agent cost 9.0.
 			await r.route(msg("/new-jabbu"));
 			await mailbox.sweepIdle();
-			mkdirSync(dirname(e2File), { recursive: true });
-			writeFileSync(
-				e2File,
-				`${[
-					{ type: "session", version: 3, id: "22222222-bbbb", timestamp: new Date(clock.now()).toISOString() },
-					{
-						id: "n1",
-						type: "message",
-						timestamp: new Date(clock.now()).toISOString(),
-						message: { role: "assistant", usage: { cost: { total: 5.0 } } },
-					},
-					{ id: "n2", type: "thinking_level_change", timestamp: new Date(clock.now()).toISOString() },
-				]
-					.map((r) => JSON.stringify(r))
-					.join("\n")}\n`,
-			);
-			const e2Sub = join(e2File.replace(/\.jsonl$/, ""), "sub-before.jsonl");
-			appendRecords(e2Sub, [
+			const tsNow = new Date(clock.now()).toISOString();
+			appendRecords(e2File, [
+				{ type: "session", version: 3, id: "22222222-bbbb", timestamp: tsNow },
 				{
-					type: "model_usage",
-					timestamp: new Date(clock.now() - 10_000).toISOString(),
-					usage: { cost: { total: 9.0 } },
+					id: "n1",
+					type: "message",
+					timestamp: tsNow,
+					message: { role: "assistant", usage: { cost: { total: 5.0 } } },
 				},
+				{ id: "n2", type: "thinking_level_change", timestamp: tsNow },
 			]);
+			const e2Sub = join(e2File.replace(/\.jsonl$/, ""), "sub-before.jsonl");
+			appendRecords(e2Sub, [modelUsage(9.0, { timestamp: new Date(clock.now() - 10_000).toISOString() })]);
 
 			clock.advance(5_000);
 			await r.route(msg("/compact-jabbu"));
@@ -4162,35 +4079,24 @@ describe("mailbox: compaction and between-turn model_usage ledger (compaction-co
 			expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${e2File}\te6`);
 
 			// Prepare epoch 3 saved session for /resume with existing cost 7.0 and an earlier sub-agent cost 8.0.
-			mkdirSync(dirname(e3File), { recursive: true });
-			writeFileSync(
-				e3File,
-				`${[
-					{ type: "session", version: 3, id: "33333333-cccc", timestamp: new Date(clock.now()).toISOString() },
-					{
-						id: "r1",
-						type: "message",
-						timestamp: new Date(clock.now()).toISOString(),
-						message: { role: "user", content: [{ type: "text", text: "saved session" }] },
-					},
-					{
-						id: "r2",
-						type: "message",
-						timestamp: new Date(clock.now()).toISOString(),
-						message: { role: "assistant", usage: { cost: { total: 7.0 } } },
-					},
-				]
-					.map((r) => JSON.stringify(r))
-					.join("\n")}\n`,
-			);
-			const e3Sub = join(e3File.replace(/\.jsonl$/, ""), "sub-old.jsonl");
-			appendRecords(e3Sub, [
+			const tsResume = new Date(clock.now()).toISOString();
+			appendRecords(e3File, [
+				{ type: "session", version: 3, id: "33333333-cccc", timestamp: tsResume },
 				{
-					type: "model_usage",
-					timestamp: new Date(clock.now() - 10_000).toISOString(),
-					usage: { cost: { total: 8.0 } },
+					id: "r1",
+					type: "message",
+					timestamp: tsResume,
+					message: { role: "user", content: [{ type: "text", text: "saved session" }] },
+				},
+				{
+					id: "r2",
+					type: "message",
+					timestamp: tsResume,
+					message: { role: "assistant", usage: { cost: { total: 7.0 } } },
 				},
 			]);
+			const e3Sub = join(e3File.replace(/\.jsonl$/, ""), "sub-old.jsonl");
+			appendRecords(e3Sub, [modelUsage(8.0, { timestamp: new Date(clock.now() - 10_000).toISOString() })]);
 
 			await r.route(msg("/resume-jabbu 3333"));
 			await mailbox.sweepIdle();

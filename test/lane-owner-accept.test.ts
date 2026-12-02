@@ -23,7 +23,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { daemonTestOptions } from "./helpers/disk";
-import { git, makeRepo } from "./helpers/git-fixtures";
+import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
 const CHECK_A = 'a.txt가 있다 [check: command ["sh","-c","test -f a.txt"]]';
@@ -44,13 +44,6 @@ afterEach(async () => {
 	home.remove();
 	for (const repo of repos) removeRepoAndWorktrees(repo);
 });
-
-function commitIn(dir: string, ...files: string[]): string {
-	for (const file of files) writeFileSync(join(dir, file), `${file}\n`);
-	git(dir, "add", "--", ...files);
-	git(dir, "commit", "-q", "-m", `add ${files.join(" ")}`);
-	return git(dir, "rev-parse", "HEAD");
-}
 
 function countingLand(): { land: LandLane; calls: LandRequest[] } {
 	const real = createLaneLander({

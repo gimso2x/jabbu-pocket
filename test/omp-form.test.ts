@@ -6,7 +6,6 @@ import {
 	fieldProblem,
 	fieldValue,
 	formData,
-	formDefaults,
 	parseForm,
 } from "../src/omp/form";
 
@@ -121,9 +120,9 @@ describe("parseForm (omp 19.1 parseHtmlForm shapes)", () => {
 
 // Expected shapes follow omp 19.1: `defaultFormData` / `choiceValue` / `isArrayChoice` (pi-tui html-form/data.ts) and the
 // strict reader `parseFormDialogResponse` + `parseFormChoice` (pi-coding-agent modes/rpc/rpc-mode.ts 1217-1366).
-describe("formDefaults / formData", () => {
+describe("formData", () => {
 	test("defaults: radio and select a string, groups an array, text a string, number a number, hidden kept (defaultFormData)", () => {
-		expect(formDefaults(model())).toEqual({
+		expect(formData(model(), new Map())).toEqual({
 			token: "t1",
 			db: "sqlite",
 			features: ["auth"],

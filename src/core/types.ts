@@ -1,4 +1,4 @@
-import { guardedBlocks } from "./turn-prompt-guard";
+import { guardedPrompt } from "./turn-prompt-guard";
 
 /** Already-normalized inbound message handed to the core (the channel adapters and `jabbu-pocket inject` produce the same shape). */
 export interface InboundRecord {
@@ -116,9 +116,9 @@ export function promptTextOf(text: string): string {
 /** Where the request itself starts in a turn prompt that carries context blocks (thread context, recall). */
 export const CURRENT_REQUEST_MARKER = "[현재 요청]";
 
-/** A new turn's prompt: the guarded context blocks (see `guardedBlocks`), then the marker and the request; the request as is without blocks. */
+/** A new turn's prompt: the guarded context blocks (see `guardedPrompt`), then the marker and the request; raw text without blocks or on a Superstack toggle. */
 export function composeTurnPrompt(blocks: readonly string[], text: string, lift = true): string {
-	return blocks.length === 0 ? text : `${guardedBlocks(blocks, text, lift)}\n\n${CURRENT_REQUEST_MARKER}\n${text}`;
+	return guardedPrompt(blocks, text, lift, CURRENT_REQUEST_MARKER);
 }
 
 /** Whether a session's user entry is the prompt `composeTurnPrompt` built for `promptText`, with or without blocks. */

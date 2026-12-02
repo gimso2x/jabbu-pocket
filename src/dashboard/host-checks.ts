@@ -60,7 +60,7 @@ const STATES: readonly string[] = ["ok", "fail", "stale", "skipped"];
 
 const cache = sectionCache<HostChecksInfo>(HOST_CHECKS_TTL_MS);
 
-/** Test only: forget every cached run. */
+/** Test seam: the module-level cache (shared TTL, real clock) would carry one test's run into the next, so tests drop it. */
 export const clearHostChecksCache = (): void => cache.clear();
 
 /** The card's section, one run per command within {@link HOST_CHECKS_TTL_MS}. Never rejects. */

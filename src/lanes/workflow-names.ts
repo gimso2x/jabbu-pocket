@@ -4,6 +4,7 @@
 export const WORKFLOW_NAMES = [
 	"jevify",
 	"super",
+	"superstack",
 	"super-graph",
 	"super-plan",
 	"super-loop",
@@ -13,7 +14,7 @@ export const WORKFLOW_NAMES = [
 export type WorkflowName = (typeof WORKFLOW_NAMES)[number];
 
 /** The pre-SUPER name of each workflow, accepted as legacy input aliases and normalized to canonical SUPER names. */
-const LEGACY_NAMES: Record<Exclude<WorkflowName, "jevify">, string> = {
+const LEGACY_NAMES: Record<Exclude<WorkflowName, "jevify" | "superstack">, string> = {
 	super: "ulw",
 	"super-graph": "mass-ulw",
 	"super-plan": "ulw-plan",
@@ -26,6 +27,9 @@ const canonical = new RegExp(
 	String.raw`^(${Object.keys(LEGACY_NAMES).join("|")})\b(?![-_.]?[A-Za-z0-9])(?=[\s:.,!?]|$)`,
 	"i",
 );
+const superstackCall = /^superstack(?=\s|$)/i;
+const superstackControlPrefix = /^\s*(?:\/?superstack|\/skill:superstack)(?=\s|$)\s*/i;
+const nativeSuperstackPrefix = /^\s*\/skill:superstack(?=\s|$)/;
 const aliases: Array<[WorkflowName, RegExp]> = [
 	["super-research", /^(?:ulw|mass[\s-]*ulw|ulw[\s-]*mass|mulw|meth)[\s-]*research\b/i],
 	["super-graph", /^(?:mass[\s-]*ulw|ulw[\s-]*mass|mulw|meth)\b/i],
@@ -42,6 +46,15 @@ export function workflowNamed(name: string): WorkflowName | undefined {
 	return (Object.keys(LEGACY_NAMES) as Array<keyof typeof LEGACY_NAMES>).find((key) => LEGACY_NAMES[key] === name);
 }
 
+/** Whether `text` is a bare Superstack mode toggle (`/superstack`, `superstack`, `/skill:superstack`, optional `off`) with no task. */
+export function isSuperstackControl(text: string): boolean {
+	const match = superstackControlPrefix.exec(text);
+	if (!match) return false;
+	if (/^\s*\/skill:/i.test(match[0]) && !nativeSuperstackPrefix.test(match[0])) return false;
+	const rest = text.slice(match[0].length).trim();
+	return rest === "" || rest === "off";
+}
+
 /** The workflow a text starts with and how many characters its call (name and slash prefix) takes. */
 export function leadingWorkflow(text: string): { name: WorkflowName; length: number } | null {
 	// Unlike the SUPER commands, native jevify is lowercase prose, never a slash command.
@@ -51,6 +64,8 @@ export function leadingWorkflow(text: string): { name: WorkflowName; length: num
 	if (leadingUri.test(text)) return null;
 	const prefix = /^\s*\/?/.exec(text)?.[0].length ?? 0;
 	const leading = text.slice(prefix);
+	const stack = superstackCall.exec(leading);
+	if (stack) return { name: "superstack", length: prefix + stack[0].length };
 	const primary = canonical.exec(leading);
 	if (primary) return { name: primary[0].toLowerCase() as WorkflowName, length: prefix + primary[0].length };
 	for (const [name, expression] of aliases) {

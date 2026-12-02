@@ -237,7 +237,7 @@ describe("lane trigger parsing", () => {
 		expect(laneTriggerRefusal("작업: 메일은 foo@bar.com 으로 보내줘")).toBeUndefined();
 		expect(laneTriggerRefusal("작업: @everyone 공지 확인")).toBeUndefined();
 		expect(laneTriggerRefusal("작업: @here 공지 확인")).toBeUndefined();
-		expect(laneTriggerRefusal("작업: @서팍 봐줘")).toBeUndefined();
+		expect(laneTriggerRefusal("작업: @bot-a 봐줘")).toBeUndefined();
 		expect(laneTriggerRefusal("작업: @types/bun 올려")).toBeUndefined();
 		expect(laneTriggerRefusal("작업: 검토\n참고 @./repo")).toBeUndefined();
 		expect(laneTriggerRefusal("작업: 경로 없음")).toBeUndefined();

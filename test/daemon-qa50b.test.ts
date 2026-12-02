@@ -101,6 +101,51 @@ describe("qa-r #16: the restart notice waits for the IPC server", () => {
 			texts.findIndex((text) => text.includes("ECHO left-pending")),
 		);
 	});
+
+	test("a stop during the backfill sends no 'back' notice and keeps the marker for the next boot", async () => {
+		// 200 done tasks stretch the backfill pass so the stop lands inside it.
+		const seed = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+		for (let i = 0; i < 200; i++) {
+			const row = seed.tasks.register({
+				title: `backfill-${i}`,
+				risk: "L0",
+				originKey: DM_ORIGIN,
+				threadRef: `${OWNER_DM}:700000000000000005`,
+				host: null,
+				repo: home.dir,
+				acceptance: [],
+			});
+			seed.tasks.transition(row.taskId, "done", "human");
+		}
+		seed.close();
+		writeRestartMarker(home.dir, { at: Date.now(), threads: [`${OWNER_DM}:700000000000000005`] });
+		const sessions = new FakeSessionStore();
+		const clock = { now: () => Date.now() };
+		transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
+		daemon = new Daemon({
+			...daemonTestOptions(),
+			// The backfill only runs with wiki notes on; notes go under the test home, never the real agent dir.
+			config: { ...home.config, wikiNotes: { client: "test", agentDir: join(home.dir, "agent") } },
+			channels: [discordBinding(transport)],
+			log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
+			ompVersion: "omp-test 0",
+			bootId: "boot",
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
+		const starting = daemon.start();
+		// The socket appears at IPC start, just before the backfill: the stop lands inside the pass.
+		const deadline = Date.now() + 5_000;
+		while (!existsSync(daemon.socketPath)) {
+			if (Date.now() > deadline) throw new Error("ipc socket never appeared");
+			// sleep-ok: finite poll: 5 ms step under a 5 s deadline
+			await new Promise<void>((resolve) => setTimeout(resolve, 5));
+		}
+		const stopping = daemon.stop();
+		await expect(starting).rejects.toThrow("daemon stopped before start");
+		await stopping;
+		expect(backPosts()).toHaveLength(0);
+		expect(existsSync(join(home.dir, RESTART_NOTICE_FILE))).toBe(true);
+	});
 });
 
 describe("I-8: a lane trigger during a restart drain", () => {

@@ -232,16 +232,26 @@ describe("```card fence in an answer → embed", () => {
 		expect(logs.some((line) => line.includes("card_spec_invalid"))).toBe(true);
 	});
 
-	test("Table and Chart become ASCII code blocks in the description", async () => {
-		const posts = await deliver(`${fence(CARD_SKELETONS[1])}\n${fence(BAR_CHART)}`);
+	test("Table becomes mobile stacked Markdown and Chart stays an ASCII code block", async () => {
+		const wide = spec({
+			c: el("Card", { title: "비교" }, ["t"]),
+			t: el("Table", {
+				headers: ["항목", "잡부포켓", "SA", "카탈리", "가재웨이"],
+				rows: [["유휴 RSS", "101~158MB", "미실측", "13~18MiB", "미실측"]],
+			}),
+		});
+		const posts = await deliver(`${fence(CARD_SKELETONS[1])}\n${fence(BAR_CHART)}\n${fence(wide)}`);
 		const embeds = posts.flatMap((p) => embedsOf(p));
-		expect(embeds).toHaveLength(2);
-		const [table, chart] = embeds;
+		expect(embeds).toHaveLength(3);
+		const [table, chart, wideEmbed] = embeds;
 		expect(table?.title).toBe("도구별 호출");
-		expect(table?.description).toMatch(/^```\n[\s\S]*bash[\s\S]*\n```$/);
-		expect(table?.description).toContain("도구");
+		expect(table?.description).toBe("**도구**: bash\n- 횟수: 10\n\n**도구**: read\n- 횟수: 7");
 		expect(chart?.description).toContain("```");
 		expect(chart?.description).toContain("일별 턴");
+		expect(wideEmbed?.description).toBe(
+			"**항목**: 유휴 RSS\n- 잡부포켓: 101~158MB\n- SA: 미실측\n- 카탈리: 13~18MiB\n- 가재웨이: 미실측",
+		);
+		expect(wideEmbed?.description).not.toContain(" | ");
 	});
 
 	test("an invalid card stays a code block and logs card_spec_invalid", async () => {
@@ -334,13 +344,30 @@ describe("```card fence in an answer → embed", () => {
 });
 
 describe("cardToEmbed qa-i low", () => {
-	test("a table cell holding ``` is wrapped in a longer fence so the code block stays whole", () => {
+	test("a table cell holding ``` has its backtick run neutralized in stacked Markdown", () => {
 		const card = {
 			type: "card",
 			children: [{ type: "table", headers: ["a", "b"], rows: [["```", "x"]] }],
 		} as unknown as Parameters<typeof discordCard.cardToEmbed>[0];
 		const description = discordCard.cardToEmbed(card).description ?? "";
-		expect(description).toBe("````\na   | b\n``` | x\n````");
+		expect(description).not.toContain("```");
+		expect(description).toContain("\u200b");
+		expect(description).toContain("- b: x");
+	});
+
+	test("a chart holding ``` is wrapped in a longer fence so the code block stays whole", () => {
+		const card = {
+			type: "card",
+			children: [
+				{
+					type: "chart",
+					title: "```",
+					chart: { type: "bar", categories: ["a"], series: [{ name: "b", data: [{ label: "a", value: 1 }] }] },
+				},
+			],
+		} as unknown as Parameters<typeof discordCard.cardToEmbed>[0];
+		const description = discordCard.cardToEmbed(card).description ?? "";
+		expect(description).toMatch(/^````\n```\n[\s\S]*\n````$/);
 	});
 });
 

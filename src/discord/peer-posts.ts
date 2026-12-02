@@ -5,6 +5,7 @@ import type { CoreSink } from "../channel/types";
 import { threadRefOf } from "../core/normalize";
 import type { Logger } from "../log";
 import { PAGE_LIMIT, snowflakeTime } from "./backfill";
+import { type BackfillBatch, type BackfillPage, plainPage } from "./backfill-page";
 import type { DiscordMessageEvent } from "./transport";
 
 /**
@@ -63,31 +64,52 @@ export class PeerParts {
 	}
 }
 
-export interface BackfillPeerBatch {
-	event: DiscordMessageEvent;
-	/** Highest snowflake id absorbed into `event`, so backfill watermarks advance past absorbed continuation parts. */
-	watermarkId: string;
-}
-
 /**
  * Joins split peer replies inside a backfill page (`fromBackfill` skips `PeerParts.gather`'s 8s wait): a mentioned
  * peer post absorbs consecutive unmentioned posts by the same author within `PEER_PART_WAIT_MS` in the page. A full
- * page may cut a split answer in two (its later parts open the next page unmentioned and would be dropped): a closing
- * peer batch that follows other posts is left out, and the watermark stays before it until that next page.
+ * page may cut a split answer in two (its later parts open the next page unmentioned and would be dropped): a peer
+ * answer that closes a full page is held for the next page when `hold` allows it, and that page (read past the held
+ * answer, given as `carried`) goes on with the parts that open it. The last allowed page cannot hold one: it takes
+ * the answer as it is.
  */
 export function mergeBackfillPeerParts(
 	messages: readonly DiscordMessageEvent[],
 	botUserId: string | undefined,
 	peerUserIds: ReadonlySet<string>,
 	roleTokens: readonly string[] = [],
-): BackfillPeerBatch[] {
-	if (botUserId === undefined || peerUserIds.size === 0) {
-		return messages.map((event) => ({ event, watermarkId: event.id }));
-	}
+	carried: BackfillBatch | undefined = undefined,
+	hold = true,
+): BackfillPage {
+	if (botUserId === undefined || peerUserIds.size === 0) return plainPage(messages);
 	const tokens = [`<@${botUserId}>`, `<@!${botUserId}>`, ...roleTokens];
-	const out: BackfillPeerBatch[] = [];
+	/** `head` plus the unmentioned posts of its author that follow at `from`, each within the wait of the last taken: the message to ingest and the index after the last taken. */
+	const absorb = (head: DiscordMessageEvent, from: number, since: string): [DiscordMessageEvent, number] => {
+		const parts = [head.content];
+		const embeds = [...(head.embeds ?? [])];
+		let last = since;
+		let i = from;
+		while (i < messages.length) {
+			const next = messages[i] as DiscordMessageEvent;
+			if (next.author?.id !== head.author?.id || tokens.some((token) => next.content.includes(token))) break;
+			if (snowflakeTime(next.id) - snowflakeTime(last) > PEER_PART_WAIT_MS) break;
+			parts.push(next.content);
+			if (next.embeds) embeds.push(...next.embeds);
+			last = next.id;
+			i += 1;
+		}
+		const joined = i === from ? head : { ...head, content: parts.join("\n"), ...(embeds.length > 0 ? { embeds } : {}) };
+		return [joined, i];
+	};
+	const out: BackfillBatch[] = [];
 	let closesWithPeer = false;
-	for (let i = 0; i < messages.length; i += 1) {
+	let i = 0;
+	if (carried !== undefined) {
+		const [event, next] = absorb(carried.event, 0, carried.watermarkId);
+		out.push({ event, watermarkId: next === 0 ? carried.watermarkId : (messages[next - 1] as DiscordMessageEvent).id });
+		i = next;
+		closesWithPeer = true;
+	}
+	for (; i < messages.length; i += 1) {
 		const head = messages[i] as DiscordMessageEvent;
 		const authorId = head.author?.id;
 		const isPeerMention =
@@ -97,26 +119,12 @@ export function mergeBackfillPeerParts(
 			out.push({ event: head, watermarkId: head.id });
 			continue;
 		}
-		const parts = [head.content];
-		const embeds = [...(head.embeds ?? [])];
-		let last = head;
-		while (i + 1 < messages.length) {
-			const next = messages[i + 1] as DiscordMessageEvent;
-			if (next.author?.id !== authorId) break;
-			if (tokens.some((token) => next.content.includes(token))) break;
-			if (snowflakeTime(next.id) - snowflakeTime(last.id) > PEER_PART_WAIT_MS) break;
-			parts.push(next.content);
-			if (next.embeds) embeds.push(...next.embeds);
-			last = next;
-			i += 1;
-		}
-		out.push({
-			event: last === head ? head : { ...head, content: parts.join("\n"), ...(embeds.length > 0 ? { embeds } : {}) },
-			watermarkId: last.id,
-		});
+		const [event, next] = absorb(head, i + 1, head.id);
+		i = next - 1;
+		out.push({ event, watermarkId: (messages[i] as DiscordMessageEvent).id });
 	}
-	if (closesWithPeer && out.length > 1 && messages.length === PAGE_LIMIT) out.pop();
-	return out;
+	const held = closesWithPeer && hold && messages.length === PAGE_LIMIT ? out.pop() : undefined;
+	return { batches: out, held };
 }
 
 /** What `notePeerSeen` reads of the adapter. */

@@ -7,7 +7,6 @@ import { chatOriginKey, GRAMMAR } from "../src/core/origin-key";
 import { Daemon } from "../src/daemon/daemon";
 import { callDaemon } from "../src/daemon/ipc";
 import { startDashboardServer } from "../src/dashboard/server";
-import type { DashboardSnapshot } from "../src/dashboard/snapshot";
 import { DiscordChannel } from "../src/discord/channel";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
@@ -27,24 +26,11 @@ import { notifyWebOwnerTurn } from "../src/web/notify";
 import { type WebDashboardOptions, webDashboardOptionsFor } from "../src/web/routes";
 import { webUploadRoot } from "../src/web/upload";
 import { OWNER, OWNER_DM, WaitingDiscordTransport } from "./helpers/bot-home";
+import { emptySnapshot } from "./helpers/dashboard-snapshot";
 import { daemonTestOptions } from "./helpers/disk";
 
 const LOCAL_TOKEN = "v2-test-token";
-const STUB_SNAPSHOT: DashboardSnapshot = {
-	generatedAt: "2026-11-25T22:30:00+09:00",
-	timezone: "Asia/Seoul",
-	daemon: { ok: false, error: "daemon_down" },
-	turns: { ok: false, error: "no_db" },
-	tasks: { ok: false, error: "no_db" },
-	lanes: { ok: false, error: "no_db" },
-	herdr: { ok: false, error: "off" },
-	approvals: { ok: false, error: "no_db" },
-	monitors: { ok: false, error: "no_db" },
-	alerts: { ok: false, error: "no_db" },
-	gates: { ok: false, error: "no_db" },
-	backup: { ok: false, error: "no_db" },
-	jobs: { ok: false, error: "no_db" },
-};
+const STUB_SNAPSHOT = emptySnapshot({ generatedAt: "2026-11-25T22:30:00+09:00" });
 
 const VALID_PNG = new Uint8Array([
 	0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00,
@@ -111,7 +97,7 @@ function createBotHome(
 		},
 		dashboard: {
 			port: 7331,
-			allowedHosts: ["ompbot.gimso2x.com"],
+			allowedHosts: ["example.test"],
 			...(opts.peerHomes === undefined ? {} : { peerHomes: opts.peerHomes }),
 		},
 		ompExecutable,
@@ -207,48 +193,43 @@ afterEach(async () => {
 
 describe("web channel v2: multi-bot routing, threads, file serve, and 3-pane Hide UI", () => {
 	test("resolveWebBots skips peers without web enabled or invalid config and collects active bots", () => {
-		const songbak = createBotHome(".jabbu-songbak", "송박");
-		const seopak = createBotHome(".jabbu-seopak", "서팍", { webEnabled: true });
+		const botA = createBotHome(".jabbu-bot-a", "bot-a");
+		const botB = createBotHome(".jabbu-bot-b", "bot-b", { webEnabled: true });
 		const offPeer = createBotHome(".jabbu-off", "꺼짐", { webEnabled: false });
 		const brokenPeer = createBotHome(".jabbu-broken", "깨짐", { corruptConfig: true });
 
-		songbak.config.dashboard = {
+		botA.config.dashboard = {
 			port: 0,
 			peerHomes: [
-				{ name: "서팍", home: seopak.dir },
+				{ name: "bot-b", home: botB.dir },
 				{ name: "꺼짐", home: offPeer.dir },
 				{ name: "깨짐", home: brokenPeer.dir },
-				{ name: "없음", home: join(songbak.dir, "missing") },
+				{ name: "없음", home: join(botA.dir, "missing") },
 			],
 		};
-		const bots = resolveWebBots(songbak.dir, songbak.config, async () => ({ ok: true }));
+		const bots = resolveWebBots(botA.dir, botA.config, async () => ({ ok: true }));
 		expect(bots.map((b) => [b.id, b.name])).toEqual([
-			["songbak", "송박"],
-			["seopak", "서팍"],
+			["bot-a", "bot-a"],
+			["bot-b", "bot-b"],
 		]);
 
-		const opts = webDashboardOptionsFor(
-			songbak.dir,
-			songbak.config.channels.web,
-			async () => ({ ok: true }),
-			songbak.config,
-		);
-		expect(opts?.bots?.map((b) => b.id)).toEqual(["songbak", "seopak"]);
+		const opts = webDashboardOptionsFor(botA.dir, botA.config.channels.web, async () => ({ ok: true }), botA.config);
+		expect(opts?.bots?.map((b) => b.id)).toEqual(["bot-a", "bot-b"]);
 	});
 
 	test("multi-bot conversations/uploads/messages stay isolated per ?bot=<id> and reject unknown bots", async () => {
-		const seopak = createBotHome(".jabbu-seopak", "서팍");
-		const songbak = createBotHome(".jabbu-songbak", "송박", {
-			peerHomes: [{ name: "서팍", home: seopak.dir }],
+		const botB = createBotHome(".jabbu-bot-b", "bot-b");
+		const botA = createBotHome(".jabbu-bot-a", "bot-a", {
+			peerHomes: [{ name: "bot-b", home: botB.dir }],
 		});
-		const dMain = bootTestDaemon(songbak.config, (p) => `SONGBOK:${p}`);
-		const dSeo = bootTestDaemon(seopak.config, (p) => `SEOPAK:${p}`);
+		const dMain = bootTestDaemon(botA.config, (p) => `BOTA:${p}`);
+		const dPeer = bootTestDaemon(botB.config, (p) => `BOTB:${p}`);
 		stops.push(() => dMain.daemon.stop());
-		stops.push(() => dSeo.daemon.stop());
+		stops.push(() => dPeer.daemon.stop());
 		await dMain.daemon.start();
-		await dSeo.daemon.start();
+		await dPeer.daemon.start();
 
-		const web = webDashboardOptionsFor(songbak.dir, songbak.config.channels.web, callDaemon, songbak.config);
+		const web = webDashboardOptionsFor(botA.dir, botA.config.channels.web, callDaemon, botA.config);
 		if (!web) throw new Error("web options expected");
 		web.auth.csrfSecret = Buffer.from("11112222333344445555666677778888");
 		const server = startDashboardServer({
@@ -262,43 +243,43 @@ describe("web channel v2: multi-bot routing, threads, file serve, and 3-pane Hid
 		const postHdr = await initCsrf(baseUrl);
 		const jsonHdr = { ...postHdr, "content-type": "application/json" };
 
-		// Create & send in seopak
-		const seoNew = (await (
+		// Create & send in botB
+		const peerNew = (await (
 			await fetch(`${baseUrl}/api/web/new`, {
 				method: "POST",
 				headers: jsonHdr,
-				body: JSON.stringify({ bot: "seopak", title: "서팍 검토방" }),
+				body: JSON.stringify({ bot: "bot-b", title: "피어 검토방" }),
 			})
 		).json()) as { conversation: string };
 
 		const form = new FormData();
 		form.append("file", new File([VALID_PNG], "shot.png", { type: "image/png" }));
-		const upRes = await fetch(`${baseUrl}/api/web/upload?bot=seopak`, { method: "POST", headers: postHdr, body: form });
+		const upRes = await fetch(`${baseUrl}/api/web/upload?bot=bot-b`, { method: "POST", headers: postHdr, body: form });
 		expect(upRes.status).toBe(200);
 		const upJson = (await upRes.json()) as { path: string };
-		expect(upJson.path.startsWith(webUploadRoot(seopak.dir))).toBe(true);
+		expect(upJson.path.startsWith(webUploadRoot(botB.dir))).toBe(true);
 		expect(existsSync(upJson.path)).toBe(true);
 
-		const seoDelivered = dSeo.untilLog("event=delivery_sent");
-		const sendSeo = await fetch(`${baseUrl}/api/web/send`, {
+		const peerDelivered = dPeer.untilLog("event=delivery_sent");
+		const sendPeer = await fetch(`${baseUrl}/api/web/send`, {
 			method: "POST",
 			headers: jsonHdr,
 			body: JSON.stringify({
-				bot: "seopak",
-				conversation: seoNew.conversation,
+				bot: "bot-b",
+				conversation: peerNew.conversation,
 				text: "검토 부탁",
 				files: [upJson.path],
 			}),
 		});
-		expect(sendSeo.status).toBe(200);
-		await seoDelivered;
+		expect(sendPeer.status).toBe(200);
+		await peerDelivered;
 
-		// Seopak messages live only in seopak store, songbak stays empty
-		expect(readWebConversations(songbak.dir)).toHaveLength(0);
-		expect(readWebConversations(seopak.dir)).toHaveLength(1);
+		// bot-b messages live only in botB store, botA stays empty
+		expect(readWebConversations(botA.dir)).toHaveLength(0);
+		expect(readWebConversations(botB.dir)).toHaveLength(1);
 
-		const listSeo = (await (
-			await fetch(`${baseUrl}/api/web/conversations?bot=seopak`, {
+		const listPeer = (await (
+			await fetch(`${baseUrl}/api/web/conversations?bot=bot-b`, {
 				headers: { authorization: `Bearer ${LOCAL_TOKEN}` },
 			})
 		).json()) as {
@@ -306,12 +287,12 @@ describe("web channel v2: multi-bot routing, threads, file serve, and 3-pane Hid
 			bots: Array<{ id: string; conversationCount: number }>;
 			conversations: Array<{ conversation: string; title: string }>;
 		};
-		expect(listSeo.bot).toBe("seopak");
-		expect(listSeo.bots).toMatchObject([
-			{ id: "songbak", conversationCount: 0 },
-			{ id: "seopak", conversationCount: 1 },
+		expect(listPeer.bot).toBe("bot-b");
+		expect(listPeer.bots).toMatchObject([
+			{ id: "bot-a", conversationCount: 0 },
+			{ id: "bot-b", conversationCount: 1 },
 		]);
-		expect(listSeo.conversations[0]?.title).toBe("서팍 검토방");
+		expect(listPeer.conversations[0]?.title).toBe("피어 검토방");
 
 		// Invalid bot ID refused with 400
 		const badGet = await fetch(`${baseUrl}/api/web/conversations?bot=unknown`, {
@@ -328,29 +309,29 @@ describe("web channel v2: multi-bot routing, threads, file serve, and 3-pane Hid
 		expect(badPage.status).toBe(400);
 		expect(await badPage.json()).toEqual({ error: "invalid_bot" });
 
-		const seoPage = await fetch(`${baseUrl}/?view=chat&bot=seopak`, {
+		const peerPage = await fetch(`${baseUrl}/?view=chat&bot=bot-b`, {
 			headers: { authorization: `Bearer ${LOCAL_TOKEN}` },
 		});
-		expect(seoPage.status).toBe(200);
+		expect(peerPage.status).toBe(200);
 		const defaultPage = await fetch(`${baseUrl}/?view=chat`, {
 			headers: { authorization: `Bearer ${LOCAL_TOKEN}` },
 		});
 		expect(defaultPage.status).toBe(200);
 
 		// File serve: PNG inline for authenticated request, 401 when unauthenticated
-		const seoMsgs = (await (
-			await fetch(`${baseUrl}/api/web/messages?bot=seopak&c=${seoNew.conversation}`, {
+		const peerMsgs = (await (
+			await fetch(`${baseUrl}/api/web/messages?bot=bot-b&c=${peerNew.conversation}`, {
 				headers: { authorization: `Bearer ${LOCAL_TOKEN}` },
 			})
 		).json()) as { messages: Array<WebMessageRow & { html: string }> };
-		const ownerImgMsg = seoMsgs.messages.find((m) => m.role === "owner");
+		const ownerImgMsg = peerMsgs.messages.find((m) => m.role === "owner");
 		expect(ownerImgMsg?.html).toContain('class="wc-img-thumb"');
-		expect(ownerImgMsg?.html).toContain(`api/web/file?bot=seopak&amp;msg=${ownerImgMsg?.id}&amp;i=0`);
+		expect(ownerImgMsg?.html).toContain(`api/web/file?bot=bot-b&amp;msg=${ownerImgMsg?.id}&amp;i=0`);
 
-		const unauthFile = await fetch(`${baseUrl}/api/web/file?bot=seopak&msg=${ownerImgMsg?.id}&i=0`);
+		const unauthFile = await fetch(`${baseUrl}/api/web/file?bot=bot-b&msg=${ownerImgMsg?.id}&i=0`);
 		expect(unauthFile.status).toBe(401);
 
-		const okFile = await fetch(`${baseUrl}/api/web/file?bot=seopak&msg=${ownerImgMsg?.id}&i=0`, {
+		const okFile = await fetch(`${baseUrl}/api/web/file?bot=bot-b&msg=${ownerImgMsg?.id}&i=0`, {
 			headers: { authorization: `Bearer ${LOCAL_TOKEN}` },
 		});
 		expect(okFile.status).toBe(200);
@@ -360,19 +341,19 @@ describe("web channel v2: multi-bot routing, threads, file serve, and 3-pane Hid
 	});
 
 	test("threads isolate messages, preserve root title, count approvals, and refuse unsafe file paths", async () => {
-		const songbak = createBotHome(".jabbu-songbak", "송박");
-		const dMain = bootTestDaemon(songbak.config, (p) => `REPLY:${p}`);
+		const botA = createBotHome(".jabbu-bot-a", "bot-a");
+		const dMain = bootTestDaemon(botA.config, (p) => `REPLY:${p}`);
 		stops.push(() => dMain.daemon.stop());
 		await dMain.daemon.start();
 
 		const web: WebDashboardOptions = {
-			homeDir: songbak.dir,
-			botName: "송박",
+			homeDir: botA.dir,
+			botName: "bot-a",
 			auth: {
 				ownerEmails: ["owner@example.com"],
 				accessTeamDomain: "team.cloudflareaccess.com",
 				accessAud: "aud-v2",
-				localTokenPath: songbak.localTokenPath,
+				localTokenPath: botA.localTokenPath,
 				csrfSecret: Buffer.from("99998888777766665555444433332222"),
 			},
 			callDaemon: (req) => callDaemon(dMain.daemon.socketPath, req, 5_000),
@@ -400,7 +381,7 @@ describe("web channel v2: multi-bot routing, threads, file serve, and 3-pane Hid
 		});
 		await rootDone;
 
-		const rootRows = readWebMessages(songbak.dir, conv);
+		const rootRows = readWebMessages(botA.dir, conv);
 		const rootAssistant = rootRows.find((r) => r.role === "assistant");
 		if (!rootAssistant) throw new Error("root assistant row missing");
 		const threadId = threadIdForMessage(rootAssistant.id);
@@ -419,11 +400,11 @@ describe("web channel v2: multi-bot routing, threads, file serve, and 3-pane Hid
 		await threadDone;
 
 		// Root list stays clean, thread messages stay separate, conversation title unchanged
-		const convSummary = readWebConversations(songbak.dir).find((c) => c.conversation === conv);
+		const convSummary = readWebConversations(botA.dir).find((c) => c.conversation === conv);
 		expect(convSummary?.title).toBe("메인 방");
 		expect(convSummary?.threadCount).toBe(1);
 
-		const threadSummaries = readWebThreads(songbak.dir, conv);
+		const threadSummaries = readWebThreads(botA.dir, conv);
 		expect(threadSummaries).toHaveLength(1);
 		expect(threadSummaries[0]).toMatchObject({ thread: threadId, parentMessageId: rootAssistant.id, replyCount: 2 });
 
@@ -462,10 +443,10 @@ describe("web channel v2: multi-bot routing, threads, file serve, and 3-pane Hid
 		expect(txtDownload.headers.get("content-type")).toBe("application/octet-stream");
 		expect(txtDownload.headers.get("content-disposition")).toContain("attachment;");
 
-		mkdirSync(webUploadRoot(songbak.dir), { recursive: true, mode: 0o700 });
-		const symPath = join(webUploadRoot(songbak.dir), "sym-leak.txt");
-		symlinkSync(songbak.botTokenFile, symPath);
-		for (const unsafePath of [songbak.botTokenFile, symPath, "/etc/hosts"]) {
+		mkdirSync(webUploadRoot(botA.dir), { recursive: true, mode: 0o700 });
+		const symPath = join(webUploadRoot(botA.dir), "sym-leak.txt");
+		symlinkSync(botA.botTokenFile, symPath);
+		for (const unsafePath of [botA.botTokenFile, symPath, "/etc/hosts"]) {
 			const badRow = dMain.daemon.store.web.insert({
 				conversation: conv,
 				role: "assistant",
@@ -486,7 +467,7 @@ describe("web channel v2: multi-bot routing, threads, file serve, and 3-pane Hid
 		expect(pageRes.status).toBe(200);
 		const html = await pageRes.text();
 		expect(html).toContain('class="wc-body has-thread"');
-		expect(html).toContain("#송박");
+		expect(html).toContain("#bot-a");
 		expect(html).toContain("최근 대화");
 		expect(html).toContain("REPLY:루트 질문");
 		expect(html).toContain("REPLY:스레드 후속 질문");
@@ -495,10 +476,10 @@ describe("web channel v2: multi-bot routing, threads, file serve, and 3-pane Hid
 	});
 
 	test("notifyWebOwnerTurn includes thread (&t=) and bot (&bot=) deep links in Discord DM", async () => {
-		const seopak = createBotHome(".jabbu-seopak", "서팍");
+		const botB = createBotHome(".jabbu-bot-b", "bot-b");
 		const transport = new WaitingDiscordTransport();
 		const store = openStore({
-			path: join(seopak.dir, "jabbu.db"),
+			path: join(botB.dir, "jabbu.db"),
 			timezone: "Asia/Seoul",
 			clock: { now: () => 1_700_000_000_000 },
 			redact,
@@ -508,7 +489,7 @@ describe("web channel v2: multi-bot routing, threads, file serve, and 3-pane Hid
 		const discordChannel = new DiscordChannel(transport, { ownerUserId: OWNER });
 		const log = createLogger({ sink: () => undefined, clock: { now: () => 1_700_000_000_000 }, redact });
 		const fakeCtx = {
-			options: { config: seopak.config },
+			options: { config: botB.config },
 			log,
 			store,
 			adapters: new Map([
@@ -536,6 +517,6 @@ describe("web channel v2: multi-bot routing, threads, file serve, and 3-pane Hid
 		});
 		await transport.waitForPosts((text) => text.includes("스레드 승인"));
 		const dm = transport.posts((text) => text.includes("스레드 승인"))[0];
-		expect(dm?.content).toContain(`https://ompbot.gimso2x.com/?view=chat&c=${conv}&t=${thread}&bot=seopak`);
+		expect(dm?.content).toContain(`https://example.test/?view=chat&c=${conv}&t=${thread}&bot=bot-b`);
 	});
 });

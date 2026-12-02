@@ -2,6 +2,7 @@
  * The hardened GET behind `proxyPaneGet`: manual redirects (at most 3, each re-checked against the herdr origin),
  * a capped streaming body read, and the failure reason for the caller to log (the 502 body stays generic).
  */
+import { readCappedText } from "../core/capped-body";
 
 /** herdr-web-ui gets this long to answer a pane read. */
 const UPSTREAM_TIMEOUT_MS = 10_000;
@@ -17,35 +18,6 @@ export interface UpstreamPaneOptions {
 	onError?: (error: string) => void;
 	/** Overrides the upstream timeout (tests only; default 10 s). */
 	timeoutMs?: number;
-}
-
-/** Reads a body with a byte cap; a declared length past it is refused before any byte is read. */
-async function readCappedText(res: Response): Promise<string> {
-	const declared = Number(res.headers.get("content-length") ?? "");
-	if (Number.isFinite(declared) && declared > UPSTREAM_BODY_MAX_BYTES) {
-		throw new Error(`upstream body too large: ${declared} bytes`);
-	}
-	const reader = res.body?.getReader();
-	if (reader === undefined) return "";
-	const chunks: Uint8Array[] = [];
-	let total = 0;
-	for (;;) {
-		const { done, value } = await reader.read();
-		if (done) break;
-		total += value.byteLength;
-		if (total > UPSTREAM_BODY_MAX_BYTES) {
-			await reader.cancel().catch(() => undefined);
-			throw new Error(`upstream body over ${UPSTREAM_BODY_MAX_BYTES} bytes`);
-		}
-		chunks.push(value);
-	}
-	const out = new Uint8Array(total);
-	let at = 0;
-	for (const chunk of chunks) {
-		out.set(chunk, at);
-		at += chunk.byteLength;
-	}
-	return new TextDecoder().decode(out);
 }
 
 /**
@@ -77,7 +49,11 @@ export async function fetchPaneUpstream(
 			current = new URL(location, current).href;
 		}
 		if (upstream === undefined) throw new Error("no upstream response");
-		return { ok: true, status: upstream.status, body: await readCappedText(upstream) };
+		return {
+			ok: true,
+			status: upstream.status,
+			body: await readCappedText(upstream, UPSTREAM_BODY_MAX_BYTES, "upstream"),
+		};
 	} catch (error) {
 		options.onError?.(error instanceof Error ? `${error.name}: ${error.message}` : String(error));
 		return { ok: false };

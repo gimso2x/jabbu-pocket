@@ -1,3 +1,4 @@
+import { cutCodePointSafe } from "../channel/text";
 import { redact } from "../redact";
 
 const REGEX_WORKER_CODE = `self.onmessage = (e) => {
@@ -64,6 +65,19 @@ const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/; // a tail cut never starts on the low h
 export const signalTail = (text: string): string => {
 	const line = redact(text).replace(/\s+/g, " ").trim();
 	return line.length > 80 ? `…${line.slice(-80).replace(CUT_LOW_HALF, "")}` : line;
+};
+
+const FAILED_TEST_LINE = /^\(fail\) (.+?)(?: \[[\d.]+m?s\])?$/;
+const FAILED_NAMES_SHOWN = 3;
+
+/** A failed command's verdict: bun's `(fail)` test names first (a full run's tail is only the summary), then the tail. */
+export const failedCommandDetail = (code: number | null, output: string): string => {
+	const names = output.split("\n").flatMap((line) => FAILED_TEST_LINE.exec(line.trim())?.[1] ?? []);
+	const unique = [...new Set(names)];
+	const shown = unique.slice(0, FAILED_NAMES_SHOWN).map((name) => `(fail) ${cutCodePointSafe(redact(name), 100)}`);
+	if (unique.length > FAILED_NAMES_SHOWN) shown.push(`외 ${unique.length - FAILED_NAMES_SHOWN}건`);
+	const tail = signalTail(output) || "(출력 없음)";
+	return `exit ${code}: ${shown.length === 0 ? tail : `${shown.join("; ")} | ${tail}`}`;
 };
 
 /** Checks `json:` expectation against `bytes`; returns the Korean mismatch reason or `undefined` when it matches. */

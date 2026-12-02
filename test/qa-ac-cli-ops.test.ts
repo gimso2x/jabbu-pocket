@@ -17,6 +17,7 @@ import { runCli } from "../src/cli/index";
 import { loadConfig } from "../src/config";
 import { openBotStore, sessionDirFor } from "../src/core/origin";
 import { herdrOptionsOf, taskRuntimeOf } from "../src/daemon/daemon-task-resume";
+import { START_HERDR_TIMEOUT_MS } from "../src/dispatch/omp";
 import { checkOmpRuntimeSync } from "../src/omp/runtime-check";
 import { freezePath, writeFreeze } from "../src/ops/freeze";
 import { gcSessions } from "../src/ops/gc";
@@ -115,7 +116,7 @@ describe("qa-ac config·cli·ops·prompt 수정", () => {
 		await expect(taskRuntimeOf(ctx, row, 20_000).status(row)).resolves.toEqual({ ok: true, status: "gone" });
 		expect(timeouts).toEqual([20_000]);
 		await taskRuntimeOf(ctx, row).status(row);
-		expect(timeouts).toEqual([20_000, 120_000]); // no explicit timeout: herdrRun's own 120s default
+		expect(timeouts).toEqual([20_000, START_HERDR_TIMEOUT_MS]); // no explicit timeout: the start-path bound, not herdrRun's 120 s default
 	});
 
 	test("#2: sessionRetentionDays와 candidates 정수 옵션에 상한(100_000)을 적용한다", () => {

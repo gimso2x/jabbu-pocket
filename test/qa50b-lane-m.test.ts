@@ -18,6 +18,7 @@ import { TaskSpecError } from "../src/tasks/spec-error";
 import { makeHome, OWNER_DM, type TestHome } from "./helpers/bot-home";
 import { makeRepo } from "./helpers/git-fixtures";
 import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
+import { STALE_EXPORT } from "./helpers/monitor-export";
 
 // 2차 딥시크 QA low 레인 M 회귀 테스트. 토큰은 가짜 모양만 쓴다.
 const FAKE_BOT_TOKEN = ["xoxb", "TEST", "0", "lanem"].join("-");
@@ -222,7 +223,7 @@ describe("M-11·M-12: monitors export directory", () => {
 		const { dir, ledger, ctx } = ledgerWithOne();
 		const out = join(dir, "out");
 		mkdirSync(join(out, "keep.json"), { recursive: true });
-		writeFileSync(join(out, "stale.json"), "{}\n");
+		writeFileSync(join(out, "stale.json"), STALE_EXPORT);
 		const result = exportMonitors(ledger, out, ctx);
 		expect(result).toMatchObject({ written: 1, removed: 1 });
 		expect(readdirSync(out).sort()).toEqual(["daily.json", "keep.json"]);

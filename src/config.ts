@@ -16,7 +16,6 @@ import {
 import { type CouncilConfig, councilOf } from "./config-council";
 import { validateDashboardExtras } from "./config-dashboard";
 import { assertNoDuplicateKeys } from "./config-json";
-import { type OpsPanelConfig, opsPanelOf } from "./config-ops-panel";
 import { costCapOf, type QuotaGateConfig, quotaGateOf } from "./config-quota";
 import { SLACK_KEYS } from "./config-removed-keys";
 import { ROOT_KEYS } from "./config-root-keys";
@@ -203,8 +202,6 @@ export interface JabbuConfig {
 	/** Per-provider quota gate for new lanes and [TASK] starts (`holdPct`, `pollMinutes`, `providers`). */
 	quotaGate?: QuotaGateConfig;
 	council?: CouncilConfig;
-	/** Discord `#ops` pinned status panel and hysteresis load-alert settings (`config.opsPanel`). */
-	opsPanel?: OpsPanelConfig;
 	/** herdr switch: `{}` enables herdr/taskSpec and [TASK] sweep (`bin` overrides path). */
 	herdr?: { bin?: string };
 	/**
@@ -708,7 +705,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	const costCap = costCapOf(configPath, root.costCap);
 	const quotaGate = quotaGateOf(configPath, root.quotaGate);
 	const council = councilOf(configPath, root.council);
-	const opsPanel = opsPanelOf(configPath, root.opsPanel, channels.discord);
 
 	const lanes = root.lanes;
 	const keptLanes: Record<string, unknown> = {};
@@ -1085,7 +1081,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	if (costCap !== undefined) config.costCap = costCap;
 	if (quotaGate !== undefined) config.quotaGate = quotaGate;
 	if (council !== undefined) config.council = council;
-	if (opsPanel !== undefined) config.opsPanel = opsPanel;
 	if (restartNotice !== undefined) config.restartNotice = restartNotice;
 	if (recallEnabled !== undefined) config.recallEnabled = recallEnabled;
 	if (hostTools !== undefined) config.hostTools = hostTools;

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { clampBacktickRuns, maxBacktickRun, outsideCode } from "../src/discord/code-spans";
+import { clampBacktickRuns, outsideCode } from "../src/discord/code-spans";
 
 /**
  * Direct coverage for the code-span scanner behind `format.ts`: what it calls
@@ -13,6 +13,7 @@ function rnd(): number {
 	seed = (seed * 1103515245 + 12345) & 0x7fffffff;
 	return seed / 0x7fffffff;
 }
+const longestBacktickRun = (text: string): number => Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
 const alphabet = ["`", "\\", "\n", "a", "가", " ", "~", "*", "```", "``", "x", "\t", "|"];
 
 function gen(): string {
@@ -54,7 +55,7 @@ describe("clampBacktickRuns", () => {
 			const text = gen();
 			const cap = 2 + Math.floor(rnd() * 4);
 			const clamped = clampBacktickRuns(text, cap);
-			expect(maxBacktickRun(clamped)).toBeLessThan(cap);
+			expect(longestBacktickRun(clamped)).toBeLessThan(cap);
 			expect(clamped.replaceAll("\u200B", "")).toBe(text);
 		}
 	});

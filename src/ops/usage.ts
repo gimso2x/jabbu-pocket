@@ -29,7 +29,19 @@ interface UsageFields {
 
 const EPOCH_FILE = /^e[1-9][0-9]*\//;
 
-const num = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+export const num = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+
+/** The JSON records of a session file's text, one per non-empty line; a line that is not JSON goes to `onBadLine`. */
+export function* jsonlRecords(text: string, onBadLine?: () => void): Generator<unknown> {
+	for (const line of text.split("\n")) {
+		if (line.trim() === "") continue;
+		try {
+			yield JSON.parse(line);
+		} catch {
+			onBadLine?.();
+		}
+	}
+}
 
 /** The usage block of one session record, if it is a model call: an assistant message or a `model_usage` record. */
 export function usageOf(record: unknown): UsageFields | undefined {
@@ -63,15 +75,7 @@ export async function summarizeSessionFiles(paths: readonly string[]): Promise<U
 			continue; // gone between listing and reading (gc, a rotated session)
 		}
 		totals.files += 1;
-		for (const line of text.split("\n")) {
-			if (line.trim() === "") continue;
-			let record: unknown;
-			try {
-				record = JSON.parse(line);
-			} catch {
-				totals.badLines += 1;
-				continue;
-			}
+		for (const record of jsonlRecords(text, () => (totals.badLines += 1))) {
 			const usage = usageOf(record);
 			if (usage === undefined) continue;
 			totals.calls += 1;

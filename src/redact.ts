@@ -127,14 +127,9 @@ export function indexSecretValue(raw: string): boolean {
 	return true;
 }
 
-/** Test seam: drops every indexed value. */
+/** Test seam: the indexed secret windows are module-level state shared by every test, so tests drop them to start empty. */
 export function clearSecretIndex(): void {
 	secretWindows.clear();
-}
-
-/** Number of distinct match windows currently indexed (diagnostics only). */
-export function secretIndexSize(): number {
-	return secretWindows.size;
 }
 
 /**

@@ -9,6 +9,7 @@ import { readSweepHeartbeat } from "../daemon/heartbeat";
 import { holderAlive } from "../daemon/lock";
 import { nextFireOf, toMonitor } from "../monitors/ledger";
 import { checkOmpRuntimeSync } from "../omp/runtime-check";
+import { formatLedgerErrorDetail } from "../store/sqlite-error";
 import { localDay } from "../time";
 import { APPLY_LOCK_FILE, parseApplyLock } from "./apply-lock";
 import { readStamp } from "./backup";
@@ -618,8 +619,7 @@ export function collectGates(options: GatesOptions): Gate[] {
 		}
 		gates.push(...ledger);
 	} catch (error) {
-		const reason = error instanceof Error ? error.message : String(error);
-		gates.push(gate("ledger_unreadable", true, `error=${reason.replace(/\s+/g, " ").slice(0, 120)}`));
+		gates.push(gate("ledger_unreadable", true, formatLedgerErrorDetail(error)));
 	} finally {
 		try {
 			db?.close();

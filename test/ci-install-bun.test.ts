@@ -2,18 +2,10 @@
 // 받아 체크섬을 확인한 바이트만 설치한다. 외부 호출(curl·timeout·sleep·sha256sum·unzip)은 PATH 앞 shim으로 대신한다.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import {
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { makeInstallerRunner } from "./helpers/installer-shims";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 const SCRIPT = resolve(import.meta.dir, "..", "scripts", "ci-install-bun.sh");
 const scratch: string[] = [];
@@ -21,48 +13,16 @@ afterAll(() => {
 	for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-/** A temp directory that is removed after the run. */
-const tempDir = (prefix: string): string => {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	scratch.push(dir);
-	return dir;
-};
+const tempDir = (prefix: string): string => trackedTempDir(scratch, prefix);
 
-/** Write an executable shim; every call appends its argv (and optional stdin) to the shared log. */
-const shim = (dir: string, name: string, body: string): void => {
-	const file = join(dir, name);
-	writeFileSync(file, `#!/usr/bin/env bash\nset -u\nstate=$SHIM_STATE\necho "${name} $*" >> "$state/log"\n${body}`);
-	chmodSync(file, 0o755);
-};
-
-/** The fake tools the installer shells out to, plus a controller for how the download behaves. */
-const shims = (): string => {
-	const dir = tempDir("bun-shims-");
-	const state = join(dir, "state");
-	mkdirSync(state);
-	writeFileSync(join(state, "count"), "0");
-	shim(
-		dir,
-		"timeout",
-		`while [ $# -gt 0 ]; do case "$1" in --kill-after=*|--kill-after|[0-9]*s) shift ;; *) break ;; esac; done\nexec "$@"\n`,
-	);
-	shim(
-		dir,
-		"curl",
-		`n=$(( $(cat "$SHIM_STATE/count") + 1 )); echo "$n" > "$SHIM_STATE/count"
-[ "$n" -le "\${FAIL_TIMES:-0}" ] && exit "\${FAIL_EXIT:-1}"
-out=""; prev=""
-for a in "$@"; do [ "$prev" = "-o" ] && out=$a; prev=$a; done
-printf 'zip-bytes' > "$out"\nexit 0\n`,
-	);
-	shim(dir, "sleep", "exit 0\n");
-	shim(dir, "uname", `echo "$SHIM_ARCH"\n`);
-	shim(dir, "sha256sum", `cat >> "$SHIM_STATE/stdin"\n[ "\${SHA_OK:-1}" = "1" ]\n`);
-	// `unzip -qo <zip> <asset>/bun -d <dir>`: materialize `<asset>/bun` so the installer can chmod and move it.
-	shim(
-		dir,
-		"unzip",
-		`member=""; dir=""; prev=""
+/** Run the installer with the shims first on PATH. */
+const install = makeInstallerRunner({
+	script: SCRIPT,
+	prefix: "bun",
+	archiveBytes: "zip-bytes",
+	extractShim: {
+		name: "unzip",
+		body: `member=""; dir=""; prev=""
 for a in "$@"; do
   if [ "$prev" = "-d" ]; then dir=$a;
   elif [ "\${a#*/}" = "bun" ]; then member=$a; fi
@@ -70,34 +30,9 @@ for a in "$@"; do
 done
 mkdir -p "$dir/$(dirname "$member")"
 printf '#!/bin/sh\\nexit 0\\n' > "$dir/$member"\n`,
-	);
-	return dir;
-};
-
-/** Run the installer with the shims first on PATH. */
-const install = (binDir: string, env: Record<string, string>, arch = "x86_64") => {
-	const shimsDir = shims();
-	const p = Bun.spawnSync(["bash", SCRIPT, binDir], {
-		env: {
-			PATH: `${shimsDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
-			SHIM_STATE: join(shimsDir, "state"),
-			SHIM_ARCH: arch,
-			...env,
-		},
-		stdout: "pipe",
-		stderr: "pipe",
-	});
-	const state = join(shimsDir, "state");
-	const log = existsSync(join(state, "log")) ? readFileSync(join(state, "log"), "utf8") : "";
-	const stdin = existsSync(join(state, "stdin")) ? readFileSync(join(state, "stdin"), "utf8") : "";
-	return {
-		code: p.exitCode,
-		out: new TextDecoder().decode(p.stdout),
-		err: new TextDecoder().decode(p.stderr),
-		log,
-		stdin,
-	};
-};
+	},
+	dirs: scratch,
+});
 
 const leftovers = (binDir: string): string[] => readdirSync(binDir).filter((name) => name.startsWith(".bun-download"));
 
