@@ -2,7 +2,6 @@ import { cutCodePointSafe } from "../channel/text";
 import { redact } from "../redact";
 import type { InboundRow } from "../store/db-rows";
 import { PLACE_NAME_MAX, PURPOSE_HEADER, TOPIC_MAX } from "./mailbox-thread-context";
-/** Injected so tests use `FakeOmpDriver`; production builds an `RpcOmpDriver` for (origin, sessionDir). */
 import type { MailboxDeps } from "./mailbox-types";
 import { parseChatOrigin } from "./origin-key";
 
@@ -19,10 +18,16 @@ export function placeLines(deps: MailboxDeps): string[] {
 	return [...(where === "" ? [] : [`자리: ${where}`]), ...(topic === "" ? [] : [`채널 설명: ${topic}`])];
 }
 
-/** The place lines as one prompt block (a new turn only, peer requests too), or null. */
-export function purposeBlockOf(deps: MailboxDeps): string | null {
-	const lines = placeLines(deps);
-	return lines.length === 0 ? null : [PURPOSE_HEADER, ...lines].join("\n");
+/** Emits the place block on session reset or when the place lines changed since the previous turn. */
+export function purposeMemo(): (deps: MailboxDeps, reset: boolean) => string | null {
+	let last: string | null = null;
+	return (deps, reset) => {
+		const lines = placeLines(deps);
+		const block = lines.length === 0 ? null : [PURPOSE_HEADER, ...lines].join("\n");
+		if (!reset && block === last) return null;
+		last = block;
+		return block;
+	};
 }
 
 /** `!home`: this conversation becomes the owner's notice home; answered at once, never sent to omp. */
