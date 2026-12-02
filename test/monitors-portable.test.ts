@@ -539,17 +539,13 @@ describe("monitors export atomicity (r21 F7)", () => {
 		const first = exportMonitors(ledger, dir, ctx);
 		expect(first).toMatchObject({ written: 3, failed: 0 });
 		const before = jsonFiles(dir);
-		// Simulate the disk filling up mid-write: the temp file is torn and the write fails.
+		// Simulate the disk filling up mid-write: writing the temp file fails.
 		const originalFs = { ...fsSync };
 		await mock.module("node:fs", () => ({
 			...originalFs,
-			writeFileSync: ((path: string, data: string) => {
-				if (path.includes(".tmp-")) {
-					originalFs.writeFileSync(path, "");
-					throw new Error("ENOSPC: no space left on device, write");
-				}
-				originalFs.writeFileSync(path, data);
-			}) as typeof fsSync.writeFileSync,
+			writeSync: (() => {
+				throw new Error("ENOSPC: no space left on device, write");
+			}) as typeof fsSync.writeSync,
 		}));
 		try {
 			const second = exportMonitors(ledger, dir, ctx);
