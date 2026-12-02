@@ -16,7 +16,6 @@ import { LANE_ORIGIN_PREFIX, TASK_ORIGIN_PREFIX } from "../lanes/status";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { isRecord } from "../omp/type-guards";
 import { allSessionFiles, num, usageOf } from "../ops/usage";
-import { OLD_LANE_ORIGIN } from "../store/rename-migration";
 import { localDay } from "../time";
 import { iterJsonlRecords } from "./jsonl";
 import { sectionCache } from "./section-cache";
@@ -129,7 +128,7 @@ const originOf = (sessionsRoot: string, file: string): string =>
 
 function kindOf(origin: string): CostSessionKind {
 	if (origin.startsWith(TASK_ORIGIN_PREFIX)) return "TASK";
-	if (origin.startsWith(LANE_ORIGIN_PREFIX) || origin.startsWith(OLD_LANE_ORIGIN)) return "레인";
+	if (origin.startsWith(LANE_ORIGIN_PREFIX)) return "레인";
 	return origin.startsWith(MONITOR_ORIGIN_PREFIX) ? "모니터" : "대화";
 }
 
@@ -142,7 +141,7 @@ function stripPromptHeader(text: string): string {
 
 /** The session's omp title, else its first user text, else the origin key — one masked line. */
 function titleOf(origin: string, files: string[]): string {
-	const prefix = [TASK_ORIGIN_PREFIX, LANE_ORIGIN_PREFIX, OLD_LANE_ORIGIN].find((p) => origin.startsWith(p));
+	const prefix = [TASK_ORIGIN_PREFIX, LANE_ORIGIN_PREFIX].find((p) => origin.startsWith(p));
 	if (prefix !== undefined) return origin.slice(prefix.length);
 	for (const file of files) {
 		try {
