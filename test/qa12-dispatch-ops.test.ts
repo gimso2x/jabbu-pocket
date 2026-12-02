@@ -158,7 +158,10 @@ describe("qa12 items 1-7 & 9: dispatch, ops, card, signals, dashboard and monito
 		mkdirSync(outDir, { recursive: true });
 		const staleFile = join(outDir, "stale-mon.json");
 		const ownerFile = join(outDir, "owner.json");
-		writeFileSync(staleFile, JSON.stringify({ name: "stale-mon", instruction: "check" }));
+		writeFileSync(
+			staleFile,
+			JSON.stringify({ name: "stale-mon", trigger: { kind: "cron", schedule: "30 9 * * *" }, instruction: "check" }),
+		);
 		writeFileSync(ownerFile, JSON.stringify({ note: "keep" }));
 		const ledger = openMonitorLedger(join(dir, "jabbu.db"));
 		try {

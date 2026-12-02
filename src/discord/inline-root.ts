@@ -24,6 +24,22 @@ export function wantsThreadSplit(line: string): boolean {
 	return SPLIT_REQUESTS.some((pattern) => pattern.test(text));
 }
 
+/**
+ * Whether an owner message begins with a workflow slash command (e.g. `/superstack`, `/plan`, `/skill:herdr`)
+ * so inline reply channels isolate it into its own Discord thread instead of polluting the main channel session.
+ * Single-segment command tokens only: filesystem paths (`/home/ubuntu/...`, `/tmp/a.log`) never match because a
+ * slash follows the first segment. Single-line questions and explicit body-only overrides stay in the main channel.
+ */
+export function startsWorkflowCommand(text: string): boolean {
+	const trimmed = text.trim();
+	if (trimmed === "") return false;
+	const firstLine = trimmed.split(/\r?\n/, 1)[0]?.trim() ?? "";
+	if (!/^\/[a-z][a-z0-9:_-]*(?:\s|$)/i.test(firstLine)) return false;
+	if (!trimmed.includes("\n") && /[?？]$/.test(trimmed)) return false;
+	if (/(?:새\s*)?(?:스레드|쓰레드)\s*(?:말고|없이|하지\s*마)|본문에서/i.test(firstLine)) return false;
+	return true;
+}
+
 /** The request part of a "<따로 빼줘>: <작업>" line (the task after the colon is free text). */
 const SPLIT_WITH_TASK =
 	/^((?:이건|이거|이거는)?\s*(?:따로|별도로)\s*(?:빼|빼서\s*해|분리해)\s*(?:줘|주세요|줘요))\s*[:：]\s*\S/;
@@ -68,9 +84,14 @@ export class InlineRoots {
 	 * status and answer need no lookup to know that); `undefined`: not an inline channel, or the owner asked for a thread.
 	 */
 	take(channelId: string, messageId: string, text: string): string | undefined {
-		if (!this.#channels.has(channelId) || wantsThreadSplit(text)) return undefined;
+		if (!this.#channels.has(channelId) || wantsThreadSplit(text) || startsWorkflowCommand(text)) return undefined;
 		this.#mark(messageId);
 		return originKeyForChannel(channelId, "channel", "discord");
+	}
+
+	/** Drops the plain-message mark after another path (e.g. peer-mention thread promotion) opens a thread on it. */
+	unmark(messageId: string): void {
+		this.#marked.delete(messageId);
 	}
 
 	/** The origin recorded for the message in `channelId`: a root's edit goes where the root went. */

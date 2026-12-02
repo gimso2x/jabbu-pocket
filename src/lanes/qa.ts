@@ -84,17 +84,9 @@ export interface LaneQaInput {
 	signal?: AbortSignal;
 }
 
-/** The copy of one QA run: `<worktreesDir>/<laneId>-<sha>` (a fixed name: a leftover is found by the next cleanup). */
-export const qaWorktreePath = (worktreesDir: string, lane: LaneRow, sha: string): string =>
-	copyPath(worktreesDir, laneSubject(lane).id, sha);
-
 const copyPath = (worktreesDir: string, id: string, sha: string): string => join(worktreesDir, `${id}-${sha}`);
 const overlayPath = (overlaysDir: string, id: string, sha: string): string =>
 	`${gateFileStem(overlaysDir, id, sha)}.qa.omp.yml`;
-
-/** The QA's isolation overlay: `<overlaysDir>/<laneId>-<sha12>.qa.omp.yml` (dropped with the lane's review files). */
-export const qaOverlayPath = (overlaysDir: string, lane: LaneRow, sha: string): string =>
-	overlayPath(overlaysDir, laneSubject(lane).id, sha);
 
 /** The QA's prompt: what to run (spec and acceptance criteria), what the core re-ran, and the one-line JSON ending. */
 function qaPrompt(subject: GateSubject, copy: string): string {

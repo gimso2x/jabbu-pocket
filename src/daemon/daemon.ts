@@ -44,6 +44,9 @@ import { HERDR_HEALTH_CHECK_MS, type HerdrHealthProbe } from "../ops/herdr-healt
 import { resolvedCeiling } from "../ops/host-resources";
 import { hostSessionsInfo } from "../ops/host-sessions";
 import { sweepMedia } from "../ops/media-prune";
+import { SloRecorder } from "../ops/slo-recorder";
+import { readSlo } from "../ops/slo-store";
+import { turnNoteRepos } from "../ops/turn-heads";
 import { redact } from "../redact";
 import { ApprovalBroker } from "../safety/approval";
 import type { HostToolDef } from "../safety/host-tools";
@@ -58,7 +61,7 @@ import { repoMatchesTask } from "../tasks/land-remote";
 import type { TaskRow } from "../tasks/ledger";
 import { TASK_SWEEP_MS, type TaskSweeper } from "../tasks/sweeper";
 import { notifyWebOwnerTurn } from "../web/notify";
-import { turnNoteRepos, WikiNotes } from "../wiki/notes";
+import { WikiNotes } from "../wiki/notes";
 import { type AdapterLoss, lossOfAdapter, toDetachedAdapters } from "./adapter-loss";
 import { type BootBackupHandle, startBootBackup } from "./boot-backup";
 import { readBotUsageSummary } from "./bot-driver";
@@ -73,7 +76,6 @@ import {
 import { answerDialogsFor, cwdFor, floorsSurfaceFor, hostToolsFor, peerTouched } from "./daemon-host-tools";
 import { handleIpc } from "./daemon-ipc";
 import { seedEstablishedOnboarding } from "./daemon-onboarding";
-import { DaemonOpsPanel } from "./daemon-ops-panel";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
 import { DaemonQuotaGate } from "./daemon-quota";
@@ -95,7 +97,7 @@ import { pidAlive } from "./lock";
 import { logHealth } from "./log-health";
 import { formatSessionMismatchNotice } from "./notices";
 import { NamespacedDriver } from "./opref";
-import { packageVersion } from "./package-version";
+import { checkoutHead, packageVersion } from "./package-version";
 import { type RestartCutEntry, recoverDispatched, writeRestartCut } from "./recovery";
 import { planReload, type ReloadResult } from "./reload";
 import { NOTIFY_OP_PREFIX, RestartLauncher } from "./restart";
@@ -154,6 +156,7 @@ export class Daemon {
 	#stopPromise: Promise<void> | undefined; // the in-flight shutdown; a re-entering stop() awaits it instead of returning
 	#heartbeat: SweepHeartbeatWriter | undefined;
 	#bootBackupWorker: BootBackupHandle | undefined;
+	readonly #loadedHead = checkoutHead(); // the HEAD this process loaded: `status` reports it to spot a stale daemon
 	/** `<home>/FROZEN` re-read within seconds; autonomous paths (dispatch, monitors, lanes, task reminders) consult it. */
 	readonly #frozen: () => FreezeState | undefined;
 	#broker: ApprovalBroker | undefined;
@@ -170,7 +173,6 @@ export class Daemon {
 	readonly #gates: GateSweep;
 	readonly #pending: PendingDispatchSweep;
 	readonly #quota: DaemonQuotaGate;
-	readonly #opsPanel: DaemonOpsPanel;
 	readonly #picker: DaemonCommandPicker;
 
 	constructor(options: DaemonOptions) {
@@ -238,7 +240,6 @@ export class Daemon {
 		this.#pending = new PendingDispatchSweep(this.#ctx);
 		this.#quota = new DaemonQuotaGate(this.#ctx);
 		this.#quota.setAgyPool(options.agyPool);
-		this.#opsPanel = new DaemonOpsPanel(this.#ctx, { status: () => this.status() });
 		this.#picker = new DaemonCommandPicker(this.#ctx, this.#quota);
 		this.#options = options;
 		const channels = new ChannelRegistry();
@@ -357,6 +358,7 @@ export class Daemon {
 		store.setPeerCallPolicy(peerCallPolicyOf(config));
 		store.setAlertChannel({ discord: config.channels.discord?.alertChannelId });
 		this.#store = store;
+		this.#heartbeat.slo = new SloRecorder(config.homeDir, this.#clock.now(), log);
 		seedEstablishedOnboarding(store, log);
 		// The wiki result notes; `config.wikiNotes` is read on every use, so a reload turns them on or off.
 		const wikiNotes = new WikiNotes({
@@ -401,7 +403,6 @@ export class Daemon {
 			recovered_inflight: store.recoveredInflight,
 		});
 		for (const { field, reason } of config.warnings ?? []) log.warn("config_warning", { field, reason });
-		await this.#bootBackup();
 
 		// Rows of a removed platform (`slack/…`, `teams/…`) have no adapter to answer on: close them without running a turn.
 		for (const state of ["pending", "dispatched"] as const) {
@@ -425,10 +426,10 @@ export class Daemon {
 				try {
 					return [this.cwdFor(originKey)];
 				} catch {
-					// an open lane without its worktree: nothing there to hold a lock
-					return [];
+					return []; // an open lane without its worktree: nothing there to hold a lock
 				}
 			},
+			recordDeadTurnHeads: (turn) => wikiNotes.recordTurn(turn),
 		});
 		log.info("recovery_done", {
 			answered: recovered.answered,
@@ -490,7 +491,7 @@ export class Daemon {
 			// Reloadable repository list; real git runs here (no test seam in production).
 			turnHeads: {
 				headRepos: () => turnNoteRepos(this.#options.config),
-				onCommitted: (turn) => wikiNotes.recordTurn(turn),
+				onTurnEnded: (turn) => wikiNotes.recordTurn(turn),
 			},
 			threadSource: this.#threadSources(),
 			idleStopMs: config.idleTimeoutMinutes === undefined ? undefined : config.idleTimeoutMinutes * 60_000,
@@ -641,7 +642,6 @@ export class Daemon {
 			drainDeferNoticed: this.#drainDeferNoticed,
 			pending: this.#pending,
 			landing: this.#landing,
-			opsPanel: this.#opsPanel,
 			picker: this.#picker,
 			statusText: (originKey) => this.#statusText(originKey),
 		});
@@ -658,9 +658,7 @@ export class Daemon {
 			});
 			this.#adapters.set(platform, adapter);
 		}
-		// A waiting click cannot outlive the process: expire every pending card and say so on them before any
-		// adapter starts taking clicks — a click on a stale card in the old window was ACKed and then ignored.
-		// The broker's ports live in the ChannelRegistry since construction, so this needs no live adapter.
+		// Expire (and mark) every pending card before any adapter takes clicks: a stale card's click was ACKed and ignored.
 		const broker = this.#broker;
 		await broker.expireStale(false).catch((error) => log.warn("approval_expire_failed", { error: String(error) }));
 		// One failed platform is stopped and dropped; pending rows stay for next boot unless all adapters fail.
@@ -713,17 +711,18 @@ export class Daemon {
 		this.#remoteCheckRunner = sweep.remoteCheckRunner;
 		this.#taskSweeper = sweep.taskSweeper;
 		this.#ipc = startIpcServer(this.socketPath, (request) => handleIpc(this.#ctx, this, this.#landing, request));
-		// "Back" is told once the process can be reached (an earlier failed start leaves the marker), before a recovered turn's post.
-		this.#announceMarker("back");
-
+		// After IPC (`apply`'s ready wait polls it during a ≤10 min backup), before the sweep timer (gate sees the stamp).
+		await this.#bootBackup();
+		// A stop that landed during the backup or the backfill ends the boot: no re-armed timer, no daemon_ready after it.
+		if (this.#stopped) throw new Error("daemon stopped before start");
 		// Rule (1): rows still pending in the ledger are dispatched again (a frozen bot's mailboxes hold autonomous rows).
 		this.#pending.noteFrozenHeld(store.listInbound({ state: "pending" }));
 		for (const originKey of new Set(store.listInbound({ state: "pending" }).map((row) => row.originKey)))
 			dispatchPending(this.#ctx, originKey);
-		// A [TASK] closed `done` while the daemon was down gets its note now.
-		await wikiNotes.backfillTasks();
-		// A stop that landed during the backfill ends the boot here: no re-armed timer, no daemon_ready after the stop.
+		await wikiNotes.backfillTasks(); // A [TASK] closed `done` while the daemon was down gets its note now.
 		if (this.#stopped) throw new Error("daemon stopped before start");
+		// "Back" only once the boot survived the stop check above; a failed start keeps the marker for the next boot.
+		this.#announceMarker("back");
 		this.#timer = setInterval(() => {
 			// Chained, so the shutdown wait sees every sweep: an overlapping tick waits behind the running one.
 			this.#sweeping = this.#sweeping.then(() => this.sweep());
@@ -803,7 +802,6 @@ export class Daemon {
 			await run("wiki_turns", () => this.#maybeFlushWikiTurns());
 			await run("pending_sweep", () => this.#pending.sweep());
 			await run("quota_poll", () => this.#quota.maybePoll());
-			await run("ops_panel_tick", () => this.#opsPanel.maybeTick());
 			await run("picker_prune", () => this.#picker.pruneExpired());
 			try {
 				await this.#gates.sweep();
@@ -984,14 +982,14 @@ export class Daemon {
 		this.#log.info(on ? "drain_started" : "drain_cancelled", { ...this.drainCounts() });
 		if (on) this.#announceDrain();
 		else this.#announceMarker("cancelled");
+		if (!on) this.#broker?.settleCutWaits();
 		for (const originKey of new Set(this.store.listInbound({ state: "pending" }).map((row) => row.originKey)))
 			dispatchPending(this.#ctx, originKey);
 	}
 
 	/**
-	 * `apply` past its drain cut limit, right before its restart: records the op_ref of every dispatched turn (with the
-	 * summary of the approval card its origin waits on) in `<home>/restart-cut.json` — the next process resumes those
-	 * turns — then withdraws the pending approval cards. ok only once the file is durable; a failed write touches no card.
+	 * `apply` past its drain cut, before its restart: every dispatched turn's op_ref (with its origin's pending approval
+	 * summary) goes to `<home>/restart-cut.json` for the next process, then the cards go; ok once the file is durable.
 	 */
 	async drainCut(
 		applyStamp: string,
@@ -1049,7 +1047,6 @@ export class Daemon {
 		this.#store?.setAlertChannel({ discord: plan.next.channels.discord?.alertChannelId });
 		if (plan.changed.includes("peerSilenceAlert")) this.#store?.setPeerCallPolicy(peerCallPolicyOf(plan.next));
 		if (plan.changed.includes("quotaGate")) this.#quota.maybePoll();
-		if (plan.changed.includes("opsPanel")) this.#opsPanel.maybeTick();
 		this.#broker?.setEscalationChannel({ discord: plan.next.channels.discord?.escalationChannelId });
 		// The reload-carried Discord policy: `channels.discord`'s connection keys plus the top-level peer hop cap.
 		this.#adapters.get("discord")?.setChannelPolicy(discordPolicyOf(plan.next));
@@ -1142,12 +1139,14 @@ export class Daemon {
 				this.#options.statfs,
 			),
 			packageVersion(),
+			this.#loadedHead,
 		);
-		const withFreeze = {
+		const withFreeze: StatusReport = {
 			...report,
 			...frozenField(this.#options.config.homeDir),
 			log: logHealth(this.#options.config.homeDir),
 		};
+		withFreeze.slo = readSlo(this.#options.config.homeDir, this.#clock.now());
 		withFreeze.hostSessions = hostSessionsInfo(gateOptionsFromConfig(this.#options.config).hostSessionCeiling);
 		const agyAccounts = this.#options.agyStatus?.();
 		if (agyAccounts !== undefined) withFreeze.agyAccounts = agyAccounts;
@@ -1233,11 +1232,6 @@ export class Daemon {
 		return repoMatchesTask(this.#options.config, row, repos);
 	}
 
-	/** `#ops` 패널 직렬 작업이 모두 끝날 때까지 기다린다(테스트·종료 동기화용). */
-	opsPanelIdle(): Promise<void> {
-		return this.#opsPanel.idle();
-	}
-
 	/** 진행 중인 쿼터 복구 폴링이 끝날 때까지 기다린다(테스트·종료 동기화용). */
 	quotaIdle(): Promise<void> {
 		return this.#quota.idle();
@@ -1263,6 +1257,7 @@ export class Daemon {
 		this.#landing.stop();
 		await this.#taskGates?.stop();
 		await Promise.all([this.#checkRunner?.stop(), this.#remoteCheckRunner?.stop()]);
+		this.#heartbeat?.slo?.close();
 		this.#heartbeat?.stop();
 		this.#heartbeat = undefined;
 		installProcessAudit(undefined);
@@ -1273,10 +1268,8 @@ export class Daemon {
 		await this.#boundedIdle(Promise.allSettled(this.#bgSweeps.values()), "stop_sweep_timeout");
 		await this.#monitors?.idle();
 		await this.#drainRunningTurns();
-		// Bounded, because the fence in `stop()` starts nothing new: this only waits out a review already in flight
-		// (still orphaned past the bound); a candidate pass waits on a click, its writes done.
+		// Bounded: `stop()`'s fence starts nothing new; this waits out an in-flight review (a candidate pass, writes done).
 		await this.#boundedIdle(this.#review.idle(), "stop_review_timeout");
-		await this.#opsPanel.idle();
 		await this.#quota.idle();
 		await this.#router?.close();
 		this.#store?.close();

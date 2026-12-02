@@ -4,16 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { renderItemDetail, renderTaskDetail } from "../src/dashboard/detail";
 import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
-import {
-	buildSnapshot,
-	type DashboardSnapshot,
-	type FlowChainInfo,
-	type SnapshotDeps,
-	type TaskInfo,
-} from "../src/dashboard/snapshot";
+import { buildSnapshot, type FlowChainInfo, type SnapshotDeps, type TaskInfo } from "../src/dashboard/snapshot";
 import { renderTaskWork } from "../src/dashboard/task-work-client";
 import { taskOriginKey } from "../src/lanes/status";
 import { openStore } from "../src/store/db";
+import { emptySnapshot } from "./helpers/dashboard-snapshot";
 
 const NOW = Date.parse("2026-11-26T00:00:00Z");
 const TASK_ID = "T-20261126-01";
@@ -71,22 +66,13 @@ const flowChain = (): FlowChainInfo => ({
 	],
 });
 
-const snapshotWith = (info: TaskInfo): DashboardSnapshot => ({
-	generatedAt: "2026-11-26T09:00:00+09:00",
-	timezone: "Asia/Seoul",
-	daemon: { ok: false, error: "daemon_down" },
-	turns: { ok: true, items: [], threads: [] },
-	tasks: { ok: true, items: [info] },
-	flows: { ok: true, items: [flowChain()] },
-	lanes: { ok: false, error: "no_db" },
-	herdr: { ok: false, error: "off" },
-	approvals: { ok: false, error: "no_db" },
-	monitors: { ok: false, error: "no_db" },
-	alerts: { ok: false, error: "no_db" },
-	gates: { ok: false, error: "no_db" },
-	backup: { ok: false, error: "no_db" },
-	jobs: { ok: false, error: "no_db" },
-});
+const snapshotWith = (info: TaskInfo) =>
+	emptySnapshot({
+		generatedAt: "2026-11-26T09:00:00+09:00",
+		turns: { ok: true, items: [], threads: [] },
+		tasks: { ok: true, items: [info] },
+		flows: { ok: true, items: [flowChain()] },
+	});
 
 describe("AC-1: 작업 내역 panel", () => {
 	test("a headless TASK's detail carries the panel on its own origin's conversation and live addresses, with the write form hidden until signed in", () => {

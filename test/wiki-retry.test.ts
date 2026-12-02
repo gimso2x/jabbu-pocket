@@ -38,25 +38,93 @@ afterEach(() => {
 	for (const repo of repos) removeRepoAndWorktrees(repo);
 });
 
-const missingClient = (): void => {
-	wiki.config = { ...(wiki.config as NonNullable<typeof wiki.config>), client: join(wiki.dir, "missing-client") };
+const setClient = (dir: string): void => {
+	wiki.config = { ...(wiki.config as NonNullable<typeof wiki.config>), client: join(wiki.dir, dir) };
 };
-const restoreClient = (): void => {
-	wiki.config = { ...(wiki.config as NonNullable<typeof wiki.config>), client: join(wiki.dir, "client") };
-};
+const missingClient = (): void => setClient("missing-client");
+const restoreClient = (): void => setClient("client");
+
+function registerSimpleTask() {
+	const repo = makeRepo(repos);
+	return store.tasks.register({
+		title: "t",
+		risk: "L1",
+		originKey: "discord/dm/200000000000000001",
+		threadRef: "200000000000000001:400000000000000001",
+		host: null,
+		repo,
+		acceptance: acceptanceItems(["x"]),
+	});
+}
+
+async function withClaimedLaneWiki(
+	fn: (ctx: {
+		repo: string;
+		h: LaneHarness;
+		laneWiki: WikiFixture;
+		started: Awaited<ReturnType<LaneHarness["manager"]["start"]>>;
+		lane: NonNullable<ReturnType<LaneHarness["store"]["getLane"]>>;
+		setLaneClient: (dir: string) => void;
+	}) => Promise<void>,
+): Promise<void> {
+	const repo = makeRepo(repos);
+	const harnessHome = makeHome("jabbu-wiki-retry-lane-home-");
+	let laneWiki!: WikiFixture;
+	const h: LaneHarness = laneHarness(harnessHome.dir, {
+		wikiNotes: {
+			laneDraft: (lane) => laneWiki.notes.laneDraft(lane),
+			laneDropDraft: (lane) => laneWiki.notes.laneDropDraft(lane),
+			laneLanded: (lane) => laneWiki.notes.laneLanded(lane),
+		},
+	});
+	laneWiki = wikiFixture(h.store, { now: () => now });
+	const setLaneClient = (dir: string): void => {
+		laneWiki.config = { ...(laneWiki.config as NonNullable<typeof laneWiki.config>), client: join(laneWiki.dir, dir) };
+	};
+	try {
+		const started = await h.manager.start({
+			title: "a.txt 추가",
+			cwd: repo,
+			channel: CHANNEL,
+			acceptance: ['a.txt가 있다 [check: command ["sh","-c","test -f a.txt"]]'],
+			risk: "L2",
+		});
+		await h.settle();
+		writeFileSync(join(started.cwd, "a.txt"), "a.txt\n");
+		git(started.cwd, "add", "a.txt");
+		git(started.cwd, "commit", "-q", "-m", "add a.txt");
+		await h.manager.claimDone(started.originKey, { repo: started.cwd, commit: "HEAD", summary: "a.txt 추가" });
+		await h.settle();
+		const lane = h.store.getLane(started.name);
+		if (lane === undefined) throw new Error("lane missing");
+		await fn({ repo, h, laneWiki, started, lane, setLaneClient });
+	} finally {
+		h.close();
+		harnessHome.remove();
+		laneWiki.remove();
+	}
+}
+
+async function seedPruningTurn(): Promise<void> {
+	const repo = makeRepo(repos);
+	store.saveWikiDraft("jabbu-task-old", "{}");
+	store.markWikiNoteSent("jabbu-task-sent");
+	missingClient();
+	const headBefore = git(repo, "rev-parse", "HEAD");
+	git(repo, "commit", "-q", "--allow-empty", "-m", "fix: 하나");
+	await wiki.notes.recordTurn({
+		originKey: "discord/dm/200000000000000001",
+		opRef: "op1",
+		threadRef: "200000000000000001:400000000000000001",
+		rows: [{ repo, headBefore, headAfter: git(repo, "rev-parse", "HEAD"), endedAt: now }],
+	});
+	await wiki.notes.flushTurns();
+	expect(store.listUnsentWikiTurns()).toHaveLength(1);
+}
 
 describe("failed wiki note retry", () => {
 	test("a task note whose write failed is retried at the next flush, with the landing lines it recorded", async () => {
-		const repo = makeRepo(repos);
-		const row = store.tasks.register({
-			title: "t",
-			risk: "L1",
-			originKey: "discord/dm/200000000000000001",
-			threadRef: "200000000000000001:400000000000000001",
-			host: null,
-			repo,
-			acceptance: acceptanceItems(["x"]),
-		});
+		const row = registerSimpleTask();
 		store.tasks.transition(row.taskId, "done", "human");
 		const landing = ["main에 머지 (abc1234)", "push origin/main"];
 
@@ -78,16 +146,7 @@ describe("failed wiki note retry", () => {
 	});
 
 	test("a draft of a task that is not done yet is not sent early", async () => {
-		const repo = makeRepo(repos);
-		const row = store.tasks.register({
-			title: "t",
-			risk: "L1",
-			originKey: "discord/dm/200000000000000001",
-			threadRef: "200000000000000001:400000000000000001",
-			host: null,
-			repo,
-			acceptance: acceptanceItems(["x"]),
-		});
+		const row = registerSimpleTask();
 		store.saveWikiDraft(
 			`jabbu-task-${row.taskId}`,
 			JSON.stringify({ kind: "task", sourceId: `jabbu-task-${row.taskId}` }),
@@ -98,47 +157,8 @@ describe("failed wiki note retry", () => {
 	});
 
 	test("a lane note whose write failed is retried at the next flush", async () => {
-		const repo = makeRepo(repos);
-		const harnessHome = makeHome("jabbu-wiki-retry-lane-home-");
-		let laneWiki!: WikiFixture;
-		const h: LaneHarness = laneHarness(harnessHome.dir, {
-			wikiNotes: {
-				laneDraft: (lane) => laneWiki.notes.laneDraft(lane),
-				laneDropDraft: (lane) => laneWiki.notes.laneDropDraft(lane),
-				laneLanded: (lane) => laneWiki.notes.laneLanded(lane),
-			},
-		});
-		laneWiki = wikiFixture(h.store, { now: () => now });
-		const missingLaneClient = (): void => {
-			laneWiki.config = {
-				...(laneWiki.config as NonNullable<typeof laneWiki.config>),
-				client: join(laneWiki.dir, "missing-client"),
-			};
-		};
-		const restoreLaneClient = (): void => {
-			laneWiki.config = {
-				...(laneWiki.config as NonNullable<typeof laneWiki.config>),
-				client: join(laneWiki.dir, "client"),
-			};
-		};
-		try {
-			const started = await h.manager.start({
-				title: "a.txt 추가",
-				cwd: repo,
-				channel: CHANNEL,
-				acceptance: ['a.txt가 있다 [check: command ["sh","-c","test -f a.txt"]]'],
-				risk: "L2",
-			});
-			await h.settle();
-			writeFileSync(join(started.cwd, "a.txt"), "a.txt\n");
-			git(started.cwd, "add", "a.txt");
-			git(started.cwd, "commit", "-q", "-m", "add a.txt");
-			await h.manager.claimDone(started.originKey, { repo: started.cwd, commit: "HEAD", summary: "a.txt 추가" });
-			await h.settle();
-			const lane = h.store.getLane(started.name);
-			if (lane === undefined) throw new Error("lane missing");
-
-			missingLaneClient();
+		await withClaimedLaneWiki(async ({ h, laneWiki, lane, setLaneClient }) => {
+			setLaneClient("missing-client");
 			await h.manager.requestLand(lane.name, "owner");
 			await h.settle();
 			const id = `jabbu-lane-${lane.meta.laneId}`;
@@ -147,63 +167,21 @@ describe("failed wiki note retry", () => {
 			expect(laneWiki.sweeps).toEqual([]);
 			expect(h.store.wikiNoteState(id)?.state).toBe("draft");
 
-			restoreLaneClient();
+			setLaneClient("client");
 			await laneWiki.notes.flushTurns();
 			expect(h.store.wikiNoteState(id)).toEqual({ state: "sent" });
 			expect(laneWiki.sweeps).toHaveLength(1);
 			expect(laneWiki.read(id).summary).toContain("add a.txt");
-		} finally {
-			h.close();
-			harnessHome.remove();
-			laneWiki.remove();
-		}
+		});
 	});
 	test("a lane merged outside with no saved draft still keeps its note for retry when the write fails", async () => {
-		const repo = makeRepo(repos);
-		const harnessHome = makeHome("jabbu-wiki-retry-lane-home-");
-		let laneWiki!: WikiFixture;
-		const h: LaneHarness = laneHarness(harnessHome.dir, {
-			wikiNotes: {
-				laneDraft: (lane) => laneWiki.notes.laneDraft(lane),
-				laneDropDraft: (lane) => laneWiki.notes.laneDropDraft(lane),
-				laneLanded: (lane) => laneWiki.notes.laneLanded(lane),
-			},
-		});
-		laneWiki = wikiFixture(h.store, { now: () => now });
-		const missingLaneClient = (): void => {
-			laneWiki.config = {
-				...(laneWiki.config as NonNullable<typeof laneWiki.config>),
-				client: join(laneWiki.dir, "missing-client"),
-			};
-		};
-		const restoreLaneClient = (): void => {
-			laneWiki.config = {
-				...(laneWiki.config as NonNullable<typeof laneWiki.config>),
-				client: join(laneWiki.dir, "client"),
-			};
-		};
-		try {
-			const started = await h.manager.start({
-				title: "a.txt 추가",
-				cwd: repo,
-				channel: CHANNEL,
-				acceptance: ['a.txt가 있다 [check: command ["sh","-c","test -f a.txt"]]'],
-				risk: "L2",
-			});
-			await h.settle();
-			writeFileSync(join(started.cwd, "a.txt"), "a.txt\n");
-			git(started.cwd, "add", "a.txt");
-			git(started.cwd, "commit", "-q", "-m", "add a.txt");
-			await h.manager.claimDone(started.originKey, { repo: started.cwd, commit: "HEAD", summary: "a.txt 추가" });
-			await h.settle();
-			const lane = h.store.getLane(started.name);
-			if (lane === undefined) throw new Error("lane missing");
+		await withClaimedLaneWiki(async ({ repo, h, laneWiki, started, lane, setLaneClient }) => {
 			const id = `jabbu-lane-${lane.meta.laneId}`;
 			// No landing ever started, so `laneDraft` never ran: nothing is saved yet.
 			expect(h.store.wikiNoteState(id)).toBeUndefined();
 
 			// The owner merges the lane branch outside; the tick closes it landed.
-			missingLaneClient();
+			setLaneClient("missing-client");
 			git(repo, "merge", "-q", "--ff-only", started.meta.branch ?? "");
 			await h.manager.tick();
 			await h.settle();
@@ -212,35 +190,18 @@ describe("failed wiki note retry", () => {
 			expect(laneWiki.sweeps).toEqual([]);
 			expect(h.store.wikiNoteState(id)?.state).toBe("draft");
 
-			restoreLaneClient();
+			setLaneClient("client");
 			await laneWiki.notes.flushTurns();
 			expect(h.store.wikiNoteState(id)).toEqual({ state: "sent" });
 			expect(laneWiki.sweeps).toHaveLength(1);
 			expect(laneWiki.read(id).summary).toContain("add a.txt");
-		} finally {
-			h.close();
-			harnessHome.remove();
-			laneWiki.remove();
-		}
+		});
 	});
 });
 
 describe("wiki note pruning", () => {
 	test("a draft is never pruned, while a sent note and an unsent turn row are", async () => {
-		const repo = makeRepo(repos);
-		store.saveWikiDraft("jabbu-task-old", "{}");
-		store.markWikiNoteSent("jabbu-task-sent");
-		missingClient();
-		const headBefore = git(repo, "rev-parse", "HEAD");
-		git(repo, "commit", "-q", "--allow-empty", "-m", "fix: 하나");
-		await wiki.notes.recordTurn({
-			originKey: "discord/dm/200000000000000001",
-			opRef: "op1",
-			threadRef: "200000000000000001:400000000000000001",
-			rows: [{ repo, headBefore, headAfter: git(repo, "rev-parse", "HEAD"), endedAt: now }],
-		});
-		await wiki.notes.flushTurns();
-		expect(store.listUnsentWikiTurns()).toHaveLength(1);
+		await seedPruningTurn();
 
 		now += 31 * DAY_MS;
 		await wiki.notes.flushTurns();
@@ -250,25 +211,11 @@ describe("wiki note pruning", () => {
 	});
 
 	test("turns false still prunes, while writing no turn note", async () => {
-		const repo = makeRepo(repos);
-		store.saveWikiDraft("jabbu-task-old", "{}");
-		store.markWikiNoteSent("jabbu-task-sent");
-		missingClient();
-		const headBefore = git(repo, "rev-parse", "HEAD");
-		git(repo, "commit", "-q", "--allow-empty", "-m", "fix: 하나");
-		await wiki.notes.recordTurn({
-			originKey: "discord/dm/200000000000000001",
-			opRef: "op1",
-			threadRef: "200000000000000001:400000000000000001",
-			rows: [{ repo, headBefore, headAfter: git(repo, "rev-parse", "HEAD"), endedAt: now }],
-		});
-		await wiki.notes.flushTurns();
-		expect(store.listUnsentWikiTurns()).toHaveLength(1);
+		await seedPruningTurn();
 
 		wiki.config = { ...(wiki.config as NonNullable<typeof wiki.config>), turns: false };
 		restoreClient();
-		// The first flush (client missing) already left the turn file in the
-		// outbox; turns off must not write another one.
+		// The turn's day is over at the next flush; turns off must not write its note.
 		const outboxBefore = wiki.outbox();
 		now += 31 * DAY_MS;
 		await wiki.notes.flushTurns();

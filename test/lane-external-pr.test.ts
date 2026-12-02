@@ -34,7 +34,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { daemonTestOptions } from "./helpers/disk";
-import { git, makeRepo } from "./helpers/git-fixtures";
+import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
 // External PR lanes: every push goes to a local bare repository and gh is a fake;
@@ -71,13 +71,6 @@ const refOf = (bare: string, ref: string): string | undefined => {
 	const run = Bun.spawnSync(["git", "-C", bare, "rev-parse", "--verify", "-q", ref], { stdout: "pipe" });
 	return run.exitCode === 0 ? run.stdout.toString().trim() : undefined;
 };
-
-function commitIn(dir: string, ...files: string[]): string {
-	for (const file of files) writeFileSync(join(dir, file), `${file}\n`);
-	git(dir, "add", "--", ...files);
-	git(dir, "commit", "-q", "-m", `add ${files.join(" ")}`);
-	return headOf(dir);
-}
 
 /** A repository with a local bare repository as its `fork` remote (the push target of every test). */
 function repoWithFork(): { repo: string; fork: string; base: string } {

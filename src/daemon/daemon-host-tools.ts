@@ -11,12 +11,12 @@ import { diskHeadroom, resolvedCeiling } from "../ops/host-resources";
 import { answerDialog } from "../safety/choice";
 import { buildHostTools, type HostToolDef, PEER_TOOL_DENIED } from "../safety/host-tools";
 import type { FloorsSurface } from "../safety/prompt";
-import { contextMapFile } from "../safety/prompt-files";
 import type { HerdrPromptInput } from "../store/db-rows";
 import { offsetLabel } from "../time";
 import { approvalOf, type DaemonContext } from "./daemon-context";
 import { onboardingSurface, withOnboarding } from "./daemon-onboarding";
 import { taskMailboxPort, taskOfOrigin } from "./daemon-task-resume";
+import { buildOpenThreadTool, isInlineChannelOrigin } from "./daemon-thread-handoff";
 import { runHostTool } from "./host-tool-run";
 import { inlineBorrowThreadRef, laneChannelOf, uploadThreadTs } from "./thread-target";
 
@@ -64,7 +64,10 @@ export function floorsSurfaceFor(ctx: DaemonContext, originKey: string): FloorsS
 		peerBots === undefined || peerBots.length === 0 || port === undefined
 			? {}
 			: { peers: peerBots.map((peer) => ({ name: peer.name, mention: port.mentionUser(peer.userId) })) };
-	return { ...(noLaneChannel ? { noLaneChannel } : {}), ...timezone, ...peers, ...onboardingSurface(ctx, originKey) };
+	const surface: FloorsSurface = { ...timezone, ...peers, ...onboardingSurface(ctx, originKey) };
+	if (noLaneChannel) surface.noLaneChannel = true;
+	if (isInlineChannelOrigin(ctx, originKey) && !peerTouched(ctx, originKey)) surface.inlineChannel = true;
+	return surface;
 }
 
 /**
@@ -143,7 +146,6 @@ function hostToolSet(ctx: DaemonContext, originKey: string, peerTouched: boolean
 						headless: taskMailboxPort(ctx),
 						now: () => ctx.clock.now(),
 						timezone: config.timezone,
-						contextMap: contextMapFile(config.homeDir),
 						idStart: () => ctx.options.config.idStart, // live: each new [TASK] reads it
 						...(config.recordsRepo === undefined ? {} : { recordsRepo: config.recordsRepo }),
 						...(ctx.options.statfs === undefined
@@ -188,7 +190,7 @@ function hostToolSet(ctx: DaemonContext, originKey: string, peerTouched: boolean
 			: channel === undefined
 				? []
 				: [...startTool, ...monitorTools, ...boardTools];
-	const tools = peerTouched || otherPlatform ? base : [...base, ...extra];
+	const tools = peerTouched || otherPlatform ? base : [...base, ...extra, ...buildOpenThreadTool(ctx, originKey)];
 	return withOnboarding(ctx, originKey, peerTouched, tools);
 }
 

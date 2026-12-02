@@ -8,6 +8,8 @@ import {
 	parseThreadRef,
 	QUOTED_HEADER,
 	stripFenceLookalikes,
+	TOP_LEVEL_TS,
+	threadRefOf,
 	wrapQuoted,
 } from "../src/core/normalize";
 import { parseCommand } from "../src/core/types";
@@ -245,5 +247,38 @@ describe("a command typed as a reply (qa-z #25)", () => {
 		if (!r.accept) throw new Error("expected accept");
 		expect(r.inbound.originKey).toBe(`discord/ch/${CH}/t/${ROOT}`);
 		expect(r.inbound.text).toContain("답장 대상 글");
+	});
+});
+
+describe("thread refs", () => {
+	test("a channel holding ':' is refused: the ref would read back as another channel and thread ts", () => {
+		// `C:1` with `123` used to build `C:1:123`, which reads back as channel `C` with thread ts `1:123`.
+		expect(() => threadRefOf("C:1", "123")).toThrow(/malformed thread ref/);
+		expect(() => threadRefOf("", "123")).toThrow(/malformed thread ref/);
+		expect(() => threadRefOf(CH, "")).toThrow(/malformed thread ref/);
+	});
+
+	test("a thread ts holding ':' and the top-level marker read back unchanged", () => {
+		expect(parseThreadRef(threadRefOf(CH, "2:3"))).toEqual({ channel: CH, threadTs: "2:3" });
+		const top = threadRefOf(CH, TOP_LEVEL_TS);
+		expect(top).toBe(`${CH}:-`);
+		expect(parseThreadRef(top)).toEqual({ channel: CH, threadTs: TOP_LEVEL_TS });
+	});
+
+	test("an empty threadTs is a root for the thread ref too, as it already is for the origin key", () => {
+		const r = normalizeInbound({ ...base, channel: CH, channelType: "channel", threadTs: "" });
+		expect(r.accept && r.inbound).toMatchObject({
+			originKey: `discord/ch/${CH}/t/${TS}`,
+			threadRef: `${CH}:${TS}`,
+		});
+	});
+
+	test("a thread ts outside the platform grammar is refused on the way in, like a conversation id", () => {
+		expect(() => originKeyForMessage(CH, "channel", TS, "t/2", "질문", "discord")).toThrow(
+			/chat origin id outside the discord grammar/,
+		);
+		expect(() => normalizeInbound({ ...base, channel: "1/t/2", channelType: "channel" })).toThrow(
+			/chat origin id outside the discord grammar/,
+		);
 	});
 });

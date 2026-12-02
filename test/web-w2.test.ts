@@ -33,6 +33,7 @@ import type { WebDashboardOptions } from "../src/web/routes";
 import { WEB_UPLOAD_MAX_BYTES, webUploadRoot } from "../src/web/upload";
 import { OWNER, OWNER_DM, WaitingDiscordTransport } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
+import { emptySnapshot } from "./helpers/dashboard-snapshot";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { daemonTestOptions } from "./helpers/disk";
 
@@ -43,21 +44,7 @@ class BrokenDiscordTransport extends FakeDiscordTransport {
 }
 
 const LOCAL_TOKEN = "w2-test-token";
-const STUB_SNAPSHOT: DashboardSnapshot = {
-	generatedAt: "2026-11-25T12:00:00+09:00",
-	timezone: "Asia/Seoul",
-	daemon: { ok: false, error: "daemon_down" },
-	turns: { ok: false, error: "no_db" },
-	tasks: { ok: false, error: "no_db" },
-	lanes: { ok: false, error: "no_db" },
-	herdr: { ok: false, error: "off" },
-	approvals: { ok: false, error: "no_db" },
-	monitors: { ok: false, error: "no_db" },
-	alerts: { ok: false, error: "no_db" },
-	gates: { ok: false, error: "no_db" },
-	backup: { ok: false, error: "no_db" },
-	jobs: { ok: false, error: "no_db" },
-};
+const STUB_SNAPSHOT = emptySnapshot();
 
 let dirs: string[] = [];
 let cleanups: Array<() => Promise<void> | void> = [];
@@ -99,7 +86,7 @@ function createHome(withDiscord = false): {
 		},
 		dashboard: {
 			port: 0,
-			allowedHosts: ["ompbot.gimso2x.com"],
+			allowedHosts: ["example.test"],
 		},
 		ompExecutable,
 		workspaceDir,
@@ -644,7 +631,7 @@ describe("Spec §6: Discord DM notification when web conversation awaits owner a
 		expect(dmPosts).toHaveLength(1);
 		expect(dmPosts[0]?.channelId).toBe(OWNER_DM);
 		expect(dmPosts[0]?.content).toContain("prod deploy");
-		expect(dmPosts[0]?.content).toContain(`https://ompbot.gimso2x.com/?view=chat&c=${conversation}`);
+		expect(dmPosts[0]?.content).toContain(`https://example.test/?view=chat&c=${conversation}`);
 
 		// Choice card notification via broker + notifyWebOwnerTurn callback
 		const store = openStore({
@@ -691,7 +678,7 @@ describe("Spec §6: Discord DM notification when web conversation awaits owner a
 		);
 		await transport.waitForPosts((text) => text.includes("웹 대화 질문 대기"));
 		const choiceDm = transport.posts((text) => text.includes("웹 대화 질문 대기"));
-		expect(choiceDm[0]?.content).toContain(`https://ompbot.gimso2x.com/?view=chat&c=${conversation}`);
+		expect(choiceDm[0]?.content).toContain(`https://example.test/?view=chat&c=${conversation}`);
 		await choiceHandle.close("선택됨", "완료");
 
 		// Cleanly reject held approval before shutdown

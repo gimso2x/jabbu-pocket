@@ -30,9 +30,10 @@ export async function* readLines(stream: ReadableStream<Uint8Array>): AsyncGener
 			buffer = buffer.slice(newline + 1);
 			newline = buffer.indexOf("\n");
 		}
-		// A line still without its newline past the frame limit is never a valid frame: stop buffering it.
+		// A line still without its newline past the frame limit is never a valid frame: stop buffering it. Its newline
+		// may still be on its way, so the message does not claim there is none.
 		if (Buffer.byteLength(buffer) > MAX_RPC_FRAME_BYTES)
-			throw new RpcProtocolError(`line over ${MAX_RPC_FRAME_BYTES} bytes without a newline`);
+			throw new RpcProtocolError(`line over ${MAX_RPC_FRAME_BYTES} bytes with no newline so far`);
 	}
 }
 

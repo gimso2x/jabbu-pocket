@@ -174,7 +174,7 @@ describe("the system view's 7일 비용 card", () => {
 	});
 
 	test("UX-005: strips Discord channel context header before [현재 요청] and keeps cost values unwrapped", async () => {
-		const wrapped = "[이 방의 자리와 용도 — Discord 채널 정보]\n```\n자리: #서팍\n```\n\n[현재 요청]\n실제 작업 제목";
+		const wrapped = "[이 방의 자리와 용도 — Discord 채널 정보]\n```\n자리: #bot-a\n```\n\n[현재 요청]\n실제 작업 제목";
 		writeFileSync(session("discord/ch/1/t/99"), user(wrapped) + call(NOW, 77.43, 0));
 		const ledger = await readCostLedger(home, () => NOW, TZ);
 		if (!ledger.ok) throw new Error(ledger.error);

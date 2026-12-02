@@ -1,19 +1,8 @@
-import { killTree } from "../core/terminate-tree";
+import { killTree, readPipeText } from "../core/terminate-tree";
 import type { ProcResult } from "./pr";
 
 /** How long after the kill a pipe-holder gets to drain before its readers are cancelled. */
 const STREAM_CLOSE_GRACE_MS = 2_000;
-
-/** All of a pipe as text; a cancelled reader ends it early with what was read so far. */
-async function readPipeText(reader: { read(): Promise<{ done: boolean; value?: Uint8Array }> }): Promise<string> {
-	const decoder = new TextDecoder();
-	let text = "";
-	for (;;) {
-		const { done, value } = await reader.read();
-		if (done) return text + decoder.decode();
-		text += decoder.decode(value, { stream: true });
-	}
-}
 
 /**
  * Runs `command` in its own process group; timeout/abort SIGKILLs the whole process tree and cancels the pipe

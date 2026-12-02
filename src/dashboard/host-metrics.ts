@@ -147,7 +147,7 @@ export function parseBrowserPs(stdout: string): BrowserBreakdown {
 
 const cache = sectionCache<HostMetricsInfo>(HOST_METRICS_TTL_MS);
 
-/** Test only: clears the cached host metrics section. */
+/** Test seam: the module-level cache (shared TTL, real clock) would carry one test's metrics into the next, so tests drop it. */
 export const clearHostMetricsCache = (): void => cache.clear();
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;

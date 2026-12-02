@@ -1,5 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual, type webcrypto } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
+import { readCappedText } from "../core/capped-body";
 
 export type JwkKey = webcrypto.JsonWebKey & { kid?: string; use?: string; alg?: string };
 
@@ -75,39 +76,10 @@ function verifyLocalToken(tokenPath: string, provided: string): boolean {
 	}
 }
 
-/** Reads a body with a byte cap; a declared length past it is refused before any byte is read. */
-async function readCappedText(res: Response): Promise<string> {
-	const declared = Number(res.headers.get("content-length") ?? "");
-	if (Number.isFinite(declared) && declared > JWKS_BODY_MAX_BYTES) {
-		throw new Error(`jwks body too large: ${declared} bytes`);
-	}
-	const reader = res.body?.getReader();
-	if (reader === undefined) return "";
-	const chunks: Uint8Array[] = [];
-	let total = 0;
-	for (;;) {
-		const { done, value } = await reader.read();
-		if (done) break;
-		total += value.byteLength;
-		if (total > JWKS_BODY_MAX_BYTES) {
-			await reader.cancel().catch(() => undefined);
-			throw new Error(`jwks body over ${JWKS_BODY_MAX_BYTES} bytes`);
-		}
-		chunks.push(value);
-	}
-	const out = new Uint8Array(total);
-	let at = 0;
-	for (const chunk of chunks) {
-		out.set(chunk, at);
-		at += chunk.byteLength;
-	}
-	return new TextDecoder().decode(out);
-}
-
 async function defaultFetchJwks(url: string): Promise<{ keys: webcrypto.JsonWebKey[] }> {
 	const response = await fetch(url, { signal: AbortSignal.timeout(5_000) });
 	if (!response.ok) throw new Error(`jwks fetch failed: ${response.status}`);
-	const data = JSON.parse(await readCappedText(response)) as { keys?: unknown };
+	const data = JSON.parse(await readCappedText(response, JWKS_BODY_MAX_BYTES, "jwks")) as { keys?: unknown };
 	if (!Array.isArray(data.keys)) throw new Error("jwks missing keys");
 	return { keys: data.keys as webcrypto.JsonWebKey[] };
 }

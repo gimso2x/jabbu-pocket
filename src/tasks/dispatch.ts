@@ -32,15 +32,8 @@ import { buildAcceptedCard, postToThread, setStatusReaction, type TaskChatLog } 
 import { buildTaskPrompt, resumeCheckLines } from "./prompt";
 import { promptClockOf } from "./prompt-clock";
 import { notePrompt, taskSoulOf } from "./prompt-notes";
-import {
-	agyWorkspacesOf,
-	promptDocsOf,
-	readResumeCheck,
-	recordsRootFor,
-	rollbackRecords,
-	settled,
-	writeTaskDocs,
-} from "./records";
+import { readResumeCheck, recordsRootFor, rollbackRecords, settled } from "./records";
+import { agyWorkspacesOf, promptDocsOf, writeTaskDocs } from "./records-docs";
 import { restatedHash } from "./resume-check";
 import { releaseHold, runtimeFor, type TaskMailboxPort, type TaskRuntime, type TaskStartResult } from "./runtime";
 import { threadLink } from "./thread-link";

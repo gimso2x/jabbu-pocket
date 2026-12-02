@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { type AgyAccountsConfig, agyAccountsOf } from "../src/config-agy";
 import { ConfigError } from "../src/config-validate";
@@ -23,13 +23,10 @@ import { FakeOmpDriver } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { INJECTION_WARNING_HEAD } from "../src/safety/injection";
 import { makeHome } from "./helpers/bot-home";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 const tempDirs: string[] = [];
-function tempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
+const tempDir = (prefix: string): string => trackedTempDir(tempDirs, prefix);
 afterAll(() => {
 	for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
 });

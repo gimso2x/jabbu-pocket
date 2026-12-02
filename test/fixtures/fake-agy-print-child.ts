@@ -11,6 +11,7 @@ import { createInterface } from "node:readline";
  *   opens a new conversation, like agy. `init` (with the conversation id) is written before any input.
  * - "@tool": a run_command tool step ACTIVE then DONE (output `hi`) before the answer; "@denied": the step ends ERROR
  *   with agy's deny message.
+ * - "@edits": six DONE edit_file steps on one Path, each carrying only `parameters.Path` and no output (agy's wire).
  * - "@error": the turn's `result` is status ERROR (`model exploded`); the child goes on.
  * - "@quota": `result` status ERROR with agy's 429 executor error text; "@notice": a text delta carrying agy's quota
  *   retry notice, then the turn hangs. Both keep the child running (the driver must end it).
@@ -125,6 +126,12 @@ function turn(content: string): void {
 		if (content.includes("@denied"))
 			stepUpdate({ ...tool, state: "ERROR", tool_info: { parameters, error: { type: "TOOL_ERROR", message } } });
 		else stepUpdate({ ...tool, state: "DONE", tool_info: { parameters, output: "hi" } });
+	}
+	if (content.includes("@edits")) {
+		// Measured on agy (12-02): an edit_file step carries only its Path and no output, whatever the edit was.
+		const tool = { step_type: "tool", tool_name: "edit_file" };
+		const tool_info = { name: "edit_file", parameters: { Path: "/w/big.test.ts" } };
+		for (let i = 0; i < 6; i += 1) stepUpdate({ ...tool, state: "DONE", tool_info });
 	}
 	if (content.includes("@hold-stdout")) {
 		// Detached (its own session, out of the driver's process group) and holding stdout: the sleeper is a

@@ -41,6 +41,73 @@ export const passed = (over: Partial<TaskJudgement> = {}): TaskEvaluation => ({
 	judgement: { problems: [], integrityWarnings: [], ...over } as Partial<TaskJudgement> as TaskJudgement,
 });
 
+/** Commits `files` in `dir` (each with `content`, default its name); returns the new HEAD. */
+export function commitFiles(dir: string, files: string[], content?: string, ...config: string[]): string {
+	for (const file of files) {
+		mkdirSync(join(dir, file, ".."), { recursive: true });
+		writeFileSync(join(dir, file), content ?? `${file}\n`);
+	}
+	git(dir, "add", "--", ...files);
+	git(dir, ...config, "commit", "-q", "-m", `add ${files.join(" ")}`);
+	return git(dir, "rev-parse", "HEAD");
+}
+
+/** Initializes bare `origin.git`, local `repo` (pushed to `main`), and `records` with a planted denylist under `root`. */
+export function initRepoOf(root: string): { bare: string; repo: string; records: string; denylistFile: string } {
+	const setIdentity = (dir: string) => {
+		for (const [key, value] of [
+			["user.name", "jabbu fixture"],
+			["user.email", "fixture@jabbu.invalid"],
+			["commit.gpgsign", "false"],
+		] as const)
+			git(dir, "config", key, value);
+	};
+	// The bare repository's name ends in `.git`: the core refuses an origin that may be a live checkout.
+	const bare = join(root, "origin.git");
+	mkdirSync(bare);
+	git(bare, "init", "-q", "--bare", "-b", "main");
+	const repo = join(root, "repo");
+	mkdirSync(repo);
+	git(repo, "init", "-q", "-b", "main");
+	setIdentity(repo);
+	writeFileSync(join(repo, "README.md"), "hello\n");
+	git(repo, "add", "--", "README.md");
+	git(repo, "commit", "-q", "-m", "init");
+	git(repo, "remote", "add", "origin", GITHUB_URL);
+	git(repo, "config", `url.${bare}.insteadOf`, GITHUB_URL);
+	git(repo, "push", "-q", "origin", "main");
+	git(repo, "fetch", "-q", "origin", "main");
+	const records = join(root, "records");
+	mkdirSync(join(records, "release"), { recursive: true });
+	git(records, "init", "-q", "-b", "main");
+	setIdentity(records);
+	const denylistFile = join(records, "release", "denylist.txt");
+	writeFileSync(denylistFile, `# planted\n${PLANTED}\n`);
+	git(records, "add", "--", "release/denylist.txt");
+	git(records, "commit", "-q", "-m", "records init");
+	return { bare, repo, records, denylistFile };
+}
+
+/** Someone else lands `files` on the remote base branch; returns the pushed SHA. */
+export function landElsewhere(
+	root: string,
+	bare: string,
+	files: string[] = ["elsewhere.txt"],
+	content?: string,
+): string {
+	const scratch = mkdtempSync(join(root, "other-"));
+	git(scratch, "clone", "-q", bare, "w");
+	const work = join(scratch, "w");
+	for (const [key, value] of [
+		["user.name", "someone else"],
+		["user.email", "else@jabbu.invalid"],
+	] as const)
+		git(work, "config", key, value);
+	const sha = commitFiles(work, files, content);
+	git(work, "push", "-q", "origin", "HEAD:refs/heads/main");
+	return sha;
+}
+
 export interface SeedOptions {
 	/** Commits made in the task worktree after the branch was created (default: one `a.txt`). */
 	commits?: (worktree: string) => void;
@@ -61,6 +128,8 @@ export class TaskPrWorld {
 	readonly gitCalls: string[][] = [];
 	readonly leakInputs: Parameters<typeof checkLeaks>[0][] = [];
 	readonly crashes: PrLandCrashPoint[] = [];
+	/** Every line the daemon logged. */
+	readonly logLines: string[] = [];
 	readonly judgeCalls: { row: TaskRow; options: { integrityBase?: string } | undefined }[] = [];
 	crashAt: PrLandCrashPoint | undefined;
 	judge: (row: TaskRow, options?: { integrityBase?: string }) => Promise<TaskEvaluation> = async () => passed();
@@ -84,44 +153,18 @@ export class TaskPrWorld {
 		this.transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD });
 	}
 
-	/** `autoLand`: `taskAutoLand` is on for the pr-mode repository (a `blocked` landing is then retried on a new tip). */
-	static async start(options: { autoLand?: boolean } = {}): Promise<TaskPrWorld> {
+	/** Runs before every git call of the core's own landing steps (a test moves the remote base branch at a chosen call). */
+	beforeGit: ((args: string[]) => void) | undefined;
+
+	/**
+	 * `autoLand`: `taskAutoLand` is on for the pr-mode repository (a `blocked` landing is then retried on a new tip);
+	 * `requiredChecks`: the repository's `lanes.land` entry names the PR CI's required checks.
+	 */
+	static async start(options: { autoLand?: boolean; requiredChecks?: string[] } = {}): Promise<TaskPrWorld> {
 		const root = realpathSync(mkdtempSync(join(tmpdir(), "jabbu-task-pr-")));
-		// The bare repository's name ends in `.git`: the core refuses an origin that may be a live checkout.
-		const bare = join(root, "origin.git");
-		mkdirSync(bare);
-		git(bare, "init", "-q", "--bare", "-b", "main");
-		const repo = join(root, "repo");
-		mkdirSync(repo);
-		git(repo, "init", "-q", "-b", "main");
-		for (const [key, value] of [
-			["user.name", "jabbu fixture"],
-			["user.email", "fixture@jabbu.invalid"],
-			["commit.gpgsign", "false"],
-		] as const)
-			git(repo, "config", key, value);
-		writeFileSync(join(repo, "README.md"), "hello\n");
-		git(repo, "add", "--", "README.md");
-		git(repo, "commit", "-q", "-m", "init");
-		git(repo, "remote", "add", "origin", GITHUB_URL);
-		git(repo, "config", `url.${bare}.insteadOf`, GITHUB_URL);
-		git(repo, "push", "-q", "origin", "main");
-		git(repo, "fetch", "-q", "origin", "main");
-		const records = join(root, "records");
-		mkdirSync(join(records, "release"), { recursive: true });
-		git(records, "init", "-q", "-b", "main");
-		for (const [key, value] of [
-			["user.name", "jabbu fixture"],
-			["user.email", "fixture@jabbu.invalid"],
-			["commit.gpgsign", "false"],
-		] as const)
-			git(records, "config", key, value);
-		const denylistFile = join(records, "release", "denylist.txt");
-		writeFileSync(denylistFile, `# planted\n${PLANTED}\n`);
-		git(records, "add", "--", "release/denylist.txt");
-		git(records, "commit", "-q", "-m", "records init");
+		const { bare, repo, records, denylistFile } = initRepoOf(root);
 		const world = new TaskPrWorld(root, repo, bare, records, denylistFile);
-		await world.#boot(options.autoLand === true);
+		await world.#boot(options.autoLand === true, options.requiredChecks);
 		return world;
 	}
 
@@ -132,9 +175,10 @@ export class TaskPrWorld {
 		this.#offset += ms;
 	}
 
-	async #boot(autoLand: boolean): Promise<void> {
+	async #boot(autoLand: boolean, requiredChecks: string[] | undefined): Promise<void> {
 		const gitSeam: GitRunner = async (args) => {
 			this.gitCalls.push(args);
+			this.beforeGit?.(args);
 			return defaultGit(args);
 		};
 		const herdrRun: ProcessRunner = async (cmd) => {
@@ -153,11 +197,11 @@ export class TaskPrWorld {
 				...this.home.config,
 				herdr: { bin: "herdr" },
 				recordsRepo: this.records,
-				lanes: { land: { [this.repo]: { mode: "pr" } } },
+				lanes: { land: { [this.repo]: { mode: "pr", ...(requiredChecks === undefined ? {} : { requiredChecks }) } } },
 				...(autoLand ? { taskAutoLand: { repos: [this.repo] } } : {}),
 			},
 			channels: [discordBinding(this.transport)],
-			log: createLogger({ sink: () => {}, clock: this.clock, redact }),
+			log: createLogger({ sink: (line) => this.logLines.push(line), clock: this.clock, redact }),
 			ompVersion: "omp-test 0",
 			bootId: "boot",
 			clock: this.clock,
@@ -235,28 +279,12 @@ export class TaskPrWorld {
 
 	/** Commits `files` in `dir` (each with `content`, default its name); returns the new HEAD. */
 	commit(dir: string, files: string[], content?: string, ...config: string[]): string {
-		for (const file of files) {
-			mkdirSync(join(dir, file, ".."), { recursive: true });
-			writeFileSync(join(dir, file), content ?? `${file}\n`);
-		}
-		git(dir, "add", "--", ...files);
-		git(dir, ...config, "commit", "-q", "-m", `add ${files.join(" ")}`);
-		return git(dir, "rev-parse", "HEAD");
+		return commitFiles(dir, files, content, ...config);
 	}
 
 	/** Someone else lands `files` on the remote base branch (the local tracking ref follows at the next fetch). */
 	moveBaseAhead(files: string[] = ["elsewhere.txt"], content?: string): string {
-		const scratch = mkdtempSync(join(this.root, "other-"));
-		git(scratch, "clone", "-q", this.bare, "w");
-		const work = join(scratch, "w");
-		for (const [key, value] of [
-			["user.name", "someone else"],
-			["user.email", "else@jabbu.invalid"],
-		] as const)
-			git(work, "config", key, value);
-		const sha = this.commit(work, files, content);
-		git(work, "push", "-q", "origin", "HEAD:refs/heads/main");
-		return sha;
+		return landElsewhere(this.root, this.bare, files, content);
 	}
 
 	row(taskId: string): TaskRow {

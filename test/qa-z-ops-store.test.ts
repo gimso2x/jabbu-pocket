@@ -24,6 +24,7 @@ import { dailyBackupNames, seedDb } from "./helpers/backup-fixtures";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { runBounded } from "./helpers/bounded-child";
 import { runCliCapture } from "./helpers/daemon-process";
+import { STALE_EXPORT } from "./helpers/monitor-export";
 import { isRoot } from "./helpers/privileges";
 
 // qa-z ops/store fixes: backup, gc and monitor export items.
@@ -178,8 +179,8 @@ describe("qa-z monitors export", () => {
 		const led = ledger();
 		add(led, "keep");
 		const dir = tempDir("qa-z-export-");
-		writeFileSync(join(dir, "gone.json"), "{}\n");
-		writeFileSync(Buffer.concat([Buffer.from(`${dir}/bad`), Buffer.from([0xff]), Buffer.from(".json")]), "{}\n");
+		writeFileSync(join(dir, "gone.json"), STALE_EXPORT);
+		writeFileSync(Buffer.concat([Buffer.from(`${dir}/bad`), Buffer.from([0xff]), Buffer.from(".json")]), STALE_EXPORT);
 		const result = exportMonitors(led, dir, ctx());
 		expect(result.removed).toBe(1);
 		expect(existsSync(join(dir, "gone.json"))).toBe(false);
@@ -251,7 +252,7 @@ describe("qa-z monitors export", () => {
 		add(led, "b");
 		const dir = tempDir("qa-z-export-");
 		mkdirSync(join(dir, "a.json"));
-		writeFileSync(join(dir, "stale.json"), "{}\n");
+		writeFileSync(join(dir, "stale.json"), STALE_EXPORT);
 		const result = exportMonitors(led, dir, ctx());
 		expect(result.written).toBe(2);
 		expect(result.removed).toBe(1);
@@ -265,9 +266,9 @@ describe("qa-z monitors export", () => {
 		add(led, "a");
 		add(led, "b");
 		const dir = tempDir("qa-z-export-");
-		writeFileSync(join(dir, "a.json"), "{}\n");
+		writeFileSync(join(dir, "a.json"), STALE_EXPORT);
 		chmodSync(join(dir, "a.json"), 0o400);
-		writeFileSync(join(dir, "stale.json"), "{}\n");
+		writeFileSync(join(dir, "stale.json"), STALE_EXPORT);
 		const result = exportMonitors(led, dir, ctx());
 		expect(result.warnings.some((w) => w.startsWith("a: not written"))).toBe(true);
 		expect(existsSync(join(dir, "b.json"))).toBe(true);

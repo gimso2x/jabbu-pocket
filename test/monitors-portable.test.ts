@@ -304,7 +304,10 @@ describe("jabbu-pocket monitors export/apply", () => {
 		const a = home("jabbu-portable-a-");
 		seedSource(a);
 		const dir = tempDir("jabbu-export-");
-		writeFileSync(join(dir, "gone.json"), "{}\n");
+		writeFileSync(
+			join(dir, "gone.json"),
+			`${JSON.stringify({ name: "gone", trigger: { kind: "cron", schedule: "30 9 * * *" }, instruction: "x" })}\n`,
+		);
 		writeFileSync(join(dir, "notes.txt"), "kept\n");
 		expect((await monitors(a, "export", "--dir", dir)).code).toBe(0);
 		expect(Object.keys(jsonFiles(dir))).toEqual(["disk-check.json", "hook.json", "morning-brief.json"]);

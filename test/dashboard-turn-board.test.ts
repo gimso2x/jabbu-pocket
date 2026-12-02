@@ -812,7 +812,7 @@ describe("turn board peer installs", () => {
 	const THREAD = "discord/ch/300000000000000001/t/100000000000000001";
 
 	test("a peer's open and 24h recent turns join the board under its install; older turns and a missing peer db do not", async () => {
-		seed([{ origin: THREAD, text: "송박 요청", state: "answered", createdAt: NOW - 10 * MINUTE }]);
+		seed([{ origin: THREAD, text: "bot-main 요청", state: "answered", createdAt: NOW - 10 * MINUTE }]);
 		const peer = mkdtempSync(join(tmpdir(), "jabbu-turn-board-peer-"));
 		const gone = join(peer, "missing");
 		try {
@@ -820,7 +820,7 @@ describe("turn board peer installs", () => {
 				[
 					{
 						origin: THREAD,
-						text: "서팍 WSL 작업",
+						text: "bot-a WSL 작업",
 						state: "dispatched",
 						createdAt: NOW - 3 * MINUTE,
 						dispatchedAt: NOW - 3 * MINUTE,
@@ -844,38 +844,38 @@ describe("turn board peer installs", () => {
 				{
 					port: 1,
 					peerHomes: [
-						{ name: "서팍", home: peer },
-						{ name: "뚱기", home: gone },
+						{ name: "bot-a", home: peer },
+						{ name: "bot-b", home: gone },
 					],
 				},
 				"Asia/Seoul",
 			);
 			const snapshot = await buildSnapshot({ ...deps(), peers });
 			if (!snapshot.turns.ok) throw new Error(snapshot.turns.error);
-			const peerThreads = snapshot.turns.threads.filter((thread) => thread.install === "서팍");
+			const peerThreads = snapshot.turns.threads.filter((thread) => thread.install === "bot-a");
 			expect(peerThreads.map((thread) => [thread.originKey, thread.column, thread.latest.preview])).toEqual([
-				[`서팍:${THREAD}`, "working", "서팍 WSL 작업"],
-				["서팍:discord/ch/300000000000000002/t/100000000000000002", "done", "끝난 일"],
+				[`bot-a:${THREAD}`, "working", "bot-a WSL 작업"],
+				["bot-a:discord/ch/300000000000000002/t/100000000000000002", "done", "끝난 일"],
 			]);
-			expect(snapshot.turns.items.filter((turn) => turn.install === "서팍").map((turn) => turn.blocksRestart)).toEqual([
-				false,
-			]);
+			expect(snapshot.turns.items.filter((turn) => turn.install === "bot-a").map((turn) => turn.blocksRestart)).toEqual(
+				[false],
+			);
 			// The own thread with the same Discord thread stays its own card.
 			expect(snapshot.turns.threads.some((thread) => thread.install === undefined && thread.originKey === THREAD)).toBe(
 				true,
 			);
-			expect(snapshot.turns.peerErrors?.map((error) => error.install)).toEqual(["뚱기"]);
+			expect(snapshot.turns.peerErrors?.map((error) => error.install)).toEqual(["bot-b"]);
 
 			const page = renderDashboardMain(snapshot, undefined, NOW, { view: "turns" });
-			expect(page).toContain("서팍 · 서팍 WSL 작업");
+			expect(page).toContain("bot-a · bot-a WSL 작업");
 			expect(page).toContain("Discord 300000000000000001");
 
 			// UX-002: opening a peer thread shows 개요 + 대화 tabs (no 트레이스), while own thread keeps all three.
-			const peerHtml = renderDashboardPage(snapshot, { view: "turns", item: `서팍:${THREAD}` });
+			const peerHtml = renderDashboardPage(snapshot, { view: "turns", item: `bot-a:${THREAD}` });
 			expect(tabsOf(peerHtml)).toEqual({ hidden: false, words: ["개요", "대화"], selected: ["대화"] });
 			expect(peerHtml).not.toMatch(/id="detail-conv"[^>]*hidden/);
 			expect(peerHtml).not.toContain("피어 설치본 대화는 개요와 최근 턴 목록만 표시됩니다.");
-			expect(renderItemDetail(snapshot, "turns", `서팍:${THREAD}`)).toContain('class="turn-recent-item" disabled>');
+			expect(renderItemDetail(snapshot, "turns", `bot-a:${THREAD}`)).toContain('class="turn-recent-item" disabled>');
 			const ownHtml = renderDashboardPage(snapshot, { view: "turns", item: THREAD });
 			expect(tabsOf(ownHtml)).toEqual({ hidden: false, words: ["개요", "대화", "트레이스"], selected: ["대화"] });
 
@@ -884,13 +884,13 @@ describe("turn board peer installs", () => {
 			expect(missed).toContain('<span class="view-sum">검색 결과 <b>0</b>건</span>');
 			const built = buildUrlState(
 				"http://127.0.0.1:7331/",
-				{ view: "turns", layout: "list", stale: false, q: "서팍", sort: "turns", desc: true },
+				{ view: "turns", layout: "list", stale: false, q: "bot-a", sort: "turns", desc: true },
 				null,
 			);
 			expect(parseUrlState(built.search)).toMatchObject({
 				view: "turns",
 				layout: "list",
-				q: "서팍",
+				q: "bot-a",
 				sort: "turns",
 				desc: true,
 			});

@@ -10,7 +10,7 @@ import { isPersonaOrigin } from "../monitors/tools";
 import { newestSessionFile } from "../omp/session-heal";
 import { cacheCallOf, cacheTtlMs } from "../ops/cache-monitor";
 import {
-	contextMapPointer,
+	lanePointerSuffix,
 	OWNER_DOCS_MAX_BYTES,
 	OWNER_NOTES_MAX_BYTES,
 	openRegularFile,
@@ -49,7 +49,7 @@ const discordThreadLookupLine = (dbPath: string): string =>
 
 /** The link rule for Discord, which draws standard markdown links. */
 const DISCORD_LINK_LINE =
-	"- 링크는 끝에 `[표시명](URL)` 한 줄로 한 번만 둔다. 이모지는 상태 표시(⚠️ ✅ ⏳)에만 쓴다. 마크다운 표는 코드 블록으로 바뀌어 나가므로 짧게 쓴다. Links go last as one `[label](URL)` line; emoji only for status; tables are sent as code blocks, so keep them short.";
+	"- 링크는 끝에 `[표시명](URL)` 한 줄로 한 번만 둔다(`file://` 로컬 경로 링크 금지 — 디스코드에서 열리지 않는다). 이모지는 상태 표시(⚠️ ✅ ⏳)에만 쓴다. 마크다운 표와 카드 표는 모바일 목록으로 바뀌어 나가므로 셀을 짧게 쓴다. Links go last as one `[label](URL)` line (never `file://` local links — Discord cannot open them); emoji only for status; tables become mobile stacked lists, so keep cells short.";
 
 /** The persona monitor-tools line; `zone` is the bot's zone and its offset when the session started. */
 const monitorLine = (zone: FloorsSurface["timezone"]): string =>
@@ -153,7 +153,7 @@ export const CARD_SKELETONS = [
  * How an answer carries a native card: a ` ```card ` fence the adapter validates and converts (Discord
  * embed). Discord draws tables and charts as ASCII code blocks, which the line says.
  */
-const CARD_LINE = `- 숫자 비교·추이·여러 칸 요약을 보일 때는 답 안에 \`\`\`card 펜스로 json-render spec(\`{"root":…,"elements":{…}}\`, root는 Card, 컴포넌트는 Card·Section·Text·Fields/Field·Table·Chart(pie·bar·line·area)·Divider·Image, 메시지당 표 1·차트 2, 차트 제목 50자·라벨 20자)을 넣을 수 있다. 카드는 답 하나에 3개까지이고, 결론 문장은 카드 밖 글로 쓴다. 검증에 실패한 카드는 코드블록 글로 나간다. 디스코드에서는 카드가 embed로 나가고 표·차트는 ASCII 코드블록으로 바뀐다. 골격(그대로 베껴 쓴다): ① Fields ${CARD_SKELETONS[0]} ② Table ${CARD_SKELETONS[1]}. For numbers, trends or multi-field summaries an answer may embed a \`\`\`card fence holding a json-render spec (root Card, the components above; 1 table and 2 charts per card, at most 3 cards per answer); keep the conclusion as text outside the card. On Discord a card is an embed; tables and charts become ASCII code blocks.`;
+const CARD_LINE = `- 숫자 비교·추이·여러 칸 요약을 보일 때는 답 안에 \`\`\`card 펜스로 json-render spec(\`{"root":…,"elements":{…}}\`, root는 Card, 컴포넌트는 Card·Section·Text·Fields/Field·Table·Chart(pie·bar·line·area)·Divider·Image, 메시지당 표 1·차트 2, 차트 제목 50자·라벨 20자)을 넣을 수 있다. 카드는 답 하나에 3개까지이고, 결론 문장은 카드 밖 글로 쓴다. 검증에 실패한 카드는 코드블록 글로 나간다. 디스코드에서는 카드가 embed로 나가고 표는 모바일 목록으로, 차트는 ASCII 코드블록으로 바뀐다. 골격(그대로 베껴 쓴다): ① Fields ${CARD_SKELETONS[0]} ② Table ${CARD_SKELETONS[1]}. For numbers, trends or multi-field summaries an answer may embed a \`\`\`card fence holding a json-render spec (root Card, the components above; 1 table and 2 charts per card, at most 3 cards per answer); keep the conclusion as text outside the card. On Discord a card is an embed; tables become mobile stacked lists and charts become ASCII code blocks.`;
 
 /** An owner decision where the session may use `ask`: its button card alone, posted under the answer text. */
 const ASK_DECISION_LINE =
@@ -171,7 +171,7 @@ const COPY_BLOCK_LINE =
  * takes the evidence.
  */
 const readabilityLine = (hostTools: boolean): string =>
-	`- 휴대폰에서 훑어 읽히게 쓴다: 항목은 한 줄에 하나, 문단은 3줄 이내. 굵은 라벨은 섹션 머리에만 쓰고 모든 줄에 붙이지 않는다. ${hostTools ? "본문이 15줄을 넘을 분석·긴 표는 파일로 만들어 올리고 본문에는 결론과 핵심만 둔다." : "본문이 15줄을 넘을 분석·긴 표는 워크스페이스 파일로 만들어 경로를 알리고 본문에는 결론과 핵심만 둔다."} 결정이 필요하면 "다시 ~라고 해 주시면 진행" 같은 글 대신 아래 방식으로 묻는다. 경로·커밋·영수증·명령 출력 같은 근거는 그 항목 아래 줄 맨 앞 \`-# \` 작은 글씨 한 줄로 내린다. Write for a phone skim: one point per line, short paragraphs, bold only on section heads, ${hostTools ? "long analysis as an uploaded file," : "long analysis as a workspace file named by its path,"} decisions asked as below. Put evidence (paths, commits, receipts, command output) on its own line under the point, starting with \`-# \` (Discord subtext).`;
+	`- 휴대폰에서 훑어 읽히게 쓴다: 항목은 한 줄에 하나, 문단은 3줄 이내. 굵은 라벨은 섹션 머리에만 쓰고 모든 줄에 붙이지 않는다. ${hostTools ? "본문이 15줄을 넘을 분석·긴 표는 파일로 만들어 올리고 본문에는 결론과 핵심만 둔다." : "본문이 15줄을 넘을 분석·긴 표는 워크스페이스 파일로 만들어 `jabbu-pocket upload`로 올린 뒤 디스코드 링크를 알리고 본문에는 결론과 핵심만 둔다."} 결정이 필요하면 "다시 ~라고 해 주시면 진행" 같은 글 대신 아래 방식으로 묻는다. 경로·커밋·영수증·명령 출력 같은 근거는 그 항목 아래 줄 맨 앞 \`-# \` 작은 글씨 한 줄로 내린다. Write for a phone skim: one point per line, short paragraphs, bold only on section heads, ${hostTools ? "long analysis as an uploaded file," : "long analysis as a workspace file uploaded via `jabbu-pocket upload` with its Discord link,"} decisions asked as below. Put evidence (paths, commits, receipts, command output) on its own line under the point, starting with \`-# \` (Discord subtext).`;
 
 /**
  * Answer-format discipline for chat sessions (owner DM, channels, threads). Monitor sessions must keep machine-parsed answers (`NO_REPORT` / `[SILENT]` are matched on the exact
@@ -199,6 +199,7 @@ export interface FloorsSurface {
 	laneCwd?: string;
 	/** A Discord owner DM without `channels.discord.laneChannelId`: it has no lane tool and is told why. */
 	noLaneChannel?: boolean;
+	inlineChannel?: boolean; // untouched Discord `inlineReplyChannels` body origin: offers `jabbu_open_thread`
 	/** The bot's zone (`config.timezone`) and its offset now: the persona monitor line tells `at` times in them. */
 	timezone?: { name: string; offset: string };
 	/** The peer bots of the conversation's platform, each with its mention token there (`port.mentionUser`). */
@@ -217,10 +218,12 @@ const NO_TOOLS_APPROVAL_FLOOR =
 
 /** The host tools section of a session whose driver gives the model none (agy). */
 const NO_HOST_TOOLS_LINE =
-	"- 이 세션에는 호스트 도구(파일 업로드·승인 카드·모니터·위임·레인 도구)가 없다. 파일을 보여야 하면 경로와 내용을 답에 적는다. This session has no jabbu host tools (file upload, approval card, monitors, dispatch, lanes); put paths and content in the answer instead.";
+	"- 이 세션에는 호스트 도구(파일 업로드·승인 카드·모니터·위임·레인 도구)가 없다. 파일을 보여야 하면 `jabbu-pocket upload --origin <origin> --path <파일>`로 올려 디스코드 링크를 주거나(불가하면 본문에 요약) 절대 `file://` 링크는 쓰지 않는다. This session has no jabbu host tools (file upload, approval card, monitors, dispatch, lanes); to share a file upload it with `jabbu-pocket upload --origin <origin> --path <file>` and share its Discord link (never `file://` links).";
 
 /** A Discord DM session without a lane channel: what to tell the owner who asks for a lane. */
 const NO_LANE_CHANNEL_LINE = `- 이 디스코드 DM에는 작업 레인 도구(\`jabbu_work_start\`)가 없고 \`작업: … @…\` 메시지도 레인을 열지 않는다. ${DISCORD_LANE_CHANNEL_MISSING} 오너가 레인을 원하면 이 설정을 안내한다. This Discord DM cannot open work lanes: the owner must set channels.discord.laneChannelId (a server text channel id) or ask from a server channel.`;
+const INLINE =
+	"- 이 채널 본문은 가벼운 질답용이다. 분석·스펙·코드 수정·피어 검토·작업 레인이 따를 요청이면 본문에서 작업하지 말고 시작할 때 `jabbu_open_thread`로 오너 글에 스레드를 열어 개별 스레드 세션으로 넘긴 뒤 한 줄만 답하고 마친다. This channel body is for quick exchanges: when a request needs analysis, specs, edits, peer review or work lanes, call `jabbu_open_thread` up front to hand off to an isolated thread session on the owner's message, then end this turn briefly.";
 
 /** The hard floors 1–5 every floors text opens with; `secretsDir` is this bot home's secrets directory. */
 function hardFloorLines(secretsDir: string): string[] {
@@ -300,7 +303,7 @@ function floorsParts(lines: FloorsLine[]): { static: string; dynamic: string; na
 }
 
 /** Floors lines that can change between two spawns of the same origin without a code change. */
-export type FloorsDynamicLine = "noLaneChannel" | "onboarding" | "peerTouched" | "peers" | "resume";
+export type FloorsDynamicLine = "inlineChannel" | "noLaneChannel" | "onboarding" | "peerTouched" | "peers" | "resume";
 
 /** One floors line; a runtime-dependent one carries its name so the spawn log can tell it apart. */
 type FloorsLine = string | { dynamic: FloorsDynamicLine; text: string };
@@ -356,6 +359,7 @@ function floorsLines(
 			: []),
 		...(persona && platform === "discord" ? [monitorLine(surface.timezone)] : []),
 		...(surface.noLaneChannel === true ? [{ dynamic: "noLaneChannel" as const, text: NO_LANE_CHANNEL_LINE }] : []),
+		...(surface.inlineChannel === true && !peerTouched ? [{ dynamic: "inlineChannel" as const, text: INLINE }] : []),
 		...(peerTouched ? [{ dynamic: "peerTouched" as const, text: peerTouchedToolsLine(fileTool) }] : []),
 		...(surface.onboarding === undefined ? [] : [{ dynamic: "onboarding" as const, text: surface.onboarding }]),
 	];
@@ -619,9 +623,7 @@ export function spawnSystemPrompt(options: SpawnPromptOptions): string {
 					report,
 					options.key,
 				);
-	// A lane has no owner docs (and no pin): it is only told where the context map is, so it can read it when needed.
-	const pointer = isLaneOrigin(originKey) ? contextMapPointer(options.files?.contextMap) : "";
-	const text = prefix.floors + prefix.owner + (pointer === "" ? "" : `\n\n${pointer}`) + floors.dynamic;
+	const text = prefix.floors + prefix.owner + lanePointerSuffix(originKey, options.files) + floors.dynamic;
 	const epoch = /^e(\d+)$/.exec(basename(sessionDir))?.[1];
 	log.info("omp_spawn_prompt", {
 		origin: originKey,

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { isRecord } from "../omp/type-guards";
 import { usageOf } from "../ops/usage";
 import { agyTranscriptFile } from "./agy-conversation";
-import { sessionFileOf } from "./session-model";
+import { sessionFileOf, TAIL_BYTES } from "./session-model";
 import type { SnapshotDeps } from "./snapshot";
 import { rows, type ThreadInfo } from "./turn-board";
 
@@ -28,8 +28,6 @@ export interface ContextLoad {
 const LIVE_TIMEOUT_MS = 800;
 type LiveAsk = (originKey: string) => Promise<unknown>;
 
-/** Bytes read from the end of a session file: far more than one assistant message. */
-const TAIL_BYTES = 256 * 1024;
 const CACHE_ENTRIES = 1000;
 
 /** Window per origin as its last `live` answer said, with the model it ran then (a changed model forgets it). */
@@ -39,7 +37,7 @@ const usageCache = new Map<string, { size: number; mtimeMs: number; tokens: numb
 const count = (value: unknown): number | undefined =>
 	typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 
-/** Test only: forget every learned window and read usage. */
+/** Test seam: module-level learned windows and read usage persist across tests with no TTL, so each test must start empty. */
 export function clearContextLoad(): void {
 	windows.clear();
 	usageCache.clear();

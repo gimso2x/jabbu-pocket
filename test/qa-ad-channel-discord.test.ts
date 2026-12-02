@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { splitCards } from "../src/channel/card";
 import { fenceCloses, fenceOpen, findLinkSpans } from "../src/channel/fence";
-import { chunkText, inlineSpans, tableEndAt, tableSpans } from "../src/channel/text";
+import { chunkText, inlineSpans, tableEndAt } from "../src/channel/text";
 import type { CoreSink, DeliverySource, InboundMessage } from "../src/channel/types";
 import { DiscordAdapter } from "../src/discord/adapter";
 import { downloadDiscordAttachment } from "../src/discord/attachments";
@@ -337,7 +337,6 @@ describe("qa-ad channel·discord 회귀", () => {
 
 		const tableInTilde = "~~~\n| a | b |\n| --- | --- |\n| 1 | 2 |\n~~~";
 		expect(renderStackedTables(tableInTilde).text).toBe(tableInTilde);
-		expect(tableSpans(tableInTilde)).toEqual([]);
 
 		const afterTilde = `${tableInTilde}\n\n| c | d |\n| --- | --- |\n| 3 | 4 |`;
 		expect(renderStackedTables(afterTilde).text).toBe(`${tableInTilde}\n\n**c**: 3\n- d: 4`);
@@ -443,7 +442,6 @@ describe("qa-ad channel·discord 회귀", () => {
 		const mixedDelim = "| a | b |\n\t| --- | --- |\n| 1 | 2 |";
 		for (const md of [tab2, sp4_2, mixedDelim]) {
 			expect(tableEndAt(md.split("\n"), 0)).toBeUndefined();
-			expect(tableSpans(md)).toEqual([]);
 			expect(renderStackedTables(md).text).toBe(md);
 			expect(renderDiscordParts(md, false)).toEqual([md]);
 		}

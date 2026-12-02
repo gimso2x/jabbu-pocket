@@ -287,19 +287,17 @@ export interface MailboxDeps {
 
 /** What the turn HEAD reading needs from the daemon (the mailbox only decides when to read). */
 export interface TurnHeadsDeps {
-	/**
-	 * Read on every conversation turn (a config reload changes it without a restart): the repositories whose HEAD is
-	 * read before and after the turn. Empty = no git at all.
-	 */
+	/** Read every turn (reloadable): repositories whose HEAD is read before and after it. Empty = no git at all. */
 	headRepos: () => readonly string[];
 	/** Git runner (tests inject one that counts or fails); absent = the real git. */
 	run?: GitRunner;
-	/** Commits observed around a turn (`src/wiki` turns); must not throw. */
-	onCommitted?: (turn: {
+	/** A turn ended (`src/wiki` turns): with the repos it committed in, or none if `answered` (completed); no throw. */
+	onTurnEnded?: (turn: {
 		originKey: string;
 		opRef: string;
 		threadRef: string;
 		rows: readonly TurnHeads[];
+		answered: boolean;
 	}) => Promise<void>;
 }
 
@@ -355,10 +353,7 @@ export interface TurnProgress {
 /** Tool lines a status message lists. */
 export const RECENT_TOOLS = 3;
 
-/**
- * Owner messages steered into one turn at most; later ones wait for the next turn. The value follows
- * dinobot-labs/dinobot fc54718 (설계 참고, 코드 미복사).
- */
+/** Owner messages steered into one turn at most (later ones wait); follows dinobot-labs/dinobot fc54718 (설계 참고, 코드 미복사). */
 export const MAX_STEERS = 4;
 
 /**
@@ -416,12 +411,15 @@ export interface ActiveTurn {
 	peer: TurnPeer | undefined;
 	startedAt: number;
 	/**
-	 * Priced cost of this turn's own assistant calls so far. The turn ceiling judges `costUsd + subAgentUsd`; the
-	 * daily ledger falls back to this own-session total alone, so the sub-agent part is counted once (from files).
+	 * Priced cost of this turn's own assistant calls so far. The turn ceiling judges
+	 * `costUsd + subAgentUsd + mainModelUsageUsd`; the daily ledger falls back to this own-session total alone, so the
+	 * sub-agent part is counted once (from files).
 	 */
 	costUsd: number;
 	/** Priced cost of the turn's sub-agent transcripts inside its window, re-read on messages and `task` ends. */
 	subAgentUsd: number;
+	/** Priced `model_usage` of the turn's own session file inside its window (auto-compaction, extension model calls), re-read with the sub-agent transcripts. */
+	mainModelUsageUsd: number;
 	/** `(size, mtimeMs)` and calls of those transcripts, so a re-read parses only what changed. */
 	subAgentCache: SubAgentCostCache;
 	/** The session file found for `subAgentUsd`, so later re-reads do not ask the driver again. */

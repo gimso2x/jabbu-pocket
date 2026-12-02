@@ -63,8 +63,12 @@ export function parseChatOrigin(key: string): ChatOriginRef | undefined {
 	return { platform, kind, conversationId, threadId };
 }
 
-/** The key of `ref`; the inverse of `parseChatOrigin`. */
+/** The key of `ref`; the inverse of `parseChatOrigin`. Throws on an id outside the platform grammar: that key would never parse back, or read as another origin. */
 export function chatOriginKey(ref: ChatOriginRef): string {
+	const grammar = GRAMMAR[ref.platform];
+	const { conversationId, threadId } = ref;
+	if (!grammar.conversation.test(conversationId) || (threadId !== undefined && !grammar.thread.test(threadId)))
+		throw new Error(`chat origin id outside the ${ref.platform} grammar`);
 	const base = `${ref.platform}/${ref.kind}/${ref.conversationId}`;
 	return ref.threadId === undefined ? base : `${base}/t/${ref.threadId}`;
 }

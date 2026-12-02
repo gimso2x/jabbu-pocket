@@ -20,7 +20,7 @@ const NOW = Date.parse("2026-11-28T01:00:00Z");
 const MIN = 60_000;
 const DAY = 24 * 3_600_000;
 const CH_ROOT = "1570379273099943978";
-const CH_TTUNGI = "1575736191767019612";
+const CH_PEER = "1575736191767019612";
 
 let tempRoot: string;
 let ownHome: string;
@@ -29,7 +29,7 @@ let peerHome: string;
 beforeEach(() => {
 	tempRoot = mkdtempSync(join(tmpdir(), "jabbu-channel-board-"));
 	ownHome = join(tempRoot, "own");
-	peerHome = join(tempRoot, "ttungi");
+	peerHome = join(tempRoot, "bot-b");
 	mkdirSync(ownHome, { recursive: true });
 	mkdirSync(peerHome, { recursive: true });
 });
@@ -49,11 +49,11 @@ const makeDeps = (extra: Partial<SnapshotDeps> = {}): SnapshotDeps => ({
 	timezone: "Asia/Seoul",
 	config: {
 		dashboard: {
-			channelNames: { [CH_ROOT]: "#루트", [CH_TTUNGI]: "#뚱기" },
-			peerHomes: [{ name: "뚱기", home: peerHome }],
+			channelNames: { [CH_ROOT]: "#루트", [CH_PEER]: "#bot-b" },
+			peerHomes: [{ name: "bot-b", home: peerHome }],
 		},
 	} as unknown as JabbuConfig,
-	peers: resolvePeers({ port: 1, peerHomes: [{ name: "뚱기", home: peerHome }] }, "Asia/Seoul"),
+	peers: resolvePeers({ port: 1, peerHomes: [{ name: "bot-b", home: peerHome }] }, "Asia/Seoul"),
 	now: () => NOW,
 	callDaemon: async () => {
 		throw new Error("no daemon");
@@ -184,10 +184,10 @@ describe("channel strip and lane-aware work board", () => {
 				"L-20261128-01",
 				"대시보드 개편",
 				"working",
-				"/home/ubuntu/work/wt/seopak-dash",
+				"/home/user/work/wt/bot-a-dash",
 				NOW - 3 * MIN,
 				{
-					repo: "/home/ubuntu/work/jabbu-pocket",
+					repo: "/home/user/work/jabbu-pocket",
 				},
 			);
 			addInbound(
@@ -206,11 +206,11 @@ describe("channel strip and lane-aware work board", () => {
 				db,
 				peerHome,
 				"p1",
-				`discord/ch/${CH_TTUNGI}`,
-				"뚱기 채널 최신 요청",
+				`discord/ch/${CH_PEER}`,
+				"bot-b 채널 최신 요청",
 				"answered",
 				NOW - 5 * MIN,
-				`${CH_TTUNGI}:1004`,
+				`${CH_PEER}:1004`,
 			);
 		});
 
@@ -219,14 +219,14 @@ describe("channel strip and lane-aware work board", () => {
 
 		expect(turnsHtml).toContain('class="ch-strip"');
 		expect(turnsHtml).toContain('<p class="card-title">#루트</p>');
-		expect(turnsHtml).toContain('<p class="card-title">뚱기 · #뚱기</p>');
+		expect(turnsHtml).toContain('<p class="card-title">bot-b · #bot-b</p>');
 		expect(turnsHtml).toContain("현재 채널 최신 요청");
 		expect(turnsHtml).toContain('<p class="ch-recent">이전: 이전 요청 1</p>');
 
 		const inboxSplit = turnsHtml.split('<div class="inbox">');
 		expect(inboxSplit.length).toBe(2);
 		expect(inboxSplit[1]).not.toContain(`data-row="discord/ch/${CH_ROOT}"`);
-		expect(inboxSplit[1]).not.toContain(`data-row="뚱기:discord/ch/${CH_TTUNGI}"`);
+		expect(inboxSplit[1]).not.toContain(`data-row="bot-b:discord/ch/${CH_PEER}"`);
 		expect(inboxSplit[1]).toContain("레인 · 본체 · jabbu-pocket");
 		expect(inboxSplit[1]).toContain('<p class="card-title">대시보드 개편</p>');
 
@@ -244,11 +244,11 @@ describe("channel strip and lane-aware work board", () => {
 				"L-20261125-01",
 				"오래된 머지 대기 레인",
 				"closed",
-				"/home/ubuntu/work/wt/kencrew-old",
+				"/home/user/work/wt/widgets-old",
 				NOW - 3 * DAY,
 				{
-					repo: "gimso2x/kencrew",
-					land: { state: "pending", prLand: { url: "https://github.com/gimso2x/kencrew/pull/42" } },
+					repo: "acme/widgets",
+					land: { state: "pending", prLand: { url: "https://github.com/acme/widgets/pull/42" } },
 				},
 			);
 			addLane(
@@ -257,7 +257,7 @@ describe("channel strip and lane-aware work board", () => {
 				"L-20261125-02",
 				"완전 종료 레인",
 				"closed",
-				"/home/ubuntu/work/wt/kencrew-done",
+				"/home/user/work/wt/widgets-done",
 				NOW - 3 * DAY,
 				{
 					land: { state: "merged" },
@@ -269,13 +269,13 @@ describe("channel strip and lane-aware work board", () => {
 				db,
 				peerHome,
 				"L-20261128-09",
-				"뚱기 PR 열린 레인",
+				"bot-b PR 열린 레인",
 				"closed",
-				"/home/ubuntu/work/wt/ttungi-pr",
+				"/home/user/work/wt/bot-b-pr",
 				NOW - 30 * MIN,
 				{
-					repo: "/home/ubuntu/work/jabbu-pocket",
-					land: { state: "pr-open", prLand: { url: "https://github.com/gimso2x/jabbu-pocket/pull/9" } },
+					repo: "/home/user/work/jabbu-pocket",
+					land: { state: "pr-open", prLand: { url: "https://github.com/acme/jabbu-pocket/pull/9" } },
 				},
 			);
 		});
@@ -285,10 +285,10 @@ describe("channel strip and lane-aware work board", () => {
 		if (snap.lanes.ok) {
 			const names = snap.lanes.items.map((l) => l.name);
 			expect(names).toContain("L-20261125-01");
-			expect(names).toContain("뚱기:L-20261128-09");
+			expect(names).toContain("bot-b:L-20261128-09");
 			expect(names).not.toContain("L-20261125-02");
-			const peerLane = snap.lanes.items.find((l) => l.name === "뚱기:L-20261128-09");
-			expect(peerLane?.install).toBe("뚱기");
+			const peerLane = snap.lanes.items.find((l) => l.name === "bot-b:L-20261128-09");
+			expect(peerLane?.install).toBe("bot-b");
 			expect(peerLane?.landState).toBe("pr-open");
 			expect(peerLane?.repo).toBe("jabbu-pocket");
 		}
@@ -298,23 +298,23 @@ describe("channel strip and lane-aware work board", () => {
 		const colWorking = turnsHtml.split('id="col-working"')[1]?.split('id="col-done"')[0] ?? "";
 		expect(colAttention).toContain('data-row="lane:L-20261125-01"');
 		expect(colAttention).toContain("머지 대기");
-		expect(colAttention).toContain("https://github.com/gimso2x/kencrew/pull/42");
-		expect(colWorking).toContain('data-row="lane:뚱기:L-20261128-09"');
+		expect(colAttention).toContain("https://github.com/acme/widgets/pull/42");
+		expect(colWorking).toContain('data-row="lane:bot-b:L-20261128-09"');
 		expect(colWorking).toContain("PR 열림");
 
 		const lanesHtml = renderDashboardMain(snap, undefined, NOW, { view: "lanes" });
-		expect(lanesHtml).toContain("kencrew");
+		expect(lanesHtml).toContain("widgets");
 		expect(lanesHtml).toContain("머지 대기");
-		expect(lanesHtml).toContain("뚱기");
+		expect(lanesHtml).toContain("bot-b");
 
-		const peerDetail = renderItemDetail(snap, "lanes", "뚱기:L-20261128-09");
+		const peerDetail = renderItemDetail(snap, "lanes", "bot-b:L-20261128-09");
 		expect(peerDetail).toContain("PR 열기");
 		expect(peerDetail).not.toContain("lanes watch");
 	});
 
 	test("integrates peer headless TASKs and flow chains without ID collision, orphan false alarm, or form", async () => {
 		const ownRow = registerTask(ownHome, "본체 작업", CH_ROOT, `${CH_ROOT}:200000000000000001`, "/srv/jabbu-pocket");
-		const peerRow = registerTask(peerHome, "뚱기 작업", CH_TTUNGI, `${CH_TTUNGI}:200000000000000002`, "/srv/kencrew");
+		const peerRow = registerTask(peerHome, "bot-b 작업", CH_PEER, `${CH_PEER}:200000000000000002`, "/srv/widgets");
 		withDb(peerHome, (db) => {
 			addInbound(
 				db,
@@ -324,24 +324,24 @@ describe("channel strip and lane-aware work board", () => {
 				"워커 스레드",
 				"dispatched",
 				NOW - MIN,
-				`${CH_TTUNGI}:2099`,
+				`${CH_PEER}:2099`,
 			);
 			addInbound(
 				db,
 				peerHome,
 				"tw0",
-				`discord/ch/${CH_TTUNGI}/t/200000000000000002`,
+				`discord/ch/${CH_PEER}/t/200000000000000002`,
 				"요청 원문",
 				"answered",
 				NOW - 5 * MIN,
-				`${CH_TTUNGI}:200000000000000002`,
+				`${CH_PEER}:200000000000000002`,
 			);
 		});
 
 		const snap = await buildSnapshot(makeDeps());
 		expect(snap.tasks.ok).toBe(true);
-		const peerTask = snap.tasks.ok ? snap.tasks.items.find((t) => t.taskId === `뚱기:${peerRow.taskId}`) : undefined;
-		expect(peerTask?.install).toBe("뚱기");
+		const peerTask = snap.tasks.ok ? snap.tasks.items.find((t) => t.taskId === `bot-b:${peerRow.taskId}`) : undefined;
+		expect(peerTask?.install).toBe("bot-b");
 		expect(peerTask?.rawTaskId).toBe(ownRow.taskId);
 
 		const filtered = withoutTaskThreads({
@@ -349,7 +349,7 @@ describe("channel strip and lane-aware work board", () => {
 			items: [],
 			threads: [
 				{
-					originKey: `뚱기:${taskOriginKey(peerRow.agent)}`,
+					originKey: `bot-b:${taskOriginKey(peerRow.agent)}`,
 					threadRef: null,
 					kind: "message",
 					title: "w",
@@ -382,44 +382,36 @@ describe("channel strip and lane-aware work board", () => {
 			machines: [{ id: "local", name: "oci", connected: true }],
 			cards: [],
 		};
-		const peerEntry = inboxEntries(snap, liveBoard).find((e) => e.taskId === `뚱기:${peerRow.taskId}`);
+		const peerEntry = inboxEntries(snap, liveBoard).find((e) => e.taskId === `bot-b:${peerRow.taskId}`);
 		expect(peerEntry?.orphan).toBeUndefined();
 
 		expect(peerTask).toBeDefined();
 		const workHtml = peerTask ? renderTaskWork(peerTask) : "";
-		expect(workHtml).toContain(encodeURIComponent(`뚱기:${taskOriginKey(peerRow.agent)}`));
+		expect(workHtml).toContain(encodeURIComponent(`bot-b:${taskOriginKey(peerRow.agent)}`));
 		expect(workHtml).not.toContain("data-task-work-form");
 
 		expect(snap.flows?.ok).toBe(true);
-		const peerChain = snap.flows?.ok ? snap.flows.items.find((c) => c.here === `뚱기:${peerRow.taskId}`) : undefined;
-		expect(peerChain?.tasks[0]?.taskId).toBe(`뚱기:${peerRow.taskId}`);
+		const peerChain = snap.flows?.ok ? snap.flows.items.find((c) => c.here === `bot-b:${peerRow.taskId}`) : undefined;
+		expect(peerChain?.tasks[0]?.taskId).toBe(`bot-b:${peerRow.taskId}`);
 
-		const flowDetail = renderItemDetail(snap, "flow", `뚱기:${peerRow.taskId}`);
+		const flowDetail = renderItemDetail(snap, "flow", `bot-b:${peerRow.taskId}`);
 		expect(flowDetail).not.toContain("lanes watch");
 	});
 
 	test("keeps SSR and shipped client SCRIPT identical across views and ui.bot filter", async () => {
 		registerTask(ownHome, "본체 작업", CH_ROOT, `${CH_ROOT}:300000000000000001`, "/srv/jabbu-pocket", false);
-		const pt = registerTask(peerHome, "뚱기 작업", CH_TTUNGI, `${CH_TTUNGI}:300000000000000002`, "/srv/kencrew");
+		const pt = registerTask(peerHome, "bot-b 작업", CH_PEER, `${CH_PEER}:300000000000000002`, "/srv/widgets");
 		withDb(peerHome, (db) => {
-			addLane(
-				db,
-				peerHome,
-				"L-20261128-11",
-				"뚱기 작업 레인",
-				"working",
-				"/home/ubuntu/work/wt/ttungi-work",
-				NOW - MIN,
-			);
+			addLane(db, peerHome, "L-20261128-11", "bot-b 작업 레인", "working", "/home/user/work/wt/bot-b-work", NOW - MIN);
 			addInbound(
 				db,
 				peerHome,
 				"p1",
-				`discord/ch/${CH_TTUNGI}`,
-				"뚱기 채널 최신",
+				`discord/ch/${CH_PEER}`,
+				"bot-b 채널 최신",
 				"answered",
 				NOW - 2 * MIN,
-				`${CH_TTUNGI}:1005`,
+				`${CH_PEER}:1005`,
 			);
 		});
 
@@ -438,21 +430,21 @@ describe("channel strip and lane-aware work board", () => {
 			{ view: "inbox" },
 			{ view: "turns" },
 			{ view: "turns", layout: "list" },
-			{ view: "turns", bot: "뚱기" },
+			{ view: "turns", bot: "bot-b" },
 			{ view: "lanes" },
 			{ view: "flow" },
 		]) {
 			expect(client.renderDashboardMain(snap, undefined, NOW, ui)).toBe(renderDashboardMain(snap, undefined, NOW, ui));
 		}
-		expect(renderDashboardMain(snap, undefined, NOW, { view: "turns", bot: "뚱기" })).toContain(
-			'data-turn-bot="뚱기" aria-pressed="true"',
+		expect(renderDashboardMain(snap, undefined, NOW, { view: "turns", bot: "bot-b" })).toContain(
+			'data-turn-bot="bot-b" aria-pressed="true"',
 		);
-		expect(client.renderItemDetail(snap, "lanes", "뚱기:L-20261128-11")).toBe(
-			renderItemDetail(snap, "lanes", "뚱기:L-20261128-11"),
+		expect(client.renderItemDetail(snap, "lanes", "bot-b:L-20261128-11")).toBe(
+			renderItemDetail(snap, "lanes", "bot-b:L-20261128-11"),
 		);
-		const peerTask = snap.tasks.ok ? snap.tasks.items.find((t) => t.install === "뚱기") : undefined;
-		expect(client.renderTaskDetail(`뚱기:${pt.taskId}`, peerTask)).toBe(
-			renderTaskDetail(`뚱기:${pt.taskId}`, peerTask),
+		const peerTask = snap.tasks.ok ? snap.tasks.items.find((t) => t.install === "bot-b") : undefined;
+		expect(client.renderTaskDetail(`bot-b:${pt.taskId}`, peerTask)).toBe(
+			renderTaskDetail(`bot-b:${pt.taskId}`, peerTask),
 		);
 	});
 });

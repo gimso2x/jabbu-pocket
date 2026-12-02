@@ -44,8 +44,6 @@ export interface ChannelPort {
 	readonly platform: ChatPlatform;
 	post(target: PostTarget, msg: OutboundMessage): Promise<MessageRef>;
 	edit(ref: MessageRef, msg: OutboundMessage): Promise<void>;
-	/** Pins `ref` in its channel when the platform supports pinning. */
-	pin?(ref: MessageRef): Promise<void>;
 	/** Adds (`on`) or removes one reaction emoji by name. */
 	react(ref: MessageRef, name: string, on: boolean): Promise<void>;
 	uploadFile(target: PostTarget, file: { path: string; title?: string; comment?: string }): Promise<{ fileId: string }>;

@@ -1,3 +1,4 @@
+// keeps legacy names: verifies the removed legacy hub path is no longer protected by default
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
 	copyFileSync,
@@ -255,8 +256,8 @@ describe("floors prompt answer format", () => {
 	});
 
 	test("the thread lookup line names this home's ledger, not ~/.jabbu/jabbu.db", () => {
-		const prompt = buildFloorsPrompt("/home/u/.jabbu-songbak/secrets", ORIGIN);
-		expect(prompt).toContain("`/home/u/.jabbu-songbak/jabbu.db`");
+		const prompt = buildFloorsPrompt("/home/u/.jabbu-bot-a/secrets", ORIGIN);
+		expect(prompt).toContain("`/home/u/.jabbu-bot-a/jabbu.db`");
 		expect(prompt).not.toContain("~/.jabbu/jabbu.db");
 	});
 

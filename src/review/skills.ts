@@ -258,7 +258,19 @@ export async function runSkillReview(
 		return { proposals: 0, installed: 0 };
 	}
 
-	const paths = deps.savePending(proposals);
+	// A notify that must never turn a finished review into a thrown error (adapter down after the work is done):
+	// the caller logs the failure instead.
+	const notifyQuiet = (text: string): Promise<void> => deps.notify(text).catch(() => undefined);
+
+	let paths: string[];
+	try {
+		paths = deps.savePending(proposals);
+	} catch (error) {
+		deps.log.warn("skill_pending_failed", { proposals: proposals.length, error: String(error) });
+		if (options.announceEmpty === true)
+			await notifyQuiet(`📝 스킬 제안 ${proposals.length}건을 저장하지 못했어요(설치 안 함).`);
+		return { proposals: proposals.length, installed: 0 };
+	}
 	const lines = proposals.map(
 		(p) =>
 			`- ${p.name} (${p.action === "patch" ? "patch · 기존 스킬 덮어씀" : p.action}): ${p.description}\n  근거: ${p.evidence.length <= 120 ? p.evidence : `${p.evidence.slice(0, 119).replace(/[\ud800-\udbff]$/, "")}…`} · 검증 ${p.checks.length}짝(설치 본문 '채택 검증' 절에 기록)`,
@@ -270,11 +282,9 @@ export async function runSkillReview(
 		);
 	} catch (error) {
 		// The pending files already exist: tell the owner where they are before the failure propagates.
-		await deps
-			.notify(
-				`📝 스킬 제안 ${proposals.length}건을 보류했습니다(승인 요청에 실패했어요 — 설치 안 함):\n${paths.join("\n")}`,
-			)
-			.catch(() => undefined);
+		await notifyQuiet(
+			`📝 스킬 제안 ${proposals.length}건을 보류했습니다(승인 요청에 실패했어요 — 설치 안 함):\n${paths.join("\n")}`,
+		);
 		throw error;
 	}
 	if (verdict !== "approved") {

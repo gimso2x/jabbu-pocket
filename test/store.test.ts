@@ -528,7 +528,15 @@ describe("delivery backoff, expiry, ambiguity", () => {
 			redelivered: false,
 			createdAt: 0,
 		};
-		for (const event of ["claim", "confirmed", "definitive_failure", "ambiguous", "expire_check", "recover"] as const) {
+		for (const event of [
+			"claim",
+			"release",
+			"confirmed",
+			"definitive_failure",
+			"ambiguous",
+			"expire_check",
+			"recover",
+		] as const) {
 			expect(transitionDelivery(base, event, 10 * FRESHNESS_MS)).toBe(base);
 		}
 	});

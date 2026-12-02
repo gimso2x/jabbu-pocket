@@ -9,12 +9,12 @@ import { callDaemon } from "../src/daemon/ipc";
 import { channelBindings } from "../src/daemon/run";
 import { WEB_LANE_REFUSED } from "../src/daemon/thread-target";
 import { startDashboardServer } from "../src/dashboard/server";
-import type { DashboardSnapshot } from "../src/dashboard/snapshot";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { readWebMessages } from "../src/store/web-messages";
 import { makeHome } from "./helpers/bot-home";
+import { emptySnapshot } from "./helpers/dashboard-snapshot";
 import { daemonTestOptions } from "./helpers/disk";
 
 let home = "";
@@ -65,21 +65,7 @@ describe("AC-1: web channel optionality and standalone daemon boot", () => {
 		const server = startDashboardServer({
 			port: 0,
 			hostname: "127.0.0.1",
-			snapshot: async (): Promise<DashboardSnapshot> => ({
-				generatedAt: "2026-11-25T12:00:00+09:00",
-				timezone: "Asia/Seoul",
-				daemon: { ok: false, error: "daemon_down" },
-				turns: { ok: false, error: "no_db" },
-				tasks: { ok: false, error: "no_db" },
-				lanes: { ok: false, error: "no_db" },
-				herdr: { ok: false, error: "off" },
-				approvals: { ok: false, error: "no_db" },
-				monitors: { ok: false, error: "no_db" },
-				alerts: { ok: false, error: "no_db" },
-				gates: { ok: false, error: "no_db" },
-				backup: { ok: false, error: "no_db" },
-				jobs: { ok: false, error: "no_db" },
-			}),
+			snapshot: async () => emptySnapshot(),
 		});
 		cleanups.push(() => {
 			server.stop(true);

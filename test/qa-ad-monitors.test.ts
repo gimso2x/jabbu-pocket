@@ -13,6 +13,7 @@ import { redact } from "../src/redact";
 import { openStore } from "../src/store/db";
 import { makeHome, OWNER_DM, type TestHome } from "./helpers/bot-home";
 import { killSpawned, runCliCapture } from "./helpers/daemon-process";
+import { STALE_EXPORT } from "./helpers/monitor-export";
 import { isRoot } from "./helpers/privileges";
 
 const cleanups: Array<() => void> = [];
@@ -98,7 +99,7 @@ describe("qa-ad #5 & #6: export failed count and resilient stale cleanup", () =>
 				);
 			}
 			const dir = tempDir("qa-ad-5p-out-");
-			writeFileSync(join(dir, "alpha.json"), "{}\n");
+			writeFileSync(join(dir, "alpha.json"), STALE_EXPORT);
 			chmodSync(join(dir, "alpha.json"), 0o400);
 			cleanups.push(() => chmodSync(join(dir, "alpha.json"), 0o600));
 
@@ -123,8 +124,8 @@ describe("qa-ad #5 & #6: export failed count and resilient stale cleanup", () =>
 			parseMonitorSpec({ name: "live", trigger: { kind: "cron", schedule: "30 9 * * *" }, instruction: "check" }, ctx),
 		);
 		const dir = tempDir("qa-ad-6-stale-");
-		writeFileSync(join(dir, "stale-one.json"), "{}\n");
-		writeFileSync(join(dir, "stale-two.json"), "{}\n");
+		writeFileSync(join(dir, "stale-one.json"), STALE_EXPORT);
+		writeFileSync(join(dir, "stale-two.json"), STALE_EXPORT);
 		writeFileSync(join(dir, "owner.json"), JSON.stringify({ customSetting: true }));
 		chmodSync(dir, 0o555);
 		cleanups.push(() => chmodSync(dir, 0o755));

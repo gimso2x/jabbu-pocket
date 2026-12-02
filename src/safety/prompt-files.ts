@@ -207,6 +207,12 @@ export function skillMapNote(homeDir: string): string {
 	return present === undefined ? "" : `\n최근 성공률 참고: ${present}`;
 }
 
+/** What a lane's spawn prompt gets after its owner docs: the context-map pointer, "" for any other origin or no map. */
+export function lanePointerSuffix(originKey: string, files: PersonaFiles | undefined): string {
+	const pointer = isLaneOrigin(originKey) ? contextMapPointer(files?.contextMap) : "";
+	return pointer === "" ? "" : `\n\n${pointer}`;
+}
+
 /** The line that tells a lane or [TASK] worker where the owner's context map is, to read when it needs it. */
 export function contextMapPointer(path: string | undefined): string {
 	const present = presentDocPath(path);

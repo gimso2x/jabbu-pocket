@@ -48,12 +48,14 @@ import { RemoteJudgeClock } from "./remote-judge";
 import { restatedHash } from "./resume-check";
 import {
 	agyLimitHeld,
+	blockedNoticeKey,
 	blockRetriesSince,
 	lastResumeAt,
 	nudgeBase,
 	nudgesSince,
 	pendingBlockRetry,
 } from "./sweeper-notices";
+import { logReworkDefer, type ReworkTipDeps, reachAnnounced, reworkTip } from "./sweeper-rework";
 import { agyModelOf } from "./worker-tier";
 
 /** Sweep cadence of the daemon. */
@@ -87,7 +89,7 @@ export const BLOCK_RETRY_WAIT_MS = 30 * 60_000;
 /** Shared paths an overlap notice names before it counts the rest. */
 const OVERLAP_PATHS_SHOWN = 5;
 
-export interface TaskSweepDeps {
+export interface TaskSweepDeps extends ReworkTipDeps {
 	ledger: TaskLedger;
 	/** Judges a task; `checks` is the sweeper's check-result cache, to hand to `evaluateTask` so checks run. */
 	evaluate(row: TaskRow, checks: TaskCheckCache): Promise<TaskEvaluation>;
@@ -417,7 +419,7 @@ export class TaskSweeper {
 			// Keyed by the block itself (its working → blocked transition): a resume and a new block report again,
 			// even for the same reason; repeated sweeps over one block stay silent.
 			const since = ledger.history(row.taskId).findLast((entry) => entry.toStatus === "blocked")?.transitionId ?? 0;
-			if (ledger.recordNotice(row.taskId, `blocked:${since}:${judgement.blockedReason}`)) {
+			if (ledger.recordNotice(row.taskId, blockedNoticeKey(since, judgement.blockedReason))) {
 				await this.#post(
 					row,
 					buildBlockedCard(row, judgement, this.#deps.ownerUserId, await this.#boardLink(row), step === "retried"),
@@ -464,22 +466,18 @@ export class TaskSweeper {
 			actions.push("blocked → working, ⏳");
 		}
 
-		if (judgement.reached) {
+		// A task sent back by its PR landing reaches only at a clean tip other than the one sent back.
+		const rework = judgement.reached ? await reworkTip(this.#deps, ledger.require(row.taskId), judgement) : undefined;
+		if (rework !== undefined && "defer" in rework) logReworkDefer(ledger, log, row, rework);
+		else if (judgement.reached) {
 			// A daemon that cannot land now (a restart's drain) leaves the reach to the next sweep: nothing to ask the owner.
 			if (this.#deps.autoLandPolicy?.() !== undefined && this.#deps.autoLandReady?.() === false) {
 				log.info("task_reach_deferred", { task: row.taskId, reason: "not_ready" });
 				return this.#result(row, status, judgement, actions);
 			}
 			// The notice is recorded before the transition: in review the task leaves the swept set, so a failure
-			// after the transition would lose the reach for good. A notice already set with no review transition
-			// at or after it means that attempt died before the transition, so the flow below runs now; with such
-			// a transition it already reported (e.g. re-checked after a resume) and stays silent.
-			const noticeKey = `reached:${judgement.reachKey}`;
-			const noticeAt = ledger.require(row.taskId).notices[noticeKey];
-			const reported =
-				noticeAt !== undefined &&
-				ledger.history(row.taskId).some((item) => item.toStatus === "review" && item.at >= noticeAt);
-			const noticed = ledger.recordNotice(row.taskId, noticeKey);
+			// after the transition would lose the reach for good (`reachAnnounced` says when it is not repeated).
+			const announce = reachAnnounced(ledger, row, judgement.reachKey, rework?.tip);
 			// The reviewed row, not the swept one: the core landing behind `autoLand` refuses a task not in review.
 			const reviewed = ledger.transition(
 				row.taskId,
@@ -490,7 +488,7 @@ export class TaskSweeper {
 			status = "review";
 			await setStatusReaction(this.#deps.channels, log, row.threadRef, "review");
 			actions.push("working → review, 🔍");
-			if (noticed || !reported) await this.#reachedNotice(reviewed, judgement, actions);
+			if (announce) await this.#reachedNotice(reviewed, judgement, actions);
 			return this.#result(row, status, judgement, actions);
 		}
 
@@ -591,8 +589,7 @@ export class TaskSweeper {
 		// After an apply reverted the code, the commit that broke the daemon must not be merged again unasked.
 		const hold = this.#deps.autoLandHold?.();
 		if (hold !== undefined) log.info("task_autoland_held", { task: row.taskId, reason: hold });
-		// A freeze stops every autonomous action, and merging unasked is one: the owner is asked instead. So does an
-		// owner pause of this one task.
+		// A freeze (or an owner pause of this task) stops autonomous actions, merging unasked too: the owner is asked.
 		const held = [
 			...(hold === undefined ? [] : [`autoland.hold: ${hold}`]),
 			...(this.#deps.frozen?.() === undefined ? [] : ["동결 중"]),

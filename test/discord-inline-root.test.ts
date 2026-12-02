@@ -1,6 +1,31 @@
 // The decision whether an owner line asks for its own thread (inline reply channels).
 import { describe, expect, test } from "bun:test";
-import { wantsThreadSplit } from "../src/discord/inline-root";
+import { startsWorkflowCommand, wantsThreadSplit } from "../src/discord/inline-root";
+
+describe("startsWorkflowCommand", () => {
+	test.each([
+		"/superstack moonshot 보고서 참고",
+		"/plan 새 기능 설계",
+		"/boost 전체 점검",
+		"/skill:herdr 작업 실행",
+		"/grill-me",
+		"/goal\n둘째 줄 상세",
+	])("splits workflow slash commands: %s", (text) => {
+		expect(startsWorkflowCommand(text)).toBe(true);
+	});
+
+	test.each([
+		["unix path", "/home/ubuntu/work/jabbu-pocket/src/main.ts 봐줘"],
+		["tmp path", "/tmp/log.txt 확인"],
+		["single-line question", "/superstack 안됨?"],
+		["explicit body request", "/plan 새 스레드 말고 본문에서 해줘"],
+		["bang command", "!status"],
+		["plain text", "이 링크 뭐야"],
+		["empty text", ""],
+	])("keeps non-workflow messages in channel body: %s", (_name, text) => {
+		expect(startsWorkflowCommand(text)).toBe(false);
+	});
+});
 
 describe("wantsThreadSplit", () => {
 	test.each([

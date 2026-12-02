@@ -551,6 +551,8 @@ describe("unix socket", () => {
 			status: {
 				ompVersion: "omp-test 0",
 				version: "0.2.0",
+				head: Bun.spawnSync(["git", "rev-parse", "HEAD"], { stdout: "pipe", stderr: "pipe" }).stdout.toString().trim(),
+				slo: expect.objectContaining({ availabilityPct: 100, unplannedGaps: 0, restarts: 0 }),
 				timezone: "Asia/Seoul",
 				daemonRunning: true,
 				origins: [{ originKey: ORIGIN, epoch: 1, ompPid: null, busy: false }],

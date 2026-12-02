@@ -50,13 +50,15 @@ export function originKeyForChannel(channel: string, channelType: string | undef
 	return chatOriginKey({ platform, kind: (channelType ?? "im") === "im" ? "dm" : "ch", conversationId: channel });
 }
 
+/** The ts of the thread a message belongs to: its own `ts` when `threadTs` is absent or empty (a root, a pseudo-thread parent), else `threadTs`. */
+const threadRootTs = (ts: string, threadTs: string | undefined) => threadTs || ts;
+
 /**
  * Session origin of one inbound message. In a channel every thread — a new root (`threadTs` absent, empty or equal
- * to `ts`) and every reply under it — is its own origin `<platform>/ch/<C>/t/<rootTs>`:
- * its own omp session and mailbox, so a second root never steers into another root's running turn and answers stay
- * on their own thread. Only a root that is a chat command (`!model …`, `!new`, `!followup …`, …) stays on the channel
- * origin, where channel settings, session management and explicit follow-ups have always applied. DMs ignore threads
- * entirely (the owner DM is one continuous conversation).
+ * to `ts`) and every reply under it — is its own origin `<platform>/ch/<C>/t/<rootTs>`: its own omp session and
+ * mailbox, so a second root never steers into another root's running turn and answers stay on their own thread. Only a
+ * root that is a chat command (`!model …`, `!new`, `!followup …`, …) stays on the channel origin, where channel settings,
+ * session management and explicit follow-ups have always applied. DMs ignore threads entirely (one continuous conversation).
  */
 export function originKeyForMessage(
 	channel: string,
@@ -66,11 +68,11 @@ export function originKeyForMessage(
 	text: string,
 	platform: ChatPlatform,
 ): string {
-	if (channelType === undefined || channelType === "im") return originKeyForChannel(channel, channelType, platform);
-	const root = threadTs === undefined || threadTs === "" || threadTs === ts;
-	if (root && (parseCommand(text) !== undefined || isHomeCommand(text)))
-		return originKeyForChannel(channel, channelType, platform);
-	return `${originKeyForChannel(channel, channelType, platform)}/t/${root ? ts : threadTs}`;
+	const base = originKeyForChannel(channel, channelType, platform);
+	if (channelType === undefined || channelType === "im") return base;
+	const rootTs = threadRootTs(ts, threadTs);
+	if (rootTs === ts && (parseCommand(text) !== undefined || isHomeCommand(text))) return base;
+	return chatOriginKey({ platform, kind: "ch", conversationId: channel, threadId: rootTs });
 }
 
 /** Thread ref (`<channel>:<rootTs>`) a thread-session origin serves (`web/dm/…/t/…` included); undefined otherwise. */
@@ -84,7 +86,9 @@ export function isThreadOrigin(originKey: string): boolean {
 	return threadRefOfOrigin(originKey) !== undefined;
 }
 
+/** `<channel>:<threadTs>`; throws on a form {@link parseThreadRef} could not read back: an empty part, or a channel holding `:`. */
 export function threadRefOf(channel: string, threadTs: string): string {
+	if (channel === "" || channel.includes(":") || threadTs === "") throw new Error("malformed thread ref");
 	return `${channel}:${threadTs}`;
 }
 
@@ -190,7 +194,7 @@ export function normalizeInbound(input: NormalizeInput): NormalizeResult {
 			originKey: originKeyForMessage(input.channel, input.channelType, input.ts, input.threadTs, body, input.platform),
 			ownerVerified: true,
 			text,
-			threadRef: threadRefOf(input.channel, input.threadTs ?? input.ts),
+			threadRef: threadRefOf(input.channel, threadRootTs(input.ts, input.threadTs)),
 		},
 	};
 }

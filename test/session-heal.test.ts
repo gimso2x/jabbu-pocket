@@ -1,8 +1,17 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import {
+	linkSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { newestSessionFile } from "../src/omp/session-heal";
+import { healSessionModelFile, newestSessionFile } from "../src/omp/session-heal";
 
 const root = mkdtempSync(join(tmpdir(), "jabbu-session-heal-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -49,5 +58,23 @@ describe("newestSessionFile symlink containment (r29 F4)", () => {
 		utimesSync(linked, new Date(2_000_000), new Date(2_000_000));
 		const real = fileAt(dir, "a.jsonl", 1_500_000);
 		expect(newestSessionFile(dir)).toBe(real);
+	});
+});
+
+describe("healSessionModelFile line endings", () => {
+	test("a line re-serialized as a whole keeps its CRLF ending", () => {
+		const dir = dirOf("crlf");
+		const file = join(dir, "s.jsonl");
+		const untouched = `{"type":"model_change","model":"dead/m","note":"dead/m"}`;
+		// The needle `"model":"dead/m"` occurs twice in the target line, so the heal re-serializes the whole record.
+		const target = `{"type":"model_change","model":"dead/m","meta":{"model":"dead/m"}}`;
+		writeFileSync(file, `${untouched}\r\n${target}\r\n`);
+		expect(healSessionModelFile(file, "live/m", join(dir, "backup"))).toEqual({ file, from: "dead/m", to: "live/m" });
+		const healed = readFileSync(file, "utf8").split("\n");
+		// Two lines and the empty text after the final `\n`.
+		expect(healed).toHaveLength(3);
+		expect(healed[0]).toBe(`${untouched}\r`);
+		expect(JSON.parse(healed[1] ?? "")).toEqual({ type: "model_change", model: "live/m", meta: { model: "dead/m" } });
+		expect(healed[1]?.endsWith("\r")).toBe(true);
 	});
 });

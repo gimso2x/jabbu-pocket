@@ -204,10 +204,9 @@ export function migrateMonitorSchema(db: Database): void {
 	// write lock (busy_timeout is set first by `openMonitorLedger` / `Store`) and re-reads, so the adds are its no-op.
 	db.transaction(() => {
 		const columns = db.query("PRAGMA table_info(monitors)").all() as Array<{ name: string }>;
-		for (const [column, ddl] of LATER_MONITOR_COLUMNS) {
+		for (const [column, ddl] of LATER_MONITOR_COLUMNS)
 			if (!columns.some((existing) => existing.name === column))
 				db.run(`ALTER TABLE monitors ADD COLUMN ${column} ${ddl}`);
-		}
 	}).immediate();
 }
 
@@ -391,10 +390,7 @@ export interface SettleAnswer {
 	report: boolean;
 }
 
-/**
- * Durable state of monitors: definitions, claimed slots and the event pipeline. It works on any database handle, so the
- * CLI can use it on its own connection without opening the full bot `Store`.
- */
+/** Durable monitor state (definitions, claimed slots, event pipeline) on any handle: the CLI's own needs no `Store`. */
 export class MonitorLedger {
 	readonly #db: Database;
 	readonly #clock: MonitorClock;
@@ -559,6 +555,11 @@ export class MonitorLedger {
 		return (this.#db.query(PENDING_COUNT_SQL).get(monitorId) as { n: number }).n;
 	}
 
+	/** Running cron commands (`commands`, opRef `…:verbatim`) or running turns: each has its own dispatch cap. */
+	countDispatched(commands: boolean): number {
+		const sql = `SELECT COUNT(*) AS n FROM monitor_events WHERE stage = 'dispatched' AND (COALESCE(inbound_id, '') LIKE '%:verbatim') = ?`;
+		return this.#db.query<{ n: number }, [number]>(sql).get(commands ? 1 : 0)?.n ?? 0;
+	}
 	/**
 	 * Claims `(monitorId, slotAt)` exactly once. The slot row, its event and the overlap decision are one transaction; the
 	 * UNIQUE slot key makes a second claim (a rewound cursor, a second process) a `duplicate`. The row is re-read here: a
@@ -598,9 +599,8 @@ export class MonitorLedger {
 				(monitor.overlap === "queue" &&
 					input.manual !== true &&
 					this.pendingEventCount(monitor.id) >= MONITOR_BACKLOG_MAX);
-			const rawPayload =
+			const payload =
 				input.forceSkipReason === undefined ? input.payload : `${input.forceSkipReason}\n${input.payload ?? ""}`;
-			const payload = rawPayload === undefined ? null : this.#redact(rawPayload);
 			const result = this.#db
 				.query(
 					"INSERT INTO monitor_events (monitor_id, slot_at, stage, payload, skipped_by, manual, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -609,7 +609,7 @@ export class MonitorLedger {
 					monitor.id,
 					input.slotAt,
 					skip ? "skipped" : "admitted",
-					payload,
+					payload === undefined ? null : this.#redact(payload),
 					skip ? (predecessor?.event_id ?? null) : null,
 					input.manual === true ? 1 : 0,
 					now,
@@ -754,9 +754,9 @@ export class MonitorLedger {
 		if (cleared > 0) this.resolveMonitorIncidents(monitorId);
 	}
 
-	/** A successful run (delivered or deliberately silent) resolves the monitor's open incidents. */
-	resolveMonitorIncidents(monitorId: string): void {
-		resolveIncidents(this.#db, "monitor_incidents", monitorId, this.#clock.now());
+	/** A successful run resolves the monitor's open incidents; with `signature` only that one (an expired notice's). */
+	resolveMonitorIncidents(monitorId: string, signature?: string): void {
+		resolveIncidents(this.#db, "monitor_incidents", monitorId, this.#clock.now(), signature);
 	}
 
 	/** Records a slot that is deliberately not run (catch-up bounds). Returns false when it was already claimed. */
