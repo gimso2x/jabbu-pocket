@@ -28,4 +28,9 @@ describe("qa12 item 10: neutral default bot identity on web chat", () => {
 		expect(html).toContain(DEFAULT_BOT_NAME);
 		expect(html).toContain('"activeBot":"main"');
 	});
+
+	test("the chat page declares its own icon, so the browser never asks the server for /favicon.ico (404)", () => {
+		const html = renderWebChatPage({ conversations: [], activeConversation: "", messages: [], csrfToken: "tok" });
+		expect(html).toContain('<link rel="icon" href="data:,">');
+	});
 });
