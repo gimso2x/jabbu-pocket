@@ -659,6 +659,71 @@ describe("AC-1: html strip", () => {
 		expect(failedServer).toContain('data-account="sgkim"');
 		expect(strip(client(failedActiveSnap, undefined, NOW, { view: "system" }))).toBe(failedServer);
 	});
+
+	test("disabled 5h row shows 0% and falls back to weekly reset time across SSR and client script", async () => {
+		const snapshot = await snapshotWith(healthy);
+		if (snapshot.usageLimits?.ok !== true) throw new Error("no usage section");
+		const disabledRows = [
+			{ label: "Gemini Models", window: "5h" as const, windowLabel: "Five Hour", remainingPct: 0 },
+			{
+				label: "Gemini Models",
+				window: "weekly" as const,
+				windowLabel: "Weekly",
+				remainingPct: 0,
+				resetsAt: NOW + 5 * 86_400_000,
+			},
+			{ label: "Claude and GPT models", window: "5h" as const, windowLabel: "Five Hour", remainingPct: 100 },
+		];
+		const okRows = [
+			{
+				label: "Gemini Models",
+				window: "5h" as const,
+				windowLabel: "Five Hour",
+				remainingPct: 80,
+				resetsAt: NOW + 3_600_000,
+			},
+			{
+				label: "Gemini Models",
+				window: "weekly" as const,
+				windowLabel: "Weekly",
+				remainingPct: 90,
+				resetsAt: NOW + 6 * 86_400_000,
+			},
+		];
+		const sources = snapshot.usageLimits.sources.map((s) =>
+			s.name !== "Antigravity"
+				? s
+				: {
+						...s,
+						account: "ssukcode",
+						rows: okRows,
+						accounts: [
+							{ name: "sgkim", ok: true as const, rows: disabledRows },
+							{
+								name: "sgkim-blocked",
+								ok: true as const,
+								blockedUntil: NOW + 5 * 86_400_000,
+								rows: disabledRows,
+							},
+							{ name: "ssukcode", active: true, ok: true as const, rows: okRows },
+						],
+					},
+		);
+		const snap = { ...snapshot, usageLimits: { ...snapshot.usageLimits, sources } };
+		const server = renderDashboardMain(snap, undefined, NOW, { view: "system" });
+		const html = strip(server);
+		expect(html).toMatch(
+			/limit-acct-row is-danger" data-account="sgkim"[\s\S]*?<b class="limit-pct is-danger">0%<\/b><b class="limit-pct is-danger">0%<\/b><span class="limit-reset">5d0h<\/span>/,
+		);
+		expect(html).toMatch(
+			/limit-acct-row is-danger" data-account="sgkim-blocked"[\s\S]*?<b class="limit-pct is-danger">0%<\/b><b class="limit-pct is-danger">0%<\/b><span class="limit-reset">차단 5d0h<\/span>/,
+		);
+		const client = new Function("document", "setInterval", `${SCRIPT}\nreturn renderDashboardMain;`)(
+			{ getElementById: () => ({}) },
+			() => 0,
+		) as typeof renderDashboardMain;
+		expect(strip(client(snap, undefined, NOW, { view: "system" }))).toBe(html);
+	});
 });
 
 describe("multi-account agy limits", () => {

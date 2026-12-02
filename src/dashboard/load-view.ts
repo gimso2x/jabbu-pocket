@@ -149,7 +149,7 @@ export function renderLimitsPop(
 									: "ok";
 						const fiveHLeft = fiveH === undefined ? "" : resetIn(fiveH.resetsAt, clock);
 						const resetRow =
-							fiveH !== undefined && fiveH.remainingPct < 20
+							fiveH !== undefined && fiveH.remainingPct < 20 && fiveHLeft !== ""
 								? fiveH
 								: weekly !== undefined && weekly.remainingPct < 20
 									? weekly
