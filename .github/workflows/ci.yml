@@ -169,7 +169,9 @@ jobs:
         uses: ./.github/actions/check-clean-worktree
 
   # WSL2 Ubuntu 24.04(systemd=true) 환경의 정적 게이트와 전체 테스트 (비필수).
+  # 10분가량 걸려 PR에서는 건너뛰고 main push마다 돈다.
   test-wsl:
+    if: github.event_name != 'pull_request'
     runs-on: windows-2025
     timeout-minutes: 25
     steps:
