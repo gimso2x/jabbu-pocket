@@ -1,11 +1,12 @@
 import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
+import { PRIVATE_DURABLE, writeFileAtomic } from "./atomic-write";
 import { createPendingBundle, type PendingBundle, TAR_CREATE_TIMEOUT_MS, TAR_LIST_TIMEOUT_MS } from "./backup-bundle";
 import { BackupError } from "./backup-error";
 import { fsyncFile, fsyncPath, placeFile, sha256File } from "./backup-files";
 import { reapStaleBackupTmps } from "./backup-reap";
-import { readStampFields, writeAtomic0600 } from "./stamp";
+import { readStampFields } from "./stamp";
 
 export { BUNDLE_SOURCES } from "./backup-bundle";
 export { fsyncPath, sha256File };
@@ -68,11 +69,6 @@ function pad(n: number): string {
 /** Local-time stamp like `20261023-043000`, so file names sort chronologically. */
 export function backupStamp(date: Date): string {
 	return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
-}
-
-/** Atomic 0600 write: temp file + rename, so a half-written stamp is never observable. */
-export function writeStampAtomic(backupsDir: string, content: string, name: string = STAMP_FILE): string {
-	return writeAtomic0600(join(backupsDir, name), content);
 }
 
 /**
@@ -188,9 +184,10 @@ export function runBackup(options: BackupOptions): BackupResult {
 		try {
 			const bundlePart =
 				bundle === undefined ? "" : ` bundle=${bundleName} bundle_bytes=${bundleBytes} bundle_sha256=${bundleSha256}`;
-			stampPath = writeStampAtomic(
-				backupsDir,
+			stampPath = writeFileAtomic(
+				join(backupsDir, STAMP_FILE),
 				`ts=${now.toISOString()} file=${target.split("/").pop()} bytes=${bytes} sha256=${sha256} integrity=ok check=quick_check${bundlePart}\n`,
+				PRIVATE_DURABLE,
 			);
 		} catch (error) {
 			// Without their stamp only this run's own placed files are leftovers, never another run's backup.

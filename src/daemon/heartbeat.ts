@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
+import { PRIVATE_DURABLE, writeFileAtomic } from "../ops/atomic-write";
 import type { SloRecorder } from "../ops/slo-recorder";
-import { readStampFields, writeAtomic0600 } from "../ops/stamp";
+import { readStampFields } from "../ops/stamp";
 
 /** The histogram type `monitorEventLoopDelay` returns (derived: bun-types does not export `IntervalHistogram`). */
 type LoopHistogram = ReturnType<typeof monitorEventLoopDelay>;
@@ -55,11 +56,6 @@ export function readSweepHeartbeat(homeDir: string): SweepHeartbeat | undefined 
 	return result;
 }
 
-/** Atomic 0600 write (temp + fsync + rename), the shared discipline in `ops/stamp.ts` (backup stamp included). */
-function writeHeartbeatAtomic(path: string, content: string): void {
-	writeAtomic0600(path, content);
-}
-
 /**
  * Owns the event-loop delay histogram and the heartbeat stamp of one daemon. Every origin's mailbox runs on one Bun
  * event loop, so a blocked loop freezes everything at once — including the very `setInterval` that would notice. The
@@ -85,9 +81,10 @@ export class SweepHeartbeatWriter {
 			state.discord ?? (state.detachedSince === undefined ? undefined : { state: "down", since: state.detachedSince });
 		const connections =
 			discord === undefined ? "" : ` discord=${discord.state} discord_since=${new Date(discord.since).toISOString()}`;
-		writeHeartbeatAtomic(
+		writeFileAtomic(
 			join(this.#homeDir, SWEEP_HEARTBEAT_FILE),
 			`ts=${new Date(now).toISOString()} loop_ms=${loopMs}${connections} draining=${state.draining ? 1 : 0}\n`,
+			PRIVATE_DURABLE,
 		);
 		this.slo?.tick(now);
 		return loopMs;

@@ -346,7 +346,7 @@ describe("ProviderQuotaGate isolation, auto-release, and manual lifts", () => {
 			[
 				`import { readQuotaLifts, quotaLiftPath } from "${src}/ops/quota-gate.ts";`,
 				`import { withFileLock } from "${src}/ops/file-lock.ts";`,
-				`import { writeAtomic0600 } from "${src}/ops/stamp.ts";`,
+				`import { writeFileAtomic, PRIVATE_DURABLE } from "${src}/ops/atomic-write.ts";`,
 				`import { writeFileSync } from "node:fs";`,
 				`import { join } from "node:path";`,
 				`const [homeDir, raceDir, nowRaw] = process.argv.slice(2);`,
@@ -356,7 +356,7 @@ describe("ProviderQuotaGate isolation, auto-release, and manual lifts", () => {
 				`  const lifts = readQuotaLifts(homeDir, now);`,
 				`  Bun.sleepSync(200);`,
 				`  lifts.set("zai", { provider: "zai", untilMs: now + 60_000, setAt: now });`,
-				`  writeAtomic0600(quotaLiftPath(homeDir), \`\${JSON.stringify({ lifts: Object.fromEntries(lifts) }, null, "\\t")}\\n\`);`,
+				`  writeFileAtomic(quotaLiftPath(homeDir), \`\${JSON.stringify({ lifts: Object.fromEntries(lifts) }, null, "\\t")}\\n\`, PRIVATE_DURABLE);`,
 				`});`,
 				``,
 			].join("\n"),

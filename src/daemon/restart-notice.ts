@@ -1,6 +1,6 @@
 import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { writeAtomic0600 } from "../ops/stamp";
+import { PRIVATE_DURABLE, writeFileAtomic } from "../ops/atomic-write";
 
 /**
  * Restart notices around a drain restart: conversations that were active when the drain
@@ -30,7 +30,7 @@ export interface RestartNoticeMarker {
 
 /** Temp file + rename: a symlink standing at the marker path is replaced, never written through to its target. */
 export function writeRestartMarker(homeDir: string, marker: RestartNoticeMarker): void {
-	writeAtomic0600(join(homeDir, RESTART_NOTICE_FILE), `${JSON.stringify(marker)}\n`);
+	writeFileAtomic(join(homeDir, RESTART_NOTICE_FILE), `${JSON.stringify(marker)}\n`, PRIVATE_DURABLE);
 }
 
 /**

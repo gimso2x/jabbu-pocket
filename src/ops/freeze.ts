@@ -1,7 +1,8 @@
 import { existsSync, lstatSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { PRIVATE_DURABLE, writeFileAtomic } from "./atomic-write";
 import { unfrozenAtPath, unfrozenFromPath } from "./freeze-stamps";
-import { readRegularText, writeAtomic0600 } from "./stamp";
+import { readRegularText } from "./stamp";
 
 export { readUnfrozenAt, readUnfrozenFrom, unfrozenAtPath } from "./freeze-stamps";
 
@@ -59,14 +60,14 @@ export function writeFreeze(homeDir: string, input: { reason?: string; by: strin
 	if (lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true) {
 		throw new Error(`${path}: FROZEN is not a regular file; run \`jabbu-pocket unfreeze\` first`);
 	}
-	// A fresh random temp name each time (`writeAtomic0600`): a link or FIFO left at a predictable name is never opened.
+	// A fresh random temp name each time (`writeFileAtomic`): a link or FIFO left at a predictable name is never opened.
 	// The legacy fixed temp name is still cleaned up: a FIFO there unlinks without opening, a directory is the owner's to clear.
 	const legacyTmp = `${path}.tmp`;
 	const legacyKind = lstatSync(legacyTmp, { throwIfNoEntry: false });
 	if (legacyKind?.isDirectory() === true)
 		throw new Error(`${legacyTmp}: FROZEN.tmp is not a regular file; remove it first`);
 	if (legacyKind !== undefined && !legacyKind.isFile()) rmSync(legacyTmp);
-	writeAtomic0600(path, `${JSON.stringify(state)}\n`);
+	writeFileAtomic(path, `${JSON.stringify(state)}\n`, PRIVATE_DURABLE);
 	return state;
 }
 
@@ -103,18 +104,18 @@ export function clearFreeze(homeDir: string, now: number = Date.now()): boolean 
 	} catch {
 		previousFrom = undefined;
 	}
-	writeAtomic0600(stampPath, `${new Date(now).toISOString()}\n`);
+	writeFileAtomic(stampPath, `${new Date(now).toISOString()}\n`, PRIVATE_DURABLE);
 	if (Number.isNaN(sinceMs)) {
 		if (lstatSync(fromPath, { throwIfNoEntry: false })?.isFile() === true) rmSync(fromPath, { force: true });
-	} else writeAtomic0600(fromPath, `${new Date(sinceMs).toISOString()}\n`);
+	} else writeFileAtomic(fromPath, `${new Date(sinceMs).toISOString()}\n`, PRIVATE_DURABLE);
 	try {
 		rmSync(path, { recursive: true, force: true });
 	} catch (error) {
 		if (previous === undefined) rmSync(stampPath, { force: true });
-		else writeAtomic0600(stampPath, previous);
+		else writeFileAtomic(stampPath, previous, PRIVATE_DURABLE);
 		if (previousFrom === undefined) {
 			if (lstatSync(fromPath, { throwIfNoEntry: false })?.isFile() === true) rmSync(fromPath, { force: true });
-		} else writeAtomic0600(fromPath, previousFrom);
+		} else writeFileAtomic(fromPath, previousFrom, PRIVATE_DURABLE);
 		throw error;
 	}
 	return true;
