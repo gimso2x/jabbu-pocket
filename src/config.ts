@@ -19,6 +19,7 @@ import { assertNoDuplicateKeys } from "./config-json";
 import { type OpsPanelConfig, opsPanelOf } from "./config-ops-panel";
 import { costCapOf, type QuotaGateConfig, quotaGateOf } from "./config-quota";
 import { SLACK_KEYS } from "./config-removed-keys";
+import { ROOT_KEYS } from "./config-root-keys";
 import {
 	asRecord,
 	ConfigError,
@@ -121,53 +122,6 @@ function slackRemoved(configPath: string, field: string): never {
 
 /** omp's own profile name rule (`OMP_PROFILE`); `ompProfile` must match it. */
 const OMP_PROFILE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-
-/** Top-level keys `loadConfig` reads; any other one is reported as a `ConfigWarning`, not refused. */
-const ROOT_KEYS = new Set([
-	"schemaVersion",
-	"channels",
-	"ompExecutable",
-	"ompProfile",
-	"ompConfigOverlay",
-	"workspaceDir",
-	"agent",
-	"agyExecutable",
-	"agyAccounts",
-	"agyMcpServers",
-	"model",
-	"thinking",
-	"sessionRetentionDays",
-	"maxBundleBytes",
-	"offsite",
-	"idleTimeoutMinutes",
-	"coldResumeRotateTokens",
-	"idleKeepResident",
-	"idStart",
-	"ownerSilenceFallbackMinutes",
-	"peerHopLimit",
-	"peerSilenceAlert",
-	"hostSessionCeiling",
-	"costCap",
-	"quotaGate",
-	"council",
-	"opsPanel",
-	"herdr",
-	"workerOmpArgs",
-	"workerAgy",
-	"dispatchHosts",
-	"recordsRepo",
-	"herdrBoard",
-	"taskAutoLand",
-	"restartNotice",
-	"recallEnabled",
-	"wikiNotes",
-	"hostTools",
-	"dashboard",
-	"lanes",
-	"candidates",
-	"timezone",
-	"apply",
-]);
 
 /**
  * `apply.codeRollback`: `push` makes a revert commit with the head.last-good tree on main and pushes it (the owner's
