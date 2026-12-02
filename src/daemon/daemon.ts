@@ -43,7 +43,6 @@ import { gateOptionsFromConfig } from "../ops/gates";
 import { HERDR_HEALTH_CHECK_MS, type HerdrHealthProbe } from "../ops/herdr-health";
 import { resolvedCeiling } from "../ops/host-resources";
 import { hostSessionsInfo } from "../ops/host-sessions";
-import { sweepMedia } from "../ops/media-prune";
 import { SloRecorder } from "../ops/slo-recorder";
 import { readSlo } from "../ops/slo-store";
 import { turnNoteRepos } from "../ops/turn-heads";
@@ -65,7 +64,7 @@ import { WikiNotes } from "../wiki/notes";
 import { type AdapterLoss, lossOfAdapter, toDetachedAdapters } from "./adapter-loss";
 import { type BootBackupHandle, startBootBackup } from "./boot-backup";
 import { readBotUsageSummary } from "./bot-driver";
-import { DIALOG_AMBIGUOUS_NOTICE, MEDIA_SWEEP_INTERVAL_MS, STOP_DRAIN_MS, WIKI_FLUSH_MS } from "./daemon-constants";
+import { DIALOG_AMBIGUOUS_NOTICE, STOP_DRAIN_MS, WIKI_FLUSH_MS } from "./daemon-constants";
 import {
 	adapterOfThread,
 	autoLandPolicy,
@@ -75,6 +74,8 @@ import {
 } from "./daemon-context";
 import { answerDialogsFor, cwdFor, floorsSurfaceFor, hostToolsFor, peerTouched } from "./daemon-host-tools";
 import { handleIpc } from "./daemon-ipc";
+import { DaemonMediaSweep } from "./daemon-media-sweep";
+import { DaemonMorningBrief } from "./daemon-morning-brief";
 import { seedEstablishedOnboarding } from "./daemon-onboarding";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
@@ -132,7 +133,6 @@ export class Daemon {
 	readonly #detachedAdapters = new Map<string, AdapterLoss>(); // tombstones of dropped adapters, kept for status/heartbeat/doctor
 	#ipc: IpcServer | undefined;
 	#timer: NodeJS.Timeout | undefined;
-	#lastMediaSweep = 0;
 	#taskSweeper: TaskSweeper | undefined;
 	#wikiNotes: WikiNotes | undefined;
 	#lastWikiFlushAt = 0;
@@ -173,6 +173,8 @@ export class Daemon {
 	readonly #gates: GateSweep;
 	readonly #pending: PendingDispatchSweep;
 	readonly #quota: DaemonQuotaGate;
+	readonly #morningBrief: DaemonMorningBrief;
+	readonly #media: DaemonMediaSweep;
 	readonly #picker: DaemonCommandPicker;
 
 	constructor(options: DaemonOptions) {
@@ -240,6 +242,8 @@ export class Daemon {
 		this.#pending = new PendingDispatchSweep(this.#ctx);
 		this.#quota = new DaemonQuotaGate(this.#ctx);
 		this.#quota.setAgyPool(options.agyPool);
+		this.#morningBrief = new DaemonMorningBrief(this.#ctx);
+		this.#media = new DaemonMediaSweep(this.#ctx);
 		this.#picker = new DaemonCommandPicker(this.#ctx, this.#quota);
 		this.#options = options;
 		const channels = new ChannelRegistry();
@@ -802,6 +806,7 @@ export class Daemon {
 			await run("wiki_turns", () => this.#maybeFlushWikiTurns());
 			await run("pending_sweep", () => this.#pending.sweep());
 			await run("quota_poll", () => this.#quota.maybePoll());
+			await run("morning_brief_tick", () => this.#morningBrief.maybeTick());
 			await run("picker_prune", () => this.#picker.pruneExpired());
 			try {
 				await this.#gates.sweep();
@@ -817,7 +822,7 @@ export class Daemon {
 			void this.#broker
 				?.expireStale()
 				.catch((error: unknown) => this.#log.warn("approval_expire_failed", { error: String(error) }));
-			await run("media_sweep", () => this.#sweepMedia());
+			await run("media_sweep", () => this.#media.maybeSweep());
 			await run("review_candidates", () => this.#review.maybeProposeCandidates());
 			await run("beat", () => this.#beat());
 		} catch (error) {
@@ -939,19 +944,6 @@ export class Daemon {
 		this.#taskSweepDue.add(taskId);
 		if (this.#taskSweeping) this.#taskSweepAgain = true;
 		else void this.sweepTasks();
-	}
-
-	/** Hourly, not per-sweep: inbound attachments are context for one turn, kept 24h, then deleted. */
-	#sweepMedia(): void {
-		const now = this.#clock.now();
-		if (now - this.#lastMediaSweep < MEDIA_SWEEP_INTERVAL_MS) return;
-		this.#lastMediaSweep = now;
-		try {
-			const removed = sweepMedia(join(this.#options.config.homeDir, "media"), now, this.#store?.web);
-			if (removed > 0) this.#log.info("media_pruned", { removed });
-		} catch (error) {
-			this.#log.warn("media_prune_failed", { error: String(error) });
-		}
 	}
 
 	/** The cheap counts the hourly `service_alive` log line carries. */
@@ -1270,6 +1262,7 @@ export class Daemon {
 		await this.#drainRunningTurns();
 		// Bounded: `stop()`'s fence starts nothing new; this waits out an in-flight review (a candidate pass, writes done).
 		await this.#boundedIdle(this.#review.idle(), "stop_review_timeout");
+		await this.#morningBrief.idle();
 		await this.#quota.idle();
 		await this.#router?.close();
 		this.#store?.close();

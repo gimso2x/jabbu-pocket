@@ -19,10 +19,12 @@ import { gateOptionsFromConfig } from "../ops/gates";
 import { OffsiteError, type OffsiteResult, runOffsite } from "../ops/offsite";
 import { testHostLoad, testStatfs } from "../ops/test-host-hooks";
 import { applyCommand } from "./apply";
+import { briefCommand } from "./brief";
 import { checkBackupMigratesCommand } from "./check-backup-migrates";
 import { dashboardCommand } from "./dashboard";
 import { deliveriesCommand } from "./deliveries";
 import { drainCommand } from "./drain";
+import { evalCommand } from "./eval";
 import { type GatesCommandDeps, gatesCommand } from "./gates";
 import { gcCommand } from "./gc";
 import { commandHelp, USAGE } from "./help";
@@ -34,6 +36,7 @@ import { monitorsCommand } from "./monitors";
 import { ompCommand } from "./omp";
 import { onboardingCommand } from "./onboarding";
 import { quotaCommand } from "./quota";
+import { reloadCommand } from "./reload";
 import { restoreCommand } from "./restore";
 import { skillmapCommand } from "./skillmap";
 import { skillsCommand } from "./skills";
@@ -392,42 +395,6 @@ async function injectCommand(args: string[], homeDir: string): Promise<number> {
 	return 1;
 }
 
-/** `jabbu-pocket reload`: the running daemon re-reads config.json (same as SIGHUP); exit 1 when it kept the old config. */
-async function reloadCommand(homeDir: string): Promise<number> {
-	let answer: unknown;
-	try {
-		answer = await callDaemon(join(homeDir, "jabbu.sock"), { op: "reload" }, 10_000);
-	} catch (error) {
-		process.stderr.write(`reload: daemon not reachable (${error instanceof Error ? error.message : String(error)})\n`);
-		return 1;
-	}
-	if (typeof answer === "object" && answer !== null && "ok" in answer && answer.ok === false) {
-		process.stderr.write(`reload failed, config unchanged: ${"error" in answer ? String(answer.error) : "unknown"}\n`);
-		return 1;
-	}
-	const isNames = (value: unknown): value is string[] =>
-		Array.isArray(value) && value.every((item) => typeof item === "string");
-	if (typeof answer !== "object" || answer === null) {
-		process.stderr.write("reload: unexpected daemon answer\n");
-		return 1;
-	}
-	const response: { ok?: unknown; changed?: unknown; restartRequired?: unknown; cli?: unknown } = answer;
-	if (
-		response.ok !== true ||
-		!isNames(response.changed) ||
-		!isNames(response.restartRequired) ||
-		!isNames(response.cli)
-	) {
-		process.stderr.write("reload: unexpected daemon answer\n");
-		return 1;
-	}
-	const list = (fields: string[]) => (fields.length === 0 ? "-" : fields.join(","));
-	process.stdout.write(
-		`config_reloaded changed=${list(response.changed)} restart_required=${list(response.restartRequired)} cli=${list(response.cli)}\n`,
-	);
-	return 0;
-}
-
 /** `jabbu-pocket --version`: the package.json version of this checkout; a damaged file names itself on stderr instead of throwing. */
 export function versionCommand(pkgPath: string = join(REPO_DIR, "package.json")): number {
 	try {
@@ -510,6 +477,10 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 				return skillsCommand(rest, env);
 			case "skillmap":
 				return skillmapCommand(rest, homeDir);
+			case "brief":
+				return briefCommand(rest, homeDir, hostLoadDeps(env));
+			case "eval":
+				return await evalCommand(rest, homeDir, env);
 			case "dashboard":
 				return await dashboardCommand(rest, homeDir);
 			case "trace-inputs":

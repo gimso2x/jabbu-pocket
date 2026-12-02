@@ -15,8 +15,10 @@ import {
 } from "./config-agy";
 import { validateDashboardExtras } from "./config-dashboard";
 import { assertNoDuplicateKeys } from "./config-json";
+import { type MorningBriefConfig, morningBriefOf } from "./config-morning-brief";
 import { costCapOf, type QuotaGateConfig, quotaGateOf } from "./config-quota";
 import { SLACK_KEYS } from "./config-removed-keys";
+import { ROOT_KEYS } from "./config-root-keys";
 import {
 	asRecord,
 	ConfigError,
@@ -120,51 +122,6 @@ function slackRemoved(configPath: string, field: string): never {
 /** omp's own profile name rule (`OMP_PROFILE`); `ompProfile` must match it. */
 const OMP_PROFILE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
-/** Top-level keys `loadConfig` reads; any other one is reported as a `ConfigWarning`, not refused. */
-const ROOT_KEYS = new Set([
-	"schemaVersion",
-	"channels",
-	"ompExecutable",
-	"ompProfile",
-	"ompConfigOverlay",
-	"workspaceDir",
-	"agent",
-	"agyExecutable",
-	"agyAccounts",
-	"agyMcpServers",
-	"model",
-	"thinking",
-	"sessionRetentionDays",
-	"maxBundleBytes",
-	"offsite",
-	"idleTimeoutMinutes",
-	"coldResumeRotateTokens",
-	"idleKeepResident",
-	"idStart",
-	"ownerSilenceFallbackMinutes",
-	"peerHopLimit",
-	"peerSilenceAlert",
-	"hostSessionCeiling",
-	"costCap",
-	"quotaGate",
-	"herdr",
-	"workerOmpArgs",
-	"workerAgy",
-	"dispatchHosts",
-	"recordsRepo",
-	"herdrBoard",
-	"taskAutoLand",
-	"restartNotice",
-	"recallEnabled",
-	"wikiNotes",
-	"hostTools",
-	"dashboard",
-	"lanes",
-	"candidates",
-	"timezone",
-	"apply",
-]);
-
 /**
  * `apply.codeRollback`: `push` makes a revert commit with the head.last-good tree on main and pushes it (the owner's
  * repository); `detach` leaves main alone and checks out head.last-good detached (a checkout following a public main);
@@ -244,6 +201,7 @@ export interface JabbuConfig {
 	costCap?: { turnUsd?: number; dailyUsd?: number };
 	/** Per-provider quota gate for new lanes and [TASK] starts (`holdPct`, `pollMinutes`, `providers`). */
 	quotaGate?: QuotaGateConfig;
+	morningBrief?: MorningBriefConfig;
 	/** herdr switch: `{}` enables herdr/taskSpec and [TASK] sweep (`bin` overrides path). */
 	herdr?: { bin?: string };
 	/**
@@ -747,6 +705,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 
 	const costCap = costCapOf(configPath, root.costCap);
 	const quotaGate = quotaGateOf(configPath, root.quotaGate);
+	const morningBrief = morningBriefOf(configPath, root.morningBrief);
 
 	const lanes = root.lanes;
 	const keptLanes: Record<string, unknown> = {};
@@ -1122,6 +1081,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	if (peerSilenceAlert !== undefined) config.peerSilenceAlert = peerSilenceAlert;
 	if (costCap !== undefined) config.costCap = costCap;
 	if (quotaGate !== undefined) config.quotaGate = quotaGate;
+	if (morningBrief !== undefined) config.morningBrief = morningBrief;
 	if (restartNotice !== undefined) config.restartNotice = restartNotice;
 	if (recallEnabled !== undefined) config.recallEnabled = recallEnabled;
 	if (hostTools !== undefined) config.hostTools = hostTools;
