@@ -41,13 +41,9 @@ export function floorsSurfaceFor(ctx: DaemonContext, originKey: string): FloorsS
 	const lanePlatform = lane === undefined ? undefined : platformOfThreadRef(lane.threadRef);
 	if (lanePlatform !== undefined) return { lanePlatform, laneCwd: cwdFor(ctx, originKey) };
 	// A persona session's monitor line quotes the bot's zone and the offset in force when it starts.
+	const { config } = ctx.options;
 	const timezone = isPersonaOrigin(originKey)
-		? {
-				timezone: {
-					name: ctx.options.config.timezone,
-					offset: offsetLabel(ctx.clock.now(), ctx.options.config.timezone),
-				},
-			}
+		? { timezone: { name: config.timezone, offset: offsetLabel(ctx.clock.now(), config.timezone) } }
 		: {};
 	const ref = parseChatOrigin(originKey);
 	const noLaneChannel =
@@ -57,7 +53,6 @@ export function floorsSurfaceFor(ctx: DaemonContext, originKey: string): FloorsS
 		laneChannelOf(ctx, originKey, ref.conversationId) === undefined &&
 		!peerTouched(ctx, originKey);
 	// The peer bots of the conversation's platform in its mention syntax (Discord's `channels.discord.peerBots`; none elsewhere).
-	const { config } = ctx.options;
 	const peerBots = ref?.platform === "discord" ? config.channels.discord?.peerBots : undefined;
 	const port = ctx.options.channels.find((binding) => binding.port.platform === ref?.platform)?.port;
 	const peers =
@@ -239,7 +234,8 @@ export function cwdFor(ctx: DaemonContext, originKey: string): string {
 	const lane = isLaneOrigin(originKey) ? ctx.store?.getLaneByOrigin(originKey) : undefined;
 	if (lane === undefined) return ctx.options.config.workspaceDir;
 	if (existsSync(lane.cwd)) return lane.cwd;
-	// Open without its worktree: damaged by hand, so the child is refused. Landed or discarded: no worktree, and its session answers from the repository it was merged into.
+	// An open lane without its worktree was damaged by hand: the live checkout must not be changed, so the child is refused.
 	if (lane.status !== "closed") throw new Error(`lane_worktree_missing: ${lane.name} ${lane.cwd}`);
+	// A landed or discarded lane has no worktree: its session answers later questions from the repository it was merged into.
 	return lane.meta.repo ?? ctx.options.config.workspaceDir;
 }
