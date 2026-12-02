@@ -56,8 +56,8 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I1 | inbound 행 하나는 omp 턴에 많아야 한 번 들어간다. 닿았을 수 있는 행은 `uncertain`으로 남고 자동으로 다시 보내지 않는다(오너의 `!queue retry`(또는 `/queue-jabbu retry`)만) | `core/mailbox-sending.ts`(write-ahead `sending`), `daemon/recovery.ts` | TLA+ `DispatchAtMostOnce`, 테스트 |
 | I2 | pending 행은 결국 pending을 벗어난다(재시작 drain 중에 들어온 행 포함) | `core/mailbox.ts` `#drain`·`resumePending` | TLA+ `NoLostRow` |
 | I3 | 한 origin의 새 턴은 받은 순서대로 시작하고, 한 origin에는 동시에 턴이 하나뿐이다 | `Mailbox`의 단일 promise 체인 | TLA+ `OriginFifo`, `SingleTurnPerOrigin` |
-| I4 | 전달 하나는 많아야 한 번 `confirmed`. `failed_ambiguous`는 자동 사건으로 움직이지 않고 오너(`ack`·`resend`)만 옮긴다. 429는 시도 횟수를 올리지 않는다 | `store/transitions.ts` `transitionDelivery`, `channel/pump.ts` | TLA+ `DeliveryAtMostOnce`, 테스트 |
-| I5 | 장부 상태는 정해진 전이표로만 바뀐다(`INBOUND_TRANSITIONS`, `transitionDelivery`). 새 상태·전이는 표와 TLA+ 모델을 같이 고친다 | `store/transitions.ts` | `assertInboundTransition`, 테스트, `tla-covered` |
+| I4 | 전달 하나는 많아야 한 번 `confirmed`. `failed_ambiguous`는 자동 사건으로 움직이지 않고 오너(`ack`·`resend`)만 옮긴다. 429는 시도 횟수를 올리지 않는다 | `store/transitions.ts` `transitionDelivery`, `channel/pump.ts` | TLA+ `DeliveryAtMostOnce`, 테스트, 속성 테스트 `test/store-transitions.prop.test.ts` |
+| I5 | 장부 상태는 정해진 전이표로만 바뀐다(`INBOUND_TRANSITIONS`, `transitionDelivery`). 새 상태·전이는 표와 TLA+ 모델을 같이 고친다 | `store/transitions.ts` | `assertInboundTransition`, 테스트, 속성 테스트 `test/store-transitions.prop.test.ts`, `tla-covered` |
 | I6 | 스키마(표·컬럼·인덱스)를 바꾸면 `SCHEMA_VERSION`을 1 올리고, 더 새 스키마 DB는 쓰기 열기에서 `newer_schema`로 거부한다 | `store/schema-version.ts`, `store/db-schema.ts` | `test/schema-version.test.ts` |
 | I7 | omp를 포크·패치·import하지 않는다. 공개 stdio RPC로만 말한다 | `omp/rpc-client.ts`, `dev/check-layers.ts` | `bun run check`, CI `e2e-omp-mock`(`test/omp-mock.e2e.test.ts`, 진짜 omp + 가짜 모델). `test/omp-rpc.contract.test.ts`는 `JABBU_E2E_OMP=1`(`bun run smoke-omp`, 모델 비용)일 때만 돌고 CI에서는 skip |
 | I8 | 사람은 오너 한 명만 받는다. 오너가 아닌 사용자의 메시지·버튼·파일은 무시하거나 거절한다. 예외는 설정한 피어 봇(`channels.discord.peerBots`)의 서버 채널 멘션뿐이고, 피어 봇이 쓴 대화의 자식은 줄어든 호스트 도구만 받는다 | `discord/adapter.ts`(오너·`peerBots` 판정), `daemon/daemon-host-tools.ts` `peerTouched`·`hostToolsFor` | 테스트 |
