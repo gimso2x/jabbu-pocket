@@ -14,7 +14,7 @@ CONSTANTS
     BugMergeOnRerun,   \* 이미 머지된 클레임을 다시 머지한다 (is-ancestor·MERGED 가드 없음)
     BugMergeOnRed,     \* 고정한 커밋의 필수 검사가 빨강이어도 머지한다
     BugHeldRetry,      \* held로 멈춘 착지를 다시 돌려 머지한다
-    BugStaleMerge      \* 기준 브랜치가 앞선 채로 머지한다
+    BugStaleMerge      \* 게이트가 기준 브랜치가 앞선 것을 보고도 통과시킨다
 
 Steps == {"gate", "leak", "push", "pr", "ci", "merge", "sync", "done"}
 CiStates == {"pending", "green", "red"}

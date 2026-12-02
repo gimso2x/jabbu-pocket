@@ -29,7 +29,7 @@ export interface ClassMetric {
 	title: string;
 	count: number;
 	examples: number;
-	/** `scripts/check-finding-gate.ts`가 test만으로 통과시키지 않는 반복 상한(3회)에 닿았는지. */
+	/** `scripts/check-finding-gate.ts`가 test만으로 통과시키지 않는 반복 상한(`REPEAT_LIMIT`회 기록, 그다음 PR부터 property·lint 요구)에 닿았는지. */
 	repeated: boolean;
 }
 

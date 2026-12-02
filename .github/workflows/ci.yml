@@ -38,7 +38,7 @@ jobs:
       - run: bun run knip
       - run: bun scripts/check-repo-hygiene.ts
       - run: bun test --parallel=3
-      # Mailbox TLA+ model (spec/tla/mailbox): --strict fails instead of skipping when Java is missing. Only the
+      # TLA+ models (spec/tla/mailbox, spec/tla/land): --strict fails instead of skipping when Java is missing. Only the
       # pinned tla2tools.jar is cached (saved only on main); the script checks its sha256 either way.
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
