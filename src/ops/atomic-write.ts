@@ -1,0 +1,61 @@
+import { randomUUID } from "node:crypto";
+import { closeSync, constants, fchmodSync, fsyncSync, openSync, renameSync, rmSync, writeSync } from "node:fs";
+
+/**
+ * Creates a new regular file strictly without following symlinks (`O_CREAT | O_EXCL | O_NOFOLLOW`). A given `mode`
+ * is set exactly (`fchmod`, so the umask cannot narrow it); without one the file gets `0o666` minus the umask. With
+ * `fsync` the bytes reach the disk before the descriptor closes. A failed write removes the partial file.
+ */
+export function writeExclusiveNoFollow(
+	path: string,
+	data: string | Uint8Array,
+	options: { mode?: number; fsync?: boolean } = {},
+): void {
+	const buf = typeof data === "string" ? Buffer.from(data, "utf8") : data;
+	// The open stays outside the `try`: an EEXIST means the file is someone else's, and the cleanup must not remove it.
+	const fd = openSync(
+		path,
+		constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+		options.mode ?? 0o666,
+	);
+	try {
+		try {
+			for (let offset = 0; offset < buf.length; ) {
+				offset += writeSync(fd, buf, offset, buf.length - offset);
+			}
+			if (options.mode !== undefined) fchmodSync(fd, options.mode);
+			if (options.fsync) fsyncSync(fd);
+		} finally {
+			closeSync(fd);
+		}
+	} catch (error) {
+		rmSync(path, { force: true });
+		throw error;
+	}
+}
+
+/**
+ * The one atomic write: an unpredictable `<path>.tmp-<uuid>` file created exclusively without following links, then
+ * renamed over `path`, so a reader never sees a half-written file and a link or FIFO planted at a guessed temp name
+ * is never opened. A symlink standing at `path` is replaced, not followed. `mode` sets the permission bits exactly
+ * (default: `0o666` minus the umask); `fsync` makes the bytes durable before the rename. A failure removes the temp
+ * file and rethrows. Returns `path`.
+ */
+export function writeFileAtomic(
+	path: string,
+	data: string | Uint8Array,
+	options: { mode?: number; fsync?: boolean } = {},
+): string {
+	const tmp = `${path}.tmp-${randomUUID()}`;
+	writeExclusiveNoFollow(tmp, data, options);
+	try {
+		renameSync(tmp, path);
+	} catch (error) {
+		rmSync(tmp, { force: true });
+		throw error;
+	}
+	return path;
+}
+
+/** `writeFileAtomic` options for owner-only state (stamps, receipts, journals): mode 0600, durable before the rename. */
+export const PRIVATE_DURABLE = { mode: 0o600, fsync: true } as const;

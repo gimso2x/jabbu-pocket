@@ -16,7 +16,8 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { readStampFields, writeAtomic0600 } from "../ops/stamp";
+import { PRIVATE_DURABLE, writeFileAtomic } from "../ops/atomic-write";
+import { readStampFields } from "../ops/stamp";
 import { withSkillLock } from "../review/skill-io";
 import { backupSkillRevision, SKILL_REVISIONS_DIR } from "../review/skills";
 import { initMemory } from "./omp-sync-memory";
@@ -287,9 +288,10 @@ export function runProfileSync(input: {
 	// reporting the sync itself as failed.
 	try {
 		mkdirSync(dirname(lastSyncPath(input.homeDir)), { recursive: true, mode: 0o700 });
-		writeAtomic0600(
+		writeFileAtomic(
 			lastSyncPath(input.homeDir),
 			`ts=${new Date(input.now()).toISOString()} changed=${result.changed.length}\n`,
+			PRIVATE_DURABLE,
 		);
 	} catch (error) {
 		input.out(`warn last-sync stamp not written: ${error instanceof Error ? error.message : String(error)}`);

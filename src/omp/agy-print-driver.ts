@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { treeSignaller } from "../core/terminate-tree";
-import { writeAtomic0600 } from "../ops/stamp";
+import { PRIVATE_DURABLE, writeFileAtomic } from "../ops/atomic-write";
 import { oversizedLineBytes, resolveAgyExecutable, watchChildExit } from "./agy-acp-client";
 import { prepareAgyLogDir } from "./agy-log-prune";
 import { appendTurnChunk, resetTurnText } from "./agy-notice";
@@ -382,7 +382,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 	#keepAnswer(text: string): void {
 		const path = join(resolve(this.#options.sessionDir), AGY_LAST_ANSWER_FILE);
 		try {
-			writeAtomic0600(path, text);
+			writeFileAtomic(path, text, PRIVATE_DURABLE);
 		} catch (error) {
 			this.#options.log?.warn("agy.print.answer_failed", { origin: this.#options.originKey, error: String(error) });
 		}

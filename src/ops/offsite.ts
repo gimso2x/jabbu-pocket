@@ -2,6 +2,7 @@ import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isOffsiteDir, OFFSITE_SSH } from "../config";
 import { dispatchEnv, type ProcessRunner, realProcessRunner } from "../dispatch/omp";
+import { PRIVATE_DURABLE, writeFileAtomic } from "./atomic-write";
 import {
 	BACKUP_FILE_PATTERN,
 	BUNDLE_FILE_PATTERN,
@@ -9,7 +10,6 @@ import {
 	readStamp,
 	retentionDoomed,
 	sha256File,
-	writeStampAtomic,
 } from "./backup";
 
 /** Success stamp next to `last-backup.ok`: `ts=… file=… sha256=… bundle=… bundle_sha256=… ssh=… dir=…`. */
@@ -206,12 +206,12 @@ export async function runOffsite(options: OffsiteOptions): Promise<OffsiteResult
 	else if (db !== undefined) contentTs = statSync(join(backupsDir, db.name), { throwIfNoEntry: false })?.mtime;
 	let stampPath: string;
 	try {
-		stampPath = writeStampAtomic(
-			backupsDir,
+		stampPath = writeFileAtomic(
+			join(backupsDir, OFFSITE_STAMP_FILE),
 			`ts=${(contentTs ?? options.now ?? new Date()).toISOString()} file=${db?.name} sha256=${db?.sha256}${
 				bundle === undefined ? "" : ` bundle=${bundle.name} bundle_sha256=${bundle.sha256}`
 			} ssh=${target.ssh} dir=${target.remoteDir}\n`,
-			OFFSITE_STAMP_FILE,
+			PRIVATE_DURABLE,
 		);
 	} catch (error) {
 		throw new OffsiteError("stamp_failed", error instanceof Error ? error.message : String(error));

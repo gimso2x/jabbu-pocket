@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import type { ProcessRunner } from "../dispatch/omp";
-import { readStampFields, writeAtomic0600 } from "./stamp";
+import { PRIVATE_DURABLE, writeFileAtomic } from "./atomic-write";
+import { readStampFields } from "./stamp";
 
 /** `<home>/herdr-health`: the daemon's last local `herdr status server` result, read by the `herdr_unreachable` gate. */
 export const HERDR_HEALTH_FILE = "herdr-health";
@@ -78,9 +79,10 @@ export class HerdrHealthProbe {
 			};
 		}
 		const { fails, since } = this.#streak;
-		writeAtomic0600(
+		writeFileAtomic(
 			join(homeDir, HERDR_HEALTH_FILE),
 			`ts=${ts.toISOString()} ok=${running ? 1 : 0} fails=${fails} since=${since}${error === undefined ? "" : ` error=${error}`}\n`,
+			PRIVATE_DURABLE,
 		);
 		return { ts, ok: running, fails, since, ...(error === undefined ? {} : { error }) };
 	}

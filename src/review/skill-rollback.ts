@@ -1,12 +1,7 @@
 import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import {
-	assertSafeSkillPath,
-	stageTempPath,
-	withSkillLock,
-	writeAtomicNoFollow,
-	writeExclusiveNoFollow,
-} from "./skill-io";
+import { writeExclusiveNoFollow, writeFileAtomic } from "../ops/atomic-write";
+import { assertSafeSkillPath, stageTempPath, withSkillLock } from "./skill-io";
 
 /** Revisions of one skill live at `<skills>/<name>/revisions/<install-time>.md` — so no skill may be named `revisions`, or the lock scan (which skips that directory) could never see it. */
 export const SKILL_REVISIONS_DIR = "revisions";
@@ -95,7 +90,7 @@ function sweepRollbackTemps(dir: string, current: string, newest: string | undef
 				writeExclusiveNoFollow(
 					join(dir, SKILL_REVISIONS_DIR, n === 1 ? `${stamp}-recovered.md` : `${stamp}-recovered-${n}.md`),
 					bytes,
-					0o600,
+					{ mode: 0o600 },
 				);
 				rmSync(path, { force: true });
 			} catch {
@@ -131,8 +126,8 @@ export function rollbackSkill(dir: string): string {
 		const stagedSlot = stageTempPath(newest, "rollback-tmp");
 		const stagedCurrent = stageTempPath(current, "rollback-tmp");
 		try {
-			writeExclusiveNoFollow(stagedSlot, outgoing, slotMode);
-			writeExclusiveNoFollow(stagedCurrent, previous, currentMode);
+			writeExclusiveNoFollow(stagedSlot, outgoing, { mode: slotMode });
+			writeExclusiveNoFollow(stagedCurrent, previous, { mode: currentMode });
 			renameSync(stagedSlot, newest);
 		} catch (error) {
 			rmSync(stagedSlot, { force: true });
@@ -143,7 +138,7 @@ export function rollbackSkill(dir: string): string {
 			renameSync(stagedCurrent, current);
 		} catch (error) {
 			// The slot already holds today's content: put the old revision back atomically so nothing is lost.
-			writeAtomicNoFollow(newest, previous, slotMode);
+			writeFileAtomic(newest, previous, { mode: slotMode });
 			rmSync(stagedCurrent, { force: true });
 			throw error;
 		}

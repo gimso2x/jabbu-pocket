@@ -4,7 +4,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../config";
-import { writeAtomic0600 } from "./stamp";
+import { PRIVATE_DURABLE, writeFileAtomic } from "./atomic-write";
 
 /**
  * Whether `bytes` load as a config: checked from a temp home (token files are not copied, so they are not
@@ -29,6 +29,6 @@ function lastGoodConfigValid(bytes: string): boolean {
 export function restoreLastGoodDetail(configPath: string, lastGood: string): string {
 	const bytes = readFileSync(lastGood);
 	if (!lastGoodConfigValid(bytes.toString("utf8"))) return `last-good config invalid, not restored (${lastGood})`;
-	writeAtomic0600(configPath, bytes);
+	writeFileAtomic(configPath, bytes, PRIVATE_DURABLE);
 	return `config restored from ${lastGood}`;
 }

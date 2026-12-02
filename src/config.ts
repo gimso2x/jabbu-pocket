@@ -538,6 +538,7 @@ function realOrPending(path: string, depth = 0): string | undefined {
 		try {
 			if (lstatSync(absolute).isSymbolicLink())
 				return realOrPending(resolve(dirname(absolute), readlinkSync(absolute)), depth + 1);
+			// catch-ok: not a readable link here; fall through to resolve the parent directory
 		} catch {}
 		const parent = dirname(absolute);
 		if (parent === absolute) return absolute;

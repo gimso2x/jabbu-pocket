@@ -13,7 +13,7 @@ import {
 	splitOption,
 	underRoot,
 	WORKSPACE_PLACEHOLDER,
-	writeFileAtomic,
+	writeMonitorFile,
 } from "./portable-files";
 import { copyPortableFiles, type PortableCopyTarget } from "./portable-io";
 import { type MonitorSpec, MonitorSpecError, parseMonitorSpec, type SpecContext } from "./spec";
@@ -184,7 +184,7 @@ export function exportMonitors(
 		claimed.add(file);
 		// A file that cannot be written is a warning: the run goes on, so the stale cleanup below still happens.
 		try {
-			writeFileAtomic(dir, file, `${JSON.stringify(portable, null, 2)}\n`);
+			writeMonitorFile(dir, file, `${JSON.stringify(portable, null, 2)}\n`);
 			written++;
 		} catch (error) {
 			failed++;

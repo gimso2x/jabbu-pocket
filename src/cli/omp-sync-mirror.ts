@@ -18,7 +18,8 @@ import {
 	symlinkSync,
 } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
-import { assertSafeSkillPath, writeAtomicNoFollow } from "../review/skill-io";
+import { writeFileAtomic } from "../ops/atomic-write";
+import { assertSafeSkillPath } from "../review/skill-io";
 import { SKILL_REVISIONS_DIR } from "../review/skills";
 import type { SyncContext } from "./omp-sync-partial";
 
@@ -221,6 +222,6 @@ export function mirror(src: string, dst: string, rel: string, ctx: SyncContext, 
 		return;
 	}
 	if (d !== undefined && !d.isFile()) rmSync(dst, { recursive: true, force: true });
-	writeAtomicNoFollow(dst, readFileSync(src), s.mode & 0o777);
+	writeFileAtomic(dst, readFileSync(src), { mode: s.mode & 0o777 });
 	ctx.result.changed.push(`copied ${rel}`);
 }

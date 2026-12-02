@@ -10,8 +10,8 @@ import type { SweepHeartbeat } from "../daemon/heartbeat";
 import { currentBootId } from "../daemon/lock";
 import { RESTART_CUT_FILE } from "../daemon/recovery";
 import { redact } from "../redact";
+import { PRIVATE_DURABLE, writeFileAtomic } from "./atomic-write";
 import { type BackupResult, backupStamp } from "./backup";
-import { writeAtomic0600 } from "./stamp";
 
 /** The backup step made `file` but could not use it; apply records the file in the receipt before failing. */
 export class BackupUnusableError extends Error {
@@ -357,7 +357,7 @@ export function recordLastGoodConfig(
 	const target = `${configPath}${LAST_GOOD_SUFFIX}`;
 	try {
 		if (content === undefined && !existsSync(configPath)) return false;
-		writeAtomic0600(target, content ?? readFileSync(configPath));
+		writeFileAtomic(target, content ?? readFileSync(configPath), PRIVATE_DURABLE);
 		return true;
 	} catch (error) {
 		warn(msg(error));
@@ -692,7 +692,7 @@ async function applyUnderLock(
 		receipt.finishedAt = new Date(deps.now()).toISOString();
 		try {
 			mkdirSync(join(homeDir, "logs"), { recursive: true, mode: 0o700 });
-			writeAtomic0600(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`);
+			writeFileAtomic(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`, PRIVATE_DURABLE);
 		} catch (error) {
 			receipt.receiptWriteFailed = msg(error);
 			deps.log(`apply receipt write failed ${receiptPath}: ${msg(error)}`);
@@ -972,7 +972,7 @@ async function applyUnderLock(
 				detail += ` config=${receipt.configBackup} (unchanged, reused)`;
 			} else {
 				const target = `${configPath}.bak-${stamp}-apply`;
-				writeAtomic0600(target, readFileSync(configPath));
+				writeFileAtomic(target, readFileSync(configPath), PRIVATE_DURABLE);
 				receipt.configBackup = target;
 				detail += ` config=${target}`;
 				const made = `config.json.bak-${stamp}-apply`;
@@ -1187,7 +1187,7 @@ async function applyUnderLock(
 		const moved = mode === "detach" ? await detachToLastGood(target, details) : await revertOnMain(target, details);
 		if (typeof moved === "string") return failed(moved);
 		try {
-			writeAtomic0600(join(homeDir, AUTOLAND_HOLD_FILE), `${JSON.stringify(moved)}\n`);
+			writeFileAtomic(join(homeDir, AUTOLAND_HOLD_FILE), `${JSON.stringify(moved)}\n`, PRIVATE_DURABLE);
 			details.push(`${AUTOLAND_HOLD_FILE} written`);
 		} catch (error) {
 			details.push(`${AUTOLAND_HOLD_FILE} write failed: ${msg(error)}`);
@@ -1219,7 +1219,7 @@ async function applyUnderLock(
 		const { lastGood, head } = target;
 		const journal: CodeRollbackJournal = { lastGood, head, stamp, home: homeDir };
 		try {
-			writeAtomic0600(journalPath, `${JSON.stringify(journal)}\n`);
+			writeFileAtomic(journalPath, `${JSON.stringify(journal)}\n`, PRIVATE_DURABLE);
 		} catch (error) {
 			return `${journalPath} write failed: ${msg(error)}`;
 		}
@@ -1351,7 +1351,7 @@ async function applyUnderLock(
 		if (unverified.length > 0) details.push(`${HEAD_LAST_GOOD_FILE} not recorded (${unverified.join(", ")})`);
 		else {
 			try {
-				writeAtomic0600(join(homeDir, HEAD_LAST_GOOD_FILE), `${receipt.head}\n`);
+				writeFileAtomic(join(homeDir, HEAD_LAST_GOOD_FILE), `${receipt.head}\n`, PRIVATE_DURABLE);
 				details.push(`${HEAD_LAST_GOOD_FILE}=${receipt.head}`);
 			} catch (error) {
 				details.push(`${HEAD_LAST_GOOD_FILE} write failed: ${msg(error)}`);
