@@ -1097,6 +1097,107 @@ test("steer while a turn runs is sent as the next session/prompt within the same
 	await driver.stop();
 });
 
+test("steer follow-up emits first-answer message_end, message_start, then second-answer message_end", async () => {
+	const harness = makeHarness();
+	const driver = harness.make();
+	await driver.start();
+	const lifecycle: OmpEvent[] = [];
+	driver.onEvent((event) => {
+		if (event.type === "message_end" || event.type === "message_start") lifecycle.push(event);
+	});
+	const started = nextEvent(driver, (event) => event.type === "tool_execution_start");
+	const final = nextFinal(driver);
+	await driver.prompt("@holdtool");
+	await started;
+	await driver.steer("follow up");
+	process.kill(childPid(driver), "SIGUSR1");
+	expect(await final).toMatchObject({ status: "completed", text: "REPLY2:follow up" });
+	expect(lifecycle).toMatchObject([
+		{
+			type: "message_end",
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "HELD-TOOL-DONE" }],
+				stopReason: "stop",
+				provider: "agy",
+			},
+		},
+		{ type: "message_start" },
+		{
+			type: "message_end",
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "REPLY2:follow up" }],
+				stopReason: "stop",
+				provider: "agy",
+			},
+		},
+	]);
+	await driver.stop();
+});
+
+test("OriginMailbox delivers the first agy answer as :interim:0 when a second message steers mid-turn", async () => {
+	const harness = makeHarness();
+	const clock = { t: 1_000_000, now: () => clock.t };
+	const store = openBotStore(join(harness.root, "jabbu.db"), clock, "Asia/Seoul");
+	const log = createLogger({ sink: () => {}, clock, redact });
+	const origin = "discord/ch/C1/t/T1";
+	const threadRef = "C1:T1";
+	let driver: AgyOmpDriver | undefined;
+	const started = Promise.withResolvers<void>();
+	const router = new OriginRouter({
+		timezone: "Asia/Seoul",
+		store,
+		clock,
+		sessionsRoot: join(harness.root, "sessions"),
+		log,
+		statusProvider: () => "status",
+		driverFactory: () => {
+			driver = harness.make({ log });
+			driver.onEvent((event) => {
+				if (event.type === "tool_execution_start") started.resolve();
+			});
+			return driver;
+		},
+	});
+	try {
+		await router.route({
+			platformMessageId: "m1",
+			originKey: origin,
+			ownerVerified: true,
+			text: "@holdtool",
+			threadRef,
+		});
+		await started.promise;
+		await router.route({
+			platformMessageId: "m2",
+			originKey: origin,
+			ownerVerified: true,
+			text: "follow up",
+			threadRef,
+		});
+		await until(() => store.getInbound("m2")?.state === "dispatched", "m2 steered into running turn");
+		if (driver === undefined) throw new Error("no driver");
+		expect((await driver.state()).queuedMessageCount).toBe(1);
+		const opRef = store.getInbound("m1")?.opRef ?? "";
+		expect(opRef).not.toBe("");
+		const done = nextFinal(driver);
+		process.kill(childPid(driver), "SIGUSR1");
+		await done;
+		await until(
+			() => store.getInbound("m1")?.state === "answered" && store.getInbound("m2")?.state === "answered",
+			"both steered rows settled",
+		);
+		expect(store.listDeliveries({ originKey: origin }).map((d) => [d.opRef, d.body])).toEqual([
+			[`${opRef}:interim:0`, "HELD-TOOL-DONE"],
+			[opRef, "REPLY2:follow up"],
+		]);
+	} finally {
+		await router.close();
+		store.close();
+	}
+});
+
 test("a steered follow-up without a usage_update does not report the first prompt's contextTokens", async () => {
 	const harness = makeHarness();
 	const driver = harness.make();
