@@ -3,34 +3,14 @@ import { join, resolve } from "node:path";
 import type { AgyAccountEntry } from "./agy-account-pool";
 import { AgyAcpClient, acpSessionParams, resolveAgyExecutable } from "./agy-acp-client";
 import { type AcpConfigOption, acpUsageOf, configOptionsOf, num, recordOf, str } from "./agy-acp-wire";
+import { hasAgyFingerprint } from "./agy-cloak";
 import { promptImageBlocks } from "./agy-images";
 import { appendTurnChunk, resetTurnText } from "./agy-notice";
-import {
-	allAccountsExhaustedError,
-	clearAgyPointer,
-	parseAgySessionStem,
-	prependRotationContext,
-	QUIET_UPDATES,
-	readAgyPointer,
-	recordFinalQuotaNotice,
-	recordQuotaFailure,
-	setQuotaNotice,
-	writeAgyPointer,
-} from "./agy-quota";
-import {
-	type AgyOmpDriverOptions,
-	addAgyUsage,
-	applyAgyConfig,
-	applyAgyToolUpdate,
-	createPendingTurn,
-	handleAgyQuotaSwitch,
-	type PendingTurn,
-	pushAgyAssistantEntry,
-	selectLaunchAccount,
-	shouldSwitchAgyAccount,
-} from "./agy-switch";
+import * as Quota from "./agy-quota";
+import * as Switch from "./agy-switch";
 import { AgyToolKeepalive } from "./agy-tool-keepalive";
 import { isTrajectoryLoss, noteDroppedSteers, promptReplyEnd, withDroppedSteers } from "./agy-trajectory";
+import { agyConversationDbPath, peekAgyModelStepIdx, readAgyFallbackUsage } from "./agy-usage-db";
 import {
 	type OmpCommand,
 	type OmpCompactResult,
@@ -48,7 +28,7 @@ import {
 } from "./driver";
 import { buildChildEnv } from "./env";
 
-export type { AgyOmpDriverOptions };
+export type AgyOmpDriverOptions = Switch.AgyOmpDriverOptions;
 // Antigravity CLI ACP child (`agy acp`) boundary per origin: initialize/load|new, prompt/update -> OmpFinal, rotate on usage_update.
 export const AGY_PROVIDER = "agy";
 /** `thought_level` values of agy 1.5.16; a model may offer fewer, or none. */
@@ -67,17 +47,18 @@ const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
 const isThinkingLevel = (level: string): boolean => (AGY_THINKING_LEVELS as readonly string[]).includes(level);
 
 /** The final's `usage`: absent when the turn neither called the model nor rotated. */
-const usageField = (turn: PendingTurn): { usage?: OmpTurnUsage } =>
+const usageField = (turn: Switch.PendingTurn): { usage?: OmpTurnUsage } =>
 	turn.usage.calls === 0 && !turn.usage.rotated ? {} : { usage: { ...turn.usage } };
 
 export class AgyOmpDriver implements OmpSessionDriver {
-	readonly #options: AgyOmpDriverOptions;
+	readonly #options: Switch.AgyOmpDriverOptions;
 	readonly #pointerPath: string;
 	readonly #toolKeepalive: AgyToolKeepalive;
 	#started = false;
 	#stopping = false;
 	#client: AgyAcpClient | undefined;
 	#account: AgyAccountEntry | undefined;
+	#appDataDir: string | undefined;
 	#switchedBeforePrompt = false;
 	/** The child being started: its death fails the start instead of reaching `onExit`. */
 	#launching: AgyAcpClient | undefined;
@@ -88,7 +69,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	/** Entries of the CURRENT child only: cleared on every (re)spawn, cursors before it become `unknown_since`. */
 	#entries: OmpEntry[] = [];
 	#entrySeq = 0;
-	#turn: PendingTurn | undefined;
+	#turn: Switch.PendingTurn | undefined;
 	/** Steered texts held until the running prompt's reply; sent together as the turn's next prompt. */
 	#queued: string[] = [];
 	#sessionId: string | undefined;
@@ -120,7 +101,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	/** Set while `#spawn` replaces the child: a prompt meanwhile waits for the new child instead of spawning its own. */
 	#respawning: Promise<void> | undefined;
 
-	constructor(options: AgyOmpDriverOptions) {
+	constructor(options: Switch.AgyOmpDriverOptions) {
 		this.#options = options;
 		this.#pointerPath = join(resolve(options.sessionDir), "agy-conversation.json");
 		this.#toolKeepalive = new AgyToolKeepalive((event) => {
@@ -154,9 +135,9 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		if (this.#turn) throw new OmpDriverError("rpc_error", "a turn is already running");
 		const switched = this.#switchedBeforePrompt;
 		this.#switchedBeforePrompt = false;
-		const promptText = switched ? prependRotationContext(text, this.#options.rotationContext?.() ?? null) : text;
+		const promptText = switched ? Quota.prependRotationContext(text, this.#options.rotationContext?.() ?? null) : text;
 		const opRef = `agy-${Date.now().toString(36)}-${++this.#entrySeq}`;
-		const turn = createPendingTurn(opRef, text);
+		const turn = Switch.createPendingTurn(opRef, text);
 		this.#turn = turn;
 		this.#usageUpdatedThisTurn = false;
 		this.#sendPrompt(client, turn, promptText);
@@ -184,9 +165,10 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	/** `session/cancel`, then the prompt's reply (`cancelled`) ends the turn and agy keeps running. No reply within
 	 * `cancelTimeoutMs` (omp's CANCEL_TIMEOUT_MS): the child's process group gets SIGKILL like omp's `close()`, without
 	 * an `onExit`, and the next prompt restarts it on the same session. */
-	#cancel(turn: PendingTurn, client: AgyAcpClient): Promise<void> {
+	#cancel(turn: Switch.PendingTurn, client: AgyAcpClient): Promise<void> {
 		this.#toolKeepalive.clear();
-		const keepQueued = turn.rateLimit !== undefined && !turn.hadToolCall && this.#options.accounts !== undefined;
+		const keepQueued =
+			turn.rateLimit !== undefined && !turn.promptRejected && !turn.hadToolCall && this.#options.accounts !== undefined;
 		if (!keepQueued && this.#queued.length > 0) turn.droppedSteers = (turn.droppedSteers ?? 0) + this.#queued.length;
 		if (!keepQueued) this.#queued = [];
 		turn.cancelling ??= (async () => {
@@ -241,7 +223,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 
 	/** Binds the session the pointer names: restarts on it when the live child holds another one. */
 	async #bindPinnedConversation(): Promise<void> {
-		const pointer = readAgyPointer(this.#pointerPath);
+		const pointer = Quota.readAgyPointer(this.#pointerPath);
 		if (pointer !== undefined && (pointer.conversationId !== this.#sessionId || !this.#client))
 			return this.#spawn(pointer.conversationId, "conversation rebind", pointer.account);
 		await this.#ensureChild();
@@ -250,7 +232,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	/** Resumes the agy session named by `sessionFile` (a session id, or a path ending in one). */
 	async switchSession(sessionFile: string): Promise<{ cancelled: boolean }> {
 		this.#requireStarted();
-		const stem = parseAgySessionStem(sessionFile);
+		const stem = Quota.parseAgySessionStem(sessionFile);
 		this.#switchedBeforePrompt = false;
 		await this.#spawn(stem, "session switch");
 		return { cancelled: false };
@@ -383,12 +365,12 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		if (!this.#started) throw new OmpDriverError("not_started", "driver not started");
 	}
 
-	#abortTurn(turn: PendingTurn, error = "cancelled"): void {
+	#abortTurn(turn: Switch.PendingTurn, error = "cancelled"): void {
 		this.#finish(turn, { opRef: turn.opRef, status: "aborted", text: "", error });
 	}
 
 	#dropSession(markSwitched = false): void {
-		clearAgyPointer(this.#pointerPath);
+		Quota.clearAgyPointer(this.#pointerPath);
 		this.#sessionId = undefined;
 		if (markSwitched) this.#switchedBeforePrompt = true;
 	}
@@ -418,15 +400,15 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		if (accounts !== undefined) {
 			const now = this.#now();
 			const wanted = accounts.selectAvailable(now);
-			if (wanted === null) throw allAccountsExhaustedError(accounts, now, this.#options.timezone);
-			if (this.#client && shouldSwitchAgyAccount(this.#account, wanted, accounts, now)) {
+			if (wanted === null) throw Quota.allAccountsExhaustedError(accounts, now, this.#options.timezone);
+			if (this.#client && Switch.shouldSwitchAgyAccount(this.#account, wanted, accounts, now)) {
 				await this.#spawn(undefined, "account switch");
 				this.#switchedBeforePrompt = true;
 				return;
 			}
 		}
 		if (this.#client) return;
-		const account = this.#account?.name ?? readAgyPointer(this.#pointerPath)?.account;
+		const account = this.#account?.name ?? Quota.readAgyPointer(this.#pointerPath)?.account;
 		await this.#spawn(this.#sessionId, "child restart", account);
 	}
 
@@ -436,7 +418,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	async #spawn(resume: string | undefined, reason: string, resumeAccount?: string): Promise<void> {
 		const env = buildChildEnv(this.#options.env, this.#options.baseEnv);
 		const executable = resolveAgyExecutable(this.#options.agyExecutable, env);
-		let cut: PendingTurn | undefined;
+		let cut: Switch.PendingTurn | undefined;
 		let dropped = 0;
 		try {
 			await this.#withRespawnLock(async () => {
@@ -466,8 +448,9 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		verifyAccount = true,
 	): Promise<void> {
 		const options = this.#options;
-		const picked = selectLaunchAccount(options, this.#now());
+		const picked = Switch.selectLaunchAccount(options, this.#now());
 		this.#account = picked.account;
+		this.#appDataDir = picked.appDataDir;
 		this.#entries = [];
 		this.#tools.clear();
 		this.#toolKeepalive.clear(); // a cut turn's open tool must not keep ticking on the new child
@@ -523,6 +506,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		} catch (error) {
 			await this.#dropClient(client);
 			this.#account = undefined;
+			this.#appDataDir = undefined;
 			if (error instanceof OmpDriverError && error.code === "request_timeout") throw error;
 			const stderr = client.stderrTail.trim().slice(-400).replace(CUT_LOW_HALF, "");
 			throw new OmpDriverError("rpc_error", `agy acp start failed: ${String(error)}${stderr ? ` | ${stderr}` : ""}`, {
@@ -562,7 +546,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			if (sessionId === undefined) throw new OmpDriverError("rpc_error", "agy session/new without a sessionId");
 			this.#sessionId = sessionId;
 		}
-		writeAgyPointer(this.#options.sessionDir, this.#pointerPath, this.#sessionId ?? "", this.#account?.name);
+		Quota.writeAgyPointer(this.#options.sessionDir, this.#pointerPath, this.#sessionId ?? "", this.#account?.name);
 		this.#configOptions = configOptionsOf(opened.configOptions) ?? [];
 		await this.#applyConfig(client);
 	}
@@ -572,7 +556,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 
 	/** Sets the chosen model, then the thinking level when the model offers `thought_level`. */
 	async #applyConfig(client: AgyAcpClient, overrideModel?: string): Promise<void> {
-		await applyAgyConfig({
+		await Switch.applyAgyConfig({
 			...(overrideModel === undefined ? {} : { overrideModel }),
 			...(this.#userModel === undefined ? {} : { userModel: this.#userModel }),
 			...(this.#account?.model === undefined ? {} : { accountModel: this.#account.model }),
@@ -629,7 +613,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 				// agy retrying a quota failure: stop its retry loop and switch or end as a 429.
 				const { quota, shown } = appendTurnChunk(turn, content.text);
 				if (quota !== undefined) {
-					setQuotaNotice(turn, quota);
+					Quota.setQuotaNotice(turn, quota);
 					void this.#cancel(turn, client);
 					return;
 				}
@@ -660,7 +644,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			case "agent_thought_chunk":
 				return;
 			default:
-				if (QUIET_UPDATES[kind] || this.#unknownUpdates.has(kind)) return;
+				if (Quota.QUIET_UPDATES[kind] || this.#unknownUpdates.has(kind)) return;
 				this.#unknownUpdates.add(kind);
 				this.#options.log?.debug("agy.acp.unknown_update", { origin: this.#options.originKey, kind });
 		}
@@ -670,7 +654,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	#onTool(update: Record<string, unknown>): void {
 		if (this.#turn === undefined) return;
 		this.#turn.hadToolCall = true;
-		applyAgyToolUpdate({
+		Switch.applyAgyToolUpdate({
 			update,
 			entries: this.#entries,
 			nextSeq: () => ++this.#entrySeq,
@@ -685,7 +669,8 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	// ---- prompts ----
 
 	/** Records the user entry (text only) once the `session/prompt` frame was accepted, then sends it with the attached images the child takes. */
-	#sendPrompt(client: AgyAcpClient, turn: PendingTurn, text: string, entry: string = text): void {
+	#sendPrompt(client: AgyAcpClient, turn: Switch.PendingTurn, text: string, entry: string = text): void {
+		if (hasAgyFingerprint(text)) turn.promptFingerprinted = true;
 		const prompt: Array<Record<string, unknown>> = [{ type: "text", text }];
 		const { inboundRoot, log, originKey } = this.#options;
 		if (!this.#imageInput || inboundRoot === undefined) return void this.#request(client, turn, prompt, entry);
@@ -696,8 +681,14 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		});
 	}
 
-	#request(client: AgyAcpClient, turn: PendingTurn, prompt: Array<Record<string, unknown>>, entry?: string): void {
+	#request(
+		client: AgyAcpClient,
+		turn: Switch.PendingTurn,
+		prompt: Array<Record<string, unknown>>,
+		entry?: string,
+	): void {
 		this.#usageUpdatedThisTurn = false; // each session/prompt gets its own usage window
+		turn.stepCursor = peekAgyModelStepIdx(this.#usageDbPath());
 		resetTurnText(turn);
 		turn.promptReplied = Promise.withResolvers<void>();
 		if (entry !== undefined)
@@ -716,7 +707,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 
 	#onPromptReply(
 		client: AgyAcpClient,
-		turn: PendingTurn,
+		turn: Switch.PendingTurn,
 		prompt: Array<Record<string, unknown>>,
 		result: Record<string, unknown> | undefined,
 		failure: unknown,
@@ -726,18 +717,18 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		turn.promptReplied.resolve();
 		this.#toolKeepalive.clear();
 		const stopReason = str(result?.stopReason);
-		recordQuotaFailure(turn, failure);
-		recordFinalQuotaNotice(turn, stopReason, turn.text);
+		Quota.recordQuotaFailure(turn, failure);
+		Quota.recordFinalQuotaNotice(turn, stopReason, turn.text);
 		if (turn.rateLimit !== undefined) return void this.#handleQuotaSwitch(turn, client);
 		if (this.#loadedUnanswered && !turn.abortRequested && isTrajectoryLoss(result, failure)) {
 			void this.#reopenLostTrajectory(client, turn, prompt);
 			return;
 		}
-		const usage = acpUsageOf(result?.usage);
-		addAgyUsage(turn.usage, usage);
+		const usage = acpUsageOf(result?.usage) ?? readAgyFallbackUsage(this.#usageDbPath(), turn.stepCursor);
+		Switch.addAgyUsage(turn.usage, usage);
 		const succeeded = stopReason === "end_turn";
 		if (succeeded) this.#loadedUnanswered = false;
-		pushAgyAssistantEntry({
+		Switch.pushAgyAssistantEntry({
 			entries: this.#entries,
 			nextSeq: () => ++this.#entrySeq,
 			text: turn.text,
@@ -764,7 +755,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	 * agy loaded the resumed session but cannot prompt it (`trajectory not found`): drop the pointer, open a new session
 	 * on the same child and send the same prompt once more. A failure there ends the turn as error, an abort as aborted.
 	 */
-	async #reopenLostTrajectory(client: AgyAcpClient, turn: PendingTurn, prompt: Array<Record<string, unknown>>) {
+	async #reopenLostTrajectory(client: AgyAcpClient, turn: Switch.PendingTurn, prompt: Array<Record<string, unknown>>) {
 		const { log, originKey: origin } = this.#options;
 		log?.warn("agy.acp.trajectory_reset", { origin, sessionId: this.#sessionId });
 		this.#dropSession(false);
@@ -788,8 +779,12 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		this.#abortTurn(turn);
 	}
 
-	async #handleQuotaSwitch(turn: PendingTurn, client: AgyAcpClient): Promise<void> {
-		await handleAgyQuotaSwitch(
+	#usageDbPath(): string | undefined {
+		return agyConversationDbPath(this.#sessionId, this.#appDataDir, this.#options);
+	}
+
+	async #handleQuotaSwitch(turn: Switch.PendingTurn, client: AgyAcpClient): Promise<void> {
+		await Switch.handleAgyQuotaSwitch(
 			{
 				options: this.#options,
 				started: () => this.#started,
@@ -811,7 +806,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	}
 
 	/** Ends `turn` once (a turn a restart cut off too): clears it and the queue, sends its final, wakes an abort. */
-	#finish(turn: PendingTurn, final: Omit<OmpFinal, "usage">): void {
+	#finish(turn: Switch.PendingTurn, final: Omit<OmpFinal, "usage">): void {
 		if (turn.finished) return;
 		turn.finished = true;
 		turn.promptReplied.resolve();
