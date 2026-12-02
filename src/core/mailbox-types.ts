@@ -181,6 +181,8 @@ export interface MailboxDeps {
 	sessionDirFor: (originKey: string, epoch: number) => string;
 	/** Config default model (`provider/id`); fallback when a restored session's model no longer exists. */
 	defaultModel?: string;
+	/** Config default thinking level; restored after a refusal fallback when the origin sets none. */
+	defaultThinking?: string;
 	/**
 	 * Root of pre-heal session backups (`<root>/<originKey encoded>/<UTC timestamp>.jsonl`); the daemon always
 	 * sets it. A session-file heal (restore failed on a removed model) is skipped without it.

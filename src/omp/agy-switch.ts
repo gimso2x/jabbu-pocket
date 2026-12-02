@@ -4,14 +4,7 @@ import type { AgyAccountEntry, AgyAccountPool } from "./agy-account-pool";
 import { type AgyAcpClient, resolveAgyExecutable } from "./agy-acp-client";
 import { toolOutputOf } from "./agy-acp-wire";
 import { type NoticeScanState, resetTurnText } from "./agy-notice";
-import {
-	allAccountsExhaustedError,
-	DEFAULT_QUOTA_BLOCK_MS,
-	EFFORT_SUFFIX,
-	formatQuotaExhaustedError,
-	prependRotationContext,
-	QUOTA_RESET_BUFFER_MS,
-} from "./agy-quota";
+import * as Quota from "./agy-quota";
 import type { AgyToolKeepalive, AgyToolKeepaliveOptions } from "./agy-tool-keepalive";
 import type { OmpEntry, OmpEvent, OmpFinal, OmpTurnUsage, OmpUsage } from "./driver";
 import { OmpDriverError } from "./driver";
@@ -49,6 +42,8 @@ export interface AgyOmpDriverOptions {
 	inboundRoot?: string;
 	/** Shared account pool (`--app-data-dir` isolation + seamless pre-tool retry on 429). */
 	accounts?: AgyAccountPool;
+	/** Root for isolated `agy` conversation stores (tests); defaults to `$GEMINI_HOME` / `~/.gemini`. */
+	geminiDir?: string;
 	/** Provides thread/exchange context when switching to a fresh account session. */
 	rotationContext?: () => string | null;
 	timezone?: string;
@@ -76,6 +71,9 @@ export interface PendingTurn extends NoticeScanState {
 	rateLimit?: string;
 	rateLimitDetail?: string;
 	rateLimitResetMs?: number;
+	promptFingerprinted?: boolean;
+	promptRejected?: boolean;
+	stepCursor?: number;
 	droppedSteers?: number;
 }
 
@@ -133,10 +131,10 @@ export function resolveAgyConfigTarget(params: AgyConfigTargetParams): { modelId
 	const configured = overrideModel ?? userModel ?? accountModel ?? defaultModel;
 	if (configured === undefined) return { ...(level === undefined ? {} : { thinking: level }) };
 	let id = configured;
-	const bare = id.replace(EFFORT_SUFFIX, "");
+	const bare = id.replace(Quota.EFFORT_SUFFIX, "");
 	const fromAccount = overrideModel === undefined && userModel === undefined && accountModel !== undefined;
 	if (!modelValues.includes(id) && bare !== id && modelValues.includes(bare)) {
-		const suffix = EFFORT_SUFFIX.exec(id)?.[1];
+		const suffix = Quota.EFFORT_SUFFIX.exec(id)?.[1];
 		level = userThinking !== undefined ? userThinking : fromAccount ? (suffix ?? level) : (level ?? suffix);
 		id = bare;
 	}
@@ -179,7 +177,7 @@ export function selectLaunchAccount(
 	const accounts = options.accounts;
 	if (accounts === undefined) return {};
 	const picked = accounts.selectAvailable(now);
-	if (picked === null) throw allAccountsExhaustedError(accounts, now, options.timezone);
+	if (picked === null) throw Quota.allAccountsExhaustedError(accounts, now, options.timezone);
 	if (picked === undefined) {
 		const err = accounts.status(now)?.error;
 		if (err !== undefined) throw new OmpDriverError("rpc_error", `agy account pool unavailable: ${err}`);
@@ -302,12 +300,21 @@ export async function handleAgyQuotaSwitch(
 	turn.switchingClient = client;
 	const accounts = host.options.accounts;
 	const current = host.currentAccount();
+	if (turn.promptRejected) {
+		host.options.log?.warn("agy.acp.prompt_rejected", {
+			origin: host.options.originKey,
+			account: current?.name,
+			detail: turn.rateLimitDetail,
+		});
+		host.finish(turn, { opRef: turn.opRef, status: "error", text: "", error: turn.rateLimit });
+		return;
+	}
 	if (accounts === undefined || current === undefined) {
 		host.finish(turn, { opRef: turn.opRef, status: "error", text: "", error: turn.rateLimit });
 		return;
 	}
 	const now = host.now();
-	const resetMs = turn.rateLimitResetMs ?? DEFAULT_QUOTA_BLOCK_MS + QUOTA_RESET_BUFFER_MS;
+	const resetMs = turn.rateLimitResetMs ?? Quota.DEFAULT_QUOTA_BLOCK_MS + Quota.QUOTA_RESET_BUFFER_MS;
 	accounts.markExhausted(current.name, now + resetMs, turn.rateLimitDetail);
 	if (turn.abortRequested || !host.started()) {
 		host.dropSession(true);
@@ -335,7 +342,7 @@ export async function handleAgyQuotaSwitch(
 			retry: false,
 			hadToolCall: turn.hadToolCall,
 		});
-		const error = formatQuotaExhaustedError({
+		const error = Quota.formatQuotaExhaustedError({
 			detail: turn.rateLimitDetail ?? turn.rateLimit ?? "429",
 			hadToolCall: turn.hadToolCall,
 			nextAccount: next?.name,
@@ -354,25 +361,22 @@ export async function handleAgyQuotaSwitch(
 	turn.switching = true;
 	turn.promptReplied = Promise.withResolvers<void>();
 	host.dropSession(false);
+	const abortSwitch = (): void => {
+		turn.usage.rotated = true;
+		host.dropSession(true);
+		host.finish(turn, { opRef: turn.opRef, status: "aborted", text: "", error: "cancelled" });
+	};
 	await host.withRespawnLock(async () => {
 		try {
 			if (host.activeClient() === client) await host.endClient(client);
-			if (!host.started() || turn.abortRequested) {
-				turn.usage.rotated = true;
-				host.dropSession(true);
-				host.finish(turn, { opRef: turn.opRef, status: "aborted", text: "", error: "cancelled" });
-				return;
-			}
+			if (!host.started() || turn.abortRequested) return abortSwitch();
 			const env = buildChildEnv(host.options.env, host.options.baseEnv);
 			const executable = resolveAgyExecutable(host.options.agyExecutable, env);
 			await host.launch(executable, env);
 			const nextClient = host.activeClient();
 			if (!host.started() || turn.abortRequested || !nextClient) {
 				if (nextClient !== undefined) await host.endClient(nextClient);
-				host.dropSession(true);
-				turn.usage.rotated = true;
-				host.finish(turn, { opRef: turn.opRef, status: "aborted", text: "", error: "cancelled" });
-				return;
+				return abortSwitch();
 			}
 			host.options.log?.info("agy.account.switched", {
 				origin: host.options.originKey,
@@ -382,17 +386,13 @@ export async function handleAgyQuotaSwitch(
 				attempt: turn.quotaSwitches,
 			});
 			turn.switching = false;
-			const retryPrompt = prependRotationContext(turn.originalPrompt, host.options.rotationContext?.() ?? null);
+			const retryPrompt = Quota.prependRotationContext(turn.originalPrompt, host.options.rotationContext?.() ?? null);
 			host.sendPrompt(nextClient, turn, retryPrompt, turn.originalPrompt);
 		} catch (error) {
 			host.dropSession(true);
 			turn.usage.rotated = true;
-			host.finish(turn, {
-				opRef: turn.opRef,
-				status: "error",
-				text: "",
-				error: error instanceof Error ? error.message : String(error),
-			});
+			const msg = error instanceof Error ? error.message : String(error);
+			host.finish(turn, { opRef: turn.opRef, status: "error", text: "", error: msg });
 		} finally {
 			turn.switching = false;
 		}

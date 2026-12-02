@@ -19,6 +19,8 @@ const SHORT_WINDOW_RATE_LIMIT =
 
 const THROTTLED = /throttl/i;
 
+export const PROMPT_FINGERPRINT_REJECTED = /\bagy prompt rejected\b|prompt fingerprint refused/i;
+
 /** Provider usage/rate limits (429, rate-limit, too many requests, usage limit, quota, billing exhaustion). */
 export const PROVIDER_LIMIT =
 	/\b429\b|rate[\s_-]?limit|too\s+many\s+requests|usage[\s_-]?(?:limit|cap)|limit\s+exhausted|quota|쿼터\s*초과|resource[\s_-]?exhausted|throttl|insufficient[\s_-]?quota|insufficient\s+(?:balance|credits?)|credits?\s+exhausted|credit\s+balance|no\s+credits?\s+remaining|payment[\s_-]?required/i;

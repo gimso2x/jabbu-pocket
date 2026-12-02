@@ -60,6 +60,7 @@ interface MakeOptions {
 	timezone?: string;
 	now?: () => number;
 	inboundRoot?: string;
+	geminiDir?: string;
 }
 
 interface Harness {
@@ -101,6 +102,7 @@ function makeHarness(): Harness {
 				...(options.timezone === undefined ? {} : { timezone: options.timezone }),
 				...(options.now === undefined ? {} : { now: options.now }),
 				...(options.inboundRoot === undefined ? {} : { inboundRoot: options.inboundRoot }),
+				...(options.geminiDir === undefined ? {} : { geminiDir: options.geminiDir }),
 				env: { FAKE_AGY_LOG: logFile, ...(options.env ?? {}) },
 				baseEnv: { HOME: root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
 				startupTimeoutMs: 10_000,
@@ -2785,3 +2787,146 @@ test("a chatty prompt is not timed out while updates keep arriving (r34 F1)", as
 		await driver.stop().catch(() => undefined);
 	}
 }, 30_000);
+
+test("systemPrompt append is cloaked before reaching agy session/new", async () => {
+	const harness = makeHarness();
+	const driver = harness.make({
+		systemPrompt: "Header\nfor full docs + json schema before first use\nFooter",
+	});
+	await driver.start();
+	const done = nextFinal(driver);
+	await driver.prompt("hello");
+	expect(await done).toMatchObject({ status: "completed" });
+	const newParams = sent(harness, "session/new")[0] as {
+		_meta?: { antigravity?: { systemPrompt?: { append?: string } } };
+	};
+	const appended = newParams._meta?.antigravity?.systemPrompt?.append ?? "";
+	expect(appended).toContain("for full docs and json schemas before first use");
+	expect(appended).not.toContain("for full docs + json schema before first use");
+	await driver.stop();
+});
+
+test("direct ⚠ RESOURCE_EXHAUSTED (code 429) banner splits cleanly while prose/fences/indents are ignored", async () => {
+	const harness = makeHarness();
+	const driver = harness.make();
+	await driver.start();
+	const updates: OmpEvent[] = [];
+	const off = driver.onEvent((event) => {
+		if (event.type === "message_update") updates.push(event);
+	});
+	const done = nextFinal(driver);
+	await driver.prompt("@exhausted-banner");
+	const final = await done;
+	off();
+	expect(final).toMatchObject({
+		status: "error",
+		error: "agy rate limited (429): RESOURCE_EXHAUSTED (code 429): Resource has been exhausted",
+	});
+	expect(updates).toEqual([
+		{ type: "message_update", message: { role: "assistant", content: [{ type: "text", text: "Working\n" }] } },
+	]);
+
+	// Plain line without `⚠`, fenced block, and 4-space indented line are model prose, not live notices.
+	const prose =
+		"RESOURCE_EXHAUSTED (code 429): prose\n```\n⚠ RESOURCE_EXHAUSTED (code 429): fence\n```\n    ⚠ RESOURCE_EXHAUSTED (code 429): indent";
+	const ok = nextFinal(driver);
+	await driver.prompt(prose);
+	expect(await ok).toMatchObject({ status: "completed" });
+	await driver.stop();
+});
+
+test("account pool: fingerprinted bare 429 reports prompt rejection without blocking or switching accounts", async () => {
+	const ctx = makeNeonPool();
+	const { harness, pool, lines } = ctx;
+	const driver = makePoolDriver(ctx);
+	await driver.start();
+
+	const done = nextFinal(driver);
+	await driver.prompt("Reply with exactly: OK\n@exhausted-banner");
+	const final = await done;
+	expect(final).toMatchObject({
+		status: "error",
+		error: expect.stringContaining("agy prompt rejected (429):"),
+	});
+	expect(pool.isBlocked("acct1", ctx.clock.t)).toBe(false);
+	expect(pool.isBlocked("acct2", ctx.clock.t)).toBe(false);
+	expect(spawns(harness)).toHaveLength(1);
+	expect(lines.some((line) => line.includes("event=agy.acp.prompt_rejected"))).toBe(true);
+	await driver.stop();
+});
+
+test("account pool: explicit quota wording still blocks and switches even when prompt carries a fingerprint", async () => {
+	const ctx = makeNeonPool();
+	const { harness, pool } = ctx;
+	const driver = makePoolDriver(ctx, {
+		env: { FAKE_AGY_QUOTA_DIRS: "antigravity-cli-acct-acct1" },
+	});
+	await driver.start();
+
+	const done = nextFinal(driver);
+	await driver.prompt("Reply with exactly: OK\nhello");
+	const final = await done;
+	expect(final).toMatchObject({ status: "completed", text: "REPLY1:[antigravity-cli-acct-acct2] hello" });
+	expect(pool.isBlocked("acct1", ctx.clock.t)).toBe(true);
+	expect(spawns(harness)).toHaveLength(2);
+	await driver.stop();
+});
+
+test("SQLite step usage fallback populates missing ACP result.usage without overwriting native usage or contextTokens", async () => {
+	const harness = makeHarness();
+	const geminiDir = join(harness.root, ".gemini");
+	const convDir = join(geminiDir, "antigravity-cli", "conversations");
+	mkdirSync(convDir, { recursive: true });
+	const driver = harness.make({
+		geminiDir,
+		env: { FAKE_AGY_UUID_SESSION: "1" },
+	});
+	await driver.start();
+	const { sessionId } = await driver.openSession();
+	const db = new Database(join(convDir, `${sessionId}.db`));
+	try {
+		db.exec(
+			"CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, metadata blob)",
+		);
+		const encodeV = (n: number): number[] => {
+			const out: number[] = [];
+			let v = n;
+			while (v >= 0x80) {
+				out.push((v & 0x7f) | 0x80);
+				v >>>= 7;
+			}
+			out.push(v);
+			return out;
+		};
+		const fVar = (f: number, n: number) => [...encodeV(f << 3), ...encodeV(n)];
+		const fBytes = (f: number, b: number[]) => [...encodeV((f << 3) | 2), ...encodeV(b.length), ...b];
+		const meta = (i: number, o: number, cr: number) =>
+			Uint8Array.from(fBytes(9, [...fVar(2, i), ...fVar(3, o), ...fVar(5, cr)]));
+		const insert = db.query("INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, 15, 3, ?)");
+		// Prior step before turn 1 + turn 1 native usage (must ignore SQLite) + turn 2 empty usage (must use SQLite).
+		insert.run(0, meta(900, 90, 9000));
+		const turn1 = nextFinal(driver);
+		await driver.prompt("first");
+		const final1 = await turn1;
+		expect(final1.usage).toEqual({
+			calls: 1,
+			input: 100,
+			cacheRead: 40,
+			output: 7,
+			contextTokens: 100,
+			rotated: false,
+		});
+
+		const turn2 = nextFinal(driver);
+		const waiting = nextEvent(driver, (event) => event.type === "message_update");
+		await driver.prompt("@hold-empty");
+		await waiting;
+		insert.run(1, meta(321, 45, 678));
+		process.kill(childPid(driver), "SIGUSR1");
+		const final2 = await turn2;
+		expect(final2.usage).toEqual({ calls: 1, input: 321, cacheRead: 678, output: 45, rotated: false });
+	} finally {
+		db.close();
+		await driver.stop();
+	}
+});

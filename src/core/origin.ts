@@ -47,6 +47,7 @@ export interface OriginRouterDeps {
 	sessionsRoot: string;
 	/** Config default model (`provider/id`); fallback when a restored session's model no longer exists. */
 	defaultModel?: string;
+	defaultThinking?: string;
 	/** Root of pre-heal session backups; passed to every mailbox (`MailboxDeps.sessionBackupsRoot`). */
 	sessionBackupsRoot?: string;
 	idleStopMs?: number;
