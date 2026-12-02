@@ -209,4 +209,21 @@ describe("자리 줄이 턴에 들어가는 방식 (mailbox)", () => {
 		await router.mailbox(THREAD_ORIGIN).resumePending();
 		expect(calls("prompt:")[0]).toContain(`${BLOCK_HEAD}\n\`\`\`\n자리: #배포-알림`);
 	});
+
+	test("같은 세션에서 자리·설명이 그대로면 후속 턴에는 생략하고 바뀌거나 새 세션이면 다시 넣는다", async () => {
+		place = { channelName: "루트" };
+		await router.route(msg(CHANNEL_ORIGIN, `${CH}:-`, "첫째"));
+		expect(calls("prompt:")[0]).toContain(`${BLOCK_HEAD}\n\`\`\`\n자리: #루트`);
+
+		await router.route(msg(CHANNEL_ORIGIN, `${CH}:-`, "둘째"));
+		expect(calls("prompt:")[1]).toBe("prompt:둘째");
+
+		place = { channelName: "루트", topic: "새 설명" };
+		await router.route(msg(CHANNEL_ORIGIN, `${CH}:-`, "셋째"));
+		expect(calls("prompt:")[2]).toContain("채널 설명: 새 설명");
+
+		await router.route(msg(CHANNEL_ORIGIN, `${CH}:-`, "/new-jabbu"));
+		await router.route(msg(CHANNEL_ORIGIN, `${CH}:-`, "넷째"));
+		expect(calls("prompt:")[3]).toContain(`${BLOCK_HEAD}\n\`\`\`\n자리: #루트`);
+	});
 });
