@@ -223,6 +223,8 @@ function addOpenWork(lanes: LaneRow[], tasks: TaskRow[], link: Link, add: Add): 
 	}
 	for (const task of tasks) {
 		const state = task.land?.state;
+		// A closed task's leftover landing state is no decision: `tasks land` only retries a task in review.
+		if (task.status === "done" || task.status === "cancelled") continue;
 		if (state !== "held" && state !== "blocked") continue;
 		add("decisions", {
 			text: `${task.title}: PR 착지 ${state === "held" ? "보류" : "막힘"}${task.land?.reason === undefined ? "" : ` — ${task.land.reason}`}`,

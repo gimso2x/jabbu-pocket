@@ -194,6 +194,9 @@ describe("collectBrief", () => {
 		seedLane("stuck", [], { meta: { land: { state: "blocked", attempts: 2, reason: "더러운 체크아웃" } } });
 		seedLane("done", [], { meta: { land: { state: "landed", attempts: 0 } } });
 		seedTask("T-20261201-07", "review", null, { mode: "pr", state: "held", requestedBy: "owner", prLand: {} });
+		// Closed by the owner: a landing state left behind is no longer a decision (`tasks land` needs review).
+		seedTask("T-20261201-08", "done", now - 90 * HOUR, { mode: "pr", state: "blocked", reason: "옛 막힘", prLand: {} });
+		seedTask("T-20261201-09", "cancelled", now - 90 * HOUR, { mode: "pr", state: "held", prLand: {} });
 		db.query(
 			"INSERT INTO deliveries (origin_key, op_ref, part, thread_ref, body, state, next_at, created_at, last_error) VALUES ('jabbu/work/wait', 'op1', 0, ?, 'b', 'failed_ambiguous', 0, ?, '타임아웃')",
 		).run(`${CHANNEL}:${THREAD}`, now - 100 * HOUR);
@@ -207,6 +210,7 @@ describe("collectBrief", () => {
 		expect(texts.some((t) => t.startsWith("전달 불명 #1") && t.includes("타임아웃"))).toBe(true);
 		expect(texts.some((t) => t.startsWith("불확실 입력 m1") && t.includes("send_interrupted"))).toBe(true);
 		expect(texts.some((t) => t.includes("done"))).toBe(false);
+		expect(texts.some((t) => t.includes("T-20261201-08") || t.includes("T-20261201-09"))).toBe(false);
 		const ambiguous = section(brief(HOUR), "decisions")?.items.find((i) => i.text.startsWith("전달 불명"));
 		expect(ambiguous?.lane).toBe("wait");
 	});
@@ -340,7 +344,12 @@ describe("morningBrief config", () => {
 			cron: "30 7 * * 1-5",
 			since: "12h",
 		});
-		for (const bad of [{ cron: "nope" }, { cron: 5 }, { since: "12" }, { since: "0h" }, { extra: 1 }, "x"]) {
+		expect(morningBriefOf("c.json", { channel: "100200300" })).toEqual({
+			cron: "0 9 * * *",
+			channel: "100200300",
+		});
+		const bads = [{ cron: "nope" }, { cron: 5 }, { since: "12" }, { since: "0h" }, { extra: 1 }, "x"];
+		for (const bad of [...bads, { channel: "#리포트" }, { channel: 1573 }]) {
 			expect(() => morningBriefOf("c.json", bad)).toThrow(ConfigError);
 		}
 		expect(parseBriefSince("90m")).toBe(90 * 60_000);

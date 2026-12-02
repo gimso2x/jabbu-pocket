@@ -137,6 +137,15 @@ describe("DaemonMorningBrief schedule", () => {
 		expect(notices).toHaveLength(1);
 	});
 
+	test("morningBrief.channel sends the brief to that Discord channel instead of the alert target", async () => {
+		config.morningBrief = { cron: "0 9 * * *", channel: "1573" };
+		await tick();
+		now = SLOT + MIN;
+		await tick();
+		expect(notices).toHaveLength(1);
+		expect(notices[0]).toStartWith("1573|아침 브리핑 (");
+	});
+
 	test("the posted text honours morningBrief.since", async () => {
 		config.morningBrief = { cron: "0 9 * * *", since: "6h" };
 		await tick();

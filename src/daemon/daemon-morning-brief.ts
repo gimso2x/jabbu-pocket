@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { collectBrief } from "../brief/collect";
 import { renderBrief } from "../brief/render";
+import type { ChannelAdapter } from "../channel/adapter";
 import { DEFAULT_BRIEF_SINCE, parseBriefSince } from "../config-morning-brief";
 import { firesBetween, parseCron } from "../monitors/cron";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../ops/atomic-write";
@@ -41,6 +42,14 @@ export class DaemonMorningBrief {
 		return this.#queue;
 	}
 
+	/** `morningBrief.channel`이 있으면 그 Discord 채널, 없으면 오너 알림 대상. */
+	#target(channel: string | undefined): { adapter: ChannelAdapter; channel: string } | undefined {
+		if (channel === undefined) return ownerTarget(this.#ctx, "morning_brief");
+		const discord = this.#ctx.adapters.get("discord");
+		if (discord === undefined) this.#ctx.log.warn("morning_brief_channel_unbound", { channel });
+		return discord === undefined ? undefined : { adapter: discord, channel };
+	}
+
 	async #tick(): Promise<void> {
 		const { config, statfs, hostLoad } = this.#ctx.options;
 		const brief = config.morningBrief;
@@ -60,7 +69,7 @@ export class DaemonMorningBrief {
 			writeFileAtomic(stamp, `ts=${new Date(now).toISOString()}\n`, PRIVATE_DURABLE);
 			return;
 		}
-		const owner = ownerTarget(this.#ctx, "morning_brief");
+		const owner = this.#target(brief.channel);
 		if (owner === undefined) return;
 		const sinceMs = parseBriefSince(brief.since ?? DEFAULT_BRIEF_SINCE) ?? parseBriefSince(DEFAULT_BRIEF_SINCE) ?? 0;
 		const report = collectBrief({
