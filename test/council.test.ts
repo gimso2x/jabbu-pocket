@@ -3,7 +3,7 @@ import { ConfigError } from "../src/config";
 import { councilOf } from "../src/config-council";
 import { parseCommand } from "../src/core/types";
 import { LIVE_FIELDS } from "../src/daemon/reload-fields";
-import { type CouncilCall, type CouncilCallInput, runCouncil } from "../src/dispatch/council";
+import { type CouncilCall, type CouncilCallInput, oneLine, runCouncil } from "../src/dispatch/council";
 import { COUNCIL_UNCONFIGURED_TEXT, CouncilService, type CouncilServiceDeps } from "../src/dispatch/council-run";
 import { runOmpPrintJson } from "../src/dispatch/omp-json";
 
@@ -303,5 +303,19 @@ describe("council config and command", () => {
 		expect(LIVE_FIELDS).toContain("council");
 		expect(parseCommand("!council 왜 하늘은 파랗지?")).toEqual({ kind: "council", arg: "왜 하늘은 파랗지?" });
 		expect(parseCommand("!council")).toEqual({ kind: "council", arg: "" });
+	});
+});
+
+describe("oneLine", () => {
+	test("제목·굵은 글씨 머리말은 건너뛰고 첫 본문 줄을 고른다", () => {
+		expect(oneLine("## 작은 팀 백엔드 선택 권고:**\n\n**SQLite로 시작**하고 필요할 때 옮기세요.")).toBe(
+			"SQLite로 시작하고 필요할 때 옮기세요.",
+		);
+		expect(oneLine("**결론:**\n- Postgres를 고르세요")).toBe("Postgres를 고르세요");
+	});
+	test("본문 줄이 없으면 첫 줄, 빈 답이면 표지", () => {
+		expect(oneLine("# 제목만")).toBe("제목만");
+		expect(oneLine("\n  \n")).toBe("(빈 답)");
+		expect(oneLine("가".repeat(120))).toHaveLength(100);
 	});
 });

@@ -96,13 +96,23 @@ export function synthPrompt(
 	].join("\n\n");
 }
 
-/** 답의 첫 의미 있는 줄 하나(마크다운 표지 제거, 100자). */
+/** 제목(`#`)이나 굵은 글씨뿐인 줄: 요약이 아니라 머리말이다. */
+const isHeading = (raw: string): boolean => /^\s*#/.test(raw) || /^\s*\*\*[^*]+\*\*[:：]?\s*$/.test(raw);
+
+/** 답의 첫 본문 줄 하나(제목 줄은 건너뛰고 마크다운 표지 제거, 100자). 본문 줄이 없으면 첫 줄. */
 export function oneLine(text: string): string {
-	const line =
-		text
-			.split("\n")
-			.map((raw) => raw.replace(/^[\s#>*\-•`]+/, "").trim())
-			.find((raw) => raw !== "") ?? "(빈 답)";
+	const lines = text
+		.split("\n")
+		.map((raw) => ({
+			heading: isHeading(raw),
+			clean: raw
+				.replace(/^[\s#>*\-•`]+/, "")
+				.replace(/\*\*/g, "")
+				.replace(/[\s*`_:：]+$/, "")
+				.trim(),
+		}))
+		.filter((line) => line.clean !== "");
+	const line = (lines.find((candidate) => !candidate.heading) ?? lines[0])?.clean ?? "(빈 답)";
 	return line.length > 100 ? `${line.slice(0, 99)}…` : line;
 }
 
