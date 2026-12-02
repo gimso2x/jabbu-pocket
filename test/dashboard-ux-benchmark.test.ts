@@ -120,6 +120,22 @@ describe("P0 & P1 dashboard UX improvements", () => {
 		expect(PAGE_CSS).toContain("@media (max-width:1023px){.hint-bar{display:none}");
 	});
 
+	test("P2 polish: clamped titles, two-line quota rows, 28px tap targets, and unfolded flow cards at full opacity", () => {
+		// Long titles wrap to two lines instead of clipping at one, and a code span never hides the tail.
+		expect(PAGE_CSS).toMatch(/\.card-title\s*\{[^}]*white-space:\s*normal[^}]*line-clamp:\s*2/);
+		expect(PAGE_CSS).toMatch(/\.ch-recent\s*\{[^}]*white-space:\s*normal[^}]*line-clamp:\s*2/);
+		// The quota label gets the whole first row; the meter moves to its own row so `Claude·GPT 5시간` fits.
+		expect(PAGE_CSS).toMatch(/\.quota-row \.quota-name\s*\{[^}]*grid-area:\s*1 \/ 1/);
+		expect(PAGE_CSS).toMatch(/\.quota-row \.meter\s*\{[^}]*grid-area:\s*2 \/ 1 \/ 3 \/ -1/);
+		// Small controls reach 28px on desktop and 36px on coarse pointers.
+		expect(PAGE_CSS).toMatch(/\.rail-link\{[^}]*min-height:\s*28px/);
+		expect(PAGE_CSS).toMatch(/\.closed summary,[^{]*\{[^}]*min-height:\s*28px/);
+		expect(PAGE_CSS).toMatch(/@media \(pointer:coarse\)\{\.rail-link[^{]*\{min-height:36px/);
+		// A folded chain that the reader opened is no longer dimmed, and its summary row shows hover feedback.
+		expect(PAGE_CSS).toContain(".flow-card.is-closed:has(> .flow-fold[open]){opacity:1}");
+		expect(PAGE_CSS).toMatch(/\.flow-fold-sum:hover\s*\{\s*background:/);
+	});
+
 	test("P1 flow: removes 2-line legend, folds closed chains into 1-line details, auto-opens selected closed task", () => {
 		const chains = [
 			flowChain("open-1", "T-OPEN", "T-OPEN"),
@@ -134,6 +150,9 @@ describe("P0 & P1 dashboard UX improvements", () => {
 		expect(html).toContain("data-flow-closed-toggle");
 		expect(html).toContain('<details class="flow-fold" id="flow-closed-1">');
 		expect(html).toContain('<details class="flow-fold" id="flow-closed-2">');
+		// A folded chain names what it did: its TASK titles, not only the request title every chain repeats.
+		expect(html).toContain('<span class="flow-tasks" title="작업 T-C1">작업 T-C1</span>');
+		expect(html).not.toContain('<span class="flow-tasks" title="작업 T-OPEN">');
 		const withSel = renderDashboardMain(snap, undefined, NOW, { view: "flow", selected: "T-C2" });
 		expect(withSel).toContain('<details class="flow-fold" id="flow-closed-2" open>');
 		expect(withSel).toContain('<details class="flow-fold" id="flow-closed-1">');
