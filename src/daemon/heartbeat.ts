@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
+import type { SloRecorder } from "../ops/slo-recorder";
 import { readStampFields, writeAtomic0600 } from "../ops/stamp";
 
 /** The histogram type `monitorEventLoopDelay` returns (derived: bun-types does not export `IntervalHistogram`). */
@@ -68,6 +69,7 @@ function writeHeartbeatAtomic(path: string, content: string): void {
 export class SweepHeartbeatWriter {
 	readonly #homeDir: string;
 	readonly #histogram: LoopHistogram;
+	slo: SloRecorder | undefined;
 
 	constructor(homeDir: string) {
 		this.#homeDir = homeDir;
@@ -87,6 +89,7 @@ export class SweepHeartbeatWriter {
 			join(this.#homeDir, SWEEP_HEARTBEAT_FILE),
 			`ts=${new Date(now).toISOString()} loop_ms=${loopMs}${connections} draining=${state.draining ? 1 : 0}\n`,
 		);
+		this.slo?.tick(now);
 		return loopMs;
 	}
 

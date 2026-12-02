@@ -44,6 +44,8 @@ import { HERDR_HEALTH_CHECK_MS, type HerdrHealthProbe } from "../ops/herdr-healt
 import { resolvedCeiling } from "../ops/host-resources";
 import { hostSessionsInfo } from "../ops/host-sessions";
 import { sweepMedia } from "../ops/media-prune";
+import { SloRecorder } from "../ops/slo-recorder";
+import { readSlo } from "../ops/slo-store";
 import { turnNoteRepos } from "../ops/turn-heads";
 import { redact } from "../redact";
 import { ApprovalBroker } from "../safety/approval";
@@ -355,6 +357,7 @@ export class Daemon {
 		store.setPeerCallPolicy(peerCallPolicyOf(config));
 		store.setAlertChannel({ discord: config.channels.discord?.alertChannelId });
 		this.#store = store;
+		this.#heartbeat.slo = new SloRecorder(config.homeDir, this.#clock.now(), log);
 		seedEstablishedOnboarding(store, log);
 		// The wiki result notes; `config.wikiNotes` is read on every use, so a reload turns them on or off.
 		const wikiNotes = new WikiNotes({
@@ -1151,11 +1154,12 @@ export class Daemon {
 			packageVersion(),
 			this.#loadedHead,
 		);
-		const withFreeze = {
+		const withFreeze: StatusReport = {
 			...report,
 			...frozenField(this.#options.config.homeDir),
 			log: logHealth(this.#options.config.homeDir),
 		};
+		withFreeze.slo = readSlo(this.#options.config.homeDir, this.#clock.now());
 		withFreeze.hostSessions = hostSessionsInfo(gateOptionsFromConfig(this.#options.config).hostSessionCeiling);
 		const agyAccounts = this.#options.agyStatus?.();
 		if (agyAccounts !== undefined) withFreeze.agyAccounts = agyAccounts;
@@ -1266,6 +1270,7 @@ export class Daemon {
 		this.#landing.stop();
 		await this.#taskGates?.stop();
 		await Promise.all([this.#checkRunner?.stop(), this.#remoteCheckRunner?.stop()]);
+		this.#heartbeat?.slo?.close();
 		this.#heartbeat?.stop();
 		this.#heartbeat = undefined;
 		installProcessAudit(undefined);

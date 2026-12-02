@@ -6,6 +6,7 @@ import { type FreezeState, readFreeze } from "../ops/freeze";
 import { assertRegularLedger, type ConfigGateOptions, collectGates } from "../ops/gates";
 import type { HostLoadReader, StatfsReader } from "../ops/host-resources";
 import { type HostSessionsInfo, hostSessionsInfo } from "../ops/host-sessions";
+import { readSlo } from "../ops/slo-store";
 import { type DeliveryState, INBOUND_COUNT_SQL, type InboundState, type Store } from "../store/db";
 import { formatLedgerErrorDetail } from "../store/sqlite-error";
 import type { DetachedAdapter } from "./adapter-loss";
@@ -44,6 +45,7 @@ export interface StatusReport {
 	agyAccounts?: AgyAccountsStatus;
 	/** Live log file (`<home>/logs/jabbu.log`): path, size and writability; absent before the first daemon start. */
 	log?: LogHealth;
+	slo?: ReturnType<typeof readSlo> | undefined; // 7-day availability, restarts, failed turns by cause
 	detachedAdapters?: DetachedAdapter[]; // chat adapters dropped since boot; absent when none lost
 }
 
@@ -86,10 +88,7 @@ function ledgerFrom(counts: Partial<Record<DeliveryState, number>>): StatusRepor
 	};
 }
 
-export interface LiveOrigin {
-	ompPid: number | null;
-	busy: boolean;
-}
+export type LiveOrigin = Pick<OriginStatus, "ompPid" | "busy">;
 
 export function frozenField(homeDir: string): { frozen?: FreezeState } {
 	const frozen = readFreeze(homeDir);
@@ -162,7 +161,7 @@ export function readStatusFromDb(
 ): StatusReport {
 	const openGates = (): OpenGateSummary[] => openGateSummary(dbPath, Date.now(), gateOptions, hostLoad, statfs);
 	let db: Database | undefined;
-	let counts: Pick<StatusReport, "inbound" | "ledger" | "origins" | "monitors">;
+	let counts: Pick<StatusReport, "inbound" | "ledger" | "origins" | "monitors" | "slo">;
 	try {
 		assertRegularLedger(dbPath);
 		db = new Database(dbPath, { readonly: true, strict: true });
@@ -205,7 +204,7 @@ type StateCount<S extends string> = { state: S; n: number };
 type OriginRow = { origin_key: string; epoch: number };
 
 /** Inbound and delivery counts, origins and monitors of a read-only handle; throws on an unreadable ledger. */
-function readCoreCounts(db: Database): Pick<StatusReport, "inbound" | "ledger" | "origins" | "monitors"> {
+function readCoreCounts(db: Database): Pick<StatusReport, "inbound" | "ledger" | "origins" | "monitors" | "slo"> {
 	// No prototype: a stored state named `__proto__` is counted like any other, not swallowed by the setter (qa-l #11).
 	const inbound = Object.assign(Object.create(null) as Record<InboundState, number>, emptyInbound());
 	for (const row of db.query(INBOUND_COUNT_SQL).all() as StateCount<InboundState>[]) inbound[row.state] = row.n;
@@ -214,7 +213,8 @@ function readCoreCounts(db: Database): Pick<StatusReport, "inbound" | "ledger" |
 	for (const row of deliveryRows as StateCount<DeliveryState>[]) deliveryCounts[row.state] = row.n;
 	const originRows = db.query("SELECT origin_key, epoch FROM origins ORDER BY origin_key").all() as OriginRow[];
 	const origins = originRows.map((r) => ({ originKey: r.origin_key, epoch: r.epoch, ompPid: null, busy: false }));
-	return { inbound, ledger: ledgerFrom(deliveryCounts), origins, monitors: readMonitorsStatus(db) };
+	const ledger = ledgerFrom(deliveryCounts);
+	return { inbound, ledger, origins, monitors: readMonitorsStatus(db), slo: readSlo(dirname(db.filename), Date.now()) };
 }
 
 /** Monitor count and next fire from a read-only handle; a database that predates monitors has none. */
