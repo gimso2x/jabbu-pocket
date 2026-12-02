@@ -5,6 +5,7 @@
 ## Unreleased
 
 - 역할별 soul: `<홈>/workspace/souls/<role>.md`(`lane`·`task`·`review`·`monitor`, 역할당 4KB)를 그 역할의 세션에 `[역할 정체성(<role>)]` 절로 붙입니다. `monitor.md`는 모니터의 기본 `soul.md`를 대신하고, `task.md`는 [TASK] 워커 프롬프트 본문에 실려 원격 호스트에도 갑니다. 파일이 없으면 동작이 그대로이고, doctor가 알 수 없는 role 파일을 경고합니다.
+- 대화: `workspace/context-map.md`(저장소·문서·서버 위치 지도)를 채팅 세션에 `[컨텍스트맵]` 절로 싣고(8KB), 작업 레인·[TASK] 워커에는 경로만 알립니다. `jabbu-pocket skillmap [--days N] [--write]`가 끝난 작업의 등급·워커별 성공률 표를 만들고(`workspace/skill-map.md`), 데몬이 하루 한 번 갱신해 `jabbu_dispatch` 설명에 경로를 붙입니다
 - 개발: 테스트가 실제 호스트의 omp 세션 수에 흔들리지 않습니다. 호스트 읽기(`HostLoadReader`)에 프로세스 목록(`procCmdlines`)을 넣고 테스트 기본값(`IDLE_HOST_LOAD`)은 세션 0개로 두어, 호스트에 omp 세션이 8개 이상이면 레인·TASK 시작 테스트 수십 건이 `시작 거부: 호스트 omp 세션`으로 깨지던 것을 막습니다.
 - [TASK]: 작업 레인처럼 [TASK] 스레드 이름 앞에도 상태 단어를 붙입니다. 그 스레드의 TASK 중 하나라도 일하는 중이면 `[working]`, 열린 TASK가 모두 막힘·리뷰 대기면 `[waiting]`, 마지막 열린 TASK가 닫히면 `[done]`이고, 단어가 바뀔 때만 이름을 고칩니다(1분 스윕 끝에서). 데몬이 꺼진 사이 닫힌 TASK의 스레드는 그대로 둡니다.
 - [TASK]: PR 착지가 멈춘 카드(`⛔ PR 착지 멈춤/보류`)에 `PR 다시 올리기`만 있던 것을 `워커가 고치기`·`PR 다시 올리기`·`취소` 세 버튼으로 늘렸습니다. `워커가 고치기`는 멈춘 사유를 오너 답으로 스레드에 넣어 워커에게 고치게 하고, 고친 뒤 다시 착지합니다.

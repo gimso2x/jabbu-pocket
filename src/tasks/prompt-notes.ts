@@ -19,5 +19,5 @@ export function notePrompt(
 export function taskSoulOf(deps: { soulFiles?: Pick<PersonaFiles, "souls" | "secrets">; log: TaskChatLog }): string {
 	return roleSoulPrompt("task", deps.soulFiles, (error, path) =>
 		deps.log.warn("persona_unreadable", { path, error: String(error) }),
-	);
+	).trim();
 }

@@ -11,6 +11,7 @@ import { diskHeadroom, resolvedCeiling } from "../ops/host-resources";
 import { answerDialog } from "../safety/choice";
 import { buildHostTools, type HostToolDef, PEER_TOOL_DENIED } from "../safety/host-tools";
 import type { FloorsSurface } from "../safety/prompt";
+import { contextMapFile } from "../safety/prompt-files";
 import type { HerdrPromptInput } from "../store/db-rows";
 import { offsetLabel } from "../time";
 import { approvalOf, type DaemonContext } from "./daemon-context";
@@ -142,6 +143,7 @@ function hostToolSet(ctx: DaemonContext, originKey: string, peerTouched: boolean
 						headless: taskMailboxPort(ctx),
 						now: () => ctx.clock.now(),
 						timezone: config.timezone,
+						contextMap: contextMapFile(config.homeDir),
 						idStart: () => ctx.options.config.idStart, // live: each new [TASK] reads it
 						...(config.recordsRepo === undefined ? {} : { recordsRepo: config.recordsRepo }),
 						...(ctx.options.statfs === undefined

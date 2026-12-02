@@ -14,6 +14,7 @@ import {
 import type { Store } from "../store/db";
 import { DEFAULT_GATE_SWEEP_MS } from "./daemon-constants";
 import { adapterOfConversation, approvalOf, type DaemonContext } from "./daemon-context";
+import { refreshSkillMap } from "./daemon-skillmap";
 
 /** The background skill review (`!distill`) and the improvement-candidate pass of the sweep. */
 export class DaemonSkillReview {
@@ -56,6 +57,7 @@ export class DaemonSkillReview {
 	 * frozen, draining or a previous pass (its cards) is still running. The daemon never edits rules or persona here.
 	 */
 	maybeProposeCandidates(): void {
+		refreshSkillMap(this.#ctx, this.#stopped); // the daily skill map rides on the same sweep step
 		const config = this.#ctx.options.config;
 		const settings = resolveCandidates(config.candidates);
 		const gate = {

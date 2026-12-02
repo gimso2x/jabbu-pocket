@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { checkInjectedFiles } from "../src/daemon/doctor";
 import type { ProcessRunner } from "../src/dispatch/omp";
 import { reviewSubject } from "../src/lanes/review";
-import { floorsSystemPrompt, type PersonaFiles } from "../src/safety/prompt";
+import type { Logger } from "../src/log";
+import { floorsSystemPrompt, type PersonaFiles, spawnSystemPrompt } from "../src/safety/prompt";
 import { ROLE_SOUL_MAX_BYTES, roleSoulPrompt, soulFilesOf } from "../src/safety/prompt-files";
 import { buildTaskPrompt } from "../src/tasks/prompt";
 import { taskSoulOf } from "../src/tasks/prompt-notes";
@@ -103,6 +104,53 @@ describe("role souls in the system prompt", () => {
 		const prompt = floorsSystemPrompt(SECRETS, LANE, files(), (error) => errors.push((error as { code: string }).code));
 		expect(prompt).not.toContain("TEST-token-0");
 		expect(errors).toEqual(["ESECRET"]);
+	});
+});
+
+describe("role soul together with the context map", () => {
+	const quiet = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } as unknown as Logger;
+
+	test("a lane gets its role soul, then the context-map pointer, then the dynamic floors", () => {
+		const map = join(home, "workspace", "context-map.md");
+		writeFileSync(map, "저장소 지도");
+		soul("lane", "레인 정체성");
+		const sessionDir = join(home, "sessions", "e1");
+		const prompt = spawnSystemPrompt({
+			secretsDir: SECRETS,
+			originKey: LANE,
+			sessionDir,
+			files: { ...files(), contextMap: map },
+			now: 0,
+			log: quiet,
+		});
+		const soulAt = prompt.indexOf("[역할 정체성(lane)]");
+		const mapAt = prompt.indexOf("[컨텍스트맵]");
+		expect(soulAt).toBeGreaterThan(0);
+		expect(mapAt).toBeGreaterThan(soulAt);
+		expect(prompt).toContain(map);
+		expect(prompt).not.toContain("저장소 지도"); // a lane is told the path, never the content
+	});
+
+	test("a TASK prompt carries the map pointer in its header and the task soul ahead of the instruction", () => {
+		const map = join(home, "workspace", "context-map.md");
+		writeFileSync(map, "지도");
+		soul("task", "워커 정체성");
+		const prompt = buildTaskPrompt({
+			mode: "new",
+			taskId: "T-1",
+			worktree: "/w",
+			branch: "task/T-1",
+			docsDir: "/w/docs/tasks/T-1",
+			recordsInRepo: true,
+			instruction: "지시문 본문",
+			contextMap: map,
+			roleSoul: taskSoulOf({ soulFiles: soulFilesOf(home), log: { warn: () => {} } }),
+			timezone: "Asia/Seoul",
+			now: 0,
+		});
+		const at = [prompt.indexOf("[컨텍스트맵]"), prompt.indexOf("[역할 정체성(task)]"), prompt.indexOf("지시문 본문")];
+		expect(at.every((n) => n > 0)).toBe(true);
+		expect(at).toEqual([...at].sort((a, b) => a - b));
 	});
 });
 
