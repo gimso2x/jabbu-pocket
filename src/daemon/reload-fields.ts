@@ -34,6 +34,8 @@ export const LIVE_FIELDS = [
 	"quotaGate",
 	// The daemon's sweep reads cron and since on every beat, so adding, changing or removing the block applies at once.
 	"morningBrief",
+	// Each `!council` command reads it when it starts, never a captured copy.
+	"council",
 	// The lane manager reads `lanes.models` at every lane start.
 	"lanes",
 	// The candidate pass reads it on every sweep.

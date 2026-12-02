@@ -13,6 +13,7 @@ import {
 	type WorkerAgyConfig,
 	workerAgyOf,
 } from "./config-agy";
+import { type CouncilConfig, councilOf } from "./config-council";
 import { validateDashboardExtras } from "./config-dashboard";
 import { assertNoDuplicateKeys } from "./config-json";
 import { type MorningBriefConfig, morningBriefOf } from "./config-morning-brief";
@@ -202,6 +203,7 @@ export interface JabbuConfig {
 	/** Per-provider quota gate for new lanes and [TASK] starts (`holdPct`, `pollMinutes`, `providers`). */
 	quotaGate?: QuotaGateConfig;
 	morningBrief?: MorningBriefConfig;
+	council?: CouncilConfig;
 	/** herdr switch: `{}` enables herdr/taskSpec and [TASK] sweep (`bin` overrides path). */
 	herdr?: { bin?: string };
 	/**
@@ -706,6 +708,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	const costCap = costCapOf(configPath, root.costCap);
 	const quotaGate = quotaGateOf(configPath, root.quotaGate);
 	const morningBrief = morningBriefOf(configPath, root.morningBrief);
+	const council = councilOf(configPath, root.council);
 
 	const lanes = root.lanes;
 	const keptLanes: Record<string, unknown> = {};
@@ -1082,6 +1085,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	if (costCap !== undefined) config.costCap = costCap;
 	if (quotaGate !== undefined) config.quotaGate = quotaGate;
 	if (morningBrief !== undefined) config.morningBrief = morningBrief;
+	if (council !== undefined) config.council = council;
 	if (restartNotice !== undefined) config.restartNotice = restartNotice;
 	if (recallEnabled !== undefined) config.recallEnabled = recallEnabled;
 	if (hostTools !== undefined) config.hostTools = hostTools;

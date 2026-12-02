@@ -32,6 +32,7 @@ export interface OriginRouterDeps {
 	usageProvider?: MailboxDeps["usageProvider"];
 	/** Passed to every mailbox: the `!distill` answer; see `MailboxDeps`. */
 	distillProvider?: MailboxDeps["distillProvider"];
+	councilProvider?: MailboxDeps["councilProvider"];
 	/** Per origin: the cached place of a chat origin (see `MailboxDeps.conversationContext`); `undefined`: none. */
 	conversationContext?: (originKey: string) => ConversationContext | undefined;
 	/** Passed to every mailbox: whether a turn prompt may carry channel-scoped recall; see `MailboxDeps`. */

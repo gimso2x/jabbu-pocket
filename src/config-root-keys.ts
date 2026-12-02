@@ -28,6 +28,7 @@ export const ROOT_KEYS = new Set([
 	"costCap",
 	"quotaGate",
 	"morningBrief",
+	"council",
 	"herdr",
 	"workerOmpArgs",
 	"workerAgy",

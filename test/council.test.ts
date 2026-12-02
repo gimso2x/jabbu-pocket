@@ -1,0 +1,321 @@
+import { describe, expect, test } from "bun:test";
+import { ConfigError } from "../src/config";
+import { councilOf } from "../src/config-council";
+import { parseCommand } from "../src/core/types";
+import { LIVE_FIELDS } from "../src/daemon/reload-fields";
+import { type CouncilCall, type CouncilCallInput, oneLine, runCouncil } from "../src/dispatch/council";
+import { COUNCIL_UNCONFIGURED_TEXT, CouncilService, type CouncilServiceDeps } from "../src/dispatch/council-run";
+import { runOmpPrintJson } from "../src/dispatch/omp-json";
+
+const MODELS = ["a/one", "b/two", "c/three"];
+
+/** Fake runner: records every call; the answer of a model is `answer from <model>` unless `fail` names it. */
+function fakeCall(fail: Record<string, string> = {}) {
+	const calls: CouncilCallInput[] = [];
+	const call: CouncilCall = async (input) => {
+		calls.push(input);
+		const failure = fail[`${input.model}:${input.stage}`] ?? fail[input.model];
+		if (failure === "timeout") return { ok: false, output: "", timedOut: true };
+		if (failure !== undefined) return { ok: false, output: "", failure };
+		return { ok: true, output: `${input.stage} from ${input.model.replace("/", "-")}` };
+	};
+	return { call, calls };
+}
+
+describe("runCouncil", () => {
+	test("runs answer, critique, synth in order and synthModel defaults to models[0]", async () => {
+		const { call, calls } = fakeCall();
+		const outcome = await runCouncil({ config: { models: MODELS }, question: "Q?", call });
+		expect(outcome.ok).toBe(true);
+		expect(calls.map((c) => c.stage)).toEqual([
+			"answer",
+			"answer",
+			"answer",
+			"critique",
+			"critique",
+			"critique",
+			"synth",
+		]);
+		expect(calls.at(-1)?.model).toBe("a/one");
+		expect(outcome.text).toContain("synth from a-one");
+		expect(outcome.text).toContain("• b/two(B): answer from b-two");
+	});
+
+	test("independent answers get only the question, not another model's answer", async () => {
+		const { call, calls } = fakeCall();
+		await runCouncil({ config: { models: MODELS }, question: "Q-UNIQUE?", call });
+		for (const c of calls.filter((x) => x.stage === "answer")) {
+			expect(c.task).toContain("Q-UNIQUE?");
+			expect(c.task).not.toContain("answer from");
+		}
+	});
+
+	test("critique prompts show other answers anonymously and omit the model's own", async () => {
+		const { call, calls } = fakeCall();
+		await runCouncil({ config: { models: MODELS }, question: "Q?", call });
+		const critiqueB = calls.find((c) => c.stage === "critique" && c.model === "b/two");
+		expect(critiqueB?.task).toContain("### A");
+		expect(critiqueB?.task).toContain("### C");
+		expect(critiqueB?.task).not.toContain("### B");
+		expect(critiqueB?.task).not.toContain("answer from b-two");
+		for (const c of calls.filter((x) => x.stage !== "answer")) {
+			for (const model of MODELS) expect(c.task).not.toContain(model);
+		}
+	});
+
+	test("critiqueRounds 0 skips the critique stage", async () => {
+		const { call, calls } = fakeCall();
+		await runCouncil({ config: { models: MODELS, critiqueRounds: 0, synthModel: "c/three" }, question: "Q?", call });
+		expect(calls.map((c) => c.stage)).toEqual(["answer", "answer", "answer", "synth"]);
+		expect(calls.at(-1)?.model).toBe("c/three");
+	});
+
+	test("a failing or timed-out model is dropped and marked, the rest continue", async () => {
+		const { call, calls } = fakeCall({ "b/two": "timeout" });
+		const outcome = await runCouncil({ config: { models: MODELS }, question: "Q?", call });
+		expect(outcome.ok).toBe(true);
+		expect(outcome.text).toContain("• b/two: ⚠ 실패(시간 초과) — 제외");
+		expect(calls.filter((c) => c.stage === "critique").map((c) => c.model)).toEqual(["a/one", "c/three"]);
+		const synth = calls.at(-1)?.task ?? "";
+		expect(synth).toContain("### A");
+		expect(synth).toContain("### B");
+		expect(synth).not.toContain("### C");
+	});
+
+	test("a failed critique is marked but does not stop the synthesis", async () => {
+		const { call } = fakeCall({ "c/three:critique": "boom" });
+		const outcome = await runCouncil({ config: { models: MODELS }, question: "Q?", call });
+		expect(outcome.ok).toBe(true);
+		expect(outcome.text).toContain("(비판 실패: boom)");
+	});
+
+	test("fails when fewer than two models answered and never reaches synthesis", async () => {
+		const { call, calls } = fakeCall({ "b/two": "x", "c/three": "y" });
+		const outcome = await runCouncil({ config: { models: MODELS }, question: "Q?", call });
+		expect(outcome.ok).toBe(false);
+		expect(outcome.text).toContain("답한 모델이 1개뿐");
+		expect(calls.every((c) => c.stage === "answer")).toBe(true);
+	});
+
+	test("a throwing runner counts as that model's failure", async () => {
+		const call: CouncilCall = async (input) => {
+			if (input.model === "a/one" && input.stage === "answer") throw new Error("spawn failed");
+			return { ok: true, output: "fine" };
+		};
+		const outcome = await runCouncil({ config: { models: MODELS }, question: "Q?", call });
+		expect(outcome.ok).toBe(true);
+		expect(outcome.text).toContain("a/one: ⚠ 실패(spawn failed)");
+	});
+
+	test("passes timeoutSec (default 600) as milliseconds", async () => {
+		const first = fakeCall();
+		await runCouncil({ config: { models: MODELS }, question: "Q?", call: first.call });
+		expect(first.calls[0]?.timeoutMs).toBe(600_000);
+		const second = fakeCall();
+		await runCouncil({ config: { models: MODELS, timeoutSec: 30 }, question: "Q?", call: second.call });
+		expect(second.calls[0]?.timeoutMs).toBe(30_000);
+	});
+});
+
+function harness(overrides: Partial<CouncilServiceDeps> = {}) {
+	const posts: Array<{ originKey: string; threadRef: string; opRef: string; text: string }> = [];
+	const saved: string[] = [];
+	const charges: Array<{ originKey: string; costUsd: number; calls: number }> = [];
+	const { call, calls } = fakeCall();
+	const service = new CouncilService({
+		config: () => ({ models: MODELS }),
+		call,
+		post: (input) => void posts.push(input),
+		charge: (originKey, costUsd, calls) => void charges.push({ originKey, costUsd, calls }),
+		frozenReason: () => undefined,
+		quotaRefusal: () => undefined,
+		costRefusal: () => undefined,
+		saveReport: (stamp, report) => {
+			saved.push(report);
+			return `council/${stamp}.md`;
+		},
+		now: () => 1_000,
+		log: { info: () => {}, warn: () => {} },
+		...overrides,
+	});
+	return { service, posts, saved, calls, charges };
+}
+
+describe("CouncilService", () => {
+	test("unconfigured answers with the setup example and runs nothing", async () => {
+		const { service, calls } = harness({ config: () => undefined });
+		const reply = await service.request("o", "t", "Q?");
+		expect(reply).toBe(COUNCIL_UNCONFIGURED_TEXT);
+		expect(reply).toContain('"models"');
+		expect(calls).toEqual([]);
+	});
+
+	test("posts progress and the final result in the asking thread, with the report path", async () => {
+		const { service, posts, saved } = harness();
+		const reply = await service.request("origin-1", "thread-1", "Q?");
+		expect(reply).toContain("협의를 시작했습니다");
+		await service.idle();
+		expect(posts.every((p) => p.originKey === "origin-1" && p.threadRef === "thread-1")).toBe(true);
+		expect(posts.map((p) => p.opRef.split(":").at(-1))).toEqual(["step1", "step2", "done"]);
+		expect(new Set(posts.map((p) => p.opRef)).size).toBe(posts.length);
+		expect(posts.at(-1)?.text).toContain("원문: `council/");
+		expect(saved).toHaveLength(1);
+	});
+
+	test("one council per origin at a time; another origin may run", async () => {
+		let release: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const { service, calls } = harness({
+			call: async (input) => {
+				await gate;
+				return { ok: true, output: input.stage };
+			},
+		});
+		await service.request("o1", "t", "Q?");
+		expect(await service.request("o1", "t", "again")).toContain("이미");
+		expect(await service.request("o2", "t", "Q?")).toContain("협의를 시작했습니다");
+		expect(calls).toEqual([]);
+		release();
+		await service.idle();
+		expect(await service.request("o1", "t", "after")).toContain("협의를 시작했습니다");
+		release();
+		await service.idle();
+	});
+
+	test.each([
+		["frozen", { frozenReason: () => "동결 중입니다" }, "동결 중입니다"],
+		["quota", { quotaRefusal: (m: string) => (m === "b/two" ? "쿼터 보류" : undefined) }, "b/two: 쿼터 보류"],
+		["cost", { costRefusal: () => "오늘 비용이 하루 상한에 닿았습니다" }, "하루 상한"],
+	] as const)("%s refusal starts nothing", async (_name, override, text) => {
+		const { service, calls, posts } = harness(override);
+		const reply = await service.request("o", "t", "Q?");
+		expect(reply).toContain("시작하지 않았습니다");
+		expect(reply).toContain(text);
+		await service.idle();
+		expect(calls).toEqual([]);
+		expect(posts).toEqual([]);
+	});
+
+	test("a failed council is reported as a failure result", async () => {
+		const { service, posts } = harness({ call: async () => ({ ok: false, output: "", failure: "종료 코드 1" }) });
+		await service.request("o", "t", "Q?");
+		await service.idle();
+		expect(posts.at(-1)?.text).toContain("협의가 끝나지 못했습니다");
+	});
+});
+
+describe("council cost accounting", () => {
+	test("every call's cost, failed ones included, is charged to the asking origin and shown in the result", async () => {
+		const { service, posts, charges } = harness({
+			call: async (input) =>
+				input.model === "b/two" && input.stage === "answer"
+					? { ok: false, output: "", failure: "x", costUsd: 0.25, calls: 1 }
+					: { ok: true, output: input.stage, costUsd: 0.5, calls: 2 },
+		});
+		await service.request("origin-9", "t", "Q?");
+		await service.idle();
+		// a, c answer + a, c critique + synth at 0.5 each, plus b's failed answer at 0.25
+		expect(charges.every((c) => c.originKey === "origin-9")).toBe(true);
+		expect(charges.reduce((sum, c) => sum + c.costUsd, 0)).toBeCloseTo(2.75);
+		expect(charges.reduce((sum, c) => sum + c.calls, 0)).toBe(11);
+		expect(posts.at(-1)?.text).toContain("비용 약 $2.75");
+	});
+
+	test("a call without usage charges nothing", async () => {
+		const { service, charges } = harness();
+		await service.request("o", "t", "Q?");
+		await service.idle();
+		expect(charges).toEqual([]);
+	});
+
+	test("omp json mode: runOmpPrintJson reads the final answer and summed cost", async () => {
+		const event = (role: string, text: string, total?: number) =>
+			JSON.stringify({
+				type: "message_end",
+				message: {
+					role,
+					content: [{ type: "text", text }],
+					...(total === undefined ? {} : { usage: { cost: { total } } }),
+				},
+			});
+		const stdout = [
+			'{"type":"agent_start"}',
+			event("user", "hi"),
+			event("assistant", "thinking", 0.1),
+			event("assistant", "final answer", 0.2),
+			'{"type":"message_end","message":{"role":"assis',
+		].join("\n");
+		let argv: string[] = [];
+		const result = await runOmpPrintJson({
+			task: "T",
+			cwd: "/tmp",
+			systemPromptAppendix: "",
+			ompBin: "omp",
+			model: "a/one",
+			run: async (cmd) => {
+				argv = cmd;
+				return { code: 0, stdout, timedOut: false };
+			},
+		});
+		expect(argv.slice(-4)).toEqual(["--mode", "json", "--", "T"]);
+		expect(result).toMatchObject({ ok: true, output: "final answer", calls: 2 });
+		expect(result.costUsd).toBeCloseTo(0.3);
+	});
+});
+
+describe("council config and command", () => {
+	const path = "/home/config.json";
+	const reason = (value: unknown): string | undefined => {
+		try {
+			councilOf(path, value);
+			return undefined;
+		} catch (error) {
+			return error instanceof ConfigError ? error.message : String(error);
+		}
+	};
+
+	test("accepts 2 to 4 models with optional keys", () => {
+		expect(councilOf(path, undefined)).toBeUndefined();
+		expect(councilOf(path, { models: ["a/x", "b/y"] })).toEqual({ models: ["a/x", "b/y"] });
+		expect(
+			councilOf(path, { models: ["a/x", "b/y", "c/z", "d/w"], synthModel: "c/z", critiqueRounds: 0, timeoutSec: 120 }),
+		).toEqual({ models: ["a/x", "b/y", "c/z", "d/w"], synthModel: "c/z", critiqueRounds: 0, timeoutSec: 120 });
+	});
+
+	test.each([
+		["council.models", { models: ["a/x"] }],
+		["council.models", { models: ["a/x", "b/y", "c/z", "d/w", "e/v"] }],
+		["council.models", { models: ["a/x", "a/x"] }],
+		["council.models", { models: ["a/x", 3] }],
+		["council.models", { models: ["a/x", "--evil"] }],
+		["council.synthModel", { models: ["a/x", "b/y"], synthModel: "bad model" }],
+		["council.critiqueRounds", { models: ["a/x", "b/y"], critiqueRounds: 2 }],
+		["council.timeoutSec", { models: ["a/x", "b/y"], timeoutSec: 0 }],
+		["council.extra", { models: ["a/x", "b/y"], extra: 1 }],
+		["council", "a/x"],
+	])("rejects %s", (field, value) => {
+		expect(reason(value)).toContain(`field=${field}`);
+	});
+
+	test("is reloadable and parsed as a command taking an argument", () => {
+		expect(LIVE_FIELDS).toContain("council");
+		expect(parseCommand("!council 왜 하늘은 파랗지?")).toEqual({ kind: "council", arg: "왜 하늘은 파랗지?" });
+		expect(parseCommand("!council")).toEqual({ kind: "council", arg: "" });
+	});
+});
+
+describe("oneLine", () => {
+	test("제목·굵은 글씨 머리말은 건너뛰고 첫 본문 줄을 고른다", () => {
+		expect(oneLine("## 작은 팀 백엔드 선택 권고:**\n\n**SQLite로 시작**하고 필요할 때 옮기세요.")).toBe(
+			"SQLite로 시작하고 필요할 때 옮기세요.",
+		);
+		expect(oneLine("**결론:**\n- Postgres를 고르세요")).toBe("Postgres를 고르세요");
+	});
+	test("본문 줄이 없으면 첫 줄, 빈 답이면 표지", () => {
+		expect(oneLine("# 제목만")).toBe("제목만");
+		expect(oneLine("\n  \n")).toBe("(빈 답)");
+		expect(oneLine("가".repeat(120))).toHaveLength(100);
+	});
+});

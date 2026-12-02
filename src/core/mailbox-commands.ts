@@ -3,7 +3,6 @@ import { dirname, join } from "node:path";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { type OmpCompactResult, OmpDriverError } from "../omp/driver";
 import type { InboundRow } from "../store/db-rows";
-/** Injected so tests use `FakeOmpDriver`; production builds an `RpcOmpDriver` for (origin, sessionDir). */
 import { chargeSessionWindow } from "./mailbox-cost";
 import { pickOption } from "./mailbox-helpers";
 import { UNCERTAIN_REASON_TEXT } from "./mailbox-sending";
@@ -30,6 +29,8 @@ export async function commandReply(
 		case "distill":
 			if (host.deps.distillProvider === undefined) return "스킬 리뷰가 연결되지 않았습니다";
 			return await host.deps.distillProvider(host.deps.originKey);
+		case "council":
+			return (await host.deps.councilProvider?.(host.deps.originKey, threadRef, arg)) ?? "협의가 연결되지 않았습니다";
 		case "queue":
 			return await queueCommand(host, arg, opRef);
 		case "followup":

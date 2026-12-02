@@ -8,12 +8,13 @@ import { type JabbuConfig, loadConfig, primaryOwnerUserId, WEB_OWNER_USER_ID } f
 import { idleKeepOptions } from "../core/idle-keep";
 import { coldResumeTokens, formatColdResumeNotice, formatLargeLaneSessionNotice } from "../core/mailbox-cold-resume";
 import type { ThreadSource } from "../core/mailbox-thread-context";
-import { TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
+import { threadRefOf } from "../core/normalize";
 import { OriginRouter, sessionDirFor } from "../core/origin";
 import { type ChatPlatform, parseChatOrigin, REMOVED_PLATFORM_PREFIXES } from "../core/origin-key";
 import { COMMAND_OP_REF, type MailboxClock } from "../core/types";
 import { escapeDiscordMarkdown } from "../discord/format";
 import { createDispatchAudit, installProcessAudit } from "../dispatch/audit";
+import type { CouncilService } from "../dispatch/council-run";
 import { setLocalHerdrBin } from "../dispatch/omp";
 import { boardNoticeFor } from "../lanes/board";
 import { createLaneLander, type LandLane } from "../lanes/land";
@@ -29,11 +30,9 @@ import type { OmpDialogAnswerer, OmpSessionDriver } from "../omp/driver";
 import {
 	applyPathEnv,
 	isExecutableFile,
-	isReportOrigin,
 	readAutoLandHold,
 	readConfigText,
 	recordLastGoodConfig,
-	reportThreadPattern,
 	spawnRunner,
 } from "../ops/apply";
 import { readStamp } from "../ops/backup";
@@ -72,10 +71,12 @@ import {
 	dispatchPending,
 	postThreadNotices,
 } from "./daemon-context";
+import { createCouncilService } from "./daemon-council";
 import { answerDialogsFor, cwdFor, floorsSurfaceFor, hostToolsFor, peerTouched } from "./daemon-host-tools";
 import { handleIpc } from "./daemon-ipc";
 import { DaemonMediaSweep } from "./daemon-media-sweep";
 import { DaemonMorningBrief } from "./daemon-morning-brief";
+import { type NotifyRequest, recordReportNotice } from "./daemon-notify";
 import { seedEstablishedOnboarding } from "./daemon-onboarding";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
@@ -101,7 +102,7 @@ import { NamespacedDriver } from "./opref";
 import { checkoutHead, packageVersion } from "./package-version";
 import { type RestartCutEntry, recoverDispatched, writeRestartCut } from "./recovery";
 import { planReload, type ReloadResult } from "./reload";
-import { NOTIFY_OP_PREFIX, RestartLauncher } from "./restart";
+import { RestartLauncher } from "./restart";
 import {
 	pickRestartThreads,
 	RESTART_NOTICE_ACTIVE_MS,
@@ -170,6 +171,7 @@ export class Daemon {
 	readonly #inbound: DaemonInbound;
 	readonly #landing: DaemonTaskLanding;
 	readonly #review: DaemonSkillReview;
+	readonly #council: CouncilService;
 	readonly #gates: GateSweep;
 	readonly #pending: PendingDispatchSweep;
 	readonly #quota: DaemonQuotaGate;
@@ -238,6 +240,7 @@ export class Daemon {
 		this.#inbound = new DaemonInbound(this.#ctx);
 		this.#landing = new DaemonTaskLanding(this.#ctx);
 		this.#review = new DaemonSkillReview(this.#ctx, (originKey, sessionDir) => this.#makeDriver(originKey, sessionDir));
+		this.#council = createCouncilService(this.#ctx);
 		this.#gates = new GateSweep(this.#ctx);
 		this.#pending = new PendingDispatchSweep(this.#ctx);
 		this.#quota = new DaemonQuotaGate(this.#ctx);
@@ -484,6 +487,7 @@ export class Daemon {
 			usageResetProvider: (arg) => this.#quota.resetUsage(arg),
 			commandPicker: (info) => this.#picker.open(info),
 			distillProvider: (originKey) => this.#review.distill(originKey),
+			councilProvider: (origin, thread, question) => this.#council.request(origin, thread, question),
 			// Discord channels only (DMs, lanes and monitors have no cached place): the port's cache, no call.
 			conversationContext: (originKey) => {
 				const ref = parseChatOrigin(originKey);
@@ -1187,36 +1191,9 @@ export class Daemon {
 		return { nonce, threadRef: threadRefOf(channel, request.thread ?? markerTs) };
 	}
 
-	/**
-	 * IPC `notify` (`apply --report-plain`): one bot post in `thread` (or at the top level) of a report origin, put on the
-	 * delivery ledger like an answer under `notify:<stamp>` — no inbound row, no turn, no omp session; a same stamp no-ops.
-	 */
-	notify(request: {
-		origin: string;
-		text: string;
-		thread?: string | undefined;
-		stamp?: string | undefined;
-	}): { ok: true; opRef: string } | { ok: false; error: string } {
-		const store = this.#store;
-		if (store === undefined) return { ok: false, error: "daemon not started" };
-		const { origin, thread } = request;
-		const ref = parseChatOrigin(origin);
-		if (ref === undefined || !isReportOrigin(origin))
-			return { ok: false, error: `notify origin must be discord/(dm|ch)/<id>: ${origin}` };
-		if (thread !== undefined && !reportThreadPattern().test(thread))
-			return { ok: false, error: `notify thread is not a message id: ${thread}` };
-		if (!this.#adapters.has(ref.platform)) return { ok: false, error: `${ref.platform} is not configured` };
-		const text = request.text.trim();
-		if (text === "") return { ok: false, error: "notify needs a non-empty text" };
-		const opRef = `${NOTIFY_OP_PREFIX}${request.stamp ?? randomBytes(6).toString("hex")}`;
-		store.recordAnswer({
-			originKey: origin,
-			opRef,
-			threadRef: threadRefOf(ref.conversationId, thread ?? TOP_LEVEL_TS),
-			parts: [text],
-		});
-		this.#log.info("notify_recorded", { origin, opRef });
-		return { ok: true, opRef };
+	/** IPC `notify` (`apply --report-plain`): see `recordReportNotice`. */
+	notify(request: NotifyRequest): ReturnType<typeof recordReportNotice> {
+		return recordReportNotice(this.#ctx, request);
 	}
 
 	/** Whether a task's repository (a task on a host: its local clone) is one of `repos` (the same git common directory). */
@@ -1234,6 +1211,7 @@ export class Daemon {
 		if (this.#stopPromise === undefined) {
 			this.#stopped = true;
 			this.#review.stop();
+			this.#council.stop();
 			this.#router?.stopDispatching();
 			// Stop monitors before any await so an in-flight sweep cannot start a new cron command.
 			this.#monitors?.stop();

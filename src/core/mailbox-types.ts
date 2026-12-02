@@ -156,13 +156,12 @@ export interface MailboxDeps {
 	/** The bot's zone (`config.timezone`): the daily cost ledger day and recalled rows' dates. */
 	timezone: string;
 	statusProvider: StatusProvider;
-	/**
-	 * `/usage-jabbu` answer for an origin: the token and cost totals from jabbu's own session files, then the account
-	 * limits of `omp usage` (src/omp/usage-json.ts) as one block under them. Without it the command says it is not wired.
-	 */
+	/** `/usage-jabbu` answer: token and cost totals of jabbu's session files, then `omp usage` account limits; absent = not wired. */
 	usageProvider?: (originKey: string) => Promise<string>;
 	/** `!distill` answer for an origin: starts a skill review of its session and says so (or why not); absent = not wired. */
 	distillProvider?: (originKey: string) => Promise<string>;
+	/** `!council <질문>` answer: starts a read-only multi-model deliberation and says so (or why not); absent = not wired. */
+	councilProvider?: (originKey: string, threadRef: string, question: string) => Promise<string>;
 	/** Read on every new turn: whether its prompt may carry channel-scoped recall. Absent = never. */
 	recallEnabled?: () => boolean;
 	/** Read when a child starts: whether it gets jabbu host tools (an omp child; agy gets none). Absent = yes. */
