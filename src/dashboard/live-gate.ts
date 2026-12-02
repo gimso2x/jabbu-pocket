@@ -3,7 +3,7 @@ import type { LiveView } from "../core/live-turn";
 import { ledgerVersion } from "./ledger-version";
 
 /** An idle answer is asked again after this long even when the ledger did not move. */
-export const IDLE_RECHECK_MS = 5_000;
+export const IDLE_RECHECK_MS = 20_000;
 
 type Outcome = { at: number; version: string; error: unknown } | { at: number; version: string; error?: undefined };
 

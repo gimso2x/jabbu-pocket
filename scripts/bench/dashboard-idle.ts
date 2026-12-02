@@ -22,7 +22,7 @@ const TAB_POLL_MS = 15_000;
 /** The second tab polls half a period after the first, as two tabs opened at different times do. */
 const SECOND_TAB_OFFSET_MS = 7_500;
 /** A fresh process keeps compiling and collecting for a while; the window opens after this many seconds (`--warmup`). */
-const DEFAULT_WARMUP_SECONDS = 15;
+const DEFAULT_WARMUP_SECONDS = 30;
 const LIVE_ORIGIN = "review/skills";
 
 export interface IdleResult {
