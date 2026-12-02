@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 역할별 soul: `<홈>/workspace/souls/<role>.md`(`lane`·`task`·`review`·`monitor`, 역할당 4KB)를 그 역할의 세션에 `[역할 정체성(<role>)]` 절로 붙입니다. `monitor.md`는 모니터의 기본 `soul.md`를 대신하고, `task.md`는 [TASK] 워커 프롬프트 본문에 실려 원격 호스트에도 갑니다. 파일이 없으면 동작이 그대로이고, doctor가 알 수 없는 role 파일을 경고합니다.
+- 대화: `workspace/context-map.md`(저장소·문서·서버 위치 지도)를 채팅 세션에 `[컨텍스트맵]` 절로 싣고(8KB), 작업 레인·[TASK] 워커에는 경로만 알립니다. `jabbu-pocket skillmap [--days N] [--write]`가 끝난 작업의 등급·워커별 성공률 표를 만들고(`workspace/skill-map.md`), 데몬이 하루 한 번 갱신해 `jabbu_dispatch` 설명에 경로를 붙입니다
 - [TASK]·레인: 명령 검사(`[check: command …]`)가 실패하면 판정 기록에 `bun test`의 `(fail)` 테스트 이름을 앞에 둡니다(최대 3개, 나머지는 `외 N건`). 전체 테스트는 출력 끝이 요약뿐이라 어느 테스트가 깨졌는지 알 수 없던 것을 고칩니다.
 - 정리: Discord `#ops` 고정 상태 패널(`opsPanel`)과 부하 히스테리시스 경보를 제거했습니다. 호스트 부하 경보는 일반 `host_pressure` 게이트로 돌아가고, `dashboard` 설정 변경은 `reload`에서 재시작 필요로 보고됩니다. 설정에 남은 `opsPanel` 키는 `unknown_key` 경고만 냅니다.
 - 개발: 테스트가 실제 호스트의 omp 세션 수에 흔들리지 않습니다. 호스트 읽기(`HostLoadReader`)에 프로세스 목록(`procCmdlines`)을 넣고 테스트 기본값(`IDLE_HOST_LOAD`)은 세션 0개로 두어, 호스트에 omp 세션이 8개 이상이면 레인·TASK 시작 테스트 수십 건이 `시작 거부: 호스트 omp 세션`으로 깨지던 것을 막습니다.

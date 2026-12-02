@@ -1,4 +1,5 @@
 import { relative } from "node:path";
+import { contextMapPointer } from "../safety/prompt-files";
 import { offsetLabel } from "../time";
 
 export interface TaskPromptInput {
@@ -17,9 +18,12 @@ export interface TaskPromptInput {
 	resumeNotes?: readonly string[];
 	/** Resume on a changed worker model only: the handoff brief ({@link buildHandoffBrief}), between the rules and the instruction. */
 	handoff?: string;
+	roleSoul?: string; // `souls/task.md` section, in the prompt so a remote worker needs no file
 	/** The bot's zone (`config.timezone`) and the prompt's time: `updated` is written with the offset in force now. */
 	timezone: string;
 	now: number;
+	/** The owner's context map file (`<home>/workspace/context-map.md`): when it exists the worker is told where it is. */
+	contextMap?: string;
 }
 
 /** The pre-resume check as prompt and result lines: findings with the instruction to fix first, notes without one. */
@@ -35,6 +39,7 @@ export function buildTaskPrompt(input: TaskPromptInput): string {
 	const header = [
 		...(input.plans ?? []).map((plan) => `스펙: ${plan}`),
 		`너는 ${input.taskId} 담당이다. 작업 디렉터리는 ${input.worktree} (branch ${input.branch}), 기준 문서는 ${where}다.`,
+		...[contextMapPointer(input.contextMap)].filter((line) => line !== ""),
 		...(input.mode === "new"
 			? ["시작: spec.md를 읽고 PROGRESS.md의 단계 목록부터 채운다. 단계마다 확인할 수 있는 완료 조건을 붙인다."]
 			: [
@@ -53,6 +58,6 @@ export function buildTaskPrompt(input: TaskPromptInput): string {
 		"9. 조사 전용 요청이면 찾은 것과 근거를 보고하고, 하지 않은 변경·돌리지 않은 테스트를 지어내지 않는다. 확실하지 않은 것은 이유와 함께 모른다고 적는다.",
 		"10. 커밋 메시지는 저장소 규칙(AGENTS.md·commit-msg 훅)을 따른다.",
 	].join("\n");
-	const parts = [input.handoff, input.instruction?.trim()].filter((part): part is string => !!part);
+	const parts = [input.roleSoul, input.handoff, input.instruction?.trim()].filter((p) => !!p);
 	return [header, ...parts].join("\n\n---\n");
 }

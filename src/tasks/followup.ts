@@ -1,7 +1,7 @@
 import type { HerdrPromptInput } from "../store/db-rows";
-import { notePrompt } from "./dispatch";
 import type { TaskLedger, TaskRow } from "./ledger";
 import type { TaskChatLog } from "./notify";
+import { notePrompt } from "./prompt-notes";
 import { releaseHold, type TaskRuntime } from "./runtime";
 
 /** Where a follow-up came from: the `jabbu_dispatch` tool (a chat session) or the dashboard's 작업 내역 panel. */

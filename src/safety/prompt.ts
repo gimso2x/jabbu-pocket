@@ -10,6 +10,7 @@ import { isPersonaOrigin } from "../monitors/tools";
 import { newestSessionFile } from "../omp/session-heal";
 import { cacheCallOf, cacheTtlMs } from "../ops/cache-monitor";
 import {
+	lanePointerSuffix,
 	OWNER_DOCS_MAX_BYTES,
 	OWNER_NOTES_MAX_BYTES,
 	openRegularFile,
@@ -622,7 +623,7 @@ export function spawnSystemPrompt(options: SpawnPromptOptions): string {
 					report,
 					options.key,
 				);
-	const text = prefix.floors + prefix.owner + floors.dynamic;
+	const text = prefix.floors + prefix.owner + lanePointerSuffix(originKey, options.files) + floors.dynamic;
 	const epoch = /^e(\d+)$/.exec(basename(sessionDir))?.[1];
 	log.info("omp_spawn_prompt", {
 		origin: originKey,

@@ -96,8 +96,9 @@ export interface LaneReviewDeps {
 	ompBin: string;
 	/** Config `ompProfile` of the reviewer's `omp -p` (the bot's own profile: login and models). */
 	ompProfile?: string;
-	/** The safety floors the daemon's `omp -p` children get (`--append-system-prompt`). */
+	/** The safety floors the daemon's `omp -p` children get (`--append-system-prompt`); `roleSoul` (`souls/review.md`, read per review) follows them. */
 	systemPromptAppendix: string;
+	roleSoul?: () => string;
 	/** `<jabbu home>/reviews`: where the full diff of each review is written (0700 directory, 0600 files). */
 	reviewsDir: string;
 	/** HEAD of the lane's worktree (it must be the claim commit). */
@@ -359,7 +360,7 @@ function reviewPrintOptions(
 		task: reviewPrompt({ subject, diff, diffPath }),
 		cwd: isolation.cwd,
 		isolation: { configPath: isolation.configPath },
-		systemPromptAppendix: deps.systemPromptAppendix,
+		systemPromptAppendix: deps.systemPromptAppendix + (deps.roleSoul?.() ?? ""),
 		ompBin: deps.ompBin,
 		timeoutMs: input.timeoutMs,
 		maxChars: OUTPUT_MAX,
