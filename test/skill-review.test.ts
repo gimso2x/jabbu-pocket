@@ -837,6 +837,10 @@ describe("!distill (daemon)", () => {
 					holdTurns: holdReview && origin === SKILL_REVIEW_ORIGIN,
 				});
 				built.push({ origin, sessionDir, driver });
+				// A prompt reaching a driver wakes `until` like a log line does: the review turn logs nothing itself.
+				driver.onEvent(() => {
+					for (const wake of [...waiters]) wake();
+				});
 				return driver;
 			},
 		});
@@ -845,7 +849,7 @@ describe("!distill (daemon)", () => {
 		return started;
 	}
 
-	/** Resolves when `done()` holds after a log line (bounded; never a sleep). */
+	/** Resolves when `done()` holds after a log line or a driver event (bounded; never a sleep). */
 	function until(done: () => boolean, what: string): Promise<void> {
 		const { promise, resolve, reject } = Promise.withResolvers<void>();
 		const check = () => {
@@ -945,7 +949,9 @@ describe("!distill (daemon)", () => {
 		await chatThenSessionFile(started);
 		await started.inject({ origin: DM, asOwner: true, text: "!distill" });
 		await transport.waitForPosts((text) => text.includes("스킬 리뷰를 시작했습니다"));
-		await until(() => reviews().length === 1, "review driver");
+		// The held review turn must exist before release(): release() only frees a turn already prompted, so a
+		// release that lands first (a slow runner) leaves the late prompt held forever and stop() never returns.
+		await until(() => reviews()[0]?.driver.calls.some((c) => c.startsWith("prompt:")) === true, "review prompt");
 
 		const stopping = started.stop();
 		// sleep-ok: the review is held, so stop() must still be pending after this window.
