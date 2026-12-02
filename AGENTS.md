@@ -6,6 +6,7 @@ jabbu-pocket 저장소에서 일하는 에이전트가 지킬 규칙이다. 개�
 
 - `bun test`(전체는 `bun run test`), `bun run check`(biome·tsc·시험 sleep·LOC·계층 경계·패턴·TLA+ 덮인 파일·문서↔코드 정합성 `src/dev/check-doc-drift.ts`), `bun run knip`(미사용 export). PR 전에 셋 모두 0으로 끝나야 한다.
 - 모든 PR과 main push에서 `.github/workflows/ci.yml`이 같은 명령을 돌린다.
+- `src/dashboard/`·`src/web/`를 바꾸는 PR은 `bun run ui-smoke` 요약(Markdown)을 PR 본문에 붙인다. 화면 지도는 `docs/feature-map.md`. Chrome이 없으면 이 스크립트는 건너뛰지 않고 오류로 끝난다(CI 필수 아님).
 
 ## 범위 밖 (만들지 않는다)
 
