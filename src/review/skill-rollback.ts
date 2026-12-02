@@ -128,14 +128,14 @@ export function rollbackSkill(dir: string): string {
 		try {
 			writeExclusiveNoFollow(stagedSlot, outgoing, { mode: slotMode });
 			writeExclusiveNoFollow(stagedCurrent, previous, { mode: currentMode });
-			renameSync(stagedSlot, newest);
+			renameSync(stagedSlot, newest); // atomic-ok: 임시 파일을 리비전 슬롯으로 옮기는 두 단계 교체의 첫 rename
 		} catch (error) {
 			rmSync(stagedSlot, { force: true });
 			rmSync(stagedCurrent, { force: true });
 			throw error;
 		}
 		try {
-			renameSync(stagedCurrent, current);
+			renameSync(stagedCurrent, current); // atomic-ok: 위 슬롯 교체에 이어지는 두 번째 rename(둘을 한 파일 쓰기로 못 합친다)
 		} catch (error) {
 			// The slot already holds today's content: put the old revision back atomically so nothing is lost.
 			writeFileAtomic(newest, previous, { mode: slotMode });

@@ -1,5 +1,6 @@
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { writeFileAtomic } from "../ops/atomic-write";
 import { parseSessionLine, staysInDir } from "./session-tail";
 
 /** What `healSessionModelFile` changed: the patched file and the model swap it made. */
@@ -81,9 +82,6 @@ export function healSessionModelFile(
 	lines[target.index] = rewriteModel(lines[target.index] ?? "", target.model, fallback);
 	mkdirSync(backupDir, { recursive: true });
 	copyFileSync(file, join(backupDir, `${stamp}.jsonl`));
-	const temp = join(dirname(file), `.${stamp}.heal.tmp`);
-	copyFileSync(file, temp);
-	writeFileSync(temp, lines.join("\n"));
-	renameSync(temp, file);
+	writeFileAtomic(file, lines.join("\n"), { mode: statSync(file).mode & 0o777 });
 	return { file, from: target.model, to: fallback };
 }

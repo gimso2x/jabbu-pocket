@@ -1,5 +1,6 @@
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
+import { writeFileAtomic } from "./ops/atomic-write";
 
 /**
  * Host-wide serialisation of the full test run (`scripts/heavy-run`). The lock is `flock(1)` on one fixed file; the
@@ -60,19 +61,14 @@ export function stateFile(paths: HeavyRunPaths, pid: number): string {
 
 export function writeHeavyRunState(paths: HeavyRunPaths, state: HeavyRunState): void {
 	mkdirSync(paths.states, { recursive: true });
-	const target = stateFile(paths, state.pid);
-	const temp = `${target}.tmp`;
-	writeFileSync(temp, JSON.stringify(state));
-	renameSync(temp, target);
+	writeFileAtomic(stateFile(paths, state.pid), JSON.stringify(state));
 }
 
 /** The locked entry point: the runner's state file becomes `running`, with the pid that holds the lock. */
 export function markHeavyRunRunning(file: string, lockedPid: number, now: number): void {
 	const state = asState(JSON.parse(readFileSync(file, "utf8")));
 	if (state === undefined) return;
-	const temp = `${file}.tmp`;
-	writeFileSync(temp, JSON.stringify({ ...state, state: "running", lockedPid, since: now }));
-	renameSync(temp, file);
+	writeFileAtomic(file, JSON.stringify({ ...state, state: "running", lockedPid, since: now }));
 }
 
 export function removeHeavyRunState(paths: HeavyRunPaths, pid: number): void {

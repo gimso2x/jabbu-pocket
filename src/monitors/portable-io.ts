@@ -113,16 +113,16 @@ export function copyPortableFiles(input: {
 		for (const filesRoot of roots) {
 			const aside = join(dirname(filesDir), `.files.old-${randomUUID()}`);
 			if (existsSync(filesRoot)) {
-				renameSync(filesRoot, aside);
+				renameSync(filesRoot, aside); // atomic-ok: 파일이 아니라 디렉터리 트리 교체다(staging → live)
 				asides.push([aside, filesRoot]);
 			}
-			renameSync(join(staging, basename(filesRoot)), filesRoot);
+			renameSync(join(staging, basename(filesRoot)), filesRoot); // atomic-ok: 디렉터리 트리 교체
 		}
 	} catch (error) {
 		for (const [aside, live] of asides) {
 			try {
 				rmSync(live, { recursive: true, force: true });
-				renameSync(aside, live);
+				renameSync(aside, live); // atomic-ok: 실패한 교체를 되돌리는 디렉터리 rename
 			} catch {
 				warnings.push(`previous ${basename(live)} could not be restored from ${aside}`);
 			}

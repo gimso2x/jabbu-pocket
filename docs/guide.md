@@ -1117,4 +1117,27 @@ bun run check                              # biome + tsc + test-sleeps + check-l
 JABBU_E2E_OMP=1 bun test                  # 실제 omp를 띄우는 E2E 포함(모델 비용 발생)
 bun run test:omp-mock                      # 진짜 omp와 가짜 모델로 RPC E2E(토큰 비용 없음)
 bun run smoke-omp                          # omp 업그레이드 뒤 RPC 계약·채팅 명령 확인(모델 비용 발생)
+bun run test:prop                          # 속성 기반 테스트(고정 seed; JABBU_PROP_SEED·JABBU_PROP_RUNS로 바꿈)
+bun scripts/tla-check.ts --strict          # 메일박스·착지 TLA+ 모델 전부(Java 필요, CI와 같음)
+bun run ui-smoke                           # 루프백 현황판·웹 대화를 헤드리스 Chrome으로 순회
 ```
+
+### 품질 지표와 야간 게이트
+
+`.github/workflows/nightly-quality.yml`이 매일 04:15 KST에 세 가지를 돌립니다(UI·PBT·퍼징 경로 PR과 수동 실행에서도).
+
+| job | 하는 일 |
+| --- | --- |
+| `pbt-nightly` | 무작위 seed로 `bun run test:prop`. seed는 job summary에 남아 `JABBU_PROP_SEED=<seed>`로 그대로 재현됩니다 |
+| `fuzz-hotspots` | `scripts/scenario-fuzz.ts`로 적대 변형 시나리오 코퍼스를 만들고(진짜 파서로 검증) `scripts/hotspot-review.ts`로 반복 수정이 많은 디렉터리 표를 냅니다. 생성물을 실제 모델로 돌리는 것은 비용이 들어 오너가 `jabbu-pocket eval <코퍼스>`로 합니다 |
+| `ui-smoke` | `bun run ui-smoke`로 화면을 순회하고 스크린샷을 아티팩트로 남깁니다(7일) |
+
+이력 지표는 따로 돌립니다(보고 전용, 실패시키지 않음).
+
+```sh
+bun scripts/quality-metrics.ts --commits 500   # 테스트 동반율·재수정률(파일 손길 나이 보정)·수정 범위·결함 종류
+bun scripts/hotspot-review.ts --top 10         # 반복 수정이 많은 디렉터리와 그 PR이 적을 Gate:/Class:
+bun scripts/scenario-fuzz.ts --seed 7 --variants 4 --out /tmp/fuzz   # 같은 seed는 같은 코퍼스
+```
+
+리뷰 지적 PR(`(rNN Fk)`)은 본문에 `Gate: test|property|lint|tla`를 적고, 같은 결함 종류(`Class:`)가 3회째면 `property`나 `lint`가 있어야 합니다(`scripts/check-finding-gate.ts`, CI `finding-gate`). 반복 결함 종류는 `src/dev/finding-classes.json`에 있고 `scripts/quality-metrics.ts`가 재발 횟수를 셉니다.
