@@ -4,6 +4,14 @@
 
 ## Unreleased
 
+## 0.2.1 — 2026-12-02
+
+> ⚠️ 올리기 전에 읽기: ① DB 스키마 14 → 15: 한 번 띄우면 0.2.0 코드로 되돌려 `jabbu.db`를 열 수 없으니, 되돌릴 때는 올리기 전 백업으로 `restore`하세요. ② 쓰이지 않던 기능 제거: 채팅 명령 `!btw`·`!budget`·`!brief`/`!브리핑`·`!용도`, 주기 스킬 리뷰(`skillReviewTurns`), Discord `#ops` 고정 상태 패널(`opsPanel`)과 부하 히스테리시스 경보. 지운 설정 키는 `unknown_key` 경고만 내고 로드됩니다. ③ 설정 검사 강화: `config.json`의 중복 키, 실행 인자로 가는 설정 문자열의 NUL·제어 바이트, `ciTimeoutMs`보다 큰 `lanes.land.ciGraceMs`를 거부합니다.
+
+- 성능: 현황판을 열어 둔 탭의 유휴 CPU를 절반 아래로 줄였습니다. 느린 외부 명령 결과·스냅샷·gzip 응답을 재사용하고, 유휴 라이브 읽기는 원장이 바뀔 때만 데몬에 묻습니다. `bun run bench`(성능 회귀 측정 하네스)와 PR의 `bench` 워크플로가 기준 커밋과 비교한 값을 남깁니다.
+- 운영: `jabbu-pocket status`에 7일 가용성(`slo`) 줄을 더합니다. 이전 대화 회상 블록이 상한 때문에 기록 일부만 실으면 `(관련 기록 N건 중 M건만 표시)`라고 적습니다. 데몬 기동 단계(`phase`: `starting`·`boot_backup`·`ready`)를 `status`에 보이고, 첫 설치의 초기 백업 중에는 `apply`가 재시작 확인을 최대 720초까지 기다립니다. 같은 전송 키로 다른 본문이 들어오는 충돌을 기록만 합니다(먼저 쓴 쪽 유지).
+- 대화: 거부 폴백으로 바뀐 모델·thinking이 다음 턴에 설정값으로 돌아옵니다.
+- 수선: v0.2.0 뒤 수선 커밋 536개, 대부분 QA 라운드(r24~r39, qa-ae·qa-af)에서 나온 결함입니다(영역별 많은 순: Discord 41, 작업 레인 34, [TASK] 32, 안전 32, 현황판 27, omp 24, 데몬 21, 모니터 20, 웹 19).
 - 개발: 야간 품질 게이트(`.github/workflows/nightly-quality.yml`). 매일 04:15 KST에 무작위 seed 속성 테스트(`pbt-nightly`), 적대 변형 시나리오 코퍼스 생성과 핫스팟 표(`fuzz-hotspots`), 헤드리스 UI 스모크(`ui-smoke`)를 돌립니다. PBT seed는 job summary에 남아 그대로 재현되고, UI 스크린샷은 7일 아티팩트로 남습니다.
 - 개발: 이력 품질 지표 `bun scripts/quality-metrics.ts`(테스트 동반율·revert·수정 커밋 범위·파일 손길 나이 14일 보정 재수정률(그 파일을 마지막으로 만진 지 14일 안에 다시 고친 비율)·결함 종류 재발), 핫스팟 표 `bun scripts/hotspot-review.ts`(반복 수정이 많은 디렉터리와 그 PR이 적을 `Gate:`·`Class:`), 시나리오 퍼징 `bun scripts/scenario-fuzz.ts`(시드 결정론, 생성물은 진짜 파서로 검증). 셋 다 모델을 부르지 않고 보고만 합니다.
 - 개발: 착지 TLA+ 모델(`spec/tla/land/`). `LandAtMostOnce`·`NoMergeOnRedMain`·`HeldNotRetried`·`StaleBaseReworked`(게이트가 기준 앞섬을 본 실행은 머지하지 않음 — 게이트 뒤에 앞선 기준은 지금 코드처럼 그대로 머지)를 `Land.tla`로 모델링하고 일부러 깬 cfg 4개로 각 규칙을 잡습니다. `scripts/tla-check.ts`와 `scripts/tla-covered.ts`가 모델 둘(메일박스·착지)을 함께 돌리고, `covered.blobs`도 모델마다 따로 기록합니다.

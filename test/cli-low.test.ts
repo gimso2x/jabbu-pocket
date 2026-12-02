@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { doctorCommand } from "../src/cli/index";
 import { openBotStore } from "../src/core/origin";
 import { startIpcServer } from "../src/daemon/ipc";
+import { packageVersion } from "../src/daemon/package-version";
 import type { ProcessRunner } from "../src/dispatch/omp";
 import { acceptanceItems } from "../src/tasks/docs";
 import { openTaskLedger } from "../src/tasks/ledger";
@@ -260,7 +261,7 @@ describe("CLI commands without a daemon", () => {
 			ok: true,
 			status: {
 				ompVersion: "omp/0.0.0-stub",
-				version: "0.2.0",
+				version: packageVersion(),
 				head,
 				timezone: "Asia/Seoul",
 				daemonRunning: true,

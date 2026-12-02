@@ -10,6 +10,7 @@ import { PENDING_ALERT_AFTER } from "../src/daemon/daemon-constants";
 import { readSweepHeartbeat, SWEEP_HEARTBEAT_FILE } from "../src/daemon/heartbeat";
 import { callDaemon } from "../src/daemon/ipc";
 import { acquireLock, currentBootId, LockHeldError } from "../src/daemon/lock";
+import { packageVersion } from "../src/daemon/package-version";
 import { INTERRUPTED_NOTICE } from "../src/daemon/recovery";
 import { runDaemon } from "../src/daemon/run";
 import { createLogger } from "../src/log";
@@ -550,7 +551,7 @@ describe("unix socket", () => {
 			ok: true,
 			status: {
 				ompVersion: "omp-test 0",
-				version: "0.2.0",
+				version: packageVersion(),
 				head: Bun.spawnSync(["git", "rev-parse", "HEAD"], { stdout: "pipe", stderr: "pipe" }).stdout.toString().trim(),
 				slo: expect.objectContaining({ availabilityPct: 100, unplannedGaps: 0, restarts: 0 }),
 				timezone: "Asia/Seoul",
