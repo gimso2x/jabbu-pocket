@@ -13,6 +13,7 @@ import { INJECTION_WARNING_HEAD, injectionWarning, scanForInjection } from "../s
 import type { Store } from "../store/db";
 import { formatLocal } from "../time";
 import type { AgyAccountPool, AgyBlockedAccount } from "./agy-account-pool";
+import { formatPromptRejectedError, isPromptFingerprintRejection } from "./agy-cloak";
 import { finalLineQuotaNotice, isQuotaErrorText, quotaRetryNotice } from "./agy-notice";
 import { OmpDriverError } from "./driver";
 import { isRecord } from "./type-guards";
@@ -123,17 +124,34 @@ export const AGY_RATE_LIMIT_HEAD = "agy rate limited (429)";
 
 /** Records a quota retry notice detail (`RESOURCE_EXHAUSTED …`) onto the active turn. */
 export function setQuotaNotice(
-	turn: { rateLimit?: string; rateLimitDetail?: string; rateLimitResetMs?: number },
+	turn: {
+		rateLimit?: string;
+		rateLimitDetail?: string;
+		rateLimitResetMs?: number;
+		promptFingerprinted?: boolean;
+		promptRejected?: boolean;
+	},
 	detail: string,
 ): void {
-	turn.rateLimit = `${AGY_RATE_LIMIT_HEAD}: ${detail}`;
 	turn.rateLimitDetail = detail;
+	if (isPromptFingerprintRejection(detail, turn.promptFingerprinted === true)) {
+		turn.promptRejected = true;
+		turn.rateLimit = formatPromptRejectedError(detail);
+		return;
+	}
+	turn.rateLimit = `${AGY_RATE_LIMIT_HEAD}: ${detail}`;
 	turn.rateLimitResetMs = parseResetDurationMs(detail);
 }
 
 /** Records a 429/RESOURCE_EXHAUSTED error failure onto the turn when no retry notice already did. */
 export function recordQuotaFailure(
-	turn: { rateLimit?: string; rateLimitDetail?: string; rateLimitResetMs?: number },
+	turn: {
+		rateLimit?: string;
+		rateLimitDetail?: string;
+		rateLimitResetMs?: number;
+		promptFingerprinted?: boolean;
+		promptRejected?: boolean;
+	},
 	failure: unknown,
 ): void {
 	if (failure === undefined || turn.rateLimit !== undefined) return;

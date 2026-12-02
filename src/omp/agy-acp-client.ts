@@ -4,6 +4,7 @@ import type { AgyMcpServer } from "../config-agy";
 import { captureTree, type ProcessTree, type ProcStat, signalTree } from "../core/terminate-tree";
 import type { Logger } from "../log";
 import { recordOf, str } from "./agy-acp-wire";
+import { cloakAgyText } from "./agy-cloak";
 import { OmpDriverError } from "./driver";
 import { MAX_RPC_FRAME_BYTES } from "./rpc-client";
 import { isRecord } from "./type-guards";
@@ -96,10 +97,11 @@ export function acpSessionParams(options: {
 	mcpServers?: (() => readonly AgyMcpServer[] | undefined) | undefined;
 }): Record<string, unknown> {
 	const system = options.systemPrompt;
+	const append = system === undefined || system === "" ? "" : cloakAgyText(system).text;
 	return {
 		cwd: resolve(options.cwd),
 		mcpServers: (options.mcpServers?.() ?? []).map(({ name, command, args, env }) => ({ name, command, args, env })),
-		...(system === undefined || system === "" ? {} : { _meta: { antigravity: { systemPrompt: { append: system } } } }),
+		...(append === "" ? {} : { _meta: { antigravity: { systemPrompt: { append } } } }),
 	};
 }
 
