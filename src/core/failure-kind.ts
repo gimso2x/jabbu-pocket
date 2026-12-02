@@ -42,6 +42,7 @@ export function formatResetHint(resetAt: string): string {
 
 /** Classifies a turn failure reason into one of the seven failure kinds. */
 export function classifyFailure(reason: string): FailureClassification {
+	if (p.PROMPT_FINGERPRINT_REJECTED.test(reason)) return { kind: "unknown" };
 	if (p.isBillingExhausted(reason) || p.PROVIDER_LIMIT.test(reason)) {
 		const limitScope = p.classifyLimitScope(reason);
 		const resetAt = extractResetAt(reason);
