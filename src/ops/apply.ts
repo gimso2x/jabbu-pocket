@@ -27,6 +27,7 @@ export class BackupUnusableError extends Error {
 import { APPLY_LOCK_FILE, type ApplyLockInfo, errorCode, releaseApplyLock } from "./apply-lock";
 import { acquireApplyLock, type LockWaitResult } from "./apply-lock-wait";
 import { type RollbackDbResult, restoreLedgerForRollback } from "./apply-rollback-db";
+import { waitTransports } from "./apply-wait";
 import { type EnsureDepsResult, ensureDeps } from "./deps";
 import type { Gate } from "./gates";
 import { restoreLastGoodDetail } from "./last-good";
@@ -36,11 +37,6 @@ import { noUserSessionHint } from "./user-session";
 
 /** How long the restarted daemon gets to answer IPC `status` from a fresh start. */
 export const READY_TIMEOUT_MS = 120_000;
-/**
- * After `ready`, how long the new daemon gets to write a heartbeat (after the restart) with no chat transport down.
- * Covers the Discord connect plus one sweep (15 s); a stamp the old daemon wrote never counts.
- */
-const TRANSPORTS_TIMEOUT_MS = 120_000;
 const READY_POLL_MS = 1_000;
 export const DEFAULT_DRAIN_TIMEOUT_MIN = 60;
 /** `apply --cut-after` default: a drain still busy after this many minutes restarts anyway (the cut turns resume). */
@@ -1095,26 +1091,6 @@ async function applyUnderLock(
 		}
 	};
 
-	// Answering IPC is not taking messages: the new daemon's own heartbeat must show every chat transport it runs up.
-	const waitTransports = async (restartAt: number): Promise<StepResult> => {
-		const deadline = deps.now() + TRANSPORTS_TIMEOUT_MS;
-		let last = "no heartbeat";
-		for (;;) {
-			const beat = deps.heartbeat();
-			if (beat === undefined) last = "no heartbeat";
-			else if (beat.ts.getTime() <= restartAt) last = `heartbeat ${beat.ts.toISOString()} is from before the restart`;
-			else {
-				const down = beat.discord?.state === "down" ? ["discord"] : [];
-				const states = `discord=${beat.discord?.state ?? "off"}`;
-				if (down.length === 0) return { ok: true, detail: states };
-				last = `down: ${down.join(",")} (${states})`;
-			}
-			if (deps.now() >= deadline)
-				return { ok: false, detail: `transports not up within ${TRANSPORTS_TIMEOUT_MS / 1000}s: ${last}` };
-			await deps.sleep(READY_POLL_MS);
-		}
-	};
-
 	const installDeps = async (): Promise<EnsureDepsResult> =>
 		ensureDeps(repoDir, { ...deps, bun: bun ?? "bun", stamp }).catch((error: unknown) => ({
 			ok: false,
@@ -1147,7 +1123,7 @@ async function applyUnderLock(
 	const ready =
 		restarted &&
 		(await step("ready", () => waitReady(restartAt))) &&
-		(await step("transports", () => waitTransports(restartAt)));
+		(await step("transports", () => waitTransports(restartAt, deps, READY_POLL_MS)));
 	// A new daemon is up and every transport with it: the point a killed apply leaves the most behind (no receipt).
 	if (ready) crash("apply_after_restart");
 
@@ -1204,7 +1180,7 @@ async function applyUnderLock(
 		if (!r.ok) return failed(r.detail);
 		const w = await waitReady(r.restartAt);
 		if (!w.ok) return failed(`restart failed: ${w.detail}`);
-		const t = await waitTransports(r.restartAt);
+		const t = await waitTransports(r.restartAt, deps, READY_POLL_MS);
 		if (!t.ok) return failed(`restart failed: ${t.detail}`);
 		details.push(`restart ok: ${w.detail}, ${t.detail}`);
 		return { ok: true, detail: details.join("; ") };
@@ -1292,7 +1268,7 @@ async function applyUnderLock(
 				details.push(`restart ${w.ok ? "ok" : "failed"}: ${w.detail}`);
 				// Answering IPC with every chat transport down is not a recovery: same bar as the apply restart.
 				if (w.ok) {
-					const t = await waitTransports(r.restartAt);
+					const t = await waitTransports(r.restartAt, deps, READY_POLL_MS);
 					ok = t.ok;
 					details.push(`transports ${t.ok ? "ok" : "failed"}: ${t.detail}`);
 				}

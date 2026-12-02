@@ -4,7 +4,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { wrapQuoted } from "../src/core/normalize";
-import { openStore, type Store, StoreError } from "../src/store/db";
+import { DaemonStore } from "../src/daemon/daemon-store";
+import { createLogger } from "../src/log";
+import { type DeliveryConflict, openStore, type Store, StoreError } from "../src/store/db";
 import { readSchemaVersion, SCHEMA_VERSION } from "../src/store/schema-version";
 import {
 	BACKOFF_CAP_MS,
@@ -415,6 +417,142 @@ describe("answer transaction", () => {
 		expect(store.listDeliveries()).toHaveLength(1);
 		expect(second[0]?.deliveryId).toBe(first[0]?.deliveryId);
 		expect(second[0]?.body).toBe("a");
+	});
+
+	test("identical re-record (including inputs redacting to the same body) keeps deliveryConflicts.count at 0 and skips hook", () => {
+		const conflicts: DeliveryConflict[] = [];
+		const store = open({ onDeliveryConflict: (c) => conflicts.push(c) });
+		store.ensureOrigin("o1", "/s/o1");
+		store.recordAnswer({ originKey: "o1", opRef: "op1", threadRef: "t", parts: ["tok xoxb-TEST-0"] });
+		store.recordAnswer({ originKey: "o1", opRef: "op1", threadRef: "t", parts: ["tok xoxb-TEST-0"] });
+		expect(store.deliveryConflicts.count).toBe(0);
+		expect(conflicts).toHaveLength(0);
+	});
+
+	test("conflicting body on re-record keeps the first row, closes dispatched, and records a deliveryConflict", () => {
+		const conflicts: DeliveryConflict[] = [];
+		const store = open({ onDeliveryConflict: (c) => conflicts.push(c) });
+		store.ensureOrigin("o1", "/s/o1");
+		store.recordInbound({ originKey: "o1", platformMessageId: "m1", textRef: "x" });
+		store.markDispatched("m1", { opRef: "op1", entryCursor: null });
+		const first = store.recordAnswer({ originKey: "o1", opRef: "op1", threadRef: "t1", parts: ["a"] });
+		const second = store.recordAnswer({ originKey: "o1", opRef: "op1", threadRef: "t1", parts: ["changed"] });
+		expect(second[0]?.deliveryId).toBe(first[0]?.deliveryId);
+		expect(second[0]?.body).toBe("a");
+		expect(store.getInbound("m1")?.state).toBe("answered");
+		expect(store.deliveryConflicts.count).toBe(1);
+		expect(conflicts).toHaveLength(1);
+		expect(conflicts[0]).toMatchObject({
+			originKey: "o1",
+			opRef: "op1",
+			part: 0,
+			bodyDiff: true,
+			threadDiff: false,
+			partsDiff: false,
+			count: 1,
+			storedLength: 1,
+			newLength: 7,
+		});
+		expect(conflicts[0]?.storedSha).toBeDefined();
+		expect(conflicts[0]?.newSha).toBeDefined();
+		expect(conflicts[0]?.storedSha).not.toBe(conflicts[0]?.newSha);
+	});
+
+	test("conflicting threadRef on re-record keeps the first row and emits threadDiff without bodyDiff", () => {
+		const conflicts: DeliveryConflict[] = [];
+		const store = open({ onDeliveryConflict: (c) => conflicts.push(c) });
+		store.ensureOrigin("o1", "/s/o1");
+		const first = store.recordAnswer({ originKey: "o1", opRef: "op1", threadRef: "t1", parts: ["a"] });
+		const second = store.recordAnswer({ originKey: "o1", opRef: "op1", threadRef: "t2", parts: ["a"] });
+		expect(second[0]?.threadRef).toBe(first[0]?.threadRef);
+		expect(store.deliveryConflicts.count).toBe(1);
+		expect(conflicts).toEqual([
+			{
+				originKey: "o1",
+				opRef: "op1",
+				part: 0,
+				bodyDiff: false,
+				threadDiff: true,
+				partsDiff: false,
+				count: 1,
+				storedThreadRef: "t1",
+				newThreadRef: "t2",
+			},
+		]);
+	});
+
+	test("re-recording with fewer or more parts emits partsDiff without throwing", () => {
+		const conflicts: DeliveryConflict[] = [];
+		const store = open({ onDeliveryConflict: (c) => conflicts.push(c) });
+		store.ensureOrigin("o1", "/s/o1");
+		store.recordAnswer({ originKey: "o1", opRef: "op1", threadRef: "t", parts: ["a", "b"] });
+		store.recordAnswer({ originKey: "o1", opRef: "op1", threadRef: "t", parts: ["a"] });
+		store.recordAnswer({ originKey: "o1", opRef: "op2", threadRef: "t", parts: ["a"] });
+		store.recordAnswer({ originKey: "o1", opRef: "op2", threadRef: "t", parts: ["a", "b"] });
+		expect(store.deliveryConflicts.count).toBe(2);
+		expect(conflicts).toEqual([
+			{
+				originKey: "o1",
+				opRef: "op1",
+				part: -1,
+				bodyDiff: false,
+				threadDiff: false,
+				partsDiff: true,
+				count: 1,
+				storedParts: 2,
+				newParts: 1,
+			},
+			{
+				originKey: "o1",
+				opRef: "op2",
+				part: -1,
+				bodyDiff: false,
+				threadDiff: false,
+				partsDiff: true,
+				count: 2,
+				storedParts: 1,
+				newParts: 2,
+			},
+		]);
+	});
+
+	test("throwing onDeliveryConflict hook does not abort or roll back recordAnswer", () => {
+		const store = open({
+			onDeliveryConflict: () => {
+				throw new Error("observer boom");
+			},
+		});
+		store.ensureOrigin("o1", "/s/o1");
+		store.recordInbound({ originKey: "o1", platformMessageId: "m1", textRef: "x" });
+		store.markDispatched("m1", { opRef: "op1", entryCursor: null });
+		store.recordAnswer({ originKey: "o1", opRef: "op1", threadRef: "t", parts: ["a"] });
+		const second = store.recordAnswer({ originKey: "o1", opRef: "op1", threadRef: "t", parts: ["changed"] });
+		expect(second[0]?.body).toBe("a");
+		expect(store.getInbound("m1")?.state).toBe("answered");
+		expect(store.deliveryConflicts.count).toBe(1);
+	});
+
+	test("DaemonStore logs delivery_conflict at warn level on conflicting re-record", () => {
+		const lines: string[] = [];
+		const log = createLogger({ sink: (line) => lines.push(line), clock, redact: maskTest });
+		const dStore = new DaemonStore(
+			dbPath,
+			clock,
+			() => {},
+			() => {},
+			log,
+			{},
+			"Asia/Seoul",
+		);
+		opened.push(dStore);
+		dStore.ensureOrigin("o1", "/s/o1");
+		dStore.recordAnswer({ originKey: "o1", opRef: "op1", threadRef: "t", parts: ["a"] });
+		dStore.recordAnswer({ originKey: "o1", opRef: "op1", threadRef: "t", parts: ["changed"] });
+		const conflictLog = lines.find((line) => line.includes("event=delivery_conflict"));
+		expect(conflictLog).toBeDefined();
+		expect(conflictLog).toContain("level=warn");
+		expect(conflictLog).toContain("bodyDiff=true");
+		expect(conflictLog).toContain("count=1");
 	});
 
 	test("bodies and error strings pass through the injected redactor", () => {

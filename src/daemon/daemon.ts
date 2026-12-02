@@ -157,6 +157,7 @@ export class Daemon {
 	#stopPromise: Promise<void> | undefined; // the in-flight shutdown; a re-entering stop() awaits it instead of returning
 	#heartbeat: SweepHeartbeatWriter | undefined;
 	#bootBackupWorker: BootBackupHandle | undefined;
+	#phase: NonNullable<StatusReport["phase"]> = "starting";
 	readonly #loadedHead = checkoutHead(); // the HEAD this process loaded: `status` reports it to spot a stale daemon
 	/** `<home>/FROZEN` re-read within seconds; autonomous paths (dispatch, monitors, lanes, task reminders) consult it. */
 	readonly #frozen: () => FreezeState | undefined;
@@ -738,6 +739,7 @@ export class Daemon {
 		this.#nudgePump();
 		// Proof of life from the very first moment: a fresh stamp means the sweep_stalled gate starts closed.
 		this.#beat();
+		this.#phase = "ready";
 		log.info("daemon_ready", {
 			socket: this.socketPath,
 			driver: config.agent ?? "omp",
@@ -871,6 +873,7 @@ export class Daemon {
 	/** First install without a backup stamp runs one boot backup before the first gate sweep. */
 	async #bootBackup(): Promise<void> {
 		if (readStamp(join(this.#options.config.homeDir, "backups")) !== undefined) return;
+		this.#phase = "boot_backup";
 		// The daemon's clock keeps the gates fresh; a synchronous backup of a slow, large home would stall the watchdog beat and boot-loop.
 		const worker = startBootBackup(this.#options.config, new Date(this.#clock.now()), this.#options.bootBackup);
 		this.#bootBackupWorker = worker;
@@ -880,6 +883,7 @@ export class Daemon {
 		} catch (error) {
 			this.#log.warn("boot_backup_failed", { error: String(error) });
 		}
+		this.#phase = "starting";
 	}
 
 	/** Peer silence alerts, from the first sweep after the startup recovery. */
@@ -1139,6 +1143,7 @@ export class Daemon {
 		);
 		const withFreeze: StatusReport = {
 			...report,
+			phase: this.#phase,
 			...frozenField(this.#options.config.homeDir),
 			log: logHealth(this.#options.config.homeDir),
 		};

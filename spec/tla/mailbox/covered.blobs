@@ -6,6 +6,6 @@ c269d9e31d91bef506843818357a558c12a835ff  src/core/mailbox-types.ts
 cee7532d0ab1e629000c2e93b21640c2edaf9b4e  src/core/mailbox-sending.ts
 e5dfee035bec5cf5d509868be8a58d684809e370  src/core/mailbox-park.ts
 4e2bccfa97b687760795a721eb67cee7cd55d674  src/store/transitions.ts
-d3de45205500412ecffefe26b2ff0063f6f3290d  src/store/db.ts
+2138a42aae847d4e36d8307b7f1dbd52a42c2a16  src/store/db.ts
 e8a2d6e5a9c5ef6b55eb8868a6ec636b87602d60  src/daemon/recovery.ts
 d44bc3cf90b44d31c9207bdb7b70d2335a35b337  src/channel/pump.ts

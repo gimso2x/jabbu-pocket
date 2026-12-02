@@ -39,6 +39,7 @@ export class DaemonStore extends Store {
 			hooks: {
 				afterInboundAnswered: () => crash("after_final_before_answered"),
 				onDeliveryState: ({ deliveryId, from, to }) => log.info("delivery_state", { id: deliveryId, from, to }),
+				onDeliveryConflict: (conflict) => log.warn("delivery_conflict", { ...conflict }),
 				onInboundConflict: ({ platformMessageId, originKey, storedSha, newSha, storedLength, newLength }) =>
 					log.warn("inbound_identity_conflict", {
 						id: platformMessageId,
