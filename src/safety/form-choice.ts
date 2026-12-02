@@ -11,7 +11,7 @@ import {
 	isArrayChoice,
 } from "../omp/form";
 import type { ApprovalBroker, ApprovalOrigin } from "./approval";
-import { deadlineOf, endUnanswered, MAX_CARD_BUTTONS, MAX_CHOICE_BUTTONS, optionOf } from "./choice-common";
+import * as choice from "./choice-common";
 
 type FormRequest = Extract<OmpDialogRequest, { method: "form" }>;
 type ChoiceField = Extract<FormField, { kind: "choice" }>;
@@ -48,6 +48,7 @@ function hasDefault(field: FormField): boolean {
  */
 function formButtons(model: FormModel): FormButton[] {
 	const many = model.fields.length > 1;
+	const cap = choice.MAX_CARD_BUTTONS;
 	const buttons: FormButton[] = [];
 	model.fields.forEach((field, index) => {
 		if (field.kind !== "choice") return;
@@ -55,12 +56,12 @@ function formButtons(model: FormModel): FormButton[] {
 		const live = liveOptions(field);
 		if (live.length === 0) return;
 		if (isToggle(field)) {
-			if (buttons.length + 2 > MAX_CARD_BUTTONS) return;
+			if (buttons.length + 2 > cap) return;
 			buttons.push({ label: `${prefix}예`, field: index, answer: { checked: live.slice(0, 1) } });
 			buttons.push({ label: `${prefix}아니오`, field: index, answer: { checked: [] } });
 			return;
 		}
-		if (field.multi || live.length > MAX_CHOICE_BUTTONS || buttons.length + live.length > MAX_CARD_BUTTONS) return;
+		if (field.multi || live.length > choice.MAX_CHOICE_BUTTONS || buttons.length + live.length > cap) return;
 		for (const option of live)
 			buttons.push({ label: `${prefix}${labelOf(field, option)}`, field: index, answer: { checked: [option] } });
 	});
@@ -79,8 +80,8 @@ function answerLabel(field: FormField, answer: FormAnswer): string {
 }
 
 /** One open field: its question, its defaults, and how to answer it. Only choices speak of numbers. */
-function fieldBlock(field: FormField, index: number, buttoned: boolean, warning: string | undefined): string {
-	const lines = [`*${index + 1}. ${field.title}${field.required ? " (필수)" : ""}*`];
+function fieldBlock(field: FormField, prefix: string, buttoned: boolean, warning: string | undefined): string {
+	const lines = [`*${prefix}${field.title}${field.required ? " (필수)" : ""}*`];
 	const skip = hasDefault(field) ? " · 기본값을 쓰려면 -" : "";
 	if (field.kind === "text") {
 		if (field.value !== "") lines.push(`(기본값: ${cutCodePointSafe(field.value.replace(/\s+/g, " "), 60)})`);
@@ -93,8 +94,8 @@ function fieldBlock(field: FormField, index: number, buttoned: boolean, warning:
 		lines.push(`${buttoned ? "버튼을 누르거나 " : ""}예/아니오로 답해 주세요${recommend}${skip}`);
 	} else {
 		const live = liveOptions(field);
-		for (const [n, option] of live.entries())
-			lines.push(`${n + 1}. ${labelOf(field, option)}${field.options[option]?.checked ? " (추천)" : ""}`);
+		const rec = (o: number) => choice.recommendSuffix(labelOf(field, o), field.options[o]?.checked === true);
+		for (const [n, o] of live.entries()) lines.push(`${n + 1}. ${labelOf(field, o)}${rec(o)}`);
 		const how = isArrayChoice(field)
 			? "번호를 쉼표로 답장해 주세요(예: 1,3), 없음은 0"
 			: `${buttoned ? "버튼을 누르거나 " : ""}번호로 답장해 주세요`;
@@ -113,8 +114,10 @@ function formText(
 	const intro = model.intro === "" ? "" : `${cutCodePointSafe(model.intro, INTRO_MAX)}\n`;
 	const blocks = model.fields.map((field, index) => {
 		const answer = answers[index];
-		if (answer === undefined) return fieldBlock(field, index, buttoned.has(index), warnings.get(index));
-		return `*${index + 1}. ${field.title}*\n→ ${answerLabel(field, answer)}`;
+		const prefix = choice.questionPrefix(index, model.fields.length > 1);
+		return answer === undefined
+			? fieldBlock(field, prefix, buttoned.has(index), warnings.get(index))
+			: `*${prefix}${field.title}*\n→ ${answerLabel(field, answer)}`;
 	});
 	return `❓ ${intro}항목 ${model.fields.length}개 — 답하지 않은 첫 항목부터 답장이 채워집니다\n${blocks.join("\n\n")}`;
 }
@@ -125,7 +128,7 @@ function readChoice(field: ChoiceField, text: string): FormAnswer | string {
 	const labels = live.map((option) => labelOf(field, option));
 	const values = live.map((option) => field.options[option]?.value ?? "");
 	const pick = (part: string): number | string => {
-		const found = optionOf(labels, part) ?? optionOf(values, part);
+		const found = choice.optionOf(labels, part) ?? choice.optionOf(values, part);
 		if (found !== undefined) return live[found] as number;
 		return /^\d+$/.test(part) ? `없는 번호입니다(1~${live.length})` : "선택지에 없습니다";
 	};
@@ -210,15 +213,15 @@ export async function answerForm(
 		form.fields.map((f, i) => `${i + 1}) ${answerLabel(f, answers[i] ?? defaultAnswer(f))}`).join(" · ");
 	const card = await broker.choose(
 		origin,
-		{ text: text(), buttons: labels, recommended, fallback: FALLBACK, timeoutMs: deadlineOf(request) },
+		{ text: text(), buttons: labels, recommended, fallback: FALLBACK, timeoutMs: choice.deadlineOf(request) },
 		{ signal },
 	);
 	let touched = false;
 	for (;;) {
 		const result = await card.next();
-		if (result.kind === "cancelled") return endUnanswered(card, "cancelled", FALLBACK);
+		if (result.kind === "cancelled") return choice.endUnanswered(card, "cancelled", FALLBACK);
 		if (result.kind === "timeout") {
-			if (!touched) return endUnanswered(card, "timeout", FALLBACK);
+			if (!touched) return choice.endUnanswered(card, "timeout", FALLBACK);
 			const problem = firstProblem(form, answers);
 			if (problem !== undefined) {
 				await card.close(`⌛ 시간 초과: ${problem} — 비어 있는 필수 항목이 있어 omp의 기본값 처리에 맡깁니다`);

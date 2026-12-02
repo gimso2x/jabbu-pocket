@@ -477,13 +477,13 @@ describe("qa-ad core·omp·safety 수정", () => {
 		const initial = askText(questions, answers, new Set());
 		expect(initial.length).toBeLessThanOrEqual(2850);
 		expect(initial).toContain("… 외 질문");
-		expect(initial).not.toContain("*30.");
+		expect(initial).not.toContain("*Q30.");
 
 		for (let i = 0; i < 25; i++) answers[i] = { selectedOptions: ["예"] };
 		const slid = askText(questions, answers, new Set());
 		expect(slid.length).toBeLessThanOrEqual(2850);
 		expect(slid).toContain("✅ 1~25번 답변 완료");
-		expect(slid).toContain("*30.");
+		expect(slid).toContain("*Q30.");
 		expect(slid).toContain("번호로 답장해 주세요");
 	});
 

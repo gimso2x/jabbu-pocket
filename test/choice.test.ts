@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ActionButton, ChannelPort, MessageRef, OutboundMessage, PostTarget } from "../src/channel/port";
 import { buttonRows } from "../src/discord/channel";
+import { mrkdwnToDiscord } from "../src/discord/format";
 import { createLogger } from "../src/log";
 import type { OmpDialogAnswerer, OmpDialogResponse } from "../src/omp/driver";
 import { ExtensionUiTap } from "../src/omp/rpc-ui-tap";
@@ -1008,7 +1009,7 @@ describe("omp dialogs answered on choice cards", () => {
 		expect(shown.msg.buttons).toHaveLength(25);
 		expect(new Set(shown.msg.buttons?.map((b) => b.label.split(".")[0]))).toEqual(new Set(["1", "2", "3", "4", "5"]));
 		const blocks = shown.msg.text.split("\n\n");
-		expect(blocks[5]).toStartWith("*6. 질문6*");
+		expect(blocks[5]).toStartWith("*Q6. 질문6*");
 		expect(blocks[5]).toEndWith("\n번호로 답장해 주세요");
 		expect(blocks[4]).toEndWith("\n버튼을 누르거나 번호로 답장해 주세요");
 		await h.close();
@@ -1149,7 +1150,7 @@ describe("omp 19.1 form dialogs on choice cards", () => {
 		await edited(h, shown.ts, "→ Auth, Cache");
 		expect(await h.broker.answerDialog(ORIGIN.originKey, "9")).toBe(true);
 		const warned = await edited(h, shown.ts, "⚠️ Replicas: 5 이하여야 합니다");
-		expect(warned.msg.text).toContain("*4. Replicas*");
+		expect(warned.msg.text).toContain("*Q4. Replicas*");
 		expect(await h.broker.answerDialog(ORIGIN.originKey, "3")).toBe(true);
 		await edited(h, shown.ts, "→ 3");
 		expect(await h.broker.answerDialog(ORIGIN.originKey, "web")).toBe(true);
@@ -1227,7 +1228,7 @@ describe("omp 19.1 form dialogs on choice cards", () => {
 		expect(shown.msg.buttons?.map((b) => b.label)).toEqual(["1. 예", "1. 아니오"]);
 		expect(h.click(shown.msg.buttons?.[1])).toBe(true);
 		const warned = await edited(h, shown.ts, "⚠️ Run tests: 필수 항목입니다");
-		expect(warned.msg.text).toContain("*1. Run tests (필수)*");
+		expect(warned.msg.text).toContain("*Q1. Run tests (필수)*");
 		expect(h.replies.items).toHaveLength(0);
 		expect(h.broker.openDialogs(ORIGIN.originKey)).toBe(1);
 		expect(h.click(shown.msg.buttons?.[0])).toBe(true);
@@ -1326,6 +1327,74 @@ describe("omp 19.1 form dialogs on choice cards", () => {
 		await h.requested(1);
 		expect(await h.broker.answerDialog(ORIGIN.originKey, "web")).toBe(true);
 		expect(await h.replies.waitFor((r) => r.id === "f10")).toEqual(reply("f10", { data: { svc: "web" } }));
+		await h.close();
+	});
+
+	test("single form heading omits question number and does not duplicate (추천)", async () => {
+		const h = harness();
+		h.send({
+			method: "form",
+			id: "sf1",
+			html: `<form><p>협의 사용</p>
+<label><input type="radio" name="c" value="cmp" checked> 비교 후 결정(추천)</label>
+<label><input type="radio" name="c" value="rep"> 바로 대체</label>
+<label><input type="radio" name="c" value="off"> 끈 채로 둠</label>
+</form>`,
+		});
+		const singleForm = await h.card(true);
+		expect(singleForm.msg.text).toContain("*협의 사용*");
+		expect(singleForm.msg.text).not.toContain("*1. 협의 사용*");
+		expect(singleForm.msg.text).toContain("1. 비교 후 결정(추천)");
+		expect(singleForm.msg.text).not.toContain("(추천) (추천)");
+		const singleDiscord = mrkdwnToDiscord(singleForm.msg.text);
+		expect(singleDiscord).toContain("**협의 사용**");
+		expect(singleDiscord).not.toContain("**1.");
+		expect(h.click(singleForm.msg.buttons?.[0])).toBe(true);
+		await h.replies.waitFor((r) => r.id === "sf1");
+		await h.close();
+	});
+
+	test("single ask heading omits question number and does not duplicate (Recommended)", async () => {
+		const h = harness();
+		h.send({
+			method: "ask",
+			id: "sa1",
+			questions: [
+				{
+					id: "q1",
+					question: "어떻게 배포할까요?",
+					options: [{ label: "스테이징 (Recommended)" }, { label: "프로덕션" }],
+					recommended: 0,
+				},
+			],
+		});
+		const singleAsk = await h.card(true);
+		expect(singleAsk.msg.text).toContain("*어떻게 배포할까요?*");
+		expect(singleAsk.msg.text).not.toContain("*1. 어떻게");
+		expect(singleAsk.msg.text).toContain("1. 스테이징 (Recommended)");
+		expect(singleAsk.msg.text).not.toContain("(Recommended) (추천)");
+		expect(mrkdwnToDiscord(singleAsk.msg.text)).toContain("**어떻게 배포할까요?**");
+		expect(h.click(singleAsk.msg.buttons?.[0])).toBe(true);
+		await h.replies.waitFor((r) => r.id === "sa1");
+		await h.close();
+	});
+
+	test("multi ask headings use QN. so Discord keeps option numbers starting at 1.", async () => {
+		const h = harness();
+		h.send({
+			method: "ask",
+			id: "ma1",
+			questions: [
+				{ id: "q1", question: "환경", options: [{ label: "dev" }, { label: "prod" }] },
+				{ id: "q2", question: "모드", options: [{ label: "fast" }, { label: "safe" }] },
+			],
+		});
+		const multiAsk = await h.card(true);
+		expect(multiAsk.msg.text).toContain("*Q1. 환경*");
+		expect(multiAsk.msg.text).toContain("*Q2. 모드*");
+		expect(mrkdwnToDiscord(multiAsk.msg.text)).not.toMatch(/\*\*\d+\./);
+		h.timers.fireAll();
+		await h.replies.waitFor((r) => r.id === "ma1");
 		await h.close();
 	});
 });
