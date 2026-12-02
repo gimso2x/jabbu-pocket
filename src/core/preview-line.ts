@@ -30,6 +30,12 @@ export function previewLine(text: string, fallback?: string, limit = PREVIEW_CHA
 	);
 	let line = folded
 		.replace(/\[첨부: [^\]]*\]/g, "[첨부]")
+		.replace(/(?:^|\n)\s*(?:-#|#{1,6}|>)\s+/g, " ")
+		.replace(/\[([^\]]+)\]\(https?:\/\/[^)\s]+\)/g, "$1")
+		.replace(/\*\*([^*]+)\*\*/g, "$1")
+		.replace(/__([^_]+)__/g, "$1")
+		.replace(/~~([^~]+)~~/g, "$1")
+		.replace(/`([^`]+)`/g, "$1")
 		.replace(/\s+/g, " ")
 		.trim();
 	if (extracted.peer) {

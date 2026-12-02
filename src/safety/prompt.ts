@@ -1,5 +1,5 @@
-import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { closeSync, fstatSync, mkdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { closeSync, fstatSync, mkdirSync, readFileSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { type ChatPlatform, chatPlatformOf, parseChatOrigin } from "../core/origin-key";
@@ -8,6 +8,7 @@ import { DISCORD_LANE_CHANNEL_MISSING } from "../lanes/trigger";
 import type { Logger } from "../log";
 import { isPersonaOrigin } from "../monitors/tools";
 import { newestSessionFile } from "../omp/session-heal";
+import { writeFileAtomic } from "../ops/atomic-write";
 import { cacheCallOf, cacheTtlMs } from "../ops/cache-monitor";
 import {
 	lanePointerSuffix,
@@ -553,14 +554,11 @@ export function pinPrefix(
 		}
 	}
 	const body = kept.floors + kept.owner;
-	const temp = `${path}.${randomUUID()}.tmp`;
 	try {
 		mkdirSync(sessionDir, { recursive: true });
 		const header = `jabbu-pinned-owner-docs v3 static=${kept.floors.length} key=${keyId(key)} mac=${pinMac(key, sessionDir, kept.floors.length, body)}`;
-		writeFileSync(temp, `${header}\n${body}`, { mode: 0o600 });
-		renameSync(temp, path);
+		writeFileAtomic(path, `${header}\n${body}`, { mode: 0o600 });
 	} catch (error) {
-		rmSync(temp, { force: true });
 		report(error);
 	}
 	return { ...kept, pin };

@@ -812,6 +812,13 @@ describe("TaskSweeper", () => {
 		});
 	});
 
+	test("an idle sweep (no open task) writes no task_sweep_done line", async () => {
+		const r = rig();
+		r.db.run("UPDATE tasks SET status = 'done'");
+		expect(await r.sweeper.sweep()).toEqual([]);
+		expect(r.infos.filter((entry) => entry.event === "task_sweep_done")).toEqual([]);
+	});
+
 	test("a remote task whose agent just stopped is judged at once, once per stop", async () => {
 		const r = rig({}, { host: "wsl" });
 		r.agent.value = { ok: true, status: "working" };

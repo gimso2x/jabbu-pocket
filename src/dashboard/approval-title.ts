@@ -14,16 +14,19 @@ function cutTitle(text: string, max: number): string {
 }
 
 /**
- * The title of an `ask` form card without an intro: its first question (`*N. question*`, a `(필수)` mark dropped),
- * with ` 외 N개` for more. Null for any other summary (a form with an intro keeps the intro as its first line) and for
- * a form whose first block is not a question line, so the generic first-line title stays the fallback.
+ * The title of an `ask` form card without an intro: its first question (`*question*`, `*Q1. question*`, or legacy
+ * `*1. question*`, with `(필수)` dropped), with ` 외 N개` for more. Null for any other summary or empty question.
  */
 function formQuestionTitle(summary: string): string | null {
 	const [first, ...rest] = summary.split("\n");
 	const header = FORM_HEADER.exec(first?.trim() ?? "");
 	if (header === null) return null;
 	const block = rest.find((line) => line.trim() !== "");
-	const question = /^\*\d+\. (.+?)(?: \(필수\))?\*$/.exec(block?.trim() ?? "")?.[1]?.trim();
+	const inner = /^\*(.+)\*$/.exec(block?.trim() ?? "")?.[1];
+	const question = inner
+		?.replace(/^Q?\d+\.\s*/, "")
+		.replace(/\s*\(필수\)$/, "")
+		.trim();
 	if (question === undefined || question === "") return null;
 	const more = Number(header[1]) - 1;
 	const suffix = more > 0 ? ` 외 ${more}개` : "";

@@ -38,3 +38,8 @@ export async function endUnanswered(
 	await card.close(kind === "timeout" ? TIMEOUT_LINE(fallback) : CANCELLED_LINE);
 	return kind === "timeout" ? { cancelled: true, timedOut: true } : { cancelled: true };
 }
+
+/** `Q1. ` prefix for multi-question headings, and non-duplicating ` (추천)` option suffix. */
+export const questionPrefix = (index: number, many: boolean): string => (many ? `Q${index + 1}. ` : "");
+export const recommendSuffix = (s: string, on: boolean) =>
+	on && !/\((?:추천|recommended)\)/i.test(s) ? " (추천)" : "";

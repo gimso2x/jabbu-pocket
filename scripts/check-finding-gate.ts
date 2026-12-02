@@ -8,7 +8,7 @@ export type Gate = "test" | "property" | "lint" | "tla";
 const GATES: readonly Gate[] = ["test", "property", "lint", "tla"];
 
 /** 같은 종류가 이 횟수 이상 기록돼 있으면 이번 PR은 test만으로 통과하지 못한다. */
-const REPEAT_LIMIT = 2;
+export const REPEAT_LIMIT = 2;
 
 const FINDING_TITLE = /\(r\d+(?:\s+[a-z][\w-]*)?\s+F\d+\)/i;
 const CLASSES_FILE = "src/dev/finding-classes.json";

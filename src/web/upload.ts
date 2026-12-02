@@ -1,8 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { MAX_INBOUND_FILES, MAX_INBOUND_IMAGE_BYTES, sniffImageMime } from "../channel/attachments";
+import { writeFileAtomic } from "../ops/atomic-write";
 import { protectedDirs, realOrSelf } from "../safety/forbidden-paths";
 import { isInside } from "../safety/inside";
 
@@ -174,14 +175,7 @@ function writeAtomicUpload(root: string, name: string, mime: string, bytes: Uint
 	const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 12);
 	const prefix = mime.startsWith("image/") && !isSvg ? "img" : "doc";
 	const dest = join(root, `${prefix}_${hash}_${randomBytes(3).toString("hex")}.${ext}`);
-	const tmp = join(root, `.tmp-${randomBytes(8).toString("hex")}`);
-	try {
-		writeFileSync(tmp, bytes, { mode: 0o600 });
-		renameSync(tmp, dest);
-	} catch (err) {
-		rmSync(tmp, { force: true });
-		throw err;
-	}
+	writeFileAtomic(dest, bytes, { mode: 0o600 });
 	return { path: dest, name, bytes: bytes.byteLength, mime };
 }
 

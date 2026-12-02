@@ -1,5 +1,5 @@
-// 메일박스 TLA+ 모델 검사: 고정한 TLC(tla2tools.jar)로 spec/tla/mailbox의 cfg를 모두 돌린다.
-// Mailbox.cfg는 위반 없이 끝나야 하고, broken-*.cfg·finding-*.cfg는 머리의 `\* expect: <규칙>`이 위반돼야 한다.
+// TLA+ 모델 검사: 고정한 TLC(tla2tools.jar)로 spec/tla/<모델>의 cfg를 모두 돌린다. 지금 모델은 메일박스와 착지 둘이다.
+// 각 모델의 통과 cfg는 위반 없이 끝나야 하고, broken-*.cfg·finding-*.cfg는 머리의 `\* expect: <규칙>`이 위반돼야 한다.
 // Java가 없으면 로컬은 skip(0), `CI` 환경변수나 `--strict`이면 실패(1)다.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -17,6 +17,23 @@ export const TLC = {
 export const MAX_DISTINCT_STATES = 1_000_000;
 
 export const MODEL_DIR = join("spec", "tla", "mailbox");
+
+/** 모델 디렉터리와 그 통과 cfg(`modelConfigs`가 맨 앞에 놓는 파일). */
+export interface TlaModel {
+	/** `mailbox`·`land`: 로그와 테스트가 쓰는 이름. */
+	name: string;
+	dir: string;
+	passCfg: string;
+	/** 그 디렉터리의 모듈 파일 이름. */
+	tlaFile: string;
+}
+
+/** 검사하는 모델들. 통과 cfg가 먼저 돌고, 나머지 cfg는 이름순이다. */
+export const MODELS: readonly TlaModel[] = [
+	{ name: "mailbox", dir: MODEL_DIR, passCfg: "Mailbox.cfg", tlaFile: "Mailbox.tla" },
+	{ name: "land", dir: join("spec", "tla", "land"), passCfg: "Land.cfg", tlaFile: "Land.tla" },
+];
+
 const PASS_CFG = "Mailbox.cfg";
 
 /** CI(ci.yml의 actions/cache)와 로컬이 같이 쓰는 jar 경로. `JABBU_TLA_JAR`가 있으면 그 경로다. */
@@ -91,12 +108,12 @@ export function judgeRun(cfgName: string, cfgText: string, run: TlcRun): string 
 	return null;
 }
 
-/** 모델 디렉터리의 cfg 목록: Mailbox.cfg가 먼저, 나머지는 이름순. */
-export function modelConfigs(dir: string): string[] {
+/** 모델 디렉터리의 cfg 목록: `passCfg`가 먼저, 나머지는 이름순. */
+export function modelConfigs(dir: string, passCfg: string = PASS_CFG): string[] {
 	const cfgs = readdirSync(dir)
 		.filter((name) => name.endsWith(".cfg"))
 		.sort();
-	return [PASS_CFG, ...cfgs.filter((name) => name !== PASS_CFG)];
+	return [passCfg, ...cfgs.filter((name) => name !== passCfg)];
 }
 
 function sha256(bytes: Uint8Array): string {
@@ -117,7 +134,13 @@ async function ensureJar(path: string): Promise<void> {
 	renameSync(tmp, path);
 }
 
-async function runTlc(java: string, jar: string, dir: string, cfg: string, metaDir: string): Promise<TlcRun> {
+async function runTlc(
+	java: string,
+	jar: string,
+	model: TlaModel,
+	cfg: string,
+	metaDir: string,
+): Promise<TlcRun> {
 	const proc = Bun.spawn(
 		[
 			java,
@@ -130,12 +153,12 @@ async function runTlc(java: string, jar: string, dir: string, cfg: string, metaD
 			"auto",
 			"-cleanup",
 			"-metadir",
-			join(metaDir, cfg),
+			join(metaDir, model.tlaFile.replace(/\.tla$/, ""), cfg),
 			"-config",
 			cfg,
-			"Mailbox.tla",
+			model.tlaFile,
 		],
-		{ cwd: dir, stdout: "pipe", stderr: "pipe" },
+		{ cwd: model.dir, stdout: "pipe", stderr: "pipe" },
 	);
 	const [stdout, stderr, exitCode] = await Promise.all([
 		new Response(proc.stdout).text(),
@@ -153,28 +176,32 @@ async function main(): Promise<number> {
 		return gate.kind === "fail" ? 1 : 0;
 	}
 	const repo = join(import.meta.dir, "..");
-	const dir = join(repo, MODEL_DIR);
 	const jar = jarPath();
 	await ensureJar(jar);
 	const metaDir = join(tmpdir(), `jabbu-tla-${process.pid}`);
 	const failures: string[] = [];
+	let checked = 0;
 	try {
-		for (const cfg of modelConfigs(dir)) {
-			const started = Date.now();
-			const run = await runTlc(gate.java, jar, dir, cfg, metaDir);
-			const verdict = judgeRun(cfg, readFileSync(join(dir, cfg), "utf8"), run);
-			const took = `${((Date.now() - started) / 1000).toFixed(1)}s`;
-			if (verdict === null) {
-				console.log(`ok   ${cfg} (${took}, 상태 ${distinctStates(run.output) ?? "?"}개)`);
-			} else {
-				failures.push(verdict);
-				console.error(`FAIL ${verdict}\n${run.output.split("\n").slice(-40).join("\n")}`);
+		for (const model of MODELS) {
+			const dir = join(repo, model.dir);
+			for (const cfg of modelConfigs(dir, model.passCfg)) {
+				checked++;
+				const started = Date.now();
+				const run = await runTlc(gate.java, jar, { ...model, dir }, cfg, metaDir);
+				const verdict = judgeRun(cfg, readFileSync(join(dir, cfg), "utf8"), run);
+				const took = `${((Date.now() - started) / 1000).toFixed(1)}s`;
+				if (verdict === null) {
+					console.log(`ok   ${model.dir}/${cfg} (${took}, 상태 ${distinctStates(run.output) ?? "?"}개)`);
+				} else {
+					failures.push(verdict);
+					console.error(`FAIL ${verdict}\n${run.output.split("\n").slice(-40).join("\n")}`);
+				}
 			}
 		}
 	} finally {
 		rmSync(metaDir, { recursive: true, force: true });
 	}
-	console.log(`[tla-check] TLC ${TLC.tag}: cfg ${modelConfigs(dir).length}개 중 실패 ${failures.length}개`);
+	console.log(`[tla-check] TLC ${TLC.tag}: 모델 ${MODELS.length}개의 cfg ${checked}개 중 실패 ${failures.length}개`);
 	return failures.length === 0 ? 0 : 1;
 }
 

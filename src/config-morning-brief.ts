@@ -18,10 +18,14 @@ export function parseBriefSince(text: string): number | undefined {
 	return ms > 0 ? ms : undefined;
 }
 
-/** 정기 브리핑: `cron`은 설정 시간대의 5필드 cron, `since`는 훑는 기간(기본 24h). 키가 있으면 켜짐. */
+/**
+ * 정기 브리핑: `cron`은 설정 시간대의 5필드 cron, `since`는 훑는 기간(기본 24h), `channel`은 보낼 Discord 채널 id
+ * (없으면 오너 알림 대상). 키가 있으면 켜짐.
+ */
 export interface MorningBriefConfig {
 	cron: string;
 	since?: string;
+	channel?: string;
 }
 
 /** `morningBrief` 블록을 파싱·검증한다. 없으면 undefined(꺼짐). */
@@ -30,7 +34,7 @@ export function morningBriefOf(configPath: string, value: unknown): MorningBrief
 	const record = asRecord(value);
 	if (record === undefined) invalid(configPath, "morningBrief");
 	for (const key of Object.keys(record))
-		if (key !== "cron" && key !== "since") invalid(configPath, `morningBrief.${key}`);
+		if (key !== "cron" && key !== "since" && key !== "channel") invalid(configPath, `morningBrief.${key}`);
 	const cron = record.cron ?? DEFAULT_MORNING_BRIEF_CRON;
 	if (typeof cron !== "string") invalid(configPath, "morningBrief.cron");
 	try {
@@ -43,5 +47,9 @@ export function morningBriefOf(configPath: string, value: unknown): MorningBrief
 	if (since !== undefined && (typeof since !== "string" || parseBriefSince(since) === undefined)) {
 		invalid(configPath, "morningBrief.since");
 	}
-	return { cron, ...(since === undefined ? {} : { since }) };
+	const channel = record.channel;
+	if (channel !== undefined && (typeof channel !== "string" || !/^\d+$/.test(channel))) {
+		invalid(configPath, "morningBrief.channel");
+	}
+	return { cron, ...(since === undefined ? {} : { since }), ...(channel === undefined ? {} : { channel }) };
 }

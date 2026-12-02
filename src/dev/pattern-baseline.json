@@ -8,27 +8,11 @@
 	"src/config-validate.ts": {
 		"as-unknown-as": 1
 	},
-	"src/daemon/recovery.ts": {
-		"hand-atomic-write": 1
-	},
 	"src/daemon/reload.ts": {
 		"as-unknown-as": 1
 	},
-	"src/dashboard/board.ts": {
-		"hand-atomic-write": 1
-	},
 	"src/dashboard/cost-ledger.ts": {
-		"as-unknown-as": 1,
-		"hand-atomic-write": 1
-	},
-	"src/heavy-run.ts": {
-		"hand-atomic-write": 2
-	},
-	"src/monitors/portable-io.ts": {
-		"hand-atomic-write": 1
-	},
-	"src/omp/agy-account-pool.ts": {
-		"hand-atomic-write": 1
+		"as-unknown-as": 1
 	},
 	"src/omp/rpc-client.ts": {
 		"as-unknown-as": 1
@@ -36,31 +20,7 @@
 	"src/omp/rpc-frames.ts": {
 		"as-unknown-as": 1
 	},
-	"src/omp/session-heal.ts": {
-		"hand-atomic-write": 1
-	},
 	"src/onboarding/state.ts": {
 		"as-unknown-as": 1
-	},
-	"src/ops/deps.ts": {
-		"hand-atomic-write": 1
-	},
-	"src/review/ledger.ts": {
-		"hand-atomic-write": 1
-	},
-	"src/review/skill-rollback.ts": {
-		"hand-atomic-write": 2
-	},
-	"src/safety/prompt.ts": {
-		"hand-atomic-write": 1
-	},
-	"src/tasks/records.ts": {
-		"hand-atomic-write": 1
-	},
-	"src/web/upload.ts": {
-		"hand-atomic-write": 1
-	},
-	"src/wiki/outbox.ts": {
-		"hand-atomic-write": 1
 	}
 }

@@ -1,9 +1,13 @@
 // agy retries quota failures itself and reports each attempt only as a line of agent text. Regexes copied from omp
 // (oh-my-pi eca7acfa45, MIT, `packages/ai/src/providers/antigravity-cli/host.ts` RETRY_NOTICE…NOTICE_ATTEMPT).
 const RETRY_NOTICE = /(?:^|\n)[^\S\n]*(?:⚠\uFE0F?[^\S\n]*)?API error \(attempt \d+\):[^\S\n]*([^\n]+)/;
+const EXHAUSTED_NOTICE =
+	/(?:^|\n)[^\S\n]*⚠\uFE0F?[^\S\n]*(RESOURCE_EXHAUSTED[^\S\n]+\(code[^\S\n]+429\):[^\S\n]*\S[^\n]*)/;
 const QUOTA_EXHAUSTED = /\bRESOURCE_EXHAUSTED\b|\bcode 429\b/;
 const NOTICE_HEAD = "API error (attempt ";
 const NOTICE_ATTEMPT = /^\d*$|^\d+\)(?::.*)?$/;
+const EXHAUSTED_HEAD = "RESOURCE_EXHAUSTED (code ";
+const EXHAUSTED_ATTEMPT = /^\d*$|^\d+\)(?::[^\S\n]*)?$/;
 const QUOTE_OPEN = /^<<<quoted-([^>\n]*)>>>$/;
 const INDENTED_CODE = /^(?: {4}|\t)/;
 const FINAL_QUOTA_LINE =
@@ -30,7 +34,8 @@ function quotaRetryNoticeLine(line: string): string | undefined {
 	// Same code rule as finalLineQuotaNotice: a 4-space/tab indented line is quoted code, never a live notice.
 	if (INDENTED_CODE.test(line)) return undefined;
 	const detail = RETRY_NOTICE.exec(line)?.[1]?.trim();
-	return detail && QUOTA_EXHAUSTED.test(detail) ? detail : undefined;
+	if (detail && QUOTA_EXHAUSTED.test(detail)) return detail;
+	return EXHAUSTED_NOTICE.exec(line)?.[1]?.trim();
 }
 
 /** The quota detail of an agy retry notice outside fenced code blocks ("RESOURCE_EXHAUSTED (code 429): …"), else undefined. */
@@ -142,6 +147,8 @@ function advanceFence(state: NoticeScanState, line: string): boolean {
 const INLINE_SPACE = /[^\S\n]/;
 const isInlineSpace = (ch: string | undefined): boolean =>
 	ch !== undefined && (ch === " " || ch === "\t" || (ch !== "\n" && INLINE_SPACE.test(ch)));
+const pendingHead = (rest: string, head: string, tail: RegExp): boolean =>
+	rest.length < head.length ? head.startsWith(rest) : rest.startsWith(head) && tail.test(rest.slice(head.length));
 
 function skipNoticePrefix(text: string, start: number): number {
 	let i = start;
@@ -200,12 +207,11 @@ export function appendTurnChunk(state: NoticeScanState, chunk: string): { quota?
 		return { shown: state.text.slice(0, tailStart) };
 	}
 	if (state.text[ws] !== "⚠") state.quotaScanFrom = ws;
+	const hasWarn = state.text[ws] === "⚠";
 	const head = skipNoticePrefix(state.text, ws);
 	const rest = state.text.slice(head);
 	const pending =
-		rest.length < NOTICE_HEAD.length
-			? NOTICE_HEAD.startsWith(rest)
-			: rest.startsWith(NOTICE_HEAD) && NOTICE_ATTEMPT.test(rest.slice(NOTICE_HEAD.length));
+		pendingHead(rest, NOTICE_HEAD, NOTICE_ATTEMPT) || (hasWarn && pendingHead(rest, EXHAUSTED_HEAD, EXHAUSTED_ATTEMPT));
 	if (!pending) state.quotaLineDead = true;
 	return { shown: pending ? state.text.slice(0, tailStart) : state.text };
 }

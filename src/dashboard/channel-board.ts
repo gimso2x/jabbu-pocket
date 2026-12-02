@@ -213,7 +213,7 @@ export function renderTurnsView(
 		time: string;
 		meta: string;
 	}): string =>
-		`<article class="card card-thread${p.cls ?? ""}${isSel(p.row) ? " is-selected" : ""}"${agyTitle(p.agyKey)} data-state="${esc(p.stateAttr)}" data-row="${esc(p.row)}"><a class="card-link" data-row-link ${p.link}${isSel(p.row) ? ' aria-current="true"' : ""}><p class="card-eyebrow">${p.eyebrow}</p><p class="card-title">${esc(p.title)}</p>${p.sum === "" ? "" : `<p class="card-sum">${p.sum}</p>`}${p.recent}</a><div class="card-foot"><span class="badges">${p.badges}</span><span class="card-time">${p.time}</span>${p.meta === "" ? "" : `<span class="card-meta">${p.meta}</span>`}</div></article>`;
+		`<article class="card card-thread${p.cls ?? ""}${isSel(p.row) ? " is-selected" : ""}"${agyTitle(p.agyKey)} data-state="${esc(p.stateAttr)}" data-row="${esc(p.row)}"><a class="card-link" data-row-link title="${esc(p.title)}" ${p.link}${isSel(p.row) ? ' aria-current="true"' : ""}><p class="card-eyebrow">${p.eyebrow}</p><p class="card-title">${esc(p.title)}</p>${p.sum === "" ? "" : `<p class="card-sum">${p.sum}</p>`}${p.recent}</a><div class="card-foot"><span class="badges">${p.badges}</span><span class="card-time">${p.time}</span>${p.meta === "" ? "" : `<span class="card-meta">${p.meta}</span>`}</div></article>`;
 	const threadCard = (thread: (typeof threads)[number], channel = false): string => {
 		const key = thread.originKey;
 		const col = colOf(thread);

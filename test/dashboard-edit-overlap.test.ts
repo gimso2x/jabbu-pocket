@@ -10,6 +10,7 @@ import {
 	overlapView,
 	readEditOverlaps,
 	readWrites,
+	shownOverlaps,
 } from "../src/dashboard/edit-overlap";
 import { SCRIPT } from "../src/dashboard/html";
 import { inboxAttention } from "../src/dashboard/inbox";
@@ -157,6 +158,22 @@ describe("overlapView", () => {
 		expect(view?.lines).toEqual(["파일 겹침 /r/f.ts · n-a ↔ n-t ↔ n-b", "저장소 겹침 /r · n-a ↔ n-t ↔ n-b"]);
 		expect(view?.agy).toEqual(["agy1"]);
 		expect(overlapView([], [])).toBeUndefined();
+	});
+});
+
+describe("shownOverlaps", () => {
+	test("keeps only agy ids a turn card or lane row shows; nothing left is no view", () => {
+		const turns = { ok: true as const, threads: [{ originKey: "turn" }] };
+		const lanes = { ok: true as const, items: [{ originKey: "lane" }] };
+		const lines = { hints: { a: "h" }, lines: ["l"], agy: ["turn", "lane", "peer:old"] };
+		expect(shownOverlaps(lines, turns, lanes)).toEqual({
+			overlaps: { hints: { a: "h" }, lines: ["l"], agy: ["turn", "lane"] },
+		});
+		expect(shownOverlaps({ hints: {}, lines: [], agy: ["peer:old"] }, turns, lanes)).toEqual({});
+		expect(shownOverlaps({ hints: {}, lines: [], agy: ["lane"] }, { ok: false }, lanes)).toEqual({
+			overlaps: { hints: {}, lines: [], agy: ["lane"] },
+		});
+		expect(shownOverlaps(undefined, turns, lanes)).toEqual({});
 	});
 });
 

@@ -10,7 +10,8 @@ import { createInterface } from "node:readline";
  * - FAKE_AGY_UNKNOWN_SESSION=1: `session/load` fails like agy for a session it cannot find; a load that works replays
  *   the conversation as updates (a user chunk, an agent chunk, a tool call, usage 900/1000) before it answers.
  * - "@quota": streams agy's quota retry notice (RESOURCE_EXHAUSTED, code 429) split over two chunks and holds the
- *   prompt until `session/cancel`.
+ *   prompt until `session/cancel`. "@exhausted-banner": streams `⚠ RESOURCE_EXHAUSTED (code 429): Resource has been
+ *   exhausted` split over two chunks and holds until `session/cancel`. FAKE_AGY_UUID_SESSION=1 emits bare UUID ids.
  * - FAKE_AGY_DEAF_CONFIG=1: `session/set_config_option` replies without changing the value.
  * - Session ids are `fake-<uuid>`; only those resume. The orchestrator model offers no `thought_level`.
  * - "@tool": a run_command tool call (in_progress, then completed with output) before the answer; with "@nooutput"
@@ -219,6 +220,15 @@ function prompt(id: unknown, text: string): void {
 		});
 		return;
 	}
+	if (text.includes("@exhausted-banner")) {
+		held = { id, onSignal: () => finish("never"), onCancel: () => reply(id, "cancelled") };
+		update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working\n⚠ RESOURCE_EXHA" } });
+		update({
+			sessionUpdate: "agent_message_chunk",
+			content: { type: "text", text: "USTED (code 429): Resource has been exhausted" },
+		});
+		return;
+	}
 	if (text.includes("@quota") || isQuotaDir()) {
 		// agy's own quota retry, split across chunks; it only stops on `session/cancel`.
 		held = { id, onSignal: () => finish("never"), onCancel: () => reply(id, "cancelled") };
@@ -278,6 +288,15 @@ function prompt(id: unknown, text: string): void {
 	}
 	if (text.includes("@holdmsg")) {
 		held = { id, onSignal: () => finish("HELD-DONE"), onCancel: () => reply(id, "cancelled") };
+		update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "WAIT\n" } });
+		return;
+	}
+	if (text.includes("@hold-empty")) {
+		held = {
+			id,
+			onSignal: () => send({ id, result: { stopReason: "end_turn", usage: {} } }),
+			onCancel: () => reply(id, "cancelled"),
+		};
 		update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "WAIT\n" } });
 		return;
 	}
@@ -400,7 +419,7 @@ lines.on("line", (line) => {
 		}
 		case "session/new": {
 			const open = (): void => {
-				sessionId = `fake-${randomUUID()}`;
+				sessionId = process.env.FAKE_AGY_UUID_SESSION === "1" ? randomUUID() : `fake-${randomUUID()}`;
 				loaded = false;
 				send({ id: message.id, result: { sessionId, configOptions: configOptions() } });
 			};

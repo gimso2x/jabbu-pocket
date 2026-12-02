@@ -76,7 +76,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 | 파일 | 함께 할 일 |
 | --- | --- |
-| `scripts/tla-covered.ts`의 `COVERED` 목록(`core/mailbox.ts`·`mailbox-active-turn.ts`·`mailbox-types.ts`·`mailbox-commands.ts`·`mailbox-sending.ts`·`mailbox-park.ts`, `store/transitions.ts`·`db.ts`, `daemon/recovery.ts`, `channel/pump.ts`) | `Mailbox.tla`가 바뀐 동작을 여전히 모델링하는지 보고, `bun scripts/tla-check.ts --strict`가 통과한 뒤에만 `bun scripts/tla-covered.ts --record`. 모델이 실패하면 기록하지 않는다. 모델이 다루는 소스 파일을 새로 만들거나 쪼개면 `COVERED`에도 넣는다 |
+| `scripts/tla-covered.ts`의 `COVERED` 목록(`core/mailbox.ts`·`mailbox-active-turn.ts`·`mailbox-types.ts`·`mailbox-commands.ts`·`mailbox-sending.ts`·`mailbox-park.ts`, `store/transitions.ts`·`db.ts`, `daemon/recovery.ts`, `channel/pump.ts`) | `Mailbox.tla`가 바뀐 동작을 여전히 모델링하는지 보고, `bun scripts/tla-check.ts --strict`가 통과한 뒤에만 `bun scripts/tla-covered.ts --record`. 모델이 실패하면 기록하지 않는다. 모델이 다루는 소스 파일을 새로 만들거나 쪼개면 `COVERED`에도 넣는다. 착지 모델(`spec/tla/land/Land.tla`)은 같은 스크립트의 `LAND_COVERED`(`lanes/pr-land.ts`·`pr-land-steps.ts`·`land.ts`, `tasks/pr-land-task.ts`·`base-rewrite.ts`)를 같은 절차로 덮는다 |
 | 스키마를 정의하는 파일(`CREATE TABLE`이 있는 곳): `store/db-schema.ts`·`card-answers.ts`·`web-messages.ts`, `tasks/ledger-schema.ts`, `monitors/ledger.ts`, 그리고 `store/db-sending.ts`·`rename-migration.ts`·`removed-tables.ts` | I6의 버전 올림과 이전 시험 |
 | `release/leak-check.ts` | 누출 검사를 느슨하게 하는 변경(패턴 삭제·건너뛰기 조건 추가)은 그 이유와 대체 검사를 PR 본문에 적는다 |
 | `dashboard/server.ts`·`host-guard.ts`, `web/auth.ts`, `daemon/ipc.ts`, `daemon/lock.ts` | I10. 바인드 주소·권한·Host 검사·웹 인증/CSRF·잠금을 느슨하게 하지 않는다. 바꾸면 거부되는 경우의 시험을 같이 넣는다 |
@@ -108,7 +108,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | `SCHEMA_VERSION`(`store/schema-version.ts`) | 스키마 PR은 한 번에 하나만 연다. 먼저 머지된 PR이 번호를 가지고, 뒤 PR은 최신 `main` 위에서 다시 1 올리고 주석의 버전 목록도 이어 쓴다. 두 PR이 같은 번호를 쓰면 안 된다 |
 | `src/dev/loc-baseline.json` | 손으로 합치지 않는다(충돌 표지가 남으면 `check-loc`이 JSON을 못 읽고 실패한다). `git checkout origin/main -- src/dev/loc-baseline.json`으로 main 본을 받은 뒤 `bun src/dev/check-loc.ts --update`로 줄어든 파일만 내리고 `bun src/dev/check-loc.ts`가 0으로 끝나는지 본다. 기준선은 내려가기만 하고, 넘으면 파일을 나눈다 |
 | `src/dev/layer-baseline.json` | 손으로 합치지 않는다. `git checkout origin/main -- src/dev/layer-baseline.json`으로 main 본을 받은 뒤 `bun src/dev/check-layers.ts --update`로 해소된 역참조만 내리고 `bun src/dev/check-layers.ts`가 0으로 끝나는지 본다. 기준선은 내려가기만 한다 |
-| `spec/tla/mailbox/covered.blobs` | 손으로 합치지 않는다. 같은 식으로 main 본을 받은 뒤, 합친 트리에서 `bun scripts/tla-check.ts --strict` 통과 → `bun scripts/tla-covered.ts --record` |
+| `spec/tla/mailbox/covered.blobs`·`spec/tla/land/covered.blobs` | 손으로 합치지 않는다. 같은 식으로 main 본을 받은 뒤, 합친 트리에서 `bun scripts/tla-check.ts --strict` 통과 → `bun scripts/tla-covered.ts --record` |
 | `CHANGELOG.md` `Unreleased` | 줄을 더하기만 한다. 충돌 나면 양쪽 줄을 모두 남긴다 |
 | `docs/guide.md` 설정·명령 표 | 양쪽 행을 모두 남기고 표 순서를 맞춘다 |
 

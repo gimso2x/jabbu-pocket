@@ -19,6 +19,8 @@ const SHORT_WINDOW_RATE_LIMIT =
 
 const THROTTLED = /throttl/i;
 
+export const PROMPT_FINGERPRINT_REJECTED = /\bagy prompt rejected\b|prompt fingerprint refused/i;
+
 /** Provider usage/rate limits (429, rate-limit, too many requests, usage limit, quota, billing exhaustion). */
 export const PROVIDER_LIMIT =
 	/\b429\b|rate[\s_-]?limit|too\s+many\s+requests|usage[\s_-]?(?:limit|cap)|limit\s+exhausted|quota|쿼터\s*초과|resource[\s_-]?exhausted|throttl|insufficient[\s_-]?quota|insufficient\s+(?:balance|credits?)|credits?\s+exhausted|credit\s+balance|no\s+credits?\s+remaining|payment[\s_-]?required/i;
@@ -43,11 +45,16 @@ export const AUTH_CODE_NUMBER =
 const AUTH_WORDING =
 	/invalid[\s_-]?api[\s_-]?key|incorrect\s+api\s+key|api\s+key\s+not\s+valid|expired\s+api\s+key|authentication(?:[\s_-]?error|\s+failed|\s+required)|permission[\s_-]?(?:denied|error)|access[\s_-]?denied|invalid[\s_-]?grant|refresh\s+token\s+expired|unauthenticated/i;
 
+const HTTP_403 =
+	/(?:^|[[(])403(?=\s*(?:$|[\]):,-]|forbidden|error|bad|\())|(?<![#\d.])\b(?:http(?:\/\d(?:\.\d)?)?|status(?:[\s_-]?code)?|error[\s_-]?code|code)["']?(?:\s+|\s*[:=(]\s*)403\b|\b403\s+forbidden\b/i;
+const WAF_BLOCKED =
+	/cloudflare|cf-ray|just\s+a\s+moment|attention\s+required|access\s+blocked|bot\s+detect|captcha|challenge[\s_-]?page|waf\b/i;
+
 const RESET_AT_PATTERN =
 	/resets?\s+at\s+(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?|\d{1,2}:\d{2}(?::\d{2})?)/i;
 const DURATION_EXPR =
 	"(\\d{1,6}(?:\\.\\d{1,6})?\\s*(?:ms|s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)(?:(?:\\s*(?:,\\s*)?and\\s+|\\s*)\\d{1,6}(?:\\.\\d{1,6})?\\s*(?:ms|s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)){0,3})";
-const RESET_IN_PATTERN = new RegExp(`resets?\\s+in\\s+${DURATION_EXPR}`, "i");
+const RESET_IN_PATTERN = new RegExp(`resets?\\s+(?:in|after)\\s+${DURATION_EXPR}`, "i");
 const RETRY_IN_PATTERN = new RegExp(`\\b(?:retry(?:\\s+again)?|try\\s+again)\\s+(?:in|after)\\s+${DURATION_EXPR}`, "i");
 
 /** Whether `reason` indicates exhausted billing/credits or HTTP 402. */
@@ -66,6 +73,14 @@ export function isAuthError(reason: string): boolean {
 	);
 }
 
+/** Whether `reason` is an HTTP 403 soft throttle naming a reset window (excluding explicit auth wording and WAF blocks). */
+export function isSoftThrottle403(reason: string): boolean {
+	const trimmed = reason.trim();
+	if (!HTTP_403.test(trimmed)) return false;
+	if (AUTH_WORDING.test(reason) || WAF_BLOCKED.test(reason)) return false;
+	return extractResetDurationOrTime(reason) !== undefined;
+}
+
 /** Splits `provider_limit` into durable `quota` vs short-window `rate_limited`; defaults conservatively to `quota`. */
 export function classifyLimitScope(reason: string): ProviderLimitScope {
 	if (isBillingExhausted(reason)) return "quota";
@@ -74,7 +89,7 @@ export function classifyLimitScope(reason: string): ProviderLimitScope {
 	return "quota";
 }
 
-/** Extracts a raw reset timestamp or `"<duration> 뒤"` from `resets at`, `resets in`, or `retry/try again in/after`. */
+/** Extracts a raw reset timestamp or `"<duration> 뒤"` from `resets at`, `resets in/after`, or `retry/try again in/after`. */
 export function extractResetDurationOrTime(reason: string): string | undefined {
 	const atMatch = RESET_AT_PATTERN.exec(reason);
 	if (atMatch?.[1] !== undefined) return atMatch[1];

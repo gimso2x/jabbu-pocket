@@ -1,6 +1,6 @@
 import { cutCodePointSafe } from "../channel/text";
 import type { OmpAskQuestion } from "../omp/driver";
-import { MAX_CARD_BUTTONS, MAX_CHOICE_BUTTONS, optionOf } from "./choice-common";
+import { MAX_CARD_BUTTONS, MAX_CHOICE_BUTTONS, optionOf, questionPrefix, recommendSuffix } from "./choice-common";
 import type { ChoiceEvent } from "./choice-types";
 
 export interface AskAnswer {
@@ -12,7 +12,9 @@ const ASK_TEXT_LIMIT = 2850;
 
 /** `1. label` lines of a numbered option list; the recommended one is marked. */
 export function numbered(labels: readonly string[], recommended?: number): string {
-	return labels.map((label, index) => `${index + 1}. ${label}${index === recommended ? " (추천)" : ""}`).join("\n");
+	return labels
+		.map((label, index) => `${index + 1}. ${label}${recommendSuffix(label, index === recommended)}`)
+		.join("\n");
 }
 
 /**
@@ -52,8 +54,9 @@ export function askText(
 	buttoned: ReadonlySet<number>,
 	limit = ASK_TEXT_LIMIT,
 ): string {
+	const many = questions.length > 1;
 	const blocks = questions.map((question, q) => {
-		const head = `*${q + 1}. ${question.header === undefined ? "" : `[${question.header}] `}${question.question}*`;
+		const head = `*${questionPrefix(q, many)}${question.header === undefined ? "" : `[${question.header}] `}${question.question}*`;
 		const answer = answers[q];
 		if (answer !== undefined) return `${head}\n→ ${answerLine(answer)}`;
 		const labels = question.options.map((option) =>

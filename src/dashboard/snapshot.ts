@@ -47,7 +47,7 @@ import { approvalTitle } from "./approval-title";
 import { type BoardPromptRef, type BoardState, type BoardSummary, type BoardTaskRef, summarizeBoard } from "./board";
 import { withContextLoad } from "./context-load";
 import { type CostLedgerInfo, readCostLedger } from "./cost-ledger";
-import { type OverlapView, readEditOverlaps } from "./edit-overlap";
+import { type OverlapView, readEditOverlaps, shownOverlaps } from "./edit-overlap";
 import { type HostChecksInfo, readHostChecks } from "./host-checks";
 import { type HostMetricsInfo, readHostMetrics } from "./host-metrics";
 import {
@@ -1786,7 +1786,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			...(resolvedUsage === undefined ? {} : { usageLimits: resolvedUsage }),
 			...(deps.usageLimits === true ? { costLedger: await readCostLedger(deps.homeDir, deps.now, timezone) } : {}),
 			...(hostMetrics === undefined ? {} : { hostMetrics: await hostMetrics }),
-			...(await editOverlaps),
+			...shownOverlaps((await editOverlaps).overlaps, await turns, await lanes),
 		};
 	} finally {
 		db?.close();

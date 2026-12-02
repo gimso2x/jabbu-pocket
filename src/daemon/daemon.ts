@@ -506,6 +506,7 @@ export class Daemon {
 			idleStopMs: config.idleTimeoutMinutes === undefined ? undefined : config.idleTimeoutMinutes * 60_000,
 			idleKeep: idleKeepOptions(config, gateOptionsFromConfig(config).hostSessionCeiling, this.#options.hostLoad),
 			...(config.model === undefined ? {} : { defaultModel: config.model }),
+			...(config.thinking === undefined ? {} : { defaultThinking: config.thinking }),
 			onStall: (info) =>
 				void adapterOfThread(this.#ctx, info.threadRef)?.setStalled(info.threadRef, info.originKey, info.stalled),
 			onProgress: ({ originKey, threadRef, progress }) =>
@@ -870,11 +871,10 @@ export class Daemon {
 		}
 	}
 
-	/** First install without a backup stamp runs one boot backup before the first gate sweep. */
+	/** First install without a backup stamp runs one boot backup before the first gate sweep, off-thread: a synchronous backup of a slow, large home would stall the watchdog beat and boot-loop. */
 	async #bootBackup(): Promise<void> {
 		if (readStamp(join(this.#options.config.homeDir, "backups")) !== undefined) return;
 		this.#phase = "boot_backup";
-		// The daemon's clock keeps the gates fresh; a synchronous backup of a slow, large home would stall the watchdog beat and boot-loop.
 		const worker = startBootBackup(this.#options.config, new Date(this.#clock.now()), this.#options.bootBackup);
 		this.#bootBackupWorker = worker;
 		try {

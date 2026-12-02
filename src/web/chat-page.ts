@@ -281,6 +281,7 @@ export function renderWebChatPage(options: {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="jabbu-csrf" content="${esc(options.csrfToken)}">
+<link rel="icon" href="data:,">
 <title>${esc(title)} · #${esc(botInfo.name)} · jabbu 웹 대화</title>
 <link rel="stylesheet" href="${assets.css.name}">
 </head>
