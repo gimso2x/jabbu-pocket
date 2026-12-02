@@ -4,8 +4,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Logger } from "../log";
 import type { OmpFinal, OmpSessionDriver } from "../omp/driver";
+import { writeExclusiveNoFollow, writeFileAtomic } from "../ops/atomic-write";
 import { redact } from "../redact";
-import { assertSafeSkillPath, withSkillLock, writeAtomicNoFollow, writeExclusiveNoFollow } from "./skill-io";
+import { assertSafeSkillPath, withSkillLock } from "./skill-io";
 import { jsonListCandidates } from "./skill-json";
 import { SKILL_REVISIONS_DIR } from "./skill-rollback";
 
@@ -477,7 +478,7 @@ export function backupSkillRevision(dir: string, now: number): string | undefine
 	for (let n = 1; ; n += 1) {
 		const path = join(revisions, n === 1 ? `${stamp}.md` : `${stamp}-${n}.md`);
 		try {
-			writeExclusiveNoFollow(path, content, 0o600);
+			writeExclusiveNoFollow(path, content, { mode: 0o600 });
 			return path;
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
@@ -503,7 +504,7 @@ export function installSkill(dir: string, proposal: SkillProposal, now: number):
 		if (proposal.action === "patch" && !exists) throw new Error(`patch refused: ${proposal.name} is not installed`);
 		mkdirSync(dir, { recursive: true, mode: 0o700 });
 		const revision = backupSkillRevision(dir, now);
-		writeAtomicNoFollow(current, renderSkillFile(proposal), 0o600);
+		writeFileAtomic(current, renderSkillFile(proposal), { mode: 0o600 });
 		return revision;
 	});
 }

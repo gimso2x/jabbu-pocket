@@ -8,7 +8,7 @@ import {
 	THREAD_CONTEXT_HEADER,
 } from "../core/mailbox-thread-context";
 import type { Logger } from "../log";
-import { writeAtomic0600 } from "../ops/stamp";
+import { PRIVATE_DURABLE, writeFileAtomic } from "../ops/atomic-write";
 import { INJECTION_WARNING_HEAD, injectionWarning, scanForInjection } from "../safety/injection";
 import type { Store } from "../store/db";
 import { formatLocal } from "../time";
@@ -192,7 +192,7 @@ export function readAgyPointer(pointerPath: string): AgyPointer | undefined {
 export function writeAgyPointer(sessionDir: string, pointerPath: string, sessionId: string, account?: string): void {
 	mkdirSync(resolve(sessionDir), { recursive: true });
 	const payload = account === undefined ? { conversationId: sessionId } : { conversationId: sessionId, account };
-	writeAtomic0600(pointerPath, `${JSON.stringify(payload)}\n`);
+	writeFileAtomic(pointerPath, `${JSON.stringify(payload)}\n`, PRIVATE_DURABLE);
 }
 
 export function clearAgyPointer(pointerPath: string): void {

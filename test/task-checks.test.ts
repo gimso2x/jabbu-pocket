@@ -858,6 +858,20 @@ describe("diff integrity of the task branch", () => {
 		expect(card).not.toContain("무결성");
 	});
 
+	test("a branch diff touching a protected path carries its floor on the judgement", async () => {
+		const t = task(["하나"]);
+		const diff = [
+			"diff --git a/src/safety/approval.ts b/src/safety/approval.ts",
+			"--- a/src/safety/approval.ts",
+			"+++ b/src/safety/approval.ts",
+			"@@ -1 +1 @@",
+			"-export const approve = 1;",
+			"+export const approve = 2;",
+		].join("\n");
+		const withDiff = await evaluateTask(t.row, fakeHost(t.files, { diff: { ok: true, value: diff } }).ops, cache());
+		expect(withDiff.ok && withDiff.judgement.pathRisk).toEqual({ floor: "L3", hits: ["src/safety/approval.ts"] });
+	});
+
 	test("AC-3: the diff starts at the base sha — a TODO main committed before it is not judged", async () => {
 		const g = await gitTask({ "src/old.ts": "export const old = 1; // TODO from main\n" });
 		try {

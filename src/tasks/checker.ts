@@ -10,6 +10,7 @@ import {
 	parseProgress,
 	parseSpec,
 	stripAcPrefix,
+	type TaskRisk,
 } from "./docs";
 import { parseIsoMs } from "./iso-ms";
 import { checkSignalsOf } from "./signals";
@@ -129,6 +130,7 @@ export interface TaskJudgement {
 	blockedChecksPassHead?: string;
 	/** `무결성 <category>: <excerpt>` lines that do not hold the outcome but go on the card; `[]` without a diff read. */
 	integrityWarnings: string[];
+	pathRisk?: { floor: TaskRisk; hits: string[] }; // set by `evaluateTask` from the integrity diff; not in `reachKey`
 	/** Fingerprint of everything the judgement stands on — the dedup key of the "reached" notice. */
 	reachKey: string;
 	/** The registered acceptance items with their spec.md checkbox, for display (not part of the judgement). */

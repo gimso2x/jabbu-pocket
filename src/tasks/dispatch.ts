@@ -10,6 +10,7 @@ import type { QuotaRefusalCheck } from "../ops/quota-gate";
 import { type StartCapacity, startCapacity } from "../ops/start-capacity";
 import { redact } from "../redact";
 import { buildWorkerFloorsPrompt } from "../safety/prompt";
+import type { PersonaFiles } from "../safety/prompt-files";
 import type { HerdrPromptInput } from "../store/db-rows";
 import { type BaseInfo, resolveTaskBase } from "./base-ref";
 import { summarizeJudgement } from "./checker";
@@ -29,6 +30,8 @@ import { resolveTaskHost, type TaskHostOps, type TaskResumeOps } from "./host";
 import type { TaskLedger, TaskRow } from "./ledger";
 import { buildAcceptedCard, postToThread, setStatusReaction, type TaskChatLog } from "./notify";
 import { buildTaskPrompt, resumeCheckLines } from "./prompt";
+import { promptClockOf } from "./prompt-clock";
+import { notePrompt, taskSoulOf } from "./prompt-notes";
 import { readResumeCheck, recordsRootFor, rollbackRecords, settled } from "./records";
 import { agyWorkspacesOf, promptDocsOf, writeTaskDocs } from "./records-docs";
 import { restatedHash } from "./resume-check";
@@ -52,6 +55,7 @@ export interface TaskDispatchDeps {
 	/** Config `idStart` as of now (a getter: a reload applies to the next [TASK]). */
 	idStart?: () => number | undefined;
 	workspaceDir: string;
+	contextMap?: string;
 	dispatchHosts?: Record<string, HostEntry>;
 	/** Config `recordsRepo`: the task records go there (a remote task's to its host's `recordsDir`), never on the branch. */
 	recordsRepo?: string;
@@ -59,6 +63,8 @@ export interface TaskDispatchDeps {
 	workerOmpArgs?: string[];
 	/** This bot home's secrets directory: the agy worker's floors name it and its `read_file` deny rule covers it. */
 	secretsDir: string;
+	/** The role soul files (`soulFilesOf(homeDir)`): `souls/task.md` goes into every worker prompt; absent → none. */
+	soulFiles?: Pick<PersonaFiles, "souls" | "secrets">;
 	run?: ProcessRunner;
 	/** Test seam: host ops override. */
 	hostOps?: (host: string | null) => TaskHostOps & TaskResumeOps;
@@ -80,19 +86,6 @@ export interface TaskDispatchDeps {
 	/** Gate a resume handoff brief before a worker switch starts it (absent → the brief goes unscanned). */
 	gateBrief?: (brief: string) => Promise<{ suffix: string; approved: boolean }>;
 	log: TaskChatLog & { info(event: string, fields?: Record<string, unknown>): void };
-}
-
-/** Keeps a prompt herdr took; a failed write is only logged, the dispatch result stays as it is. */
-export function notePrompt(
-	deps: { recordPrompt?: (input: HerdrPromptInput) => void; log: TaskChatLog },
-	input: HerdrPromptInput,
-): void {
-	if (deps.recordPrompt === undefined) return;
-	try {
-		deps.recordPrompt(input);
-	} catch (error) {
-		deps.log.warn("herdr_prompt_record_failed", { host: input.host, agent: input.agent, error: String(error) });
-	}
 }
 
 function hostEntryOf(deps: TaskDispatchDeps, host: string | null): HostEntry | undefined {
@@ -315,8 +308,8 @@ export async function startTask(
 			worktree: row.worktree,
 			branch: row.branch,
 			instruction: input.task,
-			timezone: deps.timezone,
-			now: deps.now(),
+			roleSoul: taskSoulOf(deps),
+			...promptClockOf(deps),
 		});
 		const started = await startAgent(deps, row, prompt, true);
 		if (!started.ok) return await fail(started.error);
@@ -384,9 +377,9 @@ export async function resumeTask(
 			...(input.task === undefined || input.task === "" ? {} : { instruction: input.task }),
 			resumeFindings: check.findings,
 			resumeNotes: check.notes,
+			roleSoul: taskSoulOf(deps),
 			...(handoff === undefined ? {} : { handoff }),
-			timezone: deps.timezone,
-			now: deps.now(),
+			...promptClockOf(deps),
 		});
 	const fail = releaseHold(deps.ledger, row); // lift an owner hold on the task before sending the resume
 	let how: string;

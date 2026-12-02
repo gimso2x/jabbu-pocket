@@ -3,8 +3,9 @@ import { existsSync, lstatSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { QuotaGateConfig, QuotaGateMode } from "../config-quota";
 import type { UsageLimit, UsageResponse } from "../omp/usage-json";
+import { PRIVATE_DURABLE, writeFileAtomic } from "./atomic-write";
 import { withFileLock } from "./file-lock";
-import { readRegularText, writeAtomic0600 } from "./stamp";
+import { readRegularText } from "./stamp";
 
 export const DEFAULT_QUOTA_HOLD_PCT = 95;
 export const DEFAULT_QUOTA_POLL_MINUTES = 5;
@@ -218,7 +219,7 @@ export function writeQuotaLift(
 		const lifts = readQuotaLifts(homeDir, input.now);
 		const entry: QuotaLiftEntry = { provider, untilMs: input.untilMs, setAt: input.now };
 		lifts.set(provider, entry);
-		writeAtomic0600(path, `${JSON.stringify({ lifts: Object.fromEntries(lifts) }, null, "\t")}\n`);
+		writeFileAtomic(path, `${JSON.stringify({ lifts: Object.fromEntries(lifts) }, null, "\t")}\n`, PRIVATE_DURABLE);
 		return entry;
 	});
 }
@@ -238,7 +239,8 @@ export function clearQuotaLift(homeDir: string, provider?: string): number {
 		const key = provider.trim().toLowerCase();
 		if (!lifts.delete(key)) return 0;
 		if (lifts.size === 0) rmSync(path, { force: true });
-		else writeAtomic0600(path, `${JSON.stringify({ lifts: Object.fromEntries(lifts) }, null, "\t")}\n`);
+		else
+			writeFileAtomic(path, `${JSON.stringify({ lifts: Object.fromEntries(lifts) }, null, "\t")}\n`, PRIVATE_DURABLE);
 		return 1;
 	});
 }
@@ -286,7 +288,7 @@ export function readQuotaGateSnapshot(homeDir: string, now: number): QuotaGateSn
 }
 
 export function writeQuotaGateSnapshot(homeDir: string, snapshot: QuotaGateSnapshot): void {
-	writeAtomic0600(quotaGatePath(homeDir), `${JSON.stringify(snapshot, null, "\t")}\n`);
+	writeFileAtomic(quotaGatePath(homeDir), `${JSON.stringify(snapshot, null, "\t")}\n`, PRIVATE_DURABLE);
 }
 
 /** 프로바이더별 쿼터 보류 상태 머신. */

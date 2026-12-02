@@ -1,8 +1,10 @@
 import { APPLY_USAGE } from "./apply";
+import { BRIEF_USAGE } from "./brief";
 import { CHECK_BACKUP_MIGRATES_USAGE } from "./check-backup-migrates";
 import { DASHBOARD_USAGE } from "./dashboard";
 import { DELIVERIES_USAGE } from "./deliveries";
 import { DRAIN_USAGE } from "./drain";
+import { EVAL_USAGE } from "./eval";
 import { GATES_USAGE } from "./gates";
 import { INIT_USAGE } from "./init";
 import { LANES_USAGE } from "./lanes";
@@ -11,6 +13,7 @@ import { OMP_USAGE } from "./omp";
 import { ONBOARDING_USAGE } from "./onboarding";
 import { QUOTA_USAGE } from "./quota";
 import { RESTORE_USAGE } from "./restore";
+import { SKILLMAP_USAGE } from "./skillmap";
 import { SKILLS_USAGE } from "./skills";
 import { TASKS_USAGE } from "./tasks";
 import { TRACE_INPUTS_USAGE } from "./trace-inputs";
@@ -58,7 +61,7 @@ const RELOAD_USAGE = `  reload                         running daemon re-reads c
 
 /** The whole command list (`jabbu-pocket --help`, and an unknown command). */
 export const USAGE = `usage: jabbu-pocket <command> [--version]
-${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${DASHBOARD_USAGE}${TRACE_INPUTS_USAGE}`;
+${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${SKILLMAP_USAGE}${DASHBOARD_USAGE}${TRACE_INPUTS_USAGE}${EVAL_USAGE}${BRIEF_USAGE}`;
 
 /**
  * Commands that did not answer `<cmd> --help` themselves, mapped to their usage lines. `init`, `apply`, `onboarding`,
@@ -83,8 +86,11 @@ const COMMAND_USAGE: Readonly<Record<string, string>> = {
 	monitors: MONITORS_USAGE,
 	tasks: TASKS_USAGE,
 	skills: SKILLS_USAGE,
+	skillmap: SKILLMAP_USAGE,
 	dashboard: DASHBOARD_USAGE,
 	"trace-inputs": TRACE_INPUTS_USAGE,
+	eval: EVAL_USAGE,
+	brief: BRIEF_USAGE,
 	units: UNITS_USAGE,
 	upload: UPLOAD_USAGE,
 };

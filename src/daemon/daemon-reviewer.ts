@@ -1,0 +1,28 @@
+import { join } from "node:path";
+import type { JabbuConfig } from "../config";
+import type { ProcessRunner } from "../dispatch/omp";
+import type { LaneReviewDeps } from "../lanes/review";
+import type { Logger } from "../log";
+import { buildFloorsPrompt } from "../safety/prompt";
+import { roleSoulPrompt, soulFilesOf } from "../safety/prompt-files";
+
+/**
+ * The independent review's deps before an auto-merge: a one-shot `omp -p` under the same safety floors, with the
+ * `souls/review.md` identity appended (read per review, so an edit applies to the next one).
+ */
+export function reviewerDeps(
+	config: JabbuConfig,
+	log: Pick<Logger, "warn">,
+	run: ProcessRunner | undefined,
+): Omit<LaneReviewDeps, "headOf" | "now"> {
+	const souls = soulFilesOf(config.homeDir);
+	return {
+		ompBin: config.ompExecutable,
+		...(config.ompProfile === undefined ? {} : { ompProfile: config.ompProfile }),
+		systemPromptAppendix: buildFloorsPrompt(join(config.homeDir, "secrets"), undefined, false, false, false, {}, false),
+		roleSoul: () =>
+			roleSoulPrompt("review", souls, (error, path) => log.warn("persona_unreadable", { path, error: String(error) })),
+		reviewsDir: join(config.homeDir, "reviews"),
+		...(run === undefined ? {} : { run }),
+	};
+}

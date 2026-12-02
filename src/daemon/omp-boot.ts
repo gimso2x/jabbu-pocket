@@ -3,7 +3,8 @@ import { join } from "node:path";
 import type { JabbuConfig } from "../config";
 import type { Logger } from "../log";
 import { checkOmpRuntime } from "../omp/runtime-check";
-import { readRegularText, writeAtomic0600 } from "../ops/stamp";
+import { PRIVATE_DURABLE, writeFileAtomic } from "../ops/atomic-write";
+import { readRegularText } from "../ops/stamp";
 import { readVersion } from "./tools";
 
 /** Logs the omp version on every start and warns when it differs from the one recorded by the previous start. */
@@ -18,7 +19,7 @@ export async function checkOmpVersion(config: JabbuConfig, log: Logger): Promise
 	}
 	if (previous !== undefined && previous !== version) log.warn("omp_version_changed", { from: previous, to: version });
 	try {
-		writeAtomic0600(recorded, `${version}\n`);
+		writeFileAtomic(recorded, `${version}\n`, PRIVATE_DURABLE);
 	} catch (error) {
 		log.warn("omp_version_write_failed", { path: recorded, error: String(error) });
 	}

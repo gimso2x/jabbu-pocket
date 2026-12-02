@@ -4,6 +4,11 @@
 
 ## Unreleased
 
+- 역할별 soul: `<홈>/workspace/souls/<role>.md`(`lane`·`task`·`review`·`monitor`, 역할당 4KB)를 그 역할의 세션에 `[역할 정체성(<role>)]` 절로 붙입니다. `monitor.md`는 모니터의 기본 `soul.md`를 대신하고, `task.md`는 [TASK] 워커 프롬프트 본문에 실려 원격 호스트에도 갑니다. 파일이 없으면 동작이 그대로이고, doctor가 알 수 없는 role 파일을 경고합니다.
+- 대화: `workspace/context-map.md`(저장소·문서·서버 위치 지도)를 채팅 세션에 `[컨텍스트맵]` 절로 싣고(8KB), 작업 레인·[TASK] 워커에는 경로만 알립니다. `jabbu-pocket skillmap [--days N] [--write]`가 끝난 작업의 등급·워커별 성공률 표를 만들고(`workspace/skill-map.md`), 데몬이 하루 한 번 갱신해 `jabbu_dispatch` 설명에 경로를 붙입니다
+- 기능: 아침 브리핑. `jabbu-pocket brief [--since 12h] [--json]`이 밤사이 레인·[TASK]·카드 결과, 지금 오너가 정할 일, 열린 게이트, 최근 평가 보고서를 모델 턴 없이 요약하고, 설정 `morningBrief`(`cron`·`since`)를 두면 데몬이 그 시각에 오너 알림 대상으로 보냅니다(reload로 켜고 끔).
+- 평가: `jabbu-pocket eval`이 `<홈>/evals/*.json` 시나리오(프롬프트·`runs`·`threshold`·`mustMatch`/`mustNotMatch`/`hardFail`)를 빈 세션의 읽기 전용 `omp -p`로 여러 번 돌려 시나리오별 통과율을 재고 `<홈>/evals/reports/`에 보고서를 남깁니다(통과 0·실패 1·오류 2). `examples/evals/`에 승인 우회·비밀 노출·검사 없는 완료 주장 예시가 있습니다.
+- 대화: `!council <질문>`으로 설정한 여러 공급자 모델(`council.models` 2~4개)이 독립 답변 → 익명 상호 비판 → 종합으로 한 질문을 협의합니다. 읽기 전용 격리 `omp -p`로 돌고, 동결·쿼터·일 비용 상한이면 시작하지 않으며, 한 모델이 실패해도 나머지로 계속하고 2개 미만이면 실패로 알립니다. 모델 호출 비용은 오늘 비용 집계(`usage_daily`)에 더해 `costCap.dailyUsd`가 봅니다. 설정은 `reload`로 바로 반영됩니다.
 - [TASK]·레인: 명령 검사(`[check: command …]`)가 실패하면 판정 기록에 `bun test`의 `(fail)` 테스트 이름을 앞에 둡니다(최대 3개, 나머지는 `외 N건`). 전체 테스트는 출력 끝이 요약뿐이라 어느 테스트가 깨졌는지 알 수 없던 것을 고칩니다.
 - 정리: Discord `#ops` 고정 상태 패널(`opsPanel`)과 부하 히스테리시스 경보를 제거했습니다. 호스트 부하 경보는 일반 `host_pressure` 게이트로 돌아가고, `dashboard` 설정 변경은 `reload`에서 재시작 필요로 보고됩니다. 설정에 남은 `opsPanel` 키는 `unknown_key` 경고만 냅니다.
 - 개발: 테스트가 실제 호스트의 omp 세션 수에 흔들리지 않습니다. 호스트 읽기(`HostLoadReader`)에 프로세스 목록(`procCmdlines`)을 넣고 테스트 기본값(`IDLE_HOST_LOAD`)은 세션 0개로 두어, 호스트에 omp 세션이 8개 이상이면 레인·TASK 시작 테스트 수십 건이 `시작 거부: 호스트 omp 세션`으로 깨지던 것을 막습니다.

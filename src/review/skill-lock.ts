@@ -5,8 +5,9 @@
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, extname, join, relative, resolve } from "node:path";
+import { writeFileAtomic } from "../ops/atomic-write";
 import { scanHandoffBrief } from "../safety/handoff-risk";
-import { assertSafeSkillPath, writeAtomicNoFollow } from "./skill-io";
+import { assertSafeSkillPath } from "./skill-io";
 import { SKILL_REVISIONS_DIR } from "./skills";
 
 export interface SkillLockFileEntry {
@@ -131,7 +132,7 @@ export function writeSkillLock(rootDir: string, lockPath: string, now: () => num
 		generatedAt: new Date(now()).toISOString(),
 		files: scan.files,
 	};
-	writeAtomicNoFollow(resolvedLock, `${JSON.stringify(lock, null, "\t")}\n`, 0o600);
+	writeFileAtomic(resolvedLock, `${JSON.stringify(lock, null, "\t")}\n`, { mode: 0o600 });
 	return lock;
 }
 

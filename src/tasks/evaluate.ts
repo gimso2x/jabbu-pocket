@@ -12,6 +12,7 @@ import {
 import { docsDirOf } from "./docs";
 import type { TaskHostOps } from "./host";
 import type { TaskChecks, TaskLedger, TaskRow } from "./ledger";
+import { diffFiles, pathRiskFloor } from "./protected-paths";
 import { CHECK_JOB_TIMEOUT_MS, CHECK_TIMEOUT_MS, JOB_TIMEOUT_DETAIL, runSignal, type SignalCheck } from "./signals";
 
 export type TaskEvaluation = { ok: true; judgement: TaskJudgement } | { ok: false; error: string };
@@ -208,6 +209,13 @@ export async function evaluateTask(
 			if (read === undefined || !read.ok) return { ok: false, error: read?.ok === false ? read.error : "read failed" };
 		}
 		const text = (read: typeof spec): string | undefined => (read?.ok ? read.value : undefined);
+		// The integrity read's diff also gives the branch's protected-path floor (the auto-merge's `pathFloorBlockers`).
+		let changed: string[] | undefined;
+		const integrity = async () => {
+			const read = await readBranchDiff(row, ops, text(spec), integrityBase);
+			if ("diff" in read) changed = diffFiles(read.diff);
+			return read;
+		};
 		const judgement = await checkTask({
 			snapshot: row.acceptance,
 			spec: text(spec),
@@ -222,10 +230,13 @@ export async function evaluateTask(
 							runner !== undefined
 								? queuedTaskChecks(row, ops, checks, requests, runner)
 								: runTaskChecks(row, ops, checks, requests),
-						integrity: () => readBranchDiff(row, ops, text(spec), integrityBase),
+						integrity,
 					}),
 		});
-		return { ok: true, judgement };
+		// A branch touching no protected path leaves the judgement exactly as without the integrity read.
+		const pathRisk = changed === undefined ? undefined : pathRiskFloor(changed);
+		const unprotected = pathRisk === undefined || pathRisk.floor === "L0";
+		return { ok: true, judgement: unprotected ? judgement : { ...judgement, pathRisk } };
 	} catch (error) {
 		return { ok: false, error: error instanceof Error ? error.message : String(error) };
 	}

@@ -45,7 +45,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | `src/onboarding/` | 첫 실행 온보딩 상태(장부 cursor)와 온보딩 중 쓰기 도구 가드 | `state.ts`, `guard.ts`, `tools.ts` |
 | `src/release/` | 공개로 나가는 변경의 누출 검사(denylist·gitleaks·죽은 링크·외부 코드 표지) | `leak-check.ts` |
 | `src/config*.ts` | 설정 읽기·검증·옛 키 거부 | `config.ts`, `config-validate.ts` |
-| `src/dev/`, `scripts/` | 저장소 게이트(LOC 래칫·계층 경계·시험 sleep·TLA+ 덮인 파일·문서↔코드 정합성: 문서가 말하는 명령·설정 키·경로·링크·게이트 이름과 개수) | `check-loc.ts`, `check-layers.ts`, `test-sleeps.ts`, `check-doc-drift.ts`, `scripts/tla-covered.ts` |
+| `src/dev/`, `scripts/` | 저장소 게이트(LOC 래칫·계층 경계·패턴 래칫(빈 catch·`as unknown as`·손으로 짠 tmp+rename)·시험 sleep·TLA+ 덮인 파일·문서↔코드 정합성: 문서가 말하는 명령·설정 키·경로·링크·게이트 이름과 개수) | `check-loc.ts`, `check-layers.ts`, `check-patterns.ts`, `test-sleeps.ts`, `check-doc-drift.ts`, `scripts/tla-covered.ts` |
 
 ## 3. 코어 불변식
 
@@ -56,8 +56,8 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I1 | inbound 행 하나는 omp 턴에 많아야 한 번 들어간다. 닿았을 수 있는 행은 `uncertain`으로 남고 자동으로 다시 보내지 않는다(오너의 `!queue retry`(또는 `/queue-jabbu retry`)만) | `core/mailbox-sending.ts`(write-ahead `sending`), `daemon/recovery.ts` | TLA+ `DispatchAtMostOnce`, 테스트 |
 | I2 | pending 행은 결국 pending을 벗어난다(재시작 drain 중에 들어온 행 포함) | `core/mailbox.ts` `#drain`·`resumePending` | TLA+ `NoLostRow` |
 | I3 | 한 origin의 새 턴은 받은 순서대로 시작하고, 한 origin에는 동시에 턴이 하나뿐이다 | `Mailbox`의 단일 promise 체인 | TLA+ `OriginFifo`, `SingleTurnPerOrigin` |
-| I4 | 전달 하나는 많아야 한 번 `confirmed`. `failed_ambiguous`는 자동 사건으로 움직이지 않고 오너(`ack`·`resend`)만 옮긴다. 429는 시도 횟수를 올리지 않는다 | `store/transitions.ts` `transitionDelivery`, `channel/pump.ts` | TLA+ `DeliveryAtMostOnce`, 테스트 |
-| I5 | 장부 상태는 정해진 전이표로만 바뀐다(`INBOUND_TRANSITIONS`, `transitionDelivery`). 새 상태·전이는 표와 TLA+ 모델을 같이 고친다 | `store/transitions.ts` | `assertInboundTransition`, 테스트, `tla-covered` |
+| I4 | 전달 하나는 많아야 한 번 `confirmed`. `failed_ambiguous`는 자동 사건으로 움직이지 않고 오너(`ack`·`resend`)만 옮긴다. 429는 시도 횟수를 올리지 않는다 | `store/transitions.ts` `transitionDelivery`, `channel/pump.ts` | TLA+ `DeliveryAtMostOnce`, 테스트, 속성 테스트 `test/store-transitions.prop.test.ts` |
+| I5 | 장부 상태는 정해진 전이표로만 바뀐다(`INBOUND_TRANSITIONS`, `transitionDelivery`). 새 상태·전이는 표와 TLA+ 모델을 같이 고친다 | `store/transitions.ts` | `assertInboundTransition`, 테스트, 속성 테스트 `test/store-transitions.prop.test.ts`, `tla-covered` |
 | I6 | 스키마(표·컬럼·인덱스)를 바꾸면 `SCHEMA_VERSION`을 1 올리고, 더 새 스키마 DB는 쓰기 열기에서 `newer_schema`로 거부한다 | `store/schema-version.ts`, `store/db-schema.ts` | `test/schema-version.test.ts` |
 | I7 | omp를 포크·패치·import하지 않는다. 공개 stdio RPC로만 말한다 | `omp/rpc-client.ts`, `dev/check-layers.ts` | `bun run check`, CI `e2e-omp-mock`(`test/omp-mock.e2e.test.ts`, 진짜 omp + 가짜 모델). `test/omp-rpc.contract.test.ts`는 `JABBU_E2E_OMP=1`(`bun run smoke-omp`, 모델 비용)일 때만 돌고 CI에서는 skip |
 | I8 | 사람은 오너 한 명만 받는다. 오너가 아닌 사용자의 메시지·버튼·파일은 무시하거나 거절한다. 예외는 설정한 피어 봇(`channels.discord.peerBots`)의 서버 채널 멘션뿐이고, 피어 봇이 쓴 대화의 자식은 줄어든 호스트 도구만 받는다 | `discord/adapter.ts`(오너·`peerBots` 판정), `daemon/daemon-host-tools.ts` `peerTouched`·`hostToolsFor` | 테스트 |
@@ -65,12 +65,14 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I10 | 루프백 밖으로 여는 HTTP는 없다. `bind`는 `127.0.0.1`·`::1`만 허용하며, 현황판(읽기 전용)과 선택 웹 대화(`channels.web`, Cloudflare Access JWT·로컬 토큰 인증 + CSRF 보호 필수)만 이 서버에 올린다. 데몬 IPC는 `0600` 유닉스 소켓, 데몬은 홈마다 하나(잠금) | `dashboard/server.ts`·`host-guard.ts`, `web/auth.ts`·`routes.ts`, `config.ts`(`bind` 검증), `daemon/ipc.ts`, `daemon/lock.ts` | 테스트 |
 | I11 | 되돌릴 수 없거나 밖으로 나가는 일은 승인 카드를 거친다. 승인 장부는 영속이다 | `safety/approval.ts`, `safety/answer-ledger.ts` | 테스트 |
 | I12 | 새 설정 키는 `LIVE_FIELDS`·`RESTART_FIELDS`·`CLI_FIELDS` 중 하나에 넣는다. 지운 키는 조용히 무시하지 않고 거부한다 | `daemon/reload-fields.ts`, `config-removed-keys.ts` | 컴파일 타임 가드(`daemon/reload.ts` `UnclassifiedField`) |
-| I13 | 모듈 사이 import 순환 0건, 금지된 계층 역참조 신규 추가 0건, `src` 파일 줄 수는 기준선+5줄 이하(새 파일 400줄), 쓰이지 않는 export 없음(`@public` 제외), 문서가 말하는 명령·설정 키·경로·링크·게이트가 코드에 있음 | `biome.json`, `src/dev/check-loc.ts`, `src/dev/check-layers.ts`, `src/dev/check-doc-drift.ts`, `knip.json` | `bun run check`, `bun run knip` |
+| I13 | 모듈 사이 import 순환 0건, 금지된 계층 역참조 신규 추가 0건, `src` 파일 줄 수는 기준선+5줄 이하(새 파일 400줄), 쓰이지 않는 export 없음(`@public` 제외), 빈 catch·`as unknown as`·손으로 짠 tmp+rename 신규 0건(기준선 `src/dev/pattern-baseline.json`, 표지 `// catch-ok:`·`// atomic-ok:`), 문서가 말하는 명령·설정 키·경로·링크·게이트가 코드에 있음 | `biome.json`, `src/dev/check-loc.ts`, `src/dev/check-layers.ts`, `src/dev/check-patterns.ts`, `src/dev/check-doc-drift.ts`, `knip.json` | `bun run check`, `bun run knip` |
 | I14 | 시험은 시간 운에 기대지 않는다(고정 sleep 금지) | `src/dev/test-sleeps.ts` | `bun run check` |
 
 ## 4. 보호 구역
 
 아래 파일은 위 불변식을 직접 들고 있다. 고치는 PR은 일반 변경보다 한 단계 더 한다.
+
+자동 착지도 이 목록을 본다. 경로 목록의 기준은 `src/tasks/protected-paths.ts`이고(이 표를 바꾸면 같이 고친다), 변경 파일이 보호 구역에 닿으면 위험 하한이 L3(`release/leak-check.ts`·`web/auth.ts`는 L4)이 된다. 레인은 닫을 때 변경 파일로 `meta.risk`를 그 하한까지 올리고(내리지 않는다. Outcome 카드에 이유 줄), [TASK]는 등록 위험이 브랜치 diff의 하한보다 낮으면 자동 머지하지 않고 오너에게 묻는다. 변경 파일을 읽지 못하면 범위 지정이 없는 레인도 `scopeError`로 자동 머지를 막는다.
 
 | 파일 | 함께 할 일 |
 | --- | --- |
