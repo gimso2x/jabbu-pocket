@@ -3,8 +3,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type BranchRule, loadConfig } from "../src/config";
 import type { ProcessRunner } from "../src/dispatch/omp";
-import { baseProblem, resolveTaskBase } from "../src/tasks/base-ref";
+import { baseProblem, parseBranchBase, resolveTaskBase } from "../src/tasks/base-ref";
 import { createTaskHostOps } from "../src/tasks/host";
+import { TaskSpecError } from "../src/tasks/spec-error";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 
 const SHA = "c".repeat(40);
@@ -202,5 +203,17 @@ describe("AC-5: branchRules[].base in the config", () => {
 			write([rule(bad)]);
 			expect(() => loadConfig(home.dir), JSON.stringify(bad)).toThrow("dispatchHosts.h.branchRules[0].base");
 		}
+	});
+});
+
+describe("parseBranchBase", () => {
+	test("a branch or base shaped like a secret is refused at registration", () => {
+		expect(() => parseBranchBase({ branch: "feat/xoxb-TEST-0" })).toThrow(TaskSpecError);
+		expect(() => parseBranchBase({ branch: "task/T-1", base: "sk-TEST-0000000000000000" })).toThrow(/taskSpec\.base/);
+	});
+
+	test("plain refs are trimmed and kept as given", () => {
+		expect(parseBranchBase({ branch: " task/T-1 ", base: " main " })).toEqual({ branch: "task/T-1", base: "main" });
+		expect(parseBranchBase({})).toEqual({});
 	});
 });

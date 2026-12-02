@@ -733,7 +733,7 @@ describe("dashboard peer monitors", () => {
 	afterEach(() => rmSync(peer, { recursive: true, force: true }));
 
 	const peerDeps = (
-		peers = resolvePeers({ port: 1, peerHomes: [{ name: "서팍", home: peer }] }, "Asia/Seoul"),
+		peers = resolvePeers({ port: 1, peerHomes: [{ name: "bot-b", home: peer }] }, "Asia/Seoul"),
 	): SnapshotDeps => ({
 		...deps(),
 		peers,
@@ -745,27 +745,27 @@ describe("dashboard peer monitors", () => {
 	};
 
 	test("AC-1/AC-2/AC-7: peer monitors join the list with install, prefixed name and id; no peers = no install key", async () => {
-		addMonitors([{ id: "same", name: "송박 일", trigger: cron("0 9 * * *"), channel: "678901234567890123" }]);
+		addMonitors([{ id: "same", name: "bot-a 일", trigger: cron("0 9 * * *"), channel: "678901234567890123" }]);
 		addMonitors(
 			[{ id: "same", name: "후속 장부 정리", trigger: cron("0 10 * * *"), channel: "678901234567890123" }],
 			peer,
 		);
 		const { monitors } = await peerSnapshot();
-		expect(monitors.items.map((item) => item.id).sort()).toEqual(["same", "서팍:same"]);
+		expect(monitors.items.map((item) => item.id).sort()).toEqual(["bot-b:same", "same"]);
 		const own = monitors.items.find((item) => item.id === "same");
-		const theirs = monitors.items.find((item) => item.id === "서팍:same");
+		const theirs = monitors.items.find((item) => item.id === "bot-b:same");
 		expect(own).toBeDefined();
 		expect("install" in (own as MonitorInfo)).toBe(false);
 		expect(own?.originKey).toBe("monitor/same");
 		expect(theirs).toMatchObject({
-			install: "서팍",
-			name: "서팍 · 후속 장부 정리",
+			install: "bot-b",
+			name: "bot-b · 후속 장부 정리",
 			originKey: null,
 			destination: "채널 678901234567890123",
 		});
 		expect(own?.destination).toBe("로그 채널");
 		// The peer has no config.json: its reason is listed, and the monitors stay.
-		expect(monitors.peerErrors).toEqual([{ install: "서팍", error: "config.json이 없음" }]);
+		expect(monitors.peerErrors).toEqual([{ install: "bot-b", error: "config.json이 없음" }]);
 
 		const plain = await monitorsOf();
 		expect(plain.items.map((item) => item.id)).toEqual(["same"]);
@@ -774,17 +774,17 @@ describe("dashboard peer monitors", () => {
 	});
 
 	test("AC-3: a missing or broken peer db leaves the own monitors and one peerErrors line; none without errors", async () => {
-		addMonitors([{ id: "own", name: "송박 일", trigger: cron("0 9 * * *") }]);
+		addMonitors([{ id: "own", name: "bot-a 일", trigger: cron("0 9 * * *") }]);
 		writeFileSync(join(peer, "config.json"), "{}");
 		rmSync(join(peer, "jabbu.db"));
 		const missing = await peerSnapshot([
-			{ name: "서팍", home: peer, workspaceDir: join(peer, "workspace"), timezone: "Asia/Seoul" },
+			{ name: "bot-b", home: peer, workspaceDir: join(peer, "workspace"), timezone: "Asia/Seoul" },
 		]);
 		expect(missing.monitors.items.map((item) => item.id)).toEqual(["own"]);
-		expect(missing.monitors.peerErrors).toEqual([{ install: "서팍", error: "jabbu.db가 없음" }]);
+		expect(missing.monitors.peerErrors).toEqual([{ install: "bot-b", error: "jabbu.db가 없음" }]);
 		writeFileSync(join(peer, "jabbu.db"), "not a database".repeat(50));
 		const broken = await peerSnapshot([
-			{ name: "서팍", home: peer, workspaceDir: join(peer, "workspace"), timezone: "Asia/Seoul" },
+			{ name: "bot-b", home: peer, workspaceDir: join(peer, "workspace"), timezone: "Asia/Seoul" },
 		]);
 		expect(broken.monitors.items.map((item) => item.id)).toEqual(["own"]);
 		expect(broken.monitors.peerErrors).toHaveLength(1);
@@ -797,14 +797,14 @@ describe("dashboard peer monitors", () => {
 			redact: (t) => t,
 		}).close();
 		const fine = await peerSnapshot([
-			{ name: "서팍", home: peer, workspaceDir: join(peer, "workspace"), timezone: "Asia/Seoul" },
+			{ name: "bot-b", home: peer, workspaceDir: join(peer, "workspace"), timezone: "Asia/Seoul" },
 		]);
 		expect("peerErrors" in fine.monitors).toBe(false);
 	});
 
 	test("AC-4/AC-7: detail of <install>:<id> reads the peer db, workspace and zone; unknown install is unknown_monitor", () => {
 		mkdirSync(join(peer, "workspace", "procedures"), { recursive: true });
-		writeFileSync(join(peer, "workspace", "procedures", "p.md"), "# 서팍 절차");
+		writeFileSync(join(peer, "workspace", "procedures", "p.md"), "# bot-b 절차");
 		addMonitors([{ id: "m1", name: "후속", trigger: cron("0 9 * * *"), procedureFiles: ["procedures/p.md"] }], peer);
 		insert(
 			"monitor_events",
@@ -821,20 +821,20 @@ describe("dashboard peer monitors", () => {
 			],
 			peer,
 		);
-		const peers = resolvePeers({ port: 1, peerHomes: [{ name: "서팍", home: peer }] }, "Asia/Seoul");
+		const peers = resolvePeers({ port: 1, peerHomes: [{ name: "bot-b", home: peer }] }, "Asia/Seoul");
 		const roots = { workspaceDir: undefined, scriptsRoot: join(home, "scripts"), timezone: "UTC" };
-		const detail = readMonitorDetail(home, roots, "서팍:m1", peers);
+		const detail = readMonitorDetail(home, roots, "bot-b:m1", peers);
 		if (!detail.ok) throw new Error(detail.error);
-		expect(detail.procedures).toEqual([{ name: "p.md", text: "# 서팍 절차", truncated: false }]);
+		expect(detail.procedures).toEqual([{ name: "p.md", text: "# bot-b 절차", truncated: false }]);
 		// The peer's zone (the dashboard's, as it has no config), not the caller's roots zone.
 		expect(detail.runs[0]?.slotAt).toBe(localIso(NOW, "Asia/Seoul"));
-		expect(readMonitorDetail(home, roots, "뚱기:m1", peers)).toEqual({ ok: false, error: "unknown_monitor" });
-		expect(readMonitorDetail(home, roots, "서팍:nope", peers)).toEqual({ ok: false, error: "unknown_monitor" });
+		expect(readMonitorDetail(home, roots, "bot-c:m1", peers)).toEqual({ ok: false, error: "unknown_monitor" });
+		expect(readMonitorDetail(home, roots, "bot-b:nope", peers)).toEqual({ ok: false, error: "unknown_monitor" });
 		expect(readMonitorDetail(home, roots, "m1", peers)).toEqual({ ok: false, error: "unknown_monitor" });
 	});
 
 	test("AC-6: the peer row shows the install and no conversation link; the own row keeps its link", async () => {
-		addMonitors([{ id: "same", name: "송박 일", trigger: cron("0 9 * * *") }]);
+		addMonitors([{ id: "same", name: "bot-a 일", trigger: cron("0 9 * * *") }]);
 		addMonitors([{ id: "same", name: "후속 장부 정리", trigger: cron("0 10 * * *") }], peer);
 		insert("origins", [
 			{ origin_key: "monitor/same", epoch: 1, session_dir: join(home, "sessions", "same"), updated_at: NOW },
@@ -853,10 +853,10 @@ describe("dashboard peer monitors", () => {
 		]);
 		const { snapshot } = await peerSnapshot();
 		const list = monitorsHtml(snapshot);
-		expect(textOf(rowHtml(list, "서팍:same"))).toContain("서팍 · 후속 장부 정리");
-		expect(textOf(list)).toContain("서팍 모니터를 읽지 못함(config.json이 없음)");
+		expect(textOf(rowHtml(list, "bot-b:same"))).toContain("bot-b · 후속 장부 정리");
+		expect(textOf(list)).toContain("bot-b 모니터를 읽지 못함(config.json이 없음)");
 		expect(renderItemDetail(snapshot, "monitors", "same")).toContain("이 모니터의 대화 보기");
-		expect(renderItemDetail(snapshot, "monitors", "서팍:same")).not.toContain("이 모니터의 대화 보기");
+		expect(renderItemDetail(snapshot, "monitors", "bot-b:same")).not.toContain("이 모니터의 대화 보기");
 		expect(renderDashboardMain(snapshot, undefined, NOW, { view: "system" })).toContain("(+피어 1)");
 	});
 
@@ -870,7 +870,7 @@ describe("dashboard peer monitors", () => {
 		});
 		try {
 			const response = await fetch(
-				`http://127.0.0.1:${server.port}/api/monitor/detail?id=${encodeURIComponent("뚱기:x")}`,
+				`http://127.0.0.1:${server.port}/api/monitor/detail?id=${encodeURIComponent("bot-c:x")}`,
 			);
 			expect(response.status).toBe(404);
 		} finally {

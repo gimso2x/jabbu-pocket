@@ -27,7 +27,6 @@ export const ROOT_KEYS = new Set([
 	"hostSessionCeiling",
 	"costCap",
 	"quotaGate",
-	"opsPanel",
 	"morningBrief",
 	"herdr",
 	"workerOmpArgs",

@@ -739,6 +739,26 @@ describe("stdout lines", () => {
 		expect(lines).toEqual([]);
 	});
 
+	test("readLines refuses a line still without its newline past the frame cap, without claiming there is none", async () => {
+		// 17 × 64 KiB of one line; the newline would come in a later chunk that never arrives.
+		const chunk = new TextEncoder().encode("x".repeat(65_536));
+		const stream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				for (let i = 0; i < 17; i++) controller.enqueue(chunk);
+			},
+		});
+		const lines: string[] = [];
+		let error: unknown;
+		try {
+			for await (const line of readLines(stream)) lines.push(line);
+		} catch (caught) {
+			error = caught;
+		}
+		expect(lines).toEqual([]);
+		expect(error).toBeInstanceOf(RpcProtocolError);
+		expect((error as Error).message).toBe(`line over ${MAX_RPC_FRAME_BYTES} bytes with no newline so far`);
+	});
+
 	test("non-object lines are reported and skipped; later frames still arrive", async () => {
 		const peer = new FakeOmpPeer();
 		const unreadable: string[] = [];

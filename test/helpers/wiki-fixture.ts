@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ProcessRunner } from "../../src/dispatch/omp";
 import { createLogger } from "../../src/log";
 import { redact } from "../../src/redact";
 import type { Store } from "../../src/store/db";
@@ -26,9 +27,12 @@ export function wikiFixture(
 	store: Store,
 	options: {
 		now?: () => number;
-		spawnFails?: boolean;
+		/** `true` = every sweep fails to start; a function decides per sweep (`n` counts from 1). */
+		spawnFails?: boolean | ((n: number) => boolean);
 		readTaskDoc?: (row: TaskRow, name: "spec.md" | "outcome.md") => Promise<string | undefined>;
 		repos?: string[];
+		/** The git runner (default: the real one). */
+		run?: ProcessRunner;
 	} = {},
 ): WikiFixture {
 	const dir = mkdtempSync(join(tmpdir(), "jabbu-wiki-"));
@@ -39,6 +43,7 @@ export function wikiFixture(
 	const sweeps: string[][] = [];
 	const logs: string[] = [];
 	const clock = { now: options.now ?? (() => Date.now()) };
+	let spawns = 0;
 	const fixture: WikiFixture = {
 		dir,
 		config: { client, agentDir, ...(options.repos === undefined ? {} : { repos: options.repos }) },
@@ -65,8 +70,11 @@ export function wikiFixture(
 		clock,
 		timezone: "Asia/Seoul",
 		readTaskDoc: options.readTaskDoc ?? (async () => undefined),
+		...(options.run === undefined ? {} : { run: options.run }),
 		spawnSweep: (argv) => {
-			if (options.spawnFails === true) throw new Error("spawn python3 ENOENT");
+			spawns += 1;
+			const fails = options.spawnFails;
+			if (fails === true || (typeof fails === "function" && fails(spawns))) throw new Error("spawn python3 ENOENT");
 			sweeps.push(argv);
 		},
 	});

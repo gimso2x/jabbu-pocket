@@ -1,4 +1,5 @@
 import { CODE_EXT, type LaneDiffRange, LaneDiffUnavailable, laneRange } from "./integrity";
+import { type OldBlockAt, oldBlockLookup } from "./old-block-lookup";
 import { cappedDiffGit, GitOutputCapError, type GitRunner } from "./verify";
 
 /** The most a lane's per-file diffs add up to, the most change bundles read, and the longest the reading may take. */
@@ -24,6 +25,8 @@ const DEFAULT_LIMITS: LaneDiffLimits = {
 export interface LaneDiff {
 	diff: string;
 	unread: string[];
+	/** Block-comment lookup of the diff's old side (`oldBlockLookup`), when a deleted guard word made it worth reading. */
+	oldBlockAt?: OldBlockAt;
 }
 
 /** The paths one change touched: old and new for a rename or copy, else the one path. */
@@ -66,9 +69,18 @@ export async function collectLaneDiff(
 	if (resolved === undefined || resolved.from === undefined) return { diff: "", unread: [] };
 	const span = `${resolved.from}..${sha}`;
 	const base = ["-C", resolved.root, "-c", "core.quotepath=false"];
+	// An old file that cannot be read (or is over the git output cap) is just unknown: the classifier reads line by line.
+	const readOld = async (path: string): Promise<string | undefined> => {
+		const shown = await git([...base, "show", `${resolved.from}:${path}`]).catch(() => undefined);
+		return shown?.code === 0 ? shown.stdout : undefined;
+	};
+	const withLookup = async (read: LaneDiff): Promise<LaneDiff> => {
+		const oldBlockAt = await oldBlockLookup(read.diff, readOld);
+		return oldBlockAt === undefined ? read : { ...read, oldBlockAt };
+	};
 	try {
 		const diff = await git([...base, "diff", ...DIFF_OPTIONS, span, "--no-color", "--unified=0"]);
-		return { diff: diff.code === 0 ? diff.stdout : "", unread: [] };
+		return await withLookup({ diff: diff.code === 0 ? diff.stdout : "", unread: [] });
 	} catch (error) {
 		if (!(error instanceof GitOutputCapError)) throw error;
 	}
@@ -125,5 +137,5 @@ export async function collectLaneDiff(
 			unread.push(name);
 		}
 	}
-	return { diff: chunks.join(""), unread };
+	return withLookup({ diff: chunks.join(""), unread });
 }

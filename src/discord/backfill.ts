@@ -10,6 +10,7 @@ import { errorFields, errorText } from "../channel/text";
 import type { IngestOutcome } from "../channel/types";
 import type { Logger } from "../log";
 import { redact } from "../redact";
+import { type BackfillBatch, type BackfillPage, plainPage } from "./backfill-page";
 import {
 	DiscordCallError,
 	type DiscordMessageEvent,
@@ -82,8 +83,8 @@ export interface DiscordBackfillDeps {
 	locate(channelId: string): Promise<{ dm: true } | { dm: false; guildId: string } | undefined>;
 	/** The live ingest path; a throw stops the target before that message (it is read again next pass). */
 	ingest(event: DiscordMessageEvent): Promise<IngestOutcome>;
-	/** Optional page transform (merges split peer replies without live waits). */
-	preparePage?(messages: readonly DiscordMessageEvent[]): Array<{ event: DiscordMessageEvent; watermarkId: string }>;
+	/** Optional page transform (split peer replies joined into one): `held` is a closing answer left for the next page when `hold` allows it. */
+	preparePage?(msgs: readonly DiscordMessageEvent[], carried: BackfillBatch | undefined, hold: boolean): BackfillPage;
 	/**
 	 * Once per target scan that recorded messages: `recovered` are their ids, oldest first; `dm` whether the channel is a
 	 * DM. A throw is logged (`backfill_notice_failed`); the watermark has already moved.
@@ -219,12 +220,13 @@ export class DiscordBackfill extends SingleFlightBackfill {
 		const stored = cursors.getCursor(key);
 		let watermark = stored ?? snowflakeAt(this.#deps.now() - BOOTSTRAP_LOOKBACK_MS);
 		const maxPages = this.#deps.maxPages ?? MAX_PAGES;
+		let carried: BackfillBatch | undefined;
 		for (let page = 0; page < maxPages; page++) {
 			let messages: DiscordMessageEvent[];
 			try {
 				messages = await this.#deps.transport.listMessages({
 					channelId: target.channelId,
-					after: watermark,
+					after: carried?.watermarkId ?? watermark,
 					limit: PAGE_LIMIT,
 				});
 			} catch (err) {
@@ -238,8 +240,9 @@ export class DiscordBackfill extends SingleFlightBackfill {
 				cursors.deleteCursor(discordQuarantineKey(target.channelId));
 			}
 			done.scanned += messages.length;
-			const batch = this.#deps.preparePage?.(messages) ?? messages.map((event) => ({ event, watermarkId: event.id }));
-			for (const { event: message, watermarkId } of batch) {
+			const { batches, held } = this.#deps.preparePage?.(messages, carried, page + 1 < maxPages) ?? plainPage(messages);
+			carried = held;
+			for (const { event: message, watermarkId } of batches) {
 				const attemptKey = `bfa:dc:${target.channelId}:${message.id}`;
 				try {
 					// History rows name no server: the target's is put back, so a server message never reads as a DM.
@@ -278,7 +281,8 @@ export class DiscordBackfill extends SingleFlightBackfill {
 				// The larger snowflake wins, by value: ids differ in length, so a string compare would get it wrong.
 				watermark = BigInt(watermark) >= BigInt(watermarkId) ? watermark : watermarkId;
 			}
-			cursors.setCursor(key, watermark);
+			// The cursor waits before a held answer: the next page is read past it, not from the cursor.
+			if (carried === undefined) cursors.setCursor(key, watermark);
 			if (messages.length < PAGE_LIMIT) break;
 		}
 		return done.scanned;

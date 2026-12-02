@@ -51,6 +51,7 @@ export function createTaskSweep(
 		const key = `${event}:${row.taskId}:${reason}`;
 		if (!skipSeen.has(key)) log.info(event, { task: row.taskId, reason });
 		skipSeen.add(key);
+		return undefined;
 	};
 	const herdrHealth =
 		deps.herdr === undefined
@@ -65,7 +66,7 @@ export function createTaskSweep(
 	const hostOf = (host: string | null) => taskHostOf(ctx.options.config, host);
 	const recordTask = recordsTicker(ctx, (row) => hostOf(row.host));
 	const skippedAt = new Map<string, number>();
-	const closedOpts = () => ({ recordsRepo: ctx.options.config.recordsRepo, skippedAt });
+	const closedOpts = () => ({ recordsRepo: ctx.options.config.recordsRepo, skippedAt, log: ctx.log });
 	const { checkRunner, remoteCheckRunner } = createTaskCheckRunners({
 		tasks: store.tasks,
 		hostOf,
@@ -88,6 +89,7 @@ export function createTaskSweep(
 		pollTaskPrLand: (row) => deps.pollTaskPrLand(row),
 		retryPrLand: (row) => deps.retryPrLand(row),
 		landsViaPr: (row) => landsViaPr(ctx.options.config, row),
+		headOf: (row) => hostOf(row.host).headOf(row.worktree),
 		remind: async (row, text) => {
 			const sent = await taskRuntimeOf(ctx, row, SWEEP_HERDR_TIMEOUT_MS).prompt(row, text);
 			if (sent.ok || sent.unconfirmed === true)
@@ -126,16 +128,14 @@ export function createTaskSweep(
 		changedPaths: async (row) => {
 			const changed = await taskChangedPaths(row.worktree, realProcessRunner);
 			if (changed.ok) return changed.paths;
-			skipOnce("task_overlap_skipped", row, changed.reason);
-			return undefined;
+			return skipOnce("task_overlap_skipped", row, changed.reason);
 		},
 		progressEvidence: async (row) => {
 			// A remote task's worktree is on another machine: no evidence is collected.
 			if (row.host !== null) return undefined;
 			const evidence = await taskProgressEvidence(row, realProcessRunner);
 			if (evidence.ok) return evidence.key;
-			skipOnce("task_progress_evidence_skipped", row, evidence.reason);
-			return undefined;
+			return skipOnce("task_progress_evidence_skipped", row, evidence.reason);
 		},
 		autoLand: (row, gate) => deps.autoLand(row, gate),
 		gatePending: async (row) => {

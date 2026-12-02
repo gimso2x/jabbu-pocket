@@ -6,16 +6,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Daemon } from "../src/daemon/daemon";
 import { DiscordChannel } from "../src/discord/channel";
-import {
-	type CreateMessageArgs,
-	DiscordCallError,
-	type DiscordInteraction,
-	type EditMessageArgs,
-} from "../src/discord/transport";
+import { type CreateMessageArgs, DiscordCallError, type EditMessageArgs } from "../src/discord/transport";
 import { createLogger } from "../src/log";
-import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import {
 	ApprovalBroker,
@@ -26,23 +19,11 @@ import {
 	parseApprovalActionId,
 } from "../src/safety/approval";
 import { openStore, type Store } from "../src/store/db";
-import {
-	BOT,
-	CHANNEL,
-	discordBinding,
-	GUILD,
-	hasButtons,
-	makeHome,
-	OWNER,
-	OWNER_DM,
-	type TestHome,
-	WaitingDiscordTransport,
-} from "./helpers/bot-home";
+import { ApprovalRetryHarness, ASK_THREAD, actionIds, contextText, ESC } from "./helpers/approval-retry";
+import { BOT, CHANNEL, GUILD, hasButtons, OWNER, OWNER_DM, WaitingDiscordTransport } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
-import { daemonTestOptions } from "./helpers/disk";
 
-const ESC = "300000000000000010";
 const REQ = CHANNEL;
 const THREAD = "700000000000000077";
 const WAIT_MS = 4_000;
@@ -58,22 +39,6 @@ type Update = Extract<FakeDiscordCall, { method: "editMessage" }>;
 /** The id a post is answered under: the message it replies to (a thread in a server channel), if any. */
 const threadOf = (post: Post): string | undefined => post.messageReference?.messageId;
 const textOf = (post: Post | Update | undefined): string => post?.content ?? "";
-
-/** Custom ids of the buttons in a message's component rows (`[]` without buttons). */
-function actionIds(components: readonly unknown[] | undefined): string[] {
-	return (
-		(components as ReadonlyArray<{ components: Array<{ custom_id: string }> }> | undefined)?.flatMap((row) =>
-			row.components.map((button) => button.custom_id),
-		) ?? []
-	);
-}
-
-/** The grey note line (the `-# ` last line of the embed text) of a card; `""` when there is none. */
-function contextText(embeds: readonly unknown[] | undefined): string {
-	const description = (embeds?.[0] as { description?: string } | undefined)?.description ?? "";
-	const last = description.split("\n").at(-1) ?? "";
-	return last.startsWith("-# ") ? last : "";
-}
 
 /** Fake transport whose calls wake bounded waiters; `failMirror` makes the mirror card post (thread + buttons) fail. */
 class WatchTransport extends WaitingDiscordTransport {
@@ -461,273 +426,117 @@ describe("broker: mirror card in the asking thread", () => {
 describe("daemon: 다시 요청 on a timed-out approval card", () => {
 	const DM = OWNER_DM;
 	const ORIGIN = `discord/dm/${DM}`;
-	const ASK_THREAD = "700000000000000001";
 	const MISSING_CARD = "900000000000009999";
-	let home: TestHome;
-	let daemon: Daemon;
-	let transport: WaitingDiscordTransport;
-	let logs: string[];
-	let interactionSeq = 0n;
+	let h: ApprovalRetryHarness;
 
 	beforeEach(async () => {
-		home = makeHome("jabbu-approval-retry-");
-		logs = [];
-		transport = new WaitingDiscordTransport();
-		transport.setChannel({ id: ESC, type: 0, guildId: GUILD });
-		transport.setChannel({ id: DM, type: 1 });
-		const sessions = new FakeSessionStore();
-		const discord = home.config.channels.discord;
-		if (discord === undefined) throw new Error("no discord config");
-		daemon = new Daemon({
-			...daemonTestOptions(),
-			config: {
-				...home.config,
-				channels: { ...home.config.channels, discord: { ...discord, escalationChannelId: ESC } },
-			},
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => Date.now() }, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
-		await daemon.start();
+		h = await ApprovalRetryHarness.start({ prefix: "jabbu-approval-retry-" });
 	});
 
-	afterEach(async () => {
-		await daemon.stop();
-		home.remove();
-	});
-
-	/** A settled approval row with its canonical card in the escalation channel and (optionally) a mirror in the thread. */
-	async function seed(options: { mirror?: boolean; expire?: boolean; threadRef?: string } = {}) {
-		const canonical = await transport.createMessage({
-			channelId: ESC,
-			content: `🔐 승인 요청 <@${OWNER}>\nforce push main`,
-		});
-		const approvalId = `${ESC}:${canonical.id}`;
-		const now = Date.now();
-		daemon.store.createApproval({
-			approvalId,
-			channel: ESC,
-			messageTs: canonical.id,
-			summary: "force push main\n자세히",
-			createdAt: now,
-			expiresAt: now + 60_000,
-			originKey: ORIGIN,
-			originThreadRef: options.threadRef ?? `${DM}:${ASK_THREAD}`,
-		});
-		let mirrorTs: string | undefined;
-		if (options.mirror !== false) {
-			mirrorTs = (
-				await transport.createMessage({
-					channelId: DM,
-					messageReference: { messageId: ASK_THREAD },
-					content: "🔐 승인 요청\nforce push main",
-				})
-			).id;
-			daemon.store.setApprovalMirrorRef(approvalId, `${DM}:${mirrorTs}`);
-		}
-		if (options.expire !== false) daemon.store.decideApproval(approvalId, "expired", now);
-		return { canonicalTs: canonical.id, mirrorTs };
-	}
-
-	function retry(canonicalTs: string, from: { channel: string; ts: string }, user = OWNER): Promise<void> {
-		interactionSeq += 1n;
-		const interaction: DiscordInteraction = {
-			id: String(800_000_000_000_000_000n + interactionSeq),
-			application_id: "600000000000000000",
-			type: 3,
-			token: `token-${interactionSeq}`,
-			channel_id: from.channel,
-			user: { id: user },
-			data: { custom_id: `jabbu:approval:retry:${ESC}:${canonicalTs}`, component_type: 2 },
-			message: { id: from.ts, channel_id: from.channel },
-		};
-		return transport.emitInteraction(interaction);
-	}
-
-	const markers = () => transport.posts((text) => text === "🔘 다시 요청 (버튼)");
-	const retryInbounds = () =>
-		daemon.store.listInbound().filter((row) => row.textRef.trim().startsWith("다시 요청: force push main"));
-	const lastEdit = (channel: string, messageId: string): Update | undefined =>
-		transport.calls
-			.filter((c): c is Update => c.method === "editMessage" && c.channelId === channel && c.messageId === messageId)
-			.at(-1);
+	afterEach(() => h.stop());
 
 	test("AC-6: a retry click puts one 🔘 marker and one owner '다시 요청: …' in the asking thread and redraws both cards without buttons", async () => {
-		const { canonicalTs, mirrorTs } = await seed();
-		await retry(canonicalTs, { channel: DM, ts: mirrorTs ?? "" });
-		expect(markers()).toHaveLength(1);
-		expect(markers()[0]).toMatchObject({ channelId: DM, messageReference: { messageId: ASK_THREAD } });
-		const inbound = retryInbounds();
+		const { canonicalTs, mirrorTs } = await h.seed();
+		await h.retry(canonicalTs, { channel: DM, ts: mirrorTs });
+		expect(h.markers()).toHaveLength(1);
+		expect(h.markers()[0]).toMatchObject({ channelId: DM, messageReference: { messageId: ASK_THREAD } });
+		const inbound = h.retryInbounds();
 		expect(inbound).toHaveLength(1);
 		// A Discord DM has no threads: the owner message is its own thread root, anchored on the marker it follows.
-		expect(inbound[0]).toMatchObject({ originKey: ORIGIN, threadRef: `${DM}:${markers()[0]?.id}` });
+		expect(inbound[0]).toMatchObject({ originKey: ORIGIN, threadRef: `${DM}:${h.markers()[0]?.id}` });
 		expect(inbound[0]?.textRef).toContain("jabbu_request_approval");
 		for (const [channel, ts] of [
 			[ESC, canonicalTs],
-			[DM, mirrorTs ?? ""],
+			[DM, mirrorTs],
 		] as const) {
-			const edit = lastEdit(channel, ts);
+			const edit = h.lastEdit(channel, ts);
 			expect(actionIds(edit?.components)).toEqual([]);
 			expect(contextText(edit?.embeds)).toMatch(/^-# ▶ 다시 요청됨 · \d\d:\d\d$/);
 		}
-		expect(logs.some((l) => l.includes("event=action_ignored"))).toBe(false);
+		expect(h.logs.some((l) => l.includes("event=action_ignored"))).toBe(false);
 	});
 
 	test("AC-6: canonical and mirror clicked at once: one inbound, the second is a logged duplicate", async () => {
-		const { canonicalTs, mirrorTs } = await seed();
+		const { canonicalTs, mirrorTs } = await h.seed();
 		await Promise.all([
-			retry(canonicalTs, { channel: ESC, ts: canonicalTs }),
-			retry(canonicalTs, { channel: DM, ts: mirrorTs ?? "" }),
+			h.retry(canonicalTs, { channel: ESC, ts: canonicalTs }),
+			h.retry(canonicalTs, { channel: DM, ts: mirrorTs }),
 		]);
-		expect(markers()).toHaveLength(1);
-		expect(retryInbounds()).toHaveLength(1);
+		expect(h.markers()).toHaveLength(1);
+		expect(h.retryInbounds()).toHaveLength(1);
 		expect(
-			logs.filter((l) => l.includes("event=approval_retry_ignored") && l.includes("reason=duplicate")),
+			h.logs.filter((l) => l.includes("event=approval_retry_ignored") && l.includes("reason=duplicate")),
 		).toHaveLength(1);
 	});
 
 	test("AC-6: a row that is not expired, a missing row and an asking thread that does not parse: no inbound, approval_retry_ignored, ⚠️ note", async () => {
-		const pending = await seed({ expire: false, mirror: false });
-		await retry(pending.canonicalTs, { channel: ESC, ts: pending.canonicalTs });
-		expect(contextText(lastEdit(ESC, pending.canonicalTs)?.embeds)).toContain("⚠️ 다시 요청할 수 없음");
-		const badThread = await seed({ threadRef: "not-a-thread", mirror: false });
-		await retry(badThread.canonicalTs, { channel: ESC, ts: badThread.canonicalTs });
-		expect(contextText(lastEdit(ESC, badThread.canonicalTs)?.embeds)).toContain("⚠️ 다시 요청할 수 없음");
-		await retry(MISSING_CARD, { channel: ESC, ts: MISSING_CARD });
-		expect(lastEdit(ESC, MISSING_CARD)?.content).toContain("⚠️ 다시 요청할 수 없음");
-		expect(markers()).toHaveLength(0);
-		expect(retryInbounds()).toHaveLength(0);
-		expect(logs.filter((l) => l.includes("event=approval_retry_ignored"))).toHaveLength(3);
-		expect(daemon.store.getApproval(`${ESC}:${pending.canonicalTs}`)?.status).toBe("pending");
+		const pending = await h.seed({ expire: false, mirror: false });
+		await h.retry(pending.canonicalTs, { channel: ESC, ts: pending.canonicalTs });
+		expect(contextText(h.lastEdit(ESC, pending.canonicalTs)?.embeds)).toContain("⚠️ 다시 요청할 수 없음");
+		const badThread = await h.seed({ threadRef: "not-a-thread", mirror: false });
+		await h.retry(badThread.canonicalTs, { channel: ESC, ts: badThread.canonicalTs });
+		expect(contextText(h.lastEdit(ESC, badThread.canonicalTs)?.embeds)).toContain("⚠️ 다시 요청할 수 없음");
+		await h.retry(MISSING_CARD, { channel: ESC, ts: MISSING_CARD });
+		expect(h.lastEdit(ESC, MISSING_CARD)?.content).toContain("⚠️ 다시 요청할 수 없음");
+		expect(h.markers()).toHaveLength(0);
+		expect(h.retryInbounds()).toHaveLength(0);
+		expect(h.logs.filter((l) => l.includes("event=approval_retry_ignored"))).toHaveLength(3);
+		expect(h.daemon.store.getApproval(`${ESC}:${pending.canonicalTs}`)?.status).toBe("pending");
 	});
 
 	test("AC-6: the marker post fails: no inbound, approval_retry_inject_rejected, both cards say it did not go in and keep the retry button", async () => {
-		const { canonicalTs, mirrorTs } = await seed();
-		transport.failNext.createMessage = [
+		const { canonicalTs, mirrorTs } = await h.seed();
+		h.transport.failNext.createMessage = [
 			new DiscordCallError("definitive", "discord_http_403:50001 Missing Access", 403, 50001),
 		];
-		await retry(canonicalTs, { channel: DM, ts: mirrorTs ?? "" });
-		expect(retryInbounds()).toHaveLength(0);
-		expect(logs.filter((l) => l.includes("event=approval_retry_inject_rejected"))).toHaveLength(1);
+		await h.retry(canonicalTs, { channel: DM, ts: mirrorTs });
+		expect(h.retryInbounds()).toHaveLength(0);
+		expect(h.logs.filter((l) => l.includes("event=approval_retry_inject_rejected"))).toHaveLength(1);
 		for (const [channel, ts] of [
 			[ESC, canonicalTs],
-			[DM, mirrorTs ?? ""],
+			[DM, mirrorTs],
 		] as const) {
-			const edit = lastEdit(channel, ts);
+			const edit = h.lastEdit(channel, ts);
 			expect(actionIds(edit?.components)).toEqual([`jabbu:approval:retry:${ESC}:${canonicalTs}`]);
 			expect(contextText(edit?.embeds)).toContain("⚠️ 다시 요청을 넣지 못함");
 		}
 	});
 
 	test("AC-6: a click by anyone but the owner is denied before it reaches the daemon", async () => {
-		const { canonicalTs, mirrorTs } = await seed();
-		await retry(canonicalTs, { channel: DM, ts: mirrorTs ?? "" }, "100000000000000002");
-		expect(logs.some((l) => l.includes("event=action_denied"))).toBe(true);
-		expect(markers()).toHaveLength(0);
-		expect(retryInbounds()).toHaveLength(0);
+		const { canonicalTs, mirrorTs } = await h.seed();
+		await h.retry(canonicalTs, { channel: DM, ts: mirrorTs }, { user: "100000000000000002" });
+		expect(h.logs.some((l) => l.includes("event=action_denied"))).toBe(true);
+		expect(h.markers()).toHaveLength(0);
+		expect(h.retryInbounds()).toHaveLength(0);
 	});
 });
 
 describe("daemon: inlineReplyChannels 만료 승인 카드 다시 요청", () => {
 	const INLINE_CH = CHANNEL;
 	const ROOT_MSG = "700000000000000055";
-	let home: TestHome;
-	let daemon: Daemon;
-	let transport: WaitingDiscordTransport;
-	let logs: string[];
+	let h: ApprovalRetryHarness;
 
 	beforeEach(async () => {
-		home = makeHome("jabbu-inline-approval-retry-");
-		logs = [];
-		transport = new WaitingDiscordTransport();
-		transport.setChannel({ id: ESC, type: 0, guildId: GUILD });
-		transport.setChannel({ id: INLINE_CH, type: 0, guildId: GUILD });
-		const sessions = new FakeSessionStore();
-		const discord = home.config.channels.discord;
-		if (discord === undefined) throw new Error("no discord config");
-		daemon = new Daemon({
-			...daemonTestOptions(),
-			config: {
-				...home.config,
-				channels: {
-					...home.config.channels,
-					discord: { ...discord, escalationChannelId: ESC, inlineReplyChannels: [INLINE_CH] },
-				},
-			},
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: (line) => logs.push(line), clock: { now: () => Date.now() }, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot",
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		h = await ApprovalRetryHarness.start({
+			prefix: "jabbu-inline-approval-retry-",
+			askChannel: INLINE_CH,
+			inlineReply: true,
 		});
-		await daemon.start();
 	});
 
-	afterEach(async () => {
-		await daemon.stop();
-		home.remove();
-	});
-
-	async function seedInlineExpired(rootId: string) {
-		const canonical = await transport.createMessage({
-			channelId: ESC,
-			content: `🔐 승인 요청 <@${OWNER}>\nforce push main`,
-		});
-		const mirror = await transport.createMessage({
-			channelId: INLINE_CH,
-			messageReference: { messageId: rootId },
-			content: "🔐 승인 요청\nforce push main",
-		});
-		const approvalId = `${ESC}:${canonical.id}`;
-		const now = Date.now();
-		daemon.store.createApproval({
-			approvalId,
-			channel: ESC,
-			messageTs: canonical.id,
-			summary: "force push main\n자세히",
-			createdAt: now,
-			expiresAt: now + 60_000,
-			originKey: `discord/ch/${INLINE_CH}`,
-			originThreadRef: `${INLINE_CH}:${rootId}`,
-		});
-		daemon.store.setApprovalMirrorRef(approvalId, `${INLINE_CH}:${mirror.id}`);
-		daemon.store.decideApproval(approvalId, "expired", now);
-		return { canonicalTs: canonical.id, mirrorTs: mirror.id };
-	}
-
-	async function clickRetry(canonicalTs: string, mirrorTs: string) {
-		await transport.emitInteraction({
-			id: "800000000000000901",
-			application_id: "600000000000000000",
-			type: 3,
-			token: "token-inline-retry",
-			channel_id: INLINE_CH,
-			user: { id: OWNER },
-			data: { custom_id: `jabbu:approval:retry:${ESC}:${canonicalTs}`, component_type: 2 },
-			message: { id: mirrorTs, channel_id: INLINE_CH },
-		});
-	}
-
-	const lastEdit = (channel: string, messageId: string): Update | undefined =>
-		transport.calls
-			.filter((c): c is Update => c.method === "editMessage" && c.channelId === channel && c.messageId === messageId)
-			.at(-1);
+	afterEach(() => h.stop());
 
 	test("미캐시 일반 메시지 origin_thread_ref에서도 404:10003 없이 채널 본문 답장으로 다시 요청된다", async () => {
-		const { canonicalTs, mirrorTs } = await seedInlineExpired(ROOT_MSG);
-		await clickRetry(canonicalTs, mirrorTs);
+		const { canonicalTs, mirrorTs } = await h.seed({ rootId: ROOT_MSG });
+		await h.retry(canonicalTs, { channel: INLINE_CH, ts: mirrorTs });
 
-		const markers = transport.posts((text) => text === "🔘 다시 요청 (버튼)");
+		const markers = h.markers();
 		expect(markers).toHaveLength(1);
 		expect(markers[0]).toMatchObject({ channelId: INLINE_CH, messageReference: { messageId: ROOT_MSG } });
-		expect(transport.calls.filter((c) => c.method === "startThread")).toHaveLength(0);
-		expect(logs.some((l) => l.includes("approval_retry_inject_rejected") || l.includes("10003"))).toBe(false);
+		expect(h.transport.calls.filter((c) => c.method === "startThread")).toHaveLength(0);
+		expect(h.logs.some((l) => l.includes("approval_retry_inject_rejected") || l.includes("10003"))).toBe(false);
 
-		const retryInbounds = daemon.store
-			.listInbound()
-			.filter((row) => row.textRef.trim().startsWith("다시 요청: force push main"));
+		const retryInbounds = h.retryInbounds();
 		expect(retryInbounds).toHaveLength(1);
 		expect(retryInbounds[0]).toMatchObject({
 			originKey: `discord/ch/${INLINE_CH}`,
@@ -737,14 +546,14 @@ describe("daemon: inlineReplyChannels 만료 승인 카드 다시 요청", () =>
 			[ESC, canonicalTs],
 			[INLINE_CH, mirrorTs],
 		] as const) {
-			const edit = lastEdit(ch, ts);
+			const edit = h.lastEdit(ch, ts);
 			expect(actionIds(edit?.components)).toEqual([]);
 			expect(contextText(edit?.embeds)).toMatch(/^-# ▶ 다시 요청됨 · \d\d:\d\d$/);
 		}
 	});
 
 	test("같은 프로세스에서 InlineRoots가 GUILD_TEXT로 캐시한 루트 메시지도 채널 본문 답장으로 다시 요청된다", async () => {
-		await transport.emitMessage({
+		await h.transport.emitMessage({
 			id: ROOT_MSG,
 			channel_id: INLINE_CH,
 			guild_id: GUILD,
@@ -752,23 +561,21 @@ describe("daemon: inlineReplyChannels 만료 승인 카드 다시 요청", () =>
 			content: `<@${BOT}> 작업 진행해`,
 			type: 0,
 		});
-		const { canonicalTs, mirrorTs } = await seedInlineExpired(ROOT_MSG);
-		await clickRetry(canonicalTs, mirrorTs);
+		const { canonicalTs, mirrorTs } = await h.seed({ rootId: ROOT_MSG });
+		await h.retry(canonicalTs, { channel: INLINE_CH, ts: mirrorTs });
 
-		const markers = transport.posts((text) => text === "🔘 다시 요청 (버튼)");
+		const markers = h.markers();
 		expect(markers).toHaveLength(1);
 		expect(markers[0]).toMatchObject({ channelId: INLINE_CH, messageReference: { messageId: ROOT_MSG } });
-		expect(transport.calls.filter((c) => c.method === "startThread")).toHaveLength(0);
-		expect(logs.some((l) => l.includes("approval_retry_inject_rejected"))).toBe(false);
+		expect(h.transport.calls.filter((c) => c.method === "startThread")).toHaveLength(0);
+		expect(h.logs.some((l) => l.includes("approval_retry_inject_rejected"))).toBe(false);
 
-		const retryInbounds = daemon.store
-			.listInbound()
-			.filter((row) => row.textRef.trim().startsWith("다시 요청: force push main"));
+		const retryInbounds = h.retryInbounds();
 		expect(retryInbounds).toHaveLength(1);
 		expect(retryInbounds[0]).toMatchObject({
 			originKey: `discord/ch/${INLINE_CH}`,
 			threadRef: `${INLINE_CH}:${markers[0]?.id}`,
 		});
-		expect(contextText(lastEdit(INLINE_CH, mirrorTs)?.embeds)).toMatch(/^-# ▶ 다시 요청됨 · \d\d:\d\d$/);
+		expect(contextText(h.lastEdit(INLINE_CH, mirrorTs)?.embeds)).toMatch(/^-# ▶ 다시 요청됨 · \d\d:\d\d$/);
 	});
 });

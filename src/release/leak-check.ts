@@ -1,5 +1,5 @@
 /**
- * Leak checks for what goes public: the manual core export (`release/export.ts`, a
+ * Leak checks for what goes public: the manual core export (`treeLineHits`·`treeDeadLinks`, a
  * whole tree) and a lane's PR (`checkLeaks`, every commit of `<base>..<sha>`). A hit names a place — `path:line
  * (kind)`, or `commit <sha>:<field>` — never the text that matched: the hits go to logs and cards.
  */

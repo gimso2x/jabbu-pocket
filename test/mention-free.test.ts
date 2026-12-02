@@ -122,7 +122,7 @@ describe("thread-scoped sessions in a mention-free channel", () => {
 		const { transport, recorded } = makeAdapter(CHANNEL);
 		const peerThread = "900000000000000001";
 		transport.setChannel({ id: peerThread, type: 11, parentId: CHANNEL, guildId: GUILD });
-		await transport.emitMessage(channelMessage("뚱기한테 하는 말", { channel_id: peerThread }));
+		await transport.emitMessage(channelMessage("피어봇한테 하는 말", { channel_id: peerThread }));
 		expect(recorded).toEqual([]);
 		await transport.emitMessage(channelMessage(`<@${BOT}> 너도 봐`, { channel_id: peerThread }));
 		expect(recorded).toHaveLength(1);

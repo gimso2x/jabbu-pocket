@@ -33,6 +33,7 @@ const CH = "111111111111111111";
 const DM = "123456789012345678";
 
 let transport: FakeDiscordTransport;
+let port: DiscordChannel;
 let inbound: InboundMessage[];
 let logs: string[];
 let failures: number;
@@ -58,11 +59,14 @@ function core(): CoreSink {
 		onAction: () => {},
 		knowsThread: (threadRef) => inbound.some((m) => m.threadRef === threadRef),
 		hasInbound: (platformMessageId) => inbound.some((m) => m.platformMessageId === platformMessageId),
+		// Like the daemon's store: the origin the inbound row was recorded under.
+		inboundOrigin: (id) => inbound.find((m) => m.platformMessageId === id)?.originKey,
 	};
 }
 
 async function adapter(options: Partial<DiscordAdapterOptions> = {}): Promise<DiscordAdapter> {
 	const channel = new DiscordChannel(transport, { ownerUserId: OWNER });
+	port = channel;
 	const made = new DiscordAdapter({
 		channel,
 		core: core(),
@@ -523,6 +527,8 @@ describe("peer bots", () => {
 	let commands: number;
 	let cardReplies: number;
 	let peerSeen: Array<{ threadRef: string; peerUserId: string; at: number }>;
+	/** Thread refs of peer messages the core recorded: a dropped peer message leaves no row (the daemon's store does not know its thread). */
+	let knownPeerThreads: Set<string>;
 
 	/** The recording core with a peer sink whose verdict `verdict` decides (default: recorded). */
 	async function peerAdapter(
@@ -543,11 +549,12 @@ describe("peer bots", () => {
 				},
 				onPeerInbound: (message, hop) => {
 					peers.push({ message, hop });
-					return verdict(message);
+					const outcome = verdict(message);
+					if (outcome.dropped === undefined && outcome.duplicate !== true) knownPeerThreads.add(message.threadRef);
+					return outcome;
 				},
 				onPeerSeen: (seen) => void peerSeen.push(seen),
-				knowsThread: (threadRef) =>
-					base.knowsThread?.(threadRef) === true || peers.some((p) => p.message.threadRef === threadRef),
+				knowsThread: (threadRef) => base.knowsThread?.(threadRef) === true || knownPeerThreads.has(threadRef),
 			},
 			peerBots: [{ userId: PEER, name: "떡" }],
 			peerPartWaitMs: 0,
@@ -561,6 +568,7 @@ describe("peer bots", () => {
 	beforeEach(() => {
 		peers = [];
 		peerSeen = [];
+		knownPeerThreads = new Set();
 		commands = 0;
 		cardReplies = 0;
 		transport.setChannel({ id: THREAD, type: 11, parentId: CH, guildId: GUILD });
@@ -607,12 +615,12 @@ describe("peer bots", () => {
 	test("backfill merge: a peer post mentioning the bot by role absorbs its unmentioned continuation", () => {
 		const head = peerMessage(`<@&900000000000000001> 검토 1~4번`, { channel_id: THREAD });
 		const tail = peerMessage("검토 5번", { channel_id: THREAD });
-		const merged = mergeBackfillPeerParts([head, tail], BOT, new Set([PEER]), ["<@&900000000000000001>"]);
+		const merged = mergeBackfillPeerParts([head, tail], BOT, new Set([PEER]), ["<@&900000000000000001>"]).batches;
 		expect(merged).toHaveLength(1);
 		expect(merged[0]?.event.content).toBe("<@&900000000000000001> 검토 1~4번\n검토 5번");
 		expect(merged[0]?.watermarkId).toBe(tail.id);
 		// Without the role token the head is not a mention, so nothing merges.
-		expect(mergeBackfillPeerParts([head, tail], BOT, new Set([PEER]))).toHaveLength(2);
+		expect(mergeBackfillPeerParts([head, tail], BOT, new Set([PEER])).batches).toHaveLength(2);
 	});
 
 	test("a split peer answer: the unmentioned later parts posted during the wait join the mentioned post as one request", async () => {
@@ -1986,6 +1994,65 @@ describe("inline reply channels (channels.discord.inlineReplyChannels)", () => {
 		});
 		expect(inbound.some((m) => m.originKey.startsWith("discord/dm/"))).toBe(false);
 	});
+
+	test("workflow slash command in an inline channel opens a thread automatically while file paths stay inline", async () => {
+		await adapter(inlineOptions());
+		const workflow = message(`<@${BOT}> /superstack moonshot 보고서 참고`);
+		const filePath = message(`<@${BOT}> /home/ubuntu/file.ts 이거 봐줘`);
+		await transport.emitMessage(workflow);
+		await transport.emitMessage(filePath);
+		expect(calls("startThread").map((c) => c.messageId)).toEqual([workflow.id]);
+		expect(inbound.map((m) => [m.originKey, m.threadRef])).toEqual([
+			[`discord/ch/${CH}/t/${workflow.id}`, `${CH}:${workflow.id}`],
+			[`discord/ch/${CH}`, `${CH}:${filePath.id}`],
+		]);
+	});
+
+	test("inline channel delivery mentioning a peer bot in a later split part opens owner thread before posting", async () => {
+		const PEER = "200000000000000001";
+		const { source, failed, confirmed, queue } = (() => {
+			const queue: DeliveryItem[] = [];
+			const failed: Array<{ id: number; outcome: string }> = [];
+			const confirmed: number[] = [];
+			const source: DeliverySource = {
+				claimDue: () => queue.splice(0),
+				confirm: (id) => void confirmed.push(id),
+				fail: (id, _error, outcome) => {
+					failed.push({ id, outcome });
+					return true;
+				},
+				defer: () => {},
+			};
+			return { source, failed, confirmed, queue };
+		})();
+		const made = await adapter({
+			...inlineOptions(),
+			deliveries: source,
+			peerBots: [{ userId: PEER, name: "서팍" }],
+		});
+		const root = message(`<@${BOT}> 업그레이드 계획 세워줘`);
+		await transport.emitMessage(root);
+		expect(calls("startThread")).toHaveLength(0);
+
+		const longBody = `${"분석 본문 ".repeat(400)}\n\n<@${PEER}> 스펙 검토 부탁합니다.`;
+		queue.push({
+			deliveryId: 1,
+			originKey: `discord/ch/${CH}`,
+			threadRef: `${CH}:${root.id}`,
+			body: longBody,
+			redelivered: false,
+		});
+		await made.pumpDeliveries();
+
+		expect(calls("startThread").map((c) => c.messageId)).toEqual([root.id]);
+		const delivered = calls("createMessage").filter(
+			(c) => c.content?.includes("분석 본문") || c.content?.includes(`<@${PEER}>`),
+		);
+		expect(delivered.length).toBeGreaterThanOrEqual(2);
+		expect(delivered.every((c) => c.channelId === root.id)).toBe(true);
+		expect(failed).toHaveLength(0);
+		expect(confirmed).toEqual([1]);
+	});
 });
 
 describe("deleted threads", () => {
@@ -2011,7 +2078,7 @@ describe("deleted threads", () => {
 	/** A recorded inbound for `threadRef`, so `knowsThread` answers true the way the daemon's ledger does. */
 	const seedKnownThread = (threadRef: string, originKey: string) => {
 		inbound.push({
-			platformMessageId: threadRef.split(":")[1] ?? threadRef,
+			platformMessageId: threadRef,
 			originKey,
 			text: "질문",
 			threadRef,
@@ -2130,5 +2197,62 @@ describe("deleted threads", () => {
 		expect(answers()[0]?.messageReference).toEqual({ messageId: threadId });
 		expect(failed).toHaveLength(0);
 		expect(confirmed).toEqual([1]);
+	});
+
+	test("after a restart a ledger-known thread's notice stays out of the parent channel", async () => {
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}/t/${threadId}`);
+		const made = await adapter();
+		expect(await made.postNotice(CH, "알림입니다", threadId)).toBe(false);
+		expect(calls("createMessage")).toHaveLength(0);
+		expect(logged("notice_failed")).toBe(true);
+	});
+
+	test("after a restart a ledger-known thread's port post throws instead of replying in the channel", async () => {
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}/t/${threadId}`);
+		await adapter();
+		await expect(port.post({ conversationId: CH, threadId }, { text: "마커" })).rejects.toThrow(
+			"discord thread deleted",
+		);
+		expect(calls("createMessage")).toHaveLength(0);
+	});
+
+	test("an owner inject into a ledger-known deleted thread fails before its marker leaks", async () => {
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}/t/${threadId}`);
+		const made = await adapter();
+		await expect(
+			made.ingestOwner({ conversationId: CH, kind: "ch", threadId, messageId: nextId(), text: "할 일" }),
+		).rejects.toThrow("discord thread deleted");
+		expect(calls("createMessage")).toHaveLength(0);
+	});
+
+	test("a port post to a thread the ledger does not know still falls back to a reply", async () => {
+		const threadId = "700000000000000009";
+		await adapter();
+		const ref = await port.post({ conversationId: CH, threadId }, { text: "마커" });
+		expect(calls("createMessage")).toHaveLength(1);
+		expect(calls("createMessage")[0]).toMatchObject({
+			channelId: CH,
+			messageReference: { messageId: threadId },
+		});
+		expect(calls("createMessage").map((c) => c.id)).toEqual([ref.messageId]);
+	});
+
+	test("a port post to a channel-origin id (a root command) still replies in the channel", async () => {
+		const threadId = "700000000000000009";
+		const threadRef = `${CH}:${threadId}`;
+		seedKnownThread(threadRef, `discord/ch/${CH}`);
+		await adapter();
+		await port.post({ conversationId: CH, threadId }, { text: "마커" });
+		expect(calls("createMessage")).toHaveLength(1);
+		expect(calls("createMessage")[0]).toMatchObject({
+			channelId: CH,
+			messageReference: { messageId: threadId },
+		});
 	});
 });

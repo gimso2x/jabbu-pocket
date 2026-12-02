@@ -7,18 +7,11 @@ import { laneCost } from "../src/lanes/cost";
 import { detachSummary } from "../src/lanes/manager-text";
 import type { LaneRow } from "../src/lanes/status";
 import { conversationSessionFiles, summarizeSessionFiles } from "../src/ops/usage";
-import { git, makeRepo } from "./helpers/git-fixtures";
+import { commitIn, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
 const CHANNEL = "100000000000000001";
 const GUILD = "200000000000000001";
-
-function commitIn(dir: string, ...files: string[]): string {
-	for (const file of files) writeFileSync(join(dir, file), `${file}\n`);
-	git(dir, "add", "--", ...files);
-	git(dir, "commit", "-q", "-m", `add ${files.join(" ")}`);
-	return git(dir, "rev-parse", "HEAD").trim();
-}
 
 describe("laneCost (AC-1)", () => {
 	let root: string;

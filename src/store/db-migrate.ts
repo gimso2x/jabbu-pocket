@@ -1,0 +1,94 @@
+import type { Database } from "bun:sqlite";
+import { APPROVALS_DDL, INBOUND_THREAD_INDEX_DDL, LANES_DDL } from "./db-schema";
+import { columnsOf, migrateInbound } from "./db-sending";
+import { dropRemovedTables } from "./removed-tables";
+import { migrateOldNames } from "./rename-migration";
+import { WEB_MESSAGES_DELIVERY_KEY_INDEX_DDL } from "./web-messages";
+
+/** Schema 13/15: tables of removed features that nothing reads or writes; `dropRemovedTables` drops them on open. */
+const DROPPED_AT_13 = ["thread_mutes", "turn_feedback", "discord_board_posts", "delivery_posts", "turn_snapshots"];
+const DROPPED_AT_15 = ["conversation_purposes"];
+
+/**
+ * The schema migrations every open runs after `SCHEMA` created what was missing: columns and indexes an older ledger
+ * lacks are added, tables of removed features are dropped, and the two tables whose CHECK constraint widened are
+ * rebuilt. Idempotent, and the only thing between `SCHEMA` and the schema version stamp.
+ */
+export function migrateSchema(db: Database): void {
+	const originColumns = new Set(columnsOf(db, "origins"));
+	for (const column of ["session_file", "model", "thinking"]) {
+		if (!originColumns.has(column)) db.run(`ALTER TABLE origins ADD COLUMN ${column} TEXT`);
+	}
+	const columns = db.query("PRAGMA table_info(inbound)").all() as Array<{ name: string }>;
+	for (const [column, ddl] of [
+		["thread_ref", "TEXT"],
+		["last_event_at", "INTEGER"],
+		["peer_user_id", "TEXT"],
+		["injected", "INTEGER NOT NULL DEFAULT 0"],
+	]) {
+		if (!columns.some((c) => c.name === column)) db.run(`ALTER TABLE inbound ADD COLUMN ${column} ${ddl}`);
+	}
+	const deliveryColumns = db.query("PRAGMA table_info(deliveries)").all() as Array<{ name: string }>;
+	if (!deliveryColumns.some((column) => column.name === "sent_parts"))
+		db.run("ALTER TABLE deliveries ADD COLUMN sent_parts INTEGER");
+	if (!deliveryColumns.some((column) => column.name === "reply_ts"))
+		db.run("ALTER TABLE deliveries ADD COLUMN reply_ts TEXT");
+	if (!columnsOf(db, "web_messages").includes("delivery_key"))
+		db.run("ALTER TABLE web_messages ADD COLUMN delivery_key TEXT");
+	db.run(WEB_MESSAGES_DELIVERY_KEY_INDEX_DDL);
+	dropRemovedTables(db, [...DROPPED_AT_13, ...DROPPED_AT_15]);
+	db.run("UPDATE inbound SET thread_ref = platform_message_id WHERE thread_ref IS NULL");
+	db.run(INBOUND_THREAD_INDEX_DDL);
+	migrateInbound(db);
+	migrateApprovals(db);
+	migrateLanes(db);
+	// After the rebuild (which already creates the dashboard columns): a 'replied'-era table lacks them, and every
+	// table lacks `mirror_ref` until this adds it.
+	const approvalColumns = db.query("PRAGMA table_info(approvals)").all() as Array<{ name: string }>;
+	for (const column of ["detail_json", "card_url", "origin_url", "mirror_ref"]) {
+		if (!approvalColumns.some((existing) => existing.name === column))
+			db.run(`ALTER TABLE approvals ADD COLUMN ${column} TEXT`);
+	}
+	// The approvals status index lives here, not in SCHEMA: the rebuild above drops the old table's indexes, so a
+	// pre-'replied' ledger would end this open without it; run on every open, the 'pending' scan stays indexed.
+	db.run("CREATE INDEX IF NOT EXISTS approvals_status ON approvals(status)");
+	migrateOldNames(db);
+}
+
+/**
+ * The `replied` status widens a CHECK constraint, which SQLite cannot ALTER: an approvals table without it is
+ * rebuilt (rename, create, copy, drop) in one transaction, copying every shared column and leaving new ones NULL.
+ */
+function migrateApprovals(db: Database): void {
+	const current = db.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'approvals'").get() as {
+		sql: string;
+	} | null;
+	if (current === null || current.sql.includes("'replied'")) return;
+	db.transaction(() => {
+		db.run("ALTER TABLE approvals RENAME TO approvals_old");
+		db.run(APPROVALS_DDL);
+		const fresh = new Set(columnsOf(db, "approvals"));
+		const kept = columnsOf(db, "approvals_old").filter((name) => fresh.has(name));
+		db.run(`INSERT INTO approvals (${kept}) SELECT ${kept} FROM approvals_old`);
+		db.run("DROP TABLE approvals_old");
+	})();
+}
+
+/**
+ * The `paused` status widens a CHECK constraint, which SQLite cannot ALTER: a lanes table without it is
+ * rebuilt (rename, create, copy, drop) in one transaction. Existing rows keep their data.
+ */
+function migrateLanes(db: Database): void {
+	const current = db.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'lanes'").get() as {
+		sql: string;
+	} | null;
+	if (current === null || current.sql.includes("'paused'")) return;
+	db.transaction(() => {
+		db.run("ALTER TABLE lanes RENAME TO lanes_old");
+		db.run(LANES_DDL);
+		db.run(
+			"INSERT INTO lanes (name, title, thread_ref, origin_key, cwd, session_dir, status, history, meta, created_at, updated_at) SELECT name, title, thread_ref, origin_key, cwd, session_dir, status, history, meta, created_at, updated_at FROM lanes_old",
+		);
+		db.run("DROP TABLE lanes_old");
+	})();
+}

@@ -179,7 +179,7 @@ describe("결함 4: 워커 cwd가 비밀 디렉터리", () => {
 			join(home, "secrets"),
 			join(home, "secrets", "sub"),
 			join(home, "work", "link"),
-			"/home/someone/.jabbu-songbak/secrets",
+			"/home/someone/.jabbu-bot-a/secrets",
 		]) {
 			const { built, calls } = tool();
 			await expect(built.execute({ mode: "worker", name: "x", task: "t", cwd }, { signal })).rejects.toThrow(
@@ -415,7 +415,7 @@ describe("결함 5: 자른 뒤 가리던 오류·증거 문구", () => {
 	});
 });
 
-describe("서팍 검토: 남은 절단·복사 경로", () => {
+describe("검토: 남은 절단·복사 경로", () => {
 	test("unmetLines masks a token across its 200-char cut", () => {
 		for (const token of [SK, JWT]) {
 			const lines = unmetLines([straddle(200, token)]);

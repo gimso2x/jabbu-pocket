@@ -473,8 +473,8 @@ describe("peer context load and tokensOnly rendering", () => {
 			const res = await withContextLoad(
 				{
 					threads: [
-						mkThread({ originKey: `뚱기:${ompOrigin}`, install: "뚱기" }),
-						mkThread({ originKey: `서팍:${agyOrigin}`, install: "서팍" }),
+						mkThread({ originKey: `bot-b:${ompOrigin}`, install: "bot-b" }),
+						mkThread({ originKey: `bot-a:${agyOrigin}`, install: "bot-a" }),
 					],
 				},
 				ownDb,
@@ -482,8 +482,8 @@ describe("peer context load and tokensOnly rendering", () => {
 					homeDir: own,
 					usageLimits: true,
 					peers: [
-						{ name: "뚱기", home: peer, workspaceDir: peer, timezone: "Asia/Seoul" },
-						{ name: "서팍", home: peer, workspaceDir: peer, timezone: "Asia/Seoul" },
+						{ name: "bot-b", home: peer, workspaceDir: peer, timezone: "Asia/Seoul" },
+						{ name: "bot-a", home: peer, workspaceDir: peer, timezone: "Asia/Seoul" },
 					],
 					callDaemon: async (_sock, req) => {
 						const r = req as { origin?: string };
@@ -569,7 +569,7 @@ describe("P0 dashboard main-view rendering and SSR/client parity", () => {
 				ok: true,
 				items: [
 					{
-						name: "서팍",
+						name: "bot-a",
 						running: true,
 						discord: "up",
 						turns24h: { answered: 10, open: 1, failed: 0 },
@@ -588,9 +588,9 @@ describe("P0 dashboard main-view rendering and SSR/client parity", () => {
 						context: { tokens: 54_690, percent: 5.469 },
 					}),
 					mkThread({
-						originKey: "서팍:discord/ch/300000000000000001/t/2",
-						install: "서팍",
-						title: "서팍 · 피어 작업",
+						originKey: "bot-a:discord/ch/300000000000000001/t/2",
+						install: "bot-a",
+						title: "bot-a · 피어 작업",
 						context: { tokens: 295_900, percent: 0, tokensOnly: true },
 					}),
 				],

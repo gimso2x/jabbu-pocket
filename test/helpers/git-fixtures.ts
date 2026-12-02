@@ -81,3 +81,11 @@ export function makeRepo(repos: string[], prefix = "jabbu-repo-"): string {
 	repos.push(dir);
 	return dir;
 }
+
+/** Commits `files` (each containing its own name) in `dir` and returns the new HEAD. */
+export function commitIn(dir: string, ...files: string[]): string {
+	for (const file of files) writeFileSync(join(dir, file), `${file}\n`);
+	git(dir, "add", "--", ...files);
+	git(dir, "commit", "-q", "-m", `add ${files.join(" ")}`);
+	return git(dir, "rev-parse", "HEAD");
+}

@@ -450,6 +450,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		if (this.#prompting > 0 || this.#admitted.size > 0 || this.#finalizing.size > 0 || this.#tail !== undefined)
 			throw new OmpDriverError("rpc_error", "a turn is already running");
 		this.#prompting += 1;
+		this.#tap?.beginPrompt();
 		try {
 			const opRef = await this.#call((client) => client.prompt(text));
 			this.#admitted.add(opRef);
@@ -458,6 +459,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 			early?.();
 			return opRef;
 		} finally {
+			this.#tap?.endPrompt();
 			this.#prompting -= 1;
 			this.#early.clear(); // Never admitted, or a stale entry for an ended turn: no admission will ever consume it.
 		}

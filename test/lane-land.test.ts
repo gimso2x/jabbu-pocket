@@ -46,7 +46,7 @@ import {
 } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
 import { daemonTestOptions } from "./helpers/disk";
-import { git, makeRepo } from "./helpers/git-fixtures";
+import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
 // Lane landing: every git effect below is a real git repository in a temp
@@ -97,14 +97,6 @@ function addOrigin(repo: string): string {
 function repoWithOrigin(): { repo: string; bare: string; base: string } {
 	const repo = makeRepo(repos);
 	return { repo, bare: addOrigin(repo), base: baseOf(repo) };
-}
-
-/** Commits `files` in `dir` (a lane worktree or the repository itself); returns the new HEAD. */
-function commitIn(dir: string, ...files: string[]): string {
-	for (const file of files) writeFileSync(join(dir, file), `${file}\n`);
-	git(dir, "add", "--", ...files);
-	git(dir, "commit", "-q", "-m", `add ${files.join(" ")}`);
-	return headOf(dir);
 }
 
 /** The real landing over `git`; every worktree removal is appended to `removals` (the last step of a landing). */
@@ -164,14 +156,7 @@ async function closeLane(
 	repo: string,
 	over: { title?: string; acceptance?: string[]; risk?: string; file?: string; summary?: string } = {},
 ): Promise<{ lane: LaneRow; sha: string }> {
-	const started = await h.manager.start({
-		title: over.title ?? "land",
-		cwd: repo,
-		channel: CHANNEL,
-		acceptance: over.acceptance ?? [CHECK_A],
-		risk: over.risk ?? "L2",
-	});
-	await h.settle();
+	const started = await startLandLane(h, repo, over);
 	const sha = commitIn(started.cwd, over.file ?? "a.txt");
 	expect(
 		await h.manager.claimDone(started.originKey, {
@@ -182,6 +167,36 @@ async function closeLane(
 	).toContain("검증 통과");
 	await h.settle();
 	return { lane: requireLane(h, started.name), sha };
+}
+
+async function startLandLane(
+	h: LaneHarness,
+	repo: string,
+	over: { title?: string; acceptance?: string[]; risk?: string } = {},
+) {
+	const started = await h.manager.start({
+		title: over.title ?? "land",
+		cwd: repo,
+		channel: CHANNEL,
+		acceptance: over.acceptance ?? [CHECK_A],
+		risk: over.risk ?? "L2",
+	});
+	await h.settle();
+	return started;
+}
+
+function autoLandHarness(
+	extra: Parameters<typeof laneHarness>[1] = {},
+	policyOver: { maxRisk?: "L1" | "L2" | "L3" } = {},
+) {
+	const { repo, bare, base } = repoWithOrigin();
+	const counted = countingLand();
+	const h = laneHarness(home.dir, {
+		land: counted.land,
+		autoLandPolicy: () => ({ repos: [repo], maxRisk: policyOver.maxRisk ?? "L2" }),
+		...extra,
+	});
+	return { repo, bare, base, counted, h };
 }
 
 /** The test home's config with lanes opening in the server channel `CHANNEL` (the DM has no lane channel of its own). */
@@ -969,14 +984,8 @@ describe("landLane: push policy, refusal, serial landings, resume (AC-4)", () =>
 	});
 
 	test("a tick that listed the lane before it was landed does not land it again", async () => {
-		const { repo } = repoWithOrigin();
-		const counted = countingLand();
 		let busy = true;
-		const h = laneHarness(home.dir, {
-			land: counted.land,
-			autoLandPolicy: () => ({ repos: [repo], maxRisk: "L2" }),
-			laneBusy: () => busy,
-		});
+		const { repo, counted, h } = autoLandHarness({ laneBusy: () => busy });
 		const { lane } = await closeLane(h, repo);
 		// What a slow tick still holds: the lane as it waited for its turn to end.
 		const stale = h.store.listLanes();
@@ -1379,12 +1388,7 @@ describe("closed → Outcome card and auto-merge (AC-5)", () => {
 	}
 
 	test("no blockers: landLane runs exactly once and one card without buttons goes up", async () => {
-		const { repo, bare, base } = repoWithOrigin();
-		const counted = countingLand();
-		const h = laneHarness(home.dir, {
-			land: counted.land,
-			autoLandPolicy: () => ({ repos: [repo], maxRisk: "L2" }),
-		});
+		const { repo, bare, base, counted, h } = autoLandHarness();
 		const { lane, sha } = await closeLane(h, repo);
 		expect(counted.calls).toHaveLength(1);
 		expect(counted.calls[0]).toMatchObject({ repo, baseBranch: base, sha, push: true });
@@ -1406,14 +1410,8 @@ describe("closed → Outcome card and auto-merge (AC-5)", () => {
 	});
 
 	test("the lane's own turn is still running at the close: the card goes up, the landing waits for the turn to end", async () => {
-		const { repo, bare, base } = repoWithOrigin();
-		const counted = countingLand();
 		let busy = true;
-		const h = laneHarness(home.dir, {
-			land: counted.land,
-			autoLandPolicy: () => ({ repos: [repo], maxRisk: "L2" }),
-			laneBusy: () => busy,
-		});
+		const { repo, bare, base, counted, h } = autoLandHarness({ laneBusy: () => busy });
 		const { lane, sha } = await closeLane(h, repo);
 		// Nothing removes the worktree under the turn that is writing the closing report.
 		expect(counted.calls).toHaveLength(0);
@@ -1437,14 +1435,8 @@ describe("closed → Outcome card and auto-merge (AC-5)", () => {
 	});
 
 	test("`멈춰` while the auto-merge waits for the lane's turn: the tick after the turn lands nothing, the card asks again", async () => {
-		const { repo, bare, base } = repoWithOrigin();
-		const counted = countingLand();
 		let busy = true;
-		const h = laneHarness(home.dir, {
-			land: counted.land,
-			autoLandPolicy: () => ({ repos: [repo], maxRisk: "L2" }),
-			laneBusy: () => busy,
-		});
+		const { repo, bare, base, counted, h } = autoLandHarness({ laneBusy: () => busy });
 		const { lane, sha } = await closeLane(h, repo);
 		expect(requireLane(h, lane.name).meta.land).toMatchObject({ state: "pending", requestedBy: "auto" });
 		const before = headOf(bare, `refs/heads/${base}`);
@@ -1471,12 +1463,7 @@ describe("closed → Outcome card and auto-merge (AC-5)", () => {
 	});
 
 	test("`멈춰` while the auto-merge card is going up: nothing lands and the card asks instead", async () => {
-		const { repo, bare, base } = repoWithOrigin();
-		const counted = countingLand();
-		const h = laneHarness(home.dir, {
-			land: counted.land,
-			autoLandPolicy: () => ({ repos: [repo], maxRisk: "L2" }),
-		});
+		const { repo, bare, base, counted, h } = autoLandHarness();
 		// The owner's pause arrives exactly while the "auto-merge" card is being posted.
 		const post = h.transport.createMessage.bind(h.transport);
 		let pausedDuringPost = false;
@@ -1592,22 +1579,11 @@ describe("closed → Outcome card and auto-merge (AC-5)", () => {
 	});
 
 	test("frozen: asked, and the owner's request still lands while frozen (AC-6)", async () => {
-		const { repo } = repoWithOrigin();
-		const counted = countingLand();
 		let frozen = false;
-		const h = laneHarness(home.dir, {
-			land: counted.land,
-			autoLandPolicy: () => ({ repos: [repo], maxRisk: "L2" }),
+		const { repo, counted, h } = autoLandHarness({
 			frozen: () => (frozen ? { since: "2027-01-15T00:00:00.000Z", reason: "", by: "test" } : undefined),
 		});
-		const started = await h.manager.start({
-			title: "land",
-			cwd: repo,
-			channel: CHANNEL,
-			acceptance: [CHECK_A],
-			risk: "L2",
-		});
-		await h.settle();
+		const started = await startLandLane(h, repo);
 		commitIn(started.cwd, "a.txt");
 		frozen = true;
 		await h.manager.claimDone(started.originKey, { repo: started.cwd, commit: "HEAD", summary: "a.txt 추가" });
@@ -1625,21 +1601,10 @@ describe("closed → Outcome card and auto-merge (AC-5)", () => {
 
 	// T-20261113-08 AC-5: an apply code rollback's autoland.hold asks instead of merging; the owner's request still lands.
 	test("autoland.hold: asked with the hold as the reason, task_autoland_held logged, the owner's request lands", async () => {
-		const { repo } = repoWithOrigin();
-		const counted = countingLand();
-		const h = laneHarness(home.dir, {
-			land: counted.land,
-			autoLandPolicy: () => ({ repos: [repo], maxRisk: "L2" }),
+		const { repo, counted, h } = autoLandHarness({
 			autoLandHold: () => "코드 롤백(apply 20261113-070000): revert 1234567",
 		});
-		const started = await h.manager.start({
-			title: "land",
-			cwd: repo,
-			channel: CHANNEL,
-			acceptance: [CHECK_A],
-			risk: "L2",
-		});
-		await h.settle();
+		const started = await startLandLane(h, repo);
 		commitIn(started.cwd, "a.txt");
 		await h.manager.claimDone(started.originKey, { repo: started.cwd, commit: "HEAD", summary: "a.txt 추가" });
 		await h.settle();
@@ -1656,17 +1621,8 @@ describe("closed → Outcome card and auto-merge (AC-5)", () => {
 	});
 
 	test("a failed re-run check on record: asked (the card is posted by the tick after a failed first post)", async () => {
-		const { repo } = repoWithOrigin();
-		const counted = countingLand();
-		const h = laneHarness(home.dir, { land: counted.land, autoLandPolicy: () => ({ repos: [repo], maxRisk: "L2" }) });
-		const started = await h.manager.start({
-			title: "land",
-			cwd: repo,
-			channel: CHANNEL,
-			acceptance: [CHECK_A],
-			risk: "L2",
-		});
-		await h.settle();
+		const { repo, counted, h } = autoLandHarness();
+		const started = await startLandLane(h, repo);
 		const sha = commitIn(started.cwd, "a.txt");
 		// The auto-merge card cannot be posted: nothing lands on an announcement the owner never saw.
 		h.transport.failNext.createMessage = [

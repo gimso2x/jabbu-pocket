@@ -61,6 +61,14 @@ describe("taskFlowStatus", () => {
 		expect(n.build ?? "").not.toStartWith("fail");
 	});
 
+	test("②′ a hashed blocked reason keeps the transition's message instead of showing the digest (r38 F5)", () => {
+		const reason = "AC-5는 제외 파일(snapshot.ts 데이터 계약)을 고쳐야만 맞출 수 있다";
+		const n = flow("blocked", { "blocked:3:a1b2c3d4e5f6": min(4) }, [["working", "blocked", "bot", reason, 4]]);
+		expect(n.build).toBe(`fail ${reason}`);
+		expect(n.build).not.toContain("a1b2c3d4e5f6");
+		expect(n.integrity).toBeUndefined();
+	});
+
 	test("②″ a block reason cut at an astral character keeps the whole character (r24 F6)", () => {
 		const reason = `${"x".repeat(119)}😀${"y".repeat(10)}`;
 		const n = flow("blocked", { [`blocked:91:${reason}`]: min(4) }, [["working", "blocked", "bot", reason, 4]]);

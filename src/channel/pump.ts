@@ -1,7 +1,8 @@
 // The delivery loop every adapter shares: claim → send → confirm/fail/defer → finish the thread's status once sent,
 // or once the ledger gave up on it (ambiguous, retries spent, expired). The platform part (how one delivery is posted,
-// whether its post path is rate limited) is the `DeliverySender`; `finishDeliveryStatus` is the status finish they share.
+// whether its post path is rate limited) is the `DeliverySender`.
 import type { Logger } from "../log";
+import { classifyStorageError } from "../store/sqlite-error";
 import { failureNoticeBody } from "./failure-notice";
 import type { RetryAfterGate } from "./retry";
 import { errorFields, errorText, type FinalOutcome } from "./text";
@@ -144,8 +145,13 @@ export class DeliveryPump {
 		if (sender.isBlocked()) return 0;
 		let confirmed = 0;
 		const startedAt = clock.now();
-		for (const delivery of await source.claimDue()) {
-			if (clock.now() - startedAt >= PUMP_BATCH_BUDGET_MS) break;
+		const claimed = await source.claimDue();
+		for (const [index, delivery] of claimed.entries()) {
+			if (clock.now() - startedAt >= PUMP_BATCH_BUDGET_MS) {
+				const rest = claimed.slice(index).map((d) => d.deliveryId);
+				await this.#ledger(delivery, "release", () => source.releaseClaimed?.(rest));
+				break;
+			}
 			if (sender.isBlocked(delivery)) {
 				const retry = { at: sender.blockedUntil(delivery), sentParts: delivery.sentParts ?? 0 };
 				await this.#defer(delivery, sender.blockedReason(), retry);
@@ -170,12 +176,10 @@ export class DeliveryPump {
 				});
 				confirmed += 1;
 			}
-			try {
-				await sender.afterSent(delivery);
-			} catch (err) {
+			await sender.afterSent(delivery).catch((err: unknown) => {
 				// The answer is out and confirmed with its parts; only the status finish failed.
 				log.warn("delivery_after_sent_failed", { id: delivery.deliveryId, parts: result.parts, error: errorText(err) });
-			}
+			});
 		}
 		return confirmed;
 	}
@@ -211,11 +215,9 @@ export class DeliveryPump {
 
 	/** The answer is not going out: a status finish that throws is one warn line, never a stop of the batch. */
 	async #undelivered(delivery: DeliveryItem): Promise<void> {
-		try {
-			await this.#options.sender.afterUndelivered(delivery);
-		} catch (err) {
+		await this.#options.sender.afterUndelivered(delivery).catch((err: unknown) => {
 			this.#options.log.warn("delivery_undelivered_finish_failed", { id: delivery.deliveryId, error: errorText(err) });
-		}
+		});
 	}
 
 	/** Back to pending until the block ends; `retry.sentParts` messages of it are already posted. A defer past the
@@ -238,14 +240,14 @@ export class DeliveryPump {
 		}
 	}
 
-	/** One ledger write (confirm/fail/defer): a throw (SQLITE_FULL/BUSY) is logged and the batch goes on; the row
-	 * stays in flight as claimed, which the next start recovers. Null when it wrote, the error when it threw. */
+	/** One ledger write (confirm/fail/defer/release): a throw (SQLITE_FULL/BUSY) is logged and the batch goes on; the row stays in flight as claimed, which the next start recovers. Null when it wrote, the error when it threw. */
 	async #ledger(delivery: DeliveryItem, call: string, write: () => Promise<unknown> | unknown): Promise<unknown> {
 		try {
 			await write();
 			return null;
 		} catch (err) {
-			this.#options.log.error("delivery_ledger_failed", { id: delivery.deliveryId, call, ...errorFields(err) });
+			const fields = { id: delivery.deliveryId, call, kind: classifyStorageError(err), ...errorFields(err) };
+			this.#options.log.error("delivery_ledger_failed", fields);
 			return err;
 		}
 	}

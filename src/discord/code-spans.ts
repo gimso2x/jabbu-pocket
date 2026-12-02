@@ -1,16 +1,5 @@
 import { fenceCloseRun, fenceOpenRun } from "../channel/text";
 
-/** Longest consecutive backtick run in `text` (O(n), no spread). */
-export function maxBacktickRun(text: string): number {
-	let max = 0;
-	let cur = 0;
-	for (let i = 0; i < text.length; i++) {
-		cur = text[i] === "`" ? cur + 1 : 0;
-		if (cur > max) max = cur;
-	}
-	return max;
-}
-
 /** Splits any backtick run reaching `maxRun` with U+200B so wrapping code fences stay trackable by `chunkText`. */
 export function clampBacktickRuns(text: string, maxRun: number): string {
 	if (maxRun < 2) return text;

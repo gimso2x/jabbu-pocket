@@ -8,7 +8,7 @@
  */
 import { createHash } from "node:crypto";
 import { redactThenClip } from "../redact";
-import { hasNonFiniteNumber, signalTail, testRegexBounded, verifyJsonField } from "./signal-eval";
+import { failedCommandDetail, hasNonFiniteNumber, signalTail, testRegexBounded, verifyJsonField } from "./signal-eval";
 import { CHECK_OPEN, closingBracket, skipString, trailingCheckOpen, unescapedQuotes } from "./signal-scan";
 
 export const CHECK_TIMEOUT_MS = 900_000;
@@ -274,7 +274,7 @@ export async function runSignal(raw: string, io: SignalIo): Promise<SignalCheck>
 				detail: `${CHECK_TIMEOUT_MS / 1000}초 안에 끝나지 않았습니다(확인 불가)`,
 				inconclusive: true,
 			};
-		if (result.code !== 0) return verdict(false, `exit ${result.code}: ${signalTail(result.output) || "(출력 없음)"}`);
+		if (result.code !== 0) return verdict(false, failedCommandDetail(result.code, result.output));
 		// Only the head of an over-cap output was kept: a regex on it (a tail anchor above all) proves nothing.
 		if (parsed.stdout !== undefined && result.truncated === true)
 			return verdict(false, "출력이 수집 상한을 넘어 끝부분을 볼 수 없어 stdout~ 검사를 판정하지 못했습니다");

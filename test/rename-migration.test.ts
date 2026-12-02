@@ -1,3 +1,4 @@
+// keeps legacy names: tests schema-9 migration of pre-rename database rows
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync } from "node:fs";

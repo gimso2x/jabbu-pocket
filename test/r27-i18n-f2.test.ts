@@ -20,13 +20,8 @@ function expectUsageLine(result: { code: number; stdout: string; stderr: string 
 describe("r27 i18n F2: unknown-option errors are one line (guide.md CLI 입력 오류)", () => {
 	test("allowPositionals commands no longer print Node's positional hint with mangled quoting", async () => {
 		const cases: Array<{ args: string[]; command: string }> = [
-			{ args: ["skills", "--help"], command: "skills" },
 			{ args: ["skills", "lock", "--help"], command: "skills" },
-			{ args: ["omp", "--help"], command: "omp" },
 			{ args: ["omp", "status", "--help"], command: "omp" },
-			{ args: ["restore", "--help"], command: "restore" },
-			{ args: ["trace-inputs", "--help"], command: "trace-inputs" },
-			{ args: ["unfreeze", "--help"], command: "unfreeze" },
 			{ args: ["monitors", "list", "--help"], command: "monitors" },
 			{ args: ["tasks", "list", "--help"], command: "tasks" },
 			{ args: ["quota", "status", "--help"], command: "quota" },
@@ -42,6 +37,16 @@ describe("r27 i18n F2: unknown-option errors are one line (guide.md CLI 입력 �
 		}
 	});
 
+	test("a bare --help after these commands prints their usage (exit 0) instead of an unknown-option line", async () => {
+		const commands = ["skills", "omp", "restore", "trace-inputs", "unfreeze", "units"];
+		const runs = commands.map((command) => runMain(home.dir, [command, "--help"]).then((run) => ({ command, run })));
+		for (const { command, run } of await Promise.all(runs)) {
+			expect(run.code, command).toBe(0);
+			expect(run.stdout.startsWith("usage:\n"), command).toBe(true);
+			expect(run.stderr, command).toBe("");
+		}
+	});
+
 	test("unknown group subcommands are one line instead of a usage dump", async () => {
 		const cases: Array<{ args: string[]; expected: string }> = [
 			{ args: ["quota", "--bogus"], expected: "quota: unknown subcommand --bogus (jabbu-pocket --help)\n" },
@@ -52,7 +57,7 @@ describe("r27 i18n F2: unknown-option errors are one line (guide.md CLI 입력 �
 				args: ["deliveries", "--bogus"],
 				expected: "deliveries: unknown subcommand --bogus (jabbu-pocket --help)\n",
 			},
-			{ args: ["units", "--help"], expected: "units: unknown subcommand --help (jabbu-pocket --help)\n" },
+			{ args: ["units", "--bogus"], expected: "units: unknown subcommand --bogus (jabbu-pocket --help)\n" },
 		];
 		const runs = cases.map(({ args, expected }) => runMain(home.dir, args).then((run) => ({ args, expected, run })));
 		for (const { args, expected, run } of await Promise.all(runs)) {

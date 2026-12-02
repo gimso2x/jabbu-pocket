@@ -1,3 +1,4 @@
+// keeps legacy names: asserts the real repository guard in .github/workflows/*.yml
 // CI 강화 계약: 워크플로가 조용히 느슨해지지 않게 YAML을 직접 읽어 확인한다.
 // 러너에서 실제로 돌려 보는 대신, 고정·권한·경로 필터·설치 경로가 문서한 그대로인지 본다.
 import { describe, expect, test } from "bun:test";
@@ -70,6 +71,7 @@ const workflow = readYaml(".github/workflows/ci.yml") as Workflow;
 const ompLatest = readYaml(".github/workflows/omp-latest.yml") as OmpLatest;
 const workflowLint = readYaml(".github/workflows/workflow-lint.yml") as WorkflowLint;
 const dependencyAudit = readYaml(".github/workflows/dependency-audit.yml") as DependencyAudit;
+const bench = readYaml(".github/workflows/bench.yml") as WorkflowLint;
 const dependabot = readYaml(".github/dependabot.yml") as {
 	version: number;
 	updates: {
@@ -96,6 +98,7 @@ const WORKFLOW_FILES = [
 	".github/workflows/omp-latest.yml",
 	".github/workflows/workflow-lint.yml",
 	".github/workflows/dependency-audit.yml",
+	".github/workflows/bench.yml",
 ] as const;
 const ACTION_FILES = [".github/actions/setup/action.yml", ".github/actions/check-clean-worktree/action.yml"] as const;
 
@@ -112,7 +115,7 @@ describe("ci.yml", () => {
 
 	test("the token is read-only and Node 24 JS actions are forced across workflows", () => {
 		expect(workflow.permissions).toEqual({ contents: "read" });
-		for (const wf of [workflow, ompLatest, workflowLint, dependencyAudit]) {
+		for (const wf of [workflow, ompLatest, workflowLint, dependencyAudit, bench]) {
 			expect(String(wf.env?.FORCE_JAVASCRIPT_ACTIONS_TO_NODE24)).toBe("true");
 		}
 	});
@@ -153,6 +156,7 @@ describe("ci.yml", () => {
 			["omp-latest.yml", ompLatest.jobs],
 			["workflow-lint.yml", workflowLint.jobs],
 			["dependency-audit.yml", dependencyAudit.jobs],
+			["bench.yml", bench.jobs],
 		];
 		for (const [file, jobs] of workflows) {
 			for (const [jobId, job] of Object.entries(jobs)) {
@@ -414,6 +418,20 @@ describe("dependency-audit.yml", () => {
 		const bunStep = auditJob.steps.find((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
 		expect(bunStep?.with?.["bun-version-file"]).toBe("package.json");
 		expect(auditJob.steps.some((step) => step.run === "bun audit --audit-level=high")).toBe(true);
+	});
+});
+
+describe("bench.yml", () => {
+	test("reports main vs PR from one read-only job and never gates the PR", () => {
+		expect(bench.permissions).toEqual({ contents: "read" });
+		expect(Object.keys(bench.jobs)).toEqual(["bench"]);
+		const job = bench.jobs.bench as Job;
+		expect(job["runs-on"]).toMatch(/^ubuntu-\d+\.\d+$/);
+		expect(job["timeout-minutes"]).toBeGreaterThan(0);
+		expect(readFileSync(join(root, ".github/workflows/bench.yml"), "utf8")).not.toContain("continue-on-error");
+		const runs = job.steps.map((step) => step.run ?? "").join("\n");
+		expect(runs).toContain("bun run bench");
+		expect(runs).toContain("scripts/bench/harness-report.ts");
 	});
 });
 

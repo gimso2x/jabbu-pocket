@@ -217,7 +217,10 @@ export async function createPr(run: PrRun, slug: string, text: { title: string; 
 }
 
 /** The check names a green CI must have: `requiredChecks`, else the jobs of the pushed commit's `ci.yml`. */
-export async function requiredChecksOf(run: PrRun, sha: string): Promise<string[]> {
+export async function requiredChecksOf(
+	run: { input: Pick<PrLandInput, "config" | "repo">; deps: Pick<PrLandDeps, "git"> },
+	sha: string,
+): Promise<string[]> {
 	const configured = run.input.config.requiredChecks;
 	if (configured !== undefined && configured.length > 0) return configured;
 	const shown = await run.deps.git(["-C", run.input.repo, "show", `${sha}:.github/workflows/ci.yml`]);

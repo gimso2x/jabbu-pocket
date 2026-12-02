@@ -99,6 +99,12 @@ describe("recallTokens", () => {
 		]);
 		// A particle is only removed when two characters remain; duplicates collapse.
 		expect(recallTokens("서버가 서버 이가 그거 좀 a")).toEqual(["서버", "이가"]);
+		// Stacked particles strip fully (에서+부터, 이랑+도).
+		expect(recallTokens("서버에서부터 친구이랑도 배포")).toEqual(["서버", "친구", "배포"]);
+		// A lone Hangul syllable is a content noun (차), but a lone particle (가) is not a token.
+		expect(recallTokens("저번에 차 얘기")).toEqual(["저번", "차", "얘기"]);
+		// "집에" keeps its 에 (the ≥2-remainder guard), while lone "가" is dropped, not tokenised.
+		expect(recallTokens("집에 가")).toEqual(["집에"]);
 	});
 });
 
@@ -144,6 +150,43 @@ describe("rankRecall", () => {
 		expect(ranked[1]?.score).toBe(0);
 		expect(ranked[2]?.candidate.createdAt).toBe(2);
 		expect(ranked[2]?.score).toBe(0);
+	});
+
+	test("one path mention earns one entity boost, not path: plus file:", () => {
+		// Single doc, n = 1: 4 path-segment tokens (4 × ln(4/3)) + exactly one 1.5 × ln(4/3) boost.
+		const single = rankRecall("src/core/recall.ts", [mk("src/core/recall.ts", 1)]);
+		expect(single[0]?.score).toBeCloseTo(1.5823, 4);
+
+		// A basename-only doc still gets its file: boost: tokens (0.4222) + file: boost (0.2735).
+		const two = rankRecall("src/core/recall.ts", [mk("src/core/recall.ts", 1), mk("recall.ts", 2)]);
+		expect(two[0]?.candidate.createdAt).toBe(1);
+		expect(two[1]?.score).toBeCloseTo(0.6957, 4);
+	});
+
+	test("a dismissive path mention no longer outranks the substantive topical doc", () => {
+		// At base the double boost (2 × 1.5 × ln 2) kept the dismissive mention first (4.85 vs 4.36);
+		// with one boost it falls below the topical doc (3.81 vs 4.36).
+		const ranked = rankRecall("src/core/recall.ts 배포 설정 가이드 주의", [
+			mk("src/core/recall.ts 말고 다른 얘기 길게 채움 채움 채움 채움", 1),
+			mk("배포 설정 가이드 주의 배포 설정 가이드 주의 배포 설정 가이드 주의", 2),
+		]);
+		expect(ranked[0]?.candidate.createdAt).toBe(2);
+	});
+
+	test("a stacked-particle form matches the bare stem (서버에서부터 = 서버)", () => {
+		// At base the stacked form kept a residual particle and scored 0.18 vs 0.88; after the
+		// looped strip both docs share 서버+배포 and score identically.
+		const ranked = rankRecall("저번에 서버 배포", [mk("서버 배포 설정", 1), mk("서버에서부터 배포 설정", 2)]);
+		expect(ranked[0]?.score).toBeGreaterThan(0);
+		expect(ranked[0]?.score).toBe(ranked[1]?.score);
+	});
+
+	test("a one-character Korean noun matches (저번에 차 얘기 finds 차 보험 갱신)", () => {
+		// At base 차 was dropped as a < 2-character token, so the exact-topic doc scored 0.
+		const ranked = rankRecall("저번에 차 얘기", [mk("차 보험 갱신", 1), mk("회의록 정리", 2)]);
+		expect(ranked[0]?.candidate.createdAt).toBe(1);
+		expect(ranked[0]?.score).toBeGreaterThan(0);
+		expect(ranked[1]?.score).toBe(0);
 	});
 });
 
@@ -354,6 +397,31 @@ describe("listRecallCandidates + buildRecallBlock", () => {
 		expect(result.items).toHaveLength(result.hits);
 	});
 
+	test("(7b) rows dropped by the ceiling are named on a closing line, and nothing is said when all are shown", () => {
+		const ask = (): ReturnType<typeof buildRecallBlock> =>
+			buildRecallBlock({
+				timezone: "Asia/Seoul",
+				text: "저번에 말한 배포 스크립트",
+				candidates: () => candidatesOf("300000000000000001"),
+				freshSession: false,
+				channel: "300000000000000001",
+			});
+		for (let i = 0; i < 2; i++) {
+			inbound(`discord/ch/300000000000000001/t/200${i}.1`, `300000000000000001:200${i}001`, "배포 스크립트 점검");
+		}
+		const all = ask();
+		expect(all.hits).toBe(2);
+		expect(all.block).not.toContain("건만 표시");
+		for (let i = 0; i < 6; i++) {
+			inbound(`discord/ch/300000000000000001/t/300${i}.1`, `300000000000000001:300${i}001`, "배포 스크립트 점검");
+		}
+		const cut = ask();
+		const lines = (cut.block ?? "").split("\n");
+		expect(cut.hits).toBe(4);
+		expect(lines.at(-1)).toBe("(관련 기록 8건 중 4건만 표시)");
+		expect(lines).toHaveLength(1 + cut.hits + 1);
+	});
+
 	test("(8) a DM-origin delivery posted into a channel thread is not a channel candidate", () => {
 		answer("discord/dm/200000000000000001", "300000000000000001:1000005", ["DM 세션 답이 채널 스레드로 감"]);
 		expect(candidatesOf("300000000000000001")).toEqual([]);
@@ -533,11 +601,11 @@ describe("recallEntities", () => {
 		expect(recallEntities("db.ts와 package.json 확인")).toEqual(
 			expect.arrayContaining(["file:db.ts", "file:package.json"]),
 		);
-		expect(recallEntities("gimso2x/jabbu-pocket에 mem0ai/mem0 반영")).toEqual(
-			expect.arrayContaining(["repo:gimso2x/jabbu-pocket", "repo:mem0ai/mem0"]),
+		expect(recallEntities("acme/jabbu-pocket에 mem0ai/mem0 반영")).toEqual(
+			expect.arrayContaining(["repo:acme/jabbu-pocket", "repo:mem0ai/mem0"]),
 		);
-		expect(recallEntities("https://github.com/gimso2x/jabbu-pocket/pull/403 참고")).toEqual(
-			expect.arrayContaining(["repo:gimso2x/jabbu-pocket", "ref:#403"]),
+		expect(recallEntities("https://github.com/acme/jabbu-pocket/pull/403 참고")).toEqual(
+			expect.arrayContaining(["repo:acme/jabbu-pocket", "ref:#403"]),
 		);
 		expect(recallEntities("T-20261130-01의 #749을 6bdbce50676596086cbf7c4cf837bc161bedf264에서 고침")).toEqual(
 			expect.arrayContaining(["task:t-20261130-01", "ref:#749", "sha:6bdbce5"]),
@@ -564,9 +632,7 @@ describe("recallEntities", () => {
 		);
 		expect(recallEntities("경로:/srv/backup 확인")).toEqual(expect.arrayContaining(["path:/srv/backup"]));
 		expect(recallEntities("파일:recall.ts 확인")).toEqual(expect.arrayContaining(["file:recall.ts"]));
-		expect(recallEntities("저장소:gimso2x/jabbu-pocket 참고")).toEqual(
-			expect.arrayContaining(["repo:gimso2x/jabbu-pocket"]),
-		);
+		expect(recallEntities("저장소:acme/jabbu-pocket 참고")).toEqual(expect.arrayContaining(["repo:acme/jabbu-pocket"]));
 	});
 
 	test("ignores list markers, dates, versions, plain numbers and Discord CDN signed URLs", () => {

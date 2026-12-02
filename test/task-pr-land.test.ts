@@ -334,7 +334,7 @@ describe("반송: CI 빨강은 워커로, 같은 PR에서 이어 간다", () => 
 	}
 
 	test("반송: 스레드에 실패 잡 요약이 한 번, 워커에 재개 프롬프트, TASK는 working, 레코드는 rework(step 없음)", async () => {
-		const { row } = await red();
+		const { row, sha } = await red();
 		const notices = w.posts().filter((text) => text.includes("CI가 실패했습니다"));
 		expect(notices).toHaveLength(1);
 		expect(notices[0]).toContain("test");
@@ -344,8 +344,8 @@ describe("반송: CI 빨강은 워커로, 같은 PR에서 이어 간다", () => 
 		const record = w.record(row.taskId);
 		expect(record).toMatchObject({ mode: "pr", state: "rework", prLand: { number: 1, bounces: 1 } });
 		expect(record?.prLand.step).toBeUndefined();
-		expect(record?.sha).toBeUndefined();
-		expect(record?.baseBranch).toBeUndefined();
+		expect(record?.sha).toBe(sha);
+		expect(record?.baseBranch).toBe("main");
 		expect(record?.prLand.failedSig).toBeString();
 		const sent = prompts();
 		expect(sent).toHaveLength(1);

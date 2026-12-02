@@ -33,7 +33,6 @@ export type FakeDiscordCall =
 	| ({ method: "addReaction" | "removeReaction" } & ReactionArgs)
 	| ({ method: "startThread"; id: string } & StartThreadArgs)
 	| ({ method: "patchChannel" } & PatchChannelArgs)
-	| ({ method: "pinMessage" } & MessageTarget)
 	| ({ method: "uploadFile"; id: string } & UploadFileArgs)
 	| ({ method: "downloadAttachment" } & DownloadAttachmentArgs)
 	| ({ method: "respondInteraction" } & RespondInteractionArgs)
@@ -152,11 +151,6 @@ export class FakeDiscordTransport implements DiscordTransport {
 		this.#maybeFail("patchChannel");
 		const info = this.#channels.get(args.channelId);
 		if (info !== undefined && args.name !== undefined) this.#channels.set(args.channelId, { ...info, name: args.name });
-	}
-
-	async pinMessage(args: MessageTarget): Promise<void> {
-		this.calls.push({ method: "pinMessage", ...args });
-		this.#maybeFail("pinMessage");
 	}
 
 	async getChannel(channelId: string): Promise<DiscordChannelInfo> {

@@ -310,13 +310,15 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 	#onTool(turn: Switch.PendingTurn, step: Record<string, unknown>): void {
 		turn.hadToolCall = true;
 		const info = isRecord(step.tool_info) ? step.tool_info : {};
+		// agy's edit_file sends only its Path and no output: leave the result unknown so a repeat is not judged on it.
+		const output = str(info.output) ?? (isRecord(info.error) ? str(info.error.message) : undefined);
 		Switch.applyAgyToolUpdate({
 			update: {
 				toolCallId: `${str(step.conversation_id) ?? ""}#${num(step.step_index) ?? 0}`,
 				name: str(step.tool_name) ?? str(info.name) ?? "tool",
 				rawInput: info.parameters ?? {},
 				status: str(step.state) === "DONE" ? "completed" : str(step.state) === "ERROR" ? "failed" : "in_progress",
-				rawOutput: { output: str(info.output) ?? (isRecord(info.error) ? str(info.error.message) : undefined) ?? "" },
+				...(output === undefined ? {} : { rawOutput: { output } }),
 			},
 			entries: this.#entries,
 			nextSeq: () => ++this.#seq,

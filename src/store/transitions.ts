@@ -53,6 +53,7 @@ export interface DeliveryFacts {
 
 export type DeliveryEvent =
 	| "claim" // pending -> inflight
+	| "release" // inflight -> pending as it was: the claim is undone, nothing was attempted
 	| "confirmed" // inflight -> confirmed
 	| "definitive_failure" // inflight -> pending (backoff) | expired
 	| "rate_limited" // inflight -> pending at the block's end, attempts kept | expired past freshness
@@ -86,6 +87,9 @@ export function transitionDelivery(
 		case "claim":
 			requireState(f, event, "pending");
 			return { ...f, state: "inflight" };
+		case "release":
+			requireState(f, event, "inflight");
+			return { ...f, state: "pending" };
 		case "confirmed":
 			requireState(f, event, "inflight");
 			return { ...f, state: "confirmed" };

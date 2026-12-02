@@ -16,7 +16,6 @@ import {
 import { validateDashboardExtras } from "./config-dashboard";
 import { assertNoDuplicateKeys } from "./config-json";
 import { type MorningBriefConfig, morningBriefOf } from "./config-morning-brief";
-import { type OpsPanelConfig, opsPanelOf } from "./config-ops-panel";
 import { costCapOf, type QuotaGateConfig, quotaGateOf } from "./config-quota";
 import { SLACK_KEYS } from "./config-removed-keys";
 import { ROOT_KEYS } from "./config-root-keys";
@@ -202,8 +201,6 @@ export interface JabbuConfig {
 	costCap?: { turnUsd?: number; dailyUsd?: number };
 	/** Per-provider quota gate for new lanes and [TASK] starts (`holdPct`, `pollMinutes`, `providers`). */
 	quotaGate?: QuotaGateConfig;
-	/** Discord `#ops` pinned status panel and hysteresis load-alert settings (`config.opsPanel`). */
-	opsPanel?: OpsPanelConfig;
 	morningBrief?: MorningBriefConfig;
 	/** herdr switch: `{}` enables herdr/taskSpec and [TASK] sweep (`bin` overrides path). */
 	herdr?: { bin?: string };
@@ -707,7 +704,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 
 	const costCap = costCapOf(configPath, root.costCap);
 	const quotaGate = quotaGateOf(configPath, root.quotaGate);
-	const opsPanel = opsPanelOf(configPath, root.opsPanel, channels.discord);
 	const morningBrief = morningBriefOf(configPath, root.morningBrief);
 
 	const lanes = root.lanes;
@@ -1084,7 +1080,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	if (peerSilenceAlert !== undefined) config.peerSilenceAlert = peerSilenceAlert;
 	if (costCap !== undefined) config.costCap = costCap;
 	if (quotaGate !== undefined) config.quotaGate = quotaGate;
-	if (opsPanel !== undefined) config.opsPanel = opsPanel;
 	if (morningBrief !== undefined) config.morningBrief = morningBrief;
 	if (restartNotice !== undefined) config.restartNotice = restartNotice;
 	if (recallEnabled !== undefined) config.recallEnabled = recallEnabled;

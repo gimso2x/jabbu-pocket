@@ -105,6 +105,51 @@ describe("TaskLedger", () => {
 		expect(ledger.get(row.taskId)).toBeUndefined();
 	});
 
+	test("recordNotice prunes timestamped notice families: newest 10 per family, dedup keys stay (r38 F5)", () => {
+		const t0 = Date.parse("2026-10-26T01:00:00Z");
+		const now = { ms: t0 };
+		const ledger = ledgerAt(now);
+		const row = ledger.register(base);
+		for (let i = 0; i < 12; i++) {
+			now.ms = t0 + i * 60_000;
+			expect(ledger.recordNotice(row.taskId, `resume:${now.ms}`)).toBe(true);
+		}
+		const notices = ledger.require(row.taskId).notices;
+		const resumes = Object.keys(notices).filter((key) => key.startsWith("resume:"));
+		expect(resumes).toHaveLength(10);
+		expect(resumes).toContain(`resume:${t0 + 11 * 60_000}`);
+		expect(resumes).not.toContain(`resume:${t0}`);
+		expect(ledger.recordNotice(row.taskId, "land:blocked:abc:0123456789ab")).toBe(true);
+		expect(ledger.require(row.taskId).notices["land:blocked:abc:0123456789ab"]).toBe(t0 + 11 * 60_000);
+	});
+
+	test("recordNotice drops timestamped keys older than 90 days even under the cap (r38 F5)", () => {
+		const t0 = Date.parse("2026-10-26T01:00:00Z");
+		const now = { ms: t0 };
+		const ledger = ledgerAt(now);
+		const row = ledger.register(base);
+		expect(ledger.recordNotice(row.taskId, `resume:${now.ms}`)).toBe(true);
+		now.ms = t0 + 100 * 24 * 60 * 60 * 1000;
+		expect(ledger.recordNotice(row.taskId, `resume:${now.ms}`)).toBe(true);
+		expect(Object.keys(ledger.require(row.taskId).notices)).toEqual([`resume:${now.ms}`]);
+	});
+
+	test("pause marks are pruned like other timestamped families; the latest pause still reads (r38 F5)", () => {
+		const now = { ms: Date.parse("2026-10-26T01:00:00Z") };
+		const ledger = ledgerAt(now);
+		const row = ledger.register(base);
+		for (let i = 0; i < 12; i++) {
+			now.ms += 60_000;
+			ledger.pauseTask(row.taskId);
+			now.ms += 60_000;
+			ledger.unpauseTask(row.taskId);
+		}
+		const notices = ledger.require(row.taskId).notices;
+		expect(Object.keys(notices).filter((key) => key.startsWith("pause:"))).toHaveLength(10);
+		expect(Object.keys(notices).filter((key) => key.startsWith("unpause:"))).toHaveLength(10);
+		expect(ledger.isPaused(ledger.require(row.taskId))).toBe(false);
+	});
+
 	test("history: registration line, one line per real move, none for no-ops or refused moves", () => {
 		const now = { ms: 10 };
 		const ledger = ledgerAt(now);
