@@ -242,8 +242,8 @@ export function renderDashboardPage(snapshot: DashboardSnapshot, options: Dashbo
 <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
 <link rel="icon" id="favicon" href="${signal.favicon}">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#15181D" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ECECE8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0F100E" media="(prefers-color-scheme: dark)">
 <link rel="stylesheet" href="${appAssets(SCRIPT, PAGE_CSS).css.name}">
 </head>
 <body${open === undefined ? "" : tab === "trace" ? ' class="detail-open detail-trace"' : ' class="detail-open"'}>

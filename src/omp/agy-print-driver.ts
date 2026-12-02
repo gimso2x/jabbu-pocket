@@ -339,9 +339,9 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		if (quota !== undefined) return void this.#rateLimited(child, turn, quota);
 		const { model } = this.#options;
 		const entry = { entries: this.#entries, nextSeq: () => ++this.#seq, provider: "agy", model, usage: undefined };
-		Switch.pushAgyAssistantEntry({ ...entry, text, succeeded });
+		Switch.pushAgyAssistantEntry({ ...entry, text, succeeded, emit: (event) => this.#emit(event) });
 		const queued = this.#queued.splice(0).join("\n\n");
-		if (succeeded && queued !== "") return void this.#send(child, turn, queued);
+		if (succeeded && queued !== "") return void this.#send(child, turn, queued, true);
 		const final = { opRef: turn.opRef, text, ...(succeeded ? {} : { error }) };
 		this.#finish(turn, { ...final, status: succeeded ? "completed" : "error" });
 	}
@@ -353,7 +353,8 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		this.#finish(turn, { opRef: turn.opRef, status: "error", text: turn.text, error: turn.rateLimit ?? detail });
 	}
 	/** One stream-json input line; a new conversation's first one carries the worker floors. */
-	#send(child: Child, turn: Switch.PendingTurn, text: string): void {
+	#send(child: Child, turn: Switch.PendingTurn, text: string, steered = false): void {
+		if (steered) this.#emit({ type: "message_start" });
 		const content = this.#fresh ? `${this.#options.workerFloors}\n\n${text}` : text;
 		try {
 			child.proc.stdin.write(`${JSON.stringify({ event: "user", message: { role: "user", content } })}\n`);
