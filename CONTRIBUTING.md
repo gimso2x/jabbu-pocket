@@ -21,6 +21,7 @@ bun run knip      # 쓰이지 않는 export 검사
 - PR 하나에는 한 가지 일만 담고, 머지 전에 최신 `main`을 합쳐 CI를 다시 돌립니다([동시 PR 규칙](docs/architecture.md#6-여러-pr이-동시에-들어올-때)).
 - `bun test`, `bun run check`, `bun run knip`이 모두 통과해야 합니다.
 - 동작을 바꾸면 그 동작을 확인하는 테스트를 같은 PR에 넣어 주세요. 문구만 바꾼 변경에는 테스트가 필요 없습니다.
+- 리뷰 지적을 고치는 PR(제목 `(rNN Fk)`)은 본문에 `Gate: test|property|lint|tla`(쉼표로 여러 개)와 `Class: <종류 id>`를 적고, 선언한 게이트에 맞는 변경을 같이 넣어 주세요. 같은 종류(`src/dev/finding-classes.json`)가 3회째면 test만으로는 부족하고 property 또는 lint가 필요합니다. CI의 `finding-gate`가 확인합니다.
 - 설정 키·명령·출력 형식이 바뀌면 [docs/guide.md](docs/guide.md)도 같이 고쳐 주세요.
 - 토큰, 실제 Discord ID, 호스트 이름 같은 개인 식별자는 넣지 마세요. 예시는 `111111111111111111`처럼 자리표시자를 씁니다.
 

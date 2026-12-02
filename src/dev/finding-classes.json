@@ -1,0 +1,17 @@
+{
+	"discord-chunk-boundary": {
+		"title": "Discord 메시지 분할이 마크다운 구조(링크·코드 스팬·URL·그래핀 클러스터)의 중간을 자름",
+		"count": 6,
+		"examples": [161, 542, 546, 565, 570, 627]
+	},
+	"omp-sync-mirror": {
+		"title": "omp-sync 스킬 미러링이 파일 트리 비교·제외 규칙·원자성에서 어긋남",
+		"count": 8,
+		"examples": [699, 701, 704, 705, 708, 712, 714, 718]
+	},
+	"discord-rate-limit": {
+		"title": "Discord 429·Retry-After 대기 처리가 목적지별 게이트·대기 시간 유지에서 어긋남",
+		"count": 7,
+		"examples": [291, 306, 308, 313, 481, 592, 622]
+	}
+}
