@@ -696,20 +696,20 @@ describe("owner docs survive a daemon restart (another key, same floors)", () =>
 	});
 });
 
-/** sha256 of every `floorsScenarios()` text before `promptLanguage` existed: "both" must reproduce them byte for byte. */
+/** sha256 of every `floorsScenarios()` text (machine paths masked) as it was before `promptLanguage` existed: "both" must reproduce them byte for byte. */
 const BOTH_GOLDEN: Record<string, string> = {
 	noOrigin: "37e4242e58369a6eb8f6e0c07c830a212d48e781345c3cfc01c8ca0ea574c870",
-	dmAskable: "63bb375085abf5f0c728be09efbbc545466f783d605c2b44c42cb96400e1fa96",
-	dmForbidden: "4ee89643355ecde03ef0712726a7b4f7eb4067a5c491fc27bdba82a95191d3f9",
-	dmNoHostTools: "f74bd3f2d2bb64df56a515b1477f3bdef144da6bdeb68e5d6327325b47d26c42",
-	dmNoZone: "13a8c4076b2917bf0fa29d5fb08b9007524ae21538196ceb91537f6ac306952d",
-	threadPeerTouched: "5a3d379028bc6fbf752d2cb89ddf4841dced437d3761e0c85cbd0ebfec1b9934",
-	threadNoLane: "3f2faaa508cf19db8c352ef9c890943c5a69b5d481a0ab1b3ccbc24d41a4ccbb",
+	dmAskable: "355dc98afa5d676a4fe68efcf4a148667b72162269ec3ed2942f93103a58c0b2",
+	dmForbidden: "af0a9f9384940b89aba2b0406a74d1fdd04e3a52b1c935b87df6a3c5c08dd637",
+	dmNoHostTools: "da7900ad3be664b6e8faa0a4e2d6f933c43c242c5b4825b1cb13dfb5db8380f5",
+	dmNoZone: "8dd49ea14ec5f3984291e6b0ae2f30d69819178972fed8743bad83dc75f16a15",
+	threadPeerTouched: "01b7955fa52da616884fe918d228c6e66b2c0f4f291e9bdf526806d940283091",
+	threadNoLane: "3856a8f56148b98d53853dba8357aa99f5c9d2985ad881f47fe935223e6ff7a3",
 	lane: "6ee6176ae248ec42ce43e3d35fd166ff16194b2ec4ad1683c5a010b3c1264e94",
 	monitor: "70d868695f317929a3d364f5541337ef119369a2129e2807a56f0ae7bacb27d5",
 	worker: "692d7b20bb37d99a5c31242f730fcfb7359d5254e2ed6dbf2d2984980492d89c",
 	peerNotice: "c24975ed954b24c98003d703a03d1ad8a4260a1681df3a3cedd5d5109d588563",
-	resume: "822c795c141a5e63de5160431936cbe92916ba53c76e39522243c90f6bc13acc",
+	resume: "c25450c3b878dc12a9d1792a9407e72a320ca3d43cf3c791abc69d873c47b383",
 };
 
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");

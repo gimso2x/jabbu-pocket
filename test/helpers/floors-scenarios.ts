@@ -3,6 +3,8 @@ import {
 	buildFloorsPrompt,
 	buildWorkerFloorsPrompt,
 	type FloorsSurface,
+	JABBU_BUN,
+	JABBU_MAIN,
 	peerTouchedTurnNotice,
 } from "../../src/safety/prompt";
 import type { PromptLanguage } from "../../src/safety/prompt-language";
@@ -19,6 +21,16 @@ const SURFACE: FloorsSurface = {
 
 /** Every floors text the prompt builders can give for the fixed inputs below, by scenario name; `language` undefined = the default. */
 export function floorsScenarios(language?: PromptLanguage): Record<string, string> {
+	return Object.fromEntries(
+		Object.entries(rawScenarios(language)).map(([name, text]) => [
+			name,
+			// The bun and checkout paths differ per machine.
+			text.replaceAll(JABBU_MAIN, "<MAIN>").replaceAll(JABBU_BUN, "<BUN>"),
+		]),
+	);
+}
+
+function rawScenarios(language?: PromptLanguage): Record<string, string> {
 	const extra = language === undefined ? [] : [language];
 	const floors = (
 		origin: string | undefined,
