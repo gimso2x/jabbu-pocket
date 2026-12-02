@@ -58,9 +58,11 @@ jobs:
           set -euo pipefail
           SEED="${INPUT_SEED:-$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')}"
           RUNS="${INPUT_RUNS:-300}"
-          echo "## PBT nightly" >> "$GITHUB_STEP_SUMMARY"
-          echo "- seed: \`$SEED\` (replay: \`JABBU_PROP_SEED=$SEED JABBU_PROP_RUNS=$RUNS bun run test:prop\`)" >> "$GITHUB_STEP_SUMMARY"
-          echo "- runs: \`$RUNS\`" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "## PBT nightly"
+            echo "- seed: \`$SEED\` (replay: \`JABBU_PROP_SEED=$SEED JABBU_PROP_RUNS=$RUNS bun run test:prop\`)"
+            echo "- runs: \`$RUNS\`"
+          } >> "$GITHUB_STEP_SUMMARY"
           JABBU_PROP_SEED="$SEED" JABBU_PROP_RUNS="$RUNS" bun run test:prop
       - name: Check clean worktree
         if: always() && !cancelled()
@@ -83,11 +85,13 @@ jobs:
         run: |
           set -euo pipefail
           SEED=$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')
-          echo "## 시나리오 퍼징 + 핫스팟 (seed $SEED)" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          bun scripts/scenario-fuzz.ts --seed "$SEED" --variants 4 --out "$RUNNER_TEMP/fuzz" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          bun scripts/hotspot-review.ts --top 10 --commits 500 >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "## 시나리오 퍼징 + 핫스팟 (seed $SEED)"
+            echo ""
+            bun scripts/scenario-fuzz.ts --seed "$SEED" --variants 4 --out "$RUNNER_TEMP/fuzz"
+            echo ""
+            bun scripts/hotspot-review.ts --top 10 --commits 500
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload the fuzz corpus
         if: always() && !cancelled()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
