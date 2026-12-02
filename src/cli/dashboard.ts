@@ -8,6 +8,7 @@ import { readThreadLive } from "../dashboard/agy-conversation";
 import { readDiff } from "../dashboard/diff";
 import { readMonitorDetail } from "../dashboard/monitor-detail";
 import { resolvePeers } from "../dashboard/peers";
+import { POLL_SUMMARY_MS, requestLog } from "../dashboard/request-log";
 import { startDashboardServer } from "../dashboard/server";
 import { readBoardPrompts, readBoardTasks } from "../dashboard/snapshot";
 import { boardSourceFor, hasConfig, snapshotReader } from "../dashboard/snapshot-assembly";
@@ -66,6 +67,7 @@ export async function dashboardCommand(args: string[], homeDir: string): Promise
 	indexEnvSecrets(process.env);
 
 	const now = () => Date.now();
+	const requests = requestLog((line) => process.stderr.write(line), now);
 	const sessionWhere = () => ({
 		userHome: process.env.HOME ?? homedir(),
 		sessionsRoot: join(sourceAgentDir(process.env), "sessions"),
@@ -119,11 +121,7 @@ export async function dashboardCommand(args: string[], homeDir: string): Promise
 				process.stderr.write(
 					`dashboard snapshot_failed: ${redact(error instanceof Error ? error.message : String(error))}\n`,
 				),
-			// Usage count only: the kind and a view name, never the origin, id or card of the request.
-			onRequest: (kind, view) =>
-				process.stderr.write(
-					`dashboard_request kind=${kind}${view === undefined ? "" : ` view=${/^[a-z_-]{1,32}$/.test(view) ? view : "other"}`}\n`,
-				),
+			onRequest: (kind, view) => requests.heard(kind, view),
 			...(board === undefined
 				? {}
 				: {
@@ -161,10 +159,14 @@ export async function dashboardCommand(args: string[], homeDir: string): Promise
 	const host = hostname.includes(":") ? `[${hostname}]` : hostname;
 	process.stdout.write(`dashboard listening url=http://${host}:${server.port}/\n`);
 
+	const pollTimer = setInterval(() => requests.flush(), POLL_SUMMARY_MS).unref();
+
 	const { promise: stopped, resolve: stop } = Promise.withResolvers<void>();
 	process.once("SIGTERM", () => stop());
 	process.once("SIGINT", () => stop());
 	await stopped;
+	clearInterval(pollTimer);
+	requests.flush();
 	board?.stop();
 	server.stop(true);
 	return 0;

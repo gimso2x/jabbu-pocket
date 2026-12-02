@@ -256,11 +256,14 @@ export class TaskSweeper {
 		}
 		await this.#deps.recordClosed?.();
 		await this.#deps.afterSweep?.();
-		this.#deps.log.info("task_sweep_done", {
-			ms: this.#deps.now() - startedAt,
-			judged: results.length,
-			skippedRemote,
-		});
+		// An idle sweep (nothing judged, no remote task waiting) runs every minute; its line would be most of the log.
+		if (results.length > 0 || skippedRemote > 0) {
+			this.#deps.log.info("task_sweep_done", {
+				ms: this.#deps.now() - startedAt,
+				judged: results.length,
+				skippedRemote,
+			});
+		}
 		return results;
 	}
 
