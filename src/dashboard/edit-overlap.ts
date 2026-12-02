@@ -200,6 +200,23 @@ function originSessions(
 	return { sessions, agy };
 }
 
+type Keyed<K extends string> = ({ ok: true } & Record<K, Array<{ originKey: string }>>) | { ok: false };
+
+/**
+ * The view with `agy` cut to the ids a turn card or lane row carries (the snapshot's `turns` and `lanes` sections):
+ * the rest (every recent agy origin of every install) only weighs on each snapshot poll. `{}` when nothing is left.
+ */
+export function shownOverlaps(
+	view: OverlapView | undefined,
+	turns: Keyed<"threads">,
+	lanes: Keyed<"items">,
+): { overlaps?: OverlapView } {
+	if (view === undefined) return {};
+	const keys = new Set([...(turns.ok ? turns.threads : []), ...(lanes.ok ? lanes.items : [])].map((r) => r.originKey));
+	const agy = view.agy.filter((id) => keys.has(id));
+	return view.lines.length === 0 && agy.length === 0 ? {} : { overlaps: { ...view, agy } };
+}
+
 /** What {@link readEditOverlaps} needs from the snapshot: the database, peers, board titles and the herdr listing. */
 export interface EditOverlapInput {
 	db: Database | undefined;

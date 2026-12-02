@@ -125,7 +125,7 @@ describe("jabbu-pocket dashboard", () => {
 		expect(await (await fetch(`http://127.0.0.1:${port}/healthz`)).text()).toBe("ok");
 	});
 
-	test("each opened page and detail read writes one dashboard_request line without the origin, id or card", async () => {
+	test("each opened page and detail read writes one dashboard_request line; snapshot polls one summary at stop; never the origin, id or card", async () => {
 		const url = await startDashboard(["--port", String(freePort())]);
 		for (const path of [
 			"?view=turns&origin=discord/dm/200000000000000099&id=ISECRET2&card=CSECRET3",
@@ -143,15 +143,15 @@ describe("jabbu-pocket dashboard", () => {
 		expect(await proc?.exited).toBe(0);
 		const stderr = await new Response(proc?.stderr).text();
 		proc = undefined;
-		expect(stderr.split("\n").filter((line) => line.startsWith("dashboard_request"))).toEqual([
+		const lines = stderr.split("\n").filter((line) => line.startsWith("dashboard_request"));
+		expect(lines.slice(0, -1)).toEqual([
 			"dashboard_request kind=page view=turns",
 			"dashboard_request kind=page view=other",
 			"dashboard_request kind=trace",
 			"dashboard_request kind=conversation",
 			"dashboard_request kind=monitor_detail",
-			"dashboard_request kind=snapshot view=flow",
-			"dashboard_request kind=snapshot_hidden view=turns",
 		]);
+		expect(lines.at(-1)).toMatch(/^dashboard_request_summary window_s=\d+ snapshot:flow=1 snapshot_hidden:turns=1$/);
 		expect(stderr).not.toMatch(/SECRET|200000000000000099/);
 	});
 
