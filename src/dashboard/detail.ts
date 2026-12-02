@@ -162,8 +162,9 @@ export function renderFlowChain(chain: FlowChainInfo, focus: string, panel: bool
 		cancelled: ["취소", "off"],
 	};
 	const place = chain.place ?? "";
-	const request = `<span class="flow-bh"><b>요청</b><span class="flow-chip c-off">${esc(
-		[place, at(chain.requestedAt)].filter((part) => part !== "" && part !== "-").join(" · ") || "?",
+	const reqLine = [place, at(chain.requestedAt)].filter((part) => part !== "" && part !== "-").join(" · ") || "?";
+	const request = `<span class="flow-bh"><b>요청</b><span class="flow-chip c-off" title="${esc(reqLine)}">${esc(
+		reqLine,
 	)}</span></span><span class="flow-bt">${esc(chain.title)}</span>`;
 	const requestBox =
 		chain.originKey === ""

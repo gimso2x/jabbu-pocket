@@ -471,6 +471,17 @@ describe("request preview without jabbu's quote wrapping", () => {
 		db.close();
 		expect(chain(flowsOf(await buildSnapshot(deps())), "D").title).toBe("[첨부] title T-D1");
 	});
+
+	test("AC-3 (f): inline Markdown markers (bold, code, strike, link, heading/subtext) leave plain text", () => {
+		expect(previewLine("서팍 요청 · ⚠️ **수정 필요** · 높음 4")).toBe("서팍 요청 · ⚠️ 수정 필요 · 높음 4");
+		expect(previewLine("`jabbu-pocket` 비교 보고서 2건(`c8fbe7b` 기준)")).toBe(
+			"jabbu-pocket 비교 보고서 2건(c8fbe7b 기준)",
+		);
+		expect(previewLine("-# 아침 인사 실패: morning-greeting")).toBe("아침 인사 실패: morning-greeting");
+		expect(previewLine("## 정리\n__강조__ 와 ~~취소~~ 와 [링크](https://x.test/a)")).toBe("정리 강조 와 취소 와 링크");
+		// Markers inside a code span go too: the preview keeps no Markdown syntax at all.
+		expect(previewLine("`a**b**c` 끝")).toBe("abc 끝");
+	});
 });
 
 /** A flow of TASKs registered/closed at the given `+09:00` times (`closed` undefined = still open). */

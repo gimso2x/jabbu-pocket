@@ -88,15 +88,21 @@ export function renderFlowCards(
 			)}</p>${body}</section>`;
 		}
 		const hasSel = selected !== "" && chain.tasks.some((step) => step.taskId === selected);
+		// A folded chain still names what it did: identical request titles ("서팍 요청 · ⚠️ 수정 필요") repeat, the TASK titles do not.
+		const hints = chain.tasks
+			.map((step) => step.title)
+			.filter((title) => title !== "")
+			.slice(0, 2)
+			.join(" · ");
 		return `<section class="flow-card is-closed" data-thread="${esc(
 			chain.threadRef,
 		)}"><details class="flow-fold" id="flow-${esc(chain.threadRef)}"${
 			hasSel ? " open" : ""
 		}><summary class="flow-fold-sum"><h2 class="flow-title"><span>${esc(
 			chain.title,
-		)}</span><small>${chain.done}/${chain.total} 끝남</small></h2><span class="flow-meta">${esc(
-			meta,
-		)}</span></summary>${body}</details></section>`;
+		)}</span><small>${chain.done}/${chain.total} 끝남</small></h2><span class="flow-meta">${esc(meta)}</span>${
+			hints === "" ? "" : `<span class="flow-tasks" title="${esc(hints)}">${esc(hints)}</span>`
+		}</summary>${body}</details></section>`;
 	});
 	return `${bar}<div class="flow-list">${cards.join("")}</div>`;
 }
