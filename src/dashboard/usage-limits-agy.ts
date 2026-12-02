@@ -57,8 +57,8 @@ export function clampPct(pct: number): number {
 
 /**
  * `agy -p /usage` lines `group\tlimit name\tremaining %\tISO time`. Assumes non-TTY pipe output (a terminal run draws a
- * different layout). Blank lines are skipped; any other line that is not four fields with a numeric percent makes the
- * whole source a mismatch, so a changed output is never drawn wrongly.
+ * different layout). Blank lines are skipped; `disabled` in the remaining field (when an upper window such as weekly is
+ * exhausted) parses as `0%` without a reset time; any other non-percentage or wrong-column line fails the whole source.
  */
 export function parseAgy(stdout: string): UsageRow[] | string {
 	const rows: UsageRow[] = [];
@@ -69,14 +69,21 @@ export function parseAgy(stdout: string): UsageRow[] | string {
 		if (cols.length !== 4 || group === undefined || limit === undefined || pct === undefined || time === undefined) {
 			return `${i + 1}번째 줄 칸 수`;
 		}
-		const match = /^(\d{1,3}(?:\.\d+)?)%$/.exec(pct.trim());
-		if (match?.[1] === undefined) return `${i + 1}번째 줄 남은 %`;
+		const rawPct = pct.trim();
+		let remainingPct: number;
+		if (/^disabled$/i.test(rawPct)) {
+			remainingPct = 0;
+		} else {
+			const match = /^(\d{1,3}(?:\.\d+)?)%$/.exec(rawPct);
+			if (match?.[1] === undefined) return `${i + 1}번째 줄 남은 %`;
+			remainingPct = clampPct(Math.round(Number(match[1])));
+		}
 		const resetsAt = Date.parse(time.trim());
 		rows.push({
 			label: group,
 			window: /five hour/i.test(limit) ? "5h" : /weekly/i.test(limit) ? "weekly" : "other",
 			windowLabel: limit,
-			remainingPct: clampPct(Math.round(Number(match[1]))),
+			remainingPct,
 			...(Number.isNaN(resetsAt) ? {} : { resetsAt }),
 		});
 	}

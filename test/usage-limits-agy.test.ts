@@ -82,6 +82,35 @@ describe("parseAgy", () => {
 		const rows = parseAgy("g\tFive hour limit\t999%\tx");
 		expect(Array.isArray(rows) && rows[0]?.remainingPct).toBe(100);
 	});
+
+	test("disabled remaining field parses as 0% with no reset time while other words still fail", () => {
+		const rows = parseAgy(
+			"Gemini Models\tWeekly Limit Remaining\t0%\t2026-12-08T07:14:42Z\n" +
+				"Gemini Models\tFive Hour Limit Remaining\tdisabled\t\n" +
+				"Claude and GPT models\tWeekly Limit Remaining\t50%\t2026-12-07T02:20:07Z\n" +
+				"Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n",
+		);
+		expect(Array.isArray(rows)).toBe(true);
+		if (typeof rows === "string") throw new Error(rows);
+		expect(rows).toHaveLength(4);
+		expect(rows[0]).toMatchObject({
+			label: "Gemini Models",
+			window: "weekly",
+			remainingPct: 0,
+			resetsAt: Date.parse("2026-12-08T07:14:42Z"),
+		});
+		expect(rows[1]).toMatchObject({
+			label: "Gemini Models",
+			window: "5h",
+			remainingPct: 0,
+		});
+		expect(rows[1]?.resetsAt).toBeUndefined();
+		// Case-insensitive disabled is accepted, while other non-percentage strings remain mismatches.
+		const upper = parseAgy("Gemini Models\tFive Hour Limit Remaining\tDisabled\t");
+		expect(Array.isArray(upper) && upper[0]?.remainingPct).toBe(0);
+		expect(parseAgy("Gemini Models\tFive Hour Limit Remaining\tdisabled%\t")).toBe("1번째 줄 남은 %");
+		expect(parseAgy("Gemini Models\tFive Hour Limit Remaining\tenabled\t")).toBe("1번째 줄 남은 %");
+	});
 });
 
 describe("collectAgyAccounts", () => {
