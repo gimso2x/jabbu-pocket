@@ -264,7 +264,7 @@ export function addAgyUsage(target: OmpTurnUsage, usage: OmpUsage | undefined): 
 	target.output += usage.output ?? 0;
 }
 
-/** Appends an assistant message entry when a prompt reply produced text or usage. */
+/** Appends an assistant message entry when a prompt reply produced text or usage, and emits `message_end`. */
 export function pushAgyAssistantEntry(params: {
 	entries: OmpEntry[];
 	nextSeq: () => number;
@@ -273,21 +273,20 @@ export function pushAgyAssistantEntry(params: {
 	provider: string;
 	model: string | undefined;
 	usage: OmpUsage | undefined;
+	emit?: (event: OmpEvent) => void;
 }): void {
-	const { entries, nextSeq, text, succeeded, provider, model, usage } = params;
+	const { entries, nextSeq, text, succeeded, provider, model, usage, emit } = params;
 	if (text.trim() === "" && usage === undefined) return;
-	entries.push({
-		id: `ag-${nextSeq()}`,
-		type: "message",
-		message: {
-			role: "assistant",
-			content: [{ type: "text", text }],
-			stopReason: succeeded ? "stop" : "error",
-			provider,
-			...(model === undefined ? {} : { model }),
-			...(usage === undefined ? {} : { usage }),
-		},
-	});
+	const message = {
+		role: "assistant",
+		content: [{ type: "text", text }],
+		stopReason: succeeded ? "stop" : "error",
+		provider,
+		...(model === undefined ? {} : { model }),
+		...(usage === undefined ? {} : { usage }),
+	};
+	entries.push({ id: `ag-${nextSeq()}`, type: "message", message });
+	emit?.({ type: "message_end", message });
 }
 
 /** Handles a 429 rate-limit: marks exhausted, retries pre-tool on next account, or fails safely after tools. */
@@ -298,6 +297,7 @@ export async function handleAgyQuotaSwitch(
 ): Promise<void> {
 	if (host.activeTurn() !== turn || turn.finished || turn.switchingClient === client) return;
 	turn.switchingClient = client;
+	const fail = (error?: string) => host.finish(turn, { opRef: turn.opRef, status: "error", text: "", error });
 	const accounts = host.options.accounts;
 	const current = host.currentAccount();
 	if (turn.promptRejected) {
@@ -306,13 +306,9 @@ export async function handleAgyQuotaSwitch(
 			account: current?.name,
 			detail: turn.rateLimitDetail,
 		});
-		host.finish(turn, { opRef: turn.opRef, status: "error", text: "", error: turn.rateLimit });
-		return;
+		return fail(turn.rateLimit);
 	}
-	if (accounts === undefined || current === undefined) {
-		host.finish(turn, { opRef: turn.opRef, status: "error", text: "", error: turn.rateLimit });
-		return;
-	}
+	if (accounts === undefined || current === undefined) return fail(turn.rateLimit);
 	const now = host.now();
 	const resetMs = turn.rateLimitResetMs ?? Quota.DEFAULT_QUOTA_BLOCK_MS + Quota.QUOTA_RESET_BUFFER_MS;
 	accounts.markExhausted(current.name, now + resetMs, turn.rateLimitDetail);

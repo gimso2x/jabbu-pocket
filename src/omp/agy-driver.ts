@@ -736,9 +736,11 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			provider: AGY_PROVIDER,
 			model: this.#option("model")?.currentValue,
 			usage,
+			emit: (event) => this.#emit(event),
 		});
 		// Steered text is answered as part of the same turn: the opRef stays open until that answer arrives.
 		if (succeeded && !turn.abortRequested && this.#queued.length > 0 && this.#client === client) {
+			this.#emit({ type: "message_start" });
 			this.#sendPrompt(client, turn, this.#queued.splice(0).join("\n\n"));
 			return;
 		}

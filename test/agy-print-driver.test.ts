@@ -267,6 +267,48 @@ test("a steer mid-turn waits for the turn's result and goes as the next line of 
 	await driver.stop();
 });
 
+test("steered follow-up emits first-answer message_end, message_start, then second-answer message_end in order", async () => {
+	const h = harness();
+	const driver = h.make();
+	await driver.start();
+	const lifecycle: OmpEvent[] = [];
+	const working = Promise.withResolvers<void>();
+	driver.onEvent((event) => {
+		if (event.type === "message_end" || event.type === "message_start") lifecycle.push(event);
+		if (event.type === "message_update") working.resolve();
+	});
+	const final = nextFinal(driver);
+	await driver.prompt("@hold");
+	await working.promise;
+	await driver.steer("steered");
+	process.kill(h.lastPid(), "SIGUSR1");
+	expect(await final).toMatchObject({ status: "completed", text: "REPLY2:steered" });
+	expect(lifecycle).toEqual([
+		{
+			type: "message_end",
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "HELD" }],
+				stopReason: "stop",
+				provider: "agy",
+				model: "gemini-test",
+			},
+		},
+		{ type: "message_start" },
+		{
+			type: "message_end",
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "REPLY2:steered" }],
+				stopReason: "stop",
+				provider: "agy",
+				model: "gemini-test",
+			},
+		},
+	]);
+	await driver.stop();
+});
+
 test("stream and tool events reach onEvent; an unknown step kind is logged, not dropped", async () => {
 	const h = harness();
 	const lines: string[] = [];
@@ -281,7 +323,13 @@ test("stream and tool events reach onEvent; an unknown step kind is logged, not 
 	const types: string[] = [];
 	driver.onEvent((event) => types.push(event.type));
 	expect(await started(driver, "@tool")).toMatchObject({ status: "completed", text: "REPLY1:@tool" });
-	expect(types).toEqual(["tool_execution_start", "tool_execution_end", "message_update", "message_update"]);
+	expect(types).toEqual([
+		"tool_execution_start",
+		"tool_execution_end",
+		"message_update",
+		"message_update",
+		"message_end",
+	]);
 	const denied = await started(driver, "@denied");
 	expect(denied.status).toBe("completed");
 	const { entries } = await driver.entriesSince();
