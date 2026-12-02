@@ -4,6 +4,7 @@ import { diffViewLink } from "../dispatch/board";
 import { cardReason, redact } from "../redact";
 import { formatTypicalRange, type TypicalDuration } from "../store/turn-duration";
 import { PR_MERGE_LABEL, type TaskCard } from "../tasks/notify";
+import { shownHits } from "../tasks/protected-paths";
 import { CHECK_TIMEOUT_MS } from "../tasks/signals";
 import { workerLine } from "../tasks/worker-tier";
 import { overlapLine, PR_MERGE_STEPS, prOpenLines, topLine } from "./card-parts";
@@ -210,8 +211,10 @@ export function buildLaneOutcomeCard(
 	const outside = meta.scopeViolations ?? [];
 	const leftovers = meta.leftovers ?? [];
 	const blockingLeft = leftovers.filter((item) => item.blocking).length;
-	const scopeLines =
-		meta.scopeError !== undefined
+	const raised = meta.riskRaisedBy;
+	const scopeLines = [
+		...(raised === undefined ? [] : [`⚠️ 보호 구역 변경으로 위험 ${meta.risk}: ${shownHits(raised)}`]),
+		...(meta.scopeError !== undefined
 			? [`⚠️ 범위 검사 실패: ${meta.scopeError}`]
 			: outside.length === 0
 				? []
@@ -219,7 +222,8 @@ export function buildLaneOutcomeCard(
 						`⚠️ 범위 밖 파일 ${outside.length}개: ${outside.slice(0, SCOPE_SHOWN).join(", ")}${
 							outside.length > SCOPE_SHOWN ? ` 외 ${outside.length - SCOPE_SHOWN}개` : ""
 						}`,
-					];
+					]),
+	];
 	const leftoverCount = `${leftovers.length}개${blockingLeft === 0 ? "" : `(막는 것 ${blockingLeft}개)`}`;
 	// The run QA (`taskAutoLand.qa`) of this very commit: its verdict under the review line, at most three findings.
 	const qa = meta.qa !== undefined && meta.qa.sha === meta.sha ? meta.qa : undefined;

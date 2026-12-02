@@ -34,6 +34,7 @@ import type { TaskJudgement } from "./checker";
 import { docsDirOf, TASK_RISKS, type TaskRisk } from "./docs";
 import type { TaskLandOutcome, TaskLandRebase } from "./land";
 import { TASK_STATUSES, type TaskGate, type TaskRow, type TaskStatus } from "./ledger";
+import { pathFloorBlockers } from "./protected-paths";
 import { workerLine } from "./worker-tier";
 
 export {
@@ -273,6 +274,7 @@ export function autoLandBlockers(
 	const band = confidentBand(row.risk, policy);
 	if (band === undefined && TASK_RISKS.indexOf(row.risk) > TASK_RISKS.indexOf(policy.maxRisk))
 		blockers.push(`위험 ${row.risk} > ${policy.maxRisk}`);
+	blockers.push(...pathFloorBlockers(row.risk, judgement.pathRisk));
 	if (judgement.checks.length === 0) blockers.push("재실행 검사 없음");
 	else blockers.push(...checkBlockers(judgement.checks));
 	const holding = holdingIntegrityWarnings(row.risk, judgement.integrityWarnings);
