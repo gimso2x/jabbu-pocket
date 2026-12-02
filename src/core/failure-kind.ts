@@ -50,6 +50,10 @@ export function classifyFailure(reason: string): FailureClassification {
 			: { kind: "provider_limit", limitScope, resetAt };
 	}
 	if (p.CONTEXT_OVERFLOW.test(reason)) return { kind: "context_overflow" };
+	if (p.isSoftThrottle403(reason)) {
+		const resetAt = extractResetAt(reason);
+		return { kind: "provider_limit", limitScope: "rate_limited", ...(resetAt === undefined ? {} : { resetAt }) };
+	}
 	if (p.isAuthError(reason)) return { kind: "auth" };
 	if (p.MODEL_REJECTED.test(reason)) return { kind: "model_rejected" };
 	if (p.TOOL_HISTORY_REJECTED.test(reason)) return { kind: "tool_history_rejected" };
