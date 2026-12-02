@@ -125,7 +125,7 @@ describe("loadConfig", () => {
 		expect(RESTART_FIELDS).toContain("timezone");
 	});
 
-	test("promptLanguage: absent → unset, both|ko|en kept, anything else → config error, restart-bound", () => {
+	test("promptLanguage: absent → unset, both|ko|en kept, an invalid value is rejected as a config error, restart-bound", () => {
 		expect("promptLanguage" in loadConfig(home)).toBe(false);
 		for (const language of PROMPT_LANGUAGES) {
 			writeConfig(baseConfig({ promptLanguage: language }));

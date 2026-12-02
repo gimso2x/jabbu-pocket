@@ -810,7 +810,7 @@ describe("promptLanguage", () => {
 		expect(scenarios.ko.peerNotice?.length).toBeLessThan(scenarios.both.peerNotice?.length ?? 0);
 	});
 
-	test("no language drops a hard floor: deletion, secrets, secret values and quoted data stay forbidden", () => {
+	test("no language drops a hard floor, a prompt that lacks one is rejected: deletion, secrets, secret values and quoted data stay forbidden", () => {
 		const SECRETS = "/tmp/jabbu-floors-home/secrets";
 		const floors = {
 			ko: [
