@@ -390,6 +390,18 @@ describe("rate limits and failures", () => {
 		expect(failed).toEqual([{ id, outcome: "ambiguous" }]);
 		expect(row(id)).toMatchObject({ state: "failed_ambiguous", sentParts: 2 });
 	});
+
+	test("a resume with sentParts equal to every re-rendered part confirms without reposting (round 42 D-F1)", async () => {
+		const id = deliver(`${CH}:-`, longBody(2500), "monitor/x");
+		store.claimDue();
+		store.markAmbiguous(id, "socket hang up", 2);
+		expect(row(id)).toMatchObject({ state: "failed_ambiguous", sentParts: 2 });
+		store.resolveAmbiguous(id, "resend");
+		expect(await adapter.pumpDeliveries()).toBe(1);
+		expect(answers()).toHaveLength(0);
+		expect(failed).toEqual([]);
+		expect(row(id)).toMatchObject({ state: "confirmed", sentParts: 2 });
+	});
 });
 
 describe("delivery nonces", () => {
