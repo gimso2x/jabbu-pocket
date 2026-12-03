@@ -757,6 +757,45 @@ test("a timed-out session/load does not fall back to session/new; the pointer ke
 	}
 }, 30_000);
 
+test("a session/load that streams replay updates survives past startupTimeoutMs (r47 D-F2)", async () => {
+	const harness = makeHarness();
+	const first = harness.make();
+	await first.start();
+	const { sessionId } = await first.openSession();
+	await first.stop();
+	// The load replays for 600ms while the silence bound is 200ms: only the streaming updates keep it alive.
+	const driver = new AgyOmpDriver({
+		agyExecutable: join(harness.root, "bin", "agy"),
+		cwd: join(harness.root, "workspace"),
+		sessionDir: harness.sessionDir,
+		env: { FAKE_AGY_LOG: harness.logFile, FAKE_AGY_SLOW_LOAD_MS: "600" },
+		baseEnv: { HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+		startupTimeoutMs: 200,
+	});
+	try {
+		await driver.start();
+		expect(await driver.openSession()).toEqual({ resumed: true, sessionId });
+		expect(sent(harness, "session/new")).toHaveLength(1);
+	} finally {
+		await driver.stop().catch(() => undefined);
+	}
+}, 30_000);
+
+test("switchSession to a dropped agy conversation reports resumed=false and opens a fresh session (r47 D-F3)", async () => {
+	const harness = makeHarness();
+	const first = harness.make();
+	await first.start();
+	const { sessionId } = await first.openSession();
+	await first.stop();
+	const { log, lines } = captureLog();
+	const driver = harness.make({ log, env: { FAKE_AGY_UNKNOWN_SESSION: "1" } });
+	await driver.start();
+	expect(await driver.switchSession(sessionId)).toEqual({ cancelled: false, resumed: false });
+	expect((await driver.openSession()).sessionId).not.toBe(sessionId);
+	expect(lines.some((line) => line.includes("event=agy.acp.load_failed"))).toBe(true);
+	await driver.stop();
+});
+
 test("a stdin failure ends the turn after prompt() resolves, never inside it (r34 F6)", async () => {
 	const harness = makeHarness();
 	const driver = harness.make();

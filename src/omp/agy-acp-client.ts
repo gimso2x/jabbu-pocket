@@ -34,6 +34,16 @@ const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
 /** SIGTERM to SIGKILL grace when a protocol error ends the child (the driver's retire grace). */
 const ACP_KILL_GRACE_MS = 2_000;
 
+/** Requests whose silence timer any child notification re-arms: a live child streaming updates is making
+ * progress, whether it is answering a prompt or replaying a session on load (`session/load` replays the
+ * conversation as `session/update` notifications, so a large replay would otherwise time out mid-stream). */
+const NOTIFICATION_RESET_METHODS: ReadonlySet<string> = new Set([
+	"session/prompt",
+	"session/load",
+	"session/new",
+	"initialize",
+]);
+
 /** Returns the byte length of the first line (or newline-less residual) over `MAX_RPC_FRAME_BYTES`, or 0. */
 export function oversizedLineBytes(lines: readonly string[], residual = ""): number {
 	for (const line of [...lines, residual]) {
@@ -253,7 +263,7 @@ export class AgyAcpClient {
 			return;
 		}
 		if (method !== undefined) {
-			for (const pending of this.#pending.values()) if (pending.method === "session/prompt") pending.reset();
+			for (const pending of this.#pending.values()) if (NOTIFICATION_RESET_METHODS.has(pending.method)) pending.reset();
 			try {
 				this.#handlers.onNotification(method, params);
 			} catch (error) {

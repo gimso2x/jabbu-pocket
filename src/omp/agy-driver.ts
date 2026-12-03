@@ -219,12 +219,13 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	}
 
 	/** Resumes the agy session named by `sessionFile` (a session id, or a path ending in one). */
-	async switchSession(sessionFile: string): Promise<{ cancelled: boolean }> {
+	async switchSession(sessionFile: string): Promise<{ cancelled: boolean; resumed: boolean }> {
 		this.#requireStarted();
 		const stem = Quota.parseAgySessionStem(sessionFile);
 		this.#switchedBeforePrompt = false;
 		await this.#spawn(stem, "session switch");
-		return { cancelled: false };
+		// A refused load leaves `#resumedCurrent` false; the refusal is logged as `agy.acp.load_failed`.
+		return { cancelled: false, resumed: this.#resumedCurrent };
 	}
 
 	/** The live session's `model` option values, as `agy/<id>`. */
