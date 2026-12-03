@@ -44,9 +44,11 @@ function lockAlive(homeDir: string): boolean {
 	try {
 		const raw = JSON.parse(readFileSync(join(homeDir, "jabbu.lock"), "utf8")) as unknown;
 		if (typeof raw !== "object" || raw === null) return false;
-		const { pid, bootId } = raw as { pid?: unknown; bootId?: unknown };
+		const { pid, bootId, startedAt } = raw as { pid?: unknown; bootId?: unknown; startedAt?: unknown };
 		if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) return false;
-		return holderAlive(pid, typeof bootId === "string" ? bootId : undefined);
+		// A reused pid started after the lock was written, so it is not the holder (same check as the daemon lock).
+		const recordedStartedAt = typeof startedAt === "number" && Number.isFinite(startedAt) ? startedAt : undefined;
+		return holderAlive(pid, typeof bootId === "string" ? bootId : undefined, undefined, undefined, recordedStartedAt);
 	} catch {
 		return false;
 	}
