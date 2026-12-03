@@ -361,6 +361,18 @@ describe("lane attach / detach through the daemon", () => {
 		rmSync(file, { force: true });
 	});
 
+	/** A socket server at `<homeDir>/jabbu.sock` answering every request with `reply` as one JSON line. */
+	function fakeDaemon(homeDir: string, reply: unknown) {
+		return Bun.listen({
+			unix: join(homeDir, "jabbu.sock"),
+			socket: {
+				data(socket) {
+					socket.write(`${JSON.stringify(reply)}\n`);
+				},
+			},
+		});
+	}
+
 	/** A stand-in for `omp`: records its cwd and argv, writes one terminal turn to the resumed file, maybe a new file. */
 	function fakeOmp(newFile: boolean): { script: string; mark: string } {
 		const script = join(home.dir, "fake-omp.sh");
@@ -458,5 +470,21 @@ describe("lane attach / detach through the daemon", () => {
 		out.length = 0;
 		expect(await lanesCommand(["attach", "nope"], home.dir, opts)).toBe(1);
 		expect(out).toEqual(["ERR lanes attach: no lane named nope"]);
+	});
+
+	test("r45 F2: an unknown-op reply names the daemon version in the attach error", async () => {
+		const server = fakeDaemon(home.dir, { ok: false, error: "unknown op", version: "0.1.0" });
+		try {
+			const out: string[] = [];
+			const code = await lanesCommand(["attach", "any-lane"], home.dir, {
+				write: (line) => out.push(line),
+				error: (line) => out.push(`ERR ${line}`),
+				ompCommand: ["true"],
+			});
+			expect(code).toBe(1);
+			expect(out).toEqual(["ERR lanes attach: unknown op (daemon version 0.1.0)"]);
+		} finally {
+			server.stop(true);
+		}
 	});
 });

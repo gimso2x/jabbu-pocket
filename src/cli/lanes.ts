@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { loadConfig, timezoneOfHome } from "../config";
 import { sessionToResume } from "../core/mailbox";
-import { callDaemon } from "../daemon/ipc";
+import { callDaemon, ipcErrorSuffix } from "../daemon/ipc";
 import { withOmpProfile } from "../omp/env";
 import { ompSessionDirFor } from "../omp/session-dir";
 import { newestSessionFile } from "../omp/session-heal";
@@ -51,8 +51,12 @@ export interface LanesDeps {
 	ompCommand?: string[];
 }
 
-/** `open`: the running child's file; `none`: the daemon runs no child for it; `down`: no daemon answered. */
-export type DaemonAnswer = { kind: "open"; file: string } | { kind: "none" } | { kind: "down"; reason: string };
+/** `open`: the running child's file; `none`: the daemon runs no child for it; `down`: no daemon answered; `error`: the daemon answered, but the lookup failed. */
+export type DaemonAnswer =
+	| { kind: "open"; file: string }
+	| { kind: "none" }
+	| { kind: "down"; reason: string }
+	| { kind: "error"; reason: string };
 
 async function askDaemonSocket(homeDir: string, originKey: string): Promise<DaemonAnswer> {
 	const socket = join(homeDir, "jabbu.sock");
@@ -65,7 +69,7 @@ async function askDaemonSocket(homeDir: string, originKey: string): Promise<Daem
 	}
 	if (!isRecord(response) || response.ok !== true) {
 		const why = isRecord(response) && typeof response.error === "string" ? response.error : "bad response";
-		return { kind: "down", reason: why };
+		return { kind: "error", reason: why };
 	}
 	return typeof response.sessionFile === "string" ? { kind: "open", file: response.sessionFile } : { kind: "none" };
 }
@@ -99,6 +103,7 @@ async function pickOriginFile(homeDir: string, target: string, deps: LanesDeps):
 	if (found === undefined) return `no lane or origin named ${target}`;
 	const { origin } = found;
 	const answer = await (deps.askDaemon ?? ((key: string) => askDaemonSocket(homeDir, key)))(origin.originKey);
+	if (answer.kind === "error") return `${target}: daemon session lookup failed (${answer.reason})`;
 	const file = answer.kind === "open" ? answer.file : sessionToResume(origin);
 	if (file === undefined || !existsSync(file))
 		return `${target} has no session file yet (${file ?? origin.sessionDir})`;
@@ -315,7 +320,7 @@ async function attachCommand(args: string[], homeDir: string, deps: LanesDeps): 
 		typeof answer.sessionDir !== "string"
 	) {
 		const why = isRecord(answer) && typeof answer.error === "string" ? answer.error : "bad response";
-		error(`lanes attach: ${why}`);
+		error(`lanes attach: ${why}${ipcErrorSuffix(answer)}`);
 		return 1;
 	}
 	const { sessionFile, cwd, sessionDir } = answer;
@@ -351,7 +356,7 @@ async function attachCommand(args: string[], homeDir: string, deps: LanesDeps): 
 	}
 	if (!isRecord(back) || back.ok !== true) {
 		const why = isRecord(back) && typeof back.error === "string" ? back.error : "bad response";
-		error(`lanes attach: hand-back refused: ${why}`);
+		error(`lanes attach: hand-back refused: ${why}${ipcErrorSuffix(back)}`);
 		return 1;
 	}
 	write(`handed lane ${lane} back${newFiles.length > 0 ? ` (new session files: ${newFiles.join(", ")})` : ""}`);

@@ -57,6 +57,18 @@ function collector() {
 	return { lines, write, next };
 }
 
+/** A socket server at `<homeDir>/jabbu.sock` answering every request with `reply` as one JSON line. */
+function fakeDaemon(homeDir: string, reply: unknown) {
+	return Bun.listen({
+		unix: join(homeDir, "jabbu.sock"),
+		socket: {
+			data(socket) {
+				socket.write(`${JSON.stringify(reply)}\n`);
+			},
+		},
+	});
+}
+
 function runMain(args: string[], home: string): { code: number; stderr: string; stdout: string } {
 	const result = Bun.spawnSync([process.execPath, MAIN, ...args], {
 		env: { ...process.env, JABBU_HOME: home },
@@ -150,6 +162,25 @@ describe("jabbu-pocket lanes watch", () => {
 		store.newEpoch(LANE_ORIGIN, laneDir, undefined, older); // what `/resume-jabbu` pins
 		store.close();
 		expect(await fileOf(async () => ({ kind: "none" }))).toBe(older);
+	});
+
+	test("r45 F5: a daemon error reply is not 'down': the watch exits non-zero with the error instead of following the resume file", async () => {
+		writeFileSync(join(laneDir, "resume.jsonl"), entry("user", "resume file"));
+		const server = fakeDaemon(home.dir, { ok: false, error: "boom" });
+		try {
+			const out = collector();
+			const controller = new AbortController();
+			controller.abort(); // a mutated `down` mapping would follow the file and stop at once, exiting 0
+			const code = await lanesCommand(["watch", LANE], home.dir, {
+				write: out.write,
+				error: out.write,
+				signal: controller.signal,
+			});
+			expect(code).toBe(1);
+			expect(out.lines).toEqual(["lanes watch: watch-lane: daemon session lookup failed (boom)"]);
+		} finally {
+			server.stop(true);
+		}
 	});
 
 	test("AC-3: an appended entry prints within 2 s, and the watch leaves the file's mtime and size alone", async () => {

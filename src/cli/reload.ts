@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { callDaemon } from "../daemon/ipc";
+import { callDaemon, ipcErrorSuffix } from "../daemon/ipc";
 
 /** `jabbu-pocket reload`: the running daemon re-reads config.json (same as SIGHUP); exit 1 when it kept the old config. */
 export async function reloadCommand(homeDir: string): Promise<number> {
@@ -11,7 +11,13 @@ export async function reloadCommand(homeDir: string): Promise<number> {
 		return 1;
 	}
 	if (typeof answer === "object" && answer !== null && "ok" in answer && answer.ok === false) {
-		process.stderr.write(`reload failed, config unchanged: ${"error" in answer ? String(answer.error) : "unknown"}\n`);
+		const why = "error" in answer ? String(answer.error) : "unknown";
+		const suffix = ipcErrorSuffix(answer);
+		process.stderr.write(
+			suffix === ""
+				? `reload failed, config unchanged: ${why}\n`
+				: `reload refused by an older daemon: ${why}${suffix}\n`,
+		);
 		return 1;
 	}
 	const isNames = (value: unknown): value is string[] =>
