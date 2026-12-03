@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { timezoneOfHome } from "../config";
 import { acquireLock, LockHeldError } from "../daemon/lock";
 import { BACKUP_FILE_PATTERN, backupStamp, fsyncPath } from "./backup";
+import { linkFile } from "./backup-files";
 import { installError, RestoreError, verifyRestoreCopy } from "./restore-verify";
 
 export { RestoreError } from "./restore-verify";
@@ -77,10 +78,10 @@ export function resolveRestoreSource(homeDir: string, source: string): string {
 }
 
 /**
- * Replaces `<home>/jabbu.db` with a verified backup while no daemon runs. The copy is made next to the target,
- * checked with `PRAGMA quick_check` plus a throwaway open that runs the schema migration, the current db (+wal/shm)
- * moves to `backups/pre-restore-<stamp>/`, and a rename installs the copy. Any failure after the first move puts the
- * previous files back. The single-instance lock is held throughout so a daemon cannot start halfway.
+ * Replaces `<home>/jabbu.db` with a verified backup while no daemon runs. The copy is made next to the target and
+ * checked, the current db (+wal/shm) is hard-linked into `backups/pre-restore-<stamp>/`, and a rename installs the
+ * copy — the rename overwrites the target atomically, so `jabbu.db` is never absent on disk, even on SIGKILL or
+ * power loss mid-install. The single-instance lock is held throughout so a daemon cannot start halfway.
  */
 export async function runRestore(options: RestoreOptions): Promise<RestoreResult> {
 	const { homeDir } = options;
@@ -88,7 +89,6 @@ export async function runRestore(options: RestoreOptions): Promise<RestoreResult
 	const source = resolveRestoreSource(homeDir, options.source);
 	const target = join(homeDir, "jabbu.db");
 	const stamp = backupStamp(options.now ?? new Date());
-	const preRestoreDir = freshPreRestoreDir(homeDir, stamp);
 
 	// Nothing listening is fine; an answer means a daemon runs.
 	const answered = await options.probeDaemon().then(
@@ -108,6 +108,9 @@ export async function runRestore(options: RestoreOptions): Promise<RestoreResult
 		throw error;
 	}
 	try {
+		// The name is picked while the lock is held: two restores starting in the same second used to compute
+		// the same name before either took the lock, and the second overwrote the first's parked ledger.
+		const preRestoreDir = freshPreRestoreDir(homeDir, stamp);
 		// Listed under the lock: a -wal a dying writer left while the probe ran would otherwise stay beside the new db.
 		const plan: RestorePlan = {
 			source,
@@ -126,7 +129,9 @@ export async function runRestore(options: RestoreOptions): Promise<RestoreResult
 function install(plan: RestorePlan, rename: (from: string, to: string) => void, timezone: string): void {
 	const { source, target, preRestoreDir } = plan;
 	const tmp = join(dirname(target), `jabbu.db.restore-${crypto.randomUUID()}.tmp`);
-	const moved: Array<{ from: string; to: string }> = [];
+	// Hard links to the current files, parked before anything moves: the old generation stays reachable from
+	// preRestoreDir, and the install rename then overwrites the target atomically — jabbu.db is never absent.
+	const parked: Array<{ from: string; to: string }> = [];
 	let placed = false;
 	try {
 		copyFileSync(source, tmp);
@@ -135,31 +140,31 @@ function install(plan: RestorePlan, rename: (from: string, to: string) => void, 
 		for (const ext of SIDECARS.slice(1)) rmSync(`${tmp}${ext}`, { force: true });
 		fsyncPath(tmp);
 
-		if (plan.moves.length > 0) mkdirSync(preRestoreDir, { recursive: true, mode: 0o700 });
-		for (const from of plan.moves) {
-			const to = join(preRestoreDir, basename(from));
-			rename(from, to);
-			moved.push({ from, to });
+		if (plan.moves.length > 0) {
+			mkdirSync(preRestoreDir, { recursive: true, mode: 0o700 });
+			parked.push(...plan.moves.map((from) => ({ from, to: join(preRestoreDir, basename(from)) })));
+			for (const { from, to } of parked) linkFile(from, to);
+			for (const dir of [preRestoreDir, dirname(preRestoreDir)]) fsyncPath(dir);
 		}
+		// Sidecars go first (the main file stays until the rename overwrites it): a kill here leaves the old ledger in place.
+		for (const from of plan.moves) if (from !== target) rmSync(from, { force: true });
 		rename(tmp, target);
 		placed = true;
-		fsyncPath(target);
-		fsyncPath(dirname(target));
+		for (const path of [target, dirname(target)]) fsyncPath(path);
 	} catch (error) {
-		rmSync(tmp, { force: true });
 		// The read-only check opens a WAL-mode copy, which leaves -wal/-shm beside it even when nothing is written.
-		for (const ext of SIDECARS.slice(1)) rmSync(`${tmp}${ext}`, { force: true });
-		// Move the old files back first (rename overwrites): the ledger is never absent; a failed move-back is collected.
+		for (const ext of SIDECARS) rmSync(`${tmp}${ext}`, { force: true });
+		// Put back whatever the live ledger is missing: after a failed install rename the sidecars come back
+		// from the parked links; after a later failure the parked main file overwrites the installed copy.
 		const rollbackErrors: string[] = [];
-		let targetRestored = false;
-		for (const { from, to } of moved.reverse())
+		for (const { from, to } of parked.reverse()) {
+			if (!existsSync(to) || (!placed && (from === target || existsSync(from)))) continue;
 			try {
 				rename(to, from);
-				if (from === target) targetRestored = true;
 			} catch (e) {
 				rollbackErrors.push(`${basename(to)}: ${e instanceof Error ? e.message : String(e)}`);
 			}
-		if (placed && !targetRestored) rmSync(target, { force: true });
+		}
 		const rollback = rollbackErrors.length > 0 ? `; rollback also failed: ${rollbackErrors.join("; ")}` : "";
 		if (error instanceof RestoreError && rollback === "") throw error;
 		throw installError(error, rollback);
