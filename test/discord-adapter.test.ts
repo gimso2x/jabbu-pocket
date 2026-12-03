@@ -289,6 +289,32 @@ describe("server channel", () => {
 		expect(status?.messageReference).toBeUndefined();
 	});
 
+	test("an announcement channel under a category is its own conversation, not the category's thread (r42 C-F1)", async () => {
+		await adapter();
+		const ANN = "444444444444444444";
+		transport.setChannel({ id: ANN, type: 5, parentId: "555555555555555555", guildId: GUILD });
+		const root = message(`<@${BOT}> 공지 확인해줘`, { channel_id: ANN });
+		await transport.emitMessage(root);
+		expect(calls("startThread")).toEqual([
+			{ method: "startThread", channelId: ANN, messageId: root.id, name: "공지 확인해줘", id: root.id },
+		]);
+		expect(inbound).toHaveLength(1);
+		expect(inbound[0]?.originKey).toBe(`discord/ch/${ANN}/t/${root.id}`);
+		expect(inbound[0]?.threadRef).toBe(`${ANN}:${root.id}`);
+	});
+
+	test("a voice channel under a category is its own conversation too (r42 C-F1)", async () => {
+		await adapter();
+		const VOICE = "444444444444444445";
+		transport.setChannel({ id: VOICE, type: 2, parentId: "555555555555555555", guildId: GUILD });
+		const root = message(`<@${BOT}> 음성 채널 확인`, { channel_id: VOICE });
+		await transport.emitMessage(root);
+		expect(calls("startThread")).toEqual([
+			{ method: "startThread", channelId: VOICE, messageId: root.id, name: "음성 채널 확인", id: root.id },
+		]);
+		expect(inbound[0]?.originKey).toBe(`discord/ch/${VOICE}/t/${root.id}`);
+	});
+
 	test("the <@!id> nickname mention form addresses the bot too", async () => {
 		await adapter();
 		await transport.emitMessage(message(`<@!${BOT}> 안녕`));
@@ -491,6 +517,39 @@ describe("server channel", () => {
 		const root = message(`<@${BOT}> 이미 스레드`);
 		await transport.emitMessage(root);
 		expect(inbound.map((m) => m.threadRef)).toEqual([`${CH}:${root.id}`]);
+	});
+});
+
+describe("button clicks in non-thread channels (r42 C-F2)", () => {
+	const ANN = "444444444444444444";
+	const CAT = "555555555555555555";
+	const THREAD = "711111111111111112";
+
+	async function clickCard(channelId: string): Promise<Array<string | undefined>> {
+		const actions: Array<{ channel?: string | undefined }> = [];
+		await adapter({ core: { ...core(), onAction: (action) => void actions.push(action) } });
+		const card = nextId();
+		await transport.emitInteraction({
+			id: "810000000000000002",
+			application_id: "600000000000000000",
+			type: 3,
+			token: "tok-2",
+			guild_id: GUILD,
+			member: { user: { id: OWNER } },
+			message: { id: card, channel_id: channelId },
+			data: { custom_id: "approve:1" },
+		});
+		return actions.map((action) => action.channel);
+	}
+
+	test("a click on a card in an announcement channel dispatches with the announcement channel, not its category", async () => {
+		transport.setChannel({ id: ANN, type: 5, parentId: CAT, guildId: GUILD });
+		expect(await clickCard(ANN)).toEqual([ANN]);
+	});
+
+	test("a click inside a thread still dispatches with the parent channel", async () => {
+		transport.setChannel({ id: THREAD, type: 11, parentId: CH, guildId: GUILD });
+		expect(await clickCard(THREAD)).toEqual([CH]);
 	});
 });
 
