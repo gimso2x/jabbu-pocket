@@ -221,9 +221,8 @@ export class DaemonTaskPrLand {
 					baseBranch: at.baseBranch,
 					prLand: outcome.prLand,
 				});
-				const url = outcome.prLand.url ?? "";
-				this.#tell(row, `🔄 PR을 열었습니다 — CI가 초록이면 코어가 squash 머지합니다: ${url}`);
-				return { state: "pr-open", url };
+				this.#tell(row, `🔄 PR을 열었습니다 — CI가 초록이면 코어가 squash 머지합니다: ${outcome.prLand.url ?? ""}`);
+				return { state: "pr-open", url: outcome.prLand.url ?? "" };
 			}
 			case "blocked":
 			case "held": {
@@ -236,8 +235,9 @@ export class DaemonTaskPrLand {
 					reason,
 					prLand: latest ?? tasks.get(row.taskId)?.land?.prLand ?? { branch: row.branch },
 				});
-				if (announce && tasks.recordNotice(row.taskId, prLandNoticeKey(outcome.kind, at.sha, reason)))
-					await postPrLandStop(this.#ctx, row, outcome.kind, reason);
+				const key = prLandNoticeKey(outcome.kind, at.sha, reason);
+				if (announce && !(key in tasks.require(row.taskId).notices))
+					if (await postPrLandStop(this.#ctx, row, outcome.kind, reason)) tasks.recordNotice(row.taskId, key);
 				return { state: "blocked", reason };
 			}
 			case "rework":

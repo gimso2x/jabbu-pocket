@@ -3004,6 +3004,55 @@ describe("TaskSweeper: one retry prompt before a blocked card", () => {
 	});
 });
 
+describe("TaskSweeper: r45 F1 — a failed one-shot notice is retried on the next sweep", () => {
+	const blocked = (over: Partial<TaskJudgement> = {}): TaskEvaluation => ({
+		ok: true,
+		judgement: judgement({ blocked: true, status: "blocked", blockedReason: "토큰 없음", current: "S2", ...over }),
+	});
+	const marks = (r: Rig, prefix: string) =>
+		Object.keys(r.ledger.require(r.row.taskId).notices).filter((key) => key.startsWith(prefix));
+	const texts = (r: Rig) => posts(r).map((post) => textOf(post));
+
+	test("a failed blocked card records nothing and the next sweep posts it exactly once", async () => {
+		const r = rig();
+		r.agent.value = { ok: true, status: "working" };
+		r.clock.ms = T0 + 5 * MIN;
+		r.next.value = blocked();
+		await r.sweeper.sweep();
+		expect(r.reminders).toHaveLength(1); // the retry prompt, not a card
+		expect(posts(r)).toEqual([]);
+		// The agent is gone: the retry is spent, the card goes up — and the first post fails.
+		r.clock.ms += 5 * MIN;
+		r.agent.value = { ok: true, status: "gone" };
+		r.transport.failNext.createMessage = [new Error("discord down")];
+		await r.sweeper.sweep();
+		expect(posts(r)).toHaveLength(1); // the fake records the call it then fails
+		expect(marks(r, "blocked:")).toEqual([]);
+		await r.sweeper.sweep();
+		expect(posts(r)).toHaveLength(2);
+		expect(texts(r)[1]?.split("\n")).toContain("**사유**: 토큰 없음");
+		expect(marks(r, "blocked:")).toHaveLength(1);
+		await r.sweeper.sweep();
+		expect(posts(r)).toHaveLength(2);
+	});
+
+	test("a failed LOST card records nothing and the next sweep posts it exactly once", async () => {
+		const r = rig();
+		r.agent.value = { ok: true, status: "gone" };
+		r.clock.ms = T0 + STALE_REMIND_MS;
+		r.transport.failNext.createMessage = [new Error("discord down")];
+		await r.sweeper.sweep();
+		expect(posts(r)).toHaveLength(1); // the fake records the call it then fails
+		expect(marks(r, "lost:")).toEqual([]);
+		await r.sweeper.sweep();
+		expect(posts(r)).toHaveLength(2);
+		expect(textOf(posts(r)[1])).toContain("👻 에이전트 없음");
+		expect(marks(r, "lost:")).toHaveLength(1);
+		await r.sweeper.sweep();
+		expect(posts(r)).toHaveLength(2);
+	});
+});
+
 describe("TaskSweeper: checks pass while blocked, held during a freeze or an owner pause", () => {
 	const HEAD = "a".repeat(40);
 	const blockedPassing = (): TaskEvaluation => ({
