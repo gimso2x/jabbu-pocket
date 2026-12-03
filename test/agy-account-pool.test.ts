@@ -260,6 +260,21 @@ test("agyAccountsOf validates dir/prefix and planReload classifies agyAccounts a
 	expect(plan.next.agyAccounts).toEqual({ dir: root });
 });
 
+test("agyAccountsOf keeps a valid fallbackModel", () => {
+	const root = tempDir("jabbu-pool-cfg-");
+	expect(agyAccountsOf("/c.json", { dir: root, fallbackModel: "example/model" })).toEqual({
+		dir: root,
+		fallbackModel: "example/model",
+	});
+});
+
+test("agyAccountsOf rejects a malformed fallbackModel naming the field", () => {
+	const root = tempDir("jabbu-pool-cfg-");
+	for (const bad of ["", 42, "example/mo\u0007del", "no-slash", "/model", "example/"]) {
+		expect(() => agyAccountsOf("/c.json", { dir: root, fallbackModel: bad })).toThrow(/agyAccounts\.fallbackModel/);
+	}
+});
+
 test("AgyAccountPool syncs external JSON state, merges with Math.max on save, and follows reloaded statePath", () => {
 	const root = tempDir("jabbu-pool-shared-");
 	const { accDir, geminiDir } = writeAccountsFixture(
