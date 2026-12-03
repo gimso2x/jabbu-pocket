@@ -175,6 +175,26 @@ describe("expired handoff survives a restart", () => {
 		expect(store.takeExpired().map((row) => row.body)).toEqual(["restart answer"]);
 		expect(store.takeExpired()).toEqual([]);
 	});
+
+	test("a row already taken is not handed over again after the store reopens, while an untaken row is", () => {
+		answer(`discord/dm/${DISCORD_CH}`, `${DISCORD_CH}:-`, `${DISCORD_CH}:777`, "taken answer");
+		store.recordInterim({
+			originKey: "monitor/u3",
+			opRef: "u3",
+			threadRef: "unknown:-",
+			index: 0,
+			body: "untaken answer",
+		});
+		now += 25 * 60 * 60_000;
+		expect(store.sweepExpired()).toBe(2);
+		// The Discord adapter takes its row; the platform-less row stays for a later take.
+		expect(store.takeExpired("discord").map((row) => row.body)).toEqual(["taken answer"]);
+		store.close();
+		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock: { now: () => now }, redact });
+		expect(store.listDeliveries().map((row) => row.state)).toEqual(["expired", "expired"]);
+		expect(store.takeExpired().map((row) => row.body)).toEqual(["untaken answer"]);
+		expect(store.takeExpired()).toEqual([]);
+	});
 });
 
 describe("ledger reads by platform", () => {

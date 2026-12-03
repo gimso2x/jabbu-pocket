@@ -107,8 +107,8 @@ describe("inbound uncertain migration", () => {
 			}>
 		).map((row) => row.name);
 
-	test("SCHEMA_VERSION is 15", () => {
-		expect(SCHEMA_VERSION).toBe(15);
+	test("SCHEMA_VERSION is 16", () => {
+		expect(SCHEMA_VERSION).toBe(16);
 	});
 
 	test("a version-10 inbound table (no 'sending') is rebuilt: every column kept, uncertain rows too, sending accepted", () => {
@@ -309,6 +309,22 @@ describe("removed conversation_purposes table (schema 15)", () => {
 		expect(tableNames(db)).not.toContain("conversation_purposes");
 		expect(rowCounts(db, kept)).toEqual(before);
 		db.close();
+	});
+});
+
+describe("expired handoff marker (schema 16)", () => {
+	test("a version-15 ledger gains expired_handed_at on open and stamps to 16", () => {
+		open().close();
+		const old = new Database(path);
+		old.run("ALTER TABLE deliveries DROP COLUMN expired_handed_at");
+		old.run("PRAGMA user_version = 15");
+		old.close();
+		open().close();
+		expect(userVersion(path)).toBe(SCHEMA_VERSION);
+		const db = new Database(path, { readonly: true });
+		const columns = (db.query("PRAGMA table_info(deliveries)").all() as Array<{ name: string }>).map((c) => c.name);
+		db.close();
+		expect(columns).toContain("expired_handed_at");
 	});
 });
 
