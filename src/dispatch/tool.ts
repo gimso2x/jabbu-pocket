@@ -293,7 +293,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 			host !== "local" &&
 			!herdrOn &&
 			!isSshOmpHost(hostEntry) &&
-			!(hostEntry === undefined && workerOn)
+			!(hostEntry === undefined && hasSshOmpHost(hosts))
 		)
 			throw new Error(HERDR_OFF_MESSAGE);
 		// A name, cwd, taskSpec or host is a worker argument: the simple path would drop it and claim a one-shot print.
@@ -382,7 +382,6 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 				task,
 				force: params.force === true,
 				herdrOn,
-				workerOn,
 				hosts,
 				dispatchPool: deps.dispatchPool?.(),
 				laneLand: deps.laneLand?.(),

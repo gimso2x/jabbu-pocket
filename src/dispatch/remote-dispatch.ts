@@ -12,7 +12,13 @@ import type { NewTaskSpec } from "../tasks/docs";
 import { pickTaskHost } from "../tasks/host-picker";
 import { notePrompt } from "../tasks/prompt-notes";
 import { applyRiskFloor } from "../tasks/risk-floor";
-import { isSshOmpHost, type SshOmpRow, sshOmpHostOptions, sshOmpRuntime } from "../tasks/ssh-omp-runtime";
+import {
+	hasSshOmpHost,
+	isSshOmpHost,
+	type SshOmpRow,
+	sshOmpHostOptions,
+	sshOmpRuntime,
+} from "../tasks/ssh-omp-runtime";
 import { resolveAgyWorker, resolveWorkerTier } from "../tasks/worker-tier";
 import type { BoardLinkResolver } from "./board";
 import {
@@ -125,7 +131,6 @@ export interface NewTaskSpecDispatchInput {
 	task: string | undefined;
 	force: boolean;
 	herdrOn: boolean;
-	workerOn: boolean;
 	hosts: Record<string, DispatchHostConfig> | undefined;
 	dispatchPool: DispatchPoolConfig | undefined;
 	laneLand: Record<string, LaneLandRepoConfig> | undefined;
@@ -143,7 +148,7 @@ export interface NewTaskSpecDispatchInput {
 
 /** Picks target host (`dispatchPool` / explicit / `local`), runs safety checks and starts a new `[TASK]`. */
 export async function dispatchNewTaskSpec(input: NewTaskSpecDispatchInput): Promise<string> {
-	const { rawHost, spec, workerKind, task, force, herdrOn, workerOn, hosts, taskDeps } = input;
+	const { rawHost, spec, workerKind, task, force, herdrOn, hosts, taskDeps } = input;
 	const picked = await pickTaskHost({
 		requestedHost: rawHost,
 		specRepo: spec.repo,
@@ -172,7 +177,7 @@ export async function dispatchNewTaskSpec(input: NewTaskSpecDispatchInput): Prom
 		resolvedHost !== null &&
 		!herdrOn &&
 		!isSshOmpHost(resolvedHostEntry) &&
-		!(resolvedHostEntry === undefined && workerOn)
+		!(resolvedHostEntry === undefined && hasSshOmpHost(hosts))
 	) {
 		throw new Error(input.herdrOffMessage);
 	}
