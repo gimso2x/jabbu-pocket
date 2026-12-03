@@ -29,7 +29,7 @@ export interface DaemonOptions {
 	/** Id of this daemon boot (also written to the lock file). */
 	bootId: string;
 	clock?: MailboxClock;
-	/** Test seam: monotonic clock (ms) paired with `clock` when exercising wall-clock jumps in `GateSweep`. */
+	/** Monotonic clock (ms) paired with `clock`: production wires `performance.now()` so a backward wall jump neither masks a dead sweep nor pauses gate evaluation; tests inject a fake to exercise wall-clock jumps in `GateSweep`. */
 	monoNow?: () => number;
 	crash?: (point: CrashPoint) => void;
 	sweepMs?: number;

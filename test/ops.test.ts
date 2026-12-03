@@ -1127,6 +1127,9 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 			config: home.config,
 			channels: [discordBinding(transport)],
 			clock,
+			// The fake clock is wall and mono at once: without this the gate sweep would read the real
+			// performance.now(), and a fake-clock advance would look like a clock jump (r48 F1/F2).
+			monoNow: () => clock.now(),
 			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
 			ompVersion: "omp-test 0",
 			bootId: "boot",
