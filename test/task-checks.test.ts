@@ -652,8 +652,15 @@ describe("host runCheck / headOf", () => {
 		const { calls, run } = recorder({ stdout: `${bytes.toString("base64")}\n` });
 		const ops = createTaskHostOps({ sshTarget: "wsl", run });
 		expect(await ops.readBytes("/r/wt/bin.dat")).toEqual({ ok: true, value: bytes });
-		expect(calls[0]?.cmd.slice(-4)).toEqual(["--", "wsl", "base64", "/r/wt/bin.dat"]);
-		const missing = createTaskHostOps({ sshTarget: "wsl", run: recorder({ code: 1 }).run });
+		// The symlink guard runs first; the read itself is the second call.
+		expect(calls[0]?.cmd.slice(-4)).toEqual(["test", "!", "-L", "/r/wt/bin.dat"]);
+		expect(calls[1]?.cmd.slice(-4)).toEqual(["--", "wsl", "base64", "/r/wt/bin.dat"]);
+		const missingRun: ProcessRunner = async (cmd) => {
+			if (cmd.includes("base64")) return { code: 1, stdout: "", timedOut: false };
+			if (cmd.includes("'test'")) return { code: 1, stdout: "", timedOut: false };
+			return { code: 0, stdout: "", timedOut: false };
+		};
+		const missing = createTaskHostOps({ sshTarget: "wsl", run: missingRun });
 		expect(await missing.readBytes("/r/wt/none")).toEqual({ ok: true, value: undefined });
 	});
 
@@ -1006,6 +1013,8 @@ describe("diff integrity of the task branch", () => {
 			].join("\n");
 			const run: ProcessRunner = async (cmd) => {
 				if (cmd.includes("'diff'")) return { code: 0, stdout: removal, timedOut: false };
+				// The symlink guard (`test ! -L`) answers "not a link" for every remote read.
+				if (cmd.includes("test") && cmd.includes("-L")) return { code: 0, stdout: "", timedOut: false };
 				if (cmd.at(-2) === "cat") {
 					const text = remoteFiles[cmd.at(-1) ?? ""];
 					return text === undefined

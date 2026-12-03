@@ -605,12 +605,13 @@ describe("host ops (fake runner)", () => {
 		expect(commands[2]).toEqual([...ssh, "test", "-e", "/r/repo-t-20261026-01"]);
 		const write = commands[3]?.at(-2) ?? "";
 		expect(write).toBe(
-			`mkdir -p /r/repo-t-20261026-01/docs/tasks/T && test ! -e /r/repo-t-20261026-01/docs/tasks/T/spec.md && echo ${Buffer.from("안녕").toString("base64")} | base64 -d > /r/repo-t-20261026-01/docs/tasks/T/spec.md`,
+			`mkdir -p /r/repo-t-20261026-01/docs/tasks/T && test ! -e /r/repo-t-20261026-01/docs/tasks/T/spec.md && test ! -L /r/repo-t-20261026-01/docs/tasks/T/spec.md && echo ${Buffer.from("안녕").toString("base64")} | base64 -d > /r/repo-t-20261026-01/docs/tasks/T/spec.md`,
 		);
-		expect(commands[4]).toEqual([...ssh, "cat", "/r/x/spec.md"]);
-		expect(commands[5]?.slice(7)).toEqual(["chmod", "-R", "u+w", "--", "/r/wt", "2>&1"]);
-		expect(commands[6]?.slice(7, 12)).toEqual(["git", "-C", "/r/repo", "worktree", "remove"]);
-		expect(commands[7]?.slice(7)).toEqual(["git", "-C", "/r/repo", "branch", "-D", "task/T-20261026-01", "2>&1"]);
+		expect(commands[4]).toEqual([...ssh, "test", "!", "-L", "/r/x/spec.md"]);
+		expect(commands[5]).toEqual([...ssh, "cat", "/r/x/spec.md"]);
+		expect(commands[6]?.slice(7)).toEqual(["chmod", "-R", "u+w", "--", "/r/wt", "2>&1"]);
+		expect(commands[7]?.slice(7, 12)).toEqual(["git", "-C", "/r/repo", "worktree", "remove"]);
+		expect(commands[8]?.slice(7)).toEqual(["git", "-C", "/r/repo", "branch", "-D", "task/T-20261026-01", "2>&1"]);
 	});
 
 	test("remote: the docs commit message reaches the remote shell as one word", async () => {
@@ -656,7 +657,11 @@ describe("host ops (fake runner)", () => {
 		await expect(down.commitOnTaskBranch(commitInput)).rejects.toThrow("unreachable");
 		const timedOut = createTaskHostOps({ sshTarget: "wsl", run: recorder(() => ({ code: null, timedOut: true })).run });
 		expect((await timedOut.readFile("/r/a")).ok).toBe(false);
-		const missing = createTaskHostOps({ sshTarget: "wsl", run: recorder(() => ({ code: 1 })).run });
+		// The guard answers "not a link"; the read and its `test -e` probe both fail, so the file is missing.
+		const missing = createTaskHostOps({
+			sshTarget: "wsl",
+			run: recorder((cmd) => (cmd.includes("-L") ? { code: 0 } : { code: 1 })).run,
+		});
 		expect(await missing.readFile("/r/a")).toEqual({ ok: true, value: undefined });
 		expect(await missing.commitOnTaskBranch(commitInput)).toBe("missing");
 	});
