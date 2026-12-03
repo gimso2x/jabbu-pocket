@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { errorText } from "../channel/text";
 import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import { sessionDirFor } from "../core/origin";
 import { chatOriginKey, parseChatOrigin } from "../core/origin-key";
@@ -112,7 +113,10 @@ async function executeOpenThread(
 	if (inserted) dispatchPending(ctx, threadOrigin);
 
 	ctx.log.info("inline_thread_handoff", { from: originKey, to: threadOrigin, thread: threadRef, inserted });
-	const link = await port.permalink(ref).catch(() => undefined);
+	const link = await port.permalink(ref).catch((error: unknown) => {
+		ctx.log.warn("permalink_failed", { origin: originKey, thread: threadRef, error: errorText(error) });
+		return undefined;
+	});
 	const suffix = link === undefined ? "" : `, ${link}`;
 	return inserted
 		? `thread opened and handed off to isolated session ${threadOrigin} (thread ${threadRef}${suffix}); stop work in this channel turn and reply briefly that work continues in this thread`

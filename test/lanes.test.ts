@@ -33,6 +33,7 @@ import { collectGates } from "../src/ops/gates";
 import { IDLE_HOST_LOAD } from "../src/ops/host-resources";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
+import type { TaskHostOps } from "../src/tasks/host";
 import {
 	CHANNEL,
 	discordBinding,
@@ -109,6 +110,9 @@ function harness(
 		requestApproval?: LaneManagerDeps["requestApproval"];
 		/** True for a core message whose route must fail (the mailbox refusing it). */
 		routeFails?: (record: InboundRecord) => boolean;
+
+		/** Worktree host operations; absent: the real git worktree ops. */
+		hostOps?: LaneManagerDeps["hostOps"];
 	} = {},
 ): Harness {
 	let now = START;
@@ -175,6 +179,7 @@ function harness(
 		...(options.laneModels === undefined ? {} : { laneModels: () => options.laneModels }),
 		...(options.idStart === undefined ? {} : { idStart: options.idStart }),
 		...(options.requestApproval === undefined ? {} : { requestApproval: options.requestApproval }),
+		...(options.hostOps === undefined ? {} : { hostOps: options.hostOps }),
 	});
 	return {
 		manager,
@@ -443,6 +448,42 @@ describe("lane start and registry", () => {
 		const lane = await h.manager.start({ title: "Demo task", cwd: cwdOf(), channel: CHANNEL });
 		await h.settle();
 		expect(lane.status).toBe("working");
+	});
+
+	test("a failed start whose worktree cleanup also fails still throws the start error and logs the leftover", async () => {
+		const removed: Array<{ repo: string; worktree: string; branch: string }> = [];
+		const ops: TaskHostOps = {
+			readFile: async () => ({ ok: true, value: undefined }),
+			readBytes: async () => ({ ok: true, value: undefined }),
+			readPlan: async () => ({ ok: true, value: undefined }),
+			removeRecords: async () => undefined,
+			commitOnTaskBranch: async () => "ok",
+			pathExists: async () => ({ ok: true, value: true }),
+			// Claims the worktree without creating one, so reading its HEAD fails the start after `created`.
+			createWorktree: async () => ({ ok: true, value: null }),
+			removeWorktree: async (input) => {
+				removed.push(input);
+				throw new Error("worktree locked");
+			},
+			writeFile: async () => ({ ok: false, error: "read-only" }),
+			commitDocs: async () => ({ ok: false, error: "read-only" }),
+			runCheck: async () => {
+				throw new Error("no checks in this test");
+			},
+			headOf: async () => {
+				throw new Error("no head in this test");
+			},
+			branchDiff: async () => ({ ok: false, error: "read-only" }),
+		};
+		const h = harness({ hostOps: ops });
+		await expect(h.manager.start({ title: "Demo task", cwd: cwdOf(), channel: CHANNEL })).rejects.toThrow(
+			"cannot read HEAD",
+		);
+		expect(removed).toHaveLength(1);
+		const cleanup = h.logs.filter((line) => line.includes("event=lane_worktree_cleanup_failed"));
+		expect(cleanup).toHaveLength(1);
+		expect(cleanup[0]).toContain(`worktree=${removed[0]?.worktree}`);
+		h.close();
 	});
 
 	test("start posts `🔄 title`, a `⏳` status message, a registry row and the first prompt", async () => {

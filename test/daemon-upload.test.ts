@@ -8,6 +8,7 @@ import type { DaemonIpcHost } from "../src/daemon/daemon-ipc";
 import { handleIpc } from "../src/daemon/daemon-ipc";
 import type { DaemonTaskLanding } from "../src/daemon/daemon-task-land";
 import { handleUploadIpc } from "../src/daemon/daemon-upload";
+import { startIpcServer } from "../src/daemon/ipc";
 import { DiscordChannel } from "../src/discord/channel";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
@@ -24,6 +25,7 @@ let tempDirs: string[];
 let homeDir: string;
 let workspaceDir: string;
 let transport: FakeDiscordTransport;
+let channel: DiscordChannel;
 let ctx: DaemonContext;
 let logs: string[];
 
@@ -43,7 +45,7 @@ beforeEach(() => {
 	transport = new FakeDiscordTransport({ botUserId: BOT });
 	transport.setChannel({ id: CH, type: 0, guildId: GUILD });
 	transport.setChannel({ id: THREAD, type: 11, guildId: GUILD, parentId: CH });
-	const channel = new DiscordChannel(transport, { ownerUserId: OWNER });
+	channel = new DiscordChannel(transport, { ownerUserId: OWNER });
 	const log = createLogger({ sink: (line) => logs.push(line), clock: { now: () => 0 }, redact });
 	ctx = {
 		options: { config: { homeDir, workspaceDir } },
@@ -81,6 +83,22 @@ describe("daemon upload IPC", () => {
 		expect(uploads[0]?.channelId).toBe(THREAD);
 		expect(uploads[0]?.content).not.toContain(fakeToken);
 		expect(logs.some((line) => line.includes("file_uploaded"))).toBe(true);
+	});
+
+	test("a permalink failure still returns fileId without url, and logs permalink_failed", async () => {
+		const reportPath = join(workspaceDir, "eval.md");
+		writeFileSync(reportPath, "# evaluation\n", "utf8");
+		// Warm the channel cache so the upload's own lookup does not consume the queued failure.
+		await channel.channelInfo(THREAD);
+		transport.failNext.getChannel = [new Error("discord read failed")];
+		const reply = (await handleUploadIpc(ctx, {
+			origin: `discord/ch/${CH}/t/${THREAD}`,
+			path: "eval.md",
+		})) as { ok?: boolean; fileId?: string; url?: string };
+		expect(reply.ok).toBe(true);
+		expect(typeof reply.fileId).toBe("string");
+		expect(reply.url).toBeUndefined();
+		expect(logs.some((line) => line.includes("permalink_failed"))).toBe(true);
 	});
 
 	test("refuses files inside secrets or containing token-like secret strings without calling uploadFile", async () => {
@@ -134,6 +152,32 @@ describe("jabbu-pocket upload CLI", () => {
 			expect(stderrText).toContain("no config.json");
 		} finally {
 			process.stderr.write = origErr;
+		}
+	});
+
+	test("a successful upload without a message link warns on stderr but still exits 0", async () => {
+		writeFileSync(join(homeDir, "config.json"), "{}\n");
+		const server = startIpcServer(join(homeDir, "jabbu.sock"), async () => ({ ok: true, fileId: "999" }));
+		const origOut = process.stdout.write.bind(process.stdout);
+		const origErr = process.stderr.write.bind(process.stderr);
+		let stdoutText = "";
+		let stderrText = "";
+		process.stdout.write = ((chunk: string | Uint8Array) => {
+			stdoutText += typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk);
+			return true;
+		}) as typeof process.stdout.write;
+		process.stderr.write = ((chunk: string | Uint8Array) => {
+			stderrText += typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk);
+			return true;
+		}) as typeof process.stderr.write;
+		try {
+			expect(await uploadCommand(["--origin", `discord/ch/${CH}`, "--path", "eval.md"], homeDir)).toBe(0);
+			expect(stdoutText).toBe("uploaded fileId=999\n");
+			expect(stderrText).toContain("upload: uploaded but the message link could not be built (fileId=999)");
+		} finally {
+			process.stdout.write = origOut;
+			process.stderr.write = origErr;
+			server.stop();
 		}
 	});
 });

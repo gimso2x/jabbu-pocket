@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ChannelPort } from "../src/channel/port";
 import { Daemon } from "../src/daemon/daemon";
+import type { DaemonContext } from "../src/daemon/daemon-context";
+import { buildOpenThreadTool } from "../src/daemon/daemon-thread-handoff";
 import type { DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { buildFloorsPrompt } from "../src/safety/prompt";
+import { openStore } from "../src/store/db";
 import {
 	CHANNEL as CH,
 	OWNER_DM as DM,
@@ -16,6 +22,7 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
+import { registryOf } from "./helpers/channels";
 
 const OTHER_CH = "222222222222222222";
 const PEER = "900000000000000001";
@@ -128,6 +135,66 @@ describe("jabbu_open_thread availability & prompt surface", () => {
 		});
 		expect(started.hostToolsFor(inlineOrigin).map((t) => t.name)).not.toContain("jabbu_open_thread");
 		expect(started.floorsSurfaceFor(inlineOrigin).inlineChannel).toBeUndefined();
+	});
+});
+
+describe("jabbu_open_thread permalink failure", () => {
+	test("a permalink failure still hands off, without a link, and logs permalink_failed", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-handoff-permalink-"));
+		try {
+			const logs: string[] = [];
+			const log = createLogger({ sink: (line) => logs.push(line), clock: { now: () => Date.now() }, redact });
+			const store = openStore({
+				timezone: "Asia/Seoul",
+				path: join(dir, "jabbu.db"),
+				clock: { now: () => Date.now() },
+				redact,
+			});
+			try {
+				const originKey = `discord/ch/${CH}`;
+				const threadRef = `${CH}:${sf(7001)}`;
+				const port: ChannelPort = {
+					platform: "discord",
+					post: async () => {
+						throw new Error("unused");
+					},
+					edit: async () => undefined,
+					react: async () => undefined,
+					uploadFile: async () => {
+						throw new Error("unused");
+					},
+					permalink: async () => {
+						throw new Error("discord read failed");
+					},
+					mentionUser: (userId) => `<@${userId}>`,
+					openThread: async () => undefined,
+				};
+				const ctx = {
+					options: { config: { homeDir: dir, channels: { discord: { inlineReplyChannels: [CH] } } } },
+					channels: registryOf(port),
+					log,
+					store,
+					router: undefined,
+				} as unknown as DaemonContext;
+				store.ensureOrigin(originKey, join(dir, "sessions", "ch"));
+				store.recordInbound({
+					originKey,
+					platformMessageId: `${CH}:${sf(7001)}`,
+					textRef: "원본 요청",
+					threadRef,
+				});
+				const [tool] = buildOpenThreadTool(ctx, originKey);
+				if (tool === undefined) throw new Error("jabbu_open_thread missing");
+				const reply = await tool.execute({ title: "분석" }, { signal: new AbortController().signal });
+				expect(reply).toContain("handed off");
+				expect(reply).not.toContain("https://");
+				expect(logs.some((line) => line.includes("permalink_failed"))).toBe(true);
+			} finally {
+				store.close();
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
 
