@@ -248,7 +248,7 @@ export async function startTask(deps: TaskDispatchDeps, input: TaskStartInput): 
 	const git = { repo: row.repo, worktree: row.worktree, branch: row.branch };
 	let worktreeCreated = false,
 		recorded = false;
-	let paneId = "";
+	let started: TaskStartResult | undefined;
 	let base: BaseInfo | undefined;
 	const fail = async (error: string): Promise<string> => {
 		let cleanupError: string | undefined;
@@ -310,21 +310,20 @@ export async function startTask(deps: TaskDispatchDeps, input: TaskStartInput): 
 			roleSoul: taskSoulOf(deps),
 			...promptClockOf(deps),
 		});
-		const started = await startAgent(deps, row, prompt, true);
+		started = await startAgent(deps, row, prompt, true);
 		if (!started.ok && started.unconfirmed !== true) return await fail(started.error);
-		paneId = started.ok ? started.paneId : "";
 	} catch (error) {
 		return await fail(error instanceof Error ? error.message : String(error));
 	}
 
 	deps.log.info("task_started", { task: row.taskId, host: row.host, agent: row.agent });
-	const link = await cardLink(deps, row, paneId);
+	const link = await cardLink(deps, row, started?.ok === true ? started.paneId : "");
 	const posted = await postToThread(deps.channels, deps.log, threadRef, buildAcceptedCard(row, spec, link, base));
 	await setStatusReaction(deps.channels, deps.log, threadRef, "working", []);
 	const where = `${row.host ?? "local"}:${row.worktree}`;
 	const workerText = workerLine(row);
 	return [
-		`${row.taskId} 등록·시작했습니다${paneId === "" ? "(시작 확인 안 됨 — 스윕이 지켜봅니다)" : ""} (워크트리 ${where}, branch ${row.branch}, 에이전트 ${row.agent}, 기준 문서 ${docsDirOf(row)}).`,
+		`${row.taskId} 등록·시작했습니다${started?.ok === false ? "(시작 확인 안 됨 — 스윕이 지켜봅니다)" : ""} (워크트리 ${where}, branch ${row.branch}, 에이전트 ${row.agent}, 기준 문서 ${docsDirOf(row)}).`,
 		...(workerText === undefined ? [] : [workerText]),
 		...(worker.note === undefined ? [] : [worker.note]),
 		...(capacity?.warning === undefined ? [] : [capacity.warning]),
