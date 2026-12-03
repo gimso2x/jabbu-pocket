@@ -31,6 +31,7 @@ async function startedClient(
 		hostTools?: RpcHostTool[];
 		onUnreadable?: (line: string) => void;
 		onMalformedToolCall?: (frame: string) => void;
+		requestTimeoutMs?: number;
 	} = {},
 ) {
 	const client = new OmpRpcClient({
@@ -586,6 +587,31 @@ describe("session commands", () => {
 			await expect(driver.setThinking("high")).rejects.toBeInstanceOf(OmpDriverError);
 		} finally {
 			await driver.stop();
+		}
+	});
+
+	test("a prompt response without an id is dropped, not admitted as an empty opRef (r47 D-F6 refuted)", async () => {
+		const peer = new FakeOmpPeer();
+		peer.replies.set("prompt", () => "hold");
+		const client = await startedClient(peer, { requestTimeoutMs: 300 });
+		try {
+			const result = client.prompt("hi");
+			const command = await peer.command((c) => c.type === "prompt");
+			expect(command.id).toMatch(/^req_/);
+			// No id: the dispatch drops the frame, so the request times out instead of resolving with "".
+			peer.push({ type: "response", command: "prompt", success: true, data: { agentInvoked: true } });
+			const settled = await within(
+				result.then(
+					(value) => ({ ok: true as const, value }),
+					(caught: unknown) => ({ ok: false as const, error: caught }),
+				),
+				5000,
+				"prompt settles",
+			);
+			expect(settled.ok).toBe(false);
+			if (!settled.ok) expect((settled.error as { code?: string })?.code).toBe("request_timeout");
+		} finally {
+			await client.stop();
 		}
 	});
 
