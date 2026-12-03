@@ -179,8 +179,10 @@ describe("a rendered systemd unit carries a hostile path as one quoted word", ()
 		const text = renderUnit("jabbu-x.service", template, { bun, repoDir, home });
 		const execLine = text.split("\n").find((line) => line.startsWith("ExecStart=")) as string;
 		// A word of plain characters goes out bare; a hostile one is wrapped so systemd never splits it at a space, and
-		// the two characters systemd itself reads inside double quotes (`\` and `"`) are escaped.
-		expect(execLine).toBe(`ExecStart=${bun} --no-env-file "${`${repoDir}/src/main.ts`.replace(/[\\"]/g, "\\$&")}"`);
+		// the characters systemd itself reads inside double quotes (`\`, `"` and `$`) are escaped — `$` is doubled, so
+		// a `${VAR}` in the path reaches the program literally instead of expanding.
+		const escaped = `${repoDir}/src/main.ts`.replace(/[\\"]/g, "\\$&").replace(/\$/g, () => "$$");
+		expect(execLine).toBe(`ExecStart=${bun} --no-env-file "${escaped}"`);
 		// systemd splits a directive at unquoted whitespace: every space of the line is inside the quoted word or
 		// between the three words, and the quoted word comes back whole.
 		const words: string[] = [];
@@ -205,7 +207,8 @@ describe("a rendered systemd unit carries a hostile path as one quoted word", ()
 		}
 		if (current !== "") words.push(current);
 		expect(quoted).toBe(false);
-		expect(words).toEqual([`ExecStart=${bun}`, "--no-env-file", `${repoDir}/src/main.ts`]);
+		// The word comes back whole; the `$$` in it is systemd's literal-dollar escape, collapsed back to `$` on read.
+		expect(words).toEqual([`ExecStart=${bun}`, "--no-env-file", `${repoDir.replace(/\$/g, () => "$$")}/src/main.ts`]);
 		// The name is carried whole, not interpreted: nothing in it ran in this directory.
 		expect(shellSideEffects(dir)).toEqual([]);
 	});
