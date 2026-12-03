@@ -154,6 +154,16 @@ describe("cacheCallOf", () => {
 		expect(cacheCallOf({ role: "assistant" }, T0)).toBeUndefined();
 		expect(cacheCallOf(undefined, T0)).toBeUndefined();
 	});
+
+	test("an agy message sums a whole turn's model steps, so it is no call", () => {
+		const message = {
+			role: "assistant",
+			provider: "agy",
+			model: "gemini-pro-orchestrator-neon",
+			usage: { input: 40_000, output: 2_000, cacheRead: 12_809_950, cacheWrite: 0 },
+		};
+		expect(cacheCallOf(message, T0)).toBeUndefined();
+	});
 });
 
 describe("notices", () => {
@@ -169,6 +179,9 @@ describe("notices", () => {
 		expect(
 			formatCacheMissNotice({ reason: "unexplained", cacheWrite: 312_000, costCacheWrite: 0, missedTokens: 302_000 }),
 		).toBe("⚠️ 프롬프트 캐시 재작성 312k 토큰 — 원인 unexplained");
+		expect(
+			formatCacheMissNotice({ reason: "unexplained", cacheWrite: 0, costCacheWrite: 0, missedTokens: 302_000 }),
+		).toBe("⚠️ 프롬프트 캐시 미스 302k 토큰 — 원인 unexplained");
 	});
 
 	test("cold cache line: context size, idle hours, estimated cost when known", () => {

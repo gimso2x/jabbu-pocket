@@ -1,6 +1,12 @@
 import type { OmpUsage } from "./driver";
 import { isRecord } from "./type-guards";
 
+/**
+ * Provider of the assistant entries the agy drivers write. Their `usage` sums every model step of one prompt reply
+ * (one jabbu turn), not one model call.
+ */
+export const AGY_PROVIDER = "agy";
+
 // ---- ACP payloads ----
 
 /** One `configOptions` entry (`model`, `thought_level`, `mode`) with its offered values. */
