@@ -285,7 +285,7 @@ describe("the cache monitor reads only well-formed usage", () => {
 				cacheWrite: 0,
 				costCacheWrite: Number.NaN,
 			}),
-		).toBe("⚠️ 프롬프트 캐시 재작성 — 원인 unexplained");
+		).toBe("⚠️ 프롬프트 캐시 미스 — 원인 unexplained");
 		expect(
 			formatCacheMissNotice({ reason: "unexplained", missedTokens: -1, cacheWrite: 302_000, costCacheWrite: -2 }),
 		).toBe("⚠️ 프롬프트 캐시 재작성 302k 토큰 — 원인 unexplained");

@@ -10,17 +10,19 @@ export const isCount = (value: unknown): value is number =>
 
 const kTokens = (tokens: number): string => `${Math.round(tokens / 1000)}k`;
 
-/** Thread line for a large unexpected miss. */
+/** Thread line for a large unexpected miss: "재작성" with the tokens written back, else "미스" with the tokens not read. */
 export function formatCacheMissNotice(miss: {
 	reason: string;
 	missedTokens: number;
 	cacheWrite: number;
 	costCacheWrite: number;
 }): string {
-	const size = [miss.cacheWrite, miss.missedTokens].find((n) => isCount(n) && n > 0);
+	const rewritten = isCount(miss.cacheWrite) && miss.cacheWrite > 0;
+	const missed = isCount(miss.missedTokens) ? miss.missedTokens : 0;
+	const size = rewritten ? miss.cacheWrite : missed;
 	const cost = isCount(miss.costCacheWrite) && miss.costCacheWrite > 0 ? `(≈$${miss.costCacheWrite.toFixed(2)})` : "";
-	const tokens = size === undefined ? "" : ` ${kTokens(size)} 토큰`;
-	return `⚠️ 프롬프트 캐시 재작성${tokens}${cost} — 원인 ${miss.reason}`;
+	const tokens = size === 0 ? "" : ` ${kTokens(size)} 토큰`;
+	return `⚠️ 프롬프트 캐시 ${rewritten ? "재작성" : "미스"}${tokens}${cost} — 원인 ${miss.reason}`;
 }
 
 /** Thread line for a new turn on a cold cache; the cost part is left out when the price is unknown. */
