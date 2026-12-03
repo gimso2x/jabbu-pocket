@@ -124,14 +124,17 @@ describe("headlessRuntime (AC-2)", () => {
 		expect(new Set(mailbox.calls.routed.map((r) => r.platformMessageId)).size).toBe(2);
 	});
 
-	test("a failed route is logged, not thrown, and the call still reports delivery", async () => {
+	test("r42 F8: a failed route makes prompt() report failure (not delivery); start still reports at once", async () => {
 		const mailbox = fakeMailbox();
 		mailbox.calls.failRoute = new Error("mailbox closed");
 		const warned: string[] = [];
 		const runtime = headlessRuntime(mailbox.port, (event) => warned.push(event));
-		expect(await runtime.prompt(row, "재촉")).toEqual({ ok: true });
-		for (let tick = 0; tick < 3; tick++) await Promise.resolve(); // let the rejected route reach its catch
+		expect(await runtime.prompt(row, "재촉")).toEqual({ ok: false, error: "Error: mailbox closed" });
 		expect(warned).toEqual(["task_send_failed"]);
+		// `start` stays fire-and-forget: it reports at once and only logs the failed send.
+		expect(await runtime.start(row, "시작해")).toEqual({ ok: true, paneId: "" });
+		for (let tick = 0; tick < 3; tick++) await Promise.resolve(); // let the rejected route reach its catch
+		expect(warned).toEqual(["task_send_failed", "task_send_failed"]);
 	});
 
 	test("read: the last assistant answer of the session file, redacted; no file or session reads as empty", async () => {

@@ -316,6 +316,37 @@ describe("[check: …] signals in the judgement", () => {
 		expect(reminders.filter((text) => text === blockedChecksPassHead(true))).toHaveLength(1);
 	});
 
+	test("r42 F3: a blocked-only task with a stub diff gets no blockedChecksPassHead; a clean diff still sets it", async () => {
+		const t = task([`bun test가 통과한다 ${BUN_TEST}`]);
+		const dir = docsDirOf(t.row);
+		const progress = t.files[`${dir}/PROGRESS.md`] ?? "";
+		const blocked = {
+			...t.files,
+			[`${dir}/PROGRESS.md`]: progress
+				.replace("status: working", "status: blocked")
+				.replace("blocked_reason:", "blocked_reason: npm: command not found"),
+		};
+		const stub = [
+			"diff --git a/src/rotate.ts b/src/rotate.ts",
+			"--- a/src/rotate.ts",
+			"+++ b/src/rotate.ts",
+			"@@ -1,0 +1,2 @@",
+			"+const size = 10; // TODO pick the real limit",
+			'+export function rotate(): never { throw new Error("not implemented"); }',
+		].join("\n");
+		const held = await evaluateTask(t.row, fakeHost(blocked, { diff: { ok: true, value: stub } }).ops, cache());
+		expect(held.ok && held.judgement.blockedChecksPassHead).toBeUndefined();
+		expect(held.ok && held.judgement.problems).toContainEqual(expect.stringMatching(/^무결성 stub_implementation: /));
+		const clean = [
+			"--- /dev/null",
+			"+++ b/src/rotate.ts",
+			"@@ -0,0 +1 @@",
+			"+export const rotate = (size: number): number => size;",
+		].join("\n");
+		const freed = await evaluateTask(t.row, fakeHost(blocked, { diff: { ok: true, value: clean } }).ops, cache());
+		expect(freed.ok && freed.judgement).toMatchObject({ blocked: true, blockedChecksPassHead: HEAD_A });
+	});
+
 	test("a timed-out check is inconclusive and never reused: the next call runs it again, other results stay", async () => {
 		let timedOut = true;
 		const host = fakeHost(

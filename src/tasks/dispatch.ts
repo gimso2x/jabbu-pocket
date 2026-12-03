@@ -7,7 +7,7 @@ import { type HerdrRunnerOptions, herdrRemoteStart, herdrStartAgent, type Proces
 import { type DiskView, diskHeadroom, type HostLoadReader } from "../ops/host-resources";
 import type { SessionCeilingGate } from "../ops/host-sessions";
 import type { QuotaRefusalCheck } from "../ops/quota-gate";
-import { type StartCapacity, startCapacity } from "../ops/start-capacity";
+import { startCapacity } from "../ops/start-capacity";
 import { redact } from "../redact";
 import { buildWorkerFloorsPrompt } from "../safety/prompt";
 import type { PersonaFiles } from "../safety/prompt-files";
@@ -95,8 +95,7 @@ export interface TaskDispatchDeps {
 function hostEntryOf(deps: TaskDispatchDeps, host: string | null): HostEntry | undefined {
 	if (host === null) return undefined;
 	// Own keys only: `constructor`/`__proto__` are not configured hosts.
-	const hosts = deps.dispatchHosts;
-	const entry = hosts !== undefined && Object.hasOwn(hosts, host) ? hosts[host] : undefined;
+	const entry = Object.hasOwn(deps.dispatchHosts ?? {}, host) ? deps.dispatchHosts?.[host] : undefined;
 	if (entry === undefined) {
 		const known = Object.keys(deps.dispatchHosts ?? {}).join(", ") || "없음";
 		throw new Error(`알 수 없는 호스트: ${host} (등록된 호스트: ${known})`);
@@ -191,37 +190,32 @@ async function cardLink(deps: TaskDispatchDeps, row: TaskRow, paneId: string): P
 	return deps.boardLink === undefined || row.runtime !== "herdr" ? undefined : deps.boardLink(row.host, paneId);
 }
 
+interface TaskStartInput {
+	spec: NewTaskSpec;
+	task: string | undefined;
+	host: string | null;
+	worker: WorkerTier;
+	/** The owner ordered forcing past a tight host: a refusal passes only on an owner-card confirmation (the load warning still shows). */
+	force?: boolean;
+}
+
 /** New task: ID → worktree → four docs → agent → card and ⏳; rolls back on pre-agent failure. */
-export async function startTask(
-	deps: TaskDispatchDeps,
-	input: {
-		spec: NewTaskSpec;
-		task: string | undefined;
-		host: string | null;
-		worker: WorkerTier;
-		/** The owner ordered forcing past a tight host: a refusal passes only on an owner-card confirmation (the load warning still shows). */
-		force?: boolean;
-	},
-): Promise<string> {
+export async function startTask(deps: TaskDispatchDeps, input: TaskStartInput): Promise<string> {
 	const { spec, host, worker } = input;
 	if (input.task === undefined || input.task === "") throw new Error("신규 taskSpec에는 task(지시문)가 필요합니다");
 	const threadRef = deps.threadRef();
 	const parsed = threadRef === undefined ? undefined : parseThreadRef(threadRef);
-	if (threadRef === undefined || parsed === undefined || parsed.threadTs === TOP_LEVEL_TS) {
+	if (threadRef === undefined || parsed === undefined || parsed.threadTs === TOP_LEVEL_TS)
 		throw new Error("taskSpec은 [TASK] 요청이 온 채팅 스레드 안에서만 쓸 수 있습니다(현재 스레드를 알 수 없음)");
-	}
 	hostEntryOf(deps, host); // unknown host fails before anything is reserved
 	// `force` is the model's claim the owner ordered it: each refusal asks the owner on a card; without a confirmer the force is refused.
 	const forceConfirmed = (reasons: readonly string[]): Promise<boolean> =>
 		input.force === true && deps.confirmForce !== undefined ? deps.confirmForce(reasons) : Promise.resolve(false);
 	const quotaHold = deps.quotaRefusal?.(worker.model ?? undefined);
 	// Quota and capacity are refused together: one owner card covers both, instead of asking twice.
-	let capacity: StartCapacity | undefined;
-	let disk: DiskView | undefined;
-	if (host === null) {
-		disk = (deps.diskHeadroom ?? diskHeadroom)(dirname(spec.repo));
-		capacity = startCapacity(deps.hostLoad, [disk], deps.hostSessions);
-	}
+	const disk = host === null ? (deps.diskHeadroom ?? diskHeadroom)(dirname(spec.repo)) : undefined;
+	const capacity =
+		host === null && disk !== undefined ? startCapacity(deps.hostLoad, [disk], deps.hostSessions) : undefined;
 	const refusals = [...(quotaHold === undefined ? [] : [quotaHold]), ...(capacity?.refusals ?? [])];
 	if (refusals.length > 0 && !(await forceConfirmed(refusals))) {
 		if (quotaHold !== undefined)
@@ -342,17 +336,26 @@ export async function startTask(
 	].join("\n");
 }
 
+/** In-flight resumes by task: a concurrent resume waits for the running one instead of prompting twice. */
+const resumeInFlight = new Map<string, Promise<string>>();
+interface TaskResumeInput {
+	id: string;
+	task: string | undefined;
+	host: string | null | undefined;
+	/** Resume on this worker instead of the registered one (`tier`/`worker` of the resume spec, resolved by the caller). */
+	switchTo?: WorkerTier;
+}
+
 /** Resume: a live agent gets the PROGRESS prompt, a missing one restarts in its worktree; the check never refuses it. */
-export async function resumeTask(
-	deps: TaskDispatchDeps,
-	input: {
-		id: string;
-		task: string | undefined;
-		host: string | null | undefined;
-		/** Resume on this worker instead of the registered one (`tier`/`worker` of the resume spec, resolved by the caller). */
-		switchTo?: WorkerTier;
-	},
-): Promise<string> {
+export function resumeTask(deps: TaskDispatchDeps, input: TaskResumeInput): Promise<string> {
+	const prev = resumeInFlight.get(input.id);
+	if (prev !== undefined) return prev;
+	const run = resumeTaskRun(deps, input);
+	resumeInFlight.set(input.id, run);
+	return run.finally(() => resumeInFlight.get(input.id) === run && resumeInFlight.delete(input.id));
+}
+
+async function resumeTaskRun(deps: TaskDispatchDeps, input: TaskResumeInput): Promise<string> {
 	const row = deps.ledger.get(input.id);
 	if (row === undefined) throw new Error(`등록된 작업이 아닙니다: ${input.id}`);
 	if (row.status === "done" || row.status === "cancelled")
@@ -361,17 +364,15 @@ export async function resumeTask(
 	// and the CI poll only watch review tasks, so nobody would notice the PR merging.
 	if (row.status === "review" && row.land?.state === "active")
 		return `재개 안 함: PR 착지 진행 중입니다(${row.land.prLand.branch}의 PR, CI 확인 중). 착지가 끝나거나 PR이 머지된 뒤 다시 재개하세요.`;
-	if (input.host !== undefined && input.host !== row.host) {
+	if (input.host !== undefined && input.host !== row.host)
 		throw new Error(`${row.taskId}는 ${row.host ?? "로컬"}에서 실행되는 작업입니다(host 불일치)`);
-	}
 	const runtime = runtimeOf(deps, row);
 	const ops = opsFor(deps, row.host);
 	const { check, restated } = await readResumeCheck(ops, row);
 	deps.log.info("task_resume_check", { task: row.taskId, findings: check.findings.length, notes: check.notes.length });
 	const alive = await runtime.exists(row);
 	if (!alive.ok) return `재개 실패: ${alive.error}`;
-	const w = input.switchTo;
-	const switchTo = w !== undefined && (w.model !== row.workerModel || w.tier !== row.tier) ? w : undefined;
+	const switchTo = input.switchTo;
 	const promptFor = (handoff?: string): string =>
 		buildTaskPrompt({
 			mode: "resume",
@@ -391,7 +392,7 @@ export async function resumeTask(
 	let link: string | undefined;
 	let switched: string | undefined;
 	let suffix = "";
-	if (switchTo !== undefined) {
+	if (switchTo !== undefined && (switchTo.model !== row.workerModel || switchTo.tier !== row.tier)) {
 		const outcome = await resumeOnOtherWorker(deps, { row, ops, runtime, alive: alive.exists, switchTo, promptFor });
 		if (typeof outcome === "string") return fail(outcome);
 		({ how, link, switched, suffix } = outcome);
@@ -478,13 +479,12 @@ async function resumeOnOtherWorker(
 		if (!closed.ok) return `재개 실패: 이전 워커를 닫지 못했습니다: ${closed.error}`;
 	}
 	const { tier, tierReason, workerModel: model, tierConfidence } = row;
-	const before = { tier, tierReason, model, tierConfidence };
 	const worker = { tier: switchTo.tier, tierReason: switchTo.tierReason, tierConfidence: null };
 	deps.ledger.setWorker(row.taskId, { ...worker, model: switchTo.model });
 	const next: TaskRow = { ...row, ...worker, workerModel: switchTo.model };
 	const started = await startAgent(deps, next, input.promptFor(brief));
 	if (!started.ok) {
-		deps.ledger.setWorker(row.taskId, before);
+		deps.ledger.setWorker(row.taskId, { tier, tierReason, model, tierConfidence });
 		deps.log.warn("task_resume_model_switch_failed", { task: row.taskId, from, to, error: started.error });
 		return `재개 실패: ${started.error} (${row.taskId} 워커는 원래 ${from}로 되돌렸습니다. 이전 워커는 이미 닫혔으니 다시 재개하면 원래 설정으로 뜹니다)`;
 	}

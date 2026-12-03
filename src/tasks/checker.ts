@@ -225,9 +225,10 @@ export async function checkTask(input: CheckInput): Promise<TaskJudgement> {
 	if (blocked)
 		problems.push(`PROGRESS.md status가 blocked입니다${progress?.blockedReason ? `: ${progress.blockedReason}` : ""}`);
 
-	// The diff is read only for an otherwise complete task, before any check process runs.
+	// The diff is read for an otherwise complete task, or a blocked-only one, before any check process runs.
 	const integrityWarnings: string[] = [];
-	if (problems.length === 0 && input.integrity !== undefined) {
+	const blockedOnly = blocked && problems.length === 1;
+	if ((problems.length === 0 || blockedOnly) && input.integrity !== undefined) {
 		const read = await input.integrity();
 		if ("error" in read) {
 			problems.push(`diff를 읽지 못해 무결성 검사를 미룹니다: ${redactThenClip(read.error, INTEGRITY_ERROR_MAX)}`);
@@ -238,11 +239,10 @@ export async function checkTask(input: CheckInput): Promise<TaskJudgement> {
 				oldBlockAt: read.oldBlockAt,
 				declared: `${input.spec ?? ""}\n${input.outcome ?? ""}\n${read.declared ?? ""}`,
 			});
-			for (const refusal of refusals) {
-				const line = `무결성 ${refusal.category}: ${refusal.excerpt.slice(0, INTEGRITY_EXCERPT_MAX)}`;
-				if (BLOCKING_INTEGRITY.has(refusal.category)) problems.push(line);
-				else integrityWarnings.push(line);
-			}
+			for (const refusal of refusals)
+				(BLOCKING_INTEGRITY.has(refusal.category) ? problems : integrityWarnings).push(
+					`무결성 ${refusal.category}: ${refusal.excerpt.slice(0, INTEGRITY_EXCERPT_MAX)}`,
+				);
 		}
 	}
 
@@ -254,14 +254,14 @@ export async function checkTask(input: CheckInput): Promise<TaskJudgement> {
 	// A task blocked with nothing else unmet still gets its checks run (cached per HEAD): a block caused by the check
 	// environment (a tool missing on the check PATH) clears on its own once the checks pass, instead of waiting for a
 	// manual resume. The result only marks the judgement; the block itself stays the agent's to lift.
-	const blockedOnly = blocked && problems.length === 1;
 	if (requests.length > 0 && (problems.length === 0 || blockedOnly) && input.runChecks !== undefined) {
 		const run = await input.runChecks(requests);
 		if ("pending" in run) {
 			// Not an unmet condition: the block (if any) is the only problem, and the worker is told nothing.
 			if (!blockedOnly) pendingChecks = run.pending;
 		} else if (blockedOnly) {
-			if (!("deferred" in run) && run.results.every((result) => result.ok)) blockedChecksPassHead = run.head;
+			if (!("deferred" in run) && run.results.every((result) => result.ok) && problems.length === 1)
+				blockedChecksPassHead = run.head;
 		} else if ("deferred" in run) problems.push(run.deferred);
 		else {
 			checkRun = run;
