@@ -264,7 +264,7 @@ export async function resolvePushTarget(
 		const url = await urlOf(externalPr.pushRemote);
 		if (url === undefined) return failed(`push 원격 ${externalPr.pushRemote}이 저장소에 없습니다.`);
 		const repo = githubRepoOfUrl(url);
-		if (repo !== undefined && !sameRepo(repo, `${login}/${name}`))
+		if (repo !== undefined && !sameRepo(repo, `${login}/${name}`) && !sameRepo(repo, externalPr.repo))
 			return failed(`push 원격 ${externalPr.pushRemote}(${repo})이(가) ${login}/${name} 포크가 아님 — push하지 않음`);
 		target = { login, remote: externalPr.pushRemote, url, fork: false };
 	} else {
