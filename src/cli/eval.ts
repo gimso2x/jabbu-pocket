@@ -65,7 +65,10 @@ export async function evalCommand(
 		process.stdout.write(`usage: jabbu-pocket\n${EVAL_USAGE}`);
 		return 0;
 	}
-	const concurrency = values.concurrency === undefined ? DEFAULT_CONCURRENCY : Number(values.concurrency);
+	let concurrency = DEFAULT_CONCURRENCY;
+	if (values.concurrency !== undefined) {
+		concurrency = /^\d+$/.test(values.concurrency) ? Number(values.concurrency) : Number.NaN;
+	}
 	if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > MAX_CONCURRENCY)
 		return fail(`--concurrency는 1~${MAX_CONCURRENCY}의 정수여야 함`);
 	let scenarios: ReturnType<typeof loadScenarios>;
