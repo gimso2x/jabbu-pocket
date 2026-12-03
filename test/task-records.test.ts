@@ -537,6 +537,8 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 		let exists = true;
 		const run: ProcessRunner = async (argv) => {
 			const words = argv.map((word) => word.replaceAll("'", ""));
+			// The symlink guard always answers "not a link" here; only the `test -e` probe follows `exists`.
+			if (words.includes("test") && words.includes("-L")) return { code: 0, stdout: "", timedOut: false };
 			if (words.includes("test")) return { code: exists ? 0 : 1, stdout: "", timedOut: false };
 			const cmd = words.find((word) => word === "cat" || word === "base64") ?? "cat";
 			return { code: 1, stdout: "", stderr: `${cmd}: ${doc}: Permission denied`, timedOut: false };
@@ -617,7 +619,10 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 			ok: true,
 			value: Buffer.from("hi"),
 		});
-		expect(calls).toHaveLength(1);
+		// The symlink guard is the first call; the base64 read is the second.
+		expect(calls).toHaveLength(2);
+		expect(calls[0]?.slice(-4)).toEqual(["test", "!", "-L", "/srv/work/file"]);
+		expect(calls[1]?.slice(-4)).toEqual(["--", "w.test", "base64", "/srv/work/file"]);
 	});
 });
 
