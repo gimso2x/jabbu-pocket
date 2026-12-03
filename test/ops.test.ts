@@ -53,6 +53,7 @@ import { gcSessions } from "../src/ops/gc";
 import { LOG_FILES, LOG_MAX_BYTES, LogDirError, openLogSink, rotatingFileSink } from "../src/ops/logfile";
 import { redact } from "../src/redact";
 import { ALERT_INCIDENT_REPEAT_MS, type Store } from "../src/store/db";
+import { localDay } from "../src/time";
 import {
 	BOT,
 	CHANNEL,
@@ -1204,6 +1205,28 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		await sweepOnce(); // closedSweeps=2
 		await sweepOnce(); // closedSweeps=3 -> resolved
 		expect(gateIncidentStatus("backup_age")).toBe("resolved");
+	});
+
+	test("cost_cap is a window gate: its day-rollover close sends no recovery DM, the incident still resolves", async () => {
+		home.config.costCap = { dailyUsd: 10 };
+		await startDaemon({ gateSweepMs: 5_000 });
+		daemon.store.addDailyUsage({
+			day: localDay(clock.now(), "Asia/Seoul"),
+			originKey: ORIGIN,
+			cost: 12.5,
+			calls: 1,
+		});
+		await sweepOnce(); // open: today's spend is over the cap
+		await transport.waitForPosts((text) => text.includes("게이트 cost_cap 열림"));
+		expect(gateIncidentStatus("cost_cap")).toBe("alerted");
+
+		clock.advance(25 * 60 * 60 * 1000); // past midnight: the new day's spend is 0 again
+		await sweepOnce(); // close: a window gate's close is bookkeeping, never a recovery DM
+		expect(transport.posts((text) => text.includes("게이트 cost_cap 회복"))).toHaveLength(0);
+		await sweepOnce(); // closedSweeps=2
+		await sweepOnce(); // closedSweeps=3 -> incident resolved
+		expect(gateIncidentStatus("cost_cap")).toBe("resolved");
+		expect(transport.posts((text) => text.includes("게이트 cost_cap 회복"))).toHaveLength(0);
 	});
 
 	test("a flapping gate sends one recovery DM per alerted open, not one per close", async () => {
@@ -2875,6 +2898,8 @@ describe("jabbu-pocket gc: ledger retention", () => {
 		monitorSlots: 0,
 		webMessages: 0,
 		inboundConflicts: 0,
+		alertIncidents: 0,
+		monitorIncidents: 0,
 	};
 	// The 91-day orphan counts under `inbound` (the age rule); `inboundOrphans` are the younger ones.
 	const EXPECTED = { ...NONE, inbound: 5, inboundOrphans: 2, deliveries: 3 };
