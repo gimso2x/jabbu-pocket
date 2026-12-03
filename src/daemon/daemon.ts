@@ -1029,7 +1029,7 @@ export class Daemon {
 		let fresh: JabbuConfig;
 		const text = readConfigText(current.homeDir);
 		try {
-			fresh = loadConfig(current.homeDir);
+			fresh = loadConfig(current.homeDir, { checkTokens: false, bootChecks: false });
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			this.#log.warn("config_reload_failed", { trigger, error: message });
@@ -1064,7 +1064,8 @@ export class Daemon {
 		else if (text === undefined || readConfigText(current.homeDir) !== text)
 			this.#log.warn("last_good_config_skipped", { reason: "config_changed_during_reload" });
 		else recordLastGoodConfig(current.homeDir, (error) => this.#log.warn("last_good_config_failed", { error }), text);
-		return { ok: true, changed: plan.changed, restartRequired: plan.restartRequired, cli: plan.cli };
+		const warnings = fresh.warnings ?? [];
+		return { ok: true, changed: plan.changed, restartRequired: plan.restartRequired, cli: plan.cli, warnings };
 	}
 
 	/** Drain start: tell the active conversations a restart is coming and remember them for the "back" notice. */
