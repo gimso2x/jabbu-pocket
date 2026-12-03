@@ -113,6 +113,8 @@ export interface CommittedTurn {
 	opRef: string;
 	threadRef: string;
 	rows: readonly { repo: string; headBefore: string; headAfter: string; endedAt: number }[];
+	/** The dead turn had an answer to record even with no commits (a `repo=''` row). */
+	answered?: boolean;
 }
 
 /** The rows of `before` whose HEAD moved in `after`: the commits a turn made. */
@@ -164,8 +166,9 @@ function parseTurnHeads(raw: string): Map<string, string> | undefined {
 
 /**
  * Records a dead turn's commits in the wiki turn notes from its persisted before-HEADs: reads the current HEADs,
- * records the repositories that moved, and drops the cursor either way (a turn with no commits leaves nothing). A bad
- * cursor is logged and dropped, never retried; without a recorder nothing is read.
+ * records the repositories that moved, and drops the cursor either way (a turn with no commits leaves nothing unless
+ * it was answered). `endedAt` dates the rows — the dispatch time, not the recovery time, so a turn cut before
+ * midnight is not filed under the recovery day; without a recorder nothing is read.
  */
 export async function flushDeadTurnHeads(
 	deps: {
@@ -178,6 +181,7 @@ export async function flushDeadTurnHeads(
 	originKey: string,
 	opRef: string,
 	threadRef: string,
+	options?: { endedAt?: number; answered?: boolean },
 ): Promise<void> {
 	const raw = deps.store.getCursor(turnHeadsCursorKey(opRef));
 	if (raw === undefined || deps.recordDeadTurnHeads === undefined) return;
@@ -189,8 +193,9 @@ export async function flushDeadTurnHeads(
 	}
 	try {
 		const after = await captureHeads([...before.keys()], { run: deps.headRunner, log: deps.log });
-		const rows = changedHeadRows(before, after, (deps.now ?? Date.now)());
-		if (rows.length > 0) await deps.recordDeadTurnHeads({ originKey, opRef, threadRef, rows });
+		const rows = changedHeadRows(before, after, options?.endedAt ?? (deps.now ?? Date.now)());
+		if (rows.length > 0 || options?.answered === true)
+			await deps.recordDeadTurnHeads({ originKey, opRef, threadRef, rows, answered: options?.answered });
 	} catch (error) {
 		deps.log.warn("turn_head_failed", { origin: originKey, opRef, error: String(error) });
 	}
