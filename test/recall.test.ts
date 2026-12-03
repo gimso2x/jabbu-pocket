@@ -283,6 +283,15 @@ describe("listRecallCandidates + buildRecallBlock", () => {
 			threadRef: "300000000000000001:1100001",
 			peerUserId: "UPEER00001",
 		});
+		// The peer turn's confirmed answer is a delivery whose op_ref matches the peer inbound row:
+		// it must not become a candidate either, or its peer-only fact would be recalled as "봇".
+		store.markDispatched("300000000000000001:1100002", { opRef: "op-peer-1", entryCursor: null });
+		answer(
+			"discord/ch/300000000000000001/t/1100001",
+			"300000000000000001:1100001",
+			["백업 보관 일수는 피어 전용 99일이다"],
+			"op-peer-1",
+		);
 		const candidates = candidatesOf("300000000000000001");
 		expect(candidates.map((c) => c.threadRef)).toEqual(["300000000000000001:1000001"]);
 		const result = buildRecallBlock({
@@ -294,6 +303,7 @@ describe("listRecallCandidates + buildRecallBlock", () => {
 		});
 		expect(result.block).toContain("14일");
 		expect(result.block).not.toContain("rm -rf");
+		expect(result.block).not.toContain("99일");
 	});
 
 	test("(2) rows of a DM or another channel never show up in a channel's block", () => {
