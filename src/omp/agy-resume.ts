@@ -214,6 +214,8 @@ export interface ResumeSwitchHost {
 
 export interface ResumeSwitchTurn extends NoticeScanState {
 	originalPrompt: string;
+	/** Steered text already sent as a follow-up leg; carried into a switch retry with the original prompt. */
+	followupPrompt?: string;
 	abortRequested: boolean;
 	hadToolCall: boolean;
 	quotaSwitches: number;
@@ -264,13 +266,17 @@ export function planAgyQuotaSwitch(
 	now: number,
 ): QuotaSwitchPlan {
 	const hasNext = next !== null && next !== undefined && next.name !== current.name;
+	// A steered follow-up leg already sent belongs to the retry too: it is user instruction the new
+	// session has not seen, just like the original prompt.
+	const sentSteers = turn.followupPrompt === undefined ? [] : [turn.followupPrompt];
+	const retryBase = sentSteers.length > 0 ? [turn.originalPrompt, ...sentSteers].join("\n\n") : turn.originalPrompt;
 	if (!turn.hadToolCall && turn.usage.calls === 0 && hasNext && turn.quotaSwitches < accounts.size()) {
-		const retryPrompt = Quota.prependRotationContext(turn.originalPrompt, host.options.rotationContext?.() ?? null);
+		const retryPrompt = Quota.prependRotationContext(retryBase, host.options.rotationContext?.() ?? null);
 		return {
 			action: "retry",
 			mode: "pretool",
 			nextPrompt: retryPrompt,
-			entryText: turn.originalPrompt,
+			entryText: retryBase,
 			drainedSteers: 0,
 		};
 	}
@@ -292,11 +298,12 @@ export function planAgyQuotaSwitch(
 				rotationContext: host.options.rotationContext?.() ?? null,
 				turnEntries: entries,
 				partialText: turn.text,
-				queuedSteers,
+				queuedSteers: [...sentSteers, ...queuedSteers],
 				openToolNames,
 			});
+			const allSteers = [...sentSteers, ...queuedSteers];
 			const entryTextValue =
-				queuedSteers.length > 0 ? [turn.originalPrompt, ...queuedSteers].join("\n\n") : turn.originalPrompt;
+				allSteers.length > 0 ? [turn.originalPrompt, ...allSteers].join("\n\n") : turn.originalPrompt;
 			return {
 				action: "retry",
 				mode: "midturn_resume",

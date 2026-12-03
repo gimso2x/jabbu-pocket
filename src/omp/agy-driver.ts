@@ -666,7 +666,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 
 	/** Records the user entry (text only) once the `session/prompt` frame was accepted, then sends it with the attached images the child takes. */
 	#sendPrompt(client: AgyAcpClient, turn: Switch.PendingTurn, text: string, entry: string = text): void {
-		turn.entryStartIndex = this.#entries.length;
+		// entryStartIndex is set once per turn in prompt(): every leg shares one handoff slice.
 		if (hasAgyFingerprint(text)) turn.promptFingerprinted = true;
 		const prompt: Array<Record<string, unknown>> = [{ type: "text", text }];
 		const { inboundRoot, log, originKey } = this.#options;
@@ -738,8 +738,9 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		// Steered text is answered as part of the same turn: the opRef stays open until that answer arrives.
 		if (succeeded && !turn.abortRequested && this.#queued.length > 0 && this.#client === client) {
 			this.#emit({ type: "message_start" });
-			turn.originalPrompt = this.#queued.splice(0).join("\n\n");
-			this.#sendPrompt(client, turn, turn.originalPrompt);
+			const followup = this.#queued.splice(0).join("\n\n");
+			turn.followupPrompt = turn.followupPrompt === undefined ? followup : `${turn.followupPrompt}\n\n${followup}`;
+			this.#sendPrompt(client, turn, followup);
 			return;
 		}
 		const dropped = (turn.droppedSteers ?? 0) + this.#queued.length;

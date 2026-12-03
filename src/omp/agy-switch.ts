@@ -58,6 +58,9 @@ export interface AgyOmpDriverOptions {
 export interface PendingTurn extends NoticeScanState {
 	opRef: string;
 	originalPrompt: string;
+	/** Steered text already sent as a follow-up leg (accumulated across legs). `originalPrompt` stays the
+	 * prompt the turn started with, so a quota switch after a steered leg can still retry the whole task. */
+	followupPrompt?: string;
 	abortRequested: boolean;
 	hadToolCall: boolean;
 	quotaSwitches: number;

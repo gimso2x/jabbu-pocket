@@ -184,6 +184,32 @@ function prompt(id: unknown, text: string): void {
 	}
 	const tool = { toolCallId: `call_${prompts}`, name: "run_command", kind: "execute", title: "echo hi" };
 	const rawInput = { CommandLine: "echo hi" };
+	if (text.includes("@leg1-hold-quota") && isEndQuotaDir()) {
+		// r47 D-F1: first leg holds with a distinctive tool call, so the test can tell leg-1 history
+		// apart from the follow-up leg's in the quota-switch handoff. The marker matches no other
+		// branch, so quoting it in the resumed prompt cannot re-trigger a hold on the next account.
+		const leg1Input = { CommandLine: "echo leg1" };
+		update({ sessionUpdate: "tool_call", ...tool, status: "in_progress", rawInput: leg1Input, args: leg1Input });
+		held = {
+			id,
+			onSignal: () => {
+				update({ sessionUpdate: "tool_call_update", ...tool, status: "completed", rawOutput: { output: "leg1\n" } });
+				finish("HELD-TOOL-DONE");
+			},
+			onCancel: () => reply(id, "cancelled"),
+		};
+		return;
+	}
+	if (text.includes("@followup-end-quota") && isEndQuotaDir()) {
+		// r47 D-F1: the steered follow-up leg runs a tool, then hits 429 mid-turn.
+		const leg2Input = { CommandLine: "echo leg2" };
+		update({ sessionUpdate: "tool_call", ...tool, status: "in_progress", rawInput: leg2Input, args: leg2Input });
+		update({ sessionUpdate: "tool_call_update", ...tool, status: "completed", rawOutput: { output: "leg2\n" } });
+		finish(
+			"작업 중\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 15m59s.\n",
+		);
+		return;
+	}
 	if (text.includes("@holdtool")) {
 		update({ sessionUpdate: "tool_call", ...tool, status: "in_progress", rawInput });
 		held = {
