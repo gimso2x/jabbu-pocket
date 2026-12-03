@@ -162,6 +162,30 @@ describe("skill-lock integrity and risk scan", () => {
 		expect(verified.removed).toEqual(["beta/SKILL.md"]);
 	});
 
+	test("a stale rollback-tmp orphan is invisible to lock and verify, but a symlinked one is still reported", () => {
+		writeSkill("foo", { "SKILL.md": "v1\n" });
+		// A rollback killed between its two renames leaves a staged temp next to SKILL.md.
+		writeFileSync(join(skillsDir, "foo", "SKILL.md.00000000-0000-4000-8000-000000000000.rollback-tmp"), "v0\n", {
+			mode: 0o600,
+		});
+		const lock = writeSkillLock(skillsDir, lockPath);
+		expect(Object.keys(lock.files)).toEqual(["foo/SKILL.md"]);
+		const verified = verifySkillLock(skillsDir, lockPath);
+		expect(verified.ok).toBe(true);
+		expect(verified.added).toEqual([]);
+		expect(verified.symlinks).toEqual([]);
+
+		// A symlinked orphan is not a regular file, so it is still reported (and lock still refuses it).
+		const outside = join(dir, "outside.txt");
+		writeFileSync(outside, "v0\n");
+		symlinkSync(outside, join(skillsDir, "foo", "SKILL.md.11111111-1111-4111-8111-111111111111.rollback-tmp"));
+		expect(() => writeSkillLock(skillsDir, lockPath)).toThrow("symbolic link");
+		const flagged = verifySkillLock(skillsDir, lockPath);
+		expect(flagged.ok).toBe(false);
+		expect(flagged.added).toEqual([]);
+		expect(flagged.symlinks).toEqual(["foo/SKILL.md.11111111-1111-4111-8111-111111111111.rollback-tmp"]);
+	});
+
 	test("refuses symlinks inside skill tree and refuses symlinked lockfiles", () => {
 		const outside = join(dir, "outside.txt");
 		writeFileSync(outside, "secret");
