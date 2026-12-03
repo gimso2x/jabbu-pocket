@@ -489,6 +489,30 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		expect(escalations).toHaveLength(1);
 	});
 
+	test("monitor origin: a stall-abort notice lost to a failed post is retried until it lands", async () => {
+		const monitor = addWatchMonitor();
+		const { event, origin } = await fireWatchEvent(monitor.id);
+		await untilLine(() => lines.some((l) => l.includes("event=turn_start")));
+		const driver = drivers[0];
+		if (!driver) throw new Error("no driver was started");
+		stallEscalateResult = false; // the first post is not delivered
+		clock.advance(MONITOR_STALL_ABORT_MS);
+		router.sweepStalls();
+		await untilLine(() => escalations.length === 1); // the first attempt was dropped
+		// The retry re-asks while the post reports not delivered: the second attempt lands.
+		stallEscalateResult = Promise.resolve(true);
+		await untilLine(() => escalations.length === 2);
+		expect(escalations).toHaveLength(2);
+		expect(escalations[0]).toMatchObject({ originKey: origin, kind: "abort", totalSilentMs: MONITOR_STALL_ABORT_MS });
+		await untilLine(() => store.monitors.getEvent(event.eventId)?.stage === "failed");
+		expect(driver.calls).toContain("abort");
+		expect(store.monitors.getEvent(event.eventId)?.error).toContain("stall_abort");
+		expect(router.mailbox(origin).state.busy).toBe(false);
+		// The turn is aborted: no third attempt, no re-arm.
+		router.sweepStalls();
+		expect(escalations).toHaveLength(2);
+	});
+
 	test("monitor origin: a failure while settling the aborted turn is logged as stall_abort_settle_failed", async () => {
 		const monitor = addWatchMonitor();
 		await fireWatchEvent(monitor.id);
