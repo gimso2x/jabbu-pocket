@@ -514,12 +514,14 @@ test("the conversation id is kept and a new driver resumes it with --conversatio
 	await one.start();
 	await started(one, "hello");
 	const id = (await one.state()).sessionId;
+	expect((await one.state()).sessionFile).toBe(id);
 	await one.stop();
 	const pointer = JSON.parse(readFileSync(join(h.sessionDir, "agy-conversation.json"), "utf8"));
 	expect(pointer).toEqual({ conversationId: id });
 	const two = h.make();
 	await two.start();
 	expect(await two.openSession()).toEqual({ resumed: true, sessionId: id });
+	expect((await two.state()).sessionFile).toBe(id);
 	await started(two, "again");
 	expect(flagOf(h.spawns()[1]?.argv, "--conversation")).toBe(id);
 	expect(h.inputs()).toEqual([`${FLOORS}\n\nhello`, "again"]);

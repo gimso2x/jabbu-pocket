@@ -100,6 +100,8 @@ describe("lane attach / detach through the daemon", () => {
 	let transport: WaitingDiscordTransport;
 	let logs: string[];
 	let alivePids: Set<number>;
+	/** Start times the `attachStartedAt` probe reports (`pidStartedAt` at attach, the reuse check at take-back). */
+	let startedAt: Map<number, number>;
 
 	beforeEach(() => {
 		home = makeHome("jabbu-lane-attach-");
@@ -109,6 +111,7 @@ describe("lane attach / detach through the daemon", () => {
 		transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
 		logs = [];
 		alivePids = new Set([4242]);
+		startedAt = new Map();
 	});
 
 	afterEach(async () => {
@@ -137,6 +140,7 @@ describe("lane attach / detach through the daemon", () => {
 			bootId: "boot",
 			stopDrainMs: 10,
 			pidAlive: (pid) => alivePids.has(pid),
+			attachStartedAt: (pid) => startedAt.get(pid),
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new FileSessionDriver({ sessionDir, store: sessions, holdTurns: true });
 				drivers.push(driver);
@@ -344,6 +348,23 @@ describe("lane attach / detach through the daemon", () => {
 		);
 		expect(drivers[1]?.calls).toContain(`switchSession:${file}`);
 		expect(transport.posts((text) => text.includes("attach 프로세스가 끝나 코어가 되찾음"))).toHaveLength(1);
+	});
+
+	test("AC-3b: an attach pid reused by a later process is taken back even though the pid is alive", async () => {
+		const d = await startDaemon();
+		const { lane } = await runningLane(d, "reused");
+		// The terminal process started a minute before the attach.
+		startedAt.set(4242, Date.now() - 60_000);
+		const file = (await attach(d, lane.name)).sessionFile as string;
+		expect(d.store.getLane(lane.name)?.meta.attach?.pidStartedAt).toBe(startedAt.get(4242));
+		expect(d.store.getLane(lane.name)?.status).toBe("paused");
+
+		// The pid is reused: the same number now belongs to a process that started after the attach.
+		startedAt.set(4242, Date.now() + 60_000);
+		await d.sweep();
+		await until(() => d.store.getLane(lane.name)?.status === "working");
+		expect(d.store.getLane(lane.name)?.meta.attach).toBeUndefined();
+		expect(d.store.getOrigin(lane.originKey)?.sessionFile).toBe(file);
 	});
 
 	test("keep-paused and a lane paused before the attach stay paused after the hand-back", async () => {

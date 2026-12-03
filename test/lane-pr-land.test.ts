@@ -7,7 +7,14 @@ import { type PrLandCtx, PrLandHost } from "../src/lanes/manager-pr-land";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import type { PrTools } from "../src/lanes/pr";
 import { openPrLanding, pollPrLanding } from "../src/lanes/pr-land";
-import { type LaneLandMode, PR_LAND_POLL_MS, type PrLandDeps, type PrLandInput } from "../src/lanes/pr-land-steps";
+import {
+	type LaneLandMode,
+	newRun,
+	PR_LAND_POLL_MS,
+	type PrLandDeps,
+	type PrLandInput,
+	viewPr,
+} from "../src/lanes/pr-land-steps";
 import type { LanePrLand, PrStep } from "../src/lanes/pr-land-types";
 import type { LaneLand, LaneRow } from "../src/lanes/status";
 import { checkLeaks } from "../src/release/leak-check";
@@ -752,6 +759,66 @@ describe("AC-8 CI 판정표(호출자 쪽)", () => {
 		expect(saved.ci?.verdict).toBe("pending");
 	});
 
+	test("r46 F3 (stubbed): a rate-limit read after two ordinary failures resets the 3-strike budget", async () => {
+		const dir = tempDir("jabbu-pr-land-r46f3-");
+		const sha = "a".repeat(40);
+		const input = stubInput(dir);
+		let saved = savedPrLand();
+		let apiCalls = 0;
+		const pendingRun = {
+			code: 0,
+			stderr: "",
+			stdout: JSON.stringify({
+				total_count: 1,
+				check_runs: [
+					{
+						id: 7,
+						name: "test",
+						status: "in_progress",
+						conclusion: null,
+						head_sha: sha,
+						app: { id: 15368 },
+						html_url: "https://x/y",
+					},
+				],
+			}),
+		};
+		const deps = stubDeps({
+			gh: async (argv) => {
+				if (argv[0] === "api") {
+					// The workflow-runs read (r47 G-F1) answers an unknown shape: the verdict falls back, no strike counted here.
+					if (argv.some((arg) => arg.includes("/actions/runs?"))) return { code: 0, stderr: "", stdout: "{}" };
+					apiCalls += 1;
+					if (apiCalls <= 2) return { code: 1, stdout: "", stderr: "boom" };
+					if (apiCalls === 3)
+						return { code: 1, stdout: "", stderr: "HTTP 403: API rate limit exceeded for user ID 1." };
+					if (apiCalls === 5) return { code: 1, stdout: "", stderr: "boom" };
+					return pendingRun;
+				}
+				return { code: 0, stderr: "", stdout: openPrView(sha) };
+			},
+			save: (state) => {
+				saved = state;
+			},
+		});
+		for (let i = 0; i < 2; i++) {
+			const outcome = await pollPrLanding({ ...input, prLand: saved }, deps);
+			expect(outcome).toMatchObject({ kind: "waiting" });
+			expect(saved.readFails).toBe(i + 1);
+		}
+		// The rate-limit wait is a successful waiting poll: the budget restarts from 0.
+		const limited = await pollPrLanding({ ...input, prLand: saved }, deps);
+		expect(limited).toMatchObject({ kind: "waiting" });
+		expect(saved.readFails ?? 0).toBe(0);
+		// A fresh read, then one ordinary failure after the reset: strike 1, not strike 3.
+		const read = await pollPrLanding({ ...input, prLand: saved }, deps);
+		expect(read).toMatchObject({ kind: "waiting" });
+		expect(saved.readFails ?? 0).toBe(0);
+		const failed = await pollPrLanding({ ...input, prLand: saved }, deps);
+		expect(failed).toMatchObject({ kind: "waiting" });
+		expect(saved.readFails).toBe(1);
+	});
+
 	test("r31 F1 (stubbed): a matrix ci.yml's legs satisfy the required job and the landing proceeds", async () => {
 		const dir = tempDir("jabbu-pr-land-r31f1-");
 		const sha = "a".repeat(40);
@@ -1237,6 +1304,118 @@ describe("r25 F5 mergePr viewPr guard (stubbed deps)", () => {
 		const second = await pollPrLanding({ ...input, prLand: { ...prLand, step: "ci-green" } }, deps);
 		expect(second).toMatchObject({ kind: "landed" });
 		expect(merges).toBe(1);
+	});
+});
+
+describe("r46 F4 mergePr viewPr budget (stubbed deps)", () => {
+	test("9 consecutive viewPr failures in mergePr still wait; the 10th holds", async () => {
+		const dir = tempDir("jabbu-pr-land-r46f4-");
+		const input = stubInput(dir);
+		let saved = savedPrLand({ step: "ci-green" });
+		const deps = stubDeps({
+			gh: async (argv) => {
+				if (argv[0] === "pr" && argv[1] === "view") return { code: 1, stdout: "", stderr: "boom" };
+				return { code: 1, stdout: "", stderr: `unexpected gh ${argv.join(" ")}` };
+			},
+			save: (state) => {
+				saved = state;
+			},
+		});
+		for (let i = 1; i <= 9; i++) {
+			const outcome = await pollPrLanding({ ...input, prLand: saved }, deps);
+			expect(outcome).toMatchObject({ kind: "waiting" });
+			expect(saved.mergeReadFails).toBe(i);
+		}
+		const tenth = await pollPrLanding({ ...input, prLand: saved }, deps);
+		expect(tenth).toMatchObject({ kind: "held" });
+		expect((tenth as { reason: string }).reason).toContain("10번");
+		expect(saved.mergeReadFails).toBe(10);
+	});
+
+	test("a successful merge-step read resets the budget", async () => {
+		const dir = tempDir("jabbu-pr-land-r46f4-reset-");
+		const sha = "a".repeat(40);
+		const input = stubInput(dir);
+		let saved = savedPrLand({ step: "ci-green" });
+		let views = 0;
+		let merges = 0;
+		const deps = stubDeps({
+			gh: async (argv) => {
+				if (argv[0] === "pr" && argv[1] === "view") {
+					views += 1;
+					// The first read fails; afterwards the PR reads OPEN, then MERGED.
+					if (views === 1) return { code: 1, stdout: "", stderr: "boom" };
+					return { code: 0, stdout: openPrView(sha, merges === 0 ? "OPEN" : "MERGED"), stderr: "" };
+				}
+				if (argv[0] === "pr" && argv[1] === "merge") {
+					merges += 1;
+					return { code: 0, stdout: "", stderr: "" };
+				}
+				return { code: 1, stdout: "", stderr: `unexpected gh ${argv.join(" ")}` };
+			},
+			save: (state) => {
+				saved = state;
+			},
+		});
+		const first = await pollPrLanding({ ...input, prLand: saved }, deps);
+		expect(first).toMatchObject({ kind: "waiting" });
+		expect(saved.mergeReadFails).toBe(1);
+		// The next poll reads the PR, merges, re-reads MERGED — and lands via the stubbed sync/cleanup path.
+		const second = await pollPrLanding({ ...input, prLand: saved }, deps);
+		expect(second).toMatchObject({ kind: "landed" });
+		expect(merges).toBe(1);
+		expect(saved.mergeReadFails).toBe(0);
+	});
+});
+
+describe("r47 F3 viewPr rejects a malformed read (stubbed deps)", () => {
+	const sha = "a".repeat(40);
+	const view = (answer: unknown) => {
+		const dir = tempDir("jabbu-pr-land-r47f3-");
+		const run = newRun(
+			stubInput(dir, { prLand: savedPrLand() }),
+			stubDeps({
+				gh: async () => ({ code: 0, stdout: JSON.stringify(answer), stderr: "" }),
+			}),
+		);
+		return viewPr(run);
+	};
+	const good = { state: "OPEN", headRefOid: sha, mergeCommit: null, title: "t", body: "b" };
+
+	test("a view without headRefOid throws instead of reading an empty head", async () => {
+		const { headRefOid: _, ...missing } = good;
+		await expect(view(missing)).rejects.toThrow("gh pr view: headRefOid 없음");
+	});
+
+	test("a non-string or empty headRefOid throws", async () => {
+		await expect(view({ ...good, headRefOid: 42 })).rejects.toThrow("gh pr view: headRefOid 없음");
+		await expect(view({ ...good, headRefOid: "" })).rejects.toThrow("gh pr view: headRefOid 없음");
+	});
+
+	test("a view without title or body throws instead of checking empty text for leaks", async () => {
+		const { title: _title, ...noTitle } = good;
+		await expect(view(noTitle)).rejects.toThrow("gh pr view: title 없음");
+		const { body: _body, ...noBody } = good;
+		await expect(view(noBody)).rejects.toThrow("gh pr view: body 없음");
+	});
+
+	test("gh's null for an empty body or a deleted head branch still reads as empty", async () => {
+		await expect(view({ ...good, body: null })).resolves.toMatchObject({ body: "" });
+		await expect(view({ ...good, headRefOid: null })).resolves.toMatchObject({ headRefOid: "" });
+	});
+
+	test("watchCi: a view without headRefOid waits (read failure) instead of holding on a false head change", async () => {
+		const dir = tempDir("jabbu-pr-land-r47f3-");
+		const { headRefOid: _, ...missing } = good;
+		const deps = stubDeps({
+			gh: async (argv) =>
+				argv[0] === "pr" && argv[1] === "view"
+					? { code: 0, stdout: JSON.stringify(missing), stderr: "" }
+					: { code: 1, stdout: "", stderr: `unexpected gh ${argv.join(" ")}` },
+		});
+		const outcome = await pollPrLanding(stubInput(dir, { prLand: savedPrLand({ step: "pr-created" }) }), deps);
+		expect(outcome).toMatchObject({ kind: "waiting" });
+		expect(outcome).not.toMatchObject({ kind: "held" });
 	});
 });
 

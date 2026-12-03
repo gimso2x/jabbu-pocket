@@ -24,6 +24,8 @@ export interface LanePrLand {
 	bounces?: number;
 	/** Consecutive PR/CI read failures while polling; a successful read resets it, a rework drops it. */
 	readFails?: number;
+	/** Consecutive merge-step PR read failures (`mergePr`); held past `MERGE_READ_FAILS_MAX`, reset on step progress. */
+	mergeReadFails?: number;
 	/** The squash commit on the remote base branch. */
 	mergedSha?: string;
 	/** The local base branch before the sync (how to undo it); saved before the sync so a re-run keeps it. */

@@ -337,11 +337,11 @@ export interface LaneMeta {
 	sessionChoices?: { files: string[]; resume: boolean };
 }
 
-/** A lane session handed to a terminal omp: who holds it and what to compare the hand-back with. */
+/** A lane session handed to a terminal omp: `pid` holds it (`pidStartedAt`: its start from `/proc`, absent when unreadable), `at` is the hand-over; a gone pid is taken back (`LaneManager.tick`). */
 export interface LaneAttach {
-	/** The `jabbu-pocket lanes attach` process; when it is gone the lane is taken back (`LaneManager.tick`). */
 	pid: number;
 	at: number;
+	pidStartedAt?: number;
 	/** The file the lane's child had open (else the one it would resume): the terminal omp resumes exactly this. */
 	sessionFile: string;
 	/** Its size at the hand-over: what the terminal appended starts here. */

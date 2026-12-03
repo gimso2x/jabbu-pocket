@@ -226,6 +226,11 @@ export async function verifyClaim(
 	return reasons.length > 0 ? { ok: false, reasons } : { ok: true, sha };
 }
 
+export function failureLine(result: GitResult): string {
+	const lines = `${result.stderr}\n${result.stdout}`.split("\n").map((line) => line.trim());
+	const telling = lines.find((line) => line !== "" && /rejected|error|fatal|denied/i.test(line));
+	return (telling ?? lines.find((line) => line !== "") ?? `exit ${result.code}`).slice(0, 200);
+}
 /** Why `sha` (not `baseSha` itself) is not new work of the lane; `undefined` = it is. */
 async function newWorkProblem(
 	git: GitRunner,

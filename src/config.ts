@@ -636,7 +636,7 @@ export function requireGitRepo(configPath: string, repo: string, field: string):
 
 /**
  * Loads and validates `<homeDir>/config.json`. Credential-file and workspace paths resolve against the config dir.
- * `checkTokens: false` skips the token files (dashboard); `bootChecks: false` skips the git-repo checks for `taskAutoLand.repos` / `lanes.land` keys (callers that report those repos themselves).
+ * `checkTokens: false` skips the token files (dashboard); `bootChecks: false` skips the boot-only existence checks (omp overlay, wiki repos) and the git-repo checks for `taskAutoLand.repos` / `lanes.land` keys (live-field reload; callers that report those repos themselves).
  */
 /** A CLI's zone: the home's `config.timezone`, or the zone a config without the key gets when there is no usable one. */
 export function timezoneOfHome(homeDir: string): string {
@@ -696,7 +696,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	const overlayValue = optionalString(configPath, root, "ompConfigOverlay");
 	const ompConfigOverlay = overlayValue === undefined ? undefined : resolve(home, overlayValue);
 	const problem = ompConfigOverlay === undefined ? undefined : overlayProblem(ompConfigOverlay);
-	if (ompConfigOverlay !== undefined && problem !== undefined)
+	if (ompConfigOverlay !== undefined && problem !== undefined && options.bootChecks !== false)
 		throw new ConfigError("config_invalid", ompConfigOverlay, `field=ompConfigOverlay ${problem}`);
 
 	const agent = root.agent;
@@ -857,7 +857,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 			const overlay = qaRecord.overlay;
 			if (typeof overlay !== "string" || !isAbsolute(overlay)) invalid(configPath, "taskAutoLand.qa.overlay");
 			const overlayIssue = overlayProblem(overlay);
-			if (overlayIssue !== undefined) {
+			if (overlayIssue !== undefined && options.bootChecks !== false) {
 				throw new ConfigError("config_invalid", overlay, `field=taskAutoLand.qa.overlay ${overlayIssue}`);
 			}
 			const model = qaRecord.model;
@@ -990,7 +990,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		if (turns !== undefined) wikiNotes.turns = turns as boolean;
 		if (repos !== undefined) {
 			wikiNotes.repos = (repos as string[]).map((repo) => home(repo, "repos"));
-			for (const repo of wikiNotes.repos) requireGitRepo(configPath, repo, "wikiNotes.repos");
+			if (options.bootChecks !== false)
+				for (const repo of wikiNotes.repos) requireGitRepo(configPath, repo, "wikiNotes.repos");
 		}
 	}
 
@@ -1094,8 +1095,10 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	// Same shape as the `plain` loop above: only set the keys the file actually gave.
 	for (const [key, value] of Object.entries({ costCap, quotaGate, morningBrief, council }))
 		if (value !== undefined) Object.assign(config, { [key]: value });
-	for (const [key, value] of Object.entries({ hostTools, wikiNotes, candidates, apply }))
-		if (value !== undefined) Object.assign(config, { [key]: value });
+	if (hostTools !== undefined) config.hostTools = hostTools;
+	if (wikiNotes !== undefined) config.wikiNotes = wikiNotes;
+	if (candidates !== undefined) config.candidates = candidates;
+	if (apply !== undefined) config.apply = apply;
 	if (dashboard !== undefined) {
 		const dash = dashboard as NonNullable<JabbuConfig["dashboard"]>;
 		config.dashboard = dashboardUsageLimits === undefined ? dash : { ...dash, usageLimits: dashboardUsageLimits };

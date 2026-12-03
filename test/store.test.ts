@@ -67,6 +67,18 @@ function seedDelivery(store: Store, opRef = "op1"): number {
 }
 
 describe("inbound", () => {
+	test("lastInbound returns the newest row of an origin without loading its history (r47 D-F7)", () => {
+		const store = open();
+		store.ensureOrigin("o1", "/s/o1");
+		store.ensureOrigin("o2", "/s/o2");
+		store.recordInbound({ originKey: "o1", platformMessageId: "m1", textRef: "first" });
+		store.recordInbound({ originKey: "o1", platformMessageId: "m2", textRef: "second" });
+		store.recordInbound({ originKey: "o2", platformMessageId: "m3", textRef: "other origin" });
+		expect(store.lastInbound("o1")?.platformMessageId).toBe("m2");
+		expect(store.lastInbound("o2")?.platformMessageId).toBe("m3");
+		expect(store.lastInbound("o3")).toBeUndefined();
+	});
+
 	test("same platform_message_id twice yields one row", () => {
 		const store = open();
 		store.ensureOrigin("o1", "/s/o1");

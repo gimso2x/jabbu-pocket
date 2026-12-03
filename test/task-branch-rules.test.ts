@@ -97,6 +97,13 @@ describe("AC-5: one branch safety check for worktree, land and cleanup", () => {
 		}
 	});
 
+	test("r46 F6: HEAD is refused as a branch name; head, HEAD-x and foo/HEAD pass (git refuses only bare HEAD)", () => {
+		expect(branchProblem("HEAD")).toBeDefined();
+		for (const ok of ["head", "HEAD-x", "foo/HEAD", "HEAD/foo"]) {
+			expect(branchProblem(ok), ok).toBeUndefined();
+		}
+	});
+
 	const record = () => {
 		const calls: string[][] = [];
 		const run: ProcessRunner = async (cmd) => {

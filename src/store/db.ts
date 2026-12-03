@@ -54,7 +54,6 @@ import {
 	type LaneSql,
 	type OriginRow,
 	type OriginSettings,
-	type OriginSql,
 	type RecallCandidate,
 	toDelivery,
 	toInbound,
@@ -124,6 +123,23 @@ export { StoreError } from "./transitions";
 /** Inbound rows per state; a `sending` row (mid-send) counts as `dispatched`, the running turn it starts or joins. */
 export const INBOUND_COUNT_SQL =
 	"SELECT CASE state WHEN 'sending' THEN 'dispatched' ELSE state END AS state, COUNT(*) AS n FROM inbound GROUP BY 1";
+
+/** Newest owner rows of one origin after a stamp, capped (onboarding evidence reads). */
+const OWNER_SAID_SQL =
+	"SELECT * FROM inbound WHERE origin_key = ? AND peer_user_id IS NULL AND created_at > ? ORDER BY inbound_id DESC LIMIT ?";
+
+const OWNER_INBOUND_COUNT_SQL = "SELECT COUNT(*) AS n FROM inbound WHERE peer_user_id IS NULL AND injected = 0";
+/** Per-state delivery row counts (`GROUP BY`). */
+const DELIVERY_COUNT_SQL = "SELECT state, COUNT(*) AS n FROM deliveries GROUP BY state";
+
+const PEER_INBOUND_SQL = "SELECT 1 FROM inbound WHERE origin_key = ? AND peer_user_id IS NOT NULL LIMIT 1";
+
+const PEER_INBOUND_SINCE_SQL =
+	"SELECT COUNT(*) AS n FROM inbound WHERE thread_ref = ? AND peer_user_id IS NOT NULL AND created_at >= ?";
+
+/** Whether the thread has an inbound row recorded before the given one. */
+const INBOUND_THREAD_BEFORE_SQL =
+	"SELECT 1 FROM inbound WHERE thread_ref = ? AND inbound_id < (SELECT inbound_id FROM inbound WHERE platform_message_id = ?) LIMIT 1";
 
 interface StoreClock {
 	now(): number;
@@ -309,9 +325,14 @@ export class Store {
 		return this.requireOrigin(originKey);
 	}
 
+	/** One row from a single-row query, converted, or undefined when it matches nothing. */
+	#row<Sql, Row>(sql: string, convert: (row: Sql) => Row, ...params: Array<string | number>): Row | undefined {
+		const row = this.db.query(sql).get(...params) as Sql | null;
+		return row ? convert(row) : undefined;
+	}
+
 	getOrigin(originKey: string): OriginRow | undefined {
-		const row = this.db.query("SELECT * FROM origins WHERE origin_key = ?").get(originKey) as OriginSql | null;
-		return row ? toOrigin(row) : undefined;
+		return this.#row("SELECT * FROM origins WHERE origin_key = ?", toOrigin, originKey);
 	}
 
 	/** Backfill watermark for a target (`ch:<channel>` / `thr:<channel>:<rootTs>`); undefined before the first pass. */
@@ -500,13 +521,10 @@ export class Store {
 				 GROUP BY origin_key, thread_ref ORDER BY last DESC LIMIT ?`,
 			)
 			.all(`%:${TOP_LEVEL_TS}`, `${platform}/%`, since, limit) as Array<{ origin_key: string; thread_ref: string }>;
-		const targets: Array<{ channel: string; rootTs: string }> = [];
-		for (const row of rows) {
-			const parsed = parseThreadRef(row.thread_ref);
-			if (parsed === undefined) continue;
-			targets.push({ channel: parsed.channel, rootTs: parsed.threadTs });
-		}
-		return targets;
+		return rows
+			.map((row) => parseThreadRef(row.thread_ref))
+			.filter((parsed): parsed is { channel: string; threadTs: string } => parsed !== undefined)
+			.map((parsed) => ({ channel: parsed.channel, rootTs: parsed.threadTs }));
 	}
 
 	/**
@@ -560,30 +578,17 @@ export class Store {
 
 	/** Whether the thread has an inbound row recorded before the given one (any origin, owner or peer). */
 	hasInboundThreadBefore(threadRef: string, platformMessageId: string): boolean {
-		return (
-			this.db
-				.query(
-					"SELECT 1 FROM inbound WHERE thread_ref = ? AND inbound_id < (SELECT inbound_id FROM inbound WHERE platform_message_id = ?) LIMIT 1",
-				)
-				.get(threadRef, platformMessageId) !== null
-		);
+		return this.db.query(INBOUND_THREAD_BEFORE_SQL).get(threadRef, platformMessageId) !== null;
 	}
 
 	/** Whether any peer bot's message was recorded for this origin: its omp child runs with the reduced host tools. */
 	originHasPeerInbound(originKey: string): boolean {
-		return (
-			this.db
-				.query("SELECT 1 FROM inbound WHERE origin_key = ? AND peer_user_id IS NOT NULL LIMIT 1")
-				.get(originKey) !== null
-		);
+		return this.db.query(PEER_INBOUND_SQL).get(originKey) !== null;
 	}
 
 	/** Peer rows recorded in a thread at or after `sinceMs` (the hop cap's window). */
 	countPeerInboundSince(threadRef: string, sinceMs: number): number {
-		const row = this.db
-			.query("SELECT COUNT(*) AS n FROM inbound WHERE thread_ref = ? AND peer_user_id IS NOT NULL AND created_at >= ?")
-			.get(threadRef, sinceMs) as { n: number };
-		return row.n;
+		return (this.db.query(PEER_INBOUND_SINCE_SQL).get(threadRef, sinceMs) as { n: number }).n;
 	}
 
 	/** Idempotent on platform_message_id: a second insert of the same id returns the existing row. */
@@ -640,28 +645,28 @@ export class Store {
 	}
 
 	getInbound(platformMessageId: string): InboundRow | undefined {
-		const row = this.db
-			.query("SELECT * FROM inbound WHERE platform_message_id = ?")
-			.get(platformMessageId) as InboundSql | null;
-		return row ? toInbound(row) : undefined;
+		return this.#row("SELECT * FROM inbound WHERE platform_message_id = ?", toInbound, platformMessageId);
 	}
 
 	/**
 	 * Inbound rows in arrival order. Each filter combination has its own fixed SQL: an `(? IS NULL OR …)` predicate
-	 * cannot use an index, so the 15-second pending sweep would scan the whole table.
+	 * cannot use an index, so the 15-second pending sweep would scan the whole table. With `limit`, only the
+	 * newest owner rows after `after` come back (newest first), for bounded evidence reads.
 	 */
-	listInbound(filter: { originKey?: string; state?: InboundState } = {}): InboundRow[] {
-		const { originKey, state } = filter;
+	listInbound(filter: { originKey?: string; state?: InboundState; after?: number; limit?: number } = {}): InboundRow[] {
+		const { originKey, state, after, limit } = filter;
 		const rows = (
-			originKey !== undefined && state !== undefined
-				? this.db
-						.query("SELECT * FROM inbound WHERE origin_key = ? AND state = ? ORDER BY inbound_id")
-						.all(originKey, state)
-				: originKey !== undefined
-					? this.db.query("SELECT * FROM inbound WHERE origin_key = ? ORDER BY inbound_id").all(originKey)
-					: state !== undefined
-						? this.db.query("SELECT * FROM inbound WHERE state = ? ORDER BY inbound_id").all(state)
-						: this.db.query("SELECT * FROM inbound ORDER BY inbound_id").all()
+			originKey !== undefined && limit !== undefined
+				? this.db.query(OWNER_SAID_SQL).all(originKey, after ?? Number.MIN_SAFE_INTEGER, limit)
+				: originKey !== undefined && state !== undefined
+					? this.db
+							.query("SELECT * FROM inbound WHERE origin_key = ? AND state = ? ORDER BY inbound_id")
+							.all(originKey, state)
+					: originKey !== undefined
+						? this.db.query("SELECT * FROM inbound WHERE origin_key = ? ORDER BY inbound_id").all(originKey)
+						: state !== undefined
+							? this.db.query("SELECT * FROM inbound WHERE state = ? ORDER BY inbound_id").all(state)
+							: this.db.query("SELECT * FROM inbound ORDER BY inbound_id").all()
 		) as InboundSql[];
 		return rows.map(toInbound);
 	}
@@ -669,13 +674,14 @@ export class Store {
 	/** Per-state inbound row counts (`GROUP BY`, `sending` counted as dispatched); /status counts without loading rows. */
 	countInboundByState(): Partial<Record<InboundState, number>> {
 		const counts: Partial<Record<InboundState, number>> = {};
-		for (const row of this.db.query(INBOUND_COUNT_SQL).all() as Array<{
-			state: InboundState;
-			n: number;
-		}>) {
+		for (const row of this.db.query(INBOUND_COUNT_SQL).all() as Array<{ state: InboundState; n: number }>)
 			counts[row.state] = row.n;
-		}
 		return counts;
+	}
+
+	/** Owner rows only (no peer-bot or injected rows): the upgrade seed's "has this home talked" check. */
+	countOwnerInbound(): number {
+		return (this.db.query(OWNER_INBOUND_COUNT_SQL).get() as { n: number }).n;
 	}
 
 	/**
@@ -772,12 +778,12 @@ export class Store {
 	 * dispatched to the parent channel's origin and is therefore invisible to the thread-reply session.
 	 */
 	getThreadRootInbound(threadRef: string, excludeMessageId: string): InboundRow | undefined {
-		const row = this.db
-			.query(
-				"SELECT * FROM inbound WHERE thread_ref = ? AND platform_message_id != ? AND state <> 'discarded' AND peer_user_id IS NULL ORDER BY inbound_id LIMIT 1",
-			)
-			.get(threadRef, excludeMessageId) as InboundSql | null;
-		return row === null ? undefined : toInbound(row);
+		return this.#row(
+			"SELECT * FROM inbound WHERE thread_ref = ? AND platform_message_id != ? AND state <> 'discarded' AND peer_user_id IS NULL ORDER BY inbound_id LIMIT 1",
+			toInbound,
+			threadRef,
+			excludeMessageId,
+		);
 	}
 
 	/**
@@ -903,6 +909,14 @@ export class Store {
 			.query("SELECT thread_ref FROM inbound WHERE origin_key = ? ORDER BY inbound_id DESC LIMIT 1")
 			.get(originKey) as { thread_ref: string } | undefined;
 		return row?.thread_ref;
+	}
+
+	/** Newest inbound row of an origin, without loading its whole history (rotation context reads only the latest). */
+	lastInbound(originKey: string): InboundRow | undefined {
+		const row = this.db
+			.query("SELECT * FROM inbound WHERE origin_key = ? ORDER BY inbound_id DESC LIMIT 1")
+			.get(originKey) as InboundSql | null;
+		return row ? toInbound(row) : undefined;
 	}
 
 	/**
@@ -1173,12 +1187,10 @@ export class Store {
 		const rows = this.db
 			.query("SELECT platform_message_id FROM inbound WHERE origin_key = ? AND op_ref = ? AND state = 'dispatched'")
 			.all(originKey, opRef) as Array<{ platform_message_id: string }>;
-		const ids: number[] = [];
-		for (const row of rows) {
+		return rows.flatMap((row) => {
 			const match = /^monitor:[^:]+:(\d+):\d+$/.exec(row.platform_message_id);
-			if (match?.[1] !== undefined) ids.push(Number(match[1]));
-		}
-		return ids;
+			return match?.[1] === undefined ? [] : [Number(match[1])];
+		});
 	}
 
 	private recordMonitorAnswer(input: { originKey: string; opRef: string; parts: readonly string[] }): DeliveryRow[] {
@@ -1578,8 +1590,7 @@ export class Store {
 	// ---- deliveries ----
 
 	getDelivery(deliveryId: number): DeliveryRow | undefined {
-		const row = this.db.query("SELECT * FROM deliveries WHERE delivery_id = ?").get(deliveryId) as DeliverySql | null;
-		return row ? toDelivery(row) : undefined;
+		return this.#row("SELECT * FROM deliveries WHERE delivery_id = ?", toDelivery, deliveryId);
 	}
 
 	listDeliveries(filter: { originKey?: string; state?: DeliveryState } = {}): DeliveryRow[] {
@@ -1643,12 +1654,8 @@ export class Store {
 	/** Per-state delivery row counts (`GROUP BY`); lets /status count without loading every body. */
 	countDeliveriesByState(): Partial<Record<DeliveryState, number>> {
 		const counts: Partial<Record<DeliveryState, number>> = {};
-		for (const row of this.db.query("SELECT state, COUNT(*) AS n FROM deliveries GROUP BY state").all() as Array<{
-			state: DeliveryState;
-			n: number;
-		}>) {
-			counts[row.state] = row.n;
-		}
+		const rows = this.db.query(DELIVERY_COUNT_SQL).all() as Array<{ state: DeliveryState; n: number }>;
+		for (const row of rows) counts[row.state] = row.n;
 		return counts;
 	}
 
@@ -1973,8 +1980,7 @@ export class Store {
 	}
 
 	getLaneBoardPost(id: number): LaneBoardPost | undefined {
-		const row = this.db.query("SELECT * FROM board_posts WHERE id = ?").get(id) as LaneBoardPostSql | null;
-		return row === null ? undefined : toLaneBoardPost(row);
+		return this.#row("SELECT * FROM board_posts WHERE id = ?", toLaneBoardPost, id);
 	}
 
 	/** Posts of `channel` after id `after`, oldest first, at most `limit`; `excludeAuthor`'s own posts left out. */
@@ -2059,18 +2065,15 @@ export class Store {
 	}
 
 	getLane(name: string): LaneRow | undefined {
-		const row = this.db.query("SELECT * FROM lanes WHERE name = ?").get(name) as LaneSql | null;
-		return row ? toLane(row) : undefined;
+		return this.#row("SELECT * FROM lanes WHERE name = ?", toLane, name);
 	}
 
 	getLaneByThread(threadRef: string): LaneRow | undefined {
-		const row = this.db.query("SELECT * FROM lanes WHERE thread_ref = ?").get(threadRef) as LaneSql | null;
-		return row ? toLane(row) : undefined;
+		return this.#row("SELECT * FROM lanes WHERE thread_ref = ?", toLane, threadRef);
 	}
 
 	getLaneByOrigin(originKey: string): LaneRow | undefined {
-		const row = this.db.query("SELECT * FROM lanes WHERE origin_key = ?").get(originKey) as LaneSql | null;
-		return row ? toLane(row) : undefined;
+		return this.#row("SELECT * FROM lanes WHERE origin_key = ?", toLane, originKey);
 	}
 
 	listLanes(filter: { status?: LaneStatus } = {}): LaneRow[] {
@@ -2131,10 +2134,14 @@ export class Store {
 		return this.requireLane(current.name);
 	}
 
+	/** A required row, or the store error for its absence. */
+	#requireRow<Row>(row: Row | undefined, code: "unknown_origin" | "not_found", id: string): Row {
+		if (row === undefined) throw new StoreError(code, id);
+		return row;
+	}
+
 	private requireLane(name: string): LaneRow {
-		const lane = this.getLane(name);
-		if (!lane) throw new StoreError("not_found", `lane ${name}`);
-		return lane;
+		return this.#requireRow(this.getLane(name), "not_found", `lane ${name}`);
 	}
 
 	// ---- lane reservations ----
@@ -2165,8 +2172,7 @@ export class Store {
 	}
 
 	getLaneReservation(id: number): LaneReservation | undefined {
-		const row = this.db.query("SELECT * FROM lane_reservations WHERE id = ?").get(id) as LaneReservationSql | null;
-		return row ? toLaneReservation(row) : undefined;
+		return this.#row("SELECT * FROM lane_reservations WHERE id = ?", toLaneReservation, id);
 	}
 
 	/** Reservations in any of `states`, oldest first. */
@@ -2199,21 +2205,15 @@ export class Store {
 	// ---- internals ----
 
 	private requireOrigin(originKey: string): OriginRow {
-		const origin = this.getOrigin(originKey);
-		if (!origin) throw new StoreError("unknown_origin", originKey);
-		return origin;
+		return this.#requireRow(this.getOrigin(originKey), "unknown_origin", originKey);
 	}
 
 	private requireInbound(platformMessageId: string): InboundRow {
-		const row = this.getInbound(platformMessageId);
-		if (!row) throw new StoreError("not_found", `inbound ${platformMessageId}`);
-		return row;
+		return this.#requireRow(this.getInbound(platformMessageId), "not_found", `inbound ${platformMessageId}`);
 	}
 
 	private requireDelivery(deliveryId: number): DeliveryRow {
-		const row = this.getDelivery(deliveryId);
-		if (!row) throw new StoreError("not_found", `delivery ${deliveryId}`);
-		return row;
+		return this.#requireRow(this.getDelivery(deliveryId), "not_found", `delivery ${deliveryId}`);
 	}
 
 	private selectDeliveries(where: string, params: (string | number)[]): DeliveryRow[] {

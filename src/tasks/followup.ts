@@ -55,11 +55,11 @@ export async function followupTask(
 		});
 	}
 	const source = web ? { source: input.source } : {};
-	if (follow.unconfirmed === true) {
+	if (follow.ok === false && follow.unconfirmed === true) {
 		deps.log.warn("dispatch_prompt_unconfirmed", { agent: name, error: follow.error, ...source });
 		return {
 			ok: true,
-			text: `전달은 했지만 작업 시작이 확인되지 않았습니다(${follow.error?.replace("agent prompt unconfirmed: ", "")}). ${check}${gate.suffix}`,
+			text: `전달은 했지만 작업 시작이 확인되지 않았습니다(${follow.error.replace("agent prompt unconfirmed: ", "")}). ${check}${gate.suffix}`,
 		};
 	}
 	if (!follow.ok) return { ok: false, text: fail(`전달 실패: ${follow.error ?? "unknown"}`) };

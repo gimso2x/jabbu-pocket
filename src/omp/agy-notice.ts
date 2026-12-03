@@ -1,3 +1,5 @@
+import type { Logger } from "../log";
+
 // agy retries quota failures itself and reports each attempt only as a line of agent text. Regexes copied from omp
 // (oh-my-pi eca7acfa45, MIT, `packages/ai/src/providers/antigravity-cli/host.ts` RETRY_NOTICE…NOTICE_ATTEMPT).
 const RETRY_NOTICE = /(?:^|\n)[^\S\n]*(?:⚠\uFE0F?[^\S\n]*)?API error \(attempt \d+\):[^\S\n]*([^\n]+)/;
@@ -258,4 +260,14 @@ export function appendTurnChunk(state: NoticeScanState, chunk: string): { quota?
 		pendingHead(rest, NOTICE_HEAD, NOTICE_ATTEMPT) || (hasWarn && pendingHead(rest, EXHAUSTED_HEAD, EXHAUSTED_ATTEMPT));
 	if (!pending) state.quotaLineDead = true;
 	return { shown: pending ? state.text.slice(0, tailStart) : state.text };
+}
+
+/** Warns that agy opened a different conversation than `session/load` was asked for (like the print driver's `agy.print.conversation_lost`). */
+export function warnConversationLost(
+	log: Logger | undefined,
+	originKey: string | undefined,
+	wanted: string,
+	opened: string,
+): void {
+	log?.warn("agy.acp.conversation_lost", { origin: originKey, wanted, opened });
 }

@@ -5,7 +5,7 @@ import { AgyAcpClient, acpSessionParams, resolveAgyExecutable } from "./agy-acp-
 import { type AcpConfigOption, AGY_PROVIDER, acpUsageOf, configOptionsOf, num, recordOf, str } from "./agy-acp-wire";
 import { hasAgyFingerprint } from "./agy-cloak";
 import { promptImageBlocks } from "./agy-images";
-import { appendTurnChunk, resetTurnText } from "./agy-notice";
+import { appendTurnChunk, resetTurnText, warnConversationLost } from "./agy-notice";
 import * as Quota from "./agy-quota";
 import * as Switch from "./agy-switch";
 import { AgyToolKeepalive } from "./agy-tool-keepalive";
@@ -23,7 +23,6 @@ import {
 	type OmpOpenResult,
 	type OmpSessionDriver,
 	type OmpState,
-	type OmpTurnUsage,
 	type TodoPhase,
 } from "./driver";
 import { buildChildEnv } from "./env";
@@ -36,7 +35,6 @@ export const AGY_THINKING_LEVELS = ["low", "medium", "high", "xhigh"] as const;
 export const AGY_ROTATE_RATIO = 0.7;
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 60_000;
-const DEFAULT_CANCEL_TIMEOUT_MS = 5_000;
 const DEFAULT_PROMPT_TIMEOUT_MS = 30 * 60_000; // `session/prompt` silence bound (`promptTimeoutMs`; 0 disables)
 const KILL_GRACE_MS = 2_000;
 const STOP_GRACE_MS = 5_000;
@@ -44,10 +42,6 @@ const STOP_GRACE_MS = 5_000;
 const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
 
 const isThinkingLevel = (level: string): boolean => (AGY_THINKING_LEVELS as readonly string[]).includes(level);
-
-/** The final's `usage`: absent when the turn neither called the model nor rotated. */
-const usageField = (turn: Switch.PendingTurn): { usage?: OmpTurnUsage } =>
-	turn.usage.calls === 0 && !turn.usage.rotated ? {} : { usage: { ...turn.usage } };
 
 export class AgyOmpDriver implements OmpSessionDriver {
 	readonly #options: Switch.AgyOmpDriverOptions;
@@ -115,8 +109,6 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		return this.#client?.pid;
 	}
 
-	#now = (): number => this.#options.now?.() ?? Date.now();
-
 	async start(): Promise<void> {
 		if (this.#started) throw new OmpDriverError("already_started", "driver already started");
 		resolveAgyExecutable(this.#options.agyExecutable, buildChildEnv(this.#options.env, this.#options.baseEnv));
@@ -175,7 +167,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 				// a closed stdin: the kill below ends the turn
 			}
 			const unanswered = Promise.withResolvers<false>();
-			const ms = this.#options.cancelTimeoutMs ?? DEFAULT_CANCEL_TIMEOUT_MS;
+			const ms = this.#options.cancelTimeoutMs ?? 5_000;
 			const timer = setTimeout(() => unanswered.resolve(false), ms);
 			const answered = await Promise.race([
 				Promise.race([turn.settled.promise, turn.promptReplied.promise]).then(() => true),
@@ -227,12 +219,13 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	}
 
 	/** Resumes the agy session named by `sessionFile` (a session id, or a path ending in one). */
-	async switchSession(sessionFile: string): Promise<{ cancelled: boolean }> {
+	async switchSession(sessionFile: string): Promise<{ cancelled: boolean; resumed: boolean }> {
 		this.#requireStarted();
 		const stem = Quota.parseAgySessionStem(sessionFile);
 		this.#switchedBeforePrompt = false;
 		await this.#spawn(stem, "session switch");
-		return { cancelled: false };
+		// A refused load leaves `#resumedCurrent` false; the refusal is logged as `agy.acp.load_failed`.
+		return { cancelled: false, resumed: this.#resumedCurrent };
 	}
 
 	/** The live session's `model` option values, as `agy/<id>`. */
@@ -297,6 +290,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		const c = this.#sessionId === undefined ? undefined : this.#context;
 		return {
 			sessionId: this.#sessionId ?? "",
+			...(this.#sessionId === undefined ? {} : { sessionFile: this.#sessionId }),
 			idle: this.#turn === undefined,
 			settled: this.#turn === undefined,
 			queuedMessageCount: this.#queued.length,
@@ -395,7 +389,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		if (this.#turn !== undefined) return;
 		const accounts = this.#options.accounts;
 		if (accounts !== undefined) {
-			const now = this.#now();
+			const now = this.#options.now?.() ?? Date.now();
 			const wanted = accounts.selectAvailable(now);
 			if (wanted === null) throw Quota.allAccountsExhaustedError(accounts, now, this.#options.timezone);
 			if (this.#client && Switch.shouldSwitchAgyAccount(this.#account, wanted, accounts, now)) {
@@ -445,7 +439,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		verifyAccount = true,
 	): Promise<void> {
 		const options = this.#options;
-		const picked = Switch.selectLaunchAccount(options, this.#now());
+		const picked = Switch.selectLaunchAccount(options, this.#options.now?.() ?? Date.now());
 		this.#account = picked.account;
 		this.#appDataDir = picked.appDataDir;
 		this.#entries = [];
@@ -525,9 +519,15 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			try {
 				this.#loading = true;
 				opened = await client.request("session/load", { sessionId: resume, ...params }, timeoutMs);
-				this.#sessionId = resume;
-				this.#resumedCurrent = true;
-				this.#loadedUnanswered = true;
+				// agy may answer a load with a different conversation instead of refusing: never continue on it
+				// with the requested id recorded as resumed — warn (like the print driver) and start fresh.
+				const loadedId = str(opened.sessionId) ?? resume;
+				const lost = loadedId !== resume;
+				if (lost) opened = undefined;
+				if (lost) warnConversationLost(this.#options.log, this.#options.originKey, resume, loadedId);
+				if (!lost) this.#sessionId = resume;
+				this.#resumedCurrent = !lost;
+				this.#loadedUnanswered = !lost;
 			} catch (error) {
 				// Only a refusal ("Session not found") means the session is gone: a timeout or a dead child is
 				// evidence about the child, not the session, so it fails the start and the pointer keeps naming it.
@@ -667,7 +667,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 
 	/** Records the user entry (text only) once the `session/prompt` frame was accepted, then sends it with the attached images the child takes. */
 	#sendPrompt(client: AgyAcpClient, turn: Switch.PendingTurn, text: string, entry: string = text): void {
-		turn.entryStartIndex = this.#entries.length;
+		// entryStartIndex is set once per turn in prompt(): every leg shares one handoff slice.
 		if (hasAgyFingerprint(text)) turn.promptFingerprinted = true;
 		const prompt: Array<Record<string, unknown>> = [{ type: "text", text }];
 		const { inboundRoot, log, originKey } = this.#options;
@@ -739,8 +739,9 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		// Steered text is answered as part of the same turn: the opRef stays open until that answer arrives.
 		if (succeeded && !turn.abortRequested && this.#queued.length > 0 && this.#client === client) {
 			this.#emit({ type: "message_start" });
-			turn.originalPrompt = this.#queued.splice(0).join("\n\n");
-			this.#sendPrompt(client, turn, turn.originalPrompt);
+			const followup = this.#queued.splice(0).join("\n\n");
+			turn.followupPrompt = turn.followupPrompt === undefined ? followup : `${turn.followupPrompt}\n\n${followup}`;
+			this.#sendPrompt(client, turn, followup);
 			return;
 		}
 		const dropped = (turn.droppedSteers ?? 0) + this.#queued.length;
@@ -792,7 +793,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 				activeTurn: () => this.#turn,
 				activeClient: () => this.#client,
 				currentAccount: () => this.#account,
-				now: this.#now,
+				now: () => this.#options.now?.() ?? Date.now(),
 				dropSession: (markSwitched) => this.#dropSession(markSwitched),
 				retireChild: () => this.#retireChild(),
 				endClient: (old) => this.#dropClient(old),
@@ -817,7 +818,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		const dropped = (turn.droppedSteers ?? 0) + (this.#turn === turn ? this.#queued.length : 0);
 		if (this.#turn === turn) [this.#turn, this.#queued] = [undefined, []];
 		const out = final.status === "completed" ? final : withDroppedSteers(final, dropped);
-		for (const listener of this.#finalListeners) listener({ ...out, ...usageField(turn) });
+		for (const listener of this.#finalListeners) listener({ ...out, ...Switch.usageField(turn) });
 		turn.settled.resolve();
 	}
 

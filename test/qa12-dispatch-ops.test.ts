@@ -40,7 +40,7 @@ describe("qa12 items 1-7 & 9: dispatch, ops, card, signals, dashboard and monito
 				cwd: dir,
 				signal: ac.signal,
 			});
-			expect(res).toEqual({ code: null, stdout: "", stderr: "", timedOut: false });
+			expect(res).toEqual({ code: null, stdout: "", stderr: "", timedOut: false, aborted: "caller" });
 			expect(existsSync(marker)).toBe(false);
 		}
 	});
