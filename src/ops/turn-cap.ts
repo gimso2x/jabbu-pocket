@@ -3,6 +3,7 @@
 
 /** `$12.34` — every owner-facing cost text of this module. A positive amount under a cent keeps its significant digits, so a cap of $0.005 never reads "$0.01 passed the cap $0.01". */
 export function usd(value: number): string {
+	if (value > 0 && value < 0.000001) return `$${value.toExponential(1)}`;
 	return value > 0 && value < 0.01 ? `$${value.toFixed(6).replace(/0+$/, "")}` : `$${value.toFixed(2)}`;
 }
 
