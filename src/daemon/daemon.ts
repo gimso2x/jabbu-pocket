@@ -338,11 +338,10 @@ export class Daemon {
 	/** Raw factory output wrapped so opRefs are unique across driver instances (see `NamespacedDriver`). */
 	#makeDriver(originKey: string, sessionDir: string): OmpSessionDriver {
 		this.#driverCount += 1;
-		const driver = new NamespacedDriver(
+		return new NamespacedDriver(
 			this.#options.driverFactory(originKey, sessionDir),
 			`${this.#incarnation}-${this.#driverCount}`,
 		);
-		return driver;
 	}
 
 	async start(): Promise<void> {
@@ -444,6 +443,7 @@ export class Daemon {
 			interrupted: recovered.interrupted,
 			continued: recovered.continued,
 		});
+		if (this.#stopped) throw new Error("daemon stopped before start");
 
 		const sessionsRoot = join(config.homeDir, "sessions");
 		mkdirSync(sessionsRoot, { recursive: true, mode: 0o700 });
