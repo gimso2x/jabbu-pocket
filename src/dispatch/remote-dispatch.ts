@@ -91,9 +91,9 @@ export async function remoteHostDispatch(input: RemoteHostDispatchInput): Promis
 		const check = `진행 확인: jabbu_dispatch {host:"${host}", name:"${name}"}`;
 		if (follow.ok || follow.unconfirmed === true)
 			notePrompt(noteDeps, { host, agent: name, kind: "followup", text: task, originKey });
-		if (follow.unconfirmed === true) {
+		if (follow.ok === false && follow.unconfirmed === true) {
 			log.warn("dispatch_remote_prompt_unconfirmed", { host, agent: name, error: follow.error });
-			return `전달은 했지만 작업 시작이 확인되지 않았습니다(${follow.error?.replace("agent prompt unconfirmed: ", "")}). ${check}${gate.suffix}`;
+			return `전달은 했지만 작업 시작이 확인되지 않았습니다(${follow.error.replace("agent prompt unconfirmed: ", "")}). ${check}${gate.suffix}`;
 		}
 		if (!follow.ok) return `전달 실패: ${follow.error ?? "unknown"}`;
 		log.info("dispatch_remote_prompted", { host, agent: name });

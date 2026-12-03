@@ -178,7 +178,7 @@ async function startHerdrAgent(
 			: await herdrRemoteStart({ ...base, sshTarget: entry.ssh });
 	if (started.ok)
 		notePrompt(deps, { host: row.host, agent: row.agent, kind: "start", text: task, originKey: deps.originKey });
-	return started.ok ? { ok: true, paneId: started.paneId } : { ok: false, error: started.error };
+	return started.ok ? { ok: true, paneId: started.paneId } : started;
 }
 
 /** The agy worker trial runs one task at a time: the agy task (other than `except`) still working or blocked, if any. */
@@ -317,8 +317,8 @@ export async function startTask(
 			...promptClockOf(deps),
 		});
 		const started = await startAgent(deps, row, prompt, true);
-		if (!started.ok) return await fail(started.error);
-		paneId = started.paneId;
+		if (!started.ok && started.unconfirmed !== true) return await fail(started.error);
+		paneId = started.ok ? started.paneId : "";
 	} catch (error) {
 		return await fail(error instanceof Error ? error.message : String(error));
 	}
@@ -330,7 +330,7 @@ export async function startTask(
 	const where = `${row.host ?? "local"}:${row.worktree}`;
 	const workerText = workerLine(row);
 	return [
-		`${row.taskId} 등록·시작했습니다 (워크트리 ${where}, branch ${row.branch}, 에이전트 ${row.agent}, 기준 문서 ${docsDirOf(row)}).`,
+		`${row.taskId} 등록·시작했습니다${paneId === "" ? "(시작 확인 안 됨 — 스윕이 지켜봅니다)" : ""} (워크트리 ${where}, branch ${row.branch}, 에이전트 ${row.agent}, 기준 문서 ${docsDirOf(row)}).`,
 		...(workerText === undefined ? [] : [workerText]),
 		...(worker.note === undefined ? [] : [worker.note]),
 		...(capacity?.warning === undefined ? [] : [capacity.warning]),
@@ -413,9 +413,9 @@ export async function resumeTask(
 		if (!present.ok) return fail(`재개 실패: ${present.error}`);
 		if (!present.value) return fail(`재개 실패: 워크트리가 없습니다: ${row.worktree}`);
 		const started = await startAgent(deps, row, promptFor());
-		if (!started.ok) return fail(`재개 실패: ${started.error}`);
-		how = "같은 워크트리에서 새 에이전트를 시작했습니다";
-		link = await cardLink(deps, row, started.paneId);
+		if (!started.ok && started.unconfirmed !== true) return fail(`재개 실패: ${started.error}`);
+		how = `같은 워크트리에서 새 에이전트를 시작했습니다${!started.ok ? "(시작 확인 안 됨)" : ""}`;
+		link = await cardLink(deps, row, started.ok ? started.paneId : "");
 	}
 	if (row.status !== "working") {
 		deps.ledger.transition(row.taskId, "working", "bot", "resume dispatch");
@@ -483,7 +483,7 @@ async function resumeOnOtherWorker(
 	deps.ledger.setWorker(row.taskId, { ...worker, model: switchTo.model });
 	const next: TaskRow = { ...row, ...worker, workerModel: switchTo.model };
 	const started = await startAgent(deps, next, input.promptFor(brief));
-	if (!started.ok) {
+	if (!started.ok && started.unconfirmed !== true) {
 		deps.ledger.setWorker(row.taskId, before);
 		deps.log.warn("task_resume_model_switch_failed", { task: row.taskId, from, to, error: started.error });
 		return `재개 실패: ${started.error} (${row.taskId} 워커는 원래 ${from}로 되돌렸습니다. 이전 워커는 이미 닫혔으니 다시 재개하면 원래 설정으로 뜹니다)`;
@@ -491,8 +491,8 @@ async function resumeOnOtherWorker(
 	deps.ledger.recordNotice(row.taskId, `model-change:${deps.now()}:${from}->${to}`);
 	deps.log.info("task_resume_model_switched", { task: row.taskId, from, to });
 	return {
-		how: `워커를 ${from} → ${to}로 바꿔 새 에이전트를 시작했습니다(인계 브리프 포함)`,
-		link: await cardLink(deps, next, started.paneId),
+		how: `워커를 ${from} → ${to}로 바꿔 새 에이전트를 시작했습니다(인계 브리프 포함)${!started.ok ? "(시작 확인 안 됨)" : ""}`,
+		link: await cardLink(deps, next, started.ok ? started.paneId : ""),
 		switched: workerLine(next) ?? `워커: ${to}`,
 		suffix: gate?.suffix ?? "",
 	};
