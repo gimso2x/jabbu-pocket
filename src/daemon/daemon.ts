@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import type { ChannelAdapter } from "../channel/adapter";
 import { ChannelRegistry } from "../channel/registry";
 import { cutCodePointSafe, errorFields, errorText, escapeMrkdwn, oneLine } from "../channel/text";
-import { type JabbuConfig, loadConfig, primaryOwnerUserId, WEB_OWNER_USER_ID } from "../config";
+import { loadConfig, primaryOwnerUserId, WEB_OWNER_USER_ID } from "../config";
 import { idleKeepOptions } from "../core/idle-keep";
 import { coldResumeTokens, formatColdResumeNotice, formatLargeLaneSessionNotice } from "../core/mailbox-cold-resume";
 import type { ThreadSource } from "../core/mailbox-thread-context";
@@ -101,7 +101,7 @@ import { formatSessionMismatchNotice } from "./notices";
 import { NamespacedDriver } from "./opref";
 import { checkoutHead, packageVersion } from "./package-version";
 import { type RestartCutEntry, recoverDispatched, writeRestartCut } from "./recovery";
-import { planReload, type ReloadResult } from "./reload";
+import { currentReloadStep, planReload, type ReloadPlan, type ReloadResult, runStep as step } from "./reload";
 import { RestartLauncher } from "./restart";
 import {
 	pickRestartThreads,
@@ -1026,41 +1026,40 @@ export class Daemon {
 	 * fields are reported, not applied. An unreadable or invalid file keeps the running config untouched. */
 	reloadConfig(trigger: "ipc" | "sighup"): ReloadResult {
 		const current = this.#options.config;
-		let fresh: JabbuConfig;
 		const text = readConfigText(current.homeDir);
+		let plan: ReloadPlan;
 		try {
-			fresh = loadConfig(current.homeDir);
+			const fresh = loadConfig(current.homeDir);
+			plan = planReload(current, fresh);
+			// `warnings` is no reload field: carry the new file's own, so a typo'd key is flagged on reload as at boot.
+			if (fresh.warnings === undefined) delete plan.next.warnings;
+			else plan.next.warnings = fresh.warnings;
+			for (const w of fresh.warnings ?? []) this.#log.warn("config_warning", { ...w, trigger });
+			this.#options.config = plan.next;
+			const discord = plan.next.channels.discord;
+			// `channels` stays restart-bound apart from Discord's live policy keys, so these still carry the started values.
+			step("logChannelId", () => this.#store?.setLogChannel({ discord: discord?.logChannelId }));
+			step("alertChannelId", () => this.#store?.setAlertChannel({ discord: discord?.alertChannelId }));
+			if (plan.changed.includes("peerSilenceAlert"))
+				step("peerSilenceAlert", () => this.#store?.setPeerCallPolicy(peerCallPolicyOf(plan.next)));
+			if (plan.changed.includes("quotaGate")) step("quotaGate", () => this.#quota.maybePoll());
+			step("escalationChannelId", () => this.#broker?.setEscalationChannel({ discord: discord?.escalationChannelId }));
+			// The reload-carried Discord policy: `channels.discord`'s connection keys plus the top-level peer hop cap.
+			step("channels.discord", () => this.#adapters.get("discord")?.setChannelPolicy(discordPolicyOf(plan.next)));
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			this.#log.warn("config_reload_failed", { trigger, error: message });
-			return { ok: false, error: message };
+			const partial = this.#options.config !== current;
+			if (partial) this.#log.warn("config_reload_partial", { trigger, field: currentReloadStep.field, error: message });
+			else this.#log.warn("config_reload_failed", { trigger, error: message });
+			return partial ? { ok: false, error: message, partial: true } : { ok: false, error: message };
 		}
-		const plan = planReload(current, fresh);
-		// `warnings` is no reload field: carry the new file's own, so a typo'd key is flagged on reload as at boot.
-		if (fresh.warnings === undefined) delete plan.next.warnings;
-		else plan.next.warnings = fresh.warnings;
-		for (const { field, reason } of fresh.warnings ?? []) this.#log.warn("config_warning", { field, reason, trigger });
-		this.#options.config = plan.next;
-		// `channels` stays restart-bound apart from Discord's live policy keys, so these still carry the started values.
-		this.#store?.setLogChannel({ discord: plan.next.channels.discord?.logChannelId });
-		this.#store?.setAlertChannel({ discord: plan.next.channels.discord?.alertChannelId });
-		if (plan.changed.includes("peerSilenceAlert")) this.#store?.setPeerCallPolicy(peerCallPolicyOf(plan.next));
-		if (plan.changed.includes("quotaGate")) this.#quota.maybePoll();
-		this.#broker?.setEscalationChannel({ discord: plan.next.channels.discord?.escalationChannelId });
-		// The reload-carried Discord policy: `channels.discord`'s connection keys plus the top-level peer hop cap.
-		this.#adapters.get("discord")?.setChannelPolicy(discordPolicyOf(plan.next));
-		this.#log.info("config_reloaded", {
-			trigger,
-			changed: plan.changed.join(",") || "-",
-			restart_required: plan.restartRequired.join(",") || "-",
-			cli: plan.cli.join(",") || "-",
-		});
+		const changed = plan.changed.join(",") || "-";
+		const restartFields = plan.restartRequired.join(",");
+		const cli = plan.cli.join(",") || "-";
+		this.#log.info("config_reloaded", { trigger, changed, restart_required: restartFields || "-", cli });
 		// Only a file the running daemon fully applies is a rollback target: restart-bound fields were never booted on.
-		if (plan.restartRequired.length > 0)
-			this.#log.info("last_good_config_skipped", {
-				reason: "restart_required",
-				fields: plan.restartRequired.join(","),
-			});
+		if (restartFields !== "")
+			this.#log.info("last_good_config_skipped", { reason: "restart_required", fields: restartFields });
 		else if (text === undefined || readConfigText(current.homeDir) !== text)
 			this.#log.warn("last_good_config_skipped", { reason: "config_changed_during_reload" });
 		else recordLastGoodConfig(current.homeDir, (error) => this.#log.warn("last_good_config_failed", { error }), text);
