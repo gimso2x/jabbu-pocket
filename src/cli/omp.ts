@@ -151,13 +151,14 @@ async function ompStatus(deps: OmpCliDeps): Promise<number> {
 
 // ---------------------------------------------------------------- real trial and command
 
+export const rpcTrialDriver = { ctor: RpcOmpDriver }; // test seam: mock.module leaks a fake to other files in one shard process
 /** Trial ②: one turn through `RpcOmpDriver` (the daemon's driver, same env), `OK` expected within the deadline. */
 async function realRpcTrial(
 	input: { cliPath: string; cwd: string; profile?: string; model?: string },
 	env: Record<string, string | undefined>,
 	timeoutMs = TRIAL_TIMEOUT_MS,
 ): Promise<TrialResult> {
-	const driver = new RpcOmpDriver({
+	const driver = new rpcTrialDriver.ctor({
 		ompExecutable: input.cliPath,
 		cwd: input.cwd,
 		sessionDir: join(input.cwd, "session"),
