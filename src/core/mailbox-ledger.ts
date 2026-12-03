@@ -130,7 +130,10 @@ export function addDailyUsage(
  * still in the file) or `fallbackAfterEntryId` (`turn.entryCursor` or pre-compact `leafId`) and adds the cost to
  * `usage_daily`. Advances the cursor only when both reading and `addDailyUsage` succeed and `lastEntryId` exists;
  * clears the cursor on window-read or `driver.state()` failure (after a successful fallback charge when provided) so
- * the next charge starts from `fallbackAfterEntryId` instead of recounting from a stale marker. A window straddling
+ * the next charge starts from `fallbackAfterEntryId` instead of recounting from a stale marker. When
+ * `driver.state()` succeeds but carries no session file (the agy fallback driver after its omp child exits), the
+ * live total and the cached file's spend are charged through the fallback instead of dropped; a turn that never
+ * started has neither and still charges nothing. A window straddling
  * midnight charges each day its own spend (`window.byDay`, earliest first): the cursor moves with the first day's
  * write, so a failure there leaves the whole window uncharged for a clean retry, and a later day failing loses only
  * that day's sliver, never double-counts the days already charged. A window with no spend still advances the cursor.
@@ -205,7 +208,15 @@ export async function chargeSessionWindow(
 		await chargeFallback();
 		return;
 	}
-	if (file === undefined || file === "") return;
+	// An empty session file is no session file: normalize so the fallback charge below treats it the same.
+	if (file === "") file = undefined;
+	if (file === undefined) {
+		// `driver.state()` succeeded but carries no session file (the agy fallback driver after its omp child
+		// exits): the live total and the cached file's spend still belong in the ledger. A turn that never
+		// started has neither, so the early return stays for it.
+		if ((input.fallbackCost ?? 0) !== 0 || input.sessionFile !== undefined) await chargeFallback();
+		return;
+	}
 	const to = clock.now();
 	const saved = parseChargedCursor(store.getCursor(key));
 	const preferred = saved !== undefined && saved.sessionFile === file ? saved.entryId : undefined;
@@ -232,6 +243,8 @@ export async function chargeSessionWindow(
 		return;
 	}
 	for (const [index, day] of window.byDay.entries()) {
-		addDailyUsage(deps, input.opRef, day.cost, day.calls, index === 0 ? cursor : undefined, day.day);
+		// A failed day stops the loop: the cursor moves only with the first day's write, so charging a later
+		// day ahead of a failed earlier one would double-count it when the next charge retries the window.
+		if (!addDailyUsage(deps, input.opRef, day.cost, day.calls, index === 0 ? cursor : undefined, day.day)) break;
 	}
 }
