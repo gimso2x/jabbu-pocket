@@ -239,3 +239,22 @@ export function parseAgySessionStem(sessionFile: string): string {
 	}
 	return stem;
 }
+
+/**
+ * The session pair that differs: `undefined` when either identity is unknown, when a path-like identity resolves to
+ * the expected file, or when an unpinned driver reports a bare conversation id (it rebinds its pointer by design).
+ * A bare id otherwise compares against the stem of the expected file. Returns the pair so callers keep the
+ * `SessionOpenCheck` narrowing (a boolean helper cannot narrow `expected`/`actual` to `string`).
+ */
+export function differingSession(
+	expected: string | undefined,
+	actual: string | undefined,
+	pinned: boolean,
+): { expected: string; actual: string } | undefined {
+	if (expected === undefined || actual === undefined) return undefined;
+	if (actual.includes("/") || actual.includes("\\") || actual.endsWith(".jsonl")) {
+		return resolve(expected) === resolve(actual) ? undefined : { expected, actual };
+	}
+	if (!pinned) return undefined;
+	return parseAgySessionStem(expected) === actual ? undefined : { expected, actual };
+}
