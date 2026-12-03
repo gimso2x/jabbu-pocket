@@ -120,3 +120,18 @@ export async function taskProgressEvidence(
 		.digest("hex");
 	return { ok: true, key };
 }
+
+/**
+ * Effective staleness age (ms) of a task: a running (`working`) single turn that recently finished a tool call,
+ * model turn, or host tool (`turnWorkAt`) is not treated as silent/stale until that work also stops.
+ * Clamps future timestamps to `now` and leaves `progressAt` and notice dedup keys untouched.
+ */
+export function effectiveStalenessAge(
+	base: number,
+	now: number,
+	working: boolean,
+	turnWorkAt: number | undefined,
+): number {
+	const workAt = working && turnWorkAt !== undefined && Number.isFinite(turnWorkAt) ? Math.min(turnWorkAt, now) : 0;
+	return Math.max(0, now - Math.max(base, workAt));
+}

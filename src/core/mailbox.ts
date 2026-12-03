@@ -71,6 +71,7 @@ import {
 	isPickerCommand,
 	runPickerCommand,
 } from "./mailbox-settings";
+import { classifyDriverEvent, isTurnWorkEvent, judgeStallTurn, shouldResetStallOnRelease } from "./mailbox-stall";
 import {
 	OWN_ANSWER_LINE,
 	ownerThreadRootBlock,
@@ -82,15 +83,7 @@ import {
 	type ThreadSource,
 	threadContextBlock,
 } from "./mailbox-thread-context";
-import type {
-	ActiveTurn,
-	MailboxDeps,
-	MailboxHost,
-	MailboxState,
-	PauseCheck,
-	SessionOpenCheck,
-	StallEscalation,
-} from "./mailbox-types";
+import type { ActiveTurn, MailboxDeps, MailboxHost, MailboxState, PauseCheck, SessionOpenCheck } from "./mailbox-types";
 import {
 	DEFAULT_ESCALATE_AFTER,
 	failureSign,
@@ -98,7 +91,6 @@ import {
 	isModelFailureSign,
 	isProviderLimit,
 	MAX_STEERS,
-	minutes,
 	openOriginSession,
 	RECENT_TOOLS,
 	sessionToResume,
@@ -117,12 +109,9 @@ import {
 	type InboundRecord,
 	isHomeCommand,
 	MONITOR_IDLE_STOP_MS,
-	MONITOR_STALL_ABORT_MS,
 	type ParsedCommand,
 	parseCommand,
 	STALL_MS,
-	STALL_NOTIFY_COUNT,
-	STALL_NOTIFY_MS,
 	STALL_RELEASE_MS,
 	STATUS_SIDE_SUFFIX,
 } from "./types";
@@ -179,6 +168,7 @@ export class OriginMailbox {
 	readonly #idleStopMs: number;
 	#tail: Promise<unknown> = Promise.resolve();
 	#driver: OmpSessionDriver | undefined;
+	#sessionFile: string | undefined;
 	#activeModel: string | undefined;
 	readonly #refusalFallback = new RefusalFallbackTracker();
 	readonly #context = new ContextMemory();
@@ -366,39 +356,25 @@ export class OriginMailbox {
 		} else if (!this.#stalled && turn.stallShown && now - turn.stallClearedAt >= STALL_RELEASE_MS) {
 			turn.stallShown = false;
 			log.info("stall_released", { origin: originKey, opRef: turn.opRef, count: turn.stallCount });
+			if (shouldResetStallOnRelease(originKey, turn)) {
+				turn.stallCount = 0;
+				turn.stallSilentMs = 0;
+			}
 			onStall?.({ originKey, threadRef: turn.threadRef, stalled: false, silentMs });
 		}
-		void this.#judgeStall(turn, now).catch((error: unknown) => {
+		void judgeStallTurn({
+			host: this.#host,
+			turn,
+			stalled: this.#stalled,
+			lastEventAt: this.#lastEventAt,
+			sessionFile: this.#sessionFile,
+			now,
+			abortWith: (t, e, s, w) => this.#abortTurnWith(t, e, s, w),
+		}).catch((error: unknown) => {
 			log.warn("stall_escalate_failed", { origin: originKey, opRef: turn.opRef, error: String(error) });
 			turn.stallEscalated = false;
 		});
 		return began;
-	}
-
-	/** Owner DM (conversation) or abort (monitor) once a turn's stalls pass the threshold; once per turn, re-armed when the notice was not delivered. */
-	async #judgeStall(turn: ActiveTurn, now: number): Promise<void> {
-		if (turn.stallEscalated || turn.stallCount === 0) return;
-		const { originKey, log, onStallEscalate } = this.#deps;
-		const totalSilentMs = turn.stallSilentMs + (this.#stalled ? now - this.#lastEventAt : 0);
-		const kind = originKey.startsWith(MONITOR_ORIGIN_PREFIX) ? "abort" : "notify";
-		const over =
-			(kind === "abort" && totalSilentMs >= MONITOR_STALL_ABORT_MS) ||
-			(kind === "notify" && (turn.stallCount >= STALL_NOTIFY_COUNT || totalSilentMs >= STALL_NOTIFY_MS));
-		if (!over) return;
-		const info: StallEscalation = {
-			originKey,
-			threadRef: turn.threadRef,
-			opRef: turn.opRef,
-			kind,
-			count: turn.stallCount,
-			totalSilentMs,
-		};
-		log.warn("stall_escalated", { origin: originKey, opRef: turn.opRef, kind, count: info.count, totalSilentMs });
-		const outcome = onStallEscalate?.(info);
-		turn.stallEscalated = true;
-		// driver.abort() failures are caught inside (`stall_abort_failed`); what escapes is settling the turn.
-		if (kind === "abort") this.#background("stall_abort_settle_failed", () => this.#abortStalled(turn, totalSilentMs));
-		if ((await outcome) === false) turn.stallEscalated = false;
 	}
 
 	/**
@@ -419,14 +395,6 @@ export class OriginMailbox {
 		}
 		if (this.#turn !== turn || this.#driver !== driver) return;
 		await this.#onFinal(driver, { opRef: turn.opRef, status: "aborted", text: "", error }, stopFirst || abortFailed);
-	}
-
-	/**
-	 * Monitor turn that stayed silent too long: abort the child and settle the turn as failed. The child is stopped
-	 * afterwards — it was wedged, and a monitor's next fire starts a fresh session anyway.
-	 */
-	async #abortStalled(turn: ActiveTurn, totalSilentMs: number): Promise<void> {
-		await this.#abortTurnWith(turn, `stall_abort silent=${minutes(totalSilentMs)}`, true, "stall_abort_failed");
 	}
 
 	/**
@@ -493,7 +461,9 @@ export class OriginMailbox {
 	async trackHostTool<T>(run: () => Promise<T>): Promise<T> {
 		this.#hostToolsRunning += 1;
 		try {
-			return await run();
+			const result = await run();
+			if (this.#turn && !this.#turn.finalArrived) this.#turn.lastWorkAt = this.#deps.clock.now();
+			return result;
 		} finally {
 			this.#hostToolsRunning -= 1;
 			this.#lastEventAt = this.#deps.clock.now();
@@ -537,6 +507,11 @@ export class OriginMailbox {
 		return this.#turn?.opRef;
 	}
 
+	/** Latest completed tool/model/host-tool timestamp of the running turn; undefined until work finishes. */
+	get lastTurnWorkAt(): number | undefined {
+		return this.#turn?.lastWorkAt;
+	}
+
 	/** What the running turn is writing now (dashboard `live` op); null without a turn or with nothing in flight. */
 	liveView(): LiveViewWithContext | null {
 		return this.#context.attach(this.#turn?.live.view() ?? null);
@@ -561,10 +536,12 @@ export class OriginMailbox {
 
 	#onDriverEvent(event: OmpEvent): void {
 		const turn = this.#turn;
+		const correlation = classifyDriverEvent(event, turn);
+		if (correlation === "foreign") return;
 		turn?.live.feed(event);
 		if (this.#onRetryEvent(event)) return;
 		const waiting = event.type === TAIL_WAIT_START_EVENT;
-		if (turn !== undefined && turn.opRef === event.opRef && (waiting || event.type === TAIL_WAIT_END_EVENT)) {
+		if (turn !== undefined && (waiting || event.type === TAIL_WAIT_END_EVENT)) {
 			turn.tailWaiting = waiting;
 			// A nudge after the wait must not count the silence from before it.
 			if (!waiting) turn.stallClearedAt = this.#deps.clock.now();
@@ -614,14 +591,16 @@ export class OriginMailbox {
 				this.#reportProgress(turn);
 			}
 		}
+		if (correlation !== "activity" || !turn) return;
 		const now = this.#deps.clock.now();
+		if (isTurnWorkEvent(event)) turn.lastWorkAt = now;
 		const silentMs = now - this.#lastEventAt;
 		this.#lastEventAt = now;
-		if (turn && now - this.#eventPersistedAt >= EVENT_PERSIST_MS) {
+		if (now - this.#eventPersistedAt >= EVENT_PERSIST_MS) {
 			this.#eventPersistedAt = now;
 			this.#deps.store.touchDispatched(this.#deps.originKey, turn.opRef);
 		}
-		if (!this.#stalled || !turn) return;
+		if (!this.#stalled) return;
 		this.#stalled = false;
 		turn.stallSilentMs += silentMs;
 		turn.stallClearedAt = now;
@@ -1380,6 +1359,7 @@ export class OriginMailbox {
 			await driver.stop();
 			throw error;
 		}
+		this.#sessionFile = check.actual;
 		if (check.mismatch) {
 			log.warn("session_resume_mismatch", { origin: originKey, expected: check.expected, actual: check.actual });
 			if (!this.#mismatchNoticed.has(origin.epoch)) {
@@ -1487,6 +1467,7 @@ export class OriginMailbox {
 		for (const off of this.#unsubscribe) off();
 		this.#unsubscribe = [];
 		this.#driver = undefined;
+		this.#sessionFile = undefined;
 		this.#refusalFallback.clear();
 	}
 
@@ -1511,7 +1492,7 @@ export class OriginMailbox {
 			await recordDailyCost(this.#deps, driver, turn, stopFirst, final.usage);
 			const base = { originKey, opRef: turn.opRef, threadRef: turn.threadRef };
 			if (final.status === "completed") {
-				const answer = await this.#turnAnswer(driver, turn, final.text);
+				const answer = await this.#turnAnswer(driver, turn, final.text, stopFirst);
 				store.recordAnswer({ ...base, parts: [answer.body], answer: answer.whole });
 				log.info("turn_completed", {
 					origin: originKey,
@@ -1569,15 +1550,18 @@ export class OriginMailbox {
 		driver: OmpSessionDriver,
 		turn: ActiveTurn,
 		finalText: string,
+		skipEntries = false,
 	): Promise<{ body: string; whole: string }> {
 		const { store, originKey, log } = this.#deps;
 		if (originKey.startsWith(MONITOR_ORIGIN_PREFIX))
 			return { body: finalText.trim() === "" ? NO_ANSWER : finalText, whole: finalText };
 		let parts: string[] = [];
-		try {
-			parts = turnAnswerParts((await driver.entriesSince(turn.entryCursor ?? undefined)).entries);
-		} catch (error) {
-			log.warn("answer_entries_failed", { origin: originKey, opRef: turn.opRef, error: String(error) });
+		if (!skipEntries) {
+			try {
+				parts = turnAnswerParts((await driver.entriesSince(turn.entryCursor ?? undefined)).entries);
+			} catch (error) {
+				log.warn("answer_entries_failed", { origin: originKey, opRef: turn.opRef, error: String(error) });
+			}
 		}
 		if (finalText.trim() !== "" && parts.at(-1)?.trim() !== finalText.trim()) parts.push(finalText);
 		return closingAnswer(parts, store.interimBodies(originKey, turn.opRef));

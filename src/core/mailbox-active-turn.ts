@@ -42,5 +42,6 @@ export function newActiveTurn(
 		pendingAnswer: undefined,
 		capDeferred: new Set(),
 		lastInterimDeliveredAt: undefined,
+		lastWorkAt: undefined,
 	};
 }
