@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import type { JabbuConfig } from "../config";
 import type { ProcessRunner } from "../dispatch/omp";
+import { attachRemoteQa } from "../lanes/qa-remote";
 import type { LaneReviewDeps } from "../lanes/review";
 import type { Logger } from "../log";
 import { headlessFloorsPrompt } from "../safety/prompt";
@@ -11,12 +12,14 @@ import { roleSoulPrompt, soulFilesOf } from "../safety/prompt-files";
  * `souls/review.md` identity appended (read per review, so an edit applies to the next one).
  */
 export function reviewerDeps(
-	config: JabbuConfig,
+	configOrGetter: JabbuConfig | (() => JabbuConfig),
 	log: Pick<Logger, "warn">,
 	run: ProcessRunner | undefined,
 ): Omit<LaneReviewDeps, "headOf" | "now"> {
+	const getConfig = typeof configOrGetter === "function" ? configOrGetter : () => configOrGetter;
+	const config = getConfig();
 	const souls = soulFilesOf(config.homeDir);
-	return {
+	const deps: Omit<LaneReviewDeps, "headOf" | "now"> = {
 		ompBin: config.ompExecutable,
 		...(config.ompProfile === undefined ? {} : { ompProfile: config.ompProfile }),
 		systemPromptAppendix: headlessFloorsPrompt(join(config.homeDir, "secrets"), undefined, config.promptLanguage),
@@ -25,4 +28,9 @@ export function reviewerDeps(
 		reviewsDir: join(config.homeDir, "reviews"),
 		...(run === undefined ? {} : { run }),
 	};
+	return attachRemoteQa(deps, {
+		dispatchPool: () => getConfig().dispatchPool,
+		dispatchHosts: () => getConfig().dispatchHosts,
+		laneLand: () => getConfig().lanes?.land,
+	});
 }

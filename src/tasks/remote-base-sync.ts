@@ -1,0 +1,107 @@
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { dispatchEnv, type ProcessRunner, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
+import type { GitRunner } from "../lanes/verify";
+import { redactThenClip } from "../redact";
+import { sshCommand } from "./host";
+
+const FULL_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const GIT_TIMEOUT_MS = 60_000;
+const CLEANUP_TIMEOUT_MS = 20_000;
+
+export interface SyncLocalBaseInput {
+	localRepo: string;
+	remoteRepo: string;
+	sshTarget: string;
+	baseRef: string;
+	git?: GitRunner;
+	run?: ProcessRunner;
+	address?: (ssh: string, remoteRepo: string) => string;
+}
+
+export type SyncLocalBaseResult =
+	| { ok: true; syncedSha?: string; cleanup?: () => Promise<void> }
+	| { ok: false; error: string };
+
+/**
+ * Pushes a local unpushed commit (`baseRef`) to a temporary remote ref (`refs/jabbu/base/<token>`) over SSH
+ * before remote worktree creation so unpushed local base commits are available on the target worker node.
+ */
+export async function syncLocalBaseToRemote(input: SyncLocalBaseInput): Promise<SyncLocalBaseResult> {
+	if (!existsSync(input.localRepo) || input.sshTarget.startsWith("-")) return { ok: true };
+	const execGit: GitRunner =
+		input.git ??
+		(async (argv) => {
+			const res = await (input.run ?? realProcessRunner)(["git", ...argv], {
+				timeoutMs: GIT_TIMEOUT_MS,
+				env: dispatchEnv(process.env),
+			});
+			return { code: res.timedOut ? 124 : (res.code ?? 1), stdout: res.stdout, stderr: res.stderr ?? "" };
+		});
+
+	if (input.baseRef.includes("/")) {
+		const remotes = await execGit(["-C", input.localRepo, "remote"]);
+		if (remotes.code === 0) {
+			const hasRemotePrefix = remotes.stdout
+				.split("\n")
+				.map((line) => line.trim())
+				.some((name) => name !== "" && input.baseRef.startsWith(`${name}/`));
+			if (hasRemotePrefix) return { ok: true };
+		}
+	}
+
+	const resolved = await execGit([
+		"-C",
+		input.localRepo,
+		"rev-parse",
+		"--verify",
+		"--quiet",
+		`${input.baseRef}^{commit}`,
+	]);
+	const localSha = resolved.stdout.trim().split("\n").pop() ?? "";
+	if (resolved.code !== 0 || !FULL_HASH.test(localSha)) return { ok: true };
+
+	const tempRef = `refs/jabbu/base/${randomUUID().slice(0, 12)}`;
+	const address = (input.address ?? ((ssh, repo) => `${ssh}:${repo}`))(input.sshTarget, input.remoteRepo);
+	const pushed = await execGit([
+		"-c",
+		"core.sshCommand=ssh -o BatchMode=yes -o ConnectTimeout=8",
+		"-C",
+		input.localRepo,
+		"push",
+		"--no-verify",
+		"--force",
+		"--",
+		address,
+		`+${localSha}:${tempRef}`,
+	]);
+	if (pushed.code !== 0) {
+		const detail = redactThenClip(pushed.stderr.trim() || pushed.stdout.trim() || `exit ${pushed.code}`, 160);
+		return { ok: false, error: `원격 베이스 커밋 동기화 실패: ${detail}` };
+	}
+
+	const cleanup = async (): Promise<void> => {
+		try {
+			if (input.address !== undefined && input.run === undefined) {
+				await execGit(["-C", input.remoteRepo, "update-ref", "-d", tempRef]);
+			} else {
+				const run = input.run ?? realProcessRunner;
+				await run(
+					sshCommand(input.sshTarget, [
+						"git",
+						"-C",
+						remoteShellQuote(input.remoteRepo),
+						"update-ref",
+						"-d",
+						remoteShellQuote(tempRef),
+					]),
+					{ timeoutMs: CLEANUP_TIMEOUT_MS, env: dispatchEnv(process.env) },
+				);
+			}
+		} catch {
+			// catch-ok: best-effort cleanup of temporary remote base ref
+		}
+	};
+
+	return { ok: true, syncedSha: localSha, cleanup };
+}
