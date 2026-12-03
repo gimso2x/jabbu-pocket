@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ChannelRegistry } from "../src/channel/registry";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
+import type { InboundRecord } from "../src/core/types";
 import { Daemon } from "../src/daemon/daemon";
 import { DiscordChannel } from "../src/discord/channel";
 import { DiscordCallError, DiscordRateLimitedError } from "../src/discord/transport";
@@ -14,6 +15,7 @@ import {
 	DEFAULT_MAX_LANES,
 	LaneCapError,
 	LaneInputError,
+	MAX_EVIDENCE_FILE_BYTES,
 	PROGRESS_INTERVAL_MS,
 } from "../src/lanes/manager-constants";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
@@ -105,6 +107,8 @@ function harness(
 		idStart?: () => number | undefined;
 		/** Owner-card answers for the lane brief's handoff gate (and forced starts); absent: no approver. */
 		requestApproval?: LaneManagerDeps["requestApproval"];
+		/** True for a core message whose route must fail (the mailbox refusing it). */
+		routeFails?: (record: InboundRecord) => boolean;
 	} = {},
 ): Harness {
 	let now = START;
@@ -140,6 +144,7 @@ function harness(
 		log,
 		sessionsRoot,
 		route: (record) => {
+			if (options.routeFails?.(record) === true) return Promise.reject(new Error("route refused"));
 			const run = router.route(record);
 			pending.push(run);
 			return run;
@@ -1066,6 +1071,31 @@ describe("done claims are verified by the core", () => {
 		h.close();
 	});
 
+	test("a not-done steer that never lands posts the reasons to the thread (r41 F1)", async () => {
+		const repo = makeRepo(repos);
+		const h = harness({ routeFails: (record) => record.platformMessageId.includes(":not-done:") });
+		const lane = await h.manager.start({ title: "held", cwd: repo, channel: CHANNEL });
+		const wt = lane.cwd;
+		await h.settle();
+		writeFileSync(join(wt, "README.md"), "hello\nnew line\n");
+		const steers = () => h.drivers.get(lane.originKey)?.calls.filter((call) => call.startsWith("steer:")) ?? [];
+
+		expect(await h.manager.claimDone(lane.originKey, { repo: wt, commit: "HEAD", summary: "done?" })).toContain(
+			"[not-done]",
+		);
+		await h.settle();
+		expect(steers()).toHaveLength(0);
+		expect(h.store.getLane(lane.name)?.status).toBe("not-done");
+		// The reasons live only in the ledger event and this steer: with no steer the thread is told instead.
+		const warnings = h.transport
+			.posts()
+			.filter((post) => (post.content ?? "").includes("not-done 안내를 레인에 보내지 못했습니다"));
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]?.content).toContain("README.md");
+		expect(h.logs.some((line) => line.includes("lane_notdone_send_failed"))).toBe(true);
+		h.close();
+	});
+
 	test("frozen: the core's deferred claim verdict waits out the freeze, then steers once after unfreeze", async () => {
 		const state: { value: { since: string; reason: string; by: string } | undefined } = { value: undefined };
 		let verifyCalls = 0;
@@ -1397,6 +1427,18 @@ describe("lane progress evidence", () => {
 		h.close();
 	});
 
+	test("a file over the evidence cap is refused, not hashed", async () => {
+		const { h, lane, worktree } = await startedLane();
+		writeFileSync(join(worktree, "huge.log"), Buffer.alloc(MAX_EVIDENCE_FILE_BYTES + 1, "x"));
+		const reply = await h.manager.progress(lane.originKey, "suite green", { evidence: { file: "huge.log" } });
+		expect(reply).toStartWith("progress not recorded: ");
+		expect(reply).toContain(
+			`evidence.file is too large: huge.log (${MAX_EVIDENCE_FILE_BYTES + 1} bytes, max ${MAX_EVIDENCE_FILE_BYTES})`,
+		);
+		expect(h.store.getLane(lane.name)?.meta.milestone).toBeUndefined();
+		h.close();
+	});
+
 	test("a symbolic link (the file or a directory on its way) is refused", async () => {
 		const { h, lane, worktree } = await startedLane();
 		const outside = mkdtempSync(join(tmpdir(), "jabbu-evidence-"));
@@ -1545,6 +1587,27 @@ describe("the thread name's state word", () => {
 		await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "s" });
 		expect(threadRenames(h, thread)).toEqual(["[waiting] words", "[working] words", "[done] words"]);
 		expect(threadNameReads(h, thread)).toBe(reads + 1);
+		h.close();
+	});
+
+	test("a resume steer that never lands says so in the reply (r41 F1)", async () => {
+		const repo = makeRepo(repos);
+		const h = harness({ routeFails: (record) => record.platformMessageId.includes(":resume:") });
+		const lane = await h.manager.start({ title: "resumed", cwd: repo, channel: CHANNEL });
+		await h.settle();
+		const steers = () => h.drivers.get(lane.originKey)?.calls.filter((call) => call.startsWith("steer:")) ?? [];
+		const before = steers().length;
+
+		await h.manager.pause(lane.name, "owner-message");
+		await h.settle();
+		const outcome = await h.manager.resume(lane.name, "owner-message");
+		await h.settle();
+		expect(outcome.handled).toBe(true);
+		expect(outcome.text).toContain("재개했습니다");
+		expect(outcome.text).toContain("재개 안내는 보내지 못했습니다");
+		expect(steers()).toHaveLength(before);
+		expect(h.store.getLane(lane.name)?.status).toBe("working");
+		expect(h.logs.some((line) => line.includes("lane_resume_send_failed"))).toBe(true);
 		h.close();
 	});
 

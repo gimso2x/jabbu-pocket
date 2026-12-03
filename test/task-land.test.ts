@@ -21,6 +21,7 @@ import { daemonTestOptions } from "./helpers/disk";
 
 const CHANNEL = "111111111111111111";
 const THREAD = "222222222222222222";
+const GUILD = "300000000000000001";
 const clock = { now: () => Date.now() };
 
 const git = (dir: string, ...args: string[]): string =>
@@ -59,10 +60,15 @@ beforeEach(async () => {
 	landCalls = 0;
 	home = makeHome("jabbu-task-land-home-");
 	const sessions = new FakeSessionStore();
+	// The daemon's channels, as production REST would return them: without them `ingestOwner`
+	// (kind "ch") cannot tell the server channel from a DM (r42 C-F3 drops the unknown channel).
+	const transport = new WaitingDiscordTransport();
+	transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
+	transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD });
 	daemon = new Daemon({
 		...daemonTestOptions(),
 		config: home.config,
-		channels: [discordBinding(new WaitingDiscordTransport())],
+		channels: [discordBinding(transport)],
 		log: createLogger({ sink: () => {}, clock, redact }),
 		ompVersion: "omp-test 0",
 		bootId: "boot",
@@ -445,6 +451,68 @@ describe("landTask deps (real git)", () => {
 			"task:end",
 		]);
 		expect(daemon.store.tasks.require(row.taskId).status).toBe("done");
+	});
+
+	test("r42 F1: done 전이 실패: blocked, afterDone 미호출, main·worktree 그대로", async () => {
+		const { row } = seed();
+		const main = git(repo, "rev-parse", "main");
+		const tip = tipOf(row);
+		let afterDoneCalls = 0;
+		const result = await landTask(
+			row,
+			deps({
+				land: async () => ({ state: "landed" as const, preSha: tip }),
+				ledger: {
+					transition: () => {
+						throw new Error("review → done 전이 불가");
+					},
+					setBaseSha: () => {},
+				},
+				afterDone: async () => {
+					afterDoneCalls += 1;
+					return [];
+				},
+			}),
+		);
+		expect(result.state).toBe("blocked");
+		if (result.state !== "blocked") return;
+		expect(result.reason).toContain("원장 done 전이 실패");
+		expect(afterDoneCalls).toBe(0);
+		expect(git(repo, "rev-parse", "main")).toBe(main);
+		expect(tipOf(row)).toBe(tip);
+		expect(existsSync(row.worktree)).toBe(true);
+		expect(daemon.store.tasks.require(row.taskId).status).toBe("review");
+	});
+
+	test("r42 F1: 머지 중 hold 발생: blocked, afterDone 미호출, main 그대로", async () => {
+		const { row } = seed();
+		const main = git(repo, "rev-parse", "main");
+		const tip = tipOf(row);
+		let afterDoneCalls = 0;
+		let holdCalls = 0;
+		const result = await landTask(
+			row,
+			deps({
+				land: async () => ({ state: "landed" as const, preSha: tip }),
+				holdReason: () => {
+					holdCalls += 1;
+					return holdCalls === 1 ? undefined : "TASK 상태가 working로 바뀜";
+				},
+				afterDone: async () => {
+					afterDoneCalls += 1;
+					return [];
+				},
+			}),
+		);
+		expect(result.state).toBe("blocked");
+		if (result.state !== "blocked") return;
+		expect(result.reason).toContain("머지는 됐지만 착지 보류");
+		expect(holdCalls).toBe(2);
+		expect(afterDoneCalls).toBe(0);
+		expect(git(repo, "rev-parse", "main")).toBe(main);
+		expect(tipOf(row)).toBe(tip);
+		expect(existsSync(row.worktree)).toBe(true);
+		expect(daemon.store.tasks.require(row.taskId).status).toBe("review");
 	});
 });
 

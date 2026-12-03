@@ -3,37 +3,13 @@
 // whether its post path is rate limited) is the `DeliverySender`.
 import type { Logger } from "../log";
 import { classifyStorageError } from "../store/sqlite-error";
+import { type DeliverySendResult, failedDelivery } from "./delivery-result";
 import { failureNoticeBody } from "./failure-notice";
 import type { RetryAfterGate } from "./retry";
 import { errorFields, errorText, type FinalOutcome } from "./text";
 import type { AdapterClock, DeliveryItem, DeliveryRetry, DeliverySource } from "./types";
 
-export type DeliverySendResult =
-	| { kind: "sent"; parts: number; path?: string }
-	| { kind: "deferred"; error: unknown; retry: DeliveryRetry }
-	/** `sentParts`: messages already posted before the failure; `replyTs`: a top-level answer's part 1, kept for a resend. */
-	| { kind: "failed"; error: string; outcome: "definitive" | "ambiguous"; sentParts: number; replyTs?: string };
-
-/**
- * The failed-send block every adapter's send returns on a post error: the outcome is `definitive` only when nothing
- * of the answer is out yet (`sent === 0`) and the platform's own error test (`isDefinitive`: its CallError class with
- * `kind === "definitive"`, default none) calls the refusal definitive — anything else may have left a partial answer, so it is
- * never resent blindly.
- */
-export function failedDelivery(
-	err: unknown,
-	sent: number,
-	isDefinitive: (err: unknown) => boolean = () => false,
-	replyTs?: string,
-): Extract<DeliverySendResult, { kind: "failed" }> {
-	return {
-		kind: "failed",
-		error: errorText(err),
-		outcome: sent === 0 && isDefinitive(err) ? "definitive" : "ambiguous",
-		sentParts: sent,
-		...(replyTs === undefined ? {} : { replyTs }),
-	};
-}
+export { type DeliverySendResult, failedDelivery };
 
 export interface DeliverySender {
 	/** Whether this platform's post path is rate limited right now; `delivery` narrows it to that delivery's destination. */
@@ -157,25 +133,31 @@ export class DeliveryPump {
 				await this.#defer(delivery, sender.blockedReason(), retry);
 				continue;
 			}
+			// An earlier answer for this thread is still waiting (a definitive backoff): this one waits behind it
+			// instead of overtaking it (round 42 D-F3). Back to pending as it was, no redelivered mark.
+			if ((await source.hasEarlierPending?.(delivery.threadRef, delivery.deliveryId)) === true) {
+				await this.#ledger(delivery, "release", () => source.releaseClaimed?.([delivery.deliveryId]));
+				continue;
+			}
 			// The claim holds it in flight; a send that throws may have posted some parts, so it is ambiguous (never resent blindly).
 			const result = await sender.send(delivery).catch((err: unknown) => failedDelivery(err, delivery.sentParts ?? 0));
 			if (result.kind === "deferred") await this.#defer(delivery, errorText(result.error), result.retry);
 			if (result.kind === "failed") await this.#fail(delivery, result);
 			if (result.kind !== "sent") continue;
 			const confirmError = await this.#ledger(delivery, "confirm", () => source.confirm(delivery.deliveryId));
-			if (confirmError !== null && source.repostIsIdempotent !== true) {
-				await this.#fail(delivery, failedDelivery(confirmError, result.parts));
+			if (confirmError !== null) {
+				// The status finishes only after a real confirm, even for an idempotent sender (round 42 D-F2): the
+				// row stays inflight for the sweep recovery to repost and confirm again.
+				if (source.repostIsIdempotent !== true) await this.#fail(delivery, failedDelivery(confirmError, result.parts));
 				continue;
 			}
-			if (confirmError === null) {
-				log.info("delivery_sent", {
-					id: delivery.deliveryId,
-					parts: result.parts,
-					...(result.path === undefined ? {} : { path: result.path }),
-					redelivered: delivery.redelivered,
-				});
-				confirmed += 1;
-			}
+			log.info("delivery_sent", {
+				id: delivery.deliveryId,
+				parts: result.parts,
+				...(result.path === undefined ? {} : { path: result.path }),
+				redelivered: delivery.redelivered,
+			});
+			confirmed += 1;
 			await sender.afterSent(delivery).catch((err: unknown) => {
 				// The answer is out and confirmed with its parts; only the status finish failed.
 				log.warn("delivery_after_sent_failed", { id: delivery.deliveryId, parts: result.parts, error: errorText(err) });

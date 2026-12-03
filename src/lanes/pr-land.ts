@@ -1,3 +1,4 @@
+import { CI_GRACE_MS, CI_TIMEOUT_MS } from "../config-validate";
 import { cleanUp, worktreeDrift } from "./land";
 import { githubRepoOfUrl } from "./pr";
 import { type CiRead, readCi } from "./pr-ci";
@@ -27,8 +28,6 @@ import { ghApiOf } from "./pr-watch";
 
 /** Own-repository landing: leak check, push, PR, pinned squash merge after CI, local base sync, cleanup.
  * Injected git/gh steps persist via deps.save and resume after interruption without duplicate pushes, PRs or merges. */
-const CI_GRACE_MS = 300_000;
-const CI_TIMEOUT_MS = 3_600_000;
 export const BOUNCES_MAX = 3;
 /** Consecutive PR/CI read failures while polling before the landing is held. */
 const READ_FAILS_MAX = 3;

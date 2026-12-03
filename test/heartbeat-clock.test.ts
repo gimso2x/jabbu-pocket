@@ -9,6 +9,7 @@ import { GateSweep } from "../src/daemon/daemon-sweeps";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { checkDiscordGateway, checkSweepHeartbeat } from "../src/daemon/doctor-checks";
 import { readSweepHeartbeat, SWEEP_HEARTBEAT_FILE, SweepHeartbeatWriter } from "../src/daemon/heartbeat";
+import { currentBootId } from "../src/daemon/lock";
 import { readPeerHealth } from "../src/dashboard/peer-health";
 import type { PeerInstall } from "../src/dashboard/peers";
 import { createLogger } from "../src/log";
@@ -352,5 +353,26 @@ describe("RM-03 #1: sweep heartbeat seq + wall-clock jump tolerance", () => {
 		);
 		const third = readPeerHealth(peers, baseWall + 620_000, observer, 17_000);
 		expect(third[1]?.running).toBe(true);
+	});
+
+	test("readPeerHealth does not report a peer as running on a pid reused after its lock's startedAt (r43 F4)", () => {
+		const peerHome = join(dir, "peer-reused");
+		mkdirSync(peerHome, { recursive: true });
+		openStore({ timezone: "UTC", path: join(peerHome, "jabbu.db"), clock: { now: () => baseWall }, redact }).close();
+		// No sweep heartbeat here: `running` rests on the lock alone.
+		const lock = (startedAt: number) =>
+			writeFileSync(
+				join(peerHome, "jabbu.lock"),
+				JSON.stringify({ pid: process.pid, bootId: currentBootId(), startedAt }),
+			);
+		const peers: PeerInstall[] = [
+			{ name: "reused", home: peerHome, workspaceDir: join(peerHome, "w"), timezone: "UTC" },
+		];
+		// The lock names this very process, but recorded a day before it started: pid reuse, not a live daemon.
+		lock(Date.now() - 24 * 60 * 60_000);
+		expect(readPeerHealth(peers, Date.now())[0]?.running).toBe(false);
+		// Control: the same pid recorded at now is the live holder.
+		lock(Date.now());
+		expect(readPeerHealth(peers, Date.now())[0]?.running).toBe(true);
 	});
 });

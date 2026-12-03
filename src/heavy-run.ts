@@ -66,7 +66,12 @@ export function writeHeavyRunState(paths: HeavyRunPaths, state: HeavyRunState): 
 
 /** The locked entry point: the runner's state file becomes `running`, with the pid that holds the lock. */
 export function markHeavyRunRunning(file: string, lockedPid: number, now: number): void {
-	const state = asState(JSON.parse(readFileSync(file, "utf8")));
+	let state: HeavyRunState | undefined;
+	try {
+		state = asState(JSON.parse(readFileSync(file, "utf8")));
+	} catch {
+		return;
+	}
 	if (state === undefined) return;
 	writeFileAtomic(file, JSON.stringify({ ...state, state: "running", lockedPid, since: now }));
 }

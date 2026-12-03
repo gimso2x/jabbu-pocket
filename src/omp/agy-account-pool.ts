@@ -204,8 +204,9 @@ export class AgyAccountPool {
 		if (cfg !== undefined) {
 			const srcToken = join(cfg.dir, `${entry.name}.token`);
 			if (shouldSyncToken(srcToken, dstToken)) {
-				copyFileSync(srcToken, dstToken);
-				chmodSync(dstToken, 0o600);
+				// Atomic like the state save: the rename replaces a symlink at the token path instead of
+				// writing the live token through it into the link target (and sets 0600 exactly).
+				writeFileAtomic(dstToken, readFileSync(srcToken), { mode: 0o600 });
 			}
 		}
 		const dstSettings = join(target, "settings.json");

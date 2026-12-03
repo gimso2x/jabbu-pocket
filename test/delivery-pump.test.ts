@@ -23,8 +23,17 @@ function harness(
 	items: DeliveryItem[],
 	results: Map<number, DeliverySendResult>,
 	/** `gaveUp`: definitive failures the ledger expires (retries spent); `expired`: rows the ledger swept meanwhile;
-	 * `deferExpired`: rows whose defer expired them past the freshness window. */
-	ledger: { gaveUp?: ReadonlySet<number>; expired?: DeliveryItem[]; deferExpired?: ReadonlySet<number> } = {},
+	 * `deferExpired`: rows whose defer expired them past the freshness window; `idempotent`: the source reposts
+	 * without duplicating, so a failed confirm holds nothing; `confirmThrows`: ids whose confirm throws;
+	 * `earlierPending`: ids with an earlier pending row for their thread. */
+	ledger: {
+		gaveUp?: ReadonlySet<number>;
+		expired?: DeliveryItem[];
+		deferExpired?: ReadonlySet<number>;
+		idempotent?: boolean;
+		confirmThrows?: ReadonlySet<number>;
+		earlierPending?: ReadonlySet<number>;
+	} = {},
 ) {
 	const calls: string[] = [];
 	const lines: string[] = [];
@@ -35,7 +44,15 @@ function harness(
 			calls.push("claimDue");
 			return items;
 		},
-		confirm: (id) => void calls.push(`confirm:${id}`),
+		...(ledger.idempotent === true ? { repostIsIdempotent: true } : {}),
+		releaseClaimed: (ids) => void calls.push(`release:${[...ids].join(",")}`),
+		...(ledger.earlierPending === undefined
+			? {}
+			: { hasEarlierPending: (_threadRef, id) => ledger.earlierPending?.has(id) === true }),
+		confirm: (id) => {
+			calls.push(`confirm:${id}`);
+			if (ledger.confirmThrows?.has(id) === true) throw new Error("database is locked");
+		},
 		fail: (id, error, outcome, sentParts) => {
 			calls.push(`fail:${id}:${error}:${outcome}:${sentParts}`);
 			return ledger.gaveUp?.has(id) === true;
@@ -375,6 +392,21 @@ describe("DeliveryPump", () => {
 		});
 		expect(await pump.pump()).toBe(1);
 		expect(calls).toEqual(["claimDue", "send:51", "confirm:51", "afterSent:51"]);
+	});
+
+	test("a failed confirm on an idempotent sender skips afterSent: the row stays inflight, unconfirmed (round 42 D-F2)", async () => {
+		const { pump, calls } = harness([item(15)], new Map([[15, { kind: "sent", parts: 1 }]]), {
+			idempotent: true,
+			confirmThrows: new Set([15]),
+		});
+		expect(await pump.pump()).toBe(0);
+		expect(calls).toEqual(["claimDue", "send:15", "confirm:15"]);
+	});
+
+	test("a row with an earlier pending row for its thread is released, not sent (round 42 D-F3)", async () => {
+		const { pump, calls } = harness([item(16), item(17)], new Map(), { earlierPending: new Set([17]) });
+		expect(await pump.pump()).toBe(1);
+		expect(calls).toEqual(["claimDue", "send:16", "confirm:16", "afterSent:16", "release:17"]);
 	});
 });
 

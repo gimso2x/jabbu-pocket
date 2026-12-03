@@ -42,6 +42,18 @@ function patchConfig(patch: Record<string, unknown>): void {
 	writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), ...patch }), { mode: 0o600 });
 }
 
+/** A socket server at `<homeDir>/jabbu.sock` answering every request with `reply` as one JSON line. */
+function fakeDaemon(homeDir: string, reply: unknown) {
+	return Bun.listen({
+		unix: join(homeDir, "jabbu.sock"),
+		socket: {
+			data(socket) {
+				socket.write(`${JSON.stringify(reply)}\n`);
+			},
+		},
+	});
+}
+
 describe("planReload", () => {
 	test("live fields follow the file (a removed one is removed); restart-bound and CLI fields are only reported", () => {
 		const current = { ...home.config, recallEnabled: false };
@@ -237,6 +249,17 @@ test("jabbu-pocket reload applies a live field and refreshes last-good; an inval
 	expect(broken.code).toBe(1);
 	expect(broken.stderr).toContain("reload failed, config unchanged: config_invalid_json");
 	expect(readFileSync(lastGood, "utf8")).not.toContain("not json"); // a failed reload never becomes the rollback target
+});
+
+test("r45 F2: a reload refused by an old daemon names its version instead of blaming the config", async () => {
+	const server = fakeDaemon(home.dir, { ok: false, error: "unknown op", version: "0.1.0" });
+	try {
+		const refused = await runMain(home.dir, ["reload"]);
+		expect(refused.code).toBe(1);
+		expect(refused.stderr).toBe("reload refused by an older daemon: unknown op (daemon version 0.1.0)\n");
+	} finally {
+		server.stop(true);
+	}
 });
 
 describe("peer bot policy reload", () => {

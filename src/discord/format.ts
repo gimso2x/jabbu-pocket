@@ -53,11 +53,13 @@ function convertPlain(text: string): string {
 		// raw `>` in its URL: converting it would stitch the tail onto the URL, so the text stays as written.
 		.replace(/<((?:https?|mailto):[^|>\s]{1,512})>(?![^\s<>]*>)/g, (_, u: string) => stash(u))
 		.replace(/(?:https?|mailto):(?:[^\s<>()[\]]|\([^\s<>()]*\))+/g, (u: string, offset: number, src: string) => {
+			// A trailing `*`/`~` is a span closer, not URL text, when an unmatched opener precedes the URL
+			// (the opener may sit right before the URL or earlier in the span, e.g. `*see https://a/b*`).
+			const tail = u.length > 1 ? u[u.length - 1] : "";
+			if (tail !== "*" && tail !== "~") return stash(u);
 			const prev = offset > 0 ? src[offset - 1] : "";
-			if ((prev === "*" || prev === "~") && u.endsWith(prev) && u.length > 1) {
-				return `${stash(u.slice(0, -1))}${prev}`;
-			}
-			return stash(u);
+			const openers = [...src.slice(0, offset)].filter((c) => c === tail).length;
+			return prev === tail || openers % 2 === 1 ? `${stash(u.slice(0, -1))}${tail}` : stash(u);
 		})
 		// A `\*` / `\~` (`escapeDiscordMarkdown`) is a literal character, never a delimiter.
 		.replace(/(^|[^\w*\\])\*(?=\S)([^*\n]+?)(?<=[^\s\\])\*(?![\w*])/g, "$1**$2**")

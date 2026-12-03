@@ -30,6 +30,11 @@ const PARTICLES = [
 	"랑",
 	"요",
 ];
+// Adnominal verb endings (-한/-된): stripped in the same loop as PARTICLES, but kept out of
+// PARTICLES itself — a lone "한" is a content noun (isSingleHangulNoun), not a particle, so it
+// must stay a token. The same >= 2-character remainder guard keeps 2-syllable words
+// (정한/말한/대한) pinned.
+const VERB_ENDINGS = ["한", "된"];
 const STOP_WORDS: Record<string, true> = {
 	그거: true,
 	이거: true,
@@ -76,6 +81,13 @@ const QUERY_SCAFFOLD_WORDS: Record<string, true> = {
 	뭐지: true,
 	뭐야: true,
 	뭐였나: true,
+	// Dependent nouns (의존명사): grammar, not topic — "말한 거", "할 수" share them with any doc.
+	거: true,
+	게: true,
+	걸: true,
+	것: true,
+	건: true,
+	수: true,
 	last: true,
 	time: true,
 	earlier: true,
@@ -127,10 +139,14 @@ function recallTermList(text: string): string[] {
 		let word = raw;
 		// Korean stacks particles (에서+부터, 이랑+도): strip repeatedly until none applies or fewer
 		// than 2 characters would remain. Each strip shortens the word, so the loop terminates.
-		let particle = PARTICLES.find((p) => word.endsWith(p) && [...word].length - [...p].length >= 2);
-		while (particle !== undefined) {
-			word = word.slice(0, -particle.length);
-			particle = PARTICLES.find((p) => word.endsWith(p) && [...word].length - [...p].length >= 2);
+		// Verb endings (-한/-된) strip in the same loop and guard: "확인한" -> "확인", "정한" stays.
+		const findEnding = (w: string): string | undefined =>
+			PARTICLES.find((p) => w.endsWith(p) && [...w].length - [...p].length >= 2) ??
+			VERB_ENDINGS.find((p) => w.endsWith(p) && [...w].length - [...p].length >= 2);
+		let ending = findEnding(word);
+		while (ending !== undefined) {
+			word = word.slice(0, -ending.length);
+			ending = findEnding(word);
 		}
 		if (([...word].length < 2 && !isSingleHangulNoun(word)) || STOP_WORDS[word] === true) continue;
 		tokens.push(word);
@@ -224,11 +240,15 @@ export function recallEntities(text: string): string[] {
 
 	eachMatch(ISSUE_REF_RE, stripped, (m) => {
 		if (m[1] === undefined) return;
-		// A `#n` at line start followed by a space is a numbered-list marker, not a PR ref. The
+		// A `#n` followed by a space is a numbered-list marker, not a PR ref, when the text from
+		// line start to the `#` is only a list prefix (`- `, `> `, `* `, `1. `, or nothing). The
 		// regex's prefix char (or zero-width `^`) is part of the match, so find the `#` itself.
+		// Trade-off: a real PR ref inside a bullet ("- #749 고침") loses its entity too, the same
+		// compromise the line-start guard already pins.
 		const hashAt = m.index + (m[0].startsWith("#") ? 0 : 1);
-		const atLineStart = hashAt === 0 || stripped[hashAt - 1] === "\n";
-		if (atLineStart && stripped[hashAt + m[1].length] === " ") return;
+		const lineStart = stripped.lastIndexOf("\n", hashAt - 1) + 1;
+		const prefix = stripped.slice(lineStart, hashAt);
+		if (/^\s*(?:[-*>]|\d+[.)])?\s*$/.test(prefix) && stripped[hashAt + m[1].length] === " ") return;
 		entities.add(`ref:${m[1]}`);
 	});
 

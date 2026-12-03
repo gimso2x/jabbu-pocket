@@ -3,17 +3,7 @@
  * trial/status/command). Mirrors the owner's agent dir into the bot profile.
  */
 import { createHash } from "node:crypto";
-import {
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	readdirSync,
-	readFileSync,
-	rmSync,
-	statSync,
-	symlinkSync,
-	writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../ops/atomic-write";
@@ -153,12 +143,12 @@ function syncManagedSkills(source: string, target: string, init: boolean, ctx: S
 		// so a sync cannot interleave with an install of the same skill. A dry run writes nothing, so it takes no lock.
 		let differ = false;
 		let newer = false;
+		const srcSkill = join(src, "SKILL.md");
 		const run = (): void => {
 			if (lstatOrUndefined(dst) === undefined) {
 				mirrorSkill(src, dst, rel, ctx, false);
 				return;
 			}
-			const srcSkill = join(src, "SKILL.md");
 			const dstSkill = join(dst, "SKILL.md");
 			differ = sha256(srcSkill) !== sha256(dstSkill);
 			newer = mtimeOf(srcSkill) > mtimeOf(dstSkill);
@@ -170,9 +160,13 @@ function syncManagedSkills(source: string, target: string, init: boolean, ctx: S
 		else withSkillLock(dst, run);
 		// Warn only when the profile copy was actually kept: a differing but older source with no --init. An
 		// overwrite (newer source, or --init) already replaced the profile copy, so claiming it was kept lies.
+		// A missing source SKILL.md is a deletion, not a version tie: the warning says so, since --init would
+		// drop the profile copy rather than install the owner's version.
 		if (differ && !init && !newer)
 			ctx.result.warnings.push(
-				`${rel}: owner's SKILL.md differs but is not newer than the profile copy; profile version kept (omp sync --init to force)`,
+				!existsSync(srcSkill)
+					? `${rel}: owner's SKILL.md is gone; profile copy kept (omp sync --init to drop it)`
+					: `${rel}: owner's SKILL.md differs but is not newer than the profile copy; profile version kept (omp sync --init to force)`,
 			);
 	}
 }
@@ -227,11 +221,10 @@ function syncProfileInto(ctx: SyncContext, input: Parameters<typeof syncProfile>
 		const text = rewriteAgentPaths(readFileSync(srcConfig, "utf8"), source, target, userHome);
 		const d = lstatOrUndefined(dstConfig);
 		if (!(d?.isFile() === true && readFileSync(dstConfig, "utf8") === text)) {
+			// The write lands atomically (temp + rename) before the change is recorded: a failed write
+			// leaves the old config in place and the partial record never claims the copy happened.
+			if (!ctx.dryRun) writeFileAtomic(dstConfig, text, PRIVATE_DURABLE);
 			ctx.result.changed.push("copied config.yml (agent paths rewritten)");
-			if (!ctx.dryRun) {
-				if (d !== undefined) rmSync(dstConfig, { recursive: true, force: true });
-				writeFileSync(dstConfig, text, { mode: 0o600 });
-			}
 		}
 	}
 

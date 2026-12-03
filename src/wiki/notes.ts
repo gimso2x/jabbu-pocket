@@ -66,6 +66,7 @@ export interface WikiNotesDeps {
 		| "saveWikiDraft"
 		| "dropWikiDraft"
 		| "markWikiNoteSent"
+		| "listDraftWikiNotes"
 		| "addWikiTurn"
 		| "listUnsentWikiTurns"
 		| "markWikiTurnsSent"
@@ -429,7 +430,7 @@ export class WikiNotes {
 		if (config === undefined || this.#flushing) return;
 		this.#flushing = true;
 		try {
-			await retryDrafts(this, store, clock.now() - KEEP_MS);
+			await retryDrafts(this, store);
 			// Retention is independent of turn writing: turns off must not stop the 30-day prune.
 			store.pruneWikiNotes(clock.now() - KEEP_MS);
 			if (config.turns === false) return;

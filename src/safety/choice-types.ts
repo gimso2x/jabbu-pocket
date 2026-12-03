@@ -49,6 +49,8 @@ export interface ChoicePending {
 	/** Queues one owner input; false once the card is closed or ended. */
 	push: (event: ChoiceEvent, source?: ChoiceSource) => boolean;
 	isOpen: () => boolean;
+	/** Ends the wait as `timeout`/`cancelled` (a cut choice woken by `settleCutWaits`); no-op once ended or closed. */
+	end: (result: { kind: "timeout" } | { kind: "cancelled" }) => void;
 	/** Card-thread reply ts already taken (a backfill replay is a duplicate). */
 	replies: Set<string>;
 }

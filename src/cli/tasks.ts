@@ -115,12 +115,17 @@ export async function tasksCommand(
 			const closed = ledger.transition(row.taskId, values.as, "human", `close --as ${values.as}`);
 			out({ closed: closed.taskId, status: closed.status, closedAt: closed.closedAt });
 			const synced = await askDaemon(homeDir, { op: "tasks_sync", id: row.taskId });
+			// The final records commit (and the wiki note) only happens inside the daemon, and the sweep retries it
+			// for 24 h after close — so a down daemon leaves the durable record pending, not just the reaction.
+			const pendingRecords = " — 최종 기록 커밋(위키 노트 포함)은 데몬이 맡아 닫은 뒤 24시간까지만 재시도합니다";
 			if (synced === "no_response" || synced === "bad_response")
 				process.stderr.write(
-					`tasks close: ${synced === "bad_response" ? "malformed daemon reply" : "no daemon answer — 응답 지연"} — reaction update unknown, stop unconfirmed\n`,
+					`tasks close: ${synced === "bad_response" ? "malformed daemon reply" : "no daemon answer — 응답 지연"} — reaction update unknown, stop unconfirmed${pendingRecords}\n`,
 				);
 			else if (synced === "unreachable")
-				process.stderr.write("tasks close: daemon not reachable — reaction not updated, worker not stopped\n");
+				process.stderr.write(
+					`tasks close: daemon not reachable — reaction not updated, worker not stopped${pendingRecords}\n`,
+				);
 			else if (synced.ok !== true)
 				process.stderr.write(`tasks close: daemon refused: ${String(synced.error)} — reaction stale, stop unknown\n`);
 			return 0;

@@ -8,6 +8,7 @@ import {
 	isAuthError,
 	SERVER_UNAVAILABLE,
 } from "../src/core/failure-patterns";
+import { parseResetAtMs } from "../src/ops/quota-recovery";
 
 // A whitespace run that two adjacent quantifiers could split many ways cost O(N²) to reject. The patterns now name one
 // split; these tests keep the language the same (differential against the old fragments) and keep the scan linear.
@@ -103,7 +104,9 @@ describe("failure patterns: whitespace gaps", () => {
 
 	test("reset extraction returns the same value as before for spaced, comma and 'and' durations", () => {
 		const oldDuration =
-			"(\\d{1,6}(?:\\.\\d{1,6})?\\s*(?:ms|s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)(?:(?:\\s*,?\\s*and\\s+|\\s*)\\d{1,6}(?:\\.\\d{1,6})?\\s*(?:ms|s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)){0,3})";
+			"(\\d{1,6}(?:\\.\\d{1,6})?\\s*(?:ms|s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)(?![a-z])(?:(?:\\s*,?\\s*and\\s+|\\s*)\\d{1,6}(?:\\.\\d{1,6})?\\s*(?:ms|s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)(?![a-z])){0,3})";
+		// The `(?![a-z])` unit guard is pinned separately above; the old fragment carries it too so this
+		// differential keeps testing only the whitespace/and split change it was written for.
 		const oldReset = new RegExp(`resets?\\s+in\\s+${oldDuration}`, "i");
 		const oldRetry = new RegExp(`\\b(?:retry(?:\\s+again)?|try\\s+again)\\s+(?:in|after)\\s+${oldDuration}`, "i");
 		const parts = [
@@ -173,5 +176,27 @@ describe("failure patterns: whitespace gaps", () => {
 		expect(classifyFailure(`HTTP${gap}529`).kind).toBe("transient");
 		expect(extractResetDurationOrTime(`resets in 5${gap}min`)).toBe(`${`5${gap}min`.slice(0, 40)} 뒤`);
 		expect(extractResetDurationOrTime(`reset after 5${gap}min`)).toBe(`${`5${gap}min`.slice(0, 40)} 뒤`);
+	});
+});
+
+describe("extractResetDurationOrTime long-form units", () => {
+	// Long unit words must not clip to their shortest prefix: "2 hours" captured as "2 h" understated the wait
+	// and made parseResetAtMs schedule recovery early (a325).
+	test.each([
+		["rate limited, resets in 2 hours and 30 minutes", "2 hours and 30 minutes 뒤"],
+		["rate limited, resets in 2 hours", "2 hours 뒤"],
+		["please retry after 45 minutes", "45 minutes 뒤"],
+		["resets in 90 seconds", "90 seconds 뒤"],
+		["resets in 1 day and 2 hours", "1 day and 2 hours 뒤"],
+		["resets in 1h 30m", "1h 30m 뒤"],
+		["reset after 2m", "2m 뒤"],
+	])("%p -> %p", (input, expected) => {
+		expect(extractResetDurationOrTime(input)).toBe(expected);
+	});
+
+	test("long-form compound schedules the full wait", () => {
+		const now = 1_780_000_000_000;
+		const ext = extractResetDurationOrTime("resets in 2 hours and 30 minutes");
+		expect(parseResetAtMs(ext, now, "Asia/Seoul")).toBe(now + 150 * 60 * 1000);
 	});
 });

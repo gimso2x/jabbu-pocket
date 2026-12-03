@@ -2,13 +2,13 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { isRecord } from "../omp/type-guards";
 import { byteLength, maskPersonal, redact } from "../redact";
-import { iterJsonlRecords, readJsonlRecords } from "./jsonl";
+import { iterJsonlRecords, readJsonlRecords, readJsonlRecordsCounted } from "./jsonl";
 import type { TraceInput, TraceSpan } from "./trace";
 import { splitTurnPrompt } from "./trace-prompt";
 
 export { splitTurnPrompt } from "./trace-prompt";
 
-export { iterJsonlRecords, readJsonlRecords };
+export { iterJsonlRecords, readJsonlRecords, readJsonlRecordsCounted };
 
 /**
  * An omp session transcript as spans on a turn's clock; text fields leave masked and cut.
@@ -74,6 +74,8 @@ export interface Transcript {
 	model?: string;
 	ending?: "stop" | "failed";
 	truncated: boolean;
+	/** Complete lines of this file that could not be parsed (a torn last line is not counted). */
+	droppedLines?: number;
 	inputs?: TraceInput[];
 }
 
@@ -183,7 +185,9 @@ export function readTranscript(
 	const calls = new Map<string, TraceSpan>();
 	let tail: "model" | "other" = "other";
 	let lastIn: number | undefined;
-	const records = parsed ?? readJsonlRecords(file);
+	const counted = parsed === undefined ? readJsonlRecordsCounted(file) : undefined;
+	const records = counted?.records ?? parsed ?? [];
+	if (counted !== undefined && counted.droppedLines > 0) result.droppedLines = counted.droppedLines;
 	const answeredAt: number[] = [];
 	let compacted: number | undefined;
 	// A tool asked before the turn whose result lands inside it: its call is outside the window, so without this

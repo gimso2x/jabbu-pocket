@@ -137,6 +137,25 @@ describe("runOffsite", () => {
 		expect(readFileSync(join(home, "backups", OFFSITE_STAMP_FILE), "utf8")).toContain("ssh=box");
 	});
 
+	test("a db newer than the stamp ships alone, not paired with the stale bundle (r43 F6)", async () => {
+		seedLocal();
+		// An apply pre-restart backup wrote a newer snapshot with skipBundle: no bundle, stamp still names the old pair.
+		const newer = "jabbu-20261031-043000.db";
+		writeFileSync(join(home, "backups", newer), "newer-db");
+		const fake = fakeRemote();
+		const result = await runOffsite({
+			homeDir: home,
+			target: { ssh: "box", remoteDir: remote },
+			run: fake.run,
+			env: {},
+		});
+		expect(result.files.map((f) => f.name)).toEqual([newer]);
+		expect(readdirSync(remote).sort()).toEqual([newer]);
+		const stamp = readStamp(join(home, "backups"), OFFSITE_STAMP_FILE);
+		expect(stamp?.file).toBe(newer);
+		expect(stamp?.bundle).toBeUndefined();
+	});
+
 	test("a remote sha that differs never renames, removes the .part and leaves no stamp", async () => {
 		seedLocal();
 		const fake = fakeRemote();

@@ -301,7 +301,11 @@ export class OmpRpcClient {
 			}
 			const tools = options.hostTools ?? [];
 			if (tools.length > 0) {
+				const seen = new Set<string>();
 				const definitions = tools.map(({ name, label, description, parameters }) => {
+					if (seen.has(name)) throw new Error(`host tool "${name}" is registered twice`);
+					seen.add(name);
+					if (!isRecord(parameters)) throw new Error(`host tool "${name}" declares no parameters record`);
 					if (parameters.additionalProperties === false && !isRecord(parameters.properties))
 						throw new Error(`host tool "${name}" forbids extra parameters but declares no properties record`);
 					return { name, label, description, parameters };

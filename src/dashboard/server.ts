@@ -134,18 +134,22 @@ function boardFanout(board: DashboardBoardOptions, panel: () => BoardPanel): Boa
 	const flush = (): void => {
 		timer = undefined;
 		if (senders.size === 0) return;
-		const event = snapshotEvent(panel());
+		let event: string;
+		try {
+			event = snapshotEvent(panel());
+		} catch {
+			return; // a failed board read drops this event; the next change retries, and the process stays up
+		}
 		for (const send of senders) send(event);
-	};
-	const changed = (): void => {
-		if (debounceMs <= 0) flush();
-		else timer ??= setTimeout(flush, debounceMs);
 	};
 	return {
 		canAdd: () => senders.size < MAX_BOARD_STREAMS,
 		add(send) {
 			senders.add(send);
-			unsubscribe ??= board.source.onChange(changed);
+			unsubscribe ??= board.source.onChange(() => {
+				if (debounceMs <= 0) flush();
+				else timer ??= setTimeout(flush, debounceMs);
+			});
 			return () => {
 				if (!senders.delete(send) || senders.size > 0) return;
 				clearTimeout(timer);

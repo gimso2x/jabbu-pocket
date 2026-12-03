@@ -162,6 +162,28 @@ describe("gated live read", () => {
 			rmSync(home, { recursive: true, force: true });
 		}
 	});
+
+	test("a failed read is not cached: the next call reads again and recovers", async () => {
+		const home = mkdtempSync(join(tmpdir(), "jabbu-live-gate-"));
+		try {
+			const writer = new Database(join(home, "jabbu.db"), { create: true });
+			writer.run("CREATE TABLE t (x INTEGER)");
+			const clock = { t: 1_000 };
+			let reads = 0;
+			const read = async () => {
+				reads += 1;
+				if (reads === 1) throw new Error("daemon down");
+				return running(1);
+			};
+			const gated = () => gatedLive(home, "origin", read, () => clock.t);
+			await expect(gated()).rejects.toThrow("daemon down");
+			expect((await gated())?.seq).toBe(1);
+			expect(reads).toBe(2);
+			writer.close();
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
 });
 
 describe("peer resolution memo", () => {

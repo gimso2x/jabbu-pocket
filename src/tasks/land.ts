@@ -379,11 +379,14 @@ export async function landTask(task: TaskRow, deps: TaskLandDeps): Promise<TaskL
 				return handoff(`착지 중 다시 ff 불가: ${landed.reason}`, rebase);
 			}
 			if (landed.state === "blocked") return { state: "blocked", reason: clip(landed.reason) };
+			const held = deps.holdReason();
+			if (held !== undefined) return { state: "blocked", reason: clip(`머지는 됐지만 착지 보류: ${held}`) };
 			const notes = landed.cleanup === undefined ? [] : [landed.cleanup];
 			try {
 				deps.ledger.transition(row.taskId, "done", "core-land", `코어 착지 ${baseBranch} ${sha.slice(0, 12)}`);
 			} catch (error) {
-				notes.push(clip(`원장 done 전이 실패: ${error instanceof Error ? error.message : String(error)}`));
+				const reason = `머지는 됐지만 원장 done 전이 실패: ${error instanceof Error ? error.message : String(error)}`;
+				return { state: "blocked", reason: clip(reason) };
 			}
 			notes.push(...(await deps.afterDone(row)));
 			const done = { baseBranch, sha, ...(rebase === undefined ? {} : { rebase }), notes };

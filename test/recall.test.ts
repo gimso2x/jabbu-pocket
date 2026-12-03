@@ -106,6 +106,17 @@ describe("recallTokens", () => {
 		// "집에" keeps its 에 (the ≥2-remainder guard), while lone "가" is dropped, not tokenised.
 		expect(recallTokens("집에 가")).toEqual(["집에"]);
 	});
+
+	test("adnominal verb endings strip to the stem, but two-syllable words stay pinned", () => {
+		expect(recallTokens("설정한 배포")).toEqual(["설정", "배포"]);
+		expect(recallTokens("확인한 거")).toEqual(["확인", "거"]);
+		expect(recallTokens("수정된 파일")).toEqual(["수정", "파일"]);
+		// Two syllables: the >= 2-character remainder guard keeps the ending.
+		expect(recallTokens("저번에 말한 배포")).toEqual(["저번", "말한", "배포"]);
+		expect(recallTokens("정한 배포")).toEqual(["정한", "배포"]);
+		// A lone "한" is a content noun, not a particle, so it stays a token.
+		expect(recallTokens("한 배포")).toEqual(["한", "배포"]);
+	});
 });
 
 describe("rankRecall", () => {
@@ -179,6 +190,27 @@ describe("rankRecall", () => {
 		const ranked = rankRecall("저번에 서버 배포", [mk("서버 배포 설정", 1), mk("서버에서부터 배포 설정", 2)]);
 		expect(ranked[0]?.score).toBeGreaterThan(0);
 		expect(ranked[0]?.score).toBe(ranked[1]?.score);
+	});
+
+	test("a bullet-list marker candidate no longer outranks the topical doc on #12", () => {
+		// At base the "- #12" marker added a ref-entity boost (1.92 vs 0.88); after the
+		// prefix guard the marker is not an entity, the scores tie at 0.875, and the newer topical doc wins.
+		const ranked = rankRecall("저번에 #12 항목 확인", [mk("- #12 항목 정리", 1), mk("항목 확인 정리", 2)]);
+		expect(ranked[0]?.candidate.createdAt).toBe(2);
+	});
+
+	test("a verb-form query matches the bare stem (확인한 finds 확인 완료)", () => {
+		const ranked = rankRecall("저번에 확인한 거 뭐였지", [mk("확인 완료", 1), mk("회의록 정리", 2)]);
+		expect(ranked[0]?.candidate.createdAt).toBe(1);
+		expect(ranked[0]?.score).toBeGreaterThan(0);
+		expect(ranked[1]?.score).toBe(0);
+	});
+
+	test("a topic-less past question scores 0 on a doc sharing only 거", () => {
+		// Every query token is scaffolding (저번, 말한, 거, 뭐였지), so nothing scores.
+		const ranked = rankRecall("저번에 말한 거 뭐였지", [mk("거 확인했어", 1), mk("회의록 정리", 2)]);
+		expect(ranked[0]?.score).toBe(0);
+		expect(ranked[1]?.score).toBe(0);
 	});
 
 	test("a one-character Korean noun matches (저번에 차 얘기 finds 차 보험 갱신)", () => {
@@ -283,6 +315,15 @@ describe("listRecallCandidates + buildRecallBlock", () => {
 			threadRef: "300000000000000001:1100001",
 			peerUserId: "UPEER00001",
 		});
+		// The peer turn's confirmed answer is a delivery whose op_ref matches the peer inbound row:
+		// it must not become a candidate either, or its peer-only fact would be recalled as "봇".
+		store.markDispatched("300000000000000001:1100002", { opRef: "op-peer-1", entryCursor: null });
+		answer(
+			"discord/ch/300000000000000001/t/1100001",
+			"300000000000000001:1100001",
+			["백업 보관 일수는 피어 전용 99일이다"],
+			"op-peer-1",
+		);
 		const candidates = candidatesOf("300000000000000001");
 		expect(candidates.map((c) => c.threadRef)).toEqual(["300000000000000001:1000001"]);
 		const result = buildRecallBlock({
@@ -294,6 +335,7 @@ describe("listRecallCandidates + buildRecallBlock", () => {
 		});
 		expect(result.block).toContain("14일");
 		expect(result.block).not.toContain("rm -rf");
+		expect(result.block).not.toContain("99일");
 	});
 
 	test("(2) rows of a DM or another channel never show up in a channel's block", () => {
@@ -333,6 +375,19 @@ describe("listRecallCandidates + buildRecallBlock", () => {
 		const result = buildRecallBlock({
 			timezone: "Asia/Seoul",
 			text: "저번에 정한 백업 경로 뭐였지",
+			candidates: () => candidatesOf("300000000000000001"),
+			freshSession: false,
+			channel: "300000000000000001",
+		});
+		expect(result).toEqual({ block: RECALL_EMPTY, trigger: "past", hits: 0, items: [] });
+	});
+
+	test("(5b) a topic-less past question gives the not-found block even when a doc shares 거", () => {
+		// At base the shared dependent noun 거 alone scored 0.693 and the block claimed a hit.
+		inbound("discord/ch/300000000000000001/t/1000001", "300000000000000001:1000001", "거 확인했어");
+		const result = buildRecallBlock({
+			timezone: "Asia/Seoul",
+			text: "저번에 말한 거 뭐였지",
 			candidates: () => candidatesOf("300000000000000001"),
 			freshSession: false,
 			channel: "300000000000000001",
@@ -623,6 +678,18 @@ describe("recallEntities", () => {
 		expect(recallEntities("#12 항목 정리")).toEqual([]);
 		expect(recallEntities("#12 항목\n#13 항목 정리")).toEqual([]);
 		// Mid-line refs still extract.
+		expect(recallEntities("이슈 #749 확인")).toEqual(expect.arrayContaining(["ref:#749"]));
+	});
+
+	test("a #n after a bullet, quote or numbered-list prefix is a list marker, not a PR ref", () => {
+		expect(recallEntities("- #12 항목 정리")).toEqual([]);
+		expect(recallEntities("1. #12 항목")).toEqual([]);
+		expect(recallEntities("> #12 항목 정리")).toEqual([]);
+		expect(recallEntities("* #12 항목 정리")).toEqual([]);
+		// Trade-off: a real PR ref inside a bullet loses its entity too, the same compromise
+		// the line-start guard already pins.
+		expect(recallEntities("- #749 고침")).toEqual([]);
+		// A ref with a non-list word before it still extracts.
 		expect(recallEntities("이슈 #749 확인")).toEqual(expect.arrayContaining(["ref:#749"]));
 	});
 

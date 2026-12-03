@@ -2564,6 +2564,106 @@ describe("mailbox: tool repeat loop (stuck-loop)", () => {
 			await mailbox.close();
 		}
 	});
+
+	test("steer message carries redacted argument and result summaries", async () => {
+		const steered = Promise.withResolvers<string>();
+		class SteerSignalDriver extends LoopDriver {
+			override async steer(text: string): Promise<void> {
+				await super.steer(text);
+				steered.resolve(text);
+			}
+		}
+		const secretCalls = Array.from({ length: 3 }, (_, k): OmpEvent[] => [
+			{
+				type: "tool_execution_start",
+				toolCallId: `sec-${k}`,
+				toolName: "fetch",
+				args: { url: "https://api.example.com", token: "ghp_1234567890abcdefghij" },
+			},
+			{
+				type: "tool_execution_end",
+				toolCallId: `sec-${k}`,
+				toolName: "fetch",
+				result: { content: [{ type: "text", text: "error\nAuthorization: Bearer top-secret-bearer-token" }] },
+				isError: true,
+			},
+		]).flat();
+		const mailbox = new OriginMailbox({
+			timezone: "Asia/Seoul",
+			originKey: LOOP_ORIGIN,
+			store,
+			clock,
+			log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
+			statusProvider: () => "status: ok",
+			sessionDirFor: (key, epoch) => sessionDirFor(join(dir, "sessions"), key, epoch),
+			driverFactory: (_origin, sessionDir) => {
+				const driver = new SteerSignalDriver({ holdTurns: true, events: secretCalls, sessionDir, store: sessionStore });
+				opened.push(driver);
+				return driver;
+			},
+			onStuckLoop: (info) => loops.push(info),
+		});
+		try {
+			const row = msg("호출 확인", { originKey: LOOP_ORIGIN });
+			await mailbox.enqueue(row);
+			const steerText = await steered.promise;
+			expect(steerText).toContain("- 인자: ");
+			expect(steerText).toContain('"token":"[REDACTED]"');
+			expect(steerText).toContain("- 결과: error Authorization: [REDACTED]");
+			expect(steerText).not.toContain("ghp_1234567890abcdefghij");
+			expect(steerText).not.toContain("top-secret-bearer-token");
+			const driver = opened[0] as LoopDriver;
+			await untilFinal(mailbox, driver, () => driver.release());
+			expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");
+		} finally {
+			await mailbox.close();
+		}
+	});
+
+	test("aborts on 4th distinct repeated loop after 3 steers and logs steeredCount", async () => {
+		const fourLoops = [
+			{ toolName: "read", args: { path: "a.ts" }, text: "same-a" },
+			{ toolName: "read", args: { path: "b.ts" }, text: "same-b" },
+			{ toolName: "bash", args: { command: "pwd" }, text: "same-c" },
+			{ toolName: "grep", args: { pattern: "needle" }, text: "same-d" },
+		].flatMap(({ toolName, args, text }, group) =>
+			Array.from({ length: 3 }, (_, i): OmpEvent[] => [
+				{ type: "tool_execution_start", toolCallId: `cap-${group}-${i}`, toolName, args },
+				{
+					type: "tool_execution_end",
+					toolCallId: `cap-${group}-${i}`,
+					toolName,
+					result: { content: [{ type: "text", text }] },
+				},
+			]).flat(),
+		);
+		const mailbox = loopMailbox({ holdTurns: true, events: fourLoops });
+		try {
+			const row = msg("반복 중단", { originKey: LOOP_ORIGIN });
+			await mailbox.enqueue(row);
+			const driver = opened[0] as LoopDriver;
+			await untilFinal(mailbox, driver, () => {});
+			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toHaveLength(3);
+			expect(driver.calls).toContain("abort");
+			expect(loops).toEqual([
+				{
+					originKey: LOOP_ORIGIN,
+					threadRef: row.threadRef,
+					opRef: store.getInbound(row.platformMessageId)?.opRef ?? "missing",
+					toolName: "grep",
+					count: 3,
+				},
+			]);
+			expect(store.getInbound(row.platformMessageId)?.state).toBe("failed_notified");
+			const bodies = store.listDeliveries({ originKey: LOOP_ORIGIN }).map((d) => d.body);
+			expect(bodies).toHaveLength(1);
+			expect(bodies[0]).toStartWith("[turn failed] stuck-loop: ");
+			expect(bodies[0]).toContain("(턴당 반복 경고 3회 초과)");
+			expect(logLines.some((line) => line.includes("stuck_loop_cancel") && line.includes("steeredCount=3"))).toBe(true);
+		} finally {
+			await mailbox.close();
+		}
+	});
 });
 
 describe("mailbox: an owner message answers the origin's one open omp dialog", () => {
