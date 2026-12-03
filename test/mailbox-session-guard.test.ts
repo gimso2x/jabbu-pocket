@@ -522,9 +522,12 @@ describe("RM-03 #2 & #3: session/preset failure caps and single pre-compaction b
 				),
 			).toBe("unsupported");
 
-			// 2 consecutive generic compact() failures escalate.
-			d.compactError = new Error("boom");
-			barrier.arm("fail-1", clock.now());
+			// The unsupported refusal latches: later arms and overflows report "unsupported" without
+			// re-invoking compact() (nothing is queued, so runIfPending has nothing to run), and a clean
+			// turn does not clear it — only reset() does (new epoch / driver change).
+			expect(barrier.compactUnsupported).toBe(true);
+			expect(barrier.arm("after-unsupported", clock.now())).toEqual({ queued: false, status: "unsupported" });
+			expect(barrier.noteOverflow(deps)).toEqual({ queued: false, escalated: false, status: "unsupported" });
 			expect(
 				await barrier.runIfPending(
 					d,
@@ -532,10 +535,37 @@ describe("RM-03 #2 & #3: session/preset failure caps and single pre-compaction b
 					() => false,
 					() => {},
 				),
-			).toBe("failed");
-			barrier.arm("fail-2", clock.now());
+			).toBe("none");
+			barrier.markTurnCompleted();
+			expect(barrier.arm("after-clean-turn", clock.now())).toEqual({ queued: false, status: "unsupported" });
+			barrier.reset();
+			expect(barrier.compactUnsupported).toBe(false);
+			d.compactError = undefined;
+			expect(barrier.arm("after-reset", clock.now()).queued).toBe(true);
 			expect(
 				await barrier.runIfPending(
+					d,
+					deps,
+					() => false,
+					() => {},
+				),
+			).toBe("ran");
+
+			// 2 consecutive generic compact() failures escalate (fresh barrier: the one above latched "unsupported").
+			const failures = new PreCompactionBarrier();
+			d.compactError = new Error("boom");
+			failures.arm("fail-1", clock.now());
+			expect(
+				await failures.runIfPending(
+					d,
+					deps,
+					() => false,
+					() => {},
+				),
+			).toBe("failed");
+			failures.arm("fail-2", clock.now());
+			expect(
+				await failures.runIfPending(
 					d,
 					deps,
 					() => false,
