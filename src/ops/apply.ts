@@ -47,9 +47,8 @@ const REPORT_INJECT_ATTEMPTS = 6;
 const REPORT_INJECT_RETRY_MS = 5_000;
 export const SYSTEMD_UNIT = "jabbu";
 
-/**
- * The apply report goes to a Discord DM or channel origin (`discord/ch/<id>`, `discord/dm/<id>`), never a thread origin.
- */
+/** The apply report goes to a Discord DM or channel origin (`discord/ch/<id>`, `discord/dm/<id>`), never a thread
+ * origin. */
 export const isReportOrigin = (originKey: string): boolean => {
 	const ref = parseChatOrigin(originKey);
 	return ref?.platform === "discord" && ref.threadId === undefined;
@@ -277,10 +276,8 @@ export interface ApplyReceipt {
 	headAtPreflight?: string;
 	/** `<home>/head.last-good` at preflight: the commit the last verified apply loaded. */
 	lastGoodHead: string | undefined;
-	/**
-	 * The code a revert goes back to: `lastGoodHead` when recorded, else where HEAD pointed before the latest
-	 * checkout/merge move (reflog `HEAD@{1}`).
-	 */
+	/** The code a revert goes back to: `lastGoodHead` when recorded, else where HEAD pointed before the latest
+	 * checkout/merge move (reflog `HEAD@{1}`). */
 	previousHead: string | undefined;
 	revertCommand: string | undefined;
 	/** The code rollback mode this apply ran with. */

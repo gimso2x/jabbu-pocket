@@ -200,10 +200,8 @@ export class LaneManager {
 	readonly #background = new Set<Promise<void>>();
 	/** Lanes whose independent review is running (in the background: a tick never waits for one). */
 	readonly #reviewing = new Set<string>();
-	/**
-	 * Lanes whose run QA is running: its abort switch and when its run (not the announce after it) has ended. A landing,
-	 * discard or `!reopen` aborts it first.
-	 */
+	/** Lanes whose run QA is running: its abort switch and when its run (not the announce after it) has ended.
+	 * A landing, discard or `!reopen` aborts it first. */
 	readonly #qaRunning = new Map<string, { abort: AbortController; ended: Promise<void> }>();
 	/** One review or QA at a time across all lanes (and the [TASK] gate when the daemon shares its slot). */
 	readonly #reviewSlot: GateSlot;
@@ -259,10 +257,8 @@ export class LaneManager {
 		while (this.#background.size > 0) await Promise.all([...this.#background]);
 	}
 
-	/**
-	 * Whether the core is rebasing the worktree of this origin's lane right now: the origin's mailbox holds its rows so
-	 * no lane turn runs in the worktree meanwhile (the daemon's `isHeld`).
-	 */
+	/** Whether the core is rebasing the worktree of this origin's lane right now: the origin's mailbox holds its
+	 * rows so no lane turn runs in the worktree meanwhile (the daemon's `isHeld`). */
 	isCoreRebasing(originKey: string): boolean {
 		return this.#coreRebasing.has(originKey);
 	}
@@ -296,10 +292,8 @@ export class LaneManager {
 		this.#prLand.stop();
 	}
 
-	/**
-	 * Starts `#settle` without awaiting it. A tick verdict that ended deferred on the same claim is not started by the
-	 * tick again before `CLAIM_GRACE_MS`; a throw is logged, never left unhandled.
-	 */
+	/** Starts `#settle` without awaiting it. A tick verdict that ended deferred on the same claim is not started
+	 * by the tick again before `CLAIM_GRACE_MS`; a throw is logged, never left unhandled. */
 	#settleInBackground(name: string, fromTick: boolean): void {
 		const { store, clock, log } = this.#deps;
 		const claimedAt = store.getLane(name)?.meta.claim?.claimedAt;

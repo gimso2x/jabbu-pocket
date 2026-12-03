@@ -59,15 +59,11 @@ export interface DashboardServerOptions {
 	cardTrace?: (card: BoardCard) => TurnTrace;
 	/** `api/job/trace?name=<name>`: a background job's last turn waterfall (read per request); absent = 404 `trace_disabled`. */
 	jobTrace?: (name: string) => TurnTrace;
-	/**
-	 * `api/thread/conversation?origin=<key>[&before=<cursor>]`: one conversation's omp session, masked (read per
-	 * request, never cached); absent = 404 `conversation_disabled`.
-	 */
+	/** `api/thread/conversation?origin=<key>[&before=<cursor>]`: one conversation's omp session, masked (read per
+	 * request, never cached); absent = 404 `conversation_disabled`. */
 	conversation?: (originKey: string, before?: string) => ThreadConversation;
-	/**
-	 * `api/monitor/detail?id=<monitor id>`: one monitor's masked instruction, procedure file heads and last runs (read
-	 * per request, never cached); absent = 404 `monitor_detail_disabled`.
-	 */
+	/** `api/monitor/detail?id=<monitor id>`: one monitor's masked instruction, procedure file heads and last runs
+	 * (read per request, never cached); absent = 404 `monitor_detail_disabled`. */
 	monitorDetail?: (id: string) => MonitorDetail;
 	/**
 	 * `api/diff?lane=<name>` or `?task=<id>`: the change the owner is about to merge, masked and size-capped (read per
