@@ -266,7 +266,7 @@ describe("sweep heartbeat", () => {
 		await daemon.start();
 		const path = join(home.dir, SWEEP_HEARTBEAT_FILE);
 		// Proof of life from boot: the sweep_stalled gate starts closed, not stamp=missing.
-		expect(readFileSync(path, "utf8")).toMatch(/^ts=\S+ loop_ms=\d+ draining=0\n$/);
+		expect(readFileSync(path, "utf8")).toMatch(/^ts=\S+ loop_ms=\d+ seq=\d+ draining=0\n$/);
 		expect(statSync(path).mode & 0o777).toBe(0o600);
 
 		await daemon.sweep();
