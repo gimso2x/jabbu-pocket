@@ -204,12 +204,12 @@ export function providerHeadroomStatus(
 	if (reports.length === 0) return "unmetered";
 	for (const report of reports) {
 		if (report.limits.length === 0) continue;
-		const allBelow = report.limits.every((limit) => {
-			if (limit.status === "exhausted") return false;
-			const used = usedPercentOfLimit(limit);
-			return used !== undefined && used < holdPct;
-		});
-		if (allBelow) return "recovered";
+		// An uncomputable limit is no evidence either way: skip it. "exhausted" still vetoes (via +Inf),
+		// and a report with no computable limit at all stays exhausted (fail-closed).
+		const usable = report.limits
+			.map((limit) => (limit.status === "exhausted" ? Number.POSITIVE_INFINITY : usedPercentOfLimit(limit)))
+			.filter((used): used is number => used !== undefined);
+		if (usable.length > 0 && usable.every((used) => used < holdPct)) return "recovered";
 	}
 	return "exhausted";
 }
@@ -321,8 +321,8 @@ export class QuotaRecoveryTracker {
 				continue;
 			}
 			if (status === "unmetered") {
-				const elapsed = hold.resetAt !== undefined ? now >= hold.resetAt : now - hold.hitAt >= UNMETERED_QUOTA_HOLD_MS;
-				if (elapsed) {
+				const releasedAt = Math.max(hold.resetAt ?? 0, (hold.lastErrorAt ?? hold.hitAt) + UNMETERED_QUOTA_HOLD_MS);
+				if (now >= releasedAt) {
 					this.#holds.delete(provider);
 					events.push({ provider, origins: [...hold.origins].sort(), reason: "unmetered_elapsed" });
 				}
