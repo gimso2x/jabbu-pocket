@@ -15,6 +15,15 @@ import {
 } from "./config-agy";
 import { type CouncilConfig, councilOf } from "./config-council";
 import { validateDashboardExtras } from "./config-dashboard";
+import {
+	type BranchRule,
+	checkLaneLandRemotes,
+	type DispatchHostConfig,
+	type DispatchPoolConfig,
+	dispatchHostsOf,
+	dispatchPoolOf,
+	herdrOf,
+} from "./config-dispatch-hosts";
 import { assertNoDuplicateKeys } from "./config-json";
 import { type MorningBriefConfig, morningBriefOf } from "./config-morning-brief";
 import { costCapOf, type QuotaGateConfig, quotaGateOf } from "./config-quota";
@@ -24,10 +33,7 @@ import {
 	asRecord,
 	ConfigError,
 	type ConfigWarning,
-	checkLaneLandRemotes,
 	checkLaneModels,
-	type DispatchHostConfig,
-	dispatchHostsOf,
 	gateTimeoutMs,
 	invalid,
 	isRecordsPath,
@@ -47,8 +53,8 @@ import type { LaneReviewConfident } from "./tasks/auto-land-policy";
 import { TASK_RISKS, type TaskRisk } from "./tasks/docs";
 import { hostTimezone, isTimezone } from "./time";
 
-export { type BranchRule, ConfigError, type DispatchHostConfig } from "./config-validate";
-export { WEB_OWNER_USER_ID, type WebChannelConfig };
+export type { BranchRule, DispatchHostConfig, DispatchPoolConfig };
+export { ConfigError, WEB_OWNER_USER_ID, type WebChannelConfig };
 /** Which child process powers a conversation: omp's RPC child (default) or the Antigravity CLI (`agy`). */
 export type AgentKind = "omp" | "agy";
 
@@ -219,6 +225,8 @@ export interface JabbuConfig {
 	 * the agy model id, `args` extra agy arguments after the bot's own. Absent → `worker: "agy"` runs on omp instead.
 	 */
 	workerAgy?: WorkerAgyConfig;
+	/** 3-node auto-dispatch pool policy (`defaultAuto`, `probeTimeoutMs`, `probeTtlMs`, `localPenalty`, offload flags). */
+	dispatchPool?: DispatchPoolConfig;
 	/**
 	 * Remote dispatch targets for `jabbu_dispatch host=…`: herdr runs on that host over ssh. Needs `herdr`.
 	 * `ompArgs`: extra arguments for that host's herdr worker omp, resolved by that host's omp settings.
@@ -754,6 +762,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 		peerSilenceAlert = { minutes };
 	}
 
+	const dispatchPool = dispatchPoolOf(configPath, root.dispatchPool);
 	const dispatchHosts = dispatchHostsOf(configPath, root.dispatchHosts, warnings);
 	checkLaneLandRemotes(configPath, keptLanes.land as Record<string, LaneLandRepoConfig> | undefined, dispatchHosts);
 	if (root.recordsRepo !== undefined && !isRecordsPath(root.recordsRepo)) invalid(configPath, "recordsRepo");
@@ -912,20 +921,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 		};
 	}
 
-	const herdrRaw = root.herdr;
-	let herdr: JabbuConfig["herdr"];
-	if (herdrRaw !== undefined) {
-		const record = asRecord(herdrRaw);
-		if (record === undefined) invalid(configPath, "herdr");
-		for (const key of Object.keys(record)) if (key !== "bin") invalid(configPath, `herdr.${key}`);
-		const bin = optionalString(configPath, record, "bin", "herdr.bin");
-		if (bin !== undefined && !isAbsolute(bin)) invalid(configPath, "herdr.bin");
-		herdr = bin === undefined ? {} : { bin };
-	} else if ([dispatchHosts, herdrBoard, workerOmpArgs, workerAgy].some((value) => value !== undefined)) {
-		// All four are herdr features: without the switch they would be silently dead, so refuse the file instead.
-		// `taskAutoLand` is not one of them: work lanes land without herdr.
-		invalid(configPath, "herdr");
-	}
+	const herdr = herdrOf(configPath, root.herdr, dispatchHosts, herdrBoard, workerOmpArgs, workerAgy);
 
 	const restartNotice = root.restartNotice;
 	if (restartNotice !== undefined && typeof restartNotice !== "boolean") invalid(configPath, "restartNotice");
@@ -1102,6 +1098,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 		config.dashboard = dashboardUsageLimits === undefined ? dash : { ...dash, usageLimits: dashboardUsageLimits };
 	}
 	if (herdr !== undefined) config.herdr = herdr;
+	if (dispatchPool !== undefined) config.dispatchPool = dispatchPool;
 	if (dispatchHosts !== undefined) config.dispatchHosts = dispatchHosts;
 	if (workerOmpArgs !== undefined) config.workerOmpArgs = workerOmpArgs;
 	if (workerAgy !== undefined) config.workerAgy = workerAgy;

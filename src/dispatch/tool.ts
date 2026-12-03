@@ -1,7 +1,9 @@
 import { join } from "node:path";
-import type { DispatchHostConfig, WorkerAgyConfig } from "../config";
+import type { DispatchHostConfig, DispatchPoolConfig, WorkerAgyConfig } from "../config";
+import type { LaneLandRepoConfig } from "../config-validate";
 import type { LaneModelTier, LaneModelTiers } from "../model-tiers";
 import { type FreezeState, frozenMessage } from "../ops/freeze";
+import type { RemoteProbeCache } from "../ops/remote-capacity";
 import { redact } from "../redact";
 import type { ApprovalDetail, ApprovalResult } from "../safety/approval";
 import { scanHandoffBrief } from "../safety/handoff-risk";
@@ -10,27 +12,16 @@ import { headlessFloorsPrompt } from "../safety/prompt";
 import { contextMapFile, skillMapNote, soulFilesOf } from "../safety/prompt-files";
 import type { PromptLanguage } from "../safety/prompt-language";
 import type { HerdrPromptInput } from "../store/db-rows";
-import { resolveTaskBase } from "../tasks/base-ref";
-import { resolveTaskBranch } from "../tasks/branch";
-import { agyOccupant, resumeTask, startTask, type TaskDispatchDeps, taskSummaryLine } from "../tasks/dispatch";
+import { agyOccupant, resumeTask, type TaskDispatchDeps, taskSummaryLine } from "../tasks/dispatch";
 import { parseTaskSpecInput, TASK_ID_PATTERN } from "../tasks/docs";
 import { followupTask } from "../tasks/followup";
 import type { TaskRow } from "../tasks/ledger";
-import { notePrompt } from "../tasks/prompt-notes";
-import { applyRiskFloor } from "../tasks/risk-floor";
 import { runtimeFor } from "../tasks/runtime";
+import { hasSshOmpHost, isSshOmpHost } from "../tasks/ssh-omp-runtime";
 import { resolveAgyWorker, resolveWorkerTier, type WorkerTier } from "../tasks/worker-tier";
 import { type BoardLinkResolver, boardCardLink, type HerdrBoardConfig } from "./board";
-import {
-	herdrAgentExists,
-	herdrPromptExisting,
-	herdrReadAgent,
-	herdrRemoteStart,
-	MAX_TASK_BYTES,
-	OWNER_NAME_PATTERN,
-	runOmpPrint,
-	START_HERDR_TIMEOUT_MS,
-} from "./omp";
+import { MAX_TASK_BYTES, OWNER_NAME_PATTERN, runOmpPrint, START_HERDR_TIMEOUT_MS } from "./omp";
+import { dispatchNewTaskSpec, remoteHostDispatch } from "./remote-dispatch";
 import { secretsCwdProblem } from "./secrets-cwd";
 import { TASK_SPEC_SCHEMA } from "./task-spec-schema";
 
@@ -44,8 +35,14 @@ export interface DispatchToolDeps {
 	ompConfigOverlay?: string;
 	homeDir: string;
 	workspaceDir: string;
+	/** Config `dispatchPool`, read at every dispatch call (live on reload). */
+	dispatchPool?: () => DispatchPoolConfig | undefined;
 	/** Remote dispatch targets (hub fleet pattern, ssh herdr), config `dispatchHosts` read at every call (live on reload). */
 	dispatchHosts?: () => Record<string, DispatchHostConfig> | undefined;
+	/** Config `lanes.land`, read for remote repository fallback mappings when auto-picking a host. */
+	laneLand?: () => Record<string, LaneLandRepoConfig> | undefined;
+	/** Test seam: remote probe cache override. */
+	probeCache?: RemoteProbeCache;
 	/** Config `workerOmpArgs`: extra omp arguments of local herdr workers (remote ones take their host's `ompArgs`). */
 	workerOmpArgs?: string[];
 	/** Config `lanes.models`, read at every new [TASK] (a reload applies to the next one); absent → no `--model`. */
@@ -179,7 +176,7 @@ const boardLinkError = (log: DispatchToolDeps["log"], host: string | null) => (e
 /** The `jabbu_dispatch` host tool for chat origins; `undefined` when the omp binary is not provided. */
 export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 	const herdrOn = deps.herdr !== undefined;
-	const workerOn = herdrOn || deps.tasks?.headless !== undefined;
+	const workerOn = herdrOn || deps.tasks?.headless !== undefined || hasSshOmpHost(deps.dispatchHosts?.());
 	const board = deps.herdrBoard;
 	const boardLink: BoardLinkResolver | undefined =
 		board === undefined
@@ -207,7 +204,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 				host: {
 					type: "string",
 					description:
-						"원격 실행 대상(config dispatchHosts 키, 예: wsl). 지정하면 그 호스트의 herdr로 omp 에이전트를 띄운다",
+						"원격 실행 대상(config dispatchHosts 키, 또는 auto·local). auto는 3노드 여유 자원을 재서 자동 배치하고, local은 로컬 고정",
 				},
 				cwd: {
 					type: "string",
@@ -245,7 +242,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 					host: row.host,
 					agy: deps.workerAgy?.(),
 					busy: agyOccupant(taskDeps.ledger, row.taskId),
-					runtime: row.runtime === "herdr" ? herdrOn : taskDeps.headless !== undefined, // the row keeps its runtime
+					runtime: row.runtime === "herdr" ? herdrOn : row.runtime === "ssh-omp" || taskDeps.headless !== undefined,
 				})
 			: omp;
 	}
@@ -279,14 +276,30 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 			params.mode === "worker" || ["name", "host", "cwd", "taskSpec"].some((key) => params[key] !== undefined);
 		if (!workerOn && workerArgs) throw new Error(HERDR_OFF_MESSAGE);
 		const task = typeof params.task === "string" ? params.task.trim() : undefined;
-		const host = typeof params.host === "string" && params.host.trim() !== "" ? params.host.trim() : undefined;
+		const rawHost = typeof params.host === "string" && params.host.trim() !== "" ? params.host.trim() : undefined;
+		if (rawHost === "auto" && params.taskSpec === undefined)
+			throw new Error("host: auto는 taskSpec 신규 등록에서만 쓸 수 있습니다");
+		const host = rawHost === "local" && params.taskSpec === undefined ? undefined : rawHost;
 		const name = typeof params.name === "string" && params.name.trim() !== "" ? params.name.trim() : undefined;
 		const givenCwd = typeof params.cwd === "string" && params.cwd.trim() !== "" ? params.cwd.trim() : undefined;
-		if (host !== undefined && !herdrOn) throw new Error(HERDR_OFF_MESSAGE);
+		const hosts = deps.dispatchHosts?.();
+		const hostEntry =
+			host !== undefined && host !== "auto" && host !== "local" && Object.hasOwn(hosts ?? {}, host)
+				? hosts?.[host]
+				: undefined;
+		if (
+			host !== undefined &&
+			host !== "auto" &&
+			host !== "local" &&
+			!herdrOn &&
+			!isSshOmpHost(hostEntry) &&
+			!(hostEntry === undefined && workerOn)
+		)
+			throw new Error(HERDR_OFF_MESSAGE);
 		// A name, cwd, taskSpec or host is a worker argument: the simple path would drop it and claim a one-shot print.
 		if (
 			params.mode === "simple" &&
-			(name !== undefined || givenCwd !== undefined || params.taskSpec !== undefined || host !== undefined)
+			(name !== undefined || givenCwd !== undefined || params.taskSpec !== undefined || rawHost !== undefined)
 		)
 			throw new Error("simple 모드는 name·cwd·taskSpec·host를 받지 않습니다. 워커는 mode=worker로 부르세요");
 		const mode = params.mode === "worker" || name !== undefined || givenCwd !== undefined ? "worker" : "simple";
@@ -303,9 +316,6 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 					"워커로 보내는 task는 `-`로 시작할 수 없습니다(옵션으로 읽힙니다). 첫 글자를 바꿔 다시 보내세요",
 				);
 		}
-		// Own keys only: `constructor` or `__proto__` must not find an Object.prototype member.
-		const hosts = deps.dispatchHosts?.();
-		const hostEntry = host !== undefined && Object.hasOwn(hosts ?? {}, host) ? hosts?.[host] : undefined;
 		const taskDeps: TaskDispatchDeps | undefined =
 			deps.tasks === undefined
 				? undefined
@@ -343,9 +353,18 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 			const input = parseTaskSpecInput(rest);
 			// The repo is the worker's working tree: it is refused inside a secrets directory like a `cwd` (qa-z #7).
 			const repoProblem =
-				input.kind === "resume" ? undefined : secretsCwdProblem(input.spec.repo, host !== undefined, deps.homeDir);
+				input.kind === "resume"
+					? undefined
+					: secretsCwdProblem(
+							input.spec.repo,
+							rawHost !== undefined && rawHost !== "local" && rawHost !== "auto",
+							deps.homeDir,
+						);
 			if (repoProblem !== undefined) throw new Error(repoProblem);
 			if (input.kind === "resume") {
+				if (rawHost === "auto")
+					throw new Error("taskSpec 재개에는 host: auto를 쓸 수 없습니다(원래 호스트에서 이어 갑니다)");
+				const resumeHost = rawHost === "local" ? null : rawHost;
 				const gate = await gateWork(task === "" ? undefined : task, signal);
 				// tier or worker given: the resume runs on that worker (handoff) instead of the registered one.
 				const registered = taskDeps.ledger.get(input.id);
@@ -353,45 +372,31 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 					registered === undefined || (input.tier === undefined && workerKind === undefined)
 						? undefined
 						: resolveResumeWorker(registered, input, workerKind, taskDeps);
-				const args = { id: input.id, task, host, ...(switchTo === undefined ? {} : { switchTo }) };
+				const args = { id: input.id, task, host: resumeHost, ...(switchTo === undefined ? {} : { switchTo }) };
 				return redact(await resumeTask(taskDeps, args)) + gate.suffix;
 			}
-			// Exclusions and acceptance are forbidding/checking sentences by design; they are not scanned.
-			const { spec } = input;
-			// Before the approval card: a refused branch must not raise one (nothing is reserved yet).
-			resolveTaskBranch(hostEntry?.branchRules, spec.repo, spec.branch);
-			resolveTaskBase(hostEntry?.branchRules, spec.repo, spec.base);
-			const topics = [
-				spec.title,
-				spec.goal,
-				...spec.scope,
-				...(spec.background === undefined ? [] : [spec.background]),
-				...(spec.assumptions === undefined ? [] : [spec.assumptions]),
-			];
-			const gate = await gateWork(task === undefined || task === "" ? undefined : [task, ...topics].join("\n"), signal);
-			const approvedRisk = gate.approved && ["L0", "L1", "L2"].includes(spec.risk) ? "L3" : spec.risk;
-			// Topic keywords put a floor under the class (raise only); `task` is the how, not the topic.
-			const floored = applyRiskFloor(approvedRisk, topics);
-			if (floored.note !== undefined)
-				deps.log.info("dispatch_risk_floor_raised", { origin: deps.originKey, from: approvedRisk, to: floored.risk });
-			// The tier follows the final risk (approval and floor applied) and the live `lanes.models` of this call.
-			const tier = resolveWorkerTier(floored.risk, spec, deps.laneModels?.());
-			const agyOptions = {
-				risk: floored.risk,
-				host: host ?? null,
-				agy: deps.workerAgy?.(),
-				busy: agyOccupant(taskDeps.ledger),
-				runtime: herdrOn || taskDeps.headless !== undefined,
-			};
-			const worker = workerKind === "agy" ? resolveAgyWorker(tier, agyOptions) : tier;
-			const started = await startTask(taskDeps, {
-				spec: { ...spec, risk: floored.risk },
+			return dispatchNewTaskSpec({
+				rawHost,
+				spec: input.spec,
+				workerKind,
 				task,
-				host: host ?? null,
-				worker,
 				force: params.force === true,
+				herdrOn,
+				workerOn,
+				hosts,
+				dispatchPool: deps.dispatchPool?.(),
+				laneLand: deps.laneLand?.(),
+				laneModels: deps.laneModels?.(),
+				workerAgy: deps.workerAgy?.(),
+				probeCache: deps.probeCache,
+				run: deps.run,
+				homeDir: deps.homeDir,
+				originKey: deps.originKey,
+				herdrOffMessage: HERDR_OFF_MESSAGE,
+				taskDeps,
+				gateWork,
+				signal,
 			});
-			return redact(started) + (floored.note === undefined ? "" : `\n${floored.note}`) + gate.suffix;
 		}
 		const herdrOptions = {
 			cwd: deps.workspaceDir,
@@ -401,62 +406,25 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 		};
 
 		if (host !== undefined) {
-			// Remote dispatch (hub fleet pattern): the named host runs its own herdr+omp. The host implies herdr.
-			if (hostEntry === undefined)
-				throw new Error(`알 수 없는 호스트: ${host} (등록된 호스트: ${Object.keys(hosts ?? {}).join(", ") || "없음"})`);
-			const sshOptions = { ...herdrOptions, sshTarget: hostEntry.ssh };
-			if (name === undefined) throw new Error("원격 실행에는 name이 필요합니다");
-			if (!OWNER_NAME_PATTERN.test(name)) throw new Error(`name은 소문자·숫자·-·_ 32자 이내여야 합니다: ${name}`);
-			const cwd = givenCwd ?? hostEntry.workDir ?? "~";
-			if (task === undefined || task === "") {
-				const read = await herdrReadAgent(name, sshOptions);
-				if (!read.ok) return `읽기 실패: ${read.error ?? "unknown"}`;
-				const summary = taskDeps === undefined ? undefined : await taskSummaryLine(taskDeps, name, host);
-				return `▸ ${host}/${name} 최근 출력:\n${redact(read.output ?? "")}${summary === undefined ? "" : `\n${summary}`}`;
-			}
-			const closedRow = taskDeps?.ledger?.getByAgent?.(name, host);
-			if (closedRow !== undefined && (closedRow.status === "done" || closedRow.status === "cancelled"))
-				throw new Error(`${closedRow.taskId}는 이미 ${closedRow.status}로 닫힌 작업입니다`);
-			const gate = await gateWork(task, signal);
-			// A name the host already runs gets the task as a follow-up, like the local herdr branch.
-			const existing = await herdrAgentExists(name, sshOptions);
-			if (!existing.ok) return `시작 실패: ${existing.error}`;
-			if (existing.exists) {
-				const follow = await herdrPromptExisting(name, task, sshOptions);
-				const check = `진행 확인: jabbu_dispatch {host:"${host}", name:"${name}"}`;
-				if (follow.ok || follow.unconfirmed === true)
-					notePrompt(deps, { host, agent: name, kind: "followup", text: task, originKey: deps.originKey });
-				if (follow.unconfirmed === true) {
-					deps.log.warn("dispatch_remote_prompt_unconfirmed", { host, agent: name, error: follow.error });
-					return `전달은 했지만 작업 시작이 확인되지 않았습니다(${follow.error?.replace("agent prompt unconfirmed: ", "")}). ${check}${gate.suffix}`;
-				}
-				if (!follow.ok) return `전달 실패: ${follow.error ?? "unknown"}`;
-				deps.log.info("dispatch_remote_prompted", { host, agent: name });
-				return `후속 지시를 ${host}/${name}에 전달했습니다. ${check}${gate.suffix}`;
-			}
-			// An ad hoc start has no [TASK] ledger, here as in the local branch; a follow-up to a running agent stays allowed.
-			if (TASK_AGENT_NAME.test(name)) throw new Error(taskNameStartRefusal(name));
-			const start = await herdrRemoteStart({
-				sshTarget: hostEntry.ssh,
+			return remoteHostDispatch({
+				host,
+				hostEntry,
+				knownHosts: Object.keys(hosts ?? {}),
 				name,
+				givenCwd,
 				task,
-				cwd,
-				...(hostEntry.ompArgs === undefined ? {} : { agentArgs: hostEntry.ompArgs }),
-				closeOnPromptFailure: true,
-				options: { ...sshOptions, signal },
+				taskDeps,
+				workspaceDir: deps.workspaceDir,
+				originKey: deps.originKey,
+				signal,
+				...(deps.run === undefined ? {} : { run: deps.run }),
+				...(boardLink === undefined ? {} : { boardLink }),
+				...(deps.recordPrompt === undefined ? {} : { recordPrompt: deps.recordPrompt }),
+				gateWork,
+				taskNameStartRefusal,
+				isTaskAgentName: (n) => TASK_AGENT_NAME.test(n),
+				log: deps.log,
 			});
-			if (!start.ok) return `시작 실패: ${start.error}`;
-			notePrompt(deps, { host, agent: name, kind: "start", text: task, originKey: deps.originKey });
-			deps.log.info("dispatch_remote_started", { host, agent: name, cwd });
-			const link = boardLink === undefined ? undefined : await boardLink(host, start.paneId);
-			return (
-				[
-					`${host}에서 ${name} 에이전트를 시작했습니다 (cwd ${cwd}, pane ${start.paneId}).`,
-					...(link === undefined ? [] : [`진행 보기: ${link}`]),
-					`오너에게는 이 모양으로 접수를 알린다: 첫 줄 '\`${host}\`에서 \`${name}\`(<제목>)가 맡았습니다. 결정이 필요하거나 끝나면 이 스레드로 알려 드립니다.'${link === undefined ? "" : ", 다음 줄 '진행 보기: <위 링크>'"}, 빈 줄 뒤 '[목표] <한 문장>'과 '[가정] <오너 대신 정한 해석, 없으면 없음>'. 그 밖의 과정은 쓰지 않는다.`,
-					`후속 지시·진행 확인은 jabbu_dispatch {host:"${host}", name:"${name}"} 로.`,
-				].join("\n") + gate.suffix
-			);
 		}
 
 		if (mode === "worker") {

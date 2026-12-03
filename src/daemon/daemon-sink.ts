@@ -469,7 +469,7 @@ export class DaemonInbound {
 		let worker: string;
 		let stopped = false;
 		// A removed dispatch host has no Esc to send: the pause stands, only the worker stop is unconfirmed.
-		const hostGone = row.runtime === "herdr" && !taskHostConfigured(this.#ctx, row);
+		const hostGone = row.runtime !== "headless" && !taskHostConfigured(this.#ctx, row);
 		if ((row.runtime === "herdr" && this.#ctx.options.config.herdr === undefined) || hostGone) {
 			worker = hostGone ? "호스트를 찾을 수 없어 Esc를 보내지 않았습니다" : "herdr가 꺼져 있어 Esc를 보내지 않았습니다";
 		} else {

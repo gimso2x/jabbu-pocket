@@ -21,7 +21,7 @@
 				},
 				"host": {
 					"type": "string",
-					"description": "원격 실행 대상(config dispatchHosts 키, 예: wsl). 지정하면 그 호스트의 herdr로 omp 에이전트를 띄운다"
+					"description": "원격 실행 대상(config dispatchHosts 키, 또는 auto·local). auto는 3노드 여유 자원을 재서 자동 배치하고, local은 로컬 고정"
 				},
 				"cwd": {
 					"type": "string",

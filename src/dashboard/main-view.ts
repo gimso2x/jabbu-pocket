@@ -956,6 +956,7 @@ export function renderDashboardMain(
 
 		if (s.costLedger) pushCard("cost", "7일 비용", s.costLedger.ok ? "ok" : "warn", costCardBody(s.costLedger));
 		if (s.hostMetrics) p0.renderHostMetricsCard(s.hostMetrics, note, pushCard);
+		if (s.dispatchPool) p0.renderDispatchPoolCard(s.dispatchPool, note, pushCard);
 		if (s.usageLimits) p0.renderQuotaSysCard(s.usageLimits, clock, pushCard);
 
 		const gates = s.gates;

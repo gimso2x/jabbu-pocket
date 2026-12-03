@@ -3,7 +3,6 @@
 import { isAbsolute } from "node:path";
 import { LANE_MODEL_TIERS } from "./model-tiers";
 import { PROMPT_LANGUAGES, type PromptLanguage } from "./safety/prompt-language";
-import { baseProblem } from "./tasks/base-ref";
 import { TASK_PATH_PATTERN } from "./tasks/docs";
 
 export type ConfigErrorCode =
@@ -210,119 +209,6 @@ export function laneLandOf(configPath: string, value: unknown): Record<string, L
 	return land;
 }
 
-/**
- * `lanes.land.<repo>.remotes` against `dispatchHosts` (parsed apart from `lanes`, so the file's key order does not
- * matter): every host must be configured, and one (host, path) may belong to one repository only.
- */
-export function checkLaneLandRemotes(
-	configPath: string,
-	land: Record<string, LaneLandRepoConfig> | undefined,
-	dispatchHosts: Record<string, DispatchHostConfig> | undefined,
-): void {
-	const seen = new Set<string>();
-	for (const [repo, entry] of Object.entries(land ?? {})) {
-		for (const [host, path] of Object.entries(entry.remotes ?? {})) {
-			const field = `lanes.land.${repo}.remotes.${host}`;
-			if (dispatchHosts === undefined || !Object.hasOwn(dispatchHosts, host)) invalid(configPath, field);
-			const key = JSON.stringify([host, path]);
-			if (seen.has(key)) invalid(configPath, field);
-			seen.add(key);
-		}
-	}
-}
-
-/** One `dispatchHosts` entry: ssh target, remote work directory, remote herdr binary, worker omp extra arguments. */
-export interface DispatchHostConfig {
-	ssh: string;
-	workDir?: string;
-	herdrBin?: string;
-	ompArgs?: string[];
-	recordsDir?: string;
-	/** Branch-name rules of [TASK]s in this host's repositories (see {@link BranchRule}). */
-	branchRules?: BranchRule[];
-}
-
-/** A branch-name rule for the repositories under `repoPrefix` on a host: a new [TASK] there must give a matching `taskSpec.branch`. */
-export interface BranchRule {
-	/** Absolute directory on the host; matches on a path boundary, the longest prefix wins. */
-	repoPrefix: string;
-	/** Absolute repository paths the rule leaves out. */
-	exclude?: string[];
-	/** Regular expression the branch name must match. */
-	pattern: string;
-	/** A conforming name, shown when a branch is refused. */
-	example: string;
-	/** Ref a new [TASK] worktree in these repositories forks from unless `taskSpec.base` names one (default `HEAD`). */
-	base?: string;
-}
-
-/** The keys of a `dispatchHosts` entry; a typo (`workdir`) must not silently fall back to the default. */
-const DISPATCH_HOST_KEYS = new Set(["ssh", "workDir", "herdrBin", "ompArgs", "recordsDir", "branchRules"]);
-const BRANCH_RULE_KEYS = new Set(["repoPrefix", "exclude", "pattern", "example", "base"]);
-/** A `dispatchHosts.<h>.ssh` target: not an ssh option (no leading `-`), no whitespace or control character (NUL throws in spawn). */
-const DISPATCH_SSH = /^[^\s-][^\s\p{Cc}]*$/u;
-/** A `dispatchHosts.<h>.workDir` / `herdrBin`: non-empty (an empty word would reach the remote command) and no control character (NUL throws in spawn). */
-const isHostPath = (value: unknown): boolean => typeof value === "string" && /^[^\p{Cc}]+$/u.test(value);
 /** `recordsRepo` / `recordsDir`, a `remotes` path: absolute, shell-inert, no `..`. */
 export const isRecordsPath = (value: unknown): boolean =>
 	typeof value === "string" && TASK_PATH_PATTERN.test(value) && !value.includes("..");
-
-const FORBIDDEN_HOST_NAMES = new Set(["__proto__", "constructor", "prototype"]);
-
-/** `dispatchHosts.<h>.branchRules`: absolute prefixes and excludes, a compilable pattern and a one-line example; throws `config_invalid`. */
-function checkBranchRules(configPath: string, value: unknown, field: string): void {
-	if (!Array.isArray(value)) invalid(configPath, field);
-	value.forEach((entry, index) => {
-		const at = `${field}[${index}]`;
-		const rule = asRecord(entry);
-		if (rule === undefined) invalid(configPath, at);
-		for (const key of Object.keys(rule)) if (!BRANCH_RULE_KEYS.has(key)) invalid(configPath, `${at}.${key}`);
-		if (!isRecordsPath(rule.repoPrefix)) invalid(configPath, `${at}.repoPrefix`);
-		const exclude = rule.exclude;
-		if (exclude !== undefined && (!Array.isArray(exclude) || !exclude.every(isRecordsPath))) {
-			invalid(configPath, `${at}.exclude`);
-		}
-		if (typeof rule.pattern !== "string" || rule.pattern === "") invalid(configPath, `${at}.pattern`);
-		try {
-			new RegExp(rule.pattern);
-		} catch {
-			invalid(configPath, `${at}.pattern`);
-		}
-		if (typeof rule.example !== "string" || !/^[^\p{Cc}]+$/u.test(rule.example)) invalid(configPath, `${at}.example`);
-		if (rule.base !== undefined && (typeof rule.base !== "string" || baseProblem(rule.base) !== undefined))
-			invalid(configPath, `${at}.base`);
-	});
-}
-
-/** `dispatchHosts`: each entry's ssh target, paths and arguments judged; `undefined` when the key is absent. */
-export function dispatchHostsOf(
-	configPath: string,
-	value: unknown,
-	warnings: ConfigWarning[],
-): Record<string, DispatchHostConfig> | undefined {
-	if (value === undefined) return undefined;
-	const hosts = asRecord(value);
-	if (hosts === undefined) invalid(configPath, "dispatchHosts");
-	for (const [name, entry] of Object.entries(hosts)) {
-		if (name.trim() === "" || FORBIDDEN_HOST_NAMES.has(name)) invalid(configPath, `dispatchHosts.${name}`);
-		const record = asRecord(entry);
-		if (record === undefined || typeof record.ssh !== "string" || !DISPATCH_SSH.test(record.ssh)) {
-			invalid(configPath, `dispatchHosts.${name}.ssh`);
-		}
-		for (const key of ["workDir", "herdrBin", "recordsDir"]) {
-			const valid = key === "recordsDir" ? isRecordsPath : isHostPath;
-			if (record[key] !== undefined && !valid(record[key])) invalid(configPath, `dispatchHosts.${name}.${key}`);
-		}
-		optionalArgList(configPath, record, "ompArgs", `dispatchHosts.${name}.ompArgs`);
-		if (record.branchRules !== undefined)
-			checkBranchRules(configPath, record.branchRules, `dispatchHosts.${name}.branchRules`);
-		for (const key of Object.keys(record)) {
-			if (!DISPATCH_HOST_KEYS.has(key)) invalid(configPath, `dispatchHosts.${name}.${key}`);
-		}
-	}
-	// A name is printed into doctor lines and reports; a control character in it could forge a line there.
-	if (Object.keys(hosts).some((name) => /[\p{Cc}\p{Cf}]/u.test(name))) {
-		warnings.push({ field: "dispatchHosts", reason: "unsafe_name" });
-	}
-	return hosts as unknown as Record<string, DispatchHostConfig>;
-}

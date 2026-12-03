@@ -76,7 +76,7 @@ export interface TaskRow {
 	/** Where the task's four documents live: `<worktree|recordsRepo|recordsDir>/docs/tasks/<id>`, fixed at registration. */
 	docsDir: string;
 	land: TaskLandRecord | null; // the task's own PR landing (`setLand`); null = none or unreadable
-	runtime: "herdr" | "headless"; // where the worker runs (`src/tasks/runtime.ts`), fixed at registration
+	runtime: "herdr" | "headless" | "ssh-omp"; // where the worker runs (`src/tasks/runtime.ts`), fixed at registration
 }
 
 /** The [TASK] gate's receipts, shaped like a lane's meta: each one is bound to the tip it judged (`sha`). */
@@ -198,7 +198,7 @@ export function readTaskSql(r: TaskSql): ReadTask {
 		baseSha: r.base_sha ?? null,
 		docsDir: r.docs_dir ?? docsDirUnder(r.worktree, r.task_id),
 		land: parseObject<TaskLandRecord>(r.land_json),
-		runtime: r.runtime === "headless" ? "headless" : "herdr",
+		runtime: r.runtime === "headless" ? "headless" : r.runtime === "ssh-omp" ? "ssh-omp" : "herdr",
 	};
 	return { row, broken };
 }

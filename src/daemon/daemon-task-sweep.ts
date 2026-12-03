@@ -75,7 +75,7 @@ export function createTaskSweep(
 		log,
 	});
 	const taskSweeper = new TaskSweeper({
-		ledger: deps.herdr === undefined ? ledgerOf(store.tasks, (row) => row.runtime === "headless") : store.tasks,
+		ledger: deps.herdr === undefined ? ledgerOf(store.tasks, (row) => row.runtime !== "herdr") : store.tasks,
 		frozen: ctx.frozen,
 		checkRunner,
 		evaluate: async (row, checks) => {
@@ -113,7 +113,7 @@ export function createTaskSweep(
 			return found === undefined ? undefined : lastAnswerOf(found);
 		},
 		boardLink: async (row) => {
-			if (ctx.options.config.herdrBoard === undefined || row.runtime === "headless") return undefined;
+			if (ctx.options.config.herdrBoard === undefined || row.runtime !== "herdr") return undefined;
 			const pane = await herdrAgentPane(row.agent, herdrOptionsOf(ctx, row, SWEEP_HERDR_TIMEOUT_MS));
 			return boardCardLink(ctx.options.config.herdrBoard, row.host, pane, {
 				onError: (error) => log.warn("task_board_link_failed", { task: row.taskId, error }),
