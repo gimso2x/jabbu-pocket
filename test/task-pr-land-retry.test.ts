@@ -235,6 +235,28 @@ describe("automatic retry on a new tip (AC-2)", () => {
 		expect(r.stops).toHaveLength(2);
 	});
 
+	test("r45 F1: a failed stop post records nothing — the next tip tells again", async () => {
+		const calls: string[] = [];
+		const failing = rig(
+			{},
+			{
+				stop: async (_row, state, reason) => {
+					calls.push(prLandStopText(state, reason));
+					return calls.length > 1;
+				},
+			},
+		);
+		const landKeys = () =>
+			Object.keys(failing.ledger.require(failing.row().taskId).notices).filter((key) => key.startsWith("land:"));
+		await failing.sweep();
+		expect(calls).toEqual(["⛔ PR 착지 멈춤: 또 막힘"]);
+		expect(landKeys()).toEqual([]);
+		failing.head.value = { sha: NEWER, clean: true };
+		await failing.sweep();
+		expect(calls).toHaveLength(2);
+		expect(landKeys()).toHaveLength(1);
+	});
+
 	test("a landing that opened its PR needs no stop card", async () => {
 		r.outcome.value = { state: "pr-open", url: "https://example.test/pull/1" };
 		await r.sweep();

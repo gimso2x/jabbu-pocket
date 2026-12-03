@@ -55,7 +55,7 @@ import {
 	nudgesSince,
 	pendingBlockRetry,
 } from "./sweeper-notices";
-import { logReworkDefer, type ReworkTipDeps, reachAnnounced, reworkTip } from "./sweeper-rework";
+import { logReworkDefer, type ReworkTipDeps, reachAnnounced, recordReached, reworkTip } from "./sweeper-rework";
 import { agyModelOf } from "./worker-tier";
 
 /** Sweep cadence of the daemon. */
@@ -176,7 +176,7 @@ export interface TaskCheckResult {
 
 /**
  * The [TASK] sweep: files and git only, never an LLM. Each notice kind is posted at most once per key (the ledger
- * records the key before the post, so a repeated sweep over the same state stays silent), the single status
+ * records the key only after the post went out, so a failed post is tried again on the next sweep), the single status
  * reaction on the thread root follows the registry status, and the bot can only move working ⇄ blocked/review.
  */
 export class TaskSweeper {
@@ -299,9 +299,9 @@ export class TaskSweeper {
 		const hours = Math.max(0, Math.floor(waited / 3_600_000));
 		const days = Math.floor(waited / REVIEW_REALERT_MS);
 		const actions: string[] = [];
-		if (days >= 1 && ledger.recordNotice(row.taskId, `review:${entry?.transitionId ?? 0}:${days}`)) {
-			await this.#post(row, buildReviewWaitingCard(row, hours, this.#deps.ownerUserId, await this.#boardLink(row)));
-			actions.push("review re-alert");
+		if (days >= 1) {
+			const card = buildReviewWaitingCard(row, hours, this.#deps.ownerUserId, await this.#boardLink(row));
+			await this.#notice(row, `review:${entry?.transitionId ?? 0}:${days}`, card, "review re-alert", actions);
 		}
 		return { taskId: row.taskId, status: row.status, read: true, summary: `리뷰 대기 ${hours}시간`, actions };
 	}
@@ -358,9 +358,9 @@ export class TaskSweeper {
 			streak.count += 1;
 			this.#failures.set(row.taskId, streak);
 			log.warn("task_read_failed", { task: row.taskId, count: streak.count, error: evaluation.error });
-			if (now - streak.since >= READ_FAILURE_NOTICE_MS && ledger.recordNotice(row.taskId, `readfail:${streak.since}`)) {
-				await this.#post(row, formatReadFailureNotice(row, streak.count, evaluation.error));
-				actions.push("read-failure notice");
+			if (now - streak.since >= READ_FAILURE_NOTICE_MS) {
+				const card = formatReadFailureNotice(row, streak.count, evaluation.error);
+				await this.#notice(row, `readfail:${streak.since}`, card, "read-failure notice", actions);
 			}
 			return {
 				taskId: row.taskId,
@@ -399,9 +399,9 @@ export class TaskSweeper {
 			}
 		}
 		await this.#restated(row, judgement, actions);
-		if (judgement.specChanged && ledger.recordNotice(row.taskId, `spec:${judgement.specKey}`)) {
-			await this.#post(row, formatSpecChangedNotice(row));
-			actions.push("spec-change warning");
+		if (judgement.specChanged) {
+			const card = formatSpecChangedNotice(row);
+			await this.#notice(row, `spec:${judgement.specKey}`, card, "spec-change warning", actions);
 		}
 
 		let status: TaskRow["status"] = row.status;
@@ -423,13 +423,9 @@ export class TaskSweeper {
 			// Keyed by the block itself (its working → blocked transition): a resume and a new block report again,
 			// even for the same reason; repeated sweeps over one block stay silent.
 			const since = ledger.history(row.taskId).findLast((entry) => entry.toStatus === "blocked")?.transitionId ?? 0;
-			if (ledger.recordNotice(row.taskId, blockedNoticeKey(since, judgement.blockedReason))) {
-				await this.#post(
-					row,
-					buildBlockedCard(row, judgement, this.#deps.ownerUserId, await this.#boardLink(row), step === "retried"),
-				);
-				actions.push("blocked notice");
-			}
+			const link = await this.#boardLink(row);
+			const card = buildBlockedCard(row, judgement, this.#deps.ownerUserId, link, step === "retried");
+			await this.#notice(row, blockedNoticeKey(since, judgement.blockedReason), card, "blocked notice", actions);
 			const silence = await silenceFallback(
 				{ ledger, config: this.#deps.ownerSilenceConfig?.(), frozen: this.#deps.frozen?.() !== undefined },
 				{ remind: (text) => this.#remind(row, text), post: (text) => this.#post(row, text) },
@@ -451,9 +447,11 @@ export class TaskSweeper {
 				actions.push(`checks pass while blocked, held (${held})`);
 				return this.#result(row, status, judgement, actions);
 			}
-			// Marked before it goes out, like the retry prompt: a failed send is not repeated for this block and HEAD.
-			if (passHead !== undefined && ledger.recordNotice(row.taskId, `blockedcheckspass:${since}:${passHead}`)) {
+			// Recorded only after the prompt goes out, so a failed send is tried again on the next sweep.
+			const checksPassKey = `blockedcheckspass:${since}:${passHead}`;
+			if (passHead !== undefined && !(checksPassKey in ledger.require(row.taskId).notices)) {
 				const sent = await this.#remind(row, blockedChecksPassHead(insideWorktree(row)));
+				if (sent) ledger.recordNotice(row.taskId, checksPassKey);
 				actions.push(sent ? "checks pass while blocked, told agent" : "checks-pass prompt failed");
 			}
 			return this.#result(row, status, judgement, actions);
@@ -479,8 +477,8 @@ export class TaskSweeper {
 				log.info("task_reach_deferred", { task: row.taskId, reason: "not_ready" });
 				return this.#result(row, status, judgement, actions);
 			}
-			// The notice is recorded before the transition: in review the task leaves the swept set, so a failure
-			// after the transition would lose the reach for good (`reachAnnounced` says when it is not repeated).
+			// The reach is announced only after its card posts (`reachAnnounced` decides, `#reachedNotice` records):
+			// a failed card leaves the key unrecorded, so a later re-reach (after a send-back) tells the owner again.
 			const announce = reachAnnounced(ledger, row, judgement.reachKey, rework?.tip);
 			// The reviewed row, not the swept one: the core landing behind `autoLand` refuses a task not in review.
 			const reviewed = ledger.transition(
@@ -492,7 +490,7 @@ export class TaskSweeper {
 			status = "review";
 			await setStatusReaction(this.#deps.channels, log, row.threadRef, "review");
 			actions.push("working → review, 🔍");
-			if (announce) await this.#reachedNotice(reviewed, judgement, actions);
+			if (announce) await this.#reachedNotice(reviewed, judgement, actions, rework?.tip);
 			// `#reachedNotice` may land the task (`done`) behind `autoLand`: re-read before reporting.
 			status = ledger.require(row.taskId).status;
 			return this.#result(row, status, judgement, actions);
@@ -533,15 +531,13 @@ export class TaskSweeper {
 			await setStatusReaction(this.#deps.channels, log, row.threadRef, "blocked");
 			actions.push("working → blocked (agy 한도), 🚧");
 		}
-		if (ledger.recordNotice(row.taskId, `agylimit:${digest([String(nudgeBase(fresh)), line])}`)) {
-			await this.#post(row, buildAgyLimitCard(row, line, this.#deps.ownerUserId, await this.#boardLink(row)));
-			actions.push("agy limit notice");
-		}
+		const card = buildAgyLimitCard(row, line, this.#deps.ownerUserId, await this.#boardLink(row));
+		await this.#notice(row, `agylimit:${digest([String(nudgeBase(fresh)), line])}`, card, "agy limit notice", actions);
 	}
 
 	/**
 	 * The agent's `restated` line (task / first next / done condition, written first on a resume) goes to the thread
-	 * once per value. Unlike the other notices it is recorded only after the post went out, so a failed post is tried
+	 * once per value. Like the other notices it is recorded only after the post went out, so a failed post is tried
 	 * again on the next sweep. A resume after which PROGRESS.md moved on with `restated` empty or as it was before the
 	 * resume (`restated-before:<resume ms>:<hash>`, kept by `resumeTask`) is told once.
 	 */
@@ -565,10 +561,8 @@ export class TaskSweeper {
 			.find((key) => key.startsWith(beforePrefix))
 			?.slice(beforePrefix.length);
 		const unchanged = restated === "" || before === restatedHash(restated);
-		if (unchanged && ledger.recordNotice(row.taskId, `restated-missing:${resumedAt}`)) {
-			await this.#post(row, "⚠️ 재개 뒤 PROGRESS는 갱신됐지만 재개 이해(restated)가 없습니다");
-			actions.push("restated missing notice");
-		}
+		const line = "⚠️ 재개 뒤 PROGRESS는 갱신됐지만 재개 이해(restated)가 없습니다";
+		if (unchanged) await this.#notice(row, `restated-missing:${resumedAt}`, line, "restated missing notice", actions);
 	}
 
 	/**
@@ -577,13 +571,19 @@ export class TaskSweeper {
 	 * runs first (`autoLand`: the core's landing, or "머지해" for the model turn on a handoff) and the card reports
 	 * what it came to; a skipped, blocked or failed auto-merge leaves today's 머지 question with one line saying why.
 	 */
-	async #reachedNotice(row: TaskRow, judgement: TaskJudgement, actions: string[]): Promise<void> {
-		const { log, ownerUserId } = this.#deps;
+	async #reachedNotice(row: TaskRow, judgement: TaskJudgement, actions: string[], tip?: string): Promise<void> {
+		const { ledger, log, ownerUserId } = this.#deps;
 		const policy = this.#deps.autoLandPolicy?.();
 		const link = await this.#boardLink(row);
+		/** The reached card (or the gate's end card): recorded only when the post went out. */
+		const post = async (card: TaskCard): Promise<boolean> => {
+			const ok = await this.#post(row, card);
+			if (ok) recordReached(ledger, row, judgement.reachKey, tip);
+			return ok;
+		};
 		this.#viaPr.set(row.taskId, (await this.#deps.landsViaPr?.(row)) ?? false);
 		if (policy === undefined || this.#deps.autoLand === undefined) {
-			await this.#post(row, this.#reached(row, judgement, ownerUserId, link));
+			await post(this.#reached(row, judgement, ownerUserId, link));
 			actions.push("Outcome notice");
 			return;
 		}
@@ -608,7 +608,7 @@ export class TaskSweeper {
 		if ([...held, ...autoLandBlockers(row, judgement, ungated, repoMatched, remoteViaPr)].length > 0) {
 			const blockers = [...held, ...autoLandBlockers(row, judgement, ungated, repoMatched, remoteViaPr)];
 			log.info("task_autoland_skipped", { task: row.taskId, reasons: blockers.join(" · ") });
-			await this.#post(row, this.#reached(row, judgement, ownerUserId, link, { kind: "skipped", reasons: blockers }));
+			await post(this.#reached(row, judgement, ownerUserId, link, { kind: "skipped", reasons: blockers }));
 			actions.push("Outcome notice (auto-merge skipped)");
 			return;
 		}
@@ -623,7 +623,7 @@ export class TaskSweeper {
 		}
 		// One card per reach, by what the landing came to.
 		if (outcome.state === "not_accepted") {
-			await this.#post(row, this.#reached(row, judgement, ownerUserId, link, { kind: "failed" }));
+			await post(this.#reached(row, judgement, ownerUserId, link, { kind: "failed" }));
 			actions.push("Outcome notice (auto-merge failed)");
 			return;
 		}
@@ -638,7 +638,7 @@ export class TaskSweeper {
 				reasons: outcome.reasons,
 				gate: this.#deps.ledger.require(row.taskId).gate,
 			};
-			await this.#post(row, this.#reached(row, judgement, ownerUserId, link, card));
+			await post(this.#reached(row, judgement, ownerUserId, link, card));
 			actions.push("Outcome notice (gate held)");
 			return;
 		}
@@ -648,25 +648,25 @@ export class TaskSweeper {
 		}
 		if (outcome.state === "blocked") {
 			const reasons = [taskLandNote(outcome)];
-			await this.#post(row, this.#reached(row, judgement, ownerUserId, link, { kind: "skipped", reasons }));
+			await post(this.#reached(row, judgement, ownerUserId, link, { kind: "skipped", reasons }));
 			actions.push("Outcome notice (auto-merge blocked)");
 			return;
 		}
-		await this.#post(row, buildAutoLandCard(row, judgement, outcome, link));
+		await post(buildAutoLandCard(row, judgement, outcome, link));
 		actions.push(`auto-merge ${outcome.state}`);
 	}
 
 	/** The gate's card hooks (`gateCardHooks`): the running card, and what its end redraws or posts. */
 	#gateHooks(row: TaskRow, judgement: TaskJudgement, link: string | undefined, onReach: boolean): TaskGateHooks {
-		const { channels, log, ownerUserId } = this.#deps;
+		const { channels, ledger, log, ownerUserId } = this.#deps;
 		const reached = (note?: ReachedAutoLandNote) => this.#reached(row, judgement, ownerUserId, link, note);
-		return gateCardHooks(
-			{ channels, log, reached, post: (card) => this.#post(row, card) },
-			row,
-			judgement,
-			link,
-			onReach,
-		);
+		/** The gate's end card: a reached outcome, recorded only when the post went out. */
+		const post = async (card: TaskCard): Promise<boolean> => {
+			const ok = await this.#post(row, card);
+			if (ok) recordReached(ledger, row, judgement.reachKey);
+			return ok;
+		};
+		return gateCardHooks({ channels, log, reached, post }, row, judgement, link, onReach);
 	}
 
 	/**
@@ -702,7 +702,8 @@ export class TaskSweeper {
 		log.info("task_gate_resumed", { task: row.taskId, state: outcome.state });
 		if (outcome.state === "held" && outcome.reasons.length > 0) {
 			const card = { kind: "skipped" as const, reasons: outcome.reasons, gate: ledger.require(row.taskId).gate };
-			await this.#post(row, this.#reached(row, judgement, this.#deps.ownerUserId, link, card));
+			if (await this.#post(row, this.#reached(row, judgement, this.#deps.ownerUserId, link, card)))
+				recordReached(ledger, row, judgement.reachKey);
 		}
 	}
 
@@ -811,33 +812,25 @@ export class TaskSweeper {
 		const noEvidence =
 			judgement.updatedAtMs !== undefined && this.#noEvidenceUpdated.get(row.taskId) === judgement.updatedAtMs;
 		// The LOST notice is for the owner, not the agent, so a freeze does not hold it. A resume moves the base.
-		if (status === "gone" && !closed() && ledger.recordNotice(row.taskId, `lost:${base}`)) {
-			await this.#post(row, buildLostCard(row, this.#deps.ownerUserId, await this.#boardLink(row)));
-			actions.push("LOST notice");
+		if (status === "gone" && !closed()) {
+			const card = buildLostCard(row, this.#deps.ownerUserId, await this.#boardLink(row));
+			await this.#notice(row, `lost:${base}`, card, "LOST notice", actions);
 		}
 		// A waiting agent refuses new prompts, so only the owner can unblock it (told once per wait, frozen or not).
 		if (status === "blocked") {
 			const since = this.#waitingSince.get(row.taskId) ?? now;
 			this.#waitingSince.set(row.taskId, since);
-			if (!closed() && ledger.recordNotice(row.taskId, `agentwait:${since}`)) {
+			if (!closed() && !(`agentwait:${since}` in ledger.require(row.taskId).notices)) {
 				const screen = await this.#readAgent(row);
 				if (closed()) return;
-				await this.#post(row, buildAgentWaitingCard(row, screen, this.#deps.ownerUserId, await this.#boardLink(row)));
-				actions.push("agent waiting notice");
+				const card = buildAgentWaitingCard(row, screen, this.#deps.ownerUserId, await this.#boardLink(row));
+				await this.#notice(row, `agentwait:${since}`, card, "agent waiting notice", actions);
 			}
 		} else if (agent.ok) this.#waitingSince.delete(row.taskId);
 		// Paused task worker is herdr-working past interrupt grace: told once per pause.
-		if (
-			pausedAt !== undefined &&
-			now - pausedAt > HERDR_INTERRUPT_WAIT_MS &&
-			status === "working" &&
-			ledger.recordNotice(row.taskId, `pausework:${pausedAt}`)
-		) {
-			await this.#post(
-				row,
-				`⚠️ 멈춘 TASK ${row.taskId}의 워커가 작업 중입니다(herdr working) — Esc가 듣지 않았을 수 있습니다. 스레드에 \`멈춰\`라고 다시 쓰거나 \`jabbu-pocket tasks pause ${row.taskId}\`로 Esc를 다시 보내세요.`,
-			);
-			actions.push("working-while-paused notice");
+		if (pausedAt !== undefined && now - pausedAt > HERDR_INTERRUPT_WAIT_MS && status === "working") {
+			const notice = `⚠️ 멈춘 TASK ${row.taskId}의 워커가 작업 중입니다(herdr working) — Esc가 듣지 않았을 수 있습니다. 스레드에 \`멈춰\`라고 다시 쓰거나 \`jabbu-pocket tasks pause ${row.taskId}\`로 Esc를 다시 보내세요.`;
+			await this.#notice(row, `pausework:${pausedAt}`, notice, "working-while-paused notice", actions);
 		}
 		// Question in prose waits for owner once per question (even frozen/paused), recorded only after posting.
 		const question = status === "idle" || status === "done" ? await this.#question(row, agent) : undefined;
@@ -876,12 +869,9 @@ export class TaskSweeper {
 		const wantsNudge = unmetPending && question === undefined;
 		// At most NUDGE_MAX nudges since the last resume (or registration); past that the owner hears it once, even frozen.
 		const capped = wantsNudge && nudgesSince(fresh) >= NUDGE_MAX;
-		if (capped && ledger.recordNotice(row.taskId, `nudgecap:${nudgeBase(fresh)}`)) {
-			await this.#post(
-				row,
-				buildNudgeLimitCard(row, judgement.problems, this.#deps.ownerUserId, await this.#boardLink(row)),
-			);
-			actions.push("nudge limit notice");
+		if (capped) {
+			const card = buildNudgeLimitCard(row, judgement.problems, this.#deps.ownerUserId, await this.#boardLink(row));
+			await this.#notice(row, `nudgecap:${nudgeBase(fresh)}`, card, "nudge limit notice", actions);
 		}
 		// Re-read after awaits: a concurrent pause or freeze holds prompts without marking reminded.
 		if (closed()) return;
@@ -922,18 +912,18 @@ export class TaskSweeper {
 			const screen = await this.#readAgent(row);
 			if (closed() || paused()) return;
 			const link = await this.#boardLink(row);
-			if (closed() || paused() || !ledger.recordNotice(row.taskId, silentKey)) return;
-			await this.#post(row, formatWorkingSilentNotice(row, Math.floor(age / 60_000), screen, link, noEvidence));
-			actions.push("working silent notice");
+			if (closed() || paused()) return;
+			const card = formatWorkingSilentNotice(row, Math.floor(age / 60_000), screen, link, noEvidence);
+			await this.#notice(row, silentKey, card, "working silent notice", actions);
 		}
 		if (closed()) return;
 		const staleKey = `stale2h:${base}`;
 		if (!paused() && workAge >= STALE_NOTICE_MS && !(staleKey in ledger.require(row.taskId).notices)) {
 			const link = await this.#boardLink(row);
-			if (closed() || paused() || !ledger.recordNotice(row.taskId, staleKey)) return;
+			if (closed() || paused()) return;
 			const asked = question === undefined ? undefined : this.#deps.ownerUserId;
-			await this.#post(row, formatStaleNotice(row, Math.floor(age / 60_000), link, asked, noEvidence));
-			actions.push("stale notice");
+			const card = formatStaleNotice(row, Math.floor(age / 60_000), link, asked, noEvidence);
+			await this.#notice(row, staleKey, card, "stale notice", actions);
 		}
 	}
 
@@ -1114,6 +1104,18 @@ export class TaskSweeper {
 			this.#deps.log.warn("task_board_link_failed", { task: row.taskId, error: String(error) });
 			return undefined;
 		});
+	}
+
+	/**
+	 * A one-shot owner notice: posted first, recorded only when the post went out, so a failed post is tried again
+	 * on the next sweep instead of losing the notice for that state.
+	 */
+	async #notice(row: TaskRow, key: string, card: TaskCard | string, action: string, actions: string[]): Promise<void> {
+		if (key in this.#deps.ledger.require(row.taskId).notices) return;
+		if (await this.#post(row, card)) {
+			this.#deps.ledger.recordNotice(row.taskId, key);
+			actions.push(action);
+		} else this.#deps.log.warn("task_notice_post_failed", { task: row.taskId, key });
 	}
 
 	#post(row: TaskRow, card: TaskCard | string): Promise<boolean> {
