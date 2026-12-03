@@ -100,7 +100,7 @@ import { PR_LAND_POLL_MS } from "./pr-land-steps";
 import { preserveFileEvidence, verifyProgressEvidence } from "./progress-evidence";
 import { nextGuardOnResume, resetRunMeta } from "./proof-card-guard";
 import { cleanQaWorktrees, createGateSlot, type GateSlot, qaDepsOf, runLaneQa, untilAborted } from "./qa";
-import { findRecoveryLane } from "./recovery-match";
+import { claimRecoveryLane } from "./recovery-match";
 import { refusalCardLines } from "./refusal-cap";
 import {
 	blockerMessage,
@@ -2897,14 +2897,12 @@ export class LaneManager {
 		const lanes = store.listLanes();
 		for (const reservation of started) {
 			if (reservation.laneName !== null || this.#startingReservations.has(reservation.id)) continue;
-			const lane = findRecoveryLane(reservation, lanes, claimed);
-			if (lane !== undefined) {
-				claimed.add(lane.name);
-				store.moveLaneReservation(reservation.id, ["started"], "started", { laneName: lane.name });
-				log.warn("lane_reservation_recovered", { reservation: reservation.id, lane: lane.name });
-			} else if (store.moveLaneReservation(reservation.id, ["started"], "ready")) {
-				log.warn("lane_reservation_recovered", { reservation: reservation.id, lane: "none" });
-			}
+			const lane = claimRecoveryLane(reservation, lanes, claimed);
+			const moved =
+				lane === undefined
+					? store.moveLaneReservation(reservation.id, ["started"], "ready")
+					: store.moveLaneReservation(reservation.id, ["started"], "started", { laneName: lane.name });
+			if (moved) log.warn("lane_reservation_recovered", { reservation: reservation.id, lane: lane?.name ?? "none" });
 		}
 	}
 

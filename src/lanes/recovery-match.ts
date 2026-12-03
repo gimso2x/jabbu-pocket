@@ -11,13 +11,13 @@ import { parseLaneAcceptance } from "./worktree";
  * reservation with the same title, so the frozen start args narrow it — the brief (cut the way `start` stores it), the
  * scope and the acceptance — lanes already named by another `started` reservation are skipped, and among the rest the
  * earliest-started lane wins rather than list order (r47 L-F6). A manually started lane with the same title but a
- * different brief or scope no longer matches. Fully exact matching is impossible for a crash window: this only narrows
- * the heuristic.
+ * different brief or scope no longer matches. The returned lane is added to `claimed`, so the next reservation never
+ * gets the same lane. Fully exact matching is impossible for a crash window: this only narrows the heuristic.
  */
-export function findRecoveryLane(
+export function claimRecoveryLane(
 	reservation: LaneReservation,
 	lanes: readonly LaneRow[],
-	claimed: ReadonlySet<string>,
+	claimed: Set<string>,
 ): LaneRow | undefined {
 	const scope = parseLaneScope(reservation.startArgs.scope);
 	const acceptance = parseLaneAcceptance(reservation.startArgs.acceptance);
@@ -39,7 +39,9 @@ export function findRecoveryLane(
 			JSON.stringify(row.meta.acceptance ?? []) === acceptanceKey,
 	);
 	candidates.sort((a, b) => a.meta.startedAt - b.meta.startedAt || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-	return candidates[0];
+	const found = candidates[0];
+	if (found !== undefined) claimed.add(found.name);
+	return found;
 }
 
 /**
