@@ -598,6 +598,7 @@ export class Daemon {
 			sessionDirFor: (originKey) => sessionDirFor(sessionsRoot, originKey, 1),
 			session: this.#router.sessionOps(),
 			...(this.#options.pidAlive === undefined ? {} : { pidAlive: this.#options.pidAlive }),
+			...(this.#options.attachStartedAt === undefined ? {} : { attachStartedAt: this.#options.attachStartedAt }),
 			frozen: this.#frozen,
 			approvals: { request: (channel, summary) => this.#approval.request(channel, summary) },
 			// An external PR's approval goes through `ask` with the lane thread as origin (escalation channel, pointer).
