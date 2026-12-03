@@ -435,8 +435,7 @@ export class LaneManager {
 		this.#startingKeys.add(startKey);
 		const borrowed = claimBorrowedThread(input, this.#borrowingThreads, this.#deps.store);
 		try {
-			// A lane brief goes to an unattended worker like a [TASK] handoff brief: the same risk scan gates it
-			// before anything is created (a reuse above sends no new brief, so it is not gated).
+			// A lane brief reaches an unattended worker: the [TASK] risk scan gates it first (a reuse sends none).
 			const gateSuffix = await gateLaneBrief(this.#deps, { ...input, acceptance });
 			const found = await resolveLaneRepo(cwd);
 			if (!found.ok) throw new LaneInputError(found.problem);
@@ -565,8 +564,7 @@ export class LaneManager {
 						worktree,
 						branch,
 						baseBranch,
-						// A lane nobody rated (and no keyword raised) keeps no risk: it counts as DEFAULT_LANE_RISK, and the
-						// confident band (`taskAutoLand.review.confident`) is for explicit risks only.
+						// Unrated lanes count as DEFAULT_LANE_RISK; the confident band is for explicit risks only.
 						...(input.risk === undefined && floored.risk === risk ? {} : { risk: floored.risk }),
 						tier: worker.tier,
 						tierReason: worker.tierReason,
@@ -825,8 +823,7 @@ export class LaneManager {
 				text: `터미널 omp가 이 레인 세션을 쓰는 중입니다 (pid ${lane.meta.attach.pid}) — 터미널을 끝내면 돌아옵니다.`,
 			};
 		}
-		// An owner message held under the pause answers a pending claim exactly like one sent while it was pending
-		// (`onOwnerMessage`): the lane comes back working and the claim no longer closes it.
+		// A held owner message answers a pending claim as `onOwnerMessage` would: back to working, claim void.
 		const answered = store
 			.listInbound({ originKey: lane.originKey, state: "pending" })
 			.some((row) => !isCoreSteerId(row.platformMessageId));
@@ -1104,8 +1101,7 @@ export class LaneManager {
 		const notice = `❌ 레인을 시작하지 못했습니다: ${reason}. 첫 프롬프트를 보내지 않았${left.length === 0 ? "고 worktree와 브랜치를 지웠습니다." : `지만 정리하지 못했습니다: ${left.join(", ")} — 손으로 지우세요.`}`;
 		await this.#postInThread(closed, notice);
 		const synced = await this.#sync(closed, "transition");
-		// Archive only a thread whose ❌ root and status were drawn: a failed edit would be retried inside an archived thread.
-		// A borrowed thread is the conversation the lane started from: it stays open.
+		// Archive only a thread whose ❌ root and status were drawn; a borrowed thread (the origin chat) stays open.
 		const parsed = parseThreadRef(synced.threadRef);
 		if (parsed !== undefined && synced.meta.borrowedThread !== true && closedDrawn(synced)) {
 			const platform = this.#deps.channels.portFor(parsed.channel).platform;
@@ -1225,9 +1221,8 @@ export class LaneManager {
 		const leftovers = parseLaneLeftovers(rawLeftovers);
 		if (!leftovers.ok) return `claim not recorded: ${leftovers.problem}`;
 		const claimedAt = this.#claimStamp(lane);
-		// The sha is resolved before the verdict runs: a concurrent resolution would read HEAD twice, and a commit
-		// in between would leave `meta.claim.commit` naming a different commit than the one the close recorded.
-		const claim = { ...claimed, claimedAt, commit: (await resolveClaimSha(claimed, lane.cwd)) ?? claimed.commit };
+		const claim = { ...claimed, claimedAt };
+		const resolving = resolveClaimSha(claimed, lane.cwd);
 		const entry = { event: "claim", detail: `${evidence.repo}@${evidence.commit}: ${evidence.summary}` };
 		// A new claim is judged afresh: the last close's scope result and the last claim's leftovers go with it.
 		const patch = {
@@ -1239,6 +1234,11 @@ export class LaneManager {
 		};
 		if (lane.status === "done-claimed") store.patchLane(lane.name, entry, patch);
 		else store.transitionLane(lane.name, "done-claimed", entry, patch);
+		// The claim is written at once; the verdict waits for its sha so the close records the commit it verified.
+		const sha = await resolving;
+		const current = store.getLane(lane.name)?.meta.claim;
+		if (sha !== undefined && current?.claimedAt === claimedAt)
+			store.patchLane(lane.name, undefined, { claim: { ...current, commit: sha } });
 		return (await this.#settle(lane.name)).text;
 	}
 
@@ -2275,8 +2275,7 @@ export class LaneManager {
 			}
 			const moved = `${result.oldSha.slice(0, 12)}→${result.newSha.slice(0, 12)}`;
 			const current = store.patchLane(lane.name, { event: "core_rebased", detail: moved, sha: result.newSha }, {});
-			// The owner may have paused the lane (or it moved on) while git ran: the rebase stays on the branch, but it is
-			// no claim — `paused → done-claimed` (meant for resume) would close and merge a held lane.
+			// A lane paused (or moved on) while git ran keeps the rebase but gets no claim: it would close a held lane.
 			if (current.status !== "working") {
 				log.warn("lane_core_rebase_superseded", { lane: lane.name, status: current.status, to: result.newSha });
 				return { state: "superseded", status: current.status, oldSha: result.oldSha, newSha: result.newSha };
@@ -2332,8 +2331,7 @@ export class LaneManager {
 			// A turn may have started while the discard was prepared: leave the worktree, the owner retries.
 			if (this.#deps.laneBusy?.(lane.originKey) === true) return { handled: false, text: LANE_DISCARD_BUSY_TEXT };
 			const left = await this.#removeLaneWorktree(name, { repo, worktree, branch });
-			// The branch is checked too: a surviving `lane/*` branch burns the lane id, and branches without a
-			// worktree are not orphans by design, so nothing else would ever report it.
+			// The branch too: a surviving `lane/*` branch burns the lane id and nothing else would report it.
 			if (left.length > 0) {
 				log.warn("lane_discard_failed", { lane: name, left: left.join(", ") });
 				return { handled: false, text: `정리하지 못했습니다: ${left.join(", ")}` };
@@ -3175,8 +3173,7 @@ export class LaneManager {
 	 * earlier post failed). A begun auto-merge waits while frozen; the owner's does not.
 	 */
 	async #tickLanding(listed: LaneRow): Promise<void> {
-		// Read again: the tick's list is as old as the lanes settled before this one (an approval wait, a push), and the
-		// owner may have landed, discarded or reopened the lane meanwhile.
+		// Read again: the tick's list is stale; the owner may have landed, discarded or reopened the lane meanwhile.
 		const lane = this.#deps.store.getLane(listed.name);
 		const land = lane?.meta.land;
 		if (lane?.status !== "closed") return;
@@ -3250,8 +3247,7 @@ export class LaneManager {
 		const treeGone = (await laneTreeLeft(defaultGit, { repo, worktree, branch })).length === 0;
 		let found: { sha: string; pushed: boolean } | undefined;
 		try {
-			// The branch is gone: only the claim-vs-base check is still decidable, and it runs before the lane is
-			// written off as discarded — work merged outside and then cleaned by hand shipped, not thrown away.
+			// Branch gone: the claim-vs-base check still runs first, so work merged outside counts as shipped.
 			found = treeGone
 				? await claimInBase(defaultGit, { repo, baseBranch, claim: commit })
 				: await externallyLanded(defaultGit, { repo, worktree, branch, baseBranch, baseSha, claim: commit });
@@ -3294,8 +3290,7 @@ export class LaneManager {
 		const row = left.length === 0 ? store.getLane(name) : this.#patchLand(name, { cleanup: leftoverCleanup(left) });
 		if (left.length > 0) log.warn("lane_external_land_cleanup_left", { lane: name, left: left.join(", ") });
 		this.#dropReviewFiles(row ?? lane);
-		// As on every other landing path: refresh the Outcome card (a `not-done` lane had none; a closed lane's
-		// "머지 대기" card would keep offering 머지/폐기) and record the non-blocking leftovers.
+		// As on every landing path: refresh the Outcome card (no stale 머지 대기 buttons) and record leftovers.
 		if (row !== undefined) await this.#showResult(await this.#sync(row, "transition"), false);
 		if (row !== undefined) await this.#recordFollowups(row);
 	}
@@ -3326,8 +3321,7 @@ export class LaneManager {
 			},
 		);
 		if (!pushed) return;
-		// Read again: the owner may have reopened the lane or started a landing while the git check ran — patching
-		// `landed` here would resurrect a land record on a working lane or overwrite a landing in progress.
+		// Read again: a reopen or a landing during the git check must not get a `landed` patch.
 		if (!this.#isStillMergedNotPushed(store.getLane(name), sha)) return;
 		const row = this.#patchLand(
 			name,
