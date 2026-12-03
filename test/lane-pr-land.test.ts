@@ -7,7 +7,14 @@ import { type PrLandCtx, PrLandHost } from "../src/lanes/manager-pr-land";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import type { PrTools } from "../src/lanes/pr";
 import { openPrLanding, pollPrLanding } from "../src/lanes/pr-land";
-import { type LaneLandMode, PR_LAND_POLL_MS, type PrLandDeps, type PrLandInput } from "../src/lanes/pr-land-steps";
+import {
+	type LaneLandMode,
+	newRun,
+	PR_LAND_POLL_MS,
+	type PrLandDeps,
+	type PrLandInput,
+	viewPr,
+} from "../src/lanes/pr-land-steps";
 import type { LanePrLand, PrStep } from "../src/lanes/pr-land-types";
 import type { LaneLand, LaneRow } from "../src/lanes/status";
 import { checkLeaks } from "../src/release/leak-check";
@@ -1237,6 +1244,57 @@ describe("r25 F5 mergePr viewPr guard (stubbed deps)", () => {
 		const second = await pollPrLanding({ ...input, prLand: { ...prLand, step: "ci-green" } }, deps);
 		expect(second).toMatchObject({ kind: "landed" });
 		expect(merges).toBe(1);
+	});
+});
+
+describe("r47 F3 viewPr rejects a malformed read (stubbed deps)", () => {
+	const sha = "a".repeat(40);
+	const view = (answer: unknown) => {
+		const dir = tempDir("jabbu-pr-land-r47f3-");
+		const run = newRun(
+			stubInput(dir, { prLand: savedPrLand() }),
+			stubDeps({
+				gh: async () => ({ code: 0, stdout: JSON.stringify(answer), stderr: "" }),
+			}),
+		);
+		return viewPr(run);
+	};
+	const good = { state: "OPEN", headRefOid: sha, mergeCommit: null, title: "t", body: "b" };
+
+	test("a view without headRefOid throws instead of reading an empty head", async () => {
+		const { headRefOid: _, ...missing } = good;
+		await expect(view(missing)).rejects.toThrow("gh pr view: headRefOid 없음");
+	});
+
+	test("a non-string or empty headRefOid throws", async () => {
+		await expect(view({ ...good, headRefOid: 42 })).rejects.toThrow("gh pr view: headRefOid 없음");
+		await expect(view({ ...good, headRefOid: "" })).rejects.toThrow("gh pr view: headRefOid 없음");
+	});
+
+	test("a view without title or body throws instead of checking empty text for leaks", async () => {
+		const { title: _title, ...noTitle } = good;
+		await expect(view(noTitle)).rejects.toThrow("gh pr view: title 없음");
+		const { body: _body, ...noBody } = good;
+		await expect(view(noBody)).rejects.toThrow("gh pr view: body 없음");
+	});
+
+	test("gh's null for an empty body or a deleted head branch still reads as empty", async () => {
+		await expect(view({ ...good, body: null })).resolves.toMatchObject({ body: "" });
+		await expect(view({ ...good, headRefOid: null })).resolves.toMatchObject({ headRefOid: "" });
+	});
+
+	test("watchCi: a view without headRefOid waits (read failure) instead of holding on a false head change", async () => {
+		const dir = tempDir("jabbu-pr-land-r47f3-");
+		const { headRefOid: _, ...missing } = good;
+		const deps = stubDeps({
+			gh: async (argv) =>
+				argv[0] === "pr" && argv[1] === "view"
+					? { code: 0, stdout: JSON.stringify(missing), stderr: "" }
+					: { code: 1, stdout: "", stderr: `unexpected gh ${argv.join(" ")}` },
+		});
+		const outcome = await pollPrLanding(stubInput(dir, { prLand: savedPrLand({ step: "pr-created" }) }), deps);
+		expect(outcome).toMatchObject({ kind: "waiting" });
+		expect(outcome).not.toMatchObject({ kind: "held" });
 	});
 });
 
