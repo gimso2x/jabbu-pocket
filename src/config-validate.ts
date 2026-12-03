@@ -151,6 +151,10 @@ export interface LaneLandRepoConfig {
 }
 
 const LANE_LAND_KEYS = new Set(["mode", "remote", "ciGraceMs", "ciTimeoutMs", "requiredChecks", "remotes"]);
+
+/** Default CI wait bounds of a landed PR; `lanes.pr-land` falls back to these when the config leaves them unset. */
+export const CI_GRACE_MS = 300_000;
+export const CI_TIMEOUT_MS = 3_600_000;
 const REMOTE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 
 /** `lanes.land`, keyed by absolute repository path (trailing slashes dropped). */
@@ -178,9 +182,10 @@ export function laneLandOf(configPath: string, value: unknown): Record<string, L
 		const ciGraceMs = ms("ciGraceMs");
 		const ciTimeoutMs = ms("ciTimeoutMs");
 		// A grace longer than the timeout inverts the CI wait: a PR with no check runs at all waits longer than
-		// one whose checks are merely still running (defaults: grace 5 min, timeout 1 h).
-		if (ciGraceMs !== undefined && ciTimeoutMs !== undefined && ciGraceMs > ciTimeoutMs)
-			invalid(configPath, `${field}.ciGraceMs`);
+		// one whose checks are merely still running. The effective values count: an unset side falls back to its
+		// default, so setting only one of the two can invert the wait just the same.
+		if ((ciGraceMs ?? CI_GRACE_MS) > (ciTimeoutMs ?? CI_TIMEOUT_MS))
+			invalid(configPath, ciGraceMs !== undefined ? `${field}.ciGraceMs` : `${field}.ciTimeoutMs`);
 		const required = entry.requiredChecks;
 		if (
 			required !== undefined &&
