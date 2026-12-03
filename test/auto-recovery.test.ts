@@ -252,6 +252,14 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 		expect(parseResetAtMs("09:00", BASE_NOW, "Asia/Seoul")).toBe(Date.parse("2026-11-28T00:00:00Z"));
 
 		// Out-of-range wall times are not reset times (Date.UTC would silently normalize them).
+		// Impossible calendar dates must be rejected, not normalized by Date.UTC (2월 31일 → 3월 3일) (a292).
+		const FEB_NOW = Date.UTC(2026, 1, 20);
+		expect(parseResetAtMs("2026-02-31 10:00", FEB_NOW, "UTC")).toBeUndefined();
+		expect(parseResetAtMs("2026-02-30 10:00", FEB_NOW, "UTC")).toBeUndefined();
+		expect(parseResetAtMs("2026-02-29 10:00", FEB_NOW, "UTC")).toBeUndefined();
+		expect(parseResetAtMs("2024-02-30 10:00", Date.UTC(2024, 1, 20), "UTC")).toBeUndefined();
+		expect(parseResetAtMs("2026-02-28 10:00", FEB_NOW, "UTC")).toBe(Date.UTC(2026, 1, 28, 10));
+		expect(parseResetAtMs("2024-02-29 10:00", Date.UTC(2024, 1, 20), "UTC")).toBe(Date.UTC(2024, 1, 29, 10));
 		expect(parseResetAtMs("25:00", BASE_NOW, "Asia/Seoul")).toBeUndefined();
 		expect(parseResetAtMs("14:60", BASE_NOW, "Asia/Seoul")).toBeUndefined();
 		expect(parseResetAtMs("23:59:60", BASE_NOW, "Asia/Seoul")).toBeUndefined();
