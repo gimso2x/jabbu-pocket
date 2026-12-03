@@ -2568,6 +2568,144 @@ describe("TaskSweeper: file overlap between active tasks of one repository", () 
 	});
 });
 
+describe("TaskSweeper: r41 F4+F5+F6 (probe pre-warm · repo-pair memo · judged timestamp)", () => {
+	interface SweepRig {
+		sweeper: TaskSweeper;
+		ledger: TaskLedger;
+		clock: { ms: number };
+		events: string[];
+		/** Registers a task; remote when `host` is set. */
+		register(host: string | null, repo?: string): TaskRow;
+		repoMatchesCalls: { count: number };
+		agentCalls: { count: number };
+		/** What agentStatus answers (a function of the call count, so a test can switch mid-run). */
+		agentFor: { value: (calls: number) => HerdrAgentStatusResult };
+	}
+
+	function sweepRig(over: { evaluate?: TaskSweepDeps["evaluate"] } = {}): SweepRig {
+		const clock = { ms: T0 };
+		const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
+			timezone: "Asia/Seoul",
+			clock: { now: () => clock.ms },
+		});
+		const events: string[] = [];
+		const repoMatchesCalls = { count: 0 };
+		const agentCalls = { count: 0 };
+		const agentFor: SweepRig["agentFor"] = { value: () => ({ ok: true, status: "idle" }) };
+		const transport = new FakeDiscordTransport();
+		let seq = 0;
+		const sweeper = new TaskSweeper({
+			ledger,
+			evaluate:
+				over.evaluate ??
+				(async (row) => {
+					events.push(`eval:${row.taskId}`);
+					return { ok: true, judgement: judgement() };
+				}),
+			remind: async () => ({ ok: true }),
+			agentStatus: async (row) => {
+				agentCalls.count += 1;
+				events.push(`probe:${row.taskId}`);
+				return agentFor.value(agentCalls.count);
+			},
+			readAgent: async () => ({ ok: true, output: "" }),
+			lastAnswer: async () => undefined,
+			repoMatches: async () => {
+				repoMatchesCalls.count += 1;
+				return false;
+			},
+			changedPaths: async () => [],
+			channels: registryOf(new DiscordChannel(transport, { ownerUserId: OWNER })),
+			ownerUserId: OWNER,
+			now: () => clock.ms,
+			log: noop,
+		});
+		return {
+			sweeper,
+			ledger,
+			clock,
+			events,
+			register(host, repo = "/r/repo") {
+				seq += 1;
+				const thread = `4000000000000000${10 + seq}`;
+				return ledger.register({
+					title: `작업 ${seq}`,
+					risk: "L2",
+					originKey: `discord/ch/${CH}/t/${thread}`,
+					threadRef: `${CH}:${thread}`,
+					host,
+					repo,
+					acceptance: acceptanceItems(["하나"]),
+				});
+			},
+			repoMatchesCalls,
+			agentCalls,
+			agentFor,
+		};
+	}
+
+	test("F4: in-gap remote probes are all warmed before the first evaluation of the pass", async () => {
+		const r = sweepRig();
+		// Working for the five pass-1 probes (via #staleness), idle from pass 2 on so the gap judges at once.
+		r.agentFor.value = (calls) => ({ ok: true, status: calls <= 5 ? "working" : "idle" });
+		const tasks = [r.register("h1"), r.register("h2"), r.register("h3"), r.register("h4"), r.register("h5")];
+		await r.sweeper.sweep(); // pass 1 judges all at T0 (judgedAt = T0)
+		expect(r.agentCalls.count).toBe(5);
+		r.events.length = 0;
+		await r.sweeper.sweep(); // pass 2, same clock: every task is in its slot gap
+		const firstEval = r.events.findIndex((e) => e.startsWith("eval:"));
+		expect(firstEval).toBe(5);
+		expect(r.events.slice(0, 5).every((e) => e.startsWith("probe:"))).toBe(true);
+		expect(tasks.map((t) => r.events.filter((e) => e === `eval:${t.taskId}`).length)).toEqual([1, 1, 1, 1, 1]);
+	});
+
+	test("F5: the same repo pair is compared once per sweep", async () => {
+		const r = sweepRig();
+		r.register(null, "/r/x");
+		r.register(null, "/r/x");
+		r.register(null, "/r/y");
+		r.register(null, "/r/y");
+		await r.sweeper.sweep();
+		// Four cross pairs (X×Y), one comparison: the old code called repoMatches for each.
+		expect(r.repoMatchesCalls.count).toBe(1);
+	});
+
+	test("F6: a remote task is judged at the time its pass ends, not when the pass started", async () => {
+		const gate = Promise.withResolvers<void>();
+		const evalStarted = Promise.withResolvers<void>();
+		let armBlock = false;
+		let blockedOnce = false;
+		const r = sweepRig({
+			evaluate: async (row) => {
+				// Only the local task A blocks, once, in pass 2: its evaluation holds the pass open.
+				if (row.host === null && armBlock && !blockedOnce) {
+					blockedOnce = true;
+					evalStarted.resolve();
+					await gate.promise;
+				}
+				return { ok: true, judgement: judgement() };
+			},
+		});
+		r.agentFor.value = () => ({ ok: true, status: "working" });
+		const a = r.register(null);
+		r.register("h1");
+		await r.sweeper.sweep(); // pass 1 at T0 judges both (judgedAt = T0)
+		armBlock = true;
+		r.clock.ms = T0 + 6 * MIN;
+		const sweep2 = r.sweeper.sweep(); // pass 2: A's evaluation blocks on the gate
+		await evalStarted.promise;
+		r.clock.ms = T0 + 14 * MIN; // the pass is still running: R is judged at the end of it
+		gate.resolve();
+		await sweep2;
+		r.clock.ms = T0 + 15 * MIN;
+		const pass3 = await r.sweeper.sweep();
+		// Fixed: R was judged at T0+14min, 1min inside its slot, so it waits. Buggy: judged at the pass
+		// start (T0+6min), 9min out, so it is judged again — pass 3 returns both tasks.
+		expect(pass3).toHaveLength(1);
+		expect(pass3[0]?.taskId).toBe(a.taskId);
+	});
+});
+
 describe("taskChangedPaths", () => {
 	const roots: string[] = [];
 	afterEach(() => {
