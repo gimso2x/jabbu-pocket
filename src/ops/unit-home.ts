@@ -2,9 +2,15 @@
 
 /** A unit whose `Environment=` names `JABBU_HOME` in a form `unitJabbuHome` cannot read: the apply must not guess its home. */
 export class UnitHomeUnreadableError extends Error {
-	constructor(unit: string) {
+	/** Units the scan read before hitting the unreadable one; empty when the throw came from a single-unit read. */
+	readonly found: Array<{ unit: string; homeDir: string }>;
+	/** Every unit whose `Environment=` was unparseable, in scan order. */
+	readonly unreadable: string[];
+	constructor(unit: string, found: Array<{ unit: string; homeDir: string }> = [], unreadable: string[] = [unit]) {
 		super(`cannot read JABBU_HOME of unit ${unit}: unparseable Environment= (apply stopped; nothing restarted)`);
 		this.name = "UnitHomeUnreadableError";
+		this.found = found;
+		this.unreadable = unreadable;
 	}
 }
 
@@ -42,4 +48,25 @@ export function unitJabbuHome(unit: string, environment: string): string | undef
 	const home = found.slice("JABBU_HOME=".length);
 	if (home === "") throw new UnitHomeUnreadableError(unit);
 	return home;
+}
+
+/**
+ * `unitJabbuHome` for a multi-unit scan: an unreadable unit records its name in `unreadable` and yields `undefined`
+ * (the caller keeps scanning and reports the unreadable units itself); other errors still throw.
+ */
+export function unitJabbuHomeLenient(
+	unit: string,
+	environment: string,
+	unreadable: string[],
+	defaultHome: string,
+): string | undefined {
+	try {
+		return unitJabbuHome(unit, environment) ?? defaultHome;
+	} catch (error) {
+		if (error instanceof UnitHomeUnreadableError) {
+			unreadable.push(unit);
+			return undefined;
+		}
+		throw error;
+	}
 }

@@ -32,7 +32,7 @@ import { type EnsureDepsResult, ensureDeps } from "./deps";
 import type { Gate } from "./gates";
 import { restoreLastGoodDetail } from "./last-good";
 import type { Runner, RunOptions, RunResult } from "./run-types";
-import { UnitHomeUnreadableError, unitJabbuHome } from "./unit-home";
+import { UnitHomeUnreadableError, unitJabbuHomeLenient } from "./unit-home";
 import { noUserSessionHint } from "./user-session";
 
 /** How long the restarted daemon gets to answer IPC `status` from a fresh start. */
@@ -237,15 +237,20 @@ async function findCheckoutUnits(
 	if (shown.code !== 0) throw new Error(`systemctl show rc=${shown.code}: ${shown.stderr.trim()}`);
 	const argv = `${join(repoDir, "src", "main.ts")} ${command} `;
 	const found: Array<DaemonUnit & { activeSince: number | undefined }> = [];
+	const unreadable: string[] = [];
 	for (const props of parseSystemctlShow(shown.stdout)) {
 		const id = props.get("Id");
 		if (id === undefined || !(props.get("ExecStart") ?? "").includes(argv)) continue;
+		const unit = id.replace(/\.service$/, "");
+		const homeDir = unitJabbuHomeLenient(unit, props.get("Environment") ?? "", unreadable, defaultHome);
+		if (homeDir === undefined) continue;
 		found.push({
-			unit: id.replace(/\.service$/, ""),
-			homeDir: unitJabbuHome(id, props.get("Environment") ?? "") ?? defaultHome,
+			unit,
+			homeDir,
 			activeSince: parseUnixTimestamp(props.get("ActiveEnterTimestamp") ?? ""),
 		});
 	}
+	if (unreadable.length > 0) throw new UnitHomeUnreadableError(unreadable[0] ?? "", found, unreadable);
 	return found;
 }
 
