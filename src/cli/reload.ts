@@ -11,7 +11,12 @@ export async function reloadCommand(homeDir: string): Promise<number> {
 		return 1;
 	}
 	if (typeof answer === "object" && answer !== null && "ok" in answer && answer.ok === false) {
-		process.stderr.write(`reload failed, config unchanged: ${"error" in answer ? String(answer.error) : "unknown"}\n`);
+		const error = "error" in answer ? String(answer.error) : "unknown";
+		if ("partial" in answer && answer.partial === true) {
+			process.stderr.write(`reload partially applied: ${error} — check the running config; restart to apply cleanly\n`);
+		} else {
+			process.stderr.write(`reload failed, config unchanged: ${error}\n`);
+		}
 		return 1;
 	}
 	const isNames = (value: unknown): value is string[] =>
