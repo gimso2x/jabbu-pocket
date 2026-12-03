@@ -181,6 +181,26 @@ export async function tryViewPr(run: PrRun): Promise<{ ok: true; view: PrView } 
 	}
 }
 
+/** Consecutive merge-step PR read failures before the landing is held (the r25 F5 pin needs 3 failures to wait). */
+export const MERGE_READ_FAILS_MAX = 10;
+
+/**
+ * A merge-step `viewPr` failure: counted, then held past the bound. The count resets on step progress (the
+ * `merging` advance and `mergedStep` carry `mergeReadFails: 0`), so it counts merge-step polls that never confirmed
+ * the PR — a successful pre-merge read followed by a failed post-merge read still counts as a poll without progress.
+ * The bot's own direct `merged` advance does not reset it: that record is terminal (landed) and no later step reads it.
+ */
+export function mergeReadFailed(run: PrRun, warn: string): PrLandOutcome {
+	const mergeReadFails = (run.state.mergeReadFails ?? 0) + 1;
+	run.deps.save({ ...run.state, lastPolledAt: run.deps.now(), mergeReadFails });
+	if (mergeReadFails >= MERGE_READ_FAILS_MAX)
+		return {
+			kind: "held",
+			reason: `보류: 머지 단계에서 PR 상태를 ${MERGE_READ_FAILS_MAX}번 연속 확인하지 못했습니다: ${warn}`,
+		};
+	return { kind: "waiting", warn };
+}
+
 /** The PR's title and body: made of the lane's title and the claim's summary, no file path and no lane file. */
 export function prTextOf(input: PrLandInput): { title: string; body: string } {
 	const title = input.title.replace(/\s+/g, " ").trim().slice(0, TITLE_MAX);
@@ -300,6 +320,10 @@ async function claimMerged(run: PrRun): Promise<boolean> {
 export async function mergedStep(run: PrRun, view: PrView): Promise<PrLandOutcome | undefined> {
 	if (view.headRefOid !== run.state.pushedSha && !(await claimMerged(run)))
 		return { kind: "held", reason: "보류: PR이 다른 커밋으로 머지됨 — 검사한 커밋이 아닙니다." };
-	advance(run, { ...(view.mergeCommit === undefined ? {} : { mergedSha: view.mergeCommit }), step: "merged" });
+	advance(run, {
+		...(view.mergeCommit === undefined ? {} : { mergedSha: view.mergeCommit }),
+		step: "merged",
+		mergeReadFails: 0,
+	});
 	return undefined;
 }
