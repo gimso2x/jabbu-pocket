@@ -267,4 +267,3 @@ export function createRemoteProbeCache(): RemoteProbeCache {
 }
 
 export const defaultRemoteProbeCache = createRemoteProbeCache();
-export const clearRemoteProbeCache = (): void => defaultRemoteProbeCache.clear();
