@@ -8,6 +8,7 @@ import type { CoreSink, DeliverySource } from "../src/channel/types";
 import { DiscordAdapter } from "../src/discord/adapter";
 import { discordCdnAllowed, downloadDiscordAttachment } from "../src/discord/attachments";
 import { DiscordChannel } from "../src/discord/channel";
+import { collectDiscordAttachments } from "../src/discord/inbound-attachments";
 import { DiscordSocketTransport } from "../src/discord/socket-transport";
 import type { DiscordAttachment, DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
@@ -528,5 +529,66 @@ describe("attachment injection flag (adapter)", () => {
 		expect(note).toContain("(image/avif)]");
 		expect(note).toMatch(/img_[0-9a-f]{12}\.avif/);
 		expect(note).not.toContain("첨부 실패");
+	});
+});
+
+describe("collectDiscordAttachments size pre-check", () => {
+	const clock = { now: () => 1_800_000_000_150 };
+	const event = {
+		id: "700000000000000700",
+		channel_id: OWNER_DM,
+		content: "",
+		type: 0,
+	} as unknown as DiscordMessageEvent;
+
+	test("a declared 22 MiB image/svg+xml is refused with too_large before any download", async () => {
+		let downloads = 0;
+		const notes = await collectDiscordAttachments(
+			{
+				mediaRoot: join(dir, "media"),
+				log: createLogger({ sink: () => undefined, clock, redact }),
+				download: async () => {
+					downloads += 1;
+				},
+			},
+			event,
+			[
+				{
+					id: "400000000000000007",
+					filename: "drawing.svg",
+					size: 22 * 1024 * 1024,
+					url: "https://cdn.discordapp.com/attachments/1/2/drawing.svg",
+					content_type: "image/svg+xml",
+				},
+			],
+		);
+		expect(notes).toEqual(["[첨부 실패: drawing.svg — too_large (23068672 > 20971520 bytes)]"]);
+		expect(downloads).toBe(0);
+	});
+
+	test("a declared 22 MiB image/png still passes the pre-check to the download", async () => {
+		let downloads = 0;
+		const notes = await collectDiscordAttachments(
+			{
+				mediaRoot: join(dir, "media"),
+				log: createLogger({ sink: () => undefined, clock, redact }),
+				download: async () => {
+					downloads += 1;
+				},
+			},
+			event,
+			[
+				{
+					id: "400000000000000008",
+					filename: "photo.png",
+					size: 22 * 1024 * 1024,
+					url: "https://cdn.discordapp.com/attachments/1/2/photo.png",
+					content_type: "image/png",
+				},
+			],
+		);
+		expect(downloads).toBe(1);
+		expect(notes[0]).toContain("(image/png)]");
+		expect(notes[0]).not.toContain("첨부 실패");
 	});
 });
