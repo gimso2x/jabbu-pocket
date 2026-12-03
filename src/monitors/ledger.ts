@@ -296,6 +296,7 @@ const toEvent = (r: EventSql): MonitorEventRow => ({
 
 /** Events that still owe an authoring turn: a new fire behind them is queued (or skipped, per `overlap`). */
 const OWING = "('admitted','dispatched','failed')";
+const HEAD_STAGE_SQL = `SELECT stage FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING} ORDER BY event_id LIMIT 1`;
 const PENDING_COUNT_SQL =
 	"SELECT COUNT(*) AS n FROM monitor_events WHERE monitor_id = ? AND stage IN ('admitted','dispatched','authored','failed')";
 
@@ -564,9 +565,7 @@ export class MonitorLedger {
 	}
 	/** Whether a `skip` fire would be skipped by an owed predecessor — the read side of `claimSlot`'s skip rule. */
 	skipBlocked(monitorId: string): boolean {
-		const head = this.#db
-			.query(`SELECT stage FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING} ORDER BY event_id LIMIT 1`)
-			.get(monitorId) as { stage: string } | null;
+		const head = this.#db.query(HEAD_STAGE_SQL).get(monitorId) as { stage: string } | null;
 		return head !== null && (head.stage !== "failed" || this.pendingEventCount(monitorId) >= MONITOR_BACKLOG_MAX);
 	}
 
@@ -710,7 +709,8 @@ export class MonitorLedger {
 		now: number,
 		repeatMs = MONITOR_INCIDENT_REPEAT_MS,
 	): { notify: boolean; count: number } {
-		return countIncident(this.#db, "monitor_incidents", monitorId, error, now, repeatMs);
+		const { notify, count } = countIncident(this.#db, "monitor_incidents", monitorId, error, now, repeatMs);
+		return { notify, count };
 	}
 
 	/**
