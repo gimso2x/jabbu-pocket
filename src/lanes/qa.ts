@@ -13,6 +13,7 @@ import { ompPrintArgs, type ProcessRunner, runOmpPrint } from "../dispatch/omp";
 import type { Logger } from "../log";
 import { redact } from "../redact";
 import type { LaneQaPolicy } from "../tasks/auto-land-policy";
+import { type RemoteQaDeps, remoteQaField, runRemoteQa } from "./qa-remote";
 import {
 	checkLines,
 	type GateSubject,
@@ -55,6 +56,7 @@ export interface LaneQaDeps {
 	inheritedEnv?: Record<string, string | undefined>;
 	/** Where a failed removal of a copy or the overlay is logged. */
 	log?: Pick<Logger, "warn">;
+	remoteQa?: RemoteQaDeps;
 }
 
 /** The QA's deps out of the reviewer's setup (the lanes' and the [TASK] gate's QA share it): its overlays go to `reviewsDir`. */
@@ -74,6 +76,7 @@ export function qaDepsOf(
 		...(reviewer.run === undefined ? {} : { run: reviewer.run }),
 		...(reviewer.git === undefined ? {} : { git: reviewer.git }),
 		...(reviewer.inheritedEnv === undefined ? {} : { inheritedEnv: reviewer.inheritedEnv }),
+		...remoteQaField(reviewer),
 		log,
 	};
 }
@@ -160,6 +163,8 @@ export interface GateQaInput {
 
 /** Runs the QA of the subject's commit once; resolves with its receipt and never throws. */
 export async function runQa(input: GateQaInput, deps: LaneQaDeps): Promise<LaneQa> {
+	const remote = await runRemoteQa(input, deps, qaPrompt, parseQaVerdict);
+	if (remote !== undefined) return remote;
 	const { subject, policy } = input;
 	const { sha } = subject;
 	let runtime: ReceiptRuntime | undefined;

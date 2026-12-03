@@ -11,6 +11,7 @@ import { agyOccupant, startTask, type TaskDispatchDeps, taskSummaryLine } from "
 import type { NewTaskSpec } from "../tasks/docs";
 import { pickTaskHost } from "../tasks/host-picker";
 import { notePrompt } from "../tasks/prompt-notes";
+import { syncLocalBaseToRemote } from "../tasks/remote-base-sync";
 import { applyRiskFloor } from "../tasks/risk-floor";
 import {
 	hasSshOmpHost,
@@ -226,13 +227,38 @@ export async function dispatchNewTaskSpec(input: NewTaskSpecDispatchInput): Prom
 			reason: picked.reason,
 		});
 	}
-	const started = await startTask(startDeps, {
-		spec: { ...spec, repo: resolvedRepo, risk: floored.risk },
-		task,
-		host: resolvedHost,
-		worker,
-		force,
-	});
+	const synced =
+		picked.kind === "picked" && picked.auto && resolvedHost !== null && resolvedHostEntry !== undefined
+			? await syncLocalBaseToRemote({
+					localRepo: spec.repo,
+					remoteRepo: resolvedRepo,
+					sshTarget: resolvedHostEntry.ssh,
+					baseRef: resolveTaskBase(resolvedHostEntry.branchRules, resolvedRepo, spec.base),
+					...(input.run === undefined ? {} : { run: input.run }),
+				})
+			: { ok: true as const };
+	if (!synced.ok) {
+		taskDeps.log.warn("dispatch_remote_base_sync_failed", { host: resolvedHost, repo: spec.repo, error: synced.error });
+		return `시작 실패: ${synced.error}`;
+	}
+	const started = await (async () => {
+		try {
+			return await startTask(startDeps, {
+				spec: {
+					...spec,
+					repo: resolvedRepo,
+					risk: floored.risk,
+					...(synced.syncedSha === undefined ? {} : { base: synced.syncedSha }),
+				},
+				task,
+				host: resolvedHost,
+				worker,
+				force,
+			});
+		} finally {
+			await synced.cleanup?.();
+		}
+	})();
 	if (resolvedHost !== null && !started.startsWith("시작 실패:") && !started.startsWith("시작 거부:")) {
 		(input.probeCache ?? defaultRemoteProbeCache).noteWorkerStarted(resolvedHost);
 	}
