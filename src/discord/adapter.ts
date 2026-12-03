@@ -90,11 +90,7 @@ const EDIT_WINDOW_MS = 30 * 60_000;
 /** First line of an edited owner message's text: the model sees an edit, not a new request. */
 const EDIT_MARKER = "[오너가 앞 글을 고쳤다 — 이미 답했다면 바뀐 부분만 반영한다]";
 
-/**
- * `edited_timestamp` of a backfill history row that is an edit to take: the owner edited it within the window after
- * it was posted and the edited text is no command (the live path's rules), and `recorded` says the bot took the
- * original (the edit came while the bot was down). A row the bot never took is the message itself, edited text included.
- */
+/** `edited_timestamp` of a backfill edit to take: owner edit within the window, edited text no command, and `recorded` (the bot took the original); a row it never took is the message itself. */
 function backfillEditAt(event: DiscordMessageEvent, recorded: boolean): string | undefined {
 	const editedAt = event.edited_timestamp;
 	if (!recorded || typeof editedAt !== "string" || parseCommand(event.content) !== undefined) return undefined;
@@ -297,13 +293,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		return [...this.#botRoles].filter(([, role]) => role.botId === userId).map(([roleId]) => `<@&${roleId}>`);
 	}
 
-	/**
-	 * Waits for the first Ready, but no longer than `startWaitMs`: a gateway that only retries (5xx, no network, no
-	 * Hello) must not hold the daemon and the other adapters back, so after that wait `discord_start_pending` is logged, `start()`
-	 * resolves and the gateway keeps connecting; its Ready then records the bot id and releases the recovery pass the
-	 * daemon started (a pass waits for the first Ready). A fatal
-	 * close such as 4004/4014 before that rejects, so the daemon runs without Discord; one after it goes to `onFatal`.
-	 */
+	/** Waits for the first Ready no longer than `startWaitMs`; a fatal close (4004/4014) before that rejects, one after it goes to `onFatal`. */
 	async start(): Promise<void> {
 		const handlers: DiscordHandlers = {
 			message: (event) => this.handleMessage(event),

@@ -113,11 +113,7 @@ interface AlertIncident {
 	count: number;
 	/** When this alert period started; `now - firstAt` is how long the condition has stood. */
 	firstAt: number;
-	/**
-	 * True when this same condition had already alerted the owner and never resolved — the row's standing state
-	 * before this occurrence. A daemon restart reads it to keep "an alerted open must report its recovery" true
-	 * across processes (the in-memory gate bookkeeping starts empty).
-	 */
+	/** True when this same condition already alerted the owner and never resolved; a restart reads it to keep "an alerted open reports its recovery" across processes. */
 	standing: boolean;
 }
 
@@ -147,10 +143,7 @@ export const MONITOR_CHECK_ERROR_OP_PREFIX = "monitor-check-error:";
 /** Op ref prefix of the one owner notice a held delivery gets (`ambiguous-notice:<delivery_id>`); like a peer alert it never finishes a thread's status. */
 export const AMBIGUOUS_NOTICE_OP_PREFIX = "ambiguous-notice:";
 
-/**
- * When a confirmed delivery is a call a peer bot must answer (`peer_calls`) and how its silence is reported
- *. Absent: the alert is off, no call is recorded.
- */
+/** When a confirmed delivery is a call a peer bot must answer (`peer_calls`) and how its silence is reported; absent means the alert is off. */
 export interface PeerCallPolicy {
 	/** Discord peer bots (`channels.discord.peerBots`): a thread post mentioning one is a call to it. */
 	peers: ReadonlyArray<{ userId: string; name: string }>;
@@ -169,10 +162,7 @@ export interface StoreOptions {
 	timezone: string;
 	/** Applied to every body / text / error string before it is stored. */
 	redact: (text: string) => string;
-	/**
-	 * The #log ledger channel of each platform: a completion report is copied to the one of its own platform; a platform
-	 * without one gets no copies.
-	 */
+	/** The #log ledger channel of each platform: a completion report is copied to its own platform's; a platform without one gets no copies. */
 	logChannel?: LogChannels | undefined;
 	hooks?: {
 		afterInboundAnswered?: () => void; // inside the answer transaction after inbound rows became `answered`, before delivery rows exist
