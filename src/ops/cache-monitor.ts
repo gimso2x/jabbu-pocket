@@ -3,6 +3,7 @@
  * compared with the previous call's reusable prefix, and a large shortfall is named by its likeliest cause.
  * Pure functions plus one small per-origin state object; the mailbox feeds it and decides who hears about it.
  */
+import { AGY_PROVIDER } from "../omp/agy-acp-wire";
 import { isCount } from "./cache-notices";
 
 /** A call must have had, and missed, at least this many prefix tokens to count as a miss. */
@@ -102,11 +103,14 @@ const count = (value: unknown): number | undefined =>
  * The usage must be an object carrying `input`, `cacheRead` and `cacheWrite` as counts — an array, a missing or a
  * negative count, NaN, Infinity or an absurd size is a corrupt record, which is no call: a zero-count call would read
  * as a miss of the whole baseline and a huge one would poison the baseline.
+ * An agy message is no call either: its usage sums every model step of a turn, so its "prefix" grows with the
+ * turn's step count and the next shorter turn would read as a miss of millions of tokens.
  */
 export function cacheCallOf(message: unknown, at: number): CacheCall | undefined {
 	if (typeof message !== "object" || message === null) return undefined;
 	const { role, usage, provider, model } = message as Record<string, unknown>;
-	if (role !== "assistant" || typeof usage !== "object" || usage === null || Array.isArray(usage)) return undefined;
+	if (role !== "assistant" || provider === AGY_PROVIDER) return undefined;
+	if (typeof usage !== "object" || usage === null || Array.isArray(usage)) return undefined;
 	const counts = usage as Record<string, unknown>;
 	const input = count(counts.input);
 	const cacheRead = count(counts.cacheRead);

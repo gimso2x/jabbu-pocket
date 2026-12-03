@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { AgyAccountEntry } from "./agy-account-pool";
 import { AgyAcpClient, acpSessionParams, resolveAgyExecutable } from "./agy-acp-client";
-import { type AcpConfigOption, acpUsageOf, configOptionsOf, num, recordOf, str } from "./agy-acp-wire";
+import { type AcpConfigOption, AGY_PROVIDER, acpUsageOf, configOptionsOf, num, recordOf, str } from "./agy-acp-wire";
 import { hasAgyFingerprint } from "./agy-cloak";
 import { promptImageBlocks } from "./agy-images";
 import { appendTurnChunk, resetTurnText } from "./agy-notice";
@@ -30,7 +30,6 @@ import { buildChildEnv } from "./env";
 
 export type AgyOmpDriverOptions = Switch.AgyOmpDriverOptions;
 // Antigravity CLI ACP child (`agy acp`) boundary per origin: initialize/load|new, prompt/update -> OmpFinal, rotate on usage_update.
-export const AGY_PROVIDER = "agy";
 /** `thought_level` values of agy 1.5.16; a model may offer fewer, or none. */
 export const AGY_THINKING_LEVELS = ["low", "medium", "high", "xhigh"] as const;
 /** Share of the context window at which a conversation is rotated after its turn ends. */
