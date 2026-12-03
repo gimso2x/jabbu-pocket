@@ -629,9 +629,15 @@ export class LaneManager {
 						);
 					if (threadOpened) await this.#archiveThreadOf(rootRef, "start");
 				}
-				// A refused or failed start leaves no worktree and no branch behind. A cleanup failure is swallowed:
-				// the original start error is what the user sees, and the lane id and path are fresh per start.
-				if (created) await this.#ops.removeWorktree({ repo, worktree, branch }).catch(() => undefined);
+				// A refused or failed start leaves no worktree and no branch behind. The original start error is
+				// what the user sees, but a cleanup failure is logged: a leftover worktree would otherwise
+				// accumulate with no trail back to the failed start.
+				if (created)
+					await this.#ops
+						.removeWorktree({ repo, worktree, branch })
+						.catch((error: unknown) =>
+							log.warn("lane_worktree_cleanup_failed", { lane: laneId, repo, worktree, branch, error: String(error) }),
+						);
 				throw error;
 			} finally {
 				this.#starting -= 1;
