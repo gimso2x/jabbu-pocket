@@ -12,6 +12,7 @@ const FORBIDDEN_CHARS = /[\p{Cc}\p{Cf}\s~^:?*[\]\\'"`$;&|<>(){}!#]/u;
 export function branchProblem(branch: string): string | undefined {
 	if (branch === "" || branch.length > BRANCH_MAX) return `브랜치 이름 길이가 1~${BRANCH_MAX}자가 아님`;
 	if (branch.startsWith("-")) return "브랜치 이름이 -로 시작함";
+	if (branch === "HEAD") return "브랜치 이름이 HEAD임(git이 브랜치 이름으로 거부함)";
 	if (FORBIDDEN_CHARS.test(branch)) return "브랜치 이름에 공백·제어문자·셸 메타문자나 git이 거부하는 문자가 있음";
 	if (branch.includes("..") || branch.includes("//") || branch.includes("@{") || branch === "@")
 		return "브랜치 이름에 .. // @{ 같은 git이 거부하는 꼴이 있음";

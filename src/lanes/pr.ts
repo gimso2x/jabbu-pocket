@@ -44,8 +44,8 @@ const PR_TIMEOUT_MS = 120_000;
 const REASON_MAX = 300;
 const GITHUB_REPO = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
 const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
-/** Branch names the publish may create or base on: never an option, never `..`. */
-const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
+/** Branch names the publish may create or base on: never an option, never `..`, never `HEAD` (git refuses it). */
+const BRANCH = /^(?!HEAD$)[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 const REMOTE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const TITLE_MAX = 200;
 export const DEFAULT_PR_BODY_FILE = "pr-body.md";

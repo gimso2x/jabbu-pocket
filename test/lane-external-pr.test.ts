@@ -16,7 +16,15 @@ import { Daemon } from "../src/daemon/daemon";
 import { buildLaneOutcomeCard, laneHoldActionId, lanePublishActionId, parseLaneActionId } from "../src/lanes/card";
 import { EXTERNAL_PR_LANE, laneLandBlockers } from "../src/lanes/land";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
-import { defaultPrTools, type ProcResult, type ProcRunner, type PrTools, publishPr, readPrBody } from "../src/lanes/pr";
+import {
+	defaultPrTools,
+	type ProcResult,
+	type ProcRunner,
+	type PrTools,
+	parseExternalPrInput,
+	publishPr,
+	readPrBody,
+} from "../src/lanes/pr";
 import type { LaneMeta, LaneRow } from "../src/lanes/status";
 import { parsePrCommand } from "../src/lanes/trigger";
 import { createLogger } from "../src/log";
@@ -869,5 +877,13 @@ describe("readPrBody", () => {
 			ok: false,
 			reason: expect.stringContaining("본문 파일 없음"),
 		});
+	});
+});
+
+describe("parseExternalPrInput", () => {
+	test("r46 F6: HEAD is refused as base/branch (git refuses it as a branch name)", () => {
+		expect(parseExternalPrInput({ repo: "o/r", branch: "HEAD" })).toMatchObject({ ok: false });
+		expect(parseExternalPrInput({ repo: "o/r", base: "HEAD" })).toMatchObject({ ok: false });
+		expect(parseExternalPrInput({ repo: "o/r", branch: "main" })).toMatchObject({ ok: true });
 	});
 });
