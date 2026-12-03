@@ -281,6 +281,42 @@ describe("jabbu-pocket init", () => {
 		}
 	});
 
+	test("a relative --workspace exits 2 and creates nothing", () => {
+		const home = freshHome();
+		for (const workspace of ["work", "./work", "a/b"]) {
+			const run = init(["--owner", OWNER, "--app-id", APP, "--omp", process.execPath, "--workspace", workspace], home);
+			expect(run.code).toBe(2);
+			expect(run.err).toContain("--workspace must be absolute");
+			expect(existsSync(home)).toBe(false);
+		}
+	});
+
+	test("r44 F1: a pre-existing --workspace keeps its mode", () => {
+		const home = freshHome();
+		const workspace = join(tempDir("jabbu-init-ws-"), "shared");
+		mkdirSync(workspace, { recursive: true, mode: 0o755 });
+		chmodSync(workspace, 0o755);
+		const run = init(["--owner", OWNER, "--app-id", APP, "--omp", process.execPath, "--workspace", workspace], home);
+		expect(run.err).toBe("");
+		expect(run.code).toBe(0);
+		expect(mode(workspace)).toBe(0o755);
+		const raw = JSON.parse(readFileSync(join(home, "config.json"), "utf8"));
+		expect(raw.workspaceDir).toBe(workspace);
+	});
+
+	test("r44 F1: a pre-existing --workspace reached through a symlink keeps the target's mode", () => {
+		const home = freshHome();
+		const outside = join(tempDir("jabbu-init-outside-"), "shared");
+		mkdirSync(outside, { mode: 0o755 });
+		chmodSync(outside, 0o755);
+		const link = join(tempDir("jabbu-init-ws-"), "link");
+		symlinkSync(outside, link);
+		const run = init(["--owner", OWNER, "--app-id", APP, "--omp", process.execPath, "--workspace", link], home);
+		expect(run.err).toBe("");
+		expect(run.code).toBe(0);
+		expect(mode(outside)).toBe(0o755);
+	});
+
 	test("--help prints the usage and exits 0", () => {
 		const home = freshHome();
 		const run = init(["--help"], home);

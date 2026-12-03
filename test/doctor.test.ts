@@ -359,10 +359,18 @@ describe("doctor: discord", () => {
 
 	test("a fresh stamp with discord=down fails the gateway line: REST passes a 4014, doctor must not (r28 F1)", () => {
 		const now = Date.parse("2026-11-30T02:00:00.000Z");
+		// discord=down is the tombstone form: the daemon stamps down only from a detached adapter (r43 F2).
 		writeHeartbeat("down", 1_000, now);
 		checkDiscordGateway(home.dir, home.config, report, now);
 		expect(lines).toHaveLength(1);
 		expect(lines[0]?.startsWith("fail discord gateway: detached since=2026-11-30T01:59:59.000Z")).toBe(true);
+	});
+
+	test("a fresh stamp with discord=connecting says nothing: the adapter is alive and reconnecting (r43 F2)", () => {
+		const now = Date.parse("2026-11-30T02:00:00.000Z");
+		writeHeartbeat("connecting", 1_000, now);
+		checkDiscordGateway(home.dir, home.config, report, now);
+		expect(lines).toEqual([]);
 	});
 
 	test("a fresh stamp with discord=up is one ok gateway line", () => {

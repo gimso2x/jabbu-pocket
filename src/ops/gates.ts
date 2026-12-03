@@ -2,11 +2,11 @@ import { Database } from "bun:sqlite";
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { failureNoticeBody } from "../channel/failure-notice";
+import { failureNoticeBody, isProviderLimitFailureNotice } from "../channel/failure-notice";
 import type { JabbuConfig } from "../config";
 import { isAutonomousRow } from "../core/mailbox";
 import { readSweepHeartbeat } from "../daemon/heartbeat";
-import { holderAlive } from "../daemon/lock";
+import { currentBootId, holderAlive } from "../daemon/lock";
 import { nextFireOf, toMonitor } from "../monitors/ledger";
 import { checkOmpRuntimeSync } from "../omp/runtime-check";
 import { formatLedgerErrorDetail } from "../store/sqlite-error";
@@ -195,8 +195,11 @@ function drainOrphanedGate(
 	if (heartbeat.draining !== true) return gate(name, false, "draining=0");
 	const holder = lockText === undefined ? undefined : parseApplyLock(lockText);
 	if (holder === undefined) return gate(name, false, lockText === undefined ? "apply=none" : "apply_lock=unreadable");
-	if (holderAlive(holder.pid, holder.bootId, isAlive)) return gate(name, false, `apply=${holder.stamp} running`);
 	const startedAt = Date.parse(holder.startedAt);
+	// A reused pid started after the lock was written, so it is not the holder (same check as apply-lock-wait).
+	const recordedStartedAt = Number.isNaN(startedAt) ? undefined : startedAt;
+	if (holderAlive(holder.pid, holder.bootId, isAlive, currentBootId(), recordedStartedAt))
+		return gate(name, false, `apply=${holder.stamp} running`);
 	const minutes = Number.isNaN(startedAt) ? undefined : Math.max(0, Math.floor((now - startedAt) / 60_000));
 	return gate(
 		name,
@@ -374,21 +377,21 @@ export function collectGates(options: GatesOptions): Gate[] {
 		}),
 	);
 
-	// Discord only when configured. A stamp without the discord field cannot be read as health:
-	// a daemon that runs Discord always reports its gateway, so a missing field means nothing to judge.
+	// Discord only when configured. A stamp without the discord field is not health: a Discord daemon always reports it.
 	if (options.discordConfigured === true) {
 		if (heartbeat === undefined) gates.push(unknownGate("discord_disconnected", "stamp=missing"));
 		else if (heartbeat.discord === undefined) gates.push(unknownGate("discord_disconnected", "discord=missing"));
 		else if (heartbeat.discord.state === "up") gates.push(gate("discord_disconnected", false, "discord=up"));
 		else {
 			const downMs = now - heartbeat.discord.since.getTime();
+			const state = heartbeat.discord.state;
 			gates.push(
 				downMs < -BACKUP_FUTURE_TOLERANCE_MS
-					? gate("discord_disconnected", true, "discord=down ts_in_future")
+					? gate("discord_disconnected", true, `discord=${state} ts_in_future`)
 					: gate(
 							"discord_disconnected",
 							downMs >= SOCKET_DOWN_MS,
-							`discord=down minutes=${Math.max(0, Math.floor(downMs / 60_000))}`,
+							`discord=${state} minutes=${Math.max(0, Math.floor(downMs / 60_000))}`,
 						),
 			);
 		}
@@ -396,15 +399,14 @@ export function collectGates(options: GatesOptions): Gate[] {
 
 	// Open for as long as FROZEN exists, so a freeze the owner forgot keeps showing in `gates` and the gate alerts.
 	const freeze = readFreeze(homeDir);
-	gates.push(
-		gate(
-			"frozen",
-			freeze !== undefined,
-			freeze === undefined
-				? "off"
-				: `since=${freeze.since}${freeze.reason === "" ? "" : ` reason=${freeze.reason.replace(/\s+/g, "_")}`}`,
-		),
-	);
+	const unfrozenAt = readUnfrozenAt(homeDir);
+	const thawedAt = unfrozenAt !== undefined && unfrozenAt <= now ? unfrozenAt : undefined;
+	const graceFloor = thawedAt !== undefined && now - thawedAt < ORIGIN_SILENT_MS ? thawedAt : 0;
+	const frozenDetail =
+		freeze === undefined
+			? "off"
+			: `since=${freeze.since}${freeze.reason === "" ? "" : ` reason=${freeze.reason.replace(/\s+/g, "_")}`}`;
+	gates.push(gate("frozen", freeze !== undefined, frozenDetail));
 
 	const orphaned = drainOrphanedGate(homeDir, heartbeat, now, options.isAlive);
 	if (orphaned !== undefined) gates.push(orphaned);
@@ -412,8 +414,10 @@ export function collectGates(options: GatesOptions): Gate[] {
 	// No stamp: herdr is off or the daemon predates the check, so there is nothing to judge and no gate.
 	const herdr = readHerdrHealth(homeDir);
 	if (herdr !== undefined) {
-		if (now - herdr.ts.getTime() > HERDR_HEALTH_STALE_MS) {
-			gates.push(gate("herdr_unreachable", false, "stamp=stale"));
+		const age = now - herdr.ts.getTime();
+		if (age > HERDR_HEALTH_STALE_MS || age < -BACKUP_FUTURE_TOLERANCE_MS) {
+			// A future-dated stamp is untrustworthy (clock jump, hand edit), like a stale one: nothing to judge.
+			gates.push(gate("herdr_unreachable", false, age < 0 ? "ts_in_future" : "stamp=stale"));
 		} else if (herdr.fails >= HERDR_UNREACHABLE_AFTER) {
 			gates.push(gate("herdr_unreachable", true, `fails=${herdr.fails} since=${herdr.since}`));
 		} else {
@@ -444,8 +448,7 @@ export function collectGates(options: GatesOptions): Gate[] {
 		const lastSign = columnExists(db, "inbound", "last_event_at")
 			? "COALESCE(last_event_at, dispatched_at)"
 			: "dispatched_at";
-		// Origins waiting on a live approval card. A card past `expires_at` (ms epoch) waits on nobody even while its
-		// row still reads `pending` (`expireStale` failing), so it exempts nothing.
+		// Origins waiting on a live approval card; one past `expires_at` (ms epoch) exempts nothing even if still `pending`.
 		const pendingApprovals =
 			tableExists(db, "approvals") && columnExists(db, "approvals", "origin_key")
 				? `SELECT origin_key FROM approvals WHERE status = 'pending' AND origin_key IS NOT NULL${
@@ -485,16 +488,16 @@ export function collectGates(options: GatesOptions): Gate[] {
 				peer_user_id: string | null;
 				created_at: number;
 			}>;
-			const counted =
-				freeze === undefined
-					? waiting
-					: waiting.filter(
-							(row) =>
-								!isAutonomousRow(row.origin_key, {
-									peerUserId: row.peer_user_id,
-									platformMessageId: row.platform_message_id,
-								}),
-						);
+			// Freeze-held autonomous rows count as silent only 15 min after the unfreeze (mirrors
+			// `monitorsStalled`'s thawedAt); owner rows were never held and count as before.
+			const counted = waiting.filter((row) => {
+				const autonomous = isAutonomousRow(row.origin_key, {
+					peerUserId: row.peer_user_id,
+					platformMessageId: row.platform_message_id,
+				});
+				// Frozen: held on purpose. Unfrozen within 15 min: the grace still holds rows created before it.
+				return !autonomous || (freeze === undefined && row.created_at >= graceFloor);
+			});
 			const silent = {
 				n: counted.length,
 				origins: new Set(counted.map((row) => row.origin_key)).size,
@@ -582,17 +585,17 @@ export function collectGates(options: GatesOptions): Gate[] {
 				: 0;
 		ledger.push(gate("monitors_failed", failedMonitors > 0, `failed_recent=${failedMonitors}`));
 
-		ledger.push(monitorsStalled(db, heartbeat, now, freeze !== undefined, readUnfrozenAt(homeDir)));
+		ledger.push(monitorsStalled(db, heartbeat, now, freeze !== undefined, unfrozenAt));
 
 		// Monitor failures never write a `[turn failed]` delivery (their notices are `⏰ …`), so this counts chat turns
-		// only. Uses `failureNoticeBody` directly (single source of truth for owner + peer shapes). Columns guarded as above.
+		// only. `failureNoticeBody` is the single source of truth; provider-limit notices are skipped (mailbox owns them).
 		const failedTurns =
 			columnExists(db, "deliveries", "body") && columnExists(db, "deliveries", "created_at")
 				? (
 						db.query(`SELECT body FROM deliveries WHERE created_at > ${now - TURNS_FAILING_WINDOW_MS}`).all() as Array<{
 							body: string;
 						}>
-					).filter((row) => failureNoticeBody(row.body)).length
+					).filter((row) => failureNoticeBody(row.body) && !isProviderLimitFailureNotice(row.body)).length
 				: 0;
 		ledger.push(gate("turns_failing", failedTurns >= TURNS_FAILING_THRESHOLD, `recent=${failedTurns}`));
 

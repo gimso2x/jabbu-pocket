@@ -5,10 +5,12 @@ import { countIncident, resolveIncidents } from "../store/incidents";
 import { checkSchemaVersion } from "../store/schema-version";
 import { type CronSchedule, nextFire, parseCron } from "./cron";
 import {
+	MAX_MONITORS,
 	MONITOR_BACKLOG_MAX,
 	type MonitorDeliver,
 	type MonitorOverlap,
 	type MonitorSpec,
+	MonitorSpecError,
 	type MonitorThinking,
 	type MonitorTrigger,
 	parseAt,
@@ -452,6 +454,8 @@ export class MonitorLedger {
 	}
 
 	addMonitor(spec: MonitorSpec): MonitorRow {
+		if (this.listMonitors().length >= MAX_MONITORS)
+			throw new MonitorSpecError(`monitors are capped at ${MAX_MONITORS}; remove one first`);
 		const now = this.#clock.now();
 		const id = `m${randomBytes(4).toString("hex")}`;
 		this.#db
@@ -482,8 +486,7 @@ export class MonitorLedger {
 		const current = this.requireMonitor(id);
 		const now = this.#clock.now();
 		const triggerJson = JSON.stringify(spec.trigger);
-		const triggerChanged = triggerJson !== JSON.stringify(current.trigger);
-		const resetCursor = triggerChanged || (spec.enabled && !current.enabled);
+		const resetCursor = triggerJson !== JSON.stringify(current.trigger) || (spec.enabled && !current.enabled);
 		this.#db
 			.query(
 				"UPDATE monitors SET name = ?, trigger_json = ?, instruction = ?, overlap = ?, enabled = ?, channel = ?, copy_channel = ?, model = ?, thinking = ?, deliver = ?, procedure_files = ?, cursor_at = ?, last_script_state = ?, last_output_hash = ?, updated_at = ? WHERE id = ?",
@@ -497,7 +500,7 @@ export class MonitorLedger {
 				id,
 			);
 		// Open incidents and check error streak end when a monitor is disabled or its trigger changes.
-		if (!spec.enabled || triggerChanged) this.#closeIncidents(id);
+		if (!spec.enabled || triggerJson !== JSON.stringify(current.trigger)) this.#closeIncidents(id);
 		if (!spec.enabled) {
 			// Fires already queued for an owner-disabled monitor must not run later (one-shot disables go through setEnabled).
 			const queued = this.#db
@@ -725,10 +728,9 @@ export class MonitorLedger {
 			if (row === null) return 0;
 			if (row.check_error_streak === CHECK_ERROR_ALERT_STREAK) {
 				if (this.#canAlert?.(monitorId) === false) {
-					this.#db
-						.query("UPDATE monitors SET check_error_streak = ? WHERE id = ?")
-						.run(row.check_error_streak - 1, monitorId);
-					return row.check_error_streak - 1;
+					const streak = row.check_error_streak - 1;
+					this.#db.query("UPDATE monitors SET check_error_streak = ? WHERE id = ?").run(streak, monitorId);
+					return streak;
 				}
 				const incident = this.recordMonitorIncident(monitorId, `check_error: ${text}`, now);
 				if (incident.notify)
@@ -817,9 +819,9 @@ export class MonitorLedger {
 				`SELECT * FROM monitor_events e WHERE stage IN ${OWING} AND event_id = (SELECT MIN(event_id) FROM monitor_events WHERE monitor_id = e.monitor_id AND stage IN ${OWING}) ORDER BY event_id`,
 			)
 			.all() as EventSql[];
-		return heads
-			.map(toEvent)
-			.filter((e) => e.stage === "admitted" || (e.stage === "failed" && (e.nextAttemptAt ?? 0) <= now));
+		const isDue = (e: MonitorEventRow) =>
+			e.stage === "admitted" || (e.stage === "failed" && (e.nextAttemptAt ?? 0) <= now);
+		return heads.map(toEvent).filter(isDue);
 	}
 
 	/** admitted|failed -> skipped with a reason in `error` (a fire the freeze switch held back); false when it moved on. */
@@ -905,18 +907,13 @@ export class MonitorLedger {
 			const now = this.#clock.now();
 			const attempts = event.attempts + 1;
 			const backoff = options.retry === false ? undefined : RETRY_BACKOFF_MS[attempts - 1];
+			const stage = backoff === undefined ? "failed_no_retry" : "failed";
+			const attemptAt = backoff === undefined ? null : now + backoff;
 			this.#db
 				.query(
 					"UPDATE monitor_events SET stage = ?, attempts = ?, next_attempt_at = ?, error = ?, updated_at = ? WHERE event_id = ?",
 				)
-				.run(
-					backoff === undefined ? "failed_no_retry" : "failed",
-					attempts,
-					backoff === undefined ? null : now + backoff,
-					this.#redact(error),
-					now,
-					eventId,
-				);
+				.run(stage, attempts, attemptAt, this.#redact(error), now, eventId);
 			const monitor = this.getMonitor(event.monitorId);
 			return {
 				event: this.requireEvent(eventId),

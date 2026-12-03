@@ -690,6 +690,36 @@ describe("jabbu_dispatch taskSpec: resume and read", () => {
 		expect(reactions.some((c) => c.method === "removeReaction" && c.emoji === "🔍")).toBe(true);
 	});
 
+	test("r42 F4: two concurrent resumes prompt the live agent once and return the same reply", async () => {
+		const mailbox = fakeMailbox();
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const port: TaskMailboxPort = {
+			...mailbox.port,
+			route: async (record) => {
+				await mailbox.port.route(record);
+				// The start routes once without waiting; only the resume follow-up holds the gate, so both
+				// concurrent resumes are in flight together when it opens.
+				if (record.platformMessageId.includes(":followup:")) await gate;
+			},
+		};
+		const h = harness({ headless: port });
+		await call(h, { taskSpec: GOOD_SPEC, task: "go" });
+		expect(h.ledger.require("T-20261026-01").runtime).toBe("headless");
+		const both = Promise.all([
+			call(h, { taskSpec: { id: "T-20261026-01" }, task: "다시 해" }),
+			call(h, { taskSpec: { id: "T-20261026-01" }, task: "다시 해" }),
+		]);
+		setTimeout(release, 0); // let both resumes reach the in-flight resume before the prompt lands
+		const [first, second] = await both;
+		expect(first).toBe(second);
+		expect(first).toContain("살아 있는 에이전트에 재개 프롬프트를 보냈습니다");
+		expect(mailbox.calls.routed.filter((r) => r.platformMessageId.includes(":followup:"))).toHaveLength(1);
+		expect(h.ledger.require("T-20261026-01").status).toBe("working");
+	});
+
 	test("an unconfirmed resume prompt still resumes, saying the start was not seen", async () => {
 		const h = await started();
 		h.ledger.transition("T-20261026-01", "review", "bot");

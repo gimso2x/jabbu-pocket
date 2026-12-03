@@ -1,7 +1,7 @@
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isOffsiteDir, OFFSITE_SSH } from "../config";
-import { dispatchEnv, type ProcessRunner, realProcessRunner } from "../dispatch/omp";
+import { dispatchEnv, type ProcessRunner, type RunProcessResult, realProcessRunner } from "../dispatch/omp";
 import { PRIVATE_DURABLE, writeFileAtomic } from "./atomic-write";
 import {
 	BACKUP_FILE_PATTERN,
@@ -78,7 +78,7 @@ function newest(names: string[], pattern: RegExp): string | undefined {
 }
 
 /**
- * Copies the newest local db snapshot and bundle to `<ssh>:<remoteDir>`. Each file goes to `<name>.part`, is hashed
+ * Copies the newest local db snapshot and its same-generation bundle to `<ssh>:<remoteDir>`. Each file goes to `<name>.part`, is hashed
  * on the remote with `sha256sum`, and is renamed to its final name only when that hash equals the local one (the
  * backup stamp's for the stamped file, a fresh hash otherwise). The retention pass then touches only names matching
  * the strict daily patterns. The local `offsite.ok` stamp is written last and atomically, so it never claims a copy that was not verified — and its `ts=` dates the content the remote holds (the local stamp's `ts`, or the db file's mtime), not the copy run.
@@ -105,18 +105,22 @@ export async function runOffsite(options: OffsiteOptions): Promise<OffsiteResult
 	}
 	const dbName = newest(localNames, BACKUP_FILE_PATTERN);
 	if (dbName === undefined) throw new OffsiteError("no_local_backup", `no jabbu-*.db in ${backupsDir}`);
-	const bundleName = newest(localNames, BUNDLE_FILE_PATTERN);
-
 	const stamp = readStamp(backupsDir);
+	// The bundle must come from the same backup run as the db: a db newer than the stamp ships alone.
+	const bundleName =
+		stamp === undefined
+			? newest(localNames, BUNDLE_FILE_PATTERN)
+			: stamp.file === dbName && stamp.bundle !== undefined && localNames.includes(stamp.bundle)
+				? stamp.bundle
+				: undefined;
+
 	const items = [{ name: dbName, sha256: stamp?.file === dbName ? stamp.sha256 : undefined }];
 	if (bundleName !== undefined) {
 		items.push({ name: bundleName, sha256: stamp?.bundle === bundleName ? stamp.bundleSha256 : undefined });
 	}
-	const files = items.map((item) => ({
-		name: item.name,
-		sha256:
-			item.sha256 !== undefined && SHA256_HEX.test(item.sha256) ? item.sha256 : sha256File(join(backupsDir, item.name)),
-	}));
+	const hashOf = (item: { name: string; sha256: string | undefined }): string =>
+		item.sha256 !== undefined && SHA256_HEX.test(item.sha256) ? item.sha256 : sha256File(join(backupsDir, item.name));
+	const files = items.map((item) => ({ name: item.name, sha256: hashOf(item) }));
 
 	// `~/x` stays unquoted so the remote shell expands it (the charset is safe); scp has no tilde, so its path is
 	// the same place relative to the login directory.
@@ -125,11 +129,7 @@ export async function runOffsite(options: OffsiteOptions): Promise<OffsiteResult
 	const scpBase = dir.replace(/^~\//, "");
 	const remote = (command: string, timeoutMs = STEP_TIMEOUT_MS) =>
 		run(["ssh", ...SSH_OPTIONS, "--", target.ssh, command], { env, timeoutMs });
-	const fail = (
-		code: OffsiteErrorCode,
-		what: string,
-		result: { code: number | null; stdout: string; stderr?: string; timedOut: boolean },
-	) =>
+	const fail = (code: OffsiteErrorCode, what: string, result: RunProcessResult) =>
 		new OffsiteError(
 			code,
 			// ssh/scp write their own connection errors to stderr; stdout carries only the remote command's output.
@@ -192,10 +192,8 @@ export async function runOffsite(options: OffsiteOptions): Promise<OffsiteResult
 		const doomed = [BACKUP_FILE_PATTERN, BUNDLE_FILE_PATTERN].flatMap((kind) =>
 			retentionDoomed(names, keep, guarded, kind),
 		);
-		if (doomed.length > 0) {
-			const pruned = await remote(`rm -f -- ${doomed.map((name) => `${dir}/${name}`).join(" ")}`);
-			if (pruned.code === 0) removed.push(...doomed);
-		}
+		if (doomed.length > 0 && (await remote(`rm -f -- ${doomed.map((name) => `${dir}/${name}`).join(" ")}`)).code === 0)
+			removed.push(...doomed);
 	}
 
 	const [db, bundle] = results;

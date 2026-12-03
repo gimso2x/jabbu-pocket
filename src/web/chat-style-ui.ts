@@ -113,6 +113,9 @@ export const CHAT_UI_CSS = `
 .wc-input { flex: 1 1 0; min-height: 36px; max-height: 180px; padding: 6px 4px; border: 0; background: transparent; color: var(--c-text-1); resize: none; }
 .wc-input:focus { outline: none; }
 .wc-error { font-size: 12.5px; color: var(--c-danger); }
+.wc-session-bar { display: flex; align-items: center; gap: 10px; margin: 10px 14px 0; padding: 10px 12px; border-radius: 10px; background: var(--c-turn-bg); border: 1px solid var(--c-turn); font-size: 13px; color: var(--c-text-1); flex-shrink: 0; }
+.wc-session-bar span { flex: 1; min-width: 0; }
+.wc-session-bar .wc-btn { flex-shrink: 0; }
 .wc-thread-pane { display: none; flex-direction: column; min-height: 0; border-left: 1px solid var(--c-line); background: var(--c-panel); position: relative; }
 .wc-body.has-thread .wc-thread-pane { display: flex; }
 .wc-thread-head { flex-shrink: 0; height: 48px; padding: 0 14px; border-bottom: 1px solid var(--c-line); display: flex; align-items: center; justify-content: space-between; gap: 8px; }

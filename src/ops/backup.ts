@@ -98,8 +98,10 @@ export function runBackup(options: BackupOptions): BackupResult {
 	if (!backupsStat?.isDirectory() && lstatSync(backupsDir, { throwIfNoEntry: false }) !== undefined)
 		throw new BackupError("backups_not_a_directory", backupsDir);
 	mkdirSync(backupsDir, { recursive: true, mode: 0o700 });
-	// Orphans from a killed run are reaped before this run mints its own tmp (r34 F7).
+	// Orphans from a killed run are reaped before this run mints its own tmp (r34 F7). The restore migration
+	// check scratches next to the ledger, not in backups/, so the home dir is reaped too (r43 F7).
 	reapStaleBackupTmps(backupsDir);
+	reapStaleBackupTmps(homeDir);
 
 	const now = options.now ?? new Date();
 	const stamp = backupStamp(now);

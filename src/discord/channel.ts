@@ -36,6 +36,10 @@ export const THREAD_EXISTS = 160004;
 export const PUBLIC_THREAD = 11;
 /** Channel types of threads (announcement, public, private). */
 const THREAD_TYPES: ReadonlySet<number> = new Set([10, 11, 12]);
+/** True for a thread channel (types 10/11/12): a channel with a parent that is not a thread is not one. */
+export function isThreadChannel(info: DiscordChannelInfo): boolean {
+	return THREAD_TYPES.has(info.type);
+}
 /** Channel types of direct messages (DM, group DM). */
 const DM_TYPES: ReadonlySet<number> = new Set([1, 3]);
 

@@ -110,10 +110,13 @@ export const MAX_LEDGER_BYTES = 1_048_576;
  * byte-identical (the raw line, not a re-serialisation), so fields the parser does not know survive.
  *
  * The live file stays append-only in spirit: the compacted content is written to a temp file in the same
- * directory and atomically renamed over it, so a crash mid-write never leaves a torn ledger. Before the rename
- * the file is re-statted (size + mtime); if a concurrent writer appended since the read — the self-retro child
- * appends `seen` lines directly — the compaction is skipped with a warn and retried on the next pass, so no
- * appended line is lost. If the write fails the old file is left alone and the pass continues on the parsed
+ * directory and atomically renamed over it, so a crash mid-write never leaves a torn ledger. The file is
+ * re-statted (size + mtime) before the temp file is written and once more immediately before the rename; if a
+ * concurrent writer appended since the read — the self-retro child appends `seen` lines directly — the
+ * compaction is skipped with a warn and retried on the next pass, so no appended line is lost. The final
+ * re-stat shrinks the race window to the stat→rename syscall gap; closing that gap needs a lock shared with
+ * appenders, which is a separate design change. `beforeCommit` (test seam) runs after the temp file is written,
+ * before the final re-stat. If the write fails the old file is left alone and the pass continues on the parsed
  * events with a warn; a read failure still throws, exactly as a plain read of the ledger would.
  */
 export function compactLedger(
@@ -122,6 +125,7 @@ export function compactLedger(
 	cfg: { windowDays: number },
 	log: Logger,
 	beforeRename?: () => void,
+	beforeCommit?: () => void,
 ): LedgerEvent[] {
 	const before = statSync(path);
 	const text = readFileSync(path, "utf8");
@@ -181,9 +185,27 @@ export function compactLedger(
 		log.warn("candidate_ledger_compact_skipped", { bytesBefore, bytesAfter: after.size });
 		return kept;
 	}
+	// The temp file is written after this stat, so an append landing in between is still invisible here: stat
+	// once more immediately before the rename and skip instead of losing the line.
+	let raced = false;
+	let racedBytes = 0;
 	try {
-		writeFileAtomic(path, compacted);
+		writeFileAtomic(path, compacted, {
+			beforeRename: () => {
+				beforeCommit?.();
+				const latest = statSync(path);
+				if (latest.size !== after.size || latest.mtimeMs !== after.mtimeMs) {
+					raced = true;
+					racedBytes = latest.size;
+					throw new Error("candidate_ledger_compact_skipped");
+				}
+			},
+		});
 	} catch (error) {
+		if (raced) {
+			log.warn("candidate_ledger_compact_skipped", { bytesBefore, bytesAfter: racedBytes });
+			return kept;
+		}
 		log.warn("candidate_ledger_compact_failed", { error: String(error) });
 		return kept;
 	}

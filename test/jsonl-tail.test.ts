@@ -50,7 +50,7 @@ describe("readTailJsonlRecords", () => {
 		}
 		const empty = sessionFile([]);
 		try {
-			expect(readTailJsonlRecords(empty, 1 << 20)).toEqual({ records: [], wholeFile: true });
+			expect(readTailJsonlRecords(empty, 1 << 20)).toEqual({ records: [], wholeFile: true, droppedLines: 0 });
 		} finally {
 			rmSync(join(empty, ".."), { recursive: true, force: true });
 		}

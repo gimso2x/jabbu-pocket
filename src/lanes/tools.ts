@@ -156,7 +156,7 @@ export function buildLaneTools(manager: LaneManager, originKey: string): HostToo
 			name: "jabbu_lane_progress",
 			label: "Report lane milestone",
 			description:
-				"Report a milestone of this work lane in one line; it is shown in the lane's status message in its chat thread. It needs `evidence`: either `{ file }`, a regular file inside this lane's worktree that shows the milestone (a test log, a changed source file), or `{ toolCallId }`, the id of a tool call of this session that finished without error (not a `jabbu_*` tool). The core records the sha256 of the file or of the call's result; a missing, linked or outside file, or a failed, unknown or `jabbu_*` call means the report is not recorded. With `needsOwner: true` the line is the question the owner must decide: it needs no evidence, and the turn ends after it.",
+				"Report a milestone of this work lane in one line; it is shown in the lane's status message in its chat thread. It needs `evidence`: either `{ file }`, a regular file inside this lane's worktree, at most 10 MB, that shows the milestone (a test log, a changed source file), or `{ toolCallId }`, the id of a tool call of this session that finished without error (not a `jabbu_*` tool). The core records the sha256 of the file or of the call's result; a missing, linked, outside or too large file, or a failed, unknown or `jabbu_*` call means the report is not recorded. With `needsOwner: true` the line is the question the owner must decide: it needs no evidence, and the turn ends after it.",
 			parameters: {
 				type: "object",
 				properties: {

@@ -145,6 +145,24 @@ describe("failed wiki note retry", () => {
 		expect(note.summary).not.toContain("코어 착지가 아니라");
 	});
 
+	test("a task note from a task closed over 30 days ago is still retried at the next flush (r44 F3)", async () => {
+		const row = registerSimpleTask();
+		store.tasks.transition(row.taskId, "done", "human");
+
+		missingClient();
+		await wiki.notes.taskDone(row.taskId, ["main에 머지 (abc1234)"]);
+		expect(wiki.outbox()).toEqual([`jabbu-task-${row.taskId}`]);
+		expect(store.wikiNoteState(`jabbu-task-${row.taskId}`)?.state).toBe("draft");
+
+		// 30일 보존 기간을 넘겨도 초안은 지워지지 않으므로, 재시도도 멈추면 안 된다.
+		now += 31 * DAY_MS;
+		restoreClient();
+		await wiki.notes.flushTurns();
+		expect(store.wikiNoteState(`jabbu-task-${row.taskId}`)).toEqual({ state: "sent" });
+		expect(wiki.sweeps).toHaveLength(1);
+		expect(wiki.read(`jabbu-task-${row.taskId}`).summary).toContain("main에 머지 (abc1234)");
+	});
+
 	test("a draft of a task that is not done yet is not sent early", async () => {
 		const row = registerSimpleTask();
 		store.saveWikiDraft(

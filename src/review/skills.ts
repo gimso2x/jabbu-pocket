@@ -190,6 +190,9 @@ export async function runSkillReview(
 ): Promise<{ proposals: number; installed: number }> {
 	const driver = deps.makeDriver(SKILL_REVIEW_ORIGIN, options.sessionDir);
 	const timeoutMs = options.timeoutMs ?? 5 * 60_000;
+	// A notify that must never turn a review's outcome into a thrown error: when the adapter is down, the
+	// announcement is swallowed here instead of failing a review that already ended (or never started).
+	const notifyQuiet = (text: string): Promise<void> => deps.notify(text).catch(() => undefined);
 	let final: OmpFinal | undefined;
 	try {
 		await driver.start();
@@ -210,7 +213,7 @@ export async function runSkillReview(
 	} catch (error) {
 		deps.log.warn("skill_review_failed", { error: String(error) });
 		if (options.announceEmpty === true)
-			await deps.notify("📝 스킬 리뷰를 끝내지 못했어요(오류가 났어요). 다시 `!distill`을 보내면 다시 시도합니다.");
+			await notifyQuiet("📝 스킬 리뷰를 끝내지 못했어요(오류가 났어요). 다시 `!distill`을 보내면 다시 시도합니다.");
 		return { proposals: 0, installed: 0 };
 	} finally {
 		await driver.stop().catch(() => undefined);
@@ -219,7 +222,7 @@ export async function runSkillReview(
 	if (final === undefined || final.status !== "completed") {
 		deps.log.info("skill_review_skipped", { status: final?.status ?? "timeout" });
 		if (options.announceEmpty === true)
-			await deps.notify(
+			await notifyQuiet(
 				final === undefined
 					? "📝 스킬 리뷰가 시간 안에 끝나지 않았어요. 다시 `!distill`을 보내면 다시 시도합니다."
 					: "📝 스킬 리뷰를 끝내지 못했어요(오류가 났어요). 다시 `!distill`을 보내면 다시 시도합니다.",
@@ -231,7 +234,7 @@ export async function runSkillReview(
 		deps.log.info("skill_review_no_proposal");
 		// An explicit `!distill` ends in silence otherwise: the owner waits for a card that never comes.
 		if (options.announceEmpty === true)
-			await deps.notify("📝 스킬 리뷰를 끝냈습니다. 이 대화에서 제안할 만한 절차가 없었어요(승인 카드 없음).");
+			await notifyQuiet("📝 스킬 리뷰를 끝냈습니다. 이 대화에서 제안할 만한 절차가 없었어요(승인 카드 없음).");
 		return { proposals: 0, installed: 0 };
 	}
 	// Ask approval only for installs that can happen: a create for an installed skill, a patch for a missing one,
@@ -253,15 +256,11 @@ export async function runSkillReview(
 	if (proposals.length === 0) {
 		deps.log.info("skill_review_no_applicable_proposal");
 		if (options.announceEmpty === true)
-			await deps.notify(
+			await notifyQuiet(
 				"📝 스킬 리뷰를 끝냈습니다. 제안은 있었지만 지금 설치할 수 있는 것이 없었어요(만들려는 스킬이 이미 있거나, 고치려는 스킬이 없어서).",
 			);
 		return { proposals: 0, installed: 0 };
 	}
-
-	// A notify that must never turn a finished review into a thrown error (adapter down after the work is done):
-	// the caller logs the failure instead.
-	const notifyQuiet = (text: string): Promise<void> => deps.notify(text).catch(() => undefined);
 
 	let paths: string[];
 	try {
@@ -451,13 +450,14 @@ export const agentSkillsRoot = (userHome: string = homedir()): string =>
 export const skillDirOf = (name: string, userHome: string = homedir()): string => join(agentSkillsRoot(userHome), name);
 
 /** Tri-state install check: "absent" (no SKILL.md), "installed" (a safe regular file), "unsafe" (present but a
- * symlink, a non-file, or hard-linked — `installSkill` would refuse it, so no proposal for it may reach a card). */
+ * symlink, a non-file, or hard-linked — `installSkill` would refuse it, so no proposal for it may reach a card).
+ * The skill directory and `revisions/` get the same guard: `installSkill` refuses a symlinked dir or revisions/,
+ * so a patch for such a skill is dropped here instead of failing after the owner approves it. */
 export function skillInstallState(name: string, userHome: string = homedir()): "absent" | "installed" | "unsafe" {
 	try {
-		const safe = assertSafeSkillPath(join(skillDirOf(name, userHome), "SKILL.md"), "review", {
-			requireFile: true,
-			checkHardLink: true,
-		});
+		const dir = skillDirOf(name, userHome);
+		for (const path of [dir, join(dir, SKILL_REVISIONS_DIR)]) assertSafeSkillPath(path, "review", { requireDir: true });
+		const safe = assertSafeSkillPath(join(dir, "SKILL.md"), "review", { requireFile: true, checkHardLink: true });
 		return safe ? "installed" : "absent";
 	} catch {
 		return "unsafe";

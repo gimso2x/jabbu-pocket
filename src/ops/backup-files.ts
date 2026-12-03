@@ -44,6 +44,14 @@ export function fsyncPath(path: string): void {
 }
 
 /**
+ * Hard-links `from` as `to`: both names share one inode on the same filesystem, so the old generation stays
+ * reachable under its new name after the live name is replaced.
+ */
+export function linkFile(from: string, to: string): void {
+	linkSync(from, to);
+}
+
+/**
  * Links `tmp` into place as `target` and drops the temp name: unlike `renameSync`, a concurrent run that already
  * placed `target` fails with `target_exists` instead of overwriting the verified backup.
  */

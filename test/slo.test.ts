@@ -1,11 +1,12 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openBotStore } from "../src/core/origin";
 import type { Logger } from "../src/log";
 import { evaluateSlo, SLO_GAP_MS, SLO_TICK_MS, type SloRow } from "../src/ops/slo";
-import { SloRecorder } from "../src/ops/slo-recorder";
+import { SloRecorder, tryCreateSloRecorder } from "../src/ops/slo-recorder";
 import { readSlo } from "../src/ops/slo-store";
 
 const MIN = 60_000;
@@ -20,6 +21,16 @@ function ticks(from: number, to: number, holes: ReadonlyArray<readonly [number, 
 		rows.push({ at, kind: "alive" });
 	}
 	return rows;
+}
+
+/** Planned-restart windows recorded in `<home>/slo.db`. */
+function restartRows(homeDir: string): number {
+	const db = new Database(join(homeDir, "slo.db"), { readonly: true, strict: true });
+	try {
+		return (db.query("SELECT COUNT(*) AS n FROM slo_ledger WHERE kind = 'restart'").get() as { n: number }).n;
+	} finally {
+		db.close();
+	}
 }
 
 describe("evaluateSlo", () => {
@@ -117,5 +128,62 @@ describe("SloRecorder", () => {
 		}
 		recorder.close();
 		expect(worst).toBeLessThan(10);
+	});
+
+	test("a corrupt slo.db disables the recorder and quarantines the file instead of throwing (r43 F1)", () => {
+		writeFileSync(join(home, "slo.db"), "not a database\n".repeat(4));
+		const warned: string[] = [];
+		const capturing = {
+			debug() {},
+			info() {},
+			warn(event: string) {
+				warned.push(event);
+			},
+			error() {},
+		} as unknown as Logger;
+		expect(tryCreateSloRecorder(home, NOW, capturing)).toBeUndefined();
+		expect(warned).toContain("slo_recorder_disabled");
+		expect(existsSync(join(home, "slo.db"))).toBe(false);
+		expect(readdirSync(home).filter((n) => n.startsWith("slo.db.corrupt-")).length).toBe(1);
+		// The next boot recreates a fresh ledger instead of failing forever.
+		const recreated = tryCreateSloRecorder(home, NOW, capturing);
+		expect(recreated).toBeDefined();
+		recreated?.close();
+	});
+
+	test("a lock held by a dead process plans no restart (r43 F2)", () => {
+		writeFileSync(
+			join(home, "apply.lock"),
+			`${JSON.stringify({ pid: 999999, stamp: "20261202-000000", startedAt: new Date(NOW - 2 * MIN).toISOString() })}\n`,
+		);
+		const recorder = new SloRecorder(home, NOW, log, { isAlive: () => false });
+		recorder.close();
+		expect(restartRows(home)).toBe(0);
+	});
+
+	test("a lock from a previous boot plans no restart, one from this boot does (r43 F2)", () => {
+		const lock = (bootId: string) =>
+			`${JSON.stringify({ pid: 1, stamp: "20261202-000000", startedAt: new Date(NOW - 2 * MIN).toISOString(), bootId })}\n`;
+		writeFileSync(join(home, "apply.lock"), lock("another-boot"));
+		const stale = new SloRecorder(home, NOW, log, { isAlive: () => true, bootId: "this-boot" });
+		stale.close();
+		expect(restartRows(home)).toBe(0);
+		writeFileSync(join(home, "apply.lock"), lock("this-boot"));
+		const live = new SloRecorder(home, NOW, log, { isAlive: () => true, bootId: "this-boot" });
+		live.close();
+		expect(restartRows(home)).toBe(1);
+	});
+
+	test("more than three receipts in the window all plan their restarts (r43 F2)", () => {
+		mkdirSync(join(home, "logs"));
+		for (let i = 0; i < 4; i++) {
+			writeFileSync(
+				join(home, "logs", `apply-20261202-00000${i}.json`),
+				JSON.stringify({ startedAt: new Date(NOW - (i + 1) * MIN).toISOString() }),
+			);
+		}
+		const recorder = new SloRecorder(home, NOW, log);
+		recorder.close();
+		expect(restartRows(home)).toBe(4);
 	});
 });

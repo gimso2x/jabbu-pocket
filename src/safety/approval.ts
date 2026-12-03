@@ -95,10 +95,6 @@ function withExposure(summary: string, detail: ApprovalDetail | undefined): Appr
 	return { ...detail, external: `GitHub에 게시합니다. 공개 저장소면 누구나 봅니다(감지: ${hit[0]})` };
 }
 
-function cardTitle(detail: ApprovalDetail): string {
-	return detail.external === undefined ? "🔐 승인 요청" : "🌐 외부 공개 승인 요청";
-}
-
 /**
  * The card text: header (with the owner mention when the card is escalated, so it notifies) + the already-redacted,
  * already-cut summary, an optional `요청 위치` line, then one `• 라벨: 값` line per filled (already shown) section.
@@ -108,7 +104,7 @@ function renderCard(
 	detail: ApprovalDetail,
 	escalation: { ownerMention: string; where: string } | undefined,
 ): string {
-	const title = cardTitle(detail);
+	const title = detail.external === undefined ? "🔐 승인 요청" : "🌐 외부 공개 승인 요청";
 	const header = escalation === undefined ? title : `${title} ${escalation.ownerMention}`;
 	const lines = [`${header}\n${shownSummary}`];
 	if (escalation !== undefined) lines.push(`요청 위치: ${escalation.where}`);
@@ -322,8 +318,9 @@ export class ApprovalBroker {
 	readonly #pending = new Map<string, Pending>();
 	readonly #choices = new Map<string, ChoicePending>();
 	readonly #heldInput = new Map<string, { text: string; opRef: string | undefined; at: number }>();
-	/** Requests withdrawn by `cancelForRestart`: their final card keeps the restart text, not the abort/timeout one. */
+	/** Withdrawn by `cancelForRestart` (final card keeps the restart text, not the abort/timeout one): cut approval ids, and cut choice dialogs for `settleCutWaits` to end. */
 	readonly #cut = new Set<string>();
+	readonly #cutChoices = new Set<ChoicePending>();
 	/** Cards whose expiry rewrite failed: retried on later sweeps, dropped after ten tries. */
 	readonly #failedExpiry = new ExpiryRetryQueue();
 	/** The `ask` labels the owner confirmed, the evidence the onboarding tool takes. */
@@ -364,16 +361,17 @@ export class ApprovalBroker {
 		const { store, log } = this.#options;
 		const now = this.#clock.now();
 		const portFor = (channel: string) => this.#port(channel);
+		const expireRow = (id: string): void => {
+			try {
+				store.decideApproval(id, "expired", now);
+			} catch (error) {
+				log.warn("approval_cut_ledger_failed", { id, error: String(error) });
+			}
+		};
 		const requests = [...this.#pending].filter(([, p]) => !p.isSettled());
 		for (const [approvalId, p] of requests) {
 			this.#cut.add(approvalId);
-			if (p.recorded) {
-				try {
-					store.decideApproval(approvalId, "expired", now);
-				} catch (error) {
-					log.warn("approval_cut_ledger_failed", { id: approvalId, error: String(error) });
-				}
-			}
+			if (p.recorded) expireRow(approvalId);
 			const note = `${RESTART_CUT_CARD_TEXT} · ${this.#deadline.format(now)}`;
 			const message = {
 				text: `🔐 승인 요청\n${p.summary}\n${note}`,
@@ -388,22 +386,21 @@ export class ApprovalBroker {
 		const choices = [...this.#choices].filter(([, c]) => c.isOpen());
 		const choiceMessage = { text: RESTART_CUT_CARD_TEXT, buttons: [] };
 		for (const [key, choice] of choices) {
-			try {
-				store.decideApproval(key, "expired", now);
-			} catch (error) {
-				log.warn("approval_cut_ledger_failed", { id: key, error: String(error) });
-			}
+			expireRow(key);
 			await cutCard(portFor, log, choice.card, choiceMessage, RESTART_CUT_CARD_TEXT);
 			this.#choices.delete(key);
+			this.#cutChoices.add(choice);
 			log.info("approval_cut", { id: key });
 		}
 		return requests.length + choices.length;
 	}
 
-	/** A drain cancelled after a cut settles every cut wait still open as a timeout: its turn proceeds as denied at once (no 30-minute wait on a buttonless card) and the card shows the timeout line instead of the restart-cancelled text. */
+	/** A drain cancelled after a cut settles every cut wait still open as a timeout: its turn proceeds as denied at once (no 30-minute wait on a buttonless card) and the card shows the timeout line instead of the restart-cancelled text. Cut choice dialogs end the same way, so their waiting dialog returns promptly instead of parking until its own deadline. */
 	settleCutWaits(): void {
 		for (const approvalId of this.#cut) this.#pending.get(approvalId)?.settle("timeout");
 		this.#cut.clear();
+		for (const choice of this.#cutChoices) choice.end({ kind: "timeout" });
+		this.#cutChoices.clear();
 	}
 
 	/** Config reload: cards requested from now on go to the new escalation channels */
@@ -480,7 +477,7 @@ export class ApprovalBroker {
 			sections[key] === undefined ? [] : [{ label, value: sections[key] }],
 		);
 		const cardShape = {
-			title: cardTitle(sections),
+			title: sections.external === undefined ? "🔐 승인 요청" : "🌐 외부 공개 승인 요청",
 			body:
 				escalationLine === undefined
 					? shown
@@ -716,6 +713,7 @@ export class ApprovalBroker {
 			originKey: origin.originKey,
 			buttons: card.buttons.length,
 			card: posted,
+			end,
 			push: (event, source) => {
 				if (closed || ended !== undefined) return false;
 				if (event.kind === "text" && card.acceptsText?.(event.text) === false) {
@@ -931,8 +929,9 @@ export class ApprovalBroker {
 	 * The owner's reply in the thread of an approval card (`approvalId` = `<card channel>:<card ts>`). A still-pending
 	 * card with a live waiter is settled as `replied` (the waiting tool call returns the text); a settled one — or a
 	 * pending one whose asking turn is gone (no live waiter: the turn died with a restart and the boot sweep has not
-	 * expired the row yet) — hands the reply back as a `route` to the asking conversation, so the ledger never records
-	 * an answer nobody waited on. `undefined`: not a card this ledger knows (or nowhere to route a late reply).
+	 * expired the row yet), or one past its deadline but not yet swept — hands the reply back as a `route` to the
+	 * asking conversation, so the ledger never records an answer nobody waited on and a genuine late reply is never
+	 * dropped as a `duplicate` (the card itself stays unsettled: past deadline). `undefined`: not a card this ledger knows (or nowhere to route a late reply).
 	 * An `injected` message (`jabbu-pocket inject`, which anyone with the socket can send) never answers a card: in the thread
 	 * of a real choice card or of any approval row (pending or settled) it is `injected_rejected`, the card untouched.
 	 */
@@ -973,7 +972,8 @@ export class ApprovalBroker {
 		// only touches `pending` rows, so the card would keep live-looking buttons forever. Route instead; the sweep
 		// expires the row and rewrites the card.
 		if (row.status === "pending" && pending !== undefined && !pending.isSettled()) {
-			if (!store.replyApproval(reply.approvalId, reply.ts, reply.text, this.#clock.now())) return { kind: "duplicate" };
+			if (!store.replyApproval(reply.approvalId, reply.ts, reply.text, this.#clock.now()))
+				return row.originKey === null ? undefined : { kind: "route", originKey: row.originKey };
 			recordAnswer(this.#answers, reply.approvalId, reply.ts, "replied");
 			log.info("approval_reply", { id: reply.approvalId, ts: reply.ts });
 			pending.settle({ replied: reply.text });
@@ -1003,8 +1003,11 @@ export class ApprovalBroker {
 				: "⌛ 데몬 재시작으로 만료됨 — 다시 요청해 주세요";
 			// An approval from a thread offers `다시 요청` on the card and on its mirror; a choice card never does.
 			const message = {
-				text: `${choice ? "❓ 질문" : "🔐 승인 요청"}\n${reason}`,
+				text: `${choice ? "❓ 질문" : "🔐 승인 요청"}\n${row.summary}\n${reason}`,
+				title: choice ? "❓ 질문" : "🔐 승인 요청",
+				body: row.summary,
 				buttons: !choice && row.originThreadRef !== null ? [retryButton(row.channel, row.messageTs)] : [],
+				buttonsNote: reason,
 			};
 			for (const ref of [`${row.channel}:${row.messageTs}`, ...(row.mirrorRef === null ? [] : [row.mirrorRef])]) {
 				if (!(await editCardRef(portFor, log, ref, message))) this.#failedExpiry.add(ref, message);

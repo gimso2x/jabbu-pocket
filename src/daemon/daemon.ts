@@ -42,7 +42,7 @@ import { gateOptionsFromConfig } from "../ops/gates";
 import { HERDR_HEALTH_CHECK_MS, type HerdrHealthProbe } from "../ops/herdr-health";
 import { resolvedCeiling } from "../ops/host-resources";
 import { hostSessionsInfo } from "../ops/host-sessions";
-import { SloRecorder } from "../ops/slo-recorder";
+import { tryCreateSloRecorder } from "../ops/slo-recorder";
 import { readSlo } from "../ops/slo-store";
 import { turnNoteRepos } from "../ops/turn-heads";
 import { redact } from "../redact";
@@ -60,7 +60,7 @@ import type { TaskRow } from "../tasks/ledger";
 import { TASK_SWEEP_MS, type TaskSweeper } from "../tasks/sweeper";
 import { notifyWebOwnerTurn } from "../web/notify";
 import { WikiNotes } from "../wiki/notes";
-import { type AdapterLoss, lossOfAdapter, toDetachedAdapters } from "./adapter-loss";
+import { type AdapterLoss, lossOfAdapter, stampDiscordState, toDetachedAdapters } from "./adapter-loss";
 import { type BootBackupHandle, startBootBackup } from "./boot-backup";
 import { readBotUsageSummary } from "./bot-driver";
 import { DIALOG_AMBIGUOUS_NOTICE, STOP_DRAIN_MS, WIKI_FLUSH_MS } from "./daemon-constants";
@@ -115,6 +115,7 @@ import {
 import { buildStatus, type DrainCounts, frozenField, openGateSummary, type StatusReport } from "./status";
 import { renderContextLine, renderStatusText } from "./status-render";
 
+const TASK_SWEEP_AGAIN_MAX = 2; // immediate re-passes of one sweepTasks call, past the first pass
 /** Wires store, origin router, channel adapters, unix socket and timers; owns recovery on start and graceful stop. */
 type AdapterDropEvent = "adapter_start_failed" | "adapter_detached";
 
@@ -366,7 +367,7 @@ export class Daemon {
 		store.setPeerCallPolicy(peerCallPolicyOf(config));
 		store.setAlertChannel({ discord: config.channels.discord?.alertChannelId });
 		this.#store = store;
-		this.#heartbeat.slo = new SloRecorder(config.homeDir, this.#clock.now(), log);
+		this.#heartbeat.slo = tryCreateSloRecorder(config.homeDir, this.#clock.now(), log);
 		seedEstablishedOnboarding(store, log);
 		// The wiki result notes; `config.wikiNotes` is read on every use, so a reload turns them on or off.
 		const wikiNotes = new WikiNotes({
@@ -815,11 +816,9 @@ export class Daemon {
 			await run("quota_poll", () => this.#quota.maybePoll());
 			await run("morning_brief_tick", () => this.#morningBrief.maybeTick());
 			await run("picker_prune", () => this.#picker.pruneExpired());
-			try {
-				await this.#gates.sweep();
-			} catch (error) {
-				this.#log.error("gate_sweep_failed", { ...errorFields(error) });
-			}
+			await this.#gates
+				.sweep()
+				.catch((error: unknown) => this.#log.error("gate_sweep_failed", { ...errorFields(error) }));
 			try {
 				this.#sweepPeerSilence();
 			} catch (error) {
@@ -861,8 +860,7 @@ export class Daemon {
 		if (this.#heartbeat === undefined) return;
 		try {
 			const loopMs = this.#heartbeat.beat(this.#clock.now(), {
-				discord: this.#adapters.get("discord")?.connectionState(),
-				detachedSince: this.#detachedAdapters.get("discord")?.at,
+				discord: stampDiscordState(this.#adapters, this.#detachedAdapters),
 				draining: this.#router?.draining === true,
 			});
 			if (loopMs > EVENT_LOOP_WARN_MS) this.#log.warn("event_loop_blocked", { loop_ms: loopMs });
@@ -908,7 +906,6 @@ export class Daemon {
 		const interval = this.#options.taskSweepMs ?? TASK_SWEEP_MS;
 		const now = this.#clock.now();
 		if (interval <= 0 || now - this.#lastTaskSweepAt < interval) return;
-		this.#lastTaskSweepAt = now;
 		void this.sweepTasks();
 		if (now - this.#lastHerdrHealthAt >= HERDR_HEALTH_CHECK_MS) {
 			this.#lastHerdrHealthAt = now;
@@ -931,17 +928,19 @@ export class Daemon {
 	async sweepTasks(): Promise<void> {
 		if (this.#taskSweeping || this.#taskSweeper === undefined || this.#stopped) return;
 		this.#taskSweeping = true;
+		// Only a sweep that actually starts stamps the cadence: a no-op call while one runs must not eat it.
+		this.#lastTaskSweepAt = this.#clock.now();
 		try {
+			let again = 0;
 			do {
 				this.#taskSweepAgain = false;
 				const due = new Set(this.#taskSweepDue);
 				this.#taskSweepDue.clear();
-				try {
-					await this.#taskSweeper.sweep(due);
-				} catch (error) {
-					this.#log.error("task_sweep_failed", { tasks: due.size, ...errorFields(error) });
-				}
-			} while (this.#taskSweepAgain && !this.#stopped);
+				await this.#taskSweeper
+					.sweep(due)
+					.catch((error: unknown) => this.#log.error("task_sweep_failed", { tasks: due.size, ...errorFields(error) }));
+				again += 1;
+			} while (this.#taskSweepAgain && !this.#stopped && again <= TASK_SWEEP_AGAIN_MAX);
 		} finally {
 			this.#taskSweeping = false;
 		}

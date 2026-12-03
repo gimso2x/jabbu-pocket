@@ -1,11 +1,18 @@
 import type { Database } from "bun:sqlite";
-import { readdirSync } from "node:fs";
+import { readdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
+import { currentBootId, holderAlive, pidAlive } from "../daemon/lock";
 import type { Logger } from "../log";
 import { APPLY_LOCK_FILE, parseApplyLock } from "./apply-lock";
 import { SLO_RESTART_WINDOW_MS, SLO_TICK_MS } from "./slo";
-import { insertRestartWindow, insertSloRow, openSloDb, pruneSlo } from "./slo-store";
+import { insertRestartWindow, insertSloRow, openSloDb, pruneSlo, SLO_DB_FILE } from "./slo-store";
 import { readRegularText } from "./stamp";
+
+/** Holder-liveness inputs for planned-restart detection; defaults are the live process table and boot id. */
+export interface SloLiveness {
+	isAlive?: (pid: number) => boolean;
+	bootId?: string;
+}
 
 /** Text of a regular file; undefined when absent or unreadable (no lock, no receipt yet). */
 function readOptionalText(path: string): string | undefined {
@@ -35,18 +42,22 @@ function receiptStartedAt(text: string): string | undefined {
 }
 
 /** Start instants of the apply runs that can still own this boot: the held lock and the recent receipts. */
-function plannedRestartStarts(homeDir: string, now: number): number[] {
+function plannedRestartStarts(homeDir: string, now: number, liveness: SloLiveness = {}): number[] {
+	const isAlive = liveness.isAlive ?? pidAlive;
+	const bootId = liveness.bootId ?? currentBootId();
 	const starts: string[] = [];
 	const lockText = readOptionalText(join(homeDir, APPLY_LOCK_FILE));
 	const lock = lockText === undefined ? undefined : parseApplyLock(lockText);
-	if (lock !== undefined) starts.push(lock.startedAt);
+	// A lock whose holder is dead (or from before this boot) plans nothing: its apply crashed, so the downtime
+	// after its start is a real outage, not a planned restart.
+	if (lock !== undefined && holderAlive(lock.pid, lock.bootId, isAlive, bootId)) starts.push(lock.startedAt);
 	let names: string[] = [];
 	try {
 		names = readdirSync(join(homeDir, "logs")).filter((n) => n.startsWith("apply-") && n.endsWith(".json"));
 	} catch {
 		// no logs directory yet: no receipts
 	}
-	for (const name of names.sort().slice(-3)) {
+	for (const name of names.sort()) {
 		const text = readOptionalText(join(homeDir, "logs", name));
 		const startedAt = text === undefined ? undefined : receiptStartedAt(text);
 		if (startedAt !== undefined) starts.push(startedAt);
@@ -65,11 +76,11 @@ export class SloRecorder {
 	readonly #log: Logger;
 	#lastTickAt: number;
 
-	constructor(homeDir: string, now: number, log: Logger) {
+	constructor(homeDir: string, now: number, log: Logger, liveness: SloLiveness = {}) {
 		this.#db = openSloDb(homeDir);
 		this.#log = log;
 		pruneSlo(this.#db, now);
-		for (const at of plannedRestartStarts(homeDir, now)) insertRestartWindow(this.#db, at);
+		for (const at of plannedRestartStarts(homeDir, now, liveness)) insertRestartWindow(this.#db, at);
 		insertSloRow(this.#db, now, "boot");
 		this.#lastTickAt = now;
 	}
@@ -89,5 +100,40 @@ export class SloRecorder {
 
 	close(): void {
 		this.#db.close();
+	}
+}
+
+/** Error text of a db file that is itself bad (torn, restored read-only): moving it aside lets the next boot recreate it. A full disk or a missing directory is not the file's fault, so it stays. */
+const QUARANTINEABLE_SLO_ERROR = /malformed|corrupt|not a database|readonly|read-only/i;
+
+/** Moves `slo.db` (and its WAL sidecars) aside under a `slo.db.corrupt-<stamp>` name; best effort, never throws. */
+function quarantineSloDb(homeDir: string, now: number): void {
+	const stamp = new Date(now).toISOString().replaceAll(":", "").replaceAll(".", "");
+	for (const suffix of ["", "-wal", "-shm"]) {
+		try {
+			renameSync(join(homeDir, `${SLO_DB_FILE}${suffix}`), join(homeDir, `${SLO_DB_FILE}.corrupt-${stamp}${suffix}`));
+		} catch {
+			// already gone (or never created): nothing to move aside
+		}
+	}
+}
+
+/**
+ * The recorder, or `undefined` when its db cannot be opened: the SLO ledger is observability only, so a corrupt
+ * `slo.db` must not refuse the whole daemon boot. Logs `slo_recorder_disabled` once per boot and quarantines a
+ * corrupt file so the next boot recreates it instead of failing forever.
+ */
+export function tryCreateSloRecorder(
+	homeDir: string,
+	now: number,
+	log: Logger,
+	liveness: SloLiveness = {},
+): SloRecorder | undefined {
+	try {
+		return new SloRecorder(homeDir, now, log, liveness);
+	} catch (error) {
+		log.warn("slo_recorder_disabled", { error: String(error) });
+		if (QUARANTINEABLE_SLO_ERROR.test(String(error))) quarantineSloDb(homeDir, now);
+		return undefined;
 	}
 }

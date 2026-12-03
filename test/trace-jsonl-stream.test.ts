@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { readTailJsonlRecords } from "../src/dashboard/jsonl";
+import { readJsonlRecordsCounted, readTailJsonlRecords } from "../src/dashboard/jsonl";
 import { iterJsonlRecords, readBrief, readJsonlRecords } from "../src/dashboard/trace-transcript";
 
 function sessionFile(lines: string[]): string {
@@ -61,7 +61,7 @@ test("a tail window starting exactly on a line boundary keeps that line (r34 F3)
 	tempDirs.push(dirname(file));
 	// maxBytes ends exactly at the second line's first byte: start lands on a line boundary, not mid-line.
 	const tail = readTailJsonlRecords(file, second.length);
-	expect(tail).toEqual({ records: [JSON.parse(second)], wholeFile: false });
+	expect(tail).toEqual({ records: [JSON.parse(second)], wholeFile: false, droppedLines: 0 });
 });
 
 test("a tail window starting mid-line still drops the torn first line", () => {
@@ -71,5 +71,27 @@ test("a tail window starting mid-line still drops the torn first line", () => {
 	tempDirs.push(dirname(file));
 	// start lands inside the first line, so its torn head is dropped and the whole second line survives.
 	const tail = readTailJsonlRecords(file, second.length + 3);
-	expect(tail).toEqual({ records: [JSON.parse(second)], wholeFile: false });
+	expect(tail).toEqual({ records: [JSON.parse(second)], wholeFile: false, droppedLines: 0 });
+});
+
+test("a corrupt mid-file line is counted as dropped, the torn last line is not (r43 F5)", () => {
+	const file = sessionFile([user("첫째"), '{"type":"corrupt', user("둘째"), '{"type":"torn']);
+	tempDirs.push(dirname(file));
+	const counted = readJsonlRecordsCounted(file);
+	expect(counted.records.length).toBe(2);
+	expect(counted.droppedLines).toBe(1);
+	const tail = readTailJsonlRecords(file, 1 << 20);
+	expect(tail.records.length).toBe(2);
+	expect(tail.droppedLines).toBe(1);
+	expect(tail.wholeFile).toBe(true);
+});
+
+test("a FIFO *.jsonl is never opened: both readers return empty at once (r43 F4)", () => {
+	const dir = mkdtempSync(join(tmpdir(), "jabbu-jsonl-fifo-"));
+	tempDirs.push(dir);
+	const fifo = join(dir, "sub.jsonl");
+	const made = Bun.spawnSync(["mkfifo", fifo]);
+	expect(made.exitCode).toBe(0);
+	expect(readJsonlRecordsCounted(fifo)).toEqual({ records: [], droppedLines: 0 });
+	expect(readTailJsonlRecords(fifo, 1 << 20)).toEqual({ records: [], wholeFile: true, droppedLines: 0 });
 });

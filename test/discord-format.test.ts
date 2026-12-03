@@ -36,6 +36,11 @@ describe("mrkdwnToDiscord", () => {
 		["`*a*`", "`*a*`"],
 		["```\n*a* <https://x.y|l> &lt;\n```", "```\n*a* <https://x.y|l> &lt;\n```"],
 		["앞 *a* `~b~` 뒤 ~c~", "앞 **a** `~b~` 뒤 ~~c~~"],
+		// A URL at the END of a bold/strike span: the closing marker is not part of the URL (a270).
+		["*see https://a.b/x*", "**see https://a.b/x**"],
+		["~see https://a.b/x~", "~~see https://a.b/x~~"],
+		// ...but a bare URL keeps a trailing marker when no unmatched opener precedes it.
+		["https://a.b/~u 끝", "https://a.b/~u 끝"],
 	])("%p → %p", (input, output) => {
 		expect(mrkdwnToDiscord(input)).toBe(output);
 	});

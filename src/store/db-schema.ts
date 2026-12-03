@@ -223,6 +223,7 @@ CREATE TABLE IF NOT EXISTS deliveries (
 	last_error TEXT,
 	sent_parts INTEGER,
 	reply_ts TEXT,
+	expired_handed_at INTEGER,
 	UNIQUE (origin_key, op_ref, part)
 );
 CREATE INDEX IF NOT EXISTS deliveries_state_next ON deliveries(state, next_at);

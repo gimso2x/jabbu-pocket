@@ -32,16 +32,22 @@ export async function reworkTip(
 /**
  * Whether a reach posts its card: the reach key is new, or it was never reported (as before), or the task was sent
  * back and reached at a new tip (`reached:rework:<tip>`, once per tip — the key alone stays the same for it).
- * Records the keys; call it before the review transition.
+ * Decides only: the keys are recorded by `recordReached`, after the card went out.
  */
 export function reachAnnounced(ledger: TaskLedger, row: TaskRow, reachKey: string, tip: string | undefined): boolean {
-	const key = `reached:${reachKey}`;
-	const at = ledger.require(row.taskId).notices[key];
+	const notices = ledger.require(row.taskId).notices;
+	const at = notices[`reached:${reachKey}`];
 	const reported =
 		at !== undefined && ledger.history(row.taskId).some((item) => item.toStatus === "review" && item.at >= at);
-	const noticed = ledger.recordNotice(row.taskId, key);
-	const again = tip !== undefined && ledger.recordNotice(row.taskId, `reached:rework:${tip}`);
+	const noticed = !(`reached:${reachKey}` in notices);
+	const again = tip !== undefined && !(`reached:rework:${tip}` in notices);
 	return noticed || again || !reported;
+}
+
+/** Records a reach as announced, after its card went out (the rework tip key too, when this reach is a rework). */
+export function recordReached(ledger: TaskLedger, row: TaskRow, reachKey: string, tip?: string): void {
+	ledger.recordNotice(row.taskId, `reached:${reachKey}`);
+	if (tip !== undefined) ledger.recordNotice(row.taskId, `reached:rework:${tip}`);
 }
 
 /** The one log line of a deferred reach per (task, reason, tip): `rework_defer:<reason>:<sha>` keeps it from repeating each sweep. */

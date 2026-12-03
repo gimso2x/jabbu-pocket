@@ -59,6 +59,8 @@ function source(): DeliverySource {
 				replyTs: row.replyTs,
 			})),
 		confirm: (id) => void store.confirmDelivery(id),
+		releaseClaimed: (ids) => void store.releaseClaimed(ids),
+		hasEarlierPending: (threadRef, beforeId) => store.hasEarlierPending(threadRef, beforeId),
 		fail: (id, error, outcome, sentParts, replyTs) => {
 			failed.push({ id, outcome });
 			if (outcome === "definitive") store.failDelivery(id, error);
@@ -325,6 +327,84 @@ describe("rate limits and failures", () => {
 		expect(row(id)?.lastError).toContain("50013");
 	});
 
+	test("a 5xx in the pre-send lookup is ambiguous, not definitive (r42 C-F5)", async () => {
+		const thread = "333333333333333333";
+		transport.setChannel({ id: thread, type: 11, parentId: CH, guildId: GUILD });
+		const id = deliver(`${CH}:${thread}`, "짧은 답", `discord/ch/${CH}/t/${thread}`);
+		transport.failNext.getChannel = [new DiscordCallError("ambiguous", "discord_http_500", 500)];
+		await adapter.pumpDeliveries();
+		expect(failed).toEqual([{ id, outcome: "ambiguous" }]);
+		expect(row(id)?.state).toBe("failed_ambiguous");
+	});
+
+	test("a 4xx in the pre-send lookup stays definitive (r42 C-F5)", async () => {
+		const thread = "333333333333333333";
+		transport.setChannel({ id: thread, type: 11, parentId: CH, guildId: GUILD });
+		const id = deliver(`${CH}:${thread}`, "짧은 답", `discord/ch/${CH}/t/${thread}`);
+		transport.failNext.getChannel = [new DiscordCallError("definitive", "discord_http_403:50013", 403, 50013)];
+		await adapter.pumpDeliveries();
+		expect(failed).toEqual([{ id, outcome: "definitive" }]);
+		expect(row(id)?.state).toBe("pending");
+	});
+
+	test("a pre-send lookup failure after part 1 holds with the part kept (r42 C-F5 + delivery F4)", async () => {
+		const thread = "333333333333333333";
+		transport.setChannel({ id: thread, type: 11, parentId: CH, guildId: GUILD });
+		const id = deliver(`${CH}:${thread}`, longBody(2500), `discord/ch/${CH}/t/${thread}`);
+		transport.createFailures.set(2, new DiscordCallError("ambiguous", "discord_http_500", 500));
+		await adapter.pumpDeliveries();
+		expect(row(id)).toMatchObject({ state: "failed_ambiguous", sentParts: 1 });
+		expect(answers()).toHaveLength(1);
+		// A fresh adapter (a restart) has no cached channel, so the retry's lookup fails again.
+		const restarted = new DiscordAdapter({
+			channel: new DiscordChannel(transport, { ownerUserId: OWNER }),
+			core,
+			deliveries: source(),
+			ownerUserId: OWNER,
+			clock: { now: () => now },
+			log: createLogger({ sink: () => {}, clock: { now: () => now }, redact }),
+		});
+		await restarted.start();
+		transport.failNext.getChannel = [new DiscordCallError("ambiguous", "discord_http_500", 500)];
+		store.resolveAmbiguous(id, "resend");
+		await restarted.pumpDeliveries();
+		expect(failed).toEqual([
+			{ id, outcome: "ambiguous" },
+			{ id, outcome: "ambiguous" },
+		]);
+		expect(row(id)).toMatchObject({ state: "failed_ambiguous", sentParts: 1 });
+		expect(answers()).toHaveLength(1);
+		await restarted.stop();
+	});
+
+	test("a definitive failure holds the thread's later delivery behind it until the earlier one confirms (round 42 D-F3)", async () => {
+		const first = deliver(`${CH}:-`, "첫 답", "monitor/a");
+		const second = store.recordInterim({
+			originKey: "monitor/b",
+			opRef: "op-second",
+			threadRef: `${CH}:-`,
+			index: 0,
+			body: "둘째 답",
+		}).deliveryId;
+		transport.createFailures.set(1, new DiscordCallError("definitive", "discord_http_403:50013", 403, 50013));
+		expect(await adapter.pumpDeliveries()).toBe(0);
+		expect(failed).toEqual([{ id: first, outcome: "definitive" }]);
+		expect(row(first)).toMatchObject({ state: "pending", attempts: 1 });
+		// Released, not failed: no attempt spent, still due.
+		expect(row(second)).toMatchObject({ state: "pending", attempts: 0 });
+		expect(answers()).toHaveLength(0);
+		// The backoff passes: the earlier answer goes out and confirms, and only then does the later one follow.
+		now += 2_001;
+		expect(await adapter.pumpDeliveries()).toBe(2);
+		expect(failed).toEqual([{ id: first, outcome: "definitive" }]);
+		expect(answers().map((p) => p.content ?? "")).toEqual([
+			expect.stringContaining("첫 답"),
+			expect.stringContaining("둘째 답"),
+		]);
+		expect(row(first)?.state).toBe("confirmed");
+		expect(row(second)?.state).toBe("confirmed");
+	});
+
 	test("a 5xx is ambiguous (markAmbiguous), never resent", async () => {
 		const id = deliver(`${CH}:-`, "짧은 답", "monitor/x");
 		transport.createFailures.set(1, new DiscordCallError("ambiguous", "discord_http_500", 500));
@@ -389,6 +469,18 @@ describe("rate limits and failures", () => {
 		expect(answers()).toHaveLength(0);
 		expect(failed).toEqual([{ id, outcome: "ambiguous" }]);
 		expect(row(id)).toMatchObject({ state: "failed_ambiguous", sentParts: 2 });
+	});
+
+	test("a resume with sentParts equal to every re-rendered part confirms without reposting (round 42 D-F1)", async () => {
+		const id = deliver(`${CH}:-`, longBody(2500), "monitor/x");
+		store.claimDue();
+		store.markAmbiguous(id, "socket hang up", 2);
+		expect(row(id)).toMatchObject({ state: "failed_ambiguous", sentParts: 2 });
+		store.resolveAmbiguous(id, "resend");
+		expect(await adapter.pumpDeliveries()).toBe(1);
+		expect(answers()).toHaveLength(0);
+		expect(failed).toEqual([]);
+		expect(row(id)).toMatchObject({ state: "confirmed", sentParts: 2 });
 	});
 });
 

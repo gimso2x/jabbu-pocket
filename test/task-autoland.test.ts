@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TOP_LEVEL_TS } from "../src/core/normalize";
@@ -14,8 +14,9 @@ import { bootRuntime } from "../src/lanes/runtime";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
-import type { TaskCheck, TaskJudgement } from "../src/tasks/checker";
-import { acceptanceItems } from "../src/tasks/docs";
+import { type TaskCheck, type TaskJudgement, taskChecksOf } from "../src/tasks/checker";
+import { acceptanceItems, docsDirOf, renderProgress, renderSpec } from "../src/tasks/docs";
+import type { TaskEvaluation } from "../src/tasks/evaluate";
 import { GATE_STALE_REASON, gateRuntimeKey, type TaskGateEnd, type TaskGateHooks } from "../src/tasks/gate";
 import { landTask, type TaskLandResult } from "../src/tasks/land";
 import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
@@ -901,5 +902,148 @@ describe("원격 pr 직접 autoLand·오너 머지 버튼(AC-11f)", () => {
 		expect(landCalls[0]?.host).toBe("wsl");
 		expect(rd.store.listInbound().filter((entry) => entry.textRef.trim().startsWith("머지해"))).toHaveLength(0);
 		expect(ghCalls).toHaveLength(0);
+	});
+});
+
+describe("autoLand re-judgement reuses the ledger check cache (r41 F1)", () => {
+	let root: string;
+	let origin: string;
+	let repo: string;
+	let home: TestHome;
+	let daemon: Daemon;
+	let transport: WaitingDiscordTransport;
+	/** Every evaluation the core landing's real judge ran (the seam calls it, then answers `blocked`). */
+	let evaluations: TaskEvaluation[];
+
+	const git = (dir: string, ...args: string[]): string =>
+		execFileSync("git", ["-C", dir, ...args], { env: dispatchEnv(process.env), encoding: "utf8" }).trim();
+	const commitFile = (dir: string, name: string, text: string, message: string): string => {
+		writeFileSync(join(dir, name), text);
+		git(dir, "add", name);
+		git(dir, "commit", "-q", "-m", message);
+		return git(dir, "rev-parse", "HEAD");
+	};
+
+	beforeEach(async () => {
+		root = mkdtempSync(join(tmpdir(), "jabbu-autoland-cache-"));
+		origin = join(root, "origin.git");
+		repo = join(root, "repo");
+		execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin], { env: dispatchEnv(process.env) });
+		execFileSync("git", ["init", "-q", "-b", "main", repo], { env: dispatchEnv(process.env) });
+		git(repo, "config", "user.name", "t");
+		git(repo, "config", "user.email", "t@example.test");
+		git(repo, "config", "commit.gpgsign", "false");
+		writeFileSync(join(repo, "README.md"), "readme\n");
+		git(repo, "add", "README.md");
+		git(repo, "commit", "-q", "-m", "init");
+		git(repo, "remote", "add", "origin", origin);
+		git(repo, "push", "-q", "origin", "main");
+		evaluations = [];
+		home = makeHome("jabbu-autoland-cache-home-");
+		transport = threadTransport();
+		const sessions = new FakeSessionStore();
+		daemon = new Daemon({
+			...daemonTestOptions(),
+			config: home.config,
+			channels: [discordBinding(transport)],
+			log: createLogger({ sink: () => {}, clock, redact }),
+			ompVersion: "omp-test 0",
+			bootId: "boot",
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+			taskLand: async (_row, deps) => {
+				evaluations.push(await deps.judge(_row));
+				return { state: "blocked", reason: "seam" };
+			},
+		});
+		await daemon.start();
+	});
+
+	afterEach(async () => {
+		await daemon.stop();
+		home.remove();
+		rmSync(root, { recursive: true, force: true });
+	});
+
+	/**
+	 * A reached local task in review: its worktree on `task/<ID>` with one feature commit and committed docs whose
+	 * outcome names the feature commit, plus a `[check: …]` signal that touches `marker` (outside the worktree, so
+	 * the tree stays clean when the check runs). Returns the row and its HEAD at seeding time.
+	 */
+	function seed(marker: string): { row: TaskRow; head: string } {
+		const tasks = daemon.store.tasks;
+		const registered = tasks.register({
+			title: "로그 회전",
+			risk: "L2",
+			originKey: `discord/ch/${CHANNEL}/t/${THREAD}`,
+			threadRef: `${CHANNEL}:${THREAD}`,
+			host: null,
+			repo,
+			acceptance: acceptanceItems([`하나 [check: command ["touch", "${marker}"]]`]),
+		});
+		const { worktree, branch, taskId } = registered;
+		git(repo, "worktree", "add", "-q", "-b", branch, worktree, "main");
+		tasks.setBaseSha(taskId, git(worktree, "rev-parse", "HEAD"));
+		const feat = commitFile(worktree, "a.txt", "task a\n", "feat: a");
+		const docs = docsDirOf(registered);
+		mkdirSync(docs, { recursive: true });
+		const meta = {
+			taskId,
+			hostLabel: "local",
+			repo,
+			worktree,
+			branch,
+			agent: registered.agent,
+			threadLink: "x",
+			registeredAt: Date.now(),
+			timezone: "Asia/Seoul",
+		};
+		const spec = renderSpec(
+			meta,
+			{ title: "t", risk: "L2", goal: "g", scope: [], exclusions: [], acceptance: [], repo },
+			registered.acceptance,
+		).replaceAll("- [ ] AC-", "- [x] AC-");
+		writeFileSync(join(docs, "spec.md"), spec);
+		writeFileSync(join(docs, "PROGRESS.md"), renderProgress(taskId, Date.now(), "Asia/Seoul"));
+		writeFileSync(
+			join(docs, "outcome.md"),
+			`# ${taskId} Outcome 증거\n## 요약\n바뀌었습니다.\n## AC-1\n- commit: ${feat.slice(0, 9)} feat: a\n- test: touch → marker created\n`,
+		);
+		git(worktree, "add", "docs");
+		git(worktree, "commit", "-q", "-m", "docs: evidence");
+		tasks.transition(taskId, "review", "bot");
+		return { row: tasks.require(taskId), head: git(worktree, "rev-parse", "HEAD") };
+	}
+
+	/** The ledger check entry a sweep would have left for `row` at `head`: its signal, passed. */
+	function seedChecks(row: TaskRow, head: string): void {
+		const signal = taskChecksOf(row.acceptance)[0]?.signal;
+		expect(signal).toBeDefined();
+		daemon.store.tasks.recordChecks(row.taskId, {
+			head,
+			results: [{ signal: signal as string, ok: true, detail: "통과" }],
+		});
+	}
+
+	test("r41 F1: a check that passed at this HEAD is not run again by the landing re-judgement", async () => {
+		const marker = join(root, "marker-hit");
+		const { row, head } = seed(marker);
+		seedChecks(row, head);
+		expect(await daemon.autoLand(row)).toMatchObject({ state: "blocked", reason: "seam" });
+		expect(evaluations).toHaveLength(1);
+		expect(evaluations[0]).toMatchObject({ ok: true });
+		expect(evaluations[0]?.ok ? evaluations[0].judgement.problems : []).toEqual([]);
+		expect(existsSync(marker)).toBe(false);
+	});
+
+	test("r41 F1: a moved tip re-runs the checks on auto-land", async () => {
+		const marker = join(root, "marker-moved");
+		const { row, head } = seed(marker);
+		seedChecks(row, head);
+		git(row.worktree, "commit", "-q", "--allow-empty", "-m", "empty");
+		expect(await daemon.autoLand(row)).toMatchObject({ state: "blocked", reason: "seam" });
+		expect(evaluations).toHaveLength(1);
+		expect(evaluations[0]).toMatchObject({ ok: true });
+		expect(evaluations[0]?.ok ? evaluations[0].judgement.problems : []).toEqual([]);
+		expect(existsSync(marker)).toBe(true);
 	});
 });

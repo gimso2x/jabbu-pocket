@@ -769,6 +769,24 @@ describe("board stream watchdog", () => {
 		expect(fake.connections).toBeGreaterThanOrEqual(2);
 	});
 
+	test("a burst of small lines in one chunk does not trip the line cap", async () => {
+		const { fake, board } = await watched(45_000);
+		// 1,100 ~1 KiB machine-message lines (~1.2 MiB) in a single write: no line is near the cap, so the
+		// stream must stay up; a machines event sent after the burst proves the same connection processed it.
+		const line = `data: ${JSON.stringify({ type: "pane-status", pane_id: "w1:p1", agent_status: "working", note: "x".repeat(1000) })}\n`;
+		fake.sendRaw(new TextEncoder().encode(line.repeat(1100)));
+		fake.send({
+			type: "machines",
+			machines: MACHINES.map((machine) => (machine.id === "local" ? { ...machine, name: "oci-after-burst" } : machine)),
+		});
+		await boardWhen(
+			board,
+			() => board.current()?.machines[0]?.name === "oci-after-burst",
+			"the burst and the machines event after it",
+		);
+		expect(fake.connections).toBe(1);
+	});
+
 	/** Waits (bounded macrotask hops, no clock) for `check`; silent chunks fire no board change to listen on. */
 	async function hopsUntil(check: () => boolean, what: string, hops = 400): Promise<void> {
 		for (let hop = 0; hop < hops && !check(); hop += 1) await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -806,6 +824,34 @@ describe("board stream watchdog", () => {
 		await boardWhen(board, () => board.current() === undefined, "the max-lifetime drop");
 		await fake.connected(2);
 		expect(fake.connections).toBeGreaterThanOrEqual(2);
+	});
+
+	test("planned 10-minute rotations do not grow the reconnect backoff", async () => {
+		let t = Date.parse("2026-11-11T07:00:00Z");
+		const fake = new FakeHerdrWeb();
+		fake.start();
+		upstream = fake;
+		const board = new BoardSource({ origin: fake.origin, retryMs: 100, idleMs: 60_000, now: () => t });
+		source = board;
+		board.start();
+		await fake.connected(1);
+		fake.send({ type: "machines", machines: MACHINES });
+		await boardWhen(board, () => board.current() !== undefined, "the first machines list");
+		// Six planned rotations, driven by comment heartbeats 60 clock-seconds apart. A comment lost while the
+		// stream is down ends the wait by the connection count instead, and the next beat carries the clock on.
+		const at: number[] = [Date.now()];
+		for (let beats = 0; beats < 200 && fake.connections < 7; beats += 1) {
+			t += 60_000;
+			fake.comment();
+			const seen = fake.connections;
+			await hopsUntil(() => board.trafficAt >= t || fake.connections > seen, `heartbeat ${beats + 1}`, 5000);
+			while (fake.connections > at.length) at.push(Date.now());
+		}
+		await fake.connected(7);
+		while (fake.connections > at.length) at.push(Date.now());
+		// Six flat 100 ms waits (± jitter) stay far below the 100+200+400+800+1600+3200 ms a growing backoff needs.
+		expect(at).toHaveLength(7);
+		expect((at[6] as number) - (at[0] as number)).toBeLessThan(3000);
 	});
 });
 

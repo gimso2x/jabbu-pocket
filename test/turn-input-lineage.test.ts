@@ -381,6 +381,37 @@ describe("trace-inputs dump (AC-3, AC-4)", () => {
 		expect(traceInputsCommand(["1", "--call", "0"], home, env, cwd)).toBe(2);
 	});
 
+	test("a tool asked before the turn whose result lands inside it is kept (r43 F3)", () => {
+		rmSync(sessionFile);
+		put(sessionFile, { type: "session", timestamp: iso(-60_000) });
+		put(sessionFile, assistant("a0", -5000, -4000, [toolCall("t0", "read")]));
+		put(sessionFile, user("u1", 100, "요청"));
+		put(sessionFile, assistant("a1", 200, 300, [toolCall("t1", "read")]));
+		put(sessionFile, toolResult("t0", 150, "사전 결과 src/pre.ts"));
+		put(sessionFile, toolResult("t1", 310, "결과"));
+		put(sessionFile, assistant("a2", 700, 800, []));
+		const out = renderTraceInputs(home, 1, undefined, NOW, where());
+		if (!out.ok) throw new Error(out.message);
+		expect(out.markdown).toContain("이 호출 앞에 받은 도구 결과: 3건");
+		expect(out.markdown).toMatch(/## 결과 1 — read[\s\S]*?사전 결과/);
+		expect(out.markdown).toContain("대상 호출: 2/2");
+	});
+
+	test("a corrupt mid-file line is counted and shown, a FIFO sub-agent file hangs nothing (r43 F4+F5)", () => {
+		appendFileSync(sessionFile, '{"type":"corrupt\n');
+		const made = Bun.spawnSync(["mkfifo", join(home, "sessions", "o", "e1", "s", "fifo.jsonl")]);
+		expect(made.exitCode).toBe(0);
+		const trace = traceOf();
+		expect(trace.droppedLines).toBe(1);
+		const html = renderTrace(trace, { now: NOW, fold: {}, focus: null, open: null, title: "t" });
+		expect(html).toContain("손상된 줄 1건을 건너뛰었어요");
+		// The sub-agent beside the FIFO still renders its brief.
+		expect(spans(trace.root).find((span) => span.id === "agent:sub")?.briefPreview).toContain("src/a.ts");
+		const out = renderTraceInputs(home, 1, undefined, NOW, where());
+		if (!out.ok) throw new Error(out.message);
+		expect(out.markdown).toContain("손상된 줄 1건은 건너뜀");
+	});
+
 	test("an unknown inbound id is a data failure (exit 1), not a usage error", () => {
 		const cwd = join(home, "cwd");
 		mkdirSync(cwd, { recursive: true });

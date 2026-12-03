@@ -32,7 +32,7 @@ import { type EnsureDepsResult, ensureDeps } from "./deps";
 import type { Gate } from "./gates";
 import { restoreLastGoodDetail } from "./last-good";
 import type { Runner, RunOptions, RunResult } from "./run-types";
-import { UnitHomeUnreadableError, unitJabbuHome } from "./unit-home";
+import { UnitHomeUnreadableError, unitJabbuHomeLenient } from "./unit-home";
 import { noUserSessionHint } from "./user-session";
 
 /** How long the restarted daemon gets to answer IPC `status` from a fresh start. */
@@ -237,15 +237,20 @@ async function findCheckoutUnits(
 	if (shown.code !== 0) throw new Error(`systemctl show rc=${shown.code}: ${shown.stderr.trim()}`);
 	const argv = `${join(repoDir, "src", "main.ts")} ${command} `;
 	const found: Array<DaemonUnit & { activeSince: number | undefined }> = [];
+	const unreadable: string[] = [];
 	for (const props of parseSystemctlShow(shown.stdout)) {
 		const id = props.get("Id");
 		if (id === undefined || !(props.get("ExecStart") ?? "").includes(argv)) continue;
+		const unit = id.replace(/\.service$/, "");
+		const homeDir = unitJabbuHomeLenient(unit, props.get("Environment") ?? "", unreadable, defaultHome);
+		if (homeDir === undefined) continue;
 		found.push({
-			unit: id.replace(/\.service$/, ""),
-			homeDir: unitJabbuHome(id, props.get("Environment") ?? "") ?? defaultHome,
+			unit,
+			homeDir,
 			activeSince: parseUnixTimestamp(props.get("ActiveEnterTimestamp") ?? ""),
 		});
 	}
+	if (unreadable.length > 0) throw new UnitHomeUnreadableError(unreadable[0] ?? "", found, unreadable);
 	return found;
 }
 
@@ -1041,33 +1046,33 @@ async function applyUnderLock(
 		const head = await git("rev-parse", "HEAD");
 		const current = head.code === 0 ? head.stdout.trim() : undefined;
 		const moved = current !== undefined && receipt.head !== undefined && current !== receipt.head;
+		const refuse = async (reason: string) => {
+			restartRefused = true;
+			const detail = `HEAD moved after preflight to ${current?.slice(0, 7)} but ${reason}; not restarted (${await cancelDrain()})`;
+			return { ok: false, detail, restartAt: deps.now() };
+		};
+		let note = "";
 		if (moved) {
 			receipt.headAtPreflight ??= receipt.head;
 			receipt.head = current;
 			// The preflight backup check ran against the old code: re-validate the snapshot against the new
 			// checkout before restarting onto it. A failure refuses the restart — the merge is not a failed start,
-			// so no config/code rollback follows; the drained daemon resumes on the old code.
-			if (deps.revalidateBackup !== undefined && receipt.backupFile !== undefined) {
-				try {
-					await deps.revalidateBackup(receipt.backupFile);
-				} catch (error) {
-					restartRefused = true;
-					return {
-						ok: false,
-						detail: `HEAD moved after preflight to ${current.slice(0, 7)} but the new code cannot open the ledger snapshot: ${msg(error)}; not restarted (${await cancelDrain()})`,
-						restartAt: deps.now(),
-					};
-				}
-			}
+			// so no config/code rollback follows; the drained daemon resumes on the old code. Deps are re-installed below for the same reason: the install ran against the old tree.
+			let refusal: string | undefined;
+			if (deps.revalidateBackup !== undefined && receipt.backupFile !== undefined)
+				await deps.revalidateBackup(receipt.backupFile).catch((error) => {
+					refusal = `the new code cannot open the ledger snapshot: ${msg(error)}`;
+				});
+			if (refusal !== undefined) return refuse(refusal);
+			const reinstalled = await installDeps();
+			if (!reinstalled.ok) return refuse(`deps install failed: ${reinstalled.detail}`);
+			note = ` (HEAD moved after preflight: ${receipt.headAtPreflight?.slice(0, 7)}→${current.slice(0, 7)}${reinstalled.noted ? `; deps ${reinstalled.detail}` : ""})`;
 		}
 		const restartAt = deps.now();
 		deps.onRestart?.();
 		const restart = await deps.run(["systemctl", "--user", "restart", unit], systemctlOptions);
 		if (restart.code !== 0)
 			return { ok: false, detail: `systemctl restart rc=${restart.code}: ${restart.stderr.trim()}`, restartAt };
-		const note = moved
-			? ` (HEAD moved after preflight: ${receipt.headAtPreflight?.slice(0, 7)}→${current.slice(0, 7)})`
-			: "";
 		return { ok: true, detail: `restart requested${note}`, restartAt };
 	};
 	const waitReady = async (restartAt: number): Promise<StepResult> => {

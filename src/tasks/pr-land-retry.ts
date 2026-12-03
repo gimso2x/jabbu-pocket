@@ -133,7 +133,8 @@ export class PrLandRetry {
 		const record = fresh?.land;
 		if (fresh === undefined || (record?.state !== "blocked" && record?.state !== "held")) return;
 		const reason = record.reason ?? "";
-		if (ledger.recordNotice(row.taskId, prLandNoticeKey(record.state, record.sha, reason)))
-			await d.stop(fresh, record.state, reason);
+		const noticeKey = prLandNoticeKey(record.state, record.sha, reason);
+		if (!(noticeKey in (ledger.get(row.taskId)?.notices ?? {})) && (await d.stop(fresh, record.state, reason)))
+			ledger.recordNotice(row.taskId, noticeKey);
 	}
 }

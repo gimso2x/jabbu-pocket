@@ -9,6 +9,7 @@ import {
 	type HeavyRunState,
 	heavyRunLabel,
 	heavyRunPaths,
+	markHeavyRunRunning,
 	readHeavyRunStates,
 	writeHeavyRunState,
 } from "../src/heavy-run";
@@ -230,6 +231,27 @@ describe("heavy-run: stale state files", () => {
 		writeFileSync(join(paths.states, "1.json"), "{not json");
 		writeFileSync(join(paths.states, "note.txt"), "x");
 		expect(readHeavyRunStates(paths)).toEqual([]);
+	});
+});
+
+describe("heavy-run: mark running", () => {
+	test("a valid waiting state becomes running with the locked pid and the new time", () => {
+		// A live pid throughout: readHeavyRunStates reaps the file when the recorded process is gone.
+		const me = process.pid;
+		writeHeavyRunState(paths, { pid: me, cwd: "/x", argv: ["bun", "test"], label: "l", state: "waiting", since: 1 });
+		markHeavyRunRunning(join(paths.states, `${me}.json`), me, 2);
+		expect(readHeavyRunStates(paths)).toEqual([
+			{ pid: me, cwd: "/x", argv: ["bun", "test"], label: "l", state: "running", since: 2, lockedPid: me },
+		]);
+	});
+
+	test("a corrupt or missing state file is skipped, not thrown (a348: the locked run must still start)", () => {
+		mkdirSync(paths.states, { recursive: true });
+		const file = join(paths.states, "124.json");
+		writeFileSync(file, "{잘린 json");
+		expect(() => markHeavyRunRunning(file, 999, 2)).not.toThrow();
+		expect(readFileSync(file, "utf8")).toBe("{잘린 json");
+		expect(() => markHeavyRunRunning(join(paths.states, "nope.json"), 999, 2)).not.toThrow();
 	});
 });
 

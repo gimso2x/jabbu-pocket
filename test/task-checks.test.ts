@@ -316,6 +316,37 @@ describe("[check: …] signals in the judgement", () => {
 		expect(reminders.filter((text) => text === blockedChecksPassHead(true))).toHaveLength(1);
 	});
 
+	test("r42 F3: a blocked-only task with a stub diff gets no blockedChecksPassHead; a clean diff still sets it", async () => {
+		const t = task([`bun test가 통과한다 ${BUN_TEST}`]);
+		const dir = docsDirOf(t.row);
+		const progress = t.files[`${dir}/PROGRESS.md`] ?? "";
+		const blocked = {
+			...t.files,
+			[`${dir}/PROGRESS.md`]: progress
+				.replace("status: working", "status: blocked")
+				.replace("blocked_reason:", "blocked_reason: npm: command not found"),
+		};
+		const stub = [
+			"diff --git a/src/rotate.ts b/src/rotate.ts",
+			"--- a/src/rotate.ts",
+			"+++ b/src/rotate.ts",
+			"@@ -1,0 +1,2 @@",
+			"+const size = 10; // TODO pick the real limit",
+			'+export function rotate(): never { throw new Error("not implemented"); }',
+		].join("\n");
+		const held = await evaluateTask(t.row, fakeHost(blocked, { diff: { ok: true, value: stub } }).ops, cache());
+		expect(held.ok && held.judgement.blockedChecksPassHead).toBeUndefined();
+		expect(held.ok && held.judgement.problems).toContainEqual(expect.stringMatching(/^무결성 stub_implementation: /));
+		const clean = [
+			"--- /dev/null",
+			"+++ b/src/rotate.ts",
+			"@@ -0,0 +1 @@",
+			"+export const rotate = (size: number): number => size;",
+		].join("\n");
+		const freed = await evaluateTask(t.row, fakeHost(blocked, { diff: { ok: true, value: clean } }).ops, cache());
+		expect(freed.ok && freed.judgement).toMatchObject({ blocked: true, blockedChecksPassHead: HEAD_A });
+	});
+
 	test("a timed-out check is inconclusive and never reused: the next call runs it again, other results stay", async () => {
 		let timedOut = true;
 		const host = fakeHost(
@@ -621,8 +652,15 @@ describe("host runCheck / headOf", () => {
 		const { calls, run } = recorder({ stdout: `${bytes.toString("base64")}\n` });
 		const ops = createTaskHostOps({ sshTarget: "wsl", run });
 		expect(await ops.readBytes("/r/wt/bin.dat")).toEqual({ ok: true, value: bytes });
-		expect(calls[0]?.cmd.slice(-4)).toEqual(["--", "wsl", "base64", "/r/wt/bin.dat"]);
-		const missing = createTaskHostOps({ sshTarget: "wsl", run: recorder({ code: 1 }).run });
+		// The symlink guard runs first; the read itself is the second call.
+		expect(calls[0]?.cmd.slice(-4)).toEqual(["test", "!", "-L", "/r/wt/bin.dat"]);
+		expect(calls[1]?.cmd.slice(-4)).toEqual(["--", "wsl", "base64", "/r/wt/bin.dat"]);
+		const missingRun: ProcessRunner = async (cmd) => {
+			if (cmd.includes("base64")) return { code: 1, stdout: "", timedOut: false };
+			if (cmd.includes("'test'")) return { code: 1, stdout: "", timedOut: false };
+			return { code: 0, stdout: "", timedOut: false };
+		};
+		const missing = createTaskHostOps({ sshTarget: "wsl", run: missingRun });
 		expect(await missing.readBytes("/r/wt/none")).toEqual({ ok: true, value: undefined });
 	});
 
@@ -975,6 +1013,8 @@ describe("diff integrity of the task branch", () => {
 			].join("\n");
 			const run: ProcessRunner = async (cmd) => {
 				if (cmd.includes("'diff'")) return { code: 0, stdout: removal, timedOut: false };
+				// The symlink guard (`test ! -L`) answers "not a link" for every remote read.
+				if (cmd.includes("test") && cmd.includes("-L")) return { code: 0, stdout: "", timedOut: false };
 				if (cmd.at(-2) === "cat") {
 					const text = remoteFiles[cmd.at(-1) ?? ""];
 					return text === undefined

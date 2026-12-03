@@ -105,18 +105,21 @@ export function headlessRuntime(
 	port: TaskMailboxPort,
 	warn: (event: string, fields: LogFields) => void = () => undefined,
 ): TaskRuntime {
-	/** Queues the text on the task's origin; like a lane's `#send` it does not wait for the turn, a failure is only logged. */
+	/** Queues the text on the task's origin and returns the queueing promise (a turn in progress steers it). */
+	const route = (row: TaskRow, kind: string, text: string): Promise<void> =>
+		port.route({
+			platformMessageId: `task:${row.agent}:${kind}:${randomUUID()}`,
+			originKey: taskOriginKey(row.agent),
+			ownerVerified: true,
+			text,
+			// Shaped like a thread ref but no chat platform's: progress marks and notices reach no chat.
+			threadRef: `task:${row.taskId}`,
+		});
+	/** Like a lane's `#send` it does not wait for the turn, a failure is only logged. */
 	const send = (row: TaskRow, kind: string, text: string): void => {
-		port
-			.route({
-				platformMessageId: `task:${row.agent}:${kind}:${randomUUID()}`,
-				originKey: taskOriginKey(row.agent),
-				ownerVerified: true,
-				text,
-				// Shaped like a thread ref but no chat platform's: progress marks and notices reach no chat.
-				threadRef: `task:${row.taskId}`,
-			})
-			.catch((error: unknown) => warn("task_send_failed", { task: row.taskId, kind, error: String(error) }));
+		route(row, kind, text).catch((error: unknown) =>
+			warn("task_send_failed", { task: row.taskId, kind, error: String(error) }),
+		);
 	};
 	return {
 		async start(row, prompt) {
@@ -140,8 +143,16 @@ export function headlessRuntime(
 			return sessionPath === undefined ? { ok: true, status } : { ok: true, status, sessionPath };
 		},
 		async prompt(row, text) {
-			send(row, "followup", text);
-			return { ok: true };
+			// A rejected enqueue means the text definitely did not land: a definite failure, not `unconfirmed`
+			// (herdr's "may have landed", which the sweep still counts as sent). Only the queueing is awaited,
+			// never the turn itself.
+			try {
+				await route(row, "followup", text);
+				return { ok: true };
+			} catch (error) {
+				warn("task_send_failed", { task: row.taskId, kind: "followup", error: String(error) });
+				return { ok: false, error: String(error) };
+			}
 		},
 		async read(row) {
 			const origin = taskOriginKey(row.agent);

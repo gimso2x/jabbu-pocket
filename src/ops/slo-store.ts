@@ -21,7 +21,7 @@ CREATE INDEX IF NOT EXISTS slo_ledger_at ON slo_ledger(at);`;
 
 /** Rows older than this are dropped at boot; the report only reads the last `SLO_WINDOW_DAYS`. */
 const KEEP_MS = 30 * 24 * 60 * 60_000;
-const SLO_DB_FILE = "slo.db";
+export const SLO_DB_FILE = "slo.db";
 const DAY_MS = 24 * 60 * 60_000;
 
 /** One synchronous insert: the whole cost of a tick. */

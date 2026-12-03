@@ -457,6 +457,22 @@ describe("runSkillReview", () => {
 		return Object.assign(d, { summaries });
 	}
 
+	/** A patch proposal for `name`, as the review driver would answer it. */
+	const patchJson = (name: string): string =>
+		JSON.stringify([
+			{
+				action: "patch",
+				name,
+				description: "Use when x",
+				content: "body",
+				evidence: "이 대화에서 통한 근거",
+				checks: [
+					{ situation: "s1", expect: "e1" },
+					{ situation: "s2", expect: "e2" },
+				],
+			},
+		]);
+
 	test("a create for a name that already has a SKILL.md is dropped before any approval card", async () => {
 		const skill = skillDirOf("release-checklist", dir);
 		mkdirSync(skill, { recursive: true });
@@ -526,6 +542,93 @@ describe("runSkillReview", () => {
 		expect(d.summaries).toEqual([]);
 		expect(d.installed).toEqual([]);
 		expect(readFileSync(join(dir, "real-skill.md"), "utf8")).toBe("오너가 직접 쓴 스킬\n");
+	});
+
+	test("a patch for a skill whose directory is a symlink is dropped before any approval card", async () => {
+		const real = join(dir, "real-skill-dir");
+		mkdirSync(real, { recursive: true });
+		writeFileSync(join(real, "SKILL.md"), "오너가 직접 쓴 스킬\n");
+		mkdirSync(join(dir, ".omp", "agent", "managed-skills"), { recursive: true });
+		symlinkSync(real, skillDirOf("release-checklist", dir));
+		expect(skillInstallState("release-checklist", dir)).toBe("unsafe");
+		const d = realInstall(patchJson("release-checklist"));
+		d.skillState = (name) => skillInstallState(name, dir);
+		expect(await runSkillReview(d, { sessionDir: join(dir, "review") })).toEqual({ proposals: 0, installed: 0 });
+		expect(d.summaries).toEqual([]);
+		expect(d.installed).toEqual([]);
+		expect(readFileSync(join(real, "SKILL.md"), "utf8")).toBe("오너가 직접 쓴 스킬\n");
+	});
+
+	test("a patch for a skill whose revisions/ is a symlink is dropped before any approval card", async () => {
+		const skill = skillDirOf("release-checklist", dir);
+		mkdirSync(skill, { recursive: true });
+		writeFileSync(join(skill, "SKILL.md"), "기존 스킬\n");
+		mkdirSync(join(dir, "real-revisions"), { recursive: true });
+		symlinkSync(join(dir, "real-revisions"), join(skill, "revisions"));
+		expect(skillInstallState("release-checklist", dir)).toBe("unsafe");
+		const d = realInstall(patchJson("release-checklist"));
+		d.skillState = (name) => skillInstallState(name, dir);
+		expect(await runSkillReview(d, { sessionDir: join(dir, "review") })).toEqual({ proposals: 0, installed: 0 });
+		expect(d.summaries).toEqual([]);
+		expect(d.installed).toEqual([]);
+		expect(readFileSync(join(skill, "SKILL.md"), "utf8")).toBe("기존 스킬\n");
+	});
+
+	test("a patch for a skill with a real revisions/ directory still reaches a card", async () => {
+		const skill = skillDirOf("release-checklist", dir);
+		mkdirSync(join(skill, "revisions"), { recursive: true });
+		writeFileSync(join(skill, "SKILL.md"), "기존 스킬\n");
+		expect(skillInstallState("release-checklist", dir)).toBe("installed");
+		const d = realInstall(patchJson("release-checklist"));
+		d.skillState = (name) => skillInstallState(name, dir);
+		expect(await runSkillReview(d, { sessionDir: join(dir, "review") })).toEqual({ proposals: 1, installed: 1 });
+		expect(d.summaries).toHaveLength(1);
+		expect(d.installed).toEqual(["release-checklist"]);
+	});
+
+	test("a throwing notify with announceEmpty still returns instead of failing the review", async () => {
+		const throwingNotify = () => Promise.reject(new Error("adapter down"));
+		// Driver error (the catch path): start throws before any final arrives.
+		const crashed = deps("approved");
+		crashed.makeDriver = () => {
+			const driver = fakeDriver("boom", "error");
+			driver.start = async () => {
+				throw new Error("driver down");
+			};
+			return driver;
+		};
+		crashed.notify = throwingNotify;
+		expect(await runSkillReview(crashed, { sessionDir: join(dir, "review"), announceEmpty: true })).toEqual({
+			proposals: 0,
+			installed: 0,
+		});
+		// Timeout / unfinished review.
+		const timedOut = deps("approved");
+		const driver = fakeDriver(PROPOSAL_JSON);
+		driver.prompt = async () => "op1";
+		timedOut.makeDriver = () => driver;
+		timedOut.notify = throwingNotify;
+		expect(
+			await runSkillReview(timedOut, { sessionDir: join(dir, "review"), timeoutMs: 10, announceEmpty: true }),
+		).toEqual({ proposals: 0, installed: 0 });
+		// No proposal.
+		const none = deps("approved", "NO_PROPOSAL");
+		none.notify = throwingNotify;
+		expect(await runSkillReview(none, { sessionDir: join(dir, "review"), announceEmpty: true })).toEqual({
+			proposals: 0,
+			installed: 0,
+		});
+		// Proposals but none applicable (a create for an installed skill).
+		const skill = skillDirOf("release-checklist", dir);
+		mkdirSync(skill, { recursive: true });
+		writeFileSync(join(skill, "SKILL.md"), "오너가 직접 쓴 스킬\n");
+		const inapplicable = realInstall(PROPOSAL_JSON);
+		inapplicable.notify = throwingNotify;
+		expect(await runSkillReview(inapplicable, { sessionDir: join(dir, "review"), announceEmpty: true })).toEqual({
+			proposals: 0,
+			installed: 0,
+		});
+		expect(inapplicable.summaries).toEqual([]);
 	});
 
 	test("a patch for an installed skill reaches a card that says it overwrites one", async () => {

@@ -410,8 +410,8 @@ export class BoardSource {
 			if (done) return;
 			this.arm(abort); // any chunk, a comment line too, shows the connection is alive
 			buffer += decoder.decode(value, { stream: true });
+			if (this.now() - startedAt >= MAX_STREAM_MS) this.consecutiveLosses = 0; // a planned rotation is not a loss
 			if (this.now() - startedAt >= MAX_STREAM_MS) abort.abort(); // lost() re-opens the stream
-			if (buffer.length > SSE_LINE_MAX_CHARS) throw new Error("herdr-web-ui sent an SSE line over 1 MiB");
 			let newline = buffer.indexOf("\n");
 			while (newline >= 0) {
 				const line = buffer.slice(0, newline).replace(/\r$/, "");
@@ -419,6 +419,7 @@ export class BoardSource {
 				if (!signal.aborted) this.dispatch(line);
 				newline = buffer.indexOf("\n");
 			}
+			if (buffer.length > SSE_LINE_MAX_CHARS) throw new Error("herdr-web-ui sent an SSE line over 1 MiB");
 		}
 	}
 
