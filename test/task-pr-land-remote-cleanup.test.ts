@@ -65,7 +65,12 @@ function fakeHost(host: { headSha: string; status: string; failHead?: boolean; d
 		const line = argv.join(" ").replaceAll("'", "");
 		// Host down (ssh 255): every remote command fails the way the real ssh does.
 		if (host.down === true)
-			return { code: 255, stdout: "", stderr: "ssh: connect to host fakehost port 22: Connection refused", timedOut: false };
+			return {
+				code: 255,
+				stdout: "",
+				stderr: "ssh: connect to host fakehost port 22: Connection refused",
+				timedOut: false,
+			};
 		if (line.includes("worktree remove") || line.includes("branch -D")) {
 			removals.push(line);
 			return ok();
