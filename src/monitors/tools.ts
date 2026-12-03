@@ -9,7 +9,7 @@ import {
 	monitorOptionSuffixes,
 	nextFireOf,
 } from "./ledger";
-import { MonitorSpecError, parseMonitorSpec } from "./spec";
+import { MAX_MONITORS, MonitorSpecError, parseMonitorSpec } from "./spec";
 
 /** Only the owner-DM persona session registers monitors; monitor and lane sessions never get these tools. */
 export const isPersonaOrigin = (originKey: string): boolean =>
@@ -29,10 +29,8 @@ export interface MonitorToolDeps {
 	log: Logger;
 }
 
-function describeNext(row: MonitorRow, timezone: string): string {
-	const next = nextFireOf(row);
-	return next === null ? "none" : `${formatLocal(next, timezone)} ${timezone}`;
-}
+const describeNext = (row: MonitorRow, timezone: string): string =>
+	nextFireOf(row) === null ? "none" : `${formatLocal(nextFireOf(row) as number, timezone)} ${timezone}`;
 
 function describeRow(row: MonitorRow, timezone: string): string {
 	// An `at` trigger's stored ISO instant is shown as the bot zone's wall clock; the CLI keeps the stored string raw.
@@ -56,9 +54,8 @@ function spec(params: Record<string, unknown>): Record<string, unknown> {
  */
 function withDefaultChannel(params: Record<string, unknown>, originKey: string): Record<string, unknown> {
 	const ref = parseChatOrigin(originKey);
-	return ref === undefined || (params.channel !== undefined && params.channel !== null)
-		? params
-		: { ...params, channel: ref.conversationId };
+	const hasChannel = params.channel !== undefined && params.channel !== null;
+	return ref === undefined || hasChannel ? params : { ...params, channel: ref.conversationId };
 }
 
 /** `jabbu_monitor_add/list/remove`; empty for any origin that is not an owner-DM persona session. */
@@ -71,7 +68,7 @@ export function buildMonitorTools(deps: MonitorToolDeps): HostToolDef[] {
 		{
 			name: "jabbu_monitor_add",
 			label: "Add monitor",
-			description: `Register a monitor: at the given time(s) the bot runs \`instruction\` in its own session and posts the result to the owner DM as a top-level message starting with ⏰. trigger is one of {kind:'at', at:<ISO time, ${timezone} (now ${offset}) unless an offset is given>} (once), {kind:'cron', schedule:<5 fields>, timezone?:<default ${timezone}>, command?:<as script>} (recurring; with command, deliver:'verbatim' posts stdout), {kind:'script', command:[<absolute path under the bot scripts dir>, ...args], intervalMs:60000..31622400000, fire?:'edge'|'every', once?:boolean} (the script exits 0 while the condition holds; its stdout is passed to the run). For a script trigger, by default (fire:'edge') it fires once when the condition turns true and re-arms only after the script has failed again; fire:'every' fires on every check that passes. Set once:true for a one-off watch so the monitor turns itself off after its first fire. Compute \`at\` from the current time in ${timezone} (check with \`date\`). Returns the monitor id and the next fire time (${timezone}).`,
+			description: `Register a monitor: at the given time(s) the bot runs \`instruction\` in its own session and posts the result to the owner DM as a top-level message starting with ⏰. trigger is one of {kind:'at', at:<ISO time, ${timezone} (now ${offset}) unless an offset is given>} (once), {kind:'cron', schedule:<5 fields>, timezone?:<default ${timezone}>, command?:<as script>} (recurring; with command, deliver:'verbatim' posts stdout), {kind:'script', command:[<absolute path under the bot scripts dir>, ...args], intervalMs:60000..31622400000, fire?:'edge'|'every', once?:boolean} (the script exits 0 while the condition holds; its stdout is passed to the run). For a script trigger, by default (fire:'edge') it fires once when the condition turns true and re-arms only after the script has failed again; fire:'every' fires on every check that passes. Set once:true for a one-off watch so the monitor turns itself off after its first fire. Compute \`at\` from the current time in ${timezone} (check with \`date\`). Returns the monitor id and the next fire time (${timezone}). At most 100 monitors may be registered; remove one to add another.`,
 			parameters: {
 				type: "object",
 				properties: {
@@ -108,6 +105,7 @@ export function buildMonitorTools(deps: MonitorToolDeps): HostToolDef[] {
 								description:
 									"kind=script: disable the monitor after its first fire; set true for one-off '…되면 알려줘' watches",
 							},
+							suppressUnchanged: { type: "boolean", description: "kind=script: unchanged stdout skips the wake" },
 						},
 						required: ["kind"],
 					},
@@ -168,9 +166,8 @@ export function buildMonitorTools(deps: MonitorToolDeps): HostToolDef[] {
 				try {
 					row = ledger.addMonitor(parsed);
 				} catch (error) {
-					if (error instanceof Error && /UNIQUE/.test(error.message)) {
+					if (error instanceof Error && /UNIQUE/.test(error.message))
 						throw new MonitorSpecError(`a monitor named "${parsed.name}" already exists`);
-					}
 					throw error;
 				}
 				log.info("monitor_added", { origin: originKey, id: row.id, name: row.name, kind: row.trigger.kind });
@@ -183,8 +180,11 @@ export function buildMonitorTools(deps: MonitorToolDeps): HostToolDef[] {
 			description: `List the registered monitors with trigger and next fire time (${timezone}).`,
 			parameters: { type: "object", properties: {}, additionalProperties: false },
 			async execute() {
-				const rows = ledger.listMonitors();
-				return rows.length === 0 ? "no monitors" : rows.map((row) => describeRow(row, timezone)).join("\n");
+				const rows = ledger.listMonitors().slice(0, MAX_MONITORS + 1);
+				if (rows.length === 0) return "no monitors";
+				const shown = rows.slice(0, MAX_MONITORS);
+				const more = rows.length > MAX_MONITORS ? `\n...and ${rows.length - MAX_MONITORS} more monitor(s)` : "";
+				return `${shown.map((row) => describeRow(row, timezone)).join("\n")}${more}`;
 			},
 		},
 		{
