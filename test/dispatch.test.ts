@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, watch } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { herdrFailure } from "../src/dispatch/herdr-output";
 import {
 	dispatchEnv,
 	HERDR_LIST_STDOUT_CAP,
@@ -134,6 +135,36 @@ describe("realProcessRunner signal", () => {
 			if (grandchild !== undefined && alive(grandchild)) process.kill(grandchild, "SIGKILL");
 			rmSync(dir, { recursive: true, force: true });
 		}
+	});
+
+	test("a timeout signal marks the run 'deadline', a caller abort 'caller' (r46 F6)", async () => {
+		const deadline = await within(
+			realProcessRunner(["sleep", "30"], { timeoutMs: 600_000, signal: AbortSignal.timeout(50) }),
+			4_000,
+			"the deadline-aborted run returning",
+		);
+		expect(deadline.code).toBeNull();
+		expect(deadline.timedOut).toBe(false);
+		expect(deadline.aborted).toBe("deadline");
+
+		const abort = new AbortController();
+		const run = realProcessRunner(["sleep", "30"], { timeoutMs: 600_000, signal: abort.signal });
+		abort.abort();
+		const caller = await within(run, 4_000, "the caller-aborted run returning");
+		expect(caller.code).toBeNull();
+		expect(caller.timedOut).toBe(false);
+		expect(caller.aborted).toBe("caller");
+	});
+
+	test("the runner's own timeout is still 'timed out', not an abort (r46 F6)", async () => {
+		const result = await within(
+			realProcessRunner(["sleep", "30"], { timeoutMs: 50 }),
+			4_000,
+			"the timed-out run returning",
+		);
+		expect(result.code).toBeNull();
+		expect(result.timedOut).toBe(true);
+		expect(result.aborted).toBeUndefined();
 	});
 });
 
@@ -666,6 +697,76 @@ describe("herdr local start cleanup", () => {
 	});
 });
 
+describe("herdrFailure abort and cut-tail rendering (r46 F6+F8)", () => {
+	test("a deadline-aborted run is 'deadline exceeded', a caller-aborted one 'aborted' — never 'exit null'", () => {
+		const base = { code: null, stdout: "", stderr: "", timedOut: false } as const;
+		expect(herdrFailure({ ...base, aborted: "deadline" })).toBe("deadline exceeded");
+		expect(herdrFailure({ ...base, aborted: "caller" })).toBe("aborted");
+		expect(herdrFailure(base)).toBe("exit null");
+		expect(herdrFailure({ ...base, timedOut: true })).toBe("timed out");
+	});
+
+	test("a structured error JSON at the end of a warning-filled stderr tail still renders as code: message", () => {
+		const stderr = `${"deprecation warning\n".repeat(300)}${JSON.stringify({ error: { code: "agent_prompt_stalled", message: "stalled" } })}`;
+		expect(herdrFailure({ code: 1, stdout: "", stderr, timedOut: false })).toBe("agent_prompt_stalled: stalled");
+	});
+
+	test("a JSON cut mid-object (unbalanced tail) falls back to the raw tail", () => {
+		const stderr = `${"w".repeat(3900)}{"error":{"code":"agent_prompt_stalled","message":"stalled`;
+		const rendered = herdrFailure({ code: 1, stdout: "", stderr, timedOut: false });
+		// No code to classify on: the raw tail, clipped to the 160-char failure budget — not a parsed code.
+		expect(rendered).toBe("w".repeat(160));
+	});
+});
+
+describe("herdr local start cleanup failure is surfaced (r46 F2)", () => {
+	/** A local start whose cleanup close fails with `close-boom`; `fail` names the step that exits 1. */
+	async function startWithFailingClose(fail: "start" | "prompt" | "create", closeOnPromptFailure?: boolean) {
+		const calls: string[][] = [];
+		const run: ProcessRunner = async (cmd) => {
+			calls.push(cmd);
+			if (cmd[1] === "workspace" && cmd[2] === "create") {
+				if (fail === "create")
+					return {
+						code: 0,
+						stdout: JSON.stringify({ result: { workspace: { workspace_id: "W7" } } }),
+						timedOut: false,
+					};
+				const created = { workspace: { workspace_id: "W7" }, tab: { tab_id: "T7" }, root_pane: { pane_id: "P7" } };
+				return { code: 0, stdout: JSON.stringify({ result: created }), timedOut: false };
+			}
+			if (cmd[1] === "workspace" && cmd[2] === "close")
+				return { code: 1, stdout: "", stderr: "close-boom", timedOut: false };
+			if (cmd[1] === "agent" && cmd[2] === fail) return { code: 1, stdout: "", stderr: "boom", timedOut: false };
+			return { code: 0, stdout: "{}", timedOut: false };
+		};
+		const extra = closeOnPromptFailure === undefined ? {} : { closeOnPromptFailure };
+		const result = await herdrStartAgent({ name: "t-1", task: "지시", cwd: "/ws", ...extra, options: { run } });
+		return { result, closes: calls.filter((cmd) => cmd[2] === "close") };
+	}
+
+	test("a failed agent start whose cleanup close fails names both failures", async () => {
+		const { result, closes } = await startWithFailingClose("start");
+		expect(result).toEqual({ ok: false, error: "agent start failed: boom; cleanup failed: close-boom" });
+		expect(closes).toEqual([["herdr", "workspace", "close", "W7"]]);
+	});
+
+	test("a failed first prompt with closeOnPromptFailure names both failures", async () => {
+		const { result, closes } = await startWithFailingClose("prompt", true);
+		expect(result).toEqual({ ok: false, error: "agent prompt failed: boom; cleanup failed: close-boom" });
+		expect(closes).toEqual([["herdr", "workspace", "close", "W7"]]);
+	});
+
+	test("a workspace create with no root pane whose cleanup close fails names both failures", async () => {
+		const { result, closes } = await startWithFailingClose("create");
+		expect(result).toEqual({
+			ok: false,
+			error: "workspace create returned no root pane; cleanup failed: close-boom",
+		});
+		expect(closes).toEqual([["herdr", "workspace", "close", "W7"]]);
+	});
+});
+
 describe("herdr remote start cleanup on a failed first prompt (B-4)", () => {
 	/** A remote start whose first prompt exits 1; `shared` = the owners workspace already exists on the host. */
 	async function remoteWith(shared: boolean, closeOnPromptFailure?: boolean) {
@@ -717,6 +818,74 @@ describe("herdr remote start cleanup on a failed first prompt (B-4)", () => {
 				expect(closes).toEqual([]);
 			}
 		}
+	});
+});
+
+describe("herdr remote start cleanup failure is surfaced (r46 F2)", () => {
+	/** A remote start whose cleanup close fails with `close-boom`; `fail` names the step that exits 1. */
+	async function remoteWithFailingClose(fail: "start" | "prompt" | "workspace-ids" | "tab-ids") {
+		const words: string[][] = [];
+		const run: ProcessRunner = async (cmd) => {
+			const args = cmd.slice(cmd.indexOf("--") + 3).map((word) => word.slice(1, -1));
+			words.push(args);
+			const ok = (result: unknown) => ({ code: 0, stdout: JSON.stringify({ result }), timedOut: false });
+			if (args[0] === "agent" && args[1] === "list") return ok({ agents: [] });
+			if (args[0] === "workspace" && args[1] === "list")
+				return ok({
+					workspaces: fail === "workspace-ids" ? [] : [{ workspace_id: "WS-OWNERS", label: "jabbu-owners" }],
+				});
+			if (args[0] === "workspace" && args[1] === "create") {
+				if (fail === "workspace-ids") return ok({ workspace: { workspace_id: "WS-NEW" } });
+				return ok({ workspace: { workspace_id: "WS-NEW" }, tab: { tab_id: "T-NEW" }, root_pane: { pane_id: "P1" } });
+			}
+			if (args[0] === "tab" && args[1] === "create") {
+				if (fail === "tab-ids") return ok({ tab: { tab_id: "T-MINE" } });
+				return ok({ tab: { tab_id: "T-MINE" }, root_pane: { pane_id: "P2" } });
+			}
+			if (args[1] === "close") return { code: 1, stdout: "", stderr: "close-boom", timedOut: false };
+			if (args[0] === "agent" && args[1] === fail) return { code: 1, stdout: "", stderr: "boom", timedOut: false };
+			if (args[0] === "agent" && args[1] === "prompt") return { code: 1, stdout: "", stderr: "boom", timedOut: false };
+			return ok({});
+		};
+		const result = await herdrRemoteStart({
+			sshTarget: "wsl",
+			name: "t-2",
+			task: "지시",
+			cwd: "/r",
+			closeOnPromptFailure: true,
+			options: { run },
+		});
+		return { result, closes: words.filter((args) => args[1] === "close") };
+	}
+
+	test("a failed agent start whose tab close fails names both failures", async () => {
+		const { result, closes } = await remoteWithFailingClose("start");
+		expect(result).toEqual({ ok: false, error: "agent start failed: boom; cleanup failed: close-boom" });
+		expect(closes).toEqual([["tab", "close", "T-MINE"]]);
+	});
+
+	test("a failed first prompt whose tab close fails names both failures", async () => {
+		const { result, closes } = await remoteWithFailingClose("prompt");
+		expect(result).toEqual({ ok: false, error: "agent prompt failed: boom; cleanup failed: close-boom" });
+		expect(closes).toEqual([["tab", "close", "T-MINE"]]);
+	});
+
+	test("a workspace create with no ids whose cleanup close fails names both failures", async () => {
+		const { result, closes } = await remoteWithFailingClose("workspace-ids");
+		expect(result).toEqual({
+			ok: false,
+			error: "workspace create returned no ids; cleanup failed: close-boom",
+		});
+		expect(closes).toEqual([["workspace", "close", "WS-NEW"]]);
+	});
+
+	test("a tab create with no pane whose cleanup close fails names both failures", async () => {
+		const { result, closes } = await remoteWithFailingClose("tab-ids");
+		expect(result).toEqual({
+			ok: false,
+			error: "tab create returned no ids; cleanup failed: close-boom",
+		});
+		expect(closes).toEqual([["tab", "close", "T-MINE"]]);
 	});
 });
 
@@ -994,6 +1163,38 @@ describe("herdr follow-up delivery check", () => {
 		const stillFailing = await follow(usage, fail("agent_not_found"));
 		expect(stillFailing.calls).toHaveLength(2);
 		expect(stillFailing.result).toEqual({ ok: false, error: "agent prompt failed: agent_not_found: agent_not_found" });
+	});
+});
+
+describe("herdr follow-up with a cut stderr tail (r46 F8)", () => {
+	/** A follow-up whose `--wait` answer is a warning-filled tail ending in the structured error JSON. */
+	async function followTail(stderr: string) {
+		const calls: string[][] = [];
+		const run: ProcessRunner = async (cmd) => {
+			calls.push(cmd);
+			return { code: 1, stdout: "", stderr, timedOut: false };
+		};
+		return { result: await herdrPromptExisting("t-1", "재개", { run }), calls };
+	}
+
+	test("a stall code at the end of a warning-filled tail is still unconfirmed, not a plain failure", async () => {
+		const stderr = `${"deprecation warning\n".repeat(300)}${JSON.stringify({ error: { code: "agent_prompt_stalled", message: "stalled" } })}`;
+		const { result, calls } = await followTail(stderr);
+		expect(result).toEqual({
+			ok: false,
+			unconfirmed: true,
+			error: "agent prompt unconfirmed: agent_prompt_stalled",
+		});
+		expect(calls).toHaveLength(1);
+	});
+
+	test("a tail whose JSON is cut mid-object is a plain failure (no code to classify on)", async () => {
+		const stderr = `${"w".repeat(3900)}{"error":{"code":"agent_prompt_stalled","message":"stalled`;
+		const { result, calls } = await followTail(stderr);
+		expect(result.ok).toBe(false);
+		expect(result.unconfirmed).toBeUndefined();
+		expect(result.error ?? "").toContain("agent prompt failed:");
+		expect(calls).toHaveLength(1);
 	});
 });
 
