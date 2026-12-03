@@ -123,6 +123,9 @@ export function createPendingBundle(
 		// No global -h: that would follow links inside the sources too (out of home, into secrets/). A linked source is
 		// archived from / as `./<real path>` - a name no plain source under -C home can carry - and GNU tar's
 		// --transform (global, not positional) renames it back to the source name; S leaves symlink targets alone.
+		// GNU tar --transform takes a POSIX basic regex: `+ ? ( ) | { }` are literal there, so only the BRE
+		// metacharacters (`. * [ ] ^ $ \`, plus `,` — the transform's delimiter) are escaped. Escaping the
+		// ERE full set would turn `+`/`(`/`)` into quantifiers/groups and break the match (r43 F8).
 		const transforms = [...linked].map(
 			([source, real]) =>
 				`--transform=s,^\\./${real.slice(1).replace(/[\\.[\]*^$,]/g, "\\$&")}\\(/\\|$\\),${source}\\1,S`,
