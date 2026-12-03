@@ -16,7 +16,7 @@ import { recordClosedTasks, recordsTicker, taskHostOf } from "../tasks/records";
 import { TaskSweeper } from "../tasks/sweeper";
 import { autoLandPolicy, type DaemonContext } from "./daemon-context";
 import type { DaemonStore } from "./daemon-store";
-import { herdrOptionsOf, ledgerOf, SWEEP_HERDR_TIMEOUT_MS, taskRuntimeOf } from "./daemon-task-resume";
+import { herdrOptionsOf, ledgerOf, SWEEP_HERDR_TIMEOUT_MS, taskRuntimeOf, taskTurnWorkAt } from "./daemon-task-resume";
 import { createTaskCheckRunners } from "./task-check-runners";
 import { taskThreadStatusSync } from "./task-thread-status";
 
@@ -127,16 +127,15 @@ export function createTaskSweep(
 		repoMatches: (row, repos) => deps.repoMatches(row, repos),
 		changedPaths: async (row) => {
 			const changed = await taskChangedPaths(row.worktree, realProcessRunner);
-			if (changed.ok) return changed.paths;
-			return skipOnce("task_overlap_skipped", row, changed.reason);
+			return changed.ok ? changed.paths : skipOnce("task_overlap_skipped", row, changed.reason);
 		},
 		progressEvidence: async (row) => {
 			// A remote task's worktree is on another machine: no evidence is collected.
 			if (row.host !== null) return undefined;
 			const evidence = await taskProgressEvidence(row, realProcessRunner);
-			if (evidence.ok) return evidence.key;
-			return skipOnce("task_progress_evidence_skipped", row, evidence.reason);
+			return evidence.ok ? evidence.key : skipOnce("task_progress_evidence_skipped", row, evidence.reason);
 		},
+		turnWorkAt: (row) => taskTurnWorkAt(ctx, row),
 		autoLand: (row, gate) => deps.autoLand(row, gate),
 		gatePending: async (row) => {
 			const policy = autoLandPolicy(ctx);

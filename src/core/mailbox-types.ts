@@ -476,6 +476,8 @@ export interface ActiveTurn {
 	lastInterimDeliveredAt: number | undefined;
 	/** Effective `provider/id` model of this turn when known. */
 	model?: string;
+	/** Latest completed tool/model work timestamp of this turn; undefined until work finishes. */
+	lastWorkAt: number | undefined;
 }
 
 /**
@@ -498,17 +500,12 @@ export async function openOriginSession(
 	origin: OriginRow,
 	expected: string | undefined,
 ): Promise<SessionOpenCheck> {
-	if (origin.sessionFile === null) {
-		await driver.openSession();
-	} else {
-		const { cancelled } = await driver.switchSession(origin.sessionFile);
-		if (cancelled) throw new OmpDriverError("rpc_error", `switch_session cancelled: ${origin.sessionFile}`);
-	}
+	if (origin.sessionFile === null) await driver.openSession();
+	else if ((await driver.switchSession(origin.sessionFile)).cancelled)
+		throw new OmpDriverError("rpc_error", `switch_session cancelled: ${origin.sessionFile}`);
 	const actual = (await driver.state()).sessionFile;
-	if (expected !== undefined && actual !== undefined && resolve(expected) !== resolve(actual)) {
-		return { mismatch: true, expected, actual };
-	}
-	return { mismatch: false, expected, actual };
+	const mismatch = expected !== undefined && actual !== undefined && resolve(expected) !== resolve(actual);
+	return mismatch ? { mismatch: true, expected, actual } : { mismatch: false, expected, actual };
 }
 
 export const MAX_LISTED = 30;

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { sessionToResume, type TurnSettledInfo } from "../core/mailbox-types";
 import { sessionDirFor } from "../core/origin";
 import type { HerdrRunnerOptions } from "../dispatch/omp";
-import { isTaskOrigin, TASK_ORIGIN_PREFIX } from "../lanes/status";
+import { isTaskOrigin, TASK_ORIGIN_PREFIX, taskOriginKey } from "../lanes/status";
 import { AGY_LAST_ANSWER_FILE, AgyPrintDriver } from "../omp/agy-print-driver";
 import { AGY_RATE_LIMIT_HEAD } from "../omp/agy-quota";
 import type { OmpSessionDriver } from "../omp/driver";
@@ -224,4 +224,12 @@ export function taskRuntimeOf(ctx: DaemonContext, row: TaskRow, timeoutMs?: numb
 		headless: taskMailboxPort(ctx),
 		warn: (event, fields) => ctx.log.warn(event, fields),
 	});
+}
+
+/** Latest completed work timestamp of a headless task's running turn, or undefined when idle / herdr. */
+export function taskTurnWorkAt(ctx: DaemonContext, row: TaskRow): number | undefined {
+	if (row.runtime !== "headless") return undefined;
+	const origin = taskOriginKey(row.agent);
+	if (!ctx.router?.busyOrigins().includes(origin)) return undefined;
+	return ctx.router.mailbox(origin).lastTurnWorkAt;
 }

@@ -42,7 +42,7 @@ import {
 	unmetLines,
 } from "./notify";
 import { silenceFallback } from "./owner-silence";
-import { TASK_DOCS_PREFIX } from "./progress-evidence";
+import { effectiveStalenessAge, TASK_DOCS_PREFIX } from "./progress-evidence";
 import { insideWorktree } from "./records";
 import { RemoteJudgeClock } from "./remote-judge";
 import { restatedHash } from "./resume-check";
@@ -136,6 +136,8 @@ export interface TaskSweepDeps extends ReworkTipDeps {
 	 * worktree, a git failure): the `updated` then counts as before. Absent = time-based behavior for every task.
 	 */
 	progressEvidence?(row: TaskRow): Promise<string | undefined>;
+	/** Latest completed work timestamp of a running single turn on the task's worker, used to defer stale alerts while actively working. */
+	turnWorkAt?(row: TaskRow): number | undefined;
 	/**
 	 * Lands the task through the core, or hands it to the thread as "머지해" (`Daemon.autoLand`); what it came to. A task
 	 * in the confident band gets `gate`: the review·QA gate runs first and reports through it (`gating`, `held`).
@@ -800,14 +802,12 @@ export class TaskSweeper {
 		// One herdr question per working task per sweep, shared by the LOST check and the reminder below.
 		const agent = known ?? (await this.#agentStatus(row));
 		// Re-check closed()/paused() after awaits: an owner close or pause holds further prompts and notices.
-		const closed = (): boolean => {
-			const { status: current } = ledger.require(row.taskId);
-			return current === "done" || current === "cancelled";
-		};
+		const closed = (): boolean => /^(done|cancelled)$/.test(ledger.require(row.taskId).status);
 		const paused = (): boolean => taskPausedAt(ledger.require(row.taskId)) !== undefined;
 		if (closed()) return;
 		this.#sweepAgents.set(row.taskId, agent);
 		const status = agent.ok ? agent.status : undefined;
+		const workAge = effectiveStalenessAge(base, now, status === "working", this.#deps.turnWorkAt?.(fresh));
 		// The latest `updated` moved nothing else: the reminder and notices below say so instead of implying progress.
 		const noEvidence =
 			judgement.updatedAtMs !== undefined && this.#noEvidenceUpdated.get(row.taskId) === judgement.updatedAtMs;
@@ -858,7 +858,8 @@ export class TaskSweeper {
 				}
 			}
 		}
-		const stale = age >= STALE_REMIND_MS && (fresh.remindedAt === null || now - fresh.remindedAt >= STALE_REMIND_MS);
+		const stale =
+			workAge >= STALE_REMIND_MS && !(fresh.remindedAt !== null && now - fresh.remindedAt < STALE_REMIND_MS);
 		if (!frozen) this.#remindHeld.delete(row.taskId);
 		else if (stale && status !== "gone" && !this.#remindHeld.has(row.taskId)) {
 			this.#remindHeld.add(row.taskId);
@@ -916,13 +917,9 @@ export class TaskSweeper {
 		}
 		if (closed()) return;
 		const silentKey = `silent45:${base}`;
-		if (
-			!paused() &&
-			status === "working" &&
-			age >= WORKING_SILENT_NOTICE_MS &&
-			age < STALE_NOTICE_MS &&
-			!(silentKey in ledger.require(row.taskId).notices)
-		) {
+		const silentDue =
+			!paused() && status === "working" && workAge >= WORKING_SILENT_NOTICE_MS && workAge < STALE_NOTICE_MS;
+		if (silentDue && !(silentKey in ledger.require(row.taskId).notices)) {
 			const screen = await this.#readAgent(row);
 			if (closed() || paused()) return;
 			const link = await this.#boardLink(row);
@@ -932,7 +929,7 @@ export class TaskSweeper {
 		}
 		if (closed()) return;
 		const staleKey = `stale2h:${base}`;
-		if (!paused() && age >= STALE_NOTICE_MS && !(staleKey in ledger.require(row.taskId).notices)) {
+		if (!paused() && workAge >= STALE_NOTICE_MS && !(staleKey in ledger.require(row.taskId).notices)) {
 			const link = await this.#boardLink(row);
 			if (closed() || paused() || !ledger.recordNotice(row.taskId, staleKey)) return;
 			const asked = question === undefined ? undefined : this.#deps.ownerUserId;
