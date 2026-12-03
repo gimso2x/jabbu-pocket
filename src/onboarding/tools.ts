@@ -16,7 +16,7 @@ import {
 
 /** The part of the ledger the tool reads: the owner's messages of its conversation. */
 export interface OnboardingLedger extends CursorStore {
-	listInbound(filter: { originKey: string }): ReadonlyArray<{
+	listInbound(filter: { originKey: string; after?: number; limit?: number }): ReadonlyArray<{
 		textRef: string;
 		createdAt: number;
 		peerUserId: string | null;
@@ -42,6 +42,8 @@ export const READS_MAX_CHARS = 500;
 export const TOOLS_MAX_ENTRIES = 64;
 /** How many of the owner's latest messages can carry the words that reopen a finished or already-noted bot. */
 const REOPEN_WINDOW = 20;
+/** How many of the newest owner messages after `after` one evidence check may load (a bounded read). */
+const OWNER_SAID_LIMIT = 100;
 const TOOL_NAME = /^[A-Za-z0-9._-]{1,64}$/;
 
 function stringParam(params: Record<string, unknown>, key: string): string | undefined {
@@ -69,10 +71,11 @@ function writable(deps: OnboardingToolDeps): OnboardingState {
 }
 
 /**
- * The `createdAt` of the earliest owner message of this conversation carrying `message` (a peer bot's row never
+ * The `createdAt` of the newest owner message of this conversation carrying `message` (a peer bot's row never
  * counts, and an ask card's auto-picked answer was never an inbound row), or undefined when none does. `after`
  * keeps only messages newer than it; `last` only the latest ones. The caller records the returned stamp so one
- * message cannot carry two records.
+ * message cannot carry two records. The read is bounded: only the newest `last ?? 100` owner rows after `after`
+ * are loaded, so a long-lived origin does not pay a full-history scan per consent or tool record.
  */
 function ownerSaid(
 	deps: OnboardingToolDeps,
@@ -83,9 +86,9 @@ function ownerSaid(
 	const words = message.trim();
 	if (words === "") return undefined;
 	const rows = deps.store
-		.listInbound({ originKey: deps.originKey })
+		.listInbound({ originKey: deps.originKey, after, limit: last ?? OWNER_SAID_LIMIT })
 		.filter((row) => row.peerUserId === null && (after === undefined || row.createdAt > after));
-	return (last === undefined ? rows : rows.slice(-last)).find((row) => row.textRef.includes(words))?.createdAt;
+	return rows.find((row) => row.textRef.includes(words))?.createdAt;
 }
 
 function requireOwnerWords(
