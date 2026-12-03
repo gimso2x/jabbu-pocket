@@ -534,6 +534,7 @@ describe("peer bots", () => {
 	async function peerAdapter(
 		verdict: (message: PeerInboundMessage) => PeerInboundOutcome = () => ({}),
 		options: Partial<DiscordAdapterOptions> = {},
+		onPeerNoticeFailed?: (threadRef: string) => void,
 	): Promise<DiscordAdapter> {
 		const base = core();
 		return adapter({
@@ -553,6 +554,7 @@ describe("peer bots", () => {
 					if (outcome.dropped === undefined && outcome.duplicate !== true) knownPeerThreads.add(message.threadRef);
 					return outcome;
 				},
+				...(onPeerNoticeFailed === undefined ? {} : { onPeerNoticeFailed }),
 				onPeerSeen: (seen) => void peerSeen.push(seen),
 				knowsThread: (threadRef) => base.knowsThread?.(threadRef) === true || knownPeerThreads.has(threadRef),
 			},
@@ -769,6 +771,44 @@ describe("peer bots", () => {
 		expect(posts[0]?.content).not.toContain("<@");
 		expect(logs.filter((line) => line.includes("reason=peer_hop_cap"))).toHaveLength(2);
 		expect(calls("startThread")).toHaveLength(0);
+	});
+
+	test("peer_hop_cap: a cap notice lost to a failed post is retried on the next capped message, exactly once total", async () => {
+		// The fake core models the daemon sink: the notice cursor says "told" once set, a failed post clears it.
+		let cursor: string | undefined;
+		const marker = "0";
+		let failedNotices = 0;
+		await peerAdapter(
+			() => {
+				const notice = cursor !== marker;
+				if (notice) cursor = marker;
+				return { dropped: "peer_hop_cap", notice };
+			},
+			{},
+			() => {
+				failedNotices += 1;
+				cursor = undefined;
+			},
+		);
+		transport.failNext.createMessage = [new Error("discord_http_500")];
+		// The transport records the failed attempt too: count only the posts that landed.
+		const real = transport.createMessage.bind(transport);
+		const landed: string[] = [];
+		transport.createMessage = async (args) => {
+			const out = await real(args);
+			if (args.content === PEER_HOP_NOTICE) landed.push(out.id);
+			return out;
+		};
+		await transport.emitMessage(peerMessage(`<@${BOT}> 또`));
+		const second = peerMessage(`<@${BOT}> 또또`);
+		await transport.emitMessage(second);
+		await transport.emitMessage(peerMessage(`<@${BOT}> 또또또`));
+		const posts = calls("createMessage").filter((c) => c.content === PEER_HOP_NOTICE);
+		expect(posts).toHaveLength(2); // the failed attempt, then the retry
+		expect(landed).toHaveLength(1); // exactly once total across the episode
+		expect(posts[1]).toMatchObject({ channelId: CH, messageReference: { messageId: second.id } });
+		expect(failedNotices).toBe(1);
+		expect(logs.filter((line) => line.includes("reason=peer_hop_cap"))).toHaveLength(3);
 	});
 
 	test.each([

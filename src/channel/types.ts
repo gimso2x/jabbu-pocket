@@ -32,9 +32,11 @@ export interface CoreSink {
 	/**
 	 * A peer bot's request. The core decides what the adapter cannot see: a duplicate, a work lane's thread
 	 * (`peer_in_lane_thread`) and the thread's hop cap (`peer_hop_cap`; `notice` is true exactly once per cap episode,
-	 * the adapter then posts the cap notice).
+	 * the adapter then posts the cap notice). A failed cap-notice post re-arms through `onPeerNoticeFailed`.
 	 */
 	onPeerInbound?(message: PeerInboundMessage, hop: { turns: number; windowMs: number }): PeerInboundOutcome;
+	/** The cap notice post failed: the core re-arms the notice, so the next capped peer message retries it. */
+	onPeerNoticeFailed?(threadRef: string): void;
 	/**
 	 * A peer bot posted in `threadRef` at `at` (the post's own time), whether or not the bot takes the post (no mention,
 	 * muted thread, hop cap): it answers this bot's earlier calls to that peer there (peer silence alert).
@@ -112,11 +114,7 @@ export interface DeliveryItem {
 }
 
 /** Where a rate-limited send stopped and when the platform takes posts again. */
-export interface DeliveryRetry {
-	at: number;
-	sentParts: number;
-	replyTs?: string | undefined;
-}
+export type DeliveryRetry = { at: number; sentParts: number; replyTs?: string | undefined };
 
 /** Implemented by the daemon on top of the store; the adapter never imports the mailbox or the store. */
 export interface DeliverySource {

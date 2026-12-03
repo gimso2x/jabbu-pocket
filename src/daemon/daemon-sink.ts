@@ -226,6 +226,10 @@ export class DaemonInbound {
 				dispatchPending(ctx, message.originKey);
 				return {};
 			},
+			onPeerNoticeFailed: (threadRef) => {
+				// The cap notice post failed after the cursor said "told": clear it so the next capped message retries.
+				store.deleteCursor(`${PEER_HOP_NOTICE_CURSOR}${threadRef}`);
+			},
 			onPeerSeen: (seen) => void store.notePeerSeen(seen),
 			onCommand: ({ command, arg, originKey, channel }) => {
 				if (command === "status") return deps.statusText(originKey);

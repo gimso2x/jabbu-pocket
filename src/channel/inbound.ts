@@ -123,7 +123,10 @@ export async function recordPeerInbound(
 	if (outcome.dropped === undefined) return outcome.held === undefined ? undefined : "held";
 	drop(outcome.dropped);
 	// No bot mention in the notice: it must not invite another peer reply.
-	if (outcome.dropped === "peer_hop_cap" && outcome.notice === true) await notice();
+	if (outcome.dropped === "peer_hop_cap" && outcome.notice === true) {
+		// The core already marked this episode told: a failed post must re-arm it, or the cap stays silent.
+		if ((await notice()) === false) core.onPeerNoticeFailed?.(inbound.threadRef);
+	}
 	return "dropped";
 }
 
