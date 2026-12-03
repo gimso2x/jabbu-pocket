@@ -158,6 +158,9 @@ const LAND_DEFERRED_TEXT =
 /** A discard refused because the lane's turn is running. */
 const LANE_DISCARD_BUSY_TEXT = "레인이 아직 마무리 보고를 쓰는 중입니다. 끝난 뒤 다시 시도해 주세요.";
 
+/** `text` with every RegExp metacharacter escaped, so a lane id is matched literally. */
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 /** Work lanes: one omp session per long task with its own thread, registry row and verified end. */
 export class LaneManager {
 	readonly #deps: LaneManagerDeps;
@@ -1927,13 +1930,16 @@ export class LaneManager {
 	}
 
 	/**
-	 * Removes the lane's review files (`<reviewsDir>/<laneId>-*.diff`, `-*.omp.yml` and the `-*.cwd` directories); a missing
-	 * one is no error, a failure is logged.
+	 * Removes the lane's review files (`<reviewsDir>/<laneId>-<12 hex>.diff`, `.omp.yml`, `.qa.omp.yml` and the
+	 * `.cwd` directories); the match is anchored to the file shape, so dropping `foo` never takes `foo-bar`'s
+	 * files. A missing one is no error, a failure is logged.
 	 */
 	#dropReviewFiles(lane: LaneRow): void {
 		const dir = this.#deps.reviewer?.reviewsDir;
 		if (dir === undefined) return;
-		const prefix = `${lane.meta.laneId ?? lane.name}-`;
+		const suffixes = REVIEW_FILE_SUFFIXES.map((suffix) => escapeRegExp(suffix.slice(1)));
+		const suffix = [...suffixes, "qa\\.omp\\.yml"].join("|");
+		const reviewFile = new RegExp(`^${escapeRegExp(lane.meta.laneId ?? lane.name)}-[0-9a-f]{12}\\.(?:${suffix})$`);
 		let entries: string[];
 		try {
 			entries = readdirSync(dir);
@@ -1943,7 +1949,7 @@ export class LaneManager {
 			return;
 		}
 		for (const entry of entries) {
-			if (!entry.startsWith(prefix) || !REVIEW_FILE_SUFFIXES.some((suffix) => entry.endsWith(suffix))) continue;
+			if (!reviewFile.test(entry)) continue;
 			try {
 				rmSync(join(dir, entry), { force: true, recursive: true });
 			} catch (error) {
