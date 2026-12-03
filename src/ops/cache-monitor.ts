@@ -103,13 +103,11 @@ const count = (value: unknown): number | undefined =>
  * The usage must be an object carrying `input`, `cacheRead` and `cacheWrite` as counts — an array, a missing or a
  * negative count, NaN, Infinity or an absurd size is a corrupt record, which is no call: a zero-count call would read
  * as a miss of the whole baseline and a huge one would poison the baseline.
- * An agy message is no call either: its usage sums every model step of a turn, so its "prefix" grows with the
- * turn's step count and the next shorter turn would read as a miss of millions of tokens.
  */
 export function cacheCallOf(message: unknown, at: number): CacheCall | undefined {
 	if (typeof message !== "object" || message === null) return undefined;
 	const { role, usage, provider, model } = message as Record<string, unknown>;
-	if (role !== "assistant" || provider === AGY_PROVIDER) return undefined;
+	if (role !== "assistant" || provider === AGY_PROVIDER) return undefined; // agy usage sums a whole turn's steps
 	if (typeof usage !== "object" || usage === null || Array.isArray(usage)) return undefined;
 	const counts = usage as Record<string, unknown>;
 	const input = count(counts.input);
