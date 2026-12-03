@@ -432,6 +432,21 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(sync(true).code).toBe(0);
 	});
 
+	test("a torn bank companion is re-copied on the next --init (r40 F4)", () => {
+		put(join(source, "memories", "mnemopi", "banks", "b1", "meta.json"), '{"bank":"b1"}\n');
+		sync(true);
+		const dstMeta = join(target, "memories", "mnemopi", "banks", "b1", "meta.json");
+		expect(readFileSync(dstMeta, "utf8")).toBe('{"bank":"b1"}\n');
+		// Wedge the profile the way a killed copy would: a truncated companion behind a valid bank db.
+		writeFileSync(dstMeta, '{"ban');
+		const { code, lines } = sync(true);
+		expect(code).toBeGreaterThan(0);
+		expect(lines).toContain("copied memories/mnemopi (banks=1)");
+		expect(readFileSync(dstMeta, "utf8")).toBe('{"bank":"b1"}\n');
+		// The recovery converges: a second sync has nothing to do.
+		expect(sync(true).code).toBe(0);
+	});
+
 	test("a sync racing the owner's write waits out the lock instead of failing instantly (r38 F2)", async () => {
 		// A rollback-journal db: in WAL mode a reader never blocks on the writer, so the lock only bites here.
 		const srcDb = join(source, "memories", "mnemopi", "mnemopi.db");
@@ -544,6 +559,35 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(rows(join(dstDir, "banks", "b1", "mnemopi.db"))).toEqual(["bank-1"]);
 		expect(existsSync(join(dstDir, "mnemopi.db"))).toBe(false);
 		expect(readdirSync(dstDir).filter((name) => name.includes(".tmp-"))).toEqual([]);
+	});
+
+	test("a failed config.yml write keeps the old config and does not claim the copy (r40 F1)", async () => {
+		sync(true);
+		const dstConfig = join(target, "config.yml");
+		const old = readFileSync(dstConfig, "utf8");
+		// A changed source config, so the sync has a config write to attempt; every other file is already in sync.
+		put(join(source, "config.yml"), `extensions:\n  - ${source}/extensions/c\n`);
+		const script = join(root, "sync-config-under-limit.ts");
+		writeFileSync(
+			script,
+			`import { syncProfile } from ${JSON.stringify(join(import.meta.dir, "..", "src", "cli", "omp-sync.ts"))};\nconst [src, dst, userHome] = Bun.argv.slice(2);\ntry {\n\tsyncProfile({ source: src as string, target: dst as string, userHome: userHome as string });\n} catch (error) {\n\tconst partial = (error as { partialSyncResult?: unknown }).partialSyncResult;\n\tconsole.log(JSON.stringify(partial ?? null));\n\tprocess.exit(1);\n}\n`,
+		);
+		const child = Bun.spawn(
+			["/bin/sh", "-c", `ulimit -f 0; exec "${process.execPath}" "$@"`, "sh", script, source, target, userHome],
+			{ stdout: "pipe", stderr: "pipe" },
+		);
+		const [exitCode, out] = await Promise.all([
+			child.exited,
+			new Response(child.stdout).text(),
+			new Response(child.stderr).text(),
+		]);
+		expect(exitCode).toBe(1);
+		// The old config survives byte-for-byte, the partial record never claims the copy happened, and no
+		// temp file is left behind: the atomic write failed before the rename.
+		expect(readFileSync(dstConfig, "utf8")).toBe(old);
+		const partial = JSON.parse(out) as { changed: string[] };
+		expect(partial.changed).not.toContain("copied config.yml (agent paths rewritten)");
+		expect(readdirSync(target).filter((name) => name.includes(".tmp-"))).toEqual([]);
 	});
 
 	test("a live source journal file is not copied into a bank (r38 F1)", () => {
@@ -762,6 +806,17 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(code).toBe(0);
 		expect(readFileSync(join(target, "managed-skills", "m2", "SKILL.md"), "utf8")).toBe("m2 by bot\n");
 		expect(lines.some((l) => l.startsWith("warn managed-skills/m2: owner's SKILL.md differs"))).toBe(true);
+	});
+
+	test("a deleted source SKILL.md warns of the deletion, not a version tie (r40 F5)", () => {
+		sync(true);
+		rmSync(join(source, "managed-skills", "m1", "SKILL.md"));
+		const { code, lines } = sync();
+		expect(code).toBe(0);
+		// The profile copy is the only copy left, so it stays — but the warning names the deletion.
+		expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v1\n");
+		expect(lines.some((l) => l.startsWith("warn managed-skills/m1: owner's SKILL.md is gone"))).toBe(true);
+		expect(lines.some((l) => l.includes("differs but is not newer"))).toBe(false);
 	});
 
 	test("companion files sync too: added, edited and owner-deleted, with SKILL.md untouched (r29 F2)", () => {

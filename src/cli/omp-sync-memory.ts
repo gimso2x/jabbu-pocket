@@ -4,8 +4,9 @@
  */
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { writeFileAtomic } from "../ops/atomic-write";
 import { fsyncFile } from "../ops/backup-files";
 import { ensureRealDir, SKIPPED_NAME } from "./omp-sync-mirror";
 import type { SyncContext } from "./omp-sync-partial";
@@ -75,6 +76,23 @@ function vacuumInto(src: string, dst: string): void {
 	}
 }
 
+/** A bank companion (non-`.db`) file the profile is missing or holds torn: its bytes differ from the source. A
+ * companion copied by an older sync had no such check, so a torn one is re-copied on the next `--init` instead of
+ * surviving forever behind a valid bank db. */
+function companionDiffers(from: string, to: string): boolean {
+	for (const entry of readdirSync(from, { withFileTypes: true })) {
+		if (!entry.isFile() || entry.name.endsWith(".db") || /\.db-(?:wal|shm|journal)$/.test(entry.name)) continue;
+		if (SKIPPED_NAME.test(entry.name)) continue;
+		const dst = join(to, entry.name);
+		try {
+			if (!existsSync(dst) || !readFileSync(join(from, entry.name)).equals(readFileSync(dst))) return true;
+		} catch {
+			return true;
+		}
+	}
+	return false;
+}
+
 /** `--init` only: the owner's mnemopi memory (main db and `banks/`), copied once when the profile has none. A
  * destination db that fails `quick_check` counts as not initialised, so a profile wedged by a failed copy recovers
  * on the next `--init`; a valid destination db is never overwritten (it may hold bot-side memories). */
@@ -91,10 +109,12 @@ export function initMemory(source: string, target: string, ctx: SyncContext): vo
 		? readdirSync(banksDir, { withFileTypes: true }).filter((entry) => entry.isDirectory())
 		: [];
 	// A bank the profile has no usable db for yet: its directory may already exist from a partial copy, so the db
-	// file itself is the test, not the directory. A valid bank db is never overwritten.
+	// file itself is the test, not the directory. A valid bank db is never overwritten. A bank whose db is valid
+	// but whose companion is torn is revisited too, so the companion is re-copied (see `companionDiffers`).
 	const newBanks = banks.filter((bank) => {
 		const dstBankDb = join(dstDir, "banks", bank.name, "mnemopi.db");
-		return !existsSync(dstBankDb) || !dbValid(dstBankDb);
+		if (!existsSync(dstBankDb) || !dbValid(dstBankDb)) return true;
+		return companionDiffers(join(banksDir, bank.name), join(dstDir, "banks", bank.name));
 	});
 	if (!mainNeedsCopy && newBanks.length === 0) return;
 	// The `copied` line is recorded only after the copies succeed: a failed init's partial record must not claim
@@ -115,7 +135,7 @@ export function initMemory(source: string, target: string, ctx: SyncContext): vo
 				const dstBankDb = join(to, entry.name);
 				if (existsSync(dstBankDb) && dbValid(dstBankDb)) continue;
 				vacuumInto(join(from, entry.name), dstBankDb);
-			} else copyFileSync(join(from, entry.name), join(to, entry.name));
+			} else writeFileAtomic(join(to, entry.name), readFileSync(join(from, entry.name)));
 		}
 	}
 	// The main db last: its presence marks a finished init.
