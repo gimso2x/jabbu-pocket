@@ -14,21 +14,33 @@ interface PendingRefusalRestore {
 	reason: string;
 }
 
-/** Splits `"provider/id[:thinking]"` into model and optional thinking level while preserving colons inside model IDs (e.g. `:free`). */
+/**
+ * Splits `"provider/id[@vendor][:thinking]"` into model (preserving `@vendor` upstream route) and optional thinking
+ * level while preserving colons inside model IDs (e.g. `:free@vendor:auto`). Rejects malformed `@` routes.
+ */
 export function parseFallbackSelector(raw: string | undefined): { model: string; thinking?: string } | undefined {
 	if (raw === undefined) return undefined;
 	const trimmed = raw.trim();
 	const slash = trimmed.indexOf("/");
 	if (slash <= 0 || slash === trimmed.length - 1) return undefined;
+	let model = trimmed;
+	let thinking: string | undefined;
 	const colon = trimmed.lastIndexOf(":");
 	if (colon > slash) {
 		const suffix = trimmed.slice(colon + 1).toLowerCase();
 		if (THINKING_LEVELS.has(suffix)) {
-			const model = trimmed.slice(0, colon);
-			return model.length > slash + 1 ? { model, thinking: suffix } : undefined;
+			model = trimmed.slice(0, colon);
+			thinking = suffix;
 		}
 	}
-	return { model: trimmed };
+	if (model.length <= slash + 1) return undefined;
+	const at = model.indexOf("@");
+	if (at !== -1) {
+		if (at <= slash + 1 || at === model.length - 1) return undefined;
+		const vendor = model.slice(at + 1);
+		if (vendor.includes("@") || /[\s:]/.test(vendor)) return undefined;
+	}
+	return thinking === undefined ? { model } : { model, thinking };
 }
 
 /** Whether an omp `retry_fallback_applied` reason is a single-message classifier refusal or safety-filter block. */
