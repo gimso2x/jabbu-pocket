@@ -32,6 +32,10 @@ const PASSING = new Set(["success", "neutral", "skipped", "stale"]);
 const PAGE = 100;
 /** `filter=latest` can return well past 500 rows on a big matrix (cli/cli HEAD: 571); read up to 2000. */
 const PAGES_MAX = 20;
+/** The workflow file `requiredChecksOf` reads the required names from: a required name is judged against its runs. */
+const CI_WORKFLOW_PATH = ".github/workflows/ci.yml";
+/** Workflow runs of one commit read per page; the newest run of a workflow is on the first page. */
+const WORKFLOW_PAGES_MAX = 5;
 
 const rec = (value: unknown): Record<string, unknown> | undefined =>
 	typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
@@ -72,11 +76,52 @@ function stateOf(run: Record<string, unknown>): CiJob["state"] {
 	return PASSING.has(conclusion) ? "neutral" : "pending";
 }
 
+interface WorkflowSuite {
+	path: string;
+	runId: number;
+}
+
 /**
- * The verdict of `sha`: only GitHub Actions runs whose `head_sha` is `sha` count, the latest per name. `failure` =
- * a counted job failed; `pending` = one still runs, or a `required` name has no run; `none` = no run at all;
- * `success` = everything counted passed. With `required` only those names are counted; a required name is met by a
- * run of that name or by its matrix legs (`name (…)`).
+ * The check suite of every workflow run of `sha`, keyed by suite id (`check_suite_id` of the workflow-runs API;
+ * a check run's `check_suite.id` is the same id). `undefined` when the answer has no `workflow_runs` list — an
+ * answer shape this reader does not know — and the caller then judges without attribution, as before. A run the
+ * answer omits (`check_suite_id`/`path`/`id` not usable) is skipped: its suite cannot be placed, so it never
+ * decides which suite is current.
+ */
+async function workflowSuites(api: CiApi, repo: string, sha: string): Promise<Map<number, WorkflowSuite> | undefined> {
+	const suites = new Map<number, WorkflowSuite>();
+	let total: number | undefined;
+	for (let page = 1; page <= WORKFLOW_PAGES_MAX && (total === undefined || suites.size < total); page++) {
+		const body = rec(await api(`repos/${repo}/actions/runs?head_sha=${sha}&per_page=${PAGE}&page=${page}`));
+		if (body === undefined || !Array.isArray(body.workflow_runs) || typeof body.total_count !== "number") {
+			return undefined;
+		}
+		total ??= body.total_count;
+		if (body.workflow_runs.length === 0) break;
+		for (const raw of body.workflow_runs) {
+			const run = rec(raw);
+			if (
+				run === undefined ||
+				typeof run.check_suite_id !== "number" ||
+				typeof run.path !== "string" ||
+				typeof run.id !== "number"
+			) {
+				continue;
+			}
+			suites.set(run.check_suite_id, { path: run.path, runId: run.id });
+		}
+	}
+	return suites;
+}
+
+/**
+ * The verdict of `sha`: only GitHub Actions runs whose `head_sha` is `sha` count, the latest per (name, check
+ * suite) — a job name is scoped to its suite, so a same-named job of another workflow never decides the verdict.
+ * `failure` = a counted job failed; `pending` = one still runs, or a `required` name has no run; `none` = no run at
+ * all; `success` = everything counted passed. With `required` only those names are counted, judged against the
+ * current ci.yml suite (its newest workflow run; an older run's suite is superseded by a re-run): a name ci.yml
+ * never ran falls back to any current suite, so a `requiredChecks` name from another workflow still counts. A
+ * required name is met by a run of that name or by its matrix legs (`name (…)`).
  */
 export async function readCi(
 	api: CiApi,
@@ -84,27 +129,66 @@ export async function readCi(
 	sha: string,
 	opts: { required?: readonly string[] } = {},
 ): Promise<CiRead> {
-	const latest = new Map<string, { job: CiJob; conclusion: string }>();
-	for (const run of await checkRuns(api, repo, sha)) {
+	const runs = await checkRuns(api, repo, sha);
+	const suites = await workflowSuites(api, repo, sha);
+	// The newest run of each workflow is the current one; an older run's suite is superseded (a re-run replaces it).
+	const currentSuite = new Map<string, number>();
+	if (suites !== undefined) {
+		const newest = new Map<string, { suite: number; runId: number }>();
+		for (const [suite, info] of suites) {
+			const held = newest.get(info.path);
+			if (held === undefined || held.runId < info.runId) newest.set(info.path, { suite, runId: info.runId });
+		}
+		for (const [path, entry] of newest) currentSuite.set(path, entry.suite);
+	}
+	const ciSuite = currentSuite.get(CI_WORKFLOW_PATH);
+	/** A run whose suite cannot be placed (no `check_suite`, or no attribution at all) counts: fail open. */
+	const isCurrent = (suite: number | undefined): boolean =>
+		suites === undefined || suite === undefined || [...currentSuite.values()].includes(suite);
+	/** The entries a required name is judged by: its runs in the current ci.yml suite, else any current suite. */
+	const entriesFor = (
+		entries: readonly { job: CiJob; conclusion: string; suite: number | undefined }[],
+		name: string,
+	) => {
+		const matching = entries.filter((entry) => matchesRequired(entry.job.name, name));
+		if (ciSuite !== undefined) {
+			const inCi = matching.filter((entry) => entry.suite === ciSuite);
+			if (inCi.length > 0) return inCi;
+		}
+		return matching.filter((entry) => isCurrent(entry.suite));
+	};
+	const latest = new Map<string, { job: CiJob; conclusion: string; suite: number | undefined }>();
+	for (const run of runs) {
 		if (run.head_sha !== sha || rec(run.app)?.id !== GITHUB_ACTIONS_APP_ID) continue;
 		const name = safeText(String(run.name), 200);
 		const id = run.id as number;
-		const held = latest.get(name);
+		const suite = rec(run.check_suite)?.id;
+		const key = `${typeof suite === "number" ? suite : ""}\0${name}`;
+		const held = latest.get(key);
 		if (held !== undefined && held.job.id > id) continue;
 		const url = safeUrl(typeof run.html_url === "string" ? run.html_url : null);
 		const conclusion = typeof run.conclusion === "string" ? run.conclusion : "";
-		latest.set(name, { job: { name, state: stateOf(run), url, id }, conclusion });
+		latest.set(key, {
+			job: { name, state: stateOf(run), url, id },
+			conclusion,
+			suite: typeof suite === "number" ? suite : undefined,
+		});
 	}
-	const jobs = [...latest.values()].map((entry) => entry.job);
+	const entries = [...latest.values()];
+	/** Latest run per name per check suite. */
+	const jobs = entries.map((entry) => entry.job);
 	const required = opts.required ?? [];
-	const counted =
-		required.length === 0
-			? [...latest.values()]
-			: [...latest.values()].filter((e) => required.some((name) => matchesRequired(e.job.name, name)));
+	const countedSet = new Set<(typeof entries)[number]>();
+	if (required.length === 0) {
+		for (const entry of entries) if (isCurrent(entry.suite)) countedSet.add(entry);
+	} else {
+		for (const name of required) for (const entry of entriesFor(entries, name)) countedSet.add(entry);
+	}
+	const counted = [...countedSet];
 	const failed = counted
 		.filter((entry) => entry.job.state === "failure")
 		.map((entry) => ({ name: entry.job.name, conclusion: entry.conclusion, url: entry.job.url }));
-	const hasRequired = (name: string): boolean => [...latest.keys()].some((job) => matchesRequired(job, name));
+	const hasRequired = (name: string): boolean => entriesFor(entries, name).length > 0;
 	let verdict: CiVerdict;
 	if (jobs.length === 0) verdict = "none";
 	else if (failed.length > 0) verdict = "failure";
