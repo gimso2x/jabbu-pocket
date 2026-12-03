@@ -140,9 +140,9 @@ export async function resumeCommand(host: MailboxHost, arg: string, threadRef: s
 	const sessions = listSavedSessions(dirname(host.deps.sessionDirFor(originKey, 1)));
 	const driver = host.driver();
 	const current = driver ? (await driver.state()).sessionFile : undefined;
-	// agy keeps its conversation in agy itself (a pointer file here), never an omp `.jsonl`: there is no list to show.
+	// agy keeps its conversation in agy itself (a pointer file here), never an omp `.jsonl`: stale files are not resumable.
 	const sessionDir = store.getOrigin(originKey)?.sessionDir;
-	if (sessions.length === 0 && sessionDir !== undefined && existsSync(join(sessionDir, "agy-conversation.json")))
+	if (sessionDir !== undefined && existsSync(join(sessionDir, "agy-conversation.json")))
 		return `agy 세션은 저장된 세션 목록·이어가기를 지원하지 않습니다. 새로 시작하려면 \`${COMMAND_TEXT.new}\`를 쓰세요.`;
 	if (arg === "") {
 		const listed = sessions.slice(0, 10);
