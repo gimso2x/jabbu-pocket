@@ -14,6 +14,7 @@ import {
 	DEFAULT_MAX_LANES,
 	LaneCapError,
 	LaneInputError,
+	MAX_EVIDENCE_FILE_BYTES,
 	PROGRESS_INTERVAL_MS,
 } from "../src/lanes/manager-constants";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
@@ -1394,6 +1395,18 @@ describe("lane progress evidence", () => {
 			expect(reply).toContain(reason);
 		}
 		expect(h.store.getLane(lane.name)).toEqual(before);
+		h.close();
+	});
+
+	test("a file over the evidence cap is refused, not hashed", async () => {
+		const { h, lane, worktree } = await startedLane();
+		writeFileSync(join(worktree, "huge.log"), Buffer.alloc(MAX_EVIDENCE_FILE_BYTES + 1, "x"));
+		const reply = await h.manager.progress(lane.originKey, "suite green", { evidence: { file: "huge.log" } });
+		expect(reply).toStartWith("progress not recorded: ");
+		expect(reply).toContain(
+			`evidence.file is too large: huge.log (${MAX_EVIDENCE_FILE_BYTES + 1} bytes, max ${MAX_EVIDENCE_FILE_BYTES})`,
+		);
+		expect(h.store.getLane(lane.name)?.meta.milestone).toBeUndefined();
 		h.close();
 	});
 

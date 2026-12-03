@@ -71,6 +71,8 @@ export const REVIEW_FILE_SUFFIXES = [".diff", ".omp.yml", ".cwd"] as const;
 export const MAX_MILESTONE_CHARS = 300;
 /** Evidence entries a lane keeps (the newest); the files among them are copied when the lane's worktree goes. */
 export const MAX_LANE_EVIDENCE = 20;
+/** A file cited as progress evidence may be at most this big; larger files are refused, never hashed or copied. */
+export const MAX_EVIDENCE_FILE_BYTES = 10 * 1024 * 1024;
 export const MAX_BRIEF_CHARS = 16_000;
 
 /** The request itself is wrong (bad title or path); the message is shown to the owner. */
