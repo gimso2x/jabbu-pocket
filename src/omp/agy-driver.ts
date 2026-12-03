@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { AGY_THINKING_LEVELS } from "../config-agy";
 import type { AgyAccountEntry } from "./agy-account-pool";
 import { AgyAcpClient, acpSessionParams, resolveAgyExecutable } from "./agy-acp-client";
 import { type AcpConfigOption, AGY_PROVIDER, acpUsageOf, configOptionsOf, num, recordOf, str } from "./agy-acp-wire";
@@ -30,8 +31,6 @@ import { buildChildEnv } from "./env";
 
 export type AgyOmpDriverOptions = Switch.AgyOmpDriverOptions;
 // Antigravity CLI ACP child (`agy acp`) boundary per origin: initialize/load|new, prompt/update -> OmpFinal, rotate on usage_update.
-/** `thought_level` values of agy 1.5.16; a model may offer fewer, or none. */
-export const AGY_THINKING_LEVELS = ["low", "medium", "high", "xhigh"] as const;
 /** Share of the context window at which a conversation is rotated after its turn ends. */
 export const AGY_ROTATE_RATIO = 0.7;
 

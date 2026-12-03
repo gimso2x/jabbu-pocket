@@ -188,9 +188,14 @@ function checkHostRepos(configPath: string, value: unknown, field: string): Reco
 	const repos = asRecord(value);
 	if (repos === undefined) invalid(configPath, field);
 	const out: Record<string, string> = {};
+	const seen = new Set<string>();
 	for (const [localRepo, remoteRepo] of Object.entries(repos)) {
 		if (!isRecordsPath(localRepo) || !isRecordsPath(remoteRepo)) invalid(configPath, `${field}.${localRepo}`);
-		out[trimTrailing(localRepo)] = trimTrailing(remoteRepo as string);
+		// Two distinct keys that trim to one ("/srv/a" and "/srv/a/") would silently overwrite each other.
+		const local = trimTrailing(localRepo);
+		if (seen.has(local)) invalid(configPath, `${field}.${localRepo}`);
+		seen.add(local);
+		out[local] = trimTrailing(remoteRepo as string);
 	}
 	return out;
 }
