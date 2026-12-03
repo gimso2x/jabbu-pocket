@@ -48,6 +48,7 @@ export class GateSweep {
 		this.#lastGateSweepAt = now;
 		const { config, monoNow, clock } = this.#ctx.options;
 		const mono = monoNow !== undefined ? monoNow() : clock !== undefined ? now : undefined;
+		const unevaluated = new Set(this.#gateStates.keys());
 		for (const gate of collectGates({
 			homeDir: config.homeDir,
 			now,
@@ -57,6 +58,7 @@ export class GateSweep {
 			...(this.#ctx.options.hostLoad === undefined ? {} : { hostLoad: this.#ctx.options.hostLoad }),
 			...(this.#ctx.options.statfs === undefined ? {} : { statfs: this.#ctx.options.statfs }),
 		})) {
+			unevaluated.delete(gate.name);
 			// Nothing to judge (stamp or ledger missing): keep the previous state untouched so a deleted stamp never reads as recovery.
 			if (gate.state === "unknown") continue;
 			const previous = this.#gateStates.get(gate.name);
@@ -103,6 +105,12 @@ export class GateSweep {
 			} catch (error) {
 				this.#ctx.log.warn("gate_report_failed", { gate: gate.name, error: String(error) });
 			}
+		}
+		// A gate that stopped being evaluated leaves a dangling alerted incident: resolve it silently, no recovery DM.
+		for (const name of unevaluated) {
+			store.resolveAlertIncidents(`gate:${name}`);
+			this.#gateStates.delete(name);
+			this.#closeTold.delete(name);
 		}
 	}
 }
@@ -170,12 +178,9 @@ export class PendingDispatchSweep {
 			const oldest = stale
 				.filter((row) => row.originKey === originKey)
 				.reduce((a, b) => (a.createdAt <= b.createdAt ? a : b));
-			const state: PendingRetryState = {
-				at: now,
-				oldestId: oldest.platformMessageId,
-				failures: previous?.failures ?? 0,
-				sign: previous?.sign ?? "",
-			};
+			const state = previous ?? { at: now, oldestId: "", failures: 0, sign: "" };
+			state.at = now;
+			state.oldestId = oldest.platformMessageId;
 			this.#pendingRetries.set(originKey, state);
 			router
 				.mailbox(originKey)
@@ -197,7 +202,8 @@ export class PendingDispatchSweep {
 	#settlePendingRetry(originKey: string, state: PendingRetryState): void {
 		const store = this.#ctx.store;
 		if (store === undefined) return;
-		if (store.getInbound(state.oldestId)?.state !== "pending") {
+		const oldest = store.getInbound(state.oldestId);
+		if (oldest?.state !== "pending") {
 			if (state.failures > 0) store.resolveAlertIncidents(`dispatch:${originKey}`);
 			if (this.#pendingRetries.get(originKey) === state) this.#pendingRetries.delete(originKey);
 			return;
@@ -221,7 +227,6 @@ export class PendingDispatchSweep {
 			failures: state.failures,
 			count: incident.count,
 		});
-		const oldest = store.getInbound(state.oldestId);
 		const age = now - (oldest?.createdAt ?? now);
 		const notice = formatPendingDispatchNotice(originKey, age, redact(sign), incident.count);
 		void postOwnerNotice(this.#ctx, owner, `dispatch:${originKey}`, notice);
