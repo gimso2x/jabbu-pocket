@@ -234,6 +234,24 @@ describe("② compact and resume", () => {
 		expect(reply).not.toContain("저장된 세션이 없습니다");
 	});
 
+	test("stale omp sessions in an agy session dir are not offered: list and pick both get the guidance (r46 F3)", async () => {
+		await router.route(msg("hello"));
+		await router.mailbox(ORIGIN).sweepIdle();
+		writeSession("e1", "11111111-aaaa", "옛날 작업", 1_700_000_000);
+		writeSession("e2", "22222222-bbbb", "최근 작업", 1_800_000_000);
+		const sessionDir = store.getOrigin(ORIGIN)?.sessionDir;
+		if (sessionDir === undefined) throw new Error("origin not created");
+		mkdirSync(sessionDir, { recursive: true });
+		writeFileSync(join(sessionDir, "agy-conversation.json"), JSON.stringify({ conversationId: "c1" }));
+		const epochBefore = store.getOrigin(ORIGIN)?.epoch ?? 0;
+		expect(await send("/resume-jabbu")).toContain("agy 세션은 저장된 세션 목록·이어가기를 지원하지 않습니다");
+		expect(await send("/resume-jabbu 1")).toContain("agy 세션은 저장된 세션 목록·이어가기를 지원하지 않습니다");
+		// No stale session was pinned and no new epoch started: the owner is never told "이어갑니다" for a fresh start.
+		expect(store.getOrigin(ORIGIN)?.sessionFile).toBeNull();
+		expect(store.getOrigin(ORIGIN)?.epoch).toBe(epochBefore);
+		expect(lastDriver().calls.some((c) => c.startsWith("switchSession"))).toBe(false);
+	});
+
 	test("compact is refused while a turn runs", async () => {
 		driverOptions = { holdTurns: true };
 		await router.route(msg("long job"));
