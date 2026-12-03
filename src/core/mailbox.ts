@@ -160,8 +160,7 @@ const REASON_TAIL_CHARS = 1000;
  * Ledger cursor holding the epoch whose driver rotation is still owed its context: the durable half of
  * `#rotatedSession`, so a daemon restart between the rotation and the next turn keeps the flag.
  */
-const ROTATION_CURSOR_PREFIX = "rotation:";
-const rotationCursorKey = (originKey: string): string => `${ROTATION_CURSOR_PREFIX}${originKey}`;
+const rotationCursorKey = (originKey: string): string => `rotation:${originKey}`;
 
 function headTailReason(text: string): string {
 	const chars = [...text];
@@ -206,7 +205,7 @@ export class OriginMailbox {
 	readonly #turnEndWaiters: Array<() => void> = []; // `whenTurnEnds` callers, woken where the turn is dropped (final, exit, `/new`)
 	#acceptingDispatch = true; // cleared at shutdown (`stopDispatching`): pending rows stay pending, the drain awaits running turns only
 	#consecFailures = 0; // failed turns in a row; a completed turn resets it
-	readonly #mismatchNoticed = new Set<number>();
+	#lastMismatchEpoch: number | undefined;
 	#cache = new CacheMonitor();
 	#cacheNoticedAt: number | undefined;
 	#coldWarned: CacheBaseline | undefined;
@@ -1372,8 +1371,8 @@ export class OriginMailbox {
 		this.#sessionFile = check.actual;
 		if (check.mismatch) {
 			log.warn("session_resume_mismatch", { origin: originKey, expected: check.expected, actual: check.actual });
-			if (!this.#mismatchNoticed.has(origin.epoch)) {
-				this.#mismatchNoticed.add(origin.epoch);
+			if (origin.epoch !== this.#lastMismatchEpoch) {
+				this.#lastMismatchEpoch = origin.epoch;
 				this.#deps.onSessionMismatch?.({ originKey, threadRef, expected: check.expected, actual: check.actual });
 			}
 		}
