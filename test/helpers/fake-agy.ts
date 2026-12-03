@@ -525,6 +525,23 @@ lines.on("line", (line) => {
 				held = { id: message.id, onSignal: open, onCancel: open };
 				return;
 			}
+			const slowMs = Number(process.env.FAKE_AGY_SLOW_LOAD_MS ?? "");
+			if (slowMs > 0) {
+				// r47 D-F2: a large conversation replays slowly: stream updates while the load runs, so a
+				// silence timer that only `session/prompt` re-arms would fire before the load answers.
+				let elapsed = 0;
+				const tick = (): void => {
+					elapsed += 50;
+					update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "REPLAYED" } });
+					if (elapsed >= slowMs) {
+						open();
+						return;
+					}
+					setTimeout(tick, 50); // sleep-ok: replay pacing for the slow-load test, not a wait
+				};
+				setTimeout(tick, 50); // sleep-ok: replay pacing for the slow-load test, not a wait
+				return;
+			}
 			return open();
 		}
 		case "session/set_config_option": {
