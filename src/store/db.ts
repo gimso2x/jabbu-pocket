@@ -54,7 +54,6 @@ import {
 	type LaneSql,
 	type OriginRow,
 	type OriginSettings,
-	type OriginSql,
 	type RecallCandidate,
 	toDelivery,
 	toInbound,
@@ -309,9 +308,14 @@ export class Store {
 		return this.requireOrigin(originKey);
 	}
 
+	/** One row from a single-row query, converted, or undefined when it matches nothing. */
+	#row<Sql, Row>(sql: string, convert: (row: Sql) => Row, ...params: Array<string | number>): Row | undefined {
+		const row = this.db.query(sql).get(...params) as Sql | null;
+		return row ? convert(row) : undefined;
+	}
+
 	getOrigin(originKey: string): OriginRow | undefined {
-		const row = this.db.query("SELECT * FROM origins WHERE origin_key = ?").get(originKey) as OriginSql | null;
-		return row ? toOrigin(row) : undefined;
+		return this.#row("SELECT * FROM origins WHERE origin_key = ?", toOrigin, originKey);
 	}
 
 	/** Backfill watermark for a target (`ch:<channel>` / `thr:<channel>:<rootTs>`); undefined before the first pass. */
@@ -640,10 +644,7 @@ export class Store {
 	}
 
 	getInbound(platformMessageId: string): InboundRow | undefined {
-		const row = this.db
-			.query("SELECT * FROM inbound WHERE platform_message_id = ?")
-			.get(platformMessageId) as InboundSql | null;
-		return row ? toInbound(row) : undefined;
+		return this.#row("SELECT * FROM inbound WHERE platform_message_id = ?", toInbound, platformMessageId);
 	}
 
 	/**
@@ -669,12 +670,8 @@ export class Store {
 	/** Per-state inbound row counts (`GROUP BY`, `sending` counted as dispatched); /status counts without loading rows. */
 	countInboundByState(): Partial<Record<InboundState, number>> {
 		const counts: Partial<Record<InboundState, number>> = {};
-		for (const row of this.db.query(INBOUND_COUNT_SQL).all() as Array<{
-			state: InboundState;
-			n: number;
-		}>) {
+		for (const row of this.db.query(INBOUND_COUNT_SQL).all() as Array<{ state: InboundState; n: number }>)
 			counts[row.state] = row.n;
-		}
 		return counts;
 	}
 
@@ -772,12 +769,12 @@ export class Store {
 	 * dispatched to the parent channel's origin and is therefore invisible to the thread-reply session.
 	 */
 	getThreadRootInbound(threadRef: string, excludeMessageId: string): InboundRow | undefined {
-		const row = this.db
-			.query(
-				"SELECT * FROM inbound WHERE thread_ref = ? AND platform_message_id != ? AND state <> 'discarded' AND peer_user_id IS NULL ORDER BY inbound_id LIMIT 1",
-			)
-			.get(threadRef, excludeMessageId) as InboundSql | null;
-		return row === null ? undefined : toInbound(row);
+		return this.#row(
+			"SELECT * FROM inbound WHERE thread_ref = ? AND platform_message_id != ? AND state <> 'discarded' AND peer_user_id IS NULL ORDER BY inbound_id LIMIT 1",
+			toInbound,
+			threadRef,
+			excludeMessageId,
+		);
 	}
 
 	/**
@@ -903,6 +900,14 @@ export class Store {
 			.query("SELECT thread_ref FROM inbound WHERE origin_key = ? ORDER BY inbound_id DESC LIMIT 1")
 			.get(originKey) as { thread_ref: string } | undefined;
 		return row?.thread_ref;
+	}
+
+	/** Newest inbound row of an origin, without loading its whole history (rotation context reads only the latest). */
+	lastInbound(originKey: string): InboundRow | undefined {
+		const row = this.db
+			.query("SELECT * FROM inbound WHERE origin_key = ? ORDER BY inbound_id DESC LIMIT 1")
+			.get(originKey) as InboundSql | null;
+		return row ? toInbound(row) : undefined;
 	}
 
 	/**
@@ -1578,8 +1583,7 @@ export class Store {
 	// ---- deliveries ----
 
 	getDelivery(deliveryId: number): DeliveryRow | undefined {
-		const row = this.db.query("SELECT * FROM deliveries WHERE delivery_id = ?").get(deliveryId) as DeliverySql | null;
-		return row ? toDelivery(row) : undefined;
+		return this.#row("SELECT * FROM deliveries WHERE delivery_id = ?", toDelivery, deliveryId);
 	}
 
 	listDeliveries(filter: { originKey?: string; state?: DeliveryState } = {}): DeliveryRow[] {
@@ -1973,8 +1977,7 @@ export class Store {
 	}
 
 	getLaneBoardPost(id: number): LaneBoardPost | undefined {
-		const row = this.db.query("SELECT * FROM board_posts WHERE id = ?").get(id) as LaneBoardPostSql | null;
-		return row === null ? undefined : toLaneBoardPost(row);
+		return this.#row("SELECT * FROM board_posts WHERE id = ?", toLaneBoardPost, id);
 	}
 
 	/** Posts of `channel` after id `after`, oldest first, at most `limit`; `excludeAuthor`'s own posts left out. */
@@ -2059,18 +2062,15 @@ export class Store {
 	}
 
 	getLane(name: string): LaneRow | undefined {
-		const row = this.db.query("SELECT * FROM lanes WHERE name = ?").get(name) as LaneSql | null;
-		return row ? toLane(row) : undefined;
+		return this.#row("SELECT * FROM lanes WHERE name = ?", toLane, name);
 	}
 
 	getLaneByThread(threadRef: string): LaneRow | undefined {
-		const row = this.db.query("SELECT * FROM lanes WHERE thread_ref = ?").get(threadRef) as LaneSql | null;
-		return row ? toLane(row) : undefined;
+		return this.#row("SELECT * FROM lanes WHERE thread_ref = ?", toLane, threadRef);
 	}
 
 	getLaneByOrigin(originKey: string): LaneRow | undefined {
-		const row = this.db.query("SELECT * FROM lanes WHERE origin_key = ?").get(originKey) as LaneSql | null;
-		return row ? toLane(row) : undefined;
+		return this.#row("SELECT * FROM lanes WHERE origin_key = ?", toLane, originKey);
 	}
 
 	listLanes(filter: { status?: LaneStatus } = {}): LaneRow[] {
@@ -2131,10 +2131,14 @@ export class Store {
 		return this.requireLane(current.name);
 	}
 
+	/** A required row, or the store error for its absence. */
+	#requireRow<Row>(row: Row | undefined, code: "unknown_origin" | "not_found", id: string): Row {
+		if (row === undefined) throw new StoreError(code, id);
+		return row;
+	}
+
 	private requireLane(name: string): LaneRow {
-		const lane = this.getLane(name);
-		if (!lane) throw new StoreError("not_found", `lane ${name}`);
-		return lane;
+		return this.#requireRow(this.getLane(name), "not_found", `lane ${name}`);
 	}
 
 	// ---- lane reservations ----
@@ -2165,8 +2169,7 @@ export class Store {
 	}
 
 	getLaneReservation(id: number): LaneReservation | undefined {
-		const row = this.db.query("SELECT * FROM lane_reservations WHERE id = ?").get(id) as LaneReservationSql | null;
-		return row ? toLaneReservation(row) : undefined;
+		return this.#row("SELECT * FROM lane_reservations WHERE id = ?", toLaneReservation, id);
 	}
 
 	/** Reservations in any of `states`, oldest first. */
@@ -2199,21 +2202,15 @@ export class Store {
 	// ---- internals ----
 
 	private requireOrigin(originKey: string): OriginRow {
-		const origin = this.getOrigin(originKey);
-		if (!origin) throw new StoreError("unknown_origin", originKey);
-		return origin;
+		return this.#requireRow(this.getOrigin(originKey), "unknown_origin", originKey);
 	}
 
 	private requireInbound(platformMessageId: string): InboundRow {
-		const row = this.getInbound(platformMessageId);
-		if (!row) throw new StoreError("not_found", `inbound ${platformMessageId}`);
-		return row;
+		return this.#requireRow(this.getInbound(platformMessageId), "not_found", `inbound ${platformMessageId}`);
 	}
 
 	private requireDelivery(deliveryId: number): DeliveryRow {
-		const row = this.getDelivery(deliveryId);
-		if (!row) throw new StoreError("not_found", `delivery ${deliveryId}`);
-		return row;
+		return this.#requireRow(this.getDelivery(deliveryId), "not_found", `delivery ${deliveryId}`);
 	}
 
 	private selectDeliveries(where: string, params: (string | number)[]): DeliveryRow[] {
