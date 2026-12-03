@@ -2,6 +2,7 @@
  * The four task documents (context / spec / PROGRESS / outcome): renderers for the files the bot writes and parsers
  * for the files the agent edits. Renderer and parser live together so the format has one definition.
  */
+import { cutCodePointSafe } from "../channel/text";
 import { LANE_MODEL_TIERS, type LaneModelTier } from "../model-tiers";
 import { redact } from "../redact";
 import { localIso } from "../time";
@@ -278,7 +279,7 @@ export function renderContext(meta: TaskDocsMeta, spec: NewTaskSpec, original: s
 	return [
 		`# ${meta.taskId} 컨텍스트`,
 		"## 요청 원문",
-		original.trim().slice(0, MAX_ORIGINAL_CHARS),
+		cutCodePointSafe(original.trim(), MAX_ORIGINAL_CHARS),
 		"## 배경",
 		spec.background ?? "(없음)",
 		"## 가정",

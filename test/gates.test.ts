@@ -107,6 +107,99 @@ describe("collectGates", () => {
 			expect(diskGate({}, ["/gone"])).toEqual({ name: "disk_low", state: "closed", detail: "statfs=unavailable" });
 		});
 
+		test("disk_low: an open lane's repo joins the judged paths (r47 L-F4)", () => {
+			const gate = collectGates({
+				homeDir: home,
+				now,
+				laneRepos: ["/repo"],
+				statfs: statfs({ "/repo": [4, 100], [home]: [80, 100] }),
+			}).find((g) => g.name === "disk_low");
+			expect(gate).toEqual({ name: "disk_low", state: "open", detail: "path=/repo free_gib=4.0 pct=4" });
+			// An explicit diskPaths list still wins: lane repos do not leak into it.
+			expect(
+				collectGates({
+					homeDir: home,
+					now,
+					diskPaths: [home],
+					laneRepos: ["/repo"],
+					statfs: statfs({ "/repo": [4, 100], [home]: [80, 100] }),
+				}).find((g) => g.name === "disk_low"),
+			).toEqual({ name: "disk_low", state: "closed", detail: `path=${home} free_gib=80.0 pct=80` });
+		});
+
+		test("disk_low: open lanes' repos are read from the ledger; a closed lane's repo is not judged (r47 L-F4)", () => {
+			seedDb((db) => {
+				db.run("ALTER TABLE lanes ADD COLUMN meta TEXT NOT NULL DEFAULT '{}'");
+				db.run("ALTER TABLE lanes ADD COLUMN cwd TEXT NOT NULL DEFAULT ''");
+				db.run(
+					"INSERT INTO lanes (name, status, created_at, updated_at, meta, cwd) VALUES ('L-1', 'working', ?, ?, ?, ?)",
+					[now, now, JSON.stringify({ repo: "/repo" }), "/repo"],
+				);
+				// The closed lane's repo is tighter: if it were judged, the detail would name it.
+				db.run(
+					"INSERT INTO lanes (name, status, created_at, updated_at, meta, cwd) VALUES ('L-2', 'closed', ?, ?, ?, ?)",
+					[now, now, JSON.stringify({ repo: "/gone-repo" }), "/gone-repo"],
+				);
+			});
+			const gate = collectGates({
+				homeDir: home,
+				now,
+				statfs: statfs({ "/repo": [4, 100], "/gone-repo": [1, 100], [home]: [80, 100] }),
+			}).find((g) => g.name === "disk_low");
+			expect(gate).toEqual({ name: "disk_low", state: "open", detail: "path=/repo free_gib=4.0 pct=4" });
+		});
+
+		test("disk_low: a lane without meta.repo is judged by its cwd (r47 L-F4)", () => {
+			seedDb((db) => {
+				db.run("ALTER TABLE lanes ADD COLUMN meta TEXT NOT NULL DEFAULT '{}'");
+				db.run("ALTER TABLE lanes ADD COLUMN cwd TEXT NOT NULL DEFAULT ''");
+				db.run(
+					"INSERT INTO lanes (name, status, created_at, updated_at, meta, cwd) VALUES ('L-1', 'paused', ?, ?, ?, ?)",
+					[now, now, "{}", "/repo"],
+				);
+			});
+			const gate = collectGates({
+				homeDir: home,
+				now,
+				statfs: statfs({ "/repo": [1, 100], [home]: [80, 100] }),
+			}).find((g) => g.name === "disk_low");
+			expect(gate).toEqual({ name: "disk_low", state: "open", detail: "path=/repo free_gib=1.0 pct=1" });
+		});
+
+		test("disk_low: unparseable lane meta still falls back to the lane cwd (r47 L-F4)", () => {
+			seedDb((db) => {
+				db.run("ALTER TABLE lanes ADD COLUMN meta TEXT NOT NULL DEFAULT '{}'");
+				db.run("ALTER TABLE lanes ADD COLUMN cwd TEXT NOT NULL DEFAULT ''");
+				db.run(
+					"INSERT INTO lanes (name, status, created_at, updated_at, meta, cwd) VALUES ('L-1', 'working', ?, ?, ?, ?)",
+					[now, now, "not-json", "/repo"],
+				);
+			});
+			const gate = collectGates({
+				homeDir: home,
+				now,
+				statfs: statfs({ "/repo": [1, 100], [home]: [80, 100] }),
+			}).find((g) => g.name === "disk_low");
+			expect(gate).toEqual({ name: "disk_low", state: "open", detail: "path=/repo free_gib=1.0 pct=1" });
+		});
+
+		test("disk_low: only closed lanes means no lane repo is judged (r47 L-F4)", () => {
+			seedDb((db) => {
+				db.run("ALTER TABLE lanes ADD COLUMN meta TEXT NOT NULL DEFAULT '{}'");
+				db.run("ALTER TABLE lanes ADD COLUMN cwd TEXT NOT NULL DEFAULT ''");
+				db.run(
+					"INSERT INTO lanes (name, status, created_at, updated_at, meta, cwd) VALUES ('L-1', 'closed', ?, ?, ?, ?)",
+					[now, now, JSON.stringify({ repo: "/repo" }), "/repo"],
+				);
+			});
+			const gate = collectGates({
+				homeDir: home,
+				now,
+				statfs: statfs({ "/repo": [4, 100], [home]: [80, 100] }),
+			}).find((g) => g.name === "disk_low");
+			expect(gate).toEqual({ name: "disk_low", state: "closed", detail: `path=${home} free_gib=80.0 pct=80` });
+		});
+
 		test("AC-6: host_pressure opens at load15 >= 2 x cpus or MemAvailable under 5%, closed otherwise", () => {
 			expect(pressure(8, 4, MEMINFO(500_000))).toEqual({
 				name: "host_pressure",

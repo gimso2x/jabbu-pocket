@@ -1,4 +1,5 @@
 import { basename } from "node:path";
+import { errorText } from "../channel/text";
 import { parseChatOrigin } from "../core/origin-key";
 import { redact } from "../redact";
 import { checkUploadable } from "../safety/host-tools";
@@ -47,7 +48,10 @@ export async function handleUploadIpc(ctx: DaemonContext, request: Record<string
 				messageId: fileId,
 				...(threadId === undefined ? {} : { threadId }),
 			})
-			.catch(() => undefined);
+			.catch((error: unknown) => {
+				ctx.log.warn("permalink_failed", { origin, error: errorText(error) });
+				return undefined;
+			});
 		ctx.log.info("file_uploaded", {
 			origin,
 			file: basename(real),

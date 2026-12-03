@@ -64,6 +64,8 @@ export async function uploadCommand(args: string[], homeDir: string): Promise<nu
 		return response.ok === true ? 0 : 1;
 	}
 	if (response.ok === true && typeof response.fileId === "string") {
+		if (typeof response.url !== "string")
+			process.stderr.write(`upload: uploaded but the message link could not be built (fileId=${response.fileId})\n`);
 		const urlSuffix = typeof response.url === "string" ? ` url=${response.url}` : "";
 		process.stdout.write(`uploaded fileId=${response.fileId}${urlSuffix}\n`);
 		return 0;

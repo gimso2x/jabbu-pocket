@@ -76,6 +76,7 @@ export type LaneHarnessExtra = Partial<
 		| "rebaseGit"
 		| "landGit"
 		| "pidAlive"
+		| "attachStartedAt"
 		| "wikiNotes"
 		| "requestApproval"
 		| "prTools"

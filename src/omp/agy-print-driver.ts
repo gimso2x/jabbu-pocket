@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { treeSignaller } from "../core/terminate-tree";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../ops/atomic-write";
 import { oversizedLineBytes, resolveAgyExecutable, watchChildExit } from "./agy-acp-client";
+import { num, str } from "./agy-acp-wire";
 import { prepareAgyLogDir } from "./agy-log-prune";
 import { appendTurnChunk, resetTurnText } from "./agy-notice";
 import * as Quota from "./agy-quota";
@@ -39,8 +40,6 @@ type SharedOption = "agyExecutable" | "cwd" | "sessionDir" | "env" | "baseEnv" |
 /** `init` resolves with the conversation id (rejects when the child dies first); `ended`: stopped on purpose. */
 type ChildIo = { proc: Bun.Subprocess<"pipe", "pipe", "pipe">; init: PromiseWithResolvers<string> };
 type Child = ChildIo & { gone: Promise<void>; stderr: string; ended: boolean; ready: boolean };
-const str = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
-const num = (value: unknown): number | undefined => (typeof value === "number" ? value : undefined);
 const subscribe = <T>(set: Set<(value: T) => void>, listener: (value: T) => void) => {
 	set.add(listener);
 	return () => set.delete(listener);
@@ -133,7 +132,8 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 	async state(): Promise<Omp.OmpState> {
 		const idle = this.#turn === undefined;
 		const counts = { queuedMessageCount: this.#queued.length, messageCount: this.#entries.length };
-		return { sessionId: this.#conversationId ?? "", idle, settled: idle, ...counts, model: this.#model() };
+		const base = { sessionId: this.#conversationId ?? "", idle, settled: idle, ...counts, model: this.#model() };
+		return { ...base, ...(this.#conversationId === undefined ? {} : { sessionFile: this.#conversationId }) };
 	}
 	async entriesSince(since?: string): Promise<Omp.OmpEntries> {
 		if (since === undefined) return { entries: [...this.#entries], leafId: this.#entries.at(-1)?.id ?? null };

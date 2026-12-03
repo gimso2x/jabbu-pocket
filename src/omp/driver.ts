@@ -245,8 +245,9 @@ export interface OmpSessionDriver {
 	newSession(): Promise<{ cancelled: boolean }>;
 	/** Continue the newest session in this driver's `sessionDir` (or start a fresh one). */
 	openSession(): Promise<OmpOpenResult>;
-	/** Open a specific session file (`/resume-jabbu`). */
-	switchSession(sessionFile: string): Promise<{ cancelled: boolean }>;
+	/** Open a specific session file (`/resume-jabbu`). `resumed` reports whether the requested session was
+	 * actually resumed: false when the driver fell back to a fresh session (drivers that cannot tell omit it). */
+	switchSession(sessionFile: string): Promise<{ cancelled: boolean; resumed?: boolean }>;
 	/** Models omp can use (`provider/id`). */
 	availableModels(): Promise<string[]>;
 	/** Switch the session's model (not persisted to omp settings). Rejects for an unknown model. Returns `provider/id`. */

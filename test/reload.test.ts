@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Daemon } from "../src/daemon/daemon";
 import { LIVE_FIELDS, planReload, RESTART_FIELDS } from "../src/daemon/reload";
+import { reloadOnSighup } from "../src/daemon/run";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
@@ -206,6 +207,35 @@ describe("planReload", () => {
 		expect(removed.changed).toEqual(["costCap"]);
 		expect(removed.next.costCap).toBeUndefined();
 	});
+
+	test("r47 C-F7: reordering keys reports no change and no restart, live or restart-bound", () => {
+		const current = {
+			...home.config,
+			dashboard: { port: 8080, herdrWebUrl: "https://board.example.com" },
+			dispatchHosts: { wsl: { ssh: "wsl", workDir: "/srv/w" } },
+		};
+		const fresh = {
+			...home.config,
+			dashboard: { herdrWebUrl: "https://board.example.com", port: 8080 },
+			dispatchHosts: { wsl: { workDir: "/srv/w", ssh: "wsl" } },
+		};
+		const plan = planReload(current, fresh);
+		expect(plan.changed).toEqual([]);
+		expect(plan.restartRequired).toEqual([]);
+		expect(plan.cli).toEqual([]);
+		const nested = planReload(
+			{
+				...home.config,
+				dashboard: { port: 8080, usageLimits: { omp: [["omp", "--x"]], agy: ["agy"] } },
+			},
+			{
+				...home.config,
+				dashboard: { usageLimits: { agy: ["agy"], omp: [["omp", "--x"]] }, port: 8080 },
+			},
+		);
+		expect(nested.changed).toEqual([]);
+		expect(nested.restartRequired).toEqual([]);
+	});
 });
 
 test("jabbu-pocket reload applies a live field and refreshes last-good; an invalid file keeps the running config", async () => {
@@ -251,6 +281,46 @@ test("jabbu-pocket reload applies a live field and refreshes last-good; an inval
 	expect(readFileSync(lastGood, "utf8")).not.toContain("not json"); // a failed reload never becomes the rollback target
 });
 
+/** Boots a daemon on `home.config` for the reload tests below (same shape as the main reload test). */
+async function bootDaemonForReload(): Promise<void> {
+	const transport = new WaitingDiscordTransport();
+	const clock = { now: () => Date.now() };
+	const sessions = new FakeSessionStore();
+	daemon = new Daemon({
+		...daemonTestOptions(),
+		config: home.config,
+		channels: [discordBinding(transport)],
+		clock,
+		log: createLogger({ sink: () => undefined, clock, redact }),
+		ompVersion: "omp-test 0",
+		bootId: "boot-reload",
+		sweepMs: 3_600_000,
+		gateSweepMs: 0,
+		taskSweepMs: 0,
+		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+	});
+	await daemon.start();
+}
+
+test("r47 C-F4: reload succeeds when the token file's permissions drifted after boot", async () => {
+	await bootDaemonForReload();
+	chmodSync(join(home.dir, "secrets/discord-bot-token"), 0o644);
+	patchConfig({ recallEnabled: false });
+	const reloaded = await runMain(home.dir, ["reload"]);
+	expect(reloaded.code).toBe(0);
+	expect(reloaded.stdout).toBe("config_reloaded changed=recallEnabled restart_required=- cli=-\n");
+});
+
+test("r47 C-F5: reload prints new config warnings on a second line, keeping the first line's shape", async () => {
+	await bootDaemonForReload();
+	patchConfig({ recallEnabled: false, recorrdsRepo: "/r/records" });
+	const reloaded = await runMain(home.dir, ["reload"]);
+	expect(reloaded.code).toBe(0);
+	expect(reloaded.stdout).toBe(
+		"config_reloaded changed=recallEnabled restart_required=- cli=-\nconfig_warnings: recorrdsRepo (unknown_key)\n",
+	);
+});
+
 test("r45 F2: a reload refused by an old daemon names its version instead of blaming the config", async () => {
 	const server = fakeDaemon(home.dir, { ok: false, error: "unknown op", version: "0.1.0" });
 	try {
@@ -260,6 +330,54 @@ test("r45 F2: a reload refused by an old daemon names its version instead of bla
 	} finally {
 		server.stop(true);
 	}
+});
+
+test("a throw after the config swap reports a partial reload: the new config stays live and last-good is not refreshed", async () => {
+	const lines: string[] = [];
+	const clock = { now: () => Date.now() };
+	const sessions = new FakeSessionStore();
+	const log = createLogger({ sink: (line) => void lines.push(line), clock, redact });
+	daemon = new Daemon({
+		...daemonTestOptions(),
+		config: home.config,
+		channels: [discordBinding(new WaitingDiscordTransport())],
+		clock,
+		log,
+		ompVersion: "omp-test 0",
+		bootId: "boot-reload-partial",
+		sweepMs: 3_600_000,
+		gateSweepMs: 0,
+		taskSweepMs: 0,
+		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+	});
+	await daemon.start();
+	const running = daemon;
+	const lastGood = join(home.dir, "config.json.last-good");
+	const before = readFileSync(lastGood, "utf8");
+	patchConfig({ recallEnabled: false });
+	const store = running.store;
+	const setLogChannel = store.setLogChannel.bind(store);
+	store.setLogChannel = () => {
+		throw new Error("store closed");
+	};
+	try {
+		expect(running.reloadConfig("ipc")).toEqual({ ok: false, error: "store closed", partial: true });
+		expect(() => reloadOnSighup(running, log)).not.toThrow();
+		const partial = lines.filter((line) => line.includes("event=config_reload_partial"));
+		expect(partial).toHaveLength(2);
+		expect(partial[0]).toContain("field=logChannelId");
+		expect(partial[0]).toContain("store closed");
+		const cli = await runMain(home.dir, ["reload"]);
+		expect(cli.code).toBe(1);
+		expect(cli.stderr).toContain(
+			"reload partially applied: store closed — check the running config; restart to apply cleanly",
+		);
+		expect(readFileSync(lastGood, "utf8")).toBe(before); // the half-applied file never becomes the rollback target
+	} finally {
+		store.setLogChannel = setLogChannel;
+	}
+	// The swap already happened: the running config is the new one, so reloading the same file changes nothing.
+	expect(running.reloadConfig("ipc")).toMatchObject({ ok: true, changed: [] });
 });
 
 describe("peer bot policy reload", () => {

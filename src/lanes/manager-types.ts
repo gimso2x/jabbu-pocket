@@ -68,6 +68,8 @@ export interface LaneManagerDeps {
 	session: LaneSessionOps;
 	/** Whether the attaching CLI process still lives (test seam; default signal 0 on this machine). */
 	pidAlive?: (pid: number) => boolean;
+	/** Start time of the attaching CLI process, for the pid-reuse check (test seam; default the `/proc` read). */
+	attachStartedAt?: (pid: number) => number | undefined;
 	maxLanes?: number;
 	/** Freeze switch (`<home>/FROZEN`): while it returns a state no lane starts. */
 	frozen?: () => FreezeState | undefined;

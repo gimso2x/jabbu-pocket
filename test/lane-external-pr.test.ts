@@ -16,7 +16,16 @@ import { Daemon } from "../src/daemon/daemon";
 import { buildLaneOutcomeCard, laneHoldActionId, lanePublishActionId, parseLaneActionId } from "../src/lanes/card";
 import { EXTERNAL_PR_LANE, laneLandBlockers } from "../src/lanes/land";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
-import { defaultPrTools, type ProcResult, type ProcRunner, type PrTools, publishPr, readPrBody } from "../src/lanes/pr";
+import {
+	defaultPrTools,
+	type ProcResult,
+	type ProcRunner,
+	type PrTools,
+	parseExternalPrInput,
+	publishPr,
+	readPrBody,
+	resolvePushTarget,
+} from "../src/lanes/pr";
 import type { LaneMeta, LaneRow } from "../src/lanes/status";
 import { parsePrCommand } from "../src/lanes/trigger";
 import { createLogger } from "../src/log";
@@ -713,6 +722,59 @@ describe("LaneManager external PR publish", () => {
 		s.h.close();
 	});
 
+	test("r47 F2: a PR closed between plan and approval is not pushed", async () => {
+		const flip: { run: (() => void) | undefined } = { run: undefined };
+		const ap = approvals(async () => {
+			flip.run?.();
+			return "approved";
+		});
+		const s = await closedExternal(ap.fn);
+		const baseSha = headOf(s.repo, s.base);
+		git(s.repo, "push", "-q", "fork", `${baseSha}:refs/heads/feature-x`);
+		const open = prJson(5, "feature-x", baseSha, LOGIN, s.base);
+		s.gh.state.view = { 5: open };
+		flip.run = () => {
+			s.gh.state.view = { 5: { ...open, state: "CLOSED" } };
+		};
+		expect(await s.h.manager.attachExternalPr(s.lane.name, { prNumber: 5 })).toMatchObject({ handled: true });
+		await publish(s);
+		expect(prOf(s)).toMatchObject({ state: "failed" });
+		expect(prOf(s)?.reason).toContain("열려 있는");
+		expect(refOf(s.fork, "refs/heads/feature-x")).toBe(baseSha);
+		expect(s.gitRec.pushes()).toEqual([]);
+		expect(s.gh.creates()).toEqual([]);
+		s.h.close();
+	});
+
+	test("r47 F4: an own PR on a `feature+fix` head branch is adopted", async () => {
+		const s = await closedExternal(approvals("approved").fn);
+		const baseSha = headOf(s.repo, s.base);
+		git(s.repo, "push", "-q", "fork", `${baseSha}:refs/heads/feature+fix`);
+		s.gh.state.mine = [prJson(5, "feature+fix", baseSha, LOGIN, s.base)];
+		await publish(s);
+		expect(refOf(s.fork, "refs/heads/feature+fix")).toBe(s.sha);
+		expect(s.gh.creates()).toEqual([]);
+		expect(s.h.store.getLane(s.lane.name)?.meta.pr).toMatchObject({
+			state: "published",
+			url: `https://github.com/${UPSTREAM}/pull/5`,
+		});
+		s.h.close();
+	});
+
+	test("r47 F5: a push remote pointing at another fork is refused without a push or an approval", async () => {
+		const ap = approvals("approved");
+		const s = await closedExternal(ap.fn, {
+			pushRemote: "other",
+			prep: (repo) => git(repo, "remote", "add", "other", "https://github.com/someone-else/proj.git"),
+		});
+		await publish(s);
+		expect(prOf(s)).toMatchObject({ state: "failed" });
+		expect(prOf(s)?.reason).toContain("포크가 아님");
+		expect(s.gitRec.pushes()).toEqual([]);
+		expect(ap.asked).toEqual([]);
+		s.h.close();
+	});
+
 	test("⑭ two candidate PRs: failed naming them; after `!pr <번호>` that PR is updated", async () => {
 		const s = await closedExternal(approvals("approved").fn);
 		const baseSha = headOf(s.repo, s.base);
@@ -842,6 +904,71 @@ describe("publishPr", () => {
 	});
 });
 
+describe("parseExternalPrInput", () => {
+	test("r47 F4: branch names git accepts (+, @, Hangul) pass; names git rejects fail", () => {
+		for (const branch of ["feature+fix", "a@b", "기능/수정", "a.b/c-d_e", "main"]) {
+			expect(parseExternalPrInput({ repo: "o/r", branch }), branch).toMatchObject({ ok: true });
+		}
+		for (const branch of ["a//b", "a.", "a/", "a.lock/x", "x.lock", "a..b", "HEAD", "-x", "a b"]) {
+			expect(parseExternalPrInput({ repo: "o/r", branch }), branch).toMatchObject({ ok: false });
+		}
+		// base follows the same rule, including the HEAD refusal (r46 F6).
+		expect(parseExternalPrInput({ repo: "o/r", base: "HEAD" })).toMatchObject({ ok: false });
+		expect(parseExternalPrInput({ repo: "o/r", base: "main" })).toMatchObject({ ok: true });
+	});
+});
+
+describe("resolvePushTarget", () => {
+	const toolsFor = (url: string | undefined): PrTools => ({
+		git: async (argv) =>
+			argv[0] === "remote" && argv[1] === "get-url"
+				? url === undefined
+					? { code: 1, stdout: "", stderr: "no such remote" }
+					: { code: 0, stdout: `${url}\n`, stderr: "" }
+				: { code: 1, stdout: "", stderr: `unexpected git ${argv.join(" ")}` },
+		gh: async (argv) =>
+			argv[0] === "api"
+				? { code: 0, stdout: `${LOGIN}\n`, stderr: "" }
+				: { code: 1, stdout: "", stderr: `unexpected gh ${argv.join(" ")}` },
+	});
+	const target = (pushRemote: string, url: string | undefined) =>
+		resolvePushTarget(toolsFor(url), {
+			repoDir: "/tmp",
+			externalPr: {
+				repo: UPSTREAM,
+				base: "main",
+				bodyFile: "pr-body.md",
+				title: "t",
+				branch: "pr/x",
+				pushRemote,
+			},
+			signal: new AbortController().signal,
+		});
+
+	test("r47 F5: a named push remote at the login's fork is accepted; another fork or repo is refused", async () => {
+		await expect(target("fork", "https://github.com/me/proj.git")).resolves.toMatchObject({
+			ok: true,
+			value: { remote: "fork", fork: false },
+		});
+		await expect(target("other", "https://github.com/someone-else/proj.git")).resolves.toMatchObject({
+			ok: false,
+			reason: expect.stringContaining("포크가 아님"),
+		});
+		await expect(target("other", "https://github.com/me/other.git")).resolves.toMatchObject({
+			ok: false,
+			reason: expect.stringContaining("포크가 아님"),
+		});
+	});
+
+	test("r47 F5: a non-GitHub push remote URL cannot be placed, so the check skips it (test harness local paths)", async () => {
+		await expect(target("fork", "/tmp/somewhere/fork")).resolves.toMatchObject({ ok: true });
+		await expect(target("gone", undefined)).resolves.toMatchObject({
+			ok: false,
+			reason: expect.stringContaining("저장소에 없습니다"),
+		});
+	});
+});
+
 describe("readPrBody", () => {
 	const mkfifo = (path: string): void => {
 		expect(Bun.spawnSync(["mkfifo", path]).exitCode).toBe(0);
@@ -869,5 +996,13 @@ describe("readPrBody", () => {
 			ok: false,
 			reason: expect.stringContaining("본문 파일 없음"),
 		});
+	});
+});
+
+describe("parseExternalPrInput", () => {
+	test("r46 F6: HEAD is refused as base/branch (git refuses it as a branch name)", () => {
+		expect(parseExternalPrInput({ repo: "o/r", branch: "HEAD" })).toMatchObject({ ok: false });
+		expect(parseExternalPrInput({ repo: "o/r", base: "HEAD" })).toMatchObject({ ok: false });
+		expect(parseExternalPrInput({ repo: "o/r", branch: "main" })).toMatchObject({ ok: true });
 	});
 });

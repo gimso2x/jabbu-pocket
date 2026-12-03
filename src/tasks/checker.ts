@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { cutCodePointSafe } from "../channel/text";
 import { classifyLaneCompletion, type IntegrityRefusal } from "../lanes/integrity";
 import type { OldBlockAt } from "../lanes/old-block-lookup";
 import { redactThenClip } from "../redact";
@@ -73,8 +74,6 @@ export type TaskChecksRun = { deferred: string; head?: string } | { head: string
 export interface TaskChecksPending {
 	pending: string;
 }
-
-const CHECK_DETAIL_MAX = 120;
 
 /** Every check signal of the registered criteria; a malformed block becomes one signal that fails when run. */
 export function taskChecksOf(snapshot: readonly AcceptanceItem[]): TaskCheckRequest[] {
@@ -266,7 +265,7 @@ export async function checkTask(input: CheckInput): Promise<TaskJudgement> {
 		else {
 			checkRun = run;
 			for (const check of run.results.filter((result) => !result.ok))
-				problems.push(`check ${check.id} 실패: ${check.detail.slice(0, CHECK_DETAIL_MAX)}`);
+				problems.push(`check ${check.id} 실패: ${cutCodePointSafe(check.detail, 120)}`);
 		}
 	}
 

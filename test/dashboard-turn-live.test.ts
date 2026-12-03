@@ -279,6 +279,35 @@ describe("live routes", () => {
 		}
 	});
 
+	test("AC-7: a failing live read is heard by onError (stream and one-shot) while the client still sees daemon_unreachable", async () => {
+		const heard: unknown[] = [];
+		const scheduler = new ManualScheduler();
+		const subscribers = new Subscribers();
+		const base = serve({
+			live: async () => {
+				throw new Error("ENOENT jabbu.sock");
+			},
+			liveSchedule: scheduler.schedule,
+			onLiveSubscribers: subscribers.hear,
+			onError: (error) => {
+				heard.push(error);
+			},
+		});
+		const client = await LiveStream.open(base);
+		await subscribers.reach(1);
+		scheduler.runNext();
+		expect(await client.next()).toEqual({ live: null, error: "daemon_unreachable" });
+		expect(heard).toHaveLength(1);
+		expect(String((heard[0] as Error).message)).toContain("ENOENT jabbu.sock");
+		await client.close();
+
+		const down = await fetch(`${base}/api/thread/live?origin=${encodeURIComponent(ORIGIN)}`);
+		expect(down.status).toBe(503);
+		expect(await down.json()).toEqual({ error: "daemon_unreachable" });
+		expect(heard).toHaveLength(2);
+		expect(String((heard[1] as Error).message)).toContain("ENOENT jabbu.sock");
+	});
+
 	test("AC-7: the events path rejects malformed origins and caps distinct origins at 32", async () => {
 		const scheduler = new ManualScheduler();
 		const counts = new Map<string, number>();

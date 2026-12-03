@@ -739,11 +739,20 @@ describe("레코드 상태: blocked·held·rework는 스위퍼가 만지지 않�
 		await w.poll(10 * 60_000);
 		expect(w.record(row.taskId)?.state).toBe("held");
 		expect(w.record(row.taskId)?.prLand.pushedAt).toBe(startedAt);
+		// r46 F2: a held landing resumes with fresh failure budgets, not the stale ones it was held with.
+		const held = w.record(row.taskId);
+		if (held === null) throw new Error("no record");
+		w.daemon.store.tasks.setLand(row.taskId, {
+			...held,
+			prLand: { ...held.prLand, readFails: 2, bounces: 2 },
+		});
 		w.advance(5 * 60_000);
 		await w.clickMerge(row.taskId);
 		expect(w.record(row.taskId)).toMatchObject({ state: "active", prLand: { step: "pr-created", pushedSha: sha } });
 		expect(w.record(row.taskId)?.prLand.pushedAt).toBe(w.clock.now());
 		expect(w.record(row.taskId)?.prLand.pushedAt).toBeGreaterThan(startedAt);
+		expect(w.record(row.taskId)?.prLand.readFails).toBe(0);
+		expect(w.record(row.taskId)?.prLand.bounces).toBe(0);
 		expect(w.fake.callsOf("gh", "pr", "create")).toHaveLength(1);
 	});
 

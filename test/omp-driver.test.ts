@@ -476,6 +476,26 @@ test("ExtensionUiTap: close() aborts every waiting answer (the child is gone)", 
 	expect(live.replies).toEqual([]);
 });
 
+test("ExtensionUiTap: a prompt that never answers leaves no command_output for the next prompt (r47 D-F5)", () => {
+	const outputs: Array<{ id: string; output: string }> = [];
+	const tap = new ExtensionUiTap(
+		() => {},
+		() => {},
+		undefined,
+		(id, output) => outputs.push({ id, output }),
+	);
+	// First prompt runs a local command, then its response never arrives (timeout): no response frame
+	// splices the buffer, and endPrompt only clears notices.
+	tap.beginPrompt();
+	tap.frame({ type: "command_output", text: "Usage: 12 requests" });
+	tap.endPrompt();
+	// The next prompt starts with an empty buffer: its answer is its own output only.
+	tap.beginPrompt();
+	tap.frame({ type: "command_output", text: "Cost: $0.10" });
+	tap.frame({ type: "response", id: "req_2", command: "prompt", success: true, data: { agentInvoked: false } });
+	expect(outputs).toEqual([{ id: "req_2", output: "Cost: $0.10" }]);
+});
+
 /** A driver over a fake peer, with its finals, warn log lines and a barrier that proves earlier stdout was read. */
 async function startPeerDriver(peer = new FakeOmpPeer(), extra: Partial<RpcOmpDriverOptions> = {}) {
 	const dir = tempDir("jabbu-peer-");

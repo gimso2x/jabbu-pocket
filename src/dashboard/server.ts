@@ -59,15 +59,11 @@ export interface DashboardServerOptions {
 	cardTrace?: (card: BoardCard) => TurnTrace;
 	/** `api/job/trace?name=<name>`: a background job's last turn waterfall (read per request); absent = 404 `trace_disabled`. */
 	jobTrace?: (name: string) => TurnTrace;
-	/**
-	 * `api/thread/conversation?origin=<key>[&before=<cursor>]`: one conversation's omp session, masked (read per
-	 * request, never cached); absent = 404 `conversation_disabled`.
-	 */
+	/** `api/thread/conversation?origin=<key>[&before=<cursor>]`: one conversation's omp session, masked (read per
+	 * request, never cached); absent = 404 `conversation_disabled`. */
 	conversation?: (originKey: string, before?: string) => ThreadConversation;
-	/**
-	 * `api/monitor/detail?id=<monitor id>`: one monitor's masked instruction, procedure file heads and last runs (read
-	 * per request, never cached); absent = 404 `monitor_detail_disabled`.
-	 */
+	/** `api/monitor/detail?id=<monitor id>`: one monitor's masked instruction, procedure file heads and last runs
+	 * (read per request, never cached); absent = 404 `monitor_detail_disabled`. */
 	monitorDetail?: (id: string) => MonitorDetail;
 	/**
 	 * `api/diff?lane=<name>` or `?task=<id>`: the change the owner is about to merge, masked and size-capped (read per
@@ -180,7 +176,7 @@ interface LiveChannel {
  */
 function liveFanout(
 	live: (originKey: string) => Promise<LiveView | null>,
-	options: Pick<DashboardServerOptions, "liveSchedule" | "onLiveSubscribers">,
+	options: Pick<DashboardServerOptions, "liveSchedule" | "onLiveSubscribers" | "onError">,
 ): { add(originKey: string, send: (chunk: string) => void): () => void; canAdd(originKey: string): boolean } {
 	const channels = new Map<string, LiveChannel>();
 	const schedule =
@@ -203,7 +199,8 @@ function liveFanout(
 			const view = await live(originKey);
 			said = view === null ? "null" : `${view.inboundId}:${view.seq}`;
 			body = { live: view };
-		} catch {
+		} catch (error) {
+			options.onError?.(error);
 			said = "error";
 			body = { live: null, error: "daemon_unreachable" };
 		}
@@ -268,7 +265,7 @@ export function startDashboardServer(options: DashboardServerOptions): Server<un
 	const boardPanel = (): BoardPanel => panel() ?? { ok: false, error: "board_disabled" };
 	const fanout = board === undefined ? undefined : boardFanout(board, boardPanel);
 	const live = options.live === undefined ? undefined : liveFanout(options.live, options);
-	const webRouter = webDashboardRouter(options.web, COMMON_HEADERS, eventStream);
+	const webRouter = webDashboardRouter(options.web, COMMON_HEADERS, eventStream, options.onError);
 	const heard = (kind: string, detail?: string): void => {
 		try {
 			options.onRequest?.(kind, detail);
@@ -349,7 +346,8 @@ export function startDashboardServer(options: DashboardServerOptions): Server<un
 			}
 			try {
 				return jsonReply({ live: await options.live(origin) }, 200, head);
-			} catch {
+			} catch (error) {
+				options.onError?.(error);
 				return jsonReply({ error: "daemon_unreachable" }, 503, head);
 			}
 		}

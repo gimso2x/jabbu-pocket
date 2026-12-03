@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { errorText, oneLine } from "../channel/text";
 import type { LiveView } from "../core/live-turn";
 import { parseChatOrigin } from "../core/origin-key";
 import { DEFAULT_APP_DATA_PREFIX } from "../omp/agy-account-pool";
@@ -89,9 +90,16 @@ export async function readThreadLive(
 	const target = resolvePeerOrigin(homeDir, originKey, peers);
 	if (target === undefined) return null;
 	return gatedLive(target.homeDir, target.originKey, async () => {
-		const answer = await ask(join(target.homeDir, "jabbu.sock"), { op: "live", origin: target.originKey }, 800);
+		let answer: unknown;
+		try {
+			answer = await ask(join(target.homeDir, "jabbu.sock"), { op: "live", origin: target.originKey }, 800);
+		} catch (error) {
+			throw new Error(`daemon live op failed: ${oneLine(errorText(error), 120)}`, { cause: error });
+		}
 		if (typeof answer !== "object" || answer === null || !("ok" in answer) || answer.ok !== true) {
-			throw new Error("daemon live op failed");
+			const daemonError =
+				isRecord(answer) && typeof answer.error === "string" ? oneLine(errorText(answer.error), 120) : "";
+			throw new Error(daemonError === "" ? "daemon live op failed" : `daemon live op failed: ${daemonError}`);
 		}
 		return "live" in answer ? (answer.live as LiveView | null) : null;
 	});

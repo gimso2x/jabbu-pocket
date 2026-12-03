@@ -159,6 +159,22 @@ describe("readDiff", () => {
 		expect(all.files.reduce((n, f) => n + f.hunks.length, 0)).toBeLessThanOrEqual(DIFF_TOTAL_MAX);
 	});
 
+	test("a git failure names the repo, the refs and git's own first stderr line", async () => {
+		const { repo, base } = fixture();
+		const sha = "0".repeat(40);
+		addLane("broken", { repo, baseBranch: base, sha });
+		let thrown: unknown;
+		try {
+			await readDiff(home.dir, { lane: "broken" });
+		} catch (error) {
+			thrown = error;
+		}
+		expect(thrown).toBeInstanceOf(Error);
+		const message = (thrown as Error).message;
+		expect(message).toContain(`merge-base failed in ${repo} (refs/heads/${base}..${sha}):`);
+		expect(message).toContain("fatal:");
+	});
+
 	test("misses: no claim, gone branch, remote task, unknown names", async () => {
 		const { repo } = fixture();
 		addLane("early", { repo, baseBranch: "main" });

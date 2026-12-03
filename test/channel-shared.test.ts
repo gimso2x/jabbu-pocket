@@ -113,6 +113,26 @@ describe("recordPeerInbound", () => {
 		});
 		expect(await run({ dropped: "peer_hop_cap" })).toMatchObject({ notices: 0 });
 	});
+
+	test("a failed cap notice re-arms the core, a posted one does not", async () => {
+		const failed: string[] = [];
+		let posted = false;
+		const sink = core({
+			onPeerInbound: () => ({ dropped: "peer_hop_cap", notice: true }),
+			onPeerNoticeFailed: (threadRef) => failed.push(threadRef),
+		});
+		const drop = (): IngestOutcome => "dropped";
+		const notice = async () => posted;
+		expect(await recordPeerInbound(sink, recordingLog(), inbound, { turns: 3, windowMinutes: 30 }, drop, notice)).toBe(
+			"dropped",
+		);
+		expect(failed).toEqual(["C1:1.0"]);
+		posted = true;
+		expect(await recordPeerInbound(sink, recordingLog(), inbound, { turns: 3, windowMinutes: 30 }, drop, notice)).toBe(
+			"dropped",
+		);
+		expect(failed).toEqual(["C1:1.0"]); // still one: a posted notice does not re-arm
+	});
 });
 
 test("resolveThreadLinks swaps each token for a link and drops one whose permalink fails", async () => {

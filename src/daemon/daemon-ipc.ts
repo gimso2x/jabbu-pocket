@@ -33,9 +33,8 @@ async function laneAttachIpc(ctx: DaemonContext, request: Record<string, unknown
 	if (typeof lane !== "string") return { ok: false, error: `${String(request.op)} needs a lane string` };
 	if (request.op === "lane_attach") {
 		const pid = request.pid;
-		if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) {
+		if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0)
 			return { ok: false, error: "lane_attach needs a pid" };
-		}
 		return lanes.attach(lane, { pid, wait: request.wait === true, keepPaused: request.keepPaused === true });
 	}
 	const { sessionFile, newFiles } = request;
@@ -78,8 +77,11 @@ export async function handleIpc(
 		if (request.op !== "drain_status") daemon.setDraining(request.op === "drain");
 		return { ok: true, draining: ctx.router?.draining ?? false, ...daemon.drainCounts() };
 	}
-	if (request.op === "drain_cut") {
-		return daemon.drainCut("applyStamp" in request && typeof request.applyStamp === "string" ? request.applyStamp : "");
+	if (request.op === "drain_cut" || request.op === "drain_cut_status") {
+		const stamp = "applyStamp" in request && typeof request.applyStamp === "string" ? request.applyStamp : "";
+		if (request.op === "drain_cut_status")
+			return { ok: true, cut: ctx.lastDrainCut?.applyStamp === stamp ? ctx.lastDrainCut : null };
+		return daemon.drainCut(stamp);
 	}
 	if (request.op === "inject") {
 		const text = "text" in request ? request.text : undefined;

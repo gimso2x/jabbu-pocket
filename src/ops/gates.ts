@@ -1,6 +1,5 @@
 import { Database } from "bun:sqlite";
 import { existsSync, statSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { failureNoticeBody, isProviderLimitFailureNotice } from "../channel/failure-notice";
 import type { JabbuConfig } from "../config";
@@ -13,18 +12,11 @@ import { formatLedgerErrorDetail } from "../store/sqlite-error";
 import { localDay } from "../time";
 import { APPLY_LOCK_FILE, parseApplyLock } from "./apply-lock";
 import { readStamp } from "./backup";
+import { defaultDiskPaths, diskGate, openLaneRepos } from "./disk-gate";
 import { readFreeze, readUnfrozenAt } from "./freeze";
 import { type HeartbeatObserver, sweepStalledGate } from "./heartbeat-clock";
 import { HERDR_HEALTH_STALE_MS, HERDR_UNREACHABLE_AFTER, readHerdrHealth } from "./herdr-health";
-import {
-	type DiskView,
-	diskHeadroom,
-	diskLow,
-	formatHeadroom,
-	type HostLoadReader,
-	hostPressure,
-	type StatfsReader,
-} from "./host-resources";
+import { type HostLoadReader, hostPressure, type StatfsReader } from "./host-resources";
 import { DEFAULT_HOST_SESSION_CEILING } from "./host-sessions";
 import { OFFSITE_STAMP_FILE } from "./offsite";
 import { readRegularText } from "./stamp";
@@ -75,8 +67,10 @@ export interface GatesOptions {
 	offsiteConfigured?: boolean;
 	/** True when config.json has `channels.discord`; only then does the `discord_disconnected` gate exist. */
 	discordConfigured?: boolean;
-	/** Paths whose filesystems `disk_low` judges; default `defaultDiskPaths`. */
+	/** Paths whose filesystems `disk_low` judges; default `defaultDiskPaths` plus open lane repos. */
 	diskPaths?: string[];
+	/** Repos of open lanes; their filesystems join the `disk_low` paths when `diskPaths` is unset (default: read from the ledger). */
+	laneRepos?: string[];
 	/** Config `ompProfile`: its agent dir joins the default `disk_low` paths. */
 	ompProfile?: string;
 	/** Test seam: filesystem stats per path (default `statfsSync`). */
@@ -284,18 +278,6 @@ function ompRuntimeGate(ompExecutable: string): Gate {
 	return gate("omp_runtime", problem !== undefined, problem === undefined ? "ok" : `${problem.code} ${problem.detail}`);
 }
 
-/** Open when any judged filesystem is low; the detail names the tightest one (lowest free share). */
-function diskGate(paths: readonly string[], statfs: StatfsReader | undefined): Gate {
-	const views = paths
-		.map((path) => diskHeadroom(path, statfs))
-		.filter((view) => view.freeBytes !== null && view.totalBytes !== null);
-	if (views.length === 0) return gate("disk_low", false, "statfs=unavailable");
-	const share = (view: DiskView) => (view.totalBytes ? (view.freeBytes ?? 0) / view.totalBytes : 0);
-	const low = views.filter(diskLow);
-	const tightest = (low.length > 0 ? low : views).reduce((a, b) => (share(b) < share(a) ? b : a));
-	return gate("disk_low", low.length > 0, `path=${tightest.path} ${formatHeadroom(tightest)}`);
-}
-
 function hostPressureGate(read: Partial<HostLoadReader> | undefined): Gate {
 	const pressure = hostPressure(read);
 	const mem = pressure.memAvailableRatio === null ? "unknown" : String(Math.floor(pressure.memAvailableRatio * 100));
@@ -325,18 +307,6 @@ function hostPressureGate(read: Partial<HostLoadReader> | undefined): Gate {
  * automatically — no restart requeues it — and a newer one may just be waiting for the owner's look
  * (`jabbu-pocket deliveries ack|resend`). Gating on every held row would alert on each one the moment it happened.
  */
-/**
- * The default `disk_low` paths: the bot home, `~/.omp/agent` and, with `ompProfile`, the profile's agent dir
- * (`~/.omp/profiles/<profile>/agent`); an omp dir that does not exist is left out.
- */
-export function defaultDiskPaths(homeDir: string, ompProfile?: string, userHome: string = homedir()): string[] {
-	const agentDirs = [
-		join(userHome, ".omp", "agent"),
-		...(ompProfile === undefined ? [] : [join(userHome, ".omp", "profiles", ompProfile, "agent")]),
-	];
-	return [homeDir, ...agentDirs.filter((dir) => existsSync(dir))];
-}
-
 export function collectGates(options: GatesOptions): Gate[] {
 	const { homeDir, now } = options;
 	const gates: Gate[] = [];
@@ -428,7 +398,11 @@ export function collectGates(options: GatesOptions): Gate[] {
 	if (options.ompExecutable !== undefined) gates.push(ompRuntimeGate(options.ompExecutable));
 
 	// Host resources, like the stamps, report even when the ledger is unreadable: a full disk is often why it is.
-	const diskPaths = options.diskPaths ?? defaultDiskPaths(homeDir, options.ompProfile);
+	// A lane repo on another filesystem joins the judged paths, so a repo disk filling up mid-run opens `disk_low`.
+	const diskPaths = options.diskPaths ?? [
+		...defaultDiskPaths(homeDir, options.ompProfile),
+		...(options.laneRepos ?? openLaneRepos(join(homeDir, "jabbu.db"))),
+	];
 	gates.push(diskGate(diskPaths, options.statfs));
 	gates.push(hostPressureGate(options.hostLoad));
 

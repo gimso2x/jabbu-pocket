@@ -157,9 +157,10 @@ async function closeLane(
 	repo: string,
 	settle = true,
 	risk: TaskRisk = "L2",
+	title = "review",
 ): Promise<{ lane: LaneRow; sha: string }> {
 	const started = await h.manager.start({
-		title: "review",
+		title,
 		cwd: repo,
 		channel: CHANNEL,
 		brief: "a.txt를 만든다",
@@ -568,6 +569,41 @@ describe("review before auto-merge", () => {
 		expect((await h.manager.discard(lane.name)).handled).toBe(true);
 		expect(requireLane(h, lane.name).meta.land?.state).toBe("discarded");
 		expect(diffFiles(lane)).toEqual([]);
+		h.close();
+	});
+
+	test("AC-12 (r45 F6): discarding lane `foo` leaves lane `foo-bar`'s review files alone", async () => {
+		const repo = makeRepo(repos);
+		const fake = says("VERDICT: BLOCK");
+		const h = harness(fake.run, { repos: [repo], maxRisk: "L2", review: REVIEW });
+		const { lane, sha } = await closeLane(h, repo, true, "L2", "foo");
+		expect(lane.name).toBe("foo");
+		// A legacy lane predates laneId, so its review files are named by lane name.
+		h.store.patchLane(lane.name, undefined, { laneId: undefined });
+		expect(existsSync(reviewsDir()) ? readdirSync(reviewsDir()) : []).toEqual([]);
+		mkdirSync(reviewsDir(), { recursive: true });
+		const otherSha = "0123456789ab";
+		for (const [id, s] of [
+			["foo", sha.slice(0, 12)],
+			["foo-bar", otherSha],
+		] as const) {
+			writeFileSync(join(reviewsDir(), `${id}-${s}.diff`), "x");
+			writeFileSync(join(reviewsDir(), `${id}-${s}.omp.yml`), "x");
+			writeFileSync(join(reviewsDir(), `${id}-${s}.qa.omp.yml`), "x");
+			mkdirSync(join(reviewsDir(), `${id}-${s}.cwd`, "sub"), { recursive: true });
+			writeFileSync(join(reviewsDir(), `${id}-${s}.cwd`, "sub", "f"), "x");
+		}
+		expect((await h.manager.discard(lane.name)).handled).toBe(true);
+		expect(requireLane(h, lane.name).meta.land?.state).toBe("discarded");
+		expect(readdirSync(reviewsDir()).sort()).toEqual(
+			[
+				`foo-bar-${otherSha}.diff`,
+				`foo-bar-${otherSha}.omp.yml`,
+				`foo-bar-${otherSha}.qa.omp.yml`,
+				`foo-bar-${otherSha}.cwd`,
+			].sort(),
+		);
+		expect(readFileSync(join(reviewsDir(), `foo-bar-${otherSha}.cwd`, "sub", "f"), "utf8")).toBe("x");
 		h.close();
 	});
 });

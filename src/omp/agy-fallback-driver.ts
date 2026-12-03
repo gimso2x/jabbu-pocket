@@ -299,7 +299,7 @@ export class AgyFallbackDriver implements OmpSessionDriver {
 		return { cancelled: false };
 	}
 
-	switchSession(sessionFile: string): Promise<{ cancelled: boolean }> {
+	switchSession(sessionFile: string): Promise<{ cancelled: boolean; resumed?: boolean }> {
 		return this.#agy.switchSession(sessionFile);
 	}
 

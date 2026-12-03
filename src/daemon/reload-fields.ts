@@ -83,3 +83,20 @@ export const RESTART_FIELDS = [
 export const CLI_FIELDS = ["sessionRetentionDays", "maxBundleBytes", "apply"] as const satisfies ReadonlyArray<
 	keyof JabbuConfig
 >;
+
+/** Key order in the file is not a change: sort object keys (recursively) before comparing, so reordering keys inside `dashboard` / `dispatchHosts` / `lanes` / `candidates` reports no phantom change or restart. */
+const canonical = (value: unknown): unknown => {
+	if (Array.isArray(value)) return value.map(canonical);
+	if (value === null || typeof value !== "object") return value;
+	const record = value as Record<string, unknown>;
+	return Object.fromEntries(
+		Object.keys(record)
+			.sort()
+			.map((key) => [key, canonical(record[key])]),
+	);
+};
+
+/** Whether two loaded config values differ, ignoring object key order. */
+export function differs(a: unknown, b: unknown): boolean {
+	return JSON.stringify(canonical(a)) !== JSON.stringify(canonical(b));
+}

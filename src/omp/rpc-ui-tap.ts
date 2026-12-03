@@ -41,6 +41,9 @@ export class ExtensionUiTap {
 
 	beginPrompt(): void {
 		this.#inPrompt = true;
+		// A prompt starts with an empty output buffer, like #promptNotices: output from a prompt whose
+		// response never arrived must not be attributed to the next local command.
+		this.#commandOutput.length = 0;
 		this.#promptNotices.length = 0;
 	}
 
