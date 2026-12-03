@@ -628,6 +628,40 @@ describe("monitors: overlap", () => {
 		});
 		expect(manual.status).toBe("admitted");
 	});
+
+	test("authored events do not consume the turn backlog", () => {
+		const monitor = cronMonitor("* * * * *", { overlap: "queue" });
+		for (let i = 0; i < MONITOR_BACKLOG_MAX; i++) {
+			const claim = store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + i * MINUTE });
+			expect(claim.status).toBe("admitted");
+			if (claim.status !== "admitted") return;
+			expect(store.monitors.markDispatched(claim.event.eventId, "monitor:probe:1")).toBe(true);
+			expect(store.monitors.settleAnswered(claim.event.eventId, "report")).toBeDefined();
+		}
+		expect(store.monitors.pendingEventCount(monitor.id)).toBe(0);
+		const over = store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + MONITOR_BACKLOG_MAX * MINUTE });
+		expect(over.status).toBe("admitted");
+	});
+
+	test("skip: a failed head plus authored events still admits behind the head", () => {
+		const monitor = cronMonitor("* * * * *", { overlap: "skip" });
+		const first = store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 });
+		expect(first.status).toBe("admitted");
+		if (first.status !== "admitted") return;
+		expect(store.monitors.markDispatched(first.event.eventId, "monitor:probe:1")).toBe(true);
+		store.failMonitorEvent(first.event.eventId, "[turn failed] route_error: boom");
+		expect(store.monitors.getEvent(first.event.eventId)?.stage).toBe("failed");
+		for (let i = 0; i < MONITOR_BACKLOG_MAX; i++) {
+			const claim = store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + (i + 1) * MINUTE });
+			expect(claim.status).toBe("admitted");
+			if (claim.status !== "admitted") return;
+			expect(store.monitors.markDispatched(claim.event.eventId, "monitor:probe:1")).toBe(true);
+			expect(store.monitors.settleAnswered(claim.event.eventId, "report")).toBeDefined();
+		}
+		expect(store.monitors.pendingEventCount(monitor.id)).toBe(1);
+		const next = store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + (MONITOR_BACKLOG_MAX + 1) * MINUTE });
+		expect(next.status).toBe("admitted");
+	});
 });
 
 describe("monitors: dispatch concurrency", () => {
