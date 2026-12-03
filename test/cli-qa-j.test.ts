@@ -108,6 +108,9 @@ describe("inject and tasks against a silent daemon (qa-j n24, n59)", () => {
 		expect(close.code).toBe(0);
 		expect(close.stderr).toContain("daemon not reachable");
 		expect(close.stderr).toContain("worker not stopped");
+		// round 44 F6: the final records commit (and wiki note) also waits on the daemon, for 24 h only.
+		expect(close.stderr).toContain("최종 기록 커밋");
+		expect(close.stderr).toContain("24시간");
 	});
 });
 
