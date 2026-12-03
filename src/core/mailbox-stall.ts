@@ -23,6 +23,10 @@ export interface StalledAnswerProof {
 
 const TOOL_CONTENT_BLOCK_TYPES = new Set(["toolCall", "tool_use", "server_tool_use", "toolResult", "tool_result"]);
 
+/** Stall-abort notice retries: the post reports not delivered, so the abort waits this long between tries. */
+const STALL_ABORT_NOTICE_ATTEMPTS = 3;
+const STALL_ABORT_NOTICE_RETRY_MS = 250;
+
 function hasToolBlock(content: unknown): boolean {
 	if (!Array.isArray(content)) return false;
 	return content.some(
@@ -134,13 +138,28 @@ export async function abortStalledTurn(
 		count: info.count,
 		totalSilentMs: info.totalSilentMs,
 	});
-	try {
-		void Promise.resolve(onStallEscalate?.(info)).catch((error: unknown) => {
+	// The abort notice is the owner's only trace of the abort, and the turn never judges again: retry it while
+	// the post reports not delivered (the incident is already un-resolved, so a retry re-notifies). A throw
+	// still only logs, as before.
+	const escalate = async (): Promise<boolean | undefined> => {
+		try {
+			return await onStallEscalate?.(info);
+		} catch (error) {
 			log.warn("stall_escalate_failed", { origin: originKey, opRef: turn.opRef, error: String(error) });
-		});
-	} catch (error) {
-		log.warn("stall_escalate_failed", { origin: originKey, opRef: turn.opRef, error: String(error) });
+			return undefined;
+		}
+	};
+	let delivered = await escalate();
+	for (let attempt = 1; delivered === false && attempt < STALL_ABORT_NOTICE_ATTEMPTS; attempt += 1) {
+		await new Promise<void>((resolve) => setTimeout(resolve, STALL_ABORT_NOTICE_RETRY_MS));
+		delivered = await escalate();
 	}
+	if (delivered === false)
+		log.warn("stall_abort_notice_failed", {
+			origin: originKey,
+			opRef: turn.opRef,
+			attempts: STALL_ABORT_NOTICE_ATTEMPTS,
+		});
 	await abortWith(turn, `stall_abort silent=${minutes(info.totalSilentMs)}`, true, "stall_abort_failed");
 }
 
