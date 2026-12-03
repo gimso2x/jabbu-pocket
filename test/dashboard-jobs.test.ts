@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { renderDetailTabs, renderItemDetail } from "../src/dashboard/detail";
@@ -196,6 +196,24 @@ describe("dashboard jobs section", () => {
 	test("at most 50 jobs, newest update first", async () => {
 		for (let i = 0; i < 55; i += 1) {
 			writeJob(`job-${i}.json`, { state: "running", updatedAt: iso(NOW - i * 1000) });
+		}
+		const jobs = await jobsOf();
+		expect(jobs).toHaveLength(50);
+		expect(jobs[0]?.name).toBe("job-0");
+		expect(jobs[49]?.name).toBe("job-49");
+	});
+
+	test("200 stale done jobs behind the 50 newest do not change the list", async () => {
+		// mtimes match updatedAt here, so the newest-mtime scan actually stops early instead of reading all 255 files.
+		for (let i = 0; i < 55; i += 1) {
+			const at = NOW - i * 1000;
+			writeJob(`job-${i}.json`, { state: "running", updatedAt: iso(at) });
+			utimesSync(join(home, "jobs", `job-${i}.json`), at / 1000, at / 1000);
+		}
+		for (let i = 0; i < 200; i += 1) {
+			const at = NOW - 30 * 24 * 60 * MINUTE;
+			writeJob(`old-${i}.json`, { state: "done", updatedAt: iso(at) });
+			utimesSync(join(home, "jobs", `old-${i}.json`), at / 1000, at / 1000);
 		}
 		const jobs = await jobsOf();
 		expect(jobs).toHaveLength(50);

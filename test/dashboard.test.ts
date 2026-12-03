@@ -779,6 +779,24 @@ describe("dashboard turn context", () => {
 		expect([turns.get(2)?.waitReason, turns.get(1)?.blocksRestart]).toEqual(["restart", true]);
 	});
 
+	test("a sweep heartbeat stamped far in the future reads as no heartbeat", async () => {
+		writeFileSync(
+			join(home.dir, SWEEP_HEARTBEAT_FILE),
+			`ts=${new Date(NOW + 2 * 60 * 60_000).toISOString()} loop_ms=1\n`,
+		);
+		const snapshot = await buildSnapshot(deps());
+		expect(snapshot.daemon.ok).toBe(true);
+		if (snapshot.daemon.ok) expect(snapshot.daemon.heartbeat).toBeUndefined();
+		expect(renderDashboardMain(snapshot, undefined, NOW, { view: "system" })).toContain("하트비트 기록이 아직 없어요");
+	});
+
+	test("a sweep heartbeat a few minutes in the future still counts", async () => {
+		writeFileSync(join(home.dir, SWEEP_HEARTBEAT_FILE), `ts=${new Date(NOW + 5 * 60_000).toISOString()} loop_ms=1\n`);
+		const snapshot = await buildSnapshot(deps());
+		expect(snapshot.daemon.ok).toBe(true);
+		if (snapshot.daemon.ok) expect(snapshot.daemon.heartbeat).toBeDefined();
+	});
+
 	test("AC-5: a failed daemon section still serves 200 and judges turns without drain or freeze", async () => {
 		const failing = deps({
 			callDaemon: async () => Promise.reject(new Error("no daemon")),

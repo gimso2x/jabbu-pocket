@@ -35,6 +35,7 @@ import { isRecord } from "../omp/type-guards";
 import { parseSystemctlShow, parseUnixTimestamp, readLockStartedAt } from "../ops/apply";
 import { readStamp } from "../ops/backup";
 import type { FreezeState } from "../ops/freeze";
+import { BACKUP_FUTURE_TOLERANCE_MS } from "../ops/gate-thresholds";
 import { collectGates, type Gate, type GateState, type GatesOptions, gateOptionsFromConfig } from "../ops/gates";
 import { OFFSITE_STAMP_FILE } from "../ops/offsite";
 import { redact } from "../redact";
@@ -1137,12 +1138,7 @@ function readJobEntry(
 	const name = file.slice(0, -".json".length);
 	const path = join(dir, file);
 	const invalid = (why: string): { job: JobInfo } => {
-		let modified = now;
-		try {
-			modified = statSync(path).mtimeMs;
-		} catch {
-			modified = now; // removed since the listing: its age is unknown
-		}
+		const modified = statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? now; // gone since the listing: age unknown
 		return {
 			job: {
 				name,
@@ -1240,6 +1236,8 @@ export function readJobFile(
 /**
  * `<home>/jobs/<name>.json` files whose name passes {@link JOB_NAME}: newest update first, at most {@link JOB_LIMIT},
  * `done`, `stopped` and `dead` jobs only for {@link JOB_DONE_KEEP_MS}, `failed` ones for {@link JOB_FAILED_KEEP_MS}. No directory means no jobs. Reads only; never creates or removes.
+ * Files are scanned newest-mtime first and the scan stops once the kept jobs are all newer than the files left:
+ * writers refresh mtime together with `updatedAt`, so a file older than the oldest kept update cannot displace one.
  */
 function readJobs(
 	homeDir: string,
@@ -1256,16 +1254,19 @@ function readJobs(
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
 		throw error;
 	}
-	return entries
+	const kept: JobInfo[] = [];
+	for (const file of entries
 		.filter((entry) => entry.isFile() && entry.name.endsWith(".json") && JOB_NAME.test(entry.name.slice(0, -5)))
-		.map((entry) => readJobEntry(dir, entry.name, now, isAlive, timezone, allowedRoots).job)
-		.filter((job) =>
-			job.state === "failed"
-				? job.ageMs <= JOB_FAILED_KEEP_MS
-				: !((job.state === "done" || job.state === "stopped" || job.health === "dead") && job.ageMs > JOB_DONE_KEEP_MS),
-		)
-		.sort((a, b) => a.ageMs - b.ageMs)
-		.slice(0, JOB_LIMIT);
+		.map((e) => ({ name: e.name, mtimeMs: statSync(join(dir, e.name), { throwIfNoEntry: false })?.mtimeMs ?? now }))
+		.sort((a, b) => b.mtimeMs - a.mtimeMs)) {
+		if (kept.length >= JOB_LIMIT && file.mtimeMs < now - Math.max(...kept.map((job) => job.ageMs))) break;
+		const job = readJobEntry(dir, file.name, now, isAlive, timezone, allowedRoots).job;
+		const keepMs = job.state === "failed" ? JOB_FAILED_KEEP_MS : JOB_DONE_KEEP_MS;
+		const keep = job.state === "failed" || job.state === "done" || job.state === "stopped" || job.health === "dead";
+		if (keep && job.ageMs > keepMs) continue;
+		kept.push(job);
+	}
+	return kept.sort((a, b) => a.ageMs - b.ageMs).slice(0, JOB_LIMIT);
 }
 
 /** Running `systemd-run --user --unit=jabbu-<name>` work is a job even without a progress file. */
@@ -1392,7 +1393,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			}
 			const info: DaemonInfo = { ...summarizeStatus(report), ...(noAnswer ? { noAnswer: true } : {}) };
 			const beat = readSweepHeartbeat(deps.homeDir);
-			if (beat !== undefined) {
+			if (beat !== undefined && beat.ts.getTime() <= now + BACKUP_FUTURE_TOLERANCE_MS) {
 				info.heartbeat = {
 					at: iso(beat.ts.getTime()),
 					ageMs: now - beat.ts.getTime(),

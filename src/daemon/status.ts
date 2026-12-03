@@ -70,12 +70,13 @@ export interface MonitorsStatus {
 }
 
 export function summarizeMonitors(rows: MonitorRow[]): MonitorsStatus {
+	const enabled = rows.filter((row) => row.enabled).length;
 	let next: { name: string; at: number } | null = null;
 	for (const row of rows) {
 		const at = nextFireOf(row);
 		if (at !== null && (next === null || at < next.at)) next = { name: row.name, at };
 	}
-	return { count: rows.length, next: next === null ? null : { name: next.name, at: new Date(next.at).toISOString() } };
+	return { count: enabled, next: next === null ? null : { name: next.name, at: new Date(next.at).toISOString() } };
 }
 
 const emptyInbound = () => ({ pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 });
@@ -231,7 +232,7 @@ function readMonitorsStatus(db: Database): MonitorsStatus {
 				// counted below, not scheduled
 			}
 		}
-		return { ...summarizeMonitors(readable), count: rows.length };
+		return { ...summarizeMonitors(readable), count: rows.filter((raw) => raw.enabled !== 0).length };
 	} catch (error) {
 		if (error instanceof Error && /no such table/.test(error.message)) return { count: 0, next: null };
 		throw error;
