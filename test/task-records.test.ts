@@ -432,6 +432,68 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 		}
 	});
 
+	test("원격: a stale .tmp-* staging dir is reaped by the next mirror, a fresh one is left alone (r44 F2)", async () => {
+		const remote = fakeRemote();
+		const r = rig(remote, { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) });
+		await startTask(r.deps, { spec: remoteSpec, task: "go", host: "wsl", worker: WORKER });
+		const row = r.ledger.require(TASK_ID);
+		const input = { recordsRepo, message: `docs(task): ${TASK_ID} working 기록` };
+		const tasksDir = join(recordsRepo, "docs", "tasks");
+		const stale = join(tasksDir, `.tmp-${TASK_ID}-stale`);
+		const fresh = join(tasksDir, `.tmp-${TASK_ID}-fresh`);
+		mkdirSync(stale, { recursive: true });
+		writeFileSync(join(stale, "spec.md"), "# stale\n");
+		mkdirSync(fresh, { recursive: true });
+		writeFileSync(join(fresh, "spec.md"), "# fresh\n");
+		const old = new Date(Date.now() - 2 * 60 * 60_000);
+		fsSync.utimesSync(stale, old, old);
+		expect(await mirrorRecords(row, remote, input)).toEqual({ state: "clean" });
+		expect(existsSync(stale)).toBe(false);
+		expect(existsSync(fresh)).toBe(true);
+	});
+
+	test("원격: a spec plan is mirrored into recordsRepo with the documents (r44 F4)", async () => {
+		mkdirSync(join(recordsRepo, "doc/plans"), { recursive: true });
+		writeFileSync(join(recordsRepo, "doc/plans/x.md"), "# 스펙 X\n");
+		git(recordsRepo, "add", "--", "doc/plans/x.md");
+		git(recordsRepo, "commit", "-q", "-m", "plan");
+		const remote = fakeRemote();
+		const r = rig(remote, { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) });
+		await startTask(r.deps, {
+			spec: { ...remoteSpec, goal: "doc/plans/x.md 를 따라 로그 회전을 넣는다" },
+			task: "go",
+			host: "wsl",
+			worker: WORKER,
+		});
+		const row = r.ledger.require(TASK_ID);
+		expect(remote.files.get(`${row.docsDir}/plans/x.md`)).toBe("# 스펙 X\n");
+		expect(readFileSync(join(docsDirUnder(recordsRepo, TASK_ID), "plans/x.md"), "utf8")).toBe("# 스펙 X\n");
+		expect(git(recordsRepo, "show", "--name-only", "--format=", "HEAD")).toContain(`docs/tasks/${TASK_ID}/plans/x.md`);
+	});
+
+	test("원격: a plan deleted on the host is deleted from the local mirror (r44 F4)", async () => {
+		mkdirSync(join(recordsRepo, "doc/plans"), { recursive: true });
+		writeFileSync(join(recordsRepo, "doc/plans/x.md"), "# 스펙 X\n");
+		git(recordsRepo, "add", "--", "doc/plans/x.md");
+		git(recordsRepo, "commit", "-q", "-m", "plan");
+		const remote = fakeRemote();
+		const r = rig(remote, { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) });
+		await startTask(r.deps, {
+			spec: { ...remoteSpec, goal: "doc/plans/x.md 를 따라 로그 회전을 넣는다" },
+			task: "go",
+			host: "wsl",
+			worker: WORKER,
+		});
+		const row = r.ledger.require(TASK_ID);
+		const input = { recordsRepo, message: `docs(task): ${TASK_ID} working 기록` };
+		expect(await mirrorRecords(row, remote, input)).toEqual({ state: "clean" });
+		remote.files.delete(`${row.docsDir}/plans/x.md`);
+		const deleted = await mirrorRecords(row, remote, input);
+		expect(deleted).toMatchObject({ state: "committed" });
+		expect(existsSync(join(docsDirUnder(recordsRepo, TASK_ID), "plans/x.md"))).toBe(false);
+		expect(git(recordsRepo, "show", "--name-only", "--format=", "HEAD")).toBe(`docs/tasks/${TASK_ID}/plans/x.md`);
+	});
+
 	test("원격 호스트 불통: a down host never deletes from the local mirror — unreadable is not absent", async () => {
 		const remote = fakeRemote();
 		const r = rig(remote, { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) });
@@ -1087,6 +1149,19 @@ describe("TASK 기록 분리: 닫힌 작업의 마지막 기록 (round 21 F1)", 
 		]);
 	});
 
+	test("recordsRepo가 옮겨진 닫힌 작업은 clean이 아니라 records_repo_mismatch로 건너뛴다 (r44 F1)", async () => {
+		const closed = registerClosed("done");
+		const moved = initRepo(join(root, "records-moved"));
+		const result = await recordWithConfig({ recordsRepo: moved }, closed, log);
+		expect(result).toMatchObject({ state: "skipped" });
+		expect(result).toMatchObject({ error: expect.stringContaining("records_repo_mismatch") });
+		expect(subjects(moved)).toEqual(["init"]);
+		expect(subjects(recordsRepo)).toEqual(["init"]);
+		expect(warns).toEqual([
+			{ event: "records_commit_failed", fields: expect.objectContaining({ task: closed.taskId, state: "skipped" }) },
+		]);
+	});
+
 	test("기록 모드가 아니면 닫을 때 기록하지 않고 경고도 없다", async () => {
 		const closed = registerClosed("done");
 		expect(await recordWithConfig({}, closed, log)).toBeUndefined();
@@ -1251,6 +1326,29 @@ describe("TASK 기록 분리: 닫힌 작업의 마지막 기록 (round 21 F1)", 
 
 		clockMs += RECORDS_CLOSED_SKIP_BACKOFF_MS + MIN;
 		await recordClosedTasks(r.ledger, record, clockMs, { recordsRepo, skippedAt });
+		expect(calls).toBe(2);
+	});
+
+	test("닫힌 작업의 failed 마지막 기록도 10분 백오프를 공유한다 (r44 F5)", async () => {
+		const closed = registerClosed("done");
+		const skippedAt = new Map<string, number>();
+		let calls = 0;
+		const record = async () => {
+			calls += 1;
+			return { state: "failed", error: "boom" } as const;
+		};
+		await recordClosedTasks(ledger, record, clockMs, { skippedAt });
+		expect(calls).toBe(1);
+		expect(skippedAt.has(closed.taskId)).toBe(true);
+
+		// 백오프 이내(매분 스윕)에는 실패한 커밋을 재시도하지 않는다.
+		clockMs += 5 * MIN;
+		await recordClosedTasks(ledger, record, clockMs, { skippedAt });
+		expect(calls).toBe(1);
+
+		// 백오프 경과 후에는 다시 시도한다.
+		clockMs += RECORDS_CLOSED_SKIP_BACKOFF_MS;
+		await recordClosedTasks(ledger, record, clockMs, { skippedAt });
 		expect(calls).toBe(2);
 	});
 });
