@@ -173,7 +173,7 @@ describe("mailbox: owner visibility of the undelivered-steer note", () => {
 		expect(logLines.some((line) => line.includes("final_ignored"))).toBe(true);
 		// …but its stop answer now counts the undelivered steer too, apart from the waiting rows.
 		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual([
-			`${OWNER_STOPPED_TEXT} 대기 1개를 취소했습니다. 아직 모델에 전달되지 않은 steer 1건도 취소했습니다.`,
+			`${OWNER_STOPPED_TEXT} 대기 1개를 취소했습니다. 아직 모델에 전달되지 않은 끼워넣기 1건도 취소했습니다.`,
 		]);
 		expect(store.getInbound(steer.platformMessageId)?.state).toBe("discarded");
 	});
