@@ -246,8 +246,8 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 				}
 			}
 			const encoded = Buffer.from(content, "utf8").toString("base64");
-			// One shell command line: every interpolated piece is a validated path or base64.
-			const command = `mkdir -p ${dirname(path)} && test ! -e ${path} && echo ${encoded} | base64 -d > ${path}`;
+			// One shell line: every interpolated piece is a validated path or base64; `test ! -L` refuses a dangling symlink.
+			const command = `mkdir -p ${dirname(path)} && test ! -e ${path} && test ! -L ${path} && echo ${encoded} | base64 -d > ${path}`;
 			const result = await run(sshCommand(sshTarget, [command, "2>&1"]), { timeoutMs: IO_TIMEOUT_MS });
 			if (result.code === 0 && !result.timedOut) return { ok: true, value: null };
 			return { ok: false, error: `write ${path} failed: ${redactThenClip(result.stdout.trim(), 160)}` };
@@ -257,6 +257,9 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 			assertPath(path);
 			if (sshTarget === undefined)
 				return readRegularFile(path).then((bytes) => ({ ok: true as const, value: bytes?.toString("utf8") }), fail);
+			const link = await run(sshCommand(sshTarget, ["test", "!", "-L", path]), { timeoutMs: IO_TIMEOUT_MS });
+			if (unreachable(link)) return { ok: false, error: `host unreachable: ${unreachableReason(link)}` };
+			if (link.code !== 0) return { ok: false, error: `${path} is a symbolic link, not a regular file` };
 			const result = await run(sshCommand(sshTarget, ["cat", path]), { timeoutMs: IO_TIMEOUT_MS });
 			if (unreachable(result)) return { ok: false, error: `host unreachable: ${unreachableReason(result)}` };
 			if (result.code !== 0) return remoteReadFailed(path, result);
@@ -266,16 +269,14 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 
 		async readBytes(path, within) {
 			assertPath(path);
-			if (sshTarget === undefined) {
-				try {
-					return { ok: true, value: await readRegularFile(path, within) };
-				} catch (error) {
-					return fail(error);
-				}
-			}
+			if (sshTarget === undefined)
+				return readRegularFile(path, within).then((bytes) => ({ ok: true as const, value: bytes }), fail);
 			// The remote host cannot `realpath` the path, so `within` is checked textually here (`..` is already refused).
 			if (within !== undefined && path !== within && !path.startsWith(`${within}${sep}`))
 				return { ok: false, error: `${path} is outside ${within}` };
+			const link = await run(sshCommand(sshTarget, ["test", "!", "-L", path]), { timeoutMs: IO_TIMEOUT_MS });
+			if (unreachable(link)) return { ok: false, error: `host unreachable: ${unreachableReason(link)}` };
+			if (link.code !== 0) return { ok: false, error: `${path} is a symbolic link, not a regular file` };
 			// The runner collects stdout as UTF-8 text, which would mangle a binary file: base64 keeps every byte.
 			const result = await run(sshCommand(sshTarget, ["base64", path]), { timeoutMs: IO_TIMEOUT_MS });
 			if (unreachable(result)) return { ok: false, error: `host unreachable: ${unreachableReason(result)}` };
