@@ -1,4 +1,9 @@
 import type { OmpEvent, OmpSessionDriver } from "../omp/driver";
+import {
+	isTransientPresetFailure,
+	PRESET_MAX_NON_TRANSIENT_FAILURES,
+	PRESET_MAX_TRANSIENT_FAILURES,
+} from "./mailbox-session-guard";
 import { effectiveOriginSettings } from "./mailbox-settings";
 import type { MailboxDeps } from "./mailbox-types";
 
@@ -12,6 +17,7 @@ interface PendingRefusalRestore {
 	fromThinking?: string;
 	to?: string;
 	reason: string;
+	attempts: number;
 }
 
 /**
@@ -82,6 +88,7 @@ export class RefusalFallbackTracker {
 			...(parsed?.thinking === undefined ? {} : { fromThinking: parsed.thinking }),
 			...(to === undefined ? {} : { to }),
 			reason,
+			attempts: 0,
 		};
 		return true;
 	}
@@ -97,11 +104,24 @@ export class RefusalFallbackTracker {
 		try {
 			applied = await driver.setModel(pending.model);
 		} catch (error) {
+			pending.attempts += 1;
+			const transient = isTransientPresetFailure(error);
+			const limit = transient ? PRESET_MAX_TRANSIENT_FAILURES : PRESET_MAX_NON_TRANSIENT_FAILURES;
 			deps.log.warn("refusal_fallback_restore_failed", {
 				origin: deps.originKey,
 				model: pending.model,
+				attempts: pending.attempts,
 				error: String(error),
 			});
+			if (pending.attempts >= limit) {
+				this.#pending = undefined;
+				deps.log.warn("refusal_fallback_restore_abandoned", {
+					origin: deps.originKey,
+					model: pending.model,
+					attempts: pending.attempts,
+					transient,
+				});
+			}
 			return undefined;
 		}
 		this.#pending = undefined;

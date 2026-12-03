@@ -24,7 +24,7 @@ import {
 	type RpcProtocolError,
 	type RpcSpawnOptions,
 } from "./rpc-client";
-import { contextOf, leafIdViaCursor, listen, runFailure, type TurnEnd, toDriverError } from "./rpc-helpers";
+import { leafIdViaCursor, listen, runFailure, singleFlight, stateOf, type TurnEnd, toDriverError } from "./rpc-helpers";
 import { applySettlementTextRead } from "./rpc-settle";
 import { ExtensionUiTap } from "./rpc-ui-tap";
 import { checkOmpRuntime } from "./runtime-check";
@@ -130,6 +130,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	 */
 	#tail: TailWait | undefined;
 	#tap: ExtensionUiTap | undefined;
+	readonly #compacting: { current?: Promise<OmpCompactResult> } = {};
 	#unsubscribers: Array<() => void> = [];
 
 	constructor(options: RpcOmpDriverOptions) {
@@ -492,24 +493,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		return { resumed: result.resumed, sessionId: result.sessionId };
 	}
 
-	async state(): Promise<OmpState> {
-		const raw = await this.#call((client) => client.getState());
-		const configured = raw.configuredThinkingLevel;
-		return {
-			sessionId: raw.sessionId,
-			sessionFile: raw.sessionFile,
-			idle: !raw.isStreaming && !raw.isCompacting,
-			settled: raw.isSettled,
-			queuedMessageCount: raw.queuedMessageCount,
-			messageCount: raw.messageCount,
-			model: raw.model?.id === undefined ? undefined : `${raw.model.provider ?? "?"}/${raw.model.id}`,
-			...(raw.thinkingLevel === undefined ? {} : { thinking: raw.thinkingLevel }),
-			...(typeof configured === "string" && configured !== raw.thinkingLevel ? { configuredThinking: configured } : {}),
-			...contextOf(raw.contextUsage),
-			...(typeof raw.fastModeEnabled === "boolean" ? { fastModeEnabled: raw.fastModeEnabled } : {}),
-			...(typeof raw.fastModeActive === "boolean" ? { fastModeActive: raw.fastModeActive } : {}),
-		};
-	}
+	state = async (): Promise<OmpState> => stateOf(await this.#call((client) => client.getState()));
 
 	switchSession = (f: string): Promise<{ cancelled: boolean }> => this.#call((c) => c.switchSession(resolve(f)));
 
@@ -545,7 +529,8 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		await this.#call((c) => c.setTodos(phases));
 	}
 
-	compact = (instructions?: string): Promise<OmpCompactResult> => this.#call((client) => client.compact(instructions));
+	compact = (instructions?: string): Promise<OmpCompactResult> =>
+		singleFlight(this.#compacting, () => this.#call((client) => client.compact(instructions)));
 
 	// mailbox.ts reads the cursor per message/per steer; keep it a delta read instead of a whole-session one.
 	leafId = (): Promise<string | null> => leafIdViaCursor((since) => this.entriesSince(since), this.#leafCursor);
@@ -558,6 +543,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 
 	async stop(): Promise<void> {
 		this.#stopping = true;
+		this.#compacting.current = undefined;
 		await this.#starting?.catch(() => undefined);
 		const client = this.#client;
 		if (!client) return;

@@ -1,5 +1,6 @@
 import { isAutonomousRow } from "../core/mailbox";
 import { collectGates, type GateState, gateOptionsFromConfig } from "../ops/gates";
+import { HeartbeatObserver } from "../ops/heartbeat-clock";
 import { redact } from "../redact";
 import type { InboundRow } from "../store/db-rows";
 import {
@@ -25,6 +26,7 @@ export class GateSweep {
 	readonly #gateStates = new Map<string, GateEntry>();
 	/** Gates whose recovery the owner was already told for the current open period (one recovery per alerted open). */
 	readonly #closeTold = new Set<string>();
+	readonly #heartbeatObserver = new HeartbeatObserver();
 	#lastGateSweepAt = 0;
 
 	constructor(ctx: DaemonContext) {
@@ -44,11 +46,14 @@ export class GateSweep {
 		const now = this.#ctx.clock.now();
 		if (now - this.#lastGateSweepAt < interval) return;
 		this.#lastGateSweepAt = now;
-		const { config } = this.#ctx.options;
+		const { config, monoNow, clock } = this.#ctx.options;
+		const mono = monoNow !== undefined ? monoNow() : clock !== undefined ? now : undefined;
 		for (const gate of collectGates({
 			homeDir: config.homeDir,
 			now,
 			...gateOptionsFromConfig(config),
+			heartbeatObserver: this.#heartbeatObserver,
+			...(mono === undefined ? {} : { monoNow: mono }),
 			...(this.#ctx.options.hostLoad === undefined ? {} : { hostLoad: this.#ctx.options.hostLoad }),
 			...(this.#ctx.options.statfs === undefined ? {} : { statfs: this.#ctx.options.statfs }),
 		})) {

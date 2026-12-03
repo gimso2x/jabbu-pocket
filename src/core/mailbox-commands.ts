@@ -1,11 +1,11 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
-import { type OmpCompactResult, OmpDriverError } from "../omp/driver";
 import type { InboundRow } from "../store/db-rows";
-import { chargeSessionWindow } from "./mailbox-cost";
+import { compactCommand } from "./mailbox-compaction-barrier";
 import { pickOption } from "./mailbox-helpers";
 import { UNCERTAIN_REASON_TEXT } from "./mailbox-sending";
+import { clearPresetFailure, clearSessionCreateBudget } from "./mailbox-session-guard";
 import { fastCommand, usageResetCommand } from "./mailbox-settings";
 import { MAX_LISTED, type MailboxHost, minutes, preview } from "./mailbox-types";
 import { platformOfThreadRef } from "./normalize";
@@ -94,6 +94,7 @@ export async function modelCommand(host: MailboxHost, arg: string, threadRef: st
 	}
 	const applied = await driver.setModel(picked);
 	host.deps.store.setOriginSettings(host.deps.originKey, { model: applied });
+	clearPresetFailure(host.deps.store, host.deps.originKey, "model");
 	host.deps.log.info("model_set", { origin: host.deps.originKey, model: applied });
 	if (waitingRows(host).length > 0 && host.quotaHoldReason() === undefined) host.requestRedrain();
 	return `🔀 모델을 ${applied}(으)로 바꿨습니다. 이 대화방의 다음 작업부터 적용됩니다.`;
@@ -114,37 +115,9 @@ export async function thinkingCommand(host: MailboxHost, arg: string, threadRef:
 	if (!levels.includes(level)) return `지금 모델은 thinking ${arg}을(를) 지원하지 않습니다. 가능: ${levels.join(", ")}`;
 	await driver.setThinking(level);
 	host.deps.store.setOriginSettings(host.deps.originKey, { thinking: level });
+	clearPresetFailure(host.deps.store, host.deps.originKey, "thinking");
 	host.deps.log.info("thinking_set", { origin: host.deps.originKey, thinking: level });
 	return `🧠 thinking을 ${level}(으)로 바꿨습니다.`;
-}
-
-export async function compactCommand(
-	host: MailboxHost,
-	instructions: string,
-	opRef: string,
-	threadRef: string,
-): Promise<string> {
-	const driver = await host.ensureDriver(threadRef);
-	const compactStartedAt = host.deps.clock.now();
-	// A dead child fails `compact()` next; otherwise the charge falls back to the `[compactStartedAt, now]` window.
-	const leafBefore = await driver.leafId().catch(() => null);
-	let result: OmpCompactResult;
-	try {
-		result = await driver.compact(instructions === "" ? undefined : instructions);
-	} catch (error) {
-		// omp refuses a short session ("Nothing to compact (session too small)"): an answer, not a failure.
-		if (error instanceof Error && /nothing to compact/i.test(error.message))
-			return "🗜 아직 압축할 만큼 대화가 길지 않습니다.";
-		// A driver without compaction (agy) refuses by name: tell the owner, a resend would not help.
-		if (error instanceof OmpDriverError && /compact를 지원하지 않습니다/.test(error.message))
-			return `🗜 ${error.message}.`;
-		throw error;
-	}
-	host.markCompacted();
-	host.deps.log.info("compacted", { origin: host.deps.originKey, tokens_before: result.tokensBefore });
-	await chargeSessionWindow(host.deps, { driver, opRef, fallbackAfterEntryId: leafBefore, from: compactStartedAt });
-	const summary = preview(result.summary);
-	return `🗜 컨텍스트를 압축했습니다 (압축 전 약 ${result.tokensBefore.toLocaleString("en-US")} 토큰).${summary === "" ? "" : `\n요약: ${summary}`}`;
 }
 
 /** Files of the last `/resume-jabbu` list shown per origin, so a number picks the session the owner saw. */
@@ -188,6 +161,7 @@ export async function resumeCommand(host: MailboxHost, arg: string, threadRef: s
 	if (!picked) return `세션을 찾지 못했습니다: ${arg} — \`${COMMAND_TEXT.resume}\`로 목록을 보세요.`;
 	if (picked.file === current) return `이미 이 세션입니다: ${picked.id.slice(0, 8)}`;
 	await host.stopDriver();
+	clearSessionCreateBudget(store, originKey);
 	store.newEpoch(originKey, dirname(picked.file), undefined, picked.file);
 	host.resetCache();
 	log.info("session_resumed", { origin: originKey, session: picked.id });

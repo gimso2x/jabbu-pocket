@@ -40,6 +40,11 @@ import {
 	warnColdCache,
 } from "./mailbox-cold-resume";
 import { commandReply, waitingRows } from "./mailbox-commands";
+import {
+	type CompactionBarrierArmResult,
+	coalescePendingCompacts,
+	PreCompactionBarrier,
+} from "./mailbox-compaction-barrier";
 import { ContextMemory, type LiveViewWithContext } from "./mailbox-context";
 import { judgeTurnCost, recordDailyCost, refreshTurnFileCost } from "./mailbox-cost";
 import { RefusalFallbackTracker } from "./mailbox-fallback";
@@ -65,6 +70,12 @@ import {
 	settleTimedOutSend,
 } from "./mailbox-sending";
 import {
+	clearSessionCreateBudget,
+	dispatchFailureOutcome,
+	openOriginWithBudget,
+	SessionCreateHeldError,
+} from "./mailbox-session-guard";
+import {
 	applyOriginSettings,
 	effectiveOriginSettings,
 	healStaleSessionModel,
@@ -83,7 +94,7 @@ import {
 	type ThreadSource,
 	threadContextBlock,
 } from "./mailbox-thread-context";
-import type { ActiveTurn, MailboxDeps, MailboxHost, MailboxState, PauseCheck, SessionOpenCheck } from "./mailbox-types";
+import type { ActiveTurn, MailboxDeps, MailboxHost, MailboxState, PauseCheck } from "./mailbox-types";
 import {
 	DEFAULT_ESCALATE_AFTER,
 	failureSign,
@@ -91,7 +102,6 @@ import {
 	isModelFailureSign,
 	isProviderLimit,
 	MAX_STEERS,
-	openOriginSession,
 	RECENT_TOOLS,
 	sessionToResume,
 	todoProgress,
@@ -171,6 +181,8 @@ export class OriginMailbox {
 	#sessionFile: string | undefined;
 	#activeModel: string | undefined;
 	readonly #refusalFallback = new RefusalFallbackTracker();
+	readonly #compaction = new PreCompactionBarrier();
+	#autoCompacting = false;
 	readonly #context = new ContextMemory();
 	#unsubscribe: Array<() => void> = [];
 	#turn: ActiveTurn | undefined;
@@ -216,8 +228,12 @@ export class OriginMailbox {
 			stopDriver: () => this.#stopDriver(),
 			resetCache: () => {
 				this.#cache = new CacheMonitor();
+				this.#compaction.reset();
 			},
-			markCompacted: () => this.#cache.markCompacted(),
+			markCompacted: () => {
+				this.#cache.markCompacted();
+				this.#compaction.markManualCompacted();
+			},
 			frozenHold: (row) => this.#frozenHold(row),
 			requestRedrain: () => {
 				this.#redrain = true;
@@ -512,6 +528,11 @@ export class OriginMailbox {
 		return this.#turn?.lastWorkAt;
 	}
 
+	/** Queues at most one pre-compaction barrier before the next turn; duplicate requests coalesce cleanly. */
+	requestPreCompaction(reason: string, instructions?: string): CompactionBarrierArmResult {
+		return this.#compaction.armWithLog(reason, this.#deps, instructions);
+	}
+
 	/** What the running turn is writing now (dashboard `live` op); null without a turn or with nothing in flight. */
 	liveView(): LiveViewWithContext | null {
 		return this.#context.attach(this.#turn?.live.view() ?? null);
@@ -546,7 +567,8 @@ export class OriginMailbox {
 			// A nudge after the wait must not count the silence from before it.
 			if (!waiting) turn.stallClearedAt = this.#deps.clock.now();
 		}
-		if (event.type === "auto_compaction_end") this.#cache.markCompacted();
+		const compacting = this.#compaction.observeEvent(event.type, () => this.#cache.markCompacted());
+		if (compacting !== undefined) this.#autoCompacting = compacting;
 		if (event.type === "message_end") this.#observeCache(event.message);
 		if (event.type === "message_end" && turn) this.#accrueTurnCost(turn, event.message);
 		// A `task` result is where sub-agent spend lands: re-read before the turn goes on, so the cap sees it.
@@ -874,7 +896,9 @@ export class OriginMailbox {
 				continue;
 			}
 			if (command) {
+				const busyBefore = this.#turn !== undefined;
 				await this.#runCommand(row, command);
+				if (!busyBefore && command.kind === "compact") coalescePendingCompacts(this.#deps, row.platformMessageId);
 				continue;
 			}
 			// Dialog answer path before steering: every pending drain hits here; drain return above bounds card timeout.
@@ -980,22 +1004,18 @@ export class OriginMailbox {
 			}
 		};
 		let sent = await attempt();
-		// A session restored with a model omp no longer knows fails before any driver exists (2026-10-27 사고):
-		// rewrite the session file's last model_change to the fallback and retry the same dispatch once.
-		if (sent === "unsent" && this.#driver === undefined && isModelFailureSign(failureSign(failure))) {
-			if ((await this.#healSessionFile()) !== undefined) sent = await attempt();
-		}
-		// A driver stopped under us (an unreadable stdout line stops the child right after the failing final) answers
-		// `not_started`, and a child that stopped answering requests `request_timeout`: drop it and retry the same
-		// dispatch once on a new one — only while nothing may have reached the child.
-		if (
-			sent === "unsent" &&
-			this.#driver !== undefined &&
-			failure instanceof OmpDriverError &&
-			(failure.code === "not_started" || failure.code === "request_timeout")
-		) {
-			await this.#stopDriver();
-			sent = await attempt();
+		if (sent === "unsent" && !(failure instanceof SessionCreateHeldError)) {
+			// Restored missing model: rewrite last model_change to fallback and retry once; dead/timed-out live child: drop and retry once.
+			if (this.#driver === undefined && isModelFailureSign(failureSign(failure))) {
+				if ((await this.#healSessionFile()) !== undefined) sent = await attempt();
+			} else if (
+				this.#driver !== undefined &&
+				failure instanceof OmpDriverError &&
+				(failure.code === "not_started" || failure.code === "request_timeout")
+			) {
+				await this.#stopDriver();
+				sent = await attempt();
+			}
 		}
 		if (typeof sent === "boolean") return sent;
 		if (sent === "timeout_sending" || sent === "parked") {
@@ -1007,22 +1027,12 @@ export class OriginMailbox {
 			if (sent === "timeout_sending") settleTimedOutSend(this.#deps, row, failure, sessionFile, model);
 			return true;
 		}
-		const rawReason = failureSign(failure);
-		const code = failure instanceof OmpDriverError ? failure.code : "dispatch_error";
+		const { code, rawReason, notice } = dispatchFailureOutcome(failure, turnPeerOf(row), this.#threadSource());
 		log.error("dispatch_failed", { origin: originKey, id: row.platformMessageId, code, ...errorFields(failure) });
 		this.#logTurnFailed(rawReason, undefined, failure);
 		const opRef = `failed:${row.platformMessageId}`;
 		store.markDispatched(row.platformMessageId, { opRef, entryCursor: null });
-		const peer = turnPeerOf(row);
-		store.recordTurnFailure({
-			originKey,
-			opRef,
-			threadRef: row.threadRef,
-			notice:
-				peer === undefined && NO_MODEL_SIGN.test(rawReason)
-					? NO_MODEL_NOTICE
-					: failedNotice(code, peer, this.#threadSource(), rawReason),
-		});
+		store.recordTurnFailure({ originKey, opRef, threadRef: row.threadRef, notice });
 		this.#noteQuotaErrorIfLimit(row.threadRef, rawReason);
 		await this.#noteTurnFailure(row.threadRef, rawReason);
 		return true;
@@ -1079,6 +1089,7 @@ export class OriginMailbox {
 		if (rotation === undefined) return row;
 		await this.#stopDriver();
 		this.#cache = new CacheMonitor();
+		this.#compaction.reset();
 		this.#coldResume = rotation;
 		noticeColdResumeRotated(this.#deps, row.threadRef, rotation);
 		return rotation.row;
@@ -1090,6 +1101,12 @@ export class OriginMailbox {
 		const driver = await this.#ensureDriver(row.threadRef);
 		const restored = await this.#refusalFallback.restoreBeforeTurn(driver, this.#deps);
 		if (restored !== undefined) this.#activeModel = restored;
+		await this.#compaction.runIfPending(
+			driver,
+			this.#deps,
+			() => this.#autoCompacting,
+			() => this.#cache.markCompacted(),
+		);
 		// A child started before a peer bot wrote here is kept: it is told once, in front of its next prompt.
 		const peerNotice = !this.#skipPeerNotice && store.originHasPeerInbound(originKey);
 		// Only a lane's first prompt has anything to check; every other turn goes on without an extra await.
@@ -1332,7 +1349,7 @@ export class OriginMailbox {
 	/** The running child, or a new one bound to the origin's session; `threadRef` is where a session mismatch is told. */
 	async #ensureDriver(threadRef: string): Promise<OmpSessionDriver> {
 		if (this.#driver) return this.#driver;
-		const { store, originKey, driverFactory, log } = this.#deps;
+		const { store, originKey, log } = this.#deps;
 		// Two omp processes writing one session file tangle its history: none starts while a terminal holds it.
 		if (this.#deps.isAttached?.())
 			throw new OmpDriverError("not_started", `${originKey} is attached to a terminal omp`);
@@ -1350,15 +1367,7 @@ export class OriginMailbox {
 		this.#spawn = spawnSnapshot(origin.sessionDir, expected);
 		const peerTouched = store.originHasPeerInbound(originKey);
 		const spawnIdentity = this.#idle.identity();
-		const driver = driverFactory(originKey, origin.sessionDir);
-		await driver.start();
-		let check: SessionOpenCheck;
-		try {
-			check = await openOriginSession(driver, origin, expected);
-		} catch (error) {
-			await driver.stop();
-			throw error;
-		}
+		const { driver, check } = await openOriginWithBudget(this.#deps, origin, expected);
 		this.#sessionFile = check.actual;
 		if (check.mismatch) {
 			log.warn("session_resume_mismatch", { origin: originKey, expected: check.expected, actual: check.actual });
@@ -1468,6 +1477,7 @@ export class OriginMailbox {
 		this.#unsubscribe = [];
 		this.#driver = undefined;
 		this.#sessionFile = undefined;
+		this.#autoCompacting = false;
 		this.#refusalFallback.clear();
 	}
 
@@ -1503,6 +1513,7 @@ export class OriginMailbox {
 				if (isTaskOrigin(originKey))
 					log.info("task_turn_output_dropped", { origin: originKey, chars: answer.whole.length });
 				this.#consecFailures = 0;
+				this.#compaction.markTurnCompleted();
 			} else if (final.error === OWNER_STOP_ERROR) {
 				// The owner's `!stop`: its answer (the `stop:` op) is the one message — no notice, no failure count.
 				log.info("owner_stop_settled", { origin: originKey, opRef: turn.opRef });
@@ -1516,6 +1527,7 @@ export class OriginMailbox {
 				if (turn.pendingAnswer !== undefined) this.#recordInterim(turn, turn.pendingAnswer);
 				const rawReason = final.error ?? final.status;
 				this.#logTurnFailed(rawReason);
+				if (classifyFailure(rawReason).kind === "context_overflow") this.#compaction.noteOverflow(this.#deps);
 				store.recordTurnFailure({
 					...base,
 					notice: noticeWithProgress(failedNotice(rawReason, turn.peer, this.#threadSource()), turn),
@@ -1706,6 +1718,7 @@ export class OriginMailbox {
 			const epoch = origin.epoch + 1;
 			store.newEpoch(originKey, this.#deps.sessionDirFor(originKey, epoch));
 			this.#cache = new CacheMonitor();
+			this.#compaction.reset();
 			this.#deps.log.info("epoch_new", { origin: originKey, epoch, reason: "monitor_fire" });
 			return true;
 		});
@@ -1780,7 +1793,9 @@ export class OriginMailbox {
 		if (!origin) throw new OmpDriverError("not_started", `unknown origin ${originKey}`);
 		const epoch = origin.epoch + 1;
 		store.newEpoch(originKey, this.#deps.sessionDirFor(originKey, epoch), opRef);
+		clearSessionCreateBudget(store, originKey);
 		this.#cache = new CacheMonitor();
+		this.#compaction.reset();
 		this.#coldResume = undefined;
 		// Rows dispatched into the aborted turn belong to the old epoch: their output must never be delivered.
 		// They are linked to the command op so the command's delivery also finishes their status messages.

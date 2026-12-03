@@ -4,13 +4,15 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { readSweepHeartbeat } from "../daemon/heartbeat";
 import { holderAlive } from "../daemon/lock";
-import { type Gate, type GateState, type GatesOptions, SWEEP_STALLED_MS } from "../ops/gates";
+import type { Gate, GateState, GatesOptions } from "../ops/gates";
+import { HeartbeatObserver, judgeSweepHeartbeat } from "../ops/heartbeat-clock";
 import { redact } from "../redact";
 import type { PeerInstall } from "./peers";
 
 const TURN_WINDOW_MS = 24 * 3_600_000;
 const ERROR_CHARS = 160;
 const ACCOUNT_CHARS = 40;
+const defaultPeerHeartbeats = new HeartbeatObserver();
 
 /** Read-only status summary of one peer install (`dashboard.peerHomes`). */
 export interface PeerHealthInfo {
@@ -91,15 +93,19 @@ function safeCount(db: Database, sql: string, ...params: Array<string | number>)
 }
 
 /** Collects read-only health, 24h turn outcomes, open alert counts, and active AGY quota slot per peer install. */
-export function readPeerHealth(peers: readonly PeerInstall[], now: number): PeerHealthInfo[] {
+export function readPeerHealth(
+	peers: readonly PeerInstall[],
+	now: number,
+	observer: HeartbeatObserver = defaultPeerHeartbeats,
+	monoNow?: number,
+): PeerHealthInfo[] {
 	const since = now - TURN_WINDOW_MS;
 	return peers.map((peer) => {
 		const beat = readSweepHeartbeat(peer.home);
-		// The raw age, unclamped: a future-dated stamp reads negative, and a negative age is not alive.
+		// The raw age, unclamped: a future-dated stamp reads negative, and a negative age is not alive without clock proof.
 		const heartbeatAgeMs = beat === undefined ? undefined : now - beat.ts.getTime();
-		const running =
-			lockAlive(peer.home) ||
-			(heartbeatAgeMs !== undefined && heartbeatAgeMs >= 0 && heartbeatAgeMs <= SWEEP_STALLED_MS);
+		const verdict = judgeSweepHeartbeat(peer.home, beat, now, { observer, monoNow, futureToleranceMs: 0 });
+		const running = lockAlive(peer.home) || verdict.status === "fresh";
 		const agyAccount = readAgyAccount(peer.home, now);
 		const dbPath = join(peer.home, "jabbu.db");
 		let turns24h: PeerHealthInfo["turns24h"];

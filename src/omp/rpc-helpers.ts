@@ -1,6 +1,6 @@
 // Pure helpers of `rpc-driver.ts` (kept apart so that file stays under its LOC baseline).
 import { OmpDriverError, type OmpEntries, type OmpState } from "./driver";
-import { type PromptResultFrame, RpcCommandError } from "./rpc-client";
+import { type PromptResultFrame, RpcCommandError, type RpcState } from "./rpc-client";
 import { isRecord } from "./type-guards";
 
 /**
@@ -30,6 +30,16 @@ export function listen<T>(s: Set<T>, f: T): () => void {
 	return () => s.delete(f);
 }
 
+/** Coalesces concurrent async calls onto one in-flight promise and clears the slot once settled (or reset). */
+export function singleFlight<T>(slot: { current?: Promise<T> }, start: () => Promise<T>): Promise<T> {
+	if (slot.current !== undefined) return slot.current;
+	const run = start().finally(() => {
+		if (slot.current === run) slot.current = undefined;
+	});
+	slot.current = run;
+	return run;
+}
+
 /** A finite number of at least `min`, else undefined. */
 export function countOf(value: unknown, min: number): number | undefined {
 	return typeof value === "number" && Number.isFinite(value) && value >= min ? value : undefined;
@@ -45,6 +55,25 @@ export function contextOf(usage: unknown): Pick<OmpState, "context"> {
 	if (window === undefined) return {};
 	const tokens = countOf(usage.tokens, 0) ?? null;
 	return { context: { tokens, window, percent: tokens === null ? null : (countOf(usage.percent, 0) ?? null) } };
+}
+
+/** Maps raw `get_state` RPC data into normalized `OmpState`. */
+export function stateOf(raw: RpcState): OmpState {
+	const configured = raw.configuredThinkingLevel;
+	return {
+		sessionId: raw.sessionId,
+		sessionFile: raw.sessionFile,
+		idle: !raw.isStreaming && !raw.isCompacting,
+		settled: raw.isSettled,
+		queuedMessageCount: raw.queuedMessageCount,
+		messageCount: raw.messageCount,
+		model: raw.model?.id === undefined ? undefined : `${raw.model.provider ?? "?"}/${raw.model.id}`,
+		...(raw.thinkingLevel === undefined ? {} : { thinking: raw.thinkingLevel }),
+		...(typeof configured === "string" && configured !== raw.thinkingLevel ? { configuredThinking: configured } : {}),
+		...contextOf(raw.contextUsage),
+		...(typeof raw.fastModeEnabled === "boolean" ? { fastModeEnabled: raw.fastModeEnabled } : {}),
+		...(typeof raw.fastModeActive === "boolean" ? { fastModeActive: raw.fastModeActive } : {}),
+	};
 }
 
 export function toDriverError(error: unknown): unknown {
