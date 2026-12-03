@@ -20,9 +20,10 @@ import { runtimeFor } from "../tasks/runtime";
 import { hasSshOmpHost, isSshOmpHost } from "../tasks/ssh-omp-runtime";
 import { resolveAgyWorker, resolveWorkerTier, type WorkerTier } from "../tasks/worker-tier";
 import { type BoardLinkResolver, boardCardLink, type HerdrBoardConfig } from "./board";
-import { MAX_TASK_BYTES, OWNER_NAME_PATTERN, runOmpPrint, START_HERDR_TIMEOUT_MS } from "./omp";
+import { MAX_TASK_BYTES, OWNER_NAME_PATTERN, START_HERDR_TIMEOUT_MS } from "./omp";
 import { dispatchNewTaskSpec, remoteHostDispatch } from "./remote-dispatch";
 import { secretsCwdProblem } from "./secrets-cwd";
+import { runSimpleWithOffload } from "./simple-remote";
 import { TASK_SPEC_SCHEMA } from "./task-spec-schema";
 
 export interface DispatchToolDeps {
@@ -299,7 +300,10 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 		// A name, cwd, taskSpec or host is a worker argument: the simple path would drop it and claim a one-shot print.
 		if (
 			params.mode === "simple" &&
-			(name !== undefined || givenCwd !== undefined || params.taskSpec !== undefined || rawHost !== undefined)
+			(name !== undefined ||
+				givenCwd !== undefined ||
+				params.taskSpec !== undefined ||
+				(rawHost !== undefined && rawHost !== "local"))
 		)
 			throw new Error("simple 모드는 name·cwd·taskSpec·host를 받지 않습니다. 워커는 mode=worker로 부르세요");
 		const mode = params.mode === "worker" || name !== undefined || givenCwd !== undefined ? "worker" : "simple";
@@ -464,20 +468,35 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 
 		if (task === undefined || task === "") throw new Error("task is required");
 		const gate = await gateWork(task, signal);
-		deps.log.info("dispatch_simple", { origin: deps.originKey });
 		const secrets = join(deps.homeDir, "secrets");
-		const result = await runOmpPrint({
-			task,
-			cwd: deps.workspaceDir,
-			...(deps.run === undefined ? {} : { run: deps.run }),
-			systemPromptAppendix: headlessFloorsPrompt(secrets, deps.originKey, deps.promptLanguage),
-			ompBin: deps.ompExecutable,
-			...(deps.ompProfile === undefined ? {} : { ompProfile: deps.ompProfile }),
-			...(deps.ompConfigOverlay === undefined ? {} : { overlayConfig: deps.ompConfigOverlay }),
-			inheritedEnv: process.env,
-			signal,
-		});
-		deps.log.info("dispatch_simple_done", { ok: result.ok, code: result.code });
+		const result = await runSimpleWithOffload(
+			{
+				task,
+				cwd: deps.workspaceDir,
+				...(deps.run === undefined ? {} : { run: deps.run }),
+				systemPromptAppendix: headlessFloorsPrompt(secrets, deps.originKey, deps.promptLanguage),
+				ompBin: deps.ompExecutable,
+				...(deps.ompProfile === undefined ? {} : { ompProfile: deps.ompProfile }),
+				...(deps.ompConfigOverlay === undefined ? {} : { overlayConfig: deps.ompConfigOverlay }),
+				inheritedEnv: process.env,
+				signal,
+			},
+			{
+				originKey: deps.originKey,
+				homeDir: deps.homeDir,
+				workspaceDir: deps.workspaceDir,
+				pinnedLocal: rawHost === "local",
+				dispatchPool: deps.dispatchPool?.(),
+				dispatchHosts: hosts,
+				localActiveWorkers: taskDeps?.ledger.listActive().filter((row) => row.host === null).length ?? 0,
+				hostLoad: taskDeps?.hostLoad,
+				diskHeadroom: taskDeps?.diskHeadroom,
+				hostSessions: taskDeps?.hostSessions,
+				probeCache: deps.probeCache,
+				now: taskDeps?.now,
+				log: deps.log,
+			},
+		);
 		const code = result.code ?? "없음"; // a timeout carries its own suffix; any other non-zero end is a failure
 		const reason = result.timedOut ? "" : (result.failure?.slice(`종료 코드 ${code}: `.length) ?? "");
 		const failed = result.ok || result.timedOut ? "" : `\n\n[실패: omp -p exit ${code} — 위 출력은 일부일 수 있음]`;

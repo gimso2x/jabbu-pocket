@@ -563,7 +563,7 @@ export class Daemon {
 			this.#options.landLane ?? createLaneLander({ removeWorktree: (input) => localOps.removeWorktree(input) });
 		this.#lander = lander;
 		// The independent review before an auto-merge: a one-shot `omp -p` under the same safety floors.
-		const reviewer = reviewerDeps(config, log, this.#options.laneReviewRun);
+		const reviewer = reviewerDeps(() => this.#options.config, log, this.#options.laneReviewRun);
 		const qaWorktreesDir = join(config.homeDir, "qa-worktrees");
 		// One review or QA at a time, lanes and [TASK]s alike: a QA clears every copy in qa-worktrees when it starts.
 		const gateSlot = createGateSlot();

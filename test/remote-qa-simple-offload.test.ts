@@ -1,0 +1,573 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { DispatchHostConfig, DispatchPoolConfig } from "../src/config-dispatch-hosts";
+import { reviewerDeps } from "../src/daemon/daemon-reviewer";
+import type { ProcessRunner } from "../src/dispatch/omp";
+import { dispatchNewTaskSpec } from "../src/dispatch/remote-dispatch";
+import { referencesLocalWorkspace, runSimpleWithOffload } from "../src/dispatch/simple-remote";
+import { buildDispatchTool } from "../src/dispatch/tool";
+import { qaDepsOf, runQa } from "../src/lanes/qa";
+import { attachRemoteQa } from "../src/lanes/qa-remote";
+import { type GateSubject, REVIEW_OVERLAY_YAML } from "../src/lanes/review";
+import { bootRuntime, currentRuntime, overlayHash, receiptStale } from "../src/lanes/runtime";
+import type { GitRunner } from "../src/lanes/verify";
+import { createRemoteProbeCache } from "../src/ops/remote-capacity";
+import type { AutoLandPolicy } from "../src/tasks/auto-land-policy";
+import { syncLocalBaseToRemote } from "../src/tasks/remote-base-sync";
+import { makeHome, type TestHome } from "./helpers/bot-home";
+import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
+
+const tmps: string[] = [];
+const repos: string[] = [];
+const homes: TestHome[] = [];
+const tmpDir = (): string => {
+	const dir = mkdtempSync(join(tmpdir(), "jabbu-m3-test-"));
+	tmps.push(dir);
+	return dir;
+};
+
+const GIB = 1024 ** 3;
+const probeStdout = (opts: { freeMemGiB?: number; workers?: number; freeDiskGiB?: number } = {}) => {
+	const freeMemKb = Math.round((opts.freeMemGiB ?? 20) * 1024 * 1024);
+	const totalMemKb = 24 * 1024 * 1024;
+	const freeDiskBytes = Math.round((opts.freeDiskGiB ?? 80) * GIB);
+	const totalDiskBytes = 100 * GIB;
+	return [
+		`MEM MemTotal: ${totalMemKb}`,
+		`MEM MemAvailable: ${freeMemKb}`,
+		"LOAD 0.25",
+		"CPUS 4",
+		`DISK ${freeDiskBytes} ${totalDiskBytes}`,
+		`WORKERS ${opts.workers ?? 0}`,
+	].join("\n");
+};
+
+const node2Host: DispatchHostConfig = {
+	ssh: "node2",
+	runtime: "ssh-omp",
+	ompBin: "/home/u/.bun/bin/omp",
+	workDir: "/home/u/work",
+	memoryHigh: "4G",
+	memoryMax: "6G",
+	pool: { enabled: true, weight: 10, maxWorkers: 3, minFreeMemGiB: 4, minFreeDiskGiB: 10 },
+	repos: {},
+};
+
+const node3Host: DispatchHostConfig = {
+	ssh: "node3",
+	runtime: "ssh-omp",
+	ompBin: "/home/u/.bun/bin/omp",
+	workDir: "/home/u/work",
+	memoryHigh: "6G",
+	memoryMax: "8G",
+	pool: { enabled: true, weight: 25, maxWorkers: 4, minFreeMemGiB: 4, minFreeDiskGiB: 10 },
+	repos: {},
+};
+
+beforeEach(async () => {
+	await bootRuntime({
+		omp: "omp 19.4.1",
+		sourceDir: "/nonexistent",
+		git: async () => ({ code: 1, stdout: "", stderr: "" }),
+	});
+});
+
+afterEach(() => {
+	for (const h of homes.splice(0)) h.remove();
+	for (const dir of [...tmps.splice(0), ...repos.splice(0)]) rmSync(dir, { recursive: true, force: true });
+});
+
+function qaFixture(hostRepos: Record<string, Record<string, string>> = {}) {
+	const dir = tmpDir();
+	const repo = makeRepo(repos);
+	const sha = commitIn(repo, "app.ts");
+	const overlay = join(dir, "qa.omp.yml");
+	writeFileSync(overlay, "modelRoles:\n  default: zai/qa\n");
+	const policy: AutoLandPolicy["qa"] & {} = {
+		minRisk: "L3",
+		overlay,
+		model: "zai/qa",
+		timeoutMs: 30_000,
+	};
+	const subject: GateSubject = {
+		id: "T-20261203-01",
+		title: "원격 QA 테스트",
+		brief: "동작 검증",
+		acceptance: [{ id: "AC-1", text: "테스트 통과" }],
+		sha,
+		baseBranch: "main",
+		repo,
+		worktree: repo,
+		claim: undefined,
+		checks: [],
+	};
+	const hosts: Record<string, DispatchHostConfig> = {
+		node2: { ...node2Host, repos: { [repo]: "/remote/node2/repo", ...(hostRepos.node2 ?? {}) } },
+		node3: { ...node3Host, repos: { [repo]: "/remote/node3/repo", ...(hostRepos.node3 ?? {}) } },
+	};
+	return { dir, repo, sha, overlay, policy, subject, hosts };
+}
+
+describe("M3-A: remote QA offload (runRemoteQa / runQa)", () => {
+	test("runs local QA with 0 SSH calls when qaOffload is unset or false", async () => {
+		const { dir, policy, subject, hosts } = qaFixture();
+		const sshCalls: string[][] = [];
+		const localCalls: string[][] = [];
+		const run: ProcessRunner = async (cmd) => {
+			if (cmd[0] === "ssh") sshCalls.push(cmd);
+			else localCalls.push(cmd);
+			return { code: 0, stdout: '{"verdict":"PASS","findings":["local ok"]}', stderr: "", timedOut: false };
+		};
+		let pool: DispatchPoolConfig | undefined = { qaOffload: false };
+		const deps = attachRemoteQa(
+			{
+				ompBin: "/bin/omp-fake",
+				systemPromptAppendix: "FLOORS",
+				worktreesDir: join(dir, "qa-worktrees"),
+				overlaysDir: join(dir, "reviews"),
+				now: () => 1_700_000_000_000,
+				run,
+			},
+			{ dispatchPool: () => pool, dispatchHosts: () => hosts, probeCache: createRemoteProbeCache() },
+		);
+		const off = await runQa({ subject, policy }, deps);
+		expect(off.verdict).toBe("PASS");
+		expect(off.findings).toEqual(["local ok"]);
+		expect(sshCalls).toEqual([]);
+		expect(localCalls.length).toBe(1);
+
+		pool = undefined;
+		const unset = await runQa({ subject, policy }, deps);
+		expect(unset.verdict).toBe("PASS");
+		expect(sshCalls).toEqual([]);
+	});
+
+	test("offloads QA to highest-scored remote host, validates receiptRuntime, and cleans up on PASS/FAIL/timeout/abort/HEAD-mismatch", async () => {
+		const { dir, repo, sha, policy, subject, hosts } = qaFixture();
+		const pushCalls: string[][] = [];
+		const sshScripts: Array<{ host: string; script: string; stdin?: string }> = [];
+		let mode: "PASS" | "FAIL" | "TIMEOUT" | "ABORT" | "BAD_HEAD" = "PASS";
+		const abortCtrl = new AbortController();
+
+		const gitRunner: GitRunner = async (args) => {
+			if (args.includes("push")) {
+				pushCalls.push(args);
+				return { code: 0, stdout: "", stderr: "" };
+			}
+			if (args[2] === "rev-parse" && args[3] === "--verify") {
+				return { code: 0, stdout: `${sha}\n`, stderr: "" };
+			}
+			return { code: 0, stdout: "", stderr: "" };
+		};
+
+		const run: ProcessRunner = async (cmd, opts) => {
+			const target = cmd[cmd.indexOf("--") + 1] ?? "";
+			const script = cmd.at(-1) ?? "";
+			const rawScript = script.startsWith("'") ? script.slice(1, -1).replaceAll("'\\''", "'") : script;
+			if (rawScript.includes("/proc/meminfo")) {
+				return { code: 0, stdout: probeStdout({ freeMemGiB: 20, workers: 0 }), stderr: "", timedOut: false };
+			}
+			sshScripts.push({
+				host: target,
+				script: rawScript,
+				...(opts.stdin === undefined ? {} : { stdin: opts.stdin }),
+			});
+			if (rawScript.includes("worktree add")) {
+				const head = mode === "BAD_HEAD" ? "b".repeat(40) : sha;
+				return {
+					code: 0,
+					stdout: `HEAD is now at ${head.slice(0, 7)} commit\nJABBU_QA_HEAD=${head}\nJABBU_QA_COPY=/home/u/.jabbu-qa/copy\n`,
+					stderr: "",
+					timedOut: false,
+				};
+			}
+			if (rawScript.includes("systemd-run")) {
+				if (mode === "TIMEOUT") return { code: null, stdout: "", stderr: "", timedOut: true };
+				if (mode === "ABORT") {
+					abortCtrl.abort();
+					return { code: null, stdout: "", stderr: "", timedOut: false };
+				}
+				if (mode === "FAIL") {
+					return { code: 0, stdout: '{"verdict":"FAIL","findings":["bun test failed"]}', stderr: "", timedOut: false };
+				}
+				return { code: 0, stdout: '{"verdict":"PASS","findings":["remote ok"]}', stderr: "", timedOut: false };
+			}
+			return { code: 0, stdout: "", stderr: "", timedOut: false };
+		};
+
+		const cache = createRemoteProbeCache();
+		const deps = attachRemoteQa(
+			{
+				ompBin: "/bin/omp-local",
+				ompProfile: "qa-prof",
+				systemPromptAppendix: "FLOORS",
+				worktreesDir: join(dir, "qa-worktrees"),
+				overlaysDir: join(dir, "reviews"),
+				now: () => 1_700_000_000_000,
+				git: gitRunner,
+				run,
+			},
+			{
+				dispatchPool: () => ({ qaOffload: true, qaFallbackLocal: false }),
+				dispatchHosts: () => hosts,
+				probeCache: cache,
+			},
+		);
+
+		const passRes = await runQa({ subject, policy }, deps);
+		expect(passRes.reason).toBeUndefined();
+		expect(passRes.verdict).toBe("PASS");
+		expect(passRes.findings).toEqual(["remote ok"]);
+		expect(pushCalls).toHaveLength(1);
+		expect(pushCalls[0]).toContain(`node3:/remote/node3/repo`);
+		expect(pushCalls[0]?.some((arg) => arg.startsWith(`+${sha}:refs/jabbu/qa/`))).toBe(true);
+
+		const setupCall = sshScripts.find((s) => s.script.includes("worktree add --quiet --detach"));
+		expect(setupCall?.host).toBe("node3");
+		expect(setupCall?.script).toContain("node_modules");
+		expect(setupCall?.script).toContain("isolation.omp.yml");
+		expect(setupCall?.script).toContain("policy.omp.yml");
+		expect(setupCall?.script).toContain("appendix.txt");
+		expect(setupCall?.script).toContain("run-qa.sh");
+
+		const execCall = sshScripts.find((s) => s.script.includes("systemd-run"));
+		expect(execCall?.host).toBe("node3");
+		expect(execCall?.script).toContain("--unit=");
+		expect(execCall?.script).toContain("jabbu-w-qa-");
+		expect(execCall?.script).toContain("MemoryMax=8G");
+		expect(execCall?.stdin).toContain("클레임 커밋");
+		expect(execCall?.stdin).toContain("/home/u/.jabbu-qa/copy");
+
+		const cleanupCall = sshScripts.find((s) => s.script.includes("update-ref -d"));
+		expect(cleanupCall?.script).toContain("systemctl --user stop");
+		expect(cleanupCall?.script).toContain("worktree remove --force");
+		expect(cleanupCall?.script).toContain("worktree prune");
+
+		expect(
+			receiptStale("qa", passRes, currentRuntime(), {
+				model: policy.model,
+				overlay: overlayHash(REVIEW_OVERLAY_YAML, "modelRoles:\n  default: zai/qa\n"),
+				gateSourceChanged: false,
+			}),
+		).toBeUndefined();
+
+		for (const nextMode of ["FAIL", "TIMEOUT", "ABORT", "BAD_HEAD"] as const) {
+			mode = nextMode;
+			sshScripts.length = 0;
+			const r = await runQa({ subject, policy, ...(nextMode === "ABORT" ? { signal: abortCtrl.signal } : {}) }, deps);
+			if (nextMode === "FAIL") expect(r.verdict).toBe("FAIL");
+			else expect(r.verdict).toBe("inconclusive");
+			if (nextMode === "TIMEOUT") expect(r.reason).toBe("시간 초과");
+			if (nextMode === "ABORT") expect(r.reason).toBe("중단됨");
+			if (nextMode === "BAD_HEAD") expect(r.reason).toContain("클레임 커밋이 아님");
+			expect(sshScripts.some((s) => s.script.includes("update-ref -d"))).toBe(true);
+		}
+		expect(repo.length).toBeGreaterThan(0);
+	});
+
+	test("respects qaFallbackLocal policy on unavailable hosts and SSH errors, and reloads via reviewerDeps getter", async () => {
+		const home = makeHome("jabbu-m3-qa-");
+		homes.push(home);
+		const { policy, subject, hosts } = qaFixture();
+		const warns: string[] = [];
+		let sshDown = true;
+		let localRuns = 0;
+
+		const run: ProcessRunner = async (cmd) => {
+			if (cmd[0] === "ssh") {
+				if (sshDown) return { code: 255, stdout: "", stderr: "Connection refused", timedOut: false };
+				const raw = cmd.at(-1) ?? "";
+				if (raw.includes("/proc/meminfo")) return { code: 0, stdout: probeStdout(), stderr: "", timedOut: false };
+				return { code: 255, stdout: "", stderr: "ssh drop", timedOut: false };
+			}
+			localRuns += 1;
+			return { code: 0, stdout: '{"verdict":"PASS","findings":["fallback local"]}', stderr: "", timedOut: false };
+		};
+
+		let liveConfig = {
+			...home.config,
+			dispatchPool: { qaOffload: true, qaFallbackLocal: false } as DispatchPoolConfig,
+			dispatchHosts: hosts,
+		};
+		const reviewer = reviewerDeps(() => liveConfig, { warn: (ev) => warns.push(ev) }, run);
+		const qaDeps = qaDepsOf(reviewer, join(home.dir, "qa-wt"), () => 1_700_000_000_000, {
+			debug() {},
+			info() {},
+			warn: (ev) => warns.push(ev),
+			error() {},
+		});
+		if (qaDeps.remoteQa) qaDeps.remoteQa.probeCache = createRemoteProbeCache();
+
+		// Fallback disabled: unreachable remote hosts yield inconclusive with 0 local runs
+		const noFallback = await runQa({ subject, policy }, qaDeps);
+		expect(noFallback.verdict).toBe("inconclusive");
+		expect(noFallback.reason).toContain("원격 QA 가용 호스트 없음");
+		expect(localRuns).toBe(0);
+
+		// Live reload enables qaFallbackLocal: falls back to local QA
+		liveConfig = {
+			...liveConfig,
+			dispatchPool: { qaOffload: true, qaFallbackLocal: true },
+		};
+		if (qaDeps.remoteQa) qaDeps.remoteQa.probeCache = createRemoteProbeCache();
+		const withFallback = await runQa({ subject, policy }, qaDeps);
+		expect(withFallback.verdict).toBe("PASS");
+		expect(withFallback.findings).toEqual(["fallback local"]);
+		expect(localRuns).toBe(1);
+		expect(warns).toContain("lane_qa_remote_fallback");
+
+		// Live reload disables qaOffload: goes directly to local QA without SSH
+		sshDown = false;
+		liveConfig = {
+			...liveConfig,
+			dispatchPool: { qaOffload: false },
+		};
+		const directLocal = await runQa({ subject, policy }, qaDeps);
+		expect(directLocal.verdict).toBe("PASS");
+		expect(localRuns).toBe(2);
+	});
+});
+
+describe("M3-B: simple mode remote offload (runSimpleWithOffload / buildDispatchTool)", () => {
+	test("referencesLocalWorkspace detects workspaceDir or homeDir paths", () => {
+		expect(referencesLocalWorkspace("/home/u/workspace/notes.md 읽어줘", "/home/u/workspace", "/home/u/.jabbu")).toBe(
+			true,
+		);
+		expect(referencesLocalWorkspace("/home/u/.jabbu/config.json 확인", "/home/u/workspace", "/home/u/.jabbu")).toBe(
+			true,
+		);
+		expect(referencesLocalWorkspace("일반 코드 설명해줘", "/home/u/workspace", "/home/u/.jabbu")).toBe(false);
+	});
+
+	test("offloads simple run to highest-scored ssh-omp node, masks secrets, and respects local pins & fallback", async () => {
+		const dir = tmpDir();
+		const overlay = join(dir, "simple.omp.yml");
+		writeFileSync(overlay, "retry:\n  maxRetries: 1\n");
+		const sshExecs: Array<{ host: string; script: string; stdin?: string }> = [];
+		const localExecs: string[][] = [];
+		const logs: string[] = [];
+		const fakeSecret = ["sk", "-proj-1234567890abcdef123456"].join("");
+		let remoteBehavior: "OK" | "SSH_FAIL" = "OK";
+
+		const run: ProcessRunner = async (cmd, opts) => {
+			if (cmd[0] === "ssh") {
+				const host = cmd[cmd.indexOf("--") + 1] ?? "";
+				const script = cmd.at(-1) ?? "";
+				const raw = script.startsWith("'") ? script.slice(1, -1).replaceAll("'\\''", "'") : script;
+				if (raw.includes("/proc/meminfo")) {
+					const freeMemGiB = host === "node3" ? 20 : 12;
+					return { code: 0, stdout: probeStdout({ freeMemGiB, workers: 0 }), stderr: "", timedOut: false };
+				}
+				sshExecs.push({ host, script: raw, ...(opts.stdin === undefined ? {} : { stdin: opts.stdin }) });
+				if (remoteBehavior === "SSH_FAIL") return { code: 255, stdout: "", stderr: "ssh lost", timedOut: false };
+				return { code: 0, stdout: `REMOTE_OK token=${fakeSecret}`, stderr: "", timedOut: false };
+			}
+			localExecs.push(cmd);
+			return { code: 0, stdout: "LOCAL_OK", stderr: "", timedOut: false };
+		};
+
+		const pool: DispatchPoolConfig = { simpleOffload: true, localPenalty: 20 };
+		const hosts: Record<string, DispatchHostConfig> = { node2: node2Host, node3: node3Host };
+		const cache = createRemoteProbeCache();
+
+		const tool = buildDispatchTool({
+			originKey: "discord/ch/100",
+			ompExecutable: "/bin/omp-local",
+			ompConfigOverlay: overlay,
+			homeDir: "/home/u/.jabbu",
+			workspaceDir: "/home/u/ws",
+			dispatchPool: () => pool,
+			dispatchHosts: () => hosts,
+			probeCache: cache,
+			run,
+			log: { info: (ev) => logs.push(ev), warn: (ev) => logs.push(ev) },
+		});
+
+		// 1) simpleOffload=true picks node3, sends stdin prompt + base64 appendix/overlay, masks secrets
+		const remoteAns = await tool.execute({ task: "TypeScript 구조 설명" }, { signal: new AbortController().signal });
+		expect(remoteAns).toContain("REMOTE_OK");
+		expect(remoteAns).not.toContain(fakeSecret);
+		expect(sshExecs).toHaveLength(1);
+		expect(sshExecs[0]?.host).toBe("node3");
+		expect(sshExecs[0]?.stdin).toBe("TypeScript 구조 설명");
+		expect(sshExecs[0]?.script).toContain("trap 'rm -rf \"$TMPDIR\"' EXIT HUP INT TERM");
+		expect(sshExecs[0]?.script).toContain("appendix.txt");
+		expect(sshExecs[0]?.script).toContain("overlay.yml");
+		expect(sshExecs[0]?.script).toContain('exit "$rc"');
+		expect(localExecs).toHaveLength(0);
+		expect(logs).toContain("dispatch_simple");
+		expect(logs).toContain("dispatch_simple_done");
+
+		// 2) mode:"simple" with host:"local" and host:"local" alone stay local with 0 SSH calls
+		const beforeSsh = sshExecs.length;
+		const pinned1 = await tool.execute(
+			{ mode: "simple", host: "local", task: "로컬 실행 1" },
+			{ signal: new AbortController().signal },
+		);
+		const pinned2 = await tool.execute(
+			{ host: "local", task: "로컬 실행 2" },
+			{ signal: new AbortController().signal },
+		);
+		expect(pinned1).toBe("LOCAL_OK");
+		expect(pinned2).toBe("LOCAL_OK");
+		expect(sshExecs.length).toBe(beforeSsh);
+		expect(localExecs).toHaveLength(2);
+
+		// 3) mode:"simple" with non-local host ("wsl") is still refused
+		await expect(
+			tool.execute({ mode: "simple", host: "wsl", task: "거부" }, { signal: new AbortController().signal }),
+		).rejects.toThrow("simple 모드");
+
+		// 4) task mentioning local workspace stays local with 0 SSH calls
+		const localRef = await tool.execute(
+			{ task: "/home/u/ws/notes.md 내용 확인해줘" },
+			{ signal: new AbortController().signal },
+		);
+		expect(localRef).toBe("LOCAL_OK");
+		expect(sshExecs.length).toBe(beforeSsh);
+		expect(localExecs).toHaveLength(3);
+
+		// 5) SSH failure (code 255) falls back to local runOmpPrint automatically
+		remoteBehavior = "SSH_FAIL";
+		const fallbackAns = await tool.execute({ task: "원격 장애 폴백" }, { signal: new AbortController().signal });
+		expect(fallbackAns).toBe("LOCAL_OK");
+		expect(logs).toContain("dispatch_simple_remote_fallback");
+		expect(localExecs).toHaveLength(4);
+
+		// 6) simpleOffload=false never runs SSH
+		const offRes = await runSimpleWithOffload(
+			{
+				task: "직접 호출",
+				cwd: dir,
+				systemPromptAppendix: "FLOORS",
+				ompBin: "/bin/omp-local",
+				run,
+			},
+			{
+				originKey: "discord/ch/100",
+				homeDir: "/home/u/.jabbu",
+				workspaceDir: dir,
+				pinnedLocal: false,
+				dispatchPool: { simpleOffload: false },
+				dispatchHosts: hosts,
+				probeCache: cache,
+				log: { info() {}, warn() {} },
+			},
+		);
+		expect(offRes.output).toBe("LOCAL_OK");
+	});
+});
+
+describe("M3-C: local unpushed baseSha sync to remote (syncLocalBaseToRemote)", () => {
+	test("pushes unpushed local commit to remote temporary ref and removes ref on cleanup", async () => {
+		const localRepo = makeRepo(repos, "jabbu-m3-local-");
+		const remoteRepo = makeRepo(repos, "jabbu-m3-remote-");
+		const unpushedSha = commitIn(localRepo, "unpushed.txt");
+
+		// Before sync, remote repo does not have unpushedSha
+		expect(() => git(remoteRepo, "cat-file", "-t", unpushedSha)).toThrow();
+
+		const synced = await syncLocalBaseToRemote({
+			localRepo,
+			remoteRepo,
+			sshTarget: "node2",
+			baseRef: "HEAD",
+			address: (_ssh, remote) => remote,
+		});
+		expect(synced.ok).toBe(true);
+		if (!synced.ok) return;
+		expect(synced.syncedSha).toBe(unpushedSha);
+		expect(git(remoteRepo, "cat-file", "-t", unpushedSha)).toBe("commit");
+		expect(git(remoteRepo, "for-each-ref", "refs/jabbu/base")).not.toBe("");
+
+		await synced.cleanup?.();
+		expect(git(remoteRepo, "for-each-ref", "refs/jabbu/base")).toBe("");
+	});
+
+	test("skips remote-tracking refs and nonexistent local paths, and surfaces push failure in dispatchNewTaskSpec", async () => {
+		const localRepo = makeRepo(repos, "jabbu-m3-track-");
+		git(localRepo, "remote", "add", "origin", "https://example.invalid/repo.git");
+
+		const trackingSkip = await syncLocalBaseToRemote({
+			localRepo,
+			remoteRepo: "/remote/repo",
+			sshTarget: "node2",
+			baseRef: "origin/main",
+		});
+		expect(trackingSkip).toEqual({ ok: true });
+
+		const missingPathSkip = await syncLocalBaseToRemote({
+			localRepo: "/nonexistent/jabbu-fake-repo",
+			remoteRepo: "/remote/repo",
+			sshTarget: "node2",
+			baseRef: "HEAD",
+		});
+		expect(missingPathSkip).toEqual({ ok: true });
+
+		// dispatchNewTaskSpec aborts startTask cleanly if syncLocalBaseToRemote fails
+		const unpushedSha = commitIn(localRepo, "local-only.txt");
+		const hosts: Record<string, DispatchHostConfig> = {
+			node2: { ...node2Host, repos: { [localRepo]: "/remote/node2/repo" } },
+		};
+		const logs: string[] = [];
+		const run: ProcessRunner = async (cmd) => {
+			if (cmd[0] === "ssh" && (cmd.at(-1) ?? "").includes("/proc/meminfo")) {
+				return { code: 0, stdout: probeStdout(), stderr: "", timedOut: false };
+			}
+			if (cmd[0] === "git" && cmd.includes("push")) {
+				return { code: 128, stdout: "", stderr: "ssh push failed", timedOut: false };
+			}
+			return { code: 0, stdout: `${unpushedSha}\n`, stderr: "", timedOut: false };
+		};
+
+		const res = await dispatchNewTaskSpec({
+			rawHost: "auto",
+			spec: {
+				title: "sync failure test",
+				risk: "L2",
+				goal: "verify sync failure",
+				scope: ["a.ts"],
+				exclusions: [],
+				acceptance: ["ok"],
+				repo: localRepo,
+			},
+			workerKind: undefined,
+			task: "실행",
+			force: false,
+			herdrOn: false,
+			hosts,
+			dispatchPool: { defaultAuto: true },
+			laneLand: undefined,
+			laneModels: undefined,
+			workerAgy: undefined,
+			probeCache: createRemoteProbeCache(),
+			run,
+			homeDir: "/tmp/jabbu-test",
+			originKey: "discord/ch/100",
+			herdrOffMessage: "herdr off",
+			taskDeps: {
+				originKey: "discord/ch/100",
+				workspaceDir: "/tmp/ws",
+				secretsDir: "/tmp/sec",
+				contextMap: undefined,
+				timezone: "Asia/Seoul",
+				now: () => 1_700_000_000_000,
+				ledger: { listActive: () => [] } as unknown as Parameters<typeof dispatchNewTaskSpec>[0]["taskDeps"]["ledger"],
+				threadRef: () => "100:200",
+				rootText: () => "req",
+				channels: new Map() as never,
+				hostOps: () => {
+					throw new Error("should not reach startTask");
+				},
+				gateBrief: async () => ({ suffix: "", approved: false }),
+				log: { info: (ev) => logs.push(ev), warn: (ev) => logs.push(ev) },
+			},
+			gateWork: async () => ({ suffix: "", approved: false }),
+			signal: new AbortController().signal,
+		});
+		expect(res).toContain("시작 실패: 원격 베이스 커밋 동기화 실패");
+		expect(logs).toContain("dispatch_remote_base_sync_failed");
+	});
+});

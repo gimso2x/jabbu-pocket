@@ -14,6 +14,7 @@ import { defaultGit, type GitRunner } from "./verify";
 export const GATE_PATHS = [
 	"src/lanes/review.ts",
 	"src/lanes/qa.ts",
+	"src/lanes/qa-remote.ts",
 	"src/lanes/land.ts",
 	"src/lanes/verify.ts",
 	"src/lanes/integrity.ts",
