@@ -1,4 +1,4 @@
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AgyAccountsConfig } from "../config-agy";
@@ -212,8 +212,9 @@ export class AgyAccountPool {
 		const dstSettings = join(target, "settings.json");
 		const srcSettings = join(this.#geminiDir, "antigravity-cli", "settings.json");
 		if (!existsSync(dstSettings) && existsSync(srcSettings)) {
-			copyFileSync(srcSettings, dstSettings);
-			chmodSync(dstSettings, 0o600);
+			// Atomic like the token copy above: the rename replaces a symlink at the settings path instead of
+			// writing the source settings through it into the link target (and sets 0600 exactly).
+			writeFileAtomic(dstSettings, readFileSync(srcSettings), { mode: 0o600 });
 		}
 		return entry.appDataDir;
 	}
