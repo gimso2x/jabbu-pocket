@@ -81,7 +81,8 @@ export class PrLandHost {
 		// `#tickLanding` needs `requestedBy`, `#tickPrLand` needs `pr-open`. The resume also resets the CI failure
 		// budgets: the clock and the failure budgets start over.
 		const resumed = land?.requestedBy === "owner" && prLand !== undefined && isPollStep(prLand);
-		if (resumed && prLand !== undefined) prLand = { ...prLand, pushedAt: now, readFails: 0, bounces: 0 };
+		if (resumed && prLand !== undefined)
+			prLand = { ...prLand, pushedAt: now, readFails: 0, bounces: 0, mergeReadFails: 0 };
 		if (land?.mode !== "pr" || prLand !== land?.prLand) {
 			this.#ctx.patchLand(name, {
 				mode: "pr",

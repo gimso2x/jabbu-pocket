@@ -8,6 +8,7 @@ import {
 	fetchBase,
 	ghJson,
 	mergedStep,
+	mergeReadFailed,
 	newRun,
 	type PrLandDeps,
 	type PrLandInput,
@@ -267,7 +268,7 @@ async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
 	} catch (error) {
 		const warn = String(error).slice(0, 300);
 		if (isRateLimit(error)) {
-			deps.save({ ...state, lastPolledAt: deps.now() });
+			deps.save({ ...state, lastPolledAt: deps.now(), readFails: 0 });
 			return { kind: "waiting", warn };
 		}
 		const readFails = (state.readFails ?? 0) + 1;
@@ -284,7 +285,7 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	const pinned = String(run.state.pushedSha);
 	if (input.frozen) return { kind: "waiting" };
 	const first = await tryViewPr(run);
-	if (!first.ok) return { kind: "waiting", warn: first.warn };
+	if (!first.ok) return mergeReadFailed(run, first.warn);
 	const { view } = first;
 	if (view.state === "MERGED") return mergedStep(run, view);
 	if (view.state === "CLOSED") return held("PR이 머지 없이 닫혔습니다.");
@@ -307,7 +308,7 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 				`머지 직전 누출 검사 실패 ${leaks.hits.length}건${shown === "" ? "" : `: ${shown}`}${leaks.reason === undefined ? "" : ` (${leaks.reason})`}`,
 			);
 		}
-		advance(run, { step: "merging" });
+		advance(run, { step: "merging", mergeReadFails: 0 });
 	}
 	const merged = await tool(run, "gh", [
 		"pr",
@@ -323,7 +324,7 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	deps.crash?.("merge-done");
 	// Exit code is not trusted (`--delete-branch` may fail after merge); a read error waits for the next poll.
 	const afterRead = await tryViewPr(run);
-	if (!afterRead.ok) return { kind: "waiting", warn: afterRead.warn };
+	if (!afterRead.ok) return mergeReadFailed(run, afterRead.warn);
 	const after = afterRead.view;
 	if (after.state !== "MERGED") return held(`머지 실패: ${failureOf(merged)}`);
 	// The bot's own merge exited 0, so the `--match-head-commit` pin guarantees the merged head is the judged

@@ -162,7 +162,7 @@ export class DaemonTaskPrLand {
 			if (saved !== undefined && known !== undefined && known !== sha) saved = reworkedPrLand(saved);
 			// The owner's resume of a held landing starts its CI wait afresh.
 			if (mode === "button" && saved !== undefined && isPollStep(saved))
-				saved = { ...saved, pushedAt: this.#ctx.clock.now() };
+				saved = { ...saved, pushedAt: this.#ctx.clock.now(), readFails: 0, bounces: 0, mergeReadFails: 0 };
 			latest = saved;
 			const frozenNow = this.#ctx.frozen() !== undefined;
 			const outcome = await openPrLanding(
