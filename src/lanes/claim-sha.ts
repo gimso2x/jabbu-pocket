@@ -1,3 +1,4 @@
+import type { Store } from "../store/db";
 import {
 	type ClaimEvidence,
 	COMMIT_ARG,
@@ -29,4 +30,24 @@ export async function resolveClaimSha(
 	} catch {
 		return undefined;
 	}
+}
+
+/**
+ * Awaits `settling` (the verdict on the claim made at `claimedAt`) and `resolving` (its `resolveClaimSha`, started when
+ * the claim was written), then stores the sha as the claim's commit when that claim is still the lane's. The write
+ * itself stays synchronous: only this record waits for git.
+ */
+export async function withClaimSha<T>(
+	store: Pick<Store, "getLane" | "patchLane">,
+	name: string,
+	claimedAt: number,
+	resolving: Promise<string | undefined>,
+	settling: Promise<T>,
+): Promise<T> {
+	const result = await settling;
+	const sha = await resolving;
+	const claim = store.getLane(name)?.meta.claim;
+	if (sha !== undefined && claim?.claimedAt === claimedAt)
+		store.patchLane(name, undefined, { claim: { ...claim, commit: sha } });
+	return result;
 }

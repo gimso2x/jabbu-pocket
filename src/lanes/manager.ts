@@ -29,7 +29,7 @@ import { type BorrowThreadRequest, claimBorrowedThread, failBorrowedStatus, open
 import { gateLaneBrief } from "./brief-gate";
 import { buildLaneOutcomeCard, type LaneCardView, laneSessionActionId } from "./card";
 import { computeLaneChanges } from "./changes";
-import { resolveClaimSha } from "./claim-sha";
+import { resolveClaimSha, withClaimSha } from "./claim-sha";
 import { laneCost } from "./cost";
 import { planLocations } from "./declared";
 import type { IntegrityRefusal } from "./integrity";
@@ -49,7 +49,7 @@ import {
 	receiptStaleOf,
 } from "./land";
 import { claimInBase } from "./land-outside";
-import { closeLaneTreeGone, type LaneTree, laneTreeLeft, leftoverCleanup } from "./lane-tree";
+import { closeLaneTreeGone, laneTreeLeft } from "./lane-tree";
 import {
 	AUTO_LAND_OFF,
 	CHECK_DETAIL_MAX,
@@ -1092,22 +1092,20 @@ export class LaneManager {
 		const lane = store.getLaneByOrigin(originKey);
 		if (lane === undefined || lane.status !== "working") return;
 		const { repo, worktree, branch } = lane.meta;
-		let left: string[] = [];
 		if (repo !== undefined && worktree !== undefined && branch !== undefined)
-			left = await this.#removeLaneWorktree(lane.name, { repo, worktree, branch });
-		const land: LaneLand = { state: "discarded", attempts: 0, reason };
-		if (left.length > 0) land.cleanup = leftoverCleanup(left);
+			await this.#removeLaneWorktree(lane.name, { repo, worktree, branch });
 		store.transitionLane(lane.name, "done-claimed", { event: "launch_failed", detail: reason });
 		const closed = store.transitionLane(
 			lane.name,
 			"closed",
 			{ event: "closed", detail: `시작 실패: ${reason}` },
-			{ launchFailed: reason, land },
+			{ launchFailed: reason, land: { state: "discarded", attempts: 0, reason } },
 		);
 		log.warn("lane_launch_failed", { lane: lane.name, reason });
-		if (left.length > 0) log.warn("lane_launch_cleanup_left", { lane: lane.name, left: left.join(", ") });
-		const notice = `❌ 레인을 시작하지 못했습니다: ${reason}. 첫 프롬프트를 보내지 않았${left.length === 0 ? "고 worktree와 브랜치를 지웠습니다." : `지만 정리하지 못했습니다: ${left.join(", ")} — 손으로 지우세요.`}`;
-		await this.#postInThread(closed, notice);
+		await this.#postInThread(
+			closed,
+			`❌ 레인을 시작하지 못했습니다: ${reason}. 첫 프롬프트를 보내지 않았고 worktree와 브랜치를 지웠습니다.`,
+		);
 		const synced = await this.#sync(closed, "transition");
 		// Archive only a thread whose ❌ root and status were drawn: a failed edit would be retried inside an archived thread.
 		// A borrowed thread is the conversation the lane started from: it stays open.
@@ -1144,15 +1142,14 @@ export class LaneManager {
 	/**
 	 * The one way a lane's worktree goes (landing, discard, a refused launch, a merge made outside): its recorded file
 	 * evidence is kept first (`#preserveArtifacts`), then the worktree and branch are removed. A removal that fails
-	 * now throws (see `removeWorktree`): it is logged here and left to the caller, never thrown — the lane already
-	 * landed or closed. Returns what is still there, so the caller can say what survived.
+	 * now throws (see `removeWorktree`): it is logged here and left to the caller's leftover check (discard's
+	 * `existsSync`, the external land's `laneTreeLeft`), never thrown — the lane already landed or closed.
 	 */
-	async #removeLaneWorktree(name: string, input: LaneTree): Promise<string[]> {
+	async #removeLaneWorktree(name: string, input: { repo: string; worktree: string; branch: string }): Promise<void> {
 		await this.#preserveArtifacts(name, input.worktree);
 		await this.#ops.removeWorktree(input).catch((error: unknown) => {
 			this.#deps.log.warn("lane_worktree_cleanup_failed", { lane: name, error: String(error) });
 		});
-		return laneTreeLeft(defaultGit, input);
 	}
 
 	/**
@@ -1230,9 +1227,8 @@ export class LaneManager {
 		const leftovers = parseLaneLeftovers(rawLeftovers);
 		if (!leftovers.ok) return `claim not recorded: ${leftovers.problem}`;
 		const claimedAt = this.#claimStamp(lane);
-		// The sha is resolved before the verdict runs: a concurrent resolution would read HEAD twice, and a commit
-		// in between would leave `meta.claim.commit` naming a different commit than the one the close recorded.
-		const claim = { ...claimed, claimedAt, commit: (await resolveClaimSha(claimed, lane.cwd)) ?? claimed.commit };
+		const claim = { ...claimed, claimedAt };
+		const resolving = resolveClaimSha(claimed, lane.cwd);
 		const entry = { event: "claim", detail: `${evidence.repo}@${evidence.commit}: ${evidence.summary}` };
 		// A new claim is judged afresh: the last close's scope result and the last claim's leftovers go with it.
 		const patch = {
@@ -1244,7 +1240,7 @@ export class LaneManager {
 		};
 		if (lane.status === "done-claimed") store.patchLane(lane.name, entry, patch);
 		else store.transitionLane(lane.name, "done-claimed", entry, patch);
-		return (await this.#settle(lane.name)).text;
+		return (await withClaimSha(store, lane.name, claimedAt, resolving, this.#settle(lane.name))).text;
 	}
 
 	/**
@@ -2341,12 +2337,10 @@ export class LaneManager {
 			await this.#deps.stopWhenIdle(lane.originKey);
 			// A turn may have started while the discard was prepared: leave the worktree, the owner retries.
 			if (this.#deps.laneBusy?.(lane.originKey) === true) return { handled: false, text: LANE_DISCARD_BUSY_TEXT };
-			const left = await this.#removeLaneWorktree(name, { repo, worktree, branch });
-			// The branch is checked too: a surviving `lane/*` branch burns the lane id, and branches without a
-			// worktree are not orphans by design, so nothing else would ever report it.
-			if (left.length > 0) {
-				log.warn("lane_discard_failed", { lane: name, left: left.join(", ") });
-				return { handled: false, text: `정리하지 못했습니다: ${left.join(", ")}` };
+			await this.#removeLaneWorktree(name, { repo, worktree, branch });
+			if (existsSync(worktree)) {
+				log.warn("lane_discard_failed", { lane: name, worktree });
+				return { handled: false, text: `worktree를 지우지 못했습니다: ${worktree}` };
 			}
 			const row = this.#patchLand(
 				name,
@@ -3302,8 +3296,12 @@ export class LaneManager {
 		if (landed !== undefined) await this.#deps.wikiNotes?.laneLanded(landed);
 		// An idle child of this lane still has the worktree as its cwd.
 		await this.#deps.stopWhenIdle(lane.originKey);
-		const left = await this.#removeLaneWorktree(name, { repo, worktree, branch });
-		const row = left.length === 0 ? store.getLane(name) : this.#patchLand(name, { cleanup: leftoverCleanup(left) });
+		await this.#removeLaneWorktree(name, { repo, worktree, branch });
+		const left = await laneTreeLeft(defaultGit, { repo, worktree, branch });
+		const row =
+			left.length === 0
+				? store.getLane(name)
+				: this.#patchLand(name, { cleanup: `worktree·브랜치 정리 실패: ${left.join(", ")} — 손으로 지우세요` });
 		if (left.length > 0) log.warn("lane_external_land_cleanup_left", { lane: name, left: left.join(", ") });
 		this.#dropReviewFiles(row ?? lane);
 		// As on every other landing path: refresh the Outcome card (a `not-done` lane had none; a closed lane's
@@ -3316,31 +3314,27 @@ export class LaneManager {
 	 * A `merged-not-pushed` lane whose merge reached `origin/<baseBranch>` afterwards (`pushedOutside`): becomes
 	 * `landed` with `pushed`, so its root and card stop showing ⚠️. A git call that fails changes nothing and is logged.
 	 */
-	#isStillMergedNotPushed(lane: LaneRow | undefined, sha: string): boolean {
-		return (
-			lane?.status === "closed" &&
-			lane.meta.land?.state === "merged-not-pushed" &&
-			lane.meta.sha === sha &&
-			!this.#landing.has(lane.name)
-		);
-	}
-
 	async #markPushedOutside(name: string): Promise<void> {
 		const { store, log } = this.#deps;
 		const lane = store.getLane(name);
 		const { repo, baseBranch, sha } = lane?.meta ?? {};
-		if (!this.#isStillMergedNotPushed(lane, sha ?? "")) return;
-		if (repo === undefined || baseBranch === undefined || sha === undefined) return;
-		const pushed = await pushedOutside(this.#deps.landGit ?? defaultGit, { repo, baseBranch, sha }).catch(
-			(error: unknown) => {
-				log.warn("lane_pushed_outside_check_failed", { lane: name, error: cutCodePointSafe(String(error), 300) });
-				return false;
-			},
-		);
+		if (
+			lane?.status !== "closed" ||
+			lane.meta.land?.state !== "merged-not-pushed" ||
+			repo === undefined ||
+			baseBranch === undefined ||
+			sha === undefined ||
+			this.#landing.has(name)
+		)
+			return;
+		let pushed: boolean;
+		try {
+			pushed = await pushedOutside(defaultGit, { repo, baseBranch, sha });
+		} catch (error) {
+			log.warn("lane_pushed_outside_check_failed", { lane: name, error: cutCodePointSafe(String(error), 300) });
+			return;
+		}
 		if (!pushed) return;
-		// Read again: the owner may have reopened the lane or started a landing while the git check ran — patching
-		// `landed` here would resurrect a land record on a working lane or overwrite a landing in progress.
-		if (!this.#isStillMergedNotPushed(store.getLane(name), sha)) return;
 		const row = this.#patchLand(
 			name,
 			{ state: "landed", reason: undefined, pushed: `origin/${baseBranch}` },

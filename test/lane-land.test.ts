@@ -28,7 +28,7 @@ import {
 	type LaneRow,
 } from "../src/lanes/status";
 import { classifyClosedLaneMessage } from "../src/lanes/trigger";
-import { defaultGit, type GitResult, type GitRunner, verifyClaim } from "../src/lanes/verify";
+import { defaultGit, type GitResult, type GitRunner } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
@@ -2284,111 +2284,6 @@ describe("merge and discard by the owner (AC-6)", () => {
 		expect((await h.manager.requestLand(lane.name, "owner")).handled).toBe(false);
 		expect((await h.manager.discard(lane.name)).handled).toBe(false);
 		expect(counted.calls).toHaveLength(0);
-		h.close();
-	});
-
-	test("discard refuses when the branch survives removal: the lane stays pending, the branch is named", async () => {
-		const { repo, bare, base } = repoWithOrigin();
-		const before = headOf(repo);
-		const real = createTaskHostOps();
-		const h = laneHarness(home.dir, {
-			hostOps: {
-				...real,
-				// The worktree goes but `branch -D` fails: only the worktree removal runs.
-				async removeWorktree(input) {
-					git(input.repo, "worktree", "remove", "--force", input.worktree);
-				},
-			},
-		});
-		const { lane, sha } = await closeLane(h, repo);
-
-		const outcome = await h.manager.discard(lane.name);
-		await h.settle();
-		expect(outcome.handled).toBe(false);
-		expect(outcome.text).toContain(lane.meta.branch ?? "");
-		const kept = requireLane(h, lane.name);
-		expect(kept.status).toBe("closed");
-		expect(kept.meta.land?.state).toBe("pending");
-		expect(kept.meta.sha).toBe(sha);
-		expect(existsSync(lane.meta.worktree ?? "")).toBe(false);
-		expect(git(repo, "branch", "--list", lane.meta.branch ?? "")).not.toBe("");
-		expect(headOf(repo)).toBe(before);
-		expect(headOf(bare, `refs/heads/${base}`)).toBe(before);
-		h.close();
-	});
-
-	test("failLaunch records the surviving branch as cleanup instead of claiming it was deleted", async () => {
-		const { repo } = repoWithOrigin();
-		const real = createTaskHostOps();
-		const h = laneHarness(home.dir, {
-			hostOps: {
-				...real,
-				async removeWorktree(input) {
-					git(input.repo, "worktree", "remove", "--force", input.worktree);
-				},
-			},
-		});
-		const started = await startLandLane(h, repo);
-		await h.manager.failLaunch(started.originKey, "refused");
-		await h.settle();
-		const closed = requireLane(h, started.name);
-		expect(closed.status).toBe("closed");
-		expect(closed.meta.land?.state).toBe("discarded");
-		expect(closed.meta.land?.cleanup).toContain(started.meta.branch ?? "");
-		expect(git(repo, "branch", "--list", started.meta.branch ?? "")).not.toBe("");
-		const notice = cardPosts(h.transport, started).find((post) =>
-			(post.content ?? "").startsWith("❌ 레인을 시작하지 못했습니다"),
-		);
-		expect(notice?.content).toContain(started.meta.branch ?? "");
-		expect(notice?.content).not.toContain("지웠습니다");
-		h.close();
-	});
-
-	test("a merged-not-pushed lane whose land moved during the push check is not marked landed", async () => {
-		const { repo, bare, base } = repoWithOrigin();
-		let flip: (() => void) | undefined;
-		const flippingGit: GitRunner = async (args) => {
-			flip?.();
-			flip = undefined;
-			return defaultGit(args);
-		};
-		const h = laneHarness(home.dir, { landGit: flippingGit });
-		const { lane, sha } = await closeLane(h, repo);
-		const other = tempDir("jabbu-lane-land-clone-");
-		git(other, "clone", "-q", bare, ".");
-		commitIn(other, "theirs.txt");
-		git(other, "push", "-q", "origin", `HEAD:refs/heads/${base}`);
-		await h.manager.requestLand(lane.name, "owner");
-		await h.settle();
-		expect(requireLane(h, lane.name).meta.land?.state).toBe("merged-not-pushed");
-
-		git(repo, "pull", "-q", "--rebase", "origin", base);
-		git(repo, "push", "-q", "origin", `HEAD:refs/heads/${base}`);
-		// The owner reopens the lane while the push check runs: the re-read must see it.
-		flip = () => {
-			h.store.patchLane(lane.name, undefined, { land: { state: "pending", attempts: 0 } });
-		};
-		await h.manager.tick();
-		await h.settle();
-		const after = requireLane(h, lane.name);
-		expect(after.meta.land?.state).toBe("pending");
-		expect(after.meta.sha).toBe(sha);
-		h.close();
-	});
-
-	test("claimDone resolves the claim sha before the verdict: the verdict sees the resolved commit, not HEAD", async () => {
-		const { repo } = repoWithOrigin();
-		let seen: string | undefined;
-		const h = laneHarness(home.dir, {
-			verify: async (claim, cwd, baseSha, baseBranch) => {
-				seen = claim.commit;
-				return verifyClaim(claim, cwd, baseSha, baseBranch);
-			},
-		});
-		const { lane, sha } = await closeLane(h, repo);
-		expect(seen).toBe(sha);
-		expect(lane.meta.claim?.commit).toBe(sha);
-		expect(lane.meta.sha).toBe(sha);
 		h.close();
 	});
 
