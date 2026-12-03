@@ -238,6 +238,17 @@ describe("taskFlowStatus", () => {
 		expect(n.agent).toBe("fail 에이전트 없음");
 		expect(n.progress).toBe("pass 2시간 무갱신");
 	});
+
+	test("r42 F2: a lost agent is fixed on reach, so a review task stages as 오너 리뷰 차례", () => {
+		const notices = { "lost:1": min(3), "reached:a": min(5) };
+		const moves: Move[] = [["working", "review", "bot", "reached", 5]];
+		expect(flow("review", notices, moves).agent).toBe("fixed Outcome 도달");
+		expect(stageOf("review", notices, moves)).toEqual({
+			label: "오너 리뷰 차례",
+			msg: "Outcome 도달 · 머지 대기",
+			tone: "wait",
+		});
+	});
 });
 
 /** `taskStage` of one task whose history is `moves` after registration (progress at minute 1, KST = T0 + 9h). */

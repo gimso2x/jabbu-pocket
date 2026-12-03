@@ -45,6 +45,7 @@ export function taskFlowStatus(tasks: FlowTask[], transitions: FlowTransition[],
 			for (const node of JUDGE) set(node, "pass", "", at);
 			for (const node of ["build", "progress"]) if (!nodes.has(node)) set(node, "pass", "", at);
 			if (nodes.get("ownerReview")?.status === "fail") set("ownerReview", "fixed", "리뷰 반려", at);
+			if (nodes.get("agent")?.status === "fail") set("agent", "fixed", "Outcome 도달", at);
 		};
 		for (const node of review ? ["spec", "review", "dispatch"] : ["spec", "dispatch"]) {
 			set(node, "pass", "등록 전 단계 · 기록 없음", task.createdAt);
@@ -84,9 +85,8 @@ export function taskFlowStatus(tasks: FlowTask[], transitions: FlowTransition[],
 				for (const node of ["ownerReview", "land"]) set(node, "pass", reason ?? "", at);
 			}
 		}
-		if (task.status === "working" && !JUDGE.some((node) => nodes.has(node))) {
+		if (task.status === "working" && !JUDGE.some((node) => nodes.has(node)))
 			set("build", "running", "", Math.max(task.createdAt, task.progressAt ?? 0));
-		}
 		return [...nodes].map(([node, s]) => ({
 			task: task.taskId,
 			node,
