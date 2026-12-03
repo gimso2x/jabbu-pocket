@@ -1,0 +1,263 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { Daemon } from "../src/daemon/daemon";
+import { createLogger } from "../src/log";
+import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
+import { redact } from "../src/redact";
+import { acceptanceItems, docsDirOf, renderProgress, renderSpec } from "../src/tasks/docs";
+import type { TaskRow } from "../src/tasks/ledger";
+import { discordBinding, GUILD, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
+import { daemonTestOptions } from "./helpers/disk";
+import { git, makeRepo } from "./helpers/git-fixtures";
+
+const CHANNEL = "111111111111111111";
+const THREAD = "222222222222222222";
+
+/** A Discord transport that knows the task's server channel and its thread. */
+function threadTransport(): WaitingDiscordTransport {
+	const discord = new WaitingDiscordTransport();
+	discord.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
+	discord.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD });
+	return discord;
+}
+
+interface Rig {
+	daemon: Daemon;
+	lines: string[];
+	transport: WaitingDiscordTransport;
+	repo: string;
+	/** Moves the daemon's clock forward without waiting. */
+	advance(ms: number): void;
+	/** Resolves once `done()` holds, re-checked at every daemon log line and probe gate (bounded, no polling). */
+	until(done: () => boolean, timeoutMs?: number): Promise<void>;
+	/** How many gated herdr probes are waiting at the gate right now (cumulative). */
+	probeWaits: () => number;
+	/** Lets the next gated probe through (waits until one is waiting). */
+	releaseProbe(): Promise<void>;
+	/** Sets whether herdr agent-list probes block at the gate. */
+	setGate(on: boolean): void;
+	/** Seeds a task with real worktree and docs; complete docs run their `[check:]` job, incomplete docs never reach. */
+	seed(acceptance: string[], complete: boolean, runtime?: "herdr" | "headless"): TaskRow;
+	sweepDone(): number;
+	checksDone(): number;
+}
+
+describe("daemon task sweep passes (r41 F2+F3)", () => {
+	let home: TestHome;
+	const repos: string[] = [];
+	const daemons: Daemon[] = [];
+	const worktrees: string[] = [];
+	const sessions = new FakeSessionStore();
+
+	beforeEach(() => {
+		home = makeHome("jabbu-task-sweep-");
+	});
+
+	afterEach(async () => {
+		for (const daemon of daemons.splice(0)) await daemon.stop();
+		for (const worktree of worktrees.splice(0)) rmSync(worktree, { recursive: true, force: true });
+		for (const repo of repos.splice(0)) rmSync(repo, { recursive: true, force: true });
+		home.remove();
+	});
+
+	async function boot(taskSweepMs: number): Promise<Rig> {
+		const lines: string[] = [];
+		const checks = new Set<() => void>();
+		const poke = () => {
+			for (const check of [...checks]) check();
+		};
+		let skew = 0;
+		const clock = { now: () => Date.now() + skew };
+		const transport = threadTransport();
+		let gateProbes = false;
+		let probeGate: PromiseWithResolvers<void> | null = null;
+		let probeWaits = 0;
+		let probeReleases = 0;
+		let probeAgent = "";
+		const daemon = new Daemon({
+			...daemonTestOptions(),
+			herdrRun: async (cmd) => {
+				if (cmd.includes("agent") && cmd.includes("list")) {
+					if (gateProbes) {
+						probeWaits += 1;
+						const gate = Promise.withResolvers<void>();
+						probeGate = gate;
+						poke();
+						await gate.promise;
+					}
+					return {
+						code: 0,
+						stdout: JSON.stringify({ result: { agents: [{ name: probeAgent, agent_status: "working" }] } }),
+						timedOut: false,
+					};
+				}
+				return { code: 0, stdout: "", timedOut: false };
+			},
+			config: { ...home.config, herdr: { bin: "herdr" } },
+			channels: [discordBinding(transport)],
+			clock,
+			log: createLogger({
+				sink: (line) => {
+					lines.push(line);
+					poke();
+				},
+				clock,
+				redact,
+			}),
+			ompVersion: "omp-test 0",
+			bootId: "boot-task-sweep",
+			taskSweepMs,
+			gateSweepMs: 0,
+			pendingRetryMs: 0,
+			stopDrainMs: 250,
+			sweepMs: 3_600_000, // sweeps are driven by the test
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
+		daemons.push(daemon);
+		await daemon.start();
+		const repo = makeRepo(repos);
+		git(repo, "config", "user.name", "jabbu fixture");
+		git(repo, "config", "user.email", "fixture@jabbu.invalid");
+		const rig: Rig = {
+			daemon,
+			lines,
+			transport,
+			repo,
+			advance: (ms) => {
+				skew += ms;
+			},
+			until(done, timeoutMs = 10_000) {
+				const { promise, resolve, reject } = Promise.withResolvers<void>();
+				const check = () => {
+					if (!done()) return;
+					clearTimeout(timer);
+					checks.delete(check);
+					resolve();
+				};
+				const timer = setTimeout(() => {
+					checks.delete(check);
+					reject(new Error(`timed out; log so far:\n${lines.join("\n")}`));
+				}, timeoutMs);
+				checks.add(check);
+				check();
+				return promise;
+			},
+			probeWaits: () => probeWaits,
+			async releaseProbe() {
+				await rig.until(() => probeWaits > probeReleases);
+				probeReleases += 1;
+				const gate = probeGate;
+				probeGate = null;
+				gate?.resolve();
+			},
+			setGate: (on) => {
+				gateProbes = on;
+			},
+			seed(acceptance, complete, runtime = "herdr") {
+				const tasks = daemon.store.tasks;
+				const registered = tasks.register({
+					title: "스윕 테스트",
+					risk: "L2",
+					originKey: `discord/ch/${CHANNEL}/t/${THREAD}`,
+					threadRef: `${CHANNEL}:${THREAD}`,
+					host: null,
+					repo,
+					acceptance: acceptanceItems(acceptance),
+					runtime,
+				});
+				const { worktree, branch, taskId } = registered;
+				worktrees.push(worktree);
+				git(repo, "worktree", "add", "-q", "-b", branch, worktree, "main");
+				tasks.setBaseSha(taskId, git(worktree, "rev-parse", "HEAD"));
+				probeAgent = registered.agent;
+				const docs = docsDirOf(registered);
+				mkdirSync(docs, { recursive: true });
+				const meta = {
+					taskId,
+					hostLabel: "local",
+					repo,
+					worktree,
+					branch,
+					agent: registered.agent,
+					threadLink: "x",
+					registeredAt: Date.now(),
+					timezone: "Asia/Seoul",
+				};
+				const spec = renderSpec(
+					meta,
+					{ title: "t", risk: "L2", goal: "g", scope: [], exclusions: [], acceptance: [], repo },
+					registered.acceptance,
+				);
+				writeFileSync(join(docs, "spec.md"), complete ? spec.replaceAll("- [ ] AC-", "- [x] AC-") : spec);
+				writeFileSync(join(docs, "PROGRESS.md"), renderProgress(taskId, Date.now(), "Asia/Seoul"));
+				writeFileSync(
+					join(docs, "outcome.md"),
+					complete
+						? `# ${taskId} Outcome 증거\n## 요약\n바뀌었습니다.\n## AC-1\n- test: sleep → 5s elapsed\n`
+						: `# ${taskId} Outcome 증거\n## 요약\n바뀌었습니다.\n`,
+				);
+				git(worktree, "add", "docs");
+				git(worktree, "commit", "-q", "-m", "docs: evidence");
+				return tasks.require(taskId);
+			},
+			sweepDone: () => lines.filter((line) => line.includes("task_sweep_done")).length,
+			checksDone: () => lines.filter((line) => line.includes("task_checks_done")).length,
+		};
+		return rig;
+	}
+
+	test("F2: a sweep that keeps being woken stops re-passing after 2 immediate re-passes", async () => {
+		const rig = await boot(0);
+		// G: incomplete docs, so every pass blocks on its herdr agent-status probe while the gate holds.
+		rig.seed(["하나"], false);
+		const jobs = [
+			rig.seed([`하나 [check: command ["sleep", "5"]]`], true, "headless"),
+			rig.seed([`하나 [check: command ["sleep", "5"]]`], true, "headless"),
+			rig.seed([`하나 [check: command ["sleep", "5"]]`], true, "headless"),
+			rig.seed([`하나 [check: command ["sleep", "5"]]`], true, "headless"),
+			rig.seed([`하나 [check: command ["sleep", "5"]]`], true, "headless"),
+		];
+		// Sweep 1 queues all five jobs (serial, ~5s apart); the gate is off so it completes at once.
+		await rig.daemon.sweepTasks();
+		expect(rig.sweepDone()).toBe(1);
+		rig.setGate(true);
+		const sweep2 = rig.daemon.sweepTasks();
+		// Each job completion wakes a re-pass; the gate holds the next pass at G until the test lets it through.
+		for (let k = 1; k <= 3; k += 1) {
+			await rig.until(() => rig.checksDone() >= k);
+			await rig.releaseProbe();
+		}
+		// The cap (2 re-passes) is reached: this call returns while the last two jobs are still running.
+		await sweep2;
+		expect(rig.sweepDone()).toBe(4); // sweep 1 + 3 passes of sweep 2
+		for (const [index, job] of jobs.entries()) {
+			const checks = rig.daemon.store.tasks.require(job.taskId).checks;
+			if (index < 3) expect(checks).not.toBeNull();
+			else expect(checks).toBeNull();
+		}
+	}, 60_000);
+
+	test("F3: a no-op cadence tick while a sweep runs does not eat the next cadence", async () => {
+		const rig = await boot(60_000);
+		// G: incomplete docs, so every sweep blocks on its herdr agent-status probe while the gate holds.
+		rig.seed(["하나"], false);
+		// Sweep 1 stamps the cadence at T0 (gate off, completes at once).
+		await rig.daemon.sweepTasks();
+		expect(rig.sweepDone()).toBe(1);
+		rig.setGate(true);
+		rig.advance(60_000);
+		await rig.daemon.sweep(); // sweep S starts, blocks at G
+		await rig.until(() => rig.probeWaits() > 0);
+		rig.advance(60_000);
+		await rig.daemon.sweep(); // no-op tick: a sweep is already running
+		rig.advance(60_000);
+		await rig.daemon.sweep(); // no-op tick again
+		await rig.releaseProbe(); // sweep S ends
+		await rig.until(() => rig.sweepDone() >= 2);
+		// T0+180s, last stamp still T0+60s: a fresh sweep is due (old code stamped the no-op ticks instead).
+		rig.setGate(false);
+		await rig.daemon.sweep();
+		await rig.until(() => rig.sweepDone() >= 3);
+	}, 15_000);
+});
