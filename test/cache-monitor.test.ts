@@ -154,6 +154,16 @@ describe("cacheCallOf", () => {
 		expect(cacheCallOf({ role: "assistant" }, T0)).toBeUndefined();
 		expect(cacheCallOf(undefined, T0)).toBeUndefined();
 	});
+
+	test("an agy message sums a whole turn's model steps, so it is no call", () => {
+		const message = {
+			role: "assistant",
+			provider: "agy",
+			model: "gemini-pro-orchestrator-neon",
+			usage: { input: 40_000, output: 2_000, cacheRead: 12_809_950, cacheWrite: 0 },
+		};
+		expect(cacheCallOf(message, T0)).toBeUndefined();
+	});
 });
 
 describe("notices", () => {

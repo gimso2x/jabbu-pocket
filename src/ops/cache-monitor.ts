@@ -3,6 +3,7 @@
  * compared with the previous call's reusable prefix, and a large shortfall is named by its likeliest cause.
  * Pure functions plus one small per-origin state object; the mailbox feeds it and decides who hears about it.
  */
+import { AGY_PROVIDER } from "../omp/agy-acp-wire";
 import { isCount } from "./cache-notices";
 
 /** A call must have had, and missed, at least this many prefix tokens to count as a miss. */
@@ -106,7 +107,8 @@ const count = (value: unknown): number | undefined =>
 export function cacheCallOf(message: unknown, at: number): CacheCall | undefined {
 	if (typeof message !== "object" || message === null) return undefined;
 	const { role, usage, provider, model } = message as Record<string, unknown>;
-	if (role !== "assistant" || typeof usage !== "object" || usage === null || Array.isArray(usage)) return undefined;
+	if (role !== "assistant" || provider === AGY_PROVIDER) return undefined; // agy usage sums a whole turn's steps
+	if (typeof usage !== "object" || usage === null || Array.isArray(usage)) return undefined;
 	const counts = usage as Record<string, unknown>;
 	const input = count(counts.input);
 	const cacheRead = count(counts.cacheRead);
