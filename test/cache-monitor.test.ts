@@ -179,6 +179,9 @@ describe("notices", () => {
 		expect(
 			formatCacheMissNotice({ reason: "unexplained", cacheWrite: 312_000, costCacheWrite: 0, missedTokens: 302_000 }),
 		).toBe("⚠️ 프롬프트 캐시 재작성 312k 토큰 — 원인 unexplained");
+		expect(
+			formatCacheMissNotice({ reason: "unexplained", cacheWrite: 0, costCacheWrite: 0, missedTokens: 302_000 }),
+		).toBe("⚠️ 프롬프트 캐시 미스 302k 토큰 — 원인 unexplained");
 	});
 
 	test("cold cache line: context size, idle hours, estimated cost when known", () => {
