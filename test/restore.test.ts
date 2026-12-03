@@ -12,6 +12,7 @@ import {
 	readFileSync,
 	renameSync,
 	rmSync,
+	statSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
@@ -184,7 +185,8 @@ describe("runRestore", () => {
 			probeDaemon: noDaemon,
 			rename: (from, to) => {
 				renames += 1;
-				if (renames === 3) throw new Error("EXDEV simulated"); // db and -wal moved, the install rename fails
+				// The install rename is the first rename now: the old files are hard-linked into place, not moved.
+				if (renames === 1) throw new Error("EXDEV simulated");
 				renameSync(from, to);
 			},
 		}).catch((e) => e);
@@ -204,7 +206,8 @@ describe("runRestore", () => {
 			probeDaemon: noDaemon,
 			rename: (from, to) => {
 				renames += 1;
-				if (renames === 3 || renames === 4) throw new Error("EXDEV simulated"); // install, then the -wal move-back
+				// The install rename fails first; the rollback then moves the -wal back second (parked, reversed).
+				if (renames === 1 || renames === 2) throw new Error("EXDEV simulated");
 				renameSync(from, to);
 			},
 		}).catch((e) => e);
@@ -289,6 +292,32 @@ describe("runRestore", () => {
 		expect(second.plan.preRestoreDir).not.toBe(first.plan.preRestoreDir);
 		expect(markerOf(join(first.plan.preRestoreDir, "jabbu.db"))).toBe("drifted");
 		expect(markerOf(join(second.plan.preRestoreDir, "jabbu.db"))).toBe("second-drift");
+	});
+
+	test("the parked generation is a hard link to the pre-restore ledger, so it survives the install (r43 F1)", async () => {
+		const file = goodBackupThenDrift();
+		const before = statSync(join(home, "jabbu.db"));
+		const result = await runRestore({ homeDir: home, source: file, yes: true, probeDaemon: noDaemon });
+		expect(markerOf(join(home, "jabbu.db"))).toBe("good");
+		// Listed before any read of the parked copy: reading a WAL-mode ledger creates a -shm beside it.
+		expect(readdirSync(result.plan.preRestoreDir).sort()).toEqual(["jabbu.db", "jabbu.db-wal"]);
+		const parked = join(result.plan.preRestoreDir, "jabbu.db");
+		expect(markerOf(parked)).toBe("drifted");
+		// Same inode as the ledger before the restore: the install rename replaced the live name, not the bytes.
+		expect(statSync(parked).ino).toBe(before.ino);
+		expect(statSync(join(home, "jabbu.db")).ino).not.toBe(before.ino);
+	});
+
+	test("two restores starting in the same second keep both pre-restore generations (r43 F2)", async () => {
+		const file = goodBackupThenDrift();
+		const now = new Date(2026, 10, 12, 10, 0, 0);
+		const run = () => runRestore({ homeDir: home, source: file, yes: true, probeDaemon: noDaemon, now });
+		// Both compute their stamp before either takes the lock; the second must still get its own directory.
+		const [first, second] = await Promise.all([run(), run()]);
+		expect(second.plan.preRestoreDir).not.toBe(first.plan.preRestoreDir);
+		expect(markerOf(join(first.plan.preRestoreDir, "jabbu.db"))).toBe("drifted");
+		expect(markerOf(join(second.plan.preRestoreDir, "jabbu.db"))).toBe("good");
+		expect(markerOf(join(home, "jabbu.db"))).toBe("good");
 	});
 
 	test("a backup the current code cannot migrate is refused before any file moves (U2)", async () => {
