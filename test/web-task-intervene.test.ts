@@ -190,6 +190,13 @@ describe("dashboard 작업 내역: POST api/web/task/<id>/followup|pause|resume"
 		expect(await timedOut.json()).toEqual({ error: "daemon_unreachable" });
 	});
 
+	test("r45 F2: a refusal from an old daemon carries its version through to the 400 body", async () => {
+		const app = start({ answer: () => ({ ok: false, error: "unknown op", version: "0.1.0" }) });
+		const res = await app.post(`/api/web/task/${TASK}/followup`, { text: "이어서 해" });
+		expect(res.status).toBe(400);
+		expect(await res.json()).toEqual({ error: "unknown op", daemonVersion: "0.1.0" });
+	});
+
 	test("AC-3: unauthenticated 401, an Access user not on the owner list 403, missing CSRF 403 — the daemon is never called", async () => {
 		const intruder = await accessJwt("intruder@example.com");
 		const app = start({ keys: [intruder.jwk] });
