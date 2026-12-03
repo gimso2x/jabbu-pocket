@@ -56,16 +56,29 @@ export function toDriverError(error: unknown): unknown {
 /** A turn's end as `#finalize` reads it (a `prompt_result`, or the end of the wait for an unsettled session). */
 export type TurnEnd = Pick<PromptResultFrame, "status" | "error">;
 
+const INCOMPLETE_STOP_REASONS: ReadonlySet<string> = new Set(["refusal", "content_filter", "length", "max_tokens"]);
+
 /**
  * The failure of a run that ended with `agent_end`, read from its last assistant message like omp's own prompt
- * outcome (`stopReason` `error` or `aborted`); undefined when it completed.
+ * outcome (`error`, `aborted`/`cancelled`, or incomplete `stopReason` such as `refusal`/`content_filter`/`length`/
+ * `max_tokens`); undefined when it completed normally.
  */
 export function runFailure(messages: unknown): TurnEnd | undefined {
 	if (!Array.isArray(messages)) return undefined;
 	const last = messages.findLast((message) => isRecord(message) && message.role === "assistant");
 	if (!isRecord(last)) return undefined;
-	if (last.stopReason === "aborted") return { status: "aborted" };
-	if (last.stopReason !== "error") return undefined;
-	const message = typeof last.errorMessage === "string" ? last.errorMessage : "omp run failed";
-	return { status: "error", error: { message } };
+	if (last.stopReason === "aborted" || last.stopReason === "cancelled") return { status: "aborted" };
+	if (last.stopReason === "error") {
+		const message =
+			typeof last.errorMessage === "string" && last.errorMessage !== "" ? last.errorMessage : "omp run failed";
+		return { status: "error", error: { message } };
+	}
+	if (typeof last.stopReason === "string" && INCOMPLETE_STOP_REASONS.has(last.stopReason)) {
+		const message =
+			typeof last.errorMessage === "string" && last.errorMessage !== ""
+				? last.errorMessage
+				: `omp run ended with stopReason ${last.stopReason}`;
+		return { status: "error", error: { message } };
+	}
+	return undefined;
 }

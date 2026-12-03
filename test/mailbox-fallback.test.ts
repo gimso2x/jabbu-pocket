@@ -78,10 +78,30 @@ describe("parseFallbackSelector", () => {
 			thinking: "high",
 		});
 		expect(parseFallbackSelector("zai/a")).toEqual({ model: "zai/a" });
+		expect(parseFallbackSelector("openai/gpt-5@openrouter")).toEqual({ model: "openai/gpt-5@openrouter" });
+		expect(parseFallbackSelector("openai/gpt-5@openrouter:high")).toEqual({
+			model: "openai/gpt-5@openrouter",
+			thinking: "high",
+		});
+		expect(parseFallbackSelector("openai/gpt-5@openrouter:auto")).toEqual({
+			model: "openai/gpt-5@openrouter",
+			thinking: "auto",
+		});
+		expect(parseFallbackSelector("openrouter/qwen/qwen3:free@deepinfra:low")).toEqual({
+			model: "openrouter/qwen/qwen3:free@deepinfra",
+			thinking: "low",
+		});
+		expect(parseFallbackSelector("openrouter/qwen/qwen3:free@deepinfra")).toEqual({
+			model: "openrouter/qwen/qwen3:free@deepinfra",
+		});
 		expect(parseFallbackSelector(undefined)).toBeUndefined();
 		expect(parseFallbackSelector("")).toBeUndefined();
 		expect(parseFallbackSelector("no-slash")).toBeUndefined();
 		expect(parseFallbackSelector("zai/:medium")).toBeUndefined();
+		expect(parseFallbackSelector("provider/id@")).toBeUndefined();
+		expect(parseFallbackSelector("provider/@vendor")).toBeUndefined();
+		expect(parseFallbackSelector("provider/id@a@b")).toBeUndefined();
+		expect(parseFallbackSelector("provider/id@vendor:bogus")).toBeUndefined();
 	});
 });
 
@@ -464,6 +484,41 @@ describe("OriginMailbox refusal fallback restore", () => {
 				"steer:steer 1",
 				"setModel:anthropic/claude-opus-5-5",
 				"setThinking:medium",
+				"prompt:turn 2",
+			]);
+		} finally {
+			await router.close();
+		}
+	});
+
+	test("preserves @vendor upstream route and :auto thinking across refusal restore", async () => {
+		defaultModel = "openrouter/qwen/qwen3:free@deepinfra";
+		driverOptions = {
+			models: ["openrouter/qwen/qwen3:free@deepinfra", "glm/glm-5.4"],
+			thinkingLevels: ["off", "low", "medium", "high", "auto"],
+		};
+		const router = makeRouter();
+		try {
+			await router.route(msg("turn 1"));
+			const driver = drivers[0];
+			if (!driver) throw new Error("missing driver");
+			driver.emitTestEvent({
+				type: "retry_fallback_applied",
+				from: "openrouter/qwen/qwen3:free@deepinfra:auto",
+				to: "glm/glm-5.4:high",
+				role: "default",
+				reason: "Request failed: Refusal (cyber)",
+			});
+			await untilFinal(router, ORIGIN, driver, () => driver.release());
+
+			await router.route(msg("turn 2"));
+			await untilFinal(router, ORIGIN, driver, () => driver.release());
+
+			expect(driver.calls).toEqual([
+				"openSession",
+				"prompt:turn 1",
+				"setModel:openrouter/qwen/qwen3:free@deepinfra",
+				"setThinking:auto",
 				"prompt:turn 2",
 			]);
 		} finally {

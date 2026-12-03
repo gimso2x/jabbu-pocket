@@ -25,6 +25,7 @@ import {
 	type RpcSpawnOptions,
 } from "./rpc-client";
 import { contextOf, leafIdViaCursor, listen, runFailure, type TurnEnd, toDriverError } from "./rpc-helpers";
+import { applySettlementTextRead } from "./rpc-settle";
 import { ExtensionUiTap } from "./rpc-ui-tap";
 import { checkOmpRuntime } from "./runtime-check";
 
@@ -88,6 +89,9 @@ export interface RpcOmpDriverOptions {
 	log?: Logger;
 	/** Process launcher (tests: an in-memory RPC peer); default a new process group of the executable. */
 	spawn?: (argv: string[], options: RpcSpawnOptions) => RpcChild;
+	/** Settlement read retry delays and wait override for deterministic tests. */
+	settlementRetryDelaysMs?: readonly number[];
+	settlementWait?: (ms: number) => Promise<void>;
 }
 
 /** The wait of one prompt for its unsettled session: the silence cap timer and the next `get_state` poll. */
@@ -414,16 +418,16 @@ export class RpcOmpDriver implements OmpSessionDriver {
 			const final: OmpFinal = { opRef, status: frame.status, text: "" };
 			if (frame.error) final.error = frame.error.message;
 			if (frame.status === "completed" && this.#client) {
-				try {
-					final.text = (await this.#client.getLastAssistantText()) ?? "";
-				} catch (error) {
-					// The read is redundant for delivery; only a gone child (its exit fails the turn anyway) demotes.
-					const message = error instanceof Error ? error.message : String(error);
-					if (this.#exited) {
-						final.status = "error";
-						final.error = `get_last_assistant_text failed: ${message}`;
-					} else this.#options.log?.warn("get_last_assistant_text_failed", { opRef, error: message });
-				}
+				const client = this.#client;
+				await applySettlementTextRead(final, {
+					opRef,
+					readText: () => client.getLastAssistantText(),
+					isExited: () => this.#exited,
+					isStopped: () => this.#stopping || this.#client !== client,
+					retryDelaysMs: this.#options.settlementRetryDelaysMs,
+					wait: this.#options.settlementWait,
+					log: this.#options.log,
+				});
 			}
 			for (const listener of this.#finalListeners) listener(final);
 		} finally {
@@ -549,9 +553,7 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	entriesSince = (since?: string): Promise<OmpEntries> => this.#call((c) => c.getEntries(since));
 
 	onFinal = (fn: (final: OmpFinal) => void): (() => void) => listen(this.#finalListeners, fn);
-
 	onEvent = (fn: (event: OmpEvent) => void): (() => void) => listen(this.#eventListeners, fn);
-
 	onExit = (fn: (info: OmpExitInfo) => void): (() => void) => listen(this.#exitListeners, fn);
 
 	async stop(): Promise<void> {
