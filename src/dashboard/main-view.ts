@@ -516,9 +516,8 @@ export function renderDashboardMain(
 		}
 		if (view === "flow") {
 			const flows = s.flows;
-			if (flows === undefined || !flows.ok) {
+			if (flows === undefined || !flows.ok)
 				return `${head("흐름", undefined)}${banners.join("")}${failed(flows?.error ?? "이 스냅샷에는 흐름이 없어요")}`;
-			}
 			const shown = flows.items.filter((chain) =>
 				hit(chain.title, chain.place, ...chain.tasks.flatMap((step) => [step.taskId, step.title, step.branch])),
 			);
@@ -657,9 +656,8 @@ export function renderDashboardMain(
 			const stageOf = (stage: string): [string, string] => MONITOR_STAGES[stage] ?? [stage || "?", ""];
 			/** One of the 7 run dots, never by colour alone: its time and result are its label. */
 			const dot = (event: MonitorInfo["recent"][number] | undefined): string => {
-				if (event === undefined) {
+				if (event === undefined)
 					return '<span class="mon-dot is-empty" role="img" title="기록 없음" aria-label="기록 없음"></span>';
-				}
 				const [word, tone] = stageOf(event.stage);
 				const label = `${at(event.at)} ${esc(word)}${event.manual ? " · 수동" : ""}`;
 				return `<span class="mon-dot ${tone}${event.manual ? " is-manual" : ""}" role="img" title="${label}" aria-label="${label}"></span>`;
@@ -858,7 +856,10 @@ export function renderDashboardMain(
 				"데몬",
 				!d.running ? "bad" : d.frozen || d.drain || d.heartbeat?.draining ? "warn" : "ok",
 				facts([
-					["상태", d.running ? "켜짐" : d.noAnswer ? "응답 없음 · DB에서 읽음" : "꺼짐 · DB에서 읽음"],
+					[
+						"상태",
+						d.running ? "켜짐" : `${d.noAnswer ? "응답 없음" : d.badAnswer ? "응답 오류" : "꺼짐"} · DB에서 읽음`,
+					],
 					["시작 뒤", d.started ? `${dur(d.started.ageMs)} · ${at(d.started.at)}부터` : "-"],
 					["커밋", d.commit ? `<code>${esc(d.commit)}</code>` : "-"],
 					["omp", esc(d.ompVersion)],

@@ -105,6 +105,8 @@ export interface DaemonInfo {
 	running: boolean;
 	/** True when the socket connected but the daemon gave no answer within the timeout: it may still be running. */
 	noAnswer?: boolean;
+	/** True when the daemon answered but the answer was not a status response: it is alive, its status handler is broken. */
+	badAnswer?: boolean;
 	ompVersion: string;
 	origins: number;
 	busy: number;
@@ -409,9 +411,8 @@ function cronWords(schedule: string, timezone: string, botTimezone: string): str
 			const time = hours.map((h) => `${pad(h)}:${pad(minute)}`).join("·");
 			if (dow === "*") words = `매일 ${time}`;
 			else if (dow === "1-5") words = `평일 ${time}`;
-			else if (/^[0-7](?:,[0-7])*$/.test(dow)) {
+			else if (/^[0-7](?:,[0-7])*$/.test(dow))
 				words = `매주 ${[...new Set(dow.split(",").map((day) => WEEKDAYS[Number(day)]))].join("·")} ${time}`;
-			}
 		} else if (hour === "*" && dow === "*") {
 			if (upTo(minute, 59)) words = `매시 ${pad(minute)}분`;
 			else if (/^\*\/[1-9]\d?$/.test(minute)) words = `${Number(minute.slice(2))}분마다`;
@@ -1029,9 +1030,8 @@ export const hasSecretsSegment = (path: string): boolean => path.split(/[\\/]/).
 export function jobAllowedRoots(homeDir: string, userHome: string): string[] {
 	const candidates = [homeDir, join(userHome, "work")];
 	try {
-		for (const entry of readdirSync(userHome, { withFileTypes: true })) {
+		for (const entry of readdirSync(userHome, { withFileTypes: true }))
 			if (entry.name.startsWith(".jabbu-")) candidates.push(join(userHome, entry.name));
-		}
 	} catch {
 		// unreadable userHome: keep homeDir and work only
 	}
@@ -1160,9 +1160,8 @@ function readJobEntry(
 	if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return invalid("JSON 객체가 아님");
 	const fields = parsed as Record<string, unknown>;
 	const state = fields.state;
-	if (state !== "running" && state !== "done" && state !== "stopped" && state !== "failed") {
+	if (state !== "running" && state !== "done" && state !== "stopped" && state !== "failed")
 		return invalid("state가 없거나 running·done·stopped·failed가 아님");
-	}
 	const updatedMs =
 		typeof fields.updatedAt === "string" && ISO_8601.test(fields.updatedAt) ? Date.parse(fields.updatedAt) : Number.NaN;
 	if (Number.isNaN(updatedMs)) return invalid("updatedAt이 없거나 ISO 8601 시각이 아님");
@@ -1377,10 +1376,12 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 
 		const daemon = section(async (): Promise<DaemonInfo> => {
 			let report: StatusReport | undefined;
-			let noAnswer = false;
+			let noAnswer = false,
+				badAnswer = false;
 			try {
 				const response = await deps.callDaemon(join(deps.homeDir, "jabbu.sock"), { op: "status" }, IPC_TIMEOUT_MS);
 				if (isStatusResponse(response)) report = { ...response.status, daemonRunning: true };
+				else if (response !== undefined) badAnswer = true;
 			} catch (error) {
 				noAnswer = error instanceof IpcNoResponse;
 				report = undefined; // no daemon answering: the database file tells the rest
@@ -1390,6 +1391,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 				report = readStatusFromDb(dbPath, await deps.ompVersion(), timezone, gateOptionsFromConfig(config, timezone));
 			}
 			const info: DaemonInfo = { ...summarizeStatus(report), ...(noAnswer ? { noAnswer: true } : {}) };
+			if (badAnswer) info.badAnswer = true;
 			const beat = readSweepHeartbeat(deps.homeDir);
 			if (beat !== undefined) {
 				info.heartbeat = {
@@ -1714,9 +1716,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 					} finally {
 						peerDb?.close();
 					}
-				} else {
-					problems.push("jabbu.db가 없음");
-				}
+				} else problems.push("jabbu.db가 없음");
 				if (problems.length > 0)
 					peerErrors.push({ install: peer.name, error: redact(problems.join("; ")).slice(0, ERROR_CHARS) });
 			}
