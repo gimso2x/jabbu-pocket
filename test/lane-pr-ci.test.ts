@@ -12,19 +12,49 @@ interface Run {
 	conclusion?: string | null;
 	head_sha?: string;
 	app?: number;
+	/** The check suite the run belongs to; absent = the fake answer carries no `check_suite`. */
+	suite?: number;
 }
 
 function run(id: number, name: string, conclusion: string | null, extra: Partial<Run> = {}): Run {
 	return { id, name, status: conclusion === null ? "in_progress" : "completed", conclusion, ...extra };
 }
 
+/** One workflow run as the actions/runs API prints it: `suite` is its `check_suite_id`. */
+interface Workflow {
+	id: number;
+	path: string;
+	suite: number;
+}
+
+function workflow(id: number, path: string, suite: number): Workflow {
+	return { id, path, suite };
+}
+
+const CI = ".github/workflows/ci.yml";
+
 /** A fake `gh api` over `runs` (`perPage` rows a page); `total` overrides the reported `total_count`. */
-function apiOf(runs: Run[], opts: { total?: number; perPage?: number } = {}): CiApi & { calls: string[] } {
+function apiOf(
+	runs: Run[],
+	opts: { total?: number; perPage?: number; workflows?: Workflow[] } = {},
+): CiApi & { calls: string[] } {
 	const calls: string[] = [];
 	const perPage = opts.perPage ?? 100;
 	const api = async (endpoint: string) => {
 		calls.push(endpoint);
 		const page = Number(/[?&]page=(\d+)/.exec(endpoint)?.[1] ?? 1);
+		if (endpoint.includes("/actions/runs")) {
+			const rows = (opts.workflows ?? []).slice((page - 1) * perPage, page * perPage).map((w) => ({
+				id: w.id,
+				path: w.path,
+				check_suite_id: w.suite,
+				head_sha: SHA,
+			}));
+			// No `workflows` given: the answer carries no list, so the reader judges without attribution, as before.
+			return opts.workflows === undefined
+				? { total_count: runs.length, check_runs: [] }
+				: { total_count: opts.workflows.length, workflow_runs: rows };
+		}
 		const rows = runs.slice((page - 1) * perPage, page * perPage).map((r) => ({
 			id: r.id,
 			name: r.name,
@@ -33,6 +63,7 @@ function apiOf(runs: Run[], opts: { total?: number; perPage?: number } = {}): Ci
 			head_sha: r.head_sha ?? SHA,
 			html_url: `https://github.com/${REPO}/actions/runs/${r.id}`,
 			app: { id: r.app ?? GITHUB_ACTIONS_APP_ID },
+			...(r.suite === undefined ? {} : { check_suite: { id: r.suite } }),
 		}));
 		return { total_count: opts.total ?? runs.length, check_runs: rows };
 	};
@@ -146,8 +177,9 @@ describe("readCi verdicts", () => {
 		const runs = [run(1, "a", "success"), run(2, "b", "success"), run(3, "c", "failure")];
 		const api = apiOf(runs, { perPage: 2 });
 		expect((await readCi(api, REPO, SHA)).verdict).toBe("failure");
-		expect(api.calls).toHaveLength(2);
-		expect(api.calls[0]).toContain(`repos/${REPO}/commits/${SHA}/check-runs?filter=latest`);
+		const checkCalls = api.calls.filter((call) => call.includes("check-runs"));
+		expect(checkCalls).toHaveLength(2);
+		expect(checkCalls[0]).toContain(`repos/${REPO}/commits/${SHA}/check-runs?filter=latest`);
 	});
 
 	test("r25 F2: more than 500 latest check runs still read (6 pages of 100, total 550)", async () => {
@@ -156,7 +188,7 @@ describe("readCi verdicts", () => {
 		const read = await readCi(api, REPO, SHA);
 		expect(read.verdict).toBe("success");
 		expect(read.jobs).toHaveLength(550);
-		expect(api.calls).toHaveLength(6);
+		expect(api.calls.filter((call) => call.includes("check-runs"))).toHaveLength(6);
 	});
 
 	test("AC-19: a success from another app (not GitHub Actions) never makes it green", async () => {
@@ -183,5 +215,53 @@ describe("readCi verdicts", () => {
 		const read = await readCi(apiOf([run(5, "test", "success"), run(3, "test", "failure")]), REPO, SHA);
 		expect(read.verdict).toBe("success");
 		expect(read.jobs).toHaveLength(1);
+	});
+
+	test("r47 F1: a foreign suite's success does not mask ci.yml's pending `test`", async () => {
+		const api = apiOf([run(5, "test", null, { suite: 11 }), run(10, "test", "success", { suite: 22 })], {
+			workflows: [workflow(100, CI, 11), workflow(90, ".github/workflows/other.yml", 22)],
+		});
+		const read = await readCi(api, REPO, SHA, { required: ["test"] });
+		expect(read.verdict).toBe("pending");
+		expect(read.jobs).toHaveLength(2);
+	});
+
+	test("r47 F1: a foreign suite's failure does not fail ci.yml's passing `test`", async () => {
+		const api = apiOf([run(5, "test", "success", { suite: 11 }), run(10, "test", "failure", { suite: 22 })], {
+			workflows: [workflow(100, CI, 11), workflow(90, ".github/workflows/other.yml", 22)],
+		});
+		const read = await readCi(api, REPO, SHA, { required: ["test"] });
+		expect(read.verdict).toBe("success");
+		expect(read.failed).toEqual([]);
+	});
+
+	test("r47 F1: a superseded ci.yml suite does not decide the verdict (a re-run replaces it)", async () => {
+		const api = apiOf([run(5, "test", "failure", { suite: 10 }), run(9, "test", "success", { suite: 11 })], {
+			workflows: [workflow(100, CI, 10), workflow(200, CI, 11)],
+		});
+		expect((await readCi(api, REPO, SHA, { required: ["test"] })).verdict).toBe("success");
+	});
+
+	test("r47 F1: without required names only current suites count", async () => {
+		const api = apiOf([run(5, "test", "failure", { suite: 10 }), run(9, "test", "success", { suite: 11 })], {
+			workflows: [workflow(100, CI, 10), workflow(200, CI, 11)],
+		});
+		expect((await readCi(api, REPO, SHA)).verdict).toBe("success");
+	});
+
+	test("r47 F1: a required name ci.yml never ran falls back to another workflow's current suite", async () => {
+		const api = apiOf([run(5, "test", "success", { suite: 11 }), run(6, "bench", "success", { suite: 33 })], {
+			workflows: [workflow(100, CI, 11), workflow(90, ".github/workflows/bench.yml", 33)],
+		});
+		expect((await readCi(api, REPO, SHA, { required: ["bench"] })).verdict).toBe("success");
+		expect((await readCi(api, REPO, SHA, { required: ["test", "bench"] })).verdict).toBe("success");
+	});
+
+	test("r47 F1: same-named runs of two suites are both listed", async () => {
+		const api = apiOf([run(5, "test", "success", { suite: 11 }), run(10, "test", "success", { suite: 22 })], {
+			workflows: [workflow(100, CI, 11), workflow(90, ".github/workflows/other.yml", 22)],
+		});
+		const read = await readCi(api, REPO, SHA);
+		expect(read.jobs.map((job) => job.name)).toEqual(["test", "test"]);
 	});
 });
