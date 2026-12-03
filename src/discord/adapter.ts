@@ -1221,10 +1221,11 @@ export class DiscordAdapter implements ChannelAdapter {
 			parts = renderDiscordMessages(body, delivery.redelivered, footer);
 			const issues = parts.cardIssues?.slice(0, 5).map((issue) => issue.slice(0, 200));
 			if (issues !== undefined) this.#log.warn("card_spec_invalid", { id: delivery.deliveryId, issues });
-			sent = Math.min(sent, parts.length);
-			// A resume with no unposted parts must not be confirmed sent (round 14 F1): hold it for the owner instead.
-			if (sent >= parts.length)
-				return failedDelivery(`resume rendered ${parts.length} parts, ${sent} already sent`, sent);
+			// A resume past every re-rendered part is held, never confirmed (round 14 F1); every part already out
+			// confirms instead of re-holding forever (round 42 D-F1).
+			if (sent > parts.length)
+				return failedDelivery(`resume rendered ${parts.length} parts, ${sent} already sent`, parts.length);
+			if (sent === parts.length && parts.length > 0) return { kind: "sent", parts: parts.length };
 			// A thread the ledger knows that Discord no longer has is deleted, not not-yet-created (a restart lost the
 			// tombstone): fail it before `destination()` can reply in the parent channel.
 			if (!topLevel) await throwIfThreadDeleted(this.#port, this.#core, target, delivery.originKey);
