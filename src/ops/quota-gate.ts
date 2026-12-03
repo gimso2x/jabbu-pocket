@@ -331,7 +331,7 @@ export class ProviderQuotaGate {
 			if (provider === "") continue;
 			const next = evaluated.get(provider);
 			if (next !== undefined && next.length > 0) this.#holds.set(provider, next);
-			else this.#holds.delete(provider);
+			else if (report.limits.length > 0) this.#holds.delete(provider);
 		}
 		this.#updatedAt = now;
 		this.#lastError = undefined;

@@ -59,7 +59,7 @@ import type { DiscordAdapterOptions } from "./adapter-options";
 export type { DiscordAdapterOptions } from "./adapter-options";
 
 import { DiscordBackfill, snowflakeTime } from "./backfill";
-import { type Destination, type DiscordChannel, PUBLIC_THREAD, THREAD_EXISTS } from "./channel";
+import { type Destination, type DiscordChannel, isThreadChannel, PUBLIC_THREAD, THREAD_EXISTS } from "./channel";
 import { isLedgerKnownThread, throwIfThreadDeleted } from "./deleted-thread";
 import { toDiscordEmoji } from "./emoji";
 import { type AttachmentDeps, collectDiscordAttachments } from "./inbound-attachments";
@@ -90,11 +90,7 @@ const EDIT_WINDOW_MS = 30 * 60_000;
 /** First line of an edited owner message's text: the model sees an edit, not a new request. */
 const EDIT_MARKER = "[오너가 앞 글을 고쳤다 — 이미 답했다면 바뀐 부분만 반영한다]";
 
-/**
- * `edited_timestamp` of a backfill history row that is an edit to take: the owner edited it within the window after
- * it was posted and the edited text is no command (the live path's rules), and `recorded` says the bot took the
- * original (the edit came while the bot was down). A row the bot never took is the message itself, edited text included.
- */
+/** `edited_timestamp` of a backfill edit to take: owner edit within the window, edited text no command, and `recorded` (the bot took the original); a row it never took is the message itself. */
 function backfillEditAt(event: DiscordMessageEvent, recorded: boolean): string | undefined {
 	const editedAt = event.edited_timestamp;
 	if (!recorded || typeof editedAt !== "string" || parseCommand(event.content) !== undefined) return undefined;
@@ -297,13 +293,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		return [...this.#botRoles].filter(([, role]) => role.botId === userId).map(([roleId]) => `<@&${roleId}>`);
 	}
 
-	/**
-	 * Waits for the first Ready, but no longer than `startWaitMs`: a gateway that only retries (5xx, no network, no
-	 * Hello) must not hold the daemon and the other adapters back, so after that wait `discord_start_pending` is logged, `start()`
-	 * resolves and the gateway keeps connecting; its Ready then records the bot id and releases the recovery pass the
-	 * daemon started (a pass waits for the first Ready). A fatal
-	 * close such as 4004/4014 before that rejects, so the daemon runs without Discord; one after it goes to `onFatal`.
-	 */
+	/** Waits for the first Ready no longer than `startWaitMs`; a fatal close (4004/4014) before that rejects, one after it goes to `onFatal`. */
 	async start(): Promise<void> {
 		const handlers: DiscordHandlers = {
 			message: (event) => this.handleMessage(event),
@@ -311,12 +301,8 @@ export class DiscordAdapter implements ChannelAdapter {
 			interaction: (interaction) => this.handleInteraction(interaction),
 			// A new session lost the events in between (a resume replays them). The first Ready comes before start()
 			// has the bot id: that one is the daemon's own startup recover().
-			ready: ({ resumed }) => {
-				if (!resumed && this.#botUserId !== undefined) this.recover();
-			},
-			fatal: (error) => {
-				if (this.#startReturned) this.#onFatal?.(error);
-			},
+			ready: ({ resumed }) => void (!resumed && this.#botUserId !== undefined && this.recover()),
+			fatal: (error) => void (this.#startReturned && this.#onFatal?.(error)),
 			channel: (info) => this.#inline.remember(info),
 			channelGone: (id) => this.#port.noteDeleted(id),
 			roles: (guildId, roles) => {
@@ -388,8 +374,11 @@ export class DiscordAdapter implements ChannelAdapter {
 		const botUserId = await this.#ready;
 		// `kind` is the daemon's guess (`ch` for a thread ref); a Discord DM is told by its channel having no server.
 		const conversation = input.kind === "ch" ? await this.#port.channelInfo(input.conversationId) : undefined;
+		// A `ch` lookup that fails is not a DM: dropping it beats taking a server channel's inject for one.
+		if (input.kind === "ch" && conversation === undefined)
+			return this.#drop({ id: input.messageId, channel_id: input.conversationId }, "channel_lookup_failed");
 		const inChannel = conversation?.guildId !== undefined;
-		const isDm = input.kind === "dm" || (conversation !== undefined && !inChannel);
+		const isDm = input.kind === "dm" || !inChannel;
 		if (isDm) this.#port.remember({ id: input.conversationId, type: DM_CHANNEL });
 		const dest = await this.#port.destination(input.conversationId, input.threadId);
 		return this.#processMessage(
@@ -494,7 +483,7 @@ export class DiscordAdapter implements ChannelAdapter {
 				this.#port.rememberMessage(message.id, message.channel_id);
 				// The core's channel is the conversation: a thread's parent, a DM or channel itself.
 				const info = interaction.guild_id === undefined ? undefined : await this.#port.channelInfo(message.channel_id);
-				const channel = info?.parentId !== undefined && info.type !== 0 ? info.parentId : message.channel_id;
+				const channel = info?.parentId !== undefined && isThreadChannel(info) ? info.parentId : message.channel_id;
 				await this.#core.onAction({
 					actionId: customId,
 					value: this.#port.buttonValue(message.id, customId),
@@ -580,7 +569,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		return ref != null && id !== undefined && ref.id !== id;
 	}
 
-	#drop(event: DiscordMessageEvent, reason: string, peer?: string): IngestOutcome {
+	#drop(event: { id: string; channel_id: string }, reason: string, peer?: string): IngestOutcome {
 		this.#log.info("inbound_dropped", { reason, channel: event.channel_id, id: event.id, ...(peer && { peer }) });
 		return "dropped";
 	}
@@ -899,11 +888,16 @@ export class DiscordAdapter implements ChannelAdapter {
 		});
 		if (!result.accept) return drop(result.reason);
 		const { inbound } = result;
+		// Thread first, record second (owner-path order): a refused thread leaves no peer turn, no backfill.
+		try {
+			if (opensThread) await this.#startThread(conversationId, event, text, false);
+		} catch {
+			return drop("thread_start_failed");
+		}
 		const refused = await recordPeerInbound(this.#core, this.#log, inbound, this.#peerHopLimit, drop, () =>
 			this.postNotice(conversationId, PEER_HOP_NOTICE, root),
 		); // A root gets the cap notice as a reply, no thread.
 		if (refused !== undefined && refused !== "held") return refused;
-		if (opensThread) await this.#startThread(conversationId, event, text, false);
 		// A frozen bot only records the peer's message: no ⏳ status for a turn that will not run now.
 		if (refused === undefined) {
 			await this.#beginStatus(
@@ -922,7 +916,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	async #serverPlace(event: DiscordMessageEvent): Promise<{ conversationId: string; threadId: string | undefined }> {
 		const info = await this.#port.channelInfo(event.channel_id);
 		if (info === undefined) throw new Error(`unknown channel ${event.channel_id}`);
-		return info.parentId !== undefined && info.type !== 0
+		return isThreadChannel(info) && info.parentId !== undefined
 			? { conversationId: info.parentId, threadId: event.channel_id }
 			: { conversationId: event.channel_id, threadId: undefined };
 	}
@@ -1221,19 +1215,20 @@ export class DiscordAdapter implements ChannelAdapter {
 			parts = renderDiscordMessages(body, delivery.redelivered, footer);
 			const issues = parts.cardIssues?.slice(0, 5).map((issue) => issue.slice(0, 200));
 			if (issues !== undefined) this.#log.warn("card_spec_invalid", { id: delivery.deliveryId, issues });
-			sent = Math.min(sent, parts.length);
-			// A resume with no unposted parts must not be confirmed sent (round 14 F1): hold it for the owner instead.
-			if (sent >= parts.length)
-				return failedDelivery(`resume rendered ${parts.length} parts, ${sent} already sent`, sent);
+			// A resume past every re-rendered part is held, never confirmed (round 14 F1); every part already out
+			// confirms instead of re-holding forever (round 42 D-F1).
+			if (sent > parts.length)
+				return failedDelivery(`resume rendered ${parts.length} parts, ${sent} already sent`, parts.length);
+			if (sent === parts.length && parts.length > 0) return { kind: "sent", parts: parts.length };
 			// A thread the ledger knows that Discord no longer has is deleted, not not-yet-created (a restart lost the
 			// tombstone): fail it before `destination()` can reply in the parent channel.
 			if (!topLevel) await throwIfThreadDeleted(this.#port, this.#core, target, delivery.originKey);
 			if (!topLevel) await this.#peerThread(delivery, target, body);
 			destination = topLevel ? undefined : await this.#port.destination(target.channel, target.threadTs);
 		} catch (err) {
-			// Nothing was posted for this attempt: a failed lookup is a definitive failure, retried with backoff.
+			// Definitive only when nothing is out yet and Discord said so (4xx): a 5xx, or a resume with parts posted, holds.
 			if (err instanceof DiscordRateLimitedError) return deferred(err, `post:${target.channel}`);
-			return { kind: "failed", error: errorText(err), outcome: "definitive", sentParts: sent };
+			return failedDelivery(err, sent, (e) => e instanceof DiscordCallError && e.kind === "definitive", replyTo);
 		}
 		try {
 			for (let index = sent; index < parts.length; index++) {

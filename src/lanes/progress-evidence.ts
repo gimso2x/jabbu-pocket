@@ -1,22 +1,20 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { copyFile, lstat, mkdir, realpath, rename, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { findToolCallResult } from "../omp/session-tail";
+import { MAX_EVIDENCE_FILE_BYTES } from "./manager-constants";
 import type { LaneFileEvidence, LaneProgressEvidence } from "./progress-evidence-types";
 
 export type ProgressEvidenceResult = { ok: true; value: LaneProgressEvidence } | { ok: false; reason: string };
 
 const sha256Of = (text: string): string => createHash("sha256").update(text).digest("hex");
 
-const hashFile = (path: string): Promise<string> =>
-	new Promise<string>((done, fail) => {
-		const hash = createHash("sha256");
-		createReadStream(path)
-			.on("data", (chunk) => hash.update(chunk))
-			.on("error", fail)
-			.on("end", () => done(hash.digest("hex")));
-	});
+const hashFile = async (path: string): Promise<string> => {
+	const hash = createHash("sha256");
+	for await (const chunk of createReadStream(path)) hash.update(chunk);
+	return hash.digest("hex");
+};
 
 /**
  * The evidence of a `jabbu_lane_progress` report: exactly one of `{ file }` or `{ toolCallId }`.
@@ -40,9 +38,8 @@ export async function verifyProgressEvidence(
 		return verifyToolCall(toolCallId, sessionFile);
 	}
 	const file = given.file;
-	if (typeof file !== "string" || file.trim() === "") {
+	if (typeof file !== "string" || file.trim() === "")
 		return { ok: false, reason: "evidence.file (a file in the lane worktree) or evidence.toolCallId is required" };
-	}
 	try {
 		const root = await realpath(worktree);
 		const path = isAbsolute(file) ? file : resolve(root, file);
@@ -57,6 +54,11 @@ export async function verifyProgressEvidence(
 		// A directory on the way may itself be a link out of the worktree.
 		if (!inside(await realpath(path)))
 			return { ok: false, reason: `evidence.file is outside the lane worktree: ${file}` };
+		if (info.size > MAX_EVIDENCE_FILE_BYTES)
+			return {
+				ok: false,
+				reason: `evidence.file is too large: ${file} (${info.size} bytes, max ${MAX_EVIDENCE_FILE_BYTES})`,
+			};
 		const sha256 = await hashFile(path);
 		return { ok: true, value: { file: relative(root, path), sha256 } };
 	} catch (error) {
@@ -88,9 +90,8 @@ async function verifyToolCall(toolCallId: unknown, sessionFile: string | undefin
 	}
 	if (found === undefined) return { ok: false, reason: `no finished tool call ${toolCallId} in the lane session` };
 	if (found.isError) return { ok: false, reason: `tool call ${toolCallId} (${found.tool}) failed` };
-	if (found.tool.startsWith("jabbu_")) {
+	if (found.tool.startsWith("jabbu_"))
 		return { ok: false, reason: `tool call ${toolCallId} is ${found.tool}: jabbu tools cannot be evidence` };
-	}
 	return { ok: true, value: { toolCallId, tool: found.tool, sha256: sha256Of(found.text) } };
 }
 
@@ -134,7 +135,9 @@ export async function preserveFileEvidence(
 			continue;
 		}
 		const target = join(artifactsDir, entry.sha256);
-		const temp = `${target}.tmp`;
+		// An unpredictable temp name: a link or FIFO planted at a guessed `<sha256>.tmp` is never opened, and
+		// the rename still replaces a symlink standing at the target instead of following it.
+		const temp = `${target}.tmp-${randomUUID()}`;
 		try {
 			await mkdir(artifactsDir, { recursive: true });
 			await copyFile(resolve(worktree, entry.file), temp);

@@ -37,6 +37,12 @@ export class RemoteJudgeClock {
 		return stopped;
 	}
 
+	/** Whether the task's agent would be probed by `waits()` right now (remote, inside a slot gap, judged before). */
+	inGap(row: Pick<TaskRow, "taskId" | "host">, now: number, due: boolean): boolean {
+		const last = this.#judgedAt.get(row.taskId);
+		return row.host !== null && !due && last !== undefined && now - last < REMOTE_JUDGE_MS;
+	}
+
 	/** After a judgement at `now`, with the agent status that judgement read (undefined: unknown, the stop state stays). */
 	judged(row: Pick<TaskRow, "taskId" | "host">, now: number, agent: HerdrAgentStatusResult | undefined): void {
 		if (row.host === null) return;

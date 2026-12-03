@@ -104,6 +104,11 @@ export async function callDaemonWhenUp(
 	}
 }
 
+/** ` (daemon version X)` when the reply names one, else `""`: the version-skew signal clients used to drop. */
+export function ipcErrorSuffix(answer: unknown): string {
+	const version = (answer as { version?: unknown } | null)?.version;
+	return typeof version === "string" ? ` (daemon version ${version})` : "";
+}
 /**
  * Sends one request to the daemon socket and resolves with its response; rejects when nothing is listening, and with
  * `IpcNoResponse` when the request went out but no answer came (bad JSON is `IpcBadReply`; over `IPC_MAX_LINE_BYTES` likewise).

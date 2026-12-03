@@ -28,6 +28,7 @@ import {
 	MONITOR_ORIGIN_PREFIX,
 	MonitorLedger,
 	type MonitorRow,
+	type MonitorSql,
 	monitorOrigin,
 	withoutMarkerLines,
 } from "../monitors/ledger";
@@ -35,7 +36,7 @@ import type { ApprovalDetail, ApprovalInput, AutoChoiceInput, ExpiredApproval } 
 import { TaskLedger } from "../tasks/ledger";
 import { type CardAnswerVerdict, insertCardAnswer, judgeCardAnswer } from "./card-answers";
 import { type DeliveryConflict, DeliveryConflictTracker, sha12 } from "./db-delivery-conflict";
-import { applyDeliveryFacts, listAmbiguousDeliveries } from "./db-delivery-facts";
+import { applyDeliveryFacts, listAmbiguousDeliveries, markExpiredHanded } from "./db-delivery-facts";
 import { bumpEpoch } from "./db-epoch";
 import { migrateSchema } from "./db-migrate";
 import {
@@ -67,7 +68,7 @@ import {
 	type WikiTurnSql,
 } from "./db-rows";
 import { LANE_BOARD_TEXT_MAX, PEER_CALL_KEEP_MS, SCHEMA } from "./db-schema";
-import { deliveryClaimWhere } from "./delivery-claim";
+import { deliveryClaimWhere, hasEarlierPendingDelivery } from "./delivery-claim";
 import { countIncident, incidentSignature, resolveIncidents } from "./incidents";
 import { laneDurationSamples, TURN_SAMPLE_LIMIT, TURN_SAMPLE_WINDOW_MS } from "./lane-duration";
 import { checkSchemaVersion, stampSchemaVersion } from "./schema-version";
@@ -112,11 +113,7 @@ interface AlertIncident {
 	count: number;
 	/** When this alert period started; `now - firstAt` is how long the condition has stood. */
 	firstAt: number;
-	/**
-	 * True when this same condition had already alerted the owner and never resolved — the row's standing state
-	 * before this occurrence. A daemon restart reads it to keep "an alerted open must report its recovery" true
-	 * across processes (the in-memory gate bookkeeping starts empty).
-	 */
+	/** True when this same condition already alerted the owner and never resolved; a restart reads it to keep "an alerted open reports its recovery" across processes. */
 	standing: boolean;
 }
 
@@ -164,10 +161,7 @@ export const MONITOR_CHECK_ERROR_OP_PREFIX = "monitor-check-error:";
 /** Op ref prefix of the one owner notice a held delivery gets (`ambiguous-notice:<delivery_id>`); like a peer alert it never finishes a thread's status. */
 export const AMBIGUOUS_NOTICE_OP_PREFIX = "ambiguous-notice:";
 
-/**
- * When a confirmed delivery is a call a peer bot must answer (`peer_calls`) and how its silence is reported
- *. Absent: the alert is off, no call is recorded.
- */
+/** When a confirmed delivery is a call a peer bot must answer (`peer_calls`) and how its silence is reported; absent means the alert is off. */
 export interface PeerCallPolicy {
 	/** Discord peer bots (`channels.discord.peerBots`): a thread post mentioning one is a call to it. */
 	peers: ReadonlyArray<{ userId: string; name: string }>;
@@ -186,10 +180,7 @@ export interface StoreOptions {
 	timezone: string;
 	/** Applied to every body / text / error string before it is stored. */
 	redact: (text: string) => string;
-	/**
-	 * The #log ledger channel of each platform: a completion report is copied to the one of its own platform; a platform
-	 * without one gets no copies.
-	 */
+	/** The #log ledger channel of each platform: a completion report is copied to its own platform's; a platform without one gets no copies. */
 	logChannel?: LogChannels | undefined;
 	hooks?: {
 		afterInboundAnswered?: () => void; // inside the answer transaction after inbound rows became `answered`, before delivery rows exist
@@ -253,7 +244,7 @@ export class Store {
 	readonly deliveryConflicts: DeliveryConflictTracker;
 	private logChannels: LogChannels = {};
 	private alertChannels: LogChannels = {};
-	/** Rows `sweepExpired` expired that no adapter took yet (`takeExpired`); memory only, like the statuses they end. Re-seeded from `expired` rows at open, so a restart before any pump took them does not lose their status finish. */
+	/** Rows `sweepExpired` expired that no adapter took yet (`takeExpired`); taking one marks it in the ledger (`expired_handed_at`), so a restart hands it over no more. Re-seeded from untaken `expired` rows at open, so a restart before any pump took them does not lose their status finish. */
 	private expiredUnfinished: DeliveryRow[] = [];
 	private peerCallPolicy: PeerCallPolicy | undefined;
 
@@ -314,10 +305,11 @@ export class Store {
 		this.deliveryConflicts = new DeliveryConflictTracker(this.db, this.hooks.onDeliveryConflict);
 		stampSchemaVersion(this.db);
 		this.recoveredInflight = this.recoverInflight();
-		// Already-`expired` rows re-join the hand-off (newest 200, like the trim); a restart must not lose their finish.
-		this.expiredUnfinished = this.selectDeliveries("state = 'expired' ORDER BY delivery_id", []).slice(
-			-EXPIRED_HANDOFF_MAX,
-		);
+		// Already-`expired` rows never taken re-join the hand-off (newest 200, like the trim); a restart must not lose their finish.
+		this.expiredUnfinished = this.selectDeliveries(
+			"state = 'expired' AND expired_handed_at IS NULL ORDER BY delivery_id DESC LIMIT ?",
+			[EXPIRED_HANDOFF_MAX],
+		).reverse();
 	}
 
 	close(): void {
@@ -824,7 +816,7 @@ export class Store {
 
 	/**
 	 * Recall candidates of one conversation space (its platform read from the id), newest first: owner messages and confirmed first-part bot
-	 * answers of the last 90 days whose origin AND thread both belong to `channel` (a DM origin's steer pointer into
+	 * answers (never a peer bot turn's answer, matched via its inbound row's op_ref) of the last 90 days whose origin AND thread both belong to `channel` (a DM origin's steer pointer into
 	 * a channel thread is excluded by the origin test), other than the `excludeThreadRef` thread and top-level posts.
 	 * Chat commands, command answers, failure notices and steer pointers are dropped after the query.
 	 */
@@ -841,7 +833,7 @@ export class Store {
 				 FROM inbound WHERE ${scope} AND state <> 'discarded' AND peer_user_id IS NULL
 				 UNION ALL
 				 SELECT 'delivery' AS kind, origin_key, thread_ref, created_at, substr(body, 1, 1200) AS text, op_ref
-				 FROM deliveries WHERE ${scope} AND state = 'confirmed' AND part = 0
+				 FROM deliveries WHERE ${scope} AND state = 'confirmed' AND part = 0 AND NOT EXISTS (SELECT 1 FROM inbound i2 WHERE i2.op_ref = deliveries.op_ref AND i2.thread_ref = deliveries.thread_ref AND i2.peer_user_id IS NOT NULL)
 				 ORDER BY created_at DESC LIMIT $limit`,
 			)
 			.all({
@@ -1107,6 +1099,10 @@ export class Store {
 
 	// ---- monitors ----
 
+	/** Raw monitor rows for the live status report: one bad row must not kill `!status` (each row is parsed by the caller). */
+	listMonitorRows(): MonitorSql[] {
+		return this.db.query("SELECT * FROM monitors ORDER BY created_at, id").all() as MonitorSql[];
+	}
 	/**
 	 * The owner's live DM origin key on `platform` (`<platform>/dm/<id>`), newest by updated_at — undefined before the
 	 * owner ever DM'd there.
@@ -1510,6 +1506,12 @@ export class Store {
 			.run(sourceId, draft, this.clock.now());
 	}
 
+	/** Draft note source ids under a prefix. */
+	listDraftWikiNotes(prefix: string): string[] {
+		const q = this.db.query("SELECT source_id FROM wiki_notes WHERE state = 'draft' AND source_id LIKE ?");
+		return (q.all(`${prefix}%`) as { source_id: string }[]).map((row) => row.source_id);
+	}
+
 	dropWikiDraft(sourceId: string): void {
 		this.db.query("DELETE FROM wiki_notes WHERE source_id = ? AND state = 'draft'").run(sourceId);
 	}
@@ -1554,9 +1556,7 @@ export class Store {
 	markWikiTurnsSent(ids: readonly number[]): void {
 		const mark = this.db.query("UPDATE wiki_turn_notes SET sent_at = ? WHERE id = ?");
 		const now = this.clock.now();
-		this.db.transaction(() => {
-			for (const id of ids) mark.run(now, id);
-		})();
+		this.db.transaction(() => ids.forEach((id) => void mark.run(now, id)))();
 	}
 
 	/** Drops sent turn rows and `sent` notes older than `before`, and unsent rows that never went out for as long. Drafts are never dropped: the note is the only copy of the work. */
@@ -1693,9 +1693,9 @@ export class Store {
 
 	/** The rows `sweepExpired` expired whose thread ref posts to `platform` (all without one), each handed over once. */
 	takeExpired(platform?: ChatPlatform): DeliveryRow[] {
-		const taken = this.expiredUnfinished.filter(
-			(row) => platform === undefined || platformOfThreadRef(row.threadRef) === platform,
-		);
+		const forPlatform = (row: DeliveryRow) => platform === undefined || platformOfThreadRef(row.threadRef) === platform;
+		const taken = this.expiredUnfinished.filter(forPlatform);
+		markExpiredHanded(this.db, taken, this.clock.now());
 		this.expiredUnfinished = this.expiredUnfinished.filter((row) => !taken.includes(row));
 		return taken;
 	}
@@ -1903,6 +1903,11 @@ export class Store {
 			.query("SELECT 1 FROM deliveries WHERE thread_ref = ? AND delivery_id < ? AND state = 'failed_ambiguous' LIMIT 1")
 			.get(threadRef, beforeDeliveryId);
 		return held !== null;
+	}
+
+	/** Whether an earlier delivery for this thread is still waiting (`pending`); a held row does not block. */
+	hasEarlierPending(threadRef: string, beforeDeliveryId: number): boolean {
+		return hasEarlierPendingDelivery(this.db, threadRef, beforeDeliveryId);
 	}
 
 	/**

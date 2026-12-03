@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import {
 	linkSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -58,6 +59,28 @@ describe("newestSessionFile symlink containment (r29 F4)", () => {
 		utimesSync(linked, new Date(2_000_000), new Date(2_000_000));
 		const real = fileAt(dir, "a.jsonl", 1_500_000);
 		expect(newestSessionFile(dir)).toBe(real);
+	});
+});
+
+describe("healSessionModelFile backup staging (r45 F5)", () => {
+	test("a symlink at the backup name is replaced, not written through", () => {
+		const dir = dirOf("backup-symlink");
+		const file = join(dir, "s.jsonl");
+		const original = `{"type":"model_change","model":"dead/m"}\n{"type":"session","id":"x"}\n`;
+		writeFileSync(file, original);
+		const backupDir = join(dir, "backup");
+		mkdirSync(backupDir, { recursive: true });
+		const now = new Date("2026-12-03T10:00:00.000Z");
+		const stamp = now.toISOString().replaceAll(":", "").replaceAll(".", "");
+		const sentinel = join(dir, "sentinel.jsonl");
+		writeFileSync(sentinel, "do not touch\n");
+		symlinkSync(sentinel, join(backupDir, `${stamp}.jsonl`));
+		expect(healSessionModelFile(file, "live/m", backupDir, now)).toEqual({ file, from: "dead/m", to: "live/m" });
+		expect(readFileSync(sentinel, "utf8")).toBe("do not touch\n");
+		const backup = join(backupDir, `${stamp}.jsonl`);
+		expect(lstatSync(backup).isSymbolicLink()).toBe(false);
+		expect(readFileSync(backup, "utf8")).toBe(original);
+		expect(readFileSync(file, "utf8")).toContain(`"model":"live/m"`);
 	});
 });
 

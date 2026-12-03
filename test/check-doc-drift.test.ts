@@ -76,7 +76,14 @@ describe("check-doc-drift", () => {
 		expect(drift("`jabbu-pocket nosuch`")).toEqual(["cli nosuch"]);
 		expect(drift("`jabbu-pocket omp trial`")).toEqual(["cli omp trial"]);
 		expect(drift("`jabbu-pocket backup --nope`")).toEqual(["cli backup --nope"]);
+		expect(drift("`jabbu-pocket daemon9 --force9`")).toEqual(["cli daemon9", "cli daemon9 --force9"]);
 		expect(drift("", `${USAGE}\n  gc [--dry-run]                 delete`)).toEqual(["cli --dry-run"]);
+	});
+
+	test("숫자 붙은 명령·플래그도 USAGE 대조에서 새지 않는다", () => {
+		const usage9 = `${USAGE}\n  daemon9 [--json]                  numbered`;
+		expect(drift("`jabbu-pocket daemon9 --json`", usage9)).toEqual([]);
+		expect(drift("`jabbu-pocket daemon9 --force9`", usage9)).toEqual(["cli daemon9 --force9"]);
 	});
 
 	test("없는 설정 키(점 경로·예시 객체)와 없는 채팅 명령을 잡는다", () => {

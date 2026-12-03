@@ -113,7 +113,8 @@ async function ompStatus(deps: OmpCliDeps): Promise<number> {
 	if (globalOmp === null) deps.out("global=none");
 	else {
 		const result = await deps.run([globalOmp, "--version"], { timeoutMs: 30_000, env: dispatchEnv(deps.env) });
-		deps.out(`global=${result.stdout.trim().split("\n")[0] ?? ""} (${globalOmp})`);
+		const line = result.code === 0 && !result.timedOut ? (result.stdout.trim().split("\n")[0] ?? "") : "";
+		deps.out(line === "" ? `global=unknown (${globalOmp}: --version failed)` : `global=${line} (${globalOmp})`);
 	}
 	if (deps.config !== undefined) deps.out(`ompExecutable=${deps.config.ompExecutable}`);
 	if (profile === undefined) deps.out("profile=none (config ompProfile not set)");

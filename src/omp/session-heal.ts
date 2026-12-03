@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { writeFileAtomic } from "../ops/atomic-write";
 import { parseSessionLine, staysInDir } from "./session-tail";
@@ -81,7 +81,9 @@ export function healSessionModelFile(
 	const stamp = now.toISOString().replaceAll(":", "").replaceAll(".", "");
 	lines[target.index] = rewriteModel(lines[target.index] ?? "", target.model, fallback);
 	mkdirSync(backupDir, { recursive: true });
-	copyFileSync(file, join(backupDir, `${stamp}.jsonl`));
+	// Atomic like the heal's own write below: the UUID temp + rename replaces a symlink at the predictable
+	// timestamp name instead of copying the session through it into the link target.
+	writeFileAtomic(join(backupDir, `${stamp}.jsonl`), readFileSync(file), { mode: statSync(file).mode & 0o777 });
 	writeFileAtomic(file, lines.join("\n"), { mode: statSync(file).mode & 0o777 });
 	return { file, from: target.model, to: fallback };
 }

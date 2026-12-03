@@ -513,6 +513,41 @@ describe("the core rebases a not-ff lane first", () => {
 		h.close();
 	});
 
+	test("AC-2b: a rebase steer that never lands tells the thread, fixes the card and leaves the lane working (r41 F1)", async () => {
+		const { repo, base } = repoWithOrigin();
+		const h = laneHarness(home.dir, { routeFails: (record) => record.platformMessageId.includes(":rebase:") });
+		const { lane, sha } = await closeLane(h, repo);
+		// The tick announces the Outcome card; the owner's landing then has one to fix on a failed steer.
+		await h.manager.tick();
+		await h.settle();
+		const cardTs = requireLane(h, lane.name).meta.land?.cardTs;
+		expect(cardTs).toBeString();
+		const ahead = conflictIn(repo);
+
+		const outcome = await h.manager.requestLand(lane.name, "owner");
+		await h.settle();
+		expectRestored(lane, sha);
+		expect(h.steers(lane.originKey)).toHaveLength(0);
+		expect(requireLane(h, lane.name).status).toBe("working");
+		expect(outcome.text).toContain("코어 rebase 안 함: 충돌");
+		expect(outcome.text).toContain("rebase 안내를 레인에 보내지 못했습니다");
+		expect(outcome.text).toContain("이 스레드에 직접 rebase를 지시하세요");
+		const warnings = h.transport
+			.posts()
+			.filter((post) => (post.content ?? "").includes("rebase 안내를 레인에 보내지 못했습니다"));
+		expect(warnings).toHaveLength(1);
+		// The card no longer asserts a rebase the lane was never told to do (the land record itself is
+		// reset by the trip back to working, so the ts was captured before the landing).
+		if (cardTs !== undefined) {
+			expect(shownNow(h.transport, cardTs).text).toContain("rebase 안내를 레인에 보내지 못했습니다");
+			expect(shownNow(h.transport, cardTs).text).not.toContain("rebase하고 있습니다");
+		}
+		expect(headOf(repo, `refs/heads/${base}`)).toBe(ahead);
+		expect(h.manager.isCoreRebasing(lane.originKey)).toBe(false);
+		expect(h.logs.some((line) => line.includes("lane_land_rebase_send_failed"))).toBe(true);
+		h.close();
+	});
+
 	test("AC-3: the lane's turn started before the rebase: the core leaves the worktree alone and prompts the lane", async () => {
 		const { repo, base } = repoWithOrigin();
 		let busy = false;

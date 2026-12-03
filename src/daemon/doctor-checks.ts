@@ -69,8 +69,9 @@ export async function checkDiscord(
 /**
  * The live Discord gateway, from the daemon's heartbeat stamp: the REST checks above validate the token, not the
  * gateway — a 4014 (disallowed intents, valid token) passes them while the gateway is dead. A fresh stamp whose
- * `discord=` field is `down` means the daemon dropped the adapter (tombstone); a stale or missing stamp says nothing
- * (the daemon is not running, so there is no live gateway to judge) and neither does a stamp an older daemon wrote
+ * `discord=` field is `down` means the daemon dropped the adapter (tombstone); a `connecting` stamp means the live
+ * adapter is mid-reconnect and heals on its own, so it says nothing. A stale or missing stamp says nothing (the
+ * daemon is not running, so there is no live gateway to judge) and neither does a stamp an older daemon wrote
  * without the field. Off: no line at all.
  */
 export function checkDiscordGateway(
@@ -93,6 +94,8 @@ export function checkDiscordGateway(
 		report(true, "discord gateway", `connected since=${discord.since.toISOString()}`);
 		return;
 	}
+	// A live adapter mid-reconnect stamps `connecting`: it heals on its own, so there is nothing to fail.
+	if (discord.state === "connecting") return;
 	report(
 		false,
 		"discord gateway",

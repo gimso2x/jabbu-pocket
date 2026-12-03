@@ -214,9 +214,8 @@ export class TaskGateRunner {
 	}
 
 	#claimStart(taskId: string, sha: string, rt: string, kind: GateKind): boolean {
-		for (let n = 1; n <= GATE_STARTS_MAX; n++) {
+		for (let n = 1; n <= GATE_STARTS_MAX; n++)
 			if (this.#deps.ledger.recordNotice(taskId, `gate:${sha}:${rt}:${kind}:${n}`)) return true;
-		}
 		return false;
 	}
 
@@ -254,6 +253,7 @@ export class TaskGateRunner {
 					break;
 				}
 				if (!this.#claimStart(row.taskId, subject.sha, gateRuntimeKey(now), step.run)) {
+					this.#deps.ledger.recordNotice(row.taskId, `gate:${subject.sha}:${gateRuntimeKey(now)}:exhausted`);
 					blockers = [exhaustedReason(step.run)];
 					break;
 				}

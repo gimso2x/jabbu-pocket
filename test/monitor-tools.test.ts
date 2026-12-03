@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -186,6 +187,73 @@ describe("jabbu_monitor_add / list / remove", () => {
 		expect(ledger.getMonitor("off")?.enabled).toBe(false);
 	});
 
+	test("round 44 F4: the schema declares trigger.suppressUnchanged and the tool stores it", async () => {
+		const { add, built } = tools();
+		const addTool = built.find((tool) => tool.name === "jabbu_monitor_add");
+		if (!addTool) throw new Error("tool missing: jabbu_monitor_add");
+		const triggerProps = (addTool.parameters.properties as Record<string, { properties?: Record<string, unknown> }>)
+			.trigger?.properties;
+		expect(Object.keys(triggerProps ?? {})).toContain("suppressUnchanged");
+		const script = join(home.dir, "scripts", "check.sh");
+		writeFileSync(script, "#!/bin/sh\nexit 0\n");
+		chmodSync(script, 0o755);
+		await add({
+			name: "quiet",
+			trigger: { kind: "script", command: [script], intervalMs: 60_000, suppressUnchanged: true },
+			instruction: "x",
+		});
+		expect(ledger.getMonitor("quiet")?.trigger).toEqual({
+			kind: "script",
+			command: [script],
+			intervalMs: 60_000,
+			fire: "edge",
+			once: false,
+			suppressUnchanged: true,
+		});
+	});
+
+	test("round 44 F2: registering past 100 monitors is refused and the list shows at most 100", async () => {
+		const { add, list } = tools();
+		for (let i = 0; i < 100; i += 1) {
+			ledger.addMonitor({
+				name: `cap-${i}`,
+				trigger: { kind: "at", at: "2026-10-19T06:05:00.000Z" },
+				instruction: "x",
+				overlap: "queue",
+				enabled: true,
+			});
+		}
+		await expect(add({ name: "one-too-many", trigger: AT, instruction: "x" })).rejects.toThrow(
+			/monitors are capped at 100; remove one first/,
+		);
+		expect(ledger.listMonitors()).toHaveLength(100);
+		const text = await list({});
+		expect(text.split("\n")).toHaveLength(100);
+		expect(text).not.toContain("more monitor");
+	});
+
+	test("round 44 F2: a ledger already past the cap lists the first 100 with a remainder line", async () => {
+		const { list } = tools();
+		// Seeded by raw SQL: the cap in addMonitor refuses the 101st row, so a pre-cap ledger is the only way here.
+		const raw = new Database(join(home.dir, "jabbu.db"));
+		try {
+			const insert = raw.query(
+				"INSERT INTO monitors (id, name, trigger_json, instruction, overlap, enabled, deliver, cursor_at, created_at, updated_at) VALUES (?, ?, ?, 'x', 'queue', 1, 'turn', ?, ?, ?)",
+			);
+			for (let i = 0; i < 101; i += 1) {
+				insert.run(`seed-${i}`, `seed-${i}`, '{"kind":"at","at":"2026-10-19T06:05:00.000Z"}', NOW, NOW, NOW);
+			}
+		} finally {
+			raw.close();
+		}
+		expect(ledger.listMonitors()).toHaveLength(101);
+		const text = await list({});
+		const lines = text.split("\n");
+		expect(lines).toHaveLength(101);
+		expect(lines[100]).toBe("...and 1 more monitor(s)");
+		expect(text).toContain('"seed-0"');
+	});
+
 	test("list shows each monitor with its next fire; remove works by id or by name", async () => {
 		const { add, list, remove } = tools();
 		expect(await list({})).toBe("no monitors");
@@ -358,7 +426,7 @@ describe("status groups thread sessions", () => {
 });
 
 describe("status shows monitors", () => {
-	test("summarizeMonitors counts every monitor and names the soonest enabled fire", async () => {
+	test("summarizeMonitors counts enabled monitors only and names the soonest enabled fire", async () => {
 		const { add } = tools();
 		expect(summarizeMonitors(ledger.listMonitors())).toEqual({ count: 0, next: null });
 		await add({ name: "later", trigger: { kind: "at", at: "2026-10-19T18:00:00+09:00" }, instruction: "x" });
@@ -370,7 +438,7 @@ describe("status shows monitors", () => {
 			enabled: false,
 		});
 		expect(summarizeMonitors(ledger.listMonitors())).toEqual({
-			count: 3,
+			count: 2,
 			next: { name: "soon", at: "2026-10-19T06:05:00.000Z" },
 		});
 	});

@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 수선: 만료 전달이 데몬 재시작 때마다 펌프에 다시 넘어가던 것을 고쳤습니다. 인계한 만료 행에 표시(`deliveries.expired_handed_at`, DB 스키마 15 → 16)를 남겨 재시작 뒤에는 아직 안 넘긴 행만 넘깁니다.
+
 ## 0.2.1 — 2026-12-02
 
 > ⚠️ 올리기 전에 읽기: ① DB 스키마 14 → 15: 한 번 띄우면 0.2.0 코드로 되돌려 `jabbu.db`를 열 수 없으니, 되돌릴 때는 올리기 전 백업으로 `restore`하세요. ② 쓰이지 않던 기능 제거: 채팅 명령 `!btw`·`!budget`·`!brief`/`!브리핑`·`!용도`, 주기 스킬 리뷰(`skillReviewTurns`), Discord `#ops` 고정 상태 패널(`opsPanel`)과 부하 히스테리시스 경보. 지운 설정 키는 `unknown_key` 경고만 내고 로드됩니다. ③ 설정 검사 강화: `config.json`의 중복 키, 실행 인자로 가는 설정 문자열의 NUL·제어 바이트, `ciTimeoutMs`보다 큰 `lanes.land.ciGraceMs`를 거부합니다.

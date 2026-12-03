@@ -1,5 +1,15 @@
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	lstatSync,
+	mkdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { type AgyAccountsConfig, agyAccountsOf } from "../src/config-agy";
@@ -173,6 +183,34 @@ test("AgyAccountPool.prepareAccountDir bootstraps token and settings once withou
 	utimesSync(dstToken, 4000, 4000);
 	pool.prepareAccountDir(entry);
 	expect(JSON.parse(readFileSync(dstToken, "utf8"))).toEqual({ id_token_email: "b@example.com", tok: "other-email" });
+});
+
+test("AgyAccountPool.prepareAccountDir replaces a symlinked token instead of writing through it (r45 F4)", () => {
+	const root = tempDir("jabbu-pool-symlink-");
+	const { accDir, geminiDir } = writeAccountsFixture(root, "acct1 agy/gemini-pro-orchestrator-neon\n", ["acct1"]);
+	const pool = new AgyAccountPool({
+		config: () => ({ dir: accDir }),
+		statePath: join(root, "state.json"),
+		geminiDir,
+	});
+	const entry = pool.selectAvailable();
+	if (!entry) throw new Error("expected entry");
+	const targetDir = join(geminiDir, pool.prepareAccountDir(entry));
+	const dstToken = join(targetDir, "antigravity-oauth-token");
+	// A symlink at the token path pointing at a sentinel, with a newer source token under a changed email so a sync is forced.
+	const sentinel = join(root, "sentinel.json");
+	writeFileSync(sentinel, JSON.stringify({ id_token_email: "old@example.com", tok: "sentinel" }), { mode: 0o600 });
+	rmSync(dstToken);
+	symlinkSync(sentinel, dstToken);
+	const srcToken = join(accDir, "acct1.token");
+	writeFileSync(srcToken, JSON.stringify({ id_token_email: "new@example.com", tok: "relogin" }), { mode: 0o600 });
+	utimesSync(srcToken, 3000, 3000);
+	utimesSync(sentinel, 1000, 1000);
+	pool.prepareAccountDir(entry);
+	expect(JSON.parse(readFileSync(sentinel, "utf8"))).toEqual({ id_token_email: "old@example.com", tok: "sentinel" });
+	expect(lstatSync(dstToken).isSymbolicLink()).toBe(false);
+	expect(statSync(dstToken).mode & 0o777).toBe(0o600);
+	expect(JSON.parse(readFileSync(dstToken, "utf8"))).toEqual({ id_token_email: "new@example.com", tok: "relogin" });
 });
 
 test("AgyAccountPool logs without leaking emails or tokens", () => {

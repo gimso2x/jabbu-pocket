@@ -110,7 +110,7 @@ import { parseThreadRef, TOP_LEVEL_TS } from "./normalize";
 import { parseChatOrigin } from "./origin-key";
 import { buildRecallBlock } from "./recall";
 import { epochDirIsFresh } from "./sessions";
-import { stuckCancelReason, stuckSteerText } from "./stuck";
+import { type StuckHit, stuckCancelReason, stuckSteerText } from "./stuck";
 import { readLastAssistantEntry, tryCloseToolFreeFromFile } from "./tool-free-recovery";
 import {
 	composeTurnPrompt,
@@ -418,12 +418,13 @@ export class OriginMailbox {
 	 * kept — not wedged, its session holds the conversation — unless the abort itself failed: then it is stopped
 	 * before the drain.
 	 */
-	async #abortStuck(turn: ActiveTurn, toolName: string, count: number): Promise<void> {
+	async #abortStuck(turn: ActiveTurn, { toolName, count, steeredCount }: StuckHit): Promise<void> {
 		if (!this.#driver || this.#turn !== turn) return;
 		const { originKey, log } = this.#deps;
-		log.warn("stuck_loop_cancel", { origin: originKey, opRef: turn.opRef, tool: toolName, count });
+		const fields = { origin: originKey, opRef: turn.opRef, tool: toolName, count };
+		log.warn("stuck_loop_cancel", steeredCount === undefined ? fields : { ...fields, steeredCount });
 		this.#deps.onStuckLoop?.({ originKey, threadRef: turn.threadRef, opRef: turn.opRef, toolName, count });
-		await this.#abortTurnWith(turn, stuckCancelReason(toolName, count), false, "stuck_abort_failed");
+		await this.#abortTurnWith(turn, stuckCancelReason(toolName, count, steeredCount), false, "stuck_abort_failed");
 	}
 
 	/**
@@ -453,7 +454,7 @@ export class OriginMailbox {
 		}
 		if (hit === null) return;
 		if (hit.action === "cancel") {
-			this.#background("stuck_abort_settle_failed", () => this.#abortStuck(turn, hit.toolName, hit.count));
+			this.#background("stuck_abort_settle_failed", () => this.#abortStuck(turn, hit));
 			return;
 		}
 		log.info("stuck_loop_steer", { origin: originKey, opRef: turn.opRef, tool: hit.toolName, count: hit.count });
@@ -461,7 +462,7 @@ export class OriginMailbox {
 			// Real omp starts a run when steered while idle: only steer the turn that is still running. A turn
 			// whose final already arrived is idle too — the final's own settlement may still be queued behind us.
 			if (this.#turn !== turn || !this.#driver || turn.finalArrived) return;
-			await this.#driver.steer(stuckSteerText(hit.toolName, hit.count));
+			await this.#driver.steer(stuckSteerText(hit.toolName, hit.count, hit));
 		});
 	}
 

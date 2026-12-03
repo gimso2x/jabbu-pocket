@@ -48,6 +48,7 @@ export class GateSweep {
 		this.#lastGateSweepAt = now;
 		const { config, monoNow, clock } = this.#ctx.options;
 		const mono = monoNow !== undefined ? monoNow() : clock !== undefined ? now : undefined;
+		const unevaluated = new Set(this.#gateStates.keys());
 		for (const gate of collectGates({
 			homeDir: config.homeDir,
 			now,
@@ -57,6 +58,7 @@ export class GateSweep {
 			...(this.#ctx.options.hostLoad === undefined ? {} : { hostLoad: this.#ctx.options.hostLoad }),
 			...(this.#ctx.options.statfs === undefined ? {} : { statfs: this.#ctx.options.statfs }),
 		})) {
+			unevaluated.delete(gate.name);
 			// Nothing to judge (stamp or ledger missing): keep the previous state untouched so a deleted stamp never reads as recovery.
 			if (gate.state === "unknown") continue;
 			const previous = this.#gateStates.get(gate.name);
@@ -73,10 +75,8 @@ export class GateSweep {
 					if (incident.notify && posted) this.#closeTold.delete(gate.name);
 					this.#gateStates.set(gate.name, { state: "open", alerted, closedSweeps: 0, pendingResolve: false });
 				} else if (previous?.state === "open") {
-					// A close after a quiet open stays quiet; a close after an alerted open reports the recovery —
-					// except the window gates, whose close only means the evidence aged out. Either way an alerted
-					// incident is resolved after the closed sweeps, so a window gate's row does not stay alerted.
-					// A failed close notice leaves the entry open so the next sweep retries instead of resolving.
+					// A close after a quiet open stays quiet; after an alerted open it reports the recovery — except window gates (evidence aged out).
+					// Either way the alerted incident resolves after the closed sweeps; a failed close notice keeps the entry open for a retry.
 					if (previous.alerted && !WINDOW_GATES.has(gate.name) && !this.#closeTold.has(gate.name)) {
 						if (!(await owner.adapter.postNotice(owner.channel, formatGateClosedNotice(gate)))) {
 							this.#ctx.log.warn("gate_close_notice_failed", { gate: gate.name });
@@ -94,8 +94,7 @@ export class GateSweep {
 						this.#ctx.log.info("gate_incident_resolved", { gate: gate.name });
 					}
 				} else {
-					// First observation after a restart is already closed: clear any leftover alerted row (no row = no-op).
-					// A window gate too: it only closes once its evidence window passed without a recurrence.
+					// First observation after a restart is already closed (window gates too): clear any leftover alerted row (no row = no-op).
 					store.resolveAlertIncidents(`gate:${gate.name}`);
 					this.#ctx.log.info("gate_incident_resolved", { gate: gate.name, reason: "closed_at_boot" });
 					this.#gateStates.set(gate.name, { state: "closed", alerted: false, closedSweeps: 1, pendingResolve: false });
@@ -103,6 +102,12 @@ export class GateSweep {
 			} catch (error) {
 				this.#ctx.log.warn("gate_report_failed", { gate: gate.name, error: String(error) });
 			}
+		}
+		// A gate that stopped being evaluated leaves a dangling alerted incident: resolve it silently, no recovery DM.
+		for (const name of unevaluated) {
+			store.resolveAlertIncidents(`gate:${name}`);
+			this.#gateStates.delete(name);
+			this.#closeTold.delete(name);
 		}
 	}
 }
@@ -140,16 +145,14 @@ export class PendingDispatchSweep {
 		const store = this.#ctx.store;
 		const router = this.#ctx.router;
 		if (interval <= 0 || store === undefined || router === undefined) return;
-		// A restart drain holds pending rows on purpose (`resumePending` returns at once), so a retry would count a
-		// deliberate wait as a failure and alert the owner; `setDraining(false)` dispatches them itself.
+		// A restart drain holds pending rows on purpose (a retry would alert on a deliberate wait); `setDraining(false)` dispatches them.
 		if (router.draining) return;
 		const now = this.#ctx.clock.now();
 		const pending = store.listInbound({ state: "pending" });
 		// The (cached) freeze probe is read only when a freeze could matter: an autonomous row waits or one was held.
 		const held = this.frozenHeldOrigins.size > 0 || pending.some((row) => isAutonomousRow(row.originKey, row));
 		const frozen = held && this.#ctx.frozen() !== undefined;
-		// A freeze holds autonomous rows on purpose: no retry, no failure count, no `dispatch:` incident. The origins
-		// that had any resume at once (no age wait) in the first sweep after the unfreeze.
+		// A freeze holds autonomous rows on purpose (no retry, count or incident); their origins resume at once after the unfreeze.
 		if (frozen) this.noteFrozenHeld(pending);
 		const released = frozen ? new Set<string>() : new Set(this.frozenHeldOrigins);
 		// Old enough (or released by the unfreeze), and not an autonomous row a freeze still holds.
@@ -170,12 +173,9 @@ export class PendingDispatchSweep {
 			const oldest = stale
 				.filter((row) => row.originKey === originKey)
 				.reduce((a, b) => (a.createdAt <= b.createdAt ? a : b));
-			const state: PendingRetryState = {
-				at: now,
-				oldestId: oldest.platformMessageId,
-				failures: previous?.failures ?? 0,
-				sign: previous?.sign ?? "",
-			};
+			const state = previous ?? { at: now, oldestId: "", failures: 0, sign: "" };
+			state.at = now;
+			state.oldestId = oldest.platformMessageId;
 			this.#pendingRetries.set(originKey, state);
 			router
 				.mailbox(originKey)
@@ -197,7 +197,8 @@ export class PendingDispatchSweep {
 	#settlePendingRetry(originKey: string, state: PendingRetryState): void {
 		const store = this.#ctx.store;
 		if (store === undefined) return;
-		if (store.getInbound(state.oldestId)?.state !== "pending") {
+		const oldest = store.getInbound(state.oldestId);
+		if (oldest?.state !== "pending") {
 			if (state.failures > 0) store.resolveAlertIncidents(`dispatch:${originKey}`);
 			if (this.#pendingRetries.get(originKey) === state) this.#pendingRetries.delete(originKey);
 			return;
@@ -221,7 +222,6 @@ export class PendingDispatchSweep {
 			failures: state.failures,
 			count: incident.count,
 		});
-		const oldest = store.getInbound(state.oldestId);
 		const age = now - (oldest?.createdAt ?? now);
 		const notice = formatPendingDispatchNotice(originKey, age, redact(sign), incident.count);
 		void postOwnerNotice(this.#ctx, owner, `dispatch:${originKey}`, notice);

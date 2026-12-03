@@ -415,6 +415,26 @@ describe("backup bundle (sessions + config.json)", () => {
 			expect(readStamp(join(home, "backups"))?.bundle).toBe("jabbu-bundle-20261111-043000.tar.gz");
 		});
 
+		test("a linked source under a path with regex metacharacters still bundles (r43 F8)", () => {
+			seedDb(home);
+			writeFileSync(join(home, "config.json"), "{}\n");
+			mkdirSync(join(home, "secrets"));
+			writeFileSync(join(home, "secrets", "discord-bot-token"), "TEST-discord-0\n");
+			// `+`, `(`, `?` and `|` in the real path are literal in tar's basic regex, so the bundle must still land.
+			const real = join(home, "elsewhere+data (work)?a|b", "real-sessions");
+			mkdirSync(join(real, "discord-dm-200000000000000001"), { recursive: true });
+			writeFileSync(join(real, "discord-dm-200000000000000001", "s.jsonl"), '{"memory":true}\n');
+			nodeFs.symlinkSync(real, join(home, "sessions"));
+
+			const result = runBackup({ homeDir: home, now });
+			const entries = Bun.spawnSync(["tar", "-tzf", result.bundle as string])
+				.stdout.toString()
+				.split("\n");
+			expect(entries).toContain("sessions/discord-dm-200000000000000001/s.jsonl");
+			expect(entries).toContain("config.json");
+			expect(entries.some((e) => e.includes("real-sessions") || e.includes("elsewhere"))).toBe(false);
+		});
+
 		test("the size cap measures the link target", () => {
 			seedDb(home);
 			const real = join(home, "elsewhere");

@@ -23,17 +23,15 @@ export interface SweepHeartbeat {
 	seq?: number | undefined;
 	/** Max event-loop delay since previous sweep (`loop_ms=`). */
 	loopMs: number | undefined;
-	/** Discord gateway state (`discord=` + `discord_since=`). */
-	discord?: { state: "up" | "down"; since: Date } | undefined;
+	/** Discord gateway state (`discord=` + `discord_since=`); `connecting` is a live adapter mid-reconnect, `down` only a detached one. */
+	discord?: { state: "up" | "down" | "connecting"; since: Date } | undefined;
 	/** `draining=0|1`. */
 	draining?: boolean | undefined;
 }
 
 /** What one beat records besides the loop delay. */
 export interface BeatState {
-	discord?: { state: "up" | "down"; since: number } | undefined;
-	/** Drop time of a detached Discord adapter; the beat records `discord=down` since then instead of omitting the field. */
-	detachedSince?: number | undefined;
+	discord?: { state: "up" | "down" | "connecting"; since: number } | undefined;
 	draining: boolean;
 }
 
@@ -51,7 +49,10 @@ export function readSweepHeartbeat(homeDir: string): SweepHeartbeat | undefined 
 	if (seq !== undefined) result.seq = seq;
 	const discordState = fields.get("discord");
 	const discordSince = fields.get("discord_since");
-	if ((discordState === "up" || discordState === "down") && discordSince !== undefined) {
+	if (
+		(discordState === "up" || discordState === "down" || discordState === "connecting") &&
+		discordSince !== undefined
+	) {
 		const since = new Date(discordSince);
 		if (!Number.isNaN(since.getTime())) result.discord = { state: discordState, since };
 	}
@@ -82,8 +83,7 @@ export class SweepHeartbeatWriter {
 	beat(now: number, state: BeatState = { draining: false }): number {
 		const loopMs = Math.round(this.#histogram.max / 1e6);
 		this.#histogram.reset();
-		const discord =
-			state.discord ?? (state.detachedSince === undefined ? undefined : { state: "down", since: state.detachedSince });
+		const discord = state.discord;
 		const connections =
 			discord === undefined ? "" : ` discord=${discord.state} discord_since=${new Date(discord.since).toISOString()}`;
 		const line = `ts=${new Date(now).toISOString()} loop_ms=${loopMs} seq=${++this.#seq}${connections} draining=${state.draining ? 1 : 0}\n`;

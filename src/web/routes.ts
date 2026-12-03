@@ -47,6 +47,8 @@ export interface WebDashboardOptions {
 	/** Test seam: schedules the next stream poll and returns its cancel function. */
 	streamSchedule?: ((fn: () => void, ms: number) => () => void) | undefined;
 	keepAliveMs?: number | undefined;
+	/** Absolute `api/web/stream` lifetime (default 10 minutes); the client re-opens and re-authenticates. */
+	streamMaxMs?: number | undefined;
 	/** Wall-clock deadline for reading a JSON POST body (default 60 000 ms); tests pass a short one. */
 	jsonReadTimeoutMs?: number | undefined;
 }
@@ -200,12 +202,13 @@ async function forwardDaemonOp(
 	}
 	if (typeof answer !== "object" || answer === null || !("ok" in answer))
 		return jsonReply({ error: "daemon_invalid_response" }, 502, false, commonHeaders);
-	const record = answer as { ok?: unknown; error?: unknown; text?: unknown };
+	const record = answer as { ok?: unknown; error?: unknown; text?: unknown; version?: unknown };
 	if (record.ok !== true) {
 		return jsonReply(
 			{
 				error: typeof record.error === "string" ? record.error : "request_failed",
 				...(typeof record.text === "string" ? { text: record.text } : {}),
+				...(typeof record.version === "string" ? { daemonVersion: record.version } : {}),
 			},
 			400,
 			false,

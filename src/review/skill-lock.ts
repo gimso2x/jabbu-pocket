@@ -94,6 +94,10 @@ function scanSkillTree(rootDir: string, action: string, excludeFile?: string): S
 				continue;
 			}
 			if (!st.isFile()) continue;
+			// A dead rollback's staged temp (`*.rollback-tmp`) is not a skill file: the next rollback recovers
+			// it, so it must neither fail `verify` nor bake into `lock`. The symlink check above runs first, so
+			// a planted link still lands in `symlinks` — only regular files are skipped here.
+			if (name.endsWith(".rollback-tmp")) continue;
 			const buf = readFileSync(full);
 			files[rel] = {
 				sha256: createHash("sha256").update(buf).digest("hex"),

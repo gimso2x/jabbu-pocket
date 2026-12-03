@@ -435,6 +435,34 @@ describe("host tools", () => {
 		}
 	});
 
+	test("round 44 F1: a duplicate tool name and a non-record parameters are refused at registration, naming the tool", async () => {
+		const peer = new FakeOmpPeer();
+		const one: RpcHostTool = { name: "dup", description: "one", parameters: {}, execute: () => "one" };
+		const two: RpcHostTool = { name: "dup", description: "two", parameters: {}, execute: () => "two" };
+		await expect(startedClient(peer, { hostTools: [one, two] })).rejects.toThrow('host tool "dup" is registered twice');
+		expect(peer.commands.some((c) => c.type === "set_host_tools")).toBe(false);
+		const peer2 = new FakeOmpPeer();
+		const noParams = {
+			name: "noparams",
+			description: "noparams",
+			parameters: undefined,
+			execute: () => "done",
+		} as unknown as RpcHostTool;
+		await expect(startedClient(peer2, { hostTools: [noParams] })).rejects.toThrow(
+			'host tool "noparams" declares no parameters record',
+		);
+		const peer3 = new FakeOmpPeer();
+		const stringParams = {
+			name: "strparams",
+			description: "strparams",
+			parameters: "object",
+			execute: () => "done",
+		} as unknown as RpcHostTool;
+		await expect(startedClient(peer3, { hostTools: [stringParams] })).rejects.toThrow(
+			'host tool "strparams" declares no parameters record',
+		);
+	});
+
 	test("a re-delivered host_tool_call replays its result instead of re-executing", async () => {
 		const peer = new FakeOmpPeer();
 		let calls = 0;
