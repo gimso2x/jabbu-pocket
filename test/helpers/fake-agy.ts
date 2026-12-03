@@ -8,6 +8,7 @@ import { createInterface } from "node:readline";
  * - FAKE_AGY_LOG: argv, every in/out message and marker events are appended there as JSON lines.
  * - FAKE_AGY_FLASH_LEVELS="low,medium": `gemini-3.8-flash` offers only those `thought_level` values.
  * - FAKE_AGY_UNKNOWN_SESSION=1: `session/load` fails like agy for a session it cannot find; a load that works replays
+ * - FAKE_AGY_WRONG_SESSION=1: `session/load` answers with a different session id than requested (no replay).
  *   the conversation as updates (a user chunk, an agent chunk, a tool call, usage 900/1000) before it answers.
  * - "@quota": streams agy's quota retry notice (RESOURCE_EXHAUSTED, code 429) split over two chunks and holds the
  *   prompt until `session/cancel`. "@exhausted-banner": streams `⚠ RESOURCE_EXHAUSTED (code 429): Resource has been
@@ -510,6 +511,13 @@ lines.on("line", (line) => {
 			const wanted = String(params.sessionId);
 			if (!wanted.startsWith("fake-") || process.env.FAKE_AGY_UNKNOWN_SESSION === "1") {
 				return send({ id: message.id, error: { code: -32602, message: `Session not found: ${wanted}` } });
+			}
+			if (process.env.FAKE_AGY_WRONG_SESSION === "1") {
+				// Answer the load with a different conversation id than requested (no replay): the driver must
+				// treat the conversation as lost and start a new one instead of resuming the wrong session.
+				const other = `fake-${randomUUID()}`;
+				sessionId = other;
+				return send({ id: message.id, result: { sessionId: other, configOptions: configOptions() } });
 			}
 			const open = (): void => {
 				sessionId = wanted;

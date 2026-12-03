@@ -707,6 +707,30 @@ test("a resumed session is reused without session/new; one agy cannot read falls
 	await third.stop();
 });
 
+test("a session/load that answers with a different id is treated as lost: fresh session, conversation_lost (r46 F2)", async () => {
+	const harness = makeHarness();
+	const first = harness.make();
+	await first.start();
+	const { sessionId } = await first.openSession();
+	await first.stop();
+	expect(pointerOf(harness)).toBe(sessionId);
+
+	const { log, lines } = captureLog();
+	const second = harness.make({ log, env: { FAKE_AGY_WRONG_SESSION: "1" } });
+	await second.start();
+	const opened = await second.openSession();
+	// The load answered with another conversation: never resume it as the requested one.
+	expect(opened.resumed).toBe(false);
+	expect(opened.sessionId).not.toBe(sessionId);
+	expect(sent(harness, "session/new")).toHaveLength(2);
+	expect(pointerOf(harness)).toBe(opened.sessionId);
+	expect(lines.some((line) => line.includes("event=agy.acp.conversation_lost"))).toBe(true);
+	expect(lines.some((line) => line.includes("event=agy.acp.load_failed"))).toBe(false);
+	// The fresh session is the one state() reports as the session file (r46 F4).
+	expect((await second.state()).sessionFile).toBe(opened.sessionId);
+	await second.stop();
+});
+
 test("a timed-out session/load does not fall back to session/new; the pointer keeps the old session (r34 F7)", async () => {
 	const harness = makeHarness();
 	const first = harness.make();

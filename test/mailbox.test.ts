@@ -44,6 +44,7 @@ import { isSideOpRef } from "../src/daemon/restart";
 import { laneOriginKey } from "../src/lanes/status";
 import { createLogger } from "../src/log";
 import { monitorOrigin } from "../src/monitors/ledger";
+import { parseAgySessionStem } from "../src/omp/agy-quota";
 import { INTERIM_CLOSING, NO_ANSWER } from "../src/omp/answers";
 import {
 	type OmpDialogRequest,
@@ -2400,6 +2401,38 @@ describe("mailbox: session resume check", () => {
 	test("a child that does not report its session file: no line, no notice, the turn runs as before", async () => {
 		savedSession();
 		expect(await quietTurn(() => undefined)).toEqual(["openSession", "prompt:안녕"]);
+	});
+
+	test("a child that reports the resumed file's conversation id: no line, no notice (r46 F4)", async () => {
+		const expected = savedSession();
+		expect(await quietTurn(() => parseAgySessionStem(expected))).toEqual(["openSession", "prompt:안녕"]);
+	});
+
+	test("an unpinned child that reports an unrelated conversation id: no line, no notice (r46 F4)", async () => {
+		// An unpinned driver rebinds its pointer by design; the stale omp file was never a session it was asked
+		// to open, so a bare id is never a mismatch without a pin.
+		savedSession();
+		expect(await quietTurn(() => "fake-87654321")).toEqual(["openSession", "prompt:안녕"]);
+	});
+
+	test("a pinned resume whose child reports a different conversation id: one warn line and one notice (r46 F4)", async () => {
+		const expected = savedSession();
+		const mailbox = resumeMailbox(() => "fake-87654321");
+		store.ensureOrigin(RESUME_ORIGIN, sessionDirFor(join(dir, "sessions"), RESUME_ORIGIN, 1));
+		store.pinSessionFile(RESUME_ORIGIN, expected);
+		try {
+			const first = msg("이어서", { originKey: RESUME_ORIGIN });
+			await mailbox.enqueue(first);
+			await mailbox.sweepIdle();
+			expect(mismatchLogs()).toHaveLength(1);
+			expect(mismatchLogs()[0]).toContain("level=warn");
+			expect(mismatches).toEqual([
+				{ originKey: RESUME_ORIGIN, threadRef: first.threadRef, expected, actual: "fake-87654321" },
+			]);
+			expect(store.getInbound(first.platformMessageId)?.state).toBe("answered");
+		} finally {
+			await mailbox.close();
+		}
 	});
 });
 

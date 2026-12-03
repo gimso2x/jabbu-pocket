@@ -265,6 +265,10 @@ export function applyAgyToolUpdate(params: {
 	});
 }
 
+/** The final's `usage`: absent when the turn neither called the model nor rotated. */
+export const usageField = (turn: PendingTurn): { usage?: OmpTurnUsage } =>
+	turn.usage.calls === 0 && !turn.usage.rotated ? {} : { usage: { ...turn.usage } };
+
 /** Accumulates one prompt reply's token usage into the turn summary. */
 export function addAgyUsage(target: OmpTurnUsage, usage: OmpUsage | undefined): void {
 	if (usage === undefined) return;

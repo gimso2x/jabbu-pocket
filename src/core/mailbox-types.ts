@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
-import { resolve } from "node:path";
 import type { ConversationContext } from "../channel/port";
 import { isTaskOrigin } from "../lanes/status";
 import type { Logger } from "../log";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
+import { differingSession } from "../omp/agy-quota";
 import { OmpDriverError, type OmpFinal, type OmpSessionDriver, type TodoPhase } from "../omp/driver";
 import { newestSessionFile } from "../omp/session-heal";
 import type { CacheMiss } from "../ops/cache-monitor";
@@ -404,7 +404,7 @@ export interface SessionMismatchInfo {
 	actual: string; // the file the child reported as open
 }
 
-/** Outcome of `openOriginSession`: `mismatch` only when both files are known and resolve to different paths. */
+/** Outcome of `openOriginSession`: `mismatch` only when the reported session identity is known and differs. */
 export type SessionOpenCheck =
 	| { mismatch: true; expected: string; actual: string }
 	| { mismatch: false; expected: string | undefined; actual: string | undefined };
@@ -495,8 +495,8 @@ export function sessionToResume(origin: OriginRow): string | undefined {
 
 /**
  * Binds the origin's session in a started driver: the file pinned by `/resume-jabbu`, else the newest session of the
- * origin's session dir. Recovery uses the same rule so it reads the session the turn ran in. Then compares the file
- * the child reports as open with `expected` (`sessionToResume`, read before start); no verdict when either is unknown.
+ * origin's session dir. Recovery uses the same rule so it reads the session the turn ran in. Then compares the reported
+ * session identity with `expected` (read before start); no verdict when unknown, or when an unpinned driver reports a bare id.
  */
 export async function openOriginSession(
 	driver: OmpSessionDriver,
@@ -507,8 +507,8 @@ export async function openOriginSession(
 	else if ((await driver.switchSession(origin.sessionFile)).cancelled)
 		throw new OmpDriverError("rpc_error", `switch_session cancelled: ${origin.sessionFile}`);
 	const actual = (await driver.state()).sessionFile;
-	const mismatch = expected !== undefined && actual !== undefined && resolve(expected) !== resolve(actual);
-	return mismatch ? { mismatch: true, expected, actual } : { mismatch: false, expected, actual };
+	const differed = differingSession(expected, actual, origin.sessionFile !== null);
+	return differed !== undefined ? { mismatch: true, ...differed } : { mismatch: false, expected, actual };
 }
 
 export const MAX_LISTED = 30;
