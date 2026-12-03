@@ -398,6 +398,78 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 		expect(roundTripped.holdForProvider("zai", BASE_NOW + FALLBACK_QUOTA_RELEASE_MS)).toBeDefined();
 		expect(roundTripped.checkLiftsAndExpiry(BASE_NOW + FALLBACK_QUOTA_RELEASE_MS)).toEqual([]);
 	});
+
+	test("a repeat quota error re-arms the unmetered release from the last error", () => {
+		const tracker = new QuotaRecoveryTracker();
+		tracker.recordQuotaError({ provider: "custom", originKey: "discord/dm/2", reason: "429", now: BASE_NOW });
+		tracker.recordQuotaError({
+			provider: "custom",
+			originKey: "discord/dm/2",
+			reason: "429",
+			now: BASE_NOW + 4 * 60_000,
+		});
+		// The provider is absent from the poll, so the hold is unmetered — but it errored a minute ago.
+		const noProvider: UsageResponse = { reports: [] };
+		expect(tracker.evaluateUsageRecovery(noProvider, 95, BASE_NOW + 5 * 60_000)).toEqual([]);
+		expect(tracker.holdForProvider("custom", BASE_NOW + 5 * 60_000)).toBeDefined();
+		// 5min after the last error it releases.
+		expect(tracker.evaluateUsageRecovery(noProvider, 95, BASE_NOW + 9 * 60_000)).toEqual([
+			{ provider: "custom", origins: ["discord/dm/2"], reason: "unmetered_elapsed" },
+		]);
+		expect(tracker.hasHolds).toBe(false);
+	});
+
+	test("a repeat error after a known reset re-arms the unmetered release past the reset", () => {
+		const tracker = new QuotaRecoveryTracker();
+		tracker.recordQuotaError({
+			provider: "custom",
+			originKey: "discord/dm/2",
+			reason: "429",
+			resetAt: BASE_NOW + 5 * 60_000,
+			now: BASE_NOW,
+		});
+		tracker.recordQuotaError({
+			provider: "custom",
+			originKey: "discord/dm/2",
+			reason: "429",
+			now: BASE_NOW + 4 * 60_000,
+		});
+		const noProvider: UsageResponse = { reports: [] };
+		// The known reset just passed, but the last error was a minute ago: still held.
+		expect(tracker.evaluateUsageRecovery(noProvider, 95, BASE_NOW + 5 * 60_000)).toEqual([]);
+		expect(tracker.evaluateUsageRecovery(noProvider, 95, BASE_NOW + 9 * 60_000)).toEqual([
+			{ provider: "custom", origins: ["discord/dm/2"], reason: "unmetered_elapsed" },
+		]);
+	});
+
+	test("an uncomputable limit does not veto headroom recovery", () => {
+		const mixed: UsageResponse = {
+			reports: [
+				{
+					provider: "anthropic",
+					limits: [
+						{ label: "5h", amount: { unit: "percent", usedFraction: 0.2 } },
+						{ label: "weekly", amount: { unit: "unknown" } },
+					],
+				},
+			],
+		};
+		expect(providerHeadroomStatus(mixed, "anthropic", 95)).toBe("recovered");
+		const onlyUnknown: UsageResponse = {
+			reports: [{ provider: "anthropic", limits: [{ label: "weekly", amount: { unit: "unknown" } }] }],
+		};
+		// No computable limit at all: no release on zero evidence (fail-closed).
+		expect(providerHeadroomStatus(onlyUnknown, "anthropic", 95)).toBe("exhausted");
+		const tracker = new QuotaRecoveryTracker();
+		tracker.recordQuotaError({ provider: "anthropic", originKey: "discord/dm/1", reason: "429", now: BASE_NOW });
+		expect(tracker.evaluateUsageRecovery(mixed, 95, BASE_NOW + 60_000)).toEqual([
+			{ provider: "anthropic", origins: ["discord/dm/1"], reason: "headroom_recovered" },
+		]);
+		const unreleasable = new QuotaRecoveryTracker();
+		unreleasable.recordQuotaError({ provider: "anthropic", originKey: "discord/dm/1", reason: "429", now: BASE_NOW });
+		expect(unreleasable.evaluateUsageRecovery(onlyUnknown, 95, BASE_NOW + 60_000)).toEqual([]);
+		expect(unreleasable.hasHolds).toBe(true);
+	});
 });
 
 describe("mailbox & recovery tool-free auto-closure", () => {
