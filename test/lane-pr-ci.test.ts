@@ -105,6 +105,26 @@ describe("readCi verdicts", () => {
 		expect((await readCi(api, REPO, SHA, { required: ["test"] })).verdict).toBe("success");
 	});
 
+	test("r46 F5: a reusable workflow job `test / build` satisfies required `test`", async () => {
+		const api = apiOf([run(1, "test / build", "success")]);
+		expect((await readCi(api, REPO, SHA, { required: ["test"] })).verdict).toBe("success");
+	});
+
+	test("r46 F5: `test-unit / x` does not satisfy required `test`", async () => {
+		const api = apiOf([run(1, "test-unit / x", "success")]);
+		expect((await readCi(api, REPO, SHA, { required: ["test"] })).verdict).toBe("pending");
+	});
+
+	test("r46 F5: a matrix leg of a reusable caller still satisfies `test`", async () => {
+		const api = apiOf([run(1, "test (ubuntu-latest) / test", "success")]);
+		expect((await readCi(api, REPO, SHA, { required: ["test"] })).verdict).toBe("success");
+	});
+
+	test("r46 F5: the full reusable name still matches when required explicitly", async () => {
+		const api = apiOf([run(1, "test / build", "success")]);
+		expect((await readCi(api, REPO, SHA, { required: ["test / build"] })).verdict).toBe("success");
+	});
+
 	test("runs of another head_sha are strangers and do not count", async () => {
 		const api = apiOf([run(1, "test", "success", { head_sha: OTHER }), run(2, "test", "failure", { head_sha: OTHER })]);
 		expect((await readCi(api, REPO, SHA)).verdict).toBe("none");

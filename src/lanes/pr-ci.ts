@@ -36,10 +36,14 @@ const PAGES_MAX = 20;
 const rec = (value: unknown): Record<string, unknown> | undefined =>
 	typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 
-/** A required name is met by a run of exactly that name, or by one of its matrix legs (`name (…)`): GitHub reports a
- * matrix job's legs as `<job name> (<matrix values>)`, never as the bare job name. */
-const matchesRequired = (name: string, required: string): boolean =>
-	name === required || (name.startsWith(`${required} (`) && name.endsWith(")"));
+/** A required name is met by a run of exactly that name, by one of its matrix legs (`name (…)`), or by a reusable
+ * workflow's caller job: GitHub reports a reused workflow's job as `<caller> / <called>`, so the first segment is
+ * matched with the same rule (`test / build` satisfies required `test`; `test-unit / x` still fails). */
+const matchesRequired = (name: string, required: string): boolean => {
+	if (name === required) return true;
+	const head = name.split(" / ")[0] ?? "";
+	return head === required || (head.startsWith(`${required} (`) && head.endsWith(")"));
+};
 
 /** Every check run of `sha` (`filter=latest`), all pages; throws when the pages do not add up to `total_count`. */
 async function checkRuns(api: CiApi, repo: string, sha: string): Promise<Record<string, unknown>[]> {
