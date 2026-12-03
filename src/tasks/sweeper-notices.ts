@@ -7,16 +7,33 @@ export const blockedNoticeKey = (since: number, reason: string): string => `bloc
 /** `silence:<transition id>:<reason hash>`: the same shape as `blockedNoticeKey`, for the owner-silence fallback. */
 export const silenceNoticeKey = (since: number, reason: string): string => `silence:${since}:${digest(reason)}`;
 
-/**
- * Notice-key families that grow one key per event (`resume:<ms>` on every resume, `pause:`/`unpause:` on every
- * toggle, `blockretry:` on every retry prompt): only the newest few are ever read (`nudgeBase`, `latestMark`,
- * `pendingBlockRetry`), so the rest are pruned. Other keys are dedup keys (one per distinct sha/reason) and stay.
- */
-const PRUNED_NOTICE_FAMILIES = ["resume:", "restated-before:", "pause:", "unpause:", "blockretry:", "model-change:"];
 /** Newest keys kept per timestamped family. */
 const MAX_NOTICE_KEYS_PER_FAMILY = 10;
 /** A timestamped-family key older than this is dropped even when its family is under the cap. */
 const NOTICE_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+
+/**
+ * Notice-key families that grow one key per event, and how each is pruned (`cap`: keep only the newest N;
+ * `retention`: drop keys older than NOTICE_RETENTION_MS even under the cap). `resume:`/`pause:`/`unpause:` are
+ * the task's current state, not history — `nudgeBase` and `isPaused` read their latest mark — so they are exempt
+ * from retention: only the cap bounds them, and the latest mark can never age out. The dead families are read
+ * only for their newest or current key, so the rest are pruned (`blockcleared:` keeps its newest few as well;
+ * `gate:`/`reached:rework:`/`rework_defer:`/`stop:` need no cap — a current key is always recent). Other keys
+ * are dedup keys (one per distinct sha/reason) and stay.
+ */
+const PRUNED_NOTICE_FAMILIES: Array<[prefix: string, policy: { cap?: number; retention?: boolean }]> = [
+	["resume:", { cap: MAX_NOTICE_KEYS_PER_FAMILY }],
+	["pause:", { cap: MAX_NOTICE_KEYS_PER_FAMILY }],
+	["unpause:", { cap: MAX_NOTICE_KEYS_PER_FAMILY }],
+	["restated-before:", { cap: MAX_NOTICE_KEYS_PER_FAMILY, retention: true }],
+	["blockretry:", { cap: MAX_NOTICE_KEYS_PER_FAMILY, retention: true }],
+	["model-change:", { cap: MAX_NOTICE_KEYS_PER_FAMILY, retention: true }],
+	["blockcleared:", { cap: MAX_NOTICE_KEYS_PER_FAMILY, retention: true }],
+	["gate:", { retention: true }],
+	["reached:rework:", { retention: true }],
+	["rework_defer:", { retention: true }],
+	["stop:", { retention: true }],
+];
 
 /**
  * Drops timestamped-family keys past the per-family cap or the retention window (`now` is the ledger clock).
@@ -24,16 +41,22 @@ const NOTICE_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
  */
 export function pruneNotices(notices: Record<string, number>, now: number): Record<string, number> {
 	const kept: Record<string, number> = {};
-	const byFamily = new Map<string, Array<[string, number]>>();
+	const byFamily = new Map<string, { policy: { cap?: number; retention?: boolean }; list: Array<[string, number]> }>();
 	for (const [key, at] of Object.entries(notices)) {
-		const family = PRUNED_NOTICE_FAMILIES.find((prefix) => key.startsWith(prefix));
-		if (family === undefined) kept[key] = at;
-		else byFamily.set(family, [...(byFamily.get(family) ?? []), [key, at]]);
+		const family = PRUNED_NOTICE_FAMILIES.find(([prefix]) => key.startsWith(prefix));
+		if (family === undefined) {
+			kept[key] = at;
+			continue;
+		}
+		const [prefix, policy] = family;
+		const entry = byFamily.get(prefix) ?? { policy, list: [] };
+		entry.list.push([key, at]);
+		byFamily.set(prefix, entry);
 	}
-	for (const list of byFamily.values()) {
+	for (const { policy, list } of byFamily.values()) {
 		list.sort((a, b) => b[1] - a[1]);
-		for (const [key, at] of list.slice(0, MAX_NOTICE_KEYS_PER_FAMILY))
-			if (now - at <= NOTICE_RETENTION_MS) kept[key] = at;
+		const capped = policy.cap === undefined ? list : list.slice(0, policy.cap);
+		for (const [key, at] of capped) if (policy.retention !== true || now - at <= NOTICE_RETENTION_MS) kept[key] = at;
 	}
 	return kept;
 }
