@@ -125,6 +125,8 @@ export interface LaneManagerDeps {
 	wikiNotes?: Pick<WikiNotes, "laneDraft" | "laneDropDraft" | "laneLanded">;
 	/** Git for the core's rebase of a lane whose landing was not fast-forward (test seam; default `defaultGit`). */
 	rebaseGit?: GitRunner;
+	/** Git for the outside-land check of a `merged-not-pushed` lane (test seam; default `defaultGit`). */
+	landGit?: GitRunner;
 	/** `lanes.models`, read at each start (live setting). */
 	laneModels?: () => LaneModelTiers | undefined;
 	ownerSilenceConfig?: () => Pick<JabbuConfig, "ownerSilenceFallbackMinutes">;
