@@ -28,6 +28,7 @@ import {
 	MONITOR_ORIGIN_PREFIX,
 	MonitorLedger,
 	type MonitorRow,
+	type MonitorSql,
 	monitorOrigin,
 	withoutMarkerLines,
 } from "../monitors/ledger";
@@ -1102,6 +1103,10 @@ export class Store {
 
 	// ---- monitors ----
 
+	/** Raw monitor rows for the live status report: one bad row must not kill `!status` (each row is parsed by the caller). */
+	listMonitorRows(): MonitorSql[] {
+		return this.db.query("SELECT * FROM monitors ORDER BY created_at, id").all() as MonitorSql[];
+	}
 	/**
 	 * The owner's live DM origin key on `platform` (`<platform>/dm/<id>`), newest by updated_at — undefined before the
 	 * owner ever DM'd there.
