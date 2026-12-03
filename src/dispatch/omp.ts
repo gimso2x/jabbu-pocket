@@ -229,6 +229,9 @@ function agentStartArgs(
 	return agentArgs === undefined || agentArgs.length === 0 ? args : [...args, "--", ...agentArgs];
 }
 
+/** A failed start; `unconfirmed`: the agent may still be starting (prompt unconfirmed) — never close it. */
+type HerdrStartError = { ok: false; error: string; unconfirmed?: true };
+
 /**
  * Starts a herdr-managed omp agent in a fresh workspace and hands it the task. The agent keeps running in its
  * pane after this returns — progress lives in the pane, readable with `herdr agent read <name>`.
@@ -251,7 +254,7 @@ export async function herdrStartAgent(input: {
 	/** Whole-start deadline override (tests); absent: `START_HERDR_DEADLINE_MS`. */
 	startTimeoutMs?: number;
 	options?: HerdrRunnerOptions;
-}): Promise<{ ok: true; agentName: string; paneId: string } | { ok: false; error: string }> {
+}): Promise<{ ok: true; agentName: string; paneId: string } | HerdrStartError> {
 	const { name, task, cwd } = input;
 	const options = withStartDeadline(input.options ?? {}, input.startTimeoutMs);
 	if (options.signal?.aborted === true) return { ok: false, error: "aborted before the agent started" };
@@ -274,8 +277,9 @@ export async function herdrStartAgent(input: {
 		);
 		return { ok: false, error: `agent start failed: ${herdrFailure(started)}${suffix}` };
 	}
-	const prompted = await herdrRun(["agent", "prompt", name, task], options);
-	if (prompted.code !== 0) {
+	const prompted = await herdrPromptExisting(name, task, options);
+	if (!prompted.ok) {
+		if (prompted.unconfirmed === true) return { ok: false, error: prompted.error, unconfirmed: true }; // agent may be live: never close it
 		// herdr has no agent stop: closing the workspace ends the agent running in its pane.
 		const suffix =
 			input.closeOnPromptFailure === true
@@ -284,7 +288,7 @@ export async function herdrStartAgent(input: {
 						cleanup,
 					)
 				: "";
-		return { ok: false, error: `agent prompt failed: ${herdrFailure(prompted)}${suffix}` };
+		return { ok: false, error: `${prompted.error}${suffix}` };
 	}
 	return { ok: true, agentName: name, paneId: ws.paneId };
 }
@@ -322,7 +326,7 @@ export interface RemoteHerdrStartResult {
  */
 export async function herdrRemoteStart(
 	input: RemoteHerdrStartInput,
-): Promise<RemoteHerdrStartResult | { ok: false; error: string }> {
+): Promise<RemoteHerdrStartResult | HerdrStartError> {
 	const { sshTarget, name, task, cwd } = input;
 	const run = input.options?.run;
 	const herdrBin = input.options?.herdrBin;
@@ -405,10 +409,11 @@ export async function herdrRemoteStart(
 		const suffix = await cleanupSuffix(closeCreated, cleanup);
 		return { ok: false, error: `agent start failed: ${herdrFailure(start, 140)}${suffix}` };
 	}
-	const prompted = await herdrRun(["agent", "prompt", name, task], runner);
-	if (prompted.code !== 0) {
+	const prompted = await herdrPromptExisting(name, task, runner);
+	if (!prompted.ok) {
+		if (prompted.unconfirmed === true) return { ok: false, error: prompted.error, unconfirmed: true }; // agent may be live: never close it
 		const suffix = input.closeOnPromptFailure === true ? await cleanupSuffix(closeCreated, cleanup) : "";
-		return { ok: false, error: `agent prompt failed: ${herdrFailure(prompted, 140)}${suffix}` };
+		return { ok: false, error: `${prompted.error}${suffix}` };
 	}
 	return { ok: true, agentName: name, paneId, tabId, workspaceId, createdWorkspace };
 }
@@ -542,7 +547,11 @@ export async function herdrInterruptAgent(
 	name: string,
 	options: HerdrRunnerOptions = {},
 ): Promise<HerdrInterruptResult> {
-	const sent = await herdrRun(["agent", "send-keys", name, "esc"], options);
+	// One total budget for the three sequential calls (per-call bounds stay).
+	const deadline = AbortSignal.timeout(options.timeoutMs ?? START_HERDR_TIMEOUT_MS);
+	const signal = options.signal === undefined ? deadline : AbortSignal.any([options.signal, deadline]);
+	const bounded = { ...options, signal };
+	const sent = await herdrRun(["agent", "send-keys", name, "esc"], bounded);
 	if (sent.code !== 0) {
 		return { confirmed: false, text: `Esc를 보내지 못해 멈춤을 확인하지 못했습니다(${herdrFailure(sent)})` };
 	}
@@ -560,9 +569,9 @@ export async function herdrInterruptAgent(
 			"--timeout",
 			String(HERDR_INTERRUPT_WAIT_MS),
 		],
-		options,
+		bounded,
 	);
-	const reread = await herdrAgentStatus(name, options);
+	const reread = await herdrAgentStatus(name, bounded);
 	if (!reread.ok) {
 		return {
 			confirmed: false,
@@ -585,12 +594,8 @@ const PROMPT_CONFIRM_TIMEOUT_MS = 15_000;
 /** herdr error codes after which the prompt may have landed although no start was seen. */
 const UNCONFIRMED_CODES: Record<string, true> = { agent_prompt_stalled: true, timeout: true };
 
-export interface HerdrPromptResult {
-	ok: boolean;
-	error?: string;
-	/** Delivered as far as herdr knows, but the agent was not seen to start: the text may or may not be in. */
-	unconfirmed?: true;
-}
+/** A delivered prompt; `unconfirmed`: herdr took the text but saw no start — the text may or may not be in. */
+export type HerdrPromptResult = { ok: true } | { ok: false; error: string; unconfirmed?: true };
 
 /**
  * Delivers a follow-up prompt to an already-running herdr agent and waits (bounded) until herdr sees it working or
