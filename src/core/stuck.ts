@@ -10,7 +10,16 @@
 
 import { createHash } from "node:crypto";
 import type { OmpEvent } from "../omp/driver";
-import { stripOmpRepeatNote } from "./stuck-note";
+import {
+	formatStuckCancelReason,
+	formatStuckSteerText,
+	hasContent,
+	resultText,
+	stable,
+	stripRepeatNote,
+	summarizeStuckArgs,
+	summarizeStuckResult,
+} from "./stuck-format";
 
 /** Machine prefix of a stuck-loop failure reason; a human sentence follows. */
 const STUCK_CODE = "stuck-loop";
@@ -18,56 +27,17 @@ const STUCK_CODE = "stuck-loop";
 export const STUCK_STEER_AT = 3;
 /** Same fingerprint this many times in a turn: the turn is aborted. */
 export const STUCK_CANCEL_AT = 6;
+/** Max distinct repeated-loop steers per turn before the next distinct loop aborts the turn. */
+export const STUCK_MAX_STEERS = 3;
 
 // Timeouts, rate limits, 5xx, dropped connections: waiting may fix them, so the same error a few more times is not
 // necessarily a loop — the thresholds double.
 export const TRANSIENT =
 	/timed?\s*out|timeout|rate[\s_-]?limit|too many requests|\b429\b|\b50[234]\b|bad gateway|service unavailable|ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|socket hang up|temporarily unavailable/i;
 
-function hasContent(result: unknown): result is { content: unknown } {
-	return result !== null && typeof result === "object" && "content" in result;
-}
-
-function partText(part: unknown): string | undefined {
-	return part !== null && typeof part === "object" && "text" in part && typeof part.text === "string"
-		? part.text
-		: undefined;
-}
-
-function resultText(result: unknown): string {
-	if (!hasContent(result) || !Array.isArray(result.content)) return typeof result === "string" ? result : "";
-	return result.content.map((part: unknown) => partText(part) ?? "").join("\n");
-}
-
 /** An error result whose text looks like a transient failure (timeout, rate limit, 5xx, connection reset). */
 function isTransientError(result: unknown, isError: boolean): boolean {
 	return isError && TRANSIENT.test(resultText(result));
-}
-
-/** Nesting kept in a fingerprint; deeper parts hash as one marker, so a runaway output cannot overflow the stack. */
-const STABLE_MAX_DEPTH = 100;
-
-/** JSON with sorted keys: equal objects give equal strings. */
-function stable(value: unknown, depth = 0): string {
-	if (value === undefined) return "null";
-	if (value === null || typeof value !== "object") return JSON.stringify(value);
-	if (depth >= STABLE_MAX_DEPTH) return '"…"';
-	if (Array.isArray(value)) return `[${value.map((item) => stable(item, depth + 1)).join(",")}]`;
-	const record = value as Record<string, unknown>;
-	return `{${Object.keys(record)
-		.sort()
-		.map((key) => `${JSON.stringify(key)}:${stable(record[key], depth + 1)}`)
-		.join(",")}}`;
-}
-
-function stripRepeatNote(content: unknown): unknown {
-	if (!Array.isArray(content)) return content;
-	return content.map((part: unknown) => {
-		const text = partText(part);
-		return text !== undefined && part !== null && typeof part === "object" && "type" in part && part.type === "text"
-			? { ...part, text: stripOmpRepeatNote(text) }
-			: part;
-	});
 }
 
 /**
@@ -103,22 +73,34 @@ export interface StuckHit {
 	action: "steer" | "cancel";
 	toolName: string;
 	count: number;
+	/** Present when cancelled because distinct repeated loops exceeded `maxSteers`. */
+	steeredCount?: number;
+	/** Redacted single-line summary of the repeated call's arguments (present on steer when non-empty). */
+	argsSummary?: string;
+	/** Redacted single-line summary of the repeated call's text result (present on steer when non-empty). */
+	resultSummary?: string;
 }
 
 export interface StuckDetector {
 	/**
 	 * Feeds one omp event (`tool_execution_start` records the call's args, `tool_execution_end` counts it; other events
-	 * are ignored). Returns a steer at most once per fingerprint and a cancel at most once per detector.
+	 * are ignored). Returns a steer at most once per fingerprint up to `maxSteers` and a cancel at most once per turn.
 	 */
 	observe(event: OmpEvent): StuckHit | null;
 }
 
 export interface StuckDetectorOptions {
 	exempt?: (toolName: string, args: unknown) => boolean;
+	/** Max distinct repeated-loop steers in one turn before the next escalates to cancel (default `STUCK_MAX_STEERS`). */
+	maxSteers?: number;
 }
 
 /** One detector per turn. */
-export function createStuckDetector({ exempt = isStuckExempt }: StuckDetectorOptions = {}): StuckDetector {
+export function createStuckDetector({
+	exempt = isStuckExempt,
+	maxSteers = STUCK_MAX_STEERS,
+}: StuckDetectorOptions = {}): StuckDetector {
+	const steerCap = Math.max(1, Math.trunc(Number.isFinite(maxSteers) ? maxSteers : STUCK_MAX_STEERS));
 	const argsByCall = new Map<string, unknown>();
 	const counts = new Map<string, number>();
 	const steered = new Set<string>();
@@ -147,8 +129,20 @@ export function createStuckDetector({ exempt = isStuckExempt }: StuckDetectorOpt
 				return { action: "cancel", toolName, count };
 			}
 			if (count >= STUCK_STEER_AT * margin && !steered.has(fingerprint)) {
+				if (steered.size >= steerCap) {
+					cancelled = true;
+					return { action: "cancel", toolName, count, steeredCount: steered.size };
+				}
 				steered.add(fingerprint);
-				return { action: "steer", toolName, count };
+				const argsSummary = summarizeStuckArgs(args);
+				const resultSummary = summarizeStuckResult(event.result);
+				return {
+					action: "steer",
+					toolName,
+					count,
+					...(argsSummary === undefined ? {} : { argsSummary }),
+					...(resultSummary === undefined ? {} : { resultSummary }),
+				};
 			}
 			return null;
 		},
@@ -156,11 +150,15 @@ export function createStuckDetector({ exempt = isStuckExempt }: StuckDetectorOpt
 }
 
 /** Steer sent to the child at the steer threshold. */
-export function stuckSteerText(toolName: string, count: number): string {
-	return `[jabbu 알림] 같은 인자로 ${toolName}을(를) ${count}번 불렀는데 결과가 그대로입니다. 이 단계를 되풀이하지 말고 방법을 바꾸세요. 정말 할 수 없으면 멈추고 어디서 막혔는지, 누가 무엇을 해야 하는지 말하세요.`;
+export function stuckSteerText(
+	toolName: string,
+	count: number,
+	summary?: Pick<StuckHit, "argsSummary" | "resultSummary">,
+): string {
+	return formatStuckSteerText(toolName, count, summary);
 }
 
 /** Failure reason of a turn stopped for a loop: `stuck-loop: <sentence>`. */
-export function stuckCancelReason(toolName: string, count: number): string {
-	return `${STUCK_CODE}: 같은 ${toolName} 호출 ${count}번, 결과 그대로`;
+export function stuckCancelReason(toolName: string, count: number, steeredCount?: number): string {
+	return formatStuckCancelReason(STUCK_CODE, toolName, count, steeredCount);
 }
