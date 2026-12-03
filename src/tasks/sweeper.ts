@@ -243,19 +243,20 @@ export class TaskSweeper {
 		this.#deps.remoteCheckRunner?.retain(keep);
 		// Poll review PRs before the active pass; tasks reaching review here are polled next tick.
 		for (const row of inReview) await this.#judge(results, row, () => this.#reviewWaiting(row));
+		// Warm the in-gap remote probes in parallel so the loop below reads them from the cache.
+		const inGap = ordered.filter((row) => this.#remoteClock.inGap(row, startedAt, due.has(row.taskId)));
+		await Promise.all(inGap.map((row) => this.#sweepAgent(row)));
 		for (const row of ordered) {
 			if (await this.#remoteClock.waits(row, startedAt, due.has(row.taskId), () => this.#sweepAgent(row))) {
 				skippedRemote += 1;
 				continue;
 			}
 			await this.#judge(results, row, () => this.check(row));
-			this.#remoteClock.judged(row, startedAt, this.#sweepAgents.get(row.taskId));
+			this.#remoteClock.judged(row, this.#deps.now(), this.#sweepAgents.get(row.taskId));
 		}
-		try {
-			await this.#overlaps();
-		} catch (error) {
-			this.#deps.log.warn("task_overlap_failed", { error: String(error) });
-		}
+		await this.#overlaps().catch((error: unknown) =>
+			this.#deps.log.warn("task_overlap_failed", { error: String(error) }),
+		);
 		await this.#deps.recordClosed?.();
 		await this.#deps.afterSweep?.();
 		// An idle sweep (nothing judged, no remote task waiting) runs every minute; its line would be most of the log.
@@ -271,11 +272,9 @@ export class TaskSweeper {
 
 	/** One task's judgement, logged and skipped on failure so the rest of the sweep continues. */
 	async #judge(results: TaskCheckResult[], row: TaskRow, run: () => Promise<TaskCheckResult>): Promise<void> {
-		try {
-			results.push(await run());
-		} catch (error) {
-			this.#deps.log.warn("task_sweep_failed", { task: row.taskId, error: String(error) });
-		}
+		await run()
+			.then((result) => results.push(result))
+			.catch((error: unknown) => this.#deps.log.warn("task_sweep_failed", { task: row.taskId, error: String(error) }));
 	}
 
 	/** A review task is judged no more: it tells the owner once per full day waited since its last move to review (no freeze hold). */
@@ -754,12 +753,10 @@ export class TaskSweeper {
 	/** A failed or throwing comparison is a mismatch: the owner is asked as before. */
 	async #repoMatches(row: TaskRow, repos: readonly string[]): Promise<boolean> {
 		if (this.#deps.repoMatches === undefined) return false;
-		try {
-			return await this.#deps.repoMatches(row, repos);
-		} catch (error) {
+		return this.#deps.repoMatches(row, repos).catch((error: unknown) => {
 			this.#deps.log.warn("task_repo_match_failed", { task: row.taskId, error: String(error) });
 			return false;
-		}
+		});
 	}
 
 	/**
@@ -949,9 +946,14 @@ export class TaskSweeper {
 		// A remote task's worktree is on another machine: never read here.
 		const local = ledger.listActive().filter((row) => row.host === null);
 		const pairs: Array<[TaskRow, TaskRow]> = [];
+		const seen = new Map<string, boolean>(); // one repo-pair comparison per sweep, failures included
 		for (const [i, a] of local.entries()) {
-			for (const b of local.slice(i + 1))
-				if (a.repo === b.repo || (await this.#repoMatches(a, [b.repo]))) pairs.push([a, b]);
+			for (const b of local.slice(i + 1)) {
+				const key = [a.repo, b.repo].sort().join("\n");
+				const known = seen.get(key) ?? (a.repo === b.repo || (await this.#repoMatches(a, [b.repo])));
+				seen.set(key, known);
+				if (known) pairs.push([a, b]);
+			}
 		}
 		const paths = new Map<string, ReadonlySet<string> | undefined>();
 		const pathsOf = async (row: TaskRow): Promise<ReadonlySet<string> | undefined> => {
@@ -1040,11 +1042,10 @@ export class TaskSweeper {
 
 	/** The screen for a wait notice; a failed or throwing read becomes the notice's "could not read" line. */
 	async #readAgent(row: TaskRow): Promise<{ ok: boolean; output?: string; error?: string }> {
-		try {
-			return await this.#deps.readAgent(row);
-		} catch (error) {
-			return { ok: false, error: error instanceof Error ? error.message : String(error) };
-		}
+		return this.#deps.readAgent(row).catch((error: unknown) => ({
+			ok: false,
+			error: error instanceof Error ? error.message : String(error),
+		}));
 	}
 
 	/**
@@ -1083,12 +1084,12 @@ export class TaskSweeper {
 
 	/** herdr's view of the task's agent; a failed or throwing lookup is logged and leaves the reminder as before. */
 	async #agentStatus(row: TaskRow): Promise<HerdrAgentStatusResult> {
-		let result: HerdrAgentStatusResult;
-		try {
-			result = await this.#deps.agentStatus(row);
-		} catch (error) {
-			result = { ok: false, error: error instanceof Error ? error.message : String(error) };
-		}
+		const result = await this.#deps.agentStatus(row).catch(
+			(error: unknown): HerdrAgentStatusResult => ({
+				ok: false,
+				error: error instanceof Error ? error.message : String(error),
+			}),
+		);
 		if (!result.ok) this.#deps.log.warn("task_agent_status_failed", { task: row.taskId, error: result.error });
 		return result;
 	}
@@ -1107,12 +1108,10 @@ export class TaskSweeper {
 
 	async #boardLink(row: TaskRow): Promise<string | undefined> {
 		if (this.#deps.boardLink === undefined) return undefined;
-		try {
-			return await this.#deps.boardLink(row);
-		} catch (error) {
+		return this.#deps.boardLink(row).catch((error: unknown) => {
 			this.#deps.log.warn("task_board_link_failed", { task: row.taskId, error: String(error) });
 			return undefined;
-		}
+		});
 	}
 
 	#post(row: TaskRow, card: TaskCard | string): Promise<boolean> {
