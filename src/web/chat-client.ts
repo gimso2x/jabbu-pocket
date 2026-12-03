@@ -1,5 +1,6 @@
 import { FETCH_TIMEOUT_CLIENT } from "../dashboard/client-ui-helpers";
 import { CHAT_RENDER_SCRIPT } from "./chat-client-render";
+import { CHAT_STREAM_SCRIPT } from "./chat-client-stream";
 
 /** Standalone browser script loaded only on `?view=chat` (keeps main dashboard script budget intact). */
 export const CHAT_SCRIPT = `(() => {
@@ -49,6 +50,25 @@ ${FETCH_TIMEOUT_CLIENT}
     sseEl.className = "wc-sig wc-sig-sse " + (live ? "is-live" : "is-wait");
     if (sseEl.lastElementChild) sseEl.lastElementChild.textContent = live ? "실시간" : "재연결";
   };
+  let sessionExpired = false;
+  const showSessionExpired = () => {
+    if (sessionExpired) return;
+    sessionExpired = true;
+    if (es) { es.close(); es = null; }
+    setSseState(false);
+    const bar = document.createElement("div");
+    bar.className = "wc-session-bar";
+    bar.setAttribute("role", "alert");
+    const msg = document.createElement("span");
+    msg.textContent = "세션이 만료됐어요. 다시 로그인하려면 페이지를 새로고침해 주세요.";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "wc-btn wc-btn-primary";
+    btn.textContent = "새로고침";
+    btn.addEventListener("click", () => location.reload());
+    bar.append(msg, btn);
+    (scopes.main.pane || document.body).prepend(bar);
+  };
   const toggleDrawer = (open) => { side?.classList.toggle("is-open", open); backdrop?.classList.toggle("is-open", open); };
   applyThemeUi(localStorage.getItem("jabbu_chat_theme") || document.documentElement.getAttribute("data-theme") || "", $("wc-theme"));
 
@@ -92,11 +112,12 @@ ${FETCH_TIMEOUT_CLIENT}
   const apiGet = async (path) => {
     const res = await fetchTimeout(path, { credentials: "same-origin", cache: "no-store" }, 8000);
     const hdr = res.headers.get("x-jabbu-csrf"); if (hdr) csrfToken = hdr;
+    if (res.status === 401) showSessionExpired();
     if (!res.ok) throw new Error("HTTP " + res.status);
     return res.json();
   };
 
-  const apiPost = async (path, body, isForm) => {
+  const apiPost = async (path, body, isForm, retried) => {
     const res = await fetchTimeout(path, {
       method: "POST",
       credentials: "same-origin",
@@ -104,6 +125,11 @@ ${FETCH_TIMEOUT_CLIENT}
       body: isForm ? body : JSON.stringify(body),
     }, 30000);
     const data = await res.json().catch(() => ({}));
+    if (res.status === 401) showSessionExpired();
+    if (res.status === 403 && data.error === "csrf_mismatch" && !retried) {
+      await apiGet("api/web/conversations?" + botQs());
+      return apiPost(path, body, isForm, true);
+    }
     if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
     return data;
   };
@@ -119,37 +145,7 @@ ${FETCH_TIMEOUT_CLIENT}
     syncHeaderUi(headerEls, conversations.find((c) => c.conversation === activeConv), botInfo(), threads.length, activeThread);
   };
 
-  const openStream = () => {
-    if (es) { es.close(); es = null; }
-    if (!activeConv) { setSseState(false); return; }
-    let maxId = 0, maxEdited = 0;
-    for (const m of [...messages, ...threadMessages]) { if (m.id > maxId) maxId = m.id; if (m.editedAt && m.editedAt > maxEdited) maxEdited = m.editedAt; }
-    es = new EventSource("api/web/stream?" + botQs() + "&c=" + encodeURIComponent(activeConv) + "&after=" + maxId + "&afterEdited=" + maxEdited);
-    es.onopen = () => setSseState(true); es.onerror = () => setSseState(false);
-    es.addEventListener("messages", (ev) => {
-      setSseState(true);
-      const list = Array.isArray(JSON.parse(ev.data).messages) ? JSON.parse(ev.data).messages : [];
-      if (list.length === 0) return;
-      let hitMain = false, hitThread = false;
-      for (const next of list) {
-        if (!next.thread) {
-          const i = messages.findIndex((m) => m.id === next.id);
-          if (i >= 0) messages[i] = next; else { messages.push(next); hitMain = true; }
-        } else {
-          if (next.thread === activeThread) {
-            const i = threadMessages.findIndex((m) => m.id === next.id);
-            if (i >= 0) threadMessages[i] = next; else { threadMessages.push(next); hitThread = true; }
-          }
-          if (next.role === "status" || !seenThreadIds.has(next.id)) {
-            seenThreadIds.add(next.id);
-            bumpThreadInList(threads, next);
-          }
-        }
-      }
-      renderAllMessages(hitMain, hitThread);
-      void refreshConversations();
-    });
-  };
+  ${CHAT_STREAM_SCRIPT}
 
   const openThread = async (threadId, parentId) => {
     if (!activeConv || !threadId) return;

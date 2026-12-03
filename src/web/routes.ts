@@ -47,6 +47,8 @@ export interface WebDashboardOptions {
 	/** Test seam: schedules the next stream poll and returns its cancel function. */
 	streamSchedule?: ((fn: () => void, ms: number) => () => void) | undefined;
 	keepAliveMs?: number | undefined;
+	/** Absolute `api/web/stream` lifetime (default 10 minutes); the client re-opens and re-authenticates. */
+	streamMaxMs?: number | undefined;
 	/** Wall-clock deadline for reading a JSON POST body (default 60 000 ms); tests pass a short one. */
 	jsonReadTimeoutMs?: number | undefined;
 }
