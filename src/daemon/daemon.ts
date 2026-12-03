@@ -1030,7 +1030,7 @@ export class Daemon {
 		const text = readConfigText(current.homeDir);
 		let plan: ReloadPlan;
 		try {
-			const fresh = loadConfig(current.homeDir);
+			const fresh = loadConfig(current.homeDir, { checkTokens: false, bootChecks: false });
 			plan = planReload(current, fresh);
 			// `warnings` is no reload field: carry the new file's own, so a typo'd key is flagged on reload as at boot.
 			if (fresh.warnings === undefined) delete plan.next.warnings;
@@ -1064,7 +1064,8 @@ export class Daemon {
 		else if (text === undefined || readConfigText(current.homeDir) !== text)
 			this.#log.warn("last_good_config_skipped", { reason: "config_changed_during_reload" });
 		else recordLastGoodConfig(current.homeDir, (error) => this.#log.warn("last_good_config_failed", { error }), text);
-		return { ok: true, changed: plan.changed, restartRequired: plan.restartRequired, cli: plan.cli };
+		const warnings = plan.next.warnings ?? [];
+		return { ok: true, changed: plan.changed, restartRequired: plan.restartRequired, cli: plan.cli, warnings };
 	}
 
 	/** Drain start: tell the active conversations a restart is coming and remember them for the "back" notice. */

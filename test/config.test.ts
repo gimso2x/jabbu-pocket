@@ -156,6 +156,15 @@ describe("loadConfig", () => {
 		}
 	});
 
+	test("r47 C-F4: bootChecks:false skips the boot-only existence checks (overlay, wiki repos)", () => {
+		writeConfig(baseConfig({ ompConfigOverlay: "nope.omp.yml" }));
+		expect(catchError(() => loadConfig(home)).message).toContain("field=ompConfigOverlay");
+		expect(loadConfig(home, { bootChecks: false }).ompConfigOverlay).toBe(join(home, "nope.omp.yml"));
+		writeConfig(baseConfig({ wikiNotes: { client: "~/.local/share/wiki-client", repos: ["/nonexistent-repo"] } }));
+		expect(catchError(() => loadConfig(home)).message).toContain("field=wikiNotes.repos");
+		expect(loadConfig(home, { bootChecks: false }).wikiNotes?.repos).toEqual(["/nonexistent-repo"]);
+	});
+
 	test("coldResumeRotateTokens: absent stays undefined, 0 and positive integers load, others are rejected", () => {
 		expect(loadConfig(home).coldResumeRotateTokens).toBeUndefined();
 		writeConfig(baseConfig({ coldResumeRotateTokens: 0 }));

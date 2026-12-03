@@ -38,6 +38,7 @@ import {
 	invalid,
 	isRecordsPath,
 	type LaneLandRepoConfig,
+	type LoadConfigOptions,
 	laneLandOf,
 	optionalArgList,
 	optionalBool,
@@ -635,7 +636,7 @@ export function requireGitRepo(configPath: string, repo: string, field: string):
 
 /**
  * Loads and validates `<homeDir>/config.json`. Credential-file and workspace paths resolve against the config dir.
- * `checkTokens: false` skips reading the token files — for processes that never talk to a chat platform (`jabbu-pocket dashboard`).
+ * `checkTokens: false` skips the token files (dashboard); `bootChecks: false` skips the boot-only existence checks (omp overlay, wiki repos) for a live-field reload.
  */
 /** A CLI's zone: the home's `config.timezone`, or the zone a config without the key gets when there is no usable one. */
 export function timezoneOfHome(homeDir: string): string {
@@ -646,7 +647,7 @@ export function timezoneOfHome(homeDir: string): string {
 	}
 }
 
-export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkTokens?: boolean } = {}): JabbuConfig {
+export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConfigOptions = {}): JabbuConfig {
 	const home = resolve(homeDir);
 	checkHome(home);
 
@@ -695,7 +696,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	const overlayValue = optionalString(configPath, root, "ompConfigOverlay");
 	const ompConfigOverlay = overlayValue === undefined ? undefined : resolve(home, overlayValue);
 	const problem = ompConfigOverlay === undefined ? undefined : overlayProblem(ompConfigOverlay);
-	if (ompConfigOverlay !== undefined && problem !== undefined)
+	if (ompConfigOverlay !== undefined && problem !== undefined && options.bootChecks !== false)
 		throw new ConfigError("config_invalid", ompConfigOverlay, `field=ompConfigOverlay ${problem}`);
 
 	const agent = root.agent;
@@ -853,7 +854,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 			const overlay = qaRecord.overlay;
 			if (typeof overlay !== "string" || !isAbsolute(overlay)) invalid(configPath, "taskAutoLand.qa.overlay");
 			const overlayIssue = overlayProblem(overlay);
-			if (overlayIssue !== undefined) {
+			if (overlayIssue !== undefined && options.bootChecks !== false) {
 				throw new ConfigError("config_invalid", overlay, `field=taskAutoLand.qa.overlay ${overlayIssue}`);
 			}
 			const model = qaRecord.model;
@@ -986,7 +987,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 		if (turns !== undefined) wikiNotes.turns = turns as boolean;
 		if (repos !== undefined) {
 			wikiNotes.repos = (repos as string[]).map((repo) => home(repo, "repos"));
-			for (const repo of wikiNotes.repos) requireGitRepo(configPath, repo, "wikiNotes.repos");
+			if (options.bootChecks !== false)
+				for (const repo of wikiNotes.repos) requireGitRepo(configPath, repo, "wikiNotes.repos");
 		}
 	}
 
@@ -1087,10 +1089,9 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	if (ownerSilenceFallbackMinutes !== undefined) config.ownerSilenceFallbackMinutes = ownerSilenceFallbackMinutes;
 	if (peerHopLimit !== undefined) config.peerHopLimit = peerHopLimit as { turns: number; windowMinutes: number };
 	if (peerSilenceAlert !== undefined) config.peerSilenceAlert = peerSilenceAlert;
-	if (costCap !== undefined) config.costCap = costCap;
-	if (quotaGate !== undefined) config.quotaGate = quotaGate;
-	if (morningBrief !== undefined) config.morningBrief = morningBrief;
-	if (council !== undefined) config.council = council;
+	// Same shape as the `plain` loop above: only set the keys the file actually gave.
+	for (const [key, value] of Object.entries({ costCap, quotaGate, morningBrief, council }))
+		if (value !== undefined) Object.assign(config, { [key]: value });
 	if (hostTools !== undefined) config.hostTools = hostTools;
 	if (wikiNotes !== undefined) config.wikiNotes = wikiNotes;
 	if (candidates !== undefined) config.candidates = candidates;

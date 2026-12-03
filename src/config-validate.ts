@@ -36,6 +36,12 @@ export interface ConfigWarning {
 	reason: "unknown_key" | "unsafe_name" | "unusable" | "config_key_ignored";
 }
 
+/** `loadConfig` options: `checkTokens: false` skips reading the token files; `bootChecks: false` skips the boot-only existence checks (omp overlay, wiki repos) — for a live-field reload, which validates `config.json` only. */
+export interface LoadConfigOptions {
+	checkTokens?: boolean;
+	bootChecks?: boolean;
+}
+
 export function invalid(path: string, field: string): never {
 	throw new ConfigError("config_invalid", path, `field=${field}`);
 }

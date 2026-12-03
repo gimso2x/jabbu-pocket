@@ -1,6 +1,7 @@
 import type { JabbuConfig } from "../config";
+import type { ConfigWarning } from "../config-validate";
 import { applyLiveChannelsReload } from "./discord-policy";
-import { CLI_FIELDS, LIVE_FIELDS, RESTART_FIELDS } from "./reload-fields";
+import { CLI_FIELDS, differs, LIVE_FIELDS, RESTART_FIELDS } from "./reload-fields";
 
 export { CLI_FIELDS, LIVE_FIELDS, RESTART_FIELDS };
 
@@ -33,15 +34,13 @@ export interface ReloadPlan {
 
 /** What `jabbu-pocket reload` (IPC op `reload`) answers. */
 export type ReloadResult =
-	| { ok: true; changed: string[]; restartRequired: string[]; cli: string[] }
+	| { ok: true; changed: string[]; restartRequired: string[]; cli: string[]; warnings: ConfigWarning[] }
 	| { ok: false; error: string; partial?: true };
 export const currentReloadStep = { field: "unknown" }; // live field being applied (reloadConfig is synchronous)
 export function runStep(field: string, apply: () => void): void {
 	currentReloadStep.field = field;
 	apply();
 }
-
-const differs = (a: unknown, b: unknown): boolean => JSON.stringify(a) !== JSON.stringify(b);
 
 export function planReload(current: JabbuConfig, fresh: JabbuConfig): ReloadPlan {
 	const next: JabbuConfig = { ...current };

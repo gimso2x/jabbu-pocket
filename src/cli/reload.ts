@@ -21,16 +21,27 @@ export async function reloadCommand(homeDir: string): Promise<number> {
 	}
 	const isNames = (value: unknown): value is string[] =>
 		Array.isArray(value) && value.every((item) => typeof item === "string");
+	const isWarnings = (value: unknown): value is Array<{ field: string; reason: string }> =>
+		Array.isArray(value) &&
+		value.every(
+			(w) =>
+				typeof w === "object" &&
+				w !== null &&
+				typeof (w as { field: unknown }).field === "string" &&
+				typeof (w as { reason: unknown }).reason === "string",
+		);
 	if (typeof answer !== "object" || answer === null) {
 		process.stderr.write("reload: unexpected daemon answer\n");
 		return 1;
 	}
-	const response: { ok?: unknown; changed?: unknown; restartRequired?: unknown; cli?: unknown } = answer;
+	const response: { ok?: unknown; changed?: unknown; restartRequired?: unknown; cli?: unknown; warnings?: unknown } =
+		answer;
 	if (
 		response.ok !== true ||
 		!isNames(response.changed) ||
 		!isNames(response.restartRequired) ||
-		!isNames(response.cli)
+		!isNames(response.cli) ||
+		(response.warnings !== undefined && !isWarnings(response.warnings))
 	) {
 		process.stderr.write("reload: unexpected daemon answer\n");
 		return 1;
@@ -39,5 +50,11 @@ export async function reloadCommand(homeDir: string): Promise<number> {
 	process.stdout.write(
 		`config_reloaded changed=${list(response.changed)} restart_required=${list(response.restartRequired)} cli=${list(response.cli)}\n`,
 	);
+	// Warnings ride a second line: the first line's shape is pinned by tests, and the operator is looking at the
+	// config right now — a typo'd key must not pass as a silent success.
+	const warnings = response.warnings ?? [];
+	if (warnings.length > 0) {
+		process.stdout.write(`config_warnings: ${warnings.map((w) => `${w.field} (${w.reason})`).join(", ")}\n`);
+	}
 	return 0;
 }
