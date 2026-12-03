@@ -958,7 +958,7 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
 | `frozen` | `~/.jabbu/FROZEN`이 있음(`jabbu-pocket freeze` 상태). detail은 `since=… reason=…` |
 | `herdr_unreachable` | herdr 켜짐 데몬이 5분마다 로컬 `herdr status server`를 확인해 `~/.jabbu/herdr-health`에 남긴 연속 실패가 3회 이상(detail `fails=N since=…`). 스탬프가 없으면(herdr 꺼짐·옛 데몬) 게이트가 없고, 15분 넘은 스탬프는 `stamp=stale`로 닫힘(데몬 정지는 `sweep_stalled`가 봄). 원격 호스트는 대상이 아닙니다 |
 | `omp_runtime` | `ompExecutable`이 없거나 실행되지 않거나 `--version`에 `omp/<버전>`을 내지 않음 — 새 omp 세션이 뜨지 않는 상태. `agent: omp`이고 `config.json`이 있을 때만 판정 |
-| `disk_low` | 봇 홈(`~/.jabbu`)이나 `~/.omp/agent`·`ompProfile`의 `~/.omp/profiles/<이름>/agent`(있을 때) 디스크의 여유가 5GiB 미만이거나 10% 미만(먼저 걸리는 쪽). detail은 가장 부족한 경로의 `path=… free_gib=… pct=…`, 둘 다 읽지 못하면 닫힘 `statfs=unavailable` |
+| `disk_low` | 봇 홈(`~/.jabbu`)이나 `~/.omp/agent`·`ompProfile`의 `~/.omp/profiles/<이름>/agent`(있을 때), 그리고 열려 있는 레인의 저장소(`meta.repo`, 없으면 `cwd`)가 있는 디스크의 여유가 5GiB 미만이거나 10% 미만(먼저 걸리는 쪽). 같은 디스크의 경로는 한 번만 판정합니다. detail은 가장 부족한 경로의 `path=… free_gib=… pct=…`, 둘 다 읽지 못하면 닫힘 `statfs=unavailable` |
 | `host_pressure` | 15분 평균 부하가 CPU 수의 2배 이상이거나 `/proc/meminfo`의 MemAvailable이 MemTotal의 5% 미만. detail은 `load15=… cpus=… mem_avail_pct=…`(meminfo를 못 읽으면 `unknown`, 메모리 조건은 판정하지 않음). 알림만 하고 작업 시작을 미루지 않습니다 |
 | `monitors_stalled` | 켜진 모니터의 다음 발사 시각이 15분 넘게 지났음 — 모니터 틱이 발사하지 못하는 상태. drain 중이거나, 동결 중이거나(detail `frozen`, 동결은 `frozen` 게이트가 알림), 하트비트가 구버전 데몬의 것이면 닫힘. 동결 동안 밀린 발사는 해제 시각(`~/.jabbu/unfrozen-at`)에 예정된 것으로 쳐서, 해제 뒤 15분 안에 발사되면 열리지 않음 |
 | `monitors_failed` | 최근 24시간 켜진 모니터의 `failed_no_retry` |
