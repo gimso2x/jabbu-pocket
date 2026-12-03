@@ -126,13 +126,13 @@ function configKeyNames(src: string, rootKeys: string[]): Map<string, Set<string
 
 function usageFacts(usage: string) {
 	const commands = new Map<string, Set<string>>();
-	for (const m of usage.matchAll(/^ {2}([a-z][a-z-]*)(?: ([a-z]+)(?= |$))?/gm)) {
+	for (const m of usage.matchAll(/^ {2}([a-z][a-z0-9-]*)(?: ([a-z0-9]+)(?= |$))?/gm)) {
 		const subs = commands.get(m[1] ?? "") ?? new Set<string>();
 		if (m[2] !== undefined) subs.add(m[2]);
 		commands.set(m[1] ?? "", subs);
 	}
-	const usageFlags = new Set(usage.match(/--[a-z][a-z-]*/g) ?? []);
-	const signatureFlags = new Set(usage.match(/^ {2}[a-z].*$/gm)?.flatMap((l) => l.match(/--[a-z][a-z-]*/g) ?? []));
+	const usageFlags = new Set(usage.match(/--[a-z][a-z0-9-]*/g) ?? []);
+	const signatureFlags = new Set(usage.match(/^ {2}[a-z].*$/gm)?.flatMap((l) => l.match(/--[a-z][a-z0-9-]*/g) ?? []));
 	const gateAt = usage.indexOf("gates: ");
 	const gateText = gateAt < 0 ? "" : (/^(?: {20,}[^\n]*\n?)+/m.exec(usage.slice(gateAt - 33))?.[0] ?? "");
 	const items = gateText
@@ -178,7 +178,7 @@ const finding = (kind: string, doc: Doc, n: number, token: string, why: string):
 	why,
 });
 
-const CLI = /(?:jabbu-pocket|bun src\/main\.ts)\s+([a-z][a-z-]*)(?:\s+([a-z][a-z-]*))?([^\n]*)/g;
+const CLI = /(?:jabbu-pocket|bun src\/main\.ts)\s+([a-z][a-z0-9-]*)(?:\s+([a-z][a-z0-9-]*))?([^\n]*)/g;
 
 const checkCli: Check = (docs, f) => {
 	const out: Finding[] = [];
@@ -199,7 +199,7 @@ const checkCli: Check = (docs, f) => {
 					if (subs === undefined) out.push(finding("cli", doc, line.n, cmd, "USAGE에 없는 명령"));
 					else if (sub !== undefined && subs.size > 0 && !subs.has(sub))
 						out.push(finding("cli", doc, line.n, `${cmd} ${sub}`, "USAGE에 없는 하위 명령"));
-					for (const flag of rest.split(/\s*(?:&&|\|\||\||;|#)/)[0]?.match(/--[a-z][a-z-]*/g) ?? [])
+					for (const flag of rest.split(/\s*(?:&&|\|\||\||;|#)/)[0]?.match(/--[a-z][a-z0-9-]*/g) ?? [])
 						if (!f.usageFlags.has(flag) && !HELP_FLAGS.has(flag))
 							out.push(finding("cli", doc, line.n, `${cmd} ${flag}`, "USAGE에 없는 플래그"));
 				}
