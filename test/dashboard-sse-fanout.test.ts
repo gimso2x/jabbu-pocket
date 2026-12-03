@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { type BoardCard, type BoardPanel, BoardSource, type BoardState } from "../src/dashboard/board";
+import {
+	type BoardCard,
+	type BoardPanel,
+	BoardSource,
+	type BoardState,
+	type BoardTaskRef,
+} from "../src/dashboard/board";
 import { eventStream } from "../src/dashboard/event-stream";
 import { startDashboardServer } from "../src/dashboard/server";
 
@@ -132,7 +138,14 @@ afterEach(() => {
 });
 
 /** herdr-web-ui stand-in for the pane proxy, a driven board source and a dashboard counting its `board.tasks()` calls. */
-function setup(options: { debounceMs?: number; keepAliveMs?: number; board?: BoardState | undefined } = {}): {
+function setup(
+	options: {
+		debounceMs?: number;
+		keepAliveMs?: number;
+		board?: BoardState | undefined;
+		tasks?: () => BoardTaskRef[];
+	} = {},
+): {
 	base: string;
 	source: DrivenSource;
 	tasksCalls: () => number;
@@ -146,6 +159,7 @@ function setup(options: { debounceMs?: number; keepAliveMs?: number; board?: Boa
 	const source = new DrivenSource({ origin: `http://127.0.0.1:${upstream.port}` });
 	source.set("board" in options ? options.board : boardNamed("v1"));
 	let calls = 0;
+	const readTasks = options.tasks ?? (() => []);
 	const dashboard = startDashboardServer({
 		port: 0,
 		hostname: "127.0.0.1",
@@ -156,7 +170,7 @@ function setup(options: { debounceMs?: number; keepAliveMs?: number; board?: Boa
 			source,
 			tasks: () => {
 				calls += 1;
-				return [];
+				return readTasks();
 			},
 			...(options.debounceMs === undefined ? {} : { debounceMs: options.debounceMs }),
 			...(options.keepAliveMs === undefined ? {} : { keepAliveMs: options.keepAliveMs }),
@@ -388,5 +402,25 @@ describe("board event fan-out", () => {
 		} finally {
 			abort.abort();
 		}
+	});
+
+	test("a throwing board read drops one flush event instead of killing the server", async () => {
+		let calls = 0;
+		const { base, source } = setup({
+			debounceMs: 0,
+			tasks: () => {
+				calls += 1;
+				if (calls === 2) throw new Error("ledger unreadable");
+				return [];
+			},
+		});
+		const client = await EventStream.open(base);
+		expect(await client.nextName()).toBe("v1");
+		// With no debounce the flush runs inside `set`, so the throwing read surfaces here if uncaught.
+		source.set(boardNamed("v2")); // its flush reads the board once and throws: no event, no crash
+		source.set(boardNamed("v3")); // the next change reads fine and reaches the stream
+		expect(await client.nextName()).toBe("v3");
+		expect(calls).toBe(3);
+		await client.close();
 	});
 });
