@@ -21,6 +21,7 @@ import { daemonTestOptions } from "./helpers/disk";
 
 const CHANNEL = "111111111111111111";
 const THREAD = "222222222222222222";
+const GUILD = "300000000000000001";
 const clock = { now: () => Date.now() };
 
 const git = (dir: string, ...args: string[]): string =>
@@ -59,10 +60,15 @@ beforeEach(async () => {
 	landCalls = 0;
 	home = makeHome("jabbu-task-land-home-");
 	const sessions = new FakeSessionStore();
+	// The daemon's channels, as production REST would return them: without them `ingestOwner`
+	// (kind "ch") cannot tell the server channel from a DM (r42 C-F3 drops the unknown channel).
+	const transport = new WaitingDiscordTransport();
+	transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
+	transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD });
 	daemon = new Daemon({
 		...daemonTestOptions(),
 		config: home.config,
-		channels: [discordBinding(new WaitingDiscordTransport())],
+		channels: [discordBinding(transport)],
 		log: createLogger({ sink: () => {}, clock, redact }),
 		ompVersion: "omp-test 0",
 		bootId: "boot",
