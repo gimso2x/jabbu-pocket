@@ -59,7 +59,7 @@ import type { DiscordAdapterOptions } from "./adapter-options";
 export type { DiscordAdapterOptions } from "./adapter-options";
 
 import { DiscordBackfill, snowflakeTime } from "./backfill";
-import { type Destination, type DiscordChannel, PUBLIC_THREAD, THREAD_EXISTS } from "./channel";
+import { type Destination, type DiscordChannel, isThreadChannel, PUBLIC_THREAD, THREAD_EXISTS } from "./channel";
 import { isLedgerKnownThread, throwIfThreadDeleted } from "./deleted-thread";
 import { toDiscordEmoji } from "./emoji";
 import { type AttachmentDeps, collectDiscordAttachments } from "./inbound-attachments";
@@ -494,7 +494,7 @@ export class DiscordAdapter implements ChannelAdapter {
 				this.#port.rememberMessage(message.id, message.channel_id);
 				// The core's channel is the conversation: a thread's parent, a DM or channel itself.
 				const info = interaction.guild_id === undefined ? undefined : await this.#port.channelInfo(message.channel_id);
-				const channel = info?.parentId !== undefined && info.type !== 0 ? info.parentId : message.channel_id;
+				const channel = info?.parentId !== undefined && isThreadChannel(info) ? info.parentId : message.channel_id;
 				await this.#core.onAction({
 					actionId: customId,
 					value: this.#port.buttonValue(message.id, customId),
@@ -922,7 +922,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	async #serverPlace(event: DiscordMessageEvent): Promise<{ conversationId: string; threadId: string | undefined }> {
 		const info = await this.#port.channelInfo(event.channel_id);
 		if (info === undefined) throw new Error(`unknown channel ${event.channel_id}`);
-		return info.parentId !== undefined && info.type !== 0
+		return isThreadChannel(info) && info.parentId !== undefined
 			? { conversationId: info.parentId, threadId: event.channel_id }
 			: { conversationId: event.channel_id, threadId: undefined };
 	}
