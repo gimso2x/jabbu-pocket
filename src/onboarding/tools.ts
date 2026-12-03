@@ -42,6 +42,8 @@ export const READS_MAX_CHARS = 500;
 export const TOOLS_MAX_ENTRIES = 64;
 /** How many of the owner's latest messages can carry the words that reopen a finished or already-noted bot. */
 const REOPEN_WINDOW = 20;
+/** A reopen quote must be this fresh: the owner's words from longer ago do not reopen. */
+const REOPEN_FRESH_MS = 24 * 60 * 60 * 1000;
 const TOOL_NAME = /^[A-Za-z0-9._-]{1,64}$/;
 
 function stringParam(params: Record<string, unknown>, key: string): string | undefined {
@@ -72,20 +74,25 @@ function writable(deps: OnboardingToolDeps): OnboardingState {
  * The `createdAt` of the earliest owner message of this conversation carrying `message` (a peer bot's row never
  * counts, and an ask card's auto-picked answer was never an inbound row), or undefined when none does. `after`
  * keeps only messages newer than it; `last` only the latest ones. The caller records the returned stamp so one
- * message cannot carry two records.
+ * message cannot carry two records. Consent and tool evidence match exactly (trimmed full equality): a short
+ * answer must not match by being a substring of an unrelated message. `reopen` keeps the partial match its
+ * test pins (`test/onboarding.test.ts` "AC-2: done/no ...").
  */
 function ownerSaid(
 	deps: OnboardingToolDeps,
 	message: string,
 	after: number | undefined,
 	last?: number,
+	match: "exact" | "partial" = "partial",
 ): number | undefined {
 	const words = message.trim();
 	if (words === "") return undefined;
 	const rows = deps.store
 		.listInbound({ originKey: deps.originKey })
 		.filter((row) => row.peerUserId === null && (after === undefined || row.createdAt > after));
-	return (last === undefined ? rows : rows.slice(-last)).find((row) => row.textRef.includes(words))?.createdAt;
+	return (last === undefined ? rows : rows.slice(-last)).find((row) =>
+		match === "exact" ? row.textRef.trim() === words : row.textRef.includes(words),
+	)?.createdAt;
 }
 
 function requireOwnerWords(
@@ -97,8 +104,11 @@ function requireOwnerWords(
 	// A card's own label (a many-question card numbers them `1. 네`), exactly, and only once per record.
 	const label = message.trim().replace(/^\d+\.\s+/, "");
 	// Only a message newer than the last record's evidence counts: one typed answer carries one record.
-	const saidAt = ownerSaid(deps, message, state.lastEvidenceAt ?? state.startedAt);
-	const clicked = saidAt === undefined && deps.takeOwnerClick?.(label, state.startedAt) === true;
+	// A click counts the same way: only a confirmation after the last record (consent itself has none, so
+	// after the run started) — a click from before the consent cannot be spent as tool evidence.
+	const saidAt = ownerSaid(deps, message, state.lastEvidenceAt ?? state.startedAt, undefined, "exact");
+	const clicked =
+		saidAt === undefined && deps.takeOwnerClick?.(label, state.lastEvidenceAt ?? state.startedAt) === true;
 	if (saidAt === undefined && !clicked) {
 		throw new OnboardingError(
 			"message는 온보딩을 연 뒤 이 대화에서 오너가 실제로 보낸 글 원문이거나, 오너가 ask 카드에서 직접 확정한 선택지 이름(한 번만 쓸 수 있음)이어야 한다. 마감 자동 선택은 답이 아니니 다시 묻는다",
@@ -127,8 +137,9 @@ function start(deps: OnboardingToolDeps, params: Record<string, unknown>): strin
 	let reopenedBy: string | undefined;
 	if (reopen) {
 		reopenedBy = requireString(params, "message");
-		if (!ownerSaid(deps, reopenedBy, undefined, REOPEN_WINDOW)) {
-			throw new OnboardingError("message는 이 대화에서 오너가 실제로 보낸 최근 글 원문이어야 한다");
+		const reopenedAt = ownerSaid(deps, reopenedBy, undefined, REOPEN_WINDOW);
+		if (reopenedAt === undefined || reopenedAt < deps.now() - REOPEN_FRESH_MS) {
+			throw new OnboardingError("message는 이 대화에서 오너가 최근 24시간 안에 실제로 보낸 글 원문이어야 한다");
 		}
 	}
 	const { consent: _consent, summary: _summary, forced: _forced, lastEvidenceAt: _lastEvidenceAt, ...kept } = state;
