@@ -7,6 +7,7 @@ import { isTaskOrigin } from "../lanes/status";
 import type { Logger } from "../log";
 import type { AgyAccountPool } from "../omp/agy-account-pool";
 import { AgyOmpDriver } from "../omp/agy-driver";
+import { AgyFallbackDriver } from "../omp/agy-fallback-driver";
 import type { OmpDialogAnswerer, OmpSessionDriver } from "../omp/driver";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { RpcOmpDriver } from "../omp/rpc-driver";
@@ -68,38 +69,65 @@ export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactor
 			log: deps.log,
 		});
 		if (omp) recordSpawnPromptHash(deps.log, sessionDir, systemPrompt);
-		return config.agent === "agy"
-			? new AgyOmpDriver({
-					agyExecutable: config.agyExecutable ?? "agy",
-					cwd: deps.cwdFor(origin),
-					sessionDir,
-					...(deps.agyModel === undefined ? {} : { model: deps.agyModel }),
-					...(config.thinking === undefined ? {} : { thinking: config.thinking }),
-					systemPrompt,
-					mcpServers: () => deps.getConfig().agyMcpServers,
-					...(deps.agyPool === undefined ? {} : { accounts: deps.agyPool }),
-					autoResumeMidTurn: () => deps.getConfig().agyAccounts?.autoResumeMidTurn === true,
-					rotationContext: () => deps.rotationContextFor(origin),
-					timezone: config.timezone,
-					now: () => deps.clock.now(),
-					log: deps.log,
-					originKey: origin,
-					inboundRoot: join(config.homeDir, "media", "inbound"),
-				})
-			: new RpcOmpDriver({
+		if (config.agent !== "agy")
+			return new RpcOmpDriver({
+				ompExecutable: config.ompExecutable,
+				cwd: deps.cwdFor(origin),
+				sessionDir,
+				...deps.ompModel,
+				...(config.thinking === undefined ? {} : { thinking: config.thinking }),
+				...deps.botRpcEnv(config.ompProfile),
+				...(overlayConfig === undefined ? {} : { overlayConfig }),
+				extraArgs: ["--append-system-prompt", systemPrompt],
+				hostTools: deps.hostToolsFor(origin),
+				answerDialog,
+				earlyForegroundReply: () => deps.getConfig().earlyForegroundReply === true,
+				log: deps.log,
+			});
+		const agy = new AgyOmpDriver({
+			agyExecutable: config.agyExecutable ?? "agy",
+			cwd: deps.cwdFor(origin),
+			sessionDir,
+			...(deps.agyModel === undefined ? {} : { model: deps.agyModel }),
+			...(config.thinking === undefined ? {} : { thinking: config.thinking }),
+			systemPrompt,
+			mcpServers: () => deps.getConfig().agyMcpServers,
+			...(deps.agyPool === undefined ? {} : { accounts: deps.agyPool }),
+			autoResumeMidTurn: () => deps.getConfig().agyAccounts?.autoResumeMidTurn === true,
+			rotationContext: () => deps.rotationContextFor(origin),
+			timezone: config.timezone,
+			now: () => deps.clock.now(),
+			log: deps.log,
+			originKey: origin,
+			inboundRoot: join(config.homeDir, "media", "inbound"),
+		});
+		const fallbackModel = config.agyAccounts?.fallbackModel;
+		if (fallbackModel === undefined) return agy;
+		// Every account blocked: the turn runs on omp with the same floors and persona, without host tools.
+		return new AgyFallbackDriver({
+			agy,
+			createFallback: () =>
+				new RpcOmpDriver({
 					ompExecutable: config.ompExecutable,
 					cwd: deps.cwdFor(origin),
-					sessionDir,
-					...deps.ompModel,
+					sessionDir: join(sessionDir, "omp-fallback"),
+					// Split at the first `/` like `splitModel` (run.ts); config load already required one.
+					provider: fallbackModel.slice(0, fallbackModel.indexOf("/")),
+					model: fallbackModel.slice(fallbackModel.indexOf("/") + 1),
 					...(config.thinking === undefined ? {} : { thinking: config.thinking }),
 					...deps.botRpcEnv(config.ompProfile),
 					...(overlayConfig === undefined ? {} : { overlayConfig }),
 					extraArgs: ["--append-system-prompt", systemPrompt],
-					hostTools: deps.hostToolsFor(origin),
-					answerDialog,
-					earlyForegroundReply: () => deps.getConfig().earlyForegroundReply === true,
+					hostTools: [],
 					log: deps.log,
-				});
+				}),
+			fallbackModel,
+			...(deps.agyPool === undefined ? {} : { accounts: deps.agyPool }),
+			now: () => deps.clock.now(),
+			rotationContext: () => deps.rotationContextFor(origin),
+			log: deps.log,
+			originKey: origin,
+		});
 	};
 }
 

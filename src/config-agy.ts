@@ -15,6 +15,8 @@ export interface AgyAccountsConfig {
 	appDataPrefix?: string;
 	statePath?: string;
 	autoResumeMidTurn?: boolean;
+	/** omp model id (`provider/id`) a conversation turn runs on when every pool account is blocked; unset = no fallback. */
+	fallbackModel?: string;
 }
 
 /** Commands and optional multi-account dir for the dashboard's "모델 한도" strip. */
@@ -62,13 +64,19 @@ export function agyExecutableOf(configPath: string, root: Record<string, unknown
 	return executable;
 }
 
-/** `agyAccounts`: `{ dir, appDataPrefix?, statePath?, autoResumeMidTurn? }`; expands `~/` in `dir`/`statePath` and refuses unsafe paths. */
+/** `agyAccounts`: `{ dir, appDataPrefix?, statePath?, autoResumeMidTurn?, fallbackModel? }`; expands `~/` in `dir`/`statePath` and refuses unsafe paths. */
 export function agyAccountsOf(configPath: string, value: unknown): AgyAccountsConfig | undefined {
 	if (value === undefined) return undefined;
 	const record = asRecord(value);
 	if (record === undefined) invalid(configPath, "agyAccounts");
 	for (const key of Object.keys(record)) {
-		if (key !== "dir" && key !== "appDataPrefix" && key !== "statePath" && key !== "autoResumeMidTurn")
+		if (
+			key !== "dir" &&
+			key !== "appDataPrefix" &&
+			key !== "statePath" &&
+			key !== "autoResumeMidTurn" &&
+			key !== "fallbackModel"
+		)
 			invalid(configPath, `agyAccounts.${key}`);
 	}
 	const dir = resolveUserDir(configPath, "agyAccounts.dir", record.dir);
@@ -85,11 +93,25 @@ export function agyAccountsOf(configPath: string, value: unknown): AgyAccountsCo
 	if (autoResumeMidTurn !== undefined && typeof autoResumeMidTurn !== "boolean") {
 		invalid(configPath, "agyAccounts.autoResumeMidTurn");
 	}
+	const fallbackModel = record.fallbackModel;
+	if (fallbackModel !== undefined) {
+		const slash = typeof fallbackModel === "string" ? fallbackModel.indexOf("/") : -1;
+		if (
+			typeof fallbackModel !== "string" ||
+			fallbackModel === "" ||
+			CONTROL_CHARS.test(fallbackModel) ||
+			slash <= 0 ||
+			slash >= fallbackModel.length - 1
+		) {
+			invalid(configPath, "agyAccounts.fallbackModel");
+		}
+	}
 	return {
 		dir,
 		...(appDataPrefix === undefined ? {} : { appDataPrefix }),
 		...(statePath === undefined ? {} : { statePath }),
 		...(autoResumeMidTurn === undefined ? {} : { autoResumeMidTurn }),
+		...(fallbackModel === undefined ? {} : { fallbackModel }),
 	};
 }
 

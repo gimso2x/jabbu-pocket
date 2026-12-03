@@ -106,9 +106,12 @@ export function formatQuotaExhaustedError(params: {
 	return `agy rate limited (429): ${detail} (다음 계정 ${nextAccount}으로 전환됨, 이어서 요청해 주세요)`;
 }
 
+/** Errors built by `allAccountsExhaustedError`: marked by identity, so no caller has to compare the wording. */
+const allExhaustedErrors = new WeakSet<Error>();
+
 /** Builds the `rpc_error` thrown when every pool account is currently rate-limited. */
 export function allAccountsExhaustedError(accounts: AgyAccountPool, now: number, timezone?: string): OmpDriverError {
-	return new OmpDriverError(
+	const error = new OmpDriverError(
 		"rpc_error",
 		formatQuotaExhaustedError({
 			detail: "all accounts exhausted",
@@ -117,6 +120,13 @@ export function allAccountsExhaustedError(accounts: AgyAccountPool, now: number,
 			timezone,
 		}),
 	);
+	allExhaustedErrors.add(error);
+	return error;
+}
+
+/** True for the error `allAccountsExhaustedError` built: agy could not start a turn because every account is blocked. */
+export function isAllAccountsExhausted(error: unknown): boolean {
+	return error instanceof Error && allExhaustedErrors.has(error);
 }
 
 /** The head of every agy quota failure's turn error (the daemon blocks a headless agy task on it). */
