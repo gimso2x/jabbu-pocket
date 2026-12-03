@@ -115,6 +115,7 @@ import {
 import { buildStatus, type DrainCounts, frozenField, openGateSummary, type StatusReport } from "./status";
 import { renderContextLine, renderStatusText } from "./status-render";
 
+const TASK_SWEEP_AGAIN_MAX = 2; // immediate re-passes of one sweepTasks call, past the first pass
 /** Wires store, origin router, channel adapters, unix socket and timers; owns recovery on start and graceful stop. */
 type AdapterDropEvent = "adapter_start_failed" | "adapter_detached";
 
@@ -815,11 +816,9 @@ export class Daemon {
 			await run("quota_poll", () => this.#quota.maybePoll());
 			await run("morning_brief_tick", () => this.#morningBrief.maybeTick());
 			await run("picker_prune", () => this.#picker.pruneExpired());
-			try {
-				await this.#gates.sweep();
-			} catch (error) {
-				this.#log.error("gate_sweep_failed", { ...errorFields(error) });
-			}
+			await this.#gates
+				.sweep()
+				.catch((error: unknown) => this.#log.error("gate_sweep_failed", { ...errorFields(error) }));
 			try {
 				this.#sweepPeerSilence();
 			} catch (error) {
@@ -908,7 +907,6 @@ export class Daemon {
 		const interval = this.#options.taskSweepMs ?? TASK_SWEEP_MS;
 		const now = this.#clock.now();
 		if (interval <= 0 || now - this.#lastTaskSweepAt < interval) return;
-		this.#lastTaskSweepAt = now;
 		void this.sweepTasks();
 		if (now - this.#lastHerdrHealthAt >= HERDR_HEALTH_CHECK_MS) {
 			this.#lastHerdrHealthAt = now;
@@ -931,17 +929,19 @@ export class Daemon {
 	async sweepTasks(): Promise<void> {
 		if (this.#taskSweeping || this.#taskSweeper === undefined || this.#stopped) return;
 		this.#taskSweeping = true;
+		// Only a sweep that actually starts stamps the cadence: a no-op call while one runs must not eat it.
+		this.#lastTaskSweepAt = this.#clock.now();
 		try {
+			let again = 0;
 			do {
 				this.#taskSweepAgain = false;
 				const due = new Set(this.#taskSweepDue);
 				this.#taskSweepDue.clear();
-				try {
-					await this.#taskSweeper.sweep(due);
-				} catch (error) {
-					this.#log.error("task_sweep_failed", { tasks: due.size, ...errorFields(error) });
-				}
-			} while (this.#taskSweepAgain && !this.#stopped);
+				await this.#taskSweeper
+					.sweep(due)
+					.catch((error: unknown) => this.#log.error("task_sweep_failed", { tasks: due.size, ...errorFields(error) }));
+				again += 1;
+			} while (this.#taskSweepAgain && !this.#stopped && again <= TASK_SWEEP_AGAIN_MAX);
 		} finally {
 			this.#taskSweeping = false;
 		}
