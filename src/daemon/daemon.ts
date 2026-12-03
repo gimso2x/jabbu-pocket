@@ -42,7 +42,7 @@ import { gateOptionsFromConfig } from "../ops/gates";
 import { HERDR_HEALTH_CHECK_MS, type HerdrHealthProbe } from "../ops/herdr-health";
 import { resolvedCeiling } from "../ops/host-resources";
 import { hostSessionsInfo } from "../ops/host-sessions";
-import { SloRecorder } from "../ops/slo-recorder";
+import { tryCreateSloRecorder } from "../ops/slo-recorder";
 import { readSlo } from "../ops/slo-store";
 import { turnNoteRepos } from "../ops/turn-heads";
 import { redact } from "../redact";
@@ -366,7 +366,7 @@ export class Daemon {
 		store.setPeerCallPolicy(peerCallPolicyOf(config));
 		store.setAlertChannel({ discord: config.channels.discord?.alertChannelId });
 		this.#store = store;
-		this.#heartbeat.slo = new SloRecorder(config.homeDir, this.#clock.now(), log);
+		this.#heartbeat.slo = tryCreateSloRecorder(config.homeDir, this.#clock.now(), log);
 		seedEstablishedOnboarding(store, log);
 		// The wiki result notes; `config.wikiNotes` is read on every use, so a reload turns them on or off.
 		const wikiNotes = new WikiNotes({
