@@ -819,7 +819,7 @@ export class Store {
 
 	/**
 	 * Recall candidates of one conversation space (its platform read from the id), newest first: owner messages and confirmed first-part bot
-	 * answers of the last 90 days whose origin AND thread both belong to `channel` (a DM origin's steer pointer into
+	 * answers (never a peer bot turn's answer, matched via its inbound row's op_ref) of the last 90 days whose origin AND thread both belong to `channel` (a DM origin's steer pointer into
 	 * a channel thread is excluded by the origin test), other than the `excludeThreadRef` thread and top-level posts.
 	 * Chat commands, command answers, failure notices and steer pointers are dropped after the query.
 	 */
@@ -836,7 +836,7 @@ export class Store {
 				 FROM inbound WHERE ${scope} AND state <> 'discarded' AND peer_user_id IS NULL
 				 UNION ALL
 				 SELECT 'delivery' AS kind, origin_key, thread_ref, created_at, substr(body, 1, 1200) AS text, op_ref
-				 FROM deliveries WHERE ${scope} AND state = 'confirmed' AND part = 0
+				 FROM deliveries WHERE ${scope} AND state = 'confirmed' AND part = 0 AND NOT EXISTS (SELECT 1 FROM inbound i2 WHERE i2.op_ref = deliveries.op_ref AND i2.thread_ref = deliveries.thread_ref AND i2.peer_user_id IS NOT NULL)
 				 ORDER BY created_at DESC LIMIT $limit`,
 			)
 			.all({
