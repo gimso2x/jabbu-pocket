@@ -51,6 +51,7 @@ export function initCommand(args: string[], env: Record<string, string | undefin
 	if (values.omp === "") return fail("--omp is empty; leave it out to use omp on PATH");
 	if (values.omp !== undefined && !isAbsolute(values.omp)) return fail("--omp must be an absolute path");
 	if (values.workspace === "") return fail("--workspace is empty; leave it out to use <home>/workspace");
+	if (values.workspace !== undefined && !isAbsolute(values.workspace)) return fail("--workspace must be absolute");
 	const omp = values.omp === undefined ? Bun.which("omp", { PATH: env.PATH ?? "" }) : resolve(values.omp);
 	if (omp === null) return fail("omp not found on PATH; pass --omp <absolute path to omp>");
 	if (hasControlChars(values.omp) || hasControlChars(omp)) return fail("--omp contains control characters");
@@ -93,8 +94,7 @@ export function initCommand(args: string[], env: Record<string, string | undefin
 	chmodSync(homeDir, HOME_MODE);
 	mkdirSync(secretsDir, { recursive: true, mode: HOME_MODE });
 	chmodSync(secretsDir, HOME_MODE);
-	mkdirSync(workspaceDir, { recursive: true });
-	chmodSync(workspaceDir, HOME_MODE);
+	if (mkdirSync(workspaceDir, { recursive: true }) !== undefined) chmodSync(workspaceDir, HOME_MODE); // undefined when pre-existing: chmod only a workspace init created
 	const config = {
 		schemaVersion: 1,
 		channels: {
