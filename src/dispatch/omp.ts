@@ -1,46 +1,20 @@
-import { type ChildProcess, spawn } from "node:child_process";
-import { StringDecoder } from "node:string_decoder";
-import { killTree } from "../core/terminate-tree";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { type AssistantTail, lastAssistantProgram, parseLastAssistantOutput, sessionPathOf } from "../omp/session-tail";
 import { redact, redactThenClip } from "../redact";
-import { recordProcessCall } from "./audit";
 import {
 	type HerdrAgentList,
 	type HerdrTabCreated,
 	type HerdrWorkspaceCreated,
 	type HerdrWorkspaceList,
+	herdrFailure,
 	parseHerdrAgents,
+	parseHerdrError,
 	parseHerdrJson,
 } from "./herdr-output";
+import { CUT_LOW_HALF, type ProcessRunner, type RunProcessResult, realProcessRunner } from "./process-runner";
 
-export interface RunProcessResult {
-	code: number | null;
-	stdout: string;
-	/** Tail of stderr; herdr writes its `{"error":{code,message}}` here. Fakes may leave it out. */
-	stderr?: string;
-	timedOut: boolean;
-	/** Stdout hit the collection cap and later output was dropped: `stdout` is a prefix, not the whole. Fakes may leave it out. */
-	truncated?: boolean;
-}
-
-export interface RunProcessOptions {
-	cwd?: string;
-	timeoutMs?: number;
-	/** Collects up to this many stdout characters; a longer tail is cut, the run still succeeds. */
-	stdoutCap?: number;
-	/** Drops Slack and bot credential prefixes plus inherited git overrides, like every other child jabbu spawns. */
-	env?: Record<string, string>;
-	/** Aborting it kills the whole process tree like the timeout does (`timedOut` stays false); the run still resolves. */
-	signal?: AbortSignal;
-	/** Written to the child's stdin, which is then closed (absent: stdin is not connected). */
-	stdin?: string;
-}
-
-export type ProcessRunner = (cmd: string[], opts: RunProcessOptions) => Promise<RunProcessResult>;
-
-/** Default stdout collection cap; callers that legitimately need more (a whole task-branch diff) pass `stdoutCap`. */
-export const DEFAULT_STDOUT_CAP = 64_000;
+export type { ProcessRunner, RunProcessOptions, RunProcessResult } from "./process-runner";
+export { DEFAULT_STDOUT_CAP, realProcessRunner } from "./process-runner";
 
 /** `agent list` / `workspace list` stdout cap: a busy host's listing must fit (one entry runs ~300–500 bytes). */
 export const HERDR_LIST_STDOUT_CAP = 1_000_000;
@@ -53,102 +27,6 @@ export function dispatchEnv(inherited: Record<string, string | undefined>): Reco
 	env.OMP_NONINTERACTIVE = "1";
 	return env;
 }
-
-/** After a timeout or abort kills the tree, how long a child that has not exited yet gets before the run ends anyway. */
-const KILL_GRACE_MS = 2_000;
-
-const CUT_HIGH_HALF = /[\uD800-\uDBFF]$/; // a head cut never keeps the high half of a split pair
-const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/; // a tail cut never starts on its low half
-const spawnProcess: ProcessRunner = (cmd, opts) => {
-	if (opts.signal?.aborted) return Promise.resolve({ code: null, stdout: "", stderr: "", timedOut: false });
-	let child: ChildProcess;
-	try {
-		child = spawn(cmd[0] as string, cmd.slice(1), {
-			cwd: opts.cwd,
-			stdio: [opts.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-			detached: true,
-			env: opts.env,
-		});
-	} catch (error) {
-		// An argument node refuses (a NUL byte) or the kernel (E2BIG) throws here, not as an `error` event: same result shape.
-		return Promise.resolve({
-			code: null,
-			stdout: `spawn failed: ${error instanceof Error ? error.message : String(error)}`,
-			timedOut: false,
-		});
-	}
-	if (opts.stdin !== undefined) {
-		// A child that exits before reading all of it closes the pipe: that is its exit to report, not a crash here.
-		child.stdin?.on("error", () => {});
-		child.stdin?.end(opts.stdin);
-	}
-	let stdout = "";
-	let timedOut = false,
-		truncated = false;
-	let stdoutCap = opts.stdoutCap ?? DEFAULT_STDOUT_CAP;
-	// Decoded here, not with `setEncoding`: on bun 1.4.5 a pipe read that ends mid-sequence sometimes swallows the rest and never emits `end`, so `close` never fires.
-	const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
-	child.stdout?.on("data", (chunk: Buffer) => {
-		const text = decoders.stdout.write(chunk);
-		if (stdout.length + text.length > stdoutCap) truncated = true; // one read can cross the cap by itself
-		if (stdout.length < stdoutCap) {
-			const room = stdoutCap - stdout.length;
-			stdout += room >= text.length ? text : text.slice(0, room).replace(CUT_HIGH_HALF, "");
-			if (room < text.length) stdoutCap = stdout.length; // a clipped pair's slot stays spent: no refill
-		}
-	});
-	let stderr = "";
-	child.stderr?.on("data", (chunk: Buffer) => {
-		const combined = `${stderr}${decoders.stderr.write(chunk)}`;
-		stderr = combined.length > 4_000 ? combined.slice(-4_000).replace(CUT_LOW_HALF, "") : combined;
-	});
-	const done = Promise.withResolvers<{ code: number | null; spawnError?: string }>();
-	child.once("error", (error) => done.resolve({ code: null, spawnError: error.message }));
-	child.once("close", (code) => done.resolve({ code }));
-	// A killed run ends at its child's exit (or after a grace): a grandchild that left the group (`setsid`) may still
-	// hold stdout/stderr, and `close` would wait for it. A run that ends on its own still collects until `close`.
-	let exited = false;
-	let killed = false;
-	let grace: NodeJS.Timeout | undefined;
-	const endKilled = () => {
-		child.stdout?.destroy();
-		child.stderr?.destroy();
-		done.resolve({ code: child.exitCode });
-	};
-	child.once("exit", () => {
-		exited = true;
-		if (killed) endKilled();
-	});
-	const killProcessTree = () => {
-		if (child.pid !== undefined) killTree(child.pid, "SIGKILL");
-		else child.kill("SIGKILL");
-		if (killed) return;
-		killed = true;
-		if (exited) endKilled();
-		else grace = setTimeout(endKilled, KILL_GRACE_MS);
-	};
-	const timer = setTimeout(() => {
-		timedOut = true;
-		killProcessTree();
-	}, opts.timeoutMs ?? 600_000);
-	const { signal } = opts;
-	signal?.addEventListener("abort", killProcessTree, { once: true });
-	return done.promise.then(({ code, spawnError }) => {
-		clearTimeout(timer);
-		clearTimeout(grace);
-		signal?.removeEventListener("abort", killProcessTree);
-		if (spawnError !== undefined) return { code: null, stdout: `spawn failed: ${spawnError}`, timedOut };
-		return { code, stdout, stderr, timedOut, ...(truncated ? { truncated: true } : {}) };
-	});
-};
-
-/** One process with a hard timeout: the whole process tree is killed, stdout is capped by the collector. Every external call of the bot passes here (herdr, ssh, task git), so this is where the dispatch audit line is written. */
-export const realProcessRunner: ProcessRunner = async (cmd, opts) => {
-	const startedAt = Date.now();
-	const result = await spawnProcess(cmd, opts);
-	recordProcessCall(cmd, result, Date.now() - startedAt);
-	return result;
-};
 
 export interface OmpPrintOptions {
 	task: string;
@@ -301,17 +179,11 @@ async function herdrRun(args: string[], options: HerdrRunnerOptions): Promise<Ru
 /** Owner agent names: short, lowercase, no surprises — they become herdr agent names and tab labels. */
 export const OWNER_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 
-/** Why a herdr call failed, at most `max` chars: herdr's stderr `{"error":{code,message}}` as `code: message` (e.g. `agent_blocked` when the agent waits on an approval), else the raw stderr/stdout, else the exit code. */
-function herdrFailure(result: RunProcessResult, max = 160): string {
-	if (result.timedOut) return "timed out";
-	const stderr = result.stderr?.trim() ?? "";
-	const error = parseHerdrJson<{ error?: { code?: unknown; message?: unknown } }>(stderr)?.error;
-	const detail =
-		typeof error?.code === "string"
-			? `${error.code}${typeof error.message === "string" ? `: ${error.message}` : ""}`
-			: stderr || result.stdout.trim() || `exit ${result.code}`;
-	// Masked before the cut, like every other output of these runs: a secret cut short no longer matches its shape.
-	return redactThenClip(detail, max);
+/** `; cleanup failed: …` for a failed cleanup close, else `""` (no close to run, or the close succeeded). */
+async function cleanupSuffix(args: string[] | undefined, options: HerdrRunnerOptions): Promise<string> {
+	if (args === undefined) return "";
+	const closed = await herdrRun(args, options);
+	return closed.code === 0 ? "" : `; cleanup failed: ${herdrFailure(closed)}`;
 }
 
 /** `--env KEY=VALUE` pairs for herdr's `workspace create` / `tab create`: they reach the process launched in the new pane. */
@@ -357,6 +229,9 @@ function agentStartArgs(
 	return agentArgs === undefined || agentArgs.length === 0 ? args : [...args, "--", ...agentArgs];
 }
 
+/** A failed start; `unconfirmed`: the agent may still be starting (prompt unconfirmed) — never close it. */
+type HerdrStartError = { ok: false; error: string; unconfirmed?: true };
+
 /**
  * Starts a herdr-managed omp agent in a fresh workspace and hands it the task. The agent keeps running in its
  * pane after this returns — progress lives in the pane, readable with `herdr agent read <name>`.
@@ -379,7 +254,7 @@ export async function herdrStartAgent(input: {
 	/** Whole-start deadline override (tests); absent: `START_HERDR_DEADLINE_MS`. */
 	startTimeoutMs?: number;
 	options?: HerdrRunnerOptions;
-}): Promise<{ ok: true; agentName: string; paneId: string } | { ok: false; error: string }> {
+}): Promise<{ ok: true; agentName: string; paneId: string } | HerdrStartError> {
 	const { name, task, cwd } = input;
 	const options = withStartDeadline(input.options ?? {}, input.startTimeoutMs);
 	if (options.signal?.aborted === true) return { ok: false, error: "aborted before the agent started" };
@@ -387,22 +262,33 @@ export async function herdrStartAgent(input: {
 	const label = `jabbu · ${name}`;
 	const ws = await herdrCreateWorkspace(cwd, label, options, input.env);
 	if ("error" in ws) {
-		if (ws.workspaceId !== undefined) await herdrRun(["workspace", "close", ws.workspaceId], cleanup);
-		return { ok: false, error: ws.error };
+		const suffix = await cleanupSuffix(
+			ws.workspaceId === undefined ? undefined : ["workspace", "close", ws.workspaceId],
+			cleanup,
+		);
+		return { ok: false, error: `${ws.error}${suffix}` };
 	}
 	const started = await herdrRun(agentStartArgs(name, ws.paneId, input.agentArgs, input.kind), options);
 	if (started.code !== 0) {
 		// Like the remote start: close only the workspace this call created.
-		if (ws.workspaceId !== undefined) await herdrRun(["workspace", "close", ws.workspaceId], cleanup);
-		return { ok: false, error: `agent start failed: ${herdrFailure(started)}` };
+		const suffix = await cleanupSuffix(
+			ws.workspaceId === undefined ? undefined : ["workspace", "close", ws.workspaceId],
+			cleanup,
+		);
+		return { ok: false, error: `agent start failed: ${herdrFailure(started)}${suffix}` };
 	}
-	const prompted = await herdrRun(["agent", "prompt", name, task], options);
-	if (prompted.code !== 0) {
+	const prompted = await herdrPromptExisting(name, task, options);
+	if (!prompted.ok) {
+		if (prompted.unconfirmed === true) return { ok: false, error: prompted.error, unconfirmed: true }; // agent may be live: never close it
 		// herdr has no agent stop: closing the workspace ends the agent running in its pane.
-		if (input.closeOnPromptFailure === true && ws.workspaceId !== undefined) {
-			await herdrRun(["workspace", "close", ws.workspaceId], cleanup);
-		}
-		return { ok: false, error: `agent prompt failed: ${herdrFailure(prompted)}` };
+		const suffix =
+			input.closeOnPromptFailure === true
+				? await cleanupSuffix(
+						ws.workspaceId === undefined ? undefined : ["workspace", "close", ws.workspaceId],
+						cleanup,
+					)
+				: "";
+		return { ok: false, error: `${prompted.error}${suffix}` };
 	}
 	return { ok: true, agentName: name, paneId: ws.paneId };
 }
@@ -440,7 +326,7 @@ export interface RemoteHerdrStartResult {
  */
 export async function herdrRemoteStart(
 	input: RemoteHerdrStartInput,
-): Promise<RemoteHerdrStartResult | { ok: false; error: string }> {
+): Promise<RemoteHerdrStartResult | HerdrStartError> {
 	const { sshTarget, name, task, cwd } = input;
 	const run = input.options?.run;
 	const herdrBin = input.options?.herdrBin;
@@ -475,9 +361,12 @@ export async function herdrRemoteStart(
 	if (listedWorkspaces === undefined || (workspaces !== undefined && !Array.isArray(workspaces))) {
 		return { ok: false, error: "workspace list output is not JSON" };
 	}
-	let workspaceId =
-		(workspaces ?? []).filter((w) => w !== null && typeof w === "object").find((w) => w.label === label)
-			?.workspace_id ?? "";
+	const ownersEntry = (workspaces ?? [])
+		.filter((w) => w !== null && typeof w === "object")
+		.find((w) => w.label === label);
+	let workspaceId = typeof ownersEntry?.workspace_id === "string" ? ownersEntry.workspace_id : "";
+	if (ownersEntry !== undefined && workspaceId === "")
+		return { ok: false, error: "workspace list entry has no workspace_id" };
 
 	let createdWorkspace = false;
 	let tabId = "";
@@ -493,10 +382,12 @@ export async function herdrRemoteStart(
 		tabId = createdWs?.result?.tab?.tab_id ?? "";
 		paneId = createdWs?.result?.root_pane?.pane_id ?? "";
 		createdWorkspace = true;
-		if (workspaceId !== "" && (tabId === "" || paneId === ""))
-			await herdrRun(["workspace", "close", workspaceId], cleanup);
+		const suffix =
+			workspaceId !== "" && (tabId === "" || paneId === "")
+				? await cleanupSuffix(["workspace", "close", workspaceId], cleanup)
+				: "";
 		if (workspaceId === "" || tabId === "" || paneId === "")
-			return { ok: false, error: "workspace create returned no ids" };
+			return { ok: false, error: `workspace create returned no ids${suffix}` };
 	} else {
 		const tab = await herdrRun(
 			["tab", "create", "--workspace", workspaceId, "--cwd", cwd, "--label", name, "--no-focus", ...envArgs(input.env)],
@@ -506,8 +397,8 @@ export async function herdrRemoteStart(
 		const createdTab = parseHerdrJson<HerdrTabCreated>(tab.stdout);
 		tabId = createdTab?.result?.tab?.tab_id ?? "";
 		paneId = createdTab?.result?.root_pane?.pane_id ?? "";
-		if (tabId !== "" && paneId === "") await herdrRun(["tab", "close", tabId], cleanup);
-		if (tabId === "" || paneId === "") return { ok: false, error: "tab create returned no ids" };
+		const suffix = tabId !== "" && paneId === "" ? await cleanupSuffix(["tab", "close", tabId], cleanup) : "";
+		if (tabId === "" || paneId === "") return { ok: false, error: `tab create returned no ids${suffix}` };
 	}
 	// Hub fleet cleanup: close only what this call created above; the shared owners workspace is never closed.
 	const closeCreated = createdWorkspace ? ["workspace", "close", workspaceId] : ["tab", "close", tabId];
@@ -515,13 +406,14 @@ export async function herdrRemoteStart(
 	await herdrRun(["tab", "rename", tabId, name], runner);
 	const start = await herdrRun(agentStartArgs(name, paneId, input.agentArgs), runner);
 	if (start.code !== 0) {
-		await herdrRun(closeCreated, cleanup);
-		return { ok: false, error: `agent start failed: ${herdrFailure(start, 140)}` };
+		const suffix = await cleanupSuffix(closeCreated, cleanup);
+		return { ok: false, error: `agent start failed: ${herdrFailure(start, 140)}${suffix}` };
 	}
-	const prompted = await herdrRun(["agent", "prompt", name, task], runner);
-	if (prompted.code !== 0) {
-		if (input.closeOnPromptFailure === true) await herdrRun(closeCreated, cleanup);
-		return { ok: false, error: `agent prompt failed: ${herdrFailure(prompted, 140)}` };
+	const prompted = await herdrPromptExisting(name, task, runner);
+	if (!prompted.ok) {
+		if (prompted.unconfirmed === true) return { ok: false, error: prompted.error, unconfirmed: true }; // agent may be live: never close it
+		const suffix = input.closeOnPromptFailure === true ? await cleanupSuffix(closeCreated, cleanup) : "";
+		return { ok: false, error: `${prompted.error}${suffix}` };
 	}
 	return { ok: true, agentName: name, paneId, tabId, workspaceId, createdWorkspace };
 }
@@ -535,8 +427,10 @@ async function herdrAgentEntry(
 ): Promise<{ ok: true; agent: HerdrAgentEntry | undefined } | { ok: false; error: string }> {
 	const list = await herdrRun(["agent", "list"], { ...options, stdoutCap: HERDR_LIST_STDOUT_CAP });
 	if (list.code !== 0) return { ok: false, error: `agent list failed: ${herdrFailure(list, 120)}` };
+	const listed = parseHerdrJson<HerdrAgentList>(list.stdout);
+	if (listed === undefined) return { ok: false, error: "agent list output is not JSON" };
 	const agents = parseHerdrAgents(list.stdout);
-	if (agents === undefined) return { ok: false, error: "agent list output is not JSON" };
+	if (agents === undefined) return { ok: false, error: "agent list output has no agents" };
 	return { ok: true, agent: agents.find((entry) => entry.name === name) };
 }
 
@@ -653,7 +547,11 @@ export async function herdrInterruptAgent(
 	name: string,
 	options: HerdrRunnerOptions = {},
 ): Promise<HerdrInterruptResult> {
-	const sent = await herdrRun(["agent", "send-keys", name, "esc"], options);
+	// One total budget for the three sequential calls (per-call bounds stay).
+	const deadline = AbortSignal.timeout(options.timeoutMs ?? START_HERDR_TIMEOUT_MS);
+	const signal = options.signal === undefined ? deadline : AbortSignal.any([options.signal, deadline]);
+	const bounded = { ...options, signal };
+	const sent = await herdrRun(["agent", "send-keys", name, "esc"], bounded);
 	if (sent.code !== 0) {
 		return { confirmed: false, text: `Esc를 보내지 못해 멈춤을 확인하지 못했습니다(${herdrFailure(sent)})` };
 	}
@@ -671,9 +569,9 @@ export async function herdrInterruptAgent(
 			"--timeout",
 			String(HERDR_INTERRUPT_WAIT_MS),
 		],
-		options,
+		bounded,
 	);
-	const reread = await herdrAgentStatus(name, options);
+	const reread = await herdrAgentStatus(name, bounded);
 	if (!reread.ok) {
 		return {
 			confirmed: false,
@@ -696,12 +594,8 @@ const PROMPT_CONFIRM_TIMEOUT_MS = 15_000;
 /** herdr error codes after which the prompt may have landed although no start was seen. */
 const UNCONFIRMED_CODES: Record<string, true> = { agent_prompt_stalled: true, timeout: true };
 
-export interface HerdrPromptResult {
-	ok: boolean;
-	error?: string;
-	/** Delivered as far as herdr knows, but the agent was not seen to start: the text may or may not be in. */
-	unconfirmed?: true;
-}
+/** A delivered prompt; `unconfirmed`: herdr took the text but saw no start — the text may or may not be in. */
+export type HerdrPromptResult = { ok: true } | { ok: false; error: string; unconfirmed?: true };
 
 /**
  * Delivers a follow-up prompt to an already-running herdr agent and waits (bounded) until herdr sees it working or
@@ -729,11 +623,17 @@ export async function herdrPromptExisting(
 		options,
 	);
 	if (waited.code === 0) return { ok: true };
-	const code = parseHerdrJson<{ error?: { code?: unknown } }>(waited.stderr?.trim() ?? "")?.error?.code;
+	const code = parseHerdrError(waited.stderr?.trim() ?? "")?.error?.code;
 	if (typeof code === "string" && Object.hasOwn(UNCONFIRMED_CODES, code)) {
 		return { ok: false, unconfirmed: true, error: `agent prompt unconfirmed: ${code}` };
 	}
-	if (code === undefined && !waited.timedOut && waited.stderr?.includes("--wait") === true) {
+	// An aborted or timed-out wait is not an old herdr without `--wait`: no plain retry after a kill.
+	if (
+		code === undefined &&
+		!waited.timedOut &&
+		waited.aborted === undefined &&
+		waited.stderr?.includes("--wait") === true
+	) {
 		const plain = await herdrRun(["agent", "prompt", name, task], options);
 		return plain.code === 0 ? { ok: true } : { ok: false, error: `agent prompt failed: ${herdrFailure(plain)}` };
 	}

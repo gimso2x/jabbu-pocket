@@ -9,12 +9,13 @@ export const COMPACTION_BARRIER_MAX_UNRESOLVED = 2;
 
 export type CompactionBarrierArmResult = {
 	queued: boolean;
-	status: "armed" | "already_pending" | "in_flight" | "escalated";
+	status: "armed" | "already_pending" | "in_flight" | "escalated" | "unsupported";
 };
 
 /**
  * Single pre-compaction barrier per origin session: caps pending pre-turn compaction requests at 1, skips when
- * omp auto-compaction is already running, and escalates once after repeated unresolved overflow/compact failures.
+ * omp auto-compaction is already running, escalates once after repeated unresolved overflow/compact failures,
+ * and remembers a driver that refuses compaction as unsupported until the next reset.
  */
 export class PreCompactionBarrier {
 	#pending: { reason: string; instructions?: string; armedAt: number } | undefined;
@@ -22,6 +23,7 @@ export class PreCompactionBarrier {
 	#unresolved = 0;
 	#escalated = false;
 	#awaitingResolution = false;
+	#compactUnsupported = false;
 
 	get pending(): { reason: string; instructions?: string; armedAt: number } | undefined {
 		return this.#pending;
@@ -39,8 +41,13 @@ export class PreCompactionBarrier {
 		return this.#escalated;
 	}
 
+	get compactUnsupported(): boolean {
+		return this.#compactUnsupported;
+	}
+
 	/** Arms at most one pending pre-compaction barrier for the next turn. */
 	arm(reason: string, now: number, instructions?: string): CompactionBarrierArmResult {
+		if (this.#compactUnsupported) return { queued: false, status: "unsupported" };
 		if (this.#escalated) return { queued: false, status: "escalated" };
 		if (this.#inFlight) return { queued: false, status: "in_flight" };
 		if (this.#pending !== undefined) return { queued: false, status: "already_pending" };
@@ -55,6 +62,7 @@ export class PreCompactionBarrier {
 		status: string;
 	} {
 		const { clock, log, originKey } = deps;
+		if (this.#compactUnsupported) return { queued: false, escalated: false, status: "unsupported" };
 		if (this.#escalated) return { queued: false, escalated: true, status: "escalated" };
 		if (this.#awaitingResolution) {
 			this.#awaitingResolution = false;
@@ -114,6 +122,7 @@ export class PreCompactionBarrier {
 
 	reset(): void {
 		this.#inFlight = false;
+		this.#compactUnsupported = false;
 		this.markManualCompacted();
 	}
 
@@ -171,6 +180,7 @@ export class PreCompactionBarrier {
 			return "ran";
 		}
 		if (error instanceof OmpDriverError && /compact를 지원하지 않습니다/.test(error.message)) {
+			this.#compactUnsupported = true;
 			this.#unresolved = 0;
 			log.info("compaction_barrier_unsupported", { origin: originKey });
 			return "unsupported";

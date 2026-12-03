@@ -8,6 +8,7 @@ import { createInterface } from "node:readline";
  * - FAKE_AGY_LOG: argv, every in/out message and marker events are appended there as JSON lines.
  * - FAKE_AGY_FLASH_LEVELS="low,medium": `gemini-3.8-flash` offers only those `thought_level` values.
  * - FAKE_AGY_UNKNOWN_SESSION=1: `session/load` fails like agy for a session it cannot find; a load that works replays
+ * - FAKE_AGY_WRONG_SESSION=1: `session/load` answers with a different session id than requested (no replay).
  *   the conversation as updates (a user chunk, an agent chunk, a tool call, usage 900/1000) before it answers.
  * - "@quota": streams agy's quota retry notice (RESOURCE_EXHAUSTED, code 429) split over two chunks and holds the
  *   prompt until `session/cancel`. "@exhausted-banner": streams `⚠ RESOURCE_EXHAUSTED (code 429): Resource has been
@@ -183,6 +184,32 @@ function prompt(id: unknown, text: string): void {
 	}
 	const tool = { toolCallId: `call_${prompts}`, name: "run_command", kind: "execute", title: "echo hi" };
 	const rawInput = { CommandLine: "echo hi" };
+	if (text.includes("@leg1-hold-quota") && isEndQuotaDir()) {
+		// r47 D-F1: first leg holds with a distinctive tool call, so the test can tell leg-1 history
+		// apart from the follow-up leg's in the quota-switch handoff. The marker matches no other
+		// branch, so quoting it in the resumed prompt cannot re-trigger a hold on the next account.
+		const leg1Input = { CommandLine: "echo leg1" };
+		update({ sessionUpdate: "tool_call", ...tool, status: "in_progress", rawInput: leg1Input, args: leg1Input });
+		held = {
+			id,
+			onSignal: () => {
+				update({ sessionUpdate: "tool_call_update", ...tool, status: "completed", rawOutput: { output: "leg1\n" } });
+				finish("HELD-TOOL-DONE");
+			},
+			onCancel: () => reply(id, "cancelled"),
+		};
+		return;
+	}
+	if (text.includes("@followup-end-quota") && isEndQuotaDir()) {
+		// r47 D-F1: the steered follow-up leg runs a tool, then hits 429 mid-turn.
+		const leg2Input = { CommandLine: "echo leg2" };
+		update({ sessionUpdate: "tool_call", ...tool, status: "in_progress", rawInput: leg2Input, args: leg2Input });
+		update({ sessionUpdate: "tool_call_update", ...tool, status: "completed", rawOutput: { output: "leg2\n" } });
+		finish(
+			"작업 중\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 15m59s.\n",
+		);
+		return;
+	}
 	if (text.includes("@holdtool")) {
 		update({ sessionUpdate: "tool_call", ...tool, status: "in_progress", rawInput });
 		held = {
@@ -511,6 +538,13 @@ lines.on("line", (line) => {
 			if (!wanted.startsWith("fake-") || process.env.FAKE_AGY_UNKNOWN_SESSION === "1") {
 				return send({ id: message.id, error: { code: -32602, message: `Session not found: ${wanted}` } });
 			}
+			if (process.env.FAKE_AGY_WRONG_SESSION === "1") {
+				// Answer the load with a different conversation id than requested (no replay): the driver must
+				// treat the conversation as lost and start a new one instead of resuming the wrong session.
+				const other = `fake-${randomUUID()}`;
+				sessionId = other;
+				return send({ id: message.id, result: { sessionId: other, configOptions: configOptions() } });
+			}
 			const open = (): void => {
 				sessionId = wanted;
 				loaded = true;
@@ -523,6 +557,23 @@ lines.on("line", (line) => {
 			};
 			if (process.env.FAKE_AGY_HOLD_LOAD === "1") {
 				held = { id: message.id, onSignal: open, onCancel: open };
+				return;
+			}
+			const slowMs = Number(process.env.FAKE_AGY_SLOW_LOAD_MS ?? "");
+			if (slowMs > 0) {
+				// r47 D-F2: a large conversation replays slowly: stream updates while the load runs, so a
+				// silence timer that only `session/prompt` re-arms would fire before the load answers.
+				let elapsed = 0;
+				const tick = (): void => {
+					elapsed += 50;
+					update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "REPLAYED" } });
+					if (elapsed >= slowMs) {
+						open();
+						return;
+					}
+					setTimeout(tick, 50); // sleep-ok: replay pacing for the slow-load test, not a wait
+				};
+				setTimeout(tick, 50); // sleep-ok: replay pacing for the slow-load test, not a wait
 				return;
 			}
 			return open();

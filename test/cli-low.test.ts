@@ -160,6 +160,8 @@ describe("CLI commands without a daemon", () => {
 			{ ok: true },
 			{ ok: true, changed: ["a"], restartRequired: "model", cli: [] },
 			{ ok: true, changed: [1], restartRequired: [], cli: [] },
+			{ ok: true, changed: [], restartRequired: [], cli: [], warnings: ["nope"] },
+			{ ok: true, changed: [], restartRequired: [], cli: [], warnings: [{ field: "x" }] },
 			null,
 		];
 		for (const answer of answers) {
@@ -185,6 +187,22 @@ describe("CLI commands without a daemon", () => {
 			expect(run.stdout).toBe("config_reloaded changed=mentionFreeChannels restart_required=- cli=x,y\n");
 		} finally {
 			good.stop();
+		}
+		const warned = startIpcServer(join(home.dir, "jabbu.sock"), async () => ({
+			ok: true,
+			changed: ["mentionFreeChannels"],
+			restartRequired: [],
+			cli: ["x", "y"],
+			warnings: [{ field: "recorrdsRepo", reason: "unknown_key" }],
+		}));
+		try {
+			const run = await runCliCapture(home.dir, ["reload"]);
+			expect(run.code, run.stderr).toBe(0);
+			expect(run.stdout).toBe(
+				"config_reloaded changed=mentionFreeChannels restart_required=- cli=x,y\nconfig_warnings: recorrdsRepo (unknown_key)\n",
+			);
+		} finally {
+			warned.stop();
 		}
 	});
 

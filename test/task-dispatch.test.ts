@@ -232,7 +232,8 @@ function harness(
 			const stderr = JSON.stringify({ error: { code: "agent_prompt_stalled", message: "no start seen" } });
 			return { code: 1, stdout: "", stderr, timedOut: false };
 		}
-		if (args[1] === "agent" && args[2] === "prompt" && !args.includes("--wait") && failFirstPrompt.value) {
+		if (args[1] === "agent" && args[2] === "prompt" && failFirstPrompt.value) {
+			failFirstPrompt.value = false;
 			return { code: 1, stdout: "", stderr: "boom", timedOut: false };
 		}
 		if (args[1] === "agent" && args[2] === "start") {
@@ -1353,11 +1354,19 @@ describe("agy worker trial (taskSpec worker: agy, config workerAgy)", () => {
 	const words = (cmd: string[]): string[] => (cmd[0] === "ssh" ? cmd.slice(cmd.indexOf("--") + 2) : cmd);
 	const starts = (h: Harness): string[][] =>
 		h.herdr.map(words).filter((args) => args[1] === "agent" && args[2] === "start");
-	/** The first prompt herdr was handed after a start (`agent prompt <name> <text>`, no `--wait`). */
-	const firstPrompts = (h: Harness): string[] =>
-		h.herdr
-			.filter((args) => args[1] === "agent" && args[2] === "prompt" && !args.includes("--wait"))
-			.map((args) => args[4] as string);
+	/** The first prompt herdr was handed after each start (now a `--wait` call, like a follow-up). */
+	const firstPrompts = (h: Harness): string[] => {
+		const prompts: string[] = [];
+		let afterStart = false;
+		for (const args of h.herdr) {
+			if (args[1] === "agent" && args[2] === "start") afterStart = true;
+			else if (afterStart && args[1] === "agent" && args[2] === "prompt") {
+				prompts.push(args[4] as string);
+				afterStart = false;
+			}
+		}
+		return prompts;
+	};
 	const agyStart = (agent: string, worktree: string): string[] => [
 		"herdr",
 		"agent",
@@ -1550,8 +1559,10 @@ describe("[TASK] 프롬프트: 비기록 모드와 기록 모드(recordsRepo)", 
 	});
 	const TASK = "T-20261026-01";
 	const WORKTREE = "/r/repo-t-20261026-01";
-	const firstPrompt = (h: Harness): string =>
-		h.herdr.find((cmd) => cmd[1] === "agent" && cmd[2] === "prompt" && !cmd.includes("--wait"))?.[4] ?? "";
+	const firstPrompt = (h: Harness): string => {
+		const startAt = h.herdr.findIndex((cmd) => cmd[1] === "agent" && cmd[2] === "start");
+		return h.herdr.slice(startAt + 1).find((cmd) => cmd[1] === "agent" && cmd[2] === "prompt")?.[4] ?? "";
+	};
 	const withPlan = { ...GOOD_SPEC, goal: "doc/plans/x.md 를 따라 로그 회전을 넣는다" };
 
 	test("비기록 모드 프롬프트 문구는 예전과 글자 하나 다르지 않다", async () => {

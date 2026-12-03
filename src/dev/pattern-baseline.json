@@ -5,9 +5,6 @@
 	"src/cli/omp-sync-memory.ts": {
 		"hand-atomic-write": 1
 	},
-	"src/config-validate.ts": {
-		"as-unknown-as": 1
-	},
 	"src/daemon/reload.ts": {
 		"as-unknown-as": 1
 	},

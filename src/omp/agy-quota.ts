@@ -78,7 +78,7 @@ export function prependRotationContext(prompt: string, context: string | null): 
 /** Builds a rotation context block for `originKey` from the store's latest inbound row of that origin. */
 export function latestRotationContext(store: Store | undefined, originKey: string, log?: Logger): string | null {
 	if (store === undefined) return null;
-	const row = store.listInbound({ originKey }).at(-1);
+	const row = store.lastInbound(originKey);
 	if (row === undefined) return null;
 	const block = rotationContextBlock(store, originKey, row);
 	return block === null ? null : applyRotationInjectionWarning(block, log, originKey);
@@ -238,4 +238,23 @@ export function parseAgySessionStem(sessionFile: string): string {
 		throw new OmpDriverError("rpc_error", `not an agy conversation id: ${sessionFile}`);
 	}
 	return stem;
+}
+
+/**
+ * The session pair that differs: `undefined` when either identity is unknown, when a path-like identity resolves to
+ * the expected file, or when an unpinned driver reports a bare conversation id (it rebinds its pointer by design).
+ * A bare id otherwise compares against the stem of the expected file. Returns the pair so callers keep the
+ * `SessionOpenCheck` narrowing (a boolean helper cannot narrow `expected`/`actual` to `string`).
+ */
+export function differingSession(
+	expected: string | undefined,
+	actual: string | undefined,
+	pinned: boolean,
+): { expected: string; actual: string } | undefined {
+	if (expected === undefined || actual === undefined) return undefined;
+	if (actual.includes("/") || actual.includes("\\") || actual.endsWith(".jsonl")) {
+		return resolve(expected) === resolve(actual) ? undefined : { expected, actual };
+	}
+	if (!pinned) return undefined;
+	return parseAgySessionStem(expected) === actual ? undefined : { expected, actual };
 }

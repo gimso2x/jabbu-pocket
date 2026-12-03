@@ -234,6 +234,15 @@ describe("document round trip", () => {
 		expect(text).toContain("branch task/T-20261026-01");
 	});
 
+	test("the original request is capped at 8000 units without leaving half an emoji at the cut", () => {
+		const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+		const split = renderContext(meta, spec, `${"a".repeat(7_999)}😀 끝`);
+		expect(lone.test(split)).toBe(false);
+		expect(split).toContain(`## 요청 원문\n${"a".repeat(7_999)}\n## 배경`);
+		const whole = renderContext(meta, spec, `${"a".repeat(7_998)}😀 끝`);
+		expect(whole).toContain(`${"a".repeat(7_998)}😀\n## 배경`);
+	});
+
 	test("PROGRESS starts working with one placeholder step; steps and fields parse", () => {
 		const initial = parseProgress(renderProgress(meta.taskId, meta.registeredAt, "Asia/Seoul"));
 		expect(initial).toMatchObject({ task: meta.taskId, status: "working", current: "S1", blockedReason: "" });

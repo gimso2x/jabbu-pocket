@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { isAbsolute, join, normalize, sep } from "node:path";
 import { buildChildEnv } from "../omp/env";
+import { branchProblem } from "../tasks/branch";
 import { oneLine } from "../tasks/docs";
 import { runTreeProc } from "./proc-runner";
 import type { LaneExternalPr } from "./status";
@@ -44,8 +45,6 @@ const PR_TIMEOUT_MS = 120_000;
 const REASON_MAX = 300;
 const GITHUB_REPO = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
 const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
-/** Branch names the publish may create or base on: never an option, never `..`. */
-const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 const REMOTE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const TITLE_MAX = 200;
 export const DEFAULT_PR_BODY_FILE = "pr-body.md";
@@ -139,9 +138,9 @@ export function parseExternalPrInput(
 	}
 	for (const key of ["base", "branch"] as const) {
 		const ref = out[key];
-		if (ref !== undefined && (!BRANCH.test(ref) || ref.includes("..") || ref.endsWith(".lock"))) {
-			return { ok: false, problem: `externalPr.${key}가 브랜치 이름이 아닙니다: ${ref}` };
-		}
+		const problem = ref === undefined ? undefined : branchProblem(ref);
+		if (problem !== undefined)
+			return { ok: false, problem: `externalPr.${key}가 브랜치 이름이 아닙니다: ${ref} (${problem})` };
 	}
 	if (out.pushRemote !== undefined && !REMOTE.test(out.pushRemote)) {
 		return { ok: false, problem: `externalPr.pushRemote가 git 원격 이름이 아닙니다: ${out.pushRemote}` };
@@ -205,14 +204,11 @@ export function readPrBody(worktree: string, bodyFile: string): { ok: true; text
 	let fd: number | undefined;
 	try {
 		const linked = lstatSync(path);
-		if (!linked.isFile() && !linked.isSymbolicLink()) {
-			return failed(`본문 파일이 일반 파일이 아닙니다: ${bodyFile}`);
-		}
+		if (!linked.isFile() && !linked.isSymbolicLink()) return failed(`본문 파일이 일반 파일이 아닙니다: ${bodyFile}`);
 		const root = realpathSync(worktree);
 		const real = realpathSync(path);
-		if (real !== root && !real.startsWith(`${root}${sep}`)) {
+		if (real !== root && !real.startsWith(`${root}${sep}`))
 			return failed(`본문 파일이 worktree 밖을 가리킵니다: ${bodyFile}`);
-		}
 		if (!statSync(real).isFile()) return failed(`본문 파일이 일반 파일이 아닙니다: ${bodyFile}`);
 		fd = openSync(real, constants.O_RDONLY | constants.O_NONBLOCK);
 		const stat = fstatSync(fd);
@@ -267,6 +263,9 @@ export async function resolvePushTarget(
 	if (externalPr.pushRemote !== undefined) {
 		const url = await urlOf(externalPr.pushRemote);
 		if (url === undefined) return failed(`push 원격 ${externalPr.pushRemote}이 저장소에 없습니다.`);
+		const repo = githubRepoOfUrl(url);
+		if (repo !== undefined && !sameRepo(repo, `${login}/${name}`) && !sameRepo(repo, externalPr.repo))
+			return failed(`push 원격 ${externalPr.pushRemote}(${repo})이(가) ${login}/${name} 포크가 아님 — push하지 않음`);
 		target = { login, remote: externalPr.pushRemote, url, fork: false };
 	} else {
 		const remotes = await tools.git(["remote"], run);
@@ -322,7 +321,7 @@ function openPrOf(entry: unknown): OpenPr | undefined {
 		typeof headRefOid !== "string" ||
 		typeof owner !== "string" ||
 		typeof baseRefName !== "string" ||
-		!BRANCH.test(headRefName)
+		branchProblem(headRefName) !== undefined
 	) {
 		return undefined;
 	}

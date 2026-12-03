@@ -58,6 +58,9 @@ export interface AgyOmpDriverOptions {
 export interface PendingTurn extends NoticeScanState {
 	opRef: string;
 	originalPrompt: string;
+	/** Steered text already sent as a follow-up leg (accumulated across legs). `originalPrompt` stays the
+	 * prompt the turn started with, so a quota switch after a steered leg can still retry the whole task. */
+	followupPrompt?: string;
 	abortRequested: boolean;
 	hadToolCall: boolean;
 	quotaSwitches: number;
@@ -264,6 +267,10 @@ export function applyAgyToolUpdate(params: {
 		...(status === "failed" ? { isError: true } : {}),
 	});
 }
+
+/** The final's `usage`: absent when the turn neither called the model nor rotated. */
+export const usageField = (turn: PendingTurn): { usage?: OmpTurnUsage } =>
+	turn.usage.calls === 0 && !turn.usage.rotated ? {} : { usage: { ...turn.usage } };
 
 /** Accumulates one prompt reply's token usage into the turn summary. */
 export function addAgyUsage(target: OmpTurnUsage, usage: OmpUsage | undefined): void {

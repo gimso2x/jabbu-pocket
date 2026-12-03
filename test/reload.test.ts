@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Daemon } from "../src/daemon/daemon";
@@ -207,6 +207,35 @@ describe("planReload", () => {
 		expect(removed.changed).toEqual(["costCap"]);
 		expect(removed.next.costCap).toBeUndefined();
 	});
+
+	test("r47 C-F7: reordering keys reports no change and no restart, live or restart-bound", () => {
+		const current = {
+			...home.config,
+			dashboard: { port: 8080, herdrWebUrl: "https://board.example.com" },
+			dispatchHosts: { wsl: { ssh: "wsl", workDir: "/srv/w" } },
+		};
+		const fresh = {
+			...home.config,
+			dashboard: { herdrWebUrl: "https://board.example.com", port: 8080 },
+			dispatchHosts: { wsl: { workDir: "/srv/w", ssh: "wsl" } },
+		};
+		const plan = planReload(current, fresh);
+		expect(plan.changed).toEqual([]);
+		expect(plan.restartRequired).toEqual([]);
+		expect(plan.cli).toEqual([]);
+		const nested = planReload(
+			{
+				...home.config,
+				dashboard: { port: 8080, usageLimits: { omp: [["omp", "--x"]], agy: ["agy"] } },
+			},
+			{
+				...home.config,
+				dashboard: { usageLimits: { agy: ["agy"], omp: [["omp", "--x"]] }, port: 8080 },
+			},
+		);
+		expect(nested.changed).toEqual([]);
+		expect(nested.restartRequired).toEqual([]);
+	});
 });
 
 test("jabbu-pocket reload applies a live field and refreshes last-good; an invalid file keeps the running config", async () => {
@@ -250,6 +279,46 @@ test("jabbu-pocket reload applies a live field and refreshes last-good; an inval
 	expect(broken.code).toBe(1);
 	expect(broken.stderr).toContain("reload failed, config unchanged: config_invalid_json");
 	expect(readFileSync(lastGood, "utf8")).not.toContain("not json"); // a failed reload never becomes the rollback target
+});
+
+/** Boots a daemon on `home.config` for the reload tests below (same shape as the main reload test). */
+async function bootDaemonForReload(): Promise<void> {
+	const transport = new WaitingDiscordTransport();
+	const clock = { now: () => Date.now() };
+	const sessions = new FakeSessionStore();
+	daemon = new Daemon({
+		...daemonTestOptions(),
+		config: home.config,
+		channels: [discordBinding(transport)],
+		clock,
+		log: createLogger({ sink: () => undefined, clock, redact }),
+		ompVersion: "omp-test 0",
+		bootId: "boot-reload",
+		sweepMs: 3_600_000,
+		gateSweepMs: 0,
+		taskSweepMs: 0,
+		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+	});
+	await daemon.start();
+}
+
+test("r47 C-F4: reload succeeds when the token file's permissions drifted after boot", async () => {
+	await bootDaemonForReload();
+	chmodSync(join(home.dir, "secrets/discord-bot-token"), 0o644);
+	patchConfig({ recallEnabled: false });
+	const reloaded = await runMain(home.dir, ["reload"]);
+	expect(reloaded.code).toBe(0);
+	expect(reloaded.stdout).toBe("config_reloaded changed=recallEnabled restart_required=- cli=-\n");
+});
+
+test("r47 C-F5: reload prints new config warnings on a second line, keeping the first line's shape", async () => {
+	await bootDaemonForReload();
+	patchConfig({ recallEnabled: false, recorrdsRepo: "/r/records" });
+	const reloaded = await runMain(home.dir, ["reload"]);
+	expect(reloaded.code).toBe(0);
+	expect(reloaded.stdout).toBe(
+		"config_reloaded changed=recallEnabled restart_required=- cli=-\nconfig_warnings: recorrdsRepo (unknown_key)\n",
+	);
 });
 
 test("r45 F2: a reload refused by an old daemon names its version instead of blaming the config", async () => {
