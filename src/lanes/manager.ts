@@ -97,6 +97,7 @@ import {
 } from "./pr";
 import { PR_LAND_POLL_MS } from "./pr-land-steps";
 import { preserveFileEvidence, verifyProgressEvidence } from "./progress-evidence";
+import { nextGuardOnResume, resetRunMeta } from "./proof-card-guard";
 import { cleanQaWorktrees, createGateSlot, type GateSlot, qaDepsOf, runLaneQa, untilAborted } from "./qa";
 import { refusalCardLines } from "./refusal-cap";
 import {
@@ -556,6 +557,7 @@ export class LaneManager {
 						...(borrowed === undefined ? { renderedRoot: `🔄 ${shown}` } : { borrowedThread: true }),
 						renderedStatus: `⏳ ${shown} · ${formatElapsed(0)}`,
 						steerSeq: 0,
+						guard: { runSeq: 1 },
 						baseSha,
 						laneId,
 						...(titleHash === undefined ? {} : { titleHash }),
@@ -712,20 +714,14 @@ export class LaneManager {
 				"working",
 				{ event: "reopened" },
 				{
-					startedAt: now,
-					lastProgressAt: now,
-					milestone: undefined,
-					milestoneEvidence: undefined,
-					claim: undefined,
+					...resetRunMeta(lane.meta, now),
 					integrityApproval: undefined,
-					sha: undefined,
 					baseSha: lane.meta.sha ?? lane.meta.baseSha,
 					land: undefined,
 					// Only a PR that exists is kept: the next close asks `PR 갱신` for the same PR.
 					pr: lane.meta.pr?.url === undefined ? undefined : { ...lane.meta.pr, state: "published", reason: undefined },
 					review: undefined,
 					qa: undefined,
-					changes: undefined,
 					scopeViolations: undefined,
 					scopeError: undefined,
 					leftovers: undefined,
@@ -839,6 +835,7 @@ export class LaneManager {
 			pausedAt: undefined,
 			pausedBy: undefined,
 			sessionChoices: undefined,
+			guard: nextGuardOnResume(lane.meta),
 		};
 		// The time held by a pause is not the owner's silence: the question's window starts again at the resume.
 		const asked = lane.meta.ownerQuestion;
@@ -1584,6 +1581,7 @@ export class LaneManager {
 				milestone: undefined,
 				milestoneEvidence: undefined,
 				integrityApproval: undefined,
+				guard: { ...(lane.meta.guard ?? { runSeq: 1 }), landRunSeq: lane.meta.guard?.runSeq ?? 1 },
 				...(lands ? { land, ...scope } : {}),
 			},
 		);
@@ -2203,16 +2201,7 @@ export class LaneManager {
 			lane.name,
 			"working",
 			{ event: "land_not_ff", detail: reason },
-			{
-				startedAt: now,
-				lastProgressAt: now,
-				milestone: undefined,
-				milestoneEvidence: undefined,
-				claim: undefined,
-				sha: undefined,
-				changes: undefined,
-				land: { state: "pending", attempts },
-			},
+			{ ...resetRunMeta(lane.meta, now), land: { state: "pending", attempts } },
 		);
 		log.info("lane_land_not_ff", { lane: lane.name, attempts });
 		// Frozen (only the owner's landing gets here then): no autonomous re-prompt into the lane, like resume.
@@ -3175,7 +3164,12 @@ export class LaneManager {
 		// owner may have landed, discarded or reopened the lane meanwhile.
 		const lane = this.#deps.store.getLane(listed.name);
 		const land = lane?.meta.land;
-		if (lane?.status !== "closed" || land?.state !== "pending") return;
+		if (lane?.status !== "closed") return;
+		if (land?.state === "blocked") {
+			if (land.cardTs === undefined) await this.#showResult(lane, true);
+			return;
+		}
+		if (land?.state !== "pending") return;
 		if (land.requestedBy === undefined) {
 			if (land.cardTs === undefined) await this.#announce(lane.name);
 			return;

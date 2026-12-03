@@ -97,6 +97,7 @@ export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactor
 					extraArgs: ["--append-system-prompt", systemPrompt],
 					hostTools: deps.hostToolsFor(origin),
 					answerDialog,
+					earlyForegroundReply: () => deps.getConfig().earlyForegroundReply === true,
 					log: deps.log,
 				});
 	};

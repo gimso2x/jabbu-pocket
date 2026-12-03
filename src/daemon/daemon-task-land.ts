@@ -23,6 +23,7 @@ import {
 import { DaemonTaskPrLand } from "./daemon-task-pr-land";
 import { SWEEP_HERDR_TIMEOUT_MS, taskRuntimeOf } from "./daemon-task-resume";
 import { createPrLandRetry } from "./daemon-task-retry";
+import { routeTaskStopAction } from "./daemon-task-stop";
 
 /** The landing of reached [TASK]s (auto-merge, `머지` button) and the card buttons that put an owner answer in a thread; owns the landing lock and the one-click-per-card keys. */
 export class DaemonTaskLanding {
@@ -290,7 +291,7 @@ export class DaemonTaskLanding {
 			.finally(() => this.#taskLanding.delete(taskId));
 	}
 
-	/** Routes a `[TASK]` card button click (`머지`, `추천대로`, `취소`/`취소 확정`/`유지`); `undefined` for any other action id. */
+	/** Routes a `[TASK]` card button click (`머지`, `추천대로`, `취소`·`취소 확정`·`유지`, `중지`); `undefined` otherwise. */
 	handleTaskAction(
 		actionId: string,
 		value: string | undefined,
@@ -299,6 +300,8 @@ export class DaemonTaskLanding {
 	): Promise<void> | undefined {
 		const taskId = parseTaskMergeActionId(actionId);
 		if (taskId !== undefined) return this.handleTaskMerge(taskId, channel, messageTs);
+		const stop = routeTaskStopAction(this.#buttonHost(), actionId, channel, messageTs);
+		if (stop !== undefined) return stop;
 		const answered = handleTaskAnswerAction(this.#buttonHost(), actionId, value, channel, messageTs);
 		if (answered !== undefined) return answered;
 		const cancel = parseTaskCancelAction(actionId);

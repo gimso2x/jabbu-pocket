@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { sessionToResume, type TurnSettledInfo } from "../core/mailbox-types";
 import { sessionDirFor } from "../core/origin";
 import type { HerdrRunnerOptions } from "../dispatch/omp";
-import { isTaskOrigin, TASK_ORIGIN_PREFIX, taskOriginKey } from "../lanes/status";
+import { isLaneOrigin, isTaskOrigin, TASK_ORIGIN_PREFIX, taskOriginKey } from "../lanes/status";
+import { evaluateUnreportedLaneTurn } from "../lanes/turn-utterance";
 import { AGY_LAST_ANSWER_FILE, AgyPrintDriver } from "../omp/agy-print-driver";
 import { AGY_RATE_LIMIT_HEAD } from "../omp/agy-quota";
 import type { OmpSessionDriver } from "../omp/driver";
@@ -132,6 +133,21 @@ export function noteAgyTaskLimit(ctx: DaemonContext, info: TurnSettledInfo): voi
 	sweeper.blockOnAgyLimit(row, error).catch((cause: unknown) => {
 		ctx.log.warn("task_agy_limit_failed", { task: row.taskId, error: String(cause) });
 	});
+}
+
+/** Handles turn settlement side effects: agy 429 task blocking and unreported work-lane utterance recovery. */
+export function handleTurnSettled(ctx: DaemonContext, info: TurnSettledInfo): void {
+	noteAgyTaskLimit(ctx, info);
+	if (!isLaneOrigin(info.originKey)) return;
+	const lane = ctx.store?.getLaneByOrigin(info.originKey);
+	const evaluated = evaluateUnreportedLaneTurn(lane, info);
+	if (evaluated === undefined || lane === undefined) return;
+	const route = ctx.channels.forThreadRef(lane.threadRef);
+	if (route === undefined) return;
+	void route.port
+		.post(route.target, { text: evaluated.text })
+		.then(() => ctx.log.info("lane_unreported_turn_posted", { lane: lane.name, hasUtterance: evaluated.hasUtterance }))
+		.catch((error: unknown) => ctx.log.warn("lane_unreported_turn_failed", { lane: lane.name, error: String(error) }));
 }
 
 /** `resumeTask`'s deps from the daemon's own: the live config, the ledger, the herdr runner of the sweep and the headless port. */

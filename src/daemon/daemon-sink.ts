@@ -7,7 +7,6 @@ import { sessionDirFor } from "../core/origin";
 import { type ChatPlatform, parseChatOrigin } from "../core/origin-key";
 import { COMMAND_TEXT, parseCommand } from "../core/types";
 import { borrowThreadOf, chatStartReplyFor } from "../lanes/borrow-thread";
-import { type LaneAction, parseLaneActionId } from "../lanes/card";
 import { classifyLaneControl } from "../lanes/control";
 import type { LaneManager } from "../lanes/manager";
 import { LaneInputError } from "../lanes/manager-constants";
@@ -28,6 +27,7 @@ import { parsePickerActionId } from "../ops/picker";
 import { parseApprovalRetryActionId } from "../safety/approval";
 import { AMBIGUOUS_NOTICE_OP_PREFIX, INTERIM_INFIX, LOG_COPY_SUFFIX, PEER_SILENCE_OP_PREFIX } from "../store/db";
 import type { DeliveryRow, InboundRow } from "../store/db-rows";
+import { isTaskButtonActionId } from "../tasks/card-buttons";
 import type { TaskRow } from "../tasks/ledger";
 import type { CrashPoint } from "./crash";
 import {
@@ -41,8 +41,10 @@ import type { DaemonCommandPicker } from "./daemon-picker";
 import type { DaemonStore } from "./daemon-store";
 import type { PendingDispatchSweep } from "./daemon-sweeps";
 import type { DaemonTaskLanding } from "./daemon-task-land";
-import { SWEEP_HERDR_TIMEOUT_MS, taskHostConfigured, taskMailboxPort, taskRuntimeOf } from "./daemon-task-resume";
+import { taskMailboxPort } from "./daemon-task-resume";
+import { pauseTaskAndInterrupt } from "./daemon-task-stop";
 import { withControlSource } from "./daemon-task-web";
+import { isOwnerAction, routeLaneButtonAction } from "./lane-button-handler";
 import { type LaneTriggerLine, laneInbound, laneTriggerLine } from "./lane-sibling";
 import { isSideOpRef } from "./restart";
 import { inlineBorrowThreadRef, laneChannelOf, WEB_LANE_REFUSED } from "./thread-target";
@@ -256,13 +258,20 @@ export class DaemonInbound {
 				const retry = parseApprovalRetryActionId(actionId);
 				if (retry !== undefined)
 					return deps.landing.handleApprovalRetry(`${retry.channel}:${retry.ts}`, channel, messageTs);
-				const taskAction = deps.landing.handleTaskAction(actionId, value, channel, messageTs);
-				if (taskAction !== undefined) return taskAction;
+				if (isTaskButtonActionId(actionId)) {
+					if (!isOwnerAction(ctx, channel, userId)) {
+						log.info("task_button_non_owner_ignored", { action: actionId, user: userId });
+						replyEphemeral?.("오너만 이 버튼을 누를 수 있습니다.");
+						return;
+					}
+					const taskAction = deps.landing.handleTaskAction(actionId, value, channel, messageTs);
+					if (taskAction !== undefined) return taskAction;
+				}
 				const reservationAction = parseReservationActionId(actionId);
 				if (reservationAction !== undefined)
 					return this.#handleReservationButton(reservationAction, channel, messageTs);
-				const laneAction = parseLaneActionId(actionId);
-				if (laneAction !== undefined) return this.#handleLaneButton(laneAction, channel, messageTs);
+				const laneHandled = routeLaneButtonAction(ctx, { actionId, userId, channel, messageTs, replyEphemeral });
+				if (laneHandled !== undefined) return laneHandled;
 				log.info("action_ignored", { action: actionId, user: userId });
 			},
 		};
@@ -460,33 +469,7 @@ export class DaemonInbound {
 				text: `▶ ${taskId} 재개했습니다 — 스윕 재촉·stale 알림·자동 머지 보류를 풀었습니다. 워커에 재개 프롬프트는 보내지 않았습니다(필요하면 jabbu_dispatch로 보냅니다).`,
 			};
 		}
-		if (row.status !== "working" && row.status !== "blocked") {
-			return { ok: false, text: `${taskId}는 ${row.status} 상태라 멈추지 않았습니다(working·blocked만 멈춥니다).` };
-		}
-		const after = tasks.pauseTask(taskId);
-		if (!tasks.isPaused(after)) return { ok: false, text: `⚠️ ${taskId} 멈춤을 기록하지 못했습니다.` };
-		this.#ctx.log.info("task_paused", withControlSource({ task: taskId }));
-		let worker: string;
-		let stopped = false;
-		// A removed dispatch host has no Esc to send: the pause stands, only the worker stop is unconfirmed.
-		const hostGone = row.runtime !== "headless" && !taskHostConfigured(this.#ctx, row);
-		if ((row.runtime === "herdr" && this.#ctx.options.config.herdr === undefined) || hostGone) {
-			worker = hostGone ? "호스트를 찾을 수 없어 Esc를 보내지 않았습니다" : "herdr가 꺼져 있어 Esc를 보내지 않았습니다";
-		} else {
-			const interrupted = await taskRuntimeOf(this.#ctx, row, SWEEP_HERDR_TIMEOUT_MS).interrupt(row);
-			this.#ctx.log.info(
-				"task_interrupt",
-				withControlSource({ task: taskId, confirmed: interrupted.confirmed, status: interrupted.status }),
-			);
-			worker = interrupted.text;
-			stopped = interrupted.confirmed;
-		}
-		// Only a re-read stopped worker leads with "멈췄습니다"; otherwise only the sweep hold is certain.
-		const lead = stopped ? `⏸ ${taskId} 멈췄습니다` : `⚠️ ${taskId} 스윕만 멈췄습니다(워커 멈춤 미확인)`;
-		return {
-			ok: true,
-			text: `${lead} — 스윕 재촉·stale 알림·자동 머지를 보류합니다. 워커: ${worker}. 재개는 \`계속\` 또는 \`jabbu-pocket tasks resume ${taskId}\`.`,
-		};
+		return pauseTaskAndInterrupt(this.#ctx, taskId);
 	}
 
 	/** One notice per pause (keyed by `pausedAt`) that held thread messages wait: the row stays pending, `계속` delivers it. */
@@ -512,62 +495,6 @@ export class DaemonInbound {
 				this.#ctx.log.warn("lane_held_notice_failed", { lane: lane.name, error: String(error) }),
 			)
 			.finally(() => this.#heldNoticePending.delete(key));
-	}
-
-	/**
-	 * A `머지` / `폐기` click on a lane's Outcome card: the core lands or discards the lane and redraws the card with
-	 * the result. A lane that is not waiting for it (already landed, discarded, working again, or a click while the
-	 * first one still runs) takes nothing; a lane that no longer exists loses the buttons with a note.
-	 */
-	async #handleLaneButton(
-		action: LaneAction,
-		channel: string | undefined,
-		messageTs: string | undefined,
-	): Promise<void> {
-		const { kind, name } = action;
-		const lanes = this.#ctx.lanes;
-		if (lanes === undefined || this.#ctx.store?.getLane(name) === undefined) {
-			this.#ctx.log.info(`lane_${kind}_ignored`, { lane: name, reason: "not_found" });
-			const port = channel === undefined ? undefined : this.#ctx.channels.forConversation(channel)?.port;
-			if (port === undefined || channel === undefined || messageTs === undefined) return;
-			await port
-				.edit(
-					{ platform: port.platform, conversationId: channel, messageId: messageTs },
-					{ text: `⚠️ 이 레인을 찾을 수 없음 (${name})`, buttons: [] },
-				)
-				.catch((error: unknown) => this.#ctx.log.warn("lane_card_edit_failed", { lane: name, error: String(error) }));
-			return;
-		}
-		const outcome =
-			action.kind === "session"
-				? await lanes.pickSession(name, action.index)
-				: kind === "merge"
-					? await lanes.requestLand(name, "owner")
-					: kind === "discard"
-						? await lanes.discard(name)
-						: kind === "publish"
-							? await lanes.requestPublish(name)
-							: kind === "hold"
-								? await lanes.hold(name)
-								: kind === "pause"
-									? await lanes.pause(name, "button")
-									: await lanes.resume(name, "button");
-		this.#ctx.log.info(outcome.handled ? `lane_${kind}_requested` : `lane_${kind}_ignored`, { lane: name });
-		if (kind === "pause" || kind === "resume" || kind === "session") {
-			await this.#replyLaneThread(name, outcome.text);
-			return;
-		}
-		if (outcome.handled) return;
-		await this.#replyLaneThread(name, `⚠️ ${outcome.text}`);
-	}
-
-	async #replyLaneThread(name: string, text: string): Promise<void> {
-		const lane = this.#ctx.store?.getLane(name);
-		const route = lane === undefined ? undefined : this.#ctx.channels.forThreadRef(lane.threadRef);
-		if (route === undefined) return;
-		await route.port
-			.post(route.target, { text })
-			.catch((error: unknown) => this.#ctx.log.warn("lane_button_reply_failed", { lane: name, error: String(error) }));
 	}
 
 	/**

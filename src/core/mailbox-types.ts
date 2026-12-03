@@ -118,6 +118,9 @@ export interface TurnSettledInfo {
 	text: string;
 	/** Owner dialogs (ask cards) of the origin still waiting when the turn ended. */
 	openDialogs: number;
+	startedAt?: number; // Turn start timestamp; used to detect lane reports during the turn.
+	entryCursor?: string | null; // Session entry cursor at turn start (`null` = session start).
+	answerEmpty?: boolean; // True when completed with empty user-facing answer text (#468).
 }
 
 /** A turn aborted because the same tool call kept returning the same result (`src/core/stuck.ts`). */

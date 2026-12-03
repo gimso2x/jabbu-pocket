@@ -22,6 +22,7 @@ export const LIVE_FIELDS = [
 	"taskAutoLand",
 	"restartNotice",
 	"recallEnabled",
+	"earlyForegroundReply",
 	"peerHopLimit",
 	// The peer silence sweep and the call recording read it after every reload.
 	"peerSilenceAlert",

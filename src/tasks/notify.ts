@@ -22,12 +22,14 @@ import {
 	parseTaskRecommendActionId,
 	RECOMMEND_NOTE,
 	recommendButton,
+	TASK_STOP_NOTE,
 	type TaskCard,
 	taskCancelActionId,
 	taskCancelConfirmActionId,
 	taskCancelKeepActionId,
 	taskMergeActionId,
 	taskRecommendActionId,
+	taskStopButton,
 	workerField,
 } from "./card-buttons";
 import type { TaskJudgement } from "./checker";
@@ -169,13 +171,8 @@ function cardNote(link: string | undefined, buttonNote?: string): string | undef
 	return parts.length === 0 ? undefined : parts.join(" · ");
 }
 
-/** The worker model line as a card's lines: none for a task registered before tiers existed. */
-const workerLines = (row: TaskRow): string[] => {
-	const line = workerLine(row);
-	return line === undefined ? [] : [line];
-};
+const workerLines = (row: TaskRow, line = workerLine(row)): string[] => (line === undefined ? [] : [line]);
 
-/** The accepted card posted once the agent started: who took it (a local task: this `hostname()`), board link, goal, assumptions. */
 export function buildAcceptedCard(
 	row: TaskRow,
 	spec: { goal: string; assumptions?: string | undefined },
@@ -196,7 +193,7 @@ export function buildAcceptedCard(
 		...baseText,
 		...worker,
 	].join("\n");
-	const note = link === undefined ? undefined : `진행 보기: ${link}`;
+	const note = cardNote(link, TASK_STOP_NOTE);
 	return {
 		text,
 		title: `🚀 접수 · ${row.title}`,
@@ -207,6 +204,7 @@ export function buildAcceptedCard(
 			branchField(row),
 			{ label: "수락기준", value: `${row.acceptance.length}개` },
 		],
+		buttons: [taskStopButton(row)],
 		...(note === undefined ? {} : { note }),
 	};
 }

@@ -40,6 +40,7 @@ import {
 	type LaneLandRepoConfig,
 	laneLandOf,
 	optionalArgList,
+	optionalBool,
 	optionalInt,
 	optionalString,
 	promptLanguageOf,
@@ -275,6 +276,8 @@ export interface JabbuConfig {
 	restartNotice?: boolean;
 	/** Prepend channel-scoped recall of earlier conversation rows to a turn prompt that points at the past. Default true. */
 	recallEnabled?: boolean;
+	/** Emit foreground final once `prompt_result` completes with text even while background jobs stay unsettled; default false. */
+	earlyForegroundReply?: boolean;
 	/**
 	 * Work-unit result notes for the wiki (`src/wiki`): `client` is the wiki client root holding
 	 * `integrations/omp/omp-wiki-session-note.py`, `agentDir` the omp agent dir whose `wiki-outbox/` it drains
@@ -923,10 +926,9 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 
 	const herdr = herdrOf(configPath, root.herdr, dispatchHosts, herdrBoard, workerOmpArgs, workerAgy);
 
-	const restartNotice = root.restartNotice;
-	if (restartNotice !== undefined && typeof restartNotice !== "boolean") invalid(configPath, "restartNotice");
-	const recallEnabled = root.recallEnabled;
-	if (recallEnabled !== undefined && typeof recallEnabled !== "boolean") invalid(configPath, "recallEnabled");
+	const restartNotice = optionalBool(configPath, root, "restartNotice");
+	const recallEnabled = optionalBool(configPath, root, "recallEnabled");
+	const earlyForegroundReply = optionalBool(configPath, root, "earlyForegroundReply");
 	const hostToolsRaw = root.hostTools;
 	let hostTools: JabbuConfig["hostTools"];
 	if (hostToolsRaw !== undefined) {
@@ -1079,6 +1081,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	if (offsite !== undefined) config.offsite = offsite;
 	const plain = { maxBundleBytes, idleTimeoutMinutes, idleKeepResident, idStart, hostSessionCeiling };
 	for (const [key, value] of Object.entries(plain)) if (value !== undefined) Object.assign(config, { [key]: value });
+	for (const [k, v] of Object.entries({ restartNotice, recallEnabled, earlyForegroundReply }))
+		if (v !== undefined) config[k as "restartNotice"] = v;
 	if (coldResumeRotateTokens !== undefined) config.coldResumeRotateTokens = coldResumeRotateTokens;
 	if (ownerSilenceFallbackMinutes !== undefined) config.ownerSilenceFallbackMinutes = ownerSilenceFallbackMinutes;
 	if (peerHopLimit !== undefined) config.peerHopLimit = peerHopLimit as { turns: number; windowMinutes: number };
@@ -1087,8 +1091,6 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	if (quotaGate !== undefined) config.quotaGate = quotaGate;
 	if (morningBrief !== undefined) config.morningBrief = morningBrief;
 	if (council !== undefined) config.council = council;
-	if (restartNotice !== undefined) config.restartNotice = restartNotice;
-	if (recallEnabled !== undefined) config.recallEnabled = recallEnabled;
 	if (hostTools !== undefined) config.hostTools = hostTools;
 	if (wikiNotes !== undefined) config.wikiNotes = wikiNotes;
 	if (candidates !== undefined) config.candidates = candidates;

@@ -2,6 +2,7 @@ import type { ActionButton } from "../channel/port";
 import { cutCodePointSafe } from "../channel/text";
 import { redact } from "../redact";
 import type { TaskRow } from "./ledger";
+import { nudgeBase } from "./sweeper-notices";
 
 /**
  * A task notice as a card: `text` is the whole notice as one string (notifications, block-less clients, the dashboard
@@ -32,6 +33,7 @@ const TASK_FIX_ACTION_PREFIX = "jabbu:task:fix:";
 const TASK_CANCEL_ACTION_PREFIX = "jabbu:task:cancel:";
 const TASK_CANCEL_CONFIRM_ACTION_PREFIX = "jabbu:task:cancel-confirm:";
 const TASK_CANCEL_KEEP_ACTION_PREFIX = "jabbu:task:cancel-keep:";
+export const TASK_STOP_ACTION_PREFIX = "jabbu:task:stop:";
 const TASK_ID = /^T-\d{8}-\d{2,}$/;
 
 export const taskMergeActionId = (taskId: string): string => `${TASK_MERGE_ACTION_PREFIX}${taskId}`;
@@ -40,6 +42,31 @@ export const taskFixActionId = (taskId: string): string => `${TASK_FIX_ACTION_PR
 export const taskCancelActionId = (taskId: string): string => `${TASK_CANCEL_ACTION_PREFIX}${taskId}`;
 export const taskCancelConfirmActionId = (taskId: string): string => `${TASK_CANCEL_CONFIRM_ACTION_PREFIX}${taskId}`;
 export const taskCancelKeepActionId = (taskId: string): string => `${TASK_CANCEL_KEEP_ACTION_PREFIX}${taskId}`;
+
+/** Current active run timestamp of a task: max of registration, `resume:<ms>`, and `unpause:<ms>` notices. */
+export function taskRunId(row: Pick<TaskRow, "createdAt" | "notices">): number {
+	const base = nudgeBase(row as TaskRow);
+	const unpauses = Object.keys(row.notices)
+		.filter((key) => key.startsWith("unpause:"))
+		.map((key) => Number(key.slice("unpause:".length)))
+		.filter((at) => Number.isFinite(at));
+	return Math.max(base, ...unpauses);
+}
+
+export const taskStopActionId = (row: Pick<TaskRow, "taskId" | "createdAt" | "notices">): string =>
+	`${TASK_STOP_ACTION_PREFIX}${row.taskId}:${taskRunId(row)}`;
+
+export const isTaskButtonActionId = (actionId: string): boolean => actionId.startsWith("jabbu:task:");
+
+/** Parses a one-shot task Stop button (`jabbu:task:stop:<taskId>:<runId>`); undefined otherwise. */
+export function parseTaskStopAction(actionId: string): { taskId: string; runId: number } | undefined {
+	if (!actionId.startsWith(TASK_STOP_ACTION_PREFIX)) return undefined;
+	const match = /^(T-\d{8}-\d{2,}):(\d{1,16})$/.exec(actionId.slice(TASK_STOP_ACTION_PREFIX.length));
+	if (match === null) return undefined;
+	const runId = Number(match[2]);
+	if (!Number.isSafeInteger(runId) || runId < 1) return undefined;
+	return { taskId: match[1] as string, runId };
+}
 
 /** The task id behind `prefix` in a button click; `undefined` for any other action id. */
 function taskIdOf(actionId: string, prefix: string): string | undefined {
@@ -84,6 +111,7 @@ export const PR_MERGE_NOTE = `${PR_MERGE_LABEL} = PR → CI 초록이면 squash 
 export const RECOMMEND_NOTE = "추천대로 = 위 추천 그대로 진행 · 다른 결정은 이 스레드에 답장";
 /** What the `취소` button warns: cancelling stops the task while leaving its worktree and branch intact. */
 export const CANCEL_NOTE = "취소 = 작업 중단(워크트리·브랜치 보존)";
+export const TASK_STOP_NOTE = "⏹ 버튼은 현재 실행을 한 번만 중지합니다(오너 전용)";
 /** The recommendation a `추천대로` button carries in its `value` (redacted), so the click can say what it approved. */
 export const RECOMMEND_VALUE_MAX = 300;
 
@@ -142,6 +170,13 @@ export const cancelButton = (row: TaskRow, origin: CancelCardOrigin): ActionButt
 	actionId: taskCancelActionId(row.taskId),
 	label: "취소",
 	value: encodeCancelOrigin(origin),
+	style: "danger",
+});
+
+export const taskStopButton = (row: Pick<TaskRow, "taskId" | "createdAt" | "notices">): ActionButton => ({
+	actionId: taskStopActionId(row),
+	label: "⏹ 중지",
+	value: String(taskRunId(row)),
 	style: "danger",
 });
 

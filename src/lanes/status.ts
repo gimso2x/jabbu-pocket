@@ -258,6 +258,7 @@ export interface LaneMeta {
 	renderedThreadWord?: "working" | "waiting" | "done";
 	/** Counter for synthetic inbound ids of messages the core steers into the lane. */
 	steerSeq: number;
+	guard?: { runSeq: number; stoppedRunSeq?: number; retiredCardTs?: string[]; landRunSeq?: number }; // RM-04 proof-card & one-shot Stop state.
 	/**
 	 * Worktree lanes (absent on lanes that worked in `cwd` directly, which keep closing as before): `L-YYYYMMDD-NN`,
 	 * the repository top level the lane started from, its own worktree and branch `lane/<laneId>`, and the branch that
