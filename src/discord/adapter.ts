@@ -1231,9 +1231,9 @@ export class DiscordAdapter implements ChannelAdapter {
 			if (!topLevel) await this.#peerThread(delivery, target, body);
 			destination = topLevel ? undefined : await this.#port.destination(target.channel, target.threadTs);
 		} catch (err) {
-			// Nothing was posted for this attempt: a failed lookup is a definitive failure, retried with backoff.
+			// Definitive only when nothing is out yet and Discord said so (4xx): a 5xx, or a resume with parts posted, holds.
 			if (err instanceof DiscordRateLimitedError) return deferred(err, `post:${target.channel}`);
-			return { kind: "failed", error: errorText(err), outcome: "definitive", sentParts: sent };
+			return failedDelivery(err, sent, (e) => e instanceof DiscordCallError && e.kind === "definitive", replyTo);
 		}
 		try {
 			for (let index = sent; index < parts.length; index++) {

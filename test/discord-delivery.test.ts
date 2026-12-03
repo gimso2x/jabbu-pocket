@@ -325,6 +325,56 @@ describe("rate limits and failures", () => {
 		expect(row(id)?.lastError).toContain("50013");
 	});
 
+	test("a 5xx in the pre-send lookup is ambiguous, not definitive (r42 C-F5)", async () => {
+		const thread = "333333333333333333";
+		transport.setChannel({ id: thread, type: 11, parentId: CH, guildId: GUILD });
+		const id = deliver(`${CH}:${thread}`, "짧은 답", `discord/ch/${CH}/t/${thread}`);
+		transport.failNext.getChannel = [new DiscordCallError("ambiguous", "discord_http_500", 500)];
+		await adapter.pumpDeliveries();
+		expect(failed).toEqual([{ id, outcome: "ambiguous" }]);
+		expect(row(id)?.state).toBe("failed_ambiguous");
+	});
+
+	test("a 4xx in the pre-send lookup stays definitive (r42 C-F5)", async () => {
+		const thread = "333333333333333333";
+		transport.setChannel({ id: thread, type: 11, parentId: CH, guildId: GUILD });
+		const id = deliver(`${CH}:${thread}`, "짧은 답", `discord/ch/${CH}/t/${thread}`);
+		transport.failNext.getChannel = [new DiscordCallError("definitive", "discord_http_403:50013", 403, 50013)];
+		await adapter.pumpDeliveries();
+		expect(failed).toEqual([{ id, outcome: "definitive" }]);
+		expect(row(id)?.state).toBe("pending");
+	});
+
+	test("a pre-send lookup failure after part 1 holds with the part kept (r42 C-F5 + delivery F4)", async () => {
+		const thread = "333333333333333333";
+		transport.setChannel({ id: thread, type: 11, parentId: CH, guildId: GUILD });
+		const id = deliver(`${CH}:${thread}`, longBody(2500), `discord/ch/${CH}/t/${thread}`);
+		transport.createFailures.set(2, new DiscordCallError("ambiguous", "discord_http_500", 500));
+		await adapter.pumpDeliveries();
+		expect(row(id)).toMatchObject({ state: "failed_ambiguous", sentParts: 1 });
+		expect(answers()).toHaveLength(1);
+		// A fresh adapter (a restart) has no cached channel, so the retry's lookup fails again.
+		const restarted = new DiscordAdapter({
+			channel: new DiscordChannel(transport, { ownerUserId: OWNER }),
+			core,
+			deliveries: source(),
+			ownerUserId: OWNER,
+			clock: { now: () => now },
+			log: createLogger({ sink: () => {}, clock: { now: () => now }, redact }),
+		});
+		await restarted.start();
+		transport.failNext.getChannel = [new DiscordCallError("ambiguous", "discord_http_500", 500)];
+		store.resolveAmbiguous(id, "resend");
+		await restarted.pumpDeliveries();
+		expect(failed).toEqual([
+			{ id, outcome: "ambiguous" },
+			{ id, outcome: "ambiguous" },
+		]);
+		expect(row(id)).toMatchObject({ state: "failed_ambiguous", sentParts: 1 });
+		expect(answers()).toHaveLength(1);
+		await restarted.stop();
+	});
+
 	test("a 5xx is ambiguous (markAmbiguous), never resent", async () => {
 		const id = deliver(`${CH}:-`, "짧은 답", "monitor/x");
 		transport.createFailures.set(1, new DiscordCallError("ambiguous", "discord_http_500", 500));
