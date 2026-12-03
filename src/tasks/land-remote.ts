@@ -161,6 +161,8 @@ export async function prepareRemote(
 /**
  * `PrLandDeps.worktree` of a task on a host: `drift` reads the host worktree's HEAD again, `cleanUp` is 6.4 in its
  * order — the temporary ref, the host's worktree and branch, the host's base branch — and returns what was not done.
+ * `cleanUp` re-checks `drift` first, like the local twin in `lanes/land.ts`: the host worktree may have moved since
+ * the gate, and a drifted worktree is left for the owner instead of being wiped with `--force`.
  */
 export function remoteWorktree(
 	env: RemoteLandEnv,
@@ -168,17 +170,27 @@ export function remoteWorktree(
 	mode: RemoteLandMode,
 	at: { sha: string; baseBranch: string; slug?: string | undefined; beforeCleanup?: PrLandDeps["beforeCleanup"] },
 ): NonNullable<PrLandDeps["worktree"]> {
+	const drift = async () => {
+		try {
+			const head = await hostOpsOf(env.config, row.host, env.run).headOf(row.worktree);
+			if (!head.clean) return { failed: "원격 worktree에 미커밋 변경이 있습니다." };
+			return head.sha === at.sha ? undefined : { head: head.sha };
+		} catch (error) {
+			return { failed: redactThenClip(error instanceof Error ? error.message : String(error), 200) };
+		}
+	};
 	return {
-		async drift() {
-			try {
-				const head = await hostOpsOf(env.config, row.host, env.run).headOf(row.worktree);
-				if (!head.clean) return { failed: "원격 worktree에 미커밋 변경이 있습니다." };
-				return head.sha === at.sha ? undefined : { head: head.sha };
-			} catch (error) {
-				return { failed: redactThenClip(error instanceof Error ? error.message : String(error), 200) };
-			}
-		},
+		drift,
 		async cleanUp() {
+			const drifted = await drift();
+			if (drifted !== undefined) {
+				// The temporary ref is the bot's own clone, not host state: dropping it best-effort keeps it from
+				// pinning the fetched objects even though the host worktree is left alone.
+				await env.git(["-C", mode.localRepo, "update-ref", "-d", tempRefOf(row.taskId)]).catch(() => undefined);
+				if ("failed" in drifted)
+					return `${drifted.failed} — 원격 worktree를 지우지 않았습니다: ${row.worktree}. 확인 뒤 손으로 지우세요`;
+				return `원격 worktree HEAD(${drifted.head.slice(0, 12)})가 착지한 커밋이 아니어서 지우지 않았습니다: ${row.worktree} — 확인 뒤 손으로 지우세요`;
+			}
 			await at.beforeCleanup?.();
 			const run = env.run ?? realProcessRunner;
 			const notes: string[] = [];
