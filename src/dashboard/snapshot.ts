@@ -41,7 +41,7 @@ import { redact } from "../redact";
 import { evaluateTask } from "../tasks/evaluate";
 import type { TaskHostOps } from "../tasks/host";
 import { type ReadTask, readTaskSql, type TaskRow, type TaskSql } from "../tasks/ledger";
-import { headlessStatusFromLedger } from "../tasks/runtime";
+import { headlessStatusFromLedger, sshOmpAgentStatus } from "../tasks/runtime";
 import { formatLocal, localIso } from "../time";
 import { approvalTitle } from "./approval-title";
 import { type BoardPromptRef, type BoardState, type BoardSummary, type BoardTaskRef, summarizeBoard } from "./board";
@@ -67,6 +67,7 @@ import {
 	withTimeout,
 } from "./peer-work";
 import type { PeerInstall } from "./peers";
+import { countLocalActiveTasks, type DispatchPoolInfo, hasPoolView, readDispatchPool } from "./pool-nodes";
 import { createSessionModelReader } from "./session-model";
 import { isStatusResponse, sharedFetch } from "./snapshot-fetch";
 import { withoutTaskThreads } from "./task-work-client";
@@ -566,10 +567,7 @@ export interface DashboardSnapshot {
 	/** Always built; optional only so snapshots made before the flow view still type. */
 	flows?: Section<{ items: FlowChainInfo[] }>;
 	lanes: Section<{ items: LaneInfo[] }>;
-	/**
-	 * `herdr agent list` per host; while the agent board is live, its column counts instead (`hosts` empty). `says`: what
-	 * the local blocked/done omp panes said (only when there is any), merged into the board cards by the page.
-	 */
+	/** `herdr agent list` per host, or live board summary + local pane `says`. */
 	herdr: Section<{ hosts: HerdrHostInfo[]; board?: BoardSummary; says?: HerdrSay[] }>;
 	/** `items`: the pending ones, oldest first; `recent`: the last settled ones, newest first. */
 	approvals: Section<{ items: ApprovalInfo[]; recent: ApprovalDecision[]; stats: ApprovalStats }>;
@@ -583,16 +581,9 @@ export interface DashboardSnapshot {
 	backup: Section<BackupInfo>;
 	/** Progress files of long-running jobs outside the bot (`<home>/jobs/*.json`), newest update first. */
 	jobs: Section<{ items: JobInfo[] }>;
-	/**
-	 * How a terminal runs this checkout's CLI, word by word (`bun`, `<repoDir>/src/main.ts`): the 터미널에서 보기 panels
-	 * show commands with it for the owner to paste — the dashboard never runs them. Always built; optional only so
-	 * hand-made snapshots still type.
-	 */
+	/** CLI argv (`bun`, `<repoDir>/src/main.ts`) shown in terminal helper panels; always built. */
 	jabbuCli?: string[];
-	/**
-	 * The one Discord server (config `channels.discord.guildIds` with exactly one id) the turn panels' 디스코드에서
-	 * 답하기 link needs for server channels and lanes; null otherwise (DM links do not need it). Optional like `jabbuCli`.
-	 */
+	/** Single configured Discord guild id for thread deep-links; null otherwise. */
 	discordGuild?: string | null;
 	/** Configured channel ID -> human-readable channel label map (`dashboard.channelNames`). */
 	channelNames?: Record<string, string>;
@@ -609,6 +600,8 @@ export interface DashboardSnapshot {
 	costLedger?: Section<CostLedgerInfo>;
 	/** Local host CPU/memory/browser metrics: only with `SnapshotDeps.usageLimits`. */
 	hostMetrics?: Section<HostMetricsInfo>;
+	/** 3-node dispatch pool capacity (`SnapshotDeps.usageLimits` + configured pool/`ssh-omp` host). */
+	dispatchPool?: Section<DispatchPoolInfo>;
 	/** 겹침 marks ({@link OverlapView}); absent when nothing overlaps and no agy session exists. */
 	overlaps?: OverlapView;
 }
@@ -621,6 +614,7 @@ export type DashboardConfig = Partial<
 		| "ompProfile"
 		| "offsite"
 		| "herdr"
+		| "dispatchPool"
 		| "dispatchHosts"
 		| "herdrBoard"
 		| "costCap"
@@ -856,6 +850,7 @@ function herdrTargets(config: DashboardConfig | undefined): HerdrTarget[] {
 		{ host: "local", herdrBin: config.herdr.bin ?? "herdr", timeoutMs: HERDR_LOCAL_TIMEOUT_MS },
 	];
 	for (const [host, entry] of Object.entries(config.dispatchHosts ?? {})) {
+		if (entry.runtime === "ssh-omp") continue;
 		targets.push({ host, herdrBin: entry.herdrBin ?? "herdr", sshTarget: entry.ssh, timeoutMs: HERDR_SSH_TIMEOUT_MS });
 	}
 	return targets;
@@ -1362,6 +1357,10 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 		const usageConfig = deps.usageLimits === true ? config?.dashboard?.usageLimits : undefined;
 		const usageLimits = usageConfig && readUsageLimits(usageConfig, deps.run, deps.now);
 		const hostMetrics = deps.usageLimits === true ? readHostMetrics(deps.run, deps.now) : undefined;
+		const dispatchPool =
+			deps.usageLimits === true && config !== undefined && hasPoolView(config)
+				? readDispatchPool(config, deps.run, deps.now, deps.homeDir, countLocalActiveTasks(db))
+				: undefined;
 
 		const targets = herdrTargets(config);
 		// Run on first use only: with a live board and no open TASK on a host, that host's `herdr agent list` is not needed.
@@ -1460,6 +1459,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 
 		const herdrStateOf = async (row: TaskRow): Promise<HerdrState> => {
 			if (row.runtime === "headless") return { ok: true, status: headlessStatusFromLedger(needDb(), row) };
+			if (row.runtime === "ssh-omp") return sshOmpAgentStatus(config?.dispatchHosts, row, run);
 			if (config?.herdr === undefined) return { ok: false, error: "herdr is not configured" };
 			const target = targets.find((candidate) => candidate.host === (row.host ?? "local"));
 			if (target === undefined) return { ok: false, error: `unknown host: ${row.host}` };
@@ -1473,7 +1473,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 
 		const linkOf = async (row: TaskRow): Promise<string | undefined> => {
 			const board = config?.herdrBoard;
-			if (board === undefined || row.runtime === "headless") return undefined;
+			if (board === undefined || row.runtime !== "herdr") return undefined;
 			const listing = await listingOf(row.host ?? "local");
 			const paneId = listing?.ok === true ? listing.agents.find(({ name }) => name === row.agent)?.paneId : undefined;
 			return boardCardLink(board, row.host, paneId, { fetch: machinesFetch });
@@ -1786,6 +1786,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			...(resolvedUsage === undefined ? {} : { usageLimits: resolvedUsage }),
 			...(deps.usageLimits === true ? { costLedger: await readCostLedger(deps.homeDir, deps.now, timezone) } : {}),
 			...(hostMetrics === undefined ? {} : { hostMetrics: await hostMetrics }),
+			...(dispatchPool === undefined ? {} : { dispatchPool: await dispatchPool }),
 			...shownOverlaps((await editOverlaps).overlaps, await turns, await lanes),
 		};
 	} finally {

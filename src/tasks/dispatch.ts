@@ -37,6 +37,7 @@ import { readResumeCheck, recordsRootFor, rollbackRecords, settled } from "./rec
 import { agyWorkspacesOf, promptDocsOf, writeTaskDocs } from "./records-docs";
 import { restatedHash } from "./resume-check";
 import { releaseHold, runtimeFor, type TaskMailboxPort, type TaskRuntime, type TaskStartResult } from "./runtime";
+import { resolveRemoteRuntime, sshOmpOptionsFromHost } from "./ssh-omp-runtime";
 import { threadLink } from "./thread-link";
 import { agyModelOf, agySecretsDirs, agyWorkerArgs, type WorkerTier, withWorkerModel, workerLine } from "./worker-tier";
 
@@ -124,6 +125,7 @@ function runtimeOf(deps: TaskDispatchDeps, row: TaskRow): TaskRuntime {
 		herdr: (r) => herdrOptionsFor(deps, hostEntryOf(deps, r.host)),
 		startHerdr: (r, prompt, close) => startHerdrAgent(deps, r, prompt, close),
 		headless: deps.headless,
+		sshOmp: (r) => sshOmpOptionsFromHost(deps.dispatchHosts, r.host, deps.run),
 		warn: (event, fields) => deps.log.warn(event, fields),
 	});
 }
@@ -136,7 +138,7 @@ async function startAgent(
 	closeOnPromptFailure = false,
 ): Promise<TaskStartResult> {
 	const started = await runtimeOf(deps, row).start(row, prompt, closeOnPromptFailure);
-	if (started.ok && row.runtime === "headless")
+	if (started.ok && row.runtime !== "herdr")
 		notePrompt(deps, { host: row.host, agent: row.agent, kind: "start", text: prompt, originKey: deps.originKey });
 	return started;
 }
@@ -186,7 +188,7 @@ export function agyOccupant(ledger: TaskLedger, except?: string): string | undef
 
 /** The board card of a just-started agent; `undefined` when no board is configured. */
 async function cardLink(deps: TaskDispatchDeps, row: TaskRow, paneId: string): Promise<string | undefined> {
-	return deps.boardLink === undefined || row.runtime === "headless" ? undefined : deps.boardLink(row.host, paneId);
+	return deps.boardLink === undefined || row.runtime !== "herdr" ? undefined : deps.boardLink(row.host, paneId);
 }
 
 /** New task: ID → worktree → four docs → agent → card and ⏳; rolls back on pre-agent failure. */
@@ -245,8 +247,7 @@ export async function startTask(
 		host,
 		repo: spec.repo,
 		...(spec.branch === undefined ? {} : { branch: spec.branch }),
-		// Local tasks (agy ones too: the agy print driver) run headless on the daemon's Mailbox; remote ones on herdr.
-		runtime: host === null && deps.headless !== undefined ? "headless" : "herdr",
+		runtime: resolveRemoteRuntime(host, hostEntryOf(deps, host), deps.headless !== undefined),
 		acceptance: acceptanceItems(spec.acceptance),
 		worker: { ...worker, ...(spec.tierConfidence === undefined ? {} : { tierConfidence: spec.tierConfidence }) },
 	});

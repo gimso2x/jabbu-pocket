@@ -123,15 +123,13 @@ export interface HostToolDeps {
 	userHome?: string;
 	/** Read on every upload (a reload changes it): config `hostTools.extraForbiddenPaths`, refused on top of the built-ins. */
 	extraForbiddenPaths?: () => readonly string[];
-	/** Remote dispatch targets (config `dispatchHosts`) for the dispatch tool. */
+	/** Dispatch tool config getters: pool policy, remote hosts, land remotes, worker args/models/agy, board. */
+	dispatchPool?: DispatchToolDeps["dispatchPool"];
 	dispatchHosts?: DispatchToolDeps["dispatchHosts"];
-	/** Local herdr worker omp extra arguments (config `workerOmpArgs`) for the dispatch tool. */
+	laneLand?: DispatchToolDeps["laneLand"];
 	workerOmpArgs?: DispatchToolDeps["workerOmpArgs"];
-	/** Live config `lanes.models` for the dispatch tool's [TASK] worker tiers. */
 	laneModels?: DispatchToolDeps["laneModels"];
-	/** Live config `workerAgy` for the dispatch tool's agy [TASK] worker trial. */
 	workerAgy?: DispatchToolDeps["workerAgy"];
-	/** herdr task board (config `herdrBoard`) for the dispatch tool's card links. */
 	herdrBoard?: DispatchToolDeps["herdrBoard"];
 	/** [TASK] state docs for the dispatch tool's `taskSpec`. */
 	tasks?: DispatchToolDeps["tasks"];

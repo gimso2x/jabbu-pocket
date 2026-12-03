@@ -18,6 +18,7 @@ import { clearFreeze, freezePath, readFreeze, writeFreeze } from "../ops/freeze"
 import { gateOptionsFromConfig } from "../ops/gates";
 import { OffsiteError, type OffsiteResult, runOffsite } from "../ops/offsite";
 import { testHostLoad, testStatfs } from "../ops/test-host-hooks";
+import { sshOmpCheckHost } from "../tasks/ssh-omp-runtime";
 import { applyCommand } from "./apply";
 import { briefCommand } from "./brief";
 import { checkBackupMigratesCommand } from "./check-backup-migrates";
@@ -90,14 +91,18 @@ async function checkDispatchHosts(config: JabbuConfig, run: ProcessRunner): Prom
 		Object.entries(config.dispatchHosts ?? {}).map(async ([key, host]) => {
 			// config only warns about a control character in a host name; on a doctor line it must not start a new line.
 			const name = escapeControl(key);
+			const isSshOmp = host.runtime === "ssh-omp";
 			const [result, integration] = await Promise.all([
 				run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", host.ssh, "true"], {
 					timeoutMs: DISPATCH_HOST_CHECK_MS,
 					env: dispatchEnv(process.env),
 				}),
-				checkHerdrIntegration(herdrSshArgv(host.ssh, host.herdrBin ?? "herdr", ["integration", "status"]), run),
+				isSshOmp
+					? sshOmpCheckHost(host.ssh, host.ompBin ?? "omp", run, DISPATCH_HOST_CHECK_MS)
+					: checkHerdrIntegration(herdrSshArgv(host.ssh, host.herdrBin ?? "herdr", ["integration", "status"]), run),
 			]);
-			const integrationLine = `${integration.ok ? "ok" : "fail"} herdr omp integration on ${name}: ${integration.detail}`;
+			const label = isSshOmp ? "ssh-omp runtime" : "herdr omp integration";
+			const integrationLine = `${integration.ok ? "ok" : "fail"} ${label} on ${name}: ${integration.detail}`;
 			if (result.code === 0 && !result.timedOut)
 				return [`ok dispatch host ${name}: ssh ${escapeControl(host.ssh)}`, integrationLine];
 			const reason = failReason(result);

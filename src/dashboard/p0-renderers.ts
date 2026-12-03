@@ -1,6 +1,7 @@
 import { isChannelMainOrigin } from "./channel-meta";
 import type { HostMetricsInfo } from "./host-metrics";
 import { resetIn, usageLevel } from "./load-view";
+import type { DispatchPoolInfo } from "./pool-nodes";
 import type { DashboardSnapshot, Section } from "./snapshot";
 import { esc } from "./text";
 import type { UsageLimitsInfo } from "./usage-limits";
@@ -65,6 +66,36 @@ export function renderHostMetricsCard(
 				? "warn"
 				: "ok";
 	pushCard("resources", "호스트 리소스", level, renderHostMetricsBody(section));
+}
+
+/** `워커 풀` card (`data-card="pool"`) in the `시스템` view showing per-node RAM, load, disk and workers. */
+export function renderDispatchPoolCard(
+	section: Section<DispatchPoolInfo>,
+	note: (text: string) => string,
+	pushCard: (id: string, title: string, level: string, body: string, wide?: boolean) => void,
+): void {
+	if (!section.ok) {
+		pushCard("pool", "워커 풀", "bad", note(`풀을 읽지 못했어요: ${section.error}`));
+		return;
+	}
+	const level = section.nodes.some((n) => !n.reachable) ? "warn" : "ok";
+	const items = section.nodes
+		.map((n) => {
+			const tone = !n.reachable ? " is-danger" : (n.memUsedPct ?? 0) >= 85 ? " is-warn" : "";
+			const mem =
+				n.freeMemGiB !== null && n.totalMemGiB !== null
+					? `${n.freeMemGiB.toFixed(1)}/${n.totalMemGiB.toFixed(1)}G`
+					: "연결 불가";
+			const bar = n.reachable
+				? `<span class="meter"><i style="width:${Math.min(100, n.memUsedPct ?? 0)}%"></i></span>`
+				: "";
+			const sub = n.reachable
+				? `${esc(n.runtime)} · load ${n.load15?.toFixed(2) ?? "-"} · 디스크 ${n.freeDiskGiB?.toFixed(0) ?? "-"}G`
+				: esc(n.error ?? "offline");
+			return `<div class="res-item${tone}"><div class="res-top"><span>${esc(n.host)}</span><b>${mem} · 워커 ${n.activeWorkers}/${n.maxWorkers}</b></div>${bar}<p class="res-sub">${sub}</p></div>`;
+		})
+		.join("");
+	pushCard("pool", `워커 풀${section.defaultAuto ? " · 자동" : ""}`, level, `<div class="res-list">${items}</div>`);
 }
 
 /** Desktop right-hand live status rail (`실시간 현황`) when `hostMetrics` is available. */

@@ -32,6 +32,7 @@ export const ROOT_KEYS = new Set([
 	"herdr",
 	"workerOmpArgs",
 	"workerAgy",
+	"dispatchPool",
 	"dispatchHosts",
 	"recordsRepo",
 	"herdrBoard",

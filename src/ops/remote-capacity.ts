@@ -1,0 +1,269 @@
+import type { DispatchHostConfig } from "../config-dispatch-hosts";
+import { dispatchEnv, type ProcessRunner, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
+import { redactThenClip } from "../redact";
+
+export const DEFAULT_PROBE_TIMEOUT_MS = 3_000;
+export const DEFAULT_PROBE_TTL_MS = 20_000;
+export const DEFAULT_MIN_FREE_MEM_GIB = 4;
+export const DEFAULT_MIN_FREE_DISK_GIB = 10;
+export const DEFAULT_MAX_WORKERS = 3;
+export const GIB = 1024 ** 3;
+
+/** Snapshot of one remote dispatch host's memory, CPU load, disk headroom and active worker units. */
+export interface RemoteHostProbe {
+	host: string;
+	ssh: string;
+	reachable: boolean;
+	probedAt: number;
+	freeMemBytes: number | null;
+	totalMemBytes: number | null;
+	freeMemRatio: number | null;
+	load15: number | null;
+	cpus: number | null;
+	freeDiskBytes: number | null;
+	totalDiskBytes: number | null;
+	freeDiskRatio: number | null;
+	activeWorkers: number;
+	error?: string;
+}
+
+export interface RemoteProbeOptions {
+	timeoutMs?: number;
+	ttlMs?: number;
+	run?: ProcessRunner;
+	now?: () => number;
+}
+
+export interface RemoteProbeCache {
+	probeHost(
+		host: string,
+		entry: Pick<DispatchHostConfig, "ssh" | "workDir">,
+		opts?: RemoteProbeOptions,
+	): Promise<RemoteHostProbe>;
+	probeMany(
+		entries: ReadonlyArray<readonly [string, Pick<DispatchHostConfig, "ssh" | "workDir">]>,
+		opts?: RemoteProbeOptions,
+	): Promise<Map<string, RemoteHostProbe>>;
+	noteWorkerStarted(host: string): void;
+	clear(): void;
+}
+
+/** Single-shot remote bash script reading `/proc/meminfo`, `/proc/loadavg`, `nproc`, `df` and active `jabbu-w-*` units. */
+export function buildRemoteProbeScript(workDir?: string): string {
+	const qWork = remoteShellQuote(workDir ?? "");
+	return [
+		`RAW=${qWork}`,
+		`case "$RAW" in ""|"~") WD="$HOME" ;; "~/"*) WD="$HOME/\${RAW#~/}" ;; *) WD="$RAW" ;; esac`,
+		'[ -d "$WD" ] || WD="$HOME"',
+		"awk '/^(MemTotal|MemAvailable|MemFree|Buffers|Cached):/{printf \"MEM %s %s\\n\",$1,$2}' /proc/meminfo 2>/dev/null || true",
+		"awk '{printf \"LOAD %s\\n\",$3}' /proc/loadavg 2>/dev/null || true",
+		'printf "CPUS %s\\n" "$(nproc 2>/dev/null || echo 1)"',
+		'df -P -B1 "$WD" 2>/dev/null | awk \'NR==2{printf "DISK %s %s\\n",$4,$2}\' || true',
+		"WORKERS=$(systemctl --user list-units 'jabbu-w-*' --state=active --no-legend 2>/dev/null | awk 'NF>0{c++} END{print c+0}')",
+		`printf "WORKERS %s\\n" "\${WORKERS:-0}"`,
+	].join("\n");
+}
+
+function emptyProbe(host: string, ssh: string, probedAt: number, error?: string): RemoteHostProbe {
+	return {
+		host,
+		ssh,
+		reachable: false,
+		probedAt,
+		freeMemBytes: null,
+		totalMemBytes: null,
+		freeMemRatio: null,
+		load15: null,
+		cpus: null,
+		freeDiskBytes: null,
+		totalDiskBytes: null,
+		freeDiskRatio: null,
+		activeWorkers: 0,
+		...(error === undefined ? {} : { error }),
+	};
+}
+
+/** Parses stdout emitted by {@link buildRemoteProbeScript} into a {@link RemoteHostProbe}. */
+export function parseRemoteProbeOutput(host: string, ssh: string, stdout: string, probedAt: number): RemoteHostProbe {
+	const mem = new Map<string, number>();
+	let load15: number | null = null;
+	let cpus: number | null = null;
+	let freeDiskBytes: number | null = null;
+	let totalDiskBytes: number | null = null;
+	let freeDiskRatio: number | null = null;
+	let activeWorkers = 0;
+
+	for (const rawLine of stdout.split("\n")) {
+		const line = rawLine.trim();
+		if (line === "") continue;
+		const parts = line.split(/\s+/);
+		const tag = parts[0];
+		if (tag === "MEM" && parts.length >= 3) {
+			const name = (parts[1] ?? "").replace(/:$/, "");
+			const kb = Number(parts[2]);
+			if (name !== "" && Number.isFinite(kb) && kb >= 0) mem.set(name, kb);
+		} else if (tag === "LOAD" && parts.length >= 2) {
+			const val = Number(parts[1]);
+			if (Number.isFinite(val) && val >= 0) load15 = val;
+		} else if (tag === "CPUS" && parts.length >= 2) {
+			const val = Number.parseInt(parts[1] ?? "", 10);
+			if (Number.isInteger(val) && val >= 1) cpus = val;
+		} else if (tag === "DISK" && parts.length >= 3) {
+			const avail = Number(parts[1]);
+			const total = Number(parts[2]);
+			if (Number.isFinite(avail) && Number.isFinite(total) && avail >= 0 && total > 0) {
+				freeDiskBytes = Math.min(total, avail);
+				totalDiskBytes = total;
+				freeDiskRatio = Math.min(1, Math.max(0, freeDiskBytes / total));
+			}
+		} else if (tag === "WORKERS" && parts.length >= 2) {
+			const count = Number.parseInt(parts[1] ?? "", 10);
+			if (Number.isInteger(count) && count >= 0) activeWorkers = count;
+		}
+	}
+
+	const totalKb = mem.get("MemTotal");
+	const hasFallbackMem = mem.has("MemFree") || mem.has("Buffers") || mem.has("Cached");
+	const availKb =
+		mem.get("MemAvailable") ??
+		(hasFallbackMem ? (mem.get("MemFree") ?? 0) + (mem.get("Buffers") ?? 0) + (mem.get("Cached") ?? 0) : undefined);
+
+	let freeMemBytes: number | null = null;
+	let totalMemBytes: number | null = null;
+	let freeMemRatio: number | null = null;
+	if (totalKb !== undefined && totalKb > 0 && availKb !== undefined) {
+		const clampedAvail = Math.min(totalKb, Math.max(0, availKb));
+		freeMemBytes = clampedAvail * 1024;
+		totalMemBytes = totalKb * 1024;
+		freeMemRatio = clampedAvail / totalKb;
+	}
+
+	if (freeMemBytes === null && cpus === null) {
+		return emptyProbe(host, ssh, probedAt, "probe parse failed");
+	}
+	return {
+		host,
+		ssh,
+		reachable: true,
+		probedAt,
+		freeMemBytes,
+		totalMemBytes,
+		freeMemRatio,
+		load15,
+		cpus,
+		freeDiskBytes,
+		totalDiskBytes,
+		freeDiskRatio,
+		activeWorkers,
+	};
+}
+
+/** Runs one SSH resource probe against `entry`; returns `reachable: false` instead of throwing on failure/timeout. */
+export async function probeRemoteHost(
+	host: string,
+	entry: Pick<DispatchHostConfig, "ssh" | "workDir">,
+	opts: Omit<RemoteProbeOptions, "ttlMs"> = {},
+): Promise<RemoteHostProbe> {
+	const now = opts.now ?? Date.now;
+	if (entry.ssh.startsWith("-")) return emptyProbe(host, entry.ssh, now(), "unsafe ssh target");
+	const timeoutMs = opts.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+	const connectSec = Math.max(1, Math.ceil(timeoutMs / 1000));
+	const argv = [
+		"ssh",
+		"-o",
+		"BatchMode=yes",
+		"-o",
+		`ConnectTimeout=${connectSec}`,
+		"--",
+		entry.ssh,
+		"bash",
+		"-lc",
+		remoteShellQuote(buildRemoteProbeScript(entry.workDir)),
+	];
+	try {
+		const res = await (opts.run ?? realProcessRunner)(argv, { timeoutMs, env: dispatchEnv(process.env) });
+		const probedAt = now();
+		if (res.timedOut) return emptyProbe(host, entry.ssh, probedAt, "timed out");
+		if (res.code !== 0) {
+			const msg = redactThenClip(res.stderr?.trim() || res.stdout.trim() || `exit ${res.code}`, 160);
+			return emptyProbe(host, entry.ssh, probedAt, msg);
+		}
+		return parseRemoteProbeOutput(host, entry.ssh, res.stdout, probedAt);
+	} catch (error) {
+		return emptyProbe(
+			host,
+			entry.ssh,
+			now(),
+			redactThenClip(error instanceof Error ? error.message : String(error), 160),
+		);
+	}
+}
+
+/** Creates an isolated TTL + inflight-deduped cache with optimistic worker reservation (`noteWorkerStarted`). */
+export function createRemoteProbeCache(): RemoteProbeCache {
+	const cached = new Map<string, { ssh: string; workDir: string | undefined; probe: RemoteHostProbe }>();
+	const inflight = new Map<string, Promise<RemoteHostProbe>>();
+
+	async function probeHost(
+		host: string,
+		entry: Pick<DispatchHostConfig, "ssh" | "workDir">,
+		opts: RemoteProbeOptions = {},
+	): Promise<RemoteHostProbe> {
+		const ttlMs = opts.ttlMs ?? DEFAULT_PROBE_TTL_MS;
+		const now = opts.now ?? Date.now;
+		const nowMs = now();
+		if (ttlMs > 0) {
+			const hit = cached.get(host);
+			if (
+				hit !== undefined &&
+				hit.ssh === entry.ssh &&
+				hit.workDir === entry.workDir &&
+				nowMs - hit.probe.probedAt >= 0 &&
+				nowMs - hit.probe.probedAt < ttlMs
+			) {
+				return hit.probe;
+			}
+		}
+		const key = `${host}\0${entry.ssh}\0${entry.workDir ?? ""}`;
+		const existing = inflight.get(key);
+		if (existing !== undefined) return existing;
+		const promise = probeRemoteHost(host, entry, opts)
+			.then((probe) => {
+				if (ttlMs > 0) cached.set(host, { ssh: entry.ssh, workDir: entry.workDir, probe });
+				return probe;
+			})
+			.finally(() => {
+				if (inflight.get(key) === promise) inflight.delete(key);
+			});
+		inflight.set(key, promise);
+		return promise;
+	}
+
+	async function probeMany(
+		entries: ReadonlyArray<readonly [string, Pick<DispatchHostConfig, "ssh" | "workDir">]>,
+		opts: RemoteProbeOptions = {},
+	): Promise<Map<string, RemoteHostProbe>> {
+		const results = await Promise.all(
+			entries.map(async ([host, entry]) => [host, await probeHost(host, entry, opts)] as const),
+		);
+		return new Map(results);
+	}
+
+	function noteWorkerStarted(host: string): void {
+		const hit = cached.get(host);
+		if (hit === undefined || !hit.probe.reachable) return;
+		cached.set(host, {
+			...hit,
+			probe: { ...hit.probe, activeWorkers: hit.probe.activeWorkers + 1 },
+		});
+	}
+
+	function clear(): void {
+		cached.clear();
+		inflight.clear();
+	}
+
+	return { probeHost, probeMany, noteWorkerStarted, clear };
+}
+
+export const defaultRemoteProbeCache = createRemoteProbeCache();

@@ -14,6 +14,7 @@ import type { TaskDispatchDeps } from "../tasks/dispatch";
 import type { TaskLedger, TaskRow } from "../tasks/ledger";
 import { agyWorkspacesOf } from "../tasks/records-docs";
 import { runtimeFor, type TaskMailboxPort, type TaskRuntime } from "../tasks/runtime";
+import { sshOmpOptionsFromHost } from "../tasks/ssh-omp-runtime";
 import { agyModelOf, agySecretsDirs, agySettings, withWorkerModel } from "../tasks/worker-tier";
 import { type DaemonContext, startedStore } from "./daemon-context";
 
@@ -218,10 +219,11 @@ export function taskHostConfigured(ctx: DaemonContext, row: TaskRow): boolean {
 export function taskRuntimeOf(ctx: DaemonContext, row: TaskRow, timeoutMs?: number): TaskRuntime {
 	// A removed dispatch host is an error, not a fallback to the local herdr: herdrOptionsOf returns no sshTarget
 	// for it, and the Esc/status/read would then go to the local herdr about a remote agent.
-	if (row.runtime === "herdr" && !taskHostConfigured(ctx, row)) throw new Error(`알 수 없는 호스트: ${row.host}`);
+	if (row.runtime !== "headless" && !taskHostConfigured(ctx, row)) throw new Error(`알 수 없는 호스트: ${row.host}`);
 	return runtimeFor(row, {
 		herdr: (r) => herdrOptionsOf(ctx, r, timeoutMs),
 		headless: taskMailboxPort(ctx),
+		sshOmp: (r) => sshOmpOptionsFromHost(ctx.options.config.dispatchHosts, r.host, ctx.options.herdrRun, timeoutMs),
 		warn: (event, fields) => ctx.log.warn(event, fields),
 	});
 }
