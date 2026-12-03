@@ -311,12 +311,8 @@ export class DiscordAdapter implements ChannelAdapter {
 			interaction: (interaction) => this.handleInteraction(interaction),
 			// A new session lost the events in between (a resume replays them). The first Ready comes before start()
 			// has the bot id: that one is the daemon's own startup recover().
-			ready: ({ resumed }) => {
-				if (!resumed && this.#botUserId !== undefined) this.recover();
-			},
-			fatal: (error) => {
-				if (this.#startReturned) this.#onFatal?.(error);
-			},
+			ready: ({ resumed }) => void (!resumed && this.#botUserId !== undefined && this.recover()),
+			fatal: (error) => void (this.#startReturned && this.#onFatal?.(error)),
 			channel: (info) => this.#inline.remember(info),
 			channelGone: (id) => this.#port.noteDeleted(id),
 			roles: (guildId, roles) => {
@@ -899,11 +895,16 @@ export class DiscordAdapter implements ChannelAdapter {
 		});
 		if (!result.accept) return drop(result.reason);
 		const { inbound } = result;
+		// Thread first, record second (owner-path order): a refused thread leaves no peer turn, no backfill.
+		try {
+			if (opensThread) await this.#startThread(conversationId, event, text, false);
+		} catch {
+			return drop("thread_start_failed");
+		}
 		const refused = await recordPeerInbound(this.#core, this.#log, inbound, this.#peerHopLimit, drop, () =>
 			this.postNotice(conversationId, PEER_HOP_NOTICE, root),
 		); // A root gets the cap notice as a reply, no thread.
 		if (refused !== undefined && refused !== "held") return refused;
-		if (opensThread) await this.#startThread(conversationId, event, text, false);
 		// A frozen bot only records the peer's message: no ⏳ status for a turn that will not run now.
 		if (refused === undefined) {
 			await this.#beginStatus(

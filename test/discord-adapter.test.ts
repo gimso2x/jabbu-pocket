@@ -600,6 +600,27 @@ describe("peer bots", () => {
 	});
 
 	// The wait itself is the behaviour: the later part is emitted while the mentioned post waits, never after a sleep.
+	test("a refused thread start drops the peer message before recording: no peer turn, no reply, no inbound_failed (r42 C-F4)", async () => {
+		await peerAdapter();
+		transport.failNext.startThread = [
+			new DiscordCallError("definitive", "discord_http_403:50013 Missing Permissions", 403, 50013),
+		];
+		const root = peerMessage(`<@${BOT}> 스펙 검토 부탁`);
+		await transport.emitMessage(root);
+		expect(peers).toHaveLength(0);
+		expect(inbound).toHaveLength(0);
+		expect(failures).toBe(0);
+		expect(logged("event=inbound_failed")).toBe(false);
+		expect(logged("reason=thread_start_failed")).toBe(true);
+		expect(calls("startThread")).toHaveLength(1);
+		// The thread-start notice is the only post: no ⏳ status, no answer, no 👀.
+		const notice = calls("createMessage");
+		expect(notice).toHaveLength(1);
+		expect(notice[0]?.channelId).toBe(CH);
+		expect(notice[0]?.messageReference).toEqual({ messageId: root.id });
+		expect(calls("addReaction")).toHaveLength(0);
+	});
+
 	test("a peer mention by the bot's managed role is taken like a user mention, and the role token is stripped", async () => {
 		await peerAdapter();
 		transport.emitRoles([{ id: "900000000000000001", tags: { bot_id: BOT } }]);
@@ -749,7 +770,7 @@ describe("peer bots", () => {
 		expect(inbound.map((m) => m.text)).toEqual(["멘션프리", "스레드 안 둘"]);
 	});
 
-	test("peer_hop_cap: the first drop alone posts PEER_HOP_NOTICE, as a reply to the root, without a bot mention", async () => {
+	test("peer_hop_cap: the first drop alone posts PEER_HOP_NOTICE, in the thread opened for the root, without a bot mention", async () => {
 		let notice = true;
 		await peerAdapter(() => {
 			const out: PeerInboundOutcome = { dropped: "peer_hop_cap", notice };
@@ -761,14 +782,19 @@ describe("peer bots", () => {
 		await transport.emitMessage(peerMessage(`<@${BOT}> 또또`));
 		const posts = calls("createMessage");
 		expect(posts).toHaveLength(1);
+		// The thread opened before the verdict (r42 C-F4), so the notice lands in it instead of as a
+		// reply in the channel; in production a root cannot be capped, so this only shows in the fake.
 		expect(posts[0]).toMatchObject({
-			channelId: CH,
+			channelId: root.id,
 			content: PEER_HOP_NOTICE,
-			messageReference: { messageId: root.id },
+			messageReference: undefined,
 		});
 		expect(posts[0]?.content).not.toContain("<@");
 		expect(logs.filter((line) => line.includes("reason=peer_hop_cap"))).toHaveLength(2);
-		expect(calls("startThread")).toHaveLength(0);
+		// The thread opens before the hop-cap verdict is known (r42 C-F4): in production a root cannot be
+		// capped — the cap counts rows per thread ref and a root's ref is fresh — so these two opens are
+		// the fake's unconditional verdict, not a capped turn. In-thread capped posts never open (no thread).
+		expect(calls("startThread")).toHaveLength(2);
 	});
 
 	test.each([
@@ -779,7 +805,10 @@ describe("peer bots", () => {
 		await transport.emitMessage(peerMessage(`<@${BOT}> 레인`));
 		await transport.emitMessage(peerMessage(`<@${BOT}> 레인 스레드 안`, { channel_id: THREAD }));
 		expect(peers).toHaveLength(2);
-		expect(calls("startThread")).toHaveLength(0);
+		// The root's thread opens before the verdict is known (r42 C-F4): in production these verdicts
+		// imply no open — a duplicate's thread is already known, a lane thread's ref is a lane's — so the
+		// fake's unconditional verdict is the only reason the root opens one here. The in-thread post opens none.
+		expect(calls("startThread")).toHaveLength(1);
 		expect(calls("createMessage")).toHaveLength(0);
 		expect(calls("addReaction")).toHaveLength(0);
 		expect(logged(name === "duplicate" ? "event=inbound_duplicate" : "reason=peer_in_lane_thread")).toBe(true);
