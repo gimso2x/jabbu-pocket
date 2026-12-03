@@ -8,6 +8,7 @@ import {
 	rmSync,
 	statSync,
 	symlinkSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -214,6 +215,17 @@ describe("renderSkillFile / savePendingProposals", () => {
 		const withSection = renderSkillFile({ ...gated, content: "steps\n\n## 채택 검증\n\n직접 쓴 절" });
 		expect(withSection.match(/## 채택 검증/g)).toHaveLength(1);
 	});
+
+	test("a proposal whose name is already pending returns the existing path and writes no new file", () => {
+		const first = savePendingProposals(dir, [gated], 1_700_000_000_000);
+		expect(first).toHaveLength(1);
+		expect(readdirSync(join(dir, "skills-pending"))).toHaveLength(1);
+		// A second !distill proposes the same name (denied before, still uninstalled): no duplicate file.
+		const again = savePendingProposals(dir, [{ ...gated, content: "새로 쓴 본문" }], 1_700_000_100_000);
+		expect(again).toEqual(first);
+		expect(readdirSync(join(dir, "skills-pending"))).toHaveLength(1);
+		expect(JSON.parse(readFileSync(first[0] as string, "utf8"))).toMatchObject({ name: "release-checklist" });
+	});
 });
 
 describe("readSessionDigest", () => {
@@ -272,6 +284,40 @@ describe("readSessionDigest", () => {
 		writeFileSync(join(sessionDir, "s.jsonl"), `${rows.map((row) => JSON.stringify(row)).join("\n")}\n{"torn":`);
 		const digest = await readSessionDigest(sessionDir, 24, 800, 12_000, 7);
 		expect(digest).toBe("오너: 완전한 질문\n봇: 완전한 답");
+	});
+
+	test("an empty newest file falls back to the older file with content", async () => {
+		const sessionDir = join(dir, "e-empty-newest");
+		mkdirSync(sessionDir, { recursive: true });
+		const oldPath = join(sessionDir, "old.jsonl");
+		const newPath = join(sessionDir, "new.jsonl");
+		writeFileSync(oldPath, `${JSON.stringify({ message: { role: "user", content: "이전 세션 질문" } })}\n`);
+		writeFileSync(newPath, "");
+		// The empty file is newer by mtime, so a newest-only pick would digest "".
+		utimesSync(oldPath, new Date(1_700_000_000_000), new Date(1_700_000_000_000));
+		utimesSync(newPath, new Date(1_700_000_100_000), new Date(1_700_000_100_000));
+		expect(await readSessionDigest(sessionDir, 24)).toBe("오너: 이전 세션 질문");
+	});
+
+	// The pick reuses `newestSessionFile`, so a FIFO (opening it would block the reader), an out-of-dir symlink
+	// and an empty file are all skipped the way omp's own resume skips them; only the deterministic order is
+	// pinned here — a FIFO is deliberately not constructed, since a regressed open would hang the test.
+	test("an mtime tie is broken deterministically instead of by readdir order", async () => {
+		const sessionDir = join(dir, "e-tie");
+		mkdirSync(sessionDir, { recursive: true });
+		const aPath = join(sessionDir, "a.jsonl");
+		const bPath = join(sessionDir, "b.jsonl");
+		writeFileSync(aPath, `${JSON.stringify({ message: { role: "user", content: "a의 질문" } })}\n`);
+		writeFileSync(bPath, `${JSON.stringify({ message: { role: "user", content: "b의 질문" } })}\n`);
+		const at = new Date(1_700_000_000_000);
+		utimesSync(aPath, at, at);
+		utimesSync(bPath, at, at);
+		// Same mtime: the later-created file wins on creation time (then name), on every filesystem, so the
+		// pick is the same on every run instead of following readdir order.
+		const first = await readSessionDigest(sessionDir, 24);
+		const second = await readSessionDigest(sessionDir, 24);
+		expect(first).toBe("오너: b의 질문");
+		expect(second).toBe(first);
 	});
 });
 
