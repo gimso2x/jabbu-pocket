@@ -1106,6 +1106,25 @@ describe("drain_orphaned", () => {
 		expect(orphanGate(() => true)).toMatchObject({ state: "open" });
 	});
 
+	test("a live pid reused after the lock's startedAt reads as a dead apply (r43 F3)", () => {
+		// The lock names this very process, but recorded a day before it started: pid reuse, not a live apply.
+		const reused = (startedAt: Date) =>
+			writeFileSync(
+				join(home, APPLY_LOCK_FILE),
+				`${JSON.stringify({ pid: process.pid, stamp: "20261121-020000", startedAt: startedAt.toISOString(), bootId: currentBootId() })}\n`,
+			);
+		beat(1);
+		reused(new Date(now - 24 * 60 * 60_000));
+		expect(orphanGate(() => true)).toEqual({
+			name: "drain_orphaned",
+			state: "open",
+			detail: `apply=20261121-020000 pid=${process.pid} gone minutes=1440`,
+		});
+		// Control: the same pid recorded at now is the live holder.
+		reused(new Date(now));
+		expect(orphanGate(() => true)).toMatchObject({ state: "closed", detail: "apply=20261121-020000 running" });
+	});
+
 	test("an apply lock without a heartbeat stamp has nothing to judge", () => {
 		lock(DRAIN_ORPHANED_MS + 60_000);
 		expect(orphanGate()).toEqual({ name: "drain_orphaned", state: "unknown", detail: "stamp=missing" });

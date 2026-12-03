@@ -6,7 +6,7 @@ import { failureNoticeBody, isProviderLimitFailureNotice } from "../channel/fail
 import type { JabbuConfig } from "../config";
 import { isAutonomousRow } from "../core/mailbox";
 import { readSweepHeartbeat } from "../daemon/heartbeat";
-import { holderAlive } from "../daemon/lock";
+import { currentBootId, holderAlive } from "../daemon/lock";
 import { nextFireOf, toMonitor } from "../monitors/ledger";
 import { checkOmpRuntimeSync } from "../omp/runtime-check";
 import { formatLedgerErrorDetail } from "../store/sqlite-error";
@@ -195,8 +195,11 @@ function drainOrphanedGate(
 	if (heartbeat.draining !== true) return gate(name, false, "draining=0");
 	const holder = lockText === undefined ? undefined : parseApplyLock(lockText);
 	if (holder === undefined) return gate(name, false, lockText === undefined ? "apply=none" : "apply_lock=unreadable");
-	if (holderAlive(holder.pid, holder.bootId, isAlive)) return gate(name, false, `apply=${holder.stamp} running`);
 	const startedAt = Date.parse(holder.startedAt);
+	// A reused pid started after the lock was written, so it is not the holder (same check as apply-lock-wait).
+	const recordedStartedAt = Number.isNaN(startedAt) ? undefined : startedAt;
+	if (holderAlive(holder.pid, holder.bootId, isAlive, currentBootId(), recordedStartedAt))
+		return gate(name, false, `apply=${holder.stamp} running`);
 	const minutes = Number.isNaN(startedAt) ? undefined : Math.max(0, Math.floor((now - startedAt) / 60_000));
 	return gate(
 		name,
