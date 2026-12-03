@@ -38,15 +38,15 @@ function stateOf(ctx: DaemonContext, store: NonNullable<DaemonContext["store"]>)
 }
 
 /**
- * A home that already has turns in the ledger but never stored an onboarding cursor predates the flow: seed it done
- * once, so an established bot is not greeted as a first run on upgrade. A true first run has an empty ledger at
- * boot (the first inbound row arrives only after the daemon is up), so fresh homes still onboard. The check reuses
- * the existing per-state aggregate (one boot-time index scan, no rows loaded): `src/store/db.ts` is already at its
- * LOC limit, so no new Store method is added for it.
+ * A home that already has owner turns in the ledger but never stored an onboarding cursor predates the flow: seed
+ * it done once, so an established bot is not greeted as a first run on upgrade. A true first run has an empty
+ * ledger at boot (the first inbound row arrives only after the daemon is up), so fresh homes still onboard. Only
+ * the owner's own rows count: a peer bot's chatter or an injected handoff row is not the owner talking. The check
+ * is one boot-time aggregate, no rows loaded.
  */
 export function seedEstablishedOnboarding(store: DaemonStore, log: Logger): void {
 	if (store.getCursor(ONBOARDING_CURSOR) !== undefined) return;
-	if (!Object.values(store.countInboundByState()).some((n) => n > 0)) return;
+	if (store.countOwnerInbound() === 0) return;
 	writeState(store, { phase: "done", tools: {} });
 	log.info("onboarding_seeded_done", {});
 }

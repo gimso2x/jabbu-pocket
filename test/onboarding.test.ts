@@ -228,6 +228,15 @@ describe("state machine", () => {
 		expect(stateOf().tools.calendar).toMatchObject({ answer: "allowed" });
 	});
 
+	test("r46 F1: consent evidence reads only the newest rows after start, not the whole history", async () => {
+		await call({ op: "start" });
+		for (let i = 0; i < 150; i++) says(`msg-${String(i).padStart(3, "0")}`);
+		// the oldest message is past the bounded newest-100 window: it no longer carries a record
+		await refused({ op: "consent", reply: "yes", message: "msg-000" });
+		await call({ op: "consent", reply: "yes", message: "msg-149" });
+		expect(stateOf().consent?.message).toBe("msg-149");
+	});
+
 	test("AC-3: a new run does not reuse an answer typed before it started", async () => {
 		await call({ op: "start" });
 		says("네");
@@ -464,6 +473,33 @@ describe("daemon: prompt line, tools and the read-only guard", () => {
 		const made = await boot(home.config);
 		expect(made.floorsSurfaceFor(ORIGIN).onboarding).toBeUndefined();
 		expect(JSON.parse(made.store.getCursor(ONBOARDING_CURSOR) ?? "")).toMatchObject({ phase: "done" });
+	});
+
+	test("r46 F7: peer-bot and injected rows alone do not seed an established home done", async () => {
+		const seed = openStore({
+			path: join(home.dir, "jabbu.db"),
+			clock: { now: () => Date.now() },
+			timezone: "Asia/Seoul",
+			redact: (text) => text,
+		});
+		const CHANNEL_ORIGIN = "discord/ch/700000000000000001";
+		seed.ensureOrigin(CHANNEL_ORIGIN, join(home.dir, "sessions", "e0"));
+		seed.recordInbound({
+			originKey: CHANNEL_ORIGIN,
+			platformMessageId: "p0",
+			textRef: "피어 봇 글",
+			peerUserId: "1569531887364349952",
+		});
+		seed.recordInbound({
+			originKey: CHANNEL_ORIGIN,
+			platformMessageId: "i0",
+			textRef: "핸드오프 주입",
+			injected: true,
+		});
+		seed.close();
+		const made = await boot(home.config);
+		expect(made.store.getCursor(ONBOARDING_CURSOR)).toBeUndefined();
+		expect(made.floorsSurfaceFor(ORIGIN).onboarding).toContain("첫 실행");
 	});
 
 	test("AC-5: a FIFO owner.md does not hang the first-run line", async () => {
