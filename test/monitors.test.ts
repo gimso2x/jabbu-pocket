@@ -1052,8 +1052,13 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		}
 		return promise;
 	};
-	/** Resolves once `pid` is gone (polls: a process's death has no watchable event). */
+	/** Resolves once `pid` is reaped (kill → ESRCH). A zombie still answers kill(pid, 0), so this also waits out the
+	 * node's own SIGCHLD handling: once the leader is reaped its exit code is captured, and a stop() landing after
+	 * cannot turn the run into an abort. The caller's test timeout bounds the wait. */
 	const processGone = (pid: number): Promise<void> => {
+		// pid 0 would make kill(pid, 0) probe the whole process group, which never reports ESRCH: the poll below
+		// would hang to the test timeout instead of waiting out one process.
+		if (!Number.isInteger(pid) || pid <= 0) throw new Error(`processGone: not a real pid: ${pid}`);
 		const { promise, resolve } = Promise.withResolvers<void>();
 		const check = () => {
 			try {
@@ -1066,6 +1071,17 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		};
 		check();
 		return promise;
+	};
+	/** Reads the pid the script wrote. `echo $$ > f` creates f empty and writes it a moment later, and the watch
+	 * fires on creation: reading at first sight can return "" (and Number("") === 0). Poll until the content
+	 * parses to a real pid. The caller's test timeout bounds the wait. */
+	const readScriptPid = async (pidFile: string): Promise<number> => {
+		for (;;) {
+			const pid = Number(readFileSync(pidFile, "utf8").trim());
+			if (Number.isInteger(pid) && pid > 0) return pid;
+			// sleep-ok: the content lands after the creating watch event; no second event covers it
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
 	};
 	/** Exits 0 at once from its second run on; the first run writes its pid to $1 and blocks until $2 (a FIFO) is written. */
 	const BLOCKING =
@@ -1401,8 +1417,9 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 	test("a command that fails on its own while stop() lands is a failure, not an abort: no re-run on restart", async () => {
 		// Exits 1 at once but leaves a background sleeper holding stdout open, so `runScript` is still
 		// awaiting its stream-drain grace when `stop()` lands — the race the abort check must get right.
-		// The script reports its own pid: syncing on a marker file races the `exit 1` (the file is
-		// visible before the process dies), so wait for the process itself to be gone.
+		// The script reports its own pid: syncing on the pid file alone races the `exit 1` twice over — the
+		// file is visible (even non-empty) before the process dies, and the creating watch event can beat the
+		// write — so read a real pid out of it, then wait for the process itself to be gone.
 		const prefix = join(dir, "fail");
 		const monitor = commandMonitor('#!/bin/sh\necho $$ > "$1.pid"\n(sleep 5 &)\necho boom >&2\nexit 1\n', {
 			args: [prefix],
@@ -1410,7 +1427,11 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		clock.advance(MINUTE);
 		await scheduler.tick();
 		await fileAppears(`${prefix}.pid`);
-		await processGone(Number(readFileSync(`${prefix}.pid`, "utf8").trim()));
+		await processGone(await readScriptPid(`${prefix}.pid`));
+		// The reap and the `exit`/`close` handlers are queued together; let them run so the drain grace — not
+		// the abort's kill — is what the stop() below races.
+		await new Promise((resolve) => setImmediate(resolve));
+		await new Promise((resolve) => setImmediate(resolve));
 		scheduler.stop();
 		await scheduler.idle();
 		const [event] = store.monitors.listEvents({ monitorId: monitor.id });
