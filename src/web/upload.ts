@@ -154,13 +154,36 @@ async function readBoundedBody(request: Request, maxBytes: number, readTimeoutMs
 	return out;
 }
 
-/** True when the bytes start with an `<svg` root (after an optional XML declaration). */
-function looksLikeSvg(bytes: Uint8Array): boolean {
+/** True when the bytes start with an `<svg` root (after an optional XML declaration, comments, or DOCTYPE). */
+export function looksLikeSvg(bytes: Uint8Array): boolean {
 	const head = new TextDecoder()
-		.decode(bytes.subarray(0, 1024))
+		.decode(bytes.subarray(0, 8192))
 		.replace(/^\uFEFF/, "")
 		.trimStart();
-	return head.startsWith("<svg") || (head.startsWith("<?xml") && head.includes("<svg"));
+	let rest = head;
+	for (;;) {
+		const trimmed = rest.trimStart();
+		if (trimmed.startsWith("<!--")) {
+			const end = trimmed.indexOf("-->");
+			if (end === -1) return false;
+			rest = trimmed.slice(end + 3);
+			continue;
+		}
+		if (trimmed.startsWith("<?")) {
+			const end = trimmed.indexOf("?>");
+			if (end === -1) return false;
+			rest = trimmed.slice(end + 2);
+			continue;
+		}
+		if (/^<!doctype/i.test(trimmed)) {
+			const subset = trimmed.indexOf("[");
+			const end = subset === -1 ? trimmed.indexOf(">") : trimmed.indexOf(">", trimmed.indexOf("]", subset));
+			if (end === -1) return false;
+			rest = trimmed.slice(end + 1);
+			continue;
+		}
+		return trimmed.startsWith("<svg");
+	}
 }
 
 function writeAtomicUpload(root: string, name: string, mime: string, bytes: Uint8Array): UploadedWebFile {
