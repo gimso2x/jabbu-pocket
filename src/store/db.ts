@@ -35,7 +35,7 @@ import type { ApprovalDetail, ApprovalInput, AutoChoiceInput, ExpiredApproval } 
 import { TaskLedger } from "../tasks/ledger";
 import { type CardAnswerVerdict, insertCardAnswer, judgeCardAnswer } from "./card-answers";
 import { type DeliveryConflict, DeliveryConflictTracker, sha12 } from "./db-delivery-conflict";
-import { applyDeliveryFacts, listAmbiguousDeliveries } from "./db-delivery-facts";
+import { applyDeliveryFacts, listAmbiguousDeliveries, markExpiredHanded } from "./db-delivery-facts";
 import { bumpEpoch } from "./db-epoch";
 import { migrateSchema } from "./db-migrate";
 import {
@@ -235,7 +235,7 @@ export class Store {
 	readonly deliveryConflicts: DeliveryConflictTracker;
 	private logChannels: LogChannels = {};
 	private alertChannels: LogChannels = {};
-	/** Rows `sweepExpired` expired that no adapter took yet (`takeExpired`); memory only, like the statuses they end. Re-seeded from `expired` rows at open, so a restart before any pump took them does not lose their status finish. */
+	/** Rows `sweepExpired` expired that no adapter took yet (`takeExpired`); taking one marks it in the ledger (`expired_handed_at`), so a restart hands it over no more. Re-seeded from untaken `expired` rows at open, so a restart before any pump took them does not lose their status finish. */
 	private expiredUnfinished: DeliveryRow[] = [];
 	private peerCallPolicy: PeerCallPolicy | undefined;
 
@@ -296,10 +296,11 @@ export class Store {
 		this.deliveryConflicts = new DeliveryConflictTracker(this.db, this.hooks.onDeliveryConflict);
 		stampSchemaVersion(this.db);
 		this.recoveredInflight = this.recoverInflight();
-		// Already-`expired` rows re-join the hand-off (newest 200, like the trim); a restart must not lose their finish.
-		this.expiredUnfinished = this.selectDeliveries("state = 'expired' ORDER BY delivery_id", []).slice(
-			-EXPIRED_HANDOFF_MAX,
-		);
+		// Already-`expired` rows never taken re-join the hand-off (newest 200, like the trim); a restart must not lose their finish.
+		this.expiredUnfinished = this.selectDeliveries(
+			"state = 'expired' AND expired_handed_at IS NULL ORDER BY delivery_id DESC LIMIT ?",
+			[EXPIRED_HANDOFF_MAX],
+		).reverse();
 	}
 
 	close(): void {
@@ -1693,9 +1694,9 @@ export class Store {
 
 	/** The rows `sweepExpired` expired whose thread ref posts to `platform` (all without one), each handed over once. */
 	takeExpired(platform?: ChatPlatform): DeliveryRow[] {
-		const taken = this.expiredUnfinished.filter(
-			(row) => platform === undefined || platformOfThreadRef(row.threadRef) === platform,
-		);
+		const forPlatform = (row: DeliveryRow) => platform === undefined || platformOfThreadRef(row.threadRef) === platform;
+		const taken = this.expiredUnfinished.filter(forPlatform);
+		markExpiredHanded(this.db, taken, this.clock.now());
 		this.expiredUnfinished = this.expiredUnfinished.filter((row) => !taken.includes(row));
 		return taken;
 	}
