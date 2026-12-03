@@ -1,6 +1,10 @@
-// R34 F3: a reply that arrives after the ledger deadline but while the waiter is still alive must be
-// dropped, not routed as a fresh owner instruction. Before the fix `replyApproval`'s refusal fell through
-// to the route fallback, which is only meant for the no-live-waiter restart case (pinned by AC-6).
+// R34 F3: a reply that arrives after the ledger deadline but while the waiter is still alive.
+// R34 pinned it as dropped (`duplicate`): the route fallback was only meant for the no-live-waiter restart
+// case (pinned by AC-6). R43 F2 supersedes that pin: the reply is a genuine first-time owner message, not a
+// replay (true replays stay `duplicate` via `row.replyTs` / `choice.replies`), and dropping it silently loses
+// the owner's text. Routing hands it to the asking conversation as a normal owner message (queued behind the
+// parked turn, dispatched once the wait ends in timeout); the card itself stays unsettled, so nothing is
+// wrongly approved.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -70,7 +74,7 @@ function makeBroker(transport: DiscordTransport, timers: ApprovalTimers): Approv
 }
 
 describe("r34 F3: late reply with a live waiter", () => {
-	test("a reply past expiresAt but before the timer fires is dropped, not routed; the ask times out", async () => {
+	test("a reply past expiresAt but before the timer fires is routed, not dropped; the ask times out", async () => {
 		const transport = new CardTransport();
 		const timers = new ManualTimers();
 		const broker = makeBroker(transport, timers);
@@ -89,7 +93,10 @@ describe("r34 F3: late reply with a live waiter", () => {
 
 		// Past the ledger deadline (expiresAt = 1_000 + 5_000) with the waiter's timer still unfired.
 		now = 7_000;
-		expect(broker.handleCardReply({ approvalId, ts: "9.9", text: "해줘" })).toEqual({ kind: "duplicate" });
+		expect(broker.handleCardReply({ approvalId, ts: "9.9", text: "해줘" })).toEqual({
+			kind: "route",
+			originKey: origin.originKey,
+		});
 		expect(finished).toBe(false);
 		expect(store.getApproval(approvalId)?.status).toBe("pending");
 
