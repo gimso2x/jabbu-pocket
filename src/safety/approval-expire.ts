@@ -34,9 +34,9 @@ export class ExpiryRetryQueue {
 }
 
 /**
- * Edits one card (`channel:ts`); false (logged under `event`) when the platform
- * refuses it. The shared edit for the expiry sweep and for redraws, so a retry
- * rewrites exactly what the sweep would have written.
+ * Edits one card (`channel:ts`); false (logged under `event`) when the platform refuses it or the channel has no
+ * port — a bad ref is a per-card failure, never an aborted sweep. The shared edit for the expiry sweep and for
+ * redraws, so a retry rewrites exactly what the sweep would have written.
  */
 export async function editCardRef(
 	portFor: (channel: string) => ChannelPort,
@@ -46,8 +46,8 @@ export async function editCardRef(
 	event = "approval_expire_card_failed",
 ): Promise<boolean> {
 	const [channel = "", ts = ""] = ref.split(":");
-	const port = portFor(channel);
 	try {
+		const port = portFor(channel);
 		await port.edit({ platform: port.platform, conversationId: channel, messageId: ts }, message);
 		return true;
 	} catch (error) {
