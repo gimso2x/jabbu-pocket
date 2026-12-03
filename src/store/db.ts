@@ -129,7 +129,6 @@ const OWNER_SAID_SQL =
 	"SELECT * FROM inbound WHERE origin_key = ? AND peer_user_id IS NULL AND created_at > ? ORDER BY inbound_id DESC LIMIT ?";
 
 const OWNER_INBOUND_COUNT_SQL = "SELECT COUNT(*) AS n FROM inbound WHERE peer_user_id IS NULL AND injected = 0";
-
 /** Per-state delivery row counts (`GROUP BY`). */
 const DELIVERY_COUNT_SQL = "SELECT state, COUNT(*) AS n FROM deliveries GROUP BY state";
 

@@ -627,9 +627,7 @@ export class LaneManager {
 						);
 					if (threadOpened) await this.#archiveThreadOf(rootRef, "start");
 				}
-				// A refused or failed start leaves no worktree and no branch behind. The original start error is
-				// what the user sees, but a cleanup failure is logged: a leftover worktree would otherwise
-				// accumulate with no trail back to the failed start.
+				// A failed start leaves no worktree or branch; the start error is shown, a cleanup failure logged.
 				if (created)
 					await this.#ops
 						.removeWorktree({ repo, worktree, branch })
@@ -706,8 +704,7 @@ export class LaneManager {
 		const { store, clock } = this.#deps;
 		if (lane.meta.ownerQuestion !== undefined) store.patchLane(lane.name, undefined, { ownerQuestion: undefined });
 		const closedAs = lane.status === "closed" ? classifyClosedLaneMessage(text, lane.meta.land?.state) : undefined;
-		// `머지해`/`폐기해` are settled by the caller (`requestLand`, `discard`), and a lane whose worktree is gone
-		// (`reopenRefusal`) cannot be reopened: neither changes the lane here.
+		// `머지해`/`폐기해` are settled by the caller; a lane without its worktree cannot reopen: no change here.
 		if (closedAs === "land" || closedAs === "discard" || closedAs === "pr") return;
 		if (closedAs === "question") store.patchLane(lane.name, { event: "owner_question" }, {});
 		else if (closedAs === "reopen") {
@@ -853,10 +850,8 @@ export class LaneManager {
 		log.info("lane_resumed", { lane: name, to: back, by });
 		await this.#sync(resumed, "transition");
 		await this.#deps.resumePending(lane.originKey);
-		// The resume word itself follows the held messages; a freeze holds it like any other steer. A terminal hand-back
-		// sends none: the owner's terminal turns are already in the session, and the next message starts the next turn.
-		// Neither does a pending claim: the lane said it was done, and a nudge there would start a turn the verdict
-		// does not need.
+		// The resume word follows the held messages (a freeze holds it). A terminal hand-back sends none (its turns are
+		// in the session), nor does a pending claim (a nudge would start a turn the verdict does not need).
 		const frozen = this.#deps.frozen?.() !== undefined;
 		let steerSent = true;
 		if (frozen) log.warn("lane_send_held_frozen", { lane: name });
@@ -1268,8 +1263,7 @@ export class LaneManager {
 				store.patchLane(name, { event: "verify_unavailable", detail: String(error) }, {});
 				return { text: DEFERRED_REPLY };
 			}
-			// The owner may have answered (back to working) or the lane claimed again while git ran: that claim is void,
-			// and a newer claim is judged by the `finally` below.
+			// An owner answer or a new claim while git ran voids this claim; a newer one is judged in `finally`.
 			const superseded = this.#claimSuperseded(lane);
 			if (superseded !== undefined) return superseded;
 			if (!result.ok) return this.#heldByFreeze(name, fromTick) ?? (await this.#notDone(lane, result.reasons));
@@ -1466,8 +1460,7 @@ export class LaneManager {
 			store.patchLane(lane.name, { event: "checks_unavailable", detail: String(error) }, {});
 			return { text: DEFERRED_REPLY };
 		}
-		// The owner may have answered (back to working) while the checks ran, and the lane may even have claimed again:
-		// either way this claim is void.
+		// An owner answer (back to working) or a new claim while the checks ran voids this claim.
 		const superseded = this.#claimSuperseded(lane);
 		if (superseded !== undefined) return superseded;
 		if (reasons.length > 0) return this.#heldByFreeze(lane.name, fromTick) ?? (await this.#notDone(lane, reasons));
@@ -1698,8 +1691,7 @@ export class LaneManager {
 			if (skipped !== undefined && !auto)
 				log.info("lane_autoland_skipped", { lane: name, reasons: skipped.join(" | ") });
 			if (!auto) return;
-			// The owner's `멈춰` may have landed while the card went up: the merge then stays with the owner, and the
-			// card that promised an auto-merge asks instead.
+			// A `멈춰` that landed while the card went up keeps the merge with the owner: the card asks instead.
 			const held = current.meta.land?.autoLandHeld;
 			if (held === undefined) await this.requestLand(name, "auto");
 			else await this.#editCard(current, cardTs, { kind: "ask", ownerUserId: this.#ownerOf(current), skipped: [held] });
@@ -2061,9 +2053,7 @@ export class LaneManager {
 		const by = land.requestedBy ?? "owner";
 		const policy = this.#deps.autoLandPolicy?.();
 		const matched = policy !== undefined && (await this.#repoMatches(repo, policy.repos));
-		// An auto-merge is judged once more right before git runs (the receipt, a hold or a freeze may have changed);
-		// the owner's request is not — the owner is the reviewer then. `taskAutoLand` switched off since the landing was
-		// booked withdraws it too.
+		// An auto-merge (not the owner's request) is re-judged before git runs; `taskAutoLand` off withdraws it too.
 		if (by === "auto") {
 			await primeGateChanges(lane.meta);
 			const blockers =
@@ -2562,8 +2552,7 @@ export class LaneManager {
 						remote: target.value.remote,
 						sha,
 						at: this.#deps.clock.now(),
-						// A publish (or a republish after `!reopen`) starts the pr-watch afresh: the first pass is a baseline,
-						// and an earlier `!prwatch off` does not outlive it.
+						// A (re)publish restarts the pr-watch: a fresh baseline, an earlier `!prwatch off` dropped.
 						watch: undefined,
 						watchOff: undefined,
 					},
@@ -3270,9 +3259,8 @@ export class LaneManager {
 			await this.#showResult(await this.#sync(closeLaneTreeGone(store, lane), "transition"), false);
 			return;
 		}
-		// Read again: the owner may have written in the thread (back to working) or the lane claimed again meanwhile.
-		// A landing that started during the git checks holds the lane in #landing while its land state still reads
-		// "pending", so the set is re-checked too — patching landed here would fight its merge and worktree removal.
+		// Read again: an owner message or a new claim may have come meanwhile. A landing started during the checks
+		// holds the lane in #landing while its state reads "pending", so the set is re-checked (no landed patch here).
 		const current = store.getLane(name);
 		if (
 			current === undefined ||
