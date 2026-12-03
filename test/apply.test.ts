@@ -19,7 +19,7 @@ import { waitForDrain } from "../src/cli/drain";
 import { doctorCommand } from "../src/cli/index";
 import { checkCodeRollbackJournal } from "../src/daemon/doctor";
 import type { SweepHeartbeat } from "../src/daemon/heartbeat";
-import { startIpcServer } from "../src/daemon/ipc";
+import { IpcNoResponse, startIpcServer } from "../src/daemon/ipc";
 import { currentBootId } from "../src/daemon/lock";
 import { RESTART_CUT_FILE } from "../src/daemon/recovery";
 import {
@@ -109,6 +109,14 @@ interface World {
 	/** `drain_cut` requests the daemon got; each one writes the cut record as the daemon would. */
 	drainCuts: unknown[];
 	drainCutResponse: unknown;
+	/** `drain_cut` throws this after writing the cut file (a lost reply after the daemon did the work). */
+	drainCutError: unknown;
+	/** `drain_cut_status` requests the daemon got. */
+	drainCutStatuses: unknown[];
+	/** `drain_cut_status` answers this instead of deriving from the cut file; undefined = derive. */
+	drainCutStatusResponse: unknown;
+	/** `drain_cut_status` throws this. */
+	drainCutStatusError: unknown;
 	/** Whether a restart yields a freshly started daemon (lock startedAt after the restart). */
 	restartMakesFreshDaemon: boolean;
 	lockStartedAt: number | undefined;
@@ -154,6 +162,10 @@ function makeWorld(): World {
 		drainCancels: 0,
 		drainCuts: [],
 		drainCutResponse: { ok: true, opRefs: 1, approvals: 1 },
+		drainCutError: undefined,
+		drainCutStatuses: [],
+		drainCutStatusResponse: undefined,
+		drainCutStatusError: undefined,
 		restartMakesFreshDaemon: true,
 		lockStartedAt: T0 - 3_600_000,
 		heartbeat: undefined,
@@ -275,8 +287,28 @@ function makeDeps(world: World, over: Partial<ApplyDeps> = {}): ApplyDeps {
 			if (op === "drain_cancel") world.drainCancels += 1;
 			if (op === "drain_cut") {
 				world.drainCuts.push(request);
-				writeFileSync(join(home, RESTART_CUT_FILE), '{"at":0,"applyStamp":"x","opRefs":[]}', { mode: 0o600 });
+				const stamp = (request as { applyStamp: string }).applyStamp;
+				writeFileSync(join(home, RESTART_CUT_FILE), JSON.stringify({ at: 0, applyStamp: stamp, opRefs: [] }), {
+					mode: 0o600,
+				});
+				if (world.drainCutError !== undefined) throw world.drainCutError;
 				return world.drainCutResponse;
+			}
+			if (op === "drain_cut_status") {
+				world.drainCutStatuses.push(request);
+				if (world.drainCutStatusError !== undefined) throw world.drainCutStatusError;
+				if (world.drainCutStatusResponse !== undefined) return world.drainCutStatusResponse;
+				const stamp = (request as { applyStamp: string }).applyStamp;
+				let cut: unknown = null;
+				try {
+					const parsed = JSON.parse(readFileSync(join(home, RESTART_CUT_FILE), "utf8")) as {
+						applyStamp?: unknown;
+					};
+					if (parsed.applyStamp === stamp) cut = { applyStamp: stamp, opRefs: 0, approvals: 1 };
+				} catch {
+					// No cut file (or unreadable): no cut for this stamp.
+				}
+				return { ok: true, cut };
 			}
 			return { ok: true, status: {} };
 		},
@@ -1920,6 +1952,59 @@ describe("runApply drain cut (--cut-after)", () => {
 		expect(drain).toMatchObject({ name: "drain", ok: false });
 		expect(drain?.detail).toContain("drain_cut refused");
 		expect(drain?.detail).toContain("drain cancelled");
+		expect(world.drainCancels).toBe(1);
+		expect(restartCommands(world)).toHaveLength(0);
+	});
+
+	test("a drain_cut whose reply is lost still restarts when drain_cut_status confirms the cut (r45 F1)", async () => {
+		const world = makeWorld();
+		world.drainCutError = new IpcNoResponse("ipc timeout after 30000ms");
+		let recordAtRestart = false;
+		world.onRestart = () => {
+			recordAtRestart = existsSync(join(home, RESTART_CUT_FILE));
+		};
+		const { exitCode, receipt } = await runApply({ ...base, cutAfterMin: 1 }, makeDeps(world, busyDrain(world)));
+		expect(exitCode).toBe(0);
+		const drain = readReceipt(receipt).steps.find((s) => s.name === "drain");
+		expect(drain).toMatchObject({
+			ok: true,
+			detail: "cut=true turns=1 hostTools=0 approvals=1 (drain_cut reply lost; cut confirmed)",
+		});
+		expect(world.drainCutStatuses).toEqual([{ op: "drain_cut_status", applyStamp: base.stamp }]);
+		expect(world.drainCancels).toBe(0);
+		expect(restartCommands(world)).toHaveLength(1);
+		expect(recordAtRestart).toBe(true);
+		expect(existsSync(join(home, RESTART_CUT_FILE))).toBe(false);
+	});
+
+	test("a lost drain_cut reply with no cut for this stamp still ends like a timeout (r45 F1)", async () => {
+		const world = makeWorld();
+		world.drainCutError = new IpcNoResponse("ipc timeout after 30000ms");
+		world.drainCutStatusResponse = { ok: true, cut: null };
+		const { exitCode, receipt } = await runApply({ ...base, cutAfterMin: 1 }, makeDeps(world, busyDrain(world)));
+		expect(exitCode).toBe(1);
+		const drain = receipt.steps.at(-1);
+		expect(drain).toMatchObject({ name: "drain", ok: false });
+		expect(drain?.detail).toContain("drain_cut failed");
+		expect(drain?.detail).toContain("drain cancelled");
+		expect(world.drainCutStatuses).toHaveLength(1);
+		expect(world.drainCancels).toBe(1);
+		expect(restartCommands(world)).toHaveLength(0);
+		// The cut was written but never confirmed, so the file stays for recovery's 3-hour expiry.
+		expect(existsSync(join(home, RESTART_CUT_FILE))).toBe(true);
+	});
+
+	test("a lost drain_cut reply with a failing status query still ends like a timeout (r45 F1)", async () => {
+		const world = makeWorld();
+		world.drainCutError = new IpcNoResponse("ipc timeout after 30000ms");
+		world.drainCutStatusError = new Error("socket gone");
+		const { exitCode, receipt } = await runApply({ ...base, cutAfterMin: 1 }, makeDeps(world, busyDrain(world)));
+		expect(exitCode).toBe(1);
+		const drain = receipt.steps.at(-1);
+		expect(drain).toMatchObject({ name: "drain", ok: false });
+		expect(drain?.detail).toContain("drain_cut failed");
+		expect(drain?.detail).toContain("drain cancelled");
+		expect(world.drainCutStatuses).toHaveLength(1);
 		expect(world.drainCancels).toBe(1);
 		expect(restartCommands(world)).toHaveLength(0);
 	});
