@@ -77,6 +77,18 @@ export function summarizeMonitors(rows: MonitorRow[]): MonitorsStatus {
 	}
 	return { count: rows.length, next: next === null ? null : { name: next.name, at: new Date(next.at).toISOString() } };
 }
+export function summarizeMonitorRows(rows: MonitorSql[]): MonitorsStatus {
+	const readable = rows.flatMap((raw) => {
+		try {
+			const row = toMonitor(raw);
+			nextFireOf(row);
+			return [row];
+		} catch {
+			return [];
+		}
+	});
+	return { ...summarizeMonitors(readable), count: rows.length }; // a bad row counts, without next fire (like gates)
+}
 
 const emptyInbound = () => ({ pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 });
 
@@ -144,7 +156,7 @@ export function buildStatus(
 		origins,
 		ledger: ledgerFrom(deliveryCounts),
 		inbound,
-		monitors: summarizeMonitors(store.monitors.listMonitors()),
+		monitors: summarizeMonitorRows(store.listMonitorRows()),
 		openGates,
 	};
 }
@@ -220,18 +232,7 @@ function readCoreCounts(db: Database): Pick<StatusReport, "inbound" | "ledger" |
 function readMonitorsStatus(db: Database): MonitorsStatus {
 	try {
 		const rows = db.query("SELECT * FROM monitors ORDER BY created_at, id").all() as MonitorSql[];
-		// A bad row still counts as a monitor without next fire, matching `gates`.
-		const readable: MonitorRow[] = [];
-		for (const raw of rows) {
-			try {
-				const row = toMonitor(raw);
-				nextFireOf(row);
-				readable.push(row);
-			} catch {
-				// counted below, not scheduled
-			}
-		}
-		return { ...summarizeMonitors(readable), count: rows.length };
+		return summarizeMonitorRows(rows);
 	} catch (error) {
 		if (error instanceof Error && /no such table/.test(error.message)) return { count: 0, next: null };
 		throw error;
