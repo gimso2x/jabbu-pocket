@@ -88,8 +88,7 @@ export function summarizeMonitorRows(rows: MonitorSql[]): MonitorsStatus {
 			return [];
 		}
 	});
-	// A bad row still counts (enabled only) without next fire, matching `gates`.
-	return { ...summarizeMonitors(readable), count: rows.filter((raw) => raw.enabled !== 0).length };
+	return { ...summarizeMonitors(readable), count: rows.filter((raw) => raw.enabled !== 0).length }; // bad rows count too
 }
 
 const emptyInbound = () => ({ pending: 0, dispatched: 0, answered: 0, failed_notified: 0, discarded: 0, uncertain: 0 });
@@ -193,8 +192,7 @@ export function readStatusFromDb(
 			openGates: gates.some((gate) => gate.name === "ledger_unreadable")
 				? gates
 				: [{ name: "ledger_unreadable", detail: formatLedgerErrorDetail(error) }, ...gates],
-			// hostSessions reads /proc, not the ledger, so it belongs here too.
-			hostSessions: hostSessionsInfo(gateOptions.hostSessionCeiling),
+			hostSessions: hostSessionsInfo(gateOptions.hostSessionCeiling), // reads /proc, not the ledger
 			log: logHealth(dirname(dbPath)),
 			...frozenField(dirname(dbPath)),
 		};

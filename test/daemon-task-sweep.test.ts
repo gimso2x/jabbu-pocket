@@ -135,6 +135,7 @@ describe("daemon task sweep passes (r41 F2+F3)", () => {
 					checks.delete(check);
 					resolve();
 				};
+				// sleep-ok: failure deadline only; `check` resolves on the awaited state and clears it
 				const timer = setTimeout(() => {
 					checks.delete(check);
 					reject(new Error(`timed out; log so far:\n${lines.join("\n")}`));

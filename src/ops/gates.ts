@@ -377,8 +377,7 @@ export function collectGates(options: GatesOptions): Gate[] {
 		}),
 	);
 
-	// Discord only when configured. A stamp without the discord field cannot be read as health:
-	// a daemon that runs Discord always reports its gateway, so a missing field means nothing to judge.
+	// Discord only when configured. A stamp without the discord field is not health: a Discord daemon always reports it.
 	if (options.discordConfigured === true) {
 		if (heartbeat === undefined) gates.push(unknownGate("discord_disconnected", "stamp=missing"));
 		else if (heartbeat.discord === undefined) gates.push(unknownGate("discord_disconnected", "discord=missing"));
@@ -449,8 +448,7 @@ export function collectGates(options: GatesOptions): Gate[] {
 		const lastSign = columnExists(db, "inbound", "last_event_at")
 			? "COALESCE(last_event_at, dispatched_at)"
 			: "dispatched_at";
-		// Origins waiting on a live approval card. A card past `expires_at` (ms epoch) waits on nobody even while its
-		// row still reads `pending` (`expireStale` failing), so it exempts nothing.
+		// Origins waiting on a live approval card; one past `expires_at` (ms epoch) exempts nothing even if still `pending`.
 		const pendingApprovals =
 			tableExists(db, "approvals") && columnExists(db, "approvals", "origin_key")
 				? `SELECT origin_key FROM approvals WHERE status = 'pending' AND origin_key IS NOT NULL${

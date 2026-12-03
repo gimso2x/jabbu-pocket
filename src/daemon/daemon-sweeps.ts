@@ -75,10 +75,8 @@ export class GateSweep {
 					if (incident.notify && posted) this.#closeTold.delete(gate.name);
 					this.#gateStates.set(gate.name, { state: "open", alerted, closedSweeps: 0, pendingResolve: false });
 				} else if (previous?.state === "open") {
-					// A close after a quiet open stays quiet; a close after an alerted open reports the recovery —
-					// except the window gates, whose close only means the evidence aged out. Either way an alerted
-					// incident is resolved after the closed sweeps, so a window gate's row does not stay alerted.
-					// A failed close notice leaves the entry open so the next sweep retries instead of resolving.
+					// A close after a quiet open stays quiet; after an alerted open it reports the recovery — except window gates (evidence aged out).
+					// Either way the alerted incident resolves after the closed sweeps; a failed close notice keeps the entry open for a retry.
 					if (previous.alerted && !WINDOW_GATES.has(gate.name) && !this.#closeTold.has(gate.name)) {
 						if (!(await owner.adapter.postNotice(owner.channel, formatGateClosedNotice(gate)))) {
 							this.#ctx.log.warn("gate_close_notice_failed", { gate: gate.name });
@@ -96,8 +94,7 @@ export class GateSweep {
 						this.#ctx.log.info("gate_incident_resolved", { gate: gate.name });
 					}
 				} else {
-					// First observation after a restart is already closed: clear any leftover alerted row (no row = no-op).
-					// A window gate too: it only closes once its evidence window passed without a recurrence.
+					// First observation after a restart is already closed (window gates too): clear any leftover alerted row (no row = no-op).
 					store.resolveAlertIncidents(`gate:${gate.name}`);
 					this.#ctx.log.info("gate_incident_resolved", { gate: gate.name, reason: "closed_at_boot" });
 					this.#gateStates.set(gate.name, { state: "closed", alerted: false, closedSweeps: 1, pendingResolve: false });
@@ -148,16 +145,14 @@ export class PendingDispatchSweep {
 		const store = this.#ctx.store;
 		const router = this.#ctx.router;
 		if (interval <= 0 || store === undefined || router === undefined) return;
-		// A restart drain holds pending rows on purpose (`resumePending` returns at once), so a retry would count a
-		// deliberate wait as a failure and alert the owner; `setDraining(false)` dispatches them itself.
+		// A restart drain holds pending rows on purpose (a retry would alert on a deliberate wait); `setDraining(false)` dispatches them.
 		if (router.draining) return;
 		const now = this.#ctx.clock.now();
 		const pending = store.listInbound({ state: "pending" });
 		// The (cached) freeze probe is read only when a freeze could matter: an autonomous row waits or one was held.
 		const held = this.frozenHeldOrigins.size > 0 || pending.some((row) => isAutonomousRow(row.originKey, row));
 		const frozen = held && this.#ctx.frozen() !== undefined;
-		// A freeze holds autonomous rows on purpose: no retry, no failure count, no `dispatch:` incident. The origins
-		// that had any resume at once (no age wait) in the first sweep after the unfreeze.
+		// A freeze holds autonomous rows on purpose (no retry, count or incident); their origins resume at once after the unfreeze.
 		if (frozen) this.noteFrozenHeld(pending);
 		const released = frozen ? new Set<string>() : new Set(this.frozenHeldOrigins);
 		// Old enough (or released by the unfreeze), and not an autonomous row a freeze still holds.
