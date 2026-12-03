@@ -14,6 +14,7 @@ import { localDay } from "../time";
 import { APPLY_LOCK_FILE, parseApplyLock } from "./apply-lock";
 import { readStamp } from "./backup";
 import { readFreeze, readUnfrozenAt } from "./freeze";
+import { type HeartbeatObserver, sweepStalledGate } from "./heartbeat-clock";
 import { HERDR_HEALTH_STALE_MS, HERDR_UNREACHABLE_AFTER, readHerdrHealth } from "./herdr-health";
 import {
 	type DiskView,
@@ -48,7 +49,6 @@ import {
 	MONITOR_OVERDUE_MS,
 	ORIGIN_SILENT_MS,
 	SOCKET_DOWN_MS,
-	SWEEP_STALLED_MS,
 	TURNS_FAILING_THRESHOLD,
 	TURNS_FAILING_WINDOW_MS,
 } from "./gate-thresholds";
@@ -93,6 +93,10 @@ export interface GatesOptions {
 	dailyCap?: { usd: number; timezone: string };
 	/** Host-wide omp session ceiling (`hostSessionCeiling`, resolved default 8): no gate of its own, a start-gate input the status views carry along. */
 	hostSessionCeiling?: number;
+	/** Optional stateful observer for wall-clock-jump-tolerant `sweep_stalled` checks across sweeps. */
+	heartbeatObserver?: HeartbeatObserver | undefined;
+	/** Test seam: monotonic clock reading (ms) paired with `heartbeatObserver`. */
+	monoNow?: number | undefined;
 }
 
 /** The part of {@link GatesOptions} config.json decides. */
@@ -363,18 +367,12 @@ export function collectGates(options: GatesOptions): Gate[] {
 
 	// Filesystem-based like backup_age: reports even with an unreadable ledger. No stamp ever (fresh install) is unknown, the "cannot judge" stance, not health.
 	const heartbeat = readSweepHeartbeat(homeDir);
-	if (heartbeat === undefined) {
-		gates.push(unknownGate("sweep_stalled", "stamp=missing"));
-	} else {
-		const beatAge = now - heartbeat.ts.getTime();
-		if (beatAge < -BACKUP_FUTURE_TOLERANCE_MS) {
-			gates.push(gate("sweep_stalled", true, "ts_in_future"));
-		} else {
-			gates.push(
-				gate("sweep_stalled", beatAge > SWEEP_STALLED_MS, `seconds=${Math.max(0, Math.round(beatAge / 1000))}`),
-			);
-		}
-	}
+	gates.push(
+		sweepStalledGate(homeDir, heartbeat, now, {
+			observer: options.heartbeatObserver,
+			monoNow: options.monoNow,
+		}),
+	);
 
 	// Discord only when configured. A stamp without the discord field cannot be read as health:
 	// a daemon that runs Discord always reports its gateway, so a missing field means nothing to judge.

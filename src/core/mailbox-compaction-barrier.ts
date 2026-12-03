@@ -1,0 +1,255 @@
+import type { Logger } from "../log";
+import { type OmpCompactResult, OmpDriverError, type OmpSessionDriver } from "../omp/driver";
+import { chargeSessionWindow } from "./mailbox-cost";
+import { type MailboxDeps, type MailboxHost, preview } from "./mailbox-types";
+import { parseCommand } from "./types";
+
+/** Consecutive unresolved pre-compaction attempts/overflows before stopping re-arms until clean turn or `/new`. */
+export const COMPACTION_BARRIER_MAX_UNRESOLVED = 2;
+
+export type CompactionBarrierArmResult = {
+	queued: boolean;
+	status: "armed" | "already_pending" | "in_flight" | "escalated";
+};
+
+/**
+ * Single pre-compaction barrier per origin session: caps pending pre-turn compaction requests at 1, skips when
+ * omp auto-compaction is already running, and escalates once after repeated unresolved overflow/compact failures.
+ */
+export class PreCompactionBarrier {
+	#pending: { reason: string; instructions?: string; armedAt: number } | undefined;
+	#inFlight = false;
+	#unresolved = 0;
+	#escalated = false;
+	#awaitingResolution = false;
+
+	get pending(): { reason: string; instructions?: string; armedAt: number } | undefined {
+		return this.#pending;
+	}
+
+	get inFlight(): boolean {
+		return this.#inFlight;
+	}
+
+	get unresolved(): number {
+		return this.#unresolved;
+	}
+
+	get escalated(): boolean {
+		return this.#escalated;
+	}
+
+	/** Arms at most one pending pre-compaction barrier for the next turn. */
+	arm(reason: string, now: number, instructions?: string): CompactionBarrierArmResult {
+		if (this.#escalated) return { queued: false, status: "escalated" };
+		if (this.#inFlight) return { queued: false, status: "in_flight" };
+		if (this.#pending !== undefined) return { queued: false, status: "already_pending" };
+		this.#pending = { reason, armedAt: now, ...(instructions === undefined ? {} : { instructions }) };
+		return { queued: true, status: "armed" };
+	}
+
+	/** Records a `context_overflow` turn failure: escalates if repeated after compaction, otherwise arms 1 barrier. */
+	noteOverflow(deps: Pick<MailboxDeps, "clock" | "log" | "originKey">): {
+		queued: boolean;
+		escalated: boolean;
+		status: string;
+	} {
+		const { clock, log, originKey } = deps;
+		if (this.#escalated) return { queued: false, escalated: true, status: "escalated" };
+		if (this.#awaitingResolution) {
+			this.#awaitingResolution = false;
+			this.#unresolved += 1;
+			if (this.#unresolved >= COMPACTION_BARRIER_MAX_UNRESOLVED) {
+				this.#escalated = true;
+				this.#pending = undefined;
+				log.warn("compaction_barrier_escalated", {
+					origin: originKey,
+					reason: "context_overflow",
+					unresolved: this.#unresolved,
+				});
+				return { queued: false, escalated: true, status: "escalated" };
+			}
+		}
+		const armed = this.arm("context_overflow", clock.now());
+		log.info(armed.queued ? "compaction_barrier_armed" : "compaction_barrier_coalesced", {
+			origin: originKey,
+			reason: "context_overflow",
+			status: armed.status,
+		});
+		return { queued: armed.queued, escalated: false, status: armed.status };
+	}
+
+	armWithLog(
+		reason: string,
+		deps: Pick<MailboxDeps, "clock" | "log" | "originKey">,
+		instructions?: string,
+	): CompactionBarrierArmResult {
+		const res = this.arm(reason, deps.clock.now(), instructions);
+		deps.log.info(res.queued ? "compaction_barrier_armed" : "compaction_barrier_coalesced", {
+			origin: deps.originKey,
+			reason,
+			status: res.status,
+		});
+		return res;
+	}
+
+	/** Tracks omp auto/manual compaction events so a queued barrier skips when auto-compaction already runs. */
+	observeEvent(eventType: string, markCacheCompacted: () => void): boolean | undefined {
+		if (eventType === "auto_compaction_start" || eventType === "manual_compaction_start") return true;
+		if (eventType === "auto_compaction_end") markCacheCompacted();
+		if (eventType === "auto_compaction_end" || eventType === "manual_compaction_end") return false;
+		return undefined;
+	}
+
+	markManualCompacted(): void {
+		this.#pending = undefined;
+		this.markTurnCompleted();
+	}
+
+	markTurnCompleted(): void {
+		this.#unresolved = 0;
+		this.#escalated = false;
+		this.#awaitingResolution = false;
+	}
+
+	reset(): void {
+		this.#inFlight = false;
+		this.markManualCompacted();
+	}
+
+	/** Consumes and runs at most one armed pre-compaction barrier before opening the next prompt. */
+	async runIfPending(
+		driver: OmpSessionDriver,
+		deps: MailboxDeps,
+		isAutoCompacting: () => boolean,
+		markCacheCompacted: () => void,
+	): Promise<"none" | "ran" | "skipped_auto" | "unsupported" | "failed" | "escalated"> {
+		const barrier = this.#pending;
+		if (barrier === undefined || this.#inFlight) return "none";
+		this.#pending = undefined;
+		const { originKey, clock, log } = deps;
+		if (isAutoCompacting()) {
+			log.info("compaction_barrier_skipped_auto", { origin: originKey, reason: barrier.reason });
+			return "skipped_auto";
+		}
+		this.#inFlight = true;
+		const startedAt = clock.now();
+		const leafBefore = await driver.leafId().catch(() => null);
+		try {
+			const result = await driver.compact(barrier.instructions);
+			markCacheCompacted();
+			this.#awaitingResolution = true;
+			log.info("compaction_barrier_done", {
+				origin: originKey,
+				reason: barrier.reason,
+				tokens_before: result.tokensBefore,
+			});
+			await chargeSessionWindow(deps, {
+				driver,
+				opRef: `precompact:${barrier.armedAt}`,
+				fallbackAfterEntryId: leafBefore,
+				from: startedAt,
+			});
+			return "ran";
+		} catch (error) {
+			return this.#handleFailure(error, barrier.reason, log, originKey);
+		} finally {
+			this.#inFlight = false;
+		}
+	}
+
+	#handleFailure(
+		error: unknown,
+		reason: string,
+		log: Logger,
+		originKey: string,
+	): "ran" | "unsupported" | "failed" | "escalated" {
+		const msg = error instanceof Error ? error.message : String(error);
+		if (/nothing to compact/i.test(msg)) {
+			this.#unresolved = 0;
+			log.info("compaction_barrier_noop", { origin: originKey, reason });
+			return "ran";
+		}
+		if (error instanceof OmpDriverError && /compact를 지원하지 않습니다/.test(error.message)) {
+			this.#unresolved = 0;
+			log.info("compaction_barrier_unsupported", { origin: originKey });
+			return "unsupported";
+		}
+		this.#unresolved += 1;
+		log.warn("compaction_barrier_failed", {
+			origin: originKey,
+			reason,
+			unresolved: this.#unresolved,
+			error: msg,
+		});
+		if (this.#unresolved < COMPACTION_BARRIER_MAX_UNRESOLVED) return "failed";
+		this.#escalated = true;
+		log.warn("compaction_barrier_escalated", {
+			origin: originKey,
+			reason,
+			unresolved: this.#unresolved,
+		});
+		return "escalated";
+	}
+}
+
+/**
+ * Coalesces contiguous pending `/compact-jabbu` command rows queued immediately after `afterRowId` so back-to-back
+ * compact commands share the single finished compaction instead of invoking `compact()` repeatedly.
+ */
+export function coalescePendingCompacts(
+	deps: Pick<MailboxDeps, "store" | "originKey" | "log">,
+	afterRowId: string,
+): number {
+	const { store, originKey, log } = deps;
+	if (store.getInbound(afterRowId)?.state !== "answered") return 0;
+	const rows = store.listInbound({ originKey });
+	const startIdx = rows.findIndex((row) => row.platformMessageId === afterRowId);
+	if (startIdx === -1) return 0;
+	let coalesced = 0;
+	for (const next of rows.slice(startIdx + 1)) {
+		if (next.state !== "pending") continue;
+		if (next.peerUserId !== null || parseCommand(next.textRef)?.kind !== "compact") break;
+		const opRef = `compact:${next.platformMessageId}`;
+		store.markDispatched(next.platformMessageId, { opRef, entryCursor: null });
+		store.recordAnswer({
+			originKey,
+			opRef,
+			threadRef: next.threadRef,
+			parts: ["🗜 이미 대기 중인 컨텍스트 압축에 합쳤습니다."],
+		});
+		coalesced += 1;
+		log.info("compaction_barrier_coalesced", { origin: originKey, id: next.platformMessageId, mergedInto: afterRowId });
+	}
+	return coalesced;
+}
+
+/** Handles `/compact-jabbu` when idle: compacts driver context, marks cache/barrier compacted, and charges usage. */
+export async function compactCommand(
+	host: MailboxHost,
+	instructions: string,
+	opRef: string,
+	threadRef: string,
+): Promise<string> {
+	const driver = await host.ensureDriver(threadRef);
+	const compactStartedAt = host.deps.clock.now();
+	// A dead child fails `compact()` next; otherwise the charge falls back to the `[compactStartedAt, now]` window.
+	const leafBefore = await driver.leafId().catch(() => null);
+	let result: OmpCompactResult;
+	try {
+		result = await driver.compact(instructions === "" ? undefined : instructions);
+	} catch (error) {
+		// omp refuses a short session ("Nothing to compact (session too small)"): an answer, not a failure.
+		if (error instanceof Error && /nothing to compact/i.test(error.message))
+			return "🗜 아직 압축할 만큼 대화가 길지 않습니다.";
+		// A driver without compaction (agy) refuses by name: tell the owner, a resend would not help.
+		if (error instanceof OmpDriverError && /compact를 지원하지 않습니다/.test(error.message))
+			return `🗜 ${error.message}.`;
+		throw error;
+	}
+	host.markCompacted();
+	host.deps.log.info("compacted", { origin: host.deps.originKey, tokens_before: result.tokensBefore });
+	await chargeSessionWindow(host.deps, { driver, opRef, fallbackAfterEntryId: leafBefore, from: compactStartedAt });
+	const summary = preview(result.summary);
+	return `🗜 컨텍스트를 압축했습니다 (압축 전 약 ${result.tokensBefore.toLocaleString("en-US")} 토큰).${summary === "" ? "" : `\n요약: ${summary}`}`;
+}

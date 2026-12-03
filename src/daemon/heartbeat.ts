@@ -17,13 +17,15 @@ export const EVENT_LOOP_WARN_MS = 5_000;
 const LOOP_RESOLUTION_MS = 20;
 
 export interface SweepHeartbeat {
-	/** Parsed from the stamp's `ts=` field;  */
+	/** Parsed from `ts=`. */
 	ts: Date;
-	/** Max observed event-loop delay since the previous sweep, milliseconds (`loop_ms=` in the stamp). */
+	/** Monotonic counter per writer (`seq=`), for clock-jump progression detection. */
+	seq?: number | undefined;
+	/** Max event-loop delay since previous sweep (`loop_ms=`). */
 	loopMs: number | undefined;
-	/** Discord gateway state (`discord=` + `discord_since=`); absent when Discord is off or its transport reports none. */
+	/** Discord gateway state (`discord=` + `discord_since=`). */
 	discord?: { state: "up" | "down"; since: Date } | undefined;
-	/** `draining=0|1`; absent when an older daemon (before this field) wrote the stamp. */
+	/** `draining=0|1`. */
 	draining?: boolean | undefined;
 }
 
@@ -40,11 +42,13 @@ export function readSweepHeartbeat(homeDir: string): SweepHeartbeat | undefined 
 	const stamp = readStampFields(join(homeDir, SWEEP_HEARTBEAT_FILE));
 	if (stamp === undefined) return undefined;
 	const { fields, ts } = stamp;
-	const loopMs = fields.get("loop_ms");
-	const result: SweepHeartbeat = {
-		ts,
-		loopMs: loopMs !== undefined && /^\d+$/.test(loopMs) ? Number(loopMs) : undefined,
+	const uint = (key: string): number | undefined => {
+		const raw = fields.get(key);
+		return raw !== undefined && /^\d+$/.test(raw) ? Number(raw) : undefined;
 	};
+	const result: SweepHeartbeat = { ts, loopMs: uint("loop_ms") };
+	const seq = uint("seq");
+	if (seq !== undefined) result.seq = seq;
 	const discordState = fields.get("discord");
 	const discordSince = fields.get("discord_since");
 	if ((discordState === "up" || discordState === "down") && discordSince !== undefined) {
@@ -65,6 +69,7 @@ export function readSweepHeartbeat(homeDir: string): SweepHeartbeat | undefined 
 export class SweepHeartbeatWriter {
 	readonly #homeDir: string;
 	readonly #histogram: LoopHistogram;
+	#seq = 0;
 	slo: SloRecorder | undefined;
 
 	constructor(homeDir: string) {
@@ -81,11 +86,8 @@ export class SweepHeartbeatWriter {
 			state.discord ?? (state.detachedSince === undefined ? undefined : { state: "down", since: state.detachedSince });
 		const connections =
 			discord === undefined ? "" : ` discord=${discord.state} discord_since=${new Date(discord.since).toISOString()}`;
-		writeFileAtomic(
-			join(this.#homeDir, SWEEP_HEARTBEAT_FILE),
-			`ts=${new Date(now).toISOString()} loop_ms=${loopMs}${connections} draining=${state.draining ? 1 : 0}\n`,
-			PRIVATE_DURABLE,
-		);
+		const line = `ts=${new Date(now).toISOString()} loop_ms=${loopMs} seq=${++this.#seq}${connections} draining=${state.draining ? 1 : 0}\n`;
+		writeFileAtomic(join(this.#homeDir, SWEEP_HEARTBEAT_FILE), line, PRIVATE_DURABLE);
 		this.slo?.tick(now);
 		return loopMs;
 	}

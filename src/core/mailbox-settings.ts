@@ -3,6 +3,7 @@ import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { OmpDriverError, type OmpSessionDriver } from "../omp/driver";
 import type { Store } from "../store/db";
 import type { OriginRow } from "../store/db-rows";
+import { clearPresetFailure, isPresetAbandoned, recordPresetFailure } from "./mailbox-session-guard";
 import type { MailboxHost, PickerCommandKind } from "./mailbox-types";
 import { COMMAND_TEXT, type CommandKind, type ParsedCommand } from "./types";
 
@@ -72,10 +73,14 @@ export async function applyFastSetting(
 	if (driver.setFastMode === undefined) return;
 	const fast = effectiveFastSetting(store, originKey);
 	if (fast === undefined) return;
+	const value = String(fast);
+	if (isPresetAbandoned(store, originKey, "fast", value)) return;
 	try {
 		await driver.setFastMode(fast);
+		clearPresetFailure(store, originKey, "fast");
 	} catch (error) {
 		log.warn("fast_apply_failed", { origin: originKey, fast, error: String(error) });
+		recordPresetFailure(store, originKey, "fast", value, error, log);
 	}
 }
 
@@ -145,24 +150,31 @@ export async function applyOriginSettings(input: {
 		log.warn("models_list_failed", { origin: originKey, error: String(error) });
 		return undefined;
 	});
-	if (model !== null) {
+	if (model !== null && !isPresetAbandoned(store, originKey, "model", model)) {
 		if (models !== undefined && !models.includes(model)) {
 			log.warn("model_apply_unavailable", { origin: originKey, model });
+			recordPresetFailure(store, originKey, "model", model, new Error(`model_unavailable: ${model}`), log);
 		} else {
 			await driver.setModel(model).then(
 				(applied) => {
 					activeModel = applied;
+					clearPresetFailure(store, originKey, "model");
 				},
 				(error: unknown) => {
 					log.warn("model_apply_failed", { origin: originKey, model, error: String(error) });
+					recordPresetFailure(store, originKey, "model", model, error, log);
 				},
 			);
 		}
 	}
-	if (thinking !== null) {
-		await driver.setThinking(thinking).catch((error: unknown) => {
-			log.warn("thinking_apply_failed", { origin: originKey, thinking, error: String(error) });
-		});
+	if (thinking !== null && !isPresetAbandoned(store, originKey, "thinking", thinking)) {
+		await driver.setThinking(thinking).then(
+			() => clearPresetFailure(store, originKey, "thinking"),
+			(error: unknown) => {
+				log.warn("thinking_apply_failed", { origin: originKey, thinking, error: String(error) });
+				recordPresetFailure(store, originKey, "thinking", thinking, error, log);
+			},
+		);
 	}
 	await applyFastSetting(driver, store, originKey, log);
 	const healed = await healStaleSessionModel({ driver, store, originKey, origin, defaultModel, log, models }).catch(
@@ -201,6 +213,7 @@ export async function fastCommand(host: MailboxHost, arg: string, threadRef: str
 		throw error;
 	}
 	host.deps.store.setCursor(`${FAST_CURSOR_PREFIX}${host.deps.originKey}`, applied.enabled ? "on" : "off");
+	clearPresetFailure(host.deps.store, host.deps.originKey, "fast");
 	host.deps.log.info("fast_set", { origin: host.deps.originKey, enabled: applied.enabled, active: applied.active });
 	const label = applied.enabled ? "켰습니다(on)" : "껐습니다(off)";
 	const note = applied.enabled && !applied.active ? " (현재 모델에서는 비활성 상태로 대기합니다)" : "";

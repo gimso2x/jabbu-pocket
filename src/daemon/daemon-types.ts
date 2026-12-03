@@ -29,6 +29,8 @@ export interface DaemonOptions {
 	/** Id of this daemon boot (also written to the lock file). */
 	bootId: string;
 	clock?: MailboxClock;
+	/** Test seam: monotonic clock (ms) paired with `clock` when exercising wall-clock jumps in `GateSweep`. */
+	monoNow?: () => number;
 	crash?: (point: CrashPoint) => void;
 	sweepMs?: number;
 	/** Gate sweep cadence (default 5 minutes); 0 disables gate reporting (test-only). */

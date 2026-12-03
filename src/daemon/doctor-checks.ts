@@ -4,7 +4,8 @@ import { ConfigError, type JabbuConfig, readDiscordToken, requireGitRepo, SECRET
 import { DiscordRest } from "../discord/rest";
 import { CODE_ROLLBACK_JOURNAL, type CodeRollbackJournal, readCodeRollbackJournal } from "../ops/apply";
 import { BUNDLE_SOURCES, readStamp } from "../ops/backup";
-import { BACKUP_FUTURE_TOLERANCE_MS, BACKUP_MAX_AGE_MS, SWEEP_STALLED_MS } from "../ops/gates";
+import { BACKUP_FUTURE_TOLERANCE_MS, BACKUP_MAX_AGE_MS } from "../ops/gates";
+import { type HeartbeatObserver, judgeSweepHeartbeat } from "../ops/heartbeat-clock";
 import { OWNER_NOTES_MAX_BYTES, PERSONA_MAX_BYTES, SOUL_MAX_BYTES } from "../safety/prompt";
 import { CONTEXT_MAP_MAX_BYTES, ROLE_SOUL_MAX_BYTES, ROLE_SOUL_ROLES } from "../safety/prompt-files";
 import { readSweepHeartbeat } from "./heartbeat";
@@ -77,17 +78,17 @@ export function checkDiscordGateway(
 	config: Pick<JabbuConfig, "channels">,
 	report: Report,
 	now = Date.now(),
+	observer?: HeartbeatObserver,
+	monoNow?: number,
 ): void {
 	if (config.channels.discord === undefined) return;
 	const heartbeat = readSweepHeartbeat(homeDir);
-	if (heartbeat === undefined) return;
-	if (now - heartbeat.ts.getTime() > SWEEP_STALLED_MS) return;
-	// Future-dated: a clock jump or a hand-edited stamp; the sweep line already warns ts_in_future on it.
-	if (heartbeat.ts.getTime() - now > BACKUP_FUTURE_TOLERANCE_MS) return;
+	const verdict = judgeSweepHeartbeat(homeDir, heartbeat, now, { observer, monoNow });
+	if (verdict.status !== "fresh" || heartbeat === undefined) return;
 	const discord = heartbeat.discord;
 	if (discord === undefined) return;
 	// A future discord_since comes from the same untrustworthy stamp.
-	if (discord.since.getTime() - now > BACKUP_FUTURE_TOLERANCE_MS) return;
+	if (!verdict.clockJump && discord.since.getTime() - now > BACKUP_FUTURE_TOLERANCE_MS) return;
 	if (discord.state === "up") {
 		report(true, "discord gateway", `connected since=${discord.since.toISOString()}`);
 		return;
@@ -152,6 +153,8 @@ export function checkSweepHeartbeat(
 	homeDir: string,
 	warn: (name: string, detail: string) => void,
 	now = Date.now(),
+	observer?: HeartbeatObserver,
+	monoNow?: number,
 ): void {
 	if (!existsSync(join(homeDir, "jabbu.db"))) return;
 	const heartbeat = readSweepHeartbeat(homeDir);
@@ -159,16 +162,16 @@ export function checkSweepHeartbeat(
 		warn("sweep stalled", "stamp=missing (jabbu.db exists but no sweep heartbeat: the daemon may be wedged or dead)");
 		return;
 	}
-	const ageMs = now - heartbeat.ts.getTime();
-	if (ageMs < -BACKUP_FUTURE_TOLERANCE_MS) {
+	const verdict = judgeSweepHeartbeat(homeDir, heartbeat, now, { observer, monoNow });
+	if (verdict.status === "future") {
 		warn(
 			"sweep stalled",
-			`ts_in_future seconds=${Math.round(ageMs / 1000)} (the heartbeat stamp is dated in the future)`,
+			`ts_in_future seconds=${Math.round((verdict.rawAgeMs ?? 0) / 1000)} (the heartbeat stamp is dated in the future)`,
 		);
 		return;
 	}
-	if (ageMs > SWEEP_STALLED_MS) {
-		const seconds = Math.max(0, Math.round(ageMs / 1000));
+	if (verdict.status === "stalled") {
+		const seconds = Math.max(0, Math.round((verdict.ageMs ?? 0) / 1000));
 		warn("sweep stalled", `seconds=${seconds} (last sweep ${seconds}s ago: the daemon may be wedged or dead)`);
 	}
 }
