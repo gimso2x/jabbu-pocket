@@ -52,9 +52,8 @@ export function taskGateStep(
 	now: ReceiptNow = receiptNowOf(policy),
 ): TaskGateStep {
 	const { review, qa } = gate ?? {};
-	if (policy.review !== undefined && (review?.sha !== sha || receiptStaleOf("review", review, now) !== undefined)) {
+	if (policy.review !== undefined && (review?.sha !== sha || receiptStaleOf("review", review, now) !== undefined))
 		return { run: "review" };
-	}
 	const { qa: _qa, ...reviewOnly } = policy;
 	const reviewed = receiptBlockers(gate ?? {}, sha, risk, reviewOnly, now);
 	if (reviewed.length > 0) return { blockers: reviewed };
@@ -160,7 +159,7 @@ export class TaskGateRunner {
 
 	/**
 	 * The gate's decision for a reached task in the band: `undefined` = its receipts let it land now; `held` = they hold
-	 * it (or the starts ran out: told once per tip, later calls get no reasons); `gating` = a kind started in the
+	 * it (or the starts ran out, with the exhausted reason every time); `gating` = a kind started in the
 	 * background, after `hooks.gating()` posted the running card.
 	 */
 	async decide(row: TaskRow, hooks: TaskGateHooks, policy: AutoLandPolicy): Promise<TaskLandOutcome | undefined> {
@@ -173,8 +172,10 @@ export class TaskGateRunner {
 		if ("blockers" in step) return step.blockers.length === 0 ? undefined : { state: "held", reasons: step.blockers };
 		if (this.#running.has(row.taskId)) return { state: "in_flight" };
 		if (!this.#claimStart(row.taskId, tip.sha, rt, step.run)) {
-			const told = this.#deps.ledger.recordNotice(row.taskId, `gate:${tip.sha}:${rt}:exhausted`);
-			return { state: "held", reasons: told ? [exhaustedReason(step.run)] : [] };
+			// The reason is returned on every exhausted call, told or not: each reached card is a new reach
+			// the owner reads for the first time, so an empty `reasons` would render as "자동 머지 안 함: ".
+			this.#deps.ledger.recordNotice(row.taskId, `gate:${tip.sha}:${rt}:exhausted`);
+			return { state: "held", reasons: [exhaustedReason(step.run)] };
 		}
 		const abort = new AbortController();
 		const ended = Promise.withResolvers<void>();
@@ -241,10 +242,8 @@ export class TaskGateRunner {
 					log.info("task_gate_stale", { task: row.taskId, kind, sha: subject.sha });
 					break;
 				}
-				const gate = ledger.recordGate(
-					row.taskId,
-					kind === "review" ? { review: receipt as LaneReview } : { qa: receipt as LaneQa },
-				).gate;
+				const patch = kind === "review" ? { review: receipt as LaneReview } : { qa: receipt as LaneQa };
+				const gate = ledger.recordGate(row.taskId, patch).gate;
 				log.info("task_gate_recorded", { task: row.taskId, kind, sha: subject.sha, verdict: receipt.verdict });
 				const now = receiptNowOf(policy);
 				const step = taskGateStep(gate, subject.sha, row.risk, policy, now);
