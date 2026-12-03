@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { loadConfig } from "../config";
+import { readJsonlRecordsCounted } from "../dashboard/jsonl";
 import { readTurnSource, type TraceError, type TraceWhere, type WorkerBrief } from "../dashboard/trace";
 import { maskText, messageText, readBrief, readJsonlRecords } from "../dashboard/trace-transcript";
 import { isRecord } from "../omp/type-guards";
@@ -58,29 +59,21 @@ function readSession(
 	results: ToolResult[];
 	calls: Array<{ index: number; at: number; model: string }>;
 	compactions: Array<{ index: number; keptAt: number }>;
+	droppedLines: number;
 } {
-	const records = readJsonlRecords(file);
+	const { records, droppedLines } = readJsonlRecordsCounted(file);
 	const out = {
 		results: [] as ToolResult[],
 		calls: [] as Array<{ index: number; at: number; model: string }>,
 		compactions: [] as Array<{ index: number; keptAt: number }>,
+		droppedLines,
 	};
 	const asked = new Map<string, { tool: string; intent: string }>();
 	for (const [index, entry] of records.entries()) {
 		const at = timeOf(entry);
-		if (Number.isNaN(at) || at < window.from || at > window.to) continue;
-		if (entry.type === "compaction") {
-			const kept = typeof entry.firstKeptEntryId === "string" ? entry.firstKeptEntryId : undefined;
-			out.compactions.push({
-				index,
-				keptAt: kept === undefined ? -1 : records.findIndex((record) => record.id === kept),
-			});
-			continue;
-		}
+		if (Number.isNaN(at) || at > window.to) continue;
 		const message = entry.type === "message" && isRecord(entry.message) ? entry.message : undefined;
-		if (message === undefined) continue;
-		if (message.role === "assistant") {
-			out.calls.push({ index, at, model: typeof message.model === "string" ? message.model : "model" });
+		if (message?.role === "assistant") {
 			for (const part of Array.isArray(message.content) ? message.content : []) {
 				if (!isRecord(part) || part.type !== "toolCall" || typeof part.id !== "string") continue;
 				const args = isRecord(part.arguments) ? part.arguments : {};
@@ -89,7 +82,19 @@ function readSession(
 					intent: typeof args.i === "string" ? args.i : "",
 				});
 			}
-		} else if (message.role === "toolResult" && typeof message.toolCallId === "string") {
+			if (at >= window.from)
+				out.calls.push({ index, at, model: typeof message.model === "string" ? message.model : "model" });
+		}
+		if (at < window.from) continue; // calls asked before the turn were registered above
+		if (entry.type === "compaction") {
+			const kept = typeof entry.firstKeptEntryId === "string" ? entry.firstKeptEntryId : undefined;
+			out.compactions.push({
+				index,
+				keptAt: kept === undefined ? -1 : records.findIndex((record) => record.id === kept),
+			});
+			continue;
+		}
+		if (message?.role === "toolResult" && typeof message.toolCallId === "string") {
 			const call = asked.get(message.toolCallId);
 			if (call === undefined) continue;
 			const truncation =
@@ -139,8 +144,7 @@ function readSubAgents(
 /** File paths (with an extension), URLs and backticked code symbols of masked text; bare numbers and plain words are not identifiers. */
 export function identifiersOf(masked: string): string[] {
 	const found = new Set<string>();
-	const urls = masked.match(/https?:\/\/[^\s<>"'`)\]]+/g) ?? [];
-	for (const url of urls) found.add(url.replace(/[.,;:]+$/, ""));
+	for (const url of masked.match(/https?:\/\/[^\s<>"'`)\]]+/g) ?? []) found.add(url.replace(/[.,;:]+$/, ""));
 	const rest = masked.replace(/https?:\/\/[^\s<>"'`)\]]+/g, " ");
 	for (const raw of rest.split(/[\s"'`()<>[\]{},;]+/)) {
 		const token = raw.replace(/:\d+(?::\d+)?$/, "").replace(/[.:]+$/, "");
@@ -167,8 +171,7 @@ function excerpt(text: string): string {
 
 /** A code fence longer than any backtick run inside `body`. */
 function fenced(body: string): string {
-	const longest = Math.max(2, ...(body.match(/`+/g) ?? []).map((run) => run.length));
-	const fence = "`".repeat(longest + 1);
+	const fence = "`".repeat(Math.max(2, ...(body.match(/`+/g) ?? []).map((run) => run.length)) + 1);
 	return `${fence}text\n${body}\n${fence}`;
 }
 
@@ -231,7 +234,7 @@ export function renderTraceInputs(
 		`# 턴 입력 대조 — inbound ${inboundId}`,
 		"",
 		`- 대상 호출: ${callNo}/${main.calls.length} (${target.model}, ${new Date(target.at).toISOString()})`,
-		`- 이 호출 앞에 받은 도구 결과: ${received.length}건`,
+		`- 이 호출 앞에 받은 도구 결과: ${received.length}건${main.droppedLines > 0 ? ` (손상된 줄 ${main.droppedLines}건은 건너뜀)` : ""}`,
 		"",
 	];
 	received.forEach((result, i) => {

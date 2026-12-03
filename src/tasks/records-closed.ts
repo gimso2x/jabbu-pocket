@@ -1,6 +1,6 @@
 /**
  * Closed [TASK] records helpers: persist completion once the final `docs(task): <id> <status> 기록` commit
- * lands on `recordsRepo` `main`, and back off unreachable remote `skipped` retries.
+ * lands on `recordsRepo` `main`, and back off `skipped`/`failed` retries (a stuck repo must not spam a warn per sweep).
  */
 import { defaultGit, type GitRunner } from "../lanes/verify";
 import type { TaskRow } from "./ledger";
@@ -46,8 +46,9 @@ async function hasClosedRecordsCommit(
 /**
  * Retries the final records commit of tasks closed (`done`/`cancelled`) in the last `RECORDS_CLOSE_RETRY_MS` (the
  * sweep never visits them: they are not `listActive`). Persists completion via `closedRecordsNoticeKey` (or existing
- * `main` commit) and backs off unreachable `skipped` hosts. One row throwing never stops the others: the failure is
- * warned and the pass goes on.
+ * `main` commit) and backs off `skipped` and `failed` results for `RECORDS_CLOSED_SKIP_BACKOFF_MS` (a `failed`
+ * commit is retried at most every 10 minutes, like an unreachable host — not every sweep). One row throwing never
+ * stops the others: the failure is warned and the pass goes on.
  */
 export async function recordClosedTasks(
 	ledger: { listClosedSince(since: number): TaskRow[]; recordNotice?: (taskId: string, key: string) => boolean },
@@ -87,7 +88,7 @@ export async function recordClosedTasks(
 		if (result?.state === "committed" || result?.state === "clean") {
 			options?.skippedAt?.delete(row.taskId);
 			ledger.recordNotice?.(row.taskId, key);
-		} else if (result?.state === "skipped" && options?.skippedAt !== undefined) {
+		} else if ((result?.state === "skipped" || result?.state === "failed") && options?.skippedAt !== undefined) {
 			options.skippedAt.set(row.taskId, now);
 			if (options.skippedAt.size > RECORDS_TICKER_MAX_TRACKED) {
 				const oldest = options.skippedAt.keys().next().value;

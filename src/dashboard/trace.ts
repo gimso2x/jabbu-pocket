@@ -114,6 +114,8 @@ export type TurnTrace =
 			now: number;
 			live: boolean;
 			truncated: boolean;
+			/** Complete session lines dropped as unparseable in the turn's window (a torn last line is not counted). */
+			droppedLines?: number;
 			/** Lanes of the turn window left out because their stored `meta` or `history` was unreadable: the worker list may be incomplete. */
 			skippedLanes?: number;
 			root: TraceSpan;
@@ -161,7 +163,7 @@ export function readSessionTrace(file: string, now: number, live: boolean): Turn
 	// Only the last turn is traced: widen the session's tail window until its last `user` message is covered.
 	const tail = readOrGone(() => readTailJsonlRecordsUntil(file, (entries) => lastUserAt(entries) !== undefined));
 	if ("gone" in tail) return { ok: false, error: "no_session" };
-	const { records, wholeFile } = tail.value;
+	const { records, wholeFile, droppedLines } = tail.value;
 	const startedAt = lastUserAt(records);
 	if (startedAt === undefined) return { ok: false, error: "no_session" };
 	const window = { from: startedAt, to: Number.POSITIVE_INFINITY, live, origin: startedAt };
@@ -176,6 +178,7 @@ export function readSessionTrace(file: string, now: number, live: boolean): Turn
 		now,
 		live,
 		truncated: main.truncated,
+		...(droppedLines > 0 ? { droppedLines } : {}),
 		root: turnRoot(main, live, main.ending === "failed"),
 	};
 }
@@ -535,7 +538,7 @@ export function readTurnTrace(homeDir: string, inboundId: number, now: number, w
 		// The live poll re-reads this every few seconds: trace from the tail reaching back to the dispatch.
 		const tail = readOrGone(() => readTailJsonlRecordsSince(turn.file, startedAt));
 		if ("gone" in tail) return { ok: false, error: "no_session" };
-		const { records, wholeFile } = tail.value;
+		const { records, wholeFile, droppedLines } = tail.value;
 		const window = { from: startedAt, to, live: turnLive, origin: startedAt };
 		const mainRead = readOrGone(() => readTranscript(turn.file, window, undefined, records));
 		if ("gone" in mainRead) return { ok: false, error: "no_session" };
@@ -559,6 +562,7 @@ export function readTurnTrace(homeDir: string, inboundId: number, now: number, w
 			now,
 			live,
 			truncated: main.truncated || built.some((entry) => entry.truncated),
+			...(droppedLines > 0 ? { droppedLines } : {}),
 			...(found.skippedLanes > 0 ? { skippedLanes: found.skippedLanes } : {}),
 			root: turnRoot(main, live, turn.state === "failed_notified", workers),
 			approvals: readApprovals(db, turn.originKey, { from: startedAt, to }, now),

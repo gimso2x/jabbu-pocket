@@ -18,8 +18,17 @@ function envInt(name: string): number | undefined {
  * overrides it. A failing run rethrows fast-check's report, which names the seed and the shrunk path.
  */
 export function assertProp<T>(property: fc.IPropertyWithHooks<T>, defaultRuns = 100): void {
-	fc.assert(property, {
+	fc.assert(property, options(defaultRuns));
+}
+
+/** `assertProp` of an async property: awaits fast-check, so a failing run fails the test instead of racing it. */
+export async function assertAsyncProp<T>(property: fc.IAsyncPropertyWithHooks<T>, defaultRuns = 100): Promise<void> {
+	await fc.assert(property, options(defaultRuns));
+}
+
+function options(defaultRuns: number): { seed: number; numRuns: number } {
+	return {
 		seed: envInt("JABBU_PROP_SEED") ?? DEFAULT_SEED,
 		numRuns: envInt("JABBU_PROP_RUNS") ?? defaultRuns,
-	});
+	};
 }

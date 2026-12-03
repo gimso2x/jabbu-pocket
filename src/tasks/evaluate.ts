@@ -19,7 +19,8 @@ export type TaskEvaluation = { ok: true; judgement: TaskJudgement } | { ok: fals
 
 /**
  * Where a task's check results at one HEAD are kept between judgements (a new HEAD replaces the entry): the sweep's
- * `ledgerTaskChecks` survive a restart; the merge-time re-judgement's `memoryTaskChecks` always runs them afresh.
+ * `ledgerTaskChecks` survive a restart, and the merge-time re-judgement reads the same ledger cache, so a check that
+ * passed at this HEAD is not run again; `memoryTaskChecks` is the fresh-cache variant for callers without a ledger.
  */
 export interface TaskCheckCache {
 	read(taskId: string): TaskChecks | null;

@@ -705,6 +705,100 @@ describe("runApply execution", () => {
 		expect(readReceipt(receipt).head).toBe(moved);
 	});
 
+	test("r44 F4: a second merge between the deps install and restart re-installs deps", async () => {
+		const world = makeWorld();
+		const deps = makeDeps(world);
+		const moved1 = "b".repeat(40);
+		const moved2 = "c".repeat(40);
+		let secondMergeArmed = false;
+		const wrappedRun = deps.run;
+		const { exitCode, receipt } = await runApply(base, {
+			...deps,
+			drain: async (timeoutMin) => {
+				const result = await deps.drain(timeoutMin);
+				world.headSha = moved1;
+				world.mainSha = moved1;
+				writeFileSync(join(repo, "package.json"), "pkg-2\n");
+				writeFileSync(join(repo, "bun.lock"), "lock-2\n");
+				secondMergeArmed = true;
+				return result;
+			},
+			revalidateBackup: async () => {},
+			// The restart step re-reads HEAD: a merge landing there changes the tree after step 3b installed it.
+			run: (async (cmd: string[], opts?: { env?: Record<string, string> }) => {
+				if (secondMergeArmed && cmd[0] === "git" && cmd[3] === "rev-parse" && cmd[4] === "HEAD") {
+					secondMergeArmed = false;
+					writeFileSync(join(repo, "package.json"), "pkg-3\n");
+					writeFileSync(join(repo, "bun.lock"), "lock-3\n");
+					world.headSha = moved2;
+					world.mainSha = moved2;
+				}
+				return wrappedRun(cmd, opts);
+			}) as ApplyDeps["run"],
+		});
+		expect(exitCode).toBe(0);
+		expect(world.installs).toHaveLength(2);
+		expect(receipt.head).toBe(moved2);
+		expect(receipt.headAtPreflight).toBe(HEAD);
+		expect(receipt.steps.find((s) => s.name === "restart")?.detail).toBe(
+			`restart requested (HEAD moved after preflight: aaaaaaa→ccccccc; deps bun install --frozen-lockfile ok, deps ${depsHash(repo).slice(0, 8)})`,
+		);
+		expect(readReceipt(receipt).head).toBe(moved2);
+	});
+
+	test("r44 F4: a second merge whose deps install fails refuses the restart", async () => {
+		const world = makeWorld();
+		const deps = makeDeps(world);
+		const moved1 = "b".repeat(40);
+		const moved2 = "c".repeat(40);
+		let secondMergeArmed = false;
+		const wrappedRun = deps.run;
+		const { exitCode, receipt } = await runApply(base, {
+			...deps,
+			drain: async (timeoutMin) => {
+				const result = await deps.drain(timeoutMin);
+				world.headSha = moved1;
+				world.mainSha = moved1;
+				writeFileSync(join(repo, "package.json"), "pkg-2\n");
+				writeFileSync(join(repo, "bun.lock"), "lock-2\n");
+				secondMergeArmed = true;
+				return result;
+			},
+			revalidateBackup: async () => {},
+			run: (async (cmd: string[], opts?: { env?: Record<string, string> }) => {
+				if (secondMergeArmed && cmd[0] === "git" && cmd[3] === "rev-parse" && cmd[4] === "HEAD") {
+					secondMergeArmed = false;
+					writeFileSync(join(repo, "package.json"), "pkg-3\n");
+					writeFileSync(join(repo, "bun.lock"), "lock-3\n");
+					world.headSha = moved2;
+					world.mainSha = moved2;
+					world.installRc = 1;
+				}
+				return wrappedRun(cmd, opts);
+			}) as ApplyDeps["run"],
+		});
+		expect(exitCode).toBe(1);
+		expect(receipt.status).toBe("failed");
+		expect(receipt.head).toBe(moved2);
+		expect(receipt.headAtPreflight).toBe(HEAD);
+		expect(receipt.steps.map((s) => [s.name, s.ok])).toEqual([
+			["preflight", true],
+			["backup", true],
+			["drain", true],
+			["deps", true],
+			["restart", false],
+		]);
+		const tail = Array.from({ length: 20 }, (_, i) => `err ${i + 10}`).join("\n");
+		expect(receipt.steps.find((s) => s.name === "restart")?.detail).toBe(
+			`HEAD moved after preflight to ccccccc but deps install failed: bun install --frozen-lockfile rc=1:\n${tail}; not restarted (drain cancelled)`,
+		);
+		expect(restartCommands(world)).toHaveLength(0);
+		expect(world.drainCancels).toBe(1);
+		expect(world.installs).toHaveLength(2);
+		expect(readFileSync(join(home, "config.json"), "utf8")).toBe('{"v":"before"}');
+		expect(readReceipt(receipt).head).toBe(moved2);
+	});
+
 	test("a restart that fails twice (apply and rollback) skips the code rollback target without waiting for ready", async () => {
 		const world = makeWorld();
 		world.restartRc = 1;

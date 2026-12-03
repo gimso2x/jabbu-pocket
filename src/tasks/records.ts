@@ -4,8 +4,9 @@
  * only the bot commits them there. A worker never commits them, and no task branch ever carries them.
  */
 import { randomUUID } from "node:crypto";
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { planPathsIn } from "../lanes/declared";
 import { defaultGit, type GitRunner } from "../lanes/verify";
 import { redactThenClip } from "../redact";
 import { docsDirOf, docsDirUnder, type ParsedProgress, parseProgress } from "./docs";
@@ -132,13 +133,14 @@ async function commitNow(
 }
 
 /**
- * A remote task's records (its host's `recordsDir`) copied over `<recordsRepo>/docs/tasks/<id>` and committed there. The
- * remote copy is the original; a host that cannot be read skips this round (`skipped`), the local snapshot stays.
- * A document gone from the host is removed from the local copy (a read that failed is not a missing document) — but
- * all four gone at once means the host directory itself is gone, not four deletions: the mirror skips then, so the
- * local snapshot survives exactly when the first copy vanished.
- * The mirror is staged beside the task directory and swapped in by the commit queue's prepare step, so a failed
- * write leaves the local copy untouched and a commit never captures a half-written directory.
+ * A remote task's records (its host's `recordsDir`) copied over `<recordsRepo>/docs/tasks/<id>` and committed there,
+ * including the spec's `doc/plans` files. The remote copy is the original; a host that cannot be read skips this
+ * round (`skipped`), the local snapshot stays. A document gone from the host is removed from the local copy (a read
+ * that failed is not a missing document) — but all four gone at once means the host directory itself is gone, not four
+ * deletions: the mirror skips then, so the local snapshot survives exactly when the first copy vanished. The mirror
+ * is staged beside the task directory and swapped in by the commit queue's prepare step, so a failed write leaves the
+ * local copy untouched and a commit never captures a half-written directory. Stale staging dirs (a kill between
+ * staging and the cleanup) are reaped by the next mirror, when older than an hour.
  */
 export async function mirrorRecords(
 	row: Pick<TaskRow, "taskId" | "docsDir">,
@@ -146,6 +148,7 @@ export async function mirrorRecords(
 	input: { recordsRepo: string; message: string },
 	git: GitRunner = defaultGit,
 ): Promise<RecordsCommit | { state: "skipped"; error: string }> {
+	reapStaleMirrorStaging(input.recordsRepo);
 	const local = docsDirUnder(input.recordsRepo, row.taskId);
 	const texts: Array<[string, string]> = [];
 	const missing: string[] = [];
@@ -160,10 +163,23 @@ export async function mirrorRecords(
 		if (!dir.ok) return { state: "skipped", error: dir.error };
 		if (!dir.value) return { state: "skipped", error: `host records dir gone: ${row.docsDir}` };
 	}
+	// The spec's `doc/plans` files are part of the record too: mirror them like the four documents (an unreadable plan skips the round; a missing one is deleted from the local copy).
+	const planTexts: Array<[string, string]> = [];
+	const missingPlans: string[] = [];
+	const spec = texts.find(([name]) => name === "spec.md")?.[1] ?? "";
+	for (const path of planPathsIn(spec)) {
+		const name = path.slice("doc/plans/".length);
+		const read = await ops.readFile(`${row.docsDir}/plans/${name}`);
+		if (!read.ok) return { state: "skipped", error: read.error };
+		if (read.value !== undefined) planTexts.push([name, read.value]);
+		else missingPlans.push(name);
+	}
 	const staging = join(input.recordsRepo, "docs", "tasks", `.tmp-${row.taskId}-${randomUUID()}`);
 	try {
 		mkdirSync(staging, { recursive: true });
 		for (const [name, text] of texts) writeFileSync(join(staging, name), text);
+		if (planTexts.length > 0) mkdirSync(join(staging, "plans"), { recursive: true });
+		for (const [name, text] of planTexts) writeFileSync(join(staging, "plans", name), text);
 	} catch (error) {
 		rmSync(staging, { recursive: true, force: true });
 		return { state: "failed", error: error instanceof Error ? error.message : String(error) };
@@ -176,14 +192,33 @@ export async function mirrorRecords(
 				message: input.message,
 				prepare: () => {
 					mkdirSync(local, { recursive: true });
+					if (planTexts.length > 0) mkdirSync(join(local, "plans"), { recursive: true });
 					for (const [name] of texts) renameSync(join(staging, name), join(local, name)); // atomic-ok: 기록 미러(staging 디렉터리)를 파일별로 옮기는 교체다
+					for (const [name] of planTexts) renameSync(join(staging, "plans", name), join(local, "plans", name));
 					for (const name of missing) rmSync(join(local, name), { force: true });
+					for (const name of missingPlans) rmSync(join(local, "plans", name), { force: true });
 				},
 			},
 			git,
 		);
 	} finally {
 		rmSync(staging, { recursive: true, force: true });
+	}
+}
+
+/** A kill between staging and the `finally` leaves `docs/tasks/.tmp-*` behind: reap ones older than an hour. */
+const STALE_MIRROR_STAGING_MS = 60 * 60_000;
+function reapStaleMirrorStaging(recordsRepo: string): void {
+	try {
+		const dir = join(recordsRepo, "docs", "tasks");
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			if (!entry.isDirectory() || !entry.name.startsWith(".tmp-")) continue;
+			const path = join(dir, entry.name);
+			if (Date.now() - statSync(path).mtimeMs >= STALE_MIRROR_STAGING_MS)
+				rmSync(path, { recursive: true, force: true });
+		}
+	} catch {
+		// Best-effort cleanup only: an unreadable tasks dir must not fail the mirror.
 	}
 }
 
@@ -194,6 +229,13 @@ export function recordNow(
 	input: { recordsRepo: string; message: string },
 	git: GitRunner = defaultGit,
 ): Promise<RecordsCommit | { state: "skipped"; error: string }> {
+	// A local task's documents live under the repo they were registered in: when `recordsRepo` moved (a documented
+	// reload), committing in the new repo would report `clean` for a directory that is not there at all.
+	if (row.host === null && !row.docsDir.startsWith(`${input.recordsRepo.replace(/\/+$/, "")}/`))
+		return Promise.resolve({
+			state: "skipped",
+			error: `records_repo_mismatch: ${row.taskId} lives under ${recordsRootOf(row)}, not ${input.recordsRepo}`,
+		});
 	return row.host === null
 		? commitRecords({ recordsRepo: input.recordsRepo, taskId: row.taskId, message: input.message }, git)
 		: mirrorRecords(row, ops, input, git);

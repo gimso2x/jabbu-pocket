@@ -9,6 +9,18 @@ export function applyDeliveryFacts(db: Database, deliveryId: number, next: Deliv
 	).run(next.state, next.attempts, next.nextAt, next.redelivered ? 1 : 0, error, deliveryId);
 }
 
+/**
+ * Marks expired rows a pump took as handed over, in one transaction, so a reopen never hands them over again.
+ * Empty input is a no-op (an `IN ()` list would be a syntax error).
+ */
+export function markExpiredHanded(db: Database, rows: readonly DeliveryRow[], now: number): void {
+	if (rows.length === 0) return;
+	db.transaction(() => {
+		const mark = db.query("UPDATE deliveries SET expired_handed_at = ? WHERE delivery_id = ?");
+		for (const row of rows) mark.run(now, row.deliveryId);
+	})();
+}
+
 const deliveryFactsOf = (row: DeliverySql): DeliveryFacts => ({
 	state: row.state,
 	attempts: row.attempts,

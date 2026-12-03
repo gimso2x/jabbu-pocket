@@ -1052,6 +1052,21 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 		}
 		return promise;
 	};
+	/** Resolves once `pid` is gone (polls: a process's death has no watchable event). */
+	const processGone = (pid: number): Promise<void> => {
+		const { promise, resolve } = Promise.withResolvers<void>();
+		const check = () => {
+			try {
+				process.kill(pid, 0);
+				// sleep-ok: poll for the child's death; no file/watch event covers it
+				setTimeout(check, 5);
+			} catch {
+				resolve();
+			}
+		};
+		check();
+		return promise;
+	};
 	/** Exits 0 at once from its second run on; the first run writes its pid to $1 and blocks until $2 (a FIFO) is written. */
 	const BLOCKING =
 		'#!/bin/sh\nif [ -f "$1" ]; then echo second; exit 0; fi\necho $$ > "$1.tmp"\nmv "$1.tmp" "$1"\n: > "$1.ready"\nread line < "$2"\necho "done $line"\n';
@@ -1386,13 +1401,16 @@ describe("monitors: cron command (verbatim, no turn)", () => {
 	test("a command that fails on its own while stop() lands is a failure, not an abort: no re-run on restart", async () => {
 		// Exits 1 at once but leaves a background sleeper holding stdout open, so `runScript` is still
 		// awaiting its stream-drain grace when `stop()` lands — the race the abort check must get right.
+		// The script reports its own pid: syncing on a marker file races the `exit 1` (the file is
+		// visible before the process dies), so wait for the process itself to be gone.
 		const prefix = join(dir, "fail");
-		const monitor = commandMonitor('#!/bin/sh\n(sleep 5 &)\necho boom >&2\n: > "$1.done"\nexit 1\n', {
+		const monitor = commandMonitor('#!/bin/sh\necho $$ > "$1.pid"\n(sleep 5 &)\necho boom >&2\nexit 1\n', {
 			args: [prefix],
 		});
 		clock.advance(MINUTE);
 		await scheduler.tick();
-		await fileAppears(`${prefix}.done`);
+		await fileAppears(`${prefix}.pid`);
+		await processGone(Number(readFileSync(`${prefix}.pid`, "utf8").trim()));
 		scheduler.stop();
 		await scheduler.idle();
 		const [event] = store.monitors.listEvents({ monitorId: monitor.id });

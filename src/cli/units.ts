@@ -45,8 +45,9 @@ export function renderUnit(name: string, template: string, values: UnitValues): 
 			"/bin",
 		]),
 	].join(":");
-	// systemd expands `%` specifiers in ExecStart= and Environment=; replacers are functions so `$&` in a path stays literal.
-	// systemd splits an unquoted value at spaces: a word with anything but plain characters goes out double-quoted.
+	// systemd expands `%` specifiers in ExecStart= and Environment=; `$` only on command lines, where `$$` is literal.
+	// A word with anything but plain characters goes out double-quoted; only ExecStart words are `$`-doubled (Environment= takes `$` literally).
+	const dollar = (value: string): string => value.replace(/\$/g, () => "$$");
 	const word = (value: string) => (PLAIN_WORD.test(value) ? value : `"${value.replace(/[\\"]/g, "\\$&")}"`);
 	const plain: Record<string, string> = {
 		BUN: values.bun,
@@ -68,15 +69,14 @@ export function renderUnit(name: string, template: string, values: UnitValues): 
 		) => {
 			if (name !== undefined) return (plain[name] as string).replaceAll("%", "%%");
 			if (key !== undefined) {
-				return `${key}${word(values.bun).replaceAll("%", "%%")}${flags ?? ""} ${word(`${values.repoDir}${rest ?? ""}`).replaceAll("%", "%%")}`;
+				return `${key}${dollar(word(values.bun)).replaceAll("%", "%%")}${flags ?? ""} ${dollar(word(`${values.repoDir}${rest ?? ""}`)).replaceAll("%", "%%")}`;
 			}
 			return `Environment=${word(`PATH=${path}`).replaceAll("%", "%%")}`;
 		},
 	);
 	if (values.jabbuHome !== undefined && name.endsWith(".service")) {
 		// systemd splits an unquoted value at spaces and expands `%`; a plain path stays unquoted so installed units match.
-		const assignment = `JABBU_HOME=${values.jabbuHome}`;
-		const line = `Environment=${word(assignment).replaceAll("%", "%%")}`;
+		const line = `Environment=${word(`JABBU_HOME=${values.jabbuHome}`).replaceAll("%", "%%")}`;
 		text = text.replace(/^\[Service\]\n/m, () => `[Service]\n${line}\n`);
 	}
 	return text;

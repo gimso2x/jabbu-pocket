@@ -33,6 +33,8 @@ export function migrateSchema(db: Database): void {
 		db.run("ALTER TABLE deliveries ADD COLUMN sent_parts INTEGER");
 	if (!deliveryColumns.some((column) => column.name === "reply_ts"))
 		db.run("ALTER TABLE deliveries ADD COLUMN reply_ts TEXT");
+	if (!deliveryColumns.some((column) => column.name === "expired_handed_at"))
+		db.run("ALTER TABLE deliveries ADD COLUMN expired_handed_at INTEGER");
 	if (!columnsOf(db, "web_messages").includes("delivery_key"))
 		db.run("ALTER TABLE web_messages ADD COLUMN delivery_key TEXT");
 	db.run(WEB_MESSAGES_DELIVERY_KEY_INDEX_DDL);

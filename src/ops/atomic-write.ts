@@ -38,17 +38,21 @@ export function writeExclusiveNoFollow(
  * The one atomic write: an unpredictable `<path>.tmp-<uuid>` file created exclusively without following links, then
  * renamed over `path`, so a reader never sees a half-written file and a link or FIFO planted at a guessed temp name
  * is never opened. A symlink standing at `path` is replaced, not followed. `mode` sets the permission bits exactly
- * (default: `0o666` minus the umask); `fsync` makes the bytes durable before the rename. A failure removes the temp
- * file and rethrows. Returns `path`.
+ * (default: `0o666` minus the umask); `fsync` makes the bytes durable before the rename. `beforeRename` runs after
+ * the temp file is written and immediately before the rename; if it throws, the temp file is removed, the target is
+ * left alone, and the error propagates — so a caller can re-check the target (a concurrent append, a vanished
+ * directory) and abort the swap instead of overwriting it. A failure removes the temp file and rethrows.
+ * Returns `path`.
  */
 export function writeFileAtomic(
 	path: string,
 	data: string | Uint8Array,
-	options: { mode?: number; fsync?: boolean } = {},
+	options: { mode?: number; fsync?: boolean; beforeRename?: () => void } = {},
 ): string {
 	const tmp = `${path}.tmp-${randomUUID()}`;
 	writeExclusiveNoFollow(tmp, data, options);
 	try {
+		options.beforeRename?.();
 		renameSync(tmp, path);
 	} catch (error) {
 		rmSync(tmp, { force: true });

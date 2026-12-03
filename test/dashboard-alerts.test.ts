@@ -286,6 +286,12 @@ describe("dashboard alerts & system snapshot", () => {
 		if (!down.daemon.ok) throw new Error(`daemon section failed: ${down.daemon.error}`);
 		expect(down.daemon.noAnswer).toBeUndefined();
 		expect(renderDashboardMain(down, undefined, NOW, { view: "system" })).toContain("꺼짐 · DB에서 읽음");
+		const bad = await buildSnapshot(deps({ callDaemon: async () => ({ ok: false, error: "boom" }) }));
+		if (!bad.daemon.ok) throw new Error(`daemon section failed: ${bad.daemon.error}`);
+		expect(bad.daemon.running).toBe(false);
+		expect(bad.daemon.noAnswer).toBeUndefined();
+		expect(bad.daemon.badAnswer).toBe(true);
+		expect(renderDashboardMain(bad, undefined, NOW, { view: "system" })).toContain("응답 오류");
 	});
 });
 

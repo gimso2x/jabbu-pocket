@@ -448,6 +448,49 @@ describe("ProviderQuotaGate isolation, auto-release, and manual lifts", () => {
 		expect(second.opened.map((entry) => entry.provider)).toEqual(["anthropic"]);
 		expect(gate.checkModel("anthropic/claude-opus-5-5:high", BASE_NOW + 60_000)).toBeDefined();
 	});
+
+	test("an empty-limits report does not clear a hold; a report with limits does", () => {
+		const gate = new ProviderQuotaGate();
+		const resetAt = BASE_NOW + 3_600_000;
+		const exhausted = usagePayload([
+			{
+				provider: "anthropic",
+				limits: [
+					{
+						label: "Claude 5h",
+						amount: { unit: "percent", usedFraction: 0.98 },
+						window: { id: "5h", label: "5h", resetsAt: resetAt },
+					},
+				],
+			},
+		]);
+		expect(gate.updateFromUsage(exhausted, { holdPct: 95 }, BASE_NOW).opened).toHaveLength(1);
+		expect(gate.checkModel("anthropic/claude-opus-5-5:high", BASE_NOW)).toBeDefined();
+
+		// A report with no limits is an absence of data, not evidence of headroom: the hold stays.
+		const noLimits = usagePayload([{ provider: "anthropic", limits: [] }]);
+		const kept = gate.updateFromUsage(noLimits, { holdPct: 95 }, BASE_NOW + 60_000);
+		expect(kept.opened).toEqual([]);
+		expect(kept.cleared).toEqual([]);
+		expect(gate.checkModel("anthropic/claude-opus-5-5:high", BASE_NOW + 60_000)).toBeDefined();
+
+		// A report carrying a healthy limit clears it.
+		const healthy = usagePayload([
+			{
+				provider: "anthropic",
+				limits: [
+					{
+						label: "Claude 5h",
+						amount: { unit: "percent", usedFraction: 0.2 },
+						window: { id: "5h", label: "5h", resetsAt: resetAt },
+					},
+				],
+			},
+		]);
+		const cleared = gate.updateFromUsage(healthy, { holdPct: 95 }, BASE_NOW + 120_000);
+		expect(cleared.cleared).toEqual(["anthropic"]);
+		expect(gate.checkModel("anthropic/claude-opus-5-5:high", BASE_NOW + 120_000)).toBeUndefined();
+	});
 });
 
 describe("config validation and live reload", () => {

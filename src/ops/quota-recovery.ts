@@ -102,7 +102,7 @@ function zonedWallTimeToUtcMs(
 ): number | undefined {
 	const guess = Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute, wall.second);
 	const p1 = wallPartsInZone(guess, timezone);
-	if (p1 === undefined) return undefined;
+	if (p1 === undefined || new Date(guess).getUTCDate() !== wall.day) return undefined;
 	const apparent1 = Date.UTC(p1.year, p1.month - 1, p1.day, p1.hour, p1.minute, p1.second);
 	const refined = guess - (apparent1 - guess);
 	const p2 = wallPartsInZone(refined, timezone);
@@ -139,8 +139,8 @@ export function parseResetAtMs(resetAt: string | undefined, now: number, timezon
 		const parsed = Date.parse(trimmed.includes(" ") ? trimmed.replace(" ", "T") : trimmed);
 		if (Number.isFinite(parsed)) target = parsed;
 	} else {
-		// The hour/minute/second (and month/day) ranges are part of the patterns: Date.UTC would silently
-		// normalize an out-of-range wall time ("25:00" → next-day 01:00) instead of rejecting it.
+		// The hour/minute/second ranges are part of the patterns and zonedWallTimeToUtcMs rejects impossible
+		// days: Date.UTC would silently normalize ("25:00" → next-day 01:00, 2월 31일 → 3월 3일) instead.
 		const dtMatch = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])[ T]([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/.exec(
 			trimmed,
 		);
@@ -204,12 +204,12 @@ export function providerHeadroomStatus(
 	if (reports.length === 0) return "unmetered";
 	for (const report of reports) {
 		if (report.limits.length === 0) continue;
-		const allBelow = report.limits.every((limit) => {
-			if (limit.status === "exhausted") return false;
-			const used = usedPercentOfLimit(limit);
-			return used !== undefined && used < holdPct;
-		});
-		if (allBelow) return "recovered";
+		// An uncomputable limit is no evidence either way: skip it. "exhausted" still vetoes (via +Inf),
+		// and a report with no computable limit at all stays exhausted (fail-closed).
+		const usable = report.limits
+			.map((limit) => (limit.status === "exhausted" ? Number.POSITIVE_INFINITY : usedPercentOfLimit(limit)))
+			.filter((used): used is number => used !== undefined);
+		if (usable.length > 0 && usable.every((used) => used < holdPct)) return "recovered";
 	}
 	return "exhausted";
 }
@@ -321,8 +321,8 @@ export class QuotaRecoveryTracker {
 				continue;
 			}
 			if (status === "unmetered") {
-				const elapsed = hold.resetAt !== undefined ? now >= hold.resetAt : now - hold.hitAt >= UNMETERED_QUOTA_HOLD_MS;
-				if (elapsed) {
+				const releasedAt = Math.max(hold.resetAt ?? 0, (hold.lastErrorAt ?? hold.hitAt) + UNMETERED_QUOTA_HOLD_MS);
+				if (now >= releasedAt) {
 					this.#holds.delete(provider);
 					events.push({ provider, origins: [...hold.origins].sort(), reason: "unmetered_elapsed" });
 				}

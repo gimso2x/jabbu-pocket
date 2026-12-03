@@ -5,11 +5,15 @@ import { join } from "node:path";
  * Temp names a backup run mints in `backups/`: the db snapshot (`jabbu-<stamp>.db.tmp-<uuid>`), the bundle
  * (`jabbu-bundle-<stamp>.tar.gz.tmp-<uuid>`), the success stamp (`last-backup.ok.tmp-<uuid>`), and the db tmp's
  * `-wal`/`-shm`/`-journal` sidecars. Only a full UUID matches, so look-alikes like `.tmp-abc` are never reaped.
+ * Migration-check scratch dirs (`jabbu-apply-schema-*` next to a backup, `jabbu-restore-migrate-*` next to the
+ * ledger) are reaped by the same rule: a killed check never runs its `finally` cleanup, so the full-size copies
+ * would otherwise accumulate unboundedly (r43 F7).
  */
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const STALE_TMP_PATTERN = new RegExp(
 	`^jabbu-(?:bundle-\\d{8}-\\d{6}\\.tar\\.gz|\\d{8}-\\d{6}\\.db)\\.tmp-${UUID}(-wal|-shm|-journal)?$|^last-backup\\.ok\\.tmp-${UUID}$`,
 );
+const STALE_SCRATCH_PATTERN = /^jabbu-(?:apply-schema|restore-migrate)-[A-Za-z0-9]+$/;
 /**
  * A tmp older than this cannot belong to a live run: the documented kill paths cap a run at 10 minutes (the backup
  * service's `TimeoutStartSec`, the boot backup's timeout), and a manual run rewrites its tmp throughout — an hour
@@ -33,7 +37,7 @@ export function reapStaleBackupTmps(backupsDir: string, now: number = Date.now()
 	}
 	const removed: string[] = [];
 	for (const name of names) {
-		if (!STALE_TMP_PATTERN.test(name)) continue;
+		if (!STALE_TMP_PATTERN.test(name) && !STALE_SCRATCH_PATTERN.test(name)) continue;
 		const path = join(backupsDir, name);
 		let stat: Stats | undefined;
 		try {
@@ -43,7 +47,7 @@ export function reapStaleBackupTmps(backupsDir: string, now: number = Date.now()
 		}
 		if (stat === undefined || now - stat.mtimeMs <= STALE_TMP_MAX_AGE_MS) continue;
 		try {
-			rmSync(path, { force: true });
+			rmSync(path, { recursive: true, force: true });
 			removed.push(path);
 		} catch {
 			// Best effort: the next backup retries.

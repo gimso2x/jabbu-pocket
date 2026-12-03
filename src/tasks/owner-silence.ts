@@ -7,12 +7,12 @@ import { blockedNoticeKey, silenceNoticeKey } from "./sweeper-notices";
 /**
  * A reversible owner question (`needs_owner: yes` + `fallback_ok: yes` + `recommend`) the owner left unanswered for
  * `ownerSilenceFallbackMinutes` after its card went up: the agent gets one prompt to go on with the recommendation and
- * the thread one line. Keyed by the block and its reason in the ledger (marked before the prompt goes out, like the
- * retry prompt), so a restart or a repeated sweep never sends it twice. A frozen bot or a paused task waits.
+ * the thread one line. Keyed by the block and its reason in the ledger (recorded only after the line went out, so a
+ * failed post is tried again on the next sweep). A frozen bot or a paused task waits.
  */
 export async function silenceFallback(
 	deps: { ledger: TaskLedger; config?: Pick<JabbuConfig, "ownerSilenceFallbackMinutes">; frozen: boolean },
-	act: { remind(text: string): Promise<boolean>; post(text: string): Promise<unknown> },
+	act: { remind(text: string): Promise<boolean>; post(text: string): Promise<boolean> },
 	row: TaskRow,
 	judgement: TaskJudgement,
 	since: number,
@@ -26,9 +26,13 @@ export async function silenceFallback(
 	if (deps.frozen || ledger.isPaused(fresh)) return undefined;
 	const askedAt = fresh.notices[blockedNoticeKey(since, judgement.blockedReason)];
 	if (askedAt === undefined || now - askedAt < minutes * 60_000) return undefined;
-	if (!ledger.recordNotice(row.taskId, silenceNoticeKey(since, judgement.blockedReason))) return undefined;
+	const key = silenceNoticeKey(since, judgement.blockedReason);
+	if (key in ledger.require(row.taskId).notices) return undefined;
 	const sent = await act.remind(silencePrompt(minutes, recommend));
 	const subject = `TASK ${row.taskId}를 `;
-	await act.post(sent ? silenceNotice(minutes, recommend, subject) : silenceFailedNotice(minutes, recommend, subject));
+	const posted = await act.post(
+		sent ? silenceNotice(minutes, recommend, subject) : silenceFailedNotice(minutes, recommend, subject),
+	);
+	if (posted) ledger.recordNotice(row.taskId, key);
 	return sent ? "owner silence fallback" : "owner silence fallback failed";
 }

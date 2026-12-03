@@ -295,6 +295,24 @@ describe("qa-l low units (#7 #8 #9)", () => {
 		expect(text).toContain("Environment=PATH=/opt/@REPO_DIR@:/home/@PATH@/.local/bin:");
 	});
 
+	test("r44 F2: a `$` in the bun/checkout path is doubled in ExecStart, literal in Environment=", () => {
+		const template =
+			"[Service]\nEnvironment=PATH=@PATH@\nExecStart=@BUN@ --no-env-file @REPO_DIR@/src/main.ts daemon\n";
+		const text = renderUnit("jabbu.service", template, {
+			bun: "/opt/$bin/bun",
+			repoDir: "/srv/$work/repo",
+			home: "/home/$user",
+			jabbuHome: "/home/$user/.jabbu",
+		});
+		// Command lines expand `$VAR` (systemd.service(5)): a literal dollar goes out doubled.
+		expect(text).toContain('ExecStart="/opt/$$bin/bun" --no-env-file "/srv/$$work/repo/src/main.ts" daemon');
+		// Environment= performs no variable expansion (systemd.exec(5)): the dollar stays single.
+		expect(text).toContain(
+			'Environment="PATH=/opt/$bin:/home/$user/.local/bin:/home/$user/.bun/bin:/usr/local/bin:/usr/bin:/bin"',
+		);
+		expect(text).toContain('Environment="JABBU_HOME=/home/$user/.jabbu"');
+	});
+
 	test("#8: a checkout path with a newline is refused like a HOME with one", async () => {
 		const root = tempDir("jabbu-units-nl-");
 		const dir = join(root, "a\nExecStartPre=/bin/false", "src", "cli");
