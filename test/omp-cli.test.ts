@@ -72,6 +72,8 @@ interface Fake {
 	runtime: "ok" | "fail";
 	rpc: TrialResult;
 	print: RunProcessResult;
+	/** `omp --version` answer for `omp status`' global line. */
+	version: RunProcessResult;
 	models: number | string;
 	calls: Array<{ cmd: string[]; opts: RunProcessOptions }>;
 	rpcCalls: Array<{ cliPath: string; profile?: string; model?: string }>;
@@ -83,6 +85,7 @@ function fake(): Fake {
 		runtime: "ok",
 		rpc: { ok: true, detail: "ok" },
 		print: { code: 0, stdout: "OK\n", timedOut: false },
+		version: { code: 0, stdout: "omp/1.2.3\n", timedOut: false },
 		models: 3,
 		calls: [],
 		rpcCalls: [],
@@ -103,6 +106,7 @@ function deps(
 		run: async (cmd, opts) => {
 			f.calls.push({ cmd, opts });
 			if (cmd[1] === "-p") return f.print;
+			if (cmd[1] === "--version") return f.version;
 			throw new Error(`unexpected command ${cmd.join(" ")}`);
 		},
 		runtimeCheck: async () =>
@@ -248,6 +252,33 @@ describe("AC-6b: login check and profile-aware doctor/gates", () => {
 		expect(f.lines.join("\n")).toContain("login fail: no omp");
 	});
 
+	test("omp status reports unknown when the global omp's --version fails (r40 F2)", async () => {
+		writeConfig({ ompProfile: "jabbu" });
+		const bin = join(root, "fakebin");
+		mkdirSync(bin);
+		const ompPath = join(bin, "omp");
+		writeFileSync(ompPath, "#!/bin/sh\nexit 0\n");
+		chmodSync(ompPath, 0o755);
+		const f = fake();
+		// --version prints a version but exits 1: the global line must not report it as healthy.
+		f.version = { code: 1, stdout: "omp/9.9.9\n", timedOut: false };
+		const d = deps(f, { HOME: userHome, PATH: bin, PI_CODING_AGENT_DIR: "/inherited/agent" });
+		expect(await ompCommand(["status"], home, {}, d)).toBe(0);
+		expect(f.lines).toContain(`global=unknown (${ompPath}: --version failed)`);
+		expect(f.lines.some((l) => l.startsWith("global=omp/9.9.9"))).toBe(false);
+		// A zero exit with empty output is unknown too, not a bare `global= (path)`.
+		f.version = { code: 0, stdout: "", timedOut: false };
+		f.lines.length = 0;
+		expect(await ompCommand(["status"], home, {}, d)).toBe(0);
+		expect(f.lines).toContain(`global=unknown (${ompPath}: --version failed)`);
+		expect(f.lines.some((l) => /^global= \(/.test(l))).toBe(false);
+		// A clean --version still reports its first line.
+		f.version = { code: 0, stdout: "omp/1.2.3\n", timedOut: false };
+		f.lines.length = 0;
+		expect(await ompCommand(["status"], home, {}, d)).toBe(0);
+		expect(f.lines).toContain(`global=omp/1.2.3 (${ompPath})`);
+	});
+
 	test("countOmpModels (doctor) gives the child OMP_PROFILE and drops PI_CODING_AGENT_DIR", async () => {
 		const script = join(root, "omp-models");
 		writeFileSync(
@@ -258,6 +289,13 @@ describe("AC-6b: login check and profile-aware doctor/gates", () => {
 		const base = { PATH: "/usr/bin:/bin", PI_CODING_AGENT_DIR: "/inherited/agent" };
 		expect(await countOmpModels(script, 10_000, "jabbu", base)).toBe(2);
 		expect(await countOmpModels(script, 10_000, undefined, base)).toBe(0);
+		// A failing models probe carries the first stderr line, so a broken login names its reason (r40 F3).
+		const failing = join(root, "omp-models-fail");
+		writeFileSync(failing, '#!/bin/sh\necho "provider login expired: re-run omp login" >&2\nexit 1\n');
+		chmodSync(failing, 0o755);
+		expect(await countOmpModels(failing, 10_000, "jabbu", base)).toBe(
+			"omp models exited 1: provider login expired: re-run omp login",
+		);
 	});
 
 	test("the disk gate's default paths include the profile agent dir", () => {

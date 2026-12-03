@@ -5,7 +5,7 @@ import { killTree } from "../core/terminate-tree";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
 
 /** What a short `omp` probe printed, or why it could not be read (spawn error, time limit, unreadable stdout). */
-type OmpProbe = { out: string; code: number } | { failure: string };
+type OmpProbe = { out: string; code: number; err: string } | { failure: string };
 
 /**
  * Runs `omp <args>` with the env the RPC driver gives omp, under a time limit. The child gets its own process group:
@@ -18,11 +18,11 @@ async function probeOmp(
 	ompProfile: string | undefined,
 	base: Record<string, string | undefined>,
 ): Promise<OmpProbe> {
-	let proc: Bun.Subprocess<"ignore", "pipe", "ignore">;
+	let proc: Bun.Subprocess<"ignore", "pipe", "pipe">;
 	try {
 		proc = Bun.spawn([ompExecutable, ...args], {
 			stdout: "pipe",
-			stderr: "ignore",
+			stderr: "pipe",
 			stdin: "ignore",
 			detached: true,
 			env: withOmpProfile(buildChildEnv({}, base), ompProfile),
@@ -35,13 +35,17 @@ async function probeOmp(
 		const timedOut = new Promise<"timeout">((resolve) => {
 			timer = setTimeout(() => resolve("timeout"), timeoutMs);
 		});
-		const result = await Promise.race([Promise.all([new Response(proc.stdout).text(), proc.exited]), timedOut]);
+		const result = await Promise.race([
+			Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]),
+			timedOut,
+		]);
 		if (result === "timeout") {
 			killTree(proc.pid, "SIGKILL");
 			await proc.exited;
 			return { failure: `timeout after ${timeoutMs / 1000}s` };
 		}
-		return { out: result[0], code: result[1] };
+		// The stderr tail is capped: a runaway child cannot grow the probe's memory without bound.
+		return { out: result[0], code: result[2], err: result[1].slice(-4000) };
 	} catch {
 		return { failure: "unparsable output" };
 	} finally {
@@ -64,7 +68,13 @@ export async function listOmpModels(
 ): Promise<string[] | string> {
 	const probe = await probeOmp(ompExecutable, ["models", "--json"], timeoutMs, ompProfile, base);
 	if ("failure" in probe) return probe.failure;
-	if (probe.code !== 0) return `omp models exited ${probe.code}`;
+	if (probe.code !== 0) {
+		const first = probe.err
+			.split("\n")
+			.map((line) => line.trim())
+			.find((line) => line !== "");
+		return first === undefined ? `omp models exited ${probe.code}` : `omp models exited ${probe.code}: ${first}`;
+	}
 	try {
 		const parsed = JSON.parse(probe.out) as { models?: unknown };
 		if (!Array.isArray(parsed.models)) return "unparsable output";
