@@ -721,6 +721,30 @@ describe("LaneManager external PR publish", () => {
 		s.h.close();
 	});
 
+	test("r47 F2: a PR closed between plan and approval is not pushed", async () => {
+		const flip: { run: (() => void) | undefined } = { run: undefined };
+		const ap = approvals(async () => {
+			flip.run?.();
+			return "approved";
+		});
+		const s = await closedExternal(ap.fn);
+		const baseSha = headOf(s.repo, s.base);
+		git(s.repo, "push", "-q", "fork", `${baseSha}:refs/heads/feature-x`);
+		const open = prJson(5, "feature-x", baseSha, LOGIN, s.base);
+		s.gh.state.view = { 5: open };
+		flip.run = () => {
+			s.gh.state.view = { 5: { ...open, state: "CLOSED" } };
+		};
+		expect(await s.h.manager.attachExternalPr(s.lane.name, { prNumber: 5 })).toMatchObject({ handled: true });
+		await publish(s);
+		expect(prOf(s)).toMatchObject({ state: "failed" });
+		expect(prOf(s)?.reason).toContain("열려 있는");
+		expect(refOf(s.fork, "refs/heads/feature-x")).toBe(baseSha);
+		expect(s.gitRec.pushes()).toEqual([]);
+		expect(s.gh.creates()).toEqual([]);
+		s.h.close();
+	});
+
 	test("⑭ two candidate PRs: failed naming them; after `!pr <번호>` that PR is updated", async () => {
 		const s = await closedExternal(approvals("approved").fn);
 		const baseSha = headOf(s.repo, s.base);

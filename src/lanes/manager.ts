@@ -2496,9 +2496,8 @@ export class LaneManager {
 				return { handled: false, text: body.reason };
 			}
 			const firstLine = firstLineOf(body.text);
-			if (firstLine === undefined) {
+			if (firstLine === undefined)
 				return { handled: false, text: `본문 파일 없음: \`${externalPr.bodyFile}\`가 없거나 비어 있습니다.` };
-			}
 			const abort = new AbortController();
 			this.#publishing.set(name, abort);
 			started = true;
@@ -2542,14 +2541,14 @@ export class LaneManager {
 		try {
 			const lane = store.getLane(name);
 			const { repo, worktree, sha, externalPr, leftovers, changes } = lane?.meta ?? {};
-			if (lane === undefined || repo === undefined || worktree === undefined || sha === undefined || !externalPr) {
+			if (lane === undefined || repo === undefined || worktree === undefined || sha === undefined || !externalPr)
 				return await finish({ state: "failed", reason: "레인 정보가 사라졌습니다." }, { event: "pr_failed" });
-			}
 			const fail = (reason: string) => finish({ state: "failed", reason }, { event: "pr_failed", detail: reason });
 			const target = await resolvePushTarget(tools, { repoDir: repo, externalPr, signal });
 			if (signal.aborted) return;
 			if (!target.ok) return await fail(target.reason);
-			const plan = await planPr(tools, { repoDir: repo, worktree, externalPr, target: target.value, sha, signal });
+			const planInput = { repoDir: repo, worktree, externalPr, target: target.value, sha, signal };
+			const plan = await planPr(tools, planInput);
 			if (signal.aborted) return;
 			if (!plan.ok) return await fail(plan.reason);
 			const published = (url: string, branch: string, detail: string) =>
@@ -2614,6 +2613,14 @@ export class LaneManager {
 							? "승인 시간 초과"
 							: `답장(승인 아님): ${cutCodePointSafe(oneLine(result.replied), 80)}`;
 				return await finish({ state: "held", reason }, { event: "pr_held", detail: reason });
+			}
+			// The approval can take minutes or hours: re-decide the plan — the picked PR may have closed or merged.
+			if (plan.value.kind === "update") {
+				const fresh = await planPr(tools, planInput);
+				if (signal.aborted) return;
+				if (!fresh.ok) return await fail(fresh.reason);
+				if (fresh.value.kind !== "update" || fresh.value.pr.number !== plan.value.pr.number)
+					return await fail(`승인 뒤 PR #${plan.value.pr.number}이 닫혔습니다 — 다시 게시하세요.`);
 			}
 			const done = await publishPr(tools, {
 				repoDir: repo,
@@ -2693,9 +2700,8 @@ export class LaneManager {
 				};
 			}
 			const current = store.getLane(name);
-			if (current?.status !== "not-done") {
+			if (current?.status !== "not-done")
 				return { handled: false, text: `닫을 상태가 아닙니다 (${current?.status ?? "레인 없음"}).` };
-			}
 			const currentFailed = failedChecksOf(current);
 			if (current.meta.checks?.head !== checksHead || currentFailed.length === 0) {
 				return { handled: false, text: "그사이 검사 상태가 바뀌어 닫지 않았습니다." };
