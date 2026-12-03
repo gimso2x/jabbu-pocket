@@ -825,10 +825,9 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		if (record === undefined) invalid(configPath, "taskAutoLand");
 		const repos = record.repos;
 		if (!Array.isArray(repos) || repos.length === 0) invalid(configPath, "taskAutoLand.repos");
-		repos.forEach((repo, i) => {
+		for (const [i, repo] of repos.entries())
 			if (typeof repo !== "string" || !isAbsolute(repo)) invalid(configPath, `taskAutoLand.repos.${i}`);
-			if (options.bootChecks !== false) requireGitRepo(configPath, repo, `taskAutoLand.repos.${i}`);
-		});
+			else if (options.bootChecks !== false) requireGitRepo(configPath, repo, `taskAutoLand.repos.${i}`);
 		const maxRisk = record.maxRisk;
 		if (maxRisk !== undefined && !(TASK_RISKS as readonly unknown[]).includes(maxRisk)) {
 			invalid(configPath, "taskAutoLand.maxRisk");
@@ -837,9 +836,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 			if (key === "commitEmails") {
 				// Removed (the leak check's author denylist covers it): an old file still loads, the setting does nothing.
 				warnings.push({ field: `taskAutoLand.${key}`, reason: "config_key_ignored" });
-			} else if (key !== "repos" && key !== "maxRisk" && key !== "review" && key !== "qa") {
+			} else if (key !== "repos" && key !== "maxRisk" && key !== "review" && key !== "qa")
 				invalid(configPath, `taskAutoLand.${key}`);
-			}
 		}
 		let qa: NonNullable<JabbuConfig["taskAutoLand"]>["qa"];
 		if (record.qa !== undefined) {
@@ -857,9 +855,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 			const overlay = qaRecord.overlay;
 			if (typeof overlay !== "string" || !isAbsolute(overlay)) invalid(configPath, "taskAutoLand.qa.overlay");
 			const overlayIssue = overlayProblem(overlay);
-			if (overlayIssue !== undefined && options.bootChecks !== false) {
+			if (overlayIssue !== undefined && options.bootChecks !== false)
 				throw new ConfigError("config_invalid", overlay, `field=taskAutoLand.qa.overlay ${overlayIssue}`);
-			}
 			const model = qaRecord.model;
 			// Like the reviewer: `cursor` is a discovery provider the isolation overlay disables.
 			if (typeof model !== "string" || model.trim() === "" || model.trim().startsWith("cursor/")) {
