@@ -815,11 +815,15 @@ describe("the pause/resume buttons ride the status message (AC-5)", () => {
 describe("land races: the owner's act during an await wins (qa-tuv-land-races)", () => {
 	test("defect 1: a claim made while the previous claim's git check runs is judged itself, not overwritten", async () => {
 		const first = Promise.withResolvers<VerifyResult>();
+		const firstJudged = Promise.withResolvers<void>();
 		const judged: string[] = [];
 		const h = laneHarness(home.dir, {
 			verify: async (claim) => {
 				judged.push(claim.commit);
-				if (judged.length === 1) return first.promise;
+				if (judged.length === 1) {
+					firstJudged.resolve();
+					return first.promise;
+				}
 				return { ok: false, reasons: ["두 번째 클레임 판정"] };
 			},
 		});
@@ -827,7 +831,8 @@ describe("land races: the owner's act during an await wins (qa-tuv-land-races)",
 		const lane = await h.manager.start({ title: "claim-race", cwd: repo, channel: CHANNEL });
 		await h.settle();
 		const settled = h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "a".repeat(40), summary: "x" });
-		await until(() => judged.length === 1);
+		// The verdict starts after the claim's sha resolves (a git call): wait for the verify call itself.
+		await firstJudged.promise;
 		// The lane claims again in the same millisecond while the first check still runs.
 		await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "b".repeat(40), summary: "y" });
 		expect(h.store.getLane(lane.name)?.meta.claim?.commit).toBe("b".repeat(40));
@@ -844,10 +849,12 @@ describe("land races: the owner's act during an await wins (qa-tuv-land-races)",
 	test("defect 1: a stale verdict that passes does not close the lane on the older commit", async () => {
 		const first = Promise.withResolvers<VerifyResult>();
 		const second = Promise.withResolvers<VerifyResult>();
+		const calls = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
 		const judged: string[] = [];
 		const h = laneHarness(home.dir, {
 			verify: async (claim) => {
 				judged.push(claim.commit);
+				calls[judged.length - 1]?.resolve();
 				return judged.length === 1 ? first.promise : second.promise;
 			},
 		});
@@ -855,12 +862,13 @@ describe("land races: the owner's act during an await wins (qa-tuv-land-races)",
 		const lane = await h.manager.start({ title: "claim-race-pass", cwd: repo, channel: CHANNEL });
 		await h.settle();
 		const settled = h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "a".repeat(40), summary: "x" });
-		await until(() => judged.length === 1);
+		// The verdict starts after the claim's sha resolves (a git call): wait for the verify call itself.
+		await calls[0]?.promise;
 		await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "b".repeat(40), summary: "y" });
 
 		first.resolve({ ok: true, sha: "a".repeat(40) });
 		await settled;
-		await until(() => judged.length === 2);
+		await calls[1]?.promise;
 		const between = h.store.getLane(lane.name);
 		expect(between?.status).toBe("done-claimed");
 		expect(between?.meta.sha).toBeUndefined();
