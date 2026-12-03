@@ -382,13 +382,14 @@ export function collectGates(options: GatesOptions): Gate[] {
 		else if (heartbeat.discord.state === "up") gates.push(gate("discord_disconnected", false, "discord=up"));
 		else {
 			const downMs = now - heartbeat.discord.since.getTime();
+			const state = heartbeat.discord.state;
 			gates.push(
 				downMs < -BACKUP_FUTURE_TOLERANCE_MS
-					? gate("discord_disconnected", true, "discord=down ts_in_future")
+					? gate("discord_disconnected", true, `discord=${state} ts_in_future`)
 					: gate(
 							"discord_disconnected",
 							downMs >= SOCKET_DOWN_MS,
-							`discord=down minutes=${Math.max(0, Math.floor(downMs / 60_000))}`,
+							`discord=${state} minutes=${Math.max(0, Math.floor(downMs / 60_000))}`,
 						),
 			);
 		}

@@ -39,3 +39,19 @@ export function toDetachedAdapters(losses: ReadonlyMap<string, AdapterLoss>): De
 		reason: loss.reason,
 	}));
 }
+
+/**
+ * The Discord gateway state a sweep beat stamps: `down` only from a detached adapter's tombstone, `connecting` while
+ * a live adapter is down and reconnecting on its own. A dropped adapter is gone from `adapters`, so a live `down`
+ * state can only be a reconnect.
+ */
+export function stampDiscordState(
+	adapters: ReadonlyMap<string, { connectionState(): { state: "up" | "down"; since: number } | undefined }>,
+	detached: ReadonlyMap<string, { at: number }>,
+): { state: "up" | "down" | "connecting"; since: number } | undefined {
+	const loss = detached.get("discord");
+	if (loss !== undefined) return { state: "down", since: loss.at };
+	const state = adapters.get("discord")?.connectionState();
+	if (state === undefined) return undefined;
+	return { state: state.state === "down" ? "connecting" : "up", since: state.since };
+}

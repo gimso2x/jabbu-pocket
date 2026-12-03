@@ -60,7 +60,7 @@ import type { TaskRow } from "../tasks/ledger";
 import { TASK_SWEEP_MS, type TaskSweeper } from "../tasks/sweeper";
 import { notifyWebOwnerTurn } from "../web/notify";
 import { WikiNotes } from "../wiki/notes";
-import { type AdapterLoss, lossOfAdapter, toDetachedAdapters } from "./adapter-loss";
+import { type AdapterLoss, lossOfAdapter, stampDiscordState, toDetachedAdapters } from "./adapter-loss";
 import { type BootBackupHandle, startBootBackup } from "./boot-backup";
 import { readBotUsageSummary } from "./bot-driver";
 import { DIALOG_AMBIGUOUS_NOTICE, STOP_DRAIN_MS, WIKI_FLUSH_MS } from "./daemon-constants";
@@ -860,8 +860,7 @@ export class Daemon {
 		if (this.#heartbeat === undefined) return;
 		try {
 			const loopMs = this.#heartbeat.beat(this.#clock.now(), {
-				discord: this.#adapters.get("discord")?.connectionState(),
-				detachedSince: this.#detachedAdapters.get("discord")?.at,
+				discord: stampDiscordState(this.#adapters, this.#detachedAdapters),
 				draining: this.#router?.draining === true,
 			});
 			if (loopMs > EVENT_LOOP_WARN_MS) this.#log.warn("event_loop_blocked", { loop_ms: loopMs });

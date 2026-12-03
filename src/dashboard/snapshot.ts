@@ -119,8 +119,8 @@ export interface DaemonInfo {
 		at: string;
 		ageMs: number;
 		loopMs?: number;
-		/** Discord gateway; absent on an install without Discord. */
-		discord?: { state: "up" | "down"; since: string };
+		/** Discord gateway; absent on an install without Discord. `connecting` shows as disconnected. */
+		discord?: { state: "up" | "down" | "connecting"; since: string };
 		draining?: boolean;
 	};
 	/** `git rev-parse --short HEAD` of the checkout this process runs from; absent when git cannot tell. */
