@@ -1506,6 +1506,12 @@ export class Store {
 			.run(sourceId, draft, this.clock.now());
 	}
 
+	/** Draft note source ids under a prefix. */
+	listDraftWikiNotes(prefix: string): string[] {
+		const q = this.db.query("SELECT source_id FROM wiki_notes WHERE state = 'draft' AND source_id LIKE ?");
+		return (q.all(`${prefix}%`) as { source_id: string }[]).map((row) => row.source_id);
+	}
+
 	dropWikiDraft(sourceId: string): void {
 		this.db.query("DELETE FROM wiki_notes WHERE source_id = ? AND state = 'draft'").run(sourceId);
 	}
@@ -1550,9 +1556,7 @@ export class Store {
 	markWikiTurnsSent(ids: readonly number[]): void {
 		const mark = this.db.query("UPDATE wiki_turn_notes SET sent_at = ? WHERE id = ?");
 		const now = this.clock.now();
-		this.db.transaction(() => {
-			for (const id of ids) mark.run(now, id);
-		})();
+		this.db.transaction(() => ids.forEach((id) => void mark.run(now, id)))();
 	}
 
 	/** Drops sent turn rows and `sent` notes older than `before`, and unsent rows that never went out for as long. Drafts are never dropped: the note is the only copy of the work. */
