@@ -12,6 +12,7 @@ import {
 	readlinkSync,
 	realpathSync,
 	rmSync,
+	statSync,
 	symlinkSync,
 	utimesSync,
 	writeFileSync,
@@ -460,6 +461,75 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 			await child.exited;
 		}
 		expect(child.exitCode).toBe(0);
+	});
+
+	test("a locked-but-healthy destination db is never overwritten (r43 F4)", async () => {
+		sync(true);
+		// The bot added a memory row of its own; the db is in rollback-journal mode so a writer's lock bites readers.
+		sqlite(join(target, "memories", "mnemopi", "mnemopi.db"), "bot-1");
+		const dstDb = join(target, "memories", "mnemopi", "mnemopi.db");
+		const journal = new Database(dstDb);
+		journal.run("PRAGMA journal_mode=DELETE");
+		journal.close();
+		const script = join(root, "hold-lock-dst.ts");
+		writeFileSync(
+			script,
+			`import { Database } from "bun:sqlite";\nimport { writeFileSync } from "node:fs";\nconst db = new Database(Bun.argv[2] as string);\ndb.run("BEGIN EXCLUSIVE");\nwriteFileSync(Bun.argv[3] as string, "locked");\nawait Bun.sleep(6000);\ndb.run("COMMIT");\ndb.close();\n`,
+		);
+		const ready = join(root, "lock-ready-dst");
+		const child = Bun.spawn([process.execPath, script, dstDb, ready], { stdout: "ignore", stderr: "ignore" });
+		try {
+			const deadline = Date.now() + 10_000;
+			while (!existsSync(ready)) {
+				if (Date.now() > deadline) throw new Error("locker child never took the lock");
+				await Bun.sleep(10); // sleep-ok: poll for the locker child's ready file (the lock is held from then on)
+			}
+			// dbValid waits out the 5 s busy_timeout, then reads the lock as "live, not corrupt": nothing is copied.
+			const { code } = sync(true);
+			expect(code).toBe(0);
+		} finally {
+			await child.exited;
+		}
+		expect(child.exitCode).toBe(0);
+		expect(rows(dstDb)).toEqual(["owner-1", "bot-1"]);
+	}, 15000);
+
+	test("a failed memory copy leaves the destination's sidecars alone (r43 F3)", () => {
+		sync(true);
+		// The destination main db is a directory, so the rename cannot land; its -wal sidecar must survive the
+		// failed copy — the old code deleted it before the rename.
+		const dstMain = join(target, "memories", "mnemopi", "mnemopi.db");
+		rmSync(dstMain);
+		mkdirSync(dstMain);
+		const sidecar = `${dstMain}-wal`;
+		writeFileSync(sidecar, "old-wal-pages");
+		expect(() => syncProfile({ source, target, userHome, init: true })).toThrow();
+		expect(readFileSync(sidecar, "utf8")).toBe("old-wal-pages");
+		expect(readdirSync(join(target, "memories", "mnemopi")).some((n) => n.includes(".tmp-"))).toBe(false);
+	});
+
+	test("non-db bank files copy atomically and are not recopied when identical (r43 F5)", () => {
+		const srcNotes = join(source, "memories", "mnemopi", "banks", "b1", "notes.txt");
+		put(srcNotes, "owner notes\n");
+		sync(true);
+		const dstNotes = join(target, "memories", "mnemopi", "banks", "b1", "notes.txt");
+		expect(readFileSync(dstNotes, "utf8")).toBe("owner notes\n");
+		expect(readdirSync(join(target, "memories", "mnemopi", "banks", "b1")).some((n) => n.includes(".tmp-"))).toBe(
+			false,
+		);
+		// A partial copy left the bank db missing but the notes file intact: the next --init recopies the db and
+		// leaves the identical notes file untouched (same mtime), instead of clobbering it in place.
+		rmSync(join(target, "memories", "mnemopi", "banks", "b1", "mnemopi.db"));
+		const mtime = statSync(dstNotes).mtimeMs;
+		sync(true);
+		expect(readFileSync(dstNotes, "utf8")).toBe("owner notes\n");
+		expect(statSync(dstNotes).mtimeMs).toBe(mtime);
+		expect(rows(join(target, "memories", "mnemopi", "banks", "b1", "mnemopi.db"))).toEqual(["bank-1"]);
+		// A truncated notes file is replaced with the full contents, not left torn.
+		writeFileSync(dstNotes, "owner no");
+		rmSync(join(target, "memories", "mnemopi", "banks", "b1", "mnemopi.db"));
+		sync(true);
+		expect(readFileSync(dstNotes, "utf8")).toBe("owner notes\n");
 	});
 
 	test("a dry run with a missing profile dir lists every change instead of just 'created' (r38 F8)", () => {

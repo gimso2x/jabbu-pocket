@@ -5,25 +5,29 @@
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
-import { fsyncFile } from "../ops/backup-files";
+import { dirname, join } from "node:path";
+import { fsyncFile, fsyncPath, sha256File } from "../ops/backup-files";
+import { classifyStorageError } from "../store/sqlite-error";
 import { ensureRealDir, SKIPPED_NAME } from "./omp-sync-mirror";
 import type { SyncContext } from "./omp-sync-partial";
 
 /** Whether `path` holds a usable SQLite db: non-empty and passing `quick_check`. A partial copy from a failed
  * vacuum fails this (truncated pages, or a 0-byte file when the first write never landed), so the next `--init`
- * treats it as not initialised instead of keeping it forever. A successful vacuum never leaves a 0-byte file. */
+ * treats it as not initialised instead of keeping it forever. A successful vacuum never leaves a 0-byte file.
+ * A db that stays locked past the `busy_timeout` is a live database, not a corrupt one: it counts as valid, so
+ * a transient lock never triggers an overwrite of bot-side memories (r43 F4). */
 function dbValid(path: string): boolean {
 	try {
 		if (statSync(path).size === 0) return false;
 		const db = new Database(path, { readonly: true });
 		try {
+			db.run("PRAGMA busy_timeout = 5000");
 			return (db.query("PRAGMA quick_check").get() as { quick_check?: string } | undefined)?.quick_check === "ok";
 		} finally {
 			db.close();
 		}
-	} catch {
-		return false;
+	} catch (error) {
+		return classifyStorageError(error) === "locked";
 	}
 }
 
@@ -32,7 +36,8 @@ function dbValid(path: string): boolean {
  * staged next to the destination under a UUID temp name, verified with `quick_check`, then renamed into place — the
  * same discipline `runBackup` uses — so a failed copy leaves no partial destination behind. Only ever called for a
  * destination that is missing or corrupt (see `initMemory`), so the rename replaces nothing usable; the old
- * destination's sidecars go first, since they belong to the file being replaced. A corrupt source names the file it
+ * destination's sidecars go after the rename, since they belong to the file being replaced — deleting them first
+ * would strip the old db of its WAL if the rename then failed (r43 F3). A corrupt source names the file it
  * failed on, so the operator knows which bank (or the main db) to repair or delete. The `busy_timeout` waits out a
  * transient owner-side lock instead of failing the whole sync at once.
  */
@@ -67,10 +72,28 @@ function vacuumInto(src: string, dst: string): void {
 		if (check !== "ok") throw new Error(`VACUUM INTO copy failed quick_check: ${check}`);
 		chmodSync(tmp, 0o600);
 		fsyncFile(tmp);
-		for (const suffix of ["-wal", "-shm", "-journal"]) rmSync(`${dst}${suffix}`, { force: true });
 		renameSync(tmp, dst);
+		for (const suffix of ["-wal", "-shm", "-journal"]) rmSync(`${dst}${suffix}`, { force: true });
+		fsyncPath(dirname(dst));
 	} catch (error) {
 		for (const suffix of ["", "-wal", "-shm", "-journal"]) rmSync(`${tmp}${suffix}`, { force: true });
+		throw error;
+	}
+}
+
+/** Copies a non-db bank file the way `vacuumInto` copies a db: staged to a UUID tmp, fsynced, renamed into place,
+ * so a kill mid-copy leaves the old file (or nothing) rather than a truncated one. A destination already holding
+ * identical bytes is left untouched — a partial copy's resume, not a clobber of the bot's file (r43 F5). */
+function copyBankFile(from: string, to: string): void {
+	if (existsSync(to) && statSync(to).size === statSync(from).size && sha256File(to) === sha256File(from)) return;
+	const tmp = `${to}.tmp-${randomUUID()}`;
+	try {
+		copyFileSync(from, tmp);
+		fsyncFile(tmp);
+		renameSync(tmp, to); // atomic-ok: 바이트 복사(tmp+fsync+rename)라 writeFileAtomic(텍스트 쓰기)을 쓸 수 없다
+		fsyncPath(dirname(to));
+	} catch (error) {
+		rmSync(tmp, { force: true });
 		throw error;
 	}
 }
@@ -115,7 +138,7 @@ export function initMemory(source: string, target: string, ctx: SyncContext): vo
 				const dstBankDb = join(to, entry.name);
 				if (existsSync(dstBankDb) && dbValid(dstBankDb)) continue;
 				vacuumInto(join(from, entry.name), dstBankDb);
-			} else copyFileSync(join(from, entry.name), join(to, entry.name));
+			} else copyBankFile(join(from, entry.name), join(to, entry.name));
 		}
 	}
 	// The main db last: its presence marks a finished init.
