@@ -5,6 +5,7 @@ import { cutCodePointSafe, errorFields, escapeMrkdwn, formatElapsed } from "../c
 import { sessionToResume } from "../core/mailbox";
 import { parseThreadRef, platformOfThreadRef, threadRefOf } from "../core/normalize";
 import { pidAlive } from "../daemon/lock";
+import { processStartedAt, startedAtMatches } from "../daemon/proc-start";
 import type { OmpSessionDriver, TodoPhase } from "../omp/driver";
 import { frozenMessage } from "../ops/freeze";
 import { diskHeadroom } from "../ops/host-resources";
@@ -896,6 +897,7 @@ export class LaneManager {
 			const attach: LaneAttach = {
 				pid: request.pid,
 				at: now,
+				pidStartedAt: (this.#deps.attachStartedAt ?? processStartedAt)(request.pid),
 				sessionFile,
 				size: fileSize(sessionFile),
 				...(head === undefined ? {} : { head }),
@@ -3157,9 +3159,12 @@ export class LaneManager {
 	/** An attached lane whose `jabbu-pocket lanes attach` process is gone (killed terminal, restart of this host) is taken back. */
 	async #takeBackOrphans(): Promise<void> {
 		const alive = this.#deps.pidAlive ?? pidAlive;
+		const startedAt = this.#deps.attachStartedAt ?? processStartedAt;
 		for (const lane of this.#deps.store.listLanes()) {
 			const attach = lane.meta.attach;
-			if (attach === undefined || this.#attaching.has(lane.name) || alive(attach.pid)) continue;
+			if (attach === undefined || this.#attaching.has(lane.name)) continue;
+			// A pid reused after the attach reports a start later than the attach: not the terminal holding the lane.
+			if (alive(attach.pid) && startedAtMatches(attach.pid, attach.pidStartedAt ?? attach.at, startedAt)) continue;
 			try {
 				this.#deps.log.warn("lane_attach_orphaned", { lane: lane.name, pid: attach.pid });
 				await this.detach(lane.name, { sessionFile: attach.sessionFile, newFiles: [], by: "orphan" });
