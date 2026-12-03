@@ -1686,6 +1686,20 @@ describe("TaskSweeper: auto-land (taskAutoLand)", () => {
 		expect(seen).toEqual(["review"]);
 	});
 
+	test("a reach autoLand lands all the way: check() reports done, not the stale review", async () => {
+		const { r } = autoRig({
+			landed: async (row) => {
+				// The core landing behind `autoLand`: review → done, then the landed outcome.
+				r.ledger.transition(row.taskId, "done", "core-land", "코어 착지 main abc1234");
+				return { state: "landed", baseBranch: "main", sha: "a".repeat(40), notes: [] };
+			},
+		});
+		r.next.value = { ok: true, judgement: reachedJudgement({ checks: PASSED }) };
+		const result = await r.sweeper.check(r.ledger.require(r.row.taskId));
+		expect(result.status).toBe("done");
+		expect(r.ledger.require(r.row.taskId).status).toBe("done");
+	});
+
 	const failed = { id: "AC-2", signal: 'command ["bun","test"]', ok: false, detail: "exit 1" };
 	test.each<
 		[
@@ -1944,6 +1958,16 @@ describe("TaskSweeper: the confident band's ungated reach and the resumed gate (
 		expect(skipLine(r)).toContain("재실행 검사 실패 1/2");
 		await r.sweeper.sweep();
 		expect(posts(r)).toHaveLength(1);
+	});
+
+	test("#reachedNotice ③a: the skipped card names only the ungated reason — no receipt absences before the gate ran", async () => {
+		const { r, gates } = bandRig({ risk: "L3" });
+		r.next.value = { ok: true, judgement: reachedJudgement({ checks: [...PASSED, failedCheck] }) };
+		await r.sweeper.sweep();
+		expect(gates).toEqual([]);
+		expect(skipLine(r)).toContain("재실행 검사 실패 1/2");
+		expect(skipLine(r)).not.toContain("독립 리뷰 없음");
+		expect(skipLine(r)).not.toContain("실행 QA 없음");
 	});
 
 	test("#resumeGate ④: a review task with a cut-off gate is judged again and its gate restarted; held, one skipped card", async () => {

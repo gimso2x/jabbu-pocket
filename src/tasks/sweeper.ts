@@ -493,6 +493,8 @@ export class TaskSweeper {
 			await setStatusReaction(this.#deps.channels, log, row.threadRef, "review");
 			actions.push("working → review, 🔍");
 			if (announce) await this.#reachedNotice(reviewed, judgement, actions);
+			// `#reachedNotice` may land the task (`done`) behind `autoLand`: re-read before reporting.
+			status = ledger.require(row.taskId).status;
 			return this.#result(row, status, judgement, actions);
 		}
 
@@ -604,7 +606,7 @@ export class TaskSweeper {
 		// reaches `autoLand`, whose gate then runs review → QA → landing.
 		const ungated = band === undefined ? policy : { repos: policy.repos, maxRisk: band.maxRisk };
 		if ([...held, ...autoLandBlockers(row, judgement, ungated, repoMatched, remoteViaPr)].length > 0) {
-			const blockers = [...held, ...autoLandBlockers(row, judgement, policy, repoMatched, remoteViaPr)];
+			const blockers = [...held, ...autoLandBlockers(row, judgement, ungated, repoMatched, remoteViaPr)];
 			log.info("task_autoland_skipped", { task: row.taskId, reasons: blockers.join(" · ") });
 			await this.#post(row, this.#reached(row, judgement, ownerUserId, link, { kind: "skipped", reasons: blockers }));
 			actions.push("Outcome notice (auto-merge skipped)");
