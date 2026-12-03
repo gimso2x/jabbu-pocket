@@ -57,15 +57,47 @@ function requireString(params: Record<string, unknown>, key: string): string {
 	return value;
 }
 
-/** The state to change, or a refusal: an unreadable state is never overwritten. */
-function writable(deps: OnboardingToolDeps): OnboardingState {
+/** The state to change, with the cursor text it was read from — or a refusal: an unreadable state is never overwritten. */
+function writable(deps: OnboardingToolDeps): { state: OnboardingState; raw: string | undefined } {
+	const raw = deps.store.getCursor(ONBOARDING_CURSOR);
 	const read = readState(deps.store, () => deps.log.warn("onboarding_state_unreadable", { origin: deps.originKey }));
 	if (!read.ok) {
 		throw new OnboardingError(
 			`온보딩 상태를 읽을 수 없어 바꾸지 않는다(${ONBOARDING_CURSOR} cursor가 깨짐): jabbu-pocket onboarding --reset으로만 복구한다`,
 		);
 	}
-	return read.state;
+	return { state: read.state, raw };
+}
+
+/**
+ * Refuses when the cursor moved since `writable` read it (a CLI `--reset` or another op won the race): the
+ * model re-reads and retries instead of silently overwriting the newer state.
+ */
+function assertFresh(deps: OnboardingToolDeps, raw: string | undefined): void {
+	if (deps.store.getCursor(ONBOARDING_CURSOR) !== raw) {
+		throw new OnboardingError("온보딩 상태가 바뀌었으니 다시 읽고 재시도한다");
+	}
+}
+
+/** `writeState` with the optimistic-concurrency check: refuses when the cursor moved since the read. */
+function writeChecked(deps: OnboardingToolDeps, state: OnboardingState, raw: string | undefined): void {
+	assertFresh(deps, raw);
+	writeState(deps.store, state);
+}
+
+/**
+ * The floor for this origin's evidence: its own last record, else the legacy single-origin stamp (states
+ * written before the per-origin map), else the run's start. `start` clears the map, so an entry is always
+ * from the current run.
+ */
+function evidenceFloor(state: OnboardingState, originKey: string): number | undefined {
+	return state.evidenceAtByOrigin?.[originKey] ?? state.lastEvidenceAt ?? state.startedAt;
+}
+
+/** This origin's evidence map with `evidenceAt` recorded for it; the legacy stamp is dropped. */
+function withEvidence(state: OnboardingState, originKey: string, evidenceAt: number): OnboardingState {
+	const { lastEvidenceAt: _legacy, ...kept } = state;
+	return { ...kept, evidenceAtByOrigin: { ...state.evidenceAtByOrigin, [originKey]: evidenceAt } };
 }
 
 /**
@@ -97,7 +129,7 @@ function requireOwnerWords(
 	// A card's own label (a many-question card numbers them `1. 네`), exactly, and only once per record.
 	const label = message.trim().replace(/^\d+\.\s+/, "");
 	// Only a message newer than the last record's evidence counts: one typed answer carries one record.
-	const saidAt = ownerSaid(deps, message, state.lastEvidenceAt ?? state.startedAt);
+	const saidAt = ownerSaid(deps, message, evidenceFloor(state, deps.originKey));
 	const clicked = saidAt === undefined && deps.takeOwnerClick?.(label, state.startedAt) === true;
 	if (saidAt === undefined && !clicked) {
 		throw new OnboardingError(
@@ -116,7 +148,7 @@ function requireConsent(state: OnboardingState, op: string): void {
 }
 
 function start(deps: OnboardingToolDeps, params: Record<string, unknown>): string {
-	const state = writable(deps);
+	const { state, raw } = writable(deps);
 	if (state.phase === "running") return "이미 진행 중이다";
 	const reopen = params.reopen === true;
 	if (!reopen && !(state.phase === "new" && isFirstRun(state, deps.notesPath))) {
@@ -131,38 +163,50 @@ function start(deps: OnboardingToolDeps, params: Record<string, unknown>): strin
 			throw new OnboardingError("message는 이 대화에서 오너가 실제로 보낸 최근 글 원문이어야 한다");
 		}
 	}
-	const { consent: _consent, summary: _summary, forced: _forced, lastEvidenceAt: _lastEvidenceAt, ...kept } = state;
-	writeState(deps.store, {
-		...kept,
-		phase: "running",
-		tools: {},
-		startedAt: deps.now(),
-		...(reopenedBy === undefined ? {} : { reopenedBy }),
-	});
+	// A new run clears every origin's evidence: entries are only ever from the current run.
+	const {
+		consent: _consent,
+		summary: _summary,
+		forced: _forced,
+		lastEvidenceAt: _lastEvidenceAt,
+		evidenceAtByOrigin: _evidenceAtByOrigin,
+		...kept
+	} = state;
+	writeChecked(
+		deps,
+		{
+			...kept,
+			phase: "running",
+			tools: {},
+			startedAt: deps.now(),
+			...(reopenedBy === undefined ? {} : { reopenedBy }),
+		},
+		raw,
+	);
 	return "온보딩을 시작했다. 왜 읽는지 밝힌 동의 질문 하나를 ask 버튼(네·아니요, 추천 아니요)으로 묻고, 오너가 확정한 답을 받으면 consent로 기록한다. 시간 초과 자동 선택은 답이 아니니 다시 묻는다";
 }
 
 function consent(deps: OnboardingToolDeps, params: Record<string, unknown>): string {
-	const state = writable(deps);
+	const { state, raw } = writable(deps);
 	requireRunning(state, "consent");
 	const reply = params.reply;
 	if (reply !== "yes" && reply !== "no") throw new OnboardingError('reply must be "yes" or "no"');
 	const { message, evidenceAt } = requireOwnerWords(deps, state, params);
 	const { forced: _forced, ...kept } = state;
 	const recorded: OnboardingConsent = { answer: reply, message, at: deps.now() };
-	writeState(
-		deps.store,
-		reply === "no"
-			? { ...kept, phase: "done", consent: recorded, lastEvidenceAt: evidenceAt }
-			: { ...kept, consent: recorded, lastEvidenceAt: evidenceAt },
+	const next = withEvidence(
+		reply === "no" ? { ...kept, phase: "done", consent: recorded } : { ...kept, consent: recorded },
+		deps.originKey,
+		evidenceAt,
 	);
+	writeChecked(deps, next, raw);
 	return reply === "no"
 		? "거절을 기록했고 온보딩을 끝냈다. 오너가 먼저 꺼내기 전에는 다시 묻지 않는다"
 		: "동의를 기록했다. 도구마다 ask 버튼(허용·거절, 추천 거절)으로 먼저 묻고 tool로 기록한다. 시간 초과 자동 선택은 답이 아니니 다시 묻는다";
 }
 
 function tool(deps: OnboardingToolDeps, params: Record<string, unknown>): string {
-	const state = writable(deps);
+	const { state, raw } = writable(deps);
 	requireRunning(state, "tool");
 	requireConsent(state, "tool");
 	const name = stringParam(params, "name");
@@ -177,11 +221,15 @@ function tool(deps: OnboardingToolDeps, params: Record<string, unknown>): string
 		throw new OnboardingError(`tool: 도구는 ${TOOLS_MAX_ENTRIES}개까지만 기록한다`);
 	}
 	const { message, evidenceAt } = requireOwnerWords(deps, state, params);
-	writeState(deps.store, {
-		...state,
-		tools: { ...state.tools, [name]: { answer: reply, reads, message } },
-		lastEvidenceAt: evidenceAt,
-	});
+	writeChecked(
+		deps,
+		withEvidence(
+			{ ...state, tools: { ...state.tools, [name]: { answer: reply, reads, message } } },
+			deps.originKey,
+			evidenceAt,
+		),
+		raw,
+	);
 	return `${name}: ${reply}`;
 }
 
@@ -222,7 +270,7 @@ function appendNotes(path: string, section: string): void {
 }
 
 function finish(deps: OnboardingToolDeps, params: Record<string, unknown>): string {
-	const state = writable(deps);
+	const { state, raw } = writable(deps);
 	requireRunning(state, "finish");
 	requireConsent(state, "finish");
 	const text = requireString(params, "text").trim();
@@ -230,9 +278,11 @@ function finish(deps: OnboardingToolDeps, params: Record<string, unknown>): stri
 		throw new OnboardingError(`finish: text는 ${FINISH_TEXT_MAX_CHARS}자 이하여야 한다(${text.length}자)`);
 	}
 	const day = formatLocal(deps.now(), deps.timezone).slice(0, 10);
+	// Re-check before the append: a concurrent finish must not append the summary twice.
+	assertFresh(deps, raw);
 	appendNotes(deps.notesPath, `\n## 온보딩 요약 (${day})\n${text}\n`);
 	const { forced: _forced, ...kept } = state;
-	writeState(deps.store, { ...kept, phase: "done", summary: text });
+	writeChecked(deps, { ...kept, phase: "done", summary: text }, raw);
 	return "온보딩을 끝냈고 요약을 관찰지에 덧붙였다";
 }
 

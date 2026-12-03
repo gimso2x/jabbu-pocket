@@ -82,6 +82,17 @@ describe("state machine", () => {
 			log: quietLog((line) => logged.push(line)),
 		});
 	const call = (params: Record<string, unknown>) => tool().execute(params, noSignal);
+	/** The same tool for another origin sharing this home's single onboarding cursor. */
+	const toolFor = (originKey: string): HostToolDef =>
+		buildOnboardingTool({
+			originKey,
+			store,
+			notesPath: notes,
+			timezone: "Asia/Seoul",
+			now: () => now,
+			log: quietLog((line) => logged.push(line)),
+		});
+	const callFor = (originKey: string, params: Record<string, unknown>) => toolFor(originKey).execute(params, noSignal);
 	/** The owner (or a peer bot) writes `text` in the conversation, with the clock moving on around it. */
 	const says = (text: string, peerUserId?: string) => {
 		now += 10;
@@ -91,6 +102,12 @@ describe("state machine", () => {
 			textRef: text,
 			...(peerUserId === undefined ? {} : { peerUserId }),
 		});
+		now += 10;
+	};
+	/** `says` in another origin sharing the same store and clock. */
+	const saysFor = (originKey: string, text: string) => {
+		now += 10;
+		store.recordInbound({ originKey, platformMessageId: `m${++seq}`, textRef: text });
 		now += 10;
 	};
 	const stateOf = (): OnboardingState => {
@@ -226,6 +243,50 @@ describe("state machine", () => {
 		says("네");
 		await call({ op: "tool", name: "calendar", reply: "allowed", reads: "일정", message: "네" });
 		expect(stateOf().tools.calendar).toMatchObject({ answer: "allowed" });
+	});
+
+	test("r46 F4: two origins onboarding at once do not block each other's evidence", async () => {
+		const OTHER = "discord/dm/600000000000000002";
+		store.ensureOrigin(OTHER, join(dir, "s-other"));
+		await call({ op: "start" });
+		saysFor(OTHER, "네");
+		says("네");
+		await call({ op: "consent", reply: "yes", message: "네" });
+		// the other origin's earlier answer still carries its own consent
+		await callFor(OTHER, { op: "consent", reply: "yes", message: "네" });
+		expect(stateOf().consent?.answer).toBe("yes");
+		const floors = stateOf().evidenceAtByOrigin ?? {};
+		expect(floors[OTHER]).toBeDefined();
+		expect(floors[ORIGIN]).toBeGreaterThan(floors[OTHER] ?? 0);
+	});
+
+	test("r46 F5: a cursor that moves between the op's read and write refuses the op", async () => {
+		await call({ op: "start" });
+		says("예");
+		const before = raw();
+		let reads = 0;
+		const ledger = {
+			getCursor: (key: string) => {
+				reads += 1;
+				// the read and its parse see the running state; the write check sees a reset that won the race
+				return reads <= 2 ? store.getCursor(key) : JSON.stringify({ phase: "new", forced: true, tools: {} });
+			},
+			setCursor: (key: string, value: string) => store.setCursor(key, value),
+			listInbound: (filter: { originKey: string }) => store.listInbound(filter),
+		};
+		const raced = buildOnboardingTool({
+			originKey: ORIGIN,
+			store: ledger,
+			notesPath: notes,
+			timezone: "Asia/Seoul",
+			now: () => now,
+			log: quietLog((line) => logged.push(line)),
+		});
+		await expect(raced.execute({ op: "consent", reply: "yes", message: "예" }, noSignal)).rejects.toBeInstanceOf(
+			OnboardingError,
+		);
+		expect(raw()).toBe(before);
+		expect(stateOf().phase).toBe("running");
 	});
 
 	test("AC-3: a new run does not reuse an answer typed before it started", async () => {
