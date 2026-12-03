@@ -575,7 +575,8 @@ export const formatWorkingSilentNotice = (
 
 /** The task's herdr agent vanished (dori `[LOST]`): the owner hears it once per progress base, with the resume call. */
 export function buildLostCard(row: TaskRow, ownerUserId: string, link?: string): TaskCard {
-	const missing = `${row.runtime === "headless" ? "데몬 Mailbox" : "herdr"}에 \`${row.agent}\` 에이전트가 없습니다.`;
+	const rt = row.runtime === "headless" ? "데몬 Mailbox" : row.runtime === "ssh-omp" ? "원격 ssh-omp" : "herdr";
+	const missing = `${rt}에 \`${row.agent}\` 에이전트가 없습니다.`;
 	const resume = `*재개*: \`jabbu_dispatch {mode:"worker", taskSpec:{id:"${row.taskId}"}}\` — 같은 워크트리에서 에이전트를 다시 띄웁니다.`;
 	const note = cardNote(link);
 	return {

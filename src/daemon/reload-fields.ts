@@ -6,6 +6,7 @@ import type { JabbuConfig } from "../config";
 /** Read by the running daemon on every use (after reload: the next inbound, card, answer, omp child or sweep). */
 export const LIVE_FIELDS = [
 	"ownerSilenceFallbackMinutes",
+	"dispatchPool",
 	"dispatchHosts",
 	"recordsRepo",
 	// Each new [TASK] and lane start reads it through a getter (`idStart`), never a captured copy.

@@ -20,6 +20,10 @@ import type { LogFields } from "../log";
 import { lastAnswerOf, readLastAssistant } from "../omp/session-tail";
 import { redact } from "../redact";
 import type { TaskLedger, TaskRow } from "./ledger";
+import { type SshOmpOptions, sshOmpAgentStatus, sshOmpRuntime } from "./ssh-omp-runtime";
+
+export { sshOmpAgentStatus };
+
 import { agyModelOf } from "./worker-tier";
 
 /**
@@ -197,9 +201,15 @@ export function runtimeFor(
 		herdr: (row: TaskRow) => HerdrRunnerOptions;
 		startHerdr?: HerdrStart;
 		headless?: TaskMailboxPort | undefined;
+		sshOmp?: (row: TaskRow) => SshOmpOptions;
 		warn?: (event: string, fields: LogFields) => void;
 	},
 ): TaskRuntime {
+	if (row.runtime === "ssh-omp") {
+		if (using.sshOmp === undefined)
+			throw new Error(`${row.taskId}는 ssh-omp 작업인데 이 호출에는 ssh-omp 옵션이 없습니다`);
+		return sshOmpRuntime(using.sshOmp);
+	}
 	if (row.runtime !== "headless") return herdrRuntime(using.herdr, using.startHerdr);
 	if (using.headless === undefined)
 		throw new Error(`${row.taskId}는 헤드리스 작업인데 이 호출에는 Mailbox 포트가 없습니다`);
