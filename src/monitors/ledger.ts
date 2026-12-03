@@ -437,13 +437,12 @@ export class MonitorLedger {
 	#emit(eventId: number): void {
 		const event = this.getEvent(eventId);
 		if (!event) return;
-		for (const listener of this.#listeners) {
+		for (const listener of this.#listeners)
 			try {
 				listener(event);
 			} catch {
 				// observers only
 			}
-		}
 	}
 
 	// ---- monitors ----
@@ -563,6 +562,14 @@ export class MonitorLedger {
 		const sql = `SELECT COUNT(*) AS n FROM monitor_events WHERE stage = 'dispatched' AND (COALESCE(inbound_id, '') LIKE '%:verbatim') = ?`;
 		return this.#db.query<{ n: number }, [number]>(sql).get(commands ? 1 : 0)?.n ?? 0;
 	}
+	/** Whether a `skip` fire would be skipped by an owed predecessor — the read side of `claimSlot`'s skip rule. */
+	skipBlocked(monitorId: string): boolean {
+		const head = this.#db
+			.query(`SELECT stage FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING} ORDER BY event_id LIMIT 1`)
+			.get(monitorId) as { stage: string } | null;
+		return head !== null && (head.stage !== "failed" || this.pendingEventCount(monitorId) >= MONITOR_BACKLOG_MAX);
+	}
+
 	/**
 	 * Claims `(monitorId, slotAt)` exactly once. The slot row, its event and the overlap decision are one transaction; the
 	 * UNIQUE slot key makes a second claim (a rewound cursor, a second process) a `duplicate`. The row is re-read here: a
@@ -593,9 +600,7 @@ export class MonitorLedger {
 					`SELECT event_id, stage FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING} ORDER BY event_id LIMIT 1`,
 				)
 				.get(monitor.id) as { event_id: number; stage: string } | null;
-			const skipBlocked =
-				predecessor !== null && // a failed head is backing off, not running: it blocks only past the backlog cap
-				(predecessor.stage !== "failed" || this.pendingEventCount(monitor.id) >= MONITOR_BACKLOG_MAX);
+			const skipBlocked = this.skipBlocked(monitor.id);
 			const skip =
 				input.forceSkipReason !== undefined ||
 				(monitor.overlap === "skip" && skipBlocked && input.manual !== true) ||
@@ -705,8 +710,7 @@ export class MonitorLedger {
 		now: number,
 		repeatMs = MONITOR_INCIDENT_REPEAT_MS,
 	): { notify: boolean; count: number } {
-		const { notify, count } = countIncident(this.#db, "monitor_incidents", monitorId, error, now, repeatMs);
-		return { notify, count };
+		return countIncident(this.#db, "monitor_incidents", monitorId, error, now, repeatMs);
 	}
 
 	/**
@@ -875,12 +879,11 @@ export class MonitorLedger {
 		const settled = this.#db.transaction((): SettleAnswer | undefined => {
 			const event = this.getEvent(eventId);
 			if (!event) return undefined;
-			if (
+			const waiting =
 				output === undefined
-					? event.stage !== "admitted" && event.stage !== "failed"
-					: event.stage !== "dispatched" || event.inboundId !== opRef
-			)
-				return undefined;
+					? event.stage === "admitted" || event.stage === "failed"
+					: event.stage === "dispatched" && event.inboundId === opRef;
+			if (!waiting) return undefined;
 			const payload = output === undefined ? (event.payload ?? "") : this.#redact(output);
 			const report = payload.trim() !== "";
 			this.#db
