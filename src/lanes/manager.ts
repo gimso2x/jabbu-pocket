@@ -857,14 +857,16 @@ export class LaneManager {
 		// Neither does a pending claim: the lane said it was done, and a nudge there would start a turn the verdict
 		// does not need.
 		const frozen = this.#deps.frozen?.() !== undefined;
+		let steerSent = true;
 		if (frozen) log.warn("lane_send_held_frozen", { lane: name });
 		else if (by !== "attach" && back !== "done-claimed")
-			this.#send(name, "resume", "[jabbu] 오너가 재개했습니다. 멈추기 전 작업을 이어 하세요.");
+			steerSent = await this.#send(name, "resume", "[jabbu] 오너가 재개했습니다. 멈추기 전 작업을 이어 하세요.");
+		if (!steerSent) log.warn("lane_resume_send_failed", { lane: name });
 		if (store.getLane(name)?.status === "paused")
 			return { handled: true, text: "⚠️ 재개하지 못했습니다: 레인이 여전히 paused입니다." };
 		return {
 			handled: true,
-			text: `▶ 재개했습니다${frozen ? " — 동결 중이라 재개 안내는 보내지 않았습니다. 동결이 풀린 뒤 이 스레드에 지시를 쓰세요" : ""}`,
+			text: `▶ 재개했습니다${frozen ? " — 동결 중이라 재개 안내는 보내지 않았습니다. 동결이 풀린 뒤 이 스레드에 지시를 쓰세요" : steerSent ? "" : " — ⚠️ 재개 안내는 보내지 못했습니다. 이 스레드에 직접 지시하세요"}`,
 		};
 	}
 
@@ -1378,11 +1380,10 @@ export class LaneManager {
 			`HEAD가 클레임 커밋이 아님: worktree HEAD ${head}, 클레임 ${sha} — 클레임 커밋을 HEAD로 두고 다시 주장하세요`;
 		try {
 			const head = await this.#ops.headOf(worktree);
-			if (head.sha !== sha) {
-				reasons.push(notClaimedHead(head.sha));
-			} else if (!head.clean) {
+			if (head.sha !== sha) reasons.push(notClaimedHead(head.sha));
+			else if (!head.clean)
 				reasons.push("미커밋 변경이 있어 check를 돌리지 않았습니다 — 모두 커밋한 뒤 다시 주장하세요");
-			} else {
+			else {
 				const known = new Map<string, SignalCheck>();
 				const recorded = lane.meta.checks;
 				const prior = recorded?.inconclusive;
@@ -1423,9 +1424,8 @@ export class LaneManager {
 					free();
 				}
 				if (abort.signal.aborted) return { text: STOPPED_REPLY };
-				if ("deferred" in run) {
-					reasons.push(run.deferred);
-				} else {
+				if ("deferred" in run) reasons.push(run.deferred);
+				else {
 					const failed = run.results.filter((result) => !result.ok && !result.inconclusive);
 					inconclusive = run.results.filter((result) => result.inconclusive === true);
 					capped = cappedAt === run.head;
@@ -1618,14 +1618,8 @@ export class LaneManager {
 	async #announce(name: string): Promise<void> {
 		const { store, log } = this.#deps;
 		// A running review or QA announces the lane itself when it ends.
-		if (
-			this.#announcing.has(name) ||
-			this.#landing.has(name) ||
-			this.#reviewing.has(name) ||
-			this.#qaRunning.has(name)
-		) {
+		if (this.#announcing.has(name) || this.#landing.has(name) || this.#reviewing.has(name) || this.#qaRunning.has(name))
 			return;
-		}
 		this.#announcing.add(name);
 		try {
 			const lane = store.getLane(name);
@@ -2053,9 +2047,8 @@ export class LaneManager {
 			branch === undefined ||
 			baseBranch === undefined ||
 			sha === undefined
-		) {
+		)
 			throw new Error(`lane ${name} has nothing to land`);
-		}
 		// Only a closed lane whose landing is still open is landed, whatever the caller read before.
 		if (lane.status !== "closed" || (land.state !== "pending" && land.state !== "pr-open"))
 			return "이 레인은 머지 대기 상태가 아닙니다.";
@@ -2244,19 +2237,26 @@ export class LaneManager {
 			rebase === undefined
 				? ""
 				: ` (코어 rebase 안 함: ${rebase.why}${rebase.abortFailed === undefined ? "" : " — ⚠️ 되돌리기 실패, worktree가 rebase 중일 수 있습니다"}${rebase.note === undefined ? "" : ` — ${rebase.note}`})`;
-		if (cardTs !== undefined) {
-			await this.#editCard(working, cardTs, {
-				kind: "rework",
-				reason: frozen
-					? `${reason} — 동결 중이라 레인에 rebase 안내를 보내지 않았습니다.`
-					: `${reason} — 레인이 \`${base}\` 위로 rebase하고 있습니다${missed}.`,
-			});
-		}
-		if (frozen) {
+		const prompt = buildRebasePrompt({ branch: lane.meta.branch ?? "", baseBranch: base });
+		const sent = frozen ? undefined : await this.#send(lane.name, "rebase", prompt);
+		const cardReason =
+			sent === undefined
+				? `${reason} — 동결 중이라 레인에 rebase 안내를 보내지 않았습니다.`
+				: sent
+					? `${reason} — 레인이 \`${base}\` 위로 rebase하고 있습니다${missed}.`
+					: `${reason} — rebase 안내를 레인에 보내지 못했습니다${missed}.`;
+		if (cardTs !== undefined) await this.#editCard(working, cardTs, { kind: "rework", reason: cardReason });
+		if (sent === undefined) {
 			log.warn("lane_send_held_frozen", { lane: lane.name });
 			return `🔄 머지하지 못했습니다: ${reason}. 동결 중이라 rebase 안내는 보내지 않았습니다 — 동결이 풀린 뒤 이 스레드에 rebase를 지시하세요.`;
 		}
-		this.#send(lane.name, "rebase", buildRebasePrompt({ branch: lane.meta.branch ?? "", baseBranch: base }));
+		if (!sent) {
+			const warning =
+				"⚠️ rebase 안내를 레인에 보내지 못했습니다 — 레인이 working으로 돌아갔지만 rebase 지시를 받지 못했습니다. 이 스레드에 직접 rebase를 지시하세요.";
+			await this.#postInThread(working, warning);
+			log.warn("lane_land_rebase_send_failed", { lane: lane.name });
+			return `🔄 머지하지 못했습니다: ${reason}${missed}. ⚠️ rebase 안내를 레인에 보내지 못했습니다 — 레인이 rebase 지시를 받지 못했으니 이 스레드에 직접 rebase를 지시하세요.`;
+		}
 		return `🔄 머지하지 못했습니다: ${reason}${missed}. 레인이 rebase한 뒤 다시 완료를 주장합니다.`;
 	}
 
@@ -2328,9 +2328,8 @@ export class LaneManager {
 			repo === undefined ||
 			worktree === undefined ||
 			branch === undefined
-		) {
+		)
 			return { handled: false, text: `폐기할 상태가 아닙니다 (${land?.state ?? lane?.status ?? "레인 없음"}).` };
-		}
 		if (this.#landing.has(name)) return { handled: false, text: "머지가 진행 중이라 폐기할 수 없습니다." };
 		if (land.requestedBy !== undefined) return { handled: false, text: "머지가 예약돼 있어 폐기할 수 없습니다." };
 		if (this.#deps.laneBusy?.(lane.originKey) === true) return { handled: false, text: LANE_DISCARD_BUSY_TEXT };
@@ -2710,9 +2709,8 @@ export class LaneManager {
 				this.#settling.has(name) ||
 				this.#coreRebasing.has(current.originKey) ||
 				this.#deps.laneBusy?.(current.originKey) === true
-			) {
+			)
 				return { handled: false, text: '레인이 아직 작업 중입니다. 끝난 뒤 다시 "닫아"라고 해 주세요.' };
-			}
 			const failedIds = currentFailed.map((check) => check.id).join(", ");
 			const outcome = await this.#close(current, checksHead, OWNER_ACCEPTED, {
 				status: "not-done",
@@ -3078,7 +3076,12 @@ export class LaneManager {
 		this.#deps.log.info("lane_not_done", { lane: lane.name, reasons: reasons.length });
 		// Frozen: no autonomous re-prompt into a running lane. The lane stays not-done; the next verdict after unfreeze steers.
 		if (this.#deps.frozen?.() !== undefined) this.#deps.log.warn("lane_send_held_frozen", { lane: lane.name });
-		else this.#send(lane.name, "not-done", buildNotDonePrompt(reasons));
+		else if (!(await this.#send(lane.name, "not-done", buildNotDonePrompt(reasons)))) {
+			// The reasons live only in the ledger event and this steer — post them to the thread when it fails.
+			const warning = `⚠️ not-done 안내를 레인에 보내지 못했습니다 — 완료 주장 실패 사유를 여기에 남깁니다:\n${reasons.map((r) => `- ${r}`).join("\n")}`;
+			await this.#postInThread(row, warning);
+			this.#deps.log.warn("lane_notdone_send_failed", { lane: lane.name, reasons: reasons.length });
+		}
 		return {
 			text: `[not-done] 완료 주장이 검증을 통과하지 못했습니다:\n${reasons.map((r) => `- ${r}`).join("\n")}`,
 			row: await this.#sync(row, "transition"),
@@ -3236,9 +3239,8 @@ export class LaneManager {
 			this.#settling.has(name) ||
 			this.#landing.has(name) ||
 			this.#deps.laneBusy?.(lane.originKey) === true
-		) {
+		)
 			return;
-		}
 		const treeGone = (await laneTreeLeft(defaultGit, { repo, worktree, branch })).length === 0;
 		let found: { sha: string; pushed: boolean } | undefined;
 		try {
@@ -3268,9 +3270,8 @@ export class LaneManager {
 			(wasClosed
 				? current.meta.land?.state !== lane.meta.land?.state
 				: current.meta.claim?.claimedAt !== claim?.claimedAt)
-		) {
+		)
 			return;
-		}
 		if (this.#deps.laneBusy?.(lane.originKey) === true) return;
 		const { sha, pushed } = found;
 		const land: LaneLand = { state: "landed", attempts: 0, ...(pushed ? { pushed: `origin/${baseBranch}` } : {}) };
@@ -3313,9 +3314,8 @@ export class LaneManager {
 			baseBranch === undefined ||
 			sha === undefined ||
 			this.#landing.has(name)
-		) {
+		)
 			return;
-		}
 		let pushed: boolean;
 		try {
 			pushed = await pushedOutside(defaultGit, { repo, baseBranch, sha });
