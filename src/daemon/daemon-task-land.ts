@@ -2,7 +2,7 @@ import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import { confidentBand } from "../lanes/land";
 import { readAutoLandHold } from "../ops/apply";
 import { parseTaskCancelAction, parseTaskMergeActionId, type TaskCard } from "../tasks/card-buttons";
-import { evaluateTask, memoryTaskChecks } from "../tasks/evaluate";
+import { evaluateTask, ledgerTaskChecks } from "../tasks/evaluate";
 import type { TaskGateHooks } from "../tasks/gate";
 import { landTask, type TaskLandOutcome, type TaskLandResult, taskLandHold } from "../tasks/land";
 import { hostOpsOf, landModeOfRow } from "../tasks/land-remote";
@@ -214,7 +214,8 @@ export class DaemonTaskLanding {
 				await this.#ctx.checkRunner?.cancel(taskId);
 				await this.#ctx.remoteCheckRunner?.cancel(taskId);
 			},
-			judge: (task, options) => evaluateTask(task, hostOps, memoryTaskChecks(), undefined, options?.integrityBase),
+			judge: (task, options) =>
+				evaluateTask(task, hostOps, ledgerTaskChecks(store.tasks), undefined, options?.integrityBase),
 			holdReason: () => {
 				const fresh = store.tasks.get(row.taskId);
 				return taskLandHold(fresh, {
