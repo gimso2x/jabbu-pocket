@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import {
 	chmodSync,
+	existsSync,
 	lstatSync,
 	mkdirSync,
 	readFileSync,
@@ -211,6 +212,30 @@ test("AgyAccountPool.prepareAccountDir replaces a symlinked token instead of wri
 	expect(lstatSync(dstToken).isSymbolicLink()).toBe(false);
 	expect(statSync(dstToken).mode & 0o777).toBe(0o600);
 	expect(JSON.parse(readFileSync(dstToken, "utf8"))).toEqual({ id_token_email: "new@example.com", tok: "relogin" });
+});
+
+test("AgyAccountPool.prepareAccountDir replaces a symlinked settings.json instead of writing through it (r47 D-F4)", () => {
+	const root = tempDir("jabbu-pool-symlink-settings-");
+	const { accDir, geminiDir } = writeAccountsFixture(root, "acct1 agy/gemini-pro-orchestrator-neon\n", ["acct1"]);
+	const pool = new AgyAccountPool({
+		config: () => ({ dir: accDir }),
+		statePath: join(root, "state.json"),
+		geminiDir,
+	});
+	const entry = pool.selectAvailable();
+	if (!entry) throw new Error("expected entry");
+	const targetDir = join(geminiDir, pool.prepareAccountDir(entry));
+	const dstSettings = join(targetDir, "settings.json");
+	// A dangling symlink at the settings path: `existsSync` is false for it, so the old `copyFileSync`
+	// wrote the source settings through the link and created the target file.
+	const planted = join(root, "planted-settings.json");
+	rmSync(dstSettings);
+	symlinkSync(planted, dstSettings);
+	pool.prepareAccountDir(entry);
+	expect(existsSync(planted)).toBe(false);
+	expect(lstatSync(dstSettings).isSymbolicLink()).toBe(false);
+	expect(statSync(dstSettings).mode & 0o777).toBe(0o600);
+	expect(JSON.parse(readFileSync(dstSettings, "utf8"))).toEqual({ colorScheme: "dark" });
 });
 
 test("AgyAccountPool logs without leaking emails or tokens", () => {
