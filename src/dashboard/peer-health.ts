@@ -107,6 +107,9 @@ export function readPeerHealth(
 		const verdict = judgeSweepHeartbeat(peer.home, beat, now, { observer, monoNow, futureToleranceMs: 0 });
 		const running = lockAlive(peer.home) || verdict.status === "fresh";
 		const agyAccount = readAgyAccount(peer.home, now);
+		// A reconnecting gateway is still down as far as the dashboard is concerned.
+		const discord =
+			beat?.discord === undefined ? undefined : beat.discord.state === "connecting" ? "down" : beat.discord.state;
 		const dbPath = join(peer.home, "jabbu.db");
 		let turns24h: PeerHealthInfo["turns24h"];
 		let openAlerts = 0;
@@ -148,7 +151,7 @@ export function readPeerHealth(
 			name: peer.name,
 			running,
 			...(heartbeatAgeMs === undefined ? {} : { heartbeatAgeMs }),
-			...(beat?.discord === undefined ? {} : { discord: beat.discord.state }),
+			...(discord === undefined ? {} : { discord }),
 			...(beat?.draining === undefined ? {} : { draining: beat.draining }),
 			...(turns24h === undefined ? {} : { turns24h }),
 			openAlerts,

@@ -290,6 +290,8 @@ describe("collectGates", () => {
 		expect(parsed?.draining).toBe(true);
 		writeFields(`discord=up discord_since=${new Date(now).toISOString()} draining=0`);
 		expect(readSweepHeartbeat(home)).toMatchObject({ discord: { state: "up" }, draining: false });
+		writeFields(`discord=connecting discord_since=${new Date(now - 5_000).toISOString()} draining=0`);
+		expect(readSweepHeartbeat(home)).toMatchObject({ discord: { state: "connecting" }, draining: false });
 		writeFields("discord=weird discord_since=nope draining=2");
 		const bad = readSweepHeartbeat(home);
 		expect(bad?.discord).toBeUndefined();
@@ -343,6 +345,16 @@ describe("collectGates", () => {
 			state: "open",
 			detail: "discord=down ts_in_future",
 		});
+		const connecting = (sinceMs: number) =>
+			writeFields(`discord=connecting discord_since=${new Date(sinceMs).toISOString()} draining=0`);
+		connecting(now - 3 * SOCKET_DOWN_MS);
+		expect(discordGate(true)).toEqual({
+			name: "discord_disconnected",
+			state: "open",
+			detail: "discord=connecting minutes=30",
+		});
+		connecting(now - 5 * 60_000);
+		expect(discordGate(true)?.state).toBe("closed");
 		writeFields(`discord=up discord_since=${new Date(now - 3 * SOCKET_DOWN_MS).toISOString()} draining=0`);
 		expect(discordGate(true)).toEqual({ name: "discord_disconnected", state: "closed", detail: "discord=up" });
 		// A stamp without the discord field: the gateway never reported, nothing to judge.
