@@ -898,11 +898,16 @@ export class DiscordAdapter implements ChannelAdapter {
 		});
 		if (!result.accept) return drop(result.reason);
 		const { inbound } = result;
+		// Thread first, record second (owner-path order): a refused thread leaves no peer turn, no backfill.
+		try {
+			if (opensThread) await this.#startThread(conversationId, event, text, false);
+		} catch {
+			return drop("thread_start_failed");
+		}
 		const refused = await recordPeerInbound(this.#core, this.#log, inbound, this.#peerHopLimit, drop, () =>
 			this.postNotice(conversationId, PEER_HOP_NOTICE, root),
 		); // A root gets the cap notice as a reply, no thread.
 		if (refused !== undefined && refused !== "held") return refused;
-		if (opensThread) await this.#startThread(conversationId, event, text, false);
 		// A frozen bot only records the peer's message: no ⏳ status for a turn that will not run now.
 		if (refused === undefined) {
 			await this.#beginStatus(
