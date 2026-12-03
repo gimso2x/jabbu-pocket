@@ -303,6 +303,38 @@ describe("monitors: route failure cause", () => {
 		expect(bodies.some((body) => body.includes("route_error: driver refused alpha"))).toBe(true);
 		expect(bodies.some((body) => body.includes("route_error: driver refused beta"))).toBe(true);
 	});
+
+	test("a failed epoch bump logs at error level and the fire still runs with a staleness note", async () => {
+		// The shared scheduler would route through the real router; this one throws on the epoch bump.
+		const prompts: string[] = [];
+		const stale = new MonitorScheduler({
+			store,
+			router: {
+				route: async (record) => {
+					prompts.push(record.text);
+				},
+				newEpochIfIdle: async () => {
+					throw new Error("child will not stop");
+				},
+			},
+			clock,
+			log: createLogger({ sink: (line) => logLines.push(line), clock, redact }),
+			scriptsRoot: scriptsRoot(),
+			workspaceDir: join(dir, "workspace"),
+			homeDir: dir,
+		});
+		stale.start();
+		cronMonitor("* * * * *", { name: "stale" });
+		clock.advance(MINUTE);
+		await stale.tick();
+		await stale.idle();
+		stale.stop();
+		expect(prompts).toHaveLength(1);
+		expect(prompts[0]).toContain("[참고: 새 세션을 열지 못해 이전 세션에서 실행 중입니다");
+		const failures = logLines.filter((line) => line.includes("event=monitor_epoch_failed "));
+		expect(failures).toHaveLength(1);
+		expect(failures[0]).toContain("level=error");
+	});
 });
 
 describe("monitors: answer with no owner home", () => {
