@@ -59,6 +59,8 @@ function source(): DeliverySource {
 				replyTs: row.replyTs,
 			})),
 		confirm: (id) => void store.confirmDelivery(id),
+		releaseClaimed: (ids) => void store.releaseClaimed(ids),
+		hasEarlierPending: (threadRef, beforeId) => store.hasEarlierPending(threadRef, beforeId),
 		fail: (id, error, outcome, sentParts, replyTs) => {
 			failed.push({ id, outcome });
 			if (outcome === "definitive") store.failDelivery(id, error);
@@ -323,6 +325,34 @@ describe("rate limits and failures", () => {
 		expect(failed).toEqual([{ id, outcome: "definitive" }]);
 		expect(row(id)?.state).toBe("pending");
 		expect(row(id)?.lastError).toContain("50013");
+	});
+
+	test("a definitive failure holds the thread's later delivery behind it until the earlier one confirms (round 42 D-F3)", async () => {
+		const first = deliver(`${CH}:-`, "첫 답", "monitor/a");
+		const second = store.recordInterim({
+			originKey: "monitor/b",
+			opRef: "op-second",
+			threadRef: `${CH}:-`,
+			index: 0,
+			body: "둘째 답",
+		}).deliveryId;
+		transport.createFailures.set(1, new DiscordCallError("definitive", "discord_http_403:50013", 403, 50013));
+		expect(await adapter.pumpDeliveries()).toBe(0);
+		expect(failed).toEqual([{ id: first, outcome: "definitive" }]);
+		expect(row(first)).toMatchObject({ state: "pending", attempts: 1 });
+		// Released, not failed: no attempt spent, still due.
+		expect(row(second)).toMatchObject({ state: "pending", attempts: 0 });
+		expect(answers()).toHaveLength(0);
+		// The backoff passes: the earlier answer goes out and confirms, and only then does the later one follow.
+		now += 2_001;
+		expect(await adapter.pumpDeliveries()).toBe(2);
+		expect(failed).toEqual([{ id: first, outcome: "definitive" }]);
+		expect(answers().map((p) => p.content ?? "")).toEqual([
+			expect.stringContaining("첫 답"),
+			expect.stringContaining("둘째 답"),
+		]);
+		expect(row(first)?.state).toBe("confirmed");
+		expect(row(second)?.state).toBe("confirmed");
 	});
 
 	test("a 5xx is ambiguous (markAmbiguous), never resent", async () => {

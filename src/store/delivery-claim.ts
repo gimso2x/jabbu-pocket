@@ -1,4 +1,17 @@
+import type { Database } from "bun:sqlite";
 import type { ChatPlatform } from "../core/origin-key";
+
+/**
+ * Whether an earlier delivery for this thread is still waiting to go out (`pending`, whatever its `next_at`):
+ * a later row for the same thread waits behind it instead of overtaking it (round 42 D-F3). A held
+ * (`failed_ambiguous`) row does not block: the hold is the owner's to resolve, and later rows still go out.
+ */
+export function hasEarlierPendingDelivery(db: Database, threadRef: string, beforeDeliveryId: number): boolean {
+	const earlier = db
+		.query("SELECT 1 FROM deliveries WHERE thread_ref = ? AND delivery_id < ? AND state = 'pending' LIMIT 1")
+		.get(threadRef, beforeDeliveryId);
+	return earlier !== null;
+}
 
 /**
  * SQL predicate matching `platformOfThreadRef` for one platform, read from the conversation id at the head of the
