@@ -498,6 +498,31 @@ describe("collectGates", () => {
 			writeFields("draining=0");
 			expect(gateState("origin_silent").state).toBe("open");
 		});
+
+		test("a freeze-held task row does not open it until 15 minutes after the unfreeze", () => {
+			writeStamp(0);
+			seedDb((db) => pending(db, "C:13.1", "jabbu/task/agent1", 30 * 60_000));
+			writeFileSync(join(home, "unfrozen-at"), new Date(now - 60_000).toISOString());
+			expect(gateState("origin_silent")).toEqual({ state: "closed", detail: "waiting=0" });
+			now += 13 * 60_000;
+			expect(gateState("origin_silent")).toEqual({ state: "closed", detail: "waiting=0" });
+			now += 60_000;
+			expect(gateState("origin_silent")).toEqual({ state: "open", detail: "waiting=1 origins=1 oldest_min=44" });
+		});
+
+		test("an owner row pending through the unfreeze still opens it: the grace is for held rows only", () => {
+			writeStamp(0);
+			seedDb((db) => pending(db, "C:14.1", "discord/dm/200000000000000001", 30 * 60_000));
+			writeFileSync(join(home, "unfrozen-at"), new Date(now - 60_000).toISOString());
+			expect(gateState("origin_silent")).toEqual({ state: "open", detail: "waiting=1 origins=1 oldest_min=30" });
+		});
+
+		test("a stale unfrozen-at stamp does not hold task rows", () => {
+			writeStamp(0);
+			seedDb((db) => pending(db, "C:15.1", "jabbu/task/agent1", 30 * 60_000));
+			writeFileSync(join(home, "unfrozen-at"), new Date(now - 2 * 3_600_000).toISOString());
+			expect(gateState("origin_silent")).toEqual({ state: "open", detail: "waiting=1 origins=1 oldest_min=30" });
+		});
 	});
 
 	test("a turn waiting on a pending approval card is not starved; once the card is decided it is", () => {
@@ -761,6 +786,57 @@ describe("collectGates", () => {
 		db.run("UPDATE deliveries SET created_at = ? WHERE op_ref = 'op3'", [now - 2 * 3_600_000]);
 		db.close();
 		expect(gateState("turns_failing")).toEqual({ state: "closed", detail: "recent=2" });
+	});
+
+	test("provider-limit failures do not open turns_failing; other failures still do", () => {
+		writeStamp(0);
+		seedDb((db) => {
+			const insert =
+				"INSERT INTO deliveries (origin_key, op_ref, part, thread_ref, body, state, next_at, created_at) VALUES ('discord/dm/200000000000000001', ?, 0, 't', ?, 'confirmed', ?, ?)";
+			db.run(insert, ["op1", "[turn failed] 429 rate limit exceeded — 다시 보내 주세요", now, now - 5 * 60_000]);
+			db.run(insert, ["op2", "[turn failed] quota exhausted — 다시 보내 주세요", now, now - 10 * 60_000]);
+			db.run(insert, ["op3", "[turn failed] 429 Too Many Requests — 다시 보내 주세요", now, now - 20 * 60_000]);
+		});
+		expect(gateState("turns_failing")).toEqual({ state: "closed", detail: "recent=0" });
+
+		// Two limit + one other failure: still closed (recent=1).
+		const db = new Database(join(home, "jabbu.db"), { strict: true });
+		db.run("UPDATE deliveries SET body = '[turn failed] rpc_error — 다시 보내 주세요' WHERE op_ref = 'op3'");
+		db.close();
+		expect(gateState("turns_failing")).toEqual({ state: "closed", detail: "recent=1" });
+
+		// Three non-limit failures: open as before.
+		const db2 = new Database(join(home, "jabbu.db"), { strict: true });
+		db2.run("UPDATE deliveries SET body = '[turn failed] rpc_error — 다시 보내 주세요' WHERE op_ref IN ('op1', 'op2')");
+		db2.close();
+		expect(gateState("turns_failing")).toEqual({ state: "open", detail: "recent=3" });
+	});
+
+	test("peer-shaped provider-limit notices do not open turns_failing either", () => {
+		writeStamp(0);
+		seedDb((db) => {
+			const insert =
+				"INSERT INTO deliveries (origin_key, op_ref, part, thread_ref, body, state, next_at, created_at) VALUES ('discord/ch/300000000000000001/t/1', ?, 0, 't', ?, 'confirmed', ?, ?)";
+			db.run(insert, [
+				"pf1",
+				"<@222222222222222222> 응답 실패(429 rate limit exceeded) — 다시 요청하거나 직접 검토해 주세요",
+				now,
+				now - 600_000,
+			]);
+			db.run(insert, [
+				"pf2",
+				"<@222222222222222222> 응답 실패(quota exhausted) — 다시 요청하거나 직접 검토해 주세요",
+				now,
+				now - 600_000,
+			]);
+			db.run(insert, [
+				"pf3",
+				"<@222222222222222222> 응답 실패(rpc_error) — 다시 요청하거나 직접 검토해 주세요",
+				now,
+				now - 600_000,
+			]);
+		});
+		expect(gateState("turns_failing")).toEqual({ state: "closed", detail: "recent=1" });
 	});
 
 	test("recent peer failure notices open turns_failing; quoting or discussing the mark does not", () => {
@@ -1045,6 +1121,15 @@ describe("herdr_unreachable (herdr-health stamp)", () => {
 		stamp(HERDR_HEALTH_STALE_MS + 1_000, 5);
 		expect(herdrGate()).toMatchObject({ state: "closed", detail: "stamp=stale" });
 		expect(HERDR_HEALTH_STALE_MS).toBe(15 * 60_000);
+	});
+
+	test("a future-dated stamp with three failures is unjudgeable, not open; just inside tolerance it opens", () => {
+		stamp(-2 * 3_600_000, 3);
+		expect(herdrGate()).toMatchObject({ state: "closed", detail: "ts_in_future" });
+		stamp(-59 * 60_000, 3);
+		expect(herdrGate()?.state).toBe("open");
+		stamp(60_000, 3);
+		expect(herdrGate()?.state).toBe("open");
 	});
 
 	test("the probe counts consecutive failed status checks, resets on success, and continues the streak after a restart", async () => {
