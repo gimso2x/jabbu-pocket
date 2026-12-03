@@ -486,6 +486,21 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(sync(true).code).toBe(0);
 	});
 
+	test("r45 F3: --init does not copy a bank sidecar through a symlink at its destination", () => {
+		put(join(source, "memories", "mnemopi", "banks", "b1", "notes.json"), "sidecar\n");
+		const sentinel = join(root, "sentinel.txt");
+		writeFileSync(sentinel, "do not touch\n");
+		const dstBank = join(target, "memories", "mnemopi", "banks", "b1");
+		mkdirSync(dstBank, { recursive: true });
+		symlinkSync(sentinel, join(dstBank, "notes.json"));
+		sync(true);
+		expect(readFileSync(sentinel, "utf8")).toBe("do not touch\n");
+		const dst = join(dstBank, "notes.json");
+		expect(lstatSync(dst).isSymbolicLink()).toBe(false);
+		expect(lstatSync(dst).isFile()).toBe(true);
+		expect(readFileSync(dst, "utf8")).toBe("sidecar\n");
+	});
+
 	test("a sync racing the owner's write waits out the lock instead of failing instantly (r38 F2)", async () => {
 		// A rollback-journal db: in WAL mode a reader never blocks on the writer, so the lock only bites here.
 		const srcDb = join(source, "memories", "mnemopi", "mnemopi.db");
