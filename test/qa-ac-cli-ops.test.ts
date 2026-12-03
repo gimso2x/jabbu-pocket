@@ -24,6 +24,7 @@ import { gcSessions } from "../src/ops/gc";
 import { gcLedger } from "../src/ops/gc-ledger";
 import { runRestore } from "../src/ops/restore";
 import { jabbuCli, PINNED_OWNER_DOCS_FILE, pinPrefix } from "../src/safety/prompt";
+import { countIncident, incidentSignature } from "../src/store/incidents";
 import { makeHome } from "./helpers/bot-home";
 
 const isRoot = process.getuid?.() === 0;
@@ -271,6 +272,66 @@ describe("qa-ac config·cli·ops·prompt 수정", () => {
 			const removed = gcLedger(db, { now: NOW });
 			expect(removed.inbound).toBe(1);
 			expect(db.query("SELECT COUNT(*) AS n FROM inbound").get()).toEqual({ n: 0 });
+		} finally {
+			db.close();
+		}
+	});
+
+	test("r45 F5: gcLedger prunes resolved incident rows past retention and keeps alerted ones suppressing", () => {
+		const NOW = 200 * 24 * 60 * 60 * 1000;
+		const OLD = 1000;
+		const RECENT = NOW - 60 * 60 * 1000;
+		const REPEAT_MS = 24 * 60 * 60 * 1000;
+		const db = new Database(":memory:", { strict: true });
+		try {
+			// gcLedger counts `inbound` unconditionally (a core table); the other tables are hasTable-guarded.
+			db.run(
+				"CREATE TABLE inbound (inbound_id INTEGER PRIMARY KEY AUTOINCREMENT, platform_message_id TEXT, origin_key TEXT NOT NULL, epoch INTEGER NOT NULL, text_ref TEXT, state TEXT NOT NULL, created_at INTEGER NOT NULL)",
+			);
+			db.run(
+				"CREATE TABLE origins (origin_key TEXT PRIMARY KEY, epoch INTEGER NOT NULL, session_dir TEXT NOT NULL, updated_at INTEGER NOT NULL)",
+			);
+			db.run(
+				"CREATE TABLE alert_incidents (incident_id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, signature TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'alerted' CHECK (status IN ('alerted','resolved')), count INTEGER NOT NULL DEFAULT 1, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, alerted_at INTEGER NOT NULL, UNIQUE (scope, signature))",
+			);
+			db.run(
+				"CREATE TABLE monitor_incidents (incident_id INTEGER PRIMARY KEY AUTOINCREMENT, monitor_id TEXT NOT NULL, signature TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'alerted' CHECK (status IN ('alerted','resolved')), count INTEGER NOT NULL DEFAULT 1, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, alerted_at INTEGER NOT NULL, UNIQUE (monitor_id, signature))",
+			);
+			const seedAlert = (scope: string, sign: string, status: string, at: number) =>
+				db
+					.query(
+						"INSERT INTO alert_incidents (scope, signature, status, count, first_at, last_at, alerted_at) VALUES (?, ?, ?, 1, ?, ?, ?)",
+					)
+					.run(scope, incidentSignature(scope, sign), status, at, at, at);
+			const seedMonitor = (id: string, sign: string, status: string, at: number) =>
+				db
+					.query(
+						"INSERT INTO monitor_incidents (monitor_id, signature, status, count, first_at, last_at, alerted_at) VALUES (?, ?, ?, 1, ?, ?, ?)",
+					)
+					.run(id, incidentSignature(id, sign), status, at, at, at);
+			seedAlert("gate:cost_cap", "open", "resolved", OLD); // pruned: resolved long ago
+			seedAlert("gate:backup_age", "open", "alerted", RECENT); // kept: standing, re-alerted recently
+			seedAlert("gate:frozen", "stuck", "resolved", RECENT); // kept: resolved too recently
+			seedMonitor("m1", "boom", "resolved", OLD); // pruned
+			seedMonitor("m2", "boom", "alerted", RECENT); // kept
+			const dry = gcLedger(db, { now: NOW, dryRun: true });
+			expect(dry.alertIncidents).toBe(1);
+			expect(dry.monitorIncidents).toBe(1);
+			const removed = gcLedger(db, { now: NOW });
+			expect(removed.alertIncidents).toBe(1);
+			expect(removed.monitorIncidents).toBe(1);
+			expect(db.query("SELECT COUNT(*) AS n FROM alert_incidents").get()).toEqual({ n: 2 });
+			expect(db.query("SELECT COUNT(*) AS n FROM monitor_incidents").get()).toEqual({ n: 1 });
+			// The standing row still suppresses a repeat within 24h; the pruned one alerts fresh again.
+			expect(countIncident(db, "alert_incidents", "gate:backup_age", "open", NOW, REPEAT_MS)).toMatchObject({
+				notify: false,
+				count: 2,
+			});
+			expect(countIncident(db, "alert_incidents", "gate:cost_cap", "open", NOW, REPEAT_MS)).toMatchObject({
+				notify: true,
+				count: 1,
+			});
+			expect(countIncident(db, "monitor_incidents", "m2", "boom", NOW, REPEAT_MS)).toMatchObject({ notify: false });
 		} finally {
 			db.close();
 		}

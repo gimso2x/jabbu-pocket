@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Daemon } from "../src/daemon/daemon";
 import { LIVE_FIELDS, planReload, RESTART_FIELDS } from "../src/daemon/reload";
+import { reloadOnSighup } from "../src/daemon/run";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
@@ -260,6 +261,54 @@ test("r45 F2: a reload refused by an old daemon names its version instead of bla
 	} finally {
 		server.stop(true);
 	}
+});
+
+test("a throw after the config swap reports a partial reload: the new config stays live and last-good is not refreshed", async () => {
+	const lines: string[] = [];
+	const clock = { now: () => Date.now() };
+	const sessions = new FakeSessionStore();
+	const log = createLogger({ sink: (line) => void lines.push(line), clock, redact });
+	daemon = new Daemon({
+		...daemonTestOptions(),
+		config: home.config,
+		channels: [discordBinding(new WaitingDiscordTransport())],
+		clock,
+		log,
+		ompVersion: "omp-test 0",
+		bootId: "boot-reload-partial",
+		sweepMs: 3_600_000,
+		gateSweepMs: 0,
+		taskSweepMs: 0,
+		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+	});
+	await daemon.start();
+	const running = daemon;
+	const lastGood = join(home.dir, "config.json.last-good");
+	const before = readFileSync(lastGood, "utf8");
+	patchConfig({ recallEnabled: false });
+	const store = running.store;
+	const setLogChannel = store.setLogChannel.bind(store);
+	store.setLogChannel = () => {
+		throw new Error("store closed");
+	};
+	try {
+		expect(running.reloadConfig("ipc")).toEqual({ ok: false, error: "store closed", partial: true });
+		expect(() => reloadOnSighup(running, log)).not.toThrow();
+		const partial = lines.filter((line) => line.includes("event=config_reload_partial"));
+		expect(partial).toHaveLength(2);
+		expect(partial[0]).toContain("field=logChannelId");
+		expect(partial[0]).toContain("store closed");
+		const cli = await runMain(home.dir, ["reload"]);
+		expect(cli.code).toBe(1);
+		expect(cli.stderr).toContain(
+			"reload partially applied: store closed — check the running config; restart to apply cleanly",
+		);
+		expect(readFileSync(lastGood, "utf8")).toBe(before); // the half-applied file never becomes the rollback target
+	} finally {
+		store.setLogChannel = setLogChannel;
+	}
+	// The swap already happened: the running config is the new one, so reloading the same file changes nothing.
+	expect(running.reloadConfig("ipc")).toMatchObject({ ok: true, changed: [] });
 });
 
 describe("peer bot policy reload", () => {

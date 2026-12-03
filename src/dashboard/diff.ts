@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { GitOutputCapError, type GitResult, type GitRunner, gitRunner } from "../lanes/verify";
+import { failureLine, GitOutputCapError, type GitResult, type GitRunner, gitRunner } from "../lanes/verify";
 import { redact } from "../redact";
 import { taskTip } from "../tasks/gate";
 import { unquoteGitPath } from "./git-quoted-path";
@@ -131,7 +131,8 @@ export async function readDiff(
 	if ("ok" in range) return range;
 	const merge = await git(["-C", range.repo, "merge-base", range.baseRef, range.sha]);
 	const base = merge.stdout.trim();
-	if (merge.code !== 0 || base === "") throw new Error("merge-base failed");
+	if (merge.code !== 0 || base === "")
+		throw new Error(`merge-base failed in ${range.repo} (${range.baseRef}..${range.sha}): ${failureLine(merge)}`);
 	const full: GitResult | undefined = await git([
 		"-C",
 		range.repo,
@@ -150,6 +151,7 @@ export async function readDiff(
 		throw error;
 	});
 	if (full === undefined) return { ok: false, error: "diff_too_large" };
-	if (full.code !== 0) throw new Error("git diff failed");
+	if (full.code !== 0)
+		throw new Error(`git diff failed in ${range.repo} (${base}..${range.sha}): ${failureLine(full)}`);
 	return { ok: true, subject: range.label, base, sha: range.sha, ...parseDiff(full.stdout) };
 }

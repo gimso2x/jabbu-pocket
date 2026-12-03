@@ -13,11 +13,10 @@ export async function reloadCommand(homeDir: string): Promise<number> {
 	if (typeof answer === "object" && answer !== null && "ok" in answer && answer.ok === false) {
 		const why = "error" in answer ? String(answer.error) : "unknown";
 		const suffix = ipcErrorSuffix(answer);
-		process.stderr.write(
-			suffix === ""
-				? `reload failed, config unchanged: ${why}\n`
-				: `reload refused by an older daemon: ${why}${suffix}\n`,
-		);
+		if (suffix !== "") process.stderr.write(`reload refused by an older daemon: ${why}${suffix}\n`);
+		else if ("partial" in answer && answer.partial === true)
+			process.stderr.write(`reload partially applied: ${why} — check the running config; restart to apply cleanly\n`);
+		else process.stderr.write(`reload failed, config unchanged: ${why}\n`);
 		return 1;
 	}
 	const isNames = (value: unknown): value is string[] =>

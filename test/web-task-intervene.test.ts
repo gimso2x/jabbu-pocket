@@ -29,7 +29,13 @@ afterEach(() => {
 
 /** A dashboard server whose web options come from `webDashboardOptionsFor` and whose daemon is `answer`. */
 function start(
-	options: { web?: boolean; peer?: boolean; keys?: JwkKey[]; answer?: (request: unknown) => unknown } = {},
+	options: {
+		web?: boolean;
+		peer?: boolean;
+		keys?: JwkKey[];
+		answer?: (request: unknown) => unknown;
+		onError?: (error: unknown) => void;
+	} = {},
 ) {
 	const home = mkdtempSync(join(tmpdir(), "jabbu-web-task-"));
 	dirs.push(home);
@@ -66,6 +72,7 @@ function start(
 		port: 0,
 		hostname: "127.0.0.1",
 		web,
+		...(options.onError === undefined ? {} : { onError: options.onError }),
 		snapshot: async () => emptySnapshot({ generatedAt: "2026-11-26T00:00:00+09:00" }),
 	});
 	stops.push(() => server.stop(true));
@@ -195,6 +202,23 @@ describe("dashboard 작업 내역: POST api/web/task/<id>/followup|pause|resume"
 		const res = await app.post(`/api/web/task/${TASK}/followup`, { text: "이어서 해" });
 		expect(res.status).toBe(400);
 		expect(await res.json()).toEqual({ error: "unknown op", daemonVersion: "0.1.0" });
+	});
+
+	test("AC-3: an unreachable daemon is still 503, and onError hears the failure", async () => {
+		const heard: unknown[] = [];
+		const down = start({
+			answer: () => {
+				throw new Error("ipc timeout");
+			},
+			onError: (error) => {
+				heard.push(error);
+			},
+		});
+		const timedOut = await down.post(`/api/web/task/${TASK}/followup`, { text: "이어서" });
+		expect(timedOut.status).toBe(503);
+		expect(await timedOut.json()).toEqual({ error: "daemon_unreachable" });
+		expect(heard).toHaveLength(1);
+		expect(String((heard[0] as Error).message)).toContain("ipc timeout");
 	});
 
 	test("AC-3: unauthenticated 401, an Access user not on the owner list 403, missing CSRF 403 — the daemon is never called", async () => {

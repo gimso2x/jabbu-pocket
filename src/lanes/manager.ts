@@ -158,6 +158,9 @@ const LAND_DEFERRED_TEXT =
 /** A discard refused because the lane's turn is running. */
 const LANE_DISCARD_BUSY_TEXT = "레인이 아직 마무리 보고를 쓰는 중입니다. 끝난 뒤 다시 시도해 주세요.";
 
+/** `text` with every RegExp metacharacter escaped, so a lane id is matched literally. */
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 /** Work lanes: one omp session per long task with its own thread, registry row and verified end. */
 export class LaneManager {
 	readonly #deps: LaneManagerDeps;
@@ -197,10 +200,8 @@ export class LaneManager {
 	readonly #background = new Set<Promise<void>>();
 	/** Lanes whose independent review is running (in the background: a tick never waits for one). */
 	readonly #reviewing = new Set<string>();
-	/**
-	 * Lanes whose run QA is running: its abort switch and when its run (not the announce after it) has ended. A landing,
-	 * discard or `!reopen` aborts it first.
-	 */
+	/** Lanes whose run QA is running: its abort switch and when its run (not the announce after it) has ended.
+	 * A landing, discard or `!reopen` aborts it first. */
 	readonly #qaRunning = new Map<string, { abort: AbortController; ended: Promise<void> }>();
 	/** One review or QA at a time across all lanes (and the [TASK] gate when the daemon shares its slot). */
 	readonly #reviewSlot: GateSlot;
@@ -256,10 +257,8 @@ export class LaneManager {
 		while (this.#background.size > 0) await Promise.all([...this.#background]);
 	}
 
-	/**
-	 * Whether the core is rebasing the worktree of this origin's lane right now: the origin's mailbox holds its rows so
-	 * no lane turn runs in the worktree meanwhile (the daemon's `isHeld`).
-	 */
+	/** Whether the core is rebasing the worktree of this origin's lane right now: the origin's mailbox holds its
+	 * rows so no lane turn runs in the worktree meanwhile (the daemon's `isHeld`). */
 	isCoreRebasing(originKey: string): boolean {
 		return this.#coreRebasing.has(originKey);
 	}
@@ -293,10 +292,8 @@ export class LaneManager {
 		this.#prLand.stop();
 	}
 
-	/**
-	 * Starts `#settle` without awaiting it. A tick verdict that ended deferred on the same claim is not started by the
-	 * tick again before `CLAIM_GRACE_MS`; a throw is logged, never left unhandled.
-	 */
+	/** Starts `#settle` without awaiting it. A tick verdict that ended deferred on the same claim is not started
+	 * by the tick again before `CLAIM_GRACE_MS`; a throw is logged, never left unhandled. */
 	#settleInBackground(name: string, fromTick: boolean): void {
 		const { store, clock, log } = this.#deps;
 		const claimedAt = store.getLane(name)?.meta.claim?.claimedAt;
@@ -629,9 +626,15 @@ export class LaneManager {
 						);
 					if (threadOpened) await this.#archiveThreadOf(rootRef, "start");
 				}
-				// A refused or failed start leaves no worktree and no branch behind. A cleanup failure is swallowed:
-				// the original start error is what the user sees, and the lane id and path are fresh per start.
-				if (created) await this.#ops.removeWorktree({ repo, worktree, branch }).catch(() => undefined);
+				// A refused or failed start leaves no worktree and no branch behind. The original start error is
+				// what the user sees, but a cleanup failure is logged: a leftover worktree would otherwise
+				// accumulate with no trail back to the failed start.
+				if (created)
+					await this.#ops
+						.removeWorktree({ repo, worktree, branch })
+						.catch((error: unknown) =>
+							log.warn("lane_worktree_cleanup_failed", { lane: laneId, repo, worktree, branch, error: String(error) }),
+						);
 				throw error;
 			} finally {
 				this.#starting -= 1;
@@ -1927,13 +1930,16 @@ export class LaneManager {
 	}
 
 	/**
-	 * Removes the lane's review files (`<reviewsDir>/<laneId>-*.diff`, `-*.omp.yml` and the `-*.cwd` directories); a missing
-	 * one is no error, a failure is logged.
+	 * Removes the lane's review files (`<reviewsDir>/<laneId>-<12 hex>.diff`, `.omp.yml`, `.qa.omp.yml` and the
+	 * `.cwd` directories); the match is anchored to the file shape, so dropping `foo` never takes `foo-bar`'s
+	 * files. A missing one is no error, a failure is logged.
 	 */
 	#dropReviewFiles(lane: LaneRow): void {
 		const dir = this.#deps.reviewer?.reviewsDir;
 		if (dir === undefined) return;
-		const prefix = `${lane.meta.laneId ?? lane.name}-`;
+		const suffixes = REVIEW_FILE_SUFFIXES.map((suffix) => escapeRegExp(suffix.slice(1)));
+		const suffix = [...suffixes, "qa\\.omp\\.yml"].join("|");
+		const reviewFile = new RegExp(`^${escapeRegExp(lane.meta.laneId ?? lane.name)}-[0-9a-f]{12}\\.(?:${suffix})$`);
 		let entries: string[];
 		try {
 			entries = readdirSync(dir);
@@ -1943,7 +1949,7 @@ export class LaneManager {
 			return;
 		}
 		for (const entry of entries) {
-			if (!entry.startsWith(prefix) || !REVIEW_FILE_SUFFIXES.some((suffix) => entry.endsWith(suffix))) continue;
+			if (!reviewFile.test(entry)) continue;
 			try {
 				rmSync(join(dir, entry), { force: true, recursive: true });
 			} catch (error) {
