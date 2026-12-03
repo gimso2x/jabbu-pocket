@@ -38,6 +38,7 @@ import {
 	invalid,
 	isRecordsPath,
 	type LaneLandRepoConfig,
+	type LoadConfigOptions,
 	laneLandOf,
 	optionalArgList,
 	optionalBool,
@@ -635,7 +636,7 @@ export function requireGitRepo(configPath: string, repo: string, field: string):
 
 /**
  * Loads and validates `<homeDir>/config.json`. Credential-file and workspace paths resolve against the config dir.
- * `checkTokens: false` skips reading the token files — for processes that never talk to a chat platform (`jabbu-pocket dashboard`).
+ * `checkTokens: false` skips the token files (dashboard); `bootChecks: false` skips the git-repo checks for `taskAutoLand.repos` / `lanes.land` keys (callers that report those repos themselves).
  */
 /** A CLI's zone: the home's `config.timezone`, or the zone a config without the key gets when there is no usable one. */
 export function timezoneOfHome(homeDir: string): string {
@@ -646,7 +647,7 @@ export function timezoneOfHome(homeDir: string): string {
 	}
 }
 
-export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkTokens?: boolean } = {}): JabbuConfig {
+export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConfigOptions = {}): JabbuConfig {
 	const home = resolve(homeDir);
 	checkHome(home);
 
@@ -739,6 +740,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 			if (key === "models") checkLaneModels(configPath, value);
 			else if (key !== "land") invalid(configPath, `lanes.${key}`);
 			keptLanes[key] = key === "land" ? laneLandOf(configPath, value) : value;
+			if (key === "land" && options.bootChecks !== false)
+				for (const repo of Object.keys(asRecord(value) ?? {})) requireGitRepo(configPath, repo, `lanes.land.${repo}`);
 		}
 	}
 
@@ -824,6 +827,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 		if (!Array.isArray(repos) || repos.length === 0) invalid(configPath, "taskAutoLand.repos");
 		repos.forEach((repo, i) => {
 			if (typeof repo !== "string" || !isAbsolute(repo)) invalid(configPath, `taskAutoLand.repos.${i}`);
+			if (options.bootChecks !== false) requireGitRepo(configPath, repo, `taskAutoLand.repos.${i}`);
 		});
 		const maxRisk = record.maxRisk;
 		if (maxRisk !== undefined && !(TASK_RISKS as readonly unknown[]).includes(maxRisk)) {
@@ -1087,14 +1091,11 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: { checkT
 	if (ownerSilenceFallbackMinutes !== undefined) config.ownerSilenceFallbackMinutes = ownerSilenceFallbackMinutes;
 	if (peerHopLimit !== undefined) config.peerHopLimit = peerHopLimit as { turns: number; windowMinutes: number };
 	if (peerSilenceAlert !== undefined) config.peerSilenceAlert = peerSilenceAlert;
-	if (costCap !== undefined) config.costCap = costCap;
-	if (quotaGate !== undefined) config.quotaGate = quotaGate;
-	if (morningBrief !== undefined) config.morningBrief = morningBrief;
-	if (council !== undefined) config.council = council;
-	if (hostTools !== undefined) config.hostTools = hostTools;
-	if (wikiNotes !== undefined) config.wikiNotes = wikiNotes;
-	if (candidates !== undefined) config.candidates = candidates;
-	if (apply !== undefined) config.apply = apply;
+	// Same shape as the `plain` loop above: only set the keys the file actually gave.
+	for (const [key, value] of Object.entries({ costCap, quotaGate, morningBrief, council }))
+		if (value !== undefined) Object.assign(config, { [key]: value });
+	for (const [key, value] of Object.entries({ hostTools, wikiNotes, candidates, apply }))
+		if (value !== undefined) Object.assign(config, { [key]: value });
 	if (dashboard !== undefined) {
 		const dash = dashboard as NonNullable<JabbuConfig["dashboard"]>;
 		config.dashboard = dashboardUsageLimits === undefined ? dash : { ...dash, usageLimits: dashboardUsageLimits };

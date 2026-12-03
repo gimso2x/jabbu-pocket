@@ -36,6 +36,12 @@ export interface ConfigWarning {
 	reason: "unknown_key" | "unsafe_name" | "unusable" | "config_key_ignored";
 }
 
+/** `loadConfig` options: `checkTokens: false` skips reading the token files; `bootChecks: false` skips the git-repo checks for `taskAutoLand.repos` / `lanes.land` keys — for callers that report those repos themselves. */
+export interface LoadConfigOptions {
+	checkTokens?: boolean;
+	bootChecks?: boolean;
+}
+
 export function invalid(path: string, field: string): never {
 	throw new ConfigError("config_invalid", path, `field=${field}`);
 }

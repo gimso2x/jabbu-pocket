@@ -31,11 +31,13 @@ export {
 	escapeControl,
 };
 
-/** Config errors that only concern the token files; doctor reports those per file and keeps going. */
+/** Config errors doctor reports itself: token files (per file) and repo paths (per repo, see `checkConfigRepos`). */
 const isTokenFileError = (error: unknown): error is ConfigError =>
 	error instanceof ConfigError &&
 	(["secret_missing", "secret_permissions"].includes(error.code) ||
 		(error.code === "config_invalid" && error.message.includes("field=channels.discord.botTokenFile")));
+const isRepoFieldError = (error: unknown): boolean =>
+	error instanceof ConfigError && /field=(taskAutoLand\.repos|lanes\.land\.)/.test(error.message);
 
 /** The network calls `runDoctor` makes; tests pass fakes so the report never reaches Discord. */
 export interface DoctorNetwork {
@@ -77,9 +79,9 @@ export async function runDoctor(
 		report(true, "config", config.configPath);
 	} catch (error) {
 		let failure: unknown = error;
-		if (isTokenFileError(error)) {
+		if (isTokenFileError(error) || isRepoFieldError(error)) {
 			try {
-				config = loadConfig(homeDir, { checkTokens: false });
+				config = loadConfig(homeDir, isTokenFileError(error) ? { checkTokens: false } : { bootChecks: false });
 				report(true, "config", config.configPath);
 			} catch (retry) {
 				failure = retry;
@@ -196,10 +198,8 @@ export async function runDoctor(
 	if (config !== undefined) checkRecordsBackup(config, homeDir, warn);
 	checkInjectedFiles(homeDir, warn);
 	checkCoreDumpLimit(join(process.env.HOME || homedir(), ".config", "systemd", "user"), warn);
-	if (repoDir !== undefined) {
-		checkCodeRollbackJournal(repoDir, warn);
-		await checkSupervisorDefault(homeDir, repoDir, warn);
-	}
+	if (repoDir !== undefined) checkCodeRollbackJournal(repoDir, warn);
+	if (repoDir !== undefined) await checkSupervisorDefault(homeDir, repoDir, warn);
 
 	if (config) await checkDiscord(config, report, fetchImpl, homeDir);
 	return failures === 0 ? 0 : 1;
