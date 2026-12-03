@@ -1,13 +1,28 @@
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { dirname } from "node:path";
+import { staysInDir } from "../omp/session-tail";
 import { isRecord } from "../omp/type-guards";
 
 export type Json = Record<string, unknown>;
 
 /**
+ * A file that exists but must not be opened for reading: not a regular file (a FIFO a child left there would block
+ * the reader forever), hardlinked, or a link out of its own directory — the same guard as `newestSessionFile`.
+ * A missing file is not unsafe: the open below still throws ENOENT as before.
+ */
+function isUnsafeJsonlFile(file: string): boolean {
+	const stat = statSync(file, { throwIfNoEntry: false });
+	return stat !== undefined && (!stat.isFile() || stat.nlink > 1 || !staysInDir(file, dirname(file)));
+}
+
+/**
  * The object records of a session `.jsonl`, one at a time and read in chunks, skipping the torn line omp may be
  * writing. A caller that needs only the first records stops early without reading the rest of the file.
+ * `onDrop` fires once per complete (newline-terminated) line that cannot be parsed — a permanently corrupt line,
+ * not the torn last line.
  */
-export function* iterJsonlRecords(file: string): Generator<Json> {
+export function* iterJsonlRecords(file: string, onDrop?: () => void): Generator<Json> {
+	if (isUnsafeJsonlFile(file)) return;
 	const fd = openSync(file, "r");
 	try {
 		const decoder = new TextDecoder();
@@ -22,8 +37,10 @@ export function* iterJsonlRecords(file: string): Generator<Json> {
 			for (;;) {
 				const end = pending.indexOf("\n", scanned);
 				if (end === -1) break;
-				const entry = parseJsonlLine(pending.slice(start, end));
+				const line = pending.slice(start, end);
+				const entry = parseJsonlLine(line);
 				if (entry !== undefined) yield entry;
+				else if (line !== "") onDrop?.();
 				start = end + 1;
 				scanned = start;
 			}
@@ -59,6 +76,17 @@ export function readJsonlRecords(file: string): Json[] {
 	return Array.from(iterJsonlRecords(file));
 }
 
+/** The object records of a session `.jsonl`, with how many complete lines were dropped as unparseable. */
+export function readJsonlRecordsCounted(file: string): { records: Json[]; droppedLines: number } {
+	let droppedLines = 0;
+	const records = Array.from(
+		iterJsonlRecords(file, () => {
+			droppedLines += 1;
+		}),
+	);
+	return { records, droppedLines };
+}
+
 /** The first window of a tail read: callers that need only the last turns double it until their page is covered. */
 export const TAIL_WINDOW_BYTES = 1 << 20;
 
@@ -69,7 +97,7 @@ export const TAIL_WINDOW_BYTES = 1 << 20;
 export function readTailJsonlRecordsUntil(
 	file: string,
 	enough: (records: Json[]) => boolean,
-): { records: Json[]; wholeFile: boolean } {
+): { records: Json[]; wholeFile: boolean; droppedLines: number } {
 	let windowBytes = TAIL_WINDOW_BYTES;
 	for (;;) {
 		const tail = readTailJsonlRecords(file, windowBytes);
@@ -79,7 +107,10 @@ export function readTailJsonlRecordsUntil(
 }
 
 /** The tail records reaching back to (or past) `at`: every record from `at` on, without a whole-file parse. */
-export function readTailJsonlRecordsSince(file: string, at: number): { records: Json[]; wholeFile: boolean } {
+export function readTailJsonlRecordsSince(
+	file: string,
+	at: number,
+): { records: Json[]; wholeFile: boolean; droppedLines: number } {
 	return readTailJsonlRecordsUntil(file, (entries) =>
 		entries.some((entry) => Date.parse(typeof entry.timestamp === "string" ? entry.timestamp : "") <= at),
 	);
@@ -90,7 +121,11 @@ export function readTailJsonlRecordsSince(file: string, at: number): { records: 
  * is dropped when the window starts mid-file (it may be a torn record); a torn last line is skipped like the
  * streaming reader skips it.
  */
-export function readTailJsonlRecords(file: string, maxBytes: number): { records: Json[]; wholeFile: boolean } {
+export function readTailJsonlRecords(
+	file: string,
+	maxBytes: number,
+): { records: Json[]; wholeFile: boolean; droppedLines: number } {
+	if (isUnsafeJsonlFile(file)) return { records: [], wholeFile: true, droppedLines: 0 };
 	const fd = openSync(file, "r");
 	try {
 		const { size } = fstatSync(fd);
@@ -110,11 +145,17 @@ export function readTailJsonlRecords(file: string, maxBytes: number): { records:
 			if (readSync(fd, prev, 0, 1, start - 1) !== 1 || prev[0] !== 0x0a) lines.shift();
 		}
 		const records: Json[] = [];
-		for (const line of lines) {
+		let droppedLines = 0;
+		for (const [index, line] of lines.entries()) {
 			const entry = parseJsonlLine(line);
-			if (entry !== undefined) records.push(entry);
+			if (entry !== undefined) {
+				records.push(entry);
+				continue;
+			}
+			// The last element is the unterminated tail (the torn line); every other unparseable line is corrupt.
+			if (line !== "" && index < lines.length - 1) droppedLines += 1;
 		}
-		return { records, wholeFile: start === 0 };
+		return { records, wholeFile: start === 0, droppedLines };
 	} finally {
 		closeSync(fd);
 	}
