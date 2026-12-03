@@ -162,12 +162,19 @@ export async function viewPr(run: PrRun): Promise<PrView> {
 	]);
 	const view = (raw ?? {}) as Record<string, unknown>;
 	if (typeof view.state !== "string") throw new Error("gh pr view: state 없음");
+	// A missing key is a malformed answer, not an empty value: it fails the read (the caller waits and retries)
+	// instead of holding the landing on a false "head changed" or checking an empty title/body for leaks. `null`
+	// is gh's own representation of an absent value — an empty body, or a deleted head branch — so it reads as "".
+	if (view.headRefOid !== null && (typeof view.headRefOid !== "string" || view.headRefOid === ""))
+		throw new Error("gh pr view: headRefOid 없음");
+	if (typeof view.title !== "string") throw new Error("gh pr view: title 없음");
+	if (typeof view.body !== "string" && view.body !== null) throw new Error("gh pr view: body 없음");
 	const oid = (view.mergeCommit as { oid?: unknown } | null | undefined)?.oid;
 	return {
 		state: view.state,
 		headRefOid: typeof view.headRefOid === "string" ? view.headRefOid : "",
 		mergeCommit: typeof oid === "string" && oid !== "" ? oid : undefined,
-		title: typeof view.title === "string" ? view.title : "",
+		title: view.title,
 		body: typeof view.body === "string" ? view.body : "",
 	};
 }
