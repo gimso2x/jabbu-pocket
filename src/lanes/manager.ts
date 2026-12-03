@@ -99,6 +99,7 @@ import { PR_LAND_POLL_MS } from "./pr-land-steps";
 import { preserveFileEvidence, verifyProgressEvidence } from "./progress-evidence";
 import { nextGuardOnResume, resetRunMeta } from "./proof-card-guard";
 import { cleanQaWorktrees, createGateSlot, type GateSlot, qaDepsOf, runLaneQa, untilAborted } from "./qa";
+import { findRecoveryLane } from "./recovery-match";
 import { refusalCardLines } from "./refusal-cap";
 import {
 	blockerMessage,
@@ -2877,21 +2878,21 @@ export class LaneManager {
 	 * A `started` reservation without its lane and not starting in this process was left by a process that died inside
 	 * `start` (qa-x #70): the lane it opened, if its registry row exists, is recorded; otherwise it goes back to `ready`
 	 * so the owner can click ▶ again or cancel. A start that died before its row leaves no lane the owner could use.
+	 * The match is the frozen start args (brief, scope, acceptance) on top of title, repository and origin, and a lane
+	 * already named by another `started` reservation is never handed out twice (r47 L-F6).
 	 */
 	#recoverStartedReservations(): void {
 		const { store, log } = this.#deps;
-		for (const reservation of store.listLaneReservations(["started"])) {
+		const started = store.listLaneReservations(["started"]);
+		// A lane already named by another `started` reservation is taken: without this, the first matching row is
+		// handed to every reservation with the same title (r47 L-F6).
+		const claimed = new Set(started.flatMap((row) => (row.laneName === null ? [] : [row.laneName])));
+		const lanes = store.listLanes();
+		for (const reservation of started) {
 			if (reservation.laneName !== null || this.#startingReservations.has(reservation.id)) continue;
-			const lane = store
-				.listLanes()
-				.find(
-					(row) =>
-						row.meta.parentOrigin === reservation.originKey &&
-						row.meta.repo === reservation.repo &&
-						row.title === reservation.startArgs.title &&
-						row.meta.startedAt >= reservation.createdAt,
-				);
+			const lane = findRecoveryLane(reservation, lanes, claimed);
 			if (lane !== undefined) {
+				claimed.add(lane.name);
 				store.moveLaneReservation(reservation.id, ["started"], "started", { laneName: lane.name });
 				log.warn("lane_reservation_recovered", { reservation: reservation.id, lane: lane.name });
 			} else if (store.moveLaneReservation(reservation.id, ["started"], "ready")) {

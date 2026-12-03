@@ -366,6 +366,90 @@ describe("8-11. lane reservations", () => {
 		expect(h.store.getLaneReservation(reservation.id)).toMatchObject({ state: "started", laneName: opened.name });
 	});
 
+	test("10. two started reservations with the same title claim one lane between them, not the same one twice (r47 L-F6)", async () => {
+		const a = await lane("first");
+		land("first");
+		const first = await reserve(a);
+		const second = await reserve(a);
+		await tick();
+		expect(h.store.moveLaneReservation(first.id, ["ready"], "started")).toBe(true);
+		expect(h.store.moveLaneReservation(second.id, ["ready"], "started")).toBe(true);
+		const opened = await h.manager.start({
+			title: "next step",
+			cwd: repo,
+			channel: CHANNEL,
+			parentOrigin: "discord/dm/1",
+		});
+		await tick();
+		expect(h.store.getLaneReservation(first.id)).toMatchObject({ state: "started", laneName: opened.name });
+		expect(h.store.getLaneReservation(second.id)).toMatchObject({ state: "ready", laneName: null });
+	});
+
+	test("10. a lane with a different brief is not taken for the reservation (r47 L-F6)", async () => {
+		const a = await lane("first");
+		land("first");
+		const reservation = await reserve(a, { brief: "alpha spec" });
+		await tick();
+		expect(h.store.moveLaneReservation(reservation.id, ["ready"], "started")).toBe(true);
+		// A manually started lane with the same title but another brief.
+		await h.manager.start({
+			title: "next step",
+			cwd: repo,
+			channel: CHANNEL,
+			parentOrigin: "discord/dm/1",
+			brief: "beta spec",
+		});
+		await tick();
+		expect(h.store.getLaneReservation(reservation.id)).toMatchObject({ state: "ready", laneName: null });
+	});
+
+	test("10. a lane with a different scope is not taken, one with the same scope is (r47 L-F6)", async () => {
+		const a = await lane("first");
+		land("first");
+		const scoped = await reserve(a, { scope: ["src/lanes/**"] });
+		const plain = await reserve(a);
+		await tick();
+		expect(h.store.moveLaneReservation(scoped.id, ["ready"], "started")).toBe(true);
+		expect(h.store.moveLaneReservation(plain.id, ["ready"], "started")).toBe(true);
+		// Only a scoped lane exists: the scopeless reservation must not take it.
+		const opened = await h.manager.start({
+			title: "next step",
+			cwd: repo,
+			channel: CHANNEL,
+			parentOrigin: "discord/dm/1",
+			scope: ["src/lanes/**"],
+		});
+		await tick();
+		expect(h.store.getLaneReservation(scoped.id)).toMatchObject({ state: "started", laneName: opened.name });
+		expect(h.store.getLaneReservation(plain.id)).toMatchObject({ state: "ready", laneName: null });
+	});
+
+	test("10. among matching lanes the earliest started is taken (r47 L-F6)", async () => {
+		const a = await lane("first");
+		land("first");
+		const reservation = await reserve(a);
+		// Straight to `started` (the ready card is covered by the other tests): the dead process died right after it.
+		expect(h.store.moveLaneReservation(reservation.id, ["waiting"], "started")).toBe(true);
+		const earlier = await h.manager.start({
+			title: "next step",
+			cwd: repo,
+			channel: CHANNEL,
+			parentOrigin: "discord/dm/1",
+		});
+		h.advance(1000);
+		await h.manager.start({
+			title: "next step",
+			cwd: repo,
+			channel: CHANNEL,
+			parentOrigin: "discord/dm/1",
+		});
+		await tick();
+		expect(h.store.getLaneReservation(reservation.id)).toMatchObject({
+			state: "started",
+			laneName: earlier.name,
+		});
+	});
+
 	test("10. a start still running in this process is not taken for an orphan", async () => {
 		const a = await lane("first");
 		land("first");
