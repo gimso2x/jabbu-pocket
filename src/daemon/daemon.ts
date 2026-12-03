@@ -907,10 +907,9 @@ export class Daemon {
 		const now = this.#clock.now();
 		if (interval <= 0 || now - this.#lastTaskSweepAt < interval) return;
 		void this.sweepTasks();
-		if (now - this.#lastHerdrHealthAt >= HERDR_HEALTH_CHECK_MS) {
-			this.#lastHerdrHealthAt = now;
-			void this.checkHerdrHealth();
-		}
+		if (now - this.#lastHerdrHealthAt < HERDR_HEALTH_CHECK_MS) return;
+		this.#lastHerdrHealthAt = now;
+		void this.checkHerdrHealth();
 	}
 
 	/** One local herdr reachability check (herdr on, with or without tasks): writes the `herdr-health` stamp. */
@@ -1018,6 +1017,7 @@ export class Daemon {
 			return { ok: false, error: String(error) };
 		}
 		const cancelled = await broker.cancelForRestart();
+		this.#ctx.lastDrainCut = { applyStamp, opRefs: opRefs.length, approvals: cancelled };
 		this.#log.info("drain_cut", { apply: applyStamp, op_refs: opRefs.length, approvals_cancelled: cancelled });
 		return { ok: true, opRefs: opRefs.length, approvals: cancelled };
 	}

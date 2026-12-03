@@ -450,6 +450,14 @@ describe("headless [TASK] workers in a daemon without herdr", () => {
 		before?.();
 		rig.daemon.setDraining(true);
 		expect(await rig.daemon.drainCut("20261125-000000")).toMatchObject({ ok: true, opRefs: 1 });
+		// The cut stays queryable for its stamp until the restart (r45 F1); any other stamp sees nothing.
+		expect(
+			await callDaemon(rig.daemon.socketPath, { op: "drain_cut_status", applyStamp: "20261125-000000" }),
+		).toMatchObject({ ok: true, cut: { applyStamp: "20261125-000000", opRefs: 1 } });
+		expect(await callDaemon(rig.daemon.socketPath, { op: "drain_cut_status", applyStamp: "20261125-999999" })).toEqual({
+			ok: true,
+			cut: null,
+		});
 		await rig.daemon.stop();
 	}
 

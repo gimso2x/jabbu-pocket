@@ -7,6 +7,7 @@ import { parseChatOrigin } from "../core/origin-key";
 import { killTree, readPipeText } from "../core/terminate-tree";
 import { type CrashPoint, crashHook } from "../daemon/crash";
 import type { SweepHeartbeat } from "../daemon/heartbeat";
+import { IpcNoResponse } from "../daemon/ipc";
 import { currentBootId } from "../daemon/lock";
 import { RESTART_CUT_FILE } from "../daemon/recovery";
 import { redact } from "../redact";
@@ -314,11 +315,8 @@ export function applyPathEnv(env: Record<string, string | undefined>): string {
 
 /** First executable `bun` along the prepended PATH. */
 export function findBun(pathEnv: string, isExecutable: (path: string) => boolean): string | undefined {
-	for (const dir of pathEnv.split(delimiter)) {
-		const candidate = join(dir, "bun");
-		if (dir !== "" && isExecutable(candidate)) return candidate;
-	}
-	return undefined;
+	const found = pathEnv.split(delimiter).find((dir) => dir !== "" && isExecutable(join(dir, "bun")));
+	return found === undefined ? undefined : join(found, "bun");
 }
 
 /** Restores the tree of `prev` as a new commit; unlike `git revert A..B` it works across merge commits. The 2-way
@@ -858,10 +856,8 @@ async function applyUnderLock(
 			// The last verified commit is the revert target; without one, the reflog's previous position.
 			receipt.lastGoodHead = readHeadLastGood(homeDir);
 			let prev = receipt.lastGoodHead;
-			if (prev === undefined) {
-				const reflog = await git("rev-parse", "--verify", "-q", "HEAD@{1}");
-				if (reflog.code === 0) prev = reflog.stdout.trim();
-			}
+			const reflog = prev === undefined ? await git("rev-parse", "--verify", "-q", "HEAD@{1}") : undefined;
+			if (reflog !== undefined && reflog.code === 0) prev = reflog.stdout.trim();
 			if (prev !== undefined && receipt.head !== undefined && prev !== receipt.head) {
 				receipt.previousHead = prev;
 				receipt.revertCommand = revertCommandFor(repoDir, prev);
@@ -944,10 +940,7 @@ async function applyUnderLock(
 		});
 		if (covered) return finish("already_applied", 0);
 	}
-	if (alreadyApplied !== undefined) {
-		await restartDashboard();
-		return finishWithPeers("already_applied");
-	}
+	if (alreadyApplied !== undefined) return restartDashboard().then(() => finishWithPeers("already_applied"));
 
 	// 2. backup: ledger/bundle snapshot plus a config copy to roll back to.
 	const configPath = join(homeDir, "config.json");
@@ -1029,6 +1022,15 @@ async function applyUnderLock(
 				refused = `drain_cut refused: ${JSON.stringify(response)}`;
 			} catch (error) {
 				refused = `drain_cut failed: ${msg(error)}`;
+				if (error instanceof IpcNoResponse) {
+					// A lost reply after the daemon wrote the cut: confirm it before cancelling a restart the daemon prepared for.
+					const status = await deps.callDaemon({ op: "drain_cut_status", applyStamp: stamp }, 10_000).catch(() => null);
+					const cut = typeof status === "object" && status !== null && "cut" in status ? status.cut : null;
+					if (typeof cut === "object" && cut !== null && "applyStamp" in cut && cut.applyStamp === stamp) {
+						cutRecorded = true;
+						return { ok: true, detail: `cut=true ${counts} (drain_cut reply lost; cut confirmed)` };
+					}
+				}
 			}
 			return { ok: false, detail: `timeout after ${cutAfterMin} min (${refused}; ${await cancelDrain()})` };
 		}
