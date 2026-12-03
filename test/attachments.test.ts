@@ -180,6 +180,28 @@ describe("downloadDiscordAttachment", () => {
 		});
 		expect(fail).toEqual({ ok: false, error: "http_500" });
 		expect(always).toBe(3);
+		// The default 1 s backoff makes this test take ~6 s (1 s + 2 s per retry sequence).
+	}, 15000);
+
+	test("the default retry delay backs off 1 s before retrying a 5xx", async () => {
+		const at: number[] = [];
+		let calls = 0;
+		const flaky = fakeFetch(() => {
+			at.push(performance.now());
+			calls += 1;
+			return calls < 2 ? jsonResponse(503, "nope") : streamingResponse(200, PNG, { "content-type": "image/png" });
+		});
+		const ok = await downloadDiscordAttachment({
+			url: "https://cdn.discordapp.com/attachments/1/2/f",
+			destPath: join(dir, "default-backoff.png"),
+			maxBytes: 1024,
+			fetchImpl: flaky.fetch,
+		});
+		expect(ok).toMatchObject({ ok: true });
+		expect(calls).toBe(2);
+		const [first, second] = at;
+		if (first === undefined || second === undefined) throw new Error("missing call timestamps");
+		expect(second - first).toBeGreaterThanOrEqual(800);
 	});
 
 	test("genuine AVIF bytes pass the image-magic gate", async () => {
@@ -285,6 +307,33 @@ describe("downloadDiscordAttachment", () => {
 		});
 		expect(imageResult).toEqual({ ok: false, error: "not_an_image" });
 		expect(existsSync(join(dir, "i.png"))).toBe(false);
+	});
+
+	test("a large non-image body is refused after only the first chunk(s) are read", async () => {
+		let reads = 0;
+		const chunk = new Uint8Array(4096).fill(0x41);
+		const stream = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				reads += 1;
+				if (reads <= 10) controller.enqueue(chunk);
+				else controller.close();
+			},
+		});
+		const fake = fakeFetch(() => new Response(stream, { status: 200, headers: { "content-type": "image/png" } }));
+		const dest = join(dir, "big.png");
+		const result = await downloadDiscordAttachment({
+			url: "https://cdn.discordapp.com/attachments/1/2/f",
+			destPath: dest,
+			maxBytes: 1024 * 1024,
+			requireImageMagic: true,
+			fetchImpl: fake.fetch,
+		});
+		expect(result).toEqual({ ok: false, error: "not_an_image" });
+		expect(existsSync(dest)).toBe(false);
+		expect(readdirSync(dir).filter((name) => name.includes(".tmp-"))).toEqual([]);
+		// The stream may pull one chunk ahead of the read that trips the sniff, but the 10-chunk body is
+		// never consumed: the download stops after the first chunk(s), not after the whole body.
+		expect(reads).toBeLessThanOrEqual(2);
 	});
 
 	test("enforces the size cap on both Content-Length and the streamed body", async () => {
