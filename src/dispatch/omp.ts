@@ -475,9 +475,12 @@ export async function herdrRemoteStart(
 	if (listedWorkspaces === undefined || (workspaces !== undefined && !Array.isArray(workspaces))) {
 		return { ok: false, error: "workspace list output is not JSON" };
 	}
-	let workspaceId =
-		(workspaces ?? []).filter((w) => w !== null && typeof w === "object").find((w) => w.label === label)
-			?.workspace_id ?? "";
+	const ownersEntry = (workspaces ?? [])
+		.filter((w) => w !== null && typeof w === "object")
+		.find((w) => w.label === label);
+	let workspaceId = typeof ownersEntry?.workspace_id === "string" ? ownersEntry.workspace_id : "";
+	if (ownersEntry !== undefined && workspaceId === "")
+		return { ok: false, error: "workspace list entry has no workspace_id" };
 
 	let createdWorkspace = false;
 	let tabId = "";
@@ -535,8 +538,10 @@ async function herdrAgentEntry(
 ): Promise<{ ok: true; agent: HerdrAgentEntry | undefined } | { ok: false; error: string }> {
 	const list = await herdrRun(["agent", "list"], { ...options, stdoutCap: HERDR_LIST_STDOUT_CAP });
 	if (list.code !== 0) return { ok: false, error: `agent list failed: ${herdrFailure(list, 120)}` };
+	const listed = parseHerdrJson<HerdrAgentList>(list.stdout);
+	if (listed === undefined) return { ok: false, error: "agent list output is not JSON" };
 	const agents = parseHerdrAgents(list.stdout);
-	if (agents === undefined) return { ok: false, error: "agent list output is not JSON" };
+	if (agents === undefined) return { ok: false, error: "agent list output has no agents" };
 	return { ok: true, agent: agents.find((entry) => entry.name === name) };
 }
 
