@@ -3166,8 +3166,11 @@ test("account pool: 429 on a steered follow-up leg retries with the original pro
 	await driver.start();
 	const events: OmpEvent[] = [];
 	driver.onEvent((event) => events.push(event));
+	const leg1Started = nextEvent(driver, (event) => event.type === "tool_execution_start");
 	const done = nextFinal(driver);
 	const opRef = await driver.prompt("@leg1-hold-quota long task");
+	// The fake arms its SIGUSR1 hold only once it handles the prompt: signal after its tool call, not before.
+	await leg1Started;
 	await driver.steer("@followup-end-quota also do X");
 	process.kill(childPid(driver), "SIGUSR1");
 
