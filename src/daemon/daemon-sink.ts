@@ -587,6 +587,7 @@ export function deliverySources(
 		repostIsIdempotent: platform === "web",
 		takeExpired: () => store.takeExpired(platform).map(itemOf),
 		hasHeld: (threadRef, beforeDeliveryId) => store.hasHeldDelivery(threadRef, beforeDeliveryId),
+		hasEarlierPending: (threadRef, beforeDeliveryId) => store.hasEarlierPending(threadRef, beforeDeliveryId),
 		confirm: (deliveryId) => {
 			crash("after_post_before_confirm");
 			store.confirmDelivery(deliveryId);

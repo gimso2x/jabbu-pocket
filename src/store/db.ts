@@ -67,7 +67,7 @@ import {
 	type WikiTurnSql,
 } from "./db-rows";
 import { LANE_BOARD_TEXT_MAX, PEER_CALL_KEEP_MS, SCHEMA } from "./db-schema";
-import { deliveryClaimWhere } from "./delivery-claim";
+import { deliveryClaimWhere, hasEarlierPendingDelivery } from "./delivery-claim";
 import { countIncident, incidentSignature, resolveIncidents } from "./incidents";
 import { laneDurationSamples, TURN_SAMPLE_LIMIT, TURN_SAMPLE_WINDOW_MS } from "./lane-duration";
 import { checkSchemaVersion, stampSchemaVersion } from "./schema-version";
@@ -1908,6 +1908,11 @@ export class Store {
 			.query("SELECT 1 FROM deliveries WHERE thread_ref = ? AND delivery_id < ? AND state = 'failed_ambiguous' LIMIT 1")
 			.get(threadRef, beforeDeliveryId);
 		return held !== null;
+	}
+
+	/** Whether an earlier delivery for this thread is still waiting (`pending`); a held row does not block. */
+	hasEarlierPending(threadRef: string, beforeDeliveryId: number): boolean {
+		return hasEarlierPendingDelivery(this.db, threadRef, beforeDeliveryId);
 	}
 
 	/**
