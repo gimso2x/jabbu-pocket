@@ -907,7 +907,9 @@ describe("peer bots", () => {
 		const posts = calls("createMessage").filter((c) => c.content === PEER_HOP_NOTICE);
 		expect(posts).toHaveLength(2); // the failed attempt, then the retry
 		expect(landed).toHaveLength(1); // exactly once total across the episode
-		expect(posts[1]).toMatchObject({ channelId: CH, messageReference: { messageId: second.id } });
+		// The thread opened for this message before the verdict (r42 C-F4), so the retry lands in it, not as a
+		// reply in the parent channel: in production a root cannot be capped, this only shows in the fake.
+		expect(posts[1]).toMatchObject({ channelId: second.id, messageReference: undefined });
 		expect(failedNotices).toBe(1);
 		expect(logs.filter((line) => line.includes("reason=peer_hop_cap"))).toHaveLength(3);
 	});
