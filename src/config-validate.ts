@@ -84,6 +84,14 @@ export function optionalString(
 	return value;
 }
 
+/** An optional boolean field; rejects any other non-undefined value as `field`. */
+export function optionalBool(configPath: string, obj: Record<string, unknown>, key: string): boolean | undefined {
+	const value = obj[key];
+	if (value === undefined) return undefined;
+	if (typeof value !== "boolean") invalid(configPath, key);
+	return value;
+}
+
 /** An optional safe integer in `[min, max]`. */
 export function optionalInt(
 	configPath: string,

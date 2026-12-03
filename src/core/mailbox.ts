@@ -32,7 +32,7 @@ import type { InboundRow } from "../store/db-rows";
 import { typicalTurnDuration } from "../store/turn-duration";
 import { classifyFailure } from "./failure-kind";
 import { type IdleKeepDeps, IdleKeeper, type IdleSweepContext } from "./idle-keep";
-import { newActiveTurn } from "./mailbox-active-turn";
+import { newActiveTurn, turnSettledInfo } from "./mailbox-active-turn";
 import {
 	coldResumeContextBlock,
 	noticeColdResumeRotated,
@@ -1501,8 +1501,10 @@ export class OriginMailbox {
 			}
 			await recordDailyCost(this.#deps, driver, turn, stopFirst, final.usage);
 			const base = { originKey, opRef: turn.opRef, threadRef: turn.threadRef };
+			let answerEmpty: boolean | undefined;
 			if (final.status === "completed") {
 				const answer = await this.#turnAnswer(driver, turn, final.text, stopFirst);
+				answerEmpty = answer.whole.trim() === "" || answer.whole === NO_ANSWER;
 				store.recordAnswer({ ...base, parts: [answer.body], answer: answer.whole });
 				log.info("turn_completed", {
 					origin: originKey,
@@ -1528,22 +1530,16 @@ export class OriginMailbox {
 				const rawReason = final.error ?? final.status;
 				this.#logTurnFailed(rawReason);
 				if (classifyFailure(rawReason).kind === "context_overflow") this.#compaction.noteOverflow(this.#deps);
-				store.recordTurnFailure({
-					...base,
-					notice: noticeWithProgress(failedNotice(rawReason, turn.peer, this.#threadSource()), turn),
-				});
+				const notice = noticeWithProgress(failedNotice(rawReason, turn.peer, this.#threadSource()), turn);
+				store.recordTurnFailure({ ...base, notice });
 				// A spend brake, not a breakage: the notice carries the reason, the failure run stays as it was.
 				if (!rawReason.startsWith(COST_CAP_STOP_PREFIX)) {
 					this.#noteQuotaErrorIfLimit(turn.threadRef, rawReason, turn.model);
 					await this.#noteTurnFailure(turn.threadRef, rawReason);
 				}
 			}
-			this.#deps.onTurnSettled?.({
-				originKey,
-				text: final.text,
-				openDialogs: this.#deps.dialogs?.open(originKey) ?? 0,
-				...(final.status === "completed" && final.error === undefined ? {} : { error: final.error ?? final.status }),
-			});
+			const open = this.#deps.dialogs?.open(originKey) ?? 0;
+			this.#deps.onTurnSettled?.(turnSettledInfo(originKey, turn, final, answerEmpty, open));
 		} finally {
 			if (stopFirst) await this.#stopDriver();
 			// Record heads after saving answer and before draining so any newly opened turn sees this turn's commits.

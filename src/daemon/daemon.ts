@@ -88,7 +88,7 @@ import { DaemonStore, peerCallPolicyOf } from "./daemon-store";
 import { GateSweep, PendingDispatchSweep } from "./daemon-sweeps";
 import { DaemonTaskLanding } from "./daemon-task-land";
 import { ingestOwnerText } from "./daemon-task-land-entry";
-import { noteAgyTaskLimit, type TaskRpcEnv, taskDriver, taskHeld } from "./daemon-task-resume";
+import { handleTurnSettled, type TaskRpcEnv, taskDriver, taskHeld } from "./daemon-task-resume";
 import { createTaskSweep } from "./daemon-task-sweep";
 import type { DaemonOptions, InjectRequest, InjectResult } from "./daemon-types";
 import { sweepDeliveries } from "./delivery-sweep";
@@ -548,7 +548,7 @@ export class Daemon {
 			onLaunchRefused: (originKey, reason) => this.#lanes?.failLaunch(originKey, reason) ?? Promise.resolve(),
 			onTurnSettled: (info) => {
 				this.#approval.dropInput(info.originKey, "turn_ended");
-				noteAgyTaskLimit(this.#ctx, info); // a headless agy 429: blocked + one card, in the background
+				handleTurnSettled(this.#ctx, info);
 			},
 			onStallEscalate: (info) => notifyStall(this.#ctx, info),
 			dialogs: {

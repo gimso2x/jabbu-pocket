@@ -1,8 +1,9 @@
+import type { OmpFinal } from "../omp/driver";
 import { createSubAgentCostCache } from "../ops/cost-cap";
 import type { InboundRow } from "../store/db-rows";
 import { LiveTurn } from "./live-turn";
 import { turnPeerOf } from "./mailbox-notices";
-import type { ActiveTurn, MailboxDeps } from "./mailbox-types";
+import type { ActiveTurn, MailboxDeps, TurnSettledInfo } from "./mailbox-types";
 import { createStuckDetector } from "./stuck";
 
 /** The state of a turn at its start: nothing spent, seen or sent yet. */
@@ -43,5 +44,23 @@ export function newActiveTurn(
 		capDeferred: new Set(),
 		lastInterimDeliveredAt: undefined,
 		lastWorkAt: undefined,
+	};
+}
+
+/** Builds the `onTurnSettled` payload emitted at turn end, preserving empty-answer and cursor metadata (`#468`). */
+export function turnSettledInfo(
+	originKey: string,
+	turn: ActiveTurn,
+	final: OmpFinal,
+	answerEmpty: boolean | undefined,
+	openDialogs: number,
+): TurnSettledInfo {
+	const error = final.status === "completed" && final.error === undefined ? undefined : (final.error ?? final.status);
+	return {
+		originKey,
+		text: final.text,
+		openDialogs,
+		...(error === undefined ? {} : { error }),
+		...(answerEmpty === true ? { answerEmpty: true, startedAt: turn.startedAt, entryCursor: turn.entryCursor } : {}),
 	};
 }

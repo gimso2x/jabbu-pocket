@@ -39,6 +39,7 @@ export const ROOT_KEYS = new Set([
 	"taskAutoLand",
 	"restartNotice",
 	"recallEnabled",
+	"earlyForegroundReply",
 	"wikiNotes",
 	"hostTools",
 	"dashboard",
