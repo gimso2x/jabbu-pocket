@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { copyFile, lstat, mkdir, realpath, rename, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -134,7 +134,9 @@ export async function preserveFileEvidence(
 			continue;
 		}
 		const target = join(artifactsDir, entry.sha256);
-		const temp = `${target}.tmp`;
+		// An unpredictable temp name: a link or FIFO planted at a guessed `<sha256>.tmp` is never opened, and
+		// the rename still replaces a symlink standing at the target instead of following it.
+		const temp = `${target}.tmp-${randomUUID()}`;
 		try {
 			await mkdir(artifactsDir, { recursive: true });
 			await copyFile(resolve(worktree, entry.file), temp);

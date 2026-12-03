@@ -4,7 +4,7 @@
  */
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fsyncFile } from "../ops/backup-files";
 import { ensureRealDir, SKIPPED_NAME } from "./omp-sync-mirror";
@@ -115,7 +115,14 @@ export function initMemory(source: string, target: string, ctx: SyncContext): vo
 				const dstBankDb = join(to, entry.name);
 				if (existsSync(dstBankDb) && dbValid(dstBankDb)) continue;
 				vacuumInto(join(from, entry.name), dstBankDb);
-			} else copyFileSync(join(from, entry.name), join(to, entry.name));
+			} else {
+				// The source side is lstat-checked by the loop, but a symlink or FIFO planted at the
+				// destination would make the copy write through it: remove a non-file first (the `mirror()` pattern).
+				const dst = join(to, entry.name);
+				const existing = lstatSync(dst, { throwIfNoEntry: false });
+				if (existing !== undefined && !existing.isFile()) rmSync(dst, { recursive: true, force: true });
+				copyFileSync(join(from, entry.name), dst);
+			}
 		}
 	}
 	// The main db last: its presence marks a finished init.
