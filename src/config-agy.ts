@@ -14,6 +14,7 @@ export interface AgyAccountsConfig {
 	dir: string;
 	appDataPrefix?: string;
 	statePath?: string;
+	autoResumeMidTurn?: boolean;
 }
 
 /** Commands and optional multi-account dir for the dashboard's "모델 한도" strip. */
@@ -61,13 +62,14 @@ export function agyExecutableOf(configPath: string, root: Record<string, unknown
 	return executable;
 }
 
-/** `agyAccounts`: `{ dir, appDataPrefix?, statePath? }`; expands `~/` in `dir`/`statePath` and refuses unsafe paths. */
+/** `agyAccounts`: `{ dir, appDataPrefix?, statePath?, autoResumeMidTurn? }`; expands `~/` in `dir`/`statePath` and refuses unsafe paths. */
 export function agyAccountsOf(configPath: string, value: unknown): AgyAccountsConfig | undefined {
 	if (value === undefined) return undefined;
 	const record = asRecord(value);
 	if (record === undefined) invalid(configPath, "agyAccounts");
 	for (const key of Object.keys(record)) {
-		if (key !== "dir" && key !== "appDataPrefix" && key !== "statePath") invalid(configPath, `agyAccounts.${key}`);
+		if (key !== "dir" && key !== "appDataPrefix" && key !== "statePath" && key !== "autoResumeMidTurn")
+			invalid(configPath, `agyAccounts.${key}`);
 	}
 	const dir = resolveUserDir(configPath, "agyAccounts.dir", record.dir);
 	const appDataPrefix = record.appDataPrefix;
@@ -79,10 +81,15 @@ export function agyAccountsOf(configPath: string, value: unknown): AgyAccountsCo
 	}
 	const statePath =
 		record.statePath === undefined ? undefined : resolveUserFile(configPath, "agyAccounts.statePath", record.statePath);
+	const autoResumeMidTurn = record.autoResumeMidTurn;
+	if (autoResumeMidTurn !== undefined && typeof autoResumeMidTurn !== "boolean") {
+		invalid(configPath, "agyAccounts.autoResumeMidTurn");
+	}
 	return {
 		dir,
 		...(appDataPrefix === undefined ? {} : { appDataPrefix }),
 		...(statePath === undefined ? {} : { statePath }),
+		...(autoResumeMidTurn === undefined ? {} : { autoResumeMidTurn }),
 	};
 }
 

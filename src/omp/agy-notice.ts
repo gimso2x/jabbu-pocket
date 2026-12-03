@@ -109,6 +109,50 @@ export function finalLineQuotaNotice(text: string, options?: { standaloneOnly?: 
 	return FINAL_QUOTA_LINE.exec(lastNonEmpty)?.[1];
 }
 
+/** Strips a trailing standalone/retry quota notice line outside fences and quoted blocks, keeping earlier prose. */
+export function stripTrailingQuotaNotice(text: string): string {
+	const lines = text.split("\n");
+	let fence: { char: "`" | "~"; len: number } | undefined;
+	let quoteEnd: string | undefined;
+	let lastIdx = -1;
+	let lastRaw = "";
+	for (let i = 0; i < lines.length; i += 1) {
+		const raw = (lines[i] ?? "").replace(/\r$/, "");
+		const trimmed = raw.trim();
+		if (quoteEnd !== undefined) {
+			if (trimmed === quoteEnd) quoteEnd = undefined;
+			continue;
+		}
+		if (fence !== undefined) {
+			if (isFenceClose(raw, fence.char, fence.len)) fence = undefined;
+			continue;
+		}
+		const open = parseFenceOpen(raw);
+		if (open !== undefined) {
+			fence = open;
+			lastIdx = -1;
+			continue;
+		}
+		const quote = QUOTE_OPEN.exec(trimmed);
+		if (quote !== null) {
+			quoteEnd = `<<<end-quoted-${quote[1]}>>>`;
+			lastIdx = -1;
+			continue;
+		}
+		if (INDENTED_CODE.test(raw)) {
+			lastIdx = -1;
+			continue;
+		}
+		if (trimmed !== "") {
+			lastIdx = i;
+			lastRaw = raw;
+		}
+	}
+	if (fence !== undefined || quoteEnd !== undefined || lastIdx === -1) return text.trim();
+	const isNotice = FINAL_QUOTA_LINE.test(lastRaw.trim()) || quotaRetryNoticeLine(lastRaw) !== undefined;
+	return isNotice ? lines.slice(0, lastIdx).join("\n").trim() : text.trim();
+}
+
 /** Incremental cursor state for streaming `agent_message_chunk` scans in O(chunk) time. */
 export interface NoticeScanState {
 	text: string;

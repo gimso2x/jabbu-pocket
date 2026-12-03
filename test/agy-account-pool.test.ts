@@ -219,6 +219,14 @@ test("agyAccountsOf validates dir/prefix and planReload classifies agyAccounts a
 		dir: root,
 		statePath: join(root, "quota-state.json"),
 	});
+	expect(agyAccountsOf("/c.json", { dir: root, autoResumeMidTurn: true })).toEqual({
+		dir: root,
+		autoResumeMidTurn: true,
+	});
+	expect(agyAccountsOf("/c.json", { dir: root, autoResumeMidTurn: false })).toEqual({
+		dir: root,
+		autoResumeMidTurn: false,
+	});
 
 	for (const bad of [
 		"str",
@@ -235,6 +243,9 @@ test("agyAccountsOf validates dir/prefix and planReload classifies agyAccounts a
 		{ dir: root, statePath: "~other/state.json" },
 		{ dir: root, statePath: "/bad\u0000state.json" },
 		{ dir: root, statePath: 123 },
+		{ dir: root, autoResumeMidTurn: "true" },
+		{ dir: root, autoResumeMidTurn: 1 },
+		{ dir: root, autoResumeMidTurn: null },
 	]) {
 		expect(() => agyAccountsOf("/c.json", bad)).toThrow(ConfigError);
 	}

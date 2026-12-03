@@ -3,12 +3,15 @@ import type { Logger } from "../log";
 import type { AgyAccountEntry, AgyAccountPool } from "./agy-account-pool";
 import { type AgyAcpClient, resolveAgyExecutable } from "./agy-acp-client";
 import { toolOutputOf } from "./agy-acp-wire";
-import { type NoticeScanState, resetTurnText } from "./agy-notice";
+import type { NoticeScanState } from "./agy-notice";
 import * as Quota from "./agy-quota";
+import * as Resume from "./agy-resume";
 import type { AgyToolKeepalive, AgyToolKeepaliveOptions } from "./agy-tool-keepalive";
 import type { OmpEntry, OmpEvent, OmpFinal, OmpTurnUsage, OmpUsage } from "./driver";
 import { OmpDriverError } from "./driver";
 import { buildChildEnv } from "./env";
+
+export { shouldKeepQueuedOnCancel } from "./agy-resume";
 
 export interface AgyOmpDriverOptions {
 	/** Path or name of the agy CLI; names resolve on the child PATH. */
@@ -42,6 +45,8 @@ export interface AgyOmpDriverOptions {
 	inboundRoot?: string;
 	/** Shared account pool (`--app-data-dir` isolation + seamless pre-tool retry on 429). */
 	accounts?: AgyAccountPool;
+	/** Opt-in: resume once on the next account when a post-tool 429 occurs in a safe turn. */
+	autoResumeMidTurn?: boolean | (() => boolean);
 	/** Root for isolated `agy` conversation stores (tests); defaults to `$GEMINI_HOME` / `~/.gemini`. */
 	geminiDir?: string;
 	/** Provides thread/exchange context when switching to a fresh account session. */
@@ -56,6 +61,8 @@ export interface PendingTurn extends NoticeScanState {
 	abortRequested: boolean;
 	hadToolCall: boolean;
 	quotaSwitches: number;
+	entryStartIndex: number;
+	midTurnResumes: number;
 	/** Token sums over the turn's prompts (one model call each), steered follow-ups included. */
 	usage: OmpTurnUsage;
 	/** Resolves when the turn ended (its final went out, or its child died). */
@@ -78,13 +85,15 @@ export interface PendingTurn extends NoticeScanState {
 }
 
 /** Allocates a fresh `PendingTurn` record for a new `prompt()` invocation. */
-export function createPendingTurn(opRef: string, originalPrompt: string): PendingTurn {
+export function createPendingTurn(opRef: string, originalPrompt: string, entryStartIndex = 0): PendingTurn {
 	return {
 		opRef,
 		originalPrompt,
 		abortRequested: false,
 		hadToolCall: false,
 		quotaSwitches: 0,
+		entryStartIndex,
+		midTurnResumes: 0,
 		usage: { calls: 0, input: 0, cacheRead: 0, output: 0, rotated: false },
 		text: "",
 		lastNewline: -1,
@@ -111,6 +120,9 @@ export interface QuotaSwitchHost {
 	readonly sendPrompt: (client: AgyAcpClient, turn: PendingTurn, text: string, entry?: string) => void;
 	readonly finish: (turn: PendingTurn, final: Omit<OmpFinal, "usage">) => void;
 	readonly withRespawnLock: (fn: () => Promise<void>) => Promise<void>;
+	readonly turnEntries?: (startIndex: number) => readonly OmpEntry[];
+	readonly drainQueuedSteers?: () => string[];
+	readonly emit?: (event: OmpEvent) => void;
 }
 
 /** Model and thinking inputs of {@link resolveAgyConfigTarget}. */
@@ -320,14 +332,8 @@ export async function handleAgyQuotaSwitch(
 		return;
 	}
 	const next = accounts.selectAvailable(now);
-	const canRetry =
-		!turn.hadToolCall &&
-		turn.usage.calls === 0 &&
-		next !== null &&
-		next !== undefined &&
-		next.name !== current.name &&
-		turn.quotaSwitches < accounts.size();
-	if (!canRetry) {
+	const plan = Resume.planAgyQuotaSwitch(host, turn, current, next, accounts, now);
+	if (plan.action === "fail") {
 		host.dropSession(true);
 		host.retireChild();
 		turn.usage.rotated = true;
@@ -338,26 +344,14 @@ export async function handleAgyQuotaSwitch(
 			retry: false,
 			hadToolCall: turn.hadToolCall,
 		});
-		const error = Quota.formatQuotaExhaustedError({
-			detail: turn.rateLimitDetail ?? turn.rateLimit ?? "429",
-			hadToolCall: turn.hadToolCall,
-			nextAccount: next?.name,
-			soonest: accounts.soonestReset(now),
-			timezone: host.options.timezone,
-		});
-		host.finish(turn, { opRef: turn.opRef, status: "error", text: "", error });
+		host.finish(turn, { opRef: turn.opRef, status: "error", text: "", error: plan.error });
 		return;
 	}
-	turn.quotaSwitches += 1;
-	resetTurnText(turn);
-	turn.rateLimit = undefined;
-	turn.rateLimitDetail = undefined;
-	turn.rateLimitResetMs = undefined;
-	turn.cancelling = undefined;
-	turn.switching = true;
+	Resume.prepareTurnForSwitch(turn, plan.mode, host.emit);
 	turn.promptReplied = Promise.withResolvers<void>();
 	host.dropSession(false);
 	const abortSwitch = (): void => {
+		if (plan.drainedSteers > 0) turn.droppedSteers = (turn.droppedSteers ?? 0) + plan.drainedSteers;
 		turn.usage.rotated = true;
 		host.dropSession(true);
 		host.finish(turn, { opRef: turn.opRef, status: "aborted", text: "", error: "cancelled" });
@@ -380,11 +374,12 @@ export async function handleAgyQuotaSwitch(
 				to: host.currentAccount()?.name,
 				retry: true,
 				attempt: turn.quotaSwitches,
+				...(plan.mode === "midturn_resume" ? { mode: "midturn_resume" } : {}),
 			});
 			turn.switching = false;
-			const retryPrompt = Quota.prependRotationContext(turn.originalPrompt, host.options.rotationContext?.() ?? null);
-			host.sendPrompt(nextClient, turn, retryPrompt, turn.originalPrompt);
+			host.sendPrompt(nextClient, turn, plan.nextPrompt, plan.entryText);
 		} catch (error) {
+			if (plan.drainedSteers > 0) turn.droppedSteers = (turn.droppedSteers ?? 0) + plan.drainedSteers;
 			host.dropSession(true);
 			turn.usage.rotated = true;
 			const msg = error instanceof Error ? error.message : String(error);

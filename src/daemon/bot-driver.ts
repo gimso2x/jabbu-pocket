@@ -78,6 +78,7 @@ export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactor
 					systemPrompt,
 					mcpServers: () => deps.getConfig().agyMcpServers,
 					...(deps.agyPool === undefined ? {} : { accounts: deps.agyPool }),
+					autoResumeMidTurn: () => deps.getConfig().agyAccounts?.autoResumeMidTurn === true,
 					rotationContext: () => deps.rotationContextFor(origin),
 					timezone: config.timezone,
 					now: () => deps.clock.now(),

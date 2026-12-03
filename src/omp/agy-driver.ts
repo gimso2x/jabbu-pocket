@@ -137,7 +137,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		this.#switchedBeforePrompt = false;
 		const promptText = switched ? Quota.prependRotationContext(text, this.#options.rotationContext?.() ?? null) : text;
 		const opRef = `agy-${Date.now().toString(36)}-${++this.#entrySeq}`;
-		const turn = Switch.createPendingTurn(opRef, text);
+		const turn = Switch.createPendingTurn(opRef, text, this.#entries.length);
 		this.#turn = turn;
 		this.#usageUpdatedThisTurn = false;
 		this.#sendPrompt(client, turn, promptText);
@@ -167,10 +167,8 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	 * an `onExit`, and the next prompt restarts it on the same session. */
 	#cancel(turn: Switch.PendingTurn, client: AgyAcpClient): Promise<void> {
 		this.#toolKeepalive.clear();
-		const keepQueued =
-			turn.rateLimit !== undefined && !turn.promptRejected && !turn.hadToolCall && this.#options.accounts !== undefined;
-		if (!keepQueued && this.#queued.length > 0) turn.droppedSteers = (turn.droppedSteers ?? 0) + this.#queued.length;
-		if (!keepQueued) this.#queued = [];
+		if (!Switch.shouldKeepQueuedOnCancel(this.#options, turn) && this.#queued.length > 0)
+			turn.droppedSteers = (turn.droppedSteers ?? 0) + this.#queued.splice(0).length;
 		turn.cancelling ??= (async () => {
 			try {
 				client.notify("session/cancel", { sessionId: this.#sessionId });
@@ -670,6 +668,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 
 	/** Records the user entry (text only) once the `session/prompt` frame was accepted, then sends it with the attached images the child takes. */
 	#sendPrompt(client: AgyAcpClient, turn: Switch.PendingTurn, text: string, entry: string = text): void {
+		turn.entryStartIndex = this.#entries.length;
 		if (hasAgyFingerprint(text)) turn.promptFingerprinted = true;
 		const prompt: Array<Record<string, unknown>> = [{ type: "text", text }];
 		const { inboundRoot, log, originKey } = this.#options;
@@ -741,7 +740,8 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		// Steered text is answered as part of the same turn: the opRef stays open until that answer arrives.
 		if (succeeded && !turn.abortRequested && this.#queued.length > 0 && this.#client === client) {
 			this.#emit({ type: "message_start" });
-			this.#sendPrompt(client, turn, this.#queued.splice(0).join("\n\n"));
+			turn.originalPrompt = this.#queued.splice(0).join("\n\n");
+			this.#sendPrompt(client, turn, turn.originalPrompt);
 			return;
 		}
 		const dropped = (turn.droppedSteers ?? 0) + this.#queued.length;
@@ -785,15 +785,15 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		return agyConversationDbPath(this.#sessionId, this.#appDataDir, this.#options);
 	}
 
-	async #handleQuotaSwitch(turn: Switch.PendingTurn, client: AgyAcpClient): Promise<void> {
-		await Switch.handleAgyQuotaSwitch(
+	#handleQuotaSwitch(turn: Switch.PendingTurn, client: AgyAcpClient): Promise<void> {
+		return Switch.handleAgyQuotaSwitch(
 			{
 				options: this.#options,
 				started: () => this.#started,
 				activeTurn: () => this.#turn,
 				activeClient: () => this.#client,
 				currentAccount: () => this.#account,
-				now: () => this.#now(),
+				now: this.#now,
 				dropSession: (markSwitched) => this.#dropSession(markSwitched),
 				retireChild: () => this.#retireChild(),
 				endClient: (old) => this.#dropClient(old),
@@ -801,6 +801,9 @@ export class AgyOmpDriver implements OmpSessionDriver {
 				sendPrompt: (client, turn, text, entry) => this.#sendPrompt(client, turn, text, entry),
 				finish: (activeTurn, final) => this.#finish(activeTurn, final),
 				withRespawnLock: (fn) => this.#withRespawnLock(fn),
+				turnEntries: (start) => this.#entries.slice(start),
+				drainQueuedSteers: () => this.#queued.splice(0),
+				emit: (event) => this.#emit(event),
 			},
 			turn,
 			client,

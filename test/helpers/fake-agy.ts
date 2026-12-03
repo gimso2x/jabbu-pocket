@@ -195,6 +195,85 @@ function prompt(id: unknown, text: string): void {
 		};
 		return;
 	}
+	if (text.includes("@midturn-hold-end-quota") && isEndQuotaDir()) {
+		update({ sessionUpdate: "tool_call", ...tool, status: "in_progress", rawInput, args: rawInput });
+		held = {
+			id,
+			onSignal: () => {
+				update({ sessionUpdate: "tool_call_update", ...tool, status: "completed", rawOutput: { output: "hi\n" } });
+				finish(
+					"작업 중\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 15m59s.\n",
+				);
+			},
+			onCancel: () => reply(id, "cancelled"),
+		};
+		return;
+	}
+	if (text.includes("@midturn-stream-quota") && isEndQuotaDir()) {
+		update({ sessionUpdate: "tool_call", ...tool, status: "in_progress", rawInput, args: rawInput });
+		held = {
+			id,
+			onSignal: () => {
+				update({ sessionUpdate: "tool_call_update", ...tool, status: "completed", rawOutput: { output: "hi\n" } });
+				held = { id, onSignal: () => finish("never"), onCancel: () => reply(id, "cancelled") };
+				update({
+					sessionUpdate: "agent_message_chunk",
+					content: {
+						type: "text",
+						text: "Working\n⚠ API error (attempt 1): RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 1h15m",
+					},
+				});
+			},
+			onCancel: () => reply(id, "cancelled"),
+		};
+		return;
+	}
+	if (text.includes("@midturn-push-end-quota") && isEndQuotaDir()) {
+		const pushInput = { CommandLine: "git push origin main" };
+		update({
+			sessionUpdate: "tool_call",
+			toolCallId: `call_${prompts}_1`,
+			name: "run_command",
+			status: "in_progress",
+			rawInput: pushInput,
+			args: pushInput,
+		});
+		update({
+			sessionUpdate: "tool_call_update",
+			toolCallId: `call_${prompts}_1`,
+			name: "run_command",
+			status: "completed",
+			rawOutput: { output: "pushed\n" },
+		});
+		const readInput = { Path: "/repo/a.ts" };
+		update({
+			sessionUpdate: "tool_call",
+			toolCallId: `call_${prompts}_2`,
+			name: "read_file",
+			status: "in_progress",
+			rawInput: readInput,
+			args: readInput,
+		});
+		update({
+			sessionUpdate: "tool_call_update",
+			toolCallId: `call_${prompts}_2`,
+			name: "read_file",
+			status: "completed",
+			rawOutput: { output: "ok\n" },
+		});
+		finish(
+			"푸시 후 읽기\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 15m59s.\n",
+		);
+		return;
+	}
+	if (text.includes("@midturn-end-quota") && isEndQuotaDir()) {
+		update({ sessionUpdate: "tool_call", ...tool, status: "in_progress", rawInput, args: rawInput });
+		update({ sessionUpdate: "tool_call_update", ...tool, status: "completed", rawOutput: { output: "hi\n" } });
+		finish(
+			"작업 중\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 15m59s.\n",
+		);
+		return;
+	}
 	if (text.includes("@tool-end-quota")) {
 		update({ sessionUpdate: "tool_call", ...tool, status: "in_progress", rawInput, args: rawInput });
 		update({ sessionUpdate: "tool_call_update", ...tool, status: "completed", rawOutput: { output: "hi\n" } });
