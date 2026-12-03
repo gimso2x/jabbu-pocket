@@ -53,7 +53,7 @@ export interface TaskMailboxPort {
 	resumePending(originKey: string): Promise<void>;
 }
 
-export type TaskStartResult = { ok: true; paneId: string } | { ok: false; error: string };
+export type TaskStartResult = { ok: true; paneId: string } | { ok: false; error: string; unconfirmed?: true };
 export type TaskCloseResult = { ok: true } | { ok: false; error: string };
 
 /** What the task callers do to a task's worker, whatever it runs on; the row's `runtime` picks the implementation. */

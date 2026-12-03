@@ -162,12 +162,19 @@ export async function viewPr(run: PrRun): Promise<PrView> {
 	]);
 	const view = (raw ?? {}) as Record<string, unknown>;
 	if (typeof view.state !== "string") throw new Error("gh pr view: state 없음");
+	// A missing key is a malformed answer, not an empty value: it fails the read (the caller waits and retries)
+	// instead of holding the landing on a false "head changed" or checking an empty title/body for leaks. `null`
+	// is gh's own representation of an absent value — an empty body, or a deleted head branch — so it reads as "".
+	if (view.headRefOid !== null && (typeof view.headRefOid !== "string" || view.headRefOid === ""))
+		throw new Error("gh pr view: headRefOid 없음");
+	if (typeof view.title !== "string") throw new Error("gh pr view: title 없음");
+	if (typeof view.body !== "string" && view.body !== null) throw new Error("gh pr view: body 없음");
 	const oid = (view.mergeCommit as { oid?: unknown } | null | undefined)?.oid;
 	return {
 		state: view.state,
 		headRefOid: typeof view.headRefOid === "string" ? view.headRefOid : "",
 		mergeCommit: typeof oid === "string" && oid !== "" ? oid : undefined,
-		title: typeof view.title === "string" ? view.title : "",
+		title: view.title,
 		body: typeof view.body === "string" ? view.body : "",
 	};
 }
@@ -179,6 +186,26 @@ export async function tryViewPr(run: PrRun): Promise<{ ok: true; view: PrView } 
 	} catch (error) {
 		return { ok: false, warn: String(error).slice(0, 300) };
 	}
+}
+
+/** Consecutive merge-step PR read failures before the landing is held (the r25 F5 pin needs 3 failures to wait). */
+export const MERGE_READ_FAILS_MAX = 10;
+
+/**
+ * A merge-step `viewPr` failure: counted, then held past the bound. The count resets on step progress (the
+ * `merging` advance and `mergedStep` carry `mergeReadFails: 0`), so it counts merge-step polls that never confirmed
+ * the PR — a successful pre-merge read followed by a failed post-merge read still counts as a poll without progress.
+ * The bot's own direct `merged` advance does not reset it: that record is terminal (landed) and no later step reads it.
+ */
+export function mergeReadFailed(run: PrRun, warn: string): PrLandOutcome {
+	const mergeReadFails = (run.state.mergeReadFails ?? 0) + 1;
+	run.deps.save({ ...run.state, lastPolledAt: run.deps.now(), mergeReadFails });
+	if (mergeReadFails >= MERGE_READ_FAILS_MAX)
+		return {
+			kind: "held",
+			reason: `보류: 머지 단계에서 PR 상태를 ${MERGE_READ_FAILS_MAX}번 연속 확인하지 못했습니다: ${warn}`,
+		};
+	return { kind: "waiting", warn };
 }
 
 /** The PR's title and body: made of the lane's title and the claim's summary, no file path and no lane file. */
@@ -300,6 +327,10 @@ async function claimMerged(run: PrRun): Promise<boolean> {
 export async function mergedStep(run: PrRun, view: PrView): Promise<PrLandOutcome | undefined> {
 	if (view.headRefOid !== run.state.pushedSha && !(await claimMerged(run)))
 		return { kind: "held", reason: "보류: PR이 다른 커밋으로 머지됨 — 검사한 커밋이 아닙니다." };
-	advance(run, { ...(view.mergeCommit === undefined ? {} : { mergedSha: view.mergeCommit }), step: "merged" });
+	advance(run, {
+		...(view.mergeCommit === undefined ? {} : { mergedSha: view.mergeCommit }),
+		step: "merged",
+		mergeReadFails: 0,
+	});
 	return undefined;
 }

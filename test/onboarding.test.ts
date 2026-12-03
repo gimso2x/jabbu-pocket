@@ -37,7 +37,7 @@ import type { HostToolDef } from "../src/safety/host-tools";
 import { spawnSystemPrompt } from "../src/safety/prompt";
 import { OWNER_NOTES_MAX_BYTES } from "../src/safety/prompt-files";
 import { openStore, type Store } from "../src/store/db";
-import { makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
+import { CHANNEL, makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { daemonTestOptions } from "./helpers/disk";
 
@@ -82,6 +82,17 @@ describe("state machine", () => {
 			log: quietLog((line) => logged.push(line)),
 		});
 	const call = (params: Record<string, unknown>) => tool().execute(params, noSignal);
+	/** The same tool for another origin sharing this home's single onboarding cursor. */
+	const toolFor = (originKey: string): HostToolDef =>
+		buildOnboardingTool({
+			originKey,
+			store,
+			notesPath: notes,
+			timezone: "Asia/Seoul",
+			now: () => now,
+			log: quietLog((line) => logged.push(line)),
+		});
+	const callFor = (originKey: string, params: Record<string, unknown>) => toolFor(originKey).execute(params, noSignal);
 	/** The owner (or a peer bot) writes `text` in the conversation, with the clock moving on around it. */
 	const says = (text: string, peerUserId?: string) => {
 		now += 10;
@@ -91,6 +102,12 @@ describe("state machine", () => {
 			textRef: text,
 			...(peerUserId === undefined ? {} : { peerUserId }),
 		});
+		now += 10;
+	};
+	/** `says` in another origin sharing the same store and clock. */
+	const saysFor = (originKey: string, text: string) => {
+		now += 10;
+		store.recordInbound({ originKey, platformMessageId: `m${++seq}`, textRef: text });
 		now += 10;
 	};
 	const stateOf = (): OnboardingState => {
@@ -109,7 +126,7 @@ describe("state machine", () => {
 		await call({ op: "start" });
 		expect(stateOf().phase).toBe("running");
 		says("네, 읽어도 좋아요");
-		await call({ op: "consent", reply: "yes", message: "읽어도 좋아요" });
+		await call({ op: "consent", reply: "yes", message: "네, 읽어도 좋아요" });
 		says("캘린더는 괜찮아요");
 		await call({ op: "tool", name: "calendar", reply: "allowed", reads: "일정 제목", message: "캘린더는 괜찮아요" });
 		expect(stateOf().tools.calendar).toMatchObject({ answer: "allowed", reads: "일정 제목" });
@@ -146,7 +163,7 @@ describe("state machine", () => {
 	test("AC-1: consent no → done; start without reopen and finish are refused", async () => {
 		await call({ op: "start" });
 		says("아니요 괜찮아요");
-		await call({ op: "consent", reply: "no", message: "아니요" });
+		await call({ op: "consent", reply: "no", message: "아니요 괜찮아요" });
 		expect(stateOf()).toMatchObject({ phase: "done", consent: { answer: "no" } });
 		await refused({ op: "start" });
 		await refused({ op: "finish", text: "x" });
@@ -226,6 +243,75 @@ describe("state machine", () => {
 		says("네");
 		await call({ op: "tool", name: "calendar", reply: "allowed", reads: "일정", message: "네" });
 		expect(stateOf().tools.calendar).toMatchObject({ answer: "allowed" });
+	});
+
+	test("r46 F1: consent evidence reads only the newest rows after start, not the whole history", async () => {
+		await call({ op: "start" });
+		for (let i = 0; i < 150; i++) says(`msg-${String(i).padStart(3, "0")}`);
+		// the oldest message is past the bounded newest-100 window: it no longer carries a record
+		await refused({ op: "consent", reply: "yes", message: "msg-000" });
+		await call({ op: "consent", reply: "yes", message: "msg-149" });
+		expect(stateOf().consent?.message).toBe("msg-149");
+	});
+
+	test("r46 F3: a short answer does not match by being a substring of an unrelated message", async () => {
+		await call({ op: "start" });
+		says("네트워크 확인해줘");
+		await refused({ op: "consent", reply: "yes", message: "네" });
+		says("네");
+		await call({ op: "consent", reply: "yes", message: "네" });
+		expect(stateOf().consent?.answer).toBe("yes");
+	});
+
+	test("r46 F8: a reopen quote older than 24 hours does not reopen", async () => {
+		says("다시 온보딩 하자");
+		now += 24 * 60 * 60 * 1000 + 1;
+		await refused({ op: "start", reopen: true, message: "다시 온보딩" });
+		expect(stateOf().phase).toBe("new");
+	});
+
+	test("r46 F4: two origins onboarding at once do not block each other's evidence", async () => {
+		const OTHER = "discord/dm/600000000000000002";
+		store.ensureOrigin(OTHER, join(dir, "s-other"));
+		await call({ op: "start" });
+		saysFor(OTHER, "네");
+		says("네");
+		await call({ op: "consent", reply: "yes", message: "네" });
+		// the other origin's earlier answer still carries its own consent
+		await callFor(OTHER, { op: "consent", reply: "yes", message: "네" });
+		expect(stateOf().consent?.answer).toBe("yes");
+		const floors = stateOf().evidenceAtByOrigin ?? {};
+		expect(floors[OTHER]).toBeDefined();
+		expect(floors[ORIGIN]).toBeGreaterThan(floors[OTHER] ?? 0);
+	});
+
+	test("r46 F5: a cursor that moves between the op's read and write refuses the op", async () => {
+		await call({ op: "start" });
+		says("예");
+		const before = raw();
+		let reads = 0;
+		const ledger = {
+			getCursor: (key: string) => {
+				reads += 1;
+				// the read and its parse see the running state; the write check sees a reset that won the race
+				return reads <= 2 ? store.getCursor(key) : JSON.stringify({ phase: "new", forced: true, tools: {} });
+			},
+			setCursor: (key: string, value: string) => store.setCursor(key, value),
+			listInbound: (filter: { originKey: string }) => store.listInbound(filter),
+		};
+		const raced = buildOnboardingTool({
+			originKey: ORIGIN,
+			store: ledger,
+			notesPath: notes,
+			timezone: "Asia/Seoul",
+			now: () => now,
+			log: quietLog((line) => logged.push(line)),
+		});
+		await expect(raced.execute({ op: "consent", reply: "yes", message: "예" }, noSignal)).rejects.toBeInstanceOf(
+			OnboardingError,
+		);
+		expect(raw()).toBe(before);
+		expect(stateOf().phase).toBe("running");
 	});
 
 	test("AC-3: a new run does not reuse an answer typed before it started", async () => {
@@ -466,6 +552,33 @@ describe("daemon: prompt line, tools and the read-only guard", () => {
 		expect(JSON.parse(made.store.getCursor(ONBOARDING_CURSOR) ?? "")).toMatchObject({ phase: "done" });
 	});
 
+	test("r46 F7: peer-bot and injected rows alone do not seed an established home done", async () => {
+		const seed = openStore({
+			path: join(home.dir, "jabbu.db"),
+			clock: { now: () => Date.now() },
+			timezone: "Asia/Seoul",
+			redact: (text) => text,
+		});
+		const CHANNEL_ORIGIN = "discord/ch/700000000000000001";
+		seed.ensureOrigin(CHANNEL_ORIGIN, join(home.dir, "sessions", "e0"));
+		seed.recordInbound({
+			originKey: CHANNEL_ORIGIN,
+			platformMessageId: "p0",
+			textRef: "피어 봇 글",
+			peerUserId: "1569531887364349952",
+		});
+		seed.recordInbound({
+			originKey: CHANNEL_ORIGIN,
+			platformMessageId: "i0",
+			textRef: "핸드오프 주입",
+			injected: true,
+		});
+		seed.close();
+		const made = await boot(home.config);
+		expect(made.store.getCursor(ONBOARDING_CURSOR)).toBeUndefined();
+		expect(made.floorsSurfaceFor(ORIGIN).onboarding).toContain("첫 실행");
+	});
+
 	test("AC-5: a FIFO owner.md does not hang the first-run line", async () => {
 		execFileSync("mkfifo", [notesFile()]);
 		const made = await boot(home.config);
@@ -502,6 +615,24 @@ describe("daemon: prompt line, tools and the read-only guard", () => {
 		expect(made.floorsSurfaceFor(ORIGIN).onboarding).toBeUndefined();
 		setState(made, { phase: "new", forced: true, tools: {} });
 		expect(made.floorsSurfaceFor(ORIGIN).onboarding).toContain("첫 실행");
+	});
+
+	test("r46 F6: jabbu_open_thread is denied while onboarding runs on an inline channel origin", async () => {
+		const inlineOrigin = `discord/ch/${CHANNEL}`;
+		const discord = home.config.channels.discord;
+		if (discord === undefined) throw new Error("makeHome without channels.discord");
+		const made = await boot({
+			...home.config,
+			channels: {
+				...home.config.channels,
+				discord: { ...discord, inlineReplyChannels: [CHANNEL] },
+			},
+		});
+		expect(made.hostToolsFor(inlineOrigin).map((t) => t.name)).toContain("jabbu_open_thread");
+		setState(made, { phase: "running", tools: {} });
+		await expect(run(toolOf(made, "jabbu_open_thread", inlineOrigin), { title: "무거운 요청" })).rejects.toThrow(
+			ONBOARDING_TOOL_DENIED,
+		);
 	});
 
 	test("AC-4: a lane child's board post and an agy bot's tools are not denied while onboarding runs", async () => {
@@ -744,6 +875,7 @@ describe("ask buttons as the consent and tool answers (the daemon's wiring)", ()
 		await asked([q("c", "읽어도 될까요?", ["네", "아니요"], 1)], (card) => void click(card, 0));
 		await consent("네");
 		expect(stateOf().consent?.message).toBe("네");
+		now += 100; // the tool answer comes after the consent in real time; the frozen test clock must move too
 		await asked([q("t", "캘린더 허용?", ["허용", "거절"], 1)], (card) => void click(card, 0));
 		await tool("허용");
 		expect(stateOf().tools.calendar?.answer).toBe("allowed");
@@ -774,6 +906,22 @@ describe("ask buttons as the consent and tool answers (the daemon's wiring)", ()
 		expect(stateOf().consent).toBeUndefined();
 	});
 
+	test("r46 F2: a tool-card click from before the consent does not carry a tool record", async () => {
+		// the owner taps 허용 before answering the consent question
+		await asked([q("t", "캘린더 허용?", ["허용", "거절"], 1)], (card) => void click(card, 0));
+		now += 100;
+		store.recordInbound({ originKey: ORIGIN, platformMessageId: "m-f2", textRef: "네" });
+		await consent("네");
+		expect(stateOf().consent?.answer).toBe("yes");
+		await expect(tool("허용")).rejects.toBeInstanceOf(OnboardingError);
+		expect(stateOf().tools.calendar).toBeUndefined();
+		// a fresh click after the consent still carries the tool record
+		now += 100;
+		await asked([q("t", "캘린더 허용?", ["허용", "거절"], 1)], (card) => void click(card, 0));
+		await tool("허용");
+		expect(stateOf().tools.calendar?.answer).toBe("allowed");
+	});
+
 	test("AC-2: a deadline auto-pick is no answer, whole or partial in a many-question card", async () => {
 		const timedOut = await asked([q("c", "읽어도 될까요?", ["네", "아니요"], 0)], () => timers.fireAll());
 		expect(timedOut).toEqual({ cancelled: true, timedOut: true });
@@ -797,6 +945,7 @@ describe("ask buttons as the consent and tool answers (the daemon's wiring)", ()
 			});
 		});
 		await consent("네");
+		now += 100; // the tool answer comes after the consent in real time; the frozen test clock must move too
 		await asked([q("t", "캘린더 허용?", ["허용", "거절"], 1)], async () => {
 			expect(await broker.answerDialog(ORIGIN, "1")).toBe(true);
 		});
@@ -808,6 +957,7 @@ describe("ask buttons as the consent and tool answers (the daemon's wiring)", ()
 		await asked([q("c", "읽어도 될까요?", ["네", "아니요"])], (card) => void click(card, 0));
 		await consent("네");
 		await expect(tool("네")).rejects.toBeInstanceOf(OnboardingError);
+		now += 100; // the tool answer comes after the consent in real time; the frozen test clock must move too
 		await asked([q("t", "도구 허용?", ["허용", "거절"], 1)], (card) => void click(card, 0));
 		await tool("허용", "calendar");
 		await expect(tool("허용", "mail")).rejects.toBeInstanceOf(OnboardingError);

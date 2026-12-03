@@ -68,6 +68,8 @@ export interface DaemonOptions {
 	laneReviewRun?: ProcessRunner;
 	/** Test seam for whether a `jabbu-pocket lanes attach` process lives; default signal 0 on this machine. */
 	pidAlive?: (pid: number) => boolean;
+	/** Test seam for the start time of a `jabbu-pocket lanes attach` process (pid-reuse check); default the `/proc` read. */
+	attachStartedAt?: (pid: number) => number | undefined;
 	/** Test seam for the [TASK] sweep's herdr calls (remind, agent status, board pane); default runs the real herdr. */
 	herdrRun?: ProcessRunner;
 	/** Test seam for `!restart`: git/systemctl/systemd-run runner, bun lookup and lock-holder check. */

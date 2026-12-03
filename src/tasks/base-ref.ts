@@ -17,6 +17,8 @@ const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** Why `base` must not reach git, `undefined` when it may: a commit id, or a ref under the branch-name safety rules. */
 export function baseProblem(base: string): string | undefined {
 	if (COMMIT_ID.test(base)) return undefined;
+	// `HEAD` is a ref, not a branch name: the default base (`DEFAULT_BASE`) and a valid `taskSpec.base`.
+	if (base === "HEAD") return undefined;
 	return branchProblem(base)?.replace("브랜치 이름", "기준 ref");
 }
 

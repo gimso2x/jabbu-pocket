@@ -68,6 +68,8 @@ export interface LaneManagerDeps {
 	session: LaneSessionOps;
 	/** Whether the attaching CLI process still lives (test seam; default signal 0 on this machine). */
 	pidAlive?: (pid: number) => boolean;
+	/** Start time of the attaching CLI process, for the pid-reuse check (test seam; default the `/proc` read). */
+	attachStartedAt?: (pid: number) => number | undefined;
 	maxLanes?: number;
 	/** Freeze switch (`<home>/FROZEN`): while it returns a state no lane starts. */
 	frozen?: () => FreezeState | undefined;
@@ -125,6 +127,8 @@ export interface LaneManagerDeps {
 	wikiNotes?: Pick<WikiNotes, "laneDraft" | "laneDropDraft" | "laneLanded">;
 	/** Git for the core's rebase of a lane whose landing was not fast-forward (test seam; default `defaultGit`). */
 	rebaseGit?: GitRunner;
+	/** Git for the outside-land check of a `merged-not-pushed` lane (test seam; default `defaultGit`). */
+	landGit?: GitRunner;
 	/** `lanes.models`, read at each start (live setting). */
 	laneModels?: () => LaneModelTiers | undefined;
 	ownerSilenceConfig?: () => Pick<JabbuConfig, "ownerSilenceFallbackMinutes">;

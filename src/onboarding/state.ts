@@ -36,8 +36,14 @@ export interface OnboardingState {
 	summary?: string;
 	/** When `start` opened the run: only owner messages after it can carry a consent or a tool answer. */
 	startedAt?: number;
-	/** `createdAt` of the owner message (or the time of the card click) that carried the last consent or tool record: one message carries one record. */
+	/**
+	 * `createdAt` of the owner message (or the time of the card click) that carried the last consent or tool
+	 * record: one message carries one record. Legacy single-origin form of `evidenceAtByOrigin` (states written
+	 * before it existed); new writes drop it, keeping only the per-origin map.
+	 */
 	lastEvidenceAt?: number;
+	/** The same, per origin: two origins onboarding at once must not block each other's evidence. */
+	evidenceAtByOrigin?: Record<string, number>;
 }
 
 /** The part of the ledger the onboarding state lives in (`Store` has it). */
@@ -87,6 +93,12 @@ function parseState(raw: string): OnboardingState | undefined {
 	}
 	if (value.startedAt !== undefined && typeof value.startedAt !== "number") return undefined;
 	if (value.lastEvidenceAt !== undefined && typeof value.lastEvidenceAt !== "number") return undefined;
+	if (
+		value.evidenceAtByOrigin !== undefined &&
+		(!isRecord(value.evidenceAtByOrigin) ||
+			!Object.values(value.evidenceAtByOrigin).every((v) => typeof v === "number"))
+	)
+		return undefined;
 	return value as unknown as OnboardingState;
 }
 

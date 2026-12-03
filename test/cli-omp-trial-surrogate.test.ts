@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,18 +34,22 @@ class FakeRpcOmpDriver {
 	async stop(): Promise<void> {}
 }
 
-await mock.module("../src/omp/rpc-driver", () => ({
-	RpcOmpDriver: FakeRpcOmpDriver,
-	TAIL_WAIT_MS: 900000,
-	TAIL_POLL_MS: 10000,
-	TAIL_WAIT_START_EVENT: "tail_wait_start",
-	TAIL_WAIT_END_EVENT: "tail_wait_end",
-	leafIdViaCursor: async () => {
-		throw new Error("not expected in these tests");
-	},
-}));
-
-const { ompCommand } = await import("../src/cli/omp");
+// No mock.module here: in a shared shard process it rewrites the specifier for EVERY file — other files
+// then link the fake (omp-rpc-client.test.ts saw FakeRpcOmpDriver: start() resolved with no spawn), and
+// neither re-mocking the real exports nor a later mock.restore reliably hands the real module back.
+// The cli exposes the trial's driver constructor as a test seam instead.
+let cli: typeof import("../src/cli/omp");
+let ompCommand: typeof import("../src/cli/omp")["ompCommand"];
+let realCtor: typeof import("../src/cli/omp")["rpcTrialDriver"]["ctor"];
+beforeAll(async () => {
+	cli = await import("../src/cli/omp");
+	realCtor = cli.rpcTrialDriver.ctor;
+	cli.rpcTrialDriver.ctor = FakeRpcOmpDriver as never;
+	ompCommand = cli.ompCommand;
+});
+afterAll(() => {
+	(cli.rpcTrialDriver.ctor as unknown) = realCtor;
+});
 
 afterEach(() => {
 	rmSync(root, { recursive: true, force: true });

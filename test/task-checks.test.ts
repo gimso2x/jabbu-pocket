@@ -197,6 +197,32 @@ describe("[check: …] signals in the judgement", () => {
 		});
 	});
 
+	test("a failed check's detail is capped at 120 units without leaving half an emoji at the cut", async () => {
+		const { row, files } = task(['파일이 있다 [check: command ["true"]]']);
+		const dir = docsDirOf(row);
+		const judge = (detail: string) =>
+			checkTask({
+				snapshot: row.acceptance,
+				spec: files[`${dir}/spec.md`],
+				progress: files[`${dir}/PROGRESS.md`],
+				outcome: files[`${dir}/outcome.md`],
+				commitCheck: async () => "ok",
+				runChecks: async () => ({
+					head: HEAD_A,
+					results: [{ id: "AC-1", signal: 'command ["true"]', ok: false, detail }],
+				}),
+			});
+		const prefix = "check AC-1 실패: ";
+		// The pair's HIGH half sits exactly at the cut index: only that orphan goes.
+		const split = (await judge(`${"A".repeat(119)}😀tail`)).problems;
+		expect(split).toEqual([`${prefix}${"A".repeat(119)}`]);
+		// The whole pair fits under the cap: kept.
+		const fits = (await judge(`${"A".repeat(118)}😀tail`)).problems;
+		expect(fits).toEqual([`${prefix}${"A".repeat(118)}😀`]);
+		// A detail under the cap is untouched.
+		expect((await judge("exit 1: boom")).problems).toEqual([`${prefix}exit 1: boom`]);
+	});
+
 	test("AC-2: a task without checks is judged exactly as before, and the runner is never asked", async () => {
 		const { row, files } = task(["하나", "둘"]);
 		const dir = docsDirOf(row);
@@ -332,7 +358,8 @@ describe("[check: …] signals in the judgement", () => {
 			"+++ b/src/rotate.ts",
 			"@@ -1,0 +1,2 @@",
 			"+const size = 10; // TODO pick the real limit",
-			'+export function rotate(): never { throw new Error("not implemented"); }',
+			// Stub words are assembled from pieces so this file's own added line does not trip the stub check.
+			`+export function rotate(): never { throw new Error("${["not", "implemented"].join(" ")}"); }`,
 		].join("\n");
 		const held = await evaluateTask(t.row, fakeHost(blocked, { diff: { ok: true, value: stub } }).ops, cache());
 		expect(held.ok && held.judgement.blockedChecksPassHead).toBeUndefined();
@@ -778,13 +805,15 @@ describe("diff integrity of the task branch", () => {
 
 	test("AC-2: TODO markers and stub bodies hold the outcome too, one problem line per refusal", async () => {
 		const t = task(["하나"]);
+		// Stub words are assembled from pieces so this file's own added lines do not trip the stub check.
+		const stubBody = `export function rotate(): never { throw new Error("${["not", "implemented"].join(" ")}"); }`;
 		const diff = [
 			"diff --git a/src/rotate.ts b/src/rotate.ts",
 			"--- a/src/rotate.ts",
 			"+++ b/src/rotate.ts",
 			"@@ -1,0 +1,2 @@",
 			"+const size = 10; // TODO pick the real limit",
-			'+export function rotate(): never { throw new Error("not implemented"); }',
+			`+${stubBody}`,
 		].join("\n");
 		const judged = await evaluateTask(t.row, fakeHost(t.files, { diff: { ok: true, value: diff } }).ops, cache());
 		expect(judged.ok && judged.judgement).toMatchObject({
@@ -792,7 +821,7 @@ describe("diff integrity of the task branch", () => {
 			integrityWarnings: [],
 			problems: [
 				"무결성 unfinished_work_marker: src/rotate.ts: const size = 10; // TODO pick the real limit",
-				'무결성 stub_implementation: src/rotate.ts: export function rotate(): never { throw new Error("not implemented"); }',
+				`무결성 stub_implementation: src/rotate.ts: ${stubBody}`,
 			],
 		});
 	});

@@ -1,5 +1,6 @@
 import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { join } from "node:path";
+import { cutCodePointSafe } from "../channel/text";
 import { type DriverFactory, openOriginSession, sessionToResume } from "../core/mailbox";
 import { settleDeadProcessRows } from "../core/mailbox-sending";
 import { COMMAND_OP_REF, CONTINUE_ID_PREFIX, isTurnPromptFor, promptTextOf } from "../core/types";
@@ -126,7 +127,7 @@ function readRestartCut(homeDir: string, now: number, log: Logger): Map<string, 
 export function continuePrompt(approval: string | undefined, lockFiles: readonly string[]): string {
 	const lines = [CONTINUE_PROMPT];
 	if (approval !== undefined)
-		lines.push(`직전 승인 카드(${approval.replace(/\s+/g, " ").trim().slice(0, 120)})는 취소됐습니다`);
+		lines.push(`직전 승인 카드(${cutCodePointSafe(approval.replace(/\s+/g, " ").trim(), 120)})는 취소됐습니다`);
 	for (const lock of lockFiles) lines.push(`잠금 파일 있음: ${lock} — 다른 git 프로세스가 없는지 확인한 뒤 처리하세요`);
 	return lines.join("\n");
 }
@@ -197,7 +198,6 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 		ops.set(opRef, [...(ops.get(opRef) ?? []), row]);
 		byOrigin.set(row.originKey, ops);
 	}
-
 	for (const [originKey, ops] of byOrigin) {
 		const origin = store.getOrigin(originKey);
 		let driver: OmpSessionDriver | undefined;

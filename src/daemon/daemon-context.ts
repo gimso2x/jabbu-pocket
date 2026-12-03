@@ -43,6 +43,8 @@ export interface DaemonContext {
 	readonly requestIdleSweep: () => void;
 	readonly quotaRefusal?: (model: string | undefined) => string | undefined;
 	readonly isQuotaHeld?: (originKey: string) => boolean;
+	/** The cut the last `drain_cut` recorded, if any; `drain_cut_status` answers with it for the matching apply stamp. */
+	lastDrainCut?: { applyStamp: string; opRefs: number; approvals: number };
 }
 
 /** The ledger of a started daemon; throws before `start()` opened it. */
