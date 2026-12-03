@@ -26,6 +26,7 @@ import { createBotDriverFactory } from "./bot-driver";
 import { crashHook } from "./crash";
 import { Daemon } from "./daemon";
 import { acquireLock, type Lock, LockHeldError } from "./lock";
+import { createResilientLogSink } from "./log-sink";
 import { assertOmpRunnable, checkOmpVersion } from "./omp-boot";
 import { shutdownTimeoutMs, testFatal, testStartDelayMs, testStartStall } from "./run-test-hooks";
 import { createShutdown, stopBounded } from "./shutdown";
@@ -152,7 +153,6 @@ export async function runDaemon(
 	}
 
 	const clock = { now: () => Date.now() };
-	let logWriteFailed = false;
 	// Routine drops (bot chatter, messages not for the bot) fold into one hourly `log_summary`; warn/error never fold.
 	const log = createAggregatingLogger(
 		createLogger({
@@ -160,16 +160,7 @@ export async function runDaemon(
 			redact,
 			minLevel: parseLogLevel(env.JABBU_LOG_LEVEL),
 			context: ambientOpRef,
-			sink: (line) => {
-				try {
-					logFile(line);
-				} catch (error) {
-					// The file is gone or full: keep the daemon alive on stderr (journal) and say so once.
-					if (!logWriteFailed) process.stderr.write(`log_write_failed: ${String(error)}\n`);
-					logWriteFailed = true;
-				}
-				process.stderr.write(`${line}\n`);
-			},
+			sink: createResilientLogSink(logFile),
 		}),
 		{ clock },
 	);
