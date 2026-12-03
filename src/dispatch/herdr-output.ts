@@ -29,13 +29,14 @@ export function parseHerdrJson<T>(stdout: string): T | undefined {
 	return parsed !== null && typeof parsed === "object" ? (parsed as T) : undefined;
 }
 
-/** `result.agents` of a herdr agent list: `undefined` when the output is not JSON, else only its object entries (a non-array reads as empty). */
+/** `result.agents` of a herdr agent list: `undefined` when the output is not JSON or `agents` is present but not an array (a missing `agents` reads as empty, like the workspace list); else only its object entries. */
 export function parseHerdrAgents(
 	stdout: string,
 ): NonNullable<NonNullable<HerdrAgentList["result"]>["agents"]> | undefined {
 	const parsed = parseHerdrJson<HerdrAgentList>(stdout);
 	if (parsed === undefined) return undefined;
 	const agents: unknown = parsed.result?.agents;
-	if (!Array.isArray(agents)) return [];
+	if (agents === undefined) return [];
+	if (!Array.isArray(agents)) return undefined;
 	return agents.filter((agent) => agent !== null && typeof agent === "object");
 }

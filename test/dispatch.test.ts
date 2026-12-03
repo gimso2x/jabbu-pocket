@@ -472,6 +472,29 @@ describe("remote dispatch (host qualifier)", () => {
 		expect(result).toEqual({ ok: false, error: "agent list output is not JSON" });
 	});
 
+	test("an agent list whose agents is not an array is an error, and nothing is started (r46 F1)", async () => {
+		const seen: string[][] = [];
+		const run: ProcessRunner = async (cmd) => {
+			seen.push(cmd);
+			if (cmd.includes("'agent'") && cmd.includes("'list'"))
+				return {
+					code: 0,
+					stdout: JSON.stringify({ result: { agents: "degraded" } }),
+					timedOut: false,
+				};
+			return remoteRun(cmd, {});
+		};
+		const result = await herdrRemoteStart({
+			sshTarget: "wsl",
+			name: "jabbu-x-1",
+			task: "t",
+			cwd: "/home/dev/work",
+			options: { run },
+		});
+		expect(result).toEqual({ ok: false, error: "agent list output has no agents" });
+		expect(seen.some((cmd) => cmd.includes("'start'") || cmd.includes("'create'"))).toBe(false);
+	});
+
 	test("a workspace list that is not JSON is an error, not a fresh owners workspace", async () => {
 		const run: ProcessRunner = async (cmd) =>
 			cmd.includes("'workspace'") && cmd.includes("'list'")
@@ -924,6 +947,25 @@ describe("herdr workspace list shape", () => {
 			workspaceId: "W1",
 			createdWorkspace: true,
 		});
+	});
+
+	test("an owners entry without a usable workspace_id is an error, not a fresh owners workspace (r46 F7)", async () => {
+		for (const entry of [
+			{ label: "jabbu-owners" },
+			{ label: "jabbu-owners", workspace_id: "" },
+			{ label: "jabbu-owners", workspace_id: 7 },
+		]) {
+			await expect(remoteWithList([entry])).resolves.toEqual({
+				ok: false,
+				error: "workspace list entry has no workspace_id",
+			});
+		}
+	});
+
+	test("the first owners entry decides: a bad id is an error even when a later entry has one (r46 F7)", async () => {
+		await expect(
+			remoteWithList([{ label: "jabbu-owners" }, { label: "jabbu-owners", workspace_id: "WS1" }]),
+		).resolves.toEqual({ ok: false, error: "workspace list entry has no workspace_id" });
 	});
 });
 
@@ -1801,13 +1843,25 @@ describe("herdr start guards and agent list shape (qa-l low B)", () => {
 		expect(seen.some((cmd) => cmd.includes("create"))).toBe(false);
 	});
 
-	// qa-l #80: herdr output is outside-controlled; `result.agents` that is no array reads as no agents, never a TypeError.
-	test("a non-array result.agents and null entries are read as no agents", async () => {
-		for (const agents of [{}, "x", 7, null, [null, 3]]) {
+	// qa-l #80, r46 F1: herdr output is outside-controlled; `result.agents` that is present but no array is malformed
+	// output (an error, like the dashboard's "agent list output has no agents"), not "no agents" — reading it as
+	// empty would bypass the name check. Null entries inside a real array are still skipped, never a TypeError, and
+	// a missing `agents` still reads as empty (workspace-list parity).
+	test("a non-array result.agents is an error; null entries in an array are still skipped", async () => {
+		for (const agents of [{}, "x", 7, null]) {
 			const run: ProcessRunner = async () => ok(JSON.stringify({ result: { agents } }));
-			expect(await herdrAgentStatus("t-1", { run })).toEqual({ ok: true, status: "gone" });
-			expect(await herdrAgentExists("t-1", { run })).toEqual({ ok: true, exists: false });
+			expect(await herdrAgentStatus("t-1", { run })).toEqual({
+				ok: false,
+				error: "agent list output has no agents",
+			});
+			expect(await herdrAgentExists("t-1", { run })).toEqual({
+				ok: false,
+				error: "agent list output has no agents",
+			});
 		}
+		const emptyish: ProcessRunner = async () => ok(JSON.stringify({ result: { agents: [null, 3] } }));
+		expect(await herdrAgentStatus("t-1", { run: emptyish })).toEqual({ ok: true, status: "gone" });
+		expect(await herdrAgentExists("t-1", { run: emptyish })).toEqual({ ok: true, exists: false });
 		const run: ProcessRunner = async () =>
 			ok(JSON.stringify({ result: { agents: [null, { name: "t-1", agent_status: "idle" }] } }));
 		expect(await herdrAgentStatus("t-1", { run })).toEqual({ ok: true, status: "idle" });
@@ -1818,6 +1872,6 @@ describe("herdr start guards and agent list shape (qa-l low B)", () => {
 			cwd: "/r",
 			options: { run: async () => ok(JSON.stringify({ result: { agents: { oops: 1 } } })) },
 		});
-		expect(start.ok).toBe(false);
+		expect(start).toEqual({ ok: false, error: "agent list output has no agents" });
 	});
 });
