@@ -217,6 +217,22 @@ describe("owner DM", () => {
 		expect(inbound.map((entry) => entry.injected)).toEqual([true]);
 	});
 
+	test("ingestOwner on a `ch` whose channel lookup fails is dropped, never taken as a DM (r42 C-F3)", async () => {
+		const made = await adapter();
+		const marker = nextId();
+		expect(
+			await made.ingestOwner({
+				conversationId: "999999999999999999",
+				kind: "ch",
+				threadId: undefined,
+				messageId: marker,
+				text: "머지해",
+			}),
+		).toBe("dropped");
+		expect(inbound).toHaveLength(0);
+		expect(logged("reason=channel_lookup_failed")).toBe(true);
+	});
+
 	test("ingestOwner on a DM the daemon calls `ch` with a threadId: the DM's own channel id is the origin, the thread id only the reply reference", async () => {
 		const made = await adapter();
 		transport.setChannel({ id: DM, type: 1 });

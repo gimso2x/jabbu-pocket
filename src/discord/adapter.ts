@@ -311,12 +311,8 @@ export class DiscordAdapter implements ChannelAdapter {
 			interaction: (interaction) => this.handleInteraction(interaction),
 			// A new session lost the events in between (a resume replays them). The first Ready comes before start()
 			// has the bot id: that one is the daemon's own startup recover().
-			ready: ({ resumed }) => {
-				if (!resumed && this.#botUserId !== undefined) this.recover();
-			},
-			fatal: (error) => {
-				if (this.#startReturned) this.#onFatal?.(error);
-			},
+			ready: ({ resumed }) => void (!resumed && this.#botUserId !== undefined && this.recover()),
+			fatal: (error) => void (this.#startReturned && this.#onFatal?.(error)),
 			channel: (info) => this.#inline.remember(info),
 			channelGone: (id) => this.#port.noteDeleted(id),
 			roles: (guildId, roles) => {
@@ -388,8 +384,11 @@ export class DiscordAdapter implements ChannelAdapter {
 		const botUserId = await this.#ready;
 		// `kind` is the daemon's guess (`ch` for a thread ref); a Discord DM is told by its channel having no server.
 		const conversation = input.kind === "ch" ? await this.#port.channelInfo(input.conversationId) : undefined;
+		// A `ch` lookup that fails is not a DM: dropping it beats taking a server channel's inject for one.
+		if (input.kind === "ch" && conversation === undefined)
+			return this.#drop({ id: input.messageId, channel_id: input.conversationId }, "channel_lookup_failed");
 		const inChannel = conversation?.guildId !== undefined;
-		const isDm = input.kind === "dm" || (conversation !== undefined && !inChannel);
+		const isDm = input.kind === "dm" || !inChannel;
 		if (isDm) this.#port.remember({ id: input.conversationId, type: DM_CHANNEL });
 		const dest = await this.#port.destination(input.conversationId, input.threadId);
 		return this.#processMessage(
@@ -580,7 +579,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		return ref != null && id !== undefined && ref.id !== id;
 	}
 
-	#drop(event: DiscordMessageEvent, reason: string, peer?: string): IngestOutcome {
+	#drop(event: { id: string; channel_id: string }, reason: string, peer?: string): IngestOutcome {
 		this.#log.info("inbound_dropped", { reason, channel: event.channel_id, id: event.id, ...(peer && { peer }) });
 		return "dropped";
 	}
