@@ -78,7 +78,7 @@ export function prependRotationContext(prompt: string, context: string | null): 
 /** Builds a rotation context block for `originKey` from the store's latest inbound row of that origin. */
 export function latestRotationContext(store: Store | undefined, originKey: string, log?: Logger): string | null {
 	if (store === undefined) return null;
-	const row = store.listInbound({ originKey }).at(-1);
+	const row = store.lastInbound(originKey);
 	if (row === undefined) return null;
 	const block = rotationContextBlock(store, originKey, row);
 	return block === null ? null : applyRotationInjectionWarning(block, log, originKey);
