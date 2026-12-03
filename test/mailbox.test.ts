@@ -4253,12 +4253,12 @@ describe("mailbox: turn failure kinds and turn_failed logs", () => {
 			{
 				error: "429 Usage limit reached for 5 hour. Your limit will reset at 2026-11-20 12:15:02",
 				expectedKind: "provider_limit",
-				expectedTail: "공급자 한도입니다. 12:15 이후 다시 보내거나 다른 모델로 `/model-jabbu`",
+				expectedTail: "공급자 한도입니다. 12:15 이후 여유가 회복된 뒤 다시 보내거나 `/model-jabbu`로 모델을 바꾸세요",
 			},
 			{
 				error: "Too Many Requests",
 				expectedKind: "provider_limit",
-				expectedTail: "공급자 한도입니다. 다시 보내거나 다른 모델로 `/model-jabbu`",
+				expectedTail: "공급자 한도입니다. 여유가 회복된 뒤 다시 보내거나 `/model-jabbu`로 모델을 바꾸세요",
 			},
 			{
 				error: "429 Rate limit reached for requests per min (RPM), retry in 20s",
@@ -4364,7 +4364,7 @@ describe("mailbox: turn failure kinds and turn_failed logs", () => {
 		await mailbox.sweepIdle();
 
 		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual([
-			"[turn failed] omp_exited code=1 — 공급자 한도입니다. 12:15 이후 다시 보내거나 다른 모델로 `/model-jabbu`",
+			"[turn failed] omp_exited code=1 — 공급자 한도입니다. 12:15 이후 여유가 회복된 뒤 다시 보내거나 `/model-jabbu`로 모델을 바꾸세요",
 		]);
 		const logLine = logLines.find((line) => line.includes("event=turn_failed"));
 		expect(logLine).toBeDefined();
