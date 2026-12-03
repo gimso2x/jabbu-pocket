@@ -49,6 +49,8 @@ export interface WebDashboardOptions {
 	keepAliveMs?: number | undefined;
 	/** Wall-clock deadline for reading a JSON POST body (default 60 000 ms); tests pass a short one. */
 	jsonReadTimeoutMs?: number | undefined;
+	/** Hears a daemon op that could not be reached (answered as 503); the dashboard forwards its own `onError`. */
+	onError?: (error: unknown) => void;
 }
 
 export interface WebRouterContext {
@@ -65,13 +67,27 @@ const WEB_TASK_OP = /^\/(?:.*\/)?api\/web\/task\/(T-\d{8}-\d{2,})\/(followup|pau
 /** The [TASK] ops' IPC wait (`IPC_TIMEOUT_MS` of `src/cli/tasks-ipc.ts`): a pause waits for the worker's turn to stop. */
 const WEB_TASK_IPC_TIMEOUT_MS = 60_000;
 
-export function createWebRouterContext(options: WebDashboardOptions | undefined): WebRouterContext | undefined {
+export function createWebRouterContext(
+	options: WebDashboardOptions | undefined,
+	onError?: (error: unknown) => void,
+): WebRouterContext | undefined {
 	if (options === undefined) return undefined;
 	const bots =
 		options.bots && options.bots.length > 0
 			? options.bots
 			: [soleWebBot(options.homeDir, options.botName, options.callDaemon)];
-	return { options, auth: createWebAuthState(options.auth), bots };
+	// Both hear a failed daemon op: a web-level handler first, then the dashboard's (which logs it).
+	const merged =
+		onError === undefined
+			? options
+			: {
+					...options,
+					onError: (error: unknown) => {
+						options.onError?.(error);
+						onError(error);
+					},
+				};
+	return { options: merged, auth: createWebAuthState(options.auth), bots };
 }
 
 /** Builds dashboard web-chat options from config when `channels.web.enabled` is true. */
@@ -116,8 +132,9 @@ export function webDashboardRouter(
 	options: WebDashboardOptions | undefined,
 	commonHeaders: Record<string, string>,
 	eventStream: EventStreamFn,
+	onError?: (error: unknown) => void,
 ) {
-	const ctx = createWebRouterContext(options);
+	const ctx = createWebRouterContext(options, onError);
 	return {
 		api: (request: Request, pathname: string, url: URL) =>
 			handleWebRequest(request, pathname, url, ctx, commonHeaders, eventStream),
@@ -190,12 +207,14 @@ async function forwardDaemonOp(
 	callDaemon: WebBotTarget["callDaemon"],
 	opPayload: Record<string, unknown>,
 	commonHeaders: Record<string, string>,
+	onError?: (error: unknown) => void,
 	timeoutMs: number = WEB_IPC_TIMEOUT_MS,
 ): Promise<Response> {
 	let answer: unknown;
 	try {
 		answer = await callDaemon(opPayload, timeoutMs);
-	} catch {
+	} catch (error) {
+		onError?.(error);
 		return jsonReply({ error: "daemon_unreachable" }, 503, false, commonHeaders);
 	}
 	if (typeof answer !== "object" || answer === null || !("ok" in answer))
@@ -260,11 +279,16 @@ export async function handleWebRequest(
 				action === "followup"
 					? { op: "task_followup", id, text: body.value.text }
 					: { op: action === "pause" ? "tasks_pause" : "tasks_resume", id, source: "web" };
-			return forwardDaemonOp(target.callDaemon, payload, commonHeaders, WEB_TASK_IPC_TIMEOUT_MS);
+			return forwardDaemonOp(target.callDaemon, payload, commonHeaders, ctx.options.onError, WEB_TASK_IPC_TIMEOUT_MS);
 		}
 
 		if (route.WEB_NEW.test(pathname)) {
-			return forwardDaemonOp(target.callDaemon, { op: "web_new", title: body.value.title }, commonHeaders);
+			return forwardDaemonOp(
+				target.callDaemon,
+				{ op: "web_new", title: body.value.title },
+				commonHeaders,
+				ctx.options.onError,
+			);
 		}
 		if (route.WEB_SEND.test(pathname)) {
 			return forwardDaemonOp(
@@ -277,6 +301,7 @@ export async function handleWebRequest(
 					files: body.value.files,
 				},
 				commonHeaders,
+				ctx.options.onError,
 			);
 		}
 		if (route.WEB_ACTION.test(pathname)) {
@@ -289,6 +314,7 @@ export async function handleWebRequest(
 					messageId: body.value.messageId,
 				},
 				commonHeaders,
+				ctx.options.onError,
 			);
 		}
 		return jsonReply({ error: "not_found" }, 404, false, commonHeaders);

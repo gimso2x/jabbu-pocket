@@ -456,6 +456,19 @@ describe("peer routing for conversation and live", () => {
 		);
 	});
 
+	test("readThreadLive carries the daemon's error and the ask() rejection message", async () => {
+		const mainHome = join(root, "bot-main");
+		// One origin per failure: gatedLive caches a failed read for its (home, origin) while the ledger is still.
+		await expect(
+			readThreadLive(mainHome, "discord/ch/100/t/200", async () => ({ ok: false, error: "router gone" })),
+		).rejects.toThrow("daemon live op failed: router gone");
+		await expect(
+			readThreadLive(mainHome, "discord/ch/100/t/201", async () => {
+				throw new Error("ipc timeout after 800ms");
+			}),
+		).rejects.toThrow("daemon live op failed: ipc timeout after 800ms");
+	});
+
 	test("HTTP dashboard server serves peer agy conversation and peer live over /api/thread/*", async () => {
 		const mainHome = join(root, "bot-main");
 		const peerAgy = join(root, "bot-a");
