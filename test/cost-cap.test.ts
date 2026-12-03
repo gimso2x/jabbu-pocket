@@ -552,6 +552,73 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(3.2, 6); // file $0.5 + $0.7 + sub-agent $2
 		expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
 	});
+
+	test("a state read with no session file still charges the live total plus cached sub-agent spend", async () => {
+		costCap = { turnUsd: 10 };
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const turnStart = clock.now();
+		const sessionFile = sessionWithSubAgent("sub-no-file", [usageLine(turnStart + 2_000, 2)]);
+		router = buildRouter({ sessionFile });
+		const driver = await startTurn("세션 파일 없는 상태로 끝나는 턴");
+		clock.advance(5_000);
+		driver.emitTestEvent(usageEvent(0.5));
+		await router.mailbox(ORIGIN).sweepIdle(); // the refresh caches the session file and reads sub-agent $2
+		// The fallback driver cleared its omp child: state() now succeeds but carries no session file.
+		driver.state = async () => ({
+			sessionId: "fallback-agy",
+			idle: true,
+			settled: true,
+			queuedMessageCount: 0,
+			messageCount: 0,
+			model: "agy",
+			thinking: "low",
+			fastModeEnabled: false,
+			fastModeActive: false,
+		});
+		await finishTurn(driver);
+		const day = localDay(clock.now(), "Asia/Seoul");
+		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(2.5, 6); // live $0.5 + sub-agent $2
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
+	});
+
+	test("a state read with no session file charges the cached file's unaccrued model_usage", async () => {
+		costCap = { turnUsd: 10 };
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const turnStart = clock.now();
+		const sessionFile = sessionWithSubAgent("sub-no-file-usage", [usageLine(turnStart + 2_000, 2)]);
+		// The turn's own call sits after the cursor the fake store reports as its leaf (`e2`); the
+		// `model_usage` record after it never produced a `message_end`, so the live total misses it.
+		seedSessionFile(sessionFile, turnStart, [
+			assistantEntry("a1", turnStart + 1_000, 0.5),
+			{
+				id: "mu1",
+				type: "model_usage",
+				timestamp: new Date(turnStart + 2_000).toISOString(),
+				usage: { cost: { total: 0.7 } },
+			},
+		]);
+		router = buildRouter({ sessionFile });
+		const driver = await startTurn("파일에만 남은 지출이 있는 폴백 턴");
+		clock.advance(5_000);
+		driver.emitTestEvent(usageEvent(0.5));
+		await router.mailbox(ORIGIN).sweepIdle(); // the refresh caches the session file and reads sub-agent $2
+		// The fallback driver cleared its omp child: state() now succeeds but carries no session file.
+		driver.state = async () => ({
+			sessionId: "fallback-agy",
+			idle: true,
+			settled: true,
+			queuedMessageCount: 0,
+			messageCount: 0,
+			model: "agy",
+			thinking: "low",
+			fastModeEnabled: false,
+			fastModeActive: false,
+		});
+		await finishTurn(driver);
+		const day = localDay(clock.now(), "Asia/Seoul");
+		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(3.2, 6); // file $0.5 + $0.7 + sub-agent $2
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
+	});
 });
 
 describe("AC-2: daily ledger", () => {
@@ -899,6 +966,51 @@ describe("AC-2: daily ledger", () => {
 		await finishTurn(driver2);
 		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(1.5, 6);
 		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${sessionFile}\te6`);
+		expect(bodies()).toHaveLength(2);
+	});
+
+	test("a failing first-day write in a midnight-split charge does not charge the later day", async () => {
+		// 2026-11-10T14:00:00Z is 23:00 KST: the turn straddles midnight into 2026-11-11 KST.
+		clock.t = Date.parse("2026-11-10T14:00:00Z");
+		const sessionFile = join(dir, "sessions", "session.jsonl");
+		const seed = (records: readonly Record<string, unknown>[]): void => appendFileSync(sessionFile, jsonl(records));
+		const t = clock.now();
+		seedSessionFile(sessionFile, t, [], [0, 0]);
+		router = buildRouter({ sessionFile });
+		const day0 = localDay(t, "Asia/Seoul");
+		const day1 = localDay(t + 2 * 3_600_000, "Asia/Seoul");
+		expect(day1).not.toBe(day0);
+		// A cursor from an earlier turn: the failed charge must not advance it, so the next turn re-reads the window.
+		store.setCursor(`charged:${ORIGIN}`, `${sessionFile}\te2`);
+		// Only the first day's write fails: with the loop continuing, the second day would land and then be
+		// charged again on the retry.
+		let charges = 0;
+		const origCharge = store.chargeDailyUsage.bind(store);
+		store.chargeDailyUsage = (...args: Parameters<Store["chargeDailyUsage"]>) => {
+			charges += 1;
+			if (charges === 1) throw new Error("SQLITE_BUSY: database is locked");
+			return origCharge(...args);
+		};
+		const driver1 = await startTurn("자정을 넘는 턴");
+		seed([
+			{ id: "e3", type: "message", timestamp: new Date(t + 1_800_000).toISOString(), message: { role: "user" } },
+			assistantEntry("e4", t + 1_800_000, 10),
+			assistantEntry("e5", t + 5_400_000, 4),
+		]);
+		driver1.emitTestEvent(usageEvent(1));
+		await finishTurn(driver1);
+		expect(logLines.some((line) => line.includes("event=usage_daily_failed"))).toBe(true);
+		expect(store.dailyCost(day0, ORIGIN)).toBe(0);
+		expect(store.dailyCost(day1, ORIGIN)).toBe(0);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${sessionFile}\te2`);
+		expect(bodies()).toHaveLength(1);
+		store.chargeDailyUsage = origCharge;
+		const driver2 = await startTurn("다시 세는 턴");
+		driver2.emitTestEvent(usageEvent(0.5));
+		await finishTurn(driver2);
+		expect(store.dailyCost(day0, ORIGIN)).toBeCloseTo(10, 6);
+		expect(store.dailyCost(day1, ORIGIN)).toBeCloseTo(4, 6);
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBe(`${sessionFile}\te5`);
 		expect(bodies()).toHaveLength(2);
 	});
 
