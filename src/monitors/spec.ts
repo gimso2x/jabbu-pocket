@@ -16,6 +16,8 @@ export const MAX_PROCEDURE_FILES = 5;
 export const MAX_PROCEDURE_BYTES = 64 * 1024;
 /** A `queue` monitor admits at most this many events still owing; a further fire is skipped, not queued. */
 export const MONITOR_BACKLOG_MAX = 24;
+/** A bot holds at most this many monitors; registering past it is refused and the list shows at most this many. */
+export const MAX_MONITORS = 100;
 
 export type ScriptFire = "edge" | "every";
 
