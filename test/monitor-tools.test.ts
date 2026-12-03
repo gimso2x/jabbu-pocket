@@ -358,7 +358,7 @@ describe("status groups thread sessions", () => {
 });
 
 describe("status shows monitors", () => {
-	test("summarizeMonitors counts every monitor and names the soonest enabled fire", async () => {
+	test("summarizeMonitors counts enabled monitors only and names the soonest enabled fire", async () => {
 		const { add } = tools();
 		expect(summarizeMonitors(ledger.listMonitors())).toEqual({ count: 0, next: null });
 		await add({ name: "later", trigger: { kind: "at", at: "2026-10-19T18:00:00+09:00" }, instruction: "x" });
@@ -370,7 +370,7 @@ describe("status shows monitors", () => {
 			enabled: false,
 		});
 		expect(summarizeMonitors(ledger.listMonitors())).toEqual({
-			count: 3,
+			count: 2,
 			next: { name: "soon", at: "2026-10-19T06:05:00.000Z" },
 		});
 	});
