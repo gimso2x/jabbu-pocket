@@ -355,16 +355,17 @@ describe("TaskSweeper", () => {
 		const callsBefore = r.transport.calls.length;
 		await r.sweeper.sweep(); // review tasks are not swept
 		expect(r.transport.calls).toHaveLength(callsBefore);
-		// Same judgement key re-checked directly (e.g. `tasks check` after a resume) never reposts.
+		// r53 F1: the same judgement key re-checked directly after a resume reposts — the resume re-arms the
+		// announcement, so the re-reach tells the owner again instead of slipping into review silently.
 		r.ledger.transition(r.row.taskId, "working", "bot");
 		await r.sweeper.check(r.ledger.require(r.row.taskId));
-		expect(posts(r)).toHaveLength(1);
+		expect(posts(r)).toHaveLength(2);
 		expect(r.ledger.require(r.row.taskId).status).toBe("review");
 		// New evidence is a new key and reports again.
 		r.ledger.transition(r.row.taskId, "working", "bot");
 		r.next.value = { ok: true, judgement: { ...reachedJudgement(), reachKey: "k2" } };
 		await r.sweeper.check(r.ledger.require(r.row.taskId));
-		expect(posts(r)).toHaveLength(2);
+		expect(posts(r)).toHaveLength(3);
 	});
 
 	test("Outcome reached with the notice already recorded but no review transition (an earlier attempt died between the two writes): the flow still runs", async () => {
@@ -3891,5 +3892,62 @@ describe("TaskSweeper: 원격 pr TASK의 repoMatched(AC-11f)", () => {
 		expect(everything(r)).toContain("원격 호스트(wsl) TASK");
 		expect(everything(r)).not.toContain("저장소가 taskAutoLand.repos 밖");
 		expect(posts(r)).toHaveLength(1);
+	});
+});
+
+describe("TaskSweeper: r53 F1 — a manually resumed task announces its re-reach", () => {
+	const POLICY = { repos: ["/r/repo"], maxRisk: "L2" as const };
+	const PASSED = [{ id: "AC-2", signal: 'command ["bun","test"]', ok: true, detail: "exit 0" }];
+
+	function resumedRig() {
+		let autoLands = 0;
+		const r = rig({
+			autoLandPolicy: () => POLICY,
+			repoMatches: async () => true,
+			autoLand: async () => {
+				autoLands += 1;
+				return { state: "handoff", reason: "첫 도달" };
+			},
+		});
+		const resume = () => {
+			// What resumeTask does on a manual resume: review → working, plus a `resume:` mark.
+			r.ledger.transition(r.row.taskId, "working", "bot", "resume dispatch");
+			r.ledger.recordNotice(r.row.taskId, `resume:${r.clock.ms}`);
+		};
+		return { r, resume, autoLands: () => autoLands };
+	}
+
+	test("수동 재개(review → working) 뒤 같은 reachKey로 다시 도달하면 reached 카드가 다시 나가고 autoLand가 다시 불린다", async () => {
+		// The auto-land gate refuses a check-less judgement ("재실행 검사 없음"), so the autoLand call is observed
+		// with one passing check; the resume escape itself is key-agnostic — the same key re-reaches either way.
+		const { r, resume, autoLands } = resumedRig();
+		r.next.value = { ok: true, judgement: reachedJudgement({ checks: PASSED }) };
+		await r.sweeper.sweep();
+		expect(r.ledger.require(r.row.taskId).status).toBe("review");
+		expect(autoLands()).toBe(1);
+		const cards = posts(r).length;
+		resume();
+		await r.sweeper.sweep();
+		expect(r.ledger.require(r.row.taskId).status).toBe("review");
+		expect(autoLands()).toBe(2);
+		expect(posts(r)).toHaveLength(cards + 1);
+		// A further sweep over the reviewed task announces nothing more.
+		await r.sweeper.sweep();
+		expect(autoLands()).toBe(2);
+		expect(posts(r)).toHaveLength(cards + 1);
+	});
+
+	test("검사 없는 TASK도 같다: 재개 뒤 같은 키 재도달에 reached 카드가 다시 나간다(autoLand는 설계상 0회)", async () => {
+		const { r, resume, autoLands } = resumedRig();
+		r.next.value = { ok: true, judgement: reachedJudgement() };
+		await r.sweeper.sweep();
+		expect(r.ledger.require(r.row.taskId).status).toBe("review");
+		expect(posts(r)).toHaveLength(1);
+		expect(autoLands()).toBe(0);
+		resume();
+		await r.sweeper.sweep();
+		expect(r.ledger.require(r.row.taskId).status).toBe("review");
+		expect(posts(r)).toHaveLength(2);
+		expect(autoLands()).toBe(0);
 	});
 });
