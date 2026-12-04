@@ -793,17 +793,17 @@ export class LaneManager {
 		// An owner asking again retries the stop itself: a first abort may not have taken.
 		const check = await this.#deps.pauseTurn(lane.originKey);
 		const wrong: string[] = [];
-		if (store.getLane(name)?.status !== "paused") wrong.push("레인 paused 아님");
+		if (store.getLane(name)?.status !== "paused") wrong.push("레인이 멈춘 상태가 아님");
 		if (check.busy) wrong.push("턴이 아직 있음");
-		if (!check.settled) wrong.push("omp settled 아님");
+		if (!check.settled) wrong.push("omp가 아직 정리되지 않음");
 		if (wrong.length > 0) {
-			log.warn("lane_pause_unconfirmed", { lane: name, wrong: wrong.join(",") });
+			log.warn("lane_pause_unconfirmed", { lane: name, ...check, status: store.getLane(name)?.status });
 			return {
 				handled: true,
-				text: `⚠️ 멈추지 못했습니다: ${wrong.join(" · ")} — 레인은 paused로 두었습니다. 다시 말하면 다시 끊습니다.`,
+				text: `⚠️ 멈추지 못했습니다: ${wrong.join(" · ")} — 레인은 멈춘 상태로 두었습니다. 다시 말하면 다시 멈춥니다.`,
 			};
 		}
-		return { handled: true, text: "⏸ 멈췄습니다 (확인: 레인 paused · 턴 없음 · omp settled)" };
+		return { handled: true, text: "⏸ 멈췄습니다 (확인: 레인 멈춤 · 턴 없음 · omp 정리됨)" };
 	}
 
 	/**
