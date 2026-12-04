@@ -1397,4 +1397,26 @@ describe("omp 19.1 form dialogs on choice cards", () => {
 		await h.replies.waitFor((r) => r.id === "ma1");
 		await h.close();
 	});
+
+	test("text reply to a multi-field form posts visible progress and validation notices, and 취소 cancels the form", async () => {
+		const h = harness();
+		h.send({
+			method: "form",
+			id: "fn1",
+			html: `<form><fieldset><legend>방식</legend><label><input type="radio" name="fix" value="a" checked> A</label><label><input type="radio" name="fix" value="b"> B</label></fieldset><label><input type="checkbox" name="guard" value="yes" checked> 가드 추가</label></form>`,
+		});
+		const shown = await h.card(true);
+		expect(await h.broker.answerDialog(ORIGIN.originKey, "좀만 더 자세히")).toBe(true);
+		const progress = await h.port.writes.waitFor((w) => w.kind === "post" && w.msg.text.includes("↪ Q1. 방식"));
+		expect(progress.msg.text).toContain("다음(Q2. 가드 추가)");
+		expect(progress.msg.text).toContain("예/아니오로 답해 주세요");
+		expect(await h.broker.answerDialog(ORIGIN.originKey, "빨리말해줘")).toBe(true);
+		const warnPost = await h.port.writes.waitFor((w) => w.kind === "post" && w.msg.text.includes("⚠️ Q2. 가드 추가"));
+		expect(warnPost.msg.text).toContain("예 또는 아니오로 답해 주세요");
+		expect(warnPost.msg.text).toContain("기본값은 -");
+		expect(await h.broker.answerDialog(ORIGIN.originKey, "취소")).toBe(true);
+		expect(await h.replies.waitFor((r) => r.id === "fn1")).toEqual(reply("fn1", { cancelled: true }));
+		expect((await h.finalEdit(shown.ts)).msg.text).toContain("🚫 취소됨");
+		await h.close();
+	});
 });

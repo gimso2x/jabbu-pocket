@@ -125,7 +125,14 @@ export async function syncLane(
 			patch.lastProgressAt = now;
 		}
 	} catch (error) {
-		log.warn("lane_render_failed", { lane: name, error: String(error) });
+		// An archived thread refuses message edits too: once closed, record the final status so ticks stop retrying.
+		if (error instanceof DiscordCallError && error.code === THREAD_ARCHIVED) {
+			if (closed && lane.meta.statusTs !== undefined && statusDue) {
+				patch.renderedStatus = statusText;
+				patch.lastProgressAt = now;
+			}
+			log.info("lane_render_archived", { lane: name, status: lane.status });
+		} else log.warn("lane_render_failed", { lane: name, error: String(error) });
 	}
 	if (patch.renderedRoot !== undefined) log.info("lane_rendered", { lane: name, root: patch.renderedRoot });
 	if (Object.keys(patch).length === 0) return lane;
