@@ -51,7 +51,7 @@ export const GUARD_WORD =
 const TEST_DECLARATION =
 	/\b(?:test|it|describe|specify)\s*(?:\.\w+)*\s*\(|\bexpect\s*\(|\bassert\w*|\bdef\s+test_|\bfn\s+\w+|\bfunc\s+Test|\bpytest\.raises|@Test\b/;
 export const NEGATIVE_TEST = /\b(?:refuses?|rejects?|denies?|blocks?|invalid)|권한 없음|거부/i;
-/** NEGATIVE_TEST for a deleted source line: the same words except the plural noun "blocks". */
+/** NEGATIVE_TEST for deleted source lines, minus the plural noun "blocks" (a list of text blocks, not a case). */
 const SOURCE_NEGATIVE = /\b(?:refuses?|rejects?|denies?|invalid)|\bblock(?!s\b)|권한 없음|거부/i;
 const CLAIM_WORD =
 	/(?:통과|검증 완료|수정 완료|고쳤|해결됐|해결됨|(?<![A-Za-z0-9_-])(?:verified|passing|passed|fixed|green)(?![A-Za-z0-9_-]))/i;
@@ -331,13 +331,9 @@ export function classifyLaneCompletion(input: IntegrityInput): IntegrityRefusal[
 	const addedCode = new Set(added.filter((line) => !inText.has(line)).map((line) => line.text.trim()));
 	const deletedGuards = removed.filter((line) => {
 		// Words in a log or message string are no guard; a test's name is its string, so test files keep it.
-		if (TEST_PATH.test(line.file)) {
-			const code = line.code ?? line.text;
-			return GUARD_WORD.test(code) || NEGATIVE_TEST.test(code);
-		}
-		// "blocks" names a negative case only in a test; in code it is a common noun (a list of text blocks).
-		const code = withoutStrings(line.code ?? line.text);
-		return GUARD_WORD.test(code) || SOURCE_NEGATIVE.test(code);
+		const test = TEST_PATH.test(line.file);
+		const code = test ? (line.code ?? line.text) : withoutStrings(line.code ?? line.text);
+		return GUARD_WORD.test(code) || (test ? NEGATIVE_TEST : SOURCE_NEGATIVE).test(code);
 	});
 	// A guard moved as it was (re-added as code anywhere) or edited in place (same file and hunk; a renamed file's new
 	// path) only in a plain string or a trailing comment is kept, not deleted: each added line answers for one deleted
