@@ -8,6 +8,7 @@ import { DiscordChannel } from "../src/discord/channel";
 import { mrkdwnToDiscord } from "../src/discord/format";
 import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
 import { runCheckJob } from "../src/tasks/check-job";
+import type { TaskCheckRunner } from "../src/tasks/check-runner";
 import { checkTask, digest } from "../src/tasks/checker";
 import { acceptanceItems, docsDirOf, parseSpec, renderProgress, renderSpec } from "../src/tasks/docs";
 import {
@@ -284,14 +285,68 @@ describe("[check: …] signals in the judgement", () => {
 		const first = await sweeper.check(t.row);
 		const second = await sweeper.check(t.ledger.require(t.row.taskId));
 		expect(host.runs).toHaveLength(1);
-		// Two sweeps' HEAD reads, plus one after the only command run (a check must leave the worktree as it found it).
-		expect(host.heads.count).toBe(3);
+		// Two sweeps' HEAD reads, plus one after the only command run (a check must leave the worktree as it found it),
+		// plus one after the cached-only second sweep (r53 F3: a commit during the judgement defers instead of
+		// reaching on a stale HEAD).
+		expect(host.heads.count).toBe(4);
 		expect([first.status, second.status]).toEqual(["working", "working"]);
 		expect(second.judgement?.problems).toEqual([expect.stringMatching(/^check AC-1 실패: exit 1: 1 fail$/)]);
 
 		head = HEAD_B;
 		await sweeper.check(t.ledger.require(t.row.taskId));
 		expect(host.runs).toHaveLength(2);
+	});
+
+	test("r53 F2: a commit between the queued HEAD read and the run does not rerun cached checks in place", async () => {
+		const t = task([`bun test가 통과한다 ${BUN_TEST}`]);
+		const checks = cache();
+		checks.write(t.row.taskId, {
+			head: HEAD_A,
+			results: [{ signal: 'command ["bun","test"] stdout~" 0 fail"', ok: true, detail: "exit 0" }],
+		});
+		let reads = 0;
+		const host = fakeHost(t.files, {
+			head: () => {
+				reads += 1;
+				return reads === 1 ? { sha: HEAD_A, clean: true } : { sha: HEAD_B, clean: true };
+			},
+		});
+		const runner = {
+			request: () => {
+				throw new Error("must not ask the runner when fully cached");
+			},
+		} as unknown as TaskCheckRunner;
+		const judged = await evaluateTask(t.row, host.ops, checks, runner);
+		// The queued read saw HEAD_A and the run is served from that verified HEAD: no second read, no
+		// in-place rerun — the move is caught by the after-read instead and the judgement defers.
+		expect(host.runs).toHaveLength(0);
+		expect(judged.ok && judged.judgement.reached).toBe(false);
+		expect(judged.ok && judged.judgement.problems).toEqual([
+			"판정 도중 worktree가 바뀌었습니다 — 다음 스윕에서 다시 봅니다",
+		]);
+	});
+
+	test("r53 F3: a fully cached judgement defers instead of reaching when HEAD moves during it", async () => {
+		const t = task([`bun test가 통과한다 ${BUN_TEST}`]);
+		const checks = cache();
+		checks.write(t.row.taskId, {
+			head: HEAD_A,
+			results: [{ signal: 'command ["bun","test"] stdout~" 0 fail"', ok: true, detail: "exit 0" }],
+		});
+		let reads = 0;
+		const host = fakeHost(t.files, {
+			head: () => {
+				reads += 1;
+				return reads === 1 ? { sha: HEAD_A, clean: true } : { sha: HEAD_B, clean: true };
+			},
+		});
+		const judged = await evaluateTask(t.row, host.ops, checks);
+		expect(host.runs).toHaveLength(0);
+		expect(host.heads.count).toBe(2);
+		expect(judged.ok && judged.judgement.reached).toBe(false);
+		expect(judged.ok && judged.judgement.problems).toEqual([
+			"판정 도중 worktree가 바뀌었습니다 — 다음 스윕에서 다시 봅니다",
+		]);
 	});
 
 	test("blocked with nothing else unmet: checks still run; all passing marks the HEAD, the worker hears it once", async () => {
