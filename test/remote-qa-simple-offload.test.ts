@@ -458,6 +458,98 @@ describe("M3-B: simple mode remote offload (runSimpleWithOffload / buildDispatch
 		);
 		expect(offRes.output).toBe("LOCAL_OK");
 	});
+
+	test("a remote omp exit 255 does not fall back to local: the wrapper remaps it to 254 (r51 F3)", async () => {
+		const dir = tmpDir();
+		const sshScripts: string[] = [];
+		const localExecs: string[][] = [];
+		const logs: string[] = [];
+		const run: ProcessRunner = async (cmd) => {
+			if (cmd[0] === "ssh") {
+				const script = cmd.at(-1) ?? "";
+				const raw = script.startsWith("'") ? script.slice(1, -1).replaceAll("'\\''", "'") : script;
+				if (raw.includes("/proc/meminfo"))
+					return { code: 0, stdout: probeStdout({ freeMemGiB: 20, workers: 0 }), stderr: "", timedOut: false };
+				sshScripts.push(raw);
+				// The wrapper remaps omp's 255 to 254, so ssh reports 254, not its own failure code.
+				return {
+					code: 254,
+					stdout: "omp failed",
+					stderr: "omp exited 255 (remapped to 254: ssh failure is 255)",
+					timedOut: false,
+				};
+			}
+			localExecs.push(cmd);
+			return { code: 0, stdout: "LOCAL_OK", stderr: "", timedOut: false };
+		};
+		const res = await runSimpleWithOffload(
+			{ task: "설명해줘", cwd: dir, systemPromptAppendix: "FLOORS", ompBin: "/bin/omp-local", run },
+			{
+				originKey: "discord/ch/100",
+				homeDir: "/home/u/.jabbu",
+				workspaceDir: dir,
+				pinnedLocal: false,
+				dispatchPool: { simpleOffload: true },
+				dispatchHosts: { node2: node2Host, node3: node3Host },
+				probeCache: createRemoteProbeCache(),
+				log: { info: (ev) => logs.push(ev), warn: (ev) => logs.push(ev) },
+			},
+		);
+		expect(res.ok).toBe(false);
+		expect(res.code).toBe(254);
+		expect(res.output).toBe("omp failed");
+		expect(res.failure).toContain("omp exited 255");
+		expect(localExecs).toHaveLength(0);
+		expect(logs).not.toContain("dispatch_simple_remote_fallback");
+		expect(sshScripts[0]).toContain('if [ "$rc" = 255 ]');
+		expect(sshScripts[0]).toContain("rc=254");
+	});
+
+	test("a second simple run sees the first run's reservation and goes local at maxWorkers 1 (r51 F8)", async () => {
+		const dir = tmpDir();
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		let remoteCalls = 0;
+		let localCalls = 0;
+		const run: ProcessRunner = async (cmd) => {
+			if (cmd[0] === "ssh") {
+				const script = cmd.at(-1) ?? "";
+				const raw = script.startsWith("'") ? script.slice(1, -1).replaceAll("'\\''", "'") : script;
+				if (raw.includes("/proc/meminfo"))
+					return { code: 0, stdout: probeStdout({ freeMemGiB: 20, workers: 0 }), stderr: "", timedOut: false };
+				remoteCalls += 1;
+				started.resolve();
+				await release.promise;
+				return { code: 0, stdout: "REMOTE_OK", stderr: "", timedOut: false };
+			}
+			localCalls += 1;
+			return { code: 0, stdout: "LOCAL_OK", stderr: "", timedOut: false };
+		};
+		const ctx = {
+			originKey: "discord/ch/100",
+			homeDir: "/home/u/.jabbu",
+			workspaceDir: dir,
+			pinnedLocal: false,
+			dispatchPool: { simpleOffload: true },
+			dispatchHosts: { node3: { ...node3Host, pool: { ...node3Host.pool, enabled: true, maxWorkers: 1 } } },
+			probeCache: createRemoteProbeCache(),
+			log: { info() {}, warn() {} },
+		};
+		const opts = { task: "설명해줘", cwd: dir, systemPromptAppendix: "FLOORS", ompBin: "/bin/omp-local", run };
+		const first = runSimpleWithOffload(opts, ctx);
+		await started.promise;
+		const second = await runSimpleWithOffload(opts, ctx);
+		expect(second.output).toBe("LOCAL_OK");
+		expect(localCalls).toBe(1);
+		release.resolve();
+		const firstRes = await first;
+		expect(firstRes.output).toBe("REMOTE_OK");
+		expect(remoteCalls).toBe(1);
+		// The reservation is released when the run ends: a third run offloads again.
+		const third = await runSimpleWithOffload(opts, ctx);
+		expect(third.output).toBe("REMOTE_OK");
+		expect(remoteCalls).toBe(2);
+	});
 });
 
 describe("M3-C: local unpushed baseSha sync to remote (syncLocalBaseToRemote)", () => {
