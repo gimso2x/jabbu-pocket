@@ -35,16 +35,18 @@ function isStatusResponse(value: unknown): value is { ok: true; status: StatusRe
 export async function statusCommand(
 	args: string[],
 	homeDir: string,
-	deps: Pick<GatesCommandDeps, "hostLoad" | "statfs"> = {},
+	deps: Pick<GatesCommandDeps, "hostLoad" | "statfs"> & { ipcTimeoutMs?: number } = {},
 ): Promise<number> {
 	const { values } = parseArgs({ args, options: { json: { type: "boolean" } } });
 	const socketPath = join(homeDir, "jabbu.sock");
 	// No daemon answering: fall back to the database file. A timeout is not "down": the socket connected but no answer came.
-	const response = await callDaemon(socketPath, { op: "status" }, 10_000).catch((error) => {
+	// Test seam: `ipcTimeoutMs` (see `testStatusIpc`) lets a test of the silent-daemon path skip the real 10 s.
+	const timeoutMs = deps.ipcTimeoutMs ?? 10_000;
+	const response = await callDaemon(socketPath, { op: "status" }, timeoutMs).catch((error) => {
 		// A bad reply means the daemon answered with garbage, not that it was slow; the timeout keeps its pinned wording.
 		if (error instanceof IpcNoResponse)
 			process.stderr.write(
-				`status: ${error instanceof IpcBadReply ? "daemon answered, but the reply was not usable JSON" : `daemon did not answer ${error.message.startsWith("ipc timeout after ") ? "within 10s" : `(${error.message})`}`}; showing the database${error instanceof IpcBadReply ? "" : ", it may still be running"}\n`,
+				`status: ${error instanceof IpcBadReply ? "daemon answered, but the reply was not usable JSON" : `daemon did not answer ${error.message.startsWith("ipc timeout after ") ? `within ${timeoutMs / 1000}s` : `(${error.message})`}`}; showing the database${error instanceof IpcBadReply ? "" : ", it may still be running"}\n`,
 			);
 		return undefined;
 	});
