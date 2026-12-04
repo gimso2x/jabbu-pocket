@@ -108,7 +108,7 @@ function portableCommand(sub: "export" | "apply", args: string[], homeDir: strin
 			for (const warning of result.warnings) process.stderr.write(`monitors export: warning: ${warning}\n`);
 			const failed = result.failed > 0 ? ` failed=${result.failed}` : "";
 			process.stdout.write(`exported=${result.written} removed=${result.removed}${failed}\n`);
-			return 0;
+			return result.failed > 0 ? 1 : 0;
 		}
 		const result = applyPortableMonitors(dir, homeDir, ctx, {
 			prune: values.prune === true,

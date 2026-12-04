@@ -21,8 +21,10 @@ import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { PROMPT_LANGUAGES } from "../src/safety/prompt-language";
 import { daemonTestOptions } from "./helpers/disk";
+import { git, makeRepo } from "./helpers/git-fixtures";
 
 let home: string;
+const repoDirs: string[] = [];
 
 function writeSecret(rel: string, content: string, mode = 0o600): string {
 	const p = join(home, rel);
@@ -72,7 +74,10 @@ beforeEach(() => {
 	writeSecret("secrets/discord.token", `${TOKEN}\n`);
 	writeConfig(baseConfig());
 });
-afterEach(() => rmSync(home, { recursive: true, force: true }));
+afterEach(() => {
+	rmSync(home, { recursive: true, force: true });
+	for (const dir of repoDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 describe("loadConfig", () => {
 	test("loads a valid config and resolves paths relative to the config dir", () => {
@@ -100,6 +105,47 @@ describe("loadConfig", () => {
 		const cfg = loadConfig(home);
 		expect(cfg).toMatchObject({ model: "some/model", thinking: "low", sessionRetentionDays: 30 });
 		expect(cfg.maxBundleBytes).toBe(268_435_456);
+	});
+
+	test.each([
+		["an empty provider", "anthropic/"],
+		["an empty id", "/claude-x"],
+		["two slashes", "a/b/c"],
+		["a trailing space", "zai/glm-5.3-flash "],
+	])("r47 C-F1: model %s is rejected", (_name, model) => {
+		writeConfig(baseConfig({ model }));
+		const err = catchError(() => loadConfig(home));
+		expect(err.code).toBe("config_invalid");
+		expect(err.message).toContain("(field=model)");
+	});
+
+	test("r47 C-F1: a bare model id loads for either agent (omp lists provider-less models too)", () => {
+		writeConfig(baseConfig({ model: "local-y" }));
+		expect(loadConfig(home).model).toBe("local-y");
+		writeConfig(baseConfig({ agent: "agy", model: "gemini-4-neon" }));
+		expect(loadConfig(home).model).toBe("gemini-4-neon");
+		writeConfig(baseConfig({ agent: "agy", model: "agy/gemini-4-neon" }));
+		expect(loadConfig(home).model).toBe("agy/gemini-4-neon");
+	});
+
+	test.each([
+		["an agy level typo", { agent: "agy", thinking: "hihg" }],
+		["auto for agy (not an agy level)", { agent: "agy", thinking: "auto" }],
+		["an omp level for agy", { agent: "agy", thinking: "off" }],
+	])("r47 C-F2: thinking %s is rejected for agy", (_name, overrides) => {
+		writeConfig(baseConfig(overrides));
+		const err = catchError(() => loadConfig(home));
+		expect(err.code).toBe("config_invalid");
+		expect(err.message).toContain("(field=thinking)");
+	});
+
+	test("r47 C-F2: an undocumented omp thinking level warns instead of refusing (levels are model-dependent)", () => {
+		writeConfig(baseConfig({ thinking: "ultra" }));
+		const cfg = loadConfig(home);
+		expect(cfg.thinking).toBe("ultra");
+		expect(cfg.warnings).toContainEqual({ field: "thinking", reason: "unknown_thinking_level" });
+		writeConfig(baseConfig({ thinking: "auto" }));
+		expect(loadConfig(home).warnings).toBeUndefined();
 	});
 
 	test("timezone: absent → the host zone, given → that zone, unknown name → config error, restart-bound", () => {
@@ -450,46 +496,66 @@ describe("loadConfig", () => {
 	});
 
 	test("AC-2: lanes.land is keyed by absolute repo path; mode defaults to ff", () => {
+		const repoA = makeRepo(repoDirs);
+		const repoB = makeRepo(repoDirs);
+		const repoC = makeRepo(repoDirs);
 		const land = {
-			"/work/a/": { mode: "pr", remote: "origin", ciGraceMs: 300000, ciTimeoutMs: 3600000, requiredChecks: ["test"] },
-			"/work/b": {},
-			"/work/c": { mode: "ff" },
+			[`${repoA}/`]: {
+				mode: "pr",
+				remote: "origin",
+				ciGraceMs: 300000,
+				ciTimeoutMs: 3600000,
+				requiredChecks: ["test"],
+			},
+			[repoB]: {},
+			[repoC]: { mode: "ff" },
 		};
 		writeConfig(baseConfig({ lanes: { land } }));
 		expect(loadConfig(home).lanes).toEqual({
 			land: {
-				"/work/a": { mode: "pr", remote: "origin", ciGraceMs: 300000, ciTimeoutMs: 3600000, requiredChecks: ["test"] },
-				"/work/b": { mode: "ff" },
-				"/work/c": { mode: "ff" },
+				[repoA]: { mode: "pr", remote: "origin", ciGraceMs: 300000, ciTimeoutMs: 3600000, requiredChecks: ["test"] },
+				[repoB]: { mode: "ff" },
+				[repoC]: { mode: "ff" },
 			},
 		});
 	});
 
 	test("lanes.land ciGraceMs equal to ciTimeoutMs loads (no inversion: both hold at the same wait)", () => {
-		writeConfig(baseConfig({ lanes: { land: { "/r": { mode: "pr", ciGraceMs: 3600000, ciTimeoutMs: 3600000 } } } }));
-		expect(loadConfig(home).lanes?.land?.["/r"]).toEqual({ mode: "pr", ciGraceMs: 3600000, ciTimeoutMs: 3600000 });
+		const repo = makeRepo(repoDirs);
+		writeConfig(baseConfig({ lanes: { land: { [repo]: { mode: "pr", ciGraceMs: 3600000, ciTimeoutMs: 3600000 } } } }));
+		expect(loadConfig(home).lanes?.land?.[repo]).toEqual({ mode: "pr", ciGraceMs: 3600000, ciTimeoutMs: 3600000 });
 	});
 
 	test("lanes.land one-sided ciGraceMs/ciTimeoutMs inside the defaults loads", () => {
-		writeConfig(baseConfig({ lanes: { land: { "/r": { mode: "pr", ciGraceMs: 100000 } } } }));
-		expect(loadConfig(home).lanes?.land?.["/r"]).toEqual({ mode: "pr", ciGraceMs: 100000 });
-		writeConfig(baseConfig({ lanes: { land: { "/r": { mode: "pr", ciTimeoutMs: 7200000 } } } }));
-		expect(loadConfig(home).lanes?.land?.["/r"]).toEqual({ mode: "pr", ciTimeoutMs: 7200000 });
+		const repo = makeRepo(repoDirs);
+		writeConfig(baseConfig({ lanes: { land: { [repo]: { mode: "pr", ciGraceMs: 100000 } } } }));
+		expect(loadConfig(home).lanes?.land?.[repo]).toEqual({ mode: "pr", ciGraceMs: 100000 });
+		writeConfig(baseConfig({ lanes: { land: { [repo]: { mode: "pr", ciTimeoutMs: 7200000 } } } }));
+		expect(loadConfig(home).lanes?.land?.[repo]).toEqual({ mode: "pr", ciTimeoutMs: 7200000 });
+	});
+
+	test("r47 C-F6: a lanes.land key that is not a git repo is rejected; bootChecks: false loads it", () => {
+		const fake = join(home, "no-such-repo");
+		writeConfig(baseConfig({ lanes: { land: { [fake]: { mode: "pr" } } } }));
+		expect(catchError(() => loadConfig(home)).message).toContain(`(field=lanes.land.${fake})`);
+		expect(loadConfig(home, { bootChecks: false }).lanes?.land?.[fake]).toEqual({ mode: "pr" });
 	});
 
 	test("two lanes.land keys that collide after the trailing-slash strip are rejected", () => {
 		writeConfig(baseConfig({ lanes: { land: { "/work/a": { mode: "ff" }, "/work/a/": { mode: "pr" } } } }));
 		expect(catchError(() => loadConfig(home)).message).toContain("field=lanes.land./work/a/");
-		writeConfig(baseConfig({ lanes: { land: { "/work/a": { mode: "ff" }, "/work/b/": { mode: "pr" } } } }));
+		const repoA = makeRepo(repoDirs);
+		const repoB = makeRepo(repoDirs);
+		writeConfig(baseConfig({ lanes: { land: { [repoA]: { mode: "ff" }, [`${repoB}/`]: { mode: "pr" } } } }));
 		expect(loadConfig(home).lanes).toEqual({
-			land: { "/work/a": { mode: "ff" }, "/work/b": { mode: "pr" } },
+			land: { [repoA]: { mode: "ff" }, [repoB]: { mode: "pr" } },
 		});
 	});
 
 	describe("lanes.land remotes", () => {
 		const dispatchHosts = { wsl: { ssh: "wsl-box" }, oci: { ssh: "me@oci" } };
-		const landOf = (remotes: unknown, extra: Record<string, unknown> = {}) => ({
-			"/work/a": { mode: "pr", remotes },
+		const landOf = (repo: string, remotes: unknown, extra: Record<string, unknown> = {}) => ({
+			[repo]: { mode: "pr", remotes },
 			...extra,
 		});
 		/** `lanes` is written BEFORE `dispatchHosts` and `herdr`: the host check must not depend on key order. */
@@ -497,9 +563,10 @@ describe("loadConfig", () => {
 			writeConfig({ ...baseConfig(), lanes: { land }, dispatchHosts: hosts, herdr: {}, recordsRepo: "/r/records" });
 
 		test("remotes load as given (trailing slash dropped) and lanes may precede dispatchHosts", () => {
-			writeLanesFirst(landOf({ wsl: "/home/me/repo/", oci: "/srv/repo" }));
+			const repo = makeRepo(repoDirs);
+			writeLanesFirst(landOf(repo, { wsl: "/home/me/repo/", oci: "/srv/repo" }));
 			const cfg = loadConfig(home);
-			expect(cfg.lanes?.land?.["/work/a"]).toEqual({
+			expect(cfg.lanes?.land?.[repo]).toEqual({
 				mode: "pr",
 				remotes: { wsl: "/home/me/repo", oci: "/srv/repo" },
 			});
@@ -507,41 +574,54 @@ describe("loadConfig", () => {
 		});
 
 		test("remotes naming a host that dispatchHosts lacks is invalid, whichever key comes first", () => {
-			writeLanesFirst(landOf({ nope: "/srv/repo" }));
-			expect(catchError(() => loadConfig(home)).message).toContain("field=lanes.land./work/a.remotes.nope");
+			const repo = makeRepo(repoDirs);
+			writeLanesFirst(landOf(repo, { nope: "/srv/repo" }));
+			expect(catchError(() => loadConfig(home)).message).toContain(`field=lanes.land.${repo}.remotes.nope`);
 			writeConfig({
 				...baseConfig({ herdr: {}, dispatchHosts }),
-				lanes: { land: landOf({ nope: "/srv/repo" }) },
+				lanes: { land: landOf(repo, { nope: "/srv/repo" }) },
 			});
-			expect(catchError(() => loadConfig(home)).message).toContain("field=lanes.land./work/a.remotes.nope");
-			writeConfig({ ...baseConfig(), lanes: { land: landOf({ wsl: "/srv/repo" }) } });
-			expect(catchError(() => loadConfig(home)).message).toContain("field=lanes.land./work/a.remotes.wsl");
+			expect(catchError(() => loadConfig(home)).message).toContain(`field=lanes.land.${repo}.remotes.nope`);
+			writeConfig({ ...baseConfig(), lanes: { land: landOf(repo, { wsl: "/srv/repo" }) } });
+			expect(catchError(() => loadConfig(home)).message).toContain(`field=lanes.land.${repo}.remotes.wsl`);
 		});
 
 		test("remotes with a relative or unsafe path, or a non-object value, is invalid", () => {
+			const repo = makeRepo(repoDirs);
 			for (const remotes of [{ wsl: "repo" }, { wsl: "/srv/../repo" }, { wsl: "/srv/re po" }, { wsl: 7 }]) {
-				writeLanesFirst(landOf(remotes));
-				expect(catchError(() => loadConfig(home)).message).toContain("field=lanes.land./work/a.remotes.wsl");
+				writeLanesFirst(landOf(repo, remotes));
+				expect(catchError(() => loadConfig(home)).message).toContain(`field=lanes.land.${repo}.remotes.wsl`);
 			}
 			for (const remotes of ["/srv/repo", ["/srv/repo"], null]) {
-				writeLanesFirst(landOf(remotes));
-				expect(catchError(() => loadConfig(home)).message).toContain("field=lanes.land./work/a.remotes");
+				writeLanesFirst(landOf(repo, remotes));
+				expect(catchError(() => loadConfig(home)).message).toContain(`field=lanes.land.${repo}.remotes`);
 			}
 		});
 
 		test("the same host and path under two lanes.land entries is invalid; the same path on another host is fine", () => {
-			writeLanesFirst(landOf({ wsl: "/srv/repo" }, { "/work/b": { mode: "pr", remotes: { wsl: "/srv/repo/" } } }));
-			expect(catchError(() => loadConfig(home)).message).toContain("field=lanes.land./work/b.remotes.wsl");
-			writeLanesFirst(landOf({ wsl: "/srv/repo" }, { "/work/b": { mode: "pr", remotes: { oci: "/srv/repo" } } }));
-			expect(loadConfig(home).lanes?.land?.["/work/b"]?.remotes).toEqual({ oci: "/srv/repo" });
+			const repoA = makeRepo(repoDirs);
+			const repoB = makeRepo(repoDirs);
+			const two = (remotesB: unknown) => ({
+				[repoA]: { mode: "pr", remotes: { wsl: "/srv/repo" } },
+				[repoB]: { mode: "pr", remotes: remotesB },
+			});
+			writeLanesFirst(two({ wsl: "/srv/repo/" }));
+			expect(catchError(() => loadConfig(home)).message).toContain(`field=lanes.land.${repoB}.remotes.wsl`);
+			writeLanesFirst(two({ oci: "/srv/repo" }));
+			expect(loadConfig(home).lanes?.land?.[repoB]?.remotes).toEqual({ oci: "/srv/repo" });
 		});
 
 		test("landModeOfRemote finds the local repository key of a (host, path) and nothing for an unknown one", () => {
-			writeLanesFirst(landOf({ wsl: "/srv/repo" }, { "/work/b": { mode: "ff", remotes: { oci: "/srv/repo" } } }));
+			const repoA = makeRepo(repoDirs);
+			const repoB = makeRepo(repoDirs);
+			writeLanesFirst({
+				[repoA]: { mode: "pr", remotes: { wsl: "/srv/repo" } },
+				[repoB]: { mode: "ff", remotes: { oci: "/srv/repo" } },
+			});
 			const cfg = loadConfig(home);
 			expect(landModeOfRemote(cfg, "wsl", "/srv/repo")).toMatchObject({
 				mode: "pr",
-				localRepo: "/work/a",
+				localRepo: repoA,
 				remoteRepo: "/srv/repo",
 				ssh: "wsl-box",
 				config: { mode: "pr" },
@@ -549,7 +629,7 @@ describe("loadConfig", () => {
 			});
 			expect(landModeOfRemote(cfg, "oci", "/srv/repo")).toMatchObject({
 				mode: "ff",
-				localRepo: "/work/b",
+				localRepo: repoB,
 				ssh: "me@oci",
 			});
 			expect(landModeOfRemote(cfg, "wsl", "/srv/other")).toBeUndefined();
@@ -964,6 +1044,17 @@ describe("herdr", () => {
 		expect(cfg.dispatchHosts).toEqual(withArgs);
 	});
 
+	test("r47 C-F3: two dispatchHosts repos keys that collide after the trailing-slash strip are rejected", () => {
+		const hosts = { wsl: { ssh: "wsl", repos: { "/srv/a": "/r/a", "/srv/a/": "/r/b" } } };
+		writeConfig(baseConfig({ herdr: {}, dispatchHosts: hosts }));
+		const err = catchError(() => loadConfig(home));
+		expect(err.code).toBe("config_invalid");
+		expect(err.message).toContain("(field=dispatchHosts.wsl.repos./srv/a/)");
+		const distinct = { wsl: { ssh: "wsl", repos: { "/srv/a/": "/r/a", "/srv/b": "/r/b" } } };
+		writeConfig(baseConfig({ herdr: {}, dispatchHosts: distinct }));
+		expect(loadConfig(home).dispatchHosts?.wsl?.repos).toEqual({ "/srv/a": "/r/a", "/srv/b": "/r/b" });
+	});
+
 	test.each([
 		["a string workerOmpArgs", { workerOmpArgs: "--prewalk" }, "(field=workerOmpArgs)"],
 		["an empty-string workerOmpArgs element", { workerOmpArgs: ["--prewalk", ""] }, "(field=workerOmpArgs)"],
@@ -1099,44 +1190,67 @@ describe("taskAutoLand", () => {
 	const withHerdr = (taskAutoLand: unknown) => baseConfig({ herdr: {}, taskAutoLand });
 
 	test("AC-5: is optional; repos are kept with their trailing slash dropped, maxRisk when given", () => {
+		const repoA = makeRepo(repoDirs);
+		const repoB = makeRepo(repoDirs);
 		writeConfig(baseConfig({ herdr: {} }));
 		expect(loadConfig(home).taskAutoLand).toBeUndefined();
-		writeConfig(withHerdr({ repos: ["/home/owner/work/jabbu/", "/home/owner/work/home-bot"] }));
+		writeConfig(withHerdr({ repos: [`${repoA}/`, repoB] }));
 		expect(loadConfig(home).taskAutoLand).toEqual({
-			repos: ["/home/owner/work/jabbu", "/home/owner/work/home-bot"],
+			repos: [repoA, repoB],
 		});
-		writeConfig(withHerdr({ repos: ["/srv/repo//"], maxRisk: "L1" }));
-		expect(loadConfig(home).taskAutoLand).toEqual({ repos: ["/srv/repo"], maxRisk: "L1" });
+		writeConfig(withHerdr({ repos: [`${repoB}//`], maxRisk: "L1" }));
+		expect(loadConfig(home).taskAutoLand).toEqual({ repos: [repoB], maxRisk: "L1" });
 	});
 
 	test.each([
-		["empty repos", withHerdr({ repos: [] }), "(field=taskAutoLand.repos)"],
-		["repos not an array", withHerdr({ repos: "/srv/repo" }), "(field=taskAutoLand.repos)"],
-		["a relative repo", withHerdr({ repos: ["/srv/a", "work/jabbu"] }), "(field=taskAutoLand.repos.1)"],
-		["a non-string repo", withHerdr({ repos: [7] }), "(field=taskAutoLand.repos.0)"],
-		["maxRisk outside L0~L4", withHerdr({ repos: ["/srv/a"], maxRisk: "L5" }), "(field=taskAutoLand.maxRisk)"],
-		["a lower-case maxRisk", withHerdr({ repos: ["/srv/a"], maxRisk: "l2" }), "(field=taskAutoLand.maxRisk)"],
-		["an undefined key", withHerdr({ repos: ["/srv/a"], hosts: ["wsl"] }), "(field=taskAutoLand.hosts)"],
-		["a non-object", withHerdr(["/srv/a"]), "(field=taskAutoLand)"],
-	])("AC-5: %s is rejected", (_name, cfg, field) => {
-		writeConfig(cfg);
+		["empty repos", () => ({ repos: [] }), "(field=taskAutoLand.repos)"],
+		["repos not an array", () => ({ repos: "/srv/repo" }), "(field=taskAutoLand.repos)"],
+		["a relative repo", (repo: string) => ({ repos: [repo, "work/jabbu"] }), "(field=taskAutoLand.repos.1)"],
+		["a non-string repo", () => ({ repos: [7] }), "(field=taskAutoLand.repos.0)"],
+		["maxRisk outside L0~L4", (repo: string) => ({ repos: [repo], maxRisk: "L5" }), "(field=taskAutoLand.maxRisk)"],
+		["a lower-case maxRisk", (repo: string) => ({ repos: [repo], maxRisk: "l2" }), "(field=taskAutoLand.maxRisk)"],
+		["an undefined key", (repo: string) => ({ repos: [repo], hosts: ["wsl"] }), "(field=taskAutoLand.hosts)"],
+		["a non-object", () => ["/srv/a"], "(field=taskAutoLand)"],
+	])("AC-5: %s is rejected", (_name, build, field) => {
+		writeConfig(withHerdr(build(makeRepo(repoDirs))));
 		const err = catchError(() => loadConfig(home));
 		expect(err.code).toBe("config_invalid");
 		expect(err.message).toContain(field);
 	});
 
+	test("r47 C-F6: a taskAutoLand repo that is not a git repo is rejected (missing path, plain dir, no commit)", () => {
+		writeConfig(withHerdr({ repos: [join(home, "no-such-repo")] }));
+		expect(catchError(() => loadConfig(home)).message).toContain("(field=taskAutoLand.repos.0)");
+		const plain = join(home, "plain-dir");
+		mkdirSync(plain);
+		writeConfig(withHerdr({ repos: [plain] }));
+		expect(catchError(() => loadConfig(home)).message).toContain("(field=taskAutoLand.repos.0)");
+		const empty = join(home, "empty-repo");
+		mkdirSync(empty);
+		git(empty, "init", "-q", "-b", "main");
+		writeConfig(withHerdr({ repos: [empty] }));
+		expect(catchError(() => loadConfig(home)).message).toContain("(field=taskAutoLand.repos.0)");
+	});
+
+	test("r47 C-F6: bootChecks: false loads a not-yet-checked-out taskAutoLand repo (reload/doctor path)", () => {
+		const fake = join(home, "no-such-repo");
+		writeConfig(withHerdr({ repos: [fake] }));
+		expect(loadConfig(home, { bootChecks: false }).taskAutoLand).toEqual({ repos: [fake] });
+	});
+
 	test("lane parity AC-15: taskAutoLand alone is accepted without herdr (work lanes land without it)", () => {
-		writeConfig(baseConfig({ taskAutoLand: { repos: ["/srv/a/"], maxRisk: "L1" } }));
+		const repo = makeRepo(repoDirs);
+		writeConfig(baseConfig({ taskAutoLand: { repos: [`${repo}/`], maxRisk: "L1" } }));
 		const cfg = loadConfig(home);
 		expect(cfg.herdr).toBeUndefined();
-		expect(cfg.taskAutoLand).toEqual({ repos: ["/srv/a"], maxRisk: "L1" });
+		expect(cfg.taskAutoLand).toEqual({ repos: [repo], maxRisk: "L1" });
 	});
 
 	test.each([
 		["dispatchHosts", { dispatchHosts: { wsl: { ssh: "wsl" } } }],
 		["herdrBoard", { herdrBoard: { url: "https://board.example.com/task/" } }],
 	])("lane parity AC-15: %s beside taskAutoLand still needs herdr (field=herdr)", (_name, extra) => {
-		writeConfig(baseConfig({ taskAutoLand: { repos: ["/srv/a"] }, ...extra }));
+		writeConfig(baseConfig({ taskAutoLand: { repos: [makeRepo(repoDirs)] }, ...extra }));
 		const err = catchError(() => loadConfig(home));
 		expect(err.code).toBe("config_invalid");
 		expect(err.message).toContain("(field=herdr)");
@@ -1145,19 +1259,20 @@ describe("taskAutoLand", () => {
 	test("a removed taskAutoLand gate key is rejected like any unknown key", () => {
 		// Assembled so the repository keeps no trace of the removed gate's name (the removal's grep check).
 		const removed = `proven${"Red"}`;
-		writeConfig(withHerdr({ repos: ["/srv/a"], [removed]: {} }));
+		writeConfig(withHerdr({ repos: [makeRepo(repoDirs)], [removed]: {} }));
 		const err = catchError(() => loadConfig(home));
 		expect(err.code).toBe("config_invalid");
 		expect(err.message).toContain(`(field=taskAutoLand.${removed})`);
 	});
 
 	test("lane review AC-9: review is kept with its model and timeoutMs (timeoutMs optional)", () => {
-		writeConfig(withHerdr({ repos: ["/srv/a"], review: { model: "anthropic/claude-sonnet-5-5:medium" } }));
+		const repo = makeRepo(repoDirs);
+		writeConfig(withHerdr({ repos: [repo], review: { model: "anthropic/claude-sonnet-5-5:medium" } }));
 		expect(loadConfig(home).taskAutoLand).toEqual({
-			repos: ["/srv/a"],
+			repos: [repo],
 			review: { model: "anthropic/claude-sonnet-5-5:medium" },
 		});
-		writeConfig(withHerdr({ repos: ["/srv/a"], review: { model: "m", timeoutMs: 1_800_000 } }));
+		writeConfig(withHerdr({ repos: [repo], review: { model: "m", timeoutMs: 1_800_000 } }));
 		expect(loadConfig(home).taskAutoLand?.review).toEqual({ model: "m", timeoutMs: 1_800_000 });
 	});
 
@@ -1174,15 +1289,16 @@ describe("taskAutoLand", () => {
 		["an unknown key", { model: "m", tools: "read" }, "(field=taskAutoLand.review.tools)"],
 		["a non-object", "m", "(field=taskAutoLand.review)"],
 	])("lane review AC-9: %s is rejected", (_name, review, field) => {
-		writeConfig(withHerdr({ repos: ["/srv/a"], review }));
+		writeConfig(withHerdr({ repos: [makeRepo(repoDirs)], review }));
 		const err = catchError(() => loadConfig(home));
 		expect(err.code).toBe("config_invalid");
 		expect(err.message).toContain(field);
 	});
 
 	test("review confidence AC-6: review.confident is kept as written", () => {
+		const repo = makeRepo(repoDirs);
 		writeConfig(
-			withHerdr({ repos: ["/srv/a"], review: { model: "m", confident: { maxRisk: "L3", minConfidence: 0.85 } } }),
+			withHerdr({ repos: [repo], review: { model: "m", confident: { maxRisk: "L3", minConfidence: 0.85 } } }),
 		);
 		expect(loadConfig(home).taskAutoLand?.review).toEqual({
 			model: "m",
@@ -1190,7 +1306,7 @@ describe("taskAutoLand", () => {
 		});
 		writeConfig(
 			withHerdr({
-				repos: ["/srv/a"],
+				repos: [repo],
 				maxRisk: "L1",
 				review: { model: "m", confident: { maxRisk: "L2", minConfidence: 1 } },
 			}),
@@ -1214,7 +1330,7 @@ describe("taskAutoLand", () => {
 	])("review confidence AC-6: %s is rejected", (_name, maxRisk, confident, field) => {
 		writeConfig(
 			withHerdr({
-				repos: ["/srv/a"],
+				repos: [makeRepo(repoDirs)],
 				...(maxRisk === undefined ? {} : { maxRisk }),
 				review: { model: "m", confident },
 			}),
@@ -1225,7 +1341,7 @@ describe("taskAutoLand", () => {
 	});
 
 	test("review confidence AC-6: a non-object confident is rejected", () => {
-		writeConfig(withHerdr({ repos: ["/srv/a"], review: { model: "m", confident: 0.9 } }));
+		writeConfig(withHerdr({ repos: [makeRepo(repoDirs)], review: { model: "m", confident: 0.9 } }));
 		const err = catchError(() => loadConfig(home));
 		expect(err.code).toBe("config_invalid");
 		expect(err.message).toContain("(field=taskAutoLand.review.confident)");
@@ -1234,10 +1350,11 @@ describe("taskAutoLand", () => {
 	test("run QA (bot-org-risk-gates 단계 3): qa is kept as written (minRisk and timeoutMs optional)", () => {
 		const overlay = join(home, "qa.omp.yml");
 		writeFileSync(overlay, "modelRoles: {}\n");
+		const repo = makeRepo(repoDirs);
 		const qa = { minRisk: "L3" as const, overlay, model: "zai/glm-5.3-flash:high", timeoutMs: 1_200_000 };
-		writeConfig(withHerdr({ repos: ["/srv/a"], qa }));
+		writeConfig(withHerdr({ repos: [repo], qa }));
 		expect(loadConfig(home).taskAutoLand?.qa).toEqual(qa);
-		writeConfig(withHerdr({ repos: ["/srv/a"], qa: { overlay, model: "m" } }));
+		writeConfig(withHerdr({ repos: [repo], qa: { overlay, model: "m" } }));
 		expect(loadConfig(home).taskAutoLand?.qa).toEqual({ overlay, model: "m" });
 	});
 
@@ -1256,7 +1373,7 @@ describe("taskAutoLand", () => {
 		writeFileSync(overlay, "modelRoles: {}\n");
 		const shaped =
 			typeof qa === "string" ? qa : { ...qa, ...("overlay" in qa && qa.overlay === "<file>" ? { overlay } : {}) };
-		writeConfig(withHerdr({ repos: ["/srv/a"], qa: shaped }));
+		writeConfig(withHerdr({ repos: [makeRepo(repoDirs)], qa: shaped }));
 		const err = catchError(() => loadConfig(home));
 		expect(err.code).toBe("config_invalid");
 		expect(err.message).toContain(field);
@@ -1584,7 +1701,8 @@ describe("qa-l low config (#1 #2 #3 #19)", () => {
 	});
 
 	test("taskAutoLand.commitEmails was removed: it loads with a config_key_ignored warning and is dropped", () => {
-		writeConfig(baseConfig({ taskAutoLand: { repos: ["/srv/repo"], commitEmails: { "/srv/repo": ["a@b.c"] } } }));
+		const repo = makeRepo(repoDirs);
+		writeConfig(baseConfig({ taskAutoLand: { repos: [repo], commitEmails: { [repo]: ["a@b.c"] } } }));
 		const loaded = loadConfig(home);
 		expect(loaded.warnings).toContainEqual({ field: "taskAutoLand.commitEmails", reason: "config_key_ignored" });
 		expect(loaded.taskAutoLand).toBeDefined();

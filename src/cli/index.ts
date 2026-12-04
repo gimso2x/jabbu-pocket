@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { ConfigError, defaultHomeDir, type JabbuConfig, loadConfig, timezoneOfHome } from "../config";
 import { escapeControl, runDoctor } from "../daemon/doctor";
-import { callDaemon, callDaemonWhenUp, IpcNoResponse } from "../daemon/ipc";
+import { callDaemon, callDaemonWhenUp, IpcBadReply, IpcNoResponse } from "../daemon/ipc";
 import { staleDaemonDetail } from "../daemon/package-version";
 import { runDaemon } from "../daemon/run";
 import { frozenField, readStatusFromDb, renderStatusText, type StatusReport } from "../daemon/status";
@@ -64,9 +64,7 @@ function isStatusReport(value: unknown): value is StatusReport {
 		typeof report.timezone === "string" &&
 		typeof report.daemonRunning === "boolean" &&
 		Array.isArray(report.origins) &&
-		isObject(report.ledger) &&
-		isObject(report.inbound) &&
-		isObject(report.monitors) &&
+		[report.ledger, report.inbound, report.monitors].every(isObject) &&
 		Array.isArray(report.openGates)
 	);
 }
@@ -237,11 +235,10 @@ async function backupCommand(args: string[], homeDir: string): Promise<number> {
 	process.stdout.write(
 		`backup written file=${result.file} bytes=${result.bytes} sha256=${result.sha256} integrity=ok\n`,
 	);
-	if (result.bundle !== undefined) {
+	if (result.bundle !== undefined)
 		process.stdout.write(
 			`backup bundle file=${result.bundle} bytes=${result.bundleBytes} sha256=${result.bundleSha256}\n`,
 		);
-	}
 	process.stdout.write(
 		`backup_done kept=${result.kept.length} removed=${result.removed.length} stamp=${result.stamp}\n`,
 	);
@@ -263,8 +260,11 @@ async function statusCommand(
 	const socketPath = join(homeDir, "jabbu.sock");
 	// No daemon answering: fall back to the database file. A timeout is not "down": the socket connected but no answer came.
 	const response = await callDaemon(socketPath, { op: "status" }, 10_000).catch((error) => {
+		// A bad reply means the daemon answered with garbage, not that it was slow; the timeout keeps its pinned wording.
 		if (error instanceof IpcNoResponse)
-			process.stderr.write("status: daemon did not answer within 10s; showing the database, it may still be running\n");
+			process.stderr.write(
+				`status: ${error instanceof IpcBadReply ? "daemon answered, but the reply was not usable JSON" : `daemon did not answer ${error.message.startsWith("ipc timeout after ") ? "within 10s" : `(${error.message})`}`}; showing the database${error instanceof IpcBadReply ? "" : ", it may still be running"}\n`,
+			);
 		return undefined;
 	});
 	let report = isStatusResponse(response) ? response.status : undefined;
