@@ -30,19 +30,20 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | `src/main.ts`, `src/cli/` | 명령줄 진입점(`daemon`·`apply`·`tasks`·`lanes`·`doctor` 등) | `src/cli/index.ts` |
 | `src/daemon/` | 배선: store·라우터·어댑터·유닉스 소켓·타이머를 묶고, 시작 시 복구·종료 시 drain | `daemon.ts`, `recovery.ts`, `daemon-sink.ts` |
 | `src/core/` | 대화 하나의 직렬 액터(`Mailbox`)와 origin 라우팅, 채팅 명령, 세션 epoch. 자식 프로세스 트리 종료 공용 헬퍼(`terminate-tree.ts`: 프로세스 그룹 시그널에 더해, `/proc`에서 미리 기록한 그룹 밖 자손(`setsid`·`detached`)을 시작 시각이 같은 pid에만 개별 종료) | `mailbox.ts`, `origin.ts`, `mailbox-sending.ts`, `terminate-tree.ts` |
-| `src/omp/` | omp·agy 자식과의 경계. omp 패키지를 import하지 않고 공개 stdio RPC만 말한다 | `driver.ts`(`OmpSessionDriver`), `rpc-client.ts`, `agy-driver.ts` |
+| `src/omp/` | omp·agy 자식과의 경계. omp 패키지를 import하지 않고 공개 stdio RPC만 말한다 | `driver.ts`(`OmpSessionDriver`), `rpc-client.ts`, `agy-driver.ts`, `agy-fallback-driver.ts`(agy 소진 때 다른 모델로 넘기는 폴백 드라이버) |
 | `src/channel/` | 플랫폼과 무관한 어댑터 계약과 공용 전달 펌프 | `adapter.ts`(`ChannelAdapter`), `port.ts`(`ChannelPort`), `types.ts`(`CoreSink`), `pump.ts` |
 | `src/discord/` | Discord 어댑터(게이트웨이·REST·카드·백필) | `adapter.ts` |
 | `src/store/` | 장부: 스키마, 상태 전이, 행 읽기·쓰기 | `db.ts`, `transitions.ts`, `schema-version.ts` |
 | `src/safety/` | 승인·질문 카드, 호스트 도구, 비밀 색인, 인젝션 경고, 안전 바닥글, 업로드 금지 경로 | `approval.ts`, `host-tools.ts`, `forbidden-paths.ts`(호스트 도구·웹 업로드 공용), `prompt.ts` |
 | `src/redact.ts` | 비밀 마스킹(로그·DB·전송 전부) | — |
-| `src/tasks/`, `src/lanes/`, `src/dispatch/`, `src/flow/` | 작업 위임: `[TASK]` 상태 문서·스윕·착지, 작업 레인(worktree·PR 착지), `jabbu_dispatch` | `tasks/sweeper.ts`, `lanes/manager.ts`, `dispatch/tool.ts` |
+| `src/tasks/`, `src/lanes/`, `src/dispatch/`, `src/flow/` | 작업 위임: `[TASK]` 상태 문서·스윕·착지, 작업 레인(worktree·PR 착지), `jabbu_dispatch`, 원격 호스트 위임(`ssh-omp` 런타임·호스트 선택기·원격 QA·simple 오프로드), `!council` 협의 | `tasks/sweeper.ts`, `lanes/manager.ts`, `dispatch/tool.ts`, `tasks/host-picker.ts`, `tasks/ssh-omp-runtime.ts`, `lanes/qa-remote.ts`, `dispatch/simple-remote.ts`, `dispatch/remote-dispatch.ts`, `dispatch/council.ts` |
 | `src/monitors/` | cron·at·script 트리거 모니터 | `scheduler.ts`, `spec.ts` |
-| `src/ops/` | apply·백업·복구·gc·건강 게이트·동결·비용 상한 | `apply.ts`, `gates.ts`, `freeze.ts`, `turn-heads.ts`(턴 전후 HEAD 읽기, 위키 턴 노트용) |
+| `src/ops/` | apply·백업·복구·gc·건강 게이트·동결·비용 상한·원격 호스트 여유 자원 탐침·7일 가용성 원장 | `apply.ts`, `gates.ts`, `freeze.ts`, `turn-heads.ts`(턴 전후 HEAD 읽기, 위키 턴 노트용), `remote-capacity.ts`, `slo-recorder.ts` |
 | `src/dashboard/` | 루프백 전용 **읽기 전용** 현황판(`channels.web` 켜짐 시 인증된 웹 대화 라우트를 함께 마운트) | `server.ts`, `snapshot.ts` |
 | `src/web/` | Cloudflare Access JWT·로컬 토큰 인증과 CSRF 보호 기반 오너 전용 웹 대화 어댑터·라우트(`channels.web`) | `adapter.ts`, `auth.ts`, `routes.ts` |
 | `src/review/`, `src/wiki/` | 스킬 리뷰·개선 후보, 위키 노트 outbox | — |
 | `src/onboarding/` | 첫 실행 온보딩 상태(장부 cursor)와 온보딩 중 쓰기 도구 가드 | `state.ts`, `guard.ts`, `tools.ts` |
+| `src/brief/`, `src/eval/` | 모델 턴 없이 만드는 아침 브리핑(`jabbu-pocket brief`·`morningBrief`)과, 봇 대화 프롬프트에 시나리오를 돌려 통과율을 재는 평가 하네스(`jabbu-pocket eval`) | `brief/collect.ts`, `brief/render.ts`, `eval/run.ts`, `eval/scenario.ts` |
 | `src/release/` | 공개로 나가는 변경의 누출 검사(denylist·gitleaks·죽은 링크·외부 코드 표지) | `leak-check.ts` |
 | `src/config*.ts` | 설정 읽기·검증·옛 키 거부 | `config.ts`, `config-validate.ts` |
 | `src/dev/`, `scripts/` | 저장소 게이트(LOC 래칫·계층 경계·패턴 래칫(빈 catch·`as unknown as`·손으로 짠 tmp+rename)·시험 sleep·TLA+ 덮인 파일·문서↔코드 정합성: 문서가 말하는 명령·설정 키·경로·링크·게이트 이름과 개수) | `check-loc.ts`, `check-layers.ts`, `check-patterns.ts`, `test-sleeps.ts`, `check-doc-drift.ts`, `scripts/tla-covered.ts` |

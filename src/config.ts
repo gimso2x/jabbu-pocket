@@ -345,7 +345,7 @@ export function isOffsiteDir(dir: string): boolean {
 
 export const HOME_MODE = 0o700;
 export const SECRET_MODE = 0o600;
-/** `taskAutoLand.review.timeoutMs`: default and upper bound of one lane review run. */
+/** `taskAutoLand.review.timeoutMs`: default of one lane review run. */
 export const LANE_REVIEW_TIMEOUT_MS = 600_000;
 
 export function defaultHomeDir(env: Record<string, string | undefined> = process.env): string {
