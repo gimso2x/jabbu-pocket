@@ -1,5 +1,6 @@
 import { redact } from "../redact";
 import { entryText, type OmpEntry } from "./driver";
+import { stripToolCallMarkup } from "./tool-markup";
 
 /** Turn-end body when the turn had no answer at all. */
 export const NO_ANSWER = "(응답 없음)";
@@ -17,7 +18,7 @@ export function turnAnswerParts(entries: readonly OmpEntry[]): string[] {
 	for (const entry of entries) {
 		if (entry.type !== "message" || entry.message?.role !== "assistant" || entry.message.stopReason !== "stop")
 			continue;
-		const text = entryText(entry);
+		const text = stripToolCallMarkup(entryText(entry));
 		if (text.trim() === "") continue;
 		const previous = parts.at(-1);
 		if (previous !== undefined && nearlySame(previous, text)) parts.pop();
@@ -39,7 +40,7 @@ export function interimOf(message: unknown): { kind: "answer" | "waitNote"; text
 	if (typeof message !== "object" || message === null) return undefined;
 	const { role, content, stopReason } = message as { role?: unknown; content?: unknown; stopReason?: unknown };
 	if (role !== "assistant") return undefined;
-	const text = entryText({ id: "", type: "message", message: { content } });
+	const text = stripToolCallMarkup(entryText({ id: "", type: "message", message: { content } }));
 	if (stopReason === "stop") return text.trim() === "" ? undefined : { kind: "answer", text };
 	if (stopReason !== "toolUse" || !Array.isArray(content)) return undefined;
 	const waits = content.some(
