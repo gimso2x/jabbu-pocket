@@ -1,5 +1,5 @@
 // 공급자 한도 오류로 멈춘 대화방 대기열을 `omp usage --json` 실제 여유 회복 확인 뒤 자동 해제한다.
-import type { UsageResponse } from "../omp/usage-json";
+import type { UsageReport, UsageResponse } from "../omp/usage-json";
 import { FALLBACK_QUOTA_RELEASE_MS, holdResetFormat, type QuotaLiftEntry, usedPercentOfLimit } from "./quota-gate";
 
 export const QUOTA_RECOVERY_CURSOR = "quota_recovery:holds";
@@ -202,16 +202,17 @@ export function providerHeadroomStatus(
 	const reports =
 		key === "*" ? response.reports : response.reports.filter((report) => report.provider.trim().toLowerCase() === key);
 	if (reports.length === 0) return "unmetered";
-	for (const report of reports) {
-		if (report.limits.length === 0) continue;
-		// An uncomputable limit is no evidence either way: skip it. "exhausted" still vetoes (via +Inf),
-		// and a report with no computable limit at all stays exhausted (fail-closed).
+	// A report shows headroom when a computable limit exists and every computable limit is under the hold pct.
+	// An uncomputable limit is no evidence either way; a report with no computable limit stays exhausted.
+	const hasHeadroom = (report: UsageReport): boolean => {
 		const usable = report.limits
 			.map((limit) => (limit.status === "exhausted" ? Number.POSITIVE_INFINITY : usedPercentOfLimit(limit)))
 			.filter((used): used is number => used !== undefined);
-		if (usable.length > 0 && usable.every((used) => used < holdPct)) return "recovered";
-	}
-	return "exhausted";
+		return usable.length > 0 && usable.every((used) => used < holdPct);
+	};
+	// A wildcard hold names no provider, so the limited one is one of these reports: every report must show
+	// headroom (fail-closed). A named provider recovers when any of its reports (accounts) has headroom.
+	return (key === "*" ? reports.every(hasHeadroom) : reports.some(hasHeadroom)) ? "recovered" : "exhausted";
 }
 
 function isLifted(provider: string, now: number, lifts?: ReadonlyMap<string, QuotaLiftEntry>): boolean {
@@ -274,9 +275,8 @@ export class QuotaRecoveryTracker {
 		existing.origins.add(input.originKey);
 		existing.reason = input.reason;
 		existing.lastErrorAt = input.now; // a repeat error re-arms the 5h window; `hitAt` stays the notice key.
-		if (input.resetAt !== undefined && (existing.resetAt === undefined || input.resetAt > existing.resetAt)) {
-			existing.resetAt = input.resetAt;
-		}
+		// The latest error's reset is the freshest observation, so it replaces a stale one even when shorter.
+		if (input.resetAt !== undefined) existing.resetAt = input.resetAt;
 		return { opened: false, originAdded: !hadOrigin, hold: toSnapshot(existing) };
 	}
 
