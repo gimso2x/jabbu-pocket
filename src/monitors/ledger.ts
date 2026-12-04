@@ -298,7 +298,7 @@ const toEvent = (r: EventSql): MonitorEventRow => ({
 const OWING = "('admitted','dispatched','failed')";
 const HEAD_STAGE_SQL = `SELECT stage FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING} ORDER BY event_id LIMIT 1`;
 const PENDING_COUNT_SQL =
-	"SELECT COUNT(*) AS n FROM monitor_events WHERE monitor_id = ? AND stage IN ('admitted','dispatched','authored','failed')";
+	"SELECT COUNT(*) AS n FROM monitor_events WHERE monitor_id = ? AND stage IN ('admitted','dispatched','failed')";
 
 /** The next time `row` can fire, or `null` (disabled, finished one-shot, no match, past the `Date` range). */
 export function nextFireOf(row: MonitorRow): number | null {
@@ -557,7 +557,7 @@ export class MonitorLedger {
 
 	// ---- slots ----
 
-	/** Events of one monitor that are not finished yet (waiting, running, being written up, or retrying). */
+	/** Events of one monitor that still owe an authoring turn (waiting, running, or retrying); `authored` reports do not count. */
 	pendingEventCount(monitorId: string): number {
 		return (this.#db.query(PENDING_COUNT_SQL).get(monitorId) as { n: number }).n;
 	}
