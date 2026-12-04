@@ -152,7 +152,7 @@ export async function runDaemon(
 		return 1;
 	}
 
-	const clock = { now: () => Date.now() };
+	const clock = { now: () => Date.now(), monoNow: () => performance.now() };
 	// Routine drops (bot chatter, messages not for the bot) fold into one hourly `log_summary`; warn/error never fold.
 	const log = createAggregatingLogger(
 		createLogger({
