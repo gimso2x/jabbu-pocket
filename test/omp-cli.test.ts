@@ -1081,6 +1081,92 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(readFileSync(join(target, "managed-skills", "m1", "revisions", saved[0] as string), "utf8")).toBe("m1 v1\n");
 	});
 
+	test("a non-directory profile skill entry is repaired instead of wedging on the snapshot (r52 F4)", () => {
+		sync(true);
+		// The profile's m1 is a plain file, left by the bot or the operator; the owner's skill is newer.
+		const dstSkill = join(target, "managed-skills", "m1");
+		rmSync(dstSkill, { recursive: true, force: true });
+		writeFileSync(dstSkill, "not a skill\n");
+		const later = new Date(Date.now() + 60_000);
+		put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
+		utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+		const { lines } = sync();
+		expect(lstatSync(dstSkill).isDirectory()).toBe(true);
+		expect(readFileSync(join(dstSkill, "SKILL.md"), "utf8")).toBe("m1 v2\n");
+		expect(lines.some((l) => l.includes("could not snapshot"))).toBe(false);
+	});
+
+	test("a symlinked profile skill entry is replaced, the link target untouched (r52 F4)", () => {
+		sync(true);
+		const victim = join(root, "victim");
+		mkdirSync(victim);
+		writeFileSync(join(victim, "keep.txt"), "keep\n");
+		const dstSkill = join(target, "managed-skills", "m1");
+		rmSync(dstSkill, { recursive: true, force: true });
+		symlinkSync(victim, dstSkill);
+		const later = new Date(Date.now() + 60_000);
+		put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
+		utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+		const { lines } = sync();
+		expect(lstatSync(dstSkill).isDirectory()).toBe(true);
+		expect(lstatSync(dstSkill).isSymbolicLink()).toBe(false);
+		expect(readFileSync(join(dstSkill, "SKILL.md"), "utf8")).toBe("m1 v2\n");
+		expect(lines.some((l) => l.includes("could not snapshot"))).toBe(false);
+		expect(readdirSync(victim)).toEqual(["keep.txt"]);
+	});
+
+	test("a directory at a login link path is refused with a warning, not deleted (r52 F3)", () => {
+		sync(true);
+		// The profile's agent.db is a real directory with bot-side content, not the login store.
+		const dstDb = join(target, "agent.db");
+		rmSync(dstDb);
+		mkdirSync(join(dstDb, "sub"), { recursive: true });
+		writeFileSync(join(dstDb, "sub", "keep.txt"), "keep\n");
+		const { code, lines } = sync();
+		expect(code).toBe(0);
+		expect(lines.some((l) => l.startsWith("warn agent.db is a directory, refusing to replace it"))).toBe(true);
+		expect(lstatSync(dstDb).isDirectory()).toBe(true);
+		expect(readFileSync(join(dstDb, "sub", "keep.txt"), "utf8")).toBe("keep\n");
+		expect(lstatSync(join(target, "agent.db-shm")).isSymbolicLink()).toBe(true);
+		expect(readdirSync(target).filter((n) => n.includes(".tmp-"))).toEqual([]);
+	});
+
+	test("a login link pointing elsewhere is replaced, the old target untouched (r52 F3)", () => {
+		sync(true);
+		const victim = join(root, "victim.txt");
+		writeFileSync(victim, "victim\n");
+		const dstDb = join(target, "agent.db");
+		rmSync(dstDb);
+		symlinkSync(victim, dstDb);
+		const { lines } = sync();
+		expect(lstatSync(dstDb).isSymbolicLink()).toBe(true);
+		expect(readlinkSync(dstDb)).toBe(join(source, "agent.db"));
+		expect(readFileSync(victim, "utf8")).toBe("victim\n");
+		expect(lines).toContain(`linked agent.db -> ${join(source, "agent.db")}`);
+		expect(readdirSync(target).filter((n) => n.includes(".tmp-"))).toEqual([]);
+	});
+
+	test("a sync whose source is the profile target (or contains it) is refused (r52 F8)", () => {
+		// Same directory: the sync must refuse before the login-link loop can delete the owner's agent.db.
+		const same = join(root, "same-agent");
+		mkdirSync(same, { recursive: true });
+		writeFileSync(join(same, "agent.db"), "login\n");
+		expect(() => syncProfile({ source: same, target: same })).toThrow("must not be the same or contain each other");
+		expect(readFileSync(join(same, "agent.db"), "utf8")).toBe("login\n");
+		expect(lstatSync(join(same, "agent.db")).isSymbolicLink()).toBe(false);
+		// Either direction of containment is refused too.
+		expect(() => syncProfile({ source, target: join(source, "profiles", "jabbu", "agent") })).toThrow(
+			"must not be the same or contain each other",
+		);
+		expect(() => syncProfile({ source: join(target, "sub"), target })).toThrow(
+			"must not be the same or contain each other",
+		);
+		// A dry run refuses too: the guard is not a write.
+		expect(() => syncProfile({ source: same, target: same, dryRun: true })).toThrow(
+			"must not be the same or contain each other",
+		);
+	});
+
 	test("no 'profile version kept' warning when the owner's newer SKILL.md overwrites the profile copy (r29 F1)", () => {
 		sync(true);
 		const later = new Date(Date.now() + 60_000);
