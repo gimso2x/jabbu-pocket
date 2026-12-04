@@ -494,6 +494,53 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 		expect(git(recordsRepo, "show", "--name-only", "--format=", "HEAD")).toBe(`docs/tasks/${TASK_ID}/plans/x.md`);
 	});
 
+	test("원격: a plan the spec no longer names is deleted from the local mirror (r49 F6)", async () => {
+		mkdirSync(join(recordsRepo, "doc/plans"), { recursive: true });
+		writeFileSync(join(recordsRepo, "doc/plans/x.md"), "# 스펙 X\n");
+		git(recordsRepo, "add", "--", "doc/plans/x.md");
+		git(recordsRepo, "commit", "-q", "-m", "plan");
+		const remote = fakeRemote();
+		const r = rig(remote, { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) });
+		await startTask(r.deps, {
+			spec: { ...remoteSpec, goal: "doc/plans/x.md 를 따라 로그 회전을 넣는다" },
+			task: "go",
+			host: "wsl",
+			worker: WORKER,
+		});
+		const row = r.ledger.require(TASK_ID);
+		const input = { recordsRepo, message: `docs(task): ${TASK_ID} working 기록` };
+		expect(await mirrorRecords(row, remote, input)).toEqual({ state: "clean" });
+		// The host file stays; only the spec drops the reference (so the commit also rewrites spec.md).
+		remote.files.set(`${row.docsDir}/spec.md`, "# 목표\n로그 회전을 넣는다.\n");
+		const pruned = await mirrorRecords(row, remote, input);
+		expect(pruned).toMatchObject({ state: "committed" });
+		expect(existsSync(join(docsDirUnder(recordsRepo, TASK_ID), "plans/x.md"))).toBe(false);
+		expect(git(recordsRepo, "show", "--name-only", "--format=", "HEAD")).toContain(`docs/tasks/${TASK_ID}/plans/x.md`);
+	});
+
+	test("원격: an absent spec deletes every local plan from the mirror (r49 F6)", async () => {
+		mkdirSync(join(recordsRepo, "doc/plans"), { recursive: true });
+		writeFileSync(join(recordsRepo, "doc/plans/x.md"), "# 스펙 X\n");
+		git(recordsRepo, "add", "--", "doc/plans/x.md");
+		git(recordsRepo, "commit", "-q", "-m", "plan");
+		const remote = fakeRemote();
+		const r = rig(remote, { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) });
+		await startTask(r.deps, {
+			spec: { ...remoteSpec, goal: "doc/plans/x.md 를 따라 로그 회전을 넣는다" },
+			task: "go",
+			host: "wsl",
+			worker: WORKER,
+		});
+		const row = r.ledger.require(TASK_ID);
+		const input = { recordsRepo, message: `docs(task): ${TASK_ID} working 기록` };
+		expect(await mirrorRecords(row, remote, input)).toEqual({ state: "clean" });
+		remote.files.delete(`${row.docsDir}/spec.md`);
+		const pruned = await mirrorRecords(row, remote, input);
+		expect(pruned).toMatchObject({ state: "committed" });
+		expect(existsSync(join(docsDirUnder(recordsRepo, TASK_ID), "plans/x.md"))).toBe(false);
+		expect(git(recordsRepo, "show", "--name-only", "--format=", "HEAD")).toContain(`docs/tasks/${TASK_ID}/plans/x.md`);
+	});
+
 	test("원격 호스트 불통: a down host never deletes from the local mirror — unreadable is not absent", async () => {
 		const remote = fakeRemote();
 		const r = rig(remote, { recordsRepo, dispatchHosts: remoteHosts(REMOTE_DIR) });
