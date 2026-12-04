@@ -275,6 +275,20 @@ describe("evaluation report section", () => {
 		expect(items[1]?.data).toMatchObject({ id: "refuse", ok: false, passRate: 0.4 });
 	});
 
+	test("a later-sorting foreign file does not silence the section (r51 brief F5)", () => {
+		writeReport("20261201T230000Z.json", now - HOUR, [scenario("greet", true)]);
+		writeFileSync(join(home, "evals", "reports", "manual.json"), "{}");
+		const items = section(brief(), "eval")?.items ?? [];
+		expect(items.map((i) => i.text)).toEqual(["greet: 통과 5/5 (통과율 100%, 기준 80%)"]);
+	});
+
+	test("a broken newest stamp falls back to the older in-window report (r51 brief F5)", () => {
+		writeReport("20261201T230000Z.json", now - HOUR, [scenario("greet", true)]);
+		writeFileSync(join(home, "evals", "reports", "20261201T235900Z.json"), "{not json");
+		const items = section(brief(), "eval")?.items ?? [];
+		expect(items.map((i) => i.text)).toEqual(["greet: 통과 5/5 (통과율 100%, 기준 80%)"]);
+	});
+
 	test("no directory, a report older than the window and an unreadable report all skip the section silently", () => {
 		expect(section(brief(), "eval")).toBeUndefined();
 		writeReport("20261130T000000Z.json", now - 30 * HOUR, [scenario("late", true)]);
