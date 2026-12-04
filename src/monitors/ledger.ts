@@ -297,8 +297,7 @@ const toEvent = (r: EventSql): MonitorEventRow => ({
 /** Events that still owe an authoring turn: a new fire behind them is queued (or skipped, per `overlap`). */
 const OWING = "('admitted','dispatched','failed')";
 const HEAD_STAGE_SQL = `SELECT stage FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING} ORDER BY event_id LIMIT 1`;
-const PENDING_COUNT_SQL =
-	"SELECT COUNT(*) AS n FROM monitor_events WHERE monitor_id = ? AND stage IN ('admitted','dispatched','failed')";
+const PENDING_COUNT_SQL = `SELECT COUNT(*) AS n FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING}`;
 
 /** The next time `row` can fire, or `null` (disabled, finished one-shot, no match, past the `Date` range). */
 export function nextFireOf(row: MonitorRow): number | null {
@@ -574,10 +573,8 @@ export class MonitorLedger {
 	}
 
 	/**
-	 * Claims `(monitorId, slotAt)` exactly once. The slot row, its event and the overlap decision are one transaction; the
-	 * UNIQUE slot key makes a second claim (a rewound cursor, a second process) a `duplicate`. The row is re-read here: a
-	 * monitor disabled since the caller's snapshot answers `disabled` (a manual claim is an explicit act and still goes
-	 * through).
+	 * Claims `(monitorId, slotAt)` exactly once: slot row, event and overlap decision are one transaction (the UNIQUE slot
+	 * key makes a second claim a `duplicate`), and a monitor disabled since the caller's snapshot answers `disabled`.
 	 */
 	claimSlot(input: {
 		monitorId: string;
