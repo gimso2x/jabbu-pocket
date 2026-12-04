@@ -4,6 +4,7 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
+import { checkValueDrift } from "./check-doc-drift-values";
 
 type Finding = { kind: string; doc: string; token: string; why: string };
 /** `fence`: 줄을 감싼 코드 펜스의 언어(없는 펜스는 "plain"), 펜스 밖이면 null. */
@@ -150,8 +151,7 @@ function readFacts(root: string, usage: string): Facts {
 	const srcFiles = walk(root, "src", (p) => p.endsWith(".ts"));
 	const codeFiles = [...srcFiles, ...walk(root, "scripts", () => true), ...walk(root, "test", () => true)];
 	const srcText = srcFiles.map(read).join("\n");
-	const config = read("src/config.ts");
-	const rootKeys = constStrings(config, "ROOT_KEYS");
+	const rootKeys = constStrings(read("src/config-root-keys.ts") || read("src/config.ts"), "ROOT_KEYS");
 	const commandText = read("src/core/types.ts");
 	const at = commandText.search(/\bCOMMAND_TEXT\b[^=\n]*=\s*\{/);
 	const chat = at < 0 ? "" : braceBody(commandText, at);
@@ -367,7 +367,7 @@ const checkGates: Check = (docs, f) => {
 export function checkDocDrift(root: string, usage: string): Finding[] {
 	const docs = readDocs(root);
 	const facts = readFacts(root, usage);
-	return [checkCli, checkConfigKeys, checkPaths, checkGates].flatMap((check) => check(docs, facts));
+	return [checkCli, checkConfigKeys, checkPaths, checkGates, checkValueDrift].flatMap((check) => check(docs, facts));
 }
 
 if (import.meta.main) {
