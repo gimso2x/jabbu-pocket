@@ -5,6 +5,7 @@ import type { LaneLandRepoConfig } from "../config-validate";
 import type { LeakCheckInput, LeakCheckResult } from "../release/leak-check";
 import { checkoutOf, type LanderDeps, statusOf, type worktreeDrift } from "./land";
 import type { ProcResult, PrTools } from "./pr";
+import type { CiRead } from "./pr-ci";
 import type { LanePrLand, PrLandOutcome, PrStep } from "./pr-land-types";
 import type { GitRunner } from "./verify";
 
@@ -120,6 +121,49 @@ export function advance(run: PrRun, patch: Partial<LanePrLand>, before?: PrLandC
 /** git (network: fetch, push, ls-remote) or gh in the repository; a program that cannot run rejects. */
 export const tool = (run: PrRun, program: keyof PrTools, argv: string[]): Promise<ProcResult> =>
 	run.deps.tools[program](argv, { cwd: run.input.repo, signal: run.deps.signal });
+
+/** After asking for a re-run, the old failed runs may still be the latest for a moment: they are not judged yet. */
+const RERUN_GRACE_MS = 120_000;
+/** The workflow run a failed job belongs to, from its `…/actions/runs/<id>/job/<id>` URL. */
+const RUN_ID = /\/actions\/runs\/(\d+)\//;
+
+/** Asks GitHub to re-run the failed jobs of `ci`; false when no run could be asked. */
+async function rerunFailedJobs(run: PrRun, ci: CiRead): Promise<boolean> {
+	const runIds = new Set(ci.failed.flatMap((job) => RUN_ID.exec(job.url)?.[1] ?? []));
+	let asked = false;
+	for (const id of runIds) {
+		const path = `repos/${String(run.state.slug)}/actions/runs/${id}/rerun-failed-jobs`;
+		if ((await tool(run, "gh", ["api", "--method", "POST", path])).code === 0) asked = true;
+	}
+	return asked;
+}
+
+/**
+ * A red CI the lane would be sent back for. The failed jobs are first re-run once per commit: a flaky job (a hook
+ * timeout on one runner) then goes green without asking the lane for a change it cannot make. Red again after
+ * the grace, or a re-run GitHub refused: the lane is sent back.
+ */
+export async function rerunOrRework(
+	run: PrRun,
+	ci: CiRead,
+	failure: { failedSig: string; bounces: number },
+): Promise<PrLandOutcome> {
+	const { state, deps } = run;
+	const now = deps.now();
+	const waiting = (patch: Partial<LanePrLand>): PrLandOutcome => {
+		deps.save({ ...state, ...patch, lastPolledAt: now, ci: { verdict: "failure", sha: ci.sha }, readFails: 0 });
+		return { kind: "waiting" };
+	};
+	if (state.rerunSha === ci.sha && now - (state.rerunAt ?? 0) < RERUN_GRACE_MS) return waiting({});
+	if (state.rerunSha !== ci.sha && (await rerunFailedJobs(run, ci))) return waiting({ rerunSha: ci.sha, rerunAt: now });
+	const lines = ci.failed.map((job) => `• ${job.name} (${job.conclusion})${job.url === "" ? "" : ` ${job.url}`}`);
+	return {
+		kind: "rework",
+		reason: `CI 실패: ${ci.failed.map((job) => job.name).join(", ")}`,
+		notice: ["🔴 CI가 실패했습니다:", ...lines].join("\n"),
+		prLand: { ...state, ...failure, failedSha: ci.sha, readFails: 0 },
+	};
+}
 
 /** `git fetch <remote> <base>`; a failure rejects (the caller runs the step again). */
 export async function fetchBase(run: PrRun): Promise<void> {
