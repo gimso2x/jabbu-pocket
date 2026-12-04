@@ -1524,7 +1524,7 @@ export class OriginMailbox {
 				// The owner's own hold, not a failure: no notice, no failure count — one short line in the thread.
 				store.recordAnswer({
 					...base,
-					parts: ["⏸ 이 턴은 오너 멈춤 요청으로 중단됐습니다(레인 일시정지). 재개는 오너만 합니다."],
+					parts: ["⏸ 이 턴은 오너 멈춤 요청으로 멈췄습니다(레인 일시정지). 재개는 오너만 합니다."],
 				});
 			} else {
 				if (turn.pendingAnswer !== undefined) this.#recordInterim(turn, turn.pendingAnswer);
@@ -1755,7 +1755,7 @@ export class OriginMailbox {
 			stopChild = true;
 			log.warn("owner_stop_abort_failed", { origin: originKey, opRef: turn.opRef, error: String(error) });
 		}
-		if (droppedSteers > 0) note += ` 아직 모델에 전달되지 않은 steer ${droppedSteers}건도 취소했습니다.`;
+		if (droppedSteers > 0) note += ` 아직 모델에 전달되지 않은 끼워넣기 ${droppedSteers}건도 취소했습니다.`;
 		log.info("owner_stop", { origin: originKey, opRef: turn.opRef, cancelled: cancelled.length, stopChild });
 		const settles = this.#turn === turn && this.#driver === driver;
 		if (settles) {
