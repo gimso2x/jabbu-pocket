@@ -628,6 +628,40 @@ describe("monitors: overlap", () => {
 		});
 		expect(manual.status).toBe("admitted");
 	});
+
+	test("authored events do not consume the turn backlog", () => {
+		const monitor = cronMonitor("* * * * *", { overlap: "queue" });
+		for (let i = 0; i < MONITOR_BACKLOG_MAX; i++) {
+			const claim = store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + i * MINUTE });
+			expect(claim.status).toBe("admitted");
+			if (claim.status !== "admitted") return;
+			expect(store.monitors.markDispatched(claim.event.eventId, "monitor:probe:1")).toBe(true);
+			expect(store.monitors.settleAnswered(claim.event.eventId, "report")).toBeDefined();
+		}
+		expect(store.monitors.pendingEventCount(monitor.id)).toBe(0);
+		const over = store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + MONITOR_BACKLOG_MAX * MINUTE });
+		expect(over.status).toBe("admitted");
+	});
+
+	test("skip: a failed head plus authored events still admits behind the head", () => {
+		const monitor = cronMonitor("* * * * *", { overlap: "skip" });
+		const first = store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 });
+		expect(first.status).toBe("admitted");
+		if (first.status !== "admitted") return;
+		expect(store.monitors.markDispatched(first.event.eventId, "monitor:probe:1")).toBe(true);
+		store.failMonitorEvent(first.event.eventId, "[turn failed] route_error: boom");
+		expect(store.monitors.getEvent(first.event.eventId)?.stage).toBe("failed");
+		for (let i = 0; i < MONITOR_BACKLOG_MAX; i++) {
+			const claim = store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + (i + 1) * MINUTE });
+			expect(claim.status).toBe("admitted");
+			if (claim.status !== "admitted") return;
+			expect(store.monitors.markDispatched(claim.event.eventId, "monitor:probe:1")).toBe(true);
+			expect(store.monitors.settleAnswered(claim.event.eventId, "report")).toBeDefined();
+		}
+		expect(store.monitors.pendingEventCount(monitor.id)).toBe(1);
+		const next = store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + (MONITOR_BACKLOG_MAX + 1) * MINUTE });
+		expect(next.status).toBe("admitted");
+	});
 });
 
 describe("monitors: dispatch concurrency", () => {
@@ -714,6 +748,38 @@ describe("monitors: at", () => {
 		await until(() => store.monitors.listEvents().every(answered));
 		expect(store.monitors.listEvents()).toHaveLength(1);
 		expect(prompts()).toHaveLength(1);
+	});
+
+	test("an at fire is held, not lost, while a manual event is still owed; it fires once the manual turn settles", async () => {
+		behavior.holdTurns = true;
+		const monitor = store.monitors.addMonitor({
+			name: "once",
+			trigger: { kind: "at", at: new Date(T0 + MINUTE).toISOString() },
+			instruction: "say hi",
+			overlap: "skip",
+			enabled: true,
+		});
+		// A manual fire still owing: the due one-shot must hold, not claim-and-skip.
+		const manual = store.monitors.admitManual(monitor.id);
+		expect(manual.stage).toBe("admitted");
+
+		clock.advance(MINUTE);
+		const held = await run();
+		expect(held.claimed).toBe(0);
+		expect(held.skippedOverlap).toBe(1);
+		expect(store.monitors.listEvents()).toHaveLength(1);
+		expect(stages()).toEqual(["dispatched"]);
+		expect(store.monitors.listSlots(monitor.id)).toEqual([{ slotAt: T0, state: "claimed", reason: null }]);
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(true);
+
+		// Settle the manual turn; the next tick claims the one-shot and disables.
+		drivers[0]?.release();
+		await until(() => store.monitors.listEvents().every(answered));
+		const fired = await run();
+		expect(fired.claimed).toBe(1);
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
+		expect(stages()).toEqual(["authored", "dispatched"]);
+		expect(prompts()).toHaveLength(2);
 	});
 
 	test("an at time more than 24h in the past is skipped, never run", async () => {

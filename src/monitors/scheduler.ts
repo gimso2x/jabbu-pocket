@@ -167,13 +167,13 @@ export class MonitorScheduler {
 		for (const command of this.#commands) command.abort();
 	}
 
-	/** Startup: events whose prompt never reached the ledger (or whose command was cut off) are admitted again; a dispatched event whose inbound row parked `uncertain` is failed instead — the row is never re-sent and no notice exists for monitor origins, so leaving it would head-block its monitor (and one dispatch slot) forever. */
+	/** Startup: events whose prompt never reached the ledger (or whose command was cut off) are admitted again; a dispatched event whose inbound row parked `uncertain` or was `discarded` is failed instead — the row is never re-sent and no notice exists for monitor origins, so leaving it would head-block its monitor (and one dispatch slot) forever. */
 	start(): number {
 		this.#stopping = false;
 		const requeued = this.#deps.store.monitors.reconcileDispatched();
 		if (requeued > 0) this.#deps.log.info("monitor_requeued", { count: requeued });
 		for (const event of this.#deps.store.monitors.listEvents({ stage: "dispatched" }))
-			if (event.inboundId !== null && this.#deps.store.getInbound(event.inboundId)?.state === "uncertain")
+			if (["uncertain", "discarded"].includes(this.#deps.store.getInbound(event.inboundId ?? "")?.state ?? ""))
 				this.#deps.store.failMonitorEvent(event.eventId, "[turn failed] send_interrupted");
 		return requeued;
 	}
@@ -231,8 +231,7 @@ export class MonitorScheduler {
 
 	/** Claims one slot and counts it in the summary; a claim made while held counts as held back, not claimed. */
 	#claim(monitor: MonitorRow, slotAt: number, summary: TickSummary, skip: string | undefined): void {
-		const slot = { monitorId: monitor.id, slotAt, ...(skip === undefined ? {} : { forceSkipReason: skip }) };
-		const claim = this.#deps.store.monitors.claimSlot(slot);
+		const claim = this.#deps.store.monitors.claimSlot({ monitorId: monitor.id, slotAt, forceSkipReason: skip });
 		if (claim.status === "skipped_overlap") summary[skip === undefined ? "skippedOverlap" : "skippedFrozen"] += 1;
 		else if (skip === undefined && claim.status === "admitted") summary.claimed += 1;
 	}
@@ -293,10 +292,8 @@ export class MonitorScheduler {
 		if (skip === FROZEN_SKIP) {
 			// Not claimed and not disabled, however old: the freeze delayed it, so it is held to fire once after unfreeze.
 			summary.skippedFrozen += 1;
-			if (!this.#heldAt.has(monitor.id)) {
-				this.#heldAt.add(monitor.id);
-				log.info("monitor_at_held_frozen", { monitor: monitor.id });
-			}
+			if (!this.#heldAt.has(monitor.id)) log.info("monitor_at_held_frozen", { monitor: monitor.id });
+			this.#heldAt.add(monitor.id);
 			return;
 		}
 		// A freeze lifted while the daemon was down leaves no in-memory hold record; the lift stamp is the durable
@@ -314,6 +311,10 @@ export class MonitorScheduler {
 			store.monitors.recordSkippedSlot(monitor.id, slotAt, "catchup_age");
 			summary.skippedCatchUp += 1;
 			log.warn("monitor_slots_skipped", { monitor: monitor.id, count: 1, replayed: 0 });
+		} else if (monitor.overlap === "skip" && store.monitors.skipBlocked(monitor.id)) {
+			// Held like the frozen one-shot: claiming would consume the slot as skipped and disabling would lose the only fire.
+			summary.skippedOverlap += 1;
+			return;
 		} else this.#claim(monitor, slotAt, summary, skip);
 		// One-shot: done whether it ran or was too late.
 		store.monitors.setEnabled(monitor.id, false);
@@ -402,8 +403,7 @@ export class MonitorScheduler {
 		// whose turn never runs, and the owner would see a `monitor_dispatch` for a fire that never ran.
 		if (this.#stopping) return 0;
 		let dispatched = 0;
-		for (;;) {
-			const pass = this.#dispatchPass();
+		for (let pass = this.#dispatchPass(); ; pass = this.#dispatchPass()) {
 			dispatched += pass.dispatched;
 			if (!pass.settledVerbatim) return dispatched;
 		}
@@ -434,10 +434,9 @@ export class MonitorScheduler {
 				// running into a report with a broken `:-` thread ref.
 				const destination = monitor.channel ?? store.ownerHome()?.conversationId;
 				if (destination === undefined) {
-					if (!this.#unroutableWarned.has(event.eventId)) {
-						this.#unroutableWarned.add(event.eventId);
+					if (!this.#unroutableWarned.has(event.eventId))
 						log.warn("owner_notice_unroutable", { monitor: monitor.id, event: event.eventId, action: "deferred" });
-					}
+					this.#unroutableWarned.add(event.eventId);
 					continue;
 				}
 				const trigger = monitor.trigger;

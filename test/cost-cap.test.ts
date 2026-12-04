@@ -891,6 +891,98 @@ describe("AC-2: daily ledger", () => {
 		});
 	});
 
+	test("sessionWindowCost on a large file reads the tail: cursor near the tail, deep cursor, missing cursor", async () => {
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		const at = (ms: number): string => new Date(t0 + ms).toISOString();
+		// ~110 bytes per filler line: 2000 lines push the file well past the 64 KiB first tail window.
+		const filler = (i: number): string =>
+			JSON.stringify({ id: `fill-${i}`, type: "message", timestamp: at(-1_000), message: { role: "user" } });
+		const fillers = Array.from({ length: 2000 }, (_, i) => filler(i));
+
+		// Cursor near the tail: only the tail is read, the fillers before it never count.
+		const nearTail = join(dir, "sessions", "near-tail.jsonl");
+		mkdirSync(dirname(nearTail), { recursive: true });
+		writeFileSync(
+			nearTail,
+			`${[
+				...fillers,
+				{ id: "u0", type: "message", timestamp: at(0), message: { role: "user" } },
+				{
+					id: "a1",
+					type: "message",
+					timestamp: at(1_000),
+					message: { role: "assistant", usage: { cost: { total: 1 } } },
+				},
+				{ id: "c1", type: "compaction", timestamp: at(2_000) },
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		expect(
+			await sessionWindowCost({
+				sessionFile: nearTail,
+				afterEntryId: "u0",
+				from: t0,
+				to: t0 + 10_000,
+				timezone: "Asia/Seoul",
+			}),
+		).toEqual({
+			cost: 1,
+			calls: 1,
+			lastEntryId: "c1",
+			byDay: [{ day: "20261110", cost: 1, calls: 1 }],
+		});
+
+		// Cursor deep in the file: past the first 64 KiB window, found only by growing the window.
+		const deep = join(dir, "sessions", "deep-cursor.jsonl");
+		writeFileSync(
+			deep,
+			`${[
+				{ id: "u0", type: "message", timestamp: at(0), message: { role: "user" } },
+				...fillers,
+				{
+					id: "a1",
+					type: "message",
+					timestamp: at(1_000),
+					message: { role: "assistant", usage: { cost: { total: 2 } } },
+				},
+				{
+					id: "a2",
+					type: "message",
+					timestamp: at(2_000),
+					message: { role: "assistant", usage: { cost: { total: 0.5 } } },
+				},
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		expect(
+			await sessionWindowCost({
+				sessionFile: deep,
+				afterEntryId: "u0",
+				from: t0,
+				to: t0 + 10_000,
+				timezone: "Asia/Seoul",
+			}),
+		).toEqual({
+			cost: 2.5,
+			calls: 2,
+			lastEntryId: "a2",
+			byDay: [{ day: "20261110", cost: 2.5, calls: 2 }],
+		});
+
+		// Missing cursor on a large file still throws after the window grows to the whole file.
+		await expect(
+			sessionWindowCost({
+				sessionFile: deep,
+				afterEntryId: "missing",
+				from: t0,
+				to: t0 + 10_000,
+				timezone: "Asia/Seoul",
+			}),
+		).rejects.toThrow(EntryNotFoundError);
+	});
+
 	test("a child dying mid-turn still adds the turn's live total to the day, once (#49)", async () => {
 		clock.t = Date.parse("2026-11-10T12:00:00Z");
 		const driver = await startTurn("도중에 죽는 턴");
