@@ -9,6 +9,7 @@ import { evaluateTask } from "../src/tasks/evaluate";
 import { createTaskHostOps } from "../src/tasks/host";
 import { openTaskLedger, TASK_STATUSES, TaskLedger, TaskTransitionError } from "../src/tasks/ledger";
 import { migrateTaskSchema, TASK_SCHEMA, type TaskLandRecord } from "../src/tasks/ledger-schema";
+import { REMOTE_READ_PROGRAM, REMOTE_WRITE_PROGRAM } from "../src/tasks/remote-file-io";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { killSpawned, runMain } from "./helpers/daemon-process";
 import { unquoteRemote } from "./helpers/ssh-words";
@@ -608,15 +609,18 @@ describe("host ops (fake runner)", () => {
 			"2>&1",
 		]);
 		expect(commands[2]).toEqual([...ssh, "test", "-e", "/r/repo-t-20261026-01"]);
-		const write = commands[3]?.at(-2) ?? "";
-		expect(write).toBe(
-			`mkdir -p /r/repo-t-20261026-01/docs/tasks/T && test ! -e /r/repo-t-20261026-01/docs/tasks/T/spec.md && test ! -L /r/repo-t-20261026-01/docs/tasks/T/spec.md && echo ${Buffer.from("안녕").toString("base64")} | base64 -d > /r/repo-t-20261026-01/docs/tasks/T/spec.md`,
-		);
-		expect(commands[4]).toEqual([...ssh, "test", "!", "-L", "/r/x/spec.md"]);
-		expect(commands[5]).toEqual([...ssh, "cat", "/r/x/spec.md"]);
-		expect(commands[6]?.slice(7)).toEqual(["chmod", "-R", "u+w", "--", "/r/wt", "2>&1"]);
-		expect(commands[7]?.slice(7, 12)).toEqual(["git", "-C", "/r/repo", "worktree", "remove"]);
-		expect(commands[8]?.slice(7)).toEqual(["git", "-C", "/r/repo", "branch", "-D", "task/T-20261026-01", "2>&1"]);
+		expect(commands[3]).toEqual([
+			...ssh,
+			"python3",
+			"-c",
+			REMOTE_WRITE_PROGRAM,
+			"/r/repo-t-20261026-01/docs/tasks/T/spec.md",
+			Buffer.from("안녕").toString("base64"),
+		]);
+		expect(commands[4]).toEqual([...ssh, "python3", "-c", REMOTE_READ_PROGRAM, "/r/x/spec.md"]);
+		expect(commands[5]?.slice(7)).toEqual(["chmod", "-R", "u+w", "--", "/r/wt", "2>&1"]);
+		expect(commands[6]?.slice(7, 12)).toEqual(["git", "-C", "/r/repo", "worktree", "remove"]);
+		expect(commands[7]?.slice(7)).toEqual(["git", "-C", "/r/repo", "branch", "-D", "task/T-20261026-01", "2>&1"]);
 	});
 
 	test("remote: the docs commit message reaches the remote shell as one word", async () => {
@@ -662,10 +666,10 @@ describe("host ops (fake runner)", () => {
 		await expect(down.commitOnTaskBranch(commitInput)).rejects.toThrow("unreachable");
 		const timedOut = createTaskHostOps({ sshTarget: "wsl", run: recorder(() => ({ code: null, timedOut: true })).run });
 		expect((await timedOut.readFile("/r/a")).ok).toBe(false);
-		// The guard answers "not a link"; the read and its `test -e` probe both fail, so the file is missing.
+		// The python read answers MISSING for a gone file, so the read is missing (not unreadable).
 		const missing = createTaskHostOps({
 			sshTarget: "wsl",
-			run: recorder((cmd) => (cmd.includes("-L") ? { code: 0 } : { code: 1 })).run,
+			run: recorder((cmd) => (cmd.includes("python3") ? { code: 0, stdout: "MISSING\n" } : { code: 1 })).run,
 		});
 		expect(await missing.readFile("/r/a")).toEqual({ ok: true, value: undefined });
 		expect(await missing.commitOnTaskBranch(commitInput)).toBe("missing");
@@ -834,7 +838,13 @@ describe("evaluateTask", () => {
 		};
 		const ops = createTaskHostOps({
 			sshTarget: "h",
-			run: async (cmd) => ({ code: 0, stdout: files[cmd.at(-1) ?? ""] ?? "", timedOut: false }),
+			run: async (cmd) => {
+				if (!cmd.includes("python3")) return { code: 0, stdout: "", timedOut: false };
+				const text = files[cmd.at(-1) ?? ""];
+				return text === undefined
+					? { code: 0, stdout: "MISSING\n", timedOut: false }
+					: { code: 0, stdout: `OK ${Buffer.from(text, "utf8").toString("base64")}\n`, timedOut: false };
+			},
 		});
 		const result = await evaluateTask(row, ops);
 		expect(result.ok && result.judgement).toMatchObject({ reached: false, acChecked: 0, acTotal: 2, stepsTotal: 1 });

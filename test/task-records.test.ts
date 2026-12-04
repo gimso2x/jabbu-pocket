@@ -34,6 +34,7 @@ import {
 	TASK_DOC_NAMES,
 	taskHostOf,
 } from "../src/tasks/records";
+import { REMOTE_READ_PROGRAM } from "../src/tasks/remote-file-io";
 import type { WorkerTier } from "../src/tasks/worker-tier";
 import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
@@ -640,17 +641,16 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 		);
 	});
 
-	test("원격 readFile/readBytes: a nonzero cat/base64 with the file present is unreadable, not missing (r35 F1)", async () => {
+	test("원격 readFile/readBytes: a failed remote read with the file present is unreadable, not missing (r35 F1)", async () => {
 		const doc = "/srv/records/docs/tasks/T-20261124-01/context.md";
-		/** The `test -e` probe's answer: the file stands (unreadable) or is gone (missing). */
+		/** The python read's answer: the file stands (unreadable) or is gone (missing). */
 		let exists = true;
 		const run: ProcessRunner = async (argv) => {
-			const words = argv.map((word) => word.replaceAll("'", ""));
-			// The symlink guard always answers "not a link" here; only the `test -e` probe follows `exists`.
-			if (words.includes("test") && words.includes("-L")) return { code: 0, stdout: "", timedOut: false };
-			if (words.includes("test")) return { code: exists ? 0 : 1, stdout: "", timedOut: false };
-			const cmd = words.find((word) => word === "cat" || word === "base64") ?? "cat";
-			return { code: 1, stdout: "", stderr: `${cmd}: ${doc}: Permission denied`, timedOut: false };
+			if (argv.includes("python3"))
+				return exists
+					? { code: 1, stdout: "ERROR Permission denied\n", stderr: "", timedOut: false }
+					: { code: 0, stdout: "MISSING\n", stderr: "", timedOut: false };
+			return { code: 0, stdout: "", timedOut: false };
 		};
 		const remote = createTaskHostOps({ sshTarget: "w.test", run });
 		await expect(remote.readFile(doc)).resolves.toEqual({
@@ -661,14 +661,13 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 			ok: false,
 			error: expect.stringContaining("is unreadable on the host"),
 		});
-		// The same nonzero read with the file gone is still "missing".
+		// The same failed read with the file gone is still "missing".
 		exists = false;
 		await expect(remote.readFile(doc)).resolves.toEqual({ ok: true, value: undefined });
 		await expect(remote.readBytes(doc)).resolves.toEqual({ ok: true, value: undefined });
 		// A probe the host never answers is a host failure, not "missing" either.
 		const down: ProcessRunner = async (argv) => {
-			const words = argv.map((word) => word.replaceAll("'", ""));
-			if (words.includes("test"))
+			if (argv.includes("python3"))
 				return {
 					code: 255,
 					stdout: "",
@@ -709,7 +708,7 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 		const calls: string[][] = [];
 		const run: ProcessRunner = async (argv) => {
 			calls.push(argv);
-			return { code: 0, stdout: "aGk=", timedOut: false };
+			return { code: 0, stdout: "OK aGk=\n", timedOut: false };
 		};
 		const ops = createTaskHostOps({ run });
 		// `..` before the tail still matches the records-dir shape, so only the path check stops it.
@@ -728,10 +727,9 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 			ok: true,
 			value: Buffer.from("hi"),
 		});
-		// The symlink guard is the first call; the base64 read is the second.
-		expect(calls).toHaveLength(2);
-		expect(calls[0]?.slice(-4)).toEqual(["test", "!", "-L", "/srv/work/file"]);
-		expect(calls[1]?.slice(-4)).toEqual(["--", "w.test", "base64", "/srv/work/file"]);
+		// The single-step python read is the only call; no separate symlink guard runs first.
+		expect(calls).toHaveLength(1);
+		expect(calls[0]?.slice(-4)).toEqual(["python3", "-c", REMOTE_READ_PROGRAM, "/srv/work/file"]);
 	});
 });
 
