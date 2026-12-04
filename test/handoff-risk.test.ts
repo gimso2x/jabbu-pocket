@@ -569,14 +569,25 @@ describe("scanHandoffBrief: qa-j low A", () => {
 			expect({ brief, rules: rulesOf(brief) }).toEqual({ brief, rules: [] });
 	});
 
-	test("#44 git push --mirror is a forced push; --all and --prune are advisory", () => {
+	test("#44 git push --mirror is a forced push; --all/--branches are high_risk and --prune is advisory", () => {
 		expect(rulesOf("git push --mirror origin")).toEqual(["git_push_force"]);
 		expect(rulesOf("git -C x push --mirror origin")).toEqual(["git_push_force"]);
-		for (const brief of ["git push --all origin", "git push --prune origin", "git push origin --all --prune"])
+		for (const brief of ["git push --all origin", "git push --branches origin", "git push origin --all --prune"]) {
 			expect({ brief, scan: scanHandoffBrief(brief) }).toMatchObject({
 				brief,
-				scan: { verdict: "advisory", findings: [{ rule: "git_push_all_refs" }] },
+				scan: {
+					verdict: "high_risk",
+					findings: expect.arrayContaining([
+						expect.objectContaining({ rule: "git_push_all_branches", severity: "high_risk" }),
+					]),
+				},
 			});
+		}
+		expect(scanHandoffBrief("git push --prune origin")).toMatchObject({
+			verdict: "advisory",
+			findings: [{ rule: "git_push_all_refs", severity: "advisory" }],
+		});
+		expect(scanHandoffBrief("git push --dry-run --all origin").verdict).toBe("clear");
 	});
 
 	test("#45 #98 a 64KB line of git verbs that never match scans in linear time", () => {
@@ -980,6 +991,47 @@ describe("r25 F7: relative rm -rf in the bot home", () => {
 	test("a relative rm -rf with unknown cwd, or outside the bot home, stays clear", () => {
 		for (const brief of ["rm -rf node_modules", "rm -rf .", "cd /tmp\nrm -rf .", "cd /tmp\nrm -rf *"]) {
 			expect({ brief, verdict: verdict(brief) }).toEqual({ brief, verdict: "clear" });
+		}
+	});
+});
+
+describe("remote VCS write rules (gh pr merge / release / api)", () => {
+	test("flags gh pr merge, gh release create/delete, and mutating gh api as high_risk", () => {
+		const cases: Array<[string, string]> = [
+			["gh pr merge 60 --squash --delete-branch", "gh_pr_merge"],
+			["gh -R o/r pr merge 5", "gh_pr_merge"],
+			["gh release create v1.0", "gh_release"],
+			["gh -R o/r release delete v1.0 -y", "gh_release"],
+			["gh api -X POST repos/o/r/merges", "gh_api_write"],
+			["gh api --method=DELETE repos/o/r/git/refs/heads/x", "gh_api_write"],
+			["gh api repos/o/r/issues -f title=x", "gh_api_write"],
+			["gh api repos/o/r/pulls/1/comments --input /tmp/b.json", "gh_api_write"],
+			[
+				"gh api graphql -f query='mutation { resolveReviewThread(input:{threadId:\"x\"}) { thread { id } } }'",
+				"gh_api_write",
+			],
+		];
+		for (const [brief, rule] of cases) {
+			const scan = scanHandoffBrief(brief);
+			expect({ brief, verdict: scan.verdict, rules: rulesOf(brief) }).toEqual({
+				brief,
+				verdict: "high_risk",
+				rules: [rule],
+			});
+		}
+	});
+
+	test("forbidding clauses downgrade remote writes to advisory and read-only gh calls stay clear", () => {
+		expect(scanHandoffBrief("never run gh pr merge").verdict).toBe("advisory");
+		expect(scanHandoffBrief("gh api -X POST 는 금지").verdict).toBe("advisory");
+		for (const brief of [
+			"gh pr view 60",
+			"gh release list",
+			"gh api repos/o/r/pulls",
+			"gh api -X GET repos/o/r/issues -f state=open",
+			"gh api graphql -f query='query { viewer { login } }'",
+		]) {
+			expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "clear" });
 		}
 	});
 });
