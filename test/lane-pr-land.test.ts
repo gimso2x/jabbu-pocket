@@ -1182,6 +1182,62 @@ describe("AC-9 빨강 반송", () => {
 		const many = await pollPrLanding({ ...input, prLand: savedPrLand({ failedSig: "other", bounces: 3 }) }, deps());
 		expect(many).toMatchObject({ kind: "blocked", reason: expect.stringContaining("3번") });
 	});
+
+	test("빨강을 처음 읽으면 실패한 잡을 한 번 다시 돌리고 기다리며, 다시 돌린 뒤에도 빨강이면 그때 반송한다", async () => {
+		const dir = tempDir("jabbu-pr-land-rerun-");
+		const input = stubInput(dir, { config: { mode: "pr", requiredChecks: ["test"] } });
+		const sha = "a".repeat(40);
+		const failing = JSON.stringify({
+			total_count: 1,
+			check_runs: [
+				{
+					id: 7,
+					name: "test",
+					status: "completed",
+					conclusion: "failure",
+					head_sha: sha,
+					app: { id: 15368 },
+					html_url: `https://github.com/${SLUG}/actions/runs/42/job/7`,
+				},
+			],
+		});
+		const posts: string[][] = [];
+		const saves: LanePrLand[] = [];
+		const deps = (now: number, postCode = 0): PrLandDeps => ({
+			...stubDeps({
+				gh: async (argv) => {
+					if (argv.includes("POST")) {
+						posts.push(argv);
+						return { code: postCode, stderr: postCode === 0 ? "" : "HTTP 403", stdout: "" };
+					}
+					return argv[0] === "api"
+						? { code: 0, stderr: "", stdout: failing }
+						: { code: 0, stderr: "", stdout: openPrView(sha) };
+				},
+				save: (state) => saves.push(state),
+			}),
+			now: () => now,
+		});
+
+		const first = await pollPrLanding({ ...input, prLand: savedPrLand() }, deps(1_000));
+		expect(first).toEqual({ kind: "waiting" });
+		expect(posts).toEqual([["api", "--method", "POST", `repos/${SLUG}/actions/runs/42/rerun-failed-jobs`]]);
+		const rerun = saves.at(-1);
+		expect(rerun).toMatchObject({ rerunSha: sha, rerunAt: 1_000 });
+
+		// Right after the request the old failed run can still be the latest one: not judged yet.
+		const soon = await pollPrLanding({ ...input, prLand: savedPrLand(rerun) }, deps(60_000));
+		expect(soon).toEqual({ kind: "waiting" });
+
+		// Still red once the grace is over: no second re-run, the lane is sent back.
+		const later = await pollPrLanding({ ...input, prLand: savedPrLand(rerun) }, deps(1_000 + 120_000));
+		expect(later).toMatchObject({ kind: "rework", prLand: { failedSha: sha, rerunSha: sha, bounces: 1 } });
+		expect(posts).toHaveLength(1);
+
+		// A re-run GitHub refuses sends the lane back at once.
+		const refused = await pollPrLanding({ ...input, prLand: savedPrLand() }, deps(1_000, 1));
+		expect(refused).toMatchObject({ kind: "rework" });
+	});
 });
 
 describe("r38 F1 rework send failure (stubbed ctx: no git, no daemon)", () => {

@@ -20,6 +20,9 @@ export interface LanePrLand {
 	failedSig?: string;
 	/** The commit that failure was read on: a new commit with the same failure is a new bounce, not a repeat. */
 	failedSha?: string;
+	/** The commit whose failed jobs the core already asked GitHub to re-run once, and when (`rerunAt`). */
+	rerunSha?: string;
+	rerunAt?: number;
 	/** Times the lane was sent back for a red CI. */
 	bounces?: number;
 	/** Consecutive PR/CI read failures while polling; a successful read resets it, a rework drops it. */

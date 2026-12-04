@@ -16,6 +16,7 @@ import {
 	type PrRun,
 	prTextOf,
 	requiredChecksOf,
+	rerunOrRework,
 	shortSha,
 	syncLocalBase,
 	tool,
@@ -39,8 +40,9 @@ const held = (reason: string): PrLandOutcome => ({ kind: "held", reason: `보류
 
 /** What a lane sent back for a new commit keeps: the PR and the failure it was sent back for, no step. */
 export function reworkedPrLand(prLand: LanePrLand): LanePrLand {
-	const { number, url, branch, slug, pushedSha, failedSig, failedSha, bounces } = prLand;
+	const { number, url, branch, slug, pushedSha, failedSig, failedSha, rerunSha, bounces } = prLand;
 	return {
+		...(rerunSha === undefined ? {} : { rerunSha }),
 		branch,
 		...(number === undefined ? {} : { number }),
 		...(url === undefined ? {} : { url }),
@@ -211,7 +213,7 @@ const failureSig = (ci: CiRead): string =>
 		.join("|");
 
 /** What a CI read means for a PR that is still waiting for it. */
-function judgeCi(run: PrRun, ci: CiRead): PrLandOutcome | undefined {
+function judgeCi(run: PrRun, ci: CiRead): PrLandOutcome | Promise<PrLandOutcome> | undefined {
 	const { state, deps, input } = run;
 	const now = deps.now();
 	const waited = now - (state.pushedAt ?? 0);
@@ -235,13 +237,7 @@ function judgeCi(run: PrRun, ci: CiRead): PrLandOutcome | undefined {
 			if (sig === state.failedSig && ci.sha === state.failedSha)
 				return blocked("같은 CI 실패가 고쳐지지 않음 — 레인이 새 커밋 없이 다시 완료를 주장했습니다.");
 			if (bounces > BOUNCES_MAX) return blocked(`CI가 ${BOUNCES_MAX}번 반송된 뒤에도 빨강입니다.`);
-			const lines = ci.failed.map((job) => `• ${job.name} (${job.conclusion})${job.url === "" ? "" : ` ${job.url}`}`);
-			return {
-				kind: "rework",
-				reason: `CI 실패: ${ci.failed.map((job) => job.name).join(", ")}`,
-				notice: ["🔴 CI가 실패했습니다:", ...lines].join("\n"),
-				prLand: { ...state, failedSig: sig, failedSha: ci.sha, bounces, readFails: 0 },
-			};
+			return rerunOrRework(run, ci, { failedSig: sig, bounces });
 		}
 	}
 }

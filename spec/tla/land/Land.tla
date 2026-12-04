@@ -106,6 +106,14 @@ CiRed ==
     /\ ci' = "red"
     /\ UNCHANGED <<step, claimInBase, baseMoved, gateSawStale, held, reworked, prOpen, merges, mergedGreen, mergedStale>>
 
+\* 빨강이면 반송 전에 실패한 잡을 다시 돌린다(`rerunOrRework`): 같은 커밋의 CI가 다시 대기로 돌아간다.
+\* 코드는 커밋마다 한 번이지만 모델은 횟수를 묶지 않는다(더 많은 순서를 덮으니 안전 규칙에는 손해가 없다).
+RerunRed ==
+    /\ step = "ci"
+    /\ ci = "red"
+    /\ ci' = "pending"
+    /\ UNCHANGED <<step, claimInBase, baseMoved, gateSawStale, held, reworked, prOpen, merges, mergedGreen, mergedStale>>
+
 \* 기준 브랜치가 앞선다: 게이트 전이면 게이트가 보고, 그 뒤면 CI를 기다리는 사이의 일이다.
 BaseMove ==
     /\ ~baseMoved
@@ -186,7 +194,7 @@ Done ==
 
 Next ==
     \/ GateOk \/ GateStale \/ Leak \/ Push \/ OpenPr
-    \/ CiGreen \/ CiRed \/ BaseMove \/ Hold \/ ReworkRed
+    \/ CiGreen \/ CiRed \/ RerunRed \/ BaseMove \/ Hold \/ ReworkRed
     \/ Merge \/ MergeUnrecorded \/ ReMergeSkip \/ ReMergeAgain
     \/ Sync \/ Done
 
