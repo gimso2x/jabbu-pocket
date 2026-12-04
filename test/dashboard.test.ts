@@ -1060,28 +1060,50 @@ function seedStalls(): { silentEvent: number; quiet: number; approved: number } 
 }
 
 describe("dashboard review fixes", () => {
-	test("a build past buildTimeoutMs rejects; the next call starts a new build and returns its snapshot", async () => {
+	test("a build past buildTimeoutMs rejects; a later call while it still runs shares it, and pending clears only after it settles (r48 W-F4)", async () => {
 		const good = await buildSnapshot(deps());
 		let builds = 0;
+		let resolveFirst: (snapshot: DashboardSnapshot) => void = () => undefined;
+		const firstBuild = new Promise<DashboardSnapshot>((resolve) => {
+			resolveFirst = resolve;
+		});
 		const cache = createSnapshotCache(
 			() => {
 				builds += 1;
-				return builds === 1 ? new Promise<DashboardSnapshot>(() => undefined) : Promise.resolve(good);
+				return builds === 1 ? firstBuild : Promise.resolve(good);
 			},
 			clock.now,
 			SNAPSHOT_TTL_MS,
 			50,
 		);
-		const first = await within(
-			cache().then(
+		const outcome = (promise: Promise<DashboardSnapshot>) =>
+			promise.then(
 				() => "resolved",
 				(error: unknown) => `rejected: ${error instanceof Error ? error.message : String(error)}`,
-			),
-			2_000,
-			"the hung build",
+			);
+		expect(await within(outcome(cache()), 2_000, "the hung build")).toStartWith("rejected:");
+		expect(await within(outcome(cache()), 2_000, "the shared build")).toStartWith("rejected:");
+		expect(builds).toBe(1);
+		resolveFirst(good);
+		expect(await within(cache(), 2_000, "the settled build")).toBe(good);
+		expect(builds).toBe(1);
+	});
+
+	test("a build that fails (not just times out) clears pending, so the next call starts a new build", async () => {
+		const good = await buildSnapshot(deps());
+		let builds = 0;
+		const cache = createSnapshotCache(
+			() => {
+				builds += 1;
+				if (builds === 1) return Promise.reject(new Error("boom"));
+				return Promise.resolve(good);
+			},
+			clock.now,
+			SNAPSHOT_TTL_MS,
+			50,
 		);
-		expect(first).toStartWith("rejected:");
-		expect(await within(cache(), 2_000, "the second build")).toBe(good);
+		await expect(within(cache(), 2_000, "the failed build")).rejects.toThrow("boom");
+		expect(await within(cache(), 2_000, "the retry build")).toBe(good);
 		expect(builds).toBe(2);
 	});
 

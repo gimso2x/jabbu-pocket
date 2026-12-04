@@ -8,6 +8,7 @@ import type { CoreSink, DeliverySource } from "../src/channel/types";
 import { DiscordAdapter } from "../src/discord/adapter";
 import { discordCdnAllowed, downloadDiscordAttachment } from "../src/discord/attachments";
 import { DiscordChannel } from "../src/discord/channel";
+import { collectDiscordAttachments } from "../src/discord/inbound-attachments";
 import { DiscordSocketTransport } from "../src/discord/socket-transport";
 import type { DiscordAttachment, DiscordMessageEvent } from "../src/discord/transport";
 import { createLogger } from "../src/log";
@@ -180,6 +181,28 @@ describe("downloadDiscordAttachment", () => {
 		});
 		expect(fail).toEqual({ ok: false, error: "http_500" });
 		expect(always).toBe(3);
+		// The default 1 s backoff makes this test take ~6 s (1 s + 2 s per retry sequence).
+	}, 15000);
+
+	test("the default retry delay backs off 1 s before retrying a 5xx", async () => {
+		const at: number[] = [];
+		let calls = 0;
+		const flaky = fakeFetch(() => {
+			at.push(performance.now());
+			calls += 1;
+			return calls < 2 ? jsonResponse(503, "nope") : streamingResponse(200, PNG, { "content-type": "image/png" });
+		});
+		const ok = await downloadDiscordAttachment({
+			url: "https://cdn.discordapp.com/attachments/1/2/f",
+			destPath: join(dir, "default-backoff.png"),
+			maxBytes: 1024,
+			fetchImpl: flaky.fetch,
+		});
+		expect(ok).toMatchObject({ ok: true });
+		expect(calls).toBe(2);
+		const [first, second] = at;
+		if (first === undefined || second === undefined) throw new Error("missing call timestamps");
+		expect(second - first).toBeGreaterThanOrEqual(800);
 	});
 
 	test("genuine AVIF bytes pass the image-magic gate", async () => {
@@ -285,6 +308,33 @@ describe("downloadDiscordAttachment", () => {
 		});
 		expect(imageResult).toEqual({ ok: false, error: "not_an_image" });
 		expect(existsSync(join(dir, "i.png"))).toBe(false);
+	});
+
+	test("a large non-image body is refused after only the first chunk(s) are read", async () => {
+		let reads = 0;
+		const chunk = new Uint8Array(4096).fill(0x41);
+		const stream = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				reads += 1;
+				if (reads <= 10) controller.enqueue(chunk);
+				else controller.close();
+			},
+		});
+		const fake = fakeFetch(() => new Response(stream, { status: 200, headers: { "content-type": "image/png" } }));
+		const dest = join(dir, "big.png");
+		const result = await downloadDiscordAttachment({
+			url: "https://cdn.discordapp.com/attachments/1/2/f",
+			destPath: dest,
+			maxBytes: 1024 * 1024,
+			requireImageMagic: true,
+			fetchImpl: fake.fetch,
+		});
+		expect(result).toEqual({ ok: false, error: "not_an_image" });
+		expect(existsSync(dest)).toBe(false);
+		expect(readdirSync(dir).filter((name) => name.includes(".tmp-"))).toEqual([]);
+		// The stream may pull one chunk ahead of the read that trips the sniff, but the 10-chunk body is
+		// never consumed: the download stops after the first chunk(s), not after the whole body.
+		expect(reads).toBeLessThanOrEqual(2);
 	});
 
 	test("enforces the size cap on both Content-Length and the streamed body", async () => {
@@ -528,5 +578,66 @@ describe("attachment injection flag (adapter)", () => {
 		expect(note).toContain("(image/avif)]");
 		expect(note).toMatch(/img_[0-9a-f]{12}\.avif/);
 		expect(note).not.toContain("첨부 실패");
+	});
+});
+
+describe("collectDiscordAttachments size pre-check", () => {
+	const clock = { now: () => 1_800_000_000_150 };
+	const event = {
+		id: "700000000000000700",
+		channel_id: OWNER_DM,
+		content: "",
+		type: 0,
+	} as unknown as DiscordMessageEvent;
+
+	test("a declared 22 MiB image/svg+xml is refused with too_large before any download", async () => {
+		let downloads = 0;
+		const notes = await collectDiscordAttachments(
+			{
+				mediaRoot: join(dir, "media"),
+				log: createLogger({ sink: () => undefined, clock, redact }),
+				download: async () => {
+					downloads += 1;
+				},
+			},
+			event,
+			[
+				{
+					id: "400000000000000007",
+					filename: "drawing.svg",
+					size: 22 * 1024 * 1024,
+					url: "https://cdn.discordapp.com/attachments/1/2/drawing.svg",
+					content_type: "image/svg+xml",
+				},
+			],
+		);
+		expect(notes).toEqual(["[첨부 실패: drawing.svg — too_large (23068672 > 20971520 bytes)]"]);
+		expect(downloads).toBe(0);
+	});
+
+	test("a declared 22 MiB image/png still passes the pre-check to the download", async () => {
+		let downloads = 0;
+		const notes = await collectDiscordAttachments(
+			{
+				mediaRoot: join(dir, "media"),
+				log: createLogger({ sink: () => undefined, clock, redact }),
+				download: async () => {
+					downloads += 1;
+				},
+			},
+			event,
+			[
+				{
+					id: "400000000000000008",
+					filename: "photo.png",
+					size: 22 * 1024 * 1024,
+					url: "https://cdn.discordapp.com/attachments/1/2/photo.png",
+					content_type: "image/png",
+				},
+			],
+		);
+		expect(downloads).toBe(1);
+		expect(notes[0]).toContain("(image/png)]");
+		expect(notes[0]).not.toContain("첨부 실패");
 	});
 });
