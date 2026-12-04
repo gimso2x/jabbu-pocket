@@ -163,8 +163,7 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 	}
 
 	async #resolveBaseUrl(): Promise<string> {
-		const url = this.#opts.url;
-		this.#baseUrl ??= typeof url === "string" ? url : await url();
+		this.#baseUrl ??= typeof this.#opts.url === "string" ? this.#opts.url : await this.#opts.url();
 		return this.#baseUrl;
 	}
 
@@ -431,6 +430,7 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 		this.replaceConnection(reason, plan.newSession ? 1000 : RESUMABLE_CLOSE);
 		const stable = this.#acked && this.#upSince !== undefined && this.now() - this.#upSince >= STABLE_MS;
 		if (stable) this.resetBackoff();
+		if (stable) this.#immediate = 0;
 		// A gateway host that never comes up (dead host, retired endpoint): after a few such connections,
 		// forget the cached URL so the next connect re-runs the GET /gateway/bot lookup. A session held on a dead resume
 		// host goes too: the next connect Identifies on the base URL instead of resuming on the same dead host again.
