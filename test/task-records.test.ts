@@ -34,7 +34,7 @@ import {
 	TASK_DOC_NAMES,
 	taskHostOf,
 } from "../src/tasks/records";
-import { REMOTE_READ_PROGRAM } from "../src/tasks/remote-file-io";
+import { remoteReadArgv } from "../src/tasks/remote-file-io";
 import type { WorkerTier } from "../src/tasks/worker-tier";
 import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
@@ -729,7 +729,7 @@ describe("TASK 기록 분리: 원격 호스트 (AC-5)", () => {
 		});
 		// The single-step python read is the only call; no separate symlink guard runs first.
 		expect(calls).toHaveLength(1);
-		expect(calls[0]?.slice(-4)).toEqual(["python3", "-c", REMOTE_READ_PROGRAM, "/srv/work/file"]);
+		expect(calls[0]?.slice(7)).toEqual(remoteReadArgv("/srv/work/file"));
 	});
 });
 

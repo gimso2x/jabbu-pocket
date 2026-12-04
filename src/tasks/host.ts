@@ -16,7 +16,7 @@ import type { CommitCheck } from "./checker";
 import { TASK_PATH_PATTERN, taskDocsCommitTitle } from "./docs";
 import { isFullTestArgv } from "./full-test";
 import { hiddenOnHost } from "./host-hidden";
-import { parseRemoteRead, REMOTE_READ_PROGRAM, REMOTE_WRITE_PROGRAM, remoteWriteError } from "./remote-file-io";
+import { parseRemoteRead, remoteReadArgv, remoteWriteArgv, remoteWriteError } from "./remote-file-io";
 
 export type HostResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -199,9 +199,7 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 		redactThenClip(result.stderr?.trim() || result.stdout.trim(), 120);
 	/** One ssh step that reads a remote file without following links (guard + open are atomic: `REMOTE_READ_PROGRAM`). */
 	const remoteRead = async (target: string, path: string): Promise<HostResult<Buffer | undefined>> => {
-		const result = await run(sshCommand(target, ["python3", "-c", REMOTE_READ_PROGRAM, path]), {
-			timeoutMs: IO_TIMEOUT_MS,
-		});
+		const result = await run(sshCommand(target, remoteReadArgv(path)), { timeoutMs: IO_TIMEOUT_MS });
 		if (unreachable(result)) return { ok: false, error: `host unreachable: ${unreachableReason(result)}` };
 		const parsed = parseRemoteRead(path, result);
 		if (parsed.kind === "error") return fail(parsed.message);
@@ -254,9 +252,7 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 			const encoded = Buffer.from(content, "utf8").toString("base64");
 			// One ssh step: the program opens with O_EXCL|O_NOFOLLOW, so an existing file or a symlink in its place
 			// is refused atomically (the old shell line's `test ! -L` was a separate check inside the same line).
-			const result = await run(sshCommand(sshTarget, ["python3", "-c", REMOTE_WRITE_PROGRAM, path, encoded]), {
-				timeoutMs: IO_TIMEOUT_MS,
-			});
+			const result = await run(sshCommand(sshTarget, remoteWriteArgv(path, encoded)), { timeoutMs: IO_TIMEOUT_MS });
 			if (result.code === 0 && !result.timedOut) return { ok: true, value: null };
 			return { ok: false, error: remoteWriteError(path, result) };
 		},

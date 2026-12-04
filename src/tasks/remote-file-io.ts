@@ -1,4 +1,4 @@
-import { DEFAULT_STDOUT_CAP, type RunProcessResult } from "../dispatch/omp";
+import { DEFAULT_STDOUT_CAP, type RunProcessResult, remoteShellQuote } from "../dispatch/omp";
 import { redactThenClip } from "../redact";
 
 /**
@@ -74,6 +74,20 @@ export type RemoteReadOutcome =
 	| { kind: "ok"; value: Buffer }
 	| { kind: "missing" }
 	| { kind: "error"; message: string };
+
+/**
+ * The ssh argv for one `REMOTE_READ_PROGRAM` run. Every word is quoted: ssh joins argv with spaces, so an unquoted
+ * program (one word with newlines and single quotes) would split and the remote shell would run its lines as
+ * commands.
+ */
+export function remoteReadArgv(path: string): string[] {
+	return ["python3", "-c", remoteShellQuote(REMOTE_READ_PROGRAM), remoteShellQuote(path)];
+}
+
+/** The ssh argv for one `REMOTE_WRITE_PROGRAM` run (`path`, then the base64 content), quoted the same way. */
+export function remoteWriteArgv(path: string, encoded: string): string[] {
+	return ["python3", "-c", remoteShellQuote(REMOTE_WRITE_PROGRAM), remoteShellQuote(path), remoteShellQuote(encoded)];
+}
 
 /** Maps one `REMOTE_READ_PROGRAM` run onto the local `readRegularFile` outcomes (same error wording). */
 export function parseRemoteRead(

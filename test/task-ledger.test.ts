@@ -840,7 +840,7 @@ describe("evaluateTask", () => {
 			sshTarget: "h",
 			run: async (cmd) => {
 				if (!cmd.includes("python3")) return { code: 0, stdout: "", timedOut: false };
-				const text = files[cmd.at(-1) ?? ""];
+				const text = files[unquoteRemote(cmd.at(-1) ?? "")];
 				return text === undefined
 					? { code: 0, stdout: "MISSING\n", timedOut: false }
 					: { code: 0, stdout: `OK ${Buffer.from(text, "utf8").toString("base64")}\n`, timedOut: false };

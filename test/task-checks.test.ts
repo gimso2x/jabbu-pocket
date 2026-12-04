@@ -20,12 +20,13 @@ import {
 import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
 import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
 import { buildReachedCard } from "../src/tasks/notify";
-import { REMOTE_READ_PROGRAM } from "../src/tasks/remote-file-io";
+import { remoteReadArgv } from "../src/tasks/remote-file-io";
 import { CHECK_JOB_TIMEOUT_MS, CHECK_TIMEOUT_MS, JOB_TIMEOUT_DETAIL, type SignalCheck } from "../src/tasks/signals";
 import { blockedChecksPassHead, TaskSweeper } from "../src/tasks/sweeper";
 import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
+import { unquoteRemote } from "./helpers/ssh-words";
 
 const T0 = Date.parse("2026-11-04T01:00:00Z");
 /** The sweeper's in-memory check results; a fresh one per evaluation unless a test shares it. */
@@ -685,7 +686,7 @@ describe("host runCheck / headOf", () => {
 		expect(await ops.readBytes("/r/wt/bin.dat")).toEqual({ ok: true, value: bytes });
 		// The read is one atomic ssh step: no separate symlink guard runs first.
 		expect(calls).toHaveLength(1);
-		expect(calls[0]?.cmd.slice(-4)).toEqual(["python3", "-c", REMOTE_READ_PROGRAM, "/r/wt/bin.dat"]);
+		expect(calls[0]?.cmd.slice(7)).toEqual(remoteReadArgv("/r/wt/bin.dat"));
 		const missingRun: ProcessRunner = async (cmd) => {
 			if (cmd.includes("python3")) return { code: 0, stdout: "MISSING\n", timedOut: false };
 			return { code: 0, stdout: "", timedOut: false };
@@ -1047,7 +1048,7 @@ describe("diff integrity of the task branch", () => {
 				if (cmd.includes("'diff'")) return { code: 0, stdout: removal, timedOut: false };
 				// The single-step python read answers `OK <base64>` or `MISSING` for every remote read.
 				if (cmd.includes("python3")) {
-					const text = remoteFiles[cmd.at(-1) ?? ""];
+					const text = remoteFiles[unquoteRemote(cmd.at(-1) ?? "")];
 					return text === undefined
 						? { code: 0, stdout: "MISSING\n", timedOut: false }
 						: { code: 0, stdout: `OK ${Buffer.from(text, "utf8").toString("base64")}\n`, timedOut: false };
