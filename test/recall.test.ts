@@ -515,7 +515,8 @@ describe("listRecallCandidates + buildRecallBlock", () => {
 			originKey: "discord/ch/300000000000000001/t/1000002",
 			opRef: "op-pf",
 			threadRef: "300000000000000001:1000002",
-			notice: "<@222222222222222222> <@111111111111111111> 응답 실패(rpc_error) — 다시 요청하거나 직접 검토해 주세요",
+			notice:
+				"<@222222222222222222> <@111111111111111111> 응답 실패(rpc_error) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요",
 		});
 		const row = store.claimDue().at(-1);
 		if (row !== undefined) store.confirmDelivery(row.deliveryId);

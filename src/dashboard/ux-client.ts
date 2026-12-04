@@ -152,7 +152,7 @@ function uxSelectSayOption(opt, helpers) {
 }
 function uxPeekLink(link, show) {
 	if (!window.matchMedia || !window.matchMedia("(min-width: 1024px)").matches) return;
-	for (const kind of ["card", "task", "item"]) {
+	for (const kind of ["card", "task", "item", "conversation"]) {
 		const tid = link.getAttribute("data-" + kind);
 		if (tid) { show({ kind: kind, id: tid }, "peek"); break; }
 	}
@@ -163,10 +163,10 @@ function uxHandleKeydown(event, ctx) {
 		return true;
 	}
 	if (event.key === "Enter" && event.target instanceof Element) {
-		const entry = event.target.closest("a[data-card], a[data-task], a[data-item]");
+		const entry = event.target.closest("a[data-card], a[data-task], a[data-item], a[data-conversation]");
 		if (entry) {
 			event.preventDefault();
-			for (const kind of ["card", "task", "item"]) {
+			for (const kind of ["card", "task", "item", "conversation"]) {
 				const id = entry.getAttribute("data-" + kind);
 				if (id) { ctx.show({ kind: kind, id: id }, "push"); return true; }
 			}

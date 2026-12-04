@@ -9,16 +9,24 @@ type Outcome = { at: number; version: string };
 
 const idle = new Map<string, Outcome>();
 
+/** One daemon live read: the view, plus whether a turn runs even when the view is empty. */
+export interface LiveRead {
+	live: LiveView | null;
+	running: boolean;
+}
+
 /**
  * One daemon read for a live subscriber, spared while nothing can have changed. A turn starting writes the ledger first,
  * so an idle answer (no turn, or no daemon) stays true until the ledger is committed to or {@link IDLE_RECHECK_MS} passes;
- * a running turn is always read. The subscriber still reads every tick, but an idle tick costs one `data_version` check
- * instead of one round trip to the daemon. Errors are never cached: a daemon that recovers is read again on the next tick.
+ * a running turn is always read — including one with nothing to show yet, whose empty view is never cached, because no
+ * ledger write separates it from the turn's first event. The subscriber still reads every tick, but an idle tick costs
+ * one `data_version` check instead of one round trip to the daemon. Errors are never cached: a daemon that recovers is
+ * read again on the next tick.
  */
 export async function gatedLive(
 	homeDir: string,
 	originKey: string,
-	read: () => Promise<LiveView | null>,
+	read: () => Promise<LiveRead>,
 	now: () => number = Date.now,
 ): Promise<LiveView | null> {
 	const key = `${homeDir}\0${originKey}`;
@@ -33,8 +41,8 @@ export async function gatedLive(
 	) {
 		return null;
 	}
-	const view = await read();
-	if (view === null) idle.set(key, { at: now(), version });
+	const { live: view, running } = await read();
+	if (view === null && !running) idle.set(key, { at: now(), version });
 	else idle.delete(key);
 	return view;
 }

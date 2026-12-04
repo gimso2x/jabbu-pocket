@@ -229,7 +229,8 @@ async function watchCommand(args: string[], homeDir: string, deps: LanesDeps): P
 		error(`lanes watch: one <lane|origin|T-…> expected (jabbu-pocket --help)`);
 		return 2;
 	}
-	const backlog = values.lines === undefined ? DEFAULT_LINES : Number(values.lines);
+	let backlog = DEFAULT_LINES;
+	if (values.lines !== undefined) backlog = /^\d+$/.test(values.lines) ? Number(values.lines) : Number.NaN;
 	if (!Number.isInteger(backlog) || backlog < 0) {
 		error(`lanes watch: --lines must be a whole number >= 0`);
 		return 2;
@@ -248,13 +249,12 @@ async function watchCommand(args: string[], homeDir: string, deps: LanesDeps): P
 	}
 	const { file, label, source } = picked;
 	const timezone = timezoneOfHome(homeDir);
-	const size = statSync(file).size;
 	write(`watching ${label}`);
 	write(`file ${file} — ${source}`);
 	// A partial last line is left for `follow`: the backlog ends, and following starts, right after the last newline.
 	// The backlog is read from the tail, never the whole file (a 300 MB session used to cost ~30 s before the
 	// first line); `tailBacklog` returns no lines when the backlog is 0.
-	const { lines, start } = tailBacklog(file, size, backlog, timezone);
+	const { lines, start } = tailBacklog(file, statSync(file).size, backlog, timezone);
 	for (const line of lines) write(line);
 	await follow(file, start, timezone, write, deps.signal ?? processSignal());
 	return 0;

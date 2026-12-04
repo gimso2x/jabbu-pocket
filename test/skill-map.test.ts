@@ -141,6 +141,13 @@ describe("skillmap command and daily refresh", () => {
 		expect(existsSync(skillMapFile(home))).toBe(false);
 	});
 
+	test("hex, scientific, spaced and empty --days are usage errors and write nothing (r48 CLI F2)", () => {
+		for (const days of ["0x10", "1e2", " 30 ", ""]) {
+			expect(skillmapCommand(["--days", days, "--write"], home, NOW)).toBe(2);
+			expect(existsSync(skillMapFile(home))).toBe(false);
+		}
+	});
+
 	test("the refresh writes when missing, skips within a day, and rewrites after one", () => {
 		expect(refreshSkillMapIfDue(home, NOW)).toBe(true);
 		const path = skillMapFile(home);

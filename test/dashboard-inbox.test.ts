@@ -309,10 +309,11 @@ describe("dashboard inbox", () => {
 		).toContain('data-view="lanes"');
 		// The one alert is a record, not an open gate: the alerts item carries no number.
 		expect(nav).toMatch(/data-view="alerts"[^>]*><span>알림<\/span><svg/);
-		// Without a board: the blocked TASK and the TASK in review are the owner's; the working one is 진행 중.
+		// Without a board: the blocked TASK and the TASK in review are the owner's; the working one and the working
+		// conversation thread of the snapshot are 진행 중.
 		for (const [id, label, count] of [
 			["mine", "내 차례", 2],
-			["working", "진행 중", 1],
+			["working", "진행 중", 2],
 			["read", "읽을 것", 0],
 			["done", "확인함", 0],
 		] as const) {
@@ -430,12 +431,20 @@ describe("dashboard inbox", () => {
 		]);
 		const order = [...html.matchAll(/<tr[^>]*data-row="([^"]+)"/g)].map((match) => match[1]);
 		// The TASK in review waits for the owner's decision: 내 차례, after the failed one.
-		expect(order).toEqual(["T-20261104-51", "T-20261104-52", "T-20261104-50"]);
+		expect(order).toEqual(["T-20261104-51", "T-20261104-52", "discord/dm/200000000000000001", "T-20261104-50"]);
 
 		const board = renderDashboardMain(SNAPSHOT, BOARD, NOW, { view: "list" });
 		const keys = [...board.matchAll(/<tr[^>]*data-row="([^"]+)"/g)].map((match) => match[1]);
 		// 내 차례 in the one order: failed (worker gone), blocked, the decision; a pane with no TASK is 확인함.
-		expect(keys).toEqual(["T-20261104-51", "w1:p2", "T-20261104-52", "w1:p1", "m-ssh:w9:p1", "m-ssh:w9:p2"]);
+		expect(keys).toEqual([
+			"T-20261104-51",
+			"w1:p2",
+			"T-20261104-52",
+			"w1:p1",
+			"discord/dm/200000000000000001",
+			"m-ssh:w9:p1",
+			"m-ssh:w9:p2",
+		]);
 	});
 
 	test("AC-1 순번: failed first, then blocked by longest wait, then no agent card; the column and order-no agree", () => {

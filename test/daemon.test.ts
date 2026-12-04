@@ -898,6 +898,50 @@ describe("stop() during start()", () => {
 		expect(lines.some((line) => line.includes("event=sweep_failed"))).toBe(false);
 	});
 
+	test("a stop during recovery ends the boot: start() throws, no daemon_ready, no sweep timer", async () => {
+		// One dispatched row with no cursor: recovery opens a driver for the origin, so the stop lands inside recoverDispatched.
+		const seed = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
+		seed.ensureOrigin(ORIGIN, "sess/e1");
+		const ref = `${OWNER_DM}:${MSG(7)}`;
+		seed.recordInbound({ originKey: ORIGIN, platformMessageId: ref, textRef: "no-cursor", threadRef: ref });
+		seed.markDispatched(ref, { opRef: "old:req_1", entryCursor: null });
+		seed.close();
+		const lines: string[] = [];
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const transport = new WaitingDiscordTransport();
+		const daemon = new Daemon({
+			...daemonTestOptions(),
+			config: home.config,
+			channels: [discordBinding(transport)],
+			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
+			ompVersion: "omp-test 0",
+			bootId: BOOT_ID,
+			sweepMs: 20,
+			driverFactory: (_origin, sessionDir) => {
+				const driver = new FakeOmpDriver({ sessionDir, store: sessions });
+				const start = driver.start.bind(driver);
+				driver.start = async () => {
+					entered.resolve();
+					await release.promise;
+					await start();
+				};
+				return driver;
+			},
+		});
+		daemons.push(daemon);
+		const starting = daemon.start();
+		await entered.promise;
+		const stopping = daemon.stop();
+		await stopping; // the shutdown closes the store while start() is still inside recovery
+		release.resolve();
+		await expect(starting).rejects.toThrow("daemon stopped before start");
+		expect(lines.some((line) => line.includes("event=daemon_ready"))).toBe(false);
+		// sleep-ok: a re-armed sweep timer would fire within 200 ms (sweepMs 20) and log sweep_failed against the closed store.
+		await Bun.sleep(200);
+		expect(lines.some((line) => line.includes("event=sweep_failed"))).toBe(false);
+	});
+
 	test("a stop during the backfill ends the boot the same way", async () => {
 		// 200 done tasks stretch the backfill pass so the stop lands inside it.
 		const seed = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");

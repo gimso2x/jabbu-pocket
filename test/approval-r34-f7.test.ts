@@ -91,7 +91,7 @@ describe("r34 F7: a failed expiry rewrite is retried on later sweeps", () => {
 				call.method === "editMessage" && call.messageId === "900000000000000001",
 		);
 		expect(edits).toHaveLength(2);
-		expect(edits[1]?.content).toContain("시간 초과: 거부로 처리됨");
+		expect(edits[1]?.content).toContain("시간 초과: 거절로 처리됨");
 		expect(await broker.expireStale()).toBe(0);
 		expect(editsTo(transport, "900000000000000001")).toBe(2);
 	});

@@ -41,7 +41,13 @@ export function collectDiscordAttachments(
 		files,
 		saveOne: (file, dir) => {
 			const where = { channel: event.channel_id, id: event.id };
-			const cap = (file.content_type ?? "").startsWith("image/") ? MAX_INBOUND_IMAGE_BYTES : MAX_INBOUND_DOC_BYTES;
+			// SVG is saved as a document (20 MiB cap) by saveInboundAttachment, so the pre-check must
+			// use the doc cap for it too — otherwise a 21–25 MiB SVG streams ~20 MiB before failing.
+			const contentType = file.content_type ?? "";
+			const cap =
+				contentType.startsWith("image/") && contentType !== "image/svg+xml"
+					? MAX_INBOUND_IMAGE_BYTES
+					: MAX_INBOUND_DOC_BYTES;
 			if (file.size > cap) {
 				deps.log.warn("attachment_too_large", { ...where, size: file.size, max: cap });
 				return `[첨부 실패: ${oneLine(file.filename, 120)} — too_large (${file.size} > ${cap} bytes)]`;
