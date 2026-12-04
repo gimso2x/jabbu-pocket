@@ -178,7 +178,7 @@
 	"src/ops/cost-cap.ts": 263,
 	"src/ops/deps.ts": 146,
 	"src/ops/freeze.ts": 139,
-	"src/ops/gates.ts": 628,
+	"src/ops/gates.ts": 607,
 	"src/ops/gc.ts": 171,
 	"src/ops/herdr-health.ts": 87,
 	"src/ops/host-resources.ts": 160,
