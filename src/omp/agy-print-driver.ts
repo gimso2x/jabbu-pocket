@@ -332,7 +332,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		const succeeded = str(result.status) === "SUCCESS";
 		const error = str(result.error) ?? `agy turn failed (${str(result.status) ?? "?"})`;
 		const text = str(result.response) || turn.text;
-		const quota = Quota.resultQuotaDetail(succeeded, error, text);
+		const quota = Quota.resultQuotaDetail(succeeded, error, text, turn.hadToolCall);
 		if (quota !== undefined) return void this.#rateLimited(child, turn, quota);
 		const { model } = this.#options;
 		const entries = this.#entries.entries;
