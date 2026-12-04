@@ -1,6 +1,6 @@
 import { isAutonomousRow } from "../core/mailbox";
 import { collectGates, type GateState, gateOptionsFromConfig } from "../ops/gates";
-import { HeartbeatObserver } from "../ops/heartbeat-clock";
+import { HeartbeatObserver, JumpGuardedClock } from "../ops/heartbeat-clock";
 import { redact } from "../redact";
 import type { InboundRow } from "../store/db-rows";
 import {
@@ -27,6 +27,7 @@ export class GateSweep {
 	/** Gates whose recovery the owner was already told for the current open period (one recovery per alerted open). */
 	readonly #closeTold = new Set<string>();
 	readonly #heartbeatObserver = new HeartbeatObserver();
+	readonly #jumpGuarded = new JumpGuardedClock();
 	#lastGateSweepMono = Number.NEGATIVE_INFINITY;
 
 	constructor(ctx: DaemonContext) {
@@ -52,6 +53,7 @@ export class GateSweep {
 		for (const gate of collectGates({
 			homeDir: this.#ctx.options.config.homeDir,
 			now,
+			windowNow: this.#jumpGuarded.effectiveNow(now, () => mono),
 			...gateOptionsFromConfig(this.#ctx.options.config),
 			heartbeatObserver: this.#heartbeatObserver,
 			monoNow: mono,
@@ -162,17 +164,12 @@ export class PendingDispatchSweep {
 		for (const originKey of new Set(stale.map((row) => row.originKey))) {
 			if (router.mailbox(originKey).state.busy) continue;
 			// A paused lane or [TASK] (or one blocked on the owner or quota recovery) holds its rows on purpose.
-			if (
-				store.getLaneByOrigin(originKey)?.status === "paused" ||
-				taskHeld(store.tasks, originKey, true) ||
-				this.#ctx.isQuotaHeld?.(originKey) === true
-			)
-				continue;
+			const lanePaused = store.getLaneByOrigin(originKey)?.status === "paused";
+			if (lanePaused || taskHeld(store.tasks, originKey, true) || this.#ctx.isQuotaHeld?.(originKey) === true) continue;
 			const previous = this.#pendingRetries.get(originKey);
 			if (previous !== undefined && now - previous.at < interval) continue;
-			const oldest = stale
-				.filter((row) => row.originKey === originKey)
-				.reduce((a, b) => (a.createdAt <= b.createdAt ? a : b));
+			const rows = stale.filter((row) => row.originKey === originKey);
+			const oldest = rows.reduce((a, b) => (a.createdAt <= b.createdAt ? a : b));
 			const state = previous ?? { at: now, oldestId: "", failures: 0, sign: "" };
 			state.at = now;
 			state.oldestId = oldest.platformMessageId;
