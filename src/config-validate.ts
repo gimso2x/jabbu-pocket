@@ -28,7 +28,7 @@ export class ConfigError extends Error {
 	}
 }
 
-/** `taskAutoLand.review.timeoutMs`: default and upper bound of one lane review run. */
+/** `taskAutoLand.review.timeoutMs`: upper bound of one lane review run. */
 export const LANE_REVIEW_TIMEOUT_MAX_MS = 1_800_000;
 
 export interface ConfigWarning {
