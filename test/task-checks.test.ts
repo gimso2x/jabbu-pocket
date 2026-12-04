@@ -20,11 +20,13 @@ import {
 import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
 import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
 import { buildReachedCard } from "../src/tasks/notify";
+import { remoteReadArgv } from "../src/tasks/remote-file-io";
 import { CHECK_JOB_TIMEOUT_MS, CHECK_TIMEOUT_MS, JOB_TIMEOUT_DETAIL, type SignalCheck } from "../src/tasks/signals";
 import { blockedChecksPassHead, TaskSweeper } from "../src/tasks/sweeper";
 import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
+import { unquoteRemote } from "./helpers/ssh-words";
 
 const T0 = Date.parse("2026-11-04T01:00:00Z");
 /** The sweeper's in-memory check results; a fresh one per evaluation unless a test shares it. */
@@ -666,7 +668,10 @@ describe("host runCheck / headOf", () => {
 			},
 		]);
 		expect(result).toEqual({ code: 0, output: " 0 fail\n", timedOut: false });
-		const down = createTaskHostOps({ sshTarget: "wsl", run: recorder({ code: 255, stderr: "no route" }).run });
+		const down = createTaskHostOps({
+			sshTarget: "wsl",
+			run: recorder({ code: 255, stderr: "ssh: connect to host wsl port 22: No route to host" }).run,
+		});
 		await expect(down.runCheck({ worktree: "/r/wt", argv: ["true"], timeoutMs: 1 })).rejects.toThrow(
 			"host unreachable",
 		);
@@ -676,15 +681,14 @@ describe("host runCheck / headOf", () => {
 
 	test("readBytes over ssh reads base64 and returns the file's exact bytes; a failed read is a missing file", async () => {
 		const bytes = Buffer.from([0x00, 0xff, 0xfe, 0x80, 0x41, 0x0a]);
-		const { calls, run } = recorder({ stdout: `${bytes.toString("base64")}\n` });
+		const { calls, run } = recorder({ stdout: `OK ${bytes.toString("base64")}\n` });
 		const ops = createTaskHostOps({ sshTarget: "wsl", run });
 		expect(await ops.readBytes("/r/wt/bin.dat")).toEqual({ ok: true, value: bytes });
-		// The symlink guard runs first; the read itself is the second call.
-		expect(calls[0]?.cmd.slice(-4)).toEqual(["test", "!", "-L", "/r/wt/bin.dat"]);
-		expect(calls[1]?.cmd.slice(-4)).toEqual(["--", "wsl", "base64", "/r/wt/bin.dat"]);
+		// The read is one atomic ssh step: no separate symlink guard runs first.
+		expect(calls).toHaveLength(1);
+		expect(calls[0]?.cmd.slice(7)).toEqual(remoteReadArgv("/r/wt/bin.dat"));
 		const missingRun: ProcessRunner = async (cmd) => {
-			if (cmd.includes("base64")) return { code: 1, stdout: "", timedOut: false };
-			if (cmd.includes("'test'")) return { code: 1, stdout: "", timedOut: false };
+			if (cmd.includes("python3")) return { code: 0, stdout: "MISSING\n", timedOut: false };
 			return { code: 0, stdout: "", timedOut: false };
 		};
 		const missing = createTaskHostOps({ sshTarget: "wsl", run: missingRun });
@@ -1042,13 +1046,12 @@ describe("diff integrity of the task branch", () => {
 			].join("\n");
 			const run: ProcessRunner = async (cmd) => {
 				if (cmd.includes("'diff'")) return { code: 0, stdout: removal, timedOut: false };
-				// The symlink guard (`test ! -L`) answers "not a link" for every remote read.
-				if (cmd.includes("test") && cmd.includes("-L")) return { code: 0, stdout: "", timedOut: false };
-				if (cmd.at(-2) === "cat") {
-					const text = remoteFiles[cmd.at(-1) ?? ""];
+				// The single-step python read answers `OK <base64>` or `MISSING` for every remote read.
+				if (cmd.includes("python3")) {
+					const text = remoteFiles[unquoteRemote(cmd.at(-1) ?? "")];
 					return text === undefined
-						? { code: 1, stdout: "", timedOut: false }
-						: { code: 0, stdout: text, timedOut: false };
+						? { code: 0, stdout: "MISSING\n", timedOut: false }
+						: { code: 0, stdout: `OK ${Buffer.from(text, "utf8").toString("base64")}\n`, timedOut: false };
 				}
 				return { code: 1, stdout: "", timedOut: false };
 			};

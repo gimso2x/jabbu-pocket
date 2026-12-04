@@ -156,6 +156,11 @@ export function herdrSshArgv(sshTarget: string, bin: string, args: string[]): st
 	return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", sshTarget, ...remote];
 }
 
+/** `stderr` that reads like ssh's own failure (connection/auth), not the remote command's output: only then is a 255 an ssh failure. The remote command's stderr shares the stream, so this is a heuristic. */
+const SSH_ERROR_PATTERN =
+	/ssh: |Could not resolve hostname|Connection (refused|timed out|reset|closed)|Permission denied \(|No route to host|kex_exchange_identification|ssh_dispatch_run_fatal|Connection to .* closed/i;
+export const isSshErrorText = (stderr: string | undefined): boolean =>
+	stderr !== undefined && SSH_ERROR_PATTERN.test(stderr);
 /** Local herdr binary (config `herdr.bin`); restart-bound, so the daemon sets it once at start. */
 let localHerdrBin: string | undefined;
 
