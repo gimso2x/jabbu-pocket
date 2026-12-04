@@ -90,27 +90,27 @@ export function ompPrintArgs(
 	];
 }
 
+export function printResult({ stdout, stderr, code, timedOut }: RunProcessResult, maxChars: number): OmpPrintResult {
+	const text = redactThenClip(stdout.trim(), maxChars); // masked before the cap: a straddling secret would leave a fragment
+	const said = redactThenClip(stderr?.trim().split("\n").at(-1) ?? "", 160);
+	return {
+		ok: !timedOut && code === 0,
+		output: `${text}${timedOut ? "\n\n[시간 초과로 중단됨 — 출력 일부만 수집]" : ""}`.trim() || "(빈 출력)",
+		code,
+		timedOut,
+		...(code === 0 ? {} : { failure: `종료 코드 ${code ?? "없음"}${said === "" ? "" : `: ${said}`}` }),
+	};
+}
+
 /** `omp -p … -- <task>`: one-shot agent run for simple tasks. The task comes last after `--`, so a task starting with `-` is the prompt, never an omp flag. Output is capped; timeout kills the process tree. */
 export async function runOmpPrint(options: OmpPrintOptions): Promise<OmpPrintResult> {
-	const maxChars = options.maxChars ?? 8_000;
 	const result = await (options.run ?? realProcessRunner)([...ompPrintArgs(options), "--", options.task], {
 		cwd: options.cwd,
 		timeoutMs: options.timeoutMs ?? 600_000,
 		env: { ...withOmpProfile(dispatchEnv(options.inheritedEnv ?? process.env), options.ompProfile), ...options.env },
 		...(options.signal === undefined ? {} : { signal: options.signal }),
 	});
-	const suffix = result.timedOut ? "\n\n[시간 초과로 중단됨 — 출력 일부만 수집]" : "";
-	// Masked before the cap: a secret straddling the cap would otherwise leave a fragment the shapes no longer match.
-	const output = `${redactThenClip(result.stdout.trim(), maxChars)}${suffix}`.trim();
-	const said = redactThenClip(result.stderr?.trim().split("\n").at(-1) ?? "", 160);
-	const failure = `종료 코드 ${result.code ?? "없음"}${said === "" ? "" : `: ${said}`}`;
-	return {
-		ok: !result.timedOut && result.code === 0,
-		output: output === "" ? "(빈 출력)" : output,
-		code: result.code,
-		timedOut: result.timedOut,
-		...(result.code === 0 ? {} : { failure }),
-	};
+	return printResult(result, options.maxChars ?? 8_000);
 }
 
 export interface HerdrRunnerOptions {

@@ -3,9 +3,8 @@ import { existsSync } from "node:fs";
 import { dispatchEnv, type ProcessRunner, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
 import type { GitRunner } from "../lanes/verify";
 import { redactThenClip } from "../redact";
-import { sshCommand } from "./host";
+import { FULL_HASH, sshCommand } from "./host";
 
-const FULL_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const GIT_TIMEOUT_MS = 60_000;
 const CLEANUP_TIMEOUT_MS = 20_000;
 

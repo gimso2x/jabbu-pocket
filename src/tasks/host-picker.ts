@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { cpus, loadavg } from "node:os";
 import { dirname } from "node:path";
-import type { DispatchHostConfig, DispatchPoolConfig } from "../config-dispatch-hosts";
+import { type DispatchHostConfig, type DispatchPoolConfig, trimTrailing } from "../config-dispatch-hosts";
 import type { LaneLandRepoConfig } from "../config-validate";
 import type { ProcessRunner } from "../dispatch/omp";
 import {
@@ -27,8 +27,6 @@ import { startCapacity } from "../ops/start-capacity";
 import { isSshOmpHost } from "./ssh-omp-runtime";
 
 export const DEFAULT_LOCAL_PENALTY = 20;
-
-const trimTrailing = (path: string): string => path.replace(/(?<=.)\/+$/, "");
 
 /** Resolves a local repo path to the target host's checkout (`entry.repos` first, `lanes.land.*.remotes` fallback). */
 export function resolveRemoteRepo(
@@ -147,7 +145,7 @@ export type PickTaskHostResult =
 			fallback: { host: string | null; repo: string };
 	  };
 
-function evaluateRemote(
+export function evaluateRemote(
 	host: string,
 	entry: DispatchHostConfig,
 	repo: string,
@@ -237,7 +235,7 @@ function evaluateRemote(
 	};
 }
 
-function compareCandidates(a: CandidateEval, b: CandidateEval): number {
+export function compareCandidates(a: CandidateEval, b: CandidateEval): number {
 	return (
 		(b.score ?? Number.NEGATIVE_INFINITY) - (a.score ?? Number.NEGATIVE_INFINITY) ||
 		b.weight - a.weight ||
@@ -245,6 +243,35 @@ function compareCandidates(a: CandidateEval, b: CandidateEval): number {
 		(b.freeMemGiB ?? Number.NEGATIVE_INFINITY) - (a.freeMemGiB ?? Number.NEGATIVE_INFINITY) ||
 		a.host.localeCompare(b.host)
 	);
+}
+
+export function evaluateLocal(
+	input: Pick<PickTaskHostInput, "hostLoad" | "diskHeadroom" | "hostSessions" | "localActiveWorkers">,
+	diskPath: string,
+	localPenalty: number,
+	repo: string,
+): CandidateEval {
+	const cap = startCapacity(input.hostLoad, [(input.diskHeadroom ?? diskHeadroom)(diskPath)], input.hostSessions);
+	const freeMemGiB = localFreeMemGiB(input.hostLoad);
+	const activeWorkers = input.localActiveWorkers ?? 0;
+	return {
+		host: "local",
+		passed: cap.refusals.length === 0,
+		score: scoreHost({
+			freeMemGiB: freeMemGiB ?? 0,
+			activeWorkers,
+			load15: (input.hostLoad?.loadavg ?? loadavg)()[2] ?? 0,
+			cpus: Math.max(1, (input.hostLoad?.cpuCount ?? (() => cpus().length))()),
+			weight: 0,
+			isLocal: true,
+			localPenalty,
+		}),
+		weight: 0,
+		activeWorkers,
+		freeMemGiB,
+		repo,
+		...(cap.refusals.length === 0 ? {} : { reason: `local: ${cap.refusals.join("; ")}` }),
+	};
 }
 
 /**
@@ -340,30 +367,7 @@ export async function pickTaskHost(input: PickTaskHostInput): Promise<PickTaskHo
 			reason: "local: 로컬 워커 런타임 없음",
 		});
 	} else {
-		const disk = (input.diskHeadroom ?? diskHeadroom)(dirname(specRepo));
-		const cap = startCapacity(input.hostLoad, [disk], input.hostSessions);
-		const freeMemGiB = localFreeMemGiB(input.hostLoad);
-		const l15 = (input.hostLoad?.loadavg ?? loadavg)()[2] ?? 0;
-		const cpuCount = Math.max(1, (input.hostLoad?.cpuCount ?? (() => cpus().length))());
-		const localScore = scoreHost({
-			freeMemGiB: freeMemGiB ?? 0,
-			activeWorkers: localActive,
-			load15: l15,
-			cpus: cpuCount,
-			weight: 0,
-			isLocal: true,
-			localPenalty,
-		});
-		candidates.push({
-			host: "local",
-			passed: cap.refusals.length === 0,
-			score: localScore,
-			weight: 0,
-			activeWorkers: localActive,
-			freeMemGiB,
-			repo: specRepo,
-			...(cap.refusals.length === 0 ? {} : { reason: `local: ${cap.refusals.join("; ")}` }),
-		});
+		candidates.push(evaluateLocal(input, dirname(specRepo), localPenalty, specRepo));
 	}
 
 	const passing = candidates.filter((candidate) => candidate.passed).sort(compareCandidates);

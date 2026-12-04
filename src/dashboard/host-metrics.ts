@@ -150,7 +150,31 @@ const cache = sectionCache<HostMetricsInfo>(HOST_METRICS_TTL_MS);
 /** Test seam: the module-level cache (shared TTL, real clock) would carry one test's metrics into the next, so tests drop it. */
 export const clearHostMetricsCache = (): void => cache.clear();
 
-const round2 = (n: number): number => Math.round(n * 100) / 100;
+export const round2 = (n: number): number => Math.round(n * 100) / 100;
+
+/** Reads memory/swap from `/proc/meminfo` (skipped on win32), falling back to `os.totalmem/freemem`. */
+export function readMeminfo(opts?: HostMetricsOptions): NonNullable<ReturnType<typeof parseMeminfo>> {
+	let mem: ReturnType<typeof parseMeminfo>;
+	if ((opts?.platform ?? process.platform) !== "win32") {
+		try {
+			mem = parseMeminfo(readFileSync(opts?.meminfoPath ?? "/proc/meminfo", "utf8"));
+		} catch {
+			mem = undefined;
+		}
+	}
+	if (mem !== undefined) return mem;
+	const tot = Math.max(1024, opts?.totalmem ? opts.totalmem() : totalmem());
+	const free = Math.min(tot, Math.max(0, opts?.freemem ? opts.freemem() : freemem()));
+	const memAvailPct = Math.min(100, Math.max(0, Math.round((free / tot) * 100)));
+	return {
+		memTotalMb: Math.round(tot / 1_048_576),
+		memAvailMb: Math.round(free / 1_048_576),
+		memUsedPct: 100 - memAvailPct,
+		memAvailPct,
+		swapTotalMb: 0,
+		swapUsedMb: 0,
+	};
+}
 
 /** Reads CPU load, memory/swap/pressure, and browser process RSS on the local host (30s cache). Never throws. */
 export function readHostMetrics(
@@ -165,27 +189,7 @@ export function readHostMetrics(
 		const [l1 = 0, l5 = 0, l15 = 0] = opts?.loadavg ? opts.loadavg() : loadavg();
 		const cpuPct = Math.min(999, Math.max(0, Math.round((l1 / cpuCores) * 100)));
 
-		let mem: ReturnType<typeof parseMeminfo>;
-		if (platform !== "win32") {
-			try {
-				mem = parseMeminfo(readFileSync(opts?.meminfoPath ?? "/proc/meminfo", "utf8"));
-			} catch {
-				mem = undefined;
-			}
-		}
-		if (mem === undefined) {
-			const tot = Math.max(1024, opts?.totalmem ? opts.totalmem() : totalmem());
-			const free = Math.min(tot, Math.max(0, opts?.freemem ? opts.freemem() : freemem()));
-			const memAvailPct = Math.min(100, Math.max(0, Math.round((free / tot) * 100)));
-			mem = {
-				memTotalMb: Math.round(tot / 1_048_576),
-				memAvailMb: Math.round(free / 1_048_576),
-				memUsedPct: 100 - memAvailPct,
-				memAvailPct,
-				swapTotalMb: 0,
-				swapUsedMb: 0,
-			};
-		}
+		const mem = readMeminfo(opts);
 
 		let pressure: HostMetricsInfo["pressure"];
 		if (platform !== "win32") {

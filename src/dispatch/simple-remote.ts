@@ -1,43 +1,34 @@
 import { readFileSync } from "node:fs";
-import { cpus, loadavg } from "node:os";
-import type { DispatchHostConfig, DispatchPoolConfig } from "../config-dispatch-hosts";
-import {
-	DISK_MIN_FREE_RATIO,
-	type DiskView,
-	diskHeadroom,
-	type HostLoadReader,
-	START_MEM_AVAILABLE_MIN_RATIO,
-} from "../ops/host-resources";
+import { type DispatchHostConfig, type DispatchPoolConfig, trimTrailing } from "../config-dispatch-hosts";
+import type { DiskView, HostLoadReader } from "../ops/host-resources";
 import type { SessionCeilingGate } from "../ops/host-sessions";
 import {
-	DEFAULT_MAX_WORKERS,
-	DEFAULT_MIN_FREE_DISK_GIB,
-	DEFAULT_MIN_FREE_MEM_GIB,
 	DEFAULT_PROBE_TIMEOUT_MS,
 	DEFAULT_PROBE_TTL_MS,
 	defaultRemoteProbeCache,
-	GIB,
-	type RemoteHostProbe,
 	type RemoteProbeCache,
 } from "../ops/remote-capacity";
-import { startCapacity } from "../ops/start-capacity";
-import { redactThenClip } from "../redact";
-import { sshCommand } from "../tasks/host";
-import { DEFAULT_LOCAL_PENALTY, localFreeMemGiB, scoreHost } from "../tasks/host-picker";
+import { SSH_FAILURE, sshCommand } from "../tasks/host";
+import {
+	type CandidateEval,
+	compareCandidates,
+	DEFAULT_LOCAL_PENALTY,
+	evaluateLocal,
+	evaluateRemote,
+} from "../tasks/host-picker";
 import { isSshOmpHost } from "../tasks/ssh-omp-runtime";
 import {
 	dispatchEnv,
 	type OmpPrintOptions,
 	type OmpPrintResult,
 	ompPrintArgs,
+	printResult,
 	realProcessRunner,
 	remoteShellQuote,
 	runOmpPrint,
 } from "./omp";
 
-const SSH_FAILURE = 255;
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const trimTrailing = (path: string): string => path.replace(/(?<=.)\/+$/, "");
 
 export interface SimpleOffloadContext {
 	originKey: string;
@@ -58,16 +49,6 @@ export interface SimpleOffloadContext {
 	};
 }
 
-interface SimpleCandidate {
-	host: string;
-	isLocal: boolean;
-	entry?: DispatchHostConfig;
-	score: number;
-	weight: number;
-	activeWorkers: number;
-	freeMemGiB: number | null;
-}
-
 /** Returns true when `task` explicitly mentions the local `workspaceDir` or `homeDir` path. */
 export function referencesLocalWorkspace(task: string, workspaceDir: string, homeDir: string): boolean {
 	for (const raw of [workspaceDir, homeDir]) {
@@ -75,31 +56,6 @@ export function referencesLocalWorkspace(task: string, workspaceDir: string, hom
 		if (dir !== "" && task.includes(dir)) return true;
 	}
 	return false;
-}
-
-function remotePasses(entry: DispatchHostConfig, probe: RemoteHostProbe | undefined): boolean {
-	if (probe === undefined || !probe.reachable || probe.freeMemBytes === null || probe.freeMemRatio === null) {
-		return false;
-	}
-	const freeMemGiB = probe.freeMemBytes / GIB;
-	const freeDiskGiB = probe.freeDiskBytes === null ? null : probe.freeDiskBytes / GIB;
-	const maxWorkers = entry.pool?.maxWorkers ?? DEFAULT_MAX_WORKERS;
-	const minFreeMemGiB = entry.pool?.minFreeMemGiB ?? DEFAULT_MIN_FREE_MEM_GIB;
-	const minFreeDiskGiB = entry.pool?.minFreeDiskGiB ?? DEFAULT_MIN_FREE_DISK_GIB;
-	if (freeMemGiB < minFreeMemGiB || probe.freeMemRatio < START_MEM_AVAILABLE_MIN_RATIO) return false;
-	if (freeDiskGiB !== null && freeDiskGiB < minFreeDiskGiB) return false;
-	if (probe.freeDiskRatio !== null && probe.freeDiskRatio < DISK_MIN_FREE_RATIO) return false;
-	return probe.activeWorkers < maxWorkers;
-}
-
-function compareCandidates(a: SimpleCandidate, b: SimpleCandidate): number {
-	return (
-		b.score - a.score ||
-		b.weight - a.weight ||
-		a.activeWorkers - b.activeWorkers ||
-		(b.freeMemGiB ?? Number.NEGATIVE_INFINITY) - (a.freeMemGiB ?? Number.NEGATIVE_INFINITY) ||
-		a.host.localeCompare(b.host)
-	);
 }
 
 async function pickSimpleHost(
@@ -131,60 +87,19 @@ async function pickSimpleHost(
 	);
 
 	const localPenalty = pool.localPenalty ?? DEFAULT_LOCAL_PENALTY;
-	const candidates: SimpleCandidate[] = [];
+	const candidates: { eval: CandidateEval; entry?: DispatchHostConfig }[] = [];
 	for (const [host, entry] of remoteEntries) {
-		const probe = probes.get(host);
-		if (!remotePasses(entry, probe) || probe === undefined || probe.freeMemBytes === null) continue;
-		const freeMemGiB = probe.freeMemBytes / GIB;
-		const weight = entry.pool?.weight ?? 0;
-		candidates.push({
-			host,
-			isLocal: false,
-			entry,
-			weight,
-			activeWorkers: probe.activeWorkers,
-			freeMemGiB,
-			score: scoreHost({
-				freeMemGiB,
-				activeWorkers: probe.activeWorkers,
-				load15: probe.load15 ?? 0,
-				cpus: probe.cpus ?? 1,
-				weight,
-				isLocal: false,
-				localPenalty,
-			}),
-		});
+		const { eval: remote } = evaluateRemote(host, entry, "", probes.get(host), localPenalty);
+		if (remote.passed) candidates.push({ eval: remote, entry });
 	}
 	if (candidates.length === 0) return null;
 
-	const disk = (ctx.diskHeadroom ?? diskHeadroom)(ctx.workspaceDir);
-	const cap = startCapacity(ctx.hostLoad, [disk], ctx.hostSessions);
-	if (cap.refusals.length === 0) {
-		const freeMemGiB = localFreeMemGiB(ctx.hostLoad);
-		const localActive = ctx.localActiveWorkers ?? 0;
-		const l15 = (ctx.hostLoad?.loadavg ?? loadavg)()[2] ?? 0;
-		const cpuCount = Math.max(1, (ctx.hostLoad?.cpuCount ?? (() => cpus().length))());
-		candidates.push({
-			host: "local",
-			isLocal: true,
-			weight: 0,
-			activeWorkers: localActive,
-			freeMemGiB,
-			score: scoreHost({
-				freeMemGiB: freeMemGiB ?? 0,
-				activeWorkers: localActive,
-				load15: l15,
-				cpus: cpuCount,
-				weight: 0,
-				isLocal: true,
-				localPenalty,
-			}),
-		});
-	}
+	const local = evaluateLocal(ctx, ctx.workspaceDir, localPenalty, "");
+	if (local.passed) candidates.push({ eval: local });
 
-	const winner = candidates.sort(compareCandidates)[0];
-	if (winner === undefined || winner.isLocal || winner.entry === undefined) return null;
-	return { host: winner.host, entry: winner.entry, score: winner.score };
+	const winner = candidates.sort((a, b) => compareCandidates(a.eval, b.eval))[0];
+	if (winner?.entry === undefined) return null;
+	return { host: winner.eval.host, entry: winner.entry, score: winner.eval.score as number };
 }
 
 function buildRemotePrintScript(
@@ -274,18 +189,7 @@ async function runRemoteOmpPrint(entry: DispatchHostConfig, options: OmpPrintOpt
 			...(options.signal === undefined ? {} : { signal: options.signal }),
 		},
 	);
-	const maxChars = options.maxChars ?? 8_000;
-	const suffix = result.timedOut ? "\n\n[시간 초과로 중단됨 — 출력 일부만 수집]" : "";
-	const output = `${redactThenClip(result.stdout.trim(), maxChars)}${suffix}`.trim();
-	const said = redactThenClip(result.stderr?.trim().split("\n").at(-1) ?? "", 160);
-	const failure = `종료 코드 ${result.code ?? "없음"}${said === "" ? "" : `: ${said}`}`;
-	return {
-		ok: !result.timedOut && result.code === 0,
-		output: output === "" ? "(빈 출력)" : output,
-		code: result.code,
-		timedOut: result.timedOut,
-		...(result.code === 0 ? {} : { failure }),
-	};
+	return printResult(result, options.maxChars ?? 8_000);
 }
 
 /**
