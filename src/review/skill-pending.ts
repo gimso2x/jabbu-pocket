@@ -4,8 +4,10 @@ import type { SkillProposal } from "./skills";
 
 /**
  * Writes pending proposals as JSON files (mode 600) under `<home>/skills-pending/`. A proposal whose name is
- * already pending from an earlier batch (denied, never installed) is not written again: the existing path is
- * returned instead, so a repeated `!distill` cannot stack duplicate pending files and approval cards for it.
+ * already pending from an earlier batch (denied, never installed) is not written again as a new file: the existing
+ * path is returned instead, so a repeated `!distill` cannot stack duplicate pending files and approval cards for
+ * it — but the existing file is refreshed with the new proposal content, so the card and the file it points to
+ * never disagree.
  */
 export function savePendingProposals(homeDir: string, proposals: SkillProposal[], now: number): string[] {
 	const dir = join(homeDir, "skills-pending");
@@ -28,6 +30,9 @@ export function savePendingProposals(homeDir: string, proposals: SkillProposal[]
 	for (const proposal of proposals) {
 		const existing = pendingByName.get(proposal.name);
 		if (existing !== undefined) {
+			// Same path, new content: the pending file is "the latest proposal of this name", not a snapshot
+			// of the first one. Mode stays 0o600; no new file is created.
+			writeFileSync(existing, `${JSON.stringify(proposal, null, 2)}\n`, { mode: 0o600 });
 			paths.push(existing);
 			continue;
 		}

@@ -194,7 +194,10 @@ export async function runSkillReview(
 	const timeoutMs = options.timeoutMs ?? 5 * 60_000;
 	// A notify that must never turn a review's outcome into a thrown error: when the adapter is down, the
 	// announcement is swallowed here instead of failing a review that already ended (or never started).
-	const notifyQuiet = (text: string): Promise<void> => deps.notify(text).catch(() => undefined);
+	const notifyQuiet = (text: string): Promise<void> =>
+		deps.notify(text).catch((error) => {
+			deps.log.warn("skill_review_notify_failed", { error: String(error) });
+		});
 	let final: OmpFinal | undefined;
 	try {
 		await driver.start();

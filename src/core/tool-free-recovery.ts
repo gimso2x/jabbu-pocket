@@ -3,6 +3,7 @@ import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from
 import { isTaskOrigin } from "../lanes/status";
 import type { Logger } from "../log";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
+import { untagCursor } from "../omp/agy-fallback-parts";
 import { entryText, type OmpEntry } from "../omp/driver";
 import { isRecord } from "../omp/type-guards";
 import { readSessionTailLinesSync } from "../ops/session-tail";
@@ -52,7 +53,8 @@ export function readSessionEntriesSince(sessionFile: string, since?: string | nu
 	if (statSync(sessionFile, { throwIfNoEntry: false })?.isFile() !== true) return undefined;
 	let lines: string[];
 	if (typeof since === "string" && since !== "") {
-		const tail = readSessionTailLinesSync(sessionFile, since);
+		// The fallback wrapper tags the cursor with its side (`fallback:<id>`); the file holds the bare id.
+		const tail = readSessionTailLinesSync(sessionFile, untagCursor(since)?.id ?? since);
 		if (!tail.found) return undefined;
 		lines = tail.lines.slice(1); // 커서 줄 자체는 제외한다
 	} else {

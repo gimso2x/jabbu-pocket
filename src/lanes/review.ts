@@ -2,9 +2,10 @@ import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type OmpPrintOptions, ompPrintArgs, type ProcessRunner, runOmpPrint } from "../dispatch/omp";
 import type { Logger } from "../log";
-import { byteLength, redact, truncateUtf8 } from "../redact";
+import { byteLength, redact } from "../redact";
 import type { TaskCheck } from "../tasks/checker";
 import type { AcceptanceItem } from "../tasks/docs";
+import { clipGateSections, diffCutNote, showDiff } from "./gate-sections";
 import { argvForReceipt, overlayHash, receiptRuntime } from "./runtime";
 import type { LaneReview, LaneRow, ReceiptRuntime } from "./status";
 import { defaultGit, type GitRunner } from "./verify";
@@ -192,9 +193,8 @@ export function buildReviewPrompt(input: { lane: LaneRow; diff: string; diffPath
 function reviewPrompt(input: { subject: GateSubject; diff: string; diffPath: string }): string {
 	const { subject, diff, diffPath } = input;
 	const sha = subject.sha === "" ? "?" : subject.sha;
-	const acceptance = subject.acceptance.map((item) => `- ${item.id}: ${item.text}`);
+	const { brief, acceptance, claim } = clipGateSections(subject);
 	const checks = checkLines(subject.checks);
-	const claim = subject.claim;
 	const worktree = subject.worktree ?? "?";
 	const head = [
 		"너는 이 변경을 처음 보는 독립 리뷰어다. 파일을 고치지 말고 읽기만 한다.",
@@ -211,10 +211,10 @@ function reviewPrompt(input: { subject: GateSubject; diff: string; diffPath: str
 		REVIEW_SECTIONS.spec,
 		`제목: ${subject.title}`,
 		"",
-		subject.brief === undefined ? "(브리프 없음)" : subject.brief,
+		brief,
 		"",
 		"수락기준:",
-		...(acceptance.length === 0 ? ["(없음)"] : acceptance),
+		...acceptance,
 		"",
 		REVIEW_SECTIONS.diff,
 		`기준: git merge-base ${subject.baseBranch ?? "?"} ${sha} .. ${sha}`,
@@ -225,14 +225,12 @@ function reviewPrompt(input: { subject: GateSubject; diff: string; diffPath: str
 		...(checks.length === 0 ? ["(재실행 검사 없음)"] : checks),
 		"",
 		REVIEW_SECTIONS.claim,
-		claim === undefined ? "(보고 없음)" : redact(`${claim.commit}: ${claim.summary}`),
+		claim,
 	].join("\n");
-	const longer = `\n\n(diff가 길어 여기서 잘랐다. 나머지는 이 파일을 read로 읽어라: ${diffPath})`;
-	let shown = diff.slice(0, REVIEW_DIFF_PROMPT_MAX);
 	// Multi-byte text can push 60000 characters past the argv limit: cut the diff further, never the other sections.
+	const longer = diffCutNote(diffPath);
 	const room = REVIEW_PROMPT_BYTES_MAX - byteLength(`${head}\n\`\`\`diff\n\n\`\`\`${longer}${tail}`);
-	shown = truncateUtf8(shown, room);
-	const note = shown.length < diff.length ? longer : "";
+	const { shown, note } = showDiff(diff, diffPath, room, REVIEW_DIFF_PROMPT_MAX);
 	return `${head}\n\`\`\`diff\n${shown}\n\`\`\`${note}${tail}`;
 }
 

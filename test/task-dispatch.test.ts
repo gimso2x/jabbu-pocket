@@ -1072,20 +1072,24 @@ describe("worker omp arguments (workerOmpArgs, dispatchHosts.<h>.ompArgs)", () =
 		"60000",
 	];
 	const PREWALK = ["--prewalk"];
+	/** A [TASK] agent start now also carries the worker floors after `--` (r51 P-F1); a plain dispatch does not. */
+	const TASK_START = [...BASE_START, "--", "--append-system-prompt", expect.stringContaining("# jabbu 워커 안내")];
 
-	test("no keys: every start path sends the plain agent start, no `--`", async () => {
+	test("no keys: a [TASK] start carries only the floors after `--`; a plain dispatch stays bare", async () => {
 		const h = harness();
 		await call(h, { taskSpec: GOOD_SPEC, task: "go" });
 		h.agents.clear();
 		await call(h, { taskSpec: { id: "T-20261026-01" } });
 		await call(h, { host: "wsl", name: "remote1", task: "원격 일" });
-		expect(starts(h)).toEqual([BASE_START, BASE_START, [...BASE_START.slice(0, 3), "remote1", ...BASE_START.slice(4)]]);
+		expect(starts(h)).toEqual([TASK_START, TASK_START, [...BASE_START.slice(0, 3), "remote1", ...BASE_START.slice(4)]]);
 	});
 
 	test("[TASK] local start: workerOmpArgs go after `--` at the end of agent start", async () => {
 		const h = harness({ workerOmpArgs: PREWALK });
 		await call(h, { taskSpec: GOOD_SPEC, task: "go" });
-		expect(starts(h)).toEqual([[...BASE_START, "--", "--prewalk"]]);
+		expect(starts(h)).toEqual([
+			[...BASE_START, "--", "--prewalk", "--append-system-prompt", expect.stringContaining("# jabbu 워커 안내")],
+		]);
 	});
 
 	test("[TASK] resume of a dead local agent restarts it with workerOmpArgs", async () => {
@@ -1096,7 +1100,9 @@ describe("worker omp arguments (workerOmpArgs, dispatchHosts.<h>.ompArgs)", () =
 		expect(await call(h, { taskSpec: { id: "T-20261026-01" } })).toContain(
 			"같은 워크트리에서 새 에이전트를 시작했습니다",
 		);
-		expect(starts(h)).toEqual([[...BASE_START, "--", "--prewalk"]]);
+		expect(starts(h)).toEqual([
+			[...BASE_START, "--", "--prewalk", "--append-system-prompt", expect.stringContaining("# jabbu 워커 안내")],
+		]);
 	});
 
 	test("remote starts never inherit workerOmpArgs (TASK start, TASK resume, jabbu_dispatch host)", async () => {
@@ -1107,8 +1113,14 @@ describe("worker omp arguments (workerOmpArgs, dispatchHosts.<h>.ompArgs)", () =
 		await call(h, { host: "wsl", name: "remote1", task: "원격 일" });
 		const remote = h.herdr.filter((cmd) => cmd[0] === "ssh").map(words);
 		expect(starts(h)).toHaveLength(3);
-		expect(starts(h).every((args) => args.at(-1) === "60000")).toBe(true);
-		expect(remote.some((args) => args.includes("--prewalk") || args.includes("--"))).toBe(false);
+		// The two [TASK] starts end with the floors flag; the plain dispatch keeps the plain start.
+		expect(
+			starts(h)
+				.slice(0, 2)
+				.every((args) => args.includes("--append-system-prompt")),
+		).toBe(true);
+		expect(starts(h)[2]?.at(-1)).toBe("60000");
+		expect(remote.some((args) => args.includes("--prewalk"))).toBe(false);
 	});
 
 	test("the host's ompArgs reach its remote starts (TASK start, TASK resume, jabbu_dispatch host)", async () => {
@@ -1117,15 +1129,25 @@ describe("worker omp arguments (workerOmpArgs, dispatchHosts.<h>.ompArgs)", () =
 		h.agents.clear();
 		await call(h, { taskSpec: { id: "T-20261026-01" } });
 		await call(h, { host: "wsl", name: "remote1", task: "원격 일" });
-		const remote = [...BASE_START, "--", "--prewalk"];
-		expect(starts(h)).toEqual([remote, remote, [...remote.slice(0, 3), "remote1", ...remote.slice(4)]]);
+		const remote = [
+			...BASE_START,
+			"--",
+			"--prewalk",
+			"--append-system-prompt",
+			expect.stringContaining("# jabbu 워커 안내"),
+		];
+		expect(starts(h)).toEqual([
+			remote,
+			remote,
+			[...BASE_START.slice(0, 3), "remote1", ...BASE_START.slice(4), "--", "--prewalk"],
+		]);
 		expect(h.herdr.filter((cmd) => cmd[0] === "ssh" && words(cmd)[2] === "start")).toHaveLength(3);
 	});
 
 	test("a host's ompArgs stay on that host: a local start then gets none", async () => {
 		const h = harness({ wslOmpArgs: PREWALK });
 		await call(h, { taskSpec: GOOD_SPEC, task: "go" });
-		expect(starts(h)).toEqual([BASE_START]);
+		expect(starts(h)).toEqual([TASK_START]);
 	});
 
 	test("simple dispatch (`omp -p`) never gets either key", async () => {
@@ -1170,13 +1192,16 @@ describe("worker tier (taskSpec tier, lanes.models)", () => {
 	const words = (cmd: string[]): string[] => (cmd[0] === "ssh" ? cmd.slice(cmd.indexOf("--") + 2) : cmd);
 	const starts = (h: Harness): string[][] =>
 		h.herdr.map(words).filter((args) => args[1] === "agent" && args[2] === "start");
-	/** What omp got after herdr's `--` on the only agent start; `[]` when there was no `--`. */
+	/** What omp got after herdr's `--` on the only agent start, minus the worker-floors pair; `[]` when there was no `--`. */
 	const ompArgsOf = (h: Harness): string[] => {
 		const all = starts(h);
 		expect(all).toHaveLength(1);
 		const start = all[0] as string[];
 		const dash = start.indexOf("--");
-		return dash === -1 ? [] : start.slice(dash + 1);
+		if (dash === -1) return [];
+		const args = start.slice(dash + 1);
+		const flag = args.indexOf("--append-system-prompt");
+		return flag === -1 ? args : args.slice(0, flag);
 	};
 	const TASK_ID = "T-20261026-01";
 	/** The judgement fields the reached and auto-merge cards read. */
@@ -1311,7 +1336,7 @@ describe("worker tier (taskSpec tier, lanes.models)", () => {
 		await call(h, { taskSpec: GOOD_SPEC, task: "go" });
 		models.current = { middle: "b/two" }; // what a reload does: the config object is replaced
 		await call(h, { taskSpec: GOOD_SPEC, task: "go" });
-		expect(starts(h).map((args) => args.at(-1))).toEqual(["a/one", "b/two"]);
+		expect(starts(h).map((args) => args[args.indexOf("--model") + 1])).toEqual(["a/one", "b/two"]);
 		expect(h.ledger.list().map((row) => row.workerModel)).toEqual(["a/one", "b/two"]);
 	});
 
@@ -1487,7 +1512,37 @@ describe("agy worker trial (taskSpec worker: agy, config workerAgy)", () => {
 			"60000",
 			"--",
 			"--prewalk",
+			"--append-system-prompt",
+			expect.stringContaining("# jabbu 워커 안내"),
 		]);
+	});
+
+	test("an omp TASK's start and resume restart pass the worker floors via --append-system-prompt", async () => {
+		const h = harness({ workerOmpArgs: ["--prewalk"] });
+		await call(h, { taskSpec: GOOD_SPEC, task: "go" });
+		const row = h.ledger.require("T-20261026-01");
+		const floorsOf = (args: string[]): string => {
+			const at = args.indexOf("--append-system-prompt");
+			expect(at).toBeGreaterThan(0);
+			return args[at + 1] ?? "";
+		};
+		const floors = floorsOf(starts(h)[0] ?? []);
+		expect(floors.startsWith("# jabbu 워커 안내")).toBe(true);
+		expect(floors).toContain("/home/secrets");
+		expect(floors).toContain("`task/T-20261026-01` 브랜치에만");
+		h.agents.clear();
+		await call(h, { taskSpec: { id: row.taskId } });
+		expect(starts(h)).toHaveLength(2);
+		expect(floorsOf(starts(h)[1] ?? [])).toBe(floors);
+	});
+
+	test("an owner-configured --append-system-prompt is not doubled with the worker floors", async () => {
+		const h = harness({ workerOmpArgs: ["--append-system-prompt", "OWNER RULES"] });
+		await call(h, { taskSpec: GOOD_SPEC, task: "go" });
+		const args = starts(h)[0] ?? [];
+		expect(args.filter((arg) => arg === "--append-system-prompt")).toHaveLength(1);
+		expect(args).toContain("OWNER RULES");
+		expect(args.join("\n")).not.toContain("# jabbu 워커 안내");
 	});
 
 	test("AC-4: the agy first prompt opens with the worker floors and has no conversation-only line", async () => {

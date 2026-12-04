@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { loadConfig } from "../src/config";
 import type { DispatchHostConfig } from "../src/config-dispatch-hosts";
 import { DiscordChannel } from "../src/discord/channel";
-import type { ProcessRunner, RunProcessOptions } from "../src/dispatch/omp";
+import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/dispatch/omp";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import type { HostResult, ProgressLag, TaskHostOps, TaskResumeOps } from "../src/tasks/host";
 import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
@@ -189,11 +189,15 @@ describe("sshOmpRuntime", () => {
 			if (phase === "read-text")
 				return {
 					code: 0,
-					stdout: `TEXT\n${"x".repeat(3999)}😀${"z".repeat(10)}secret ${`sk-${"a".repeat(24)}`}`,
+					stdout: `STATE inactive\nSESS-PATH \nTEXT\n${"x".repeat(3999)}😀${"z".repeat(10)}secret ${`sk-${"a".repeat(24)}`}`,
 					timedOut: false,
 				};
 			if (phase === "read-sess")
-				return { code: 0, stdout: "SESS\n/home/worker/.jabbu-workers/a/s.jsonl\n", timedOut: false };
+				return {
+					code: 0,
+					stdout: "STATE inactive\nSESS-PATH /home/worker/.jabbu-workers/a/s.jsonl\n",
+					timedOut: false,
+				};
 			if (phase === "read-sess-py")
 				return {
 					code: 0,
@@ -216,6 +220,7 @@ describe("sshOmpRuntime", () => {
 			sshTarget: "node2",
 			ompBin: "/home/worker/.bun/bin/omp",
 			ompArgs: ["--thinking", "low"],
+			secretsDir: "/home/worker/.jabbu/secrets",
 			memoryHigh: "4G",
 			memoryMax: "6G",
 			run,
@@ -241,6 +246,10 @@ describe("sshOmpRuntime", () => {
 		);
 		expect(startScript).toContain("-p MemoryHigh=4G -p MemoryMax=6G");
 		expect(startScript).toContain("--model' 'anthropic/claude-sonnet-5'");
+		expect(startScript).toContain("--append-system-prompt");
+		expect(startScript).toContain("# jabbu 워커 안내");
+		expect(startScript).toContain("/home/worker/.jabbu/secrets");
+		expect(startScript).toContain("`task/T-20261203-01` 브랜치에만");
 		expect(calls[0]?.opts.stdin).toBe("지시문 본문");
 
 		phase = "exists-yes";
@@ -276,7 +285,7 @@ describe("sshOmpRuntime", () => {
 			run: async () => {
 				step += 1;
 				return step === 1
-					? { code: 0, stdout: "SESS\n/home/worker/.jabbu-workers/a/s.jsonl\n", timedOut: false }
+					? { code: 0, stdout: "STATE inactive\nSESS-PATH /home/worker/.jabbu-workers/a/s.jsonl\n", timedOut: false }
 					: {
 							code: 0,
 							stdout: JSON.stringify({
@@ -332,7 +341,7 @@ describe("sshOmpRuntime", () => {
 			sshCalls.push(cmd);
 			const script = cmd[0] === "ssh" ? unquoteRemote(cmd.at(-1) ?? "") : "";
 			if (script.includes("echo YES")) return { code: 0, stdout: "NO\n", timedOut: false };
-			return { code: 0, stdout: "TEXT\n원격 답", timedOut: false };
+			return { code: 0, stdout: "STATE inactive\nSESS-PATH \nTEXT\n원격 답", timedOut: false };
 		};
 		const hosts: Record<string, DispatchHostConfig> = {
 			node2: {
@@ -402,5 +411,153 @@ describe("sshOmpRuntime", () => {
 			tool.execute({ host: "nope", name: "n1", task: "go" }, { signal: new AbortController().signal }),
 		).rejects.toThrow("알 수 없는 호스트: nope");
 		expect(sshCalls.length).toBeGreaterThanOrEqual(3);
+	});
+});
+
+describe("sshOmpRuntime lifecycle (r51 F4-F7)", () => {
+	const row: TaskRow = {
+		taskId: "T-20261203-01",
+		title: "원격 실행",
+		risk: "L2",
+		originKey: "discord/ch/1",
+		threadRef: "1:2",
+		host: "node2",
+		repo: "/home/worker/work/jabbu-pocket",
+		worktree: "/home/worker/work/wt/t-20261203-01",
+		branch: "task/T-20261203-01",
+		agent: "t-20261203-01",
+		status: "working",
+		acceptance: [],
+		createdAt: NOW,
+		updatedAt: NOW,
+		progressAt: null,
+		remindedAt: null,
+		notices: {},
+		closedAt: null,
+		workerModel: "anthropic/claude-sonnet-5",
+		tier: "middle",
+		tierReason: "L2",
+		tierConfidence: null,
+		gate: null,
+		checks: null,
+		baseSha: null,
+		docsDir: "/home/worker/work/wt/t-20261203-01/docs/tasks/T-20261203-01",
+		land: null,
+		runtime: "ssh-omp",
+	};
+
+	/** A fake ssh that records each remote script and answers by `answer`. */
+	function recording(answer: (script: string, step: number) => RunProcessResult) {
+		const scripts: string[] = [];
+		let step = 0;
+		const run: ProcessRunner = async (cmd) => {
+			const script = cmd[0] === "ssh" ? unquoteRemote(cmd.at(-1) ?? "") : "";
+			scripts.push(script);
+			step += 1;
+			return answer(script, step);
+		};
+		return { run, scripts };
+	}
+
+	const rtOf = (run: ProcessRunner) =>
+		sshOmpRuntime(() => ({ sshTarget: "node2", ompBin: "/home/worker/.bun/bin/omp", run }));
+
+	test("interrupt clears pending before SIGINT, stops detached, and close clears pending too (F4, F5)", async () => {
+		const { run, scripts } = recording(() => ({ code: 0, stdout: "inactive\n", timedOut: false }));
+		const rt = rtOf(run);
+		expect(await rt.interrupt(row)).toMatchObject({ confirmed: true, status: "idle" });
+		const interruptScript = scripts[0] ?? "";
+		const clearAt = interruptScript.indexOf('rm -f "$DIR/pending/"*.txt');
+		const sigintAt = interruptScript.indexOf("kill -s SIGINT");
+		expect(clearAt).toBeGreaterThan(-1);
+		expect(sigintAt).toBeGreaterThan(-1);
+		expect(clearAt).toBeLessThan(sigintAt);
+		expect(interruptScript).toContain("systemctl --user stop --no-block");
+		expect(interruptScript).not.toContain('systemctl --user stop "');
+		// The outcome is the state re-read at the end, not the ssh call's own fate.
+		expect(interruptScript.trimEnd().split("\n").at(-1)).toContain("ActiveState --value");
+
+		const closed = recording(() => ({ code: 0, stdout: "", timedOut: false }));
+		expect(await rtOf(closed.run).close(row)).toEqual({ ok: true });
+		expect(closed.scripts[0]).toContain('rm -f "$DIR/pending/"*.txt');
+	});
+
+	test("interrupt still reports the re-read state when the unit stays active (F5)", async () => {
+		const { run } = recording(() => ({ code: 0, stdout: "active\n", timedOut: false }));
+		expect(await rtOf(run).interrupt(row)).toMatchObject({ confirmed: false, status: "working" });
+	});
+
+	test("read does not serve the previous turn's answer while a run is in flight (F6)", async () => {
+		const sessionJson = (text: string) =>
+			JSON.stringify({
+				lines: [
+					JSON.stringify({
+						type: "message",
+						message: { role: "assistant", content: [{ type: "text", text }] },
+					}),
+				],
+			});
+		// Unit active: the TEXT payload is stale, so the session tail wins.
+		const active = recording((_script, step) =>
+			step === 1
+				? {
+						code: 0,
+						stdout: "STATE active\nSESS-PATH /home/worker/.jabbu-workers/a/s.jsonl\nTEXT\n이전 턴 답",
+						timedOut: false,
+					}
+				: { code: 0, stdout: sessionJson("진행 중 답"), timedOut: false },
+		);
+		expect(await rtOf(active.run).read(row)).toEqual({ ok: true, output: "진행 중 답" });
+		// Unit idle: the TEXT payload is the completed turn's answer.
+		const idle = recording(() => ({
+			code: 0,
+			stdout: "STATE inactive\nSESS-PATH /home/worker/.jabbu-workers/a/s.jsonl\nTEXT\n완료된 답",
+			timedOut: false,
+		}));
+		expect(await rtOf(idle.run).read(row)).toEqual({ ok: true, output: "완료된 답" });
+		// Unit active with no session yet: an empty answer, not the stale one.
+		const starting = recording(() => ({
+			code: 0,
+			stdout: "STATE active\nSESS-PATH \nTEXT\n이전 턴 답",
+			timedOut: false,
+		}));
+		expect(await rtOf(starting.run).read(row)).toEqual({ ok: true, output: "" });
+	});
+
+	test("prompt reports a queued prompt with a failed relaunch as unconfirmed, not as a failed delivery (F7)", async () => {
+		// The `mv` landed (QUEUED printed) but `systemd-run` failed: delivered, start unconfirmed.
+		const queued = recording(() => ({
+			code: 1,
+			stdout: "QUEUED\n",
+			stderr: "systemd-run: Failed to start unit: Unit jabbu-w-t-20261203-01.service already exists.",
+			timedOut: false,
+		}));
+		const rt = rtOf(queued.run);
+		expect(await rt.prompt(row, "후속 지시")).toEqual({
+			ok: false,
+			error: expect.stringContaining("queued but relaunch failed"),
+			unconfirmed: true,
+		});
+		const script = queued.scripts[0] ?? "";
+		expect(script.indexOf('mv "$DIR/pending/')).toBeLessThan(script.indexOf('printf "QUEUED'));
+		expect(script.indexOf('printf "QUEUED')).toBeLessThan(script.indexOf("systemd-run"));
+
+		// The queue itself failed (no QUEUED marker): a plain failure, nothing delivered.
+		const failed = recording(() => ({ code: 1, stdout: "", stderr: "mkdir: Permission denied", timedOut: false }));
+		expect(await rtOf(failed.run).prompt(row, "후속 지시")).toEqual({
+			ok: false,
+			error: expect.stringContaining("ssh-omp prompt failed"),
+		});
+
+		// The happy path still reports ok.
+		const ok = recording(() => ({ code: 0, stdout: "QUEUED\n", timedOut: false }));
+		expect(await rtOf(ok.run).prompt(row, "후속 지시")).toEqual({ ok: true });
+	});
+
+	test("the launch wait covers a deactivating unit, not just an active one (F7)", async () => {
+		const { run, scripts } = recording(() => ({ code: 0, stdout: "QUEUED\n", timedOut: false }));
+		expect(await rtOf(run).prompt(row, "후속 지시")).toEqual({ ok: true });
+		expect(scripts[0]).toContain("deactivating");
+		expect(scripts[0]).not.toContain(`is-active -q "\${unit}" || break`);
 	});
 });

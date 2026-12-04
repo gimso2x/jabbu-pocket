@@ -8,7 +8,7 @@ import type { CardAnswerStore } from "../store/card-answers";
 import { ownerTurnInfo, type WebOwnerTurnInfo } from "../web/notify";
 import { type AnswerLedgerContext, answerSeen, recordAnswer } from "./answer-ledger";
 import { cutCard } from "./approval-cut";
-import { ExpiryRetryQueue, editCardRef } from "./approval-expire";
+import { cardRefs, ExpiryRetryQueue, editCardRef } from "./approval-expire";
 import { deadlineNote, mirrorNote } from "./approval-notes";
 import type { ChoiceCard, ChoiceCardHandle, ChoicePending, ChoiceResult, ChoiceSource } from "./choice-types";
 import { OwnerClicks } from "./owner-clicks";
@@ -1010,7 +1010,7 @@ export class ApprovalBroker {
 				buttons: !choice && row.originThreadRef !== null ? [retryButton(row.channel, row.messageTs)] : [],
 				buttonsNote: reason,
 			};
-			for (const ref of [`${row.channel}:${row.messageTs}`, ...(row.mirrorRef === null ? [] : [row.mirrorRef])]) {
+			for (const ref of cardRefs(`${row.channel}:${row.messageTs}`, row.mirrorRef, row.originThreadRef, choice)) {
 				if (!(await editCardRef(portFor, log, ref, message))) this.#failedExpiry.add(ref, message);
 			}
 		}
@@ -1032,8 +1032,7 @@ export class ApprovalBroker {
 			...(row === undefined ? {} : { title: "🔐 승인 요청", body: row.summary, buttonsNote: note }),
 			buttons: keepRetry && row !== undefined ? [retryButton(retryChannel, retryTs)] : [],
 		};
-		const refs = new Set([approvalId, ...(row === undefined || row.mirrorRef === null ? [] : [row.mirrorRef])]);
-		if (clicked !== undefined) refs.add(clicked);
+		const refs = new Set(cardRefs(approvalId, row?.mirrorRef ?? null, row?.originThreadRef ?? null, false, clicked));
 		for (const ref of refs) await editCardRef(portFor, log, ref, message, "approval_redraw_failed");
 	}
 

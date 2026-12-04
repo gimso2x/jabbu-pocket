@@ -109,6 +109,9 @@ const jsonReply = (body: unknown, status: number, head: boolean): Response =>
 
 const snapshotEvent = (panel: BoardPanel): string => `event: snapshot\ndata: ${JSON.stringify(panel)}\n\n`;
 
+const headEventStream = (): Response =>
+	new Response(null, { headers: { ...COMMON_HEADERS, "content-type": "text/event-stream; charset=utf-8" } });
+
 /** Hands every open `api/board/events` stream the same `snapshot` event for a board change. */
 interface BoardFanout {
 	/** Registers a stream's sender; the returned function removes it. */
@@ -130,12 +133,12 @@ function boardFanout(board: DashboardBoardOptions, panel: () => BoardPanel): Boa
 	const flush = (): void => {
 		timer = undefined;
 		if (senders.size === 0) return;
-		let event: string;
-		try {
-			event = snapshotEvent(panel());
-		} catch {
-			return; // a failed board read drops this event; the next change retries, and the process stays up
-		}
+		const built = panel();
+		// A failed board read drops this event; the next change retries, and the process stays up.
+		// panel() is total, so a failed read surfaces as the board_failed error panel, not a throw —
+		// while herdr_unreachable (a read that found herdr down) still goes out as before.
+		if (!built.ok && built.error === "board_failed") return;
+		const event = snapshotEvent(built);
 		for (const send of senders) send(event);
 	};
 	return {
@@ -253,14 +256,20 @@ export function startDashboardServer(options: DashboardServerOptions): Server<un
 	const allowedHosts = hostAllowlist(options.allowedHosts);
 	const panel = (): BoardPanel | undefined => {
 		if (board === undefined) return undefined;
-		const state = board.source.current();
-		if (state === undefined) return { ok: false, error: "herdr_unreachable", origin: board.source.origin };
-		return boardView(state, {
-			tasks: board.tasks(),
-			...(board.prompts === undefined ? {} : { prompts: board.prompts() }),
-			now: now(),
-			...(board.herdrWebUrl === undefined ? {} : { herdrWebUrl: board.herdrWebUrl }),
-		});
+		try {
+			// Total: a throwing board read answers as an error panel instead of escaping (r52 F1).
+			const state = board.source.current();
+			if (state === undefined) return { ok: false, error: "herdr_unreachable", origin: board.source.origin };
+			return boardView(state, {
+				tasks: board.tasks(),
+				...(board.prompts === undefined ? {} : { prompts: board.prompts() }),
+				now: now(),
+				...(board.herdrWebUrl === undefined ? {} : { herdrWebUrl: board.herdrWebUrl }),
+			});
+		} catch (error) {
+			options.onError?.(error);
+			return { ok: false, error: "board_failed", origin: board.source.origin };
+		}
 	};
 	const boardPanel = (): BoardPanel => panel() ?? { ok: false, error: "board_disabled" };
 	const fanout = board === undefined ? undefined : boardFanout(board, boardPanel);
@@ -286,20 +295,17 @@ export function startDashboardServer(options: DashboardServerOptions): Server<un
 				headers: { ...COMMON_HEADERS, ...extra, "content-type": contentType },
 			});
 		if (route.WEB_ANY.test(pathname)) return webRouter.api(request, pathname, url);
-		if (request.method !== "GET" && !head) {
+		if (request.method !== "GET" && !head)
 			return reply("method not allowed\n", "text/plain; charset=utf-8", { allow: "GET, HEAD" }, 405);
-		}
 		if (route.HEALTH.test(pathname)) return reply("ok", "text/plain; charset=utf-8");
 		if (route.MANIFEST.test(pathname)) return reply(WEB_MANIFEST, "application/manifest+json; charset=utf-8");
 		const served = serveAsset(request, pathname, assets, COMMON_HEADERS) ?? webRouter.asset(request, pathname);
 		if (served !== undefined) return served;
 		const icon = route.ICON.exec(pathname);
-		if (icon !== null) {
-			const file = Bun.file(new URL(`./icons/${icon[1]}.png`, import.meta.url));
-			return new Response(head ? null : file, {
+		if (icon !== null)
+			return new Response(head ? null : Bun.file(new URL(`./icons/${icon[1]}.png`, import.meta.url)), {
 				headers: { ...COMMON_HEADERS, "content-type": "image/png", "cache-control": "max-age=86400" },
 			});
-		}
 		const trace = route.TRACE.exec(pathname);
 		if (trace !== null) {
 			heard("trace");
@@ -335,9 +341,7 @@ export function startDashboardServer(options: DashboardServerOptions): Server<un
 			if (liveEvents) {
 				if (!live.canAdd(origin)) return jsonReply({ error: "too_many_live_origins" }, 429, head);
 				return head
-					? new Response(null, {
-							headers: { ...COMMON_HEADERS, "content-type": "text/event-stream; charset=utf-8" },
-						})
+					? headEventStream()
 					: eventStream(request, KEEP_ALIVE_MS, (send) => {
 							// A first line at once: the response (and its headers) goes out before the first read ends.
 							send(": live\n\n");
@@ -413,20 +417,19 @@ export function startDashboardServer(options: DashboardServerOptions): Server<un
 			if (route.BOARD_EVENTS.test(pathname)) {
 				if (!head && !fanout.canAdd()) return jsonReply({ error: "too_many_board_streams" }, 429, head);
 				return head
-					? new Response(null, {
-							headers: { ...COMMON_HEADERS, "content-type": "text/event-stream; charset=utf-8" },
-						})
+					? headEventStream()
 					: eventStream(request, board.keepAliveMs ?? KEEP_ALIVE_MS, (send) => {
+							// The first event is built before registering, so a throw cannot leak the sender (r52 F1).
+							const first = snapshotEvent(boardPanel());
 							const remove = fanout.add(send);
-							send(snapshotEvent(boardPanel()));
+							send(first);
 							return remove;
 						});
 			}
 			heard(pane?.[1] === "trace" ? "trace" : "board_pane");
 			// The pane proxy needs only the live card, not the TASK-matched board view (no database read).
-			if (pane?.[1] === "trace" && options.cardTrace === undefined) {
+			if (pane?.[1] === "trace" && options.cardTrace === undefined)
 				return jsonReply({ error: "trace_disabled" }, 404, head);
-			}
 			const card = board.source.card(url.searchParams.get("card") ?? "");
 			if (card === undefined) return jsonReply({ error: "unknown_pane" }, 404, head);
 			if (pane?.[1] === "trace" && options.cardTrace !== undefined) {
@@ -449,9 +452,7 @@ export function startDashboardServer(options: DashboardServerOptions): Server<un
 			return head ? new Response(null, { status: proxied.status, headers: proxied.headers }) : proxied;
 		}
 		const isPage = route.PAGE.test(pathname);
-		if (!isPage && !route.SNAPSHOT.test(pathname)) {
-			return reply("not found\n", "text/plain; charset=utf-8", {}, 404);
-		}
+		if (!isPage && !route.SNAPSHOT.test(pathname)) return reply("not found\n", "text/plain; charset=utf-8", {}, 404);
 		const kind = isPage ? "page" : url.searchParams.get("hidden") === "1" ? "snapshot_hidden" : "snapshot";
 		heard(kind, url.searchParams.get("view") || undefined);
 		const param = (name: string): string | undefined => url.searchParams.get(name) || undefined;

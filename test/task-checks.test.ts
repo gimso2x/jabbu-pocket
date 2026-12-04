@@ -8,6 +8,7 @@ import { DiscordChannel } from "../src/discord/channel";
 import { mrkdwnToDiscord } from "../src/discord/format";
 import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
 import { runCheckJob } from "../src/tasks/check-job";
+import type { TaskCheckRunner } from "../src/tasks/check-runner";
 import { checkTask, digest } from "../src/tasks/checker";
 import { acceptanceItems, docsDirOf, parseSpec, renderProgress, renderSpec } from "../src/tasks/docs";
 import {
@@ -20,11 +21,13 @@ import {
 import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
 import { TaskLedger, type TaskRow } from "../src/tasks/ledger";
 import { buildReachedCard } from "../src/tasks/notify";
+import { remoteReadArgv } from "../src/tasks/remote-file-io";
 import { CHECK_JOB_TIMEOUT_MS, CHECK_TIMEOUT_MS, JOB_TIMEOUT_DETAIL, type SignalCheck } from "../src/tasks/signals";
 import { blockedChecksPassHead, TaskSweeper } from "../src/tasks/sweeper";
 import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
+import { unquoteRemote } from "./helpers/ssh-words";
 
 const T0 = Date.parse("2026-11-04T01:00:00Z");
 /** The sweeper's in-memory check results; a fresh one per evaluation unless a test shares it. */
@@ -282,14 +285,68 @@ describe("[check: …] signals in the judgement", () => {
 		const first = await sweeper.check(t.row);
 		const second = await sweeper.check(t.ledger.require(t.row.taskId));
 		expect(host.runs).toHaveLength(1);
-		// Two sweeps' HEAD reads, plus one after the only command run (a check must leave the worktree as it found it).
-		expect(host.heads.count).toBe(3);
+		// Two sweeps' HEAD reads, plus one after the only command run (a check must leave the worktree as it found it),
+		// plus one after the cached-only second sweep (r53 F3: a commit during the judgement defers instead of
+		// reaching on a stale HEAD).
+		expect(host.heads.count).toBe(4);
 		expect([first.status, second.status]).toEqual(["working", "working"]);
 		expect(second.judgement?.problems).toEqual([expect.stringMatching(/^check AC-1 실패: exit 1: 1 fail$/)]);
 
 		head = HEAD_B;
 		await sweeper.check(t.ledger.require(t.row.taskId));
 		expect(host.runs).toHaveLength(2);
+	});
+
+	test("r53 F2: a commit between the queued HEAD read and the run does not rerun cached checks in place", async () => {
+		const t = task([`bun test가 통과한다 ${BUN_TEST}`]);
+		const checks = cache();
+		checks.write(t.row.taskId, {
+			head: HEAD_A,
+			results: [{ signal: 'command ["bun","test"] stdout~" 0 fail"', ok: true, detail: "exit 0" }],
+		});
+		let reads = 0;
+		const host = fakeHost(t.files, {
+			head: () => {
+				reads += 1;
+				return reads === 1 ? { sha: HEAD_A, clean: true } : { sha: HEAD_B, clean: true };
+			},
+		});
+		const runner = {
+			request: () => {
+				throw new Error("must not ask the runner when fully cached");
+			},
+		} as unknown as TaskCheckRunner;
+		const judged = await evaluateTask(t.row, host.ops, checks, runner);
+		// The queued read saw HEAD_A and the run is served from that verified HEAD: no second read, no
+		// in-place rerun — the move is caught by the after-read instead and the judgement defers.
+		expect(host.runs).toHaveLength(0);
+		expect(judged.ok && judged.judgement.reached).toBe(false);
+		expect(judged.ok && judged.judgement.problems).toEqual([
+			"판정 도중 worktree가 바뀌었습니다 — 다음 스윕에서 다시 봅니다",
+		]);
+	});
+
+	test("r53 F3: a fully cached judgement defers instead of reaching when HEAD moves during it", async () => {
+		const t = task([`bun test가 통과한다 ${BUN_TEST}`]);
+		const checks = cache();
+		checks.write(t.row.taskId, {
+			head: HEAD_A,
+			results: [{ signal: 'command ["bun","test"] stdout~" 0 fail"', ok: true, detail: "exit 0" }],
+		});
+		let reads = 0;
+		const host = fakeHost(t.files, {
+			head: () => {
+				reads += 1;
+				return reads === 1 ? { sha: HEAD_A, clean: true } : { sha: HEAD_B, clean: true };
+			},
+		});
+		const judged = await evaluateTask(t.row, host.ops, checks);
+		expect(host.runs).toHaveLength(0);
+		expect(host.heads.count).toBe(2);
+		expect(judged.ok && judged.judgement.reached).toBe(false);
+		expect(judged.ok && judged.judgement.problems).toEqual([
+			"판정 도중 worktree가 바뀌었습니다 — 다음 스윕에서 다시 봅니다",
+		]);
 	});
 
 	test("blocked with nothing else unmet: checks still run; all passing marks the HEAD, the worker hears it once", async () => {
@@ -666,7 +723,10 @@ describe("host runCheck / headOf", () => {
 			},
 		]);
 		expect(result).toEqual({ code: 0, output: " 0 fail\n", timedOut: false });
-		const down = createTaskHostOps({ sshTarget: "wsl", run: recorder({ code: 255, stderr: "no route" }).run });
+		const down = createTaskHostOps({
+			sshTarget: "wsl",
+			run: recorder({ code: 255, stderr: "ssh: connect to host wsl port 22: No route to host" }).run,
+		});
 		await expect(down.runCheck({ worktree: "/r/wt", argv: ["true"], timeoutMs: 1 })).rejects.toThrow(
 			"host unreachable",
 		);
@@ -676,15 +736,14 @@ describe("host runCheck / headOf", () => {
 
 	test("readBytes over ssh reads base64 and returns the file's exact bytes; a failed read is a missing file", async () => {
 		const bytes = Buffer.from([0x00, 0xff, 0xfe, 0x80, 0x41, 0x0a]);
-		const { calls, run } = recorder({ stdout: `${bytes.toString("base64")}\n` });
+		const { calls, run } = recorder({ stdout: `OK ${bytes.toString("base64")}\n` });
 		const ops = createTaskHostOps({ sshTarget: "wsl", run });
 		expect(await ops.readBytes("/r/wt/bin.dat")).toEqual({ ok: true, value: bytes });
-		// The symlink guard runs first; the read itself is the second call.
-		expect(calls[0]?.cmd.slice(-4)).toEqual(["test", "!", "-L", "/r/wt/bin.dat"]);
-		expect(calls[1]?.cmd.slice(-4)).toEqual(["--", "wsl", "base64", "/r/wt/bin.dat"]);
+		// The read is one atomic ssh step: no separate symlink guard runs first.
+		expect(calls).toHaveLength(1);
+		expect(calls[0]?.cmd.slice(7)).toEqual(remoteReadArgv("/r/wt/bin.dat"));
 		const missingRun: ProcessRunner = async (cmd) => {
-			if (cmd.includes("base64")) return { code: 1, stdout: "", timedOut: false };
-			if (cmd.includes("'test'")) return { code: 1, stdout: "", timedOut: false };
+			if (cmd.includes("python3")) return { code: 0, stdout: "MISSING\n", timedOut: false };
 			return { code: 0, stdout: "", timedOut: false };
 		};
 		const missing = createTaskHostOps({ sshTarget: "wsl", run: missingRun });
@@ -1042,13 +1101,12 @@ describe("diff integrity of the task branch", () => {
 			].join("\n");
 			const run: ProcessRunner = async (cmd) => {
 				if (cmd.includes("'diff'")) return { code: 0, stdout: removal, timedOut: false };
-				// The symlink guard (`test ! -L`) answers "not a link" for every remote read.
-				if (cmd.includes("test") && cmd.includes("-L")) return { code: 0, stdout: "", timedOut: false };
-				if (cmd.at(-2) === "cat") {
-					const text = remoteFiles[cmd.at(-1) ?? ""];
+				// The single-step python read answers `OK <base64>` or `MISSING` for every remote read.
+				if (cmd.includes("python3")) {
+					const text = remoteFiles[unquoteRemote(cmd.at(-1) ?? "")];
 					return text === undefined
-						? { code: 1, stdout: "", timedOut: false }
-						: { code: 0, stdout: text, timedOut: false };
+						? { code: 0, stdout: "MISSING\n", timedOut: false }
+						: { code: 0, stdout: `OK ${Buffer.from(text, "utf8").toString("base64")}\n`, timedOut: false };
 				}
 				return { code: 1, stdout: "", timedOut: false };
 			};

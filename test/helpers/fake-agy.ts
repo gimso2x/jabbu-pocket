@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, closeSync, readFileSync } from "node:fs";
+import { appendFileSync, closeSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 /**
@@ -38,6 +38,8 @@ import { createInterface } from "node:readline";
  * - "@close-stdin": after answering, the child closes its stdin but stays alive (keep-alive timer), so the driver's
  *   next stdin write hits EPIPE: the stdin-closed path of `#request`.
  * - FAKE_AGY_HOLD_NEW=1: `session/new` answers only on `session/cancel` or SIGUSR1.
+ * - FAKE_AGY_FAIL_NEW_FILE=<path>: when the file reads `fail`, `session/new` errors once and the file is
+ *   rewritten to `done`, so the next spawn opens normally (a transient `session/new` failure).
  * - FAKE_AGY_HOLD_LOAD=1: `session/load` of a known session answers only on `session/cancel` or SIGUSR1.
  * - "@refuse": replies `stopReason: "refusal"`. "@die": exits 3 mid-turn. "@longline": writes a 2MiB line with no newline, then holds the prompt (the client's line cap must end it). "@full" / "@half": `usage_update` used
  *   800 / 500 of size 1000 before the reply (otherwise 100). "@no-usage": the reply still carries usage, but no
@@ -524,6 +526,17 @@ lines.on("line", (line) => {
 			return replyInit();
 		}
 		case "session/new": {
+			const failFile = process.env.FAKE_AGY_FAIL_NEW_FILE;
+			if (failFile !== undefined) {
+				try {
+					if (readFileSync(failFile, "utf8").trim() === "fail") {
+						writeFileSync(failFile, "done");
+						return send({ id: message.id, error: { code: -32603, message: "fake session/new failure" } });
+					}
+				} catch {
+					// Unreadable flag file: open normally.
+				}
+			}
 			const open = (): void => {
 				sessionId = process.env.FAKE_AGY_UUID_SESSION === "1" ? randomUUID() : `fake-${randomUUID()}`;
 				loaded = false;

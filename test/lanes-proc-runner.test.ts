@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runTreeProc } from "../src/lanes/proc-runner";
 import { bunRunner } from "../src/tasks/land-tla-covered";
+import { aliveNotZombie as alive } from "./helpers/process-wait";
 import { within } from "./helpers/within";
 
 /** Resolves once `dir/name` exists (watched, not polled). */
@@ -17,15 +18,6 @@ function fileAppears(dir: string, name: string): Promise<void> {
 }
 
 /** Whether `pid` is a live process (gone or a zombie waiting to be reaped = not alive). */
-function alive(pid: number): boolean {
-	try {
-		const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-		return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) !== "Z";
-	} catch {
-		return false;
-	}
-}
-
 /**
  * Resolves once `pid` is gone. The runner returns when the leader is killed, right after it sent SIGKILL to the
  * whole tree; the kernel finishes killing each member on its own schedule, so a sleeper can still read as alive for

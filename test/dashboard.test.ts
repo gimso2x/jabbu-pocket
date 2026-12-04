@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SWEEP_HEARTBEAT_FILE } from "../src/daemon/heartbeat";
 import { callDaemon } from "../src/daemon/ipc";
@@ -20,9 +20,11 @@ import {
 	taskDurationSamples,
 } from "../src/dashboard/snapshot";
 import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
+import { OFFSITE_STAMP_FILE } from "../src/ops/offsite";
 import { openStore } from "../src/store/db";
 import type { TaskHostOps } from "../src/tasks/host";
 import { makeHome, type TestHome } from "./helpers/bot-home";
+import { writeStampAt } from "./helpers/gates-ledger";
 import { within } from "./helpers/within";
 
 const NOW = Date.parse("2026-11-04T00:00:00Z");
@@ -795,6 +797,49 @@ describe("dashboard turn context", () => {
 		const snapshot = await buildSnapshot(deps());
 		expect(snapshot.daemon.ok).toBe(true);
 		if (snapshot.daemon.ok) expect(snapshot.daemon.heartbeat).toBeDefined();
+	});
+
+	test("a backup stamp far in the future reads as no backup, and the card agrees with the gate (r52 F2)", async () => {
+		writeStampAt(home.dir, new Date(NOW + 2 * 60 * 60_000));
+		const snapshot = await buildSnapshot(deps());
+		expect(snapshot.backup.ok).toBe(true);
+		if (snapshot.backup.ok) expect(snapshot.backup.local).toBeUndefined();
+		const gates = snapshot.gates.ok ? snapshot.gates.items : [];
+		expect(gates.find((gate) => gate.name === "backup_age")).toMatchObject({
+			state: "open",
+			detail: "ts_in_future",
+		});
+		const html = renderDashboardMain(snapshot, undefined, NOW, { view: "system" });
+		expect(html).toContain('class="sys-card is-bad" data-card="backup"');
+		expect(html).toContain(">기록 없음<");
+	});
+
+	test("a backup stamp a few minutes in the future still counts (r52 F2)", async () => {
+		writeStampAt(home.dir, new Date(NOW + 5 * 60_000));
+		const snapshot = await buildSnapshot(deps());
+		expect(snapshot.backup.ok).toBe(true);
+		if (snapshot.backup.ok) {
+			expect(snapshot.backup.local).toBeDefined();
+			expect(snapshot.backup.local?.ageMs).toBe(-5 * 60_000);
+		}
+	});
+
+	test("an offsite stamp far in the future reads as no offsite stamp (r52 F2)", async () => {
+		mkdirSync(join(home.dir, "backups"), { recursive: true });
+		writeFileSync(
+			join(home.dir, "backups", OFFSITE_STAMP_FILE),
+			`ts=${new Date(NOW + 2 * 60 * 60_000).toISOString()}\n`,
+		);
+		const withOffsite = deps();
+		withOffsite.config = { ...withOffsite.config, offsite: { ssh: "remote-alias", remoteDir: "/srv/backups" } };
+		const snapshot = await buildSnapshot(withOffsite);
+		expect(snapshot.backup.ok).toBe(true);
+		if (snapshot.backup.ok) expect(snapshot.backup.offsite).toBeUndefined();
+		const gates = snapshot.gates.ok ? snapshot.gates.items : [];
+		expect(gates.find((gate) => gate.name === "offsite_age")).toMatchObject({
+			state: "open",
+			detail: "ts_in_future",
+		});
 	});
 
 	test("AC-5: a failed daemon section still serves 200 and judges turns without drain or freeze", async () => {

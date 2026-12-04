@@ -1,3 +1,4 @@
+import { untagCursor } from "../omp/agy-fallback-parts";
 import type { OmpSessionDriver, OmpTurnUsage } from "../omp/driver";
 import {
 	EntryNotFoundError,
@@ -152,6 +153,12 @@ export async function chargeSessionWindow(
 ): Promise<void> {
 	const { store, originKey, log, clock } = deps;
 	const key = chargedCursorKey(originKey);
+	// The fallback wrapper tags the turn cursor with its side (`fallback:<id>`); the session file holds the bare
+	// id, so strip the tag once here for every window read below (including the barrier's pre-compact leaf).
+	const fallbackAfterEntryId =
+		input.fallbackAfterEntryId === null
+			? null
+			: (untagCursor(input.fallbackAfterEntryId)?.id ?? input.fallbackAfterEntryId);
 	const chargeFallback = async (): Promise<void> => {
 		// The main window is uncharged, so the sub-agent transcripts (separate files, windowed by timestamp)
 		// cannot double-count it: charge their in-window spend too when the file is known.
@@ -173,13 +180,15 @@ export async function chargeSessionWindow(
 			try {
 				const window = await sessionWindowCost({
 					sessionFile: input.sessionFile,
-					afterEntryId: input.fallbackAfterEntryId,
+					afterEntryId: fallbackAfterEntryId,
 					from: input.from,
 					to: clock.now(),
 					timezone: deps.timezone,
 				});
 				const cost = Math.max(window.cost, liveCost);
-				const calls = window.cost >= liveCost ? window.calls : 1 + sub.calls;
+				// Calls follow the same winner as cost: the file's main-session calls are not dropped just
+				// because the live total is larger (the window already includes the sub-agent transcripts).
+				const calls = window.cost >= liveCost ? window.calls : Math.max(window.calls, 1 + sub.calls);
 				if (input.fallbackCost === undefined && cost === 0) store.deleteCursor(key);
 				else addDailyUsage(deps, input.opRef, cost, calls, { key, value: null });
 				return;
@@ -226,10 +235,10 @@ export async function chargeSessionWindow(
 	try {
 		window =
 			preferred === undefined
-				? await readWindow(input.fallbackAfterEntryId)
+				? await readWindow(fallbackAfterEntryId)
 				: await readWindow(preferred).catch((error: unknown) =>
-						error instanceof EntryNotFoundError && preferred !== input.fallbackAfterEntryId
-							? readWindow(input.fallbackAfterEntryId)
+						error instanceof EntryNotFoundError && preferred !== fallbackAfterEntryId
+							? readWindow(fallbackAfterEntryId)
 							: Promise.reject(error),
 					);
 	} catch (error) {

@@ -18,6 +18,7 @@ import { BACKUP_FUTURE_TOLERANCE_MS, collectGates, SWEEP_STALLED_MS } from "../s
 import {
 	didHeartbeatAdvance,
 	HeartbeatObserver,
+	JumpGuardedClock,
 	judgeSweepHeartbeat,
 	MAX_OBSERVED_HOMES,
 } from "../src/ops/heartbeat-clock";
@@ -483,5 +484,54 @@ describe("RM-03 #1: sweep heartbeat seq + wall-clock jump tolerance", () => {
 		// Control: the same pid recorded at now is the live holder.
 		lock(Date.now());
 		expect(readPeerHealth(peers, Date.now())[0]?.running).toBe(true);
+	});
+});
+
+describe("JumpGuardedClock: jump-guarded effective now (r50 F2/F3)", () => {
+	const WALL = 1_700_000_000_000;
+	const MONO = 5_000;
+	const HOUR = 3_600_000;
+
+	test("a forward wall jump is capped at the mono-implied wall time", () => {
+		const guard = new JumpGuardedClock();
+		let wall = WALL;
+		let mono = MONO;
+		const clock = { now: () => wall, monoNow: () => mono };
+		expect(guard.guard(wall, clock)).toEqual({ effective: WALL, mono: MONO });
+		// +2h wall step with 1s really passing: the effective now advances ~1s, not 2h.
+		wall += 2 * HOUR;
+		mono += 1_000;
+		expect(guard.guard(wall, clock)).toEqual({ effective: WALL + 1_000 + 5_000, mono: MONO + 1_000 });
+	});
+
+	test("a backward wall jump behaves like wall time", () => {
+		const guard = new JumpGuardedClock();
+		let wall = WALL;
+		let mono = MONO;
+		const clock = { now: () => wall, monoNow: () => mono };
+		guard.guard(wall, clock);
+		wall -= 2 * HOUR;
+		mono += 1_000;
+		expect(guard.guard(wall, clock)).toEqual({ effective: WALL - 2 * HOUR, mono: MONO + 1_000 });
+	});
+
+	test("without a mono source the guard passes wall time through", () => {
+		const guard = new JumpGuardedClock();
+		let wall = WALL;
+		const clock = { now: () => wall };
+		expect(guard.guard(wall, clock)).toEqual({ effective: WALL, mono: WALL });
+		wall += 2 * HOUR;
+		expect(guard.guard(wall, clock)).toEqual({ effective: WALL + 2 * HOUR, mono: WALL + 2 * HOUR });
+	});
+
+	test("a jump inside the 5s tolerance passes through", () => {
+		const guard = new JumpGuardedClock();
+		let wall = WALL;
+		let mono = MONO;
+		const clock = { now: () => wall, monoNow: () => mono };
+		guard.guard(wall, clock);
+		wall += 4_000;
+		mono += 4_000;
+		expect(guard.guard(wall, clock).effective).toBe(WALL + 4_000);
 	});
 });

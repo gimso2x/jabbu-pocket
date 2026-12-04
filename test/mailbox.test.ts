@@ -152,8 +152,11 @@ class SteerFailingDriver extends FakeOmpDriver {
 	/** `state()` calls so far, and the `queuedMessageCount` it reports (omp's own steer queue). */
 	stateCalls = 0;
 	queued = 0;
+	/** Reject `state()` like a wedged child whose `get_state` RPC times out. */
+	failState = false;
 	override async state(): Promise<OmpState> {
 		this.stateCalls += 1;
+		if (this.failState) throw new OmpDriverError("request_timeout", "get_state timed out");
 		return { ...(await super.state()), queuedMessageCount: this.queued };
 	}
 	/** A driver stopped under the mailbox (rpc `stop()` after an unreadable line): `prompt()` throws `not_started`. */
@@ -1030,6 +1033,58 @@ describe("mailbox: queue drop", () => {
 		// The queue behind the dropped row is empty: no second turn is started.
 		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual(["prompt:first"]);
 		expect(store.getInbound(blocked.platformMessageId)?.state).toBe("discarded");
+	});
+});
+
+describe("mailbox: read-only commands survive a wedged child (r52 F3)", () => {
+	/** A held turn, then the child wedges: every `state()` read times out from here on. */
+	async function wedgedTurn(): Promise<SteerFailingDriver> {
+		driverOptions = { holdTurns: true };
+		await router.route(msg("first"));
+		const driver = drivers[0] as SteerFailingDriver;
+		driver.failState = true;
+		return driver;
+	}
+
+	/** Bodies of every delivery in the origin, so a `[turn failed]` notice cannot hide behind the reply. */
+	const bodies = (): string[] => store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body);
+
+	test("/queue-jabbu lists the queue without the omp count instead of failing the turn", async () => {
+		const driver = await wedgedTurn();
+		await router.route(msg("/queue-jabbu"));
+		expect(bodies().some((body) => body.startsWith("▶ 진행 중"))).toBe(true);
+		expect(bodies().some((body) => body.includes("omp 안에서 처리 대기 중"))).toBe(false);
+		expect(bodies().some((body) => body.includes("[turn failed]"))).toBe(false);
+		driver.failState = false;
+		await untilFinal(router.mailbox(ORIGIN), driver, () => driver.release());
+	});
+
+	test("bare /model-jabbu lists models with the current one unknown", async () => {
+		const driver = await wedgedTurn();
+		await router.route(msg("/model-jabbu"));
+		expect(bodies().some((body) => body.startsWith("현재 모델: (알 수 없음)"))).toBe(true);
+		expect(bodies().some((body) => body.includes(" ◀"))).toBe(false);
+		expect(bodies().some((body) => body.includes("[turn failed]"))).toBe(false);
+		driver.failState = false;
+		await untilFinal(router.mailbox(ORIGIN), driver, () => driver.release());
+	});
+
+	test("bare /thinking-jabbu lists levels with the current one unknown", async () => {
+		const driver = await wedgedTurn();
+		await router.route(msg("/thinking-jabbu"));
+		expect(bodies().some((body) => body.startsWith("현재 thinking: (알 수 없음)"))).toBe(true);
+		expect(bodies().some((body) => body.includes("[turn failed]"))).toBe(false);
+		driver.failState = false;
+		await untilFinal(router.mailbox(ORIGIN), driver, () => driver.release());
+	});
+
+	test("bare /resume-jabbu lists sessions with no current mark", async () => {
+		const driver = await wedgedTurn();
+		await router.route(msg("/resume-jabbu"));
+		expect(bodies()).toContain("저장된 세션이 없습니다.");
+		expect(bodies().some((body) => body.includes("[turn failed]"))).toBe(false);
+		driver.failState = false;
+		await untilFinal(router.mailbox(ORIGIN), driver, () => driver.release());
 	});
 });
 

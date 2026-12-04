@@ -57,6 +57,8 @@ export function parseJsonLoc(text: string): JsonNode {
 				return out;
 			}
 			if (ch === "\n") return fail("줄 끝까지 닫히지 않은 문자열");
+			// JSON.parse rejects every raw U+0000–U+001F inside a string, not just a newline.
+			if (ch < " ") return fail("제어 문자는 이스케이프해야 함");
 			if (ch === "\\") {
 				const esc = text[pos + 1] ?? "";
 				if (esc === "u") {

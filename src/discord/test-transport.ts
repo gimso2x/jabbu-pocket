@@ -81,6 +81,10 @@ export class FileFakeDiscordTransport implements DiscordTransport {
 		this.#log({ method: "patchChannel", ...args });
 	}
 
+	async addThreadMember(threadId: string, userId: string): Promise<void> {
+		this.#log({ method: "addThreadMember", threadId, userId });
+	}
+
 	async getChannel(channelId: string): Promise<DiscordChannelInfo> {
 		// No guild state in file runs: every channel reads as a DM channel.
 		return { id: channelId, type: 1 };

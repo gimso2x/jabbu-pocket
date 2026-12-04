@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DiscordChannelConfig, JabbuConfig } from "../src/config";
 import { parseThreadRef } from "../src/core/normalize";
@@ -48,6 +47,7 @@ import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
 import { daemonTestOptions } from "./helpers/disk";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
+import { trackedRealTempDir } from "./helpers/tracked-temp-dir";
 
 // Lane landing: every git effect below is a real git repository in a temp
 // directory with a local bare repository as `origin`; nothing leaves this machine.
@@ -76,11 +76,7 @@ afterEach(async () => {
 	for (const dir of scratch) rmSync(dir, { recursive: true, force: true });
 });
 
-function tempDir(prefix: string): string {
-	const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
-	scratch.push(dir);
-	return dir;
-}
+const tempDir = (prefix: string): string => trackedRealTempDir(scratch, prefix);
 
 const baseOf = (repo: string): string => git(repo, "symbolic-ref", "--short", "HEAD");
 const headOf = (repo: string, ref = "HEAD"): string => git(repo, "rev-parse", ref);
