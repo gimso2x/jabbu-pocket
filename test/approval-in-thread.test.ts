@@ -305,7 +305,7 @@ describe("broker: mirror card in the asking thread", () => {
 			"deny",
 			(b: ApprovalBroker, key: string) =>
 				b.handleAction({ actionId: approvalActionId("deny", ESC, key.split(":")[1] ?? ""), userId: OWNER }),
-			"⛔ 거부됨",
+			"⛔ 거절됨",
 		],
 		[
 			"replied",
@@ -352,7 +352,7 @@ describe("broker: mirror card in the asking thread", () => {
 		expect(actionIds(canonical?.components)).toEqual([retry]);
 		expect(actionIds(mirror?.components)).toEqual([retry]);
 		expect(contextText(mirror?.embeds)).toBe(contextText(canonical?.embeds));
-		expect(contextText(canonical?.embeds)).toContain("⌛ 시간 초과: 거부로 처리됨");
+		expect(contextText(canonical?.embeds)).toContain("⌛ 시간 초과: 거절로 처리됨");
 		expect(store.getApproval(`${ESC}:${canonicalTs}`)?.status).toBe("expired");
 		// The broker leaves the retry click to the daemon.
 		expect(parseApprovalActionId(retry)).toEqual({ decision: "retry", channel: ESC, ts: canonicalTs });

@@ -294,8 +294,8 @@ function replyLine(text: string): string {
 
 const FINAL_TEXT: Record<ApprovalOutcome, string> = {
 	approved: "✅ 승인됨",
-	denied: "⛔ 거부됨",
-	timeout: "⌛ 시간 초과: 거부로 처리됨",
+	denied: "⛔ 거절됨",
+	timeout: "⌛ 시간 초과: 거절로 처리됨",
 };
 
 /** A planned restart cut (`apply` past its drain limit) withdrew the pending card; the resumed turn may ask again. */

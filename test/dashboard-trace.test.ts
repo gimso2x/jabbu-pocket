@@ -1014,7 +1014,7 @@ describe("flow view", () => {
 			const html = renderFlow(flowAnswer(), view());
 			expect(html).toMatch(/is-approvals is-pending/);
 			expect(html).toMatch(/fl-appr is-pending[^>]*>요약 P · 대기 1분/);
-			expect(html).toMatch(/fl-appr is-expired[^>]*>시간 초과/);
+			expect(html).toMatch(/fl-appr is-expired[^>]*>만료/);
 			expect(html).toMatch(/fl-appr is-approved[^>]*>승인됨 · \d\d:\d\d/);
 			const chips = /data-flow-card="chips"[^>]*>(.*?)<\/div>/.exec(html)?.[1] ?? "";
 			const numbers = [...chips.matchAll(/([가-힣 ]+) <b>(\d+)<\/b>/g)].map((m) => [m[1]?.trim(), m[2]]);
