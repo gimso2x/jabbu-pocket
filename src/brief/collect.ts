@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { approvalTitle } from "../dashboard/approval-title";
-import { gateText } from "../dashboard/text";
+import { APPROVAL_OUTCOME_WORDS, gateText } from "../dashboard/text";
 import { discordThreadHref } from "../dashboard/work-types";
 import { LANE_ORIGIN_PREFIX, type LaneRow } from "../lanes/status";
 import { collectGates, type GatesOptions, gateOptionsFromConfig } from "../ops/gates";
@@ -19,13 +19,6 @@ const LANE_EVENTS: Record<string, string> = {
 	discarded: "폐기",
 	pr_held: "PR 게시 보류",
 	auto_land_held: "자동 머지 보류",
-};
-
-const APPROVAL_OUTCOMES: Record<string, string> = {
-	approved: "승인",
-	denied: "거부",
-	expired: "시간 초과",
-	replied: "답변",
 };
 
 export interface BriefOptions {
@@ -196,7 +189,7 @@ function addApprovals(db: Database, since: number, taskByThread: Map<string, str
 			add("decisions", { text: `열린 카드: ${approvalTitle(row.summary)}`, ...common });
 		} else if (row.decided_at !== null) {
 			add("approvals", {
-				text: `${approvalTitle(row.summary)}: ${APPROVAL_OUTCOMES[row.status] ?? row.status}`,
+				text: `${approvalTitle(row.summary)}: ${APPROVAL_OUTCOME_WORDS[row.status] ?? row.status}`,
 				...common,
 				at: iso(row.decided_at),
 			});

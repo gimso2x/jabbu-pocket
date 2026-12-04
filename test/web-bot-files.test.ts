@@ -64,6 +64,18 @@ describe("a file the bot sends into the web chat can be downloaded from it", () 
 		expect(entry?.path.startsWith(webUploadRoot(home))).toBe(true);
 	});
 
+	test("an SVG is served inline as image/svg+xml", async () => {
+		const source = join(work, "drawing.svg");
+		writeFileSync(source, '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+		const { fileId } = await channel.uploadFile({ conversationId: CONVERSATION }, { path: source });
+
+		const res = await serve(fileId);
+		expect(res.status).toBe(200);
+		expect(res.headers.get("content-type")).toBe("image/svg+xml");
+		expect(res.headers.get("content-disposition")).toContain("inline");
+		expect(res.headers.get("content-disposition")).toContain("drawing.svg");
+	});
+
 	test("an image is served inline with its sniffed type and survives the source file being deleted", async () => {
 		const source = join(work, "chart.png");
 		writeFileSync(source, Buffer.concat([PNG_HEAD, Buffer.from("rest")]));

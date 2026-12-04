@@ -61,7 +61,8 @@ export async function handleIpc(
 	if (request.op === "status") return { ok: true, status: daemon.status() };
 	if (request.op === "live") {
 		const origin = "origin" in request ? request.origin : undefined;
-		return { ok: true, live: typeof origin === "string" ? (ctx.router?.liveView(origin) ?? null) : null };
+		const running = typeof origin === "string" && (ctx.router?.busyOrigins().includes(origin) ?? false);
+		return { ok: true, live: typeof origin === "string" ? (ctx.router?.liveView(origin) ?? null) : null, running };
 	}
 	if (request.op === "session_file") {
 		// `jabbu-pocket lanes watch`: the file the origin's running child has open; null when no child runs (read-only).
@@ -122,8 +123,7 @@ export async function handleIpc(
 	}
 	if (request.op === "tasks_land") return landing.landFromCli("id" in request ? String(request.id) : "");
 	if (request.op === "tasks_check" || request.op === "tasks_sync") {
-		const id = "id" in request ? request.id : undefined;
-		const row = typeof id === "string" ? ctx.store?.tasks.get(id) : undefined;
+		const row = "id" in request && typeof request.id === "string" ? ctx.store?.tasks.get(request.id) : undefined;
 		if (request.op === "tasks_sync" && row !== undefined) await ctx.wikiNotes?.taskDone(row.taskId);
 		if (row === undefined || ctx.taskSweeper === undefined) return { ok: false, error: "task not found" };
 		if (request.op === "tasks_sync") {

@@ -86,6 +86,44 @@ function deliveriesPerTick(after: number, afterEdited: number, polls: number): n
 	return perTick;
 }
 
+/** Like deliveriesPerTick but captures each row's text, and runs `between` after poll `n` (1-based) so a test can edit mid-catch-up. */
+function textPerTick(
+	after: number,
+	afterEdited: number,
+	polls: number,
+	between?: (poll: number) => void,
+): Array<Array<{ id: number; text: string }>> {
+	const perTick: Array<Array<{ id: number; text: string }>> = [];
+	const queue: Array<() => void> = [];
+	handleWebStream(
+		new Request("http://x/api/web/stream"),
+		new URL(`http://x/api/web/stream?after=${after}&afterEdited=${afterEdited}`),
+		{
+			streamSchedule: (fn) => {
+				queue.push(fn);
+				return () => {};
+			},
+		},
+		{ id: "b", homeDir: home } as never,
+		false,
+		{},
+		(_req, _keepAliveMs, subscribe) => {
+			subscribe((chunk) => {
+				const m = /^event: messages\ndata: (.*)\n\n$/s.exec(chunk);
+				if (m !== null)
+					for (const row of JSON.parse(m[1] as string).messages) perTick.at(-1)?.push({ id: row.id, text: row.text });
+			});
+			return new Response("");
+		},
+	);
+	for (let i = 0; i < polls; i++) {
+		perTick.push([]);
+		queue.shift()?.();
+		between?.(i + 1);
+	}
+	return perTick;
+}
+
 describe("web stream pages through more than 200 changes", () => {
 	test("edits made newest-first to 250 old rows still deliver the 100 newer rows, each exactly once", () => {
 		seed(250, 250, "desc");
@@ -128,5 +166,22 @@ describe("web stream pages through more than 200 changes", () => {
 		const all = perTick.flat();
 		expect(new Set(all).size).toBe(1200);
 		expect(all).toEqual(Array.from({ length: 1200 }, (_, i) => i + 1));
+	});
+
+	test("an edit to an old row made during a capped catch-up is delivered on the next tick", () => {
+		seed(1200, 0, "asc");
+		const perTick = textPerTick(0, 0, 4, (poll) => {
+			if (poll === 1) store.web.edit(5, { text: "edited 5" });
+		});
+		expect(perTick[0]?.map((row) => row.id)).toEqual(Array.from({ length: 1000 }, (_, i) => i + 1));
+		expect(perTick[0]?.every((row) => row.text === `m${row.id - 1}`)).toBe(true);
+		expect(perTick[1]?.map((row) => row.id)).toEqual([5, ...Array.from({ length: 200 }, (_, i) => i + 1001)]);
+		expect(perTick[1]).toContainEqual({ id: 5, text: "edited 5" });
+		expect(perTick[1]?.slice(1).every((row) => row.text === `m${row.id - 1}`)).toBe(true);
+		expect(perTick[2]).toEqual([]);
+		expect(perTick[3]).toEqual([]);
+		const all = perTick.flat();
+		expect(all).toHaveLength(1201);
+		expect(new Set(all.map((row) => row.id)).size).toBe(1200);
 	});
 });

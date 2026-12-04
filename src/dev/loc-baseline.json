@@ -95,7 +95,7 @@
 	"src/dashboard/thread-conversation.ts": 233,
 	"src/dashboard/trace-client.ts": 340,
 	"src/dashboard/trace-transcript.ts": 342,
-	"src/dashboard/trace-view.ts": 390,
+	"src/dashboard/trace-view.ts": 383,
 	"src/dashboard/trace.ts": 606,
 	"src/dashboard/usage-limits.ts": 154,
 	"src/dev/check-loc.ts": 63,
