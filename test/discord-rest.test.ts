@@ -390,6 +390,34 @@ describe("DiscordRest", () => {
 		expect(server.seen).toHaveLength(2);
 	});
 
+	test("r50 F3: a 429 with retry_after 0 falls through to the doubled-wait fallback instead of parking nothing", async () => {
+		server = startServer(() =>
+			Response.json({ message: "You are being rate limited.", retry_after: 0 }, { status: 429 }),
+		);
+		const client = rest(server.base, () => 0);
+		const limited = await caught(client.createMessage({ channelId: CHANNEL, content: "a" }));
+		expect(limited).toBeInstanceOf(DiscordRateLimitedError);
+		expect((limited as DiscordRateLimitedError).retryAfterMs).toBe(1_000);
+		expect(client.blockedUntil()).toBe(1_000);
+		// And a remaining=0 success with reset-after 0 records no block.
+		const fetchImpl = (async () =>
+			new Response(JSON.stringify({ id: "900" }), {
+				headers: {
+					"content-type": "application/json",
+					"x-ratelimit-remaining": "0",
+					"x-ratelimit-reset-after": "0",
+				},
+			})) as unknown as typeof fetch;
+		const unblocked = new DiscordRest({
+			token: TOKEN,
+			baseUrl: "http://discord.invalid",
+			fetchImpl,
+			now: () => 1_000,
+		});
+		await unblocked.createMessage({ channelId: CHANNEL, content: "b" });
+		expect(unblocked.blockedCount()).toBe(0);
+	});
+
 	test("expired route blocks are pruned on the next request instead of piling up", async () => {
 		let clock = 1_000;
 		let calls = 0;

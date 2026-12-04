@@ -182,8 +182,8 @@ describe("collectBrief", () => {
 		const results = section(report, "approvals")?.items ?? [];
 		expect(results.map((i) => i.text).sort()).toEqual([
 			"a1 카드를 확인하세요.: 승인",
-			"a2 카드를 확인하세요.: 거부",
-			"a3 카드를 확인하세요.: 시간 초과",
+			"a2 카드를 확인하세요.: 거절",
+			"a3 카드를 확인하세요.: 만료",
 		]);
 		expect(results[0]).toMatchObject({ lane: "alpha", taskId: "T-20261201-09" });
 		expect(section(report, "decisions")?.items.map((i) => i.text)).toEqual(["열린 카드: 열린 질문입니다."]);

@@ -5,6 +5,7 @@ import { treeSignaller } from "../core/terminate-tree";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../ops/atomic-write";
 import { oversizedLineBytes, resolveAgyExecutable, watchChildExit } from "./agy-acp-client";
 import { num, str } from "./agy-acp-wire";
+import { AgyEntryLog } from "./agy-entries";
 import { prepareAgyLogDir } from "./agy-log-prune";
 import { appendTurnChunk, resetTurnText } from "./agy-notice";
 import * as Quota from "./agy-quota";
@@ -56,7 +57,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 	#resumed = false;
 	#turn: Switch.PendingTurn | undefined;
 	#queued: string[] = [];
-	#entries: Omp.OmpEntry[] = [];
+	#entries = new AgyEntryLog();
 	#seq = 0;
 	#spawns = 0;
 	readonly #tools = new Map<string, "open" | "done">();
@@ -116,7 +117,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 	availableModels = async (): Promise<string[]> => [this.#model()];
 	thinkingLevels = async (): Promise<string[]> => [];
 	availableCommands = async (): Promise<Omp.OmpCommand[]> => [];
-	leafId = async (): Promise<string | null> => this.#entries.at(-1)?.id ?? null;
+	leafId = async (): Promise<string | null> => this.#entries.leafId;
 	onFinal = (listener: (final: Omp.OmpFinal) => void) => subscribe(this.#finals, listener);
 	onEvent = (listener: (event: Omp.OmpEvent) => void) => subscribe(this.#events, listener);
 	onExit = (listener: (info: Omp.OmpExitInfo) => void) => subscribe(this.#exits, listener);
@@ -135,12 +136,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		const base = { sessionId: this.#conversationId ?? "", idle, settled: idle, ...counts, model: this.#model() };
 		return { ...base, ...(this.#conversationId === undefined ? {} : { sessionFile: this.#conversationId }) };
 	}
-	async entriesSince(since?: string): Promise<Omp.OmpEntries> {
-		if (since === undefined) return { entries: [...this.#entries], leafId: this.#entries.at(-1)?.id ?? null };
-		const index = this.#entries.findIndex((entry) => entry.id === since);
-		if (index === -1) throw new OmpDriverError("unknown_since", `no such entry: ${since}`);
-		return { entries: this.#entries.slice(index + 1), leafId: this.#entries.at(-1)?.id ?? null };
-	}
+	entriesSince = async (since?: string): Promise<Omp.OmpEntries> => this.#entries.entriesSince(since);
 	async stop(): Promise<void> {
 		this.#started = false;
 		this.#dropTurn("agy.print.stop_steers_dropped");
@@ -163,7 +159,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		// The conversation changes: the old transcript belongs to no live conversation (entries of the
 		// CURRENT conversation only, like the ACP driver's #launch clear). Same-conversation restarts
 		// keep theirs: they go through #spawn, not here.
-		this.#entries = [];
+		this.#entries.clear();
 		return { cancelled: turn !== undefined };
 	}
 	#dropTurn(event?: string): void {
@@ -182,7 +178,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 			this.#options.log?.warn("agy.print.conversation_lost", { origin: this.#options.originKey, wanted, opened });
 			Quota.clearAgyPointer(this.#pointerPath);
 			// agy opened a new conversation in place of the wanted one: the wanted transcript is gone.
-			this.#entries = [];
+			this.#entries.clear();
 			this.#retire();
 			while (this.#retiring !== undefined) await this.#retiring;
 			opened = await this.#spawn(undefined);
@@ -320,7 +316,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 				status: str(step.state) === "DONE" ? "completed" : str(step.state) === "ERROR" ? "failed" : "in_progress",
 				...(output === undefined ? {} : { rawOutput: { output } }),
 			},
-			entries: this.#entries,
+			entries: this.#entries.entries,
 			nextSeq: () => ++this.#seq,
 			tools: this.#tools,
 			toolKeepalive: this.#toolKeepalive,
@@ -328,6 +324,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 			provider: "agy",
 			emit: (event) => this.#emit(event),
 		});
+		this.#entries.sync();
 	}
 	/** Turn end: a steer waiting goes as the next line (same opRef), a quota error ends it as a 429. */
 	#onResult(child: Child, turn: Switch.PendingTurn, result: Record<string, unknown>): void {
@@ -338,8 +335,10 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		const quota = Quota.resultQuotaDetail(succeeded, error, text);
 		if (quota !== undefined) return void this.#rateLimited(child, turn, quota);
 		const { model } = this.#options;
-		const entry = { entries: this.#entries, nextSeq: () => ++this.#seq, provider: "agy", model, usage: undefined };
+		const entries = this.#entries.entries;
+		const entry = { entries, nextSeq: () => ++this.#seq, provider: "agy", model, usage: undefined };
 		Switch.pushAgyAssistantEntry({ ...entry, text, succeeded, emit: (event) => this.#emit(event) });
+		this.#entries.sync();
 		const queued = this.#queued.splice(0).join("\n\n");
 		if (succeeded && queued !== "") return void this.#send(child, turn, queued, true);
 		const final = { opRef: turn.opRef, text, ...(succeeded ? {} : { error }) };

@@ -12,7 +12,7 @@ import { TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { type DiscordEmbed, embedMentionText } from "./card";
 import { buttonRows, componentRows } from "./components";
 import { toDiscordEmoji } from "./emoji";
-import { mrkdwnToDiscord } from "./format";
+import { mrkdwnToDiscord, outsideCode } from "./format";
 import { isCard, messageOf } from "./message-of";
 
 export { messageOf } from "./message-of";
@@ -79,7 +79,7 @@ export class DiscordChannel implements ChannelPort {
 	/** `null`: Discord said there is no such channel (a message id taken for a thread). */
 	readonly #channels = new Map<string, DiscordChannelInfo | null>();
 	/** Ids the gateway reported deleted: `destination()` fails them instead of replying in the parent channel. */
-	readonly #deleted = new Map<string, true>();
+	readonly #deleted = new Set<string>();
 	/** Channel each message is in, from posts and clicks: a message id alone does not say which thread holds it. */
 	readonly #messageChannels = new Map<string, string>();
 	#buttonValues: ButtonValueLedger | undefined;
@@ -134,7 +134,7 @@ export class DiscordChannel implements ChannelPort {
 	/** Remembers `id` as deleted (a `THREAD_DELETE`/`CHANNEL_DELETE` the gateway reported): its cache entry goes too. */
 	noteDeleted(id: string): void {
 		this.#channels.delete(id);
-		setBounded(this.#deleted, id, true);
+		this.#deleted.add(id);
 	}
 
 	/** Drops what is cached for `id` (a deleted channel or thread). */
@@ -218,9 +218,11 @@ export class DiscordChannel implements ChannelPort {
 		return plain ? ref.conversationId : (await this.destination(ref.conversationId, ref.threadId)).channelId;
 	}
 
-	/** No `@everyone`, role or user pings; only an owner or peer-bot mention notifies — in content or an embed (Discord's `allowed_mentions` covers the whole message). */
+	/** No `@everyone`, role or user pings; only an owner or peer-bot mention notifies — in content outside code spans, or an embed (Discord's `allowed_mentions` covers the whole message). */
 	allowedMentions(content: string, embeds?: readonly DiscordEmbed[]): AllowedMentions {
-		const text = [content, ...(embeds ?? []).map(embedMentionText)].join("\n");
+		let visible = "";
+		outsideCode(content, (plain) => (visible += `${plain}\n`));
+		const text = [visible, ...(embeds ?? []).map(embedMentionText)].join("\n");
 		const users = [this.#ownerUserId, ...this.#peerUserIds].filter(
 			(id) => text.includes(`<@${id}>`) || text.includes(`<@!${id}>`),
 		);
@@ -231,8 +233,6 @@ export class DiscordChannel implements ChannelPort {
 		const { content, embeds } = messageOf(msg);
 		const buttons = msg.buttons ?? [];
 		const selectMenus = msg.selectMenus ?? [];
-		const components =
-			buttons.length === 0 && selectMenus.length === 0 ? undefined : componentRows(buttons, selectMenus);
 		const destination = await this.destination(target.conversationId, target.threadId);
 		const { id } = await this.transport.createMessage({
 			channelId: destination.channelId,
@@ -240,7 +240,7 @@ export class DiscordChannel implements ChannelPort {
 			messageReference: destination.messageReference,
 			allowedMentions: this.allowedMentions(content, embeds),
 			...(embeds === undefined ? {} : { embeds }),
-			...(components === undefined ? {} : { components }),
+			...(buttons.length === 0 && selectMenus.length === 0 ? {} : { components: componentRows(buttons, selectMenus) }),
 		});
 		this.rememberMessage(id, destination.channelId);
 		if (buttons.length > 0) this.#storeButtonValues(id, buttons);
@@ -316,20 +316,20 @@ export class DiscordChannel implements ChannelPort {
 		} catch (err) {
 			if (!(err instanceof DiscordCallError && err.code === THREAD_EXISTS)) throw err;
 		}
-		const parent = await this.channelInfo(ref.conversationId);
-		this.remember({
+		const thread = {
 			id: ref.messageId,
 			type: PUBLIC_THREAD,
 			parentId: ref.conversationId,
-			guildId: parent?.guildId,
 			name: cutCodePointSafe(name, THREAD_NAME_MAX),
-		});
+		};
+		this.remember(thread); // At once: the parent lookup below must not leave a created thread unremembered.
+		const parent = await this.channelInfo(ref.conversationId).catch(() => undefined);
+		if (parent?.guildId !== undefined) this.remember({ ...thread, guildId: parent.guildId });
 	}
 
 	/** `https://discord.com/channels/<guild|@me>/<channel>/<message>`; a thread's starter links into the thread. */
 	async permalink(ref: MessageRef): Promise<string | undefined> {
-		const conversation = await this.channelInfo(ref.conversationId);
-		const guild = conversation?.guildId ?? "@me";
+		const guild = (await this.channelInfo(ref.conversationId))?.guildId ?? "@me";
 		const channel =
 			ref.threadId !== undefined && ref.threadId === ref.messageId
 				? (await this.destination(ref.conversationId, ref.threadId)).channelId

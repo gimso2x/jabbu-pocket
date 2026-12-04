@@ -123,15 +123,20 @@ describe("TaskLedger", () => {
 		expect(ledger.require(row.taskId).notices["land:blocked:abc:0123456789ab"]).toBe(t0 + 11 * 60_000);
 	});
 
-	test("recordNotice drops timestamped keys older than 90 days even under the cap (r38 F5)", () => {
+	test("recordNotice drops timestamped keys older than 90 days even under the cap (r38 F5; state marks exempt r49 F2)", () => {
 		const t0 = Date.parse("2026-10-26T01:00:00Z");
 		const now = { ms: t0 };
 		const ledger = ledgerAt(now);
 		const row = ledger.register(base);
+		expect(ledger.recordNotice(row.taskId, `blockretry:${now.ms}`)).toBe(true);
 		expect(ledger.recordNotice(row.taskId, `resume:${now.ms}`)).toBe(true);
 		now.ms = t0 + 100 * 24 * 60 * 60 * 1000;
+		expect(ledger.recordNotice(row.taskId, `blockretry:${now.ms}`)).toBe(true);
 		expect(ledger.recordNotice(row.taskId, `resume:${now.ms}`)).toBe(true);
-		expect(Object.keys(ledger.require(row.taskId).notices)).toEqual([`resume:${now.ms}`]);
+		// The event mark aged out; the state mark (nudgeBase/isPaused read its latest) did not.
+		expect(Object.keys(ledger.require(row.taskId).notices).sort()).toEqual(
+			[`blockretry:${now.ms}`, `resume:${t0}`, `resume:${now.ms}`].sort(),
+		);
 	});
 
 	test("pause marks are pruned like other timestamped families; the latest pause still reads (r38 F5)", () => {

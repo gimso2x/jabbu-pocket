@@ -1838,8 +1838,8 @@ export function readBoardPrompts(homeDir: string): BoardPromptRef[] {
 }
 
 /** The snapshot behind every request: reused for `ttlMs` after it was built, and requests that arrive while one is
- * being built wait for that same build. A failed build is not kept, and neither is one still running after
- * `buildTimeoutMs`: its waiters are rejected and the next request starts a new build.
+ * being built wait for that same build. The timeout only bounds each waiter's wait: a build still running after
+ * `buildTimeoutMs` stays shared until it settles, and only then may the next request start a new build.
  */
 export function createSnapshotCache(
 	build: () => Promise<DashboardSnapshot>,
@@ -1855,7 +1855,7 @@ export function createSnapshotCache(
 			if (age >= 0 && age < ttlMs) return Promise.resolve(cached.snapshot);
 		}
 		if (pending === undefined) {
-			pending = withTimeout(build(), buildTimeoutMs, "snapshot build")
+			pending = build()
 				.then((snapshot) => {
 					cached = { at: now(), snapshot };
 					return snapshot;
@@ -1864,6 +1864,6 @@ export function createSnapshotCache(
 					pending = undefined;
 				});
 		}
-		return pending;
+		return withTimeout(pending, buildTimeoutMs, "snapshot build");
 	};
 }

@@ -233,6 +233,18 @@ describe("jabbu-pocket eval", () => {
 		expect(readdirSync(dir)).toEqual(["bad.json"]);
 	});
 
+	test("hex, scientific, spaced and empty --concurrency are rejected before any run (r48 CLI F2)", async () => {
+		let called = 0;
+		const runner: EvalRunner = async () => {
+			called++;
+			return { ok: true, output: "" };
+		};
+		for (const value of ["0x10", "1e1", " 2 ", ""]) {
+			expect((await cli(dir, ["--concurrency", value, join(dir, "bad.json")], runner)).code).toBe(2);
+		}
+		expect(called).toBe(0);
+	});
+
 	test("a home without a usable config is exit 2 before any run", async () => {
 		writeFileSync(join(dir, "a.json"), scenario());
 		const result = await capture(() => runCli(["eval", join(dir, "a.json")], { JABBU_HOME: dir }));

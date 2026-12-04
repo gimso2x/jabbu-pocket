@@ -66,6 +66,12 @@ export function turnOf(entry: InboxEntry, unread = false): Turn {
 		reason: one(reason),
 	});
 	const open = task?.open === true ? task : undefined;
+	const thread = entry.kind === "conversation" ? entry.thread : undefined;
+	if (thread !== undefined) {
+		const doubt = thread.latest.stalled ? "멈춤 의심" : undefined;
+		if (thread.column === "attention") return turn("mine", "대화 확인", doubt ?? "마지막 턴 실패");
+		return thread.column === "working" ? turn("working", "대화 중", doubt) : turn("done", "쉬는 중");
+	}
 	const pane = herdr?.ok ? herdr.status : undefined;
 	// A pane on the board speaks for itself; the TASK's own herdr read only counts for a TASK no card carries.
 	const fail =

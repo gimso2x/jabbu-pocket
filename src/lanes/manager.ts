@@ -76,7 +76,7 @@ import {
 } from "./manager-constants";
 import { PrLandHost } from "./manager-pr-land";
 import { PrWatchRunner } from "./manager-pr-watch";
-import { detachSummary, failedChecksOf, pauseButton, slugify, splitModelThinking } from "./manager-text";
+import { detachSummary, discardText, failedChecksOf, pauseButton, slugify, splitModelThinking } from "./manager-text";
 import type {
 	LaneAttachOutcome,
 	LaneCoreRebase,
@@ -100,6 +100,7 @@ import { PR_LAND_POLL_MS } from "./pr-land-steps";
 import { preserveFileEvidence, verifyProgressEvidence } from "./progress-evidence";
 import { nextGuardOnResume, resetRunMeta } from "./proof-card-guard";
 import { cleanQaWorktrees, createGateSlot, type GateSlot, qaDepsOf, runLaneQa, untilAborted } from "./qa";
+import { claimRecoveryLane } from "./recovery-match";
 import { refusalCardLines } from "./refusal-cap";
 import {
 	blockerMessage,
@@ -793,17 +794,17 @@ export class LaneManager {
 		// An owner asking again retries the stop itself: a first abort may not have taken.
 		const check = await this.#deps.pauseTurn(lane.originKey);
 		const wrong: string[] = [];
-		if (store.getLane(name)?.status !== "paused") wrong.push("레인 paused 아님");
+		if (store.getLane(name)?.status !== "paused") wrong.push("레인이 멈춘 상태가 아님");
 		if (check.busy) wrong.push("턴이 아직 있음");
-		if (!check.settled) wrong.push("omp settled 아님");
+		if (!check.settled) wrong.push("omp가 아직 정리되지 않음");
 		if (wrong.length > 0) {
-			log.warn("lane_pause_unconfirmed", { lane: name, wrong: wrong.join(",") });
+			log.warn("lane_pause_unconfirmed", { lane: name, ...check, status: store.getLane(name)?.status });
 			return {
 				handled: true,
-				text: `⚠️ 멈추지 못했습니다: ${wrong.join(" · ")} — 레인은 paused로 두었습니다. 다시 말하면 다시 끊습니다.`,
+				text: `⚠️ 멈추지 못했습니다: ${wrong.join(" · ")} — 레인은 멈춘 상태로 두었습니다. 다시 말하면 다시 멈춥니다.`,
 			};
 		}
-		return { handled: true, text: "⏸ 멈췄습니다 (확인: 레인 paused · 턴 없음 · omp settled)" };
+		return { handled: true, text: "⏸ 멈췄습니다 (확인: 레인 멈춤 · 턴 없음 · omp 정리됨)" };
 	}
 
 	/**
@@ -2336,6 +2337,8 @@ export class LaneManager {
 				log.warn("lane_discard_failed", { lane: name, left: left.join(", ") });
 				return { handled: false, text: `정리하지 못했습니다: ${left.join(", ")}` };
 			}
+			// The landing's draft is not needed: like the blocked path, drop it with the discard.
+			this.#deps.wikiNotes?.laneDropDraft(lane);
 			const row = this.#patchLand(
 				name,
 				{ state: "discarded", reason: undefined, requestedBy: undefined },
@@ -2344,12 +2347,7 @@ export class LaneManager {
 			log.info("lane_discarded", { lane: name });
 			this.#dropReviewFiles(row);
 			await this.#showResult(await this.#sync(row, "transition"), false);
-			return {
-				handled: true,
-				text: `🗑 폐기했습니다: worktree와 브랜치 ${branch}를 지웠습니다(머지하지 않음). 커밋 ${(lane.meta.sha ?? "").slice(0, 12)}는 reflog에 남습니다.${
-					lane.meta.pr?.url === undefined ? "" : `\nPR ${lane.meta.pr.url}은 그대로입니다.`
-				}`,
-			};
+			return { handled: true, text: discardText(branch, lane.meta.sha, lane.meta.pr?.url) };
 		} finally {
 			this.#landing.delete(name);
 		}
@@ -2884,26 +2882,24 @@ export class LaneManager {
 	 * A `started` reservation without its lane and not starting in this process was left by a process that died inside
 	 * `start` (qa-x #70): the lane it opened, if its registry row exists, is recorded; otherwise it goes back to `ready`
 	 * so the owner can click ▶ again or cancel. A start that died before its row leaves no lane the owner could use.
+	 * The match is the frozen start args (brief, scope, acceptance) on top of title, repository and origin, and a lane
+	 * already named by another `started` reservation is never handed out twice (r47 L-F6).
 	 */
 	#recoverStartedReservations(): void {
 		const { store, log } = this.#deps;
-		for (const reservation of store.listLaneReservations(["started"])) {
+		const started = store.listLaneReservations(["started"]);
+		// A lane already named by another `started` reservation is taken: without this, the first matching row is
+		// handed to every reservation with the same title (r47 L-F6).
+		const claimed = new Set(started.flatMap((row) => (row.laneName === null ? [] : [row.laneName])));
+		const lanes = store.listLanes();
+		for (const reservation of started) {
 			if (reservation.laneName !== null || this.#startingReservations.has(reservation.id)) continue;
-			const lane = store
-				.listLanes()
-				.find(
-					(row) =>
-						row.meta.parentOrigin === reservation.originKey &&
-						row.meta.repo === reservation.repo &&
-						row.title === reservation.startArgs.title &&
-						row.meta.startedAt >= reservation.createdAt,
-				);
-			if (lane !== undefined) {
-				store.moveLaneReservation(reservation.id, ["started"], "started", { laneName: lane.name });
-				log.warn("lane_reservation_recovered", { reservation: reservation.id, lane: lane.name });
-			} else if (store.moveLaneReservation(reservation.id, ["started"], "ready")) {
-				log.warn("lane_reservation_recovered", { reservation: reservation.id, lane: "none" });
-			}
+			const lane = claimRecoveryLane(reservation, lanes, claimed);
+			const moved =
+				lane === undefined
+					? store.moveLaneReservation(reservation.id, ["started"], "ready")
+					: store.moveLaneReservation(reservation.id, ["started"], "started", { laneName: lane.name });
+			if (moved) log.warn("lane_reservation_recovered", { reservation: reservation.id, lane: lane?.name ?? "none" });
 		}
 	}
 

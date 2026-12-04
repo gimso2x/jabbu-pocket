@@ -6,6 +6,7 @@ import { existsSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { localDay } from "../time";
+import { readSessionTailLines } from "./session-tail";
 import { jsonlRecords, num, usageOf } from "./usage";
 
 /** Sub-agents of sub-agents are read this deep for a turn's transcript cost (the dashboard trace uses the same). */
@@ -71,15 +72,19 @@ export async function sessionWindowCost(input: {
 	to: number;
 	timezone: string;
 }): Promise<WindowCost> {
-	const text = await readFile(input.sessionFile, "utf8");
-	const records = text.split("\n").flatMap((line) => {
-		if (line.trim() === "") return [];
-		try {
-			return [JSON.parse(line) as unknown];
-		} catch {
-			return [];
-		}
-	});
+	// 커서가 있으면 꼬리부터 읽는다: 커서 줄부터 끝까지만 파싱한다(보통 마지막 64 KiB 안). 커서가 없으면
+	// 전체를 읽어야 한다(타임스탬프 창은 파일 어디에나 있을 수 있다). 꼬리 레코드는 커서 줄이 0번이라
+	// `start = 1`이며, 아래 루프의 `index >= start - 1` 조건이 커서 줄부터의 id를 그대로 본다.
+	let records: unknown[];
+	let start = 0;
+	if (input.afterEntryId !== null) {
+		const tail = await readSessionTailLines(input.sessionFile, input.afterEntryId);
+		if (!tail.found) throw new EntryNotFoundError(input.afterEntryId, input.sessionFile);
+		records = [...jsonlRecords(tail.lines.join("\n"))];
+		start = 1;
+	} else {
+		records = [...jsonlRecords(await readFile(input.sessionFile, "utf8"))];
+	}
 	const inWindow = (record: unknown): boolean => {
 		if (typeof record !== "object" || record === null || !("timestamp" in record)) return false;
 		const at: unknown = record.timestamp;
@@ -94,15 +99,6 @@ export async function sessionWindowCost(input: {
 		const at = typeof raw === "string" ? Date.parse(raw) : Number.NaN;
 		return ledgerDay(Number.isFinite(at) ? at : input.to, input.timezone);
 	};
-	let start = 0;
-	if (input.afterEntryId !== null) {
-		const index = records.findIndex((record) => {
-			if (typeof record !== "object" || record === null || !("id" in record)) return false;
-			return record.id === input.afterEntryId;
-		});
-		if (index === -1) throw new EntryNotFoundError(input.afterEntryId, input.sessionFile);
-		start = index + 1;
-	}
 	const totals: WindowCost = { cost: 0, calls: 0, byDay: [] };
 	let lastEntryId: string | undefined;
 	// Usage past the last id-bearing record in range is not covered by the cursor the charge advances to, so it

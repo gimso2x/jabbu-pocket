@@ -299,8 +299,9 @@ const toEvent = (r: EventSql): MonitorEventRow => ({
 
 /** Events that still owe an authoring turn: a new fire behind them is queued (or skipped, per `overlap`). */
 const OWING = "('admitted','dispatched','failed')";
-const PENDING_COUNT_SQL =
-	"SELECT COUNT(*) AS n FROM monitor_events WHERE monitor_id = ? AND stage IN ('admitted','dispatched','authored','failed')";
+const HEAD_STAGE_SQL = `SELECT stage FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING} ORDER BY event_id LIMIT 1`;
+const PENDING_COUNT_SQL = `SELECT COUNT(*) AS n FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING}`;
+const DISPATCHABLE_SQL = `SELECT * FROM monitor_events e WHERE stage IN ${OWING} AND event_id = (SELECT MIN(event_id) FROM monitor_events WHERE monitor_id = e.monitor_id AND stage IN ${OWING}) ORDER BY event_id`;
 
 /** The next time `row` can fire, or `null` (disabled, finished one-shot, no match, past the `Date` range). */
 export function nextFireOf(row: MonitorRow): number | null {
@@ -441,13 +442,12 @@ export class MonitorLedger {
 	#emit(eventId: number): void {
 		const event = this.getEvent(eventId);
 		if (!event) return;
-		for (const listener of this.#listeners) {
+		for (const listener of this.#listeners)
 			try {
 				listener(event);
 			} catch {
 				// observers only
 			}
-		}
 	}
 
 	// ---- monitors ----
@@ -460,6 +460,8 @@ export class MonitorLedger {
 	addMonitor(spec: MonitorSpec): MonitorRow {
 		if (this.listMonitors().length >= MAX_MONITORS)
 			throw new MonitorSpecError(`monitors are capped at ${MAX_MONITORS}; remove one first`);
+		if (this.getMonitor(spec.name) !== undefined)
+			throw new MonitorSpecError(`monitor name already exists: ${spec.name}`);
 		const now = this.#clock.now();
 		const id = `m${randomBytes(4).toString("hex")}`;
 		this.#db
@@ -488,6 +490,8 @@ export class MonitorLedger {
 	 */
 	updateMonitor(id: string, spec: MonitorSpec): MonitorRow {
 		const current = this.requireMonitor(id);
+		if (spec.name !== current.name && this.getMonitor(spec.name) !== undefined)
+			throw new MonitorSpecError(`monitor name already exists: ${spec.name}`);
 		const now = this.#clock.now();
 		const triggerJson = JSON.stringify(spec.trigger);
 		const resetCursor = triggerJson !== JSON.stringify(current.trigger) || (spec.enabled && !current.enabled);
@@ -557,7 +561,7 @@ export class MonitorLedger {
 
 	// ---- slots ----
 
-	/** Events of one monitor that are not finished yet (waiting, running, being written up, or retrying). */
+	/** Events of one monitor that still owe an authoring turn (waiting, running, or retrying); `authored` reports do not count. */
 	pendingEventCount(monitorId: string): number {
 		return (this.#db.query(PENDING_COUNT_SQL).get(monitorId) as { n: number }).n;
 	}
@@ -567,11 +571,15 @@ export class MonitorLedger {
 		const sql = `SELECT COUNT(*) AS n FROM monitor_events WHERE stage = 'dispatched' AND (COALESCE(inbound_id, '') LIKE '%:verbatim') = ?`;
 		return this.#db.query<{ n: number }, [number]>(sql).get(commands ? 1 : 0)?.n ?? 0;
 	}
+	/** Whether a `skip` fire would be skipped by an owed predecessor — the read side of `claimSlot`'s skip rule. */
+	skipBlocked(monitorId: string): boolean {
+		const head = this.#db.query(HEAD_STAGE_SQL).get(monitorId) as { stage: string } | null;
+		return head !== null && (head.stage !== "failed" || this.pendingEventCount(monitorId) >= MONITOR_BACKLOG_MAX);
+	}
+
 	/**
-	 * Claims `(monitorId, slotAt)` exactly once. The slot row, its event and the overlap decision are one transaction; the
-	 * UNIQUE slot key makes a second claim (a rewound cursor, a second process) a `duplicate`. The row is re-read here: a
-	 * monitor disabled since the caller's snapshot answers `disabled` (a manual claim is an explicit act and still goes
-	 * through).
+	 * Claims `(monitorId, slotAt)` exactly once: slot row, event and overlap decision are one transaction (the UNIQUE slot
+	 * key makes a second claim a `duplicate`), and a monitor disabled since the caller's snapshot answers `disabled`.
 	 */
 	claimSlot(input: {
 		monitorId: string;
@@ -597,9 +605,7 @@ export class MonitorLedger {
 					`SELECT event_id, stage FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING} ORDER BY event_id LIMIT 1`,
 				)
 				.get(monitor.id) as { event_id: number; stage: string } | null;
-			const skipBlocked =
-				predecessor !== null && // a failed head is backing off, not running: it blocks only past the backlog cap
-				(predecessor.stage !== "failed" || this.pendingEventCount(monitor.id) >= MONITOR_BACKLOG_MAX);
+			const skipBlocked = this.skipBlocked(monitor.id);
 			const skip =
 				input.forceSkipReason !== undefined ||
 				(monitor.overlap === "skip" && skipBlocked && input.manual !== true) ||
@@ -814,11 +820,7 @@ export class MonitorLedger {
 	 * whose backoff has passed. A running or backing-off head holds back everything behind it (queue order).
 	 */
 	dispatchable(now: number): MonitorEventRow[] {
-		const heads = this.#db
-			.query(
-				`SELECT * FROM monitor_events e WHERE stage IN ${OWING} AND event_id = (SELECT MIN(event_id) FROM monitor_events WHERE monitor_id = e.monitor_id AND stage IN ${OWING}) ORDER BY event_id`,
-			)
-			.all() as EventSql[];
+		const heads = this.#db.query(DISPATCHABLE_SQL).all() as EventSql[];
 		// A failed event retries only once its backoff has passed in jump-guarded time: a forward wall step must not
 		// end the backoff early, and a backward step must not extend it (r50 F3b). The persisted `nextAttemptAt` stays wall.
 		const { effective } = this.#guard.guard(now, this.#clock);
@@ -878,12 +880,11 @@ export class MonitorLedger {
 		const settled = this.#db.transaction((): SettleAnswer | undefined => {
 			const event = this.getEvent(eventId);
 			if (!event) return undefined;
-			if (
+			const waiting =
 				output === undefined
-					? event.stage !== "admitted" && event.stage !== "failed"
-					: event.stage !== "dispatched" || event.inboundId !== opRef
-			)
-				return undefined;
+					? event.stage === "admitted" || event.stage === "failed"
+					: event.stage === "dispatched" && event.inboundId === opRef;
+			if (!waiting) return undefined;
 			const payload = output === undefined ? (event.payload ?? "") : this.#redact(output);
 			const report = payload.trim() !== "";
 			this.#db
@@ -911,12 +912,11 @@ export class MonitorLedger {
 			const attempts = event.attempts + 1;
 			const backoff = options.retry === false ? undefined : RETRY_BACKOFF_MS[attempts - 1];
 			const stage = backoff === undefined ? "failed_no_retry" : "failed";
-			const attemptAt = backoff === undefined ? null : now + backoff;
 			this.#db
 				.query(
 					"UPDATE monitor_events SET stage = ?, attempts = ?, next_attempt_at = ?, error = ?, updated_at = ? WHERE event_id = ?",
 				)
-				.run(stage, attempts, attemptAt, this.#redact(error), now, eventId);
+				.run(stage, attempts, backoff === undefined ? null : now + backoff, this.#redact(error), now, eventId);
 			const monitor = this.getMonitor(event.monitorId);
 			return {
 				event: this.requireEvent(eventId),

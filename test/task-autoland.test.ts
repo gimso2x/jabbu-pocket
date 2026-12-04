@@ -554,7 +554,7 @@ describe("[TASK] review·QA gate (task-review-qa-gate)", () => {
 		},
 	);
 
-	test("AC-3: a receipt for the same tip is never run again; starts used up give one exhausted reason, then none", async () => {
+	test("AC-3: a receipt for the same tip is never run again; starts used up give the exhausted reason every time (r49 F5)", async () => {
 		answers = { ...answers, review: ok("VERDICT: BLOCK") };
 		const row = seedGated("L3");
 		const h = hooks();
@@ -583,7 +583,12 @@ describe("[TASK] review·QA gate (task-review-qa-gate)", () => {
 			state: "held",
 			reasons: ["독립 리뷰 확인 불가(재시도 2회 소진)"],
 		});
-		expect(await gd.autoLand(tasks.require(row.taskId), hooks().gate)).toEqual({ state: "held", reasons: [] });
+		// r49 F5: the second exhausted call returns the reason too — the reached card is a new reach the owner
+		// reads for the first time, so an empty `reasons` would render as "자동 머지 안 함: ".
+		expect(await gd.autoLand(tasks.require(row.taskId), hooks().gate)).toEqual({
+			state: "held",
+			reasons: ["독립 리뷰 확인 불가(재시도 2회 소진)"],
+		});
 		expect(order).toEqual(["review"]);
 		// The same tip on another omp major.minor: the used-up starts were another runtime's, the gate starts again.
 		try {

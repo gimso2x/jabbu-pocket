@@ -9,7 +9,7 @@ type ChartChild = Extract<CardChild, { type: "chart" }>;
 
 const CHART_COLORS = ["#58A6FF", "#2EB67D", "#ECB22E", "#F87171", "#A78BFA", "#2DD4BF", "#F97316", "#E879F9"];
 const SAFE_HTTP_URL = /^https?:\/\/[^\s]+$/i;
-const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp)$/i;
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|avif|bmp|tiff?|ico|svg)$/i;
 
 function safeHref(url: string): string | undefined {
 	return SAFE_HTTP_URL.test(url.trim()) ? url.trim() : undefined;

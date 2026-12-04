@@ -147,6 +147,21 @@ describe("lane result note", () => {
 		again.h.close();
 	});
 
+	test("AC-1: discarding a lane with a saved draft drops the draft", async () => {
+		const { repo } = repoWithOrigin();
+		const { h, wiki } = withNotes();
+		const lane = await closeLane(h, repo);
+		await wiki.notes.laneDraft(lane);
+		const id = `jabbu-lane-${lane.meta.laneId}`;
+		expect(h.store.wikiNoteState(id)?.state).toBe("draft");
+		await h.manager.discard(lane.name);
+		await h.settle();
+		expect(h.store.getLane(lane.name)?.meta.land?.state).toBe("discarded");
+		expect(h.store.wikiNoteState(id)).toBeUndefined();
+		expect(wiki.outbox()).toEqual([]);
+		h.close();
+	});
+
 	// One scenario per test: a lane cycle spawns a few dozen git subprocesses, so a test that chains three cycles
 	// outruns bun's default 5 s per-test budget under load (a work bound, not a race — T-20261119-06).
 	test("AC-4: without wikiNotes nothing is written and the landing stands", async () => {

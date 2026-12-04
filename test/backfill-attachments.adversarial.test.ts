@@ -841,7 +841,8 @@ describe("downloadDiscordAttachment", () => {
 		);
 		expect(existsSync(dest)).toBe(false);
 		expect(leftovers(join(dir, "d"))).toEqual([]);
-	});
+		// The default 1 s retry backoff makes this test take ~5 s (network retries 1 s + 2 s, 429 waits 1 s each).
+	}, 15000);
 
 	test("unicode/emoji destination names work; file is 0600 and created dirs are 0700", async () => {
 		const dest = join(dir, "u", "inbound", "1800000000_000100", "보고서 📄 최종.png");

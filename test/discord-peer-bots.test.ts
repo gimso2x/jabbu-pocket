@@ -65,6 +65,24 @@ describe("allowedMentions (C)", () => {
 		});
 		expect(channel.allowedMentions("요약…", [{ title: `<@${STRANGER}> 만` }])).toEqual({ parse: [] });
 	});
+
+	test("r50 F4: a mention that appears only inside a code fence or inline code does not notify", () => {
+		const channel = new DiscordChannel(new WaitingDiscordTransport(), {
+			ownerUserId: OWNER,
+			peerBots: [{ userId: PEER }],
+		});
+		expect(channel.allowedMentions(`쓰려면 \`<@${OWNER}>\` 를 붙이세요`)).toEqual({ parse: [] });
+		expect(channel.allowedMentions(`\`\`\`\n<@${OWNER}> 예시\n\`\`\``)).toEqual({ parse: [] });
+		expect(channel.allowedMentions(`\`<@${PEER}>\` 말고 <@${OWNER}> 진짜`)).toEqual({
+			parse: [],
+			users: [OWNER],
+		});
+		// An embed mention still notifies when the content mention is only in code.
+		expect(channel.allowedMentions(`\`<@${OWNER}>\``, [{ description: `오너 <@${PEER}> 결정해 주세요.` }])).toEqual({
+			parse: [],
+			users: [PEER],
+		});
+	});
 });
 
 let home: TestHome;

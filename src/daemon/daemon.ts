@@ -338,11 +338,10 @@ export class Daemon {
 	/** Raw factory output wrapped so opRefs are unique across driver instances (see `NamespacedDriver`). */
 	#makeDriver(originKey: string, sessionDir: string): OmpSessionDriver {
 		this.#driverCount += 1;
-		const driver = new NamespacedDriver(
+		return new NamespacedDriver(
 			this.#options.driverFactory(originKey, sessionDir),
 			`${this.#incarnation}-${this.#driverCount}`,
 		);
-		return driver;
 	}
 
 	async start(): Promise<void> {
@@ -444,6 +443,7 @@ export class Daemon {
 			interrupted: recovered.interrupted,
 			continued: recovered.continued,
 		});
+		if (this.#stopped) throw new Error("daemon stopped before start");
 
 		const sessionsRoot = join(config.homeDir, "sessions");
 		mkdirSync(sessionsRoot, { recursive: true, mode: 0o700 });
@@ -1058,6 +1058,8 @@ export class Daemon {
 		const restartFields = plan.restartRequired.join(",");
 		const cli = plan.cli.join(",") || "-";
 		this.#log.info("config_reloaded", { trigger, changed, restart_required: restartFields || "-", cli });
+		// A reload that turns the wiki notes on backfills like the boot does: tasks closed while they were off.
+		if (plan.changed.includes("wikiNotes") && plan.next.wikiNotes !== undefined) void this.#wikiNotes?.backfillTasks();
 		// Only a file the running daemon fully applies is a rollback target: restart-bound fields were never booted on.
 		if (restartFields !== "")
 			this.#log.info("last_good_config_skipped", { reason: "restart_required", fields: restartFields });
@@ -1126,10 +1128,7 @@ export class Daemon {
 			this.#options.config.timezone,
 			(originKey) => {
 				const state = router?.mailbox(originKey).state;
-				return {
-					ompPid: state?.ompPid ?? null,
-					busy: state?.busy ?? false,
-				};
+				return { ompPid: state?.ompPid ?? null, busy: state?.busy ?? false };
 			},
 			openGateSummary(
 				join(this.#options.config.homeDir, "jabbu.db"),

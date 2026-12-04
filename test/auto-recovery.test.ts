@@ -238,6 +238,55 @@ describe("tool-free session journal proof", () => {
 		expect(readSessionEntriesSince(file, "e1")).toBeUndefined();
 		expect(readSessionEntriesSince(file, "missing-cursor")).toBeUndefined();
 	});
+
+	test("reads only the tail on a large file: damage before the cursor is sliced away, damage after it fails closed", () => {
+		// ~110 bytes per filler line: 2000 lines push the file well past the 64 KiB first tail window.
+		const filler = (i: number): { id: string; type: string } => ({ id: `fill-${i}`, type: "session" });
+		const fillers = Array.from({ length: 2000 }, (_, i) => filler(i));
+		const turn = [
+			{ id: "e1", type: "session" },
+			{ id: "e2", type: "message", message: { role: "user", content: "run" } },
+			{ id: "e3", type: "message", message: { role: "assistant", content: [], stopReason: "error" } },
+		];
+
+		// Cursor near the tail, with a torn line far before it: the damage is sliced away.
+		const nearTail = join(tmpDir, "near-tail.jsonl");
+		writeJsonl(nearTail, [...fillers, ...turn], undefined);
+		const nearTailTorn = join(tmpDir, "near-tail-torn-before.jsonl");
+		writeFileSync(
+			nearTailTorn,
+			`${[...fillers.map((row) => JSON.stringify(row)), '{"id":"broken","type":"mess', ...turn.map((row) => JSON.stringify(row))].join("\n")}\n`,
+		);
+		const entries = readSessionEntriesSince(nearTailTorn, "e1");
+		expect(entries?.map((entry) => entry.id)).toEqual(["e2", "e3"]);
+		expect(proveToolFreeFailure(entries ?? [], "run")).toEqual({
+			reason: "error",
+			failureKind: "unknown",
+			assistantEntryId: "e3",
+		});
+
+		// Cursor deep in the file, past the first 64 KiB window: growth still finds it.
+		const deep = join(tmpDir, "deep.jsonl");
+		writeJsonl(deep, [{ id: "e1", type: "session" }, ...fillers, ...turn.slice(1)]);
+		const deepEntries = readSessionEntriesSince(deep, "e1");
+		expect(deepEntries?.length).toBe(2002);
+		expect(deepEntries?.at(-1)?.id).toBe("e3");
+		expect(proveToolFreeFailure(deepEntries ?? [], "run")).toBeDefined();
+
+		// A torn line after the cursor fails closed, even on a large file.
+		const tornAfter = join(tmpDir, "torn-after.jsonl");
+		writeJsonl(tornAfter, [...fillers, ...turn], '{"id":"e4","type":"mess');
+		expect(readSessionEntriesSince(tornAfter, "e1")).toBeUndefined();
+
+		// Missing cursor on a large file fails closed after the window grows to the whole file.
+		expect(readSessionEntriesSince(nearTail, "missing-cursor")).toBeUndefined();
+
+		// An empty cursor keeps the full read: all entries come back.
+		const small = join(tmpDir, "small.jsonl");
+		writeJsonl(small, turn);
+		expect(readSessionEntriesSince(small, "")?.map((entry) => entry.id)).toEqual(["e1", "e2", "e3"]);
+		expect(readSessionEntriesSince(small)?.map((entry) => entry.id)).toEqual(["e1", "e2", "e3"]);
+	});
 });
 
 describe("QuotaRecoveryTracker and reset parsing", () => {

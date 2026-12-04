@@ -223,7 +223,7 @@ describe("AC-3: what is never a call", () => {
 			originKey: threadOrigin(),
 			opRef: "failed:1",
 			threadRef: `${CONV}:${THREAD}`,
-			notice: `<@${PEER}> <@${SELF}> 응답 실패(boom) — 다시 요청하거나 직접 검토해 주세요`,
+			notice: `<@${PEER}> <@${SELF}> 응답 실패(boom) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요`,
 		});
 		if (notice === undefined) throw new Error("no notice");
 		store.claimDue();
