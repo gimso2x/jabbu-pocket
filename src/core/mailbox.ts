@@ -1130,9 +1130,12 @@ export class OriginMailbox {
 			return false;
 		}
 		const opRef = await driver.prompt(prompt);
-		// Only once the prompt went through: a failed one leaves the notices for the next turn.
+		// Only once the prompt went through: a failed one leaves the notices and the rotation context for the next turn.
 		if (peerNotice) this.#skipPeerNotice = true;
 		board?.commit();
+		if (this.#rotatedSession) this.#deps.store.deleteCursor(rotationCursorKey(this.#deps.originKey));
+		this.#rotatedSession = false;
+		this.#coldResume = undefined;
 		// The child already runs this turn: a failed ledger write stops it, so no run goes on untracked.
 		let recorded = false;
 		try {
@@ -1212,11 +1215,9 @@ export class OriginMailbox {
 		const { store, originKey, log } = this.#deps;
 		const fresh = this.#freshSession;
 		this.#freshSession = false;
+		// Read, not spent, here: `#openTurn` spends them only after `driver.prompt()` resolves, so a failed prompt's retry still carries them.
 		const rotated = this.#rotatedSession;
-		this.#rotatedSession = false;
-		if (rotated) store.deleteCursor(rotationCursorKey(originKey));
 		const coldResume = this.#coldResume;
-		this.#coldResume = undefined;
 		const blocks: string[] = peerNotice ? [peerTouchedTurnNotice(originKey, this.#deps.promptLanguage)] : [];
 		// The rotation block already holds the thread head the fresh-session block would give.
 		const context = coldResume
@@ -1361,12 +1362,10 @@ export class OriginMailbox {
 		if (!origin) throw new OmpDriverError("not_started", `unknown origin ${originKey}`);
 		// Freshness must be read before the child exists: an empty epoch dir means this session is brand-new.
 		this.#freshSession = epochDirIsFresh(origin.sessionDir);
-		// The marker the rotation wrote is the only durable record of it: the session dir alone cannot tell a first
-		// session from a post-rotation restart, and an epoch bump (`/new`, cold-resume) leaves the marker stale.
-		if (store.getCursor(rotationCursorKey(originKey)) === String(origin.epoch)) {
-			this.#freshSession = false;
-			this.#rotatedSession = true;
-		}
+		// The marker the rotation wrote is the only durable record of it; derive the flag from it on every child start,
+		// so an epoch bump (`/new`, `/resume`, cold-resume) drops a stale flag instead of re-feeding its context.
+		this.#rotatedSession = store.getCursor(rotationCursorKey(originKey)) === String(origin.epoch);
+		if (this.#rotatedSession) this.#freshSession = false;
 		const expected = sessionToResume(origin);
 		this.#spawn = spawnSnapshot(origin.sessionDir, expected);
 		const peerTouched = store.originHasPeerInbound(originKey);
