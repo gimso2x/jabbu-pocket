@@ -21,6 +21,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { daemonTestOptions } from "./helpers/disk";
+import { until } from "./helpers/process-wait";
 
 const CHANNEL = OWNER_DM;
 const ORIGIN = `discord/dm/${CHANNEL}`;
@@ -62,16 +63,6 @@ afterEach(async () => {
 });
 
 /** A bounded hop-by-hop wait (one macrotask per hop, no fixed delay) until `ready` holds. */
-async function until(ready: () => boolean, what: string, hops = 2000): Promise<void> {
-	for (let hop = 0; hop < hops; hop += 1) {
-		if (ready()) return;
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	}
-	throw new Error(`never happened: ${what}`);
-}
-
 /** The id of the first root post whose text starts with `head`. */
 function postTs(head: string): string | undefined {
 	return transport.posts((text) => text.startsWith(head))[0]?.id;
