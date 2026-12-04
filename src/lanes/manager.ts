@@ -76,7 +76,7 @@ import {
 } from "./manager-constants";
 import { PrLandHost } from "./manager-pr-land";
 import { PrWatchRunner } from "./manager-pr-watch";
-import { detachSummary, failedChecksOf, pauseButton, slugify, splitModelThinking } from "./manager-text";
+import { detachSummary, discardText, failedChecksOf, pauseButton, slugify, splitModelThinking } from "./manager-text";
 import type {
 	LaneAttachOutcome,
 	LaneCoreRebase,
@@ -2337,6 +2337,8 @@ export class LaneManager {
 				log.warn("lane_discard_failed", { lane: name, left: left.join(", ") });
 				return { handled: false, text: `정리하지 못했습니다: ${left.join(", ")}` };
 			}
+			// The landing's draft is not needed: like the blocked path, drop it with the discard.
+			this.#deps.wikiNotes?.laneDropDraft(lane);
 			const row = this.#patchLand(
 				name,
 				{ state: "discarded", reason: undefined, requestedBy: undefined },
@@ -2345,12 +2347,7 @@ export class LaneManager {
 			log.info("lane_discarded", { lane: name });
 			this.#dropReviewFiles(row);
 			await this.#showResult(await this.#sync(row, "transition"), false);
-			return {
-				handled: true,
-				text: `🗑 폐기했습니다: worktree와 브랜치 ${branch}를 지웠습니다(머지하지 않음). 커밋 ${(lane.meta.sha ?? "").slice(0, 12)}는 reflog에 남습니다.${
-					lane.meta.pr?.url === undefined ? "" : `\nPR ${lane.meta.pr.url}은 그대로입니다.`
-				}`,
-			};
+			return { handled: true, text: discardText(branch, lane.meta.sha, lane.meta.pr?.url) };
 		} finally {
 			this.#landing.delete(name);
 		}
