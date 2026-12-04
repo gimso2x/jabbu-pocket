@@ -21,7 +21,6 @@ import {
 	type RemoteProbeCache,
 } from "../ops/remote-capacity";
 import { startCapacity } from "../ops/start-capacity";
-import { redactThenClip } from "../redact";
 import { sshCommand } from "../tasks/host";
 import { DEFAULT_LOCAL_PENALTY, localFreeMemGiB, scoreHost } from "../tasks/host-picker";
 import { isSshOmpHost } from "../tasks/ssh-omp-runtime";
@@ -30,6 +29,7 @@ import {
 	type OmpPrintOptions,
 	type OmpPrintResult,
 	ompPrintArgs,
+	printResultOf,
 	realProcessRunner,
 	remoteShellQuote,
 	runOmpPrint,
@@ -272,17 +272,7 @@ async function runRemoteOmpPrint(entry: DispatchHostConfig, options: OmpPrintOpt
 		},
 	);
 	const maxChars = options.maxChars ?? 8_000;
-	const suffix = result.timedOut ? "\n\n[시간 초과로 중단됨 — 출력 일부만 수집]" : "";
-	const output = `${redactThenClip(result.stdout.trim(), maxChars)}${suffix}`.trim();
-	const said = redactThenClip(result.stderr?.trim().split("\n").at(-1) ?? "", 160);
-	const failure = `종료 코드 ${result.code ?? "없음"}${said === "" ? "" : `: ${said}`}`;
-	return {
-		ok: !result.timedOut && result.code === 0,
-		output: output === "" ? "(빈 출력)" : output,
-		code: result.code,
-		timedOut: result.timedOut,
-		...(result.code === 0 ? {} : { failure }),
-	};
+	return printResultOf(result, maxChars);
 }
 
 /**
