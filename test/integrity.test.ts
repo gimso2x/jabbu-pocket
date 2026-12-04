@@ -87,6 +87,20 @@ describe("classifyLaneCompletion", () => {
 		expect(categories("done", hunk(" const a = b", "-\t* !ok && deny()"))).toEqual([GUARD]);
 	});
 
+	test("a deleted source line naming a variable `blocks` is no guard; in a test file it still names a case", () => {
+		const GUARD = "guard_deletion_without_adversarial_regression";
+		const signature = DIFF(
+			"wiki-system/bin/wiki-oq-distill.py",
+			"-def _upsert_candidate(blocks, key, oids, queries, count_hint, today):",
+			"+def _upsert_candidate(blocks, key, oids, queries, count_hint, today, oid_sources=None):",
+		);
+		expect(categories("done", signature)).toEqual([]);
+		// Other negative words in source code still count.
+		expect(categories("done", DIFF("src/a.ts", "-if (invalid) return;"))).toEqual([GUARD]);
+		expect(categories("done", DIFF("src/a.ts", "-if (blocked) return;"))).toEqual([GUARD]);
+		expect(categories("done", DIFF("test/a.test.ts", "-test('blocks a push', () => {});"))).toEqual([GUARD]);
+	});
+
 	test("guard deletions need an adversarial regression test", () => {
 		const removed = DIFF("src/auth.ts", "-if (!allowlist.has(host)) throw new Error('denied');");
 		expect(categories("done", removed)).toEqual(["guard_deletion_without_adversarial_regression"]);
