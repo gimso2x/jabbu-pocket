@@ -456,6 +456,8 @@ export class MonitorLedger {
 	addMonitor(spec: MonitorSpec): MonitorRow {
 		if (this.listMonitors().length >= MAX_MONITORS)
 			throw new MonitorSpecError(`monitors are capped at ${MAX_MONITORS}; remove one first`);
+		if (this.getMonitor(spec.name) !== undefined)
+			throw new MonitorSpecError(`monitor name already exists: ${spec.name}`);
 		const now = this.#clock.now();
 		const id = `m${randomBytes(4).toString("hex")}`;
 		this.#db
@@ -484,6 +486,8 @@ export class MonitorLedger {
 	 */
 	updateMonitor(id: string, spec: MonitorSpec): MonitorRow {
 		const current = this.requireMonitor(id);
+		if (spec.name !== current.name && this.getMonitor(spec.name) !== undefined)
+			throw new MonitorSpecError(`monitor name already exists: ${spec.name}`);
 		const now = this.#clock.now();
 		const triggerJson = JSON.stringify(spec.trigger);
 		const resetCursor = triggerJson !== JSON.stringify(current.trigger) || (spec.enabled && !current.enabled);
@@ -908,12 +912,11 @@ export class MonitorLedger {
 			const attempts = event.attempts + 1;
 			const backoff = options.retry === false ? undefined : RETRY_BACKOFF_MS[attempts - 1];
 			const stage = backoff === undefined ? "failed_no_retry" : "failed";
-			const attemptAt = backoff === undefined ? null : now + backoff;
 			this.#db
 				.query(
 					"UPDATE monitor_events SET stage = ?, attempts = ?, next_attempt_at = ?, error = ?, updated_at = ? WHERE event_id = ?",
 				)
-				.run(stage, attempts, attemptAt, this.#redact(error), now, eventId);
+				.run(stage, attempts, backoff === undefined ? null : now + backoff, this.#redact(error), now, eventId);
 			const monitor = this.getMonitor(event.monitorId);
 			return {
 				event: this.requireEvent(eventId),
