@@ -1032,6 +1032,55 @@ describe("stop() during start()", () => {
 	});
 });
 
+describe("sweep timer overlap guard", () => {
+	test("ticks while a sweep runs are shed, never queued", async () => {
+		const transport = new WaitingDiscordTransport();
+		const daemon = new Daemon({
+			...daemonTestOptions(),
+			config: home.config,
+			channels: [discordBinding(transport)],
+			log: createLogger({ sink: () => undefined, clock, redact }),
+			ompVersion: "omp-test 0",
+			bootId: BOOT_ID,
+			sweepMs: 20,
+			stopDrainMs: 200,
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
+		daemons.push(daemon);
+		// Wrap sweep(): the first call blocks until released, later calls block forever, so a
+		// queued sweep (the pre-fix chain) is observable as a second call starting.
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const firstFinished = Promise.withResolvers<void>();
+		const stuck = Promise.withResolvers<void>(); // never resolved: a queued sweep never finishes
+		let starts = 0;
+		const origSweep = daemon.sweep.bind(daemon);
+		daemon.sweep = async () => {
+			starts += 1;
+			if (starts === 1) {
+				entered.resolve();
+				await release.promise;
+				await origSweep();
+				firstFinished.resolve();
+			} else {
+				await stuck.promise;
+				await origSweep();
+			}
+		};
+		await daemon.start();
+		await entered.promise;
+		// sleep-ok: ticks must fire while the first sweep is blocked (sweepMs 20); 100 ms covers ~5 ticks.
+		await Bun.sleep(100);
+		release.resolve();
+		await firstFinished.promise;
+		// Two microtask turns: the chain's next callback (if any) starts before this resumes.
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(starts).toBe(1);
+		await daemon.stop();
+	});
+});
+
 /** A controllable clock: the sweep retry cadence and the incident repeat window run on `DaemonOptions.clock`. */
 class FakeClock {
 	t = 0;
