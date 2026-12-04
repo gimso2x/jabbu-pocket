@@ -100,9 +100,11 @@ function mirrorSkill(src: string, dst: string, rel: string, ctx: SyncContext, sn
 	// applies only where the snapshot cannot restore a bot-side file.
 	const preserveProfileOnly = snapshot && !ctx.dryRun;
 	// Without a snapshot the mirror deletes every destination-only entry, and the mirror cannot tell a bot-created
-	// file from an owner-deleted one: stash them first, so the deletion stays reversible. When the stash cannot be
-	// taken the mirror is skipped, like a failed snapshot.
-	if (!preserveProfileOnly && !ctx.dryRun && !stashDeletedProfileOnly(src, dst, rel, ctx)) return;
+	// file from an owner-deleted one: stash them first, so the deletion stays reversible. With a snapshot the
+	// mirror preserves destination-only entries, but it still deletes type-changed ones (a directory where the
+	// source now has a file, or the other way round), so the stash runs there too, for those entries only (r52 F1).
+	// When the stash cannot be taken the mirror is skipped, like a failed snapshot.
+	if (!ctx.dryRun && !stashDeletedProfileOnly(src, dst, rel, ctx, { includeDstOnly: !preserveProfileOnly })) return;
 	mirror(src, dst, rel, ctx, (child, inSrc) => child === SKILL_REVISIONS_DIR || (preserveProfileOnly && !inSrc));
 }
 

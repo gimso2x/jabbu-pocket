@@ -758,6 +758,81 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(verifySkillLock(join(target, "managed-skills"), lockPath).ok).toBe(true);
 	});
 
+	test("a dir-to-file type change in a managed skill records the removal and stashes the old subtree (r52 F1)", () => {
+		sync(true);
+		// The owner replaced the m1 helper directory with a single file; the profile still holds the directory
+		// with bot-side notes inside.
+		const dstHelper = join(target, "managed-skills", "m1", "helper");
+		mkdirSync(join(dstHelper, "deep"), { recursive: true });
+		writeFileSync(join(dstHelper, "deep", "bot-notes.md"), "bot notes\n");
+		put(join(source, "managed-skills", "m1", "helper"), "helper file\n");
+		const { lines } = sync();
+		expect(lines).toContain("removed managed-skills/m1/helper");
+		expect(lines).toContain("copied managed-skills/m1/helper");
+		expect(readFileSync(join(target, "managed-skills", "m1", "helper"), "utf8")).toBe("helper file\n");
+		expect(existsSync(join(target, "managed-skills", "m1", "helper", "deep"))).toBe(false);
+		expect(lines.some((l) => l.startsWith("warn managed-skills/m1: stashed 1 deleted profile-only entry"))).toBe(true);
+		const revisions = join(target, "managed-skills", "m1", "revisions");
+		const stashed = readdirSync(revisions).filter((name) => name.startsWith("deleted-"));
+		expect(stashed).toHaveLength(1);
+		expect(readFileSync(join(revisions, stashed[0] as string, "helper", "deep", "bot-notes.md"), "utf8")).toBe(
+			"bot notes\n",
+		);
+	});
+
+	test("a file-to-directory type change in a managed skill records the removal and stashes the old file (r52 F1)", () => {
+		sync(true);
+		// The profile holds a file where the owner now has a directory.
+		put(join(target, "managed-skills", "m1", "data"), "bot file\n");
+		put(join(source, "managed-skills", "m1", "data", "inner.txt"), "owner inner\n");
+		const { lines } = sync();
+		expect(lines).toContain("removed managed-skills/m1/data");
+		expect(lines).toContain("created managed-skills/m1/data/");
+		expect(readFileSync(join(target, "managed-skills", "m1", "data", "inner.txt"), "utf8")).toBe("owner inner\n");
+		const revisions = join(target, "managed-skills", "m1", "revisions");
+		const stashed = readdirSync(revisions).filter((name) => name.startsWith("deleted-"));
+		expect(stashed).toHaveLength(1);
+		expect(readFileSync(join(revisions, stashed[0] as string, "data"), "utf8")).toBe("bot file\n");
+	});
+
+	test("a type-changed companion is stashed even when a SKILL.md update snapshots first (r52 F1)", () => {
+		sync(true);
+		const dstHelper = join(target, "managed-skills", "m1", "helper");
+		mkdirSync(join(dstHelper, "deep"), { recursive: true });
+		writeFileSync(join(dstHelper, "deep", "bot-notes.md"), "bot notes\n");
+		put(join(source, "managed-skills", "m1", "helper"), "helper file\n");
+		const later = new Date(Date.now() + 60_000);
+		put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
+		utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+		const { lines } = sync();
+		expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v2\n");
+		expect(readFileSync(join(target, "managed-skills", "m1", "helper"), "utf8")).toBe("helper file\n");
+		expect(lines).toContain("removed managed-skills/m1/helper");
+		expect(lines).toContain("copied managed-skills/m1/helper");
+		expect(lines.some((l) => l.startsWith("warn managed-skills/m1: stashed 1 replaced profile entry"))).toBe(true);
+		// Both the SKILL.md snapshot and the deleted-* stash sit under revisions/.
+		const revisions = join(target, "managed-skills", "m1", "revisions");
+		const stashed = readdirSync(revisions).filter((name) => name.startsWith("deleted-"));
+		expect(stashed).toHaveLength(1);
+		expect(readFileSync(join(revisions, stashed[0] as string, "helper", "deep", "bot-notes.md"), "utf8")).toBe(
+			"bot notes\n",
+		);
+	});
+
+	test("a dir-to-file type change in a mirrored tree records the removal (r52 F1)", () => {
+		sync(true);
+		// extensions/a/index.ts is a file in the source; the profile holds a directory at that path.
+		const dstFile = join(target, "extensions", "a", "index.ts");
+		rmSync(dstFile);
+		mkdirSync(join(dstFile, "sub"), { recursive: true });
+		writeFileSync(join(dstFile, "sub", "stale.txt"), "stale\n");
+		const { lines } = sync();
+		expect(lines).toContain("removed extensions/a/index.ts");
+		expect(lines).toContain("copied extensions/a/index.ts");
+		expect(readFileSync(join(target, "extensions", "a", "index.ts"), "utf8")).toBe("export {};\n");
+		expect(existsSync(join(target, "extensions", "a", "index.ts", "sub"))).toBe(false);
+	});
+
 	test("when the stash cannot be taken the companion-only mirror is skipped and the profile copy survives (r38 F5)", () => {
 		sync(true);
 		put(join(target, "managed-skills", "m1", "notes.md"), "bot notes\n");
