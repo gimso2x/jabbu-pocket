@@ -15,6 +15,8 @@ import { createInterface } from "node:readline";
  * - "@error": the turn's `result` is status ERROR (`model exploded`); the child goes on.
  * - "@quota": `result` status ERROR with agy's 429 executor error text; "@notice": a text delta carrying agy's quota
  *   retry notice, then the turn hangs. Both keep the child running (the driver must end it).
+ * - "@end-quota": the SUCCESS result is just the standalone quota line (a 429); "@end-quota-prose": prose plus the
+ *   line, no tool (the turn completes); "@end-quota-tool": a tool step first, then prose plus the line (a 429).
  * - "@hold": a text delta `working`, then the turn waits for SIGUSR1 (answers `HELD`).
  * - "@empty-usage": the DONE `agent_response` step carries `usage: {}` (no numeric token field); it must count
  *   no model call and leave `contextTokens` unset. "@output-only-usage": the step carries only `output_tokens`;
@@ -76,6 +78,19 @@ function answer(text: string): void {
 	result("SUCCESS", text);
 }
 
+/** One run_command tool step, ACTIVE then DONE (or ERROR for "@denied"), as "@tool" sends. */
+function toolStep(denied: boolean): void {
+	const tool = { step_type: "tool", tool_name: "run_command" };
+	const parameters = { CommandLine: "echo hi" };
+	const index = step;
+	stepUpdate({ ...tool, state: "ACTIVE", tool_info: { name: "run_command", parameters } });
+	step = index;
+	const message = "Permission denied for unsandboxed(git push). Matches user-configured deny rule.";
+	if (denied)
+		stepUpdate({ ...tool, state: "ERROR", tool_info: { parameters, error: { type: "TOOL_ERROR", message } } });
+	else stepUpdate({ ...tool, state: "DONE", tool_info: { parameters, output: "hi" } });
+}
+
 function turn(content: string): void {
 	turns += 1;
 	stepUpdate({ state: "DONE", step_type: "user_input" });
@@ -101,8 +116,13 @@ function turn(content: string): void {
 		return;
 	}
 	if (content.includes("@end-quota")) {
+		const notice =
+			"⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 15m59s.\n";
+		if (content.includes("@end-quota-tool")) toolStep(false);
 		answer(
-			"작업 중\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 15m59s.\n",
+			content.includes("@end-quota-prose") || content.includes("@end-quota-tool")
+				? `한도 현황을 보고합니다\n${notice}`
+				: notice,
 		);
 		return;
 	}
@@ -116,17 +136,7 @@ function turn(content: string): void {
 		stepUpdate({ state: "ACTIVE", step_type: "agent_response", text_delta: notice });
 		return;
 	}
-	if (content.includes("@tool") || content.includes("@denied")) {
-		const tool = { step_type: "tool", tool_name: "run_command" };
-		const parameters = { CommandLine: "echo hi" };
-		const index = step;
-		stepUpdate({ ...tool, state: "ACTIVE", tool_info: { name: "run_command", parameters } });
-		step = index;
-		const message = "Permission denied for unsandboxed(git push). Matches user-configured deny rule.";
-		if (content.includes("@denied"))
-			stepUpdate({ ...tool, state: "ERROR", tool_info: { parameters, error: { type: "TOOL_ERROR", message } } });
-		else stepUpdate({ ...tool, state: "DONE", tool_info: { parameters, output: "hi" } });
-	}
+	if (content.includes("@tool") || content.includes("@denied")) toolStep(content.includes("@denied"));
 	if (content.includes("@edits")) {
 		// Measured on agy (12-02): an edit_file step carries only its Path and no output, whatever the edit was.
 		const tool = { step_type: "tool", tool_name: "edit_file" };

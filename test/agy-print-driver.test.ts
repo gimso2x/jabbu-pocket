@@ -797,6 +797,27 @@ test("a SUCCESS result ending with agy's standalone quota line turns into a 429 
 	await driver.stop();
 });
 
+test("a SUCCESS result ending with prose plus the quota line completes without tools, but is a 429 after a tool", async () => {
+	const h = harness();
+	const driver = h.make();
+	await driver.start();
+	const notice =
+		"Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 15m59s.";
+	// Same ACP rule as recordFinalQuotaNotice (qa-ad #53/#23): a tool-free turn whose answer only quotes the
+	// line is not a quota hit; once a tool ran, the trailing line is one.
+	const prose = await started(driver, "@end-quota-prose");
+	expect(prose).toMatchObject({ status: "completed" });
+	expect(prose.text).toBe(`한도 현황을 보고합니다\n⚠ ${notice}\n`);
+	const firstPid = h.lastPid();
+	const afterTool = await started(driver, "@end-quota-tool");
+	expect(afterTool.status).toBe("error");
+	expect(afterTool.error).toBe(`agy rate limited (429): ${notice}`);
+	expect(await started(driver, "after")).toMatchObject({ status: "completed", text: "REPLY1:after" });
+	expect(alive(firstPid)).toBe(false);
+	expect(h.spawns()).toHaveLength(2);
+	await driver.stop();
+});
+
 test("newSession drops the old conversation's entries; the old cursor is unknown_since", async () => {
 	const h = harness();
 	const driver = h.make();

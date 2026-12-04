@@ -183,10 +183,17 @@ export function recordFinalQuotaNotice(
 	return true;
 }
 
-/** Extracts the quota detail from a print-mode result (error text when failed, final line when succeeded). */
-export function resultQuotaDetail(succeeded: boolean, error: string, text: string): string | undefined {
+/** Extracts the quota detail from a print-mode result (error text when failed, final line when succeeded). A
+ * successful turn applies the ACP rule: with `hadToolCall` the trailing line is a quota notice even after prose,
+ * without one only a standalone notice counts (a prose answer merely quoting the line is not a 429). */
+export function resultQuotaDetail(
+	succeeded: boolean,
+	error: string,
+	text: string,
+	hadToolCall?: boolean,
+): string | undefined {
 	if (!succeeded) return isQuotaErrorText(error) ? (quotaRetryNotice(error) ?? error) : undefined;
-	return finalLineQuotaNotice(text);
+	return finalLineQuotaNotice(text, { standaloneOnly: hadToolCall !== true });
 }
 
 export interface AgyPointer {
