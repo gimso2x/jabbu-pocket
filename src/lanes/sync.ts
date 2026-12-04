@@ -86,14 +86,9 @@ export async function syncLane(
 	const patch: Partial<LaneMeta> = {};
 	const port = channels.portFor(channel);
 	// The thread name carries the lane's state word. `meta.renderedThreadWord` remembers the word last set, so the
-	// platform is asked only when the word changes (every 15 s it was asked, closed lanes included). A borrowed thread
-	// is the conversation's: it keeps its name.
+	// platform is asked only when the word changes (every 15 s it was asked, closed lanes included).
 	const word = lane.status === "working" ? "working" : lane.status === "closed" ? "done" : "waiting";
-	if (
-		lane.meta.borrowedThread !== true &&
-		port.setThreadStatus !== undefined &&
-		lane.meta.renderedThreadWord !== word
-	) {
+	if (port.setThreadStatus !== undefined && lane.meta.renderedThreadWord !== word) {
 		try {
 			await port.setThreadStatus(
 				{ platform: port.platform, conversationId: channel, messageId: rootTs, threadId: rootTs },
