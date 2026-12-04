@@ -402,6 +402,46 @@ describe("broker: mirror card in the asking thread", () => {
 		expect(store.setApprovalMirrorRef(`${ESC}:${ROW_2}`, `${REQ}:900000000000000199`)).toBe(false);
 	});
 
+	test("AC-5: a restart expiry edits the mirror in its thread, not the parent channel, with a cold message cache", async () => {
+		transport.setChannel({ id: THREAD, type: 11, parentId: REQ, guildId: GUILD });
+		const b = broker();
+		const result = b.ask(REQ, "force push main\n자세히", { origin, detail });
+		await untilLog(/event=approval_mirror(ed|_failed) /);
+		const canonical = canonicalPost();
+		if (canonical === undefined) throw new Error("no canonical card");
+		const canonicalTs = canonical.id;
+		const mirror = transport.posts().find((p) => p.channelId === THREAD);
+		if (mirror === undefined) throw new Error("no mirror card in the thread");
+		const mirrorTs = mirror.id;
+		// Restart: a fresh broker over the same store has an empty message cache.
+		const rebooted = broker();
+		expect(await rebooted.expireStale(false)).toBe(1);
+		const retry = `jabbu:approval:retry:${ESC}:${canonicalTs}`;
+		expect(actionIds(transport.edits(THREAD, mirrorTs).at(-1)?.components)).toEqual([retry]);
+		expect(transport.edits(REQ, mirrorTs)).toHaveLength(0);
+		expect(actionIds(transport.edits(ESC, canonicalTs).at(-1)?.components)).toEqual([retry]);
+		timers.fireAll();
+		expect(await result).toBe("timeout");
+	});
+
+	test("AC-5: a restart expiry edits a choice card in its thread, not the parent channel, with a cold message cache", async () => {
+		transport.setChannel({ id: THREAD, type: 11, parentId: REQ, guildId: GUILD });
+		const b = broker();
+		await b.choose(origin, { text: "❓ 배포 방식을 고르세요", buttons: ["blue-green", "canary"], fallback: "취소" });
+		const card = transport.posts().find((p) => p.channelId === THREAD);
+		if (card === undefined) throw new Error("no choice card in the thread");
+		const cardTs = card.id;
+		// Restart: a fresh broker over the same store has an empty message cache.
+		const rebooted = broker();
+		expect(await rebooted.expireStale(false)).toBe(1);
+		// The first THREAD edit attaches the buttons; the last one is the restart expiry.
+		const expiry = transport.edits(THREAD, cardTs).at(-1);
+		expect(transport.edits(REQ, cardTs)).toHaveLength(0);
+		expect(textOf(expiry)).toContain("배포 방식");
+		expect(textOf(expiry)).toContain("만료됨");
+		expect(actionIds(expiry?.components)).toEqual([]);
+	});
+
 	test("AC-6: a reply in the boot window — a pending row with no live waiter — routes instead of settling", async () => {
 		const b = broker();
 		const { result, canonicalTs } = await askInThread(b);
