@@ -137,10 +137,10 @@ export class Daemon {
 	#timer: NodeJS.Timeout | undefined;
 	#taskSweeper: TaskSweeper | undefined;
 	#wikiNotes: WikiNotes | undefined;
-	#lastWikiFlushAt = 0;
+	#lastWikiFlushAt = -Infinity; // never run in this process: overdue at boot (mono stamp, r50 F4)
 	readonly #drainDeferNoticed = new Set<string>(); // threads told "재시작 뒤에 처리" for a message held by the current drain: once each
-	#lastTaskSweepAt = 0;
-	#lastHerdrHealthAt = 0;
+	#lastTaskSweepAt = -Infinity; // never run in this process: overdue at boot (mono stamp, r50 F4)
+	#lastHerdrHealthAt = -Infinity; // never run in this process: overdue at boot (mono stamp, r50 F4)
 	#taskSweeping = false;
 	#taskSweepAgain = false; // a sweep was asked for while one ran (a check job ended): it runs once more right after
 	readonly #taskSweepDue = new Set<string>(); // tasks whose check job just ended: the next sweep judges them whatever their cadence
@@ -896,20 +896,20 @@ export class Daemon {
 
 	/** Once a minute, in the background: the wiki notes of conversation turns whose day (or turn) is over. */
 	#maybeFlushWikiTurns(): void {
-		const now = this.#clock.now();
-		if (this.#wikiNotes === undefined || now - this.#lastWikiFlushAt < WIKI_FLUSH_MS) return;
-		this.#lastWikiFlushAt = now;
+		const mono = this.#options.monoNow?.() ?? this.#clock.monoNow?.() ?? this.#clock.now();
+		if (this.#wikiNotes === undefined || mono - this.#lastWikiFlushAt < WIKI_FLUSH_MS) return;
+		this.#lastWikiFlushAt = mono;
 		void this.#wikiNotes.flushTurns();
 	}
 
 	/** Every `taskSweepMs`, in the background: remote reads can take seconds and must not stall the sweep chain. */
 	#maybeSweepTasks(): void {
 		const interval = this.#options.taskSweepMs ?? TASK_SWEEP_MS;
-		const now = this.#clock.now();
-		if (interval <= 0 || now - this.#lastTaskSweepAt < interval) return;
+		const mono = this.#options.monoNow?.() ?? this.#clock.monoNow?.() ?? this.#clock.now();
+		if (interval <= 0 || mono - this.#lastTaskSweepAt < interval) return;
 		void this.sweepTasks();
-		if (now - this.#lastHerdrHealthAt < HERDR_HEALTH_CHECK_MS) return;
-		this.#lastHerdrHealthAt = now;
+		if (mono - this.#lastHerdrHealthAt < HERDR_HEALTH_CHECK_MS) return;
+		this.#lastHerdrHealthAt = mono;
 		void this.checkHerdrHealth();
 	}
 
@@ -929,7 +929,7 @@ export class Daemon {
 		if (this.#taskSweeping || this.#taskSweeper === undefined || this.#stopped) return;
 		this.#taskSweeping = true;
 		// Only a sweep that actually starts stamps the cadence: a no-op call while one runs must not eat it.
-		this.#lastTaskSweepAt = this.#clock.now();
+		this.#lastTaskSweepAt = this.#options.monoNow?.() ?? this.#clock.monoNow?.() ?? this.#clock.now();
 		try {
 			let again = 0;
 			do {
