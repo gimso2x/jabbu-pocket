@@ -67,8 +67,11 @@ function sameFile(a: string, b: string): boolean {
 }
 
 export function remove(path: string, rel: string, ctx: SyncContext): void {
-	ctx.result.changed.push(`removed ${rel}`);
+	// The `removed` line is recorded only after `rmSync` returns: a failed removal used to be reported as applied
+	// in the partial record (r52 F2) — the same record-after-write discipline as the config.yml copy (r40 F1).
+	// A dry run deletes nothing, so it records the line as before.
 	if (!ctx.dryRun) rmSync(path, { recursive: true, force: true });
+	ctx.result.changed.push(`removed ${rel}`);
 }
 
 /** Copies one stashed entry (a whole dst-only subtree) into the stash dir, keeping its relative path. Symlinks are
@@ -99,17 +102,30 @@ function copyStashEntry(from: string, to: string): void {
 
 /**
  * Stashes the destination-only entries of one skill — the files a mirror without a snapshot is about to delete —
- * under its `revisions/deleted-<timestamp>/`, so the deletion stays reversible. The stash lives in a subdirectory,
- * not as top-level `.md` files: `skills verify` skips `revisions/` entirely, and `listSkillRevisions` only reads
- * top-level `.md` files, so no rollback candidate appears. Returns false when the stash cannot be taken, in which
- * case the caller must not mirror: a warning preserves no content, and the files are often the only copy of
- * bot-side work. A symlinked destination is removed as a link, not a tree, so there is nothing to stash.
+ * under its `revisions/deleted-<timestamp>/`, so the deletion stays reversible. Type-changed entries are stashed
+ * too: a name the source holds as a file but the profile holds as a directory (or the other way round) has its
+ * whole destination subtree deleted by the mirror, even though the name exists in the source (r52 F1). With a
+ * snapshot the mirror preserves destination-only entries, so only the type-changed ones are stashed then
+ * (`includeDstOnly: false`). The stash lives in a subdirectory, not as top-level `.md` files: `skills verify`
+ * skips `revisions/` entirely, and `listSkillRevisions` only reads top-level `.md` files, so no rollback
+ * candidate appears. Returns false when the stash cannot be taken, in which case the caller must not mirror: a
+ * warning preserves no content, and the files are often the only copy of bot-side work. A symlinked destination
+ * is removed as a link, not a tree, so there is nothing to stash.
  */
-export function stashDeletedProfileOnly(src: string, dst: string, rel: string, ctx: SyncContext): boolean {
+export function stashDeletedProfileOnly(
+	src: string,
+	dst: string,
+	rel: string,
+	ctx: SyncContext,
+	options?: { includeDstOnly?: boolean },
+): boolean {
 	const d = lstatOrUndefined(dst);
 	if (d === undefined || !d.isDirectory()) return true;
-	// Destination-only entries (a whole dst-only subtree counts once): the mirror deletes exactly these.
+	// Destination-only entries (a whole dst-only subtree counts once) and type-changed entries: the mirror
+	// deletes exactly these.
 	const deleted: { from: string; rel: string }[] = [];
+	const includeDstOnly = options?.includeDstOnly ?? true;
+	const what = includeDstOnly ? "deleted profile-only" : "replaced profile";
 	const collect = (srcDir: string, dstDir: string, prefix: string): void => {
 		const srcNames = new Set(existsSync(srcDir) ? readdirSync(srcDir) : []);
 		for (const name of readdirSync(dstDir)) {
@@ -117,18 +133,20 @@ export function stashDeletedProfileOnly(src: string, dst: string, rel: string, c
 			if (srcNames.has(name)) {
 				const s = join(srcDir, name);
 				const t = join(dstDir, name);
-				if (lstatOrUndefined(s)?.isDirectory() === true && lstatOrUndefined(t)?.isDirectory() === true)
-					collect(s, t, prefix === "" ? name : `${prefix}/${name}`);
+				const sIsDir = lstatOrUndefined(s)?.isDirectory() === true;
+				const tIsDir = lstatOrUndefined(t)?.isDirectory() === true;
+				if (sIsDir && tIsDir) collect(s, t, prefix === "" ? name : `${prefix}/${name}`);
+				else if (sIsDir !== tIsDir) deleted.push({ from: t, rel: prefix === "" ? name : `${prefix}/${name}` });
 				continue;
 			}
-			deleted.push({ from: join(dstDir, name), rel: prefix === "" ? name : `${prefix}/${name}` });
+			if (includeDstOnly) deleted.push({ from: join(dstDir, name), rel: prefix === "" ? name : `${prefix}/${name}` });
 		}
 	};
 	try {
 		collect(src, dst, "");
 	} catch (error) {
 		ctx.result.warnings.push(
-			`${rel}: could not list deleted profile-only files: ${error instanceof Error ? error.message : String(error)}; profile copy kept`,
+			`${rel}: could not list ${what} files: ${error instanceof Error ? error.message : String(error)}; profile copy kept`,
 		);
 		return false;
 	}
@@ -151,12 +169,12 @@ export function stashDeletedProfileOnly(src: string, dst: string, rel: string, c
 		for (const entry of deleted) copyStashEntry(entry.from, join(dst, SKILL_REVISIONS_DIR, stashName, entry.rel));
 	} catch (error) {
 		ctx.result.warnings.push(
-			`${rel}: could not stash deleted profile-only files before the mirror: ${error instanceof Error ? error.message : String(error)}; profile copy kept`,
+			`${rel}: could not stash ${what} files before the mirror: ${error instanceof Error ? error.message : String(error)}; profile copy kept`,
 		);
 		return false;
 	}
 	ctx.result.warnings.push(
-		`${rel}: stashed ${deleted.length} deleted profile-only ${deleted.length === 1 ? "entry" : "entries"} into ${SKILL_REVISIONS_DIR}/${stashName}`,
+		`${rel}: stashed ${deleted.length} ${what} ${deleted.length === 1 ? "entry" : "entries"} into ${SKILL_REVISIONS_DIR}/${stashName}`,
 	);
 	return true;
 }
@@ -214,6 +232,10 @@ export function mirror(src: string, dst: string, rel: string, ctx: SyncContext, 
 		return;
 	}
 	if (d?.isFile() && sameFile(src, dst)) return;
+	// A destination directory (or link) under a source file is deleted, so route through `remove()`: the
+	// deletion is recorded as `removed <rel>` instead of being hidden behind the `copied` line (r52 F1). It
+	// runs before the dry-run return so the dry run lists the removal too, like the real run.
+	if (d !== undefined && !d.isFile()) remove(dst, rel, ctx);
 	// Atomic like the install path: stage next to the destination and rename into place, so a failed copy
 	// (killed process, full disk, unreadable source) leaves the old file intact instead of a torn live SKILL.md.
 	// The `copied` line is recorded only after the rename succeeds.
@@ -221,7 +243,6 @@ export function mirror(src: string, dst: string, rel: string, ctx: SyncContext, 
 		ctx.result.changed.push(`copied ${rel}`);
 		return;
 	}
-	if (d !== undefined && !d.isFile()) rmSync(dst, { recursive: true, force: true });
 	writeFileAtomic(dst, readFileSync(src), { mode: s.mode & 0o777 });
 	ctx.result.changed.push(`copied ${rel}`);
 }

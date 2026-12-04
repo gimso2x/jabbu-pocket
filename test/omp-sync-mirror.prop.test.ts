@@ -1,4 +1,4 @@
-import { describe, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
 	chmodSync,
 	lstatSync,
@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as fc from "fast-check";
-import { mirror, SKIPPED_NAME } from "../src/cli/omp-sync-mirror";
+import { mirror, remove, SKIPPED_NAME } from "../src/cli/omp-sync-mirror";
 import type { SyncContext } from "../src/cli/omp-sync-partial";
 import { assertProp } from "./helpers/prop";
 
@@ -215,5 +215,95 @@ describe("omp sync mirror properties (real files under tmpdir)", () => {
 			}),
 			25,
 		);
+	});
+
+	test("a type-changed entry is replaced with both the removal and the copy recorded (r52 F1)", () => {
+		assertProp(
+			fc.property(
+				tree,
+				fc.oneof(
+					fc.record({ kind: fc.constant("dir-over-file" as const), pick: fc.nat(30) }),
+					fc.record({ kind: fc.constant("file-over-dir" as const), pick: fc.nat(30) }),
+				),
+				(srcTree, change) => {
+					const root = mkdtempSync(join(tmpdir(), "jabbu-prop-mirror-"));
+					try {
+						const [src, dst] = [join(root, "src"), join(root, "dst")];
+						mkdirSync(src);
+						mkdirSync(dst);
+						const outside = join(root, "outside");
+						mkdirSync(outside);
+						writeFileSync(join(outside, "target"), "outside");
+						const [files, dirs]: [string[], string[]] = [[], []];
+						build(src, srcTree, outside, files, dirs, "");
+						const skipped = (rel: string): boolean => rel.split("/").some((part) => SKIPPED_NAME.test(part));
+						const ctx = context();
+						if (change.kind === "dir-over-file") {
+							const file = files[change.pick % Math.max(files.length, 1)];
+							if (file === undefined || skipped(file)) return;
+							const at = join(dst, file);
+							mkdirSync(at, { recursive: true });
+							writeFileSync(join(at, "inner.txt"), "stale\n");
+							mirror(src, dst, "root", ctx);
+							const after = snapshot(dst);
+							for (const [path, line] of expectedManaged(src, outside)) {
+								if (after.get(path) !== line) throw new Error(`managed ${path}: want ${line}, got ${after.get(path)}`);
+							}
+							if (!ctx.result.changed.includes(`removed root/${file}`))
+								throw new Error(
+									`no removed line for the replaced directory root/${file}: ${ctx.result.changed.join(", ")}`,
+								);
+							if (!ctx.result.changed.includes(`copied root/${file}`))
+								throw new Error(`no copied line for root/${file}`);
+							if (after.has(`${file}/inner.txt`)) throw new Error("replaced directory survived the mirror");
+						} else {
+							const dir = dirs[change.pick % Math.max(dirs.length, 1)];
+							if (dir === undefined || dir === "" || skipped(dir)) return;
+							mkdirSync(join(dst, ...dir.split("/").slice(0, -1)), { recursive: true });
+							writeFileSync(join(dst, dir), "profile file\n");
+							mirror(src, dst, "root", ctx);
+							const after = snapshot(dst);
+							for (const [path, line] of expectedManaged(src, outside)) {
+								if (after.get(path) !== line) throw new Error(`managed ${path}: want ${line}, got ${after.get(path)}`);
+							}
+							if (!ctx.result.changed.includes(`removed root/${dir}`))
+								throw new Error(`no removed line for the replaced file root/${dir}: ${ctx.result.changed.join(", ")}`);
+							if (!ctx.result.changed.includes(`created root/${dir}/`))
+								throw new Error(`no created line for root/${dir}`);
+						}
+					} finally {
+						rmSync(root, { recursive: true, force: true });
+					}
+				},
+			),
+			25,
+		);
+	});
+
+	test("remove() records the removal only after rmSync returns (r52 F2)", () => {
+		const root = mkdtempSync(join(tmpdir(), "jabbu-prop-mirror-"));
+		try {
+			// A path rmSync cannot remove: a single component past PATH_MAX fails at name resolution even with
+			// force:true. A permission-based failure is not usable here — the suite runs as root, which bypasses
+			// file modes. The old code pushed `removed` before rmSync, so the partial record lied about this entry.
+			const ctx = context();
+			expect(() => remove(join(root, "x".repeat(5000)), "too-long", ctx)).toThrow();
+			expect(ctx.result.changed).toEqual([]);
+			// A removal that succeeds is still recorded, and a dry run still lists it without deleting.
+			const victim = join(root, "victim.txt");
+			writeFileSync(victim, "gone\n");
+			const gone = context();
+			remove(victim, "victim.txt", gone);
+			expect(gone.result.changed).toEqual(["removed victim.txt"]);
+			expect(lstatSync(victim, { throwIfNoEntry: false })).toBeUndefined();
+			const kept = join(root, "kept.txt");
+			writeFileSync(kept, "keep\n");
+			const dry: SyncContext = { dryRun: true, result: { changed: [], warnings: [] }, now: () => 0 };
+			remove(kept, "kept.txt", dry);
+			expect(dry.result.changed).toEqual(["removed kept.txt"]);
+			expect(readFileSync(kept, "utf8")).toBe("keep\n");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 });
