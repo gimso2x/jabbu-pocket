@@ -15,6 +15,8 @@ import {
 } from "../dispatch/omp";
 import { lastAnswerOf } from "../omp/session-tail";
 import { redact, redactThenClip } from "../redact";
+import { buildWorkerFloorsPrompt } from "../safety/prompt";
+import type { PromptLanguage } from "../safety/prompt-language";
 import { sshCommand } from "./host";
 import type { TaskRow } from "./ledger";
 import { withWorkerModel } from "./worker-tier";
@@ -23,12 +25,17 @@ const READ_TAIL_CHARS = 4_000;
 const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
 const MEMORY_LIMIT_PATTERN = /^[1-9]\d*[KMG]$/;
 
-export type SshOmpRow = Pick<TaskRow, "agent" | "worktree" | "workerModel">;
+/** A row `sshOmpRuntime` can start: a [TASK] row (with its branch, for the worker floors) or a plain dispatch row. */
+export type SshOmpRow = Pick<TaskRow, "agent" | "worktree" | "workerModel"> & { branch?: string };
 
 export interface SshOmpOptions {
 	sshTarget: string;
 	ompBin?: string;
 	ompArgs?: readonly string[];
+	/** This bot home's secrets directory: the worker floors name it; absent → no floors (status-only callers). */
+	secretsDir?: string;
+	/** Config `promptLanguage` of the worker floors; absent → "both". */
+	promptLanguage?: PromptLanguage;
 	memoryHigh?: string;
 	memoryMax?: string;
 	timeoutMs?: number;
@@ -36,6 +43,11 @@ export interface SshOmpOptions {
 }
 
 export const isSshOmpHost = (entry: DispatchHostConfig | undefined): boolean => entry?.runtime === "ssh-omp";
+
+/** Appends `--append-system-prompt <floors>` unless the args already carry one (an owner-configured one wins). */
+export function withWorkerFloors(args: readonly string[] | undefined, floors: string): string[] {
+	return args?.includes("--append-system-prompt") ? [...args] : [...(args ?? []), "--append-system-prompt", floors];
+}
 
 export const hasSshOmpHost = (hosts: Record<string, DispatchHostConfig> | undefined): boolean =>
 	Object.values(hosts ?? {}).some(isSshOmpHost);
@@ -52,7 +64,7 @@ export function resolveRemoteRuntime(
 
 export function sshOmpHostOptions(
 	entry: DispatchHostConfig,
-	opts: { timeoutMs?: number; run?: ProcessRunner } = {},
+	opts: { timeoutMs?: number; run?: ProcessRunner; secretsDir?: string; promptLanguage?: PromptLanguage } = {},
 ): SshOmpOptions {
 	const memoryHigh = entry.memoryHigh ?? entry.pool?.memoryHigh;
 	const memoryMax = entry.memoryMax ?? entry.pool?.memoryMax;
@@ -60,6 +72,8 @@ export function sshOmpHostOptions(
 		sshTarget: entry.ssh,
 		...(entry.ompBin === undefined ? {} : { ompBin: entry.ompBin }),
 		...(entry.ompArgs === undefined ? {} : { ompArgs: entry.ompArgs }),
+		...(opts.secretsDir === undefined ? {} : { secretsDir: opts.secretsDir }),
+		...(opts.promptLanguage === undefined ? {} : { promptLanguage: opts.promptLanguage }),
 		...(memoryHigh === undefined ? {} : { memoryHigh }),
 		...(memoryMax === undefined ? {} : { memoryMax }),
 		...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
@@ -72,6 +86,8 @@ export function sshOmpOptionsFromHost(
 	hosts: Record<string, DispatchHostConfig> | undefined,
 	host: string | null,
 	run?: ProcessRunner,
+	secretsDir?: string,
+	promptLanguage?: PromptLanguage,
 	timeoutMs?: number,
 ): SshOmpOptions {
 	const entry = host !== null && hosts !== undefined && Object.hasOwn(hosts, host) ? hosts[host] : undefined;
@@ -79,6 +95,8 @@ export function sshOmpOptionsFromHost(
 	return sshOmpHostOptions(entry, {
 		...(run === undefined ? {} : { run }),
 		...(timeoutMs === undefined ? {} : { timeoutMs }),
+		...(secretsDir === undefined ? {} : { secretsDir }),
+		...(promptLanguage === undefined ? {} : { promptLanguage }),
 	});
 }
 
@@ -221,7 +239,21 @@ export function sshOmpRuntime<Row extends SshOmpRow = TaskRow>(optionsOf: (row: 
 		async start(row: Row, prompt: string): Promise<{ ok: true; paneId: string } | { ok: false; error: string }> {
 			const opts = optionsOf(row);
 			const { unit, dirExpr } = assertSafeAgent(row.agent);
-			const agentArgs = withWorkerModel(opts.ompArgs, row.workerModel) ?? [];
+			// The ssh-omp worker gets the same floors as a herdr omp worker, via `--append-system-prompt`;
+			// without `secretsDir` (status-only callers) or a branch (a plain dispatch, not a [TASK]) there
+			// is nothing to name, so no flag.
+			const modeled = withWorkerModel(opts.ompArgs, row.workerModel) ?? [];
+			const agentArgs =
+				opts.secretsDir === undefined || row.branch === undefined
+					? modeled
+					: withWorkerFloors(
+							modeled,
+							buildWorkerFloorsPrompt(
+								opts.secretsDir,
+								{ branch: row.branch, worktree: row.worktree },
+								opts.promptLanguage,
+							),
+						);
 			const runner = buildRunnerScript(dirExpr, opts.ompBin ?? "omp", agentArgs);
 			const { workdirExpr, props } = workdirAndProps(row.worktree, opts);
 			const script = [

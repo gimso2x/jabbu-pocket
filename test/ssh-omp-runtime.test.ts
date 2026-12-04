@@ -216,6 +216,7 @@ describe("sshOmpRuntime", () => {
 			sshTarget: "node2",
 			ompBin: "/home/worker/.bun/bin/omp",
 			ompArgs: ["--thinking", "low"],
+			secretsDir: "/home/worker/.jabbu/secrets",
 			memoryHigh: "4G",
 			memoryMax: "6G",
 			run,
@@ -241,6 +242,10 @@ describe("sshOmpRuntime", () => {
 		);
 		expect(startScript).toContain("-p MemoryHigh=4G -p MemoryMax=6G");
 		expect(startScript).toContain("--model' 'anthropic/claude-sonnet-5'");
+		expect(startScript).toContain("--append-system-prompt");
+		expect(startScript).toContain("# jabbu 워커 안내");
+		expect(startScript).toContain("/home/worker/.jabbu/secrets");
+		expect(startScript).toContain("`task/T-20261203-01` 브랜치에만");
 		expect(calls[0]?.opts.stdin).toBe("지시문 본문");
 
 		phase = "exists-yes";
