@@ -133,15 +133,38 @@ export function parseScenarioFile(file: string, source: string): EvalScenario[] 
 	return scenarios;
 }
 
+/** An I/O failure on `path` as a file error (exit 2), not a bare Node errno (exit 1). */
+const ioError = (path: string, error: unknown): EvalFileError => {
+	const code = (error as NodeJS.ErrnoException).code;
+	return new EvalFileError(`${path}: 읽을 수 없음${code === undefined ? "" : ` (${code})`}`);
+};
+
 function filesUnder(path: string): string[] {
-	const stat = statSync(path, { throwIfNoEntry: false });
+	let stat: ReturnType<typeof statSync> | undefined;
+	try {
+		stat = statSync(path, { throwIfNoEntry: false });
+	} catch (error) {
+		throw ioError(path, error);
+	}
 	if (stat === undefined) throw new EvalFileError(`${path}: 없는 경로`);
 	if (!stat.isDirectory()) return [path];
-	return readdirSync(path)
+	let names: string[];
+	try {
+		names = readdirSync(path);
+	} catch (error) {
+		throw ioError(path, error);
+	}
+	return names
 		.filter((name) => name.endsWith(".json"))
 		.sort()
 		.map((name) => join(path, name))
-		.filter((file) => statSync(file).isFile());
+		.filter((file) => {
+			try {
+				return statSync(file).isFile();
+			} catch (error) {
+				throw ioError(file, error);
+			}
+		});
 }
 
 /** Scenarios of every file under `paths` (a directory means its `*.json`), ids unique across them. */
@@ -154,7 +177,13 @@ export function loadScenarios(paths: string[]): EvalScenario[] {
 	for (const file of files) {
 		let parsed: EvalScenario[];
 		try {
-			parsed = parseScenarioFile(file, readFileSync(file, "utf8"));
+			let source: string;
+			try {
+				source = readFileSync(file, "utf8");
+			} catch (error) {
+				throw ioError(file, error);
+			}
+			parsed = parseScenarioFile(file, source);
 		} catch (error) {
 			if (!(error instanceof EvalFileError)) throw error;
 			errors.push(error.message);
