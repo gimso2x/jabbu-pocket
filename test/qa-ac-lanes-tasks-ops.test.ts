@@ -5,7 +5,6 @@ import {
 	linkSync,
 	lstatSync,
 	mkdirSync,
-	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
@@ -13,7 +12,6 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DiscordChannel } from "../src/discord/channel";
 import { buildDispatchTool, type DispatchToolDeps } from "../src/dispatch/tool";
@@ -33,17 +31,14 @@ import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { LOCAL_TASK_NOW } from "./helpers/local-task";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 const tempDirs: string[] = [];
 afterEach(() => {
 	for (const d of tempDirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-function tempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
+const tempDir = (prefix: string): string => trackedTempDir(tempDirs, prefix);
 
 const proposal = (action: "create" | "patch", name = "demo"): SkillProposal => ({
 	action,
