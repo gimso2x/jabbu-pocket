@@ -15,6 +15,8 @@ import { createInterface } from "node:readline";
  * - "@error": the turn's `result` is status ERROR (`model exploded`); the child goes on.
  * - "@quota": `result` status ERROR with agy's 429 executor error text; "@notice": a text delta carrying agy's quota
  *   retry notice, then the turn hangs. Both keep the child running (the driver must end it).
+ * - "@bare429": `result` status ERROR with a bare 429 (no quota/billing/reset wording): a fingerprinted prompt is a
+ *   prompt rejection, a plain prompt is a real quota error.
  * - "@hold": a text delta `working`, then the turn waits for SIGUSR1 (answers `HELD`).
  * - "@empty-usage": the DONE `agent_response` step carries `usage: {}` (no numeric token field); it must count
  *   no model call and leave `contextTokens` unset. "@output-only-usage": the step carries only `output_tokens`;
@@ -104,6 +106,11 @@ function turn(content: string): void {
 		answer(
 			"작업 중\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 15m59s.\n",
 		);
+		return;
+	}
+	if (content.includes("@bare429")) {
+		const detail = "RESOURCE_EXHAUSTED (code 429)";
+		result("ERROR", "", `generating and executing: transport error (ResourceExhausted, HTTP 429): ${detail}`);
 		return;
 	}
 	if (content.includes("@quota")) {
