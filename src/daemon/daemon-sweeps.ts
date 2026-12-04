@@ -28,7 +28,7 @@ export class GateSweep {
 	readonly #closeTold = new Set<string>();
 	readonly #heartbeatObserver = new HeartbeatObserver();
 	readonly #jumpGuarded = new JumpGuardedClock();
-	#lastGateSweepAt = 0;
+	#lastGateSweepMono = Number.NEGATIVE_INFINITY;
 
 	constructor(ctx: DaemonContext) {
 		this.#ctx = ctx;
@@ -45,19 +45,20 @@ export class GateSweep {
 		const owner = ownerTarget(this.#ctx, "gate_sweep");
 		if (owner === undefined) return;
 		const now = this.#ctx.clock.now();
-		if (now - this.#lastGateSweepAt < interval) return;
-		this.#lastGateSweepAt = now;
-		const { config, monoNow, hostLoad, statfs } = this.#ctx.options;
+		// Monotonic throttle + stamp: wall time as mono let a backward jump hide a dead sweep (r48 F1) and pause evaluation (r48 F2).
+		const mono = this.#ctx.options.monoNow?.() ?? performance.now();
+		if (mono - this.#lastGateSweepMono < interval) return;
+		this.#lastGateSweepMono = mono;
 		const unevaluated = new Set(this.#gateStates.keys());
 		for (const gate of collectGates({
-			homeDir: config.homeDir,
+			homeDir: this.#ctx.options.config.homeDir,
 			now,
-			windowNow: this.#jumpGuarded.effectiveNow(now, monoNow),
-			...gateOptionsFromConfig(config),
+			windowNow: this.#jumpGuarded.effectiveNow(now, () => mono),
+			...gateOptionsFromConfig(this.#ctx.options.config),
 			heartbeatObserver: this.#heartbeatObserver,
-			monoNow: monoNow?.() ?? now,
-			...(hostLoad === undefined ? {} : { hostLoad }),
-			...(statfs === undefined ? {} : { statfs }),
+			monoNow: mono,
+			...(this.#ctx.options.hostLoad === undefined ? {} : { hostLoad: this.#ctx.options.hostLoad }),
+			...(this.#ctx.options.statfs === undefined ? {} : { statfs: this.#ctx.options.statfs }),
 		})) {
 			unevaluated.delete(gate.name);
 			// Nothing to judge (stamp or ledger missing): keep the previous state untouched so a deleted stamp never reads as recovery.
@@ -163,12 +164,8 @@ export class PendingDispatchSweep {
 		for (const originKey of new Set(stale.map((row) => row.originKey))) {
 			if (router.mailbox(originKey).state.busy) continue;
 			// A paused lane or [TASK] (or one blocked on the owner or quota recovery) holds its rows on purpose.
-			if (
-				store.getLaneByOrigin(originKey)?.status === "paused" ||
-				taskHeld(store.tasks, originKey, true) ||
-				this.#ctx.isQuotaHeld?.(originKey) === true
-			)
-				continue;
+			const lanePaused = store.getLaneByOrigin(originKey)?.status === "paused";
+			if (lanePaused || taskHeld(store.tasks, originKey, true) || this.#ctx.isQuotaHeld?.(originKey) === true) continue;
 			const previous = this.#pendingRetries.get(originKey);
 			if (previous !== undefined && now - previous.at < interval) continue;
 			const rows = stale.filter((row) => row.originKey === originKey);
@@ -190,16 +187,16 @@ export class PendingDispatchSweep {
 
 	/**
 	 * Counts one retry outcome on the oldest stuck row: it leaving pending (answered, dispatched, discarded) is
-	 * progress — the streak clears and a standing incident resolves — while a row still pending increments the
-	 * streak and, from `PENDING_ALERT_AFTER`, records an owner incident (a notice only on its first occurrence or
-	 * after the 24h repeat window).
+	 * progress — the streak clears and a standing incident resolves unconditionally: the streak is process memory,
+	 * the incident durable — while a row still pending increments the streak and, from `PENDING_ALERT_AFTER`,
+	 * records an owner incident (a notice only on its first occurrence or after the 24h repeat window).
 	 */
 	#settlePendingRetry(originKey: string, state: PendingRetryState): void {
 		const store = this.#ctx.store;
 		if (store === undefined) return;
 		const oldest = store.getInbound(state.oldestId);
 		if (oldest?.state !== "pending") {
-			if (state.failures > 0) store.resolveAlertIncidents(`dispatch:${originKey}`);
+			store.resolveAlertIncidents(`dispatch:${originKey}`);
 			if (this.#pendingRetries.get(originKey) === state) this.#pendingRetries.delete(originKey);
 			return;
 		}

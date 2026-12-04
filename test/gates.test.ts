@@ -960,19 +960,19 @@ describe("collectGates", () => {
 				"INSERT INTO deliveries (origin_key, op_ref, part, thread_ref, body, state, next_at, created_at) VALUES ('discord/ch/300000000000000001/t/1', ?, 0, 't', ?, 'confirmed', ?, ?)";
 			db.run(insert, [
 				"pf1",
-				"<@222222222222222222> 응답 실패(429 rate limit exceeded) — 다시 요청하거나 직접 검토해 주세요",
+				"<@222222222222222222> 응답 실패(429 rate limit exceeded) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요",
 				now,
 				now - 600_000,
 			]);
 			db.run(insert, [
 				"pf2",
-				"<@222222222222222222> 응답 실패(quota exhausted) — 다시 요청하거나 직접 검토해 주세요",
+				"<@222222222222222222> 응답 실패(quota exhausted) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요",
 				now,
 				now - 600_000,
 			]);
 			db.run(insert, [
 				"pf3",
-				"<@222222222222222222> 응답 실패(rpc_error) — 다시 요청하거나 직접 검토해 주세요",
+				"<@222222222222222222> 응답 실패(rpc_error) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요",
 				now,
 				now - 600_000,
 			]);
@@ -984,7 +984,7 @@ describe("collectGates", () => {
 		writeStamp(0);
 		const peer = (op: string, head: string) => [
 			op,
-			`${head} 응답 실패(rpc_error) — 다시 요청하거나 직접 검토해 주세요`,
+			`${head} 응답 실패(rpc_error) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요`,
 			now,
 			now - 600_000,
 		];

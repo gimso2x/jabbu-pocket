@@ -9,6 +9,7 @@ import {
 	agyExecutableOf,
 	agyMcpServersOf,
 	type DashboardUsageLimitsConfig,
+	modelThinkingOf,
 	usageLimitsOf,
 	type WorkerAgyConfig,
 	workerAgyOf,
@@ -636,7 +637,7 @@ export function requireGitRepo(configPath: string, repo: string, field: string):
 
 /**
  * Loads and validates `<homeDir>/config.json`. Credential-file and workspace paths resolve against the config dir.
- * `checkTokens: false` skips the token files (dashboard); `bootChecks: false` skips the boot-only existence checks (omp overlay, wiki repos) for a live-field reload.
+ * `checkTokens: false` skips the token files (dashboard); `bootChecks: false` skips the boot-only existence checks (omp overlay, wiki repos) and the git-repo checks for `taskAutoLand.repos` / `lanes.land` keys (live-field reload; callers that report those repos themselves).
  */
 /** A CLI's zone: the home's `config.timezone`, or the zone a config without the key gets when there is no usable one. */
 export function timezoneOfHome(homeDir: string): string {
@@ -740,6 +741,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 			if (key === "models") checkLaneModels(configPath, value);
 			else if (key !== "land") invalid(configPath, `lanes.${key}`);
 			keptLanes[key] = key === "land" ? laneLandOf(configPath, value) : value;
+			if (key === "land" && options.bootChecks !== false)
+				for (const repo of Object.keys(asRecord(value) ?? {})) requireGitRepo(configPath, repo, `lanes.land.${repo}`);
 		}
 	}
 
@@ -823,9 +826,9 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		if (record === undefined) invalid(configPath, "taskAutoLand");
 		const repos = record.repos;
 		if (!Array.isArray(repos) || repos.length === 0) invalid(configPath, "taskAutoLand.repos");
-		repos.forEach((repo, i) => {
+		for (const [i, repo] of repos.entries())
 			if (typeof repo !== "string" || !isAbsolute(repo)) invalid(configPath, `taskAutoLand.repos.${i}`);
-		});
+			else if (options.bootChecks !== false) requireGitRepo(configPath, repo, `taskAutoLand.repos.${i}`);
 		const maxRisk = record.maxRisk;
 		if (maxRisk !== undefined && !(TASK_RISKS as readonly unknown[]).includes(maxRisk)) {
 			invalid(configPath, "taskAutoLand.maxRisk");
@@ -834,9 +837,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 			if (key === "commitEmails") {
 				// Removed (the leak check's author denylist covers it): an old file still loads, the setting does nothing.
 				warnings.push({ field: `taskAutoLand.${key}`, reason: "config_key_ignored" });
-			} else if (key !== "repos" && key !== "maxRisk" && key !== "review" && key !== "qa") {
+			} else if (key !== "repos" && key !== "maxRisk" && key !== "review" && key !== "qa")
 				invalid(configPath, `taskAutoLand.${key}`);
-			}
 		}
 		let qa: NonNullable<JabbuConfig["taskAutoLand"]>["qa"];
 		if (record.qa !== undefined) {
@@ -854,9 +856,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 			const overlay = qaRecord.overlay;
 			if (typeof overlay !== "string" || !isAbsolute(overlay)) invalid(configPath, "taskAutoLand.qa.overlay");
 			const overlayIssue = overlayProblem(overlay);
-			if (overlayIssue !== undefined && options.bootChecks !== false) {
+			if (overlayIssue !== undefined && options.bootChecks !== false)
 				throw new ConfigError("config_invalid", overlay, `field=taskAutoLand.qa.overlay ${overlayIssue}`);
-			}
 			const model = qaRecord.model;
 			// Like the reviewer: `cursor` is a discovery provider the isolation overlay disables.
 			if (typeof model !== "string" || model.trim() === "" || model.trim().startsWith("cursor/")) {
@@ -1066,11 +1067,10 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		workspaceDir,
 		timezone: timezoneRaw ?? hostTimezone(),
 	};
-	if (warnings.length > 0) config.warnings = warnings;
-	const model = optionalString(configPath, root, "model");
-	const thinking = optionalString(configPath, root, "thinking");
+	const { model, thinking } = modelThinkingOf(configPath, root, agent as string | undefined, warnings);
 	if (model !== undefined) config.model = model;
 	if (thinking !== undefined) config.thinking = thinking;
+	if (warnings.length > 0) config.warnings = warnings;
 	if (agent !== undefined) config.agent = agent;
 	const promptLanguage = promptLanguageOf(configPath, root.promptLanguage);
 	if (promptLanguage !== undefined) config.promptLanguage = promptLanguage;

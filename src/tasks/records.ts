@@ -4,8 +4,9 @@
  * only the bot commits them there. A worker never commits them, and no task branch ever carries them.
  */
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { errorText } from "../channel/text";
 import { planPathsIn } from "../lanes/declared";
 import { defaultGit, type GitRunner } from "../lanes/verify";
 import { redactThenClip } from "../redact";
@@ -38,7 +39,7 @@ export async function settled<T>(read: () => Promise<HostResult<T>>): Promise<Ho
 	try {
 		return await read();
 	} catch (error) {
-		return { ok: false, error: error instanceof Error ? error.message : String(error) };
+		return { ok: false, error: errorText(error) };
 	}
 }
 
@@ -128,7 +129,7 @@ async function commitNow(
 		const sha = await git(["-C", recordsRepo, "rev-parse", "HEAD"]);
 		return sha.code === 0 ? { state: "committed", sha: sha.stdout.trim() } : failed("rev-parse", sha);
 	} catch (error) {
-		return { state: "failed", error: error instanceof Error ? error.message : String(error) };
+		return { state: "failed", error: errorText(error) };
 	}
 }
 
@@ -163,7 +164,7 @@ export async function mirrorRecords(
 		if (!dir.ok) return { state: "skipped", error: dir.error };
 		if (!dir.value) return { state: "skipped", error: `host records dir gone: ${row.docsDir}` };
 	}
-	// The spec's `doc/plans` files are part of the record too: mirror them like the four documents (an unreadable plan skips the round; a missing one is deleted from the local copy).
+	// The spec's `doc/plans` files are part of the record too: mirror them like the four documents (an unreadable plan skips the round; a missing one is deleted from the local copy, and so is one the spec no longer names — an absent spec names none).
 	const planTexts: Array<[string, string]> = [];
 	const missingPlans: string[] = [];
 	const spec = texts.find(([name]) => name === "spec.md")?.[1] ?? "";
@@ -182,7 +183,7 @@ export async function mirrorRecords(
 		for (const [name, text] of planTexts) writeFileSync(join(staging, "plans", name), text);
 	} catch (error) {
 		rmSync(staging, { recursive: true, force: true });
-		return { state: "failed", error: error instanceof Error ? error.message : String(error) };
+		return { state: "failed", error: errorText(error) };
 	}
 	try {
 		return await commitRecords(
@@ -197,6 +198,12 @@ export async function mirrorRecords(
 					for (const [name] of planTexts) renameSync(join(staging, "plans", name), join(local, "plans", name));
 					for (const name of missing) rmSync(join(local, name), { force: true });
 					for (const name of missingPlans) rmSync(join(local, "plans", name), { force: true });
+					// A plan the spec no longer names leaves the record with the host-deleted ones.
+					const kept = new Set(planTexts.map(([name]) => name));
+					if (existsSync(join(local, "plans"))) {
+						for (const name of readdirSync(join(local, "plans")))
+							if (name.endsWith(".md") && !kept.has(name)) rmSync(join(local, "plans", name), { force: true });
+					}
 				},
 			},
 			git,
@@ -350,20 +357,12 @@ export async function rollbackRecords(
 	try {
 		await ops.removeRecords(row.docsDir);
 	} catch (error) {
-		log.warn("records_rollback_failed", {
-			task: row.taskId,
-			side: "remote",
-			error: error instanceof Error ? error.message : String(error),
-		});
+		log.warn("records_rollback_failed", { task: row.taskId, side: "remote", error: errorText(error) });
 	}
 	try {
 		rmSync(docsDirUnder(recordsRepo, row.taskId), { recursive: true, force: true });
 	} catch (error) {
-		log.warn("records_rollback_failed", {
-			task: row.taskId,
-			side: "local",
-			error: error instanceof Error ? error.message : String(error),
-		});
+		log.warn("records_rollback_failed", { task: row.taskId, side: "local", error: errorText(error) });
 	}
 	if (!committed) {
 		const tracked = await git(["-C", recordsRepo, "ls-files", "--", `docs/tasks/${row.taskId}`]);

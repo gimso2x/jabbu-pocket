@@ -123,6 +123,7 @@ describe("formatStallNotice", () => {
 		expect(text).toContain(DM_ORIGIN);
 		expect(text).toContain("33분째");
 		expect(text).toContain("자동으로 끊지 않았습니다");
+		expect(text).toContain("(알림 3회)");
 		expect(text).toContain(COMMAND_TEXT.new);
 	});
 
@@ -131,6 +132,7 @@ describe("formatStallNotice", () => {
 		expect(text).toContain("monitor/m1");
 		expect(text).toContain("20분째");
 		expect(text).toContain("중단");
+		expect(text).toContain("(중단 3회)");
 		expect(text).not.toContain(COMMAND_TEXT.new);
 	});
 });

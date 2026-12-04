@@ -15,7 +15,9 @@ import { seedLedger } from "./helpers/gates-ledger";
 /**
  * r50 F7: the gate sweep judges the SQL windows on a jump-guarded now. A forward wall step must not open
  * `lanes_stuck` for a lane that is fresh in monotonic time; once the monotonic clock also advances past the
- * 24 h window, the same lane genuinely is stuck and the gate opens.
+ * 24 h window, the same lane genuinely is stuck and the gate opens. The sweep itself only runs once the
+ * monotonic throttle (r48) passes, so each step advances `mono` past `gateSweepMs` — the guard, not the
+ * throttle, is what keeps the window from jumping.
  */
 describe("GateSweep jump-guarded SQL windows", () => {
 	const DAY = 24 * 60 * 60_000;
@@ -55,12 +57,12 @@ describe("GateSweep jump-guarded SQL windows", () => {
 		rmSync(home, { recursive: true, force: true });
 	});
 
-	function boot(monoNow?: () => number): GateSweep {
+	function boot(monoNow: () => number): GateSweep {
 		const clock = { now: () => now };
 		const options = {
 			config: config as unknown as JabbuConfig,
 			gateSweepMs: 1000,
-			...(monoNow === undefined ? {} : { monoNow }),
+			monoNow,
 			hostLoad: {
 				loadavg: () => [0, 0, 0],
 				cpuCount: () => 4,
@@ -104,12 +106,16 @@ describe("GateSweep jump-guarded SQL windows", () => {
 
 	const lanesStuckNotices = () => notices.filter((text) => text.includes("lanes_stuck"));
 
-	test("a forward wall jump alone does not open lanes_stuck (guarded by the real monotonic clock)", async () => {
-		const sweep = boot(); // no injected monoNow: production falls back to performance.now()
-		await sweep.sweep(); // anchors the guard at the wall time
+	test("a forward wall jump with only seconds of monotonic time does not open lanes_stuck", async () => {
+		const sweep = boot(() => mono);
+		await sweep.sweep(); // anchors the guard and the throttle at (wall now, mono)
 		expect(lanesStuckNotices()).toHaveLength(0);
-		now += DAY + 60_000; // the wall jumps a day while almost no real time passes
+		now += 37 * 60 * 60_000; // the wall jumps 37 h...
+		mono += 2_000; // ...while only 2 s of monotonic time pass: the throttle (1 s) lets the sweep run,
+		// but the guard clamps its window to ~7 s after the anchor, so the lane is not stuck.
 		await sweep.sweep();
+		// The sweep really evaluated: the raw-wall backup_age gate opens on the 37 h-old stamp (36 h max).
+		expect(notices.some((text) => text.includes("backup_age"))).toBe(true);
 		expect(lanesStuckNotices()).toHaveLength(0);
 	});
 
@@ -118,10 +124,10 @@ describe("GateSweep jump-guarded SQL windows", () => {
 		await sweep.sweep(); // anchors the guard at (wall now, mono)
 		expect(lanesStuckNotices()).toHaveLength(0);
 		now += DAY + 60_000; // wall jump only: the lane only looks stuck
+		mono += 2_000; // throttle passes (2 s > 1 s gateSweepMs); the guard still clamps the window
 		await sweep.sweep();
 		expect(lanesStuckNotices()).toHaveLength(0);
 		mono += DAY + 60_000; // the monotonic clock catches up: the lane genuinely is a day old
-		now += 2_000; // the sweep throttle is wall-based: let it pass again
 		await sweep.sweep();
 		expect(lanesStuckNotices()).toHaveLength(1);
 		expect(lanesStuckNotices()[0]).toContain("working_old=1");

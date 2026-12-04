@@ -2,16 +2,16 @@ import type { AgyMcpServer } from "../config-agy";
 import type { Logger } from "../log";
 import type { AgyAccountEntry, AgyAccountPool } from "./agy-account-pool";
 import { type AgyAcpClient, resolveAgyExecutable } from "./agy-acp-client";
-import { toolOutputOf } from "./agy-acp-wire";
 import type { NoticeScanState } from "./agy-notice";
 import * as Quota from "./agy-quota";
 import * as Resume from "./agy-resume";
-import type { AgyToolKeepalive, AgyToolKeepaliveOptions } from "./agy-tool-keepalive";
+import type { AgyToolKeepaliveOptions } from "./agy-tool-keepalive";
 import type { OmpEntry, OmpEvent, OmpFinal, OmpTurnUsage, OmpUsage } from "./driver";
 import { OmpDriverError } from "./driver";
 import { buildChildEnv } from "./env";
 
 export { shouldKeepQueuedOnCancel } from "./agy-resume";
+export { AGY_TOOLS_CAP, applyAgyToolUpdate } from "./agy-tool-updates";
 
 export interface AgyOmpDriverOptions {
 	/** Path or name of the agy CLI; names resolve on the child PATH. */
@@ -214,58 +214,6 @@ export function shouldSwitchAgyAccount(
 		current.name !== wanted.name &&
 		(accounts.isBlocked(current.name, now) || (wanted.tier === "primary" && current.tier === "fallback"))
 	);
-}
-
-/** Records tool start/end entries and events for one `tool_call`/`tool_call_update` frame. */
-export function applyAgyToolUpdate(params: {
-	update: Record<string, unknown>;
-	entries: OmpEntry[];
-	nextSeq: () => number;
-	tools: Map<string, "open" | "done">;
-	toolKeepalive: AgyToolKeepalive;
-	model: string | undefined;
-	provider: string;
-	emit: (event: OmpEvent) => void;
-}): void {
-	const { update, entries, nextSeq, tools, toolKeepalive, model, provider, emit } = params;
-	const callId = typeof update.toolCallId === "string" ? update.toolCallId : `agy-tool-${nextSeq()}`;
-	const name = typeof update.name === "string" ? update.name : typeof update.title === "string" ? update.title : "tool";
-	const args = update.rawInput ?? update.args ?? {};
-	if (!tools.has(callId)) {
-		tools.set(callId, "open");
-		entries.push({
-			id: `ag-${nextSeq()}`,
-			type: "message",
-			message: {
-				role: "assistant",
-				content: [{ type: "toolCall", id: callId, name, arguments: args }],
-				stopReason: "toolUse",
-				provider,
-				...(model === undefined ? {} : { model }),
-			},
-		});
-		toolKeepalive.start(callId, name);
-		emit({ type: "tool_execution_start", toolCallId: callId, toolName: name, args });
-	}
-	const status = update.status;
-	if (tools.get(callId) !== "open" || (status !== "completed" && status !== "failed")) return;
-	tools.set(callId, "done");
-	const output = toolOutputOf(update);
-	entries.push({
-		id: `ag-${nextSeq()}`,
-		type: "message",
-		toolCallId: callId,
-		toolName: name,
-		message: { role: "toolResult", content: [{ type: "text", text: output ?? "" }] },
-	});
-	toolKeepalive.end(callId);
-	emit({
-		type: "tool_execution_end",
-		toolCallId: callId,
-		toolName: name,
-		result: output,
-		...(status === "failed" ? { isError: true } : {}),
-	});
 }
 
 /** The final's `usage`: absent when the turn neither called the model nor rotated. */

@@ -219,7 +219,8 @@ describe("lanes inside the daemon: pause settles in the core (AC-2, AC-4, AC-5, 
 		const answer = daemon.store.listDeliveries({ originKey: origin }).find((delivery) => delivery.opRef === row?.opRef);
 		expect(answer?.body).toContain("멈췄습니다");
 		expect(answer?.body).toContain("확인");
-		expect(answer?.body).toContain("paused");
+		expect(answer?.body).toContain("omp 정리됨");
+		expect(answer?.body).not.toContain("paused");
 	});
 
 	test("`계속해` in a working lane is the owner's answer: it reaches omp and is not settled as a control", async () => {
@@ -413,7 +414,9 @@ describe("pause outcome is the re-read state (manager, AC-3)", () => {
 		expect(first.handled).toBe(true);
 		expect(first.text).toContain("멈추지 못했습니다");
 		expect(first.text).not.toContain("멈췄습니다");
-		expect(first.text).toContain("settled");
+		expect(first.text).toContain("omp가 아직 정리되지 않음");
+		expect(first.text).not.toContain("settled");
+		expect(first.text).not.toContain("paused");
 		// The registry stays paused (every autonomous action already held) and abort ran once.
 		expect(h.store.getLane(lane.name)?.status).toBe("paused");
 		expect(driver?.calls.filter((call) => call === "abort")).toHaveLength(1);

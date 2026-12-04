@@ -80,7 +80,7 @@ describe("qa-ad #5 & #6: export failed count and resilient stale cleanup", () =>
 			expect(result.warnings.filter((w) => w.includes("not written"))).toHaveLength(3);
 
 			const cli = await runCliCapture(h.dir, ["monitors", "export", "--dir", dir]);
-			expect(cli.code).toBe(0);
+			expect(cli.code).toBe(1);
 			expect(cli.stdout).toBe("exported=0 removed=0 failed=3\n");
 			expect(cli.stderr).toContain("monitors export: warning:");
 		},
@@ -104,7 +104,7 @@ describe("qa-ad #5 & #6: export failed count and resilient stale cleanup", () =>
 			cleanups.push(() => chmodSync(join(dir, "alpha.json"), 0o600));
 
 			const cli = await runCliCapture(h.dir, ["monitors", "export", "--dir", dir]);
-			expect(cli.code).toBe(0);
+			expect(cli.code).toBe(1);
 			expect(cli.stdout).toBe("exported=1 removed=0 failed=1\n");
 			expect(existsSync(join(dir, "alpha.json"))).toBe(true);
 			expect(existsSync(join(dir, "beta.json"))).toBe(true);
@@ -139,7 +139,7 @@ describe("qa-ad #5 & #6: export failed count and resilient stale cleanup", () =>
 		expect(result.warnings.some((w) => w.includes("owner.json"))).toBe(false);
 
 		const cli = await runCliCapture(h.dir, ["monitors", "export", "--dir", dir]);
-		expect(cli.code).toBe(0);
+		expect(cli.code).toBe(1);
 		expect(cli.stdout).toBe("exported=0 removed=0 failed=1\n");
 		expect(cli.stderr).toContain("stale-one.json");
 		expect(cli.stderr).toContain("stale-two.json");

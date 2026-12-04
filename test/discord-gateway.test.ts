@@ -564,6 +564,31 @@ describe("DiscordGateway", () => {
 		await h.until(() => h.conns.length === 3);
 	});
 
+	test("r50 F1: a stable close-reconnect restores the at-once allowance for the next op 7", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		const { gw, rec } = make(h, timers);
+		await gw.start();
+		// The first op 7 spends the session's one at-once reconnect.
+		h.send(0, { op: 7, d: null });
+		await h.until(() => rec.ready.length === 2);
+		expect(rec.ready[1]).toEqual({ resumed: true });
+		// The resumed connection proves stable, then drops on a close: the reconnect waits the (reset) backoff.
+		await proveStable(h, timers, rec, 1);
+		h.conns[1]?.ws.close(4000, "Unknown error");
+		await h.until(() => rec.reconnects.length === 2);
+		expect(timers.delays().filter((ms) => ms !== 250 && ms !== INTERVAL)).toEqual([100]);
+		timers.advance(100);
+		await h.until(() => rec.ready.length === 3);
+		// The stable reconnect restored the allowance: the next op 7 resumes at once, with no backoff timer.
+		h.send(2, { op: 7, d: null });
+		await h.until(() => rec.ready.length === 4);
+		expect(h.conns[3]?.path).toBe("/resume");
+		expect(opsOf(h.conns[3])).toContain(6);
+		expect(timers.delays().filter((ms) => ms !== 250 && ms !== INTERVAL)).toEqual([]);
+	});
+
 	test("Invalid Session d:true resumes; d:false identifies anew after a 1–5 s wait", async () => {
 		const h = startHarness();
 		harness = h;

@@ -160,8 +160,7 @@ const REASON_TAIL_CHARS = 1000;
  * Ledger cursor holding the epoch whose driver rotation is still owed its context: the durable half of
  * `#rotatedSession`, so a daemon restart between the rotation and the next turn keeps the flag.
  */
-const ROTATION_CURSOR_PREFIX = "rotation:";
-const rotationCursorKey = (originKey: string): string => `${ROTATION_CURSOR_PREFIX}${originKey}`;
+const rotationCursorKey = (originKey: string): string => `rotation:${originKey}`;
 
 function headTailReason(text: string): string {
 	const chars = [...text];
@@ -206,7 +205,7 @@ export class OriginMailbox {
 	readonly #turnEndWaiters: Array<() => void> = []; // `whenTurnEnds` callers, woken where the turn is dropped (final, exit, `/new`)
 	#acceptingDispatch = true; // cleared at shutdown (`stopDispatching`): pending rows stay pending, the drain awaits running turns only
 	#consecFailures = 0; // failed turns in a row; a completed turn resets it
-	readonly #mismatchNoticed = new Set<number>();
+	#lastMismatchEpoch: number | undefined;
 	#cache = new CacheMonitor();
 	#cacheNoticedAt: number | undefined;
 	#coldWarned: CacheBaseline | undefined;
@@ -356,7 +355,10 @@ export class OriginMailbox {
 		if (turn.tailWaiting) return false;
 		const { originKey, log, onStall, clock } = this.#deps;
 		const now = clock.now();
-		const silentMs = now - this.#lastEventAt;
+		// Stall silence is monotonic when the clock provides one: a wall step must neither abort a healthy turn nor
+		// hide a real stall (r50 F1). The release branch stays wall: `stallClearedAt`/`lastWorkAt` are wall stamps.
+		const mono = clock.monoNow?.() ?? now;
+		const silentMs = mono - this.#lastEventAt;
 		const began = !this.#stalled && silentMs >= STALL_MS;
 		if (began) {
 			this.#stalled = true;
@@ -384,7 +386,7 @@ export class OriginMailbox {
 			stalled: this.#stalled,
 			lastEventAt: this.#lastEventAt,
 			sessionFile: this.#sessionFile,
-			now,
+			now: mono,
 			abortWith: (t, e, s, w) => this.#abortTurnWith(t, e, s, w),
 		}).catch((error: unknown) => {
 			log.warn("stall_escalate_failed", { origin: originKey, opRef: turn.opRef, error: String(error) });
@@ -483,7 +485,7 @@ export class OriginMailbox {
 			return result;
 		} finally {
 			this.#hostToolsRunning -= 1;
-			this.#lastEventAt = this.#deps.clock.now();
+			this.#lastEventAt = this.#deps.clock.monoNow?.() ?? this.#deps.clock.now();
 		}
 	}
 
@@ -617,8 +619,9 @@ export class OriginMailbox {
 		if (correlation !== "activity" || !turn) return;
 		const now = this.#deps.clock.now();
 		if (isTurnWorkEvent(event)) turn.lastWorkAt = now;
-		const silentMs = now - this.#lastEventAt;
-		this.#lastEventAt = now;
+		const mono = this.#deps.clock.monoNow?.() ?? now;
+		const silentMs = mono - this.#lastEventAt;
+		this.#lastEventAt = mono;
 		if (now - this.#eventPersistedAt >= EVENT_PERSIST_MS) {
 			this.#eventPersistedAt = now;
 			this.#deps.store.touchDispatched(this.#deps.originKey, turn.opRef);
@@ -1142,8 +1145,8 @@ export class OriginMailbox {
 		saveTurnHeads(store, opRef, headsBefore);
 		const turnModel = this.#turnModel();
 		if (turnModel !== undefined) this.#turn.model = turnModel;
-		this.#lastEventAt = this.#deps.clock.now();
-		this.#eventPersistedAt = this.#lastEventAt;
+		this.#lastEventAt = this.#deps.clock.monoNow?.() ?? this.#deps.clock.now();
+		this.#eventPersistedAt = this.#deps.clock.now();
 		this.#stalled = false;
 		log.info("turn_start", { origin: originKey, epoch: row.epoch, opRef });
 		try {
@@ -1372,8 +1375,8 @@ export class OriginMailbox {
 		this.#sessionFile = check.actual;
 		if (check.mismatch) {
 			log.warn("session_resume_mismatch", { origin: originKey, expected: check.expected, actual: check.actual });
-			if (!this.#mismatchNoticed.has(origin.epoch)) {
-				this.#mismatchNoticed.add(origin.epoch);
+			if (origin.epoch !== this.#lastMismatchEpoch) {
+				this.#lastMismatchEpoch = origin.epoch;
 				this.#deps.onSessionMismatch?.({ originKey, threadRef, expected: check.expected, actual: check.actual });
 			}
 		}
@@ -1524,7 +1527,7 @@ export class OriginMailbox {
 				// The owner's own hold, not a failure: no notice, no failure count — one short line in the thread.
 				store.recordAnswer({
 					...base,
-					parts: ["⏸ 이 턴은 오너 멈춤 요청으로 중단됐습니다(레인 일시정지). 재개는 오너만 합니다."],
+					parts: ["⏸ 이 턴은 오너 멈춤 요청으로 멈췄습니다(레인 일시정지). 재개는 오너만 합니다."],
 				});
 			} else {
 				if (turn.pendingAnswer !== undefined) this.#recordInterim(turn, turn.pendingAnswer);
@@ -1755,7 +1758,7 @@ export class OriginMailbox {
 			stopChild = true;
 			log.warn("owner_stop_abort_failed", { origin: originKey, opRef: turn.opRef, error: String(error) });
 		}
-		if (droppedSteers > 0) note += ` 아직 모델에 전달되지 않은 steer ${droppedSteers}건도 취소했습니다.`;
+		if (droppedSteers > 0) note += ` 아직 모델에 전달되지 않은 끼워넣기 ${droppedSteers}건도 취소했습니다.`;
 		log.info("owner_stop", { origin: originKey, opRef: turn.opRef, cancelled: cancelled.length, stopChild });
 		const settles = this.#turn === turn && this.#driver === driver;
 		if (settles) {

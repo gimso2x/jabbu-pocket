@@ -72,9 +72,7 @@ export const STATUS_SIDE_SUFFIX = ":side";
  */
 export const HOME_COMMAND = "!home";
 
-export function isHomeCommand(text: string): boolean {
-	return text.trim() === HOME_COMMAND;
-}
+export const isHomeCommand = (text: string): boolean => text.trim() === HOME_COMMAND;
 
 /** Kinds that take an argument after the command word; the others only count when they are the whole message. */
 export const TAKES_ARG: ReadonlySet<CommandKind> = new Set(
@@ -143,6 +141,8 @@ export const RESTART_REFUSED_TEXT = "이 대화에서는 쓸 수 없습니다";
 
 export interface MailboxClock {
 	now(): number;
+	/** Monotonic reading (ms) paired with `now()` (production: `performance.now()`); stall silence is measured on it when present, else on `now()`. */
+	monoNow?: () => number;
 }
 
 /** Idle omp children are stopped after this long without a turn or inbound message (session kept; 0 disables). */

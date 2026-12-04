@@ -226,13 +226,13 @@ function listWebMessagesDb(
 ): WebMessageRow[] {
 	const limit = Math.max(1, Math.min(opts.limit ?? 200, 500));
 	const after = opts.after ?? 0;
-	const sql =
-		opts.thread !== undefined
-			? "SELECT * FROM web_messages WHERE conversation = ? AND thread = ? AND id > ? ORDER BY id ASC LIMIT ?"
-			: "SELECT * FROM web_messages WHERE conversation = ? AND thread IS NULL AND id > ? ORDER BY id ASC LIMIT ?";
-	const args = opts.thread !== undefined ? [conversation, opts.thread, after, limit] : [conversation, after, limit];
-	const rows = db.query(sql).all(...args) as WebMessageSql[];
-	return rows.map(toRow);
+	// No cursor is the initial load: serve the newest `limit` rows (oldest first); oldest-first hid the rest behind the SSE backfill.
+	const dir = after === 0 ? "DESC" : "ASC";
+	const where = opts.thread === undefined ? "thread IS NULL" : "thread = ?";
+	const sql = `SELECT * FROM web_messages WHERE conversation = ? AND ${where} AND id > ? ORDER BY id ${dir} LIMIT ?`;
+	const args = opts.thread === undefined ? [conversation, after, limit] : [conversation, opts.thread, after, limit];
+	const rows = (db.query(sql).all(...args) as WebMessageSql[]).map(toRow);
+	return after === 0 ? rows.reverse() : rows;
 }
 
 function countSql(db: Database, sql: string, ...params: SQLQueryBindings[]): number {

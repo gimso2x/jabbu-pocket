@@ -367,12 +367,13 @@ describe("daemon live op", () => {
 		drivers[0]?.emitEvent(update([{ type: "text", text: "소켓으로 본다" }]));
 
 		const running = await callDaemon(daemon.socketPath, { op: "live", origin: ORIGIN });
-		expect(running).toMatchObject({ ok: true, live: { text: "소켓으로 본다", seq: 1 } });
+		expect(running).toMatchObject({ ok: true, live: { text: "소켓으로 본다", seq: 1 }, running: true });
 		expect(await callDaemon(daemon.socketPath, { op: "live", origin: "discord/dm/200000000000000099" })).toEqual({
 			ok: true,
 			live: null,
+			running: false,
 		});
-		expect(await callDaemon(daemon.socketPath, { op: "live" })).toEqual({ ok: true, live: null });
+		expect(await callDaemon(daemon.socketPath, { op: "live" })).toEqual({ ok: true, live: null, running: false });
 		drivers[0]?.release();
 	});
 });

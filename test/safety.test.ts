@@ -511,7 +511,7 @@ describe("ApprovalBroker", () => {
 		const last = transport.calls.filter((c) => c.method === "editMessage").at(-1);
 		expect(last?.method === "editMessage" && last.components !== undefined && !hasButtons(last.components)).toBe(true);
 		expect(last?.method === "editMessage" ? (last.content ?? "") : "").toMatch(
-			/\n⌛ 시간 초과: 거부로 처리됨 · \d{2}:\d{2}$/,
+			/\n⌛ 시간 초과: 거절로 처리됨 · \d{2}:\d{2}$/,
 		);
 		expect(timers.callbacks.size).toBe(0);
 	});

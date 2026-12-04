@@ -9,7 +9,7 @@ import type { Logger } from "../log";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { closingAnswer, turnAnswerParts } from "../omp/answers";
 import { entryText, type OmpEntry, type OmpSessionDriver } from "../omp/driver";
-import { type CommittedTurn, flushDeadTurnHeads } from "../ops/turn-heads";
+import { type CommittedTurn, dropTurnHeads, flushDeadTurnHeads } from "../ops/turn-heads";
 import type { Store } from "../store/db";
 import type { InboundRow } from "../store/db-rows";
 import { taskClosed } from "./daemon-task-resume";
@@ -168,10 +168,7 @@ function finalAnswerParts(entries: readonly OmpEntry[], promptText: string, last
 	const turn = entries.slice(promptAt + 1);
 	const last = turn.filter((entry) => entry.type === "message").at(-1);
 	if (last?.message?.role !== "assistant" || last.message.stopReason !== "stop") return undefined;
-	if (lastOnly) {
-		const text = entryText(last);
-		return text === "" ? undefined : [text];
-	}
+	if (lastOnly) return entryText(last) === "" ? undefined : [entryText(last)];
 	const parts = turnAnswerParts(turn);
 	return parts.length === 0 ? undefined : parts;
 }
@@ -183,9 +180,8 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 	// Read on the first unfinished turn only: a boot with nothing to settle never looks at (or warns about) the file.
 	let cutTurns: Map<string, RestartCutEntry> | undefined;
 	const cutTurnsOf = (): Map<string, RestartCutEntry> => {
-		const { homeDir } = deps;
-		if (homeDir === undefined) return new Map();
-		cutTurns ??= readRestartCut(homeDir, (deps.now ?? Date.now)(), log);
+		if (deps.homeDir === undefined) return new Map();
+		cutTurns ??= readRestartCut(deps.homeDir, (deps.now ?? Date.now)(), log);
 		return cutTurns;
 	};
 	const toolFreeClosed = await settleBootToolFreeRows(deps);
@@ -256,6 +252,7 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 					});
 					result.continued += 1;
 					log.info("recovery_continued", { origin: originKey, opRef, id });
+					dropTurnHeads(deps.store, opRef); // dead cursor: the resumed turn owns the range, never recorded
 				} else if (parts === undefined) {
 					store.recordTurnFailure({ originKey, opRef, threadRef: lead.threadRef, notice: INTERRUPTED_NOTICE });
 					result.interrupted += 1;
@@ -276,7 +273,8 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 					log.info("recovery_answered", { origin: originKey, id: lead.platformMessageId, opRef });
 				}
 				// A resumed turn owns its own range (its before-HEADs already include the dead turn's commits).
-				if (resumed === undefined) await flushDeadTurnHeads(deps, originKey, opRef, lead.threadRef);
+				const heads = { endedAt: lead.dispatchedAt ?? lead.createdAt, answered: parts !== undefined };
+				if (resumed === undefined) await flushDeadTurnHeads(deps, originKey, opRef, lead.threadRef, heads);
 			}
 		} catch (error) {
 			// One origin's settle failure must not abort the boot: its rows stay dispatched for the next start.

@@ -240,6 +240,49 @@ describe("AC-6: /api/web/upload size cap, secret-path refusal, and IPC path-only
 		expect(await fakeSvgRes.json()).toEqual({ error: "not_an_image" });
 	});
 
+	test("an SVG whose root starts after a ~2 KiB comment preamble still uploads", async () => {
+		const home = createHome();
+		const { baseUrl } = startWebServer(home.dir, home.localTokenPath, async () => ({ ok: true }));
+		const postHeaders = await authAndCsrf(baseUrl);
+
+		const commented = await fetch(`${baseUrl}/api/web/upload`, {
+			method: "POST",
+			headers: { ...postHeaders, "content-type": "image/svg+xml", "x-filename": "drawing.svg" },
+			body: new TextEncoder().encode(
+				`<!-- ${"editor notes ".repeat(150)} --><svg xmlns="http://www.w3.org/2000/svg"></svg>`,
+			),
+		});
+		expect(commented.status).toBe(200);
+		const commentedJson = (await commented.json()) as { path: string };
+		expect(commentedJson.path).toMatch(/doc_[0-9a-f]{12}_[0-9a-f]{6}\.svg$/);
+
+		const declared = await fetch(`${baseUrl}/api/web/upload`, {
+			method: "POST",
+			headers: { ...postHeaders, "content-type": "image/svg+xml", "x-filename": "declared.svg" },
+			body: new TextEncoder().encode(
+				`<?xml version="1.0" encoding="UTF-8"?>\n<!-- exported -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n<svg xmlns="http://www.w3.org/2000/svg"></svg>`,
+			),
+		});
+		expect(declared.status).toBe(200);
+	});
+
+	test("renderWebMessageHtml renders AVIF, BMP, TIFF, ICO, and SVG attachments as image thumbnails", () => {
+		const filesJson = JSON.stringify([
+			{ path: "/x/img_0123456789ab_abcdef.avif", name: "photo.avif" },
+			{ path: "/x/img_0123456789ab_abcdef.bmp", name: "photo.bmp" },
+			{ path: "/x/img_0123456789ab_abcdef.tif", name: "photo.tif" },
+			{ path: "/x/img_0123456789ab_abcdef.tiff", name: "photo.tiff" },
+			{ path: "/x/img_0123456789ab_abcdef.ico", name: "photo.ico" },
+			{ path: "/x/doc_0123456789ab_abcdef.svg", name: "drawing.svg" },
+			{ path: "/x/doc_0123456789ab_abcdef.pdf", name: "report.pdf" },
+		]);
+		const html = renderWebMessageHtml({ id: 7, role: "owner", text: "", cardJson: null, filesJson });
+		expect(html.match(/wc-img-thumb/g)?.length).toBe(6);
+		expect(html).toContain("api/web/file?msg=7&amp;i=0");
+		expect(html).toContain("api/web/file?msg=7&amp;i=5");
+		expect(html).toContain("wc-file-chip");
+	});
+
 	test("uploads over 25MB return 413 (header & streamed) with no residual files", async () => {
 		const home = createHome();
 		const { baseUrl } = startWebServer(home.dir, home.localTokenPath, async () => ({ ok: true }));
