@@ -11,10 +11,10 @@ function item(body: string, extra: Partial<DeliveryItem> = {}): DeliveryItem {
 
 /** The notice a peer-opened turn's failure posts (mailbox-notices `failedNotice` with a peer). */
 const PEER_NOTICE =
-	"<@111000000000000000> <@222000000000000000> 응답 실패(omp_exited code=137) — 다시 요청하거나 직접 검토해 주세요";
+	"<@111000000000000000> <@222000000000000000> 응답 실패(omp_exited code=137) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요";
 /** The same notice before `renderMentions` (no thread source at hand): raw mention tokens. */
 const PEER_NOTICE_RAW =
-	"{{mention:111000000000000000}} {{mention:222000000000000000}} 응답 실패(omp_exited code=137) — 다시 요청하거나 직접 검토해 주세요";
+	"{{mention:111000000000000000}} {{mention:222000000000000000}} 응답 실패(omp_exited code=137) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요";
 
 describe("a peer-opened turn's failure notice finishes the thread status as failed, not done", () => {
 	test("answerFooter classifies rendered and raw peer failure notices as failed", () => {

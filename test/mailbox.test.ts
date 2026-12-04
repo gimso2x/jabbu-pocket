@@ -3182,7 +3182,7 @@ describe("mailbox: a child started before a peer bot wrote in its conversation",
 describe("mailbox: a peer bot's failed turn answers that bot", () => {
 	const PEER = "100000000000000077";
 	const BOT = "500000000000000000";
-	const notice = `<@${BOT}> <@${PEER}> 응답 실패(Cloud Code Assist stream ended) — 다시 요청하거나 직접 검토해 주세요`;
+	const notice = `<@${BOT}> <@${PEER}> 응답 실패(Cloud Code Assist stream ended) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요`;
 	let seq = 0;
 
 	/** Records a peer bot's row (fenced like `normalizePeerInbound`) as the root of its own thread origin. */
@@ -3223,7 +3223,7 @@ describe("mailbox: a peer bot's failed turn answers that bot", () => {
 		const [body, ...rest] = bodies(threadRef);
 		expect(rest).toEqual([]);
 		expect(body).toStartWith(`<@${PEER}> <@${BOT}> 응답 실패(stream ended token=[REDACTED] 긴 사유`);
-		expect(body).toEndWith("…) — 다시 요청하거나 직접 검토해 주세요");
+		expect(body).toEndWith("…) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요");
 		expect(body).not.toContain("[turn failed]");
 		expect(body).not.toContain("\n");
 		expect(body).not.toContain("xoxb-TEST");
@@ -3239,14 +3239,14 @@ describe("mailbox: a peer bot's failed turn answers that bot", () => {
 		(drivers.at(-1) as SteerFailingDriver).crash(137);
 		await mailbox.sweepIdle();
 		expect(bodies(exited.threadRef)).toEqual([
-			`<@${PEER}> <@${BOT}> 응답 실패(omp_exited code=137) — 다시 요청하거나 직접 검토해 주세요`,
+			`<@${PEER}> <@${BOT}> 응답 실패(omp_exited code=137) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요`,
 		]);
 
 		driverOptions = { startError: new OmpDriverError("omp_executable_missing", "no omp") };
 		const refused = peerRow(`<@${BOT}> 둘`);
 		await router.mailbox(refused.origin).resumePending();
 		expect(bodies(refused.threadRef)).toEqual([
-			`<@${PEER}> <@${BOT}> 응답 실패(omp_executable_missing) — 다시 요청하거나 직접 검토해 주세요`,
+			`<@${PEER}> <@${BOT}> 응답 실패(omp_executable_missing) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요`,
 		]);
 	});
 
@@ -3256,7 +3256,7 @@ describe("mailbox: a peer bot's failed turn answers that bot", () => {
 		const { origin, threadRef } = peerRow(`<@${BOT}> 셋`);
 		await router.mailbox(origin).resumePending();
 		expect(bodies(threadRef)).toEqual([
-			`<@${PEER}> 응답 실패(omp_executable_missing) — 다시 요청하거나 직접 검토해 주세요`,
+			`<@${PEER}> 응답 실패(omp_executable_missing) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요`,
 		]);
 	});
 
@@ -3270,7 +3270,7 @@ describe("mailbox: a peer bot's failed turn answers that bot", () => {
 			const { origin, threadRef } = peerRow(half);
 			await router.mailbox(origin).resumePending();
 			expect(bodies(threadRef)).toEqual([
-				`<@${PEER}> <@${BOT}> 응답 실패(omp_executable_missing) — 다시 요청하거나 직접 검토해 주세요`,
+				`<@${PEER}> <@${BOT}> 응답 실패(omp_executable_missing) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요`,
 			]);
 		}
 	});
@@ -4420,7 +4420,9 @@ describe("mailbox: turn failure kinds and turn_failed logs", () => {
 				.listDeliveries({})
 				.filter((d) => d.threadRef === threadRef)
 				.map((d) => d.body),
-		).toEqual([`<@${PEER}> <@${BOT}> 응답 실패(429 Too Many Requests) — 다시 요청하거나 직접 검토해 주세요`]);
+		).toEqual([
+			`<@${PEER}> <@${BOT}> 응답 실패(429 Too Many Requests) — 시간을 두고 다시 요청하거나 오너에게 알려 주세요`,
+		]);
 
 		const logLine = logLines.find((line) => line.includes("event=turn_failed"));
 		expect(logLine).toContain("kind=provider_limit");
