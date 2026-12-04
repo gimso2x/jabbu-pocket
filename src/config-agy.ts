@@ -2,12 +2,23 @@
 
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { asRecord, CONTROL_CHARS, invalid, optionalString } from "./config-validate";
+import {
+	asRecord,
+	CONTROL_CHARS,
+	type ConfigWarning,
+	checkTopModel,
+	invalid,
+	OMP_THINKING_LEVELS,
+	optionalString,
+} from "./config-validate";
 import { RESERVED_ENV_PREFIXES } from "./omp/env";
 
 export interface WorkerAgyConfig {
 	model: string;
 }
+
+/** `thinking` levels the agy driver accepts (`thought_level` values of agy 1.5.16; a model may offer fewer, or none). */
+export const AGY_THINKING_LEVELS = ["low", "medium", "high", "xhigh"] as const;
 
 /** Account pool for `agent: "agy"` (`order` + `<name>.token` directory + per-account `--app-data-dir` prefix). */
 export interface AgyAccountsConfig {
@@ -197,4 +208,40 @@ export function agyMcpServersOf(configPath: string, value: unknown): AgyMcpServe
 			}),
 		};
 	});
+}
+
+/**
+ * Top-level `model` and `thinking`, judged together: `thinking` depends on `agent` (the agy levels are agy-only).
+ * Can push a warning, so callers attach `config.warnings` only after calling this.
+ */
+export function modelThinkingOf(
+	configPath: string,
+	root: Record<string, unknown>,
+	agent: string | undefined,
+	warnings: ConfigWarning[],
+): { model: string | undefined; thinking: string | undefined } {
+	return {
+		model: checkTopModel(configPath, optionalString(configPath, root, "model")),
+		thinking: checkThinking(configPath, optionalString(configPath, root, "thinking"), agent, warnings),
+	};
+}
+
+/**
+ * Top-level `thinking`: for `agent: "agy"` it must be one of the driver's levels — the driver silently drops
+ * anything else, so the file would claim a level no turn runs. For omp the levels are model-dependent (and `auto`
+ * is a live selector), so an undocumented value only warns instead of refusing the boot.
+ */
+export function checkThinking(
+	configPath: string,
+	thinking: string | undefined,
+	agent: string | undefined,
+	warnings: ConfigWarning[],
+): string | undefined {
+	if (thinking === undefined) return undefined;
+	if (agent === "agy") {
+		if (!(AGY_THINKING_LEVELS as readonly string[]).includes(thinking)) invalid(configPath, "thinking");
+	} else if (!(OMP_THINKING_LEVELS as readonly string[]).includes(thinking)) {
+		warnings.push({ field: "thinking", reason: "unknown_thinking_level" });
+	}
+	return thinking;
 }

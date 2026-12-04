@@ -1,9 +1,11 @@
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { AGY_THINKING_LEVELS } from "../config-agy";
 import type { AgyAccountEntry } from "./agy-account-pool";
 import { AgyAcpClient, acpSessionParams, resolveAgyExecutable } from "./agy-acp-client";
 import { type AcpConfigOption, AGY_PROVIDER, acpUsageOf, configOptionsOf, num, recordOf, str } from "./agy-acp-wire";
 import { hasAgyFingerprint } from "./agy-cloak";
+import { AgyEntryLog } from "./agy-entries";
 import { promptImageBlocks } from "./agy-images";
 import { appendTurnChunk, resetTurnText, warnConversationLost } from "./agy-notice";
 import * as Quota from "./agy-quota";
@@ -16,7 +18,6 @@ import {
 	type OmpCompactResult,
 	OmpDriverError,
 	type OmpEntries,
-	type OmpEntry,
 	type OmpEvent,
 	type OmpExitInfo,
 	type OmpFinal,
@@ -29,8 +30,6 @@ import { buildChildEnv } from "./env";
 
 export type AgyOmpDriverOptions = Switch.AgyOmpDriverOptions;
 // Antigravity CLI ACP child (`agy acp`) boundary per origin: initialize/load|new, prompt/update -> OmpFinal, rotate on usage_update.
-/** `thought_level` values of agy 1.5.16; a model may offer fewer, or none. */
-export const AGY_THINKING_LEVELS = ["low", "medium", "high", "xhigh"] as const;
 /** Share of the context window at which a conversation is rotated after its turn ends. */
 export const AGY_ROTATE_RATIO = 0.7;
 
@@ -59,8 +58,8 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	#loading = false;
 	/** Children this driver ended on purpose: their exit is no crash. */
 	readonly #ended = new WeakSet<AgyAcpClient>();
-	/** Entries of the CURRENT child only: cleared on every (re)spawn, cursors before it become `unknown_since`. */
-	#entries: OmpEntry[] = [];
+	/** Entries of the CURRENT child only: a bounded mirror, cleared on every (re)spawn. */
+	#entries = new AgyEntryLog();
 	#entrySeq = 0;
 	#turn: Switch.PendingTurn | undefined;
 	/** Steered texts held until the running prompt's reply; sent together as the turn's next prompt. */
@@ -128,7 +127,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		this.#switchedBeforePrompt = false;
 		const promptText = switched ? Quota.prependRotationContext(text, this.#options.rotationContext?.() ?? null) : text;
 		const opRef = `agy-${Date.now().toString(36)}-${++this.#entrySeq}`;
-		const turn = Switch.createPendingTurn(opRef, text, this.#entries.length);
+		const turn = Switch.createPendingTurn(opRef, text, this.#entries.endIndex);
 		this.#turn = turn;
 		this.#usageUpdatedThisTurn = false;
 		this.#sendPrompt(client, turn, promptText);
@@ -167,8 +166,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 				// a closed stdin: the kill below ends the turn
 			}
 			const unanswered = Promise.withResolvers<false>();
-			const ms = this.#options.cancelTimeoutMs ?? 5_000;
-			const timer = setTimeout(() => unanswered.resolve(false), ms);
+			const timer = setTimeout(() => unanswered.resolve(false), this.#options.cancelTimeoutMs ?? 5_000);
 			const answered = await Promise.race([
 				Promise.race([turn.settled.promise, turn.promptReplied.promise]).then(() => true),
 				unanswered.promise,
@@ -198,7 +196,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		} else {
 			// No live child, so no #launch runs to clear them: drop the transcript and open tools.
 			this.#dropSession(false);
-			this.#entries = [];
+			this.#entries.clear();
 			this.#tools.clear();
 		}
 		return { cancelled: false };
@@ -301,16 +299,9 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		};
 	}
 
-	async leafId(): Promise<string | null> {
-		return this.#entries.at(-1)?.id ?? null;
-	}
+	leafId = async (): Promise<string | null> => this.#entries.leafId;
 
-	async entriesSince(since?: string): Promise<OmpEntries> {
-		const leafId = this.#entries.at(-1)?.id ?? null;
-		const index = since === undefined ? -1 : this.#entries.findIndex((entry) => entry.id === since);
-		if (since !== undefined && index === -1) throw new OmpDriverError("unknown_since", `no such entry: ${since}`);
-		return { entries: since === undefined ? [...this.#entries] : this.#entries.slice(index + 1), leafId };
-	}
+	entriesSince = async (since?: string): Promise<OmpEntries> => this.#entries.entriesSince(since);
 
 	onFinal(listener: (final: OmpFinal) => void): () => void {
 		this.#finalListeners.add(listener);
@@ -442,7 +433,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		const picked = Switch.selectLaunchAccount(options, this.#options.now?.() ?? Date.now());
 		this.#account = picked.account;
 		this.#appDataDir = picked.appDataDir;
-		this.#entries = [];
+		this.#entries.clear();
 		this.#tools.clear();
 		this.#toolKeepalive.clear(); // a cut turn's open tool must not keep ticking on the new child
 		this.#configOptions = [];
@@ -653,7 +644,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		this.#turn.hadToolCall = true;
 		Switch.applyAgyToolUpdate({
 			update,
-			entries: this.#entries,
+			entries: this.#entries.entries,
 			nextSeq: () => ++this.#entrySeq,
 			tools: this.#tools,
 			toolKeepalive: this.#toolKeepalive,
@@ -661,6 +652,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			provider: AGY_PROVIDER,
 			emit: (event) => this.#emit(event),
 		});
+		this.#entries.sync();
 	}
 
 	// ---- prompts ----
@@ -727,7 +719,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		const succeeded = stopReason === "end_turn";
 		if (succeeded) this.#loadedUnanswered = false;
 		Switch.pushAgyAssistantEntry({
-			entries: this.#entries,
+			entries: this.#entries.entries,
 			nextSeq: () => ++this.#entrySeq,
 			text: turn.text,
 			succeeded,
@@ -736,6 +728,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			usage,
 			emit: (event) => this.#emit(event),
 		});
+		this.#entries.sync();
 		// Steered text is answered as part of the same turn: the opRef stays open until that answer arrives.
 		if (succeeded && !turn.abortRequested && this.#queued.length > 0 && this.#client === client) {
 			this.#emit({ type: "message_start" });
@@ -766,7 +759,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		// entries must not fire in the reopened turn; its context window and transcript died with it too.
 		this.#toolKeepalive.clear();
 		this.#tools.clear();
-		this.#entries = this.#entries.filter((e) => e.message?.role === "user").slice(-1);
+		this.#entries.retainLast((e) => e.message?.role === "user");
 		this.#context = undefined;
 		this.#contextBlindWarned = false;
 		try {
@@ -801,7 +794,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 				sendPrompt: (client, turn, text, entry) => this.#sendPrompt(client, turn, text, entry),
 				finish: (activeTurn, final) => this.#finish(activeTurn, final),
 				withRespawnLock: (fn) => this.#withRespawnLock(fn),
-				turnEntries: (start) => this.#entries.slice(start),
+				turnEntries: (start) => this.#entries.sliceFrom(start),
 				drainQueuedSteers: () => this.#queued.splice(0),
 				emit: (event) => this.#emit(event),
 			},

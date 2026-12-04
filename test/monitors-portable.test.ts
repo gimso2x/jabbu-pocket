@@ -20,7 +20,7 @@ import { openMonitorLedger } from "../src/monitors/ledger";
 import { applyMonitors, exportMonitors, PortableApplyError } from "../src/monitors/portable";
 import { parseMonitorSpec } from "../src/monitors/spec";
 import { makeHome, type TestHome } from "./helpers/bot-home";
-import { killSpawned, runMain } from "./helpers/daemon-process";
+import { killSpawned, runCliCapture, runMain } from "./helpers/daemon-process";
 import { isRoot } from "./helpers/privileges";
 
 const cleanups: Array<() => void> = [];
@@ -553,6 +553,28 @@ describe("monitors export atomicity (r21 F7)", () => {
 			expect(second.written).toBe(0);
 			expect(jsonFiles(dir)).toEqual(before);
 			expect(readdirSync(dir).filter((name) => name.includes(".tmp-"))).toEqual([]);
+		} finally {
+			await mock.module("node:fs", () => originalFs);
+		}
+	});
+
+	test("the CLI exits 1 when the export writes nothing (r48 CLI F3)", async () => {
+		const h = home("jabbu-portable-f3-");
+		seedSource(h);
+		const dir = tempDir("jabbu-export-f3-");
+		// The same disk-full failure as the rewrite test above, seen from the CLI: exit 1, counts line unchanged.
+		const originalFs = { ...fsSync };
+		await mock.module("node:fs", () => ({
+			...originalFs,
+			writeSync: (() => {
+				throw new Error("ENOSPC: no space left on device, write");
+			}) as typeof fsSync.writeSync,
+		}));
+		try {
+			const run = await runCliCapture(h.dir, ["monitors", "export", "--dir", dir]);
+			expect(run.code).toBe(1);
+			expect(run.stdout).toBe("exported=0 removed=0 failed=3\n");
+			expect(run.stderr).toContain("not written");
 		} finally {
 			await mock.module("node:fs", () => originalFs);
 		}
