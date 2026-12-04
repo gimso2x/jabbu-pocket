@@ -140,6 +140,32 @@ test("AgyAccountPool: state persists across restarts and prunes expired blocks",
 	expect(saved.blocked).toEqual({ acct2: now + 50_000 });
 });
 
+test("AgyAccountPool: a newer shorter reset shortens the block instead of keeping the stale one", () => {
+	const root = tempDir("jabbu-pool-shorten-");
+	const { accDir, geminiDir } = writeAccountsFixture(
+		root,
+		"acct1 agy/gemini-pro-orchestrator-neon\nacct2 agy/gemini-pro-orchestrator-neon\n",
+		["acct1", "acct2"],
+	);
+	let now = 5_000_000;
+	const statePath = join(root, "agy-quota-state.json");
+	const pool = new AgyAccountPool({ config: () => ({ dir: accDir }), statePath, geminiDir, now: () => now });
+	pool.markExhausted("acct1", now + 5 * 3_600_000);
+	expect(pool.isBlocked("acct1")).toBe(true);
+	expect(pool.soonestReset()).toEqual({ name: "acct1", until: now + 5 * 3_600_000 });
+
+	// An hour later the server reports a fresher, shorter reset: the account must free up at the new reset,
+	// and the saved state must not resurrect the stale 5h value through the disk merge.
+	now += 3_600_000;
+	pool.markExhausted("acct1", now + 30 * 60_000);
+	expect(pool.soonestReset()).toEqual({ name: "acct1", until: now + 30 * 60_000 });
+	const saved = JSON.parse(readFileSync(statePath, "utf8")) as { blocked: Record<string, number> };
+	expect(saved.blocked).toEqual({ acct1: now + 30 * 60_000 });
+	now += 31 * 60_000;
+	expect(pool.isBlocked("acct1")).toBe(false);
+	expect(pool.selectAvailable()?.name).toBe("acct1");
+});
+
 test("AgyAccountPool.prepareAccountDir bootstraps token and settings once without overwriting refreshed token", () => {
 	const root = tempDir("jabbu-pool-dir-");
 	const { accDir, geminiDir } = writeAccountsFixture(root, "acct1 agy/gemini-pro-orchestrator-neon\n", ["acct1"]);
