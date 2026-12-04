@@ -33,7 +33,7 @@ export const LANE_REVIEW_TIMEOUT_MAX_MS = 1_800_000;
 
 export interface ConfigWarning {
 	field: string;
-	reason: "unknown_key" | "unsafe_name" | "unusable" | "config_key_ignored";
+	reason: "unknown_key" | "unsafe_name" | "unusable" | "config_key_ignored" | "unknown_thinking_level";
 }
 
 /** `loadConfig` options: `checkTokens: false` skips reading the token files; `bootChecks: false` skips the boot-only existence checks (omp overlay, wiki repos) — for a live-field reload, which validates `config.json` only. */
@@ -141,6 +141,22 @@ export function checkLaneModels(configPath: string, value: unknown): void {
 		}
 	}
 }
+
+/**
+ * Top-level `model`: `provider/id` (one `/`, non-empty segments, no whitespace/control chars) — the shape
+ * `checkLaneModels` and the runtime `setModel` already require — or a bare id, which omp also accepts: it lists
+ * provider-less models (`doctor.test.ts` pins `local-y`), and `run.ts` passes a bare model through as-is.
+ */
+const MODEL_ID = /^[^/\s\p{Cc}]+\/[^/\s\p{Cc}]+$/u;
+const BARE_MODEL_ID = /^[^/\s\p{Cc}]+$/u;
+export function checkTopModel(configPath: string, model: string | undefined): string | undefined {
+	if (model === undefined) return undefined;
+	if (!MODEL_ID.test(model) && !BARE_MODEL_ID.test(model)) invalid(configPath, "model");
+	return model;
+}
+
+/** `thinking` values that load without a warning for `agent: "omp"` (or unset): the documented union (`docs/guide.md`) plus `auto`, a live omp selector (`src/omp/driver.ts`). */
+export const OMP_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"] as const;
 
 /**
  * How one repository's closed lanes land (`lanes.land[<absolute repo path>]`): `ff`

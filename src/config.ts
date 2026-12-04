@@ -9,6 +9,7 @@ import {
 	agyExecutableOf,
 	agyMcpServersOf,
 	type DashboardUsageLimitsConfig,
+	modelThinkingOf,
 	usageLimitsOf,
 	type WorkerAgyConfig,
 	workerAgyOf,
@@ -1066,11 +1067,10 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 		workspaceDir,
 		timezone: timezoneRaw ?? hostTimezone(),
 	};
-	if (warnings.length > 0) config.warnings = warnings;
-	const model = optionalString(configPath, root, "model");
-	const thinking = optionalString(configPath, root, "thinking");
+	const { model, thinking } = modelThinkingOf(configPath, root, agent as string | undefined, warnings);
 	if (model !== undefined) config.model = model;
 	if (thinking !== undefined) config.thinking = thinking;
+	if (warnings.length > 0) config.warnings = warnings;
 	if (agent !== undefined) config.agent = agent;
 	const promptLanguage = promptLanguageOf(configPath, root.promptLanguage);
 	if (promptLanguage !== undefined) config.promptLanguage = promptLanguage;

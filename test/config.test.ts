@@ -102,6 +102,47 @@ describe("loadConfig", () => {
 		expect(cfg.maxBundleBytes).toBe(268_435_456);
 	});
 
+	test.each([
+		["an empty provider", "anthropic/"],
+		["an empty id", "/claude-x"],
+		["two slashes", "a/b/c"],
+		["a trailing space", "zai/glm-5.3-flash "],
+	])("r47 C-F1: model %s is rejected", (_name, model) => {
+		writeConfig(baseConfig({ model }));
+		const err = catchError(() => loadConfig(home));
+		expect(err.code).toBe("config_invalid");
+		expect(err.message).toContain("(field=model)");
+	});
+
+	test("r47 C-F1: a bare model id loads for either agent (omp lists provider-less models too)", () => {
+		writeConfig(baseConfig({ model: "local-y" }));
+		expect(loadConfig(home).model).toBe("local-y");
+		writeConfig(baseConfig({ agent: "agy", model: "gemini-4-neon" }));
+		expect(loadConfig(home).model).toBe("gemini-4-neon");
+		writeConfig(baseConfig({ agent: "agy", model: "agy/gemini-4-neon" }));
+		expect(loadConfig(home).model).toBe("agy/gemini-4-neon");
+	});
+
+	test.each([
+		["an agy level typo", { agent: "agy", thinking: "hihg" }],
+		["auto for agy (not an agy level)", { agent: "agy", thinking: "auto" }],
+		["an omp level for agy", { agent: "agy", thinking: "off" }],
+	])("r47 C-F2: thinking %s is rejected for agy", (_name, overrides) => {
+		writeConfig(baseConfig(overrides));
+		const err = catchError(() => loadConfig(home));
+		expect(err.code).toBe("config_invalid");
+		expect(err.message).toContain("(field=thinking)");
+	});
+
+	test("r47 C-F2: an undocumented omp thinking level warns instead of refusing (levels are model-dependent)", () => {
+		writeConfig(baseConfig({ thinking: "ultra" }));
+		const cfg = loadConfig(home);
+		expect(cfg.thinking).toBe("ultra");
+		expect(cfg.warnings).toContainEqual({ field: "thinking", reason: "unknown_thinking_level" });
+		writeConfig(baseConfig({ thinking: "auto" }));
+		expect(loadConfig(home).warnings).toBeUndefined();
+	});
+
 	test("timezone: absent → the host zone, given → that zone, unknown name → config error, restart-bound", () => {
 		expect(loadConfig(home).timezone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
 		// A fresh process started with TZ set proves "absent" really follows the host zone, not a fixed default.
@@ -962,6 +1003,17 @@ describe("herdr", () => {
 		const cfg = loadConfig(home);
 		expect(cfg.workerOmpArgs).toEqual(["--prewalk"]);
 		expect(cfg.dispatchHosts).toEqual(withArgs);
+	});
+
+	test("r47 C-F3: two dispatchHosts repos keys that collide after the trailing-slash strip are rejected", () => {
+		const hosts = { wsl: { ssh: "wsl", repos: { "/srv/a": "/r/a", "/srv/a/": "/r/b" } } };
+		writeConfig(baseConfig({ herdr: {}, dispatchHosts: hosts }));
+		const err = catchError(() => loadConfig(home));
+		expect(err.code).toBe("config_invalid");
+		expect(err.message).toContain("(field=dispatchHosts.wsl.repos./srv/a/)");
+		const distinct = { wsl: { ssh: "wsl", repos: { "/srv/a/": "/r/a", "/srv/b": "/r/b" } } };
+		writeConfig(baseConfig({ herdr: {}, dispatchHosts: distinct }));
+		expect(loadConfig(home).dispatchHosts?.wsl?.repos).toEqual({ "/srv/a": "/r/a", "/srv/b": "/r/b" });
 	});
 
 	test.each([
