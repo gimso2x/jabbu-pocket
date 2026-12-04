@@ -152,7 +152,7 @@ export async function runDaemon(
 		return 1;
 	}
 
-	const clock = { now: () => Date.now() };
+	const clock = { now: () => Date.now(), monoNow: () => performance.now() };
 	// Routine drops (bot chatter, messages not for the bot) fold into one hourly `log_summary`; warn/error never fold.
 	const log = createAggregatingLogger(
 		createLogger({
@@ -221,6 +221,8 @@ export async function runDaemon(
 		bootConfigText,
 		log,
 		clock,
+		// The sweeps judge elapsed time on this clock: wall time would let a backward jump pause throttled work (r50 F2/F3/F4).
+		monoNow: () => performance.now(),
 		bootId: lock.info.bootId,
 		ompVersion,
 		channels: channelBindings(config, env, log),

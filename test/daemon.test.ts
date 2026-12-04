@@ -991,8 +991,15 @@ describe("stop() during start()", () => {
 /** A controllable clock: the sweep retry cadence and the incident repeat window run on `DaemonOptions.clock`. */
 class FakeClock {
 	t = 0;
+	mono = 0;
 	now = (): number => this.t;
+	monoNow = (): number => this.mono;
 	advance(ms: number): void {
+		this.t += ms;
+		this.mono += ms;
+	}
+	/** A wall-clock step with no monotonic time passing (an NTP/VM jump): `now()` moves, `monoNow()` does not. */
+	jumpWall(ms: number): void {
 		this.t += ms;
 	}
 }
@@ -1142,6 +1149,43 @@ describe("sweep retry for stranded pending rows (dispatch_pending_failed follow-
 			notify: true,
 			count: 1,
 		});
+	});
+
+	test("a forward wall jump neither retries a fresh row nor fires the owner alert early (r50 F2)", async () => {
+		const transport = new WaitingDiscordTransport();
+		const drivers: FakeOmpDriver[] = [];
+		const daemon = newRetryDaemon(transport, drivers, false);
+		await daemon.start();
+		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "warmup" });
+		await transport.waitForPosts(echoes("warmup"));
+
+		// A ledger that cannot bump the epoch throws out of `/new-jabbu`'s drain: the row strands pending.
+		const newEpoch = daemon.store.newEpoch.bind(daemon.store);
+		daemon.store.newEpoch = () => {
+			throw new Error("database is locked");
+		};
+		const { threadRef } = await daemon.inject({ origin: ORIGIN, asOwner: true, text: "/new-jabbu" });
+		await untilLog(lines, "event=dispatch_pending_failed");
+		expect(daemon.store.getInbound(threadRef)?.state).toBe("pending");
+
+		// One sweep anchors the jump guard while the row is still fresh (1s old in guarded time).
+		clock.advance(1_000);
+		await daemon.sweep();
+		expect(lines.some((line) => line.includes("event=pending_retry_failed"))).toBe(false);
+
+		// A +2h wall step with no monotonic time passing: the row is minutes old in guarded time, so the
+		// sweep stays quiet — no retry, no owner alert.
+		clock.jumpWall(2 * 3_600_000);
+		await daemon.sweep();
+		await Bun.sleep(100); // sleep-ok: a wrongly-started retry logs asynchronously; the wait lets it surface
+		expect(lines.some((line) => line.includes("event=pending_retry_failed"))).toBe(false);
+		expect(transport.posts((text) => text.includes("보내지 못하고"))).toHaveLength(0);
+
+		// Genuine monotonic time passing re-arms the retry: the first failure lands.
+		clock.advance(61_000);
+		await daemon.sweep();
+		await untilLog(lines, "event=pending_retry_failed", 1);
+		daemon.store.newEpoch = newEpoch;
 	});
 
 	test("a restart drain's held rows are not retried or reported as stuck; cancelling the drain dispatches them", async () => {

@@ -1,6 +1,6 @@
 import { isAutonomousRow } from "../core/mailbox";
 import { collectGates, type GateState, gateOptionsFromConfig } from "../ops/gates";
-import { HeartbeatObserver } from "../ops/heartbeat-clock";
+import { HeartbeatObserver, JumpGuardedClock } from "../ops/heartbeat-clock";
 import { redact } from "../redact";
 import type { InboundRow } from "../store/db-rows";
 import {
@@ -117,6 +117,7 @@ export class PendingDispatchSweep {
 	readonly #ctx: DaemonContext;
 	/** Sweep-retry state per origin with stranded pending rows; progress deletes the entry. */
 	readonly #pendingRetries = new Map<string, PendingRetryState>();
+	#guard = new JumpGuardedClock(); // jump-guarded effective now (row age) + mono (retry throttle), r50 F2
 	/** Origins whose autonomous pending rows a freeze held: the first sweep after the unfreeze resumes them at once. */
 	readonly frozenHeldOrigins = new Set<string>();
 
@@ -148,6 +149,7 @@ export class PendingDispatchSweep {
 		// A restart drain holds pending rows on purpose (a retry would alert on a deliberate wait); `setDraining(false)` dispatches them.
 		if (router.draining) return;
 		const now = this.#ctx.clock.now();
+		const { effective, mono } = this.#guard.guard(now, this.#ctx.clock, this.#ctx.options);
 		const pending = store.listInbound({ state: "pending" });
 		// The (cached) freeze probe is read only when a freeze could matter: an autonomous row waits or one was held.
 		const held = this.frozenHeldOrigins.size > 0 || pending.some((row) => isAutonomousRow(row.originKey, row));
@@ -156,7 +158,7 @@ export class PendingDispatchSweep {
 		if (frozen) this.noteFrozenHeld(pending);
 		const released = frozen ? new Set<string>() : new Set(this.frozenHeldOrigins);
 		// Old enough (or released by the unfreeze), and not an autonomous row a freeze still holds.
-		const oldEnough = (row: InboundRow) => now - row.createdAt >= interval || released.has(row.originKey);
+		const oldEnough = (row: InboundRow) => effective - row.createdAt >= interval || released.has(row.originKey);
 		const stale = pending.filter((row) => oldEnough(row) && (!frozen || !isAutonomousRow(row.originKey, row)));
 		if (!frozen) this.frozenHeldOrigins.clear();
 		for (const originKey of new Set(stale.map((row) => row.originKey))) {
@@ -169,12 +171,11 @@ export class PendingDispatchSweep {
 			)
 				continue;
 			const previous = this.#pendingRetries.get(originKey);
-			if (previous !== undefined && now - previous.at < interval) continue;
-			const oldest = stale
-				.filter((row) => row.originKey === originKey)
-				.reduce((a, b) => (a.createdAt <= b.createdAt ? a : b));
-			const state = previous ?? { at: now, oldestId: "", failures: 0, sign: "" };
-			state.at = now;
+			if (previous !== undefined && mono - previous.at < interval) continue;
+			const rows = stale.filter((row) => row.originKey === originKey);
+			const oldest = rows.reduce((a, b) => (a.createdAt <= b.createdAt ? a : b));
+			const state = previous ?? { at: mono, oldestId: "", failures: 0, sign: "" };
+			state.at = mono;
 			state.oldestId = oldest.platformMessageId;
 			this.#pendingRetries.set(originKey, state);
 			router
@@ -184,7 +185,7 @@ export class PendingDispatchSweep {
 					state.sign = String(error);
 					this.#ctx.log.warn("pending_retry_failed", { origin: originKey, error: String(error) });
 				})
-				.then(() => this.#settlePendingRetry(originKey, state));
+				.then(() => this.#settlePendingRetry(originKey, state, now, effective));
 		}
 	}
 
@@ -194,7 +195,7 @@ export class PendingDispatchSweep {
 	 * streak and, from `PENDING_ALERT_AFTER`, records an owner incident (a notice only on its first occurrence or
 	 * after the 24h repeat window).
 	 */
-	#settlePendingRetry(originKey: string, state: PendingRetryState): void {
+	#settlePendingRetry(originKey: string, state: PendingRetryState, now: number, effective: number): void {
 		const store = this.#ctx.store;
 		if (store === undefined) return;
 		const oldest = store.getInbound(state.oldestId);
@@ -207,7 +208,6 @@ export class PendingDispatchSweep {
 		if (state.failures < PENDING_ALERT_AFTER) return;
 		const owner = ownerTarget(this.#ctx, "pending_dispatch");
 		if (owner === undefined) return;
-		const now = this.#ctx.clock.now();
 		const sign = state.sign === "" ? "resume_pending_stuck" : state.sign;
 		let incident = { notify: true, count: 1, firstAt: now };
 		try {
@@ -222,7 +222,7 @@ export class PendingDispatchSweep {
 			failures: state.failures,
 			count: incident.count,
 		});
-		const age = now - (oldest?.createdAt ?? now);
+		const age = effective - (oldest?.createdAt ?? now); // sampled at retry start, not settle time (r50 F2)
 		const notice = formatPendingDispatchNotice(originKey, age, redact(sign), incident.count);
 		void postOwnerNotice(this.#ctx, owner, `dispatch:${originKey}`, notice);
 	}
