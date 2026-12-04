@@ -225,6 +225,8 @@ describe("renderSkillFile / savePendingProposals", () => {
 		expect(again).toEqual(first);
 		expect(readdirSync(join(dir, "skills-pending"))).toHaveLength(1);
 		expect(JSON.parse(readFileSync(first[0] as string, "utf8"))).toMatchObject({ name: "release-checklist" });
+		// Same path, but the file now holds the new proposal, not the first one's snapshot.
+		expect(JSON.parse(readFileSync(first[0] as string, "utf8"))).toMatchObject({ content: "새로 쓴 본문" });
 	});
 });
 
