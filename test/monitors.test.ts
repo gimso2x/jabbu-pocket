@@ -716,6 +716,38 @@ describe("monitors: at", () => {
 		expect(prompts()).toHaveLength(1);
 	});
 
+	test("an at fire is held, not lost, while a manual event is still owed; it fires once the manual turn settles", async () => {
+		behavior.holdTurns = true;
+		const monitor = store.monitors.addMonitor({
+			name: "once",
+			trigger: { kind: "at", at: new Date(T0 + MINUTE).toISOString() },
+			instruction: "say hi",
+			overlap: "skip",
+			enabled: true,
+		});
+		// A manual fire still owing: the due one-shot must hold, not claim-and-skip.
+		const manual = store.monitors.admitManual(monitor.id);
+		expect(manual.stage).toBe("admitted");
+
+		clock.advance(MINUTE);
+		const held = await run();
+		expect(held.claimed).toBe(0);
+		expect(held.skippedOverlap).toBe(1);
+		expect(store.monitors.listEvents()).toHaveLength(1);
+		expect(stages()).toEqual(["dispatched"]);
+		expect(store.monitors.listSlots(monitor.id)).toEqual([{ slotAt: T0, state: "claimed", reason: null }]);
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(true);
+
+		// Settle the manual turn; the next tick claims the one-shot and disables.
+		drivers[0]?.release();
+		await until(() => store.monitors.listEvents().every(answered));
+		const fired = await run();
+		expect(fired.claimed).toBe(1);
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
+		expect(stages()).toEqual(["authored", "dispatched"]);
+		expect(prompts()).toHaveLength(2);
+	});
+
 	test("an at time more than 24h in the past is skipped, never run", async () => {
 		const monitor = store.monitors.addMonitor({
 			name: "late",
