@@ -229,7 +229,7 @@ describe("failure notices", () => {
 		);
 		expect(ownerFailureTail("ThrottlingException")).toBe("일시적 요청 속도 제한입니다. 잠시 뒤 다시 보내 주세요");
 		expect(ownerFailureTail("402 Payment Required")).toBe(
-			"공급자 한도입니다. 다시 보내거나 다른 모델로 `/model-jabbu`",
+			"공급자 한도입니다. 여유가 회복된 뒤 다시 보내거나 `/model-jabbu`로 모델을 바꾸세요",
 		);
 		expect(ownerFailureTail("model_not_found")).toBe(
 			"설정한 모델을 공급자가 거부했습니다. `/model-jabbu`로 다른 모델로 바꾼 뒤 다시 보내 주세요",
@@ -254,14 +254,14 @@ describe("failure notices", () => {
 			" 설정한 모델을 공급자가 거부했습니다. `/model-jabbu`로 다른 모델로 바꾼 뒤 다시 보내 주세요.",
 		);
 		expect(toolFreeFailureTail("unexpected tool_use_id found in tool_result blocks")).toBe(
-			" 세션의 도구 호출 기록이 어긋났습니다. `/new-jabbu`로 새 세션을 연 뒤 다시 보내 주세요.",
+			" 세션의 도구 호출 기록이 어긋나 이어갈 수 없습니다. `/new-jabbu`로 새 세션을 연 뒤 다시 보내 주세요.",
 		);
 		expect(toolFreeFailureTail("prompt is too long")).toBe(
 			" 대화가 너무 길어 이어갈 수 없습니다. `/new-jabbu`(또는 `/compact-jabbu`) 뒤 다시 보내 주세요.",
 		);
 		expect(toolFreeFailureTail("401 invalid api key")).toBe(
-			" 봇 계정 인증 문제입니다. 로그인·키를 확인한 뒤 다시 보내 주세요.",
+			" 봇 계정 인증 문제입니다. 다시 보내도 같습니다 — 오너가 로그인·키를 확인해야 합니다.",
 		);
-		expect(toolFreeFailureTail("aborted")).toBe(" 다시 실행하려면 새로 보내 주세요.");
+		expect(toolFreeFailureTail("aborted")).toBe(" 다시 보내 주세요.");
 	});
 });
