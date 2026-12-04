@@ -1,5 +1,5 @@
 import { isAutonomousRow } from "../core/mailbox";
-import { collectGates, type GateState, gateOptionsFromConfig } from "../ops/gates";
+import { collectGates, type GateState, gateOptionsFromConfig, LEDGER_GATE_NAMES } from "../ops/gates";
 import { HeartbeatObserver } from "../ops/heartbeat-clock";
 import { redact } from "../redact";
 import type { InboundRow } from "../store/db-rows";
@@ -58,7 +58,7 @@ export class GateSweep {
 			...(this.#ctx.options.hostLoad === undefined ? {} : { hostLoad: this.#ctx.options.hostLoad }),
 			...(this.#ctx.options.statfs === undefined ? {} : { statfs: this.#ctx.options.statfs }),
 		})) {
-			unevaluated.delete(gate.name);
+			for (const n of gate.name === "ledger_unreadable" ? LEDGER_GATE_NAMES : [gate.name]) unevaluated.delete(n);
 			// Nothing to judge (stamp or ledger missing): keep the previous state untouched so a deleted stamp never reads as recovery.
 			if (gate.state === "unknown") continue;
 			const previous = this.#gateStates.get(gate.name);
