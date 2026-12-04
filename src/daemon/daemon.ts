@@ -154,6 +154,7 @@ export class Daemon {
 	#pumping: Promise<void> = Promise.resolve();
 	/** The sweep chain in flight: the shutdown waits for it, so a sweep cannot start work after the idle-waits resolve. */
 	#sweeping: Promise<void> = Promise.resolve();
+	#sweepingNow = false; // a tick that finds a sweep running is shed, never queued
 	#stopped = false;
 	#stopPromise: Promise<void> | undefined; // the in-flight shutdown; a re-entering stop() awaits it instead of returning
 	#heartbeat: SweepHeartbeatWriter | undefined;
@@ -338,11 +339,10 @@ export class Daemon {
 	/** Raw factory output wrapped so opRefs are unique across driver instances (see `NamespacedDriver`). */
 	#makeDriver(originKey: string, sessionDir: string): OmpSessionDriver {
 		this.#driverCount += 1;
-		const driver = new NamespacedDriver(
+		return new NamespacedDriver(
 			this.#options.driverFactory(originKey, sessionDir),
 			`${this.#incarnation}-${this.#driverCount}`,
 		);
-		return driver;
 	}
 
 	async start(): Promise<void> {
@@ -413,13 +413,12 @@ export class Daemon {
 		});
 		for (const { field, reason } of config.warnings ?? []) log.warn("config_warning", { field, reason });
 		// Rows of a removed platform (`slack/…`, `teams/…`) have no adapter to answer on: close them without running a turn.
-		for (const state of ["pending", "dispatched"] as const) {
+		for (const state of ["pending", "dispatched"] as const)
 			for (const row of store.listInbound({ state })) {
 				if (!REMOVED_PLATFORM_PREFIXES.some((prefix) => row.originKey.startsWith(prefix))) continue;
 				store.discard(row.platformMessageId);
 				log.info("inbound_discarded", { reason: "platform_removed", id: row.platformMessageId, origin: row.originKey });
 			}
-		}
 		for (const row of store.closeRemovedPlatformDeliveries(REMOVED_PLATFORM_PREFIXES))
 			log.info("delivery_discarded", { reason: "platform_removed", id: row.deliveryId, origin: row.originKey });
 
@@ -736,8 +735,12 @@ export class Daemon {
 		// "Back" only once the boot survived the stop check above; a failed start keeps the marker for the next boot.
 		this.#announceMarker("back");
 		this.#timer = setInterval(() => {
-			// Chained, so the shutdown wait sees every sweep: an overlapping tick waits behind the running one.
-			this.#sweeping = this.#sweeping.then(() => this.sweep());
+			// A slow sweep sheds the tick instead of queueing it: a queued sweep would re-run every step on stale state.
+			if (this.#sweepingNow) return;
+			this.#sweepingNow = true;
+			this.#sweeping = this.sweep().finally(() => {
+				this.#sweepingNow = false;
+			});
 		}, this.#options.sweepMs ?? DEFAULT_SWEEP_MS);
 		this.#nudgePump();
 		// Proof of life from the very first moment: a fresh stamp means the sweep_stalled gate starts closed.
@@ -889,9 +892,8 @@ export class Daemon {
 	#sweepPeerSilence(): void {
 		if (!this.#peerSilenceArmed) return;
 		const alerts = this.#store?.alertSilentPeers() ?? 0;
-		if (alerts === 0) return;
-		this.#log.info("peer_silence_alerted", { count: alerts });
-		this.#nudgePump();
+		if (alerts !== 0) this.#log.info("peer_silence_alerted", { count: alerts });
+		if (alerts !== 0) this.#nudgePump();
 	}
 
 	/** Once a minute, in the background: the wiki notes of conversation turns whose day (or turn) is over. */
@@ -955,12 +957,11 @@ export class Daemon {
 
 	/** The cheap counts the hourly `service_alive` log line carries. */
 	aliveFields(): Record<string, number> {
-		const inbound = this.#store?.countInboundByState();
 		return {
 			origins: this.#store?.distinctInboundOrigins().length ?? 0,
 			busy: this.#router?.busyOrigins().length ?? 0,
-			pending: inbound?.pending ?? 0,
-			dispatched: inbound?.dispatched ?? 0,
+			pending: this.#store?.countInboundByState()?.pending ?? 0,
+			dispatched: this.#store?.countInboundByState()?.dispatched ?? 0,
 		};
 	}
 
@@ -998,10 +999,9 @@ export class Daemon {
 		if (this.#router?.draining !== true || store === undefined || broker === undefined)
 			return { ok: false, error: "not draining" };
 		const approvals = new Map<string, string>();
-		for (const request of broker.pendingRequests()) {
+		for (const request of broker.pendingRequests())
 			if (request.originKey !== undefined && !approvals.has(request.originKey))
 				approvals.set(request.originKey, request.summary);
-		}
 		const opRefs: RestartCutEntry[] = [];
 		const seen = new Set<string>();
 		for (const row of store.listInbound({ state: "dispatched" })) {
