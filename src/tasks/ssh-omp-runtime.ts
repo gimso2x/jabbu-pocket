@@ -200,7 +200,9 @@ function buildRunnerScript(dirExpr: string, ompBin: string, agentArgs: readonly 
 
 function systemdLaunchLines(unit: string, props: string): string {
 	return [
-		`for _ in $(seq 1 20); do systemctl --user is-active -q "${unit}" || break; sleep 0.1; done`,
+		// Wait out a previous unit that is still shutting down, not just one that is active: `is-active` already
+		// reports false while deactivating, and a `systemd-run` into that window fails with "unit already exists".
+		`for _ in $(seq 1 20); do s=$(systemctl --user show "${unit}" -p ActiveState --value 2>/dev/null || echo inactive); case "$s" in active|activating|deactivating|reloading) sleep 0.1 ;; *) break ;; esac; done`,
 		`systemctl --user reset-failed "${unit}" 2>/dev/null || true`,
 		`systemd-run --user --unit="${unit}" --working-directory="$WD" -E OMP_WIKI_NOTE_DISABLE=1 ${props} -- /bin/bash "$DIR/runner.sh"`,
 	].join("\n");
@@ -310,43 +312,63 @@ export function sshOmpRuntime<Row extends SshOmpRow = TaskRow>(optionsOf: (row: 
 			const { unit, dirExpr } = assertSafeAgent(row.agent);
 			const fname = `${Date.now()}-${randomUUID().slice(0, 8)}.txt`;
 			const { workdirExpr, props } = workdirAndProps(row.worktree, opts);
+			// Queue first, launch second: the `mv` is the delivery, the `systemd-run` only starts the runner that
+			// consumes it. A relaunch failure must not report the queued prompt as undelivered (a retry would queue
+			// it twice); it returns `unconfirmed` instead, which the callers record as delivered-but-unstarted.
 			const script = [
 				"set -eu",
 				`DIR="${dirExpr}"`,
 				'mkdir -p "$DIR/pending" "$DIR/session"',
 				`cat > "$DIR/pending/${fname}.tmp"`,
 				`mv "$DIR/pending/${fname}.tmp" "$DIR/pending/${fname}"`,
+				'printf "QUEUED\\n"',
 				'if flock -n "$DIR/run.lock" true 2>/dev/null; then',
 				`  [ -s "$DIR/workdir.txt" ] && WD=$(cat "$DIR/workdir.txt") || { ${workdirExpr}; printf "%s" "$WD" > "$DIR/workdir.txt"; }`,
 				systemdLaunchLines(unit, props),
 				"fi",
 			].join("\n");
 			const res = await runRemoteBash(opts, script, text);
-			return res.code === 0 && !res.timedOut
-				? { ok: true }
-				: { ok: false, error: `ssh-omp prompt failed: ${sshFailure(res)}` };
+			if (res.code === 0 && !res.timedOut) return { ok: true };
+			if (res.stdout.includes("QUEUED"))
+				return {
+					ok: false,
+					error: `ssh-omp prompt queued but relaunch failed: ${sshFailure(res)}`,
+					unconfirmed: true,
+				};
+			return { ok: false, error: `ssh-omp prompt failed: ${sshFailure(res)}` };
 		},
 
 		async read(row: Row): Promise<{ ok: boolean; output?: string; error?: string }> {
 			const opts = optionsOf(row);
-			const { dirExpr } = assertSafeAgent(row.agent);
+			const { unit, dirExpr } = assertSafeAgent(row.agent);
+			// `last-answer.txt` is the previous turn's answer: while a run is in flight it is stale, so the script
+			// reports the unit state and the session path first, and the TEXT payload is only served when idle.
 			const script = [
 				`DIR="${dirExpr}"`,
+				`STATE=$(systemctl --user show "${unit}" -p ActiveState --value 2>/dev/null || echo inactive)`,
+				'printf "STATE %s\\n" "$STATE"',
+				'LATEST=$(ls -1t "$DIR/session"/*.jsonl "$DIR/session"/*/*.jsonl 2>/dev/null | head -n 1 || true)',
+				'printf "SESS-PATH %s\\n" "$LATEST"',
 				'if [ -s "$DIR/last-answer.txt" ]; then',
 				'  printf "TEXT\\n"',
 				'  python3 -c \'import sys; sys.stdout.write(open(sys.argv[1], encoding="utf-8", errors="replace").read()[-16000:])\' "$DIR/last-answer.txt"',
-				"else",
-				'  LATEST=$(ls -1t "$DIR/session"/*.jsonl "$DIR/session"/*/*.jsonl 2>/dev/null | head -n 1 || true)',
-				'  printf "SESS\\n%s\\n" "$LATEST"',
 				"fi",
 			].join("\n");
 			const res = await runRemoteBash(opts, script);
 			if (res.code !== 0 || res.timedOut) return { ok: false, error: `ssh-omp read failed: ${sshFailure(res)}` };
-			if (res.stdout.startsWith("TEXT\n")) {
-				const tail = redact(res.stdout.slice("TEXT\n".length)).slice(-READ_TAIL_CHARS).replace(CUT_LOW_HALF, "");
+			const lines = res.stdout.split("\n");
+			const state = (lines[0] ?? "").startsWith("STATE ") ? (lines[0] ?? "").slice("STATE ".length).trim() : "inactive";
+			const running = state === "active" || state === "activating" || state === "reloading";
+			const latest = (lines[1] ?? "").startsWith("SESS-PATH ")
+				? (lines[1] ?? "").slice("SESS-PATH ".length).trim()
+				: "";
+			const textAt = res.stdout.indexOf("TEXT\n");
+			if (textAt !== -1 && !running) {
+				const tail = redact(res.stdout.slice(textAt + "TEXT\n".length))
+					.slice(-READ_TAIL_CHARS)
+					.replace(CUT_LOW_HALF, "");
 				return { ok: true, output: tail };
 			}
-			const latest = res.stdout.slice("SESS\n".length).trim();
 			if (latest === "") return { ok: true, output: "" };
 			try {
 				const found = await readRemoteLastAssistant(opts.sshTarget, latest, opts.run);
@@ -360,18 +382,26 @@ export function sshOmpRuntime<Row extends SshOmpRow = TaskRow>(optionsOf: (row: 
 
 		async interrupt(row: Row): Promise<HerdrInterruptResult> {
 			const opts = optionsOf(row);
-			const { unit } = assertSafeAgent(row.agent);
+			const { unit, dirExpr } = assertSafeAgent(row.agent);
 			const script = [
+				`DIR="${dirExpr}"`,
+				// Clear queued prompts BEFORE the SIGINT: once it kills the current run, the runner would otherwise
+				// pick the next stale prompt up and start a new run before the stop lands.
+				'rm -f "$DIR/pending/"*.txt',
 				`systemctl --user kill -s SIGINT "${unit}" 2>/dev/null || true`,
 				`for _ in $(seq 1 25); do systemctl --user is-active -q "${unit}" || break; sleep 0.2; done`,
-				`systemctl --user is-active -q "${unit}" && systemctl --user stop "${unit}" 2>/dev/null || true`,
+				// A synchronous stop waits up to systemd's stop timeout and outruns the caller's 20 s budget, so the
+				// ssh call's own timeout would be reported as the interrupt's outcome. Stop detached and let the
+				// state re-read below decide instead.
+				`systemctl --user is-active -q "${unit}" && systemctl --user stop --no-block "${unit}" 2>/dev/null || true`,
+				`for _ in $(seq 1 25); do systemctl --user is-active -q "${unit}" || break; sleep 0.2; done`,
 				`systemctl --user show "${unit}" -p ActiveState --value 2>/dev/null || echo inactive`,
 			].join("\n");
 			const res = await runRemoteBash(opts, script);
 			if (res.code !== 0 || res.timedOut)
 				return { confirmed: false, text: `중단 요청 실패(ssh-omp): ${sshFailure(res)}` };
 			const state = res.stdout.trim().split("\n").at(-1) ?? "inactive";
-			const active = state === "active" || state === "activating";
+			const active = state === "active" || state === "activating" || state === "reloading";
 			return {
 				confirmed: !active,
 				status: active ? "working" : "idle",
@@ -381,8 +411,14 @@ export function sshOmpRuntime<Row extends SshOmpRow = TaskRow>(optionsOf: (row: 
 
 		async close(row: Row): Promise<{ ok: true } | { ok: false; error: string }> {
 			const opts = optionsOf(row);
-			const { unit } = assertSafeAgent(row.agent);
-			const script = `systemctl --user stop "${unit}" 2>/dev/null || true; systemctl --user reset-failed "${unit}" 2>/dev/null || true`;
+			const { unit, dirExpr } = assertSafeAgent(row.agent);
+			// Queued prompts must not survive the close: the next launch would run them before any new prompt.
+			const script = [
+				`DIR="${dirExpr}"`,
+				'rm -f "$DIR/pending/"*.txt',
+				`systemctl --user stop "${unit}" 2>/dev/null || true`,
+				`systemctl --user reset-failed "${unit}" 2>/dev/null || true`,
+			].join("\n");
 			const res = await runRemoteBash(opts, script);
 			return res.code === 0 && !res.timedOut
 				? { ok: true }
