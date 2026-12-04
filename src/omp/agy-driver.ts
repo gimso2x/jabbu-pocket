@@ -226,30 +226,34 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		return { cancelled: false, resumed: this.#resumedCurrent };
 	}
 
-	/** The live session's `model` option values, as `agy/<id>`. */
+	/** The live session's `model` option values, as `agy/<id>`. Read-only: never switches accounts. */
 	async availableModels(): Promise<string[]> {
-		if (this.#started && this.#turn === undefined) await this.#ensureChild();
+		if (this.#started && this.#turn === undefined) await this.#ensureChild(true);
 		return (this.#option("model")?.values ?? []).map((id) => `${AGY_PROVIDER}/${id}`);
 	}
 
-	/** `session/set_config_option model` on the live session (no restart); the thinking level is set again after it. */
+	/** `session/set_config_option model` on the live session (no restart); the thinking level is set again after it. An exhausted pool cannot ensure a child, but recording the choice needs none: it is validated against the last-known model list and applied at the next launch. */
 	async setModel(model: string): Promise<string> {
 		this.#requireStarted();
 		const slash = model.indexOf("/");
 		if (slash <= 0 || slash === model.length - 1)
 			throw new OmpDriverError("rpc_error", `model must be provider/id: ${model}`);
-		if (model.slice(0, slash) !== AGY_PROVIDER || !(await this.availableModels()).includes(model))
-			throw new OmpDriverError("rpc_error", `Model not found: ${model}`);
 		const id = model.slice(slash + 1);
+		const known = await this.availableModels().catch((error: unknown) => {
+			if (!Quota.isAllAccountsExhausted(error)) throw error;
+			return (this.#option("model")?.values ?? []).map((value) => `${AGY_PROVIDER}/${value}`);
+		});
+		if (model.slice(0, slash) !== AGY_PROVIDER || !known.includes(model))
+			throw new OmpDriverError("rpc_error", `Model not found: ${model}`);
 		const client = this.#client;
 		if (client !== undefined) await this.#applyConfig(client, id);
 		this.#userModel = id;
 		return `${AGY_PROVIDER}/${id}`;
 	}
 
-	/** The levels the live model offers (`thought_level`); none for a model without it. */
+	/** The levels the live model offers (`thought_level`); none for a model without it. Read-only: never switches accounts. */
 	async thinkingLevels(): Promise<string[]> {
-		if (this.#started && this.#turn === undefined) await this.#ensureChild();
+		if (this.#started && this.#turn === undefined) await this.#ensureChild(true);
 		return [...(this.#option("thought_level")?.values ?? [])];
 	}
 
@@ -374,8 +378,8 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		}
 	}
 
-	/** Starts a child when none is live, or switches to a better/unblocked pool account before prompting. The switch is marked only once the replacement child is up, so a failed spawn keeps the old session resumable (pointer + #sessionId untouched) and prepends no rotation context for a switch that never happened. */
-	async #ensureChild(): Promise<void> {
+	/** Starts a child when none is live, or switches to a better/unblocked pool account before prompting. The switch is marked only once the replacement child is up, so a failed spawn keeps the old session resumable (pointer + #sessionId untouched) and prepends no rotation context for a switch that never happened. Read-only queries pass `noSwitch`: they ensure a child exists but never switch accounts (the switch still happens at the next real prompt). */
+	async #ensureChild(noSwitch = false): Promise<void> {
 		while (this.#respawning) await this.#respawning;
 		if (this.#turn !== undefined) return;
 		const accounts = this.#options.accounts;
@@ -383,7 +387,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			const now = this.#options.now?.() ?? Date.now();
 			const wanted = accounts.selectAvailable(now);
 			if (wanted === null) throw Quota.allAccountsExhaustedError(accounts, now, this.#options.timezone);
-			if (this.#client && Switch.shouldSwitchAgyAccount(this.#account, wanted, accounts, now)) {
+			if (this.#client && !noSwitch && Switch.shouldSwitchAgyAccount(this.#account, wanted, accounts, now)) {
 				await this.#spawn(undefined, "account switch");
 				this.#switchedBeforePrompt = true;
 				return;
@@ -468,15 +472,14 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			this.#requireStarted();
 			this.#imageInput = recordOf(recordOf(init.agentCapabilities)?.promptCapabilities)?.image === true;
 			const accountMismatch = resume !== undefined && verifyAccount && resumeAccount !== this.#account?.name;
+			await this.#openConversation(client, accountMismatch ? undefined : resume, accountMismatch);
 			if (accountMismatch) {
-				this.#dropSession(true);
 				options.log?.info("agy.acp.account_pointer_reset", {
 					origin: options.originKey,
 					from: resumeAccount ?? "default",
 					to: this.#account?.name ?? "default",
 				});
 			}
-			await this.#openConversation(client, accountMismatch ? undefined : resume);
 			this.#requireStarted();
 			options.log?.info("agy.acp.started", {
 				origin: options.originKey,
@@ -500,8 +503,8 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		}
 	}
 
-	/** `session/load` of `resume` (replay ignored), else or when refused `session/new`; then pointer and config. */
-	async #openConversation(client: AgyAcpClient, resume: string | undefined): Promise<void> {
+	/** `session/load` of `resume` (replay ignored), else or when refused `session/new`; then pointer and config. A pending mismatch drop (`dropPointer`) runs only once the replacement session id is known, so a failed `session/new` leaves the old pointer (and #sessionId) for the next attempt. */
+	async #openConversation(client: AgyAcpClient, resume: string | undefined, dropPointer = false): Promise<void> {
 		const timeoutMs = this.#options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
 		const params = acpSessionParams(this.#options);
 		let opened: Record<string, unknown> | undefined;
@@ -532,6 +535,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 			opened = await client.request("session/new", params, timeoutMs);
 			const sessionId = str(opened.sessionId);
 			if (sessionId === undefined) throw new OmpDriverError("rpc_error", "agy session/new without a sessionId");
+			if (dropPointer) this.#dropSession(true);
 			this.#sessionId = sessionId;
 		}
 		Quota.writeAgyPointer(this.#options.sessionDir, this.#pointerPath, this.#sessionId ?? "", this.#account?.name);
