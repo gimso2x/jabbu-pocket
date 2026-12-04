@@ -6,7 +6,10 @@ import {
 	rotationContextBlock,
 	THREAD_ANSWER_LINE,
 	THREAD_CONTEXT_HEADER,
+	THREAD_QUESTION_LINE,
+	THREAD_ROOT_LINE,
 } from "../core/mailbox-thread-context";
+import { fencedBlock } from "../core/turn-prompt-guard";
 import type { Logger } from "../log";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../ops/atomic-write";
 import { INJECTION_WARNING_HEAD, injectionWarning, scanForInjection } from "../safety/injection";
@@ -54,25 +57,37 @@ export function parseResetDurationMs(detail: string): number {
 	return DEFAULT_QUOTA_BLOCK_MS + QUOTA_RESET_BUFFER_MS;
 }
 
-/** Prepends an injection warning line when quoted bot answers inside a rotation block contain instruction-like text. */
+/** Prepends an injection warning line when quoted lines inside a rotation block contain instruction-like text. */
 function applyRotationInjectionWarning(block: string, log?: Logger, originKey?: string): string {
 	if (block.startsWith(INJECTION_WARNING_HEAD)) return block;
-	const answers = block
+	const quoted = block
 		.split("\n")
-		.filter((line) => line.startsWith(THREAD_ANSWER_LINE) || line.startsWith(OWN_ANSWER_LINE));
-	const where = "스레드 맥락의 봇 답";
-	const findings = scanForInjection(answers.join("\n"), where);
+		.filter(
+			(line) =>
+				line.startsWith(THREAD_ANSWER_LINE) ||
+				line.startsWith(OWN_ANSWER_LINE) ||
+				line.startsWith(THREAD_QUESTION_LINE) ||
+				line.startsWith(THREAD_ROOT_LINE),
+		);
+	const where = "스레드 맥락";
+	const findings = scanForInjection(quoted.join("\n"), where);
 	const warning = injectionWarning(findings);
 	if (warning === null) return block;
 	log?.info("injection_flagged", { origin: originKey, where, kinds: findings.map((f) => f.kind) });
 	return `${warning}\n${block}`;
 }
 
+/** A prompt already carrying rotation/thread context at its start (past one leading injection-warning line). */
+function hasContextHead(prompt: string): boolean {
+	const rest = prompt.startsWith(INJECTION_WARNING_HEAD) ? prompt.slice(prompt.indexOf("\n") + 1) : prompt;
+	return rest.startsWith(ROTATION_CONTEXT_HEADER) || rest.startsWith(THREAD_CONTEXT_HEADER);
+}
+
 /** Prepends `rotationContext` once to a retried/switched prompt when not already carrying thread/rotation context. */
 export function prependRotationContext(prompt: string, context: string | null): string {
 	if (context === null || context === "") return prompt;
-	if (prompt.includes(ROTATION_CONTEXT_HEADER) || prompt.includes(THREAD_CONTEXT_HEADER)) return prompt;
-	return `${applyRotationInjectionWarning(context)}\n\n${prompt}`;
+	if (hasContextHead(prompt)) return prompt;
+	return `${fencedBlock(applyRotationInjectionWarning(context))}\n\n${prompt}`;
 }
 
 /** Builds a rotation context block for `originKey` from the store's latest inbound row of that origin. */
