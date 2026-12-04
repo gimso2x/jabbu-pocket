@@ -6,7 +6,7 @@
 import { closeSync, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { isAbsolute, sep } from "node:path";
 import { redact } from "../redact";
-import { scanLinesBackward, splitLines } from "./tail-scan";
+import { scanLinesBackward, splitLines, TAIL_SCAN_CHUNK_BYTES } from "./tail-scan";
 import { isRecord } from "./type-guards";
 
 export type JsonRecord = Record<string, unknown>;
@@ -17,8 +17,7 @@ export interface AssistantTail {
 	after: JsonRecord[];
 }
 
-/** A session file is read back from its end this much at a time, and no further back than {@link SESSION_TAIL_MAX_BYTES}. */
-export const SESSION_TAIL_CHUNK_BYTES = 256 * 1024;
+/** A session file is read back no further than this many bytes from its end (in {@link TAIL_SCAN_CHUNK_BYTES} steps). */
 export const SESSION_TAIL_MAX_BYTES = 4 * 1024 * 1024;
 
 /** herdr's `agent_session` (outside-controlled JSON): `{kind: "path", value}` with an absolute `.jsonl` path, else none. */
@@ -66,7 +65,7 @@ export function lastAssistantIn(lines: ReadonlyArray<JsonRecord | undefined>): A
 
 /**
  * The last assistant message of a local session file and the lines after it, read backwards line by line
- * {@link SESSION_TAIL_CHUNK_BYTES} at a time: a line cut by a chunk start waits for the earlier bytes, so lines are
+ * {@link TAIL_SCAN_CHUNK_BYTES} at a time: a line cut by a chunk start waits for the earlier bytes, so lines are
  * decoded whole (UTF-8 safe); at the file start the first line is whole too. Undefined when no assistant message is
  * within the last {@link SESSION_TAIL_MAX_BYTES}. Throws when the file cannot be opened or read.
  */
@@ -78,7 +77,7 @@ export function readLastAssistant(path: string): AssistantTail | undefined {
 		let head: Buffer = Buffer.alloc(0); // the front of a line whose start is still unread
 		let after: JsonRecord[] = [];
 		while (pos > 0 && consumed < SESSION_TAIL_MAX_BYTES) {
-			const step = Math.min(SESSION_TAIL_CHUNK_BYTES, SESSION_TAIL_MAX_BYTES - consumed, pos);
+			const step = Math.min(TAIL_SCAN_CHUNK_BYTES, SESSION_TAIL_MAX_BYTES - consumed, pos);
 			pos -= step;
 			consumed += step;
 			const chunk = Buffer.alloc(step);
@@ -103,7 +102,7 @@ export function readLastAssistant(path: string): AssistantTail | undefined {
  */
 export const LAST_ASSISTANT_PY = `
 import base64, json, os, sys
-CHUNK = ${SESSION_TAIL_CHUNK_BYTES}
+CHUNK = ${TAIL_SCAN_CHUNK_BYTES}
 MAX = ${SESSION_TAIL_MAX_BYTES}
 def is_assistant(raw):
     try:
