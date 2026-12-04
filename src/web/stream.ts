@@ -102,6 +102,18 @@ export function handleWebStream(
 				cancel = undefined;
 				if (!open) return;
 				const mark = readWebWatermark(target.homeDir, conversation);
+				if (mark.maxId < lastId || mark.maxEditedAt < lastEditedAt) {
+					// The ledger's watermark regressed (a backup restore replaced jabbu.db while this stream
+					// was open): the cursors point past the ledger, so new rows below them would never match.
+					// Fall back to the watermark — never forward, so rows still to deliver are not skipped —
+					// and tell the client to re-fetch from after=0; later rows then flow through the normal
+					// two-phase pass, and the next stream opens with fresh cursors.
+					lastId = Math.min(lastId, mark.maxId);
+					lastEditedAt = Math.min(lastEditedAt, mark.maxEditedAt);
+					pageAfterId = 0;
+					editAfterId = 0;
+					send(`event: reset\ndata: ${JSON.stringify({ reason: "ledger_regressed" })}\n\n`);
+				}
 				if (mark.maxId > lastId || mark.maxEditedAt > lastEditedAt) {
 					// Two phases share the MAX_PAGES_PER_POLL budget. Phase 1 delivers edits
 					// to rows the id cursor already passed; phase 2 delivers new rows by id.
