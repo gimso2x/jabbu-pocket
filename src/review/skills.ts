@@ -1,15 +1,17 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { open, readdir, stat } from "node:fs/promises";
+import { mkdirSync, readFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Logger } from "../log";
 import type { OmpFinal, OmpSessionDriver } from "../omp/driver";
+import { newestSessionFile } from "../omp/session-heal";
 import { writeExclusiveNoFollow, writeFileAtomic } from "../ops/atomic-write";
 import { redact } from "../redact";
 import { assertSafeSkillPath, withSkillLock } from "./skill-io";
 import { jsonListCandidates } from "./skill-json";
 import { SKILL_REVISIONS_DIR } from "./skill-rollback";
 
+export { savePendingProposals } from "./skill-pending";
 export { listSkillRevisions, rollbackSkill, SKILL_REVISIONS_DIR } from "./skill-rollback";
 
 export interface SkillCheck {
@@ -359,7 +361,9 @@ function splitLines(data: Buffer): Buffer[] {
 
 /**
  * Digest of the last `limit` session-JSONL messages ("" when unreadable): reads backwards in `chunkSize` chunks
- * (a test seam) until `limit` are gathered, so cost tracks the digest tail (KB), not the whole file (MB).
+ * (a test seam) until `limit` are gathered, so cost tracks the digest tail (KB), not the whole file (MB). The file
+ * is picked by `newestSessionFile`, so a FIFO (opening it would block), an out-of-dir symlink, an empty newest
+ * file and an mtime tie are all handled the way omp's own resume picks a session — never by this reader alone.
  */
 export async function readSessionDigest(
 	sessionDir: string,
@@ -368,18 +372,12 @@ export async function readSessionDigest(
 	totalCap = 12_000,
 	chunkSize = 64 * 1024,
 ): Promise<string> {
-	let files: Array<{ path: string; mtimeMs: number }>;
+	let newest: string | undefined;
 	try {
-		files = await Promise.all(
-			(await readdir(sessionDir))
-				.filter((name) => name.endsWith(".jsonl"))
-				.map(async (name) => ({ path: join(sessionDir, name), mtimeMs: (await stat(join(sessionDir, name))).mtimeMs })),
-		);
-		files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+		newest = newestSessionFile(sessionDir);
 	} catch {
 		return "";
 	}
-	const newest = files[0]?.path;
 	if (newest === undefined) return "";
 	const lines: Array<{ role: string; text: string }> = [];
 	const handle = await open(newest, "r");
@@ -419,24 +417,6 @@ export async function readSessionDigest(
 	if (totalCap <= 0) return "";
 	const tail = digest.slice(-totalCap);
 	return tail.length < digest.length && /^[\udc00-\udfff]/.test(tail) ? tail.slice(1) : tail;
-}
-
-/** Writes pending proposals as JSON files (mode 600) under `<home>/skills-pending/`. */
-export function savePendingProposals(homeDir: string, proposals: SkillProposal[], now: number): string[] {
-	const dir = join(homeDir, "skills-pending");
-	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	const stamp = new Date(now).toISOString().replace(/[:.]/g, "-");
-	const paths: string[] = [];
-	const used = new Set<string>();
-	for (const proposal of proposals) {
-		// Same-name proposals in one batch get an index suffix instead of overwriting each other.
-		let path = join(dir, `${stamp}-${proposal.name}.json`);
-		for (let index = 2; used.has(path); index += 1) path = join(dir, `${stamp}-${proposal.name}-${index}.json`);
-		used.add(path);
-		writeFileSync(path, `${JSON.stringify(proposal, null, 2)}\n`, { mode: 0o600 });
-		paths.push(path);
-	}
-	return paths;
 }
 
 /**

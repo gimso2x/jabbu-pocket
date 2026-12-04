@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { sniffImageMime } from "../channel/attachments";
 import { readWebMessageById } from "../store/web-messages";
-import { validateWebAttachmentPath } from "./upload";
+import { looksLikeSvg, validateWebAttachmentPath } from "./upload";
 
 function jsonError(status: number, error: string, commonHeaders: Record<string, string>, head = false): Response {
 	return new Response(head ? null : JSON.stringify({ error }), {
@@ -65,7 +65,9 @@ export function serveWebFile(
 		return jsonError(404, "file_not_found", commonHeaders, head);
 	}
 	const sniffed = sniffImageMime(bytes.subarray(0, 12));
-	const isImage = sniffed !== undefined;
+	// SVG has no raster magic: an `<svg` root is served as image/svg+xml inline so the chat can display it.
+	const isSvg = sniffed === undefined && looksLikeSvg(bytes);
+	const isImage = sniffed !== undefined || isSvg;
 	const label =
 		typeof entry.name === "string" && entry.name.trim() !== ""
 			? entry.name
@@ -78,7 +80,7 @@ export function serveWebFile(
 		headers: {
 			...commonHeaders,
 			"cache-control": "private, max-age=300",
-			"content-type": sniffed ?? "application/octet-stream",
+			"content-type": sniffed ?? (isSvg ? "image/svg+xml" : "application/octet-stream"),
 			"content-disposition": contentDisposition(isImage, label),
 			"content-security-policy": "default-src 'none'",
 		},

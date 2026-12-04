@@ -233,17 +233,63 @@ describe("CLI commands without a daemon", () => {
 
 	test("status warns when the daemon accepts but never answers, and still falls back to the database (r36 F1)", async () => {
 		openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul").close();
-		// The handler never replies, so the CLI waits out its real 10s IPC timeout.
+		// The handler never replies, so the CLI waits out its IPC timeout (the test hook shortens the real 10s).
 		const server = startIpcServer(join(home.dir, "jabbu.sock"), () => new Promise(() => {}));
 		try {
-			const run = await runCliCapture(home.dir, ["status", "--json"]);
+			const hook = { JABBU_TEST_HOOKS: "1", JABBU_TEST_STATUS_IPC_MS: "200" };
+			const run = await runCliCapture(home.dir, ["status", "--json"], hook);
 			expect(run.code).toBe(0);
 			expect(JSON.parse(run.stdout).daemonRunning).toBe(false);
-			expect(run.stderr).toContain("did not answer within 10s");
+			expect(run.stderr).toContain("did not answer within 0.2s");
 		} finally {
 			server.stop();
 		}
 	}, 30_000);
+
+	test("status names a bad daemon reply instead of blaming a 10s timeout (r48 CLI F1)", async () => {
+		openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul").close();
+		// The daemon answers, but with garbage: reply once the request arrives, so the CLI reads the bad line.
+		const server = Bun.listen({
+			unix: join(home.dir, "jabbu.sock"),
+			socket: {
+				data(socket) {
+					socket.write("not-json\n");
+					socket.end();
+				},
+			},
+		});
+		try {
+			const run = await runCliCapture(home.dir, ["status", "--json"]);
+			expect(run.code).toBe(0);
+			expect(JSON.parse(run.stdout).daemonRunning).toBe(false);
+			expect(run.stderr).toContain("daemon answered, but the reply was not usable JSON");
+			expect(run.stderr).not.toContain("did not answer within 10s");
+		} finally {
+			server.stop(true);
+		}
+	}, 10_000);
+
+	test("status names a closed daemon connection instead of blaming a 10s timeout (r48 CLI F1)", async () => {
+		openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul").close();
+		// The daemon takes the request and closes without answering: the CLI must name the close, not a timeout.
+		const server = Bun.listen({
+			unix: join(home.dir, "jabbu.sock"),
+			socket: {
+				data(socket) {
+					socket.end();
+				},
+			},
+		});
+		try {
+			const run = await runCliCapture(home.dir, ["status", "--json"]);
+			expect(run.code).toBe(0);
+			expect(JSON.parse(run.stdout).daemonRunning).toBe(false);
+			expect(run.stderr).toContain("did not answer (ipc connection closed without a response)");
+			expect(run.stderr).not.toContain("did not answer within 10s");
+		} finally {
+			server.stop(true);
+		}
+	}, 10_000);
 
 	test("status warns when the daemon head differs from this checkout (r34 F4)", async () => {
 		const server = startIpcServer(join(home.dir, "jabbu.sock"), async () => ({

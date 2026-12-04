@@ -136,7 +136,7 @@ describe("mailbox: owner visibility of the undelivered-steer note", () => {
 		const deliveries = store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body);
 		// One failure notice on the turn's thread; the steered row gets only the merge pointer quoting it.
 		expect(deliveries.filter((body) => body.startsWith("[turn failed]"))).toEqual([
-			"[turn failed] agy rate limited (429): 쿼터 초과 (steer 1건 미전달) — 공급자 한도입니다. 다시 보내거나 다른 모델로 `/model-jabbu`",
+			"[turn failed] agy rate limited (429): 쿼터 초과 (steer 1건 미전달) — 공급자 한도입니다. 여유가 회복된 뒤 다시 보내거나 `/model-jabbu`로 모델을 바꾸세요",
 		]);
 		expect(deliveries[1]).toStartWith("↪ 이 요청은 진행 중이던 작업에 합쳐져서");
 		expect(deliveries[1]).toContain("(steer 1건 미전달)");
@@ -173,7 +173,7 @@ describe("mailbox: owner visibility of the undelivered-steer note", () => {
 		expect(logLines.some((line) => line.includes("final_ignored"))).toBe(true);
 		// …but its stop answer now counts the undelivered steer too, apart from the waiting rows.
 		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual([
-			`${OWNER_STOPPED_TEXT} 대기 1개를 취소했습니다. 아직 모델에 전달되지 않은 steer 1건도 취소했습니다.`,
+			`${OWNER_STOPPED_TEXT} 대기 1개를 취소했습니다. 아직 모델에 전달되지 않은 끼워넣기 1건도 취소했습니다.`,
 		]);
 		expect(store.getInbound(steer.platformMessageId)?.state).toBe("discarded");
 	});

@@ -421,7 +421,7 @@ describe("drain_cut", () => {
 			// The card is rewritten with the timeout line, not left on the restart-cancelled text.
 			expect(
 				transport.calls.filter(
-					(c) => c.method === "editMessage" && (c.content ?? "").includes("⌛ 시간 초과: 거부로 처리됨"),
+					(c) => c.method === "editMessage" && (c.content ?? "").includes("⌛ 시간 초과: 거절로 처리됨"),
 				),
 			).toHaveLength(1);
 		} finally {

@@ -12,7 +12,7 @@ import { PEER_FAILURE_MARK } from "./types";
  * opened by a text that carries both never mentions back when it fails too: a failure notice answers a peer once,
  * never in a loop.
  */
-const PEER_FAILURE_TAIL = "직접 검토해 주세요";
+const PEER_FAILURE_TAIL = "시간을 두고 다시 요청하거나 오너에게 알려 주세요";
 /** Characters of the failure reason a peer failure notice keeps (after redaction). */
 const PEER_REASON_MAX = 80;
 
@@ -64,7 +64,7 @@ export function failedNotice(reason: string, peer?: TurnPeer, source?: ThreadSou
 	const short = chars.length > PEER_REASON_MAX ? `${chars.slice(0, PEER_REASON_MAX - 1).join("")}…` : chars.join("");
 	const botUserId = source?.botUserId();
 	const self = botUserId === undefined ? "" : ` ${mentionToken(botUserId)}`;
-	const notice = `${mentionToken(peer.userId)}${self} ${PEER_FAILURE_MARK}${short}) — 다시 요청하거나 ${PEER_FAILURE_TAIL}`;
+	const notice = `${mentionToken(peer.userId)}${self} ${PEER_FAILURE_MARK}${short}) — ${PEER_FAILURE_TAIL}`;
 	// Rendered here, in the platform's own syntax: the peer reads the posted text, and the ledger keeps it as posted.
 	return source === undefined ? notice : renderMentions(notice, source);
 }

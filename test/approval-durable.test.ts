@@ -208,7 +208,7 @@ describe("durable approvals", () => {
 		expect(await done).toBe("denied");
 		expect(store.getApproval(`${OWNER_DM}:${ts}`)?.status).toBe("expired");
 		const final = await transport.finalized.promise;
-		expect(final.text).not.toContain("⛔ 거부됨");
+		expect(final.text).not.toContain("⛔ 거절됨");
 		// The buttons are gone; the card keeps its title and shows the abort as its result line.
 		expect(hasButtons(final.blocks)).toBe(false);
 		expect(JSON.stringify(final.embeds)).toContain("기다리던 작업이 중단돼 만료됨");
@@ -227,7 +227,7 @@ describe("durable approvals", () => {
 		expect(broker.pendingCount).toBe(0);
 		expect(timers.callbacks.size).toBe(0);
 		const final = await transport.finalized.promise;
-		expect(final.text).not.toContain("⛔ 거부됨");
+		expect(final.text).not.toContain("⛔ 거절됨");
 		expect(final.text).toContain("시간 초과");
 		expect(hasButtons(final.blocks)).toBe(false);
 	});

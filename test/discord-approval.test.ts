@@ -125,7 +125,7 @@ describe("approval card on Discord", () => {
 		const card = await shownCard();
 		await click(approvalActionId("deny", DM, card), card);
 		expect(await result).toBe("denied");
-		expect((await settledCard(card)).content).toContain("⛔ 거부됨");
+		expect((await settledCard(card)).content).toContain("⛔ 거절됨");
 	});
 
 	test("a reply to the card settles it (onCardReply) and the card loses its buttons", async () => {
@@ -149,7 +149,7 @@ describe("approval card on Discord", () => {
 		const result = ask();
 		expect(await result).toBe("denied (timeout)");
 		const card = await shownCard();
-		expect((await settledCard(card)).content).toContain("⌛ 시간 초과: 거부로 처리됨");
+		expect((await settledCard(card)).content).toContain("⌛ 시간 초과: 거절로 처리됨");
 	});
 });
 

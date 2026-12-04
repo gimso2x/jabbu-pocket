@@ -11,8 +11,9 @@ const KIB = 1024;
 // 2026-11-28 channel strip + lane board: raised script budget to 79.5 KiB for persistent channel strip, lane-only cards, land badges, and peer TASK/lane views.
 // 2026-12-02 dashboard UI/UX: raised script budget to 80 KiB for the folded flow card's TASK-title hint (the folded summary now names what the chain did).
 // 2026-12-02 Pulso visual refresh: raised style budget to 15.5 KiB for hero KPI contour glows, floating mobile pill dock, and thick meter polish.
+// 2026-12-04 inbox conversations: raised script budget to 80.5 KiB for the conversation rows (unread signature, turn-detail opening, stack link).
 const STYLE_GZIP_BUDGET = 15.5 * KIB;
-const SCRIPT_GZIP_BUDGET = 80 * KIB;
+const SCRIPT_GZIP_BUDGET = 80.5 * KIB;
 
 describe("dashboard size budget", () => {
 	// The page's script and style ship as cached assets, but a first load still pays for them, so they carry the budget.

@@ -1,5 +1,5 @@
 import { GRAMMAR } from "../core/origin-key";
-import { readWebChanges, readWebWatermark } from "../store/web-messages";
+import { readWebChanges, readWebWatermark, type WebMessageRow } from "../store/web-messages";
 import type { WebBotTarget } from "./bots";
 import { renderWebMessageHtml } from "./card-html";
 
@@ -88,47 +88,79 @@ export function handleWebStream(
 			// already delivered, so the next tick must skip them without re-asking
 			// from the (unchanged) edit cursor. Reset to 0 once a tick completes.
 			let pageAfterId = 0;
+			// Where phase 1 resumes a capped edit scan: edited rows up to this id were
+			// already delivered, so the next tick continues after them. Reset to 0 once
+			// a scan completes and lastEditedAt advances past them.
+			let editAfterId = 0;
+
+			const sendRows = (rows: WebMessageRow[]): void => {
+				const enriched = rows.map((row) => ({ ...row, html: renderWebMessageHtml(row, { botId: target.id }) }));
+				send(`event: messages\ndata: ${JSON.stringify({ messages: enriched })}\n\n`);
+			};
 
 			const poll = (): void => {
 				cancel = undefined;
 				if (!open) return;
 				const mark = readWebWatermark(target.homeDir, conversation);
 				if (mark.maxId > lastId || mark.maxEditedAt > lastEditedAt) {
-					// Page through rows changed since the cursors by id, so edits to older rows
-					// cannot make a full page repeat forever and starve the rows behind it.
-					// At most MAX_PAGES_PER_POLL pages per tick: the rest waits for the next tick.
+					// Two phases share the MAX_PAGES_PER_POLL budget. Phase 1 delivers edits
+					// to rows the id cursor already passed; phase 2 delivers new rows by id.
+					// The split is what keeps an edit to an old row from being skipped: the
+					// old single enumeration resumed from pageAfterId, so an edit below it
+					// matched neither cursor once the tick advanced lastEditedAt to the
+					// tick-start watermark.
 					let pages = 0;
-					let capped = false;
-					while (open) {
-						const changes = readWebChanges(target.homeDir, lastId, lastEditedAt, conversation, 200, pageAfterId);
-						if (changes.length > 0) {
-							const enriched = changes.map((row) => ({
-								...row,
-								html: renderWebMessageHtml(row, { botId: target.id }),
-							}));
-							send(`event: messages\ndata: ${JSON.stringify({ messages: enriched })}\n\n`);
-						}
-						const tail = changes.at(-1);
-						// Advance only over rows actually delivered: the pre-read watermark covers rows the
-						// cap left for later ticks, and advancing past them would skip them. Rows left
-						// behind always have a larger id than the delivered tail, so the next tick still
-						// catches them by id.
-						if (tail !== undefined) lastId = Math.max(lastId, tail.id);
-						if (changes.length < 200 || tail === undefined) break;
-						pageAfterId = tail.id;
-						pages += 1;
-						if (pages >= MAX_PAGES_PER_POLL) {
-							capped = true;
-							break;
+					// Phase 1 — edits to already-delivered rows (id <= ceiling, where ceiling
+					// is lastId at tick start). A returned row at or below the ceiling
+					// necessarily has edited_at > lastEditedAt: it cannot match by id, so it
+					// must have matched by edit. Rows above the ceiling are new rows, phase
+					// 2's job — they are read but not sent here, and the scan cursor advances
+					// only over delivered old rows, so a new row edited later is still found.
+					// The scan ends when a page holds no old row (only new rows remain beyond
+					// it) or returns fewer than 200 rows (no matching rows left).
+					const ceiling = lastId;
+					let editsDone = false;
+					while (open && !editsDone) {
+						const rows = readWebChanges(target.homeDir, lastId, lastEditedAt, conversation, 200, editAfterId);
+						const old = rows.filter((row) => row.id <= ceiling);
+						if (old.length > 0) sendRows(old);
+						const editTail = old.at(-1);
+						if (editTail !== undefined) editAfterId = editTail.id;
+						if (rows.length < 200 || old.length === 0) {
+							editsDone = true;
+						} else {
+							pages += 1;
+							if (pages >= MAX_PAGES_PER_POLL) break;
 						}
 					}
-					// Advance the edit cursor only on a tick that completed: on a capped tick
-					// the watermark covers edited rows the cap never delivered, and jumping
-					// past them would drop them — an edited old row matches neither cursor
-					// afterwards. The next tick resumes from pageAfterId instead.
-					if (!capped) {
+					// Advance the edit cursor only once phase 1 has scanned the whole
+					// delivered range: every row edited since the old cursor and at or below
+					// the ceiling was just delivered, and rows above it are still covered by
+					// the id cursor, so jumping to the tick-start watermark cannot skip
+					// anything. Edits made during this tick have edited_at above the watermark
+					// (edit() advances it monotonically, src/store/web-messages.ts) and stay
+					// pending for the next tick.
+					if (editsDone) {
 						lastEditedAt = Math.max(lastEditedAt, mark.maxEditedAt);
-						pageAfterId = 0;
+						editAfterId = 0;
+					}
+					// Phase 2 — new rows by id, resuming from pageAfterId after a capped tick.
+					// At most MAX_PAGES_PER_POLL pages per tick across both phases: the rest
+					// waits for the next tick.
+					while (open && pages < MAX_PAGES_PER_POLL) {
+						const changes = readWebChanges(target.homeDir, lastId, lastEditedAt, conversation, 200, pageAfterId);
+						if (changes.length > 0) sendRows(changes);
+						const tail = changes.at(-1);
+						// Advance only over rows actually delivered: rows left behind always
+						// have a larger id than the delivered tail, so the next tick still
+						// catches them by id.
+						if (tail !== undefined) lastId = Math.max(lastId, tail.id);
+						if (changes.length < 200 || tail === undefined) {
+							pageAfterId = 0;
+							break;
+						}
+						pageAfterId = tail.id;
+						pages += 1;
 					}
 				}
 				if (open) cancel = schedule(poll, pollMs);

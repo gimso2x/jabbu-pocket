@@ -469,6 +469,24 @@ describe("peer routing for conversation and live", () => {
 		).rejects.toThrow("daemon live op failed: ipc timeout after 800ms");
 	});
 
+	test("readThreadLive re-reads a null live view while the daemon says a turn runs, and caches it once idle (r48 W-F2)", async () => {
+		const mainHome = join(root, "bot-main");
+		seedOrigin(mainHome, "discord/ch/100/t/300", join(mainHome, "sessions", "o1"));
+		let asks = 0;
+		let running = true;
+		const ask = async () => {
+			asks++;
+			return { ok: true, live: null, running };
+		};
+		expect(await readThreadLive(mainHome, "discord/ch/100/t/300", ask)).toBeNull();
+		expect(await readThreadLive(mainHome, "discord/ch/100/t/300", ask)).toBeNull();
+		expect(asks).toBe(2);
+		running = false;
+		expect(await readThreadLive(mainHome, "discord/ch/100/t/300", ask)).toBeNull();
+		expect(await readThreadLive(mainHome, "discord/ch/100/t/300", ask)).toBeNull();
+		expect(asks).toBe(3);
+	});
+
 	test("HTTP dashboard server serves peer agy conversation and peer live over /api/thread/*", async () => {
 		const mainHome = join(root, "bot-main");
 		const peerAgy = join(root, "bot-a");

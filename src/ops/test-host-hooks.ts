@@ -26,3 +26,14 @@ export function testStatfs(env: Record<string, string | undefined> = process.env
 	if (value !== "roomy") throw new Error(`JABBU_TEST_STATFS: unknown value ${value}`);
 	return ROOMY_STATFS;
 }
+
+/**
+ * Test-only `status` IPC wait: `JABBU_TEST_STATUS_IPC_MS=<ms>` is read only when `JABBU_TEST_HOOKS=1` (like
+ * `JABBU_TEST_HOST_LOAD`), so production always waits the full 10 s. `{}` = the default wait.
+ */
+export function testStatusIpc(env: Record<string, string | undefined> = process.env): { ipcTimeoutMs?: number } {
+	const value = env.JABBU_TEST_HOOKS === "1" ? env.JABBU_TEST_STATUS_IPC_MS : undefined;
+	if (value === undefined) return {};
+	if (!/^[1-9]\d*$/.test(value)) throw new Error(`JABBU_TEST_STATUS_IPC_MS: not a positive integer: ${value}`);
+	return { ipcTimeoutMs: Number(value) };
+}

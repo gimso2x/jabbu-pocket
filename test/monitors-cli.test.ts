@@ -219,6 +219,31 @@ describe("jabbu-pocket monitors (CLI)", () => {
 		expect(spawned.stderr).toContain("monitors");
 	});
 
+	test("a duplicate monitor name is named, not blamed on the database (r48 CLI F4)", async () => {
+		const spec = { name: "dup", trigger: { kind: "cron", schedule: "30 9 * * *" }, instruction: "i" };
+		expect((await monitors("add", "--json", JSON.stringify(spec))).code).toBe(0);
+		const again = await monitors("add", "--json", JSON.stringify(spec));
+		expect(again.code).toBe(1);
+		expect(again.stdout).toBe("");
+		expect(again.stderr).toBe("monitors add: monitor name already exists: dup\n");
+		expect(again.stderr).not.toContain("cannot be opened");
+		expect(parse((await monitors("list", "--json")).stdout).monitors).toHaveLength(1);
+	});
+
+	test("updating a monitor onto another monitor's name is refused; keeping its own name works (r48 CLI F4)", async () => {
+		const spec = (name: string) => ({ name, trigger: { kind: "cron", schedule: "30 9 * * *" }, instruction: "i" });
+		expect((await monitors("add", "--json", JSON.stringify(spec("one")))).code).toBe(0);
+		expect((await monitors("add", "--json", JSON.stringify(spec("two")))).code).toBe(0);
+		const clash = await monitors("update", "two", "--json", JSON.stringify({ name: "one" }));
+		expect(clash.code).toBe(1);
+		expect(clash.stdout).toBe("");
+		expect(clash.stderr).toBe("monitors update: monitor name already exists: one\n");
+		expect(clash.stderr).not.toContain("cannot be opened");
+		const kept = await monitors("update", "two", "--json", JSON.stringify({ instruction: "still two" }));
+		expect(kept.code).toBe(0);
+		expect(parse(kept.stdout).monitor).toMatchObject({ name: "two" });
+	});
+
 	test("script intervalMs above 366 days is refused without a row; 366 days exactly is accepted", async () => {
 		const script = writeScript("rare.sh", "#!/bin/sh\nexit 0\n");
 		const add = (intervalMs: number) =>
