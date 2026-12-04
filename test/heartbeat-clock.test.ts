@@ -277,6 +277,115 @@ describe("RM-03 #1: sweep heartbeat seq + wall-clock jump tolerance", () => {
 		}
 	});
 
+	/** Heartbeat + backup fixtures frozen at `stampTs`; the backup stamp refreshes to a new wall time. */
+	function writeGateStamps(stampTs: number): void {
+		mkdirSync(join(dir, "backups"), { recursive: true });
+		writeFileSync(join(dir, "backups", "jabbu-x.db"), "x");
+		writeFileSync(
+			join(dir, "backups", STAMP_FILE),
+			`ts=${new Date(stampTs).toISOString()} file=jabbu-x.db bytes=1 sha256=abc integrity=ok check=quick_check\n`,
+		);
+		writeFileSync(
+			join(dir, SWEEP_HEARTBEAT_FILE),
+			`ts=${new Date(stampTs).toISOString()} loop_ms=2 seq=1 draining=0\n`,
+		);
+	}
+
+	function refreshBackupStamp(stampTs: number): void {
+		writeFileSync(
+			join(dir, "backups", STAMP_FILE),
+			`ts=${new Date(stampTs).toISOString()} file=jabbu-x.db bytes=1 sha256=abc integrity=ok check=quick_check\n`,
+		);
+	}
+
+	function gateSweepCtx(
+		wall: () => number,
+		monoNow?: () => number,
+	): { sweep: GateSweep; notices: string[]; store: Store } {
+		const clock = { now: wall };
+		const store = new Store({ path: ":memory:", clock, timezone: "UTC", redact });
+		const notices: string[] = [];
+		const ctx = {
+			options: {
+				config: { homeDir: dir, channels: { discord: { alertChannelId: "alert-ch" } } } as unknown as JabbuConfig,
+				gateSweepMs: 1_000,
+				clock,
+				...(monoNow === undefined ? {} : { monoNow }),
+				...healthyHostHooks(),
+			} as unknown as DaemonOptions,
+			clock,
+			clockFormat: new Intl.DateTimeFormat("en-US", { timeZone: "UTC" }),
+			log: createLogger({ sink: () => {}, clock, redact }),
+			channels: {},
+			adapters: new Map([
+				[
+					"discord",
+					{
+						postNotice: async (_ch: string, text: string) => {
+							notices.push(text);
+							return true;
+						},
+					},
+				],
+			]),
+			frozen: () => undefined,
+			store,
+		} as unknown as DaemonContext;
+		return { sweep: new GateSweep(ctx), notices, store };
+	}
+
+	test("GateSweep without options.monoNow reads the real monotonic clock, so a backward wall jump still opens sweep_stalled (r48 F1)", async () => {
+		writeGateStamps(baseWall);
+		let wall = baseWall + 5_000;
+		let mono = 1_000;
+		const { sweep, notices, store } = gateSweepCtx(() => wall);
+		// Production wires no monoNow: the only monotonic source is the global performance.now, driven here with a
+		// controllable fake (restored below) so the test can advance real time past SWEEP_STALLED_MS at once.
+		const realNow = performance.now;
+		try {
+			performance.now = () => mono;
+			await sweep.sweep();
+			expect(notices).toEqual([]);
+
+			// Backward wall jump (-2h) with the stamp frozen: the wall falls behind the stamp while the monotonic
+			// clock keeps advancing, so the clock-jump escape expires and the dead sweep opens the gate.
+			wall -= 7_200_000;
+			mono += SWEEP_STALLED_MS + 1_000;
+			refreshBackupStamp(wall); // only sweep_stalled is under test
+			await sweep.sweep();
+			expect(notices).toHaveLength(1);
+			expect(notices[0]).toContain("sweep_stalled");
+		} finally {
+			performance.now = realNow;
+			store.close();
+		}
+	});
+
+	test("GateSweep still evaluates gates after a backward wall jump while the monotonic clock advances (r48 F2)", async () => {
+		writeGateStamps(baseWall);
+		let wall = baseWall + 5_000;
+		let mono = 1_000;
+		const { sweep, notices, store } = gateSweepCtx(
+			() => wall,
+			() => mono,
+		);
+		try {
+			await sweep.sweep();
+			expect(notices).toEqual([]);
+
+			// Backward wall jump (-2h): the old wall-clock throttle would return early for ~2h; the monotonic
+			// throttle lets this sweep evaluate, and the frozen stamp opens sweep_stalled.
+			wall -= 7_200_000;
+			mono += SWEEP_STALLED_MS + 1_000;
+			refreshBackupStamp(wall); // only sweep_stalled is under test
+			await sweep.sweep();
+			expect(notices).toHaveLength(1);
+			expect(notices[0]).toContain("sweep_stalled");
+		} finally {
+			store.close();
+		}
+	});
+
 	test("doctor checks (checkSweepHeartbeat & checkDiscordGateway) tolerate proven clock jumps", () => {
 		writeFileSync(join(dir, "jabbu.db"), "");
 		writeFileSync(
