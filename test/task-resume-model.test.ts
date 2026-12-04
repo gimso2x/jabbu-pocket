@@ -154,7 +154,13 @@ describe("TASK resume on another worker tier", () => {
 		const start = startsOf(h.herdr);
 		expect(start).toHaveLength(1);
 		const args = start[0] as string[];
-		expect(args.slice(args.indexOf("--") + 1)).toEqual(["--model", OPUS]);
+		// A resume restart is a [TASK] start on herdr-omp, so it carries the worker floors (r51 F1).
+		expect(args.slice(args.indexOf("--") + 1)).toEqual([
+			"--model",
+			OPUS,
+			"--append-system-prompt",
+			expect.stringContaining("# jabbu 워커 안내"),
+		]);
 		const prompt = (promptsOf(h.herdr)[0] as string[])[4] as string;
 		expect(prompt).toContain("인계:");
 		expect(prompt).toContain("current: S2");
