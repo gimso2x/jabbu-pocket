@@ -10,7 +10,7 @@ import { readAgyPointer } from "../omp/agy-quota";
 import { isRecord } from "../omp/type-guards";
 import { maskPersonal, redact } from "../redact";
 import { type Json, readTailJsonlRecords, TAIL_WINDOW_BYTES } from "./jsonl";
-import { gatedLive } from "./live-gate";
+import { gatedLive, type LiveRead } from "./live-gate";
 import type { PeerInstall } from "./peers";
 
 /**
@@ -101,7 +101,12 @@ export async function readThreadLive(
 				isRecord(answer) && typeof answer.error === "string" ? oneLine(errorText(answer.error), 120) : "";
 			throw new Error(daemonError === "" ? "daemon live op failed" : `daemon live op failed: ${daemonError}`);
 		}
-		return "live" in answer ? (answer.live as LiveView | null) : null;
+		// A daemon from before the running flag answers without it; that stays the old idle reading.
+		const outcome: LiveRead = {
+			live: "live" in answer ? (answer.live as LiveView | null) : null,
+			running: "running" in answer && answer.running === true,
+		};
+		return outcome;
 	});
 }
 

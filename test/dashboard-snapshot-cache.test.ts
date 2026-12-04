@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LiveView } from "../src/core/live-turn";
-import { gatedLive, IDLE_RECHECK_MS } from "../src/dashboard/live-gate";
+import { gatedLive, IDLE_RECHECK_MS, type LiveRead } from "../src/dashboard/live-gate";
 import { type PeerInstall, resolvePeers } from "../src/dashboard/peers";
 import { cacheSlowCommands, SLOW_COMMAND_TTL_MS } from "../src/dashboard/run-cache";
 import type { DashboardSnapshot } from "../src/dashboard/snapshot";
@@ -137,11 +137,18 @@ describe("gated live read", () => {
 			const writer = new Database(join(home, "jabbu.db"), { create: true });
 			writer.run("CREATE TABLE t (x INTEGER)");
 			const clock = { t: 1_000 };
-			const answers: Array<LiveView | null> = [null, null, running(1), running(1), null, null];
+			const answers: Array<LiveRead> = [
+				{ live: null, running: false },
+				{ live: null, running: false },
+				{ live: running(1), running: true },
+				{ live: running(1), running: true },
+				{ live: null, running: false },
+				{ live: null, running: false },
+			];
 			let reads = 0;
 			const read = async () => {
 				reads++;
-				return answers.shift() ?? null;
+				return answers.shift() ?? { live: null, running: false };
 			};
 			const gated = () => gatedLive(home, "origin", read, () => clock.t);
 			expect(await gated()).toBeNull();
@@ -163,6 +170,40 @@ describe("gated live read", () => {
 		}
 	});
 
+	test("a running turn with nothing to show is re-read, never served from the idle cache (r48 W-F2)", async () => {
+		const home = mkdtempSync(join(tmpdir(), "jabbu-live-gate-"));
+		try {
+			const writer = new Database(join(home, "jabbu.db"), { create: true });
+			writer.run("CREATE TABLE t (x INTEGER)");
+			const clock = { t: 1_000 };
+			const answers: Array<LiveRead> = [
+				{ live: null, running: true },
+				{ live: null, running: true },
+				{ live: running(1), running: true },
+				{ live: null, running: false },
+			];
+			let reads = 0;
+			const read = async () => {
+				reads++;
+				return answers.shift() ?? { live: null, running: false };
+			};
+			const gated = () => gatedLive(home, "origin", read, () => clock.t);
+			// The turn runs but has produced no event yet: the empty view is not idle, so it is read again.
+			expect(await gated()).toBeNull();
+			expect(await gated()).toBeNull();
+			expect(reads).toBe(2);
+			expect((await gated())?.seq).toBe(1);
+			expect(reads).toBe(3);
+			// Once the turn ends the empty view is idle again and is cached until the ledger moves.
+			expect(await gated()).toBeNull();
+			expect(await gated()).toBeNull();
+			expect(reads).toBe(4);
+			writer.close();
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
+
 	test("a failed read is not cached: the next call reads again and recovers", async () => {
 		const home = mkdtempSync(join(tmpdir(), "jabbu-live-gate-"));
 		try {
@@ -173,7 +214,7 @@ describe("gated live read", () => {
 			const read = async () => {
 				reads += 1;
 				if (reads === 1) throw new Error("daemon down");
-				return running(1);
+				return { live: running(1), running: true };
 			};
 			const gated = () => gatedLive(home, "origin", read, () => clock.t);
 			await expect(gated()).rejects.toThrow("daemon down");

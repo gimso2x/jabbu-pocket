@@ -10,7 +10,10 @@ export const SKILLMAP_USAGE = `  skillmap [--days 30] [--write]  table of which 
 /** `jabbu-pocket skillmap [--days N] [--write]`: reads the ledger read-only; only `--write` touches the workspace. */
 export function skillmapCommand(args: string[], homeDir: string, now: number = Date.now()): number {
 	const { values } = parseArgs({ args, options: { days: { type: "string" }, write: { type: "boolean" } } });
-	const days = values.days === undefined ? SKILL_MAP_DEFAULT_DAYS : Number(values.days);
+	let days = SKILL_MAP_DEFAULT_DAYS;
+	if (values.days !== undefined) {
+		days = /^\d+$/.test(values.days) ? Number(values.days) : Number.NaN;
+	}
 	if (!Number.isInteger(days) || days < 1) {
 		process.stderr.write(`skillmap: --days must be a positive integer (got ${values.days})\n`);
 		return 2;

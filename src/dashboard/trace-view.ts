@@ -1,4 +1,4 @@
-import { esc } from "./text";
+import { APPROVAL_OUTCOME_WORDS, esc } from "./text";
 import type { SpanKind, SpanStatus, TraceSpan, TurnTrace } from "./trace";
 import { buildTraceRows, renderTraceFilters, renderTraceInspector } from "./ux-renderers";
 
@@ -297,16 +297,9 @@ export function renderFlow(answer: TurnTrace, state: TraceViewState): string {
 	const counts: Record<SpanStatus, number> = { running: 0, done: 0, failed: 0, paused: 0, blocked: 0 };
 	for (const span of workers) counts[span.status]++;
 	const pending = approvals.filter((item) => item.status === "pending").length;
-	const chips = (
-		[
-			["진행 중", counts.running, "is-info"],
-			["끝남", counts.done, "is-success"],
-			["실패", counts.failed, "is-danger"],
-			["멈춤", counts.paused, "is-warning"],
-			["막힘", counts.blocked, "is-warning"],
-			["승인 대기", pending, "is-warning"],
-		] as Array<[string, number, string]>
-	)
+	const chips = (["running", "done", "failed", "paused", "blocked"] as SpanStatus[])
+		.map((status) => [STATUS[status][0], counts[status], STATUS[status][1]] as [string, number, string])
+		.concat([["승인 대기", pending, "is-warning"] as [string, number, string]])
 		.map(([label, n, tone]) => `<span class="badge fl-count ${n > 0 ? tone : "is-zero"}">${label} <b>${n}</b></span>`)
 		.join("");
 
@@ -335,10 +328,10 @@ export function renderFlow(answer: TurnTrace, state: TraceViewState): string {
 		const at = item.decidedAt === null ? "" : clockText(item.decidedAt);
 		const text: Record<string, string> = {
 			pending: `${item.summary} · 대기 ${wait}분`,
-			approved: `승인됨 · ${at}`,
-			denied: `거부됨 · ${at}`,
-			replied: `답장됨 · ${at}`,
-			expired: "시간 초과",
+			approved: `${APPROVAL_OUTCOME_WORDS.approved}됨 · ${at}`,
+			denied: `${APPROVAL_OUTCOME_WORDS.denied}됨 · ${at}`,
+			replied: `${APPROVAL_OUTCOME_WORDS.replied}됨 · ${at}`,
+			expired: APPROVAL_OUTCOME_WORDS.expired ?? item.status,
 		};
 		return `<li class="fl-appr is-${item.status}" data-approval="${esc(item.id)}">${esc(cut(text[item.status] ?? item.status, 90))}</li>`;
 	};
