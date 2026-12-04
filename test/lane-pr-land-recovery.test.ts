@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runPrLanding } from "../src/lanes/pr-land";
 import type { PrLandCrashPoint, PrLandDeps, PrLandInput } from "../src/lanes/pr-land-steps";
@@ -8,6 +7,7 @@ import type { LanePrLand, PrLandOutcome } from "../src/lanes/pr-land-types";
 import { checkLeaks } from "../src/release/leak-check";
 import { FakeGh } from "./helpers/fake-gh";
 import { git, makeRepo } from "./helpers/git-fixtures";
+import { trackedRealTempDir } from "./helpers/tracked-temp-dir";
 
 // AC-11: a PR landing whose process dies at any point finishes on the next run from what was saved, without a second
 // PR, a second merge or a lost cleanup. The death is the `crash` hook throwing; the
@@ -46,11 +46,7 @@ afterEach(() => {
 	for (const dir of [...scratch, ...repos]) rmSync(dir, { recursive: true, force: true });
 });
 
-function tempDir(prefix: string): string {
-	const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
-	scratch.push(dir);
-	return dir;
-}
+const tempDir = (prefix: string): string => trackedRealTempDir(scratch, prefix);
 
 interface World {
 	repo: string;

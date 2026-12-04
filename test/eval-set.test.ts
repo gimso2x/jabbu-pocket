@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { evalCommand } from "../src/cli/eval";
@@ -47,6 +47,16 @@ describe("scenario files", () => {
 		expect(message).toContain("f.json:2:37: mustMatch의 정규식이 잘못됨");
 		expect(message).toContain("f.json:2:42: 알 수 없는 키 extra");
 		expect(message).toContain("f.json:3:1: mustMatch·mustNotMatch·hardFail 중 하나는 있어야 함");
+	});
+
+	test("a raw control character inside a string is rejected like JSON.parse rejects it (r51 eval F4)", () => {
+		const tab = '{"id":"a","prompt":"x\ty","mustMatch":["ok"]}';
+		const cr = '{"id":"a","prompt":"x\ry","mustMatch":["ok"]}';
+		for (const source of [tab, cr]) {
+			expect(() => parse(source)).toThrow("제어 문자는 이스케이프해야 함");
+			expect(() => JSON.parse(source)).toThrow();
+		}
+		expect(() => parse(tab)).toThrow("f.json:1:22:");
 	});
 
 	test("a JSON syntax error carries its position", () => {
@@ -162,6 +172,21 @@ describe("runEval", () => {
 		expect(peak).toBe(2);
 	});
 
+	test("an abort stops the pool instead of running every remaining scenario run (r51 eval F1)", async () => {
+		const controller = new AbortController();
+		let calls = 0;
+		const runner: EvalRunner = async () => {
+			calls++;
+			if (calls === 1) controller.abort();
+			return { ok: true, output: "ok" };
+		};
+		await expect(
+			runEval({ scenarios: load({ runs: 6 }), runner, concurrency: 2, signal: controller.signal }),
+		).rejects.toThrow("abort");
+		// Only the jobs already in flight when the abort landed may have run.
+		expect(calls).toBeLessThanOrEqual(2);
+	});
+
 	test("the answer head kept for a failed run is clipped and masked", async () => {
 		const token = `xoxb-${"TEST-0"}`;
 		const report = await runEval({
@@ -233,6 +258,20 @@ describe("jabbu-pocket eval", () => {
 		expect(readdirSync(dir)).toEqual(["bad.json"]);
 	});
 
+	test("an unreadable scenario path is exit 2, not exit 1 (r51 eval F3)", async () => {
+		writeFileSync(join(dir, "file.json"), scenario());
+		let called = 0;
+		const runner: EvalRunner = async () => {
+			called++;
+			return { ok: true, output: "" };
+		};
+		const result = await cli(dir, [join(dir, "file.json", "b.json")], runner);
+		expect(result.code).toBe(2);
+		expect(result.err).toStartWith("eval:");
+		expect(result.err).toContain("ENOTDIR");
+		expect(called).toBe(0);
+	});
+
 	test("hex, scientific, spaced and empty --concurrency are rejected before any run (r48 CLI F2)", async () => {
 		let called = 0;
 		const runner: EvalRunner = async () => {
@@ -245,6 +284,22 @@ describe("jabbu-pocket eval", () => {
 		expect(called).toBe(0);
 	});
 
+	test("SIGINT aborts the run: exit 130 and no report file (r51 eval F1)", async () => {
+		writeFileSync(join(dir, "a.json"), scenario({ runs: 6 }));
+		let killed = false;
+		const runner: EvalRunner = async ({ signal }) => {
+			if (!killed) {
+				killed = true;
+				process.kill(process.pid, "SIGINT");
+			}
+			await new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve(), { once: true }));
+			return { ok: true, output: "ok" };
+		};
+		const result = await cli(dir, [join(dir, "a.json")], runner);
+		expect(result.code).toBe(130);
+		expect(existsSync(join(dir, "evals", "reports"))).toBe(false);
+	});
+
 	test("a home without a usable config is exit 2 before any run", async () => {
 		writeFileSync(join(dir, "a.json"), scenario());
 		const result = await capture(() => runCli(["eval", join(dir, "a.json")], { JABBU_HOME: dir }));
@@ -254,6 +309,21 @@ describe("jabbu-pocket eval", () => {
 });
 
 describe("the omp runner", () => {
+	test("a constructor failure after the temp root is made leaves no jabbu-eval-* directory behind (r51 eval F8)", () => {
+		const home = makeHome("jabbu-eval-home-");
+		try {
+			const before = readdirSync(tmpdir()).filter((name) => name.startsWith("jabbu-eval-"));
+			// An invalid timezone makes the system-prompt build throw, after mkdtempSync ran.
+			expect(() =>
+				createOmpEvalRunner({ config: { ...home.config, timezone: "Invalid/Zone" }, model: undefined, env: {} }),
+			).toThrow();
+			const after = readdirSync(tmpdir()).filter((name) => name.startsWith("jabbu-eval-"));
+			expect(after.filter((name) => !before.includes(name))).toEqual([]);
+		} finally {
+			home.remove();
+		}
+	});
+
 	test("each run is a fresh read-only omp -p with the chat prompt and the chosen model", async () => {
 		const home = makeHome("jabbu-eval-home-");
 		try {

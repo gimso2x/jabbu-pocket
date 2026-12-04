@@ -71,7 +71,12 @@ export async function runEval(options: {
 	const verdicts = scenarios.map<RunVerdict[]>(() => []);
 	let next = 0;
 	const worker = async (): Promise<void> => {
-		for (let job = jobs[next++]; job !== undefined; job = jobs[next++]) {
+		for (;;) {
+			// An abort stops the pool: no next job is pulled, and the rejection leaves runEval
+			// instead of a report that would read as "everything errored".
+			signal?.throwIfAborted();
+			const job = jobs[next++];
+			if (job === undefined) return;
 			let verdict: RunVerdict;
 			try {
 				verdict = judgeRun(job.scenario, await runner({ prompt: job.scenario.prompt, ...(signal ? { signal } : {}) }));

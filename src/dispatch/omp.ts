@@ -90,19 +90,15 @@ export function ompPrintArgs(
 	];
 }
 
-/** Shapes a finished `omp -p` process into the capped, redacted print result. */
-export function printResult(result: RunProcessResult, maxChars: number): OmpPrintResult {
-	const suffix = result.timedOut ? "\n\n[시간 초과로 중단됨 — 출력 일부만 수집]" : "";
-	// Masked before the cap: a secret straddling the cap would otherwise leave a fragment the shapes no longer match.
-	const output = `${redactThenClip(result.stdout.trim(), maxChars)}${suffix}`.trim();
-	const said = redactThenClip(result.stderr?.trim().split("\n").at(-1) ?? "", 160);
-	const failure = `종료 코드 ${result.code ?? "없음"}${said === "" ? "" : `: ${said}`}`;
+export function printResult({ stdout, stderr, code, timedOut }: RunProcessResult, maxChars: number): OmpPrintResult {
+	const text = redactThenClip(stdout.trim(), maxChars); // masked before the cap: a straddling secret would leave a fragment
+	const said = redactThenClip(stderr?.trim().split("\n").at(-1) ?? "", 160);
 	return {
-		ok: !result.timedOut && result.code === 0,
-		output: output === "" ? "(빈 출력)" : output,
-		code: result.code,
-		timedOut: result.timedOut,
-		...(result.code === 0 ? {} : { failure }),
+		ok: !timedOut && code === 0,
+		output: `${text}${timedOut ? "\n\n[시간 초과로 중단됨 — 출력 일부만 수집]" : ""}`.trim() || "(빈 출력)",
+		code,
+		timedOut,
+		...(code === 0 ? {} : { failure: `종료 코드 ${code ?? "없음"}${said === "" ? "" : `: ${said}`}` }),
 	};
 }
 
@@ -160,6 +156,11 @@ export function herdrSshArgv(sshTarget: string, bin: string, args: string[]): st
 	return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", sshTarget, ...remote];
 }
 
+/** `stderr` that reads like ssh's own failure (connection/auth), not the remote command's output: only then is a 255 an ssh failure. The remote command's stderr shares the stream, so this is a heuristic. */
+const SSH_ERROR_PATTERN =
+	/ssh: |Could not resolve hostname|Connection (refused|timed out|reset|closed)|Permission denied \(|No route to host|kex_exchange_identification|ssh_dispatch_run_fatal|Connection to .* closed/i;
+export const isSshErrorText = (stderr: string | undefined): boolean =>
+	stderr !== undefined && SSH_ERROR_PATTERN.test(stderr);
 /** Local herdr binary (config `herdr.bin`); restart-bound, so the daemon sets it once at start. */
 let localHerdrBin: string | undefined;
 

@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cardUrlIssues } from "../src/channel/card";
 import { readTurnSource, readTurnTrace } from "../src/dashboard/trace";
@@ -14,6 +13,7 @@ import { secretInodes } from "../src/ops/backup-tree";
 import { LogDirError, openLogSink } from "../src/ops/logfile";
 import { parseSignal, SignalSyntaxError } from "../src/tasks/signals";
 import { isRoot } from "./helpers/privileges";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 const dirs: string[] = [];
 const restores: Array<() => void> = [];
@@ -23,11 +23,7 @@ afterEach(() => {
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function tempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	dirs.push(dir);
-	return dir;
-}
+const tempDir = (prefix: string): string => trackedTempDir(dirs, prefix);
 
 describe("qa12 items 1-7 & 9: dispatch, ops, card, signals, dashboard and monitors", () => {
 	test("item 1 (v36): realProcessRunner never spawns when signal is already aborted (40 runs)", async () => {

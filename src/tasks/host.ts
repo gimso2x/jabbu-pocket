@@ -4,6 +4,7 @@ import { dirname, join, sep } from "node:path";
 import {
 	DEFAULT_STDOUT_CAP,
 	dispatchEnv,
+	isSshErrorText,
 	type ProcessRunner,
 	realProcessRunner,
 	remoteShellQuote,
@@ -15,6 +16,7 @@ import type { CommitCheck } from "./checker";
 import { TASK_PATH_PATTERN, taskDocsCommitTitle } from "./docs";
 import { isFullTestArgv } from "./full-test";
 import { hiddenOnHost } from "./host-hidden";
+import { parseRemoteRead, remoteReadArgv, remoteWriteArgv, remoteWriteError } from "./remote-file-io";
 
 export type HostResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -27,7 +29,8 @@ const HEX_HASH = /^[0-9a-f]{7,40}$/;
 export const FULL_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const TASK_ID = /^T-\d{8}-\d{2,}$/;
 
-/** ssh's own failure code (connection, auth); a remote command's code never is 255 here. */
+/** ssh's own failure code (connection, auth). A remote command can also exit 255, so `runCheck` and the simple
+ * offload only read a 255 as an ssh failure when the stderr carries ssh's own error text (`isSshErrorText`). */
 export const SSH_FAILURE = 255;
 
 /** File and git operations of a task on one machine (the bot's own, or a `dispatchHosts` entry over ssh). */
@@ -194,12 +197,13 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 	/** ssh writes its own connection errors to stderr; the remote command's output is on stdout. */
 	const unreachableReason = (result: { stdout: string; stderr?: string }): string =>
 		redactThenClip(result.stderr?.trim() || result.stdout.trim(), 120);
-	/** A nonzero remote read: `test -e` tells a missing file from an unreadable one (a `cat` fails for both). */
-	const remoteReadFailed = async (path: string, result: { stdout: string; stderr?: string }) => {
-		const probe = await exec(["test", "-e", path], IO_TIMEOUT_MS);
-		if (unreachable(probe)) return fail(`host unreachable: ${unreachableReason(probe)}`);
-		if (probe.code !== 0) return { ok: true as const, value: undefined };
-		return fail(`${path} is unreadable on the host: ${unreachableReason(result)}`);
+	/** One ssh step that reads a remote file without following links (guard + open are atomic: `REMOTE_READ_PROGRAM`). */
+	const remoteRead = async (target: string, path: string): Promise<HostResult<Buffer | undefined>> => {
+		const result = await run(sshCommand(target, remoteReadArgv(path)), { timeoutMs: IO_TIMEOUT_MS });
+		if (unreachable(result)) return { ok: false, error: `host unreachable: ${unreachableReason(result)}` };
+		const parsed = parseRemoteRead(path, result);
+		if (parsed.kind === "error") return fail(parsed.message);
+		return { ok: true, value: parsed.kind === "missing" ? undefined : parsed.value };
 	};
 	return {
 		async pathExists(path) {
@@ -246,25 +250,19 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 				}
 			}
 			const encoded = Buffer.from(content, "utf8").toString("base64");
-			// One shell line: every interpolated piece is a validated path or base64; `test ! -L` refuses a dangling symlink.
-			const command = `mkdir -p ${dirname(path)} && test ! -e ${path} && test ! -L ${path} && echo ${encoded} | base64 -d > ${path}`;
-			const result = await run(sshCommand(sshTarget, [command, "2>&1"]), { timeoutMs: IO_TIMEOUT_MS });
+			// One ssh step: the program opens with O_EXCL|O_NOFOLLOW, so an existing file or a symlink in its place
+			// is refused atomically (the old shell line's `test ! -L` was a separate check inside the same line).
+			const result = await run(sshCommand(sshTarget, remoteWriteArgv(path, encoded)), { timeoutMs: IO_TIMEOUT_MS });
 			if (result.code === 0 && !result.timedOut) return { ok: true, value: null };
-			return { ok: false, error: `write ${path} failed: ${redactThenClip(result.stdout.trim(), 160)}` };
+			return { ok: false, error: remoteWriteError(path, result) };
 		},
 
 		async readFile(path) {
 			assertPath(path);
 			if (sshTarget === undefined)
 				return readRegularFile(path).then((bytes) => ({ ok: true as const, value: bytes?.toString("utf8") }), fail);
-			const link = await run(sshCommand(sshTarget, ["test", "!", "-L", path]), { timeoutMs: IO_TIMEOUT_MS });
-			if (unreachable(link)) return { ok: false, error: `host unreachable: ${unreachableReason(link)}` };
-			if (link.code !== 0) return { ok: false, error: `${path} is a symbolic link, not a regular file` };
-			const result = await run(sshCommand(sshTarget, ["cat", path]), { timeoutMs: IO_TIMEOUT_MS });
-			if (unreachable(result)) return { ok: false, error: `host unreachable: ${unreachableReason(result)}` };
-			if (result.code !== 0) return remoteReadFailed(path, result);
-			if (result.stdout.length >= DEFAULT_STDOUT_CAP) return { ok: false, error: `${path} is too large to read` };
-			return { ok: true, value: result.stdout };
+			const read = await remoteRead(sshTarget, path);
+			return read.ok ? { ok: true, value: read.value?.toString("utf8") } : read;
 		},
 
 		async readBytes(path, within) {
@@ -274,15 +272,7 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 			// The remote host cannot `realpath` the path, so `within` is checked textually here (`..` is already refused).
 			if (within !== undefined && path !== within && !path.startsWith(`${within}${sep}`))
 				return { ok: false, error: `${path} is outside ${within}` };
-			const link = await run(sshCommand(sshTarget, ["test", "!", "-L", path]), { timeoutMs: IO_TIMEOUT_MS });
-			if (unreachable(link)) return { ok: false, error: `host unreachable: ${unreachableReason(link)}` };
-			if (link.code !== 0) return { ok: false, error: `${path} is a symbolic link, not a regular file` };
-			// The runner collects stdout as UTF-8 text, which would mangle a binary file: base64 keeps every byte.
-			const result = await run(sshCommand(sshTarget, ["base64", path]), { timeoutMs: IO_TIMEOUT_MS });
-			if (unreachable(result)) return { ok: false, error: `host unreachable: ${unreachableReason(result)}` };
-			if (result.code !== 0) return remoteReadFailed(path, result);
-			if (result.stdout.length >= DEFAULT_STDOUT_CAP) return { ok: false, error: `${path} is too large to read` };
-			return { ok: true, value: Buffer.from(result.stdout, "base64") };
+			return remoteRead(sshTarget, path);
 		},
 
 		async commitOnTaskBranch({ worktree, branch, baseSha: base, hash }) {
@@ -436,8 +426,14 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 							]),
 							{ timeoutMs, stdoutCap: CHECK_STDOUT_CAP, ...stop },
 						);
-			if (sshTarget !== undefined && !result.timedOut && (result.code === null || result.code === SSH_FAILURE))
-				throw new Error(`cannot run check: host unreachable: ${unreachableReason(result)}`);
+			// A 255 is ssh's own failure only when the stderr carries ssh's own error text: a `[check:]` command may
+			// legitimately exit 255, and that is a failed check, not an outage. A caller abort (`code: null` with the
+			// signal aborted) propagates as the abort instead of being reported as unreachable.
+			if (sshTarget !== undefined && !result.timedOut) {
+				if (result.code === null) signal?.throwIfAborted();
+				if ((result.code === null || result.code === SSH_FAILURE) && isSshErrorText(result.stderr))
+					throw new Error(`cannot run check: host unreachable: ${unreachableReason(result)}`);
+			}
 			const output = [result.stdout, result.stderr ?? ""].filter((part) => part.trim() !== "").join("\n");
 			return {
 				code: result.code,

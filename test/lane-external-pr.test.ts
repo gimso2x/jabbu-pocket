@@ -1,15 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import {
-	existsSync,
-	mkdtempSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-	statSync,
-	symlinkSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DiscordChannelConfig, JabbuConfig } from "../src/config";
 import { Daemon } from "../src/daemon/daemon";
@@ -45,6 +35,7 @@ import {
 import { daemonTestOptions } from "./helpers/disk";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
+import { trackedRealTempDir } from "./helpers/tracked-temp-dir";
 
 // External PR lanes: every push goes to a local bare repository and gh is a fake;
 // nothing reaches GitHub.
@@ -69,11 +60,7 @@ afterEach(() => {
 	for (const dir of scratch) rmSync(dir, { recursive: true, force: true });
 });
 
-function tempDir(prefix: string): string {
-	const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
-	scratch.push(dir);
-	return dir;
-}
+const tempDir = (prefix: string): string => trackedRealTempDir(scratch, prefix);
 
 const headOf = (dir: string, ref = "HEAD"): string => git(dir, "rev-parse", ref);
 const refOf = (bare: string, ref: string): string | undefined => {

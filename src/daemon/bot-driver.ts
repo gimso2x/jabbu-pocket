@@ -3,8 +3,9 @@ import type { JabbuConfig } from "../config";
 import type { DriverFactory } from "../core/mailbox";
 import type { MailboxClock } from "../core/types";
 import { realProcessRunner } from "../dispatch/omp";
-import { isTaskOrigin } from "../lanes/status";
+import { isLaneOrigin, isTaskOrigin } from "../lanes/status";
 import type { Logger } from "../log";
+import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import type { AgyAccountPool } from "../omp/agy-account-pool";
 import { AgyOmpDriver } from "../omp/agy-driver";
 import { AgyFallbackDriver } from "../omp/agy-fallback-driver";
@@ -45,11 +46,19 @@ export interface BotDriverFactoryDeps {
 	taskDriver: (originKey: string, sessionDir: string, rpcEnv: TaskRpcEnv) => OmpSessionDriver;
 }
 
+export const isUnattendedOrigin = (origin: string): boolean =>
+	isTaskOrigin(origin) || isLaneOrigin(origin) || origin.startsWith(MONITOR_ORIGIN_PREFIX);
+
+export const withUnattendedEnv = (rpc: TaskRpcEnv, unattended: boolean): TaskRpcEnv =>
+	unattended ? { ...rpc, env: { ...rpc.env, OMP_UNATTENDED: "1" } } : rpc;
+
 /** Builds the per-origin driver factory (`AgyOmpDriver` or `RpcOmpDriver`) used by the daemon. */
 export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactory {
 	return (origin: string, sessionDir: string): OmpSessionDriver => {
 		const config = deps.getConfig();
-		if (isTaskOrigin(origin)) return deps.taskDriver(origin, sessionDir, deps.botRpcEnv(config.ompProfile)); // the row picks it
+		const unattended = isUnattendedOrigin(origin);
+		if (isTaskOrigin(origin))
+			return deps.taskDriver(origin, sessionDir, withUnattendedEnv(deps.botRpcEnv(config.ompProfile), true)); // the row picks it
 		const omp = config.agent !== "agy";
 		const overlayConfig = config.ompConfigOverlay;
 		const answerDialog = omp ? deps.answerDialogsFor(origin) : undefined;
@@ -76,7 +85,7 @@ export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactor
 				sessionDir,
 				...deps.ompModel,
 				...(config.thinking === undefined ? {} : { thinking: config.thinking }),
-				...deps.botRpcEnv(config.ompProfile),
+				...withUnattendedEnv(deps.botRpcEnv(config.ompProfile), unattended),
 				...(overlayConfig === undefined ? {} : { overlayConfig }),
 				extraArgs: ["--append-system-prompt", systemPrompt],
 				hostTools: deps.hostToolsFor(origin),
@@ -115,7 +124,7 @@ export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactor
 					provider: fallbackModel.slice(0, fallbackModel.indexOf("/")),
 					model: fallbackModel.slice(fallbackModel.indexOf("/") + 1),
 					...(config.thinking === undefined ? {} : { thinking: config.thinking }),
-					...deps.botRpcEnv(config.ompProfile),
+					...withUnattendedEnv(deps.botRpcEnv(config.ompProfile), unattended),
 					...(overlayConfig === undefined ? {} : { overlayConfig }),
 					extraArgs: ["--append-system-prompt", systemPrompt],
 					hostTools: [],

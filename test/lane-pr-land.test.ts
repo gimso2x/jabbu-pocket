@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../src/config-validate";
 import { type PrLandCtx, PrLandHost } from "../src/lanes/manager-pr-land";
@@ -22,6 +21,7 @@ import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { FakeGh } from "./helpers/fake-gh";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
+import { trackedRealTempDir } from "./helpers/tracked-temp-dir";
 
 // Own-repository PR landing: real git in temp directories, a local bare repository as the
 // GitHub copy of the repository (the remote URL is a GitHub address that `insteadOf` points at it), a fake `gh`.
@@ -48,11 +48,7 @@ afterEach(() => {
 	for (const dir of scratch) rmSync(dir, { recursive: true, force: true });
 });
 
-function tempDir(prefix: string): string {
-	const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
-	scratch.push(dir);
-	return dir;
-}
+const tempDir = (prefix: string): string => trackedRealTempDir(scratch, prefix);
 
 const headOf = (dir: string, ref = "HEAD"): string => git(dir, "rev-parse", ref);
 

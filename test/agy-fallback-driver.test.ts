@@ -506,6 +506,38 @@ describe("AgyFallbackDriver through a real Mailbox", () => {
 			expect(logged("answer_entries_failed")).toEqual([]);
 			expect(failures).toEqual([]);
 		});
+
+		test("a successful newSession clears a stale pending replay so the next prompt does not start another session", async () => {
+			await turn("first question");
+			// The first `/new` lands while every account is blocked: swallowed, pending = "new". The throw
+			// happens before the fake records the call, so attempts are counted at the patch.
+			let failOnce = true;
+			let attempts = 0;
+			const realNewSession = agy.newSession.bind(agy);
+			agy.newSession = async () => {
+				attempts += 1;
+				if (failOnce) {
+					failOnce = false;
+					throw allAccountsExhaustedError(accounts as unknown as AgyAccountPool, clock.now());
+				}
+				return realNewSession();
+			};
+			await wrapper.newSession();
+			expect(attempts).toBe(1);
+			expect(agy.calls.filter((call) => call === "newSession")).toHaveLength(0);
+
+			// Accounts free up; the second `/new` succeeds and must clear the stale pending flag.
+			await wrapper.newSession();
+			expect(attempts).toBe(2);
+			expect(agy.calls.filter((call) => call === "newSession")).toHaveLength(1);
+
+			// The next prompt binds to the session the second `/new` created, not a replayed one.
+			await turn("after reset");
+			expect(attempts).toBe(2);
+			expect(agy.calls.filter((call) => call === "newSession")).toHaveLength(1);
+			expect(allAnswersText()).toContain("AGY-ANSWER");
+			expect(failures).toEqual([]);
+		});
 	});
 });
 

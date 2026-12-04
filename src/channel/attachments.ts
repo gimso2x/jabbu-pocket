@@ -57,12 +57,7 @@ export const IMAGE_MAGIC: Array<{ mime: string; segments: Array<{ offset: number
 	{ mime: "image/tiff", segments: [{ offset: 0, bytes: [0x4d, 0x4d, 0x00, 0x2a] }] },
 ];
 /** Longest magic prefix any entry needs. */
-const MAGIC_HEAD_BYTES = 12;
-
-/** True when a complete head matches no known image magic. */
-function headIsNotImage(head: readonly number[]): boolean {
-	return head.length === MAGIC_HEAD_BYTES && sniffImageMime(new Uint8Array(head)) === undefined;
-}
+export const MAGIC_HEAD_BYTES = 12;
 
 /** Sniffs the first bytes; `undefined` when the content is not a supported image (HTML error pages etc.). */
 export function sniffImageMime(head: Uint8Array): string | undefined {
@@ -176,6 +171,7 @@ export async function downloadFile(args: DownloadFileArgs): Promise<DownloadResu
 			if (reader === undefined) return await cleanup("empty_body");
 			const head: number[] = [];
 			let total = 0;
+			const notImage = (): boolean => sniffImageMime(new Uint8Array(head)) === undefined;
 			// A prune pass may have collected the still-empty directory while the body was in flight.
 			await mkdir(destDir, { recursive: true, mode: 0o700 });
 			// Chunks stream straight to the tmp file so peak memory stays O(chunk), not O(file).
@@ -191,7 +187,7 @@ export async function downloadFile(args: DownloadFileArgs): Promise<DownloadResu
 						return await cleanup("too_large_streamed");
 					}
 					if (head.length < MAGIC_HEAD_BYTES) head.push(...value.subarray(0, MAGIC_HEAD_BYTES - head.length));
-					if (args.requireImageMagic && headIsNotImage(head)) {
+					if (args.requireImageMagic && head.length === MAGIC_HEAD_BYTES && notImage()) {
 						reader.cancel();
 						return await cleanup("not_an_image");
 					}
@@ -205,12 +201,9 @@ export async function downloadFile(args: DownloadFileArgs): Promise<DownloadResu
 			}
 			if (total === 0) return await cleanup("empty_body");
 
-			if (args.requireImageMagic) {
-				const mime = sniffImageMime(new Uint8Array(head));
-				if (mime === undefined) {
-					await rm(tmpPath, { force: true });
-					return { ok: false, error: "not_an_image" };
-				}
+			if (args.requireImageMagic && notImage()) {
+				await rm(tmpPath, { force: true });
+				return { ok: false, error: "not_an_image" };
 			}
 			await rename(tmpPath, args.destPath);
 			return { ok: true, bytes: total, mime: contentType.split(";")[0]?.trim() || undefined };

@@ -234,12 +234,12 @@ export class OriginRouter {
 		return [...this.#mailboxes.entries()].filter(([, m]) => m.turnPending).map(([k]) => k);
 	}
 
-	/** Shutdown drain: wait bounded for running turns to settle; returns origins still busy at timeout. */
+	/** Shutdown drain: wait bounded for running turns to settle; returns origins still busy at timeout. The deadline is monotonic (`performance.now()`), so a wall-clock step neither cuts the drain short nor stalls `stop()` past the bound. */
 	async drainRunning(boundMs: number): Promise<string[]> {
-		const deadline = Date.now() + boundMs;
+		const deadline = performance.now() + boundMs;
 		for (;;) {
 			const busy = this.busyOrigins();
-			if (busy.length === 0 || Date.now() >= deadline) return busy;
+			if (busy.length === 0 || performance.now() >= deadline) return busy;
 			await new Promise<void>((resolve) => setTimeout(resolve, 50));
 		}
 	}

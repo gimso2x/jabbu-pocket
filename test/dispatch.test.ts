@@ -27,6 +27,7 @@ import type { ApprovalResult } from "../src/safety/approval";
 import { HANDOFF_SCAN_BYTES } from "../src/safety/handoff-risk";
 import { openStore } from "../src/store/db";
 import { localTask } from "./helpers/local-task";
+import { aliveNotZombie as alive } from "./helpers/process-wait";
 import { within } from "./helpers/within";
 
 function runner(routes: Array<{ match: (cmd: string[]) => boolean; respond: (cmd: string[]) => RunProcessResult }>) {
@@ -48,15 +49,6 @@ function fileAppears(dir: string, name: string): Promise<void> {
 }
 
 /** Whether `pid` is a live process (gone or a zombie waiting to be reaped = not alive). */
-function alive(pid: number): boolean {
-	try {
-		const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-		return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) !== "Z";
-	} catch {
-		return false;
-	}
-}
-
 /**
  * Resolves once `pid` is gone. The runner returns when the shell exits, right after it sent SIGKILL to the whole
  * group; the kernel finishes killing each member on its own schedule, so a grandchild can still read as alive for a

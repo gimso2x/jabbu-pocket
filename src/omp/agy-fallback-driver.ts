@@ -288,8 +288,9 @@ export class AgyFallbackDriver implements OmpSessionDriver {
 
 	/** `/new`: agy starts a new session (once an account frees up when none is free now); the fallback session goes too. */
 	async newSession(): Promise<{ cancelled: boolean }> {
-		const pending = await this.#swallowExhausted("newSession", () => this.#agy.newSession(), "new");
-		if (pending !== undefined) this.#agyPending = pending;
+		// Assign unconditionally, like `start`/`openSession`: a success clears a stale pending replay, so the
+		// next prompt binds to the session just created instead of starting another one.
+		this.#agyPending = await this.#swallowExhausted("newSession", () => this.#agy.newSession(), "new");
 		const fallback = this.#fallback;
 		if (fallback === undefined) this.#fallbackFresh = true;
 		else await fallback.newSession();

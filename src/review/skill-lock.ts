@@ -1,6 +1,7 @@
 /**
  * 설치된 스킬 디렉터리(`managed-skills` 등)의 SHA-256 락파일 생성·검증 및 위험 패턴 스캔.
- * `revisions/`, `_archived/`, `.git/`는 이력·보관 디렉터리로 취급해 제외하고, 심볼릭 링크는 따라가지 않고 거부한다.
+ * `revisions/`, `_archived/`, `.git/`는 스킬 바로 아래(또는 트리 최상위)에서만 이력·보관 디렉터리로 취급해
+ * 제외하고, 더 깊은 중첩 디렉터리는 일반 스킬 파일로 스캔한다. 심볼릭 링크는 따라가지 않고 거부한다.
  */
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
@@ -43,6 +44,8 @@ export interface SkillVerifyResult {
 }
 
 const SKIP_DIRS = new Set([SKILL_REVISIONS_DIR, "_archived", ".git"]);
+/** `writeFileAtomic`이 남기는 죽은 임시 파일(`<path>.tmp-<uuid>`)의 접미사. */
+const ATOMIC_TMP_SUFFIX = /\.tmp-[0-9a-f-]{36}$/;
 const TEXT_EXTS = new Set([
 	".md",
 	".txt",
@@ -77,7 +80,7 @@ function scanSkillTree(rootDir: string, action: string, excludeFile?: string): S
 	const symlinks: string[] = [];
 	const warnings: SkillRiskWarning[] = [];
 
-	const walk = (dir: string): void => {
+	const walk = (dir: string, depth: number): void => {
 		const entries = readdirSync(dir).sort();
 		for (const name of entries) {
 			const full = join(dir, name);
@@ -89,15 +92,18 @@ function scanSkillTree(rootDir: string, action: string, excludeFile?: string): S
 				continue;
 			}
 			if (st.isDirectory()) {
-				if (SKIP_DIRS.has(name)) continue;
-				walk(full);
+				// History/archive dirs are skipped only at the top two levels (a skill dir itself, or directly
+				// under one): a nested `sub/revisions/` is ordinary skill content and must be locked/verified.
+				if (depth + 1 <= 2 && SKIP_DIRS.has(name)) continue;
+				walk(full, depth + 1);
 				continue;
 			}
 			if (!st.isFile()) continue;
 			// A dead rollback's staged temp (`*.rollback-tmp`) is not a skill file: the next rollback recovers
-			// it, so it must neither fail `verify` nor bake into `lock`. The symlink check above runs first, so
-			// a planted link still lands in `symlinks` — only regular files are skipped here.
-			if (name.endsWith(".rollback-tmp")) continue;
+			// it, so it must neither fail `verify` nor bake into `lock`. The same holds for a dead atomic
+			// write's `<path>.tmp-<uuid>` orphan. The symlink check above runs first, so a planted link still
+			// lands in `symlinks` — only regular files are skipped here.
+			if (name.endsWith(".rollback-tmp") || ATOMIC_TMP_SUFFIX.test(name)) continue;
 			const buf = readFileSync(full);
 			files[rel] = {
 				sha256: createHash("sha256").update(buf).digest("hex"),
@@ -116,7 +122,7 @@ function scanSkillTree(rootDir: string, action: string, excludeFile?: string): S
 		}
 	};
 
-	walk(resolvedRoot);
+	walk(resolvedRoot, 0);
 	return { files, symlinks, warnings };
 }
 

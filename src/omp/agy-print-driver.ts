@@ -332,7 +332,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		const succeeded = str(result.status) === "SUCCESS";
 		const error = str(result.error) ?? `agy turn failed (${str(result.status) ?? "?"})`;
 		const text = str(result.response) || turn.text;
-		const quota = Quota.resultQuotaDetail(succeeded, error, text);
+		const quota = Quota.resultQuotaDetail(succeeded, error, text, turn.hadToolCall);
 		if (quota !== undefined) return void this.#rateLimited(child, turn, quota);
 		const { model } = this.#options;
 		const entries = this.#entries.entries;
@@ -355,6 +355,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 	#send(child: Child, turn: Switch.PendingTurn, text: string, steered = false): void {
 		if (steered) this.#emit({ type: "message_start" });
 		const content = this.#fresh ? `${this.#options.workerFloors}\n\n${text}` : text;
+		if (Quota.hasAgyFingerprint(content)) turn.promptFingerprinted = true;
 		try {
 			child.proc.stdin.write(`${JSON.stringify({ event: "user", message: { role: "user", content } })}\n`);
 			child.proc.stdin.flush();

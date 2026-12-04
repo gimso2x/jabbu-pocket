@@ -157,6 +157,9 @@ function buildRemotePrintScript(
 			'"$(cat "$TMPDIR/prompt.txt")"',
 		].join(" "),
 		"rc=$?",
+		// omp's own 255 is the same byte as ssh's failure code on the wire: remap it so the caller only falls back
+		// to a local run on a genuine ssh 255. The original code rides on stderr's last line (see runRemoteOmpPrint).
+		'if [ "$rc" = 255 ]; then echo "omp exited 255 (remapped to 254: ssh failure is 255)" >&2; rc=254; fi',
 		'exit "$rc"',
 	].join("\n");
 }
@@ -200,7 +203,18 @@ export async function runSimpleWithOffload(
 	const picked = await pickSimpleHost(options, ctx);
 	if (picked !== null) {
 		ctx.log.info("dispatch_simple", { origin: ctx.originKey, host: picked.host, score: picked.score });
-		const remote = await runRemoteOmpPrint(picked.entry, options);
+		// A simple run is a real worker on the host: reserve capacity until it ends, so the next pick sees it
+		// (the probe only counts `jabbu-w-*` task units). Released before any local fallback runs.
+		const cache = ctx.probeCache ?? defaultRemoteProbeCache;
+		cache.noteSimpleStarted(picked.host);
+		let remote: OmpPrintResult;
+		try {
+			remote = await runRemoteOmpPrint(picked.entry, options);
+		} finally {
+			cache.noteSimpleEnded(picked.host);
+		}
+		// A 255 here is ssh's own failure: the wrapper remaps omp's own 255 to 254 (`buildRemotePrintScript`), so a
+		// remote omp failure never falls back to a second, local run of the same task.
 		if (!remote.timedOut && !options.signal?.aborted && (remote.code === SSH_FAILURE || remote.code === null)) {
 			ctx.log.warn("dispatch_simple_remote_fallback", {
 				origin: ctx.originKey,

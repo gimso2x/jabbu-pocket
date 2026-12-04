@@ -91,12 +91,20 @@ export async function evalCommand(
 		}
 		runner = session.runner;
 	}
+	// Ctrl-C aborts the pool instead of letting it burn the whole job list; an aborted run writes no report.
+	const controller = new AbortController();
+	const onSigint = () => controller.abort();
+	process.once("SIGINT", onSigint);
 	try {
-		const report = await runEval({ scenarios, runner, concurrency });
+		const report = await runEval({ scenarios, runner, concurrency, signal: controller.signal });
 		process.stdout.write(renderEvalReport(report));
 		process.stdout.write(`report: ${writeEvalReport(homeDir, report)}\n`);
 		return report.ok ? 0 : 1;
+	} catch (error) {
+		if (controller.signal.aborted) return 130;
+		throw error;
 	} finally {
+		process.removeListener("SIGINT", onSigint);
 		session?.dispose();
 	}
 }
