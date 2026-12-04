@@ -60,6 +60,7 @@ import * as opsViews from "./ops-views";
 import * as p0 from "./p0-renderers";
 import type { DashboardSnapshot, FlowChainInfo } from "./snapshot";
 import {
+	APPROVAL_OUTCOME_WORDS,
 	APPROVAL_OUTCOMES,
 	alertText,
 	esc,
@@ -96,7 +97,7 @@ import {
  * `api/pane/*`). Every request is relative to the page, so any tunnel prefix works.
  */
 export const SCRIPT = `${stripClientComments(
-	`const GATE_LIMITS = ${JSON.stringify(GATE_LIMITS)}, TURN_LABELS = ${JSON.stringify(TURN_LABELS)}, JOB_LABELS = ${JSON.stringify(JOB_LABELS)}, MONITOR_STAGES = ${JSON.stringify(MONITOR_STAGES)}, APPROVAL_OUTCOMES = ${JSON.stringify(APPROVAL_OUTCOMES)};
+	`const GATE_LIMITS = ${JSON.stringify(GATE_LIMITS)}, TURN_LABELS = ${JSON.stringify(TURN_LABELS)}, JOB_LABELS = ${JSON.stringify(JOB_LABELS)}, MONITOR_STAGES = ${JSON.stringify(MONITOR_STAGES)}, APPROVAL_OUTCOMES = ${JSON.stringify(APPROVAL_OUTCOMES)}, APPROVAL_OUTCOME_WORDS = ${JSON.stringify(APPROVAL_OUTCOME_WORDS)};
 const esc = ${esc.toString()};
 const monitorTook = ${monitorTook.toString()};
 const gateText = ${gateText.toString()};

@@ -88,6 +88,11 @@ export const APPROVAL_OUTCOMES: Record<string, [string, string]> = {
 	replied: ["답장", "is-info"],
 };
 
+/** One canonical word per settled approval outcome, shared by the trace view and the morning brief. */
+export const APPROVAL_OUTCOME_WORDS: Record<string, string> = Object.fromEntries(
+	Object.entries(APPROVAL_OUTCOMES).map(([key, [word]]) => [key, word]),
+);
+
 /** A monitor run's slot-to-settle time: `52초`, `5분 52초`, `6시간 15분`. Shipped to the page. */
 export function monitorTook(ms: number): string {
 	const seconds = Math.floor(Math.max(0, ms) / 1000);
