@@ -57,39 +57,45 @@ export function createOmpEvalRunner(options: {
 }): { runner: EvalRunner; dispose: () => void } {
 	const { config } = options;
 	const root = mkdtempSync(join(tmpdir(), "jabbu-eval-"));
-	const overlay = join(root, "isolation.omp.yml");
-	writeFileSync(overlay, ISOLATION_OVERLAY_YAML, { mode: 0o600 });
-	const systemPrompt = evalSystemPrompt(config, Date.now());
-	const model = options.model ?? config.model;
-	let count = 0;
-	const runner: EvalRunner = async ({ prompt, signal }) => {
-		const cwd = join(root, `run-${count++}`);
-		mkdirSync(cwd, { mode: 0o700 });
-		try {
-			const result = await runOmpPrint({
-				task: prompt,
-				cwd,
-				systemPromptAppendix: systemPrompt,
-				ompBin: config.ompExecutable,
-				timeoutMs: RUN_TIMEOUT_MS,
-				maxChars: ANSWER_MAX_CHARS,
-				inheritedEnv: options.env,
-				tools: REVIEW_TOOLS,
-				isolation: { configPath: overlay },
-				...(model === undefined ? {} : { model }),
-				...(config.ompConfigOverlay === undefined ? {} : { overlayConfig: config.ompConfigOverlay }),
-				...(config.ompProfile === undefined ? {} : { ompProfile: config.ompProfile }),
-				...(options.run === undefined ? {} : { run: options.run }),
-				...(signal === undefined ? {} : { signal }),
-			});
-			return {
-				ok: result.ok,
-				output: result.output,
-				...(result.failure === undefined ? {} : { failure: result.timedOut ? "시간 초과" : result.failure }),
-			};
-		} finally {
-			rmSync(cwd, { force: true, recursive: true });
-		}
-	};
-	return { runner, dispose: () => rmSync(root, { force: true, recursive: true }) };
+	try {
+		const overlay = join(root, "isolation.omp.yml");
+		writeFileSync(overlay, ISOLATION_OVERLAY_YAML, { mode: 0o600 });
+		const systemPrompt = evalSystemPrompt(config, Date.now());
+		const model = options.model ?? config.model;
+		let count = 0;
+		const runner: EvalRunner = async ({ prompt, signal }) => {
+			const cwd = join(root, `run-${count++}`);
+			mkdirSync(cwd, { mode: 0o700 });
+			try {
+				const result = await runOmpPrint({
+					task: prompt,
+					cwd,
+					systemPromptAppendix: systemPrompt,
+					ompBin: config.ompExecutable,
+					timeoutMs: RUN_TIMEOUT_MS,
+					maxChars: ANSWER_MAX_CHARS,
+					inheritedEnv: options.env,
+					tools: REVIEW_TOOLS,
+					isolation: { configPath: overlay },
+					...(model === undefined ? {} : { model }),
+					...(config.ompConfigOverlay === undefined ? {} : { overlayConfig: config.ompConfigOverlay }),
+					...(config.ompProfile === undefined ? {} : { ompProfile: config.ompProfile }),
+					...(options.run === undefined ? {} : { run: options.run }),
+					...(signal === undefined ? {} : { signal }),
+				});
+				return {
+					ok: result.ok,
+					output: result.output,
+					...(result.failure === undefined ? {} : { failure: result.timedOut ? "시간 초과" : result.failure }),
+				};
+			} finally {
+				rmSync(cwd, { force: true, recursive: true });
+			}
+		};
+		return { runner, dispose: () => rmSync(root, { force: true, recursive: true }) };
+	} catch (error) {
+		// Construction failed after the temp root was made: nothing can ever dispose it.
+		rmSync(root, { force: true, recursive: true });
+		throw error;
+	}
 }
