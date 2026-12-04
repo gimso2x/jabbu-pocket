@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import * as fc from "fast-check";
 import {
 	type BoardCard,
 	type BoardPanel,
@@ -8,6 +9,7 @@ import {
 } from "../src/dashboard/board";
 import { eventStream } from "../src/dashboard/event-stream";
 import { startDashboardServer } from "../src/dashboard/server";
+import { assertAsyncProp } from "./helpers/prop";
 
 /** How long any awaited event may take before the test fails (a bound, not a sleep). */
 const WAIT_MS = 5_000;
@@ -402,6 +404,61 @@ describe("board event fan-out", () => {
 		} finally {
 			abort.abort();
 		}
+	});
+
+	test("a throwing first board read answers the stream with an error snapshot and leaks no fan-out slot (r52 F1)", async () => {
+		const { base, source } = setup({
+			tasks: () => {
+				throw new Error("ledger unreadable");
+			},
+		});
+		const failed = JSON.stringify({ ok: false, error: "board_failed", origin: source.origin });
+		const client = await EventStream.open(base);
+		expect(await client.next()).toBe(failed);
+		// The same throwing read answers `api/board` as a JSON 503, not a bare 500.
+		const board = await fetch(`${base}/api/board`);
+		expect(board.status).toBe(503);
+		expect(await board.json()).toEqual({ error: "board_failed" });
+		// Closing the failed stream removes its sender: a leaked sender would keep the board heard
+		// and the 33rd stream below would be refused.
+		const gone = source.unheard();
+		await client.close();
+		await gone;
+		const again = await EventStream.open(base);
+		expect(await again.next()).toBe(failed);
+		await again.close();
+	});
+
+	test("failed subscribes never consume a board-stream slot, for any throw/succeed sequence (r52 F1)", async () => {
+		await assertAsyncProp(
+			fc.asyncProperty(fc.array(fc.boolean(), { maxLength: 6 }), async (throws) => {
+				const outcomes = [...throws];
+				let next = 0;
+				const { base, source } = setup({
+					tasks: () => {
+						if (outcomes[next++] ?? false) throw new Error("ledger unreadable");
+						return [];
+					},
+				});
+				const failed = JSON.stringify({ ok: false, error: "board_failed", origin: source.origin });
+				const streams: EventStream[] = [];
+				try {
+					for (const shouldThrow of throws) {
+						const client = await EventStream.open(base);
+						streams.push(client);
+						const data = await client.next();
+						if (shouldThrow) expect(data).toBe(failed);
+						else expect((JSON.parse(data) as BoardPanel).ok).toBe(true);
+					}
+					const gone = source.unheard();
+					await Promise.all(streams.map((client) => client.close()));
+					await gone;
+				} finally {
+					await Promise.all(streams.map((client) => client.close().catch(() => undefined)));
+				}
+			}),
+			10,
+		);
 	});
 
 	test("a throwing board read drops one flush event instead of killing the server", async () => {

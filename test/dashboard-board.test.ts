@@ -258,6 +258,7 @@ afterEach(() => {
 async function setup(
 	options: {
 		tasks?: BoardTaskRef[];
+		tasksFn?: () => BoardTaskRef[];
 		prompts?: BoardPromptRef[];
 		herdrWebUrl?: string;
 		sendList?: boolean;
@@ -271,7 +272,7 @@ async function setup(
 	source = board;
 	const boardOptions: DashboardBoardOptions = {
 		source: board,
-		tasks: () => options.tasks ?? [],
+		tasks: options.tasksFn ?? (() => options.tasks ?? []),
 		...(options.prompts === undefined ? {} : { prompts: () => options.prompts ?? [] }),
 		...(options.herdrWebUrl === undefined ? {} : { herdrWebUrl: options.herdrWebUrl }),
 	};
@@ -683,6 +684,17 @@ describe("agent board", () => {
 		});
 		expect(snapshot.herdr).toEqual({ ok: true, hosts: [{ host: "local", ok: true, agents: [] }] });
 		expect(calls).toContainEqual(["herdr", "agent", "list"]);
+	});
+
+	test("a throwing board read still renders the page with an error board instead of a 500 (r52 F1)", async () => {
+		const { base } = await setup({
+			tasksFn: () => {
+				throw new Error("ledger unreadable");
+			},
+		});
+		const page = await fetch(`${base}/`);
+		expect(page.status).toBe(200);
+		expect(await page.text()).toContain("board_failed");
 	});
 
 	test("live board: the snapshot's herdr section carries column counts and the page draws the board", async () => {
