@@ -856,6 +856,9 @@ describe("daemon surface: status text, stall status, delivery_state", () => {
 			config: home.config,
 			channels: [discordBinding(transport)],
 			clock,
+			// The fake clock is the daemon's monotonic clock too (r50 F7): `clock.advance` moves both, so a simulated
+			// day passing ages window-gate evidence out instead of looking like a forward wall jump to the guard.
+			monoNow: () => clock.now(),
 			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
 			ompVersion: "omp-test 0",
 			bootId: "boot",
@@ -1127,6 +1130,9 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 			config: home.config,
 			channels: [discordBinding(transport)],
 			clock,
+			// The fake clock is the daemon's monotonic clock too (r50 F7): `clock.advance` moves both, so a simulated
+			// day passing ages window-gate evidence out instead of looking like a forward wall jump to the guard.
+			monoNow: () => clock.now(),
 			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
 			ompVersion: "omp-test 0",
 			bootId: "boot",

@@ -745,6 +745,42 @@ describe("collectGates", () => {
 		expect(gateState("lanes_stuck").state).toBe("open");
 	});
 
+	test("windowNow (r50 F7): the SQL windows judge the guarded now while cost_cap still reads the wall day", () => {
+		writeStamp(0);
+		// A forward wall jump past the lane's 24 h window: by raw wall time the lane is 25 h stale.
+		const jumped = now + 25 * 3_600_000;
+		const day = localDay(jumped, "Asia/Seoul");
+		seedDb((db) => {
+			db.run("INSERT INTO lanes (name, status, created_at, updated_at) VALUES ('l1', 'working', ?, ?)", [now, now]);
+			db.run(
+				"CREATE TABLE usage_daily (day TEXT NOT NULL, origin_key TEXT NOT NULL, cost REAL NOT NULL, calls INTEGER NOT NULL, PRIMARY KEY(day, origin_key))",
+			);
+			db.run(
+				"INSERT INTO usage_daily (day, origin_key, cost, calls) VALUES (?, 'discord/dm/200000000000000001', 12.5, 3)",
+				[day],
+			);
+		});
+		const cap = { usd: 10, timezone: "Asia/Seoul" };
+		const gates = (windowNow: number | undefined) =>
+			collectGates({
+				homeDir: home,
+				now: jumped,
+				...(windowNow === undefined ? {} : { windowNow }),
+				dailyCap: cap,
+			});
+		// Control: raw wall now opens the lane gate — the jump manufactures 25 h of age.
+		expect(gates(undefined).find((g) => g.name === "lanes_stuck")?.state).toBe("open");
+		// Guarded: the lane is fresh at the guarded now, so the gate stays closed — but the cost ceiling still
+		// reads the wall calendar day, so it stays open on the jumped day's spend.
+		const guarded = gates(now);
+		expect(guarded.find((g) => g.name === "lanes_stuck")).toMatchObject({ state: "closed" });
+		expect(guarded.find((g) => g.name === "cost_cap")).toEqual({
+			name: "cost_cap",
+			state: "open",
+			detail: "today=12.50 cap=10.00",
+		});
+	});
+
 	describe("lanes_stuck: orphan, running and approval-wait lanes", () => {
 		const old = () => now - 25 * 3_600_000;
 

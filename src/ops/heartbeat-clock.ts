@@ -159,3 +159,27 @@ export function sweepStalledGate(
 		detail: `seconds=${seconds}${verdict.clockJump ? " clock_jump=1" : ""}`,
 	};
 }
+
+/**
+ * Jump-guarded wall clock for elapsed-window comparisons (r50 F7): anchors wall time to a monotonic reading on
+ * first sight and thereafter reports `min(wallNow, anchorWall + monoElapsed + CLOCK_JUMP_DETECT_MS)`, so a forward
+ * NTP/VM step cannot manufacture age for the SQL windows `collectGates` judges. The anchor never moves: in normal
+ * operation wall and monotonic time advance together, so the projection tracks the wall. A backward step is not
+ * clamped — the guarded value follows the wall back, as today — and with no monotonic source the wall passes through.
+ */
+export class JumpGuardedClock {
+	#anchorWall: number | undefined;
+	#anchorMono: number | undefined;
+
+	/** Wall time with forward jumps clamped to monotonic elapsed time plus the jump-detection tolerance. */
+	effectiveNow(wallNow: number, monoNow: (() => number) | undefined = () => performance.now()): number {
+		const mono = monoNow();
+		if (this.#anchorWall === undefined || this.#anchorMono === undefined) {
+			this.#anchorWall = wallNow;
+			this.#anchorMono = mono;
+			return wallNow;
+		}
+		const projected = this.#anchorWall + Math.max(0, mono - this.#anchorMono) + CLOCK_JUMP_DETECT_MS;
+		return Math.min(wallNow, projected);
+	}
+}

@@ -1,6 +1,6 @@
 import { isAutonomousRow } from "../core/mailbox";
 import { collectGates, type GateState, gateOptionsFromConfig } from "../ops/gates";
-import { HeartbeatObserver } from "../ops/heartbeat-clock";
+import { HeartbeatObserver, JumpGuardedClock } from "../ops/heartbeat-clock";
 import { redact } from "../redact";
 import type { InboundRow } from "../store/db-rows";
 import {
@@ -27,6 +27,7 @@ export class GateSweep {
 	/** Gates whose recovery the owner was already told for the current open period (one recovery per alerted open). */
 	readonly #closeTold = new Set<string>();
 	readonly #heartbeatObserver = new HeartbeatObserver();
+	readonly #jumpGuarded = new JumpGuardedClock();
 	#lastGateSweepAt = 0;
 
 	constructor(ctx: DaemonContext) {
@@ -46,17 +47,17 @@ export class GateSweep {
 		const now = this.#ctx.clock.now();
 		if (now - this.#lastGateSweepAt < interval) return;
 		this.#lastGateSweepAt = now;
-		const { config, monoNow, clock } = this.#ctx.options;
-		const mono = monoNow !== undefined ? monoNow() : clock !== undefined ? now : undefined;
+		const { config, monoNow, hostLoad, statfs } = this.#ctx.options;
 		const unevaluated = new Set(this.#gateStates.keys());
 		for (const gate of collectGates({
 			homeDir: config.homeDir,
 			now,
+			windowNow: this.#jumpGuarded.effectiveNow(now, monoNow),
 			...gateOptionsFromConfig(config),
 			heartbeatObserver: this.#heartbeatObserver,
-			...(mono === undefined ? {} : { monoNow: mono }),
-			...(this.#ctx.options.hostLoad === undefined ? {} : { hostLoad: this.#ctx.options.hostLoad }),
-			...(this.#ctx.options.statfs === undefined ? {} : { statfs: this.#ctx.options.statfs }),
+			monoNow: monoNow?.() ?? now,
+			...(hostLoad === undefined ? {} : { hostLoad }),
+			...(statfs === undefined ? {} : { statfs }),
 		})) {
 			unevaluated.delete(gate.name);
 			// Nothing to judge (stamp or ledger missing): keep the previous state untouched so a deleted stamp never reads as recovery.
@@ -170,9 +171,8 @@ export class PendingDispatchSweep {
 				continue;
 			const previous = this.#pendingRetries.get(originKey);
 			if (previous !== undefined && now - previous.at < interval) continue;
-			const oldest = stale
-				.filter((row) => row.originKey === originKey)
-				.reduce((a, b) => (a.createdAt <= b.createdAt ? a : b));
+			const rows = stale.filter((row) => row.originKey === originKey);
+			const oldest = rows.reduce((a, b) => (a.createdAt <= b.createdAt ? a : b));
 			const state = previous ?? { at: now, oldestId: "", failures: 0, sign: "" };
 			state.at = now;
 			state.oldestId = oldest.platformMessageId;
