@@ -31,17 +31,23 @@ export async function reworkTip(
 
 /**
  * Whether a reach posts its card: the reach key is new, or it was never reported (as before), or the task was sent
- * back and reached at a new tip (`reached:rework:<tip>`, once per tip — the key alone stays the same for it).
+ * back and reached at a new tip (`reached:rework:<tip>`, once per tip — the key alone stays the same for it), or the
+ * owner resumed it (review → working) after the reach was recorded and it reached again with the same key. A resume
+ * re-arms the announcement once per resume: `recordReached` never moves the key's first-recorded time, so a later
+ * resume still counts as after it, while a task sitting in review never re-enters the reach branch at all.
  * Decides only: the keys are recorded by `recordReached`, after the card went out.
  */
 export function reachAnnounced(ledger: TaskLedger, row: TaskRow, reachKey: string, tip: string | undefined): boolean {
 	const notices = ledger.require(row.taskId).notices;
 	const at = notices[`reached:${reachKey}`];
-	const reported =
-		at !== undefined && ledger.history(row.taskId).some((item) => item.toStatus === "review" && item.at >= at);
+	const history = ledger.history(row.taskId);
+	const reported = at !== undefined && history.some((item) => item.toStatus === "review" && item.at >= at);
 	const noticed = !(`reached:${reachKey}` in notices);
 	const again = tip !== undefined && !(`reached:rework:${tip}` in notices);
-	return noticed || again || !reported;
+	const resumed =
+		at !== undefined &&
+		history.some((item) => item.fromStatus === "review" && item.toStatus === "working" && item.at >= at);
+	return noticed || again || resumed || !reported;
 }
 
 /** Records a reach as announced, after its card went out (the rework tip key too, when this reach is a rework). */
