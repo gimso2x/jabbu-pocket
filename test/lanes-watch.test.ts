@@ -259,6 +259,16 @@ describe("jabbu-pocket lanes watch", () => {
 		expect(shown).toEqual(["10:02:03 user: 꼬리 하나", "10:02:03 user: 꼬리 둘", "10:02:03 assistant: 꼬리 셋"]);
 	});
 
+	test("r48 CLI F2: hex, scientific, spaced and empty --lines are usage errors", async () => {
+		const out = collector();
+		for (const lines of ["0x10", "1e3", "", " 3 "]) {
+			expect(
+				await lanesCommand(["watch", LANE, "--lines", lines], home.dir, { write: out.write, error: out.write }),
+			).toBe(2);
+		}
+		expect(out.lines).toContain("lanes watch: --lines must be a whole number >= 0");
+	});
+
 	test("r36 F4: a complete-but-unterminated last record stays out of the backlog and prints once via follow", async () => {
 		const file = join(laneDir, "s.jsonl");
 		writeFileSync(file, `${entry("user", "첫 글")}${entry("user", "끝 글").trimEnd()}`);
