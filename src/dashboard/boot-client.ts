@@ -435,12 +435,11 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 		pruneStore(store, snapshot, boardArg, now);
 		const entries = inboxEntries(snapshot, board === null ? undefined : board);
 		const ids = unreadIds(entries, store);
-		const opened = open ? entries.find((entry) => entry.kind === open.kind && entry.id === open.id) : undefined;
+		const opened = open ? entries.find((entry) => entry.id === open.id && (entry.kind === open.kind || (entry.kind === "conversation" && open.kind === "item"))) : undefined;
 		if (!opened) return ids;
 		const key = opened.kind + ":" + opened.id;
 		if (keepUnread === key || (seenOpen === key && !ids.includes(opened.id))) return ids;
-		markSeen(store, opened, now);
-		seenOpen = key;
+		markSeen(store, opened, now); seenOpen = key;
 		return ids.filter((id) => id !== opened.id);
 	}
 	/** Redraws the bar, the navigation and the view; keeps the view's scroll, the closed list and the focused row. */
@@ -843,6 +842,7 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 		history.replaceState(history.state, "", toUrl(open));
 	}
 	function show(target, how) {
+		if (target && target.kind === "conversation") { ui.view = "turns"; target = { kind: "item", id: target.id }; }
 		const before = open;
 		const same = before && target ? before.kind === target.kind && before.id === target.id : before === target;
 		if (how === "push") {
@@ -1185,10 +1185,10 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 			}
 			return drawMain(false);
 		}
-		const entry = target.closest("a[data-card], a[data-task], a[data-item]");
+		const entry = target.closest("a[data-card], a[data-task], a[data-item], a[data-conversation]");
 		if (entry && plain(event)) {
 			event.preventDefault();
-			for (const kind of ["card", "task", "item"]) {
+			for (const kind of ["card", "task", "item", "conversation"]) {
 				const id = entry.getAttribute("data-" + kind);
 				if (id) return show({ kind: kind, id: id }, "push");
 			}
@@ -1361,7 +1361,7 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 		if (orderId) {
 			event.preventDefault();
 			const card = numbered.find((el) => el.getAttribute("data-row") === orderId);
-			return show({ kind: card && card.hasAttribute("data-task") ? "task" : "card", id: orderId }, "push");
+			return show({ kind: card && card.hasAttribute("data-conversation") ? "conversation" : card && card.hasAttribute("data-task") ? "task" : "card", id: orderId }, "push");
 		}
 		const replyLink = main.querySelector(".next-reply");
 		const replyHref = replyKeyTarget(keyInput, replyLink ? replyLink.getAttribute("href") : null);

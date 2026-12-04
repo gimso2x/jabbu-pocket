@@ -217,9 +217,7 @@ export function renderDashboardMain(
 	const closed = staleOn ? [] : tasks.filter((task) => !task.open && hit(task.title, task.taskId, task.host));
 
 	const linkOf = (entry: { kind: string; id: string }): string =>
-		entry.kind === "card"
-			? `href="?card=${esc(encodeURIComponent(entry.id))}" data-card="${esc(entry.id)}"`
-			: `href="?task=${esc(encodeURIComponent(entry.id))}" data-task="${esc(entry.id)}"`;
+		`href="${esc(`${entry.kind === "conversation" ? "?view=turns&item=" : `?${entry.kind}=`}${encodeURIComponent(entry.id)}`)}" data-${entry.kind}="${esc(entry.id)}"`;
 	const stateKeyOf = (entry: Entry): string =>
 		`${groupOf(entry)}:${entry.card?.status ?? ""}:${entry.task?.status ?? ""}`;
 	/** A row's mark (`!` for 내 차례, the rest drawn by the style). */

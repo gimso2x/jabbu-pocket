@@ -48,7 +48,7 @@ export function rollLabel(change: RollChange, bad: RollBad | undefined): { text:
 /** An inbox row the owner should see arrive in 내 차례. */
 interface FreshCard {
 	id: string;
-	kind: "card" | "task";
+	kind: "card" | "task" | "conversation";
 	title: string;
 }
 
@@ -59,7 +59,7 @@ interface FreshCard {
  */
 export function freshCards(
 	prev: Map<string, string>,
-	entries: Array<{ id: string; kind: "card" | "task"; col: string; title: string }>,
+	entries: Array<{ id: string; kind: "card" | "task" | "conversation"; col: string; title: string }>,
 	quiet: boolean,
 ): { cards: FreshCard[]; next: Map<string, string> } {
 	const next = new Map<string, string>();
@@ -97,10 +97,12 @@ export function expireStack(list: StackCard[], now: number, since: number, ttl: 
 export function stackHtml(list: StackCard[]): { html: string; say: string } {
 	const shown = list.slice(0, 3);
 	const cards = shown.map((card, i) => {
-		const kind = card.kind === "task" ? "task" : "card";
-		return `<a class="es-card is-attention" style="--i:${i}" href="?${kind}=${esc(
-			encodeURIComponent(card.id),
-		)}" data-${kind}="${esc(card.id)}" data-es-card="${esc(card.id)}"><span class="es-tag">내 차례</span><span class="es-title">${esc(card.title)}</span></a>`;
+		const kind = card.kind === "task" ? "task" : card.kind === "conversation" ? "conversation" : "card";
+		const href =
+			kind === "conversation"
+				? `?view=turns&item=${esc(encodeURIComponent(card.id))}`
+				: `?${kind}=${esc(encodeURIComponent(card.id))}`;
+		return `<a class="es-card is-attention" style="--i:${i}" href="${href}" data-${kind}="${esc(card.id)}" data-es-card="${esc(card.id)}"><span class="es-tag">내 차례</span><span class="es-title">${esc(card.title)}</span></a>`;
 	});
 	const first = list[0];
 	const say = first === undefined ? "" : `내 차례: ${first.title}${list.length > 1 ? ` 외 ${list.length - 1}건` : ""}`;
