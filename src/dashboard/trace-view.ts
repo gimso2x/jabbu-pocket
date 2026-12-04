@@ -297,16 +297,9 @@ export function renderFlow(answer: TurnTrace, state: TraceViewState): string {
 	const counts: Record<SpanStatus, number> = { running: 0, done: 0, failed: 0, paused: 0, blocked: 0 };
 	for (const span of workers) counts[span.status]++;
 	const pending = approvals.filter((item) => item.status === "pending").length;
-	const chips = (
-		[
-			["진행 중", counts.running, "is-info"],
-			["끝남", counts.done, "is-success"],
-			["실패", counts.failed, "is-danger"],
-			["멈춤", counts.paused, "is-warning"],
-			["막힘", counts.blocked, "is-warning"],
-			["승인 대기", pending, "is-warning"],
-		] as Array<[string, number, string]>
-	)
+	const chips = (["running", "done", "failed", "paused", "blocked"] as SpanStatus[])
+		.map((status) => [STATUS[status][0], counts[status], STATUS[status][1]] as [string, number, string])
+		.concat([["승인 대기", pending, "is-warning"] as [string, number, string]])
 		.map(([label, n, tone]) => `<span class="badge fl-count ${n > 0 ? tone : "is-zero"}">${label} <b>${n}</b></span>`)
 		.join("");
 

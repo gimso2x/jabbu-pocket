@@ -1019,8 +1019,8 @@ describe("flow view", () => {
 			const chips = /data-flow-card="chips"[^>]*>(.*?)<\/div>/.exec(html)?.[1] ?? "";
 			const numbers = [...chips.matchAll(/([가-힣 ]+) <b>(\d+)<\/b>/g)].map((m) => [m[1]?.trim(), m[2]]);
 			expect(numbers).toEqual([
-				["진행 중", "1"],
-				["끝남", "1"],
+				["실행 중", "1"],
+				["완료", "1"],
 				["실패", "1"],
 				["멈춤", "0"],
 				["막힘", "0"],
