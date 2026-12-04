@@ -90,15 +90,8 @@ export function ompPrintArgs(
 	];
 }
 
-/** `omp -p … -- <task>`: one-shot agent run for simple tasks. The task comes last after `--`, so a task starting with `-` is the prompt, never an omp flag. Output is capped; timeout kills the process tree. */
-export async function runOmpPrint(options: OmpPrintOptions): Promise<OmpPrintResult> {
-	const maxChars = options.maxChars ?? 8_000;
-	const result = await (options.run ?? realProcessRunner)([...ompPrintArgs(options), "--", options.task], {
-		cwd: options.cwd,
-		timeoutMs: options.timeoutMs ?? 600_000,
-		env: { ...withOmpProfile(dispatchEnv(options.inheritedEnv ?? process.env), options.ompProfile), ...options.env },
-		...(options.signal === undefined ? {} : { signal: options.signal }),
-	});
+/** What an `omp -p` run left, shaped for the caller: output capped and masked, a non-zero exit with the last stderr line. */
+export function printResultOf(result: RunProcessResult, maxChars: number): OmpPrintResult {
 	const suffix = result.timedOut ? "\n\n[시간 초과로 중단됨 — 출력 일부만 수집]" : "";
 	// Masked before the cap: a secret straddling the cap would otherwise leave a fragment the shapes no longer match.
 	const output = `${redactThenClip(result.stdout.trim(), maxChars)}${suffix}`.trim();
@@ -111,6 +104,18 @@ export async function runOmpPrint(options: OmpPrintOptions): Promise<OmpPrintRes
 		timedOut: result.timedOut,
 		...(result.code === 0 ? {} : { failure }),
 	};
+}
+
+/** `omp -p … -- <task>`: one-shot agent run for simple tasks. The task comes last after `--`, so a task starting with `-` is the prompt, never an omp flag. Output is capped; timeout kills the process tree. */
+export async function runOmpPrint(options: OmpPrintOptions): Promise<OmpPrintResult> {
+	const maxChars = options.maxChars ?? 8_000;
+	const result = await (options.run ?? realProcessRunner)([...ompPrintArgs(options), "--", options.task], {
+		cwd: options.cwd,
+		timeoutMs: options.timeoutMs ?? 600_000,
+		env: { ...withOmpProfile(dispatchEnv(options.inheritedEnv ?? process.env), options.ompProfile), ...options.env },
+		...(options.signal === undefined ? {} : { signal: options.signal }),
+	});
+	return printResultOf(result, maxChars);
 }
 
 export interface HerdrRunnerOptions {
