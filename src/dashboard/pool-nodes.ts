@@ -1,6 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { readFileSync } from "node:fs";
-import { cpus, freemem, loadavg, totalmem } from "node:os";
+import { cpus, loadavg } from "node:os";
 import type { DispatchHostConfig, DispatchPoolConfig } from "../config-dispatch-hosts";
 import type { ProcessRunner } from "../dispatch/omp";
 import { diskHeadroom } from "../ops/host-resources";
@@ -12,7 +11,7 @@ import {
 	probeRemoteHost,
 	type RemoteHostProbe,
 } from "../ops/remote-capacity";
-import { parseMeminfo } from "./host-metrics";
+import { readMeminfo, round2 } from "./host-metrics";
 import { sectionCache } from "./section-cache";
 import type { Section } from "./snapshot";
 
@@ -46,7 +45,6 @@ const cache = sectionCache<DispatchPoolInfo>(POOL_CACHE_TTL_MS);
 export const clearDispatchPoolCache = (): void => cache.clear();
 
 const round1 = (value: number): number => Math.round(value * 10) / 10;
-const round2 = (value: number): number => Math.round(value * 100) / 100;
 
 /** Whether multi-node pool metrics should be probed and rendered for this config. */
 export function hasPoolView(
@@ -82,26 +80,7 @@ function buildLocalNode(
 	hostSessionCeiling: number | undefined,
 	localPenalty: number,
 ): PoolNodeInfo {
-	let mem: ReturnType<typeof parseMeminfo>;
-	try {
-		mem = parseMeminfo(readFileSync("/proc/meminfo", "utf8"));
-	} catch {
-		// catch-ok: non-Linux hosts fall back to os.totalmem/freemem
-		mem = undefined;
-	}
-	if (mem === undefined) {
-		const tot = Math.max(1024, totalmem());
-		const free = Math.min(tot, Math.max(0, freemem()));
-		const memAvailPct = Math.min(100, Math.max(0, Math.round((free / tot) * 100)));
-		mem = {
-			memTotalMb: Math.round(tot / 1_048_576),
-			memAvailMb: Math.round(free / 1_048_576),
-			memUsedPct: 100 - memAvailPct,
-			memAvailPct,
-			swapTotalMb: 0,
-			swapUsedMb: 0,
-		};
-	}
+	const mem = readMeminfo();
 	const disk = diskHeadroom(homeDir);
 	const cpuCount = Math.max(1, cpus().length || 1);
 	const l15 = loadavg()[2] ?? 0;

@@ -101,9 +101,9 @@ const DISPATCH_POOL_KEYS = new Set([
 ]);
 const DISPATCH_SSH = /^[^\s-][^\s\p{Cc}]*$/u;
 const isHostPath = (value: unknown): boolean => typeof value === "string" && /^[^\p{Cc}]+$/u.test(value);
-const MEMORY_LIMIT = /^[1-9]\d*[KMG]$/;
+export const MEMORY_LIMIT = /^[1-9]\d*[KMG]$/;
 const FORBIDDEN_HOST_NAMES = new Set(["__proto__", "constructor", "prototype", "local", "auto"]);
-const trimTrailing = (path: string): string => path.replace(/(?<=.)\/+$/, "");
+export const trimTrailing = (path: string): string => path.replace(/(?<=.)\/+$/, "");
 
 function checkBranchRules(configPath: string, value: unknown, field: string): void {
 	if (!Array.isArray(value)) invalid(configPath, field);

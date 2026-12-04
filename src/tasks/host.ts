@@ -24,11 +24,11 @@ const GIT_TIMEOUT_MS = 60_000;
 const IO_TIMEOUT_MS = 20_000;
 const HEX_HASH = /^[0-9a-f]{7,40}$/;
 /** A full object name (sha1 or sha256) as `rev-parse` and `log --format=%H` print it. */
-const FULL_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+export const FULL_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const TASK_ID = /^T-\d{8}-\d{2,}$/;
 
 /** ssh's own failure code (connection, auth); a remote command's code never is 255 here. */
-const SSH_FAILURE = 255;
+export const SSH_FAILURE = 255;
 
 /** File and git operations of a task on one machine (the bot's own, or a `dispatchHosts` entry over ssh). */
 export interface TaskHostOps {

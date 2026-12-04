@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { DispatchHostConfig, DispatchPoolConfig } from "../config-dispatch-hosts";
+import { type DispatchHostConfig, type DispatchPoolConfig, MEMORY_LIMIT } from "../config-dispatch-hosts";
 import type { LaneLandRepoConfig } from "../config-validate";
 import { dispatchEnv, ompPrintArgs, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
 import { defaultRemoteProbeCache, type RemoteProbeCache } from "../ops/remote-capacity";
 import { redactThenClip } from "../redact";
-import { sshCommand } from "../tasks/host";
+import { FULL_HASH, SSH_FAILURE, sshCommand } from "../tasks/host";
 import { pickTaskHost } from "../tasks/host-picker";
 import { isSshOmpHost } from "../tasks/ssh-omp-runtime";
 import type { GateQaInput, LaneQaDeps } from "./qa";
@@ -14,12 +14,9 @@ import { argvForReceipt, overlayHash, receiptRuntime } from "./runtime";
 import type { LaneQa, ReceiptRuntime } from "./status";
 import { defaultGit, type GitRunner } from "./verify";
 
-const FULL_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-const MEMORY_LIMIT_PATTERN = /^[1-9]\d*[KMG]$/;
 const OUTPUT_MAX = 64_000;
 const SETUP_TIMEOUT_MS = 60_000;
 const CLEANUP_TIMEOUT_MS = 30_000;
-const SSH_FAILURE = 255;
 
 export interface RemoteQaDeps {
 	dispatchPool: () => DispatchPoolConfig | undefined;
@@ -98,8 +95,8 @@ function buildExecScript(runKey: string, unitName: string, entry: DispatchHostCo
 	const memoryHigh = entry.memoryHigh ?? entry.pool?.memoryHigh;
 	const memoryMax = entry.memoryMax ?? entry.pool?.memoryMax;
 	const props: string[] = [];
-	if (memoryHigh !== undefined && MEMORY_LIMIT_PATTERN.test(memoryHigh)) props.push("-p", `MemoryHigh=${memoryHigh}`);
-	if (memoryMax !== undefined && MEMORY_LIMIT_PATTERN.test(memoryMax)) props.push("-p", `MemoryMax=${memoryMax}`);
+	if (memoryHigh !== undefined && MEMORY_LIMIT.test(memoryHigh)) props.push("-p", `MemoryHigh=${memoryHigh}`);
+	if (memoryMax !== undefined && MEMORY_LIMIT.test(memoryMax)) props.push("-p", `MemoryMax=${memoryMax}`);
 	const propFlags = props.map(remoteShellQuote).join(" ");
 	return [
 		"set -e",
@@ -149,6 +146,21 @@ async function cleanupRemoteQa(input: {
 	}
 }
 
+/** Builds the receipt constructors of one QA run; assign `held.runtime` once the worker runtime is known. */
+export function receiptBuilders(sha: string, model: string, now: () => number) {
+	const held: { runtime?: ReceiptRuntime } = {};
+	const receipt = (verdict: LaneQa["verdict"], findings: string[], reason?: string): LaneQa => ({
+		sha,
+		verdict,
+		findings,
+		model,
+		at: now(),
+		...(reason === undefined ? {} : { reason }),
+		...(held.runtime === undefined ? {} : { runtime: held.runtime }),
+	});
+	return { receipt, inconclusive: (reason: string): LaneQa => receipt("inconclusive", [], reason), held };
+}
+
 /**
  * Runs `taskAutoLand.qa` on a remote `ssh-omp` node when `dispatchPool.qaOffload` is enabled.
  * Returns `undefined` when local QA should run instead (disabled or `qaFallbackLocal` triggered).
@@ -165,17 +177,7 @@ export async function runRemoteQa(
 
 	const { subject, policy } = input;
 	const { sha, repo } = subject;
-	let runtime: ReceiptRuntime | undefined;
-	const receipt = (verdict: LaneQa["verdict"], findings: string[], reason?: string): LaneQa => ({
-		sha,
-		verdict,
-		findings,
-		model: policy.model,
-		at: deps.now(),
-		...(reason === undefined ? {} : { reason }),
-		...(runtime === undefined ? {} : { runtime }),
-	});
-	const inconclusive = (reason: string): LaneQa => receipt("inconclusive", [], reason);
+	const { receipt, inconclusive, held } = receiptBuilders(sha, policy.model, deps.now);
 	const aborted = (): boolean => input.signal?.aborted === true;
 
 	if (sha === "" || repo === undefined) return inconclusive("레인에 저장소나 클레임 커밋이 없음");
@@ -294,7 +296,7 @@ export async function runRemoteQa(
 				systemPromptAppendix: deps.systemPromptAppendix,
 				model: policy.model,
 			});
-			runtime = receiptRuntime({
+			held.runtime = receiptRuntime({
 				head,
 				...(baseTip?.code === 0 && baseTip.stdout.trim() !== "" ? { base: baseTip.stdout.trim() } : {}),
 				overlay: overlayHash(REVIEW_OVERLAY_YAML, policyOverlay),

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { DispatchHostConfig } from "../config-dispatch-hosts";
+import { type DispatchHostConfig, MEMORY_LIMIT } from "../config-dispatch-hosts";
 import {
 	dispatchEnv,
 	type HerdrAgentStatusResult,
@@ -21,7 +21,6 @@ import { withWorkerModel } from "./worker-tier";
 
 const READ_TAIL_CHARS = 4_000;
 const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
-const MEMORY_LIMIT_PATTERN = /^[1-9]\d*[KMG]$/;
 
 export type SshOmpRow = Pick<TaskRow, "agent" | "worktree" | "workerModel">;
 
@@ -87,9 +86,9 @@ function assertSafeAgent(agent: string): { unit: string; dirExpr: string } {
 	return { unit: `jabbu-w-${agent}.service`, dirExpr: `$HOME/.jabbu-workers/${agent}` };
 }
 
-function sshFailure(result: RunProcessResult, max = 160): string {
+function sshFailure(result: RunProcessResult): string {
 	if (result.timedOut) return "timed out";
-	return redactThenClip(result.stderr?.trim() || result.stdout.trim() || `exit ${result.code}`, max);
+	return redactThenClip(result.stderr?.trim() || result.stdout.trim() || `exit ${result.code}`, 160);
 }
 
 async function runRemoteBash(opts: SshOmpOptions, script: string, stdin?: string): Promise<RunProcessResult> {
@@ -104,9 +103,9 @@ function workdirAndProps(worktree: string, opts: SshOmpOptions): { workdirExpr: 
 	const qWork = remoteShellQuote(worktree);
 	const workdirExpr = `RAW=${qWork}; case "$RAW" in "~") WD="$HOME" ;; "~/"*) WD="$HOME/\${RAW#~/}" ;; *) WD="$RAW" ;; esac`;
 	const props: string[] = [];
-	if (opts.memoryHigh !== undefined && MEMORY_LIMIT_PATTERN.test(opts.memoryHigh))
+	if (opts.memoryHigh !== undefined && MEMORY_LIMIT.test(opts.memoryHigh))
 		props.push("-p", `MemoryHigh=${opts.memoryHigh}`);
-	if (opts.memoryMax !== undefined && MEMORY_LIMIT_PATTERN.test(opts.memoryMax))
+	if (opts.memoryMax !== undefined && MEMORY_LIMIT.test(opts.memoryMax))
 		props.push("-p", `MemoryMax=${opts.memoryMax}`);
 	return { workdirExpr, props: props.join(" ") };
 }

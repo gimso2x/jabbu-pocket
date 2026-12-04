@@ -13,7 +13,7 @@ import { ompPrintArgs, type ProcessRunner, runOmpPrint } from "../dispatch/omp";
 import type { Logger } from "../log";
 import { redact } from "../redact";
 import type { LaneQaPolicy } from "../tasks/auto-land-policy";
-import { type RemoteQaDeps, remoteQaField, runRemoteQa } from "./qa-remote";
+import { type RemoteQaDeps, receiptBuilders, remoteQaField, runRemoteQa } from "./qa-remote";
 import {
 	checkLines,
 	type GateSubject,
@@ -23,7 +23,7 @@ import {
 	REVIEW_OVERLAY_YAML,
 } from "./review";
 import { argvForReceipt, overlayHash, receiptRuntime } from "./runtime";
-import type { LaneQa, LaneRow, ReceiptRuntime } from "./status";
+import type { LaneQa, LaneRow } from "./status";
 import { defaultGit, type GitRunner } from "./verify";
 
 /**
@@ -167,17 +167,7 @@ export async function runQa(input: GateQaInput, deps: LaneQaDeps): Promise<LaneQ
 	if (remote !== undefined) return remote;
 	const { subject, policy } = input;
 	const { sha } = subject;
-	let runtime: ReceiptRuntime | undefined;
-	const receipt = (verdict: LaneQa["verdict"], findings: string[], reason?: string): LaneQa => ({
-		sha,
-		verdict,
-		findings,
-		model: policy.model,
-		at: deps.now(),
-		...(reason === undefined ? {} : { reason }),
-		...(runtime === undefined ? {} : { runtime }),
-	});
-	const inconclusive = (reason: string): LaneQa => receipt("inconclusive", [], reason);
+	const { receipt, inconclusive, held } = receiptBuilders(sha, policy.model, deps.now);
 	const { repo, worktree } = subject;
 	if (sha === "" || repo === undefined) return inconclusive("레인에 저장소나 클레임 커밋이 없음");
 	const git = deps.git ?? defaultGit;
@@ -228,7 +218,7 @@ export async function runQa(input: GateQaInput, deps: LaneQaDeps): Promise<LaneQ
 				subject.baseBranch === undefined
 					? undefined
 					: await git(["-C", repo, "rev-parse", "--verify", "-q", `refs/heads/${subject.baseBranch}^{commit}`]);
-			runtime = receiptRuntime({
+			held.runtime = receiptRuntime({
 				head,
 				...(baseTip?.code === 0 && baseTip.stdout.trim() !== "" ? { base: baseTip.stdout.trim() } : {}),
 				overlay: overlayHash(REVIEW_OVERLAY_YAML, policyOverlay),
