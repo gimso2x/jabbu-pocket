@@ -3,6 +3,7 @@ import { entryText } from "../omp/driver";
 import { newestSessionFile } from "../omp/session-heal";
 import { messageOf, parseSessionLine, SESSION_TAIL_MAX_BYTES } from "../omp/session-tail";
 import { scanLinesBackward } from "../omp/tail-scan";
+import { stripToolCallMarkup } from "../omp/tool-markup";
 import { clipOwnerWords } from "./owner-alerts";
 import { isLaneOrigin, type LaneRow } from "./status";
 
@@ -34,7 +35,9 @@ export function lastTurnUtterance(sessionDir: string, afterEntryId?: string | nu
 			if (afterEntryId && rec?.id === afterEntryId) return false;
 			const msg = messageOf(rec);
 			if (msg?.role === "assistant") {
-				const text = entryText({ id: "", type: "message", message: { content: msg.content } }).trim();
+				const text = stripToolCallMarkup(
+					entryText({ id: "", type: "message", message: { content: msg.content } }),
+				).trim();
 				if (text !== "") {
 					found = text;
 					return false;

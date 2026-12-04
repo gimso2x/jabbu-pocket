@@ -755,6 +755,8 @@ export class ApprovalBroker {
 		const turnSummary = cutCodePointSafe(body, SUMMARY_LIMIT);
 		this.#options.onOwnerTurn?.(ownerTurnInfo("choice", channel, ts, turnSummary, origin.originKey));
 		if (signal?.aborted) onAbort();
+		const warn = (p: Promise<unknown>, ev: string) =>
+			p.catch((error) => log.warn(ev, { channel, ts, error: String(error) }));
 		return {
 			next: async () => {
 				for (;;) {
@@ -777,12 +779,12 @@ export class ApprovalBroker {
 				if (closed) return;
 				body = cutCodePointSafe(redact(text), CARD_LIMIT);
 				pending.buttons = labels.length;
-				try {
-					const msg = labels.length === 0 ? { ...render(body, labels), buttons: [] } : render(body, labels);
-					await port.edit(posted, msg);
-				} catch (error) {
-					log.warn("choice_update_failed", { channel, ts, error: String(error) });
-				}
+				const msg = labels.length === 0 ? { ...render(body, labels), buttons: [] } : render(body, labels);
+				await warn(port.edit(posted, msg), "choice_update_failed");
+			},
+			notice: async (text) => {
+				if (!closed)
+					await warn(port.post(target, { text: cutCodePointSafe(redact(text), 400) }), "choice_notice_failed");
 			},
 			close: async (finalLine, answer) => {
 				if (closed) return;
@@ -798,11 +800,8 @@ export class ApprovalBroker {
 					ts,
 					outcome: ended?.kind ?? (answer === undefined ? "closed" : "answered"),
 				});
-				try {
-					await port.edit(posted, { text: `${body}\n${cutCodePointSafe(redact(finalLine), 400)}`, buttons: [] });
-				} catch (error) {
-					log.warn("choice_final_update_failed", { channel, ts, error: String(error) });
-				}
+				const finalMsg = { text: `${body}\n${cutCodePointSafe(redact(finalLine), 400)}`, buttons: [] };
+				await warn(port.edit(posted, finalMsg), "choice_final_update_failed");
 				if (ended === undefined && answer !== undefined) this.#ownerAnswered(origin);
 			},
 		};

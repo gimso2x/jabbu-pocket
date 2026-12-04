@@ -1675,6 +1675,30 @@ describe("the thread name's state word", () => {
 		h.close();
 	});
 
+	test("a closed lane in an archived thread records renderedStatus on 50083 edit error and stops retrying", async () => {
+		const repo = makeRepo(repos);
+		const h = harness();
+		const lane = await h.manager.start({ title: "archived-edit", cwd: repo, channel: CHANNEL });
+		await h.settle();
+		commitMore(lane.cwd);
+		await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "s" });
+		await h.settle();
+		expect(h.store.getLane(lane.name)?.status).toBe("closed");
+		// Simulate an older renderedStatus format mismatch on an archived thread.
+		h.store.patchLane(lane.name, undefined, { renderedStatus: "stale-status" });
+		h.transport.failNext.editMessage = [
+			new DiscordCallError("definitive", "discord_http_400:50083 Thread is archived", 400, 50083),
+		];
+		const editsBefore = h.transport.calls.filter((call) => call.method === "editMessage").length;
+		await ticks(h, 5);
+		const editsAfter = h.transport.calls.filter((call) => call.method === "editMessage").length;
+		expect(editsAfter).toBe(editsBefore + 1);
+		expect(h.store.getLane(lane.name)?.meta.renderedStatus).not.toBe("stale-status");
+		expect(h.logs.filter((line) => line.includes("lane_render_archived"))).toHaveLength(1);
+		expect(h.logs.filter((line) => line.includes("lane_render_failed"))).toEqual([]);
+		h.close();
+	});
+
 	test("a rate-limited rename is not taken as written: the next tick sets it, once", async () => {
 		const h = harness();
 		const lane = await h.manager.start({ title: "limited", cwd: cwdOf(), channel: CHANNEL });

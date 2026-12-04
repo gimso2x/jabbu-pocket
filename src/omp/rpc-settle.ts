@@ -1,5 +1,6 @@
 import type { Logger } from "../log";
 import type { OmpFinal } from "./driver";
+import { stripToolCallMarkup } from "./tool-markup";
 
 /** Delays (ms) between retries of a completed turn's final assistant-text read while the child stays alive. */
 export const DEFAULT_SETTLEMENT_RETRY_DELAYS_MS: readonly number[] = [100, 250];
@@ -58,7 +59,7 @@ export async function applySettlementTextRead(
 			options.log?.info("get_last_assistant_text_retry", { opRef: options.opRef, attempt, error }),
 	});
 	if (read.ok) {
-		final.text = read.text;
+		final.text = stripToolCallMarkup(read.text);
 		return;
 	}
 	if (read.exited) {
