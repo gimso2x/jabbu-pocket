@@ -2255,6 +2255,14 @@ describe("deleted threads", () => {
 		expect(failed).toEqual([{ id: 2, outcome: "definitive" }]);
 	});
 
+	test("r50 F2: a tombstone survives 1000 later deletions (no FIFO cap evicts it)", async () => {
+		const channel = new DiscordChannel(transport, { ownerUserId: OWNER });
+		const first = "700000000000000001";
+		channel.noteDeleted(first);
+		for (let i = 0; i < 1000; i++) channel.noteDeleted(`700000000000001${String(i).padStart(3, "0")}`);
+		await expect(channel.destination(CH, first)).rejects.toThrow("discord thread deleted");
+	});
+
 	test("after a restart a ledger-known thread that 404s fails instead of replying in the channel", async () => {
 		const threadId = "700000000000000009";
 		const threadRef = `${CH}:${threadId}`;
@@ -2400,5 +2408,17 @@ describe("deleted threads", () => {
 			channelId: CH,
 			messageReference: { messageId: threadId },
 		});
+	});
+});
+
+describe("openThread", () => {
+	test("r50 F5: a failing parent lookup still remembers the created thread", async () => {
+		const channel = new DiscordChannel(transport, { ownerUserId: OWNER });
+		transport.setChannel({ id: CH, type: 0, guildId: GUILD });
+		const root = "700000000000000001";
+		transport.failNext.getChannel = [new DiscordCallError("ambiguous", "discord request failed: GET /channels")];
+		await channel.openThread({ platform: "discord", conversationId: CH, messageId: root }, "질문");
+		// The thread is remembered without a guild id, so the answer lands in it instead of the parent channel.
+		await expect(channel.destination(CH, root)).resolves.toEqual({ channelId: root });
 	});
 });
