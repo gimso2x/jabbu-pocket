@@ -171,7 +171,10 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 				return await runDaemon(loadConfig(homeDir), env, bootConfigText);
 			}
 			case "status":
-				return await (await import("./status")).statusCommand(rest, homeDir, await hostLoadDeps(env));
+				return await (await import("./status")).statusCommand(rest, homeDir, {
+					...(await hostLoadDeps(env)),
+					...(await import("../ops/test-host-hooks")).testStatusIpc(env),
+				});
 			case "doctor":
 				return await doctorCommand(homeDir, (line) => process.stdout.write(`${line}\n`));
 			case "gc":
