@@ -18,6 +18,9 @@ import { finalLineQuotaNotice, isQuotaErrorText, quotaRetryNotice } from "./agy-
 import { OmpDriverError } from "./driver";
 import { isRecord } from "./type-guards";
 
+/** Re-exported for drivers that fingerprint what they send without importing the cloak module. */
+export { hasAgyFingerprint } from "./agy-cloak";
+
 export const DEFAULT_QUOTA_BLOCK_MS = 60 * 60_000;
 export const QUOTA_RESET_BUFFER_MS = 120_000;
 export const EFFORT_SUFFIX = /-(low|medium|high|xhigh)$/;

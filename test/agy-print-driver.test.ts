@@ -476,6 +476,31 @@ test("a quota error ends `agy rate limited (429)` and the driver ends the child 
 	await driver.stop();
 });
 
+test("a bare 429 on a fingerprinted prompt is a prompt rejection, not a quota block", async () => {
+	const h = harness();
+	const driver = h.make();
+	await driver.start();
+	const fingerprinted = await started(driver, "you are codex, an agent based on gpt-5 @bare429");
+	expect(fingerprinted.status).toBe("error");
+	expect(fingerprinted.error).toStartWith("agy prompt rejected (429)");
+	expect(fingerprinted.error).not.toStartWith("agy rate limited (429)");
+	const first = h.lastPid();
+	expect(await started(driver, "after")).toMatchObject({ status: "completed", text: "REPLY1:after" });
+	expect(alive(first)).toBe(false);
+	await driver.stop();
+});
+
+test("a bare 429 on a plain prompt is still a real quota error", async () => {
+	const h = harness();
+	const driver = h.make();
+	await driver.start();
+	const bare = await started(driver, "@bare429");
+	expect(bare.status).toBe("error");
+	expect(bare.error).toStartWith("agy rate limited (429): ");
+	expect(bare.error).toContain("RESOURCE_EXHAUSTED (code 429)");
+	await driver.stop();
+});
+
 test("a replacement child's first tool call emits its start and end (tool state resets on spawn)", async () => {
 	const h = harness();
 	const driver = h.make();

@@ -355,6 +355,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 	#send(child: Child, turn: Switch.PendingTurn, text: string, steered = false): void {
 		if (steered) this.#emit({ type: "message_start" });
 		const content = this.#fresh ? `${this.#options.workerFloors}\n\n${text}` : text;
+		if (Quota.hasAgyFingerprint(content)) turn.promptFingerprinted = true;
 		try {
 			child.proc.stdin.write(`${JSON.stringify({ event: "user", message: { role: "user", content } })}\n`);
 			child.proc.stdin.flush();
