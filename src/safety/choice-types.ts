@@ -30,6 +30,8 @@ export interface ChoiceCardHandle {
 	next(): Promise<ChoiceResult>;
 	/** Rewrites the open card (a partly answered `ask`); no-op once closed. */
 	update(text: string, buttons: readonly string[]): Promise<void>;
+	/** Posts a short visible follow-up in the asking conversation (e.g. a form validation hint); no-op once closed. */
+	notice(text: string): Promise<void>;
 	/** Final card text: the body plus `finalLine`, buttons removed. `answer` (what was chosen) settles the ledger row as replied. */
 	close(finalLine: string, answer?: string): Promise<void>;
 }

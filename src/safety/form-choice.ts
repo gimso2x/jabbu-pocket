@@ -12,6 +12,7 @@ import {
 } from "../omp/form";
 import type { ApprovalBroker, ApprovalOrigin } from "./approval";
 import * as choice from "./choice-common";
+import { answerLabel, hasDefault, isCancelReply, nextFieldNotice, problemNotice } from "./form-notice";
 
 type FormRequest = Extract<OmpDialogRequest, { method: "form" }>;
 type ChoiceField = Extract<FormField, { kind: "choice" }>;
@@ -37,11 +38,6 @@ const labelOf = (field: ChoiceField, option: number): string => field.options[op
 /** A lone checkbox: asked as yes/no, not as a list. */
 const isToggle = (field: ChoiceField): boolean => field.multi && !isArrayChoice(field);
 
-/** The default a field opens with, if it has one: a preselected option, a prefilled text. */
-function hasDefault(field: FormField): boolean {
-	return field.kind === "text" ? field.value !== "" : field.options.some((o) => o.checked && !o.disabled);
-}
-
 /**
  * Buttons of the card, drawn once so a click's index means the same button for its whole life; everything else is
  * answered by reply.
@@ -66,17 +62,6 @@ function formButtons(model: FormModel): FormButton[] {
 			buttons.push({ label: `${prefix}${labelOf(field, option)}`, field: index, answer: { checked: [option] } });
 	});
 	return buttons;
-}
-
-/** What an answer reads as on the card. */
-function answerLabel(field: FormField, answer: FormAnswer): string {
-	if ("text" in answer)
-		return answer.text.trim() === "" ? "(빈 답)" : cutCodePointSafe(answer.text.replace(/\s+/g, " "), 60);
-	if (field.kind !== "choice") return "(빈 답)";
-	if (isToggle(field)) return answer.checked.length > 0 ? "예" : "아니오";
-	const labels = answer.checked.map((option) => labelOf(field, option));
-	if (answer.other?.trim()) labels.push(`기타: ${answer.other.trim()}`);
-	return labels.join(", ") || "(없음)";
 }
 
 /** One open field: its question, its defaults, and how to answer it. Only choices speak of numbers. */
@@ -242,6 +227,10 @@ export async function answerForm(
 		const index = result.kind === "choice" ? (buttons[result.index]?.field ?? -1) : answers.indexOf(undefined);
 		const field = form.fields[index];
 		if (field === undefined || answers[index] !== undefined) continue; // a stale click answers nothing
+		if (result.kind === "text" && isCancelReply(field, result.text)) {
+			await card.close("🚫 취소됨");
+			return { cancelled: true };
+		}
 		const read =
 			result.kind === "choice"
 				? buttonAnswer(field, (buttons[result.index] as FormButton).answer)
@@ -249,6 +238,7 @@ export async function answerForm(
 		if ("problem" in read) {
 			warnings.set(index, read.problem);
 			await card.update(text(), labels);
+			if (result.kind === "text") await card.notice(problemNotice(form, index, read.problem));
 			continue;
 		}
 		answers[index] = read.answer;
@@ -264,6 +254,11 @@ export async function answerForm(
 			return { data: formData(form, answered(form, answers)) };
 		}
 		await card.update(text(), labels);
+		if (result.kind === "text") {
+			const nextOpen = answers.indexOf(undefined);
+			if (nextOpen !== -1)
+				await card.notice(nextFieldNotice(form, index, read.answer, nextOpen, buttoned.has(nextOpen)));
+		}
 	}
 }
 
