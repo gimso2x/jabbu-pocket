@@ -5,6 +5,7 @@ import type { Logger } from "../log";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { entryText, type OmpEntry } from "../omp/driver";
 import { isRecord } from "../omp/type-guards";
+import { readSessionTailLinesSync } from "../ops/session-tail";
 import { redact } from "../redact";
 import type { Store } from "../store/db";
 import type { InboundRow } from "../store/db-rows";
@@ -44,22 +45,22 @@ function parseEntryLine(line: string): OmpEntry | undefined {
 /**
  * 세션 `.jsonl` 파일에서 `since` 이후 엔트리만 읽는다.
  * 파일이 없거나 `since` 커서를 못 찾거나 tail에 손상·잘린 줄이 하나라도 있으면 `undefined`(fail-closed)를 반환한다.
+ * 커서가 있으면 꼬리부터 읽는다: 커서 앞의 손상된 줄은 잘려 나가므로 결과에 영향을 주지 않고, 꼬리 창의
+ * 첫 줄이 경계에서 잘렸을 수 있어 버린다. 커서가 없으면(`since`가 비어 있으면) 전체를 읽는다.
  */
 export function readSessionEntriesSince(sessionFile: string, since?: string | null): OmpEntry[] | undefined {
 	if (statSync(sessionFile, { throwIfNoEntry: false })?.isFile() !== true) return undefined;
-	const lines = readFileSync(sessionFile, "utf8")
-		.split(/\r?\n/)
-		.filter((line) => line.trim() !== "");
-	const parsed = lines.map(parseEntryLine);
-	let sliceStart = 0;
+	let lines: string[];
 	if (typeof since === "string" && since !== "") {
-		const sinceIndex = parsed.findIndex((entry) => entry?.id === since);
-		if (sinceIndex === -1) return undefined;
-		sliceStart = sinceIndex + 1;
+		const tail = readSessionTailLinesSync(sessionFile, since);
+		if (!tail.found) return undefined;
+		lines = tail.lines.slice(1); // 커서 줄 자체는 제외한다
+	} else {
+		lines = readFileSync(sessionFile, "utf8").split(/\r?\n/);
 	}
-	const tail = parsed.slice(sliceStart);
-	if (tail.some((entry) => entry === undefined)) return undefined;
-	return tail as OmpEntry[];
+	const parsed = lines.filter((line) => line.trim() !== "").map(parseEntryLine);
+	if (parsed.some((entry) => entry === undefined)) return undefined;
+	return parsed as OmpEntry[];
 }
 
 /** 캐시 기준선을 심을 때 세션 `.jsonl`에서 읽는 꼬리 크기(전체 히스토리를 다시 읽지 않기 위함). */
