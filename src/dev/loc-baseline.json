@@ -192,7 +192,7 @@
 	"src/ops/usage.ts": 115,
 	"src/redact.ts": 287,
 	"src/review/candidates.ts": 296,
-	"src/review/skills.ts": 510,
+	"src/review/skills.ts": 490,
 	"src/safety/approval.ts": 1112,
 	"src/safety/choice-common.ts": 40,
 	"src/safety/choice.ts": 251,
