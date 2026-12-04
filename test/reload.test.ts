@@ -1,13 +1,25 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { tasksCommand } from "../src/cli/tasks";
 import { Daemon } from "../src/daemon/daemon";
 import { LIVE_FIELDS, planReload, RESTART_FIELDS } from "../src/daemon/reload";
 import { reloadOnSighup } from "../src/daemon/run";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import { acceptanceItems } from "../src/tasks/docs";
 import {
 	BOT,
 	CHANNEL,
@@ -22,6 +34,7 @@ import {
 } from "./helpers/bot-home";
 import { killSpawned, runMain, spawnDaemon } from "./helpers/daemon-process";
 import { daemonTestOptions } from "./helpers/disk";
+import { makeRepo } from "./helpers/git-fixtures";
 
 let home: TestHome;
 let daemon: Daemon | undefined;
@@ -489,6 +502,68 @@ test("a reload carries the Discord channel policy to the running adapter: an unm
 		ownerMessage("600000000000000102", "멘션 없이 둘", { channel_id: CHANNEL, guild_id: GUILD }),
 	);
 	expect(row("600000000000000102")?.textRef).toBe("멘션 없이 둘");
+});
+
+test("reloading a config that turns wikiNotes on backfills the last three days of done tasks", async () => {
+	const root = mkdtempSync(join(tmpdir(), "jabbu-reload-wiki-"));
+	const repos: string[] = [];
+	try {
+		const client = join(root, "client");
+		mkdirSync(join(client, "integrations", "omp"), { recursive: true });
+		writeFileSync(join(client, "integrations", "omp", "omp-wiki-session-note.py"), "# fake client\n");
+		const agentDir = join(root, "agent");
+		const outbox = join(agentDir, "wiki-outbox");
+		const outboxIds = (): string[] =>
+			existsSync(outbox)
+				? readdirSync(outbox)
+						.filter((name) => name.endsWith(".json"))
+						.map((name) => name.slice(0, -".json".length))
+				: [];
+		const clock = { now: () => Date.now() };
+		const sessions = new FakeSessionStore();
+		daemon = new Daemon({
+			...daemonTestOptions(),
+			config: home.config,
+			channels: [discordBinding(new WaitingDiscordTransport())],
+			clock,
+			log: createLogger({ sink: () => undefined, clock, redact }),
+			ompVersion: "omp-test 0",
+			bootId: "boot-reload-wiki",
+			sweepMs: 3_600_000,
+			gateSweepMs: 0,
+			taskSweepMs: 0,
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
+		await daemon.start();
+		// Notes off at boot: closing a task writes nothing.
+		const repo = makeRepo(repos);
+		const row = daemon.store.tasks.register({
+			title: "로그 회전",
+			risk: "L2",
+			originKey: `discord/ch/${CHANNEL}/t/600000000000000300`,
+			threadRef: `${CHANNEL}:600000000000000300`,
+			host: null,
+			repo,
+			acceptance: acceptanceItems(["로그가 회전된다"]),
+		});
+		daemon.store.tasks.transition(row.taskId, "review", "bot");
+		expect(await tasksCommand(["close", row.taskId, "--as", "done"], home.dir)).toBe(0);
+		expect(outboxIds()).toEqual([]);
+		// Turning the notes on by reload backfills it (the reload backfill is fire-and-forget).
+		patchConfig({ wikiNotes: { client, agentDir } });
+		expect(daemon.reloadConfig("ipc")).toMatchObject({ ok: true, changed: ["wikiNotes"] });
+		const id = `jabbu-task-${row.taskId}`;
+		const deadline = Date.now() + 5_000;
+		while (!outboxIds().includes(id)) {
+			if (Date.now() > deadline) throw new Error("reload backfill did not write the task note");
+			// sleep-ok: polls for the fire-and-forget reload backfill with a deadline
+			await Bun.sleep(25);
+		}
+		expect(JSON.parse(readFileSync(join(outbox, `${id}.json`), "utf8")).title).toBe("작업 결과: 로그 회전");
+	} finally {
+		for (const repo of repos) rmSync(repo, { recursive: true, force: true });
+		rmSync(root, { recursive: true, force: true });
+	}
 });
 
 test("reloading a config that turns herdr on answers restartRequired with herdr", async () => {
