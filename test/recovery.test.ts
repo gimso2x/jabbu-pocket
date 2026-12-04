@@ -755,7 +755,7 @@ describe("recovery of a dead turn's wiki turn note (r36 wiki F1)", () => {
 		expect(logLines.some((line) => line.includes("turn_head_cursor_bad"))).toBe(true);
 	});
 
-	test("a resumed (continued) turn leaves its dead heads alone: the new turn owns the range", async () => {
+	test("a resumed (continued) turn drops its dead heads cursor: the new turn owns the range", async () => {
 		const repo = makeRepo(repos);
 		const headBefore = git(repo, "rev-parse", "HEAD");
 		const { opRef } = await dispatchedTurn("m1", "긴 작업", { finish: false });
@@ -769,7 +769,63 @@ describe("recovery of a dead turn's wiki turn note (r36 wiki F1)", () => {
 		const result = await recover(repo, dir);
 		expect(result).toEqual({ answered: 0, interrupted: 0, continued: 1 });
 		expect(store.listUnsentWikiTurns()).toEqual([]);
-		expect(store.getCursor(`wiki-turn-heads:${opRef}`)).toBe(JSON.stringify([[repo, headBefore]]));
+		expect(store.getCursor(`wiki-turn-heads:${opRef}`)).toBeUndefined();
+	});
+
+	test("a dead turn's note is dated at dispatch, not at recovery across midnight", async () => {
+		const repo = makeRepo(repos);
+		const headBefore = git(repo, "rev-parse", "HEAD");
+		const dispatchAt = Date.parse("2026-11-30T01:00:00Z"); // 2026-11-30 10:00 KST
+		const recoverAt = Date.parse("2026-12-02T01:00:00Z"); // two days later
+		const restore = clock.now;
+		try {
+			clock.now = () => dispatchAt;
+			const { opRef } = await dispatchedTurn("m1", "커밋해줘", { finish: false });
+			seedHeads(opRef, repo, headBefore);
+			git(repo, "commit", "-q", "--allow-empty", "-m", "feat: 죽은 턴의 커밋");
+			clock.now = () => recoverAt;
+			const result = await recover(repo);
+			expect(result).toEqual({ answered: 0, interrupted: 1, continued: 0 });
+			const rows = store.listUnsentWikiTurns();
+			expect(rows).toHaveLength(1);
+			expect(rows[0]?.day).toBe("20261130");
+		} finally {
+			clock.now = restore;
+		}
+	});
+
+	test("a dead turn recovered the same day is dated that day", async () => {
+		const repo = makeRepo(repos);
+		const headBefore = git(repo, "rev-parse", "HEAD");
+		const dispatchAt = Date.parse("2026-11-30T01:00:00Z"); // 2026-11-30 10:00 KST
+		const restore = clock.now;
+		try {
+			clock.now = () => dispatchAt;
+			const { opRef } = await dispatchedTurn("m1", "커밋해줘", { finish: false });
+			seedHeads(opRef, repo, headBefore);
+			git(repo, "commit", "-q", "--allow-empty", "-m", "feat: 죽은 턴의 커밋");
+			const result = await recover(repo);
+			expect(result).toEqual({ answered: 0, interrupted: 1, continued: 0 });
+			const rows = store.listUnsentWikiTurns();
+			expect(rows).toHaveLength(1);
+			expect(rows[0]?.day).toBe("20261130");
+		} finally {
+			clock.now = restore;
+		}
+	});
+
+	test("a recovered answer with no commits still leaves a turn row", async () => {
+		const repo = makeRepo(repos);
+		const head = git(repo, "rev-parse", "HEAD");
+		const longText = `ECHO ${"가".repeat(400)}`;
+		const { opRef } = await dispatchedTurn("m1", longText, { finish: true });
+		seedHeads(opRef, repo, head);
+		const result = await recover(repo);
+		expect(result).toEqual({ answered: 1, interrupted: 0, continued: 0 });
+		const rows = store.listUnsentWikiTurns();
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toMatchObject({ repo: "", opRef });
+		expect(rows[0]?.conclusion).toBe(`ECHO ${longText}`);
 	});
 });
 

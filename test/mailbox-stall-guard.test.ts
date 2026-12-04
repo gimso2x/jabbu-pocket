@@ -42,11 +42,25 @@ import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fa
 
 class FakeClock {
 	t = 1_000_000;
+	m = 1_000_000;
 	now(): number {
 		return this.t;
 	}
+	/** Monotonic reading: production `performance.now()`; kept apart from wall `t` so tests can step one clock without the other (r50 F1). */
+	monoNow(): number {
+		return this.m;
+	}
 	advance(ms: number): void {
 		this.t += ms;
+		this.m += ms;
+	}
+	/** Wall-only step (NTP/VM jump): the monotonic clock does not follow. */
+	advanceWall(ms: number): void {
+		this.t += ms;
+	}
+	/** Monotonic-only step: real time passes while the wall clock stands still (backward jump). */
+	advanceMono(ms: number): void {
+		this.m += ms;
 	}
 }
 
@@ -761,6 +775,72 @@ describe("OriginRouter stall probe, event isolation, and long-turn progress", ()
 		await until(() => escalations.length === 1);
 		expect(escalations).toHaveLength(1);
 		expect(escalations[0]?.kind).toBe("notify");
+	});
+
+	test("r50 F1: a forward wall jump does not abort a healthy monitor turn; the monotonic clock still aborts a real stall", async () => {
+		const { eventId } = setupMonitor();
+		await until(() => lines.some((l) => l.includes("event=turn_start")));
+		const driver = drivers.at(-1);
+		if (!driver) throw new Error("missing driver");
+
+		// Wall jumps +25 min while only 1 min of real (monotonic) time passes: a healthy, streaming turn.
+		clock.advanceWall(25 * 60_000);
+		clock.advanceMono(60_000);
+		expect(router.sweepStalls()).toBe(0);
+		expect(lines.some((l) => l.includes("event=stall_alert"))).toBe(false);
+		expect(store.monitors.getEvent(eventId)?.stage).toBe("dispatched");
+		expect(driver.calls).not.toContain("abort");
+
+		// The same turn really does stall once the monotonic silence passes the abort threshold.
+		clock.advanceMono(MONITOR_STALL_ABORT_MS);
+		expect(router.sweepStalls()).toBe(1);
+		await until(() => store.monitors.getEvent(eventId)?.stage === "failed");
+		expect(driver.calls).toContain("abort");
+		expect(store.monitors.getEvent(eventId)?.error).toContain("stall_abort");
+	});
+
+	test("r50 F1: a backward wall jump does not suppress stall detection while the monotonic clock advances", async () => {
+		await router.route(msg("long job"));
+		await until(() => lines.some((l) => l.includes("event=turn_start")));
+
+		// Wall falls back 2 h; 2 min of real (monotonic) time passes with no event: the turn is silent.
+		clock.advanceWall(-2 * 60 * 60_000);
+		clock.advanceMono(STALL_MS + 1000);
+		expect(router.sweepStalls()).toBe(1);
+		expect(lines.some((l) => l.includes("event=stall_alert"))).toBe(true);
+	});
+
+	test("r50 F1: a wall jump during a real stall is not baked into accumulated silence", async () => {
+		const { eventId, origin } = setupMonitor();
+		await until(() => lines.some((l) => l.includes("event=turn_start")));
+		const mailbox = router.mailbox(origin);
+		const driver = drivers.at(-1);
+		const opRef = mailbox.turnOpRef;
+		if (!driver || !opRef) throw new Error("missing driver or opRef");
+
+		// A genuine 3 min silence stalls the turn.
+		clock.advance(3 * 60_000);
+		expect(router.sweepStalls()).toBe(1);
+
+		// Wall jumps +25 min (30 s of real time); a correlated event clears the stall.
+		clock.advanceWall(25 * 60_000);
+		clock.advanceMono(30_000);
+		driver.fire({ type: "tool_execution_end", opRef });
+		expect(lines.some((l) => l.includes("event=stall_cleared"))).toBe(true);
+		// `lastWorkAt` stays a wall stamp: the task sweeper reads it as wall time.
+		expect(mailbox.lastTurnWorkAt).toBe(clock.now());
+		const cleared = lines.find((l) => l.includes("event=stall_cleared"));
+		const silentMs = Number(/silentMs=(\d+)/.exec(cleared ?? "")?.[1] ?? Number.NaN);
+		expect(silentMs).toBeGreaterThanOrEqual(3 * 60_000);
+		expect(silentMs).toBeLessThan(10 * 60_000);
+
+		// 16 more monotonic minutes of silence: total 3.5 + 16 < 20 min abort threshold, so no abort —
+		// with the jumped 25 min baked in, the total would be 44 min and the turn would abort here.
+		clock.advanceMono(16 * 60_000);
+		expect(router.sweepStalls()).toBe(1);
+		expect(driver.calls).not.toContain("abort");
+		expect(store.monitors.getEvent(eventId)?.stage).toBe("dispatched");
+		expect(escalations).toEqual([]);
 	});
 });
 

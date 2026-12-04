@@ -53,6 +53,9 @@ describe("GateSweep disk_low for lane repos", () => {
 		const options = {
 			config: config as unknown as JabbuConfig,
 			gateSweepMs: 1000,
+			// The fake clock is wall and mono at once (r48 F1/F2): without this the sweep throttle would read
+			// the real performance.now() and a fake-clock advance would not re-evaluate the gates.
+			monoNow: () => now,
 			hostLoad: {
 				loadavg: () => [0, 0, 0],
 				cpuCount: () => 4,
