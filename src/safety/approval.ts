@@ -318,8 +318,9 @@ export class ApprovalBroker {
 	readonly #pending = new Map<string, Pending>();
 	readonly #choices = new Map<string, ChoicePending>();
 	readonly #heldInput = new Map<string, { text: string; opRef: string | undefined; at: number }>();
-	/** Withdrawn by `cancelForRestart` (final card keeps the restart text, not the abort/timeout one): cut approval ids, and cut choice dialogs for `settleCutWaits` to end. */
+	/** Withdrawn by `cancelForRestart` (final card keeps the restart text, not the abort/timeout one): cut approval ids, and cut choice dialogs for `settleCutWaits` to end. `#cutEpoch` is the cut generation: `settleCutWaits` bumps it, so an in-flight `cancelForRestart` stops cutting instead of adding to the cleared sets. */
 	readonly #cut = new Set<string>();
+	#cutEpoch = 0;
 	readonly #cutChoices = new Set<ChoicePending>();
 	/** Cards whose expiry rewrite failed: retried on later sweeps, dropped after ten tries. */
 	readonly #failedExpiry = new ExpiryRetryQueue();
@@ -360,6 +361,7 @@ export class ApprovalBroker {
 	async cancelForRestart(): Promise<number> {
 		const { store, log } = this.#options;
 		const now = this.#clock.now();
+		const epoch = this.#cutEpoch;
 		const portFor = (channel: string) => this.#port(channel);
 		const expireRow = (id: string): void => {
 			try {
@@ -370,26 +372,26 @@ export class ApprovalBroker {
 		};
 		const requests = [...this.#pending].filter(([, p]) => !p.isSettled());
 		for (const [approvalId, p] of requests) {
+			if (epoch !== this.#cutEpoch) break;
 			this.#cut.add(approvalId);
 			if (p.recorded) expireRow(approvalId);
-			const note = `${RESTART_CUT_CARD_TEXT} · ${this.#deadline.format(now)}`;
 			const message = {
-				text: `🔐 승인 요청\n${p.summary}\n${note}`,
+				text: `🔐 승인 요청\n${p.summary}\n${RESTART_CUT_CARD_TEXT} · ${this.#deadline.format(now)}`,
 				title: "🔐 승인 요청",
 				body: p.summary,
 				buttons: [],
-				buttonsNote: note,
+				buttonsNote: `${RESTART_CUT_CARD_TEXT} · ${this.#deadline.format(now)}`,
 			};
 			for (const ref of p.cards()) await cutCard(portFor, log, ref, message, RESTART_CUT_CARD_TEXT);
 			log.info("approval_cut", { id: approvalId });
 		}
 		const choices = [...this.#choices].filter(([, c]) => c.isOpen());
-		const choiceMessage = { text: RESTART_CUT_CARD_TEXT, buttons: [] };
 		for (const [key, choice] of choices) {
+			if (epoch !== this.#cutEpoch) break;
 			expireRow(key);
-			await cutCard(portFor, log, choice.card, choiceMessage, RESTART_CUT_CARD_TEXT);
-			this.#choices.delete(key);
 			this.#cutChoices.add(choice);
+			await cutCard(portFor, log, choice.card, { text: RESTART_CUT_CARD_TEXT, buttons: [] }, RESTART_CUT_CARD_TEXT);
+			this.#choices.delete(key);
 			log.info("approval_cut", { id: key });
 		}
 		return requests.length + choices.length;
@@ -397,6 +399,7 @@ export class ApprovalBroker {
 
 	/** A drain cancelled after a cut settles every cut wait still open as a timeout: its turn proceeds as denied at once (no 30-minute wait on a buttonless card) and the card shows the timeout line instead of the restart-cancelled text. Cut choice dialogs end the same way, so their waiting dialog returns promptly instead of parking until its own deadline. */
 	settleCutWaits(): void {
+		this.#cutEpoch += 1;
 		for (const approvalId of this.#cut) this.#pending.get(approvalId)?.settle("timeout");
 		this.#cut.clear();
 		for (const choice of this.#cutChoices) choice.end({ kind: "timeout" });
@@ -422,8 +425,7 @@ export class ApprovalBroker {
 	/** `채널·스레드 링크` text of the requesting conversation; without a thread link it is the channel alone. */
 	#whereOf(origin: ApprovalOrigin, threadUrl: string | undefined): string {
 		// A Discord DM id is a snowflake, so only the origin's kind tells it.
-		const dm = parseChatOrigin(origin.originKey)?.kind === "dm";
-		const label = dm ? "DM" : `<#${origin.channel}>`;
+		const label = parseChatOrigin(origin.originKey)?.kind === "dm" ? "DM" : `<#${origin.channel}>`;
 		return threadUrl === undefined ? label : `${label} · <${threadUrl}|스레드 보기>`;
 	}
 
