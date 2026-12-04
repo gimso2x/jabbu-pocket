@@ -190,16 +190,16 @@ export class PendingDispatchSweep {
 
 	/**
 	 * Counts one retry outcome on the oldest stuck row: it leaving pending (answered, dispatched, discarded) is
-	 * progress — the streak clears and a standing incident resolves — while a row still pending increments the
-	 * streak and, from `PENDING_ALERT_AFTER`, records an owner incident (a notice only on its first occurrence or
-	 * after the 24h repeat window).
+	 * progress — the streak clears and a standing incident resolves unconditionally: the streak is process memory,
+	 * the incident durable — while a row still pending increments the streak and, from `PENDING_ALERT_AFTER`,
+	 * records an owner incident (a notice only on its first occurrence or after the 24h repeat window).
 	 */
 	#settlePendingRetry(originKey: string, state: PendingRetryState): void {
 		const store = this.#ctx.store;
 		if (store === undefined) return;
 		const oldest = store.getInbound(state.oldestId);
 		if (oldest?.state !== "pending") {
-			if (state.failures > 0) store.resolveAlertIncidents(`dispatch:${originKey}`);
+			store.resolveAlertIncidents(`dispatch:${originKey}`);
 			if (this.#pendingRetries.get(originKey) === state) this.#pendingRetries.delete(originKey);
 			return;
 		}
