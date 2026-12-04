@@ -471,6 +471,68 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(sync(true).code).toBe(0);
 	});
 
+	test("a bank that gains a second .db after the first --init gets it on the next --init (r52 F6)", () => {
+		sync(true);
+		// The owner's bank gained a second store after the first init; the bot added a row to its own copy.
+		sqlite(join(source, "memories", "mnemopi", "banks", "b1", "extra.db"), "extra-1");
+		sqlite(join(target, "memories", "mnemopi", "banks", "b1", "mnemopi.db"), "bot-bank-1");
+		const { code, lines } = sync(true);
+		expect(code).toBeGreaterThan(0);
+		expect(lines).toContain("copied memories/mnemopi (banks=1)");
+		expect(rows(join(target, "memories", "mnemopi", "banks", "b1", "extra.db"))).toEqual(["extra-1"]);
+		// The existing bank db is untouched: the bot's row stays.
+		expect(rows(join(target, "memories", "mnemopi", "banks", "b1", "mnemopi.db"))).toEqual(["bank-1", "bot-bank-1"]);
+		expect(sync(true).code).toBe(0);
+		// And a valid second db is never recopied either: a bot row in it survives the next --init.
+		sqlite(join(target, "memories", "mnemopi", "banks", "b1", "extra.db"), "bot-extra-1");
+		expect(sync(true).code).toBe(0);
+		expect(rows(join(target, "memories", "mnemopi", "banks", "b1", "extra.db"))).toEqual(["extra-1", "bot-extra-1"]);
+	});
+
+	test("a symlinked source bank whose target is a real directory is followed on --init (r52 F7)", () => {
+		const elsewhere = join(root, "elsewhere-bank");
+		sqlite(join(elsewhere, "mnemopi.db"), "bank-2");
+		put(join(elsewhere, "notes.txt"), "bank notes\n");
+		symlinkSync(elsewhere, join(source, "memories", "mnemopi", "banks", "b2"));
+		const { code, lines } = sync(true);
+		expect(code).toBeGreaterThan(0);
+		expect(rows(join(target, "memories", "mnemopi", "banks", "b2", "mnemopi.db"))).toEqual(["bank-2"]);
+		expect(readFileSync(join(target, "memories", "mnemopi", "banks", "b2", "notes.txt"), "utf8")).toBe("bank notes\n");
+		expect(lines.some((l) => l.includes("skipped symlinked bank"))).toBe(false);
+	});
+
+	test("a symlinked source bank with no real directory target is warned about and skipped (r52 F7)", () => {
+		symlinkSync(join(root, "nowhere"), join(source, "memories", "mnemopi", "banks", "b2"));
+		const fileTarget = join(root, "file-bank.txt");
+		writeFileSync(fileTarget, "not a dir\n");
+		symlinkSync(fileTarget, join(source, "memories", "mnemopi", "banks", "b3"));
+		const { code, lines } = sync(true);
+		expect(code).toBeGreaterThan(0);
+		expect(lines.some((l) => l.startsWith("warn skipped symlinked bank b2"))).toBe(true);
+		expect(lines.some((l) => l.startsWith("warn skipped symlinked bank b3"))).toBe(true);
+		expect(existsSync(join(target, "memories", "mnemopi", "banks", "b2"))).toBe(false);
+		expect(existsSync(join(target, "memories", "mnemopi", "banks", "b3"))).toBe(false);
+		// The real bank still copies, and the warning repeats on a later sync instead of silently succeeding.
+		expect(rows(join(target, "memories", "mnemopi", "banks", "b1", "mnemopi.db"))).toEqual(["bank-1"]);
+		expect(sync(true).lines.some((l) => l.startsWith("warn skipped symlinked bank b2"))).toBe(true);
+	});
+
+	test("a destination db that fails validation with an I/O error fails the sync loudly instead of being overwritten (r52 F5)", () => {
+		sync(true);
+		// The destination main db is a directory: opening it as SQLite fails with SQLITE_IOERR, not corruption —
+		// the old code treated any non-locked failure as corrupt and vacuumed over it (which then failed at the
+		// rename instead). The directory is non-empty so dbValid's 0-byte check cannot swallow the open error:
+		// an empty directory reports size 0 on some filesystems.
+		const dstMain = join(target, "memories", "mnemopi", "mnemopi.db");
+		rmSync(dstMain);
+		mkdirSync(dstMain);
+		writeFileSync(join(dstMain, "keep.txt"), "keep\n");
+		expect(() => syncProfile({ source, target, userHome, init: true })).toThrow("disk I/O error");
+		expect(lstatSync(dstMain).isDirectory()).toBe(true);
+		expect(readFileSync(join(dstMain, "keep.txt"), "utf8")).toBe("keep\n");
+		expect(readdirSync(join(target, "memories", "mnemopi")).some((n) => n.includes(".tmp-"))).toBe(false);
+	});
+
 	test("a torn bank companion is re-copied on the next --init (r40 F4)", () => {
 		put(join(source, "memories", "mnemopi", "banks", "b1", "meta.json"), '{"bank":"b1"}\n');
 		sync(true);
