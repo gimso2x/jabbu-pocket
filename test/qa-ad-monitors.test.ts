@@ -15,6 +15,7 @@ import { makeHome, OWNER_DM, type TestHome } from "./helpers/bot-home";
 import { killSpawned, runCliCapture } from "./helpers/daemon-process";
 import { STALE_EXPORT } from "./helpers/monitor-export";
 import { isRoot } from "./helpers/privileges";
+import { writeExecScript } from "./helpers/write-exec-script";
 
 const cleanups: Array<() => void> = [];
 
@@ -48,13 +49,6 @@ function ledgerOf(h: TestHome) {
 	const ledger = openMonitorLedger(join(h.dir, "jabbu.db"));
 	cleanups.push(() => ledger.close());
 	return ledger;
-}
-
-function writeExecScript(dir: string, name: string, body: string): string {
-	const path = join(dir, name);
-	writeFileSync(path, body);
-	chmodSync(path, 0o755);
-	return path;
 }
 
 describe("qa-ad #5 & #6: export failed count and resilient stale cleanup", () => {
