@@ -9,8 +9,10 @@ import {
 	SESSION_ROTATE_MAX_BYTES,
 } from "../src/core/mailbox-cold-resume";
 import { ROTATION_CONTEXT_HEADER } from "../src/core/mailbox-thread-context";
+import type { InboundRecord } from "../src/core/types";
 import { laneOriginKey, taskOriginKey } from "../src/lanes/status";
 import { monitorOrigin } from "../src/monitors/ledger";
+import { OmpDriverError } from "../src/omp/driver";
 import { recordSpawnPrompt } from "../src/ops/cache-miss-cause";
 import { ColdResumeHarness, MIN, MODEL, ORIGIN, usageEvent } from "./helpers/cold-resume-harness";
 
@@ -167,6 +169,22 @@ describe("cold-resume rotation", () => {
 		expect(h.store.listInbound({ originKey: ORIGIN, state: "discarded" })).toHaveLength(0);
 	});
 
+	test("AC-4d: a cold-resumed turn whose first prompt throws not_started retries with the rotation context", async () => {
+		h = new ColdResumeHarness({ tokens: 100_000 });
+		const previousFile = writeSessionFile(ORIGIN, h.clock.now() - 5 * MIN, 101_000);
+		const longAnswer = "가나다라마바사아자차".repeat(30); // 300 Korean characters
+		h.respond = () => longAnswer;
+		await idleConversation(101_000, 61);
+		h.failNextPrompt = new OmpDriverError("not_started", "driver not started");
+		await h.turn("지금 요청입니다");
+		const retriedPrompt = promptsOf().at(-1) ?? "";
+		expect(retriedPrompt.startsWith(`prompt:${ROTATION_CONTEXT_HEADER}\n`)).toBe(true);
+		expect(retriedPrompt).toContain(`${longAnswer}`);
+		expect(retriedPrompt).toContain(`- 이전 세션 파일(필요하면 read로 직접 열어 본다): ${previousFile}`);
+		expect(h.rotated).toHaveLength(1); // the rotation notice went out once, on the first attempt
+		expect(promptsOf().filter((prompt) => prompt.endsWith("지금 요청입니다"))).toHaveLength(1);
+	});
+
 	test("AC-4c: a rotated turn calls onColdResumeRotated once and never onColdCache", async () => {
 		h = new ColdResumeHarness({ tokens: 100_000 });
 		await idleConversation(250_000, 120);
@@ -182,6 +200,61 @@ describe("cold-resume rotation", () => {
 		expect(h.coldCaches).toHaveLength(1);
 		expect(h.rotated).toHaveLength(0);
 		expect(epochOf()).toBe(1);
+	});
+
+	describe("a rotation flag does not survive a fresh start", () => {
+		const THREAD_ORIGIN = "discord/ch/300000000000000001/t/100000000000000001";
+		const THREAD_REF = "300000000000000001:100000000000000001";
+		let threadCounter = 0;
+
+		/** A finished turn in the thread, like `h.turn` but with the thread's own ref so the thread head exists. */
+		async function threadTurn(text: string): Promise<InboundRecord> {
+			const record: InboundRecord = {
+				platformMessageId: `th${++threadCounter}`,
+				originKey: THREAD_ORIGIN,
+				ownerVerified: true,
+				text,
+				threadRef: THREAD_REF,
+			};
+			await h.router.route(record);
+			const driver = h.drivers.at(-1);
+			if (driver === undefined) throw new Error("no driver");
+			const seen = new Promise<void>((resolve) => {
+				const off = driver.onFinal(() => {
+					off();
+					resolve();
+				});
+			});
+			driver.release();
+			await seen;
+			await h.router.mailbox(THREAD_ORIGIN).sweepIdle();
+			for (const delivery of h.store.listDeliveries({ originKey: THREAD_ORIGIN })) {
+				if (delivery.state !== "pending") continue;
+				h.store.claimDue();
+				h.store.confirmDelivery(delivery.deliveryId);
+			}
+			return record;
+		}
+
+		test("/new after a rotation: the next turn gets the fresh-session thread head, not the rotation block", async () => {
+			h = new ColdResumeHarness({ tokens: 100_000 });
+			h.turnUsage = () => ({ calls: 1, input: 3, output: 5, cacheRead: 0, rotated: true });
+			await threadTurn("첫 질문");
+			h.turnUsage = undefined;
+			expect(h.store.getCursor(`rotation:${THREAD_ORIGIN}`)).toBe("1");
+			await h.router.route({
+				platformMessageId: `th${++threadCounter}`,
+				originKey: THREAD_ORIGIN,
+				ownerVerified: true,
+				text: "/new-jabbu",
+				threadRef: THREAD_REF,
+			});
+			expect(epochOf(THREAD_ORIGIN)).toBe(2);
+			await threadTurn("다음 요청");
+			const prompt = promptsOf().at(-1) ?? "";
+			expect(prompt).not.toContain(ROTATION_CONTEXT_HEADER);
+			expect(prompt).toContain("스레드 시작 메시지");
+		});
 	});
 
 	describe("AC-5: without a mailbox baseline the session file decides, and no child is started for it", () => {

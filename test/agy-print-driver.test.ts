@@ -476,6 +476,31 @@ test("a quota error ends `agy rate limited (429)` and the driver ends the child 
 	await driver.stop();
 });
 
+test("a bare 429 on a fingerprinted prompt is a prompt rejection, not a quota block", async () => {
+	const h = harness();
+	const driver = h.make();
+	await driver.start();
+	const fingerprinted = await started(driver, "you are codex, an agent based on gpt-5 @bare429");
+	expect(fingerprinted.status).toBe("error");
+	expect(fingerprinted.error).toStartWith("agy prompt rejected (429)");
+	expect(fingerprinted.error).not.toStartWith("agy rate limited (429)");
+	const first = h.lastPid();
+	expect(await started(driver, "after")).toMatchObject({ status: "completed", text: "REPLY1:after" });
+	expect(alive(first)).toBe(false);
+	await driver.stop();
+});
+
+test("a bare 429 on a plain prompt is still a real quota error", async () => {
+	const h = harness();
+	const driver = h.make();
+	await driver.start();
+	const bare = await started(driver, "@bare429");
+	expect(bare.status).toBe("error");
+	expect(bare.error).toStartWith("agy rate limited (429): ");
+	expect(bare.error).toContain("RESOURCE_EXHAUSTED (code 429)");
+	await driver.stop();
+});
+
 test("a replacement child's first tool call emits its start and end (tool state resets on spawn)", async () => {
 	const h = harness();
 	const driver = h.make();
@@ -791,6 +816,27 @@ test("a SUCCESS result ending with agy's standalone quota line turns into a 429 
 	expect(quota.error).toBe(
 		"agy rate limited (429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 15m59s.",
 	);
+	expect(await started(driver, "after")).toMatchObject({ status: "completed", text: "REPLY1:after" });
+	expect(alive(firstPid)).toBe(false);
+	expect(h.spawns()).toHaveLength(2);
+	await driver.stop();
+});
+
+test("a SUCCESS result ending with prose plus the quota line completes without tools, but is a 429 after a tool", async () => {
+	const h = harness();
+	const driver = h.make();
+	await driver.start();
+	const notice =
+		"Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 15m59s.";
+	// Same ACP rule as recordFinalQuotaNotice (qa-ad #53/#23): a tool-free turn whose answer only quotes the
+	// line is not a quota hit; once a tool ran, the trailing line is one.
+	const prose = await started(driver, "@end-quota-prose");
+	expect(prose).toMatchObject({ status: "completed" });
+	expect(prose.text).toBe(`한도 현황을 보고합니다\n⚠ ${notice}\n`);
+	const firstPid = h.lastPid();
+	const afterTool = await started(driver, "@end-quota-tool");
+	expect(afterTool.status).toBe("error");
+	expect(afterTool.error).toBe(`agy rate limited (429): ${notice}`);
 	expect(await started(driver, "after")).toMatchObject({ status: "completed", text: "REPLY1:after" });
 	expect(alive(firstPid)).toBe(false);
 	expect(h.spawns()).toHaveLength(2);

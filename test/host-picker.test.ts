@@ -279,6 +279,37 @@ describe("remote-capacity probe & TTL cache", () => {
 		await Promise.all([p1, p2]);
 		expect(node2Calls).toBe(3);
 	});
+
+	test("simple runs count in activeWorkers until they end, surviving a re-probe past the TTL", async () => {
+		let now = NOW;
+		const run: ProcessRunner = async () => ({
+			code: 0,
+			stdout: probeStdout({ freeMemGiB: 20, workers: 1 }),
+			timedOut: false,
+		});
+		const cache = createRemoteProbeCache();
+		const entry = { ssh: "node2", workDir: "~/work" };
+		const first = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now });
+		expect(first.activeWorkers).toBe(1);
+
+		cache.noteSimpleStarted("node2");
+		cache.noteSimpleStarted("node2");
+		const reserved = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now + 5_000 });
+		expect(reserved.activeWorkers).toBe(3);
+
+		// A fresh probe past the TTL still counts the in-flight simple runs (the probe only sees task units).
+		now += 25_000;
+		const reprobed = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now });
+		expect(reprobed.activeWorkers).toBe(3);
+
+		cache.noteSimpleEnded("node2");
+		const oneLeft = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now + 5_000 });
+		expect(oneLeft.activeWorkers).toBe(2);
+		cache.noteSimpleEnded("node2");
+		cache.noteSimpleEnded("node2"); // ending twice never goes negative
+		const done = await cache.probeHost("node2", entry, { ttlMs: 20_000, run, now: () => now + 5_000 });
+		expect(done.activeWorkers).toBe(1);
+	});
 });
 
 describe("host-picker invariants", () => {

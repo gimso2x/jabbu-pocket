@@ -25,7 +25,9 @@ import type { SyncContext } from "./omp-sync-partial";
  * vacuum fails this (truncated pages, or a 0-byte file when the first write never landed), so the next `--init`
  * treats it as not initialised instead of keeping it forever. A successful vacuum never leaves a 0-byte file.
  * A db that stays locked past the `busy_timeout` is a live database, not a corrupt one: it counts as valid, so
- * a transient lock never triggers an overwrite of bot-side memories (r43 F4). */
+ * a transient lock never triggers an overwrite of bot-side memories (r43 F4). Only genuine corruption counts as
+ * invalid: any other validation failure (I/O error, read-only, disk full, unknown) throws, failing the sync
+ * loudly instead of letting `--init` overwrite a healthy profile db it merely failed to read (r52 F5). */
 function dbValid(path: string): boolean {
 	try {
 		if (statSync(path).size === 0) return false;
@@ -37,7 +39,10 @@ function dbValid(path: string): boolean {
 			db.close();
 		}
 	} catch (error) {
-		return classifyStorageError(error) === "locked";
+		const kind = classifyStorageError(error);
+		if (kind === "locked") return true;
+		if (kind === "corrupt") return false;
+		throw error;
 	}
 }
 
@@ -139,16 +144,37 @@ export function initMemory(source: string, target: string, ctx: SyncContext): vo
 	// A missing or corrupt destination counts as not initialised: a profile wedged by a failed copy recovers here.
 	const mainNeedsCopy = !existsSync(dstMain) || !dbValid(dstMain);
 	const banksDir = join(srcDir, "banks");
+	// A symlinked bank is followed when its target is a real directory, the way mirror() follows live links;
+	// any other symlink (broken, or pointing at a file) is warned about and skipped instead of being silently
+	// dropped from the list (r52 F7).
 	const banks = existsSync(banksDir)
-		? readdirSync(banksDir, { withFileTypes: true }).filter((entry) => entry.isDirectory())
+		? readdirSync(banksDir, { withFileTypes: true }).filter((entry) => {
+				if (entry.isDirectory()) return true;
+				if (!entry.isSymbolicLink()) return false;
+				let targetIsDir = false;
+				try {
+					targetIsDir = statSync(join(banksDir, entry.name)).isDirectory();
+				} catch {
+					targetIsDir = false;
+				}
+				if (!targetIsDir) ctx.result.warnings.push(`skipped symlinked bank ${entry.name}`);
+				return targetIsDir;
+			})
 		: [];
 	// A bank the profile has no usable db for yet: its directory may already exist from a partial copy, so the db
-	// file itself is the test, not the directory. A valid bank db is never overwritten. A bank whose db is valid
-	// but whose companion is torn is revisited too, so the companion is re-copied (see `companionDiffers`).
+	// files themselves are the test, not the directory. A bank is revisited when any of the source's `.db` files
+	// is missing or unusable in the destination — not just `mnemopi.db` — so a bank that gains a second db after
+	// the first `--init` still gets it copied (r52 F6). A valid bank db is never overwritten. A bank whose dbs
+	// are all valid but whose companion is torn is revisited too, so the companion is re-copied.
 	const newBanks = banks.filter((bank) => {
-		const dstBankDb = join(dstDir, "banks", bank.name, "mnemopi.db");
-		if (!existsSync(dstBankDb) || !dbValid(dstBankDb)) return true;
-		return companionDiffers(join(banksDir, bank.name), join(dstDir, "banks", bank.name));
+		const srcBankDir = join(banksDir, bank.name);
+		const dstBankDir = join(dstDir, "banks", bank.name);
+		for (const entry of readdirSync(srcBankDir, { withFileTypes: true })) {
+			if (!entry.isFile() || !entry.name.endsWith(".db")) continue;
+			const dstBankDb = join(dstBankDir, entry.name);
+			if (!existsSync(dstBankDb) || !dbValid(dstBankDb)) return true;
+		}
+		return companionDiffers(srcBankDir, dstBankDir);
 	});
 	if (!mainNeedsCopy && newBanks.length === 0) return;
 	// The `copied` line is recorded only after the copies succeed: a failed init's partial record must not claim

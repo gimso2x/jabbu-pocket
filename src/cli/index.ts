@@ -1,311 +1,36 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { ConfigError, defaultHomeDir, type JabbuConfig, loadConfig, timezoneOfHome } from "../config";
-import { escapeControl, runDoctor } from "../daemon/doctor";
-import { callDaemon, callDaemonWhenUp, IpcBadReply, IpcNoResponse } from "../daemon/ipc";
-import { staleDaemonDetail } from "../daemon/package-version";
-import { runDaemon } from "../daemon/run";
-import { frozenField, readStatusFromDb, renderStatusText, type StatusReport } from "../daemon/status";
-import { readVersion } from "../daemon/tools";
-import type { RunProcessResult } from "../dispatch/omp";
-import { dispatchEnv, herdrSshArgv, type ProcessRunner, realProcessRunner } from "../dispatch/omp";
+import { ConfigError, defaultHomeDir, loadConfig } from "../config";
+import { callDaemonWhenUp, IpcNoResponse } from "../daemon/ipc";
 import { isRecord } from "../omp/type-guards";
-import { readConfigText } from "../ops/apply";
-import { type BackupResult, DEFAULT_KEEP, runBackup } from "../ops/backup";
-import { BackupError } from "../ops/backup-error";
-import { clearFreeze, freezePath, readFreeze, writeFreeze } from "../ops/freeze";
-import { gateOptionsFromConfig } from "../ops/gates";
-import { OffsiteError, type OffsiteResult, runOffsite } from "../ops/offsite";
-import { testHostLoad, testStatfs } from "../ops/test-host-hooks";
-import { sshOmpCheckHost } from "../tasks/ssh-omp-runtime";
-import { applyCommand } from "./apply";
-import { briefCommand } from "./brief";
-import { checkBackupMigratesCommand } from "./check-backup-migrates";
-import { dashboardCommand } from "./dashboard";
-import { deliveriesCommand } from "./deliveries";
-import { drainCommand } from "./drain";
-import { evalCommand } from "./eval";
-import { type GatesCommandDeps, gatesCommand } from "./gates";
-import { gcCommand } from "./gc";
-import { commandHelp, USAGE } from "./help";
-import { loadConfigIfPresent } from "./home-config";
-import { initCommand } from "./init";
-import { lanesCommand } from "./lanes";
-import { joinLines, parseArgsReason, stripExtensionPath } from "./linear-text";
-import { monitorsCommand } from "./monitors";
-import { ompCommand } from "./omp";
-import { onboardingCommand } from "./onboarding";
-import { quotaCommand } from "./quota";
-import { reloadCommand } from "./reload";
-import { restoreCommand } from "./restore";
-import { skillmapCommand } from "./skillmap";
-import { skillsCommand } from "./skills";
-import { tasksCommand } from "./tasks";
-import { traceInputsCommand } from "./trace-inputs";
-import { unitsCommand } from "./units";
-import { uploadCommand } from "./upload";
+import type { doctorCommand as DoctorCommand } from "./doctor";
+import type { GatesCommandDeps } from "./gates";
+import { joinLines, parseArgsReason } from "./linear-text";
 
-/** ssh's own ConnectTimeout is 5 s; the whole check gets a little more. */
-const DISPATCH_HOST_CHECK_MS = 10_000;
+// Every command module is imported where its `case` runs: a short-lived call (`status`, `inject`, `tasks`) loads only
+// its own imports, not the daemon's and the dashboard's.
+
 /** How long `inject` keeps trying while no daemon listens (a restart takes up to about two minutes). */
 const INJECT_WAIT_MS = 180_000;
 
 /** This checkout (src/cli/index.ts → repo root): the daemon's code and any code rollback journal. */
 const REPO_DIR = resolve(import.meta.dir, "..", "..");
 
-/** The fields `renderStatusText` and `--json` readers rely on; a reply without them is not a status report. */
-function isStatusReport(value: unknown): value is StatusReport {
-	if (typeof value !== "object" || value === null) return false;
-	const report = value as Partial<Record<keyof StatusReport, unknown>>;
-	const isObject = (field: unknown): boolean => typeof field === "object" && field !== null;
-	return (
-		typeof report.ompVersion === "string" &&
-		typeof report.timezone === "string" &&
-		typeof report.daemonRunning === "boolean" &&
-		Array.isArray(report.origins) &&
-		[report.ledger, report.inbound, report.monitors].every(isObject) &&
-		Array.isArray(report.openGates)
-	);
-}
-
-function isStatusResponse(value: unknown): value is { ok: true; status: StatusReport } {
-	if (typeof value !== "object" || value === null) return false;
-	const res = value as { ok?: unknown; status?: unknown };
-	return res.ok === true && isStatusReport(res.status);
-}
-
-const firstLine = (text: string | undefined): string => escapeControl(text?.trim().split("\n")[0]?.trim() ?? "");
-
-const failReason = (result: RunProcessResult): string =>
-	result.timedOut ? "timed out" : firstLine(result.stderr) || firstLine(result.stdout) || `exit ${result.code}`;
-
-/**
- * Reach check per `dispatchHosts` entry, run together: one `ok`/`fail <ssh's first stderr line>` line each, in config
- * order, each followed by that host's herdr omp integration line.
- */
-async function checkDispatchHosts(config: JabbuConfig, run: ProcessRunner): Promise<string[]> {
-	const perHost = await Promise.all(
-		Object.entries(config.dispatchHosts ?? {}).map(async ([key, host]) => {
-			// config only warns about a control character in a host name; on a doctor line it must not start a new line.
-			const name = escapeControl(key);
-			const isSshOmp = host.runtime === "ssh-omp";
-			const [result, integration] = await Promise.all([
-				run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", host.ssh, "true"], {
-					timeoutMs: DISPATCH_HOST_CHECK_MS,
-					env: dispatchEnv(process.env),
-				}),
-				isSshOmp
-					? sshOmpCheckHost(host.ssh, host.ompBin ?? "omp", run, DISPATCH_HOST_CHECK_MS)
-					: checkHerdrIntegration(herdrSshArgv(host.ssh, host.herdrBin ?? "herdr", ["integration", "status"]), run),
-			]);
-			const label = isSshOmp ? "ssh-omp runtime" : "herdr omp integration";
-			const integrationLine = `${integration.ok ? "ok" : "fail"} ${label} on ${name}: ${integration.detail}`;
-			if (result.code === 0 && !result.timedOut)
-				return [`ok dispatch host ${name}: ssh ${escapeControl(host.ssh)}`, integrationLine];
-			const reason = failReason(result);
-			return [`fail dispatch host ${name}: ${reason} (warning only)`, integrationLine];
-		}),
-	);
-	return perHost.flat();
-}
-
-/**
- * `herdr integration status` (one `<agent>: <state> (…)` line per agent): the `omp:` line must say `current`, or the
- * agent_status herdr reports for omp workers (blocked, idle…) never changes. A miss is a warning: the detail ends in
- * the install command and `(warning only)`.
- */
-async function checkHerdrIntegration(cmd: string[], run: ProcessRunner): Promise<{ ok: boolean; detail: string }> {
-	const result = await run(cmd, { timeoutMs: DISPATCH_HOST_CHECK_MS, env: dispatchEnv(process.env) });
-	const fix = "— herdr integration install omp (warning only)";
-	if (result.code !== 0 || result.timedOut) {
-		const reason = failReason(result);
-		return { ok: false, detail: `integration status failed: ${reason} ${fix}` };
-	}
-	const omp = result.stdout
-		.split("\n")
-		.map((line) => line.trim())
-		.find((line) => line.startsWith("omp:"));
-	if (omp === undefined) return { ok: false, detail: `no omp line ${fix}` };
-	const summary = escapeControl(stripExtensionPath(omp));
-	return /^omp:\s*current\b/.test(omp) ? { ok: true, detail: summary } : { ok: false, detail: `${summary} ${fix}` };
-}
-
-/** Local herdr (config `herdr` on): `<bin> --version` must answer; the line carries its first output line or why not. */
-async function checkLocalHerdr(herdr: { bin?: string }, run: ProcessRunner): Promise<{ ok: boolean; line: string }> {
-	const bin = herdr.bin ?? "herdr";
-	const result = await run([bin, "--version"], { timeoutMs: DISPATCH_HOST_CHECK_MS, env: dispatchEnv(process.env) });
-	if (result.code === 0 && !result.timedOut)
-		return { ok: true, line: `ok herdr: ${escapeControl(bin)} ${firstLine(result.stdout)}`.trim() };
-	const reason = failReason(result);
-	return { ok: false, line: `fail herdr: ${escapeControl(bin)} ${reason}` };
-}
-
-/** `jabbu-pocket doctor`: runs doctor checks, local/remote herdr status, and dispatchHost reachability (host lines warn only). */
-export async function doctorCommand(
-	homeDir: string,
-	write: (line: string) => void,
-	deps: { doctor?: typeof runDoctor; run?: ProcessRunner } = {},
-): Promise<number> {
-	const code = await (deps.doctor ?? runDoctor)(homeDir, write, REPO_DIR);
-	let config: JabbuConfig | undefined;
-	try {
-		// runDoctor already reports a broken token file; reading it again here would end the herdr and dispatch checks.
-		config = loadConfigIfPresent(homeDir, { checkTokens: false });
-	} catch {
-		return code;
-	}
-	if (config === undefined) return code;
-	const run = deps.run ?? realProcessRunner;
-	let exit = code;
-	if (config.herdr !== undefined) {
-		const herdr = await checkLocalHerdr(config.herdr, run);
-		write(herdr.line);
-		if (!herdr.ok && exit === 0) exit = 1;
-		const integration = await checkHerdrIntegration([config.herdr.bin ?? "herdr", "integration", "status"], run);
-		write(`${integration.ok ? "ok" : "fail"} herdr omp integration: ${integration.detail}`);
-	}
-	for (const line of await checkDispatchHosts(config, run)) write(line);
-	return exit;
-}
-
-/** Runs the off-site copy and prints its lines; 0 on success, 4 on any off-site failure. */
-async function offsiteRun(config: JabbuConfig, homeDir: string, json: boolean): Promise<number> {
-	if (config.offsite === undefined) {
-		process.stderr.write("offsite: config.json has no offsite {ssh, remoteDir} section\n");
-		return 2;
-	}
-	let result: OffsiteResult;
-	try {
-		result = await runOffsite({ homeDir, target: config.offsite });
-	} catch (error) {
-		if (error instanceof OffsiteError) {
-			process.stderr.write(`offsite failed: ${error.message}\n`);
-			return 4;
-		}
-		throw error;
-	}
-	if (json) {
-		process.stdout.write(`${JSON.stringify({ ok: true, ...result })}\n`);
-		return 0;
-	}
-	for (const file of result.files)
-		process.stdout.write(`offsite ${file.status} file=${file.name} sha256=${file.sha256}\n`);
-	for (const name of result.removed) process.stdout.write(`offsite pruned file=${name}\n`);
-	process.stdout.write(
-		`offsite_done files=${result.files.length} removed=${result.removed.length} stamp=${result.stamp}\n`,
-	);
-	return 0;
-}
-
-async function backupCommand(args: string[], homeDir: string): Promise<number> {
-	const { values } = parseArgs({ args, options: { keep: { type: "string" }, "max-bundle-bytes": { type: "string" } } });
-	let keep = DEFAULT_KEEP;
-	if (values.keep !== undefined) {
-		keep = /^\d+$/.test(values.keep) ? Number(values.keep) : Number.NaN;
-		if (!Number.isSafeInteger(keep)) {
-			process.stderr.write("backup: --keep must be a non-negative integer\n");
-			return 2;
-		}
-	}
-	let flagBytes: number | undefined;
-	if (values["max-bundle-bytes"] !== undefined) {
-		const raw = values["max-bundle-bytes"];
-		const parsed = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
-		if (!Number.isSafeInteger(parsed) || parsed < 1) {
-			process.stderr.write("backup: --max-bundle-bytes must be a positive integer\n");
-			return 2;
-		}
-		flagBytes = parsed;
-	}
-	// The operator lever for homes whose sessions outgrew the 512MB default: config sets it, the flag overrides.
-	const config = loadConfigIfPresent(homeDir, { checkTokens: false });
-	const maxBundleBytes = flagBytes ?? config?.maxBundleBytes;
-	let result: BackupResult;
-	try {
-		result = runBackup({ homeDir, keep, ...(maxBundleBytes === undefined ? {} : { maxBundleBytes }) });
-	} catch (error) {
-		if (error instanceof BackupError) {
-			process.stderr.write(`backup failed: ${error.message}\n`);
-			return 1;
-		}
-		throw error;
-	}
-	for (const path of result.removed) process.stdout.write(`backup pruned path=${path}\n`);
-	process.stdout.write(
-		`backup written file=${result.file} bytes=${result.bytes} sha256=${result.sha256} integrity=ok\n`,
-	);
-	if (result.bundle !== undefined)
-		process.stdout.write(
-			`backup bundle file=${result.bundle} bytes=${result.bundleBytes} sha256=${result.bundleSha256}\n`,
-		);
-	process.stdout.write(
-		`backup_done kept=${result.kept.length} removed=${result.removed.length} stamp=${result.stamp}\n`,
-	);
-	return config?.offsite === undefined ? 0 : offsiteRun(config, homeDir, false);
+/** `jabbu-pocket doctor` (./doctor): kept here for its importers, loaded on first use. */
+export async function doctorCommand(...args: Parameters<typeof DoctorCommand>): Promise<number> {
+	return (await import("./doctor")).doctorCommand(...args);
 }
 
 /** The `JABBU_TEST_HOOKS=1` host readers as gates and status deps; none in production. */
-function hostLoadDeps(env: Record<string, string | undefined>): GatesCommandDeps {
+async function hostLoadDeps(env: Record<string, string | undefined>): Promise<GatesCommandDeps> {
+	const { testHostLoad, testStatfs } = await import("../ops/test-host-hooks");
 	const [hostLoad, statfs] = [testHostLoad(env), testStatfs(env)];
 	return { ...(hostLoad === undefined ? {} : { hostLoad }), ...(statfs === undefined ? {} : { statfs }) };
 }
 
-async function statusCommand(
-	args: string[],
-	homeDir: string,
-	deps: Pick<GatesCommandDeps, "hostLoad" | "statfs"> = {},
-): Promise<number> {
-	const { values } = parseArgs({ args, options: { json: { type: "boolean" } } });
-	const socketPath = join(homeDir, "jabbu.sock");
-	// No daemon answering: fall back to the database file. A timeout is not "down": the socket connected but no answer came.
-	const response = await callDaemon(socketPath, { op: "status" }, 10_000).catch((error) => {
-		// A bad reply means the daemon answered with garbage, not that it was slow; the timeout keeps its pinned wording.
-		if (error instanceof IpcNoResponse)
-			process.stderr.write(
-				`status: ${error instanceof IpcBadReply ? "daemon answered, but the reply was not usable JSON" : `daemon did not answer ${error.message.startsWith("ipc timeout after ") ? "within 10s" : `(${error.message})`}`}; showing the database${error instanceof IpcBadReply ? "" : ", it may still be running"}\n`,
-			);
-		return undefined;
-	});
-	let report = isStatusResponse(response) ? response.status : undefined;
-	// A daemon older (or newer) than this checkout may not know the ops this CLI sends; say so before the report.
-	const stale = staleDaemonDetail(report?.head, report?.version);
-	if (stale !== undefined) process.stderr.write(`status: daemon ${stale} — restart the daemon after pulling\n`);
-	// Socket answered with a non-status reply: broken daemon/socket, not down; fall back to DB.
-	if (response !== undefined && report === undefined)
-		process.stderr.write("status: daemon answered a malformed status report; showing the database instead\n");
-	if (!report) {
-		const dbPath = join(homeDir, "jabbu.db");
-		if (!existsSync(dbPath)) {
-			process.stderr.write(`status: no daemon at ${socketPath} and no database at ${dbPath}\n`);
-			// A home before its first boot can still be frozen: the freeze is a file, not a ledger row.
-			const { frozen } = frozenField(homeDir);
-			if (values.json === true) process.stdout.write(`${JSON.stringify({ frozen })}\n`);
-			else if (frozen !== undefined) {
-				process.stdout.write(
-					`FROZEN · ${frozen.since} · ${frozen.by}${frozen.reason === "" ? "" : ` · ${frozen.reason}`}\n`,
-				);
-			}
-			return 1;
-		}
-		// The database is the report; a db-only (recovery) home or broken token files must not hide it.
-		let config: ReturnType<typeof loadConfigIfPresent>;
-		try {
-			config = loadConfigIfPresent(homeDir, { checkTokens: false });
-		} catch (error) {
-			// A broken config.json hides nothing the ledger can say; `doctor` names the same cause.
-			process.stderr.write(`status: config unreadable, version and gate settings unknown: ${String(error)}\n`);
-			config = undefined;
-		}
-		const ompVersion = config === undefined ? "unknown" : await readVersion([config.ompExecutable, "--version"]);
-		const timezone = config?.timezone ?? timezoneOfHome(homeDir);
-		report = readStatusFromDb(dbPath, ompVersion, timezone, gateOptionsFromConfig(config), deps.hostLoad, deps.statfs);
-	}
-	process.stdout.write(`${values.json ? JSON.stringify(report) : renderStatusText(report)}\n`);
-	return 0;
-}
-
-function freezeCommand(args: string[], homeDir: string): number {
+async function freezeCommand(args: string[], homeDir: string): Promise<number> {
+	const { writeFreeze } = await import("../ops/freeze");
 	const { values } = parseArgs({ args, options: { reason: { type: "string" } } });
 	if (!existsSync(homeDir) || !statSync(homeDir).isDirectory()) {
 		process.stderr.write(`freeze: no home at ${homeDir} (not a directory)\n`);
@@ -322,7 +47,8 @@ function freezeCommand(args: string[], homeDir: string): number {
 	return 0;
 }
 
-function unfreezeCommand(args: string[], homeDir: string): number {
+async function unfreezeCommand(args: string[], homeDir: string): Promise<number> {
+	const { clearFreeze, freezePath, readFreeze } = await import("../ops/freeze");
 	if (parseArgs({ args, options: {}, allowPositionals: true }).positionals.length > 0) {
 		process.stderr.write("usage: jabbu-pocket unfreeze\n");
 		return 2;
@@ -352,7 +78,7 @@ async function injectCommand(args: string[], homeDir: string): Promise<number> {
 		},
 	});
 	if (!values["as-owner"] || values.origin === undefined || values.text === undefined) {
-		process.stderr.write(`inject needs --origin, --as-owner and --text\n${USAGE}`);
+		process.stderr.write(`inject needs --origin, --as-owner and --text\n${(await import("./help")).USAGE}`);
 		return 2;
 	}
 	// The daemon posts its marker before it judges the text: a blank text would leave an empty marker behind.
@@ -417,7 +143,11 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 	const [command, ...rest] = argv;
 	try {
 		const homeDir = resolve(defaultHomeDir(env));
-		const help = commandHelp(command, rest);
+		// `<command> --help` (exactly that one argument) is the only shape `commandHelp` answers.
+		const help =
+			command !== undefined && rest.length === 1 && rest[0] === "--help"
+				? (await import("./help")).commandHelp(command, rest)
+				: undefined;
 		if (help !== undefined) {
 			process.stdout.write(help);
 			return 0;
@@ -428,71 +158,78 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 			parseArgs({ args: rest, options: {} });
 		switch (command) {
 			case "init":
-				return initCommand(rest, env);
+				return (await import("./init")).initCommand(rest, env);
 			case "units":
-				return unitsCommand(rest, env);
+				return (await import("./units")).unitsCommand(rest, env);
 			case "daemon": {
 				// Read right before loadConfig validates it: only this text may become config.json.last-good at ready.
+				const [{ readConfigText }, { runDaemon }] = await Promise.all([
+					import("../ops/apply"),
+					import("../daemon/run"),
+				]);
 				const bootConfigText = readConfigText(homeDir);
 				return await runDaemon(loadConfig(homeDir), env, bootConfigText);
 			}
 			case "status":
-				return await statusCommand(rest, homeDir, hostLoadDeps(env));
+				return await (await import("./status")).statusCommand(rest, homeDir, {
+					...(await hostLoadDeps(env)),
+					...(await import("../ops/test-host-hooks")).testStatusIpc(env),
+				});
 			case "doctor":
 				return await doctorCommand(homeDir, (line) => process.stdout.write(`${line}\n`));
 			case "gc":
-				return gcCommand(rest, homeDir);
+				return (await import("./gc")).gcCommand(rest, homeDir);
 			case "backup":
-				return await backupCommand(rest, homeDir);
+				return await (await import("./backup")).backupCommand(rest, homeDir);
 			case "check-backup-migrates":
-				return checkBackupMigratesCommand(rest);
+				return (await import("./check-backup-migrates")).checkBackupMigratesCommand(rest);
 			case "freeze":
-				return freezeCommand(rest, homeDir);
+				return await freezeCommand(rest, homeDir);
 			case "unfreeze":
-				return unfreezeCommand(rest, homeDir);
+				return await unfreezeCommand(rest, homeDir);
 			case "gates":
-				return gatesCommand(rest, homeDir, hostLoadDeps(env));
+				return (await import("./gates")).gatesCommand(rest, homeDir, await hostLoadDeps(env));
 			case "inject":
 				return await injectCommand(rest, homeDir);
 			case "upload":
-				return await uploadCommand(rest, homeDir);
+				return await (await import("./upload")).uploadCommand(rest, homeDir);
 			case "onboarding":
-				return onboardingCommand(rest, homeDir);
+				return (await import("./onboarding")).onboardingCommand(rest, homeDir);
 			case "drain":
-				return await drainCommand(rest, homeDir);
+				return await (await import("./drain")).drainCommand(rest, homeDir);
 			case "deliveries":
-				return deliveriesCommand(rest, homeDir);
+				return (await import("./deliveries")).deliveriesCommand(rest, homeDir);
 			case "apply":
-				return await applyCommand(rest, homeDir, env);
+				return await (await import("./apply")).applyCommand(rest, homeDir, env);
 			case "omp":
-				return await ompCommand(rest, homeDir, env);
+				return await (await import("./omp")).ompCommand(rest, homeDir, env);
 			case "quota":
-				return quotaCommand(rest, homeDir);
+				return (await import("./quota")).quotaCommand(rest, homeDir);
 			case "restore":
-				return await restoreCommand(rest, homeDir);
+				return await (await import("./restore")).restoreCommand(rest, homeDir);
 			case "reload":
-				return await reloadCommand(homeDir);
+				return await (await import("./reload")).reloadCommand(homeDir);
 			case "monitors":
-				return await monitorsCommand(rest, homeDir);
+				return await (await import("./monitors")).monitorsCommand(rest, homeDir);
 			case "tasks":
-				return await tasksCommand(rest, homeDir);
+				return await (await import("./tasks")).tasksCommand(rest, homeDir);
 			case "lanes":
-				return await lanesCommand(rest, homeDir);
+				return await (await import("./lanes")).lanesCommand(rest, homeDir);
 			case "skills":
-				return skillsCommand(rest, env);
+				return (await import("./skills")).skillsCommand(rest, env);
 			case "skillmap":
-				return skillmapCommand(rest, homeDir);
+				return (await import("./skillmap")).skillmapCommand(rest, homeDir);
 			case "brief":
-				return briefCommand(rest, homeDir, hostLoadDeps(env));
+				return (await import("./brief")).briefCommand(rest, homeDir, await hostLoadDeps(env));
 			case "eval":
-				return await evalCommand(rest, homeDir, env);
+				return await (await import("./eval")).evalCommand(rest, homeDir, env);
 			case "dashboard":
-				return await dashboardCommand(rest, homeDir);
+				return await (await import("./dashboard")).dashboardCommand(rest, homeDir);
 			case "trace-inputs":
-				return traceInputsCommand(rest, homeDir, env);
+				return (await import("./trace-inputs")).traceInputsCommand(rest, homeDir, env);
 			default:
 				if ((command === "version" || command === "--version") && rest.length === 0) return versionCommand();
-				process.stderr.write(USAGE);
+				process.stderr.write((await import("./help")).USAGE);
 				return command === undefined || ((command === "--help" || command === "help") && rest.length === 0) ? 0 : 2;
 		}
 	} catch (error) {

@@ -42,5 +42,11 @@ export const CHAT_STREAM_SCRIPT = `
       renderAllMessages(hitMain, hitThread);
       void refreshConversations();
     });
+    es.addEventListener("reset", () => {
+      // The ledger's watermark regressed (a backup restore replaced jabbu.db while the stream was
+      // open): the rendered rows are pre-restore and the stream cursors point past the ledger.
+      // Re-fetch from after=0 and re-open the stream with fresh cursors.
+      if (activeConv) void selectConversation(activeConv, false);
+    });
   };
 `;

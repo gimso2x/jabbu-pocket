@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
+import { JumpGuardedClock } from "../ops/heartbeat-clock";
 import { redact } from "../redact";
 import { countIncident, resolveIncidents } from "../store/incidents";
 import { checkSchemaVersion } from "../store/schema-version";
@@ -56,6 +57,8 @@ export type EventStage =
 
 export interface MonitorClock {
 	now(): number;
+	/** Monotonic reading paired with `now` (the daemon clock wires `performance.now()`; fake clocks in tests). */
+	monoNow?: () => number;
 }
 
 export type ScriptState = "met" | "unmet";
@@ -298,6 +301,7 @@ const toEvent = (r: EventSql): MonitorEventRow => ({
 const OWING = "('admitted','dispatched','failed')";
 const HEAD_STAGE_SQL = `SELECT stage FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING} ORDER BY event_id LIMIT 1`;
 const PENDING_COUNT_SQL = `SELECT COUNT(*) AS n FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING}`;
+const DISPATCHABLE_SQL = `SELECT * FROM monitor_events e WHERE stage IN ${OWING} AND event_id = (SELECT MIN(event_id) FROM monitor_events WHERE monitor_id = e.monitor_id AND stage IN ${OWING}) ORDER BY event_id`;
 
 /** The next time `row` can fire, or `null` (disabled, finished one-shot, no match, past the `Date` range). */
 export function nextFireOf(row: MonitorRow): number | null {
@@ -396,6 +400,7 @@ export interface SettleAnswer {
 export class MonitorLedger {
 	readonly #db: Database;
 	readonly #clock: MonitorClock;
+	#guard = new JumpGuardedClock(); // jump-guarded effective now for the backoff gate (r50 F3b)
 	readonly #redact: (text: string) => string;
 	readonly #listeners = new Set<(event: MonitorEventRow) => void>();
 	readonly #cronCache = new Map<string, CronSchedule>();
@@ -670,17 +675,13 @@ export class MonitorLedger {
 			const suppressReason =
 				input.suppressReason ?? (unchanged ? `no_change:${(input.hash ?? "").slice(0, 8)}` : undefined);
 			// The hash persists with the state before calling the agent: an agent failure never repeats one change.
-			this.#db
-				.query("UPDATE monitors SET last_script_state = ?, last_output_hash = ? WHERE id = ?")
-				.run(
-					input.outcome,
-					input.outcome === "met"
-						? (input.hash ?? monitor.lastOutputHash)
-						: input.outcome === "unmet"
-							? null
-							: monitor.lastOutputHash,
-					monitor.id,
-				);
+			this.#db.query("UPDATE monitors SET last_script_state = ?, last_output_hash = ? WHERE id = ?").run(
+				input.outcome,
+				// met keeps its hash (or the previous one), unmet clears it, error keeps the previous one.
+				(input.outcome === "met" ? input.hash : undefined) ??
+					(input.outcome === "unmet" ? null : monitor.lastOutputHash),
+				monitor.id,
+			);
 			if (input.outcome !== "met" || (fire === "edge" && monitor.lastScriptState === "met")) return undefined;
 			const claim = this.claimSlot({
 				monitorId: monitor.id,
@@ -819,13 +820,12 @@ export class MonitorLedger {
 	 * whose backoff has passed. A running or backing-off head holds back everything behind it (queue order).
 	 */
 	dispatchable(now: number): MonitorEventRow[] {
-		const heads = this.#db
-			.query(
-				`SELECT * FROM monitor_events e WHERE stage IN ${OWING} AND event_id = (SELECT MIN(event_id) FROM monitor_events WHERE monitor_id = e.monitor_id AND stage IN ${OWING}) ORDER BY event_id`,
-			)
-			.all() as EventSql[];
+		const heads = this.#db.query(DISPATCHABLE_SQL).all() as EventSql[];
+		// A failed event retries only once its backoff has passed in jump-guarded time: a forward wall step must not
+		// end the backoff early, and a backward step must not extend it (r50 F3b). The persisted `nextAttemptAt` stays wall.
+		const { effective } = this.#guard.guard(now, this.#clock);
 		const isDue = (e: MonitorEventRow) =>
-			e.stage === "admitted" || (e.stage === "failed" && (e.nextAttemptAt ?? 0) <= now);
+			e.stage === "admitted" || (e.stage === "failed" && (e.nextAttemptAt ?? 0) <= effective);
 		return heads.map(toEvent).filter(isDue);
 	}
 

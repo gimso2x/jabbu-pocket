@@ -21,7 +21,7 @@ export function fenced(body: string): string {
  * A context block with everything after its head line (and the injection warning line in front of it) fenced. The head
  * lines stay outside, where the trace view (`splitTurnPrompt`) finds them. A one-line block stays as it is.
  */
-function fencedBlock(block: string): string {
+export function fencedBlock(block: string): string {
 	const lines = block.split("\n");
 	const headLines = lines[0]?.startsWith(INJECTION_WARNING_HEAD) ? 2 : 1;
 	const body = lines.slice(headLines).join("\n");

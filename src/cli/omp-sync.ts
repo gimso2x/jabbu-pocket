@@ -2,10 +2,20 @@
  * `jabbu-pocket omp sync`: the profile-sync half of the omp CLI (split out of `omp.ts`, which keeps
  * trial/status/command). Mirrors the owner's agent dir into the bot profile.
  */
-import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../ops/atomic-write";
 import { readStampFields } from "../ops/stamp";
 import { withSkillLock } from "../review/skill-io";
@@ -95,14 +105,19 @@ function snapshotProfileSkill(dst: string, rel: string, ctx: SyncContext): boole
  * is skipped, so a later sync can retry once the cause is fixed.
  */
 function mirrorSkill(src: string, dst: string, rel: string, ctx: SyncContext, snapshot: boolean): void {
-	if (snapshot && !ctx.dryRun && !snapshotProfileSkill(dst, rel, ctx)) return;
+	// Only a real profile directory has a SKILL.md to snapshot: a plain-file or symlinked entry has none, so
+	// skipping the snapshot and letting mirror() replace it is the repair, not a backup failure (r52 F4).
+	if (snapshot && !ctx.dryRun && lstatOrUndefined(dst)?.isDirectory() === true && !snapshotProfileSkill(dst, rel, ctx))
+		return;
 	// Companion-only changes (SKILL.md untouched) still mirror fully, including owner deletions; preservation
 	// applies only where the snapshot cannot restore a bot-side file.
 	const preserveProfileOnly = snapshot && !ctx.dryRun;
 	// Without a snapshot the mirror deletes every destination-only entry, and the mirror cannot tell a bot-created
-	// file from an owner-deleted one: stash them first, so the deletion stays reversible. When the stash cannot be
-	// taken the mirror is skipped, like a failed snapshot.
-	if (!preserveProfileOnly && !ctx.dryRun && !stashDeletedProfileOnly(src, dst, rel, ctx)) return;
+	// file from an owner-deleted one: stash them first, so the deletion stays reversible. With a snapshot the
+	// mirror preserves destination-only entries, but it still deletes type-changed ones (a directory where the
+	// source now has a file, or the other way round), so the stash runs there too, for those entries only (r52 F1).
+	// When the stash cannot be taken the mirror is skipped, like a failed snapshot.
+	if (!ctx.dryRun && !stashDeletedProfileOnly(src, dst, rel, ctx, { includeDstOnly: !preserveProfileOnly })) return;
 	mirror(src, dst, rel, ctx, (child, inSrc) => child === SKILL_REVISIONS_DIR || (preserveProfileOnly && !inSrc));
 }
 
@@ -198,9 +213,21 @@ export function syncProfile(input: {
 	}
 }
 
+/** Whether `inner` is `outer` itself or sits inside it (a trailing separator on `outer` is tolerated). */
+function isSameOrInside(inner: string, outer: string): boolean {
+	return inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : `${outer}${sep}`);
+}
+
 /** The body of `syncProfile`, split out so the wrapper can attach the partial result to any throw. */
 function syncProfileInto(ctx: SyncContext, input: Parameters<typeof syncProfile>[0]): SyncResult {
 	const { source, target } = input;
+	// Refuse a source that is the target, contains it, or sits inside it, before anything is written: with the
+	// same directory the login-link loop below would delete the owner's agent.db and symlink it to itself, and
+	// a target inside the source would make mirror() recurse into its own output (r52 F8).
+	if (isSameOrInside(resolve(source), resolve(target)) || isSameOrInside(resolve(target), resolve(source)))
+		throw new Error(
+			`source agent dir ${source} and profile agent dir ${target} must not be the same or contain each other`,
+		);
 	if (!existsSync(source)) throw new Error(`source agent dir ${source} does not exist`);
 	assertRealDir(target);
 	// A dry run lists every change the real sync would apply, so it does not stop at the missing target: the
@@ -233,10 +260,28 @@ function syncProfileInto(ctx: SyncContext, input: Parameters<typeof syncProfile>
 		const want = join(source, name);
 		const d = lstatOrUndefined(link);
 		if (d?.isSymbolicLink() && readLink(link) === want) continue;
+		// A real directory at the login path is never the login store: refuse it with a warning instead of
+		// recursively deleting it (r52 F3).
+		if (d?.isDirectory()) {
+			ctx.result.warnings.push(`${name} is a directory, refusing to replace it with a login link`);
+			continue;
+		}
+		if (ctx.dryRun) {
+			ctx.result.changed.push(`linked ${name} -> ${want}`);
+			continue;
+		}
+		// Atomic like copyBankFile/vacuumInto: stage the link at a UUID temp name and rename it into place, so
+		// a kill or a failed create in the gap never leaves the profile with no login link at all. The `linked`
+		// line is recorded only after the rename succeeds.
+		const tmp = `${link}.tmp-${randomUUID()}`;
+		try {
+			symlinkSync(want, tmp);
+			renameSync(tmp, link); // atomic-ok: symlink swap (tmp+rename) — writeFileAtomic writes file bytes, it cannot stage a symlink
+		} catch (error) {
+			rmSync(tmp, { force: true });
+			throw error;
+		}
 		ctx.result.changed.push(`linked ${name} -> ${want}`);
-		if (ctx.dryRun) continue;
-		if (d !== undefined) rmSync(link, { recursive: true, force: true });
-		symlinkSync(want, link);
 	}
 
 	syncManagedSkills(source, target, input.init === true, ctx);

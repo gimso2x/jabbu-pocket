@@ -27,6 +27,11 @@ describe("web chat session expiry", () => {
 		expect(CHAT_STREAM_SCRIPT).toContain("if (sessionExpired) { es?.close(); return; }");
 	});
 
+	test("a reset event re-fetches the conversation from after=0 (r52 F3)", () => {
+		expect(CHAT_STREAM_SCRIPT).toContain('es.addEventListener("reset", () => {');
+		expect(CHAT_STREAM_SCRIPT).toContain("void selectConversation(activeConv, false);");
+	});
+
 	test("a CSRF mismatch refreshes the token once and retries the POST a single time", () => {
 		expect(CHAT_SCRIPT).toContain('if (res.status === 403 && data.error === "csrf_mismatch" && !retried) {');
 		expect(CHAT_SCRIPT).toContain('await apiGet("api/web/conversations?" + botQs());');

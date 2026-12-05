@@ -45,6 +45,9 @@ export interface RemoteProbeCache {
 		opts?: RemoteProbeOptions,
 	): Promise<Map<string, RemoteHostProbe>>;
 	noteWorkerStarted(host: string): void;
+	/** Optimistic reservation for a simple (`omp -p`) run: counted in `activeWorkers` until `noteSimpleEnded`. */
+	noteSimpleStarted(host: string): void;
+	noteSimpleEnded(host: string): void;
 	clear(): void;
 }
 
@@ -203,6 +206,15 @@ export async function probeRemoteHost(
 export function createRemoteProbeCache(): RemoteProbeCache {
 	const cached = new Map<string, { ssh: string; workDir: string | undefined; probe: RemoteHostProbe }>();
 	const inflight = new Map<string, Promise<RemoteHostProbe>>();
+	/** Simple (`omp -p`) runs in flight per host: the probe only counts `jabbu-w-*` task units, so these are added
+	 * to `activeWorkers` on every return (a fresh probe would otherwise forget them at the TTL boundary). */
+	const simpleInflight = new Map<string, number>();
+
+	/** `probe` with this host's in-flight simple runs counted in `activeWorkers`. */
+	const withSimple = (host: string, probe: RemoteHostProbe): RemoteHostProbe => {
+		const extra = simpleInflight.get(host) ?? 0;
+		return extra === 0 ? probe : { ...probe, activeWorkers: probe.activeWorkers + extra };
+	};
 
 	async function probeHost(
 		host: string,
@@ -221,7 +233,7 @@ export function createRemoteProbeCache(): RemoteProbeCache {
 				nowMs - hit.probe.probedAt >= 0 &&
 				nowMs - hit.probe.probedAt < ttlMs
 			) {
-				return hit.probe;
+				return withSimple(host, hit.probe);
 			}
 		}
 		const key = `${host}\0${entry.ssh}\0${entry.workDir ?? ""}`;
@@ -230,7 +242,7 @@ export function createRemoteProbeCache(): RemoteProbeCache {
 		const promise = probeRemoteHost(host, entry, opts)
 			.then((probe) => {
 				if (ttlMs > 0) cached.set(host, { ssh: entry.ssh, workDir: entry.workDir, probe });
-				return probe;
+				return withSimple(host, probe);
 			})
 			.finally(() => {
 				if (inflight.get(key) === promise) inflight.delete(key);
@@ -258,12 +270,23 @@ export function createRemoteProbeCache(): RemoteProbeCache {
 		});
 	}
 
+	function noteSimpleStarted(host: string): void {
+		simpleInflight.set(host, (simpleInflight.get(host) ?? 0) + 1);
+	}
+
+	function noteSimpleEnded(host: string): void {
+		const next = (simpleInflight.get(host) ?? 0) - 1;
+		if (next <= 0) simpleInflight.delete(host);
+		else simpleInflight.set(host, next);
+	}
+
 	function clear(): void {
 		cached.clear();
 		inflight.clear();
+		simpleInflight.clear();
 	}
 
-	return { probeHost, probeMany, noteWorkerStarted, clear };
+	return { probeHost, probeMany, noteWorkerStarted, noteSimpleStarted, noteSimpleEnded, clear };
 }
 
 export const defaultRemoteProbeCache = createRemoteProbeCache();

@@ -13,7 +13,8 @@ import { ompPrintArgs, type ProcessRunner, runOmpPrint } from "../dispatch/omp";
 import type { Logger } from "../log";
 import { redact } from "../redact";
 import type { LaneQaPolicy } from "../tasks/auto-land-policy";
-import { type RemoteQaDeps, remoteQaField, runRemoteQa } from "./qa-remote";
+import { clipGateSections } from "./gate-sections";
+import { type RemoteQaDeps, receiptBuilders, remoteQaField, runRemoteQa } from "./qa-remote";
 import {
 	checkLines,
 	type GateSubject,
@@ -23,7 +24,7 @@ import {
 	REVIEW_OVERLAY_YAML,
 } from "./review";
 import { argvForReceipt, overlayHash, receiptRuntime } from "./runtime";
-import type { LaneQa, LaneRow, ReceiptRuntime } from "./status";
+import type { LaneQa, LaneRow } from "./status";
 import { defaultGit, type GitRunner } from "./verify";
 
 /**
@@ -94,7 +95,7 @@ const overlayPath = (overlaysDir: string, id: string, sha: string): string =>
 /** The QA's prompt: what to run (spec and acceptance criteria), what the core re-ran, and the one-line JSON ending. */
 function qaPrompt(subject: GateSubject, copy: string): string {
 	const sha = subject.sha === "" ? "?" : subject.sha;
-	const acceptance = subject.acceptance.map((item) => `- ${item.id}: ${item.text}`);
+	const { brief, acceptance } = clipGateSections(subject);
 	const checks = checkLines(subject.checks);
 	return [
 		"너는 이 변경을 실제로 돌려 보는 실행 QA다.",
@@ -107,10 +108,10 @@ function qaPrompt(subject: GateSubject, copy: string): string {
 		"## 1. 스펙",
 		`제목: ${subject.title}`,
 		"",
-		subject.brief === undefined ? "(브리프 없음)" : subject.brief,
+		brief,
 		"",
 		"수락기준:",
-		...(acceptance.length === 0 ? ["(없음)"] : acceptance),
+		...acceptance,
 		"",
 		"## 2. 코어가 다시 돌린 [check:] 결과",
 		...(checks.length === 0 ? ["(재실행 검사 없음)"] : checks),
@@ -167,17 +168,7 @@ export async function runQa(input: GateQaInput, deps: LaneQaDeps): Promise<LaneQ
 	if (remote !== undefined) return remote;
 	const { subject, policy } = input;
 	const { sha } = subject;
-	let runtime: ReceiptRuntime | undefined;
-	const receipt = (verdict: LaneQa["verdict"], findings: string[], reason?: string): LaneQa => ({
-		sha,
-		verdict,
-		findings,
-		model: policy.model,
-		at: deps.now(),
-		...(reason === undefined ? {} : { reason }),
-		...(runtime === undefined ? {} : { runtime }),
-	});
-	const inconclusive = (reason: string): LaneQa => receipt("inconclusive", [], reason);
+	const { receipt, inconclusive, held } = receiptBuilders(sha, policy.model, deps.now);
 	const { repo, worktree } = subject;
 	if (sha === "" || repo === undefined) return inconclusive("레인에 저장소나 클레임 커밋이 없음");
 	const git = deps.git ?? defaultGit;
@@ -228,7 +219,7 @@ export async function runQa(input: GateQaInput, deps: LaneQaDeps): Promise<LaneQ
 				subject.baseBranch === undefined
 					? undefined
 					: await git(["-C", repo, "rev-parse", "--verify", "-q", `refs/heads/${subject.baseBranch}^{commit}`]);
-			runtime = receiptRuntime({
+			held.runtime = receiptRuntime({
 				head,
 				...(baseTip?.code === 0 && baseTip.stdout.trim() !== "" ? { base: baseTip.stdout.trim() } : {}),
 				overlay: overlayHash(REVIEW_OVERLAY_YAML, policyOverlay),
@@ -318,9 +309,8 @@ async function removeQaWorktree(copy: string, git: GitRunner, log?: Pick<Logger,
 /** The git common directory a linked worktree's `.git` file points into; undefined when it is no such worktree. */
 function commonDirOf(copy: string): string | undefined {
 	try {
-		const match = /^gitdir:\s*(.+)$/m.exec(readFileSync(join(copy, ".git"), "utf8"));
-		if (match?.[1] === undefined) return undefined;
-		const gitdir = match[1].trim();
+		const gitdir = /^gitdir:\s*(.+)$/m.exec(readFileSync(join(copy, ".git"), "utf8"))?.[1]?.trim();
+		if (gitdir === undefined) return undefined;
 		return isAbsolute(gitdir) ? resolve(gitdir, "..", "..") : resolve(copy, gitdir, "..", "..");
 	} catch {
 		return undefined;

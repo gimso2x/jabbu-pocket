@@ -2,6 +2,7 @@ import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, HOME_MODE, type JabbuConfig, loadConfig } from "../config";
+import { escapeControl } from "../escape-control";
 import { checkOmpRuntime } from "../omp/runtime-check";
 import { checkCoreDumpLimit } from "./core-dump";
 import {
@@ -11,7 +12,6 @@ import {
 	checkInjectedFiles,
 	checkRecordsBackup,
 	checkSweepHeartbeat,
-	escapeControl,
 	modeOf,
 	octal,
 } from "./doctor-checks";
@@ -22,14 +22,7 @@ import { checkLogs } from "./log-health";
 import { bunFloorNote } from "./package-version";
 import { readVersion } from "./tools";
 
-export {
-	checkBackupBundle,
-	checkCodeRollbackJournal,
-	checkDiscord,
-	checkInjectedFiles,
-	checkRecordsBackup,
-	escapeControl,
-};
+export { checkBackupBundle, checkCodeRollbackJournal, checkDiscord, checkInjectedFiles, checkRecordsBackup };
 
 /** Config errors doctor reports itself: token files (per file) and repo paths (per repo, see `checkConfigRepos`). */
 const isTokenFileError = (error: unknown): error is ConfigError =>

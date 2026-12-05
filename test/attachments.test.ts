@@ -165,6 +165,7 @@ describe("downloadDiscordAttachment", () => {
 			destPath: join(dir, "ok.png"),
 			maxBytes: 1024,
 			fetchImpl: flaky.fetch,
+			retryDelayMs: 1,
 		});
 		expect(ok).toMatchObject({ ok: true });
 
@@ -178,10 +179,11 @@ describe("downloadDiscordAttachment", () => {
 			destPath: join(dir, "fail.png"),
 			maxBytes: 1024,
 			fetchImpl: down.fetch,
+			retryDelayMs: 1,
 		});
 		expect(fail).toEqual({ ok: false, error: "http_500" });
 		expect(always).toBe(3);
-		// The default 1 s backoff makes this test take ~6 s (1 s + 2 s per retry sequence).
+		// A 1 ms retry delay keeps the backoff steps short; the default 1 s backoff has its own test below.
 	}, 15000);
 
 	test("the default retry delay backs off 1 s before retrying a 5xx", async () => {

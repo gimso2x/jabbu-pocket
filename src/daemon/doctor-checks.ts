@@ -2,6 +2,7 @@ import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { ConfigError, type JabbuConfig, readDiscordToken, requireGitRepo, SECRET_MODE } from "../config";
 import { DiscordRest } from "../discord/rest";
+import { escapeControl } from "../escape-control";
 import { CODE_ROLLBACK_JOURNAL, type CodeRollbackJournal, readCodeRollbackJournal } from "../ops/apply";
 import { BUNDLE_SOURCES, readStamp } from "../ops/backup";
 import { BACKUP_FUTURE_TOLERANCE_MS, BACKUP_MAX_AGE_MS } from "../ops/gates";
@@ -9,10 +10,6 @@ import { type HeartbeatObserver, judgeSweepHeartbeat } from "../ops/heartbeat-cl
 import { OWNER_NOTES_MAX_BYTES, PERSONA_MAX_BYTES, SOUL_MAX_BYTES } from "../safety/prompt";
 import { CONTEXT_MAP_MAX_BYTES, ROLE_SOUL_MAX_BYTES, ROLE_SOUL_ROLES } from "../safety/prompt-files";
 import { readSweepHeartbeat } from "./heartbeat";
-
-/** `\uXXXX` for every control and format character, so a value read from a file cannot start a new doctor line. */
-export const escapeControl = (text: string): string =>
-	text.replace(/[\p{Cc}\p{Cf}]/gu, (c) => `\\u${(c.codePointAt(0) ?? 0).toString(16).padStart(4, "0")}`);
 
 export const modeOf = (path: string): number => statSync(path).mode & 0o777;
 export const octal = (mode: number): string => `0${mode.toString(8)}`;

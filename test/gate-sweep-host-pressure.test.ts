@@ -106,6 +106,11 @@ describe("GateSweep host_pressure", () => {
 			.query("SELECT status FROM alert_incidents WHERE scope = 'gate:cost_cap'")
 			.get() as { status: string } | null;
 
+	const ledgerUnreadableRow = () =>
+		(store as unknown as { db: Database }).db
+			.query("SELECT status FROM alert_incidents WHERE scope = 'gate:ledger_unreadable'")
+			.get() as { status: string } | null;
+
 	test("an open gate alerts once, quiet repeats stay silent, and recovery posts one notice then resolves the incident", async () => {
 		await sweep.sweep();
 		expect(notices).toHaveLength(1);
@@ -160,5 +165,51 @@ describe("GateSweep host_pressure", () => {
 		await sweep.sweep();
 		expect(notices).toHaveLength(noticeCount);
 		expect(costCapRow()).toMatchObject({ status: "resolved" });
+	});
+
+	test("a ledger_unreadable sweep keeps standing ledger-gate incidents and does not re-alert when the ledger returns", async () => {
+		const seedCostCap = () => {
+			seedLedger(home, (db) => {
+				db.run(
+					"CREATE TABLE usage_daily (day TEXT NOT NULL, origin_key TEXT NOT NULL, cost REAL NOT NULL, calls INTEGER NOT NULL, PRIMARY KEY(day, origin_key))",
+				);
+				db.run(
+					"INSERT INTO usage_daily (day, origin_key, cost, calls) VALUES (?, 'discord/dm/200000000000000001', 12.5, 3)",
+					[localDay(now, "UTC")],
+				);
+			});
+		};
+		seedCostCap();
+		config.timezone = "UTC";
+		config.costCap = { dailyUsd: 10 };
+		await sweep.sweep();
+		expect(notices.some((notice) => notice.includes("게이트 cost_cap 열림"))).toBe(true);
+		expect(costCapRow()).toMatchObject({ status: "alerted" });
+
+		// The ledger turns unreadable mid-episode: the standing cost_cap incident must survive the sweep, with no recovery DM.
+		writeFileSync(join(home, "jabbu.db"), "not a database at all\n".repeat(500));
+		now += 2000;
+		await sweep.sweep();
+		expect(notices.some((notice) => notice.includes("게이트 ledger_unreadable 열림"))).toBe(true);
+		expect(costCapRow()).toMatchObject({ status: "alerted" });
+		expect(notices.some((notice) => notice.includes("게이트 cost_cap 회복"))).toBe(false);
+
+		// The ledger returns with the cap still breached: no second open DM — the sweep kept the #gateStates entry, so
+		// the standing incident re-arms instead of re-alerting; the ledger_unreadable incident resolves silently.
+		rmSync(join(home, "jabbu.db"));
+		seedCostCap();
+		now += 2000;
+		const beforeRestore = notices.length;
+		await sweep.sweep();
+		expect(notices).toHaveLength(beforeRestore);
+		expect(costCapRow()).toMatchObject({ status: "alerted" });
+		expect(ledgerUnreadableRow()).toMatchObject({ status: "resolved" });
+
+		// Dropping the cap after the unreadable episode still resolves the incident (removal, not unreadability).
+		delete config.costCap;
+		now += 2000;
+		await sweep.sweep();
+		expect(costCapRow()).toMatchObject({ status: "resolved" });
+		expect(notices.some((notice) => notice.includes("게이트 cost_cap 회복"))).toBe(false);
 	});
 });

@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { loadConfig, timezoneOfHome } from "../config";
-import { sessionToResume } from "../core/mailbox";
+import { sessionToResume } from "../core/mailbox-types";
 import { callDaemon, ipcErrorSuffix } from "../daemon/ipc";
 import { withOmpProfile } from "../omp/env";
 import { ompSessionDirFor } from "../omp/session-dir";
@@ -13,7 +13,7 @@ import { isRecord } from "../omp/type-guards";
 import type { OriginRow } from "../store/db-rows";
 import { TASK_ID_PATTERN } from "../tasks/docs";
 import { orUnreadable } from "./db-error";
-import { sourceAgentDir } from "./omp";
+import { sourceAgentDir } from "./omp-sync";
 import { readRange, summarizeEntry, tailBacklog } from "./session-lines";
 
 export const LANES_USAGE = `  lanes watch <lane|origin> [--lines N]   follow a lane's or conversation's omp session read-only: user text, assistant

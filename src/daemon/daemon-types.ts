@@ -98,7 +98,7 @@ export interface InjectResult {
 
 /** Sweep-retry state of one origin with stranded pending rows (see `#sweepPendingDispatch`). */
 export interface PendingRetryState {
-	/** Clock time of the last retry attempt (the per-origin cadence gate). */
+	/** Monotonic time of the last retry attempt (the per-origin cadence gate); the row age it guards stays wall. */
 	at: number;
 	/** Platform message id of the oldest stale pending row: progress is measured on it leaving pending. */
 	oldestId: string;

@@ -147,12 +147,13 @@ export class AgyAccountPool {
 		const now = this.#now();
 		// A reset past the Date range (agy's text is outside input) is no reset to wait for: the default block applies.
 		const valid = Number.isFinite(untilMs) && untilMs <= MAX_DATE_MS;
-		const nextUntil = Math.max(
-			this.#blocked[name] ?? 0,
-			valid ? untilMs : now + DEFAULT_QUOTA_BLOCK_MS + QUOTA_RESET_BUFFER_MS,
-		);
+		// The just-observed reset is fresher than the stored one, so it wins even when shorter; a default block
+		// (no usable reset in the error) is not an observation and never shortens a known block.
+		const nextUntil = valid
+			? untilMs
+			: Math.max(this.#blocked[name] ?? 0, now + DEFAULT_QUOTA_BLOCK_MS + QUOTA_RESET_BUFFER_MS);
 		this.#blocked[name] = nextUntil;
-		this.#saveState(now);
+		this.#saveState(now, undefined, new Set([name]));
 		this.#log?.warn("agy.account.exhausted", {
 			account: name,
 			until: new Date(nextUntil).toISOString(),
@@ -361,17 +362,18 @@ export class AgyAccountPool {
 		this.#loadedPath = path;
 	}
 
-	#saveState(now: number, drop?: "*" | ReadonlySet<string>): void {
+	#saveState(now: number, drop?: "*" | ReadonlySet<string>, keep?: ReadonlySet<string>): void {
 		const path = this.#resolveStatePath();
 		const disk = drop === "*" ? undefined : this.#readDiskState(path);
 		const blocked: Record<string, number> = {};
 		if (drop !== "*" && disk !== undefined) {
 			for (const [name, until] of Object.entries(disk.blocked)) {
-				if (until > now && !drop?.has(name)) blocked[name] = until;
+				if (until > now && !drop?.has(name) && !keep?.has(name)) blocked[name] = until;
 			}
 		}
 		for (const [name, until] of Object.entries(this.#blocked)) {
-			if (until > now) blocked[name] = Math.max(blocked[name] ?? 0, until);
+			// A just-marked account's fresh value wins over the disk merge instead of being resurrected by it.
+			if (until > now) blocked[name] = keep?.has(name) ? until : Math.max(blocked[name] ?? 0, until);
 		}
 		this.#blocked = blocked;
 		this.#loadedPath = path;

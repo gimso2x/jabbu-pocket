@@ -324,6 +324,7 @@ export class DiscordChannel implements ChannelPort {
 			name: cutCodePointSafe(name, THREAD_NAME_MAX),
 		};
 		this.remember(thread); // At once: the parent lookup below must not leave a created thread unremembered.
+		await this.transport.addThreadMember?.(ref.messageId, this.#ownerUserId).catch(() => undefined); // best effort
 		const parent = await this.channelInfo(ref.conversationId).catch(() => undefined);
 		if (parent?.guildId !== undefined) this.remember({ ...thread, guildId: parent.guildId });
 	}

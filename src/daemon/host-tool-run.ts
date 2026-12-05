@@ -1,5 +1,34 @@
 import type { OriginMailbox } from "../core/mailbox";
 import { auditContext } from "../dispatch/audit";
+import type { HostToolDef } from "../safety/host-tools";
+import type { Store } from "../store/db";
+
+export const PEER_DISPATCH_DENIED = "피어 봇 턴에서는 jabbu_dispatch를 실행할 수 없습니다";
+
+/** Whether the running turn (`mailbox.turnOpRef`) consists solely of peer/injected inbound rows. */
+export function turnAutonomyOf(
+	store: Pick<Store, "listInbound"> | undefined,
+	mailbox: Pick<OriginMailbox, "turnOpRef"> | undefined,
+	originKey: string,
+): { autonomous: boolean; peer: boolean } {
+	const opRef = mailbox?.turnOpRef;
+	if (store === undefined || opRef === undefined) return { autonomous: false, peer: false };
+	const rows = store.listInbound({ originKey, state: "dispatched" }).filter((row) => row.opRef === opRef);
+	if (rows.length === 0 || !rows.every((row) => row.peerUserId !== null || row.injected)) {
+		return { autonomous: false, peer: false };
+	}
+	return { autonomous: true, peer: rows.some((row) => row.peerUserId !== null) };
+}
+
+/** Cancels auto-selecting dialogs (`ask`/`form`) during autonomous (peer/injected) turns so timeout never picks defaults. */
+export function isAutonomousDialogRefused(
+	store: Pick<Store, "listInbound"> | undefined,
+	mailbox: Pick<OriginMailbox, "turnOpRef"> | undefined,
+	originKey: string,
+	method: string,
+): boolean {
+	return (method === "ask" || method === "form") && turnAutonomyOf(store, mailbox, originKey).autonomous;
+}
 
 /**
  * Runs one host tool call of `originKey`'s child. Inside the origin's mailbox (when it has one) the call rests stall
@@ -10,8 +39,26 @@ export function runHostTool<T>(
 	mailbox: OriginMailbox | undefined,
 	originKey: string,
 	execute: () => Promise<T>,
+	options?: { toolName?: string; store?: Pick<Store, "listInbound"> | undefined },
 ): Promise<T> {
+	if (options?.toolName === "jabbu_dispatch" && turnAutonomyOf(options.store, mailbox, originKey).peer) {
+		return Promise.reject(new Error(PEER_DISPATCH_DENIED));
+	}
 	const opRef = mailbox?.turnOpRef;
 	const run = () => auditContext.run({ origin: originKey, ...(opRef === undefined ? {} : { turn: opRef }) }, execute);
 	return mailbox ? mailbox.trackHostTool(run) : run();
+}
+
+/** Wraps every host tool of `originKey` with turn auditing, stall-pause tracking and peer dispatch guard. */
+export function wrapHostTools(
+	tools: readonly HostToolDef[],
+	mailbox: OriginMailbox | undefined,
+	originKey: string,
+	store: Pick<Store, "listInbound"> | undefined,
+): HostToolDef[] {
+	return tools.map((tool) => ({
+		...tool,
+		execute: (params, context) =>
+			runHostTool(mailbox, originKey, () => tool.execute(params, context), { toolName: tool.name, store }),
+	}));
 }

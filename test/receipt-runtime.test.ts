@@ -22,6 +22,7 @@ import {
 } from "../src/lanes/runtime";
 import type { LaneQa, LaneReview, ReceiptRuntime, RuntimeIdentity } from "../src/lanes/status";
 import { defaultGit, type GitRunner } from "../src/lanes/verify";
+import { byteLength } from "../src/redact";
 import type { AutoLandPolicy } from "../src/tasks/auto-land-policy";
 import { gateRuntimeKey, taskGateStep } from "../src/tasks/gate";
 import { gateReceiptLines } from "../src/tasks/notify";
@@ -291,6 +292,33 @@ describe("receipts are bound to the runtime they were made on", () => {
 		writeFileSync(overlay, "retry:\n  maxRetries: 2\n");
 		const again = await runQa({ subject, policy }, qaDeps());
 		expect(again.runtime?.overlay).not.toBe(receipt.runtime?.overlay);
+	});
+
+	test("qa: a 200 KiB brief is clipped, so the QA prompt stays under the argv limit", async () => {
+		await bootRuntime({ omp: "omp 18.18.7", sourceDir: makeRepo(repos) });
+		const { subject } = reviewFixture();
+		const overlay = join(tmp(), "qa.omp.yml");
+		writeFileSync(overlay, "retry:\n  maxRetries: 1\n");
+		const policy = { minRisk: "L3" as const, overlay, model: QA_MODEL, timeoutMs: 1000 };
+		let prompt = "";
+		const capture: ProcessRunner = async (cmd) => {
+			prompt = cmd.at(-1) ?? "";
+			return { code: 0, stdout: '{"verdict":"PASS","findings":["ok"]}', timedOut: false };
+		};
+		const receipt = await runQa(
+			{
+				subject: {
+					...subject,
+					brief: "x".repeat(200_000),
+					acceptance: [{ id: "AC-1", text: "y".repeat(10_000) }],
+				},
+				policy,
+			},
+			{ ...qaDeps(), run: capture },
+		);
+		expect(receipt.verdict).toBe("PASS");
+		expect(byteLength(prompt)).toBeLessThanOrEqual(131_072);
+		expect(prompt.length).toBeLessThan(200_000);
 	});
 
 	test("qa: an unreadable qa.overlay or a copy HEAD other than the sha is inconclusive", async () => {

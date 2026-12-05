@@ -225,6 +225,8 @@ describe("renderSkillFile / savePendingProposals", () => {
 		expect(again).toEqual(first);
 		expect(readdirSync(join(dir, "skills-pending"))).toHaveLength(1);
 		expect(JSON.parse(readFileSync(first[0] as string, "utf8"))).toMatchObject({ name: "release-checklist" });
+		// Same path, but the file now holds the new proposal, not the first one's snapshot.
+		expect(JSON.parse(readFileSync(first[0] as string, "utf8"))).toMatchObject({ content: "새로 쓴 본문" });
 	});
 });
 
@@ -660,10 +662,14 @@ describe("runSkillReview", () => {
 		// No proposal.
 		const none = deps("approved", "NO_PROPOSAL");
 		none.notify = throwingNotify;
+		const captured: string[] = [];
+		none.log = createLogger({ sink: (line) => captured.push(line), clock: { now: () => 1_700_000_000_000 }, redact });
 		expect(await runSkillReview(none, { sessionDir: join(dir, "review"), announceEmpty: true })).toEqual({
 			proposals: 0,
 			installed: 0,
 		});
+		// The swallowed announceEmpty failure is still logged, like the denied/final notifies.
+		expect(captured.some((line) => line.includes("event=skill_review_notify_failed"))).toBe(true);
 		// Proposals but none applicable (a create for an installed skill).
 		const skill = skillDirOf("release-checklist", dir);
 		mkdirSync(skill, { recursive: true });

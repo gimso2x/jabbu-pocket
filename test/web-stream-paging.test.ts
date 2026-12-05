@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
+import { readWebWatermark } from "../src/store/web-messages";
 import { handleWebStream } from "../src/web/stream";
 
 let home = "";
@@ -144,6 +145,83 @@ describe("web stream pages through more than 200 changes", () => {
 	test("a later edit after a full catch-up is delivered once", () => {
 		seed(10, 0, "asc");
 		expect(deliveries(0, 0, 3)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+	});
+
+	test("a ledger restore that regresses the watermark sends a reset, and later rows flow again (r52 F3)", () => {
+		/** A file-level restore of the ledger: the live file plus its WAL, when one is still there. */
+		const snapshotDb = (from: string, to: string): void => {
+			copyFileSync(from, to);
+			if (existsSync(`${from}-wal`)) copyFileSync(`${from}-wal`, `${to}-wal`);
+		};
+		const reopen = (): void => {
+			store = openStore({
+				path: join(home, "jabbu.db"),
+				timezone: "Asia/Seoul",
+				clock: { now: () => tick++ },
+				redact,
+			});
+		};
+		for (let i = 0; i < 5; i++) store.web.insert({ conversation: "c1", role: "assistant", text: `m${i}` });
+		store.close();
+		snapshotDb(join(home, "jabbu.db"), join(home, "backup.db"));
+		reopen();
+		for (let i = 0; i < 5; i++) store.web.insert({ conversation: "c1", role: "assistant", text: `n${i}` });
+		store.web.edit(10, { text: "edited 10" });
+		const editedAt = readWebWatermark(home).maxEditedAt;
+		store.close();
+
+		const resets: unknown[] = [];
+		const ids: number[] = [];
+		const queue: Array<() => void> = [];
+		handleWebStream(
+			new Request("http://x/api/web/stream"),
+			new URL(`http://x/api/web/stream?after=10&afterEdited=${editedAt}`),
+			{
+				streamSchedule: (fn) => {
+					queue.push(fn);
+					return () => {};
+				},
+			},
+			{ id: "b", homeDir: home } as never,
+			false,
+			{},
+			(_req, _keepAliveMs, subscribe) => {
+				subscribe((chunk) => {
+					const reset = /^event: reset\ndata: (.*)\n\n$/s.exec(chunk);
+					if (reset !== null) resets.push(JSON.parse(reset[1] as string));
+					const m = /^event: messages\ndata: (.*)\n\n$/s.exec(chunk);
+					if (m !== null) for (const row of JSON.parse(m[1] as string).messages) ids.push(row.id);
+				});
+				return new Response("");
+			},
+		);
+		const poll = () => queue.shift()?.();
+		poll(); // the cursors match the ledger: nothing to deliver
+		expect(resets).toEqual([]);
+		expect(ids).toEqual([]);
+
+		// A backup restore replaces jabbu.db with the 5-row copy; two new rows arrive below the cursor.
+		rmSync(join(home, "jabbu.db-wal"), { force: true });
+		rmSync(join(home, "jabbu.db-shm"), { force: true });
+		copyFileSync(join(home, "backup.db"), join(home, "jabbu.db"));
+		if (existsSync(join(home, "backup.db-wal"))) copyFileSync(join(home, "backup.db-wal"), join(home, "jabbu.db-wal"));
+		reopen();
+		for (let i = 0; i < 2; i++) store.web.insert({ conversation: "c1", role: "assistant", text: `r${i}` });
+		store.close();
+
+		poll(); // the regressed watermark resets the cursors and answers with one reset event
+		expect(resets).toEqual([{ reason: "ledger_regressed" }]);
+		expect(ids).toEqual([]);
+
+		reopen();
+		store.web.insert({ conversation: "c1", role: "assistant", text: "r2" });
+		store.close();
+
+		poll(); // rows arriving after the reset flow through the normal two-phase pass
+		expect(ids).toEqual([8]);
+		poll(); // quiet again, and no second reset
+		expect(resets).toEqual([{ reason: "ledger_regressed" }]);
+		expect(ids).toEqual([8]);
 	});
 
 	test("a 1200-row catch-up delivers at most 5 pages per poll tick and finishes on later ticks", () => {
