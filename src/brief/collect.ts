@@ -6,6 +6,7 @@ import { APPROVAL_OUTCOME_WORDS, gateText } from "../dashboard/text";
 import { discordThreadHref } from "../dashboard/work-types";
 import { LANE_ORIGIN_PREFIX, type LaneRow } from "../lanes/status";
 import { collectGates, type GatesOptions, gateOptionsFromConfig } from "../ops/gates";
+import { hasTable } from "../ops/gc-ledger";
 import { redact } from "../redact";
 import { type DeliverySql, type InboundSql, type LaneSql, toDelivery, toInbound, toLane } from "../store/db-rows";
 import { readTaskSql, type TaskRow, type TaskSql } from "../tasks/ledger";
@@ -35,10 +36,6 @@ export interface BriefOptions {
 }
 
 const iso = (ms: number): string => new Date(ms).toISOString();
-
-function hasTable(db: Database, name: string): boolean {
-	return db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== null;
-}
 
 function laneOf(originKey: string | null): string | undefined {
 	return originKey?.startsWith(LANE_ORIGIN_PREFIX) === true ? originKey.slice(LANE_ORIGIN_PREFIX.length) : undefined;

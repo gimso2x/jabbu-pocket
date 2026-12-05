@@ -205,7 +205,7 @@
 	"src/safety/secret-index.ts": 109,
 	"src/store/db-rows.ts": 340,
 	"src/store/db-schema.ts": 279,
-	"src/store/db.ts": 2272,
+	"src/store/db.ts": 2259,
 	"src/store/schema-version.ts": 38,
 	"src/store/transitions.ts": 117,
 	"src/store/turn-duration.ts": 69,

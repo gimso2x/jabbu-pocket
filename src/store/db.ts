@@ -491,14 +491,6 @@ export class Store {
 		})();
 	}
 
-	/** Answered owner turns on one origin (the skill-review cadence counts these). */
-	countAnswered(originKey: string): number {
-		const row = this.db
-			.query("SELECT COUNT(*) AS n FROM inbound WHERE origin_key = ? AND state = 'answered'")
-			.get(originKey) as { n: number } | null;
-		return row?.n ?? 0;
-	}
-
 	/** Origin keys of one chat platform (`<platform>/dm/<id>`, `<platform>/ch/<id>[/t/<id>]`) — backfill targets. */
 	listOrigins(platform: ChatPlatform): string[] {
 		const rows = this.db
@@ -1991,16 +1983,6 @@ export class Store {
 			)
 			.all(channel, after, excludeAuthor ?? null, limit) as LaneBoardPostSql[];
 		return rows.map(toLaneBoardPost);
-	}
-
-	/** How many posts of `channel` after id `after` others than `excludeAuthor` wrote, and the newest id among them. */
-	countLaneBoardPosts(channel: string, after: number, excludeAuthor: string): { count: number; maxId: number } {
-		const row = this.db
-			.query(
-				"SELECT COUNT(*) AS n, COALESCE(MAX(id), 0) AS max_id FROM board_posts WHERE channel = ? AND id > ? AND author_origin != ?",
-			)
-			.get(channel, after, excludeAuthor) as { n: number; max_id: number };
-		return { count: row.n, maxId: row.max_id };
 	}
 
 	laneBoardCursor(originKey: string, channel: string): LaneBoardCursor {

@@ -79,7 +79,7 @@ function renameWikiSources(db: Database): void {
 	}
 }
 
-function parseJson(text: string): unknown {
+export function parseJson(text: string): unknown {
 	try {
 		return JSON.parse(text);
 	} catch {
