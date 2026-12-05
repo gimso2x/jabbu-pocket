@@ -17,7 +17,7 @@ import { isCard, messageOf } from "./message-of";
 
 export { messageOf } from "./message-of";
 
-import { THREAD_NAME_MAX, threadStatusOf } from "./thread-status";
+import { THREAD_NAME_MAX, threadPlace, threadStatusOf } from "./thread-status";
 import {
 	type AllowedMentions,
 	DiscordCallError,
@@ -153,7 +153,7 @@ export class DiscordChannel implements ChannelPort {
 		const context: ConversationContext = {
 			...(channel?.name === undefined ? {} : { channelName: channel.name }),
 			...(channel?.topic === undefined ? {} : { topic: channel.topic }),
-			...(thread?.name !== undefined && THREAD_TYPES.has(thread.type) ? { threadName: thread.name } : {}),
+			...(thread?.name === undefined || !THREAD_TYPES.has(thread.type) ? {} : { threadName: threadPlace(thread.name) }),
 		};
 		return Object.keys(context).length === 0 ? undefined : context;
 	}

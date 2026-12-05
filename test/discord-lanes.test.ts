@@ -8,7 +8,7 @@ import type { JabbuConfig } from "../src/config";
 import { Daemon } from "../src/daemon/daemon";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
-import { titledThreadName } from "../src/discord/thread-status";
+import { titledThreadName, withoutThreadWord } from "../src/discord/thread-status";
 import { DiscordCallError } from "../src/discord/transport";
 import { laneDiscardActionId, laneMergeActionId, lanePauseActionId, laneResumeActionId } from "../src/lanes/card";
 import { PROGRESS_INTERVAL_MS } from "../src/lanes/manager-constants";
@@ -486,5 +486,13 @@ describe("thread state words", () => {
 		const long = titledThreadName("x".repeat(95), "waiting") ?? "";
 		expect(long).toStartWith("[waiting] ");
 		expect(long.length).toBe(100);
+	});
+
+	test("the state word is not part of the place a turn sees", () => {
+		// The word changes every turn; the place must not, or the purpose memo is re-sent each time.
+		expect(withoutThreadWord("[working] 배포 순서 정리해줘")).toBe("배포 순서 정리해줘");
+		expect(withoutThreadWord("[done] [waiting] x")).toBe("x");
+		expect(withoutThreadWord("Fix login")).toBe("Fix login");
+		expect(withoutThreadWord("[done] ")).toBe("");
 	});
 });
