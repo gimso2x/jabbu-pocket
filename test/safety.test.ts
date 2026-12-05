@@ -327,12 +327,12 @@ describe("floors prompt answer format", () => {
 	});
 
 	test("`ask` is allowed only for chat and lane sessions whose dialogs the owner answers; forbidden elsewhere", () => {
-		const ALLOWED = "may use the `ask` tool";
+		const ALLOWED = "선택지가 분명한 질문은 `ask`로 묻는다";
 		const FORBIDDEN = "never use the `ask` tool";
 		for (const originKey of [ORIGIN, CHANNEL_ORIGIN, THREAD_ORIGIN, "jabbu/work/lane1"]) {
 			const prompt = buildFloorsPrompt("/s", originKey, false, true);
 			expect(prompt).toContain(ALLOWED);
-			expect(prompt).toContain("추천 선택지(없으면 첫 선택지)가 자동 선택");
+			expect(prompt).toContain("추천(없으면 첫 선택지)이 자동 선택");
 			expect(prompt).not.toContain(FORBIDDEN);
 			// The daemon's omp child of the same origin, with an answerer (run.ts passes `answerDialogsFor(origin)`).
 			expect(floorsSystemPrompt("/s", originKey, undefined, undefined, false, true)).toContain(ALLOWED);

@@ -70,7 +70,7 @@ describe("dispatch tool (qa-i low)", () => {
 			lanePlatform: "discord",
 			laneCwd: "/repo",
 		});
-		expect(text).toContain("driven from the owner's Discord");
+		expect(text).toContain("디스코드로 구동되는 세션이다");
 		expect(text).toContain("discord_send_file");
 	});
 });
