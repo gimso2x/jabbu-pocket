@@ -150,7 +150,6 @@ export class DiscordChannel implements ChannelPort {
 	conversationContext(conversationId: string, threadId?: string): ConversationContext | undefined {
 		const channel = this.#channels.get(conversationId) ?? undefined;
 		const thread = threadId === undefined || threadId === TOP_LEVEL_TS ? undefined : this.#channels.get(threadId);
-		// The state word is not part of the place: it changes every turn; the owner's wording is the name.
 		const context: ConversationContext = {
 			...(channel?.name === undefined ? {} : { channelName: channel.name }),
 			...(channel?.topic === undefined ? {} : { topic: channel.topic }),

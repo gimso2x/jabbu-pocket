@@ -44,7 +44,10 @@ export function withoutThreadWord(name: string): string {
 	return base.trim();
 }
 
-/** A thread's name as a place: the owner's wording without the state word (the raw name when nothing else is left). */
+/**
+ * A thread's name as a place: the owner's wording without the state word (the raw name when nothing else is left). The
+ * word changes every turn, so a place that carried it would look new each turn and re-send the purpose memo.
+ */
 export function threadPlace(name: string): string {
 	return withoutThreadWord(name) || name;
 }
