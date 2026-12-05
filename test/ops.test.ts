@@ -27,6 +27,7 @@ import { TOP_LEVEL_TS, threadRefOf } from "../src/core/normalize";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import type { InboundRecord } from "../src/core/types";
 import {
+	FIRST_EVENT_STALL_MS,
 	MONITOR_STALL_ABORT_MS,
 	STALL_MS,
 	STALL_NOTIFY_COUNT,
@@ -268,7 +269,8 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		if (!driver) throw new Error("no driver was started");
 		const turn = store.listInbound({ originKey: ORIGIN })[0];
 
-		clock.advance(STALL_MS - 1);
+		// A-1: a turn with no output at all is in the first-event phase and alerts at FIRST_EVENT_STALL_MS from start.
+		clock.advance(FIRST_EVENT_STALL_MS - 1);
 		expect(router.sweepStalls()).toBe(0);
 		expect(lines.some((l) => l.includes("stall_alert"))).toBe(false);
 
@@ -277,16 +279,17 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		const alert = lines.filter((l) => l.includes("event=stall_alert"));
 		expect(alert).toHaveLength(1);
 		expect(alert[0]).toMatch(
-			/ level=warn event=stall_alert origin=discord\/dm\/200000000000000001 silentMs=120000 opRef=\S+$/,
+			/ level=warn event=stall_alert origin=discord\/dm\/200000000000000001 silentMs=60000 opRef=\S+ phase=first_event$/,
 		);
 		expect(stalls).toEqual([
-			{ originKey: ORIGIN, threadRef: turn?.threadRef ?? "missing", stalled: true, silentMs: STALL_MS },
+			{ originKey: ORIGIN, threadRef: turn?.threadRef ?? "missing", stalled: true, silentMs: FIRST_EVENT_STALL_MS },
 		]);
 
 		clock.advance(STALL_MS); // still silent: no second alert for the same silence
 		expect(router.sweepStalls()).toBe(0);
 		expect(lines.filter((l) => l.includes("event=stall_alert"))).toHaveLength(1);
 
+		// The first output ends the first-event phase: later stalls run on the 120 s stream clock.
 		driver.fire({ type: "tool_execution_update" });
 		expect(lines.some((l) => l.includes("event=stall_cleared"))).toBe(true);
 
@@ -470,6 +473,8 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		await untilLine(() => lines.some((l) => l.includes("event=turn_start")));
 		const driver = drivers[0];
 		if (!driver) throw new Error("no driver was started");
+		// A-1: the first output puts the turn on the stream clock, which this test measures against.
+		driver.fire({ type: "message_update" });
 
 		clock.advance(STALL_MS);
 		router.sweepStalls();
@@ -549,6 +554,11 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 
 	test("no stall_alert while a host tool (approval wait) runs; silence after it returns alerts as before", async () => {
 		await router.route(msg("deploy"));
+		await untilLine(() => lines.some((l) => l.includes("event=turn_start")));
+		const driver = drivers[0];
+		if (!driver) throw new Error("no driver was started");
+		// A-1: the first output puts the turn on the stream clock, so the tool rest is measured against STALL_MS.
+		driver.fire({ type: "message_update" });
 		const mailbox = router.mailbox(ORIGIN);
 		const click = Promise.withResolvers<string>();
 		const approval = mailbox.trackHostTool(() => click.promise);

@@ -18,6 +18,8 @@ export function newActiveTurn(
 		threadRef: row.threadRef,
 		peer: turnPeerOf(row),
 		startedAt: clock.now(),
+		startedMono: clock.monoNow?.() ?? clock.now(),
+		firstResponseAt: undefined,
 		costUsd: 0,
 		subAgentUsd: 0,
 		mainModelUsageUsd: 0,

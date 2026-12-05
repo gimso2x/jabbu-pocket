@@ -28,7 +28,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | 디렉터리 | 맡는 일 | 들어가는 곳 |
 | --- | --- | --- |
 | `src/main.ts`, `src/cli/` | 명령줄 진입점(`daemon`·`apply`·`tasks`·`lanes`·`doctor` 등) | `src/cli/index.ts` |
-| `src/daemon/` | 배선: store·라우터·어댑터·유닉스 소켓·타이머를 묶고, 시작 시 복구·종료 시 drain | `daemon.ts`, `recovery.ts`, `daemon-sink.ts` |
+| `src/daemon/` | 배선: store·라우터·어댑터·유닉스 소켓·타이머를 묶고, 시작 시 복구·종료 시 drain. 프로바이더 해석·동시 턴 슬롯 공용 헬퍼(`provider-resolve.ts`) | `daemon.ts`, `recovery.ts`, `daemon-sink.ts` |
 | `src/core/` | 대화 하나의 직렬 액터(`Mailbox`)와 origin 라우팅, 채팅 명령, 세션 epoch. 자식 프로세스 트리 종료 공용 헬퍼(`terminate-tree.ts`: 프로세스 그룹 시그널에 더해, `/proc`에서 미리 기록한 그룹 밖 자손(`setsid`·`detached`)을 시작 시각이 같은 pid에만 개별 종료) | `mailbox.ts`, `origin.ts`, `mailbox-sending.ts`, `terminate-tree.ts` |
 | `src/omp/` | omp·agy 자식과의 경계. omp 패키지를 import하지 않고 공개 stdio RPC만 말한다 | `driver.ts`(`OmpSessionDriver`), `rpc-client.ts`, `agy-driver.ts`, `agy-fallback-driver.ts`(agy 소진 때 다른 모델로 넘기는 폴백 드라이버) |
 | `src/channel/` | 플랫폼과 무관한 어댑터 계약과 공용 전달 펌프 | `adapter.ts`(`ChannelAdapter`), `port.ts`(`ChannelPort`), `types.ts`(`CoreSink`), `pump.ts` |
@@ -38,7 +38,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | `src/redact.ts` | 비밀 마스킹(로그·DB·전송 전부) | — |
 | `src/tasks/`, `src/lanes/`, `src/dispatch/`, `src/flow/` | 작업 위임: `[TASK]` 상태 문서·스윕·착지, 작업 레인(worktree·PR 착지), `jabbu_dispatch`, 원격 호스트 위임(`ssh-omp` 런타임·호스트 선택기·원격 QA·simple 오프로드), `!council` 협의 | `tasks/sweeper.ts`, `lanes/manager.ts`, `dispatch/tool.ts`, `tasks/host-picker.ts`, `tasks/ssh-omp-runtime.ts`, `lanes/qa-remote.ts`, `dispatch/simple-remote.ts`, `dispatch/remote-dispatch.ts`, `dispatch/council.ts` |
 | `src/monitors/` | cron·at·script 트리거 모니터 | `scheduler.ts`, `spec.ts` |
-| `src/ops/` | apply·백업·복구·gc·건강 게이트·동결·비용 상한·원격 호스트 여유 자원 탐침·7일 가용성 원장 | `apply.ts`, `gates.ts`, `freeze.ts`, `turn-heads.ts`(턴 전후 HEAD 읽기, 위키 턴 노트용), `remote-capacity.ts`, `slo-recorder.ts` |
+| `src/ops/` | apply·백업·복구·gc·건강 게이트·동결·비용 상한·프로바이더 동시 턴 상한 트래커·원격 호스트 여유 자원 탐침·7일 가용성 원장 | `apply.ts`, `gates.ts`, `freeze.ts`, `turn-heads.ts`(턴 전후 HEAD 읽기, 위키 턴 노트용), `provider-concurrency.ts`, `remote-capacity.ts`, `slo-recorder.ts` |
 | `src/dashboard/` | 루프백 전용 **읽기 전용** 현황판(`channels.web` 켜짐 시 인증된 웹 대화 라우트를 함께 마운트) | `server.ts`, `snapshot.ts` |
 | `src/web/` | Cloudflare Access JWT·로컬 토큰 인증과 CSRF 보호 기반 오너 전용 웹 대화 어댑터·라우트(`channels.web`) | `adapter.ts`, `auth.ts`, `routes.ts` |
 | `src/review/`, `src/wiki/` | 스킬 리뷰·개선 후보, 위키 노트 outbox | — |
