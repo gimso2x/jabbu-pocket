@@ -23,6 +23,12 @@ export const bi = (ko: string, en: string, enFull: string = `${LIST_MARKER.exec(
 	both: `${ko} ${en}`,
 });
 
+/**
+ * A guidance line (format, tools) that `both` writes in Korean only: the owner's language carries the instruction and
+ * the English tail doubled the tokens. `en` stays the English-only text.
+ */
+export const koBoth = (ko: string, en: string, enFull?: string): Bilingual => ({ ...bi(ko, en, enFull), both: ko });
+
 /** English then Korean, the order of the ask lines. */
 export const enFirst = (en: string, ko: string): Bilingual => ({ ko, en, both: `${en} ${ko}` });
 

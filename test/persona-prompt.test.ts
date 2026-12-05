@@ -267,11 +267,11 @@ describe("chat origin system prompt per platform", () => {
 	test("without host tools no line tells the session to upload a file", () => {
 		const dm = "discord/dm/123456789012345678"; // gitleaks:allow (fake snowflake)
 		const args = [BASE_SECRETS, dm, false, false, false] as const;
-		expect(buildFloorsPrompt(...args, {}, true)).toContain("파일로 만들어 올리고");
+		expect(buildFloorsPrompt(...args, {}, true)).toContain("파일로 올리고");
 		const hostless = buildFloorsPrompt(...args, {}, false);
-		expect(hostless).not.toContain("파일로 만들어 올리고");
+		expect(hostless).not.toContain("파일로 올리고");
 		expect(hostless).toContain("jabbu-pocket upload");
-		expect(hostless).toContain("디스코드 링크");
+		expect(hostless).toContain("링크와 결론만");
 	});
 
 	test("a Discord chat origin names its own upload tool and, in the owner DM, the monitor tools", () => {
@@ -286,25 +286,24 @@ describe("chat origin system prompt per platform", () => {
 		for (const dialogs of [false, true]) {
 			const discord = buildFloorsPrompt(BASE_SECRETS, "discord/ch/111111111111111111/t/2", false, dialogs);
 			const firstLine = discord.split("\n")[1] ?? "";
-			expect(firstLine).toContain("owner's Discord");
+			expect(firstLine).toContain("디스코드");
 			expect(firstLine).not.toContain("Slack");
 			expect(discord).toContain("`[표시명](URL)`");
 			expect(discord).toContain("`file://`");
 			expect(discord).not.toContain("<URL|표시명>");
 			expect(discord).toContain("```card 펜스로 json-render spec");
-			expect(discord).toContain("표는 모바일 목록으로, 차트는 ASCII 코드블록으로 바뀐다");
+			expect(discord).toContain("검증에 실패한 카드는 코드블록으로 나간다");
 			expect(discord).toContain("디스코드 스레드");
 		}
 		// Its `ask` line says the owner answers with buttons.
 		const askable = buildFloorsPrompt(BASE_SECRETS, "discord/dm/123456789012345678", false, true); // gitleaks:allow (fake snowflake)
 		expect(askable).toContain("오너는 디스코드 버튼이나 답장으로 답한다");
-		expect(askable).toContain("answers with Discord buttons or a reply");
 	});
 
 	test("Discord chat sessions ask decisions with ask buttons alone (decision card without ask); monitor and lane sessions neither", () => {
-		const decision = "- 오너 결정이 필요하면 결정 카드로 묻는다";
-		const askDecision = "- 오너 결정이 필요하면 `ask` 버튼 카드 하나로 묻는다";
-		const card = "- 숫자 비교·추이·여러 칸 요약을 보일 때는 답 안에 ```card 펜스로";
+		const decision = "- 오너 결정은 결정 카드로 묻는다";
+		const askDecision = "- 오너 결정은 `ask` 버튼 카드 하나로 묻는다";
+		const card = "- 숫자 비교·추이·여러 칸 요약은 답 안에 ```card 펜스로";
 		const lines = (prompt: string) => prompt.split("\n");
 		for (const origin of [
 			DM,
@@ -347,10 +346,8 @@ describe("chat origin system prompt per platform", () => {
 				expect(prompt).not.toContain("되돌리는 법");
 				expect(prompt).not.toContain("how to undo");
 				expect(prompt).toContain("보고에 한 일을 적는다");
-				expect(prompt).toContain("say what was done in the report");
 				expect(prompt).toContain("jabbu_request_approval(summary, external?, action?, why?, impact?, rollback?)");
-				expect(prompt).toContain("되돌릴 수 없는 이유(rollback)");
-				expect(prompt).toContain("fill at least `rollback` and `impact`");
+				expect(prompt).toContain("되돌릴 수 없으면 rollback·impact를");
 			}
 		}
 		for (const mode of ["new", "resume"] as const) {
