@@ -4,6 +4,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { preserveFileEvidence } from "../src/lanes/progress-evidence";
+import { within } from "./helpers/within";
 
 const root = mkdtempSync(join(tmpdir(), "jabbu-preserve-evidence-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -50,13 +51,12 @@ describe("preserveFileEvidence temp staging (r45 F2)", () => {
 
 	test("a FIFO at the old fixed temp name never blocks the copy", async () => {
 		const { worktree, artifacts, sha256, sentinel } = rig("fifo", "fifo");
-		const result = await Promise.race([
+		// A regression hangs on the planted FIFO instead of failing: bound the wait.
+		const result = await within(
 			preserveFileEvidence(worktree, artifacts, [{ file: "a.txt", sha256 }]),
-			// sleep-ok: bounded wait proving preserveFileEvidence never opens the planted FIFO (a regression hangs here instead of passing)
-			Bun.sleep(5000).then(() => {
-				throw new Error("preserveFileEvidence blocked on the planted FIFO");
-			}),
-		]);
+			5000,
+			"preserveFileEvidence to pass the planted FIFO",
+		);
 		expect(readFileSync(sentinel, "utf8")).toBe("do not touch\n");
 		expect(readFileSync(join(artifacts, sha256), "utf8")).toBe("evidence bytes\n");
 		expect(result.problems).toEqual([]);

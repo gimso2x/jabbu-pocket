@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { redactSelectMenus } from "../src/channel/components";
 import { DENIED_TEXT } from "../src/channel/text";
@@ -30,15 +29,12 @@ import { redact } from "../src/redact";
 import { discordBinding, GUILD, makeHome, OWNER, OWNER_DM, WaitingDiscordTransport } from "./helpers/bot-home";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { daemonTestOptions } from "./helpers/disk";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 const tempDirs: string[] = [];
 const cleanups: Array<() => Promise<void> | void> = [];
 
-function makeTempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
+const makeTempDir = (prefix: string): string => trackedTempDir(tempDirs, prefix);
 
 afterEach(async () => {
 	while (cleanups.length > 0) {

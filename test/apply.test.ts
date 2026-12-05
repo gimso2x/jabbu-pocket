@@ -393,6 +393,12 @@ async function withNamedRepo(name: string, fn: () => Promise<void>): Promise<voi
 }
 
 const base: ApplyOptions = { timeoutMin: 5, stamp: "20261030-140000" };
+/** `options` plus the report target: the channel origin and thread the follow-up is injected into. */
+const withReport = (options: ApplyOptions): ApplyOptions => ({
+	...options,
+	reportOrigin: "discord/ch/111111111111111111",
+	reportThread: "700000000000000001",
+});
 
 describe("runApply precheck", () => {
 	test("a checkout on another branch is SKIPPED: exit 3, nothing backed up or restarted, receipt written", async () => {
@@ -737,14 +743,13 @@ describe("runApply execution", () => {
 		expect(readReceipt(receipt).head).toBe(moved);
 	});
 
-	test("r44 F4: a second merge between the deps install and restart re-installs deps", async () => {
-		const world = makeWorld();
+	/** Two merges land after preflight: the first during the drain, the second as the restart step re-reads HEAD. */
+	function runWithSecondMerge(world: World, moved2: string, installFails: boolean) {
 		const deps = makeDeps(world);
 		const moved1 = "b".repeat(40);
-		const moved2 = "c".repeat(40);
 		let secondMergeArmed = false;
 		const wrappedRun = deps.run;
-		const { exitCode, receipt } = await runApply(base, {
+		return runApply(base, {
 			...deps,
 			drain: async (timeoutMin) => {
 				const result = await deps.drain(timeoutMin);
@@ -756,7 +761,6 @@ describe("runApply execution", () => {
 				return result;
 			},
 			revalidateBackup: async () => {},
-			// The restart step re-reads HEAD: a merge landing there changes the tree after step 3b installed it.
 			run: (async (cmd: string[], opts?: { env?: Record<string, string> }) => {
 				if (secondMergeArmed && cmd[0] === "git" && cmd[3] === "rev-parse" && cmd[4] === "HEAD") {
 					secondMergeArmed = false;
@@ -764,10 +768,17 @@ describe("runApply execution", () => {
 					writeFileSync(join(repo, "bun.lock"), "lock-3\n");
 					world.headSha = moved2;
 					world.mainSha = moved2;
+					if (installFails) world.installRc = 1;
 				}
 				return wrappedRun(cmd, opts);
 			}) as ApplyDeps["run"],
 		});
+	}
+
+	test("r44 F4: a second merge between the deps install and restart re-installs deps", async () => {
+		const world = makeWorld();
+		const moved2 = "c".repeat(40);
+		const { exitCode, receipt } = await runWithSecondMerge(world, moved2, false);
 		expect(exitCode).toBe(0);
 		expect(world.installs).toHaveLength(2);
 		expect(receipt.head).toBe(moved2);
@@ -780,35 +791,8 @@ describe("runApply execution", () => {
 
 	test("r44 F4: a second merge whose deps install fails refuses the restart", async () => {
 		const world = makeWorld();
-		const deps = makeDeps(world);
-		const moved1 = "b".repeat(40);
 		const moved2 = "c".repeat(40);
-		let secondMergeArmed = false;
-		const wrappedRun = deps.run;
-		const { exitCode, receipt } = await runApply(base, {
-			...deps,
-			drain: async (timeoutMin) => {
-				const result = await deps.drain(timeoutMin);
-				world.headSha = moved1;
-				world.mainSha = moved1;
-				writeFileSync(join(repo, "package.json"), "pkg-2\n");
-				writeFileSync(join(repo, "bun.lock"), "lock-2\n");
-				secondMergeArmed = true;
-				return result;
-			},
-			revalidateBackup: async () => {},
-			run: (async (cmd: string[], opts?: { env?: Record<string, string> }) => {
-				if (secondMergeArmed && cmd[0] === "git" && cmd[3] === "rev-parse" && cmd[4] === "HEAD") {
-					secondMergeArmed = false;
-					writeFileSync(join(repo, "package.json"), "pkg-3\n");
-					writeFileSync(join(repo, "bun.lock"), "lock-3\n");
-					world.headSha = moved2;
-					world.mainSha = moved2;
-					world.installRc = 1;
-				}
-				return wrappedRun(cmd, opts);
-			}) as ApplyDeps["run"],
-		});
+		const { exitCode, receipt } = await runWithSecondMerge(world, moved2, true);
 		expect(exitCode).toBe(1);
 		expect(receipt.status).toBe("failed");
 		expect(receipt.head).toBe(moved2);
@@ -1405,11 +1389,7 @@ describe("revertCommandFor", () => {
 });
 
 describe("runApply report", () => {
-	const report: ApplyOptions = {
-		...base,
-		reportOrigin: "discord/ch/111111111111111111",
-		reportThread: "700000000000000001",
-	};
+	const report: ApplyOptions = withReport(base);
 
 	test("success, failure and SKIP all inject a follow-up into the requested thread with the receipt path", async () => {
 		const ok = makeWorld();
@@ -1832,11 +1812,7 @@ describe("runApply apply lock (one apply per home)", () => {
 	});
 
 	test("ok, failed, SKIP and a thrown apply all remove their own lock, only after the receipt carries the report", async () => {
-		const report: ApplyOptions = {
-			...base,
-			reportOrigin: "discord/ch/111111111111111111",
-			reportThread: "700000000000000001",
-		};
+		const report: ApplyOptions = withReport(base);
 		const cases: Array<[ApplyReceipt["status"], (w: World) => void]> = [
 			["ok", () => {}],
 			[
@@ -1888,11 +1864,7 @@ describe("runApply apply lock (one apply per home)", () => {
 });
 
 describe("runApply report inject retry", () => {
-	const report: ApplyOptions = {
-		...base,
-		reportOrigin: "discord/ch/111111111111111111",
-		reportThread: "700000000000000001",
-	};
+	const report: ApplyOptions = withReport(base);
 
 	test("two refused connections then a delivery: report ok on attempt 3, 5 s apart", async () => {
 		const world = makeWorld();
@@ -2292,11 +2264,7 @@ describe("runApply code rollback in a real git repository (AC-2..AC-5)", () => {
 				return [{ unit: "jabbu-tteok", status: "ok", exitCode: 0, receiptPath: "/t/r.json" }];
 			},
 		});
-		const report: ApplyOptions = {
-			...base,
-			reportOrigin: "discord/ch/111111111111111111",
-			reportThread: "700000000000000001",
-		};
+		const report: ApplyOptions = withReport(base);
 		const { exitCode, receipt } = await runApply(report, deps);
 		expect(exitCode).toBe(1);
 		expect(receipt.status).toBe("failed");
@@ -2652,11 +2620,7 @@ describe("runApply code rollback in a real git repository (AC-2..AC-5)", () => {
 		const { r, backupFile } = u1Scene();
 		const world = failingWorld();
 		const { deps } = repoDeps(world, backupDep(world, backupFile));
-		const report: ApplyOptions = {
-			...base,
-			reportOrigin: "discord/ch/111111111111111111",
-			reportThread: "700000000000000001",
-		};
+		const report: ApplyOptions = withReport(base);
 		const { exitCode, receipt } = await runApply(report, deps);
 		expect(exitCode).toBe(1);
 		expect(receipt.steps.map((s) => [s.name, s.ok])).toEqual([
@@ -2738,10 +2702,7 @@ describe("runApply code rollback in a real git repository (AC-2..AC-5)", () => {
 			const { deps, installs, pushes } = repoDeps(world, {
 				peers: peerRunner(peerOutcomes, (after) => peerApplyOptions(detach, after)),
 			});
-			const { exitCode, receipt } = await runApply(
-				{ ...detach, reportOrigin: "discord/ch/111111111111111111", reportThread: "700000000000000001" },
-				deps,
-			);
+			const { exitCode, receipt } = await runApply(withReport(detach), deps);
 			expect(exitCode).toBe(1);
 			expect(receipt.codeRollback).toBe("detach");
 			expect(receipt.steps.map((s) => [s.name, s.ok])).toEqual([

@@ -696,14 +696,14 @@ describe("owner docs survive a daemon restart (another key, same floors)", () =>
 	});
 });
 
-/** sha256 of every `floorsScenarios()` text (machine paths masked) as it was before `promptLanguage` existed: "both" must reproduce them byte for byte. */
+/** sha256 of every `floorsScenarios()` text (machine paths masked) as it was before `promptLanguage` existed: "both" must reproduce them byte for byte (only the peer's name in the two peer scenarios was renamed since). */
 const BOTH_GOLDEN: Record<string, string> = {
 	noOrigin: "37e4242e58369a6eb8f6e0c07c830a212d48e781345c3cfc01c8ca0ea574c870",
-	dmAskable: "355dc98afa5d676a4fe68efcf4a148667b72162269ec3ed2942f93103a58c0b2",
+	dmAskable: "411275e9d1c08ed3c9592dcfdd69244a7e4e972f1c37ca949ed101118cf1a45d",
 	dmForbidden: "af0a9f9384940b89aba2b0406a74d1fdd04e3a52b1c935b87df6a3c5c08dd637",
 	dmNoHostTools: "da7900ad3be664b6e8faa0a4e2d6f933c43c242c5b4825b1cb13dfb5db8380f5",
 	dmNoZone: "8dd49ea14ec5f3984291e6b0ae2f30d69819178972fed8743bad83dc75f16a15",
-	threadPeerTouched: "01b7955fa52da616884fe918d228c6e66b2c0f4f291e9bdf526806d940283091",
+	threadPeerTouched: "fa3e22c0403b1545acd19730715b0c8b5ba16454b10e6c0e2472803ca2c05195",
 	threadNoLane: "3856a8f56148b98d53853dba8357aa99f5c9d2985ad881f47fe935223e6ff7a3",
 	lane: "6ee6176ae248ec42ce43e3d35fd166ff16194b2ec4ad1683c5a010b3c1264e94",
 	monitor: "70d868695f317929a3d364f5541337ef119369a2129e2807a56f0ae7bacb27d5",

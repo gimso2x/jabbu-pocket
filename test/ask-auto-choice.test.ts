@@ -7,9 +7,10 @@ import { buildSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import { createLogger } from "../src/log";
 import type { OmpAskQuestion, OmpDialogRequest, OmpDialogResponse } from "../src/omp/driver";
 import { redact } from "../src/redact";
-import { ApprovalBroker, type ApprovalTimers } from "../src/safety/approval";
+import { ApprovalBroker } from "../src/safety/approval";
 import { answerDialog } from "../src/safety/choice";
 import { openStore, type Store } from "../src/store/db";
+import { ManualTimers } from "./helpers/approval-timers";
 import { makeHome, OWNER, OWNER_DM, type TestHome } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 
@@ -67,22 +68,6 @@ class RecordingPort implements ChannelPort {
 			resolve(entry);
 		});
 		return promise;
-	}
-}
-
-class ManualTimers implements ApprovalTimers {
-	readonly armed = new Map<number, () => void>();
-	#next = 1;
-	set(fn: () => void): unknown {
-		const id = this.#next++;
-		this.armed.set(id, fn);
-		return id;
-	}
-	clear(handle: unknown): void {
-		this.armed.delete(handle as number);
-	}
-	fireAll(): void {
-		for (const fn of [...this.armed.values()]) fn();
 	}
 }
 

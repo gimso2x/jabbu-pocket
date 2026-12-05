@@ -12,13 +12,7 @@ import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import type { DeliveryRow } from "../src/store/db-rows";
-
-class FakeClock {
-	t = 1_000_000;
-	now(): number {
-		return this.t;
-	}
-}
+import { FakeClock } from "./helpers/fake-clock";
 
 const CHANNEL = "discord/ch/300000000000000001";
 const THREAD = `${CHANNEL}/t/400000000000000222`;

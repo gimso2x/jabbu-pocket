@@ -9,19 +9,10 @@ import { createLogger } from "../src/log";
 import { MonitorScheduler } from "../src/monitors/scheduler";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
+import { FakeClock } from "./helpers/fake-clock";
 
 const T0 = Date.UTC(2026, 5, 1, 0, 0, 0);
 const MINUTE = 60_000;
-
-class FakeClock {
-	t = T0;
-	now(): number {
-		return this.t;
-	}
-	advance(ms: number): void {
-		this.t += ms;
-	}
-}
 
 let dir: string;
 let clock: FakeClock;
@@ -48,7 +39,7 @@ beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "jabbu-monitors-script-stop-"));
 	mkdirSync(join(dir, "scripts"));
 	mkdirSync(join(dir, "workspace"));
-	clock = new FakeClock();
+	clock = new FakeClock(T0);
 	logLines = [];
 	const log = createLogger({ sink: (line) => logLines.push(line), clock, redact });
 	store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock, redact });

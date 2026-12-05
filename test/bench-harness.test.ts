@@ -4,8 +4,8 @@ import { percentile } from "../scripts/bench/harness-stats";
 const FIELDS = ["rssMb", "cpuPct", "statusP50Ms", "statusP95Ms", "dispatchP50Ms", "dispatchP95Ms"] as const;
 
 describe("bench harness", () => {
-	test("--seconds 3 prints one JSON line whose measurements are all finite numbers", async () => {
-		const proc = Bun.spawn(["bun", "run", "bench", "--", "--seconds", "3"], { stdout: "pipe", stderr: "ignore" });
+	test("--seconds 1 prints one JSON line whose measurements are all finite numbers", async () => {
+		const proc = Bun.spawn(["bun", "run", "bench", "--", "--seconds", "1"], { stdout: "pipe", stderr: "ignore" });
 		const [stdout, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
 		expect(code).toBe(0);
 		const lines = stdout.trimEnd().split("\n");
@@ -16,7 +16,7 @@ describe("bench harness", () => {
 			expect(Number.isFinite(result[field]), field).toBe(true);
 		}
 		expect(result.rssMb as number).toBeGreaterThan(0);
-		expect(result.seconds).toBe(3);
+		expect(result.seconds).toBe(1);
 		expect(result.statusSamples).toBeGreaterThan(0);
 		expect(result.dispatchSamples).toBe(20);
 	}, 15_000);

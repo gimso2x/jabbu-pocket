@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
-import { git, makeRepo } from "./helpers/git-fixtures";
+import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { type WikiFixture, wikiFixture } from "./helpers/wiki-fixture";
 
@@ -40,13 +40,6 @@ function repoWithOrigin(): { repo: string; bare: string; base: string } {
 	git(repo, "remote", "add", "origin", bare);
 	git(repo, "push", "-q", "origin", baseOf(repo));
 	return { repo, bare, base: baseOf(repo) };
-}
-
-function commitIn(dir: string, file: string): string {
-	writeFileSync(join(dir, file), `${file}\n`);
-	git(dir, "add", "--", file);
-	git(dir, "commit", "-q", "-m", `add ${file}`);
-	return git(dir, "rev-parse", "HEAD");
 }
 
 /** A harness whose lanes report to a `WikiNotes` over the harness's own store. */

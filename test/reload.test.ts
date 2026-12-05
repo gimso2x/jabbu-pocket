@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { tasksCommand } from "../src/cli/tasks";
 import { Daemon } from "../src/daemon/daemon";
+import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { LIVE_FIELDS, planReload, RESTART_FIELDS } from "../src/daemon/reload";
 import { reloadOnSighup } from "../src/daemon/run";
 import { createLogger } from "../src/log";
@@ -49,6 +50,33 @@ afterEach(async () => {
 	await daemon?.stop();
 	home.remove();
 });
+
+/** Boots a registered `daemon` on the test home (stopped in afterEach); `over` replaces any default option. */
+async function startReloadDaemon(
+	bootId: string,
+	over: Partial<DaemonOptions> = {},
+	lines: string[] = [],
+): Promise<Daemon> {
+	const clock = { now: () => Date.now() };
+	const sessions = new FakeSessionStore();
+	const started = new Daemon({
+		...daemonTestOptions(),
+		config: home.config,
+		channels: [discordBinding(new WaitingDiscordTransport())],
+		clock,
+		log: createLogger({ sink: (line) => void lines.push(line), clock, redact }),
+		ompVersion: "omp-test 0",
+		bootId,
+		sweepMs: 3_600_000,
+		gateSweepMs: 0,
+		taskSweepMs: 0,
+		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		...over,
+	});
+	daemon = started;
+	await started.start();
+	return started;
+}
 
 /** Rewrites config.json with `patch` merged over what makeHome wrote. */
 function patchConfig(patch: Record<string, unknown>): void {
@@ -253,22 +281,7 @@ describe("planReload", () => {
 
 test("jabbu-pocket reload applies a live field and refreshes last-good; an invalid file keeps the running config", async () => {
 	const transport = new WaitingDiscordTransport();
-	const clock = { now: () => Date.now() };
-	const sessions = new FakeSessionStore();
-	daemon = new Daemon({
-		...daemonTestOptions(),
-		config: home.config,
-		channels: [discordBinding(transport)],
-		clock,
-		log: createLogger({ sink: () => undefined, clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot-reload",
-		sweepMs: 3_600_000,
-		gateSweepMs: 0,
-		taskSweepMs: 0,
-		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-	});
-	await daemon.start();
+	daemon = await startReloadDaemon("boot-reload", { channels: [discordBinding(transport)] });
 	// boot: daemon_ready recorded the config it started with
 	expect(JSON.parse(readFileSync(join(home.dir, "config.json.last-good"), "utf8")).channels.discord.ownerUserId).toBe(
 		OWNER,
@@ -297,22 +310,7 @@ test("jabbu-pocket reload applies a live field and refreshes last-good; an inval
 /** Boots a daemon on `home.config` for the reload tests below (same shape as the main reload test). */
 async function bootDaemonForReload(): Promise<void> {
 	const transport = new WaitingDiscordTransport();
-	const clock = { now: () => Date.now() };
-	const sessions = new FakeSessionStore();
-	daemon = new Daemon({
-		...daemonTestOptions(),
-		config: home.config,
-		channels: [discordBinding(transport)],
-		clock,
-		log: createLogger({ sink: () => undefined, clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot-reload",
-		sweepMs: 3_600_000,
-		gateSweepMs: 0,
-		taskSweepMs: 0,
-		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-	});
-	await daemon.start();
+	daemon = await startReloadDaemon("boot-reload", { channels: [discordBinding(transport)] });
 }
 
 test("r47 C-F4: reload succeeds when the token file's permissions drifted after boot", async () => {
@@ -347,23 +345,7 @@ test("r45 F2: a reload refused by an old daemon names its version instead of bla
 
 test("a throw after the config swap reports a partial reload: the new config stays live and last-good is not refreshed", async () => {
 	const lines: string[] = [];
-	const clock = { now: () => Date.now() };
-	const sessions = new FakeSessionStore();
-	const log = createLogger({ sink: (line) => void lines.push(line), clock, redact });
-	daemon = new Daemon({
-		...daemonTestOptions(),
-		config: home.config,
-		channels: [discordBinding(new WaitingDiscordTransport())],
-		clock,
-		log,
-		ompVersion: "omp-test 0",
-		bootId: "boot-reload-partial",
-		sweepMs: 3_600_000,
-		gateSweepMs: 0,
-		taskSweepMs: 0,
-		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-	});
-	await daemon.start();
+	daemon = await startReloadDaemon("boot-reload-partial", {}, lines);
 	const running = daemon;
 	const lastGood = join(home.dir, "config.json.last-good");
 	const before = readFileSync(lastGood, "utf8");
@@ -375,7 +357,12 @@ test("a throw after the config swap reports a partial reload: the new config sta
 	};
 	try {
 		expect(running.reloadConfig("ipc")).toEqual({ ok: false, error: "store closed", partial: true });
-		expect(() => reloadOnSighup(running, log)).not.toThrow();
+		expect(() =>
+			reloadOnSighup(
+				running,
+				createLogger({ sink: (line) => void lines.push(line), clock: { now: () => Date.now() }, redact }),
+			),
+		).not.toThrow();
 		const partial = lines.filter((line) => line.includes("event=config_reload_partial"));
 		expect(partial).toHaveLength(2);
 		expect(partial[0]).toContain("field=logChannelId");
@@ -408,24 +395,12 @@ describe("peer bot policy reload", () => {
 		const transport = new WaitingDiscordTransport();
 		transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
 		transport.setChannel({ id: THREAD, type: 11, parentId: CHANNEL, guildId: GUILD });
-		const clock = { now: () => Date.now() };
-		const sessions = new FakeSessionStore();
 		const discord = home.config.channels.discord;
 		if (discord === undefined) throw new Error("home without channels.discord");
-		daemon = new Daemon({
-			...daemonTestOptions(),
+		daemon = await startReloadDaemon("boot-reload-peer", {
 			config: { ...home.config, channels: { discord: { ...discord, peerBots: [{ userId: PEER, name: "떡" }] } } },
 			channels: [discordBinding(transport, { peerBots: [{ userId: PEER, name: "떡" }] })],
-			clock,
-			log: createLogger({ sink: () => undefined, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot-reload-peer",
-			sweepMs: 3_600_000,
-			gateSweepMs: 0,
-			taskSweepMs: 0,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});
-		await daemon.start();
 		let seq = 0n;
 		const peerPost = async (): Promise<string> => {
 			seq += 1n;
@@ -466,27 +441,15 @@ describe("peer bot policy reload", () => {
 test("a reload carries the Discord channel policy to the running adapter: an unmentioned server root is taken once its channel is mention-free", async () => {
 	const transport = new WaitingDiscordTransport();
 	transport.setChannel({ id: CHANNEL, type: 0, guildId: GUILD });
-	const clock = { now: () => Date.now() };
-	const sessions = new FakeSessionStore();
 	const discord = home.config.channels.discord;
 	if (discord === undefined) throw new Error("home without channels.discord");
 	const started = { ...discord, mentionFreeChannels: [] };
 	const fileDiscord = { ...started, botTokenFile: "secrets/discord-bot-token" };
 	patchConfig({ channels: { discord: fileDiscord } });
-	daemon = new Daemon({
-		...daemonTestOptions(),
+	daemon = await startReloadDaemon("boot-reload-channel-policy", {
 		config: { ...home.config, channels: { discord: started } },
 		channels: [discordBinding(transport)],
-		clock,
-		log: createLogger({ sink: () => undefined, clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot-reload-channel-policy",
-		sweepMs: 3_600_000,
-		gateSweepMs: 0,
-		taskSweepMs: 0,
-		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 	});
-	await daemon.start();
 	const row = (id: string) => daemon?.store.getInbound(`${CHANNEL}:${id}`);
 	await transport.emitMessage(
 		ownerMessage("600000000000000101", "멘션 없이", { channel_id: CHANNEL, guild_id: GUILD }),
@@ -567,22 +530,7 @@ test("reloading a config that turns wikiNotes on backfills the last three days o
 });
 
 test("reloading a config that turns herdr on answers restartRequired with herdr", async () => {
-	const clock = { now: () => Date.now() };
-	const sessions = new FakeSessionStore();
-	daemon = new Daemon({
-		...daemonTestOptions(),
-		config: home.config,
-		channels: [discordBinding(new WaitingDiscordTransport())],
-		clock,
-		log: createLogger({ sink: () => undefined, clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot-reload-herdr",
-		sweepMs: 3_600_000,
-		gateSweepMs: 0,
-		taskSweepMs: 0,
-		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-	});
-	await daemon.start();
+	daemon = await startReloadDaemon("boot-reload-herdr");
 	patchConfig({ herdr: {} });
 	const result = daemon.reloadConfig("ipc");
 	expect(result).toMatchObject({ ok: true, restartRequired: ["herdr"] });
@@ -591,23 +539,7 @@ test("reloading a config that turns herdr on answers restartRequired with herdr"
 describe("boot last-good", () => {
 	async function boot(bootConfigText: string | undefined): Promise<string[]> {
 		const lines: string[] = [];
-		const clock = { now: () => Date.now() };
-		const sessions = new FakeSessionStore();
-		daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			bootConfigText,
-			channels: [discordBinding(new WaitingDiscordTransport())],
-			clock,
-			log: createLogger({ sink: (line) => void lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: "boot-last-good",
-			sweepMs: 3_600_000,
-			gateSweepMs: 0,
-			taskSweepMs: 0,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
-		await daemon.start();
+		daemon = await startReloadDaemon("boot-last-good", { bootConfigText }, lines);
 		return lines;
 	}
 	const lastGood = () => join(home.dir, "config.json.last-good");
@@ -647,24 +579,12 @@ test("real daemon process: SIGHUP reloads config.json instead of stopping", asyn
 
 test("AC-9 (T-20261115-03): a reloaded lanes.models.middle reaches the next [TASK] through the running daemon's dispatch tool", async () => {
 	const transport = new WaitingDiscordTransport();
-	const clock = { now: () => Date.now() };
-	const sessions = new FakeSessionStore();
 	const live = { herdr: {} };
 	patchConfig({ ...live, lanes: { models: { middle: "a/one" } } });
-	daemon = new Daemon({
-		...daemonTestOptions(),
+	daemon = await startReloadDaemon("boot-reload-tier", {
 		config: { ...home.config, ...live, lanes: { models: { middle: "a/one" } } },
 		channels: [discordBinding(transport)],
-		clock,
-		log: createLogger({ sink: () => undefined, clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot-reload-tier",
-		sweepMs: 3_600_000,
-		gateSweepMs: 0,
-		taskSweepMs: 0,
-		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 	});
-	await daemon.start();
 	const running = daemon;
 	await transport.emitMessage(ownerMessage("600000000000000001", "[TASK] 등록해줘"));
 	await transport.waitForPosts((text) => text.includes("ECHO [TASK] 등록해줘"));
@@ -699,24 +619,12 @@ test("AC-9 (T-20261115-03): a reloaded lanes.models.middle reaches the next [TAS
 
 test("AC-4 (T-20261127-06): a reloaded idStart numbers the next [TASK] through the running daemon's dispatch tool", async () => {
 	const transport = new WaitingDiscordTransport();
-	const clock = { now: () => Date.now() };
-	const sessions = new FakeSessionStore();
 	const live = { herdr: {} };
 	patchConfig({ ...live, idStart: 1 });
-	daemon = new Daemon({
-		...daemonTestOptions(),
+	daemon = await startReloadDaemon("boot-reload-idstart", {
 		config: { ...home.config, ...live, idStart: 1, hostSessionCeiling: 0 }, // 0: the host's own omp sessions never refuse
 		channels: [discordBinding(transport)],
-		clock,
-		log: createLogger({ sink: () => undefined, clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot-reload-idstart",
-		sweepMs: 3_600_000,
-		gateSweepMs: 0,
-		taskSweepMs: 0,
-		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 	});
-	await daemon.start();
 	const running = daemon;
 	await transport.emitMessage(ownerMessage("600000000000000001", "[TASK] 등록해줘"));
 	await transport.waitForPosts((text) => text.includes("ECHO [TASK] 등록해줘"));
@@ -751,22 +659,7 @@ test("AC-4 (T-20261127-06): a reloaded idStart numbers the next [TASK] through t
 
 test("qa-z #29: a reload logs the new file's config warnings and carries them", async () => {
 	const lines: string[] = [];
-	const clock = { now: () => Date.now() };
-	const sessions = new FakeSessionStore();
-	daemon = new Daemon({
-		...daemonTestOptions(),
-		config: home.config,
-		channels: [discordBinding(new WaitingDiscordTransport())],
-		clock,
-		log: createLogger({ sink: (line) => void lines.push(line), clock, redact }),
-		ompVersion: "omp-test 0",
-		bootId: "boot-reload-warn",
-		sweepMs: 3_600_000,
-		gateSweepMs: 0,
-		taskSweepMs: 0,
-		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-	});
-	await daemon.start();
+	daemon = await startReloadDaemon("boot-reload-warn", {}, lines);
 	expect(lines.filter((line) => line.includes("event=config_warning"))).toEqual([]);
 	patchConfig({ peerHopLimitt: { turns: 1 } });
 	expect(daemon.reloadConfig("ipc")).toMatchObject({ ok: true });

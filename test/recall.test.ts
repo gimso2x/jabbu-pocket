@@ -16,14 +16,7 @@ import { byteLength, redact } from "../src/redact";
 import { injectionWarning, scanForInjection } from "../src/safety/injection";
 import { openStore, type Store } from "../src/store/db";
 import type { RecallCandidate } from "../src/store/db-rows";
-
-class FakeClock {
-	// 2026-11-01T00:00:00Z
-	t = Date.UTC(2026, 10, 1);
-	now(): number {
-		return this.t;
-	}
-}
+import { FakeClock } from "./helpers/fake-clock";
 
 const DAY = 24 * 60 * 60_000;
 const CURRENT = "300000000000000001:999900000001";
@@ -35,7 +28,7 @@ let seq = 0;
 
 beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "jabbu-recall-"));
-	clock = new FakeClock();
+	clock = new FakeClock(Date.UTC(2026, 10, 1));
 	store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock, redact });
 	seq = 0;
 });

@@ -7,6 +7,7 @@ import { openBotStore } from "../src/core/origin";
 import { crashHook } from "../src/daemon/crash";
 import { Daemon } from "../src/daemon/daemon";
 import { PENDING_ALERT_AFTER } from "../src/daemon/daemon-constants";
+import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { readSweepHeartbeat, SWEEP_HEARTBEAT_FILE } from "../src/daemon/heartbeat";
 import { callDaemon } from "../src/daemon/ipc";
 import { acquireLock, currentBootId, LockHeldError } from "../src/daemon/lock";
@@ -51,18 +52,24 @@ afterEach(async () => {
 	home.remove();
 });
 
-function newDaemon(transport: WaitingDiscordTransport): Daemon {
+/** A registered (stopped in afterEach) daemon on the test home; `over` replaces any default option. */
+function buildDaemon(over: Partial<DaemonOptions> = {}, sink: string[] | ((line: string) => void) = []): Daemon {
 	const daemon = new Daemon({
 		...daemonTestOptions(),
 		config: home.config,
-		channels: [discordBinding(transport)],
-		log: createLogger({ sink: () => undefined, clock, redact }),
+		channels: [discordBinding(new WaitingDiscordTransport())],
+		log: createLogger({ sink: Array.isArray(sink) ? (line) => sink.push(line) : sink, clock, redact }),
 		ompVersion: "omp-test 0",
 		bootId: BOOT_ID,
 		driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		...over,
 	});
 	daemons.push(daemon);
 	return daemon;
+}
+
+function newDaemon(transport: WaitingDiscordTransport): Daemon {
+	return buildDaemon({ channels: [discordBinding(transport)] });
 }
 
 const echoes = (text: string) => (posted: string) => posted.includes(`ECHO ${text}`);
@@ -295,19 +302,14 @@ describe("sweep heartbeat", () => {
 
 	test("a sweep step that throws does not reject the sweep: sweep_failed is logged and the heartbeat is not rewritten", async () => {
 		const lines: string[] = [];
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [discordBinding(new WaitingDiscordTransport())],
-			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: BOOT_ID,
-			sweepMs: 3_600_000, // sweeps are driven by the test
-			gateSweepMs: 0,
-			taskSweepMs: 0,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
-		daemons.push(daemon);
+		const daemon = buildDaemon(
+			{
+				sweepMs: 3_600_000, // sweeps are driven by the test
+				gateSweepMs: 0,
+				taskSweepMs: 0,
+			},
+			lines,
+		);
 		await daemon.start();
 		const before = readSweepHeartbeat(home.dir);
 		expect(before).toBeDefined(); // the boot beat
@@ -323,17 +325,12 @@ describe("sweep heartbeat", () => {
 
 	test("a sweep after stop() is a no-op: nothing runs against the closed store, so no sweep_failed is logged", async () => {
 		const lines: string[] = [];
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [discordBinding(new WaitingDiscordTransport())],
-			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: BOOT_ID,
-			sweepMs: 3_600_000, // sweeps are driven by the test
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
-		daemons.push(daemon);
+		const daemon = buildDaemon(
+			{
+				sweepMs: 3_600_000, // sweeps are driven by the test
+			},
+			lines,
+		);
 		await daemon.start();
 		await daemon.stop();
 		await expect(daemon.sweep()).resolves.toBeUndefined();
@@ -355,21 +352,13 @@ describe("sweep heartbeat", () => {
 		const now = { t: Date.now() };
 		const verify = Promise.withResolvers<{ ok: false; reasons: string[] }>();
 		let verifyCalls = 0;
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [discordBinding(new WaitingDiscordTransport())],
-			log: createLogger({ sink: () => undefined, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: BOOT_ID,
+		const daemon = buildDaemon({
 			clock: { now: () => now.t },
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 			verifyClaim: () => {
 				verifyCalls += 1;
 				return verify.promise;
 			},
 		});
-		daemons.push(daemon);
 		await daemon.start();
 		daemon.store.insertLane({
 			name: "stuck",
@@ -410,17 +399,12 @@ describe("sweep heartbeat", () => {
 			}
 		}
 		const transport = new WaitingDiscordTransport();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
+		const daemon = buildDaemon({
 			config: { ...home.config, idleTimeoutMinutes: 1, idleKeepResident: false },
 			channels: [discordBinding(transport)],
-			log: createLogger({ sink: () => undefined, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: BOOT_ID,
 			clock: { now: () => now.t },
 			driverFactory: (_origin, sessionDir) => new StuckStopDriver({ sessionDir, store: sessions }),
 		});
-		daemons.push(daemon);
 		await daemon.start();
 		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "warm" });
 		await transport.waitForPosts(echoes("warm"));
@@ -448,19 +432,17 @@ describe("sweep heartbeat", () => {
 			}
 		}
 		const transport = new WaitingDiscordTransport();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			config: { ...home.config, idleTimeoutMinutes: 1, idleKeepResident: false },
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: BOOT_ID,
-			clock: { now: () => now.t },
-			sweepMs: 50,
-			stopDrainMs: 200,
-			driverFactory: (_origin, sessionDir) => new StuckStopDriver({ sessionDir, store: sessions }),
-		});
-		daemons.push(daemon);
+		const daemon = buildDaemon(
+			{
+				config: { ...home.config, idleTimeoutMinutes: 1, idleKeepResident: false },
+				channels: [discordBinding(transport)],
+				clock: { now: () => now.t },
+				sweepMs: 50,
+				stopDrainMs: 200,
+				driverFactory: (_origin, sessionDir) => new StuckStopDriver({ sessionDir, store: sessions }),
+			},
+			lines,
+		);
 		await daemon.start();
 		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "warm" });
 		await transport.waitForPosts(echoes("warm"));
@@ -714,22 +696,18 @@ describe("stop() drains running turns before stopping the children", () => {
 		transport: WaitingDiscordTransport,
 		options: { stopDrainMs: number; lines: string[]; drivers: FakeOmpDriver[] },
 	): Daemon {
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: (line) => options.lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: BOOT_ID,
-			stopDrainMs: options.stopDrainMs,
-			driverFactory: (_origin, sessionDir) => {
-				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true });
-				options.drivers.push(driver);
-				return driver;
+		return buildDaemon(
+			{
+				channels: [discordBinding(transport)],
+				stopDrainMs: options.stopDrainMs,
+				driverFactory: (_origin, sessionDir) => {
+					const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true });
+					options.drivers.push(driver);
+					return driver;
+				},
 			},
-		});
-		daemons.push(daemon);
-		return daemon;
+			options.lines,
+		);
 	}
 
 	/** The ⏳ placeholder can beat the dispatch chain; the turn_start log line is the real "a turn runs" signal. */
@@ -875,17 +853,13 @@ describe("stop() during start()", () => {
 		const entered = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
 		const transport = new WaitingDiscordTransport();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [slowStartBinding(transport, entered, release)],
-			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: BOOT_ID,
-			sweepMs: 20,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
-		daemons.push(daemon);
+		const daemon = buildDaemon(
+			{
+				channels: [slowStartBinding(transport, entered, release)],
+				sweepMs: 20,
+			},
+			lines,
+		);
 		const starting = daemon.start();
 		await entered.promise;
 		const stopping = daemon.stop();
@@ -960,18 +934,15 @@ describe("stop() during start()", () => {
 		seed.close();
 		const lines: string[] = [];
 		const transport = new WaitingDiscordTransport();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			// The backfill only runs with wiki notes on; notes go under the test home, never the real agent dir.
-			config: { ...home.config, wikiNotes: { client: "test", agentDir: join(home.dir, "agent") } },
-			channels: [discordBinding(transport)],
-			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: BOOT_ID,
-			sweepMs: 20,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
-		daemons.push(daemon);
+		const daemon = buildDaemon(
+			{
+				// The backfill only runs with wiki notes on; notes go under the test home, never the real agent dir.
+				config: { ...home.config, wikiNotes: { client: "test", agentDir: join(home.dir, "agent") } },
+				channels: [discordBinding(transport)],
+				sweepMs: 20,
+			},
+			lines,
+		);
 		const starting = daemon.start();
 		// The socket appears at IPC start, just before the backfill: the stop lands inside the pass.
 		const deadline = Date.now() + 5_000;
@@ -1005,16 +976,12 @@ describe("stop() during start()", () => {
 		const entered = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
 		const transport = new WaitingDiscordTransport();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [slowStartBinding(transport, entered, release)],
-			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: BOOT_ID,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
-		daemons.push(daemon);
+		const daemon = buildDaemon(
+			{
+				channels: [slowStartBinding(transport, entered, release)],
+			},
+			lines,
+		);
 		const starting = daemon.start();
 		await entered.promise;
 		// The adapter start is still gated: the stale card must already be rewritten, before any click can arrive.
@@ -1163,24 +1130,21 @@ describe("sweep retry for stranded pending rows (dispatch_pending_failed follow-
 	});
 
 	function newRetryDaemon(transport: WaitingDiscordTransport, drivers: FakeOmpDriver[], holdTurns: boolean): Daemon {
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [discordBinding(transport)],
-			clock,
-			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: BOOT_ID,
-			gateSweepMs: 0,
-			taskSweepMs: 0,
-			pendingRetryMs: 60_000,
-			driverFactory: (_origin, sessionDir) => {
-				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns });
-				drivers.push(driver);
-				return driver;
+		const daemon = buildDaemon(
+			{
+				channels: [discordBinding(transport)],
+				clock,
+				gateSweepMs: 0,
+				taskSweepMs: 0,
+				pendingRetryMs: 60_000,
+				driverFactory: (_origin, sessionDir) => {
+					const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns });
+					drivers.push(driver);
+					return driver;
+				},
 			},
-		});
-		daemons.push(daemon);
+			lines,
+		);
 		return daemon;
 	}
 
@@ -1346,13 +1310,8 @@ describe("sweep retry for stranded pending rows (dispatch_pending_failed follow-
 describe("provider limit notice", () => {
 	test("provider limit: two turns hitting the same limit DM the owner once within 24h", async () => {
 		const transport = new WaitingDiscordTransport();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
+		const daemon = buildDaemon({
 			channels: [discordBinding(transport)],
-			log: createLogger({ sink: () => undefined, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: BOOT_ID,
 			driverFactory: (_origin, sessionDir) =>
 				new FakeOmpDriver({
 					sessionDir,
@@ -1369,7 +1328,6 @@ describe("provider limit notice", () => {
 					],
 				}),
 		});
-		daemons.push(daemon);
 		await daemon.start();
 
 		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "first" });
@@ -1533,16 +1491,12 @@ describe("adapter start isolation", () => {
 
 	test("when the only adapter fails to start, the start fails", async () => {
 		const tap = logTap();
-		const daemon = new Daemon({
-			...daemonTestOptions(),
-			config: home.config,
-			channels: [discordBinding(new RefusedDiscordTransport())],
-			log: createLogger({ sink: tap.sink, clock, redact }),
-			ompVersion: "omp-test 0",
-			bootId: BOOT_ID,
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-		});
-		daemons.push(daemon);
+		const daemon = buildDaemon(
+			{
+				channels: [discordBinding(new RefusedDiscordTransport())],
+			},
+			tap.sink,
+		);
 		await expect(daemon.start()).rejects.toThrow("every chat adapter failed to start");
 		expect(tap.lines.filter((line) => line.includes("event=adapter_start_failed"))).toHaveLength(1);
 	});
@@ -1560,16 +1514,12 @@ describe("lane settle failure", () => {
 		try {
 			const transport = new WaitingDiscordTransport();
 			const tap = logTap();
-			const daemon = new Daemon({
-				...daemonTestOptions(),
-				config: home.config,
-				channels: [discordBinding(transport)],
-				log: createLogger({ sink: tap.sink, clock, redact }),
-				ompVersion: "omp-test 0",
-				bootId: BOOT_ID,
-				driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
-			});
-			daemons.push(daemon);
+			const daemon = buildDaemon(
+				{
+					channels: [discordBinding(transport)],
+				},
+				tap.sink,
+			);
 			await daemon.start();
 			const store = daemon.store;
 			const recordAnswer = store.recordAnswer.bind(store);

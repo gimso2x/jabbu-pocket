@@ -69,6 +69,7 @@ import {
 import { killSpawned, runMain, spawnDaemon } from "./helpers/daemon-process";
 import { daemonTestOptions } from "./helpers/disk";
 import { OFFLINE_DOCTOR } from "./helpers/doctor-network";
+import { FakeClock } from "./helpers/fake-clock";
 import { isRoot } from "./helpers/privileges";
 
 const T = (text: string) => expect.objectContaining({ text, state: "running" });
@@ -107,16 +108,6 @@ function writeOpsConfig(homeDir: string, extra: Record<string, unknown>): void {
 		}),
 		{ mode: 0o600 },
 	);
-}
-
-class FakeClock {
-	t = 1_000_000;
-	now(): number {
-		return this.t;
-	}
-	advance(ms: number): void {
-		this.t += ms;
-	}
 }
 
 /** Fake driver whose events, steer failures and prompt failures the test controls. */

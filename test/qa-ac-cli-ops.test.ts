@@ -13,7 +13,6 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { runCli } from "../src/cli/index";
 import { loadConfig } from "../src/config";
 import { openBotStore, sessionDirFor } from "../src/core/origin";
 import { herdrOptionsOf, taskRuntimeOf } from "../src/daemon/daemon-task-resume";
@@ -26,6 +25,7 @@ import { runRestore } from "../src/ops/restore";
 import { jabbuCli, PINNED_OWNER_DOCS_FILE, pinPrefix } from "../src/safety/prompt";
 import { countIncident, incidentSignature } from "../src/store/incidents";
 import { makeHome } from "./helpers/bot-home";
+import { runCliCaptured } from "./helpers/cli-captured";
 
 const isRoot = process.getuid?.() === 0;
 let tempRoot: string;
@@ -37,31 +37,6 @@ beforeEach(() => {
 afterEach(() => {
 	rmSync(tempRoot, { recursive: true, force: true });
 });
-
-async function runCliCaptured(
-	args: string[],
-	env: Record<string, string | undefined>,
-): Promise<{ code: number; stdout: string; stderr: string }> {
-	const out: string[] = [];
-	const err: string[] = [];
-	const origOut = process.stdout.write.bind(process.stdout);
-	const origErr = process.stderr.write.bind(process.stderr);
-	process.stdout.write = ((chunk: string | Uint8Array) => {
-		out.push(String(chunk));
-		return true;
-	}) as typeof process.stdout.write;
-	process.stderr.write = ((chunk: string | Uint8Array) => {
-		err.push(String(chunk));
-		return true;
-	}) as typeof process.stderr.write;
-	try {
-		const code = await runCli(args, env);
-		return { code, stdout: out.join(""), stderr: err.join("") };
-	} finally {
-		process.stdout.write = origOut;
-		process.stderr.write = origErr;
-	}
-}
 
 describe("qa-ac config·cli·ops·prompt 수정", () => {
 	test("#1/#27: dispatchHosts는 빈 이름과 프로토타입 키를 거부하고 소비자는 own key만 읽는다", () => {
