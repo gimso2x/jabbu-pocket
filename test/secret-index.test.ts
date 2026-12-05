@@ -362,4 +362,25 @@ describe("indexEnvSecrets: *_URL credential parts (r24 safety F4)", () => {
 		expect(redact("host example.com")).toBe("host example.com");
 		expect(redact("user dbuser")).toBe("user dbuser");
 	});
+	test("a percent-encoded URL password is masked in its decoded form too", () => {
+		// Assembled at runtime so secret scanners do not flag the fixture.
+		const password = ["sentinel p@ss/w0rd", "#QQ9999xx"].join("");
+		const indexed = indexEnvSecrets({
+			DATABASE_URL: `postgres://dbuser:${encodeURIComponent(password)}@db.example.com/app`,
+		});
+		expect(indexed).toBeGreaterThanOrEqual(2);
+		expect(redact(`encoded ${encodeURIComponent(password)}`)).toBe(`encoded ${REDACTED}`);
+		expect(redact(`decoded ${password}`)).toBe(`decoded ${REDACTED}`);
+		expect(redact("host db.example.com")).toBe("host db.example.com");
+	});
+	test("APIKEY, PRIVATEKEY, BEARER, PAT and JWT env names are indexed; PATH and lookalikes are not", () => {
+		const value = (name: string): string => `${name.toLowerCase()}-sentinel-${["Zx9Qw3Er", "7Ty1Ui5Op"].join("")}`;
+		for (const name of ["OPENAI_APIKEY", "MY_PRIVATEKEY", "AUTH_BEARER", "GITHUB_PAT", "SERVICE_JWT"]) {
+			clearSecretIndex();
+			expect(indexEnvSecrets({ [name]: value(name) })).toBe(1);
+			expect(redact(`x ${value(name)}`)).toBe(`x ${REDACTED}`);
+		}
+		clearSecretIndex();
+		expect(indexEnvSecrets({ PATIENT: value("PATIENT"), COMPAT: value("COMPAT"), SPAT: value("SPAT") })).toBe(0);
+	});
 });
