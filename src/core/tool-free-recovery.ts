@@ -106,7 +106,7 @@ function isAssistantErrorMessage(message: Record<string, unknown>): boolean {
 	return typeof message.errorMessage === "string" && message.errorMessage.trim() !== "";
 }
 
-function hasToolBlock(content: unknown): boolean {
+export function hasToolBlock(content: unknown): boolean {
 	if (!Array.isArray(content)) return false;
 	return content.some(
 		(block) => isRecord(block) && typeof block.type === "string" && TOOL_CONTENT_BLOCK_TYPES.has(block.type),
