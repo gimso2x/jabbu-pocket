@@ -20,6 +20,7 @@ import {
 import { runBounded } from "./helpers/bounded-child";
 import { killSpawned, runCliCapture, runMain } from "./helpers/daemon-process";
 import { daemonTestOptions } from "./helpers/disk";
+import { writeExecScript } from "./helpers/write-exec-script";
 
 const clock = { now: () => Date.now() };
 let home: TestHome;
@@ -40,12 +41,7 @@ const monitors = (...args: string[]) => runCliCapture(home.dir, ["monitors", ...
 // A bound, not a wait: a hung command still fails the test on a loaded host.
 setDefaultTimeout(30_000);
 
-function writeScript(name: string, body: string): string {
-	const path = join(home.dir, "scripts", name);
-	writeFileSync(path, body);
-	chmodSync(path, 0o755);
-	return path;
-}
+const writeScript = (name: string, body: string): string => writeExecScript(join(home.dir, "scripts"), name, body);
 
 interface CliJson {
 	monitor: { id: string; trigger: unknown };

@@ -2,13 +2,14 @@
 // the state already `met`, nothing is claimed, so there is nothing to log — the same steady-state rule the code
 // already applies to quiet unmet checks. A `fire: "every"` met check always claims, so it still logs each time.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLogger } from "../src/log";
 import { MonitorScheduler } from "../src/monitors/scheduler";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
+import { writeExecScript } from "./helpers/write-exec-script";
 
 const T0 = Date.UTC(2026, 5, 1, 0, 0, 0);
 const MINUTE = 60_000;
@@ -55,12 +56,7 @@ afterEach(async () => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-function writeScript(name: string, body: string): string {
-	const path = join(dir, "scripts", name);
-	writeFileSync(path, body);
-	chmodSync(path, 0o755);
-	return path;
-}
+const writeScript = (name: string, body: string): string => writeExecScript(join(dir, "scripts"), name, body);
 
 async function tick(): Promise<void> {
 	await scheduler.tick();
