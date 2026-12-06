@@ -138,6 +138,28 @@ function nextFinal(driver: FakeOmpDriver): Promise<void> {
 	return settled.promise;
 }
 
+/** Five seconds into the turn the driver reports `usd` of spend and the sweep re-reads the sub-agent files. */
+async function spendAndSweep(driver: FakeOmpDriver, usd: number): Promise<void> {
+	clock.advance(5_000);
+	driver.emitTestEvent(usageEvent(usd));
+	await router.mailbox(ORIGIN).sweepIdle();
+}
+
+/** The fallback driver cleared its omp child: state() now succeeds but carries no session file. */
+function clearSessionFile(driver: FakeOmpDriver): void {
+	driver.state = async () => ({
+		sessionId: "fallback-agy",
+		idle: true,
+		settled: true,
+		queuedMessageCount: 0,
+		messageCount: 0,
+		model: "agy",
+		thinking: "low",
+		fastModeEnabled: false,
+		fastModeActive: false,
+	});
+}
+
 /** Lets a held turn finish and waits for the mailbox's final path (the ledger write happens inside it). */
 async function finishTurn(driver: FakeOmpDriver): Promise<void> {
 	const settled = nextFinal(driver);
@@ -292,9 +314,7 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 			]),
 		});
 		const driver = await startTurn("앞선 턴의 하위 기록이 있는 턴");
-		clock.advance(5_000);
-		driver.emitTestEvent(usageEvent(0.5));
-		await router.mailbox(ORIGIN).sweepIdle();
+		await spendAndSweep(driver, 0.5);
 		expect(capWarnings).toHaveLength(0);
 		expect(driver.calls).not.toContain("abort");
 		driver.release();
@@ -309,9 +329,7 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		const sessionFile = sessionWithSubAgent("sub-task-end", [usageLine(turnStart - 7_200_000, 5)]);
 		router = buildRouter({ sessionFile });
 		const driver = await startTurn("하위 결과를 기다리는 턴");
-		clock.advance(5_000);
-		driver.emitTestEvent(usageEvent(0.4));
-		await router.mailbox(ORIGIN).sweepIdle();
+		await spendAndSweep(driver, 0.4);
 		expect(capWarnings).toHaveLength(0);
 		// The child's spend lands in the transcript; only the `task` result re-reads it before the next message.
 		writeFileSync(join(dir, "sessions", "sub-task-end", "sub-1.jsonl"), `${usageLine(turnStart + 2_000, 0.7)}\n`, {
@@ -334,9 +352,7 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		seedSessionFile(sessionFile, turnStart, [assistantEntry("a1", turnStart + 1_000, 1)]);
 		router = buildRouter({ sessionFile });
 		const driver = await startTurn("장부를 두 번 세지 않는 턴");
-		clock.advance(5_000);
-		driver.emitTestEvent(usageEvent(1));
-		await router.mailbox(ORIGIN).sweepIdle();
+		await spendAndSweep(driver, 1);
 		expect(capWarnings).toHaveLength(0);
 		await finishTurn(driver);
 
@@ -390,9 +406,7 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		router = buildRouter({ sessionFile });
 		const driver = await startTurn("도중에 압축되는 턴");
 		const settled = nextFinal(driver);
-		clock.advance(5_000);
-		driver.emitTestEvent(usageEvent(0.5));
-		await router.mailbox(ORIGIN).sweepIdle();
+		await spendAndSweep(driver, 0.5);
 		expect(capWarnings).toHaveLength(0);
 		// The compaction spend lands in the session file after the last message: only the sweep's re-read sees it.
 		appendFileSync(sessionFile, `${usageLine(turnStart + 2_000, 2.6)}\n`);
@@ -416,9 +430,7 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 			]),
 		});
 		const driver = await startTurn("앞선 턴의 압축 기록이 있는 턴");
-		clock.advance(5_000);
-		driver.emitTestEvent(usageEvent(0.5));
-		await router.mailbox(ORIGIN).sweepIdle();
+		await spendAndSweep(driver, 0.5);
 		expect(capWarnings).toHaveLength(0);
 		expect(driver.calls).not.toContain("abort");
 		driver.release();
@@ -486,9 +498,7 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		const sessionFile = sessionWithSubAgent("sub-wedged", [usageLine(turnStart + 2_000, 2)]);
 		router = buildRouter({ sessionFile });
 		const driver = await startTurn("하위 지출이 있는 멈춘 턴");
-		clock.advance(5_000);
-		driver.emitTestEvent(usageEvent(0.5));
-		await router.mailbox(ORIGIN).sweepIdle(); // the refresh caches the session file and reads sub-agent $2
+		await spendAndSweep(driver, 0.5); // the refresh caches the session file and reads sub-agent $2
 		// The owner's !stop aborts, and the abort throws: the turn settles wedged.
 		driver.abort = async () => {
 			driver.calls.push("abort-rejected");
@@ -508,9 +518,7 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		const sessionFile = sessionWithSubAgent("sub-state-failed", [usageLine(turnStart + 2_000, 2)]);
 		router = buildRouter({ sessionFile });
 		const driver = await startTurn("상태 조회가 실패하는 턴");
-		clock.advance(5_000);
-		driver.emitTestEvent(usageEvent(0.5));
-		await router.mailbox(ORIGIN).sweepIdle(); // the refresh caches the session file and reads sub-agent $2
+		await spendAndSweep(driver, 0.5); // the refresh caches the session file and reads sub-agent $2
 		// The settlement's state() read now fails: the fallback charges the live total plus the sub-agent files.
 		driver.state = async () => {
 			throw new OmpDriverError("rpc_error", "state failed");
@@ -539,9 +547,7 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		]);
 		router = buildRouter({ sessionFile });
 		const driver = await startTurn("파일에만 남은 지출이 있는 턴");
-		clock.advance(5_000);
-		driver.emitTestEvent(usageEvent(0.5));
-		await router.mailbox(ORIGIN).sweepIdle(); // the refresh caches the session file and reads sub-agent $2
+		await spendAndSweep(driver, 0.5); // the refresh caches the session file and reads sub-agent $2
 		// The settlement's state() read now fails: the fallback reads the cached session file instead of
 		// charging only the live total ($0.5 + sub-agent $2 = $2.5).
 		driver.state = async () => {
@@ -560,21 +566,8 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		const sessionFile = sessionWithSubAgent("sub-no-file", [usageLine(turnStart + 2_000, 2)]);
 		router = buildRouter({ sessionFile });
 		const driver = await startTurn("세션 파일 없는 상태로 끝나는 턴");
-		clock.advance(5_000);
-		driver.emitTestEvent(usageEvent(0.5));
-		await router.mailbox(ORIGIN).sweepIdle(); // the refresh caches the session file and reads sub-agent $2
-		// The fallback driver cleared its omp child: state() now succeeds but carries no session file.
-		driver.state = async () => ({
-			sessionId: "fallback-agy",
-			idle: true,
-			settled: true,
-			queuedMessageCount: 0,
-			messageCount: 0,
-			model: "agy",
-			thinking: "low",
-			fastModeEnabled: false,
-			fastModeActive: false,
-		});
+		await spendAndSweep(driver, 0.5); // the refresh caches the session file and reads sub-agent $2
+		clearSessionFile(driver);
 		await finishTurn(driver);
 		const day = localDay(clock.now(), "Asia/Seoul");
 		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(2.5, 6); // live $0.5 + sub-agent $2
@@ -599,21 +592,8 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		]);
 		router = buildRouter({ sessionFile });
 		const driver = await startTurn("파일에만 남은 지출이 있는 폴백 턴");
-		clock.advance(5_000);
-		driver.emitTestEvent(usageEvent(0.5));
-		await router.mailbox(ORIGIN).sweepIdle(); // the refresh caches the session file and reads sub-agent $2
-		// The fallback driver cleared its omp child: state() now succeeds but carries no session file.
-		driver.state = async () => ({
-			sessionId: "fallback-agy",
-			idle: true,
-			settled: true,
-			queuedMessageCount: 0,
-			messageCount: 0,
-			model: "agy",
-			thinking: "low",
-			fastModeEnabled: false,
-			fastModeActive: false,
-		});
+		await spendAndSweep(driver, 0.5); // the refresh caches the session file and reads sub-agent $2
+		clearSessionFile(driver);
 		await finishTurn(driver);
 		const day = localDay(clock.now(), "Asia/Seoul");
 		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(3.2, 6); // file $0.5 + $0.7 + sub-agent $2

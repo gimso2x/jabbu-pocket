@@ -10,14 +10,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DiscordChannel } from "../src/discord/channel";
-import type { DiscordTransport, EditMessageArgs } from "../src/discord/transport";
+import type { DiscordTransport } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import { ApprovalBroker, type ApprovalStore, type ApprovalTimers } from "../src/safety/approval";
 import { openStore, type Store } from "../src/store/db";
-import { hasButtons, OWNER, OWNER_DM } from "./helpers/bot-home";
+import { CardTransport, ManualTimers } from "./helpers/approval-timers";
+import { OWNER, OWNER_DM } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
-import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 
 let dir: string;
 let store: Store;
@@ -34,31 +34,6 @@ afterEach(() => {
 	store.close();
 	rmSync(dir, { recursive: true, force: true });
 });
-
-/** Resolves `shown` with the card ts once its buttons go up. */
-class CardTransport extends FakeDiscordTransport {
-	readonly shown = Promise.withResolvers<string>();
-	override async editMessage(args: EditMessageArgs): Promise<void> {
-		await super.editMessage(args);
-		if (args.components !== undefined && hasButtons(args.components)) this.shown.resolve(args.messageId);
-	}
-}
-
-class ManualTimers implements ApprovalTimers {
-	readonly callbacks = new Map<number, () => void>();
-	#next = 1;
-	set(fn: () => void): unknown {
-		const id = this.#next++;
-		this.callbacks.set(id, fn);
-		return id;
-	}
-	clear(handle: unknown): void {
-		this.callbacks.delete(handle as number);
-	}
-	fireAll(): void {
-		for (const fn of [...this.callbacks.values()]) fn();
-	}
-}
 
 function makeBroker(transport: DiscordTransport, timers: ApprovalTimers): ApprovalBroker {
 	return new ApprovalBroker({

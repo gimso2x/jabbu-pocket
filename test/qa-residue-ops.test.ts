@@ -1,16 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { skillsCommand } from "../src/cli/skills";
 import { resolveRestoreSource } from "../src/ops/restore";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 const dirs: string[] = [];
-const tmp = (prefix: string): string => {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	dirs.push(dir);
-	return dir;
-};
+const tmp = (prefix: string): string => trackedTempDir(dirs, prefix);
 afterEach(() => {
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });

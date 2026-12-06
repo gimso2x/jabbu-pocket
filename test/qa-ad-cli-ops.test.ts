@@ -16,7 +16,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { runCli } from "../src/cli/index";
 import { initCommand } from "../src/cli/init";
 import { openBotStore, sessionDirFor } from "../src/core/origin";
 import { checkDiscord, runDoctor } from "../src/daemon/doctor";
@@ -30,6 +29,7 @@ import { chain } from "../src/turn/cgroup-fs";
 import { sampleCgroupMemory } from "../src/turn/cgroup-memory";
 import { makeHome } from "./helpers/bot-home";
 import { runBounded } from "./helpers/bounded-child";
+import { runCliCaptured } from "./helpers/cli-captured";
 import { OFFLINE_DOCTOR } from "./helpers/doctor-network";
 import { isRoot } from "./helpers/privileges";
 
@@ -48,31 +48,6 @@ afterEach(() => {
 	for (const fn of cleanups.splice(0).reverse()) fn();
 	rmSync(tempRoot, { recursive: true, force: true });
 });
-
-async function runCliCaptured(
-	args: string[],
-	env: Record<string, string | undefined>,
-): Promise<{ code: number; stdout: string; stderr: string }> {
-	const out: string[] = [];
-	const err: string[] = [];
-	const origOut = process.stdout.write.bind(process.stdout);
-	const origErr = process.stderr.write.bind(process.stderr);
-	process.stdout.write = ((chunk: string | Uint8Array) => {
-		out.push(String(chunk));
-		return true;
-	}) as typeof process.stdout.write;
-	process.stderr.write = ((chunk: string | Uint8Array) => {
-		err.push(String(chunk));
-		return true;
-	}) as typeof process.stderr.write;
-	try {
-		const code = await runCli(args, env);
-		return { code, stdout: out.join(""), stderr: err.join("") };
-	} finally {
-		process.stdout.write = origOut;
-		process.stderr.write = origErr;
-	}
-}
 
 function fakeOmpExecutable(dir: string, body: string): string {
 	const path = join(dir, "fake-omp");

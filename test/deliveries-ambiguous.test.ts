@@ -17,16 +17,7 @@ import { openDeliveryLedger, openStore, type Store } from "../src/store/db";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { runCliCapture } from "./helpers/daemon-process";
 import { daemonTestOptions } from "./helpers/disk";
-
-class FakeClock {
-	constructor(public t = 1_800_000_000_000) {}
-	now(): number {
-		return this.t;
-	}
-	advance(ms: number): void {
-		this.t += ms;
-	}
-}
+import { FakeClock } from "./helpers/fake-clock";
 
 const OWNER = "100000000000000001";
 const DM_ORIGIN = `discord/dm/${OWNER}`;
@@ -43,7 +34,7 @@ const homes: TestHome[] = [];
 beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "jabbu-deliveries-"));
 	dbPath = join(dir, "jabbu.db");
-	clock = new FakeClock();
+	clock = new FakeClock(1_800_000_000_000);
 	store = openStore({ timezone: "Asia/Seoul", path: dbPath, clock, redact });
 });
 

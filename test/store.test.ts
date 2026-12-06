@@ -15,16 +15,7 @@ import {
 	FRESHNESS_MS,
 	transitionDelivery,
 } from "../src/store/transitions";
-
-class FakeClock {
-	constructor(public t = 1_000_000) {}
-	now(): number {
-		return this.t;
-	}
-	advance(ms: number): void {
-		this.t += ms;
-	}
-}
+import { FakeClock } from "./helpers/fake-clock";
 
 let dir: string;
 let dbPath: string;
