@@ -4,6 +4,35 @@ import type { Gate } from "./gates";
 
 /** Minimum divergence between wall-clock delta and monotonic delta treated as a system clock jump. */
 export const CLOCK_JUMP_DETECT_MS = 5_000;
+
+/**
+ * Wall `now` guarded against a forward clock jump: never ahead of the wall time the monotonic clock implies
+ * (anchor wall + monotonic elapsed + tolerance). Persisted wall stamps stay wall; only the elapsed comparison is
+ * guarded, so a forward jump cannot manufacture age while a backward jump behaves like wall time (r50 F2).
+ */
+function jumpGuardedNow(wallNow: number, anchor: { wall: number; mono: number }, monoNow: number): number {
+	return Math.min(wallNow, anchor.wall + Math.max(0, monoNow - anchor.mono) + CLOCK_JUMP_DETECT_MS);
+}
+
+/**
+ * A jump-guarded wall clock for one stateful consumer: anchors (wall, mono) at first use and caps the effective
+ * now at the mono-implied wall time. `guard` returns the effective now for age checks and the monotonic reading
+ * for throttles; the mono source is `options.monoNow` (production, wired in `run.ts`) else `clock.monoNow`
+ * (fake clocks in tests) else the wall clock itself. One instance per consumer: the anchor is that consumer's
+ * first observation (r50 F2, shared by the F3/F4/F6/F7 guards).
+ */
+export class JumpGuardedClock {
+	#anchor: { wall: number; mono: number } | undefined;
+	guard(
+		wallNow: number,
+		clock: { monoNow?: () => number; now(): number },
+		options: { monoNow?: () => number } = {},
+	): { effective: number; mono: number } {
+		const mono = options.monoNow?.() ?? clock.monoNow?.() ?? wallNow;
+		this.#anchor ??= { wall: wallNow, mono };
+		return { effective: jumpGuardedNow(wallNow, this.#anchor, mono), mono };
+	}
+}
 /** Maximum distinct home/peer keys kept in one observer (bounded memory). */
 export const MAX_OBSERVED_HOMES = 64;
 
@@ -158,28 +187,4 @@ export function sweepStalledGate(
 		state: "closed",
 		detail: `seconds=${seconds}${verdict.clockJump ? " clock_jump=1" : ""}`,
 	};
-}
-
-/**
- * Jump-guarded wall clock for elapsed-window comparisons (r50 F7): anchors wall time to a monotonic reading on
- * first sight and thereafter reports `min(wallNow, anchorWall + monoElapsed + CLOCK_JUMP_DETECT_MS)`, so a forward
- * NTP/VM step cannot manufacture age for the SQL windows `collectGates` judges. The anchor never moves: in normal
- * operation wall and monotonic time advance together, so the projection tracks the wall. A backward step is not
- * clamped — the guarded value follows the wall back, as today — and with no monotonic source the wall passes through.
- */
-export class JumpGuardedClock {
-	#anchorWall: number | undefined;
-	#anchorMono: number | undefined;
-
-	/** Wall time with forward jumps clamped to monotonic elapsed time plus the jump-detection tolerance. */
-	effectiveNow(wallNow: number, monoNow: (() => number) | undefined = () => performance.now()): number {
-		const mono = monoNow();
-		if (this.#anchorWall === undefined || this.#anchorMono === undefined) {
-			this.#anchorWall = wallNow;
-			this.#anchorMono = mono;
-			return wallNow;
-		}
-		const projected = this.#anchorWall + Math.max(0, mono - this.#anchorMono) + CLOCK_JUMP_DETECT_MS;
-		return Math.min(wallNow, projected);
-	}
 }

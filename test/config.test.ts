@@ -110,13 +110,17 @@ describe("loadConfig", () => {
 	test.each([
 		["an empty provider", "anthropic/"],
 		["an empty id", "/claude-x"],
-		["two slashes", "a/b/c"],
 		["a trailing space", "zai/glm-5.3-flash "],
 	])("r47 C-F1: model %s is rejected", (_name, model) => {
 		writeConfig(baseConfig({ model }));
 		const err = catchError(() => loadConfig(home));
 		expect(err.code).toBe("config_invalid");
 		expect(err.message).toContain("(field=model)");
+	});
+
+	test("a proxy model whose id holds a slash loads (setModel splits on the first slash)", () => {
+		writeConfig(baseConfig({ model: "proxy/gemini-web/gemini-4-neon" }));
+		expect(loadConfig(home).model).toBe("proxy/gemini-web/gemini-4-neon");
 	});
 
 	test("r47 C-F1: a bare model id loads for either agent (omp lists provider-less models too)", () => {

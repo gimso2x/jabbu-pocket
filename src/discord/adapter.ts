@@ -60,6 +60,7 @@ export type { DiscordAdapterOptions } from "./adapter-options";
 
 import { DiscordBackfill, snowflakeTime } from "./backfill";
 import { type Destination, type DiscordChannel, isThreadChannel, PUBLIC_THREAD, THREAD_EXISTS } from "./channel";
+import { ChatThreadStatus } from "./chat-thread-status";
 import { isLedgerKnownThread, throwIfThreadDeleted } from "./deleted-thread";
 import { toDiscordEmoji } from "./emoji";
 import { type AttachmentDeps, collectDiscordAttachments } from "./inbound-attachments";
@@ -69,7 +70,7 @@ import { type DiscordParts, renderDiscordMessages } from "./messages";
 import { capQuoted } from "./parts";
 import { mergeBackfillPeerParts, notePeerSeen, PEER_PART_WAIT_MS, PeerParts } from "./peer-posts";
 import { peerThreadPromoter } from "./peer-thread";
-import { THREAD_NAME_MAX } from "./thread-status";
+import { workingThreadName } from "./thread-status";
 import {
 	DiscordCallError,
 	type DiscordHandlers,
@@ -147,6 +148,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	/** Where inbound attachments go and how they are fetched (see `collectDiscordAttachments`). */
 	readonly #attachments: AttachmentDeps;
 	readonly #status: StatusTracker;
+	readonly #threadStatus: ChatThreadStatus;
 	/** Typing per thread ref; a stopped entry stays until finishStatus so the same turn is not typed again. */
 	readonly #typing = new Map<string, TypingEntry>();
 	readonly #typingTimers: TypingTimers;
@@ -217,6 +219,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			clock: options.clock,
 			log: options.log,
 		});
+		this.#threadStatus = new ChatThreadStatus(this.#port, options);
 		this.#status = new StatusTracker({
 			clock: options.clock,
 			intervalMs: STATUS_MIN_INTERVAL_MS,
@@ -933,9 +936,10 @@ export class DiscordAdapter implements ChannelAdapter {
 	): Promise<void> {
 		let name: string | undefined;
 		if (!known) {
-			name = (progressLine(text.split("\n")[0] ?? "") || "jabbu").slice(0, THREAD_NAME_MAX);
+			name = workingThreadName(progressLine(text.split("\n")[0] ?? "") || "jabbu");
 			try {
 				await this.#transport.startThread({ channelId: conversationId, messageId: event.id, name });
+				this.#threadStatus.note(threadRefOf(conversationId, event.id), "working");
 			} catch (err) {
 				if (!(err instanceof DiscordCallError && err.code === THREAD_EXISTS)) {
 					// Once per message: a backfill retry of the same refused message fails again without a second notice.
@@ -1015,6 +1019,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		options: { showStatus: boolean; typing?: boolean },
 	): Promise<void> {
 		const typing = options.typing === true ? this.#startTyping(threadRef, conversationId, root) : undefined;
+		const status = options.showStatus ? this.#threadStatus.set(threadRef, conversationId, root, "working") : undefined;
 		const setup = this.#status.begin(threadRef, originKey, {
 			channel: conversationId,
 			root,
@@ -1022,7 +1027,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			showStatus: options.showStatus,
 			setup: this.#acknowledge(spot, originKey),
 		});
-		return Promise.all([setup, typing]).then(() => undefined);
+		return Promise.all([setup, typing, status]).then(() => undefined);
 	}
 
 	// ---- typing indicator ----
@@ -1116,7 +1121,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	}
 
 	async tick(): Promise<void> {
-		await this.#status.tick();
+		await Promise.all([this.#status.tick(), this.#threadStatus.tick()]);
 	}
 
 	async setStalled(threadRef: string, originKey: string, stalled: boolean): Promise<void> {
@@ -1164,7 +1169,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	 */
 	async finishStatus(ref: string, origin: string, outcome: FinalOutcome, action: "delete" | "update"): Promise<void> {
 		this.#stopTyping(ref, true);
-		await this.#status.finish(ref, origin, outcome, action);
+		await Promise.all([this.#status.finish(ref, origin, outcome, action), this.#threadStatus.finish(ref)]);
 	}
 
 	/** True when the step must be retried later (rate limited); other errors (unknown reaction) are final. */

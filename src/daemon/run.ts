@@ -221,7 +221,7 @@ export async function runDaemon(
 		bootConfigText,
 		log,
 		clock,
-		// The gate sweep judges the sweep heartbeat on this clock: wall time would let a backward jump hide a dead sweep (r48 F1).
+		// The sweeps judge elapsed time on this clock: wall time would let a backward jump hide a dead sweep or pause throttled work (r48 F1, r50 F2/F3/F4).
 		monoNow: () => performance.now(),
 		bootId: lock.info.bootId,
 		ompVersion,

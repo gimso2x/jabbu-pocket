@@ -37,7 +37,7 @@ import { readResumeCheck, recordsRootFor, rollbackRecords, settled } from "./rec
 import { agyWorkspacesOf, promptDocsOf, writeTaskDocs } from "./records-docs";
 import { restatedHash } from "./resume-check";
 import { releaseHold, runtimeFor, type TaskMailboxPort, type TaskRuntime, type TaskStartResult } from "./runtime";
-import { resolveRemoteRuntime, sshOmpOptionsFromHost } from "./ssh-omp-runtime";
+import { resolveRemoteRuntime, sshOmpOptionsFromHost, withWorkerFloors } from "./ssh-omp-runtime";
 import { threadLink } from "./thread-link";
 import { agyModelOf, agySecretsDirs, agyWorkerArgs, type WorkerTier, withWorkerModel, workerLine } from "./worker-tier";
 
@@ -124,7 +124,7 @@ function runtimeOf(deps: TaskDispatchDeps, row: TaskRow): TaskRuntime {
 		herdr: (r) => herdrOptionsFor(deps, hostEntryOf(deps, r.host)),
 		startHerdr: (r, prompt, close) => startHerdrAgent(deps, r, prompt, close),
 		headless: deps.headless,
-		sshOmp: (r) => sshOmpOptionsFromHost(deps.dispatchHosts, r.host, deps.run),
+		sshOmp: (r) => sshOmpOptionsFromHost(deps.dispatchHosts, r.host, deps.run, deps.secretsDir, deps.promptLanguage),
 		warn: (event, fields) => deps.log.warn(event, fields),
 	});
 }
@@ -150,22 +150,23 @@ async function startHerdrAgent(
 	closeOnPromptFailure: boolean,
 ): Promise<TaskStartResult> {
 	const entry = hostEntryOf(deps, row.host);
-	const options = herdrOptionsFor(deps, entry);
 	// An agy worker is local only (the trial's bound, `resolveAgyWorker`). agy takes no system prompt flag: its floors go
 	// ahead of the first prompt of every start, a new one and a restart by resume alike.
 	const agy = agyModelOf(row.workerModel);
 	const task =
 		agy === undefined ? prompt : `${buildWorkerFloorsPrompt(deps.secretsDir, row, deps.promptLanguage)}\n\n${prompt}`;
-	// The model fixed at registration, on a start and on every restart by resume alike.
+	// The model fixed at registration, on a start and on every restart by resume alike; an omp worker's floors ride
+	// `--append-system-prompt` (an owner-configured one in `workerOmpArgs` wins — see `withWorkerFloors`).
+	const ompArgs = withWorkerModel(entry === undefined ? deps.workerOmpArgs : entry.ompArgs, row.workerModel);
 	const agentArgs =
 		agy === undefined
-			? withWorkerModel(entry === undefined ? deps.workerOmpArgs : entry.ompArgs, row.workerModel)
+			? withWorkerFloors(ompArgs, buildWorkerFloorsPrompt(deps.secretsDir, row, deps.promptLanguage))
 			: agyWorkerArgs(agy, agyWorkspacesOf(row), agySecretsDirs(deps.secretsDir));
 	const base = {
 		name: row.agent,
 		task,
 		cwd: row.worktree,
-		options,
+		options: herdrOptionsFor(deps, entry),
 		closeOnPromptFailure,
 		// The worker's session note would repeat the brief; the result note (`src/wiki`) is written by the core instead.
 		env: { OMP_WIKI_NOTE_DISABLE: "1" },

@@ -5,6 +5,7 @@ import { TOP_LEVEL_TS, threadRefOf, wrapQuoted } from "../core/normalize";
 import type { InboundRecord, MailboxClock } from "../core/types";
 import type { Logger } from "../log";
 import { FreezeLiftClock, type FreezeState, readUnfrozenAt, readUnfrozenFrom } from "../ops/freeze";
+import { JumpGuardedClock } from "../ops/heartbeat-clock";
 import type { Store } from "../store/db";
 import { countFiresBetween, firesBetween } from "./cron";
 import { type MonitorEventRow, type MonitorRow, monitorOrigin, NO_REPORT, SILENT } from "./ledger";
@@ -156,6 +157,7 @@ export class MonitorScheduler {
 	readonly #liftClock: FreezeLiftClock;
 	/** Aborts of the cron commands running now; `stop()` fires them all. */
 	readonly #commands = new Set<AbortController>();
+	#guard = new JumpGuardedClock(); // jump-guarded effective now for the script interval gate (r50 F3a)
 	/** Set by `stop()`: no new cron command starts, so the daemon's shutdown never waits for one. */
 	#stopping = false;
 	constructor(deps: MonitorSchedulerDeps) {
@@ -255,11 +257,12 @@ export class MonitorScheduler {
 		const tooOld = firesBetween(cron, trigger.timezone, monitor.cursorAt, windowStart - 1, MAX_OLD_SKIPPED_RECORDED);
 		// The rows are capped, the count is not: fires after the 1000th too-old one and before the window still
 		// skipped, and the summary must say so. Counted only when the cap was hit.
-		let tooOldCount = tooOld.length;
-		if (tooOld.length >= MAX_OLD_SKIPPED_RECORDED)
-			tooOldCount += countFiresBetween(cron, trigger.timezone, tooOld.at(-1) ?? monitor.cursorAt, windowStart - 1);
-		const recentFrom = Math.max(monitor.cursorAt, windowStart - 1);
-		const recent = firesBetween(cron, trigger.timezone, recentFrom, now, MAX_RECENT_SLOTS);
+		const tooOldCount =
+			tooOld.length < MAX_OLD_SKIPPED_RECORDED
+				? tooOld.length
+				: tooOld.length + countFiresBetween(cron, trigger.timezone, tooOld.at(-1) ?? monitor.cursorAt, windowStart - 1);
+		const from = Math.max(monitor.cursorAt, windowStart - 1);
+		const recent = firesBetween(cron, trigger.timezone, from, now, MAX_RECENT_SLOTS);
 		const run = recent.slice(-CATCHUP_MAX_SLOTS);
 		const overLimit = recent.slice(0, recent.length - run.length);
 		for (const slot of tooOld) store.monitors.recordSkippedSlot(monitor.id, slot, "catchup_age");
@@ -320,7 +323,9 @@ export class MonitorScheduler {
 	}
 
 	#kickScript(monitor: MonitorRow, trigger: { command: string[]; intervalMs: number }, now: number): void {
-		if (now < monitor.cursorAt + trigger.intervalMs || this.#scriptsRunning.has(monitor.id) || this.#stopping) return;
+		const { effective } = this.#guard.guard(now, this.#deps.clock); // interval gate runs on guarded now (r50 F3a)
+		if (effective < monitor.cursorAt + trigger.intervalMs || this.#scriptsRunning.has(monitor.id) || this.#stopping)
+			return;
 		const { store, log } = this.#deps;
 		// The cursor moves before the run, so a crash mid-check never causes an immediate rerun.
 		store.monitors.setCursor(monitor.id, now, monitor.cursorAt);

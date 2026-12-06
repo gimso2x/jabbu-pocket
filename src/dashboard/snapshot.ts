@@ -812,10 +812,8 @@ function sharedRunner(run: ProcessRunner): ProcessRunner {
 	return (cmd, opts) => {
 		const key = JSON.stringify(cmd);
 		let call = calls.get(key);
-		if (call === undefined) {
-			call = run(cmd, opts);
-			calls.set(key, call);
-		}
+		call ??= run(cmd, opts);
+		calls.set(key, call);
 		return call;
 	};
 }
@@ -1742,7 +1740,9 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			const dir = join(deps.homeDir, "backups");
 			const age = (name?: string): StampAge | undefined => {
 				const ts = readStamp(dir, name)?.ts.getTime();
-				return ts === undefined ? undefined : { at: iso(ts), ageMs: now - ts };
+				// A stamp beyond the sweep heartbeat's future tolerance reads as no stamp (r52 F2).
+				if (ts === undefined || ts > now + BACKUP_FUTURE_TOLERANCE_MS) return undefined;
+				return { at: iso(ts), ageMs: now - ts };
 			};
 			const local = age();
 			const offsite = config?.offsite === undefined ? null : age(OFFSITE_STAMP_FILE);

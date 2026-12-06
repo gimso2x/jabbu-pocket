@@ -45,6 +45,13 @@ export const ROTATION_CONTEXT_HEADER =
 export const MAX_ROTATION_EXCHANGES = 6;
 /** Head of a rotation-context line quoting this session's own earlier answer; scanned like `THREAD_ANSWER_LINE`. */
 export const OWN_ANSWER_LINE = "- 이 세션이 올린 답";
+/** Head of a rotation-context line quoting this session's own earlier question; scanned like `OWN_ANSWER_LINE`. */
+export const THREAD_QUESTION_LINE = "- 받은 질문";
+/** Head of a thread-head line quoting the thread's root message; scanned like `THREAD_ANSWER_LINE`. */
+export const THREAD_ROOT_LINE = "- 스레드 시작 메시지";
+
+/** An ISO timestamp for a ledger millisecond time. */
+const iso = (ms: number): string => new Date(ms).toISOString();
 
 /**
  * What a conversation the agy driver rotated has lost: the thread head (as `threadContextBlock` gives it, for a
@@ -62,8 +69,8 @@ export function rotationContextBlock(store: Store, originKey: string, current: I
 		.sort((a, b) => a.answeredAt - b.answeredAt)
 		.slice(-MAX_ROTATION_EXCHANGES);
 	for (const exchange of exchanges) {
-		lines.push(`- 받은 질문(${new Date(exchange.askedAt).toISOString()}): ${previewLine(exchange.question)}`);
-		lines.push(`${OWN_ANSWER_LINE}(${new Date(exchange.answeredAt).toISOString()}): ${previewLine(exchange.answer)}`);
+		lines.push(`${THREAD_QUESTION_LINE}(${iso(exchange.askedAt)}): ${previewLine(exchange.question)}`);
+		lines.push(`${OWN_ANSWER_LINE}(${iso(exchange.answeredAt)}): ${previewLine(exchange.answer)}`);
 	}
 	if (lines.length === 0) return null;
 	return [ROTATION_CONTEXT_HEADER, ...lines].join("\n");
@@ -74,11 +81,9 @@ export function threadHeadLines(store: Store, threadRef: string, originKey: stri
 	const lines: string[] = [];
 	const root = store.getThreadRootInbound(threadRef, current.platformMessageId);
 	if (root !== undefined)
-		lines.push(
-			`- 스레드 시작 메시지(${new Date(root.createdAt).toISOString()}): ${previewLine(root.textRef, MAX_THREAD_ROOT_CHARS)}`,
-		);
+		lines.push(`${THREAD_ROOT_LINE}(${iso(root.createdAt)}): ${previewLine(root.textRef, MAX_THREAD_ROOT_CHARS)}`);
 	for (const delivery of store.listThreadForeignDeliveries(threadRef, originKey, MAX_THREAD_ANSWERS))
-		lines.push(`${THREAD_ANSWER_LINE}(${new Date(delivery.createdAt).toISOString()}): ${previewLine(delivery.body)}`);
+		lines.push(`${THREAD_ANSWER_LINE}(${iso(delivery.createdAt)}): ${previewLine(delivery.body)}`);
 	return lines;
 }
 

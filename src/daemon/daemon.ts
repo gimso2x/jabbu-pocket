@@ -42,6 +42,7 @@ import { gateOptionsFromConfig } from "../ops/gates";
 import { HERDR_HEALTH_CHECK_MS, type HerdrHealthProbe } from "../ops/herdr-health";
 import { resolvedCeiling } from "../ops/host-resources";
 import { hostSessionsInfo } from "../ops/host-sessions";
+import { ProviderConcurrencyTracker } from "../ops/provider-concurrency";
 import { tryCreateSloRecorder } from "../ops/slo-recorder";
 import { readSlo } from "../ops/slo-store";
 import { turnNoteRepos } from "../ops/turn-heads";
@@ -100,6 +101,7 @@ import { logHealth } from "./log-health";
 import { formatSessionMismatchNotice } from "./notices";
 import { NamespacedDriver } from "./opref";
 import { checkoutHead, packageVersion } from "./package-version";
+import { providerConcurrencyPort } from "./provider-resolve";
 import { type RestartCutEntry, recoverDispatched, writeRestartCut } from "./recovery";
 import { currentReloadStep, planReload, type ReloadPlan, type ReloadResult, runStep as step } from "./reload";
 import { RestartLauncher } from "./restart";
@@ -137,10 +139,10 @@ export class Daemon {
 	#timer: NodeJS.Timeout | undefined;
 	#taskSweeper: TaskSweeper | undefined;
 	#wikiNotes: WikiNotes | undefined;
-	#lastWikiFlushAt = 0;
+	#lastWikiFlushAt = -Infinity; // never run in this process: overdue at boot (mono stamp, r50 F4)
 	readonly #drainDeferNoticed = new Set<string>(); // threads told "재시작 뒤에 처리" for a message held by the current drain: once each
-	#lastTaskSweepAt = 0;
-	#lastHerdrHealthAt = 0;
+	#lastTaskSweepAt = -Infinity; // never run in this process: overdue at boot (mono stamp, r50 F4)
+	#lastHerdrHealthAt = -Infinity; // never run in this process: overdue at boot (mono stamp, r50 F4)
 	#taskSweeping = false;
 	#taskSweepAgain = false; // a sweep was asked for while one ran (a check job ended): it runs once more right after
 	readonly #taskSweepDue = new Set<string>(); // tasks whose check job just ended: the next sweep judges them whatever their cadence
@@ -154,6 +156,7 @@ export class Daemon {
 	#pumping: Promise<void> = Promise.resolve();
 	/** The sweep chain in flight: the shutdown waits for it, so a sweep cannot start work after the idle-waits resolve. */
 	#sweeping: Promise<void> = Promise.resolve();
+	#sweepingNow = false; // a tick that finds a sweep running is shed, never queued
 	#stopped = false;
 	#stopPromise: Promise<void> | undefined; // the in-flight shutdown; a re-entering stop() awaits it instead of returning
 	#heartbeat: SweepHeartbeatWriter | undefined;
@@ -177,6 +180,7 @@ export class Daemon {
 	readonly #gates: GateSweep;
 	readonly #pending: PendingDispatchSweep;
 	readonly #quota: DaemonQuotaGate;
+	readonly #concurrency = new ProviderConcurrencyTracker(() => this.#options.config.providerConcurrency); // A-2 동시 턴 상한 트래커: 모든 mailbox가 공유, reload가 한도를 즉시 반영
 	readonly #morningBrief: DaemonMorningBrief;
 	readonly #media: DaemonMediaSweep;
 	readonly #picker: DaemonCommandPicker;
@@ -238,6 +242,7 @@ export class Daemon {
 			requestIdleSweep: () => daemon.#startIdleSweep(),
 			quotaRefusal: (model) => daemon.#quota.refusalFor(model),
 			isQuotaHeld: (originKey) => daemon.#quota.holdReasonForOrigin(originKey) !== undefined,
+			providerConcurrency: daemon.#concurrency,
 		};
 		this.#inbound = new DaemonInbound(this.#ctx);
 		this.#landing = new DaemonTaskLanding(this.#ctx);
@@ -412,13 +417,12 @@ export class Daemon {
 		});
 		for (const { field, reason } of config.warnings ?? []) log.warn("config_warning", { field, reason });
 		// Rows of a removed platform (`slack/…`, `teams/…`) have no adapter to answer on: close them without running a turn.
-		for (const state of ["pending", "dispatched"] as const) {
+		for (const state of ["pending", "dispatched"] as const)
 			for (const row of store.listInbound({ state })) {
 				if (!REMOVED_PLATFORM_PREFIXES.some((prefix) => row.originKey.startsWith(prefix))) continue;
 				store.discard(row.platformMessageId);
 				log.info("inbound_discarded", { reason: "platform_removed", id: row.platformMessageId, origin: row.originKey });
 			}
-		}
 		for (const row of store.closeRemovedPlatformDeliveries(REMOVED_PLATFORM_PREFIXES))
 			log.info("delivery_discarded", { reason: "platform_removed", id: row.deliveryId, origin: row.originKey });
 
@@ -522,6 +526,8 @@ export class Daemon {
 			onProviderLimit: (info) => notifyProviderLimit(this.#ctx, info),
 			onQuotaError: (info) => this.#quota.noteQuotaError(info),
 			quotaHoldReason: (originKey) => this.#quota.holdReasonForOrigin(originKey),
+			turnTimeouts: () => this.#options.config.turnTimeouts,
+			providerConcurrency: providerConcurrencyPort(this.#ctx),
 			onCacheMiss: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatCacheMissNotice(info)),
 			onColdCache: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatColdCacheNotice(info)),
 			coldResumeRotateTokens: () => coldResumeTokens(this.#options.config),
@@ -736,8 +742,12 @@ export class Daemon {
 		// "Back" only once the boot survived the stop check above; a failed start keeps the marker for the next boot.
 		this.#announceMarker("back");
 		this.#timer = setInterval(() => {
-			// Chained, so the shutdown wait sees every sweep: an overlapping tick waits behind the running one.
-			this.#sweeping = this.#sweeping.then(() => this.sweep());
+			// A slow sweep sheds the tick instead of queueing it: a queued sweep would re-run every step on stale state.
+			if (this.#sweepingNow) return;
+			this.#sweepingNow = true;
+			this.#sweeping = this.sweep().finally(() => {
+				this.#sweepingNow = false;
+			});
 		}, this.#options.sweepMs ?? DEFAULT_SWEEP_MS);
 		this.#nudgePump();
 		// Proof of life from the very first moment: a fresh stamp means the sweep_stalled gate starts closed.
@@ -889,27 +899,26 @@ export class Daemon {
 	#sweepPeerSilence(): void {
 		if (!this.#peerSilenceArmed) return;
 		const alerts = this.#store?.alertSilentPeers() ?? 0;
-		if (alerts === 0) return;
-		this.#log.info("peer_silence_alerted", { count: alerts });
-		this.#nudgePump();
+		if (alerts !== 0) this.#log.info("peer_silence_alerted", { count: alerts });
+		if (alerts !== 0) this.#nudgePump();
 	}
 
 	/** Once a minute, in the background: the wiki notes of conversation turns whose day (or turn) is over. */
 	#maybeFlushWikiTurns(): void {
-		const now = this.#clock.now();
-		if (this.#wikiNotes === undefined || now - this.#lastWikiFlushAt < WIKI_FLUSH_MS) return;
-		this.#lastWikiFlushAt = now;
+		const mono = this.#options.monoNow?.() ?? this.#clock.monoNow?.() ?? this.#clock.now();
+		if (this.#wikiNotes === undefined || mono - this.#lastWikiFlushAt < WIKI_FLUSH_MS) return;
+		this.#lastWikiFlushAt = mono;
 		void this.#wikiNotes.flushTurns();
 	}
 
 	/** Every `taskSweepMs`, in the background: remote reads can take seconds and must not stall the sweep chain. */
 	#maybeSweepTasks(): void {
 		const interval = this.#options.taskSweepMs ?? TASK_SWEEP_MS;
-		const now = this.#clock.now();
-		if (interval <= 0 || now - this.#lastTaskSweepAt < interval) return;
+		const mono = this.#options.monoNow?.() ?? this.#clock.monoNow?.() ?? this.#clock.now();
+		if (interval <= 0 || mono - this.#lastTaskSweepAt < interval) return;
 		void this.sweepTasks();
-		if (now - this.#lastHerdrHealthAt < HERDR_HEALTH_CHECK_MS) return;
-		this.#lastHerdrHealthAt = now;
+		if (mono - this.#lastHerdrHealthAt < HERDR_HEALTH_CHECK_MS) return;
+		this.#lastHerdrHealthAt = mono;
 		void this.checkHerdrHealth();
 	}
 
@@ -929,7 +938,7 @@ export class Daemon {
 		if (this.#taskSweeping || this.#taskSweeper === undefined || this.#stopped) return;
 		this.#taskSweeping = true;
 		// Only a sweep that actually starts stamps the cadence: a no-op call while one runs must not eat it.
-		this.#lastTaskSweepAt = this.#clock.now();
+		this.#lastTaskSweepAt = this.#options.monoNow?.() ?? this.#clock.monoNow?.() ?? this.#clock.now();
 		try {
 			let again = 0;
 			do {
@@ -955,12 +964,11 @@ export class Daemon {
 
 	/** The cheap counts the hourly `service_alive` log line carries. */
 	aliveFields(): Record<string, number> {
-		const inbound = this.#store?.countInboundByState();
 		return {
 			origins: this.#store?.distinctInboundOrigins().length ?? 0,
 			busy: this.#router?.busyOrigins().length ?? 0,
-			pending: inbound?.pending ?? 0,
-			dispatched: inbound?.dispatched ?? 0,
+			pending: this.#store?.countInboundByState()?.pending ?? 0,
+			dispatched: this.#store?.countInboundByState()?.dispatched ?? 0,
 		};
 	}
 
@@ -986,10 +994,7 @@ export class Daemon {
 			dispatchPending(this.#ctx, originKey);
 	}
 
-	/**
-	 * `apply` past its drain cut, before its restart: every dispatched turn's op_ref (with its origin's pending approval
-	 * summary) goes to `<home>/restart-cut.json` for the next process, then the cards go; ok once the file is durable.
-	 */
+	/** `apply` past its drain cut, before its restart: every dispatched turn's op_ref (with its origin's pending approval summary) goes to `<home>/restart-cut.json` for the next process, then the cards go; ok once the file is durable. */
 	async drainCut(
 		applyStamp: string,
 	): Promise<{ ok: true; opRefs: number; approvals: number } | { ok: false; error: string }> {
@@ -998,10 +1003,9 @@ export class Daemon {
 		if (this.#router?.draining !== true || store === undefined || broker === undefined)
 			return { ok: false, error: "not draining" };
 		const approvals = new Map<string, string>();
-		for (const request of broker.pendingRequests()) {
+		for (const request of broker.pendingRequests())
 			if (request.originKey !== undefined && !approvals.has(request.originKey))
 				approvals.set(request.originKey, request.summary);
-		}
 		const opRefs: RestartCutEntry[] = [];
 		const seen = new Set<string>();
 		for (const row of store.listInbound({ state: "dispatched" })) {
@@ -1023,8 +1027,7 @@ export class Daemon {
 		return { ok: true, opRefs: opRefs.length, approvals: cancelled };
 	}
 
-	/** `jabbu-pocket reload` / SIGHUP: re-reads config.json and applies the live fields (see `LIVE_FIELDS`); restart-bound
-	 * fields are reported, not applied. An unreadable or invalid file keeps the running config untouched. */
+	/** `jabbu-pocket reload` / SIGHUP: re-reads config.json and applies the live fields (see `LIVE_FIELDS`); restart-bound fields are reported, not applied. An unreadable or invalid file keeps the running config untouched. */
 	reloadConfig(trigger: "ipc" | "sighup"): ReloadResult {
 		const current = this.#options.config;
 		const text = readConfigText(current.homeDir);
@@ -1091,8 +1094,7 @@ export class Daemon {
 		postThreadNotices(this.#ctx, threads, RESTART_NOTICE_TEXT.draining);
 	}
 
-	/** Consumes the drain marker: "back" at the next start (a marker older than {@link RESTART_NOTICE_STALE_MS} is an
-	 * unrelated leftover and is dropped silently), "cancelled" when the drain ends without a restart. */
+	/** Consumes the drain marker: "back" at the next start (a marker older than {@link RESTART_NOTICE_STALE_MS} is an unrelated leftover and is dropped silently), "cancelled" when the drain ends without a restart. */
 	#announceMarker(kind: "back" | "cancelled"): void {
 		const { config } = this.#options;
 		const marker = takeRestartMarker(config.homeDir, (reason) =>
@@ -1148,15 +1150,15 @@ export class Daemon {
 		};
 		withFreeze.slo = readSlo(this.#options.config.homeDir, this.#clock.now());
 		withFreeze.hostSessions = hostSessionsInfo(gateOptionsFromConfig(this.#options.config).hostSessionCeiling);
+		const concurrency = this.#concurrency.snapshot();
+		if (Object.keys(concurrency).length > 0) withFreeze.providerConcurrency = concurrency;
 		const agyAccounts = this.#options.agyStatus?.();
 		if (agyAccounts !== undefined) withFreeze.agyAccounts = agyAccounts;
 		if (this.#detachedAdapters.size > 0) withFreeze.detachedAdapters = toDetachedAdapters(this.#detachedAdapters);
 		return router?.draining ? { ...withFreeze, drain: this.drainCounts() } : withFreeze;
 	}
 
-	/** `jabbu-pocket inject`: the bot posts a `🧪 inject <nonce>` root message in the conversation and feeds the owner
-	 * message through that platform adapter's own path (same normalizeInbound, same fencing of `quoted`), threaded under
-	 * that root (with `thread`: a reply in that existing thread, and the owner message a reply of it). */
+	/** `jabbu-pocket inject`: the bot posts a `🧪 inject <nonce>` root message in the conversation and feeds the owner message through that platform adapter's own path (same normalizeInbound, same fencing of `quoted`), threaded under that root (with `thread`: a reply in that existing thread, and the owner message a reply of it). */
 	async inject(request: InjectRequest): Promise<InjectResult> {
 		if (this.#adapters.size === 0) throw new Error("daemon not started");
 		if (request.asOwner !== true) throw new Error("inject requires --as-owner");
@@ -1205,7 +1207,6 @@ export class Daemon {
 		return repoMatchesTask(this.#options.config, row, repos);
 	}
 
-	/** 진행 중인 쿼터 복구 폴링이 끝날 때까지 기다린다(테스트·종료 동기화용). */
 	quotaIdle(): Promise<void> {
 		return this.#quota.idle();
 	}

@@ -1,8 +1,17 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { createHash } from "node:crypto";
 import * as nodeFs from "node:fs";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -709,15 +718,30 @@ describe("backup bundle (sessions + config.json)", () => {
 
 describe("concurrent same-second runBackup runs (r20 F2)", () => {
 	/** A ledger big enough that `VACUUM INTO` takes ~1.3s: both children are past the pre-check before either places its target. */
+	let largeDbDir: string | undefined;
+
+	/** The big ledger is written once per file (128 MB); each test gets its own copy of the closed file. */
+	function largeDbTemplate(): string {
+		if (largeDbDir === undefined) {
+			largeDbDir = mkdtempSync(join(tmpdir(), "jabbu-backup-large-"));
+			seedDb(largeDbDir);
+			const db = new Database(join(largeDbDir, "jabbu.db"), { create: true, strict: true });
+			db.run("CREATE TABLE pad (id INTEGER PRIMARY KEY, data BLOB NOT NULL)");
+			const insert = db.prepare("INSERT INTO pad (data) VALUES (zeroblob(65536))");
+			db.transaction(() => {
+				for (let i = 0; i < 2048; i++) insert.run();
+			})();
+			db.close();
+		}
+		return join(largeDbDir, "jabbu.db");
+	}
+
+	afterAll(() => {
+		if (largeDbDir !== undefined) rmSync(largeDbDir, { recursive: true, force: true });
+	});
+
 	function seedLargeDb(): void {
-		seedDb(home);
-		const db = new Database(join(home, "jabbu.db"), { create: true, strict: true });
-		db.run("CREATE TABLE pad (id INTEGER PRIMARY KEY, data BLOB NOT NULL)");
-		const insert = db.prepare("INSERT INTO pad (data) VALUES (zeroblob(65536))");
-		db.transaction(() => {
-			for (let i = 0; i < 2048; i++) insert.run();
-		})();
-		db.close();
+		copyFileSync(largeDbTemplate(), join(home, "jabbu.db"));
 	}
 
 	function seedBundleSources(): void {

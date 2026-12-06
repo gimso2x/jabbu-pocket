@@ -27,7 +27,14 @@ import {
 } from "./config-dispatch-hosts";
 import { assertNoDuplicateKeys } from "./config-json";
 import { type MorningBriefConfig, morningBriefOf } from "./config-morning-brief";
-import { costCapOf, type QuotaGateConfig, quotaGateOf } from "./config-quota";
+import {
+	costCapOf,
+	providerConcurrencyOf,
+	type QuotaGateConfig,
+	quotaGateOf,
+	type TurnTimeoutsConfig,
+	turnTimeoutsOf,
+} from "./config-quota";
 import { SLACK_KEYS } from "./config-removed-keys";
 import { ROOT_KEYS } from "./config-root-keys";
 import {
@@ -156,16 +163,13 @@ export interface JabbuConfig {
 	configPath: string;
 	channels: ChannelsConfig;
 	/**
-	 * Settings the file has that load but do nothing or cannot work (the daemon warns about them at startup, field
-	 * names only): an unknown top-level key, a `dispatchHosts` name with control characters, an `offsite.remoteDir`
-	 * that is only slashes. Absent when there are none.
+	 * Settings the file has that load but do nothing or cannot work (the daemon warns about them at startup, field names
+	 * only): an unknown top-level key, a `dispatchHosts` name with control characters, an `offsite.remoteDir` that is
+	 * only slashes. Absent when there are none.
 	 */
 	warnings?: ConfigWarning[];
 	ompExecutable: string;
-	/**
-	 * omp profile of the bot's own omp children (`OMP_PROFILE`): their agent dir becomes
-	 * `~/.omp/profiles/<name>/agent`, filled by `jabbu-pocket omp sync`. Unset → the inherited agent dir, as before.
-	 */
+	/** omp profile of the bot's own omp children (`OMP_PROFILE`): their agent dir becomes `~/.omp/profiles/<name>/agent`, filled by `jabbu-pocket omp sync`. Unset → the inherited agent dir, as before. */
 	ompProfile?: string;
 	/**
 	 * Absolute path of an omp `--config` overlay every omp child of this install gets (RPC children of every origin and
@@ -212,36 +216,27 @@ export interface JabbuConfig {
 	peerSilenceAlert?: { minutes: number };
 	/** Cost ceiling in dollars as omp prices it (`turnUsd` warns/3x stops, `dailyUsd` opens `cost_cap` gate). */
 	costCap?: { turnUsd?: number; dailyUsd?: number };
+	/** Turn timeouts (A-1): `firstEventSeconds` 10..600 (first-output stall), `monitorFirstEventAbortSeconds` 30..1200. */
+	turnTimeouts?: TurnTimeoutsConfig;
+	/** Provider-wide simultaneous turn cap (A-2): `{"anthropic": 2}`; lowercase keys, integers 1..64, unset key = unlimited. */
+	providerConcurrency?: Record<string, number>;
 	/** Per-provider quota gate for new lanes and [TASK] starts (`holdPct`, `pollMinutes`, `providers`). */
 	quotaGate?: QuotaGateConfig;
 	morningBrief?: MorningBriefConfig;
 	council?: CouncilConfig;
 	/** herdr switch: `{}` enables herdr/taskSpec and [TASK] sweep (`bin` overrides path). */
 	herdr?: { bin?: string };
-	/**
-	 * Extra arguments for the local herdr worker omp (`herdr agent start … -- <args>`), e.g. `["--prewalk"]`. Not
-	 * applied to `omp -p` simple dispatch nor to remote hosts (those use `dispatchHosts.<h>.ompArgs`).
-	 */
+	/** Extra arguments for the local herdr worker omp (`herdr agent start … -- <args>`), e.g. `["--prewalk"]`. Not applied to `omp -p` simple dispatch nor to remote hosts (those use `dispatchHosts.<h>.ompArgs`). */
 	workerOmpArgs?: string[];
-	/**
-	 * The agy (Antigravity CLI) [TASK] worker trial (`taskSpec.worker: "agy"`): `model` is
-	 * the agy model id, `args` extra agy arguments after the bot's own. Absent → `worker: "agy"` runs on omp instead.
-	 */
+	/** The agy (Antigravity CLI) [TASK] worker trial (`taskSpec.worker: "agy"`): `model` is the agy model id, `args` extra agy arguments after the bot's own. Absent → `worker: "agy"` runs on omp instead. */
 	workerAgy?: WorkerAgyConfig;
 	/** 3-node auto-dispatch pool policy (`defaultAuto`, `probeTimeoutMs`, `probeTtlMs`, `localPenalty`, offload flags). */
 	dispatchPool?: DispatchPoolConfig;
-	/**
-	 * Remote dispatch targets for `jabbu_dispatch host=…`: herdr runs on that host over ssh. Needs `herdr`.
-	 * `ompArgs`: extra arguments for that host's herdr worker omp, resolved by that host's omp settings.
-	 */
+	/** Remote dispatch targets for `jabbu_dispatch host=…`: herdr runs on that host over ssh. Needs `herdr`. `ompArgs`: extra arguments for that host's herdr worker omp, resolved by that host's omp settings. */
 	dispatchHosts?: Record<string, DispatchHostConfig>;
 	/** Records checkout (absolute): [TASK] records go to its `docs/tasks/<id>` (remote: the host's plain `recordsDir`). */
 	recordsRepo?: string;
-	/**
-	 * herdr-web-ui task board: `url` is the public board page (card links `<url>?card=<key>` go into dispatch reports),
-	 * `api` the web UI origin reachable from this host (default `http://127.0.0.1:7317`). Unset → no board links.
-	 * Needs `herdr`.
-	 */
+	/** herdr-web-ui task board: `url` is the public board page (card links `<url>?card=<key>` go into dispatch reports), `api` the web UI origin reachable from this host (default `http://127.0.0.1:7317`). Unset → no board links. Needs `herdr`. */
 	herdrBoard?: { url: string; api?: string };
 	/**
 	 * Auto-merge of [TASK]s and work lanes: a local task (never a `dispatchHosts` one) or a closed lane whose
@@ -255,9 +250,9 @@ export interface JabbuConfig {
 	 * `review.confident` (`{ maxRisk, minConfidence }`): a lane whose explicit risk is above `maxRisk` and at most
 	 * `confident.maxRisk` (which must be above `maxRisk`) is reviewed too, and merges unasked when its `CLEAR` receipt
 	 * carries a confidence of at least `minConfidence` (0 < x ≤ 1). A lane without a risk is never in that band. A local
-	 * [TASK] in that band gets the same review of its branch tip, then `qa`, then the core's landing
-	 * (src/tasks/gate.ts); a task at or below `maxRisk` is never reviewed.
-	 * Turn `review` on alone first and watch the confidences for two weeks, then add `confident`.
+	 * [TASK] in that band gets the same review of its branch tip, then `qa`, then the core's landing (src/tasks/gate.ts);
+	 * a task at or below `maxRisk` is never reviewed. Turn `review` on alone first and watch the confidences for two
+	 * weeks, then add `confident`.
 	 * `qa` (`{ minRisk, overlay, model, timeoutMs }`): a reviewed lane or banded [TASK] at `minRisk` (default L3) or above is
 	 * also run once by `omp -p --model <model>` under the `overlay` omp yml (absolute, an existing file) in a detached
 	 * copy of its claim commit, and only that commit's `PASS` receipt lets it merge unasked (`timeoutMs` default
@@ -281,15 +276,12 @@ export interface JabbuConfig {
 	/** Emit foreground final once `prompt_result` completes with text even while background jobs stay unsettled; default false. */
 	earlyForegroundReply?: boolean;
 	/**
-	 * Work-unit result notes for the wiki (`src/wiki`): `client` is the wiki client root holding
-	 * `integrations/omp/omp-wiki-session-note.py`, `agentDir` the omp agent dir whose `wiki-outbox/` it drains
-	 * (default `~/.omp/agent`), `repos` limits the notes to work in those repositories. Absent = no note is written.
+	 * Work-unit result notes for the wiki (`src/wiki`): `client` is the wiki client root holding `integrations/omp/omp-wiki-session-note.py`,
+	 * `agentDir` the omp agent dir whose `wiki-outbox/` it drains (default `~/.omp/agent`), `repos` limits the notes to
+	 * work in those repositories. Absent = no note is written.
 	 */
 	wikiNotes?: { client: string; agentDir?: string; repos?: string[]; turns?: boolean };
-	/**
-	 * Host tools (`jabbu_*`). `extraForbiddenPaths`: paths (`~/…` or absolute) the file tools refuse on top of the
-	 * built-in list, matched the same way (symlinks resolved, everything under them included).
-	 */
+	/** Host tools (`jabbu_*`). `extraForbiddenPaths`: paths (`~/…` or absolute) the file tools refuse on top of the built-in list, matched the same way (symlinks resolved, everything under them included). */
 	hostTools?: { extraForbiddenPaths?: string[] };
 	/**
 	 * Read-only status page of `jabbu-pocket dashboard` (a separate process; `--port`/`--bind` override). `bind` must be a
@@ -312,12 +304,7 @@ export interface JabbuConfig {
 	};
 	/** `jabbu-pocket apply` (CLI only). `codeRollback`: code fate when a failed apply's config rollback fails too; see `CodeRollbackMode`. */
 	apply?: { codeRollback?: CodeRollbackMode };
-	/**
-	 * Improvement-candidate ledger (`<workspace>/candidates.jsonl`): a problem the self-retro saw on `minDays` distinct
-	 * days within `windowDays` is raised as a #log line (`mode` "log", default) or an owner approval card ("card", at
-	 * most `maxOpenCards` at once); a candidate noticed or rejected once comes back after `snoozeDays`. Unset fields
-	 * take the defaults in `src/review/candidates.ts` (enabled, log, 3, 14, 1, 7).
-	 */
+	/** Improvement-candidate ledger (`<workspace>/candidates.jsonl`): a problem the self-retro saw on `minDays` distinct days within `windowDays` is raised as a #log line (`mode` "log", default) or an owner approval card ("card", at most `maxOpenCards` at once); a candidate noticed or rejected once comes back after `snoozeDays`. Unset fields take the defaults in `src/review/candidates.ts` (enabled, log, 3, 14, 1, 7). */
 	candidates?: {
 		enabled?: boolean;
 		mode?: "log" | "card";
@@ -345,7 +332,7 @@ export function isOffsiteDir(dir: string): boolean {
 
 export const HOME_MODE = 0o700;
 export const SECRET_MODE = 0o600;
-/** `taskAutoLand.review.timeoutMs`: default and upper bound of one lane review run. */
+/** `taskAutoLand.review.timeoutMs`: default of one lane review run. */
 export const LANE_REVIEW_TIMEOUT_MS = 600_000;
 
 export function defaultHomeDir(env: Record<string, string | undefined> = process.env): string {
@@ -722,6 +709,8 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	const channels = parseChannels(configPath, root, home);
 
 	const costCap = costCapOf(configPath, root.costCap);
+	const turnTimeouts = turnTimeoutsOf(configPath, root.turnTimeouts);
+	const providerConcurrency = providerConcurrencyOf(configPath, root.providerConcurrency);
 	const quotaGate = quotaGateOf(configPath, root.quotaGate);
 	const morningBrief = morningBriefOf(configPath, root.morningBrief);
 	const council = councilOf(configPath, root.council);
@@ -1090,7 +1079,14 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 	if (peerHopLimit !== undefined) config.peerHopLimit = peerHopLimit as { turns: number; windowMinutes: number };
 	if (peerSilenceAlert !== undefined) config.peerSilenceAlert = peerSilenceAlert;
 	// Same shape as the `plain` loop above: only set the keys the file actually gave.
-	for (const [key, value] of Object.entries({ costCap, quotaGate, morningBrief, council }))
+	for (const [key, value] of Object.entries({
+		costCap,
+		turnTimeouts,
+		providerConcurrency,
+		quotaGate,
+		morningBrief,
+		council,
+	}))
 		if (value !== undefined) Object.assign(config, { [key]: value });
 	if (hostTools !== undefined) config.hostTools = hostTools;
 	if (wikiNotes !== undefined) config.wikiNotes = wikiNotes;

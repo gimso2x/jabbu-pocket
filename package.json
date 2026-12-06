@@ -16,6 +16,7 @@
 		"check": "biome check --error-on-warnings . && tsc --noEmit && bun src/dev/test-sleeps.ts && bun src/dev/check-loc.ts && bun src/dev/check-layers.ts && bun src/dev/check-patterns.ts && bun scripts/tla-covered.ts && bun src/dev/check-doc-drift.ts",
 		"knip": "knip",
 		"test:prop": "bun test test/*.prop.test.ts",
+		"prompt-size": "bun src/dev/prompt-size.ts --fixture",
 		"ui-smoke": "bun scripts/ui-smoke.ts",
 		"bench": "bun scripts/bench/harness.ts",
 		"smoke-omp": "JABBU_E2E_OMP=1 bun test test/omp-smoke.e2e.test.ts test/omp-rpc.contract.test.ts",

@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { type JabbuConfig, loadConfig, timezoneOfHome } from "../config";
-import { escapeControl } from "../daemon/doctor";
+import { escapeControl } from "../escape-control";
 import { summarizeJudgement } from "../tasks/checker";
 import { evaluateTask } from "../tasks/evaluate";
 import { openTaskLedger, type TaskLedger, type TaskRow, TaskTransitionError } from "../tasks/ledger";

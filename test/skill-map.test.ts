@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { skillmapCommand } from "../src/cli/skillmap";
-import { buildSkillMap, refreshSkillMapIfDue } from "../src/ops/skill-map";
+import { aggregateSkillRuns, buildSkillMap, refreshSkillMapIfDue, type SkillRun } from "../src/ops/skill-map";
 import { skillMapFile } from "../src/safety/prompt-files";
 import { LANES_DDL } from "../src/store/db-schema";
 import { TASK_SCHEMA } from "../src/tasks/ledger-schema";
@@ -65,7 +65,12 @@ function task(over: {
 	if (over.blocked) move("working", "blocked");
 }
 
-function lane(over: { meta?: Record<string, unknown>; history?: unknown[]; updatedAgo?: number }): void {
+function lane(over: {
+	meta?: Record<string, unknown>;
+	metaRaw?: string;
+	history?: unknown[];
+	updatedAgo?: number;
+}): void {
 	seq += 1;
 	const updated = NOW - (over.updatedAgo ?? DAY);
 	db.query(
@@ -75,7 +80,7 @@ function lane(over: { meta?: Record<string, unknown>; history?: unknown[]; updat
 		`th${seq}`,
 		`jabbu/work/l${seq}`,
 		JSON.stringify(over.history ?? []),
-		JSON.stringify(over.meta ?? {}),
+		over.metaRaw ?? JSON.stringify(over.meta ?? {}),
 		updated - 30 * 60_000,
 		updated,
 	);
@@ -108,6 +113,50 @@ describe("skill map aggregation", () => {
 		const text = buildSkillMap(join(home, "jabbu.db"), NOW, 30, false);
 		expect(text).toContain("| 레인 | middle | omp | L2 | 3 | 0% (0/3) | 1 | 1 | 1 |");
 		expect(text).toContain("| 레인 | 미지정 | omp | 미지정 | 1 | 표본 부족 |");
+	});
+
+	test("lanes still waiting for a land (pending, pr-open) are not counted as clean completions (r51 skillmap F2)", () => {
+		lane({ meta: { tier: "middle", risk: "L2", land: { state: "landed" } } });
+		lane({ meta: { tier: "middle", risk: "L2", land: { state: "pending" } } });
+		lane({ meta: { tier: "middle", risk: "L2", land: { state: "pr-open" } } });
+		const text = buildSkillMap(join(home, "jabbu.db"), NOW, 30, false);
+		expect(text).toContain("| 레인 | middle | omp | L2 | 1 | 표본 부족 | 0 | 0 | 0 | 30분 |");
+	});
+
+	test("a lane history entry with a non-numeric closed time still renders a finite median (r51 skillmap F6)", () => {
+		lane({
+			meta: { tier: "middle", risk: "L2", land: { state: "landed" } },
+			history: [{ at: "2026-12-01T00:00:00Z", event: "closed" }],
+		});
+		const text = buildSkillMap(join(home, "jabbu.db"), NOW, 30, false);
+		expect(text).toContain("| 레인 | middle | omp | L2 | 1 | 표본 부족 | 0 | 0 | 0 | 30분 |");
+		expect(text).not.toContain("NaN분");
+	});
+
+	test("a lane with unparseable meta contributes no run (r51 skillmap F6)", () => {
+		lane({ meta: { tier: "middle", risk: "L2", land: { state: "landed" } } });
+		lane({ metaRaw: "{not json" });
+		const text = buildSkillMap(join(home, "jabbu.db"), NOW, 30, false);
+		expect(text).toContain("| 레인 | middle | omp | L2 | 1 |");
+		expect(text).not.toContain("미지정");
+	});
+
+	test("aggregating many runs in one cell stays fast instead of copying the group per insert (r51 skillmap F7)", () => {
+		const run: SkillRun = {
+			kind: "TASK",
+			tier: "middle",
+			worker: "omp",
+			risk: "L1",
+			outcome: "done",
+			rework: false,
+			minutes: 10,
+		};
+		const runs = Array.from({ length: 100_000 }, () => run);
+		const started = Date.now();
+		const cells = aggregateSkillRuns(runs);
+		expect(Date.now() - started).toBeLessThan(5000);
+		expect(cells).toHaveLength(1);
+		expect(cells[0]).toMatchObject({ runs: 100_000, clean: 100_000, medianMinutes: 10 });
 	});
 
 	test("the period filter drops work that ended before the window", () => {

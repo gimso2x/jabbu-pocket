@@ -29,6 +29,8 @@ interface Rig {
 	repo: string;
 	/** Moves the daemon's clock forward without waiting. */
 	advance(ms: number): void;
+	/** A wall-clock step with no monotonic time passing (an NTP/VM jump). */
+	jumpWall(ms: number): void;
 	/** Resolves once `done()` holds, re-checked at every daemon log line and probe gate (bounded, no polling). */
 	until(done: () => boolean, timeoutMs?: number): Promise<void>;
 	/** How many gated herdr probes are waiting at the gate right now (cumulative). */
@@ -68,7 +70,8 @@ describe("daemon task sweep passes (r41 F2+F3)", () => {
 			for (const check of [...checks]) check();
 		};
 		let skew = 0;
-		const clock = { now: () => Date.now() + skew };
+		let mono = 0;
+		const clock = { now: () => Date.now() + skew, monoNow: () => mono };
 		const transport = threadTransport();
 		let gateProbes = false;
 		let probeGate: PromiseWithResolvers<void> | null = null;
@@ -125,6 +128,10 @@ describe("daemon task sweep passes (r41 F2+F3)", () => {
 			transport,
 			repo,
 			advance: (ms) => {
+				skew += ms;
+				mono += ms;
+			},
+			jumpWall: (ms) => {
 				skew += ms;
 			},
 			until(done, timeoutMs = 10_000) {
@@ -260,5 +267,24 @@ describe("daemon task sweep passes (r41 F2+F3)", () => {
 		rig.setGate(false);
 		await rig.daemon.sweep();
 		await rig.until(() => rig.sweepDone() >= 3);
+	}, 15_000);
+
+	test("F4: a forward wall jump does not fire the task sweep early (r50 F4)", async () => {
+		const rig = await boot(60_000);
+		rig.seed(["하나"], false);
+		// Sweep 1 stamps the cadence on mono time.
+		rig.advance(60_000);
+		await rig.daemon.sweep();
+		await rig.until(() => rig.sweepDone() >= 1);
+		const done = rig.sweepDone();
+		// A +2h wall step with no monotonic time passing: the throttle holds.
+		rig.jumpWall(2 * 3_600_000);
+		await rig.daemon.sweep();
+		await Bun.sleep(100); // sleep-ok: a wrongly-started task sweep logs task_sweep_done asynchronously; the wait lets it surface
+		expect(rig.sweepDone()).toBe(done);
+		// Genuine monotonic time passing fires the next pass.
+		rig.advance(60_000);
+		await rig.daemon.sweep();
+		await rig.until(() => rig.sweepDone() > done);
 	}, 15_000);
 });

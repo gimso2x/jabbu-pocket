@@ -212,7 +212,7 @@ describe("AC-4b: inline-reply channel roots open and borrow a thread on the owne
 		await h.settle();
 		expect(roots()).toEqual([]);
 		expect(threadsOpened()).toEqual([
-			{ method: "startThread", channelId: CHANNEL, messageId: MSG, name: "inline-lane", id: MSG },
+			{ method: "startThread", channelId: CHANNEL, messageId: MSG, name: "[working] inline-lane", id: MSG },
 		]);
 		const lane = h.store.getLaneByThread(`${CHANNEL}:${MSG}`);
 		expect(lane?.meta.borrowedThread).toBe(true);

@@ -15,6 +15,8 @@ bun run knip      # 쓰이지 않는 export 검사
 
 실제 omp를 띄우는 E2E는 `JABBU_E2E_OMP=1 bun test`로 돌리며, 모델 호출 비용이 듭니다.
 
+시험·개발 도구가 읽는 환경변수: `JABBU_OMP_EXECUTABLE`(절대경로 omp 실행 파일)과 `JABBU_OMP_EXPECT_VERSION`(정확한 `x.y.z`)은 `src/dev/check-test-fixtures.ts`가 고정 omp·최신 omp 검사에 쓰고, `JABBU_GITLEAKS`(gitleaks 경로, 없으면 PATH)는 같은 검사와 누출 검사가 함께 씁니다. 운영자용 환경변수(`JABBU_HOME`·`JABBU_LOG_LEVEL` 등)는 [가이드](docs/guide.md#환경변수)에 있습니다. 이 목록은 `bun run check`의 문서 정합성 검사가 코드와 맞춥니다.
+
 ## PR을 보내기 전에
 
 - 코드를 고치면 먼저 [설계 코어](docs/architecture.md)를 읽어 주세요. 코어 불변식(§3)과 보호 구역(§4)을 건드리는 PR은 거기 적힌 검사를 같이 돌립니다.

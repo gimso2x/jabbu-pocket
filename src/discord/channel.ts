@@ -17,7 +17,7 @@ import { isCard, messageOf } from "./message-of";
 
 export { messageOf } from "./message-of";
 
-import { THREAD_NAME_MAX, threadStatusOf } from "./thread-status";
+import { THREAD_NAME_MAX, threadPlace, threadStatusOf } from "./thread-status";
 import {
 	type AllowedMentions,
 	DiscordCallError,
@@ -153,7 +153,7 @@ export class DiscordChannel implements ChannelPort {
 		const context: ConversationContext = {
 			...(channel?.name === undefined ? {} : { channelName: channel.name }),
 			...(channel?.topic === undefined ? {} : { topic: channel.topic }),
-			...(thread?.name !== undefined && THREAD_TYPES.has(thread.type) ? { threadName: thread.name } : {}),
+			...(thread?.name === undefined || !THREAD_TYPES.has(thread.type) ? {} : { threadName: threadPlace(thread.name) }),
 		};
 		return Object.keys(context).length === 0 ? undefined : context;
 	}
@@ -323,6 +323,7 @@ export class DiscordChannel implements ChannelPort {
 			name: cutCodePointSafe(name, THREAD_NAME_MAX),
 		};
 		this.remember(thread); // At once: the parent lookup below must not leave a created thread unremembered.
+		await this.transport.addThreadMember?.(ref.messageId, this.#ownerUserId).catch(() => undefined); // best effort
 		const parent = await this.channelInfo(ref.conversationId).catch(() => undefined);
 		if (parent?.guildId !== undefined) this.remember({ ...thread, guildId: parent.guildId });
 	}

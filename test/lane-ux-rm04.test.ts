@@ -257,6 +257,7 @@ describe("RM-04 owner-language alerts (#448)", () => {
 			threadRef: `${CHANNEL}:${THREAD_ROOT}`,
 			opRef: "op-task-stall",
 			kind: "notify",
+			phase: "stream",
 			count: 1,
 			totalSilentMs: STALL_NOTIFY_MS,
 		});
@@ -274,6 +275,7 @@ describe("RM-04 owner-language alerts (#448)", () => {
 			threadRef: `${OWNER_DM}:m1`,
 			opRef: "op-chat-stall",
 			kind: "notify",
+			phase: "stream",
 			count: 1,
 			totalSilentMs: STALL_NOTIFY_MS,
 		});
@@ -406,6 +408,7 @@ describe("RM-04 owner-language alert routing & no-report last utterance (#448, #
 			threadRef: lane.threadRef,
 			opRef: "op-stall-1",
 			kind: "notify",
+			phase: "stream",
 			count: 1,
 			totalSilentMs: STALL_NOTIFY_MS,
 		});

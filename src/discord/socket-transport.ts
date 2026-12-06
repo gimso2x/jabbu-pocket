@@ -49,6 +49,8 @@ export class DiscordSocketTransport implements DiscordTransport {
 	#gateway: DiscordGateway | undefined;
 
 	readonly patchChannel = (args: PatchChannelArgs): Promise<void> => this.#rest.patchChannel(args);
+	readonly addThreadMember = (threadId: string, userId: string): Promise<void> =>
+		this.#rest.addThreadMember(threadId, userId);
 	readonly triggerTyping = (channelId: string): Promise<void> => this.#rest.triggerTyping(channelId);
 	constructor(tokens: { botToken: string }, options: DiscordSocketTransportOptions = {}) {
 		this.#token = tokens.botToken;

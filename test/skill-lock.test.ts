@@ -186,6 +186,52 @@ describe("skill-lock integrity and risk scan", () => {
 		expect(flagged.symlinks).toEqual(["foo/SKILL.md.11111111-1111-4111-8111-111111111111.rollback-tmp"]);
 	});
 
+	test("nested revisions/_archived/.git dirs are scanned, so tampering inside them fails verify", () => {
+		writeSkill("foo", {
+			"SKILL.md": "v1\n",
+			"sub/revisions/notes.md": "notes\n",
+			"sub/_archived/old.md": "old\n",
+			"sub/.git/config": "config\n",
+		});
+		const lock = writeSkillLock(skillsDir, lockPath);
+		expect(Object.keys(lock.files).sort()).toEqual([
+			"foo/SKILL.md",
+			"foo/sub/.git/config",
+			"foo/sub/_archived/old.md",
+			"foo/sub/revisions/notes.md",
+		]);
+
+		// Tampering with a nested revisions file is now detected (top-level revisions/ stays excluded).
+		writeFileSync(join(skillsDir, "foo", "sub", "revisions", "notes.md"), "tampered\n");
+		const verified = verifySkillLock(skillsDir, lockPath);
+		expect(verified.ok).toBe(false);
+		expect(verified.modified).toEqual(["foo/sub/revisions/notes.md"]);
+	});
+
+	test("a stale atomic-write tmp-<uuid> orphan is invisible to lock and verify, but a symlinked one is still reported", () => {
+		writeSkill("bar", { "SKILL.md": "v1\n" });
+		// A writer killed between its temp write and rename leaves `<path>.tmp-<uuid>` behind.
+		const orphan = "SKILL.md.tmp-00000000-0000-4000-8000-000000000000";
+		writeFileSync(join(skillsDir, "bar", orphan), "partial\n", { mode: 0o600 });
+		const lock = writeSkillLock(skillsDir, lockPath);
+		expect(Object.keys(lock.files)).toEqual(["bar/SKILL.md"]);
+		const verified = verifySkillLock(skillsDir, lockPath);
+		expect(verified.ok).toBe(true);
+		expect(verified.added).toEqual([]);
+		expect(verified.symlinks).toEqual([]);
+
+		// A symlinked orphan is not a regular file, so it is still reported (and lock still refuses it).
+		const outside = join(dir, "outside.txt");
+		writeFileSync(outside, "partial\n");
+		const linked = "SKILL.md.tmp-11111111-1111-4111-8111-111111111111";
+		symlinkSync(outside, join(skillsDir, "bar", linked));
+		expect(() => writeSkillLock(skillsDir, lockPath)).toThrow("symbolic link");
+		const flagged = verifySkillLock(skillsDir, lockPath);
+		expect(flagged.ok).toBe(false);
+		expect(flagged.added).toEqual([]);
+		expect(flagged.symlinks).toEqual([`bar/${linked}`]);
+	});
+
 	test("refuses symlinks inside skill tree and refuses symlinked lockfiles", () => {
 		const outside = join(dir, "outside.txt");
 		writeFileSync(outside, "secret");

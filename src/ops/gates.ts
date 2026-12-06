@@ -155,6 +155,10 @@ const LEDGER_GATES = [
 	"turns_failing",
 ] as const;
 
+// Ledger gates plus `cost_cap` and `ledger_unreadable`: the names the sweep drops from `unevaluated` when a sweep opens
+// `ledger_unreadable` — absent ledger gates were never judged, not removed.
+export const LEDGER_GATE_NAMES = new Set<string>([...LEDGER_GATES, "cost_cap", "ledger_unreadable"]);
+
 /** Every known gate `collectGates` can emit; the dashboard's `gateText` must have a real label for each. */
 export const GATE_NAMES = [
 	...LEDGER_GATES,

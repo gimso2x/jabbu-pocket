@@ -487,49 +487,51 @@ describe("RM-03 #1: sweep heartbeat seq + wall-clock jump tolerance", () => {
 	});
 });
 
-describe("JumpGuardedClock (r50 F7)", () => {
-	const DAY = 24 * 60 * 60_000;
-	const T0 = Date.UTC(2026, 11, 3, 12, 0, 0);
+describe("JumpGuardedClock: jump-guarded effective now (r50 F2/F3)", () => {
+	const WALL = 1_700_000_000_000;
+	const MONO = 5_000;
+	const HOUR = 3_600_000;
 
-	test("first sight anchors and returns the wall; gradual advance passes through", () => {
+	test("a forward wall jump is capped at the mono-implied wall time", () => {
 		const guard = new JumpGuardedClock();
-		let mono = 1_000;
-		expect(guard.effectiveNow(T0, () => mono)).toBe(T0);
-		mono += 60_000;
-		expect(guard.effectiveNow(T0 + 60_000, () => mono)).toBe(T0 + 60_000);
-		mono += 60_000;
-		expect(guard.effectiveNow(T0 + 120_000, () => mono)).toBe(T0 + 120_000);
+		let wall = WALL;
+		let mono = MONO;
+		const clock = { now: () => wall, monoNow: () => mono };
+		expect(guard.guard(wall, clock)).toEqual({ effective: WALL, mono: MONO });
+		// +2h wall step with 1s really passing: the effective now advances ~1s, not 2h.
+		wall += 2 * HOUR;
+		mono += 1_000;
+		expect(guard.guard(wall, clock)).toEqual({ effective: WALL + 1_000 + 5_000, mono: MONO + 1_000 });
 	});
 
-	test("a forward wall jump is clamped to monotonic elapsed plus tolerance", () => {
+	test("a backward wall jump behaves like wall time", () => {
 		const guard = new JumpGuardedClock();
-		let mono = 1_000;
-		expect(guard.effectiveNow(T0, () => mono)).toBe(T0);
-		mono += 60_000; // one real minute passes, then the wall jumps a day
-		expect(guard.effectiveNow(T0 + DAY, () => mono)).toBe(T0 + 60_000 + 5_000);
-		// A later sweep with the wall still jumped stays clamped to the same projection.
-		mono += 60_000;
-		expect(guard.effectiveNow(T0 + DAY, () => mono)).toBe(T0 + 120_000 + 5_000);
+		let wall = WALL;
+		let mono = MONO;
+		const clock = { now: () => wall, monoNow: () => mono };
+		guard.guard(wall, clock);
+		wall -= 2 * HOUR;
+		mono += 1_000;
+		expect(guard.guard(wall, clock)).toEqual({ effective: WALL - 2 * HOUR, mono: MONO + 1_000 });
 	});
 
-	test("once the monotonic clock catches up, the guarded value tracks the wall again", () => {
+	test("without a mono source the guard passes wall time through", () => {
 		const guard = new JumpGuardedClock();
-		let mono = 1_000;
-		expect(guard.effectiveNow(T0, () => mono)).toBe(T0);
-		mono += DAY;
-		expect(guard.effectiveNow(T0 + DAY, () => mono)).toBe(T0 + DAY);
+		let wall = WALL;
+		const clock = { now: () => wall };
+		expect(guard.guard(wall, clock)).toEqual({ effective: WALL, mono: WALL });
+		wall += 2 * HOUR;
+		expect(guard.guard(wall, clock)).toEqual({ effective: WALL + 2 * HOUR, mono: WALL + 2 * HOUR });
 	});
 
-	test("a backward wall step is not clamped: the guarded value follows the wall back", () => {
+	test("a jump inside the 5s tolerance passes through", () => {
 		const guard = new JumpGuardedClock();
-		let mono = 1_000;
-		expect(guard.effectiveNow(T0, () => mono)).toBe(T0);
-		mono += 60_000;
-		expect(guard.effectiveNow(T0 - DAY, () => mono)).toBe(T0 - DAY);
-	});
-
-	test("no monotonic source passes the wall through unchanged", () => {
-		const guard = new JumpGuardedClock();
-		expect(guard.effectiveNow(T0 + DAY, undefined)).toBe(T0 + DAY);
+		let wall = WALL;
+		let mono = MONO;
+		const clock = { now: () => wall, monoNow: () => mono };
+		guard.guard(wall, clock);
+		wall += 4_000;
+		mono += 4_000;
+		expect(guard.guard(wall, clock).effective).toBe(WALL + 4_000);
 	});
 });

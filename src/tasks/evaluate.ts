@@ -44,13 +44,14 @@ export function memoryTaskChecks(): TaskCheckCache {
 const CHECK_CHANGED_WORKTREE =
 	"[check:] 명령이 worktree를 변경했습니다(커밋·파일 생성) — 검사는 worktree를 바꾸지 않아야 합니다. 변경을 정리(커밋하거나 지움)한 뒤 다시 알리세요";
 const UNCOMMITTED = "미커밋 변경이 있어 check를 미룹니다";
+const WORKTREE_MOVED = "판정 도중 worktree가 바뀌었습니다 — 다음 스윕에서 다시 봅니다";
 
 /**
  * Runs the checks at `worktree`'s HEAD; uncommitted changes defer them. `resultsAt(head)` hands back the signal
  * results already known at that HEAD (filled in place as signals run, except inconclusive ones), so the same commit is
  * never checked twice — a timed-out signal is run again.
  * Shared by the task sweep and the work lanes; host failures throw. An aborted `signal` kills the running check and
- * throws before the next one (what ran is then no verdict).
+ * throws before the next one (what ran is then no verdict). `verified` skips the start HEAD read.
  */
 export async function runWorktreeChecks(
 	ops: TaskHostOps,
@@ -58,9 +59,10 @@ export async function runWorktreeChecks(
 	resultsAt: (head: string) => Map<string, SignalCheck>,
 	requests: readonly TaskCheckRequest[],
 	signal?: AbortSignal,
+	verified?: { sha: string; clean: boolean },
 ): Promise<TaskChecksRun> {
 	const startedAt = Date.now();
-	const head = await ops.headOf(worktree);
+	const head = verified ?? (await ops.headOf(worktree));
 	if (!head.clean) return { deferred: UNCOMMITTED, head: head.sha };
 	const known = resultsAt(head.sha);
 	const io = {
@@ -97,12 +99,12 @@ export async function runWorktreeChecks(
 			...(result.inconclusive ? { inconclusive: true as const } : {}),
 		});
 	}
-	// A check that changed the worktree (a commit, a written file) judged a tree that is no longer the claim: its
-	// results are not remembered, and the judgement says why instead of blaming the next, "uncommitted" tree.
-	const after = ran.length === 0 ? head : await ops.headOf(worktree);
+	// A worktree that changed during the run (a commit, a written file) judged a tree that is no longer the claim:
+	// its results are not remembered, and the judgement says why instead of blaming the next, "uncommitted" tree.
+	const after = await ops.headOf(worktree);
 	if (after.sha !== head.sha || !after.clean) {
 		for (const text of ran) known.delete(text);
-		return { deferred: CHECK_CHANGED_WORKTREE, head: head.sha };
+		return { deferred: ran.length === 0 ? WORKTREE_MOVED : CHECK_CHANGED_WORKTREE, head: head.sha };
 	}
 	return { head: head.sha, results };
 }
@@ -118,6 +120,7 @@ export async function runTaskChecks(
 	cache: TaskCheckCache,
 	requests: readonly TaskCheckRequest[],
 	signal?: AbortSignal,
+	verified?: { sha: string; clean: boolean },
 ): Promise<TaskChecksRun> {
 	const stored = cache.read(row.taskId);
 	let at: { head: string; known: Map<string, SignalCheck> } | undefined;
@@ -132,6 +135,7 @@ export async function runTaskChecks(
 		},
 		requests,
 		signal,
+		verified,
 	);
 	if (at !== undefined) cache.write(row.taskId, { head: at.head, results: [...at.known.values()] });
 	return run;
@@ -153,7 +157,7 @@ async function queuedTaskChecks(
 	const stored = cache.read(row.taskId);
 	const cached = stored?.head === head.sha ? stored.results : [];
 	if (requests.every((request) => cached.some((result) => result.signal === request.signal))) {
-		return runTaskChecks(row, ops, cache, requests);
+		return runTaskChecks(row, ops, cache, requests, undefined, head);
 	}
 	const state = runner.request(row.taskId, head.sha);
 	if (state.state === "settled") return state.run;
