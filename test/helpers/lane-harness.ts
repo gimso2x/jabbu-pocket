@@ -36,6 +36,10 @@ export interface LaneHarness {
 	drivers: Map<string, FakeOmpDriver>;
 	logs: string[];
 	advance(ms: number): void;
+	/** Turns the bot freeze on or off for the lane manager and every mailbox, like the daemon's single freeze probe. */
+	freeze(on: boolean): void;
+	/** The mailbox's `resumePending` for an origin: the sweep that delivers rows a freeze held, once it is off. */
+	resumePending(originKey: string): Promise<void>;
 	/** Resolves once every mailbox call, background verdict and other background work of the manager has been handled. */
 	settle(): Promise<void>;
 	/** Hands an inbound row to the origin's mailbox like the daemon does (an owner message in the lane's thread). */
@@ -96,8 +100,11 @@ export type LaneHarnessExtra = Partial<
 
 /** A `LaneManager` over a real store and router with held fake omp turns, a fake clock and a fake Discord. */
 export function laneHarness(homeDir: string, extra: LaneHarnessExtra = {}): LaneHarness {
-	const { driver: laneDriver, routeFails, ...managerExtra } = extra;
+	const { driver: laneDriver, routeFails, frozen: extraFrozen, ...managerExtra } = extra;
 	let now = LANE_START;
+	let freezeOn = false;
+	// One probe for the manager and the mailboxes (the daemon passes the same one): the switch, else the test's own `frozen`.
+	const frozen = () => (freezeOn ? { since: "now", reason: "test", by: "cli" } : extraFrozen?.());
 	const clock = { now: () => now };
 	const store = openBotStore(join(homeDir, "jabbu.db"), clock, "Asia/Seoul");
 	const transport = new WaitingDiscordTransport();
@@ -116,6 +123,7 @@ export function laneHarness(homeDir: string, extra: LaneHarnessExtra = {}): Lane
 		log,
 		sessionsRoot,
 		statusProvider: () => "",
+		isFrozen: () => frozen() !== undefined,
 		// The registry is the single source of the hold (like the daemon): a restart keeps it; so is the core's rebase.
 		isHeld: (originKey) =>
 			store.getLaneByOrigin(originKey)?.status === "paused" || manager?.isCoreRebasing(originKey) === true,
@@ -175,6 +183,7 @@ export function laneHarness(homeDir: string, extra: LaneHarnessExtra = {}): Lane
 		// The core's rebase commits: a throwaway identity, like the fixtures' git (no global git config needed).
 		rebaseGit: (args) => defaultGit(["-c", "user.name=t", "-c", "user.email=t@example.com", ...args]),
 		...managerExtra,
+		frozen,
 	});
 	const callsOf = (originKey: string, prefix: string) =>
 		drivers.get(originKey)?.calls.filter((call) => call.startsWith(prefix)) ?? [];
@@ -186,6 +195,14 @@ export function laneHarness(homeDir: string, extra: LaneHarnessExtra = {}): Lane
 		logs,
 		advance: (ms) => {
 			now += ms;
+		},
+		freeze: (on) => {
+			freezeOn = on;
+		},
+		resumePending: (originKey) => {
+			const run = router.mailbox(originKey).resumePending();
+			pending.push(run);
+			return run;
 		},
 		settle: async () => {
 			// Background work (a verdict the tick started, an Outcome card, an auto-merge) may route more messages: wait

@@ -84,9 +84,9 @@ export async function runWorktreeChecks(
 		if (result === undefined) {
 			signal?.throwIfAborted();
 			result = await runSignal(request.signal, io);
-			// A killed check is no verdict, nor a timed-out one: neither is remembered, the next judgement runs it again.
+			// A killed, timed-out or tool-missing (exit 127) check is not remembered: the next judgement runs it again.
 			signal?.throwIfAborted();
-			if (!result.inconclusive) {
+			if (!result.inconclusive && !result.toolMissing) {
 				known.set(request.signal, result);
 				ran.push(request.signal);
 			}

@@ -42,6 +42,7 @@ import {
 	ownerEventCount,
 	refusalRemedies,
 	unansweredRemedies,
+	unansweredStands,
 } from "./integrity-approval";
 import {
 	CLAIM_SHA,
@@ -862,7 +863,7 @@ export class LaneManager {
 		// in the session), nor does a pending claim (a nudge would start a turn the verdict does not need).
 		const frozen = this.#deps.frozen?.() !== undefined;
 		let steerSent = true;
-		if (frozen) log.warn("lane_send_held_frozen", { lane: name });
+		if (frozen && !unanswered) log.warn("lane_send_held_frozen", { lane: name });
 		else if (by !== "attach" && back !== "done-claimed")
 			steerSent = await this.#send(
 				name,
@@ -876,7 +877,7 @@ export class LaneManager {
 			return { handled: true, text: "⚠️ 재개하지 못했습니다: 레인이 여전히 paused입니다." };
 		return {
 			handled: true,
-			text: `▶ 재개했습니다${frozen ? " — 동결 중이라 재개 안내는 보내지 않았습니다. 동결이 풀린 뒤 이 스레드에 지시를 쓰세요" : steerSent ? "" : " — ⚠️ 재개 안내는 보내지 못했습니다. 이 스레드에 직접 지시하세요"}`,
+			text: `▶ 재개했습니다${frozen && unanswered ? " — 동결 중이라 고칠 점은 동결이 풀리면 워커에게 갑니다" : frozen ? " — 동결 중이라 재개 안내는 보내지 않았습니다. 동결이 풀린 뒤 이 스레드에 지시를 쓰세요" : steerSent ? "" : " — ⚠️ 재개 안내는 보내지 못했습니다. 이 스레드에 직접 지시하세요"}`,
 		};
 	}
 
@@ -1337,9 +1338,9 @@ export class LaneManager {
 				? approvalRecord(store.getLane(lane.name), ownerEventCount(lane), sha, refusals, clock.now())
 				: undefined;
 		if (approval !== undefined) store.patchLane(lane.name, undefined, { integrityApproval: approval });
-		// The owner may have paused the lane, answered (back to working) or it claimed again while the card waited.
+		// The owner may have paused the lane, answered (back to working) or it claimed again while the card waited (an expired card still holds it).
 		const superseded = this.#claimSuperseded(lane);
-		if (superseded !== undefined) return superseded;
+		if (superseded !== undefined && !unansweredStands(verdict, store.getLane(lane.name))) return superseded;
 		if (verdict === "approved") {
 			log.warn("lane_integrity_overridden", { lane: lane.name, sha, refusals: refusals.length });
 			return this.#closeIfChecksPass(lane, sha, fromTick, true);
