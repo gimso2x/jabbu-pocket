@@ -255,12 +255,10 @@ export class MonitorScheduler {
 		const cron = store.monitors.cron(trigger.schedule);
 		const windowStart = now - CATCHUP_MAX_AGE_MS;
 		const tooOld = firesBetween(cron, trigger.timezone, monitor.cursorAt, windowStart - 1, MAX_OLD_SKIPPED_RECORDED);
-		// The rows are capped, the count is not: fires after the 1000th too-old one and before the window still
-		// skipped, and the summary must say so. Counted only when the cap was hit.
-		const tooOldCount =
-			tooOld.length < MAX_OLD_SKIPPED_RECORDED
-				? tooOld.length
-				: tooOld.length + countFiresBetween(cron, trigger.timezone, tooOld.at(-1) ?? monitor.cursorAt, windowStart - 1);
+		// Rows are capped, the skipped count is not: count beyond the 1000th only when the cap was hit.
+		let tooOldCount = tooOld.length;
+		if (tooOld.length >= MAX_OLD_SKIPPED_RECORDED)
+			tooOldCount += countFiresBetween(cron, trigger.timezone, tooOld.at(-1) ?? monitor.cursorAt, windowStart - 1);
 		const from = Math.max(monitor.cursorAt, windowStart - 1);
 		const recent = firesBetween(cron, trigger.timezone, from, now, MAX_RECENT_SLOTS);
 		const run = recent.slice(-CATCHUP_MAX_SLOTS);
