@@ -69,6 +69,10 @@ function buildDaemon(over: Partial<DaemonOptions> = {}, sink: string[] | ((line:
 	return daemon;
 }
 
+function newDaemon(transport: WaitingDiscordTransport): Daemon {
+	return buildDaemon({ channels: [discordBinding(transport)] });
+}
+
 /** Open gates of the home only: `host_pressure`·`disk_low` read the test machine's real load and disk. */
 const homeGates = <T extends { name: string }>(gates: T[]): T[] =>
 	gates.filter((gate) => gate.name !== "host_pressure" && gate.name !== "disk_low");
