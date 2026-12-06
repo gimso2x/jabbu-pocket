@@ -6,10 +6,10 @@ import { APPROVAL_OUTCOME_WORDS, gateText } from "../dashboard/text";
 import { discordThreadHref } from "../dashboard/work-types";
 import { LANE_ORIGIN_PREFIX, type LaneRow } from "../lanes/status";
 import { collectGates, type GatesOptions, gateOptionsFromConfig } from "../ops/gates";
-import { hasTable } from "../ops/gc-ledger";
 import { redact } from "../redact";
 import { type DeliverySql, type InboundSql, type LaneSql, toDelivery, toInbound, toLane } from "../store/db-rows";
 import { readTaskSql, type TaskRow, type TaskSql } from "../tasks/ledger";
+import { hasTable } from "../turn/gc-ledger";
 import { readEvalSection } from "./eval-section";
 import type { BriefItem, BriefReport, BriefSection, BriefSectionId } from "./types";
 
