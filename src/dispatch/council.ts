@@ -32,6 +32,8 @@ export type CouncilCall = (input: CouncilCallInput) => Promise<CouncilCallResult
 
 export interface CouncilParticipant {
 	model: string;
+	/** 독립 답변이 실패해 `fallbacks`의 대체 모델로 바꿨으면 원래 모델과 그 실패 사유. */
+	replaced?: { model: string; failure: string };
 	/** 익명 표지(A/B/…): 독립 답변이 성공한 모델만 받는다. */
 	label?: string;
 	answer?: string;
@@ -147,6 +149,22 @@ export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 		if (result?.ok === true) p.answer = result.output;
 		else p.failure = result === undefined ? "실행 실패" : reasonOf(result);
 	});
+	// (a') 대체: 시간 초과가 아닌 실패(한도 소진 등)만 설정한 대체 모델로 한 번 다시 묻는다.
+	const retried = participants.filter(
+		(p, i) => p.failure !== undefined && answered[i]?.timedOut !== true && config.fallbacks?.[p.model] !== undefined,
+	);
+	await Promise.all(
+		retried.map(async (p) => {
+			const fallback = config.fallbacks?.[p.model] ?? "";
+			const result = await run(fallback, "answer", prompt);
+			p.replaced = { model: p.model, failure: p.failure ?? "" };
+			p.model = fallback;
+			if (result.ok) {
+				p.answer = result.output;
+				p.failure = undefined;
+			} else p.failure = reasonOf(result);
+		}),
+	);
 	const alive = participants.filter((p) => p.answer !== undefined);
 	alive.forEach((p, i) => {
 		p.label = LABELS[i] ?? String(i + 1);
@@ -197,15 +215,16 @@ export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 
 function finish(ok: boolean, main: string, participants: CouncilParticipant[], synthModel: string): CouncilOutcome {
 	const lines = participants.map((p) => {
-		if (p.answer === undefined) return `• ${p.model}: ⚠ 실패(${p.failure ?? "알 수 없음"}) — 제외`;
+		const swap = p.replaced === undefined ? "" : ` [${p.replaced.model} 실패(${p.replaced.failure})로 대체]`;
+		if (p.answer === undefined) return `• ${p.model}${swap}: ⚠ 실패(${p.failure ?? "알 수 없음"}) — 제외`;
 		const critique = p.critiqueFailure === undefined ? "" : ` (비판 실패: ${p.critiqueFailure})`;
-		return `• ${p.model}(${p.label}): ${oneLine(p.answer)}${critique}`;
+		return `• ${p.model}(${p.label})${swap}: ${oneLine(p.answer)}${critique}`;
 	});
 	const head = ok ? `🧑‍⚖️ 협의 결과 · 종합 ${synthModel}` : "🧑‍⚖️ 협의가 끝나지 못했습니다";
 	const text = redact(`${head}\n\n${main.trim()}\n\n**모델별 요약**\n${lines.join("\n")}`);
 	const sections = participants.map((p) =>
 		[
-			`## ${p.model}${p.label === undefined ? "" : ` (${p.label})`}`,
+			`## ${p.model}${p.label === undefined ? "" : ` (${p.label})`}${p.replaced === undefined ? "" : ` — ${p.replaced.model} 실패(${p.replaced.failure})로 대체`}`,
 			p.answer === undefined ? `실패: ${p.failure ?? ""}` : `### 독립 답변\n${p.answer}`,
 			p.critique === undefined ? "" : `### 비판\n${p.critique}`,
 		]
