@@ -1,10 +1,11 @@
 // The monitor script payload and stderr tail cuts must not split a surrogate pair: the head cap and the
 // keep-the-gate cut drop only a trailing high half, and the stderr tail drops only a leading low half.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAX_SCRIPT_OUTPUT_CHARS, MAX_SCRIPT_STDERR_TAIL_CHARS, runScript } from "../src/monitors/script";
+import { writeExecScript } from "./helpers/write-exec-script";
 
 const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const TRUNCATION_MARK = "\n...[truncated]...\n";
@@ -17,12 +18,7 @@ afterEach(() => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-function writeScript(name: string, body: string): string {
-	const path = join(dir, name);
-	writeFileSync(path, body);
-	chmodSync(path, 0o755);
-	return path;
-}
+const writeScript = (name: string, body: string): string => writeExecScript(dir, name, body);
 
 test("the stdout payload cap drops only the trailing high half", async () => {
 	const text = `${"A".repeat(MAX_SCRIPT_OUTPUT_CHARS - 1)}😀${"Z".repeat(30)}`;

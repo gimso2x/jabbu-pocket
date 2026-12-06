@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-	chmodSync,
 	closeSync,
 	existsSync,
 	mkdirSync,
@@ -40,6 +39,7 @@ import { gcSessions, LEDGER_RETENTION_DAYS } from "../src/ops/gc";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
 import { OWNER, OWNER_DM } from "./helpers/bot-home";
+import { writeExecScript } from "./helpers/write-exec-script";
 
 const OWNER_DM_ORIGIN = `discord/dm/${OWNER_DM}`;
 const CHANNEL_A = "300000000000000002";
@@ -1989,12 +1989,7 @@ describe("monitors: schema migration", () => {
 	});
 });
 
-function writeScript(name: string, body: string, root = scriptsRoot()): string {
-	const path = join(root, name);
-	writeFileSync(path, body);
-	chmodSync(path, 0o755);
-	return path;
-}
+const writeScript = (name: string, body: string, root = scriptsRoot()): string => writeExecScript(root, name, body);
 
 describe("monitors: script runner", () => {
 	test("exit 0 fires and stdout is the payload", async () => {
