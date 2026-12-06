@@ -62,7 +62,7 @@ async function boot(inlineReplyChannels: string[] = [CH]): Promise<Daemon> {
 	transport = new WaitingDiscordTransport();
 	transport.setChannel({ id: CH, type: 0, guildId: GUILD });
 	transport.setChannel({ id: OTHER_CH, type: 0, guildId: GUILD });
-	const peerBots = [{ userId: PEER, name: "서팍" }];
+	const peerBots = [{ userId: PEER, name: "봇" }];
 	const discord = home.config.channels.discord;
 	if (discord === undefined) throw new Error("makeHome without channels.discord");
 	const sessions = new FakeSessionStore();

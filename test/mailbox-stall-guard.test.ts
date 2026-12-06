@@ -39,30 +39,7 @@ import { localIso } from "../src/time";
 import { OWNER_DM } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
-
-class FakeClock {
-	t = 1_000_000;
-	m = 1_000_000;
-	now(): number {
-		return this.t;
-	}
-	/** Monotonic reading: production `performance.now()`; kept apart from wall `t` so tests can step one clock without the other (r50 F1). */
-	monoNow(): number {
-		return this.m;
-	}
-	advance(ms: number): void {
-		this.t += ms;
-		this.m += ms;
-	}
-	/** Wall-only step (NTP/VM jump): the monotonic clock does not follow. */
-	advanceWall(ms: number): void {
-		this.t += ms;
-	}
-	/** Monotonic-only step: real time passes while the wall clock stands still (backward jump). */
-	advanceMono(ms: number): void {
-		this.m += ms;
-	}
-}
+import { FakeClock } from "./helpers/fake-clock";
 
 class GuardDriver extends FakeOmpDriver {
 	failLeafIds = 0;

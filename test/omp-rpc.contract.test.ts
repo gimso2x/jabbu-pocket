@@ -8,6 +8,7 @@ import type { ApprovalBroker } from "../src/safety/approval";
 import { answerDialog } from "../src/safety/choice";
 import type { ChoiceEvent, ChoiceResult } from "../src/safety/choice-types";
 import { pickE2eModel } from "./helpers/omp-model";
+import { within } from "./helpers/within";
 
 /**
  * Contract test against a REAL `omp --mode rpc` child. Costs tokens, so it only
@@ -32,22 +33,6 @@ if (enabled && picked?.model === undefined)
 const model = picked?.model;
 const PROVIDER = model === undefined ? undefined : model.slice(0, model.indexOf("/"));
 const MODEL = model === undefined ? undefined : model.slice(model.indexOf("/") + 1);
-
-function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-	const { promise: guarded, resolve, reject } = Promise.withResolvers<T>();
-	const timer = setTimeout(() => reject(new Error(`timeout after ${ms}ms waiting for ${what}`)), ms);
-	promise.then(
-		(value) => {
-			clearTimeout(timer);
-			resolve(value);
-		},
-		(error) => {
-			clearTimeout(timer);
-			reject(error);
-		},
-	);
-	return guarded;
-}
 
 /** Records every event/final of one driver so waits can be armed before the triggering action. */
 class Recorder {
@@ -76,7 +61,7 @@ class Recorder {
 	armEvent(match: (event: OmpEvent) => boolean, what: string): Promise<OmpEvent> {
 		const { promise, resolve } = Promise.withResolvers<OmpEvent>();
 		this.#eventWaiters.add({ match, resolve });
-		return withTimeout(promise, TURN_TIMEOUT_MS, what);
+		return within(promise, TURN_TIMEOUT_MS, what);
 	}
 
 	final(opRef: string): Promise<OmpFinal> {
@@ -84,7 +69,7 @@ class Recorder {
 		if (known) return Promise.resolve(known);
 		const { promise, resolve } = Promise.withResolvers<OmpFinal>();
 		this.#finalWaiters.set(opRef, resolve);
-		return withTimeout(promise, TURN_TIMEOUT_MS, `final of ${opRef}`);
+		return within(promise, TURN_TIMEOUT_MS, `final of ${opRef}`);
 	}
 }
 

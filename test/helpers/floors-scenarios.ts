@@ -14,7 +14,7 @@ const DM = "discord/dm/200000000000000001";
 const THREAD = "discord/ch/300000000000000001/t/400000000000000001";
 const SURFACE: FloorsSurface = {
 	timezone: { name: "Asia/Seoul", offset: "+09:00" },
-	peers: [{ name: "서팍", mention: "<@5>" }],
+	peers: [{ name: "봇", mention: "<@5>" }],
 	inlineChannel: true,
 	onboarding: "ONBOARDING-LINE",
 };

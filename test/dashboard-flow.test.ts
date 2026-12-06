@@ -473,7 +473,7 @@ describe("request preview without jabbu's quote wrapping", () => {
 	});
 
 	test("AC-3 (f): inline Markdown markers (bold, code, strike, link, heading/subtext) leave plain text", () => {
-		expect(previewLine("서팍 요청 · ⚠️ **수정 필요** · 높음 4")).toBe("서팍 요청 · ⚠️ 수정 필요 · 높음 4");
+		expect(previewLine("에이전트 요청 · ⚠️ **수정 필요** · 높음 4")).toBe("에이전트 요청 · ⚠️ 수정 필요 · 높음 4");
 		expect(previewLine("`jabbu-pocket` 비교 보고서 2건(`c8fbe7b` 기준)")).toBe(
 			"jabbu-pocket 비교 보고서 2건(c8fbe7b 기준)",
 		);

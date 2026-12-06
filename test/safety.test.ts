@@ -26,7 +26,6 @@ import {
 	type ApprovalBrokerOptions,
 	type ApprovalOutcome,
 	type ApprovalStore,
-	type ApprovalTimers,
 	approvalActionId,
 	parseApprovalActionId,
 } from "../src/safety/approval";
@@ -50,6 +49,7 @@ import {
 	JABBU_NO_ENV_FILE,
 	jabbuCli,
 } from "../src/safety/prompt";
+import { ManualTimers } from "./helpers/approval-timers";
 import {
 	discordBinding,
 	hasButtons,
@@ -86,24 +86,6 @@ class ButtonTransport extends WaitingDiscordTransport {
 	/** Settles after the final (buttons removed) update of a request. */
 	concluded(): Promise<void> {
 		return this.#armed.promise;
-	}
-}
-
-class ManualTimers implements ApprovalTimers {
-	callbacks = new Map<number, () => void>();
-	delays: number[] = [];
-	#next = 1;
-	set(fn: () => void, ms: number): unknown {
-		const id = this.#next++;
-		this.delays.push(ms);
-		this.callbacks.set(id, fn);
-		return id;
-	}
-	clear(handle: unknown): void {
-		this.callbacks.delete(handle as number);
-	}
-	fireAll(): void {
-		for (const fn of [...this.callbacks.values()]) fn();
 	}
 }
 

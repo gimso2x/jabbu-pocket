@@ -15,7 +15,7 @@ describe("startsWorkflowCommand", () => {
 	});
 
 	test.each([
-		["unix path", "/home/ubuntu/work/jabbu-pocket/src/main.ts 봐줘"],
+		["unix path", "/home/user/work/jabbu-pocket/src/main.ts 봐줘"],
 		["tmp path", "/tmp/log.txt 확인"],
 		["single-line question", "/superstack 안됨?"],
 		["explicit body request", "/plan 새 스레드 말고 본문에서 해줘"],

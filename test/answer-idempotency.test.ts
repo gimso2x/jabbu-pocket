@@ -19,6 +19,7 @@ import {
 	CHOICE_ACTION_PREFIX,
 } from "../src/safety/approval";
 import { openStore, type Store } from "../src/store/db";
+import { ManualTimers } from "./helpers/approval-timers";
 import { OWNER, OWNER_DM } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
@@ -37,22 +38,6 @@ afterEach(() => {
 	store.close();
 	rmSync(dir, { recursive: true, force: true });
 });
-
-class ManualTimers implements ApprovalTimers {
-	readonly callbacks = new Map<number, () => void>();
-	#next = 1;
-	set(fn: () => void): unknown {
-		const id = this.#next++;
-		this.callbacks.set(id, fn);
-		return id;
-	}
-	clear(handle: unknown): void {
-		this.callbacks.delete(handle as number);
-	}
-	fireAll(): void {
-		for (const fn of [...this.callbacks.values()]) fn();
-	}
-}
 
 /** A fake Discord whose first card's id is known once its buttons are up. */
 class CardTransport extends FakeDiscordTransport {

@@ -1,7 +1,6 @@
 // 메일박스 TLA+ 모델의 게이트 스크립트: tla-check의 Java 없음 처리와 판정, tla-covered의 blob 대조, README 규칙 표.
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	distinctStates,
@@ -21,6 +20,7 @@ import {
 	LAND_COVERED,
 	parseBlobs,
 } from "../scripts/tla-covered";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 const REPO = join(import.meta.dir, "..");
 const MODEL = join(REPO, MODEL_DIR);
@@ -28,11 +28,7 @@ const scratch: string[] = [];
 afterAll(() => {
 	for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
-function tempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	scratch.push(dir);
-	return dir;
-}
+const tempDir = (prefix: string): string => trackedTempDir(scratch, prefix);
 
 function run(script: string, args: string[], options: { cwd: string; env: Record<string, string> }) {
 	const p = Bun.spawnSync([process.execPath, join(REPO, "scripts", script), ...args], {
