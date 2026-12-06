@@ -9,7 +9,9 @@ import {
 	refusalFingerprint,
 } from "../src/lanes/integrity-approval";
 import { CLAIM_GRACE_MS, OVERLAP_REPLY } from "../src/lanes/manager-constants";
+import type { LaneRequestOutcome } from "../src/lanes/manager-types";
 import type { LaneRow } from "../src/lanes/status";
+import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { git, makeRepo } from "./helpers/git-fixtures";
@@ -94,6 +96,19 @@ function heldCards() {
 			},
 		},
 	};
+}
+
+/** A lane driver that runs `onAbort` just before each abort lands (what happens while a hold stops the turn). */
+class AbortHookDriver extends FakeOmpDriver {
+	readonly #onAbort: () => void;
+	constructor(options: FakeOmpDriverOptions, onAbort: () => void) {
+		super(options);
+		this.#onAbort = onAbort;
+	}
+	async abort(): Promise<void> {
+		this.#onAbort();
+		await super.abort();
+	}
 }
 
 function commitIn(worktree: string, ...files: string[]): string {
@@ -463,6 +478,36 @@ describe("an unanswered integrity card holds the lane and is not asked again (I2
 		expect(h.store.getLane(lane.name)?.status).toBe("paused");
 		expect(held.asked).toHaveLength(1);
 		expect(heldNotices(h)).toHaveLength(1);
+		h.close();
+	});
+
+	test("13: the owner's `계속` lands while the hold stops the turn: the lane is not held and no 멈췄습니다 notice goes out", async () => {
+		const j = judge();
+		const answers = cards("timeout");
+		const sessions = new FakeSessionStore();
+		const onAbort: { run?: () => void } = {};
+		const h = harness({
+			integrity: j.integrity,
+			approvals: answers.approvals,
+			driver: (_origin, sessionDir) =>
+				new AbortHookDriver({ sessionDir, store: sessions, holdTurns: true }, () => onAbort.run?.()),
+		});
+		const lane = await startLane(h);
+		commitIn(lane.cwd, "a.txt");
+		// The hold's own abort of the lane turn is the moment the owner's resume arrives (once).
+		let resumed: Promise<LaneRequestOutcome> | undefined;
+		onAbort.run = () => {
+			resumed ??= h.manager.resume(lane.name, "owner-message");
+		};
+		await claim(h, lane);
+		expect((await resumed)?.text).toStartWith("▶ 재개했습니다");
+		await h.settle();
+		const row = h.store.getLane(lane.name) as LaneRow;
+		expect(row.status).toBe("working");
+		expect(row.meta.pausedBy).toBeUndefined();
+		expect(unanswered(h, lane.name)).toHaveLength(1);
+		expect(answers.asked).toHaveLength(1);
+		expect(heldNotices(h)).toHaveLength(0);
 		h.close();
 	});
 
