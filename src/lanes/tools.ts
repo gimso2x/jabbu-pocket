@@ -19,7 +19,7 @@ export function buildWorkStartTool(
 		name: "jabbu_work_start",
 		label: "Start work lane",
 		description:
-			"Start a long task as its own work lane: a chat thread (this conversation's thread for its first lane, else a new one) and a separate omp session working in its own git worktree and branch (`lane/L-YYYYMMDD-NN`) of the repository that contains `cwd`. Use it for tasks that take long or touch another project. Returns the lane name.",
+			"Start a work lane: a chat thread (this conversation's thread for its first lane, else a new one) and a separate omp session working in its own git worktree and branch (`lane/L-YYYYMMDD-NN`) of the repository that contains `cwd`. When to use it instead of a [TASK] worker: see `jabbu_dispatch`. Returns the lane name.",
 		parameters: {
 			type: "object",
 			properties: {
