@@ -1,4 +1,4 @@
-import { CLAIM_SHA, pushedOutside } from "./land";
+import { CLAIM_SHA, type ExternalLandInput, externallyLanded, pushedOutside, statusOf } from "./land";
 import type { GitResult, GitRunner } from "./verify";
 
 /** `git -C <repo> <args>` that throws unless the exit code is allowed. */
@@ -31,7 +31,54 @@ export async function claimInBase(
 		const cherry = await run(["cherry", ref, sha]);
 		return cherry.stdout.split("\n").some((line) => line.slice(2) === sha && line.startsWith("-"));
 	};
-	const inBase = (await run(["merge-base", "--is-ancestor", sha, base], [0, 1])).code === 0 || (await patched(base));
+	const inBase =
+		(await run(["merge-base", "--is-ancestor", sha, base], [0, 1])).code === 0 ||
+		(await patched(base)) ||
+		(await squashedIn(run, base, sha));
 	if (!inBase) return undefined;
-	return { sha, pushed: await pushedOutside(git, { repo: input.repo, baseBranch: input.baseBranch, sha }) };
+	const pushed =
+		(await pushedOutside(git, { repo: input.repo, baseBranch: input.baseBranch, sha })) ||
+		(await squashedIn(run, `refs/remotes/origin/${input.baseBranch}`, sha));
+	return { sha, pushed };
+}
+
+/**
+ * Whether `commit`'s work reached `ref` as one squashed commit (a PR squash merge): its tree laid on its merge base
+ * with `ref` as a single commit is an equal patch of a commit in `ref`. The probe commit is written but never referenced.
+ */
+async function squashedIn(run: RepoGit, ref: string, commit: string): Promise<boolean> {
+	if ((await run(["rev-parse", "--verify", "-q", `${ref}^{commit}`], [0, 1])).code !== 0) return false;
+	const base = await run(["merge-base", ref, commit], [0, 1]);
+	if (base.code !== 0) return false;
+	const from = base.stdout.trim();
+	// Nothing beyond the merge base: no work to find (an ancestor of `ref` is found by the other checks).
+	if ((await run(["diff", "--quiet", from, commit], [0, 1])).code === 0) return false;
+	const identity = ["-c", "user.name=jabbu", "-c", "user.email=jabbu@localhost"];
+	const tree = `${commit}^{tree}`;
+	const probe = (await run([...identity, "commit-tree", tree, "-p", from, "-m", "squash probe"])).stdout.trim();
+	const cherry = await run(["cherry", ref, probe]);
+	return cherry.stdout.split("\n").some((line) => line === `- ${probe}`);
+}
+
+/**
+ * `externallyLanded`, or else the branch squash-merged: the claim is on the branch, the worktree is clean and the
+ * branch tip's work is one commit of the base branch. `pushed`: `origin/<baseBranch>` has that commit too.
+ */
+export async function landedOutside(
+	git: GitRunner,
+	input: ExternalLandInput,
+): Promise<{ sha: string; pushed: boolean } | undefined> {
+	const found = await externallyLanded(git, input);
+	if (found !== undefined || !CLAIM_SHA.test(input.claim)) return found;
+	const run = runIn(git, input.repo);
+	const claimed = await run(["rev-parse", "--verify", "-q", `${input.claim}^{commit}`], [0, 1]);
+	const tip = await run(["rev-parse", "--verify", "-q", `refs/heads/${input.branch}^{commit}`], [0, 1]);
+	if (claimed.code !== 0 || tip.code !== 0) return undefined;
+	const [sha, head] = [claimed.stdout.trim(), tip.stdout.trim()];
+	if ((await run(["merge-base", "--is-ancestor", sha, head], [0, 1])).code !== 0) return undefined;
+	if (!(await squashedIn(run, `refs/heads/${input.baseBranch}`, head))) return undefined;
+	const status = await statusOf(git, input.worktree);
+	if ("failed" in status) throw new Error(status.failed);
+	if (status.dirty.length > 0) return undefined;
+	return { sha, pushed: await squashedIn(run, `refs/remotes/origin/${input.baseBranch}`, head) };
 }
