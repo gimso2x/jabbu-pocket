@@ -84,7 +84,7 @@ function omissionLine(found: number, shown: number): string[] {
 }
 
 /**
- * Recall block for one turn. A past reference gets the top 4 scoring rows (or the not-found block); otherwise only a
+ * Recall block for one turn. A past reference gets the top 3 scoring rows (or the not-found block); otherwise only a
  * fresh session's first turn gets rows sharing at least two rare words; anything else gets nothing. Only the
  * owner's own text before the quoted material is the query, and only rows of `channel`'s threads are used.
  */
