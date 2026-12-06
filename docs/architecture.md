@@ -188,8 +188,8 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I24 | 자식을 끝낼 때는 프로세스 그룹과, 미리 적어 둔 그룹 밖 자손까지 끝낸다. 시작 시각이 같은 pid에만 신호를 보낸다 | `src/core/terminate-tree.ts` | `test/terminate-tree.test.ts` |
 | I25 | 시스템 프롬프트에서 대화 종류에 따라 바뀌는 글은 맨 끝의 동적 블록에만 둔다. 그 앞(정적 바닥글·오너 문서)은 같은 설치본의 같은 종류 대화에서 바이트까지 같다. 스레드·메시지마다 달라지는 값은 시스템 프롬프트가 아니라 턴 글에 싣는다 | `src/safety/prompt.ts`(`spawnSystemPrompt`, `FloorsDynamicLine`), `src/safety/inject-target.ts` | `test/spawn-prompt.test.ts`(동적 블록이 맨 끝에 온다, 동적 줄만 바뀌면 앞부분이 그대로다, 한 채널의 두 스레드는 글 전체가 바이트까지 같다) |
 | I26 | 프롬프트에 붙는 조각은 §1.3 표에 있고 크기 상한이 있다. 같은 지시를 바닥글과 도구 설명에 따로 적지 않는다(기준 문장은 한 곳) | `src/core/recall.ts`, `src/core/mailbox-thread-context.ts`, `src/safety/prompt-files.ts`, `src/safety/floors-text.ts` | 바닥글 총량은 `src/dev/prompt-size.ts`, 회상 상한은 `test/recall.test.ts`. 조각별 상한 유무와 중복 지시는 게이트 없음 |
-| I27 | 모델 없이 끝낼 수 있는 일은 코드가 끝낸다(채팅 명령, `작업:` 시작, 글자 그대로 올리는 모니터, 아침 브리핑, `[TASK]` 스윕 판정, 게이트 알림, 반영(`apply`) 결과 알림). 이런 길에 모델 턴을 새로 끼우지 않는다. 반영이 실패했을 때는 결과 줄을 코드가 올린 뒤 원인을 읽는 턴을 따로 연다 | `src/ops/apply.ts`, `src/core/mailbox-commands.ts`, `src/daemon/daemon-sink.ts`, `src/monitors/scheduler.ts`, `src/brief/collect.ts`, `src/tasks/sweeper.ts` | 게이트 없음(리뷰) |
-| I28 | 같은 사유로 오너에게 두 번 묻지 않는다. 코드가 띄우는 같은 대상·같은 사유의 승인 카드는, 오너가 그 일에 다시 들어오기 전에는 한 번만 띄운다. 오너가 답하지 않아 만료되면 그 일은 멈추고 오너의 말을 기다리며, 같은 카드를 다시 띄우지 않는다. 예외는 둘이다. 오너가 멈춘 일을 다시 돌린 뒤(`계속`)에는 같은 사유여도 한 번 더 물을 수 있다(오너가 사이에 판단했다). 재시작으로 끊긴 카드를 다시 띄우는 것은 두 번째 물음으로 치지 않는다. 모델이 스스로 부르는 승인 요청은 같은 물음인지 코드가 가릴 수 없어 이 규칙 밖이다(리뷰) | `src/safety/approval.ts`, `src/lanes/manager.ts`, `src/lanes/integrity-approval.ts` | `test/lane-integrity-approval.test.ts`, `test/lane-pause.test.ts` |
+| I27 | 모델 없이 끝낼 수 있는 일은 코드가 끝낸다(채팅 명령, `작업:` 시작, 글자 그대로 올리는 모니터, 아침 브리핑, `[TASK]` 스윕 판정, 게이트 알림, 반영(`apply`) 결과 알림). 이런 길에 모델 턴을 새로 끼우지 않는다. 반영이 실패했을 때는 결과 줄을 코드가 올린 뒤 원인을 읽는 턴을 따로 연다 | `src/ops/apply.ts`, `src/ops/apply-report.ts`, `src/core/mailbox-commands.ts`, `src/daemon/daemon-sink.ts`, `src/monitors/scheduler.ts`, `src/brief/collect.ts`, `src/tasks/sweeper.ts` | 게이트 없음(리뷰). 반영 결과 알림만 `test/apply.test.ts` |
+| I28 | 같은 사유로 오너에게 두 번 묻지 않는다. 코드가 띄우는 같은 대상·같은 사유의 승인 카드는, 오너가 그 일에 다시 들어오기 전에는 한 번만 띄운다. 오너가 답하지 않아 만료되면 그 일은 멈추고 오너의 말을 기다리며, 같은 카드를 다시 띄우지 않는다. 예외는 둘이다. 오너가 멈춘 일을 다시 돌린 뒤(`계속`)에는 같은 사유여도 한 번 더 물을 수 있다(오너가 사이에 판단했다). 재시작으로 끊긴 카드를 다시 띄우는 것은 두 번째 물음으로 치지 않는다. 재실행 검사 확인 불가 카드는 커밋마다 한 번이다(커밋이 바뀌면 다른 대상으로 본다). 모델이 스스로 부르는 승인 요청은 같은 물음인지 코드가 가릴 수 없어 이 규칙 밖이다(리뷰) | `src/safety/approval.ts`, `src/lanes/manager.ts`, `src/lanes/integrity-approval.ts` | `test/lane-integrity-approval.test.ts`, `test/lane-pause.test.ts` |
 | I29 | 한 스레드의 답은 만든 순서대로 나간다. 앞선 답이 다시 보내기를 기다리는 동안 뒤의 답은 앞지르지 않는다 | `src/channel/pump.ts`(`hasEarlierPending`), `src/store/delivery-claim.ts` | `test/delivery-pump.test.ts`, `test/discord-delivery.test.ts` |
 
 ## 4. 보호 구역
@@ -277,7 +277,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | 픽스처 첫 호출의 jabbu 추가분, 추정 토큰 (`prompt-tokens`) | 3,105 | 3,105 | `bun run prompt-size` | `bun run check`(지금 값 ≤ 상한, 예산 칸 = 상한) |
 | 운영: 새 Discord 대화 세션의 첫 호출 토큰(입력+캐시 읽기+캐시 쓰기) 중앙값 | 58,070 | 38,000(목표) | 세션 기록의 첫 usage 합, 7일 | 없음(설치본 목표. `bun src/dev/prompt-size.ts --home`으로 잰다) |
 | 운영: 세션 전체에서 캐시로 읽은 비율 | 0.954 | 0.95 이상 | 같은 기록 | 없음 |
-| 운영: 새 세션 첫 호출이 캐시를 읽은 비율 | 41% | 올린다(숫자는 재는 스크립트가 들어온 뒤) | 같은 기록 | 없음 |
+| 운영: 새 Discord 대화 세션 가운데 첫 호출이 캐시를 읽은 세션의 비율 | 55%(2026-12-07, 77세션 가운데 42) | 내려가지 않게 본다 | `bun src/dev/prompt-size.ts --home <홈> --days 7`의 "캐시 읽은 세션" 값 | 없음(설치본 관찰) |
 | 운영: 받은 글 가운데 끼워 넣은 글(`[자동 후속]` 등)의 비율 | 21% | 관찰만(I27의 반영 결과 알림이 코드로 넘어간 뒤 다시 잰다) | 장부의 inbound 행, 7일 | 없음 |
 | 회상 블록 | 3건·1,200바이트 | 그대로 | `src/core/recall.ts`의 상수 | `test/recall.test.ts` |
 | 오너 문서 상한의 합, KiB (`owner-docs-kib`) | 40(soul 8·owner 16·컨텍스트맵 8·persona 8) | 40 | `src/safety/prompt-files.ts`의 상수 넷의 합 | `bun run check` |
@@ -304,7 +304,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 재는 법에 스크립트가 없는 운영 지표는 그 스크립트가 들어올 때까지 예산이 아니라 목표다. 잡음이 큰 지연 지표는 CI 필수 게이트로 넣지 않고, 벤치 보고 끝에 `verdict:` 판정 줄만 단다(예산 안이면 `within budget`, 넘으면 넘은 지표와 배수, D16). 필수 게이트는 잡음이 없는 숫자(개수·추정 토큰)에만 건다.
 
-첫 호출 토큰은 세 주인이 나눠 가진다. **저장소가 쥔 몫**은 jabbu 추가분(`prompt-tokens`)과 오너 문서 상한이다. **설치본이 쥔 몫**은 omp 환경의 스킬 목록과 공통 규칙 파일이다. **omp가 쥔 몫**은 기본 프롬프트와 도구 정의다. 이 저장소의 게이트는 첫째 몫만 막는다. 설치본 전체 숫자(위 표의 운영 첫 호출)는 조각별로 재는 도구가 들어온 뒤 설치본마다 보는 목표로 둔다.
+첫 호출 토큰은 세 주인이 나눠 가진다. **저장소가 쥔 몫**은 jabbu 추가분(`prompt-tokens`)과 오너 문서 상한이다. **설치본이 쥔 몫**은 omp 환경의 스킬 목록과 공통 규칙 파일이다. **omp가 쥔 몫**은 기본 프롬프트와 도구 정의다. 이 저장소의 게이트는 첫째 몫만 막는다. 설치본 전체 숫자(위 표의 운영 첫 호출)는 `bun src/dev/prompt-size.ts --home`으로 설치본마다 재어 보는 목표다.
 
 ## 9. 상태와 저장
 
