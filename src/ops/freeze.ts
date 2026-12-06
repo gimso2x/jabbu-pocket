@@ -4,7 +4,7 @@ import { PRIVATE_DURABLE, writeFileAtomic } from "./atomic-write";
 import { unfrozenAtPath, unfrozenFromPath } from "./freeze-stamps";
 import { readRegularText } from "./stamp";
 
-export { readUnfrozenAt, readUnfrozenFrom, unfrozenAtPath } from "./freeze-stamps";
+export { FreezeLiftClock, readUnfrozenAt, readUnfrozenFrom, unfrozenAtPath } from "./freeze-stamps";
 
 /** `<home>/FROZEN`: while it exists the bot takes no autonomous action; owner conversation turns stay allowed. */
 export interface FreezeState {

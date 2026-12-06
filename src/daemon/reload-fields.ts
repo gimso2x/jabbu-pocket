@@ -31,6 +31,10 @@ export const LIVE_FIELDS = [
 	// Every note write reads it, so an added or removed block turns the notes on or off.
 	"wikiNotes",
 	"costCap",
+	// A-1: the stall sweep reads `turnTimeouts` per sweep through a getter (`MailboxDeps.turnTimeouts`).
+	"turnTimeouts",
+	// A-2: the concurrency tracker reads the limits getter per acquire, so an edited cap applies at once.
+	"providerConcurrency",
 	// Each new conversation turn reads it through a getter (`coldResumeRotateTokens`), never a captured copy.
 	"coldResumeRotateTokens",
 	"quotaGate",

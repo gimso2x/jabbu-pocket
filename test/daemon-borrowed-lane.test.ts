@@ -2,6 +2,7 @@
 // (the lane while it is open, the conversation once it closed, a peer always the conversation), and the `작업:` trigger
 // written at a channel root borrowing the reply thread the adapter opened.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Daemon } from "../src/daemon/daemon";
 import type { DiscordMessageEvent } from "../src/discord/transport";
@@ -18,8 +19,9 @@ import {
 	type TestHome,
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
-import { makeRepo } from "./helpers/git-fixtures";
+import { git, makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
+import { echoes } from "./helpers/turn-prompt";
 
 const PEER = "200000000000000001";
 const LANE = "borrowed";
@@ -106,6 +108,9 @@ async function boot(options: { inlineReplyChannels?: string[] } = {}): Promise<D
 }
 
 const row = (n: number) => daemon?.store.getInbound(`${CH}:${sf(n)}`);
+/** Thread renames the hub asked for, in order. */
+const renames = (): string[] =>
+	transport.calls.flatMap((call) => (call.method === "patchChannel" && call.name !== undefined ? [call.name] : []));
 
 describe("AC-6: messages in a borrowed lane thread", () => {
 	/** The conversation thread of message 9001 and the lane that borrowed it (no worktree: routing only). */
@@ -170,8 +175,8 @@ describe("AC-4: 작업: written at a channel root", () => {
 		expect(lane?.threadRef).toBe(`${CH}:${sf(9101)}`);
 		expect(lane?.meta.borrowedThread).toBe(true);
 		expect(transport.posts((text) => text.startsWith("🔄 루트에서"))).toEqual([]);
-		// A borrowed thread is the conversation's: the hub never renames it.
-		expect(transport.calls.some((call) => call.method === "patchChannel" && call.name !== undefined)).toBe(false);
+		// The thread opened `[working]` and the lane's own sync did not need a rename: same word, no patch.
+		expect(renames()).toEqual([]);
 		expect(transport.calls.filter((call) => call.method === "startThread")).toHaveLength(1);
 		const answer = transport.posts((text) => text.includes("이 스레드에서 레인"))[0];
 		expect(answer?.channelId).toBe(sf(9101));
@@ -206,7 +211,7 @@ describe("inlineReplyChannels: lane opens and borrows a thread on the owner mess
 		);
 		expect(transport.posts((text) => text.startsWith("🔄 인라인 레인"))).toEqual([]);
 		expect(transport.calls.filter((call) => call.method === "startThread")).toEqual([
-			{ method: "startThread", channelId: CH, messageId: sf(9201), name: "인라인 레인", id: sf(9201) },
+			{ method: "startThread", channelId: CH, messageId: sf(9201), name: "[working] 인라인 레인", id: sf(9201) },
 		]);
 		const lane = daemon?.store.listLanes()[0];
 		expect(lane?.threadRef).toBe(`${CH}:${sf(9201)}`);
@@ -226,9 +231,9 @@ describe("inlineReplyChannels: lane opens and borrows a thread on the owner mess
 			if (args.messageId === statusPost?.id) resolveDelete();
 		};
 		channelDriver.release();
-		await transport.waitForPosts((text) => text.includes("ECHO 레인 만들어줘"));
+		await transport.waitForPosts((text) => echoes("레인 만들어줘")(text));
 		await statusDeleted;
-		const answer = transport.posts((text) => text.includes("ECHO 레인 만들어줘"))[0];
+		const answer = transport.posts((text) => echoes("레인 만들어줘")(text))[0];
 		expect(answer?.channelId).toBe(sf(9201));
 		expect(answer?.messageReference).toBeUndefined();
 		expect(
@@ -248,7 +253,7 @@ describe("inlineReplyChannels: lane opens and borrows a thread on the owner mess
 		expect(lane?.meta.borrowedThread).toBe(true);
 		expect(transport.posts((text) => text.startsWith("🔄 인라인"))).toEqual([]);
 		expect(transport.calls.filter((call) => call.method === "startThread")).toEqual([
-			{ method: "startThread", channelId: CH, messageId: sf(9211), name: "인라인", id: sf(9211) },
+			{ method: "startThread", channelId: CH, messageId: sf(9211), name: "[working] 인라인", id: sf(9211) },
 		]);
 		const laneStatus = transport.posts((text) => text.startsWith("⏳ 인라인"))[0];
 		expect(laneStatus?.channelId).toBe(sf(9211));
@@ -258,5 +263,54 @@ describe("inlineReplyChannels: lane opens and borrows a thread on the owner mess
 
 		await transport.emitMessage(owner(9212, "추가 지시", 9211));
 		expect(row(9212)?.originKey).toBe(lane?.originKey);
+	});
+
+	test("borrowed thread: [working] at lane start, the parent turn's end keeps it, the lane's close writes [done]", async () => {
+		let resolveDriver!: (driver: FakeOmpDriver) => void;
+		const firstDriver = new Promise<FakeOmpDriver>((resolve) => {
+			resolveDriver = resolve;
+		});
+		onDriver = (driver) => {
+			if (drivers.length === 1) resolveDriver(driver);
+		};
+		const started = await boot({ inlineReplyChannels: [CH] });
+		const repo = makeRepo(repos);
+		await transport.emitMessage(owner(9221, "레인 만들어줘"));
+		await transport.waitForPosts((text) => text.startsWith("⏳ 작업 중"));
+		const channelDriver = await firstDriver;
+		const tool = started.hostToolsFor(`discord/ch/${CH}`).find((candidate) => candidate.name === "jabbu_work_start");
+		if (!tool) throw new Error("jabbu_work_start missing");
+		await tool.execute({ title: "인라인 상태", cwd: repo }, { signal: new AbortController().signal });
+		const lane = started.store.listLanes()[0];
+		if (lane === undefined) throw new Error("no lane row");
+		expect(lane.meta.borrowedThread).toBe(true);
+		// 1. The lane start opened the borrowed thread with the state word and no rename was needed for it.
+		expect(transport.calls.filter((call) => call.method === "startThread")).toEqual([
+			{ method: "startThread", channelId: CH, messageId: sf(9221), name: "[working] 인라인 상태", id: sf(9221) },
+		]);
+		expect(renames()).toEqual([]);
+
+		// 2. The parent turn ends: the thread belongs to the lane now, so the conversation's [done] is not written.
+		channelDriver.release();
+		await transport.waitForPosts((text) => echoes("레인 만들어줘")(text));
+		expect(renames()).toEqual([]);
+
+		// 3. The lane closes: the word finally turns [done].
+		writeFileSync(join(lane.cwd, "state.txt"), "state\n");
+		git(lane.cwd, "add", "--", "state.txt");
+		git(lane.cwd, "commit", "-q", "-m", "add state.txt");
+		const claim = started.hostToolsFor(lane.originKey).find((candidate) => candidate.name === "jabbu_claim_done");
+		if (!claim) throw new Error("jabbu_claim_done missing");
+		await claim.execute(
+			{ repo: lane.cwd, commit: "HEAD", summary: "state.txt 추가" },
+			{ signal: new AbortController().signal },
+		);
+		await transport.waitForPosts((text) => text.includes("머지 대기"));
+		await transport.emitMessage(owner(9222, "머지해", 9221));
+		await transport.waitForCall((call) => call.method === "patchChannel" && call.name === "[done] 인라인 상태");
+		expect(started.store.getLane(lane.name)?.status).toBe("closed");
+		// The close wrote [done] first. The 머지해 message that asked for it is then a plain conversation turn of the
+		// now-unowned thread, which legitimately sets [working] again — the lane word is gone with the lane.
+		expect(renames()[0]).toBe("[done] 인라인 상태");
 	});
 });

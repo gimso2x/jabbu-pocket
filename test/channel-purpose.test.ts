@@ -11,6 +11,7 @@ import { Daemon } from "../src/daemon/daemon";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import { injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
 import {
 	discordBinding,
@@ -169,7 +170,9 @@ describe("자리 줄이 턴에 들어가는 방식 (mailbox)", () => {
 		expect(calls("prompt:")[0]).toEndWith("첫 질문");
 
 		await router.route(msg(THREAD_ORIGIN, THREAD_REF, "끼어드는 말"));
-		expect(calls("steer:")).toEqual(["steer:끼어드는 말"]);
+		expect(calls("steer:")).toEqual([
+			`steer:${injectTargetLine(THREAD_ORIGIN, "끼어드는 말")}\n\n[현재 요청]\n끼어드는 말`,
+		]);
 	});
 
 	test("값이 없는 자리 줄은 빠지며, 모두 없으면 블록이 없다", async () => {
@@ -180,7 +183,7 @@ describe("자리 줄이 턴에 들어가는 방식 (mailbox)", () => {
 
 		place = undefined;
 		await router.route(msg(CHANNEL_ORIGIN, `${CH}:-`, "둘째"));
-		expect(calls("prompt:")[1]).toBe("prompt:둘째");
+		expect(calls("prompt:")[1]).toBe(`prompt:${injectTargetLine(CHANNEL_ORIGIN, "둘째")}\n\n[현재 요청]\n둘째`);
 	});
 
 	test("300자 넘는 토픽은 300자로, 100자 넘는 이름은 100자로 잘리고 비밀값은 가려진다", async () => {
@@ -216,7 +219,7 @@ describe("자리 줄이 턴에 들어가는 방식 (mailbox)", () => {
 		expect(calls("prompt:")[0]).toContain(`${BLOCK_HEAD}\n\`\`\`\n자리: #루트`);
 
 		await router.route(msg(CHANNEL_ORIGIN, `${CH}:-`, "둘째"));
-		expect(calls("prompt:")[1]).toBe("prompt:둘째");
+		expect(calls("prompt:")[1]).toBe(`prompt:${injectTargetLine(CHANNEL_ORIGIN, "둘째")}\n\n[현재 요청]\n둘째`);
 
 		place = { channelName: "루트", topic: "새 설명" };
 		await router.route(msg(CHANNEL_ORIGIN, `${CH}:-`, "셋째"));

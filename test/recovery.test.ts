@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OriginMailbox } from "../src/core/mailbox";
+import { isAutonomousRow } from "../src/core/mailbox-types";
 import { openBotStore } from "../src/core/origin";
 import { composeTurnPrompt } from "../src/core/types";
 import {
@@ -84,6 +85,8 @@ async function dispatchedTurn(
 		script?: () => FakeTurnMessage[];
 		/** What omp received instead of the row text (the mailbox puts recall/thread context in front). */
 		prompt?: string;
+		/** Records the row as injected (a bot-written report, not the owner's own text). */
+		injected?: boolean;
 	},
 ): Promise<{ opRef: string }> {
 	const driver = new FakeOmpDriver({
@@ -102,6 +105,7 @@ async function dispatchedTurn(
 		platformMessageId: id,
 		textRef: text,
 		threadRef: `200000000000000001:${id}`,
+		...(options.injected === true ? { injected: true } : {}),
 	});
 	store.markDispatched(id, { opRef, entryCursor: options.cursor ? options.cursor(leaf) : leaf });
 	if (options.finish) await final;
@@ -438,6 +442,29 @@ describe("recovery of turns a planned restart cut (restart-cut.json)", () => {
 		expect(await recover()).toEqual({ answered: 0, interrupted: 0, continued: 0 });
 		expect(resumeRows()).toHaveLength(1);
 		expect(bodies()).toEqual([CONTINUE_NOTICE]);
+	});
+
+	test("a cut injected [자동 후속 turn's resume row is autonomous and says so; other cut rows keep the plain prompt", async () => {
+		const followup = await dispatchedTurn("f1", "  [자동 후속] 재시작 후속 확인", { finish: false, injected: true });
+		const plainInjected = await dispatchedTurn("i1", "다음 작업 진행해 줘", { finish: false, injected: true });
+		const owner = await dispatchedTurn("o1", "[자동 후속 흉내] 내가 직접 쓴 글", { finish: false });
+		writeCut([followup, plainInjected, owner].map(({ opRef }) => ({ originKey: ORIGIN, opRef })));
+		expect(await recover()).toEqual({ answered: 0, interrupted: 0, continued: 3 });
+		const row = (id: string) => {
+			const found = store.getInbound(id);
+			if (found === undefined) throw new Error(`missing row ${id}`);
+			return found;
+		};
+		expect(row("cut-f1").textRef).toBe(`[자동 후속] ${CONTINUE_PROMPT}`);
+		expect(isAutonomousRow(ORIGIN, row("cut-f1"))).toBe(true);
+		expect(row("cut-i1").textRef).toBe(CONTINUE_PROMPT);
+		expect(isAutonomousRow(ORIGIN, row("cut-i1"))).toBe(false);
+		expect(row("cut-o1").textRef).toBe(CONTINUE_PROMPT);
+		expect(isAutonomousRow(ORIGIN, row("cut-o1"))).toBe(false);
+
+		expect(await recover()).toEqual({ answered: 0, interrupted: 0, continued: 0 });
+		expect(resumeRows().map((r) => r.platformMessageId)).toEqual(["cut-f1", "cut-i1", "cut-o1"]);
+		expect(row("cut-f1").textRef).toBe(`[자동 후속] ${CONTINUE_PROMPT}`);
 	});
 
 	test("a turn not in the record, a monitor origin, a turn of a resume row and a stale record keep the interrupted notice", async () => {

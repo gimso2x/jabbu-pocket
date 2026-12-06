@@ -292,7 +292,7 @@ describe("server channel", () => {
 		const root = message(`<@${BOT}> 배포 순서 정리해줘`);
 		await transport.emitMessage(root);
 		expect(calls("startThread")).toEqual([
-			{ method: "startThread", channelId: CH, messageId: root.id, name: "배포 순서 정리해줘", id: root.id },
+			{ method: "startThread", channelId: CH, messageId: root.id, name: "[working] 배포 순서 정리해줘", id: root.id },
 		]);
 		expect(inbound).toHaveLength(1);
 		expect(inbound[0]?.originKey).toBe(`discord/ch/${CH}/t/${root.id}`);
@@ -312,7 +312,7 @@ describe("server channel", () => {
 		const root = message(`<@${BOT}> 공지 확인해줘`, { channel_id: ANN });
 		await transport.emitMessage(root);
 		expect(calls("startThread")).toEqual([
-			{ method: "startThread", channelId: ANN, messageId: root.id, name: "공지 확인해줘", id: root.id },
+			{ method: "startThread", channelId: ANN, messageId: root.id, name: "[working] 공지 확인해줘", id: root.id },
 		]);
 		expect(inbound).toHaveLength(1);
 		expect(inbound[0]?.originKey).toBe(`discord/ch/${ANN}/t/${root.id}`);
@@ -326,7 +326,7 @@ describe("server channel", () => {
 		const root = message(`<@${BOT}> 음성 채널 확인`, { channel_id: VOICE });
 		await transport.emitMessage(root);
 		expect(calls("startThread")).toEqual([
-			{ method: "startThread", channelId: VOICE, messageId: root.id, name: "음성 채널 확인", id: root.id },
+			{ method: "startThread", channelId: VOICE, messageId: root.id, name: "[working] 음성 채널 확인", id: root.id },
 		]);
 		expect(inbound[0]?.originKey).toBe(`discord/ch/${VOICE}/t/${root.id}`);
 	});
@@ -671,7 +671,7 @@ describe("peer bots", () => {
 		expect(text).toContain("본문 요약");
 		expect(text).not.toContain(`<@${BOT}>`);
 		expect(calls("startThread")).toEqual([
-			{ method: "startThread", channelId: CH, messageId: root.id, name: "스펙 검토 부탁", id: root.id },
+			{ method: "startThread", channelId: CH, messageId: root.id, name: "[working] 스펙 검토 부탁", id: root.id },
 		]);
 		expect(calls("addReaction")[0]).toMatchObject({ channelId: CH, messageId: root.id, emoji: "👀" });
 	});
@@ -1518,7 +1518,7 @@ describe("forwarded messages", () => {
 		const root = message("", { message_snapshots: [{ message: { content: "배포 로그 확인\n자세한 내용" } }] });
 		await transport.emitMessage(root);
 		expect(calls("startThread")).toEqual([
-			{ method: "startThread", channelId: CH, messageId: root.id, name: "배포 로그 확인", id: root.id },
+			{ method: "startThread", channelId: CH, messageId: root.id, name: "[working] 배포 로그 확인", id: root.id },
 		]);
 		expect(inbound.map((m) => m.originKey)).toEqual([`discord/ch/${CH}/t/${root.id}`]);
 	});
@@ -2420,5 +2420,118 @@ describe("openThread", () => {
 		await channel.openThread({ platform: "discord", conversationId: CH, messageId: root }, "질문");
 		// The thread is remembered without a guild id, so the answer lands in it instead of the parent channel.
 		await expect(channel.destination(CH, root)).resolves.toEqual({ channelId: root });
+	});
+});
+
+describe("conversation thread state word", () => {
+	/** A mutable clock so a rate-limited rename can be retried by `tick()`. */
+	async function tickingAdapter(options: Partial<DiscordAdapterOptions> = {}) {
+		let now = 1_800_000_000_000;
+		const made = await adapter({ clock: { now: () => now }, ...options });
+		return {
+			made,
+			advance: (ms: number) => {
+				now += ms;
+			},
+		};
+	}
+	const renamed = () => calls("patchChannel").filter((call) => call.name !== undefined);
+
+	test("a plain server thread opens [working] and turns [done] when the turn ends", async () => {
+		const { made } = await tickingAdapter();
+		const root = message(`<@${BOT}> 배포 순서 정리해줘`);
+		await transport.emitMessage(root);
+		const threadRef = `${CH}:${root.id}`;
+		expect(calls("startThread")[0]?.name).toBe("[working] 배포 순서 정리해줘");
+		// The thread was created with the word already: no rename is asked for it.
+		expect(renamed()).toEqual([]);
+		await made.finishStatus(threadRef, `discord/ch/${CH}/t/${root.id}`, "done", "update");
+		expect(renamed()).toEqual([{ method: "patchChannel", channelId: root.id, name: "[done] 배포 순서 정리해줘" }]);
+	});
+
+	test("a follow-up turn in the same thread goes back to [working]", async () => {
+		const { made } = await tickingAdapter();
+		const root = message(`<@${BOT}> 배포 순서 정리해줘`);
+		await transport.emitMessage(root);
+		const threadRef = `${CH}:${root.id}`;
+		const origin = `discord/ch/${CH}/t/${root.id}`;
+		await made.finishStatus(threadRef, origin, "done", "update");
+		await transport.emitMessage(message("이어서 하나 더", { channel_id: root.id }));
+		expect(renamed().at(-1)).toEqual({
+			method: "patchChannel",
+			channelId: root.id,
+			name: "[working] 배포 순서 정리해줘",
+		});
+	});
+
+	test("a 429 rename waits retryAfterMs and the tick retries it once", async () => {
+		const { made, advance } = await tickingAdapter();
+		const root = message(`<@${BOT}> 배포 순서 정리해줘`);
+		await transport.emitMessage(root);
+		const threadRef = `${CH}:${root.id}`;
+		const origin = `discord/ch/${CH}/t/${root.id}`;
+		transport.failNext.patchChannel = [new DiscordRateLimitedError(30_000)];
+		await made.finishStatus(threadRef, origin, "done", "update");
+		expect(renamed()).toHaveLength(1);
+		expect(logged("event=chat_thread_status_rate_limited")).toBe(true);
+		// Before retryAfterMs the tick leaves it alone; after it, the same word is renamed.
+		advance(29_999);
+		await made.tick();
+		expect(renamed()).toHaveLength(1);
+		advance(1);
+		await made.tick();
+		expect(renamed()).toHaveLength(2);
+		expect(renamed().at(-1)?.name).toBe("[done] 배포 순서 정리해줘");
+	});
+
+	test("a word asked for while a rename is in flight is coalesced into the next rename", async () => {
+		const { made } = await tickingAdapter();
+		const root = message(`<@${BOT}> 배포 순서 정리해줘`);
+		await transport.emitMessage(root);
+		const threadRef = `${CH}:${root.id}`;
+		const origin = `discord/ch/${CH}/t/${root.id}`;
+		let release!: () => void;
+		const blocked = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const origPatch = transport.patchChannel.bind(transport);
+		let asked = 0;
+		let first = true;
+		transport.patchChannel = async (args) => {
+			asked += 1;
+			if (first) {
+				first = false;
+				await blocked;
+			}
+			await origPatch(args);
+		};
+		const finishing = made.finishStatus(threadRef, origin, "done", "update");
+		await transport.emitMessage(message("이어서", { channel_id: root.id }));
+		// The rename to [done] is still in flight; the follow-up's [working] only queued behind it.
+		expect(asked).toBe(1);
+		release();
+		await finishing;
+		// One more rename carries the newest word, not both.
+		expect(renamed().map((call) => call.name)).toEqual(["[done] 배포 순서 정리해줘", "[working] 배포 순서 정리해줘"]);
+	});
+
+	test("a thread an open lane or [TASK] owns is left to it", async () => {
+		const { made } = await tickingAdapter({ isManagedThread: () => true });
+		const root = message(`<@${BOT}> 배포 순서 정리해줘`);
+		await transport.emitMessage(root);
+		await made.finishStatus(`${CH}:${root.id}`, `discord/ch/${CH}/t/${root.id}`, "done", "update");
+		expect(renamed()).toEqual([]);
+	});
+
+	test("a DM and an inline channel root are not renamed", async () => {
+		const { made } = await tickingAdapter({ inline: { channels: [CH], originOf: () => `discord/ch/${CH}` } });
+		const dm = message("안녕", { channel_id: DM, guild_id: undefined });
+		await transport.emitMessage(dm);
+		await made.finishStatus(`${DM}:${dm.id}`, `discord/dm/${DM}`, "done", "update");
+		const inline = message(`<@${BOT}> 인라인 질문`);
+		await transport.emitMessage(inline);
+		await made.finishStatus(`${CH}:${inline.id}`, `discord/ch/${CH}`, "done", "update");
+		expect(renamed()).toEqual([]);
+		expect(calls("startThread")).toEqual([]);
 	});
 });

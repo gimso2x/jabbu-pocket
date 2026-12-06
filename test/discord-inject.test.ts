@@ -9,6 +9,7 @@ import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { daemonTestOptions } from "./helpers/disk";
+import { echoes } from "./helpers/turn-prompt";
 
 const DISCORD_DM = "123456789012345678"; // gitleaks:allow (fake snowflake)
 const DISCORD_CH = "111111111111111111"; // gitleaks:allow (fake snowflake)
@@ -53,7 +54,7 @@ describe("inject into Discord", () => {
 		const row = daemon.store.getInbound(`${DISCORD_DM}:${marker?.id}`);
 		expect(row?.originKey).toBe(DM_ORIGIN);
 		expect(row?.textRef).toBe("*굵게* 이어서 해줘");
-		await discord.waitForPosts((text) => text.includes("ECHO *굵게* 이어서 해줘"));
+		await discord.waitForPosts((text) => echoes("*굵게* 이어서 해줘")(text));
 	});
 
 	test("--thread <message id> in a DM makes the marker a reply to it; the message stays on the DM origin", async () => {
@@ -70,7 +71,7 @@ describe("inject into Discord", () => {
 		expect(threadRef).toBe(`${DISCORD_DM}:${earlier}`);
 		const rows = daemon.store.listInbound().filter((row) => row.textRef === "후속");
 		expect(rows.map((row) => row.originKey)).toEqual([DM_ORIGIN]);
-		await discord.waitForPosts((text) => text.includes("ECHO 후속"));
+		await discord.waitForPosts((text) => echoes("후속")(text));
 	});
 
 	test("--origin discord/ch/<id> posts the marker in the channel and takes the message there", async () => {

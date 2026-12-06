@@ -90,7 +90,9 @@ describe("jabbu-pocket units render --dry-run", () => {
 		expect(path[0]).toBe(dirname(process.execPath));
 		expect(path).toContain(join(home, ".local", "bin"));
 		expect(path).toContain(join(home, ".bun", "bin"));
-		expect(path.slice(-3)).toEqual(["/usr/local/bin", "/usr/bin", "/bin"]);
+		// The bun directory leads the list and is dropped from the fixed tail (a bun in /usr/local/bin is not listed twice).
+		const tail = ["/usr/local/bin", "/usr/bin", "/bin"].filter((dir) => dir !== dirname(process.execPath));
+		expect(path.slice(-tail.length)).toEqual(tail);
 		expect(new Set(path).size).toBe(path.length);
 		expect(run.out).not.toContain("Environment=JABBU_HOME=");
 	});

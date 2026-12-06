@@ -26,6 +26,7 @@ import {
 import { COST_CAP_STOP_PREFIX, messageCost } from "../ops/turn-cap";
 import { captureHeads, changedHeadRows, dropTurnHeads, saveTurnHeads } from "../ops/turn-heads";
 import { byteLength, redact } from "../redact";
+import { injectTargetBlocks } from "../safety/inject-target";
 import { injectionWarning, scanForInjection } from "../safety/injection";
 import { peerTouchedTurnNotice } from "../safety/prompt";
 import type { InboundRow } from "../store/db-rows";
@@ -45,6 +46,7 @@ import {
 	coalescePendingCompacts,
 	PreCompactionBarrier,
 } from "./mailbox-compaction-barrier";
+import { ConcurrencySlot } from "./mailbox-concurrency";
 import { ContextMemory, type LiveViewWithContext } from "./mailbox-context";
 import { judgeTurnCost, recordDailyCost, refreshTurnFileCost } from "./mailbox-cost";
 import { RefusalFallbackTracker } from "./mailbox-fallback";
@@ -60,6 +62,7 @@ import {
 	STEER_BEFORE_ANSWER_SEEN_NOTE,
 	turnPeerOf,
 } from "./mailbox-notices";
+import { answerOwnerDialog } from "./mailbox-owner-dialog";
 import { markOrPark, parkUncertain } from "./mailbox-park";
 import { purposeMemo, setHome } from "./mailbox-purpose";
 import {
@@ -82,7 +85,16 @@ import {
 	isPickerCommand,
 	runPickerCommand,
 } from "./mailbox-settings";
-import { classifyDriverEvent, isTurnWorkEvent, judgeStallTurn, shouldResetStallOnRelease } from "./mailbox-stall";
+import {
+	classifyDriverEvent,
+	firstEventStallMs,
+	isFirstResponseEvent,
+	isTurnWorkEvent,
+	judgeStallTurn,
+	START_LIFECYCLE_EVENTS,
+	shouldResetStallOnRelease,
+	stallPhaseOf,
+} from "./mailbox-stall";
 import {
 	OWN_ANSWER_LINE,
 	ownerThreadRootBlock,
@@ -174,6 +186,8 @@ export class OriginMailbox {
 	readonly #deps: MailboxDeps & IdleKeepDeps;
 	readonly #idle: IdleKeeper;
 	readonly #host: MailboxHost;
+	/** A-2: the provider concurrency slot this mailbox's running turn holds (`undefined` = none). */
+	readonly #slot: ConcurrencySlot;
 	readonly #idleStopMs: number;
 	#tail: Promise<unknown> = Promise.resolve();
 	#driver: OmpSessionDriver | undefined;
@@ -217,6 +231,7 @@ export class OriginMailbox {
 
 	constructor(deps: MailboxDeps & IdleKeepDeps) {
 		this.#deps = deps;
+		this.#slot = new ConcurrencySlot(deps);
 		this.#host = {
 			deps,
 			turn: () => this.#turn,
@@ -238,6 +253,7 @@ export class OriginMailbox {
 				this.#redrain = true;
 			},
 			quotaHoldReason: () => deps.quotaHoldReason?.(),
+			concurrencyHoldReason: () => this.#slot.holdReason(),
 		};
 		const idleStopMs = deps.idleStopMs ?? IDLE_STOP_MS;
 		// A monitor child is released after MONITOR_IDLE_STOP_MS (or the shorter configured value); 0 still disables.
@@ -358,12 +374,15 @@ export class OriginMailbox {
 		// Stall silence is monotonic when the clock provides one: a wall step must neither abort a healthy turn nor
 		// hide a real stall (r50 F1). The release branch stays wall: `stallClearedAt`/`lastWorkAt` are wall stamps.
 		const mono = clock.monoNow?.() ?? now;
-		const silentMs = mono - this.#lastEventAt;
-		const began = !this.#stalled && silentMs >= STALL_MS;
+		// A-1: first_event measures silence from the turn's start (no output has refreshed a clock) and turns the first stall on at its own threshold; after the first response the stream clock applies.
+		const firstEvent = turn.firstResponseAt === undefined;
+		const silentMs = mono - (firstEvent ? turn.startedMono : this.#lastEventAt);
+		const began =
+			!this.#stalled && silentMs >= (firstEvent ? firstEventStallMs(this.#deps.turnTimeouts?.()) : STALL_MS);
 		if (began) {
 			this.#stalled = true;
 			turn.stallCount += 1;
-			const stallFields = { origin: originKey, silentMs, opRef: turn.opRef };
+			const stallFields = { origin: originKey, silentMs, opRef: turn.opRef, phase: stallPhaseOf(turn) };
 			const totalSilentMs = turn.stallSilentMs + silentMs;
 			if (turn.stallCount === 1) log.warn("stall_alert", stallFields);
 			else log.info("stall_repeat", { ...stallFields, count: turn.stallCount, totalSilentMs });
@@ -485,7 +504,11 @@ export class OriginMailbox {
 			return result;
 		} finally {
 			this.#hostToolsRunning -= 1;
-			this.#lastEventAt = this.#deps.clock.monoNow?.() ?? this.#deps.clock.now();
+			const mono = this.#deps.clock.monoNow?.() ?? this.#deps.clock.now();
+			// A host tool wait is jabbu's own rest, not the child's silence: both stall clocks restart from the return (A-1: the first-event clock is `startedMono` until the first output).
+			const turn = this.#turn;
+			if (turn !== undefined && turn.firstResponseAt === undefined) turn.startedMono = mono;
+			this.#lastEventAt = mono;
 		}
 	}
 
@@ -620,6 +643,11 @@ export class OriginMailbox {
 		const now = this.#deps.clock.now();
 		if (isTurnWorkEvent(event)) turn.lastWorkAt = now;
 		const mono = this.#deps.clock.monoNow?.() ?? now;
+		// A-1: before the first model/tool output, start frames (agent_start/turn_start/message_start, agy's steered followup included) are not progress and must not refresh the silence clock; the first response event marks `firstResponseAt` and switches to the stream phase below.
+		if (turn.firstResponseAt === undefined) {
+			if (START_LIFECYCLE_EVENTS.has(event.type)) return;
+			if (isFirstResponseEvent(event)) turn.firstResponseAt = mono;
+		}
 		const silentMs = mono - this.#lastEventAt;
 		this.#lastEventAt = mono;
 		if (now - this.#eventPersistedAt >= EVENT_PERSIST_MS) {
@@ -741,9 +769,12 @@ export class OriginMailbox {
 		});
 	}
 
-	/** Daemon shutdown: stop the child without aborting the turn. */
+	/** Daemon shutdown: stop the child without aborting the turn. The slot frees without waking waiters (the daemon is going down; the next boot re-dispatches their rows). */
 	close(): Promise<void> {
-		return this.#serial(() => this.#stopDriver());
+		return this.#serial(() => {
+			this.#slot.release({ notifyWaiters: false });
+			return this.#stopDriver();
+		});
 	}
 
 	/**
@@ -830,41 +861,6 @@ export class OriginMailbox {
 		else await this.#drain();
 	}
 
-	/**
-	 * A plain owner message while the running turn waits on exactly one owner dialog: it becomes that dialog's answer
-	 * (never a steer) and rides the turn's opRef, so the turn's final settles it as answered. With 2+ open dialogs the
-	 * owner is told to answer in a card's thread and the message takes the normal path. An `injected` row (`jabbu
-	 * inject`, which anyone with the socket can send) never answers a card: it takes the normal path, the card open.
-	 */
-	async #answerDialog(row: InboundRow): Promise<boolean> {
-		const { dialogs, store, originKey, log } = this.#deps;
-		const turn = this.#turn;
-		const driver = this.#driver;
-		if (dialogs === undefined || turn === undefined || driver === undefined || row.injected) return false;
-		if (turn.capDeferred.has(row.platformMessageId)) return false;
-		const open = dialogs.open(originKey);
-		if (open === 0) return false;
-		if (open > 1) {
-			log.info("dialog_reply_ambiguous", { origin: originKey, id: row.platformMessageId, open });
-			dialogs.ambiguous({ originKey, threadRef: row.threadRef });
-			return false;
-		}
-		if (!(await dialogs.answer(originKey, row.textRef))) {
-			// The card closed under the message (a click a moment earlier): it is steered or starts the next turn.
-			log.info("dialog_reply_unconsumed", { origin: originKey, id: row.platformMessageId });
-			return false;
-		}
-		let entryCursor: string | null = null;
-		try {
-			entryCursor = await driver.leafId();
-		} catch (error) {
-			log.warn("dialog_answer_cursor_failed", { origin: originKey, id: row.platformMessageId, error: String(error) });
-		}
-		store.markDispatched(row.platformMessageId, { opRef: turn.opRef, entryCursor });
-		log.info("dialog_answered", { origin: originKey, id: row.platformMessageId, opRef: turn.opRef });
-		return true;
-	}
-
 	/** Dispatch pending rows in arrival order; unsteerable rows wait and block later ones (`followup` waits for idle). */
 	async #drain(): Promise<void> {
 		const { store, originKey } = this.#deps;
@@ -906,7 +902,7 @@ export class OriginMailbox {
 				continue;
 			}
 			// Dialog answer path before steering: every pending drain hits here; drain return above bounds card timeout.
-			if (await this.#answerDialog(row)) continue;
+			if (await answerOwnerDialog(this.#host, row)) continue;
 			if (this.#deps.quotaHoldReason?.() !== undefined) continue;
 			// A turn at its steer cap leaves the row pending for the next turn without blocking commands or dialog answers.
 			const turn = this.#turn;
@@ -950,10 +946,7 @@ export class OriginMailbox {
 				row.peerUserId === null &&
 				(turn.pendingAnswer !== undefined ||
 					(turn.lastInterimDeliveredAt !== undefined && row.createdAt < turn.lastInterimDeliveredAt));
-			const blocks = [
-				...(beforeAnswerSeen ? [STEER_BEFORE_ANSWER_SEEN_NOTE] : []),
-				...(context === null ? [] : [context]),
-			];
+			const blocks = injectTargetBlocks(originKey, text, beforeAnswerSeen && STEER_BEFORE_ANSWER_SEEN_NOTE, context);
 			// Busy: steer ONLY while a turn runs (real omp starts a run when steered while idle). Each await below may see
 			// the turn end: a turn already settled is re-dispatched like above; a final that arrived but still waits on
 			// the actor's chain leaves the row pending for the drain that `#onFinal` runs.
@@ -1079,11 +1072,15 @@ export class OriginMailbox {
 	 * `sending` write-ahead failed, so nothing was sent and the row stays pending.
 	 */
 	async #startTurn(row: InboundRow, text: string): Promise<boolean> {
+		// A-2: the idle turn's slot is taken here (the only sync point before the open's first await; steer never reaches this). False leaves the row pending as a slot waiter.
+		if (!this.#slot.acquire()) return false;
 		this.#starting += 1;
 		try {
 			return await this.#openTurn(row, text);
 		} finally {
 			this.#starting -= 1;
+			// A failed or early-returned open started no turn: its slot goes back at once (#onFinal releases its own).
+			if (this.#turn === undefined) this.#slot.release();
 		}
 	}
 
@@ -1218,7 +1215,8 @@ export class OriginMailbox {
 		// Read, not spent, here: `#openTurn` spends them only after `driver.prompt()` resolves, so a failed prompt's retry still carries them.
 		const rotated = this.#rotatedSession;
 		const coldResume = this.#coldResume;
-		const blocks: string[] = peerNotice ? [peerTouchedTurnNotice(originKey, this.#deps.promptLanguage)] : [];
+		const peerBlock = peerNotice && peerTouchedTurnNotice(originKey, this.#deps.promptLanguage);
+		const blocks = injectTargetBlocks(originKey, text, peerBlock);
 		// The rotation block already holds the thread head the fresh-session block would give.
 		const context = coldResume
 			? coldResumeContextBlock(this.#deps, row, coldResume)
@@ -1493,6 +1491,7 @@ export class OriginMailbox {
 		if (final.status === "completed" && turn.costStopReason !== undefined)
 			final = { ...final, status: "aborted", text: "", error: turn.costStopReason };
 		this.#turn = undefined;
+		this.#slot.release();
 		this.#wakeTurnEndWaiters();
 		this.#lastActivityAt = this.#deps.clock.now();
 		try {
@@ -1523,10 +1522,10 @@ export class OriginMailbox {
 				// The owner's `!stop`: its answer (the `stop:` op) is the one message — no notice, no failure count.
 				log.info("owner_stop_settled", { origin: originKey, opRef: turn.opRef });
 			} else if (final.error === "lane_paused") {
-				// The owner's own hold, not a failure: no notice, no failure count — one short line in the thread.
+				// A hold (the owner's, or the code's after an unanswered integrity card), not a failure: no notice, no failure count — one short line in the thread.
 				store.recordAnswer({
 					...base,
-					parts: ["⏸ 이 턴은 오너 멈춤 요청으로 멈췄습니다(레인 일시정지). 재개는 오너만 합니다."],
+					parts: ["⏸ 이 턴은 일시정지로 멈췄습니다. 재개는 오너만 합니다."],
 				});
 			} else {
 				if (turn.pendingAnswer !== undefined) this.#recordInterim(turn, turn.pendingAnswer);
@@ -1590,6 +1589,7 @@ export class OriginMailbox {
 		});
 		const turn = this.#turn;
 		this.#turn = undefined;
+		this.#slot.release();
 		this.#wakeTurnEndWaiters();
 		try {
 			// The dispatched rows of the dead turn are answered with one notice; the prompt is never resent.
@@ -1776,6 +1776,7 @@ export class OriginMailbox {
 		const { store, originKey, log } = this.#deps;
 		const turn = this.#turn;
 		this.#turn = undefined;
+		this.#slot.release(); // A-2: the aborted turn's slot frees for the provider's next waiter
 		this.#wakeTurnEndWaiters();
 		const driver = this.#driver;
 		if (driver) {

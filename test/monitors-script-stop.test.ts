@@ -2,7 +2,7 @@
 // waits on `idle()` for up to the 60s script timeout, and a check that finishes during the drain still claims and
 // dispatches into a router that has stopped accepting. After `stop()` no new check may start either.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, watch } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLogger } from "../src/log";
@@ -10,6 +10,7 @@ import { MonitorScheduler } from "../src/monitors/scheduler";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
 import { FakeClock } from "./helpers/fake-clock";
+import { writeExecScript } from "./helpers/write-exec-script";
 
 const T0 = Date.UTC(2026, 5, 1, 0, 0, 0);
 const MINUTE = 60_000;
@@ -61,12 +62,7 @@ afterEach(async () => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-function writeScript(name: string, body: string): string {
-	const path = join(dir, "scripts", name);
-	writeFileSync(path, body);
-	chmodSync(path, 0o755);
-	return path;
-}
+const writeScript = (name: string, body: string): string => writeExecScript(join(dir, "scripts"), name, body);
 
 const marker = () => join(dir, "started.txt");
 const starts = (): number => {

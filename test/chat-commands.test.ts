@@ -10,9 +10,13 @@ import { createLogger } from "../src/log";
 import { OmpDriverError } from "../src/omp/driver";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import { injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
 
 const ORIGIN = "discord/dm/200000000000000001";
+
+/** A new turn's prompt and a steer's text as the mailbox composes them: the request under the Discord target line. */
+const turnText = (text: string): string => `${injectTargetLine(ORIGIN, text)}\n\n[현재 요청]\n${text}`;
 let dir: string;
 let sessionsRoot: string;
 let now: number;
@@ -394,8 +398,8 @@ describe("④ queue and followup", () => {
 		await router.route(msg("A에 덧붙임"));
 		const driver = lastDriver();
 		expect(driver.calls.filter((c) => c.startsWith("prompt:") || c.startsWith("steer:"))).toEqual([
-			"prompt:A 작업",
-			"steer:A에 덧붙임",
+			`prompt:${turnText("A 작업")}`,
+			`steer:${turnText("A에 덧붙임")}`,
 		]);
 		expect(store.getInbound(followup.platformMessageId)?.state).toBe("pending");
 
@@ -404,17 +408,20 @@ describe("④ queue and followup", () => {
 		expect(queue).toContain("1. [다음 작업] B 작업");
 
 		await untilFinal(driver, () => driver.release());
-		expect(replyIn(a.threadRef)).toBe("ECHO A 작업 | A에 덧붙임");
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual(["prompt:A 작업", "prompt:B 작업"]);
+		expect(replyIn(a.threadRef)).toBe(`ECHO ${turnText("A 작업")} | ${turnText("A에 덧붙임")}`);
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([
+			`prompt:${turnText("A 작업")}`,
+			`prompt:${turnText("B 작업")}`,
+		]);
 		await untilFinal(driver, () => driver.release());
-		expect(replyIn(followup.threadRef)).toBe("ECHO B 작업");
+		expect(replyIn(followup.threadRef)).toBe(`ECHO ${turnText("B 작업")}`);
 	});
 
 	test("followup while idle starts a turn at once; without text it explains usage", async () => {
 		const record = msg("!followup 바로 실행");
 		await router.route(record);
 		await router.mailbox(ORIGIN).sweepIdle();
-		expect(replyIn(record.threadRef)).toBe("ECHO 바로 실행");
+		expect(replyIn(record.threadRef)).toBe(`ECHO ${turnText("바로 실행")}`);
 		expect(await send("/followup-jabbu")).toContain("사용법");
 	});
 
@@ -438,8 +445,11 @@ describe("④ queue and followup", () => {
 
 		await untilFinal(driver, () => driver.release());
 		await untilFinal(driver, () => driver.release());
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual(["prompt:A 작업", "prompt:남길 작업"]);
-		expect(replyIn(keep.threadRef)).toBe("ECHO 남길 작업");
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([
+			`prompt:${turnText("A 작업")}`,
+			`prompt:${turnText("남길 작업")}`,
+		]);
+		expect(replyIn(keep.threadRef)).toBe(`ECHO ${turnText("남길 작업")}`);
 		expect(replyIn(drop.threadRef)).toBe("");
 	});
 

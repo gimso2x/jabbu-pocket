@@ -27,6 +27,7 @@ export class GateSweep {
 	/** Gates whose recovery the owner was already told for the current open period (one recovery per alerted open). */
 	readonly #closeTold = new Set<string>();
 	readonly #heartbeatObserver = new HeartbeatObserver();
+	readonly #jumpGuarded = new JumpGuardedClock();
 	#lastGateSweepMono = Number.NEGATIVE_INFINITY;
 
 	constructor(ctx: DaemonContext) {
@@ -52,6 +53,7 @@ export class GateSweep {
 		for (const gate of collectGates({
 			homeDir: this.#ctx.options.config.homeDir,
 			now,
+			windowNow: this.#jumpGuarded.guard(now, this.#ctx.clock, { monoNow: () => mono }).effective,
 			...gateOptionsFromConfig(this.#ctx.options.config),
 			heartbeatObserver: this.#heartbeatObserver,
 			monoNow: mono,
@@ -164,12 +166,8 @@ export class PendingDispatchSweep {
 		for (const originKey of new Set(stale.map((row) => row.originKey))) {
 			if (router.mailbox(originKey).state.busy) continue;
 			// A paused lane or [TASK] (or one blocked on the owner or quota recovery) holds its rows on purpose.
-			if (
-				store.getLaneByOrigin(originKey)?.status === "paused" ||
-				taskHeld(store.tasks, originKey, true) ||
-				this.#ctx.isQuotaHeld?.(originKey) === true
-			)
-				continue;
+			const lanePaused = store.getLaneByOrigin(originKey)?.status === "paused";
+			if (lanePaused || taskHeld(store.tasks, originKey, true) || this.#ctx.isQuotaHeld?.(originKey) === true) continue;
 			const previous = this.#pendingRetries.get(originKey);
 			if (previous !== undefined && mono - previous.at < interval) continue;
 			const rows = stale.filter((row) => row.originKey === originKey);

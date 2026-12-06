@@ -89,6 +89,8 @@ function makeTurn(overrides: Partial<ActiveTurn> = {}): ActiveTurn {
 		threadRef: "dm:1",
 		peer: undefined,
 		startedAt: 1000,
+		startedMono: 1000,
+		firstResponseAt: undefined,
 		costUsd: 0,
 		subAgentUsd: 0,
 		mainModelUsageUsd: 0,
@@ -759,6 +761,9 @@ describe("OriginRouter stall probe, event isolation, and long-turn progress", ()
 		await until(() => lines.some((l) => l.includes("event=turn_start")));
 		const driver = drivers.at(-1);
 		if (!driver) throw new Error("missing driver");
+		// A-1: output marks the first response, so the turn is judged on the stream clock from here (a monitor turn
+		// with no output at all is the first-event phase and stalls at FIRST_EVENT_STALL_MS instead).
+		driver.fire({ type: "message_update" });
 
 		// Wall jumps +25 min while only 1 min of real (monotonic) time passes: a healthy, streaming turn.
 		clock.advanceWall(25 * 60_000);

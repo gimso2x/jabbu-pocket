@@ -53,6 +53,11 @@ export class DiscordBinding implements ChannelBinding {
 			peerBots: discord.peerBots,
 			peerHopLimit: deps.config.peerHopLimit,
 			isTaskRoot: (threadRef) => store.tasks.isTaskRoot(threadRef),
+			isManagedThread: (threadRef) => {
+				const lane = store.getLaneByThread(threadRef);
+				if (lane !== undefined && lane.status !== "closed") return true;
+				return store.tasks.getByThread(threadRef).some((row) => row.status !== "done");
+			},
 			onInboundFailure: () => adapter.recover(),
 			startWaitMs: this.#options.startWaitMs,
 			peerPartWaitMs: this.#options.peerPartWaitMs,

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLogger, type Logger } from "../src/log";
 import { MonitorScheduler } from "../src/monitors/scheduler";
-import { clearFreeze, writeFreeze } from "../src/ops/freeze";
+import { clearFreeze, readFreeze, writeFreeze } from "../src/ops/freeze";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
 import { FakeClock } from "./helpers/fake-clock";
@@ -24,15 +24,19 @@ let scheduler: MonitorScheduler;
 let log: Logger;
 let logLines: string[];
 
-function makeScheduler(): MonitorScheduler {
+function makeScheduler(monoNow?: () => number): MonitorScheduler {
 	const fresh = new MonitorScheduler({
 		store,
 		router: { route: async () => {}, newEpochIfIdle: async () => false },
 		clock,
+		...(monoNow === undefined ? {} : { monoNow }),
 		log,
 		scriptsRoot: join(dir, "scripts"),
 		workspaceDir: join(dir, "workspace"),
 		homeDir: dir,
+		// The live scheduler polls the real FROZEN file, so it observes the lift itself (r50 F6); the
+		// restart tests below still work because FROZEN is already gone by the time their tick runs.
+		frozen: () => readFreeze(dir),
 	});
 	fresh.start();
 	return fresh;
@@ -172,6 +176,53 @@ describe("monitors: frozen one-shot hold across an unfreeze-while-down restart",
 		expect(clearFreeze(dir, clock.now())).toBe(true);
 		store.setOwnerHome({ platform: "discord", conversationId: "123456789012345678" }); // gitleaks:allow (fake snowflake)
 		scheduler = makeScheduler();
+		const summary = await scheduler.tick();
+		await scheduler.idle();
+		expect(summary.claimed).toBe(0);
+		expect(summary.skippedCatchUp).toBe(1);
+		expect(store.monitors.listEvents()).toEqual([]);
+		expect(store.monitors.listSlots(monitor.id).filter((slot) => slot.reason === "catchup_age")).toHaveLength(1);
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
+	});
+
+	test("a forward wall jump after the lift does not void the grace the running daemon observed (r50 F6)", async () => {
+		// The monitor is disabled while frozen, so the live scheduler never holds it in memory (`#heldAt`): the
+		// grace is its only path to firing, and the wall lift stamp is 25 h old by the time the tick runs.
+		const mono = new FakeClock();
+		const monitor = addDueOneShot();
+		store.monitors.setEnabled(monitor.id, false);
+		writeFreeze(dir, { by: "cli", now: T0 });
+		scheduler = makeScheduler(() => mono.now());
+		await scheduler.tick(); // frozen tick: the lift clock sees the freeze on
+		clock.advance(25 * HOUR);
+		expect(clearFreeze(dir, clock.now())).toBe(true); // lift at T0+25h
+		store.monitors.setEnabled(monitor.id, true);
+		clock.advance(25 * HOUR); // the forward wall jump: the lift stamp is now 25 h old by wall time
+		mono.advance(MINUTE); // almost no monotonic time passed: the lift was observed moments ago
+		store.setOwnerHome({ platform: "discord", conversationId: "123456789012345678" }); // gitleaks:allow (fake snowflake)
+		const summary = await scheduler.tick();
+		await scheduler.idle();
+		expect(summary.claimed).toBe(1);
+		expect(summary.skippedCatchUp).toBe(0);
+		expect(summary.dispatched).toBe(1);
+		expect(store.monitors.listSlots(monitor.id).filter((slot) => slot.reason === "catchup_age")).toEqual([]);
+		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
+	});
+
+	test("the grace expires a monotonic day after the observed lift even when the wall lift stamp is fresh (r50 F6)", async () => {
+		const mono = new FakeClock();
+		const monitor = addDueOneShot();
+		store.monitors.setEnabled(monitor.id, false);
+		writeFreeze(dir, { by: "cli", now: T0 });
+		scheduler = makeScheduler(() => mono.now());
+		await scheduler.tick(); // frozen tick: the lift clock sees the freeze on
+		clock.advance(23 * HOUR);
+		expect(clearFreeze(dir, clock.now())).toBe(true); // lift at T0+23h
+		await scheduler.tick(); // first unfrozen tick: the lift is observed (monitor still disabled, no claim)
+		mono.advance(25 * HOUR); // a monotonic day passes after the observed lift
+		clock.advance(2 * HOUR + MINUTE); // wall lift stamp only ~2 h old, but the slot is now 25 h stale
+		store.monitors.setEnabled(monitor.id, true);
+		store.setOwnerHome({ platform: "discord", conversationId: "123456789012345678" }); // gitleaks:allow (fake snowflake)
 		const summary = await scheduler.tick();
 		await scheduler.idle();
 		expect(summary.claimed).toBe(0);

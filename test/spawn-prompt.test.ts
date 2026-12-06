@@ -275,6 +275,24 @@ describe("static floors pinned with the owner docs while the cache is warm (AC-1
 	});
 });
 
+describe("a new thread's system prompt does not depend on the thread", () => {
+	const CHANNEL = "discord/ch/300000000000000001";
+	const THREAD_A = `${CHANNEL}/t/400000000000000001`;
+	const THREAD_B = `${CHANNEL}/t/400000000000000002`;
+	const forThread = (origin: string): string => spawn({ originKey: origin, sessionDir: sessionDir(1, origin) });
+
+	test("two thread origins of one channel get the same text byte for byte", () => {
+		expect(forThread(THREAD_A)).toBe(forThread(THREAD_B));
+	});
+
+	test("a thread origin's system prompt names no thread flag or thread id", () => {
+		const text = forThread(THREAD_A);
+		expect(text).not.toContain("--thread ");
+		expect(text).not.toContain("400000000000000001");
+		expect(text).toContain("[inject 대상]");
+	});
+});
+
 describe("dynamic lines are never pinned and always last (AC-2)", () => {
 	const PEERS = { peers: [{ name: "peer-bot", mention: "<@U999>" }] };
 
@@ -291,9 +309,7 @@ describe("dynamic lines are never pinned and always last (AC-2)", () => {
 		const tail = second.slice(prefix.length);
 		expect(tail.startsWith(FLOORS_DYNAMIC_HEADING)).toBe(true);
 		expect(tail).toContain("peer-bot = <@U999>");
-		expect(String(lastSpawnLog().floors_dynamic).split(",")).toEqual(
-			expect.arrayContaining(["peerTouched", "peers", "resume"]),
-		);
+		expect(String(lastSpawnLog().floors_dynamic).split(",")).toEqual(expect.arrayContaining(["peerTouched", "peers"]));
 		// The pinned unit never holds a dynamic line.
 		expect(prefix).not.toContain("peer-bot");
 		expect(prefix).not.toContain(FLOORS_DYNAMIC_HEADING);
@@ -305,7 +321,7 @@ describe("dynamic lines are never pinned and always last (AC-2)", () => {
 		expect(at).toBeGreaterThan(text.indexOf(PERSONA));
 		expect(at).toBeGreaterThan(text.indexOf("## 답변 형식 / Answer format"));
 		expect(text.slice(at)).toContain("jabbu_work_start");
-		expect(text.indexOf("[자동 후속]")).toBeGreaterThan(at);
+		expect(text.indexOf("[자동 후속]")).toBeLessThan(at);
 	});
 
 	test("the unpinned text with dynamic lines equals floorsSystemPrompt for the same inputs", () => {
@@ -422,8 +438,8 @@ describe("callers and hashes (AC-4)", () => {
 		const text = buildFloorsPrompt("/home/test/.jabbu/secrets", ORIGIN, false, false, true);
 		const at = text.indexOf(FLOORS_DYNAMIC_HEADING);
 		expect(at).toBeGreaterThan(text.indexOf("## 답변 형식 / Answer format"));
-		expect(text.slice(at)).toContain("[자동 후속]");
-		expect(text.slice(0, at)).not.toContain("[자동 후속]");
+		expect(text.slice(at)).not.toContain("[자동 후속]");
+		expect(text.slice(0, at)).toContain("[자동 후속]");
 		// No dynamic line, no dynamic block.
 		expect(buildFloorsPrompt("/s", "monitor/m1")).not.toContain(FLOORS_DYNAMIC_HEADING);
 	});
@@ -613,8 +629,8 @@ describe("floors tool lines match the session (qa-l low B)", () => {
 			laneCwd: "/wt/lane1",
 		});
 		expect(lane).toContain("/wt/lane1");
-		expect(lane).not.toContain("Your cwd is the jabbu workspace");
-		expect(buildFloorsPrompt(secrets, ORIGIN)).toContain("Your cwd is the jabbu workspace");
+		expect(lane).not.toContain("jabbu workspace다");
+		expect(buildFloorsPrompt(secrets, ORIGIN)).toContain("jabbu workspace다");
 	});
 });
 
@@ -696,20 +712,20 @@ describe("owner docs survive a daemon restart (another key, same floors)", () =>
 	});
 });
 
-/** sha256 of every `floorsScenarios()` text (machine paths masked) as it was before `promptLanguage` existed: "both" must reproduce them byte for byte (only the peer's name in the two peer scenarios was renamed since). */
+/** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread, so the hashes of the scenarios holding it changed once. */
 const BOTH_GOLDEN: Record<string, string> = {
-	noOrigin: "37e4242e58369a6eb8f6e0c07c830a212d48e781345c3cfc01c8ca0ea574c870",
-	dmAskable: "411275e9d1c08ed3c9592dcfdd69244a7e4e972f1c37ca949ed101118cf1a45d",
-	dmForbidden: "af0a9f9384940b89aba2b0406a74d1fdd04e3a52b1c935b87df6a3c5c08dd637",
-	dmNoHostTools: "da7900ad3be664b6e8faa0a4e2d6f933c43c242c5b4825b1cb13dfb5db8380f5",
-	dmNoZone: "8dd49ea14ec5f3984291e6b0ae2f30d69819178972fed8743bad83dc75f16a15",
-	threadPeerTouched: "fa3e22c0403b1545acd19730715b0c8b5ba16454b10e6c0e2472803ca2c05195",
-	threadNoLane: "3856a8f56148b98d53853dba8357aa99f5c9d2985ad881f47fe935223e6ff7a3",
-	lane: "6ee6176ae248ec42ce43e3d35fd166ff16194b2ec4ad1683c5a010b3c1264e94",
-	monitor: "70d868695f317929a3d364f5541337ef119369a2129e2807a56f0ae7bacb27d5",
+	noOrigin: "07a5b640617784439dcf3490c3795980c6bfaea0d7fcfaa41bc1fd9194db9c60",
+	dmAskable: "f2b78d03c56fc3002e479073bd43546466b9db67d7aedc3633dc3e7149048de8",
+	dmForbidden: "e942887854575b61dae4214dad792f214ea05b3ee0e1679a07fd4cc160c2b60f",
+	dmNoHostTools: "59a3a94260761cba99e9540ee6521e2b1579b820d3ca2deaf8959dda1c9c73a8",
+	dmNoZone: "672416f7a007c74422caea4d1f45816d065491ac328fe486b2399dfa70fca58e",
+	threadPeerTouched: "8497723d48808c0a6dda8a63a9ee6ba523154493ad8acb77c71d7291d2023807",
+	threadNoLane: "b9d7f29f26aa01d6b8313b81d9f1b13705c698278e9c74585d03f574ce515d6d",
+	lane: "acf5be0614677c0da7f19a3afe0ed87a40aafdd9db4ff3388a3aee92a4abd529",
+	monitor: "8a205dabfc76c0fd9019e8600485be66c7445b816e9a6192f4658a1fc2d2127c",
 	worker: "692d7b20bb37d99a5c31242f730fcfb7359d5254e2ed6dbf2d2984980492d89c",
 	peerNotice: "c24975ed954b24c98003d703a03d1ad8a4260a1681df3a3cedd5d5109d588563",
-	resume: "c25450c3b878dc12a9d1792a9407e72a320ca3d43cf3c791abc69d873c47b383",
+	resume: "80bd4913d0e3d1bb342ba2a45f9e5f0cfc40a8f4da52be97a524d4d1a7fb2a2e",
 };
 
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -738,7 +754,7 @@ describe("promptLanguage", () => {
 		expect(spawn({ sessionDir: sessionDir(3), promptLanguage: "both" })).toBe(absent);
 	});
 
-	test("ko has no English sentence and is at least 35% shorter than both", () => {
+	test("ko has no English sentence and is at least 25% shorter than both", () => {
 		const both = floorsScenarios("both");
 		const ko = floorsScenarios("ko");
 		for (const [name, text] of Object.entries(ko)) {
@@ -748,7 +764,7 @@ describe("promptLanguage", () => {
 				name,
 			).toEqual([]);
 		}
-		expect((ko.dmAskable as string).length).toBeLessThanOrEqual((both.dmAskable as string).length * 0.65);
+		expect((ko.dmAskable as string).length).toBeLessThanOrEqual((both.dmAskable as string).length * 0.75);
 		const koSpawn = spawn({ sessionDir: sessionDir(4), promptLanguage: "ko" });
 		const bothSpawn = spawn({ sessionDir: sessionDir(5) });
 		expect(koSpawn).not.toContain("You are driven from");

@@ -186,8 +186,7 @@ describe("AC-6: prompt and tool texts name config.timezone and its offset", () =
 		const floors = buildFloorsPrompt("/home/x/.jabbu/secrets", persona, false, false, false, {
 			timezone: { name: NY, offset: "-05:00" },
 		});
-		expect(floors).toContain("America/New_York 기준 ISO(-05:00)로 계산하고");
-		expect(floors).toContain("compute `at` in America/New_York");
+		expect(floors).toContain("America/New_York ISO(-05:00)로 계산한다");
 	});
 
 	test("TASK worker prompt", () => {

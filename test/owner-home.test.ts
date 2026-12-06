@@ -14,6 +14,7 @@ import { redact } from "../src/redact";
 import { Store } from "../src/store/db";
 import { discordBinding, GUILD, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { daemonTestOptions } from "./helpers/disk";
+import { echoes } from "./helpers/turn-prompt";
 
 const DISCORD_DM = "123456789012345678"; // gitleaks:allow (fake snowflake)
 const DISCORD_CH = "111111111111111111"; // gitleaks:allow (fake snowflake)
@@ -104,7 +105,7 @@ describe("ownerHome before the owner has written anywhere", () => {
 		expect(unroutable().filter((line) => line.includes(`monitor=${monitor.id}`))).toHaveLength(1);
 
 		await ownerSays("700000000000000001", DISCORD_DM, "안녕");
-		await discord.waitForPosts((text) => text.includes("ECHO 안녕"));
+		await discord.waitForPosts((text) => echoes("안녕")(text));
 		expect(daemon.store.ownerHome()).toEqual({ platform: "discord", conversationId: DISCORD_DM });
 
 		await daemon.sweep();
@@ -131,7 +132,7 @@ describe("ownerHome before the owner has written anywhere", () => {
 
 		// The owner writes in a DM first, then makes a server channel the home: `!home` wins over the DM.
 		await ownerSays("700000000000000002", DISCORD_DM, "안녕");
-		await discord.waitForPosts((text) => text.includes("ECHO 안녕"));
+		await discord.waitForPosts((text) => echoes("안녕")(text));
 		await ownerSays("700000000000000003", DISCORD_CH, "!home", GUILD);
 		await discord.waitForPosts((text) => text.includes("알림 받을 곳으로 정했습니다"));
 		expect(daemon.store.ownerHome()).toEqual({ platform: "discord", conversationId: DISCORD_CH });
@@ -164,7 +165,7 @@ describe("ownerHome before the owner has written anywhere", () => {
 describe("owner DM features before the owner has written anywhere", () => {
 	const answer = async (id: string, text: string) => {
 		await ownerSays(id, DISCORD_DM, text);
-		await discord.waitForPosts((posted) => posted.includes(`ECHO ${text}`));
+		await discord.waitForPosts((posted) => echoes(text)(posted));
 	};
 
 	test("a due improvement candidate in card mode raises its approval card in the Discord owner DM", async () => {

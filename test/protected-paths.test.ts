@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { COVERED } from "../scripts/tla-covered";
+import { COVERED, LAND_COVERED } from "../scripts/tla-covered";
 import { diffFiles, pathFloorBlockers, pathRiskFloor, raisedLaneRisk } from "../src/tasks/protected-paths";
 
 const ROOT = join(import.meta.dir, "..");
@@ -19,8 +19,8 @@ describe("pathRiskFloor", () => {
 		});
 	});
 
-	test("every file the mailbox TLA+ model covers is protected, and every listed file exists", () => {
-		for (const path of COVERED) expect(pathRiskFloor([path]).floor).not.toBe("L0");
+	test("every file the mailbox and landing TLA+ models cover is protected, and every listed file exists", () => {
+		for (const path of [...COVERED, ...LAND_COVERED]) expect(pathRiskFloor([path]).floor).not.toBe("L0");
 		const listed = ["src/release/leak-check.ts", "src/web/auth.ts", "src/store/schema-version.ts", "src/redact.ts"];
 		for (const path of listed) expect(existsSync(join(ROOT, path))).toBe(true);
 	});

@@ -132,6 +132,8 @@ interface World {
 	injectResponse: unknown;
 	/** `notify` requests (`reportPlain`); answered `{ ok: true }`. */
 	notifies: unknown[];
+	/** Report requests (`notify`/`inject`) in the order the daemon received them. */
+	reportOps: string[];
 	drains: number;
 	backups: number;
 	/** Runs when `systemctl restart` is requested; lets a test change config.json as the new code would. */
@@ -177,6 +179,7 @@ function makeWorld(): World {
 		injectConnectFailures: 0,
 		injectResponse: { ok: true, nonce: "n", threadRef: "t" },
 		notifies: [],
+		reportOps: [],
 		drains: 0,
 		backups: 0,
 		onRestart: () => {},
@@ -273,6 +276,7 @@ function makeDeps(world: World, over: Partial<ApplyDeps> = {}): ApplyDeps {
 		run,
 		callDaemon: async (request) => {
 			const op = (request as { op: string }).op;
+			if (op === "inject" || op === "notify") world.reportOps.push(op);
 			if (op === "inject") {
 				world.injects.push(request);
 				if (world.injectError) throw new Error("socket gone");
@@ -1391,9 +1395,33 @@ describe("revertCommandFor", () => {
 describe("runApply report", () => {
 	const report: ApplyOptions = withReport(base);
 
-	test("success, failure and SKIP all inject a follow-up into the requested thread with the receipt path", async () => {
-		const ok = makeWorld();
-		const okOutcome = await runApply(report, makeDeps(ok));
+	test("a successful apply posts exactly one notify line and opens no model turn (I27/D19)", async () => {
+		const world = makeWorld();
+		const { receipt } = await runApply(report, makeDeps(world));
+		expect(world.reportOps).toEqual(["notify"]);
+		expect(world.notifies[0]).toMatchObject({ origin: "discord/ch/111111111111111111", stamp: receipt.stamp });
+		expect(readReceipt(receipt).report).toMatchObject({ ok: true, detail: "notified attempts=1" });
+	});
+
+	test("a failed apply posts the notify line first, then opens the follow-up turn", async () => {
+		const world = makeWorld();
+		world.drainResult = { ok: false, reason: "unreachable", error: "ENOENT" };
+		const { receipt } = await runApply(report, makeDeps(world));
+		expect(world.reportOps).toEqual(["notify", "inject"]);
+		expect(readReceipt(receipt).report).toMatchObject({
+			ok: true,
+			detail: "notified attempts=1; injected attempts=1",
+		});
+	});
+
+	test("a failed apply with reportPlain only notifies", async () => {
+		const world = makeWorld();
+		world.drainResult = { ok: false, reason: "unreachable", error: "ENOENT" };
+		await runApply({ ...report, reportPlain: true }, makeDeps(world));
+		expect(world.reportOps).toEqual(["notify"]);
+	});
+
+	test("failure and SKIP inject a follow-up into the requested thread with the receipt path", async () => {
 		const skip = makeWorld();
 		skip.branch = "other";
 		const skipOutcome = await runApply(report, makeDeps(skip));
@@ -1401,7 +1429,6 @@ describe("runApply report", () => {
 		fail.drainResult = { ok: false, reason: "unreachable", error: "ENOENT" };
 		const failOutcome = await runApply(report, makeDeps(fail));
 		for (const [world, outcome, status] of [
-			[ok, okOutcome, "ok"],
 			[skip, skipOutcome, "skipped"],
 			[fail, failOutcome, "failed"],
 		] as const) {
@@ -1421,9 +1448,10 @@ describe("runApply report", () => {
 
 	test("an inject that fails is recorded in the receipt and does not change the exit code", async () => {
 		const world = makeWorld();
+		world.drainResult = { ok: false, reason: "unreachable", error: "ENOENT" };
 		world.injectError = true;
 		const { exitCode, receipt } = await runApply(report, makeDeps(world));
-		expect(exitCode).toBe(0);
+		expect(exitCode).toBe(1);
 		expect(readReceipt(receipt).report).toMatchObject({ ok: false });
 		expect(readReceipt(receipt).report?.detail).toContain("socket gone");
 	});
@@ -1846,7 +1874,10 @@ describe("runApply apply lock (one apply per home)", () => {
 			);
 			expect(receipt.status).toBe(status);
 			expect(atRelease[0]).toBe(false);
-			expect(atRelease[1]).toMatchObject({ ok: true, detail: "injected attempts=1" });
+			expect(atRelease[1]).toMatchObject({
+				ok: true,
+				detail: status === "ok" ? "notified attempts=1" : "notified attempts=1; injected attempts=1",
+			});
 			expect(existsSync(lockPath())).toBe(false);
 		}
 		const world = makeWorld();
@@ -1866,37 +1897,46 @@ describe("runApply apply lock (one apply per home)", () => {
 describe("runApply report inject retry", () => {
 	const report: ApplyOptions = withReport(base);
 
-	test("two refused connections then a delivery: report ok on attempt 3, 5 s apart", async () => {
+	const failedWorld = () => {
 		const world = makeWorld();
+		world.drainResult = { ok: false, reason: "unreachable", error: "x" };
+		return world;
+	};
+
+	test("two refused connections then a delivery: inject ok on attempt 3, 5 s apart", async () => {
+		const world = failedWorld();
 		world.injectConnectFailures = 2;
 		const { exitCode, receipt } = await runApply(report, makeDeps(world));
-		expect(exitCode).toBe(0);
+		expect(exitCode).toBe(1);
 		expect(world.injects).toHaveLength(3);
 		expect(world.clock - T0).toBe(10_000);
-		expect(readReceipt(receipt).report).toMatchObject({ ok: true, detail: "injected attempts=3" });
+		expect(readReceipt(receipt).report).toMatchObject({
+			ok: true,
+			detail: "notified attempts=1; injected attempts=3",
+		});
 	});
 
 	test("an answered ok:false refusal is asked once", async () => {
-		const world = makeWorld();
+		const world = failedWorld();
 		world.injectResponse = { ok: false, error: "origin_unknown" };
 		const { exitCode, receipt } = await runApply(report, makeDeps(world));
-		expect(exitCode).toBe(0);
+		expect(exitCode).toBe(1);
 		expect(world.injects).toHaveLength(1);
 		expect(readReceipt(receipt).report).toMatchObject({ ok: false });
 		expect(readReceipt(receipt).report?.detail).toContain("inject refused attempts=1");
 	});
 
-	test("six refused connections give up: report ok=false, exit code unchanged", async () => {
-		for (const drainOk of [true, false]) {
-			const world = makeWorld();
-			if (!drainOk) world.drainResult = { ok: false, reason: "unreachable", error: "x" };
-			world.injectConnectFailures = 99;
-			const { exitCode, receipt } = await runApply(report, makeDeps(world));
-			expect(world.injects).toHaveLength(6);
-			expect(readReceipt(receipt).report).toMatchObject({ ok: false });
-			expect(readReceipt(receipt).report?.detail).toBe("inject failed attempts=6: Failed to connect");
-			expect(exitCode).toBe(drainOk ? 0 : 1); // the same exit as an apply without a report
-		}
+	test("six refused connections give up: report ok=false, notify still sent, exit code unchanged", async () => {
+		const world = failedWorld();
+		world.injectConnectFailures = 99;
+		const { exitCode, receipt } = await runApply(report, makeDeps(world));
+		expect(world.injects).toHaveLength(6);
+		expect(world.notifies).toHaveLength(1);
+		expect(readReceipt(receipt).report).toMatchObject({ ok: false });
+		expect(readReceipt(receipt).report?.detail).toBe(
+			"notified attempts=1; inject failed attempts=6: Failed to connect",
+		);
+		expect(exitCode).toBe(1); // the same exit as an apply without a report
 	});
 });
 
@@ -1941,9 +1981,11 @@ describe("apply report origin on Discord", () => {
 		expect(guide).toContain("--report-origin discord/dm/<DM ID> --report-thread <메시지 ID>");
 	});
 
-	test("the report inject carries the Discord origin and thread as given", async () => {
+	test("the report notify and inject carry the Discord origin and thread as given", async () => {
 		const world = makeWorld();
+		world.drainResult = { ok: false, reason: "unreachable", error: "x" };
 		await runApply({ ...base, reportOrigin: `discord/dm/${DM}`, reportThread: MESSAGE }, makeDeps(world));
+		expect(world.notifies[0]).toMatchObject({ origin: `discord/dm/${DM}`, thread: MESSAGE });
 		expect(world.injects).toHaveLength(1);
 		expect(world.injects[0]).toMatchObject({ origin: `discord/dm/${DM}`, thread: MESSAGE, asOwner: true });
 	});

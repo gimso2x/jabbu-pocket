@@ -9,9 +9,14 @@ import { createLogger } from "../src/log";
 import { OmpDriverError } from "../src/omp/driver";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import { injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
 
 const ORIGIN = "discord/dm/200000000000000001";
+
+/** The driver call of a new turn / a steer: the request under the Discord target line. */
+const promptCall = (text: string): string => `prompt:${injectTargetLine(ORIGIN, text)}\n\n[현재 요청]\n${text}`;
+const steerCall = (text: string): string => `steer:${injectTargetLine(ORIGIN, text)}\n\n[현재 요청]\n${text}`;
 
 class FakeClock {
 	t = 1_000_000;
@@ -236,11 +241,11 @@ describe("OriginMailbox refusal fallback restore", () => {
 
 			expect(driver.calls).toEqual([
 				"openSession",
-				"prompt:turn 1",
+				promptCall("turn 1"),
 				"setModel:anthropic/claude-opus-5-5",
 				"setThinking:medium",
-				"prompt:turn 2",
-				"prompt:turn 3",
+				promptCall("turn 2"),
+				promptCall("turn 3"),
 			]);
 			expect(
 				lines.some(
@@ -282,15 +287,15 @@ describe("OriginMailbox refusal fallback restore", () => {
 
 			expect(driver.calls).toEqual([
 				"openSession",
-				"prompt:turn 1",
+				promptCall("turn 1"),
 				"setModel:anthropic/claude-opus-5-5",
 				"setThinking:high",
-				"prompt:turn 2",
-				"prompt:turn 3",
+				promptCall("turn 2"),
+				promptCall("turn 3"),
 				"setThinking:low",
 				"setModel:anthropic/claude-opus-5-5",
 				"setThinking:low",
-				"prompt:turn 4",
+				promptCall("turn 4"),
 			]);
 		} finally {
 			await router.close();
@@ -313,10 +318,10 @@ describe("OriginMailbox refusal fallback restore", () => {
 
 			expect(driver.calls).toEqual([
 				"openSession",
-				"prompt:turn 1",
+				promptCall("turn 1"),
 				"setModel:anthropic/claude-opus-5-5",
 				"setThinking:medium",
-				"prompt:turn 2",
+				promptCall("turn 2"),
 			]);
 		} finally {
 			await router.close();
@@ -345,7 +350,7 @@ describe("OriginMailbox refusal fallback restore", () => {
 			await router.route(msg("turn 2"));
 			await settle(router, driver);
 
-			expect(driver.calls).toEqual(["openSession", "prompt:turn 1", "prompt:turn 2"]);
+			expect(driver.calls).toEqual(["openSession", promptCall("turn 1"), promptCall("turn 2")]);
 		} finally {
 			await router.close();
 		}
@@ -364,9 +369,9 @@ describe("OriginMailbox refusal fallback restore", () => {
 
 			expect(driver.calls).toEqual([
 				"openSession",
-				"prompt:turn 1",
+				promptCall("turn 1"),
 				"setModel:hyeon/deepseek-v4.1-flash",
-				"prompt:turn 2",
+				promptCall("turn 2"),
 			]);
 		} finally {
 			await router.close();
@@ -392,12 +397,12 @@ describe("OriginMailbox refusal fallback restore", () => {
 
 			expect(driver.calls).toEqual([
 				"openSession",
-				"prompt:turn 1",
+				promptCall("turn 1"),
 				"setModel-failed:anthropic/claude-opus-5-5",
-				"prompt:turn 2",
+				promptCall("turn 2"),
 				"setModel:anthropic/claude-opus-5-5",
 				"setThinking-failed:medium",
-				"prompt:turn 3",
+				promptCall("turn 3"),
 			]);
 			expect(lines.some((line) => line.includes("event=refusal_fallback_restore_failed"))).toBe(true);
 			expect(lines.some((line) => line.includes("event=refusal_fallback_thinking_failed"))).toBe(true);
@@ -413,7 +418,7 @@ describe("OriginMailbox refusal fallback restore", () => {
 			const driver = await firstTurn(router);
 			fallbackEvent(driver, "Request failed: Refusal (cyber)");
 			await router.route(msg("steer 1"));
-			expect(driver.calls).toEqual(["openSession", "prompt:turn 1", "steer:steer 1"]);
+			expect(driver.calls).toEqual(["openSession", promptCall("turn 1"), steerCall("steer 1")]);
 
 			await settle(router, driver);
 			await router.route(msg("turn 2"));
@@ -421,11 +426,11 @@ describe("OriginMailbox refusal fallback restore", () => {
 
 			expect(driver.calls).toEqual([
 				"openSession",
-				"prompt:turn 1",
-				"steer:steer 1",
+				promptCall("turn 1"),
+				steerCall("steer 1"),
 				"setModel:anthropic/claude-opus-5-5",
 				"setThinking:medium",
-				"prompt:turn 2",
+				promptCall("turn 2"),
 			]);
 		} finally {
 			await router.close();
@@ -449,10 +454,10 @@ describe("OriginMailbox refusal fallback restore", () => {
 
 			expect(driver.calls).toEqual([
 				"openSession",
-				"prompt:turn 1",
+				promptCall("turn 1"),
 				"setModel:openrouter/qwen/qwen3:free@deepinfra",
 				"setThinking:auto",
-				"prompt:turn 2",
+				promptCall("turn 2"),
 			]);
 		} finally {
 			await router.close();

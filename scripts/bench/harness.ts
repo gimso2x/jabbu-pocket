@@ -9,6 +9,7 @@ import { FakeOmpDriver, FakeSessionStore } from "../../src/omp/fake-driver";
 import { redact } from "../../src/redact";
 import { discordBinding, makeHome, OWNER_DM, WaitingDiscordTransport } from "../../test/helpers/bot-home";
 import { daemonTestOptions } from "../../test/helpers/disk";
+import { turnPrompt } from "../../test/helpers/turn-prompt";
 import { percentile, round } from "./harness-stats";
 
 const STATUS_SAMPLES = 50;
@@ -72,8 +73,9 @@ async function main(): Promise<void> {
 			const text = `bench-${i}`;
 			const start = performance.now();
 			await daemon.inject({ origin: ORIGIN, asOwner: true, text });
-			await transport.waitForPosts((posted) => posted.includes(`ECHO ${text}`));
-			const promptedAt = TimedDriver.promptedAt.get(text);
+			const prompt = turnPrompt(ORIGIN, text);
+			await transport.waitForPosts((posted) => posted.includes(`ECHO ${prompt}`));
+			const promptedAt = TimedDriver.promptedAt.get(prompt);
 			if (promptedAt === undefined) throw new Error(`the daemon never prompted the fake omp with ${text}`);
 			dispatch.push(promptedAt - start);
 		}

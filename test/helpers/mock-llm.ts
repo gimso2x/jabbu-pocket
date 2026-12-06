@@ -37,11 +37,24 @@ export interface MockChatMessage {
 	tool_calls?: unknown[];
 }
 
+export interface MockRequestSizes {
+	/** Whole JSON body. */
+	body: number;
+	/** Concatenated text of the system/developer messages. */
+	system: string;
+	/** Bytes of each offered tool's JSON definition, by function name. */
+	tools: Record<string, number>;
+	/** Bytes of the text of every user message. */
+	user: number;
+}
+
 export interface MockRequest {
 	messages: MockChatMessage[];
 	/** Function names of the tools omp offered in this request. */
 	tools: string[];
 	plan: MockPlan;
+	/** Byte sizes of the request body's parts, for first-call measurements (`scripts/prompt-size-omp.ts`). */
+	sizes: MockRequestSizes;
 	/** True when omp cut the connection before the reply was written (abort during `[[sleep]]`). */
 	aborted: boolean;
 }
@@ -137,7 +150,26 @@ export function startMockLlm(): MockLlm {
 					? body.tools.map((t: unknown) => (isRecord(t) && isRecord(t.function) ? String(t.function.name) : String(t)))
 					: [];
 			const plan = planReply(messages);
-			const record: MockRequest = { messages, tools, plan, aborted: false };
+			const sizes: MockRequestSizes = {
+				body: Buffer.byteLength(JSON.stringify(body)),
+				system: messages
+					.filter((m) => m.role === "system" || m.role === "developer")
+					.map((m) => textOf(m.content))
+					.join("\n"),
+				tools: Object.fromEntries(
+					(isRecord(body) && Array.isArray(body.tools) ? body.tools : []).map((t: unknown, i: number) => [
+						tools[i] ?? String(i),
+						Buffer.byteLength(JSON.stringify(t)),
+					]),
+				),
+				user: Buffer.byteLength(
+					messages
+						.filter((m) => m.role === "user")
+						.map((m) => textOf(m.content))
+						.join(""),
+				),
+			};
+			const record: MockRequest = { messages, tools, plan, sizes, aborted: false };
 			requests.push(record);
 			for (const check of waiters) check();
 

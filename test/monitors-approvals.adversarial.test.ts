@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DiscordChannel } from "../src/discord/channel";
@@ -27,6 +27,7 @@ import { CHANNEL, hasButtons, OWNER, OWNER_DM } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { FakeClock } from "./helpers/fake-clock";
+import { writeExecScript } from "./helpers/write-exec-script";
 
 const T0 = Date.UTC(2026, 5, 1, 0, 0, 0);
 const MINUTE = 60_000;
@@ -66,12 +67,7 @@ afterEach(async () => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-function writeScript(name: string, body: string): string {
-	const path = join(scriptsRoot(), name);
-	writeFileSync(path, body);
-	chmodSync(path, 0o755);
-	return path;
-}
+const writeScript = (name: string, body: string): string => writeExecScript(scriptsRoot(), name, body);
 
 /** A read-only second connection: the Store keeps its handle private. */
 function rawQuery<T>(sql: string, ...params: string[]): T[] {

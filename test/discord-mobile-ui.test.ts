@@ -30,6 +30,7 @@ import { discordBinding, GUILD, makeHome, OWNER, OWNER_DM, WaitingDiscordTranspo
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { daemonTestOptions } from "./helpers/disk";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
+import { echoes } from "./helpers/turn-prompt";
 
 const tempDirs: string[] = [];
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -735,7 +736,7 @@ describe("4. E2E Daemon SelectMenu 피커 흐름", () => {
 			(c) =>
 				transport.calls.indexOf(c) >= beforeFinish &&
 				c.method === "createMessage" &&
-				(c.content ?? "").includes("ECHO 오래 걸리는 작업"),
+				echoes("오래 걸리는 작업")(c.content ?? ""),
 		);
 
 		const okAfter = await interactAndWaitEdit(transport, opened.id, okId, undefined, "zai/glm-5.4", "ix-b-ok");
@@ -833,7 +834,7 @@ describe("4. E2E Daemon SelectMenu 피커 흐름", () => {
 			(c) =>
 				ompBoot.transport.calls.indexOf(c) >= beforeResume &&
 				c.method === "createMessage" &&
-				(c.content ?? "").includes("ECHO 재개될 요청"),
+				echoes("재개될 요청")(c.content ?? ""),
 		);
 	});
 });

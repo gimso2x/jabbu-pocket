@@ -32,6 +32,8 @@ export interface DiscordAdapterOptions {
 	peerHopLimit?: { turns: number; windowMinutes: number } | undefined;
 	/** Whether a thread root is a registered [TASK]: its status reaction belongs to the task sweep. */
 	isTaskRoot?: ((threadRef: string) => boolean) | undefined;
+	/** Whether an open lane or [TASK] owns the thread's `[working]`/`[waiting]`/`[done]` title word. */
+	isManagedThread?: ((threadRef: string) => boolean) | undefined;
 	/** Called after a live message failed as `inbound_failed` (the missed-message recovery trigger). */
 	onInboundFailure?: (() => void) | undefined;
 	/**
