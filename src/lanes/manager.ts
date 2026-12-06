@@ -49,7 +49,6 @@ import {
 	confidentBand,
 	coreRebase,
 	createLaneLander,
-	externallyLanded,
 	type LandLane,
 	type LandResult,
 	laneLandBlockers,
@@ -58,7 +57,7 @@ import {
 	receiptNowOf,
 	receiptStaleOf,
 } from "./land";
-import { claimInBase } from "./land-outside";
+import { claimInBase, landedOutside } from "./land-outside";
 import { closeLaneTreeGone, type LaneTree, laneTreeLeft, leftoverCleanup } from "./lane-tree";
 import {
 	AUTO_LAND_OFF,
@@ -3214,7 +3213,7 @@ export class LaneManager {
 	}
 
 	/**
-	 * A `not-done` worktree lane whose work someone merged into the base branch outside the lane: closed as `landed`, its worktree and branch removed. Only when its last claim's work (made on the lane branch) is in the base branch (`externallyLanded`), the worktree is clean and no turn runs. A git call that fails changes nothing and is logged.
+	 * A `not-done` worktree lane whose work someone merged into the base branch outside the lane: closed as `landed`, its worktree and branch removed. Only when its last claim's work (made on the lane branch) is in the base branch, merged or squash-merged (`landedOutside`), the worktree is clean and no turn runs. A git call that fails changes nothing and is logged.
 	 */
 	#isUnlanded(lane: LaneRow): boolean {
 		return lane.status === "closed" && (lane.meta.land?.state === "pending" || lane.meta.land?.state === "blocked");
@@ -3249,7 +3248,7 @@ export class LaneManager {
 			// Branch gone: the claim-vs-base check still runs first, so work merged outside counts as shipped.
 			found = treeGone
 				? await claimInBase(defaultGit, { repo, baseBranch, claim: commit })
-				: await externallyLanded(defaultGit, { repo, worktree, branch, baseBranch, baseSha, claim: commit });
+				: await landedOutside(defaultGit, { repo, worktree, branch, baseBranch, baseSha, claim: commit });
 		} catch (error) {
 			log.warn("lane_external_land_check_failed", { lane: name, error: cutCodePointSafe(String(error), 300) });
 			return;

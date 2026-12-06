@@ -2820,6 +2820,64 @@ describe("a not-done lane merged into the base branch outside the lane", () => {
 		h.close();
 	});
 
+	/** A PR squash merge of `ref` into the base branch checked out in `repo`: one new commit, no lane commit in it. */
+	const squashMerge = (repo: string, ref: string): void => {
+		git(repo, "merge", "-q", "--squash", ref);
+		git(repo, "commit", "-q", "-m", "squashed (#1)");
+	};
+
+	test("(S) the base merged into the branch after the claim, then the branch squash-merged: closed landed", async () => {
+		const { repo, base } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		const { lane, sha } = await notDoneLane(h, repo);
+		const worktree = lane.meta.worktree ?? "";
+		commitIn(repo, "c.txt");
+		git(worktree, "merge", "-q", "--no-edit", base);
+		commitIn(worktree, "d.txt");
+		squashMerge(repo, lane.meta.branch ?? "");
+		expect(git(repo, "cherry", base, sha)).toStartWith("+ ");
+		git(repo, "push", "-q", "origin", base);
+		git(repo, "fetch", "-q", "origin");
+		await tick(h);
+		expectLandedOutside(h, lane, sha);
+		expect(requireLane(h, lane.name).meta.land?.pushed).toBe(`origin/${base}`);
+		h.close();
+	});
+
+	test("(S) a merge-commit claim squash-merged, then the worktree and branch removed by hand: closed landed", async () => {
+		const { repo, base } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		const started = await h.manager.start({ title: "outside", cwd: repo, channel: CHANNEL, acceptance: [CHECK_A] });
+		await h.settle();
+		commitIn(started.cwd, "b.txt");
+		commitIn(repo, "c.txt");
+		// The claim is the merge of the base: `git cherry` skips merges, so only the squash probe can find it.
+		git(started.cwd, "merge", "-q", "--no-ff", "-m", "merge base", base);
+		const sha = headOf(started.cwd);
+		await h.manager.claimDone(started.originKey, { repo: started.cwd, commit: sha, summary: "b.txt" });
+		await h.settle();
+		const lane = requireLane(h, started.name);
+		expect(lane.status).toBe("not-done");
+		squashMerge(repo, lane.meta.branch ?? "");
+		rmSync(lane.meta.worktree ?? "", { recursive: true, force: true });
+		git(repo, "worktree", "prune");
+		git(repo, "branch", "-D", lane.meta.branch ?? "");
+		await tick(h);
+		expectLandedOutside(h, lane, sha);
+		h.close();
+	});
+
+	test("(S) only the claim squash-merged while the branch has a later commit: the lane stays", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir);
+		const { lane, sha } = await notDoneLane(h, repo);
+		commitIn(lane.meta.worktree ?? "", "d.txt");
+		squashMerge(repo, sha);
+		await tick(h);
+		expectUntouched(h, lane, "not-done");
+		h.close();
+	});
+
 	test("(A) fast-forward merge of the claim: the Outcome card is refreshed and the leftovers reach followups.jsonl", async () => {
 		const { repo } = repoWithOrigin();
 		const h = laneHarness(home.dir);
