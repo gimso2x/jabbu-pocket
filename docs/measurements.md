@@ -23,7 +23,7 @@ bun run bench -- --seconds 10  # 유휴 시간 지정
 
 ## PR 리포트
 
-`.github/workflows/bench.yml`이 같은 러너에서 base(main)와 PR을 각각 60초로 재고, job summary에 표(`scripts/bench/harness-report.ts`)로 남긴다. 처음에는 실패시키지 않고 보고만 한다. 회귀 임계값은 2주 측정 뒤 오너가 정한다. 공유 러너라 값이 흔들리므로 한 번의 차이보다 추세를 본다.
+`.github/workflows/bench.yml`이 같은 러너에서 base(main)와 PR을 각각 60초로 재고, job summary에 표(`scripts/bench/harness-report.ts`)로 남긴다. 처음에는 실패시키지 않고 보고만 한다. 표 끝의 `verdict:` 줄이 예산(main 대비 유휴 RSS·CPU 1.5배, 지연 2배)을 넘은 지표를 이름으로 알린다. 실패시키지는 않는다. 예산은 설계 코어 §8에 있다. 공유 러너라 값이 흔들리므로 한 번의 차이보다 추세를 본다.
 
 ## 첫 값
 

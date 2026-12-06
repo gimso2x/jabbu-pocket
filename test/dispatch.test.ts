@@ -22,7 +22,8 @@ import {
 	runOmpPrint,
 	setLocalHerdrBin,
 } from "../src/dispatch/omp";
-import { buildDispatchTool, type DispatchToolDeps } from "../src/dispatch/tool";
+import { buildDispatchTool, type DispatchToolDeps, LONG_WORK_ROUTE } from "../src/dispatch/tool";
+import { buildWorkStartTool } from "../src/lanes/tools";
 import type { ApprovalResult } from "../src/safety/approval";
 import { HANDOFF_SCAN_BYTES } from "../src/safety/handoff-risk";
 import { openStore } from "../src/store/db";
@@ -2236,5 +2237,22 @@ describe("herdr start guards and agent list shape (qa-l low B)", () => {
 			options: { run: async () => ok(JSON.stringify({ result: { agents: { oops: 1 } } })) },
 		});
 		expect(start).toEqual({ ok: false, error: "agent list output has no agents" });
+	});
+});
+
+describe("long-work route sentence lives in one tool description", () => {
+	test("jabbu_dispatch carries LONG_WORK_ROUTE and jabbu_work_start does not", () => {
+		const dispatch = buildDispatchTool({
+			originKey: "discord/dm/200000000000000001",
+			ompExecutable: "omp",
+			herdr: {},
+			homeDir: "/h",
+			workspaceDir: "/h/workspace",
+			log: { info() {}, warn() {} },
+			run: async () => ({ code: 0, stdout: "{}", timedOut: false }),
+		});
+		const lane = buildWorkStartTool({} as Parameters<typeof buildWorkStartTool>[0], "1", "discord/dm/1");
+		expect(dispatch.description).toContain(LONG_WORK_ROUTE);
+		expect(lane.description).not.toContain(LONG_WORK_ROUTE);
 	});
 });
