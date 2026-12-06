@@ -20,15 +20,36 @@ const WORDS = ["[working] ", "[waiting] ", "[done] "] as const;
  * wording) stays. `undefined` when that would leave no name (the caller keeps the title as it is).
  */
 export function titledThreadName(current: string, word: "working" | "waiting" | "done"): string | undefined {
-	let base = current;
+	const base = withoutThreadWord(current);
+	if (base === "") return undefined;
+	return cutCodePointSafe(`[${word}] ${base}`, THREAD_NAME_MAX);
+}
+
+/** The name a conversation thread opens with: `title` behind the `[working]` word, cut to Discord's limit. */
+export function workingThreadName(title: string): string {
+	return cutCodePointSafe(`[working] ${title}`, THREAD_NAME_MAX);
+}
+
+/**
+ * `name` without a leading lane state word. The place a turn sees is the owner's wording: the word changes every turn
+ * and would otherwise look like a new place each time.
+ */
+export function withoutThreadWord(name: string): string {
+	let base = name;
 	let hit = WORDS.find((known) => base.startsWith(known));
 	while (hit !== undefined) {
 		base = base.slice(hit.length);
 		hit = WORDS.find((known) => base.startsWith(known));
 	}
-	base = base.trim();
-	if (base === "") return undefined;
-	return cutCodePointSafe(`[${word}] ${base}`, THREAD_NAME_MAX);
+	return base.trim();
+}
+
+/**
+ * A thread's name as a place: the owner's wording without the state word (the raw name when nothing else is left). The
+ * word changes every turn, so a place that carried it would look new each turn and re-send the purpose memo.
+ */
+export function threadPlace(name: string): string {
+	return withoutThreadWord(name) || name;
 }
 
 /** The Discord side of `ChannelPort.setThreadStatus`: read the name fresh, replace the word, remember the new name. */

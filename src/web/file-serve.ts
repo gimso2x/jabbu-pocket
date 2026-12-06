@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
-import { sniffImageMime } from "../channel/attachments";
+import { MAGIC_HEAD_BYTES, sniffImageMime } from "../channel/attachments";
 import { readWebMessageById } from "../store/web-messages";
 import { looksLikeSvg, validateWebAttachmentPath } from "./upload";
 
@@ -64,7 +64,7 @@ export function serveWebFile(
 	} catch {
 		return jsonError(404, "file_not_found", commonHeaders, head);
 	}
-	const sniffed = sniffImageMime(bytes.subarray(0, 12));
+	const sniffed = sniffImageMime(bytes.subarray(0, MAGIC_HEAD_BYTES));
 	// SVG has no raster magic: an `<svg` root is served as image/svg+xml inline so the chat can display it.
 	const isSvg = sniffed === undefined && looksLikeSvg(bytes);
 	const isImage = sniffed !== undefined || isSvg;

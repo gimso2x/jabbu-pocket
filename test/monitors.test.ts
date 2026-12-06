@@ -55,10 +55,19 @@ const BACKOFF_3 = 4 * HOUR;
 
 class FakeClock {
 	t = T0;
+	mono = 0;
 	now(): number {
 		return this.t;
 	}
+	monoNow(): number {
+		return this.mono;
+	}
 	advance(ms: number): void {
+		this.t += ms;
+		this.mono += ms;
+	}
+	/** A wall-clock step with no monotonic time passing (an NTP/VM jump): `now()` moves, `monoNow()` does not. */
+	jumpWall(ms: number): void {
 		this.t += ms;
 	}
 }
@@ -933,6 +942,30 @@ describe("monitors: answers and delivery", () => {
 		expect(prompt).toContain("[payload]");
 		expect(store.monitors.listEvents()[0]?.payload).toBe("disk 91%");
 	});
+
+	test("a forward wall jump does not fire a script check early (r50 F3a)", async () => {
+		const runsFile = join(dir, "runs.txt");
+		const script = writeScript("tick.sh", '#!/bin/sh\necho run >> "$1"\necho ok\n');
+		store.monitors.addMonitor({
+			name: "tick",
+			trigger: { kind: "script", command: [script, runsFile], intervalMs: MINUTE },
+			instruction: "judge the tick",
+			overlap: "queue",
+			enabled: true,
+		});
+		const runs = () => (existsSync(runsFile) ? readFileSync(runsFile, "utf8").trim().split("\n").length : 0);
+		clock.advance(MINUTE);
+		await run();
+		expect(runs()).toBe(1);
+		// A +2h wall step with no monotonic time passing: the interval has not elapsed in guarded time.
+		clock.jumpWall(2 * HOUR);
+		await run();
+		expect(runs()).toBe(1);
+		// Genuine monotonic time passing fires the check again.
+		clock.advance(MINUTE);
+		await run();
+		expect(runs()).toBe(2);
+	});
 });
 
 describe("monitors: verbatim delivery", () => {
@@ -1688,6 +1721,33 @@ describe("monitors: failure backoff", () => {
 		expect(notices[0]?.body).toContain("failed_no_retry");
 		expect(notices[0]?.body.startsWith("⏰ watch\n")).toBe(true);
 		expect(notices[0]?.threadRef).toBe(`${OWNER_DM}:-`);
+	});
+
+	test("a forward wall jump does not end the retry backoff early (r50 F3b)", async () => {
+		behavior.startFails = true;
+		const monitor = cronMonitor("0 0 1 1 *");
+		const event = store.monitors.admitManual(monitor.id);
+		const current = () => store.monitors.getEvent(event.eventId) as MonitorEventRow;
+
+		let summary = await run();
+		expect(summary.dispatched).toBe(1);
+		expect([current().stage, current().attempts, current().nextAttemptAt]).toEqual([
+			"failed",
+			1,
+			clock.now() + BACKOFF_1,
+		]);
+
+		// A +2h wall step with no monotonic time passing: the backoff is still running in guarded time.
+		clock.jumpWall(2 * HOUR);
+		summary = await run();
+		expect(summary.dispatched).toBe(0);
+		expect(current().attempts).toBe(1);
+
+		// Genuine monotonic time passing ends the backoff and the retry fires.
+		clock.advance(BACKOFF_1);
+		summary = await run();
+		expect(summary.dispatched).toBe(1);
+		expect(current().attempts).toBe(2);
 	});
 
 	test("an empty answer counts as a failed attempt, not a delivered report", async () => {

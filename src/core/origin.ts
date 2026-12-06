@@ -89,6 +89,10 @@ export interface OriginRouterDeps extends Pick<MailboxDeps, "promptLanguage"> {
 	isHeld?: (originKey: string) => boolean;
 	/** Reason an origin's queued turns are held by a provider quota limit; absent when open. */
 	quotaHoldReason?: (originKey: string) => string | undefined;
+	/** Passed to every mailbox: live `turnTimeouts` for the A-1 first-event stall (`MailboxDeps.turnTimeouts`). */
+	turnTimeouts?: MailboxDeps["turnTimeouts"];
+	/** Passed to every mailbox: the A-2 provider concurrency port shared daemon-wide (`MailboxDeps.providerConcurrency`). */
+	providerConcurrency?: MailboxDeps["providerConcurrency"];
 	/** Called when a turn/send fails with a provider quota/rate-limit error. */
 	onQuotaError?: MailboxDeps["onQuotaError"];
 	/** Whether the bot is frozen; passed to every mailbox (`MailboxDeps.isFrozen`). */
@@ -113,9 +117,8 @@ export interface OriginRouterDeps extends Pick<MailboxDeps, "promptLanguage"> {
 export class OriginRouter {
 	readonly #deps: OriginRouterDeps;
 	readonly #mailboxes = new Map<string, OriginMailbox>();
-	/** Restart drain (memory only, so a restart always ends it); see `MailboxDeps.isDraining`. */
-	draining = false;
-	/** Set at shutdown (`stopDispatching`): every mailbox — existing and later-created — stops dispatching. */
+	draining = false; // restart drain (memory only, so a restart always ends it); see `MailboxDeps.isDraining`
+	/** Set at shutdown: every mailbox — existing and later-created — stops dispatching (`stopDispatching`). */
 	#dispatchStopped = false;
 
 	constructor(deps: OriginRouterDeps) {
@@ -168,10 +171,7 @@ export class OriginRouter {
 		return mailbox.enqueue(record);
 	}
 
-	/**
-	 * Monitor fires: bump the origin's epoch so its next turn opens a fresh session — only when no turn runs (see
-	 * `OriginMailbox.newEpochIfIdle`). Resolves false when the fire must stay in the current session.
-	 */
+	/** Monitor fires: bump the origin's epoch so its next turn opens a fresh session — only when no turn runs (see `OriginMailbox.newEpochIfIdle`). Resolves false when the fire must stay in the current session. */
 	newEpochIfIdle(originKey: string): Promise<boolean> {
 		return this.mailbox(originKey).newEpochIfIdle();
 	}
@@ -234,12 +234,12 @@ export class OriginRouter {
 		return [...this.#mailboxes.entries()].filter(([, m]) => m.turnPending).map(([k]) => k);
 	}
 
-	/** Shutdown drain: wait bounded for running turns to settle; returns origins still busy at timeout. */
+	/** Shutdown drain: wait bounded for running turns to settle; returns origins still busy at timeout. The deadline is monotonic (`performance.now()`), so a wall-clock step neither cuts the drain short nor stalls `stop()` past the bound. */
 	async drainRunning(boundMs: number): Promise<string[]> {
-		const deadline = Date.now() + boundMs;
+		const deadline = performance.now() + boundMs;
 		for (;;) {
 			const busy = this.busyOrigins();
-			if (busy.length === 0 || Date.now() >= deadline) return busy;
+			if (busy.length === 0 || performance.now() >= deadline) return busy;
 			await new Promise<void>((resolve) => setTimeout(resolve, 50));
 		}
 	}

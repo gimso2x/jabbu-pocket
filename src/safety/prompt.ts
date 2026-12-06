@@ -37,7 +37,7 @@ import {
 	type PersonaFiles,
 	SOUL_MAX_BYTES,
 } from "./prompt-files";
-import { type Bilingual, BLANK, bi, heading, koOnly, type PromptLanguage, say } from "./prompt-language";
+import { type Bilingual, BLANK, bi, heading, koBoth, koOnly, type PromptLanguage, say } from "./prompt-language";
 
 export { OWNER_NOTES_MAX_BYTES, PERSONA_MAX_BYTES, type PersonaFiles, SOUL_MAX_BYTES };
 
@@ -80,8 +80,8 @@ export function backgroundResumeLine(
 	const ref = parseChatOrigin(originKey);
 	if (ref?.platform !== "discord") return undefined;
 	const target = `--origin ${ref.platform}/${ref.kind}/${ref.conversationId}${ref.threadId === undefined ? "" : ` --thread ${ref.threadId}`}`;
-	const line = bi(
-		`- 5분 넘게 걸릴 백그라운드 작업(코드 지도·대량 빌드·외부 처리 대기)은 턴 안에서 sleep 루프·폴링·\`wait\`로 끝까지 기다리지 않는다. 열린 턴은 jabbu 재시작 drain을 붙잡아 모든 대화의 새 메시지를 막는다. 작업은 분리 실행(\`systemd-run --user\` 등)하고, 끝날 때(성공·실패 모두) \`${jabbuCli(env)} inject ${target} --as-owner --text '[자동 후속] <작업> 끝남(<결과·산출물 경로>). 다음: <이어서 할 일>'\`이 돌게 걸어 둔 뒤, 지금 상태와 이어서 할 일을 보고하고 턴을 끝낸다. 그 메시지가 오면 이 대화에서 이어 간다.`,
+	const line = koBoth(
+		`- 5분 넘게 걸릴 백그라운드 작업(코드 지도·대량 빌드 등)은 턴 안에서 sleep·폴링·\`wait\`로 기다리지 않는다(열린 턴은 모든 대화를 막는다). 분리 실행(\`systemd-run --user\` 등)하고 끝날 때(성공·실패 모두) \`${jabbuCli(env)} inject ${target} --as-owner --text '[자동 후속] <작업> 끝남(<결과·산출물 경로>). 다음: <이어서 할 일>'\`이 돌게 건 뒤 상태와 이어서 할 일을 보고하고 턴을 끝낸다. 그 메시지가 오면 이어 간다.`,
 		`Never block a turn on work longer than ~5 minutes (an open turn holds the restart drain for every conversation): run it detached, chain the inject above to its end (success or failure), report, end the turn, and continue when the [자동 후속] message arrives.`,
 	);
 	return say(line, language);
@@ -269,12 +269,12 @@ function floorsLines(
 		fileTool === undefined
 			? []
 			: [
-					bi(
+					koBoth(
 						`- \`${fileTool}\`: 파일을 지금 대화 스레드로 업로드한다(비밀 경로는 거부됨).`,
 						`Upload a file into the current conversation thread.`,
 					),
-					bi(
-						`- 구조·흐름·비교를 설명할 때는 글만 늘어놓지 말고 mermaid·SVG·HTML 파일을 만들어 \`${fileTool}\`로 올린다.`,
+					koBoth(
+						`- 구조·흐름·비교는 글로 늘어놓지 말고 mermaid·SVG·HTML 파일을 만들어 \`${fileTool}\`로 올린다.`,
 						`For structures, flows or comparisons, make a mermaid/SVG/HTML file and send it instead of prose.`,
 					),
 				].map(s);
@@ -282,8 +282,8 @@ function floorsLines(
 		...uploadLines,
 		...(conversation
 			? [
-					bi(
-						"- `jabbu_request_approval(summary, external?, action?, why?, impact?, rollback?)`: 오너에게 승인/거부 버튼을 보내고 결과를 기다린다. 되돌릴 수 없는 작업이면 되돌릴 수 없는 이유(rollback)와 영향(impact)까지 채운다. 오너 환경 밖(외부 저장소 이슈·PR·댓글, 메일, 다른 워크스페이스, 웹 게시)으로 나가는 작업이면 어디에 누구에게 공개되는지(external)를 채운다.",
+					koBoth(
+						"- `jabbu_request_approval(summary, external?, action?, why?, impact?, rollback?)`: 오너에게 승인/거부 버튼을 보내고 기다린다. 되돌릴 수 없으면 rollback·impact를, 오너 환경 밖으로 나가면 external을 채운다.",
 						"Asks the owner with approve/deny buttons and waits; for irreversible actions fill at least `rollback` and `impact`; for anything published outside the owner's systems fill `external` (where, who can see it).",
 					),
 				].map(s)
@@ -305,11 +305,11 @@ function floorsLines(
 		...(hostTools ? hostToolLines : [s(NO_HOST_TOOLS_LINE)]),
 		s(
 			surface.laneCwd === undefined
-				? bi(
+				? koBoth(
 						"- 작업 디렉터리는 jabbu workspace다. 그 밖의 파일은 필요할 때만 건드린다.",
 						"Your cwd is the jabbu workspace; touch files elsewhere only when needed.",
 					)
-				: bi(
+				: koBoth(
 						`- 작업 디렉터리는 이 레인의 작업 폴더(\`${surface.laneCwd}\`)다. 그 밖의 파일은 필요할 때만 건드린다.`,
 						`Your cwd is this lane's working directory (\`${surface.laneCwd}\`); touch files elsewhere only when needed.`,
 					),

@@ -367,6 +367,66 @@ describe("QuotaRecoveryTracker and reset parsing", () => {
 		]);
 	});
 
+	test("a wildcard hold needs headroom on every provider report, not just one", () => {
+		const mixed: UsageResponse = {
+			reports: [
+				{
+					provider: "zai",
+					limits: [{ label: "5h", status: "exhausted", amount: { unit: "percent", usedFraction: 0.1 } }],
+				},
+				{ provider: "anthropic", limits: [{ label: "5h", amount: { unit: "percent", usedFraction: 0.35 } }] },
+			],
+		};
+		// One healthy provider must not release a hold whose provider is unknown: the limited one may be the
+		// exhausted report.
+		expect(providerHeadroomStatus(mixed, "*", 95)).toBe("exhausted");
+		const allHealthy: UsageResponse = {
+			reports: [
+				{ provider: "zai", limits: [{ label: "5h", amount: { unit: "percent", usedFraction: 0.2 } }] },
+				{ provider: "anthropic", limits: [{ label: "5h", amount: { unit: "percent", usedFraction: 0.35 } }] },
+			],
+		};
+		expect(providerHeadroomStatus(allHealthy, "*", 95)).toBe("recovered");
+		// The named-provider rule is unchanged: any account of the provider with headroom recovers it.
+		expect(providerHeadroomStatus(mixed, "anthropic", 95)).toBe("recovered");
+
+		const tracker = new QuotaRecoveryTracker();
+		tracker.recordQuotaError({ provider: "*", originKey: "discord/dm/1", reason: "429", now: BASE_NOW });
+		expect(tracker.evaluateUsageRecovery(mixed, 95, BASE_NOW + 60_000)).toEqual([]);
+		expect(tracker.holdForProvider("*", BASE_NOW + 60_000, undefined, "discord/dm/1")).toBeDefined();
+		expect(tracker.evaluateUsageRecovery(allHealthy, 95, BASE_NOW + 120_000)).toEqual([
+			{ provider: "*", origins: ["discord/dm/1"], reason: "headroom_recovered" },
+		]);
+		expect(tracker.hasHolds).toBe(false);
+	});
+
+	test("a repeat error's shorter resetAt replaces the stale one", () => {
+		const tracker = new QuotaRecoveryTracker();
+		tracker.recordQuotaError({
+			provider: "custom",
+			originKey: "discord/dm/2",
+			reason: "429",
+			resetAt: BASE_NOW + 7 * 24 * 3_600_000,
+			now: BASE_NOW,
+		});
+		tracker.recordQuotaError({
+			provider: "custom",
+			originKey: "discord/dm/2",
+			reason: "429",
+			resetAt: BASE_NOW + 2 * 3_600_000,
+			now: BASE_NOW + 60_000,
+		});
+		expect(tracker.listHolds()[0]?.resetAt).toBe(BASE_NOW + 2 * 3_600_000);
+		// The provider is absent from the poll, so the hold is unmetered: it must release once the fresh reset
+		// passes, not after the stale 7-day reset.
+		const noProvider: UsageResponse = { reports: [] };
+		expect(tracker.evaluateUsageRecovery(noProvider, 95, BASE_NOW + 2 * 3_600_000 - 60_000)).toEqual([]);
+		expect(tracker.evaluateUsageRecovery(noProvider, 95, BASE_NOW + 2 * 3_600_000 + 6 * 60_000)).toEqual([
+			{ provider: "custom", origins: ["discord/dm/2"], reason: "unmetered_elapsed" },
+		]);
+		expect(tracker.hasHolds).toBe(false);
+	});
+
 	test("a hold with a known future resetAt is not released by the 5h safety timeout", () => {
 		const tracker = new QuotaRecoveryTracker();
 		const resetAt = BASE_NOW + 7 * 24 * 3_600_000; // weekly window

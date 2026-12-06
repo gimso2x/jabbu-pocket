@@ -271,6 +271,10 @@ export class DiscordRest {
 		return { id: messageId(body, "start thread") };
 	}
 
+	async addThreadMember(threadId: string, userId: string): Promise<void> {
+		await this.#request("PUT", `/channels/${threadId}/thread-members/${userId}`);
+	}
+
 	async patchChannel({ channelId, ...json }: { channelId: string; name?: string; archived?: boolean }): Promise<void> {
 		await this.#request("PATCH", `/channels/${channelId}`, { json });
 	}

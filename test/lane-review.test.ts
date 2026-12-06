@@ -30,7 +30,7 @@ import type { LaneRow } from "../src/lanes/status";
 import { defaultGit, type GitRunner } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
-import { redact } from "../src/redact";
+import { byteLength, redact } from "../src/redact";
 import type { AutoLandPolicy } from "../src/tasks/auto-land-policy";
 import type { TaskRisk } from "../src/tasks/docs";
 import { createTaskHostOps } from "../src/tasks/host";
@@ -1023,6 +1023,33 @@ describe("reviewLane: the prompt and the diff file (AC-8)", () => {
 		const block = buildReviewPrompt({ lane: lane(), diff: big, diffPath: path });
 		const diffPart = block.slice(block.indexOf("```diff\n") + 8, block.indexOf("\n```", block.indexOf("```diff\n")));
 		expect(diffPart.length).toBeLessThanOrEqual(REVIEW_DIFF_PROMPT_MAX);
+	});
+
+	test("a 200 KiB brief is clipped: the prompt stays under the argv limit and keeps the diff", () => {
+		const prompt = buildReviewPrompt({
+			lane: lane({ brief: "x".repeat(200_000) }),
+			diff: "+marker-line\n",
+			diffPath: "/r/L.diff",
+		});
+		expect(byteLength(prompt)).toBeLessThanOrEqual(131_072);
+		expect(prompt).toContain("+marker-line");
+		expect(prompt).not.toContain("diff가 길어");
+	});
+
+	test("a long brief and a long diff blame the brief, not the diff", () => {
+		const prompt = buildReviewPrompt({
+			lane: lane({
+				brief: "x".repeat(200_000),
+				acceptance: Array.from({ length: 10 }, (_, i) => ({ id: `AC-${i + 1}`, text: "y".repeat(10_000) })),
+				claim: { repo: "/wt", commit: SHA, summary: "z".repeat(20_000), claimedAt: 0 },
+			}),
+			diff: `${"+x\n".repeat(30_000)}+tail-marker\n`,
+			diffPath: "/r/L.diff",
+		});
+		expect(byteLength(prompt)).toBeLessThanOrEqual(131_072);
+		expect(prompt).toContain("brief가 길어");
+		expect(prompt).not.toContain("diff가 길어");
+		expect(prompt).not.toContain("tail-marker");
 	});
 
 	test("lane-review-isolation AC-3: the overlay is 0600 at the call, disables discovery and persistent state; one run", async () => {

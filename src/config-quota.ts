@@ -75,3 +75,54 @@ export function costCapOf(configPath: string, value: unknown): { turnUsd?: numbe
 		...(dailyUsd === undefined ? {} : { dailyUsd }),
 	};
 }
+
+/** 턴 타임아웃 설정(`config.turnTimeouts`): 첫 응답 대기와 모니터 첫 이벤트 중단 한도(초). */
+export interface TurnTimeoutsConfig {
+	firstEventSeconds?: number;
+	monitorFirstEventAbortSeconds?: number;
+}
+
+const TURN_TIMEOUTS_KEYS = new Set(["firstEventSeconds", "monitorFirstEventAbortSeconds"]);
+
+/** `turnTimeouts`: `{ firstEventSeconds?: 10..600, monitorFirstEventAbortSeconds?: 30..1200 }`. */
+export function turnTimeoutsOf(configPath: string, value: unknown): TurnTimeoutsConfig | undefined {
+	if (value === undefined) return undefined;
+	const record = asRecord(value);
+	if (record === undefined) invalid(configPath, "turnTimeouts");
+	for (const key of Object.keys(record)) if (!TURN_TIMEOUTS_KEYS.has(key)) invalid(configPath, `turnTimeouts.${key}`);
+	const seconds = (
+		key: "firstEventSeconds" | "monitorFirstEventAbortSeconds",
+		min: number,
+		max: number,
+	): number | undefined => {
+		try {
+			return optionalInt(configPath, record, key, min, max);
+		} catch {
+			invalid(configPath, `turnTimeouts.${key}`);
+		}
+	};
+	const firstEventSeconds = seconds("firstEventSeconds", 10, 600);
+	const monitorFirstEventAbortSeconds = seconds("monitorFirstEventAbortSeconds", 30, 1200);
+	return {
+		...(firstEventSeconds === undefined ? {} : { firstEventSeconds }),
+		...(monitorFirstEventAbortSeconds === undefined ? {} : { monitorFirstEventAbortSeconds }),
+	};
+}
+
+const PROVIDER_CONCURRENCY_VALUE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+/** `providerConcurrency`: 소문자 프로바이더 키, 값 1..64 정수. 키가 없는 프로바이더는 무제한. */
+export function providerConcurrencyOf(configPath: string, value: unknown): Record<string, number> | undefined {
+	if (value === undefined) return undefined;
+	const record = asRecord(value);
+	if (record === undefined) invalid(configPath, "providerConcurrency");
+	const limits: Record<string, number> = {};
+	for (const [key, limit] of Object.entries(record)) {
+		if (!PROVIDER_CONCURRENCY_VALUE.test(key)) invalid(configPath, `providerConcurrency.${key}`);
+		if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 64) {
+			invalid(configPath, `providerConcurrency.${key}`);
+		}
+		limits[key] = limit;
+	}
+	return Object.keys(limits).length === 0 ? undefined : limits;
+}

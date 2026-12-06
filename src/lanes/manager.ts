@@ -520,7 +520,7 @@ export class LaneManager {
 				// A borrowed thread is the conversation itself (or the owner's inline root with a new thread opened on it).
 				const threadId = await openLaneThread(
 					port,
-					{ channel: input.channel, title: borrowed === undefined ? `[working] ${title}` : title, shown },
+					{ channel: input.channel, title: `[working] ${title}`, shown },
 					borrowed,
 					(ref) => {
 						rootRef = ref;

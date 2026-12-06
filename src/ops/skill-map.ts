@@ -14,8 +14,8 @@ const SKILL_MAP_REFRESH_MS = 24 * 60 * 60 * 1000;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** How one finished [TASK] or lane ended: 완료 (`done`), 실패 (gave up after being blocked, or never started), 폐기 (dropped). */
-type SkillOutcome = "done" | "failed" | "discarded";
+/** How one finished [TASK] or lane ended: 완료 (`done`), 실패 (gave up after being blocked, or never started), 폐기 (dropped), 대기 (`pending`, a closed lane whose land has not resolved yet — excluded from the map until it does). */
+type SkillOutcome = "done" | "failed" | "discarded" | "pending";
 
 /** One finished piece of work, read from the ledger's existing columns. */
 export interface SkillRun {
@@ -98,23 +98,37 @@ function laneRuns(db: Database, since: number): SkillRun[] {
 	const rows = db
 		.query("SELECT meta, history, created_at, updated_at FROM lanes WHERE status = 'closed' AND updated_at >= ?")
 		.all(since) as LaneDbRow[];
-	return rows.map((row) => {
-		const meta = (parseJson(row.meta) ?? {}) as Record<string, unknown>;
+	return rows.flatMap((row) => {
+		// An unparseable meta row is corrupt data, never a finished run.
+		const parsedMeta = parseJson(row.meta);
+		if (parsedMeta === undefined) return [];
+		const meta = (parsedMeta ?? {}) as Record<string, unknown>;
 		const parsedHistory = parseJson(row.history);
 		const history = (Array.isArray(parsedHistory) ? parsedHistory : []) as Array<{ at?: number; event?: string }>;
 		const land = meta.land as { state?: string } | undefined;
-		const closedAt = history.findLast((entry) => entry.event === "closed")?.at ?? row.updated_at;
+		// A non-numeric `closed` time is corrupt data: fall back to the row's update time, never NaN.
+		const closedEntry = history.findLast((entry) => entry.event === "closed");
+		const closedAt =
+			typeof closedEntry?.at === "number" && Number.isFinite(closedEntry.at) ? closedEntry.at : row.updated_at;
 		const failed =
 			typeof meta.launchFailed === "string" || land?.state === "blocked" || land?.state === "merged-not-pushed";
-		return {
-			kind: "레인",
-			tier: typeof meta.tier === "string" ? meta.tier : "미지정",
-			worker: workerOf(typeof meta.workerModel === "string" ? meta.workerModel : null),
-			risk: typeof meta.risk === "string" ? meta.risk : "미지정",
-			outcome: failed ? "failed" : land?.state === "discarded" ? "discarded" : "done",
-			rework: history.some((entry) => entry.event === "reopened"),
-			minutes: Math.max(0, (closedAt - row.created_at) / 60_000),
-		};
+		return [
+			{
+				kind: "레인",
+				tier: typeof meta.tier === "string" ? meta.tier : "미지정",
+				worker: workerOf(typeof meta.workerModel === "string" ? meta.workerModel : null),
+				risk: typeof meta.risk === "string" ? meta.risk : "미지정",
+				outcome: failed
+					? "failed"
+					: land?.state === "discarded"
+						? "discarded"
+						: land?.state === "pending" || land?.state === "pr-open"
+							? "pending"
+							: "done",
+				rework: history.some((entry) => entry.event === "reopened"),
+				minutes: Math.max(0, (closedAt - row.created_at) / 60_000),
+			},
+		];
 	});
 }
 
@@ -139,8 +153,12 @@ function median(values: number[]): number {
 export function aggregateSkillRuns(runs: readonly SkillRun[]): SkillCell[] {
 	const groups = new Map<string, SkillRun[]>();
 	for (const run of runs) {
+		// A pending lane has not landed yet: it is not a finished run and stays out of the counts and the rate.
+		if (run.outcome === "pending") continue;
 		const key = [run.kind, run.tier, run.worker, run.risk].join("\0");
-		groups.set(key, [...(groups.get(key) ?? []), run]);
+		const group = groups.get(key);
+		if (group !== undefined) group.push(run);
+		else groups.set(key, [run]);
 	}
 	return [...groups.entries()]
 		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -174,7 +192,7 @@ function renderSkillMap(cells: readonly SkillCell[], days: number, generatedAt?:
 			: [
 					`<!-- 생성 파일: jabbu-pocket skillmap --write 가 만듭니다. 직접 고치지 마세요 (${generatedAt.toISOString()}) -->`,
 				];
-	const note = `최근 ${days}일에 끝난 [TASK]·작업 레인. 성공률은 재작업 없이 완료한 비율이고, 종결이 ${SKILL_MAP_MIN_SAMPLES}건 미만인 칸은 표본 부족입니다.`;
+	const note = `최근 ${days}일에 끝난 [TASK]·작업 레인. 성공률은 재작업 없이 완료한 비율이고, 종결이 ${SKILL_MAP_MIN_SAMPLES}건 미만인 칸은 표본 부족입니다. 착지가 정해지지 않은 레인(land pending·pr-open)과 meta를 읽을 수 없는 행은 표에서 빠집니다.`;
 	const rows =
 		cells.length === 0
 			? ["| (종결된 작업 없음) | | | | | | | | | |"]

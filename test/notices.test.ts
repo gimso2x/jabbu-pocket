@@ -113,6 +113,7 @@ describe("formatStallNotice", () => {
 		threadRef: `${OWNER_DM}:1700`,
 		opRef: "op:1",
 		kind: "notify",
+		phase: "stream",
 		count: 3,
 		totalSilentMs: 33 * 60_000,
 		...overrides,

@@ -74,12 +74,13 @@ export async function modelCommand(host: MailboxHost, arg: string, threadRef: st
 	const driver = await host.ensureDriver(threadRef);
 	const models = await driver.availableModels();
 	if (arg === "") {
-		const state = await driver.state();
+		// A wedged child must not turn a read-only listing into a `[turn failed]` notice: unknown model, list anyway.
+		const state = await driver.state().catch(() => undefined);
 		const listed = models
 			.slice(0, MAX_LISTED)
-			.map((model, i) => `${i + 1}. ${model}${model === state.model ? " ◀" : ""}`);
+			.map((model, i) => `${i + 1}. ${model}${model === state?.model ? " ◀" : ""}`);
 		return [
-			`현재 모델: ${state.model ?? "(알 수 없음)"}`,
+			`현재 모델: ${state?.model ?? "(알 수 없음)"}`,
 			...listed,
 			...(models.length > MAX_LISTED ? [`… 외 ${models.length - MAX_LISTED}개 (이름 일부로 지정)`] : []),
 			`바꾸기: \`${COMMAND_TEXT.model} <번호|provider/id|이름 일부>\``,
@@ -104,9 +105,10 @@ export async function thinkingCommand(host: MailboxHost, arg: string, threadRef:
 	const driver = await host.ensureDriver(threadRef);
 	const levels = await driver.thinkingLevels();
 	if (arg === "") {
-		const state = await driver.state();
+		// A wedged child must not turn a read-only listing into a `[turn failed]` notice: unknown thinking, list anyway.
+		const state = await driver.state().catch(() => undefined);
 		return [
-			`현재 thinking: ${state.configuredThinking === undefined ? (state.thinking ?? "(알 수 없음)") : `${state.configuredThinking} (실효 ${state.thinking ?? "알 수 없음"})`} · 모델 ${state.model ?? "?"}`,
+			`현재 thinking: ${state?.configuredThinking === undefined ? (state?.thinking ?? "(알 수 없음)") : `${state.configuredThinking} (실효 ${state.thinking ?? "알 수 없음"})`} · 모델 ${state?.model ?? "?"}`,
 			`가능: ${levels.join(", ")}`,
 			`바꾸기: \`${COMMAND_TEXT.thinking} <수준>\``,
 		].join("\n");
@@ -139,7 +141,8 @@ export async function resumeCommand(host: MailboxHost, arg: string, threadRef: s
 	const { store, originKey, log } = host.deps;
 	const sessions = listSavedSessions(dirname(host.deps.sessionDirFor(originKey, 1)));
 	const driver = host.driver();
-	const current = driver ? (await driver.state()).sessionFile : undefined;
+	// A wedged child must not turn the listing into a `[turn failed]` notice: the current session is just unknown.
+	const current = driver ? (await driver.state().catch(() => undefined))?.sessionFile : undefined;
 	// agy keeps its conversation in agy itself (a pointer file here), never an omp `.jsonl`: stale files are not resumable.
 	const sessionDir = store.getOrigin(originKey)?.sessionDir;
 	if (sessionDir !== undefined && existsSync(join(sessionDir, "agy-conversation.json")))
@@ -201,6 +204,8 @@ export async function queueText(host: MailboxHost): Promise<string> {
 	else lines.push(host.driver() ? "▶ 진행 중인 작업 없음" : "▶ 진행 중인 작업 없음 · omp 프로세스 쉬는 중(세션 유지)");
 	const quotaHold = host.quotaHoldReason();
 	if (quotaHold !== undefined) lines.push(`⏸ ${quotaHold}`);
+	const concurrencyHold = host.concurrencyHoldReason();
+	if (concurrencyHold !== undefined) lines.push(`⏳ ${concurrencyHold}`);
 	const waiting = waitingRows(host);
 	waiting.forEach(({ row, command, label }, i) => {
 		lines.push(`${i + 1}. [${label}] ${preview(command ? command.arg : row.textRef)}`);
@@ -219,7 +224,8 @@ export async function queueText(host: MailboxHost): Promise<string> {
 		);
 	}
 	const driver = host.driver();
-	const queued = turn && driver ? (await driver.state()).queuedMessageCount : 0;
+	// A wedged child must not turn a read-only queue read into a `[turn failed]` notice: the count is just unknown.
+	const queued = turn && driver ? ((await driver.state().catch(() => undefined))?.queuedMessageCount ?? 0) : 0;
 	if (queued > 0) lines.push(`omp 안에서 처리 대기 중인 끼워넣기 ${queued}건`);
 	return lines.join("\n");
 }
@@ -240,8 +246,7 @@ export async function queueCommand(host: MailboxHost, arg: string, opRef: string
 			return `${number}번은 전달 불확실 항목입니다. \`${COMMAND_TEXT.queue} close ${number}\`(다시 보내지 않고 닫기)나 \`${COMMAND_TEXT.queue} retry ${number}\`(한 번 다시 보내기)를 쓰세요.`;
 		return `대기 ${number}번이 없습니다. \`${COMMAND_TEXT.queue}\`로 목록을 보세요.`;
 	}
-	// Linked to this command's op like #newEpoch does: the command's delivery also finishes the dropped
-	// thread's ⏳ status message (as 🚫 취소됨), and the row is never dispatched afterwards.
+	// Linked to this command's op like #newEpoch does: the command's delivery also finishes the dropped thread's ⏳ status message (as 🚫 취소됨), and the row is never dispatched afterwards.
 	host.deps.store.discard(picked.row.platformMessageId, opRef);
 	host.deps.log.info("queue_dropped", {
 		origin: host.deps.originKey,

@@ -156,6 +156,10 @@ async function handleTaskRecommendAction(
 	}
 }
 
+/** The card of a task that is gone (`row` undefined) or already closed. */
+const closedCard = (taskId: string, row: TaskRow | undefined): TaskCard | { text: string; buttons: [] } =>
+	row === undefined ? missingTaskCard(taskId) : buildCancelSettledCard(row, `이미 닫힌 작업입니다 (${row.status})`);
+
 /** Handles `취소`, `유지`, and `취소 확정` clicks on `[TASK]` cards with a two-step confirmation flow. */
 export async function handleTaskCancelAction(
 	host: TaskCardButtonHost,
@@ -168,6 +172,17 @@ export async function handleTaskCancelAction(
 	const { ctx } = host;
 	const log = ctx.log;
 	const key = cardKey(taskId, channel, messageTs);
+	/** `row` while the task is open; else logs `event` with the reason, redraws the closed card and gives undefined. */
+	const openRow = async (
+		event: string,
+		kind: "cancel" | "cancel_keep",
+		row: TaskRow | undefined,
+	): Promise<TaskRow | undefined> => {
+		if (row !== undefined && row.status !== "done" && row.status !== "cancelled") return row;
+		log.info(event, { task: taskId, reason: row?.status ?? "not_found" });
+		await host.redraw(kind, taskId, channel, messageTs, closedCard(taskId, row));
+		return undefined;
+	};
 	if (action.kind === "prompt") {
 		if (host.settledCards.has(key) || host.pendingCards.has(key)) {
 			log.info("task_cancel_ignored", { task: taskId, reason: "duplicate" });
@@ -175,23 +190,8 @@ export async function handleTaskCancelAction(
 		}
 		host.pendingCards.add(key);
 		try {
-			const row = ctx.store?.tasks.get(taskId);
-			if (row === undefined) {
-				log.info("task_cancel_ignored", { task: taskId, reason: "not_found" });
-				await host.redraw("cancel", taskId, channel, messageTs, missingTaskCard(taskId));
-				return;
-			}
-			if (row.status === "done" || row.status === "cancelled") {
-				log.info("task_cancel_ignored", { task: taskId, reason: row.status });
-				await host.redraw(
-					"cancel",
-					taskId,
-					channel,
-					messageTs,
-					buildCancelSettledCard(row, `이미 닫힌 작업입니다 (${row.status})`),
-				);
-				return;
-			}
+			const row = await openRow("task_cancel_ignored", "cancel", ctx.store?.tasks.get(taskId));
+			if (row === undefined) return;
 			if (host.taskLanding.has(taskId)) {
 				log.info("task_cancel_ignored", { task: taskId, reason: "in_flight" });
 				await host.redraw(
@@ -221,23 +221,8 @@ export async function handleTaskCancelAction(
 		}
 		host.pendingCards.add(key);
 		try {
-			const row = ctx.store?.tasks.get(taskId);
-			if (row === undefined) {
-				log.info("task_cancel_keep_ignored", { task: taskId, reason: "not_found" });
-				await host.redraw("cancel_keep", taskId, channel, messageTs, missingTaskCard(taskId));
-				return;
-			}
-			if (row.status === "done" || row.status === "cancelled") {
-				log.info("task_cancel_keep_ignored", { task: taskId, reason: row.status });
-				await host.redraw(
-					"cancel_keep",
-					taskId,
-					channel,
-					messageTs,
-					buildCancelSettledCard(row, `이미 닫힌 작업입니다 (${row.status})`),
-				);
-				return;
-			}
+			const row = await openRow("task_cancel_keep_ignored", "cancel_keep", ctx.store?.tasks.get(taskId));
+			if (row === undefined) return;
 			log.info("task_cancel_kept", { task: taskId, status: row.status });
 			await host.redraw(
 				"cancel_keep",
@@ -273,39 +258,13 @@ export async function handleTaskCancelAction(
 	host.taskLanding.add(taskId);
 	try {
 		const store = ctx.store;
-		if (store === undefined || first === undefined) {
-			log.info("task_cancel_ignored", { task: taskId, reason: "not_found" });
-			await host.redraw("cancel", taskId, channel, messageTs, missingTaskCard(taskId));
-			return;
-		}
-		if (first.status === "done" || first.status === "cancelled") {
-			log.info("task_cancel_ignored", { task: taskId, reason: first.status });
-			await host.redraw(
-				"cancel",
-				taskId,
-				channel,
-				messageTs,
-				buildCancelSettledCard(first, `이미 닫힌 작업입니다 (${first.status})`),
-			);
-			return;
-		}
+		// No store means `first` is undefined too, so `openRow` has already answered `not_found`.
+		if ((await openRow("task_cancel_ignored", "cancel", first)) === undefined || store === undefined) return;
 		await ctx.taskGates?.abort(taskId);
 		await ctx.checkRunner?.cancel(taskId);
 		await ctx.remoteCheckRunner?.cancel(taskId);
-		const fresh = store.tasks.get(taskId);
-		if (fresh === undefined || fresh.status === "done" || fresh.status === "cancelled") {
-			log.info("task_cancel_ignored", { task: taskId, reason: fresh === undefined ? "not_found" : fresh.status });
-			await host.redraw(
-				"cancel",
-				taskId,
-				channel,
-				messageTs,
-				fresh === undefined
-					? missingTaskCard(taskId)
-					: buildCancelSettledCard(fresh, `이미 닫힌 작업입니다 (${fresh.status})`),
-			);
-			return;
-		}
+		const fresh = await openRow("task_cancel_ignored", "cancel", store.tasks.get(taskId));
+		if (fresh === undefined) return;
 		let closed: TaskRow;
 		try {
 			closed = store.tasks.transition(taskId, "cancelled", "human", "cancel button");
@@ -313,15 +272,7 @@ export async function handleTaskCancelAction(
 			if (!(error instanceof TaskTransitionError)) throw error;
 			const current = store.tasks.get(taskId);
 			log.info("task_cancel_ignored", { task: taskId, reason: current?.status ?? "transition_error" });
-			await host.redraw(
-				"cancel",
-				taskId,
-				channel,
-				messageTs,
-				current === undefined
-					? missingTaskCard(taskId)
-					: buildCancelSettledCard(current, `이미 닫힌 작업입니다 (${current.status})`),
-			);
+			await host.redraw("cancel", taskId, channel, messageTs, closedCard(taskId, current));
 			return;
 		}
 		ctx.wikiNotes?.taskDropDraft(closed);

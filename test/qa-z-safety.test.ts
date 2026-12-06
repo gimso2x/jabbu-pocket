@@ -1,21 +1,17 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, linkSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildDispatchTool, type DispatchToolDeps } from "../src/dispatch/tool";
 import { redact } from "../src/redact";
 import { scanHandoffBrief } from "../src/safety/handoff-risk";
 import { floorsSystemPrompt } from "../src/safety/prompt";
 import { parseProgress } from "../src/tasks/docs";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 // QA qa-z safety fixes. Numbers are the plan's triage numbers.
 
 const roots: string[] = [];
-function tempDir(prefix: string): string {
-	const path = mkdtempSync(join(tmpdir(), prefix));
-	roots.push(path);
-	return path;
-}
+const tempDir = (prefix: string): string => trackedTempDir(roots, prefix);
 afterAll(() => {
 	for (const root of roots) {
 		// An unlistable fixture directory must be openable again before it can be removed.

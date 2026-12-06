@@ -1032,11 +1032,67 @@ describe("stop() during start()", () => {
 	});
 });
 
+describe("sweep timer overlap guard", () => {
+	test("ticks while a sweep runs are shed, never queued", async () => {
+		const transport = new WaitingDiscordTransport();
+		const daemon = new Daemon({
+			...daemonTestOptions(),
+			config: home.config,
+			channels: [discordBinding(transport)],
+			log: createLogger({ sink: () => undefined, clock, redact }),
+			ompVersion: "omp-test 0",
+			bootId: BOOT_ID,
+			sweepMs: 20,
+			stopDrainMs: 200,
+			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
+		});
+		daemons.push(daemon);
+		// Wrap sweep(): the first call blocks until released, later calls block forever, so a
+		// queued sweep (the pre-fix chain) is observable as a second call starting.
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const firstFinished = Promise.withResolvers<void>();
+		const stuck = Promise.withResolvers<void>(); // never resolved: a queued sweep never finishes
+		let starts = 0;
+		const origSweep = daemon.sweep.bind(daemon);
+		daemon.sweep = async () => {
+			starts += 1;
+			if (starts === 1) {
+				entered.resolve();
+				await release.promise;
+				await origSweep();
+				firstFinished.resolve();
+			} else {
+				await stuck.promise;
+				await origSweep();
+			}
+		};
+		await daemon.start();
+		await entered.promise;
+		// sleep-ok: ticks must fire while the first sweep is blocked (sweepMs 20); 100 ms covers ~5 ticks.
+		await Bun.sleep(100);
+		release.resolve();
+		await firstFinished.promise;
+		// Two microtask turns: the chain's next callback (if any) starts before this resumes.
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(starts).toBe(1);
+		await daemon.stop();
+	});
+});
+
 /** A controllable clock: the sweep retry cadence and the incident repeat window run on `DaemonOptions.clock`. */
 class FakeClock {
 	t = 0;
+	mono = 0;
 	now = (): number => this.t;
+	monoNow = (): number => this.mono;
 	advance(ms: number): void {
+		this.t += ms;
+		this.mono += ms;
+	}
+	/** A wall-clock step with no monotonic time passing (an NTP/VM jump): `now()` moves, `monoNow()` does not. */
+	jumpWall(ms: number): void {
 		this.t += ms;
 	}
 }
@@ -1186,6 +1242,43 @@ describe("sweep retry for stranded pending rows (dispatch_pending_failed follow-
 			notify: true,
 			count: 1,
 		});
+	});
+
+	test("a forward wall jump neither retries a fresh row nor fires the owner alert early (r50 F2)", async () => {
+		const transport = new WaitingDiscordTransport();
+		const drivers: FakeOmpDriver[] = [];
+		const daemon = newRetryDaemon(transport, drivers, false);
+		await daemon.start();
+		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "warmup" });
+		await transport.waitForPosts(echoes("warmup"));
+
+		// A ledger that cannot bump the epoch throws out of `/new-jabbu`'s drain: the row strands pending.
+		const newEpoch = daemon.store.newEpoch.bind(daemon.store);
+		daemon.store.newEpoch = () => {
+			throw new Error("database is locked");
+		};
+		const { threadRef } = await daemon.inject({ origin: ORIGIN, asOwner: true, text: "/new-jabbu" });
+		await untilLog(lines, "event=dispatch_pending_failed");
+		expect(daemon.store.getInbound(threadRef)?.state).toBe("pending");
+
+		// One sweep anchors the jump guard while the row is still fresh (1s old in guarded time).
+		clock.advance(1_000);
+		await daemon.sweep();
+		expect(lines.some((line) => line.includes("event=pending_retry_failed"))).toBe(false);
+
+		// A +2h wall step with no monotonic time passing: the row is minutes old in guarded time, so the
+		// sweep stays quiet — no retry, no owner alert.
+		clock.jumpWall(2 * 3_600_000);
+		await daemon.sweep();
+		await Bun.sleep(100); // sleep-ok: a wrongly-started retry logs asynchronously; the wait lets it surface
+		expect(lines.some((line) => line.includes("event=pending_retry_failed"))).toBe(false);
+		expect(transport.posts((text) => text.includes("보내지 못하고"))).toHaveLength(0);
+
+		// Genuine monotonic time passing re-arms the retry: the first failure lands.
+		clock.advance(61_000);
+		await daemon.sweep();
+		await untilLog(lines, "event=pending_retry_failed", 1);
+		daemon.store.newEpoch = newEpoch;
 	});
 
 	test("a restart drain's held rows are not retried or reported as stuck; cancelling the drain dispatches them", async () => {

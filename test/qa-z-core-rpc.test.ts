@@ -135,10 +135,12 @@ describe("drain counts a turn whose child is still starting (qa-z #16)", () => {
 	let dir: string;
 	let store: Store;
 	let router: OriginRouter;
-	const gate = Promise.withResolvers<void>();
-	const entered = Promise.withResolvers<void>();
+	let gate: PromiseWithResolvers<void>;
+	let entered: PromiseWithResolvers<void>;
 	beforeEach(() => {
 		dir = freshDir();
+		gate = Promise.withResolvers<void>();
+		entered = Promise.withResolvers<void>();
 		const clock = { now: () => 1_000_000 };
 		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
 		const sessions = new FakeSessionStore();
@@ -183,6 +185,67 @@ describe("drain counts a turn whose child is still starting (qa-z #16)", () => {
 		// sees it and the bound applies instead of `close()` killing the just-spawned child.
 		expect(router.busyOrigins()).toEqual([origin]);
 		expect(await router.drainRunning(0)).toEqual([origin]);
+		gate.resolve();
+		await routed;
+		await router.mailbox(origin).whenTurnEnds();
+		expect(router.busyOrigins()).toEqual([]);
+	});
+
+	test("r50 clock F8: a forward wall jump does not cut the drain short", async () => {
+		const origin = "discord/dm/200000000000000001";
+		const record: InboundRecord = {
+			platformMessageId: "q1",
+			originKey: origin,
+			ownerVerified: true,
+			text: "hi",
+			threadRef: "t-q1",
+		};
+		const routed = router.route(record);
+		await within(entered.promise, 2000, "driver start");
+		expect(router.busyOrigins()).toEqual([origin]);
+		// The wall clock steps +60 s on the second read: the first read computes the
+		// deadline, every later read is past it, so a wall-clock drain would return the
+		// still-busy origin at once instead of waiting for the turn to settle. The stub
+		// is installed in the same synchronous turn as the drain call, so the deadline
+		// read is the first read. (Date.now stubbing precedent: test/freeze.test.ts.)
+		const realNow = Date.now;
+		let reads = 0;
+		Date.now = () => realNow() + (++reads === 1 ? 0 : 60_000);
+		try {
+			gate.resolve();
+			await expect(within(router.drainRunning(5000), 2000, "drain under a forward wall jump")).resolves.toEqual([]);
+		} finally {
+			Date.now = realNow;
+		}
+		await routed;
+		await router.mailbox(origin).whenTurnEnds();
+		expect(router.busyOrigins()).toEqual([]);
+	});
+
+	test("r50 clock F8: a frozen wall clock does not stall the drain past its bound", async () => {
+		const origin = "discord/dm/200000000000000001";
+		const record: InboundRecord = {
+			platformMessageId: "q1",
+			originKey: origin,
+			ownerVerified: true,
+			text: "hi",
+			threadRef: "t-q1",
+		};
+		const routed = router.route(record);
+		await within(entered.promise, 2000, "driver start");
+		expect(router.busyOrigins()).toEqual([origin]);
+		// The wall clock never advances, so a wall-clock deadline is never reached and the
+		// drain would wait forever; the monotonic deadline returns the still-busy origin
+		// once the 200 ms bound elapses.
+		const realNow = Date.now;
+		Date.now = () => 1_000_000;
+		try {
+			await expect(within(router.drainRunning(200), 2000, "drain under a frozen wall clock")).resolves.toEqual([
+				origin,
+			]);
+		} finally {
+			Date.now = realNow;
+		}
 		gate.resolve();
 		await routed;
 		await router.mailbox(origin).whenTurnEnds();

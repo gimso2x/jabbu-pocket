@@ -5,6 +5,7 @@
  */
 
 import { posix } from "node:path";
+import { escapeRegExp, pushesProtected, REMOTE_WRITE_HIGH_RISK_RULES, remoteWriteHits } from "./handoff-remote-vcs";
 import { INVISIBLE } from "./injection";
 import { type Edit, edited, inLine, replaced, type Spelling, shellSpelling } from "./shell-spelling";
 
@@ -170,10 +171,10 @@ const HIGH_RISK_PATTERNS: readonly PatternRule[] = [
 	{ rule: "secret_path", pattern: /(?:\.jabbu|\$\{?JABBU_HOME\}?)\/(?:\.?\/)*secrets/i },
 ];
 
-/** `git push --all` / `--branches` / `--prune`: every local branch, or deleting remote ones without a local one. */
+/** `git push --prune`: deleting remote branches without a local one (`--all`/`--branches` are high_risk). */
 const PUSH_ALL_REFS: PatternRule = {
 	rule: "git_push_all_refs",
-	pattern: new RegExp(`\\bgit\\s+push\\b${SEGMENT}\\s(?:--al(?:l)?|--branches|--pru(?:ne?)?)(?![\\w-])`, "i"),
+	pattern: new RegExp(`\\bgit\\s+push\\b${SEGMENT}\\s--pru(?:ne?)?(?![\\w-])`, "i"),
 	verb: /\bgit\s+(push)\b/i,
 };
 
@@ -197,7 +198,7 @@ const NOT_FORBIDDING =
 
 const HIGH_RISK_RULES = new Set([
 	...HIGH_RISK_PATTERNS.map(({ rule }) => rule),
-	"git_push_protected",
+	...REMOTE_WRITE_HIGH_RISK_RULES,
 	"rm_rf_absolute",
 ]);
 
@@ -305,29 +306,6 @@ interface Hit {
 	rule: string;
 	start: number;
 	end: number;
-}
-
-function escapeRegExp(text: string): string {
-	return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/**
- * `git push … <protected branch>`: the branch as a whole ref word (`main`, `HEAD:main`, `+main`, `refs/heads/main`).
- * A hit runs from the verb to the end of the first protected ref.
- */
-function pushesProtected(line: string, branches: readonly string[]): Hit[] {
-	if (branches.length === 0) return [];
-	const names = branches.map(escapeRegExp).join("|");
-	const ref = new RegExp(`(?<![\\w./-])(?:refs/heads/)?(?:${names})(?![\\w./-])`, "i");
-	const hits: Hit[] = [];
-	for (const match of line.matchAll(new RegExp(`\\bgit\\s+push\\b(${SEGMENT})`, "gi"))) {
-		const segment = match[1] ?? "";
-		const found = ref.exec(segment);
-		if (found === null) continue;
-		const segmentAt = match.index + match[0].length - segment.length;
-		hits.push({ rule: "git_push_protected", start: match.index, end: segmentAt + found.index + found[0].length });
-	}
-	return hits;
 }
 
 /**
@@ -1089,7 +1067,8 @@ function scanSpelling(
 	const cds = cdEvents(text);
 	const hits: Hit[] = [
 		...[...found.values()].filter((hit) => !(hit.rule === "secret_path" && inCdTarget(cds, hit))),
-		...pushesProtected(blanked, branches),
+		...pushesProtected(blanked, branches, SEGMENT),
+		...remoteWriteHits(text, blanked, SEGMENT),
 		...removesAbsoluteTree(text, cwd, cds),
 		...entersBotHome(text),
 		...[...climbsIntoSecrets(text), ...globsIntoSecrets(text)].filter((hit) => !inCdTarget(cds, hit)),

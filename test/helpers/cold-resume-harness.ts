@@ -5,7 +5,7 @@ import type { ColdCacheInfo } from "../../src/core/mailbox";
 import { OriginRouter, openBotStore, sessionDirFor } from "../../src/core/origin";
 import type { InboundRecord } from "../../src/core/types";
 import { createLogger } from "../../src/log";
-import type { OmpEvent } from "../../src/omp/driver";
+import type { OmpEvent, OmpTurnUsage } from "../../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../../src/omp/fake-driver";
 import { recordSpawnPrompt } from "../../src/ops/cache-miss-cause";
 import { redact } from "../../src/redact";
@@ -66,6 +66,10 @@ export class ColdResumeHarness {
 	readonly coldCaches: ColdCacheInfo[] = [];
 	readonly largeLanes: Array<{ originKey: string; threadRef: string; sessionBytes: number }> = [];
 	events: OmpEvent[] = [];
+	/** Usage each completed turn's final reports, like the agy driver reports it; absent = none (omp). */
+	turnUsage: ((prompt: string) => OmpTurnUsage | undefined) | undefined;
+	/** When set, the next created driver's first `prompt()` throws this error once (a child stopped under the mailbox). */
+	failNextPrompt: unknown;
 	/** What the stand-in `bot-driver` hashes at each spawn. */
 	spawnPrompt = "spawn prompt v1";
 	/** The assistant text each turn answers with; absent: the fake driver's echo. */
@@ -102,7 +106,17 @@ export class ColdResumeHarness {
 					holdTurns: true,
 					events: this.events,
 					...(this.respond === undefined ? {} : { respond: this.respond }),
+					...(this.turnUsage === undefined ? {} : { turnUsage: this.turnUsage }),
 				});
+				if (this.failNextPrompt !== undefined) {
+					const error = this.failNextPrompt;
+					this.failNextPrompt = undefined;
+					const prompt = driver.prompt.bind(driver);
+					driver.prompt = async (_text: string): Promise<string> => {
+						driver.prompt = prompt;
+						throw error;
+					};
+				}
 				this.drivers.push(driver);
 				return driver;
 			},

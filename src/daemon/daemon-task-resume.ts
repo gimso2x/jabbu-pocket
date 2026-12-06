@@ -239,7 +239,15 @@ export function taskRuntimeOf(ctx: DaemonContext, row: TaskRow, timeoutMs?: numb
 	return runtimeFor(row, {
 		herdr: (r) => herdrOptionsOf(ctx, r, timeoutMs),
 		headless: taskMailboxPort(ctx),
-		sshOmp: (r) => sshOmpOptionsFromHost(ctx.options.config.dispatchHosts, r.host, ctx.options.herdrRun, timeoutMs),
+		sshOmp: (r) =>
+			sshOmpOptionsFromHost(
+				ctx.options.config.dispatchHosts,
+				r.host,
+				ctx.options.herdrRun,
+				join(ctx.options.config.homeDir, "secrets"),
+				ctx.options.config.promptLanguage,
+				timeoutMs,
+			),
 		warn: (event, fields) => ctx.log.warn(event, fields),
 	});
 }

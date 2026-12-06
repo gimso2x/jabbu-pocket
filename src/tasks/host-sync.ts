@@ -4,7 +4,7 @@ import { githubRepoOfUrl } from "../lanes/pr";
 import { redactThenClip } from "../redact";
 import { branchProblem } from "./branch";
 import { TASK_PATH_PATTERN } from "./docs";
-import { sshCommand } from "./host";
+import { SSH_FAILURE, sshCommand } from "./host";
 
 /**
  * What the core does on a `dispatchHosts` host after a task's PR was merged:
@@ -15,7 +15,6 @@ import { sshCommand } from "./host";
 
 const GIT_TIMEOUT_MS = 60_000;
 /** ssh's own failure code (connection, auth). */
-const SSH_FAILURE = 255;
 const LINE_MAX = 200;
 const REMOTE_NAME = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 /** What git says of a worktree or branch that is gone already: for this call that is the wanted state. */

@@ -239,6 +239,8 @@ export interface DiscordTransport {
 	removeReaction(args: ReactionArgs): Promise<void>;
 	/** Thread from a message; Discord gives the thread the message's id. */
 	startThread(args: StartThreadArgs): Promise<{ id: string }>;
+	/** `PUT /channels/{thread}/thread-members/{user}`: adds that user to a thread. Optional: a bot without the scope cannot invite. */
+	addThreadMember?(threadId: string, userId: string): Promise<void>;
 	/** `PATCH /channels/{id}`: a new name, an archived state, or both (a new message reopens an archived thread). */
 	patchChannel(args: { channelId: string; name?: string; archived?: boolean }): Promise<void>;
 	getChannel(channelId: string): Promise<DiscordChannelInfo>;

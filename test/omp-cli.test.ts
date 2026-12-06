@@ -471,6 +471,68 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(sync(true).code).toBe(0);
 	});
 
+	test("a bank that gains a second .db after the first --init gets it on the next --init (r52 F6)", () => {
+		sync(true);
+		// The owner's bank gained a second store after the first init; the bot added a row to its own copy.
+		sqlite(join(source, "memories", "mnemopi", "banks", "b1", "extra.db"), "extra-1");
+		sqlite(join(target, "memories", "mnemopi", "banks", "b1", "mnemopi.db"), "bot-bank-1");
+		const { code, lines } = sync(true);
+		expect(code).toBeGreaterThan(0);
+		expect(lines).toContain("copied memories/mnemopi (banks=1)");
+		expect(rows(join(target, "memories", "mnemopi", "banks", "b1", "extra.db"))).toEqual(["extra-1"]);
+		// The existing bank db is untouched: the bot's row stays.
+		expect(rows(join(target, "memories", "mnemopi", "banks", "b1", "mnemopi.db"))).toEqual(["bank-1", "bot-bank-1"]);
+		expect(sync(true).code).toBe(0);
+		// And a valid second db is never recopied either: a bot row in it survives the next --init.
+		sqlite(join(target, "memories", "mnemopi", "banks", "b1", "extra.db"), "bot-extra-1");
+		expect(sync(true).code).toBe(0);
+		expect(rows(join(target, "memories", "mnemopi", "banks", "b1", "extra.db"))).toEqual(["extra-1", "bot-extra-1"]);
+	});
+
+	test("a symlinked source bank whose target is a real directory is followed on --init (r52 F7)", () => {
+		const elsewhere = join(root, "elsewhere-bank");
+		sqlite(join(elsewhere, "mnemopi.db"), "bank-2");
+		put(join(elsewhere, "notes.txt"), "bank notes\n");
+		symlinkSync(elsewhere, join(source, "memories", "mnemopi", "banks", "b2"));
+		const { code, lines } = sync(true);
+		expect(code).toBeGreaterThan(0);
+		expect(rows(join(target, "memories", "mnemopi", "banks", "b2", "mnemopi.db"))).toEqual(["bank-2"]);
+		expect(readFileSync(join(target, "memories", "mnemopi", "banks", "b2", "notes.txt"), "utf8")).toBe("bank notes\n");
+		expect(lines.some((l) => l.includes("skipped symlinked bank"))).toBe(false);
+	});
+
+	test("a symlinked source bank with no real directory target is warned about and skipped (r52 F7)", () => {
+		symlinkSync(join(root, "nowhere"), join(source, "memories", "mnemopi", "banks", "b2"));
+		const fileTarget = join(root, "file-bank.txt");
+		writeFileSync(fileTarget, "not a dir\n");
+		symlinkSync(fileTarget, join(source, "memories", "mnemopi", "banks", "b3"));
+		const { code, lines } = sync(true);
+		expect(code).toBeGreaterThan(0);
+		expect(lines.some((l) => l.startsWith("warn skipped symlinked bank b2"))).toBe(true);
+		expect(lines.some((l) => l.startsWith("warn skipped symlinked bank b3"))).toBe(true);
+		expect(existsSync(join(target, "memories", "mnemopi", "banks", "b2"))).toBe(false);
+		expect(existsSync(join(target, "memories", "mnemopi", "banks", "b3"))).toBe(false);
+		// The real bank still copies, and the warning repeats on a later sync instead of silently succeeding.
+		expect(rows(join(target, "memories", "mnemopi", "banks", "b1", "mnemopi.db"))).toEqual(["bank-1"]);
+		expect(sync(true).lines.some((l) => l.startsWith("warn skipped symlinked bank b2"))).toBe(true);
+	});
+
+	test("a destination db that fails validation with an I/O error fails the sync loudly instead of being overwritten (r52 F5)", () => {
+		sync(true);
+		// The destination main db is a directory: opening it as SQLite fails with SQLITE_IOERR, not corruption —
+		// the old code treated any non-locked failure as corrupt and vacuumed over it (which then failed at the
+		// rename instead). The directory is non-empty so dbValid's 0-byte check cannot swallow the open error:
+		// an empty directory reports size 0 on some filesystems.
+		const dstMain = join(target, "memories", "mnemopi", "mnemopi.db");
+		rmSync(dstMain);
+		mkdirSync(dstMain);
+		writeFileSync(join(dstMain, "keep.txt"), "keep\n");
+		expect(() => syncProfile({ source, target, userHome, init: true })).toThrow("disk I/O error");
+		expect(lstatSync(dstMain).isDirectory()).toBe(true);
+		expect(readFileSync(join(dstMain, "keep.txt"), "utf8")).toBe("keep\n");
+		expect(readdirSync(join(target, "memories", "mnemopi")).some((n) => n.includes(".tmp-"))).toBe(false);
+	});
+
 	test("a torn bank companion is re-copied on the next --init (r40 F4)", () => {
 		put(join(source, "memories", "mnemopi", "banks", "b1", "meta.json"), '{"bank":"b1"}\n');
 		sync(true);
@@ -758,6 +820,81 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(verifySkillLock(join(target, "managed-skills"), lockPath).ok).toBe(true);
 	});
 
+	test("a dir-to-file type change in a managed skill records the removal and stashes the old subtree (r52 F1)", () => {
+		sync(true);
+		// The owner replaced the m1 helper directory with a single file; the profile still holds the directory
+		// with bot-side notes inside.
+		const dstHelper = join(target, "managed-skills", "m1", "helper");
+		mkdirSync(join(dstHelper, "deep"), { recursive: true });
+		writeFileSync(join(dstHelper, "deep", "bot-notes.md"), "bot notes\n");
+		put(join(source, "managed-skills", "m1", "helper"), "helper file\n");
+		const { lines } = sync();
+		expect(lines).toContain("removed managed-skills/m1/helper");
+		expect(lines).toContain("copied managed-skills/m1/helper");
+		expect(readFileSync(join(target, "managed-skills", "m1", "helper"), "utf8")).toBe("helper file\n");
+		expect(existsSync(join(target, "managed-skills", "m1", "helper", "deep"))).toBe(false);
+		expect(lines.some((l) => l.startsWith("warn managed-skills/m1: stashed 1 deleted profile-only entry"))).toBe(true);
+		const revisions = join(target, "managed-skills", "m1", "revisions");
+		const stashed = readdirSync(revisions).filter((name) => name.startsWith("deleted-"));
+		expect(stashed).toHaveLength(1);
+		expect(readFileSync(join(revisions, stashed[0] as string, "helper", "deep", "bot-notes.md"), "utf8")).toBe(
+			"bot notes\n",
+		);
+	});
+
+	test("a file-to-directory type change in a managed skill records the removal and stashes the old file (r52 F1)", () => {
+		sync(true);
+		// The profile holds a file where the owner now has a directory.
+		put(join(target, "managed-skills", "m1", "data"), "bot file\n");
+		put(join(source, "managed-skills", "m1", "data", "inner.txt"), "owner inner\n");
+		const { lines } = sync();
+		expect(lines).toContain("removed managed-skills/m1/data");
+		expect(lines).toContain("created managed-skills/m1/data/");
+		expect(readFileSync(join(target, "managed-skills", "m1", "data", "inner.txt"), "utf8")).toBe("owner inner\n");
+		const revisions = join(target, "managed-skills", "m1", "revisions");
+		const stashed = readdirSync(revisions).filter((name) => name.startsWith("deleted-"));
+		expect(stashed).toHaveLength(1);
+		expect(readFileSync(join(revisions, stashed[0] as string, "data"), "utf8")).toBe("bot file\n");
+	});
+
+	test("a type-changed companion is stashed even when a SKILL.md update snapshots first (r52 F1)", () => {
+		sync(true);
+		const dstHelper = join(target, "managed-skills", "m1", "helper");
+		mkdirSync(join(dstHelper, "deep"), { recursive: true });
+		writeFileSync(join(dstHelper, "deep", "bot-notes.md"), "bot notes\n");
+		put(join(source, "managed-skills", "m1", "helper"), "helper file\n");
+		const later = new Date(Date.now() + 60_000);
+		put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
+		utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+		const { lines } = sync();
+		expect(readFileSync(join(target, "managed-skills", "m1", "SKILL.md"), "utf8")).toBe("m1 v2\n");
+		expect(readFileSync(join(target, "managed-skills", "m1", "helper"), "utf8")).toBe("helper file\n");
+		expect(lines).toContain("removed managed-skills/m1/helper");
+		expect(lines).toContain("copied managed-skills/m1/helper");
+		expect(lines.some((l) => l.startsWith("warn managed-skills/m1: stashed 1 replaced profile entry"))).toBe(true);
+		// Both the SKILL.md snapshot and the deleted-* stash sit under revisions/.
+		const revisions = join(target, "managed-skills", "m1", "revisions");
+		const stashed = readdirSync(revisions).filter((name) => name.startsWith("deleted-"));
+		expect(stashed).toHaveLength(1);
+		expect(readFileSync(join(revisions, stashed[0] as string, "helper", "deep", "bot-notes.md"), "utf8")).toBe(
+			"bot notes\n",
+		);
+	});
+
+	test("a dir-to-file type change in a mirrored tree records the removal (r52 F1)", () => {
+		sync(true);
+		// extensions/a/index.ts is a file in the source; the profile holds a directory at that path.
+		const dstFile = join(target, "extensions", "a", "index.ts");
+		rmSync(dstFile);
+		mkdirSync(join(dstFile, "sub"), { recursive: true });
+		writeFileSync(join(dstFile, "sub", "stale.txt"), "stale\n");
+		const { lines } = sync();
+		expect(lines).toContain("removed extensions/a/index.ts");
+		expect(lines).toContain("copied extensions/a/index.ts");
+		expect(readFileSync(join(target, "extensions", "a", "index.ts"), "utf8")).toBe("export {};\n");
+		expect(existsSync(join(target, "extensions", "a", "index.ts", "sub"))).toBe(false);
+	});
+
 	test("when the stash cannot be taken the companion-only mirror is skipped and the profile copy survives (r38 F5)", () => {
 		sync(true);
 		put(join(target, "managed-skills", "m1", "notes.md"), "bot notes\n");
@@ -1004,6 +1141,92 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		const saved = readdirSync(join(target, "managed-skills", "m1", "revisions"));
 		expect(saved).toHaveLength(1);
 		expect(readFileSync(join(target, "managed-skills", "m1", "revisions", saved[0] as string), "utf8")).toBe("m1 v1\n");
+	});
+
+	test("a non-directory profile skill entry is repaired instead of wedging on the snapshot (r52 F4)", () => {
+		sync(true);
+		// The profile's m1 is a plain file, left by the bot or the operator; the owner's skill is newer.
+		const dstSkill = join(target, "managed-skills", "m1");
+		rmSync(dstSkill, { recursive: true, force: true });
+		writeFileSync(dstSkill, "not a skill\n");
+		const later = new Date(Date.now() + 60_000);
+		put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
+		utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+		const { lines } = sync();
+		expect(lstatSync(dstSkill).isDirectory()).toBe(true);
+		expect(readFileSync(join(dstSkill, "SKILL.md"), "utf8")).toBe("m1 v2\n");
+		expect(lines.some((l) => l.includes("could not snapshot"))).toBe(false);
+	});
+
+	test("a symlinked profile skill entry is replaced, the link target untouched (r52 F4)", () => {
+		sync(true);
+		const victim = join(root, "victim");
+		mkdirSync(victim);
+		writeFileSync(join(victim, "keep.txt"), "keep\n");
+		const dstSkill = join(target, "managed-skills", "m1");
+		rmSync(dstSkill, { recursive: true, force: true });
+		symlinkSync(victim, dstSkill);
+		const later = new Date(Date.now() + 60_000);
+		put(join(source, "managed-skills", "m1", "SKILL.md"), "m1 v2\n");
+		utimesSync(join(source, "managed-skills", "m1", "SKILL.md"), later, later);
+		const { lines } = sync();
+		expect(lstatSync(dstSkill).isDirectory()).toBe(true);
+		expect(lstatSync(dstSkill).isSymbolicLink()).toBe(false);
+		expect(readFileSync(join(dstSkill, "SKILL.md"), "utf8")).toBe("m1 v2\n");
+		expect(lines.some((l) => l.includes("could not snapshot"))).toBe(false);
+		expect(readdirSync(victim)).toEqual(["keep.txt"]);
+	});
+
+	test("a directory at a login link path is refused with a warning, not deleted (r52 F3)", () => {
+		sync(true);
+		// The profile's agent.db is a real directory with bot-side content, not the login store.
+		const dstDb = join(target, "agent.db");
+		rmSync(dstDb);
+		mkdirSync(join(dstDb, "sub"), { recursive: true });
+		writeFileSync(join(dstDb, "sub", "keep.txt"), "keep\n");
+		const { code, lines } = sync();
+		expect(code).toBe(0);
+		expect(lines.some((l) => l.startsWith("warn agent.db is a directory, refusing to replace it"))).toBe(true);
+		expect(lstatSync(dstDb).isDirectory()).toBe(true);
+		expect(readFileSync(join(dstDb, "sub", "keep.txt"), "utf8")).toBe("keep\n");
+		expect(lstatSync(join(target, "agent.db-shm")).isSymbolicLink()).toBe(true);
+		expect(readdirSync(target).filter((n) => n.includes(".tmp-"))).toEqual([]);
+	});
+
+	test("a login link pointing elsewhere is replaced, the old target untouched (r52 F3)", () => {
+		sync(true);
+		const victim = join(root, "victim.txt");
+		writeFileSync(victim, "victim\n");
+		const dstDb = join(target, "agent.db");
+		rmSync(dstDb);
+		symlinkSync(victim, dstDb);
+		const { lines } = sync();
+		expect(lstatSync(dstDb).isSymbolicLink()).toBe(true);
+		expect(readlinkSync(dstDb)).toBe(join(source, "agent.db"));
+		expect(readFileSync(victim, "utf8")).toBe("victim\n");
+		expect(lines).toContain(`linked agent.db -> ${join(source, "agent.db")}`);
+		expect(readdirSync(target).filter((n) => n.includes(".tmp-"))).toEqual([]);
+	});
+
+	test("a sync whose source is the profile target (or contains it) is refused (r52 F8)", () => {
+		// Same directory: the sync must refuse before the login-link loop can delete the owner's agent.db.
+		const same = join(root, "same-agent");
+		mkdirSync(same, { recursive: true });
+		writeFileSync(join(same, "agent.db"), "login\n");
+		expect(() => syncProfile({ source: same, target: same })).toThrow("must not be the same or contain each other");
+		expect(readFileSync(join(same, "agent.db"), "utf8")).toBe("login\n");
+		expect(lstatSync(join(same, "agent.db")).isSymbolicLink()).toBe(false);
+		// Either direction of containment is refused too.
+		expect(() => syncProfile({ source, target: join(source, "profiles", "jabbu", "agent") })).toThrow(
+			"must not be the same or contain each other",
+		);
+		expect(() => syncProfile({ source: join(target, "sub"), target })).toThrow(
+			"must not be the same or contain each other",
+		);
+		// A dry run refuses too: the guard is not a write.
+		expect(() => syncProfile({ source: same, target: same, dryRun: true })).toThrow(
+			"must not be the same or contain each other",
+		);
 	});
 
 	test("no 'profile version kept' warning when the owner's newer SKILL.md overwrites the profile copy (r29 F1)", () => {

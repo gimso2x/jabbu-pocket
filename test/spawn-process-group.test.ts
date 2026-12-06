@@ -3,27 +3,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnProcessGroup } from "../src/omp/rpc-client";
+import { alive, until } from "./helpers/process-wait";
 
 /** A bounded hop-by-hop wait (one macrotask per hop, no fixed delay) until `ready` holds. */
-async function until(ready: () => boolean, what: string, hops = 2000): Promise<void> {
-	for (let hop = 0; hop < hops; hop += 1) {
-		if (ready()) return;
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	}
-	throw new Error(`never happened: ${what}`);
-}
-
-function alive(pid: number): boolean {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch {
-		return false;
-	}
-}
-
 test("spawnProcessGroup signal() kills a descendant spawned between the SIGTERM and SIGKILL waves", async () => {
 	const root = mkdtempSync(join(tmpdir(), "jabbu-spawn-group-"));
 	const readyFile = join(root, "ready");
