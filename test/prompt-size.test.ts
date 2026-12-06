@@ -70,6 +70,24 @@ describe("session aggregation", () => {
 		expect(sessionTable([], 7)).toContain("세션 0개");
 	});
 
+	test("a file named like a conversation and a name with a broken % escape are skipped: the table still comes out", () => {
+		const home = mkdtempSync(join(tmpdir(), "jabbu-prompt-size-test-"));
+		roots.push(home);
+		writeSession(home, "discord/dm/1", "2026-12-05T01-00-00-000Z", [10, 0, 990]);
+		writeFileSync(join(home, "sessions", encodeURIComponent("discord/dm/2")), "not a directory");
+		// A directory whose name does not decode, holding a session that would count if it were read.
+		const broken = join(home, "sessions", "discord%2Fdm%ZZ", "e1");
+		mkdirSync(broken, { recursive: true });
+		writeFileSync(join(broken, "2026-12-05T02-00-00-000Z_abc.jsonl"), `${assistant(1000, 0, 0, "a")}\n`);
+
+		const samples = readSessions(home, 7, NOW);
+		expect(samples).toHaveLength(1);
+		const row = sessionTable(samples, 7)
+			.split("\n")
+			.find((l) => l.startsWith("| Discord 대화"));
+		expect(row?.split("|")[2]?.trim()).toBe("1");
+	});
+
 	test("a session without a model call yields no sample and file names give start times", () => {
 		expect(sampleOfRecords("모니터", [user("hi"), "not json"], 0)).toBeUndefined();
 		expect(startOfFile("2026-12-06T13-38-23-686Z_x.jsonl")).toBe(Date.UTC(2026, 11, 6, 13, 38, 23, 686));
