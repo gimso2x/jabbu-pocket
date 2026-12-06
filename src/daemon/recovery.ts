@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { cutCodePointSafe } from "../channel/text";
 import { type DriverFactory, openOriginSession, sessionToResume } from "../core/mailbox";
 import { settleDeadProcessRows } from "../core/mailbox-sending";
+import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
 import { COMMAND_OP_REF, CONTINUE_ID_PREFIX, isTurnPromptFor, promptTextOf } from "../core/types";
 import { isClosedLaneQuestion } from "../lanes/trigger";
 import type { Logger } from "../log";
@@ -240,13 +241,14 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 				if (parts === undefined && resumed !== undefined) {
 					const id = `${CONTINUE_ID_PREFIX}${lead.platformMessageId}`;
 					const locks = [...new Set(deps.lockRepos?.(originKey) ?? [])].map(indexLockOf).filter(existsSync);
+					const auto = lead.injected && lead.textRef.trimStart().startsWith(AUTO_FOLLOWUP_PREFIX);
 					store.recordContinuation({
 						originKey,
 						opRef,
 						threadRef: lead.threadRef,
 						notice: CONTINUE_NOTICE,
 						platformMessageId: id,
-						textRef: continuePrompt(resumed.approval, locks),
+						textRef: `${auto ? `${AUTO_FOLLOWUP_PREFIX}] ` : ""}${continuePrompt(resumed.approval, locks)}`,
 						peerUserId: lead.peerUserId,
 						injected: lead.injected,
 					});

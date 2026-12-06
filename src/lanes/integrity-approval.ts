@@ -142,6 +142,13 @@ export async function holdUnanswered(
 	);
 }
 
+/**
+ * An expired card holds the lane even if the worker claimed again while it waited (the owner was asked and did not
+ * answer; a re-claim does not change that, I28) — as long as the lane still waits on a claim (the owner did not step in).
+ */
+export const unansweredStands = (verdict: string, current: LaneRow | undefined): boolean =>
+	verdict === "timeout" && current?.status === "done-claimed";
+
 /** What the owner's `계속` hands the worker back: the fix list of the latest unanswered hold, else a fixed line. */
 export function unansweredRemedies(lane: LaneRow): string[] {
 	const detail = lane.history.findLast((e) => e.event === "integrity_unanswered")?.detail;
