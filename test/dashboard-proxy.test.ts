@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { proxyPaneGet } from "../src/dashboard/proxy";
+import { within } from "./helpers/within";
 
 /** How long any awaited proxy answer may take before the test fails (a bound, not a sleep). */
 const WAIT_MS = 5_000;
@@ -23,13 +24,8 @@ function serve(respond: (req: Request) => Response | Promise<Response>): string 
 	return `http://127.0.0.1:${server.port}`;
 }
 
-/** Resolves with `value` or throws after WAIT_MS. */
-function bounded<T>(promise: Promise<T>, what: string): Promise<T> {
-	return Promise.race([
-		promise,
-		new Promise<T>((_resolve, reject) => setTimeout(() => reject(new Error(`timed out waiting for ${what}`)), WAIT_MS)),
-	]);
-}
+/** Resolves with `promise` or throws after WAIT_MS. */
+const bounded = <T>(promise: Promise<T>, what: string): Promise<T> => within(promise, WAIT_MS, what);
 
 describe("proxyPaneGet", () => {
 	test("a 2xx body passes through masked", async () => {

@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { countsTowardDeadLetter } from "../src/channel/backfill";
 import { DeliveryPump } from "../src/channel/pump";
@@ -13,6 +12,7 @@ import { IDLE_HOST_LOAD } from "../src/ops/host-resources";
 import { ROOMY_STATFS } from "../src/ops/test-host-hooks";
 import { redact } from "../src/redact";
 import { classifyStorageError, formatLedgerErrorDetail, isTransientStorageError } from "../src/store/sqlite-error";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 const tempDirs: string[] = [];
 
@@ -22,11 +22,7 @@ afterEach(() => {
 	}
 });
 
-function makeTempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
+const makeTempDir = (prefix: string): string => trackedTempDir(tempDirs, prefix);
 
 describe("classifyStorageError", () => {
 	test("classifies all 6 buckets from structured codes", () => {

@@ -5,14 +5,15 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DiscordChannel } from "../src/discord/channel";
-import type { DiscordTransport, EditMessageArgs } from "../src/discord/transport";
+import type { DiscordTransport } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import { ApprovalBroker, type ApprovalStore, type ApprovalTimers, RESTART_CUT_CARD_TEXT } from "../src/safety/approval";
 import { openStore, type Store } from "../src/store/db";
+import { CardTransport, ManualTimers } from "./helpers/approval-timers";
 import { hasButtons, OWNER, OWNER_DM } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
-import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
+import type { FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
 
 let dir: string;
 let store: Store;
@@ -28,31 +29,6 @@ afterEach(() => {
 	store.close();
 	rmSync(dir, { recursive: true, force: true });
 });
-
-/** Resolves `shown` with the card ts once its buttons go up; resettable between cards. */
-class CardTransport extends FakeDiscordTransport {
-	shown = Promise.withResolvers<string>();
-	override async editMessage(args: EditMessageArgs): Promise<void> {
-		await super.editMessage(args);
-		if (args.components !== undefined && hasButtons(args.components)) this.shown.resolve(args.messageId);
-	}
-}
-
-class ManualTimers implements ApprovalTimers {
-	readonly callbacks = new Map<number, () => void>();
-	#next = 1;
-	set(fn: () => void): unknown {
-		const id = this.#next++;
-		this.callbacks.set(id, fn);
-		return id;
-	}
-	clear(handle: unknown): void {
-		this.callbacks.delete(handle as number);
-	}
-	fireAll(): void {
-		for (const fn of [...this.callbacks.values()]) fn();
-	}
-}
 
 const THREAD = "9001";
 const origin = { originKey: `discord/dm/${OWNER_DM}`, channel: OWNER_DM, threadTs: THREAD };

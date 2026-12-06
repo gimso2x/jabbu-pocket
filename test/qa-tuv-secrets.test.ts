@@ -1,7 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createDispatchAudit } from "../src/dispatch/audit";
 import { herdrSshArgv, type ProcessRunner, type RunProcessResult } from "../src/dispatch/omp";
@@ -20,6 +19,7 @@ import type { TaskRow } from "../src/tasks/ledger";
 import { buildAgentQuestionCard, buildReachedCard, formatReadFailureNotice, unmetLines } from "../src/tasks/notify";
 import { assertCheckPlacement, parseChecks, parseSignal } from "../src/tasks/signals";
 import { oneLine } from "../src/wiki/notes";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 // QA qa-t·u·v secret leaks: masking must see the whole text before any cut or
 // line split. Every token's body is made of BODY, so a result holding any part of a token holds BODY.
@@ -80,11 +80,7 @@ const row = (over: Partial<TaskRow> = {}): TaskRow => ({
 });
 
 const roots: string[] = [];
-const tempDir = (prefix: string): string => {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	roots.push(dir);
-	return dir;
-};
+const tempDir = (prefix: string): string => trackedTempDir(roots, prefix);
 afterAll(() => {
 	for (const dir of roots) rmSync(dir, { recursive: true, force: true });
 });

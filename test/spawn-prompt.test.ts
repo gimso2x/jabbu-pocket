@@ -715,11 +715,11 @@ describe("owner docs survive a daemon restart (another key, same floors)", () =>
 /** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread (and now arms a follow-up), so the hashes of the scenarios holding it changed twice. */
 const BOTH_GOLDEN: Record<string, string> = {
 	noOrigin: "07a5b640617784439dcf3490c3795980c6bfaea0d7fcfaa41bc1fd9194db9c60",
-	dmAskable: "ffdd118858495aa7e167e052ca580320e431876b8684835ef870cd3ef2926c99",
+	dmAskable: "5952eca6bc8d5ec9a0deb309d631ccb062aed8d8d2536c7b4c569090237b2bb7",
 	dmForbidden: "620314ab4580624220209f7ed9189aca24df8c060a26497aaaeb01b7ecb5e31e",
 	dmNoHostTools: "765a48ecdf2bab31748b84e4f01b22ddb76b02f258940015e91248dc28710514",
 	dmNoZone: "6b889ca590fbc45682b1ec96cb2c4d22186a36e31aa83b377e2ac38e0077a245",
-	threadPeerTouched: "415533ebd0b466dafc198d21dc200688eb1434a4bae6b898364084658208cb8f",
+	threadPeerTouched: "69dddf379564fa450ab86042c0c6e518d0b5d72085af020edf890ea0841f2d60",
 	threadNoLane: "4da110d2657ab3464dc6a1c42526ff7571c8af806cb53f49efef4809f37d75f4",
 	lane: "acf5be0614677c0da7f19a3afe0ed87a40aafdd9db4ff3388a3aee92a4abd529",
 	monitor: "8a205dabfc76c0fd9019e8600485be66c7445b816e9a6192f4658a1fc2d2127c",

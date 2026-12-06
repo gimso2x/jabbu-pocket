@@ -2144,7 +2144,7 @@ describe("inline reply channels (channels.discord.inlineReplyChannels)", () => {
 	test("workflow slash command in an inline channel opens a thread automatically while file paths stay inline", async () => {
 		await adapter(inlineOptions());
 		const workflow = message(`<@${BOT}> /superstack moonshot 보고서 참고`);
-		const filePath = message(`<@${BOT}> /home/ubuntu/file.ts 이거 봐줘`);
+		const filePath = message(`<@${BOT}> /home/user/file.ts 이거 봐줘`);
 		await transport.emitMessage(workflow);
 		await transport.emitMessage(filePath);
 		expect(calls("startThread").map((c) => c.messageId)).toEqual([workflow.id]);
@@ -2174,7 +2174,7 @@ describe("inline reply channels (channels.discord.inlineReplyChannels)", () => {
 		const made = await adapter({
 			...inlineOptions(),
 			deliveries: source,
-			peerBots: [{ userId: PEER, name: "서팍" }],
+			peerBots: [{ userId: PEER, name: "봇" }],
 		});
 		const root = message(`<@${BOT}> 업그레이드 계획 세워줘`);
 		await transport.emitMessage(root);

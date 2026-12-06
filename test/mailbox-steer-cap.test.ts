@@ -14,19 +14,10 @@ import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
+import { FakeClock } from "./helpers/fake-clock";
 
 const ORIGIN = "discord/dm/200000000000000021";
 const PEER = "100000000000000077";
-
-class FakeClock {
-	t = 1_000_000;
-	now(): number {
-		return this.t;
-	}
-	advance(ms: number): void {
-		this.t += ms;
-	}
-}
 
 let dir: string;
 let clock: FakeClock;

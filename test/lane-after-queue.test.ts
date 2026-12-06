@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { ChannelPort, OutboundMessage } from "../src/channel/port";
 import type { JabbuConfig } from "../src/config";
@@ -19,7 +18,7 @@ import { CHANNEL, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from
 import { registryOf } from "./helpers/channels";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
 import { daemonTestOptions } from "./helpers/disk";
-import { git, makeRepo } from "./helpers/git-fixtures";
+import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
 // Lane start reservations: `jabbu_work_start` with `after` stores the arguments, the
@@ -273,13 +272,6 @@ describe("reservations over the lane manager", () => {
 	});
 
 	describe("outside merges", () => {
-		const commitIn = (dir: string, file: string): string => {
-			writeFileSync(join(dir, file), `${file}\n`);
-			git(dir, "add", "--", file);
-			git(dir, "commit", "-q", "-m", `add ${file}`);
-			return git(dir, "rev-parse", "HEAD");
-		};
-
 		test("a not-done prerequisite merged into the base branch outside the lane closes landed and releases the reservation", async () => {
 			const started = await h.manager.start({ title: "outside", cwd: repo, channel: CHANNEL, acceptance: [CHECK_A] });
 			await h.settle();

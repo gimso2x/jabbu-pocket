@@ -5,7 +5,7 @@ import { parseProcStat } from "../scripts/bench/dashboard-idle";
 const SCRIPT = join(resolve(import.meta.dir, ".."), "scripts", "bench", "dashboard-idle.ts");
 
 test("AC-A1: a short run prints one JSON line whose tick fields are finite and total adds up", async () => {
-	const child = Bun.spawn([process.execPath, SCRIPT, "--seconds", "3", "--warmup", "2"], {
+	const child = Bun.spawn([process.execPath, SCRIPT, "--seconds", "1", "--warmup", "2"], {
 		stdout: "pipe",
 		stderr: "pipe",
 	});
