@@ -16,7 +16,7 @@ import {
 	renderUsage,
 	summarizeSessionFiles,
 	type UsageTotals,
-} from "../src/ops/usage";
+} from "../src/turn/usage";
 
 let dir: string;
 

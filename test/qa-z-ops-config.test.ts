@@ -20,7 +20,7 @@ import { acquireLock, LockHeldError } from "../src/daemon/lock";
 import { takeRestartMarker, writeRestartMarker } from "../src/daemon/restart-notice";
 import { freezePath, readFreeze, writeFreeze } from "../src/ops/freeze";
 import { collectGates, GATE_NAMES } from "../src/ops/gates";
-import { turnCapWarnText, usd } from "../src/ops/turn-cap";
+import { turnCapWarnText, usd } from "../src/turn/turn-cap";
 import { makeRepo } from "./helpers/git-fixtures";
 
 // qa-z ops/config fixes: config validation items.

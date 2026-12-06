@@ -1,8 +1,8 @@
 // `omp -p --mode json` 한 번의 실행: 이벤트 줄에서 최종 답과 모델 호출 비용(`usage.cost.total`)을 읽는다(`!council`의 비용 집계용).
 
 import { withOmpProfile } from "../omp/env";
-import { messageCost } from "../ops/turn-cap";
 import { redactThenClip } from "../redact";
+import { messageCost } from "../turn/turn-cap";
 import { dispatchEnv, type OmpPrintOptions, type OmpPrintResult, ompPrintArgs, realProcessRunner } from "./omp";
 
 /** json 이벤트 스트림은 답이 여러 번 되풀이되므로 일반 stdout 상한보다 넉넉히 모은다. */

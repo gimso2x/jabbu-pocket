@@ -1400,7 +1400,7 @@ export class Store {
 		}
 	}
 
-	// ---- daily cost ledger (`costCap`, src/ops/cost-cap.ts) ----
+	// ---- daily cost ledger (`costCap`, src/turn/cost-cap.ts) ----
 
 	/** Adds one finished turn's priced cost to the day's row of its origin (`day` keyed in the bot's zone). */
 	addDailyUsage(input: DailyUsageInput): void {

@@ -1,6 +1,6 @@
 import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
-import { writeFileAtomic } from "./ops/atomic-write";
+import { writeFileAtomic } from "./atomic-write";
 
 /**
  * Host-wide serialisation of the full test run (`scripts/heavy-run`). The lock is `flock(1)` on one fixed file; the

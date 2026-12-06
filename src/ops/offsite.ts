@@ -1,8 +1,8 @@
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import { isOffsiteDir, OFFSITE_SSH } from "../config";
 import { dispatchEnv, type ProcessRunner, type RunProcessResult, realProcessRunner } from "../dispatch/omp";
-import { PRIVATE_DURABLE, writeFileAtomic } from "./atomic-write";
 import {
 	BACKUP_FILE_PATTERN,
 	BUNDLE_FILE_PATTERN,

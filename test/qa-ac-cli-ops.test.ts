@@ -21,10 +21,10 @@ import { START_HERDR_TIMEOUT_MS } from "../src/dispatch/omp";
 import { checkOmpRuntimeSync } from "../src/omp/runtime-check";
 import { freezePath, writeFreeze } from "../src/ops/freeze";
 import { gcSessions } from "../src/ops/gc";
-import { gcLedger } from "../src/ops/gc-ledger";
 import { runRestore } from "../src/ops/restore";
 import { jabbuCli, PINNED_OWNER_DOCS_FILE, pinPrefix } from "../src/safety/prompt";
 import { countIncident, incidentSignature } from "../src/store/incidents";
+import { gcLedger } from "../src/turn/gc-ledger";
 import { makeHome } from "./helpers/bot-home";
 
 const isRoot = process.getuid?.() === 0;

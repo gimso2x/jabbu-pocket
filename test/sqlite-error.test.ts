@@ -9,10 +9,10 @@ import type { DeliveryItem, DeliverySource } from "../src/channel/types";
 import { readStatusFromDb } from "../src/daemon/status";
 import { createLogger } from "../src/log";
 import { collectGates } from "../src/ops/gates";
-import { IDLE_HOST_LOAD } from "../src/ops/host-resources";
 import { ROOMY_STATFS } from "../src/ops/test-host-hooks";
 import { redact } from "../src/redact";
 import { classifyStorageError, formatLedgerErrorDetail, isTransientStorageError } from "../src/store/sqlite-error";
+import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 
 const tempDirs: string[] = [];
 

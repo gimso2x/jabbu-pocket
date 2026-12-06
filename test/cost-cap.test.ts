@@ -9,11 +9,11 @@ import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
 import { OmpDriverError, type OmpEvent, type OmpTurnUsage } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
-import { EntryNotFoundError, sessionWindowCost, subAgentWindowCost } from "../src/ops/cost-cap";
-import { mainModelUsageCost } from "../src/ops/main-model-usage";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
 import { localDay } from "../src/time";
+import { EntryNotFoundError, sessionWindowCost, subAgentWindowCost } from "../src/turn/cost-cap";
+import { mainModelUsageCost } from "../src/turn/main-model-usage";
 
 const ORIGIN = "discord/dm/200000000000000009";
 

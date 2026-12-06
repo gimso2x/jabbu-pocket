@@ -1,6 +1,6 @@
 import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { PRIVATE_DURABLE, writeFileAtomic } from "../ops/atomic-write";
+import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 
 /**
  * Restart notices around a drain restart: conversations that were active when the drain

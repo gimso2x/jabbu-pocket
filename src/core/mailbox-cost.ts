@@ -1,6 +1,6 @@
-import { subAgentWindowCost } from "../ops/cost-cap";
-import { mainModelUsageCost } from "../ops/main-model-usage";
-import { TURN_STOP_RATIO, turnCapStopReason, turnCapWarnText } from "../ops/turn-cap";
+import { subAgentWindowCost } from "../turn/cost-cap";
+import { mainModelUsageCost } from "../turn/main-model-usage";
+import { TURN_STOP_RATIO, turnCapStopReason, turnCapWarnText } from "../turn/turn-cap";
 
 /** Injected so tests use `FakeOmpDriver`; production builds an `RpcOmpDriver` for (origin, sessionDir). */
 import type { ActiveTurn, MailboxHost } from "./mailbox-types";

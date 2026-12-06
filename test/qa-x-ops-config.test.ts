@@ -11,7 +11,7 @@ import type { ProcessRunner } from "../src/dispatch/omp";
 import { checkOmpRuntimeSync } from "../src/omp/runtime-check";
 import { writeFreeze } from "../src/ops/freeze";
 import { collectGates, ORIGIN_SILENT_MS } from "../src/ops/gates";
-import { IDLE_HOST_LOAD } from "../src/ops/host-resources";
+import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { makeRepo } from "./helpers/git-fixtures";
 
 let home: string;

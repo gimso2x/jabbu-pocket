@@ -10,10 +10,10 @@ import { briefCommand } from "../src/cli/brief";
 import { morningBriefOf, parseBriefSince } from "../src/config-morning-brief";
 import { ConfigError } from "../src/config-validate";
 import { STAMP_FILE } from "../src/ops/backup";
-import { IDLE_HOST_LOAD } from "../src/ops/host-resources";
 import { ROOMY_STATFS } from "../src/ops/test-host-hooks";
 import { redact } from "../src/redact";
 import { Store } from "../src/store/db";
+import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 
 const HOUR = 3_600_000;
 const GATE_DEPS = { statfs: ROOMY_STATFS, hostLoad: IDLE_HOST_LOAD };

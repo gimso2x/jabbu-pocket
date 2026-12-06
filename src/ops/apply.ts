@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import type { DrainWaitResult } from "../cli/drain";
 import { type CodeRollbackMode, defaultHomeDir } from "../config";
 import { parseChatOrigin } from "../core/origin-key";
@@ -10,7 +11,6 @@ import type { SweepHeartbeat } from "../daemon/heartbeat";
 import { IpcNoResponse } from "../daemon/ipc";
 import { currentBootId } from "../daemon/lock";
 import { RESTART_CUT_FILE } from "../daemon/recovery";
-import { PRIVATE_DURABLE, writeFileAtomic } from "./atomic-write";
 import { type BackupResult, backupStamp } from "./backup";
 
 /** The backup step made `file` but could not use it; apply records the file in the receipt before failing. */

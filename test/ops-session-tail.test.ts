@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readSessionTailLines, readSessionTailLinesSync } from "../src/ops/session-tail";
+import { readSessionTailLines, readSessionTailLinesSync } from "../src/turn/session-tail";
 
 let tmpDir: string;
 
