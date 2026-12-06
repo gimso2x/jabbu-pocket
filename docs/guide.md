@@ -1131,7 +1131,7 @@ bun src/main.ts monitors add --json '{"name":"밤 평가","trigger":{"kind":"cro
 
 ```sh
 bun run test                               # 단위 테스트(scripts/heavy-run으로 호스트당 한 번에 하나)
-bun run check                              # biome + tsc + test-sleeps + check-loc + check-layers + tla-covered
+bun run check                              # biome + tsc + test-sleeps + check-loc + check-layers + check-patterns + tla-covered + prompt-size + check-doc-drift
 JABBU_E2E_OMP=1 bun test                  # 실제 omp를 띄우는 E2E 포함(모델 비용 발생)
 bun run test:omp-mock                      # 진짜 omp와 가짜 모델로 RPC E2E(토큰 비용 없음)
 bun run smoke-omp                          # omp 업그레이드 뒤 RPC 계약·채팅 명령 확인(모델 비용 발생)

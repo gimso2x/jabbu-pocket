@@ -3,8 +3,8 @@ import { TASK_RISKS, type TaskRisk } from "./docs";
 /**
  * The protected zones of docs/architecture.md §4 as path globs, with the lowest risk class a change touching them may
  * carry. A lane whose claim changes one is raised to that class at its close (`checkLaneScope`); a [TASK] registered
- * below it is not merged unasked (`pathFloorBlockers`). The files the mailbox TLA+ model covers
- * (`scripts/tla-covered.ts` `COVERED`) are in the list too — test/protected-paths.test.ts keeps them in step.
+ * below it is not merged unasked (`pathFloorBlockers`). The files the mailbox and landing TLA+ models
+ * cover (`scripts/tla-covered.ts` `COVERED`, `LAND_COVERED`) are in the list too — test/protected-paths.test.ts keeps them in step.
  */
 const ZONES: ReadonlyArray<{ floor: TaskRisk; globs: readonly string[] }> = [
 	// Security boundaries: the leak check and the web login are never merged unasked.
@@ -39,6 +39,11 @@ const ZONES: ReadonlyArray<{ floor: TaskRisk; globs: readonly string[] }> = [
 			"src/omp/driver.ts",
 			"src/redact.ts",
 			"src/safety/**",
+			"src/lanes/pr-land.ts",
+			"src/lanes/pr-land-steps.ts",
+			"src/lanes/land.ts",
+			"src/tasks/pr-land-task.ts",
+			"src/tasks/base-rewrite.ts",
 			"spec/tla/**",
 			"scripts/tla-covered.ts",
 			"src/tasks/protected-paths.ts",
