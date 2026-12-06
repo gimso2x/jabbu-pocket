@@ -5,6 +5,7 @@ import type { DispatchPoolInfo } from "./pool-nodes";
 import type { DashboardSnapshot, Section } from "./snapshot";
 import { esc } from "./text";
 import type { UsageLimitsInfo } from "./usage-limits";
+import type { UsageRow } from "./usage-limits-agy";
 
 /**
  * Self-contained P0 dashboard renderers shipped into `SCRIPT` (`html.ts`) beside `renderDashboardMain`.
@@ -170,6 +171,25 @@ export function renderQuotaGrid(usage: Section<UsageLimitsInfo>, clock: number):
 		return `<div class="quota-row is-${tone}"><span class="quota-name">${esc(label)}</span><span class="meter" role="img" aria-label="${esc(label)} ${pct}%"><i style="width:${pct}%"></i></span><b class="quota-pct">${pct}%</b><span class="quota-reset">${esc(left)}</span></div>`;
 	};
 
+	const quotaBody = (
+		rows: { row: UsageRow; group: string }[],
+		floor: "ok" | "danger",
+	): { worst: "ok" | "warn" | "danger"; dotTone: string; body: string } => {
+		let worst: "ok" | "warn" | "danger" = floor;
+		for (const { row } of rows) {
+			const t = usageLevel(row.remainingPct);
+			if (t === "danger" || (t === "warn" && worst === "ok")) worst = t;
+		}
+		const dotTone = worst === "danger" ? "is-danger" : worst === "warn" ? "is-warning" : "is-success";
+		const body = rows
+			.map(({ row, group }) => {
+				const win = row.window === "5h" ? "5시간" : row.window === "weekly" ? "주간" : row.windowLabel;
+				return rowHtml(group === "" ? win : `${group} ${win}`, row.remainingPct, row.resetsAt);
+			})
+			.join("");
+		return { worst, dotTone, body };
+	};
+
 	const cards: string[] = [];
 	for (const source of usage.sources) {
 		const accts = source.accounts;
@@ -187,18 +207,7 @@ export function renderQuotaGrid(usage: Section<UsageLimitsInfo>, clock: number):
 					continue;
 				}
 				const rows = sortRows(acct.rows, source.name);
-				let worst: "ok" | "warn" | "danger" = blkLeft !== "" ? "danger" : "ok";
-				for (const { row } of rows) {
-					const t = usageLevel(row.remainingPct);
-					if (t === "danger" || (t === "warn" && worst === "ok")) worst = t;
-				}
-				const dotTone = worst === "danger" ? "is-danger" : worst === "warn" ? "is-warning" : "is-success";
-				const body = rows
-					.map(({ row, group }) => {
-						const win = row.window === "5h" ? "5시간" : row.window === "weekly" ? "주간" : row.windowLabel;
-						return rowHtml(group === "" ? win : `${group} ${win}`, row.remainingPct, row.resetsAt);
-					})
-					.join("");
+				const { worst, dotTone, body } = quotaBody(rows, blkLeft !== "" ? "danger" : "ok");
 				cards.push(
 					`<div class="quota-card is-${worst}" data-quota-account="${esc(acct.name)}"><div class="quota-head"><i class="dot ${dotTone}" aria-hidden="true"></i><b>${esc(acct.name)}</b><span class="quota-tag">AGY</span>${pills}</div>${body}</div>`,
 				);
@@ -212,18 +221,7 @@ export function renderQuotaGrid(usage: Section<UsageLimitsInfo>, clock: number):
 			continue;
 		}
 		const rows = sortRows(source.rows, source.name);
-		let worst: "ok" | "warn" | "danger" = "ok";
-		for (const { row } of rows) {
-			const t = usageLevel(row.remainingPct);
-			if (t === "danger" || (t === "warn" && worst === "ok")) worst = t;
-		}
-		const dotTone = worst === "danger" ? "is-danger" : worst === "warn" ? "is-warning" : "is-success";
-		const body = rows
-			.map(({ row, group }) => {
-				const win = row.window === "5h" ? "5시간" : row.window === "weekly" ? "주간" : row.windowLabel;
-				return rowHtml(group === "" ? win : `${group} ${win}`, row.remainingPct, row.resetsAt);
-			})
-			.join("");
+		const { worst, dotTone, body } = quotaBody(rows, "ok");
 		cards.push(
 			`<div class="quota-card is-${worst}" data-quota-source="${esc(source.name)}"><div class="quota-head"><i class="dot ${dotTone}" aria-hidden="true"></i><b>${esc(source.name)}</b>${source.account ? `<span class="quota-tag">${esc(source.account)}</span>` : ""}</div>${body}</div>`,
 		);
