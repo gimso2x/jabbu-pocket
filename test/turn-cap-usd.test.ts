@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { usd } from "../src/ops/turn-cap";
+import { usd } from "../src/turn/turn-cap";
 
 // Tiny positive amounts below 1e-6 rendered as "$0." (toFixed(6) then trailing-zero strip) (a268).
 test("usd renders tiny sub-cent amounts without a bare $0.", () => {

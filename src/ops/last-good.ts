@@ -3,8 +3,8 @@
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import { loadConfig } from "../config";
-import { PRIVATE_DURABLE, writeFileAtomic } from "./atomic-write";
 
 /**
  * Whether `bytes` load as a config: checked from a temp home (token files are not copied, so they are not

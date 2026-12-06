@@ -79,6 +79,26 @@ const loader = () => import("../flow/i");
 		]);
 	});
 
+	test("core가 ops를 import하면 걸린다", () => {
+		const dir = makeTempRepo();
+		mkdirSync(path.join(dir, "src", "core"), { recursive: true });
+		mkdirSync(path.join(dir, "src", "ops"), { recursive: true });
+		writeFileSync(path.join(dir, "src", "ops", "o.ts"), "export const o = 1;\n");
+		writeFileSync(path.join(dir, "src", "core", "c.ts"), 'import { o } from "../ops/o";\nexport { o };\n');
+
+		expect(scanLayerIssues(dir)).toEqual({ hard: [], edges: ["src/core/c.ts -> src/ops/o"] });
+	});
+
+	test("turn이 ops를 import하면 걸린다", () => {
+		const dir = makeTempRepo();
+		mkdirSync(path.join(dir, "src", "turn"), { recursive: true });
+		mkdirSync(path.join(dir, "src", "ops"), { recursive: true });
+		writeFileSync(path.join(dir, "src", "ops", "o.ts"), "export const o = 1;\n");
+		writeFileSync(path.join(dir, "src", "turn", "t.ts"), 'import { o } from "../ops/o";\nexport { o };\n');
+
+		expect(scanLayerIssues(dir)).toEqual({ hard: [], edges: ["src/turn/t.ts -> src/ops/o"] });
+	});
+
 	test("기준선 하향은 여전히 존재하는 항목만 남기고 --update가 파일에 기록한다", () => {
 		expect(
 			lowerLayerBaseline(["src/a.ts -> src/b", "src/c.ts -> src/d"], ["src/gone.ts -> src/x", "src/a.ts -> src/b"]),

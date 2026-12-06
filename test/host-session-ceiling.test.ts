@@ -3,9 +3,9 @@
 // 0 turns the gate off, and an unreadable process table warns instead of refusing.
 
 import { describe, expect, test } from "bun:test";
-import { IDLE_HOST_LOAD } from "../src/ops/host-resources";
-import { DEFAULT_HOST_SESSION_CEILING, ompRpcSessions, type ProcCmdlineReader } from "../src/ops/host-sessions";
-import { startCapacity } from "../src/ops/start-capacity";
+import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
+import { DEFAULT_HOST_SESSION_CEILING, ompRpcSessions, type ProcCmdlineReader } from "../src/turn/host-sessions";
+import { startCapacity } from "../src/turn/start-capacity";
 
 /** A fake /proc: two real omp RPC sessions (one direct, one bun-spawned) and five that must not count. */
 const HOST: readonly (readonly string[])[] = [

@@ -24,9 +24,9 @@ import {
 	SWEEP_STALLED_MS,
 } from "../src/ops/gates";
 import { HERDR_HEALTH_FILE, HERDR_HEALTH_STALE_MS, HerdrHealthProbe, readHerdrHealth } from "../src/ops/herdr-health";
-import { IDLE_HOST_LOAD } from "../src/ops/host-resources";
 import { ROOMY_STATFS, testHostLoad, testStatfs } from "../src/ops/test-host-hooks";
 import { localDay } from "../src/time";
+import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { gateOf, seedLedger, writeStampAt } from "./helpers/gates-ledger";
 
 let home: string;

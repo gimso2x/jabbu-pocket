@@ -7,7 +7,7 @@ import { readStatusFromDb } from "../src/daemon/status";
 import { renderStatusText } from "../src/daemon/status-render";
 import { checkOmpRuntime } from "../src/omp/runtime-check";
 import { listsBefore, newestSessionFile } from "../src/omp/session-heal";
-import { IDLE_HOST_LOAD } from "../src/ops/host-resources";
+import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { ROOMY_STATFS } from "./helpers/disk";
 
 const root = mkdtempSync(join(tmpdir(), "jabbu-qa50b-lane-l-"));

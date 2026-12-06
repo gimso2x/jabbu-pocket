@@ -14,7 +14,13 @@ import {
 } from "../omp/driver";
 import { TAIL_WAIT_END_EVENT, TAIL_WAIT_START_EVENT } from "../omp/rpc-driver";
 import { type HealedSessionModel, healSessionModelFile, newestSessionFile } from "../omp/session-heal";
-import { childRestartCause, type SpawnSnapshot, spawnSnapshot } from "../ops/cache-miss-cause";
+import { byteLength, redact } from "../redact";
+import { injectTargetBlocks } from "../safety/inject-target";
+import { injectionWarning, scanForInjection } from "../safety/injection";
+import { peerTouchedTurnNotice } from "../safety/prompt";
+import type { InboundRow } from "../store/db-rows";
+import { typicalTurnDuration } from "../store/turn-duration";
+import { childRestartCause, type SpawnSnapshot, spawnSnapshot } from "../turn/cache-miss-cause";
 import {
 	CACHE_MISS_NOTIFY_MS,
 	CACHE_MISS_NOTIFY_TOKENS,
@@ -22,15 +28,9 @@ import {
 	type CacheCall,
 	CacheMonitor,
 	cacheCallOf,
-} from "../ops/cache-monitor";
-import { COST_CAP_STOP_PREFIX, messageCost } from "../ops/turn-cap";
-import { captureHeads, changedHeadRows, dropTurnHeads, saveTurnHeads } from "../ops/turn-heads";
-import { byteLength, redact } from "../redact";
-import { injectTargetBlocks } from "../safety/inject-target";
-import { injectionWarning, scanForInjection } from "../safety/injection";
-import { peerTouchedTurnNotice } from "../safety/prompt";
-import type { InboundRow } from "../store/db-rows";
-import { typicalTurnDuration } from "../store/turn-duration";
+} from "../turn/cache-monitor";
+import { COST_CAP_STOP_PREFIX, messageCost } from "../turn/turn-cap";
+import { captureHeads, changedHeadRows, dropTurnHeads, saveTurnHeads } from "../turn/turn-heads";
 import { classifyFailure } from "./failure-kind";
 import { type IdleKeepDeps, IdleKeeper, type IdleSweepContext } from "./idle-keep";
 import { newActiveTurn, turnSettledInfo } from "./mailbox-active-turn";

@@ -11,9 +11,9 @@ import { createLogger } from "../src/log";
 import { type MonitorLedger, monitorOrigin, openMonitorLedger } from "../src/monitors/ledger";
 import { buildMonitorTools } from "../src/monitors/tools";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
-import { IDLE_HOST_LOAD } from "../src/ops/host-resources";
 import { redact } from "../src/redact";
 import { buildFloorsPrompt } from "../src/safety/prompt";
+import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import {
 	CHANNEL,
 	discordBinding,

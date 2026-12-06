@@ -112,9 +112,11 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | `src/store/` | 장부: 스키마, 상태 전이, 행 읽기·쓰기 | `db.ts`, `transitions.ts`, `schema-version.ts` |
 | `src/safety/` | 승인·질문 카드, 호스트 도구, 비밀 색인, 인젝션 경고, 바닥글, 업로드 금지 경로 | `approval.ts`, `host-tools.ts`, `forbidden-paths.ts`, `prompt.ts` |
 | `src/redact.ts` | 비밀 마스킹(로그·DB·전송 전부) | — |
+| `src/atomic-write.ts` | 상태 파일의 임시 파일+rename 쓰기(기반) | — |
 | `src/tasks/`, `src/lanes/`, `src/dispatch/`, `src/flow/` | 작업 위임: `[TASK]` 상태 문서·스윕·착지, 작업 레인(worktree·PR 착지), `jabbu_dispatch`, 원격 호스트 위임, `!council` 협의 | `sweeper.ts`, `manager.ts`, `tool.ts`, `host-picker.ts`, `ssh-omp-runtime.ts`, `council.ts` |
 | `src/monitors/` | cron·at·script 트리거 모니터 | `scheduler.ts`, `spec.ts` |
-| `src/ops/` | apply·백업·복구·gc·건강 게이트·동결·비용 상한·동시 턴 상한·쿼터 게이트·캐시 감시·원자적 파일 쓰기 | `apply.ts`, `gates.ts`, `freeze.ts`, `provider-concurrency.ts`, `quota-gate.ts`, `cache-monitor.ts`, `atomic-write.ts` |
+| `src/turn/` | 턴마다 코어가 부르는 계산: 비용 상한·턴 상한·동시 턴 상한·캐시 감시·시작 여유·사용량 읽기·턴 머리 기록 | `cost-cap.ts`, `turn-cap.ts`, `provider-concurrency.ts`, `cache-monitor.ts`, `start-capacity.ts`, `usage.ts`, `turn-heads.ts` |
+| `src/ops/` | 운영 명령: apply·백업·복구·gc·건강 게이트·동결·쿼터 게이트 | `apply.ts`, `gates.ts`, `freeze.ts`, `quota-gate.ts` |
 | `src/dashboard/` | 루프백 전용 **읽기 전용** 현황판(`channels.web`을 켜면 인증된 웹 대화 라우트를 같이 올린다) | `server.ts`, `snapshot.ts` |
 | `src/web/` | 접근 토큰·CSRF 보호 뒤의 오너 전용 웹 대화 | `adapter.ts`, `auth.ts`, `routes.ts` |
 | `src/review/`, `src/wiki/` | 스킬 리뷰·개선 후보, 위키 노트 outbox | — |
@@ -132,27 +134,28 @@ import는 아래 그림의 아래쪽으로만 향한다. 위쪽이 필요하면 
 진입     main.ts · cli
 배선     daemon
 표면     discord · web · dashboard
-작업     monitors · dispatch · tasks · lanes · flow · review · wiki · onboarding · brief · eval
-코어     store · channel · omp · safety · core
-기반     src 바로 아래 파일(config · log · redact · time) · release
+작업     monitors · dispatch · tasks · lanes · flow · review · wiki · ops · onboarding · brief · eval
+코어     store · channel · omp · safety · core · turn
+기반     src 바로 아래 파일(config · log · redact · time · atomic-write) · release
    (dev는 어느 런타임 층도 import하지 않는다)
 ```
 
-`ops`는 이 그림에 자리가 없다. 지금 `ops`에는 세 가지가 섞여 있다: 코어 아래에서 쓰는 도구(원자적 파일 쓰기), 턴마다 코어가 부르는 계산(비용 상한·턴 상한·캐시 감시·동시 턴 상한), 운영 명령(apply·백업·복구·게이트). 그래서 `core`가 `ops`를 18번 import하고, `ops`도 `core`를 12번·`store`를 6번 import한다(import 문 수). 이 셋을 가르기 전에는 `ops`를 한 층으로 못 박지 않는다(§7).
+`ops`는 작업 줄에 둔다. 운영 명령(apply·백업·복구·게이트)만 남았고, 코어가 부르는 계산은 `turn`(코어 줄), 원자적 파일 쓰기는 `atomic-write`(기반 줄)로 갈랐다. `ops`가 위로 import하는 `daemon` 15·`cli` 1은 기준선에 있다.
 
 `src/dev/check-layers.ts`가 **막는** 것은 아래 표가 전부다. 이 표는 그 파일의 `FORBIDDEN_LAYERS`와 같아야 한다(게이트: `src/dev/check-doc-drift-skeleton.ts`). 표에 없는 방향에는 규칙이 없다.
 
 | 계층 | import하면 안 되는 계층 |
 | --- | --- |
-| `store` | `daemon` `dashboard` `lanes` `tasks` `cli` `dispatch` `flow` `monitors` `review` `wiki` |
-| `channel` | `daemon` `dashboard` `lanes` `tasks` `cli` `dispatch` `flow` `monitors` `review` `wiki` `discord` `web` |
-| `omp` | `daemon` `dashboard` `lanes` `tasks` `cli` `dispatch` `flow` `monitors` `review` `wiki` |
-| `core` | `daemon` `dashboard` `cli` `discord` `web` `lanes` `monitors` `tasks` |
+| `store` | `daemon` `dashboard` `lanes` `tasks` `cli` `dispatch` `flow` `monitors` `review` `wiki` `ops` |
+| `channel` | `daemon` `dashboard` `lanes` `tasks` `cli` `dispatch` `flow` `monitors` `review` `wiki` `discord` `web` `ops` |
+| `omp` | `daemon` `dashboard` `lanes` `tasks` `cli` `dispatch` `flow` `monitors` `review` `wiki` `ops` |
+| `core` | `daemon` `dashboard` `cli` `discord` `web` `lanes` `monitors` `tasks` `ops` |
+| `turn` | `daemon` `dashboard` `lanes` `tasks` `cli` `dispatch` `flow` `monitors` `review` `wiki` `discord` `web` `ops` |
 | `ops` | `daemon` `cli` |
-| `safety` | `daemon` `dashboard` `cli` `discord` |
+| `safety` | `daemon` `dashboard` `cli` `discord` `ops` |
 | `discord` | `web` `daemon` `dashboard` `cli` |
 | `web` | `discord` `cli` |
-| `dev` | `(root)` `channel` `cli` `core` `daemon` `dashboard` `discord` `dispatch` `flow` `lanes` `monitors` `omp` `ops` `release` `review` `safety` `store` `tasks` `web` `wiki` |
+| `dev` | `(root)` `channel` `cli` `core` `daemon` `dashboard` `discord` `dispatch` `flow` `lanes` `monitors` `omp` `ops` `release` `review` `safety` `store` `tasks` `turn` `web` `wiki` |
 
 같은 검사가 omp 패키지 import(I7)도 막는다. 표가 막는 역참조 가운데 이미 있던 39건은 `src/dev/layer-baseline.json`에 있고 줄어들기만 한다(건수는 §8의 `layer-baseline` 행이 센다. `core`→`lanes` 8, `core`→`monitors` 8, `ops`→`daemon` 15, `ops`→`cli` 1, 그 밖 7). 그림과 표의 차이는 §7에 적는다.
 
@@ -182,7 +185,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I18 | 동결(`jabbu-pocket freeze`)은 파일이 있으면 켜진 것이고 읽지 못해도 켜진 것으로 본다. 켜지면 자율 행(모니터·레인·`[TASK]`·피어, `[자동 후속]`으로 시작하는 끼워 넣은 글)·원격 위임·자동 착지가 멈추고, 오너의 대화 턴과 오너가 손으로 끼워 넣은 글은 계속 돈다. 멈춘 행은 pending으로 기다렸다가 동결이 풀리면 간다(I2) | `src/ops/freeze.ts`, `src/core/mailbox-types.ts`, `src/core/mailbox.ts`, `src/monitors/scheduler.ts`, `src/lanes/pr-land.ts` | `test/freeze.test.ts`, `test/recovery.test.ts`, `test/monitors-frozen-hold.test.ts` |
 | I19 | 자동 착지는 같은 변경을 기준 브랜치에 많아야 한 번 넣는다. 올린 커밋의 필수 검사가 초록일 때만, 그 커밋에만 머지한다. 착지를 시작할 때 기준이 앞서 있으면 워커에게 되돌려 보낸다(검사를 기다리는 동안 앞선 기준은 다시 보지 않는다, §6). 멈춘(`held`) 착지는 스스로 다시 시도하지 않는다. 보호 구역(§4)에 닿은 변경은 위험 하한을 올리고 내리지 않는다 | `src/lanes/pr-land.ts`, `src/tasks/pr-land-task.ts`, `src/tasks/protected-paths.ts` | TLA+ `LandAtMostOnce`·`NoMergeOnRedMain`·`HeldNotRetried`·`StaleBaseReworked`(앞의 네 문장), `test/lane-pr-land.test.ts`, `test/protected-paths.test.ts`(위험 하한) |
 | I20 | 모니터의 한 슬롯(모니터, 예정 시각)은 사건 하나가 된다. 틱이 겹치거나 커서가 되감겨도 두 번 깨우지 않는다 | `src/monitors/ledger.ts`, `src/monitors/scheduler.ts` | `test/monitors.test.ts` |
-| I21 | 상태 파일은 임시 파일에 쓴 뒤 rename으로 바꾸고, 쓰는 길에서 심볼릭 링크를 따라가지 않는다. 손으로 짠 tmp+rename은 새로 넣지 않는다 | `src/ops/atomic-write.ts` | `test/atomic-write.test.ts`, `src/dev/check-patterns.ts` |
+| I21 | 상태 파일은 임시 파일에 쓴 뒤 rename으로 바꾸고, 쓰는 길에서 심볼릭 링크를 따라가지 않는다. 손으로 짠 tmp+rename은 새로 넣지 않는다 | `src/atomic-write.ts` | `test/atomic-write.test.ts`, `src/dev/check-patterns.ts` |
 | I22 | 코드를 되돌릴 때 장부가 그 코드보다 새 스키마면, 다시 띄우기 전에 반영 직전 스냅샷으로 장부를 되돌린다. 못 되돌리면 띄우지 않고 복구 명령을 알린다 | `src/ops/apply-rollback-db.ts`, `src/ops/apply.ts`, `src/ops/restore-verify.ts` | `test/apply-rollback-db.test.ts`, `test/schema-version.test.ts` |
 | I23 | 마감·정지 판정(drain, 멈춘 턴, 게이트 평가, 동결 해제 유예)은 단조 시계로 잰다. 벽시계는 달력과 기록에만 쓴다 | `src/core/origin.ts`, `src/daemon/daemon-sweeps.ts`, `src/ops/gates.ts` | `test/gate-sweep-clock-jump.test.ts`, `test/heartbeat-clock.test.ts`. 새 코드가 벽시계로 마감을 재는 것을 막는 검사는 게이트 없음 |
 | I24 | 자식을 끝낼 때는 프로세스 그룹과, 미리 적어 둔 그룹 밖 자손까지 끝낸다. 시작 시각이 같은 pid에만 신호를 보낸다 | `src/core/terminate-tree.ts` | `test/terminate-tree.test.ts` |
@@ -220,7 +223,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | --- | --- | --- | --- |
 | 채널 어댑터 | `ChannelAdapter`(`src/channel/adapter.ts`)와 `ChannelPort`(`src/channel/port.ts`) 구현. 전달은 공용 펌프(`src/channel/pump.ts`)에 플랫폼별 보내기 함수만 넘긴다 | origin 키의 플랫폼(`src/core/origin-key.ts`), 테스트 전송 | 어댑터 안에서 장부 상태를 직접 바꾸기, 자기만의 재시도 루프. 범위 밖 플랫폼은 §10 |
 | 에이전트 드라이버 | `OmpSessionDriver`(`src/omp/driver.ts`) 구현, 팩토리(`src/daemon/bot-driver.ts`)에 연결 | 가짜 드라이버(`src/omp/fake-driver.ts`)와 같은 계약 시험 | 메일박스가 드라이버 종류를 알게 하기 |
-| 모델 공급자 | jabbu에는 공급자 코드가 없다. omp 설정으로 더한다. jabbu가 아는 것은 캐시 TTL(`src/ops/cache-monitor.ts`), 동시 턴 상한(`src/ops/provider-concurrency.ts`), 쿼터 게이트(`src/ops/quota-gate.ts`)뿐이다 | 그 세 곳의 공급자 이름 처리 | 공급자 API를 jabbu에서 직접 부르기 |
+| 모델 공급자 | jabbu에는 공급자 코드가 없다. omp 설정으로 더한다. jabbu가 아는 것은 캐시 TTL(`src/turn/cache-monitor.ts`), 동시 턴 상한(`src/turn/provider-concurrency.ts`), 쿼터 게이트(`src/ops/quota-gate.ts`)뿐이다 | 그 세 곳의 공급자 이름 처리 | 공급자 API를 jabbu에서 직접 부르기 |
 | 호스트 도구 | `HostToolDef`(`src/safety/host-tools.ts`)로 정의하고 `src/daemon/daemon-host-tools.ts`에서 대화 종류별로 고른다 | 피어가 건드린 대화의 축소 목록, 사용 설명서, §8 `host-tools` 예산 | 도구 설명에 바닥글과 같은 규칙을 다시 적기(I26), 승인 없이 밖으로 나가는 도구 |
 | 모니터 트리거 | `src/monitors/spec.ts`의 트리거 합집합, `src/monitors/scheduler.ts` | 슬롯 한 번(I20), 동결(I18) | 모델 없이 끝낼 수 있는 트리거에 턴 끼우기(I27) |
 | 채팅 명령 | `src/core/types.ts`(`COMMAND_TEXT`·`parseCommand`), `src/core/mailbox-commands.ts` | 사용 설명서 명령 표, §8 `chat-commands` 예산 | 피어 봇의 글을 명령으로 읽기(I8) |
@@ -254,8 +257,8 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 
 부채는 숨기지 않고 여기에 적는다. 새 코드는 아래를 늘리지 않는다.
 
-- **계층.** §2.1의 그림으로 세면(`ops` 제외) 아래쪽이 위쪽을 import하는 파일 쌍이 59개(계층 쌍 21개)다. 큰 것: `dashboard`→`daemon` 10, `core`→`lanes` 8, `core`→`monitors` 8. 게이트는 §2.1 표의 방향만 막고, 이미 있던 39건을 기준선에 두었다. 표에 없는 방향(`dashboard`→`daemon` 등)에는 아직 규칙이 없다.
-- **`ops`가 한 층이 아니다.** `ops`는 15개 계층(디렉터리 14개와 `src` 바로 아래 파일)이 186번 import하고, 자신은 `core`를 12번·`daemon`을 15번 import한다. `core`와는 서로 import한다(`core`→`ops` 18). 코어 아래에서 쓰는 도구, 코어가 턴마다 부르는 계산, 운영 명령을 디렉터리로 가른 뒤에야 그림 전체를 규칙으로 올릴 수 있다. 가르는 일은 열린 PR이 거의 없을 때 한 번에 한다(D17). 그 전까지 새 코드는 `core`·`store`·`omp`·`safety`에서 `ops`의 운영 명령(apply·백업·복구·게이트)을 import하지 않는다(게이트 없음, 리뷰).
+- **계층.** §2.1의 그림으로 세면 아래쪽이 위쪽을 import하는 파일 쌍이 75개(계층 쌍 23개)다. 그중 `ops`→`daemon` 15·`ops`→`cli` 1은 `ops`가 작업 줄에서 위로 향하는 것이고, `turn`→`core` 1(`turn-heads.ts`)은 같은 줄 안의 방향이라 세지 않는다. 큰 것: `dashboard`→`daemon` 10, `core`→`lanes` 8, `core`→`monitors` 8. 게이트는 §2.1 표의 방향만 막고, 이미 있던 39건을 기준선에 두었다. 표에 없는 방향(`dashboard`→`daemon` 등)에는 아직 규칙이 없다.
+- **그림 전체는 아직 규칙이 아니다.** `ops`를 가른 뒤 코어 층(`store`·`channel`·`omp`·`core`·`safety`)은 `ops`를, `turn`은 `ops`와 위층을 import하지 못하게 막는다(§2.1 표, 위반 0). `ops`를 import하는 계층은 8개(`brief`·`cli`·`daemon`·`dashboard`·`dispatch`·`lanes`·`monitors`·`tasks`, 111문)다. 남은 것은 `ops`→`daemon` 15·`ops`→`cli` 1과 `turn`→`core` 1(`turn-heads.ts`)이다. 그림의 나머지 방향(`dashboard`→`daemon` 등)은 D17대로 미뤘다.
 - **장부를 직접 여는 파일.** `bun:sqlite`를 import하는 파일이 53개이고 그중 37개가 `src/store/` 밖에 있다(`dashboard` 14, `ops` 10, `cli` 5 등). 표 27개는 여섯 파일이 만든다(§4의 스키마 파일 아홉 가운데 `CREATE TABLE`이 있는 다섯과 `src/ops/slo-store.ts`. 나머지 넷은 열·이전·세대를 든다). 새 코드는 장부를 `src/store/`의 함수로 읽고 쓴다.
 - **전이표 밖의 상태 쓰기.** `src/store/db-epoch.ts`의 pending→discarded와 `src/store/db.ts`의 `backToPending`은 허용된 전이지만 `assertInboundTransition`을 거치지 않고 SQL로 직접 쓴다(I5). 새 직접 쓰기를 더하지 않는다.
 - **TLA+가 덮지 않는 이웃 파일.** `src/core/mailbox-uncertain.ts`, `src/store/db-sending.ts`, `src/store/db-delivery-facts.ts`, `src/store/db-epoch.ts`는 I1·I4·I16의 동작을 일부 들고 있지만 `COVERED`에 없다.
@@ -354,7 +357,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | D14 | 같은 사유로 오너에게 두 번 묻지 않는다(I28). 답이 없으면 멈추고 기다린다. 코드가 건 멈춤은 오너가 들어온 것으로 세지 않는다. 오너가 다시 돌린 뒤에만 한 번 더 물을 수 있다 | 같은 카드가 되풀이되면 읽지 않고 누르거나 아예 안 본다 | 만료 뒤 다시 띄우기, 만료를 거절로 치고 워커에게 되돌리기 |
 | D15 | 장부 이전은 더하기만 한다. 열 삭제·뜻 바꾸기는 하지 않고, 되돌림은 스냅샷 복원에 기댄다(§9) | 옛 코드가 새 장부를 읽다 틀리는 것보다 열지 않는 편이 안전하다 | 내려가는 이전 스크립트, 양방향 호환 |
 | D16 | 지연·자원 예산은 보고와 판정 줄로만 본다. CI 필수 게이트는 잡음 없는 숫자(개수·추정 토큰)에만 건다 | 러너 잡음으로 빨개지는 게이트는 무시되기 시작하고, 그러면 다른 게이트도 같이 무시된다 | 지연 회귀를 필수 게이트로 |
-| D17 | 계층 규칙은 눈에 띄는 방향부터 막는다(§2.1 표). 그림 전체를 규칙으로 올리는 일은 `ops`를 가른 뒤에 한다(§7). `ops`는 열린 PR이 거의 없을 때 한 번에 가른다 | `ops`가 코어와 서로 import하는 동안에는 층 번호가 사실과 다르다. 틀린 그림을 규칙으로 굳히면 기준선만 커진다. 반쯤 옮긴 상태가 가장 헷갈린다 | 다섯 층 전체를 지금 규칙으로 올리고 위반을 모두 기준선에 넣기, 조금씩 나눠 옮기기 |
+| D17 | 계층 규칙은 눈에 띄는 방향부터 막는다(§2.1 표). 그림 전체를 규칙으로 올리는 일은 `ops`를 가른 뒤에 한다(§7). `ops`는 열린 PR이 거의 없을 때 한 번에 가른다. `ops`는 갈랐다(코어가 부르는 계산은 `turn`, 원자적 쓰기는 기반) | `ops`가 코어와 서로 import하는 동안에는 층 번호가 사실과 다르다. 틀린 그림을 규칙으로 굳히면 기준선만 커진다. 반쯤 옮긴 상태가 가장 헷갈린다 | 다섯 층 전체를 지금 규칙으로 올리고 위반을 모두 기준선에 넣기, 조금씩 나눠 옮기기 |
 | D18 | 네 목표가 부딪히면 말 잘 알아먹는다 > 쓸데없는 토큰 소모 없다 > 빠르다 > 편하다(개수) 순으로 고른다. 불변식은 그 앞이다(§0) | 말을 못 알아들어 다시 시키면 그 턴이 통째로 낭비라 토큰도 더 든다. 지연은 운영 중앙값이 0.06초라 급하지 않고, 개수는 게이트가 이미 막는다 | 순서를 두지 않고 그때그때 정하기, 토큰을 맨 앞에 두기 |
 | D19 | 그대로 전하면 되는 알림(반영 결과)은 코드가 올린다(I27). 끼워 넣은 글은 그 대화의 턴이 도는 동안 오면 그 턴에 합류하고 턴을 따로 열지 않는다. 합치려고 기다리지는 않는다 | 영수증을 읽어 옮기기만 하는 턴은 토큰 낭비다. 모았다가 보내면 급한 알림이 늦는다 | 지금 그대로 두기, 몇 분 모았다가 한 번에 보내기 |
 | D20 | 동결은 끼워 넣은 `[자동 후속]` 글도 멈춘다(I18). 오너가 손으로 끼워 넣은 글은 멈추지 않는다 | 동결은 봇이 스스로 벌이는 일을 멈추는 스위치이고, `[자동 후속]`은 봇이 스스로 연 턴이다 | 끼워 넣은 글을 전부 멈추기, 지금 그대로 두기 |

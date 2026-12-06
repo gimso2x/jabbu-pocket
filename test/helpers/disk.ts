@@ -1,6 +1,6 @@
 import type { DaemonOptions } from "../../src/daemon/daemon-types";
-import { IDLE_HOST_LOAD } from "../../src/ops/host-resources";
 import { ROOMY_STATFS } from "../../src/ops/test-host-hooks";
+import { IDLE_HOST_LOAD } from "../../src/turn/host-resources";
 
 export { ROOMY_STATFS };
 

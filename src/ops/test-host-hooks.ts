@@ -1,4 +1,4 @@
-import { type HostLoadReader, IDLE_HOST_LOAD, type StatfsReader } from "./host-resources";
+import { type HostLoadReader, IDLE_HOST_LOAD, type StatfsReader } from "../turn/host-resources";
 
 /** 50 of 100 GiB free (4 KiB blocks): tests never meet `disk_low` or the 5 GiB start floor from this machine's disk. */
 export const ROOMY_STATFS: StatfsReader = () => ({ bavail: 50 * 262_144, blocks: 100 * 262_144, bsize: 4096 });

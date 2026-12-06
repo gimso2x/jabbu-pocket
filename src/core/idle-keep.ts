@@ -7,8 +7,8 @@ import { statSync } from "node:fs";
 import type { JabbuConfig } from "../config";
 import type { Logger } from "../log";
 import type { OmpState } from "../omp/driver";
-import { type HostLoadReader, resolvedCeiling } from "../ops/host-resources";
-import { startCapacity } from "../ops/start-capacity";
+import { type HostLoadReader, resolvedCeiling } from "../turn/host-resources";
+import { startCapacity } from "../turn/start-capacity";
 import { parseChatOrigin } from "./origin-key";
 
 /** A resting conversation child is stopped at or above this context use (percent). */

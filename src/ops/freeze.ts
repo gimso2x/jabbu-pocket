@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { PRIVATE_DURABLE, writeFileAtomic } from "./atomic-write";
+import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import { unfrozenAtPath, unfrozenFromPath } from "./freeze-stamps";
 import { readRegularText } from "./stamp";
 

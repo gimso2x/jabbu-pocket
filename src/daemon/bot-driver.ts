@@ -13,10 +13,10 @@ import type { OmpDialogAnswerer, OmpSessionDriver } from "../omp/driver";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { RpcOmpDriver } from "../omp/rpc-driver";
 import { usageLimitsBlock } from "../omp/usage-json";
-import { recordSpawnPrompt } from "../ops/cache-miss-cause";
-import { allSessionFiles, conversationSessionFiles, renderUsage, summarizeSessionFiles } from "../ops/usage";
 import type { HostToolDef } from "../safety/host-tools";
 import { type FloorsSurface, spawnSystemPrompt } from "../safety/prompt";
+import { recordSpawnPrompt } from "../turn/cache-miss-cause";
+import { allSessionFiles, conversationSessionFiles, renderUsage, summarizeSessionFiles } from "../turn/usage";
 import type { TaskRpcEnv } from "./daemon-task-resume";
 
 export interface BotDriverFactoryDeps {
