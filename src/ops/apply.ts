@@ -10,7 +10,6 @@ import type { SweepHeartbeat } from "../daemon/heartbeat";
 import { IpcNoResponse } from "../daemon/ipc";
 import { currentBootId } from "../daemon/lock";
 import { RESTART_CUT_FILE } from "../daemon/recovery";
-import { redact } from "../redact";
 import { PRIVATE_DURABLE, writeFileAtomic } from "./atomic-write";
 import { type BackupResult, backupStamp } from "./backup";
 
@@ -27,6 +26,7 @@ export class BackupUnusableError extends Error {
 
 import { APPLY_LOCK_FILE, type ApplyLockInfo, errorCode, releaseApplyLock } from "./apply-lock";
 import { acquireApplyLock, type LockWaitResult } from "./apply-lock-wait";
+import { sendApplyReport } from "./apply-report";
 import { type RollbackDbResult, restoreLedgerForRollback } from "./apply-rollback-db";
 import { waitTransports } from "./apply-wait";
 import { type EnsureDepsResult, ensureDeps } from "./deps";
@@ -42,9 +42,6 @@ const READY_POLL_MS = 1_000;
 export const DEFAULT_DRAIN_TIMEOUT_MIN = 60;
 /** `apply --cut-after` default: a drain still busy after this many minutes restarts anyway (the cut turns resume). */
 export const DEFAULT_DRAIN_CUT_MIN = 5;
-/** The `[자동 후속]` report inject is tried this many times while the daemon socket refuses connections. */
-const REPORT_INJECT_ATTEMPTS = 6;
-const REPORT_INJECT_RETRY_MS = 5_000;
 export const SYSTEMD_UNIT = "jabbu";
 
 /** The apply report goes to a Discord DM or channel origin (`discord/ch/<id>`, `discord/dm/<id>`), never a thread
@@ -78,7 +75,7 @@ export interface ApplyOptions {
 	mergedAt?: Date;
 	reportOrigin?: string;
 	reportThread?: string;
-	/** `--report-plain`: the report is a plain bot post (daemon `notify`), not a `[자동 후속]` model turn (`inject`). */
+	/** `--report-plain` (`!restart`): the result line is posted by the daemon (`notify`) and a failed apply never opens a `[자동 후속]` model turn (`inject`; I27/D19). */
 	reportPlain?: boolean;
 	/**
 	 * Why this apply never reverts code after a failed config rollback (`--no-code-rollback`, or a peer install: the
@@ -475,12 +472,6 @@ function priorReceiptGap(path: string, head: string | undefined): string | undef
 	return undefined;
 }
 
-/** Socket-level failures (nothing listening yet); a daemon that answered, even with a refusal, is not one. */
-const isConnectFailure = (error: unknown): boolean => {
-	const code = errorCode(error);
-	return code === "ECONNREFUSED" || code === "ENOENT" || /Failed to connect|ECONNREFUSED|ENOENT/.test(msg(error));
-};
-
 /** What apply's preflight reads off the checkout: branch, HEAD against main, the code rollback journal, `src` changes. */
 interface CheckoutCheck {
 	/** Why an apply SKIPs here; empty when the checkout may be applied. */
@@ -577,32 +568,6 @@ export async function checkCheckout(
 
 /** Re-exported so existing importers (`daemon/restart`, `cli/apply`, tests) keep one import site. */
 export { APPLY_UNIT_PREFIX, detachedApplyCommand } from "./detached-apply-command";
-
-/**
- * The model-free apply report (`--report-plain`, `!restart`): one line with the outcome and the loaded commit, the
- * failed steps, the code rollback line of the model report, then the receipt path. Redacted: it is posted as is.
- */
-function plainReportText(input: {
-	status: ApplyStatus;
-	head: string | undefined;
-	steps: readonly StepRecord[];
-	gates: ApplyReceipt["gates"];
-	reverted: string;
-	receiptPath: string;
-}): string {
-	const head = input.head?.slice(0, 7) ?? "(head unknown)";
-	const failed = input.steps.filter((s) => !s.ok).map((s) => `${s.name}: ${s.detail}`);
-	let first: string;
-	if (input.status === "ok" || input.status === "already_applied") {
-		const gates = input.gates;
-		const health =
-			gates === undefined || gates.open === 0
-				? "gates 이상 없음"
-				: `gates 열림 ${gates.open}/${gates.total} (${gates.opened.join(", ")})`;
-		first = `✅ 재시작 ${input.status === "ok" ? "완료" : "이미 반영됨"} · ${head} · ${health}`;
-	} else first = `⚠️ 재시작 ${input.status} · ${head}${failed.length > 0 ? ` · ${failed.join("; ")}` : ""}`;
-	return redact(`${first}${input.reverted}\n영수증 ${input.receiptPath}`);
-}
 
 /**
  * One apply per home at a time: takes `<home>/apply.lock` (waiting for a live holder, taking over a stale one), runs
@@ -727,64 +692,19 @@ async function applyUnderLock(
 		receipt.exitCode = exitCode;
 		writeReceipt();
 		if (options.reportOrigin !== undefined) {
-			const summary = steps
-				.filter((s) => !s.ok)
-				.map((s) => `${s.name}: ${s.detail}`)
-				.join("; ");
 			let reverted = "";
 			if (codeRevert !== undefined)
 				reverted = ` 코드 롤백함: main에 revert 커밋 ${codeRevert.slice(0, 7)}, 원인 수정 뒤 다시 머지.`;
 			else if (codeDetached !== undefined)
 				reverted = ` 코드 롤백함: ${codeDetached.slice(0, 7)}로 detached checkout(main 그대로), 고친 커밋을 받은 뒤 git checkout main && apply.`;
-			// `--report-plain` (`!restart`): no model turn — the daemon posts the line itself (`notify`), so the report
-			// still arrives when the model is what is down.
-			const request =
-				options.reportPlain === true
-					? {
-							op: "notify",
-							origin: options.reportOrigin,
-							thread: options.reportThread,
-							stamp,
-							text: plainReportText({
-								status,
-								head: receipt.head,
-								steps,
-								gates: receipt.gates,
-								reverted,
-								receiptPath,
-							}),
-						}
-					: {
-							op: "inject",
-							origin: options.reportOrigin,
-							asOwner: true,
-							text:
-								`[자동 후속] apply 결과 ${status}${summary ? ` (${summary})` : ""}.${reverted} 영수증 ${receiptPath}를 읽고 ` +
-								"증거와 함께 이 스레드에 짧게 보고해줘(새 수정·재시작 금지).",
-							thread: options.reportThread,
-						};
-			const [done, verb] = options.reportPlain === true ? ["notified", "notify"] : ["injected", "inject"];
-			// A daemon restarting under someone else's apply (or by hand) refuses connections for a few seconds:
-			// retry those. A daemon that answered, even with a refusal, is not asked again.
-			let ok = false;
-			let detail = "";
-			for (let attempt = 1; ; attempt += 1) {
-				try {
-					const response = await deps.callDaemon(request, 30_000);
-					ok = typeof response === "object" && response !== null && "ok" in response && response.ok === true;
-					detail = ok
-						? `${done} attempts=${attempt}`
-						: `${verb} refused attempts=${attempt}: ${JSON.stringify(response)}`;
-					break;
-				} catch (error) {
-					if (isConnectFailure(error) && attempt < REPORT_INJECT_ATTEMPTS) {
-						await deps.sleep(REPORT_INJECT_RETRY_MS);
-						continue;
-					}
-					detail = `${verb} failed attempts=${attempt}: ${msg(error)}`;
-					break;
-				}
-			}
+			const { ok, detail } = await sendApplyReport(deps, {
+				origin: options.reportOrigin,
+				thread: options.reportThread,
+				plain: options.reportPlain === true,
+				stamp,
+				reverted,
+				receipt,
+			});
 			receipt.report = { origin: options.reportOrigin, thread: options.reportThread, ok, detail };
 			writeReceipt();
 		}

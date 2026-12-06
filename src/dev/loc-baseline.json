@@ -171,7 +171,7 @@
 	"src/omp/type-guards.ts": 4,
 	"src/omp/usage-json.ts": 305,
 	"src/ops/apply-lock.ts": 115,
-	"src/ops/apply.ts": 1415,
+	"src/ops/apply.ts": 1339,
 	"src/ops/backup.ts": 305,
 	"src/ops/cache-monitor.ts": 190,
 	"src/ops/cgroup-memory.ts": 85,

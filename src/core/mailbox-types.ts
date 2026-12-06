@@ -80,12 +80,14 @@ export interface ColdCacheInfo {
 	sessionBytes?: number; // a rotation forced by the session file's size (`SESSION_ROTATE_MAX_BYTES`)
 }
 
+export const AUTO_FOLLOWUP_PREFIX = "[자동 후속";
+type AutonomousProbe = Pick<InboundRow, "peerUserId" | "platformMessageId" | "injected" | "textRef">;
 /**
  * Work the bot starts by itself, not at the owner's word: a peer bot's message, a monitor or [TASK] origin's row, a lane's
- * automatic instruction (`lane:<name>:<kind>:<seq>`). A frozen bot holds exactly these. A resume row
- * (`cut-<original id>`) is classed by its original id.
+ * automatic instruction (`lane:<name>:<kind>:<seq>`), an injected `[자동 후속` report (I18/D20). A frozen bot holds exactly
+ * these. A resume row (`cut-<original id>`) is classed by its original id.
  */
-export function isAutonomousRow(originKey: string, row: Pick<InboundRow, "peerUserId" | "platformMessageId">): boolean {
+export function isAutonomousRow(originKey: string, row: AutonomousProbe): boolean {
 	const id = row.platformMessageId.startsWith(CONTINUE_ID_PREFIX)
 		? row.platformMessageId.slice(CONTINUE_ID_PREFIX.length)
 		: row.platformMessageId;
@@ -93,7 +95,8 @@ export function isAutonomousRow(originKey: string, row: Pick<InboundRow, "peerUs
 		row.peerUserId !== null ||
 		isTaskOrigin(originKey) ||
 		originKey.startsWith(MONITOR_ORIGIN_PREFIX) ||
-		id.startsWith("lane:")
+		id.startsWith("lane:") ||
+		(row.injected && row.textRef.trimStart().startsWith(AUTO_FOLLOWUP_PREFIX))
 	);
 }
 
