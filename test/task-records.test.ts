@@ -16,7 +16,6 @@ import { join } from "node:path";
 import { DiscordChannel } from "../src/discord/channel";
 import type { ProcessRunner } from "../src/dispatch/omp";
 import { defaultGit, type GitResult, type GitRunner } from "../src/lanes/verify";
-import { IDLE_HOST_LOAD } from "../src/ops/host-resources";
 import { startTask, type TaskDispatchDeps } from "../src/tasks/dispatch";
 import { acceptanceItems, docsDirUnder, renderProgress, renderSpec, taskDocsCommitTitle } from "../src/tasks/docs";
 import { evaluateTask, memoryTaskChecks } from "../src/tasks/evaluate";
@@ -36,6 +35,7 @@ import {
 } from "../src/tasks/records";
 import { remoteReadArgv } from "../src/tasks/remote-file-io";
 import type { WorkerTier } from "../src/tasks/worker-tier";
+import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";

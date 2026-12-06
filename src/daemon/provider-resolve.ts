@@ -1,8 +1,8 @@
 // A-2 데몬 공용 프로바이더 해석과 동시 턴 슬롯 깨움: daemon-quota의 사본을 하나로 모으고, quotaHoldReason과
 // 별개인 프로바이더 동시 턴 상한(ProviderConcurrencyTracker)의 대기자를 연쇄로 깨운다.
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
-import type { ProviderConcurrencyPort } from "../ops/provider-concurrency";
 import { providerOfModel } from "../ops/quota-gate";
+import type { ProviderConcurrencyPort } from "../turn/provider-concurrency";
 import type { DaemonContext } from "./daemon-context";
 import { taskOfOrigin } from "./daemon-task-resume";
 

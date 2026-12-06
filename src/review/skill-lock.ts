@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, extname, join, relative, resolve } from "node:path";
-import { writeFileAtomic } from "../ops/atomic-write";
+import { writeFileAtomic } from "../atomic-write";
 import { scanHandoffBrief } from "../safety/handoff-risk";
 import { assertSafeSkillPath } from "./skill-io";
 import { SKILL_REVISIONS_DIR } from "./skills";

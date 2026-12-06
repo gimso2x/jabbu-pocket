@@ -10,12 +10,12 @@ import { createLogger } from "../src/log";
 import { nextFireOf, openMonitorLedger } from "../src/monitors/ledger";
 import { parseMonitorSpec } from "../src/monitors/spec";
 import { buildMonitorTools } from "../src/monitors/tools";
-import { ledgerDay } from "../src/ops/cost-cap";
 import { redact } from "../src/redact";
 import { buildFloorsPrompt } from "../src/safety/prompt";
 import { renderContext, renderProgress } from "../src/tasks/docs";
 import { TaskLedger } from "../src/tasks/ledger";
 import { buildTaskPrompt } from "../src/tasks/prompt";
+import { ledgerDay } from "../src/turn/cost-cap";
 
 const NY = "America/New_York";
 /** 2026-11-12T00:00:00Z: 2026-11-11 19:00 in New York (EST, -05:00), 09:00 on the 12th in Seoul. */

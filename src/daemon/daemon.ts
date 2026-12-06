@@ -36,16 +36,11 @@ import {
 	spawnRunner,
 } from "../ops/apply";
 import { readStamp } from "../ops/backup";
-import { formatCacheMissNotice, formatColdCacheNotice } from "../ops/cache-monitor";
 import { createFreezeProbe, type FreezeState } from "../ops/freeze";
 import { gateOptionsFromConfig } from "../ops/gates";
 import { HERDR_HEALTH_CHECK_MS, type HerdrHealthProbe } from "../ops/herdr-health";
-import { resolvedCeiling } from "../ops/host-resources";
-import { hostSessionsInfo } from "../ops/host-sessions";
-import { ProviderConcurrencyTracker } from "../ops/provider-concurrency";
 import { tryCreateSloRecorder } from "../ops/slo-recorder";
 import { readSlo } from "../ops/slo-store";
-import { turnNoteRepos } from "../ops/turn-heads";
 import { redact } from "../redact";
 import { ApprovalBroker } from "../safety/approval";
 import type { HostToolDef } from "../safety/host-tools";
@@ -59,6 +54,11 @@ import type { TaskLandOutcome } from "../tasks/land";
 import { repoMatchesTask } from "../tasks/land-remote";
 import type { TaskRow } from "../tasks/ledger";
 import { TASK_SWEEP_MS, type TaskSweeper } from "../tasks/sweeper";
+import { formatCacheMissNotice, formatColdCacheNotice } from "../turn/cache-monitor";
+import { resolvedCeiling } from "../turn/host-resources";
+import { hostSessionsInfo } from "../turn/host-sessions";
+import { ProviderConcurrencyTracker } from "../turn/provider-concurrency";
+import { turnNoteRepos } from "../turn/turn-heads";
 import { notifyWebOwnerTurn } from "../web/notify";
 import { WikiNotes } from "../wiki/notes";
 import { type AdapterLoss, lossOfAdapter, stampDiscordState, toDetachedAdapters } from "./adapter-loss";

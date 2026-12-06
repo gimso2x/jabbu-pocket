@@ -53,7 +53,7 @@ const bucketFor = (map: Record<string, DayShare>, day: string): DayShare => {
 };
 
 /**
- * The cost of one turn, from the session files it wrote (`src/ops/usage.ts` rules: assistant `message.usage` plus
+ * The cost of one turn, from the session files it wrote (`src/turn/usage.ts` rules: assistant `message.usage` plus
  * `model_usage` records). The turn's own session counts the entries after `afterEntryId` (the leaf read right before
  * the prompt), so an earlier turn's spend never repeats; sub-agent transcripts (`<stem>/<name>.jsonl`, the files omp
  * writes beside a session) count the records whose `timestamp` falls inside the turn window. Without a cursor (an

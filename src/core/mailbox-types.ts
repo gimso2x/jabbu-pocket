@@ -6,13 +6,13 @@ import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { differingSession } from "../omp/agy-quota";
 import { OmpDriverError, type OmpFinal, type OmpSessionDriver, type TodoPhase } from "../omp/driver";
 import { newestSessionFile } from "../omp/session-heal";
-import type { CacheMiss } from "../ops/cache-monitor";
-import type { SubAgentCostCache } from "../ops/cost-cap";
-import type { ProviderConcurrencyPort } from "../ops/provider-concurrency";
-import type { GitRunner } from "../ops/turn-heads";
 import type { Store } from "../store/db";
 import type { InboundRow, OriginRow } from "../store/db-rows";
 import type { TypicalDuration } from "../store/turn-duration";
+import type { CacheMiss } from "../turn/cache-monitor";
+import type { SubAgentCostCache } from "../turn/cost-cap";
+import type { ProviderConcurrencyPort } from "../turn/provider-concurrency";
+import type { GitRunner } from "../turn/turn-heads";
 import { PROVIDER_LIMIT } from "./failure-kind";
 import type { LiveTurn } from "./live-turn";
 import type { TurnPeer } from "./mailbox-notices";
@@ -63,7 +63,7 @@ export interface ProviderLimitInfo {
 	errorMessage: string;
 }
 
-/** A large prompt cache miss of a conversation turn (`src/ops/cache-monitor.ts`). */
+/** A large prompt cache miss of a conversation turn (`src/turn/cache-monitor.ts`). */
 export interface CacheMissInfo extends CacheMiss {
 	originKey: string;
 	threadRef: string; // thread of the turn whose call missed
@@ -187,7 +187,7 @@ export interface MailboxDeps {
 	hostTools?: () => boolean;
 	/**
 	 * Live `costCap` from config, read per assistant call: `turnUsd` steers a turn at the ceiling and stops it at
-	 * 3x. Absent, or a key absent, = that ceiling is off. `dailyUsd` is not read here (`src/ops/cost-cap.ts`).
+	 * 3x. Absent, or a key absent, = that ceiling is off. `dailyUsd` is not read here (`src/turn/cost-cap.ts`).
 	 */
 	costCap?: () => { turnUsd?: number; dailyUsd?: number } | undefined;
 	/** Live `turnTimeouts` from config (A-1): first-event stall and monitor first-event abort ceilings; absent = defaults. */

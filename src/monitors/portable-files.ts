@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { accessSync, constants, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { writeFileAtomic } from "../ops/atomic-write";
+import { writeFileAtomic } from "../atomic-write";
 import { SPEC_KEYS } from "./spec";
 
 export const SCRIPTS_PLACEHOLDER = "@SCRIPTS@";

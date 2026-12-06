@@ -10,14 +10,14 @@ import { nextFireOf, toMonitor } from "../monitors/ledger";
 import { checkOmpRuntimeSync } from "../omp/runtime-check";
 import { formatLedgerErrorDetail } from "../store/sqlite-error";
 import { localDay } from "../time";
+import { type HostLoadReader, hostPressure, type StatfsReader } from "../turn/host-resources";
+import { DEFAULT_HOST_SESSION_CEILING } from "../turn/host-sessions";
 import { APPLY_LOCK_FILE, parseApplyLock } from "./apply-lock";
 import { readStamp } from "./backup";
 import { defaultDiskPaths, diskGate, openLaneRepos } from "./disk-gate";
 import { readFreeze, readUnfrozenAt } from "./freeze";
 import { type HeartbeatObserver, sweepStalledGate } from "./heartbeat-clock";
 import { HERDR_HEALTH_STALE_MS, HERDR_UNREACHABLE_AFTER, readHerdrHealth } from "./herdr-health";
-import { type HostLoadReader, hostPressure, type StatfsReader } from "./host-resources";
-import { DEFAULT_HOST_SESSION_CEILING } from "./host-sessions";
 import { OFFSITE_STAMP_FILE } from "./offsite";
 import { readRegularText } from "./stamp";
 
@@ -227,7 +227,7 @@ function scalar(db: Database, sql: string): number {
 	return row == null ? 0 : Number(Object.values(row)[0] ?? 0);
 }
 
-/** Today's `usage_daily` total (`src/ops/cost-cap.ts` keys it by the bot zone's day). */
+/** Today's `usage_daily` total (`src/turn/cost-cap.ts` keys it by the bot zone's day). */
 function dailySpend(db: Database, day: string): number {
 	const row = db.query("SELECT COALESCE(SUM(cost), 0) AS cost FROM usage_daily WHERE day = ?").get(day) as {
 		cost: number;

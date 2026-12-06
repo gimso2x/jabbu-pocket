@@ -6,7 +6,7 @@ import { buildLaneOutcomeCard } from "../src/lanes/card";
 import { laneCost } from "../src/lanes/cost";
 import { detachSummary } from "../src/lanes/manager-text";
 import type { LaneRow } from "../src/lanes/status";
-import { conversationSessionFiles, summarizeSessionFiles } from "../src/ops/usage";
+import { conversationSessionFiles, summarizeSessionFiles } from "../src/turn/usage";
 import { commitIn, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 

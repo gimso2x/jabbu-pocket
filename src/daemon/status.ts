@@ -4,11 +4,11 @@ import { type MonitorRow, type MonitorSql, nextFireOf, toMonitor } from "../moni
 import type { AgyAccountsStatus } from "../omp/agy-account-pool";
 import { type FreezeState, readFreeze } from "../ops/freeze";
 import { assertRegularLedger, type ConfigGateOptions, collectGates } from "../ops/gates";
-import type { HostLoadReader, StatfsReader } from "../ops/host-resources";
-import { type HostSessionsInfo, hostSessionsInfo } from "../ops/host-sessions";
 import { readSlo } from "../ops/slo-store";
 import { type DeliveryState, INBOUND_COUNT_SQL, type InboundState, type Store } from "../store/db";
 import { formatLedgerErrorDetail } from "../store/sqlite-error";
+import type { HostLoadReader, StatfsReader } from "../turn/host-resources";
+import { type HostSessionsInfo, hostSessionsInfo } from "../turn/host-sessions";
 import type { DetachedAdapter } from "./adapter-loss";
 import { type LogHealth, logHealth } from "./log-health";
 

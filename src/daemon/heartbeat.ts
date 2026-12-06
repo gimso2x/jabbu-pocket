@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
-import { PRIVATE_DURABLE, writeFileAtomic } from "../ops/atomic-write";
+import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import type { SloRecorder } from "../ops/slo-recorder";
 import { readStampFields } from "../ops/stamp";
 

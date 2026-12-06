@@ -4,8 +4,8 @@ import { Daemon } from "../src/daemon/daemon";
 import { createLogger } from "../src/log";
 import type { OmpEvent } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
-import { ledgerDay } from "../src/ops/cost-cap";
 import { redact } from "../src/redact";
+import { ledgerDay } from "../src/turn/cost-cap";
 import { discordBinding, GUILD, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { daemonTestOptions } from "./helpers/disk";
 

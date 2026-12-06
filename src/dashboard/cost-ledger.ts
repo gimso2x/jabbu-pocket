@@ -1,13 +1,13 @@
 import { closeSync, mkdirSync, openSync, readFileSync, readSync, type Stats, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
+import { writeFileAtomic } from "../atomic-write";
 import { previewLine } from "../core/preview-line";
 import { CURRENT_REQUEST_MARKER } from "../core/types";
 import { LANE_ORIGIN_PREFIX, TASK_ORIGIN_PREFIX } from "../lanes/status";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { isRecord } from "../omp/type-guards";
-import { writeFileAtomic } from "../ops/atomic-write";
-import { allSessionFiles, num, usageOf } from "../ops/usage";
 import { localDay } from "../time";
+import { allSessionFiles, num, usageOf } from "../turn/usage";
 import { iterJsonlRecords } from "./jsonl";
 import { sectionCache } from "./section-cache";
 import type { Section } from "./snapshot";
@@ -15,7 +15,7 @@ import type { Section } from "./snapshot";
 /**
  * The system view's "7일 비용" card (from herdr-modulor `modulor-cost`): model cost per day, the five costliest
  * sessions and the cache-write share, from the session files under `<home>/sessions` (the `/usage-jabbu` reading,
- * `ops/usage.ts` `usageOf`). `<home>/state/cost-ledger.json` keeps a byte offset per file so a refresh reads only the
+ * `turn/usage.ts` `usageOf`). `<home>/state/cost-ledger.json` keeps a byte offset per file so a refresh reads only the
  * lines appended since; a file that shrank or got a new inode is read again from the start.
  */
 

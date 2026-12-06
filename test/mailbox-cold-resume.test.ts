@@ -13,8 +13,8 @@ import type { InboundRecord } from "../src/core/types";
 import { laneOriginKey, taskOriginKey } from "../src/lanes/status";
 import { monitorOrigin } from "../src/monitors/ledger";
 import { OmpDriverError } from "../src/omp/driver";
-import { recordSpawnPrompt } from "../src/ops/cache-miss-cause";
 import { INJECT_TARGET_HEAD } from "../src/safety/inject-target";
+import { recordSpawnPrompt } from "../src/turn/cache-miss-cause";
 import { ColdResumeHarness, MIN, MODEL, ORIGIN, usageEvent } from "./helpers/cold-resume-harness";
 
 let h: ColdResumeHarness;

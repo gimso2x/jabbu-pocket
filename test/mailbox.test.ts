@@ -65,7 +65,6 @@ import {
 	type FakeTurnMessage,
 } from "../src/omp/fake-driver";
 import { healSessionModelFile } from "../src/omp/session-heal";
-import type { GitRunner } from "../src/ops/turn-heads";
 import { redact } from "../src/redact";
 import { ApprovalBroker } from "../src/safety/approval";
 import { answerDialog } from "../src/safety/choice";
@@ -73,6 +72,7 @@ import { injectTargetLine } from "../src/safety/inject-target";
 import { peerTouchedTurnNotice } from "../src/safety/prompt";
 import { openStore, type Store } from "../src/store/db";
 import { localDay } from "../src/time";
+import type { GitRunner } from "../src/turn/turn-heads";
 import { registryOf } from "./helpers/channels";
 
 class FakeClock {

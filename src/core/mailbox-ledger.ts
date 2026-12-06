@@ -7,7 +7,7 @@ import {
 	sessionWindowCost,
 	subAgentWindowCost,
 	type WindowCost,
-} from "../ops/cost-cap";
+} from "../turn/cost-cap";
 import { chargedCursorKey, parseChargedCursor } from "./mailbox-helpers";
 import type { ActiveTurn, MailboxDeps } from "./mailbox-types";
 

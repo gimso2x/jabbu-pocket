@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { type DiskView, diskHeadroom, diskLow, formatHeadroom, type StatfsReader } from "./host-resources";
+import { type DiskView, diskHeadroom, diskLow, formatHeadroom, type StatfsReader } from "../turn/host-resources";
 
 /** One `disk_low` judgement: `state` is never `unknown` — an unreadable disk is closed, not unjudgeable. */
 export interface DiskGateResult {
