@@ -102,7 +102,7 @@ export function indexEnvSecrets(env: Record<string, string | undefined>): number
 	};
 	for (const [name, value] of Object.entries(env)) {
 		if (value === undefined || value === "" || POINTER_ENV_NAME.test(name)) continue;
-		if (/_URL$/i.test(name)) indexUrlValue(value, index);
+		if (/_(?:URL|URI|DSN|WEBHOOK)$/i.test(name)) indexUrlValue(value, index);
 		else if (SECRET_ENV_NAME.test(name)) index(value);
 	}
 	for (const path of (env.JABBU_SECRET_GUARD_FILES ?? "").split(":")) {
