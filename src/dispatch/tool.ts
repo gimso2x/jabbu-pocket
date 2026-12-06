@@ -93,7 +93,7 @@ const SIMPLE_ONLY_PARAMETERS = {
 };
 /** @public The one statement of the long-work route; only the `jabbu_dispatch` description carries it. */
 export const LONG_WORK_ROUTE =
-	"오래 걸리거나 여러 단계인 구현의 기본 길은 이 도구의 worker(+taskSpec)다. 다른 저장소의 구현도 worker로 보낸다(taskSpec.repo에 그 저장소). jabbu_work_start(작업 레인)는 오너가 레인을 달라고 했거나 그 일이 오너와 주고받을 스레드를 따로 가져야 할 때만 쓴다. 결과를 GitHub PR로 내보내야 하는 일(externalPr)은 레인만 할 수 있어 레인으로 간다.";
+	"오래 걸리거나 여러 단계인 구현의 기본 길은 이 도구의 worker(+taskSpec)다. 다른 저장소의 구현도 worker로 보낸다(taskSpec.repo에 그 저장소). jabbu_work_start(작업 레인, 이 대화의 도구 목록에 있을 때만 쓸 수 있다)는 오너가 레인을 달라고 했거나 그 일이 오너와 주고받을 스레드를 따로 가져야 할 때만 쓴다. 결과를 GitHub PR로 내보내야 하는 일(externalPr)은 레인만 할 수 있어 레인으로 간다.";
 const HERDR_OFF_MESSAGE = "herdr가 꺼져 있어 simple만 쓸 수 있습니다(원격 host·agy 워커는 herdr가 필요합니다)";
 /** A [TASK] agent's name (its TASKID, lowercased); an ad hoc local start never takes one. */
 const TASK_AGENT_NAME = new RegExp(TASK_ID_PATTERN.source, "i");
