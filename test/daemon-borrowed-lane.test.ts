@@ -21,6 +21,7 @@ import {
 } from "./helpers/bot-home";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
+import { echoes } from "./helpers/turn-prompt";
 
 const PEER = "200000000000000001";
 const LANE = "borrowed";
@@ -230,9 +231,9 @@ describe("inlineReplyChannels: lane opens and borrows a thread on the owner mess
 			if (args.messageId === statusPost?.id) resolveDelete();
 		};
 		channelDriver.release();
-		await transport.waitForPosts((text) => text.includes("ECHO 레인 만들어줘"));
+		await transport.waitForPosts((text) => echoes("레인 만들어줘")(text));
 		await statusDeleted;
-		const answer = transport.posts((text) => text.includes("ECHO 레인 만들어줘"))[0];
+		const answer = transport.posts((text) => echoes("레인 만들어줘")(text))[0];
 		expect(answer?.channelId).toBe(sf(9201));
 		expect(answer?.messageReference).toBeUndefined();
 		expect(
@@ -291,7 +292,7 @@ describe("inlineReplyChannels: lane opens and borrows a thread on the owner mess
 
 		// 2. The parent turn ends: the thread belongs to the lane now, so the conversation's [done] is not written.
 		channelDriver.release();
-		await transport.waitForPosts((text) => text.includes("ECHO 레인 만들어줘"));
+		await transport.waitForPosts((text) => echoes("레인 만들어줘")(text));
 		expect(renames()).toEqual([]);
 
 		// 3. The lane closes: the word finally turns [done].

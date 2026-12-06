@@ -35,6 +35,7 @@ import {
 import { killSpawned, runMain, spawnDaemon } from "./helpers/daemon-process";
 import { daemonTestOptions } from "./helpers/disk";
 import { makeRepo } from "./helpers/git-fixtures";
+import { echoes } from "./helpers/turn-prompt";
 
 let home: TestHome;
 let daemon: Daemon | undefined;
@@ -667,7 +668,7 @@ test("AC-9 (T-20261115-03): a reloaded lanes.models.middle reaches the next [TAS
 	await daemon.start();
 	const running = daemon;
 	await transport.emitMessage(ownerMessage("600000000000000001", "[TASK] 등록해줘"));
-	await transport.waitForPosts((text) => text.includes("ECHO [TASK] 등록해줘"));
+	await transport.waitForPosts((text) => echoes("[TASK] 등록해줘")(text));
 	// Fixture: the ledger records the worker model the real tool path hands it. The repo is a plain directory, so the
 	// start stops at `git worktree add` (before any herdr call) and the registration is undone.
 	const ledger = running.store.tasks;
@@ -719,7 +720,7 @@ test("AC-4 (T-20261127-06): a reloaded idStart numbers the next [TASK] through t
 	await daemon.start();
 	const running = daemon;
 	await transport.emitMessage(ownerMessage("600000000000000001", "[TASK] 등록해줘"));
-	await transport.waitForPosts((text) => text.includes("ECHO [TASK] 등록해줘"));
+	await transport.waitForPosts((text) => echoes("[TASK] 등록해줘")(text));
 	// Fixture: the ledger records the worker model the real tool path hands it. The repo is a plain directory, so the
 	// start stops at `git worktree add` (before any herdr call) and the registration is undone.
 	const ledger = running.store.tasks;

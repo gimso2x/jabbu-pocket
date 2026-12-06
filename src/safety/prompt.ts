@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { closeSync, fstatSync, mkdirSync, readFileSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { type ChatPlatform, chatPlatformOf, parseChatOrigin } from "../core/origin-key";
+import { type ChatPlatform, chatPlatformOf } from "../core/origin-key";
 import { isLaneOrigin } from "../lanes/status";
 import type { Logger } from "../log";
 import { isPersonaOrigin } from "../monitors/tools";
@@ -27,6 +27,7 @@ import {
 	peerTouchedToolsLine,
 	WAIT_INTERIM,
 } from "./floors-text";
+import { INJECT_TARGET_HEAD, injectTarget } from "./inject-target";
 import {
 	lanePointerSuffix,
 	OWNER_DOCS_MAX_BYTES,
@@ -69,7 +70,8 @@ export function jabbuCli(env: Record<string, string | undefined> = process.env):
  * Chat surfaces: a long job waited on inside a turn keeps the turn open, and an open turn holds a restart drain,
  * which defers every conversation's new messages, not only this one's (2026-11-10: a 55-minute in-turn wait for a code
  * map held an apply and five other threads). So the job runs detached and its end comes back into this conversation
- * as an `[자동 후속]` owner message through `inject`. `undefined` for an origin `inject` cannot address (a
+ * as an `[자동 후속]` owner message through `inject`. The target is the turn's `[inject 대상]` line, not text here:
+ * the system prompt stays the same for every thread of a channel. `undefined` for an origin `inject` cannot address (a
  * removed platform's or a malformed key).
  */
 export function backgroundResumeLine(
@@ -77,11 +79,9 @@ export function backgroundResumeLine(
 	env: Record<string, string | undefined> = process.env,
 	language: PromptLanguage = "both",
 ): string | undefined {
-	const ref = parseChatOrigin(originKey);
-	if (ref?.platform !== "discord") return undefined;
-	const target = `--origin ${ref.platform}/${ref.kind}/${ref.conversationId}${ref.threadId === undefined ? "" : ` --thread ${ref.threadId}`}`;
+	if (injectTarget(originKey) === undefined) return undefined;
 	const line = koBoth(
-		`- 5분 넘게 걸릴 백그라운드 작업(코드 지도·대량 빌드 등)은 턴 안에서 sleep·폴링·\`wait\`로 기다리지 않는다(열린 턴은 모든 대화를 막는다). 분리 실행(\`systemd-run --user\` 등)하고 끝날 때(성공·실패 모두) \`${jabbuCli(env)} inject ${target} --as-owner --text '[자동 후속] <작업> 끝남(<결과·산출물 경로>). 다음: <이어서 할 일>'\`이 돌게 건 뒤 상태와 이어서 할 일을 보고하고 턴을 끝낸다. 그 메시지가 오면 이어 간다.`,
+		`- 5분 넘게 걸릴 백그라운드 작업(코드 지도·대량 빌드 등)은 턴 안에서 sleep·폴링·\`wait\`로 기다리지 않는다(열린 턴은 모든 대화를 막는다). 분리 실행(\`systemd-run --user\` 등)하고 끝날 때(성공·실패 모두) \`${jabbuCli(env)} inject <이 턴 머리의 ${INJECT_TARGET_HEAD} 줄 값 그대로> --as-owner --text '[자동 후속] <작업> 끝남(<결과·산출물 경로>). 다음: <이어서 할 일>'\`이 돌게 건 뒤 상태와 이어서 할 일을 보고하고 턴을 끝낸다. 그 메시지가 오면 이어 간다.`,
 		`Never block a turn on work longer than ~5 minutes (an open turn holds the restart drain for every conversation): run it detached, chain the inject above to its end (success or failure), report, end the turn, and continue when the [자동 후속] message arrives.`,
 	);
 	return say(line, language);
@@ -223,7 +223,7 @@ function floorsParts(
 }
 
 /** Floors lines that can change between two spawns of the same origin without a code change. */
-export type FloorsDynamicLine = "inlineChannel" | "noLaneChannel" | "onboarding" | "peerTouched" | "peers" | "resume";
+export type FloorsDynamicLine = "inlineChannel" | "noLaneChannel" | "onboarding" | "peerTouched" | "peers";
 
 /** One floors line; a runtime-dependent one carries its name so the spawn log can tell it apart. */
 type FloorsLine = string | { dynamic: FloorsDynamicLine; text: string };
@@ -334,7 +334,7 @@ function floorsLines(
 						),
 					},
 				]),
-		...(resumeLine === undefined ? [] : [{ dynamic: "resume" as const, text: resumeLine }]),
+		...(resumeLine === undefined ? [] : [resumeLine]),
 		...(chat ? ["", formatSection(herdr && hostTools, askable, hostTools, language)] : []),
 	];
 }

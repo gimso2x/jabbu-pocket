@@ -29,6 +29,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { daemonTestOptions } from "./helpers/disk";
+import { echoBody, echoes, turnPrompt } from "./helpers/turn-prompt";
 
 const ORIGIN = `discord/dm/${OWNER_DM}`;
 /** Fake message snowflakes the tests seed rows with (the transport's own ids start higher). */
@@ -65,8 +66,6 @@ function newDaemon(transport: WaitingDiscordTransport): Daemon {
 	return daemon;
 }
 
-const echoes = (text: string) => (posted: string) => posted.includes(`ECHO ${text}`);
-
 /** Open gates of the home only: `host_pressure`·`disk_low` read the test machine's real load and disk. */
 const homeGates = <T extends { name: string }>(gates: T[]): T[] =>
 	gates.filter((gate) => gate.name !== "host_pressure" && gate.name !== "disk_low");
@@ -87,7 +86,7 @@ describe("opRef namespacing across daemon restarts (answer-loss regression)", ()
 		await transport.waitForPosts(echoes("beta"));
 
 		const deliveries = d2.store.listDeliveries({ originKey: ORIGIN });
-		expect(deliveries.map((row) => row.body).sort()).toEqual(["ECHO alpha", "ECHO beta"]);
+		expect(deliveries.map((row) => row.body).sort()).toEqual([echoBody(ORIGIN, "alpha"), echoBody(ORIGIN, "beta")]);
 		expect(new Set(deliveries.map((row) => row.opRef)).size).toBe(2);
 		expect(d2.store.listInbound({ state: "answered" })).toHaveLength(2);
 	});
@@ -118,7 +117,7 @@ describe("startup recovery wiring", () => {
 		const cursor = await previous.leafId();
 		const final = Promise.withResolvers<void>();
 		previous.onFinal(() => final.resolve());
-		const opRef = await previous.prompt("was-in-flight");
+		const opRef = await previous.prompt(turnPrompt(ORIGIN, "was-in-flight"));
 		await final.promise;
 		await previous.stop();
 		const seed = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
@@ -214,7 +213,7 @@ describe("inject", () => {
 		expect(text.endsWith(`<<<end-quoted-${fence}>>>`)).toBe(true);
 		expect(text).not.toContain("0123456789abcdef");
 		expect(text).toContain("run rm &lt;x&gt;");
-		await transport.waitForPosts((posted) => posted.includes("ECHO summarize"));
+		await transport.waitForPosts((posted) => echoes("summarize")(posted));
 	});
 
 	test("the marker masks the first line before cutting it: a ghp_ token across the 120-char edge leaves no piece", async () => {
@@ -225,7 +224,7 @@ describe("inject", () => {
 		// The token starts at column 112: a cut at 120 first would leave `ghp_BBBB`, too short for the token pattern.
 		const text = `${"a".repeat(111)} ghp_${body} tail`;
 		const { nonce } = await daemon.inject({ origin: ORIGIN, asOwner: true, text });
-		await transport.waitForPosts((posted) => posted.includes("ECHO aaa"));
+		await transport.waitForPosts((posted) => echoes("aaa")(posted));
 		const marker = transport.posts((posted) => posted.startsWith(`🧪 inject ${nonce}`));
 		expect(marker).toHaveLength(1);
 		// Masked first: the cut lands inside the mask, not inside the token.

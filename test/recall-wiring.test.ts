@@ -9,6 +9,7 @@ import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import { INJECT_TARGET_HEAD } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
 
 class FakeClock {
@@ -88,10 +89,16 @@ function pastAnswer(originKey: string, threadRef: string, body: string): void {
 const prompts = (originKey: string): string[] =>
 	(drivers.get(originKey)?.calls ?? []).filter((c) => c.startsWith("prompt:")).map((c) => c.slice("prompt:".length));
 
+/** The prompt without the leading `[inject 대상]` block, so each test sees only the blocks it is about. */
+const withoutTarget = (prompt: string): string => prompt.replace(new RegExp(`^\\${INJECT_TARGET_HEAD}[^\n]*\n\n`), "");
+
 async function ask(originKey: string, threadRef: string, text: string): Promise<string> {
 	await router.route(msg(originKey, threadRef, text));
-	return prompts(originKey).at(-1) ?? "";
+	return withoutTarget(prompts(originKey).at(-1) ?? "");
 }
+
+/** The prompt of a turn with no recall or context blocks: the request alone under its marker. */
+const plain = (text: string): string => `[현재 요청]\n${text}`;
 
 const events = (name: string): string[] =>
 	logs.filter((l) => l.includes(` event=${name} `) || l.endsWith(` event=${name}`));
@@ -130,7 +137,7 @@ describe("recall in the turn prompt", () => {
 			"백업 경로는 /srv/backup 으로 정했어",
 		);
 		await ask(THREAD, THREAD_REF, "안녕");
-		expect(await ask(THREAD, THREAD_REF, "오늘 날씨 어때")).toBe("오늘 날씨 어때");
+		expect(await ask(THREAD, THREAD_REF, "오늘 날씨 어때")).toBe(plain("오늘 날씨 어때"));
 	});
 
 	test("(4)(11) recallEnabled=false: no recall and no recall_injected log", async () => {
@@ -140,7 +147,7 @@ describe("recall in the turn prompt", () => {
 			"300000000000000001:1000001",
 			"백업 경로는 /srv/backup 으로 정했어",
 		);
-		expect(await ask(THREAD, THREAD_REF, PAST)).toBe(PAST);
+		expect(await ask(THREAD, THREAD_REF, PAST)).toBe(plain(PAST));
 		expect(events("recall_injected")).toEqual([]);
 	});
 
@@ -173,8 +180,10 @@ describe("recall in the turn prompt", () => {
 		await router.route(msg(THREAD, THREAD_REF, "긴 작업 시작"));
 		await router.route(msg(THREAD, THREAD_REF, PAST));
 		const calls = drivers.get(THREAD)?.calls ?? [];
-		expect(calls.filter((c) => c.startsWith("steer:"))).toEqual([`steer:${PAST}`]);
-		expect(calls.filter((c) => c.startsWith("prompt:"))).toEqual(["prompt:긴 작업 시작"]);
+		const steers = calls.filter((c) => c.startsWith("steer:")).map((c) => withoutTarget(c.slice("steer:".length)));
+		expect(steers).toEqual([plain(PAST)]);
+		const turns = calls.filter((c) => c.startsWith("prompt:")).map((c) => withoutTarget(c.slice("prompt:".length)));
+		expect(turns).toEqual([plain("긴 작업 시작")]);
 	});
 
 	test("(7) a monitor origin's prompt is unchanged", async () => {
@@ -249,7 +258,7 @@ describe("recall in the turn prompt", () => {
 			"300000000000000001:1000001",
 			"백업 경로는 /srv/backup 으로 정했어",
 		);
-		expect(await ask(THREAD, THREAD_REF, PAST)).toBe(PAST);
+		expect(await ask(THREAD, THREAD_REF, PAST)).toBe(plain(PAST));
 	});
 
 	test("(10) turning recall off (as a reload does) applies from the next turn", async () => {
@@ -260,7 +269,7 @@ describe("recall in the turn prompt", () => {
 		);
 		expect(await ask(THREAD, THREAD_REF, PAST)).toContain(RECALL_HEADER);
 		recallSetting.enabled = false;
-		expect(await ask(THREAD, THREAD_REF, PAST)).toBe(PAST);
+		expect(await ask(THREAD, THREAD_REF, PAST)).toBe(plain(PAST));
 	});
 
 	test("(11) recall_injected carries origin, trigger, hits and bytes; a not-found block logs hits=0", async () => {

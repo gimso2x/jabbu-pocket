@@ -39,6 +39,7 @@ import {
 	UPLOAD_SCAN_CARRY_CHARS,
 	UPLOAD_SCAN_CHUNK_BYTES,
 } from "../src/safety/host-tools";
+import { INJECT_TARGET_HEAD } from "../src/safety/inject-target";
 import {
 	backgroundResumeLine,
 	buildFloorsPrompt,
@@ -272,20 +273,21 @@ describe("floors prompt answer format", () => {
 	});
 
 	test("Discord chat sessions are told to run long jobs detached and resume through an inject into this conversation", () => {
-		const cases = [
-			["discord/ch/1/t/2", "--origin discord/ch/1 --thread 2 --as-owner"],
-			["discord/dm/3", "--origin discord/dm/3 --as-owner"],
-			["discord/dm/3/t/4", "--origin discord/dm/3 --thread 4 --as-owner"],
-		] as const;
-		for (const [originKey, target] of cases) {
+		// The target is the turn's `[inject 대상]` line (`injectTargetLine`), not text in the system prompt: one prompt per channel.
+		for (const originKey of ["discord/ch/1/t/2", "discord/dm/3", "discord/dm/3/t/4"]) {
 			const line = backgroundResumeLine(originKey, {});
-			expect(line).toContain(`\`${JABBU_BUN} ${JABBU_NO_ENV_FILE} ${JABBU_MAIN} inject ${target} --text '[자동 후속]`);
+			expect(line).toContain(
+				`\`${JABBU_BUN} ${JABBU_NO_ENV_FILE} ${JABBU_MAIN} inject <이 턴 머리의 ${INJECT_TARGET_HEAD} 줄 값 그대로> --as-owner --text '[자동 후속]`,
+			);
+			expect(line).not.toContain("--thread");
 			expect(buildFloorsPrompt("/s", originKey)).toContain(backgroundResumeLine(originKey) as string);
 			// A second install (JABBU_HOME set) names its own home, else the inject reaches the default ~/.jabbu socket.
 			expect(backgroundResumeLine(originKey, { JABBU_HOME: "/h/.jabbu-x" })).toContain(
-				`\`env JABBU_HOME=/h/.jabbu-x ${JABBU_BUN} ${JABBU_NO_ENV_FILE} ${JABBU_MAIN} inject ${target} --text '[자동 후속]`,
+				`\`env JABBU_HOME=/h/.jabbu-x ${JABBU_BUN} ${JABBU_NO_ENV_FILE} ${JABBU_MAIN} inject <이 턴 머리의`,
 			);
 		}
+		// Two threads of one channel share the same system prompt text.
+		expect(backgroundResumeLine("discord/ch/1/t/2", {})).toBe(backgroundResumeLine("discord/ch/1/t/9", {}));
 		expect(jabbuCli({ JABBU_HOME: "" })).toBe(`${JABBU_BUN} ${JABBU_NO_ENV_FILE} ${JABBU_MAIN}`);
 		expect(jabbuCli({ JABBU_HOME: "/h/a b" })).toBe(
 			`env 'JABBU_HOME=/h/a b' ${JABBU_BUN} ${JABBU_NO_ENV_FILE} ${JABBU_MAIN}`,

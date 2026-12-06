@@ -71,6 +71,7 @@ import { killSpawned, runMain, spawnDaemon } from "./helpers/daemon-process";
 import { daemonTestOptions } from "./helpers/disk";
 import { OFFLINE_DOCTOR } from "./helpers/doctor-network";
 import { isRoot } from "./helpers/privileges";
+import { echoes } from "./helpers/turn-prompt";
 
 const T = (text: string) => expect.objectContaining({ text, state: "running" });
 const ORIGIN = `discord/dm/${OWNER_DM}`;
@@ -910,7 +911,7 @@ describe("daemon surface: status text, stall status, delivery_state", () => {
 		await released;
 
 		driver.release();
-		await transport.waitForPosts((text) => text.includes("ECHO long task"));
+		await transport.waitForPosts((text) => echoes("long task")(text));
 	});
 
 	test("the running status shows '⏳ 작업 중 · mm:ss · 도구 N회' plus the tool lines, and the stall text takes the first line", async () => {
@@ -941,13 +942,13 @@ describe("daemon surface: status text, stall status, delivery_state", () => {
 		driver.fire({ type: "message_update" });
 		await transport.waitForUpdate((text) => text.startsWith("⏳ 작업 중") && text.includes("bash"));
 		driver.release();
-		await transport.waitForPosts((text) => text.includes("ECHO long task"));
+		await transport.waitForPosts((text) => echoes("long task")(text));
 	});
 
 	test("delivery rows log from=new -> pending -> inflight -> confirmed", async () => {
 		await startDaemon(false);
 		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "hello" });
-		await transport.waitForPosts((text) => text.includes("ECHO hello"));
+		await transport.waitForPosts((text) => echoes("hello")(text));
 		await daemon.pump(); // the confirm of the delivery runs behind the post
 		const states = lines
 			.filter((l) => l.includes("event=delivery_state"))
@@ -965,7 +966,7 @@ describe("daemon surface: status text, stall status, delivery_state", () => {
 	test("!status answers this conversation's context line, then exactly what `jabbu-pocket status` prints", async () => {
 		await startDaemon(false);
 		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "hello" });
-		await transport.waitForPosts((text) => text.includes("ECHO hello"));
+		await transport.waitForPosts((text) => echoes("hello")(text));
 		await daemon.pump();
 		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "!status" });
 		await transport.waitForPosts((text) => text.startsWith("이 대화 컨텍스트:"));
@@ -1440,7 +1441,7 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 			// Release the held turn so the daemon can stop even when an assertion above fails.
 			driver.release();
 		}
-		await transport.waitForPosts((text) => text.includes("ECHO long job"));
+		await transport.waitForPosts((text) => echoes("long job")(text));
 	});
 
 	test("a sustained provider-limit outage DMs the owner once for the limit, not again as turn failures", async () => {
@@ -1458,7 +1459,7 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		// The first turn hits the limit (retry event) but answers: one provider-limit DM.
 		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "job 0" });
 		await transport.waitForPosts((text) => text.startsWith("⚠️ 모델 공급자 한도 소진("));
-		await transport.waitForPosts((text) => text.includes("ECHO job 0"));
+		await transport.waitForPosts((text) => echoes("job 0")(text));
 		// The limit now fails the prompt outright: three consecutive failures would escalate on any other cause.
 		const driver = drivers[0];
 		if (driver === undefined) throw new Error("no driver was started");

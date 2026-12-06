@@ -38,6 +38,7 @@ import {
 	skillDirOf,
 	skillInstallState,
 } from "../src/review/skills";
+import { injectTargetLine } from "../src/safety/inject-target";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { killSpawned, runMain } from "./helpers/daemon-process";
 import { daemonTestOptions } from "./helpers/disk";
@@ -1040,7 +1041,7 @@ describe("!distill (daemon)", () => {
 	/** One answered DM turn, then a session file in that origin's session dir for the digest to read. */
 	async function chatThenSessionFile(started: Daemon): Promise<string> {
 		await started.inject({ origin: DM, asOwner: true, text: "안녕" });
-		await transport.waitForPosts((text) => text.includes("ECHO 안녕"));
+		await transport.waitForPosts((text) => text.includes("[현재 요청]\n안녕"));
 		const sessionDir = started.store.getOrigin(DM)?.sessionDir;
 		if (sessionDir === undefined) throw new Error("DM origin missing");
 		mkdirSync(sessionDir, { recursive: true });
@@ -1065,7 +1066,7 @@ describe("!distill (daemon)", () => {
 		const dmPrompts = built
 			.filter((b) => b.origin === DM)
 			.flatMap((b) => b.driver.calls.filter((c) => c.startsWith("prompt:")));
-		expect(dmPrompts).toEqual(["prompt:안녕"]);
+		expect(dmPrompts).toEqual([`prompt:${injectTargetLine(DM, "안녕")}\n\n[현재 요청]\n안녕`]);
 	});
 
 	test("while a review runs, a second !distill says it is already reviewing and starts nothing", async () => {

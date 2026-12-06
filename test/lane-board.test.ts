@@ -15,6 +15,7 @@ import { OmpDriverError } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { PEER_TOOL_DENIED } from "../src/safety/host-tools";
+import { injectTargetLine } from "../src/safety/inject-target";
 import { buildFloorsPrompt, peerTouchedTurnNotice } from "../src/safety/prompt";
 import type { Store } from "../src/store/db";
 import { LANE_BOARD_TEXT_MAX } from "../src/store/db-schema";
@@ -336,7 +337,8 @@ describe("lane board notice in the next turn prompt", () => {
 		await turn(b, "읽은 뒤");
 		expect(prompts(b)).toEqual(["읽은 뒤"]);
 		await turn(OWNER_DM, "대화");
-		expect(prompts(OWNER_DM)).toEqual(["대화"]);
+		// Only the Discord target line leads: no board notice.
+		expect(prompts(OWNER_DM)).toEqual([`${injectTargetLine(OWNER_DM, "대화")}\n\n[현재 요청]\n대화`]);
 		// The conversation still reads the board on request.
 		expect(ids(await board(OWNER_DM).read())).toEqual([1]);
 	});

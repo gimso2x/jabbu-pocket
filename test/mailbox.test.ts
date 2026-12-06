@@ -33,6 +33,7 @@ import type { MailboxDeps, TurnHeadsDeps } from "../src/core/mailbox-types";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import {
 	COMMAND_OP_REF,
+	CURRENT_REQUEST_MARKER,
 	IDLE_STOP_MS,
 	type InboundRecord,
 	isTurnPromptFor,
@@ -68,6 +69,7 @@ import type { GitRunner } from "../src/ops/turn-heads";
 import { redact } from "../src/redact";
 import { ApprovalBroker } from "../src/safety/approval";
 import { answerDialog } from "../src/safety/choice";
+import { injectTargetLine } from "../src/safety/inject-target";
 import { peerTouchedTurnNotice } from "../src/safety/prompt";
 import { openStore, type Store } from "../src/store/db";
 import { localDay } from "../src/time";
@@ -305,6 +307,14 @@ function writeSavedSession(originKey: string, model: string): string {
 const DM_ID = "200000000000000001";
 const CH_ID = "300000000000000001";
 const ORIGIN = `discord/dm/${DM_ID}`;
+/** The text a Discord turn or steer reaches the child with: the `[inject 대상]` line, then the request. */
+function turn(text: string, originKey: string = ORIGIN): string {
+	return `${injectTargetLine(originKey, text)}\n\n${CURRENT_REQUEST_MARKER}\n${text}`;
+}
+/** The `[inject 대상]` line and its blank line, for assertions on prompts that carry other blocks after it. */
+const turnHead = (originKey: string) => `${injectTargetLine(originKey, "x")}\n\n`;
+const P = (text: string, originKey?: string) => `prompt:${turn(text, originKey)}`;
+const S = (text: string, originKey?: string) => `steer:${turn(text, originKey)}`;
 let dir: string;
 let clock: FakeClock;
 let store: Store;
@@ -466,7 +476,7 @@ describe("mailbox: prompt vs steer", () => {
 		const first = msg("hello");
 		await router.route(first);
 		const driver = drivers[0] as SteerFailingDriver;
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual(["prompt:hello"]);
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("hello")]);
 		const row = store.getInbound(first.platformMessageId);
 		expect(row?.state).toBe("dispatched");
 		// Fresh fake session holds e1,e2 (seed); the prompt appends e3, so the cursor taken before it is e2.
@@ -475,7 +485,7 @@ describe("mailbox: prompt vs steer", () => {
 		await mailbox.sweepIdle();
 		expect(store.getInbound(first.platformMessageId)?.state).toBe("answered");
 		const deliveries = store.listDeliveries({ originKey: ORIGIN });
-		expect(deliveries.map((d) => [d.body, d.threadRef])).toEqual([["ECHO hello", first.threadRef]]);
+		expect(deliveries.map((d) => [d.body, d.threadRef])).toEqual([[`ECHO ${turn("hello")}`, first.threadRef]]);
 	});
 
 	test("busy -> steer once (never prompt); same op_ref and cursor read right before the steer", async () => {
@@ -486,8 +496,8 @@ describe("mailbox: prompt vs steer", () => {
 		await router.route(a);
 		await router.route(b);
 		const driver = drivers[0] as SteerFailingDriver;
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual(["prompt:first"]);
-		expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual(["steer:second"]);
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("first")]);
+		expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([S("second")]);
 		const rowA = store.getInbound(a.platformMessageId);
 		const rowB = store.getInbound(b.platformMessageId);
 		expect(rowB?.state).toBe("dispatched");
@@ -498,7 +508,9 @@ describe("mailbox: prompt vs steer", () => {
 		expect(store.getInbound(a.platformMessageId)?.state).toBe("answered");
 		expect(store.getInbound(b.platformMessageId)?.state).toBe("answered");
 		const deliveries = store.listDeliveries({ originKey: ORIGIN });
-		expect(deliveries.filter((d) => d.threadRef === a.threadRef).map((d) => d.body)).toEqual(["ECHO first | second"]);
+		expect(deliveries.filter((d) => d.threadRef === a.threadRef).map((d) => d.body)).toEqual([
+			`ECHO ${turn("first")} | ${turn("second")}`,
+		]);
 		// `second` came from its own thread: it gets the steered-thread pointer, not the answer.
 		expect(deliveries.filter((d) => d.threadRef === b.threadRef)).toHaveLength(1);
 	});
@@ -515,11 +527,14 @@ describe("mailbox: prompt vs steer", () => {
 		expect(store.getInbound(b.platformMessageId)?.state).toBe("pending");
 		await untilFinal(mailbox, driver, () => driver.release());
 		expect(store.getInbound(a.platformMessageId)?.state).toBe("answered");
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual(["prompt:first", "prompt:second"]);
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("first"), P("second")]);
 		expect(store.getInbound(b.platformMessageId)?.state).toBe("dispatched");
 		await untilFinal(mailbox, driver, () => driver.release());
 		expect(store.getInbound(b.platformMessageId)?.state).toBe("answered");
-		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual(["ECHO first", "ECHO second"]);
+		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual([
+			`ECHO ${turn("first")}`,
+			`ECHO ${turn("second")}`,
+		]);
 		expect(driver.calls).not.toContain("newSession");
 		expect(drivers).toHaveLength(1);
 	});
@@ -539,13 +554,13 @@ describe("mailbox: prompt vs steer", () => {
 		expect(store.getInbound(c.platformMessageId)?.state).toBe("dispatched");
 		await untilFinal(mailbox, driver, () => driver.release());
 		await mailbox.sweepIdle();
-		expect(driver.calls.filter((call) => call.startsWith("prompt:"))).toEqual(["prompt:first"]);
+		expect(driver.calls.filter((call) => call.startsWith("prompt:"))).toEqual([P("first")]);
 		expect(store.getInbound(b.platformMessageId)?.state).toBe("uncertain");
 		expect(store.getInbound(a.platformMessageId)?.state).toBe("answered");
 		expect(logLines.some((line) => line.includes("inbound_uncertain") && line.includes("steer_threw"))).toBe(true);
 		// Neither a drain nor the startup resume touches it.
 		await mailbox.resumePending();
-		expect(driver.calls.filter((call) => call.startsWith("prompt:"))).toEqual(["prompt:first"]);
+		expect(driver.calls.filter((call) => call.startsWith("prompt:"))).toEqual([P("first")]);
 		expect(store.getInbound(b.platformMessageId)?.state).toBe("uncertain");
 	});
 
@@ -562,15 +577,15 @@ describe("mailbox: prompt vs steer", () => {
 		};
 		await router.route(b);
 		const driver = drivers[0] as SteerFailingDriver;
-		expect(driver.calls.filter((call) => call.startsWith("steer:"))).toEqual(["steer:second"]);
+		expect(driver.calls.filter((call) => call.startsWith("steer:"))).toEqual([S("second")]);
 		expect(store.getInbound(b.platformMessageId)).toMatchObject({
 			state: "uncertain",
 			uncertainReason: "dispatch_record_failed",
 		});
 		await untilFinal(mailbox, driver, () => driver.release());
 		expect(driver.calls.filter((call) => call.startsWith("steer:") || call.startsWith("prompt:"))).toEqual([
-			"prompt:first",
-			"steer:second",
+			P("first"),
+			S("second"),
 		]);
 		expect(store.getInbound(b.platformMessageId)?.state).toBe("uncertain");
 	});
@@ -587,7 +602,7 @@ describe("mailbox: prompt vs steer", () => {
 		};
 		await router.route(a);
 		const first = drivers[0] as SteerFailingDriver;
-		expect(first.calls.filter((call) => call.startsWith("prompt:"))).toEqual(["prompt:first"]);
+		expect(first.calls.filter((call) => call.startsWith("prompt:"))).toEqual([P("first")]);
 		expect(store.getInbound(a.platformMessageId)).toMatchObject({
 			state: "uncertain",
 			uncertainReason: "dispatch_record_failed",
@@ -597,7 +612,7 @@ describe("mailbox: prompt vs steer", () => {
 		await router.route(b);
 		const second = drivers[1] as SteerFailingDriver;
 		expect(second).toBeDefined();
-		expect(second.calls.filter((call) => call.startsWith("prompt:"))).toEqual(["prompt:second"]);
+		expect(second.calls.filter((call) => call.startsWith("prompt:"))).toEqual([P("second")]);
 		expect(store.getInbound(a.platformMessageId)?.state).toBe("uncertain");
 		await untilFinal(mailbox, second, () => second.release());
 	});
@@ -614,7 +629,7 @@ describe("mailbox: prompt vs steer", () => {
 		};
 		await router.route(a).catch(() => undefined);
 		const first = drivers[0] as SteerFailingDriver;
-		expect(first.calls.filter((call) => call.startsWith("prompt:"))).toEqual(["prompt:first"]);
+		expect(first.calls.filter((call) => call.startsWith("prompt:"))).toEqual([P("first")]);
 		await expect(first.prompt("x")).rejects.toThrow("not started");
 		// The prompt may have reached the child: the write-ahead keeps the row out of every drain (never re-sent).
 		expect(store.getInbound(a.platformMessageId)?.state).toBe("sending");
@@ -624,7 +639,7 @@ describe("mailbox: prompt vs steer", () => {
 			state: "uncertain",
 			uncertainReason: "send_interrupted",
 		});
-		expect(first.calls.filter((call) => call.startsWith("prompt:"))).toEqual(["prompt:first"]);
+		expect(first.calls.filter((call) => call.startsWith("prompt:"))).toEqual([P("first")]);
 		expect(drivers).toHaveLength(1);
 	});
 
@@ -650,14 +665,14 @@ describe("mailbox: prompt vs steer", () => {
 		gate.resolve();
 		await routed;
 		await mailbox.sweepIdle();
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual(["prompt:long job", "prompt:추가 지시"]);
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("long job"), P("추가 지시")]);
 		const rowA = store.getInbound(a.platformMessageId);
 		const rowB = store.getInbound(b.platformMessageId);
 		expect(rowB?.opRef).not.toBe(rowA?.opRef ?? "missing");
 		await untilFinal(mailbox, driver, () => driver.release());
 		expect(store.getInbound(b.platformMessageId)?.state).toBe("answered");
 		const replies = store.listDeliveries({ originKey: ORIGIN }).filter((d) => d.threadRef === b.threadRef);
-		expect(replies.map((d) => d.body)).toEqual(["ECHO 추가 지시"]);
+		expect(replies.map((d) => d.body)).toEqual([`ECHO ${turn("추가 지시")}`]);
 	});
 	test("the turn ending (final) while the steer is in flight: the row is uncertain and never prompted again", async () => {
 		driverOptions = { holdTurns: true };
@@ -684,9 +699,9 @@ describe("mailbox: prompt vs steer", () => {
 			state: "uncertain",
 			uncertainReason: "turn_ended_after_steer",
 		});
-		expect(drivers.flatMap((d) => d.calls).filter((c) => c === "prompt:추가 지시")).toEqual([]);
+		expect(drivers.flatMap((d) => d.calls).filter((c) => c === P("추가 지시"))).toEqual([]);
 		await mailbox.resumePending();
-		expect(drivers.flatMap((d) => d.calls).filter((c) => c === "prompt:추가 지시")).toEqual([]);
+		expect(drivers.flatMap((d) => d.calls).filter((c) => c === P("추가 지시"))).toEqual([]);
 		expect(store.getInbound(b.platformMessageId)?.state).toBe("uncertain");
 	});
 
@@ -830,7 +845,7 @@ describe("mailbox: /new, /status, failures", () => {
 		// Next message opens a fresh driver on the new epoch's directory.
 		await router.route(msg("fresh"));
 		expect(drivers).toHaveLength(2);
-		expect(drivers[1]?.calls).toEqual(["openSession", "prompt:fresh"]);
+		expect(drivers[1]?.calls).toEqual(["openSession", P("fresh")]);
 	});
 
 	test("/new on a child whose abort throws still answers, leaves no pending row and charges the cut turn", async () => {
@@ -941,7 +956,7 @@ describe("mailbox: /new, /status, failures", () => {
 		// The answer is lost (the write failed), but the drain still ran: the followup went out as a new turn.
 		expect(store.getInbound(first.platformMessageId)?.state).toBe("dispatched");
 		expect(store.getInbound(second.platformMessageId)?.state).toBe("dispatched");
-		expect(driver.calls.filter((call) => call.startsWith("prompt:"))).toEqual(["prompt:first", "prompt:second"]);
+		expect(driver.calls.filter((call) => call.startsWith("prompt:"))).toEqual([P("first"), P("second")]);
 	});
 
 	test("a recordTurnFailure failure on child exit still drains the queued followup", async () => {
@@ -974,7 +989,7 @@ describe("mailbox: /new, /status, failures", () => {
 		expect(store.getInbound(first.platformMessageId)?.state).toBe("dispatched");
 		expect(store.getInbound(second.platformMessageId)?.state).toBe("dispatched");
 		expect(drivers).toHaveLength(2);
-		expect(drivers[1]?.calls).toContain("prompt:second");
+		expect(drivers[1]?.calls).toContain(P("second"));
 	});
 
 	test("a driver that cannot start yields a [turn failed] notice and the actor survives", async () => {
@@ -987,7 +1002,7 @@ describe("mailbox: /new, /status, failures", () => {
 		]);
 		driverOptions = {};
 		await router.route(msg("again"));
-		expect(drivers.at(-1)?.calls).toContain("prompt:again");
+		expect(drivers.at(-1)?.calls).toContain(P("again"));
 	});
 
 	test("omp without any model (no login, no API key) tells the owner to run omp login instead of just resending", async () => {
@@ -1031,7 +1046,7 @@ describe("mailbox: queue drop", () => {
 
 		await untilFinal(mailbox, driver, () => driver.release());
 		// The queue behind the dropped row is empty: no second turn is started.
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual(["prompt:first"]);
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("first")]);
 		expect(store.getInbound(blocked.platformMessageId)?.state).toBe("discarded");
 	});
 });
@@ -1112,7 +1127,7 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		await router.route(next);
 		expect(drivers).toHaveLength(1);
 		await untilFinal(mailbox, driver, () => driver.release());
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual(["prompt:long job", "prompt:다음 일"]);
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("long job"), P("다음 일")]);
 		expect(store.getInbound(next.platformMessageId)?.state).toBe("answered");
 	});
 
@@ -1143,7 +1158,7 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		await router.route(first);
 		await router.route(steered);
 		const driver = drivers[0] as SteerFailingDriver;
-		expect(driver.calls).toContain(`steer:${steered.text}`);
+		expect(driver.calls).toContain(S(steered.text));
 		const stop = msg("!stop");
 		await router.route(stop);
 		await mailbox.sweepIdle();
@@ -1156,8 +1171,11 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, OWNER_STOPPED_TEXT]]);
 		await router.route(msg("third"));
 		await untilFinal(mailbox, driver, () => driver.release());
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual(["prompt:first", "prompt:third"]);
-		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual([OWNER_STOPPED_TEXT, "ECHO third"]);
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("first"), P("third")]);
+		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual([
+			OWNER_STOPPED_TEXT,
+			`ECHO ${turn("third")}`,
+		]);
 	});
 
 	test("rows waiting before !stop (a steer-blocked message, a !followup) are cancelled and the drain opens no turn", async () => {
@@ -1179,7 +1197,7 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		for (const row of [blocked, followup]) {
 			expect(store.getInbound(row.platformMessageId)).toMatchObject({ state: "discarded", opRef });
 		}
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual(["prompt:first"]);
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("first")]);
 		expect(mailbox.state.busy).toBe(false);
 		expect(bodies()).toEqual([[opRef, `${OWNER_STOPPED_TEXT} 대기 2개를 취소했습니다.`]]);
 		// The command's delivery finishes these threads as 🚫 취소됨 (the daemon passes them as cancelThreadRefs).
@@ -1189,7 +1207,7 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 
 		const after = msg("after");
 		await router.route(after);
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual(["prompt:first", "prompt:after"]);
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("first"), P("after")]);
 		await untilFinal(mailbox, driver, () => driver.release());
 		expect(store.getInbound(after.platformMessageId)?.state).toBe("answered");
 	});
@@ -1217,7 +1235,7 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 
 		await router.route(msg("again"));
 		expect(drivers).toHaveLength(2);
-		expect(drivers[1]?.calls).toEqual(["openSession", "prompt:again"]);
+		expect(drivers[1]?.calls).toEqual(["openSession", P("again")]);
 		expect(store.getOrigin(ORIGIN)).toMatchObject({ epoch: 1, sessionDir });
 	});
 
@@ -1246,7 +1264,7 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		expect(driver.calls.filter((c) => c.startsWith("abort"))).toEqual([]);
 		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual([
 			NOTHING_TO_STOP_TEXT,
-			"ECHO hello",
+			`ECHO ${turn("hello")}`,
 			NOTHING_TO_STOP_TEXT,
 		]);
 	});
@@ -1262,7 +1280,7 @@ describe("mailbox: stale model self-heal", () => {
 		const driver = drivers[0] as SteerFailingDriver;
 		expect(driver.calls).toContain("setModel:zai/glm-5.3-flash");
 		expect(logLines.some((line) => line.includes("model_stale_replaced"))).toBe(true);
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual(["prompt:hello"]);
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("hello")]);
 		await router.mailbox(ORIGIN).sweepIdle();
 		expect(store.getInbound(a.platformMessageId)?.state).toBe("answered");
 	});
@@ -1282,7 +1300,7 @@ describe("mailbox: stale model self-heal", () => {
 		// The origin override is applied by #applySettings and the heal then sees a valid model: no extra switch.
 		expect(driver.calls.filter((c) => c.startsWith("setModel:"))).toEqual(["setModel:anthropic/claude-opus-5-5"]);
 		expect(logLines.some((line) => line.includes("model_stale"))).toBe(false);
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual(["prompt:hello"]);
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("hello")]);
 	});
 
 	test("a chat-chosen model the provider removed is skipped and kept; the heal still repairs the session", async () => {
@@ -1301,7 +1319,7 @@ describe("mailbox: stale model self-heal", () => {
 		expect(store.getOrigin(ORIGIN)?.model).toBe("exampleproxy/glm-5.3-flash");
 		// ...and the session's stale active model is still healed to the config default.
 		expect(logLines.some((line) => line.includes("model_stale_replaced"))).toBe(true);
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual(["prompt:hello"]);
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("hello")]);
 	});
 
 	test("no valid fallback -> model_stale_no_fallback warn, never fatal", async () => {
@@ -1312,7 +1330,7 @@ describe("mailbox: stale model self-heal", () => {
 		await router.route(a);
 		const driver = drivers[0] as SteerFailingDriver;
 		expect(logLines.some((line) => line.includes("model_stale_no_fallback"))).toBe(true);
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual(["prompt:hello"]);
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("hello")]);
 	});
 });
 
@@ -1332,7 +1350,7 @@ describe("mailbox: session restore model heal (2026-10-27 사고)", () => {
 		// (b) the retried dispatch prompted in a fresh child and the turn ran.
 		const retry = drivers[1] as RestoreFailingDriver;
 		expect(drivers.length).toBe(2);
-		expect(retry.calls.filter((c) => c.startsWith("prompt:"))).toEqual(["prompt:다시 가자"]);
+		expect(retry.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("다시 가자")]);
 		expect(logLines.some((line) => line.includes("turn_start"))).toBe(true);
 		expect(logLines.filter((line) => line.includes("dispatch_failed")).length).toBe(0);
 		await router.mailbox(ORIGIN).sweepIdle();
@@ -1603,8 +1621,8 @@ describe("origin routing and idle stop", () => {
 		await router.route(msg("in thread", { originKey: origin, threadRef: `${DM_ID}:700000000000000100` }));
 		expect(drivers).toHaveLength(1);
 		expect(drivers[0]?.calls.filter((c) => c.startsWith("prompt:") || c.startsWith("steer:"))).toEqual([
-			"prompt:top",
-			"steer:in thread",
+			P("top", origin),
+			S("in thread", origin),
 		]);
 	});
 
@@ -1622,7 +1640,7 @@ describe("origin routing and idle stop", () => {
 		await router.route(msg("two"));
 		expect(drivers).toHaveLength(2);
 		expect(drivers[1]?.calls[0]).toBe("openSession");
-		expect(drivers[1]?.calls).toContain("prompt:two");
+		expect(drivers[1]?.calls).toContain(P("two"));
 	});
 
 	test("a running turn is never idle-stopped", async () => {
@@ -1668,7 +1686,9 @@ describe("mailbox: thread inherits channel model settings", () => {
 		const driver = drivers[0] as SteerFailingDriver;
 		expect(driver.calls.filter((c) => c.startsWith("setModel:"))).toEqual([]);
 		expect(driver.calls.filter((c) => c.startsWith("setThinking:"))).toEqual([]);
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual(["prompt:hello"]);
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([
+			P("hello", "discord/ch/300000000000000002/t/700000000000000456"),
+		]);
 	});
 });
 
@@ -2153,7 +2173,7 @@ describe("mailbox: an owner steer written before the turn's answer reached the o
 		const asked = msg("어디갔어 쑥");
 		await router.route(asked);
 		const [steered] = steers(driver);
-		expect(steered?.startsWith(`steer:${STEER_BEFORE_ANSWER_SEEN_NOTE}\n`)).toBe(true);
+		expect(steered?.startsWith(`steer:${turnHead(ORIGIN)}${STEER_BEFORE_ANSWER_SEEN_NOTE}\n`)).toBe(true);
 		expect(steered?.endsWith("\n어디갔어 쑥")).toBe(true);
 		expect(store.getInbound(asked.platformMessageId)?.textRef).toBe("어디갔어 쑥");
 		expect(store.getInbound(asked.platformMessageId)?.state).toBe("dispatched");
@@ -2173,10 +2193,12 @@ describe("mailbox: an owner steer written before the turn's answer reached the o
 		driver.emitTestEvent({ type: "message_start", message: { role: "developer" } });
 		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual([ANSWER]);
 		await mailbox.resumePending();
-		expect(steers(driver)).toEqual([`steer:${STEER_BEFORE_ANSWER_SEEN_NOTE}\n\n[현재 요청]\n어디갔어 쑥`]);
+		expect(steers(driver)).toEqual([
+			`steer:${turnHead(ORIGIN)}${STEER_BEFORE_ANSWER_SEEN_NOTE}\n\n[현재 요청]\n어디갔어 쑥`,
+		]);
 		clock.advance(1000);
 		await router.route(msg("취소해"));
-		expect(steers(driver).at(-1)).toBe("steer:취소해");
+		expect(steers(driver).at(-1)).toBe(S("취소해"));
 	});
 
 	test("AC-2: a turn without an answer steers the text as is", async () => {
@@ -2187,7 +2209,7 @@ describe("mailbox: an owner steer written before the turn's answer reached the o
 		driver.emitTestEvent({ type: "message_end", message });
 		driver.emitTestEvent({ type: "tool_execution_start", toolCallId: "c0", toolName: "bash" });
 		await router.route(msg("어디갔어 쑥"));
-		expect(steers(driver)).toEqual(["steer:어디갔어 쑥"]);
+		expect(steers(driver)).toEqual([S("어디갔어 쑥")]);
 	});
 
 	test("AC-2: the note tells the model to handle a new question, instruction or command", () => {
@@ -2264,7 +2286,7 @@ describe("mailbox: steered messages from another thread get a pointer notice", (
 		await router.route(lead);
 		await router.route(other);
 		const driver = drivers[0] as SteerFailingDriver;
-		expect(driver.calls).toContain("steer:also this");
+		expect(driver.calls).toContain(S("also this", CH_ORIGIN));
 		const opRef = store.getInbound(lead.platformMessageId)?.opRef ?? "missing";
 		await untilFinal(mailbox, driver, () => driver.release());
 		expect(store.listDeliveries({ originKey: CH_ORIGIN }).map((d) => [d.threadRef, d.body])).toEqual([
@@ -2287,7 +2309,7 @@ describe("mailbox: steered messages from another thread get a pointer notice", (
 		await router.route(lead);
 		await router.route(other);
 		const driver = drivers[0] as SteerFailingDriver;
-		expect(driver.calls).toContain("steer:also this");
+		expect(driver.calls).toContain(S("also this", CH_ORIGIN));
 		await untilFinal(mailbox, driver, () => driver.abort());
 		const deliveries = store.listDeliveries({ originKey: CH_ORIGIN });
 		expect(deliveries).toHaveLength(1);
@@ -2445,29 +2467,29 @@ describe("mailbox: session resume check", () => {
 
 	test("the child opened the file to resume: no line, no notice, the turn runs as before", async () => {
 		const expected = savedSession();
-		expect(await quietTurn(() => expected)).toEqual(["openSession", "prompt:안녕"]);
+		expect(await quietTurn(() => expected)).toEqual(["openSession", P("안녕", RESUME_ORIGIN)]);
 	});
 
 	test("an empty epoch dir (nothing to resume): no line, no notice, the turn runs as before", async () => {
 		const elsewhere = join(dir, "x.jsonl");
-		expect(await quietTurn(() => elsewhere)).toEqual(["openSession", "prompt:안녕"]);
+		expect(await quietTurn(() => elsewhere)).toEqual(["openSession", P("안녕", RESUME_ORIGIN)]);
 	});
 
 	test("a child that does not report its session file: no line, no notice, the turn runs as before", async () => {
 		savedSession();
-		expect(await quietTurn(() => undefined)).toEqual(["openSession", "prompt:안녕"]);
+		expect(await quietTurn(() => undefined)).toEqual(["openSession", P("안녕", RESUME_ORIGIN)]);
 	});
 
 	test("a child that reports the resumed file's conversation id: no line, no notice (r46 F4)", async () => {
 		const expected = savedSession();
-		expect(await quietTurn(() => parseAgySessionStem(expected))).toEqual(["openSession", "prompt:안녕"]);
+		expect(await quietTurn(() => parseAgySessionStem(expected))).toEqual(["openSession", P("안녕", RESUME_ORIGIN)]);
 	});
 
 	test("an unpinned child that reports an unrelated conversation id: no line, no notice (r46 F4)", async () => {
 		// An unpinned driver rebinds its pointer by design; the stale omp file was never a session it was asked
 		// to open, so a bare id is never a mismatch without a pin.
 		savedSession();
-		expect(await quietTurn(() => "fake-87654321")).toEqual(["openSession", "prompt:안녕"]);
+		expect(await quietTurn(() => "fake-87654321")).toEqual(["openSession", P("안녕", RESUME_ORIGIN)]);
 	});
 
 	test("a pinned resume whose child reports a different conversation id: one warn line and one notice (r46 F4)", async () => {
@@ -2591,7 +2613,9 @@ describe("mailbox: tool repeat loop (stuck-loop)", () => {
 			// Steering an idle child would start a phantom run whose final is never tracked.
 			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toHaveLength(0);
 			expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");
-			expect(store.listDeliveries({ originKey: LOOP_ORIGIN }).map((d) => d.body)).toEqual(["ECHO 테스트 고쳐"]);
+			expect(store.listDeliveries({ originKey: LOOP_ORIGIN }).map((d) => d.body)).toEqual([
+				`ECHO ${turn("테스트 고쳐", LOOP_ORIGIN)}`,
+			]);
 		} finally {
 			await mailbox.close();
 		}
@@ -2611,7 +2635,7 @@ describe("mailbox: tool repeat loop (stuck-loop)", () => {
 			expect(loops).toEqual([]);
 			expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");
 			const bodies = store.listDeliveries({ originKey: LOOP_ORIGIN }).map((d) => d.body);
-			expect(bodies).toEqual(["ECHO 테스트 고쳐"]);
+			expect(bodies).toEqual([`ECHO ${turn("테스트 고쳐", LOOP_ORIGIN)}`]);
 		} finally {
 			await mailbox.close();
 		}
@@ -2856,7 +2880,7 @@ describe("mailbox: an owner message answers the origin's one open omp dialog", (
 			const reply = msg("그리고 테스트도", { originKey: DIALOG_ORIGIN, threadRef: lead.threadRef });
 			await mailbox.enqueue(reply);
 			expect(answers).toEqual([]);
-			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual(["steer:그리고 테스트도"]);
+			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([S("그리고 테스트도", DIALOG_ORIGIN)]);
 			expect(store.getInbound(reply.platformMessageId)?.state).toBe("dispatched");
 			expect(logLines.some((line) => line.includes("dialog_reply_unconsumed"))).toBe(true);
 		} finally {
@@ -2875,7 +2899,7 @@ describe("mailbox: an owner message answers the origin's one open omp dialog", (
 			await mailbox.enqueue(reply);
 			expect(answers).toEqual([]);
 			expect(ambiguous).toEqual([{ originKey: DIALOG_ORIGIN, threadRef: lead.threadRef }]);
-			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual(["steer:B로 가자"]);
+			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([S("B로 가자", DIALOG_ORIGIN)]);
 		} finally {
 			await mailbox.close();
 		}
@@ -2893,7 +2917,7 @@ describe("mailbox: an owner message answers the origin's one open omp dialog", (
 			expect(answers).toEqual([]);
 			expect(open).toBe(1);
 			expect(store.getInbound(injected.platformMessageId)?.injected).toBe(true);
-			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual(["steer:B로 가자"]);
+			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([S("B로 가자", DIALOG_ORIGIN)]);
 			// The owner's own message still answers the card that stayed open.
 			const reply = msg("A로 가자", { originKey: DIALOG_ORIGIN, threadRef: lead.threadRef });
 			await mailbox.enqueue(reply);
@@ -2921,7 +2945,7 @@ describe("mailbox: an owner message answers the origin's one open omp dialog", (
 			await mailbox.resumePending();
 			expect(answers).toEqual([]);
 			expect(open).toBe(1);
-			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual(["steer:B로 가자"]);
+			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([S("B로 가자", DIALOG_ORIGIN)]);
 		} finally {
 			await mailbox.close();
 		}
@@ -3166,7 +3190,7 @@ describe("mailbox + real ApprovalBroker: a message outside a select's options", 
 			await cardOpen(1);
 			const reply = msg("먼저 분석부터 보여줘", { originKey: ORIGIN_KEY, threadRef: lead.threadRef });
 			await mailbox.enqueue(reply);
-			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual(["steer:먼저 분석부터 보여줘"]);
+			expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([S("먼저 분석부터 보여줘", ORIGIN_KEY)]);
 			expect(broker.openDialogs(ORIGIN_KEY)).toBe(1);
 			expect(await broker.answerDialog(ORIGIN_KEY, "2")).toBe(true);
 			expect(await select).toEqual({ value: "b" });
@@ -3202,12 +3226,12 @@ describe("mailbox: a child started before a peer bot wrote in its conversation",
 		await router.route(msg("third"));
 		await mailbox.sweepIdle();
 		const [, told] = prompts();
-		expect(told?.startsWith(`${notice}\n\n`)).toBe(true);
+		expect(told?.startsWith(`${turnHead(ORIGIN)}${notice}\n\n`)).toBe(true);
 		expect(isTurnPromptFor(told ?? "", "third")).toBe(true);
 
 		await router.route(msg("fourth"));
 		await mailbox.sweepIdle();
-		expect(prompts()).toEqual(["first", told ?? "", "fourth"]);
+		expect(prompts()).toEqual([turn("first"), told ?? "", turn("fourth")]);
 		expect(drivers).toHaveLength(1);
 	});
 
@@ -3229,7 +3253,7 @@ describe("mailbox: a child started before a peer bot wrote in its conversation",
 		await router.route(msg("second"));
 		await mailbox.sweepIdle();
 		const prompts = (drivers[0]?.calls ?? []).filter((c) => c.startsWith("prompt:"));
-		expect(prompts).toEqual(["prompt:first", "prompt:peer", "prompt:second"]);
+		expect(prompts).toEqual([P("first"), P("peer"), P("second")]);
 		expect(drivers).toHaveLength(1);
 	});
 });
@@ -3873,8 +3897,8 @@ describe("mailbox: a failed usage_daily write never holds up the answer or the q
 			expect(store.getInbound(b.platformMessageId)?.state).toBe("pending");
 			await untilFinal(mailbox, driver, () => driver.release());
 			expect(store.getInbound(a.platformMessageId)?.state).toBe("answered");
-			expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual(["ECHO first"]);
-			expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual(["prompt:first", "prompt:second"]);
+			expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual([`ECHO ${turn("first")}`]);
+			expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("first"), P("second")]);
 			expect(logLines.some((line) => line.includes("usage_daily_failed") && line.includes("disk full"))).toBe(true);
 		});
 	}

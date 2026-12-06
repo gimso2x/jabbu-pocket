@@ -22,6 +22,7 @@ import {
 } from "./helpers/bot-home";
 import { daemonTestOptions } from "./helpers/disk";
 import { until } from "./helpers/process-wait";
+import { echoes } from "./helpers/turn-prompt";
 
 const CHANNEL = OWNER_DM;
 const ORIGIN = `discord/dm/${CHANNEL}`;
@@ -204,7 +205,7 @@ describe("AC-1: inject cannot answer a card", () => {
 
 		// The owner's own late reply still goes to the asking conversation, as before.
 		await ownerReply(card, "그래도 해");
-		await transport.waitForPosts((text) => text.includes("ECHO 그래도 해"));
+		await transport.waitForPosts((text) => echoes("그래도 해")(text));
 		expect(daemon.store.listInbound({ originKey: ORIGIN })).toHaveLength(1);
 	});
 });
