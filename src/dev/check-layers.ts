@@ -10,11 +10,13 @@ const ALL_RUNTIME_LAYERS = words(
 	"(root) channel cli core daemon dashboard discord dispatch flow lanes monitors omp ops release review safety store tasks web wiki",
 );
 
-const FORBIDDEN_LAYERS: Record<string, ReadonlySet<string>> = {
+/** 계층(디렉터리)마다 import하면 안 되는 계층. `docs/architecture.md`의 계층 규칙 표와 같아야 한다(`check-doc-drift-skeleton.ts`). */
+export const FORBIDDEN_LAYERS: Record<string, ReadonlySet<string>> = {
 	store: new Set(UPPER),
 	channel: new Set([...UPPER, "discord", "web"]),
 	omp: new Set(UPPER),
-	core: new Set(["daemon", "dashboard", "cli", "discord", "web"]),
+	core: new Set(["daemon", "dashboard", "cli", "discord", "web", "lanes", "monitors", "tasks"]),
+	ops: new Set(["daemon", "cli"]),
 	safety: new Set(["daemon", "dashboard", "cli", "discord"]),
 	discord: new Set(["web", "daemon", "dashboard", "cli"]),
 	web: new Set(["discord", "cli"]),
