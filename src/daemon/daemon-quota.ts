@@ -1,7 +1,6 @@
 // 데몬 주기 폴링, 새 레인·[TASK] 쿼터 게이트, 한도 오류 대기열 보류 및 여유 회복 자동 해제.
 import { classifyFailure } from "../core/failure-kind";
 import { type ProcessRunner, realProcessRunner } from "../dispatch/omp";
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import type { AgyAccountPool } from "../omp/agy-account-pool";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { readOmpUsage } from "../omp/usage-json";
@@ -26,7 +25,7 @@ import {
 import { buildQuotaResetSnapshot, executeQuotaReset, type QuotaResetSnapshot } from "../ops/quota-reset";
 import { redact } from "../redact";
 import { type DaemonContext, dispatchPending, postThreadNotices } from "./daemon-context";
-import { taskOfOrigin } from "./daemon-task-resume";
+import { effectiveProviderOfOrigin } from "./provider-resolve";
 
 /** 데몬의 프로바이더별 쿼터 게이트 및 한도 오류 자동 복구 감시자. */
 export class DaemonQuotaGate {
@@ -233,7 +232,7 @@ export class DaemonQuotaGate {
 		if (config.agent === "agy") return;
 		this.#ensureLoaded();
 		const now = this.#ctx.clock.now();
-		const provider = providerOfModel(info.model) ?? this.#effectiveProvider(info.originKey) ?? "*";
+		const provider = providerOfModel(info.model) ?? effectiveProviderOfOrigin(this.#ctx, info.originKey) ?? "*";
 		const classification = classifyFailure(info.reason);
 		if (classification.kind === "provider_limit" && classification.limitScope === "rate_limited") {
 			this.#ctx.log.info("quota_error_hold_skipped", { provider, origin: info.originKey, reason: "rate_limited" });
@@ -280,7 +279,7 @@ export class DaemonQuotaGate {
 		this.#ensureLoaded();
 		const now = this.#ctx.clock.now();
 		const lifts = this.#currentLifts(now);
-		const provider = this.#effectiveProvider(originKey);
+		const provider = effectiveProviderOfOrigin(this.#ctx, originKey);
 		const hold = this.#recovery.holdForProvider(provider, now, lifts, originKey);
 		return hold === undefined ? undefined : this.#recovery.formatOriginHold(hold, config.timezone);
 	}
@@ -328,26 +327,6 @@ export class DaemonQuotaGate {
 		}
 	}
 
-	#effectiveProvider(originKey: string): string | undefined {
-		const store = this.#ctx.store;
-		const config = this.#ctx.options.config;
-		let model: string | null | undefined;
-		if (store !== undefined) {
-			model = store.getLaneByOrigin(originKey)?.meta.workerModel ?? taskOfOrigin(store.tasks, originKey)?.workerModel;
-			if (model === undefined && originKey.startsWith(MONITOR_ORIGIN_PREFIX)) {
-				model = store.monitors.getMonitor(originKey.slice(MONITOR_ORIGIN_PREFIX.length))?.model;
-			}
-			if (model === undefined) {
-				model = store.getOrigin(originKey)?.model;
-				if (model === null || model === undefined) {
-					const threadMark = originKey.indexOf("/t/");
-					if (threadMark !== -1) model = store.getOrigin(originKey.slice(0, threadMark))?.model;
-				}
-			}
-		}
-		return providerOfModel(model ?? config.model);
-	}
-
 	#releaseEvents(events: readonly QuotaReleaseEvent[]): void {
 		if (events.length === 0) return;
 		this.#saveRecovery();
@@ -358,7 +337,7 @@ export class DaemonQuotaGate {
 		for (const event of events) {
 			for (const originKey of event.origins) reasonByOrigin.set(originKey, event);
 			for (const row of pendingRows) {
-				if (event.provider === "*" || this.#effectiveProvider(row.originKey) === event.provider) {
+				if (event.provider === "*" || effectiveProviderOfOrigin(this.#ctx, row.originKey) === event.provider) {
 					reasonByOrigin.set(row.originKey, event);
 				}
 			}

@@ -32,11 +32,7 @@ export type CommandKind =
 	| "stop"
 	| "restart";
 
-/**
- * Canonical `/<kind>-jabbu` text form of each command kind. Discord no longer registers or receives slash commands —
- * owners type `!<kind>` as plain text, while `parseCommand` still recognizes `/<kind>-jabbu`
- * for internal/compat callers and tests.
- */
+/** Canonical `/<kind>-jabbu` text form of each command kind. Discord no longer registers or receives slash commands — owners type `!<kind>` as plain text, while `parseCommand` still recognizes `/<kind>-jabbu` for internal/compat callers and tests. */
 export const COMMAND_TEXT: Record<CommandKind, string> = {
 	new: "/new-jabbu",
 	status: "/status-jabbu",
@@ -85,10 +81,7 @@ export interface ParsedCommand {
 	arg: string;
 }
 
-/**
- * A message is a command when it starts with `/<name>-jabbu` or `!<name>` (`!model` works typed as text in a DM or
- * channel without a registered slash command).
- */
+/** A message is a command when it starts with `/<name>-jabbu` or `!<name>` (`!model` works typed as text in a DM or channel without a registered slash command). */
 export function parseCommand(text: string): ParsedCommand | undefined {
 	const trimmed = text.trim();
 	const match = /^(\S+)(?:\s+([\s\S]*))?$/.exec(trimmed);
@@ -127,10 +120,7 @@ export function isTurnPromptFor(entryText: string, promptText: string): boolean 
 /** Response-only provider behind `/status-jabbu`; the mailbox only stores its text as a delivery. */
 export type StatusProvider = (originKey: string) => string | Promise<string>;
 
-/**
- * `!restart`: the daemon starts the detached apply for the asking conversation and
- * thread, or says why not; the mailbox only stores the line as the command's answer. No model turn is involved.
- */
+/** `!restart`: the daemon starts the detached apply for the asking conversation and thread, or says why not; the mailbox only stores the line as the command's answer. No model turn is involved. */
 export type RestartProvider = (originKey: string, threadRef: string) => Promise<string>;
 
 /** `!restart` while a restart drain already runs: answered at once, never held for the next process. */
@@ -158,9 +148,8 @@ export const MONITOR_IDLE_STOP_MS = 2 * 60 * 1000;
 export const STALL_MS = 120_000;
 
 /**
- * Repeated stalls of one turn are merged: the status text of the first stall stays until the turn has run this long
- * past its last stall-clearing event without a new stall. Observed 2026-10-30: silence (2 min) → one event at the
- * 10-minute tool timeout → silence again 3 min later, 5 times — each flip of the status text was noise. 5 min is more
+ * Repeated stalls of one turn are merged: the status text of the first stall stays until the turn has run this long past
+ * its last stall-clearing event without a new stall (2026-10-30: five status flips from one long tool run). 5 min is more
  * than the 3 min gap seen between such stalls and still releases a turn that is really streaming again.
  */
 export const STALL_RELEASE_MS = 5 * 60 * 1000;
@@ -174,8 +163,17 @@ export const STALL_NOTIFY_MS = 30 * 60 * 1000;
 /** Monitor origin (unattended): accumulated silence of one turn that aborts it and fails the monitor event. */
 export const MONITOR_STALL_ABORT_MS = 20 * 60 * 1000;
 
-/**
- * A running turn's latest omp event is written to `inbound.last_event_at` at most this often, so the read-only
- * `jabbu-pocket gates` can tell a long but working turn from a hung one.
- */
+/** A turn's silence from its start before the first model/tool output: the first `stall_alert` fires on it (A-1). */
+export const FIRST_EVENT_STALL_MS = 60_000;
+
+/** Monitor origin: silence from turn start with no output at all that aborts the turn before `MONITOR_STALL_ABORT_MS`. */
+export const MONITOR_FIRST_EVENT_ABORT_MS = 3 * 60 * 1000;
+
+/** Live `config.turnTimeouts` (`firstEventSeconds` 10..600, `monitorFirstEventAbortSeconds` 30..1200); absent key = the default above. */
+export interface TurnTimeouts {
+	firstEventSeconds?: number;
+	monitorFirstEventAbortSeconds?: number;
+}
+
+/** A running turn's latest omp event is written to `inbound.last_event_at` at most this often, so the read-only `jabbu-pocket gates` can tell a long but working turn from a hung one. */
 export const EVENT_PERSIST_MS = 60_000;
