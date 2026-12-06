@@ -1,9 +1,11 @@
 // `council` 설정 검증기(`!council` 협의 명령): `config.ts` 줄 수 상한을 지키기 위해 분리한다.
 import { asRecord, invalid, optionalInt, optionalString } from "./config-validate";
 
-/** `!council` 설정: 협의에 참여할 omp 모델 2~4개와 종합 모델·비판 라운드·호출당 제한 시간. */
+/** `!council` 설정: 협의에 참여할 omp 모델 2~4개와 종합 모델·비판 라운드·호출당 제한 시간·대체 모델. */
 export interface CouncilConfig {
 	models: string[];
+	/** 참여 모델 → 대체 모델: 그 모델의 독립 답변이 시간 초과가 아닌 실패(한도 소진 등)로 끝났을 때만 대체 모델로 한 번 다시 묻는다. */
+	fallbacks?: Record<string, string>;
 	synthModel?: string;
 	critiqueRounds?: 0 | 1;
 	timeoutSec?: number;
@@ -11,11 +13,11 @@ export interface CouncilConfig {
 
 export const COUNCIL_MIN_MODELS = 2;
 export const COUNCIL_MAX_MODELS = 4;
-const COUNCIL_KEYS = new Set(["models", "synthModel", "critiqueRounds", "timeoutSec"]);
+const COUNCIL_KEYS = new Set(["models", "fallbacks", "synthModel", "critiqueRounds", "timeoutSec"]);
 /** omp 모델 id(`provider/id`)에 쓰는 글자만 허용한다: 인자로 그대로 `--model`에 들어간다. */
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/;
 
-/** `council`: `{ models: 2..4개 모델 id, synthModel?, critiqueRounds?: 0|1, timeoutSec?: 10..3600 }`. */
+/** `council`: `{ models: 2..4개 모델 id, fallbacks?: { 참여 모델: 대체 모델 }, synthModel?, critiqueRounds?: 0|1, timeoutSec?: 10..3600 }`. */
 export function councilOf(configPath: string, value: unknown): CouncilConfig | undefined {
 	if (value === undefined) return undefined;
 	const record = asRecord(value);
@@ -31,6 +33,7 @@ export function councilOf(configPath: string, value: unknown): CouncilConfig | u
 	) {
 		invalid(configPath, "council.models");
 	}
+	const fallbacks = fallbacksOf(configPath, record.fallbacks, models as string[]);
 	const synthModel = optionalString(configPath, record, "synthModel", "council.synthModel");
 	if (synthModel !== undefined && !MODEL_ID.test(synthModel)) invalid(configPath, "council.synthModel");
 	const rounds = record.critiqueRounds;
@@ -43,8 +46,27 @@ export function councilOf(configPath: string, value: unknown): CouncilConfig | u
 	}
 	return {
 		models: models as string[],
+		...(fallbacks === undefined ? {} : { fallbacks }),
 		...(synthModel === undefined ? {} : { synthModel }),
 		...(rounds === undefined ? {} : { critiqueRounds: rounds }),
 		...(timeoutSec === undefined ? {} : { timeoutSec }),
 	};
+}
+
+/** `council.fallbacks`: 키는 `models`에 있는 모델, 값은 `models`에 없는 모델 id. */
+function fallbacksOf(configPath: string, value: unknown, models: string[]): Record<string, string> | undefined {
+	if (value === undefined) return undefined;
+	const record = asRecord(value);
+	if (record === undefined) invalid(configPath, "council.fallbacks");
+	for (const [model, fallback] of Object.entries(record)) {
+		if (
+			!models.includes(model) ||
+			typeof fallback !== "string" ||
+			!MODEL_ID.test(fallback) ||
+			models.includes(fallback)
+		) {
+			invalid(configPath, "council.fallbacks");
+		}
+	}
+	return record as Record<string, string>;
 }
