@@ -91,6 +91,12 @@ export interface GatesOptions {
 	heartbeatObserver?: HeartbeatObserver | undefined;
 	/** Test seam: monotonic clock reading (ms) paired with `heartbeatObserver`. */
 	monoNow?: number | undefined;
+	/**
+	 * Jump-guarded wall time for the SQL elapsed-window comparisons (r50 F7); defaults to `now`. The daemon's gate
+	 * sweep passes its guarded now so one forward wall step cannot open every 24h gate at once; one-shot callers
+	 * have no anchor and pass nothing. The `cost_cap` calendar day still reads raw `now` (a true calendar day).
+	 */
+	windowNow?: number | undefined;
 }
 
 /** The part of {@link GatesOptions} config.json decides. */
@@ -199,11 +205,8 @@ function drainOrphanedGate(
 	if (holderAlive(holder.pid, holder.bootId, isAlive, currentBootId(), recordedStartedAt))
 		return gate(name, false, `apply=${holder.stamp} running`);
 	const minutes = Number.isNaN(startedAt) ? undefined : Math.max(0, Math.floor((now - startedAt) / 60_000));
-	return gate(
-		name,
-		Number.isNaN(startedAt) || now - startedAt >= DRAIN_ORPHANED_MS,
-		`apply=${holder.stamp} pid=${holder.pid} gone minutes=${minutes ?? "unknown"}`,
-	);
+	const orphaned = Number.isNaN(startedAt) || now - startedAt >= DRAIN_ORPHANED_MS;
+	return gate(name, orphaned, `apply=${holder.stamp} pid=${holder.pid} gone minutes=${minutes ?? "unknown"}`);
 }
 
 function unknownGate(name: string, detail: string): Gate {
@@ -236,26 +239,23 @@ function dailySpend(db: Database, day: string): number {
  * Enabled monitors whose next fire is 15+ minutes past. Closed while draining (drain stops monitor ticks), while frozen
  * (the freeze holds every monitor back on purpose; the `frozen` gate reports it) and for a heartbeat without the
  * `draining` field (a daemon older than this gate: ops-check runs the new CLI against it). Unknown without a stamp. A fire the freeze held back
- * counts as due at the unfreeze (`unfrozenAt`), so it only opens if it still has not fired 15 minutes after it.
+ * counts as due at the unfreeze (`thawedAt`, derived from raw wall `now`), so it only opens if it still has not fired 15 minutes after it.
+ * The overdue comparison itself runs on the jump-guarded `windowNow`.
  */
 function monitorsStalled(
 	db: Database,
 	heartbeat: ReturnType<typeof readSweepHeartbeat>,
-	now: number,
+	windowNow: number,
 	frozen: boolean,
-	unfrozenAt: number | undefined,
+	thawedAt: number | undefined,
 ): Gate {
 	const name = "monitors_stalled";
 	if (heartbeat === undefined) return unknownGate(name, "stamp=missing");
 	if (heartbeat.draining === undefined) return gate(name, false, "heartbeat=old");
 	if (heartbeat.draining) return gate(name, false, "draining");
 	if (frozen) return gate(name, false, "frozen");
-	// A stamp from the future (clock jump, corruption) would hide stalls until then: ignore it.
-	const thawedAt = unfrozenAt !== undefined && unfrozenAt <= now ? unfrozenAt : undefined;
-	if (
-		!tableExists(db, "monitors") ||
-		!["trigger_json", "cursor_at", "enabled"].every((c) => columnExists(db, "monitors", c))
-	) {
+	const requiredCols = ["trigger_json", "cursor_at", "enabled"];
+	if (!tableExists(db, "monitors") || !requiredCols.every((c) => columnExists(db, "monitors", c))) {
 		return gate(name, false, "schema=old");
 	}
 	let overdue = 0;
@@ -268,7 +268,7 @@ function monitorsStalled(
 		}
 		if (next === null) continue;
 		const due = thawedAt !== undefined && next < thawedAt ? thawedAt : next;
-		if (due <= now - MONITOR_OVERDUE_MS) overdue++;
+		if (due <= windowNow - MONITOR_OVERDUE_MS) overdue++;
 	}
 	return gate(name, overdue > 0, `overdue=${overdue}`);
 }
@@ -285,19 +285,14 @@ function ompRuntimeGate(ompExecutable: string): Gate {
 function hostPressureGate(read: Partial<HostLoadReader> | undefined): Gate {
 	const pressure = hostPressure(read);
 	const mem = pressure.memAvailableRatio === null ? "unknown" : String(Math.floor(pressure.memAvailableRatio * 100));
-	const cgroup =
-		pressure.cgroupVersion === undefined
-			? "absent"
-			: pressure.cgroupVersion === null
-				? "none"
-				: `v${pressure.cgroupVersion}`;
+	const version = pressure.cgroupVersion;
+	const cgroup = version === undefined ? "absent" : version === null ? "none" : `v${version}`;
 	const pct = (ratio: number | null): string => (ratio === null ? "?" : String(Math.floor(ratio * 100)));
+	const incomplete = pressure.cgroupIncomplete ? " cgroup_incomplete=1" : "";
 	return gate(
 		"host_pressure",
 		pressure.open,
-		`load15=${pressure.load15.toFixed(2)} cpus=${pressure.cpus} mem_avail_pct=${mem} cgroup=${cgroup} cgroup_high_free_pct=${pct(pressure.cgroupHighFreeRatio)} cgroup_hard_free_pct=${pct(pressure.cgroupHardFreeRatio)}${
-			pressure.cgroupIncomplete ? " cgroup_incomplete=1" : ""
-		}`,
+		`load15=${pressure.load15.toFixed(2)} cpus=${pressure.cpus} mem_avail_pct=${mem} cgroup=${cgroup} cgroup_high_free_pct=${pct(pressure.cgroupHighFreeRatio)} cgroup_hard_free_pct=${pct(pressure.cgroupHardFreeRatio)}${incomplete}`,
 	);
 }
 
@@ -313,6 +308,9 @@ function hostPressureGate(read: Partial<HostLoadReader> | undefined): Gate {
  */
 export function collectGates(options: GatesOptions): Gate[] {
 	const { homeDir, now } = options;
+	// The SQL windows below judge elapsed age, so they read the jump-guarded now; stamp ages, the approval-expiry
+	// deadline and the `cost_cap` calendar day stay on raw wall `now`.
+	const windowNow = options.windowNow ?? now;
 	const gates: Gate[] = [];
 
 	const stamp = readStamp(join(homeDir, "backups"));
@@ -374,6 +372,7 @@ export function collectGates(options: GatesOptions): Gate[] {
 	// Open for as long as FROZEN exists, so a freeze the owner forgot keeps showing in `gates` and the gate alerts.
 	const freeze = readFreeze(homeDir);
 	const unfrozenAt = readUnfrozenAt(homeDir);
+	// A stamp from the future (clock jump, corruption) would hide stalls until then: ignore it.
 	const thawedAt = unfrozenAt !== undefined && unfrozenAt <= now ? unfrozenAt : undefined;
 	const graceFloor = thawedAt !== undefined && now - thawedAt < ORIGIN_SILENT_MS ? thawedAt : 0;
 	const frozenDetail =
@@ -436,7 +435,7 @@ export function collectGates(options: GatesOptions): Gate[] {
 		const waitingOnOwner = pendingApprovals === undefined ? "" : ` AND origin_key NOT IN (${pendingApprovals})`;
 		const starved = scalar(
 			db,
-			`SELECT COUNT(*) AS n FROM inbound WHERE state = 'dispatched' AND dispatched_at IS NOT NULL AND ${lastSign} <= ${now - INBOUND_STARVATION_MS}${waitingOnOwner}`,
+			`SELECT COUNT(*) AS n FROM inbound WHERE state = 'dispatched' AND dispatched_at IS NOT NULL AND ${lastSign} <= ${windowNow - INBOUND_STARVATION_MS}${waitingOnOwner}`,
 		);
 		ledger.push(gate("inbound_starved", starved > 0, `silent_old=${starved}`));
 
@@ -457,8 +456,8 @@ export function collectGates(options: GatesOptions): Gate[] {
 			const waiting = db
 				.query(
 					`SELECT origin_key, platform_message_id, ${peerColumn} AS peer_user_id, created_at FROM inbound
-					 WHERE state = 'pending' AND created_at <= ${now - ORIGIN_SILENT_MS} AND origin_key NOT LIKE 'monitor/%'${waitingOnOwner}${heldByPause}
-					 AND origin_key NOT IN (SELECT origin_key FROM inbound WHERE state = 'dispatched' AND ${lastSign} > ${now - INBOUND_STARVATION_MS})`,
+					 WHERE state = 'pending' AND created_at <= ${windowNow - ORIGIN_SILENT_MS} AND origin_key NOT LIKE 'monitor/%'${waitingOnOwner}${heldByPause}
+					 AND origin_key NOT IN (SELECT origin_key FROM inbound WHERE state = 'dispatched' AND ${lastSign} > ${windowNow - INBOUND_STARVATION_MS})`,
 				)
 				.all() as Array<{
 				origin_key: string;
@@ -481,7 +480,7 @@ export function collectGates(options: GatesOptions): Gate[] {
 				origins: new Set(counted.map((row) => row.origin_key)).size,
 				oldest: counted.length === 0 ? null : Math.min(...counted.map((row) => row.created_at)),
 			};
-			const minutes = silent.oldest === null ? 0 : Math.floor((now - silent.oldest) / 60_000);
+			const minutes = silent.oldest === null ? 0 : Math.floor((windowNow - silent.oldest) / 60_000);
 			ledger.push(
 				gate(
 					"origin_silent",
@@ -493,7 +492,7 @@ export function collectGates(options: GatesOptions): Gate[] {
 
 		const overdue = scalar(
 			db,
-			`SELECT COUNT(*) AS n FROM deliveries WHERE state IN ('pending','inflight') AND next_at <= ${now - DELIVERY_OVERDUE_MS}`,
+			`SELECT COUNT(*) AS n FROM deliveries WHERE state IN ('pending','inflight') AND next_at <= ${windowNow - DELIVERY_OVERDUE_MS}`,
 		);
 		ledger.push(gate("deliveries_overdue", overdue > 0, `overdue=${overdue}`));
 
@@ -501,7 +500,7 @@ export function collectGates(options: GatesOptions): Gate[] {
 		const stuckAmbiguous = columnExists(db, "deliveries", "created_at")
 			? scalar(
 					db,
-					`SELECT COUNT(*) AS n FROM deliveries WHERE state = 'failed_ambiguous' AND created_at <= ${now - AMBIGUOUS_STUCK_MS}`,
+					`SELECT COUNT(*) AS n FROM deliveries WHERE state = 'failed_ambiguous' AND created_at <= ${windowNow - AMBIGUOUS_STUCK_MS}`,
 				)
 			: 0;
 		ledger.push(gate("deliveries_ambiguous_stuck", stuckAmbiguous > 0, `stuck=${stuckAmbiguous}`));
@@ -517,7 +516,7 @@ export function collectGates(options: GatesOptions): Gate[] {
 		const laneOrigin = tableExists(db, "lanes") && columnExists(db, "lanes", "origin_key");
 		const laneRunning =
 			laneOrigin && columnExists(db, "inbound", "origin_key")
-				? `origin_key IN (SELECT origin_key FROM inbound WHERE state = 'dispatched' AND dispatched_at > ${now - LANE_STUCK_MS})`
+				? `origin_key IN (SELECT origin_key FROM inbound WHERE state = 'dispatched' AND dispatched_at > ${windowNow - LANE_STUCK_MS})`
 				: "0";
 		const laneApproval = laneOrigin && pendingApprovals !== undefined ? `origin_key IN (${pendingApprovals})` : "0";
 		const quietLanes = (
@@ -526,7 +525,7 @@ export function collectGates(options: GatesOptions): Gate[] {
 						.query(
 							`SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN ${laneRunning} THEN 1 ELSE 0 END), 0) AS running,
 							 COALESCE(SUM(CASE WHEN NOT (${laneRunning}) AND ${laneApproval} THEN 1 ELSE 0 END), 0) AS approval
-							 FROM lanes WHERE status = 'working' AND ${laneActivity} <= ${now - LANE_STUCK_MS}`,
+							 FROM lanes WHERE status = 'working' AND ${laneActivity} <= ${windowNow - LANE_STUCK_MS}`,
 						)
 						.get()
 				: { total: 0, running: 0, approval: 0 }
@@ -537,7 +536,7 @@ export function collectGates(options: GatesOptions): Gate[] {
 			tableExists(db, "lanes") && columnExists(db, "lanes", "meta")
 				? scalar(
 						db,
-						`SELECT COUNT(*) AS n FROM lanes WHERE status = 'closed' AND ${laneActivity} <= ${now - LANE_STUCK_MS}
+						`SELECT COUNT(*) AS n FROM lanes WHERE status = 'closed' AND ${laneActivity} <= ${windowNow - LANE_STUCK_MS}
 						 AND json_valid(meta) AND json_extract(meta, '$.land.state') IN ('pending', 'blocked')`,
 					)
 				: 0;
@@ -556,21 +555,22 @@ export function collectGates(options: GatesOptions): Gate[] {
 				? scalar(
 						db,
 						`SELECT COUNT(DISTINCT e.monitor_id) AS n FROM monitor_events e JOIN monitors m ON m.id = e.monitor_id
-						 WHERE e.stage = 'failed_no_retry' AND e.updated_at > ${now - MONITOR_FAILURE_WINDOW_MS} AND m.enabled = 1
+						 WHERE e.stage = 'failed_no_retry' AND e.updated_at > ${windowNow - MONITOR_FAILURE_WINDOW_MS} AND m.enabled = 1
 						 AND NOT EXISTS (SELECT 1 FROM monitor_events later WHERE later.monitor_id = e.monitor_id
 						   AND later.event_id > e.event_id AND later.stage IN ('delivered', 'no_report'))`,
 					)
 				: 0;
 		ledger.push(gate("monitors_failed", failedMonitors > 0, `failed_recent=${failedMonitors}`));
 
-		ledger.push(monitorsStalled(db, heartbeat, now, freeze !== undefined, unfrozenAt));
+		ledger.push(monitorsStalled(db, heartbeat, windowNow, freeze !== undefined, thawedAt));
 
 		// Monitor failures never write a `[turn failed]` delivery (their notices are `⏰ …`), so this counts chat turns
 		// only. `failureNoticeBody` is the single source of truth; provider-limit notices are skipped (mailbox owns them).
+		const failingSince = windowNow - TURNS_FAILING_WINDOW_MS;
 		const failedTurns =
 			columnExists(db, "deliveries", "body") && columnExists(db, "deliveries", "created_at")
 				? (
-						db.query(`SELECT body FROM deliveries WHERE created_at > ${now - TURNS_FAILING_WINDOW_MS}`).all() as Array<{
+						db.query(`SELECT body FROM deliveries WHERE created_at > ${failingSince}`).all() as Array<{
 							body: string;
 						}>
 					).filter((row) => failureNoticeBody(row.body) && !isProviderLimitFailureNotice(row.body)).length
@@ -578,8 +578,9 @@ export function collectGates(options: GatesOptions): Gate[] {
 		ledger.push(gate("turns_failing", failedTurns >= TURNS_FAILING_THRESHOLD, `recent=${failedTurns}`));
 
 		// Only reported, never open: a re-received id keeps its first row, so nothing is stuck. A pre-table ledger reads zero.
+		const conflictSince = windowNow - INBOUND_CONFLICT_WINDOW_MS;
 		const conflicts = tableExists(db, "inbound_conflicts")
-			? scalar(db, `SELECT COUNT(*) AS n FROM inbound_conflicts WHERE created_at > ${now - INBOUND_CONFLICT_WINDOW_MS}`)
+			? scalar(db, `SELECT COUNT(*) AS n FROM inbound_conflicts WHERE created_at > ${conflictSince}`)
 			: 0;
 		ledger.push(gate("inbound_identity_conflicts", false, `last24h=${conflicts}`));
 
