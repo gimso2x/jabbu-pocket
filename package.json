@@ -17,6 +17,7 @@
 		"knip": "knip",
 		"test:prop": "bun test test/*.prop.test.ts",
 		"prompt-size": "bun src/dev/prompt-size.ts --fixture",
+		"prompt-size:omp": "JABBU_E2E_OMP_MOCK=1 bun src/dev/prompt-size.ts --omp",
 		"ui-smoke": "bun scripts/ui-smoke.ts",
 		"bench": "bun scripts/bench/harness.ts",
 		"smoke-omp": "JABBU_E2E_OMP=1 bun test test/omp-smoke.e2e.test.ts test/omp-rpc.contract.test.ts",

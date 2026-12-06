@@ -3,9 +3,13 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { buildOpenThreadTool } from "../src/daemon/daemon-thread-handoff";
 import { buildRecallBlock } from "../src/core/recall";
+import { buildBoardTools } from "../src/lanes/board";
+import { buildLaneTools, buildWorkStartTool } from "../src/lanes/tools";
 import type { Logger } from "../src/log";
-import { buildHostTools } from "../src/safety/host-tools";
+import { buildMonitorTools } from "../src/monitors/tools";
+import { buildHostTools, type HostToolDef } from "../src/safety/host-tools";
 import { OWNER_NOTES_MAX_BYTES, ownerDocsPrompt, type PersonaFiles } from "../src/safety/prompt-files";
 import { FLOORS_DYNAMIC_HEADING, JABBU_BUN, JABBU_MAIN, spawnSystemPrompt } from "../src/safety/prompt";
 import type { RecallCandidate } from "../src/store/db-rows";
@@ -86,56 +90,121 @@ function fixtureRecall(): string {
 	return result.block ?? "";
 }
 
-/** The schemas of the host tools a chat session registers (name, description, parameters as the model sees them). */
-function fixtureToolSchemas(dir: string): string {
-	const tools = buildHostTools({
+const CHANNEL = "200000000000000001";
+const stubs = { lanes: {} as never, store: {} as never, ledger: {} as never };
+
+/** What a model is offered per tool: name, description, parameters (the shape the provider request carries). */
+const schemaOf = (tools: readonly HostToolDef[]): string =>
+	JSON.stringify(tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })));
+
+/**
+ * The host tool sets of each conversation kind, put together from the same builders `hostToolsFor`
+ * (`src/daemon/daemon-host-tools.ts`) uses. A [TASK] worker gets none, so it has no row.
+ */
+function fixtureHostToolKinds(dir: string): { kind: string; tools: HostToolDef[] }[] {
+	const base = (originKey: string, chat: boolean, channel?: string): HostToolDef[] =>
+		buildHostTools({
+			originKey,
+			channels: {} as never,
+			broker: {} as never,
+			log: quiet,
+			homeDir: dir,
+			workspaceDir: join(dir, "workspace"),
+			...(chat ? { ompExecutable: "omp" } : {}),
+			...(channel === undefined ? {} : { channel }),
+		});
+	const monitors = (originKey: string): HostToolDef[] =>
+		buildMonitorTools({
+			originKey,
+			ledger: stubs.ledger,
+			scriptsRoot: join(dir, "scripts"),
+			workspaceDir: join(dir, "workspace"),
+			timezone: "Asia/Seoul",
+			now: () => 0,
+			log: quiet,
+		});
+	const board = (originKey: string): HostToolDef[] => buildBoardTools(stubs.store, originKey);
+	const start = (originKey: string): HostToolDef => buildWorkStartTool(stubs.lanes, CHANNEL, originKey);
+	const inline = { options: { config: { channels: { discord: { inlineReplyChannels: [CHANNEL] } } } } } as never;
+	const dm = `discord/dm/${CHANNEL}`;
+	const channel = `discord/ch/${CHANNEL}`;
+	const thread = `discord/ch/${CHANNEL}/t/200000000000000002`;
+	const lane = "jabbu/lane/fixture";
+	return [
+		{ kind: "DM", tools: [...base(dm, true), start(dm), ...monitors(dm), ...board(dm)] },
+		{
+			kind: "서버 채널 본문",
+			tools: [...base(channel, true), start(channel), ...board(channel), ...buildOpenThreadTool(inline, channel)],
+		},
+		{ kind: "스레드", tools: [...base(thread, true), start(thread), ...board(thread)] },
+		{ kind: "레인", tools: [...base(lane, false, CHANNEL), ...buildLaneTools(stubs.lanes, lane), ...board(lane)] },
+		{ kind: "피어가 건드린 대화", tools: base(dm, true) },
+	];
+}
+
+interface FixtureSpawn {
+	files: PersonaFiles;
+	/** The appendix of the fixture child's system prompt (`--append-system-prompt`), machine paths replaced. */
+	spawned: string;
+}
+
+/** Writes the fixture owner docs under `dir` and builds the spawn appendix of a Discord DM session. */
+function fixtureSpawn(dir: string): FixtureSpawn {
+	const workspace = join(dir, "workspace");
+	mkdirSync(workspace, { recursive: true });
+	const doc = (file: string, label: string, bytes: number): string => {
+		const path = join(workspace, file);
+		writeFileSync(path, filler(label, bytes));
+		return path;
+	};
+	const files: PersonaFiles = {
+		soul: doc("soul.md", "정체성", FIXTURE_DOC_BYTES.soul),
+		owner: doc("owner.md", "오너 관찰", Math.min(FIXTURE_DOC_BYTES.owner, OWNER_NOTES_MAX_BYTES)),
+		persona: doc("persona.md", "페르소나", FIXTURE_DOC_BYTES.persona),
+		contextMap: doc("context-map.md", "컨텍스트맵", FIXTURE_DOC_BYTES.contextMap),
+		secrets: { secretsDir: join(dir, "secrets"), configFile: join(dir, "config.json") },
+	};
+	const surface = {
+		timezone: { name: "Asia/Seoul", offset: "+09:00" },
+		peers: [{ name: "서팍", mention: "<@5>" }],
+		inlineChannel: true,
+	};
+	// The bun and checkout paths differ per machine; fixed stand-ins keep the sizes the same everywhere.
+	const raw = spawnSystemPrompt({
+		secretsDir: SECRETS,
 		originKey: ORIGIN,
-		channels: {} as never,
-		broker: {} as never,
+		sessionDir: join(dir, "sessions", "e1"),
+		files,
+		herdr: true,
+		ownerDialogs: true,
+		surface,
+		now: 0,
 		log: quiet,
-		homeDir: dir,
-		workspaceDir: join(dir, "workspace"),
-		ompExecutable: "omp",
 	});
-	return JSON.stringify(tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })));
+	const spawned = raw.replaceAll(JABBU_MAIN, "/opt/jabbu/src/main.ts").replaceAll(JABBU_BUN, "/usr/local/bin/bun");
+	return { files, spawned };
+}
+
+/** The appendix a fixture DM session's omp child gets, for `scripts/prompt-size-omp.ts`. */
+export function fixtureAppendix(): string {
+	const dir = mkdtempSync(join(tmpdir(), "jabbu-prompt-size-"));
+	try {
+		return fixtureSpawn(dir).spawned;
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+/** The host tools of a fixture DM session, with stub `execute`: only their definitions are meant to be read. */
+export function fixtureDmHostTools(dir: string): HostToolDef[] {
+	return fixtureHostToolKinds(dir)[0]?.tools ?? [];
 }
 
 /** Every chunk of the fixture conversation's first call, in table order. */
 export function measureFixture(): Chunk[] {
 	const dir = mkdtempSync(join(tmpdir(), "jabbu-prompt-size-"));
 	try {
-		const workspace = join(dir, "workspace");
-		mkdirSync(workspace, { recursive: true });
-		const doc = (file: string, label: string, bytes: number): string => {
-			const path = join(workspace, file);
-			writeFileSync(path, filler(label, bytes));
-			return path;
-		};
-		const files: PersonaFiles = {
-			soul: doc("soul.md", "정체성", FIXTURE_DOC_BYTES.soul),
-			owner: doc("owner.md", "오너 관찰", Math.min(FIXTURE_DOC_BYTES.owner, OWNER_NOTES_MAX_BYTES)),
-			persona: doc("persona.md", "페르소나", FIXTURE_DOC_BYTES.persona),
-			contextMap: doc("context-map.md", "컨텍스트맵", FIXTURE_DOC_BYTES.contextMap),
-			secrets: { secretsDir: join(dir, "secrets"), configFile: join(dir, "config.json") },
-		};
-		const surface = {
-			timezone: { name: "Asia/Seoul", offset: "+09:00" },
-			peers: [{ name: "서팍", mention: "<@5>" }],
-			inlineChannel: true,
-		};
-		// The bun and checkout paths differ per machine; fixed stand-ins keep the sizes the same everywhere.
-		const raw = spawnSystemPrompt({
-			secretsDir: SECRETS,
-			originKey: ORIGIN,
-			sessionDir: join(dir, "sessions", "e1"),
-			files,
-			herdr: true,
-			ownerDialogs: true,
-			surface,
-			now: 0,
-			log: quiet,
-		});
-		const spawned = raw.replaceAll(JABBU_MAIN, "/opt/jabbu/src/main.ts").replaceAll(JABBU_BUN, "/usr/local/bin/bun");
+		const { files, spawned } = fixtureSpawn(dir);
 		const only = (pick: keyof PersonaFiles): string =>
 			ownerDocsPrompt(ORIGIN, { [pick]: files[pick], secrets: files.secrets }, undefined) ?? "";
 		const owner = ownerDocsPrompt(ORIGIN, files, undefined) ?? "";
@@ -150,7 +219,7 @@ export function measureFixture(): Chunk[] {
 			chunk("persona", only("persona"), "fixed"),
 			chunk("동적 바닥글", dynamic, "jabbu"),
 			chunk("회상 블록", fixtureRecall(), "jabbu"),
-			chunk("도구 스키마", fixtureToolSchemas(dir), "fixed"),
+			...fixtureHostToolKinds(dir).map(({ kind, tools }) => chunk(`호스트 도구 정의: ${kind}`, schemaOf(tools), "fixed")),
 			{ name: "세컨브레인 블록(omp 확장)", scope: "external", chars: 0, bytes: 0, tokens: 0 },
 			{ name: "<memories>(omp 확장)", scope: "external", chars: 0, bytes: 0, tokens: 0 },
 		];
