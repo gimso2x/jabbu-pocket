@@ -11,6 +11,7 @@ import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import { injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
 
 const BOT = "500000000000000000";
@@ -75,7 +76,9 @@ test("a first owner reply steered into a running turn still carries the bot-post
 	]);
 	await router.route(msg("LONGTASK 긴 작업", `${DM}:1300000000000000099`));
 	const driver = drivers[0];
-	expect(driver?.calls.filter((c) => c.startsWith("prompt:"))).toEqual(["prompt:LONGTASK 긴 작업"]);
+	expect(driver?.calls.filter((c) => c.startsWith("prompt:"))).toEqual([
+		`prompt:${injectTargetLine(`discord/dm/${DM}`, "LONGTASK 긴 작업")}\n\n[현재 요청]\nLONGTASK 긴 작업`,
+	]);
 	await router.route(msg("STEERREPLY 답입니다", `${DM}:${ROOT_ID}`));
 	const steer = driver?.calls.find((c) => c.startsWith("steer:")) ?? "";
 	expect(steer).toContain(THREAD_CONTEXT_HEADER);

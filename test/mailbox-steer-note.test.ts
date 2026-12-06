@@ -9,6 +9,7 @@ import { createLogger } from "../src/log";
 import type { OmpFinal } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import { injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
 
 const ORIGIN = "discord/dm/200000000000000031";
@@ -129,7 +130,7 @@ describe("mailbox: owner visibility of the undelivered-steer note", () => {
 		await router.route(lead);
 		await router.route(steer);
 		const driver = drivers[0] as QueuedAbortDriver;
-		expect(driver.calls).toContain("steer:보충 지시");
+		expect(driver.calls).toContain(`steer:${injectTargetLine(ORIGIN, "보충 지시")}\n\n[현재 요청]\n보충 지시`);
 		expect(store.getInbound(steer.platformMessageId)?.state).toBe("dispatched");
 		driver.failTurn("agy rate limited (429): 쿼터 초과 (steer 1건 미전달)");
 		await mailbox.sweepIdle();

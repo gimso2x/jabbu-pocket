@@ -12,6 +12,7 @@ import { redact } from "../src/redact";
 import { INJECTION_WARNING_HEAD } from "../src/safety/injection";
 import { discordBinding, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { daemonTestOptions } from "./helpers/disk";
+import { turnPrompt } from "./helpers/turn-prompt";
 
 const BOT = "500000000000000000";
 const GUILD = "300000000000000001";
@@ -78,6 +79,7 @@ function ownerReply(text: string): DiscordMessageEvent {
 	};
 }
 
+const THREAD_ORIGIN = `discord/ch/${CH}/t/${THREAD}`;
 const prompts = (): string[] =>
 	drivers.flatMap((d) => d.calls.filter((c) => c.startsWith("prompt:")).map((c) => c.slice("prompt:".length)));
 
@@ -107,7 +109,7 @@ describe("daemon: Discord thread context", () => {
 		expect(first).toContain("ROOTPOST 오늘 무엇을 하실 건가요?");
 		expect(first).toContain(`(시작 글, ${new Date(ROOT_AT).toISOString()})`);
 		expect(first?.endsWith("\n\n[현재 요청]\nFIRSTREPLY 회의요")).toBe(true);
-		expect(second).toBe("SECONDREPLY 그리고 점심");
+		expect(second).toBe(turnPrompt(THREAD_ORIGIN, "SECONDREPLY 그리고 점심"));
 		// The root is read from the parent channel, right at its id.
 		const reads = discord.calls.filter((call) => call.method === "listMessages");
 		expect(reads).toEqual([{ method: "listMessages", channelId: CH, after: String(BigInt(THREAD) - 1n), limit: 1 }]);
@@ -118,7 +120,7 @@ describe("daemon: Discord thread context", () => {
 		discord.history.set(CH, [{ ...botRoot("OWNERROOT 내가 쓴 글"), author: { id: OWNER } }]);
 		await discord.emitMessage(ownerReply("REPLY 이어서"));
 		await discord.waitForPosts((text) => text.includes("ECHO"));
-		expect(prompts()[0]).toBe("REPLY 이어서");
+		expect(prompts()[0]).toBe(turnPrompt(THREAD_ORIGIN, "REPLY 이어서"));
 	});
 
 	test("an injected instruction in the bot-posted root gets the injection warning", async () => {
@@ -137,7 +139,7 @@ describe("daemon: Discord thread context", () => {
 		discord.listMessages = () => Promise.withResolvers<never>().promise;
 		await discord.emitMessage(ownerReply("HANGREPLY 답"));
 		await discord.waitForPosts((text) => text.includes("ECHO"));
-		expect(prompts()[0]).toBe("HANGREPLY 답");
+		expect(prompts()[0]).toBe(turnPrompt(THREAD_ORIGIN, "HANGREPLY 답"));
 		expect(
 			lines.filter((line) => line.includes("event=thread_context_failed") && line.includes("timeout")),
 		).toHaveLength(1);

@@ -14,6 +14,7 @@ import { laneOriginKey, taskOriginKey } from "../src/lanes/status";
 import { monitorOrigin } from "../src/monitors/ledger";
 import { OmpDriverError } from "../src/omp/driver";
 import { recordSpawnPrompt } from "../src/ops/cache-miss-cause";
+import { INJECT_TARGET_HEAD } from "../src/safety/inject-target";
 import { ColdResumeHarness, MIN, MODEL, ORIGIN, usageEvent } from "./helpers/cold-resume-harness";
 
 let h: ColdResumeHarness;
@@ -24,8 +25,13 @@ afterEach(async () => {
 
 const rotationLogs = (): string[] => h.logs("epoch_new").filter((line) => line.includes("reason=cold_resume"));
 const epochOf = (origin = ORIGIN): number | undefined => h.store.getOrigin(origin)?.epoch;
+/** The prompt calls without the leading `[inject 대상]` block, so each test sees only the blocks it is about. */
 const promptsOf = (): string[] =>
-	h.drivers.flatMap((driver) => driver.calls.filter((call) => call.startsWith("prompt:")));
+	h.drivers.flatMap((driver) =>
+		driver.calls
+			.filter((call) => call.startsWith("prompt:"))
+			.map((call) => call.replace(new RegExp(`^prompt:\\${INJECT_TARGET_HEAD}[^\n]*\n\n`), "prompt:")),
+	);
 
 /** A turn that leaves a baseline of `prefix` tokens, then `idleMin` quiet minutes. */
 async function idleConversation(prefix: number, idleMin: number, origin = ORIGIN): Promise<void> {
@@ -139,7 +145,7 @@ describe("cold-resume rotation", () => {
 		expect(block.length).toBeLessThanOrEqual(ROTATION_BLOCK_MAX_CHARS);
 		// The turn after the rotated one carries no rotation block.
 		await h.turn("다음 요청");
-		expect(promptsOf().at(-1)).toBe("prompt:다음 요청");
+		expect(promptsOf().at(-1)).toBe("prompt:[현재 요청]\n다음 요청");
 	});
 
 	test("AC-4: a block over 8000 characters drops the oldest exchanges first", async () => {

@@ -19,6 +19,7 @@ import { SKILL_REVIEW_ORIGIN } from "../src/review/skills";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { daemonTestOptions } from "./helpers/disk";
 import { isRoot } from "./helpers/privileges";
+import { echoes } from "./helpers/turn-prompt";
 
 let dir: string;
 
@@ -324,7 +325,7 @@ describe("daemon under freeze", () => {
 		});
 		await daemon.start();
 		await daemon.inject({ origin: `discord/dm/${OWNER_DM}`, asOwner: true, text: "안녕" });
-		await transport.waitForPosts((posted) => posted.includes("ECHO 안녕"));
+		await transport.waitForPosts((posted) => echoes("안녕")(posted));
 		expect(daemon.status().frozen?.reason).toBe("test");
 	});
 

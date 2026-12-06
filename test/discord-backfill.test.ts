@@ -19,6 +19,7 @@ import { openStore, type Store } from "../src/store/db";
 import { makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
 import { daemonTestOptions } from "./helpers/disk";
+import { echoes } from "./helpers/turn-prompt";
 
 const STRANGER = "100000000000000002";
 const BOT = "500000000000000000";
@@ -522,7 +523,7 @@ describe("daemon start", () => {
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions }),
 		});
 		await daemon.start();
-		await discord.waitForPosts((text) => text.includes("ECHO 자는 동안 보낸 질문"));
+		await discord.waitForPosts((text) => echoes("자는 동안 보낸 질문")(text));
 		expect(daemon.store.getCursor(`dc:${DM}`)).toBe("100000000000000001");
 	});
 });

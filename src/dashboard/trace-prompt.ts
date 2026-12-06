@@ -4,6 +4,7 @@ import { RECALL_HEADER } from "../core/recall";
 import { CURRENT_REQUEST_MARKER } from "../core/types";
 import { BOARD_NOTICE_HEAD } from "../lanes/board";
 import { byteLength } from "../redact";
+import { INJECT_TARGET_HEAD } from "../safety/inject-target";
 import { INJECTION_WARNING_HEAD } from "../safety/injection";
 import { PEER_NOTICE_HEAD } from "../safety/prompt";
 import { fencedRanges, isLiftedCall } from "./prompt-fences";
@@ -12,6 +13,7 @@ import type { TraceInput } from "./trace";
 // Heads of what `composeTurnPrompt` puts in front of the request, as far as the header's own words go.
 const headOf = (header: string): string => header.slice(0, header.search(/ —|\]/));
 const BLOCK_HEADS: Array<[string, string]> = [
+	[headOf(INJECT_TARGET_HEAD), "inject 대상"],
 	[headOf(PEER_NOTICE_HEAD), "안내"],
 	[headOf(ROTATION_CONTEXT_HEADER), "회전 맥락"],
 	[headOf(THREAD_CONTEXT_HEADER), "스레드 맥락"],

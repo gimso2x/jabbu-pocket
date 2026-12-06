@@ -9,6 +9,7 @@ import { createLogger } from "../src/log";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { turnNoteRepos } from "../src/ops/turn-heads";
 import { redact } from "../src/redact";
+import { injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
 import { acceptanceItems } from "../src/tasks/docs";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
@@ -593,7 +594,8 @@ describe("wiki turn notes from turn HEADs (daemon wiring)", () => {
 		// Every turn's answer is long here, an aborted or crashed one too: only the mailbox's `answered` keeps them out.
 		const turnTexts = d.store.turnTexts.bind(d.store);
 		spyOn(d.store, "turnTexts").mockImplementation((origin, op) => ({ ...turnTexts(origin, op), conclusion: LONG }));
-		const prompted = (text: string) => instance.calls.includes(`prompt:${text}`);
+		const prompted = (text: string) =>
+			instance.calls.includes(`prompt:${injectTargetLine(ORIGIN, text)}\n\n[현재 요청]\n${text}`);
 		await d.inject({ origin: ORIGIN, asOwner: true, text: "중단될 턴" });
 		await until(() => prompted("중단될 턴"), "the aborted turn's prompt");
 		await instance.abort();
