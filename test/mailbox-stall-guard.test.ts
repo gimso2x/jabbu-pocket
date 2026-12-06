@@ -39,30 +39,7 @@ import { localIso } from "../src/time";
 import { OWNER_DM } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { type FakeDiscordCall, FakeDiscordTransport } from "./helpers/discord-fake-transport";
-
-class FakeClock {
-	t = 1_000_000;
-	m = 1_000_000;
-	now(): number {
-		return this.t;
-	}
-	/** Monotonic reading: production `performance.now()`; kept apart from wall `t` so tests can step one clock without the other (r50 F1). */
-	monoNow(): number {
-		return this.m;
-	}
-	advance(ms: number): void {
-		this.t += ms;
-		this.m += ms;
-	}
-	/** Wall-only step (NTP/VM jump): the monotonic clock does not follow. */
-	advanceWall(ms: number): void {
-		this.t += ms;
-	}
-	/** Monotonic-only step: real time passes while the wall clock stands still (backward jump). */
-	advanceMono(ms: number): void {
-		this.m += ms;
-	}
-}
+import { FakeClock } from "./helpers/fake-clock";
 
 class GuardDriver extends FakeOmpDriver {
 	failLeafIds = 0;
@@ -112,6 +89,8 @@ function makeTurn(overrides: Partial<ActiveTurn> = {}): ActiveTurn {
 		threadRef: "dm:1",
 		peer: undefined,
 		startedAt: 1000,
+		startedMono: 1000,
+		firstResponseAt: undefined,
 		costUsd: 0,
 		subAgentUsd: 0,
 		mainModelUsageUsd: 0,
@@ -782,6 +761,9 @@ describe("OriginRouter stall probe, event isolation, and long-turn progress", ()
 		await until(() => lines.some((l) => l.includes("event=turn_start")));
 		const driver = drivers.at(-1);
 		if (!driver) throw new Error("missing driver");
+		// A-1: output marks the first response, so the turn is judged on the stream clock from here (a monitor turn
+		// with no output at all is the first-event phase and stalls at FIRST_EVENT_STALL_MS instead).
+		driver.fire({ type: "message_update" });
 
 		// Wall jumps +25 min while only 1 min of real (monotonic) time passes: a healthy, streaming turn.
 		clock.advanceWall(25 * 60_000);

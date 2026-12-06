@@ -4,6 +4,7 @@ import { renderLiveTurn } from "../src/dashboard/detail";
 import { renderMarkdown } from "../src/dashboard/markdown";
 import { type DashboardServerOptions, startDashboardServer } from "../src/dashboard/server";
 import type { OmpEvent } from "../src/omp/driver";
+import { within } from "./helpers/within";
 
 const WAIT_MS = 5_000;
 const ORIGIN = "discord/ch/300000000000000001/t/900000000000000009";
@@ -20,11 +21,7 @@ const view = (seq: number, text = `글 ${seq}`): LiveView => ({
 });
 
 /** Bounded wait for a promise; a test never hangs on a missed signal. */
-function bounded<T>(promise: Promise<T>, what: string): Promise<T> {
-	const { promise: expired, reject } = Promise.withResolvers<never>();
-	const timer = setTimeout(() => reject(new Error(`timed out waiting for ${what}`)), WAIT_MS);
-	return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
-}
+const bounded = <T>(promise: Promise<T>, what: string): Promise<T> => within(promise, WAIT_MS, what);
 
 /** `liveSchedule` the test runs by hand: jobs pile up until `runNext`. */
 class ManualScheduler {

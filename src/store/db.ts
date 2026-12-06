@@ -68,6 +68,8 @@ import {
 } from "./db-rows";
 import { LANE_BOARD_TEXT_MAX, PEER_CALL_KEEP_MS, SCHEMA } from "./db-schema";
 import { deliveryClaimWhere, hasEarlierPendingDelivery } from "./delivery-claim";
+import { FollowupLedger } from "./followups";
+import { inboundIdentity } from "./inbound-identity";
 import { countIncident, incidentSignature, resolveIncidents } from "./incidents";
 import { laneDurationSamples, TURN_SAMPLE_LIMIT, TURN_SAMPLE_WINDOW_MS } from "./lane-duration";
 import { checkSchemaVersion, stampSchemaVersion } from "./schema-version";
@@ -201,14 +203,6 @@ export interface InboundConflict {
 	newLength: number;
 }
 
-/** Signature parameters of an attachment URL (Discord CDN `ex`·`is`·`hm`) change on every delivery of the same file. */
-const SIGNED_URL_PARAM = /([?&](?:ex|is|hm)=)[^&\s"'<>)\]]*/g;
-
-/** A message id's text without attachment URL signatures or quote fence ids (random per `normalizeInbound` wrap). */
-function inboundIdentity(text: string): string {
-	return text.replace(SIGNED_URL_PARAM, "$1").replace(/^(<<<(?:end-)?quoted-)[0-9a-f]+>>>$/gm, "$1>>>");
-}
-
 /** Where owner notices go when nothing else names a conversation (`Store.ownerHome()`). */
 interface OwnerHome {
 	platform: ChatPlatform;
@@ -239,6 +233,8 @@ export class Store {
 	/** [TASK] registry; shares this connection. */
 	readonly tasks: TaskLedger;
 	readonly web: WebMessageStore;
+	/** Armed background follow-ups (a thread with an open one shows `[waiting]`); shares this connection. */
+	readonly followups: FollowupLedger;
 	readonly deliveryConflicts: DeliveryConflictTracker;
 	private logChannels: LogChannels = {};
 	private alertChannels: LogChannels = {};
@@ -300,6 +296,7 @@ export class Store {
 		});
 		this.tasks = new TaskLedger(this.db, { clock: options.clock, timezone: options.timezone });
 		this.web = new WebMessageStore(this.db, options.clock, options.redact);
+		this.followups = new FollowupLedger(this.db);
 		this.deliveryConflicts = new DeliveryConflictTracker(this.db, this.hooks.onDeliveryConflict);
 		stampSchemaVersion(this.db);
 		this.recoveredInflight = this.recoverInflight();
@@ -1392,7 +1389,7 @@ export class Store {
 		}
 	}
 
-	// ---- daily cost ledger (`costCap`, src/ops/cost-cap.ts) ----
+	// ---- daily cost ledger (`costCap`, src/turn/cost-cap.ts) ----
 
 	/** Adds one finished turn's priced cost to the day's row of its origin (`day` keyed in the bot's zone). */
 	addDailyUsage(input: DailyUsageInput): void {

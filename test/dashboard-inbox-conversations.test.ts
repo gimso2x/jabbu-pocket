@@ -99,7 +99,7 @@ const storeOf = (initial: string | null = null): UnreadStorage & { value: string
 
 const threads = [
 	thread("own:work", "working"),
-	thread("뚱기:peer:work", "working", { install: "뚱기" }),
+	thread("에이전트:peer:work", "working", { install: "에이전트" }),
 	thread("own:attn", "attention"),
 	thread("own:done", "done"),
 ];
@@ -110,7 +110,7 @@ describe("inbox conversation entries", () => {
 		const convs = entries.filter((entry) => entry.kind === "conversation");
 		expect(convs.map((entry) => [entry.id, entry.col])).toEqual([
 			["own:work", "working"],
-			["뚱기:peer:work", "working"],
+			["에이전트:peer:work", "working"],
 			["own:attn", "mine"],
 		]);
 		expect(entries.find((entry) => entry.id === "own:done")).toBeUndefined();
@@ -135,8 +135,8 @@ describe("conversation rows", () => {
 	};
 
 	test("a peer row names its install and links to the turn detail", () => {
-		const row = rowOf("뚱기:peer:work");
-		expect(row).toContain("뚱기");
+		const row = rowOf("에이전트:peer:work");
+		expect(row).toContain("에이전트");
 		expect(row).toContain("?view=turns&amp;item=");
 		expect(row).toContain("data-conversation=");
 	});

@@ -3,7 +3,7 @@
  * and the machines stream reader.
  */
 import { readFileSync } from "node:fs";
-import { writeFileAtomic } from "../ops/atomic-write";
+import { writeFileAtomic } from "../atomic-write";
 import { redact } from "../redact";
 
 /** herdr-web-ui's own machine: its cards are keyed by the bare pane id. */

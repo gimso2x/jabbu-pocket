@@ -4,11 +4,11 @@ import { type MonitorRow, type MonitorSql, nextFireOf, toMonitor } from "../moni
 import type { AgyAccountsStatus } from "../omp/agy-account-pool";
 import { type FreezeState, readFreeze } from "../ops/freeze";
 import { assertRegularLedger, type ConfigGateOptions, collectGates } from "../ops/gates";
-import type { HostLoadReader, StatfsReader } from "../ops/host-resources";
-import { type HostSessionsInfo, hostSessionsInfo } from "../ops/host-sessions";
 import { readSlo } from "../ops/slo-store";
 import { type DeliveryState, INBOUND_COUNT_SQL, type InboundState, type Store } from "../store/db";
 import { formatLedgerErrorDetail } from "../store/sqlite-error";
+import type { HostLoadReader, StatfsReader } from "../turn/host-resources";
+import { type HostSessionsInfo, hostSessionsInfo } from "../turn/host-sessions";
 import type { DetachedAdapter } from "./adapter-loss";
 import { type LogHealth, logHealth } from "./log-health";
 
@@ -43,8 +43,8 @@ export interface StatusReport {
 	drain?: DrainCounts;
 	/** Running omp RPC sessions on this host and ceiling (0 = off). */
 	hostSessions?: HostSessionsInfo;
-	/** Active and blocked aliases of the `agy` account pool, when enabled. */
-	agyAccounts?: AgyAccountsStatus;
+	providerConcurrency?: Record<string, { inFlight: number; limit: number; waiting: number }>; // A-2 실황(한도 설정 프로바이더만), 없으면 상한 없음
+	agyAccounts?: AgyAccountsStatus; // active and blocked aliases of the `agy` account pool, when enabled
 	/** Live log file (`<home>/logs/jabbu.log`): path, size and writability; absent before the first daemon start. */
 	log?: LogHealth;
 	slo?: ReturnType<typeof readSlo> | undefined; // 7-day availability, restarts, failed turns by cause

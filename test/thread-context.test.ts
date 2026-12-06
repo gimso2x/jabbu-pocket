@@ -10,15 +10,10 @@ import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import { INJECT_TARGET_HEAD, injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
 import type { DeliveryRow } from "../src/store/db-rows";
-
-class FakeClock {
-	t = 1_000_000;
-	now(): number {
-		return this.t;
-	}
-}
+import { FakeClock } from "./helpers/fake-clock";
 
 const CHANNEL = "discord/ch/300000000000000001";
 const THREAD = `${CHANNEL}/t/400000000000000222`;
@@ -101,7 +96,15 @@ function confirmDelivery(row: DeliveryRow | undefined): void {
 	store.confirmDelivery(row.deliveryId);
 }
 
-const promptsOf = (driver: FakeOmpDriver): string[] => driver.calls.filter((c) => c.startsWith("prompt:"));
+/** The prompt calls without the leading `[inject 대상]` block, so each test sees only the blocks it is about. */
+const promptsOf = (driver: FakeOmpDriver): string[] =>
+	driver.calls
+		.filter((c) => c.startsWith("prompt:"))
+		.map((c) => c.replace(new RegExp(`^prompt:\\${INJECT_TARGET_HEAD}[^\n]*\n\n`), "prompt:"));
+
+/** What the fake driver answers to a turn: its whole prompt, newlines flattened (target line and marker included). */
+const echoOf = (origin: string, request: string): string =>
+	`ECHO ${injectTargetLine(origin, request)} [현재 요청] ${request}`;
 
 describe("thread context injection", () => {
 	test("a fresh thread session's first prompt carries the root message and foreign answers", async () => {
@@ -109,7 +112,7 @@ describe("thread context injection", () => {
 		const channelMailbox = router.mailbox(CHANNEL);
 		await turn(channelMailbox, 0, () => router.route(msg(CHANNEL, REF, "C1:111.222", rootText)));
 		// The channel session itself gets no context block: its origin is not a thread session.
-		expect(promptsOf(driverAt(0))).toEqual([`prompt:${rootText}`]);
+		expect(promptsOf(driverAt(0))).toEqual([`prompt:[현재 요청]\n${rootText}`]);
 
 		confirmDelivery(store.listDeliveries({ originKey: CHANNEL }).find((d) => d.threadRef === REF));
 
@@ -119,7 +122,9 @@ describe("thread context injection", () => {
 		expect(prompt).toContain(THREAD_CONTEXT_HEADER);
 		expect(prompt).toContain("카톡 대화 내용 첨부했어");
 		expect(prompt).toContain("doc_1.txt");
-		expect(prompt).toContain("ECHO 카톡 대화 내용 첨부했어");
+		expect(prompt).toContain(
+			echoOf(CHANNEL, "카톡 대화 내용 첨부했어 [첨부: /home/dev/.jabbu/media/inbound/111_222/doc_1.txt]"),
+		);
 		expect(prompt.endsWith("\n\n[현재 요청]\n이번 주 내용 정리해서줘")).toBe(true);
 	});
 
@@ -182,7 +187,7 @@ describe("thread context injection", () => {
 		await turn(threadMailbox, 1, () => router.route(msg(THREAD, REF, "C1:111.333", "첫 메시지")));
 		await turn(threadMailbox, 1, () => router.route(msg(THREAD, REF, "C1:111.444", "두번째 메시지")));
 		expect(promptsOf(driverAt(1))[0] ?? "").toContain(THREAD_CONTEXT_HEADER);
-		expect(promptsOf(driverAt(1))[1] ?? "").toBe("prompt:두번째 메시지");
+		expect(promptsOf(driverAt(1))[1] ?? "").toBe("prompt:[현재 요청]\n두번째 메시지");
 	});
 
 	test("a thread whose root is a bot post injects only the foreign answers", async () => {
@@ -200,7 +205,7 @@ describe("thread context injection", () => {
 	test("a thread with nothing to inject keeps the prompt untouched", async () => {
 		const threadMailbox = router.mailbox(THREAD);
 		await turn(threadMailbox, 0, () => router.route(msg(THREAD, REF, "C1:111.777", "그냥 질문")));
-		expect(promptsOf(driverAt(0))).toEqual(["prompt:그냥 질문"]);
+		expect(promptsOf(driverAt(0))).toEqual(["prompt:[현재 요청]\n그냥 질문"]);
 	});
 
 	test("an over-long root is truncated to the context budget", async () => {
@@ -234,7 +239,7 @@ describe("agy conversation rotation", () => {
 		await turn(threadMailbox, 1, () => router.route(msg(THREAD, REF, "C1:111.444", `긴 작업 ${ROTATE}`)));
 		confirmDelivery(store.listDeliveries({ originKey: THREAD })[1]);
 		// No rotation before this turn: the session is not fresh and nothing was dropped.
-		expect(promptsOf(driverAt(1))[1]).toBe(`prompt:긴 작업 ${ROTATE}`);
+		expect(promptsOf(driverAt(1))[1]).toBe(`prompt:[현재 요청]\n긴 작업 ${ROTATE}`);
 
 		await turn(threadMailbox, 1, () => router.route(msg(THREAD, REF, "C1:111.555", "회전 뒤 질문")));
 		const rotated = promptsOf(driverAt(1))[2] ?? "";
@@ -246,13 +251,13 @@ describe("agy conversation rotation", () => {
 		expect(rotated).toContain(": 첫 질문");
 		expect(rotated).toContain(`: 긴 작업 ${ROTATE}`);
 		expect(rotated).toContain("- 이 세션이 올린 답(");
-		expect(rotated).toContain(`ECHO 긴 작업 ${ROTATE}`);
+		expect(rotated).toContain(echoOf(THREAD, `긴 작업 ${ROTATE}`));
 		// The other origin's answer comes in as the thread-context rule gives it.
 		expect(rotated).toContain("- 이 스레드에 이미 올린 봇 답(");
 		expect(rotated.endsWith("\n\n[현재 요청]\n회전 뒤 질문")).toBe(true);
 
 		await turn(threadMailbox, 1, () => router.route(msg(THREAD, REF, "C1:111.666", "그다음 질문")));
-		expect(promptsOf(driverAt(1))[3]).toBe("prompt:그다음 질문");
+		expect(promptsOf(driverAt(1))[3]).toBe("prompt:[현재 요청]\n그다음 질문");
 	});
 
 	test("a restart between a rotation and the next turn still carries the rotation context", async () => {

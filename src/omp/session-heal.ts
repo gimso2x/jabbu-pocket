@@ -1,6 +1,6 @@
 import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { writeFileAtomic } from "../ops/atomic-write";
+import { writeFileAtomic } from "../atomic-write";
 import { parseSessionLine, staysInDir } from "./session-tail";
 
 /** What `healSessionModelFile` changed: the patched file and the model swap it made. */

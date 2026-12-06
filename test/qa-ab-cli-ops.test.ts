@@ -24,8 +24,8 @@ import { APPLY_LOCK_FILE, releaseApplyLock } from "../src/ops/apply-lock";
 import { acquireApplyLock } from "../src/ops/apply-lock-wait";
 import { freezePath, frozenMessage, readFreeze } from "../src/ops/freeze";
 import { collectGates, gateOptionsFromConfig } from "../src/ops/gates";
-import { IDLE_HOST_LOAD } from "../src/ops/host-resources";
 import { redact } from "../src/redact";
+import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { makeHome } from "./helpers/bot-home";
 import { ROOMY_STATFS } from "./helpers/disk";
 

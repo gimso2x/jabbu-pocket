@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { tmpdir } from "node:os";
-import type { CgroupMemory } from "../src/ops/cgroup-memory";
-import { DISK_MIN_FREE_BYTES, diskHeadroom, diskLow, formatHeadroom, hostPressure } from "../src/ops/host-resources";
-import { startCapacity } from "../src/ops/start-capacity";
+import type { CgroupMemory } from "../src/turn/cgroup-memory";
+import { DISK_MIN_FREE_BYTES, diskHeadroom, diskLow, formatHeadroom, hostPressure } from "../src/turn/host-resources";
+import { startCapacity } from "../src/turn/start-capacity";
 
 const GIB = 1024 ** 3;
 const view = (freeGib: number, totalGib: number) => ({

@@ -2,8 +2,6 @@ import type { Database } from "bun:sqlite";
 import { cpus, loadavg } from "node:os";
 import type { DispatchHostConfig, DispatchPoolConfig } from "../config-dispatch-hosts";
 import type { ProcessRunner } from "../dispatch/omp";
-import { diskHeadroom } from "../ops/host-resources";
-import { DEFAULT_HOST_SESSION_CEILING } from "../ops/host-sessions";
 import {
 	DEFAULT_MAX_WORKERS,
 	DEFAULT_PROBE_TIMEOUT_MS,
@@ -11,6 +9,8 @@ import {
 	probeRemoteHost,
 	type RemoteHostProbe,
 } from "../ops/remote-capacity";
+import { diskHeadroom } from "../turn/host-resources";
+import { DEFAULT_HOST_SESSION_CEILING } from "../turn/host-sessions";
 import { readMeminfo, round2 } from "./host-metrics";
 import { sectionCache } from "./section-cache";
 import type { Section } from "./snapshot";

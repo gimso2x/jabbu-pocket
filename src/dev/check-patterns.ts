@@ -46,8 +46,8 @@ export const RULES: readonly Rule[] = [
 	{
 		name: "hand-atomic-write",
 		instead:
-			"`src/ops/atomic-write.ts`의 `writeFileAtomic`을 쓰세요(임시 파일 이름·no-follow·모드·fsync를 한곳에서 맞춥니다). 쓰기가 아니라 두 파일 교체 같은 다른 rename이면 `// atomic-ok: <이유>` 표지를 붙이세요",
-		exempt: ["src/ops/atomic-write.ts"],
+			"`src/atomic-write.ts`의 `writeFileAtomic`을 쓰세요(임시 파일 이름·no-follow·모드·fsync를 한곳에서 맞춥니다). 쓰기가 아니라 두 파일 교체 같은 다른 rename이면 `// atomic-ok: <이유>` 표지를 붙이세요",
+		exempt: ["src/atomic-write.ts"],
 		find: (text, lines) =>
 			matches(text, lines, new RegExp(HAND_RENAME.source, "gi")).filter(
 				(n) => !/\/\/\s*atomic-ok:\s*\S/.test(lines[n] ?? "") && !/\/\/\s*atomic-ok:\s*\S/.test(lines[n - 1] ?? ""),

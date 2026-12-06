@@ -1,9 +1,9 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { writeFileAtomic } from "../atomic-write";
 import type { AgyAccountsConfig } from "../config-agy";
 import type { Logger } from "../log";
-import { writeFileAtomic } from "../ops/atomic-write";
 import { redact } from "../redact";
 import { DEFAULT_QUOTA_BLOCK_MS, QUOTA_RESET_BUFFER_MS } from "./agy-quota";
 

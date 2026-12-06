@@ -54,7 +54,7 @@ describe("check-patterns 규칙", () => {
 
 	test("손으로 짠 tmp+rename은 잡고 헬퍼 파일·atomic-ok 표지·무관한 rename은 건너뛴다", () => {
 		const counts = scan({
-			"src/ops/atomic-write.ts": "renameSync(tmp, path);\n",
+			"src/atomic-write.ts": "renameSync(tmp, path);\n",
 			"src/a.ts": [
 				"renameSync(tmp, target);",
 				'renameSync(file + ".tmp-1", file);',

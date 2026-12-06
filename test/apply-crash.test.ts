@@ -2,11 +2,11 @@
 // real child at each boundary and prove that the run after it either finishes the work or leaves the repository alone —
 // never a half-applied checkout holding the lock nobody releases.
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { crashHook } from "../src/daemon/crash";
 import { git, makeRepo } from "./helpers/git-fixtures";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 import { treeSnapshot } from "./helpers/tree-snapshot";
 
 const REPO_ROOT = join(import.meta.dir, "..");
@@ -20,11 +20,7 @@ afterEach(() => {
 	for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function scratch(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	roots.push(dir);
-	return dir;
-}
+const scratch = (prefix: string): string => trackedTempDir(roots, prefix);
 
 interface ChildRun {
 	exitCode: number | null;

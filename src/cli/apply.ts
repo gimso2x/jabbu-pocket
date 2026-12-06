@@ -70,9 +70,10 @@ export const APPLY_USAGE = `  apply [--detach] [--stamp <YYYYMMDD-HHMMSS>] [--ti
                                  (after the restart request the apply runs on). systemctl and git commands are cut after
                                  120 s (local git 60 s), their process group killed, and the step fails.
                                  --merged-at: skip when the daemon already started after that time. exit 0 ok/already
-                                 applied, 1 failed, 2 usage, 3 precheck SKIP. --report-origin asks the model of that thread
-                                 to report (an [자동 후속] turn); with --report-plain the daemon posts the result line
-                                 itself (IPC notify, no model turn). The --detach unit is jabbu-apply-<stamp>-<4 hex>.
+                                 applied, 1 failed, 2 usage, 3 precheck SKIP. --report-origin makes the daemon post the
+                                 result line itself (IPC notify); a failed apply also opens an [자동 후속] turn of that
+                                 thread's model to read the cause. --report-plain never opens a turn.
+                                 The --detach unit is jabbu-apply-<stamp>-<4 hex>.
 `;
 
 /** Checkout holding this very file's `src/main.ts` (src/cli/apply.ts → repo root). */

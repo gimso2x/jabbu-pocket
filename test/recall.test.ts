@@ -16,14 +16,7 @@ import { byteLength, redact } from "../src/redact";
 import { injectionWarning, scanForInjection } from "../src/safety/injection";
 import { openStore, type Store } from "../src/store/db";
 import type { RecallCandidate } from "../src/store/db-rows";
-
-class FakeClock {
-	// 2026-11-01T00:00:00Z
-	t = Date.UTC(2026, 10, 1);
-	now(): number {
-		return this.t;
-	}
-}
+import { FakeClock } from "./helpers/fake-clock";
 
 const DAY = 24 * 60 * 60_000;
 const CURRENT = "300000000000000001:999900000001";
@@ -35,7 +28,7 @@ let seq = 0;
 
 beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "jabbu-recall-"));
-	clock = new FakeClock();
+	clock = new FakeClock(Date.UTC(2026, 10, 1));
 	store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock, redact });
 	seq = 0;
 });
@@ -429,7 +422,7 @@ describe("listRecallCandidates + buildRecallBlock", () => {
 		expect(fresh.block).toContain("grafana 대시보드 설정");
 	});
 
-	test("(7) the block stays within 3200 bytes and fence look-alikes are removed", () => {
+	test("(7) the block stays within 1200 bytes and fence look-alikes are removed", () => {
 		for (let i = 0; i < 6; i++) {
 			inbound(
 				`discord/ch/300000000000000001/t/100${i}.1`,
@@ -445,7 +438,7 @@ describe("listRecallCandidates + buildRecallBlock", () => {
 			channel: "300000000000000001",
 		});
 		expect(result.block).not.toBeNull();
-		expect(byteLength(result.block ?? "")).toBeLessThanOrEqual(3200);
+		expect(byteLength(result.block ?? "")).toBeLessThanOrEqual(1200);
 		expect(result.block).not.toContain("<<<");
 		expect(result.hits).toBeGreaterThan(0);
 		expect(result.hits).toBeLessThanOrEqual(4);
@@ -472,8 +465,8 @@ describe("listRecallCandidates + buildRecallBlock", () => {
 		}
 		const cut = ask();
 		const lines = (cut.block ?? "").split("\n");
-		expect(cut.hits).toBe(4);
-		expect(lines.at(-1)).toBe("(관련 기록 8건 중 4건만 표시)");
+		expect(cut.hits).toBe(3);
+		expect(lines.at(-1)).toBe("(관련 기록 8건 중 3건만 표시)");
 		expect(lines).toHaveLength(1 + cut.hits + 1);
 	});
 
@@ -564,8 +557,9 @@ describe("recall threadRef shape (qa50b K-3)", () => {
 			channel: "300000000000000001",
 		});
 		const lines = result.block?.split("\n") ?? [];
-		expect(lines).toHaveLength(1 + result.hits);
-		expect(byteLength(result.block ?? "")).toBeLessThanOrEqual(3200);
+		expect(lines).toHaveLength(1 + result.hits + 1);
+		expect(lines.at(-1)).toBe("(관련 기록 4건 중 3건만 표시)");
+		expect(byteLength(result.block ?? "")).toBeLessThanOrEqual(1200);
 	});
 });
 

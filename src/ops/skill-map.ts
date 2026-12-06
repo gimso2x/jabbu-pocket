@@ -1,10 +1,10 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { writeFileAtomic } from "../atomic-write";
 import { skillMapFile } from "../safety/prompt-files";
 import { parseJson } from "../store/rename-migration";
 import { agyModelOf } from "../tasks/worker-tier";
-import { writeFileAtomic } from "./atomic-write";
 
 /** Window of the generated map unless `--days` says otherwise. */
 export const SKILL_MAP_DEFAULT_DAYS = 30;

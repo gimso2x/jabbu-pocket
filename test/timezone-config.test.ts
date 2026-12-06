@@ -10,12 +10,12 @@ import { createLogger } from "../src/log";
 import { nextFireOf, openMonitorLedger } from "../src/monitors/ledger";
 import { parseMonitorSpec } from "../src/monitors/spec";
 import { buildMonitorTools } from "../src/monitors/tools";
-import { ledgerDay } from "../src/ops/cost-cap";
 import { redact } from "../src/redact";
 import { buildFloorsPrompt } from "../src/safety/prompt";
 import { renderContext, renderProgress } from "../src/tasks/docs";
 import { TaskLedger } from "../src/tasks/ledger";
 import { buildTaskPrompt } from "../src/tasks/prompt";
+import { ledgerDay } from "../src/turn/cost-cap";
 
 const NY = "America/New_York";
 /** 2026-11-12T00:00:00Z: 2026-11-11 19:00 in New York (EST, -05:00), 09:00 on the 12th in Seoul. */
@@ -186,8 +186,7 @@ describe("AC-6: prompt and tool texts name config.timezone and its offset", () =
 		const floors = buildFloorsPrompt("/home/x/.jabbu/secrets", persona, false, false, false, {
 			timezone: { name: NY, offset: "-05:00" },
 		});
-		expect(floors).toContain("America/New_York 기준 ISO(-05:00)로 계산하고");
-		expect(floors).toContain("compute `at` in America/New_York");
+		expect(floors).toContain("America/New_York ISO(-05:00)로 계산한다");
 	});
 
 	test("TASK worker prompt", () => {

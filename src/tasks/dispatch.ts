@@ -4,15 +4,15 @@ import type { DispatchHostConfig } from "../config";
 import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import type { BoardLinkResolver } from "../dispatch/board";
 import { type HerdrRunnerOptions, herdrRemoteStart, herdrStartAgent, type ProcessRunner } from "../dispatch/omp";
-import { type DiskView, diskHeadroom, type HostLoadReader } from "../ops/host-resources";
-import type { SessionCeilingGate } from "../ops/host-sessions";
 import type { QuotaRefusalCheck } from "../ops/quota-gate";
-import { startCapacity } from "../ops/start-capacity";
 import { redact } from "../redact";
 import { buildWorkerFloorsPrompt } from "../safety/prompt";
 import type { PersonaFiles } from "../safety/prompt-files";
 import type { PromptLanguage } from "../safety/prompt-language";
 import type { HerdrPromptInput } from "../store/db-rows";
+import { type DiskView, diskHeadroom, type HostLoadReader } from "../turn/host-resources";
+import type { SessionCeilingGate } from "../turn/host-sessions";
+import { startCapacity } from "../turn/start-capacity";
 import { type BaseInfo, resolveTaskBase } from "./base-ref";
 import { summarizeJudgement } from "./checker";
 import {

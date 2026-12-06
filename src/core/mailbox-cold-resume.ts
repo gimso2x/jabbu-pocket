@@ -8,14 +8,14 @@ import { COLD_RESUME_ROTATE_DEFAULT_TOKENS, type JabbuConfig } from "../config";
 import { isLaneOrigin, isTaskOrigin } from "../lanes/status";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { SESSION_TAIL_MAX_BYTES } from "../omp/session-tail";
+import type { InboundRow } from "../store/db-rows";
 import {
 	type CacheBaseline,
 	CacheMonitor,
 	cacheCallOf,
 	isColdCache,
 	shouldRotateOnColdResume,
-} from "../ops/cache-monitor";
-import type { InboundRow } from "../store/db-rows";
+} from "../turn/cache-monitor";
 import {
 	MAX_ROTATION_EXCHANGES,
 	OWN_ANSWER_LINE,

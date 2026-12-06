@@ -1,5 +1,6 @@
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
+import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import {
 	OWN_ANSWER_LINE,
 	ROTATION_CONTEXT_HEADER,
@@ -11,7 +12,6 @@ import {
 } from "../core/mailbox-thread-context";
 import { fencedBlock } from "../core/turn-prompt-guard";
 import type { Logger } from "../log";
-import { PRIVATE_DURABLE, writeFileAtomic } from "../ops/atomic-write";
 import { INJECTION_WARNING_HEAD, injectionWarning, scanForInjection } from "../safety/injection";
 import type { Store } from "../store/db";
 import { formatLocal } from "../time";

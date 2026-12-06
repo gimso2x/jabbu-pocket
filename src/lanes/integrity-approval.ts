@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import type { LogFields } from "../log";
+import { parseThreadRef } from "../core/normalize";
+import type { LogFields, Logger } from "../log";
 import { laneDeclared } from "./declared";
 import {
 	classifyLaneCompletion,
@@ -10,7 +11,7 @@ import {
 	laneDiffUnreadRefusal,
 } from "./integrity";
 import { collectLaneDiff, type LaneDiff } from "./lane-diff";
-import { capRefusals } from "./refusal-cap";
+import { capRefusals, refusalCardLines } from "./refusal-cap";
 import type { LaneClaim, LaneRow } from "./status";
 
 /** The events by which the owner steps into a lane that has claimed done: a reply, a pause, a reopen. */
@@ -93,4 +94,70 @@ export async function integrityRefusalsOf(
 	});
 	const unreadRefusals = unread.length > 0 ? [laneDiffUnreadRefusal(unread)] : [];
 	return capRefusals([...unreadRefusals, ...refusals]);
+}
+
+/** The remedies of a refusal list, as the `not_done` event and the steer carry them. */
+export const refusalRemedies = (refusals: readonly IntegrityRefusal[]): string[] =>
+	refusals.map((r) => `${r.category}: ${r.remedy}`);
+
+/**
+ * Puts the integrity card to the owner. `unasked` = no approval surface or the request threw (the owner was not asked);
+ * only a real `timeout` means the owner did not answer.
+ */
+export async function askIntegrityCard(
+	deps: {
+		approvals?: { request(channel: string, summary: string): Promise<"approved" | "denied" | "timeout"> };
+		log: Logger;
+	},
+	lane: LaneRow,
+	refusals: readonly IntegrityRefusal[],
+): Promise<"approved" | "denied" | "timeout" | "unasked"> {
+	const channel = parseThreadRef(lane.threadRef)?.channel;
+	if (deps.approvals === undefined || channel === undefined) return "unasked";
+	try {
+		return await deps.approvals.request(
+			channel,
+			`레인 ${lane.name} 완료 무결성 거부 — 승인하면 그대로 닫습니다.\n${refusalCardLines(refusals).join("\n")}`,
+		);
+	} catch (error) {
+		deps.log.warn("lane_integrity_approval_failed", { lane: lane.name, error: String(error) });
+		return "unasked";
+	}
+}
+
+/**
+ * The owner left the integrity card unanswered: the code holds the lane (`pausedBy` integrity-unanswered; history event
+ * `integrity_unanswered`, not an owner event, so `ownerEventCount` keeps counting only the owner's own steps) and says so once (I28).
+ * The notice is written from the registry re-read after the stop: a lane this hold does not hold by then (the owner
+ * resumed it meanwhile) is not announced as stopped.
+ */
+export async function holdUnanswered(
+	lanes: {
+		pause(name: string, by: "integrity-unanswered", detail: string): Promise<unknown>;
+		store: { getLane(name: string): LaneRow | undefined };
+	},
+	lane: LaneRow,
+	refusals: readonly IntegrityRefusal[],
+	post: (text: string) => Promise<void>,
+): Promise<void> {
+	await lanes.pause(lane.name, "integrity-unanswered", refusalRemedies(refusals).join(" | "));
+	const held = lanes.store.getLane(lane.name);
+	if (held?.status !== "paused" || held.meta.pausedBy !== "integrity-unanswered") return;
+	await post(
+		`⏸ 레인 ${lane.name}: 완료 무결성 거부 카드에 답이 없어 멈췄습니다.\n${refusalCardLines(refusals).join("\n")}\n` +
+			"`계속`이라고 하면 고칠 점을 워커에게 되돌립니다. 그대로 닫으려면 그 뒤 다시 뜨는 카드에서 승인하세요.",
+	);
+}
+
+/**
+ * An expired card holds the lane even if the worker claimed again while it waited (the owner was asked and did not
+ * answer; a re-claim does not change that, I28) — as long as the lane still waits on a claim (the owner did not step in).
+ */
+export const unansweredStands = (verdict: string, current: LaneRow | undefined): boolean =>
+	verdict === "timeout" && current?.status === "done-claimed";
+
+/** What the owner's `계속` hands the worker back: the fix list of the latest unanswered hold, else a fixed line. */
+export function unansweredRemedies(lane: LaneRow): string[] {
+	const detail = lane.history.findLast((e) => e.event === "integrity_unanswered")?.detail;
+	return detail ? detail.split(" | ") : ["무결성 검사가 막았다. 다시 확인하고 완료를 알려라"];
 }

@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { splitCards } from "../src/channel/card";
@@ -18,6 +17,7 @@ import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import { OWNER } from "./helpers/bot-home";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 const tempDirs: string[] = [];
 const cleanups: Array<() => void> = [];
@@ -27,11 +27,7 @@ afterEach(() => {
 	for (const d of tempDirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-function makeTempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
+const makeTempDir = (prefix: string): string => trackedTempDir(tempDirs, prefix);
 
 describe("qa-ad channel·discord 회귀", () => {
 	test("#16: DM·스레드·채널 루트 무인자 명령(!stop·!new·!status·!home)은 첨부 다운로드·노트 없이 실행되고 인자 명령은 첨부를 받는다", async () => {

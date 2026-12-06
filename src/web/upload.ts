@@ -2,8 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
+import { writeFileAtomic } from "../atomic-write";
 import { MAX_INBOUND_FILES, MAX_INBOUND_IMAGE_BYTES, sniffImageMime } from "../channel/attachments";
-import { writeFileAtomic } from "../ops/atomic-write";
 import { protectedDirs, realOrSelf } from "../safety/forbidden-paths";
 import { isInside } from "../safety/inside";
 

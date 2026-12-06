@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { uploadCommand } from "../src/cli/upload";
 import type { DaemonContext } from "../src/daemon/daemon-context";
@@ -14,6 +13,7 @@ import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 const OWNER = "100000000000000001";
 const BOT = "500000000000000000";
@@ -29,11 +29,7 @@ let channel: DiscordChannel;
 let ctx: DaemonContext;
 let logs: string[];
 
-function makeTempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	tempDirs.push(dir);
-	return dir;
-}
+const makeTempDir = (prefix: string): string => trackedTempDir(tempDirs, prefix);
 
 beforeEach(() => {
 	tempDirs = [];

@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isRecord } from "../omp/type-guards";
-import { usageOf } from "../ops/usage";
+import { usageOf } from "../turn/usage";
 import { agyTranscriptFile } from "./agy-conversation";
 import { sessionFileOf, TAIL_BYTES } from "./session-model";
 import type { SnapshotDeps } from "./snapshot";

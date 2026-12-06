@@ -9,10 +9,20 @@ import {
 	type MailboxHost,
 	minutes,
 	type StallEscalation,
+	type StallPhase,
 	sessionToResume,
 } from "./mailbox-types";
 import { hasToolBlock, readSessionEntriesSince } from "./tool-free-recovery";
-import { isTurnPromptFor, MONITOR_STALL_ABORT_MS, promptTextOf, STALL_NOTIFY_COUNT, STALL_NOTIFY_MS } from "./types";
+import {
+	FIRST_EVENT_STALL_MS,
+	isTurnPromptFor,
+	MONITOR_FIRST_EVENT_ABORT_MS,
+	MONITOR_STALL_ABORT_MS,
+	promptTextOf,
+	STALL_NOTIFY_COUNT,
+	STALL_NOTIFY_MS,
+	type TurnTimeouts,
+} from "./types";
 
 /** Proven completed answer read from the origin's session JSONL before a stall abort. */
 export interface StalledAnswerProof {
@@ -126,6 +136,7 @@ export async function abortStalledTurn(
 		origin: originKey,
 		opRef: turn.opRef,
 		kind: info.kind,
+		phase: info.phase,
 		count: info.count,
 		totalSilentMs: info.totalSilentMs,
 	});
@@ -165,19 +176,30 @@ export async function judgeStallTurn(input: {
 	abortWith: (turn: ActiveTurn, error: string, stopFirst: boolean, warnEvent: string) => Promise<void>;
 }): Promise<void> {
 	const { host, turn, stalled, lastEventAt, sessionFile, now, abortWith } = input;
-	if (turn.stallEscalated || turn.stallCount === 0) return;
-	const { originKey, log, onStallEscalate } = host.deps;
-	const totalSilentMs = turn.stallSilentMs + (stalled ? now - lastEventAt : 0);
+	if (turn.stallEscalated) return;
+	const { originKey, log, onStallEscalate, turnTimeouts } = host.deps;
+	const phase = stallPhaseOf(turn);
 	const kind = originKey.startsWith(MONITOR_ORIGIN_PREFIX) ? "abort" : "notify";
+	// A-1: a monitor turn that never produced output aborts early on silence measured from its start, bypassing the
+	// `stallCount === 0` guard (the first stall may not have begun yet); after the first response the usual
+	// accumulated-silence thresholds apply.
+	const totalSilentMs =
+		phase === "first_event" && kind === "abort"
+			? now - turn.startedMono
+			: turn.stallSilentMs + (stalled ? now - lastEventAt : 0);
 	const over =
-		(kind === "abort" && totalSilentMs >= MONITOR_STALL_ABORT_MS) ||
-		(kind === "notify" && (turn.stallCount >= STALL_NOTIFY_COUNT || totalSilentMs >= STALL_NOTIFY_MS));
+		phase === "first_event" && kind === "abort"
+			? totalSilentMs >= monitorFirstEventAbortMs(turnTimeouts?.())
+			: turn.stallCount > 0 &&
+				((kind === "abort" && totalSilentMs >= MONITOR_STALL_ABORT_MS) ||
+					(kind === "notify" && (turn.stallCount >= STALL_NOTIFY_COUNT || totalSilentMs >= STALL_NOTIFY_MS)));
 	if (!over) return;
 	const info: StallEscalation = {
 		originKey,
 		threadRef: turn.threadRef,
 		opRef: turn.opRef,
 		kind,
+		phase,
 		count: turn.stallCount,
 		totalSilentMs,
 	};
@@ -186,10 +208,49 @@ export async function judgeStallTurn(input: {
 		host.background("stall_abort_settle_failed", () => abortStalledTurn(host, turn, info, sessionFile, abortWith));
 		return;
 	}
-	log.warn("stall_escalated", { origin: originKey, opRef: turn.opRef, kind, count: info.count, totalSilentMs });
+	log.warn("stall_escalated", { origin: originKey, opRef: turn.opRef, kind, phase, count: info.count, totalSilentMs });
 	const outcome = onStallEscalate?.(info);
 	turn.stallEscalated = true;
 	if ((await outcome) === false) turn.stallEscalated = false;
+}
+
+/**
+ * A-1 first-response events: the driver events that prove the turn's model or tools produced output. Until one
+ * arrives, the turn is in the `first_event` stall phase and start lifecycle frames must not refresh its clocks.
+ * Assistant `message_end` is not in the set: its `message` payload decides, via `isFirstResponseEvent`.
+ */
+export const FIRST_RESPONSE_EVENT_TYPES: ReadonlySet<string> = new Set([
+	"message_update",
+	"tool_execution_start",
+	"tool_execution_update",
+	"tool_stream_update",
+	"tool_execution_end",
+]);
+
+/** Turn-start frames that carry no model/tool output; before the first response they end neither the wait nor a stall. */
+export const START_LIFECYCLE_EVENTS: ReadonlySet<string> = new Set(["agent_start", "turn_start", "message_start"]);
+
+/** Whether the event is the turn's first proof of output (assistant `message_end` included). */
+export function isFirstResponseEvent(event: OmpEvent): boolean {
+	return (
+		FIRST_RESPONSE_EVENT_TYPES.has(event.type) ||
+		(event.type === "message_end" && isRecord(event.message) && event.message.role === "assistant")
+	);
+}
+
+/** Which stall clock the turn is on: `first_event` until its first output, `stream` after (`StallPhase` in `./mailbox-types`). */
+export function stallPhaseOf(turn: Pick<ActiveTurn, "firstResponseAt">): StallPhase {
+	return turn.firstResponseAt === undefined ? "first_event" : "stream";
+}
+
+/** First-response wait that turns the first `stall_alert` on (ms; default `FIRST_EVENT_STALL_MS`). */
+export function firstEventStallMs(t: TurnTimeouts | undefined): number {
+	return (t?.firstEventSeconds ?? FIRST_EVENT_STALL_MS / 1000) * 1000;
+}
+
+/** Monitor first-event abort ceiling measured from turn start (ms; default `MONITOR_FIRST_EVENT_ABORT_MS`). */
+export function monitorFirstEventAbortMs(t: TurnTimeouts | undefined): number {
+	return (t?.monitorFirstEventAbortSeconds ?? MONITOR_FIRST_EVENT_ABORT_MS / 1000) * 1000;
 }
 
 /**

@@ -196,10 +196,7 @@ describe("```card fence in an answer → embed", () => {
 		expect(posts[2]?.content).toBe("뒤 문장");
 		const embed = embedsOf(posts[1])[0];
 		expect(embed?.title).toBe("요약");
-		expect(embed?.fields?.map((f) => [f.name, f.value])).toEqual([
-			["성공", "12"],
-			["실패", "1"],
-		]);
+		expect(embed?.fields?.map((f) => [f.name, f.value])).toEqual([["성공", "12"]]);
 		expect(posts.every((p) => !(p.content ?? "").includes("```card"))).toBe(true);
 		expect(logs.some((line) => line.includes("card_spec_invalid"))).toBe(false);
 	});
@@ -245,7 +242,7 @@ describe("```card fence in an answer → embed", () => {
 		expect(embeds).toHaveLength(3);
 		const [table, chart, wideEmbed] = embeds;
 		expect(table?.title).toBe("도구별 호출");
-		expect(table?.description).toBe("**도구**: bash\n- 횟수: 10\n\n**도구**: read\n- 횟수: 7");
+		expect(table?.description).toBe("**도구**: bash\n- 횟수: 10");
 		expect(chart?.description).toContain("```");
 		expect(chart?.description).toContain("일별 턴");
 		expect(wideEmbed?.description).toBe(

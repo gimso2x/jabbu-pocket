@@ -2,13 +2,13 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { closeSync, fstatSync, mkdirSync, readFileSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { type ChatPlatform, chatPlatformOf, parseChatOrigin } from "../core/origin-key";
+import { writeFileAtomic } from "../atomic-write";
+import { type ChatPlatform, chatPlatformOf } from "../core/origin-key";
 import { isLaneOrigin } from "../lanes/status";
 import type { Logger } from "../log";
 import { isPersonaOrigin } from "../monitors/tools";
 import { newestSessionFile } from "../omp/session-heal";
-import { writeFileAtomic } from "../ops/atomic-write";
-import { cacheCallOf, cacheTtlMs } from "../ops/cache-monitor";
+import { cacheCallOf, cacheTtlMs } from "../turn/cache-monitor";
 import {
 	APPROVAL_FLOOR,
 	ASK_ALLOWED_LINE,
@@ -27,6 +27,7 @@ import {
 	peerTouchedToolsLine,
 	WAIT_INTERIM,
 } from "./floors-text";
+import { INJECT_TARGET_HEAD, injectTarget } from "./inject-target";
 import {
 	lanePointerSuffix,
 	OWNER_DOCS_MAX_BYTES,
@@ -37,7 +38,7 @@ import {
 	type PersonaFiles,
 	SOUL_MAX_BYTES,
 } from "./prompt-files";
-import { type Bilingual, BLANK, bi, heading, koOnly, type PromptLanguage, say } from "./prompt-language";
+import { type Bilingual, BLANK, bi, heading, koBoth, koOnly, type PromptLanguage, say } from "./prompt-language";
 
 export { OWNER_NOTES_MAX_BYTES, PERSONA_MAX_BYTES, type PersonaFiles, SOUL_MAX_BYTES };
 
@@ -69,7 +70,8 @@ export function jabbuCli(env: Record<string, string | undefined> = process.env):
  * Chat surfaces: a long job waited on inside a turn keeps the turn open, and an open turn holds a restart drain,
  * which defers every conversation's new messages, not only this one's (2026-11-10: a 55-minute in-turn wait for a code
  * map held an apply and five other threads). So the job runs detached and its end comes back into this conversation
- * as an `[자동 후속]` owner message through `inject`. `undefined` for an origin `inject` cannot address (a
+ * as an `[자동 후속]` owner message through `inject`. The target is the turn's `[inject 대상]` line, not text here:
+ * the system prompt stays the same for every thread of a channel. `undefined` for an origin `inject` cannot address (a
  * removed platform's or a malformed key).
  */
 export function backgroundResumeLine(
@@ -77,12 +79,11 @@ export function backgroundResumeLine(
 	env: Record<string, string | undefined> = process.env,
 	language: PromptLanguage = "both",
 ): string | undefined {
-	const ref = parseChatOrigin(originKey);
-	if (ref?.platform !== "discord") return undefined;
-	const target = `--origin ${ref.platform}/${ref.kind}/${ref.conversationId}${ref.threadId === undefined ? "" : ` --thread ${ref.threadId}`}`;
-	const line = bi(
-		`- 5분 넘게 걸릴 백그라운드 작업(코드 지도·대량 빌드·외부 처리 대기)은 턴 안에서 sleep 루프·폴링·\`wait\`로 끝까지 기다리지 않는다. 열린 턴은 jabbu 재시작 drain을 붙잡아 모든 대화의 새 메시지를 막는다. 작업은 분리 실행(\`systemd-run --user\` 등)하고, 끝날 때(성공·실패 모두) \`${jabbuCli(env)} inject ${target} --as-owner --text '[자동 후속] <작업> 끝남(<결과·산출물 경로>). 다음: <이어서 할 일>'\`이 돌게 걸어 둔 뒤, 지금 상태와 이어서 할 일을 보고하고 턴을 끝낸다. 그 메시지가 오면 이 대화에서 이어 간다.`,
-		`Never block a turn on work longer than ~5 minutes (an open turn holds the restart drain for every conversation): run it detached, chain the inject above to its end (success or failure), report, end the turn, and continue when the [자동 후속] message arrives.`,
+	if (injectTarget(originKey) === undefined) return undefined;
+	const target = `<이 턴 머리의 ${INJECT_TARGET_HEAD} 줄 값 그대로>`;
+	const line = koBoth(
+		`- 10분 안 작업은 턴 안에서 한다. 더 긴 작업은 턴 안에서 sleep·폴링·\`wait\`로 기다리지 않는다(열린 턴은 재시작을 막는다). 같은 명령·대상의 \`followup arm --label '<작업>'\`으로 id를 받고, 분리 실행해 끝날 때(성패 모두) \`${jabbuCli(env)} inject ${target} --as-owner --followup-id <id> --text '[자동 후속] <작업> 끝남(<결과>). 다음: <일>'\`이 돌게 건 뒤 보고 후 턴을 끝낸다. 기동 실패면 \`followup disarm <id>\`, 진행은 \`notify\`.`,
+		`Work under ~10 min runs in the turn; never wait in it on longer work (it holds the restart drain): followup arm gives an id; run detached, chain the inject with --followup-id <id> to its end, report, end the turn; disarm <id> if it never started; notify posts progress.`,
 	);
 	return say(line, language);
 }
@@ -223,7 +224,7 @@ function floorsParts(
 }
 
 /** Floors lines that can change between two spawns of the same origin without a code change. */
-export type FloorsDynamicLine = "inlineChannel" | "noLaneChannel" | "onboarding" | "peerTouched" | "peers" | "resume";
+export type FloorsDynamicLine = "inlineChannel" | "noLaneChannel" | "onboarding" | "peerTouched" | "peers";
 
 /** One floors line; a runtime-dependent one carries its name so the spawn log can tell it apart. */
 type FloorsLine = string | { dynamic: FloorsDynamicLine; text: string };
@@ -269,12 +270,12 @@ function floorsLines(
 		fileTool === undefined
 			? []
 			: [
-					bi(
+					koBoth(
 						`- \`${fileTool}\`: 파일을 지금 대화 스레드로 업로드한다(비밀 경로는 거부됨).`,
 						`Upload a file into the current conversation thread.`,
 					),
-					bi(
-						`- 구조·흐름·비교를 설명할 때는 글만 늘어놓지 말고 mermaid·SVG·HTML 파일을 만들어 \`${fileTool}\`로 올린다.`,
+					koBoth(
+						`- 구조·흐름·비교는 글로 늘어놓지 말고 mermaid·SVG·HTML 파일을 만들어 \`${fileTool}\`로 올린다.`,
 						`For structures, flows or comparisons, make a mermaid/SVG/HTML file and send it instead of prose.`,
 					),
 				].map(s);
@@ -282,8 +283,8 @@ function floorsLines(
 		...uploadLines,
 		...(conversation
 			? [
-					bi(
-						"- `jabbu_request_approval(summary, external?, action?, why?, impact?, rollback?)`: 오너에게 승인/거부 버튼을 보내고 결과를 기다린다. 되돌릴 수 없는 작업이면 되돌릴 수 없는 이유(rollback)와 영향(impact)까지 채운다. 오너 환경 밖(외부 저장소 이슈·PR·댓글, 메일, 다른 워크스페이스, 웹 게시)으로 나가는 작업이면 어디에 누구에게 공개되는지(external)를 채운다.",
+					koBoth(
+						"- `jabbu_request_approval(summary, external?, action?, why?, impact?, rollback?)`: 오너에게 승인/거부 버튼을 보내고 기다린다. 되돌릴 수 없으면 rollback·impact를, 오너 환경 밖으로 나가면 external을 채운다.",
 						"Asks the owner with approve/deny buttons and waits; for irreversible actions fill at least `rollback` and `impact`; for anything published outside the owner's systems fill `external` (where, who can see it).",
 					),
 				].map(s)
@@ -305,11 +306,11 @@ function floorsLines(
 		...(hostTools ? hostToolLines : [s(NO_HOST_TOOLS_LINE)]),
 		s(
 			surface.laneCwd === undefined
-				? bi(
+				? koBoth(
 						"- 작업 디렉터리는 jabbu workspace다. 그 밖의 파일은 필요할 때만 건드린다.",
 						"Your cwd is the jabbu workspace; touch files elsewhere only when needed.",
 					)
-				: bi(
+				: koBoth(
 						`- 작업 디렉터리는 이 레인의 작업 폴더(\`${surface.laneCwd}\`)다. 그 밖의 파일은 필요할 때만 건드린다.`,
 						`Your cwd is this lane's working directory (\`${surface.laneCwd}\`); touch files elsewhere only when needed.`,
 					),
@@ -334,7 +335,7 @@ function floorsLines(
 						),
 					},
 				]),
-		...(resumeLine === undefined ? [] : [{ dynamic: "resume" as const, text: resumeLine }]),
+		...(resumeLine === undefined ? [] : [resumeLine]),
 		...(chat ? ["", formatSection(herdr && hostTools, askable, hostTools, language)] : []),
 	];
 }

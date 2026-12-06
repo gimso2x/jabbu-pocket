@@ -56,6 +56,8 @@ export interface ChannelAdapter {
 	/** Resolves once no recovery pass runs or waits; absent where nothing waits on it (only Discord's is awaited). */
 	recoveryIdle?(): Promise<void>;
 	resumeTyping?(threadRef: string): void;
+	/** A follow-up of the thread closed while no turn runs: re-derive its title word (Discord only). */
+	settleThread?(threadRef: string): Promise<void>;
 }
 
 /** What the daemon hands a binding to build its adapter. */
