@@ -73,18 +73,19 @@ import {
 	postThreadNotices,
 } from "./daemon-context";
 import { createCouncilService } from "./daemon-council";
+import { deliverySources } from "./daemon-delivery-sources";
 import { answerDialogsFor, cwdFor, floorsSurfaceFor, hostToolsFor, peerTouched } from "./daemon-host-tools";
 import { handleIpc } from "./daemon-ipc";
 import { DaemonMediaSweep } from "./daemon-media-sweep";
 import { DaemonMorningBrief } from "./daemon-morning-brief";
-import { type NotifyRequest, recordReportNotice } from "./daemon-notify";
+import { type NotifyRequest, recordReportNotice, sweepFollowups } from "./daemon-notify";
 import { seedEstablishedOnboarding } from "./daemon-onboarding";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
 import { DaemonQuotaGate } from "./daemon-quota";
 import { DaemonSkillReview } from "./daemon-review";
 import { reviewerDeps } from "./daemon-reviewer";
-import { DaemonInbound, deliverySources } from "./daemon-sink";
+import { DaemonInbound } from "./daemon-sink";
 import { DaemonStore, peerCallPolicyOf } from "./daemon-store";
 import { GateSweep, PendingDispatchSweep } from "./daemon-sweeps";
 import { DaemonTaskLanding } from "./daemon-task-land";
@@ -820,6 +821,7 @@ export class Daemon {
 			} catch (error) {
 				this.#log.error("monitor_tick_failed", { ...errorFields(error) });
 			}
+			await run("followup_sweep", () => sweepFollowups(this.#ctx));
 			await run("idle_sweep", () => this.#startIdleSweep());
 			await run("task_sweep", () => this.#maybeSweepTasks());
 			await run("wiki_turns", () => this.#maybeFlushWikiTurns());
@@ -1162,13 +1164,11 @@ export class Daemon {
 	async inject(request: InjectRequest): Promise<InjectResult> {
 		if (this.#adapters.size === 0) throw new Error("daemon not started");
 		if (request.asOwner !== true) throw new Error("inject requires --as-owner");
-		// Owner DM (`discord/dm/<id>`) or a channel the bot is in (`discord/ch/<id>`); no thread origins.
 		const ref = parseChatOrigin(request.origin);
 		if (ref === undefined || ref.platform !== "discord" || ref.threadId !== undefined)
 			throw new Error(`inject origin must be discord/dm/<id> or discord/ch/<id>: ${request.origin}`);
 		if (!this.#adapters.has(ref.platform)) throw new Error(`${ref.platform} is not configured`);
 		const channel = ref.conversationId;
-		// A Discord thread is a message id (snowflake).
 		if (request.thread !== undefined && !/^\d{17,20}$/.test(request.thread))
 			throw new Error(`inject thread is not a message id: ${request.thread}`);
 		const nonce = randomBytes(6).toString("hex");

@@ -1,17 +1,16 @@
 import { randomBytes } from "node:crypto";
 import { errorFields } from "../channel/text";
-import type { CoreSink, DeliveryItem, DeliverySource } from "../channel/types";
-import { type JabbuConfig, primaryOwnerUserId } from "../config";
+import type { CoreSink } from "../channel/types";
 import { parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { sessionDirFor } from "../core/origin";
-import { type ChatPlatform, parseChatOrigin } from "../core/origin-key";
+import { parseChatOrigin } from "../core/origin-key";
 import { COMMAND_TEXT, parseCommand } from "../core/types";
 import { borrowThreadOf, chatStartReplyFor } from "../lanes/borrow-thread";
 import { classifyLaneControl } from "../lanes/control";
 import type { LaneManager } from "../lanes/manager";
 import { LaneInputError } from "../lanes/manager-constants";
 import { parseReservationActionId, type ReservationAction } from "../lanes/reservations";
-import { isLaneOrigin, isTaskOrigin, type LaneRow, taskOriginKey } from "../lanes/status";
+import { type LaneRow, taskOriginKey } from "../lanes/status";
 import {
 	buildClosedLaneQuestion,
 	DISCORD_LANE_CHANNEL_MISSING,
@@ -22,14 +21,11 @@ import {
 } from "../lanes/trigger";
 import { assertNoSpacedPath } from "../lanes/trigger-format";
 import { triggerWorkflow } from "../lanes/workflow";
-import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { parsePickerActionId } from "../ops/picker";
 import { parseApprovalRetryActionId } from "../safety/approval";
-import { AMBIGUOUS_NOTICE_OP_PREFIX, INTERIM_INFIX, LOG_COPY_SUFFIX, PEER_SILENCE_OP_PREFIX } from "../store/db";
-import type { DeliveryRow, InboundRow } from "../store/db-rows";
+import type { InboundRow } from "../store/db-rows";
 import { isTaskButtonActionId } from "../tasks/card-buttons";
 import type { TaskRow } from "../tasks/ledger";
-import type { CrashPoint } from "./crash";
 import {
 	DRAIN_DEFERRED_COMMAND_TEXT,
 	LANE_DRAIN_REFUSED_TEXT,
@@ -37,6 +33,7 @@ import {
 	PEER_HOP_RESET_CURSOR,
 } from "./daemon-constants";
 import { approvalOf, type DaemonContext, dispatchPending, postThreadNotices, startedStore } from "./daemon-context";
+import { closeThreadFollowups } from "./daemon-followups";
 import type { DaemonCommandPicker } from "./daemon-picker";
 import type { DaemonStore } from "./daemon-store";
 import type { PendingDispatchSweep } from "./daemon-sweeps";
@@ -46,7 +43,6 @@ import { pauseTaskAndInterrupt } from "./daemon-task-stop";
 import { withControlSource } from "./daemon-task-web";
 import { isOwnerAction, routeLaneButtonAction } from "./lane-button-handler";
 import { type LaneTriggerLine, laneInbound, laneTriggerLine } from "./lane-sibling";
-import { isSideOpRef } from "./restart";
 import { inlineBorrowThreadRef, laneChannelOf, WEB_LANE_REFUSED } from "./thread-target";
 
 /** What the core sink needs beyond the daemon context: the boot's ledger and the state other daemon parts share. */
@@ -100,6 +96,8 @@ export class DaemonInbound {
 				if (store.countPeerInboundSince(message.threadRef, 0) > 0)
 					store.setCursor(`${PEER_HOP_RESET_CURSOR}${message.threadRef}`, String(ctx.clock.now()));
 				const kind = parseCommand(message.text)?.kind;
+				// `/new` and `!stop` end the thread's waiting for any armed follow-up.
+				if (kind === "new" || kind === "stop") closeThreadFollowups(ctx, message.threadRef, "reset");
 				if (kind === "restart" || (kind === "status" && ctx.router?.draining === true)) {
 					// Ahead of every lane, task and drain branch: the mailbox answers `!restart` at once, mid-drain too (held
 					// for the next process it would restart again), and the read-only `!status` mid-drain; no turn or driver.
@@ -545,66 +543,4 @@ export class DaemonInbound {
 				this.#ctx.log.warn("lane_reservation_reply_failed", { reservation: action.id, error: String(error) }),
 			);
 	}
-}
-
-/** Each adapter takes only the deliveries whose thread ref is an id of its own platform. */
-export function deliverySources(
-	store: DaemonStore,
-	config: JabbuConfig,
-	crash: (point: CrashPoint) => void,
-): (platform: ChatPlatform) => DeliverySource {
-	const itemOf = (row: DeliveryRow): DeliveryItem => ({
-		deliveryId: row.deliveryId,
-		originKey: row.originKey,
-		threadRef: row.threadRef,
-		body: row.body,
-		redelivered: row.redelivered,
-		finishThreadRefs: store.threadsOfOp(row.originKey, row.opRef),
-		// A `queue drop` and a `!stop` re-link their targets (the dropped row; the waiting rows and the stopped
-		// turn's rows) to the command op: those threads end 🚫 취소됨, a `/new` keeps finishing its casualties ✅ 완료.
-		cancelThreadRefs:
-			row.opRef.startsWith("queue:") || row.opRef.startsWith("stop:")
-				? store.discardedThreadsOfOp(row.originKey, row.opRef)
-				: undefined,
-		// A lane's own reports (no owner message behind them) must not stamp ✅ on its thread root, nor may a
-		// `!restart` answer or an apply `notify` line (side posts in a thread whose turn may still run).
-		finishUntracked:
-			!isLaneOrigin(row.originKey) &&
-			!isTaskOrigin(row.originKey) &&
-			!row.originKey.startsWith(MONITOR_ORIGIN_PREFIX) &&
-			!row.opRef.endsWith(LOG_COPY_SUFFIX) &&
-			!isSideOpRef(row.opRef),
-		// Sent while its turn runs: the thread's ⏳ status and progress go on until the turn-end delivery. A peer
-		// silence alert, a `!restart` answer and an apply `notify` line answer no turn, so they never finish the
-		// thread's status either.
-		keepStatus:
-			row.opRef.includes(INTERIM_INFIX) ||
-			row.opRef.startsWith(PEER_SILENCE_OP_PREFIX) ||
-			row.opRef.startsWith(AMBIGUOUS_NOTICE_OP_PREFIX) ||
-			isSideOpRef(row.opRef),
-		sentParts: row.sentParts,
-		replyTs: row.replyTs,
-	});
-	return (platform: ChatPlatform): DeliverySource => ({
-		claimDue: () => store.claimDue(undefined, platform).map(itemOf),
-		releaseClaimed: (ids) => store.releaseClaimed(ids),
-		repostIsIdempotent: platform === "web",
-		takeExpired: () => store.takeExpired(platform).map(itemOf),
-		hasHeld: (threadRef, beforeDeliveryId) => store.hasHeldDelivery(threadRef, beforeDeliveryId),
-		hasEarlierPending: (threadRef, beforeDeliveryId) => store.hasEarlierPending(threadRef, beforeDeliveryId),
-		confirm: (deliveryId) => {
-			crash("after_post_before_confirm");
-			store.confirmDelivery(deliveryId);
-		},
-		fail: (deliveryId, error, outcome, sentParts, replyTs) => {
-			if (outcome === "ambiguous") {
-				// The parts already posted stay on the row: an owner `jabbu-pocket deliveries resend` sends only the rest.
-				// Hold and notice commit together: a notice failure leaves the row inflight for boot recovery to retry.
-				store.markAmbiguousWithNotice(deliveryId, error, sentParts, replyTs, primaryOwnerUserId(config.channels));
-				return true;
-			}
-			return store.failDelivery(deliveryId, error).state === "expired";
-		},
-		defer: (deliveryId, error, retry) => store.deferDelivery(deliveryId, error, retry).state === "expired",
-	});
 }

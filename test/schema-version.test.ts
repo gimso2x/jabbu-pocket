@@ -107,8 +107,8 @@ describe("inbound uncertain migration", () => {
 			}>
 		).map((row) => row.name);
 
-	test("SCHEMA_VERSION is 16", () => {
-		expect(SCHEMA_VERSION).toBe(16);
+	test("SCHEMA_VERSION is 17", () => {
+		expect(SCHEMA_VERSION).toBe(17);
 	});
 
 	test("a version-10 inbound table (no 'sending') is rebuilt: every column kept, uncertain rows too, sending accepted", () => {
@@ -325,6 +325,31 @@ describe("expired handoff marker (schema 16)", () => {
 		const columns = (db.query("PRAGMA table_info(deliveries)").all() as Array<{ name: string }>).map((c) => c.name);
 		db.close();
 		expect(columns).toContain("expired_handed_at");
+	});
+});
+
+describe("follow-up ledger (schema 17)", () => {
+	test("a version-16 ledger gains the followups table on open and stamps to 17", () => {
+		open().close();
+		const old = new Database(path);
+		old.run("DROP TABLE followups");
+		old.run("PRAGMA user_version = 16");
+		old.close();
+		open().close();
+		expect(userVersion(path)).toBe(SCHEMA_VERSION);
+		const db = new Database(path, { readonly: true });
+		const columns = (db.query("PRAGMA table_info(followups)").all() as Array<{ name: string }>).map((c) => c.name);
+		db.close();
+		expect(columns).toEqual([
+			"id",
+			"origin",
+			"thread_ref",
+			"label",
+			"armed_at",
+			"expires_at",
+			"closed_at",
+			"close_reason",
+		]);
 	});
 });
 
