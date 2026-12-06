@@ -435,6 +435,101 @@ describe("an unanswered integrity card holds the lane and is not asked again (I2
 		h.close();
 	});
 
+	test("9: a re-claim while the card waits and an expired card: the lane is held once, no second card", async () => {
+		const j = judge();
+		const held = heldCards();
+		const h = harness({ integrity: j.integrity, approvals: held.approvals });
+		const lane = await startLane(h);
+		commitIn(lane.cwd, "a.txt");
+		const first = claim(h, lane);
+		await held.cardArrived(0);
+		const claimedAt = h.store.getLane(lane.name)?.meta.claim?.claimedAt;
+		h.advance(5_000);
+		expect(await claim(h, lane)).toBe(OVERLAP_REPLY);
+		expect(h.store.getLane(lane.name)?.meta.claim?.claimedAt).not.toBe(claimedAt);
+
+		held.answer(0, "timeout");
+		await first;
+		await h.settle();
+		const row = h.store.getLane(lane.name) as LaneRow;
+		expect(row.status).toBe("paused");
+		expect(row.meta.pausedBy).toBe("integrity-unanswered");
+		expect(held.asked).toHaveLength(1);
+		expect(heldNotices(h)).toHaveLength(1);
+
+		h.advance(CLAIM_GRACE_MS * 3);
+		await h.manager.tick();
+		await h.settle();
+		expect(h.store.getLane(lane.name)?.status).toBe("paused");
+		expect(held.asked).toHaveLength(1);
+		expect(heldNotices(h)).toHaveLength(1);
+		h.close();
+	});
+
+	test("10: a re-claim while the card waits and an approved card: the lane closes", async () => {
+		const j = judge();
+		const held = heldCards();
+		const h = harness({ integrity: j.integrity, approvals: held.approvals });
+		const lane = await startLane(h);
+		commitIn(lane.cwd, "a.txt");
+		const first = claim(h, lane);
+		await held.cardArrived(0);
+		h.advance(5_000);
+		expect(await claim(h, lane)).toBe(OVERLAP_REPLY);
+		held.answer(0, "approved");
+		await first;
+		await h.settle();
+		expect(held.asked).toHaveLength(1);
+		expect(h.store.getLane(lane.name)?.status).toBe("closed");
+		h.close();
+	});
+
+	describe("`계속` while frozen", () => {
+		const pendingRows = (h: LaneHarness, lane: LaneRow) =>
+			h.store.listInbound({ originKey: lane.originKey, state: "pending" });
+		const received = (h: LaneHarness, lane: LaneRow) =>
+			h.prompts(lane.originKey).length + h.steers(lane.originKey).length;
+
+		test("11: the fix list waits as one pending row, and the first sweep after the unfreeze delivers it", async () => {
+			const { h, lane } = await expired();
+			h.freeze(true);
+			const before = received(h, lane);
+			await h.manager.resume(lane.name, "owner-message");
+			await h.settle();
+			const row = h.store.getLane(lane.name) as LaneRow;
+			expect(row.status).toBe("working");
+			expect(row.meta.claim).toBeUndefined();
+			const rows = pendingRows(h, lane);
+			expect(rows).toHaveLength(1);
+			expect(rows[0]?.platformMessageId.startsWith(`lane:${lane.name}:not-done:`)).toBe(true);
+			expect(received(h, lane)).toBe(before);
+
+			h.freeze(false);
+			await h.resumePending(lane.originKey);
+			await h.settle();
+			expect(received(h, lane)).toBe(before + 1);
+			expect(pendingRows(h, lane)).toHaveLength(0);
+			h.close();
+		});
+
+		test("12: a lane the owner paused is resumed without any new row", async () => {
+			const slow = slowOps();
+			const h = harness({ integrity: () => [], hostOps: slow.ops });
+			const lane = await startLane(h, [CHECK_SLOW]);
+			commitIn(lane.cwd, "a.txt");
+			slow.slow.timedOut = true;
+			await claim(h, lane);
+			await h.settle();
+			await h.manager.pause(lane.name, "owner-message");
+			h.freeze(true);
+			await h.manager.resume(lane.name, "owner-message");
+			await h.settle();
+			expect(h.store.getLane(lane.name)?.status).not.toBe("paused");
+			expect(pendingRows(h, lane)).toHaveLength(0);
+			h.close();
+		});
+	});
+
 	test("8: a lane the owner paused (owner-message) still returns to the pending claim at `계속`", async () => {
 		const slow = slowOps();
 		const h = harness({ integrity: () => [], hostOps: slow.ops });

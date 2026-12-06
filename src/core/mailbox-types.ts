@@ -85,7 +85,7 @@ type AutonomousProbe = Pick<InboundRow, "peerUserId" | "platformMessageId" | "in
 /**
  * Work the bot starts by itself, not at the owner's word: a peer bot's message, a monitor or [TASK] origin's row, a lane's
  * automatic instruction (`lane:<name>:<kind>:<seq>`), an injected `[자동 후속` report (I18/D20). A frozen bot holds exactly
- * these. A resume row (`cut-<original id>`) is classed by its original id.
+ * these. A resume row (`cut-<original id>`) is classed by its original id (a cut `[자동 후속` turn's carries the prefix).
  */
 export function isAutonomousRow(originKey: string, row: AutonomousProbe): boolean {
 	const id = row.platformMessageId.startsWith(CONTINUE_ID_PREFIX)

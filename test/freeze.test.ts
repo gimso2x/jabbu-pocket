@@ -7,6 +7,7 @@ import { loadConfig } from "../src/config";
 import { openBotStore } from "../src/core/origin";
 import { Daemon } from "../src/daemon/daemon";
 import { PENDING_ALERT_AFTER } from "../src/daemon/daemon-constants";
+import { CONTINUE_PROMPT } from "../src/daemon/recovery";
 import { auditContext, createDispatchAudit, describeCall, installProcessAudit } from "../src/dispatch/audit";
 import { realProcessRunner } from "../src/dispatch/omp";
 import { buildDispatchTool } from "../src/dispatch/tool";
@@ -538,6 +539,34 @@ describe("autonomous rows under freeze", () => {
 		clearFreeze(home.dir);
 		t += 3_000;
 		await d.sweep();
+		await waitForStarted(1);
+		expect(started).toEqual([LANE.originKey]);
+	});
+
+	// The row a restart-cut [자동 후속] turn leaves behind (recovery stamps the prefix, test/recovery.test.ts).
+	const CUT_FOLLOWUP = {
+		originKey: LANE.originKey,
+		id: "cut-inj:1",
+		text: `[자동 후속] ${CONTINUE_PROMPT}`,
+		injected: true,
+	};
+
+	test("restart-cut auto-followup under freeze: the resume row stays pending with no turn; after the unfreeze the first sweep delivers it", async () => {
+		writeFreeze(home.dir, { reason: "hold", by: "cli", now: t });
+		seed([CUT_FOLLOWUP]);
+		const d = await boot();
+		expect(started).toEqual([]);
+		expect(stateOf(CUT_FOLLOWUP.id)).toBe("pending");
+		clearFreeze(home.dir);
+		t += 3_000;
+		await d.sweep();
+		await waitForStarted(1);
+		expect(started).toEqual([LANE.originKey]);
+	});
+
+	test("restart-cut auto-followup without a freeze: the resume row continues at once", async () => {
+		seed([CUT_FOLLOWUP]);
+		await boot();
 		await waitForStarted(1);
 		expect(started).toEqual([LANE.originKey]);
 	});
