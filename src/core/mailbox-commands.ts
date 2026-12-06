@@ -204,6 +204,8 @@ export async function queueText(host: MailboxHost): Promise<string> {
 	else lines.push(host.driver() ? "▶ 진행 중인 작업 없음" : "▶ 진행 중인 작업 없음 · omp 프로세스 쉬는 중(세션 유지)");
 	const quotaHold = host.quotaHoldReason();
 	if (quotaHold !== undefined) lines.push(`⏸ ${quotaHold}`);
+	const concurrencyHold = host.concurrencyHoldReason();
+	if (concurrencyHold !== undefined) lines.push(`⏳ ${concurrencyHold}`);
 	const waiting = waitingRows(host);
 	waiting.forEach(({ row, command, label }, i) => {
 		lines.push(`${i + 1}. [${label}] ${preview(command ? command.arg : row.textRef)}`);
@@ -244,8 +246,7 @@ export async function queueCommand(host: MailboxHost, arg: string, opRef: string
 			return `${number}번은 전달 불확실 항목입니다. \`${COMMAND_TEXT.queue} close ${number}\`(다시 보내지 않고 닫기)나 \`${COMMAND_TEXT.queue} retry ${number}\`(한 번 다시 보내기)를 쓰세요.`;
 		return `대기 ${number}번이 없습니다. \`${COMMAND_TEXT.queue}\`로 목록을 보세요.`;
 	}
-	// Linked to this command's op like #newEpoch does: the command's delivery also finishes the dropped
-	// thread's ⏳ status message (as 🚫 취소됨), and the row is never dispatched afterwards.
+	// Linked to this command's op like #newEpoch does: the command's delivery also finishes the dropped thread's ⏳ status message (as 🚫 취소됨), and the row is never dispatched afterwards.
 	host.deps.store.discard(picked.row.platformMessageId, opRef);
 	host.deps.log.info("queue_dropped", {
 		origin: host.deps.originKey,
