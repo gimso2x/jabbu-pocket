@@ -128,14 +128,21 @@ export async function askIntegrityCard(
 /**
  * The owner left the integrity card unanswered: the code holds the lane (`pausedBy` integrity-unanswered; history event
  * `integrity_unanswered`, not an owner event, so `ownerEventCount` keeps counting only the owner's own steps) and says so once (I28).
+ * The notice is written from the registry re-read after the stop: a lane this hold does not hold by then (the owner
+ * resumed it meanwhile) is not announced as stopped.
  */
 export async function holdUnanswered(
+	lanes: {
+		pause(name: string, by: "integrity-unanswered", detail: string): Promise<unknown>;
+		store: { getLane(name: string): LaneRow | undefined };
+	},
 	lane: LaneRow,
 	refusals: readonly IntegrityRefusal[],
-	pause: (by: "integrity-unanswered", detail: string) => Promise<unknown>,
 	post: (text: string) => Promise<void>,
 ): Promise<void> {
-	await pause("integrity-unanswered", refusalRemedies(refusals).join(" | "));
+	await lanes.pause(lane.name, "integrity-unanswered", refusalRemedies(refusals).join(" | "));
+	const held = lanes.store.getLane(lane.name);
+	if (held?.status !== "paused" || held.meta.pausedBy !== "integrity-unanswered") return;
 	await post(
 		`⏸ 레인 ${lane.name}: 완료 무결성 거부 카드에 답이 없어 멈췄습니다.\n${refusalCardLines(refusals).join("\n")}\n` +
 			"`계속`이라고 하면 고칠 점을 워커에게 되돌립니다. 그대로 닫으려면 그 뒤 다시 뜨는 카드에서 승인하세요.",

@@ -1347,8 +1347,7 @@ export class LaneManager {
 		log.info("lane_integrity_refused", { lane: lane.name, categories: refusals.map((r) => r.category).join(",") });
 		// An answered card (denied) or one never asked goes back to the worker; an expired one holds the lane (I28), frozen or not.
 		if (verdict === "timeout") {
-			const pause = (by: "integrity-unanswered", detail: string) => this.pause(lane.name, by, detail);
-			await holdUnanswered(lane, refusals, pause, (text) => this.#postInThread(lane, text));
+			await holdUnanswered(this, lane, refusals, (text) => this.#postInThread(lane, text));
 			return { text: "held: integrity card unanswered" };
 		}
 		return this.#heldByFreeze(lane.name, fromTick) ?? this.#notDone(lane, refusalRemedies(refusals));
