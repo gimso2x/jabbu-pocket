@@ -481,6 +481,35 @@ describe("[check: …] signals in the judgement", () => {
 		expect(host.runs).toHaveLength(4);
 	});
 
+	test("a missing tool (exit 127) fails but is never reused: installing it at the same HEAD passes", async () => {
+		let installed = false;
+		const host = fakeHost(
+			{},
+			{ run: () => (installed ? { code: 0, output: "" } : { code: 127, output: "biome: command not found" }) },
+		);
+		const known = new Map<string, SignalCheck>();
+		const requests = [{ id: "AC-1", signal: 'command ["bun","run","check"]' }];
+		const first = await runWorktreeChecks(host.ops, "/r/wt", () => known, requests);
+		expect(first).toEqual({
+			head: HEAD_A,
+			results: [
+				{
+					id: "AC-1",
+					signal: 'command ["bun","run","check"]',
+					ok: false,
+					detail: "exit 127: biome: command not found",
+				},
+			],
+		});
+		expect(known.size).toBe(0);
+
+		installed = true;
+		const second = await runWorktreeChecks(host.ops, "/r/wt", () => known, requests);
+		expect(host.runs).toHaveLength(2);
+		expect("results" in second && second.results.map((r) => r.ok)).toEqual([true]);
+		expect([...known.keys()]).toEqual(['command ["bun","run","check"]']);
+	});
+
 	test("r31 F3: a deferred run carries the HEAD it ran at", async () => {
 		// Uncommitted changes at the start: the deferred run names the dirty HEAD.
 		const dirty = fakeHost({}, { head: () => ({ sha: HEAD_A, clean: false }) });
