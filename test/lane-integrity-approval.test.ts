@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type IntegrityRefusal, LaneDiffUnavailable } from "../src/lanes/integrity";
-import { type IntegrityReaders, integrityRefusalsOf, refusalFingerprint } from "../src/lanes/integrity-approval";
+import {
+	type IntegrityReaders,
+	integrityRefusalsOf,
+	ownerEventCount,
+	refusalFingerprint,
+} from "../src/lanes/integrity-approval";
 import { CLAIM_GRACE_MS, OVERLAP_REPLY } from "../src/lanes/manager-constants";
 import type { LaneRow } from "../src/lanes/status";
 import { createTaskHostOps, type TaskHostOps } from "../src/tasks/host";
@@ -315,5 +320,136 @@ describe("integrityRefusalsOf over the cap (T-20261125-05 AC-5)", () => {
 		const out = await integrityRefusalsOf(readers, lane, { summary: "완료" } as never, "abc");
 		expect(out).toHaveLength(8);
 		expect(out[0]?.category).toBe("lane_diff_unavailable");
+	});
+});
+
+describe("an unanswered integrity card holds the lane and is not asked again (I28)", () => {
+	const unanswered = (h: LaneHarness, name: string) =>
+		h.store.getLane(name)?.history.filter((e) => e.event === "integrity_unanswered") ?? [];
+	const heldNotices = (h: LaneHarness) => h.transport.posts((text) => text.includes("카드에 답이 없어 멈췄습니다"));
+
+	async function expired() {
+		const j = judge();
+		const answers = cards("timeout", "timeout");
+		const h = harness({ integrity: j.integrity, approvals: answers.approvals });
+		const lane = await startLane(h);
+		commitIn(lane.cwd, "a.txt");
+		await claim(h, lane);
+		await h.settle();
+		return { j, answers, h, lane };
+	}
+
+	test("1: an expired card pauses the lane with the code's own event, tells the worker nothing and the thread once", async () => {
+		const { answers, h, lane } = await expired();
+		const row = h.store.getLane(lane.name) as LaneRow;
+		expect(row.status).toBe("paused");
+		expect(row.meta).toMatchObject({ pausedFrom: "done-claimed", pausedBy: "integrity-unanswered" });
+		expect(unanswered(h, lane.name)).toHaveLength(1);
+		expect(unanswered(h, lane.name)[0]?.detail).toContain("unfinished_work_marker: 끝내세요");
+		expect(row.history.some((e) => e.event === "paused" || e.event === "not_done")).toBe(false);
+		expect(ownerEventCount(row)).toBe(0);
+		expect(h.steers(lane.originKey)).toHaveLength(0);
+		expect(h.prompts(lane.originKey).some((text) => text.includes("unfinished_work_marker"))).toBe(false);
+		expect(answers.asked).toHaveLength(1);
+		expect(heldNotices(h)).toHaveLength(1);
+		h.close();
+	});
+
+	test("2: ticks while held ask nothing more", async () => {
+		const { answers, h, lane } = await expired();
+		h.advance(CLAIM_GRACE_MS * 3);
+		await h.manager.tick();
+		await h.settle();
+		expect(answers.asked).toHaveLength(1);
+		expect(h.store.getLane(lane.name)?.status).toBe("paused");
+		h.close();
+	});
+
+	test("3: the owner's `계속` returns the lane to working, voids the claim and hands the worker the fix list", async () => {
+		const { h, lane } = await expired();
+		await h.manager.resume(lane.name, "owner-message");
+		await h.settle();
+		const row = h.store.getLane(lane.name) as LaneRow;
+		expect(row.status).toBe("working");
+		expect(row.meta.claim).toBeUndefined();
+		expect(row.meta.pausedBy).toBeUndefined();
+		const sent = [...h.steers(lane.originKey), ...h.prompts(lane.originKey)];
+		expect(sent.some((text) => text.includes("unfinished_work_marker: 끝내세요"))).toBe(true);
+		h.close();
+	});
+
+	test("4: after `계속` the same verdict is asked once more, and an unanswered second card holds the lane again", async () => {
+		const { answers, h, lane } = await expired();
+		await h.manager.resume(lane.name, "owner-message");
+		await h.settle();
+		await claim(h, lane);
+		await h.settle();
+		expect(answers.asked).toHaveLength(2);
+		expect(h.store.getLane(lane.name)?.status).toBe("paused");
+		expect(unanswered(h, lane.name)).toHaveLength(2);
+		h.close();
+	});
+
+	test("5: a denied card goes back to the worker as before, without a hold", async () => {
+		const j = judge();
+		const answers = cards("denied");
+		const h = harness({ integrity: j.integrity, approvals: answers.approvals });
+		const lane = await startLane(h);
+		commitIn(lane.cwd, "a.txt");
+		await claim(h, lane);
+		await h.settle();
+		expect(h.store.getLane(lane.name)?.status).toBe("not-done");
+		expect(unanswered(h, lane.name)).toHaveLength(0);
+		expect([...h.steers(lane.originKey), ...h.prompts(lane.originKey)].some((text) => text.includes("끝내세요"))).toBe(
+			true,
+		);
+		h.close();
+	});
+
+	test("6: an approved card closes the lane and the approval is reused", async () => {
+		const j = judge();
+		const answers = cards("approved");
+		const h = harness({ integrity: j.integrity, approvals: answers.approvals });
+		const lane = await startLane(h);
+		commitIn(lane.cwd, "a.txt");
+		await claim(h, lane);
+		await h.settle();
+		expect(h.store.getLane(lane.name)?.status).toBe("closed");
+		expect(unanswered(h, lane.name)).toHaveLength(0);
+		expect(answers.asked).toHaveLength(1);
+		h.close();
+	});
+
+	test("7: without an approval surface the owner was not asked: the worker gets it back, no hold", async () => {
+		const j = judge();
+		const h = harness({ integrity: j.integrity });
+		const lane = await startLane(h);
+		commitIn(lane.cwd, "a.txt");
+		await claim(h, lane);
+		await h.settle();
+		expect(h.store.getLane(lane.name)?.status).toBe("not-done");
+		expect(unanswered(h, lane.name)).toHaveLength(0);
+		expect([...h.steers(lane.originKey), ...h.prompts(lane.originKey)].some((text) => text.includes("끝내세요"))).toBe(
+			true,
+		);
+		h.close();
+	});
+
+	test("8: a lane the owner paused (owner-message) still returns to the pending claim at `계속`", async () => {
+		const slow = slowOps();
+		const h = harness({ integrity: () => [], hostOps: slow.ops });
+		const lane = await startLane(h, [CHECK_SLOW]);
+		commitIn(lane.cwd, "a.txt");
+		slow.slow.timedOut = true;
+		await claim(h, lane);
+		await h.settle();
+		expect(h.store.getLane(lane.name)?.status).toBe("done-claimed");
+		await h.manager.pause(lane.name, "owner-message");
+		await h.manager.resume(lane.name, "owner-message");
+		await h.settle();
+		const row = h.store.getLane(lane.name) as LaneRow;
+		expect(row.status).toBe("done-claimed");
+		expect(row.meta.claim).toBeDefined();
+		h.close();
 	});
 });

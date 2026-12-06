@@ -6,7 +6,7 @@ import type { LanePrLand } from "./pr-land-types";
 import type { LaneProgressEvidence } from "./progress-evidence-types";
 import type { WorkflowChoice } from "./workflow";
 
-/** Work lane states: `closed` only via a verified done claim; `paused` is the owner's hold (turn aborted, autonomous actions wait). */
+/** Work lane states: `closed` only via a verified done claim; `paused` is the owner's hold, or the code's after an unanswered integrity card (`pausedBy`); turn aborted, autonomous actions wait. */
 export type LaneStatus = "working" | "done-claimed" | "not-done" | "paused" | "closed";
 
 /** Origin keys of lane sessions and of [TASK] worker sessions (`jabbu/task/<agent>`); a key is built here, never parsed. */
@@ -329,8 +329,8 @@ export interface LaneMeta {
 	pausedFrom?: Exclude<LaneStatus, "paused" | "closed">;
 	/** When the pause began; the key that keeps the held-work warning and the held-message notice to one each. */
 	pausedAt?: number;
-	/** How the pause was asked: an owner message in the lane thread, the ⏸ button, or a terminal attach. */
-	pausedBy?: "owner-message" | "button" | "attach";
+	/** How the pause was asked: an owner message, the ⏸ button, a terminal attach, or the code (unanswered integrity card). */
+	pausedBy?: "owner-message" | "button" | "attach" | "integrity-unanswered";
 	/** The lane's session is handed to a terminal omp (`jabbu-pocket lanes attach`); absent otherwise. */
 	attach?: LaneAttach;
 	/** Terminal hand-back session files the owner picks one from (index 0 = the attached file, pinned) and whether the pick resumes. */

@@ -189,7 +189,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I25 | 시스템 프롬프트에서 대화 종류에 따라 바뀌는 글은 맨 끝의 동적 블록에만 둔다. 그 앞(정적 바닥글·오너 문서)은 같은 설치본의 같은 종류 대화에서 바이트까지 같다. 스레드·메시지마다 달라지는 값은 시스템 프롬프트가 아니라 턴 글에 싣는다 | `src/safety/prompt.ts`(`spawnSystemPrompt`, `FloorsDynamicLine`), `src/safety/inject-target.ts` | `test/spawn-prompt.test.ts`(동적 블록이 맨 끝에 온다, 동적 줄만 바뀌면 앞부분이 그대로다, 한 채널의 두 스레드는 글 전체가 바이트까지 같다) |
 | I26 | 프롬프트에 붙는 조각은 §1.3 표에 있고 크기 상한이 있다. 같은 지시를 바닥글과 도구 설명에 따로 적지 않는다(기준 문장은 한 곳) | `src/core/recall.ts`, `src/core/mailbox-thread-context.ts`, `src/safety/prompt-files.ts`, `src/safety/floors-text.ts` | 바닥글 총량은 `src/dev/prompt-size.ts`, 회상 상한은 `test/recall.test.ts`. 조각별 상한 유무와 중복 지시는 게이트 없음 |
 | I27 | 모델 없이 끝낼 수 있는 일은 코드가 끝낸다(채팅 명령, `작업:` 시작, 글자 그대로 올리는 모니터, 아침 브리핑, `[TASK]` 스윕 판정, 게이트 알림, 반영(`apply`) 결과 알림). 이런 길에 모델 턴을 새로 끼우지 않는다. 반영이 실패했을 때는 결과 줄을 코드가 올린 뒤 원인을 읽는 턴을 따로 연다 (착지 전: 지금은 `apply --report-origin`이 성공한 반영도 `[자동 후속]` 모델 턴으로 보고하고, 코드가 직접 올리는 길은 `--report-plain`을 줄 때만 쓴다) | `src/ops/apply.ts`, `src/core/mailbox-commands.ts`, `src/daemon/daemon-sink.ts`, `src/monitors/scheduler.ts`, `src/brief/collect.ts`, `src/tasks/sweeper.ts` | 게이트 없음(리뷰) |
-| I28 | 같은 사유로 오너에게 두 번 묻지 않는다. 코드가 띄우는 같은 대상·같은 사유의 승인 카드는, 오너가 그 일에 다시 들어오기 전에는 한 번만 띄운다. 오너가 답하지 않아 만료되면 그 일은 멈추고 오너의 말을 기다리며, 같은 카드를 다시 띄우지 않는다. 예외는 둘이다. 오너가 멈춘 일을 다시 돌린 뒤(`계속`)에는 같은 사유여도 한 번 더 물을 수 있다(오너가 사이에 판단했다). 재시작으로 끊긴 카드를 다시 띄우는 것은 두 번째 물음으로 치지 않는다. 모델이 스스로 부르는 승인 요청은 같은 물음인지 코드가 가릴 수 없어 이 규칙 밖이다(리뷰) (착지 전: 지금은 만료를 거절처럼 워커에게 되돌려서, 워커가 다시 완료를 알리면 레인의 무결성 거부 카드가 다시 뜬다) | `src/safety/approval.ts`, `src/lanes/manager.ts`, `src/lanes/integrity-approval.ts` | 게이트 없음(코드와 시험이 같이 들어온다) |
+| I28 | 같은 사유로 오너에게 두 번 묻지 않는다. 코드가 띄우는 같은 대상·같은 사유의 승인 카드는, 오너가 그 일에 다시 들어오기 전에는 한 번만 띄운다. 오너가 답하지 않아 만료되면 그 일은 멈추고 오너의 말을 기다리며, 같은 카드를 다시 띄우지 않는다. 예외는 둘이다. 오너가 멈춘 일을 다시 돌린 뒤(`계속`)에는 같은 사유여도 한 번 더 물을 수 있다(오너가 사이에 판단했다). 재시작으로 끊긴 카드를 다시 띄우는 것은 두 번째 물음으로 치지 않는다. 모델이 스스로 부르는 승인 요청은 같은 물음인지 코드가 가릴 수 없어 이 규칙 밖이다(리뷰) | `src/safety/approval.ts`, `src/lanes/manager.ts`, `src/lanes/integrity-approval.ts` | `test/lane-integrity-approval.test.ts`, `test/lane-pause.test.ts` |
 | I29 | 한 스레드의 답은 만든 순서대로 나간다. 앞선 답이 다시 보내기를 기다리는 동안 뒤의 답은 앞지르지 않는다 | `src/channel/pump.ts`(`hasEarlierPending`), `src/store/delivery-claim.ts` | `test/delivery-pump.test.ts`, `test/discord-delivery.test.ts` |
 
 ## 4. 보호 구역
@@ -261,7 +261,6 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 - **TLA+가 덮지 않는 이웃 파일.** `src/core/mailbox-uncertain.ts`, `src/store/db-sending.ts`, `src/store/db-delivery-facts.ts`, `src/store/db-epoch.ts`는 I1·I4·I16의 동작을 일부 들고 있지만 `COVERED`에 없다.
 - **게이트 없는 불변식.** §3에서 "게이트 없음"이 붙은 줄은 §8의 `ungated-invariants` 예산으로 세고, 늘리지 않는다.
 - **캐시를 깨는 정적 구간의 변동 값.** 모니터 도구 줄의 시간대 오프셋이 정적 바닥글 안에 있다(`src/safety/floors-text.ts`). 서머타임이 있는 시간대에서는 한 해에 두 번 앞부분이 바뀐다(I25).
-- **같은 것을 여러 번 묻기(I28).** 레인이 완료를 알렸는데 무결성 검사가 막으면 코드가 승인 카드를 띄운다(`src/lanes/manager.ts`). 오너가 누르지 않아 만료되면 워커에게 되돌리고, 워커가 다시 알리면 같은 사유로 카드가 또 뜬다.
 - **동결이 아직 멈추지 않는 일.** 끼워 넣은 `[자동 후속]` 글은 지금 코드에서 자율 행이 아니어서 동결 중에도 턴을 연다. 자율 행으로 치기로 정했고(D20), 코드가 따르면 이 항목을 지운다(I18).
 - **"읽기 전용"인 현황판의 부수 효과.** 현황판의 GET이 비용 원장 파일을 쓰고(`src/dashboard/cost-ledger.ts`), 사용량 조회를 켜면 바깥 `agy` 프로세스를 띄운다(`src/dashboard/usage-limits-agy.ts`). 장부(`jabbu.db`)는 바꾸지 않는다.
 - **상한 없는 조각.** 오너 본문, 동적 블록, 도구 스키마 길이에는 상한이 없다. 백그라운드 일이 끝날 때 끼워 넣는 `[자동 후속]` 글은 길이·횟수 상한이 없다(I26). 7일 114건이 턴 112개를 썼다. 턴이 도는 동안 와서 그 턴에 합류한 것은 2건뿐이고, 같은 대화에서 15분 안에 이어진 30건은 턴이 빈 때 와서 기다리지 않고는 묶을 수 없었다(D19). 그 가운데 이 저장소의 코드가 만든 반영 결과 알림 3건은 코드가 직접 올리면 턴이 없어진다(I27). 나머지는 모델이 건 감시가 보낸 것이라, 줄이려면 바닥글의 끼워 넣기 안내를 고쳐야 한다(정하지 않았다).
@@ -300,8 +299,8 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | 설치: 사람이 직접 하는 일 | 3가지 | 3가지 | README 빠른 시작 | 없음(리뷰) |
 | 설치: 꼭 있어야 하는 설정 키 | 6 | 6 | `jabbu-pocket init`이 쓰는 키 | 없음(리뷰) |
 | **뼈대** | | | | |
-| 게이트 없는 불변식 (`ungated-invariants`) | 6 | 6 | §3에서 "게이트 없음"이 붙은 행 수 | `bun run check` |
-| 정했지만 코드가 아직 따르지 않는 규칙 (`pending-landings`) | 3 | 3 | 이 문서에서 착지 전 표시가 붙은 줄 수(I18, I27, I28) | `bun run check` |
+| 게이트 없는 불변식 (`ungated-invariants`) | 5 | 5 | §3에서 "게이트 없음"이 붙은 행 수 | `bun run check` |
+| 정했지만 코드가 아직 따르지 않는 규칙 (`pending-landings`) | 2 | 2 | 이 문서에서 착지 전 표시가 붙은 줄 수(I18, I27) | `bun run check` |
 | 계층 역참조 기준선 (`layer-baseline`) | 39 | 39 | `src/dev/layer-baseline.json`의 항목 수. 내려가기만 한다 | `bun run check`, `src/dev/check-layers.ts` |
 
 재는 법에 스크립트가 없는 운영 지표는 그 스크립트가 들어올 때까지 예산이 아니라 목표다. 잡음이 큰 지연 지표는 CI 필수 게이트로 넣지 않고, 벤치 보고 끝에 `verdict:` 판정 줄만 단다(예산 안이면 `within budget`, 넘으면 넘은 지표와 배수, D16). 필수 게이트는 잡음이 없는 숫자(개수·추정 토큰)에만 건다.

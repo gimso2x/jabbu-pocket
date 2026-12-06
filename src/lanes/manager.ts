@@ -33,7 +33,16 @@ import { resolveClaimSha } from "./claim-sha";
 import { laneCost } from "./cost";
 import { planLocations } from "./declared";
 import type { IntegrityRefusal } from "./integrity";
-import { approvalCovers, approvalRecord, integrityRefusalsOf, ownerEventCount } from "./integrity-approval";
+import {
+	approvalCovers,
+	approvalRecord,
+	askIntegrityCard,
+	holdUnanswered,
+	integrityRefusalsOf,
+	ownerEventCount,
+	refusalRemedies,
+	unansweredRemedies,
+} from "./integrity-approval";
 import {
 	CLAIM_SHA,
 	confidentBand,
@@ -101,7 +110,6 @@ import { preserveFileEvidence, verifyProgressEvidence } from "./progress-evidenc
 import { nextGuardOnResume, resetRunMeta } from "./proof-card-guard";
 import { cleanQaWorktrees, createGateSlot, type GateSlot, qaDepsOf, runLaneQa, untilAborted } from "./qa";
 import { claimRecoveryLane } from "./recovery-match";
-import { refusalCardLines } from "./refusal-cap";
 import {
 	blockerMessage,
 	blockerSignature,
@@ -749,7 +757,11 @@ export class LaneManager {
 	 * then the running turn is aborted. The answer is written only from state re-read after the stop: registry
 	 * `paused`, no turn, the driver settled; anything still off is named, and the owner asking again retries the stop.
 	 */
-	async pause(name: string, by: "owner-message" | "button"): Promise<LaneRequestOutcome> {
+	async pause(
+		name: string,
+		by: "owner-message" | "button" | "integrity-unanswered",
+		detail: string = by,
+	): Promise<LaneRequestOutcome> {
 		const { store, clock, log } = this.#deps;
 		const lane = store.getLane(name);
 		if (lane === undefined) return { handled: false, text: `레인을 찾지 못했습니다: ${name}` };
@@ -785,7 +797,7 @@ export class LaneManager {
 			const paused = store.transitionLane(
 				name,
 				"paused",
-				{ event: "paused", detail: by },
+				{ event: by === "integrity-unanswered" ? "integrity_unanswered" : "paused", detail },
 				{ pausedFrom: lane.status, pausedAt: clock.now(), pausedBy: by },
 			);
 			log.info("lane_paused", { lane: name, from: lane.status, by });
@@ -807,11 +819,7 @@ export class LaneManager {
 		return { handled: true, text: "⏸ 멈췄습니다 (확인: 레인 멈춤 · 턴 없음 · omp 정리됨)" };
 	}
 
-	/**
-	 * The owner gives the lane back (`계속` or the ▶ button) — the only path out of `paused`. The lane returns to
-	 * where it was (`not-done` as `working`), a resumed claim gets its grace anew, what piled up while held is
-	 * dispatched now, and the answer rests only on the re-read registry.
-	 */
+	/** The owner gives the lane back (`계속`/▶), the only way out of `paused`: back to where it was (an unanswered integrity hold goes to `working` with the fix list), the answer from the re-read registry. */
 	async resume(name: string, by: "owner-message" | "button" | "attach"): Promise<LaneRequestOutcome> {
 		const { store, log } = this.#deps;
 		const lane = store.getLane(name);
@@ -828,7 +836,9 @@ export class LaneManager {
 		const answered = store
 			.listInbound({ originKey: lane.originKey, state: "pending" })
 			.some((row) => !isCoreSteerId(row.platformMessageId));
-		const back: LaneStatus = lane.meta.pausedFrom === "done-claimed" && !answered ? "done-claimed" : "working";
+		const unanswered = lane.meta.pausedBy === "integrity-unanswered";
+		const back: LaneStatus =
+			lane.meta.pausedFrom === "done-claimed" && !answered && !unanswered ? "done-claimed" : "working";
 		const patch: Partial<LaneMeta> = {
 			pausedFrom: undefined,
 			pausedAt: undefined,
@@ -854,7 +864,13 @@ export class LaneManager {
 		let steerSent = true;
 		if (frozen) log.warn("lane_send_held_frozen", { lane: name });
 		else if (by !== "attach" && back !== "done-claimed")
-			steerSent = await this.#send(name, "resume", "[jabbu] 오너가 재개했습니다. 멈추기 전 작업을 이어 하세요.");
+			steerSent = await this.#send(
+				name,
+				unanswered ? "not-done" : "resume",
+				unanswered
+					? buildNotDonePrompt(unansweredRemedies(lane))
+					: "[jabbu] 오너가 재개했습니다. 멈추기 전 작업을 이어 하세요.",
+			);
 		if (!steerSent) log.warn("lane_resume_send_failed", { lane: name });
 		if (store.getLane(name)?.status === "paused")
 			return { handled: true, text: "⚠️ 재개하지 못했습니다: 레인이 여전히 paused입니다." };
@@ -1306,31 +1322,16 @@ export class LaneManager {
 		);
 	}
 
-	/**
-	 * The claim reads unfinished: ask the owner (the final judge) with an approve button. Approved closes the lane
-	 * anyway; denied, timed out, or no approval surface steers the remedies back as not-done.
-	 */
+	/** The claim reads unfinished: ask the owner with an approve button. Approved closes; denied or unasked is not-done; an expired card holds the lane (I28). */
 	async #refusedByIntegrity(
 		lane: LaneRow,
 		sha: string,
 		refusals: IntegrityRefusal[],
 		fromTick: boolean,
 	): Promise<SettleOutcome> {
-		const { log, approvals } = this.#deps;
-		const channel = parseThreadRef(lane.threadRef)?.channel;
-		let verdict: "approved" | "denied" | "timeout" = "timeout";
-		if (approvals !== undefined && channel !== undefined) {
-			try {
-				verdict = await approvals.request(
-					channel,
-					`레인 ${lane.name} 완료 무결성 거부 — 승인하면 그대로 닫습니다.\n${refusalCardLines(refusals).join("\n")}`,
-				);
-			} catch (error) {
-				log.warn("lane_integrity_approval_failed", { lane: lane.name, error: String(error) });
-			}
-		}
+		const { log, store, clock } = this.#deps;
+		const verdict = await askIntegrityCard(this.#deps, lane, refusals);
 		// An approval is kept before the claim is judged superseded or the checks run: the same verdict is not asked again.
-		const { store, clock } = this.#deps;
 		const approval =
 			verdict === "approved"
 				? approvalRecord(store.getLane(lane.name), ownerEventCount(lane), sha, refusals, clock.now())
@@ -1344,12 +1345,13 @@ export class LaneManager {
 			return this.#closeIfChecksPass(lane, sha, fromTick, true);
 		}
 		log.info("lane_integrity_refused", { lane: lane.name, categories: refusals.map((r) => r.category).join(",") });
-		const held = this.#heldByFreeze(lane.name, fromTick);
-		if (held !== undefined) return held;
-		return this.#notDone(
-			lane,
-			refusals.map((r) => `${r.category}: ${r.remedy}`),
-		);
+		// An answered card (denied) or one never asked goes back to the worker; an expired one holds the lane (I28), frozen or not.
+		if (verdict === "timeout") {
+			const pause = (by: "integrity-unanswered", detail: string) => this.pause(lane.name, by, detail);
+			await holdUnanswered(lane, refusals, pause, (text) => this.#postInThread(lane, text));
+			return { text: "held: integrity card unanswered" };
+		}
+		return this.#heldByFreeze(lane.name, fromTick) ?? this.#notDone(lane, refusalRemedies(refusals));
 	}
 
 	/**
