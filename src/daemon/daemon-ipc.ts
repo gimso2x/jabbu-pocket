@@ -1,5 +1,6 @@
-import { STAMP_PATTERN } from "../ops/apply-lock";
 import type { DaemonContext } from "./daemon-context";
+import { followupIpc } from "./daemon-followups";
+import { sendIpc } from "./daemon-ipc-send";
 import type { DaemonTaskLanding } from "./daemon-task-land";
 import { webIpc } from "./daemon-task-web";
 import type { InjectRequest, InjectResult } from "./daemon-types";
@@ -71,6 +72,8 @@ export async function handleIpc(
 		return { ok: true, sessionFile: (await ctx.router?.openSessionFile(origin)) ?? null };
 	}
 	if (request.op === "lane_attach" || request.op === "lane_detach") return laneAttachIpc(ctx, request);
+	const followup = followupIpc(ctx, request);
+	if (followup !== undefined) return followup;
 	const web = await webIpc(ctx, daemon, request);
 	if (web !== undefined) return web;
 	if (request.op === "reload") return daemon.reloadConfig("ipc");
@@ -84,37 +87,8 @@ export async function handleIpc(
 			return { ok: true, cut: ctx.lastDrainCut?.applyStamp === stamp ? ctx.lastDrainCut : null };
 		return daemon.drainCut(stamp);
 	}
-	if (request.op === "inject") {
-		const text = "text" in request ? request.text : undefined;
-		const origin = "origin" in request ? request.origin : undefined;
-		const quoted = "quoted" in request ? request.quoted : undefined;
-		const thread = "thread" in request ? request.thread : undefined;
-		if (
-			typeof text !== "string" ||
-			typeof origin !== "string" ||
-			(quoted !== undefined && typeof quoted !== "string") ||
-			(thread !== undefined && typeof thread !== "string")
-		) {
-			return { ok: false, error: "inject needs origin and text strings" };
-		}
-		const asOwner = "asOwner" in request && request.asOwner === true;
-		return { ok: true, ...(await daemon.inject({ origin, asOwner, text, quoted, thread })) };
-	}
-	if (request.op === "notify") {
-		const origin = "origin" in request ? request.origin : undefined;
-		const thread = "thread" in request ? request.thread : undefined;
-		const text = "text" in request ? request.text : undefined;
-		const stamp = "stamp" in request ? request.stamp : undefined;
-		if (
-			typeof origin !== "string" ||
-			typeof text !== "string" ||
-			(thread !== undefined && typeof thread !== "string") ||
-			(stamp !== undefined && (typeof stamp !== "string" || !STAMP_PATTERN.test(stamp)))
-		) {
-			return { ok: false, error: "notify needs origin and text strings (thread and stamp optional)" };
-		}
-		return daemon.notify({ origin, text, thread, stamp });
-	}
+	const send = await sendIpc(ctx, daemon, request);
+	if (send !== undefined) return send;
 	if (request.op === "upload") return handleUploadIpc(ctx, request);
 	if (request.op === "tasks_pause" || request.op === "tasks_resume") {
 		const id = "id" in request ? request.id : undefined;

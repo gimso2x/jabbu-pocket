@@ -277,8 +277,10 @@ describe("floors prompt answer format", () => {
 		for (const originKey of ["discord/ch/1/t/2", "discord/dm/3", "discord/dm/3/t/4"]) {
 			const line = backgroundResumeLine(originKey, {});
 			expect(line).toContain(
-				`\`${JABBU_BUN} ${JABBU_NO_ENV_FILE} ${JABBU_MAIN} inject <이 턴 머리의 ${INJECT_TARGET_HEAD} 줄 값 그대로> --as-owner --text '[자동 후속]`,
+				`\`${JABBU_BUN} ${JABBU_NO_ENV_FILE} ${JABBU_MAIN} inject <이 턴 머리의 ${INJECT_TARGET_HEAD} 줄 값 그대로> --as-owner --followup-id <id> --text '[자동 후속]`,
 			);
+			expect(line).toContain("followup arm --label");
+			expect(line).toContain("followup disarm <id>");
 			expect(line).not.toContain("--thread");
 			expect(buildFloorsPrompt("/s", originKey)).toContain(backgroundResumeLine(originKey) as string);
 			// A second install (JABBU_HOME set) names its own home, else the inject reaches the default ~/.jabbu socket.

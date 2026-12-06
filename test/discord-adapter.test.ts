@@ -2523,6 +2523,98 @@ describe("conversation thread state word", () => {
 		expect(renamed()).toEqual([]);
 	});
 
+	test("an open follow-up turns a finished turn [waiting]; the owner's next message goes [working] and back to [waiting]", async () => {
+		let open = 1;
+		const { made } = await tickingAdapter({ openFollowups: () => open });
+		const root = message(`<@${BOT}> 배포 순서 정리해줘`);
+		await transport.emitMessage(root);
+		const threadRef = `${CH}:${root.id}`;
+		const origin = `discord/ch/${CH}/t/${root.id}`;
+		await made.finishStatus(threadRef, origin, "done", "update");
+		await transport.emitMessage(message("그동안 하나 더", { channel_id: root.id }));
+		await made.finishStatus(threadRef, origin, "done", "update");
+		expect(renamed().map((call) => call.name)).toEqual([
+			"[waiting] 배포 순서 정리해줘",
+			"[working] 배포 순서 정리해줘",
+			"[waiting] 배포 순서 정리해줘",
+		]);
+		// The last row closing (the follow-up arrived) ends the wait with the next finish.
+		open = 0;
+		await made.finishStatus(threadRef, origin, "done", "update");
+		expect(renamed().at(-1)?.name).toBe("[done] 배포 순서 정리해줘");
+	});
+
+	test("working, waiting, working, done under a 429 converge on the last word", async () => {
+		let open = 1;
+		const { made, advance } = await tickingAdapter({ openFollowups: () => open });
+		const root = message(`<@${BOT}> 배포 순서 정리해줘`);
+		await transport.emitMessage(root);
+		const threadRef = `${CH}:${root.id}`;
+		const origin = `discord/ch/${CH}/t/${root.id}`;
+		transport.failNext.patchChannel = [new DiscordRateLimitedError(30_000), new DiscordRateLimitedError(30_000)];
+		await made.finishStatus(threadRef, origin, "done", "update"); // waiting: refused, parked
+		await transport.emitMessage(message("이어서", { channel_id: root.id })); // working: the title never left it
+		open = 0;
+		await made.finishStatus(threadRef, origin, "done", "update"); // done: refused again, parked
+		expect(renamed().map((call) => call.name)).toEqual(["[waiting] 배포 순서 정리해줘", "[done] 배포 순서 정리해줘"]);
+		advance(30_000);
+		await made.tick();
+		expect(renamed().map((call) => call.name)).toEqual([
+			"[waiting] 배포 순서 정리해줘",
+			"[done] 배포 순서 정리해줘",
+			"[done] 배포 순서 정리해줘",
+		]);
+		advance(30_000);
+		await made.tick();
+		expect(renamed()).toHaveLength(3);
+	});
+
+	test("a thread an open lane or [TASK] owns keeps its title whatever follow-ups are open", async () => {
+		const { made } = await tickingAdapter({ isManagedThread: () => true, openFollowups: () => 2 });
+		const root = message(`<@${BOT}> 배포 순서 정리해줘`);
+		await transport.emitMessage(root);
+		await made.finishStatus(`${CH}:${root.id}`, `discord/ch/${CH}/t/${root.id}`, "done", "update");
+		await made.settleThread(`${CH}:${root.id}`);
+		expect(renamed()).toEqual([]);
+	});
+
+	describe("settleThread (a follow-up closed with no turn running, cache empty after a restart)", () => {
+		const THREAD = "700000000000000321";
+		function waitingThread(name: string) {
+			transport.setChannel({ id: THREAD, type: 11, parentId: CH, guildId: GUILD, name });
+		}
+
+		test("a displayed [waiting] with no open row becomes [done], read from the platform", async () => {
+			waitingThread("[waiting] 로그 회전");
+			const { made } = await tickingAdapter({ openFollowups: () => 0 });
+			await made.settleThread(`${CH}:${THREAD}`);
+			expect(renamed()).toEqual([{ method: "patchChannel", channelId: THREAD, name: "[done] 로그 회전" }]);
+		});
+
+		test("a row still open leaves the [waiting] title", async () => {
+			waitingThread("[waiting] 로그 회전");
+			const { made } = await tickingAdapter({ openFollowups: () => 1 });
+			await made.settleThread(`${CH}:${THREAD}`);
+			expect(renamed()).toEqual([]);
+		});
+
+		test.each(["[working] 로그 회전", "[done] 로그 회전"])("a %s title is left alone", async (name) => {
+			waitingThread(name);
+			const { made } = await tickingAdapter({ openFollowups: () => 0 });
+			await made.settleThread(`${CH}:${THREAD}`);
+			expect(renamed()).toEqual([]);
+		});
+
+		test("a platform error is logged and does not throw", async () => {
+			waitingThread("[waiting] 로그 회전");
+			const { made } = await tickingAdapter({ openFollowups: () => 0 });
+			transport.failNext.getChannel = [new DiscordCallError("ambiguous", "discord request failed: GET /channels")];
+			await made.settleThread(`${CH}:${THREAD}`);
+			expect(renamed()).toEqual([]);
+			expect(logged("event=chat_thread_settle_failed")).toBe(true);
+		});
+	});
+
 	test("a DM and an inline channel root are not renamed", async () => {
 		const { made } = await tickingAdapter({ inline: { channels: [CH], originOf: () => `discord/ch/${CH}` } });
 		const dm = message("안녕", { channel_id: DM, guild_id: undefined });

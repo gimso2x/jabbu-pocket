@@ -731,6 +731,14 @@ bun src/main.ts inject --origin discord/dm/<ID>|discord/ch/<ID> --as-owner --tex
                                   # 로컬 소켓으로 오너 메시지를 주입(시험용·자동 후속, 답은 그 대화의 실제 Discord에 올라감)
                                   # --thread: 표식과 오너 메시지를 그 스레드(루트 ts·Discord 스레드 ID)의 답글로 올림(Discord DM: 그 메시지에 대한 답장)
                                   # 승인·질문 카드 스레드(대기 중·결정 끝 모두)에는 넣지 못함(inject_rejected, 표식만 남음): 카드는 오너가 직접 답함
+                                  # --followup-id <id>: `followup arm`이 찍은 대기 행을 접수 시점에 닫음(그 턴 안에서 새로 건 arm은 닫지 않음)
+bun src/main.ts notify --origin discord/dm/<ID>|discord/ch/<ID> --text "…" [--thread <메시지 ID>] [--stamp YYYYMMDD-HHMMSS]
+                                  # 모델 턴 없이 한 줄을 그 대화·스레드에 올리고 opRef를 한 줄로 찍음(스레드 제목은 안 바꿈)
+                                  # --stamp 없이는 부를 때마다 올라가고, 같은 stamp의 반복은 올리지 않음. 데몬이 없으면 2초 간격 최대 3분 재시도 뒤 종료 코드 1
+bun src/main.ts followup arm --origin discord/ch/<ID> --thread <메시지 ID> --label "…" [--ttl-min N]
+                                  # 백그라운드 작업이 끝날 `inject --followup-id`를 기다리는 대기 행을 만들고 id를 한 줄로 찍음(기본 360분)
+                                  # DM·스레드 없는 top-level은 거절(종료 코드 1)
+bun src/main.ts followup disarm <id>   # 그 대기 행을 손으로 닫음(백그라운드 기동 실패·취소)
 bun src/main.ts deliveries list    # 붙잡아 둔(failed_ambiguous) 전달: id·스레드·시각·60자 미리보기
 bun src/main.ts deliveries ack <id>     # 도착했으면: confirmed로 닫음(되돌릴 수 없음)
 bun src/main.ts deliveries resend <id>  # 안 왔으면: 지금 다시 큐에 넣음(이미 올라간 파트는 다시 안 올림, 중복 가능 머리말; 24시간 지난 행은 거절)
@@ -863,6 +871,7 @@ bun src/main.ts dashboard                      # config "dashboard": {"port": 73
 - 새 작업 레인 시작이 거부되고(`lane_refused_frozen`), 실행 중인 레인에는 not-done 판정 뒤의 자동 재프롬프트를 보내지 않습니다(`lane_send_held_frozen`). 레인이 동결 중에 스스로 완료를 주장하면 판정은 그 도구 응답으로만 돌아가고, 레인은 not-done 그대로 다음 주장을 기다립니다. 코어가 미뤄 둔 완료 주장 재판정(검증을 못 끝내 5분 뒤 다시 보는 것)은 동결 동안 하지 않고, 재판정 도중(검증·무결성 승인 대기 중) 동결되면 not-done을 확정하지 않은 채(`lane_verdict_held_frozen`) 주장을 남겨 둡니다. 해제 뒤 첫 점검에서 다시 판정해 not-done이면 그때 재프롬프트합니다. [TASK] 스윕은 에이전트에게 정체 리마인더를 보내지 않습니다(`task_remind_frozen`은 동결마다 task당 한 번; 해제 뒤에도 정체면 그때 전송). `!distill`로 시작한 [스킬 리뷰](#스킬-리뷰)도 동결 중에는 돌리지 않습니다(`skill_review_skipped_frozen`).
 - 레인 점검(tick)의 자율 부수효과도 멈춥니다: 예약 시작 카드·만료 알림, PR 추적 폴링·게시, 레인 밖에서 이미 머지된 레인의 정리(worktree·브랜치 삭제), 죽은 `lanes attach` 회수. 해제 뒤 첫 점검이 밀린 것을 처리합니다.
 - 이미 장부에 `pending`으로 들어온 자율 행(피어 봇 멘션, `monitor/` 오리진의 행, 레인 자동 지시, `jabbu-pocket inject`로 넣은 글 가운데 `[자동 후속]`으로 시작하는 것)은 턴을 돌지 않고 `pending`으로 남습니다. 오너 메시지는 같은 대화에서 그 뒤에 와도 바로 돌고, 피어 멘션은 기록만 되어 ⏳ 상태 글이 올라가지 않으며, 오너의 `!stop`도 이 행을 취소하지 않습니다. 해제하면 첫 스윕이 보류된 행을 순서대로 처리합니다.
+- **백그라운드 대기 표시**: 긴 일을 분리 실행하고 턴을 끝낸 일반 대화 스레드는 `followup arm`으로 대기 행(`jabbu.db`의 `followups`, `(thread_ref, id)` 여러 행)을 둡니다. 그 스레드는 턴이 끝나면 `[done]` 대신 `[waiting]`이 되고, 열린 행이 0개가 될 때만 `[done]`이 됩니다. 행은 `inject --followup-id <id>`의 접수 시점, `followup disarm <id>`, 그 스레드의 `/new`·`!stop`, TTL 만료 중 하나로 닫힙니다. 만료하면 그 스레드에 `⚠️ <label> 자동 후속이 <N>분 안에 안 왔습니다` 한 줄이 한 번만 올라가고(재스윕·재시작에도 한 번) 열린 행이 없으면 `[done]`이 됩니다. `[waiting]` 중 오너 글은 `[working]`을 거쳐 턴 끝에 다시 `[waiting]`입니다. 레인·`[TASK]`가 가진 스레드는 그쪽 표시가 우선이고, 마지막 `[TASK]`가 닫혀도 열린 대기 행이 있으면 `[done]`으로 덮지 않고 `[waiting]`을 둡니다. 작업 스크립트는 단계마다 `notify`로 진행 줄을 올릴 수 있습니다(모델 호출 없음).
 - 백그라운드 일이 끝나 끼워 넣은 `[자동 후속]` 글은 그 대화의 턴이 돌고 있어도 합류하지 않고 해제까지 기다립니다(`🧪 inject` 표시 글은 그대로 올라가 무엇이 기다리는지 보입니다). 접두 없이 손으로 끼워 넣은 글과 오너가 직접 친 글은 계속 돕니다.
 - 오너 메시지에 답하는 대화 턴은 계속 동작합니다. 오너가 봇과 대화하며 원인을 묻고 풀 수 있습니다. 채팅 명령은 없고, 해제는 `jabbu-pocket unfreeze`뿐입니다.
 - `frozen` 게이트가 열려 있어(`jabbu-pocket gates` exit 1, 5분 안에 `🚨 [자가진단]` DM) 잊고 지나치지 않습니다. `jabbu-pocket status`/`!status`에는 `FROZEN · <since> · <by> · <reason>` 줄이 나옵니다.

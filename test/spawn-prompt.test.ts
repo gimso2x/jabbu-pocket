@@ -712,20 +712,20 @@ describe("owner docs survive a daemon restart (another key, same floors)", () =>
 	});
 });
 
-/** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread, so the hashes of the scenarios holding it changed once. */
+/** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread (and now arms a follow-up), so the hashes of the scenarios holding it changed twice. */
 const BOTH_GOLDEN: Record<string, string> = {
 	noOrigin: "07a5b640617784439dcf3490c3795980c6bfaea0d7fcfaa41bc1fd9194db9c60",
-	dmAskable: "f2b78d03c56fc3002e479073bd43546466b9db67d7aedc3633dc3e7149048de8",
-	dmForbidden: "e942887854575b61dae4214dad792f214ea05b3ee0e1679a07fd4cc160c2b60f",
-	dmNoHostTools: "59a3a94260761cba99e9540ee6521e2b1579b820d3ca2deaf8959dda1c9c73a8",
-	dmNoZone: "672416f7a007c74422caea4d1f45816d065491ac328fe486b2399dfa70fca58e",
-	threadPeerTouched: "8497723d48808c0a6dda8a63a9ee6ba523154493ad8acb77c71d7291d2023807",
-	threadNoLane: "b9d7f29f26aa01d6b8313b81d9f1b13705c698278e9c74585d03f574ce515d6d",
+	dmAskable: "ffdd118858495aa7e167e052ca580320e431876b8684835ef870cd3ef2926c99",
+	dmForbidden: "620314ab4580624220209f7ed9189aca24df8c060a26497aaaeb01b7ecb5e31e",
+	dmNoHostTools: "765a48ecdf2bab31748b84e4f01b22ddb76b02f258940015e91248dc28710514",
+	dmNoZone: "6b889ca590fbc45682b1ec96cb2c4d22186a36e31aa83b377e2ac38e0077a245",
+	threadPeerTouched: "415533ebd0b466dafc198d21dc200688eb1434a4bae6b898364084658208cb8f",
+	threadNoLane: "4da110d2657ab3464dc6a1c42526ff7571c8af806cb53f49efef4809f37d75f4",
 	lane: "acf5be0614677c0da7f19a3afe0ed87a40aafdd9db4ff3388a3aee92a4abd529",
 	monitor: "8a205dabfc76c0fd9019e8600485be66c7445b816e9a6192f4658a1fc2d2127c",
 	worker: "692d7b20bb37d99a5c31242f730fcfb7359d5254e2ed6dbf2d2984980492d89c",
 	peerNotice: "c24975ed954b24c98003d703a03d1ad8a4260a1681df3a3cedd5d5109d588563",
-	resume: "80bd4913d0e3d1bb342ba2a45f9e5f0cfc40a8f4da52be97a524d4d1a7fb2a2e",
+	resume: "282943867ab67ac72004feda43cbe2085fade3bb0920d48b7041c300218b0ff6",
 };
 
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");

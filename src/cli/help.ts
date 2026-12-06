@@ -9,6 +9,7 @@ import { GATES_USAGE } from "./gates";
 import { INIT_USAGE } from "./init";
 import { LANES_USAGE } from "./lanes";
 import { MONITORS_USAGE } from "./monitors";
+import { FOLLOWUP_USAGE, NOTIFY_USAGE } from "./notify";
 import { OMP_USAGE } from "./omp";
 import { ONBOARDING_USAGE } from "./onboarding";
 import { QUOTA_USAGE } from "./quota";
@@ -51,7 +52,8 @@ const FREEZE_USAGE = `  freeze [--reason <t>]          write <home>/FROZEN: remo
 const UNFREEZE_USAGE = `  unfreeze                       remove <home>/FROZEN
 `;
 
-const INJECT_USAGE = `  inject --origin discord/<dm|ch>/ID --as-owner --text <t> [--quoted <q>] [--thread <message id>]
+const INJECT_USAGE = `  inject --origin discord/<dm|ch>/ID --as-owner --text <t> [--quoted <q>] [--thread <message id>] [--followup-id <id>]
+                                 --followup-id closes that armed follow-up (\`followup arm\`) once the message is in the ledger
                                  while no daemon listens (a restart) it tries again every 2s for up to 3 minutes
 `;
 
@@ -61,7 +63,7 @@ const RELOAD_USAGE = `  reload                         running daemon re-reads c
 
 /** The whole command list (`jabbu-pocket --help`, and an unknown command). */
 export const USAGE = `usage: jabbu-pocket <command> [--version]
-${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${SKILLMAP_USAGE}${DASHBOARD_USAGE}${TRACE_INPUTS_USAGE}${EVAL_USAGE}${BRIEF_USAGE}`;
+${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${NOTIFY_USAGE}${FOLLOWUP_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${SKILLMAP_USAGE}${DASHBOARD_USAGE}${TRACE_INPUTS_USAGE}${EVAL_USAGE}${BRIEF_USAGE}`;
 
 /**
  * Commands that did not answer `<cmd> --help` themselves, mapped to their usage lines. `init`, `apply`, `onboarding`,
@@ -77,6 +79,8 @@ const COMMAND_USAGE: Readonly<Record<string, string>> = {
 	unfreeze: UNFREEZE_USAGE,
 	gates: GATES_USAGE,
 	inject: INJECT_USAGE,
+	notify: NOTIFY_USAGE,
+	followup: FOLLOWUP_USAGE,
 	drain: DRAIN_USAGE,
 	deliveries: DELIVERIES_USAGE,
 	omp: OMP_USAGE,

@@ -3,25 +3,13 @@ import { join } from "node:path";
 import type { AdapterDeps, ChannelAdapter, ChannelBinding } from "../channel/adapter";
 import type { ThreadMessage } from "../core/mailbox-thread-context";
 import { DiscordAdapter } from "./adapter";
-import { snowflakeTime } from "./backfill";
 import { discordBackfillTargets } from "./backfill-targets";
 import type { DiscordChannel } from "./channel";
-import type { DiscordMessageEvent } from "./transport";
+import { threadMessage } from "./thread-message";
 
 /** Pages of a thread read for a whole-thread context (oldest first); a longer thread is cut. */
 const THREAD_CONTEXT_MAX_PAGES = 5;
 const THREAD_PAGE_LIMIT = 100;
-
-/** A Discord message as the mailbox's thread context reads it (`ts` is the message id). */
-function threadMessage(message: DiscordMessageEvent): ThreadMessage {
-	return {
-		ts: message.id,
-		text: message.content,
-		user: message.author.id,
-		botId: message.author.bot === true ? message.author.id : undefined,
-		at: snowflakeTime(message.id),
-	};
-}
 
 type BindingOptions = { backfillMaxPages?: number; startWaitMs?: number; peerPartWaitMs?: number };
 export class DiscordBinding implements ChannelBinding {
@@ -58,6 +46,7 @@ export class DiscordBinding implements ChannelBinding {
 				if (lane !== undefined && lane.status !== "closed") return true;
 				return store.tasks.getByThread(threadRef).some((row) => row.status !== "done");
 			},
+			openFollowups: (threadRef) => store.followups.openCount(threadRef),
 			onInboundFailure: () => adapter.recover(),
 			startWaitMs: this.#options.startWaitMs,
 			peerPartWaitMs: this.#options.peerPartWaitMs,

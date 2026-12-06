@@ -62,6 +62,7 @@ import { DiscordBackfill, snowflakeTime } from "./backfill";
 import { type Destination, type DiscordChannel, isThreadChannel, PUBLIC_THREAD, THREAD_EXISTS } from "./channel";
 import { ChatThreadStatus } from "./chat-thread-status";
 import { isLedgerKnownThread, throwIfThreadDeleted } from "./deleted-thread";
+import { backfillEditAt, EDIT_WINDOW_MS } from "./edit-window";
 import { toDiscordEmoji } from "./emoji";
 import { type AttachmentDeps, collectDiscordAttachments } from "./inbound-attachments";
 import { InlineRoots } from "./inline-root";
@@ -86,18 +87,8 @@ import { INTERVAL_TIMERS, TYPING_INTERVAL_MS, TYPING_MAX_MS, type TypingEntry, t
 
 /** Message types the bot reads: a plain message and a reply. Everything else is a system message. */
 const READ_TYPES: ReadonlySet<number> = new Set([0, 19]);
-/** An owner edit counts only this long after the original post; later ones are dropped. */
-const EDIT_WINDOW_MS = 30 * 60_000;
 /** First line of an edited owner message's text: the model sees an edit, not a new request. */
 const EDIT_MARKER = "[오너가 앞 글을 고쳤다 — 이미 답했다면 바뀐 부분만 반영한다]";
-
-/** `edited_timestamp` of a backfill edit to take: owner edit within the window, edited text no command, and `recorded` (the bot took the original); a row it never took is the message itself. */
-function backfillEditAt(event: DiscordMessageEvent, recorded: boolean): string | undefined {
-	const editedAt = event.edited_timestamp;
-	if (!recorded || typeof editedAt !== "string" || parseCommand(event.content) !== undefined) return undefined;
-	const editedMs = Date.parse(editedAt);
-	return Number.isNaN(editedMs) || editedMs - snowflakeTime(event.id) > EDIT_WINDOW_MS ? undefined : editedAt;
-}
 
 const DM_CHANNEL = 1;
 /** Interaction type of a message component (button click). */
@@ -1162,6 +1153,9 @@ export class DiscordAdapter implements ChannelAdapter {
 			log: this.#log,
 		});
 	}
+
+	/** A follow-up closed while no turn runs: see `ChatThreadStatus.settle`. */
+	settleThread = (ref: string): Promise<void> => this.#threadStatus.settle(ref);
 
 	/**
 	 * Marks the turn finished: the status message is deleted (`delete`: the answer carries the footer) or becomes
