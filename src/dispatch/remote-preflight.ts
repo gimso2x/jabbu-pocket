@@ -20,6 +20,8 @@ export interface PreflightedStart {
 	cwd: string;
 	signal: AbortSignal;
 	workspaceDir: string;
+	/** The bot's `ompProfile`: the health check verifies the host profile, else this one. */
+	botOmpProfile?: string;
 	run?: ProcessRunner | undefined;
 	now?: (() => number) | undefined;
 	cache?: HostHealthCache;
@@ -27,6 +29,19 @@ export interface PreflightedStart {
 	sshRt?: { start(row: SshOmpRow, prompt: string): Promise<StartResult> } | undefined;
 	sshRow: SshOmpRow;
 	herdrOptions: NonNullable<Parameters<typeof herdrRemoteStart>[0]["options"]>;
+}
+
+export interface RemoteStartCheck {
+	host: string;
+	entry: DispatchHostConfig;
+	/** The requested directory, as given (`~`, `~/…` or absolute); the host resolves it. */
+	cwd: string;
+	workspaceDir: string;
+	/** The bot's `ompProfile`: the health check verifies the host profile, else this one. */
+	botOmpProfile?: string;
+	run?: ProcessRunner | undefined;
+	now?: (() => number) | undefined;
+	cache?: HostHealthCache;
 }
 
 /** A herdr host only starts a pane in `cwd`: omp, systemd-run and profile are the `ssh-omp` runner's business. */
@@ -88,21 +103,21 @@ async function resolveRemoteCwd(sshTarget: string, cwd: string, run?: ProcessRun
 }
 
 /**
- * Starts a new remote worker only in a directory the host confirmed: the cached light check (one ssh at most per
- * TTL, never a silent fallback to `$HOME`) must pass, and the host's own `realpath` — not the typed path — is what
- * the worker starts in and what the secrets-directory rule judges. When the check's answer cannot be read
- * (`unparsable`) and it gave no resolved path, the typed path is resolved on the host with one `realpath` call
- * before anything starts, so a symlink into a secrets directory cannot slip past the lexical check. A refusal is
- * `시작 거부: <host> <사유>`.
+ * The check every remote start shares — free-form dispatch and [TASK] start/resume alike: the cached light check
+ * (one ssh at most per TTL, never a silent fallback to `$HOME`) must pass, the health read verifies the effective
+ * omp profile (the host's, else the bot's), and the host-resolved directory (or a direct `realpath` when the check
+ * is `unparsable`) must clear the secrets-directory rule. Returns the directory or `시작 거부: <host> <사유>`.
  */
-export async function preflightedStart(
-	input: PreflightedStart,
-): Promise<{ ok: true; paneId: string; cwd: string } | { ok: false; error: string }> {
+export async function checkRemoteStart(
+	input: RemoteStartCheck,
+): Promise<{ ok: true; cwd: string } | { ok: false; error: string }> {
 	const { host, entry, cwd } = input;
 	const sshOmp = entry.runtime === "ssh-omp";
+	const effectiveProfile = entry.ompProfile ?? input.botOmpProfile;
+	const profiled = { ...entry, ...(effectiveProfile === undefined ? {} : { ompProfile: effectiveProfile }) };
 	const health = await (input.cache ?? defaultHostHealthCache).read(
 		host,
-		sshOmp ? entry : { ssh: entry.ssh, ...(entry.runtime === undefined ? {} : { runtime: entry.runtime }) },
+		sshOmp ? profiled : { ssh: entry.ssh, ...(entry.runtime === undefined ? {} : { runtime: entry.runtime }) },
 		{
 			cwd,
 			...(input.run === undefined ? {} : { run: input.run }),
@@ -115,7 +130,7 @@ export async function preflightedStart(
 	const reasons = health.problems.flatMap((problem) =>
 		problem === "unparsable" || !(sshOmp || HERDR_PROBLEMS.includes(problem))
 			? []
-			: [problemText(problem, health, entry, cwd)],
+			: [problemText(problem, health, profiled, cwd)],
 	);
 	let resolved = health.resolvedCwd ?? cwd;
 	if (health.resolvedCwd === null && health.problems.includes("unparsable") && reasons.length === 0) {
@@ -127,6 +142,30 @@ export async function preflightedStart(
 	const secret = secretsCwdProblem(resolved, true, input.workspaceDir);
 	if (secret !== undefined) reasons.push(secret);
 	if (reasons.length > 0) return { ok: false, error: `시작 거부: ${host} ${reasons.join(", ")}` };
+	return { ok: true, cwd: resolved };
+}
+
+/**
+ * Starts a new remote worker only in a directory the host confirmed: the cached light check (one ssh at most per
+ * TTL, never a silent fallback to `$HOME`) must pass, and the host's own `realpath` — not the typed path — is what
+ * the worker starts in and what the secrets-directory rule judges. A refusal is `시작 거부: <host> <사유>`.
+ */
+export async function preflightedStart(
+	input: PreflightedStart,
+): Promise<{ ok: true; paneId: string; cwd: string } | { ok: false; error: string }> {
+	const { host, entry } = input;
+	const checked = await checkRemoteStart({
+		host,
+		entry,
+		cwd: input.cwd,
+		workspaceDir: input.workspaceDir,
+		...(input.botOmpProfile === undefined ? {} : { botOmpProfile: input.botOmpProfile }),
+		...(input.run === undefined ? {} : { run: input.run }),
+		...(input.now === undefined ? {} : { now: input.now }),
+		...(input.cache === undefined ? {} : { cache: input.cache }),
+	});
+	if (!checked.ok) return checked;
+	const resolved = checked.cwd;
 	const start = input.sshRt
 		? await input.sshRt.start({ ...input.sshRow, worktree: resolved }, input.task)
 		: await herdrRemoteStart({

@@ -166,6 +166,7 @@ export function taskResumeDeps(ctx: DaemonContext, ledger: TaskLedger, row: Task
 		now: () => clock.now(),
 		timezone: config.timezone,
 		...(config.promptLanguage === undefined ? {} : { promptLanguage: config.promptLanguage }),
+		...(config.ompProfile === undefined ? {} : { ompProfile: config.ompProfile }),
 		workspaceDir: config.workspaceDir,
 		contextMap: contextMapFile(config.homeDir),
 		...(config.dispatchHosts === undefined ? {} : { dispatchHosts: config.dispatchHosts }),
@@ -250,6 +251,7 @@ export function taskRuntimeOf(ctx: DaemonContext, row: TaskRow, timeoutMs?: numb
 				join(ctx.options.config.homeDir, "secrets"),
 				ctx.options.config.promptLanguage,
 				timeoutMs,
+				ctx.options.config.ompProfile,
 			),
 		warn: (event, fields) => ctx.log.warn(event, fields),
 	});
