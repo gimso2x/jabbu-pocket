@@ -1,8 +1,8 @@
 import type { ProcessRunner } from "../dispatch/omp";
 import { isRecord } from "../omp/type-guards";
 import { redact } from "../redact";
+import type { Section } from "./section";
 import { cleanError, sectionCache } from "./section-cache";
-import type { Section } from "./snapshot";
 
 /**
  * The "호스트 점검" card's data: config `dashboard.opsStatus.command` prints the ops-status JSON

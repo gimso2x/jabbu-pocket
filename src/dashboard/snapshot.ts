@@ -69,6 +69,7 @@ import {
 } from "./peer-work";
 import type { PeerInstall } from "./peers";
 import { countLocalActiveTasks, type DispatchPoolInfo, hasPoolView, readDispatchPool } from "./pool-nodes";
+import { ERROR_CHARS, message, type Section, section } from "./section";
 import { createSessionModelReader } from "./session-model";
 import { isStatusResponse, sharedFetch } from "./snapshot-fetch";
 import { withoutTaskThreads } from "./task-work-client";
@@ -90,7 +91,6 @@ const TASK_EVAL_TIMEOUT_MS = 15_000;
 const GIT_TIMEOUT_MS = 5_000;
 const CLOSED_TASK_DAYS = 7;
 const CLOSED_TASK_LIMIT = 20;
-const ERROR_CHARS = 200;
 
 /** Every section either carries its data or says why it could not; one failed section never breaks the others. */
 export interface HeavyRunInfo {
@@ -98,8 +98,6 @@ export interface HeavyRunInfo {
 	/** Longest waiting first (`since` order; the real lock order is not guaranteed). */
 	waiting: Array<{ label: string; waitedMs: number }>;
 }
-
-export type Section<T> = ({ ok: true } & T) | { ok: false; error: string };
 
 export interface DaemonInfo {
 	/** True when the daemon answered over its socket; false = the numbers come from the database file. */
@@ -673,9 +671,6 @@ export interface SnapshotDeps {
 
 const sharedSessionModel = createSessionModelReader();
 
-const message = (error: unknown): string =>
-	redact(error instanceof Error ? error.message : String(error)).slice(0, ERROR_CHARS);
-
 /** An install's enabled monitors with the next fire time; `install` marks a peer's (id, name and origin set apart). */
 function monitorInfos(
 	handle: Database,
@@ -753,14 +748,6 @@ function monitorInfos(
 		};
 		return { next, info };
 	});
-}
-
-async function section<T>(build: () => T | Promise<T>): Promise<Section<T>> {
-	try {
-		return { ok: true, ...(await build()) };
-	} catch (error) {
-		return { ok: false, error: message(error) };
-	}
 }
 
 /** The stored card sections, masked again; null when absent, unparsable or empty. */

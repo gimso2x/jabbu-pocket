@@ -1,8 +1,8 @@
 import type { ProcessRunner } from "../dispatch/omp";
 import { isRecord } from "../omp/type-guards";
 import { redact } from "../redact";
+import type { Section } from "./section";
 import { cleanError, sectionCache } from "./section-cache";
-import type { Section } from "./snapshot";
 import type { UsageAccount, UsageRow } from "./usage-limits-agy";
 import { collectAgyAccounts, parseAgy, runBounded } from "./usage-limits-agy";
 import { parseOmp } from "./usage-limits-omp";
