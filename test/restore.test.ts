@@ -2,6 +2,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
+	appendFileSync,
 	chmodSync,
 	copyFileSync,
 	existsSync,
@@ -306,6 +307,60 @@ describe("runRestore", () => {
 		// Same inode as the ledger before the restore: the install rename replaced the live name, not the bytes.
 		expect(statSync(parked).ino).toBe(before.ino);
 		expect(statSync(join(home, "jabbu.db")).ino).not.toBe(before.ino);
+	});
+
+	test("(r55 F2) a successful restore prunes pre-restore generations older than the newest five", async () => {
+		const file = goodBackupThenDrift();
+		for (let day = 1; day <= 5; day += 1)
+			mkdirSync(join(home, "backups", `pre-restore-2026010${day}-000000`), { recursive: true });
+		const result = await runRestore({
+			homeDir: home,
+			source: file,
+			yes: true,
+			probeDaemon: noDaemon,
+			now: new Date(2026, 10, 12, 10, 0, 0),
+		});
+		expect(result.applied).toBe(true);
+		const generations = readdirSync(join(home, "backups"))
+			.filter((n) => n.startsWith("pre-restore-"))
+			.sort();
+		expect(generations).toHaveLength(5);
+		expect(generations).toContain("pre-restore-20261112-100000");
+		expect(generations).not.toContain("pre-restore-20260101-000000");
+		// Daily retention is not the restore's job: the backup itself survives the prune.
+		expect(existsSync(file)).toBe(true);
+		expect(markerOf(join(home, "jabbu.db"))).toBe("good");
+	});
+
+	test("(r55 F3) a backup that drifted after its stamp was written is refused before any file moves", async () => {
+		const file = goodBackupThenDrift();
+		appendFileSync(file, "drifted bytes");
+		const error = await runRestore({ homeDir: home, source: file, yes: true, probeDaemon: noDaemon }).catch((e) => e);
+		expect(error).toBeInstanceOf(RestoreError);
+		expect(error.code).toBe("integrity_check_failed");
+		expect(markerOf(join(home, "jabbu.db"))).toBe("drifted");
+		expect(readdirSync(join(home, "backups")).filter((n) => n.startsWith("pre-restore"))).toEqual([]);
+	});
+
+	test("(r55 F4) a filesystem failure that is not 'missing' is a bad_source, not a raw Node error", async () => {
+		goodBackupThenDrift();
+		// A self-referencing symlink: stat fails with ELOOP, not ENOENT.
+		const loop = join(home, "loop.db");
+		symlinkSync(loop, loop);
+		const e1 = await runRestore({ homeDir: home, source: loop, yes: true, probeDaemon: noDaemon }).catch((e) => e);
+		expect(e1).toBeInstanceOf(RestoreError);
+		expect(e1.code).toBe("bad_source");
+		expect(e1.message).toContain("cannot be read");
+		// A file in the middle of the path: stat fails with ENOTDIR.
+		const e2 = await runRestore({
+			homeDir: home,
+			source: join(home, "jabbu.db", "child.db"),
+			yes: true,
+			probeDaemon: noDaemon,
+		}).catch((e) => e);
+		expect(e2).toBeInstanceOf(RestoreError);
+		expect(e2.code).toBe("bad_source");
+		expect(markerOf(join(home, "jabbu.db"))).toBe("drifted");
 	});
 
 	test("two restores starting in the same second keep both pre-restore generations (r43 F2)", async () => {
