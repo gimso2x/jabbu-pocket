@@ -187,7 +187,10 @@ const defaultPorts = (repo: string, limit: number, recordsPath: string): PrIntak
 		return {
 			pr,
 			headSha: typeof view.headRefOid === "string" ? view.headRefOid : "",
-			mergeable: view.mergeStateStatus !== "DIRTY",
+			// 머지 가능은 CLEAN일 때만 본다: UNKNOWN은 "모른다"를 "된다"로 해석하지 않고,
+			// BLOCKED·DRAFT·DIRTY도 머지를 시도하지 않는다.
+			mergeable: view.mergeStateStatus === "CLEAN",
+			mergeUnknown: view.mergeStateStatus === "UNKNOWN",
 			checksPass: checksStateOf(view.statusCheckRollup) === "pass",
 			unresolvedReviews,
 			reviewCursor: maxCommentId > 0 ? String(maxCommentId) : "",
@@ -209,6 +212,7 @@ const defaultPorts = (repo: string, limit: number, recordsPath: string): PrIntak
 			rmSync(dir, { recursive: true, force: true });
 		}
 	},
+	canPushFix: false,
 	pushFix: async () => {
 		throw new Error("pr-intake 기본 포트는 수정 커밋을 만들지 않는다(ports 주입으로 확장)");
 	},

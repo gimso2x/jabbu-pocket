@@ -13,6 +13,8 @@ export interface PrDetail {
 	pr: number;
 	headSha: string;
 	mergeable: boolean;
+	/** mergeStateStatus가 UNKNOWN이면 true: GitHub이 아직 머지 가능성을 계산 중이다. */
+	mergeUnknown: boolean;
 	checksPass: boolean;
 	unresolvedReviews: number;
 	reviewCursor: string;
@@ -24,6 +26,8 @@ export interface PrIntakePorts {
 	listPrs(): Promise<readonly PrIntakeCandidate[]>;
 	getPrDetail(pr: number): Promise<PrDetail>;
 	postComment(pr: number, text: string): Promise<void>;
+	/** 수정 커밋을 만들 수 있으면 true. 기본 포트는 만들지 못하므로 false다. */
+	canPushFix: boolean;
 	pushFix(pr: number, reason: string): Promise<{ headSha: string }>;
 	mergePr(pr: number): Promise<void>;
 	now(): string;
@@ -132,6 +136,12 @@ export async function runIntakeSweep(
 				emit(candidate.pr, candidate.title, record.state, "skipped", `already ${record.state}`);
 				continue;
 			}
+			// a2. 머지 가능성 계산 중(UNKNOWN): "모른다"를 "된다"로 보지 않는다. 전이 없이 이번 스윕만
+			// 건너뛰고 다음 스윕에서 다시 본다(진입 게이트보다 먼저여서 상태를 바꾸지 않는다).
+			if (detail.mergeUnknown) {
+				emit(candidate.pr, candidate.title, record.state, "skipped", "머지 가능성 계산 중(UNKNOWN): 다음 스윕 재평가");
+				continue;
+			}
 			// b. queued → reviewing(intake). 거절은 같은 스윕의 중복 처리로 본다.
 			//    fixing은 예외로 재개한다: 지난 스윕에서 밀어 둔 수정(push 직후라 CI가 아직 빨강일 수 있다)을
 			//    fix_pushed로 reviewing에 다시 세워 게이트 c~f를 이어 평가한다. head가 우리 fix와 같든 남이
@@ -191,6 +201,21 @@ export async function runIntakeSweep(
 				continue;
 			}
 			// e. 미해결 리뷰: review_fail → 상한 초과면 fix-blocked, dry-run은 계획만, 실제는 코멘트·수정·재조회.
+			//    기본 포트(canPushFix가 false)는 수정 커밋을 만들지 못하므로, 던질 것이 확실한 pushFix에
+			//    앞서 코멘트를 달지 않고 사유와 함께 blocked로 정지한다(가이드 §pr-intake).
+			if (detail.unresolvedReviews > 0 && !ports.canPushFix) {
+				const reason = flattenOneLine(
+					`기본 포트는 수정 커밋을 만들지 않는다: 리뷰 미해소 ${detail.unresolvedReviews}건`,
+				);
+				const blocked = applyEvent(record, { type: "block", reason }, policy, ports.now());
+				if (!blocked.ok) {
+					emit(candidate.pr, candidate.title, record.state, "duplicate", blocked.reason);
+					continue;
+				}
+				keep(blocked);
+				emit(candidate.pr, candidate.title, record.state, "blocked", reason);
+				continue;
+			}
 			if (detail.unresolvedReviews > 0) {
 				const failReason = flattenOneLine(`리뷰 미해소 ${detail.unresolvedReviews}건: ${detail.reviewText}`);
 				const fail = applyEvent(

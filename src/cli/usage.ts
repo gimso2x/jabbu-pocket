@@ -163,7 +163,8 @@ export const OMP_USAGE = `  omp trial [--executable <abs>] trial-run the omp nam
 export const PR_INTAKE_USAGE = `  pr-intake [--repo <owner/name>] [--limit <n>] [--apply] [--dry-run]
                                  open PR를 리뷰→수정→머지 순으로 한 번 훑는 인테이크 상태머신; draft와 CI 미통과는 차단하고
                                  autoMerge·필수 체크 통과·미해결 리뷰 0건일 때만 머지한다. 기본 dry-run이며 --apply로 상태
-                                 파일(<home>/pr-intake-records.json) 저장과 실제 gh 호출을 한다
+                                 파일(<home>/pr-intake-records.json) 저장과 실제 gh 호출을 한다. 기본 포트는 수정 커밋을
+                                 만들지 못하므로 미해결 리뷰 PR은 코멘트 없이 blocked로 정지한다
 `;
 
 export const QUOTA_USAGE = `  quota status [--json]          show active per-provider quota holds and manual lifts

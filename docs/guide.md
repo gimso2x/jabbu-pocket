@@ -604,7 +604,7 @@ git -C <repo> branch -d task/T-…
 
 - 기본은 dry-run입니다. 아무것도 호출하지 않고 PR마다 판정 줄(`pr-intake pr=<번호> state=<상태> action=<동작> reason=<사유>`)과 요약(`pr_intake_done …`)만 출력합니다. `--apply`는 상태 파일(`<home>/pr-intake-records.json`)에 전이를 저장하고 리뷰 코멘트·머지 호출을 실제로 합니다.
 - 상태는 PR마다 head SHA·리뷰 커서(마지막 스레드 코멘트 id)를 기억해, 같은 head와 리뷰 커서를 다시 알려 주는 중복 처리를 막습니다.
-- `--repo <owner/name>`(기본은 origin 원격)과 `--limit <n>`(기본 50)을 받습니다. 수정 커밋을 스스로 만들지는 않으므로(`ports` 주입으로 확장), 기본 포트에서 미해결 리뷰가 남은 PR은 사유와 함께 blocked로 정지합니다.
+- `--repo <owner/name>`(기본은 origin 원격)과 `--limit <n>`(기본 50)을 받습니다. 수정 커밋을 스스로 만들지는 않으므로(`ports` 주입으로 확장), 기본 포트에서 미해결 리뷰가 남은 PR은 코멘트를 달지 않고 사유와 함께 blocked로 정지합니다. 머지는 `mergeStateStatus`가 `CLEAN`일 때만 시도하고, `UNKNOWN`이면 이번 스윕을 건너뛰어 다음 스윕에서 다시 봅니다.
 
 ### 작업 레인
 
