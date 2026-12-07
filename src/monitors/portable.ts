@@ -61,10 +61,10 @@ function portableSpec(
 	onOutside: (path: string) => void = () => {},
 ): Record<string, unknown> {
 	const roots = placeholderRootsOf(ctx.scriptsRoot, ctx.workspaceDir, true);
-	const pathToPortable = (path: string): string => {
+	const pathToPortable = (path: string, wsOnly = false): string => {
 		// A relative value spelled like a placeholder gets one more `@`, so apply does not mistake it for one.
 		if (!isAbsolute(path)) return PLACEHOLDER_LIKE.test(path) ? `@${path}` : path;
-		const inside = underRoot(path, roots);
+		const inside = underRoot(path, wsOnly ? roots.filter((r) => r.placeholder === WORKSPACE_PLACEHOLDER) : roots);
 		if (inside === undefined) {
 			onOutside(path);
 			return path;
@@ -95,7 +95,7 @@ function portableSpec(
 	} else if (trigger.kind === "at") {
 		portableTrigger = { kind: "at", at: trigger.at };
 	} else if (trigger.kind === "fswatch") {
-		portableTrigger = { kind: "fswatch", root: trigger.root, debounceMs: trigger.debounceMs };
+		portableTrigger = { kind: "fswatch", root: pathToPortable(trigger.root, true), debounceMs: trigger.debounceMs };
 	} else {
 		// Rows stored before fire/once/suppressUnchanged existed read as their defaults.
 		portableTrigger = {
@@ -162,10 +162,8 @@ export function exportMonitors(
 	// Sorted by name so a stem collision gets the same suffix on every host whatever the creation order.
 	const rows = ledger.listMonitors().sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 	for (const row of rows) {
-		if (row.trigger.kind === "unsupported" || row.trigger.kind === "fswatch") {
-			const kind = row.trigger.kind === "fswatch" ? "fswatch" : row.trigger.was;
-			const why = kind === "fswatch" ? "not exported yet, skipped" : "no longer supported, not exported";
-			warnings.push(`${row.name}: trigger kind "${kind}" is ${why}`);
+		if (row.trigger.kind === "unsupported") {
+			warnings.push(`${row.name}: trigger kind "${row.trigger.was}" is no longer supported, not exported`);
 			continue;
 		}
 		const spec = specOfRow(row);
@@ -264,6 +262,7 @@ function resolvePlaceholders(input: Record<string, unknown>, ctx: PortableContex
 		const t = { ...(trigger as Record<string, unknown>) };
 		if (Array.isArray(t.command)) t.command = t.command.map(toLocal);
 		else if (t.command !== undefined) t.command = toLocal(t.command);
+		if (t.kind === "fswatch" && typeof t.root === "string") t.root = pathToLocal(t.root);
 		out.trigger = t;
 	}
 	if (Array.isArray(input.procedureFiles)) out.procedureFiles = input.procedureFiles.map(toLocal);

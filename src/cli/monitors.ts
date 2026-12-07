@@ -160,7 +160,7 @@ export async function monitorsCommand(args: string[], homeDir: string): Promise<
 			process.stderr.write(`monitors ${sub}: config.json을 읽지 못했습니다 — 설정을 고친 뒤 다시 실행하세요\n`);
 			return 2;
 		}
-		return portableCommand(sub, rest, homeDir, { ...ctx, watch: undefined });
+		return portableCommand(sub, rest, homeDir, ctx);
 	}
 	// `list --json` is a flag, every other subcommand takes the JSON text; a `--json=<v>` spelling would fall into the string option and silently print text, so read it here first.
 	const jsonArg = sub === "list" ? rest.find((arg) => arg === "--json" || arg.startsWith("--json=")) : undefined;
