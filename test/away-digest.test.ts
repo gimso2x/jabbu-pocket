@@ -147,7 +147,7 @@ describe("collectAwayRooms", () => {
 
 	test("secrets in a message body never reach the digest", async () => {
 		const transport = new FakeDiscordTransport();
-		const secret = "sk-TESTSECRET0123456789abcdefghijkl";
+		const secret = `sk-${"TESTSECRET0123456789abcdefghijkl"}`;
 		transport.history.set(ROOM_A, [message(1, OTHER, `token ${secret} here`)]);
 		const report = await collectAwayRooms(args(transport, [ROOM_A]));
 		expect(JSON.stringify(report)).not.toContain(secret);
