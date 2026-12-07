@@ -93,6 +93,7 @@ import {
 	postCard,
 	postInThread,
 	postInThreadWith,
+	retireStaleCards,
 	threadLink,
 } from "./manager-thread-io";
 import type {
@@ -1662,10 +1663,9 @@ export class LaneManager {
 				auto ? { kind: "auto" } : { kind: "ask", ownerUserId: ownerOf(this.#deps, lane), skipped },
 			);
 			if (cardTs === undefined) return;
-			// The owner may have reopened the lane while the card went up: then the card is already stale.
 			const current = store.getLane(name);
-			if (!waiting(current)) return;
-			this.#patchLand(name, { cardTs });
+			if (!waiting(current)) return; // The owner may have reopened the lane while the card went up: then the card is already stale.
+			await retireStaleCards(this.#deps, this.#patchLand(name, { cardTs }), cardTs);
 			if (skipped !== undefined && !auto)
 				log.info("lane_autoland_skipped", { lane: name, reasons: skipped.join(" | ") });
 			if (!auto) return;

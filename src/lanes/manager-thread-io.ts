@@ -137,3 +137,9 @@ export async function editCard(
 		deps.log.warn("lane_card_edit_failed", { lane: lane.name, error: String(error) });
 	}
 }
+
+/** Retires a lane's older Outcome cards at the pointer line so only the newest card keeps buttons; failures are logged. */
+export async function retireStaleCards(deps: LaneManagerDeps, lane: LaneRow, keepCardTs: string): Promise<void> {
+	for (const ts of new Set(lane.meta.guard?.retiredCardTs ?? []))
+		if (ts !== keepCardTs) await editCard(deps, lane, ts, { kind: "superseded" });
+}

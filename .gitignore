@@ -1,3 +1,7 @@
 node_modules
 /archive/
 /.zcode/
+
+# super-run 세션 로컬 상태(하네스가 재작성하는 live 파일 — 저장소에 두지 않는다)
+/doc/boulder.json
+/doc/ulw-execute/
