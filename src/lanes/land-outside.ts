@@ -1,4 +1,5 @@
 import { CLAIM_SHA, type ExternalLandInput, externallyLanded, pushedOutside, statusOf } from "./land";
+import { mergeClaimPatched } from "./merge-claim";
 import type { GitResult, GitRunner } from "./verify";
 
 /** `git -C <repo> <args>` that throws unless the exit code is allowed. */
@@ -26,10 +27,12 @@ export async function claimInBase(
 	if (claimed.code !== 0) return undefined;
 	const sha = claimed.stdout.trim();
 	const base = `refs/heads/${input.baseBranch}`;
-	// Only the claim's own line counts: an unpushed ancestor must not veto a claim that is there by an equal patch.
+	// Only the claim's own line counts for a plain commit (a merge claim has no cherry line): an unpushed ancestor
+	// must not veto a claim that is there by an equal patch. A merge claim counts by its own equal patch instead.
 	const patched = async (ref: string): Promise<boolean> => {
 		const cherry = await run(["cherry", ref, sha]);
-		return cherry.stdout.split("\n").some((line) => line.slice(2) === sha && line.startsWith("-"));
+		if (cherry.stdout.split("\n").some((line) => line.slice(2) === sha && line.startsWith("-"))) return true;
+		return mergeClaimPatched(git, input.repo, ref, sha);
 	};
 	const inBase =
 		(await run(["merge-base", "--is-ancestor", sha, base], [0, 1])).code === 0 ||
