@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config";
 import type { DispatchHostConfig, DispatchPoolConfig } from "../src/config-dispatch-hosts";
@@ -961,5 +962,84 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 		);
 		expect(errInbox).toContain('aria-label="워커 풀"');
 		expect(errInbox).toContain("probe failed");
+	});
+});
+
+describe("resolveRemoteRepo linked worktree fallback", () => {
+	const temps: string[] = [];
+	afterEach(() => {
+		for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true });
+	});
+
+	const makeTempRoot = (): string => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-host-picker-wt-"));
+		temps.push(dir);
+		return dir;
+	};
+
+	test("maps a linked git worktree through its main checkout in entry.repos and lanes.land", async () => {
+		const root = makeTempRoot();
+		const mainRepo = join(root, "my-wiki");
+		const wtDir = join(root, "my-wiki-plan-dashboard");
+		const wtGitDir = join(mainRepo, ".git", "worktrees", "my-wiki-plan-dashboard");
+		mkdirSync(wtGitDir, { recursive: true });
+		mkdirSync(wtDir, { recursive: true });
+		writeFileSync(join(wtGitDir, "commondir"), "../..\n");
+		writeFileSync(join(wtDir, ".git"), `gitdir: ${wtGitDir}\n`);
+
+		expect(resolveRemoteRepo(wtDir, "oci2", { repos: { [mainRepo]: "/remote/my-wiki/" } })).toBe("/remote/my-wiki");
+		expect(
+			resolveRemoteRepo(wtDir, "oci2", {}, { [mainRepo]: { mode: "pr", remotes: { oci2: "/remote/land/my-wiki" } } }),
+		).toBe("/remote/land/my-wiki");
+		expect(
+			resolveRemoteRepo(wtDir, "oci2", {
+				repos: { [mainRepo]: "/remote/my-wiki", [wtDir]: "/remote/explicit-wt" },
+			}),
+		).toBe("/remote/explicit-wt");
+
+		const run: ProcessRunner = async () => ({
+			code: 0,
+			stdout: probeStdout({ freeMemGiB: 20, totalMemGiB: 24, load15: 0.3, workers: 0 }),
+			stderr: "",
+			timedOut: false,
+		});
+		const picked = await pickTaskHost({
+			requestedHost: undefined,
+			specRepo: wtDir,
+			herdrOn: false,
+			localRunnable: true,
+			dispatchPool: { defaultAuto: true, localPenalty: 20 } satisfies DispatchPoolConfig,
+			dispatchHosts: {
+				oci2: {
+					ssh: "oci2",
+					runtime: "ssh-omp",
+					workDir: "/remote",
+					pool: { enabled: true, weight: 10, maxWorkers: 3 },
+					repos: { [mainRepo]: "/remote/my-wiki" },
+				},
+			},
+			hostLoad: idleHostLoad(16, 1.0),
+			diskHeadroom: () => healthyDisk(),
+			probeCache: createRemoteProbeCache(),
+			run,
+			now: () => NOW,
+		});
+		expect(picked).toMatchObject({ kind: "picked", host: "oci2", repo: "/remote/my-wiki", auto: true });
+	});
+
+	test("does not falsely match a submodule or a non-worktree look-alike directory", () => {
+		const root = makeTempRoot();
+		const mainRepo = join(root, "my-wiki");
+		const subDir = join(mainRepo, "vendor", "sub");
+		const subGitDir = join(mainRepo, ".git", "modules", "sub");
+		const lookAlike = join(root, "my-wiki-lookalike");
+		mkdirSync(subGitDir, { recursive: true });
+		mkdirSync(subDir, { recursive: true });
+		mkdirSync(lookAlike, { recursive: true });
+		writeFileSync(join(subDir, ".git"), `gitdir: ${subGitDir}\n`);
+
+		const entry = { repos: { [mainRepo]: "/remote/my-wiki" } };
+		expect(resolveRemoteRepo(subDir, "oci2", entry)).toBeUndefined();
+		expect(resolveRemoteRepo(lookAlike, "oci2", entry)).toBeUndefined();
 	});
 });
