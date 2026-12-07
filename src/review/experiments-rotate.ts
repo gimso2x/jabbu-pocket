@@ -121,6 +121,11 @@ export interface RotateResult {
 /** `experiments-archive.md` beside the ledger. */
 export const archivePathOf = (workspaceDir: string): string => join(workspaceDir, "experiments-archive.md");
 
+/** Monthly archive file for a rotation run in that month: `experiments-archive-YYYY-MM.md` beside the ledger, so
+ * the archive itself does not grow without bound. */
+export const monthlyArchivePathOf = (workspaceDir: string, now: number, timeZone: string): string =>
+	join(workspaceDir, `experiments-archive-${dateIn(now, timeZone).slice(0, 7)}.md`);
+
 class RotateConflict extends Error {}
 
 function markUnjudged(e: ExperimentEntry): string {

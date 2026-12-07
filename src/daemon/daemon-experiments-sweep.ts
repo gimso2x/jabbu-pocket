@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { dateIn } from "../review/candidates";
-import { archivePathOf, EXPERIMENTS_CAP_BYTES, rotateExperiments } from "../review/experiments-rotate";
+import { EXPERIMENTS_CAP_BYTES, monthlyArchivePathOf, rotateExperiments } from "../review/experiments-rotate";
 import type { DaemonContext } from "./daemon-context";
 
 export const EXPERIMENTS_SWEEP_INTERVAL_MS = 60 * 60_000;
@@ -23,7 +23,7 @@ export class DaemonExperimentsSweep {
 		try {
 			const result = rotateExperiments({
 				path: join(workspaceDir, "experiments.md"),
-				archivePath: archivePathOf(workspaceDir),
+				archivePath: monthlyArchivePathOf(workspaceDir, now, timezone),
 				now,
 				timeZone: timezone,
 			});

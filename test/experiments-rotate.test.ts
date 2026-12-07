@@ -14,10 +14,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { DaemonExperimentsSweep, EXPERIMENTS_SWEEP_INTERVAL_MS } from "../src/daemon/daemon-experiments-sweep";
-import { checkExperimentsSize } from "../src/daemon/doctor-experiments-check";
+import { checkExperimentsArchiveSize, checkExperimentsSize } from "../src/daemon/doctor-experiments-check";
 import {
 	archivePathOf,
 	EXPERIMENTS_CAP_BYTES,
+	monthlyArchivePathOf,
 	planRotation,
 	rotateExperiments,
 	splitExperiments,
@@ -213,7 +214,7 @@ describe("DaemonExperimentsSweep", () => {
 		expect(warns()).toBe(2);
 	});
 
-	test("moves old entries and logs `experiments_rotated`", () => {
+	test("moves old entries into the monthly archive file and logs `experiments_rotated`", () => {
 		writeFileSync(
 			path,
 			`${HEAD}${entry("20261001-01", "효과(2026-10-05)", EXPERIMENTS_CAP_BYTES + 100)}${entry("20261205-01", undefined)}`,
@@ -226,7 +227,9 @@ describe("DaemonExperimentsSweep", () => {
 		} as unknown as DaemonContext;
 		new DaemonExperimentsSweep(ctx).maybeSweep();
 		expect(events).toEqual(["experiments_rotated"]);
-		expect(existsSync(archive)).toBe(true);
+		expect(existsSync(monthlyArchivePathOf(dir, NOW, TZ))).toBe(true);
+		expect(monthlyArchivePathOf(dir, NOW, TZ)).toBe(join(dir, "experiments-archive-2026-12.md"));
+		expect(existsSync(archive)).toBe(false);
 	});
 });
 
@@ -253,5 +256,31 @@ describe("checkExperimentsSize", () => {
 		checkExperimentsSize(path, over.warn);
 		checkExperimentsSize(path, over.warn);
 		expect(over.warnings).toHaveLength(2);
+	});
+});
+
+describe("checkExperimentsArchiveSize", () => {
+	const collect = () => {
+		const warnings: string[] = [];
+		return { warnings, warn: (name: string, detail: string) => void warnings.push(`${name}: ${detail}`) };
+	};
+
+	test("silent with no archives and below 90% in total; warns when monthly files add up past 90%", () => {
+		const none = collect();
+		checkExperimentsArchiveSize(dir, none.warn);
+		expect(none.warnings).toEqual([]);
+
+		writeFileSync(join(dir, "experiments-archive-2026-10.md"), "x".repeat(50_000));
+		writeFileSync(join(dir, "experiments-archive-2026-11.md"), "x".repeat(40_000));
+		writeFileSync(join(dir, "experiments.md"), "x".repeat(10));
+		const below = collect();
+		checkExperimentsArchiveSize(dir, below.warn);
+		expect(below.warnings).toEqual([]);
+
+		writeFileSync(join(dir, "experiments-archive.md"), "x".repeat(10_000));
+		const over = collect();
+		checkExperimentsArchiveSize(dir, over.warn);
+		expect(over.warnings).toHaveLength(1);
+		expect(over.warnings[0]).toContain("100000 bytes in 3 file(s)");
 	});
 });
