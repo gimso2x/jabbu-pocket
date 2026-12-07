@@ -137,6 +137,12 @@ export async function runIntakeSweep(
 			//    fix_pushed로 reviewing에 다시 세워 게이트 c~f를 이어 평가한다. head가 우리 fix와 같든 남이
 			//    그 위에 더 밀었든 현재 head로 세우며, fix 라운드 수는 그대로 둔다(상한은 review_fail만 센다).
 			//    재개에 성공하면 intake을 묻지 않는다(intake은 queued에서만 통과한다).
+			//    reviewing도 재진입한다: 지난 스윕에서 reviewing으로 끝난 PR은 다음 스윕에 게이트 c~f부터
+			//    다시 평가한다(리뷰어 해소·CI 완료를 스윕 경계 너머로 본다). head가 바뀌었으면 새 head로
+			//    재리뷰하고, 상태는 이미 reviewing이라 전이가 필요 없다. duplicate은 같은 스윕 안의
+			//    재전달에만 쓴다.
+			//    ready_to_merge도 재진입한다: 머지 시도 실패 뒤에도 다음 스윕에 머지 게이트부터 다시 본다.
+			//    미해결 리뷰가 다시 생겼으면 게이트 e가 review_fail로 fixing에 되돌린다.
 			if (record.state === "fixing") {
 				const resume = applyEvent(record, { type: "fix_pushed", headSha: detail.headSha }, policy, ports.now());
 				if (!resume.ok) {
@@ -153,11 +159,8 @@ export async function runIntakeSweep(
 				}
 				keep(intake);
 				reviewed++;
-			} else {
-				// reviewing 등 활성 상태가 남아 있는 PR: 같은 head를 이미 심사 중이다. 다시 처리하지 않는다.
-				emit(candidate.pr, candidate.title, record.state, "duplicate", `intake은 queued에서만, 지금 ${record.state}`);
-				continue;
 			}
+			// reviewing·ready_to_merge는 전이 없이 게이트 c~f로 이어 평가한다(끝 상태는 위 (a)에서 걸러진다).
 			// c. 머지 충돌: blocked로 정지한다.
 			if (!detail.mergeable) {
 				const conflict = applyEvent(
@@ -195,7 +198,13 @@ export async function runIntakeSweep(
 				const failReason = flattenOneLine(`리뷰 미해소 ${detail.unresolvedReviews}건: ${detail.reviewText}`);
 				const fail = applyEvent(
 					record,
-					{ type: "review_fail", headSha: detail.headSha, reviewCursor: detail.reviewCursor, reason: failReason },
+					{
+						type: "review_fail",
+						headSha: detail.headSha,
+						reviewCursor: detail.reviewCursor,
+						unresolvedReviews: detail.unresolvedReviews,
+						reason: failReason,
+					},
 					policy,
 					ports.now(),
 				);
@@ -233,25 +242,34 @@ export async function runIntakeSweep(
 				detail = detail2;
 				fixedThisPr = true;
 			}
-			// f. 머지 게이트(AC-2): reviewing 상태와 세 조건을 하나라도 빠뜨리면 절대 mergePr을 부르지 않는다.
+			// f. 머지 게이트(AC-2): reviewing·ready_to_merge 상태와 세 조건을 하나라도 빠뜨리면 절대 mergePr을
+			//    부르지 않는다. ready_to_merge 재진입은 이미 패스했으므로 review_pass 없이 바로 머지한다.
 			//    (keep이 폐쇄로 record를 갱신하므로 TS 좁히기가 틀린 값을 고정하지 않게 맵에서 다시 읽는다.)
+			const stateNow = byPr.get(candidate.pr)?.state;
 			if (
-				byPr.get(candidate.pr)?.state === "reviewing" &&
+				(stateNow === "reviewing" || stateNow === "ready_to_merge") &&
 				detail.mergeable &&
 				detail.checksPass &&
 				detail.unresolvedReviews === 0
 			) {
-				const pass = applyEvent(
-					record,
-					{ type: "review_pass", headSha: detail.headSha, reviewCursor: detail.reviewCursor },
-					policy,
-					ports.now(),
-				);
-				if (!pass.ok) {
-					emit(candidate.pr, candidate.title, record.state, "duplicate", pass.reason);
-					continue;
+				if (stateNow === "reviewing") {
+					const pass = applyEvent(
+						record,
+						{
+							type: "review_pass",
+							headSha: detail.headSha,
+							reviewCursor: detail.reviewCursor,
+							unresolvedReviews: detail.unresolvedReviews,
+						},
+						policy,
+						ports.now(),
+					);
+					if (!pass.ok) {
+						emit(candidate.pr, candidate.title, record.state, "duplicate", pass.reason);
+						continue;
+					}
+					keep(pass);
 				}
-				keep(pass);
 				if (opts.dryRun) {
 					// dry-run은 ready_to_merge에 머문다: 저장도 없으므로 다음 실제 스윕이 같은 판정을 다시 내린다.
 					emit(candidate.pr, candidate.title, record.state, "planned-merge", "리뷰 통과");

@@ -59,6 +59,7 @@ describe("상태 목록과 시작 레코드", () => {
 			fixRounds: 0,
 			headSha: "",
 			reviewCursor: "",
+			unresolvedReviews: 0,
 			reason: "",
 			updatedAt: NOW,
 		});
@@ -71,7 +72,11 @@ describe("정상 플로우(수정 3라운드, maxFixRounds 3)", () => {
 		let record = ok(fresh(), { type: "intake", headSha: "h1" });
 		expect(record.state).toBe("reviewing");
 
-		record = ok(record, { type: "review_fail", headSha: "h1", reviewCursor: "c1", reason: "지적 1" }, opts);
+		record = ok(
+			record,
+			{ type: "review_fail", headSha: "h1", reviewCursor: "c1", unresolvedReviews: 1, reason: "지적 1" },
+			opts,
+		);
 		expect([record.state, record.fixRounds, record.headSha, record.reviewCursor, record.reason]).toEqual([
 			"fixing",
 			1,
@@ -83,17 +88,25 @@ describe("정상 플로우(수정 3라운드, maxFixRounds 3)", () => {
 		record = ok(record, { type: "fix_pushed", headSha: "h2" });
 		expect(record.state).toBe("reviewing");
 
-		record = ok(record, { type: "review_fail", headSha: "h2", reviewCursor: "c2", reason: "지적 2" }, opts);
+		record = ok(
+			record,
+			{ type: "review_fail", headSha: "h2", reviewCursor: "c2", unresolvedReviews: 1, reason: "지적 2" },
+			opts,
+		);
 		expect([record.state, record.fixRounds]).toEqual(["fixing", 2]);
 
 		record = ok(record, { type: "fix_pushed", headSha: "h3" });
-		record = ok(record, { type: "review_fail", headSha: "h3", reviewCursor: "c3", reason: "지적 3" }, opts);
+		record = ok(
+			record,
+			{ type: "review_fail", headSha: "h3", reviewCursor: "c3", unresolvedReviews: 1, reason: "지적 3" },
+			opts,
+		);
 		expect([record.state, record.fixRounds]).toEqual(["fixing", 3]);
 
 		record = ok(record, { type: "fix_pushed", headSha: "h4" });
 		expect(record.state).toBe("reviewing");
 
-		record = ok(record, { type: "review_pass", headSha: "h4", reviewCursor: "c4" });
+		record = ok(record, { type: "review_pass", headSha: "h4", reviewCursor: "c4", unresolvedReviews: 0 });
 		expect(record.state).toBe("ready_to_merge");
 
 		record = ok(record, { type: "merge_done" });
@@ -106,15 +119,28 @@ describe("정상 플로우(수정 3라운드, maxFixRounds 3)", () => {
 describe("수정 라운드 기본 상한", () => {
 	it("세 번째 review_fail은 ok:true지만 사유를 보존한 blocked로 정지하고 fixRounds는 2에 머문다", () => {
 		let record = ok(fresh(), { type: "intake", headSha: "h1" });
-		record = ok(record, { type: "review_fail", headSha: "h1", reviewCursor: "c1", reason: "지적 1" });
+		record = ok(record, {
+			type: "review_fail",
+			headSha: "h1",
+			reviewCursor: "c1",
+			unresolvedReviews: 1,
+			reason: "지적 1",
+		});
 		record = ok(record, { type: "fix_pushed", headSha: "h2" });
-		record = ok(record, { type: "review_fail", headSha: "h2", reviewCursor: "c2", reason: "지적 2" });
+		record = ok(record, {
+			type: "review_fail",
+			headSha: "h2",
+			reviewCursor: "c2",
+			unresolvedReviews: 1,
+			reason: "지적 2",
+		});
 		record = ok(record, { type: "fix_pushed", headSha: "h3" });
 
 		const result = transitionIntake(record, {
 			type: "review_fail",
 			headSha: "h3",
 			reviewCursor: "c3",
+			unresolvedReviews: 1,
 			reason: "지적 3",
 		});
 		expect(result.ok).toBe(true);
@@ -127,12 +153,13 @@ describe("수정 라운드 기본 상한", () => {
 });
 
 describe("중복 거절", () => {
-	it("같은 리뷰 커서의 review_fail 재전달을 거절하고 레코드를 그대로 둔다", () => {
+	it("같은 head·커서·미해결 수의 review_fail 재전달을 거절하고 레코드를 그대로 둔다", () => {
 		const reviewed = ok(
 			ok(ok(fresh(), { type: "intake", headSha: "h1" }), {
 				type: "review_fail",
 				headSha: "h1",
 				reviewCursor: "c1",
+				unresolvedReviews: 2,
 				reason: "지적",
 			}),
 			{ type: "fix_pushed", headSha: "h2" },
@@ -141,30 +168,87 @@ describe("중복 거절", () => {
 			type: "review_fail",
 			headSha: "h2",
 			reviewCursor: "c1",
+			unresolvedReviews: 2,
 			reason: "다시 본 지적",
 		});
 		expect(again.reason).toContain("duplicate review cursor");
 		expect(again.record).toEqual(reviewed);
 	});
 
-	it("같은 커서의 review_pass 재전달도 거절한다", () => {
+	it("같은 커서라도 미해결 수가 줄면 스레드 해소라는 진전이므로 review_fail을 받든다", () => {
 		const reviewed = ok(
 			ok(ok(fresh(), { type: "intake", headSha: "h1" }), {
 				type: "review_fail",
 				headSha: "h1",
 				reviewCursor: "c1",
+				unresolvedReviews: 2,
 				reason: "지적",
 			}),
 			{ type: "fix_pushed", headSha: "h2" },
 		);
-		const again = rejected(reviewed, { type: "review_pass", headSha: "h2", reviewCursor: "c1" });
+		const next = ok(reviewed, {
+			type: "review_fail",
+			headSha: "h2",
+			reviewCursor: "c1",
+			unresolvedReviews: 1,
+			reason: "남은 지적",
+		});
+		expect(next.state).toBe("fixing");
+		expect(next.fixRounds).toBe(2);
+		expect(next.unresolvedReviews).toBe(1);
+	});
+
+	it("같은 head·커서·미해결 수의 review_pass 재전달도 거절한다", () => {
+		const reviewed = ok(
+			ok(ok(fresh(), { type: "intake", headSha: "h1" }), {
+				type: "review_fail",
+				headSha: "h1",
+				reviewCursor: "c1",
+				unresolvedReviews: 2,
+				reason: "지적",
+			}),
+			{ type: "fix_pushed", headSha: "h2" },
+		);
+		const again = rejected(reviewed, {
+			type: "review_pass",
+			headSha: "h2",
+			reviewCursor: "c1",
+			unresolvedReviews: 2,
+		});
 		expect(again.reason).toContain("duplicate review cursor");
 		expect(again.record.state).toBe("reviewing");
 	});
 
+	it("같은 커서라도 미해결 수가 0으로 줄면 해소된 리뷰의 review_pass를 받든다", () => {
+		const reviewed = ok(
+			ok(ok(fresh(), { type: "intake", headSha: "h1" }), {
+				type: "review_fail",
+				headSha: "h1",
+				reviewCursor: "c1",
+				unresolvedReviews: 2,
+				reason: "지적",
+			}),
+			{ type: "fix_pushed", headSha: "h2" },
+		);
+		const passed = ok(reviewed, {
+			type: "review_pass",
+			headSha: "h2",
+			reviewCursor: "c1",
+			unresolvedReviews: 0,
+		});
+		expect(passed.state).toBe("ready_to_merge");
+		expect(passed.unresolvedReviews).toBe(0);
+	});
+
 	it("빈 커서의 review_fail은 거절한다", () => {
 		const reviewing = ok(fresh(), { type: "intake", headSha: "h1" });
-		const result = rejected(reviewing, { type: "review_fail", headSha: "h1", reviewCursor: "", reason: "커서 없음" });
+		const result = rejected(reviewing, {
+			type: "review_fail",
+			headSha: "h1",
+			reviewCursor: "",
+			unresolvedReviews: 1,
+			reason: "커서 없음",
+		});
 		expect(result.record).toEqual(reviewing);
 	});
 });
@@ -175,9 +259,36 @@ describe("첫 패스", () => {
 			type: "review_pass",
 			headSha: "h1",
 			reviewCursor: "",
+			unresolvedReviews: 0,
 		});
 		expect(record.state).toBe("ready_to_merge");
 		expect(record.reviewCursor).toBe("");
+	});
+
+	it("ready_to_merge에서 새 리뷰가 오면 review_fail이 fixing으로 되돌린다", () => {
+		const ready = ok(
+			ok(
+				ok(ok(fresh(), { type: "intake", headSha: "h1" }), {
+					type: "review_fail",
+					headSha: "h1",
+					reviewCursor: "c1",
+					unresolvedReviews: 1,
+					reason: "지적",
+				}),
+				{ type: "fix_pushed", headSha: "h2" },
+			),
+			{ type: "review_pass", headSha: "h2", reviewCursor: "c1", unresolvedReviews: 0 },
+		);
+		expect(ready.state).toBe("ready_to_merge");
+		const reopened = ok(ready, {
+			type: "review_fail",
+			headSha: "h2",
+			reviewCursor: "c2",
+			unresolvedReviews: 1,
+			reason: "새 지적",
+		});
+		expect(reopened.state).toBe("fixing");
+		expect(reopened.fixRounds).toBe(2);
 	});
 });
 
@@ -190,9 +301,15 @@ describe("잘못된 전이", () => {
 			type: "review_fail",
 			headSha: "h1",
 			reviewCursor: "c1",
+			unresolvedReviews: 1,
 			reason: "지적",
 		});
-		const fromFixing = rejected(fixing, { type: "review_pass", headSha: "h1", reviewCursor: "c2" });
+		const fromFixing = rejected(fixing, {
+			type: "review_pass",
+			headSha: "h1",
+			reviewCursor: "c2",
+			unresolvedReviews: 0,
+		});
 		expect(fromFixing.reason).toContain("fixing");
 	});
 });
@@ -215,7 +332,12 @@ describe("conflict와 skip", () => {
 describe("끝 상태", () => {
 	it("merged·blocked·skipped 레코드의 intake은 사유 already <state>로 거절된다", () => {
 		const mergedRecord = ok(
-			ok(ok(fresh(), { type: "intake", headSha: "h1" }), { type: "review_pass", headSha: "h1", reviewCursor: "c1" }),
+			ok(ok(fresh(), { type: "intake", headSha: "h1" }), {
+				type: "review_pass",
+				headSha: "h1",
+				reviewCursor: "c1",
+				unresolvedReviews: 0,
+			}),
 			{ type: "merge_done" },
 		);
 		const blockedRecord = ok(ok(fresh(), { type: "intake", headSha: "h1" }), { type: "conflict", reason: "충돌" });
@@ -239,6 +361,7 @@ describe("순수성", () => {
 			type: "review_fail",
 			headSha: "h1",
 			reviewCursor: "c1",
+			unresolvedReviews: 1,
 			reason: "지적",
 		});
 		const snapshot = { ...before };
