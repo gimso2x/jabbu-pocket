@@ -13,7 +13,8 @@ import { contextBar } from "../src/dashboard/load-view";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { readPeerAlerts, readPeerHealth } from "../src/dashboard/peer-health";
 import type { PeerInstall } from "../src/dashboard/peers";
-import { buildSnapshot, type DashboardSnapshot, type MonitorInfo, type SnapshotDeps } from "../src/dashboard/snapshot";
+import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
+import type { MonitorInfo } from "../src/dashboard/snapshot-monitors";
 import { openStore } from "../src/store/db";
 
 const NOW = Date.parse("2026-11-26T12:00:00+09:00");
