@@ -1089,6 +1089,7 @@ jabbu-pocket brief [--since <기간, 예: 12h>] [--json]
   `key`는 kebab-case, `kind`는 `rule`·`fix`·`persona`입니다. 데몬이 `proposed`(`via` `log`·`card`)·`approved`(`experiment` E-ID)·`rejected` 줄을 덧붙입니다. `v`가 1이 아니거나 깨진 줄은 건너뜁니다.
 - 데몬은 5분마다 장부를 접어, 최근 `windowDays`일 안에 서로 다른 날 `minDays`일 이상 `seen`된 key를 후보로 봅니다(같은 날은 1일, 창 밖 날짜는 세지 않음). 반복 일수가 많은 순으로 `maxOpenCards`개까지 올립니다. 동결·drain 중이거나 앞서 띄운 후보 카드가 아직 열려 있으면 올리지 않습니다.
 - `mode: "log"`(기본)는 로그 채널(`channels.discord.logChannelId`; 없으면 데몬 로그 `candidate_note`)에 `[개선 후보] <key> <kind> N일 반복 · 근거 … · 요약` 한 줄을 쓰고 `proposed`를 기록합니다. `mode: "card"`는 오너 DM에 승인 카드를 띄웁니다. 승인하면 `approved`와 함께 `<workspaceDir>/experiments.md` 끝에 `## E-YYYYMMDD-NN` 골격(판정일 +7일, `판정: 대기`)을 덧붙이고, 거부하면 `rejected`, 무응답 만료면 장부를 그대로 둡니다. 알림·카드 문구는 토큰 모양을 가립니다.
+- 실험 장부(`<workspaceDir>/experiments.md`)가 100KiB를 넘으면 데몬이 한 시간마다 30일 넘은 항목을 같은 폴더의 `experiments-archive.md`로 옮깁니다(원문 그대로, 보관 파일을 먼저 쓰고 장부를 원자적으로 다시 씁니다). 판정이 `효과`·`미달`·`반증`이면 판정 날짜, 그 밖(`대기`·`보류`·판정 없음)이면 항목 id의 날짜가 기준이고 그런 항목에는 보관 사본 머리에 ` (판정 없음)` 표지가 붙습니다. 30일 이하 항목은 상한을 넘어도 옮기지 않으며, 그래도 넘으면 로그 `experiments_over_cap`을 하루 한 번 남기고 `doctor`가 상한의 90%부터 경고합니다.
 - 한 번 알린 후보(로그 알림·만료된 카드)와 한 번 거부한 후보는 `snoozeDays`일 뒤 다시 후보가 됩니다. 승인한 후보와 두 번 거부한 후보는 다시 올리지 않으며, 그 뒤에 `seen`이 와도 상태가 되돌아가지 않습니다.
 - 설정(`config.json`, 재시작 없이 `jabbu-pocket reload`로 반영):
 

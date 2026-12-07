@@ -158,7 +158,7 @@ export function buildCandidateNote(cand: Candidate): string {
 }
 
 /** `YYYY-MM-DD` of `ms` in `timeZone`. */
-const dateIn = (ms: number, timeZone: string): string =>
+export const dateIn = (ms: number, timeZone: string): string =>
 	new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(ms);
 
 /** The next free `E-YYYYMMDD-NN` of that date in experiments.md text. */
