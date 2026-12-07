@@ -26,6 +26,7 @@ import { parseApprovalRetryActionId } from "../safety/approval";
 import type { InboundRow } from "../store/db-rows";
 import { isTaskButtonActionId } from "../tasks/card-buttons";
 import type { TaskRow } from "../tasks/ledger";
+import { DaemonAway } from "./daemon-away";
 import {
 	DRAIN_DEFERRED_COMMAND_TEXT,
 	LANE_DRAIN_REFUSED_TEXT,
@@ -62,9 +63,11 @@ export class DaemonInbound {
 	readonly #ctx: DaemonContext;
 	/** Held-notice keys whose post is still in flight (the cursor is spent only once it lands). */
 	readonly #heldNoticePending = new Set<string>();
+	readonly #away: DaemonAway;
 
 	constructor(ctx: DaemonContext) {
 		this.#ctx = ctx;
+		this.#away = new DaemonAway(ctx);
 	}
 
 	get #lanes(): LaneManager | undefined {
@@ -92,6 +95,7 @@ export class DaemonInbound {
 					injected: message.injected === true,
 				});
 				if (!inserted) return { duplicate: true };
+				this.#away.noteOwner(row);
 				// An owner message lets a peer-capped thread continue: the cap counts peer rows after this moment.
 				if (store.countPeerInboundSince(message.threadRef, 0) > 0)
 					store.setCursor(`${PEER_HOP_RESET_CURSOR}${message.threadRef}`, String(ctx.clock.now()));
@@ -99,13 +103,11 @@ export class DaemonInbound {
 				// `/new` and `!stop` end the thread's waiting for any armed follow-up.
 				if (kind === "new" || kind === "stop") closeThreadFollowups(ctx, message.threadRef, "reset");
 				if (kind === "restart" || (kind === "status" && ctx.router?.draining === true)) {
-					// Ahead of every lane, task and drain branch: the mailbox answers `!restart` at once, mid-drain too (held
-					// for the next process it would restart again), and the read-only `!status` mid-drain; no turn or driver.
+					// Ahead of every lane, task and drain branch: `!restart` and the read-only `!status` mid-drain answer at once.
 					dispatchPending(ctx, originKey);
 					return {};
 				}
-				// `!prwatch off <레인>` stops a published PR's tracking; the core settles it wherever the owner writes it,
-				// and the lane's omp session never sees it (the lane is named, so no position in a thread implies it).
+				// `!prwatch off <레인>` stops a published PR's tracking; the core settles it, no lane session sees it.
 				const prWatch = parsePrWatchCommand(message.text);
 				if (prWatch !== undefined) {
 					void this.#settleLaneCommand(
@@ -123,8 +125,7 @@ export class DaemonInbound {
 						this.#settleLaneTrigger(row, sibling);
 						return {};
 					}
-					// `멈춰`/`계속` (the whole message) are the lane's hold and release: the core settles them itself,
-					// before any closed-lane reading — a closed lane's pause holds only its auto-merge.
+					// `멈춰`/`계속` (the whole message) are the lane's hold and release, settled by the core before any closed-lane reading.
 					const control = classifyLaneControl(message.text);
 					// A resume phrase settles only when a hold exists (paused lane or closed auto-merge); in a working lane it reaches omp.
 					if (control !== undefined && (control === "pause" || lane.status === "paused" || closedAs !== undefined)) {
@@ -158,8 +159,7 @@ export class DaemonInbound {
 					}
 					ctx.lanes?.onOwnerMessage(lane, message.text);
 				} else {
-					// `멈춰`/`계속` (the whole message) in a [TASK] thread hold or release that thread's one active task; the
-					// core settles it like a lane control. A thread without an active task keeps the message as it is.
+					// `멈춰`/`계속` (the whole message) in a [TASK] thread hold or release its one active task; none: the message stays.
 					const control = store.tasks.isTaskRoot(message.threadRef) ? classifyLaneControl(message.text) : undefined;
 					if (control !== undefined && this.#activeTasksOf(message.threadRef).length > 0) {
 						void this.#settleTaskControl(row, control);
