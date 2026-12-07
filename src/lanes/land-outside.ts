@@ -1,4 +1,4 @@
-import { CLAIM_SHA, type ExternalLandInput, externallyLanded, pushedOutside, statusOf } from "./land";
+import { ancestorOf, CLAIM_SHA, type ExternalLandInput, externallyLanded, statusOf } from "./land";
 import type { GitResult, GitRunner } from "./verify";
 
 /** `git -C <repo> <args>` that throws unless the exit code is allowed. */
@@ -40,6 +40,31 @@ export async function claimInBase(
 		(await pushedOutside(git, { repo: input.repo, baseBranch: input.baseBranch, sha })) ||
 		(await squashedIn(run, `refs/remotes/origin/${input.baseBranch}`, sha));
 	return { sha, pushed };
+}
+
+/**
+ * Whether the work of a `merged-not-pushed` lane reached `origin/<baseBranch>` later (pushed by hand, or after a
+ * rebase onto a base branch someone else pushed): `sha` is in the live remote tip as it is or by an equal patch.
+ * The live tip is read with `ls-remote`, not the tracking ref: no tick fetches this repository, so the tracking ref
+ * can lag a hand push forever. Only `merged-not-pushed` lanes are checked, so the network cost stays on those lanes.
+ * A tip that cannot be read (no `origin`, the remote unreachable) is "not seen pushed", not an error — the old
+ * tracking-ref read answered the same way when the ref was absent. Other git failures throw.
+ */
+export async function pushedOutside(
+	git: GitRunner,
+	input: { repo: string; baseBranch: string; sha: string },
+): Promise<boolean> {
+	const run = runIn(git, input.repo);
+	const listed = await git(["-C", input.repo, "ls-remote", "origin", `refs/heads/${input.baseBranch}`]);
+	if (listed.code !== 0) return false;
+	const remoteSha = listed.stdout.trim().split(/\s+/)[0] ?? "";
+	if (remoteSha === "") return false;
+	if (remoteSha === input.sha) return true;
+	if ((await run(["cat-file", "-e", `${input.sha}^{commit}`], [0, 1, 128])).code !== 0) return false;
+	if (await ancestorOf(git, input.repo, input.baseBranch, input.sha, remoteSha)) return true;
+	// Only the claim's own line counts (a merge claim has no cherry line): an unpushed ancestor cannot veto an equal patch.
+	const cherry = (await run(["cherry", remoteSha, input.sha])).stdout.split("\n");
+	return cherry.some((line) => line.slice(2) === input.sha && line.startsWith("-"));
 }
 
 /**

@@ -57,6 +57,14 @@ export function reworkedPrLand(prLand: LanePrLand): LanePrLand {
 /** Whether `prLand` is past the open (the PR exists): the next run polls instead of opening. */
 export const isPollStep = (prLand: LanePrLand | undefined): boolean => POLL_STEPS.has(prLand?.step);
 
+/** A failed leak check as the `blocked` outcome it is (`prefix`: where it was caught). */
+const leakBlocked = (leaks: { hits: readonly string[]; reason?: string }, prefix: string): PrLandOutcome => {
+	const shown = leaks.hits.slice(0, HITS_SHOWN).join(", ");
+	return blocked(
+		`${prefix}누출 검사 실패 ${leaks.hits.length}건${shown === "" ? "" : `: ${shown}`}${leaks.reason === undefined ? "" : ` (${leaks.reason})`}`,
+	);
+};
+
 /** Gate: re-run checks on this commit, a clean worktree at the claim, the base not ahead, the leak check. */
 async function gate(run: PrRun): Promise<PrLandOutcome | undefined> {
 	const { input, deps } = run;
@@ -96,12 +104,7 @@ async function gate(run: PrRun): Promise<PrLandOutcome | undefined> {
 		gitleaks: deps.gitleaks,
 		texts: { "pr-title": prTextOf(input).title, "pr-body": prTextOf(input).body },
 	});
-	if (!leaks.ok) {
-		const shown = leaks.hits.slice(0, HITS_SHOWN).join(", ");
-		return blocked(
-			`누출 검사 실패 ${leaks.hits.length}건${shown === "" ? "" : `: ${shown}`}${leaks.reason === undefined ? "" : ` (${leaks.reason})`}`,
-		);
-	}
+	if (!leaks.ok) return leakBlocked(leaks, "");
 	deps.crash?.("leak-passed");
 	advance(run, { step: "leak-checked" });
 	return undefined;
@@ -246,6 +249,13 @@ function judgeCi(run: PrRun, ci: CiRead): PrLandOutcome | Promise<PrLandOutcome>
 const isRateLimit = (error: unknown): boolean =>
 	/rate limit|abuse detection|HTTP 429/i.test(error instanceof Error ? error.message : String(error));
 
+/** A PR closed by hand without a merge: forget its number, URL and step together, so the next resume opens a new PR
+ * instead of polling the dead one (clearing only the number strands it in `pollPrLanding`'s entry guard). */
+function closedPr(run: PrRun): PrLandOutcome {
+	advance(run, { number: undefined, url: undefined, step: undefined });
+	return held("PR이 머지 없이 닫혔습니다. 다음 재개 때 새 PR을 만듭니다.");
+}
+
 /** `pr-created`: the PR's state and head, then the CI of the pushed commit. */
 async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
 	const { state, deps, input } = run;
@@ -253,7 +263,7 @@ async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
 	try {
 		const view = await viewPr(run);
 		if (view.state === "MERGED") return mergedStep(run, view);
-		if (view.state === "CLOSED") return held("PR이 머지 없이 닫혔습니다.");
+		if (view.state === "CLOSED") return closedPr(run);
 		if (view.headRefOid !== state.pushedSha)
 			return held(`PR head가 바뀜(${shortSha(view.headRefOid)}) — 검사한 커밋이 아닙니다.`);
 		const api = ghApiOf(deps.tools, { cwd: input.repo, signal: deps.signal });
@@ -283,7 +293,7 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	if (!first.ok) return mergeReadFailed(run, first.warn);
 	const { view } = first;
 	if (view.state === "MERGED") return mergedStep(run, view);
-	if (view.state === "CLOSED") return held("PR이 머지 없이 닫혔습니다.");
+	if (view.state === "CLOSED") return closedPr(run);
 	if (run.state.step === "ci-green") {
 		if (view.headRefOid !== pinned)
 			return held(`PR head가 바뀜(${shortSha(view.headRefOid)}) — 검사한 커밋이 아닙니다.`);
@@ -297,12 +307,7 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 			gitleaks: deps.gitleaks,
 			texts: { "pr-title": view.title, "pr-body": view.body },
 		});
-		if (!leaks.ok) {
-			const shown = leaks.hits.slice(0, HITS_SHOWN).join(", ");
-			return blocked(
-				`머지 직전 누출 검사 실패 ${leaks.hits.length}건${shown === "" ? "" : `: ${shown}`}${leaks.reason === undefined ? "" : ` (${leaks.reason})`}`,
-			);
-		}
+		if (!leaks.ok) return leakBlocked(leaks, "머지 직전 ");
 		advance(run, { step: "merging", mergeReadFails: 0 });
 	}
 	const merged = await tool(run, "gh", [

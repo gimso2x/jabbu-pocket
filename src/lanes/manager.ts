@@ -51,11 +51,10 @@ import {
 	type LandResult,
 	laneLandBlockers,
 	laneQaRisk,
-	pushedOutside,
 	receiptNowOf,
 	receiptStaleOf,
 } from "./land";
-import { claimInBase, landedOutside } from "./land-outside";
+import { claimInBase, landedOutside, pushedOutside } from "./land-outside";
 import { closeLaneTreeGone, type LaneTree, laneTreeLeft, leftoverCleanup } from "./lane-tree";
 import {
 	AUTO_LAND_OFF,
