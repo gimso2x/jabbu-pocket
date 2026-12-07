@@ -1130,6 +1130,23 @@ describe("monitors: verbatim delivery", () => {
 		const cron = mergeMonitorSpec(verbatim, { trigger: { kind: "cron", schedule: "0 9 * * *" }, deliver: "turn" }, ctx);
 		expect([cron.trigger.kind, cron.deliver ?? "turn"]).toEqual(["cron", "turn"]);
 	});
+
+	test("spec: a cron schedule that never fires is refused (r55 operator F1)", () => {
+		const ctx = { scriptsRoot: scriptsRoot(), defaultTimezone: "Asia/Seoul" };
+		expect(() =>
+			parseMonitorSpec(
+				{ name: "n", trigger: { kind: "cron", schedule: "0 0 31 2 *", timezone: "Asia/Seoul" }, instruction: "x" },
+				ctx,
+			),
+		).toThrow(/never fires/);
+		// A schedule that does fire still parses: Feb 29 fires in a leap year, inside the horizon.
+		expect(
+			parseMonitorSpec(
+				{ name: "n", trigger: { kind: "cron", schedule: "0 0 29 2 *", timezone: "Asia/Seoul" }, instruction: "x" },
+				ctx,
+			).trigger,
+		).toEqual({ kind: "cron", schedule: "0 0 29 2 *", timezone: "Asia/Seoul" });
+	});
 });
 
 describe("monitors: cron command (verbatim, no turn)", () => {

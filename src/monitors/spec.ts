@@ -1,6 +1,6 @@
 import { realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { assertTimezone, CronError, parseCron } from "./cron";
+import { assertTimezone, CronError, nextFire, parseCron } from "./cron";
 import { zonedToUtc } from "./zoned-time";
 
 export const MAX_INSTRUCTION_CHARS = 4000;
@@ -112,16 +112,14 @@ const DISCORD_CHANNEL_ID = /^[0-9]{17,20}$/;
 const isChannelId = (value: unknown): value is string => typeof value === "string" && DISCORD_CHANNEL_ID.test(value);
 
 function record(value: unknown, what: string): Record<string, unknown> {
-	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+	if (typeof value !== "object" || value === null || Array.isArray(value))
 		throw new MonitorSpecError(`${what} must be an object`);
-	}
 	return value as Record<string, unknown>;
 }
 
 function rejectUnknown(obj: Record<string, unknown>, allowed: readonly string[], what: string): void {
-	for (const key of Object.keys(obj)) {
+	for (const key of Object.keys(obj))
 		if (!allowed.includes(key)) throw new MonitorSpecError(`${what}: unknown field "${key}"`);
-	}
 }
 
 const ISO_LOCAL = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/;
@@ -268,9 +266,8 @@ function commandOf(raw: unknown): string[] {
 	if (!Array.isArray(command) || command.length === 0 || command.some((part) => typeof part !== "string")) {
 		throw new MonitorSpecError("trigger.command must be a non-empty array of strings");
 	}
-	if ((command as string[]).some((part) => part.includes("\0"))) {
+	if ((command as string[]).some((part) => part.includes("\0")))
 		throw new MonitorSpecError("trigger.command arguments must not contain NUL bytes");
-	}
 	return command as string[];
 }
 
@@ -307,6 +304,9 @@ function parseTrigger(raw: unknown, ctx: SpecContext, base?: MonitorTrigger): Mo
 		try {
 			const parsed = parseCron(schedule);
 			assertTimezone(timezone);
+			// A schedule that never matches (e.g. `0 0 31 2 *`) is refused: `nextFire` gives up after five years.
+			if (nextFire(parsed, timezone, Date.now()) === undefined)
+				throw new MonitorSpecError(`trigger.schedule "${parsed.source}" never fires in ${timezone}`);
 			return {
 				kind: "cron",
 				schedule: parsed.source,
@@ -323,9 +323,8 @@ function parseTrigger(raw: unknown, ctx: SpecContext, base?: MonitorTrigger): Mo
 		rejectUnknown(obj, ["kind", "at", "timezone"], "trigger");
 		const at = obj.at ?? (base?.kind === "at" ? base.at : undefined);
 		if (typeof at !== "string") throw new MonitorSpecError("trigger.at must be an ISO time string");
-		if (obj.timezone !== undefined && typeof obj.timezone !== "string") {
+		if (obj.timezone !== undefined && typeof obj.timezone !== "string")
 			throw new MonitorSpecError("trigger.timezone must be a string");
-		}
 		return {
 			kind: "at",
 			at: new Date(parseAt(at, (obj.timezone as string | undefined) ?? ctx.defaultTimezone)).toISOString(),
