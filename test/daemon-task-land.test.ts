@@ -7,8 +7,8 @@ import type { TaskRow } from "../src/tasks/ledger";
 
 /** `closeTaskAgent` with a removed dispatch host: the guard, not the throw. */
 describe("closeTaskAgent", () => {
-	const row = (host: string | null) =>
-		({ taskId: "T-1", host, agent: "t-1", runtime: "herdr", status: "done" }) as unknown as TaskRow;
+	const row = (host: string | null, runtime: TaskRow["runtime"] = "herdr") =>
+		({ taskId: "T-1", host, agent: "t-1", runtime, status: "done" }) as unknown as TaskRow;
 	const landing = (config: Record<string, unknown>, run?: ProcessRunner) =>
 		new DaemonTaskLanding({
 			options: { config, ...(run === undefined ? {} : { herdrRun: run }) },
@@ -24,6 +24,17 @@ describe("closeTaskAgent", () => {
 		const closed = await landing({ dispatchHosts: {}, herdr: {} }, run).closeTaskAgent(row("gone-host"));
 		expect(closed).toBeUndefined();
 		expect(calls).toEqual([]); // no records commit, no herdr call: the guard runs first
+	});
+
+	test("a removed host is skipped for a headless row too: the records commit below the guard throws for it", async () => {
+		const calls: string[][] = [];
+		const run: ProcessRunner = async (cmd) => {
+			calls.push(cmd);
+			return { code: 0, stdout: JSON.stringify({ result: { agents: [] } }), timedOut: false };
+		};
+		const closed = await landing({ dispatchHosts: {}, herdr: {} }, run).closeTaskAgent(row("gone-host", "headless"));
+		expect(closed).toBeUndefined();
+		expect(calls).toEqual([]); // no records commit, no close call: the guard runs first
 	});
 
 	test("a configured host still closes over ssh; a local row with herdr off is skipped", async () => {

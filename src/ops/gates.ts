@@ -264,6 +264,7 @@ function monitorsStalled(
 		try {
 			next = nextFireOf(toMonitor(raw as Parameters<typeof toMonitor>[0]));
 		} catch {
+			overdue++; // an unparseable enabled row can never fire, so it counts as overdue
 			continue;
 		}
 		if (next === null) continue;

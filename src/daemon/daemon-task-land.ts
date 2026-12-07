@@ -256,8 +256,7 @@ export class DaemonTaskLanding {
 	/** Ends a closed task's herdr agent (`herdrCloseTaskAgent`, over ssh if remote). Logged and returned on failure. */
 	async closeTaskAgent(row: TaskRow): Promise<string | undefined> {
 		const config = this.#ctx.options.config; // live: dispatchHosts and recordsRepo are reloadable
-		if (row.runtime !== "headless" && row.host !== null && !Object.hasOwn(config.dispatchHosts ?? {}, row.host))
-			return undefined; // removed host: the commit below throws for it, so skip first
+		if (row.host !== null && !Object.hasOwn(config.dispatchHosts ?? {}, row.host)) return undefined; // removed host: the commit below throws for it, so skip first
 		await recordWithConfig(config, row, this.#ctx.log, this.#ctx.store?.tasks);
 		const hosts = config.dispatchHosts;
 		const entry = row.host !== null && hosts && Object.hasOwn(hosts, row.host) ? hosts[row.host] : undefined;

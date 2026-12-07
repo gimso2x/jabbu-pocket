@@ -517,14 +517,14 @@ describe("collectGates", () => {
 			expect(gateState("monitors_stalled")).toEqual({ state: "closed", detail: "overdue=0" });
 		});
 
-		test("old schema is closed schema=old; unparsable trigger is skipped; disabled never counts", () => {
+		test("old schema is closed schema=old; unparsable trigger counts as overdue; disabled never counts", () => {
 			writeStamp(0);
 			writeFields("draining=0");
 			seedDb(() => {});
 			expect(gateState("monitors_stalled")).toEqual({ state: "closed", detail: "schema=old" });
 			resetDb();
 			seedMonitor(2 * 3_600_000, "not json");
-			expect(gateState("monitors_stalled")).toEqual({ state: "closed", detail: "overdue=0" });
+			expect(gateState("monitors_stalled")).toEqual({ state: "open", detail: "overdue=1" });
 			resetDb();
 			seedMonitor(2 * 3_600_000);
 			const db = new Database(join(home, "jabbu.db"), { strict: true });

@@ -8,7 +8,7 @@ import { FreezeLiftClock, type FreezeState, readUnfrozenAt, readUnfrozenFrom } f
 import { JumpGuardedClock } from "../ops/heartbeat-clock";
 import type { Store } from "../store/db";
 import { countFiresBetween, firesBetween } from "./cron";
-import { type MonitorEventRow, type MonitorRow, monitorOrigin, NO_REPORT, SILENT } from "./ledger";
+import { type MonitorEventRow, type MonitorRow, monitorOrigin, NO_REPORT, SILENT, toMonitor } from "./ledger";
 import { runScript, type ScriptResult } from "./script";
 import { MAX_PROCEDURE_BYTES, parseAt, resolveProcedureFile, SCRIPT_TIMEOUT_MS } from "./spec";
 
@@ -216,20 +216,20 @@ export class MonitorScheduler {
 		const now = clock.now();
 		const summary: TickSummary = { claimed: 0, skippedOverlap: 0, skippedCatchUp: 0, skippedFrozen: 0, dispatched: 0 };
 		store.monitors.reconcileDeliveries((eventId) => store.failMonitorEvent(eventId, "delivery_expired"));
-		const monitors = store.monitors.listMonitors();
 		// The freeze records skipped events and never replays them: `frozen` when the switch is on, else nothing holds.
 		const skip = this.#deps.frozen?.() === undefined ? undefined : FROZEN_SKIP;
 		this.#liftClock.observe(skip === FROZEN_SKIP);
-		for (const monitor of monitors) {
-			if (!monitor.enabled) continue;
+		for (const raw of store.listMonitorRows()) {
+			if (raw.enabled !== 1) continue;
 			try {
+				const monitor = toMonitor(raw); // a corrupt row fails here: logged below, the rest still tick
 				if (monitor.trigger.kind === "cron") this.#claimCron(monitor, monitor.trigger, now, summary, skip);
 				else if (monitor.trigger.kind === "at") this.#claimAt(monitor, monitor.trigger.at, now, summary, skip);
 				else if (monitor.trigger.kind === "script" && skip === undefined)
 					this.#kickScript(monitor, monitor.trigger, now);
 				// A row of a no longer supported kind (`unsupported`) never fires.
 			} catch (error) {
-				this.#deps.log.error("monitor_tick_failed", { monitor: monitor.id, ...errorFields(error) });
+				this.#deps.log.error("monitor_tick_failed", { monitor: raw.id, ...errorFields(error) });
 			}
 		}
 		if (skip !== FROZEN_SKIP) this.#heldAt.clear(); // held one-shots are consumed by the first unfrozen pass (#claimAt)
