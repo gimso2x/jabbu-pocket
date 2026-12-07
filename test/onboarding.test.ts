@@ -31,12 +31,13 @@ import {
 	TOOLS_MAX_ENTRIES,
 } from "../src/onboarding/tools";
 import { redact } from "../src/redact";
-import { ApprovalBroker, type ApprovalTimers } from "../src/safety/approval";
+import { ApprovalBroker } from "../src/safety/approval";
 import { answerDialog } from "../src/safety/choice";
 import type { HostToolDef } from "../src/safety/host-tools";
 import { spawnSystemPrompt } from "../src/safety/prompt";
 import { OWNER_NOTES_MAX_BYTES } from "../src/safety/prompt-files";
 import { openStore, type Store } from "../src/store/db";
+import { ManualTimers } from "./helpers/approval-timers";
 import { CHANNEL, makeHome, OWNER, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { daemonTestOptions } from "./helpers/disk";
@@ -524,7 +525,7 @@ describe("daemon: prompt line, tools and the read-only guard", () => {
 	const run = (t: HostToolDef, params: Record<string, unknown> = {}) => t.execute(params, noSignal);
 	const setState = (made: Daemon, state: unknown) =>
 		made.store.setCursor(ONBOARDING_CURSOR, typeof state === "string" ? state : JSON.stringify(state));
-	const posts = (made: Daemon) => made.store.listLaneBoardPosts("general", 0, 10);
+	const posts = (made: Daemon) => made.store.laneBoard.listPosts("general", 0, 10);
 
 	test("AC-5: notes with content and no force: no line, no denial; missing or blank notes: first-run line", async () => {
 		const made = await boot(home.config);
@@ -780,22 +781,6 @@ class CardPort implements ChannelPort {
 			resolve(card);
 		};
 		return promise;
-	}
-}
-
-class ManualTimers implements ApprovalTimers {
-	readonly armed = new Map<number, () => void>();
-	#next = 1;
-	set(fn: () => void): unknown {
-		const id = this.#next++;
-		this.armed.set(id, fn);
-		return id;
-	}
-	clear(handle: unknown): void {
-		this.armed.delete(handle as number);
-	}
-	fireAll(): void {
-		for (const fn of [...this.armed.values()]) fn();
 	}
 }
 

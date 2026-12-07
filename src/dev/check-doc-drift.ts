@@ -4,6 +4,7 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
+import { checkSkeleton } from "./check-doc-drift-skeleton";
 import { checkValueDrift } from "./check-doc-drift-values";
 
 type Finding = { kind: string; doc: string; token: string; why: string };
@@ -297,7 +298,7 @@ function anchors(path: string): Set<string> {
 	return out;
 }
 
-const FILE_PATH = /(?<![\w./~-])((?:src|scripts|docs|test|packaging|\.github)\/[\w./-]*\.[a-z]{2,5})(?![\w-])/g;
+const FILE_PATH = /(?<![\w./~-])((?:src|scripts|docs|test|spec|packaging|\.github)\/[\w./-]*\.[a-z]{2,5})(?![\w-])/g;
 
 const checkPaths: Check = (docs, f) => {
 	const out: Finding[] = [];
@@ -326,10 +327,12 @@ const checkPaths: Check = (docs, f) => {
 	if (arch !== undefined && head >= 0) {
 		const end = arch.lines.findIndex((l, i) => i > head && /^## /.test(l.text));
 		for (const line of arch.lines.slice(head, end < 0 ? undefined : end).filter((l) => l.text.startsWith("|"))) {
+			// 이름만 적은 파일(`apply.ts`)은 그 행 첫 칸의 디렉터리 가운데 한 곳에 있어야 한다.
+			const dirs = [...(line.text.split("|")[1] ?? "").matchAll(/`([^`]+)`/g)].map((m) => m[1]?.replace(/[^/]*$/, ""));
 			for (const m of line.text.matchAll(/`([\w./-]+\.ts)`/g)) {
 				const name = m[1] ?? "";
-				if (!f.codeFiles.some((c) => c === name || c.endsWith(`/${name}`)))
-					out.push(finding("path", arch, line.n, name, "모듈 지도의 파일이 없음"));
+				if (!f.codeFiles.some((c) => c === name || dirs.some((dir) => c === `${dir}${name}`)))
+					out.push(finding("path", arch, line.n, name, "모듈 지도의 파일이 그 행의 디렉터리에 없음"));
 			}
 		}
 	}
@@ -367,7 +370,9 @@ const checkGates: Check = (docs, f) => {
 export function checkDocDrift(root: string, usage: string): Finding[] {
 	const docs = readDocs(root);
 	const facts = readFacts(root, usage);
-	return [checkCli, checkConfigKeys, checkPaths, checkGates, checkValueDrift].flatMap((check) => check(docs, facts));
+	return [checkCli, checkConfigKeys, checkPaths, checkGates, checkValueDrift, checkSkeleton].flatMap((check) =>
+		check(docs, facts),
+	);
 }
 
 if (import.meta.main) {

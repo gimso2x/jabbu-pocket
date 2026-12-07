@@ -4,7 +4,7 @@ jabbu-pocket 저장소에서 일하는 에이전트가 지킬 규칙이다. 개�
 
 ## 검증
 
-- `bun test`(전체는 `bun run test`), `bun run check`(biome·tsc·시험 sleep·LOC·계층 경계·패턴·TLA+ 덮인 파일·문서↔코드 정합성 `src/dev/check-doc-drift.ts`), `bun run knip`(미사용 export). PR 전에 셋 모두 0으로 끝나야 한다.
+- `bun test`(전체는 `bun run test`), `bun run check`(biome·tsc·시험 sleep·LOC·계층 경계·패턴·TLA+ 덮인 파일·문서↔코드 정합성 `src/dev/check-doc-drift.ts`, 설계 코어의 표와 예산 `src/dev/check-doc-drift-skeleton.ts`), `bun run knip`(미사용 export). PR 전에 셋 모두 0으로 끝나야 한다.
 - 모든 PR과 main push에서 `.github/workflows/ci.yml`이 같은 명령을 돌린다.
 - `src/dashboard/`·`src/web/`를 바꾸는 PR은 `bun run ui-smoke` 요약(Markdown)을 PR 본문에 붙인다. 화면 지도는 `docs/feature-map.md`. Chrome이 없으면 이 스크립트는 건너뛰지 않고 오류로 끝난다(CI 필수 아님).
 
@@ -12,6 +12,7 @@ jabbu-pocket 저장소에서 일하는 에이전트가 지킬 규칙이다. 개�
 
 - omp를 포크하거나 패치하지 않는다. omp는 한 줄도 고치지 않고 공개 stdio RPC로만 말한다.
 - Telegram 어댑터, 다중 사용자, 루프백 밖으로 여는 HTTP 엔드포인트, 무인증 쓰기 웹 UI·데스크톱 앱, 음성 전사.
+- 텔레메트리, 범용 플러그인 API, omp·agy 말고 세 번째 에이전트 런타임, Windows 네이티브 데몬, 따로 띄워 두는 감시자 모델. 선택 기능(웹 대화·agy·`!council`·원격 위임)도 불변식은 똑같이 지킨다.
 - 허용: 루프백에만 여는 읽기 전용 현황판(`jabbu-pocket dashboard`), Cloudflare Access·로컬 토큰 인증과 CSRF 보호 뒤의 오너 전용 웹 대화(`channels.web`), 오너 한 명의 DM·서버 채널만 받는 Discord 어댑터.
 - 사람이 손으로 확인해야 하는 수락 기준.
 
@@ -30,5 +31,6 @@ jabbu-pocket 저장소에서 일하는 에이전트가 지킬 규칙이다. 개�
 - 리뷰 지적 PR(제목에 `(rNN Fk)`)은 본문에 `Gate: test|property|lint|tla`와 `Class: <종류 id>`를 적고 대응 변경(시험·`src/dev` 검사·`spec/tla`)을 담는다. 같은 종류가 `src/dev/finding-classes.json`에 2회 기록돼 있으면 3회째부터 property 또는 lint가 필요하다(`scripts/check-finding-gate.ts`, CI `finding-gate`).
 - PR 하나에 한 가지 일만 담는다. 머지 직전에 최신 `main`을 합치고(rebase·force push 아님) CI가 다시 초록인지 본다. `loc-baseline.json`·`covered.blobs`는 손으로 합치지 않는다. `git checkout origin/main -- <파일>`로 main 본을 받은 뒤 `bun src/dev/check-loc.ts --update`, `bun scripts/tla-check.ts --strict` 통과 뒤 `bun scripts/tla-covered.ts --record`로 다시 만든다(`docs/architecture.md` §6).
 - PR을 연달아 머지할 때는 머지할 때마다 `bun scripts/main-green.ts --wait`가 0으로 끝난 뒤 다음 PR을 합친다(직전 머지의 main `ci-required`가 초록). 빨강(1)이면 main을 고치는 PR만 머지한다.
-- `docs/architecture.md` §3 불변식을 바꾸는 변경은 같은 PR에서 그 문서와 게이트(테스트·TLA+ 모델)를 함께 고친다.
+- `docs/architecture.md` §13 표에 있는 변경은 같은 PR에서 그 문서의 해당 절을 함께 고친다. 불변식(§3)을 바꾸면 게이트(테스트·TLA+ 모델)도 함께 고친다. §8의 id가 있는 예산은 지금 값과 같아야 한다: 개수를 늘리거나 줄이면 같은 PR에서 그 숫자를 고치고, 늘릴 때는 이유를 본문에 적는다.
+- PR 본문·코드 주석에서 불변식은 `I<번호>`, 결정은 `D<번호>`로 가리킨다.
 - 오너 승인 없이 push·npm publish·외부 배포를 하지 않는다.

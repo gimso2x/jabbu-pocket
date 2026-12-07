@@ -9,19 +9,19 @@ import { createLogger } from "../src/log";
 import { type MonitorRow, monitorOrigin, openMonitorLedger } from "../src/monitors/ledger";
 import { exportMonitors, type PortableContext } from "../src/monitors/portable";
 import { parseMonitorSpec } from "../src/monitors/spec";
+import { pruneSessionBackups } from "../src/ops/session-backups";
+import { redact } from "../src/redact";
+import { MONITOR_CHECK_ERROR_OP_PREFIX, openStore, type Store } from "../src/store/db";
+import type { DeliveryRow } from "../src/store/db-rows";
+import { incidentSignature } from "../src/store/incidents";
 import {
 	type CacheCall,
 	CacheMonitor,
 	cacheCallOf,
 	formatCacheMissNotice,
 	formatColdCacheNotice,
-} from "../src/ops/cache-monitor";
-import { diskHeadroom, diskLow } from "../src/ops/host-resources";
-import { pruneSessionBackups } from "../src/ops/session-backups";
-import { redact } from "../src/redact";
-import { MONITOR_CHECK_ERROR_OP_PREFIX, openStore, type Store } from "../src/store/db";
-import type { DeliveryRow } from "../src/store/db-rows";
-import { incidentSignature } from "../src/store/incidents";
+} from "../src/turn/cache-monitor";
+import { diskHeadroom, diskLow } from "../src/turn/host-resources";
 import { makeHome, OWNER_DM, type TestHome } from "./helpers/bot-home";
 
 const cleanups: Array<() => void> = [];

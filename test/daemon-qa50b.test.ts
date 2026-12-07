@@ -28,6 +28,7 @@ import { daemonTestOptions } from "./helpers/disk";
 import { makeRepo } from "./helpers/git-fixtures";
 import { removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { isRoot } from "./helpers/privileges";
+import { echoes } from "./helpers/turn-prompt";
 
 let home: TestHome;
 let repos: string[];
@@ -92,13 +93,13 @@ describe("qa-r #16: the restart notice waits for the IPC server", () => {
 		seed.close();
 		writeRestartMarker(home.dir, { at: Date.now(), threads: [`${OWNER_DM}:700000000000000005`] });
 		await startDaemon();
-		await transport.waitForPosts((text) => text.includes("ECHO left-pending"));
+		await transport.waitForPosts((text) => echoes("left-pending")(text));
 		await transport.waitForPosts((text) => text === RESTART_NOTICE_TEXT.back);
 		expect(backPosts()).toHaveLength(1);
 		expect(existsSync(join(home.dir, RESTART_NOTICE_FILE))).toBe(false);
 		const texts = transport.posts().map((call) => call.content ?? "");
 		expect(texts.indexOf(RESTART_NOTICE_TEXT.back)).toBeLessThan(
-			texts.findIndex((text) => text.includes("ECHO left-pending")),
+			texts.findIndex((text) => echoes("left-pending")(text)),
 		);
 	});
 

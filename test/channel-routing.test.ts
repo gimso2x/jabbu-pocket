@@ -72,7 +72,7 @@ async function boot(overrides: { escalationChannelId?: string } = {}): Promise<v
 /** An owner DM message first, so the origin has a current thread (`<dm>:<message id>`) the approval request comes from. */
 async function seedThread(): Promise<string> {
 	await transport.emitMessage(ownerMessage("700000000000000001", "배포 준비해줘"));
-	await transport.waitForPosts((text) => text.includes("ECHO 배포 준비해줘"));
+	await transport.waitForPosts((text) => text.includes("[현재 요청]\n배포 준비해줘"));
 	return "700000000000000001";
 }
 
@@ -219,8 +219,8 @@ describe("escalation channel", () => {
 		await threadReply(ts, "700000000000000201", "그럼 다음에 하자");
 		const row = daemon.store.getInbound(`${ESCALATION}:700000000000000201`);
 		expect(row).toMatchObject({ originKey: ORIGIN, threadRef: `${ESCALATION}:${ts}` });
-		await transport.waitForPosts((text) => text.includes("ECHO 그럼 다음에 하자"));
-		const answer = transport.posts((text) => text.includes("ECHO 그럼 다음에 하자"))[0];
+		await transport.waitForPosts((text) => text.includes("[현재 요청]\n그럼 다음에 하자"));
+		const answer = transport.posts((text) => text.includes("[현재 요청]\n그럼 다음에 하자"))[0];
 		expect(answer).toMatchObject({ channelId: ts });
 		// A second reply keeps flowing to the same session instead of starting a thread session in the channel.
 		await threadReply(ts, "700000000000000202", "고마워");

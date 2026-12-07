@@ -85,7 +85,7 @@ export function createTaskSweep(
 			return evaluateTask(row, hostOf(row.host), checks, row.host === null ? checkRunner : remoteCheckRunner, base);
 		},
 		recordClosed: () => recordClosedTasks(store.tasks, recordTask, ctx.clock.now(), closedOpts()),
-		afterSweep: taskThreadStatusSync({ tasks: store.tasks, channels: ctx.channels, log }),
+		afterSweep: taskThreadStatusSync({ tasks: store.tasks, followups: store.followups, channels: ctx.channels, log }),
 		pollTaskPrLand: (row) => deps.pollTaskPrLand(row),
 		retryPrLand: (row) => deps.retryPrLand(row),
 		landsViaPr: (row) => landsViaPr(ctx.options.config, row),

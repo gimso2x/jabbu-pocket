@@ -219,14 +219,8 @@ describe("daemon task sweep passes (r41 F2+F3)", () => {
 		const rig = await boot(0);
 		// G: incomplete docs, so every pass blocks on its herdr agent-status probe while the gate holds.
 		rig.seed(["하나"], false);
-		const jobs = [
-			rig.seed([`하나 [check: command ["sleep", "5"]]`], true, "headless"),
-			rig.seed([`하나 [check: command ["sleep", "5"]]`], true, "headless"),
-			rig.seed([`하나 [check: command ["sleep", "5"]]`], true, "headless"),
-			rig.seed([`하나 [check: command ["sleep", "5"]]`], true, "headless"),
-			rig.seed([`하나 [check: command ["sleep", "5"]]`], true, "headless"),
-		];
-		// Sweep 1 queues all five jobs (serial, ~5s apart); the gate is off so it completes at once.
+		const jobs = Array.from({ length: 5 }, () => rig.seed([`하나 [check: command ["sleep", "2"]]`], true, "headless"));
+		// Sweep 1 queues all five jobs (serial, ~2s apart); the gate is off so it completes at once.
 		await rig.daemon.sweepTasks();
 		expect(rig.sweepDone()).toBe(1);
 		rig.setGate(true);

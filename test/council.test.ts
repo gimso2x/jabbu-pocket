@@ -87,6 +87,38 @@ describe("runCouncil", () => {
 		expect(synth).not.toContain("### C");
 	});
 
+	test("a failed answer retries once on its fallback model, which then takes the model's place", async () => {
+		const { call, calls } = fakeCall({ "b/two": "429 usage limit" });
+		const outcome = await runCouncil({
+			config: { models: MODELS, fallbacks: { "b/two": "z/spare" } },
+			question: "Q?",
+			call,
+		});
+		expect(outcome.ok).toBe(true);
+		expect(calls.filter((c) => c.stage === "answer").map((c) => c.model)).toEqual([...MODELS, "z/spare"]);
+		expect(calls.filter((c) => c.stage === "critique").map((c) => c.model)).toEqual(["a/one", "z/spare", "c/three"]);
+		expect(outcome.text).toContain("• z/spare(B) [b/two 실패(429 usage limit)로 대체]: answer from z-spare");
+		expect(outcome.report).toContain("## z/spare (B) — b/two 실패(429 usage limit)로 대체");
+	});
+
+	test("a timed-out model or one without a fallback is not retried; a failed fallback is marked", async () => {
+		const timed = fakeCall({ "b/two": "timeout" });
+		await runCouncil({
+			config: { models: MODELS, fallbacks: { "b/two": "z/spare" } },
+			question: "Q?",
+			call: timed.call,
+		});
+		expect(timed.calls.some((c) => c.model === "z/spare")).toBe(false);
+		const both = fakeCall({ "b/two": "429", "z/spare": "down" });
+		const outcome = await runCouncil({
+			config: { models: MODELS, fallbacks: { "b/two": "z/spare" } },
+			question: "Q?",
+			call: both.call,
+		});
+		expect(both.calls.filter((c) => c.model === "z/spare").map((c) => c.stage)).toEqual(["answer"]);
+		expect(outcome.text).toContain("• z/spare [b/two 실패(429)로 대체]: ⚠ 실패(down) — 제외");
+	});
+
 	test("a failed critique is marked but does not stop the synthesis", async () => {
 		const { call } = fakeCall({ "c/three:critique": "boom" });
 		const outcome = await runCouncil({ config: { models: MODELS }, question: "Q?", call });
@@ -312,6 +344,10 @@ describe("council config and command", () => {
 		expect(
 			councilOf(path, { models: ["a/x", "b/y", "c/z", "d/w"], synthModel: "c/z", critiqueRounds: 0, timeoutSec: 120 }),
 		).toEqual({ models: ["a/x", "b/y", "c/z", "d/w"], synthModel: "c/z", critiqueRounds: 0, timeoutSec: 120 });
+		expect(councilOf(path, { models: ["a/x", "b/y"], fallbacks: { "b/y": "c/z" } })).toEqual({
+			models: ["a/x", "b/y"],
+			fallbacks: { "b/y": "c/z" },
+		});
 	});
 
 	test.each([
@@ -323,6 +359,10 @@ describe("council config and command", () => {
 		["council.synthModel", { models: ["a/x", "b/y"], synthModel: "bad model" }],
 		["council.critiqueRounds", { models: ["a/x", "b/y"], critiqueRounds: 2 }],
 		["council.timeoutSec", { models: ["a/x", "b/y"], timeoutSec: 0 }],
+		["council.fallbacks", { models: ["a/x", "b/y"], fallbacks: { "c/z": "d/w" } }],
+		["council.fallbacks", { models: ["a/x", "b/y"], fallbacks: { "b/y": "a/x" } }],
+		["council.fallbacks", { models: ["a/x", "b/y"], fallbacks: { "b/y": "bad model" } }],
+		["council.fallbacks", { models: ["a/x", "b/y"], fallbacks: ["c/z"] }],
 		["council.extra", { models: ["a/x", "b/y"], extra: 1 }],
 		["council", "a/x"],
 	])("rejects %s", (field, value) => {

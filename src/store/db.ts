@@ -47,9 +47,6 @@ import {
 	type HerdrPromptInput,
 	type InboundRow,
 	type InboundSql,
-	type LaneBoardCursor,
-	type LaneBoardPost,
-	type LaneBoardPostSql,
 	type LaneReservationSql,
 	type LaneSql,
 	type OriginRow,
@@ -58,7 +55,6 @@ import {
 	toDelivery,
 	toInbound,
 	toLane,
-	toLaneBoardPost,
 	toLaneReservation,
 	toOrigin,
 	toWikiTurn,
@@ -66,9 +62,12 @@ import {
 	type WikiTurnRow,
 	type WikiTurnSql,
 } from "./db-rows";
-import { LANE_BOARD_TEXT_MAX, PEER_CALL_KEEP_MS, SCHEMA } from "./db-schema";
+import { PEER_CALL_KEEP_MS, SCHEMA } from "./db-schema";
 import { deliveryClaimWhere, hasEarlierPendingDelivery } from "./delivery-claim";
+import { FollowupLedger } from "./followups";
+import { inboundIdentity } from "./inbound-identity";
 import { countIncident, incidentSignature, resolveIncidents } from "./incidents";
+import { LaneBoardStore } from "./lane-board";
 import { laneDurationSamples, TURN_SAMPLE_LIMIT, TURN_SAMPLE_WINDOW_MS } from "./lane-duration";
 import { checkSchemaVersion, stampSchemaVersion } from "./schema-version";
 import {
@@ -201,14 +200,6 @@ export interface InboundConflict {
 	newLength: number;
 }
 
-/** Signature parameters of an attachment URL (Discord CDN `ex`·`is`·`hm`) change on every delivery of the same file. */
-const SIGNED_URL_PARAM = /([?&](?:ex|is|hm)=)[^&\s"'<>)\]]*/g;
-
-/** A message id's text without attachment URL signatures or quote fence ids (random per `normalizeInbound` wrap). */
-function inboundIdentity(text: string): string {
-	return text.replace(SIGNED_URL_PARAM, "$1").replace(/^(<<<(?:end-)?quoted-)[0-9a-f]+>>>$/gm, "$1>>>");
-}
-
 /** Where owner notices go when nothing else names a conversation (`Store.ownerHome()`). */
 interface OwnerHome {
 	platform: ChatPlatform;
@@ -239,6 +230,10 @@ export class Store {
 	/** [TASK] registry; shares this connection. */
 	readonly tasks: TaskLedger;
 	readonly web: WebMessageStore;
+	/** Lane board posts and per-reader cursors; shares this connection. */
+	readonly laneBoard: LaneBoardStore;
+	/** Armed background follow-ups (a thread with an open one shows `[waiting]`); shares this connection. */
+	readonly followups: FollowupLedger;
 	readonly deliveryConflicts: DeliveryConflictTracker;
 	private logChannels: LogChannels = {};
 	private alertChannels: LogChannels = {};
@@ -300,6 +295,8 @@ export class Store {
 		});
 		this.tasks = new TaskLedger(this.db, { clock: options.clock, timezone: options.timezone });
 		this.web = new WebMessageStore(this.db, options.clock, options.redact);
+		this.laneBoard = new LaneBoardStore(this.db, options.clock, options.redact);
+		this.followups = new FollowupLedger(this.db);
 		this.deliveryConflicts = new DeliveryConflictTracker(this.db, this.hooks.onDeliveryConflict);
 		stampSchemaVersion(this.db);
 		this.recoveredInflight = this.recoverInflight();
@@ -489,14 +486,6 @@ export class Store {
 				mirrorRef: row.mirror_ref,
 			}));
 		})();
-	}
-
-	/** Answered owner turns on one origin (the skill-review cadence counts these). */
-	countAnswered(originKey: string): number {
-		const row = this.db
-			.query("SELECT COUNT(*) AS n FROM inbound WHERE origin_key = ? AND state = 'answered'")
-			.get(originKey) as { n: number } | null;
-		return row?.n ?? 0;
 	}
 
 	/** Origin keys of one chat platform (`<platform>/dm/<id>`, `<platform>/ch/<id>[/t/<id>]`) — backfill targets. */
@@ -1400,7 +1389,7 @@ export class Store {
 		}
 	}
 
-	// ---- daily cost ledger (`costCap`, src/ops/cost-cap.ts) ----
+	// ---- daily cost ledger (`costCap`, src/turn/cost-cap.ts) ----
 
 	/** Adds one finished turn's priced cost to the day's row of its origin (`day` keyed in the bot's zone). */
 	addDailyUsage(input: DailyUsageInput): void {
@@ -1948,84 +1937,6 @@ export class Store {
 			);
 			return true;
 		})();
-	}
-
-	// ---- lane board (lane and owner-conversation posts) ----
-
-	/**
-	 * Stores one lane board post. The text is redacted first and cut to {@link LANE_BOARD_TEXT_MAX} after: cut first, a
-	 * secret split at the limit would no longer match its shape and its head would stay.
-	 */
-	addLaneBoardPost(input: {
-		channel: string;
-		authorOrigin: string;
-		authorLabel: string;
-		text: string;
-		replyTo?: number | undefined;
-	}): LaneBoardPost {
-		const text = cutCodePointSafe(this.redact(input.text), LANE_BOARD_TEXT_MAX);
-		const row = this.db
-			.query(
-				"INSERT INTO board_posts (channel, author_origin, author_label, text, reply_to, created_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING *",
-			)
-			.get(
-				input.channel,
-				input.authorOrigin,
-				input.authorLabel,
-				text,
-				input.replyTo ?? null,
-				this.clock.now(),
-			) as LaneBoardPostSql;
-		return toLaneBoardPost(row);
-	}
-
-	getLaneBoardPost(id: number): LaneBoardPost | undefined {
-		return this.#row("SELECT * FROM board_posts WHERE id = ?", toLaneBoardPost, id);
-	}
-
-	/** Posts of `channel` after id `after`, oldest first, at most `limit`; `excludeAuthor`'s own posts left out. */
-	listLaneBoardPosts(channel: string, after: number, limit: number, excludeAuthor?: string): LaneBoardPost[] {
-		const rows = this.db
-			.query(
-				"SELECT * FROM board_posts WHERE channel = ?1 AND id > ?2 AND (?3 IS NULL OR author_origin != ?3) ORDER BY id LIMIT ?4",
-			)
-			.all(channel, after, excludeAuthor ?? null, limit) as LaneBoardPostSql[];
-		return rows.map(toLaneBoardPost);
-	}
-
-	/** How many posts of `channel` after id `after` others than `excludeAuthor` wrote, and the newest id among them. */
-	countLaneBoardPosts(channel: string, after: number, excludeAuthor: string): { count: number; maxId: number } {
-		const row = this.db
-			.query(
-				"SELECT COUNT(*) AS n, COALESCE(MAX(id), 0) AS max_id FROM board_posts WHERE channel = ? AND id > ? AND author_origin != ?",
-			)
-			.get(channel, after, excludeAuthor) as { n: number; max_id: number };
-		return { count: row.n, maxId: row.max_id };
-	}
-
-	laneBoardCursor(originKey: string, channel: string): LaneBoardCursor {
-		const row = this.db
-			.query("SELECT last_read, last_noticed FROM board_reads WHERE origin_key = ? AND channel = ?")
-			.get(originKey, channel) as { last_read: number; last_noticed: number } | null;
-		return { lastRead: row?.last_read ?? 0, lastNoticed: row?.last_noticed ?? 0 };
-	}
-
-	/** Moves `originKey`'s read cursor of `channel` up to `id` (never back). */
-	markLaneBoardRead(originKey: string, channel: string, id: number): void {
-		this.db
-			.query(
-				"INSERT INTO board_reads (origin_key, channel, last_read) VALUES (?, ?, ?) ON CONFLICT (origin_key, channel) DO UPDATE SET last_read = MAX(last_read, excluded.last_read)",
-			)
-			.run(originKey, channel, id);
-	}
-
-	/** Moves `originKey`'s announced cursor of `channel` up to `id` (never back). */
-	markLaneBoardNoticed(originKey: string, channel: string, id: number): void {
-		this.db
-			.query(
-				"INSERT INTO board_reads (origin_key, channel, last_noticed) VALUES (?, ?, ?) ON CONFLICT (origin_key, channel) DO UPDATE SET last_noticed = MAX(last_noticed, excluded.last_noticed)",
-			)
-			.run(originKey, channel, id);
 	}
 
 	// ---- lanes (work lane registry) ----

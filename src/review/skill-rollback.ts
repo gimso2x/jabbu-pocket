@@ -1,6 +1,6 @@
 import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { writeExclusiveNoFollow, writeFileAtomic } from "../ops/atomic-write";
+import { writeExclusiveNoFollow, writeFileAtomic } from "../atomic-write";
 import { assertSafeSkillPath, stageTempPath, withSkillLock } from "./skill-io";
 
 /** Revisions of one skill live at `<skills>/<name>/revisions/<install-time>.md` — so no skill may be named `revisions`, or the lock scan (which skips that directory) could never see it. */

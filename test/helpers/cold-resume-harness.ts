@@ -7,23 +7,14 @@ import type { InboundRecord } from "../../src/core/types";
 import { createLogger } from "../../src/log";
 import type { OmpEvent, OmpTurnUsage } from "../../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../../src/omp/fake-driver";
-import { recordSpawnPrompt } from "../../src/ops/cache-miss-cause";
 import { redact } from "../../src/redact";
 import type { Store } from "../../src/store/db";
+import { recordSpawnPrompt } from "../../src/turn/cache-miss-cause";
+import { FakeClock } from "./fake-clock";
 
 export const MIN = 60_000;
 export const ORIGIN = "discord/dm/200000000000000001";
 export const MODEL = "claude-opus-5-5";
-
-export class FakeClock {
-	t = 1_000_000_000;
-	now(): number {
-		return this.t;
-	}
-	advance(ms: number): void {
-		this.t += ms;
-	}
-}
 
 /** omp's `message_end` of an assistant call with its usage. */
 export const usageEvent = (cacheRead: number, cacheWrite: number, model = MODEL): OmpEvent => ({
@@ -55,7 +46,7 @@ export interface RouterKnobs {
  */
 export class ColdResumeHarness {
 	readonly dir = mkdtempSync(join(tmpdir(), "jabbu-cold-resume-"));
-	readonly clock = new FakeClock();
+	readonly clock = new FakeClock(1_000_000_000);
 	readonly store: Store = openBotStore(join(this.dir, "jabbu.db"), this.clock, "Asia/Seoul");
 	readonly sessionsRoot = join(this.dir, "sessions");
 	readonly sessionStore = new FakeSessionStore();

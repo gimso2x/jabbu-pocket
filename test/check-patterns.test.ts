@@ -54,7 +54,7 @@ describe("check-patterns 규칙", () => {
 
 	test("손으로 짠 tmp+rename은 잡고 헬퍼 파일·atomic-ok 표지·무관한 rename은 건너뛴다", () => {
 		const counts = scan({
-			"src/ops/atomic-write.ts": "renameSync(tmp, path);\n",
+			"src/atomic-write.ts": "renameSync(tmp, path);\n",
 			"src/a.ts": [
 				"renameSync(tmp, target);",
 				'renameSync(file + ".tmp-1", file);',
@@ -97,5 +97,34 @@ describe("check-patterns 기준선 래칫", () => {
 
 	test("--update는 새로 생긴 위반을 기준선에 넣지 않는다", () => {
 		expect(lowerPatternBaseline({ "src/new.ts": { "empty-catch": 1 } }, {})).toEqual({});
+	});
+});
+
+describe("check-patterns wallclock-deadline (I23)", () => {
+	test("단조 시계 파일의 Date.now()·인자 없는 new Date()를 잡는다", () => {
+		const counts = scan({
+			"src/daemon/ipc-pump.ts": "const a = Date.now() + 5;\nconst b = new Date();\nconst c = new Date(0);\n",
+		});
+		expect(counts["src/daemon/ipc-pump.ts"]).toEqual({ "wallclock-deadline": 2 });
+	});
+
+	test("wallclock-ok 표지는 같은 줄이나 바로 앞 줄에서만 허용한다", () => {
+		const counts = scan({
+			"src/daemon/ipc-pump.ts": [
+				"const a = Date.now(); // wallclock-ok: 로그 시각",
+				"// wallclock-ok: 달력",
+				"const b = Date.now();",
+				"// wallclock-ok:",
+				"const c = Date.now();",
+				"// wallclock-ok: 너무 멀다",
+				"",
+				"const d = Date.now();",
+			].join("\n"),
+		});
+		expect(counts["src/daemon/ipc-pump.ts"]).toEqual({ "wallclock-deadline": 2 });
+	});
+
+	test("목록 밖 파일은 걸리지 않는다", () => {
+		expect(scan({ "src/other.ts": "const a = Date.now();\n" })).toEqual({});
 	});
 });

@@ -1,0 +1,78 @@
+import { TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
+import { parseChatOrigin } from "../core/origin-key";
+import { redact } from "../redact";
+import type { FollowupCloseReason } from "../store/followups";
+import type { DaemonContext } from "./daemon-context";
+import { settleThreads } from "./daemon-notify";
+
+/** Default and upper bound of `followup arm --ttl-min`. */
+const DEFAULT_TTL_MIN = 360;
+const MAX_TTL_MIN = 10_080;
+const LABEL_MAX = 80;
+
+/**
+ * IPC `followup_arm`: an open row for a detached job in a server thread (a DM or a top-level post has no thread whose
+ * title could wait). `origin` is the channel origin and `thread` the thread's message id, as `inject` takes them.
+ */
+function arm(ctx: DaemonContext, request: Record<string, unknown>): unknown {
+	const store = ctx.store;
+	if (store === undefined) return { ok: false, error: "daemon not started" };
+	const { origin, thread, label, ttlMin } = request;
+	if (typeof origin !== "string" || typeof label !== "string" || (thread !== undefined && typeof thread !== "string"))
+		return { ok: false, error: "followup_arm needs origin and label strings (thread optional)" };
+	const ref = parseChatOrigin(origin);
+	if (ref?.platform !== "discord" || ref.threadId !== undefined)
+		return { ok: false, error: `followup arm origin must be discord/ch/<id>: ${origin}` };
+	if (ref.kind === "dm") return { ok: false, error: "followup arm needs a server thread: a DM has none" };
+	if (thread === undefined || thread === TOP_LEVEL_TS)
+		return { ok: false, error: "followup arm needs --thread: a top-level message has no thread to mark" };
+	if (!/^\d{17,20}$/.test(thread)) return { ok: false, error: `followup arm thread is not a message id: ${thread}` };
+	if (!ctx.adapters.has(ref.platform)) return { ok: false, error: `${ref.platform} is not configured` };
+	const text = redact(label.replace(/\s+/g, " ").trim()).slice(0, LABEL_MAX);
+	if (text === "") return { ok: false, error: "followup arm needs a non-empty label" };
+	const minutes = ttlMin === undefined ? DEFAULT_TTL_MIN : ttlMin;
+	if (typeof minutes !== "number" || !Number.isInteger(minutes) || minutes < 1 || minutes > MAX_TTL_MIN)
+		return { ok: false, error: `followup arm ttl is 1..${MAX_TTL_MIN} minutes` };
+	const id = store.followups.arm({
+		origin,
+		threadRef: threadRefOf(ref.conversationId, thread),
+		label: text,
+		now: ctx.clock.now(),
+		ttlMs: minutes * 60_000,
+	});
+	ctx.log.info("followup_armed", { id, origin, thread });
+	return { ok: true, id };
+}
+
+async function disarm(ctx: DaemonContext, request: Record<string, unknown>): Promise<unknown> {
+	const id = request.id;
+	if (ctx.store === undefined) return { ok: false, error: "daemon not started" };
+	if (typeof id !== "number" || !Number.isInteger(id)) return { ok: false, error: "followup_disarm needs an id" };
+	const row = ctx.store.followups.close(id, "disarmed", ctx.clock.now());
+	if (row === undefined) return { ok: false, error: `followup ${id} is not open` };
+	await settleThreads(ctx, [row.threadRef]);
+	return { ok: true };
+}
+
+/** The `followup_*` IPC ops; `undefined` for any other op. */
+export function followupIpc(ctx: DaemonContext, request: Record<string, unknown>): Promise<unknown> | undefined {
+	if (request.op === "followup_arm") return Promise.resolve(arm(ctx, request));
+	if (request.op === "followup_disarm") return disarm(ctx, request);
+	return undefined;
+}
+
+/**
+ * `inject --followup-id`: the owner message is in the ledger, so the row it answers closes (a turn opened now may arm
+ * again). A turn that already finished before the close left `[waiting]`; settling moves only that word on.
+ */
+export async function closeFollowupOnIngest(ctx: DaemonContext, id: number | undefined): Promise<void> {
+	if (id === undefined) return;
+	const row = ctx.store?.followups.close(id, "injected", ctx.clock.now());
+	if (row !== undefined) await settleThreads(ctx, [row.threadRef]);
+}
+
+/** `/new` and `!stop` end the thread's waiting: every open row of it closes. */
+export function closeThreadFollowups(ctx: DaemonContext, threadRef: string, reason: FollowupCloseReason): void {
+	const rows = ctx.store?.followups.closeThread(threadRef, reason, ctx.clock.now()) ?? [];
+	if (rows.length > 0) void settleThreads(ctx, [threadRef]);
+}

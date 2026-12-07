@@ -1,6 +1,6 @@
 import type { OmpFinal } from "../omp/driver";
-import { createSubAgentCostCache } from "../ops/cost-cap";
 import type { InboundRow } from "../store/db-rows";
+import { createSubAgentCostCache } from "../turn/cost-cap";
 import { LiveTurn } from "./live-turn";
 import { turnPeerOf } from "./mailbox-notices";
 import type { ActiveTurn, MailboxDeps, TurnSettledInfo } from "./mailbox-types";

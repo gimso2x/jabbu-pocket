@@ -1,7 +1,5 @@
 import { readFileSync } from "node:fs";
 import { type DispatchHostConfig, type DispatchPoolConfig, trimTrailing } from "../config-dispatch-hosts";
-import type { DiskView, HostLoadReader } from "../ops/host-resources";
-import type { SessionCeilingGate } from "../ops/host-sessions";
 import {
 	DEFAULT_PROBE_TIMEOUT_MS,
 	DEFAULT_PROBE_TTL_MS,
@@ -17,6 +15,8 @@ import {
 	evaluateRemote,
 } from "../tasks/host-picker";
 import { isSshOmpHost } from "../tasks/ssh-omp-runtime";
+import type { DiskView, HostLoadReader } from "../turn/host-resources";
+import type { SessionCeilingGate } from "../turn/host-sessions";
 import {
 	dispatchEnv,
 	type OmpPrintOptions,

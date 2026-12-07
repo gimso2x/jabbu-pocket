@@ -2,8 +2,8 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { writeFileAtomic } from "../atomic-write";
 import type { JabbuConfig } from "../config";
-import { writeFileAtomic } from "../ops/atomic-write";
 import { redact } from "../redact";
 
 /**

@@ -6,13 +6,13 @@ import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { differingSession } from "../omp/agy-quota";
 import { OmpDriverError, type OmpFinal, type OmpSessionDriver, type TodoPhase } from "../omp/driver";
 import { newestSessionFile } from "../omp/session-heal";
-import type { CacheMiss } from "../ops/cache-monitor";
-import type { SubAgentCostCache } from "../ops/cost-cap";
-import type { ProviderConcurrencyPort } from "../ops/provider-concurrency";
-import type { GitRunner } from "../ops/turn-heads";
 import type { Store } from "../store/db";
 import type { InboundRow, OriginRow } from "../store/db-rows";
 import type { TypicalDuration } from "../store/turn-duration";
+import type { CacheMiss } from "../turn/cache-monitor";
+import type { SubAgentCostCache } from "../turn/cost-cap";
+import type { ProviderConcurrencyPort } from "../turn/provider-concurrency";
+import type { GitRunner } from "../turn/turn-heads";
 import { PROVIDER_LIMIT } from "./failure-kind";
 import type { LiveTurn } from "./live-turn";
 import type { TurnPeer } from "./mailbox-notices";
@@ -63,7 +63,7 @@ export interface ProviderLimitInfo {
 	errorMessage: string;
 }
 
-/** A large prompt cache miss of a conversation turn (`src/ops/cache-monitor.ts`). */
+/** A large prompt cache miss of a conversation turn (`src/turn/cache-monitor.ts`). */
 export interface CacheMissInfo extends CacheMiss {
 	originKey: string;
 	threadRef: string; // thread of the turn whose call missed
@@ -80,12 +80,15 @@ export interface ColdCacheInfo {
 	sessionBytes?: number; // a rotation forced by the session file's size (`SESSION_ROTATE_MAX_BYTES`)
 }
 
+export const AUTO_FOLLOWUP_PREFIX = "[자동 후속";
+export const AUTO_FOLLOWUP_MAX_CHARS = 1000; // longest `[자동 후속` inject text in UTF-16 units; over it is refused (D18)
+type AutonomousProbe = Pick<InboundRow, "peerUserId" | "platformMessageId" | "injected" | "textRef">;
 /**
  * Work the bot starts by itself, not at the owner's word: a peer bot's message, a monitor or [TASK] origin's row, a lane's
- * automatic instruction (`lane:<name>:<kind>:<seq>`). A frozen bot holds exactly these. A resume row
- * (`cut-<original id>`) is classed by its original id.
+ * automatic instruction (`lane:<name>:<kind>:<seq>`), an injected `[자동 후속` report (I18/D20). A frozen bot holds exactly
+ * these. A resume row (`cut-<original id>`) is classed by its original id (a cut `[자동 후속` turn's carries the prefix).
  */
-export function isAutonomousRow(originKey: string, row: Pick<InboundRow, "peerUserId" | "platformMessageId">): boolean {
+export function isAutonomousRow(originKey: string, row: AutonomousProbe): boolean {
 	const id = row.platformMessageId.startsWith(CONTINUE_ID_PREFIX)
 		? row.platformMessageId.slice(CONTINUE_ID_PREFIX.length)
 		: row.platformMessageId;
@@ -93,7 +96,8 @@ export function isAutonomousRow(originKey: string, row: Pick<InboundRow, "peerUs
 		row.peerUserId !== null ||
 		isTaskOrigin(originKey) ||
 		originKey.startsWith(MONITOR_ORIGIN_PREFIX) ||
-		id.startsWith("lane:")
+		id.startsWith("lane:") ||
+		(row.injected && row.textRef.trimStart().startsWith(AUTO_FOLLOWUP_PREFIX))
 	);
 }
 
@@ -184,7 +188,7 @@ export interface MailboxDeps {
 	hostTools?: () => boolean;
 	/**
 	 * Live `costCap` from config, read per assistant call: `turnUsd` steers a turn at the ceiling and stops it at
-	 * 3x. Absent, or a key absent, = that ceiling is off. `dailyUsd` is not read here (`src/ops/cost-cap.ts`).
+	 * 3x. Absent, or a key absent, = that ceiling is off. `dailyUsd` is not read here (`src/turn/cost-cap.ts`).
 	 */
 	costCap?: () => { turnUsd?: number; dailyUsd?: number } | undefined;
 	/** Live `turnTimeouts` from config (A-1): first-event stall and monitor first-event abort ceilings; absent = defaults. */

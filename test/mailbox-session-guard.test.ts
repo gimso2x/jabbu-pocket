@@ -22,14 +22,8 @@ import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../s
 import { RpcOmpDriver } from "../src/omp/rpc-driver";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
+import { FakeClock } from "./helpers/fake-clock";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
-
-class FakeClock {
-	t = 1_000_000;
-	now(): number {
-		return this.t;
-	}
-}
 
 class GuardTestDriver extends FakeOmpDriver {
 	openError: Error | undefined;

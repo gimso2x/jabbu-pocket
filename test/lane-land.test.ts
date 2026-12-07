@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DiscordChannelConfig, JabbuConfig } from "../src/config";
+import { AUTO_FOLLOWUP_MAX_CHARS } from "../src/core/mailbox-types";
 import { parseThreadRef } from "../src/core/normalize";
 import { Daemon } from "../src/daemon/daemon";
 import { DiscordCallError } from "../src/discord/transport";
@@ -2820,6 +2821,64 @@ describe("a not-done lane merged into the base branch outside the lane", () => {
 		h.close();
 	});
 
+	/** A PR squash merge of `ref` into the base branch checked out in `repo`: one new commit, no lane commit in it. */
+	const squashMerge = (repo: string, ref: string): void => {
+		git(repo, "merge", "-q", "--squash", ref);
+		git(repo, "commit", "-q", "-m", "squashed (#1)");
+	};
+
+	test("(S) the base merged into the branch after the claim, then the branch squash-merged: closed landed", async () => {
+		const { repo, base } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		const { lane, sha } = await notDoneLane(h, repo);
+		const worktree = lane.meta.worktree ?? "";
+		commitIn(repo, "c.txt");
+		git(worktree, "merge", "-q", "--no-edit", base);
+		commitIn(worktree, "d.txt");
+		squashMerge(repo, lane.meta.branch ?? "");
+		expect(git(repo, "cherry", base, sha)).toStartWith("+ ");
+		git(repo, "push", "-q", "origin", base);
+		git(repo, "fetch", "-q", "origin");
+		await tick(h);
+		expectLandedOutside(h, lane, sha);
+		expect(requireLane(h, lane.name).meta.land?.pushed).toBe(`origin/${base}`);
+		h.close();
+	});
+
+	test("(S) a merge-commit claim squash-merged, then the worktree and branch removed by hand: closed landed", async () => {
+		const { repo, base } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		const started = await h.manager.start({ title: "outside", cwd: repo, channel: CHANNEL, acceptance: [CHECK_A] });
+		await h.settle();
+		commitIn(started.cwd, "b.txt");
+		commitIn(repo, "c.txt");
+		// The claim is the merge of the base: `git cherry` skips merges, so only the squash probe can find it.
+		git(started.cwd, "merge", "-q", "--no-ff", "-m", "merge base", base);
+		const sha = headOf(started.cwd);
+		await h.manager.claimDone(started.originKey, { repo: started.cwd, commit: sha, summary: "b.txt" });
+		await h.settle();
+		const lane = requireLane(h, started.name);
+		expect(lane.status).toBe("not-done");
+		squashMerge(repo, lane.meta.branch ?? "");
+		rmSync(lane.meta.worktree ?? "", { recursive: true, force: true });
+		git(repo, "worktree", "prune");
+		git(repo, "branch", "-D", lane.meta.branch ?? "");
+		await tick(h);
+		expectLandedOutside(h, lane, sha);
+		h.close();
+	});
+
+	test("(S) only the claim squash-merged while the branch has a later commit: the lane stays", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir);
+		const { lane, sha } = await notDoneLane(h, repo);
+		commitIn(lane.meta.worktree ?? "", "d.txt");
+		squashMerge(repo, sha);
+		await tick(h);
+		expectUntouched(h, lane, "not-done");
+		h.close();
+	});
+
 	test("(A) fast-forward merge of the claim: the Outcome card is refreshed and the leftovers reach followups.jsonl", async () => {
 		const { repo } = repoWithOrigin();
 		const h = laneHarness(home.dir);
@@ -3305,5 +3364,68 @@ describe("land races: pause during the core rebase, auto-merge switched off (qa-
 			expect(git(repo, "branch", "--list", lane.meta.branch ?? "")).not.toBe("");
 			h.close();
 		});
+	});
+});
+
+describe("the conversation that started a lane hears how its landing ended", () => {
+	const PARENT_THREAD = "400000000000000001";
+	const PARENT = `discord/ch/${CHANNEL}/t/${PARENT_THREAD}`;
+
+	async function parentLane(h: LaneHarness, repo: string, parentOrigin?: string): Promise<LaneRow> {
+		const started = await h.manager.start({
+			title: "child",
+			cwd: repo,
+			channel: CHANNEL,
+			acceptance: [CHECK_A],
+			risk: "L2",
+			...(parentOrigin === undefined ? {} : { parentOrigin }),
+		});
+		await h.settle();
+		commitIn(started.cwd, "a.txt");
+		await h.manager.claimDone(started.originKey, { repo: started.cwd, commit: "HEAD", summary: "a.txt 추가" });
+		await h.settle();
+		return requireLane(h, started.name);
+	}
+
+	test("landed: one [자동 후속] row in the parent conversation's own thread; showing the result again adds none", async () => {
+		const { repo } = repoWithOrigin();
+		const h = laneHarness(home.dir, { land: realLander() });
+		const lane = await parentLane(h, repo, PARENT);
+		await h.manager.requestLand(lane.name, "owner");
+		await h.settle();
+		const rows = h.store.listInbound({ originKey: PARENT });
+		expect(rows.map((r) => r.platformMessageId)).toEqual([`lane:${lane.name}:parent:landed`]);
+		const row = rows[0];
+		expect(row?.threadRef).toBe(`${CHANNEL}:${PARENT_THREAD}`);
+		expect(row?.textRef.startsWith("[자동 후속] 레인")).toBe(true);
+		expect(row?.textRef).toContain("착지");
+		expect(row?.textRef.length).toBeLessThanOrEqual(AUTO_FOLLOWUP_MAX_CHARS);
+		await h.manager.requestLand(lane.name, "owner");
+		await h.settle();
+		expect(h.store.listInbound({ originKey: PARENT })).toHaveLength(1);
+		h.close();
+	});
+
+	test("discarded: the parent hears it too", async () => {
+		const { repo } = repoWithOrigin();
+		const h = laneHarness(home.dir, { land: realLander() });
+		const lane = await parentLane(h, repo, PARENT);
+		await h.manager.discard(lane.name);
+		await h.settle();
+		const rows = h.store.listInbound({ originKey: PARENT });
+		expect(rows.map((r) => r.platformMessageId)).toEqual([`lane:${lane.name}:parent:discarded`]);
+		expect(rows[0]?.textRef).toContain("폐기");
+		h.close();
+	});
+
+	test("a lane without a parent conversation sends nothing anywhere", async () => {
+		const { repo } = repoWithOrigin();
+		const h = laneHarness(home.dir, { land: realLander() });
+		const lane = await parentLane(h, repo);
+		await h.manager.requestLand(lane.name, "owner");
+		await h.settle();
+		expect(requireLane(h, lane.name).meta.land?.state).toBe("landed");
+		expect(h.store.listInbound().filter((r) => r.platformMessageId.includes(":parent:"))).toEqual([]);
+		h.close();
 	});
 });

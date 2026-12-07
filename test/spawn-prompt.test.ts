@@ -275,6 +275,24 @@ describe("static floors pinned with the owner docs while the cache is warm (AC-1
 	});
 });
 
+describe("a new thread's system prompt does not depend on the thread", () => {
+	const CHANNEL = "discord/ch/300000000000000001";
+	const THREAD_A = `${CHANNEL}/t/400000000000000001`;
+	const THREAD_B = `${CHANNEL}/t/400000000000000002`;
+	const forThread = (origin: string): string => spawn({ originKey: origin, sessionDir: sessionDir(1, origin) });
+
+	test("two thread origins of one channel get the same text byte for byte", () => {
+		expect(forThread(THREAD_A)).toBe(forThread(THREAD_B));
+	});
+
+	test("a thread origin's system prompt names no thread flag or thread id", () => {
+		const text = forThread(THREAD_A);
+		expect(text).not.toContain("--thread ");
+		expect(text).not.toContain("400000000000000001");
+		expect(text).toContain("[inject 대상]");
+	});
+});
+
 describe("dynamic lines are never pinned and always last (AC-2)", () => {
 	const PEERS = { peers: [{ name: "peer-bot", mention: "<@U999>" }] };
 
@@ -291,9 +309,7 @@ describe("dynamic lines are never pinned and always last (AC-2)", () => {
 		const tail = second.slice(prefix.length);
 		expect(tail.startsWith(FLOORS_DYNAMIC_HEADING)).toBe(true);
 		expect(tail).toContain("peer-bot = <@U999>");
-		expect(String(lastSpawnLog().floors_dynamic).split(",")).toEqual(
-			expect.arrayContaining(["peerTouched", "peers", "resume"]),
-		);
+		expect(String(lastSpawnLog().floors_dynamic).split(",")).toEqual(expect.arrayContaining(["peerTouched", "peers"]));
 		// The pinned unit never holds a dynamic line.
 		expect(prefix).not.toContain("peer-bot");
 		expect(prefix).not.toContain(FLOORS_DYNAMIC_HEADING);
@@ -305,7 +321,7 @@ describe("dynamic lines are never pinned and always last (AC-2)", () => {
 		expect(at).toBeGreaterThan(text.indexOf(PERSONA));
 		expect(at).toBeGreaterThan(text.indexOf("## 답변 형식 / Answer format"));
 		expect(text.slice(at)).toContain("jabbu_work_start");
-		expect(text.indexOf("[자동 후속]")).toBeGreaterThan(at);
+		expect(text.indexOf("[자동 후속]")).toBeLessThan(at);
 	});
 
 	test("the unpinned text with dynamic lines equals floorsSystemPrompt for the same inputs", () => {
@@ -422,8 +438,8 @@ describe("callers and hashes (AC-4)", () => {
 		const text = buildFloorsPrompt("/home/test/.jabbu/secrets", ORIGIN, false, false, true);
 		const at = text.indexOf(FLOORS_DYNAMIC_HEADING);
 		expect(at).toBeGreaterThan(text.indexOf("## 답변 형식 / Answer format"));
-		expect(text.slice(at)).toContain("[자동 후속]");
-		expect(text.slice(0, at)).not.toContain("[자동 후속]");
+		expect(text.slice(at)).not.toContain("[자동 후속]");
+		expect(text.slice(0, at)).toContain("[자동 후속]");
 		// No dynamic line, no dynamic block.
 		expect(buildFloorsPrompt("/s", "monitor/m1")).not.toContain(FLOORS_DYNAMIC_HEADING);
 	});
@@ -696,20 +712,20 @@ describe("owner docs survive a daemon restart (another key, same floors)", () =>
 	});
 });
 
-/** sha256 of every `floorsScenarios()` text (machine paths masked) as it was before `promptLanguage` existed: "both" must reproduce them byte for byte. */
+/** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread (and now arms a follow-up), so the hashes of the scenarios holding it changed three times (last: it names the thread it blocks and the per-step notify). */
 const BOTH_GOLDEN: Record<string, string> = {
 	noOrigin: "07a5b640617784439dcf3490c3795980c6bfaea0d7fcfaa41bc1fd9194db9c60",
-	dmAskable: "66cecd554758b3f26a454d55d17ec846a807824401e6d0d8cf77815f7493a07d",
-	dmForbidden: "ca343d26af9cf5d5d1d12f13ee988a30e6bb90c5887c7502046dec419977bf34",
-	dmNoHostTools: "ab3c1cb0384ceb4caac8eb235af6f2449c6874b8f793ffbdee8519f882264322",
-	dmNoZone: "c1eda600e2ae40588a86e4508748229188a4679db973879bd50ae7b11a4477f4",
-	threadPeerTouched: "d8a44116672159c953d7eb3e2ebffd32918722da4c3838dce66e58079ed9436c",
-	threadNoLane: "05f0e9dcd0de138d5f637b0e302f70f24d005a160bb7164d2dfa8dc27042a19d",
+	dmAskable: "4eb34b041a130a1f9811cfbd1b010371ec83881218ac2d57e48323ecf0915818",
+	dmForbidden: "97514674cc7e65cf3a1773e71cda1885f2a063cb9bf7e7e10cf862aa3563e7e2",
+	dmNoHostTools: "dee4f2207f8bf955eaa86163cb598d7ce5c8170a4ca360c4778875614ddbef31",
+	dmNoZone: "536bb89f544a766e65886c2187076c21328824527c480fd39fa27530bc9f48b9",
+	threadPeerTouched: "a36cf5c0327471a52cac0eecc9a8d066f71e43d14046b07b31fa77ed86ee0637",
+	threadNoLane: "935d373226a9dd4e967170e7995d608c94e95a68014628e8248157f72a8cc695",
 	lane: "acf5be0614677c0da7f19a3afe0ed87a40aafdd9db4ff3388a3aee92a4abd529",
 	monitor: "8a205dabfc76c0fd9019e8600485be66c7445b816e9a6192f4658a1fc2d2127c",
 	worker: "692d7b20bb37d99a5c31242f730fcfb7359d5254e2ed6dbf2d2984980492d89c",
 	peerNotice: "c24975ed954b24c98003d703a03d1ad8a4260a1681df3a3cedd5d5109d588563",
-	resume: "5eecf0454afc614588dac13b9836ebdea21bb3c70555393a081b6e0a915d0247",
+	resume: "a83de656b4675d4f7c73e503eb82a30db701e7f1469304e7b76cbd32f40c2190",
 };
 
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");

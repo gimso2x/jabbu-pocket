@@ -5,10 +5,10 @@ import { CouncilService } from "../dispatch/council-run";
 import type { ProcessRunner } from "../dispatch/omp";
 import { runOmpPrintJson } from "../dispatch/omp-json";
 import { REVIEW_OVERLAY_YAML, REVIEW_TOOLS } from "../lanes/review";
-import { ledgerDay } from "../ops/cost-cap";
 import { frozenMessage } from "../ops/freeze";
-import { usd } from "../ops/turn-cap";
 import { headlessFloorsPrompt } from "../safety/prompt";
+import { ledgerDay } from "../turn/cost-cap";
+import { usd } from "../turn/turn-cap";
 import { type DaemonContext, startedStore } from "./daemon-context";
 
 const COUNCIL_OUTPUT_MAX = 24_000;

@@ -5,9 +5,9 @@
 import { isTaskOrigin } from "../lanes/status";
 import type { Logger } from "../log";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
-import { LEDGER_RETENTION_DAYS } from "../ops/gc-ledger";
 import { redact } from "../redact";
 import type { Store } from "../store/db";
+import { LEDGER_RETENTION_DAYS } from "../turn/gc-ledger";
 
 /** The store slice the uncertain notice needs (kept narrow so tests stub it cheaply). */
 export type UncertainNoticeStore = Pick<Store, "markUncertain" | "recordAnswer">;

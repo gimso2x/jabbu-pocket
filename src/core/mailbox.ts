@@ -14,7 +14,13 @@ import {
 } from "../omp/driver";
 import { TAIL_WAIT_END_EVENT, TAIL_WAIT_START_EVENT } from "../omp/rpc-driver";
 import { type HealedSessionModel, healSessionModelFile, newestSessionFile } from "../omp/session-heal";
-import { childRestartCause, type SpawnSnapshot, spawnSnapshot } from "../ops/cache-miss-cause";
+import { byteLength, redact } from "../redact";
+import { injectTargetBlocks } from "../safety/inject-target";
+import { injectionWarning, scanForInjection } from "../safety/injection";
+import { peerTouchedTurnNotice } from "../safety/prompt";
+import type { InboundRow } from "../store/db-rows";
+import { typicalTurnDuration } from "../store/turn-duration";
+import { childRestartCause, type SpawnSnapshot, spawnSnapshot } from "../turn/cache-miss-cause";
 import {
 	CACHE_MISS_NOTIFY_MS,
 	CACHE_MISS_NOTIFY_TOKENS,
@@ -22,14 +28,9 @@ import {
 	type CacheCall,
 	CacheMonitor,
 	cacheCallOf,
-} from "../ops/cache-monitor";
-import { COST_CAP_STOP_PREFIX, messageCost } from "../ops/turn-cap";
-import { captureHeads, changedHeadRows, dropTurnHeads, saveTurnHeads } from "../ops/turn-heads";
-import { byteLength, redact } from "../redact";
-import { injectionWarning, scanForInjection } from "../safety/injection";
-import { peerTouchedTurnNotice } from "../safety/prompt";
-import type { InboundRow } from "../store/db-rows";
-import { typicalTurnDuration } from "../store/turn-duration";
+} from "../turn/cache-monitor";
+import { COST_CAP_STOP_PREFIX, messageCost } from "../turn/turn-cap";
+import { captureHeads, changedHeadRows, dropTurnHeads, saveTurnHeads } from "../turn/turn-heads";
 import { classifyFailure } from "./failure-kind";
 import { type IdleKeepDeps, IdleKeeper, type IdleSweepContext } from "./idle-keep";
 import { newActiveTurn, turnSettledInfo } from "./mailbox-active-turn";
@@ -945,10 +946,7 @@ export class OriginMailbox {
 				row.peerUserId === null &&
 				(turn.pendingAnswer !== undefined ||
 					(turn.lastInterimDeliveredAt !== undefined && row.createdAt < turn.lastInterimDeliveredAt));
-			const blocks = [
-				...(beforeAnswerSeen ? [STEER_BEFORE_ANSWER_SEEN_NOTE] : []),
-				...(context === null ? [] : [context]),
-			];
+			const blocks = injectTargetBlocks(originKey, text, beforeAnswerSeen && STEER_BEFORE_ANSWER_SEEN_NOTE, context);
 			// Busy: steer ONLY while a turn runs (real omp starts a run when steered while idle). Each await below may see
 			// the turn end: a turn already settled is re-dispatched like above; a final that arrived but still waits on
 			// the actor's chain leaves the row pending for the drain that `#onFinal` runs.
@@ -1217,7 +1215,8 @@ export class OriginMailbox {
 		// Read, not spent, here: `#openTurn` spends them only after `driver.prompt()` resolves, so a failed prompt's retry still carries them.
 		const rotated = this.#rotatedSession;
 		const coldResume = this.#coldResume;
-		const blocks: string[] = peerNotice ? [peerTouchedTurnNotice(originKey, this.#deps.promptLanguage)] : [];
+		const peerBlock = peerNotice && peerTouchedTurnNotice(originKey, this.#deps.promptLanguage);
+		const blocks = injectTargetBlocks(originKey, text, peerBlock);
 		// The rotation block already holds the thread head the fresh-session block would give.
 		const context = coldResume
 			? coldResumeContextBlock(this.#deps, row, coldResume)
@@ -1523,10 +1522,10 @@ export class OriginMailbox {
 				// The owner's `!stop`: its answer (the `stop:` op) is the one message — no notice, no failure count.
 				log.info("owner_stop_settled", { origin: originKey, opRef: turn.opRef });
 			} else if (final.error === "lane_paused") {
-				// The owner's own hold, not a failure: no notice, no failure count — one short line in the thread.
+				// A hold (the owner's, or the code's after an unanswered integrity card), not a failure: no notice, no failure count — one short line in the thread.
 				store.recordAnswer({
 					...base,
-					parts: ["⏸ 이 턴은 오너 멈춤 요청으로 멈췄습니다(레인 일시정지). 재개는 오너만 합니다."],
+					parts: ["⏸ 이 턴은 일시정지로 멈췄습니다. 재개는 오너만 합니다."],
 				});
 			} else {
 				if (turn.pendingAnswer !== undefined) this.#recordInterim(turn, turn.pendingAnswer);

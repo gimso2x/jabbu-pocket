@@ -136,7 +136,7 @@ describe("daemon: channel roots are isolated sessions", () => {
 					store: sessions,
 					holdTurns: hold(origin),
 					respond: (text, steers) =>
-						`ECHO ${[requestOf(`prompt:${text}`).slice("prompt:".length), ...steers].join(" | ")}`,
+						`ECHO ${[requestOf(`prompt:${text}`), ...steers.map((steer) => requestOf(`steer:${steer}`))].map((call) => call.slice(call.indexOf(":") + 1)).join(" | ")}`,
 				});
 				drivers.set(origin, driver);
 				return driver;
@@ -155,7 +155,9 @@ describe("daemon: channel roots are isolated sessions", () => {
 	/** A prompt reads as its request: the place block a Discord thread's new turn gets in front is not under test here. */
 	const requestOf = (call: string): string => {
 		const at = call.indexOf(`${CURRENT_REQUEST_MARKER}\n`);
-		return at < 0 ? call : `prompt:${call.slice(at + CURRENT_REQUEST_MARKER.length + 1)}`;
+		return at < 0
+			? call
+			: `${call.slice(0, call.indexOf(":") + 1)}${call.slice(at + CURRENT_REQUEST_MARKER.length + 1)}`;
 	};
 	const promptCalls = (origin: string) =>
 		driverOf(origin)

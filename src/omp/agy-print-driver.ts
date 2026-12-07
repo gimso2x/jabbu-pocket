@@ -1,8 +1,8 @@
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import { treeSignaller } from "../core/terminate-tree";
-import { PRIVATE_DURABLE, writeFileAtomic } from "../ops/atomic-write";
 import { oversizedLineBytes, resolveAgyExecutable, watchChildExit } from "./agy-acp-client";
 import { num, str } from "./agy-acp-wire";
 import { AgyEntryLog } from "./agy-entries";

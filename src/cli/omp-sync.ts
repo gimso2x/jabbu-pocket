@@ -16,7 +16,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
-import { PRIVATE_DURABLE, writeFileAtomic } from "../ops/atomic-write";
+import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import { readStampFields } from "../ops/stamp";
 import { withSkillLock } from "../review/skill-io";
 import { backupSkillRevision, SKILL_REVISIONS_DIR } from "../review/skills";

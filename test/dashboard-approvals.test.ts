@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { renderItemDetail } from "../src/dashboard/detail";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { startDashboardServer } from "../src/dashboard/server";
-import { type ApprovalInfo, buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
+import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
+import type { ApprovalInfo } from "../src/dashboard/snapshot-approvals";
 import { openStore } from "../src/store/db";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 

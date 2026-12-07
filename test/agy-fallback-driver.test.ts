@@ -17,6 +17,7 @@ import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../s
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import { makeHome } from "./helpers/bot-home";
+import { FakeClock } from "./helpers/fake-clock";
 
 const ORIGIN = "discord/dm/200000000000000001";
 const MODEL = "example/model";
@@ -24,13 +25,6 @@ const FOOTER = `${AGY_FALLBACK_FOOTER_HEAD} ${MODEL}으로 답함`;
 const ROTATION = `${ROTATION_CONTEXT_HEADER}\n- 이전 질문: TEST-earlier question`;
 const FALLBACK_BODY = "FALLBACK-BODY";
 const NEXT_MESSAGE_NOTE = "다음 메시지부터";
-
-class FakeClock {
-	t = 1_000_000;
-	now(): number {
-		return this.t;
-	}
-}
 
 /**
  * The inner agy driver: while `blocked`, start/openSession/prompt throw the all-exhausted error like the real driver

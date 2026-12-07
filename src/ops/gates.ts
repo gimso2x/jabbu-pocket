@@ -10,14 +10,14 @@ import { nextFireOf, toMonitor } from "../monitors/ledger";
 import { checkOmpRuntimeSync } from "../omp/runtime-check";
 import { formatLedgerErrorDetail } from "../store/sqlite-error";
 import { localDay } from "../time";
+import { type HostLoadReader, hostPressure, type StatfsReader } from "../turn/host-resources";
+import { DEFAULT_HOST_SESSION_CEILING } from "../turn/host-sessions";
 import { APPLY_LOCK_FILE, parseApplyLock } from "./apply-lock";
 import { readStamp } from "./backup";
 import { defaultDiskPaths, diskGate, openLaneRepos } from "./disk-gate";
 import { readFreeze, readUnfrozenAt } from "./freeze";
 import { type HeartbeatObserver, sweepStalledGate } from "./heartbeat-clock";
 import { HERDR_HEALTH_STALE_MS, HERDR_UNREACHABLE_AFTER, readHerdrHealth } from "./herdr-health";
-import { type HostLoadReader, hostPressure, type StatfsReader } from "./host-resources";
-import { DEFAULT_HOST_SESSION_CEILING } from "./host-sessions";
 import { OFFSITE_STAMP_FILE } from "./offsite";
 import { readRegularText } from "./stamp";
 
@@ -227,7 +227,7 @@ function scalar(db: Database, sql: string): number {
 	return row == null ? 0 : Number(Object.values(row)[0] ?? 0);
 }
 
-/** Today's `usage_daily` total (`src/ops/cost-cap.ts` keys it by the bot zone's day). */
+/** Today's `usage_daily` total (`src/turn/cost-cap.ts` keys it by the bot zone's day). */
 function dailySpend(db: Database, day: string): number {
 	const row = db.query("SELECT COALESCE(SUM(cost), 0) AS cost FROM usage_daily WHERE day = ?").get(day) as {
 		cost: number;
@@ -452,29 +452,28 @@ export function collectGates(options: GatesOptions): Gate[] {
 					? " AND origin_key NOT IN (SELECT origin_key FROM lanes WHERE status = 'paused')"
 					: "";
 			// A freeze holds autonomous rows (peer, lane, monitor) pending on purpose; the owner's rows still wait on a turn.
-			const peerColumn = columnExists(db, "inbound", "peer_user_id") ? "peer_user_id" : "NULL";
+			const col = (c: string, absent: string) => (columnExists(db as Database, "inbound", c) ? c : absent);
 			const waiting = db
 				.query(
-					`SELECT origin_key, platform_message_id, ${peerColumn} AS peer_user_id, created_at FROM inbound
+					`SELECT origin_key, created_at, platform_message_id AS platformMessageId, ${col("peer_user_id", "NULL")} AS peerUserId, ${col("injected", "0")} AS injected, text_ref AS textRef FROM inbound
 					 WHERE state = 'pending' AND created_at <= ${windowNow - ORIGIN_SILENT_MS} AND origin_key NOT LIKE 'monitor/%'${waitingOnOwner}${heldByPause}
 					 AND origin_key NOT IN (SELECT origin_key FROM inbound WHERE state = 'dispatched' AND ${lastSign} > ${windowNow - INBOUND_STARVATION_MS})`,
 				)
 				.all() as Array<{
 				origin_key: string;
-				platform_message_id: string;
-				peer_user_id: string | null;
 				created_at: number;
+				platformMessageId: string;
+				peerUserId: string | null;
+				injected: number;
+				textRef: string;
 			}>;
-			// Freeze-held autonomous rows count as silent only 15 min after the unfreeze (mirrors
-			// `monitorsStalled`'s thawedAt); owner rows were never held and count as before.
-			const counted = waiting.filter((row) => {
-				const autonomous = isAutonomousRow(row.origin_key, {
-					peerUserId: row.peer_user_id,
-					platformMessageId: row.platform_message_id,
-				});
-				// Frozen: held on purpose. Unfrozen within 15 min: the grace still holds rows created before it.
-				return !autonomous || (freeze === undefined && row.created_at >= graceFloor);
-			});
+			// Freeze-held autonomous rows (incl. an injected auto-followup) count as silent only 15 min after the unfreeze
+			// (mirrors `monitorsStalled`'s thawedAt); owner rows were never held and count as before.
+			const counted = waiting.filter(
+				(row) =>
+					!isAutonomousRow(row.origin_key, { ...row, injected: row.injected === 1 }) ||
+					(freeze === undefined && row.created_at >= graceFloor),
+			);
 			const silent = {
 				n: counted.length,
 				origins: new Set(counted.map((row) => row.origin_key)).size,

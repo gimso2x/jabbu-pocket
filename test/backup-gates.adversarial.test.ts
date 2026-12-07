@@ -38,8 +38,8 @@ import {
 	LANE_STUCK_MS,
 	MONITOR_FAILURE_WINDOW_MS,
 } from "../src/ops/gates";
-import { IDLE_HOST_LOAD } from "../src/ops/host-resources";
 import { MEDIA_MAX_AGE_MS, pruneMediaFiles } from "../src/ops/media";
+import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { dailyBackupNames, seedDb } from "./helpers/backup-fixtures";
 import { GATES_LEDGER_DDL as DDL, gateOf, seedLedger, writeStampAt } from "./helpers/gates-ledger";
 import { isRoot } from "./helpers/privileges";

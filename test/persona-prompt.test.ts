@@ -217,7 +217,9 @@ describe("floorsSystemPrompt soul and owner notes", () => {
 		const soulAt = prompt.indexOf("[정체성(soul)]");
 		const ownerAt = prompt.indexOf("[오너 관찰지]");
 		const soulBody = prompt.slice(prompt.indexOf("\n", soulAt) + 1, ownerAt);
-		const ownerBody = prompt.slice(prompt.indexOf("\n", ownerAt) + 1, prompt.indexOf(FLOORS_DYNAMIC_HEADING));
+		// A DM with no peer and no onboarding has no dynamic section, so the owner notes run to the end.
+		const dynamicAt = prompt.indexOf(FLOORS_DYNAMIC_HEADING);
+		const ownerBody = prompt.slice(prompt.indexOf("\n", ownerAt) + 1, dynamicAt === -1 ? undefined : dynamicAt);
 		expect(Buffer.byteLength(soulBody.trim())).toBeLessThanOrEqual(SOUL_MAX_BYTES);
 		expect(Buffer.byteLength(soulBody.trim())).toBeGreaterThan(SOUL_MAX_BYTES - 4);
 		expect(Buffer.byteLength(ownerBody.trim())).toBeLessThanOrEqual(OWNER_NOTES_MAX_BYTES);

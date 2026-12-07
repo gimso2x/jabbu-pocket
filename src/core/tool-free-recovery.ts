@@ -6,10 +6,10 @@ import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { untagCursor } from "../omp/agy-fallback-parts";
 import { entryText, type OmpEntry } from "../omp/driver";
 import { isRecord } from "../omp/type-guards";
-import { readSessionTailLinesSync } from "../ops/session-tail";
 import { redact } from "../redact";
 import type { Store } from "../store/db";
 import type { InboundRow } from "../store/db-rows";
+import { readSessionTailLinesSync } from "../turn/session-tail";
 import { classifyFailure, type FailureKind } from "./failure-kind";
 import { toolFreeFailureTail } from "./failure-notice";
 import { isTurnPromptFor, promptTextOf } from "./types";
@@ -106,7 +106,7 @@ function isAssistantErrorMessage(message: Record<string, unknown>): boolean {
 	return typeof message.errorMessage === "string" && message.errorMessage.trim() !== "";
 }
 
-function hasToolBlock(content: unknown): boolean {
+export function hasToolBlock(content: unknown): boolean {
 	if (!Array.isArray(content)) return false;
 	return content.some(
 		(block) => isRecord(block) && typeof block.type === "string" && TOOL_CONTENT_BLOCK_TYPES.has(block.type),

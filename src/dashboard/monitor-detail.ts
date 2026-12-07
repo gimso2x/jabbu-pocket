@@ -6,7 +6,7 @@ import { resolveProcedureFile } from "../monitors/spec";
 import { redact } from "../redact";
 import { localIso } from "../time";
 import type { PeerInstall } from "./peers";
-import { monitorDurationMs } from "./snapshot";
+import { monitorDurationMs } from "./snapshot-monitors";
 
 /**
  * `api/monitor/detail?id=<id>`: one monitor's instruction, procedure file heads and last runs, all masked; read-only,

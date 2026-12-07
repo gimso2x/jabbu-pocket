@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { ChannelAdapter } from "../channel/adapter";
 import { ChannelRegistry } from "../channel/registry";
-import { cutCodePointSafe, errorFields, errorText, escapeMrkdwn, oneLine } from "../channel/text";
+import { errorFields, errorText, escapeMrkdwn, oneLine } from "../channel/text";
 import { loadConfig, primaryOwnerUserId, WEB_OWNER_USER_ID } from "../config";
 import { idleKeepOptions } from "../core/idle-keep";
 import { coldResumeTokens, formatColdResumeNotice, formatLargeLaneSessionNotice } from "../core/mailbox-cold-resume";
@@ -36,16 +36,11 @@ import {
 	spawnRunner,
 } from "../ops/apply";
 import { readStamp } from "../ops/backup";
-import { formatCacheMissNotice, formatColdCacheNotice } from "../ops/cache-monitor";
 import { createFreezeProbe, type FreezeState } from "../ops/freeze";
 import { gateOptionsFromConfig } from "../ops/gates";
 import { HERDR_HEALTH_CHECK_MS, type HerdrHealthProbe } from "../ops/herdr-health";
-import { resolvedCeiling } from "../ops/host-resources";
-import { hostSessionsInfo } from "../ops/host-sessions";
-import { ProviderConcurrencyTracker } from "../ops/provider-concurrency";
 import { tryCreateSloRecorder } from "../ops/slo-recorder";
 import { readSlo } from "../ops/slo-store";
-import { turnNoteRepos } from "../ops/turn-heads";
 import { redact } from "../redact";
 import { ApprovalBroker } from "../safety/approval";
 import type { HostToolDef } from "../safety/host-tools";
@@ -59,6 +54,11 @@ import type { TaskLandOutcome } from "../tasks/land";
 import { repoMatchesTask } from "../tasks/land-remote";
 import type { TaskRow } from "../tasks/ledger";
 import { TASK_SWEEP_MS, type TaskSweeper } from "../tasks/sweeper";
+import { formatCacheMissNotice, formatColdCacheNotice } from "../turn/cache-monitor";
+import { resolvedCeiling } from "../turn/host-resources";
+import { hostSessionsInfo } from "../turn/host-sessions";
+import { ProviderConcurrencyTracker } from "../turn/provider-concurrency";
+import { turnNoteRepos } from "../turn/turn-heads";
 import { notifyWebOwnerTurn } from "../web/notify";
 import { WikiNotes } from "../wiki/notes";
 import { type AdapterLoss, lossOfAdapter, stampDiscordState, toDetachedAdapters } from "./adapter-loss";
@@ -73,18 +73,20 @@ import {
 	postThreadNotices,
 } from "./daemon-context";
 import { createCouncilService } from "./daemon-council";
+import { deliverySources } from "./daemon-delivery-sources";
 import { answerDialogsFor, cwdFor, floorsSurfaceFor, hostToolsFor, peerTouched } from "./daemon-host-tools";
+import { injectPreview, refuseLongAutoFollowup } from "./daemon-inject";
 import { handleIpc } from "./daemon-ipc";
 import { DaemonMediaSweep } from "./daemon-media-sweep";
 import { DaemonMorningBrief } from "./daemon-morning-brief";
-import { type NotifyRequest, recordReportNotice } from "./daemon-notify";
+import { type NotifyRequest, recordReportNotice, sweepFollowups } from "./daemon-notify";
 import { seedEstablishedOnboarding } from "./daemon-onboarding";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
 import { DaemonQuotaGate } from "./daemon-quota";
 import { DaemonSkillReview } from "./daemon-review";
 import { reviewerDeps } from "./daemon-reviewer";
-import { DaemonInbound, deliverySources } from "./daemon-sink";
+import { DaemonInbound } from "./daemon-sink";
 import { DaemonStore, peerCallPolicyOf } from "./daemon-store";
 import { GateSweep, PendingDispatchSweep } from "./daemon-sweeps";
 import { DaemonTaskLanding } from "./daemon-task-land";
@@ -820,6 +822,7 @@ export class Daemon {
 			} catch (error) {
 				this.#log.error("monitor_tick_failed", { ...errorFields(error) });
 			}
+			await run("followup_sweep", () => sweepFollowups(this.#ctx));
 			await run("idle_sweep", () => this.#startIdleSweep());
 			await run("task_sweep", () => this.#maybeSweepTasks());
 			await run("wiki_turns", () => this.#maybeFlushWikiTurns());
@@ -1162,25 +1165,16 @@ export class Daemon {
 	async inject(request: InjectRequest): Promise<InjectResult> {
 		if (this.#adapters.size === 0) throw new Error("daemon not started");
 		if (request.asOwner !== true) throw new Error("inject requires --as-owner");
-		// Owner DM (`discord/dm/<id>`) or a channel the bot is in (`discord/ch/<id>`); no thread origins.
 		const ref = parseChatOrigin(request.origin);
 		if (ref === undefined || ref.platform !== "discord" || ref.threadId !== undefined)
 			throw new Error(`inject origin must be discord/dm/<id> or discord/ch/<id>: ${request.origin}`);
 		if (!this.#adapters.has(ref.platform)) throw new Error(`${ref.platform} is not configured`);
 		const channel = ref.conversationId;
-		// A Discord thread is a message id (snowflake).
 		if (request.thread !== undefined && !/^\d{17,20}$/.test(request.thread))
 			throw new Error(`inject thread is not a message id: ${request.thread}`);
+		refuseLongAutoFollowup(this.#ctx, request);
 		const nonce = randomBytes(6).toString("hex");
-		// The marker carries the text's first line, masked before it is cut (a secret cut short no longer matches its pattern).
-		const firstLine = redact(
-			request.text
-				.split("\n")
-				.find((line) => line.trim() !== "")
-				?.replace(/\s+/g, " ")
-				.trim() ?? "",
-		);
-		const preview = firstLine.length > 120 ? `${cutCodePointSafe(firstLine, 120)}…` : firstLine;
+		const preview = injectPreview(request.text);
 		const { outcome, markerTs } = await ingestOwnerText(
 			this.#ctx,
 			{ channel, threadTs: request.thread, kind: ref.kind, injected: true },

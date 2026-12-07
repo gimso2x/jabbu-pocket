@@ -1,5 +1,6 @@
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
+import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import {
 	OWN_ANSWER_LINE,
 	ROTATION_CONTEXT_HEADER,
@@ -11,7 +12,6 @@ import {
 } from "../core/mailbox-thread-context";
 import { fencedBlock } from "../core/turn-prompt-guard";
 import type { Logger } from "../log";
-import { PRIVATE_DURABLE, writeFileAtomic } from "../ops/atomic-write";
 import { INJECTION_WARNING_HEAD, injectionWarning, scanForInjection } from "../safety/injection";
 import type { Store } from "../store/db";
 import { formatLocal } from "../time";
@@ -150,17 +150,17 @@ export function isAllAccountsExhausted(error: unknown): boolean {
 /** The head of every agy quota failure's turn error (the daemon blocks a headless agy task on it). */
 export const AGY_RATE_LIMIT_HEAD = "agy rate limited (429)";
 
+/** The turn fields a quota notice or failure is recorded onto. */
+interface QuotaTurn {
+	rateLimit?: string;
+	rateLimitDetail?: string;
+	rateLimitResetMs?: number;
+	promptFingerprinted?: boolean;
+	promptRejected?: boolean;
+}
+
 /** Records a quota retry notice detail (`RESOURCE_EXHAUSTED …`) onto the active turn. */
-export function setQuotaNotice(
-	turn: {
-		rateLimit?: string;
-		rateLimitDetail?: string;
-		rateLimitResetMs?: number;
-		promptFingerprinted?: boolean;
-		promptRejected?: boolean;
-	},
-	detail: string,
-): void {
+export function setQuotaNotice(turn: QuotaTurn, detail: string): void {
 	turn.rateLimitDetail = detail;
 	if (isPromptFingerprintRejection(detail, turn.promptFingerprinted === true)) {
 		turn.promptRejected = true;
@@ -172,16 +172,7 @@ export function setQuotaNotice(
 }
 
 /** Records a 429/RESOURCE_EXHAUSTED error failure onto the turn when no retry notice already did. */
-export function recordQuotaFailure(
-	turn: {
-		rateLimit?: string;
-		rateLimitDetail?: string;
-		rateLimitResetMs?: number;
-		promptFingerprinted?: boolean;
-		promptRejected?: boolean;
-	},
-	failure: unknown,
-): void {
+export function recordQuotaFailure(turn: QuotaTurn, failure: unknown): void {
 	if (failure === undefined || turn.rateLimit !== undefined) return;
 	const message = failure instanceof Error ? failure.message : String(failure);
 	if (!isQuotaErrorText(message)) return;

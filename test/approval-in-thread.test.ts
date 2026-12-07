@@ -14,12 +14,12 @@ import {
 	ApprovalBroker,
 	type ApprovalResult,
 	type ApprovalStore,
-	type ApprovalTimers,
 	approvalActionId,
 	parseApprovalActionId,
 } from "../src/safety/approval";
 import { openStore, type Store } from "../src/store/db";
 import { ApprovalRetryHarness, ASK_THREAD, actionIds, contextText, ESC } from "./helpers/approval-retry";
+import { ManualTimers } from "./helpers/approval-timers";
 import { BOT, CHANNEL, GUILD, hasButtons, OWNER, OWNER_DM, WaitingDiscordTransport } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
@@ -85,22 +85,6 @@ class WatchTransport extends WaitingDiscordTransport {
 		this.#waiters.add(check);
 		check();
 		return promise;
-	}
-}
-
-class ManualTimers implements ApprovalTimers {
-	readonly callbacks = new Map<number, () => void>();
-	#next = 1;
-	set(fn: () => void): unknown {
-		const id = this.#next++;
-		this.callbacks.set(id, fn);
-		return id;
-	}
-	clear(handle: unknown): void {
-		this.callbacks.delete(handle as number);
-	}
-	fireAll(): void {
-		for (const fn of [...this.callbacks.values()]) fn();
 	}
 }
 

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { writeFileAtomic } from "../atomic-write";
 import {
 	type ApplyLockInfo,
 	createApplyLock,
@@ -8,7 +9,6 @@ import {
 	reclaimStaleApplyLock,
 	releaseApplyLock,
 } from "./apply-lock";
-import { writeFileAtomic } from "./atomic-write";
 import type { Runner } from "./run-types";
 
 /** The install marker: the deps hash of the package.json/bun.lock that `node_modules` was last installed from. */

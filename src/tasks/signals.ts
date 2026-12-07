@@ -25,13 +25,14 @@ export type Signal =
 /**
  * One signal's verdict; `detail` is a short Korean line, never the command's whole output. `inconclusive`: the command
  * did not finish within `CHECK_TIMEOUT_MS` — not a violation, and never reused (the next judgement runs it again).
- * Every other failure (any exit code, a signal kill, a missing file, a malformed signal) is a violation.
+ * Every other failure is a violation; exit 127 (`toolMissing`, command not found) is one too, yet never reused.
  */
 export interface SignalCheck {
 	signal: string;
 	ok: boolean;
 	detail: string;
 	inconclusive?: true;
+	toolMissing?: true;
 }
 
 export class SignalSyntaxError extends Error {
@@ -264,29 +265,21 @@ export async function runSignal(raw: string, io: SignalIo): Promise<SignalCheck>
 	} catch (error) {
 		return { signal, ok: false, detail: error instanceof Error ? error.message : String(error) };
 	}
-	const verdict = (ok: boolean, detail: string): SignalCheck => ({ signal, ok, detail });
+	type Mark = Pick<SignalCheck, "inconclusive" | "toolMissing">;
+	const verdict = (ok: boolean, detail: string, mark?: Mark): SignalCheck => ({ signal, ok, detail, ...mark });
 	if (parsed.kind === "command") {
 		const result = await io.runCheck(parsed.argv);
 		if (result.timedOut)
-			return {
-				signal,
-				ok: false,
-				detail: `${CHECK_TIMEOUT_MS / 1000}초 안에 끝나지 않았습니다(확인 불가)`,
-				inconclusive: true,
-			};
-		if (result.code !== 0) return verdict(false, failedCommandDetail(result.code, result.output));
+			return verdict(false, `${CHECK_TIMEOUT_MS / 1000}초 안에 끝나지 않았습니다(확인 불가)`, { inconclusive: true });
+		const missing = result.code === 127 ? { toolMissing: true as const } : undefined;
+		if (result.code !== 0) return verdict(false, failedCommandDetail(result.code, result.output), missing);
 		// Only the head of an over-cap output was kept: a regex on it (a tail anchor above all) proves nothing.
 		if (parsed.stdout !== undefined && result.truncated === true)
 			return verdict(false, "출력이 수집 상한을 넘어 끝부분을 볼 수 없어 stdout~ 검사를 판정하지 못했습니다");
 		if (parsed.stdout !== undefined) {
 			const matched = await testRegexBounded(parsed.stdout, result.output);
 			if (matched === "timeout") {
-				return {
-					signal,
-					ok: false,
-					detail: "stdout~ 정규식 판정이 시간 제한을 넘었습니다(확인 불가)",
-					inconclusive: true,
-				};
+				return verdict(false, "stdout~ 정규식 판정이 시간 제한을 넘었습니다(확인 불가)", { inconclusive: true });
 			}
 			if (matched === "no_match") {
 				return verdict(

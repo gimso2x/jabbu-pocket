@@ -15,6 +15,7 @@ import { OmpDriverError } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { PEER_TOOL_DENIED } from "../src/safety/host-tools";
+import { injectTargetLine } from "../src/safety/inject-target";
 import { buildFloorsPrompt, peerTouchedTurnNotice } from "../src/safety/prompt";
 import type { Store } from "../src/store/db";
 import { LANE_BOARD_TEXT_MAX } from "../src/store/db-schema";
@@ -120,7 +121,7 @@ describe("lane board channels and reads", () => {
 		for (let i = 1; i <= 5; i++) await board(a).post({ text: `글 ${i}` });
 		const jump = await board(b).read({ after: 4 });
 		expect(ids(jump)).toEqual([5]);
-		expect(store.laneBoardCursor(b, repo).lastRead).toBe(0);
+		expect(store.laneBoard.cursor(b, repo).lastRead).toBe(0);
 		// Nor was the notice cursor moved: the skipped region is still news.
 		const notice = boardNoticeFor(store, b);
 		expect(notice?.block).toContain("새 글 5개");
@@ -129,7 +130,7 @@ describe("lane board channels and reads", () => {
 		// The gap comes back on the next default read.
 		const rest = await board(b).read();
 		expect(ids(rest)).toEqual([1, 2, 3, 4, 5]);
-		expect(store.laneBoardCursor(b, repo).lastRead).toBe(5);
+		expect(store.laneBoard.cursor(b, repo).lastRead).toBe(5);
 		expect(await board(b).read()).toStartWith("no new posts");
 	});
 
@@ -141,14 +142,14 @@ describe("lane board channels and reads", () => {
 		for (let i = 2; i <= 4; i++) await board(a).post({ text: `레포 글 ${i}` });
 		// Read only the general channel: its cursor moves, the repo channel's stays at 0.
 		expect(ids(await board(b).read({ channel: BOARD_GENERAL }))).toEqual([1]);
-		expect(store.laneBoardCursor(b, BOARD_GENERAL).lastRead).toBe(1);
-		expect(store.laneBoardCursor(b, repo).lastRead).toBe(0);
+		expect(store.laneBoard.cursor(b, BOARD_GENERAL).lastRead).toBe(1);
+		expect(store.laneBoard.cursor(b, repo).lastRead).toBe(0);
 		// An `after` in the repo channel is ahead of that channel's cursor: shown, not marked.
 		expect(ids(await board(b).read({ channel: repo, after: 3 }))).toEqual([4]);
-		expect(store.laneBoardCursor(b, repo).lastRead).toBe(0);
+		expect(store.laneBoard.cursor(b, repo).lastRead).toBe(0);
 		// `after` at or below the cursor (general: 1) marks what it returns, as before.
 		expect(ids(await board(b).read({ channel: BOARD_GENERAL, after: 1 }))).toEqual([]);
-		expect(store.laneBoardCursor(b, BOARD_GENERAL).lastRead).toBe(1);
+		expect(store.laneBoard.cursor(b, BOARD_GENERAL).lastRead).toBe(1);
 	});
 
 	test("AC-3: limit 2 of 5 marks two read; the next default read returns the other three", async () => {
@@ -158,7 +159,7 @@ describe("lane board channels and reads", () => {
 		const first = await board(b).read({ limit: 2 });
 		expect(ids(first)).toEqual([1, 2]);
 		expect(first).toContain("More remain");
-		expect(store.laneBoardCursor(b, boardRepoChannel(REPO_1)).lastRead).toBe(2);
+		expect(store.laneBoard.cursor(b, boardRepoChannel(REPO_1)).lastRead).toBe(2);
 		const rest = await board(b).read();
 		expect(ids(rest)).toEqual([3, 4, 5]);
 		expect(rest).not.toContain("More remain");
@@ -183,7 +184,7 @@ describe("lane board channels and reads", () => {
 		await expect(board(a).post({ text: "reply", replyTo: 1 })).rejects.toThrow(/replyTo #1 is not a post of/);
 		await expect(board(a).post({ text: "reply", replyTo: 99, channel: BOARD_GENERAL })).rejects.toThrow(/replyTo #99/);
 		expect(await board(a).post({ text: "reply", replyTo: 1, channel: BOARD_GENERAL })).toBe("posted #2 to general");
-		expect(store.getLaneBoardPost(2)?.replyTo).toBe(1);
+		expect(store.laneBoard.getPost(2)?.replyTo).toBe(1);
 		await expect(board(a).post({ text: "   " })).rejects.toThrow(/text is required/);
 		// Round 35 F1: a supplied-but-wrong-typed text is a type error, not "required".
 		await expect(board(a).post({ text: 123 })).rejects.toThrow(/text must be a non-empty string/);
@@ -198,7 +199,7 @@ describe("lane board channels and reads", () => {
 		// Cut first, then redact: the token's head no longer has its shape and survives (the order the store must not use).
 		expect(redact(text.slice(0, LANE_BOARD_TEXT_MAX))).toEndWith("ghp_A");
 		await board(a).post({ text });
-		const stored = store.getLaneBoardPost(1)?.text ?? "";
+		const stored = store.laneBoard.getPost(1)?.text ?? "";
 		expect(stored).toHaveLength(LANE_BOARD_TEXT_MAX);
 		expect(stored).not.toContain("ghp_");
 		expect(stored).toEndWith("[REDA");
@@ -304,7 +305,7 @@ describe("lane board notice in the next turn prompt", () => {
 		expect(first).not.toContain("가".repeat(200));
 		expect(first).toContain("나머지 1개는 jabbu_board_read로 읽는다");
 		// The uncarried post is announced (no second notice) but nothing was marked read: a read still shows all four.
-		expect(store.laneBoardCursor(b, repo)).toEqual({ lastRead: 0, lastNoticed: 4 });
+		expect(store.laneBoard.cursor(b, repo)).toEqual({ lastRead: 0, lastNoticed: 4 });
 		await turn(b, "다음");
 		expect(prompts(b)[1]).toBe("다음");
 		expect(ids(await board(b).read())).toEqual([1, 2, 3, 4]);
@@ -321,7 +322,7 @@ describe("lane board notice in the next turn prompt", () => {
 		await turn(b, "실패할 턴");
 		const [rejected] = driver.calls.filter((call) => call.startsWith("prompt-rejected:"));
 		expect(rejected).toContain(quote(`#1 ${boardRepoChannel(REPO_1)} · lane-a\n새 소식`));
-		expect(store.laneBoardCursor(b, boardRepoChannel(REPO_1))).toEqual({ lastRead: 0, lastNoticed: 0 });
+		expect(store.laneBoard.cursor(b, boardRepoChannel(REPO_1))).toEqual({ lastRead: 0, lastNoticed: 0 });
 		await turn(b, "다시");
 		expect(prompts(b).at(-1)).toContain(quote(`#1 ${boardRepoChannel(REPO_1)} · lane-a\n새 소식`));
 		await turn(b, "그다음");
@@ -336,7 +337,8 @@ describe("lane board notice in the next turn prompt", () => {
 		await turn(b, "읽은 뒤");
 		expect(prompts(b)).toEqual(["읽은 뒤"]);
 		await turn(OWNER_DM, "대화");
-		expect(prompts(OWNER_DM)).toEqual(["대화"]);
+		// Only the Discord target line leads: no board notice.
+		expect(prompts(OWNER_DM)).toEqual([`${injectTargetLine(OWNER_DM, "대화")}\n\n[현재 요청]\n대화`]);
 		// The conversation still reads the board on request.
 		expect(ids(await board(OWNER_DM).read())).toEqual([1]);
 	});

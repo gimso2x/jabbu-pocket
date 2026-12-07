@@ -3,26 +3,17 @@
 // content, and a guard that keeps the suite on this machine. Each case proves the promise through the real tool.
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import {
-	chmodSync,
-	lstatSync,
-	mkdirSync,
-	mkdtempSync,
-	realpathSync,
-	rmSync,
-	symlinkSync,
-	utimesSync,
-	writeFileSync,
-} from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { renderUnit, unitsCommand } from "../src/cli/units";
 import { dispatchEnv, herdrSshArgv, type ProcessRunner, remoteShellQuote, runOmpPrint } from "../src/dispatch/omp";
 import { createTaskHostOps } from "../src/tasks/host";
+import { FakeClock } from "./helpers/fake-clock";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { HOSTILE_CONTROL, HOSTILE_PATH, HOSTILE_QUOTED, shellSideEffects } from "./helpers/hostile-path";
 import { readRecording, recordingChild } from "./helpers/recording-child";
+import { trackedTempDir } from "./helpers/tracked-temp-dir";
 import { treeSnapshot } from "./helpers/tree-snapshot";
 import { installNetworkGuard, isExternalUrl, type NetworkAttempt, networkAttempts } from "./preload";
 
@@ -34,11 +25,7 @@ afterEach(() => {
 });
 
 /** A directory this test owns, left for `afterEach` to remove. */
-function scratch(prefix = "jabbu-infra-"): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	scratchDirs.push(dir);
-	return dir;
-}
+const scratch = (prefix = "jabbu-infra-"): string => trackedTempDir(scratchDirs, prefix);
 describe("fixture git ignores this host's global configuration", () => {
 	test("a hostile global .gitconfig never reaches a fixture repo", () => {
 		// A developer's own config at the top of every git lookup: a commit there would need gpg and the branch would not
@@ -444,5 +431,18 @@ describe("the network guard separates this machine from the outside", () => {
 		// under the default.
 		if (process.env.JABBU_TEST_NET_GUARD === "record") return;
 		await expect(fetch("https://example.com/x")).rejects.toThrow(/test-net-guard/);
+	});
+});
+
+describe("the shared FakeClock keeps wall and monotonic time apart", () => {
+	test("a wall-only or mono-only step leaves the other reading untouched; a bare advance moves both", () => {
+		const clock = new FakeClock(100, 10);
+		clock.advanceWall(5);
+		expect([clock.now(), clock.monoNow()]).toEqual([105, 10]);
+		clock.advanceMono(7);
+		expect([clock.now(), clock.monoNow()]).toEqual([105, 17]);
+		clock.advance(1);
+		expect([clock.now(), clock.monoNow()]).toEqual([106, 18]);
+		expect(clock.monoNow()).not.toBe(clock.now());
 	});
 });

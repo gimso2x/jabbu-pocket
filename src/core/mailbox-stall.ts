@@ -12,7 +12,7 @@ import {
 	type StallPhase,
 	sessionToResume,
 } from "./mailbox-types";
-import { readSessionEntriesSince } from "./tool-free-recovery";
+import { hasToolBlock, readSessionEntriesSince } from "./tool-free-recovery";
 import {
 	FIRST_EVENT_STALL_MS,
 	isTurnPromptFor,
@@ -31,18 +31,9 @@ export interface StalledAnswerProof {
 	assistantEntryId: string;
 }
 
-const TOOL_CONTENT_BLOCK_TYPES = new Set(["toolCall", "tool_use", "server_tool_use", "toolResult", "tool_result"]);
-
 /** Stall-abort notice retries: the post reports not delivered, so the abort waits this long between tries. */
 const STALL_ABORT_NOTICE_ATTEMPTS = 3;
 const STALL_ABORT_NOTICE_RETRY_MS = 250;
-
-function hasToolBlock(content: unknown): boolean {
-	if (!Array.isArray(content)) return false;
-	return content.some(
-		(block) => isRecord(block) && typeof block.type === "string" && TOOL_CONTENT_BLOCK_TYPES.has(block.type),
-	);
-}
 
 /**
  * Verifies from session entries that every prompt of the turn landed in order and the last message after the final

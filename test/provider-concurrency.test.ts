@@ -14,8 +14,8 @@ import type { StatusReport } from "../src/daemon/status";
 import { renderStatusText } from "../src/daemon/status-render";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
-import { ProviderConcurrencyTracker } from "../src/ops/provider-concurrency";
 import { redact } from "../src/redact";
+import { ProviderConcurrencyTracker } from "../src/turn/provider-concurrency";
 
 describe("ProviderConcurrencyTracker", () => {
 	test("acquire is capped and idempotent; release reports what it freed", () => {

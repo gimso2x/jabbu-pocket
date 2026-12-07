@@ -101,6 +101,20 @@ describe("check-doc-drift", () => {
 		expect(drift("[x](docs/guide.md#없는-제목)")).toEqual(["link docs/guide.md#없는-제목"]);
 	});
 
+	test("모듈 지도에 이름만 적은 파일은 그 행의 디렉터리에 있어야 한다", () => {
+		const arch = path.join(root, "docs/architecture.md");
+		const map = (row: string): string[] => {
+			writeFileSync(arch, `## 2. 모듈 지도\n\n${row}\n`);
+			const paths = checkDocDrift(root, USAGE).filter((f) => f.kind === "path");
+			rmSync(arch);
+			return paths.map((f) => f.token);
+		};
+		expect(map("| `src/ops/` | 운영 | `gates.ts` |")).toEqual([]);
+		expect(map("| `src/cli/`, `src/ops/` | 둘 | `gates.ts`, `src/config.ts` |")).toEqual([]);
+		expect(map("| `src/config*.ts` | 설정 | `config.ts` |")).toEqual([]);
+		expect(map("| `src/core/` | 코어 | `gates.ts` |")).toEqual(["gates.ts"]);
+	});
+
 	test("게이트 이름(USAGE·게이트 표)과 README의 게이트 개수 불일치를 잡는다", () => {
 		expect(drift("", USAGE.replace("backup_age, frozen", "backup_age, frozen, extra_gate"))).toEqual([
 			"gate extra_gate",

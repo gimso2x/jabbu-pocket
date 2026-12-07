@@ -7,10 +7,12 @@ import { renderStatusText } from "../src/daemon/status-render";
 import type { CreateMessageArgs, EditMessageArgs, MessageTarget, ReactionArgs } from "../src/discord/transport";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
-import { IDLE_HOST_LOAD } from "../src/ops/host-resources";
 import { redact } from "../src/redact";
+import { injectTargetLine } from "../src/safety/inject-target";
+import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { daemonTestOptions, ROOMY_STATFS } from "./helpers/disk";
+import { turnPrompt } from "./helpers/turn-prompt";
 
 const ORIGIN = `discord/dm/${OWNER_DM}`;
 /** Discord appends a `_✅ hh:mm_` footer line to answers; the tests compare the text above it. */
@@ -229,9 +231,9 @@ describe("status messages are finished for every row of a turn and for commands"
 		await transport.settled(() => transport.deleted().length >= 1);
 		expect(transport.editedTo("🚫 취소됨").length > 0).toBe(true);
 		// The cancelled followup never reaches omp; the running turn answers normally.
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual(["prompt:long job"]);
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([`prompt:${turnPrompt(ORIGIN, "long job")}`]);
 		expect(transport.posts((t) => t.startsWith("ANSWER")).map((c) => firstLine(c.content))).toEqual([
-			"ANSWER long job",
+			`ANSWER ${injectTargetLine(ORIGIN, "long job")}`,
 		]);
 		expect(transport.stuckStatuses()).toEqual([]);
 		expect(transport.eyesLeft()).toEqual([]);
@@ -251,7 +253,7 @@ describe("status messages are finished for every row of a turn and for commands"
 		await transport.settled(() => statuses.every((ts) => cancelled().includes(ts)));
 		const driver = drivers[0];
 		if (!driver) throw new Error("driver not created");
-		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual(["prompt:long job"]);
+		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([`prompt:${turnPrompt(ORIGIN, "long job")}`]);
 		expect(transport.posts((t) => t.startsWith("⏹")).map((c) => firstLine(c.content))).toEqual([
 			"⏹ 멈췄습니다. 세션은 그대로라 이어서 말하면 됩니다. 대기 1개를 취소했습니다.",
 		]);

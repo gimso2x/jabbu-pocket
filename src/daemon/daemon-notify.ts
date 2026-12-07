@@ -1,8 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
+import { errorFields } from "../channel/text";
+import { parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { parseChatOrigin } from "../core/origin-key";
 import { isReportOrigin, reportThreadPattern } from "../ops/apply";
-import type { DaemonContext } from "./daemon-context";
+import { adapterOfThread, type DaemonContext } from "./daemon-context";
 import { NOTIFY_OP_PREFIX } from "./restart";
 
 export interface NotifyRequest {
@@ -40,4 +41,40 @@ export function recordReportNotice(
 	});
 	ctx.log.info("notify_recorded", { origin, opRef });
 	return { ok: true, opRef };
+}
+
+/** Re-derives the title word of threads whose open follow-ups changed while no turn of them ran. Never throws. */
+export async function settleThreads(ctx: DaemonContext, threadRefs: Iterable<string>): Promise<void> {
+	for (const threadRef of new Set(threadRefs)) {
+		try {
+			await adapterOfThread(ctx, threadRef)?.settleThread?.(threadRef);
+		} catch (error) {
+			ctx.log.warn("followup_settle_failed", { thread: threadRef, ...errorFields(error) });
+		}
+	}
+}
+
+/**
+ * Sweep step: every open row past its time closes together with its one warning line (the same transaction), then the
+ * threads that no longer wait settle. A repeated sweep or a restart finds the rows closed and warns no more.
+ */
+export async function sweepFollowups(ctx: DaemonContext): Promise<void> {
+	const store = ctx.store;
+	if (store === undefined) return;
+	const now = ctx.clock.now();
+	const touched: string[] = [];
+	for (const id of store.followups.dueIds(now)) {
+		const row = store.followups.expire(id, now, (expired) => {
+			const parsed = parseThreadRef(expired.threadRef);
+			const minutes = Math.round((expired.expiresAt - expired.armedAt) / 60_000);
+			const notice = recordReportNotice(ctx, {
+				origin: expired.origin,
+				thread: parsed?.threadTs,
+				text: `⚠️ ${expired.label} 자동 후속이 ${minutes}분 안에 안 왔습니다`,
+			});
+			if (!notice.ok) ctx.log.warn("followup_expiry_notice_failed", { id: expired.id, error: notice.error });
+		});
+		if (row !== undefined) touched.push(row.threadRef);
+	}
+	await settleThreads(ctx, touched);
 }

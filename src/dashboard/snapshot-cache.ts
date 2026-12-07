@@ -2,8 +2,13 @@ import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { heavyRunPaths } from "../heavy-run";
 import { ledgerVersion } from "./ledger-version";
-import { createSnapshotCache, type DashboardSnapshot, SNAPSHOT_TTL_MS } from "./snapshot";
+import { withTimeout } from "./peer-work";
+import type { DashboardSnapshot } from "./snapshot";
 
+/** A snapshot is reused this long: IPC, herdr, ssh and git are not asked again inside it. */
+export const SNAPSHOT_TTL_MS = 10_000;
+/** A snapshot build still running after this is given up (answered as a failed snapshot). */
+const SNAPSHOT_BUILD_TIMEOUT_MS = 30_000;
 /** An unchanged home is read again after this long at the latest: ages and load figures may be this late. */
 export const SNAPSHOT_MAX_AGE_MS = 60_000;
 
@@ -61,5 +66,36 @@ export function createStampedSnapshotCache(
 			builtStamp = current;
 		}
 		return inner();
+	};
+}
+
+/** The snapshot behind every request: reused for `ttlMs` after it was built, and requests that arrive while one is
+ * being built wait for that same build. The timeout only bounds each waiter's wait: a build still running after
+ * `buildTimeoutMs` stays shared until it settles, and only then may the next request start a new build.
+ */
+export function createSnapshotCache(
+	build: () => Promise<DashboardSnapshot>,
+	now: () => number,
+	ttlMs: number = SNAPSHOT_TTL_MS,
+	buildTimeoutMs: number = SNAPSHOT_BUILD_TIMEOUT_MS,
+): () => Promise<DashboardSnapshot> {
+	let cached: { at: number; snapshot: DashboardSnapshot } | undefined;
+	let pending: Promise<DashboardSnapshot> | undefined;
+	return () => {
+		if (cached !== undefined) {
+			const age = now() - cached.at;
+			if (age >= 0 && age < ttlMs) return Promise.resolve(cached.snapshot);
+		}
+		if (pending === undefined) {
+			pending = build()
+				.then((snapshot) => {
+					cached = { at: now(), snapshot };
+					return snapshot;
+				})
+				.finally(() => {
+					pending = undefined;
+				});
+		}
+		return withTimeout(pending, buildTimeoutMs, "snapshot build");
 	};
 }

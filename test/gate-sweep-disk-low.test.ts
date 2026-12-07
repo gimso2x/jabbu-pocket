@@ -1,17 +1,11 @@
 import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { JabbuConfig } from "../src/config";
-import type { DaemonContext } from "../src/daemon/daemon-context";
-import { GateSweep } from "../src/daemon/daemon-sweeps";
-import type { DaemonOptions } from "../src/daemon/daemon-types";
-import { createLogger } from "../src/log";
-import { STAMP_FILE } from "../src/ops/backup";
-import { redact } from "../src/redact";
-import { Store } from "../src/store/db";
-import { seedLedger } from "./helpers/gates-ledger";
+import type { GateSweep } from "../src/daemon/daemon-sweeps";
+import type { Store } from "../src/store/db";
+import { makeGateSweep, seedLedger, writeStampAt } from "./helpers/gates-ledger";
 
 /** The gate sweep judges an open lane's repo disk: a repo disk filling up mid-run opens `disk_low` (r47 L-F4). */
 describe("GateSweep disk_low for lane repos", () => {
@@ -28,13 +22,7 @@ describe("GateSweep disk_low for lane repos", () => {
 		now = Date.now();
 		repoFreeGib = 1;
 		// A fresh backup stamp so only disk_low opens on the first sweep (a missing stamp opens backup_age).
-		mkdirSync(join(home, "backups"), { recursive: true });
-		// The stamped file itself must exist: main's r31 F1 opens backup_age when the stamped file is gone.
-		writeFileSync(join(home, "backups", "jabbu-x.db"), "x");
-		writeFileSync(
-			join(home, "backups", STAMP_FILE),
-			`ts=${new Date(now).toISOString()} file=jabbu-x.db bytes=1 sha256=abc integrity=ok check=quick_check\n`,
-		);
+		writeStampAt(home, new Date(now));
 		seedLedger(home, (db) => {
 			db.run("ALTER TABLE lanes ADD COLUMN meta TEXT NOT NULL DEFAULT '{}'");
 			db.run("ALTER TABLE lanes ADD COLUMN cwd TEXT NOT NULL DEFAULT ''");
@@ -43,62 +31,24 @@ describe("GateSweep disk_low for lane repos", () => {
 				[now, now, JSON.stringify({ repo: "/repo" }), "/repo"],
 			);
 		});
-		const clock = { now: () => now };
-		store = new Store({ path: ":memory:", clock, timezone: "UTC", redact });
 		notices = [];
 		config = {
 			homeDir: home,
 			channels: { discord: { alertChannelId: "alert-channel" } },
 		};
-		const options = {
-			config: config as unknown as JabbuConfig,
-			gateSweepMs: 1000,
-			// The fake clock is wall and mono at once (r48 F1/F2): without this the sweep throttle would read
-			// the real performance.now() and a fake-clock advance would not re-evaluate the gates.
-			monoNow: () => now,
-			hostLoad: {
+		({ store, sweep } = makeGateSweep(
+			config,
+			{ now: () => now },
+			{
 				loadavg: () => [0, 0, 0],
-				cpuCount: () => 4,
-				meminfo: () => undefined,
-				cgroup: () => undefined,
+				// The lane repo is tight; every other filesystem is roomy.
+				statfs: (path: string) => {
+					const freeGib = path === "/repo" ? repoFreeGib : 50;
+					return { bavail: freeGib * 262_144, blocks: 100 * 262_144, bsize: 4096 };
+				},
 			},
-			// The lane repo is tight; every other filesystem is roomy.
-			statfs: (path: string) => {
-				const freeGib = path === "/repo" ? repoFreeGib : 50;
-				return { bavail: freeGib * 262_144, blocks: 100 * 262_144, bsize: 4096 };
-			},
-		} as unknown as DaemonOptions;
-		const ctx = {
-			options,
-			clock,
-			clockFormat: new Intl.DateTimeFormat("en-US", { timeZone: "UTC" }),
-			log: createLogger({ sink: () => {}, clock, redact }),
-			channels: {},
-			adapters: new Map([
-				[
-					"discord",
-					{
-						postNotice: async (_channel: string, text: string) => {
-							notices.push(text);
-							return true;
-						},
-					},
-				],
-			]),
-			frozen: () => undefined,
-			store,
-			router: undefined,
-			lanes: undefined,
-			broker: undefined,
-			wikiNotes: undefined,
-			taskGates: undefined,
-			lander: undefined,
-			checkRunner: undefined,
-			remoteCheckRunner: undefined,
-			taskSweeper: undefined,
-			requestIdleSweep: () => {},
-		} as unknown as DaemonContext;
-		sweep = new GateSweep(ctx);
+			notices,
+		));
 	});
 
 	afterEach(() => {

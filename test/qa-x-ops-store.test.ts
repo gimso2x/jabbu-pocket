@@ -194,8 +194,8 @@ describe("qa-x #78: trailing whitespace output stays bounded", () => {
 		const hash = trimmedHash();
 		const before = heapMb();
 		hash.update("a");
-		// A fresh chunk each time: a pending string would keep all 256 MB of them alive.
-		for (let i = 0; i < 256; i++) hash.update(" ".repeat(1 << 20));
+		// A fresh chunk each time: a pending string would keep all 128 MB of them alive (twice the 64 MB bound).
+		for (let i = 0; i < 128; i++) hash.update(" ".repeat(1 << 20));
 		const grown = heapMb() - before;
 		// The tail is trimmed away; the runScript test below covers text that follows a whitespace run.
 		expect(hash.digest()).toBe(new Bun.CryptoHasher("sha256").update("a").digest("hex"));

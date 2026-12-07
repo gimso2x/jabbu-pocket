@@ -45,7 +45,7 @@ import {
 } from "./helpers/bot-home";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
 import { daemonTestOptions } from "./helpers/disk";
-import { git, makeRepo } from "./helpers/git-fixtures";
+import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
 import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 
 // The independent review before a lane's auto-merge. Git is real (temp
@@ -128,13 +128,6 @@ function harness(
 			...(extra.git === undefined ? {} : { git: extra.git }),
 		},
 	});
-}
-
-function commitIn(dir: string, file: string): string {
-	writeFileSync(join(dir, file), `${file}\n`);
-	git(dir, "add", "--", file);
-	git(dir, "commit", "-q", "-m", `add ${file}`);
-	return git(dir, "rev-parse", "HEAD");
 }
 
 /** The test home's config with lanes opening in the server channel `CHANNEL` (the DM has no lane channel of its own). */

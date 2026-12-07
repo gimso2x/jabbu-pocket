@@ -18,7 +18,7 @@ import {
 	symlinkSync,
 } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
-import { writeFileAtomic } from "../ops/atomic-write";
+import { writeFileAtomic } from "../atomic-write";
 import { assertSafeSkillPath } from "../review/skill-io";
 import { SKILL_REVISIONS_DIR } from "../review/skills";
 import type { SyncContext } from "./omp-sync-partial";
