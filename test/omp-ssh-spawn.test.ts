@@ -3,7 +3,7 @@ import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DispatchHostConfig } from "../src/config-dispatch-hosts";
 import { createBotDriverFactory } from "../src/daemon/bot-driver";
-import { laneRemoteTargetOf, type RemoteLaneTarget } from "../src/lanes/remote-lane-target";
+import { laneRemoteTargetOf, makeRemoteLaneTargetFor, type RemoteLaneTarget } from "../src/lanes/remote-lane-target";
 import type { LaneRow } from "../src/lanes/status";
 import { createLogger } from "../src/log";
 import type { RpcChild } from "../src/omp/rpc-client";
@@ -247,6 +247,19 @@ test("laneRemoteTargetOf maps lane meta + dispatchHosts; absent host or unknown 
 	const unknownHost: LaneRow = { ...REMOTE_LANE, meta: { ...REMOTE_LANE.meta, host: "node3" } };
 	expect(laneRemoteTargetOf(unknownHost, HOSTS)).toBeUndefined();
 	expect(laneRemoteTargetOf(REMOTE_LANE, undefined)).toBeUndefined();
+});
+
+test("makeRemoteLaneTargetFor resolves the lane through the store at call time", () => {
+	const byOrigin = new Map([["jabbu/work/lane-1", REMOTE_LANE]]);
+	const forOrigin = makeRemoteLaneTargetFor(
+		() => ({ getLaneByOrigin: (origin: string) => byOrigin.get(origin) }),
+		HOSTS,
+	);
+	expect(forOrigin("jabbu/work/lane-1")).toEqual(laneRemoteTargetOf(REMOTE_LANE, HOSTS));
+	expect(forOrigin("jabbu/work/nope")).toBeUndefined();
+	// The store is read lazily: a lane added after the factory is built still resolves.
+	byOrigin.set("jabbu/work/lane-2", { ...REMOTE_LANE, originKey: "jabbu/work/lane-2", name: "lane-2" });
+	expect(forOrigin("jabbu/work/lane-2")?.systemd?.unit).toBe("jabbu-lane-lane-2");
 });
 
 test("createBotDriverFactory injects the ssh spawn for a remote lane and keeps local/chat origins untouched", async () => {

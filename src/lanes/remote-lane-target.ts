@@ -51,3 +51,11 @@ export function laneRemoteTargetOf(
 		systemd: { unit, ...memory },
 	};
 }
+
+/** `runDaemon`의 `remoteLaneTargetFor` 배선: 스토어와 `dispatchHosts`를 받아 origin별 목적지를 돌려준다. 스토어는 호출 때 읽는다(배선은 `daemon`이 만들어지기 전에 잡히므로). */
+export function makeRemoteLaneTargetFor(
+	getStore: () => { getLaneByOrigin(origin: string): LaneRow | undefined },
+	hosts: Record<string, DispatchHostConfig> | undefined,
+): (origin: string) => RemoteLaneTarget | undefined {
+	return (origin) => laneRemoteTargetOf(getStore().getLaneByOrigin(origin), hosts);
+}
