@@ -185,6 +185,16 @@ describe("indexRuntimeSecrets", () => {
 		expect(redact("model exampleproxy/glm-5.3-flash")).toBe("model exampleproxy/glm-5.3-flash");
 	});
 
+	test("JSON guard files index connectionString keys", () => {
+		// Assembled at runtime so secret scanners do not flag the fixture.
+		const conn = `Endpoint=sb://ns.example.com/;SharedAccessKey=${["Zx9Qw3Er", "7Ty1Ui5Op"].join("")}-sentinel`;
+		const guardFile = join(home, "conn.json");
+		writeFileSync(guardFile, JSON.stringify({ connectionString: conn, connectionTimeout: "30000-ms-sentinel" }));
+		expect(indexEnvSecrets({ JABBU_SECRET_GUARD_FILES: guardFile })).toBe(1);
+		expect(redact(`v ${conn}`)).toBe(`v ${REDACTED}`);
+		expect(redact("t 30000-ms-sentinel")).toBe("t 30000-ms-sentinel");
+	});
+
 	test("JSON guard files index the credential part of a URL value", () => {
 		const token = ["QqWwEeRrTtYyUuIi", "OoPpAaSsDdFfGgHh"].join("");
 		const guardFile = join(home, "url.json");
