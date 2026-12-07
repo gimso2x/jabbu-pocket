@@ -80,10 +80,6 @@ import { readUsageLimits, type UsageLimitsInfo } from "./usage-limits";
 import { withAgyBlockedOverlay } from "./usage-limits-agy";
 import type { FlowChainInfo, HerdrState, LaneInfo, TaskInfo } from "./work-types";
 
-/** A snapshot is reused this long: IPC, herdr, ssh and git are not asked again inside it. */
-export const SNAPSHOT_TTL_MS = 10_000;
-/** A snapshot build still running after this is given up (answered as a failed snapshot). */
-const SNAPSHOT_BUILD_TIMEOUT_MS = 30_000;
 const IPC_TIMEOUT_MS = 10_000;
 const TASK_EVAL_TIMEOUT_MS = 15_000;
 const GIT_TIMEOUT_MS = 5_000;
@@ -699,35 +695,4 @@ export function readBoardPrompts(homeDir: string): BoardPromptRef[] {
 	} finally {
 		db.close();
 	}
-}
-
-/** The snapshot behind every request: reused for `ttlMs` after it was built, and requests that arrive while one is
- * being built wait for that same build. The timeout only bounds each waiter's wait: a build still running after
- * `buildTimeoutMs` stays shared until it settles, and only then may the next request start a new build.
- */
-export function createSnapshotCache(
-	build: () => Promise<DashboardSnapshot>,
-	now: () => number,
-	ttlMs: number = SNAPSHOT_TTL_MS,
-	buildTimeoutMs: number = SNAPSHOT_BUILD_TIMEOUT_MS,
-): () => Promise<DashboardSnapshot> {
-	let cached: { at: number; snapshot: DashboardSnapshot } | undefined;
-	let pending: Promise<DashboardSnapshot> | undefined;
-	return () => {
-		if (cached !== undefined) {
-			const age = now() - cached.at;
-			if (age >= 0 && age < ttlMs) return Promise.resolve(cached.snapshot);
-		}
-		if (pending === undefined) {
-			pending = build()
-				.then((snapshot) => {
-					cached = { at: now(), snapshot };
-					return snapshot;
-				})
-				.finally(() => {
-					pending = undefined;
-				});
-		}
-		return withTimeout(pending, buildTimeoutMs, "snapshot build");
-	};
 }
