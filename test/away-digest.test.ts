@@ -74,7 +74,11 @@ describe("away config", () => {
 });
 
 describe("collectAwayRooms", () => {
-	function args(transport: FakeDiscordTransport, rooms: string[], extra: { now?: () => number; maxMs?: number } = {}) {
+	function args(
+		transport: FakeDiscordTransport,
+		rooms: string[],
+		extra: { now?: () => number; maxMs?: number; maxCalls?: number; excludeId?: string } = {},
+	) {
 		return { transport, rooms, sinceMs: BASE_MS, ownerUserId: OWNER, now: extra.now ?? (() => 0), ...extra };
 	}
 
@@ -136,6 +140,47 @@ describe("collectAwayRooms", () => {
 		});
 		expect(transport.count("listMessages")).toBe(2);
 		expect(report.more).toBe(true);
+	});
+
+	test("a room that fails mid-pagination keeps the messages already counted", async () => {
+		const transport = new FakeDiscordTransport();
+		fill(transport, ROOM_A, 250);
+		let calls = 0;
+		const original = transport.listMessages.bind(transport);
+		transport.listMessages = async (a) => {
+			calls += 1;
+			if (calls === 3) throw new Error("rate limited");
+			return original(a);
+		};
+		const report = await collectAwayRooms(args(transport, [ROOM_A]));
+		expect(report.rooms[0]).toMatchObject({ channelId: ROOM_A, owner: 100, others: 100 });
+		expect(report.rooms[0]?.unreadable).toContain("rate limited");
+		const text = renderAwayDigest(EMPTY_BRIEF, report, "Asia/Seoul") ?? "";
+		expect(text).toContain(`<#${ROOM_A}> 남 100건·오너 100건 (일부만 읽음: Error: rate limited)`);
+	});
+
+	test("a room cut short by the call budget is marked as partial", async () => {
+		const transport = new FakeDiscordTransport();
+		fill(transport, ROOM_A, 250);
+		const report = await collectAwayRooms(args(transport, [ROOM_A], { maxCalls: 2 }));
+		expect(report.more).toBe(true);
+		expect(report.rooms[0]).toMatchObject({ channelId: ROOM_A, owner: 100, others: 100 });
+		expect(report.rooms[0]?.capped).toBe(true);
+		const text = renderAwayDigest(EMPTY_BRIEF, report, "Asia/Seoul") ?? "";
+		expect(text).toContain(`<#${ROOM_A}> 남 100건·오너 100건 이상`);
+	});
+
+	test("the triggering return message itself is excluded from the count", async () => {
+		const transport = new FakeDiscordTransport();
+		const trigger = message(4, OWNER, "back");
+		transport.history.set(ROOM_A, [
+			message(1, OTHER, "first"),
+			message(2, OWNER, "mine"),
+			message(3, OTHER, "hello"),
+			trigger,
+		]);
+		const report = await collectAwayRooms(args(transport, [ROOM_A], { excludeId: trigger.id }));
+		expect(report.rooms[0]).toMatchObject({ channelId: ROOM_A, owner: 1, others: 2 });
 	});
 
 	test("an unreadable room is one line and the next room is still read", async () => {

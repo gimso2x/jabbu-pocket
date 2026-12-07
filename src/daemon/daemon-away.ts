@@ -47,7 +47,7 @@ export class DaemonAway {
 			const afterMs = parseAwayAfter(discord.awayAfter ?? DEFAULT_AWAY_AFTER);
 			if (Number.isNaN(last) || afterMs === undefined || !isAway(last, now, afterMs)) return;
 			this.#queue = this.#queue
-				.then(() => this.#digest(last, now))
+				.then(() => this.#digest(last, now, row.platformMessageId))
 				.catch((error: unknown) => {
 					// The digest never reached the owner: the cursor goes back so the next owner message re-triggers this period.
 					this.#restoreCursor(last, now);
@@ -58,7 +58,7 @@ export class DaemonAway {
 		}
 	}
 
-	async #digest(last: number, now: number): Promise<void> {
+	async #digest(last: number, now: number, excludeId: string): Promise<void> {
 		const { config, statfs, hostLoad, channels } = this.#ctx.options;
 		const discord = config.channels.discord;
 		if (discord === undefined) return;
@@ -82,6 +82,8 @@ export class DaemonAway {
 						sinceMs: last,
 						ownerUserId: discord.ownerUserId,
 						now: () => this.#ctx.clock.now(),
+						// The return message itself is inside `after`'s range: it is not "meanwhile".
+						excludeId,
 					})
 				: { rooms: [], more: false };
 		const text = renderAwayDigest(brief, read, config.timezone);
