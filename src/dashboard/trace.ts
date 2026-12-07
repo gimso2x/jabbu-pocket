@@ -11,7 +11,7 @@ import { agyModelOf } from "../tasks/worker-tier";
 import { hostTimezone } from "../time";
 import type { BoardCard } from "./board";
 import { readTailJsonlRecordsSince, readTailJsonlRecordsUntil } from "./jsonl";
-import { hasSecretsSegment, isAllowedJobCwd, type JobInfo, jobAllowedRoots, readJobFile } from "./snapshot";
+import { hasSecretsSegment, isAllowedJobCwd, type JobInfo, jobAllowedRoots, readJobFile } from "./snapshot-jobs";
 import { columnsOf, readApprovals } from "./trace-approvals";
 import { laneActiveInWindow, readTraceLanes } from "./trace-lanes";
 import {
