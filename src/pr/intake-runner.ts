@@ -224,7 +224,8 @@ export async function runIntakeSweep(
 					continue;
 				}
 				// 리뷰 원문은 울타리로 세탁해 코멘트로 달고, 사유(1줄)는 pushFix로 넘긴다.
-				await ports.postComment(candidate.pr, launderUntrusted(detail.reviewText, fenceId, "PR 리뷰"));
+				// 리뷰 본문은 4000자까지 세탁한다(기본 200자는 제목·사유용이다).
+				await ports.postComment(candidate.pr, launderUntrusted(detail.reviewText, fenceId, "PR 리뷰", 4000));
 				const fix = await ports.pushFix(candidate.pr, failReason);
 				const pushed = applyEvent(record, { type: "fix_pushed", headSha: fix.headSha }, policy, ports.now());
 				if (!pushed.ok) {

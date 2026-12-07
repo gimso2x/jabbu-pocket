@@ -107,6 +107,42 @@ const ghJson = async (gh: ProcRunner, argv: string[], label: string): Promise<un
 	return parsed;
 };
 
+/** 리뷰 스레드 목록을 한 번에 요약한다: 미해결 수·가장 큰 코멘트 id·스레드별 리뷰 텍스트. */
+export function summarizeReviewThreads(threadNodes: readonly unknown[]): {
+	unresolvedReviews: number;
+	reviewCursor: string;
+	reviewText: string;
+} {
+	let unresolvedReviews = 0;
+	let maxCommentId = 0;
+	const threadTexts: string[] = [];
+	for (const thread of threadNodes) {
+		const threadRecord = asRecord(thread);
+		if (threadRecord === undefined) continue;
+		const commentsWrapper = asRecord(threadRecord.comments);
+		const comments =
+			commentsWrapper === undefined ? [] : Array.isArray(commentsWrapper.nodes) ? commentsWrapper.nodes : [];
+		for (const comment of comments) {
+			const id = asRecord(comment)?.databaseId;
+			if (typeof id === "number" && Number.isSafeInteger(id) && id > maxCommentId) maxCommentId = id;
+		}
+		if (threadRecord.isResolved === true) continue;
+		unresolvedReviews++;
+		// 스레드마다 첫 코멘트(지적 본문)와 마지막 코멘트를 함께 모은다: 마지막 스레드의 꼬리만 남기지 않는다.
+		const first = comments.length > 0 ? asRecord(comments[0]) : undefined;
+		const last = comments.length > 0 ? asRecord(comments[comments.length - 1]) : undefined;
+		const firstBody = typeof first?.body === "string" ? first.body : "";
+		const lastBody = typeof last?.body === "string" ? last.body : "";
+		const text = lastBody !== "" && lastBody !== firstBody ? `${firstBody} / ${lastBody}` : firstBody;
+		if (text !== "") threadTexts.push(text);
+	}
+	return {
+		unresolvedReviews,
+		reviewCursor: maxCommentId > 0 ? String(maxCommentId) : "",
+		reviewText: threadTexts.join(" | "),
+	};
+}
+
 /** gh CLI로 만든 기본 포트. pushFix는 수정 커밋을 만들지 않는다(ports 주입으로 확장한다). */
 const defaultPorts = (repo: string, limit: number, recordsPath: string): PrIntakePorts => ({
 	listPrs: async () => {
@@ -141,57 +177,59 @@ const defaultPorts = (repo: string, limit: number, recordsPath: string): PrIntak
 		// 리뷰 스레드의 해소 여부는 REST에 없다(gh api repos/.../pulls/N/threads는 404). GraphQL reviewThreads로 읽는다.
 		const [owner = "", name = ""] = repo.split("/");
 		if (owner === "" || name === "") throw new Error(`repo를 owner/name으로 나누지 못했다: ${repo}`);
-		const response = asRecord(
-			await ghJson(
-				defaultPrTools.gh,
-				[
-					"api",
-					"graphql",
-					"-f",
-					"query=query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved comments(first:100){nodes{databaseId body}}}}}}}",
-					"-F",
-					`owner=${owner}`,
-					"-F",
-					`name=${name}`,
-					"-F",
-					`number=${pr}`,
-				],
-				`gh api reviewThreads ${pr}`,
-			),
-		);
-		if (response === undefined) throw new Error(`gh api reviewThreads ${pr} 출력이 객체 JSON이 아니다`);
-		const data = asRecord(response.data);
-		const repository = data === undefined ? undefined : asRecord(data.repository);
-		const pullRequest = repository === undefined ? undefined : asRecord(repository.pullRequest);
-		const reviewThreads = pullRequest === undefined ? undefined : asRecord(pullRequest.reviewThreads);
-		const threadNodes = reviewThreads === undefined ? undefined : reviewThreads.nodes;
-		if (!Array.isArray(threadNodes)) throw new Error(`gh api reviewThreads ${pr} 응답에 reviewThreads.nodes가 없다`);
-		let unresolvedReviews = 0;
-		let maxCommentId = 0;
-		let reviewText = "";
-		for (const thread of threadNodes) {
-			const threadRecord = asRecord(thread);
-			if (threadRecord === undefined) continue;
-			const commentsWrapper = asRecord(threadRecord.comments);
-			const comments =
-				commentsWrapper === undefined ? [] : Array.isArray(commentsWrapper.nodes) ? commentsWrapper.nodes : [];
-			for (const comment of comments) {
-				const id = asRecord(comment)?.databaseId;
-				if (typeof id === "number" && Number.isSafeInteger(id) && id > maxCommentId) maxCommentId = id;
-			}
-			if (threadRecord.isResolved === true) continue;
-			unresolvedReviews++;
-			const last = comments.length > 0 ? asRecord(comments[comments.length - 1]) : undefined;
-			if (typeof last?.body === "string") reviewText = last.body;
+		// 스레드는 first:100 단위로 끝까지 읽는다(잘리면 미해결 리뷰를 과소 집계해 머지 게이트를 통과시킨다).
+		// 코멘트는 스레드마다 최신 100개(last:100)만 읽어 커서가 가장 새 코멘트를 보게 한다.
+		const threadNodes: unknown[] = [];
+		let threadAfter: string | undefined;
+		for (;;) {
+			const afterVar = threadAfter === undefined ? "" : ", $threadAfter: String";
+			const afterArg = threadAfter === undefined ? "" : ", after: $threadAfter";
+			const response = asRecord(
+				await ghJson(
+					defaultPrTools.gh,
+					[
+						"api",
+						"graphql",
+						"-f",
+						`query=query($owner:String!,$name:String!,$number:Int!${afterVar}){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100${afterArg}){pageInfo{hasNextPage endCursor} nodes{isResolved comments(last:100){nodes{databaseId body}}}}}}}`,
+						"-F",
+						`owner=${owner}`,
+						"-F",
+						`name=${name}`,
+						"-F",
+						`number=${pr}`,
+						...(threadAfter === undefined ? [] : ["-F", `threadAfter=${threadAfter}`]),
+					],
+					`gh api reviewThreads ${pr}`,
+				),
+			);
+			if (response === undefined) throw new Error(`gh api reviewThreads ${pr} 출력이 객체 JSON이 아니다`);
+			const data = asRecord(response.data);
+			const repository = data === undefined ? undefined : asRecord(data.repository);
+			const pullRequest = repository === undefined ? undefined : asRecord(repository.pullRequest);
+			const reviewThreads = pullRequest === undefined ? undefined : asRecord(pullRequest.reviewThreads);
+			if (reviewThreads === undefined) throw new Error(`gh api reviewThreads ${pr} 응답에 reviewThreads가 없다`);
+			const pageNodes = reviewThreads.nodes;
+			if (!Array.isArray(pageNodes)) throw new Error(`gh api reviewThreads ${pr} 응답에 reviewThreads.nodes가 없다`);
+			threadNodes.push(...pageNodes);
+			const pageInfo = asRecord(reviewThreads.pageInfo);
+			const endCursor = pageInfo?.endCursor;
+			if (
+				pageInfo?.hasNextPage !== true ||
+				typeof endCursor !== "string" ||
+				endCursor === "" ||
+				endCursor === threadAfter
+			)
+				break;
+			threadAfter = endCursor;
 		}
+		const summary = summarizeReviewThreads(threadNodes);
 		return {
 			pr,
 			headSha: typeof view.headRefOid === "string" ? view.headRefOid : "",
 			mergeable: view.mergeStateStatus !== "DIRTY",
 			checksPass: checksStateOf(view.statusCheckRollup) === "pass",
-			unresolvedReviews,
-			reviewCursor: maxCommentId > 0 ? String(maxCommentId) : "",
-			reviewText,
+			...summary,
 		};
 	},
 	postComment: async (pr, text) => {
