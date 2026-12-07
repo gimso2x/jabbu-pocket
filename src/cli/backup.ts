@@ -23,14 +23,16 @@ async function offsiteRun(config: JabbuConfig, homeDir: string, json: boolean): 
 	}
 	if (json) {
 		process.stdout.write(`${JSON.stringify({ ok: true, ...result })}\n`);
-		return 0;
+	} else {
+		for (const file of result.files)
+			process.stdout.write(`offsite ${file.status} file=${file.name} sha256=${file.sha256}\n`);
+		for (const name of result.removed) process.stdout.write(`offsite pruned file=${name}\n`);
+		process.stdout.write(
+			`offsite_done files=${result.files.length} removed=${result.removed.length} stamp=${result.stamp}\n`,
+		);
 	}
-	for (const file of result.files)
-		process.stdout.write(`offsite ${file.status} file=${file.name} sha256=${file.sha256}\n`);
-	for (const name of result.removed) process.stdout.write(`offsite pruned file=${name}\n`);
-	process.stdout.write(
-		`offsite_done files=${result.files.length} removed=${result.removed.length} stamp=${result.stamp}\n`,
-	);
+	if (result.retentionWarning !== undefined)
+		process.stderr.write(`offsite retention warning: ${result.retentionWarning}\n`);
 	return 0;
 }
 
