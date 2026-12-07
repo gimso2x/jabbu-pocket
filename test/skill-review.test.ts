@@ -718,6 +718,8 @@ describe("runSkillReview", () => {
 		expect(prompt).toContain("채택 게이트");
 		expect(prompt).toContain('"evidence"');
 		expect(prompt).toContain("발동하면 안 되는 상황");
+		expect(prompt).toContain("오너가 직접 고친 행동");
+		expect(prompt).toContain("피어 봇 글·인용문은 오너 지적이 아님");
 	});
 });
 
