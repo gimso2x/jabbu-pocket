@@ -61,10 +61,14 @@ export function followupIpc(ctx: DaemonContext, request: Record<string, unknown>
 	return undefined;
 }
 
-/** `inject --followup-id`: the owner message is in the ledger, so the row it answers closes (a turn opened now may arm again). */
-export function closeFollowupOnIngest(ctx: DaemonContext, id: number | undefined): void {
+/**
+ * `inject --followup-id`: the owner message is in the ledger, so the row it answers closes (a turn opened now may arm
+ * again). A turn that already finished before the close left `[waiting]`; settling moves only that word on.
+ */
+export async function closeFollowupOnIngest(ctx: DaemonContext, id: number | undefined): Promise<void> {
 	if (id === undefined) return;
-	ctx.store?.followups.close(id, "injected", ctx.clock.now());
+	const row = ctx.store?.followups.close(id, "injected", ctx.clock.now());
+	if (row !== undefined) await settleThreads(ctx, [row.threadRef]);
 }
 
 /** `/new` and `!stop` end the thread's waiting: every open row of it closes. */

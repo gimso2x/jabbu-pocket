@@ -1,6 +1,8 @@
 // `followup arm|disarm`, `inject --followup-id` and the TTL sweep against a real daemon on a fake Discord and a fake clock.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Daemon } from "../src/daemon/daemon";
+import type { DaemonContext } from "../src/daemon/daemon-context";
+import { closeFollowupOnIngest } from "../src/daemon/daemon-followups";
 import { callDaemon } from "../src/daemon/ipc";
 import { DiscordBinding } from "../src/discord/binding";
 import { DiscordChannel } from "../src/discord/channel";
@@ -143,6 +145,23 @@ describe("inject --followup-id and /new, !stop", () => {
 		expect(open()).toBe(1);
 		await arm({ label: "연쇄" });
 		expect(open()).toBe(2);
+	});
+
+	test("the close settles the thread, so a turn that ended before it does not leave [waiting]", async () => {
+		const settled: string[] = [];
+		const row = { threadRef: THREAD_REF };
+		const ctx = {
+			store: { followups: { close: (id: number) => (id === 7 ? row : undefined) } },
+			clock,
+			adapters: new Map([["discord", { settleThread: async (ref: string) => void settled.push(ref) }]]),
+			log: createLogger({ sink: () => {}, clock, redact }),
+		} as unknown as DaemonContext;
+		await closeFollowupOnIngest(ctx, 7);
+		expect(settled).toEqual([THREAD_REF]);
+		// A row already closed (or no id) settles nothing.
+		await closeFollowupOnIngest(ctx, 8);
+		await closeFollowupOnIngest(ctx, undefined);
+		expect(settled).toEqual([THREAD_REF]);
 	});
 
 	test("a refused inject leaves the row open", async () => {

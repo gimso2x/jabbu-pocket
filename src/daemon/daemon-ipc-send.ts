@@ -23,7 +23,7 @@ export async function sendIpc(
 		const asOwner = request.asOwner === true;
 		const sent = await daemon.inject({ origin, asOwner, text, quoted, thread });
 		// The owner message is in the ledger, so the follow-up it answers closes (a turn opened now may arm again).
-		closeFollowupOnIngest(ctx, followupId as number | undefined);
+		await closeFollowupOnIngest(ctx, followupId as number | undefined);
 		return { ok: true, ...sent };
 	}
 	if (request.op === "notify") {

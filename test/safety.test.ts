@@ -263,6 +263,8 @@ describe("floors prompt answer format", () => {
 			);
 			expect(line).toContain("followup arm --label");
 			expect(line).toContain("followup disarm <id>");
+			// Progress lines go out by code (`notify`, no model turn), with the same command and target as the inject.
+			expect(line).toContain("`notify --text '[진행] n/m <단계>'`");
 			expect(line).not.toContain("--thread");
 			expect(buildFloorsPrompt("/s", originKey)).toContain(backgroundResumeLine(originKey) as string);
 			// A second install (JABBU_HOME set) names its own home, else the inject reaches the default ~/.jabbu socket.
