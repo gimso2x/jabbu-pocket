@@ -1,0 +1,173 @@
+import { describe, expect, test } from "bun:test";
+import { collectAwayRooms, isAway, renderAwayDigest } from "../src/brief/away";
+import type { BriefReport } from "../src/brief/types";
+import { awayOf, parseAwayAfter } from "../src/config-away";
+import { ConfigError } from "../src/config-validate";
+import { snowflakeAt } from "../src/discord/backfill";
+import type { DiscordMessageEvent } from "../src/discord/transport";
+import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
+
+const OWNER = "100000000000000001";
+const OTHER = "100000000000000002";
+const ROOM_A = "300000000000000001";
+const ROOM_B = "300000000000000002";
+const BASE_MS = Date.parse("2026-12-01T00:00:00Z");
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+
+/** A message id minted `offsetMs` after `BASE_MS`; `seq` keeps ids of one millisecond apart. */
+function message(seq: number, author: string, content: string): DiscordMessageEvent {
+	return {
+		id: String(BigInt(snowflakeAt(BASE_MS + seq)) + 1n),
+		channel_id: ROOM_A,
+		author: { id: author },
+		content,
+		type: 0,
+	};
+}
+
+function fill(transport: FakeDiscordTransport, channelId: string, count: number): void {
+	transport.history.set(
+		channelId,
+		Array.from({ length: count }, (_, i) => message(i + 1, i % 2 === 0 ? OTHER : OWNER, `m${i}`)),
+	);
+}
+
+const EMPTY_BRIEF: BriefReport = {
+	version: 1,
+	since: "2026-12-01T00:00:00Z",
+	until: "2026-12-01T09:00:00Z",
+	sections: [],
+};
+
+describe("isAway", () => {
+	test("equal to the threshold is away, one millisecond short is not", () => {
+		expect(isAway(1000, 1000 + 3 * HOUR, 3 * HOUR)).toBe(true);
+		expect(isAway(1000, 1000 + 3 * HOUR - 1, 3 * HOUR)).toBe(false);
+	});
+});
+
+describe("away config", () => {
+	test.each(["10m", "3h", "30d", "720h"])("%s is taken", (text) => {
+		expect(parseAwayAfter(text)).toBeGreaterThan(0);
+	});
+	test.each(["9m", "31d", "745h", "3", "3 h", "0h", "", "h3", "1w"])("%s is refused", (text) => {
+		expect(parseAwayAfter(text)).toBeUndefined();
+	});
+	test("awayChannelIds takes up to 20 snowflakes and refuses 21, non-arrays and non-snowflakes", () => {
+		const ids = (n: number): string[] =>
+			Array.from({ length: n }, (_, i) => `3000000000000000${String(i).padStart(2, "0")}`);
+		expect(awayOf("c.json", { awayAfter: "2d", awayChannelIds: ids(20) })).toEqual({
+			awayAfter: "2d",
+			awayChannelIds: ids(20),
+		});
+		expect(awayOf("c.json", {})).toEqual({});
+		for (const bad of [ids(21), "300000000000000001", ["abc"], [5]])
+			expect(() => awayOf("c.json", { awayChannelIds: bad })).toThrow(ConfigError);
+		expect(() => awayOf("c.json", { awayAfter: "5m" })).toThrow(ConfigError);
+	});
+});
+
+describe("collectAwayRooms", () => {
+	function args(transport: FakeDiscordTransport, rooms: string[], extra: { now?: () => number; maxMs?: number } = {}) {
+		return { transport, rooms, sinceMs: BASE_MS, ownerUserId: OWNER, now: extra.now ?? (() => 0), ...extra };
+	}
+
+	test("counts owner and others and keeps the latest other message cut at 160 characters", async () => {
+		const transport = new FakeDiscordTransport();
+		transport.history.set(ROOM_A, [
+			message(1, OTHER, "first"),
+			message(2, OWNER, "mine"),
+			message(3, OTHER, "x".repeat(300)),
+		]);
+		const report = await collectAwayRooms(args(transport, [ROOM_A]));
+		expect(report.more).toBe(false);
+		expect(report.rooms).toHaveLength(1);
+		expect(report.rooms[0]).toMatchObject({ channelId: ROOM_A, owner: 1, others: 2 });
+		expect(report.rooms[0]?.latest).toBe("x".repeat(160));
+		expect(transport.calls[0]).toMatchObject({
+			method: "listMessages",
+			channelId: ROOM_A,
+			after: snowflakeAt(BASE_MS),
+		});
+	});
+
+	test("a room stops at 500 messages and says so", async () => {
+		const transport = new FakeDiscordTransport();
+		fill(transport, ROOM_A, 650);
+		const report = await collectAwayRooms(args(transport, [ROOM_A]));
+		expect(report.rooms[0]?.owner).toBe(250);
+		expect(report.rooms[0]?.others).toBe(250);
+		expect(report.rooms[0]?.capped).toBe(true);
+		expect(transport.count("listMessages")).toBe(5);
+	});
+
+	test("the 21st listMessages call is never made and the rest is one 더 있음 line", async () => {
+		const transport = new FakeDiscordTransport();
+		const rooms = Array.from({ length: 8 }, (_, i) => `30000000000000010${i}`);
+		for (const room of rooms) fill(transport, room, 500);
+		const report = await collectAwayRooms(args(transport, rooms));
+		expect(transport.count("listMessages")).toBe(20);
+		expect(report.more).toBe(true);
+		expect(report.rooms.length).toBeLessThan(rooms.length);
+		const text = renderAwayDigest(EMPTY_BRIEF, report, "Asia/Seoul");
+		expect(text?.match(/더 있음/g)).toHaveLength(1);
+	});
+
+	test("the time limit follows the injected clock", async () => {
+		const transport = new FakeDiscordTransport();
+		fill(transport, ROOM_A, 5);
+		fill(transport, ROOM_B, 5);
+		let now = 0;
+		const original = transport.listMessages.bind(transport);
+		transport.listMessages = async (a) => {
+			now += 20_000; // each read takes 20 s of the injected clock
+			return original(a);
+		};
+		const report = await collectAwayRooms({
+			...args(transport, [ROOM_A, ROOM_B, ROOM_A]),
+			now: () => now,
+			maxMs: 30_000,
+		});
+		expect(transport.count("listMessages")).toBe(2);
+		expect(report.more).toBe(true);
+	});
+
+	test("an unreadable room is one line and the next room is still read", async () => {
+		const transport = new FakeDiscordTransport();
+		fill(transport, ROOM_B, 2);
+		transport.failNext.listMessages = [new Error("missing access")];
+		const report = await collectAwayRooms(args(transport, [ROOM_A, ROOM_B]));
+		expect(report.rooms[0]?.unreadable).toContain("missing access");
+		expect(report.rooms[1]).toMatchObject({ channelId: ROOM_B, owner: 1, others: 1 });
+		const text = renderAwayDigest(EMPTY_BRIEF, report, "Asia/Seoul") ?? "";
+		expect(text).toContain(`<#${ROOM_A}> 읽지 못함`);
+		expect(text).toContain(`<#${ROOM_B}> 남 1건·오너 1건`);
+	});
+
+	test("secrets in a message body never reach the digest", async () => {
+		const transport = new FakeDiscordTransport();
+		const secret = "sk-TESTSECRET0123456789abcdefghijkl";
+		transport.history.set(ROOM_A, [message(1, OTHER, `token ${secret} here`)]);
+		const report = await collectAwayRooms(args(transport, [ROOM_A]));
+		expect(JSON.stringify(report)).not.toContain(secret);
+		expect(renderAwayDigest(EMPTY_BRIEF, report, "Asia/Seoul")).not.toContain(secret);
+	});
+});
+
+describe("renderAwayDigest", () => {
+	test("nothing to say yields no text", () => {
+		expect(
+			renderAwayDigest(EMPTY_BRIEF, { rooms: [{ channelId: ROOM_A, owner: 0, others: 0 }], more: false }, "UTC"),
+		).toBeUndefined();
+	});
+	test("brief sections are kept under the digest title", () => {
+		const brief: BriefReport = {
+			...EMPTY_BRIEF,
+			sections: [{ id: "lanes", title: "레인", items: [{ text: "끝남" }] }],
+		};
+		const text = renderAwayDigest(brief, { rooms: [], more: false }, "UTC") ?? "";
+		expect(text.startsWith("자리비움 다이제스트 (")).toBe(true);
+		expect(text).toContain("- 끝남");
+	});
+});

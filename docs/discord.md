@@ -118,6 +118,7 @@ umask 077; cat > ~/.jabbu/secrets/discord-bot-token   # 2절의 봇 토큰 붙�
   - 본문에서 띄운 `[TASK]`의 `멈춰`는 그 TASK 스레드에서 해야 합니다.
   - 본문 답의 피어 멘션은 무응답 알림(`peer_calls`)에 쌓지 않습니다.
 - `alertChannelId`는 선택입니다. 넣으면 오너 경보(게이트 열림·회복, 턴 연속 실패·멈춤, 처리 정체, 공급자 한도, 모니터 실패)가 오너 DM 대신 이 채널 최상위에 올라갑니다. 답장으로 이어 물으려면 `mentionFreeChannels`에도 넣습니다. `logChannelId`와 같으면 기동하지 않습니다.
+- `awayAfter`(기본 `3h`, `10m`~`30d` 형식)와 `awayChannelIds`(서버 텍스트 채널 ID 배열, 선택, 최대 20개)는 자리비움 다이제스트용입니다. 오너가 `awayAfter` 이상 조용하다가 다시 메시지를 보내면, 그 사이의 레인·TASK·카드·게이트 요약과 `awayChannelIds` 방들의 메시지 집계(방당 최대 500건·호출 20회·30초)가 알림 대상에 한 번 올라갑니다. 두 키는 데몬 재시작 때 반영됩니다. 방을 읽으려면 봇이 그 채널을 보고 메시지 기록을 읽을 수 있어야 합니다(Read Message History).
 - `escalationChannelId`는 선택입니다. 넣으면 Discord 대화에서 올린 승인 카드가 이 채널에 뜹니다(Discord 오너 멘션, `요청 위치` 링크). 요청한 대화에 스레드가 있으면 그곳에 버튼 달린 사본 카드가 뜨고, 카드 스레드에 단 답글도 카드를 결정합니다. 없으면 지금처럼 요청한 대화에 카드가 뜹니다.
 - 지정한 채널(`laneChannelId`·`logChannelId`·`escalationChannelId`·`alertChannelId`) 모두 봇이 보고 글을 쓸 수 있어야 합니다(View Channel·Send Messages). `channels.discord`의 이 채널 지정 키들은 재시작해야 반영됩니다.
 - 서버 채널에서 멘션 없이 대화하려면 그 채널 ID를 `mentionFreeChannels`에 넣습니다. `requireMention: false`만으로는 채널 본문의 새 글을 멘션 없이 받지 않습니다. 이 값은 봇이 이미 아는 스레드에서 멘션을 요구할지만 정합니다(false면 어느 채널의 스레드든 멘션 없이, true면 `mentionFreeChannels` 채널의 스레드만 멘션 없이).

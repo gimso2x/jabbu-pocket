@@ -124,7 +124,7 @@ Discord를 쓰지 않으면 이 절을 건너뜁니다. 나중에 채널을 끊�
 | --- | --- | --- |
 | `schemaVersion` | 예 | 항상 `1` |
 | `channels.slack`·`channels.teams`, 최상위 `slack`·`mentionFreeChannels`·`peerBots`·`requireMention`·`escalationChannel`·`logChannel` | 거부됨 | Slack·Teams 채널은 제거됐습니다(Discord만). 이 키가 설정에 남아 있으면 `config_invalid`로 기동하지 않습니다. 같은 이름의 Discord 키는 `channels.discord.*`에 있습니다(`mentionFreeChannels`·`peerBots`·`requireMention`, 승인·완료 사본 채널은 `escalationChannelId`·`logChannelId`) |
-| `channels.discord` | 아니요 | Discord 켜기 `{"ownerUserId", "botTokenFile", "applicationId", "guildIds"?, "mentionFreeChannels"?, "inlineReplyChannels"?, "peerBots"?, "requireMention"?, "laneChannelId"?, "logChannelId"?, "escalationChannelId"?, "alertChannelId"?, "displayName"?}`. 없으면 Discord 꺼짐. 키 설명은 [Discord](#discord선택), 봇 만들기는 [Discord 봇 만들기](discord.md) |
+| `channels.discord` | 아니요 | Discord 켜기 `{"ownerUserId", "botTokenFile", "applicationId", "guildIds"?, "mentionFreeChannels"?, "inlineReplyChannels"?, "peerBots"?, "requireMention"?, "laneChannelId"?, "logChannelId"?, "escalationChannelId"?, "alertChannelId"?, "displayName"?, "awayAfter"?, "awayChannelIds"?}`. 없으면 Discord 꺼짐. 키 설명은 [Discord](#discord선택), 봇 만들기는 [Discord 봇 만들기](discord.md) |
 | `channels.web` | 아니요 | 현황판 루프백 서버 위에 인증된 오너 전용 웹 대화를 켭니다: `{"enabled": true, "ownerEmails": ["me@example.com"], "accessTeamDomain": "myteam.cloudflareaccess.com", "accessAud": "<Cloudflare Access AUD>"}`. `enabled: true`면 세 필드 모두 필수이며, Cloudflare Access JWT(또는 0600 로컬 토큰)와 CSRF 검증을 거칩니다. 재시작해야 반영됩니다 |
 | `ompExecutable` | 예 | 절대경로(`command -v omp`, 전역 omp). omp를 올린 뒤에는 `jabbu-pocket omp trial`로 이 경로를 시험합니다([봇 전용 omp](#봇-전용-omp-프로필과-업데이트-시험) 참고) |
 | `ompProfile` | 아니요 | 봇 omp 자식(대화·레인·모니터 턴, 레인 리뷰, `jabbu_dispatch` 단순 위임, `doctor`의 모델 점검)에 줄 `OMP_PROFILE` 이름. 에이전트 폴더가 `~/.omp/profiles/<이름>/agent`로 바뀌고, 물려받은 `PI_CODING_AGENT_DIR`는 뺍니다. omp 규칙 `^[a-z0-9][a-z0-9._-]{0,63}$`을 어기면 `config_invalid field=ompProfile`. 비우면 지금처럼 사람 omp와 같은 `~/.omp/agent`를 씁니다. 재시작해야 반영됩니다 |
@@ -454,6 +454,7 @@ Discord에서 오너 한 명의 DM·서버 채널 대화를 받습니다 (`init 
   | `logChannelId` | Discord #log 장부로 쓸 서버 텍스트 채널 ID(선택). Discord 대화·레인의 `✅ 완료` 답 사본이 올라가고, 이 채널과 그 스레드의 글은 턴이 되지 않습니다. `escalationChannelId`·`laneChannelId`·`mentionFreeChannels`와 같으면 `config_invalid` |
   | `escalationChannelId` | Discord 요청의 승인 카드를 받을 서버 텍스트 채널 ID(선택). 없으면 요청한 대화에 카드가 뜹니다 |
   | `alertChannelId` | 오너 경보(게이트 열림·회복, 턴 연속 실패·멈춤, 처리 정체, 공급자 한도, 모니터 실패)를 받을 서버 텍스트 채널 ID(선택). 없으면 오너 DM. `logChannelId`와 같으면 `config_invalid` |
+  | `awayAfter`·`awayChannelIds` | [자리비움 다이제스트](#아침-브리핑): 오너가 `awayAfter`(기본 `3h`, `10m`~`30d`) 이상 조용했다 돌아오면 그 사이를 한 번 요약합니다. `awayChannelIds`는 함께 집계할 서버 텍스트 채널 ID(선택, 최대 20개). 재시작 때 반영 |
   | `displayName` | 봇의 글로벌 표시 이름(선택, 1~32자). 기동 때 `PATCH /users/@me`로 반영되어 DM·별명 없는 서버의 메시지 위에 보입니다. Username은 ASCII만 되므로 한글 봇 이름은 이 키로 씁니다. 서버 별명이 있으면 그 별명이 우선하고, 반영이 실패하면 경고 로그만 남습니다 |
 
 - **인텐트**: Message Content Intent(`MESSAGE_CONTENT`)만 켭니다. 꺼져 있으면 Gateway가 4014로 끊고, 그때는 Discord만 멈춥니다.
@@ -1034,6 +1035,7 @@ jabbu-pocket brief [--since <기간, 예: 12h>] [--json]
 - 절(비어 있으면 생략): **작업 레인**(기간 안에 착지·폐기·보류된 레인), **[TASK]**(완료·취소·실패·rework), **승인·질문 카드 처리 결과**(승인·거부·시간 초과·답변), **지금 결정이 필요한 것**(열린 카드, 머지·폐기 결정 대기·머지 막힘·PR 게시 대기, 멈춘 TASK PR 착지, `failed_ambiguous` 전달, `uncertain` 입력 — 기간과 무관하게 지금 열린 것), **열린 건강 게이트**(`jabbu-pocket gates`와 같은 판정), **평가 보고서**(`<홈>/evals/reports/`의 가장 최근 보고서가 기간 안에 끝났으면 시나리오별 통과 여부와 통과율; 디렉터리가 없으면 건너뜀). 모두 비면 `밤사이 특이사항 없음` 한 줄만 나옵니다.
 - 항목마다 레인 이름·TASK ID와 스레드 링크(Discord 서버가 하나로 정해졌거나 카드에 permalink가 있을 때)가 붙습니다.
 - `morningBrief` 설정이 있으면 데몬이 cron 시각에 같은 내용을 알림 대상으로 보냅니다. 마지막으로 처리한 회차는 `<홈>/morning-brief.stamp`에 적고(장부 스키마는 건드리지 않음), 처음 켠 때는 지난 회차를 소급하지 않으며, 보내기에 실패하면 1시간 안에서 다음 스윕이 다시 시도하고 그 시간을 넘긴 회차는 건너뜁니다.
+- **자리비움 다이제스트**: 오너(Discord)의 직전 메시지 시각을 장부 커서 `away:owner-last`에 두고, 다음 메시지가 `channels.discord`의 `awayAfter`(기본 `3h`) 이상 뒤에 오면 그 사이의 같은 절들과 `awayChannelIds` 방의 집계(남 N건·오너 M건과 마지막 타인 메시지 160자, 방당 500건·호출 20회·30초 상한, 못 읽은 방은 한 줄)를 모델 턴 없이 알림 대상에 한 번 보냅니다. 첫 메시지, 자율·피어·주입 행, `!stop` 같은 명령 글은 복귀로 치지 않습니다. 보낼 내용이 없으면 보내지 않습니다.
 
 ### 프롬프트 캐시 감시와 TASK 파일 겹침 알림
 

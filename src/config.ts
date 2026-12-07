@@ -14,6 +14,7 @@ import {
 	type WorkerAgyConfig,
 	workerAgyOf,
 } from "./config-agy";
+import { type AwayConfig, awayOf, isAwayKey } from "./config-away";
 import { type CouncilConfig, councilOf } from "./config-council";
 import { validateDashboardExtras } from "./config-dashboard";
 import {
@@ -70,7 +71,7 @@ export { ConfigError, WEB_OWNER_USER_ID, type WebChannelConfig };
 export type AgentKind = "omp" | "agy";
 
 /** `channels.discord`: present → the daemon also talks on Discord (Gateway + REST with the bot token). */
-export interface DiscordChannelConfig {
+export interface DiscordChannelConfig extends AwayConfig {
 	/** The owner's Discord user id (snowflake); only this user's messages are taken. */
 	ownerUserId: string;
 	/** Absolute, resolved against the config directory; one line, mode 0600. */
@@ -98,10 +99,7 @@ export interface DiscordChannelConfig {
 	 * limits, failed monitors) instead of the owner home (DM); absent: the owner home. Never the log channel.
 	 */
 	alertChannelId?: string;
-	/**
-	 * Applied once at daemon start as the bot's global display name (`PATCH /users/@me`): what DMs and nickname-less
-	 * servers show instead of the ASCII username. 1-32 characters. A server nickname still wins over it.
-	 */
+	/** The bot's global display name, applied once at daemon start (`PATCH /users/@me`); 1-32 characters, a server nickname wins. */
 	displayName?: string;
 	/**
 	 * Peer bots (other jabbu instances) whose server channel messages that mention this bot are taken as review
@@ -396,7 +394,7 @@ function parseDiscordChannel(configPath: string, value: unknown, home: string): 
 	const record = asRecord(value);
 	if (record === undefined) invalid(configPath, "channels.discord");
 	for (const key of Object.keys(record)) {
-		if (!Object.hasOwn(DISCORD_KEYS, key)) invalid(configPath, `channels.discord.${key}`);
+		if (!Object.hasOwn(DISCORD_KEYS, key) && !isAwayKey(key)) invalid(configPath, `channels.discord.${key}`);
 	}
 	const snowflake = (key: string): string => {
 		const id = record[key];
@@ -484,6 +482,7 @@ function parseDiscordChannel(configPath: string, value: unknown, home: string): 
 		...(alertChannelId === undefined ? {} : { alertChannelId }),
 		...(displayName === undefined ? {} : { displayName }),
 		...(peerBots === undefined ? {} : { peerBots }),
+		...awayOf(configPath, record),
 	};
 }
 

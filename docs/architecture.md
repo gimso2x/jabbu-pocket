@@ -131,7 +131,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | `src/web/` | 접근 토큰·CSRF 보호 뒤의 오너 전용 웹 대화 | `adapter.ts`, `auth.ts`, `routes.ts` |
 | `src/review/`, `src/wiki/` | 스킬 리뷰·개선 후보, 위키 노트 outbox | — |
 | `src/onboarding/` | 첫 실행 온보딩 상태와 그동안의 쓰기 도구 가드 | `state.ts`, `guard.ts`, `tools.ts` |
-| `src/brief/`, `src/eval/` | 모델 턴 없이 만드는 아침 브리핑, 봇 대화 프롬프트의 시나리오 평가 | `collect.ts`, `render.ts`, `run.ts`, `scenario.ts` |
+| `src/brief/`, `src/eval/` | 모델 턴 없이 만드는 아침 브리핑, 봇 대화 프롬프트의 시나리오 평가 | `away.ts`, `collect.ts`, `render.ts`, `run.ts`, `scenario.ts` |
 | `src/release/` | 공개로 나가는 변경의 누출 검사 | `leak-check.ts` |
 | `src/config*.ts` | 설정 읽기·검증·옛 키 거부 | `config.ts`, `config-validate.ts`, `config-root-keys.ts` |
 | `src/dev/`, `scripts/` | 저장소 게이트(§12) | `check-loc.ts`, `check-layers.ts`, `check-patterns.ts`, `test-sleeps.ts`, `check-doc-drift.ts`, `scripts/tla-covered.ts` |
