@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { DaemonAway } from "../src/daemon/daemon-away";
 import type { DaemonContext } from "../src/daemon/daemon-context";
+import { DaemonInbound } from "../src/daemon/daemon-sink";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { snowflakeAt } from "../src/discord/backfill";
 import { DiscordChannel } from "../src/discord/channel";
@@ -27,9 +28,11 @@ describe("DaemonAway", () => {
 	let home: string;
 	let now: number;
 	let store: Store;
+	let ctx: DaemonContext;
 	let notices: string[];
 	let logs: string[];
 	let postThrows: boolean;
+	let postFalse: boolean;
 	let away: DaemonAway;
 	let seq: number;
 
@@ -40,6 +43,7 @@ describe("DaemonAway", () => {
 		notices = [];
 		logs = [];
 		postThrows = false;
+		postFalse = false;
 		const clock = { now: () => now };
 		store = new Store({ path: join(home, "jabbu.db"), clock, timezone: "Asia/Seoul", redact });
 		store.ensureOrigin(ORIGIN, join(home, "s"));
@@ -64,7 +68,7 @@ describe("DaemonAway", () => {
 			hostLoad: IDLE_HOST_LOAD,
 			channels: [{ port: new DiscordChannel(transport, { ownerUserId: OWNER }) }],
 		} as unknown as DaemonOptions;
-		const ctx = {
+		ctx = {
 			options,
 			clock,
 			log: createLogger({ sink: (line: string) => logs.push(line), clock, redact }),
@@ -74,6 +78,7 @@ describe("DaemonAway", () => {
 					{
 						postNotice: async (channel: string, text: string) => {
 							if (postThrows) throw new Error("post exploded");
+							if (postFalse) return false;
 							notices.push(`${channel}|${text}`);
 							return true;
 						},
@@ -143,6 +148,29 @@ describe("DaemonAway", () => {
 		expect(notices).toHaveLength(1);
 	});
 
+	test("a lane-thread owner message moves the cursor like a DM return", async () => {
+		await owner();
+		now += 4 * HOUR;
+		store.ensureOrigin("jabbu/work/test-lane", join(home, "lane"));
+		away.noteOwner(
+			store.recordInbound({
+				originKey: "jabbu/work/test-lane",
+				platformMessageId: String(BigInt(snowflakeAt(now)) + 1n),
+				textRef: "working on it",
+				peerUserId: null,
+				injected: false,
+			}).row,
+		);
+		await away.idle();
+		// The lane return itself posts the digest for the 4h gap…
+		expect(notices).toHaveLength(1);
+		expect(store.getCursor("away:owner-last")).toBe(String(now));
+		now += HOUR;
+		await owner();
+		// …and the DM an hour later is inside the threshold, so no second digest.
+		expect(notices).toHaveLength(1);
+	});
+
 	test("a digest that throws leaves message handling intact and logs away_digest_failed", async () => {
 		await owner();
 		now += 4 * HOUR;
@@ -150,6 +178,49 @@ describe("DaemonAway", () => {
 		expect(() => away.noteOwner(row("back"))).not.toThrow();
 		await away.idle();
 		expect(logs.some((line) => line.includes("away_digest_failed") && line.includes("post exploded"))).toBe(true);
+		// The failed period is not consumed: the cursor goes back to the previous owner message.
+		expect(store.getCursor("away:owner-last")).toBe(String(T0));
+	});
+
+	test("a failed digest is retried by the next owner message after the gap", async () => {
+		await owner();
+		now += 4 * HOUR;
+		postThrows = true;
+		away.noteOwner(row("back"));
+		await away.idle();
+		expect(notices).toEqual([]);
+		expect(store.getCursor("away:owner-last")).toBe(String(T0));
+		postThrows = false;
+		now += HOUR;
+		await owner();
+		expect(notices).toHaveLength(1);
+	});
+
+	test("a digest whose post returns false restores the cursor and warns away_digest_post_failed", async () => {
+		await owner();
+		now += 4 * HOUR;
+		postFalse = true;
+		away.noteOwner(row("back"));
+		await away.idle();
+		expect(notices).toEqual([]);
+		expect(logs.some((line) => line.includes("away_digest_post_failed"))).toBe(true);
+		expect(store.getCursor("away:owner-last")).toBe(String(T0));
+	});
+
+	test("a newer owner message keeps the cursor from rewinding past it on a failed digest", async () => {
+		await owner();
+		now += 4 * HOUR;
+		postThrows = true;
+		away.noteOwner(row("back"));
+		now += 1000;
+		away.noteOwner(row("still here"));
+		await away.idle();
+		expect(logs.some((line) => line.includes("away_digest_failed"))).toBe(true);
 		expect(store.getCursor("away:owner-last")).toBe(String(now));
+	});
+
+	test("DaemonInbound idle waits out the away queue for shutdown", async () => {
+		const inbound = new DaemonInbound(ctx);
+		await expect(inbound.idle()).resolves.toBeUndefined();
 	});
 });
