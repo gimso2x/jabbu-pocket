@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DiscordChannelConfig, JabbuConfig } from "../src/config";
+import { AUTO_FOLLOWUP_MAX_CHARS } from "../src/core/mailbox-types";
 import { parseThreadRef } from "../src/core/normalize";
 import { Daemon } from "../src/daemon/daemon";
 import { DiscordCallError } from "../src/discord/transport";
@@ -3363,5 +3364,68 @@ describe("land races: pause during the core rebase, auto-merge switched off (qa-
 			expect(git(repo, "branch", "--list", lane.meta.branch ?? "")).not.toBe("");
 			h.close();
 		});
+	});
+});
+
+describe("the conversation that started a lane hears how its landing ended", () => {
+	const PARENT_THREAD = "400000000000000001";
+	const PARENT = `discord/ch/${CHANNEL}/t/${PARENT_THREAD}`;
+
+	async function parentLane(h: LaneHarness, repo: string, parentOrigin?: string): Promise<LaneRow> {
+		const started = await h.manager.start({
+			title: "child",
+			cwd: repo,
+			channel: CHANNEL,
+			acceptance: [CHECK_A],
+			risk: "L2",
+			...(parentOrigin === undefined ? {} : { parentOrigin }),
+		});
+		await h.settle();
+		commitIn(started.cwd, "a.txt");
+		await h.manager.claimDone(started.originKey, { repo: started.cwd, commit: "HEAD", summary: "a.txt 추가" });
+		await h.settle();
+		return requireLane(h, started.name);
+	}
+
+	test("landed: one [자동 후속] row in the parent conversation's own thread; showing the result again adds none", async () => {
+		const { repo } = repoWithOrigin();
+		const h = laneHarness(home.dir, { land: realLander() });
+		const lane = await parentLane(h, repo, PARENT);
+		await h.manager.requestLand(lane.name, "owner");
+		await h.settle();
+		const rows = h.store.listInbound({ originKey: PARENT });
+		expect(rows.map((r) => r.platformMessageId)).toEqual([`lane:${lane.name}:parent:landed`]);
+		const row = rows[0];
+		expect(row?.threadRef).toBe(`${CHANNEL}:${PARENT_THREAD}`);
+		expect(row?.textRef.startsWith("[자동 후속] 레인")).toBe(true);
+		expect(row?.textRef).toContain("착지");
+		expect(row?.textRef.length).toBeLessThanOrEqual(AUTO_FOLLOWUP_MAX_CHARS);
+		await h.manager.requestLand(lane.name, "owner");
+		await h.settle();
+		expect(h.store.listInbound({ originKey: PARENT })).toHaveLength(1);
+		h.close();
+	});
+
+	test("discarded: the parent hears it too", async () => {
+		const { repo } = repoWithOrigin();
+		const h = laneHarness(home.dir, { land: realLander() });
+		const lane = await parentLane(h, repo, PARENT);
+		await h.manager.discard(lane.name);
+		await h.settle();
+		const rows = h.store.listInbound({ originKey: PARENT });
+		expect(rows.map((r) => r.platformMessageId)).toEqual([`lane:${lane.name}:parent:discarded`]);
+		expect(rows[0]?.textRef).toContain("폐기");
+		h.close();
+	});
+
+	test("a lane without a parent conversation sends nothing anywhere", async () => {
+		const { repo } = repoWithOrigin();
+		const h = laneHarness(home.dir, { land: realLander() });
+		const lane = await parentLane(h, repo);
+		await h.manager.requestLand(lane.name, "owner");
+		await h.settle();
+		expect(requireLane(h, lane.name).meta.land?.state).toBe("landed");
+		expect(h.store.listInbound().filter((r) => r.platformMessageId.includes(":parent:"))).toEqual([]);
+		h.close();
 	});
 });
