@@ -275,7 +275,23 @@ describe("DaemonExperimentsSweep", () => {
 		} as unknown as DaemonContext;
 		new DaemonExperimentsSweep(ctx).maybeSweep();
 		expect(events).toEqual(["experiments_rotated"]);
-		expect(existsSync(archive)).toBe(true);
+		expect(existsSync(monthlyArchivePathOf(dir, "2026-10-05"))).toBe(true);
+		expect(existsSync(archive)).toBe(false);
+	});
+
+	test("under the cap, moves settled entries 7+ days after their verdict to that month's archive", () => {
+		const old = entry("20261120-01", "효과(2026-11-25)");
+		const fresh = entry("20261201-01", "반증(2026-12-01)");
+		const waiting = entry("20261101-01", "대기");
+		writeFileSync(path, `${HEAD}${old}${fresh}${waiting}`);
+		const ctx = {
+			clock: new FakeClock(NOW),
+			log: { info: () => undefined, warn: () => undefined },
+			options: { config: { workspaceDir: dir, timezone: TZ } },
+		} as unknown as DaemonContext;
+		new DaemonExperimentsSweep(ctx).maybeSweep();
+		expect(readFileSync(path, "utf8")).toBe(`${HEAD}${fresh}${waiting}`);
+		expect(readFileSync(monthlyArchivePathOf(dir, "2026-11-25"), "utf8")).toBe(`# 실험 장부 보관(오래된 항목)\n${old}`);
 	});
 });
 
