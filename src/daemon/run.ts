@@ -25,6 +25,7 @@ import { WebBinding } from "../web/binding";
 import { createBotDriverFactory } from "./bot-driver";
 import { crashHook } from "./crash";
 import { Daemon } from "./daemon";
+import { refuseMissingWorkspace } from "./doctor-checks";
 import { acquireLock, type Lock, LockHeldError } from "./lock";
 import { createResilientLogSink } from "./log-sink";
 import { assertOmpRunnable, checkOmpVersion } from "./omp-boot";
@@ -135,6 +136,8 @@ export async function runDaemon(
 	/** The config.json text read right before `loadConfig` produced `config` (the only text last-good may record). */
 	bootConfigText?: string,
 ): Promise<number> {
+	const workspaceRefusal = refuseMissingWorkspace(config);
+	if (workspaceRefusal !== undefined) return workspaceRefusal;
 	let logFile: (line: string) => void, logPath: string;
 	try {
 		({ sink: logFile, path: logPath } = openLogSink(config.homeDir));

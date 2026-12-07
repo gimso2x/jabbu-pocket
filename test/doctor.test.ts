@@ -248,6 +248,25 @@ describe("doctor: home", () => {
 		);
 		expect(out.some((line) => line.includes("not writable"))).toBe(false);
 	});
+
+	test("a deleted workspace fails the workspace line with the recreate command (r55 newuser F1)", async () => {
+		rmSync(join(home.dir, "workspace"), { recursive: true });
+		const out: string[] = [];
+		await runDoctor(home.dir, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
+		expect(out).toContain(
+			`fail workspace: ${join(home.dir, "workspace")} missing (mkdir -p ${join(home.dir, "workspace")} to recreate it)`,
+		);
+	});
+
+	test("a file in the workspace's place fails the workspace line (r55 newuser F1)", async () => {
+		rmSync(join(home.dir, "workspace"), { recursive: true });
+		writeFileSync(join(home.dir, "workspace"), "x");
+		const out: string[] = [];
+		await runDoctor(home.dir, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
+		expect(out).toContain(
+			`fail workspace: ${join(home.dir, "workspace")} is not a directory (mkdir -p ${join(home.dir, "workspace")} to recreate it)`,
+		);
+	});
 });
 
 describe("doctor: logs", () => {
