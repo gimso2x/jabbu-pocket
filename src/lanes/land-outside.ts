@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { CLAIM_SHA, type ExternalLandInput, externallyLanded, pushedOutside, statusOf } from "./land";
@@ -125,7 +126,11 @@ async function squashedIn(run: RepoGit, ref: string, commit: string): Promise<bo
 	if ((await run(["diff", "--quiet", from, commit], [0, 1])).code === 0) return false;
 	const identity = ["-c", "user.name=jabbu", "-c", "user.email=jabbu@localhost"];
 	const tree = `${commit}^{tree}`;
-	const probe = (await run([...identity, "commit-tree", tree, "-p", from, "-m", "squash probe"])).stdout.trim();
+	// The message carries a nonce: `commit-tree` timestamps are second-resolution, so two probes in the same
+	// second would otherwise mint the identical object and a re-probe would be unobservable.
+	const probe = (
+		await run([...identity, "commit-tree", tree, "-p", from, "-m", `squash probe ${randomUUID()}`])
+	).stdout.trim();
 	const cherry = await run(["cherry", ref, probe]);
 	return cherry.stdout.split("\n").some((line) => line === `- ${probe}`);
 }
