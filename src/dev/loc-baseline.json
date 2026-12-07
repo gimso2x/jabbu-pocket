@@ -67,7 +67,7 @@
 	"src/daemon/reload.ts": 58,
 	"src/daemon/restart-notice.ts": 85,
 	"src/daemon/restart.ts": 204,
-	"src/daemon/run.ts": 298,
+	"src/daemon/run.ts": 297,
 	"src/daemon/status.ts": 235,
 	"src/daemon/tools.ts": 58,
 	"src/daemon/watchdog-worker.ts": 37,
