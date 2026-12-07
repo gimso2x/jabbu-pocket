@@ -102,6 +102,7 @@ import type {
 	SettleOutcome,
 } from "./manager-types";
 import { laneRowIdsReportingOrphans } from "./orphans";
+import { ownerOriginBlock } from "./owner-origin";
 import { type LaneProgressOptions, ownerQuestionOf, tickOwnerSilence } from "./owner-silence";
 import { tellParent } from "./parent-followup";
 import {
@@ -618,6 +619,7 @@ export class LaneManager {
 						title,
 						cwd: lane.cwd,
 						brief: input.brief,
+						ownerOrigin: ownerOriginBlock(input.parentOrigin, store),
 						branch,
 						baseBranch,
 						acceptance,
