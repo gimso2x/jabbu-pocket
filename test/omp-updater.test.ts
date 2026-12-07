@@ -171,14 +171,13 @@ describe("runOmpUpdate apply", () => {
 	test("a rollback to a deleted snapshot target reports failure and keeps the snapshot", async () => {
 		const f = fake();
 		const deps = updaterDeps(f);
-		// The old binary vanishes while the trial runs: the link is restored but points at nothing.
-		deps.trial = async () => {
+		// The old binary vanishes before rollback: the link is restored but points at nothing.
+		deps.verifyInstall = async () => {
 			rmSync(v1);
-			return { ok: false, detail: "rpc: no answer within 120s" };
+			return { ok: false, detail: "no version" };
 		};
 		const outcome = await runOmpUpdate(deps, { mode: "apply", target: v2 });
 		expect(outcome.ok).toBe(false);
-		expect(outcome.trial?.ok).toBe(false);
 		expect(outcome.rollback?.ok).toBe(false);
 		expect(outcome.rollback?.detail).toContain(`restored link to ${v1} but --version failed`);
 		expect(outcome.error).toContain("ROLLBACK FAILED");
