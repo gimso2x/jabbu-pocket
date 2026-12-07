@@ -181,7 +181,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I14 | 시험은 시간 운에 기대지 않는다(고정 sleep 금지) | `src/dev/test-sleeps.ts` | `bun run check`, `test/test-sleeps.test.ts` |
 | I15 | 같은 플랫폼 메시지 id는 inbound 행 하나가 된다. 다시 들어오면 첫 행을 두고, 내용이 다르면 충돌로 적는다 | `src/store/db.ts`(`recordInbound`) | `test/mailbox.test.ts`, `test/channel-routing.test.ts` |
 | I16 | 세션 epoch가 오르면(`!new` 등) 옛 자식이 뒤늦게 낸 답은 버리고(지금 자식·지금 턴의 답만 받는다), 옛 epoch에서 돌던 행은 닫아 답을 만들지 않는다. epoch 올림과 pending 행 처리(버리거나 새 epoch로 옮김)는 한 트랜잭션이다 | `src/store/db-epoch.ts`, `src/core/mailbox.ts`(`final_ignored`) | `test/mailbox.test.ts`, `test/store.test.ts` |
-| I17 | 시작은 잠금 → 장부 복구(죽은 프로세스의 `inflight`·`sending`·`dispatched` 정리) → 새 자식·어댑터·IPC 순서다. 종료는 받는 것을 먼저 멈추고 도는 턴을 제한 시간 안에서 기다린 뒤 장부를 닫는다 | `src/daemon/daemon.ts`, `src/daemon/recovery.ts`, `src/daemon/shutdown.ts` | `test/recovery.test.ts`, `test/daemon.test.ts`. 순서 자체를 단언하는 시험은 게이트 없음 |
+| I17 | 시작은 잠금 → 장부 복구(죽은 프로세스의 `inflight`·`sending`·`dispatched` 정리, 복구용 자식 포함) → 어댑터 → IPC → 새 자식 순서다. 종료는 IPC·어댑터를 먼저 멈추고 도는 턴을 제한 시간 안에서 기다린 뒤 장부를 닫는다 | `src/daemon/daemon.ts`, `src/daemon/recovery.ts`, `src/daemon/shutdown.ts` | `test/recovery.test.ts`, `test/daemon.test.ts`(잠금 거부 때 장부 그대로), `test/daemon-order.test.ts`(시작·종료 순서) |
 | I18 | 동결(`jabbu-pocket freeze`)은 파일이 있으면 켜진 것이고 읽지 못해도 켜진 것으로 본다. 켜지면 자율 행(모니터·레인·`[TASK]`·피어, `[자동 후속]`으로 시작하는 끼워 넣은 글)·원격 위임·자동 착지가 멈추고, 오너의 대화 턴과 오너가 손으로 끼워 넣은 글은 계속 돈다. 멈춘 행은 pending으로 기다렸다가 동결이 풀리면 간다(I2) | `src/ops/freeze.ts`, `src/core/mailbox-types.ts`, `src/core/mailbox.ts`, `src/monitors/scheduler.ts`, `src/lanes/pr-land.ts` | `test/freeze.test.ts`, `test/recovery.test.ts`, `test/monitors-frozen-hold.test.ts` |
 | I19 | 자동 착지는 같은 변경을 기준 브랜치에 많아야 한 번 넣는다. 올린 커밋의 필수 검사가 초록일 때만, 그 커밋에만 머지한다. 착지를 시작할 때 기준이 앞서 있으면 워커에게 되돌려 보낸다(검사를 기다리는 동안 앞선 기준은 다시 보지 않는다, §6). 멈춘(`held`) 착지는 스스로 다시 시도하지 않는다. 보호 구역(§4)에 닿은 변경은 위험 하한을 올리고 내리지 않는다 | `src/lanes/pr-land.ts`, `src/tasks/pr-land-task.ts`, `src/tasks/protected-paths.ts` | TLA+ `LandAtMostOnce`·`NoMergeOnRedMain`·`HeldNotRetried`·`StaleBaseReworked`(앞의 네 문장), `test/lane-pr-land.test.ts`, `test/protected-paths.test.ts`(위험 하한) |
 | I20 | 모니터의 한 슬롯(모니터, 예정 시각)은 사건 하나가 된다. 틱이 겹치거나 커서가 되감겨도 두 번 깨우지 않는다 | `src/monitors/ledger.ts`, `src/monitors/scheduler.ts` | `test/monitors.test.ts` |
@@ -301,7 +301,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | 설치: 사람이 직접 하는 일 | 3가지 | 3가지 | README 빠른 시작 | 없음(리뷰) |
 | 설치: 꼭 있어야 하는 설정 키 | 6 | 6 | `jabbu-pocket init`이 쓰는 키 | 없음(리뷰) |
 | **뼈대** | | | | |
-| 게이트 없는 불변식 (`ungated-invariants`) | 5 | 5 | §3에서 "게이트 없음"이 붙은 행 수 | `bun run check` |
+| 게이트 없는 불변식 (`ungated-invariants`) | 4 | 4 | §3에서 "게이트 없음"이 붙은 행 수 | `bun run check` |
 | 정했지만 코드가 아직 따르지 않는 규칙 (`pending-landings`) | 0 | 0 | 이 문서에서 착지 전 표시가 붙은 줄 수 | `bun run check` |
 | 계층 역참조 기준선 (`layer-baseline`) | 39 | 39 | `src/dev/layer-baseline.json`의 항목 수. 내려가기만 한다 | `bun run check`, `src/dev/check-layers.ts` |
 
