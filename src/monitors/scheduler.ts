@@ -7,9 +7,10 @@ import type { Logger } from "../log";
 import { FreezeLiftClock, type FreezeState, readUnfrozenAt, readUnfrozenFrom } from "../ops/freeze";
 import { JumpGuardedClock } from "../ops/heartbeat-clock";
 import type { Store } from "../store/db";
+import { commandFailure } from "./command-failure";
 import { countFiresBetween, firesBetween } from "./cron";
 import { type MonitorEventRow, type MonitorRow, monitorOrigin, NO_REPORT, SILENT, toMonitor } from "./ledger";
-import { runScript, type ScriptResult } from "./script";
+import { runScript } from "./script";
 import { freshEpochIfIdle, SessionRoller } from "./session-roll";
 import { MAX_PROCEDURE_BYTES, parseAt, resolveProcedureFile, SCRIPT_TIMEOUT_MS } from "./spec";
 
@@ -127,18 +128,6 @@ export function buildMonitorPrompt(
 		.replace(/\n{3,}/g, "\n\n");
 }
 
-/** The owner-facing reason of a failed cron command: timeout, then first stdout line, last stderr line, else error. */
-function commandFailure(result: ScriptResult, timeoutMs: number): string {
-	const lines = (text: string) =>
-		text
-			.split("\n")
-			.map((line) => line.trim())
-			.filter((line) => line !== "");
-	const detail = lines(result.stdout)[0] ?? lines(result.stderr).at(-1) ?? result.error;
-	if (result.timedOut) return `timed out after ${timeoutMs / 1000}s${detail === undefined ? "" : `: ${detail}`}`;
-	return detail ?? `exit=${result.exitCode}`;
-}
-
 /**
  * Drives monitors from the daemon sweep: claims due slots once, runs script checks, dispatches each admitted event to
  * `monitor/<id>` through the router, and reconciles deliveries; an idle origin starts a fresh session per fire.
@@ -222,10 +211,12 @@ export class MonitorScheduler {
 		// The freeze records skipped events and never replays them: `frozen` when the switch is on, else nothing holds.
 		const skip = this.#deps.frozen?.() === undefined ? undefined : FROZEN_SKIP;
 		this.#liftClock.observe(skip === FROZEN_SKIP);
+		const monitors: MonitorRow[] = []; // parsed rows only: a corrupt row never reaches the sweep below
 		for (const raw of store.listMonitorRows()) {
 			if (raw.enabled !== 1) continue;
 			try {
 				const monitor = toMonitor(raw); // a corrupt row fails here: logged below, the rest still tick
+				monitors.push(monitor);
 				if (monitor.trigger.kind === "cron") this.#claimCron(monitor, monitor.trigger, now, summary, skip);
 				else if (monitor.trigger.kind === "at") this.#claimAt(monitor, monitor.trigger.at, now, summary, skip);
 				else if (monitor.trigger.kind === "script" && skip === undefined)
