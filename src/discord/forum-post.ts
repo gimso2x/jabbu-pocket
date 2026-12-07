@@ -1,5 +1,6 @@
 import type { MessageRef } from "../channel/port";
 import { cutCodePointSafe } from "../channel/text";
+import type { Logger } from "../log";
 import { mrkdwnToDiscord } from "./format";
 import type { ForumTag } from "./forum-tags";
 import { THREAD_NAME_MAX } from "./thread-status";
@@ -54,9 +55,11 @@ export function chooseTags(info: DiscordChannelInfo, wanted: readonly string[]):
 
 /** What `openForumLaneThread` needs of the channel: transport calls plus the adapter's channel cache. */
 export interface ForumPostHost {
-	transport: Pick<DiscordTransport, "createForumPost" | "addThreadMember">;
+	transport: Pick<DiscordTransport, "createForumPost" | "addThreadMember" | "patchChannel">;
 	channelInfo(id: string): Promise<DiscordChannelInfo | undefined>;
 	remember(info: DiscordChannelInfo): void;
+	/** Where ambiguous/mismatch warnings go; unset: they are not logged. */
+	log?: Pick<Logger, "warn">;
 }
 
 /**
@@ -86,12 +89,23 @@ export async function openForumLaneThread(
 			appliedTags: chosen.tags,
 		});
 	} catch (err) {
-		if (err instanceof DiscordCallError && err.kind === "ambiguous")
-			throw new Error(`포럼 글을 만들었는지 알 수 없음(글이 생겼을 수 있음): ${err.message}`, { cause: err });
+		if (err instanceof DiscordCallError && err.kind === "ambiguous") {
+			// The post may already exist, but no lane row and no root exist to find it by: leave the forum and title
+			// in the log, and the forum in the error the owner sees, so the orphan can be found.
+			host.log?.warn("lane_forum_post_ambiguous", { forumId, title });
+			throw new Error(`포럼 글을 만들었는지 알 수 없음(포럼 ${forumId}, 글이 생겼을 수 있음): ${err.message}`, {
+				cause: err,
+			});
+		}
 		throw err;
 	}
-	if (thread.parentId !== forumId)
+	if (thread.parentId !== forumId) {
+		// The post exists, under the wrong parent: archive it so it does not sit in the forum as an orphan, and log
+		// its id before refusing (best effort: an archive failure changes nothing about the refusal).
+		await host.transport.patchChannel({ channelId: thread.id, archived: true }).catch(() => undefined);
+		host.log?.warn("lane_forum_post_parent_mismatch", { forumId, threadId: thread.id, parentId: thread.parentId });
 		throw new Error(`포럼 글의 부모가 포럼이 아님: ${thread.id}, 부모 ${thread.parentId}`);
+	}
 	host.remember({ ...thread, guildId });
 	await host.transport.addThreadMember?.(thread.id, ownerUserId).catch(() => undefined); // best effort, like openThread
 	return { platform: "discord", conversationId: forumId, messageId: thread.id, threadId: thread.id };
