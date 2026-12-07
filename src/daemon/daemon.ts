@@ -107,6 +107,7 @@ import { checkoutHead, packageVersion } from "./package-version";
 import { providerConcurrencyPort } from "./provider-resolve";
 import { type RestartCutEntry, recoverDispatched, writeRestartCut } from "./recovery";
 import { currentReloadStep, planReload, type ReloadPlan, type ReloadResult, runStep as step } from "./reload";
+import { discardRemovedPlatformRows } from "./removed-platform";
 import { RestartLauncher } from "./restart";
 import {
 	pickRestartThreads,
@@ -422,15 +423,7 @@ export class Daemon {
 		});
 		for (const { field, reason } of config.warnings ?? []) log.warn("config_warning", { field, reason });
 		// Rows of a removed platform (`slack/…`, `teams/…`) have no adapter to answer on: close them without running a turn.
-		// `sending` cannot go straight to `discarded` (INBOUND_TRANSITIONS), so it is parked as uncertain first, like
-		// a send interrupted by the restart, then discarded — no adapter exists to answer it either way.
-		for (const state of ["pending", "dispatched", "sending", "uncertain"] as const)
-			for (const row of store.listInbound({ state })) {
-				if (!REMOVED_PLATFORM_PREFIXES.some((prefix) => row.originKey.startsWith(prefix))) continue;
-				if (row.state === "sending") store.markUncertain(row.platformMessageId, "send_interrupted");
-				store.discard(row.platformMessageId);
-				log.info("inbound_discarded", { reason: "platform_removed", id: row.platformMessageId, origin: row.originKey });
-			}
+		discardRemovedPlatformRows(store, log);
 		for (const row of store.closeRemovedPlatformDeliveries(REMOVED_PLATFORM_PREFIXES))
 			log.info("delivery_discarded", { reason: "platform_removed", id: row.deliveryId, origin: row.originKey });
 
