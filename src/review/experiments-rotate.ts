@@ -1,5 +1,15 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import {
+	appendFileSync,
+	closeSync,
+	existsSync,
+	fstatSync,
+	fsyncSync,
+	openSync,
+	readFileSync,
+	readSync,
+	statSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { writeFileAtomic } from "../atomic-write";
 import { dateIn } from "./candidates";
 import { DAY_MS } from "./ledger";
@@ -108,6 +118,9 @@ export interface RotateDeps {
 	keepDays?: number;
 	/** Test seam: runs after the new ledger is written to its temp file, before the conflict check and rename. */
 	beforeSwap?: () => void;
+	/** Test seam: runs after the conflict check, immediately before the rename — simulates a write landing in the
+	 * post-check window. */
+	afterCheck?: () => void;
 }
 
 export interface RotateResult {
@@ -130,15 +143,50 @@ function markUnjudged(e: ExperimentEntry): string {
 	return `${raw.slice(0, nl)}${UNJUDGED_MARK}${raw.slice(nl)}`;
 }
 
+/** Best-effort fsync of the directory holding `path`, so the rename itself (not just the file bytes) reaches the
+ * disk. A failure leaves the rename intact, so rotation still succeeds. */
+function fsyncDirOf(path: string): void {
+	const fd = openSync(dirname(path), "r");
+	try {
+		fsyncSync(fd);
+	} catch {
+		// Only the directory entry's durability is lost; the file bytes were fsynced before the rename.
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/** Reads exactly `size` bytes from `fd` at offset 0 — the inode as fstat'd, even if the path was replaced since. */
+function readFd(fd: number, size: number): string {
+	const buf = Buffer.alloc(size);
+	let read = 0;
+	while (read < size) read += readSync(fd, buf, read, size - read, read);
+	return buf.toString("utf8");
+}
+
 /**
- * Archive first (ids already there are skipped, so a run that died between the two writes finishes cleanly), then the
- * ledger is rewritten atomically; the rewrite is abandoned when its size or mtime moved since it was read.
+ * Archive first (ids already there are skipped, so a run that died between the two writes finishes cleanly), then
+ * the ledger is rewritten atomically. Both writes are fsynced (file bytes, plus a best-effort directory fsync so
+ * the renames are durable), so the archive-first ordering survives a power loss, not just a process death. The
+ * rewrite is abandoned when the ledger's content moved since it was read; a write that lands on the old file
+ * between that check and the rename has its appended tail restored onto the new ledger.
  */
 export function rotateExperiments(deps: RotateDeps): RotateResult {
 	const cap = deps.capBytes ?? EXPERIMENTS_CAP_BYTES;
 	if (!existsSync(deps.path)) return { status: "idle", moved: 0, keptBytes: 0, overCap: false };
-	const before = statSync(deps.path);
-	const text = readFileSync(deps.path, "utf8");
+	// Held open across the rotation: after the ledger rename it still refers to the pre-rename inode, so a write
+	// that landed on that inode in the post-check window can be detected and its tail restored.
+	const fd = openSync(deps.path, "r");
+	try {
+		return rotateWithFd(deps, fd, cap);
+	} finally {
+		closeSync(fd);
+	}
+}
+
+function rotateWithFd(deps: RotateDeps, fd: number, cap: number): RotateResult {
+	const before = fstatSync(fd);
+	const text = readFd(fd, before.size);
 	const plan = planRotation(text, deps.now, deps.timeZone, { capBytes: cap, keepDays: deps.keepDays });
 	if (plan.moveIds.length === 0) return { status: "idle", moved: 0, keptBytes: plan.keptBytes, overCap: plan.overCap };
 
@@ -148,8 +196,13 @@ export function rotateExperiments(deps: RotateDeps): RotateResult {
 	const have = new Set([...archive.matchAll(/^## E-(\d{8}-\d+)/gm)].map((m) => m[1]));
 	const added = moving.filter((e) => !have.has(e.id)).map(markUnjudged);
 	const mode = before.mode & 0o777;
-	if (added.length > 0)
-		writeFileAtomic(deps.archivePath, `${archive}${archive.endsWith("\n") ? "" : "\n"}${added.join("")}`, { mode });
+	if (added.length > 0) {
+		writeFileAtomic(deps.archivePath, `${archive}${archive.endsWith("\n") ? "" : "\n"}${added.join("")}`, {
+			mode,
+			fsync: true,
+		});
+		fsyncDirOf(deps.archivePath);
+	}
 
 	let kept = "";
 	let at = 0;
@@ -161,17 +214,35 @@ export function rotateExperiments(deps: RotateDeps): RotateResult {
 	try {
 		writeFileAtomic(deps.path, kept, {
 			mode,
+			fsync: true,
 			beforeRename: () => {
 				deps.beforeSwap?.();
-				const now = statSync(deps.path);
-				if (now.size !== before.size || now.mtimeMs !== before.mtimeMs) throw new RotateConflict();
+				if (readFileSync(deps.path, "utf8") !== text) throw new RotateConflict();
+				deps.afterCheck?.();
 			},
 		});
 	} catch (error) {
-		if (error instanceof RotateConflict)
-			return { status: "conflict", moved: 0, keptBytes: plan.keptBytes, overCap: plan.overCap };
+		if (error instanceof RotateConflict) {
+			let current = before.size;
+			try {
+				current = statSync(deps.path).size;
+			} catch {
+				// The ledger vanished mid-conflict; report the size it had when read.
+			}
+			return { status: "conflict", moved: 0, keptBytes: current, overCap: current > cap };
+		}
 		throw error;
 	}
-	const keptBytes = Buffer.byteLength(kept);
+	fsyncDirOf(deps.path);
+	// A write that landed on the old inode between the check and the rename: the rename discarded it, so restore
+	// the appended tail (bytes past what was read) onto the new ledger.
+	const after = fstatSync(fd);
+	if (after.size > before.size) {
+		const tail = Buffer.alloc(after.size - before.size);
+		let read = 0;
+		while (read < tail.length) read += readSync(fd, tail, read, tail.length - read, before.size + read);
+		appendFileSync(deps.path, tail);
+	}
+	const keptBytes = statSync(deps.path).size;
 	return { status: "rotated", moved: moving.length, keptBytes, overCap: keptBytes > cap };
 }
