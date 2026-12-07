@@ -13,7 +13,7 @@ import { closingAnswer } from "../omp/answers";
 import { OmpDriverError, type OmpSessionDriver } from "../omp/driver";
 import type { Store } from "../store/db";
 import type { InboundRow } from "../store/db-rows";
-import { type CommittedTurn, dropTurnHeads, flushDeadTurnHeads } from "../turn/turn-heads";
+import { type CommittedTurn, flushDeadTurnHeads } from "../turn/turn-heads";
 import { taskClosed } from "./daemon-task-resume";
 import { indexLockOf } from "./index-lock";
 import { settleBootToolFreeRows } from "./recovery-tool-free";
@@ -217,6 +217,10 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 				} else if (openError !== undefined) {
 					log.warn("recovery_open_failed", { origin: originKey, error: String(openError) });
 				}
+				// `entriesSince` never ran here — no cursor (a fresh session's first turn has no leaf yet) or a driver
+				// that never opened — so the durable last-answer file is the only place the finished turn's answer can be.
+				if (parts === undefined && !(driver && cursor) && origin !== undefined)
+					parts = lastAnswerParts(origin.sessionDir, opRef, promptText, monitor);
 				const resumed =
 					parts === undefined &&
 					!monitor &&
@@ -242,7 +246,6 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 					});
 					result.continued += 1;
 					log.info("recovery_continued", { origin: originKey, opRef, id });
-					dropTurnHeads(deps.store, opRef); // dead cursor: the resumed turn owns the range, never recorded
 				} else if (parts === undefined) {
 					store.recordTurnFailure({ originKey, opRef, threadRef: lead.threadRef, notice: INTERRUPTED_NOTICE });
 					result.interrupted += 1;
@@ -262,9 +265,11 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 					result.answered += 1;
 					log.info("recovery_answered", { origin: originKey, id: lead.platformMessageId, opRef });
 				}
-				// A resumed turn owns its own range (its before-HEADs already include the dead turn's commits).
+				// The dead turn's commits reach the wiki turn notes either way: a resumed turn starts after them,
+				// so its own range starts at the resume HEAD and the dead range is disjoint from it. `answered` is
+				// false for a resumed turn (its `parts` are undefined by construction).
 				const heads = { endedAt: lead.dispatchedAt ?? lead.createdAt, answered: parts !== undefined };
-				if (resumed === undefined) await flushDeadTurnHeads(deps, originKey, opRef, lead.threadRef, heads);
+				await flushDeadTurnHeads(deps, originKey, opRef, lead.threadRef, heads);
 			}
 		} catch (error) {
 			// One origin's settle failure must not abort the boot: its rows stay dispatched for the next start.
