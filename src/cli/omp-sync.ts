@@ -55,6 +55,13 @@ function assertRealDir(path: string): void {
 	if (d !== undefined && !d.isDirectory()) throw new Error(`${path} is not a directory`);
 }
 
+/** True when `dst` is a symlink pointing directly to `src` (intentional live-shared skill tree). */
+function isSharedSourceLink(src: string, dst: string): boolean {
+	if (lstatOrUndefined(dst)?.isSymbolicLink() !== true) return false;
+	const raw = readLink(dst);
+	return raw !== undefined && resolve(dirname(dst), raw) === resolve(src);
+}
+
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** `config.yml` text with every path into the owner's agent dir (`~/.omp/agent`, its absolute form, the source) moved to `target`. */
@@ -132,6 +139,7 @@ function syncManagedSkills(source: string, target: string, init: boolean, ctx: S
 	const srcRoot = join(source, "managed-skills");
 	const dstRoot = join(target, "managed-skills");
 	if (!existsSync(srcRoot)) return;
+	if (isSharedSourceLink(srcRoot, dstRoot)) return;
 	assertRealDir(dstRoot);
 	if (!existsSync(dstRoot)) {
 		ctx.result.changed.push("created managed-skills/");
@@ -237,7 +245,12 @@ function syncProfileInto(ctx: SyncContext, input: Parameters<typeof syncProfile>
 		ensureRealDir(target);
 		chmodSync(target, 0o700);
 	}
-	for (const name of SYNC_MIRRORED) mirror(join(source, name), join(target, name), name, ctx);
+	for (const name of SYNC_MIRRORED) {
+		const srcEntry = join(source, name);
+		const dstEntry = join(target, name);
+		if (name === "skills" && existsSync(srcEntry) && isSharedSourceLink(srcEntry, dstEntry)) continue;
+		mirror(srcEntry, dstEntry, name, ctx);
+	}
 
 	const srcConfig = join(source, "config.yml");
 	const dstConfig = join(target, "config.yml");

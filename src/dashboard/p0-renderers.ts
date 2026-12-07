@@ -70,6 +70,30 @@ export function renderHostMetricsCard(
 	pushCard("resources", "호스트 리소스", level, renderHostMetricsBody(section));
 }
 
+/** Renders per-node RAM, load, disk and worker bars for the dispatch pool. */
+export function renderDispatchPoolBody(pool: DispatchPoolInfo): string {
+	const items = pool.nodes
+		.map((n) => {
+			const loadHigh = n.load15 !== null && n.cpus !== null && n.cpus > 0 && n.load15 >= n.cpus;
+			const tone = !n.reachable ? " is-danger" : (n.memUsedPct ?? 0) >= 85 || loadHigh ? " is-warn" : "";
+			const mem =
+				n.freeMemGiB !== null && n.totalMemGiB !== null
+					? `${n.freeMemGiB.toFixed(1)}/${n.totalMemGiB.toFixed(1)}G`
+					: "연결 불가";
+			const bar = n.reachable
+				? `<span class="meter"><i style="width:${Math.min(100, n.memUsedPct ?? 0)}%"></i></span>`
+				: "";
+			const loadTxt =
+				n.load15 !== null ? `load ${n.load15.toFixed(2)}${n.cpus !== null ? `/${n.cpus}c` : ""}` : "load -";
+			const sub = n.reachable
+				? `${esc(n.runtime)} · ${loadTxt} · 디스크 ${n.freeDiskGiB?.toFixed(0) ?? "-"}G`
+				: esc(n.error ?? "offline");
+			return `<div class="res-item${tone}"><div class="res-top"><span>${esc(n.host)}</span><b>${mem} · 워커 ${n.activeWorkers}/${n.maxWorkers}</b></div>${bar}<p class="res-sub">${sub}</p></div>`;
+		})
+		.join("");
+	return `<div class="res-list">${items}</div>`;
+}
+
 /** `워커 풀` card (`data-card="pool"`) in the `시스템` view showing per-node RAM, load, disk and workers. */
 export function renderDispatchPoolCard(
 	section: Section<DispatchPoolInfo>,
@@ -81,23 +105,7 @@ export function renderDispatchPoolCard(
 		return;
 	}
 	const level = section.nodes.some((n) => !n.reachable) ? "warn" : "ok";
-	const items = section.nodes
-		.map((n) => {
-			const tone = !n.reachable ? " is-danger" : (n.memUsedPct ?? 0) >= 85 ? " is-warn" : "";
-			const mem =
-				n.freeMemGiB !== null && n.totalMemGiB !== null
-					? `${n.freeMemGiB.toFixed(1)}/${n.totalMemGiB.toFixed(1)}G`
-					: "연결 불가";
-			const bar = n.reachable
-				? `<span class="meter"><i style="width:${Math.min(100, n.memUsedPct ?? 0)}%"></i></span>`
-				: "";
-			const sub = n.reachable
-				? `${esc(n.runtime)} · load ${n.load15?.toFixed(2) ?? "-"} · 디스크 ${n.freeDiskGiB?.toFixed(0) ?? "-"}G`
-				: esc(n.error ?? "offline");
-			return `<div class="res-item${tone}"><div class="res-top"><span>${esc(n.host)}</span><b>${mem} · 워커 ${n.activeWorkers}/${n.maxWorkers}</b></div>${bar}<p class="res-sub">${sub}</p></div>`;
-		})
-		.join("");
-	pushCard("pool", `워커 풀${section.defaultAuto ? " · 자동" : ""}`, level, `<div class="res-list">${items}</div>`);
+	pushCard("pool", `워커 풀${section.defaultAuto ? " · 자동" : ""}`, level, renderDispatchPoolBody(section));
 }
 
 /** Desktop right-hand live status rail (`실시간 현황`) when `hostMetrics` is available. */
@@ -112,32 +120,56 @@ export function renderLiveRail(s: DashboardSnapshot, ago: (since: number) => str
 		: `<p class="note">${esc(s.hostMetrics.error)}</p>`;
 	const sessLine =
 		d.ok && d.hostSessions !== undefined
-			? `<p class="res-sub">호스트 세션 ${d.hostSessions.count ?? "?"}/${d.hostSessions.ceiling === 0 ? "∞" : d.hostSessions.ceiling}</p>`
+			? `<p class="res-sub">호스트 세션 ${d.hostSessions.count ?? "?"}/${d.hostSessions.ceiling === 0 ? "∞" : d.hostSessions.ceiling}${d.hostSessions.byInstall === undefined ? "" : ` (${d.hostSessions.byInstall.map((b) => `${esc(b.name)} ${b.count}`).join(" · ")})`}</p>`
 			: "";
+	const card = (label: string, title: string, link: string, body: string): string =>
+		`<section class="rail-card" aria-label="${label}"><div class="rail-card-head"><b>${title}</b><a class="rail-link" href="?view=system" data-view="system">${link} →</a></div>${body}</section>`;
 	const peersHtml =
 		s.peerHealth?.ok && s.peerHealth.items.length > 0
-			? `<section class="rail-card" aria-label="피어 봇 요약"><div class="rail-card-head"><b>피어 봇 ${s.peerHealth.items.length}</b><a class="rail-link" href="?view=system" data-view="system">시스템 →</a></div><div class="rail-peers">${s.peerHealth.items
-					.map((p) => {
-						const bad = !p.running || p.discord === "down" || p.error !== undefined;
-						const warn = !bad && (p.openAlerts > 0 || (p.turns24h?.failed ?? 0) > 0 || p.draining === true);
-						const dot = bad ? "is-danger" : warn ? "is-warning" : "is-success";
-						const info = [
-							p.turns24h
-								? `진행 ${p.turns24h.open}${p.turns24h.failed > 0 ? ` · 실패 ${p.turns24h.failed}` : ""}`
-								: p.running
-									? "켜짐"
-									: "꺼짐",
-							p.agyAccount
-								? `AGY ${p.agyAccount.current}${p.agyAccount.blockedCount > 0 ? ` (차단 ${p.agyAccount.blockedCount})` : ""}`
-								: "",
-						]
-							.filter((x) => x !== "")
-							.join(" · ");
-						return `<div class="rail-peer"><span class="rail-peer-name"><i class="sys-dot ${dot}" aria-hidden="true"></i><b>${esc(p.name)}</b></span><span class="rail-peer-meta">${esc(info)}</span></div>`;
-					})
-					.join("")}</div></section>`
+			? card(
+					"피어 봇 요약",
+					`피어 봇 ${s.peerHealth.items.length}`,
+					"시스템",
+					`<div class="rail-peers">${s.peerHealth.items
+						.map((p) => {
+							const bad = !p.running || p.discord === "down" || p.error !== undefined;
+							const warn = !bad && (p.openAlerts > 0 || (p.turns24h?.failed ?? 0) > 0 || p.draining === true);
+							const dot = bad ? "is-danger" : warn ? "is-warning" : "is-success";
+							const info = [
+								p.turns24h
+									? `진행 ${p.turns24h.open}${p.turns24h.failed > 0 ? ` · 실패 ${p.turns24h.failed}` : ""}`
+									: p.running
+										? "켜짐"
+										: "꺼짐",
+								p.sessions !== undefined ? `세션 ${p.sessions}개` : "",
+								p.agyAccount
+									? `AGY ${p.agyAccount.current}${p.agyAccount.blockedCount > 0 ? ` (차단 ${p.agyAccount.blockedCount})` : ""}`
+									: "",
+							]
+								.filter((x) => x !== "")
+								.join(" · ");
+							return `<div class="rail-peer"><span class="rail-peer-name"><i class="sys-dot ${dot}" aria-hidden="true"></i><b>${esc(p.name)}</b></span><span class="rail-peer-meta">${esc(info)}</span></div>`;
+						})
+						.join("")}</div>`,
+				)
 			: "";
-	return `<aside class="dash-rail" aria-label="실시간 현황"><div class="rail-head"><span class="rail-title">실시간 현황</span><span class="rail-live"><i class="sys-dot ${up ? "is-success" : "is-danger"}" aria-hidden="true"></i>LIVE · ${esc(ageTxt)}</span></div><section class="rail-card" aria-label="시스템 리소스"><div class="rail-card-head"><b>시스템 · 30초 주기</b><a class="rail-link" href="?view=system" data-view="system">자세히 →</a></div>${resBody}${sessLine}</section>${peersHtml}</aside>`;
+	const pool = s.dispatchPool;
+	const poolHtml =
+		pool === undefined
+			? ""
+			: card(
+					"워커 풀",
+					`워커 풀${pool.ok && pool.defaultAuto ? " · 자동" : ""}${pool.ok ? " · 20초 주기" : ""}`,
+					"자세히",
+					pool.ok ? renderDispatchPoolBody(pool) : `<p class="note">${esc(pool.error)}</p>`,
+				);
+	const sysCard = card(
+		"시스템 리소스",
+		`${pool === undefined ? "시스템" : "로컬 시스템"} · 30초 주기`,
+		"자세히",
+		`${resBody}${sessLine}`,
+	);
+	return `<aside class="dash-rail" aria-label="실시간 현황"><div class="rail-head"><span class="rail-title">실시간 현황</span><span class="rail-live"><i class="sys-dot ${up ? "is-success" : "is-danger"}" aria-hidden="true"></i>LIVE · ${esc(ageTxt)}</span></div>${sysCard}${poolHtml}${peersHtml}</aside>`;
 }
 
 /**

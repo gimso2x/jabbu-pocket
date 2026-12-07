@@ -873,5 +873,30 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 		expect(html).toContain("워커 2/3");
 		expect(html).toContain("node3");
 		expect(html).toContain("연결 불가");
+
+		const inboxHtml = renderDashboardMain(multiSnap, undefined, NOW, { view: "inbox" });
+		expect(inboxHtml).toContain('class="dash-rail"');
+		expect(inboxHtml).toContain("로컬 시스템 · 30초 주기");
+		expect(inboxHtml).toContain('aria-label="워커 풀"');
+		expect(inboxHtml).toContain("워커 풀 · 자동 · 20초 주기");
+		expect(inboxHtml).toContain("node2");
+		expect(inboxHtml).toContain("워커 2/3");
+		expect(inboxHtml).toContain("node3");
+		expect(inboxHtml).toContain("연결 불가");
+
+		const singleInbox = renderDashboardMain({ ...multiSnap, dispatchPool: undefined }, undefined, NOW, {
+			view: "inbox",
+		});
+		expect(singleInbox).toContain("시스템 · 30초 주기");
+		expect(singleInbox).not.toContain('aria-label="워커 풀"');
+
+		const errInbox = renderDashboardMain(
+			{ ...multiSnap, dispatchPool: { ok: false, error: "probe failed" } },
+			undefined,
+			NOW,
+			{ view: "inbox" },
+		);
+		expect(errInbox).toContain('aria-label="워커 풀"');
+		expect(errInbox).toContain("probe failed");
 	});
 });
