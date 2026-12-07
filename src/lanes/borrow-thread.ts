@@ -3,6 +3,9 @@ import { parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import { GRAMMAR, parseChatOrigin } from "../core/origin-key";
 import type { Logger } from "../log";
 import type { Store } from "../store/db";
+import { LaneInputError } from "./manager-constants";
+import { archiveThreadOf } from "./manager-thread-io";
+import type { LaneManagerDeps } from "./manager-types";
 import type { LaneRow } from "./status";
 import { type ClosedLaneMessage, classifyClosedLaneMessage } from "./trigger";
 
@@ -129,17 +132,54 @@ export function claimBorrowedThread(
 	return { threadId, threadRef, openThread };
 }
 
+/** What `openLaneThread` has created so far: a failed start turns it into ❌ / archives it (`failLaneRoot`). */
+export interface OpenedLaneThread {
+	root?: MessageRef;
+	thread: boolean;
+	/** The root is a forum post (the start message of the thread itself): never edited, only archived. */
+	forum?: true;
+}
+
+/** `🔄 <title>` plus the line linking the conversation that asked for the lane (when its message can be linked). */
+async function forumStartText(
+	port: Pick<ChannelPort, "platform" | "permalink">,
+	shown: string,
+	parentOrigin: string | undefined,
+): Promise<string> {
+	const origin = parentOrigin === undefined ? undefined : parseChatOrigin(parentOrigin);
+	if (origin?.threadId === undefined) return `🔄 ${shown}`;
+	const link = await port
+		.permalink({
+			platform: port.platform,
+			conversationId: origin.conversationId,
+			messageId: origin.threadId,
+			threadId: origin.threadId,
+		})
+		.catch(() => undefined);
+	return link === undefined ? `🔄 ${shown}` : `🔄 ${shown}\n요청: ${link}`;
+}
+
 /**
- * Opens (or reuses) the lane's thread in `input.channel`: borrows an existing thread or opens one on the owner's inline
- * root message when `borrowed` is set, otherwise posts a `🔄` root message and opens a thread from it.
+ * Opens (or reuses) the lane's thread: borrows an existing thread or opens one on the owner's inline root message when
+ * `borrowed` is set; else a post in the `forumId` forum; else a `🔄` root message in `input.channel` with a thread.
+ * `opened` records what exists when a later step throws; `meta` is the part of `LaneMeta` the choice decides.
  */
 export async function openLaneThread(
-	port: Pick<ChannelPort, "platform" | "post" | "openThread">,
-	input: { channel: string; title: string; shown: string },
+	port: Pick<ChannelPort, "platform" | "post" | "openThread" | "openForumThread" | "permalink">,
+	input: {
+		channel: string;
+		title: string;
+		shown: string;
+		forumId: string | undefined;
+		parentOrigin: string | undefined;
+	},
 	borrowed: { threadId: string; openThread: boolean } | undefined,
-	onRoot: (ref: MessageRef) => void,
-	onThreadOpened: () => void,
-): Promise<string> {
+	opened: OpenedLaneThread,
+): Promise<{
+	channel: string;
+	threadId: string;
+	meta: { renderedRoot: string } | { borrowedThread: true } | { forumPost: true };
+}> {
 	if (borrowed !== undefined) {
 		if (borrowed.openThread && port.openThread !== undefined) {
 			await port.openThread(
@@ -147,16 +187,42 @@ export async function openLaneThread(
 				input.title,
 			);
 		}
-		return borrowed.threadId;
+		return { channel: input.channel, threadId: borrowed.threadId, meta: { borrowedThread: true } };
+	}
+	if (input.forumId !== undefined) {
+		if (port.openForumThread === undefined) {
+			throw new LaneInputError("laneForumId: 이 채널은 포럼 레인을 지원하지 않음");
+		}
+		const startText = await forumStartText(port, input.shown, input.parentOrigin);
+		const ref = await port.openForumThread({ forumId: input.forumId, from: input.channel }, input.title, startText);
+		opened.root = ref;
+		opened.thread = true;
+		opened.forum = true;
+		return { channel: ref.conversationId, threadId: ref.threadId ?? ref.messageId, meta: { forumPost: true } };
 	}
 	const root = await port.post({ conversationId: input.channel }, { text: `🔄 ${input.shown}` });
 	const rootRef: MessageRef = { platform: port.platform, conversationId: input.channel, messageId: root.messageId };
-	onRoot(rootRef);
+	opened.root = rootRef;
 	if (port.openThread !== undefined) {
 		await port.openThread(rootRef, input.title);
-		onThreadOpened();
+		opened.thread = true;
 	}
-	return root.messageId;
+	return { channel: input.channel, threadId: root.messageId, meta: { renderedRoot: `🔄 ${input.shown}` } };
+}
+
+/** A start failed after its root was up: a `🔄` root says ❌ (a forum post has none), its thread is archived. */
+export async function failLaneRoot(deps: LaneManagerDeps, opened: OpenedLaneThread, shown: string): Promise<void> {
+	const { root } = opened;
+	if (root === undefined) return;
+	if (opened.forum !== true) {
+		await deps.channels
+			.portFor(root.conversationId)
+			.edit(root, { text: `❌ ${shown}` })
+			.catch((editError: unknown) =>
+				deps.log.warn("lane_root_edit_failed", { channel: root.conversationId, error: String(editError) }),
+			);
+	}
+	if (opened.thread) await archiveThreadOf(deps, root, "start");
 }
 
 /** A borrowed start failed after its status was posted: the status becomes ❌ (no button); a new ❌ only if that fails. */

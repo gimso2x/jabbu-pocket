@@ -1,4 +1,5 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import type { CreateForumPostArgs } from "./forum-tags";
 import type {
 	CreateMessageArgs,
 	DiscordChannelInfo,
@@ -17,8 +18,8 @@ import type {
 /** First id the fakes hand out; snowflake-sized so id handling sees realistic values. */
 export const FAKE_ID_BASE = 900_000_000_000_000_000n;
 
-/** Calls that mint a message id; their log lines also count the ids already handed out. */
-const ID_METHODS = /"method":"(createMessage|uploadFile)"/;
+/** Calls that mint an id; their log lines also count the ids already handed out. */
+const ID_METHODS = /"method":"(createMessage|uploadFile|createForumPost)"/;
 
 /** Test-only transport (`JABBU_TEST_DISCORD_TRANSPORT=<file>`): calls go to a JSONL file that survives restarts; ids resume from it. */
 export class FileFakeDiscordTransport implements DiscordTransport {
@@ -59,15 +60,12 @@ export class FileFakeDiscordTransport implements DiscordTransport {
 	async editMessage(args: EditMessageArgs): Promise<void> {
 		this.#log({ method: "editMessage", ...args });
 	}
-
 	async deleteMessage(args: MessageTarget): Promise<void> {
 		this.#log({ method: "deleteMessage", ...args });
 	}
-
 	async addReaction(args: ReactionArgs): Promise<void> {
 		this.#log({ method: "addReaction", ...args });
 	}
-
 	async removeReaction(args: ReactionArgs): Promise<void> {
 		this.#log({ method: "removeReaction", ...args });
 	}
@@ -80,14 +78,18 @@ export class FileFakeDiscordTransport implements DiscordTransport {
 	async patchChannel(args: { channelId: string; name?: string; archived?: boolean }): Promise<void> {
 		this.#log({ method: "patchChannel", ...args });
 	}
-
 	async addThreadMember(threadId: string, userId: string): Promise<void> {
 		this.#log({ method: "addThreadMember", threadId, userId });
 	}
 
 	async getChannel(channelId: string): Promise<DiscordChannelInfo> {
-		// No guild state in file runs: every channel reads as a DM channel.
-		return { id: channelId, type: 1 };
+		return { id: channelId, type: 1 }; // No guild state in file runs: every channel reads as a DM channel.
+	}
+
+	async createForumPost(args: CreateForumPostArgs): Promise<DiscordChannelInfo> {
+		const id = this.#nextId();
+		this.#log({ method: "createForumPost", ...args, id });
+		return { id, type: 11, parentId: args.channelId };
 	}
 
 	async listMessages(): Promise<DiscordMessageEvent[]> {
@@ -107,7 +109,6 @@ export class FileFakeDiscordTransport implements DiscordTransport {
 	async respondInteraction(args: RespondInteractionArgs): Promise<void> {
 		this.#log({ method: "respondInteraction", ...args });
 	}
-
 	async followupInteraction(args: FollowupInteractionArgs): Promise<void> {
 		this.#log({ method: "followupInteraction", ...args });
 	}
