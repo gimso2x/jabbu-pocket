@@ -14,11 +14,11 @@ import {
 } from "../src/dashboard/host-checks";
 import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
 import { renderDashboardMain } from "../src/dashboard/main-view";
+import type { Section } from "../src/dashboard/section";
 import {
 	buildSnapshot,
 	type DashboardConfig,
 	type DashboardSnapshot,
-	type Section,
 	type SnapshotDeps,
 } from "../src/dashboard/snapshot";
 import { snapshotReader } from "../src/dashboard/snapshot-assembly";

@@ -1,5 +1,5 @@
 import { redact } from "../redact";
-import type { Section } from "./snapshot";
+import type { Section } from "./section";
 
 const ERROR_CHARS = 200;
 

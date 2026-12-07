@@ -17,8 +17,8 @@ import { redact } from "../redact";
 import { protectedDirs } from "../safety/forbidden-paths";
 import { isInside } from "../safety/inside";
 import type { PeerInstall } from "./peers";
+import type { Section } from "./section";
 import { cleanError } from "./section-cache";
-import type { Section } from "./snapshot";
 
 const AGY_ACCOUNT_TIMEOUT_MS = 30_000;
 const STDOUT_CAP = 1_000_000;

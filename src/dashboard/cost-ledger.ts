@@ -9,8 +9,8 @@ import { isRecord } from "../omp/type-guards";
 import { localDay } from "../time";
 import { allSessionFiles, num, usageOf } from "../turn/usage";
 import { iterJsonlRecords } from "./jsonl";
+import type { Section } from "./section";
 import { sectionCache } from "./section-cache";
-import type { Section } from "./snapshot";
 
 /**
  * The system view's "7일 비용" card (from herdr-modulor `modulor-cost`): model cost per day, the five costliest
