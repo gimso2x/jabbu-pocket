@@ -1,4 +1,10 @@
-import { DEFAULT_STDOUT_CAP, type RunProcessResult, remoteShellQuote } from "../dispatch/omp";
+import {
+	DEFAULT_STDOUT_CAP,
+	isSshErrorText,
+	type ProcessRunner,
+	type RunProcessResult,
+	remoteShellQuote,
+} from "../dispatch/omp";
 import { redactThenClip } from "../redact";
 
 /**
@@ -114,4 +120,74 @@ export function remoteWriteError(path: string, result: Pick<RunProcessResult, "c
 	const tag = line.startsWith("ERROR ") ? line.slice(6) : "";
 	if (tag === "EXISTS") return `write ${path} failed: file exists`;
 	return `write ${path} failed: ${redactThenClip(tag || result.stderr?.trim() || line || `exit ${result.code}`, 160)}`;
+}
+
+/**
+ * `python3 -c` program (`sys.argv[1:]` are paths): stats each with the read program's guard — opens with
+ * `O_RDONLY | O_NONBLOCK | O_NOFOLLOW` and `fstat`s the fd, so a symlink or a non-regular file is refused exactly
+ * where a read would refuse it. Prints one line per path, in order: `OK <size> <mtimeMs>`, `MISSING`, or
+ * `ERROR <tag>` (`SYMLINK`, `NOTREG`, or the open error). Never exits non-zero for a per-path outcome.
+ */
+export const REMOTE_STAT_PROGRAM = [
+	"import errno, os, stat, sys",
+	"for p in sys.argv[1:]:",
+	"    try:",
+	"        fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)",
+	"    except FileNotFoundError:",
+	"        print('MISSING')",
+	"    except OSError as e:",
+	"        print('ERROR SYMLINK' if e.errno == errno.ELOOP else 'ERROR ' + (e.strerror or 'cannot open'))",
+	"    else:",
+	"        try:",
+	"            st = os.fstat(fd)",
+	"            if not stat.S_ISREG(st.st_mode):",
+	"                print('ERROR NOTREG')",
+	"            else:",
+	"                print('OK %d %d' % (st.st_size, st.st_mtime_ns // 1000000))",
+	"        finally:",
+	"            os.close(fd)",
+].join("\n");
+
+/** The ssh argv for one `REMOTE_STAT_PROGRAM` run over every path, quoted the same way as the read argv. */
+export function statArgv(paths: readonly string[]): string[] {
+	return ["python3", "-c", remoteShellQuote(REMOTE_STAT_PROGRAM), ...paths.map(remoteShellQuote)];
+}
+
+/**
+ * One ssh step that stats every path (`statArgv` + parse): an unreachable host, a failed run, or an unexpected line
+ * is `ok: false` (the caller reads instead); a missing file is `undefined`, never an error.
+ */
+export async function statRemote(
+	run: ProcessRunner,
+	ssh: (remote: string[]) => string[],
+	paths: readonly string[],
+	timeoutMs: number,
+): Promise<
+	{ ok: true; value: readonly ({ size: number; mtimeMs: number } | undefined)[] } | { ok: false; error: string }
+> {
+	const result = await run(ssh(statArgv(paths)), { timeoutMs });
+	if (result.timedOut || result.code === null || (result.code === 255 && isSshErrorText(result.stderr ?? "")))
+		return {
+			ok: false,
+			error: `host unreachable: ${redactThenClip(result.stderr?.trim() || result.stdout.trim(), 120)}`,
+		};
+	const lines = result.stdout.split("\n").filter((line) => line !== "");
+	if (result.code !== 0 || lines.length !== paths.length)
+		return {
+			ok: false,
+			error: `stat failed: ${redactThenClip(result.stderr?.trim() || result.stdout.trim() || `exit ${result.code}`, 120)}`,
+		};
+	const value: ({ size: number; mtimeMs: number } | undefined)[] = [];
+	for (let i = 0; i < paths.length; i++) {
+		const line = lines[i] ?? "";
+		if (line === "MISSING") {
+			value.push(undefined);
+			continue;
+		}
+		const match = /^OK (\d+) (\d+)$/.exec(line);
+		if (match === null)
+			return { ok: false, error: `stat failed: ${paths[i]}: ${redactThenClip(line || "no output", 120)}` };
+		value.push({ size: Number(match[1]), mtimeMs: Number(match[2]) });
+	}
+	return { ok: true, value };
 }
