@@ -1,5 +1,6 @@
 import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
+import { errorText } from "../channel/text";
 import type { MonitorLedger, MonitorRow } from "./ledger";
 import {
 	assertSafeFilesLayout,
@@ -61,10 +62,8 @@ function portableSpec(
 ): Record<string, unknown> {
 	const roots = placeholderRootsOf(ctx.scriptsRoot, ctx.workspaceDir, true);
 	const pathToPortable = (path: string): string => {
-		if (!isAbsolute(path)) {
-			// A relative value spelled like a placeholder gets one more `@`, so apply does not mistake it for one.
-			return PLACEHOLDER_LIKE.test(path) ? `@${path}` : path;
-		}
+		// A relative value spelled like a placeholder gets one more `@`, so apply does not mistake it for one.
+		if (!isAbsolute(path)) return PLACEHOLDER_LIKE.test(path) ? `@${path}` : path;
 		const inside = underRoot(path, roots);
 		if (inside === undefined) {
 			onOutside(path);
@@ -79,11 +78,9 @@ function portableSpec(
 	// A relative procedure file is resolved against the workspace, so one that leads into the scripts dir
 	// (`../scripts/steps.md`) is written as a placeholder: the target home may lay its workspace out differently.
 	const toPortableProcedure = (path: string): string => {
-		if (!isAbsolute(path)) {
-			const inside = underRoot(resolve(ctx.workspaceDir, path), roots);
-			if (inside?.placeholder === SCRIPTS_PLACEHOLDER) return pathToPortable(resolve(ctx.workspaceDir, path));
-		}
-		return toPortable(path);
+		const absolute = resolve(ctx.workspaceDir, path);
+		const toScripts = !isAbsolute(path) && underRoot(absolute, roots)?.placeholder === SCRIPTS_PLACEHOLDER;
+		return toScripts ? pathToPortable(absolute) : toPortable(path);
 	};
 	const { trigger } = spec;
 	let portableTrigger: Record<string, unknown>;
@@ -97,6 +94,8 @@ function portableSpec(
 		};
 	} else if (trigger.kind === "at") {
 		portableTrigger = { kind: "at", at: trigger.at };
+	} else if (trigger.kind === "fswatch") {
+		portableTrigger = { kind: "fswatch", root: trigger.root, debounceMs: trigger.debounceMs };
 	} else {
 		// Rows stored before fire/once/suppressUnchanged existed read as their defaults.
 		portableTrigger = {
@@ -146,9 +145,7 @@ export function exportMonitors(
 		mkdirSync(dir, { recursive: true });
 		if (!statSync(dir).isDirectory()) throw new Error("not a directory");
 	} catch (error) {
-		throw new PortableUsageError(
-			`--dir is not a directory: ${dir} (${error instanceof Error ? error.message : String(error)})`,
-		);
+		throw new PortableUsageError(`--dir is not a directory: ${dir} (${errorText(error)})`);
 	}
 	if (options.withFiles) assertSafeFilesLayout(dir);
 	const warnings: string[] = [];
@@ -165,8 +162,10 @@ export function exportMonitors(
 	// Sorted by name so a stem collision gets the same suffix on every host whatever the creation order.
 	const rows = ledger.listMonitors().sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 	for (const row of rows) {
-		if (row.trigger.kind === "unsupported") {
-			warnings.push(`${row.name}: trigger kind "${row.trigger.was}" is no longer supported, not exported`);
+		if (row.trigger.kind === "unsupported" || row.trigger.kind === "fswatch") {
+			const kind = row.trigger.kind === "fswatch" ? "fswatch" : row.trigger.was;
+			const why = kind === "fswatch" ? "not exported yet, skipped" : "no longer supported, not exported";
+			warnings.push(`${row.name}: trigger kind "${kind}" is ${why}`);
 			continue;
 		}
 		const spec = specOfRow(row);
@@ -188,7 +187,7 @@ export function exportMonitors(
 			written++;
 		} catch (error) {
 			failed++;
-			warnings.push(`${row.name}: not written: ${file} (${error instanceof Error ? error.message : String(error)})`);
+			warnings.push(`${row.name}: not written: ${file} (${errorText(error)})`);
 		}
 		if (!options.withFiles) continue;
 		const referenced = [
@@ -218,7 +217,7 @@ export function exportMonitors(
 			removed++;
 			warnings.push(`stale monitor-shaped file removed: ${file}`);
 		} catch (error) {
-			warnings.push(`stale file not removed: ${file} (${error instanceof Error ? error.message : String(error)})`);
+			warnings.push(`stale file not removed: ${file} (${errorText(error)})`);
 		}
 	}
 	return { written, failed, removed, warnings };
@@ -305,7 +304,7 @@ export function applyMonitors(
 				return false;
 			});
 	} catch (error) {
-		throw new PortableApplyError([`${dir}: ${error instanceof Error ? error.message : String(error)}`]);
+		throw new PortableApplyError([`${dir}: ${errorText(error)}`]);
 	}
 	const existing = new Map(ledger.listMonitors().map((row) => [row.name, row]));
 	const seen = new Map<string, string>();

@@ -2679,7 +2679,7 @@ describe("monitors: rows of a removed trigger kind", () => {
 		const ctx = { scriptsRoot: scriptsRoot(), defaultTimezone: "Asia/Seoul" };
 		for (const kind of ["webhook", "watcher"]) {
 			expect(() => parseMonitorSpec({ name: "n", trigger: { kind }, instruction: "x" }, ctx)).toThrow(
-				'trigger.kind must be "cron", "at" or "script"',
+				'trigger.kind must be "cron", "at", "script" or "fswatch"',
 			);
 		}
 	});

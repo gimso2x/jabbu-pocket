@@ -160,7 +160,7 @@ describe("jabbu_monitor_add / list / remove", () => {
 		expect(lines.find((line) => line.includes('"relay"'))).toContain(" deliver=verbatim ");
 		expect(lines.find((line) => line.includes('"one"'))).toContain(" deliver=turn ");
 		await expect(add({ name: "bad", trigger: AT, instruction: "x", deliver: "verbatim" })).rejects.toThrow(
-			/script trigger/,
+			/script or fswatch trigger/,
 		);
 	});
 
@@ -481,7 +481,7 @@ describe("removed trigger kinds and procedureFiles through the tool", () => {
 		const { add } = tools2();
 		for (const kind of ["webhook", "watcher"]) {
 			await expect(add({ name: kind, trigger: { kind }, instruction: "x" })).rejects.toThrow(
-				'trigger.kind must be "cron", "at" or "script"',
+				'trigger.kind must be "cron", "at", "script" or "fswatch"',
 			);
 		}
 		expect(ledger.listMonitors()).toEqual([]);

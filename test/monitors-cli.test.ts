@@ -327,7 +327,7 @@ describe("jabbu-pocket monitors (CLI)", () => {
 		});
 		expect([notScript.code, notScript.stderr]).toEqual([
 			1,
-			'monitors add: deliver "verbatim" needs a script trigger or a cron trigger with a command\n',
+			'monitors add: deliver "verbatim" needs a script or fswatch trigger or a cron trigger with a command\n',
 		]);
 		const toCron = await monitors(
 			"update",
@@ -337,7 +337,7 @@ describe("jabbu-pocket monitors (CLI)", () => {
 		);
 		expect([toCron.code, toCron.stderr]).toEqual([
 			1,
-			'monitors update: deliver "verbatim" needs a script trigger or a cron trigger with a command\n',
+			'monitors update: deliver "verbatim" needs a script or fswatch trigger or a cron trigger with a command\n',
 		]);
 		const plainToVerbatim = await monitors("update", "plain", "--json", JSON.stringify({ deliver: "verbatim" }));
 		expect(plainToVerbatim.code).toBe(1);
@@ -502,6 +502,23 @@ describe("jabbu-pocket monitors (CLI)", () => {
 		expect(parse(fired.stdout)).toMatchObject({ fired: true, stage: "admitted" });
 	});
 
+	test("without a config.json `add` refuses fswatch: the home standing in for the workspace could watch the bot home itself", async () => {
+		// Spawned with the temp dir as the user's home: a watch root must be inside it, and `homedir()` is fixed in-process.
+		const inTempHome = (...args: string[]) => runMain(home.dir, ["monitors", ...args], { HOME: tmpdir() });
+		const sessions = join(home.dir, "sessions");
+		mkdirSync(sessions);
+		const spec = JSON.stringify({ name: "w", trigger: { kind: "fswatch", root: sessions }, instruction: "i" });
+		// With the config the guard keeps the watch out of the bot home: its own writes would wake the bot.
+		const guarded = await inTempHome("add", "--json", spec);
+		expect(guarded.code).toBe(1);
+		expect(guarded.stderr).toBe("monitors add: trigger.root is inside the bot home but outside its workspace\n");
+		// Without it the home would be the workspace, which makes that rule admit `sessions/`; so there is no guard.
+		unlinkSync(join(home.dir, "config.json"));
+		const refused = await inTempHome("add", "--json", spec);
+		expect(refused.code).toBe(1);
+		expect(refused.stderr).toBe('monitors add: trigger.kind "fswatch" is not available here\n');
+	});
+
 	test("a stored webhook row reads as unsupported: list shows it, show still works, add/update refuse the kind", async () => {
 		const added = await monitors(
 			"add",
@@ -533,7 +550,7 @@ describe("jabbu-pocket monitors (CLI)", () => {
 			JSON.stringify({ name: "again", trigger: { kind: "webhook" }, instruction: "i" }),
 		);
 		expect(refusedAdd.code).toBe(1);
-		expect(refusedAdd.stderr).toContain('trigger.kind must be "cron", "at" or "script"');
+		expect(refusedAdd.stderr).toContain('trigger.kind must be "cron", "at", "script" or "fswatch"');
 		// The row has no usable trigger to inherit, so an update must bring one.
 		const noTrigger = await monitors("update", "hook", "--json", JSON.stringify({ instruction: "j" }));
 		expect(noTrigger.code).toBe(1);

@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { oneLine } from "../channel/text";
 import { type JabbuConfig, loadConfig } from "../config";
+import { watchGuardOf } from "../monitors/fs-watch-spec";
 import {
 	describeMonitorTrigger,
 	type MonitorLedger,
@@ -129,14 +130,15 @@ export async function monitorsCommand(args: string[], homeDir: string): Promise<
 	const [sub, ...rest] = args;
 	const scriptsRoot = join(homeDir, "scripts");
 	const config = configOf(homeDir);
-	// The sweep runs script checks with cwd = config.workspaceDir (monitors/scheduler.ts); `test` must verify the same
-	// conditions, so a home without a usable config falls back to the home itself.
+	// `test` runs checks where the sweep does (cwd = config.workspaceDir); a home without a usable config uses the home.
 	const workspaceDir = config?.workspaceDir ?? homeDir;
+	const extraForbiddenPaths = () => config?.hostTools?.extraForbiddenPaths ?? [];
 	const ctx = {
 		scriptsRoot,
 		workspaceDir,
-		// A home without a usable config takes the zone a config without `timezone` gets.
+		// A home without a usable config takes the zone a config without `timezone` gets and no watch guard: with the home as the workspace the bot-home rule would admit `sessions/`.
 		defaultTimezone: config?.timezone ?? hostTimezone(),
+		watch: config === undefined ? undefined : watchGuardOf({ homeDir, workspaceDir, extraForbiddenPaths }),
 	};
 	if (!["export", "apply", "add", "list", "show", "update", "remove", "test"].includes(sub ?? "")) {
 		// No subcommand is a usage error; an unknown one is a one-line usage error like every other command.
@@ -158,7 +160,7 @@ export async function monitorsCommand(args: string[], homeDir: string): Promise<
 			process.stderr.write(`monitors ${sub}: config.json을 읽지 못했습니다 — 설정을 고친 뒤 다시 실행하세요\n`);
 			return 2;
 		}
-		return portableCommand(sub, rest, homeDir, ctx);
+		return portableCommand(sub, rest, homeDir, { ...ctx, watch: undefined });
 	}
 	// `list --json` is a flag, every other subcommand takes the JSON text; a `--json=<v>` spelling would fall into the string option and silently print text, so read it here first.
 	const jsonArg = sub === "list" ? rest.find((arg) => arg === "--json" || arg.startsWith("--json=")) : undefined;
@@ -200,10 +202,8 @@ export async function monitorsCommand(args: string[], homeDir: string): Promise<
 			return 0;
 		}
 		if (sub === "update") {
-			const current = {
-				...(row.trigger.kind === "unsupported" ? specBaseOfRow(row) : specOfRow(row)),
-				deliver: row.deliver,
-			};
+			const base = row.trigger.kind === "unsupported" ? specBaseOfRow(row) : specOfRow(row);
+			const current = { ...base, deliver: row.deliver };
 			const next = mergeMonitorSpec(current, parseJson(values.json, "monitors update"), ctx);
 			const updated = ledger.updateMonitor(row.id, next);
 			out({ monitor: updated, schedule: scheduleOf(updated, ctx.defaultTimezone) });
