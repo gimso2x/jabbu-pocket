@@ -57,20 +57,21 @@ export function promptLanguageOf(configPath: string, value: unknown): PromptLang
 /** A gate's optional `timeoutMs`: a positive integer of at most `LANE_REVIEW_TIMEOUT_MAX_MS`. */
 export function gateTimeoutMs(configPath: string, value: unknown, field: string): number | undefined {
 	if (value === undefined) return undefined;
-	if (typeof value !== "number" || !Number.isInteger(value) || value <= 0 || value > LANE_REVIEW_TIMEOUT_MAX_MS) {
+	if (typeof value !== "number" || !Number.isInteger(value) || value <= 0 || value > LANE_REVIEW_TIMEOUT_MAX_MS)
 		invalid(configPath, field);
-	}
 	return value;
 }
 
 export function asRecord(value: unknown): Record<string, unknown> | undefined {
-	return typeof value === "object" && value !== null && !Array.isArray(value)
-		? (value as Record<string, unknown>)
-		: undefined;
+	const record = typeof value === "object" && value !== null && !Array.isArray(value);
+	return record ? (value as Record<string, unknown>) : undefined;
 }
 
 /** Control characters (NUL included) never belong in a path, argument or name that later reaches spawn or the filesystem. */
 export const CONTROL_CHARS = /\p{Cc}/u;
+
+/** omp's own profile name rule (`OMP_PROFILE`): `ompProfile` and `dispatchHosts.<h>.ompProfile` must match it. */
+export const OMP_PROFILE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 /** An ssh target (`alias` or `user@host`) usable unquoted in an ssh argv: no leading `-` (option injection), no whitespace or control characters. */
 export const SSH_TARGET = /^[^\s-][^\s\p{Cc}]*$/u;
@@ -210,9 +211,8 @@ export function laneLandOf(configPath: string, value: unknown): Record<string, L
 		if (remote !== undefined && !REMOTE_NAME.test(remote)) invalid(configPath, `${field}.remote`);
 		const ms = (key: "ciGraceMs" | "ciTimeoutMs"): number | undefined => {
 			const ms = entry[key];
-			if (ms !== undefined && (typeof ms !== "number" || !Number.isInteger(ms) || ms <= 0)) {
+			if (ms !== undefined && (typeof ms !== "number" || !Number.isInteger(ms) || ms <= 0))
 				invalid(configPath, `${field}.${key}`);
-			}
 			return ms;
 		};
 		const ciGraceMs = ms("ciGraceMs");

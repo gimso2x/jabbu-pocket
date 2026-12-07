@@ -49,6 +49,7 @@ import {
 	type LaneLandRepoConfig,
 	type LoadConfigOptions,
 	laneLandOf,
+	OMP_PROFILE_PATTERN,
 	optionalArgList,
 	optionalBool,
 	optionalInt,
@@ -134,9 +135,6 @@ export function peerSilenceMinutes(config: Pick<JabbuConfig, "peerSilenceAlert">
 function slackRemoved(configPath: string, field: string): never {
 	throw new ConfigError("config_invalid", configPath, `field=${field} (Slack 채널은 제거됨: discord만)`);
 }
-
-/** omp's own profile name rule (`OMP_PROFILE`); `ompProfile` must match it. */
-const OMP_PROFILE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 /**
  * `apply.codeRollback`: `push` makes a revert commit with the head.last-good tree on main and pushes it (the owner's
