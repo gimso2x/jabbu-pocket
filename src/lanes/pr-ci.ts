@@ -121,8 +121,9 @@ async function workflowSuites(api: CiApi, repo: string, sha: string): Promise<Ma
 /**
  * The verdict of `sha`: only GitHub Actions runs whose `head_sha` is `sha` count, the latest per (name, check
  * suite) — a job name is scoped to its suite, so a same-named job of another workflow never decides the verdict.
- * `failure` = a counted job failed; `pending` = one still runs, or a `required` name has no run; `none` = no run at
- * all; `success` = everything counted passed. With `required` only those names are counted, judged against the
+ * `failure` = a counted job failed; `pending` = one still runs, a `required` name has no run, or no run counts
+ * at all (a re-run's suite has no jobs yet: only superseded suites ran); `none` = no run at all; `success` =
+ * at least one counted run, and everything counted passed. With `required` only those names are counted, judged against the
  * current ci.yml suite (its newest workflow run; an older run's suite is superseded by a re-run): a name ci.yml
  * never ran falls back to any current suite, so a `requiredChecks` name from another workflow still counts. A
  * required name is met by a run of that name or by its matrix legs (`name (…)`).
@@ -196,7 +197,11 @@ export async function readCi(
 	let verdict: CiVerdict;
 	if (jobs.length === 0) verdict = "none";
 	else if (failed.length > 0) verdict = "failure";
-	else if (counted.some((entry) => entry.job.state === "pending") || required.some((name) => !hasRequired(name))) {
+	else if (
+		counted.length === 0 ||
+		counted.some((entry) => entry.job.state === "pending") ||
+		required.some((name) => !hasRequired(name))
+	) {
 		verdict = "pending";
 	} else verdict = "success";
 	return { sha, verdict, jobs, failed };
