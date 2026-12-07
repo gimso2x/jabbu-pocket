@@ -30,7 +30,7 @@ export async function sendIpc(
 			followupId: followupId as number | undefined,
 		});
 		// The owner message is in the ledger, so the follow-up it answers closes (a turn opened now may arm again).
-		closeFollowupOnIngest(ctx, followupId as number | undefined);
+		await closeFollowupOnIngest(ctx, followupId as number | undefined);
 		return { ok: true, ...sent };
 	}
 	if (request.op === "notify") {

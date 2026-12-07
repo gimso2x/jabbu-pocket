@@ -455,6 +455,46 @@ describe("DiscordRest", () => {
 		expect(waits).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000]);
 	});
 
+	test("huge retry_after and x-ratelimit-reset-after values are capped at 24 h and never overflow to Infinity", async () => {
+		let mode: "e308" | "e9" | "inf" | "header" = "e308";
+		server = startServer(() => {
+			if (mode === "e308") return Response.json({ retry_after: 1e308 }, { status: 429 });
+			if (mode === "e9") return Response.json({ retry_after: 1e9 }, { status: 429 });
+			if (mode === "inf") return new Response("slow down", { status: 429, headers: { "retry-after": "Infinity" } });
+			return new Response(JSON.stringify({ id: "900" }), {
+				headers: {
+					"content-type": "application/json",
+					"x-ratelimit-remaining": "0",
+					"x-ratelimit-reset-after": "1e308",
+				},
+			});
+		});
+		let clock = 1_000;
+		const client = rest(server.base, () => clock);
+		const capMs = 86_400_000;
+
+		const e308 = await caught(client.createMessage({ channelId: CHANNEL, content: "a" }));
+		expect(e308).toBeInstanceOf(DiscordRateLimitedError);
+		expect((e308 as DiscordRateLimitedError).retryAfterMs).toBe(capMs);
+		expect(Number.isFinite(client.blockedUntil())).toBe(true);
+		expect(client.blockedUntil()).toBe(1_000 + capMs);
+
+		clock += capMs + 1;
+		mode = "e9";
+		const e9 = await caught(client.createMessage({ channelId: CHANNEL, content: "b" }));
+		expect((e9 as DiscordRateLimitedError).retryAfterMs).toBe(capMs);
+
+		clock += capMs + 1;
+		mode = "inf";
+		const inf = await caught(client.createMessage({ channelId: CHANNEL, content: "c" }));
+		expect((inf as DiscordRateLimitedError).retryAfterMs).toBe(1_000);
+
+		clock += 1_001;
+		mode = "header";
+		await client.createMessage({ channelId: CHANNEL, content: "d" });
+		expect(client.blockedUntil()).toBe(clock + capMs);
+	});
+
 	test("400/401/403/404 are definitive and never retried; 500 is ambiguous", async () => {
 		let status = 400;
 		server = startServer(() => Response.json({ message: "nope", code: 50001 }, { status }));
