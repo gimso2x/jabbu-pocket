@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- 운영: 실험 장부(`experiments.md`)가 100KiB를 넘으면 데몬이 한 시간마다 30일 넘은 항목을 `experiments-archive.md`로 옮기고(원문 그대로), 그래도 넘으면 하루 한 번 경고하며 `doctor`가 상한의 90%부터 경고합니다.
 - 저장소 위생: super-run 세션 로컬 상태 파일(`doc/boulder.json`, `doc/ulw-execute/`)을 추적에서 제외하고 `.gitignore`로 영구 제외합니다. 세션 재개 때마다 하네스가 다시 쓰는 live 파일이라 커밋에 두면 재작성 때마다 공개 저장소 누출 검사에 걸립니다.
 - 수선: 레인이 다시 열리거나 새 Outcome 카드가 올라올 때 알려진 지난 카드들은 버튼 없는 `🗂 지난 카드` 안내로 바뀝니다. 스레드에서 가장 새 카드만 머지 버튼을 갖게 됩니다.
 - omp 운영: `jabbu-pocket omp update`가 OMP 실행 파일(심볼릭 링크 설치)을 스냅샷 → 링크 원자 교체 → `omp trial` 검증 순서로 바꾸고 trial이 실패하면 즉시 직전 타깃으로 되돌립니다. `--dry-run`은 계획만 출력하고, `--rollback`은 저장된 스냅샷(`<홈>/omp-update.json`)으로 수동 원복합니다.

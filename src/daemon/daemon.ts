@@ -74,6 +74,7 @@ import {
 } from "./daemon-context";
 import { createCouncilService } from "./daemon-council";
 import { deliverySources } from "./daemon-delivery-sources";
+import { DaemonExperimentsSweep } from "./daemon-experiments-sweep";
 import { answerDialogsFor, cwdFor, floorsSurfaceFor, hostToolsFor, peerTouched } from "./daemon-host-tools";
 import { injectPreview, refuseLongAutoFollowup } from "./daemon-inject";
 import { handleIpc } from "./daemon-ipc";
@@ -191,6 +192,7 @@ export class Daemon {
 	readonly #concurrency = new ProviderConcurrencyTracker(() => this.#options.config.providerConcurrency); // A-2 동시 턴 상한 트래커: 모든 mailbox가 공유, reload가 한도를 즉시 반영
 	readonly #morningBrief: DaemonMorningBrief;
 	readonly #media: DaemonMediaSweep;
+	readonly #experiments: DaemonExperimentsSweep;
 	readonly #picker: DaemonCommandPicker;
 
 	constructor(options: DaemonOptions) {
@@ -262,6 +264,7 @@ export class Daemon {
 		this.#quota.setAgyPool(options.agyPool);
 		this.#morningBrief = new DaemonMorningBrief(this.#ctx);
 		this.#media = new DaemonMediaSweep(this.#ctx);
+		this.#experiments = new DaemonExperimentsSweep(this.#ctx);
 		this.#picker = new DaemonCommandPicker(this.#ctx, this.#quota);
 		this.#options = options;
 		const channels = new ChannelRegistry();
@@ -774,11 +777,9 @@ export class Daemon {
 		this.#log.error(event, { platform: adapter.platform, ...errorFields(error) });
 		this.#detachedAdapters.set(adapter.platform, lossOfAdapter(error, this.#clock.now()));
 		if (this.#adapters.get(adapter.platform) === adapter) this.#adapters.delete(adapter.platform);
-		await adapter
-			.stop()
-			.catch((stopError: unknown) =>
-				this.#log.warn("adapter_stop_failed", { platform: adapter.platform, error: String(stopError) }),
-			);
+		await adapter.stop().catch((stopError) => {
+			this.#log.warn("adapter_stop_failed", { platform: adapter.platform, error: String(stopError) });
+		});
 	}
 
 	/** Rule (3) plus the periodic work: deliver due rows, update status messages, stop quiet omp children. */
@@ -843,10 +844,9 @@ export class Daemon {
 				this.#log.warn("peer_silence_sweep_failed", { error: String(error) });
 			}
 			step = "approval_expire";
-			void this.#broker
-				?.expireStale()
-				.catch((error: unknown) => this.#log.warn("approval_expire_failed", { error: String(error) }));
+			void this.#broker?.expireStale().catch((e) => this.#log.warn("approval_expire_failed", { error: String(e) }));
 			await run("media_sweep", () => this.#media.maybeSweep());
+			await run("experiments_rotate", () => this.#experiments.maybeSweep());
 			await run("review_candidates", () => this.#review.maybeProposeCandidates());
 			await run("beat", () => this.#beat());
 		} catch (error) {
