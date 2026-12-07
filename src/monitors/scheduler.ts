@@ -9,6 +9,7 @@ import { JumpGuardedClock } from "../ops/heartbeat-clock";
 import type { Store } from "../store/db";
 import { commandFailure } from "./command-failure";
 import { countFiresBetween, firesBetween } from "./cron";
+import { type WatchDeps, WatchSet } from "./fs-watch";
 import { type MonitorEventRow, type MonitorRow, monitorOrigin, NO_REPORT, SILENT, toMonitor } from "./ledger";
 import { runScript } from "./script";
 import { freshEpochIfIdle, SessionRoller } from "./session-roll";
@@ -48,6 +49,8 @@ export interface MonitorSchedulerDeps {
 	 * do not run, and a due one-shot `at` monitor is held (not claimed, still enabled) so it fires once after unfreeze.
 	 */
 	frozen?: (() => FreezeState | undefined) | undefined;
+	/** `fswatch` bounds (user home, protected paths, test starter); defaults to the user's home. */
+	watch?: WatchDeps | undefined;
 }
 export interface TickSummary {
 	claimed: number;
@@ -137,24 +140,21 @@ export class MonitorScheduler {
 	#tickTail: Promise<unknown> = Promise.resolve();
 	readonly #background = new Set<Promise<void>>();
 	readonly #scriptsRunning = new Set<string>();
-	/** Events held for lack of an owner home, warned about once each (memory only). */
-	readonly #unroutableWarned = new Set<number>();
-	/** Monitors already warned about skipping slots while unroutable (memory only). */
-	readonly #unroutableSkippedWarned = new Set<string>();
-	/** Due `at` monitors already logged as held during the current freeze (one log line per monitor per freeze). */
-	readonly #heldAt = new Set<string>();
+	readonly #unroutableWarned = new Set<number>(); // events held for lack of an owner home, warned once each
+	readonly #unroutableSkippedWarned = new Set<string>(); // monitors warned about skipping slots while unroutable
+	readonly #heldAt = new Set<string>(); // due `at` monitors already logged as held during the current freeze
 	/** Monotonic clock for the freeze-lift grace age (r50 F6); observes the frozen→unfrozen transition. */
 	readonly #liftClock: FreezeLiftClock;
-	/** Aborts of the cron commands running now; `stop()` fires them all. */
-	readonly #commands = new Set<AbortController>();
+	readonly #commands = new Set<AbortController>(); // aborts of the cron commands running now; `stop()` fires them all
 	#guard = new JumpGuardedClock(); // jump-guarded effective now for the script interval gate (r50 F3a)
-	/** Set by `stop()`: no new cron command starts, so the daemon's shutdown never waits for one. */
-	#stopping = false;
+	#stopping = false; // set by `stop()`: no new cron command starts, so the daemon's shutdown never waits for one
 	readonly #rolls = new SessionRoller(); // idle-fenced rolls for oversized / failure-streaked sessions (session-roll)
+	readonly #watches: WatchSet;
 
 	constructor(deps: MonitorSchedulerDeps) {
 		this.#deps = deps;
 		this.#liftClock = new FreezeLiftClock(deps.monoNow);
+		this.#watches = new WatchSet(deps, (task) => this.#track(task));
 	}
 
 	/**
@@ -163,6 +163,7 @@ export class MonitorScheduler {
 	 */
 	stop(): void {
 		this.#stopping = true;
+		this.#watches.close();
 		for (const command of this.#commands) command.abort();
 	}
 
@@ -227,6 +228,7 @@ export class MonitorScheduler {
 			}
 		}
 		if (skip !== FROZEN_SKIP) this.#heldAt.clear(); // held one-shots are consumed by the first unfrozen pass (#claimAt)
+		if (!this.#stopping) this.#watches.tick(monitors, skip, summary);
 		summary.dispatched = this.#dispatchReady();
 		await this.#rolls.sweep(monitors, this.#deps);
 		return summary;
@@ -293,10 +295,9 @@ export class MonitorScheduler {
 		}
 		// A freeze lifted while the daemon was down leaves no in-memory hold record; the lift stamp is the durable
 		// evidence. A slot that came due during the freeze effectively came due at the lift, so the catch-up age runs
-		// from there — but only for a day after the lift, after which the fire is stale like any other. A slot stale
-		// from before the freeze started was never held by it, so the grace needs the freeze's start stamp too —
-		// and when that stamp is missing (e.g. the lift of an unreadable FROZEN clears it) the grace cannot be
-		// proven and does not apply: a freeze whose start is unknown cannot vouch for a stale slot.
+		// from there, but only for a day after the lift. A slot stale from before the freeze started was never held by
+		// it, so the grace needs the freeze's start stamp too; when that is missing (e.g. an unreadable FROZEN was
+		// lifted) the grace cannot be proven and does not apply.
 		const stale = now - slotAt > CATCHUP_MAX_AGE_MS && !this.#heldAt.has(monitor.id);
 		const unfrozenAt = stale ? readUnfrozenAt(this.#deps.homeDir) : undefined;
 		const frozenSince = unfrozenAt === undefined ? undefined : readUnfrozenFrom(this.#deps.homeDir);
@@ -356,11 +357,10 @@ export class MonitorScheduler {
 						...(result.fired ? { hash: result.outputHash } : {}),
 						...(suppressReason === undefined ? {} : { suppressReason }),
 					});
-					// An unchanged, quiet check is the steady state; logging it every interval only adds noise. A met
-					// check only counts as fired when it actually claimed an event, so a steady edge-met check stays
-					// quiet while a `fire: "every"` met check — which claims every time — still logs.
-					// `lastScriptState` here is the tick-time snapshot, i.e. the state before this check, because the
-					// claim above already moved it.
+					// An unchanged, quiet check is the steady state; logging it every interval only adds noise. A met check
+					// counts as fired only when it claimed an event, so a steady edge-met check stays quiet while a
+					// `fire: "every"` one still logs. `lastScriptState` is the tick-time snapshot, i.e. the state before
+					// this check, because the claim above already moved it.
 					const logIt =
 						(result.fired && claim !== undefined) ||
 						outcome !== monitor.lastScriptState ||
@@ -394,9 +394,9 @@ export class MonitorScheduler {
 	 * a verbatim event settles here and frees the next, so the pass repeats; one failure does not hold back the rest.
 	 */
 	#dispatchReady(): number {
-		// Stopping: a tick may still claim (the event stays admitted for the next boot), but nothing is marked
-		// dispatched or routed once the shutdown has begun — otherwise `idle()` would be defeated by a dispatch
-		// whose turn never runs, and the owner would see a `monitor_dispatch` for a fire that never ran.
+		// Stopping: a tick may still claim (the event stays admitted for the next boot), but nothing is marked dispatched
+		// or routed once shutdown has begun, else `idle()` is defeated by a turn that never runs and the owner sees a
+		// `monitor_dispatch` for a fire that never ran.
 		if (this.#stopping) return 0;
 		let dispatched = 0;
 		for (let pass = this.#dispatchPass(); ; pass = this.#dispatchPass()) {
