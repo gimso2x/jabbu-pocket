@@ -810,6 +810,44 @@ describe("mailbox & recovery tool-free auto-closure", () => {
 		await mb.close();
 		expect(store.getInbound(r2.platformMessageId)?.state).toBe("discarded");
 	});
+
+	test("boot recovery closes a null-cursor uncertain row proven tool-free from the journal (r57 F-3)", async () => {
+		const sDir = sessionDirFor(join(dir, "sessions"), ORIGIN, 1);
+		mkdirSync(sDir, { recursive: true });
+		store.ensureOrigin(ORIGIN, sDir);
+		const sessionFile = join(sDir, "boot.jsonl");
+
+		const row = msg("커서 없는 도구 미호출 실패");
+		store.recordInbound({
+			originKey: ORIGIN,
+			platformMessageId: row.platformMessageId,
+			textRef: row.text,
+			threadRef: row.threadRef,
+		});
+		store.markUncertain(row.platformMessageId, "send_interrupted");
+		expect(store.getInbound(row.platformMessageId)?.entryCursor).toBeNull();
+
+		writeJsonl(sessionFile, [
+			{ id: "e1", type: "model_change" },
+			{ id: "e2", type: "message", message: { role: "user", content: [{ type: "text", text: row.text }] } },
+			{
+				id: "e3",
+				type: "message",
+				message: { role: "assistant", content: [], stopReason: "error", errorMessage: "rate_limit" },
+			},
+		]);
+
+		const res = await recoverDispatched({
+			store,
+			driverFactory: (_o, sd) => new FakeOmpDriver({ sessionDir: sd, store: new FakeSessionStore() }),
+			log,
+		});
+		expect(res).toEqual({ answered: 0, interrupted: 0, continued: 0, toolFreeClosed: 1 });
+		expect(store.getInbound(row.platformMessageId)).toMatchObject({
+			state: "discarded",
+			opRef: `${TOOL_FREE_OP_PREFIX}${row.platformMessageId}`,
+		});
+	});
 });
 
 describe("Daemon quota error hold, isolation, model switch, lift, and restart auto-release", () => {

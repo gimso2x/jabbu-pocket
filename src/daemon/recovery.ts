@@ -12,7 +12,7 @@ import { closingAnswer, turnAnswerParts } from "../omp/answers";
 import { entryText, type OmpEntry, type OmpSessionDriver } from "../omp/driver";
 import type { Store } from "../store/db";
 import type { InboundRow } from "../store/db-rows";
-import { type CommittedTurn, dropTurnHeads, flushDeadTurnHeads } from "../turn/turn-heads";
+import { type CommittedTurn, dropTurnHeads, flushDeadTurnHeads, sweepOrphanTurnHeads } from "../turn/turn-heads";
 import { taskClosed } from "./daemon-task-resume";
 import { indexLockOf } from "./index-lock";
 import { settleBootToolFreeRows } from "./recovery-tool-free";
@@ -181,13 +181,13 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 	// Read on the first unfinished turn only: a boot with nothing to settle never looks at (or warns about) the file.
 	let cutTurns: Map<string, RestartCutEntry> | undefined;
 	const cutTurnsOf = (): Map<string, RestartCutEntry> => {
-		if (deps.homeDir === undefined) return new Map();
-		cutTurns ??= readRestartCut(deps.homeDir, (deps.now ?? Date.now)(), log);
+		cutTurns ??= deps.homeDir === undefined ? new Map() : readRestartCut(deps.homeDir, (deps.now ?? Date.now)(), log);
 		return cutTurns;
 	};
 	const toolFreeClosed = await settleBootToolFreeRows(deps);
 	if (toolFreeClosed > 0) result.toolFreeClosed = toolFreeClosed;
 	settleDeadProcessRows(store, log, (deps.now ?? Date.now)());
+	sweepOrphanTurnHeads({ store, log });
 	const byOrigin = new Map<string, Map<string, InboundRow[]>>();
 	for (const row of store.listInbound({ state: "dispatched" })) {
 		const opRef = row.opRef ?? `row:${row.platformMessageId}`;
