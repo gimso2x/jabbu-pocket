@@ -27,7 +27,7 @@ export interface CandidatesSettings {
 
 export const DEFAULT_CANDIDATES: CandidatesSettings = {
 	enabled: true,
-	mode: "log",
+	mode: "card",
 	minDays: 3,
 	windowDays: 14,
 	maxOpenCards: 1,

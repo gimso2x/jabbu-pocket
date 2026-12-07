@@ -16,7 +16,7 @@ export const EXPERIMENTS_KEEP_DAYS = 30;
 const ARCHIVE_HEAD = "# 실험 장부 보관(오래된 항목)\n";
 const UNJUDGED_MARK = " (판정 없음)";
 
-export type ExperimentVerdict = "효과" | "미달" | "반증" | "보류" | "대기" | "none";
+export type ExperimentVerdict = "효과" | "미달" | "반증" | "보류(종결)" | "보류" | "대기" | "none";
 
 export interface ExperimentEntry {
 	id: string;
@@ -32,7 +32,7 @@ export interface ExperimentEntry {
 
 const ENTRY_RE = /^## E-((\d{4})(\d{2})(\d{2})-\d+)/;
 const VERDICT_RE = /^(효과|미달|반증|보류|대기)/;
-const SETTLED = new Set<ExperimentVerdict>(["효과", "미달", "반증"]);
+const SETTLED = new Set<ExperimentVerdict>(["효과", "미달", "반증", "보류(종결)"]);
 
 function parseEntry(raw: string, start: number, head: RegExpMatchArray): ExperimentEntry {
 	let verdict: ExperimentVerdict = "none";
@@ -40,8 +40,9 @@ function parseEntry(raw: string, start: number, head: RegExpMatchArray): Experim
 	const value = /^- 판정(?!일)[ \t]*:?[ \t]*(.*)$/m.exec(raw)?.[1];
 	const word = value === undefined ? null : VERDICT_RE.exec(value);
 	if (value !== undefined && word !== null) {
-		verdict = word[1] as ExperimentVerdict;
-		const day = /\((\d{4}-\d{2}-\d{2})\)/.exec(value);
+		const base = word[1] as ExperimentVerdict;
+		verdict = base === "보류" && /종결/.test(value) ? "보류(종결)" : base;
+		const day = /(\d{4}-\d{2}-\d{2})/.exec(value);
 		if (SETTLED.has(verdict) && day !== null) settledOn = day[1] as string;
 	}
 	return {
@@ -78,6 +79,8 @@ export function splitExperiments(text: string): { head: string; entries: Experim
 export interface RotationOptions {
 	capBytes?: number;
 	keepDays?: number;
+	/** Move settled entries older than `keepDays` even when the ledger is under `capBytes`. */
+	archiveSettled?: boolean;
 }
 
 /** Pure plan: which ids to move, what stays, and whether the kept part is still over the cap. */
@@ -90,10 +93,12 @@ export function planRotation(
 	const cap = opts.capBytes ?? EXPERIMENTS_CAP_BYTES;
 	const keepDays = opts.keepDays ?? EXPERIMENTS_KEEP_DAYS;
 	const size = Buffer.byteLength(text);
-	if (size <= cap) return { moveIds: [], keptBytes: size, overCap: false };
+	if (size <= cap && !opts.archiveSettled) return { moveIds: [], keptBytes: size, overCap: false };
 	const today = Date.parse(`${dateIn(now, tz)}T00:00:00Z`);
 	const moved = splitExperiments(text).entries.filter(
-		(e) => (today - Date.parse(`${e.settledOn}T00:00:00Z`)) / DAY_MS > keepDays,
+		(e) =>
+			(today - Date.parse(`${e.settledOn}T00:00:00Z`)) / DAY_MS > keepDays &&
+			(size > cap || (opts.archiveSettled === true && SETTLED.has(e.verdict))),
 	);
 	const keptBytes = size - moved.reduce((sum, e) => sum + e.bytes, 0);
 	return { moveIds: moved.map((e) => e.id), keptBytes, overCap: keptBytes > cap };
@@ -102,10 +107,13 @@ export function planRotation(
 export interface RotateDeps {
 	path: string;
 	archivePath: string;
+	/** Optional per-entry archive destination (e.g. monthly `experiments-archive-YYYY-MM.md`). */
+	archivePathFor?: (entry: ExperimentEntry) => string;
 	now: number;
 	timeZone: string;
 	capBytes?: number;
 	keepDays?: number;
+	archiveSettled?: boolean;
 	/** Test seam: runs after the new ledger is written to its temp file, before the conflict check and rename. */
 	beforeSwap?: () => void;
 }
@@ -120,6 +128,10 @@ export interface RotateResult {
 
 /** `experiments-archive.md` beside the ledger. */
 export const archivePathOf = (workspaceDir: string): string => join(workspaceDir, "experiments-archive.md");
+
+/** Monthly `experiments-archive-YYYY-MM.md` beside the ledger, keyed by `settledOn` month. */
+export const monthlyArchivePathOf = (workspaceDir: string, settledOn: string): string =>
+	join(workspaceDir, `experiments-archive-${settledOn.slice(0, 7)}.md`);
 
 class RotateConflict extends Error {}
 
@@ -139,17 +151,31 @@ export function rotateExperiments(deps: RotateDeps): RotateResult {
 	if (!existsSync(deps.path)) return { status: "idle", moved: 0, keptBytes: 0, overCap: false };
 	const before = statSync(deps.path);
 	const text = readFileSync(deps.path, "utf8");
-	const plan = planRotation(text, deps.now, deps.timeZone, { capBytes: cap, keepDays: deps.keepDays });
+	const plan = planRotation(text, deps.now, deps.timeZone, {
+		capBytes: cap,
+		keepDays: deps.keepDays,
+		archiveSettled: deps.archiveSettled,
+	});
 	if (plan.moveIds.length === 0) return { status: "idle", moved: 0, keptBytes: plan.keptBytes, overCap: plan.overCap };
 
 	const ids = new Set(plan.moveIds);
 	const moving = splitExperiments(text).entries.filter((e) => ids.has(e.id));
-	const archive = existsSync(deps.archivePath) ? readFileSync(deps.archivePath, "utf8") : ARCHIVE_HEAD;
-	const have = new Set([...archive.matchAll(/^## E-(\d{8}-\d+)/gm)].map((m) => m[1]));
-	const added = moving.filter((e) => !have.has(e.id)).map(markUnjudged);
 	const mode = before.mode & 0o777;
-	if (added.length > 0)
-		writeFileAtomic(deps.archivePath, `${archive}${archive.endsWith("\n") ? "" : "\n"}${added.join("")}`, { mode });
+	const targetOf = deps.archivePathFor ?? (() => deps.archivePath);
+	const byTarget = new Map<string, ExperimentEntry[]>();
+	for (const e of moving) {
+		const target = targetOf(e);
+		const list = byTarget.get(target);
+		if (list === undefined) byTarget.set(target, [e]);
+		else list.push(e);
+	}
+	for (const [target, group] of byTarget) {
+		const archive = existsSync(target) ? readFileSync(target, "utf8") : ARCHIVE_HEAD;
+		const have = new Set([...archive.matchAll(/^## E-(\d{8}-\d+)/gm)].map((m) => m[1]));
+		const added = group.filter((e) => !have.has(e.id)).map(markUnjudged);
+		if (added.length > 0)
+			writeFileAtomic(target, `${archive}${archive.endsWith("\n") ? "" : "\n"}${added.join("")}`, { mode });
+	}
 
 	let kept = "";
 	let at = 0;
