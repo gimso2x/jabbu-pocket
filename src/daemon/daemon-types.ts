@@ -89,6 +89,7 @@ export interface InjectRequest {
 	quoted?: string | undefined;
 	/** Thread root ts: the marker and the owner message become replies in that thread (exercises a thread reply). */
 	thread?: string | undefined;
+	followupId?: number | undefined;
 }
 
 export interface InjectResult {
