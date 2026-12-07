@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { StatusReport } from "../src/daemon/status";
@@ -1068,6 +1068,133 @@ describe("remote peer health probe", () => {
 		} finally {
 			home.remove();
 		}
+	});
+
+	test("buildRemotePeerProbeScript expands a ~/ home against the remote $HOME", () => {
+		const script = buildRemotePeerProbeScript("~/peer", 1_000);
+		const lines = script.split("\n");
+		expect(lines[0]).toBe("H='~/peer'");
+		expect(script).toContain('case "$H" in ""|"~") H="$HOME"');
+		// The strip pattern is quoted: an unquoted `${H#~/}` tilde-expands the pattern to `$HOME/` and never strips.
+		expect(script).toContain(`H="$HOME/\${H#'~/'}"`);
+	});
+
+	/** Runs a generated probe script under bash with a stubbed `ps` on PATH: the remote side, minus ssh. */
+	const runProbeScript = (
+		script: string,
+		opts: { home: string; psArgs?: string; alivePid?: number; etimes?: string },
+	): string => {
+		const binDir = join(tempDir, "bin");
+		mkdirSync(binDir, { recursive: true });
+		writeFileSync(
+			join(binDir, "ps"),
+			[
+				"#!/bin/sh",
+				'args="$*"',
+				'case "$args" in',
+				'  *"-eo args="*) printf \'%s\\n\' "$FAKE_PS_ARGS";;',
+				'  *"-o etimes="*)',
+				`    pid="\${args##* }"`,
+				'    if [ "$pid" = "$FAKE_PS_ALIVE_PID" ]; then printf \'%s\\n\' "$FAKE_PS_ETIMES"; fi;;',
+				'  *"-p "*)',
+				`    pid="\${args##* }"`,
+				'    if [ "$pid" = "$FAKE_PS_ALIVE_PID" ]; then exit 0; else exit 1; fi;;',
+				"esac",
+				"exit 0",
+				"",
+			].join("\n"),
+		);
+		chmodSync(join(binDir, "ps"), 0o755);
+		const out = Bun.spawnSync(["bash", "-c", script], {
+			env: {
+				...process.env,
+				PATH: `${binDir}:${process.env.PATH ?? ""}`,
+				HOME: opts.home,
+				FAKE_PS_ARGS: opts.psArgs ?? "",
+				FAKE_PS_ALIVE_PID: opts.alivePid === undefined ? "" : String(opts.alivePid),
+				FAKE_PS_ETIMES: opts.etimes ?? "",
+			},
+		});
+		expect(out.exitCode).toBe(0);
+		return out.stdout.toString();
+	};
+
+	test("remote probe script reads the heartbeat from the expanded ~/ home", () => {
+		const home = join(tempDir, "home");
+		const peer = join(home, "peer");
+		mkdirSync(peer, { recursive: true });
+		const hbTs = new Date(NOW - 90_000).toISOString();
+		writeFileSync(join(peer, "sweep-heartbeat"), `ts=${hbTs} discord=up draining=0\n`);
+		const out = runProbeScript(buildRemotePeerProbeScript("~/peer", 1_000), { home });
+		expect(out).toContain(`HB ts=${hbTs} discord=up draining=0`);
+	});
+
+	test("remote probe script counts only this home's omp sessions", () => {
+		const out = runProbeScript(buildRemotePeerProbeScript("/home/remote/peer", 1_000), {
+			home: join(tempDir, "home"),
+			psArgs: [
+				"/usr/bin/omp --mode rpc --session-dir /home/remote/peer/sessions/abc",
+				"/usr/bin/omp --mode rpc --session-dir=/home/remote/peer/sessions/def",
+				"omp --mode rpc --session-dir /home/remote/peer",
+				"/usr/bin/omp --mode rpc --session-dir /home/remote/other/sessions/ghi",
+				"/usr/bin/omp --mode rpc-ui --session-dir /home/remote/peer2/sessions/jkl",
+				"omp --mode rpc",
+				"/usr/bin/omp --mode rpc --session-dir /home/remote/peer-sessions-evil/sessions/mno",
+				"/usr/bin/omp --mode=rpc --session-dir /home/remote/peer/sessions/zzz",
+			].join("\n"),
+		});
+		expect(out).toContain("SESSIONS 3");
+	});
+
+	test("remote probe script refuses a lock whose pid was reused after the lock was written", () => {
+		const home = join(tempDir, "home");
+		mkdirSync(home, { recursive: true });
+		const lock = (startedAt: number | undefined) =>
+			writeFileSync(
+				join(home, "jabbu.lock"),
+				JSON.stringify({ pid: 1234, bootId: "abc", ...(startedAt === undefined ? {} : { startedAt }) }),
+			);
+		const now = Date.now();
+		const probe = (etimes: string, alivePid = 1234) =>
+			runProbeScript(buildRemotePeerProbeScript(home, 1_000), { home, alivePid, etimes });
+		// The holder, started a minute ago and still running: the lock holds.
+		lock(now - 60_000);
+		expect(probe("60")).toContain("LOCK 1");
+		// The pid was reused: the lock is an hour old but the process started seconds ago.
+		lock(now - 3_600_000);
+		expect(probe("5")).toContain("LOCK 0");
+		// No startedAt in the lock: the old pid-only check applies.
+		lock(undefined);
+		expect(probe("5")).toContain("LOCK 1");
+		// The start time cannot be read: the pid alone decides, as before.
+		lock(now - 3_600_000);
+		expect(probe("")).toContain("LOCK 1");
+		// A dead pid never holds the lock.
+		lock(now - 60_000);
+		expect(probe("60", 9999)).toContain("LOCK 0");
+	});
+
+	test("probeRemotePeerHealth probes same-ssh peers with different homes separately", async () => {
+		let calls = 0;
+		const seen: string[] = [];
+		const run: ProcessRunner = async (argv) => {
+			calls += 1;
+			seen.push(argv.join(" "));
+			return { code: 0, stdout: ["LOCK 1", "HB -", "DB NOFILE", "SESSIONS 2", ""].join("\n"), timedOut: false };
+		};
+		const peers = [
+			{ ...remotePeerOf("/opt/bot-a"), name: "bot-a", ssh: "shared.host" },
+			{ ...remotePeerOf("/opt/bot-b"), name: "bot-b", ssh: "shared.host" },
+		];
+		const [a, b] = await probeRemotePeerHealth(peers, { run, now: () => NOW });
+		expect(calls).toBe(2);
+		expect(a?.name).toBe("bot-a");
+		expect(b?.name).toBe("bot-b");
+		// Each probe carries its own home (the script is single-quoted inside the ssh argv, so match the path).
+		expect(seen[0]).toContain("/opt/bot-a");
+		expect(seen[0]).not.toContain("/opt/bot-b");
+		expect(seen[1]).toContain("/opt/bot-b");
+		expect(seen[1]).not.toContain("/opt/bot-a");
 	});
 });
 
