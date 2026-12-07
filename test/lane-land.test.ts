@@ -18,6 +18,7 @@ import {
 	REVIEW_BLOCK,
 	REVIEW_MISSING,
 } from "../src/lanes/land";
+import { collectLaneDiff } from "../src/lanes/lane-diff";
 import { CLAIM_GRACE_MS } from "../src/lanes/manager-constants";
 import { appendFollowups } from "../src/lanes/scope";
 import {
@@ -2341,6 +2342,62 @@ describe("merge and discard by the owner (AC-6)", () => {
 		h.close();
 	});
 
+	test("(r55 F1) a start that fails after the worktree is made logs the surviving branch with the lane id", async () => {
+		const { repo } = repoWithOrigin();
+		const real = createTaskHostOps();
+		const h = laneHarness(home.dir, {
+			hostOps: {
+				...real,
+				// The branch is made but the worktree directory is not a git worktree, so the start fails reading
+				// its HEAD after `created`; the cleanup removes the directory only, leaving the branch behind.
+				async createWorktree(input) {
+					git(input.repo, "branch", input.branch);
+					mkdirSync(input.worktree, { recursive: true });
+					return { ok: true, value: null };
+				},
+				async removeWorktree(input) {
+					rmSync(input.worktree, { recursive: true, force: true });
+				},
+			},
+		});
+		const error = await h.manager.start({ title: "cleanup", cwd: repo, channel: CHANNEL }).catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(Error);
+		expect((error as Error).message).toContain("cannot read HEAD");
+		expect(h.store.listLanes()).toHaveLength(0);
+		expect(git(repo, "branch", "--list", "lane/L-20270115-01")).not.toBe("");
+		expect(h.logs.some((line) => line.includes("lane_worktree_cleanup_left") && line.includes("L-20270115-01"))).toBe(
+			true,
+		);
+		h.close();
+	});
+
+	test("(r55 F3) a worktree-less lane paused mid-verdict is superseded, not an invalid transition", async () => {
+		const { repo } = repoWithOrigin();
+		let name = "";
+		const h = laneHarness(home.dir, {
+			collectDiff: async (laneCwd, range, sha) => {
+				// The owner pauses the lane while the integrity read runs: the verdict must end superseded.
+				if (name !== "") h.store.transitionLane(name, "paused", { event: "paused", detail: "owner paused" });
+				return collectLaneDiff(laneCwd, range, sha);
+			},
+		});
+		const started = await h.manager.start({ title: "legacy", cwd: repo, channel: CHANNEL, acceptance: [CHECK_A] });
+		await h.settle();
+		name = started.name;
+		// An older row without worktree/branch/repo: the close has no `lands` to gate the superseded check on.
+		h.store.patchLane(started.name, undefined, { repo: undefined, worktree: undefined, branch: undefined });
+		const sha = commitIn(started.cwd, "b.txt");
+		const text = await h.manager.claimDone(started.originKey, {
+			repo: started.cwd,
+			commit: sha,
+			summary: "b.txt 추가",
+		});
+		await h.settle();
+		expect(text).toContain("claim superseded by the owner");
+		expect(requireLane(h, started.name).status).toBe("paused");
+		h.close();
+	});
+
 	test("a merged-not-pushed lane whose land moved during the push check is not marked landed", async () => {
 		const { repo, bare, base } = repoWithOrigin();
 		let flip: (() => void) | undefined;
@@ -2700,6 +2757,32 @@ describe("a not-done lane merged into the base branch outside the lane", () => {
 		// origin was not pushed to: nothing recorded as pushed, and nothing pushed by the core.
 		expect(requireLane(h, lane.name).meta.land?.pushed).toBeUndefined();
 		expect(headOf(bare, `refs/heads/${base}`)).not.toBe(sha);
+		h.close();
+	});
+
+	test("(r55 F2) a turn that starts after stopWhenIdle leaves the worktree: landed, cleanup recorded", async () => {
+		const { repo, bare, base } = repoWithOrigin();
+		let busyCalls = 0;
+		const h = laneHarness(home.dir, {
+			// The first two reads (the entry and re-read guards) see an idle lane; the read after `stopWhenIdle`
+			// sees the turn that started meanwhile.
+			laneBusy: () => {
+				busyCalls += 1;
+				return busyCalls > 2;
+			},
+		});
+		const { lane, sha } = await notDoneLane(h, repo);
+		git(repo, "merge", "-q", "--ff-only", lane.meta.branch ?? "");
+		busyCalls = 0;
+		await tick(h);
+		const row = requireLane(h, lane.name);
+		expect(row.status).toBe("closed");
+		expect(row.meta.land?.state).toBe("landed");
+		expect(row.meta.land?.cleanup).toContain(lane.meta.branch ?? "");
+		expect(existsSync(lane.meta.worktree ?? "")).toBe(true);
+		expect(git(repo, "branch", "--list", lane.meta.branch ?? "")).not.toBe("");
+		expect(headOf(bare, `refs/heads/${base}`)).not.toBe(sha);
+		expect(h.logs.some((line) => line.includes("lane_external_land_deferred"))).toBe(true);
 		h.close();
 	});
 
