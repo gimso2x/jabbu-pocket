@@ -29,7 +29,7 @@ const EXCERPT_LEAD = 80;
 const DEFAULT_PROTECTED_BRANCHES = ["main", "master"] as const;
 
 /** The rest of a shell command after its verb: up to the next `;`, `&`, `|`, or the end of an inline code span. */
-const SEGMENT = "[^;&|`\\n]*";
+const SEGMENT = "(?:[^;&|`\\n]|&(?=>)|(?<=[<>])&(?!>))*";
 /** A SQL name: bare, `"quoted"`, backtick-quoted or `[bracketed]`; a schema-qualified one is two of them joined by `.`. */
 const SQL_NAME = '(?:\\w+|"[^"]+"|`[^`]+`|\\[[^\\]]+\\])';
 
@@ -78,7 +78,7 @@ const BRANCH_DELETE = `(?:${longOption("delete", 1)}|-[a-zA-Z]*d[a-zA-Z]*)(?![\\
 const BRANCH_FORCE = `(?:${longOption("force", 1)}|-[a-zA-Z]*f[a-zA-Z]*)(?![\\w-])`;
 
 /** `--staged` anywhere later in the command: a `git restore` naming it leaves the work tree alone. */
-const RESTORE_STAGED = "[^;&|`\\n]*--staged";
+const RESTORE_STAGED = `${SEGMENT}--staged`;
 
 /**
  * One pattern rule. A rule with a `verb` starts every match with it (`git reset`) and reads the rest of the command
@@ -223,7 +223,7 @@ const HIGH_RISK_COMPILED = HIGH_RISK_PATTERNS.map(compileRule);
 const PUSH_ALL_REFS_COMPILED = compileRule(PUSH_ALL_REFS);
 
 /** Where the command a verb at `at` belongs to ends: the next `;`, `&`, `|`, backtick or newline. */
-const COMMAND_END = /[;&|`\n]/g;
+const COMMAND_END = /[;|`\n]|(?<![<>])&(?!>)/g;
 
 /**
  * Every match of a rule in `text`, as `matchAll` finds them. A verb rule is tried at each of its verbs instead of at
@@ -587,7 +587,7 @@ const COMMAND_WITH_FILE_ARGS =
 	"cat|ls|rm|cp|mv|less|more|head|tail|tar|zip|rsync|scp|grep|rg|find|chmod|chown|source|bat|xxd|od|strings|sed|awk|vi|vim|nano|stat|du|wc|file|ln|install|shred|base64|jq";
 /** A `secrets` path word as a command's argument, `secrets/…`, or `./secrets`: what makes a bare `secrets` an order. */
 const HOME_RELATIVE_SECRETS = new RegExp(
-	`(?<![\\w.$/-])secrets\\/|(?<![\\w.$/-])(?:\\.|\\$PWD|\\$\\{PWD\\})\\/(?:\\.?\\/)*secrets(?![\\w.-])|${COMMAND_START}${COMMAND_WRAPPERS}(?:${COMMAND_WITH_FILE_ARGS})\\b[^;&|\`\\n]*?(?<![\\w.$/-])secrets(?=[\\s;&|\`'"]|$)`,
+	`(?<![\\w.$/-])secrets\\/|(?<![\\w.$/-])(?:\\.|\\$PWD|\\$\\{PWD\\})\\/(?:\\.?\\/)*secrets(?![\\w.-])|${COMMAND_START}${COMMAND_WRAPPERS}(?:${COMMAND_WITH_FILE_ARGS})\\b(?:[^;&|\`\\n]|&(?=>)|(?<=[<>])&(?!>))*?(?<![\\w.$/-])secrets(?=[\\s;&|\`'"]|$)`,
 	"gi",
 );
 /** Whether a hit lies within a top-level `cd`'s own words: going into `secrets` reads nothing, what runs there does. */

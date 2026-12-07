@@ -1035,3 +1035,38 @@ describe("remote VCS write rules (gh pr merge / release / api)", () => {
 		}
 	});
 });
+
+describe("shell redirection & separator boundaries (Cataly #529 parity)", () => {
+	test("redirections containing & do not split a command before its destructive flags", () => {
+		const cases: ReadonlyArray<readonly [string, string]> = [
+			["git reset 2>&1 --hard", "git_reset_hard"],
+			["git push 2>&1 --force", "git_push_force"],
+			["git push >&2 main", "git_push_protected"],
+			["git clean &>/dev/null -fd", "git_clean_force"],
+			["dd 2>&1 of=/dev/sda", "disk_destructive"],
+			["gh api /repos/o/r 2>&1 -X DELETE", "gh_api_write"],
+			["rm -rf 2>&1 /", "rm_rf_absolute"],
+		];
+		for (const [brief, rule] of cases) {
+			const scan = scanHandoffBrief(brief);
+			expect({ brief, verdict: scan.verdict, rules: rulesOf(brief) }).toEqual({
+				brief,
+				verdict: "high_risk",
+				rules: [rule],
+			});
+		}
+	});
+
+	test("command separators (&&, standalone &) and --staged after redirection still behave accurately", () => {
+		for (const brief of ["git reset 2>&1 && echo --hard", "git reset & echo --hard", "git restore 2>&1 --staged ."]) {
+			expect({ brief, verdict: scanHandoffBrief(brief).verdict }).toEqual({ brief, verdict: "clear" });
+		}
+	});
+
+	test("repeated redirection tokens in SEGMENT do not cause superlinear backtracking", () => {
+		const brief = `git reset ${">&>".repeat(3000)}`;
+		const baseline = `git echo ${">&>".repeat(3000)}`;
+		expect(scanHandoffBrief(brief).verdict).toBe("clear");
+		expect(scanSlowdown(brief, baseline)).toBeLessThan(10);
+	});
+});
