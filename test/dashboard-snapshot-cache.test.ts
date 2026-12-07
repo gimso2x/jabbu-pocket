@@ -8,8 +8,14 @@ import { gatedLive, IDLE_RECHECK_MS, type LiveRead } from "../src/dashboard/live
 import { type PeerInstall, resolvePeers } from "../src/dashboard/peers";
 import { cacheSlowCommands, SLOW_COMMAND_TTL_MS } from "../src/dashboard/run-cache";
 import type { DashboardSnapshot } from "../src/dashboard/snapshot";
-import { createStampedSnapshotCache, homeChangeStamp, SNAPSHOT_MAX_AGE_MS } from "../src/dashboard/snapshot-cache";
+import {
+	createStampedSnapshotCache,
+	homeChangeStamp,
+	SNAPSHOT_MAX_AGE_MS,
+	SNAPSHOT_TTL_MS,
+} from "../src/dashboard/snapshot-cache";
 import type { ProcessRunner } from "../src/dispatch/omp";
+import { within } from "./helpers/within";
 
 const ok = { code: 0, stdout: "x", stderr: "", timedOut: false };
 
@@ -91,6 +97,47 @@ describe("stamped snapshot cache", () => {
 		expect((await read()).generatedAt).toBe("2");
 		clock.t += 20_000;
 		await read();
+		expect(state.builds).toBe(2);
+	});
+
+	test("a stamp change while a build is in flight shares it instead of orphaning it, and the next read rebuilds (r56 S-F1)", async () => {
+		const clock = { t: 100_000 };
+		const state = { stamp: "a", builds: 0 };
+		let resolveFirst: (snapshot: DashboardSnapshot) => void = () => undefined;
+		const firstBuild = new Promise<DashboardSnapshot>((resolve) => {
+			resolveFirst = resolve;
+		});
+		const read = createStampedSnapshotCache(
+			async () => {
+				state.builds += 1;
+				return state.builds === 1
+					? firstBuild
+					: ({ generatedAt: String(state.builds) } as unknown as DashboardSnapshot);
+			},
+			() => clock.t,
+			() => state.stamp,
+			50,
+		);
+		const outcome = (promise: Promise<DashboardSnapshot>) =>
+			promise.then(
+				() => "resolved",
+				(error: unknown) => `rejected: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		// The first build hangs; its waiter times out.
+		expect(await within(outcome(read()), 2_000, "the hung build")).toStartWith("rejected:");
+		// The stamp moves while build 1 is still in flight, past the TTL: the second caller shares it.
+		state.stamp = "b";
+		clock.t += SNAPSHOT_TTL_MS;
+		expect(await within(outcome(read()), 2_000, "the shared build")).toStartWith("rejected:");
+		expect(state.builds).toBe(1);
+		// Once build 1 settles, the next read rebuilds on the changed stamp.
+		resolveFirst({ generatedAt: "1" } as unknown as DashboardSnapshot);
+		// The settled build clears `pending` only after its promise chain runs: the async build's adoption, the
+		// cache's `.then`, then the `.finally` — one microtask each, so flush three ticks before the next read.
+		await Promise.resolve();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect((await within(read(), 2_000, "the rebuilt build")).generatedAt).toBe("2");
 		expect(state.builds).toBe(2);
 	});
 });
