@@ -5,6 +5,7 @@ import { isAutonomousRow } from "../core/mailbox-types";
 import { parseChatOrigin } from "../core/origin-key";
 import { parseCommand } from "../core/types";
 import { DiscordChannel } from "../discord/channel";
+import { isLaneOrigin } from "../lanes/status";
 import type { InboundRow } from "../store/db-rows";
 import { type DaemonContext, ownerTarget } from "./daemon-context";
 
@@ -14,7 +15,8 @@ const OWNER_LAST_CURSOR = "away:owner-last";
 /**
  * 자리비움 다이제스트: 오너 메시지마다 직전 메시지 시각을 커서에 갱신하고, 간격이 `awayAfter` 이상이면 그 사이를
  * 모델 턴·메일박스 행 없이 오너 알림 대상에 한 번 올린다. 자율·피어·주입 행과 명령 글은 복귀로 치지 않고, 첫 오너
- * 메시지는 기준 시각만 남긴다. 설정은 데몬 시작 때의 값이다(`channels`는 재시작 키).
+ * 메시지는 기준 시각만 남긴다. 레인 스레드의 오너 메시지도 Discord 복귀다. 보내기에 실패한 다이제스트는 커서를
+ * 되돌려 다음 오너 메시지가 같은 기간을 다시 띄우게 한다. 설정은 데몬 시작 때의 값이다(`channels`는 재시작 키).
  */
 export class DaemonAway {
 	readonly #ctx: DaemonContext;
@@ -35,7 +37,7 @@ export class DaemonAway {
 		const discord = config.channels.discord;
 		const store = this.#ctx.store;
 		if (discord === undefined || store === undefined) return;
-		if (parseChatOrigin(row.originKey)?.platform !== "discord") return;
+		if (parseChatOrigin(row.originKey)?.platform !== "discord" && !isLaneOrigin(row.originKey)) return;
 		if (row.injected || isAutonomousRow(row.originKey, row) || parseCommand(row.textRef) !== undefined) return;
 		try {
 			const now = this.#ctx.clock.now();
@@ -45,14 +47,18 @@ export class DaemonAway {
 			const afterMs = parseAwayAfter(discord.awayAfter ?? DEFAULT_AWAY_AFTER);
 			if (Number.isNaN(last) || afterMs === undefined || !isAway(last, now, afterMs)) return;
 			this.#queue = this.#queue
-				.then(() => this.#digest(last, now))
-				.catch((error: unknown) => this.#ctx.log.warn("away_digest_failed", { error: String(error) }));
+				.then(() => this.#digest(last, now, row.platformMessageId))
+				.catch((error: unknown) => {
+					// The digest never reached the owner: the cursor goes back so the next owner message re-triggers this period.
+					this.#restoreCursor(last, now);
+					this.#ctx.log.warn("away_digest_failed", { error: String(error) });
+				});
 		} catch (error) {
 			this.#ctx.log.warn("away_digest_failed", { error: String(error) });
 		}
 	}
 
-	async #digest(last: number, now: number): Promise<void> {
+	async #digest(last: number, now: number, excludeId: string): Promise<void> {
 		const { config, statfs, hostLoad, channels } = this.#ctx.options;
 		const discord = config.channels.discord;
 		if (discord === undefined) return;
@@ -76,10 +82,25 @@ export class DaemonAway {
 						sinceMs: last,
 						ownerUserId: discord.ownerUserId,
 						now: () => this.#ctx.clock.now(),
+						// The return message itself is inside `after`'s range: it is not "meanwhile".
+						excludeId,
 					})
 				: { rooms: [], more: false };
 		const text = renderAwayDigest(brief, read, config.timezone);
 		if (text === undefined) return;
-		if (!(await owner.adapter.postNotice(owner.channel, text))) this.#ctx.log.warn("away_digest_post_failed", {});
+		if (!(await owner.adapter.postNotice(owner.channel, text))) {
+			this.#restoreCursor(last, now);
+			this.#ctx.log.warn("away_digest_post_failed", {});
+		}
+	}
+
+	/**
+	 * Put the owner-last cursor back to `last` after a failed digest post — but only when no newer owner
+	 * message has moved the cursor past `now` since this digest was queued.
+	 */
+	#restoreCursor(last: number, now: number): void {
+		const store = this.#ctx.store;
+		if (store === undefined || store.getCursor(OWNER_LAST_CURSOR) !== String(now)) return;
+		store.setCursor(OWNER_LAST_CURSOR, String(last));
 	}
 }

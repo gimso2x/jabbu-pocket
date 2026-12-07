@@ -20,7 +20,6 @@ export const WATCH_MAX_DIRS = 4000;
 /** A failed watch is started again no earlier than this (monotonic). */
 export const WATCH_RETRY_MS = 60_000;
 const HOUR_MS = 3_600_000;
-const SKIPPED_DIRS = [".git", "node_modules"];
 
 export interface WatchDeps {
 	/** The user's home: roots must live strictly under it. */
@@ -90,23 +89,26 @@ interface Entry {
 	/** The throttle of the current window was logged; only a recorded fire clears it, a skip does not. */
 	throttled: boolean;
 	lastSlot?: number | undefined;
-	/** A payload taken from the batch whose claim was a `duplicate`: tried again next tick. */
+	/** A payload taken from the batch whose claim was a `duplicate` or an overlap skip: tried again next tick. */
 	held?: string | undefined;
 }
 
 const within = (path: string, dir: string): boolean => path === dir || path.startsWith(dir + sep);
 
-/** Counts directories under `root` without following symlinks, skipping `.git`, `node_modules` and protected paths. */
-async function countDirs(root: string, protectedPaths: readonly string[], limit: number): Promise<number> {
+/**
+ * Counts directories under `root` without following symlinks. Every directory counts, including `.git`,
+ * `node_modules` and protected subtrees: the recursive watch opens a watch on those too, so skipping them
+ * here would let the real inotify count run past the limit unchecked. The event filter still drops
+ * changes under those paths; only the count changed.
+ */
+async function countDirs(root: string, limit: number): Promise<number> {
 	let count = 0;
 	for (const stack = [root]; stack.length > 0 && count <= limit; ) {
 		const dir = stack.pop() as string;
 		count += 1;
 		const entries = await readdir(dir, { withFileTypes: true }).catch(() => []); // vanished or unreadable: not counted
 		for (const entry of entries) {
-			const path = join(dir, entry.name);
-			if (entry.isDirectory() && !SKIPPED_DIRS.includes(entry.name) && !protectedPaths.some((p) => within(path, p)))
-				stack.push(path);
+			if (entry.isDirectory()) stack.push(join(dir, entry.name));
 		}
 	}
 	return count;
@@ -167,16 +169,30 @@ export class WatchSet {
 				protected: [],
 				starting: false,
 				retryAt: 0,
-				fires: [],
+				fires: this.#seedFires(row.id),
 				throttled: false,
 			};
 			this.#entries.set(row.id, entry);
 		}
 		entry.protected = this.#o.watch.protectedPaths(); // per tick, never per fs event: each call resolves real paths
+		if (entry.handle !== undefined) {
+			const guardError = this.#rootGuardError(entry);
+			if (guardError !== undefined) {
+				this.#fail(row.id, entry, guardError);
+				return;
+			}
+		}
 		if (entry.handle !== undefined && !this.#intact(entry))
 			this.#fail(row.id, entry, "watch root is gone or was replaced");
 		if (entry.handle === undefined && !entry.starting && this.#o.monoNow() >= entry.retryAt) this.#start(row.id, entry);
 		if (entry.handle !== undefined) this.#fire(row, entry, skip, summary);
+	}
+
+	/** Fires of the last hour, from the ledger: the cap must survive a daemon restart. Wall times become monotonic ones via the wall/mono offset, which is stable while both clocks run. */
+	#seedFires(monitorId: string): number[] {
+		const { store, clock, monoNow } = this.#o;
+		const now = clock.now();
+		return store.monitors.recentFireTimes(monitorId, now - HOUR_MS).map((at) => monoNow() - (now - at));
 	}
 
 	#intact(entry: Entry): boolean {
@@ -185,6 +201,22 @@ export class WatchSet {
 			return info.dev === entry.dev && info.ino === entry.ino;
 		} catch {
 			return false;
+		}
+	}
+
+	/** The live guard for a root: rebuilt per call so a config reload is seen. */
+	#guard(): WatchGuard {
+		const { watch, homeDir, workspaceDir } = this.#o;
+		return { userHome: watch.userHome, botHome: homeDir, workspaceDir, protectedPaths: watch.protectedPaths };
+	}
+
+	/** Re-checks a running root against the live guard: a root the guard now refuses stops the watch loudly. */
+	#rootGuardError(entry: Entry): string | undefined {
+		try {
+			const root = resolveWatchRoot(entry.trigger.root, this.#guard());
+			return root === entry.root ? undefined : "watch root is gone or was replaced";
+		} catch (error) {
+			return `watch root is no longer allowed: ${errorText(error)}`;
 		}
 	}
 
@@ -209,7 +241,7 @@ export class WatchSet {
 	}
 
 	#start(id: string, entry: Entry): void {
-		const { watch, homeDir, workspaceDir, store } = this.#o;
+		const { watch, store } = this.#o;
 		const active = [...this.#entries.values()].filter((e) => e.handle !== undefined || e.starting).length;
 		if (active >= WATCH_MAX_ACTIVE) {
 			this.#fail(id, entry, `too many active watches (max ${WATCH_MAX_ACTIVE})`);
@@ -223,14 +255,9 @@ export class WatchSet {
 			(async () => {
 				let handle: WatchHandle | undefined;
 				try {
-					const guard: WatchGuard = {
-						userHome: watch.userHome,
-						botHome: homeDir,
-						workspaceDir,
-						protectedPaths: watch.protectedPaths,
-					};
-					const root = resolveWatchRoot(entry.trigger.root, guard);
-					if ((await countDirs(root, watch.protectedPaths(), WATCH_MAX_DIRS)) > WATCH_MAX_DIRS)
+					const root = resolveWatchRoot(entry.trigger.root, this.#guard());
+					const before = statSync(root); // identity at validation time, before the slow count
+					if ((await countDirs(root, WATCH_MAX_DIRS)) > WATCH_MAX_DIRS)
 						throw new Error(`watch root has more than ${WATCH_MAX_DIRS} directories`);
 					if (!current()) return;
 					const onChange = (rel: string) => {
@@ -240,8 +267,14 @@ export class WatchSet {
 						if (current()) this.#fail(id, entry, `watch error: ${errorText(error)}`);
 					};
 					handle = (watch.starter ?? fsWatchStarter)(root, onChange, onError);
-					const info = await stat(root);
+					// The root may have been swapped while starting: re-validate before accepting the handle.
+					const rootNow = resolveWatchRoot(entry.trigger.root, this.#guard());
+					const info = await stat(rootNow);
 					if (!current()) return handle.close(); // closed, edited or failed while starting: discard the result
+					if (rootNow !== root || info.dev !== before.dev || info.ino !== before.ino) {
+						handle.close();
+						throw new Error("watch root changed while starting");
+					}
 					Object.assign(entry, { handle, root, dev: info.dev, ino: info.ino, lastError: undefined });
 					store.monitors.clearCheckError(id);
 				} catch (error) {
@@ -268,18 +301,25 @@ export class WatchSet {
 			return;
 		}
 		entry.held ??= entry.batch.take();
-		entry.lastSlot ??= store.monitors.listSlots(row.id).at(-1)?.slotAt ?? 0;
+		entry.lastSlot ??= store.monitors.maxSlotAt(row.id);
 		entry.lastSlot = Math.max(clock.now(), entry.lastSlot + 1);
 		const slotAt = entry.lastSlot;
 		const payload = entry.held;
 		const claim = store.monitors.claimSlot({ monitorId: row.id, slotAt, payload, forceSkipReason: reason });
 		if (claim.status === "duplicate") return; // the payload stays held for the next tick
+		if (claim.status === "skipped_overlap" && reason === undefined) {
+			// An overlap skip is not a fire: the held payload stays for the next tick (like a duplicate) and the
+			// hourly cap is not spent. The payload string itself is retried verbatim, so no raw-path bookkeeping
+			// is needed. A forced skip (frozen/unroutable) still drops the payload below.
+			summary.skippedOverlap += 1;
+			return;
+		}
 		entry.held = undefined;
 		if (claim.status === "disabled" || claim.status === "missing") {
 			this.#drop(row.id, entry);
 			return;
 		}
-		if (reason === undefined) {
+		if (claim.status === "admitted") {
 			entry.fires.push(mono);
 			entry.throttled = false; // only a recorded fire ends a throttle window: a frozen or unroutable skip does not
 		}

@@ -1728,6 +1728,37 @@ describe("the thread name's state word", () => {
 		expect(threadNameReads(h, thread)).toBe(after);
 		h.close();
 	});
+
+	test("a rate-limited root/status edit waits out Retry-After: one info, no warn, no retry until the cooldown ends", async () => {
+		const repo = makeRepo(repos);
+		const h = harness();
+		const lane = await h.manager.start({ title: "limited-edit", cwd: repo, channel: CHANNEL });
+		await h.settle();
+		commitMore(lane.cwd);
+		await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "s" });
+		await h.settle();
+		expect(h.store.getLane(lane.name)?.status).toBe("closed");
+		// Simulate an older renderedStatus format mismatch, as the archived-edit test does.
+		h.store.patchLane(lane.name, undefined, { renderedStatus: "stale-status" });
+		h.transport.failNext.editMessage = [new DiscordRateLimitedError(60_000)];
+		const editsBefore = h.transport.calls.filter((call) => call.method === "editMessage").length;
+		await ticks(h, 1);
+		expect(h.store.getLane(lane.name)?.meta.renderRetryAt).toBe(START + 75_000);
+		expect(h.store.getLane(lane.name)?.meta.renderedStatus).toBe("stale-status");
+		expect(h.logs.filter((line) => line.includes("lane_render_rate_limited"))).toHaveLength(1);
+		expect(h.logs.filter((line) => line.includes("lane_render_failed"))).toEqual([]);
+		// 3 more ticks are 45s of the 60s cooldown: no further edit is attempted.
+		await ticks(h, 3);
+		expect(h.transport.calls.filter((call) => call.method === "editMessage").length).toBe(editsBefore + 1);
+		expect(h.logs.filter((line) => line.includes("lane_render_rate_limited"))).toHaveLength(1);
+		// After the cooldown the tick asks once, the draw lands, and it is not asked for again.
+		await ticks(h, 2);
+		expect(h.store.getLane(lane.name)?.meta.renderedStatus).not.toBe("stale-status");
+		const after = h.transport.calls.filter((call) => call.method === "editMessage").length;
+		await ticks(h, 3);
+		expect(h.transport.calls.filter((call) => call.method === "editMessage").length).toBe(after);
+		h.close();
+	});
 });
 
 describe("lanes on an unregistered channel (E-01)", () => {

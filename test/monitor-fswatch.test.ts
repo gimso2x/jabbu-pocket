@@ -114,18 +114,20 @@ const change = async (...paths: string[]) => {
 	clock.advance(1000);
 	return run();
 };
-const spec = (root: string, name: string, debounceMs = 1000) => ({
+const spec = (root: string, name: string, debounceMs = 1000, overlap: "queue" | "skip" = "queue") => ({
 	name,
 	trigger: { kind: "fswatch" as const, root, debounceMs },
 	instruction: "look at the changes",
-	overlap: "queue" as const,
+	overlap,
 	enabled: true,
 });
 
-function addWatch(options: { root?: string; name?: string; owner?: boolean; deliver?: "verbatim" } = {}): MonitorRow {
+function addWatch(
+	options: { root?: string; name?: string; owner?: boolean; deliver?: "verbatim"; overlap?: "queue" | "skip" } = {},
+): MonitorRow {
 	if (options.owner !== false) store.ensureOrigin("discord/dm/200000000000000001", "sess/owner-dm");
 	return store.monitors.addMonitor({
-		...spec(options.root ?? proj, options.name ?? "watch"),
+		...spec(options.root ?? proj, options.name ?? "watch", 1000, options.overlap ?? "queue"),
 		...(options.deliver === undefined ? {} : { deliver: options.deliver }),
 	});
 }
@@ -247,6 +249,69 @@ describe("fswatch monitor: events", () => {
 		expect(routed).toEqual([]);
 	});
 
+	test("overlap skip: a skipped fire keeps its paths verbatim and does not spend the hourly cap", async () => {
+		const monitor = await start({ overlap: "skip" });
+		// An owed predecessor: the next fire is skipped by overlap, not admitted.
+		const head = store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 });
+		expect(head.status).toBe("admitted");
+		expect((await change("a.txt")).skippedOverlap).toBe(1);
+		expect(events(monitor.id).map((e) => [e.stage, e.payload])).toEqual([
+			["dispatched", null],
+			["skipped", "a.txt"],
+		]);
+		// The predecessor failed, so the held payload fires on the next tick, byte-identical.
+		if (head.status !== "admitted") return;
+		store.failMonitorEvent(head.event.eventId, "[turn failed] route_error: boom");
+		expect((await run()).claimed).toBe(1);
+		expect(
+			events(monitor.id)
+				.filter((e) => typeof e.payload === "string")
+				.map((e) => e.payload),
+		).toEqual(["a.txt", "a.txt"]);
+		// Five more fires reach the cap of 6; the skipped attempt above did not spend one of them.
+		for (let i = 0; i < 5; i++) await change(`f${i}`);
+		expect(
+			events(monitor.id)
+				.filter((e) => typeof e.payload === "string")
+				.map((e) => e.payload),
+		).toEqual(["a.txt", "a.txt", "f0", "f1", "f2", "f3", "f4"]);
+		await change("held");
+		expect(events(monitor.id).filter((e) => typeof e.payload === "string")).toHaveLength(7);
+		expect(logged("monitor_watch_throttled")).toHaveLength(1);
+	});
+
+	test("the hourly cap survives a scheduler restart: fires from before the restart still count", async () => {
+		const monitor = await start();
+		for (let i = 0; i < WATCH_MAX_FIRES_PER_HOUR; i++) await change(`f${i}`);
+		expect(events(monitor.id)).toHaveLength(WATCH_MAX_FIRES_PER_HOUR);
+		// A daemon restart rebuilds the WatchSet: the new entry seeds its fires from the ledger.
+		scheduler.stop();
+		await scheduler.idle();
+		scheduler = makeScheduler();
+		scheduler.start();
+		await run(); // the fresh watch opens
+		watches.at(-1)?.onChange("g");
+		clock.advance(1000);
+		await run();
+		expect(events(monitor.id)).toHaveLength(WATCH_MAX_FIRES_PER_HOUR);
+		expect(logged("monitor_watch_throttled")).toHaveLength(1);
+		// Once the oldest fire leaves the hour, the held change fires.
+		clock.advance(HOUR - 6000);
+		await run();
+		const all = events(monitor.id);
+		expect([all.length, all.at(-1)?.payload]).toEqual([WATCH_MAX_FIRES_PER_HOUR + 1, "g"]);
+		expect(logged("monitor_watch_throttled")).toHaveLength(1);
+	});
+
+	test("maxSlotAt returns the greatest claimed slot, and 0 with no slots", () => {
+		const monitor = addWatch();
+		expect(store.monitors.maxSlotAt(monitor.id)).toBe(0);
+		store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + 5000 });
+		store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + 1000 });
+		store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + 3000 });
+		expect(store.monitors.maxSlotAt(monitor.id)).toBe(T0 + 5000);
+	});
+
 	test("I27: a verbatim fswatch monitor posts the path list without a turn", async () => {
 		const monitor = await start({ deliver: "verbatim", name: "relay" });
 		await change("x/y.txt");
@@ -339,6 +404,38 @@ describe("fswatch monitor: lifecycle", () => {
 		expect([watches.length, row(monitor.id)?.checkErrorStreak]).toEqual([3, 0]);
 	});
 
+	test("a root replaced while the watch starts is refused: the handle is closed and an error is recorded", async () => {
+		const monitor = addWatch();
+		onOpen = () => {
+			renameSync(proj, `${proj}.old`);
+			mkdirSync(proj);
+		};
+		await run();
+		onOpen = undefined;
+		expect([watches.length, watches[0]?.closed, row(monitor.id)?.checkErrorStreak]).toEqual([1, true, 1]);
+		expect(row(monitor.id)?.lastCheckError).toContain("watch root changed while starting");
+	});
+
+	test("a root swapped outside home while the watch starts is refused", async () => {
+		const monitor = addWatch();
+		onOpen = () => {
+			renameSync(proj, `${proj}.old`);
+			symlinkSync("/etc", proj, "dir");
+		};
+		await run();
+		onOpen = undefined;
+		expect([watches.length, watches[0]?.closed, row(monitor.id)?.checkErrorStreak]).toEqual([1, true, 1]);
+		expect(row(monitor.id)?.lastCheckError).toContain("must be inside your home directory");
+	});
+
+	test("a root protected while the watch runs stops the watch with an error, not silently", async () => {
+		const monitor = await start();
+		protectedPaths = [...protectedPaths, proj];
+		await run();
+		expect([watches[0]?.closed, row(monitor.id)?.checkErrorStreak]).toEqual([true, 1]);
+		expect(row(monitor.id)?.lastCheckError).toContain("no longer allowed");
+	});
+
 	test("only 8 watches are active; the row that finds no slot records an error until one is freed", async () => {
 		const monitors = Array.from({ length: WATCH_MAX_ACTIVE + 1 }, (_, i) => addWatch({ name: `w${i}` }));
 		await run();
@@ -375,11 +472,14 @@ describe("fswatch monitor: dircount", () => {
 		expect([watches.length, row(monitor.id)?.checkErrorStreak]).toEqual([1, 0]);
 	});
 
-	test("dircount: .git, node_modules and protected directories are skipped", async () => {
-		for (const name of [".git", "node_modules", "vault"]) mkdirs(join(proj, name), WATCH_MAX_DIRS); // each is over
+	test("dircount: .git, node_modules and protected directories are counted", async () => {
+		// Each subtree alone is under the limit; together they pass it, so the start must be refused.
+		// The recursive watch opens a watch on those directories too — only the event filter skips them.
+		for (const name of [".git", "node_modules", "vault"]) mkdirs(join(proj, name), 1500);
 		protectedPaths = [join(proj, "vault")];
 		const monitor = await start();
-		expect([watches.length, row(monitor.id)?.checkErrorStreak]).toEqual([1, 0]);
+		expect([watches.length, row(monitor.id)?.checkErrorStreak]).toEqual([0, 1]);
+		expect(row(monitor.id)?.lastCheckError).toContain(`more than ${WATCH_MAX_DIRS} directories`);
 	});
 
 	test("dircount: a watch closed while it opens is discarded: the handle is closed and nothing is claimed", async () => {

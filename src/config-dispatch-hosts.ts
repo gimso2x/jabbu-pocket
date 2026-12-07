@@ -122,7 +122,7 @@ const HOST_STRING_RULES: Record<string, (value: unknown) => boolean> = {
 	ompBin: isHostPath,
 	ompProfile: (value) => typeof value === "string" && OMP_PROFILE_PATTERN.test(value),
 	recordsDir: isRecordsPath,
-	laneSessionRoot: isHostPath,
+	laneSessionRoot: isRecordsPath,
 	memoryHigh: (value) => typeof value === "string" && MEMORY_LIMIT.test(value),
 	memoryMax: (value) => typeof value === "string" && MEMORY_LIMIT.test(value),
 };
@@ -211,6 +211,21 @@ export function dispatchPoolOf(configPath: string, value: unknown): DispatchPool
 		out.localLabel = label;
 	}
 	return out;
+}
+
+/**
+ * `laneOffload: true` with no host that can take a lane (`laneSessionRoot`): the switch reads as on while no host
+ * can run a remote lane. A warning, not a rejection — the switch is dead config in 1단계 (remote starts are refused
+ * anyway), so a config that loads today keeps loading; the warning surfaces at boot and on every live reload.
+ */
+export function warnLaneOffloadWithoutHosts(
+	pool: DispatchPoolConfig | undefined,
+	hosts: Record<string, DispatchHostConfig> | undefined,
+	warnings: ConfigWarning[],
+): void {
+	if (pool?.laneOffload !== true) return;
+	if (Object.values(hosts ?? {}).some((entry) => entry.laneSessionRoot !== undefined)) return;
+	warnings.push({ field: "dispatchPool.laneOffload", reason: "lane_offload_no_host" });
 }
 
 function checkHostRepos(configPath: string, value: unknown, field: string): Record<string, string> {

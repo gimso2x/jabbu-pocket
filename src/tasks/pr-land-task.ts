@@ -119,9 +119,9 @@ export async function prepareLocal(
 ): Promise<Prepared> {
 	let row = task;
 	const git = deps.git ?? defaultGit;
-	const refused = await precondition(git, row);
-	if (refused !== undefined) return { stop: refused };
 	const baseBranch = await baseBranchOf(git, row.repo);
+	const refused = await precondition(git, row, baseBranch);
+	if (refused !== undefined) return { stop: refused };
 	if (baseBranch === undefined) return { stop: "기준 브랜치(origin/HEAD·main·master)가 없음" };
 	const remote = config.remote ?? "origin";
 	const tracking = `${remote}/${baseBranch}`;

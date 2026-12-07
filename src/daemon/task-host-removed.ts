@@ -58,6 +58,7 @@ export function createAfterSweep(deps: {
 		tasks: store.tasks,
 		followups: store.followups,
 		channels: ctx.channels,
+		clock: ctx.clock,
 		log,
 	});
 	return async () => {

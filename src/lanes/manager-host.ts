@@ -22,7 +22,8 @@ export interface LaneRemoteLaneSeams {
 }
 
 /** Host ops of the lane's host: `undefined` is the given default ops; a remote host resolves through `dispatchHosts`
- * to `createTaskHostOps` on its ssh target (or the injected factory). Unknown host throws. */
+ * to `createTaskHostOps` on its ssh target (or the injected factory). Unknown host throws, as does a host that
+ * declared no lane sessions (`laneSessionRoot` absent) — there is nowhere to put the lane. */
 export function hostOpsOfLane(
 	seams: Pick<LaneRemoteLaneSeams, "dispatchHosts" | "ops" | "run"> | undefined,
 	ops: TaskHostOps,
@@ -30,5 +31,9 @@ export function hostOpsOfLane(
 ): TaskHostOps {
 	if (host === undefined) return ops;
 	if (seams?.ops !== undefined) return seams.ops(host);
-	return resolveTaskHost(host, seams?.dispatchHosts(), { run: seams?.run });
+	const hosts = seams?.dispatchHosts();
+	const entry = hosts !== undefined && Object.hasOwn(hosts, host) ? hosts[host] : undefined;
+	if (entry !== undefined && entry.laneSessionRoot === undefined)
+		throw new Error(`호스트 ${host}에 laneSessionRoot가 없어 레인을 둘 수 없습니다`);
+	return resolveTaskHost(host, hosts, { run: seams?.run });
 }
