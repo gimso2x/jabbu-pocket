@@ -1,4 +1,5 @@
 import { typicalNote } from "../store/turn-duration";
+import type { HostSessionsInfo } from "../turn/host-sessions";
 import type { BoardPanel } from "./board";
 import { discordThreadHref, renderFlowChain } from "./detail";
 import { byAttention, type InboxEntry, inboxEntries, isStale } from "./inbox";
@@ -1049,9 +1050,9 @@ export function renderDashboardMain(
 
 	// ---- top bar and side navigation ----
 	const chips: string[] = [];
-	const sessionChip = (s: { count: number | null; ceiling: number }): string =>
+	const sessionChip = (s: HostSessionsInfo): string =>
 		badge(
-			`세션 ${s.count ?? "?"}${s.ceiling === 0 ? "·상한 끔" : `/${s.ceiling}`}`,
+			`세션 ${s.count ?? "?"}${s.ceiling === 0 ? "·상한 끔" : `/${s.ceiling}`}${s.byInstall === undefined ? "" : ` (${s.byInstall.map((b) => `${b.name} ${b.count}`).join(" · ")})`}`,
 			s.count !== null && s.ceiling > 0 && s.count >= s.ceiling ? "is-warning" : "",
 		);
 	if (!d.ok) chips.push(badge("데몬 상태 모름", "is-danger"));

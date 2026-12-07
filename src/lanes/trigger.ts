@@ -130,6 +130,8 @@ export function buildLanePrompt(input: {
 	externalPr?: { repo: string; base: string; bodyFile: string } | undefined;
 	/** The workflow the head chose (`meta.workflow`): its keyword line opens the prompt. */
 	workflow?: Pick<WorkflowChoice, "name"> | undefined;
+	/** The owner's latest message at `parentOrigin` (`ownerOriginBlock`): masked, clipped, quoted; absent: no section. */
+	ownerOrigin?: string | undefined;
 }): string {
 	const brief = input.brief?.trim();
 	const keywordLine = workflowLine(input.workflow?.name, brief);
@@ -158,6 +160,7 @@ export function buildLanePrompt(input: {
 		`프로젝트 디렉터리: ${input.cwd} (이 레인 전용 git worktree)`,
 		`브랜치: ${input.branch} (기준 브랜치 ${input.baseBranch}에서 시작)`,
 		...(brief ? ["", brief] : []),
+		...(input.ownerOrigin === undefined ? [] : ["", "[오너 원문]", input.ownerOrigin]),
 		...acceptance,
 		...neighbours,
 		"",
