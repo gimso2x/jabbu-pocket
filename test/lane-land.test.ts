@@ -2703,6 +2703,26 @@ describe("a not-done lane merged into the base branch outside the lane", () => {
 		h.close();
 	});
 
+	test("(r55 F4) a claim made on a detached HEAD and merged outside: the next tick closes it landed", async () => {
+		const { repo, bare, base } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		const started = await h.manager.start({ title: "outside", cwd: repo, channel: CHANNEL, acceptance: [CHECK_A] });
+		await h.settle();
+		// The lane commits on a detached HEAD: the claim is in no branch reflog.
+		git(started.cwd, "checkout", "-q", "--detach", "HEAD");
+		const sha = commitIn(started.cwd, "b.txt");
+		const text = await h.manager.claimDone(started.originKey, { repo: started.cwd, commit: sha, summary: "b.txt" });
+		await h.settle();
+		expect(text).toContain("[not-done]");
+		const lane = requireLane(h, started.name);
+		expect(lane.status).toBe("not-done");
+		git(repo, "merge", "-q", "--ff-only", sha);
+		await tick(h);
+		expectLandedOutside(h, lane, sha);
+		expect(headOf(bare, `refs/heads/${base}`)).not.toBe(sha);
+		h.close();
+	});
+
 	test("r33 F2: the claim is a merge commit (the base merged into the branch): the outside merge still closes it landed", async () => {
 		const { repo, base } = repoWithOrigin();
 		const h = laneHarness(home.dir);
