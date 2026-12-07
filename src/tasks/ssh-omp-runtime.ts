@@ -120,7 +120,7 @@ async function runRemoteBash(opts: SshOmpOptions, script: string, stdin?: string
 
 function workdirAndProps(worktree: string, opts: SshOmpOptions): { workdirExpr: string; props: string } {
 	const qWork = remoteShellQuote(worktree);
-	const workdirExpr = `RAW=${qWork}; case "$RAW" in "~") WD="$HOME" ;; "~/"*) WD="$HOME/\${RAW#~/}" ;; *) WD="$RAW" ;; esac`;
+	const workdirExpr = `RAW=${qWork}; case "$RAW" in "~") WD="$HOME" ;; "~/"*) WD="$HOME/\${RAW#"~/"}" ;; *) WD="$RAW" ;; esac`;
 	const props: string[] = [];
 	if (opts.memoryHigh !== undefined && MEMORY_LIMIT.test(opts.memoryHigh))
 		props.push("-p", `MemoryHigh=${opts.memoryHigh}`);

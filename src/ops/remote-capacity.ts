@@ -67,7 +67,7 @@ export function buildRemoteProbeScript(workDir?: string): string {
 	const qWork = remoteShellQuote(workDir ?? "");
 	return [
 		`RAW=${qWork}`,
-		`case "$RAW" in ""|"~") WD="$HOME" ;; "~/"*) WD="$HOME/\${RAW#~/}" ;; *) WD="$RAW" ;; esac`,
+		`case "$RAW" in ""|"~") WD="$HOME" ;; "~/"*) WD="$HOME/\${RAW#"~/"}" ;; *) WD="$RAW" ;; esac`,
 		'[ -d "$WD" ] || WD="$HOME"',
 		"awk '/^(MemTotal|MemAvailable|MemFree|Buffers|Cached|SwapTotal|SwapFree):/{printf \"MEM %s %s\\n\",$1,$2}' /proc/meminfo 2>/dev/null || true",
 		"awk '{printf \"LOAD %s\\n\",$3}' /proc/loadavg 2>/dev/null || true",
