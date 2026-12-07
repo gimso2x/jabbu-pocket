@@ -17,6 +17,7 @@ import type { WikiNotes } from "../wiki/notes";
 import type { IntegrityInput, IntegrityRefusal, LaneDiffRange } from "./integrity";
 import type { CoreRebaseResult, LandLane } from "./land";
 import type { LaneDiff } from "./lane-diff";
+import type { LaneRemoteLaneSeams } from "./manager-host";
 import type { LaneAttachOutcome, LaneSessionOps } from "./manager-session";
 import type { PrTools } from "./pr";
 import type { LaneLandMode, PrLandSeams } from "./pr-land-steps";
@@ -81,8 +82,9 @@ export interface LaneManagerDeps {
 	collectDiff?: (laneCwd: string, range: LaneDiffRange, sha: string) => Promise<LaneDiff>;
 	/** Test seam; default judges the claim's summary + diff. */
 	integrity?: (input: IntegrityInput) => IntegrityRefusal[];
-	/** Worktree creation and `[check: …]` runs on this machine (test seam; default `createTaskHostOps()`). */
+	/** Worktree creation and `[check: …]` runs on this machine (test seam; default `createTaskHostOps()`); `remoteLane` carries a lane host's seams behind `hostOpsFor` (see `manager-host.ts`). */
 	hostOps?: TaskHostOps;
+	remoteLane?: LaneRemoteLaneSeams;
 	/** The approval card of an external PR publish and of a forced lane start past a capacity/quota refusal (`ApprovalBroker.ask`, lane thread as `origin`). Absent: `PR 게시` is refused and a forced start is refused. */
 	requestApproval?(request: {
 		channel: string;
@@ -138,5 +140,4 @@ export interface LaneManagerDeps {
 	hostSessions?: SessionCeilingGate;
 	quotaRefusal?: QuotaRefusalCheck;
 }
-
 export type { LaneAttachOutcome, LaneSessionOps };

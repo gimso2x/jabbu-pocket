@@ -1,6 +1,9 @@
+import { cutCodePointSafe } from "../channel/text";
+import type { JabbuConfig } from "../config";
 import { LANE_MODEL_TIERS, type LaneModelTier, type LaneModelTiers } from "../model-tiers";
+import { redact } from "../redact";
 import { parseTierConfidence } from "../tasks/docs";
-import { LaneInputError } from "./manager-constants";
+import { LaneInputError, MAX_BRIEF_CHARS } from "./manager-constants";
 import { parseExternalPrInput } from "./pr";
 import { parseLaneScope } from "./scope";
 import { workflowChoice } from "./workflow";
@@ -8,10 +11,12 @@ import { parseLaneAcceptance, parseLaneRisk } from "./worktree";
 
 /**
  * `LaneManager.start`'s arguments, validated (`LaneInputError` on the first bad one); a reservation runs it too, so it
- * fails when stored. `tiers`: the configured lane model tiers.
+ * fails when stored. `tiers`: the configured lane model tiers. `hosts`: the live `dispatchHosts` — a `host` argument
+ * naming no entry is refused, a configured one at the 1단계 remote boundary below.
  */
 export function parseStartArgs(
 	input: {
+		brief?: unknown;
 		risk?: unknown;
 		acceptance?: unknown;
 		scope?: unknown;
@@ -20,8 +25,10 @@ export function parseStartArgs(
 		tierReason?: unknown;
 		externalPr?: unknown;
 		workflow?: unknown;
+		host?: unknown;
 	},
 	tiers: LaneModelTiers | undefined,
+	hosts?: JabbuConfig["dispatchHosts"],
 ) {
 	const risk = parseLaneRisk(input.risk);
 	if (!risk.ok) throw new LaneInputError(risk.problem);
@@ -37,6 +44,14 @@ export function parseStartArgs(
 	const externalPr = parseExternalPrInput(input.externalPr);
 	if (!externalPr.ok) throw new LaneInputError(externalPr.problem);
 	const workflow = workflowChoice(input.workflow);
+	const host = startHostOf(input.host);
+	if (host !== undefined) refuseRemoteStart(hosts, host);
+	// Kept for the independent review: the spec it reads first. A cut one says so inside; the lane gets the whole brief.
+	const fullBrief = redact(typeof input.brief === "string" ? input.brief.trim() : "");
+	const briefCut = fullBrief.length > MAX_BRIEF_CHARS;
+	const brief = briefCut
+		? `${cutCodePointSafe(fullBrief, MAX_BRIEF_CHARS)}\n[브리프 ${fullBrief.length}자 중 앞 ${MAX_BRIEF_CHARS}자만 남김: 뒷부분은 이 리뷰에 없다]`
+		: fullBrief;
 	return {
 		workflow,
 		externalPrInput: externalPr.value,
@@ -46,8 +61,19 @@ export function parseStartArgs(
 		requestedTier,
 		tierConfidence,
 		tierReason: input.tierReason,
+		brief,
+		briefCut,
+		fullBrief,
 	};
 }
+
+/** The lane's optional `dispatchHosts` host (`jabbu_work_start` `host`): `"local"` or blank is this machine. */
+export const startHostOf = (value: unknown): string | undefined => {
+	if (value === undefined) return undefined;
+	if (typeof value !== "string") throw new LaneInputError("host는 문자열이어야 합니다.");
+	const name = value.trim();
+	return name === "" || name === "local" ? undefined : name;
+};
 
 /** The tier the starter asked for, checked against the configured ones; undefined when none was asked for. */
 function laneTier(tier: unknown, tiers: LaneModelTiers): LaneModelTier | undefined {
@@ -60,5 +86,14 @@ function laneTier(tier: unknown, tiers: LaneModelTiers): LaneModelTier | undefin
 		configured.length === 0
 			? "레인 모델 등급이 설정돼 있지 않습니다(config lanes.models). model 없이 시작하세요."
 			: `레인 모델 등급은 ${configured.join("·")} 중 하나입니다: ${String(tier)}`,
+	);
+}
+
+/** The 1단계 remote-lane boundary: `host` must name a `dispatchHosts` entry, and a configured one is refused until
+ * the remote session transport ships (2단계) — before any worktree, thread or registry row is made. */
+export function refuseRemoteStart(hosts: JabbuConfig["dispatchHosts"] | undefined, host: string): void {
+	if (hosts === undefined || !Object.hasOwn(hosts, host)) throw new LaneInputError(`알 수 없는 호스트: ${host}`);
+	throw new LaneInputError(
+		`원격 호스트(${host})의 레인 시작은 아직 지원되지 않습니다: 원격 전송이 연결되면 시작할 수 있습니다.`,
 	);
 }
