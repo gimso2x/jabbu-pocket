@@ -35,46 +35,7 @@ import { noUserSessionHint } from "../ops/user-session";
 import { checkBackupMigrates, revalidateBackup } from "./check-backup-migrates";
 import { DrainSignalGuard, socketDrainCall, waitForDrain } from "./drain";
 import { runProfileSync } from "./omp";
-
-export const APPLY_USAGE = `  apply [--detach] [--stamp <YYYYMMDD-HHMMSS>] [--timeout <min>] [--cut-after <min>] [--merged-at <iso>] [--report-origin <discord/ch/<id>|discord/dm/<id>> --report-thread <message id> [--report-plain]] [--no-code-rollback] [--clear-rollback] [--allow-detached] [--json]
-                                 precheck (main, HEAD==main, clean src, bun) → backup + config copy → with config ompProfile,
-                                 jabbu-pocket omp sync (a failure stops here) → drain --wait (default 60 min) → systemctl --user
-                                 restart <this home's unit> → wait for a fresh daemon (2 min) → wait for its heartbeat
-                                 after the restart with no Discord transport down (2 min) → gates/doctor summary; ok
-                                 with doctor rc=0 and no omp_runtime/turns_failing gate open records the loaded commit in
-                                 <home>/head.last-good. On failure restores config and restarts once; if that restart
-                                 fails too, the code goes back to head.last-good (main only, no staged or uncommitted
-                                 tracked change) as config apply.codeRollback says: detach (default) writes
-                                 <git dir>/jabbu-code-rollback.json and checks head.last-good out detached, main
-                                 untouched; push makes one revert commit on main with its tree and runs git push origin
-                                 main; off reverts nothing and names the revert command. Then bun install
-                                 --frozen-lockfile when package.json/bun.lock differ, restarts once more, writes
-                                 <home>/autoland.hold (auto-merge stops until the next ok apply on main) and still exits 1.
-                                 --no-code-rollback: never revert code (as off).
-                                 With the journal, apply runs only on its detached commit (keeping journal, hold and
-                                 head.last-good) or on a main past the commit that broke the daemon (which removes it);
-                                 HEAD still that commit or anything else SKIPs. --clear-rollback: remove the journal
-                                 first. --allow-detached: apply a detached HEAD picked by hand (no journal), recording
-                                 no head.last-good and keeping autoland.hold.
-                                 --cut-after <min> (default 5): a drain still busy then restarts anyway; the daemon records
-                                 the cut turns (<home>/restart-cut.json) and the next process resumes each once in its
-                                 session. --cut-after 0: no cut, a --timeout cancels the drain and nothing restarts.
-                                 Then the same apply runs for every other active install on this checkout (jabbu-<instance>,
-                                 own home and receipt); a failed one makes the exit 1. Receipt:
-                                 <home>/logs/apply-<stamp>.json. --detach re-launches it as a systemd-run unit and returns.
-                                 --stamp YYYYMMDD-HHMMSS: fix the receipt/backup stamp (--detach passes its own to the unit).
-                                 One apply per home at a time (<home>/apply.lock): a second one waits (step wait_apply) and
-                                 ends already_applied when the one it waited for finished ok on the same HEAD; a lock whose
-                                 holder died or comes from before a reboot is taken over.
-                                 SIGINT/SIGTERM/SIGHUP before the restart cancels the drain it holds and exits 128+signal
-                                 (after the restart request the apply runs on). systemctl and git commands are cut after
-                                 120 s (local git 60 s), their process group killed, and the step fails.
-                                 --merged-at: skip when the daemon already started after that time. exit 0 ok/already
-                                 applied, 1 failed, 2 usage, 3 precheck SKIP. --report-origin makes the daemon post the
-                                 result line itself (IPC notify); a failed apply also opens an [자동 후속] turn of that
-                                 thread's model to read the cause. --report-plain never opens a turn.
-                                 The --detach unit is jabbu-apply-<stamp>-<4 hex>.
-`;
+import { APPLY_USAGE } from "./usage";
 
 /** Checkout holding this very file's `src/main.ts` (src/cli/apply.ts → repo root). */
 const REPO_DIR = resolve(import.meta.dir, "..", "..");

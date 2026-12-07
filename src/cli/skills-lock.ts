@@ -4,10 +4,7 @@ import { parseArgs } from "node:util";
 import { defaultHomeDir } from "../config";
 import { verifySkillLock, writeSkillLock } from "../review/skill-lock";
 import { agentSkillsRoot } from "../review/skills";
-
-export const SKILLS_LOCK_USAGE = `  skills lock [--dir <d>] [--file <f>] [--json]    pin SHA-256 checksums of installed skills into a lockfile
-  skills verify [--dir <d>] [--file <f>] [--strict] [--json]    verify skills against the lockfile and scan high-risk patterns
-`;
+import { SKILLS_LOCK_USAGE } from "./usage";
 
 function resolveRootDir(rawDir: string | undefined, env: Record<string, string | undefined>): string {
 	if (rawDir !== undefined) return resolve(rawDir);

@@ -14,9 +14,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { APPLY_USAGE, applyCommand, homeDeps, peerApplyOptions } from "../src/cli/apply";
+import { applyCommand, homeDeps, peerApplyOptions } from "../src/cli/apply";
 import { waitForDrain } from "../src/cli/drain";
 import { doctorCommand } from "../src/cli/index";
+import { APPLY_USAGE } from "../src/cli/usage";
 import { checkCodeRollbackJournal } from "../src/daemon/doctor";
 import type { SweepHeartbeat } from "../src/daemon/heartbeat";
 import { IpcNoResponse, startIpcServer } from "../src/daemon/ipc";

@@ -18,16 +18,7 @@ import { readFreeze } from "../ops/freeze";
 import { formatLocal, hostTimezone } from "../time";
 import { reportUnreadableDatabase } from "./db-error";
 import { applyPortableMonitors, exportPortableMonitors, monitorsLedger } from "./monitors-ledger";
-
-export const MONITORS_USAGE = `  monitors add --json <spec>     create a monitor ({name, trigger (cron|at|script; a cron with command [+timeoutMs] runs that script per slot and needs deliver "verbatim"), instruction, overlap?, enabled?, channel?, copyChannel?, model?, thinking?, deliver?, procedureFiles? (<=5 files in the workspace or scripts dir, re-read on every fire)}
-  monitors list [--json]         monitors with effective time zone and next fire
-  monitors update <id|name> --json <patch>   change fields (a new trigger restarts its schedule)
-  monitors show <id|name>        one monitor as JSON
-  monitors remove <id|name>      delete a monitor with its slots and events
-  monitors test <id|name>        fire once now (a script monitor runs its check first)
-  monitors export --dir <d> [--with-files]   write one portable <name>.json per monitor (paths as @SCRIPTS@/ and @WORKSPACE@/, no ids) and delete stale *.json there; --with-files also copies the referenced scripts and procedure files to <d>/files/
-  monitors apply --dir <d> [--prune] [--dry-run]   add or update monitors from <d>/*.json by name (equal ones untouched); --prune removes monitors without a file; any invalid file changes nothing (exit 2)
-`;
+import { MONITORS_USAGE } from "./usage";
 
 type Schedule = { effectiveTimezone: string; nextFireAt: string | null };
 

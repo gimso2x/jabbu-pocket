@@ -2,16 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, 
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-
-export const UNITS_USAGE = `  units render [--out <dir>] [--dry-run] [--instance <name>]
-                                 fill packaging/*.service|*.timer with this bun, this checkout and HOME (plus
-                                 JABBU_HOME when set) and write them to --out (default ~/.config/systemd/user);
-                                 --dry-run prints '# <file>' + content instead; an existing file with other content is
-                                 never overwritten (exit 2, nothing written); never runs systemctl;
-                                 --instance <name> (^[a-z][a-z0-9-]{0,23}$, needs JABBU_HOME) renders a second install
-                                 as jabbu-<name>[-backup|-gc].service|timer, without the dashboard unit; backup, gc,
-                                 dashboard and names ending in -backup/-gc/-dashboard are taken by other units' names
-`;
+import { UNITS_USAGE } from "./usage";
 
 const CONTROL_CHARS = /\p{Cc}/u;
 const INSTANCE_NAME = /^[a-z][a-z0-9-]{0,23}$/;

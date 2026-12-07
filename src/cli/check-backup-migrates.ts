@@ -7,6 +7,7 @@ import { parseArgs } from "node:util";
 import { defaultHomeDir, timezoneOfHome } from "../config";
 import { openBotStore } from "../core/origin";
 import { BackupUnusableError, findBun, isExecutableFile, SYSTEMCTL_TIMEOUT_MS, spawnRunner } from "../ops/apply";
+import { CHECK_BACKUP_MIGRATES_USAGE } from "./usage";
 
 /** Checkout holding this file's `src/main.ts` (src/cli/check-backup-migrates.ts → repo root). */
 const REPO_DIR = resolve(import.meta.dir, "..", "..");
@@ -50,9 +51,6 @@ export async function revalidateBackup(homeDir: string, pathEnv: string, backupF
 	const cause = checked.stderr.trim().split("\n").at(0) ?? "";
 	throw new BackupUnusableError(backupFile, `the new code cannot open the ledger snapshot: ${cause}`);
 }
-
-export const CHECK_BACKUP_MIGRATES_USAGE =
-	"  check-backup-migrates <backup> [--home <dir>]   exit 0 when this checkout's code can open that backup (1 cannot)\n";
 
 /** Runs `checkBackupMigrates` and reports the outcome as an exit code (0 opens, 1 cannot, 2 usage). */
 export function checkBackupMigratesCommand(args: string[]): number {

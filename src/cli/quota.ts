@@ -11,11 +11,7 @@ import {
 	writeQuotaLift,
 } from "../ops/quota-gate";
 import { QUOTA_RECOVERY_CURSOR, QuotaRecoveryTracker, type RuntimeQuotaHold } from "../ops/quota-recovery";
-
-export const QUOTA_USAGE = `  quota status [--json]          show active per-provider quota holds and manual lifts
-  quota lift [provider] [--minutes N]    temporarily lift quota holds (default 60m; omit provider for all)
-  quota clear [provider]         remove manual quota lift(s)
-`;
+import { QUOTA_USAGE } from "./usage";
 
 const DEFAULT_LIFT_MINUTES = 60;
 const MAX_LIFT_MINUTES = 1440;

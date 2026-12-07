@@ -3,13 +3,6 @@ import { parseArgs } from "node:util";
 import { callDaemon, IpcNoResponse } from "../daemon/ipc";
 import type { DrainCounts } from "../daemon/status";
 
-export const DRAIN_USAGE = `  drain [--wait [--timeout <min>]] | --cancel
-                                 hold new turns/monitor fires for a restart (inbound stays pending); --wait exits 0 once
-                                 no turn, host tool or approval is left, or cancels the drain and exits 1 at the
-                                 timeout (default 60 min), and on SIGINT/SIGTERM/SIGHUP cancels it and exits 128+signal;
-                                 --cancel ends the drain and dispatches what waited
-`;
-
 /** How often `drain --wait` re-reads the daemon's counts. */
 const POLL_MS = 1_000;
 const DEFAULT_TIMEOUT_MIN = 60;
