@@ -4,6 +4,19 @@ import { chargeSessionWindow } from "./mailbox-cost";
 import { type MailboxDeps, type MailboxHost, preview } from "./mailbox-types";
 import { parseCommand } from "./types";
 
+/**
+ * The compaction side this driver currently serves (`"agy"` / `"fallback"`), or `undefined` on drivers
+ * that do not report one. The barrier reads it structurally (not via `OmpSessionDriver`: `driver.ts` is
+ * already at its LOC baseline, so no interface line can be added there) to scope its "unsupported"
+ * latch to the refusing side.
+ */
+type CompactSideReporter = { compactSide?: () => string | undefined };
+
+/** The side `driver` currently serves for `compact()`, if it reports one. */
+function compactSideOf(driver: OmpSessionDriver): string | undefined {
+	return (driver as CompactSideReporter).compactSide?.();
+}
+
 /** Consecutive unresolved pre-compaction attempts/overflows before stopping re-arms until clean turn or `/new`. */
 export const COMPACTION_BARRIER_MAX_UNRESOLVED = 2;
 
@@ -15,7 +28,9 @@ export type CompactionBarrierArmResult = {
 /**
  * Single pre-compaction barrier per origin session: caps pending pre-turn compaction requests at 1, skips when
  * omp auto-compaction is already running, escalates once after repeated unresolved overflow/compact failures,
- * and remembers a driver that refuses compaction as unsupported until the next reset.
+ * and remembers a driver that refuses compaction as unsupported until the next reset — scoped to the refusing
+ * side/driver, so a refusal learned on the agy side does not suppress pre-compaction once the driver serves
+ * another side (e.g. the omp fallback) or is replaced.
  */
 export class PreCompactionBarrier {
 	#pending: { reason: string; instructions?: string; armedAt: number } | undefined;
@@ -24,6 +39,9 @@ export class PreCompactionBarrier {
 	#escalated = false;
 	#awaitingResolution = false;
 	#compactUnsupported = false;
+	/** The driver/side the "unsupported" latch was learned on; a different one re-probes instead of trusting it. */
+	#unsupportedDriver: OmpSessionDriver | undefined;
+	#unsupportedSide: string | undefined;
 
 	get pending(): { reason: string; instructions?: string; armedAt: number } | undefined {
 		return this.#pending;
@@ -123,7 +141,31 @@ export class PreCompactionBarrier {
 	reset(): void {
 		this.#inFlight = false;
 		this.#compactUnsupported = false;
+		this.#unsupportedDriver = undefined;
+		this.#unsupportedSide = undefined;
 		this.markManualCompacted();
+	}
+
+	/**
+	 * Drops the "unsupported" latch when the driver about to run a turn is not the one that refused: a side
+	 * switch under the same fallback driver, or a replaced driver. Runs at the pre-prompt `runIfPending`
+	 * call, i.e. between turns, so the next overflow after the switch re-arms and re-probes `compact()`.
+	 */
+	#clearUnsupportedOnDriverChange(driver: OmpSessionDriver, log: Logger, originKey: string): void {
+		if (!this.#compactUnsupported) return;
+		const side = compactSideOf(driver);
+		const sideChanged = side !== undefined && this.#unsupportedSide !== undefined && side !== this.#unsupportedSide;
+		const driverChanged = this.#unsupportedDriver !== undefined && driver !== this.#unsupportedDriver;
+		if (!sideChanged && !driverChanged) return;
+		this.#compactUnsupported = false;
+		log.info("compaction_barrier_unsupported_cleared", {
+			origin: originKey,
+			from: this.#unsupportedSide,
+			to: side,
+			reason: sideChanged ? "side_changed" : "driver_replaced",
+		});
+		this.#unsupportedDriver = undefined;
+		this.#unsupportedSide = undefined;
 	}
 
 	/** Consumes and runs at most one armed pre-compaction barrier before opening the next prompt. */
@@ -133,6 +175,7 @@ export class PreCompactionBarrier {
 		isAutoCompacting: () => boolean,
 		markCacheCompacted: () => void,
 	): Promise<"none" | "ran" | "skipped_auto" | "unsupported" | "failed" | "escalated"> {
+		this.#clearUnsupportedOnDriverChange(driver, deps.log, deps.originKey);
 		const barrier = this.#pending;
 		if (barrier === undefined || this.#inFlight) return "none";
 		this.#pending = undefined;
@@ -161,13 +204,14 @@ export class PreCompactionBarrier {
 			});
 			return "ran";
 		} catch (error) {
-			return this.#handleFailure(error, barrier.reason, log, originKey);
+			return this.#handleFailure(driver, error, barrier.reason, log, originKey);
 		} finally {
 			this.#inFlight = false;
 		}
 	}
 
 	#handleFailure(
+		driver: OmpSessionDriver,
 		error: unknown,
 		reason: string,
 		log: Logger,
@@ -181,6 +225,8 @@ export class PreCompactionBarrier {
 		}
 		if (error instanceof OmpDriverError && /compact를 지원하지 않습니다/.test(error.message)) {
 			this.#compactUnsupported = true;
+			this.#unsupportedDriver = driver;
+			this.#unsupportedSide = compactSideOf(driver);
 			this.#unresolved = 0;
 			log.info("compaction_barrier_unsupported", { origin: originKey });
 			return "unsupported";

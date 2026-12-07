@@ -345,6 +345,9 @@ export class AgyFallbackDriver implements OmpSessionDriver {
 		return this.#activeDriver().compact(instructions);
 	}
 
+	/** The side `compact()` would run on now: the barrier's "unsupported" latch is scoped to this. */
+	compactSide = (): string => this.#liveSide();
+
 	state(): Promise<OmpState> {
 		return this.#activeDriver().state();
 	}
