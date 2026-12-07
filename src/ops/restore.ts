@@ -4,6 +4,7 @@ import { timezoneOfHome } from "../config";
 import { acquireLock, LockHeldError } from "../daemon/lock";
 import { BACKUP_FILE_PATTERN, backupStamp, fsyncPath } from "./backup";
 import { linkFile } from "./backup-files";
+import { rollbackFailureSuffix } from "./restore-cleanup";
 import { installError, RestoreError, verifyRestoreCopy } from "./restore-verify";
 
 export { RestoreError } from "./restore-verify";
@@ -125,7 +126,6 @@ export async function runRestore(options: RestoreOptions): Promise<RestoreResult
 		lock.release();
 	}
 }
-
 function install(plan: RestorePlan, rename: (from: string, to: string) => void, timezone: string): void {
 	const { source, target, preRestoreDir } = plan;
 	const tmp = join(dirname(target), `jabbu.db.restore-${crypto.randomUUID()}.tmp`);
@@ -165,7 +165,7 @@ function install(plan: RestorePlan, rename: (from: string, to: string) => void, 
 				rollbackErrors.push(`${basename(to)}: ${e instanceof Error ? e.message : String(e)}`);
 			}
 		}
-		const rollback = rollbackErrors.length > 0 ? `; rollback also failed: ${rollbackErrors.join("; ")}` : "";
+		const rollback = rollbackFailureSuffix(rollbackErrors, parked.length > 0 ? preRestoreDir : undefined);
 		if (error instanceof RestoreError && rollback === "") throw error;
 		throw installError(error, rollback);
 	}
