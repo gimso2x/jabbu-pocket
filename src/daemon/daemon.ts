@@ -96,6 +96,7 @@ import { createTaskSweep } from "./daemon-task-sweep";
 import type { DaemonOptions, InjectRequest, InjectResult } from "./daemon-types";
 import { sweepDeliveries } from "./delivery-sweep";
 import { discordPolicyOf } from "./discord-policy";
+import { gateSummaryCacheFor } from "./gate-summary-cache";
 import { DEFAULT_SWEEP_MS, EVENT_LOOP_WARN_MS, SweepHeartbeatWriter } from "./heartbeat";
 import { type IpcServer, startIpcServer } from "./ipc";
 import { pidAlive } from "./lock";
@@ -116,7 +117,7 @@ import {
 	takeRestartMarker,
 	writeRestartMarker,
 } from "./restart-notice";
-import { buildStatus, type DrainCounts, frozenField, openGateSummary, type StatusReport } from "./status";
+import { buildStatus, type DrainCounts, frozenField, type StatusReport } from "./status";
 import { renderContextLine, renderStatusText } from "./status-render";
 
 const TASK_SWEEP_AGAIN_MAX = 2; // immediate re-passes of one sweepTasks call, past the first pass
@@ -180,6 +181,8 @@ export class Daemon {
 	readonly #review: DaemonSkillReview;
 	readonly #council: CouncilService;
 	readonly #gates: GateSweep;
+	/** Open gates of the last gate evaluation, reused by `status` (`GateSummaryCache`); the sweep records every judgement. */
+	readonly #gateCache = gateSummaryCacheFor(() => this.#ctx); // field initializers run before the ctor stores #ctx; read lazily
 	readonly #pending: PendingDispatchSweep;
 	readonly #quota: DaemonQuotaGate;
 	readonly #concurrency = new ProviderConcurrencyTracker(() => this.#options.config.providerConcurrency); // A-2 동시 턴 상한 트래커: 모든 mailbox가 공유, reload가 한도를 즉시 반영
@@ -830,9 +833,11 @@ export class Daemon {
 			await run("quota_poll", () => this.#quota.maybePoll());
 			await run("morning_brief_tick", () => this.#morningBrief.maybeTick());
 			await run("picker_prune", () => this.#picker.pruneExpired());
-			await this.#gates
-				.sweep()
-				.catch((error: unknown) => this.#log.error("gate_sweep_failed", { ...errorFields(error) }));
+			const evaluated = await this.#gates.sweep().catch((error: unknown) => {
+				this.#log.error("gate_sweep_failed", { ...errorFields(error) });
+				return undefined;
+			});
+			if (evaluated !== undefined) this.#gateCache.record(evaluated);
 			try {
 				this.#sweepPeerSilence();
 			} catch (error) {
@@ -1135,13 +1140,8 @@ export class Daemon {
 				const state = router?.mailbox(originKey).state;
 				return { ompPid: state?.ompPid ?? null, busy: state?.busy ?? false };
 			},
-			openGateSummary(
-				join(this.#options.config.homeDir, "jabbu.db"),
-				this.#clock.now(),
-				gateOptionsFromConfig(this.#options.config),
-				this.#options.hostLoad,
-				this.#options.statfs,
-			),
+			// The gate sweep's last judgement while it is fresh (`GateSummaryCache`): a status poll must not re-collect.
+			this.#gateCache.open(this.#clock.now()),
 			packageVersion(),
 			this.#loadedHead,
 		);

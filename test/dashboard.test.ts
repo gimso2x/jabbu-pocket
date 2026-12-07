@@ -11,14 +11,13 @@ import { renderDashboardMain } from "../src/dashboard/main-view";
 import { startDashboardServer } from "../src/dashboard/server";
 import {
 	buildSnapshot,
-	createSnapshotCache,
 	type DashboardSnapshot,
-	SNAPSHOT_TTL_MS,
 	type SnapshotDeps,
 	type TaskInfo,
 	type TurnInfo,
 	taskDurationSamples,
 } from "../src/dashboard/snapshot";
+import { createSnapshotCache, SNAPSHOT_TTL_MS } from "../src/dashboard/snapshot-cache";
 import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
 import { OFFSITE_STAMP_FILE } from "../src/ops/offsite";
 import { openStore } from "../src/store/db";

@@ -8,12 +8,8 @@ import { renderItemDetail } from "../src/dashboard/detail";
 import { renderDashboardPage, SCRIPT } from "../src/dashboard/html";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { startDashboardServer } from "../src/dashboard/server";
-import {
-	buildSnapshot,
-	createSnapshotCache,
-	type DashboardSnapshot,
-	type SnapshotDeps,
-} from "../src/dashboard/snapshot";
+import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
+import { createSnapshotCache } from "../src/dashboard/snapshot-cache";
 import type { ProcessRunner } from "../src/dispatch/omp";
 import { STAMP_FILE } from "../src/ops/backup";
 import {

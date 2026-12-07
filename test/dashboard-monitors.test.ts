@@ -9,7 +9,8 @@ import { renderDashboardMain } from "../src/dashboard/main-view";
 import { readMonitorDetail } from "../src/dashboard/monitor-detail";
 import { resolvePeers } from "../src/dashboard/peers";
 import { startDashboardServer } from "../src/dashboard/server";
-import { buildSnapshot, type DashboardSnapshot, type MonitorInfo, type SnapshotDeps } from "../src/dashboard/snapshot";
+import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
+import type { MonitorInfo } from "../src/dashboard/snapshot-monitors";
 import { openStore } from "../src/store/db";
 import { localIso } from "../src/time";
 

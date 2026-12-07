@@ -584,7 +584,7 @@ describe("daemon: peer bot input", () => {
 				const times = dmRestricted.includes(name) && laneRestricted.includes(name) ? 2 : 1;
 				expect(logs.count(new RegExp(`event=host_tool_denied_peer .*tool=${name}( |$)`))).toBe(times);
 			}
-			expect(daemon?.store.listLaneBoardPosts("general", 0, 10)).toHaveLength(1);
+			expect(daemon?.store.laneBoard.listPosts("general", 0, 10)).toHaveLength(1);
 			expect(JSON.stringify(daemon?.store.listLanes())).toBe(lanesBefore);
 			expect(daemon?.store.monitors.listMonitors()).toHaveLength(monitorsBefore ?? -1);
 		});

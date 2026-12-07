@@ -6,6 +6,6 @@ a1574766db3c0ad8c7bed4997cfb3db55e1e0fa1  src/core/mailbox-active-turn.ts
 cee7532d0ab1e629000c2e93b21640c2edaf9b4e  src/core/mailbox-sending.ts
 e5dfee035bec5cf5d509868be8a58d684809e370  src/core/mailbox-park.ts
 4e2bccfa97b687760795a721eb67cee7cd55d674  src/store/transitions.ts
-300fa67ffa4a5ca8aeca4e55be4cbb2a1501c53b  src/store/db.ts
+5532773ccbeca30c6fc08ee71cb695449aa46c65  src/store/db.ts
 3f6c9353881062791e0d4b18e415ab7258e39579  src/daemon/recovery.ts
 98a6c3975bf9eb29b869fc1261a69d3b35b78fe8  src/channel/pump.ts
