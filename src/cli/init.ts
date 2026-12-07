@@ -4,12 +4,7 @@ import { parseArgs } from "node:util";
 import { defaultHomeDir, HOME_MODE, SECRET_MODE, workspaceOverlapsHome } from "../config";
 import { remoteShellQuote } from "../dispatch/omp";
 import { lstatSafe } from "./home-config";
-
-export const INIT_USAGE = `  init [--platform discord] --owner <Discord user id> --app-id <application id> [--omp <abs path>] [--workspace <dir>] | --help
-                                 create the home (0700), secrets/ (0700), the workspace and a minimal config.json (0600);
-                                 --omp defaults to omp on PATH, --workspace to <home>/workspace; never writes tokens and
-                                 never touches an existing config.json (exit 2)
-`;
+import { INIT_USAGE } from "./usage";
 
 const SNOWFLAKE = /^[0-9]{17,20}$/;
 const CONTROL_CHARS = /\p{Cc}/u;

@@ -2,17 +2,12 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { ConfigError, defaultHomeDir, loadConfig } from "../config";
-import { callDaemonWhenUp, IpcNoResponse } from "../daemon/ipc";
-import { isRecord } from "../omp/type-guards";
 import type { doctorCommand as DoctorCommand } from "./doctor";
 import type { GatesCommandDeps } from "./gates";
 import { joinLines, parseArgsReason } from "./linear-text";
 
 // Every command module is imported where its `case` runs: a short-lived call (`status`, `inject`, `tasks`) loads only
 // its own imports, not the daemon's and the dashboard's.
-
-/** How long `inject` keeps trying while no daemon listens (a restart takes up to about two minutes). */
-const INJECT_WAIT_MS = 180_000;
 
 /** This checkout (src/cli/index.ts → repo root): the daemon's code and any code rollback journal. */
 const REPO_DIR = resolve(import.meta.dir, "..", "..");
@@ -64,66 +59,6 @@ async function unfreezeCommand(args: string[], homeDir: string): Promise<number>
 	}
 	process.stdout.write(was ? "unfrozen\n" : "not frozen\n");
 	return 0;
-}
-
-async function injectCommand(args: string[], homeDir: string): Promise<number> {
-	const { values } = parseArgs({
-		args,
-		options: {
-			origin: { type: "string" },
-			"as-owner": { type: "boolean" },
-			text: { type: "string" },
-			quoted: { type: "string" },
-			thread: { type: "string" },
-		},
-	});
-	if (!values["as-owner"] || values.origin === undefined || values.text === undefined) {
-		process.stderr.write(`inject needs --origin, --as-owner and --text\n${(await import("./help")).USAGE}`);
-		return 2;
-	}
-	// The daemon posts its marker before it judges the text: a blank text would leave an empty marker behind.
-	if (values.text.trim() === "") {
-		process.stderr.write("inject: --text is empty; give the message text\n");
-		return 2;
-	}
-	// A detached follow-up started without JABBU_HOME lands on the default home, where no daemon will ever come up:
-	// say so now instead of waiting out INJECT_WAIT_MS and failing as if the daemon were restarting.
-	if (!existsSync(join(homeDir, "config.json"))) {
-		process.stderr.write(`inject: ${homeDir} is not a jabbu home (no config.json); set JABBU_HOME to the bot's home\n`);
-		return 1;
-	}
-	let response: unknown;
-	try {
-		// A detached follow-up may fire while the daemon restarts: wait for the next one instead of losing the message.
-		response = await callDaemonWhenUp(
-			join(homeDir, "jabbu.sock"),
-			{
-				op: "inject",
-				origin: values.origin,
-				asOwner: true,
-				text: values.text,
-				quoted: values.quoted,
-				thread: values.thread,
-			},
-			INJECT_WAIT_MS,
-		);
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		if (error instanceof IpcNoResponse) {
-			// The request went out: the daemon may already have posted the marker and queued the message.
-			process.stderr.write(
-				`inject: no daemon answer (${message}) — the request may have been delivered; check the conversation before retrying\n`,
-			);
-		} else process.stderr.write(`inject: daemon not reachable (${message})\n`);
-		return 1;
-	}
-	if (isRecord(response) && response.ok === true && "nonce" in response && "threadRef" in response) {
-		process.stdout.write(`${JSON.stringify({ nonce: response.nonce, threadRef: response.threadRef })}\n`);
-		return 0;
-	}
-	const reason = isRecord(response) && "error" in response ? String(response.error) : "unknown";
-	process.stderr.write(`inject failed: ${reason}\n`);
-	return 1;
 }
 
 /** `jabbu-pocket --version`: the package.json version of this checkout; a damaged file names itself on stderr instead of throwing. */
@@ -190,7 +125,11 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 			case "gates":
 				return (await import("./gates")).gatesCommand(rest, homeDir, await hostLoadDeps(env));
 			case "inject":
-				return await injectCommand(rest, homeDir);
+				return await (await import("./inject")).injectCommand(rest, homeDir);
+			case "notify":
+				return await (await import("./notify")).notifyCommand(rest, homeDir);
+			case "followup":
+				return await (await import("./notify")).followupCommand(rest, homeDir);
 			case "upload":
 				return await (await import("./upload")).uploadCommand(rest, homeDir);
 			case "onboarding":
@@ -242,6 +181,11 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 		if (error instanceof ConfigError && error.code === "home_relative") {
 			process.stderr.write(`${command}: ${error.message}\n`);
 			return 2;
+		}
+		// A missing home (or config) before `init` names the next command: the bare `home_missing: <path>` does not.
+		if (error instanceof ConfigError && (error.code === "home_missing" || error.code === "config_missing")) {
+			process.stderr.write(`${command}: ${error.message} (no home yet: run the \`init\` command first)\n`);
+			return 1;
 		}
 		process.stderr.write(`${command}: ${error instanceof ConfigError ? error.message : String(error)}\n`);
 		return 1;

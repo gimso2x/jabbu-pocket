@@ -12,18 +12,9 @@ import type { OmpSessionDriver, OmpState } from "../src/omp/driver";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
 import { localDay } from "../src/time";
+import { FakeClock } from "./helpers/fake-clock";
 
 const ORIGIN = "discord/dm/200000000000000009";
-
-class FakeClock {
-	t = Date.UTC(2026, 10, 10, 12, 0, 0);
-	now(): number {
-		return this.t;
-	}
-	advance(ms: number): void {
-		this.t += ms;
-	}
-}
 
 const ts = (ms: number): string => new Date(ms).toISOString();
 
@@ -57,7 +48,7 @@ describe("chargeSessionWindow", () => {
 
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-ledger-"));
-		clock = new FakeClock();
+		clock = new FakeClock(Date.UTC(2026, 10, 10, 12, 0, 0));
 		store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock, redact });
 		deps = {
 			originKey: ORIGIN,

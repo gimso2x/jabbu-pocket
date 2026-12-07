@@ -6,19 +6,26 @@ import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { differingSession } from "../omp/agy-quota";
 import { OmpDriverError, type OmpFinal, type OmpSessionDriver, type TodoPhase } from "../omp/driver";
 import { newestSessionFile } from "../omp/session-heal";
-import type { CacheMiss } from "../ops/cache-monitor";
-import type { SubAgentCostCache } from "../ops/cost-cap";
-import type { GitRunner } from "../ops/turn-heads";
 import type { Store } from "../store/db";
 import type { InboundRow, OriginRow } from "../store/db-rows";
 import type { TypicalDuration } from "../store/turn-duration";
+import type { CacheMiss } from "../turn/cache-monitor";
+import type { SubAgentCostCache } from "../turn/cost-cap";
+import type { ProviderConcurrencyPort } from "../turn/provider-concurrency";
+import type { GitRunner } from "../turn/turn-heads";
 import { PROVIDER_LIMIT } from "./failure-kind";
 import type { LiveTurn } from "./live-turn";
 import type { TurnPeer } from "./mailbox-notices";
 import type { ThreadSource } from "./mailbox-thread-context";
 import type { ChatPlatform } from "./origin-key";
 import type { StuckDetector } from "./stuck";
-import { CONTINUE_ID_PREFIX, type MailboxClock, type RestartProvider, type StatusProvider } from "./types";
+import {
+	CONTINUE_ID_PREFIX,
+	type MailboxClock,
+	type RestartProvider,
+	type StatusProvider,
+	type TurnTimeouts,
+} from "./types";
 
 /** Commands that offer an interactive SelectMenu picker when invoked without arguments on Discord. */
 export type PickerCommandKind = "model" | "thinking" | "fast" | "usage-reset";
@@ -56,7 +63,7 @@ export interface ProviderLimitInfo {
 	errorMessage: string;
 }
 
-/** A large prompt cache miss of a conversation turn (`src/ops/cache-monitor.ts`). */
+/** A large prompt cache miss of a conversation turn (`src/turn/cache-monitor.ts`). */
 export interface CacheMissInfo extends CacheMiss {
 	originKey: string;
 	threadRef: string; // thread of the turn whose call missed
@@ -73,12 +80,15 @@ export interface ColdCacheInfo {
 	sessionBytes?: number; // a rotation forced by the session file's size (`SESSION_ROTATE_MAX_BYTES`)
 }
 
+export const AUTO_FOLLOWUP_PREFIX = "[자동 후속";
+export const AUTO_FOLLOWUP_MAX_CHARS = 1000; // longest `[자동 후속` inject text in UTF-16 units; over it is refused (D18)
+type AutonomousProbe = Pick<InboundRow, "peerUserId" | "platformMessageId" | "injected" | "textRef">;
 /**
  * Work the bot starts by itself, not at the owner's word: a peer bot's message, a monitor or [TASK] origin's row, a lane's
- * automatic instruction (`lane:<name>:<kind>:<seq>`). A frozen bot holds exactly these. A resume row
- * (`cut-<original id>`) is classed by its original id.
+ * automatic instruction (`lane:<name>:<kind>:<seq>`), an injected `[자동 후속` report (I18/D20). A frozen bot holds exactly
+ * these. A resume row (`cut-<original id>`) is classed by its original id (a cut `[자동 후속` turn's carries the prefix).
  */
-export function isAutonomousRow(originKey: string, row: Pick<InboundRow, "peerUserId" | "platformMessageId">): boolean {
+export function isAutonomousRow(originKey: string, row: AutonomousProbe): boolean {
 	const id = row.platformMessageId.startsWith(CONTINUE_ID_PREFIX)
 		? row.platformMessageId.slice(CONTINUE_ID_PREFIX.length)
 		: row.platformMessageId;
@@ -86,7 +96,8 @@ export function isAutonomousRow(originKey: string, row: Pick<InboundRow, "peerUs
 		row.peerUserId !== null ||
 		isTaskOrigin(originKey) ||
 		originKey.startsWith(MONITOR_ORIGIN_PREFIX) ||
-		id.startsWith("lane:")
+		id.startsWith("lane:") ||
+		(row.injected && row.textRef.trimStart().startsWith(AUTO_FOLLOWUP_PREFIX))
 	);
 }
 
@@ -133,12 +144,17 @@ export interface StuckLoopInfo {
 	count: number;
 }
 
+/** Which stall clock a turn is on: `first_event` until its first model/tool output, `stream` after (A-1). */
+export type StallPhase = "first_event" | "stream";
+
 export interface StallEscalation {
 	originKey: string;
 	threadRef: string;
 	opRef: string;
 	/** `notify`: a conversation turn keeps running, the owner decides; `abort`: a monitor turn was aborted and failed. */
 	kind: "notify" | "abort";
+	/** The stall clock the escalation judged: `first_event` = the turn produced no output yet. */
+	phase: StallPhase;
 	/** Stalls of this turn so far. */
 	count: number;
 	/** Accumulated silence of this turn (finished stalls plus the one running now). */
@@ -172,13 +188,14 @@ export interface MailboxDeps {
 	hostTools?: () => boolean;
 	/**
 	 * Live `costCap` from config, read per assistant call: `turnUsd` steers a turn at the ceiling and stops it at
-	 * 3x. Absent, or a key absent, = that ceiling is off. `dailyUsd` is not read here (`src/ops/cost-cap.ts`).
+	 * 3x. Absent, or a key absent, = that ceiling is off. `dailyUsd` is not read here (`src/turn/cost-cap.ts`).
 	 */
 	costCap?: () => { turnUsd?: number; dailyUsd?: number } | undefined;
-	/**
-	 * Thread readers per platform, for the context a peer request or an owner's first reply to a bot post needs; a
-	 * platform without one (or no map) gets none.
-	 */
+	/** Live `turnTimeouts` from config (A-1): first-event stall and monitor first-event abort ceilings; absent = defaults. */
+	turnTimeouts?: () => TurnTimeouts | undefined;
+	/** A-2 provider-wide simultaneous turn cap shared across mailboxes (tracker + provider resolve); absent = no cap. */
+	providerConcurrency?: ProviderConcurrencyPort;
+	/** Thread readers per platform, for the context a peer request or an owner's first reply to a bot post needs; a platform without one (or no map) gets none. */
 	threadSource?: ReadonlyMap<ChatPlatform, ThreadSource>;
 	log: Logger;
 	/** Session directory for an origin epoch; epoch 1 is used when the origin is first created. */
@@ -188,8 +205,8 @@ export interface MailboxDeps {
 	/** Config default thinking level; restored after a refusal fallback when the origin sets none. */
 	defaultThinking?: string;
 	/**
-	 * Root of pre-heal session backups (`<root>/<originKey encoded>/<UTC timestamp>.jsonl`); the daemon always
-	 * sets it. A session-file heal (restore failed on a removed model) is skipped without it.
+	 * Root of pre-heal session backups (`<root>/<originKey encoded>/<UTC timestamp>.jsonl`); the daemon always sets it.
+	 * A session-file heal (restore failed on a removed model) is skipped without it.
 	 */
 	sessionBackupsRoot?: string;
 	idleStopMs?: number;
@@ -230,49 +247,27 @@ export interface MailboxDeps {
 	isFrozen?: () => boolean;
 	/** True while attached to a terminal omp: no child or `!` command runs until detached. */
 	isAttached?: () => boolean;
-	/**
-	 * The held origin's driver started working on its own (a queued message omp began without the mailbox: a
-	 * `tool_execution_start` outside any turn). Once per pause is the caller's (the lane warns and re-aborts).
-	 */
+	/** The held origin's driver started working on its own (a queued message omp began without the mailbox: a `tool_execution_start` outside any turn). Once per pause is the caller's (the lane warns and re-aborts). */
 	onHeldWork?: (info: { originKey: string }) => void;
 	/** A child opened another session file than the one to resume; once per (origin, epoch), never blocks the turn. */
 	onSessionMismatch?: (info: SessionMismatchInfo) => void;
-	/**
-	 * A turn is being aborted for a tool repeat loop; at most once per turn, only when the abort still owns the turn
-	 * (a final that settled it first sends nothing). Called on the actor chain, so it must never await the platform.
-	 */
+	/** A turn is being aborted for a tool repeat loop; at most once per turn, only when the abort still owns the turn (a final that settled it first sends nothing). Called on the actor chain, so it must never await the platform. */
 	onStuckLoop?: (info: StuckLoopInfo) => void;
-	/**
-	 * A turn first reached `costCap.turnUsd` (once per turn): a warning for the turn's thread, the turn keeps running.
-	 * Called on the actor chain, so it must never await the platform.
-	 */
+	/** A turn first reached `costCap.turnUsd` (once per turn): a warning for the turn's thread, the turn keeps running. Called on the actor chain, so it must never await the platform. */
 	onTurnCostCap?: (info: { originKey: string; threadRef: string; text: string }) => void;
 	/** omp dialogs (select/confirm/input/editor/ask cards) waiting on the owner; absent: messages never answer one. */
 	dialogs?: OpenDialogs;
-	/**
-	 * Task-list phases planted with `set_todos` right before the first prompt of a freshly created session (never on a
-	 * continued session). Only the lane wiring sets it; `undefined` plants nothing. A failure is a warning only.
-	 */
+	/** Task-list phases planted with `set_todos` right before the first prompt of a freshly created session (never on a continued session). Only the lane wiring sets it; `undefined` plants nothing. A failure is a warning only. */
 	initialTodos?: () => TodoPhase[] | undefined;
-	/**
-	 * Read right before the first prompt of a freshly created session (never a continued one): a returned reason
-	 * means the prompt is not sent. Only the lane wiring sets it.
-	 */
+	/** Read right before the first prompt of a freshly created session (never a continued one): a returned reason means the prompt is not sent. Only the lane wiring sets it. */
 	launchRefusal?: (driver: OmpSessionDriver) => Promise<string | undefined> | undefined;
 	/** A refused first prompt (`launchRefusal`): its child is already stopped; the lane wiring closes the lane. */
 	onLaunchRefused?: (reason: string) => Promise<void>;
-	/**
-	 * Read for every new turn prompt (never a steer): the lane board's head line for new posts, put in the prompt's
-	 * context blocks, and the cursor move `commit` the mailbox runs only once the prompt reached the driver (a failed
-	 * prompt announces again). Absent or undefined = no line.
-	 */
+	/** Read for every new turn prompt (never a steer): the lane board's head line for new posts, put in the prompt's context blocks, and the cursor move `commit` the mailbox runs only once the prompt reached the driver (a failed prompt announces again). Absent or undefined = no line. */
 	boardNotice?: () => BoardNotice | undefined;
 	/** Read for every new turn prompt: the channel name, topic and thread name the platform cached; Discord chats only. */
 	conversationContext?: () => ConversationContext | undefined;
-	/**
-	 * Every turn that ended through the final path (completed, failed, paused, aborted), after its answer or failure
-	 * was recorded and before the next queued row starts. Called on the actor chain: it must never await.
-	 */
+	/** Every turn that ended through the final path (completed, failed, paused, aborted), after its answer or failure was recorded and before the next queued row starts. Called on the actor chain: it must never await. */
 	onTurnSettled?: (info: TurnSettledInfo) => void;
 	/** The repository HEADs around a conversation turn (wiki turn notes); absent = no git is started. */
 	turnHeads?: TurnHeadsDeps;
@@ -415,10 +410,13 @@ export interface ActiveTurn {
 	/** Set when a peer bot's message started the turn: its failure notice goes back to that bot. */
 	peer: TurnPeer | undefined;
 	startedAt: number;
+	/** Monotonic start (`clock.monoNow` ?? `startedAt`): the first-event stall measures silence from here (A-1). */
+	startedMono: number;
+	/** Monotonic time of the turn's first model/tool output; undefined while it still waits (`first_event` phase). */
+	firstResponseAt: number | undefined;
 	/**
-	 * Priced cost of this turn's own assistant calls so far. The turn ceiling judges
-	 * `costUsd + subAgentUsd + mainModelUsageUsd`; the daily ledger falls back to this own-session total alone, so the
-	 * sub-agent part is counted once (from files).
+	 * Priced cost of this turn's own assistant calls so far. The turn ceiling judges `costUsd + subAgentUsd + mainModelUsageUsd`;
+	 * the daily ledger falls back to this own-session total alone, so the sub-agent part is counted once (from files).
 	 */
 	costUsd: number;
 	/** Priced cost of the turn's sub-agent transcripts inside its window, re-read on messages and `task` ends. */
@@ -556,4 +554,6 @@ export interface MailboxHost {
 	requestRedrain(): void;
 	/** Reason queued turns are held by a provider quota limit; absent when open. */
 	quotaHoldReason(): string | undefined;
+	/** This origin's provider concurrency-cap wait line (`/queue-jabbu`); absent when not waiting. */
+	concurrencyHoldReason(): string | undefined;
 }

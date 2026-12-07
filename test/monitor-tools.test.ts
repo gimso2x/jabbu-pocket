@@ -11,9 +11,9 @@ import { createLogger } from "../src/log";
 import { type MonitorLedger, monitorOrigin, openMonitorLedger } from "../src/monitors/ledger";
 import { buildMonitorTools } from "../src/monitors/tools";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
-import { IDLE_HOST_LOAD } from "../src/ops/host-resources";
 import { redact } from "../src/redact";
 import { buildFloorsPrompt } from "../src/safety/prompt";
+import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import {
 	CHANNEL,
 	discordBinding,
@@ -185,6 +185,14 @@ describe("jabbu_monitor_add / list / remove", () => {
 		expect(Object.keys((addTool?.parameters.properties ?? {}) as Record<string, unknown>)).toContain("enabled");
 		await add({ name: "off", trigger: AT, instruction: "x", enabled: false });
 		expect(ledger.getMonitor("off")?.enabled).toBe(false);
+	});
+
+	test("add refuses a cron schedule that never fires (r55 operator F1)", async () => {
+		const { add } = tools();
+		await expect(
+			add({ name: "never", trigger: { kind: "cron", schedule: "0 0 31 2 *" }, instruction: "x" }),
+		).rejects.toThrow(/never fires/);
+		expect(ledger.getMonitor("never")).toBeUndefined();
 	});
 
 	test("round 44 F4: the schema declares trigger.suppressUnchanged and the tool stores it", async () => {

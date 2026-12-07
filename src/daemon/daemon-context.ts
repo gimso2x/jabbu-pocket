@@ -16,6 +16,7 @@ import type { AutoLandPolicy } from "../tasks/auto-land-policy";
 import type { TaskCheckRunner } from "../tasks/check-runner";
 import type { TaskGateRunner } from "../tasks/gate";
 import type { TaskSweeper } from "../tasks/sweeper";
+import type { ProviderConcurrencyTracker } from "../turn/provider-concurrency";
 import type { WikiNotes } from "../wiki/notes";
 import type { DaemonStore } from "./daemon-store";
 import type { DaemonOptions } from "./daemon-types";
@@ -43,6 +44,7 @@ export interface DaemonContext {
 	readonly requestIdleSweep: () => void;
 	readonly quotaRefusal?: (model: string | undefined) => string | undefined;
 	readonly isQuotaHeld?: (originKey: string) => boolean;
+	readonly providerConcurrency?: ProviderConcurrencyTracker;
 	/** The cut the last `drain_cut` recorded, if any; `drain_cut_status` answers with it for the matching apply stamp. */
 	lastDrainCut?: { applyStamp: string; opRefs: number; approvals: number };
 }
@@ -72,10 +74,8 @@ export function adapterOfConversation(ctx: DaemonContext, conversationId: string
 }
 
 /**
- * The owner's notice conversation and the adapter that reaches it: `channels.discord.alertChannelId` when set and
- * Discord is bound, else `ownerHome()`. No home yet (the owner has not written anywhere) is logged as
- * `owner_notice_unroutable` with the notice that could not go out; a home on a platform without a bound adapter as
- * `owner_channel_unbound`.
+ * The owner's notice conversation and the adapter that reaches it: `channels.discord.alertChannelId` when set and Discord
+ * is bound, else `ownerHome()`. No home yet logs `owner_notice_unroutable`; an unbound home's platform logs `owner_channel_unbound`.
  */
 export function ownerTarget(
 	ctx: DaemonContext,

@@ -10,15 +10,16 @@ import type { TaskGateHooks } from "../tasks/gate";
 import type { TaskLandOutcome } from "../tasks/land";
 import type { TaskRow } from "../tasks/ledger";
 import { integrityBaseOf, landsViaPr } from "../tasks/pr-land-task";
-import { taskChangedPaths, taskProgressEvidence } from "../tasks/progress-evidence";
+import { cachedChangedPaths, taskProgressEvidence } from "../tasks/progress-evidence";
 import { notePrompt } from "../tasks/prompt-notes";
 import { recordClosedTasks, recordsTicker, taskHostOf } from "../tasks/records";
+import { batchAgentStatuses } from "../tasks/runtime";
 import { TaskSweeper } from "../tasks/sweeper";
 import { autoLandPolicy, type DaemonContext } from "./daemon-context";
 import type { DaemonStore } from "./daemon-store";
-import { herdrOptionsOf, ledgerOf, SWEEP_HERDR_TIMEOUT_MS, taskRuntimeOf, taskTurnWorkAt } from "./daemon-task-resume";
+import { herdrOptionsOf, SWEEP_HERDR_TIMEOUT_MS, taskRuntimeOf, taskTurnWorkAt } from "./daemon-task-resume";
 import { createTaskCheckRunners } from "./task-check-runners";
-import { taskThreadStatusSync } from "./task-thread-status";
+import { createAfterSweep, sweepLedgerOf } from "./task-host-removed";
 
 /** What the [TASK] sweep needs from the daemon beyond its context. */
 export interface TaskSweepDeps {
@@ -75,7 +76,7 @@ export function createTaskSweep(
 		log,
 	});
 	const taskSweeper = new TaskSweeper({
-		ledger: deps.herdr === undefined ? ledgerOf(store.tasks, (row) => row.runtime !== "herdr") : store.tasks,
+		ledger: sweepLedgerOf(store.tasks, deps.herdr === undefined, ctx),
 		frozen: ctx.frozen,
 		checkRunner,
 		evaluate: async (row, checks) => {
@@ -85,7 +86,7 @@ export function createTaskSweep(
 			return evaluateTask(row, hostOf(row.host), checks, row.host === null ? checkRunner : remoteCheckRunner, base);
 		},
 		recordClosed: () => recordClosedTasks(store.tasks, recordTask, ctx.clock.now(), closedOpts()),
-		afterSweep: taskThreadStatusSync({ tasks: store.tasks, channels: ctx.channels, log }),
+		afterSweep: createAfterSweep({ ctx, store, logOnce: skipOnce }),
 		pollTaskPrLand: (row) => deps.pollTaskPrLand(row),
 		retryPrLand: (row) => deps.retryPrLand(row),
 		landsViaPr: (row) => landsViaPr(ctx.options.config, row),
@@ -100,6 +101,7 @@ export function createTaskSweep(
 			return sent;
 		},
 		agentStatus: (row) => taskRuntimeOf(ctx, row, SWEEP_HERDR_TIMEOUT_MS).status(row),
+		agentStatuses: (rows) => batchAgentStatuses(rows, (row) => herdrOptionsOf(ctx, row, SWEEP_HERDR_TIMEOUT_MS)),
 		readAgent: (row) => taskRuntimeOf(ctx, row, SWEEP_HERDR_TIMEOUT_MS).read(row),
 		lastAnswer: async (row, sessionPath) => {
 			if (row.host === null) {
@@ -125,10 +127,7 @@ export function createTaskSweep(
 		},
 		autoLandPolicy: () => autoLandPolicy(ctx),
 		repoMatches: (row, repos) => deps.repoMatches(row, repos),
-		changedPaths: async (row) => {
-			const changed = await taskChangedPaths(row.worktree, realProcessRunner);
-			return changed.ok ? changed.paths : skipOnce("task_overlap_skipped", row, changed.reason);
-		},
+		changedPaths: cachedChangedPaths(realProcessRunner, (row, reason) => skipOnce("task_overlap_skipped", row, reason)),
 		progressEvidence: async (row) => {
 			// A remote task's worktree is on another machine: no evidence is collected.
 			if (row.host !== null) return undefined;

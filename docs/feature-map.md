@@ -61,7 +61,7 @@
 
 | `view` | 제목(`h1.view-title`) | 요소·동작 |
 | --- | --- | --- |
-| `inbox` | 에이전트 인박스 | 그룹 `section.grp#col-mine`(내 차례)·`#col-working`(진행 중)·`#col-read`(읽을 것)·`#col-done`(확인함). 그룹별 `더 보기` `details#more-<그룹>`, `details#closed`(최근 닫힘). 확인 필요 개수 `.view-sum`, 다음 할 일 줄, 방치 필터 칩, 보드/목록 전환 `.view-tools` |
+| `inbox` | 에이전트 인박스 | 그룹 `section.grp#col-mine`(내 차례)·`#col-working`(진행 중)·`#col-read`(읽을 것)·`#col-done`(확인함). 에이전트 패널·TASK뿐 아니라 확인 필요/진행 중 대화(자신·피어 봇, `a[data-conversation]`)도 포함. 그룹별 `더 보기` `details#more-<그룹>`, `details#closed`(최근 닫힘). 확인 필요 개수 `.view-sum`, 다음 할 일 줄, 방치 필터 칩, 보드/목록 전환 `.view-tools` |
 | `list` | 에이전트 목록 | 같은 항목을 `table.list`로(항목이 없으면 `.empty-box`). 그룹 합계 `.group-sum` |
 | `turns` | 턴 | 채널·대화별 턴 보드, `layout=list`면 표. 대화 상세는 개요·대화·트레이스 탭, 잡 상세는 개요·트레이스 |
 | `flow` | 흐름 | 열린 TASK가 있는 요청의 TASK 사슬. 막힌(blocked) TASK가 있으면 탭 경고 |
@@ -69,7 +69,7 @@
 | `approvals` | 승인 대기 | 열린 승인 카드, 최근 결정, 최근 자동 선택(`.list-section`) |
 | `monitors` | 모니터 | 모니터별 다음 실행·실패 연속·열린 인시던트 |
 | `alerts` | 알림 | 열린 알림(탭 숫자는 열린 것만), 닫힌 게이트 기록 |
-| `system` | 시스템 | 영역별 `section.sys-card[data-card]`: `daemon`, `sweep`, `backup`, `cost`, `gates`, `hosts`, `peers`, `ledger`, `resources`, `quota`(일부는 데이터가 있을 때만). 카드 머리에 점과 정상/주의/문제 낱말, `.sys-expand`(펼치기) |
+| `system` | 시스템 | 영역별 `section.sys-card[data-card]`: `daemon`, `discord`, `peers`, `sweep`, `ledger`, `backup`, `cost`, `resources`, `pool`, `quota`, `gates`, `monitors`(일부는 설정·데이터가 있을 때만; herdr 호스트 상태는 `monitors` 카드에 함께 표시). 카드 머리에 점과 정상/주의/문제 낱말, `.sys-expand`(펼치기) |
 
 ### 주요 상태
 

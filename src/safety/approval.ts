@@ -371,8 +371,9 @@ export class ApprovalBroker {
 			}
 		};
 		const requests = [...this.#pending].filter(([, p]) => !p.isSettled());
-		for (const [approvalId, p] of requests) {
-			if (epoch !== this.#cutEpoch) break;
+		let cut = 0;
+		for (; cut < requests.length && epoch === this.#cutEpoch; cut += 1) {
+			const [approvalId, p] = requests[cut] as [string, Pending];
 			this.#cut.add(approvalId);
 			if (p.recorded) expireRow(approvalId);
 			const message = {
@@ -382,7 +383,8 @@ export class ApprovalBroker {
 				buttons: [],
 				buttonsNote: `${RESTART_CUT_CARD_TEXT} · ${this.#deadline.format(now)}`,
 			};
-			for (const ref of p.cards()) await cutCard(portFor, log, ref, message, RESTART_CUT_CARD_TEXT);
+			for (const ref of p.cards())
+				if (epoch === this.#cutEpoch) await cutCard(portFor, log, ref, message, RESTART_CUT_CARD_TEXT);
 			log.info("approval_cut", { id: approvalId });
 		}
 		const choices = [...this.#choices].filter(([, c]) => c.isOpen());
@@ -394,7 +396,7 @@ export class ApprovalBroker {
 			this.#choices.delete(key);
 			log.info("approval_cut", { id: key });
 		}
-		return requests.length + choices.length;
+		return cut + choices.length;
 	}
 
 	/** A drain cancelled after a cut settles every cut wait still open as a timeout: its turn proceeds as denied at once (no 30-minute wait on a buttonless card) and the card shows the timeout line instead of the restart-cancelled text. Cut choice dialogs end the same way, so their waiting dialog returns promptly instead of parking until its own deadline. */

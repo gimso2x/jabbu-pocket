@@ -3,9 +3,14 @@
 // 0 turns the gate off, and an unreadable process table warns instead of refusing.
 
 import { describe, expect, test } from "bun:test";
-import { IDLE_HOST_LOAD } from "../src/ops/host-resources";
-import { DEFAULT_HOST_SESSION_CEILING, ompRpcSessions, type ProcCmdlineReader } from "../src/ops/host-sessions";
-import { startCapacity } from "../src/ops/start-capacity";
+import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
+import {
+	DEFAULT_HOST_SESSION_CEILING,
+	ompRpcSessions,
+	ompRpcSessionsByHome,
+	type ProcCmdlineReader,
+} from "../src/turn/host-sessions";
+import { startCapacity } from "../src/turn/start-capacity";
 
 /** A fake /proc: two real omp RPC sessions (one direct, one bun-spawned) and five that must not count. */
 const HOST: readonly (readonly string[])[] = [
@@ -26,6 +31,51 @@ describe("ompRpcSessions", () => {
 
 	test("a process table that cannot be listed reads as unknown", () => {
 		expect(ompRpcSessions(() => undefined)).toBeUndefined();
+	});
+});
+
+describe("ompRpcSessionsByHome", () => {
+	const installs = [
+		{ name: "송박", home: "/home/u/.jabbu" },
+		{ name: "뚱기", home: "/home/u/.jabbu-ttungi" },
+	];
+	const list: ProcCmdlineReader = () => [
+		["omp", "--mode", "rpc", "--session-dir", "/home/u/.jabbu/workspace/sessions/x/e1"],
+		["bun", "/home/u/.bun/bin/omp", "--mode", "rpc-ui", "--session-dir", "/home/u/.jabbu-ttungi/workspace/s/y"],
+		["omp", "--mode", "rpc", "--session-dir=/home/u/.jabbu-ttungi/workspace/s/z"],
+		["omp", "-p", "요약", "--session-dir", "/home/u/.jabbu/workspace/s/w"], // no rpc mode: not a session
+		["omp", "--mode", "rpc", "--session-dir", "/home/other/s/e"], // under no install home
+		["omp", "--mode", "rpc", "--session-dir", "/home/u2/s/e"], // not a path-component prefix
+		["omp", "--mode", "rpc"], // no --session-dir
+	];
+
+	test("counts each install's omp rpc sessions by --session-dir under its home", () => {
+		expect(ompRpcSessionsByHome(installs, list)).toEqual([
+			{ name: "송박", count: 1 },
+			{ name: "뚱기", count: 2 },
+		]);
+	});
+
+	test("a nested home keeps the longest matching home", () => {
+		const nested = [
+			{ name: "송박", home: "/home/u" },
+			{ name: "뚱기", home: "/home/u/.jabbu-ttungi" },
+		];
+		const sessions: ProcCmdlineReader = () => [
+			["omp", "--mode", "rpc", "--session-dir", "/home/u/.jabbu-ttungi/s/e"], // under both: 뚱기 wins
+			["omp", "--mode", "rpc", "--session-dir", "/home/u/workspace/s/e"], // 송박 only
+		];
+		expect(ompRpcSessionsByHome(nested, sessions)).toEqual([
+			{ name: "송박", count: 1 },
+			{ name: "뚱기", count: 1 },
+		]);
+	});
+
+	test("an unreadable process table counts nobody", () => {
+		expect(ompRpcSessionsByHome(installs, () => undefined)).toEqual([
+			{ name: "송박", count: 0 },
+			{ name: "뚱기", count: 0 },
+		]);
 	});
 });
 

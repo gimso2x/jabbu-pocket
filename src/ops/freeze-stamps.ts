@@ -33,3 +33,34 @@ export function readUnfrozenAt(homeDir: string): number | undefined {
 export function readUnfrozenFrom(homeDir: string): number | undefined {
 	return readStamp(unfrozenFromPath(homeDir));
 }
+
+/**
+ * Monotonic age of a freeze lift this process observed (r50 F6). The scheduler polls FROZEN every tick, so a
+ * frozen→unfrozen transition it sees is the lift: its age runs on the monotonic clock from then on, and a wall step
+ * between the lift and the next tick cannot void the grace. A restart has no in-memory lift and falls back to the
+ * `<home>/unfrozen-at` wall stamp.
+ */
+export class FreezeLiftClock {
+	#liftMono: number | undefined;
+	#wasFrozen = false;
+	readonly #monoNow: () => number;
+
+	constructor(monoNow: (() => number) | undefined = undefined) {
+		this.#monoNow = monoNow ?? (() => performance.now());
+	}
+
+	/** Call once per tick with the freeze switch's current state; records a lift on frozen→unfrozen. */
+	observe(frozen: boolean): void {
+		if (this.#wasFrozen && !frozen) this.#liftMono = this.#monoNow();
+		this.#wasFrozen = frozen;
+	}
+
+	/**
+	 * Age of the observed lift in ms; the wall stamp's age when this process observed no lift (a restart), and
+	 * `Number.POSITIVE_INFINITY` when neither exists, so the grace never applies without lift evidence.
+	 */
+	ageMs(unfrozenAt: number | undefined, now: number): number {
+		if (this.#liftMono !== undefined) return this.#monoNow() - this.#liftMono;
+		return unfrozenAt === undefined ? Number.POSITIVE_INFINITY : now - unfrozenAt;
+	}
+}

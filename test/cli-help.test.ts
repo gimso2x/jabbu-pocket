@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeHome, type TestHome } from "./helpers/bot-home";
@@ -94,5 +94,21 @@ describe("<command> --help", () => {
 			expect(run.code, run.stderr).toBe(2);
 			expect(run.stdout).toBe("");
 		}
+	});
+
+	// The cold-start budget (§8) rests on the shape of these two files, not on a stopwatch: help answers from the leaf
+	// usage text, so `--help` reads no command module (and none of the daemon, dashboard or ledger code behind them).
+	test("help.ts reads only the leaf usage module, and usage.ts reads nothing", () => {
+		const sources = new Map(
+			["help.ts", "usage.ts"].map((name) => [
+				name,
+				readFileSync(join(import.meta.dir, "..", "src", "cli", name), "utf8"),
+			]),
+		);
+		const imports = (src: string): string[] =>
+			[...src.matchAll(/^import[\s\S]*?from\s+"([^"]+)";/gm)].map((match) => match[1] ?? "");
+		expect(imports(sources.get("help.ts") ?? "")).toEqual(["./usage"]);
+		expect(imports(sources.get("usage.ts") ?? "")).toEqual([]);
+		expect(sources.get("usage.ts") ?? "").not.toContain('from "./');
 	});
 });

@@ -12,20 +12,12 @@ import { createLogger } from "../src/log";
 import type { OmpEvent } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import { injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
+import { FakeClock } from "./helpers/fake-clock";
 
 const ORIGIN = "discord/dm/200000000000000021";
 const PEER = "100000000000000077";
-
-class FakeClock {
-	t = 1_000_000;
-	now(): number {
-		return this.t;
-	}
-	advance(ms: number): void {
-		this.t += ms;
-	}
-}
 
 let dir: string;
 let clock: FakeClock;
@@ -70,6 +62,8 @@ function makeMailbox(): OriginMailbox {
 	});
 }
 
+/** A steer's driver call: the text under the Discord target line. */
+const steerCall = (text: string): string => `steer:${injectTargetLine(ORIGIN, text)}\n\n[현재 요청]\n${text}`;
 const steersOf = (driver: FakeOmpDriver): string[] => driver.calls.filter((c) => c.startsWith("steer:"));
 const promptsOf = (driver: FakeOmpDriver): string[] => driver.calls.filter((c) => c.startsWith("prompt:"));
 
@@ -123,7 +117,7 @@ describe("mailbox: steer cap", () => {
 			const driver = opened[0] as FakeOmpDriver;
 			const rows = Array.from({ length: 6 }, (_, i) => msg(`m${i + 1}`));
 			for (const row of rows) await mailbox.enqueue(row);
-			expect(steersOf(driver)).toEqual(["steer:m1", "steer:m2", "steer:m3", "steer:m4"]);
+			expect(steersOf(driver)).toEqual(["m1", "m2", "m3", "m4"].map(steerCall));
 			expect(store.getInbound((rows[4] as InboundRecord).platformMessageId)?.state).toBe("pending");
 			expect(store.getInbound((rows[5] as InboundRecord).platformMessageId)?.state).toBe("pending");
 			expect(logLines.filter((line) => line.includes("steer_capped"))).not.toHaveLength(0);
@@ -133,7 +127,7 @@ describe("mailbox: steer cap", () => {
 			// The turn ends: m5 opens the next turn and m6 is steered into it.
 			await untilFinal(mailbox, driver);
 			expect(promptsOf(driver).map((c) => c.includes("m5"))).toEqual([false, true]);
-			expect(steersOf(driver).slice(4)).toEqual(["steer:m6"]);
+			expect(steersOf(driver).slice(4)).toEqual([steerCall("m6")]);
 			const second = store.getInbound((rows[4] as InboundRecord).platformMessageId);
 			expect(store.getInbound((rows[5] as InboundRecord).platformMessageId)).toMatchObject({
 				state: "dispatched",
@@ -164,8 +158,8 @@ describe("mailbox: steer cap", () => {
 			}
 			for (let i = 1; i <= 5; i++) await mailbox.enqueue(msg(`o${i}`));
 			await mailbox.resumePending();
-			const owner = steersOf(driver).filter((c) => c.startsWith("steer:o"));
-			expect(owner).toEqual(["steer:o1", "steer:o2", "steer:o3", "steer:o4"]);
+			const owner = steersOf(driver).filter((c) => /\[현재 요청\]\no\d$/.test(c));
+			expect(owner).toEqual(["o1", "o2", "o3", "o4"].map(steerCall));
 			expect(steersOf(driver).filter((c) => c.includes("jabbu"))).toHaveLength(3);
 			expect(store.getInbound("peer-cap")?.state).toBe("pending");
 		} finally {

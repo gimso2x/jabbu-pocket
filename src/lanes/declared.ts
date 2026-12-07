@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { readRegularFile } from "../tasks/host";
+import { readRegularFile } from "../tasks/read-regular-file";
 import type { LaneRow } from "./status";
 
 /** How many plan files one task or lane brings in as declared text. */

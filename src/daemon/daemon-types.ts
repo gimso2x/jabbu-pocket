@@ -10,9 +10,9 @@ import type { ClaimEvidence, VerifyResult } from "../lanes/verify";
 import type { Logger } from "../log";
 import type { AgyAccountPool, AgyAccountsStatus } from "../omp/agy-account-pool";
 import type { BackupOptions, BackupResult } from "../ops/backup";
-import type { HostLoadReader, StatfsReader } from "../ops/host-resources";
 import type { TaskLandDeps, TaskLandResult } from "../tasks/land";
 import type { TaskRow } from "../tasks/ledger";
+import type { HostLoadReader, StatfsReader } from "../turn/host-resources";
 import type { CrashPoint } from "./crash";
 import type { RestartLauncherDeps } from "./restart";
 
@@ -89,6 +89,7 @@ export interface InjectRequest {
 	quoted?: string | undefined;
 	/** Thread root ts: the marker and the owner message become replies in that thread (exercises a thread reply). */
 	thread?: string | undefined;
+	followupId?: number | undefined;
 }
 
 export interface InjectResult {

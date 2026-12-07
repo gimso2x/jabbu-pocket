@@ -965,7 +965,7 @@ describe("Daemon quota error hold, isolation, model switch, lift, and restart au
 		});
 		const drv2 = await waitD1(ORIGIN_2);
 		await drv2.releasePrompt("다른 프로바이더 작업");
-		await transport.waitForPosts((text) => text.includes("ECHO 다른 프로바이더 작업"));
+		await transport.waitForPosts((text) => text.includes("[현재 요청]\n다른 프로바이더 작업"));
 
 		// 4. Restart daemon while ORIGIN_1 is held -> hold persists across restart and auto-releases when usage recovers.
 		await d1.stop();
@@ -979,7 +979,7 @@ describe("Daemon quota error hold, isolation, model switch, lift, and restart au
 		await transport.waitForPosts((text) => text.includes("대기열을 자동 재개합니다"), 1);
 		const drv1After = await waitD2(ORIGIN_1);
 		await drv1After.releasePrompt("보류될 후속 요청");
-		await transport.waitForPosts((text) => text.includes("ECHO 보류될 후속 요청"));
+		await transport.waitForPosts((text) => text.includes("[현재 요청]\n보류될 후속 요청"));
 
 		// 5. Verify model switch immediately drains a quota-held queue & manual lift releases a quota-held queue.
 		usageMode = "exhausted";
@@ -990,7 +990,7 @@ describe("Daemon quota error hold, isolation, model switch, lift, and restart au
 		await d2.inject({ origin: ORIGIN_1, asOwner: true, text: "!model zai/glm-5.4" });
 		await transport.waitForPosts((text) => text.includes("모델을 zai/glm-5.4(으)로 바꿨습니다"));
 		await drv1After.releasePrompt("모델 전환으로 바로 실행");
-		await transport.waitForPosts((text) => text.includes("ECHO 모델 전환으로 바로 실행"));
+		await transport.waitForPosts((text) => text.includes("[현재 요청]\n모델 전환으로 바로 실행"));
 
 		// Switch back to anthropic (still held) -> queue a followup -> manual lift releases it on sweep.
 		await d2.inject({ origin: ORIGIN_1, asOwner: true, text: "!model anthropic/claude-opus-5-5" });
@@ -1003,7 +1003,7 @@ describe("Daemon quota error hold, isolation, model switch, lift, and restart au
 		await d2.quotaIdle();
 		await transport.waitForPosts((text) => text.includes("수동 해제로 보류 중이던 대기열을 자동 재개합니다"), 1);
 		await drv1After.releasePrompt("수동 해제로 실행");
-		await transport.waitForPosts((text) => text.includes("ECHO 수동 해제로 실행"));
+		await transport.waitForPosts((text) => text.includes("[현재 요청]\n수동 해제로 실행"));
 	}, 30_000);
 
 	test("skips quota hold on short-window rate_limited errors while holding billing exhaustion", async () => {
@@ -1058,7 +1058,7 @@ describe("Daemon quota error hold, isolation, model switch, lift, and restart au
 		const drv = await waitDriver(ORIGIN_1);
 		await drv.failPrompt("속도 제한 요청", "429 Rate limit reached for requests per min (RPM): retry in 20s");
 		await drv.releasePrompt("바로 이어질 작업");
-		await transport.waitForPosts((text) => text.includes("ECHO 바로 이어질 작업"));
+		await transport.waitForPosts((text) => text.includes("[현재 요청]\n바로 이어질 작업"));
 		expect(logs.some((line) => line.includes("event=quota_error_hold_skipped"))).toBe(true);
 		expect(daemon.store.getCursor(QUOTA_RECOVERY_CURSOR)).toBeUndefined();
 		expect(transport.posts((text) => text.includes("대기열을 보류했습니다"))).toHaveLength(0);

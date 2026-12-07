@@ -362,4 +362,51 @@ describe("indexEnvSecrets: *_URL credential parts (r24 safety F4)", () => {
 		expect(redact("host example.com")).toBe("host example.com");
 		expect(redact("user dbuser")).toBe("user dbuser");
 	});
+	test("a percent-encoded URL password is masked in its decoded form too", () => {
+		// Assembled at runtime so secret scanners do not flag the fixture.
+		const password = ["sentinel p@ss/w0rd", "#QQ9999xx"].join("");
+		const indexed = indexEnvSecrets({
+			DATABASE_URL: `postgres://dbuser:${encodeURIComponent(password)}@db.example.com/app`,
+		});
+		expect(indexed).toBeGreaterThanOrEqual(2);
+		expect(redact(`encoded ${encodeURIComponent(password)}`)).toBe(`encoded ${REDACTED}`);
+		expect(redact(`decoded ${password}`)).toBe(`decoded ${REDACTED}`);
+		expect(redact("host db.example.com")).toBe("host db.example.com");
+	});
+	test("APIKEY, PRIVATEKEY, BEARER, PAT and JWT env names are indexed; PATH and lookalikes are not", () => {
+		const value = (name: string): string => `${name.toLowerCase()}-sentinel-${["Zx9Qw3Er", "7Ty1Ui5Op"].join("")}`;
+		for (const name of ["OPENAI_APIKEY", "MY_PRIVATEKEY", "AUTH_BEARER", "GITHUB_PAT", "SERVICE_JWT"]) {
+			clearSecretIndex();
+			expect(indexEnvSecrets({ [name]: value(name) })).toBe(1);
+			expect(redact(`x ${value(name)}`)).toBe(`x ${REDACTED}`);
+		}
+		clearSecretIndex();
+		expect(indexEnvSecrets({ PATIENT: value("PATIENT"), COMPAT: value("COMPAT"), SPAT: value("SPAT") })).toBe(0);
+	});
+	test("*_URI, *_DSN and *_WEBHOOK env values are read as URLs: password and webhook path token are indexed, hosts are not", () => {
+		// Assembled at runtime so secret scanners do not flag the fixture.
+		const secret = (tag: string): string => `${tag}-sentinel-${["Zx9Qw3Er", "7Ty1Ui5Op"].join("")}`;
+		for (const [name, tag] of [
+			["DATABASE_URI", "uri"],
+			["REDIS_DSN", "dsn"],
+		] as const) {
+			clearSecretIndex();
+			indexEnvSecrets({ [name]: `postgres://dbuser:${secret(tag)}@db.example.com:5432/app` });
+			expect(redact(`pw ${secret(tag)}`)).toBe(`pw ${REDACTED}`);
+			expect(redact("host db.example.com")).toBe("host db.example.com");
+		}
+		clearSecretIndex();
+		indexEnvSecrets({ SLACK_WEBHOOK: `https://hooks.example.com/services/${secret("hook")}` });
+		expect(redact(`hook ${secret("hook")}`)).toBe(`hook ${REDACTED}`);
+		expect(redact("host hooks.example.com")).toBe("host hooks.example.com");
+	});
+	test("*_CONNECTION_STRING env values are indexed whole", () => {
+		// Assembled at runtime so secret scanners do not flag the fixture.
+		const conn = `Endpoint=sb://ns.example.com/;SharedAccessKey=${["Zx9Qw3Er", "7Ty1Ui5Op"].join("")}-sentinel`;
+		for (const name of ["AZURE_STORAGE_CONNECTION_STRING", "SERVICEBUS_CONNECTIONSTRING"]) {
+			clearSecretIndex();
+			expect(indexEnvSecrets({ [name]: conn })).toBe(1);
+			expect(redact(`conn ${conn}`)).toBe(`conn ${REDACTED}`);
+		}
+	});
 });

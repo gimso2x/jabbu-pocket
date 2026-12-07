@@ -7,6 +7,7 @@ import { type AcpConfigOption, AGY_PROVIDER, acpUsageOf, configOptionsOf, num, r
 import { hasAgyFingerprint } from "./agy-cloak";
 import { AgyEntryLog } from "./agy-entries";
 import { promptImageBlocks } from "./agy-images";
+import { writeAgyLastAnswer } from "./agy-last-answer";
 import { appendTurnChunk, resetTurnText, warnConversationLost } from "./agy-notice";
 import * as Quota from "./agy-quota";
 import * as Switch from "./agy-switch";
@@ -542,9 +543,7 @@ export class AgyOmpDriver implements OmpSessionDriver {
 		this.#configOptions = configOptionsOf(opened.configOptions) ?? [];
 		await this.#applyConfig(client);
 	}
-	#option(id: string): AcpConfigOption | undefined {
-		return this.#configOptions.find((option) => option.id === id);
-	}
+	#option = (id: string): AcpConfigOption | undefined => this.#configOptions.find((option) => option.id === id);
 
 	/** Sets the chosen model, then the thinking level when the model offers `thought_level`. */
 	async #applyConfig(client: AgyAcpClient, overrideModel?: string): Promise<void> {
@@ -811,6 +810,8 @@ export class AgyOmpDriver implements OmpSessionDriver {
 	#finish(turn: Switch.PendingTurn, final: Omit<OmpFinal, "usage">): void {
 		if (turn.finished) return;
 		turn.finished = true;
+		// A completed answer goes durable before the final is sent: a crash between the two still leaves recovery one.
+		writeAgyLastAnswer(this.#options, final);
 		turn.promptReplied.resolve();
 		const dropped = (turn.droppedSteers ?? 0) + (this.#turn === turn ? this.#queued.length : 0);
 		if (this.#turn === turn) [this.#turn, this.#queued] = [undefined, []];

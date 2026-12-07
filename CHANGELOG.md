@@ -4,6 +4,21 @@
 
 ## Unreleased
 
+- 성능: `jabbu-pocket status`와 현황판이 7일 가용성(`slo`)을 낼 때 원장 30일치를 전부 읽지 않고 7일 창(과 창 앞 마지막 생존 점)만 읽습니다. 현황판이 15초마다 묻는 경로에서 `readSlo` 4.3 → 1.4ms, 30일 원장 43,201행이면 24.7 → 5.1ms입니다.
+- 성능: 한 대화에 처리할 메시지가 밀려 있어도 데몬이 행마다 그 행을 다시 읽지 않습니다. 보내기 직전의 조건부 쓰기가 "아직 보낼 행인가"를 그 자리에서 판정해, 다른 곳에서 먼저 가져간 행은 다시 보내지 않고 건너뜁니다(보내는 행 기준 저장소 질의 7 → 4회, 명령 행 4 → 1회).
+- 수선: 모니터를 `export --with-files`로 다시 내보낼 때 하위 폴더의 원본 파일이 없어도 이전에 내보낸 사본을 보존합니다.
+- 수선: 복구 설치가 실패한 뒤 원본 파일을 모두 되돌렸다면 불완전한 `pre-restore` 세대를 지웁니다. 롤백 자체가 실패한 경우에는 복구에 필요한 주차 파일을 보존합니다.
+- 수선: 레인 착지·막힘·폐기가 정해지면 그 레인을 띄운 대화에 `[자동 후속]` 한 줄이 들어가, 맡긴 세션이 결과를 확인하고 보고합니다(지금까지는 레인 스레드 카드만 바뀌어 맡긴 쪽이 알 길이 없었습니다).
+- 성능: 비밀값 마스킹이 클라우드·포지 키 모양의 왼쪽 경계를 텍스트 위치마다 10번 대신 2번만 확인합니다. `redact()`가 4KB 텍스트에서 그 모양들을 훑는 시간이 1.26ms → 0.82ms(약 35%)로 줄고, 마스킹 결과는 같습니다(경계 조합 전수와 이전 정규식 대조 시험).
+- 성능: `!status`·현황판이 게이트를 매번 다시 모으지 않고 게이트 스윕이 마지막으로 판정한 결과를 60초 동안 재사용합니다(`src/daemon/gate-summary-cache.ts`). 15초 간격 현황판 폴링 60회(15분)의 게이트 수집 CPU가 136ms → 51ms, `bun run bench`의 `status` p50이 2.1ms → 0.6ms로 줄었습니다. 창이 지나면 다시 모으고, 첫 스윕 전이나 모으기에 실패하면 지금처럼 그 자리에서 모읍니다.
+- 성능: `jabbu-pocket --help`(모르는 명령어 포함)와 `<명령> --help`가 명령 모듈을 하나도 읽지 않습니다. 사용법 줄을 잎 모듈(`src/cli/usage.ts`)로 모아 도움말 콜드 스타트가 1.24초에서 0.10초로 줄었습니다(같은 호스트 9회 중앙값).
+- 수선: `[자동 후속]`으로 시작하는 `inject` 글이 1000자를 넘으면 자르지 않고 거부하고, 대화에 코드가 경고 한 줄을 올립니다. `apply`가 만드는 실패 보고도 그 안에 들도록 실패 단계 설명을 줄입니다.
+- 문서: 설계 코어를 뼈대로 다시 썼습니다(불변식 I15~I29, 결정 D1~D20, 용어, 계층 규칙 표, 품질 예산, 하지 않는 것)와 README·사용 설명서·현황판 기능 지도를 최신 소스에 맞췄습니다.
+- 대화: 일반 대화 스레드(및 레인이 빌린 스레드)에도 턴 진행 중 `[working]`, 완료 시 `[done]` 상태 단어를 붙입니다(Discord 이름 변경 429 제한 시 병합 재시도).
+- 대화: `!council`에 `fallbacks` 설정을 더해, 시간 초과가 아닌 실패(한도 소진 등)로 끝난 참여 모델만 대체 모델로 한 번 다시 묻습니다.
+- 운영: 첫 모델·도구 출력 전 침묵 한도를 `turnTimeouts`(`firstEventSeconds` 기본 60초, `monitorFirstEventAbortSeconds` 기본 180초)로 분리하고, 프로바이더별 동시 턴 수 상한(`providerConcurrency`)을 추가했습니다.
+- 현황판: 에이전트 인박스에 확인 필요·진행 중 대화(자신·피어 봇) 행을 함께 표시합니다.
+- 작업 레인: `mode: "pr"` 착지에서 필수 체크가 빨강이면 레인 반송 전에 커밋당 1회 실패 잡을 재실행(`rerun-failed-jobs`)한 뒤 2분 유예로 재판정하고, 레인 밖에서 squash 머지된 PR도 착지(`landed`)로 감지합니다.
 - 수선: 만료 전달이 데몬 재시작 때마다 펌프에 다시 넘어가던 것을 고쳤습니다. 인계한 만료 행에 표시(`deliveries.expired_handed_at`, DB 스키마 15 → 16)를 남겨 재시작 뒤에는 아직 안 넘긴 행만 넘깁니다.
 
 ## 0.2.1 — 2026-12-02
@@ -17,7 +32,7 @@
 - 개발: 야간 품질 게이트(`.github/workflows/nightly-quality.yml`). 매일 04:15 KST에 무작위 seed 속성 테스트(`pbt-nightly`), 적대 변형 시나리오 코퍼스 생성과 핫스팟 표(`fuzz-hotspots`), 헤드리스 UI 스모크(`ui-smoke`)를 돌립니다. PBT seed는 job summary에 남아 그대로 재현되고, UI 스크린샷은 7일 아티팩트로 남습니다.
 - 개발: 이력 품질 지표 `bun scripts/quality-metrics.ts`(테스트 동반율·revert·수정 커밋 범위·파일 손길 나이 14일 보정 재수정률(그 파일을 마지막으로 만진 지 14일 안에 다시 고친 비율)·결함 종류 재발), 핫스팟 표 `bun scripts/hotspot-review.ts`(반복 수정이 많은 디렉터리와 그 PR이 적을 `Gate:`·`Class:`), 시나리오 퍼징 `bun scripts/scenario-fuzz.ts`(시드 결정론, 생성물은 진짜 파서로 검증). 셋 다 모델을 부르지 않고 보고만 합니다.
 - 개발: 착지 TLA+ 모델(`spec/tla/land/`). `LandAtMostOnce`·`NoMergeOnRedMain`·`HeldNotRetried`·`StaleBaseReworked`(게이트가 기준 앞섬을 본 실행은 머지하지 않음 — 게이트 뒤에 앞선 기준은 지금 코드처럼 그대로 머지)를 `Land.tla`로 모델링하고 일부러 깬 cfg 4개로 각 규칙을 잡습니다. `scripts/tla-check.ts`와 `scripts/tla-covered.ts`가 모델 둘(메일박스·착지)을 함께 돌리고, `covered.blobs`도 모델마다 따로 기록합니다.
-- 정리: 손으로 짠 tmp+rename 원자적 쓰기 11곳을 `src/ops/atomic-write.ts`의 `writeFileAtomic`으로 모았습니다(패턴 기준선 24→8건, 손으로 짠 원자적 쓰기 17→1건). 디렉터리·다단계 교체라 그대로 둔 4개 파일은 `// atomic-ok:` 표지를 붙였습니다. 반복 결함 종류(`src/dev/finding-classes.json`)를 3개에서 10개로 늘려 safety·lanes·dashboard·monitors·daemon·web·tasks의 반복 지적을 기록했습니다.
+- 정리: 손으로 짠 tmp+rename 원자적 쓰기 11곳을 `src/atomic-write.ts`의 `writeFileAtomic`으로 모았습니다(패턴 기준선 24→8건, 손으로 짠 원자적 쓰기 17→1건). 디렉터리·다단계 교체라 그대로 둔 4개 파일은 `// atomic-ok:` 표지를 붙였습니다. 반복 결함 종류(`src/dev/finding-classes.json`)를 3개에서 10개로 늘려 safety·lanes·dashboard·monitors·daemon·web·tasks의 반복 지적을 기록했습니다.
 - 역할별 soul: `<홈>/workspace/souls/<role>.md`(`lane`·`task`·`review`·`monitor`, 역할당 4KB)를 그 역할의 세션에 `[역할 정체성(<role>)]` 절로 붙입니다. `monitor.md`는 모니터의 기본 `soul.md`를 대신하고, `task.md`는 [TASK] 워커 프롬프트 본문에 실려 원격 호스트에도 갑니다. 파일이 없으면 동작이 그대로이고, doctor가 알 수 없는 role 파일을 경고합니다.
 - 대화: `workspace/context-map.md`(저장소·문서·서버 위치 지도)를 채팅 세션에 `[컨텍스트맵]` 절로 싣고(8KB), 작업 레인·[TASK] 워커에는 경로만 알립니다. `jabbu-pocket skillmap [--days N] [--write]`가 끝난 작업의 등급·워커별 성공률 표를 만들고(`workspace/skill-map.md`), 데몬이 하루 한 번 갱신해 `jabbu_dispatch` 설명에 경로를 붙입니다
 - 기능: 아침 브리핑. `jabbu-pocket brief [--since 12h] [--json]`이 밤사이 레인·[TASK]·카드 결과, 지금 오너가 정할 일, 열린 게이트, 최근 평가 보고서를 모델 턴 없이 요약하고, 설정 `morningBrief`(`cron`·`since`)를 두면 데몬이 그 시각에 오너 알림 대상으로 보냅니다(reload로 켜고 끔).

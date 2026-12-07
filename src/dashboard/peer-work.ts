@@ -6,12 +6,12 @@ import { type FlowTransition, taskFlowStatus, taskStage } from "../flow/task-flo
 import { redact } from "../redact";
 import { laneDurationSamples, TURN_SAMPLE_LIMIT, TURN_SAMPLE_WINDOW_MS } from "../store/lane-duration";
 import { type TypicalDuration, typicalDuration } from "../store/turn-duration";
-import { evaluateTask } from "../tasks/evaluate";
 import type { TaskHostOps } from "../tasks/host";
 import { type ReadTask, readTaskSql, type TaskRow, type TaskSql } from "../tasks/ledger";
 import { headlessStatusFromLedger } from "../tasks/runtime";
 import { localIso } from "../time";
 import type { PeerInstall } from "./peers";
+import { sharedTaskEvalMemo } from "./task-eval-memo";
 import { taskTurnFields } from "./turn";
 import {
 	discordThreadHref,
@@ -65,6 +65,8 @@ export function taskDurationSamples(db: Database, now: number): number[] {
 }
 
 function withPeerDb<T>(peer: PeerInstall, fn: (db: Database) => T): T | undefined {
+	// A remote peer's jabbu.db is not on this host's filesystem; its lanes and flows arrive through the ssh peer view.
+	if (peer.ssh !== undefined) return undefined;
 	const dbPath = join(peer.home, "jabbu.db");
 	if (!existsSync(dbPath)) return undefined;
 	let peerDb: Database | undefined;
@@ -220,6 +222,8 @@ export async function readPeerTasks(
 	const openAll: TaskInfo[] = [];
 	const closedAll: Array<{ closedAt: number; info: TaskInfo }> = [];
 	for (const peer of peers) {
+		// A remote peer's jabbu.db is not on this host's filesystem.
+		if (peer.ssh !== undefined) continue;
 		const dbPath = join(peer.home, "jabbu.db");
 		if (!existsSync(dbPath)) continue;
 		let peerDb: Database | undefined;
@@ -244,7 +248,7 @@ export async function readPeerTasks(
 					const evalRes =
 						row.host === null
 							? await withTimeout(
-									(async () => evaluateTask(row, opts.localHostOps()))(),
+									(async () => sharedTaskEvalMemo.evaluate(row, opts.localHostOps()))(),
 									opts.evalTimeoutMs,
 									`${row.taskId} evaluation`,
 								).catch((error: unknown) => ({ ok: false as const, error: opts.message(error) }))

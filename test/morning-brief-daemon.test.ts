@@ -8,10 +8,10 @@ import { DaemonMorningBrief } from "../src/daemon/daemon-morning-brief";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { LIVE_FIELDS, planReload } from "../src/daemon/reload";
 import { createLogger } from "../src/log";
-import { IDLE_HOST_LOAD } from "../src/ops/host-resources";
 import { ROOMY_STATFS } from "../src/ops/test-host-hooks";
 import { redact } from "../src/redact";
 import { Store } from "../src/store/db";
+import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { makeHome } from "./helpers/bot-home";
 
 const MIN = 60_000;

@@ -8,7 +8,7 @@ import { indexUrlValue } from "./secret-url";
 
 /** Secret-value env names. `*_FILE`/`*_PATH`/… point to locations and are skipped; `*_URL` indexes credential parts. */
 const SECRET_ENV_NAME =
-	/API_KEY|TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?|AUTH|COOKIE|SESSION|(?:^|_)KEY$|(?:^|_)PASS(?:WORD|WD|PHRASE)?$|(?:^|_)PWD$/i;
+	/API_?KEY|PRIVATE_?KEY|BEARER|TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?|CONNECTION_?STRING|AUTH|COOKIE|SESSION|(?:^|_)KEY$|(?:^|_)PASS(?:WORD|WD|PHRASE)?$|(?:^|_)PWD$|(?:^|_)(?:PAT|JWT)$/i;
 const POINTER_ENV_NAME = /_(FILES?|PATH|DIR|ENV)$/i;
 /** JSON object keys whose string values are treated as secrets. */
 const SECRET_JSON_KEY =
@@ -102,7 +102,7 @@ export function indexEnvSecrets(env: Record<string, string | undefined>): number
 	};
 	for (const [name, value] of Object.entries(env)) {
 		if (value === undefined || value === "" || POINTER_ENV_NAME.test(name)) continue;
-		if (/_URL$/i.test(name)) indexUrlValue(value, index);
+		if (/_(?:URL|URI|DSN|WEBHOOK)$/i.test(name)) indexUrlValue(value, index);
 		else if (SECRET_ENV_NAME.test(name)) index(value);
 	}
 	for (const path of (env.JABBU_SECRET_GUARD_FILES ?? "").split(":")) {

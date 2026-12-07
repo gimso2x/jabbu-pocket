@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AgyMcpServer, agyMcpServersOf } from "../src/config-agy";
 import { ConfigError } from "../src/config-validate";
@@ -11,6 +11,7 @@ import { createLogger, type Logger } from "../src/log";
 import { AgyAccountPool } from "../src/omp/agy-account-pool";
 import { AGY_ACP_ARGS, AgyAcpClient, watchChildExit } from "../src/omp/agy-acp-client";
 import { AgyOmpDriver, type AgyOmpDriverOptions } from "../src/omp/agy-driver";
+import { AGY_LAST_ANSWER_FILE } from "../src/omp/agy-print-answer";
 import {
 	AGY_TOOL_KEEPALIVE_EVENT,
 	AGY_TOOL_KEEPALIVE_INTERVAL_MS,
@@ -117,6 +118,23 @@ function makeHarness(): Harness {
 				.map((line) => JSON.parse(line) as LogEntry),
 	};
 }
+
+/** A driver on the fake agy with test-specific child env and timeouts (the plain `harness.make` uses neither). */
+const tunedDriver = (
+	harness: Harness,
+	env: Record<string, string>,
+	startupTimeoutMs: number,
+	extra: Partial<AgyOmpDriverOptions> = {},
+): AgyOmpDriver =>
+	new AgyOmpDriver({
+		agyExecutable: join(harness.root, "bin", "agy"),
+		cwd: join(harness.root, "workspace"),
+		sessionDir: harness.sessionDir,
+		env: { FAKE_AGY_LOG: harness.logFile, ...env },
+		baseEnv: { HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+		startupTimeoutMs,
+		...extra,
+	});
 
 function nextFinal(driver: AgyOmpDriver): Promise<OmpFinal> {
 	const { promise, resolve } = Promise.withResolvers<OmpFinal>();
@@ -277,6 +295,30 @@ test("the child runs `agy acp`, never `-p`; one turn streams an accumulated mess
 		queuedMessageCount: 0,
 		model: "agy/gemini-4-neon",
 		thinking: "high",
+	});
+	await driver.stop();
+});
+
+test("a completed turn leaves its answer (+opRef) in agy-last-answer.txt for boot recovery", async () => {
+	const harness = makeHarness();
+	const driver = harness.make({ model: "gemini-4-neon" });
+	await driver.start();
+	await driver.openSession();
+	const done = nextFinal(driver);
+	const opRef = await driver.prompt("hello");
+	expect(await done).toMatchObject({ status: "completed", text: "REPLY1:hello" });
+	expect(JSON.parse(readFileSync(join(harness.sessionDir, AGY_LAST_ANSWER_FILE), "utf8"))).toEqual({
+		opRef,
+		text: "REPLY1:hello",
+	});
+	expect(statSync(join(harness.sessionDir, AGY_LAST_ANSWER_FILE)).mode & 0o777).toBe(0o600);
+	// A second turn's answer replaces it; the file always names the latest completed turn.
+	const second = nextFinal(driver);
+	const opRef2 = await driver.prompt("again");
+	expect(await second).toMatchObject({ status: "completed", text: "REPLY2:again" });
+	expect(JSON.parse(readFileSync(join(harness.sessionDir, AGY_LAST_ANSWER_FILE), "utf8"))).toEqual({
+		opRef: opRef2,
+		text: "REPLY2:again",
 	});
 	await driver.stop();
 });
@@ -738,14 +780,7 @@ test("a timed-out session/load does not fall back to session/new; the pointer ke
 	const { sessionId } = await first.openSession();
 	await first.stop();
 	expect(pointerOf(harness)).toBe(sessionId);
-	const driver = new AgyOmpDriver({
-		agyExecutable: join(harness.root, "bin", "agy"),
-		cwd: join(harness.root, "workspace"),
-		sessionDir: harness.sessionDir,
-		env: { FAKE_AGY_LOG: harness.logFile, FAKE_AGY_HOLD_LOAD: "1" },
-		baseEnv: { HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
-		startupTimeoutMs: 300,
-	});
+	const driver = tunedDriver(harness, { FAKE_AGY_HOLD_LOAD: "1" }, 300);
 	try {
 		const error = await driver.start().catch((e: unknown) => e);
 		expect(error).toBeInstanceOf(OmpDriverError);
@@ -764,14 +799,7 @@ test("a session/load that streams replay updates survives past startupTimeoutMs 
 	const { sessionId } = await first.openSession();
 	await first.stop();
 	// The load replays for 600ms while the silence bound is 200ms: only the streaming updates keep it alive.
-	const driver = new AgyOmpDriver({
-		agyExecutable: join(harness.root, "bin", "agy"),
-		cwd: join(harness.root, "workspace"),
-		sessionDir: harness.sessionDir,
-		env: { FAKE_AGY_LOG: harness.logFile, FAKE_AGY_SLOW_LOAD_MS: "600" },
-		baseEnv: { HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
-		startupTimeoutMs: 200,
-	});
+	const driver = tunedDriver(harness, { FAKE_AGY_SLOW_LOAD_MS: "600" }, 200);
 	try {
 		await driver.start();
 		expect(await driver.openSession()).toEqual({ resumed: true, sessionId });
@@ -1316,13 +1344,7 @@ test("newSession during a turn ends it aborted and starts a new session; switchS
 
 test("switchSession keeps the old pointer when the spawn fails; the next prompt resumes the old session", async () => {
 	await withHeldInitDriver("init-switch.sock", {}, async ({ harness, pool, clock, driver, initHeld }) => {
-		await driver.start();
-		const first = nextFinal(driver);
-		await driver.prompt("hello");
-		expect(await first).toMatchObject({ status: "completed", text: "REPLY1:[antigravity-cli-acct-acct1] hello" });
-		const old = (await driver.state()).sessionId;
-		expect(old).not.toBe("");
-		expect(pointerOf(harness)).toBe(old);
+		const old = await openFirstSession(harness, driver);
 
 		// Blocking acct1 steers the switch respawn onto acct2, whose initialize hangs; killing the held
 		// child fails the spawn.
@@ -1340,26 +1362,14 @@ test("switchSession keeps the old pointer when the spawn fails; the next prompt 
 
 		// After the reset the next prompt respawns on acct1 and resumes the old session (acct2 stays
 		// blocked so the pool's current-account stickiness does not steer the respawn onto it).
-		pool.markExhausted("acct2", clock.t + 3_600_000);
-		pool.clearBlocked("acct1", clock.t);
-		const next = nextFinal(driver);
-		await driver.prompt("after");
-		expect(await next).toMatchObject({ status: "completed", text: "REPLY1:[antigravity-cli-acct-acct1] after" });
-		expect((await driver.state()).sessionId).toBe(old);
-		expect(sent(harness, "session/load").map((params) => params.sessionId)).toEqual([old]);
+		await resumeOldOnAcct1({ harness, pool, clock, driver }, old);
 		await driver.stop();
 	});
 });
 
 test("newSession keeps the old pointer when the spawn fails; the next prompt resumes the old session", async () => {
 	await withHeldInitDriver("init-newsession.sock", {}, async ({ harness, pool, clock, driver, initHeld }) => {
-		await driver.start();
-		const first = nextFinal(driver);
-		await driver.prompt("hello");
-		expect(await first).toMatchObject({ status: "completed", text: "REPLY1:[antigravity-cli-acct-acct1] hello" });
-		const old = (await driver.state()).sessionId;
-		expect(old).not.toBe("");
-		expect(pointerOf(harness)).toBe(old);
+		const old = await openFirstSession(harness, driver);
 
 		// Blocking acct1 steers the newSession respawn onto acct2, whose initialize hangs; killing the
 		// held child fails the spawn, and the old session must stay resumable.
@@ -1374,13 +1384,7 @@ test("newSession keeps the old pointer when the spawn fails; the next prompt res
 		expect((await driver.state()).sessionId).toBe(old);
 
 		// After the reset the next prompt respawns on acct1 and resumes the old session.
-		pool.markExhausted("acct2", clock.t + 3_600_000);
-		pool.clearBlocked("acct1", clock.t);
-		const next = nextFinal(driver);
-		await driver.prompt("after");
-		expect(await next).toMatchObject({ status: "completed", text: "REPLY1:[antigravity-cli-acct-acct1] after" });
-		expect((await driver.state()).sessionId).toBe(old);
-		expect(sent(harness, "session/load").map((params) => params.sessionId)).toEqual([old]);
+		await resumeOldOnAcct1({ harness, pool, clock, driver }, old);
 		await driver.stop();
 	});
 });
@@ -1390,13 +1394,7 @@ test("account switch keeps the old pointer when the spawn fails; the next prompt
 		"init-switch2.sock",
 		{ rotationContext: () => "[회전 맥락 — 대화가 길어 새 대화로 시작했다]" },
 		async ({ harness, pool, clock, driver, initHeld }) => {
-			await driver.start();
-			const first = nextFinal(driver);
-			await driver.prompt("hello");
-			expect(await first).toMatchObject({ status: "completed", text: "REPLY1:[antigravity-cli-acct-acct1] hello" });
-			const old = (await driver.state()).sessionId;
-			expect(old).not.toBe("");
-			expect(pointerOf(harness)).toBe(old);
+			const old = await openFirstSession(harness, driver);
 
 			// Blocking acct1 makes the next prompt switch to acct2, whose initialize hangs; killing the
 			// held child fails the switch spawn, and the old session must stay resumable.
@@ -1412,13 +1410,7 @@ test("account switch keeps the old pointer when the spawn fails; the next prompt
 
 			// After the reset the next prompt respawns on acct1, resumes the old session, and prepends
 			// no rotation context for the switch that never happened.
-			pool.markExhausted("acct2", clock.t + 3_600_000);
-			pool.clearBlocked("acct1", clock.t);
-			const next = nextFinal(driver);
-			await driver.prompt("after");
-			expect(await next).toMatchObject({ status: "completed", text: "REPLY1:[antigravity-cli-acct-acct1] after" });
-			expect((await driver.state()).sessionId).toBe(old);
-			expect(sent(harness, "session/load").map((params) => params.sessionId)).toEqual([old]);
+			await resumeOldOnAcct1({ harness, pool, clock, driver }, old);
 			const prompts = sent(harness, "session/prompt").map((p) => {
 				const arr = p.prompt as Array<{ text?: string }>;
 				return arr.map((x) => x.text ?? "").join("");
@@ -1845,6 +1837,33 @@ function makePoolDriver(ctx: NeonPoolCtx, options: Partial<MakeOptions> = {}): A
 		...options,
 		env: { FAKE_AGY_ECHO_DIR: "1", ...options.env },
 	});
+}
+
+/** Starts `driver`, answers one prompt on acct1 and returns the session id its pointer names. */
+async function openFirstSession(harness: Harness, driver: AgyOmpDriver): Promise<string> {
+	await driver.start();
+	const first = nextFinal(driver);
+	await driver.prompt("hello");
+	expect(await first).toMatchObject({ status: "completed", text: "REPLY1:[antigravity-cli-acct-acct1] hello" });
+	const old = (await driver.state()).sessionId;
+	expect(old).not.toBe("");
+	expect(pointerOf(harness)).toBe(old);
+	return old;
+}
+
+/** After a failed account switch: acct1 is usable again (acct2 stays blocked) and the next prompt resumes `old`. */
+async function resumeOldOnAcct1(
+	ctx: { harness: Harness; pool: AgyAccountPool; clock: { t: number }; driver: AgyOmpDriver },
+	old: string,
+): Promise<void> {
+	const { harness, pool, clock, driver } = ctx;
+	pool.markExhausted("acct2", clock.t + 3_600_000);
+	pool.clearBlocked("acct1", clock.t);
+	const next = nextFinal(driver);
+	await driver.prompt("after");
+	expect(await next).toMatchObject({ status: "completed", text: "REPLY1:[antigravity-cli-acct-acct1] after" });
+	expect((await driver.state()).sessionId).toBe(old);
+	expect(sent(harness, "session/load").map((params) => params.sessionId)).toEqual([old]);
 }
 
 async function withHeldInitDriver(
@@ -2987,14 +3006,7 @@ test("AgyAcpClient timeouts reject as request_timeout, not rpc_error (r34 F2)", 
 
 test("a start timeout surfaces request_timeout from start(), not a wrapped rpc_error (r34 F2)", async () => {
 	const harness = makeHarness();
-	const driver = new AgyOmpDriver({
-		agyExecutable: join(harness.root, "bin", "agy"),
-		cwd: join(harness.root, "workspace"),
-		sessionDir: harness.sessionDir,
-		env: { FAKE_AGY_LOG: harness.logFile, FAKE_AGY_HOLD_NEW: "1" },
-		baseEnv: { HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
-		startupTimeoutMs: 300,
-	});
+	const driver = tunedDriver(harness, { FAKE_AGY_HOLD_NEW: "1" }, 300);
 	try {
 		const error = await driver.start().catch((e: unknown) => e);
 		expect(error).toBeInstanceOf(OmpDriverError);
@@ -3007,15 +3019,7 @@ test("a start timeout surfaces request_timeout from start(), not a wrapped rpc_e
 
 test("a silent prompt times out as request_timeout and retires the wedged child (r34 F1)", async () => {
 	const harness = makeHarness();
-	const driver = new AgyOmpDriver({
-		agyExecutable: join(harness.root, "bin", "agy"),
-		cwd: join(harness.root, "workspace"),
-		sessionDir: harness.sessionDir,
-		env: { FAKE_AGY_LOG: harness.logFile },
-		baseEnv: { HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
-		startupTimeoutMs: 10_000,
-		promptTimeoutMs: 300,
-	});
+	const driver = tunedDriver(harness, {}, 10_000, { promptTimeoutMs: 300 });
 	try {
 		await driver.start();
 		const done = nextFinal(driver);
@@ -3037,15 +3041,7 @@ test("a silent prompt times out as request_timeout and retires the wedged child 
 
 test("a chatty prompt is not timed out while updates keep arriving (r34 F1)", async () => {
 	const harness = makeHarness();
-	const driver = new AgyOmpDriver({
-		agyExecutable: join(harness.root, "bin", "agy"),
-		cwd: join(harness.root, "workspace"),
-		sessionDir: harness.sessionDir,
-		env: { FAKE_AGY_LOG: harness.logFile },
-		baseEnv: { HOME: harness.root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
-		startupTimeoutMs: 10_000,
-		promptTimeoutMs: 300,
-	});
+	const driver = tunedDriver(harness, {}, 10_000, { promptTimeoutMs: 300 });
 	try {
 		await driver.start();
 		const done = nextFinal(driver);

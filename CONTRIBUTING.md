@@ -9,7 +9,7 @@
 ```sh
 bun install
 bun test          # 0 fail이어야 합니다(실제 omp E2E는 기본으로 건너뜁니다)
-bun run check     # biome check → tsc → test-sleeps → check-loc → check-layers → tla-covered → check-doc-drift(문서가 말하는 명령·설정 키·경로·링크·게이트 이름과 개수가 코드와 맞는지)
+bun run check     # biome check → tsc → test-sleeps → check-loc → check-layers → check-patterns → tla-covered → prompt-size → check-doc-drift(문서가 말하는 명령·설정 키·경로·링크·게이트 이름과 개수가 코드와 맞는지, 설계 코어의 표(모듈 지도·계층·보호 구역·예산)가 코드와 같은지)
 bun run knip      # 쓰이지 않는 export 검사
 ```
 
@@ -19,7 +19,7 @@ bun run knip      # 쓰이지 않는 export 검사
 
 ## PR을 보내기 전에
 
-- 코드를 고치면 먼저 [설계 코어](docs/architecture.md)를 읽어 주세요. 코어 불변식(§3)과 보호 구역(§4)을 건드리는 PR은 거기 적힌 검사를 같이 돌립니다.
+- 코드를 고치면 먼저 [설계 코어](docs/architecture.md)를 읽어 주세요. 코어 불변식(§3)과 보호 구역(§4)을 건드리는 PR은 거기 적힌 검사를 같이 돌립니다. 명령·설정 키·도구·게이트 개수를 바꾸는 PR은 §8 예산 숫자를 같이 고칩니다.
 - PR 하나에는 한 가지 일만 담고, 머지 전에 최신 `main`을 합쳐 CI를 다시 돌립니다([동시 PR 규칙](docs/architecture.md#6-여러-pr이-동시에-들어올-때)).
 - `bun test`, `bun run check`, `bun run knip`이 모두 통과해야 합니다.
 - 동작을 바꾸면 그 동작을 확인하는 테스트를 같은 PR에 넣어 주세요. 문구만 바꾼 변경에는 테스트가 필요 없습니다.

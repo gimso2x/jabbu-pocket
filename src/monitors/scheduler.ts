@@ -4,12 +4,14 @@ import { errorFields, errorText, oneLine } from "../channel/text";
 import { TOP_LEVEL_TS, threadRefOf, wrapQuoted } from "../core/normalize";
 import type { InboundRecord, MailboxClock } from "../core/types";
 import type { Logger } from "../log";
-import { type FreezeState, readUnfrozenAt, readUnfrozenFrom } from "../ops/freeze";
+import { FreezeLiftClock, type FreezeState, readUnfrozenAt, readUnfrozenFrom } from "../ops/freeze";
 import { JumpGuardedClock } from "../ops/heartbeat-clock";
 import type { Store } from "../store/db";
+import { commandFailure } from "./command-failure";
 import { countFiresBetween, firesBetween } from "./cron";
-import { type MonitorEventRow, type MonitorRow, monitorOrigin, NO_REPORT, SILENT } from "./ledger";
-import { runScript, type ScriptResult } from "./script";
+import { type MonitorEventRow, type MonitorRow, monitorOrigin, NO_REPORT, SILENT, toMonitor } from "./ledger";
+import { runScript } from "./script";
+import { freshEpochIfIdle, SessionRoller } from "./session-roll";
 import { MAX_PROCEDURE_BYTES, parseAt, resolveProcedureFile, SCRIPT_TIMEOUT_MS } from "./spec";
 
 /** A restart replays at most this many due cron slots (the newest) ... */
@@ -31,6 +33,8 @@ export interface MonitorSchedulerDeps {
 		newEpochIfIdle(originKey: string): Promise<boolean>;
 	};
 	clock: MailboxClock;
+	/** Monotonic clock (ms) for the freeze-lift grace age; defaults to `performance.now()`. */
+	monoNow?: (() => number) | undefined;
 	log: Logger;
 	/** `<home>/scripts`. */
 	scriptsRoot: string;
@@ -124,18 +128,6 @@ export function buildMonitorPrompt(
 		.replace(/\n{3,}/g, "\n\n");
 }
 
-/** The owner-facing reason of a failed cron command: timeout, then first stdout line, last stderr line, else error. */
-function commandFailure(result: ScriptResult, timeoutMs: number): string {
-	const lines = (text: string) =>
-		text
-			.split("\n")
-			.map((line) => line.trim())
-			.filter((line) => line !== "");
-	const detail = lines(result.stdout)[0] ?? lines(result.stderr).at(-1) ?? result.error;
-	if (result.timedOut) return `timed out after ${timeoutMs / 1000}s${detail === undefined ? "" : `: ${detail}`}`;
-	return detail ?? `exit=${result.exitCode}`;
-}
-
 /**
  * Drives monitors from the daemon sweep: claims due slots once, runs script checks, dispatches each admitted event to
  * `monitor/<id>` through the router, and reconciles deliveries; an idle origin starts a fresh session per fire.
@@ -151,13 +143,18 @@ export class MonitorScheduler {
 	readonly #unroutableSkippedWarned = new Set<string>();
 	/** Due `at` monitors already logged as held during the current freeze (one log line per monitor per freeze). */
 	readonly #heldAt = new Set<string>();
+	/** Monotonic clock for the freeze-lift grace age (r50 F6); observes the frozen→unfrozen transition. */
+	readonly #liftClock: FreezeLiftClock;
 	/** Aborts of the cron commands running now; `stop()` fires them all. */
 	readonly #commands = new Set<AbortController>();
 	#guard = new JumpGuardedClock(); // jump-guarded effective now for the script interval gate (r50 F3a)
 	/** Set by `stop()`: no new cron command starts, so the daemon's shutdown never waits for one. */
 	#stopping = false;
+	readonly #rolls = new SessionRoller(); // idle-fenced rolls for oversized / failure-streaked sessions (session-roll)
+
 	constructor(deps: MonitorSchedulerDeps) {
 		this.#deps = deps;
+		this.#liftClock = new FreezeLiftClock(deps.monoNow);
 	}
 
 	/**
@@ -206,28 +203,32 @@ export class MonitorScheduler {
 		this.#background.add(tracked);
 	}
 
-	#tick(): TickSummary {
+	async #tick(): Promise<TickSummary> {
 		const { store, clock } = this.#deps;
 		const now = clock.now();
 		const summary: TickSummary = { claimed: 0, skippedOverlap: 0, skippedCatchUp: 0, skippedFrozen: 0, dispatched: 0 };
 		store.monitors.reconcileDeliveries((eventId) => store.failMonitorEvent(eventId, "delivery_expired"));
-		const monitors = store.monitors.listMonitors();
 		// The freeze records skipped events and never replays them: `frozen` when the switch is on, else nothing holds.
 		const skip = this.#deps.frozen?.() === undefined ? undefined : FROZEN_SKIP;
-		for (const monitor of monitors) {
-			if (!monitor.enabled) continue;
+		this.#liftClock.observe(skip === FROZEN_SKIP);
+		const monitors: MonitorRow[] = []; // parsed rows only: a corrupt row never reaches the sweep below
+		for (const raw of store.listMonitorRows()) {
+			if (raw.enabled !== 1) continue;
 			try {
+				const monitor = toMonitor(raw); // a corrupt row fails here: logged below, the rest still tick
+				monitors.push(monitor);
 				if (monitor.trigger.kind === "cron") this.#claimCron(monitor, monitor.trigger, now, summary, skip);
 				else if (monitor.trigger.kind === "at") this.#claimAt(monitor, monitor.trigger.at, now, summary, skip);
 				else if (monitor.trigger.kind === "script" && skip === undefined)
 					this.#kickScript(monitor, monitor.trigger, now);
 				// A row of a no longer supported kind (`unsupported`) never fires.
 			} catch (error) {
-				this.#deps.log.error("monitor_tick_failed", { monitor: monitor.id, ...errorFields(error) });
+				this.#deps.log.error("monitor_tick_failed", { monitor: raw.id, ...errorFields(error) });
 			}
 		}
 		if (skip !== FROZEN_SKIP) this.#heldAt.clear(); // held one-shots are consumed by the first unfrozen pass (#claimAt)
 		summary.dispatched = this.#dispatchReady();
+		await this.#rolls.sweep(monitors, this.#deps);
 		return summary;
 	}
 
@@ -249,12 +250,10 @@ export class MonitorScheduler {
 		const cron = store.monitors.cron(trigger.schedule);
 		const windowStart = now - CATCHUP_MAX_AGE_MS;
 		const tooOld = firesBetween(cron, trigger.timezone, monitor.cursorAt, windowStart - 1, MAX_OLD_SKIPPED_RECORDED);
-		// The rows are capped, the count is not: fires after the 1000th too-old one and before the window still
-		// skipped, and the summary must say so. Counted only when the cap was hit.
-		const tooOldCount =
-			tooOld.length < MAX_OLD_SKIPPED_RECORDED
-				? tooOld.length
-				: tooOld.length + countFiresBetween(cron, trigger.timezone, tooOld.at(-1) ?? monitor.cursorAt, windowStart - 1);
+		// Rows are capped, the skipped count is not: count beyond the 1000th only when the cap was hit.
+		let tooOldCount = tooOld.length;
+		if (tooOld.length >= MAX_OLD_SKIPPED_RECORDED)
+			tooOldCount += countFiresBetween(cron, trigger.timezone, tooOld.at(-1) ?? monitor.cursorAt, windowStart - 1);
 		const from = Math.max(monitor.cursorAt, windowStart - 1);
 		const recent = firesBetween(cron, trigger.timezone, from, now, MAX_RECENT_SLOTS);
 		const run = recent.slice(-CATCHUP_MAX_SLOTS);
@@ -277,8 +276,7 @@ export class MonitorScheduler {
 		if (unroutable && run.length > 0 && !this.#unroutableSkippedWarned.has(monitor.id)) {
 			this.#unroutableSkippedWarned.add(monitor.id);
 			log.warn("monitor_slots_skipped", { monitor: monitor.id, count: run.length, replayed: 0, reason: "unroutable" });
-		}
-		if (!unroutable) this.#unroutableSkippedWarned.delete(monitor.id);
+		} else if (!unroutable) this.#unroutableSkippedWarned.delete(monitor.id);
 	}
 
 	#claimAt(monitor: MonitorRow, at: string, now: number, summary: TickSummary, skip: string | undefined): void {
@@ -302,7 +300,7 @@ export class MonitorScheduler {
 		const stale = now - slotAt > CATCHUP_MAX_AGE_MS && !this.#heldAt.has(monitor.id);
 		const unfrozenAt = stale ? readUnfrozenAt(this.#deps.homeDir) : undefined;
 		const frozenSince = unfrozenAt === undefined ? undefined : readUnfrozenFrom(this.#deps.homeDir);
-		const liftIsRecent = unfrozenAt !== undefined && now - unfrozenAt <= CATCHUP_MAX_AGE_MS;
+		const liftIsRecent = this.#liftClock.ageMs(unfrozenAt, now) <= CATCHUP_MAX_AGE_MS;
 		const grace = liftIsRecent && unfrozenAt !== undefined && slotAt <= unfrozenAt && monitor.createdAt <= unfrozenAt;
 		if (stale && (!grace || frozenSince === undefined || slotAt < frozenSince)) {
 			store.monitors.recordSkippedSlot(monitor.id, slotAt, "catchup_age");
@@ -347,13 +345,12 @@ export class MonitorScheduler {
 					if (result.fired) outcome = "met";
 					else if (result.exitCode !== null && !result.timedOut && result.error === undefined) outcome = "unmet";
 					const suppressReason = result.fired && result.wakeOff ? "wake_gate" : undefined;
+					const checkError = result.error ?? (result.timedOut ? "timed out" : "killed before exiting");
 					const claim = store.monitors.recordScriptCheck({
 						monitorId: monitor.id,
 						ranTrigger: monitor.trigger,
 						outcome,
-						...(outcome === "error"
-							? { error: result.error ?? (result.timedOut ? "timed out" : "killed before exiting") }
-							: {}),
+						...(outcome === "error" ? { error: checkError } : {}),
 						slotAt: now,
 						payload: result.stdout,
 						...(result.fired ? { hash: result.outputHash } : {}),
@@ -465,11 +462,7 @@ export class MonitorScheduler {
 						// Every fire would otherwise pay the session's whole accumulated context again, and monitor
 						// directives keep their state in files and script output, not in the session: when idle, each
 						// fire starts a fresh session (`/new`'s mechanism). A fire queued behind a running turn stays.
-						let staleSession = false;
-						await router.newEpochIfIdle(monitorOrigin(monitor.id)).catch((error: unknown) => {
-							staleSession = true;
-							log.error("monitor_epoch_failed", { monitor: monitor.id, error: String(error) });
-						});
+						const staleSession = !(await freshEpochIfIdle(router, monitorOrigin(monitor.id), log, monitor.id));
 						await router
 							.route({
 								platformMessageId: inboundId,

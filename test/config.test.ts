@@ -1466,6 +1466,15 @@ describe("dashboard", () => {
 		expect(loadConfig(home).dashboard).toEqual(dashboard);
 	});
 
+	test("AC-5: peerHomes ssh target with a tilde home is accepted and carried through", () => {
+		const dashboard = {
+			port: 7331,
+			peerHomes: [{ name: "bot-r", home: "~/jabbu-bot-r", ssh: "bot-r.host" }],
+		};
+		writeConfig(baseConfig({ dashboard }));
+		expect(loadConfig(home).dashboard).toEqual(dashboard);
+	});
+
 	test.each([
 		[[{ name: "bot-a", home: "rel/path" }], "dashboard.peerHomes.0.home"],
 		[
@@ -1481,6 +1490,10 @@ describe("dashboard", () => {
 		[[{ name: "   ", home: "/h/a" }], "dashboard.peerHomes.0.name"],
 		[[{ name: "a".repeat(21), home: "/h/a" }], "dashboard.peerHomes.0.name"],
 		[[{ name: "a", home: "/h/a", extra: 1 }], "dashboard.peerHomes.0.extra"],
+		[[{ name: "a", home: "/h/a", ssh: 7 }], "dashboard.peerHomes.0.ssh"],
+		[[{ name: "a", home: "/h/a", ssh: "" }], "dashboard.peerHomes.0.ssh"],
+		[[{ name: "a", home: "/h/a", ssh: "-o ProxyJump=x" }], "dashboard.peerHomes.0.ssh"],
+		[[{ name: "a", home: "/h/a", ssh: "a b" }], "dashboard.peerHomes.0.ssh"],
 		["bot-a", "field=dashboard.peerHomes"],
 	])("AC-5: peerHomes %j is a ConfigError naming %s", (peerHomes, field) => {
 		writeConfig(baseConfig({ dashboard: { port: 7331, peerHomes } }));

@@ -2,26 +2,18 @@
 // the state already `met`, nothing is claimed, so there is nothing to log — the same steady-state rule the code
 // already applies to quiet unmet checks. A `fire: "every"` met check always claims, so it still logs each time.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLogger } from "../src/log";
 import { MonitorScheduler } from "../src/monitors/scheduler";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
+import { FakeClock } from "./helpers/fake-clock";
+import { writeExecScript } from "./helpers/write-exec-script";
 
 const T0 = Date.UTC(2026, 5, 1, 0, 0, 0);
 const MINUTE = 60_000;
-
-class FakeClock {
-	t = T0;
-	now(): number {
-		return this.t;
-	}
-	advance(ms: number): void {
-		this.t += ms;
-	}
-}
 
 let dir: string;
 let clock: FakeClock;
@@ -33,7 +25,7 @@ beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "jabbu-monitors-script-log-"));
 	mkdirSync(join(dir, "scripts"));
 	mkdirSync(join(dir, "workspace"));
-	clock = new FakeClock();
+	clock = new FakeClock(T0);
 	logLines = [];
 	const log = createLogger({ sink: (line) => logLines.push(line), clock, redact });
 	store = openStore({ timezone: "Asia/Seoul", path: join(dir, "jabbu.db"), clock, redact });
@@ -55,12 +47,7 @@ afterEach(async () => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-function writeScript(name: string, body: string): string {
-	const path = join(dir, "scripts", name);
-	writeFileSync(path, body);
-	chmodSync(path, 0o755);
-	return path;
-}
+const writeScript = (name: string, body: string): string => writeExecScript(join(dir, "scripts"), name, body);
 
 async function tick(): Promise<void> {
 	await scheduler.tick();

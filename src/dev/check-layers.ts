@@ -7,15 +7,18 @@ const FORBIDDEN_PACKAGES = /^@(?:oh-my-pi|earendil-works)\//;
 const words = (text: string) => text.split(" ");
 const UPPER = words("daemon dashboard lanes tasks cli dispatch flow monitors review wiki");
 const ALL_RUNTIME_LAYERS = words(
-	"(root) channel cli core daemon dashboard discord dispatch flow lanes monitors omp ops release review safety store tasks web wiki",
+	"(root) channel cli core daemon dashboard discord dispatch flow lanes monitors omp ops release review safety store tasks turn web wiki",
 );
 
-const FORBIDDEN_LAYERS: Record<string, ReadonlySet<string>> = {
-	store: new Set(UPPER),
-	channel: new Set([...UPPER, "discord", "web"]),
-	omp: new Set(UPPER),
-	core: new Set(["daemon", "dashboard", "cli", "discord", "web"]),
-	safety: new Set(["daemon", "dashboard", "cli", "discord"]),
+/** 계층(디렉터리)마다 import하면 안 되는 계층. `docs/architecture.md`의 계층 규칙 표와 같아야 한다(`check-doc-drift-skeleton.ts`). */
+export const FORBIDDEN_LAYERS: Record<string, ReadonlySet<string>> = {
+	store: new Set([...UPPER, "ops"]),
+	channel: new Set([...UPPER, "discord", "web", "ops"]),
+	omp: new Set([...UPPER, "ops"]),
+	core: new Set(["daemon", "dashboard", "cli", "discord", "web", "lanes", "monitors", "tasks", "ops"]),
+	turn: new Set([...UPPER, "discord", "web", "ops"]),
+	ops: new Set(["daemon", "cli"]),
+	safety: new Set(["daemon", "dashboard", "cli", "discord", "ops"]),
 	discord: new Set(["web", "daemon", "dashboard", "cli"]),
 	web: new Set(["discord", "cli"]),
 	dev: new Set(ALL_RUNTIME_LAYERS),

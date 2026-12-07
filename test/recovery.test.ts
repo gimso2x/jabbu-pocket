@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OriginMailbox } from "../src/core/mailbox";
+import { isAutonomousRow } from "../src/core/mailbox-types";
 import { openBotStore } from "../src/core/origin";
 import { composeTurnPrompt } from "../src/core/types";
 import {
@@ -19,6 +20,7 @@ import {
 import { laneOriginKey } from "../src/lanes/status";
 import { buildClosedLaneQuestion } from "../src/lanes/trigger";
 import { createLogger } from "../src/log";
+import { AGY_LAST_ANSWER_FILE } from "../src/omp/agy-print-answer";
 import { INTERIM_CLOSING } from "../src/omp/answers";
 import { OmpDriverError, type OmpFinal, type OmpState } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore, type FakeTurnMessage } from "../src/omp/fake-driver";
@@ -84,6 +86,8 @@ async function dispatchedTurn(
 		script?: () => FakeTurnMessage[];
 		/** What omp received instead of the row text (the mailbox puts recall/thread context in front). */
 		prompt?: string;
+		/** Records the row as injected (a bot-written report, not the owner's own text). */
+		injected?: boolean;
 	},
 ): Promise<{ opRef: string }> {
 	const driver = new FakeOmpDriver({
@@ -102,6 +106,7 @@ async function dispatchedTurn(
 		platformMessageId: id,
 		textRef: text,
 		threadRef: `200000000000000001:${id}`,
+		...(options.injected === true ? { injected: true } : {}),
 	});
 	store.markDispatched(id, { opRef, entryCursor: options.cursor ? options.cursor(leaf) : leaf });
 	if (options.finish) await final;
@@ -345,6 +350,45 @@ describe("recovery rule (2): dispatched rows of a dead process", () => {
 		expect(logLines.some((line) => line.includes("recovery_cursor_failed"))).toBe(true);
 	});
 
+	/** A dispatched row of a fresh agy origin whose mirror is gone (`unknown_since`), with a last-answer file. */
+	const agyDeadTurn = (opRef: string, file: string | undefined): string => {
+		const agyOrigin = "discord/dm/200000000000000002";
+		const agyDir = join(dir, "sess-agy");
+		mkdirSync(agyDir, { recursive: true });
+		store.ensureOrigin(agyOrigin, agyDir);
+		store.recordInbound({
+			originKey: agyOrigin,
+			platformMessageId: "a1",
+			textRef: "hello",
+			threadRef: "200000000000000002:a1",
+		});
+		store.markDispatched("a1", { opRef, entryCursor: "e-does-not-exist" });
+		if (file !== undefined) writeFileSync(join(agyDir, AGY_LAST_ANSWER_FILE), file);
+		return agyOrigin;
+	};
+
+	test("unknown_since with a matching agy last-answer file -> the filed answer is delivered", async () => {
+		const agyOrigin = agyDeadTurn("agy-dead-op", JSON.stringify({ opRef: "agy-dead-op", text: "복구된 답" }));
+		const result = await recoverDispatched({ store, driverFactory: factory(), log: log() });
+		expect(result).toEqual({ answered: 1, interrupted: 0, continued: 0 });
+		expect(store.listDeliveries({ originKey: agyOrigin }).map((d) => d.body)).toEqual(["복구된 답"]);
+		expect(store.getInbound("a1")?.state).toBe("answered");
+	});
+
+	test("a last-answer file filed under another op_ref is ignored: the turn is interrupted, the stale text never sent", async () => {
+		const agyOrigin = agyDeadTurn("agy-dead-op", JSON.stringify({ opRef: "agy-older-op", text: "낡은 답" }));
+		const result = await recoverDispatched({ store, driverFactory: factory(), log: log() });
+		expect(result).toEqual({ answered: 0, interrupted: 1, continued: 0 });
+		expect(store.listDeliveries({ originKey: agyOrigin }).map((d) => d.body)).toEqual([INTERRUPTED_NOTICE]);
+	});
+
+	test("a plain-text last-answer file (the print driver's, no op_ref) is ignored", async () => {
+		const agyOrigin = agyDeadTurn("agy-dead-op", "평문 답");
+		const result = await recoverDispatched({ store, driverFactory: factory(), log: log() });
+		expect(result).toEqual({ answered: 0, interrupted: 1, continued: 0 });
+		expect(store.listDeliveries({ originKey: agyOrigin }).map((d) => d.body)).toEqual([INTERRUPTED_NOTICE]);
+	});
+
 	test("empty entry_cursor -> interrupted notice even though an answer exists in the session", async () => {
 		await dispatchedTurn("m1", "hello", { finish: true, cursor: () => null });
 		expect(store.getInbound("m1")?.entryCursor).toBeNull();
@@ -438,6 +482,29 @@ describe("recovery of turns a planned restart cut (restart-cut.json)", () => {
 		expect(await recover()).toEqual({ answered: 0, interrupted: 0, continued: 0 });
 		expect(resumeRows()).toHaveLength(1);
 		expect(bodies()).toEqual([CONTINUE_NOTICE]);
+	});
+
+	test("a cut injected [자동 후속 turn's resume row is autonomous and says so; other cut rows keep the plain prompt", async () => {
+		const followup = await dispatchedTurn("f1", "  [자동 후속] 재시작 후속 확인", { finish: false, injected: true });
+		const plainInjected = await dispatchedTurn("i1", "다음 작업 진행해 줘", { finish: false, injected: true });
+		const owner = await dispatchedTurn("o1", "[자동 후속 흉내] 내가 직접 쓴 글", { finish: false });
+		writeCut([followup, plainInjected, owner].map(({ opRef }) => ({ originKey: ORIGIN, opRef })));
+		expect(await recover()).toEqual({ answered: 0, interrupted: 0, continued: 3 });
+		const row = (id: string) => {
+			const found = store.getInbound(id);
+			if (found === undefined) throw new Error(`missing row ${id}`);
+			return found;
+		};
+		expect(row("cut-f1").textRef).toBe(`[자동 후속] ${CONTINUE_PROMPT}`);
+		expect(isAutonomousRow(ORIGIN, row("cut-f1"))).toBe(true);
+		expect(row("cut-i1").textRef).toBe(CONTINUE_PROMPT);
+		expect(isAutonomousRow(ORIGIN, row("cut-i1"))).toBe(false);
+		expect(row("cut-o1").textRef).toBe(CONTINUE_PROMPT);
+		expect(isAutonomousRow(ORIGIN, row("cut-o1"))).toBe(false);
+
+		expect(await recover()).toEqual({ answered: 0, interrupted: 0, continued: 0 });
+		expect(resumeRows().map((r) => r.platformMessageId)).toEqual(["cut-f1", "cut-i1", "cut-o1"]);
+		expect(row("cut-f1").textRef).toBe(`[자동 후속] ${CONTINUE_PROMPT}`);
 	});
 
 	test("a turn not in the record, a monitor origin, a turn of a resume row and a stale record keep the interrupted notice", async () => {

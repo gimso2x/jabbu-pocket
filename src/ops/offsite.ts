@@ -1,16 +1,10 @@
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import { isOffsiteDir, OFFSITE_SSH } from "../config";
 import { dispatchEnv, type ProcessRunner, type RunProcessResult, realProcessRunner } from "../dispatch/omp";
-import { PRIVATE_DURABLE, writeFileAtomic } from "./atomic-write";
-import {
-	BACKUP_FILE_PATTERN,
-	BUNDLE_FILE_PATTERN,
-	DEFAULT_KEEP,
-	readStamp,
-	retentionDoomed,
-	sha256File,
-} from "./backup";
+import { BACKUP_FILE_PATTERN, DEFAULT_KEEP, readStamp, sha256File } from "./backup";
+import { pruneRemoteRetention } from "./offsite-retention";
 
 /** Success stamp next to `last-backup.ok`: `ts=… file=… sha256=… bundle=… bundle_sha256=… ssh=… dir=…`. */
 export const OFFSITE_STAMP_FILE = "offsite.ok";
@@ -67,6 +61,8 @@ export interface OffsiteResult {
 	files: OffsiteFileResult[];
 	/** Remote file names removed by the retention pass. */
 	removed: string[];
+	/** The remote retention pass did not run or finish: why (absent when it ran cleanly). */
+	retentionWarning?: string;
 	stamp: string;
 }
 
@@ -106,13 +102,12 @@ export async function runOffsite(options: OffsiteOptions): Promise<OffsiteResult
 	const dbName = newest(localNames, BACKUP_FILE_PATTERN);
 	if (dbName === undefined) throw new OffsiteError("no_local_backup", `no jabbu-*.db in ${backupsDir}`);
 	const stamp = readStamp(backupsDir);
-	// The bundle must come from the same backup run as the db: a db newer than the stamp ships alone.
-	const bundleName =
-		stamp === undefined
-			? newest(localNames, BUNDLE_FILE_PATTERN)
-			: stamp.file === dbName && stamp.bundle !== undefined && localNames.includes(stamp.bundle)
-				? stamp.bundle
-				: undefined;
+	// The bundle is the db's own generation: the same timestamp in its name, when that file is here. The stamp is
+	// only a cross-check for the hashes, never the source of the pairing — a stamp naming another run's db, or a
+	// missing stamp, must not pair this db with a stale bundle or drop its own.
+	const dbTs = /^jabbu-(\d{8}-\d{6})\.db$/.exec(dbName)?.[1];
+	const ownBundle = dbTs === undefined ? undefined : `jabbu-bundle-${dbTs}.tar.gz`;
+	const bundleName = ownBundle !== undefined && localNames.includes(ownBundle) ? ownBundle : undefined;
 
 	const items = [{ name: dbName, sha256: stamp?.file === dbName ? stamp.sha256 : undefined }];
 	if (bundleName !== undefined) {
@@ -130,11 +125,11 @@ export async function runOffsite(options: OffsiteOptions): Promise<OffsiteResult
 	const remote = (command: string, timeoutMs = STEP_TIMEOUT_MS) =>
 		run(["ssh", ...SSH_OPTIONS, "--", target.ssh, command], { env, timeoutMs });
 	const fail = (code: OffsiteErrorCode, what: string, result: RunProcessResult) =>
-		new OffsiteError(
-			code,
-			// ssh/scp write their own connection errors to stderr; stdout carries only the remote command's output.
-			`${what} ${result.timedOut ? "timed out" : `exit=${result.code}`} ${(result.stderr?.trim() || result.stdout.trim()).slice(0, 200)}`.trim(),
-		);
+		new OffsiteError(code, describeResult(result, what));
+	/** One line for a failed remote step: what, timed-out or exit code, and the remote's own words. */
+	const describeResult = (result: RunProcessResult, what: string): string =>
+		// ssh/scp write their own connection errors to stderr; stdout carries only the remote command's output.
+		`${what} ${result.timedOut ? "timed out" : `exit=${result.code}`} ${(result.stderr?.trim() || result.stdout.trim()).slice(0, 200)}`.trim();
 	/** sha256 of a remote file; `undefined` when it does not exist. */
 	const remoteSha = async (path: string): Promise<string | undefined> => {
 		const result = await remote(`sha256sum -- ${path}`);
@@ -184,17 +179,13 @@ export async function runOffsite(options: OffsiteOptions): Promise<OffsiteResult
 
 	// Retention: only strict daily names, `keep` days per kind (all of the uploaded files' day, the latest of each
 	// other day), never the files this run just verified - the same rule as the local prune.
-	const removed: string[] = [];
-	const listing = await remote(`ls -1 -- ${dir}`);
-	if (listing.code === 0) {
-		const names = listing.stdout.split("\n").map((line) => line.trim());
-		const guarded = files.map((file) => file.name);
-		const doomed = [BACKUP_FILE_PATTERN, BUNDLE_FILE_PATTERN].flatMap((kind) =>
-			retentionDoomed(names, keep, guarded, kind),
-		);
-		if (doomed.length > 0 && (await remote(`rm -f -- ${doomed.map((name) => `${dir}/${name}`).join(" ")}`)).code === 0)
-			removed.push(...doomed);
-	}
+	const { removed, retentionWarning } = await pruneRemoteRetention({
+		remote,
+		dir,
+		keep,
+		guarded: files.map((file) => file.name),
+		describe: describeResult,
+	});
 
 	const [db, bundle] = results;
 	// The stamp dates the content the remote holds, not the copy run: a no-op re-check (`present`) must not refresh `offsite_age` while the offsite copy goes stale.
@@ -214,5 +205,5 @@ export async function runOffsite(options: OffsiteOptions): Promise<OffsiteResult
 	} catch (error) {
 		throw new OffsiteError("stamp_failed", error instanceof Error ? error.message : String(error));
 	}
-	return { files: results, removed, stamp: stampPath };
+	return { files: results, removed, retentionWarning, stamp: stampPath };
 }

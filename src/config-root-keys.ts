@@ -26,6 +26,8 @@ export const ROOT_KEYS = new Set([
 	"peerSilenceAlert",
 	"hostSessionCeiling",
 	"costCap",
+	"turnTimeouts",
+	"providerConcurrency",
 	"quotaGate",
 	"morningBrief",
 	"council",

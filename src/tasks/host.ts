@@ -1,14 +1,7 @@
-import { constants, existsSync, realpathSync } from "node:fs";
-import { mkdir, open, writeFile } from "node:fs/promises";
+import { existsSync, statSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
-import {
-	DEFAULT_STDOUT_CAP,
-	dispatchEnv,
-	isSshErrorText,
-	type ProcessRunner,
-	realProcessRunner,
-	remoteShellQuote,
-} from "../dispatch/omp";
+import { dispatchEnv, isSshErrorText, type ProcessRunner, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
 import { redactThenClip } from "../redact";
 import { createBasedWorktree } from "./base-ref";
 import { assertBranchSafe } from "./branch";
@@ -16,7 +9,8 @@ import type { CommitCheck } from "./checker";
 import { TASK_PATH_PATTERN, taskDocsCommitTitle } from "./docs";
 import { isFullTestArgv } from "./full-test";
 import { hiddenOnHost } from "./host-hidden";
-import { parseRemoteRead, remoteReadArgv, remoteWriteArgv, remoteWriteError } from "./remote-file-io";
+import { readRegularFile } from "./read-regular-file";
+import { parseRemoteRead, remoteReadArgv, remoteWriteArgv, remoteWriteError, statRemote } from "./remote-file-io";
 
 export type HostResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -46,6 +40,8 @@ export interface TaskHostOps {
 	writeFile(path: string, content: string): Promise<HostResult<null>>;
 	/** `value: undefined` = the file does not exist; an unreachable host, or a file that exists but cannot be read, is a failure, never "missing". */
 	readFile(path: string): Promise<HostResult<string | undefined>>;
+	/** `(size, mtimeMs)` of each path in one host round-trip (`undefined` = absent); a host failure is `ok: false`. Absent on readers that cannot stat — their callers read instead. */
+	statFiles?(paths: readonly string[]): Promise<HostResult<readonly ({ size: number; mtimeMs: number } | undefined)[]>>;
 	/**
 	 * `readFile` as the file's bytes (a `sha256` file check hashes them); over ssh they travel as base64. On the local host only
 	 * a regular file is read (a symlink, FIFO or device is a failure, never a wait) and `within` keeps the read inside
@@ -136,46 +132,16 @@ function assertSha(sha: string): void {
 	if (!FULL_HASH.test(sha)) throw new Error(`unsafe base sha: ${sha}`);
 }
 
-/**
- * A regular file's bytes, read without blocking or following the last path component (`O_NONBLOCK` + `fstat` refuse a
- * FIFO or device, `O_NOFOLLOW` a symlink). With `within`, the file's directory must resolve inside it.
- * `undefined` = the path does not exist. Files past 64 KiB are refused, as the SSH read path refuses them.
- */
-export async function readRegularFile(path: string, within?: string): Promise<Buffer | undefined> {
-	if (within !== undefined) {
-		let real: string, root: string;
-		try {
-			real = realpathSync(dirname(path));
-			root = realpathSync(within);
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-			throw error;
-		}
-		if (real !== root && !real.startsWith(`${root}${sep}`)) throw new Error(`${path} is outside ${within}`);
-	}
-	let handle: Awaited<ReturnType<typeof open>>;
-	try {
-		handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
-	} catch (error) {
-		const code = (error as NodeJS.ErrnoException).code;
-		if (code === "ENOENT") return undefined;
-		if (code === "ELOOP") throw new Error(`${path} is a symbolic link, not a regular file`);
-		throw error;
-	}
-	try {
-		const stat = await handle.stat();
-		if (!stat.isFile()) throw new Error(`${path} is not a regular file`);
-		if (stat.size > DEFAULT_STDOUT_CAP) throw new Error(`${path} is too large to read`);
-		return await handle.readFile();
-	} finally {
-		await handle.close();
-	}
-}
-
 const fail = (error: unknown): { ok: false; error: string } => ({
 	ok: false,
 	error: error instanceof Error ? error.message : String(error),
 });
+
+/** `(size, mtimeMs)` of a regular local file; `undefined` when absent or not a file (a stat failure throws). */
+const statOrUndefined = (path: string): { size: number; mtimeMs: number } | undefined => {
+	const stat = statSync(path, { throwIfNoEntry: false });
+	return stat?.isFile() ? { size: stat.size, mtimeMs: stat.mtimeMs } : undefined;
+};
 
 export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & TaskResumeOps {
 	const run = options.run ?? realProcessRunner;
@@ -263,6 +229,12 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 				return readRegularFile(path).then((bytes) => ({ ok: true as const, value: bytes?.toString("utf8") }), fail);
 			const read = await remoteRead(sshTarget, path);
 			return read.ok ? { ok: true, value: read.value?.toString("utf8") } : read;
+		},
+
+		async statFiles(paths) {
+			assertPath(...paths);
+			if (sshTarget === undefined) return { ok: true, value: paths.map(statOrUndefined) };
+			return statRemote(run, (remote) => sshCommand(sshTarget, remote), paths, IO_TIMEOUT_MS);
 		},
 
 		async readBytes(path, within) {

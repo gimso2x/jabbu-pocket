@@ -9,9 +9,14 @@ import { createLogger } from "../src/log";
 import { OmpDriverError } from "../src/omp/driver";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import { injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
 
 const ORIGIN = "discord/dm/200000000000000001";
+
+/** The driver call of a new turn / a steer: the request under the Discord target line. */
+const promptCall = (text: string): string => `prompt:${injectTargetLine(ORIGIN, text)}\n\n[현재 요청]\n${text}`;
+const steerCall = (text: string): string => `steer:${injectTargetLine(ORIGIN, text)}\n\n[현재 요청]\n${text}`;
 
 class FakeClock {
 	t = 1_000_000;
@@ -175,6 +180,32 @@ describe("OriginMailbox refusal fallback restore", () => {
 		return { platformMessageId: id, originKey: ORIGIN, ownerVerified: true, text, threadRef: id };
 	}
 
+	async function firstTurn(router: OriginRouter): Promise<FallbackTestDriver> {
+		await router.route(msg("turn 1"));
+		const driver = drivers[0];
+		if (!driver) throw new Error("missing driver");
+		return driver;
+	}
+
+	function settle(router: OriginRouter, driver: FallbackTestDriver): Promise<void> {
+		return untilFinal(router, ORIGIN, driver, () => driver.release());
+	}
+
+	function fallbackEvent(
+		driver: FallbackTestDriver,
+		reason: string,
+		over: { from?: string; to?: string; role?: string } = {},
+	): void {
+		driver.emitTestEvent({
+			type: "retry_fallback_applied",
+			from: "anthropic/claude-opus-5-5:medium",
+			to: "glm/glm-5.4:high",
+			role: "default",
+			reason,
+			...over,
+		});
+	}
+
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "jabbu-fallback-"));
 		store = openBotStore(join(dir, "jabbu.db"), clock, "Asia/Seoul");
@@ -196,31 +227,25 @@ describe("OriginMailbox refusal fallback restore", () => {
 	test("restores pre-refusal model and thinking before next turn only once", async () => {
 		const router = makeRouter();
 		try {
-			await router.route(msg("turn 1"));
-			const driver = drivers[0];
-			if (!driver) throw new Error("missing driver");
-			driver.emitTestEvent({
-				type: "retry_fallback_applied",
-				from: "anthropic/claude-opus-5-5:medium",
-				to: "glm/glm-5.4:high",
+			const driver = await firstTurn(router);
+			fallbackEvent(driver, "Request failed: Refusal (cyber): Cyber safeguards flagged this message.", {
 				role: "anthropic/claude-opus-5-5",
-				reason: "Request failed: Refusal (cyber): Cyber safeguards flagged this message.",
 			});
-			await untilFinal(router, ORIGIN, driver, () => driver.release());
+			await settle(router, driver);
 
 			await router.route(msg("turn 2"));
-			await untilFinal(router, ORIGIN, driver, () => driver.release());
+			await settle(router, driver);
 
 			await router.route(msg("turn 3"));
-			await untilFinal(router, ORIGIN, driver, () => driver.release());
+			await settle(router, driver);
 
 			expect(driver.calls).toEqual([
 				"openSession",
-				"prompt:turn 1",
+				promptCall("turn 1"),
 				"setModel:anthropic/claude-opus-5-5",
 				"setThinking:medium",
-				"prompt:turn 2",
-				"prompt:turn 3",
+				promptCall("turn 2"),
+				promptCall("turn 3"),
 			]);
 			expect(
 				lines.some(
@@ -239,47 +264,38 @@ describe("OriginMailbox refusal fallback restore", () => {
 		defaultThinking = "high";
 		const router = makeRouter();
 		try {
-			await router.route(msg("turn 1"));
-			const driver = drivers[0];
-			if (!driver) throw new Error("missing driver");
-			driver.emitTestEvent({
-				type: "retry_fallback_applied",
+			const driver = await firstTurn(router);
+			fallbackEvent(driver, "Request failed: Refusal (no details provided)", {
 				from: "anthropic/claude-opus-5-5",
 				to: "glm/glm-5.4",
-				role: "default",
-				reason: "Request failed: Refusal (no details provided)",
 			});
-			await untilFinal(router, ORIGIN, driver, () => driver.release());
+			await settle(router, driver);
 
 			await router.route(msg("turn 2"));
-			await untilFinal(router, ORIGIN, driver, () => driver.release());
+			await settle(router, driver);
 
 			// Second refusal followed by explicit !thinking low between turns: explicit thinking must win.
 			await router.route(msg("turn 3"));
-			driver.emitTestEvent({
-				type: "retry_fallback_applied",
+			fallbackEvent(driver, "Request failed: Content flagged by safety filters", {
 				from: "anthropic/claude-opus-5-5:high",
-				to: "glm/glm-5.4:high",
-				role: "default",
-				reason: "Request failed: Content flagged by safety filters",
 			});
-			await untilFinal(router, ORIGIN, driver, () => driver.release());
+			await settle(router, driver);
 
 			await router.route(msg("!thinking low"));
 			await router.route(msg("turn 4"));
-			await untilFinal(router, ORIGIN, driver, () => driver.release());
+			await settle(router, driver);
 
 			expect(driver.calls).toEqual([
 				"openSession",
-				"prompt:turn 1",
+				promptCall("turn 1"),
 				"setModel:anthropic/claude-opus-5-5",
 				"setThinking:high",
-				"prompt:turn 2",
-				"prompt:turn 3",
+				promptCall("turn 2"),
+				promptCall("turn 3"),
 				"setThinking:low",
 				"setModel:anthropic/claude-opus-5-5",
 				"setThinking:low",
-				"prompt:turn 4",
+				promptCall("turn 4"),
 			]);
 		} finally {
 			await router.close();
@@ -289,34 +305,23 @@ describe("OriginMailbox refusal fallback restore", () => {
 	test("multi-hop refusal keeps original model from first hop", async () => {
 		const router = makeRouter();
 		try {
-			await router.route(msg("turn 1"));
-			const driver = drivers[0];
-			if (!driver) throw new Error("missing driver");
-			driver.emitTestEvent({
-				type: "retry_fallback_applied",
-				from: "anthropic/claude-opus-5-5:medium",
-				to: "glm/glm-5.4:high",
-				role: "default",
-				reason: "Request failed: Refusal (cyber)",
-			});
-			driver.emitTestEvent({
-				type: "retry_fallback_applied",
+			const driver = await firstTurn(router);
+			fallbackEvent(driver, "Request failed: Refusal (cyber)");
+			fallbackEvent(driver, "Request failed: Refusal (cyber)", {
 				from: "glm/glm-5.4:high",
 				to: "hyeon/deepseek-v4.1-flash",
-				role: "default",
-				reason: "Request failed: Refusal (cyber)",
 			});
-			await untilFinal(router, ORIGIN, driver, () => driver.release());
+			await settle(router, driver);
 
 			await router.route(msg("turn 2"));
-			await untilFinal(router, ORIGIN, driver, () => driver.release());
+			await settle(router, driver);
 
 			expect(driver.calls).toEqual([
 				"openSession",
-				"prompt:turn 1",
+				promptCall("turn 1"),
 				"setModel:anthropic/claude-opus-5-5",
 				"setThinking:medium",
-				"prompt:turn 2",
+				promptCall("turn 2"),
 			]);
 		} finally {
 			await router.close();
@@ -326,61 +331,26 @@ describe("OriginMailbox refusal fallback restore", () => {
 	test("does not restore on non-refusal fallbacks or non-session roles", async () => {
 		const router = makeRouter();
 		try {
-			await router.route(msg("turn 1"));
-			const driver = drivers[0];
-			if (!driver) throw new Error("missing driver");
-			for (const event of [
-				{
-					type: "retry_fallback_applied",
-					from: "anthropic/claude-opus-5-5:medium",
-					to: "glm/glm-5.4:high",
-					role: "default",
-					reason: "Request failed: 429 rate_limit_error",
-				},
-				{
-					type: "retry_fallback_applied",
-					from: "anthropic/claude-opus-5-5:medium",
-					to: "glm/glm-5.4:high",
-					role: "default",
-					reason: "Request failed: 529 overloaded_error",
-				},
-				{
-					type: "retry_fallback_applied",
-					from: "anthropic/claude-opus-5-5:medium",
-					to: "glm/glm-5.4:high",
-					role: "default",
-					reason: "Request failed: 503 Service Unavailable",
-				},
-				{
-					type: "retry_fallback_applied",
-					from: "anthropic/claude-opus-5-5:medium",
-					to: "glm/glm-5.4:high",
-					role: "default",
-					reason: "Request failed: 402 Payment Required",
-				},
-				{
-					type: "retry_fallback_applied",
-					from: "anthropic/claude-opus-5-5:high",
-					to: "glm/glm-5.4:high",
-					role: "advisor",
-					reason: "Advisor request failed: Refusal (cyber)",
-				},
-				{
-					type: "retry_fallback_applied",
-					from: "fireworks/kimi",
-					to: "fireworks/kimi-std",
-					role: "fireworks-fast",
-					reason: "Request failed: Refusal",
-				},
-			]) {
-				driver.emitTestEvent(event);
-			}
-			await untilFinal(router, ORIGIN, driver, () => driver.release());
+			const driver = await firstTurn(router);
+			fallbackEvent(driver, "Request failed: 429 rate_limit_error");
+			fallbackEvent(driver, "Request failed: 529 overloaded_error");
+			fallbackEvent(driver, "Request failed: 503 Service Unavailable");
+			fallbackEvent(driver, "Request failed: 402 Payment Required");
+			fallbackEvent(driver, "Advisor request failed: Refusal (cyber)", {
+				from: "anthropic/claude-opus-5-5:high",
+				role: "advisor",
+			});
+			fallbackEvent(driver, "Request failed: Refusal", {
+				from: "fireworks/kimi",
+				to: "fireworks/kimi-std",
+				role: "fireworks-fast",
+			});
+			await settle(router, driver);
 
 			await router.route(msg("turn 2"));
-			await untilFinal(router, ORIGIN, driver, () => driver.release());
+			await settle(router, driver);
 
-			expect(driver.calls).toEqual(["openSession", "prompt:turn 1", "prompt:turn 2"]);
+			expect(driver.calls).toEqual(["openSession", promptCall("turn 1"), promptCall("turn 2")]);
 		} finally {
 			await router.close();
 		}
@@ -389,27 +359,19 @@ describe("OriginMailbox refusal fallback restore", () => {
 	test("explicit !model between turns cancels pending refusal restore", async () => {
 		const router = makeRouter();
 		try {
-			await router.route(msg("turn 1"));
-			const driver = drivers[0];
-			if (!driver) throw new Error("missing driver");
-			driver.emitTestEvent({
-				type: "retry_fallback_applied",
-				from: "anthropic/claude-opus-5-5:medium",
-				to: "glm/glm-5.4:high",
-				role: "default",
-				reason: "Request failed: Refusal (cyber)",
-			});
-			await untilFinal(router, ORIGIN, driver, () => driver.release());
+			const driver = await firstTurn(router);
+			fallbackEvent(driver, "Request failed: Refusal (cyber)");
+			await settle(router, driver);
 
 			await router.route(msg("!model hyeon/deepseek-v4.1-flash"));
 			await router.route(msg("turn 2"));
-			await untilFinal(router, ORIGIN, driver, () => driver.release());
+			await settle(router, driver);
 
 			expect(driver.calls).toEqual([
 				"openSession",
-				"prompt:turn 1",
+				promptCall("turn 1"),
 				"setModel:hyeon/deepseek-v4.1-flash",
-				"prompt:turn 2",
+				promptCall("turn 2"),
 			]);
 		} finally {
 			await router.close();
@@ -421,34 +383,26 @@ describe("OriginMailbox refusal fallback restore", () => {
 		failSetThinkings = 1;
 		const router = makeRouter();
 		try {
-			await router.route(msg("turn 1"));
-			const driver = drivers[0];
-			if (!driver) throw new Error("missing driver");
-			driver.emitTestEvent({
-				type: "retry_fallback_applied",
-				from: "anthropic/claude-opus-5-5:medium",
-				to: "glm/glm-5.4:high",
-				role: "default",
-				reason: "Request failed: Refusal (cyber)",
-			});
-			await untilFinal(router, ORIGIN, driver, () => driver.release());
+			const driver = await firstTurn(router);
+			fallbackEvent(driver, "Request failed: Refusal (cyber)");
+			await settle(router, driver);
 
 			// Turn 2: setModel fails, turn still proceeds, pending stays armed.
 			await router.route(msg("turn 2"));
-			await untilFinal(router, ORIGIN, driver, () => driver.release());
+			await settle(router, driver);
 
 			// Turn 3: setModel succeeds, setThinking fails once (warns), turn proceeds.
 			await router.route(msg("turn 3"));
-			await untilFinal(router, ORIGIN, driver, () => driver.release());
+			await settle(router, driver);
 
 			expect(driver.calls).toEqual([
 				"openSession",
-				"prompt:turn 1",
+				promptCall("turn 1"),
 				"setModel-failed:anthropic/claude-opus-5-5",
-				"prompt:turn 2",
+				promptCall("turn 2"),
 				"setModel:anthropic/claude-opus-5-5",
 				"setThinking-failed:medium",
-				"prompt:turn 3",
+				promptCall("turn 3"),
 			]);
 			expect(lines.some((line) => line.includes("event=refusal_fallback_restore_failed"))).toBe(true);
 			expect(lines.some((line) => line.includes("event=refusal_fallback_thinking_failed"))).toBe(true);
@@ -461,30 +415,22 @@ describe("OriginMailbox refusal fallback restore", () => {
 	test("steering a running turn after refusal fallback does not restore mid-turn", async () => {
 		const router = makeRouter();
 		try {
-			await router.route(msg("turn 1"));
-			const driver = drivers[0];
-			if (!driver) throw new Error("missing driver");
-			driver.emitTestEvent({
-				type: "retry_fallback_applied",
-				from: "anthropic/claude-opus-5-5:medium",
-				to: "glm/glm-5.4:high",
-				role: "default",
-				reason: "Request failed: Refusal (cyber)",
-			});
+			const driver = await firstTurn(router);
+			fallbackEvent(driver, "Request failed: Refusal (cyber)");
 			await router.route(msg("steer 1"));
-			expect(driver.calls).toEqual(["openSession", "prompt:turn 1", "steer:steer 1"]);
+			expect(driver.calls).toEqual(["openSession", promptCall("turn 1"), steerCall("steer 1")]);
 
-			await untilFinal(router, ORIGIN, driver, () => driver.release());
+			await settle(router, driver);
 			await router.route(msg("turn 2"));
-			await untilFinal(router, ORIGIN, driver, () => driver.release());
+			await settle(router, driver);
 
 			expect(driver.calls).toEqual([
 				"openSession",
-				"prompt:turn 1",
-				"steer:steer 1",
+				promptCall("turn 1"),
+				steerCall("steer 1"),
 				"setModel:anthropic/claude-opus-5-5",
 				"setThinking:medium",
-				"prompt:turn 2",
+				promptCall("turn 2"),
 			]);
 		} finally {
 			await router.close();
@@ -499,27 +445,19 @@ describe("OriginMailbox refusal fallback restore", () => {
 		};
 		const router = makeRouter();
 		try {
-			await router.route(msg("turn 1"));
-			const driver = drivers[0];
-			if (!driver) throw new Error("missing driver");
-			driver.emitTestEvent({
-				type: "retry_fallback_applied",
-				from: "openrouter/qwen/qwen3:free@deepinfra:auto",
-				to: "glm/glm-5.4:high",
-				role: "default",
-				reason: "Request failed: Refusal (cyber)",
-			});
-			await untilFinal(router, ORIGIN, driver, () => driver.release());
+			const driver = await firstTurn(router);
+			fallbackEvent(driver, "Request failed: Refusal (cyber)", { from: "openrouter/qwen/qwen3:free@deepinfra:auto" });
+			await settle(router, driver);
 
 			await router.route(msg("turn 2"));
-			await untilFinal(router, ORIGIN, driver, () => driver.release());
+			await settle(router, driver);
 
 			expect(driver.calls).toEqual([
 				"openSession",
-				"prompt:turn 1",
+				promptCall("turn 1"),
 				"setModel:openrouter/qwen/qwen3:free@deepinfra",
 				"setThinking:auto",
-				"prompt:turn 2",
+				promptCall("turn 2"),
 			]);
 		} finally {
 			await router.close();

@@ -10,6 +10,7 @@ import { createLogger } from "../src/log";
 import type { OmpFinal } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import { injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
 
 /**
@@ -75,7 +76,11 @@ async function finishedUnseen(originKey: string, threadRef: string, id: string, 
 	await router.route({ platformMessageId: id, originKey, ownerVerified: true, text, threadRef });
 	const driver = drivers.get(originKey);
 	if (driver === undefined) throw new Error(`no driver for ${originKey}`);
-	const prompt = driver.calls.find((call) => call.startsWith("prompt:"))?.slice("prompt:".length) ?? "";
+	const composed = driver.calls.find((call) => call.startsWith("prompt:"))?.slice("prompt:".length) ?? "";
+	// The Discord target line leads; the block under test follows it.
+	const targetHead = `${injectTargetLine(originKey, text)}\n\n`;
+	expect(composed.startsWith(targetHead)).toBe(true);
+	const prompt = composed.slice(targetHead.length);
 	const finished = driver.finished();
 	driver.release();
 	await finished;

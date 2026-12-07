@@ -9,7 +9,8 @@ import { renderDashboardMain } from "../src/dashboard/main-view";
 import { readMonitorDetail } from "../src/dashboard/monitor-detail";
 import { resolvePeers } from "../src/dashboard/peers";
 import { startDashboardServer } from "../src/dashboard/server";
-import { buildSnapshot, type DashboardSnapshot, type MonitorInfo, type SnapshotDeps } from "../src/dashboard/snapshot";
+import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
+import type { MonitorInfo } from "../src/dashboard/snapshot-monitors";
 import { openStore } from "../src/store/db";
 import { localIso } from "../src/time";
 
@@ -857,7 +858,7 @@ describe("dashboard peer monitors", () => {
 		expect(textOf(list)).toContain("bot-b 모니터를 읽지 못함(config.json이 없음)");
 		expect(renderItemDetail(snapshot, "monitors", "same")).toContain("이 모니터의 대화 보기");
 		expect(renderItemDetail(snapshot, "monitors", "bot-b:same")).not.toContain("이 모니터의 대화 보기");
-		expect(renderDashboardMain(snapshot, undefined, NOW, { view: "system" })).toContain("(+피어 1)");
+		expect(renderDashboardMain(snapshot, undefined, NOW, { view: "system" })).toContain("(+다른 봇 1)");
 	});
 
 	test("the server answers 404 for an unknown install", async () => {

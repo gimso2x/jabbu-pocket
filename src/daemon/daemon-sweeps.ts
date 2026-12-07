@@ -1,5 +1,5 @@
 import { isAutonomousRow } from "../core/mailbox";
-import { collectGates, type GateState, gateOptionsFromConfig, LEDGER_GATE_NAMES } from "../ops/gates";
+import { collectGates, type Gate, type GateState, gateOptionsFromConfig, LEDGER_GATE_NAMES } from "../ops/gates";
 import { HeartbeatObserver, JumpGuardedClock } from "../ops/heartbeat-clock";
 import { redact } from "../redact";
 import type { InboundRow } from "../store/db-rows";
@@ -27,6 +27,7 @@ export class GateSweep {
 	/** Gates whose recovery the owner was already told for the current open period (one recovery per alerted open). */
 	readonly #closeTold = new Set<string>();
 	readonly #heartbeatObserver = new HeartbeatObserver();
+	readonly #jumpGuarded = new JumpGuardedClock();
 	#lastGateSweepMono = Number.NEGATIVE_INFINITY;
 
 	constructor(ctx: DaemonContext) {
@@ -34,30 +35,32 @@ export class GateSweep {
 	}
 
 	/**
-	 * Self-diagnosis loop: runs `collectGates` every `gateSweepMs`, alerts once per 24h on open gates, and posts
-	 * recovery notices (window gates close silently; `GATE_RESOLVE_CLOSED_SWEEPS` closed sweeps resolve incidents).
+	 * Self-diagnosis loop: runs `collectGates` every `gateSweepMs`, alerts once per 24h on open gates, and posts recovery notices (window gates close silently; `GATE_RESOLVE_CLOSED_SWEEPS` closed sweeps resolve incidents). Returns the gates it judged, so `status` serves that judgement (`undefined` when throttled or skipped).
 	 */
-	async sweep(): Promise<void> {
+	async sweep(): Promise<Gate[] | undefined> {
 		const interval = this.#ctx.options.gateSweepMs ?? DEFAULT_GATE_SWEEP_MS;
 		const store = this.#ctx.store;
 		if (interval <= 0 || store === undefined) return;
-		const owner = ownerTarget(this.#ctx, "gate_sweep");
-		if (owner === undefined) return;
 		const now = this.#ctx.clock.now();
 		// Monotonic throttle + stamp: wall time as mono let a backward jump hide a dead sweep (r48 F1) and pause evaluation (r48 F2).
+		// The throttle runs before the owner lookup, whose unroutable warn would otherwise flood the log every 15 s.
 		const mono = this.#ctx.options.monoNow?.() ?? performance.now();
 		if (mono - this.#lastGateSweepMono < interval) return;
 		this.#lastGateSweepMono = mono;
+		const owner = ownerTarget(this.#ctx, "gate_sweep");
+		if (owner === undefined) return;
 		const unevaluated = new Set(this.#gateStates.keys());
-		for (const gate of collectGates({
+		const gates = collectGates({
 			homeDir: this.#ctx.options.config.homeDir,
 			now,
+			windowNow: this.#jumpGuarded.guard(now, this.#ctx.clock, { monoNow: () => mono }).effective,
 			...gateOptionsFromConfig(this.#ctx.options.config),
 			heartbeatObserver: this.#heartbeatObserver,
 			monoNow: mono,
 			...(this.#ctx.options.hostLoad === undefined ? {} : { hostLoad: this.#ctx.options.hostLoad }),
 			...(this.#ctx.options.statfs === undefined ? {} : { statfs: this.#ctx.options.statfs }),
-		})) {
+		});
+		for (const gate of gates) {
 			for (const n of gate.name === "ledger_unreadable" ? LEDGER_GATE_NAMES : [gate.name]) unevaluated.delete(n);
 			// Nothing to judge (stamp or ledger missing): keep the previous state untouched so a deleted stamp never reads as recovery.
 			if (gate.state === "unknown") continue;
@@ -109,6 +112,7 @@ export class GateSweep {
 			this.#gateStates.delete(name);
 			this.#closeTold.delete(name);
 		}
+		return gates;
 	}
 }
 
@@ -164,12 +168,8 @@ export class PendingDispatchSweep {
 		for (const originKey of new Set(stale.map((row) => row.originKey))) {
 			if (router.mailbox(originKey).state.busy) continue;
 			// A paused lane or [TASK] (or one blocked on the owner or quota recovery) holds its rows on purpose.
-			if (
-				store.getLaneByOrigin(originKey)?.status === "paused" ||
-				taskHeld(store.tasks, originKey, true) ||
-				this.#ctx.isQuotaHeld?.(originKey) === true
-			)
-				continue;
+			const lanePaused = store.getLaneByOrigin(originKey)?.status === "paused";
+			if (lanePaused || taskHeld(store.tasks, originKey, true) || this.#ctx.isQuotaHeld?.(originKey) === true) continue;
 			const previous = this.#pendingRetries.get(originKey);
 			if (previous !== undefined && mono - previous.at < interval) continue;
 			const rows = stale.filter((row) => row.originKey === originKey);

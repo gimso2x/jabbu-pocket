@@ -58,4 +58,62 @@ describe("peerThreadContextBlock with snowflakes", () => {
 		// The time shown is the message's own `at`, not the id read as epoch seconds.
 		expect(block).toContain(new Date(1_700_000_002_000).toISOString());
 	});
+
+	test("a long thread keeps the root: the 30-message cap cuts the oldest after the root, not the root", () => {
+		const x = 1300000000000000000n;
+		const messages: ThreadMessage[] = [
+			{ ts: "1299999999999990000", text: "ROOT-QUESTION", user: OWNER, at: 1_700_000_000_000 },
+			...Array.from({ length: 39 }, (_, i) => ({
+				ts: String(x + BigInt(i)),
+				text: `peer-${i}`,
+				user: PEER,
+				botId: PEER,
+				at: 1_700_000_001_000 + i * 1000,
+			})),
+			{ ts: String(x + 39n), text: "current request", user: PEER, botId: PEER, at: 1_700_000_040_000 },
+		];
+		const block = peerThreadContextBlock(
+			messages,
+			SELF,
+			String(x + 39n),
+			`${CONV}:1299999999999990000`,
+			"0123456789abcdef",
+		);
+		expect(block).not.toBeNull();
+		expect(block).toContain("ROOT-QUESTION");
+		expect(block).toContain("peer-38");
+		expect(block).toContain("peer-10");
+		expect(block).not.toContain("peer-0");
+		expect(block).not.toContain("peer-9");
+		expect(block).not.toContain("current request");
+		expect(block?.match(/peer-\d+/g)).toHaveLength(29); // root + the newest 29 after it
+	});
+
+	test("a thread over 16KB keeps the root: the byte trim cuts the oldest after the root first", () => {
+		const x = 1300000000000000000n;
+		const messages: ThreadMessage[] = [
+			{ ts: "1299999999999990000", text: "ROOT-QUESTION", user: OWNER, at: 1_700_000_000_000 },
+			...[0, 1, 2, 3, 4].map((i) => ({
+				ts: String(x + BigInt(i)),
+				text: `peer-${i}-${"x".repeat(3990)}`,
+				user: PEER,
+				botId: PEER,
+				at: 1_700_000_001_000 + i * 1000,
+			})),
+			{ ts: String(x + 5n), text: "current request", user: PEER, botId: PEER, at: 1_700_000_006_000 },
+		];
+		const block = peerThreadContextBlock(
+			messages,
+			SELF,
+			String(x + 5n),
+			`${CONV}:1299999999999990000`,
+			"0123456789abcdef",
+		);
+		expect(block).not.toBeNull();
+		expect(block).toContain("ROOT-QUESTION");
+		expect(block).toContain("peer-4-");
+		expect(block).toContain("peer-1-");
+		expect(block).not.toContain("peer-0-");
+		expect(block).not.toContain("current request");
+	});
 });

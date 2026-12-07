@@ -16,6 +16,7 @@ import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../s
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
 import { isRoot } from "./helpers/privileges";
+import { echoBody } from "./helpers/turn-prompt";
 
 let dir: string;
 beforeEach(() => {
@@ -215,7 +216,7 @@ describe("mailbox turns", () => {
 		await (drivers[0] as SessionFakeDriver).firstFinal.promise;
 		await router.mailbox(ORIGIN).sweepIdle();
 		expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");
-		expect(bodies(row.threadRef)).toBe("ECHO 깊은 인자");
+		expect(bodies(row.threadRef)).toBe(echoBody(ORIGIN, "깊은 인자"));
 	});
 });
 

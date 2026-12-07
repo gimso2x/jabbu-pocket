@@ -7,7 +7,15 @@ import { holderAlive } from "../daemon/lock";
 import type { Gate, GateState, GatesOptions } from "../ops/gates";
 import { HeartbeatObserver, judgeSweepHeartbeat } from "../ops/heartbeat-clock";
 import { redact } from "../redact";
+import {
+	type HostSessionInstallCount,
+	type HostSessionsInfo,
+	type InstallHome,
+	ompRpcSessionsByHome,
+	type ProcCmdlineReader,
+} from "../turn/host-sessions";
 import type { PeerInstall } from "./peers";
+import type { Section } from "./section";
 
 const TURN_WINDOW_MS = 24 * 3_600_000;
 const ERROR_CHARS = 160;
@@ -17,11 +25,15 @@ const defaultPeerHeartbeats = new HeartbeatObserver();
 /** Read-only status summary of one peer install (`dashboard.peerHomes`). */
 export interface PeerHealthInfo {
 	name: string;
+	/** The peer's host (`ssh` target) when it lives off-host; absent for a same-host peer. */
+	host?: string;
 	running: boolean;
 	heartbeatAgeMs?: number;
 	discord?: "up" | "down";
 	draining?: boolean;
 	turns24h?: { answered: number; open: number; failed: number };
+	/** This install's running omp RPC sessions (`세션 N개`); absent when the snapshot did not aggregate per-bot counts. */
+	sessions?: number;
 	openAlerts: number;
 	agyAccount?: { current: string; blockedCount: number };
 	error?: string;
@@ -94,12 +106,15 @@ function safeCount(db: Database, sql: string, ...params: Array<string | number>)
 	}
 }
 
-/** Collects read-only health, 24h turn outcomes, open alert counts, and active AGY quota slot per peer install. */
+/** Collects read-only health, 24h turn outcomes, open alert counts, and active AGY quota slot per peer install. Remote
+ * peers (with `ssh`) never reach the local filesystem here; the snapshot probes them through `remote-peer-health.ts`. */
 export function readPeerHealth(
 	peers: readonly PeerInstall[],
 	now: number,
 	observer: HeartbeatObserver = defaultPeerHeartbeats,
 	monoNow?: number,
+	/** Bot-name → omp RPC session count from `withInstallSessions`; when given, each item gains `sessions`. */
+	sessions?: ReadonlyMap<string, number>,
 ): PeerHealthInfo[] {
 	const since = now - TURN_WINDOW_MS;
 	return peers.map((peer) => {
@@ -156,11 +171,59 @@ export function readPeerHealth(
 			...(discord === undefined ? {} : { discord }),
 			...(beat?.draining === undefined ? {} : { draining: beat.draining }),
 			...(turns24h === undefined ? {} : { turns24h }),
+			...(sessions === undefined ? {} : { sessions: sessions.get(peer.name) ?? 0 }),
 			openAlerts,
 			...(agyAccount === undefined ? {} : { agyAccount }),
 			...(error === undefined ? {} : { error }),
 		};
 	});
+}
+
+/**
+ * Reads this bot and every peer install as one equal list: a synthetic primary entry (`workspaceDir` unused by
+ * {@link readPeerHealth}) joins the peers, so the `시스템` view shows them with the same shape and labels.
+ */
+export function readBotHealth(
+	homeDir: string,
+	primaryName: string,
+	peers: readonly PeerInstall[],
+	now: number,
+	timezone: string,
+	sessions?: ReadonlyMap<string, number>,
+): PeerHealthInfo[] {
+	return readPeerHealth(
+		[{ name: primaryName, home: homeDir, workspaceDir: "", timezone }, ...peers],
+		now,
+		undefined,
+		undefined,
+		sessions,
+	);
+}
+
+/**
+ * Aggregates per-bot omp RPC session counts once peer installs exist: the primary bot's home and each peer home feed
+ * `ompRpcSessionsByHome`, the daemon section gains `hostSessions.byInstall`, and the bot-name map feeds
+ * `readPeerHealth`. Without peers the daemon passes through untouched and the map is empty.
+ */
+export function withInstallSessions<T extends { hostSessions?: HostSessionsInfo }>(
+	daemon: Section<T>,
+	homeDir: string,
+	primaryName: string,
+	peers: readonly PeerInstall[],
+	list?: ProcCmdlineReader,
+): { daemon: Section<T>; peerSessions: Map<string, number> } {
+	const peerSessions = new Map<string, number>();
+	if (peers.length === 0) return { daemon, peerSessions };
+	const installs: InstallHome[] = [
+		{ name: primaryName, home: homeDir },
+		...peers.filter((peer) => peer.ssh === undefined).map((peer) => ({ name: peer.name, home: peer.home })),
+	];
+	const byInstall: HostSessionInstallCount[] = ompRpcSessionsByHome(installs, list);
+	if (daemon.ok && daemon.hostSessions !== undefined) {
+		daemon.hostSessions = { ...daemon.hostSessions, byInstall };
+	}
+	for (const { name, count } of byInstall) peerSessions.set(name, count);
+	return { daemon, peerSessions };
 }
 
 /** Reads `alerted` incidents from a single install's `jabbu.db`, resolving `gate:` states lazily. */
@@ -218,6 +281,8 @@ export function readPeerAlerts(
 ): PeerAlertInfo[] {
 	const out: PeerAlertInfo[] = [];
 	for (const peer of peers) {
+		// A remote peer's jabbu.db is not on this host's filesystem; its alerts arrive through the ssh peer view.
+		if (peer.ssh !== undefined) continue;
 		const dbPath = join(peer.home, "jabbu.db");
 		if (!existsSync(dbPath)) continue;
 		let db: Database | undefined;

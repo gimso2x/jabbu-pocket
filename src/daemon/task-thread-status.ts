@@ -17,6 +17,8 @@ export function taskThreadStatusSync(deps: {
 	tasks: TaskLedger;
 	channels: ChannelRegistry;
 	log: Logger;
+	/** Open armed follow-ups of a thread: the last [TASK] closing leaves `[waiting]` while any is, not `[done]`. */
+	followups: { openCount(threadRef: string): number };
 }): () => Promise<void> {
 	const set = new Map<string, ThreadWord>();
 
@@ -48,7 +50,8 @@ export function taskThreadStatusSync(deps: {
 			if (words.get(row.threadRef) === "working") continue;
 			words.set(row.threadRef, row.status === "working" ? "working" : "waiting");
 		}
-		for (const threadRef of set.keys()) if (!words.has(threadRef)) words.set(threadRef, "done");
+		for (const threadRef of set.keys())
+			if (!words.has(threadRef)) words.set(threadRef, deps.followups.openCount(threadRef) > 0 ? "waiting" : "done");
 		for (const [threadRef, word] of words) if (set.get(threadRef) !== word) await rename(threadRef, word);
 	};
 }

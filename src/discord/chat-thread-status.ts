@@ -1,4 +1,5 @@
 // A plain conversation thread's `[working]` / `[done]` title word, with coalesced retry under Discord's rename limit.
+// `[waiting]` marks a thread whose turn ended but whose armed follow-up is still due.
 // Kept out of `thread-status.ts`: that module names threads for `channel.ts`, which would then import this file back.
 import type { AdapterClock } from "../channel/types";
 import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
@@ -6,7 +7,8 @@ import type { Logger } from "../log";
 import type { DiscordChannel } from "./channel";
 import { DiscordCallError, DiscordRateLimitedError } from "./transport";
 
-type ChatWord = "working" | "done";
+type ChatWord = "working" | "waiting" | "done";
+type StatusPort = Pick<DiscordChannel, "isDirect" | "conversationContext" | "setThreadStatus" | "channelInfo">;
 
 interface PendingThreadWord {
 	channel: string;
@@ -25,8 +27,9 @@ const TRACKED_THREADS_MAX = 1000;
  * id, and reading it back would cost a lookup the inbound path promises not to make.
  */
 export class ChatThreadStatus {
-	readonly #port: Pick<DiscordChannel, "isDirect" | "conversationContext" | "setThreadStatus">;
+	readonly #port: StatusPort;
 	readonly #isManaged: ((threadRef: string) => boolean) | undefined;
+	readonly #openFollowups: ((threadRef: string) => number) | undefined;
 	readonly #clock: AdapterClock;
 	readonly #log: Logger;
 	readonly #current = new Map<string, ChatWord>();
@@ -34,15 +37,17 @@ export class ChatThreadStatus {
 	readonly #inFlight = new Set<string>();
 
 	constructor(
-		port: Pick<DiscordChannel, "isDirect" | "conversationContext" | "setThreadStatus">,
+		port: StatusPort,
 		deps: {
 			isManagedThread?: ((threadRef: string) => boolean) | undefined;
+			openFollowups?: ((threadRef: string) => number) | undefined;
 			clock: AdapterClock;
 			log: Logger;
 		},
 	) {
 		this.#port = port;
 		this.#isManaged = deps.isManagedThread;
+		this.#openFollowups = deps.openFollowups;
 		this.#clock = deps.clock;
 		this.#log = deps.log;
 	}
@@ -82,10 +87,32 @@ export class ChatThreadStatus {
 		await this.#apply(threadRef, channel, root, word);
 	}
 
+	/** A turn ended: `[waiting]` while a follow-up of the thread is open, `[done]` once none is. */
 	async finish(threadRef: string): Promise<void> {
 		const parsed = parseThreadRef(threadRef);
 		if (parsed === undefined) return;
-		await this.set(threadRef, parsed.channel, parsed.threadTs, "done");
+		await this.set(threadRef, parsed.channel, parsed.threadTs, this.#restWord(threadRef));
+	}
+
+	/**
+	 * A follow-up closed or expired while no turn of the thread runs (a restart may have emptied the channel cache):
+	 * the thread is read first, and only a displayed `[waiting]` is moved on to what the open rows now say. A thread
+	 * showing `[working]` is left to its turn's finish. Never throws.
+	 */
+	async settle(threadRef: string): Promise<void> {
+		const parsed = parseThreadRef(threadRef);
+		if (parsed === undefined || parsed.threadTs === TOP_LEVEL_TS) return;
+		try {
+			const info = await this.#port.channelInfo(parsed.threadTs);
+			if (info?.name === undefined || !info.name.startsWith("[waiting] ")) return;
+			await this.set(threadRef, parsed.channel, parsed.threadTs, this.#restWord(threadRef));
+		} catch (error) {
+			this.#log.warn("chat_thread_settle_failed", { thread: threadRef, error: String(error) });
+		}
+	}
+
+	#restWord(threadRef: string): ChatWord {
+		return (this.#openFollowups?.(threadRef) ?? 0) > 0 ? "waiting" : "done";
 	}
 
 	async tick(): Promise<void> {

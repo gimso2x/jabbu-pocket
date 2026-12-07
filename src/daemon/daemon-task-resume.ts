@@ -1,11 +1,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { COLD_RESUME_ROTATE_DEFAULT_TOKENS } from "../config";
 import { sessionToResume, type TurnSettledInfo } from "../core/mailbox-types";
 import { sessionDirFor } from "../core/origin";
 import type { HerdrRunnerOptions } from "../dispatch/omp";
 import { isLaneOrigin, isTaskOrigin, TASK_ORIGIN_PREFIX, taskOriginKey } from "../lanes/status";
 import { evaluateUnreportedLaneTurn } from "../lanes/turn-utterance";
-import { AGY_LAST_ANSWER_FILE, AgyPrintDriver } from "../omp/agy-print-driver";
+import { AGY_LAST_ANSWER_FILE } from "../omp/agy-print-answer";
+import { AgyPrintDriver } from "../omp/agy-print-driver";
 import { AGY_RATE_LIMIT_HEAD } from "../omp/agy-quota";
 import type { OmpSessionDriver } from "../omp/driver";
 import { RpcOmpDriver } from "../omp/rpc-driver";
@@ -85,6 +87,7 @@ export function taskDriver(
 			settings: agySettings(workspaces, agySecretsDirs(secretsDir)),
 			addDirs: workspaces.filter((dir) => dir !== row.worktree),
 			workerFloors: buildWorkerFloorsPrompt(secretsDir, row, config.promptLanguage),
+			rotateTokens: config.coldResumeRotateTokens ?? COLD_RESUME_ROTATE_DEFAULT_TOKENS,
 			logName: row.agent,
 			// The worker's session note would repeat the brief, as for a herdr worker (`startHerdrAgent`).
 			env: { ...rpcEnv.env, OMP_WIKI_NOTE_DISABLE: "1" },

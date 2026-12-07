@@ -5,13 +5,13 @@ import { isThreadOrigin } from "../core/normalize";
 import { sessionDirFor } from "../core/origin";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { checkSchemaVersion } from "../store/schema-version";
+import * as ledgerGc from "../turn/gc-ledger";
 import { APPLY_RECEIPT_KEEP, pruneApplyReceipts } from "./apply-receipts";
 import { assertRegularLedger } from "./gates";
 import { gcLaneArtifacts, measureOriginActivity, prunePreviousEpochs } from "./gc-lanes";
-import * as ledgerGc from "./gc-ledger";
 import { pruneSessionBackups, SESSION_BACKUP_KEEP } from "./session-backups";
 
-export { LEDGER_RETENTION_DAYS } from "./gc-ledger";
+export { LEDGER_RETENTION_DAYS } from "../turn/gc-ledger";
 
 /** Thread-session origins of the removed Slack and Teams channels. */
 const REMOVED_PLATFORM_THREAD = /^(slack|teams)\/ch\/[^/]+\/t\/[^/]+$/;

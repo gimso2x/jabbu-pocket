@@ -217,6 +217,17 @@ describe("readCi verdicts", () => {
 		expect(read.jobs).toHaveLength(1);
 	});
 
+	test("r55 F1: only superseded suites ran — no counted run is pending, not success", async () => {
+		// A re-run created a newer ci.yml suite (12) whose jobs have not started; the check-runs answer still
+		// holds only the old suite's (10) runs. With no required names that used to read as `success`.
+		const api = apiOf([run(5, "test", "success", { suite: 10 })], {
+			workflows: [workflow(100, CI, 10), workflow(200, CI, 12)],
+		});
+		const read = await readCi(api, REPO, SHA);
+		expect(read.verdict).toBe("pending");
+		expect(read.jobs).toHaveLength(1);
+	});
+
 	test("r47 F1: a foreign suite's success does not mask ci.yml's pending `test`", async () => {
 		const api = apiOf([run(5, "test", null, { suite: 11 }), run(10, "test", "success", { suite: 22 })], {
 			workflows: [workflow(100, CI, 11), workflow(90, ".github/workflows/other.yml", 22)],

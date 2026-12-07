@@ -5,14 +5,6 @@ import { type DispatchHostConfig, type DispatchPoolConfig, trimTrailing } from "
 import type { LaneLandRepoConfig } from "../config-validate";
 import type { ProcessRunner } from "../dispatch/omp";
 import {
-	DISK_MIN_FREE_RATIO,
-	type DiskView,
-	diskHeadroom,
-	type HostLoadReader,
-	START_MEM_AVAILABLE_MIN_RATIO,
-} from "../ops/host-resources";
-import type { SessionCeilingGate } from "../ops/host-sessions";
-import {
 	DEFAULT_MAX_WORKERS,
 	DEFAULT_MIN_FREE_DISK_GIB,
 	DEFAULT_MIN_FREE_MEM_GIB,
@@ -23,7 +15,15 @@ import {
 	type RemoteHostProbe,
 	type RemoteProbeCache,
 } from "../ops/remote-capacity";
-import { startCapacity } from "../ops/start-capacity";
+import {
+	DISK_MIN_FREE_RATIO,
+	type DiskView,
+	diskHeadroom,
+	type HostLoadReader,
+	START_MEM_AVAILABLE_MIN_RATIO,
+} from "../turn/host-resources";
+import type { SessionCeilingGate } from "../turn/host-sessions";
+import { startCapacity } from "../turn/start-capacity";
 import { isSshOmpHost } from "./ssh-omp-runtime";
 
 export const DEFAULT_LOCAL_PENALTY = 20;

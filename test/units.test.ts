@@ -90,7 +90,9 @@ describe("jabbu-pocket units render --dry-run", () => {
 		expect(path[0]).toBe(dirname(process.execPath));
 		expect(path).toContain(join(home, ".local", "bin"));
 		expect(path).toContain(join(home, ".bun", "bin"));
-		expect(path.slice(-3)).toEqual(["/usr/local/bin", "/usr/bin", "/bin"]);
+		// The bun directory leads the list and is dropped from the fixed tail (a bun in /usr/local/bin is not listed twice).
+		const tail = ["/usr/local/bin", "/usr/bin", "/bin"].filter((dir) => dir !== dirname(process.execPath));
+		expect(path.slice(-tail.length)).toEqual(tail);
 		expect(new Set(path).size).toBe(path.length);
 		expect(run.out).not.toContain("Environment=JABBU_HOME=");
 	});
@@ -319,6 +321,8 @@ describe("qa-l low units (#7 #8 #9)", () => {
 		mkdirSync(dir, { recursive: true });
 		const copy = join(dir, "units.ts");
 		writeFileSync(copy, readFileSync(join(REPO, "src", "cli", "units.ts"), "utf8"));
+		// The module names its usage line from the leaf `usage.ts` beside it: the copy needs that one too.
+		writeFileSync(join(dir, "usage.ts"), readFileSync(join(REPO, "src", "cli", "usage.ts"), "utf8"));
 		const mod = (await import(copy)) as typeof import("../src/cli/units");
 		let err = "";
 		const write = process.stderr.write.bind(process.stderr);

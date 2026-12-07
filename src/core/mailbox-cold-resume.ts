@@ -9,14 +9,14 @@ import { COLD_RESUME_ROTATE_DEFAULT_TOKENS, type JabbuConfig } from "../config";
 import { isLaneOrigin, isTaskOrigin } from "../lanes/status";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { SESSION_TAIL_MAX_BYTES } from "../omp/session-tail";
+import type { InboundRow } from "../store/db-rows";
 import {
 	type CacheBaseline,
 	CacheMonitor,
 	cacheCallOf,
 	isColdCache,
 	shouldRotateOnColdResume,
-} from "../ops/cache-monitor";
-import type { InboundRow } from "../store/db-rows";
+} from "../turn/cache-monitor";
 import {
 	MAX_ROTATION_EXCHANGES,
 	OWN_ANSWER_LINE,
@@ -217,10 +217,9 @@ export function noticeColdResumeRotated(
 /**
  * `text` on one line, cut to `EXCHANGE_PREVIEW_CHARS` characters (not bytes: a Korean answer survives whole). A cut
  * that would split an emoji drops its high half too: the block is a model prompt, and a lone surrogate is invalid in it.
- * A past turn's attachment note loses its disk path or URL first, so it cannot read as this turn's attachment.
  */
 const preview = (text: string): string => {
-	const flat = redactHistoricalAttachments(text).replace(/\s+/g, " ").trim();
+	const flat = text.replace(/\s+/g, " ").trim();
 	if (flat.length <= EXCHANGE_PREVIEW_CHARS) return flat;
 	const split = (flat.charCodeAt(EXCHANGE_PREVIEW_CHARS - 1) & 0xfc00) === 0xd800;
 	return flat.slice(0, split ? EXCHANGE_PREVIEW_CHARS - 1 : EXCHANGE_PREVIEW_CHARS);
@@ -241,8 +240,8 @@ export function coldResumeContextBlock(
 	const pairs = store
 		.listOriginExchanges(originKey, previous.previousEpoch, MAX_ROTATION_EXCHANGES)
 		.map((exchange) => [
-			`- 받은 질문(${new Date(exchange.askedAt).toISOString()}): ${preview(exchange.question)}`,
-			`${OWN_ANSWER_LINE}(${new Date(exchange.answeredAt).toISOString()}): ${preview(exchange.answer)}`,
+			`- 받은 질문(${new Date(exchange.askedAt).toISOString()}): ${preview(redactHistoricalAttachments(exchange.question))}`,
+			`${OWN_ANSWER_LINE}(${new Date(exchange.answeredAt).toISOString()}): ${preview(redactHistoricalAttachments(exchange.answer))}`,
 		]);
 	const tail =
 		previous.previousFile === undefined

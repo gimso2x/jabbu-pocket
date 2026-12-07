@@ -11,7 +11,25 @@ export function indexUrlValue(value: string, index: (candidate: string) => void)
 		index(value);
 		return;
 	}
-	if (url.password !== "") index(url.password);
-	for (const part of [...url.pathname.split("/"), ...url.searchParams.values(), ...url.hash.slice(1).split(/[/?&=]/)])
+	const decoded = (part: string): string => {
+		try {
+			return decodeURIComponent(part);
+		} catch {
+			return part;
+		}
+	};
+	// The URL parser keeps userinfo, path and hash percent-encoded, but a leak shows the value as the service uses it:
+	// decoded. Both forms are indexed.
+	const parts = [
+		url.password,
+		...url.pathname.split("/"),
+		...url.searchParams.values(),
+		...url.hash.slice(1).split(/[/?&=]/),
+	];
+	for (const part of parts) {
+		if (part === "") continue;
 		index(part);
+		const plain = decoded(part);
+		if (plain !== part) index(plain);
+	}
 }

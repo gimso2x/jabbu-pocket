@@ -1,5 +1,5 @@
 import type { CostLedgerInfo } from "./cost-ledger";
-import type { Section } from "./snapshot";
+import type { Section } from "./section";
 import { esc } from "./text";
 import type { UsageLimitsInfo } from "./usage-limits";
 
@@ -92,7 +92,7 @@ export function renderLimitsPop(
 ): string {
 	if (usage === undefined) return "";
 	const wrap = (chips: string, tiles: string): string =>
-		`<div class="limits-pop"><button type="button" class="limits-trigger" aria-label="모델 한도 자세히" aria-expanded="false">${chips}</button><div class="limits-panel" role="region" aria-label="모델 한도 상세">${tiles}</div></div>`;
+		`<div class="limits-pop"><button type="button" class="limits-trigger" title="모델 한도 자세히" aria-expanded="false">${chips}</button><div class="limits-panel" role="region" aria-label="모델 한도 상세">${tiles}</div></div>`;
 	if (!usage.ok) {
 		return wrap(
 			`<span class="limit-chip is-muted"><i class="dot is-muted" aria-hidden="true"></i>한도 ?</span>`,

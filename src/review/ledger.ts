@@ -1,6 +1,6 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { writeFileAtomic } from "../atomic-write";
 import type { Logger } from "../log";
-import { writeFileAtomic } from "../ops/atomic-write";
 
 /**
  * The improvement-candidate ledger (`<workspace>/candidates.jsonl`): one JSON line per event, appended by the

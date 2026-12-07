@@ -16,7 +16,6 @@ import { LaneInputError } from "../src/lanes/manager-constants";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import type { UsageResponse } from "../src/omp/usage-json";
-import { IDLE_HOST_LOAD } from "../src/ops/host-resources";
 import {
 	clearQuotaLift,
 	evaluateUsageResponse,
@@ -36,6 +35,7 @@ import { redact } from "../src/redact";
 import { startTask, type TaskDispatchDeps } from "../src/tasks/dispatch";
 import { createTaskHostOps, type TaskHostOps, type TaskResumeOps } from "../src/tasks/host";
 import { TaskLedger } from "../src/tasks/ledger";
+import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { CHANNEL, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { runCliCapture } from "./helpers/daemon-process";
@@ -346,7 +346,7 @@ describe("ProviderQuotaGate isolation, auto-release, and manual lifts", () => {
 			[
 				`import { readQuotaLifts, quotaLiftPath } from "${src}/ops/quota-gate.ts";`,
 				`import { withFileLock } from "${src}/ops/file-lock.ts";`,
-				`import { writeFileAtomic, PRIVATE_DURABLE } from "${src}/ops/atomic-write.ts";`,
+				`import { writeFileAtomic, PRIVATE_DURABLE } from "${src}/atomic-write.ts";`,
 				`import { writeFileSync } from "node:fs";`,
 				`import { join } from "node:path";`,
 				`const [homeDir, raceDir, nowRaw] = process.argv.slice(2);`,

@@ -169,7 +169,7 @@ export function setLocalHerdrBin(bin: string | undefined): void {
 	localHerdrBin = bin;
 }
 
-async function herdrRun(args: string[], options: HerdrRunnerOptions): Promise<RunProcessResult> {
+export async function herdrRun(args: string[], options: HerdrRunnerOptions): Promise<RunProcessResult> {
 	const bin = options.herdrBin ?? (options.sshTarget === undefined ? localHerdrBin : undefined) ?? "herdr";
 	const cmd = options.sshTarget === undefined ? [bin, ...args] : herdrSshArgv(options.sshTarget, bin, args);
 	return (options.run ?? realProcessRunner)(cmd, {
@@ -423,7 +423,7 @@ export async function herdrRemoteStart(
 	return { ok: true, agentName: name, paneId, tabId, workspaceId, createdWorkspace };
 }
 
-type HerdrAgentEntry = NonNullable<NonNullable<HerdrAgentList["result"]>["agents"]>[number];
+export type HerdrAgentEntry = NonNullable<NonNullable<HerdrAgentList["result"]>["agents"]>[number];
 
 /** The `herdr agent list` entry named `name` (`undefined`: none); a herdr that cannot be asked is an error. */
 async function herdrAgentEntry(
@@ -487,7 +487,7 @@ export type HerdrAgentStatusResult =
 type ReportedHerdrStatus = Exclude<HerdrAgentStatus, "gone">;
 const HERDR_REPORTED_STATUSES = new Set(["idle", "working", "blocked", "done", "unknown"]);
 
-const isReportedStatus = (value: unknown): value is ReportedHerdrStatus =>
+export const isReportedStatus = (value: unknown): value is ReportedHerdrStatus =>
 	typeof value === "string" && HERDR_REPORTED_STATUSES.has(value);
 
 /** What herdr says an agent is doing; a herdr that cannot be asked is an error, a missing name is `gone`. */

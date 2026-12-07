@@ -122,6 +122,14 @@ describe("CLI commands without a daemon", () => {
 		expect(run.stderr).toContain("JABBU_HOME must be absolute");
 	});
 
+	test("daemon before init points at the init command (r55 newuser F5)", async () => {
+		const missing = join(home.dir, "no-such-home");
+		const run = await runCliCapture(missing, ["daemon"]);
+		expect(run.code).toBe(1);
+		expect(run.stdout).toBe("");
+		expect(run.stderr).toBe(`daemon: home_missing: ${missing} (no home yet: run the \`init\` command first)\n`);
+	});
+
 	test("daemon, doctor, reload and --help refuse stray arguments (exit 2, one line)", async () => {
 		// A home with no config.json: without the guard `daemon` would fail on the config (exit 1).
 		const bare = mkdtempSync(join(tmpdir(), "jabbu-cli-bare-"));

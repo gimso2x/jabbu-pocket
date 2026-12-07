@@ -78,6 +78,24 @@ describe("[TASK] thread state word", () => {
 		expect(renames()).toEqual(["[working] 로그 회전", "[waiting] 로그 회전", "[done] 로그 회전"]);
 	});
 
+	test("the last [TASK] closing leaves [waiting] while an armed follow-up of the thread is open, then [done]", async () => {
+		const taskId = seed("working");
+		await daemon.sweepTasks();
+		const followup = daemon.store.followups.arm({
+			origin: `discord/ch/${CHANNEL}`,
+			threadRef: `${CHANNEL}:${THREAD}`,
+			label: "코드 지도",
+			now: Date.now(),
+			ttlMs: 60_000,
+		});
+		daemon.store.tasks.transition(taskId, "cancelled", "human");
+		await daemon.sweepTasks();
+		expect(renames()).toEqual(["[working] 로그 회전", "[waiting] 로그 회전"]);
+		daemon.store.followups.close(followup, "disarmed", Date.now());
+		await daemon.sweepTasks();
+		expect(renames()).toEqual(["[working] 로그 회전", "[waiting] 로그 회전", "[done] 로그 회전"]);
+	});
+
 	test("one working task in a thread outweighs its task in review; each thread gets its own word", async () => {
 		seed("review");
 		seed("working");

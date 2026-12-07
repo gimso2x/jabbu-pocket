@@ -482,6 +482,24 @@ describe("sshOmpRuntime lifecycle (r51 F4-F7)", () => {
 		expect(closed.scripts[0]).toContain('rm -f "$DIR/pending/"*.txt');
 	});
 
+	test("close stops detached and decides from the state re-read, like interrupt (r56 D-F1)", async () => {
+		const { run, scripts } = recording(() => ({ code: 0, stdout: "inactive\n", timedOut: false }));
+		expect(await rtOf(run).close(row)).toEqual({ ok: true });
+		const script = scripts[0] ?? "";
+		expect(script).toContain('rm -f "$DIR/pending/"*.txt');
+		expect(script).toContain("systemctl --user stop --no-block");
+		expect(script).not.toContain('systemctl --user stop "');
+		// The outcome is the state re-read at the end, not the ssh call's own fate.
+		expect(script.trimEnd().split("\n").at(-1)).toContain("ActiveState --value");
+
+		// A unit still active after the bounded wait is a real failure, not a timeout misreport.
+		const busy = recording(() => ({ code: 0, stdout: "active\n", timedOut: false }));
+		expect(await rtOf(busy.run).close(row)).toEqual({
+			ok: false,
+			error: expect.stringContaining("still active"),
+		});
+	});
+
 	test("interrupt still reports the re-read state when the unit stays active (F5)", async () => {
 		const { run } = recording(() => ({ code: 0, stdout: "active\n", timedOut: false }));
 		expect(await rtOf(run).interrupt(row)).toMatchObject({ confirmed: false, status: "working" });

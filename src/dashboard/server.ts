@@ -18,7 +18,8 @@ import { renderDashboardPage, SCRIPT } from "./html";
 import type { MonitorDetail } from "./monitor-detail";
 import { proxyPaneGet } from "./proxy";
 import * as route from "./routes";
-import { type DashboardSnapshot, JOB_NAME } from "./snapshot";
+import type { DashboardSnapshot } from "./snapshot";
+import { JOB_NAME } from "./snapshot-jobs";
 import type { ThreadConversation } from "./thread-conversation";
 import type { TurnTrace } from "./trace";
 
@@ -134,10 +135,9 @@ function boardFanout(board: DashboardBoardOptions, panel: () => BoardPanel): Boa
 		timer = undefined;
 		if (senders.size === 0) return;
 		const built = panel();
-		// A failed board read drops this event; the next change retries, and the process stays up.
-		// panel() is total, so a failed read surfaces as the board_failed error panel, not a throw —
-		// while herdr_unreachable (a read that found herdr down) still goes out as before.
-		if (!built.ok && built.error === "board_failed") return;
+		// panel() is total, so a failed read surfaces as the board_failed error panel, not a throw; it goes out
+		// like any other panel — the client renders error boards, and an existing subscriber should get the same
+		// failure signal as a new one instead of silently stale cards. The next change redraws the good board.
 		const event = snapshotEvent(built);
 		for (const send of senders) send(event);
 	};

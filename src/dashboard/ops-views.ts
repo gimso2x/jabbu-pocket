@@ -1,5 +1,6 @@
 import { type HostChecksInfo, hostChecksLevel, repoCountsText } from "./host-checks";
-import type { DashboardSnapshot, Section } from "./snapshot";
+import type { Section } from "./section";
+import type { DashboardSnapshot } from "./snapshot";
 import { esc } from "./text";
 
 /** Fallback `herdr 에이전트` section rendered in `인박스` when the live board stream is absent. */

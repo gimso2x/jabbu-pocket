@@ -39,7 +39,7 @@ describe("agy-cloak & notice detection", () => {
 	});
 
 	test("leaves clean text byte-identical with no matched rule ids", () => {
-		const clean = "서팍 작업 규칙: 워크트리에서 작업하고 검증을 실행합니다.";
+		const clean = "에이전트 작업 규칙: 워크트리에서 작업하고 검증을 실행합니다.";
 		expect(hasAgyFingerprint(clean)).toBe(false);
 		expect(cloakAgyText(clean)).toEqual({ text: clean, matched: [] });
 	});

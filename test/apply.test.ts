@@ -14,9 +14,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { APPLY_USAGE, applyCommand, homeDeps, peerApplyOptions } from "../src/cli/apply";
+import { applyCommand, homeDeps, peerApplyOptions } from "../src/cli/apply";
 import { waitForDrain } from "../src/cli/drain";
 import { doctorCommand } from "../src/cli/index";
+import { APPLY_USAGE } from "../src/cli/usage";
 import { checkCodeRollbackJournal } from "../src/daemon/doctor";
 import type { SweepHeartbeat } from "../src/daemon/heartbeat";
 import { IpcNoResponse, startIpcServer } from "../src/daemon/ipc";
@@ -132,6 +133,8 @@ interface World {
 	injectResponse: unknown;
 	/** `notify` requests (`reportPlain`); answered `{ ok: true }`. */
 	notifies: unknown[];
+	/** Report requests (`notify`/`inject`) in the order the daemon received them. */
+	reportOps: string[];
 	drains: number;
 	backups: number;
 	/** Runs when `systemctl restart` is requested; lets a test change config.json as the new code would. */
@@ -177,6 +180,7 @@ function makeWorld(): World {
 		injectConnectFailures: 0,
 		injectResponse: { ok: true, nonce: "n", threadRef: "t" },
 		notifies: [],
+		reportOps: [],
 		drains: 0,
 		backups: 0,
 		onRestart: () => {},
@@ -273,6 +277,7 @@ function makeDeps(world: World, over: Partial<ApplyDeps> = {}): ApplyDeps {
 		run,
 		callDaemon: async (request) => {
 			const op = (request as { op: string }).op;
+			if (op === "inject" || op === "notify") world.reportOps.push(op);
 			if (op === "inject") {
 				world.injects.push(request);
 				if (world.injectError) throw new Error("socket gone");
@@ -393,6 +398,12 @@ async function withNamedRepo(name: string, fn: () => Promise<void>): Promise<voi
 }
 
 const base: ApplyOptions = { timeoutMin: 5, stamp: "20261030-140000" };
+/** `options` plus the report target: the channel origin and thread the follow-up is injected into. */
+const withReport = (options: ApplyOptions): ApplyOptions => ({
+	...options,
+	reportOrigin: "discord/ch/111111111111111111",
+	reportThread: "700000000000000001",
+});
 
 describe("runApply precheck", () => {
 	test("a checkout on another branch is SKIPPED: exit 3, nothing backed up or restarted, receipt written", async () => {
@@ -737,14 +748,13 @@ describe("runApply execution", () => {
 		expect(readReceipt(receipt).head).toBe(moved);
 	});
 
-	test("r44 F4: a second merge between the deps install and restart re-installs deps", async () => {
-		const world = makeWorld();
+	/** Two merges land after preflight: the first during the drain, the second as the restart step re-reads HEAD. */
+	function runWithSecondMerge(world: World, moved2: string, installFails: boolean) {
 		const deps = makeDeps(world);
 		const moved1 = "b".repeat(40);
-		const moved2 = "c".repeat(40);
 		let secondMergeArmed = false;
 		const wrappedRun = deps.run;
-		const { exitCode, receipt } = await runApply(base, {
+		return runApply(base, {
 			...deps,
 			drain: async (timeoutMin) => {
 				const result = await deps.drain(timeoutMin);
@@ -756,7 +766,6 @@ describe("runApply execution", () => {
 				return result;
 			},
 			revalidateBackup: async () => {},
-			// The restart step re-reads HEAD: a merge landing there changes the tree after step 3b installed it.
 			run: (async (cmd: string[], opts?: { env?: Record<string, string> }) => {
 				if (secondMergeArmed && cmd[0] === "git" && cmd[3] === "rev-parse" && cmd[4] === "HEAD") {
 					secondMergeArmed = false;
@@ -764,10 +773,17 @@ describe("runApply execution", () => {
 					writeFileSync(join(repo, "bun.lock"), "lock-3\n");
 					world.headSha = moved2;
 					world.mainSha = moved2;
+					if (installFails) world.installRc = 1;
 				}
 				return wrappedRun(cmd, opts);
 			}) as ApplyDeps["run"],
 		});
+	}
+
+	test("r44 F4: a second merge between the deps install and restart re-installs deps", async () => {
+		const world = makeWorld();
+		const moved2 = "c".repeat(40);
+		const { exitCode, receipt } = await runWithSecondMerge(world, moved2, false);
 		expect(exitCode).toBe(0);
 		expect(world.installs).toHaveLength(2);
 		expect(receipt.head).toBe(moved2);
@@ -780,35 +796,8 @@ describe("runApply execution", () => {
 
 	test("r44 F4: a second merge whose deps install fails refuses the restart", async () => {
 		const world = makeWorld();
-		const deps = makeDeps(world);
-		const moved1 = "b".repeat(40);
 		const moved2 = "c".repeat(40);
-		let secondMergeArmed = false;
-		const wrappedRun = deps.run;
-		const { exitCode, receipt } = await runApply(base, {
-			...deps,
-			drain: async (timeoutMin) => {
-				const result = await deps.drain(timeoutMin);
-				world.headSha = moved1;
-				world.mainSha = moved1;
-				writeFileSync(join(repo, "package.json"), "pkg-2\n");
-				writeFileSync(join(repo, "bun.lock"), "lock-2\n");
-				secondMergeArmed = true;
-				return result;
-			},
-			revalidateBackup: async () => {},
-			run: (async (cmd: string[], opts?: { env?: Record<string, string> }) => {
-				if (secondMergeArmed && cmd[0] === "git" && cmd[3] === "rev-parse" && cmd[4] === "HEAD") {
-					secondMergeArmed = false;
-					writeFileSync(join(repo, "package.json"), "pkg-3\n");
-					writeFileSync(join(repo, "bun.lock"), "lock-3\n");
-					world.headSha = moved2;
-					world.mainSha = moved2;
-					world.installRc = 1;
-				}
-				return wrappedRun(cmd, opts);
-			}) as ApplyDeps["run"],
-		});
+		const { exitCode, receipt } = await runWithSecondMerge(world, moved2, true);
 		expect(exitCode).toBe(1);
 		expect(receipt.status).toBe("failed");
 		expect(receipt.head).toBe(moved2);
@@ -1405,15 +1394,35 @@ describe("revertCommandFor", () => {
 });
 
 describe("runApply report", () => {
-	const report: ApplyOptions = {
-		...base,
-		reportOrigin: "discord/ch/111111111111111111",
-		reportThread: "700000000000000001",
-	};
+	const report: ApplyOptions = withReport(base);
 
-	test("success, failure and SKIP all inject a follow-up into the requested thread with the receipt path", async () => {
-		const ok = makeWorld();
-		const okOutcome = await runApply(report, makeDeps(ok));
+	test("a successful apply posts exactly one notify line and opens no model turn (I27/D19)", async () => {
+		const world = makeWorld();
+		const { receipt } = await runApply(report, makeDeps(world));
+		expect(world.reportOps).toEqual(["notify"]);
+		expect(world.notifies[0]).toMatchObject({ origin: "discord/ch/111111111111111111", stamp: receipt.stamp });
+		expect(readReceipt(receipt).report).toMatchObject({ ok: true, detail: "notified attempts=1" });
+	});
+
+	test("a failed apply posts the notify line first, then opens the follow-up turn", async () => {
+		const world = makeWorld();
+		world.drainResult = { ok: false, reason: "unreachable", error: "ENOENT" };
+		const { receipt } = await runApply(report, makeDeps(world));
+		expect(world.reportOps).toEqual(["notify", "inject"]);
+		expect(readReceipt(receipt).report).toMatchObject({
+			ok: true,
+			detail: "notified attempts=1; injected attempts=1",
+		});
+	});
+
+	test("a failed apply with reportPlain only notifies", async () => {
+		const world = makeWorld();
+		world.drainResult = { ok: false, reason: "unreachable", error: "ENOENT" };
+		await runApply({ ...report, reportPlain: true }, makeDeps(world));
+		expect(world.reportOps).toEqual(["notify"]);
+	});
+
+	test("failure and SKIP inject a follow-up into the requested thread with the receipt path", async () => {
 		const skip = makeWorld();
 		skip.branch = "other";
 		const skipOutcome = await runApply(report, makeDeps(skip));
@@ -1421,7 +1430,6 @@ describe("runApply report", () => {
 		fail.drainResult = { ok: false, reason: "unreachable", error: "ENOENT" };
 		const failOutcome = await runApply(report, makeDeps(fail));
 		for (const [world, outcome, status] of [
-			[ok, okOutcome, "ok"],
 			[skip, skipOutcome, "skipped"],
 			[fail, failOutcome, "failed"],
 		] as const) {
@@ -1441,9 +1449,10 @@ describe("runApply report", () => {
 
 	test("an inject that fails is recorded in the receipt and does not change the exit code", async () => {
 		const world = makeWorld();
+		world.drainResult = { ok: false, reason: "unreachable", error: "ENOENT" };
 		world.injectError = true;
 		const { exitCode, receipt } = await runApply(report, makeDeps(world));
-		expect(exitCode).toBe(0);
+		expect(exitCode).toBe(1);
 		expect(readReceipt(receipt).report).toMatchObject({ ok: false });
 		expect(readReceipt(receipt).report?.detail).toContain("socket gone");
 	});
@@ -1832,11 +1841,7 @@ describe("runApply apply lock (one apply per home)", () => {
 	});
 
 	test("ok, failed, SKIP and a thrown apply all remove their own lock, only after the receipt carries the report", async () => {
-		const report: ApplyOptions = {
-			...base,
-			reportOrigin: "discord/ch/111111111111111111",
-			reportThread: "700000000000000001",
-		};
+		const report: ApplyOptions = withReport(base);
 		const cases: Array<[ApplyReceipt["status"], (w: World) => void]> = [
 			["ok", () => {}],
 			[
@@ -1870,7 +1875,10 @@ describe("runApply apply lock (one apply per home)", () => {
 			);
 			expect(receipt.status).toBe(status);
 			expect(atRelease[0]).toBe(false);
-			expect(atRelease[1]).toMatchObject({ ok: true, detail: "injected attempts=1" });
+			expect(atRelease[1]).toMatchObject({
+				ok: true,
+				detail: status === "ok" ? "notified attempts=1" : "notified attempts=1; injected attempts=1",
+			});
 			expect(existsSync(lockPath())).toBe(false);
 		}
 		const world = makeWorld();
@@ -1888,43 +1896,48 @@ describe("runApply apply lock (one apply per home)", () => {
 });
 
 describe("runApply report inject retry", () => {
-	const report: ApplyOptions = {
-		...base,
-		reportOrigin: "discord/ch/111111111111111111",
-		reportThread: "700000000000000001",
+	const report: ApplyOptions = withReport(base);
+
+	const failedWorld = () => {
+		const world = makeWorld();
+		world.drainResult = { ok: false, reason: "unreachable", error: "x" };
+		return world;
 	};
 
-	test("two refused connections then a delivery: report ok on attempt 3, 5 s apart", async () => {
-		const world = makeWorld();
+	test("two refused connections then a delivery: inject ok on attempt 3, 5 s apart", async () => {
+		const world = failedWorld();
 		world.injectConnectFailures = 2;
 		const { exitCode, receipt } = await runApply(report, makeDeps(world));
-		expect(exitCode).toBe(0);
+		expect(exitCode).toBe(1);
 		expect(world.injects).toHaveLength(3);
 		expect(world.clock - T0).toBe(10_000);
-		expect(readReceipt(receipt).report).toMatchObject({ ok: true, detail: "injected attempts=3" });
+		expect(readReceipt(receipt).report).toMatchObject({
+			ok: true,
+			detail: "notified attempts=1; injected attempts=3",
+		});
 	});
 
 	test("an answered ok:false refusal is asked once", async () => {
-		const world = makeWorld();
+		const world = failedWorld();
 		world.injectResponse = { ok: false, error: "origin_unknown" };
 		const { exitCode, receipt } = await runApply(report, makeDeps(world));
-		expect(exitCode).toBe(0);
+		expect(exitCode).toBe(1);
 		expect(world.injects).toHaveLength(1);
 		expect(readReceipt(receipt).report).toMatchObject({ ok: false });
 		expect(readReceipt(receipt).report?.detail).toContain("inject refused attempts=1");
 	});
 
-	test("six refused connections give up: report ok=false, exit code unchanged", async () => {
-		for (const drainOk of [true, false]) {
-			const world = makeWorld();
-			if (!drainOk) world.drainResult = { ok: false, reason: "unreachable", error: "x" };
-			world.injectConnectFailures = 99;
-			const { exitCode, receipt } = await runApply(report, makeDeps(world));
-			expect(world.injects).toHaveLength(6);
-			expect(readReceipt(receipt).report).toMatchObject({ ok: false });
-			expect(readReceipt(receipt).report?.detail).toBe("inject failed attempts=6: Failed to connect");
-			expect(exitCode).toBe(drainOk ? 0 : 1); // the same exit as an apply without a report
-		}
+	test("six refused connections give up: report ok=false, notify still sent, exit code unchanged", async () => {
+		const world = failedWorld();
+		world.injectConnectFailures = 99;
+		const { exitCode, receipt } = await runApply(report, makeDeps(world));
+		expect(world.injects).toHaveLength(6);
+		expect(world.notifies).toHaveLength(1);
+		expect(readReceipt(receipt).report).toMatchObject({ ok: false });
+		expect(readReceipt(receipt).report?.detail).toBe(
+			"notified attempts=1; inject failed attempts=6: Failed to connect",
+		);
+		expect(exitCode).toBe(1); // the same exit as an apply without a report
 	});
 });
 
@@ -1969,9 +1982,11 @@ describe("apply report origin on Discord", () => {
 		expect(guide).toContain("--report-origin discord/dm/<DM ID> --report-thread <메시지 ID>");
 	});
 
-	test("the report inject carries the Discord origin and thread as given", async () => {
+	test("the report notify and inject carry the Discord origin and thread as given", async () => {
 		const world = makeWorld();
+		world.drainResult = { ok: false, reason: "unreachable", error: "x" };
 		await runApply({ ...base, reportOrigin: `discord/dm/${DM}`, reportThread: MESSAGE }, makeDeps(world));
+		expect(world.notifies[0]).toMatchObject({ origin: `discord/dm/${DM}`, thread: MESSAGE });
 		expect(world.injects).toHaveLength(1);
 		expect(world.injects[0]).toMatchObject({ origin: `discord/dm/${DM}`, thread: MESSAGE, asOwner: true });
 	});
@@ -2292,11 +2307,7 @@ describe("runApply code rollback in a real git repository (AC-2..AC-5)", () => {
 				return [{ unit: "jabbu-tteok", status: "ok", exitCode: 0, receiptPath: "/t/r.json" }];
 			},
 		});
-		const report: ApplyOptions = {
-			...base,
-			reportOrigin: "discord/ch/111111111111111111",
-			reportThread: "700000000000000001",
-		};
+		const report: ApplyOptions = withReport(base);
 		const { exitCode, receipt } = await runApply(report, deps);
 		expect(exitCode).toBe(1);
 		expect(receipt.status).toBe("failed");
@@ -2652,11 +2663,7 @@ describe("runApply code rollback in a real git repository (AC-2..AC-5)", () => {
 		const { r, backupFile } = u1Scene();
 		const world = failingWorld();
 		const { deps } = repoDeps(world, backupDep(world, backupFile));
-		const report: ApplyOptions = {
-			...base,
-			reportOrigin: "discord/ch/111111111111111111",
-			reportThread: "700000000000000001",
-		};
+		const report: ApplyOptions = withReport(base);
 		const { exitCode, receipt } = await runApply(report, deps);
 		expect(exitCode).toBe(1);
 		expect(receipt.steps.map((s) => [s.name, s.ok])).toEqual([
@@ -2738,10 +2745,7 @@ describe("runApply code rollback in a real git repository (AC-2..AC-5)", () => {
 			const { deps, installs, pushes } = repoDeps(world, {
 				peers: peerRunner(peerOutcomes, (after) => peerApplyOptions(detach, after)),
 			});
-			const { exitCode, receipt } = await runApply(
-				{ ...detach, reportOrigin: "discord/ch/111111111111111111", reportThread: "700000000000000001" },
-				deps,
-			);
+			const { exitCode, receipt } = await runApply(withReport(detach), deps);
 			expect(exitCode).toBe(1);
 			expect(receipt.codeRollback).toBe("detach");
 			expect(receipt.steps.map((s) => [s.name, s.ok])).toEqual([

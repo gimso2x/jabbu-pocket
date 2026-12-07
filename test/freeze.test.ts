@@ -7,18 +7,20 @@ import { loadConfig } from "../src/config";
 import { openBotStore } from "../src/core/origin";
 import { Daemon } from "../src/daemon/daemon";
 import { PENDING_ALERT_AFTER } from "../src/daemon/daemon-constants";
+import { CONTINUE_PROMPT } from "../src/daemon/recovery";
 import { auditContext, createDispatchAudit, describeCall, installProcessAudit } from "../src/dispatch/audit";
 import { realProcessRunner } from "../src/dispatch/omp";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { clearFreeze, createFreezeProbe, freezePath, readFreeze, writeFreeze } from "../src/ops/freeze";
-import { collectGates } from "../src/ops/gates";
+import { collectGates, ORIGIN_SILENT_MS } from "../src/ops/gates";
 import { redact } from "../src/redact";
 import { SKILL_REVIEW_ORIGIN } from "../src/review/skills";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { daemonTestOptions } from "./helpers/disk";
 import { isRoot } from "./helpers/privileges";
+import { echoes } from "./helpers/turn-prompt";
 
 let dir: string;
 
@@ -324,7 +326,7 @@ describe("daemon under freeze", () => {
 		});
 		await daemon.start();
 		await daemon.inject({ origin: `discord/dm/${OWNER_DM}`, asOwner: true, text: "안녕" });
-		await transport.waitForPosts((posted) => posted.includes("ECHO 안녕"));
+		await transport.waitForPosts((posted) => echoes("안녕")(posted));
 		expect(daemon.status().frozen?.reason).toBe("test");
 	});
 
@@ -407,7 +409,7 @@ describe("autonomous rows under freeze", () => {
 		home.remove();
 	});
 
-	const seed = (rows: Array<{ originKey: string; id: string; text: string }>) => {
+	const seed = (rows: Array<{ originKey: string; id: string; text: string; injected?: boolean }>) => {
 		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => t }, "Asia/Seoul");
 		for (const row of rows) {
 			store.ensureOrigin(row.originKey, join(home.dir, "sess", row.originKey.replace(/\W/g, "_")));
@@ -416,6 +418,7 @@ describe("autonomous rows under freeze", () => {
 				platformMessageId: row.id,
 				textRef: row.text,
 				threadRef: row.id,
+				...(row.injected === true ? { injected: true } : {}),
 			});
 		}
 		store.close();
@@ -505,5 +508,77 @@ describe("autonomous rows under freeze", () => {
 		expect(stateOf(LANE.id)).toBe("pending");
 		await d.inject({ origin: LANE.originKey, asOwner: true, text: "!queue" });
 		expect(started).toEqual([]);
+	});
+
+	// An injected `[자동 후속` apply report is autonomous work (I18/D20): held while frozen, never the owner's own text.
+	const FOLLOWUP = { originKey: LANE.originKey, id: "inj:1", text: "[자동 후속] 재시작 후속 확인", injected: true };
+	const OWNER_LOOKALIKE = { originKey: LANE.originKey, id: "owner:1", text: "[자동 후속 흉내] 내가 직접 쓴 글" };
+
+	test("auto-followup under freeze: an injected [자동 후속 row stays pending with no turn, an owner row with the same prefix still runs", async () => {
+		writeFreeze(home.dir, { reason: "hold", by: "cli", now: t });
+		seed([FOLLOWUP, OWNER_LOOKALIKE]);
+		await boot();
+		await waitForStarted(1);
+		expect(stateOf(FOLLOWUP.id)).toBe("pending");
+		expect(started).toEqual([LANE.originKey]);
+	});
+
+	test("auto-followup under freeze: an injected row without the prefix runs", async () => {
+		writeFreeze(home.dir, { reason: "hold", by: "cli", now: t });
+		seed([{ originKey: LANE.originKey, id: "inj:2", text: "다음 작업 진행해 줘", injected: true }]);
+		await boot();
+		await waitForStarted(1);
+		expect(started).toEqual([LANE.originKey]);
+	});
+
+	test("auto-followup under freeze: after the unfreeze the first sweep dispatches the held row", async () => {
+		writeFreeze(home.dir, { reason: "hold", by: "cli", now: t });
+		seed([FOLLOWUP]);
+		const d = await boot();
+		expect(started).toEqual([]);
+		clearFreeze(home.dir);
+		t += 3_000;
+		await d.sweep();
+		await waitForStarted(1);
+		expect(started).toEqual([LANE.originKey]);
+	});
+
+	// The row a restart-cut [자동 후속] turn leaves behind (recovery stamps the prefix, test/recovery.test.ts).
+	const CUT_FOLLOWUP = {
+		originKey: LANE.originKey,
+		id: "cut-inj:1",
+		text: `[자동 후속] ${CONTINUE_PROMPT}`,
+		injected: true,
+	};
+
+	test("restart-cut auto-followup under freeze: the resume row stays pending with no turn; after the unfreeze the first sweep delivers it", async () => {
+		writeFreeze(home.dir, { reason: "hold", by: "cli", now: t });
+		seed([CUT_FOLLOWUP]);
+		const d = await boot();
+		expect(started).toEqual([]);
+		expect(stateOf(CUT_FOLLOWUP.id)).toBe("pending");
+		clearFreeze(home.dir);
+		t += 3_000;
+		await d.sweep();
+		await waitForStarted(1);
+		expect(started).toEqual([LANE.originKey]);
+	});
+
+	test("restart-cut auto-followup without a freeze: the resume row continues at once", async () => {
+		seed([CUT_FOLLOWUP]);
+		await boot();
+		await waitForStarted(1);
+		expect(started).toEqual([LANE.originKey]);
+	});
+
+	test("auto-followup under freeze: origin_silent does not count the held row", async () => {
+		writeFreeze(home.dir, { reason: "hold", by: "cli", now: t });
+		seed([FOLLOWUP]);
+		await boot();
+		const gate = collectGates({ homeDir: home.dir, now: t + 2 * ORIGIN_SILENT_MS }).find(
+			(g) => g.name === "origin_silent",
+		);
+		expect(stateOf(FOLLOWUP.id)).toBe("pending");
+		expect(gate).toMatchObject({ state: "closed", detail: "waiting=0" });
 	});
 });

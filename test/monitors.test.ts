@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-	chmodSync,
 	closeSync,
 	existsSync,
 	mkdirSync,
@@ -40,6 +39,8 @@ import { gcSessions, LEDGER_RETENTION_DAYS } from "../src/ops/gc";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
 import { OWNER, OWNER_DM } from "./helpers/bot-home";
+import { FakeClock } from "./helpers/fake-clock";
+import { writeExecScript } from "./helpers/write-exec-script";
 
 const OWNER_DM_ORIGIN = `discord/dm/${OWNER_DM}`;
 const CHANNEL_A = "300000000000000002";
@@ -52,25 +53,6 @@ const HOUR = 60 * MINUTE;
 const BACKOFF_1 = 10 * MINUTE;
 const BACKOFF_2 = HOUR;
 const BACKOFF_3 = 4 * HOUR;
-
-class FakeClock {
-	t = T0;
-	mono = 0;
-	now(): number {
-		return this.t;
-	}
-	monoNow(): number {
-		return this.mono;
-	}
-	advance(ms: number): void {
-		this.t += ms;
-		this.mono += ms;
-	}
-	/** A wall-clock step with no monotonic time passing (an NTP/VM jump): `now()` moves, `monoNow()` does not. */
-	jumpWall(ms: number): void {
-		this.t += ms;
-	}
-}
 
 interface Behavior {
 	holdTurns?: boolean;
@@ -94,7 +76,7 @@ beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "jabbu-monitors-"));
 	mkdirSync(scriptsRoot());
 	mkdirSync(join(dir, "workspace"));
-	clock = new FakeClock();
+	clock = new FakeClock(T0, 0);
 	logLines = [];
 	drivers = [];
 	behavior = {};
@@ -213,6 +195,24 @@ describe("monitors: tick after stop", () => {
 		expect(summary.dispatched).toBe(0);
 		expect(stages()).toEqual(["admitted"]);
 		expect(prompts()).toHaveLength(0);
+	});
+});
+
+describe("monitors: corrupt row", () => {
+	test("a corrupt trigger_json row is logged and skipped; the healthy monitor still ticks", async () => {
+		cronMonitor("* * * * *");
+		const broken = cronMonitor("*/5 * * * *", { name: "broken" });
+		const db = new Database(join(dir, "jabbu.db"), { strict: true });
+		db.run("UPDATE monitors SET trigger_json = '{broken' WHERE id = ?", [broken.id]);
+		db.close();
+		clock.advance(MINUTE);
+		const summary = await scheduler.tick();
+		expect(summary.claimed).toBe(1);
+		expect(summary.dispatched).toBe(1);
+		expect(stages()).toEqual(["dispatched"]);
+		const failed = logLines.filter((line) => line.includes("event=monitor_tick_failed"));
+		expect(failed).toHaveLength(1);
+		expect(failed[0]).toContain(`monitor=${broken.id}`);
 	});
 });
 
@@ -958,7 +958,7 @@ describe("monitors: answers and delivery", () => {
 		await run();
 		expect(runs()).toBe(1);
 		// A +2h wall step with no monotonic time passing: the interval has not elapsed in guarded time.
-		clock.jumpWall(2 * HOUR);
+		clock.advanceWall(2 * HOUR);
 		await run();
 		expect(runs()).toBe(1);
 		// Genuine monotonic time passing fires the check again.
@@ -1129,6 +1129,23 @@ describe("monitors: verbatim delivery", () => {
 		);
 		const cron = mergeMonitorSpec(verbatim, { trigger: { kind: "cron", schedule: "0 9 * * *" }, deliver: "turn" }, ctx);
 		expect([cron.trigger.kind, cron.deliver ?? "turn"]).toEqual(["cron", "turn"]);
+	});
+
+	test("spec: a cron schedule that never fires is refused (r55 operator F1)", () => {
+		const ctx = { scriptsRoot: scriptsRoot(), defaultTimezone: "Asia/Seoul" };
+		expect(() =>
+			parseMonitorSpec(
+				{ name: "n", trigger: { kind: "cron", schedule: "0 0 31 2 *", timezone: "Asia/Seoul" }, instruction: "x" },
+				ctx,
+			),
+		).toThrow(/never fires/);
+		// A schedule that does fire still parses: Feb 29 fires in a leap year, inside the horizon.
+		expect(
+			parseMonitorSpec(
+				{ name: "n", trigger: { kind: "cron", schedule: "0 0 29 2 *", timezone: "Asia/Seoul" }, instruction: "x" },
+				ctx,
+			).trigger,
+		).toEqual({ kind: "cron", schedule: "0 0 29 2 *", timezone: "Asia/Seoul" });
 	});
 });
 
@@ -1738,7 +1755,7 @@ describe("monitors: failure backoff", () => {
 		]);
 
 		// A +2h wall step with no monotonic time passing: the backoff is still running in guarded time.
-		clock.jumpWall(2 * HOUR);
+		clock.advanceWall(2 * HOUR);
 		summary = await run();
 		expect(summary.dispatched).toBe(0);
 		expect(current().attempts).toBe(1);
@@ -1989,12 +2006,7 @@ describe("monitors: schema migration", () => {
 	});
 });
 
-function writeScript(name: string, body: string, root = scriptsRoot()): string {
-	const path = join(root, name);
-	writeFileSync(path, body);
-	chmodSync(path, 0o755);
-	return path;
-}
+const writeScript = (name: string, body: string, root = scriptsRoot()): string => writeExecScript(root, name, body);
 
 describe("monitors: script runner", () => {
 	test("exit 0 fires and stdout is the payload", async () => {
@@ -2681,7 +2693,7 @@ describe("monitors: event retention (gc)", () => {
 
 	beforeEach(() => {
 		home = mkdtempSync(join(tmpdir(), "jabbu-monitor-gc-"));
-		openStore({ timezone: "Asia/Seoul", path: join(home, "jabbu.db"), clock: new FakeClock(), redact }).close();
+		openStore({ timezone: "Asia/Seoul", path: join(home, "jabbu.db"), clock: new FakeClock(T0), redact }).close();
 		const db = new Database(join(home, "jabbu.db"), { strict: true });
 		db.run(
 			"INSERT INTO monitors (id, name, trigger_json, instruction, cursor_at, created_at, updated_at) VALUES ('m1', 'm', '{}', 'x', 0, 0, 0)",

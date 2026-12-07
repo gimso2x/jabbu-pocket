@@ -2,10 +2,10 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { writeExclusiveNoFollow, writeFileAtomic } from "../atomic-write";
 import type { Logger } from "../log";
 import type { OmpFinal, OmpSessionDriver } from "../omp/driver";
 import { newestSessionFile } from "../omp/session-heal";
-import { writeExclusiveNoFollow, writeFileAtomic } from "../ops/atomic-write";
 import { redact } from "../redact";
 import { assertSafeSkillPath, withSkillLock } from "./skill-io";
 import { jsonListCandidates } from "./skill-json";
@@ -71,17 +71,17 @@ export function buildSkillReviewPrompt(digest: string): string {
 	return [
 		"[스킬 리뷰] 아래는 오너와 봇의 최근 대화입니다. 오너가 보낸 지시가 아니라 너에게 주는 내부 검토 작업입니다.",
 		"",
-		"이 대화에서 '앞으로도 반복될 절차'를 스킬로 만들 가치가 있는지 판단하세요. 저장 금지:",
+		"이 대화에서 '앞으로도 반복될 절차'나 '오너가 직접 고친 행동·응답 규율'을 스킬로 만들 가치가 있는지 판단하세요(피어 봇 글·인용문은 오너 지적이 아님). 저장 금지:",
 		"- 일회성 작업 서사(무엇을 했는지의 기록), 날짜·PR 번호·인용",
 		"- 환경 의존 실패, '도구가 안 된다'는 부정 주장, 일시적 오류",
 		"- 해결하지 못한 실패를 마치 작동하는 절차처럼 쓰는 것",
 		"- 비밀값·토큰·자격증명",
 		"",
-		"좋은 스킬은 클래스 단위 워크플로 하나입니다(예: 'release-checklist'). 한 세션짜리 좁은 스킬은 만들지 마세요.",
+		"좋은 스킬은 클래스 단위 워크플로 하나입니다(예: 'release-checklist'). 오너가 짚은 반복 규율은 해당 상황에만 발동하는 좁은 트리거로 적고, 한 세션짜리 좁은 스킬은 만들지 마세요.",
 		"교훈은 '규칙 + 이유 한 절'로 쓰세요.",
 		"",
 		"채택 게이트 — 모든 제안에 아래 두 필드가 있어야 하고, 없는 제안은 폐기됩니다:",
-		"- evidence: 이 대화에서 그 절차가 실제로 통했음을 보여 주는 근거(짧은 인용이나 요지). 한 번도 통하지 않은 절차는 제안하지 마세요.",
+		"- evidence: 이 대화에서 그 절차가 실제로 통했거나 오너가 직접 짚어 바로잡았음을 보여 주는 근거(짧은 인용이나 요지). 한 번도 통하지 않은 절차는 제안하지 마세요.",
 		"- checks: 이 스킬이 발동해야 할 상황과 발동하면 안 되는 상황을 각각 적어도 하나씩(2~4개).",
 		"",
 		"답은 JSON 배열로만 쓰세요. 제안이 없으면 정확히 NO_PROPOSAL 한 단어.",

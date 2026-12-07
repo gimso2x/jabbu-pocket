@@ -1,7 +1,16 @@
 import { expect, test } from "bun:test";
 import { OWN_ANSWER_LINE, ROTATION_CONTEXT_HEADER } from "../src/core/mailbox-thread-context";
+import type { AgyAccountEntry, AgyAccountPool } from "../src/omp/agy-account-pool";
 import { stripTrailingQuotaNotice } from "../src/omp/agy-notice";
-import { buildMidTurnResumePrompt, canMidTurnAutoResume, openToolNamesOf } from "../src/omp/agy-resume";
+import {
+	buildMidTurnResumePrompt,
+	canMidTurnAutoResume,
+	openToolNamesOf,
+	planAgyQuotaSwitch,
+	prepareTurnForSwitch,
+	type ResumeSwitchHost,
+	type ResumeSwitchTurn,
+} from "../src/omp/agy-resume";
 import type { OmpEntry } from "../src/omp/driver";
 import { byteLength, REDACTED } from "../src/redact";
 import { INJECTION_WARNING_HEAD } from "../src/safety/injection";
@@ -218,4 +227,85 @@ test("buildMidTurnResumePrompt scopes entries, redacts secrets, caps at 6 KiB, a
 	expect(handoffOnly).toContain(
 		"3. 이전 프로세스 종료로 중단됐을 수 있는 빌드·테스트는 상태 확인 뒤 필요할 때만 재실행하라.",
 	);
+});
+
+/** A switch turn mid-flight: `entryStartIndex` 47 is a pre-relaunch absolute index (r56 C-F1). */
+function switchTurn(overrides: Partial<ResumeSwitchTurn> = {}): ResumeSwitchTurn {
+	return {
+		originalPrompt: "이어진 원래 요청",
+		abortRequested: false,
+		hadToolCall: false,
+		quotaSwitches: 0,
+		entryStartIndex: 47,
+		midTurnResumes: 0,
+		usage: { calls: 0 },
+		switching: false,
+		text: "",
+		lastNewline: -1,
+		quotaScanFrom: 0,
+		quotaLineDead: false,
+		...overrides,
+	};
+}
+
+function twoAccountPool(): AgyAccountPool {
+	return { size: () => 2, soonestReset: () => undefined } as unknown as AgyAccountPool;
+}
+
+const ACCT_A: AgyAccountEntry = { name: "acct-a", tier: "primary", appDataDir: "/tmp/acct-a" };
+const ACCT_B: AgyAccountEntry = { name: "acct-b", tier: "primary", appDataDir: "/tmp/acct-b" };
+
+test("prepareTurnForSwitch resets entryStartIndex on a pretool retry too (r56 C-F1)", () => {
+	const turn = switchTurn();
+	const emitted: unknown[] = [];
+	prepareTurnForSwitch(turn, "pretool", (event) => emitted.push(event));
+	expect(turn.entryStartIndex).toBe(0);
+	expect(turn.quotaSwitches).toBe(1);
+	expect(turn.midTurnResumes).toBe(0);
+	expect(emitted).toEqual([]);
+});
+
+test("prepareTurnForSwitch still counts mid-turn resumes and emits auto_retry_start", () => {
+	const turn = switchTurn({ entryStartIndex: 12 });
+	const emitted: unknown[] = [];
+	prepareTurnForSwitch(turn, "midturn_resume", (event) => emitted.push(event));
+	expect(turn.entryStartIndex).toBe(0);
+	expect(turn.midTurnResumes).toBe(1);
+	expect(emitted).toHaveLength(1);
+});
+
+test("planAgyQuotaSwitch fails closed when a tool turn hands over an empty entry slice (r56 C-F1)", () => {
+	const turn = switchTurn({ hadToolCall: true, usage: { calls: 1 }, rateLimit: "429" });
+	// The stale start (47) reads past the relaunched log's end: no entries come back.
+	const host: ResumeSwitchHost = { options: { autoResumeMidTurn: true }, turnEntries: () => [] };
+	const plan = planAgyQuotaSwitch(host, turn, ACCT_A, ACCT_B, twoAccountPool(), 1_000);
+	expect(plan.action).toBe("fail");
+	if (plan.action === "fail") expect(plan.error).toContain("[자동 재개 건너뜀: empty_turn_entries]");
+});
+
+test("a pretool retry then a mid-turn switch hands the retry leg's tools over (r56 C-F1)", () => {
+	const turn = switchTurn({ rateLimit: "429" });
+	const pool = twoAccountPool();
+	const pretool = planAgyQuotaSwitch({ options: {}, turnEntries: () => [] }, turn, ACCT_A, ACCT_B, pool, 1_000);
+	expect(pretool).toMatchObject({ action: "retry", mode: "pretool" });
+	prepareTurnForSwitch(turn, "pretool");
+
+	// The relaunch cleared the log: the retry leg starts at 0 with its own user entry + edit_file.
+	const leg2: OmpEntry[] = [
+		{ id: "ag-100", type: "message", message: { role: "user", content: "이어진 원래 요청" } },
+		toolCallEntry("leg2-edit", "edit_file", { Path: "/repo/src/a.ts" }),
+		toolResultEntry("leg2-edit", "edit_file", "edited"),
+	];
+	const host: ResumeSwitchHost = {
+		options: { autoResumeMidTurn: true },
+		turnEntries: (start) => leg2.slice(start),
+	};
+	const retried = { ...turn, hadToolCall: true, usage: { calls: 1 }, rateLimit: "429" };
+	const plan = planAgyQuotaSwitch(host, retried, ACCT_B, ACCT_A, pool, 2_000);
+	expect(plan.action).toBe("retry");
+	if (plan.action === "retry") {
+		expect(plan.mode).toBe("midturn_resume");
+		expect(plan.nextPrompt).toContain("edit_file");
+		expect(plan.nextPrompt).toContain("실행된 도구 이력");
+	}
 });

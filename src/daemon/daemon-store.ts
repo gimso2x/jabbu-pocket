@@ -58,8 +58,12 @@ export class DaemonStore extends Store {
 
 	override markDispatched(...args: Parameters<Store["markDispatched"]>): InboundRow {
 		const row = super.markDispatched(...args);
-		// Only a real prompt/steer counts; command and failure bookkeeping uses synthetic op refs.
-		if (!COMMAND_OP_REF.test(args[1].opRef)) this.crash("after_dispatch");
+		if (!COMMAND_OP_REF.test(args[1].opRef)) this.crash("after_dispatch"); // a real prompt or steer only
+		return row;
+	}
+	override claimDispatched(...args: Parameters<Store["claimDispatched"]>): InboundRow | undefined {
+		const row = super.claimDispatched(...args);
+		if (row !== undefined && !COMMAND_OP_REF.test(args[1].opRef)) this.crash("after_dispatch");
 		return row;
 	}
 

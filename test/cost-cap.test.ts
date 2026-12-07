@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { TurnFailureEscalation } from "../src/core/mailbox";
@@ -9,11 +9,16 @@ import type { InboundRecord } from "../src/core/types";
 import { createLogger } from "../src/log";
 import { OmpDriverError, type OmpEvent, type OmpTurnUsage } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
-import { EntryNotFoundError, sessionWindowCost, subAgentWindowCost } from "../src/ops/cost-cap";
-import { mainModelUsageCost } from "../src/ops/main-model-usage";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
 import { localDay } from "../src/time";
+import {
+	createSubAgentCostCache,
+	EntryNotFoundError,
+	sessionWindowCost,
+	subAgentWindowCost,
+} from "../src/turn/cost-cap";
+import { mainModelUsageCost } from "../src/turn/main-model-usage";
 
 const ORIGIN = "discord/dm/200000000000000009";
 
@@ -136,6 +141,28 @@ function nextFinal(driver: FakeOmpDriver): Promise<void> {
 		settled.resolve();
 	});
 	return settled.promise;
+}
+
+/** Five seconds into the turn the driver reports `usd` of spend and the sweep re-reads the sub-agent files. */
+async function spendAndSweep(driver: FakeOmpDriver, usd: number): Promise<void> {
+	clock.advance(5_000);
+	driver.emitTestEvent(usageEvent(usd));
+	await router.mailbox(ORIGIN).sweepIdle();
+}
+
+/** The fallback driver cleared its omp child: state() now succeeds but carries no session file. */
+function clearSessionFile(driver: FakeOmpDriver): void {
+	driver.state = async () => ({
+		sessionId: "fallback-agy",
+		idle: true,
+		settled: true,
+		queuedMessageCount: 0,
+		messageCount: 0,
+		model: "agy",
+		thinking: "low",
+		fastModeEnabled: false,
+		fastModeActive: false,
+	});
 }
 
 /** Lets a held turn finish and waits for the mailbox's final path (the ledger write happens inside it). */
@@ -292,9 +319,7 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 			]),
 		});
 		const driver = await startTurn("앞선 턴의 하위 기록이 있는 턴");
-		clock.advance(5_000);
-		driver.emitTestEvent(usageEvent(0.5));
-		await router.mailbox(ORIGIN).sweepIdle();
+		await spendAndSweep(driver, 0.5);
 		expect(capWarnings).toHaveLength(0);
 		expect(driver.calls).not.toContain("abort");
 		driver.release();
@@ -309,9 +334,7 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		const sessionFile = sessionWithSubAgent("sub-task-end", [usageLine(turnStart - 7_200_000, 5)]);
 		router = buildRouter({ sessionFile });
 		const driver = await startTurn("하위 결과를 기다리는 턴");
-		clock.advance(5_000);
-		driver.emitTestEvent(usageEvent(0.4));
-		await router.mailbox(ORIGIN).sweepIdle();
+		await spendAndSweep(driver, 0.4);
 		expect(capWarnings).toHaveLength(0);
 		// The child's spend lands in the transcript; only the `task` result re-reads it before the next message.
 		writeFileSync(join(dir, "sessions", "sub-task-end", "sub-1.jsonl"), `${usageLine(turnStart + 2_000, 0.7)}\n`, {
@@ -334,9 +357,7 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		seedSessionFile(sessionFile, turnStart, [assistantEntry("a1", turnStart + 1_000, 1)]);
 		router = buildRouter({ sessionFile });
 		const driver = await startTurn("장부를 두 번 세지 않는 턴");
-		clock.advance(5_000);
-		driver.emitTestEvent(usageEvent(1));
-		await router.mailbox(ORIGIN).sweepIdle();
+		await spendAndSweep(driver, 1);
 		expect(capWarnings).toHaveLength(0);
 		await finishTurn(driver);
 
@@ -390,9 +411,7 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		router = buildRouter({ sessionFile });
 		const driver = await startTurn("도중에 압축되는 턴");
 		const settled = nextFinal(driver);
-		clock.advance(5_000);
-		driver.emitTestEvent(usageEvent(0.5));
-		await router.mailbox(ORIGIN).sweepIdle();
+		await spendAndSweep(driver, 0.5);
 		expect(capWarnings).toHaveLength(0);
 		// The compaction spend lands in the session file after the last message: only the sweep's re-read sees it.
 		appendFileSync(sessionFile, `${usageLine(turnStart + 2_000, 2.6)}\n`);
@@ -416,9 +435,7 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 			]),
 		});
 		const driver = await startTurn("앞선 턴의 압축 기록이 있는 턴");
-		clock.advance(5_000);
-		driver.emitTestEvent(usageEvent(0.5));
-		await router.mailbox(ORIGIN).sweepIdle();
+		await spendAndSweep(driver, 0.5);
 		expect(capWarnings).toHaveLength(0);
 		expect(driver.calls).not.toContain("abort");
 		driver.release();
@@ -486,9 +503,7 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		const sessionFile = sessionWithSubAgent("sub-wedged", [usageLine(turnStart + 2_000, 2)]);
 		router = buildRouter({ sessionFile });
 		const driver = await startTurn("하위 지출이 있는 멈춘 턴");
-		clock.advance(5_000);
-		driver.emitTestEvent(usageEvent(0.5));
-		await router.mailbox(ORIGIN).sweepIdle(); // the refresh caches the session file and reads sub-agent $2
+		await spendAndSweep(driver, 0.5); // the refresh caches the session file and reads sub-agent $2
 		// The owner's !stop aborts, and the abort throws: the turn settles wedged.
 		driver.abort = async () => {
 			driver.calls.push("abort-rejected");
@@ -508,9 +523,7 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		const sessionFile = sessionWithSubAgent("sub-state-failed", [usageLine(turnStart + 2_000, 2)]);
 		router = buildRouter({ sessionFile });
 		const driver = await startTurn("상태 조회가 실패하는 턴");
-		clock.advance(5_000);
-		driver.emitTestEvent(usageEvent(0.5));
-		await router.mailbox(ORIGIN).sweepIdle(); // the refresh caches the session file and reads sub-agent $2
+		await spendAndSweep(driver, 0.5); // the refresh caches the session file and reads sub-agent $2
 		// The settlement's state() read now fails: the fallback charges the live total plus the sub-agent files.
 		driver.state = async () => {
 			throw new OmpDriverError("rpc_error", "state failed");
@@ -539,9 +552,7 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		]);
 		router = buildRouter({ sessionFile });
 		const driver = await startTurn("파일에만 남은 지출이 있는 턴");
-		clock.advance(5_000);
-		driver.emitTestEvent(usageEvent(0.5));
-		await router.mailbox(ORIGIN).sweepIdle(); // the refresh caches the session file and reads sub-agent $2
+		await spendAndSweep(driver, 0.5); // the refresh caches the session file and reads sub-agent $2
 		// The settlement's state() read now fails: the fallback reads the cached session file instead of
 		// charging only the live total ($0.5 + sub-agent $2 = $2.5).
 		driver.state = async () => {
@@ -560,21 +571,8 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		const sessionFile = sessionWithSubAgent("sub-no-file", [usageLine(turnStart + 2_000, 2)]);
 		router = buildRouter({ sessionFile });
 		const driver = await startTurn("세션 파일 없는 상태로 끝나는 턴");
-		clock.advance(5_000);
-		driver.emitTestEvent(usageEvent(0.5));
-		await router.mailbox(ORIGIN).sweepIdle(); // the refresh caches the session file and reads sub-agent $2
-		// The fallback driver cleared its omp child: state() now succeeds but carries no session file.
-		driver.state = async () => ({
-			sessionId: "fallback-agy",
-			idle: true,
-			settled: true,
-			queuedMessageCount: 0,
-			messageCount: 0,
-			model: "agy",
-			thinking: "low",
-			fastModeEnabled: false,
-			fastModeActive: false,
-		});
+		await spendAndSweep(driver, 0.5); // the refresh caches the session file and reads sub-agent $2
+		clearSessionFile(driver);
 		await finishTurn(driver);
 		const day = localDay(clock.now(), "Asia/Seoul");
 		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(2.5, 6); // live $0.5 + sub-agent $2
@@ -599,21 +597,8 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		]);
 		router = buildRouter({ sessionFile });
 		const driver = await startTurn("파일에만 남은 지출이 있는 폴백 턴");
-		clock.advance(5_000);
-		driver.emitTestEvent(usageEvent(0.5));
-		await router.mailbox(ORIGIN).sweepIdle(); // the refresh caches the session file and reads sub-agent $2
-		// The fallback driver cleared its omp child: state() now succeeds but carries no session file.
-		driver.state = async () => ({
-			sessionId: "fallback-agy",
-			idle: true,
-			settled: true,
-			queuedMessageCount: 0,
-			messageCount: 0,
-			model: "agy",
-			thinking: "low",
-			fastModeEnabled: false,
-			fastModeActive: false,
-		});
+		await spendAndSweep(driver, 0.5); // the refresh caches the session file and reads sub-agent $2
+		clearSessionFile(driver);
 		await finishTurn(driver);
 		const day = localDay(clock.now(), "Asia/Seoul");
 		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(3.2, 6); // file $0.5 + $0.7 + sub-agent $2
@@ -783,6 +768,70 @@ describe("AC-2: daily ledger", () => {
 			calls: 2,
 		});
 		expect(readErrors).toEqual([]);
+	});
+
+	// r56 C-F3: `mainModelUsageCost` reads the tail, not the whole file. The fillers are priced `model_usage`
+	// records, so a scan that returned too much (or too little) of the file would miscount.
+	test("mainModelUsageCost reads the tail: a large file's pre-window records never count", async () => {
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		const at = (ms: number): string => new Date(t0 + ms).toISOString();
+		// ~110 bytes per filler line: 2000 lines push the file well past the 64 KiB first tail window.
+		const filler = (i: number): string =>
+			JSON.stringify({
+				type: "model_usage",
+				timestamp: at(-1_000),
+				usage: { cost: { total: 7 } },
+				note: `fill-${i}`,
+			});
+		const fillers = Array.from({ length: 2000 }, (_, i) => filler(i));
+		const sessionFile = join(dir, "sessions", "main-usage-tail.jsonl");
+		mkdirSync(dirname(sessionFile), { recursive: true });
+		writeFileSync(
+			sessionFile,
+			`${[
+				...fillers,
+				{ type: "model_usage", timestamp: at(-7_200_000), usage: { cost: { total: 5 } } },
+				{ type: "model_usage", timestamp: at(1_000), usage: { cost: { total: 1 } } },
+				{ type: "model_usage", timestamp: at(2_000), usage: { cost: { total: 2 } } },
+				{
+					id: "a1",
+					type: "message",
+					timestamp: at(3_000),
+					message: { role: "assistant", usage: { cost: { total: 9 } } },
+				},
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		expect(await mainModelUsageCost({ sessionFile, from: t0, to: t0 + 10_000 })).toEqual({ cost: 3, calls: 2 });
+	});
+
+	test("mainModelUsageCost grows the tail window past records after the window", async () => {
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		const at = (ms: number): string => new Date(t0 + ms).toISOString();
+		// Post-window records push the in-window records past the 64 KiB first tail window.
+		const filler = (i: number): string =>
+			JSON.stringify({
+				type: "model_usage",
+				timestamp: at(20_000),
+				usage: { cost: { total: 7 } },
+				note: `fill-${i}`,
+			});
+		const fillers = Array.from({ length: 2000 }, (_, i) => filler(i));
+		const sessionFile = join(dir, "sessions", "main-usage-deep.jsonl");
+		mkdirSync(dirname(sessionFile), { recursive: true });
+		writeFileSync(
+			sessionFile,
+			`${[
+				{ type: "model_usage", timestamp: at(-7_200_000), usage: { cost: { total: 5 } } },
+				{ type: "model_usage", timestamp: at(1_000), usage: { cost: { total: 1 } } },
+				{ type: "model_usage", timestamp: at(2_000), usage: { cost: { total: 2 } } },
+				...fillers,
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		expect(await mainModelUsageCost({ sessionFile, from: t0, to: t0 + 10_000 })).toEqual({ cost: 3, calls: 2 });
 	});
 
 	test("sessionWindowCost returns lastEntryId across non-usage entries, ignores session headers, and throws EntryNotFoundError", async () => {
@@ -981,6 +1030,56 @@ describe("AC-2: daily ledger", () => {
 				timezone: "Asia/Seoul",
 			}),
 		).rejects.toThrow(EntryNotFoundError);
+	});
+
+	// r56 C-F2: the ledger charge reuses the turn's sub-agent cache instead of re-reading every transcript.
+	test("sessionWindowCost reuses a sub-agent cache: an unchanged (size, mtimeMs) transcript is not re-parsed", async () => {
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		const at = (ms: number): string => new Date(t0 + ms).toISOString();
+		const sessionFile = join(dir, "sessions", "cached-sub.jsonl");
+		const stem = join(dir, "sessions", "cached-sub");
+		mkdirSync(stem, { recursive: true });
+		writeFileSync(
+			sessionFile,
+			`${[
+				{ id: "u0", type: "message", timestamp: at(0), message: { role: "user" } },
+				{
+					id: "a1",
+					type: "message",
+					timestamp: at(1_000),
+					message: { role: "assistant", usage: { cost: { total: 1 } } },
+				},
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		const subFile = join(stem, "sub-a.jsonl");
+		// Both contents are the same byte length and share one fixed mtime, so only the cache can tell them apart.
+		const fixedTime = new Date(Date.UTC(2026, 10, 10, 12, 0, 0));
+		const subLine = (total: number): string =>
+			`${JSON.stringify({ type: "model_usage", timestamp: at(2_000), usage: { cost: { total } } })}\n`;
+		writeFileSync(subFile, subLine(2));
+		utimesSync(subFile, fixedTime, fixedTime);
+		const window = { sessionFile, afterEntryId: "u0", from: t0, to: t0 + 10_000, timezone: "Asia/Seoul" };
+		const cache = createSubAgentCostCache();
+		const first = await sessionWindowCost({ ...window, cache });
+		expect(first).toEqual({
+			cost: 3,
+			calls: 2,
+			lastEntryId: "a1",
+			byDay: [{ day: "20261110", cost: 3, calls: 2 }],
+		});
+		// The transcript now says $8 at the same size and mtime: the cached charge still reports $2.
+		writeFileSync(subFile, subLine(8));
+		utimesSync(subFile, fixedTime, fixedTime);
+		expect(await sessionWindowCost({ ...window, cache })).toEqual(first);
+		// A fresh cache reads the file again and sees the $8, so the hit above came from the cache.
+		expect(await sessionWindowCost({ ...window, cache: createSubAgentCostCache() })).toEqual({
+			cost: 9,
+			calls: 2,
+			lastEntryId: "a1",
+			byDay: [{ day: "20261110", cost: 9, calls: 2 }],
+		});
 	});
 
 	test("a child dying mid-turn still adds the turn's live total to the day, once (#49)", async () => {

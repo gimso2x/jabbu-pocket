@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { childRestartCause, recordSpawnPrompt, spawnSnapshot } from "../src/ops/cache-miss-cause";
+import { childRestartCause, recordSpawnPrompt, spawnSnapshot } from "../src/turn/cache-miss-cause";
 import {
 	type CacheBaseline,
 	type CacheCall,
@@ -13,7 +13,7 @@ import {
 	formatColdCacheNotice,
 	isColdCache,
 	shouldRotateOnColdResume,
-} from "../src/ops/cache-monitor";
+} from "../src/turn/cache-monitor";
 
 const MIN = 60_000;
 const T0 = Date.parse("2026-11-10T03:00:00Z");

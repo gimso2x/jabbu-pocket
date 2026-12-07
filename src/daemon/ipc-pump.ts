@@ -199,17 +199,17 @@ export function endWhenIdle(socket: Bun.Socket<ServerConnection>): void {
 /**
  * Waits until no tracked connection has an unanswered request, or `boundMs` passes. A connection that takes on
  * more work while waiting is waited on again, up to the same bound. The per-connection queue resolves even when
- * its handler throws, so the wait always ends.
+ * its handler throws, so the wait always ends. The bound is monotonic (I23): a wall-clock step does not cut it short.
  */
 export async function drainConnections(
 	connections: ReadonlySet<Bun.Socket<ServerConnection>>,
 	boundMs: number,
 ): Promise<void> {
-	const deadline = Date.now() + boundMs;
+	const deadline = performance.now() + boundMs;
 	for (;;) {
 		const busy = [...connections].filter((socket) => socket.data.pending > 0);
 		if (busy.length === 0) return;
-		const remaining = deadline - Date.now();
+		const remaining = deadline - performance.now();
 		if (remaining <= 0) return;
 		const settled = await Promise.race([
 			Promise.all(busy.map((socket) => socket.data.queue)).then(() => true),
@@ -230,11 +230,11 @@ export async function drainOutbound(
 	connections: ReadonlySet<Bun.Socket<ServerConnection>>,
 	boundMs: number,
 ): Promise<void> {
-	const deadline = Date.now() + boundMs;
+	const deadline = performance.now() + boundMs;
 	for (;;) {
 		const draining = [...connections].filter((socket) => socket.data.out.rest.length > 0);
 		if (draining.length === 0) return;
-		const remaining = deadline - Date.now();
+		const remaining = deadline - performance.now();
 		if (remaining <= 0) return;
 		await Bun.sleep(Math.min(remaining, 10));
 	}

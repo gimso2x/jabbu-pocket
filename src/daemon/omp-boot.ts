@@ -1,9 +1,9 @@
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
+import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import type { JabbuConfig } from "../config";
 import type { Logger } from "../log";
 import { checkOmpRuntime } from "../omp/runtime-check";
-import { PRIVATE_DURABLE, writeFileAtomic } from "../ops/atomic-write";
 import { readRegularText } from "../ops/stamp";
 import { readVersion } from "./tools";
 

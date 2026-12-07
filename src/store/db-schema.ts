@@ -1,4 +1,5 @@
 import { CARD_ANSWERS_DDL } from "./card-answers";
+import { FOLLOWUPS_DDL } from "./followups";
 import { WEB_MESSAGES_DDL } from "./web-messages";
 
 /**
@@ -277,4 +278,5 @@ ${LANE_BOARD_DDL}
 ${INBOUND_CONFLICTS_DDL}
 ${CARD_ANSWERS_DDL}
 ${WEB_MESSAGES_DDL}
+${FOLLOWUPS_DDL}
 `;

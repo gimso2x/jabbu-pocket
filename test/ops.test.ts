@@ -27,6 +27,7 @@ import { TOP_LEVEL_TS, threadRefOf } from "../src/core/normalize";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import type { InboundRecord } from "../src/core/types";
 import {
+	FIRST_EVENT_STALL_MS,
 	MONITOR_STALL_ABORT_MS,
 	STALL_MS,
 	STALL_NOTIFY_COUNT,
@@ -69,7 +70,9 @@ import {
 import { killSpawned, runMain, spawnDaemon } from "./helpers/daemon-process";
 import { daemonTestOptions } from "./helpers/disk";
 import { OFFLINE_DOCTOR } from "./helpers/doctor-network";
+import { FakeClock } from "./helpers/fake-clock";
 import { isRoot } from "./helpers/privileges";
+import { echoes } from "./helpers/turn-prompt";
 
 const T = (text: string) => expect.objectContaining({ text, state: "running" });
 const ORIGIN = `discord/dm/${OWNER_DM}`;
@@ -107,16 +110,6 @@ function writeOpsConfig(homeDir: string, extra: Record<string, unknown>): void {
 		}),
 		{ mode: 0o600 },
 	);
-}
-
-class FakeClock {
-	t = 1_000_000;
-	now(): number {
-		return this.t;
-	}
-	advance(ms: number): void {
-		this.t += ms;
-	}
 }
 
 /** Fake driver whose events, steer failures and prompt failures the test controls. */
@@ -268,7 +261,8 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		if (!driver) throw new Error("no driver was started");
 		const turn = store.listInbound({ originKey: ORIGIN })[0];
 
-		clock.advance(STALL_MS - 1);
+		// A-1: a turn with no output at all is in the first-event phase and alerts at FIRST_EVENT_STALL_MS from start.
+		clock.advance(FIRST_EVENT_STALL_MS - 1);
 		expect(router.sweepStalls()).toBe(0);
 		expect(lines.some((l) => l.includes("stall_alert"))).toBe(false);
 
@@ -277,16 +271,17 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		const alert = lines.filter((l) => l.includes("event=stall_alert"));
 		expect(alert).toHaveLength(1);
 		expect(alert[0]).toMatch(
-			/ level=warn event=stall_alert origin=discord\/dm\/200000000000000001 silentMs=120000 opRef=\S+$/,
+			/ level=warn event=stall_alert origin=discord\/dm\/200000000000000001 silentMs=60000 opRef=\S+ phase=first_event$/,
 		);
 		expect(stalls).toEqual([
-			{ originKey: ORIGIN, threadRef: turn?.threadRef ?? "missing", stalled: true, silentMs: STALL_MS },
+			{ originKey: ORIGIN, threadRef: turn?.threadRef ?? "missing", stalled: true, silentMs: FIRST_EVENT_STALL_MS },
 		]);
 
 		clock.advance(STALL_MS); // still silent: no second alert for the same silence
 		expect(router.sweepStalls()).toBe(0);
 		expect(lines.filter((l) => l.includes("event=stall_alert"))).toHaveLength(1);
 
+		// The first output ends the first-event phase: later stalls run on the 120 s stream clock.
 		driver.fire({ type: "tool_execution_update" });
 		expect(lines.some((l) => l.includes("event=stall_cleared"))).toBe(true);
 
@@ -470,6 +465,8 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 		await untilLine(() => lines.some((l) => l.includes("event=turn_start")));
 		const driver = drivers[0];
 		if (!driver) throw new Error("no driver was started");
+		// A-1: the first output puts the turn on the stream clock, which this test measures against.
+		driver.fire({ type: "message_update" });
 
 		clock.advance(STALL_MS);
 		router.sweepStalls();
@@ -549,6 +546,11 @@ describe("event log lines and stall detection (mailbox, fake clock)", () => {
 
 	test("no stall_alert while a host tool (approval wait) runs; silence after it returns alerts as before", async () => {
 		await router.route(msg("deploy"));
+		await untilLine(() => lines.some((l) => l.includes("event=turn_start")));
+		const driver = drivers[0];
+		if (!driver) throw new Error("no driver was started");
+		// A-1: the first output puts the turn on the stream clock, so the tool rest is measured against STALL_MS.
+		driver.fire({ type: "message_update" });
 		const mailbox = router.mailbox(ORIGIN);
 		const click = Promise.withResolvers<string>();
 		const approval = mailbox.trackHostTool(() => click.promise);
@@ -900,7 +902,7 @@ describe("daemon surface: status text, stall status, delivery_state", () => {
 		await released;
 
 		driver.release();
-		await transport.waitForPosts((text) => text.includes("ECHO long task"));
+		await transport.waitForPosts((text) => echoes("long task")(text));
 	});
 
 	test("the running status shows '⏳ 작업 중 · mm:ss · 도구 N회' plus the tool lines, and the stall text takes the first line", async () => {
@@ -931,13 +933,13 @@ describe("daemon surface: status text, stall status, delivery_state", () => {
 		driver.fire({ type: "message_update" });
 		await transport.waitForUpdate((text) => text.startsWith("⏳ 작업 중") && text.includes("bash"));
 		driver.release();
-		await transport.waitForPosts((text) => text.includes("ECHO long task"));
+		await transport.waitForPosts((text) => echoes("long task")(text));
 	});
 
 	test("delivery rows log from=new -> pending -> inflight -> confirmed", async () => {
 		await startDaemon(false);
 		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "hello" });
-		await transport.waitForPosts((text) => text.includes("ECHO hello"));
+		await transport.waitForPosts((text) => echoes("hello")(text));
 		await daemon.pump(); // the confirm of the delivery runs behind the post
 		const states = lines
 			.filter((l) => l.includes("event=delivery_state"))
@@ -955,7 +957,7 @@ describe("daemon surface: status text, stall status, delivery_state", () => {
 	test("!status answers this conversation's context line, then exactly what `jabbu-pocket status` prints", async () => {
 		await startDaemon(false);
 		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "hello" });
-		await transport.waitForPosts((text) => text.includes("ECHO hello"));
+		await transport.waitForPosts((text) => echoes("hello")(text));
 		await daemon.pump();
 		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "!status" });
 		await transport.waitForPosts((text) => text.startsWith("이 대화 컨텍스트:"));
@@ -1430,7 +1432,7 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 			// Release the held turn so the daemon can stop even when an assertion above fails.
 			driver.release();
 		}
-		await transport.waitForPosts((text) => text.includes("ECHO long job"));
+		await transport.waitForPosts((text) => echoes("long job")(text));
 	});
 
 	test("a sustained provider-limit outage DMs the owner once for the limit, not again as turn failures", async () => {
@@ -1448,7 +1450,7 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 		// The first turn hits the limit (retry event) but answers: one provider-limit DM.
 		await daemon.inject({ origin: ORIGIN, asOwner: true, text: "job 0" });
 		await transport.waitForPosts((text) => text.startsWith("⚠️ 모델 공급자 한도 소진("));
-		await transport.waitForPosts((text) => text.includes("ECHO job 0"));
+		await transport.waitForPosts((text) => echoes("job 0")(text));
 		// The limit now fails the prompt outright: three consecutive failures would escalate on any other cause.
 		const driver = drivers[0];
 		if (driver === undefined) throw new Error("no driver was started");
@@ -2689,6 +2691,56 @@ describe.each([
 		expect(deliveryDiscarded[0]).toContain(`origin=${dm}`);
 		await daemon.sweep();
 		expect(prompts).toEqual([]);
+		expect(lines.some((line) => line.includes("event=turn_start"))).toBe(false);
+	});
+
+	test("its sending and uncertain rows are discarded at start, with no uncertain notice delivery", async () => {
+		const seed = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+		seed.ensureOrigin(dm, join(home.dir, "sessions", "removed-dm"));
+		seed.ensureOrigin(thread, join(home.dir, "sessions", "removed-thread"));
+		seed.recordInbound({ originKey: dm, platformMessageId: "D1:2.0", textRef: "sending", threadRef: "D1:2.0" });
+		seed.markSending("D1:2.0", null);
+		seed.recordInbound({ originKey: thread, platformMessageId: "C1:10.2", textRef: "uncertain", threadRef: "C1:10.2" });
+		seed.markUncertain("C1:10.2", "send_interrupted");
+		seed.close();
+
+		const lines: string[] = [];
+		const clock = new FakeClock();
+		clock.t = Date.now();
+		const prompts: string[] = [];
+		const sessions = new FakeSessionStore();
+		daemon = new Daemon({
+			...daemonTestOptions(),
+			config: home.config,
+			channels: [discordBinding(new WaitingDiscordTransport())],
+			clock,
+			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
+			ompVersion: "omp-test 0",
+			bootId: "boot",
+			driverFactory: (_origin, sessionDir) => {
+				const driver = new OpsDriver({ sessionDir, store: sessions });
+				const prompt = driver.prompt.bind(driver);
+				driver.prompt = async (text) => {
+					prompts.push(text);
+					return prompt(text);
+				};
+				return driver;
+			},
+		});
+		await daemon.start();
+
+		expect(daemon.store.getInbound("D1:2.0")?.state).toBe("discarded");
+		expect(daemon.store.getInbound("C1:10.2")?.state).toBe("discarded");
+		const discarded = lines.filter((line) => line.includes("event=inbound_discarded"));
+		expect(discarded).toHaveLength(2);
+		for (const line of discarded) expect(line).toContain("reason=platform_removed");
+		expect(discarded.some((line) => line.endsWith(`origin=${dm}`))).toBe(true);
+		expect(discarded.some((line) => line.endsWith(`origin=${thread}`))).toBe(true);
+		// No stillborn `uncertain:` notice delivery for rows no adapter can answer — at start or after a sweep.
+		expect(daemon.store.listDeliveries()).toEqual([]);
+		await daemon.sweep();
+		expect(prompts).toEqual([]);
+		expect(daemon.store.listDeliveries()).toEqual([]);
 		expect(lines.some((line) => line.includes("event=turn_start"))).toBe(false);
 	});
 });

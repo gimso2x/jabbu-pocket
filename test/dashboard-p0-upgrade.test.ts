@@ -3,26 +3,39 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { StatusReport } from "../src/daemon/status";
 import type { BoardPanel } from "../src/dashboard/board";
 import { clearContextLoad, withContextLoad } from "../src/dashboard/context-load";
 import {
 	clearHostMetricsCache,
 	HOST_METRICS_TTL_MS,
 	type HostMetricsInfo,
-	parseBrowserPs,
 	parseMeminfo,
-	parseMemoryPressure,
 	readHostMetrics,
 } from "../src/dashboard/host-metrics";
 import { SCRIPT } from "../src/dashboard/html";
 import { contextBar, renderLimitsPop } from "../src/dashboard/load-view";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { fmtContextRatio, renderActiveCards, renderQuotaGrid, renderQuotaSysCard } from "../src/dashboard/p0-renderers";
-import type { DashboardSnapshot, Section } from "../src/dashboard/snapshot";
+import { readPeerAlerts } from "../src/dashboard/peer-health";
+import type { PeerInstall } from "../src/dashboard/peers";
+import type { PoolNodeInfo } from "../src/dashboard/pool-nodes";
+import {
+	buildRemotePeerProbeScript,
+	clearRemotePeerHealthCache,
+	parseRemotePeerProbeOutput,
+	probeRemotePeerHealth,
+} from "../src/dashboard/remote-peer-health";
+import type { Section } from "../src/dashboard/section";
+import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
+import { homeChangeStamp } from "../src/dashboard/snapshot-cache";
 import type { ThreadInfo } from "../src/dashboard/turn-board";
 import type { UsageLimitsInfo } from "../src/dashboard/usage-limits";
 import { applyAgyBlockedOverlay, readAgyBlockedOverlay } from "../src/dashboard/usage-limits-agy";
+import type { ProcessRunner } from "../src/dispatch/omp";
+import { parseBrowserPs, parseMemoryPressure } from "../src/ops/host-signals";
 import { openStore } from "../src/store/db";
+import { makeHome } from "./helpers/bot-home";
 
 const NOW = Date.parse("2026-11-27T14:00:00+09:00");
 const MINUTE = 60_000;
@@ -809,11 +822,432 @@ describe("P0 dashboard main-view rendering and SSR/client parity", () => {
 			(text, tone) => `<span class="badge ${tone}">${text}</span>`,
 		);
 		expect(count).toBe(2);
+		expect(html).toContain('<span class="badge ">본체</span>');
 		expect(html).toContain('<span class="badge ">웹</span>');
 		expect(html).toContain('aria-label="컨텍스트 0%"');
 		expect(html).toContain('style="width:0%"');
 		expect(html).toContain('aria-label="컨텍스트 100%"');
 		expect(html).toContain('style="width:100%"');
 		expect(html).toContain("active-ctx is-danger");
+
+		const named = renderActiveCards(
+			baseSnap({ botName: "송박", turns: snap.turns }),
+			() => "방금",
+			() => "1m",
+			(text, tone) => `<span class="badge ${tone}">${text}</span>`,
+		);
+		expect(named.html).toContain('<span class="badge ">송박</span>');
+		expect(named.html).not.toContain('<span class="badge ">본체</span>');
+	});
+});
+
+describe("host session per-bot breakdown", () => {
+	const hostMetrics: Section<HostMetricsInfo> = {
+		ok: true,
+		cpuCores: 4,
+		load1: 2.1,
+		load5: 1.5,
+		load15: 1.2,
+		cpuPct: 53,
+		memTotalMb: 24576,
+		memAvailMb: 14336,
+		memUsedPct: 42,
+		memAvailPct: 58,
+		swapTotalMb: 8192,
+		swapUsedMb: 2048,
+		pressure: "normal",
+		browsers: { total: 12, rssMb: 1536, chrome: 4, headless: 8, playwright: 0, agentBrowser: 0 },
+	};
+
+	test("the chip and rail show per-bot counts and the peer card shows session counts", () => {
+		const daemon = {
+			...baseSnap().daemon,
+			hostSessions: {
+				count: 3,
+				ceiling: 8,
+				byInstall: [
+					{ name: "송박", count: 2 },
+					{ name: "뚱기", count: 1 },
+				],
+			},
+		};
+		const snap = baseSnap({
+			daemon,
+			hostMetrics,
+			peerHealth: {
+				ok: true,
+				items: [
+					{ name: "뚱기", running: true, openAlerts: 0, sessions: 1 },
+					{ name: "서팍", running: false, openAlerts: 0 },
+				],
+			},
+		});
+		const inbox = renderDashboardMain(snap, undefined, NOW, { view: "inbox" });
+		expect(inbox).toContain("세션 3/8 (송박 2 · 뚱기 1)"); // top chip
+		expect(inbox).toContain("호스트 세션 3/8 (송박 2 · 뚱기 1)"); // right rail resource card
+		expect(inbox).toContain("세션 1개"); // peer rail card meta
+	});
+
+	test("without the breakdown the chip and rail keep the plain count and no peer session meta appears", () => {
+		const inbox = renderDashboardMain(baseSnap({ hostMetrics }), undefined, NOW, { view: "inbox" });
+		expect(inbox).toContain("세션 7/8</span>");
+		expect(inbox).toContain("호스트 세션 7/8</p>");
+		expect(inbox).not.toContain("(송박");
+		expect(inbox).not.toContain("세션 1개");
+	});
+});
+
+const PROBE_STATUS: StatusReport = {
+	ompVersion: "omp 9.9.9",
+	timezone: "Asia/Seoul",
+	daemonRunning: true,
+	origins: [{ originKey: "discord/dm/200000000000000001", epoch: 1, ompPid: 42, busy: false }],
+	ledger: { pending: 0, inflight: 0, confirmed: 5, ambiguous: 0, expired: 0 },
+	inbound: { pending: 0, dispatched: 0, answered: 1, failed_notified: 0, discarded: 0, uncertain: 0 },
+	monitors: { count: 0, next: null },
+	openGates: [],
+};
+
+const remotePeerOf = (home: string): PeerInstall & { ssh: string } => ({
+	name: "bot-r",
+	home,
+	ssh: "bot-r.host",
+	workspaceDir: "/opt/bot-r/workspace",
+	timezone: "Asia/Seoul",
+});
+
+describe("remote peer health probe", () => {
+	beforeEach(() => clearRemotePeerHealthCache());
+	afterEach(() => clearRemotePeerHealthCache());
+
+	test("buildRemotePeerProbeScript quotes the home and reads lock, heartbeat, db, and sessions", () => {
+		const script = buildRemotePeerProbeScript("/opt/my bot", 1_000);
+		const lines = script.split("\n");
+		expect(lines[0]).toBe("H='/opt/my bot'");
+		expect(script).toContain("SINCE=1000");
+		expect(script).toContain("jabbu.lock");
+		expect(script).toContain("sweep-heartbeat");
+		expect(script).toContain("sqlite3");
+		expect(script).toContain("omp");
+	});
+
+	test("parseRemotePeerProbeOutput maps lock, heartbeat, db rows, and sessions into PeerHealthInfo", () => {
+		const hbTs = new Date(NOW - 90_000).toISOString();
+		const health = parseRemotePeerProbeOutput(
+			"bot-r",
+			"bot-r.host",
+			["LOCK 1", `HB ts=${hbTs} discord=up draining=0`, "DB 12,2,1 3", "SESSIONS 4", ""].join("\n"),
+			NOW,
+		);
+		expect(health).toEqual({
+			name: "bot-r",
+			host: "bot-r.host",
+			running: true,
+			heartbeatAgeMs: 90_000,
+			discord: "up",
+			turns24h: { answered: 12, open: 2, failed: 1 },
+			sessions: 4,
+			openAlerts: 3,
+		});
+
+		const down = parseRemotePeerProbeOutput(
+			"bot-r",
+			"bot-r.host",
+			["LOCK 0", "HB -", "DB NOFILE", "SESSIONS 0", ""].join("\n"),
+			NOW,
+		);
+		expect(down.running).toBe(false);
+		expect(down.turns24h).toBeUndefined();
+		expect(down.openAlerts).toBe(0);
+		expect(down.sessions).toBe(0);
+		expect(down.error).toBeUndefined();
+
+		const dbErr = parseRemotePeerProbeOutput("bot-r", "bot-r.host", ["LOCK 1", "DB ERR", ""].join("\n"), NOW);
+		expect(dbErr.running).toBe(true);
+		expect(dbErr.error).toBe("jabbu.db를 읽지 못함");
+	});
+
+	test("probeRemotePeerHealth caches per ssh target within the TTL and reports timeouts as failed health", async () => {
+		let now = NOW;
+		let calls = 0;
+		const run: ProcessRunner = async () => {
+			calls += 1;
+			return { code: 0, stdout: ["LOCK 1", "HB -", "DB NOFILE", "SESSIONS 2", ""].join("\n"), timedOut: false };
+		};
+		const peers = [remotePeerOf("/opt/bot-r")];
+		const opts = { run, now: () => now };
+
+		const first = await probeRemotePeerHealth(peers, opts);
+		const second = await probeRemotePeerHealth(peers, opts);
+		expect(calls).toBe(1);
+		expect(first[0]?.sessions).toBe(2);
+		expect(second).toEqual(first);
+
+		now = NOW + 19_999;
+		const atTtl = await probeRemotePeerHealth(peers, opts);
+		expect(calls).toBe(1);
+		now = NOW + 20_000;
+		const afterTtl = await probeRemotePeerHealth(peers, opts);
+		expect(calls).toBe(2);
+		expect(afterTtl).toEqual(atTtl);
+
+		const slowRun: ProcessRunner = async () => ({ code: 0, stdout: "", timedOut: true });
+		const failed = await probeRemotePeerHealth(peers, { run: slowRun, now: () => NOW });
+		expect(failed[0]?.running).toBe(false);
+		expect(failed[0]?.error).toBe("timed out");
+
+		clearRemotePeerHealthCache();
+		const sshFail: ProcessRunner = async () => ({
+			code: 255,
+			stdout: "",
+			stderr: "connection refused\n",
+			timedOut: false,
+		});
+		const refused = await probeRemotePeerHealth(peers, { run: sshFail, now: () => NOW });
+		expect(refused[0]?.running).toBe(false);
+		expect(refused[0]?.error).toBe("connection refused");
+	});
+
+	test("local-only peer readers skip remote peers without touching the filesystem", () => {
+		const remote = remotePeerOf("/opt/definitely-missing");
+		expect(
+			readPeerAlerts(
+				[remote],
+				NOW,
+				(ms) => new Date(ms).toISOString(),
+				() => [],
+			),
+		).toEqual([]);
+		const stampOf = homeChangeStamp(tempDir, [remote]);
+		expect(typeof stampOf()).toBe("string");
+	});
+
+	test("snapshot merges remote peer health into peerHealth with the host tag", async () => {
+		const home = makeHome("jabbu-p0-remote-");
+		try {
+			openStore({
+				timezone: "Asia/Seoul",
+				path: join(home.dir, "jabbu.db"),
+				clock: { now: () => NOW },
+				redact: (text) => text,
+			}).close();
+			const hbTs = new Date(NOW - 90_000).toISOString();
+			const probe = ["LOCK 1", `HB ts=${hbTs} discord=up draining=0`, "DB 12,2,1 3", "SESSIONS 4", ""].join("\n");
+			const run: ProcessRunner = async (argv) =>
+				argv[0] === "ssh"
+					? { code: 0, stdout: probe, timedOut: false }
+					: { code: 0, stdout: "abc1234\n", timedOut: false };
+			const deps: SnapshotDeps = {
+				homeDir: home.dir,
+				repoDir: "/srv/jabbu",
+				timezone: "Asia/Seoul",
+				config: { ompExecutable: home.config.ompExecutable },
+				now: () => NOW,
+				callDaemon: async () => ({ ok: true, status: PROBE_STATUS }),
+				run,
+				ompVersion: async () => "omp-stub 0.0.0",
+				hostOps: () => {
+					throw new Error("no task hosts in this test");
+				},
+				peers: [remotePeerOf("/opt/bot-r")],
+			};
+			const snap = await buildSnapshot(deps);
+			if (snap.peerHealth === undefined) throw new Error("no peerHealth section");
+			if (!snap.peerHealth.ok) throw new Error(snap.peerHealth.error);
+			const item = snap.peerHealth.items.find((peer) => peer.name === "bot-r");
+			expect(item).toEqual({
+				name: "bot-r",
+				host: "bot-r.host",
+				running: true,
+				heartbeatAgeMs: 90_000,
+				discord: "up",
+				turns24h: { answered: 12, open: 2, failed: 1 },
+				sessions: 4,
+				openAlerts: 3,
+			});
+		} finally {
+			home.remove();
+		}
+	});
+});
+
+describe("live rail multi-host equal cards", () => {
+	const hostMetrics: Section<HostMetricsInfo> = {
+		ok: true,
+		cpuCores: 4,
+		load1: 2.1,
+		load5: 1.5,
+		load15: 1.2,
+		cpuPct: 53,
+		memTotalMb: 24576,
+		memAvailMb: 14336,
+		memUsedPct: 42,
+		memAvailPct: 58,
+		swapTotalMb: 8192,
+		swapUsedMb: 2048,
+		pressure: "normal",
+		browsers: { total: 12, rssMb: 1536, chrome: 4, headless: 8, playwright: 0, agentBrowser: 0 },
+	};
+
+	const localNode: PoolNodeInfo = {
+		host: "local",
+		label: "oci",
+		runtime: "local",
+		reachable: true,
+		enabled: true,
+		weight: -20,
+		activeWorkers: 2,
+		maxWorkers: 8,
+		freeMemGiB: 14,
+		totalMemGiB: 24,
+		memUsedPct: 42,
+		freeDiskGiB: 55,
+		load15: 1.2,
+		cpus: 4,
+		load1: 2.1,
+		load5: 1.5,
+		cpuPct: 53,
+		swapTotalMb: 8192,
+		swapUsedMb: 2048,
+		pressure: "normal",
+		browsers: { total: 12, rssMb: 1536, chrome: 4, headless: 8, playwright: 0, agentBrowser: 0 },
+		hm: {
+			cpuCores: 4,
+			load1: 2.1,
+			load5: 1.5,
+			load15: 1.2,
+			cpuPct: 53,
+			memTotalMb: 24576,
+			memAvailMb: 14336,
+			memUsedPct: 42,
+			memAvailPct: 58,
+			swapTotalMb: 8192,
+			swapUsedMb: 2048,
+			pressure: "normal",
+			browsers: { total: 12, rssMb: 1536, chrome: 4, headless: 8, playwright: 0, agentBrowser: 0 },
+		},
+		ompSessions: 3,
+	};
+
+	const remoteNode: PoolNodeInfo = {
+		host: "node2",
+		runtime: "ssh-omp",
+		reachable: true,
+		enabled: true,
+		weight: 10,
+		activeWorkers: 1,
+		maxWorkers: 3,
+		freeMemGiB: 5.2,
+		totalMemGiB: 16,
+		memUsedPct: 67,
+		freeDiskGiB: 40,
+		load15: 0.4,
+		cpus: 8,
+		load1: 1.6,
+		load5: 0.9,
+		cpuPct: 20,
+		swapTotalMb: 2048,
+		swapUsedMb: 512,
+		pressure: "some",
+		browsers: { total: 3, rssMb: 512, chrome: 1, headless: 2, playwright: 0, agentBrowser: 0 },
+		hm: {
+			cpuCores: 8,
+			load1: 1.6,
+			load5: 0.9,
+			load15: 0.4,
+			cpuPct: 20,
+			memTotalMb: 16384,
+			memAvailMb: 5325,
+			memUsedPct: 67,
+			memAvailPct: 33,
+			swapTotalMb: 2048,
+			swapUsedMb: 512,
+			pressure: "some",
+			browsers: { total: 3, rssMb: 512, chrome: 1, headless: 2, playwright: 0, agentBrowser: 0 },
+		},
+		ompSessions: 1,
+	};
+
+	const offlineNode: PoolNodeInfo = {
+		host: "node3",
+		runtime: "ssh-omp",
+		reachable: false,
+		enabled: true,
+		weight: 0,
+		activeWorkers: 0,
+		maxWorkers: 3,
+		freeMemGiB: null,
+		totalMemGiB: null,
+		memUsedPct: null,
+		freeDiskGiB: null,
+		load15: null,
+		cpus: null,
+		load1: null,
+		load5: null,
+		cpuPct: null,
+		swapTotalMb: null,
+		swapUsedMb: null,
+		ompSessions: null,
+		error: "Connection refused",
+	};
+
+	test("with a pool and a remote node the rail renders one equal card per host", () => {
+		const snap = baseSnap({
+			hostMetrics,
+			dispatchPool: { ok: true, defaultAuto: true, nodes: [localNode, remoteNode, offlineNode] },
+		});
+		const inbox = renderDashboardMain(snap, undefined, NOW, { view: "inbox" });
+		// Local card: localLabel header, host-metrics body, node summary line.
+		expect(inbox).toContain("oci · 4코어");
+		expect(inbox).toContain("부하 5분 1.50 · 15분 1.20");
+		expect(inbox).toContain("세션 3 · 워커 2/8 · 디스크 55G");
+		// Remote card: same shape from the probe-mapped node, with pressure and browser bars.
+		expect(inbox).toContain("node2 · 8코어");
+		expect(inbox).toContain("1.60 / 8코어 · 20%");
+		expect(inbox).toContain("pressure some");
+		expect(inbox).toContain("Chrome 1 · headless 2 · Playwright 0 · agent-browser 0");
+		expect(inbox).toContain("세션 1 · 워커 1/3 · 디스크 40G");
+		// Unreachable remote renders an error card, not a collapsed one-line summary.
+		expect(inbox).toContain("node3 · 연결 불가");
+		expect(inbox).toContain("Connection refused");
+		// The single-host rail (호스트 세션 line) is replaced by the per-host cards.
+		expect(inbox).not.toContain("호스트 세션 7/8");
+		expect(inbox).not.toContain("로컬 시스템 · 30초 주기");
+	});
+
+	test("a local-only pool and a failed pool section keep the single-host rail", () => {
+		const localOnly = renderDashboardMain(
+			baseSnap({ hostMetrics, dispatchPool: { ok: true, defaultAuto: false, nodes: [localNode] } }),
+			undefined,
+			NOW,
+			{ view: "inbox" },
+		);
+		expect(localOnly).toContain("로컬 시스템 · 30초 주기");
+		expect(localOnly).toContain("호스트 세션 7/8</p>");
+		expect(localOnly).not.toContain("· 연결 불가");
+
+		const failedPool = renderDashboardMain(
+			baseSnap({ hostMetrics, dispatchPool: { ok: false, error: "pool boom" } }),
+			undefined,
+			NOW,
+			{ view: "inbox" },
+		);
+		expect(failedPool).toContain("로컬 시스템 · 30초 주기");
+		expect(failedPool).toContain("pool boom");
+		expect(failedPool).not.toContain("· 4코어");
+	});
+
+	test("multi-host rail renders identically on server and client", () => {
+		const snap = baseSnap({
+			hostMetrics,
+			dispatchPool: { ok: true, defaultAuto: true, nodes: [localNode, remoteNode, offlineNode] },
+		});
+		const client = new Function("document", "setInterval", `${SCRIPT}\nreturn renderDashboardMain;`)(
+			{ getElementById: () => ({}) },
+			() => 0,
+		) as typeof renderDashboardMain;
+		expect(client(snap, undefined, NOW, { view: "inbox" })).toBe(
+			renderDashboardMain(snap, undefined, NOW, { view: "inbox" }),
+		);
 	});
 });

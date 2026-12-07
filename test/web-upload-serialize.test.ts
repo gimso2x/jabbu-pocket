@@ -3,6 +3,7 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { saveWebUpload, WEB_UPLOAD_MAX_BYTES, webUploadRoot } from "../src/web/upload";
+import { within } from "./helpers/within";
 
 /** How long any awaited event may take before the test fails (a bound, not a sleep). */
 const WAIT_MS = 5_000;
@@ -100,13 +101,7 @@ describe("web uploads run one at a time", () => {
 		const queued = Array.from({ length: 4 }, () => saveWebUpload(uploadRequest(new TextEncoder().encode("y")), home));
 		const refused = saveWebUpload(uploadRequest(new TextEncoder().encode("z")), home);
 		// The refusal resolves promptly while the head is still stalled: had it queued, this would hang.
-		const { promise: expired, reject } = Promise.withResolvers<never>();
-		const timer = setTimeout(() => reject(new Error("the excess upload queued instead of refusing 429")), WAIT_MS);
-		try {
-			await Promise.race([refused, expired]);
-		} finally {
-			clearTimeout(timer);
-		}
+		await within(refused, WAIT_MS, "the excess upload queued instead of refusing 429");
 		expect(await refused).toEqual({ ok: false, status: 429, error: "upload_busy" });
 
 		releaseFirst();
@@ -169,13 +164,7 @@ describe("web uploads run one at a time", () => {
 			home,
 		);
 		// Either refusal resolves promptly while the head is still stalled: had it queued, this would hang.
-		const { promise: expired, reject } = Promise.withResolvers<never>();
-		const timer = setTimeout(() => reject(new Error("the oversized upload queued instead of refusing 413")), WAIT_MS);
-		try {
-			await Promise.race([Promise.all([overRaw, overMultipart]), expired]);
-		} finally {
-			clearTimeout(timer);
-		}
+		await within(Promise.all([overRaw, overMultipart]), WAIT_MS, "the oversized upload queued instead of refusing 413");
 		expect(await overRaw).toEqual({ ok: false, status: 413, error: "file_too_large" });
 		expect(await overMultipart).toEqual({ ok: false, status: 413, error: "file_too_large" });
 

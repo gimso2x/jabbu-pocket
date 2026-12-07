@@ -25,6 +25,7 @@ import { WebBinding } from "../web/binding";
 import { createBotDriverFactory } from "./bot-driver";
 import { crashHook } from "./crash";
 import { Daemon } from "./daemon";
+import { refuseMissingWorkspace } from "./doctor-checks";
 import { acquireLock, type Lock, LockHeldError } from "./lock";
 import { createResilientLogSink } from "./log-sink";
 import { assertOmpRunnable, checkOmpVersion } from "./omp-boot";
@@ -135,6 +136,8 @@ export async function runDaemon(
 	/** The config.json text read right before `loadConfig` produced `config` (the only text last-good may record). */
 	bootConfigText?: string,
 ): Promise<number> {
+	const workspaceRefusal = refuseMissingWorkspace(config);
+	if (workspaceRefusal !== undefined) return workspaceRefusal;
 	let logFile: (line: string) => void, logPath: string;
 	try {
 		({ sink: logFile, path: logPath } = openLogSink(config.homeDir));
@@ -203,7 +206,7 @@ export async function runDaemon(
 	const shutdown = createShutdown({ stop: () => daemon.stop(), log, env, exited });
 	const hostLoad = testHostLoad(env); // test-only idle host, behind JABBU_TEST_HOOKS=1
 	const statfs = testStatfs(env); // test-only roomy disk, behind JABBU_TEST_HOOKS=1
-	const ompVersion = await checkOmpVersion(config, log);
+	const ompVersion = config.agent === "agy" ? "unknown" : await checkOmpVersion(config, log); // agy spawns no omp
 	// What every review, QA and check receipt of this run is recorded on: omp, the source checkout commit, OS and arch.
 	const runtime = await bootRuntime({ omp: ompVersion, sourceDir: join(import.meta.dir, "..", ".."), log });
 	log.info("runtime_booted", { omp: runtime.omp, source: runtime.source });
@@ -266,7 +269,7 @@ export async function runDaemon(
 	testStartStall(env);
 	try {
 		await testStartDelayMs(env);
-		await assertOmpRunnable(config, ompVersion);
+		if (config.agent !== "agy") await assertOmpRunnable(config, ompVersion);
 		await daemon.start();
 	} catch (error) {
 		if (shutdown.stopping) log.info("daemon_start_interrupted", { ...errorFields(error) });

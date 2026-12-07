@@ -116,6 +116,8 @@ export async function claimCoveredByTip(
 	};
 	const claimFiles = await files(sha);
 	if (claimFiles.size === 0) return false;
+	// The claim is the tip: the same diff twice would list the same files.
+	if (sha === tip) return true;
 	const tipFiles = await files(tip);
 	return [...claimFiles].every((file) => tipFiles.has(file));
 }

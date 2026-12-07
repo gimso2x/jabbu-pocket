@@ -36,6 +36,7 @@ import {
 } from "./helpers/bot-home";
 import { killSpawned, runCliCapture, runMain } from "./helpers/daemon-process";
 import { daemonTestOptions } from "./helpers/disk";
+import { echoes, turnPrompt } from "./helpers/turn-prompt";
 
 const DM = OWNER_DM;
 const ORIGIN = `discord/dm/${DM}`;
@@ -150,13 +151,13 @@ describe("jabbu-pocket drain", () => {
 		expect(done.code).toBe(0);
 		// No steer and no new prompt while draining: the second message is still waiting for the restart.
 		expect(drivers[0]?.calls.filter((c) => c.startsWith("steer:") || c.startsWith("prompt:"))).toEqual([
-			"prompt:first",
+			`prompt:${turnPrompt(ORIGIN, "first")}`,
 		]);
 		expect(inboundState("1700000000000000002")).toBe("pending");
 
 		await daemon.stop();
 		daemon = await boot(false);
-		await transport.waitForPosts((text) => text.includes("ECHO second"));
+		await transport.waitForPosts((text) => echoes("second")(text));
 		expect(inboundState("1700000000000000002")).toBe("answered");
 		expect(daemon.status().drain).toBeUndefined();
 	});
@@ -207,7 +208,7 @@ describe("jabbu-pocket drain", () => {
 		const cancelled = await runCliCapture(home.dir, ["drain", "--cancel"]);
 		expect(cancelled.code).toBe(0);
 		expect(cancelled.stdout).toContain("drain cancelled");
-		await transport.waitForPosts((text) => text.includes("ECHO hello"));
+		await transport.waitForPosts((text) => echoes("hello")(text));
 		expect(inboundState("1700000000000000001")).toBe("answered");
 	});
 
@@ -233,7 +234,7 @@ describe("jabbu-pocket drain", () => {
 		test("drain tells the active conversation in its thread; the next process says it is back; the marker is consumed", async () => {
 			daemon = await boot(false);
 			await say("1700000000000000001", "hello");
-			await transport.waitForPosts((text) => text.includes("ECHO hello"));
+			await transport.waitForPosts((text) => echoes("hello")(text));
 
 			expect((await runCliCapture(home.dir, ["drain"])).code).toBe(0);
 			await transport.waitForPosts((text) => text === RESTART_NOTICE_TEXT.draining);
@@ -251,7 +252,7 @@ describe("jabbu-pocket drain", () => {
 		test("a cancelled drain says so instead; a plain restart without a drain says nothing", async () => {
 			daemon = await boot(false);
 			await say("1700000000000000001", "hello");
-			await transport.waitForPosts((text) => text.includes("ECHO hello"));
+			await transport.waitForPosts((text) => echoes("hello")(text));
 			expect((await runCliCapture(home.dir, ["drain"])).code).toBe(0);
 			expect((await runCliCapture(home.dir, ["drain", "--cancel"])).code).toBe(0);
 			await transport.waitForPosts((text) => text === RESTART_NOTICE_TEXT.cancelled);
@@ -268,7 +269,7 @@ describe("jabbu-pocket drain", () => {
 			home.config.restartNotice = false;
 			daemon = await boot(false);
 			await say("1700000000000000001", "hello");
-			await transport.waitForPosts((text) => text.includes("ECHO hello"));
+			await transport.waitForPosts((text) => echoes("hello")(text));
 			expect((await runCliCapture(home.dir, ["drain"])).code).toBe(0);
 			expect(notices(RESTART_NOTICE_TEXT.draining)).toEqual([]);
 			expect(existsSync(join(home.dir, RESTART_NOTICE_FILE))).toBe(false);
@@ -482,7 +483,7 @@ describe("drain_cut", () => {
 		const continued = untilLog("recovery_continued");
 		daemon = await boot(false);
 		await continued;
-		await transport.waitForPosts((text) => text.startsWith(`ECHO ${CONTINUE_PROMPT}`));
+		await transport.waitForPosts((text) => echoes(CONTINUE_PROMPT)(text));
 		expect(
 			transport.posts((text) => text === CONTINUE_NOTICE).map((p) => p.messageReference?.messageId ?? p.channelId),
 		).toEqual(["1700000000000000001"]);

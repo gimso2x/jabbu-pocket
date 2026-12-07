@@ -30,10 +30,10 @@ import { AgyOmpDriver } from "../src/omp/agy-driver";
 import { OmpDriverError } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { collectGates } from "../src/ops/gates";
-import { IDLE_HOST_LOAD } from "../src/ops/host-resources";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
 import type { TaskHostOps } from "../src/tasks/host";
+import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import {
 	CHANNEL,
 	discordBinding,

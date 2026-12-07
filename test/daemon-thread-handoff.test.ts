@@ -23,6 +23,7 @@ import {
 	WaitingDiscordTransport,
 } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
+import { echoes } from "./helpers/turn-prompt";
 
 const OTHER_CH = "222222222222222222";
 const PEER = "900000000000000001";
@@ -61,7 +62,7 @@ async function boot(inlineReplyChannels: string[] = [CH]): Promise<Daemon> {
 	transport = new WaitingDiscordTransport();
 	transport.setChannel({ id: CH, type: 0, guildId: GUILD });
 	transport.setChannel({ id: OTHER_CH, type: 0, guildId: GUILD });
-	const peerBots = [{ userId: PEER, name: "서팍" }];
+	const peerBots = [{ userId: PEER, name: "봇" }];
 	const discord = home.config.channels.discord;
 	if (discord === undefined) throw new Error("makeHome without channels.discord");
 	const sessions = new FakeSessionStore();
@@ -251,7 +252,7 @@ describe("jabbu_open_thread daemon handoff", () => {
 		};
 
 		channelDriver.release();
-		await transport.waitForPosts((text) => text.includes("ECHO 구조 분석해서 개선해줘"));
+		await transport.waitForPosts((text) => echoes("구조 분석해서 개선해줘")(text));
 		await statusDeleted;
 
 		threadDriver.release();

@@ -2,7 +2,7 @@
 // 이스케이프 경로, 잘못된 한도 값, 읽기 실패를 확인한다. 호스트 실제 값은 여기서 보지 않는다.
 
 import { describe, expect, test } from "bun:test";
-import { sampleCgroupMemory } from "../src/ops/cgroup-memory";
+import { sampleCgroupMemory } from "../src/turn/cgroup-memory";
 
 const V2 = "29 23 0:26 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime - cgroup2 cgroup2 rw,nsdelegate";
 const V1 = "25 23 0:22 / /sys/fs/cgroup/memory rw,nosuid,nodev,noexec - cgroup cgroup rw,memory";

@@ -1,22 +1,18 @@
 import { readFileSync } from "node:fs";
 import { cpus, freemem, loadavg, totalmem } from "node:os";
 import type { ProcessRunner } from "../dispatch/omp";
+import {
+	type BrowserBreakdown,
+	cpuPctOf,
+	readBrowserBreakdown,
+	readMemoryPressure,
+	ZERO_BROWSERS,
+} from "../ops/host-signals";
+import type { Section } from "./section";
 import { sectionCache } from "./section-cache";
-import type { Section } from "./snapshot";
 
 /** Cache lifetime for local host CPU/memory/browser probes. */
 export const HOST_METRICS_TTL_MS = 30_000;
-const PS_TIMEOUT_MS = 3_000;
-const PS_STDOUT_CAP = 512_000;
-
-export interface BrowserBreakdown {
-	total: number;
-	rssMb: number;
-	chrome: number;
-	headless: number;
-	playwright: number;
-	agentBrowser: number;
-}
 
 export interface HostMetricsInfo {
 	cpuCores: number;
@@ -34,6 +30,9 @@ export interface HostMetricsInfo {
 	browsers: BrowserBreakdown;
 }
 
+/** What {@link renderHostMetricsBody} renders; pool nodes map into this view, so browsers may be unknown. */
+export type HostMetricsBodyView = Omit<HostMetricsInfo, "browsers"> & { browsers?: BrowserBreakdown };
+
 export interface HostMetricsOptions {
 	platform?: NodeJS.Platform;
 	meminfoPath?: string;
@@ -44,15 +43,6 @@ export interface HostMetricsOptions {
 	freemem?: () => number;
 	cacheKey?: string;
 }
-
-const ZERO_BROWSERS: BrowserBreakdown = {
-	total: 0,
-	rssMb: 0,
-	chrome: 0,
-	headless: 0,
-	playwright: 0,
-	agentBrowser: 0,
-};
 
 /** Parses `/proc/meminfo` (kB values) into rounded MiB and availability/usage percentages. */
 export function parseMeminfo(
@@ -82,66 +72,6 @@ export function parseMeminfo(
 		memAvailPct,
 		swapTotalMb: Math.round(swapTotalKb / 1024),
 		swapUsedMb: Math.round((swapTotalKb - swapFreeKb) / 1024),
-	};
-}
-
-/** Parses `/proc/pressure/memory` into `normal | some | full`. */
-export function parseMemoryPressure(text: string): "normal" | "some" | "full" | undefined {
-	const some = /\bsome\b[^\n]*?\bavg10=([\d.]+)/.exec(text)?.[1];
-	const full = /\bfull\b[^\n]*?\bavg10=([\d.]+)/.exec(text)?.[1];
-	if (some === undefined && full === undefined) return undefined;
-	const someVal = some === undefined ? 0 : Number(some);
-	const fullVal = full === undefined ? 0 : Number(full);
-	if (Number.isFinite(fullVal) && fullVal >= 5) return "full";
-	if (Number.isFinite(someVal) && someVal >= 10) return "some";
-	return "normal";
-}
-
-const BROWSER_BIN_RE = /^(?:(?:google-)?chrom(?:e|ium)|headless_shell|chrome-headless|agent-browser|playwright)/i;
-const RUNTIME_WRAPPER_RE = /^(?:node|nodejs|deno|bun|python\d*(?:\.\d+)?)$/i;
-const WRAPPER_AGENT_BROWSER_RE = /(?:^|[\s/])agent-browser(?:\s|$)/i;
-const WRAPPER_PLAYWRIGHT_RE =
-	/(?:^|[\s/])playwright(?:-core)?(?:\/cli\.js|\/driver|\s+(?:run-driver|open|codegen|install|show-report|screenshot|pdf)|$)/i;
-
-/**
- * Classifies browser processes from `ps -eo rss=,comm=,args=` into mutually exclusive buckets
- * (`agentBrowser`, `playwright`, `headless`, `chrome`) excluding crashpad helpers and non-browser tools (e.g. `grep`, tests).
- */
-export function parseBrowserPs(stdout: string): BrowserBreakdown {
-	let total = 0;
-	let rssKb = 0;
-	let chrome = 0;
-	let headless = 0;
-	let playwright = 0;
-	let agentBrowser = 0;
-	for (const line of stdout.split("\n")) {
-		const m = /^\s*(\d+)\s+(\S+)(?:\s+(.*))?$/.exec(line);
-		if (m?.[1] === undefined || m[2] === undefined) continue;
-		const comm = m[2];
-		const args = m[3] ?? "";
-		const cmd = `${comm} ${args}`;
-		if (/crashpad/i.test(cmd)) continue;
-		const argv0 = (args.trim().split(/\s+/)[0] ?? "").split("/").at(-1) ?? "";
-		const isNativeBrowser = BROWSER_BIN_RE.test(comm) || BROWSER_BIN_RE.test(argv0);
-		const isAutomationWrapper =
-			!isNativeBrowser &&
-			RUNTIME_WRAPPER_RE.test(comm) &&
-			(WRAPPER_AGENT_BROWSER_RE.test(args) || WRAPPER_PLAYWRIGHT_RE.test(args));
-		if (!isNativeBrowser && !isAutomationWrapper) continue;
-		total += 1;
-		rssKb += Number(m[1]);
-		if (WRAPPER_AGENT_BROWSER_RE.test(args) || /^agent-browser/i.test(comm)) agentBrowser += 1;
-		else if (/playwright/i.test(cmd)) playwright += 1;
-		else if (/--headless|headless_shell|headless/i.test(cmd)) headless += 1;
-		else chrome += 1;
-	}
-	return {
-		total,
-		rssMb: Math.round((rssKb / 1024) * 10) / 10,
-		chrome,
-		headless,
-		playwright,
-		agentBrowser,
 	};
 }
 
@@ -187,31 +117,13 @@ export function readHostMetrics(
 		const platform = opts?.platform ?? process.platform;
 		const cpuCores = Math.max(1, opts?.cpus ? opts.cpus() : cpus().length || 1);
 		const [l1 = 0, l5 = 0, l15 = 0] = opts?.loadavg ? opts.loadavg() : loadavg();
-		const cpuPct = Math.min(999, Math.max(0, Math.round((l1 / cpuCores) * 100)));
+		const cpuPct = cpuPctOf(l1, cpuCores);
 
 		const mem = readMeminfo(opts);
 
-		let pressure: HostMetricsInfo["pressure"];
-		if (platform !== "win32") {
-			try {
-				pressure = parseMemoryPressure(readFileSync(opts?.pressurePath ?? "/proc/pressure/memory", "utf8"));
-			} catch {
-				pressure = undefined;
-			}
-		}
+		const pressure = platform === "win32" ? undefined : readMemoryPressure(opts?.pressurePath);
 
-		let browsers: BrowserBreakdown = { ...ZERO_BROWSERS };
-		if (platform !== "win32") {
-			try {
-				const out = await run(["ps", "-eo", "rss=,comm=,args="], {
-					timeoutMs: PS_TIMEOUT_MS,
-					stdoutCap: PS_STDOUT_CAP,
-				});
-				if (!out.timedOut && out.code === 0) browsers = parseBrowserPs(out.stdout);
-			} catch {
-				browsers = { ...ZERO_BROWSERS };
-			}
-		}
+		const browsers = platform === "win32" ? { ...ZERO_BROWSERS } : await readBrowserBreakdown(run);
 
 		return {
 			ok: true,

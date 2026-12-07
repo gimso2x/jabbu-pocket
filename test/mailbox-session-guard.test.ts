@@ -22,18 +22,14 @@ import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "../s
 import { RpcOmpDriver } from "../src/omp/rpc-driver";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
+import { FakeClock } from "./helpers/fake-clock";
 import { FakeOmpPeer, fakeOmpExecutable } from "./helpers/fake-omp-rpc";
-
-class FakeClock {
-	t = 1_000_000;
-	now(): number {
-		return this.t;
-	}
-}
 
 class GuardTestDriver extends FakeOmpDriver {
 	openError: Error | undefined;
 	compactError: Error | undefined;
+	/** The compaction side this driver reports; `undefined` when it reports none. */
+	side: string | undefined;
 	readonly #listeners = new Set<(event: OmpEvent) => void>();
 	readonly #onPrompt?: (prompt: string) => void;
 
@@ -64,6 +60,10 @@ class GuardTestDriver extends FakeOmpDriver {
 	override async compact(instructions?: string) {
 		if (this.compactError !== undefined) throw this.compactError;
 		return super.compact(instructions);
+	}
+
+	compactSide(): string | undefined {
+		return this.side;
 	}
 
 	override onEvent(listener: (event: OmpEvent) => void): () => void {
@@ -572,6 +572,80 @@ describe("RM-03 #2 & #3: session/preset failure caps and single pre-compaction b
 					() => {},
 				),
 			).toBe("escalated");
+		} finally {
+			await d.stop();
+		}
+	});
+
+	test("unsupported latch clears when the driver side changes, then re-arms and re-probes (r56 C-F5)", async () => {
+		const barrier = new PreCompactionBarrier();
+		const d = new GuardTestDriver();
+		d.side = "agy";
+		await d.start();
+		try {
+			const deps = { originKey: ORIGIN, clock, log: log(), store } as unknown as Parameters<
+				PreCompactionBarrier["runIfPending"]
+			>[1];
+
+			// The agy side refuses compaction: the latch sets and arms report "unsupported".
+			d.compactError = new OmpDriverError("rpc_error", "agy 드라이버는 compact를 지원하지 않습니다");
+			expect(barrier.arm("agy", clock.now()).queued).toBe(true);
+			expect(
+				await barrier.runIfPending(
+					d,
+					deps,
+					() => false,
+					() => {},
+				),
+			).toBe("unsupported");
+			expect(barrier.compactUnsupported).toBe(true);
+			expect(barrier.arm("after-unsupported", clock.now())).toEqual({ queued: false, status: "unsupported" });
+
+			// Turns now run on the omp fallback side: the pre-prompt runIfPending sees the side change
+			// and clears the latch, so the next overflow re-arms instead of reporting "unsupported".
+			d.side = "fallback";
+			expect(
+				await barrier.runIfPending(
+					d,
+					deps,
+					() => false,
+					() => {},
+				),
+			).toBe("none");
+			expect(barrier.compactUnsupported).toBe(false);
+			expect(barrier.noteOverflow(deps)).toEqual({ queued: true, escalated: false, status: "armed" });
+			d.compactError = undefined;
+			expect(
+				await barrier.runIfPending(
+					d,
+					deps,
+					() => false,
+					() => {},
+				),
+			).toBe("ran");
+
+			// A refusal on the fallback side latches again, scoped to that side: returning to agy
+			// clears it the same way, and a replaced driver object clears it too.
+			d.compactError = new OmpDriverError("rpc_error", "omp 드라이버는 compact를 지원하지 않습니다");
+			expect(barrier.arm("fallback", clock.now()).queued).toBe(true);
+			expect(
+				await barrier.runIfPending(
+					d,
+					deps,
+					() => false,
+					() => {},
+				),
+			).toBe("unsupported");
+			d.side = "agy";
+			expect(
+				await barrier.runIfPending(
+					d,
+					deps,
+					() => false,
+					() => {},
+				),
+			).toBe("none");
+			expect(barrier.compactUnsupported).toBe(false);
 		} finally {
 			await d.stop();
 		}

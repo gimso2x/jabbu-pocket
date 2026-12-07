@@ -8,6 +8,7 @@ import {
 	type LaneLandRepoConfig,
 	optionalArgList,
 	optionalString,
+	SSH_TARGET,
 } from "./config-validate";
 import { baseProblem } from "./tasks/base-ref";
 
@@ -30,6 +31,8 @@ export interface DispatchPoolConfig {
 	probeTimeoutMs?: number;
 	probeTtlMs?: number;
 	localPenalty?: number;
+	/** Display name of the local node on the dashboard (`"local"` when unset, e.g. `"oci"`). */
+	localLabel?: string;
 	simpleOffload?: boolean;
 	qaOffload?: boolean;
 	qaFallbackLocal?: boolean;
@@ -95,11 +98,11 @@ const DISPATCH_POOL_KEYS = new Set([
 	"probeTimeoutMs",
 	"probeTtlMs",
 	"localPenalty",
+	"localLabel",
 	"simpleOffload",
 	"qaOffload",
 	"qaFallbackLocal",
 ]);
-const DISPATCH_SSH = /^[^\s-][^\s\p{Cc}]*$/u;
 const isHostPath = (value: unknown): boolean => typeof value === "string" && /^[^\p{Cc}]+$/u.test(value);
 export const MEMORY_LIMIT = /^[1-9]\d*[KMG]$/;
 const FORBIDDEN_HOST_NAMES = new Set(["__proto__", "constructor", "prototype", "local", "auto"]);
@@ -180,6 +183,13 @@ export function dispatchPoolOf(configPath: string, value: unknown): DispatchPool
 		if (raw !== undefined && (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < min || raw > max))
 			invalid(configPath, `dispatchPool.${key}`);
 		if (typeof raw === "number") out[key] = raw;
+	}
+	const label = optionalString(configPath, pool, "localLabel", "dispatchPool.localLabel");
+	if (label !== undefined) {
+		// The dashboard shows this as the local node's name; control characters would break markup and
+		// "local"/"auto" would collide with reserved dispatchHosts keys.
+		if (!/^[^\p{Cc}]+$/u.test(label) || FORBIDDEN_HOST_NAMES.has(label)) invalid(configPath, "dispatchPool.localLabel");
+		out.localLabel = label;
 	}
 	return out;
 }
@@ -264,7 +274,7 @@ export function dispatchHostsOf(
 	for (const [name, entry] of Object.entries(hosts)) {
 		if (name.trim() === "" || FORBIDDEN_HOST_NAMES.has(name)) invalid(configPath, `dispatchHosts.${name}`);
 		const record = asRecord(entry);
-		if (record === undefined || typeof record.ssh !== "string" || !DISPATCH_SSH.test(record.ssh)) {
+		if (record === undefined || typeof record.ssh !== "string" || !SSH_TARGET.test(record.ssh)) {
 			invalid(configPath, `dispatchHosts.${name}.ssh`);
 		}
 		const runtime = record.runtime;

@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
 import { TOP_LEVEL_TS } from "../core/normalize";
 import { previewLine } from "../core/preview-line";
 import { COMMAND_TEXT, parseCommand } from "../core/types";
@@ -17,7 +18,6 @@ const TURN_LIMIT = 200;
 const THREAD_WINDOW_MS = 24 * 3_600_000;
 const THREAD_LIMIT = 200;
 const THREAD_RECENT = 20;
-const AUTO_FOLLOWUP_PREFIX = "[자동 후속";
 const ERROR_CHARS = 200;
 
 const TURN_COLUMNS = `inbound_id, platform_message_id, origin_key, text_ref, thread_ref, created_at, dispatched_at,
@@ -367,6 +367,8 @@ export function buildTurnsSection(
 	const threads = [...own.threads];
 	const peerErrors: PeerTurnError[] = [];
 	for (const peer of opts.peers ?? []) {
+		// A remote peer's jabbu.db is not on this host's filesystem; its turns arrive through the ssh peer view.
+		if (peer.ssh !== undefined) continue;
 		const peerDbPath = join(peer.home, "jabbu.db");
 		if (!existsSync(peerDbPath)) {
 			peerErrors.push({ install: peer.name, error: "jabbu.db가 없음" });

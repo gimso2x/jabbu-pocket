@@ -13,6 +13,7 @@ import { MONITOR_ORIGIN_PREFIX } from "../src/monitors/ledger";
 import type { OmpSessionDriver } from "../src/omp/driver";
 import { FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import { injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
 import { SendFaultDriver } from "./helpers/send-fault-driver";
 
@@ -116,10 +117,10 @@ describe("gap 2: request_timeout after the child got the prompt", () => {
 	test("not_started (the child never got it) is retried once on a new driver, with the write-ahead written again", async () => {
 		faults = [{ notStartedNext: true }];
 		const marks: string[] = [];
-		const markSending = store.markSending.bind(store);
-		store.markSending = (id, cursor) => {
+		const claimSending = store.claimSending.bind(store);
+		store.claimSending = (id, cursor) => {
 			marks.push(id);
-			return markSending(id, cursor);
+			return claimSending(id, cursor);
 		};
 		const mailbox = makeMailbox();
 		const row = msg("한 번만 실행할 일");
@@ -177,7 +178,9 @@ describe("gap 1: the process is cut while a send is in flight", () => {
 			state: "uncertain",
 			uncertainReason: "send_interrupted",
 		});
-		expect(sent("steer")).toEqual(["steer:그리고 태그도 달아 줘"]);
+		expect(sent("steer")).toEqual([
+			`steer:${injectTargetLine(ORIGIN, "그리고 태그도 달아 줘")}\n\n[현재 요청]\n그리고 태그도 달아 줘`,
+		]);
 		expect(sent("prompt")).toHaveLength(1);
 	});
 

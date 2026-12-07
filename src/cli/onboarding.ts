@@ -5,10 +5,7 @@ import { parseArgs } from "node:util";
 import { type CursorStore, ONBOARDING_CURSOR, RESET_STATE, readState, writeState } from "../onboarding/state";
 import { isUnreadableDatabase } from "./db-error";
 import { hasHomeDatabase } from "./home-config";
-
-export const ONBOARDING_USAGE = `  onboarding [--reset]           show the first-run onboarding state; --reset makes the next conversation a first run again
-                                 (also repairs an unreadable state)
-`;
+import { ONBOARDING_USAGE } from "./usage";
 
 /** The cursor table straight on the file: the CLI must not run the daemon store's boot recovery. */
 function cursorStore(db: Database): CursorStore {

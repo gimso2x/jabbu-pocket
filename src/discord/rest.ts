@@ -74,10 +74,10 @@ function mentions(allowed: AllowedMentions | undefined): Record<string, unknown>
 	return allowed === undefined ? {} : { allowed_mentions: allowed };
 }
 
-/** Seconds (possibly fractional) to whole milliseconds; `undefined` when absent, not a number, or not positive — a zero wait is no wait, so the caller falls back to its doubled wait. */
+/** Seconds (possibly fractional) to whole milliseconds, capped at 24 h so huge headers never overflow to `Infinity`; `undefined` when absent, non-finite, or not positive. */
 function secondsToMs(value: unknown): number | undefined {
 	const seconds = typeof value === "number" ? value : typeof value === "string" ? Number(value) : Number.NaN;
-	return Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds * 1000) : undefined;
+	return Number.isFinite(seconds) && seconds > 0 ? Math.min(Math.ceil(seconds * 1000), 86_400_000) : undefined;
 }
 
 type RequestBody = { json: unknown } | { form: FormData };

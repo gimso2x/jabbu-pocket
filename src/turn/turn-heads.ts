@@ -166,9 +166,11 @@ function parseTurnHeads(raw: string): Map<string, string> | undefined {
 
 /**
  * Records a dead turn's commits in the wiki turn notes from its persisted before-HEADs: reads the current HEADs,
- * records the repositories that moved, and drops the cursor either way (a turn with no commits leaves nothing unless
- * it was answered). `endedAt` dates the rows — the dispatch time, not the recovery time, so a turn cut before
- * midnight is not filed under the recovery day; without a recorder nothing is read.
+ * records the repositories that moved, and drops the cursor once the note is recorded (or once there is nothing to
+ * record — a turn with no commits leaves nothing unless it was answered). A failed record keeps the cursor for the
+ * next boot, so a crash during capture or record cannot lose the turn's commits. `endedAt` dates the rows — the
+ * dispatch time, not the recovery time, so a turn cut before midnight is not filed under the recovery day; without a
+ * recorder nothing is read.
  */
 export async function flushDeadTurnHeads(
 	deps: {
@@ -186,8 +188,9 @@ export async function flushDeadTurnHeads(
 	const raw = deps.store.getCursor(turnHeadsCursorKey(opRef));
 	if (raw === undefined || deps.recordDeadTurnHeads === undefined) return;
 	const before = parseTurnHeads(raw);
-	deps.store.deleteCursor(turnHeadsCursorKey(opRef));
 	if (before === undefined) {
+		// Nothing to record from a corrupt cursor: dropping it only stops the warning repeating every boot.
+		deps.store.deleteCursor(turnHeadsCursorKey(opRef));
 		deps.log.warn("turn_head_cursor_bad", { origin: originKey, opRef });
 		return;
 	}
@@ -196,6 +199,7 @@ export async function flushDeadTurnHeads(
 		const rows = changedHeadRows(before, after, options?.endedAt ?? (deps.now ?? Date.now)());
 		if (rows.length > 0 || options?.answered === true)
 			await deps.recordDeadTurnHeads({ originKey, opRef, threadRef, rows, answered: options?.answered });
+		deps.store.deleteCursor(turnHeadsCursorKey(opRef));
 	} catch (error) {
 		deps.log.warn("turn_head_failed", { origin: originKey, opRef, error: String(error) });
 	}

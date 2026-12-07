@@ -1,4 +1,5 @@
 import { typicalNote } from "../store/turn-duration";
+import type { HostSessionsInfo } from "../turn/host-sessions";
 import type { BoardPanel } from "./board";
 import { discordThreadHref, renderFlowChain } from "./detail";
 import { byAttention, type InboxEntry, inboxEntries, isStale } from "./inbox";
@@ -15,7 +16,8 @@ import {
 } from "./ops-renderers";
 import { renderHerdrAgentsBlock, renderHostChecksCard } from "./ops-views";
 import * as p0 from "./p0-renderers";
-import type { DashboardSnapshot, MonitorInfo } from "./snapshot";
+import type { DashboardSnapshot } from "./snapshot";
+import type { MonitorInfo } from "./snapshot-monitors";
 import { APPROVAL_OUTCOMES, alertText, esc, GATE_LIMITS, gateText, MONITOR_STAGES, monitorTook } from "./text";
 import { type Turn, type TurnGroup, turnOf } from "./turn";
 import { renderFlowCards, renderNavExtras, renderStatusPop, renderSysStrip, renderViewTools } from "./ux-renderers";
@@ -889,10 +891,10 @@ export function renderDashboardMain(
 			);
 		}
 		if (s.peerHealth !== undefined) {
-			if (!s.peerHealth.ok) pushCard("peers", "피어 봇", "bad", note(s.peerHealth.error));
+			if (!s.peerHealth.ok) pushCard("peers", "봇 상태", "bad", note(s.peerHealth.error));
 			else if (s.peerHealth.items.length > 0) {
 				const ph = renderPeerBotsCard(s.peerHealth.items, dur, badge);
-				pushCard("peers", `피어 봇 ${s.peerHealth.items.length}`, ph.level, ph.html);
+				pushCard("peers", `봇 ${s.peerHealth.items.length}`, ph.level, ph.html);
 			}
 		}
 
@@ -1029,7 +1031,7 @@ export function renderDashboardMain(
 			facts([
 				[
 					"모니터",
-					`${monitorCount}개${peerMonitors > 0 ? `(+피어 ${peerMonitors})` : ""}${troubled > 0 ? ` · 사건 ${troubled}` : ""}`,
+					`${monitorCount}개${peerMonitors > 0 ? `(+다른 봇 ${peerMonitors})` : ""}${troubled > 0 ? ` · 사건 ${troubled}` : ""}`,
 				],
 				["herdr 머신", machines],
 			]),
@@ -1048,9 +1050,9 @@ export function renderDashboardMain(
 
 	// ---- top bar and side navigation ----
 	const chips: string[] = [];
-	const sessionChip = (s: { count: number | null; ceiling: number }): string =>
+	const sessionChip = (s: HostSessionsInfo): string =>
 		badge(
-			`세션 ${s.count ?? "?"}${s.ceiling === 0 ? "·상한 끔" : `/${s.ceiling}`}`,
+			`세션 ${s.count ?? "?"}${s.ceiling === 0 ? "·상한 끔" : `/${s.ceiling}`}${s.byInstall === undefined ? "" : ` (${s.byInstall.map((b) => `${b.name} ${b.count}`).join(" · ")})`}`,
 			s.count !== null && s.ceiling > 0 && s.count >= s.ceiling ? "is-warning" : "",
 		);
 	if (!d.ok) chips.push(badge("데몬 상태 모름", "is-danger"));
@@ -1155,7 +1157,7 @@ export function renderDashboardMain(
 			: "";
 	const topbar = `<header class="topbar"><nav class="crumbs" aria-label="위치"><span>jabbu</span><span aria-hidden="true">/</span><span aria-current="page">${esc(
 		viewLabel,
-	)}</span></nav>${statusPop}${heavyChip}${renderLimitsPop(s.usageLimits, clock, roll)}<div class="top-tools"><button type="button" class="cmd-trigger" data-cmd-open aria-label="명령 팔레트 열기"><span>명령</span><kbd>⌘K</kbd></button></div></header>`;
+	)}</span></nav>${statusPop}${heavyChip}${renderLimitsPop(s.usageLimits, clock, roll)}<div class="top-tools"><button type="button" class="cmd-trigger" data-cmd-open aria-label="명령 ⌘K 팔레트 열기"><span>명령</span><kbd>⌘K</kbd></button></div></header>`;
 	const content = view === "inbox" ? inboxView() : view === "list" ? listView() : sectionView();
 	return `${topbar}<nav class="sidenav" aria-label="보기">${nav}${renderNavExtras(view, moreWarn, theme, secondaryNav)}</nav><main class="view" id="view" aria-label="${esc(
 		viewLabel,

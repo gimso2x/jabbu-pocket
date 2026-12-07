@@ -8,6 +8,7 @@ import { createLogger } from "../src/log";
 import { OmpDriverError } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
+import { injectTargetLine } from "../src/safety/inject-target";
 import type { Store } from "../src/store/db";
 
 const ORIGIN = "discord/dm/200000000000000001";
@@ -116,7 +117,9 @@ describe("/queue with uncertain rows", () => {
 		const closed = store.getInbound(row.platformMessageId);
 		expect(closed?.state).toBe("discarded");
 		expect(closed?.opRef).toBe(`queue:${command.platformMessageId}`);
-		expect(driver.calls.filter((c) => c.startsWith("steer:") || c.startsWith("prompt:"))).toEqual(["prompt:긴 작업"]);
+		expect(driver.calls.filter((c) => c.startsWith("steer:") || c.startsWith("prompt:"))).toEqual([
+			`prompt:${injectTargetLine(ORIGIN, "긴 작업")}\n\n[현재 요청]\n긴 작업`,
+		]);
 		expect(await send("!queue")).not.toContain("전달 불확실");
 	});
 
@@ -125,7 +128,9 @@ describe("/queue with uncertain rows", () => {
 		const reply = await send("!queue retry 1");
 		expect(reply).toContain("두 번 나올 수 있습니다");
 		expect(store.getInbound(row.platformMessageId)?.state).toBe("dispatched");
-		expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual(["steer:이미 읽었을지 모르는 지시"]);
+		expect(driver.calls.filter((c) => c.startsWith("steer:"))).toEqual([
+			`steer:${injectTargetLine(ORIGIN, "이미 읽었을지 모르는 지시")}\n\n[현재 요청]\n이미 읽었을지 모르는 지시`,
+		]);
 	});
 
 	test("parking posts exactly one owner notice in the row's thread, naming it and the retry/close path", async () => {

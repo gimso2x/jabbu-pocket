@@ -9,11 +9,21 @@ const resolved = new Map<string, { stamp: string; checkedAt: number; peer: PeerI
 /** A peer's config.json is looked at again after this long; an edit takes at most this long to show. */
 const PEER_RECHECK_MS = 5_000;
 
-export function resolvePeer(name: string, home: string, timezone: string): PeerInstall {
-	const key = `${name}\0${home}\0${timezone}`;
+/**
+ * A remote peer (`ssh` set) never touches this host's filesystem: its config.json cannot be read from here, so its
+ * workspace is `<home>/workspace` and its zone is the dashboard's; the ssh probe (`remote-peer-health.ts`) supplies
+ * the rest. Only same-host peers are stat'ed and re-read here.
+ */
+export function resolvePeer(name: string, home: string, timezone: string, ssh?: string): PeerInstall {
+	const key = `${name}\0${home}\0${timezone}\0${ssh ?? ""}`;
 	const known = resolved.get(key);
 	const at = Date.now();
 	if (known !== undefined && at >= known.checkedAt && at - known.checkedAt < PEER_RECHECK_MS) return known.peer;
+	if (ssh !== undefined) {
+		const peer: PeerInstall = { name, home, ssh, workspaceDir: join(home, "workspace"), timezone };
+		resolved.set(key, { stamp: "remote", checkedAt: at, peer });
+		return peer;
+	}
 	const file = join(home, "config.json");
 	const fallback = { name, home, workspaceDir: join(home, "workspace"), timezone };
 	const stat = existsSync(file) ? statSync(file) : undefined;

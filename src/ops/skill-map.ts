@@ -1,9 +1,10 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { writeFileAtomic } from "../atomic-write";
 import { skillMapFile } from "../safety/prompt-files";
+import { parseJson } from "../store/rename-migration";
 import { agyModelOf } from "../tasks/worker-tier";
-import { writeFileAtomic } from "./atomic-write";
 
 /** Window of the generated map unless `--days` says otherwise. */
 export const SKILL_MAP_DEFAULT_DAYS = 30;
@@ -84,14 +85,6 @@ function taskRuns(db: Database, since: number): SkillRun[] {
 		rework: row.reworks > 0,
 		minutes: Math.max(0, ((row.closed_at ?? row.updated_at) - row.created_at) / 60_000),
 	}));
-}
-
-function parseJson(text: string): unknown {
-	try {
-		return JSON.parse(text);
-	} catch {
-		return undefined;
-	}
 }
 
 function laneRuns(db: Database, since: number): SkillRun[] {

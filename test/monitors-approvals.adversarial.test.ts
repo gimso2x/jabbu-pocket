@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DiscordChannel } from "../src/discord/channel";
@@ -22,22 +22,15 @@ import {
 } from "../src/safety/approval";
 import { openStore, type Store } from "../src/store/db";
 import { normalizeIncidentError } from "../src/store/incidents";
+import { ManualTimers } from "./helpers/approval-timers";
 import { CHANNEL, hasButtons, OWNER, OWNER_DM } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
+import { FakeClock } from "./helpers/fake-clock";
+import { writeExecScript } from "./helpers/write-exec-script";
 
 const T0 = Date.UTC(2026, 5, 1, 0, 0, 0);
 const MINUTE = 60_000;
-
-class FakeClock {
-	t = T0;
-	now(): number {
-		return this.t;
-	}
-	advance(ms: number): void {
-		this.t += ms;
-	}
-}
 
 let dir: string;
 let clock: FakeClock;
@@ -52,7 +45,7 @@ beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "jabbu-adv-monapp-"));
 	mkdirSync(scriptsRoot());
 	mkdirSync(join(dir, "workspace"));
-	clock = new FakeClock();
+	clock = new FakeClock(T0);
 	const log = createLogger({ sink: () => undefined, clock, redact });
 	store = openStore({ timezone: "Asia/Seoul", path: dbPath(), clock, redact });
 	// The router only has to accept the hand-off: events stay `dispatched`, so stages show what the ledger decided.
@@ -74,12 +67,7 @@ afterEach(async () => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-function writeScript(name: string, body: string): string {
-	const path = join(scriptsRoot(), name);
-	writeFileSync(path, body);
-	chmodSync(path, 0o755);
-	return path;
-}
+const writeScript = (name: string, body: string): string => writeExecScript(scriptsRoot(), name, body);
 
 /** A read-only second connection: the Store keeps its handle private. */
 function rawQuery<T>(sql: string, ...params: string[]): T[] {
@@ -623,22 +611,6 @@ class CardTransport extends FakeDiscordTransport {
 		await super.editMessage(args);
 		if (hasButtons(args.components)) this.shown.resolve({ ts: args.messageId });
 		else this.finalized.resolve({ text: args.content ?? "" });
-	}
-}
-
-class ManualTimers implements ApprovalTimers {
-	readonly callbacks = new Map<number, () => void>();
-	#next = 1;
-	set(fn: () => void): unknown {
-		const id = this.#next++;
-		this.callbacks.set(id, fn);
-		return id;
-	}
-	clear(handle: unknown): void {
-		this.callbacks.delete(handle as number);
-	}
-	fireAll(): void {
-		for (const fn of [...this.callbacks.values()]) fn();
 	}
 }
 

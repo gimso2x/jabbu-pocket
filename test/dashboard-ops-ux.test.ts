@@ -11,10 +11,12 @@ import { renderItemDetail } from "../src/dashboard/detail";
 import { SCRIPT } from "../src/dashboard/html";
 import { contextBar } from "../src/dashboard/load-view";
 import { renderDashboardMain } from "../src/dashboard/main-view";
-import { readPeerAlerts, readPeerHealth } from "../src/dashboard/peer-health";
+import { readBotHealth, readPeerAlerts, readPeerHealth, withInstallSessions } from "../src/dashboard/peer-health";
 import type { PeerInstall } from "../src/dashboard/peers";
-import { buildSnapshot, type DashboardSnapshot, type MonitorInfo, type SnapshotDeps } from "../src/dashboard/snapshot";
+import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
+import type { MonitorInfo } from "../src/dashboard/snapshot-monitors";
 import { openStore } from "../src/store/db";
+import type { HostSessionsInfo } from "../src/turn/host-sessions";
 
 const NOW = Date.parse("2026-11-26T12:00:00+09:00");
 const MINUTE = 60_000;
@@ -414,7 +416,7 @@ describe("dashboard operational UX and config", () => {
 			alerts: { ok: true, items: peerAlerts },
 		});
 		const sysHtml = renderDashboardMain(snap, boardOf(), NOW, { view: "system" });
-		expect(sysHtml).toContain("피어 봇 4");
+		expect(sysHtml).toContain("봇 4");
 		expect(sysHtml).toContain("AGY acct-a (차단 1)");
 		expect(sysHtml).toContain("jabbu.db가 없음");
 		const alertsHtml = renderDashboardMain(snap, boardOf(), NOW, { view: "alerts" });
@@ -528,5 +530,139 @@ describe("dashboard operational UX and config", () => {
 		expect(client.renderDashboardMain(baseSnap(), boardOf(), NOW, { view: "inbox" })).toBe(
 			renderDashboardMain(baseSnap(), boardOf(), NOW, { view: "inbox" }),
 		);
+	});
+
+	test("botName renames the own-bot chip while data-turn-bot stays own, and unset falls back to 본체", () => {
+		const threadOf = (originKey: string, title: string, install?: string) => ({
+			threadRef: "300000000000000001:1",
+			kind: "message" as const,
+			originKey,
+			title,
+			column: "attention" as const,
+			install,
+			latest: {
+				inboundId: 1,
+				state: "answered",
+				createdAt: "2026-11-26T11:50:00+09:00",
+				preview: "요청",
+				ageMs: 60_000,
+				silentMs: null,
+				stalled: false,
+				waitReason: null,
+			},
+			turnCount: 1,
+			openCount: 0,
+			runCount: 1,
+			pendingCount: 0,
+			stalledCount: 0,
+			updatedAt: "2026-11-26T11:50:00+09:00",
+			recent: [],
+		});
+		const threads = [
+			threadOf("discord/ch/300000000000000001/t/1", "본체 확인 스레드"),
+			threadOf("bot-a:discord/ch/300000000000000001/t/2", "bot-a 스레드", "bot-a"),
+		];
+		const namedHtml = renderDashboardMain(
+			baseSnap({ botName: "송박", turns: { ok: true, items: [], threads } }),
+			undefined,
+			NOW,
+			{
+				view: "turns",
+			},
+		);
+		expect(namedHtml).toContain('data-turn-bot="own" aria-pressed="false">송박 <b>1</b></button>');
+		expect(namedHtml).not.toContain(">본체 <b>");
+		const fallbackHtml = renderDashboardMain(baseSnap({ turns: { ok: true, items: [], threads } }), undefined, NOW, {
+			view: "turns",
+		});
+		expect(fallbackHtml).toContain('data-turn-bot="own" aria-pressed="false">본체 <b>1</b></button>');
+	});
+});
+
+describe("withInstallSessions and per-bot peer sessions", () => {
+	const NOW = 1_800_000_000_000;
+
+	test("withInstallSessions wires byInstall into the daemon section and names each bot's count", () => {
+		const peers: PeerInstall[] = [
+			{ name: "뚱기", home: "/home/u/.jabbu-ttungi", workspaceDir: "/home/u/.jabbu-ttungi/w", timezone: "Asia/Seoul" },
+		];
+		const list = (): readonly (readonly string[])[] => [
+			["omp", "--mode", "rpc", "--session-dir", "/home/u/.jabbu/workspace/s/a"],
+			["omp", "--mode", "rpc-ui", "--session-dir", "/home/u/.jabbu-ttungi/workspace/s/b"],
+			["omp", "-p", "무관"],
+		];
+		const daemonSection: { ok: true; running: boolean; hostSessions: HostSessionsInfo } = {
+			ok: true,
+			running: true,
+			hostSessions: { count: 2, ceiling: 8 },
+		};
+		const { daemon, peerSessions } = withInstallSessions(daemonSection, "/home/u/.jabbu", "송박", peers, list);
+		expect(daemon.ok && daemon.hostSessions?.byInstall).toEqual([
+			{ name: "송박", count: 1 },
+			{ name: "뚱기", count: 1 },
+		]);
+		expect([...peerSessions]).toEqual([
+			["송박", 1],
+			["뚱기", 1],
+		]);
+	});
+
+	test("without peers nothing is measured and the daemon section passes through untouched", () => {
+		const { daemon, peerSessions } = withInstallSessions(
+			{ ok: true, running: true, hostSessions: { count: 1, ceiling: 8 } },
+			"/home/u/.jabbu",
+			"송박",
+			[],
+		);
+		expect(peerSessions.size).toBe(0);
+		expect(daemon.ok && daemon.hostSessions).toEqual({ count: 1, ceiling: 8 });
+	});
+
+	test("readPeerHealth attaches each peer's session count from the map", () => {
+		const peerA = mkdtempSync(join(tmpdir(), "jabbu-sess-a-"));
+		const peerB = mkdtempSync(join(tmpdir(), "jabbu-sess-b-"));
+		try {
+			const peers: PeerInstall[] = [
+				{ name: "뚱기", home: peerA, workspaceDir: join(peerA, "w"), timezone: "Asia/Seoul" },
+				{ name: "서팍", home: peerB, workspaceDir: join(peerB, "w"), timezone: "Asia/Seoul" },
+			];
+			const health = readPeerHealth(peers, NOW, undefined, undefined, new Map([["뚱기", 2]]));
+			expect(health.map((item) => item.sessions)).toEqual([2, 0]);
+		} finally {
+			rmSync(peerA, { recursive: true, force: true });
+			rmSync(peerB, { recursive: true, force: true });
+		}
+	});
+
+	test("readBotHealth lists this install and peers as one equal list with session counts", () => {
+		const own = mkdtempSync(join(tmpdir(), "jabbu-bot-health-"));
+		try {
+			const health = readBotHealth(
+				own,
+				"송박",
+				[{ name: "뚱기", home: join(own, "peer-missing"), workspaceDir: "", timezone: "Asia/Seoul" }],
+				NOW,
+				"Asia/Seoul",
+				new Map([["송박", 2]]),
+			);
+			expect(health.map((item) => item.name)).toEqual(["송박", "뚱기"]);
+			expect(health[0]).toMatchObject({ running: false, sessions: 2, error: "jabbu.db가 없음" });
+			expect(health[1]).toMatchObject({ running: false, sessions: 0, error: "jabbu.db가 없음" });
+		} finally {
+			rmSync(own, { recursive: true, force: true });
+		}
+	});
+
+	test("without the map the session field stays absent", () => {
+		const peerA = mkdtempSync(join(tmpdir(), "jabbu-sess-c-"));
+		try {
+			const health = readPeerHealth(
+				[{ name: "뚱기", home: peerA, workspaceDir: join(peerA, "w"), timezone: "Asia/Seoul" }],
+				NOW,
+			);
+			expect(health[0]?.sessions).toBeUndefined();
+		} finally {
+			rmSync(peerA, { recursive: true, force: true });
+		}
 	});
 });

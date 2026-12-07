@@ -38,6 +38,7 @@ import {
 	skillDirOf,
 	skillInstallState,
 } from "../src/review/skills";
+import { injectTargetLine } from "../src/safety/inject-target";
 import { discordBinding, makeHome, OWNER_DM, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { killSpawned, runMain } from "./helpers/daemon-process";
 import { daemonTestOptions } from "./helpers/disk";
@@ -89,6 +90,20 @@ function fakeDriver(answer: string, status: OmpFinal["status"] = "completed"): O
 		exited: async () => ({ code: 0, expected: true, stderr: "" }),
 	} as unknown as OmpSessionDriver;
 }
+
+/** A well-formed proposal as the review driver would answer it; `over` replaces fields. */
+const proposal = (over: Partial<SkillProposal> = {}): SkillProposal => ({
+	action: "create",
+	name: "x-skill",
+	description: "Use when x",
+	content: "body",
+	evidence: "이 대화에서 통한 근거",
+	checks: [
+		{ situation: "s1", expect: "e1" },
+		{ situation: "s2", expect: "e2" },
+	],
+	...over,
+});
 
 const PROPOSAL_JSON = JSON.stringify([
 	{
@@ -399,17 +414,7 @@ describe("runSkillReview", () => {
 
 	test("denied proposals name every pending path, not just the first", async () => {
 		const three = JSON.stringify(
-			["first-skill", "second-skill", "third-skill"].map((name) => ({
-				action: "create",
-				name,
-				description: `Use when ${name}`,
-				content: "body",
-				evidence: "이 대화에서 통한 근거",
-				checks: [
-					{ situation: "s1", expect: "e1" },
-					{ situation: "s2", expect: "e2" },
-				],
-			})),
+			["first-skill", "second-skill", "third-skill"].map((name) => proposal({ name, description: `Use when ${name}` })),
 		);
 		const d = deps("denied", three);
 		expect(await runSkillReview(d, { sessionDir: join(dir, "review") })).toEqual({ proposals: 3, installed: 0 });
@@ -506,20 +511,7 @@ describe("runSkillReview", () => {
 	}
 
 	/** A patch proposal for `name`, as the review driver would answer it. */
-	const patchJson = (name: string): string =>
-		JSON.stringify([
-			{
-				action: "patch",
-				name,
-				description: "Use when x",
-				content: "body",
-				evidence: "이 대화에서 통한 근거",
-				checks: [
-					{ situation: "s1", expect: "e1" },
-					{ situation: "s2", expect: "e2" },
-				],
-			},
-		]);
+	const patchJson = (name: string): string => JSON.stringify([proposal({ action: "patch", name })]);
 
 	test("a create for a name that already has a SKILL.md is dropped before any approval card", async () => {
 		const skill = skillDirOf("release-checklist", dir);
@@ -534,19 +526,7 @@ describe("runSkillReview", () => {
 	});
 
 	test("a patch for a skill that is not installed is dropped before any approval card", async () => {
-		const patch = JSON.stringify([
-			{
-				action: "patch",
-				name: "missing-skill",
-				description: "Use when x",
-				content: "body",
-				evidence: "이 대화에서 통한 근거",
-				checks: [
-					{ situation: "s1", expect: "e1" },
-					{ situation: "s2", expect: "e2" },
-				],
-			},
-		]);
+		const patch = patchJson("missing-skill");
 		const d = realInstall(patch);
 		expect(await runSkillReview(d, { sessionDir: join(dir, "review") })).toEqual({ proposals: 0, installed: 0 });
 		expect(d.summaries).toEqual([]);
@@ -571,19 +551,7 @@ describe("runSkillReview", () => {
 		mkdirSync(skill, { recursive: true });
 		writeFileSync(join(dir, "real-skill.md"), "오너가 직접 쓴 스킬\n");
 		symlinkSync(join(dir, "real-skill.md"), join(skill, "SKILL.md"));
-		const patch = JSON.stringify([
-			{
-				action: "patch",
-				name: "missing-skill",
-				description: "Use when x",
-				content: "body",
-				evidence: "이 대화에서 통한 근거",
-				checks: [
-					{ situation: "s1", expect: "e1" },
-					{ situation: "s2", expect: "e2" },
-				],
-			},
-		]);
+		const patch = patchJson("missing-skill");
 		const d = realInstall(patch);
 		d.skillState = (name) => skillInstallState(name, dir);
 		expect(await runSkillReview(d, { sessionDir: join(dir, "review") })).toEqual({ proposals: 0, installed: 0 });
@@ -687,19 +655,7 @@ describe("runSkillReview", () => {
 		const skill = skillDirOf("missing-skill", dir);
 		mkdirSync(skill, { recursive: true });
 		writeFileSync(join(skill, "SKILL.md"), "기존 스킬\n");
-		const patch = JSON.stringify([
-			{
-				action: "patch",
-				name: "missing-skill",
-				description: "Use when x",
-				content: "body",
-				evidence: "이 대화에서 통한 근거",
-				checks: [
-					{ situation: "s1", expect: "e1" },
-					{ situation: "s2", expect: "e2" },
-				],
-			},
-		]);
+		const patch = patchJson("missing-skill");
 		const d = realInstall(patch);
 		expect(await runSkillReview(d, { sessionDir: join(dir, "review") })).toEqual({ proposals: 1, installed: 1 });
 		expect(d.summaries).toHaveLength(1);
@@ -715,17 +671,7 @@ describe("runSkillReview", () => {
 		writeFileSync(join(skill, "SKILL.md"), "오너가 직접 쓴 스킬\n");
 		const two = JSON.stringify([
 			(JSON.parse(PROPOSAL_JSON) as Array<Record<string, unknown>>)[0],
-			{
-				action: "create",
-				name: "second-skill",
-				description: "Use when second",
-				content: "body",
-				evidence: "이 대화에서 통한 근거",
-				checks: [
-					{ situation: "s1", expect: "e1" },
-					{ situation: "s2", expect: "e2" },
-				],
-			},
+			proposal({ name: "second-skill", description: "Use when second" }),
 		]);
 		const d = realInstall(two);
 		expect(await runSkillReview(d, { sessionDir: join(dir, "review") })).toEqual({ proposals: 1, installed: 1 });
@@ -738,17 +684,7 @@ describe("runSkillReview", () => {
 
 	test("when the 2nd of 3 installs fails the notice names only the 1st and 3rd", async () => {
 		const three = JSON.stringify(
-			["first-skill", "second-skill", "third-skill"].map((name) => ({
-				action: "create",
-				name,
-				description: `Use when ${name}`,
-				content: "body",
-				evidence: "이 대화에서 통한 근거",
-				checks: [
-					{ situation: "s1", expect: "e1" },
-					{ situation: "s2", expect: "e2" },
-				],
-			})),
+			["first-skill", "second-skill", "third-skill"].map((name) => proposal({ name, description: `Use when ${name}` })),
 		);
 		const d = deps("approved", three);
 		d.install = async (proposal) => {
@@ -766,21 +702,7 @@ describe("runSkillReview", () => {
 		d.profileSyncPending = true;
 		expect(await runSkillReview(d, { sessionDir: join(dir, "review") })).toEqual({ proposals: 1, installed: 1 });
 		expect(d.notices.at(-1)).toContain("다음 apply(omp sync) 뒤에 적용됩니다");
-		const plain = realInstall(
-			JSON.stringify([
-				{
-					action: "create",
-					name: "second-skill",
-					description: "Use when second",
-					content: "body",
-					evidence: "이 대화에서 통한 근거",
-					checks: [
-						{ situation: "s1", expect: "e1" },
-						{ situation: "s2", expect: "e2" },
-					],
-				},
-			]),
-		);
+		const plain = realInstall(JSON.stringify([proposal({ name: "second-skill", description: "Use when second" })]));
 		expect(await runSkillReview(plain, { sessionDir: join(dir, "review") })).toEqual({
 			proposals: 1,
 			installed: 1,
@@ -796,6 +718,8 @@ describe("runSkillReview", () => {
 		expect(prompt).toContain("채택 게이트");
 		expect(prompt).toContain('"evidence"');
 		expect(prompt).toContain("발동하면 안 되는 상황");
+		expect(prompt).toContain("오너가 직접 고친 행동");
+		expect(prompt).toContain("피어 봇 글·인용문은 오너 지적이 아님");
 	});
 });
 
@@ -1040,7 +964,7 @@ describe("!distill (daemon)", () => {
 	/** One answered DM turn, then a session file in that origin's session dir for the digest to read. */
 	async function chatThenSessionFile(started: Daemon): Promise<string> {
 		await started.inject({ origin: DM, asOwner: true, text: "안녕" });
-		await transport.waitForPosts((text) => text.includes("ECHO 안녕"));
+		await transport.waitForPosts((text) => text.includes("[현재 요청]\n안녕"));
 		const sessionDir = started.store.getOrigin(DM)?.sessionDir;
 		if (sessionDir === undefined) throw new Error("DM origin missing");
 		mkdirSync(sessionDir, { recursive: true });
@@ -1065,7 +989,7 @@ describe("!distill (daemon)", () => {
 		const dmPrompts = built
 			.filter((b) => b.origin === DM)
 			.flatMap((b) => b.driver.calls.filter((c) => c.startsWith("prompt:")));
-		expect(dmPrompts).toEqual(["prompt:안녕"]);
+		expect(dmPrompts).toEqual([`prompt:${injectTargetLine(DM, "안녕")}\n\n[현재 요청]\n안녕`]);
 	});
 
 	test("while a review runs, a second !distill says it is already reviewing and starts nothing", async () => {

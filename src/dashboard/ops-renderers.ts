@@ -79,7 +79,11 @@ export function renderSystemMachines(
 }
 
 /** Quick bot & attention filter strip at the top of the `턴` view when peer installs or attention items exist. */
-export function renderTurnBotFilters(threads: Array<{ column: string; install?: string }>, activeBot: string): string {
+export function renderTurnBotFilters(
+	threads: Array<{ column: string; install?: string }>,
+	activeBot: string,
+	ownLabel = "본체",
+): string {
 	const peers: string[] = [];
 	let attention = 0;
 	for (const t of threads) {
@@ -97,7 +101,7 @@ export function renderTurnBotFilters(threads: Array<{ column: string; install?: 
 					: threads.filter((t) => t.install === key).length;
 	const items: Array<[string, string, boolean]> = [
 		["", "전체", false],
-		...(peers.length > 0 ? [["own", "본체", false] as [string, string, boolean]] : []),
+		...(peers.length > 0 ? [["own", ownLabel, false] as [string, string, boolean]] : []),
 		...peers.map((p): [string, string, boolean] => [p, p, false]),
 		...(attention > 0 ? [["attention", "확인 필요", true] as [string, string, boolean]] : []),
 	];
@@ -127,6 +131,7 @@ export function renderPeerBotsCard(
 			const stateWord = !p.running ? "꺼짐" : p.draining ? "재시작 중" : "켜짐";
 			const stateTone = !p.running ? "is-danger" : p.draining ? "is-warning" : "is-success";
 			const parts = [
+				p.host ? `@${p.host}` : "",
 				p.discord === undefined ? "" : `Discord ${p.discord === "up" ? "연결" : "끊김"}`,
 				p.turns24h === undefined
 					? ""
@@ -134,6 +139,7 @@ export function renderPeerBotsCard(
 							p.turns24h.failed > 0 ? ` · 실패 ${p.turns24h.failed}` : ""
 						}`,
 				p.openAlerts > 0 ? `알림 ${p.openAlerts}` : "",
+				p.sessions ? `세션 ${p.sessions}개` : "",
 				p.heartbeatAgeMs === undefined ? "" : `하트비트 ${dur(p.heartbeatAgeMs)} 전`,
 				p.agyAccount
 					? `AGY ${p.agyAccount.current}${p.agyAccount.blockedCount > 0 ? ` (차단 ${p.agyAccount.blockedCount})` : ""}`

@@ -11,19 +11,19 @@ import { renderDashboardMain } from "../src/dashboard/main-view";
 import { startDashboardServer } from "../src/dashboard/server";
 import {
 	buildSnapshot,
-	createSnapshotCache,
 	type DashboardSnapshot,
-	SNAPSHOT_TTL_MS,
 	type SnapshotDeps,
 	type TaskInfo,
 	type TurnInfo,
 	taskDurationSamples,
 } from "../src/dashboard/snapshot";
+import { createSnapshotCache, SNAPSHOT_TTL_MS } from "../src/dashboard/snapshot-cache";
 import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
 import { OFFSITE_STAMP_FILE } from "../src/ops/offsite";
 import { openStore } from "../src/store/db";
 import type { TaskHostOps } from "../src/tasks/host";
 import { makeHome, type TestHome } from "./helpers/bot-home";
+import { FakeClock } from "./helpers/fake-clock";
 import { writeStampAt } from "./helpers/gates-ledger";
 import { within } from "./helpers/within";
 
@@ -33,11 +33,6 @@ const DELIVERY_BODY = "DELIVERY-BODY-must-not-leak";
 const REPLY_TEXT = "REPLY-TEXT-must-not-leak";
 const XSS_TITLE = "<script>alert(1)</script>";
 const WORKTREE = "/srv/work/repo-t-20261104-01";
-
-class FakeClock {
-	t = NOW;
-	now = (): number => this.t;
-}
 
 let home: TestHome;
 let dbPath: string;
@@ -299,7 +294,7 @@ const taskOf = (snapshot: DashboardSnapshot, id: string): TaskInfo => {
 beforeEach(() => {
 	home = makeHome("jabbu-dash-");
 	dbPath = join(home.dir, "jabbu.db");
-	clock = new FakeClock();
+	clock = new FakeClock(NOW);
 	seedDatabase();
 });
 afterEach(() => home.remove());

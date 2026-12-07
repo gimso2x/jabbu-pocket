@@ -17,8 +17,8 @@ import { redact } from "../redact";
 import { protectedDirs } from "../safety/forbidden-paths";
 import { isInside } from "../safety/inside";
 import type { PeerInstall } from "./peers";
+import type { Section } from "./section";
 import { cleanError } from "./section-cache";
-import type { Section } from "./snapshot";
 
 const AGY_ACCOUNT_TIMEOUT_MS = 30_000;
 const STDOUT_CAP = 1_000_000;
@@ -295,11 +295,11 @@ function safeOverlayFile(raw: string, homeDir: string, userHome = currentHome())
 /** Reads `agyAccounts.statePath` (`{ current, blocked }`) across primary and peer homes; rejects symlinks & protected paths. */
 export function readAgyBlockedOverlay(
 	homeDir: string,
-	peers: readonly Pick<PeerInstall, "home">[],
+	peers: readonly Pick<PeerInstall, "home" | "ssh">[],
 	now: number,
 ): AgyBlockedOverlay {
 	const overlay: AgyBlockedOverlay = { blocked: {} };
-	for (const dir of [homeDir, ...peers.map((p) => p.home)]) {
+	for (const dir of [homeDir, ...peers.filter((p) => p.ssh === undefined).map((p) => p.home)]) {
 		let stateRaw: unknown;
 		try {
 			const cfg = JSON.parse(readFileSync(join(dir, "config.json"), "utf8")) as unknown;

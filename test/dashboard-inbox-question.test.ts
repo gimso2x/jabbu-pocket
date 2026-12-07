@@ -5,12 +5,8 @@ import { join } from "node:path";
 import type { BoardCard, BoardState, BoardView } from "../src/dashboard/board";
 import { renderDetailHead } from "../src/dashboard/detail";
 import { renderDashboardMain } from "../src/dashboard/main-view";
-import {
-	buildSnapshot,
-	type DashboardSnapshot,
-	type HerdrAgentInfo,
-	type SnapshotDeps,
-} from "../src/dashboard/snapshot";
+import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
+import type { HerdrAgentInfo } from "../src/dashboard/snapshot-herdr";
 import type { ProcessRunner } from "../src/dispatch/omp";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 

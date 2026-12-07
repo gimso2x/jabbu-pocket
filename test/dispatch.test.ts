@@ -22,7 +22,8 @@ import {
 	runOmpPrint,
 	setLocalHerdrBin,
 } from "../src/dispatch/omp";
-import { buildDispatchTool, type DispatchToolDeps } from "../src/dispatch/tool";
+import { buildDispatchTool, type DispatchToolDeps, LONG_WORK_ROUTE } from "../src/dispatch/tool";
+import { buildWorkStartTool } from "../src/lanes/tools";
 import type { ApprovalResult } from "../src/safety/approval";
 import { HANDOFF_SCAN_BYTES } from "../src/safety/handoff-risk";
 import { openStore } from "../src/store/db";
@@ -63,71 +64,48 @@ async function goneWithin(pid: number, ms: number): Promise<void> {
 	}
 }
 
+/** Aborts a shell that backgrounds `sleeper` (a sleep command) and checks the run returns and the sleeper dies. */
+async function abortKillsSleeper(prefix: string, sleeper: string): Promise<void> {
+	const dir = mkdtempSync(join(tmpdir(), prefix));
+	let grandchild: number | undefined;
+	try {
+		const ready = fileAppears(dir, "pid");
+		const abort = new AbortController();
+		const run = realProcessRunner(["sh", "-c", `${sleeper} & echo $! > pid.tmp && mv pid.tmp pid; wait`], {
+			cwd: dir,
+			timeoutMs: 600_000,
+			signal: abort.signal,
+		});
+		await within(ready, 4_000, "the grandchild pid file");
+		// A sub-second failure here names only what was observed; its cause (a refused fork, an early kill, …) is a
+		// hypothesis for the log, nothing this test can prove.
+		const pidText = readFileSync(join(dir, "pid"), "utf8").trim();
+		if (!/^\d+$/.test(pidText)) {
+			throw new Error(`no grandchild pid recorded before the abort (pid file holds ${JSON.stringify(pidText)})`);
+		}
+		grandchild = Number(pidText);
+		if (!alive(grandchild)) {
+			throw new Error(`grandchild ${grandchild} was not alive before the abort`);
+		}
+		abort.abort();
+		const result = await within(run, 4_000, "the aborted run returning");
+		expect(result.timedOut).toBe(false);
+		expect(result.code).toBeNull();
+		await goneWithin(grandchild, 4_000);
+	} finally {
+		// A runner that ignored the signal leaves the sleep behind: clean it up so the failure is the only effect.
+		if (grandchild !== undefined && alive(grandchild)) process.kill(grandchild, "SIGKILL");
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
 describe("realProcessRunner signal", () => {
 	test("an aborted signal kills the child's process group, grandchild included, and the run returns", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-abort-"));
-		let grandchild: number | undefined;
-		try {
-			const ready = fileAppears(dir, "pid");
-			const abort = new AbortController();
-			const run = realProcessRunner(["sh", "-c", "sleep 300 & echo $! > pid.tmp && mv pid.tmp pid; wait"], {
-				cwd: dir,
-				timeoutMs: 600_000,
-				signal: abort.signal,
-			});
-			await within(ready, 4_000, "the grandchild pid file");
-			// A sub-second failure here names only what was observed; its cause (a refused fork, an early kill, …) is a
-			// hypothesis for the log, nothing this test can prove.
-			const pidText = readFileSync(join(dir, "pid"), "utf8").trim();
-			if (!/^\d+$/.test(pidText)) {
-				throw new Error(`no grandchild pid recorded before the abort (pid file holds ${JSON.stringify(pidText)})`);
-			}
-			grandchild = Number(pidText);
-			if (!alive(grandchild)) {
-				throw new Error(`grandchild ${grandchild} was not alive before the abort`);
-			}
-			abort.abort();
-			const result = await within(run, 4_000, "the aborted run returning");
-			expect(result.timedOut).toBe(false);
-			expect(result.code).toBeNull();
-			await goneWithin(grandchild, 4_000);
-		} finally {
-			// A runner that ignored the signal leaves the sleep behind: clean it up so the failure is the only effect.
-			if (grandchild !== undefined && alive(grandchild)) process.kill(grandchild, "SIGKILL");
-			rmSync(dir, { recursive: true, force: true });
-		}
+		await abortKillsSleeper("jabbu-abort-", "sleep 300");
 	});
 
 	test("an aborted signal kills a setsid grandchild too, not just the child's process group", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-abort-setsid-"));
-		let grandchild: number | undefined;
-		try {
-			const ready = fileAppears(dir, "pid");
-			const abort = new AbortController();
-			const run = realProcessRunner(["sh", "-c", "setsid sleep 300 & echo $! > pid.tmp && mv pid.tmp pid; wait"], {
-				cwd: dir,
-				timeoutMs: 600_000,
-				signal: abort.signal,
-			});
-			await within(ready, 4_000, "the grandchild pid file");
-			const pidText = readFileSync(join(dir, "pid"), "utf8").trim();
-			if (!/^\d+$/.test(pidText)) {
-				throw new Error(`no grandchild pid recorded before the abort (pid file holds ${JSON.stringify(pidText)})`);
-			}
-			grandchild = Number(pidText);
-			if (!alive(grandchild)) {
-				throw new Error(`grandchild ${grandchild} was not alive before the abort`);
-			}
-			abort.abort();
-			const result = await within(run, 4_000, "the aborted run returning");
-			expect(result.timedOut).toBe(false);
-			expect(result.code).toBeNull();
-			await goneWithin(grandchild, 4_000);
-		} finally {
-			// A runner that missed the setsid sleeper leaves it behind: clean it up so the failure is the only effect.
-			if (grandchild !== undefined && alive(grandchild)) process.kill(grandchild, "SIGKILL");
-			rmSync(dir, { recursive: true, force: true });
-		}
+		await abortKillsSleeper("jabbu-abort-setsid-", "setsid sleep 300");
 	});
 
 	test("a timeout signal marks the run 'deadline', a caller abort 'caller' (r46 F6)", async () => {
@@ -2236,5 +2214,22 @@ describe("herdr start guards and agent list shape (qa-l low B)", () => {
 			options: { run: async () => ok(JSON.stringify({ result: { agents: { oops: 1 } } })) },
 		});
 		expect(start).toEqual({ ok: false, error: "agent list output has no agents" });
+	});
+});
+
+describe("long-work route sentence lives in one tool description", () => {
+	test("jabbu_dispatch carries LONG_WORK_ROUTE and jabbu_work_start does not", () => {
+		const dispatch = buildDispatchTool({
+			originKey: "discord/dm/200000000000000001",
+			ompExecutable: "omp",
+			herdr: {},
+			homeDir: "/h",
+			workspaceDir: "/h/workspace",
+			log: { info() {}, warn() {} },
+			run: async () => ({ code: 0, stdout: "{}", timedOut: false }),
+		});
+		const lane = buildWorkStartTool({} as Parameters<typeof buildWorkStartTool>[0], "1", "discord/dm/1");
+		expect(dispatch.description).toContain(LONG_WORK_ROUTE);
+		expect(lane.description).not.toContain(LONG_WORK_ROUTE);
 	});
 });

@@ -17,6 +17,7 @@ import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { clearFreeze, writeFreeze } from "../src/ops/freeze";
 import { redact } from "../src/redact";
 import { type HostToolDef, PEER_TOOL_DENIED } from "../src/safety/host-tools";
+import { injectTargetLine } from "../src/safety/inject-target";
 import { peerTouchedTurnNotice } from "../src/safety/prompt";
 import { openStore } from "../src/store/db";
 import {
@@ -444,7 +445,9 @@ describe("daemon: peer bot input", () => {
 		// AC-4: the first turn after the taint carries the notice as its first block and still ends with the request.
 		const prompts = () => (built[0]?.driver.calls ?? []).filter((c) => c.startsWith("prompt:")).map((c) => c.slice(7));
 		const peerPrompt = prompts()[1] ?? "";
-		expect(peerPrompt.startsWith(`${peerTouchedTurnNotice(origin)}\n\n`)).toBe(true);
+		expect(peerPrompt.startsWith(`${injectTargetLine(origin, "x")}\n\n${peerTouchedTurnNotice(origin)}\n\n`)).toBe(
+			true,
+		);
 		expect(peerPrompt).toContain(HEADER);
 		expect(isTurnPromptFor(peerPrompt, promptTextOf(row(7002)?.textRef ?? ""))).toBe(true);
 		// AC-2: a call from the peer's turn is refused (thrown, logged).
@@ -581,7 +584,7 @@ describe("daemon: peer bot input", () => {
 				const times = dmRestricted.includes(name) && laneRestricted.includes(name) ? 2 : 1;
 				expect(logs.count(new RegExp(`event=host_tool_denied_peer .*tool=${name}( |$)`))).toBe(times);
 			}
-			expect(daemon?.store.listLaneBoardPosts("general", 0, 10)).toHaveLength(1);
+			expect(daemon?.store.laneBoard.listPosts("general", 0, 10)).toHaveLength(1);
 			expect(JSON.stringify(daemon?.store.listLanes())).toBe(lanesBefore);
 			expect(daemon?.store.monitors.listMonitors()).toHaveLength(monitorsBefore ?? -1);
 		});

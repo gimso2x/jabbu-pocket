@@ -7,7 +7,8 @@ import {
 	laneLandBadge,
 } from "./channel-meta";
 import { contextBar } from "./load-view";
-import type { DashboardSnapshot, JobInfo, LaneInfo } from "./snapshot";
+import type { DashboardSnapshot, LaneInfo } from "./snapshot";
+import type { JobInfo } from "./snapshot-jobs";
 import { esc, JOB_LABELS, openTurnsText, TURN_LABELS } from "./text";
 
 /**
@@ -40,7 +41,7 @@ export interface TurnsViewHelpers {
 	overlapOf: (key: string) => string[];
 	agyTitle: (key: string) => string;
 	row: (id: string, badges: string[], title: string, sub: string[]) => string;
-	botFilters: (items: Array<{ column: string; install?: string }>, active: string) => string;
+	botFilters: (items: Array<{ column: string; install?: string }>, active: string, ownLabel?: string) => string;
 	fmtRatio: (context: { percent: number; tokens: number; tokensOnly?: true } | undefined) => string;
 }
 
@@ -144,10 +145,11 @@ export function renderTurnsView(
 
 	const THREAD_RANK: Record<ThreadCol, number> = { attention: 0, working: 1, done: 2 };
 	const restartHeld = new Set(holding.map((turn) => turn.originKey));
+	const ownBot = s.botName ?? "본체";
 	const placeOf = (key: string): string => {
 		if (isLaneOriginKey(key)) {
 			const lane = laneByOrigin.get(key);
-			return lane ? `레인 · ${lane.install ?? "본체"}${lane.repo ? ` · ${lane.repo}` : ""}` : "레인";
+			return lane ? `레인 · ${lane.install ?? ownBot}${lane.repo ? ` · ${lane.repo}` : ""}` : "레인";
 		}
 		if (/^([^/:]+:)?[a-z]+\/dm\//.test(key)) return "DM";
 		const channel = /^(?:[^/:]+:)?(slack|discord)\/ch\/([^/]+)(\/t\/[^/]+)?$/.exec(key);
@@ -281,7 +283,7 @@ export function renderTurnsView(
 			agyKey: lane.originKey,
 			stateAttr: `${col}:${lane.landState ?? lane.status}`,
 			link: `href="?view=lanes&amp;item=${esc(encodeURIComponent(lane.name))}"`,
-			eyebrow: esc(["레인", lane.install ?? "본체", lane.repo ?? ""].filter((p) => p !== "").join(" · ")),
+			eyebrow: esc(["레인", lane.install ?? ownBot, lane.repo ?? ""].filter((p) => p !== "").join(" · ")),
 			title: lane.title,
 			sum: esc(lane.cwd),
 			recent: "",
@@ -295,7 +297,7 @@ export function renderTurnsView(
 		...turns.threads.map((t) => ({ column: colOf(t), install: t.install })),
 		...allExtraLanes.map((l) => ({ column: effectiveLaneColumn(l), install: l.install })),
 	];
-	const botFilters = h.botFilters(filterItems, bot);
+	const botFilters = h.botFilters(filterItems, bot, ownBot);
 	const lead = `${h.banners.join("")}${drainLine}${botFilters}${threads.length === 0 && extraLanes.length === 0 ? h.nothing || '<div class="empty-box" role="status"><p class="note">선택한 필터와 맞는 스레드가 없어요</p></div>' : ""}`;
 	if (ui.layout === "list") {
 		const TURN_SORTS: Array<[string, string]> = [

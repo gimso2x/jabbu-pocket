@@ -14,6 +14,7 @@ import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { makeHome, OWNER, PendingDiscordTransport, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { daemonTestOptions } from "./helpers/disk";
+import { echoes } from "./helpers/turn-prompt";
 
 const DISCORD_DM = "123456789012345678"; // gitleaks:allow (fake snowflake)
 const QUESTION = "700000000000000001";
@@ -105,10 +106,10 @@ describe("Discord in one daemon", () => {
 			content: "디스코드 질문",
 			type: 0,
 		});
-		await discord.waitForPosts((text) => text.includes("ECHO 디스코드 질문"));
+		await discord.waitForPosts((text) => echoes("디스코드 질문")(text));
 		// The pump in flight also finishes the Discord status (delete ⏳, 👀 → ✅) before the next snapshot.
 		await daemon?.pump();
-		const answer = discord.posts((text) => text.includes("ECHO 디스코드 질문"))[0];
+		const answer = discord.posts((text) => echoes("디스코드 질문")(text))[0];
 		expect(answer?.channelId).toBe(DISCORD_DM);
 		expect(answer?.messageReference).toEqual({ messageId: QUESTION });
 		expect(discord.calls.map((call) => call.method)).toContain("addReaction");

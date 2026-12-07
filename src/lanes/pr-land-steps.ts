@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { LaneLandRepoConfig } from "../config-validate";
 import type { LeakCheckInput, LeakCheckResult } from "../release/leak-check";
 import { checkoutOf, type LanderDeps, statusOf, type worktreeDrift } from "./land";
+import { mergeClaimPatched } from "./merge-claim";
 import type { ProcResult, PrTools } from "./pr";
 import type { CiRead } from "./pr-ci";
 import type { LanePrLand, PrLandOutcome, PrStep } from "./pr-land-types";
@@ -346,8 +347,8 @@ export async function syncLocalBase(run: PrRun): Promise<string | undefined> {
 /**
  * Whether the judged commit reached the base branch through the merged PR: as it is, or by an equal patch. A squash
  * merge does not make it an ancestor, so an ancestor check alone is the wrong test — the `git cherry` test is the
- * same one `claimInBase` uses (only the claim's own line counts). Throws when git fails, so the poll retries instead
- * of holding on a read error.
+ * same one `claimInBase` uses (only the claim's own line counts, or a merge claim's own equal patch: a merge commit
+ * has no cherry line). Throws when git fails, so the poll retries instead of holding on a read error.
  */
 async function claimMerged(run: PrRun): Promise<boolean> {
 	const { input, deps } = run;
@@ -359,7 +360,8 @@ async function claimMerged(run: PrRun): Promise<boolean> {
 	if (ancestor.code !== 1) throw new Error(`git merge-base 실패: ${failureOf(ancestor)}`);
 	const cherry = await deps.git(["-C", input.repo, "cherry", tracking, pushed]);
 	if (cherry.code !== 0) throw new Error(`git cherry 실패: ${failureOf(cherry)}`);
-	return cherry.stdout.split("\n").some((line) => line.slice(2) === pushed && line.startsWith("-"));
+	if (cherry.stdout.split("\n").some((line) => line.slice(2) === pushed && line.startsWith("-"))) return true;
+	return mergeClaimPatched(deps.git, input.repo, tracking, pushed);
 }
 
 /**

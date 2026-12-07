@@ -4,10 +4,10 @@ import { DiscordChannel } from "../src/discord/channel";
 import type { ProcessRunner } from "../src/dispatch/omp";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import type { LaneModelTiers } from "../src/model-tiers";
-import { diskHeadroom, IDLE_HOST_LOAD } from "../src/ops/host-resources";
 import type { ApprovalResult } from "../src/safety/approval";
 import type { HostResult, TaskHostOps, TaskResumeOps } from "../src/tasks/host";
 import { TaskLedger } from "../src/tasks/ledger";
+import { diskHeadroom, IDLE_HOST_LOAD } from "../src/turn/host-resources";
 import { OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
@@ -41,6 +41,8 @@ function setup(approve?: ApprovalResult) {
 	const failStart = { value: false };
 	/** A `--wait` follow-up prompt fails (herdr down): a live-agent resume/follow-up fails on it. */
 	const failPrompt = { value: false };
+	/** The owner closes the task while a resume prompt is in flight (r56 D-F2). */
+	const closeMidResume = { value: false };
 	const screen = Array.from({ length: 120 }, (_, i) => `screen-line-${i + 1}`).join("\n");
 	const host = {
 		async pathExists(path: string): Promise<HostResult<boolean>> {
@@ -101,6 +103,8 @@ function setup(approve?: ApprovalResult) {
 		if (cmd[1] === "agent" && cmd[2] === "prompt" && cmd.includes("--wait") && failPrompt.value) {
 			return { code: 1, stdout: "", stderr: "agent prompt failed: boom", timedOut: false };
 		}
+		if (cmd[1] === "agent" && cmd[2] === "prompt" && closeMidResume.value)
+			ledger.transition(TASK_ID, "done", "human", "owner closed meanwhile");
 		return ok();
 	};
 	const tool = buildDispatchTool({
@@ -126,7 +130,7 @@ function setup(approve?: ApprovalResult) {
 		},
 	});
 	const call = (params: Record<string, unknown>) => tool.execute(params, { signal: new AbortController().signal });
-	return { ledger, files, existing, herdr, agents, failStart, failPrompt, call, screen };
+	return { ledger, files, existing, herdr, agents, failStart, failPrompt, closeMidResume, call, screen };
 }
 
 const startsOf = (herdr: string[][]) => herdr.filter((c) => c[1] === "agent" && c[2] === "start");
@@ -192,6 +196,23 @@ describe("TASK resume on another worker tier", () => {
 		expect(h.ledger.require(TASK_ID)).toMatchObject({ tier: "middle", workerModel: SONNET });
 	});
 
+	test("a task closed mid-resume returns a closed-meanwhile message and closes the just-prompted worker (r56 D-F2)", async () => {
+		const h = setup();
+		await h.call({ taskSpec: { ...SPEC, tier: "middle" }, task: "go" });
+		h.closeMidResume.value = true;
+		h.herdr.length = 0;
+
+		const out = await h.call({ taskSpec: { id: TASK_ID }, task: "이어서" });
+
+		expect(out).toContain("그 사이");
+		expect(out).toContain("닫혔습니다");
+		expect(h.ledger.require(TASK_ID).status).toBe("done");
+		// The resume prompt reached the live agent before the close — and the worker was closed after it.
+		expect(promptsOf(h.herdr)).toHaveLength(1);
+		expect(h.herdr.some((c) => c[1] === "workspace" && c[2] === "close")).toBe(true);
+		expect(h.agents.size).toBe(0);
+	});
+
 	test("a failed resume keeps the owner hold: the task stays paused, not silently unpaused", async () => {
 		const switched = setup();
 		await switched.call({ taskSpec: { ...SPEC, tier: "middle" }, task: "go" });
@@ -213,6 +234,23 @@ describe("TASK resume on another worker tier", () => {
 		const ok = await prompted.call({ taskSpec: { id: TASK_ID }, task: "이어서" });
 		expect(ok).toContain("살아 있는 에이전트에 재개 프롬프트를 보냈습니다");
 		expect(prompted.ledger.isPaused(prompted.ledger.require(TASK_ID))).toBe(false);
+	});
+
+	test("a throwing resume keeps the owner hold: a rejected handoff gate re-pauses instead of silently unpausing", async () => {
+		const h = setup();
+		await h.call({ taskSpec: { ...SPEC, tier: "middle" }, task: "go" });
+		const row = h.ledger.require(TASK_ID);
+		// The handoff brief carries PROGRESS.md: a destructive line scans high_risk, and with no approver the gate
+		// rejects instead of returning a failure — the throw path `releaseHold`'s `fail()` never saw before.
+		h.files.set(
+			`${row.worktree}/docs/tasks/${TASK_ID}/PROGRESS.md`,
+			`${PROGRESS}- [ ] S2: 정리 \`rm -rf /tmp/old-logs\`\n`,
+		);
+		h.ledger.pauseTask(TASK_ID);
+		await expect(h.call({ taskSpec: { id: TASK_ID, tier: "high" }, task: "이어서" })).rejects.toThrow(
+			"위험 검사에서 막혔습니다",
+		);
+		expect(h.ledger.isPaused(h.ledger.require(TASK_ID))).toBe(true);
 	});
 
 	test("a failed follow-up keeps the owner hold", async () => {
