@@ -1554,9 +1554,8 @@ export class LaneManager {
 		if (expected.status === "not-done") {
 			const current = this.#deps.store.getLane(lane.name);
 			if (current?.status !== "not-done") return { text: `닫을 상태가 아닙니다 (${current?.status ?? "레인 없음"}).` };
-			if (current.meta.checks?.head !== sha || failedChecksOf(current).length === 0) {
+			if (current.meta.checks?.head !== sha || failedChecksOf(current).length === 0)
 				return { text: "그사이 검사 상태가 바뀌어 닫지 않았습니다." };
-			}
 			if (this.#deps.laneBusy?.(current.originKey) === true) {
 				return { text: '레인이 아직 작업 중입니다. 끝난 뒤 다시 "닫아"라고 해 주세요.' };
 			}
