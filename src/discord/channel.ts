@@ -13,6 +13,7 @@ import { type DiscordEmbed, embedMentionText } from "./card";
 import { buttonRows, componentRows } from "./components";
 import { toDiscordEmoji } from "./emoji";
 import { mrkdwnToDiscord, outsideCode } from "./format";
+import { openForumLaneThread } from "./forum-post";
 import { isCard, messageOf } from "./message-of";
 
 export { messageOf } from "./message-of";
@@ -280,8 +281,7 @@ export class DiscordChannel implements ChannelPort {
 		target: PostTarget,
 		file: { path: string; title?: string; comment?: string },
 	): Promise<{ fileId: string }> {
-		// Refused before any call: Discord would take the request and fail it whole.
-		const { size } = await stat(file.path);
+		const { size } = await stat(file.path); // Refused before any call: Discord would fail the whole request.
 		if (size > UPLOAD_LIMIT_BYTES)
 			throw new DiscordCallError("definitive", `discord upload too large: ${size} bytes > 25 MiB`);
 		const destination = await this.destination(target.conversationId, target.threadId);
@@ -307,25 +307,22 @@ export class DiscordChannel implements ChannelPort {
 
 	/** Starts a thread from `ref`'s message (already-started threads succeed idempotently). */
 	async openThread(ref: MessageRef, name: string): Promise<void> {
+		const threadName = cutCodePointSafe(name, THREAD_NAME_MAX);
 		try {
-			await this.transport.startThread({
-				channelId: ref.conversationId,
-				messageId: ref.messageId,
-				name: cutCodePointSafe(name, THREAD_NAME_MAX),
-			});
+			await this.transport.startThread({ channelId: ref.conversationId, messageId: ref.messageId, name: threadName });
 		} catch (err) {
 			if (!(err instanceof DiscordCallError && err.code === THREAD_EXISTS)) throw err;
 		}
-		const thread = {
-			id: ref.messageId,
-			type: PUBLIC_THREAD,
-			parentId: ref.conversationId,
-			name: cutCodePointSafe(name, THREAD_NAME_MAX),
-		};
+		const thread = { id: ref.messageId, type: PUBLIC_THREAD, parentId: ref.conversationId, name: threadName };
 		this.remember(thread); // At once: the parent lookup below must not leave a created thread unremembered.
 		await this.transport.addThreadMember?.(ref.messageId, this.#ownerUserId).catch(() => undefined); // best effort
 		const parent = await this.channelInfo(ref.conversationId).catch(() => undefined);
 		if (parent?.guildId !== undefined) this.remember({ ...thread, guildId: parent.guildId });
+	}
+
+	/** Opens a lane thread as a post in the forum `forum.forumId` (see `openForumLaneThread`). */
+	openForumThread(forum: { forumId: string; from: string }, name: string, startText: string): Promise<MessageRef> {
+		return openForumLaneThread(this, forum, name, startText, this.#ownerUserId);
 	}
 
 	/** `https://discord.com/channels/<guild|@me>/<channel>/<message>`; a thread's starter links into the thread. */

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { type CreateForumPostArgs, type ForumTag, parseForumTags } from "./forum-tags";
 // Every Discord call the adapter makes goes through DiscordTransport; tests use FakeDiscordTransport.
 
 /** GUILDS | GUILD_MESSAGES | DIRECT_MESSAGES | MESSAGE_CONTENT. */
@@ -28,12 +29,10 @@ export interface DiscordAttachment {
 export interface DiscordMessageEvent {
 	id: string;
 	channel_id: string;
-	/** Absent in DMs. */
-	guild_id?: string | undefined;
+	guild_id?: string | undefined; // absent in DMs
 	author: DiscordUser;
 	content: string;
-	/** 0 default, 19 reply; other values are system messages. */
-	type: number;
+	type: number; // 0 default, 19 reply; other values are system messages
 	mentions?: ReadonlyArray<DiscordUser> | undefined;
 	message_reference?: { message_id?: string; channel_id?: string; guild_id?: string } | undefined;
 	/** The message a reply (type 19) answers; `null` when it was deleted. Its author or text can be missing. */
@@ -105,6 +104,8 @@ export interface DiscordChannelInfo {
 	/** Channel or thread name, and a channel's topic (a thread has none); only for the prompt's context lines. */
 	name?: string | undefined;
 	topic?: string | undefined;
+	flags?: number | undefined; // a forum's `1 << 4`: every post needs a tag
+	availableTags?: ForumTag[] | undefined; // forum (type 15) and media (16) channels only
 }
 
 /**
@@ -122,6 +123,8 @@ export function parseChannelInfo(value: unknown, guildId?: string): DiscordChann
 		...(guild === undefined ? {} : { guildId: guild }),
 		...(typeof body.name === "string" ? { name: body.name } : {}),
 		...(typeof body.topic === "string" ? { topic: body.topic } : {}),
+		...(typeof body.flags === "number" ? { flags: body.flags } : {}),
+		...(body.type === 15 || body.type === 16 ? { availableTags: parseForumTags(body.available_tags) } : {}),
 	};
 }
 
@@ -168,23 +171,19 @@ export interface ReactionArgs extends MessageTarget {
 }
 
 export interface StartThreadArgs extends MessageTarget {
-	/** 1–100 characters. */
-	name: string;
+	name: string; // 1–100 characters
 }
 
 export interface ListMessagesArgs {
 	channelId: string;
-	/** Snowflake watermark: only messages with a greater id. */
-	after?: string | undefined;
-	/** 1–100, default 50. */
-	limit?: number | undefined;
+	after?: string | undefined; // snowflake watermark: only messages with a greater id
+	limit?: number | undefined; // 1–100, default 50
 }
 
 export interface UploadFileArgs {
 	channelId: string;
 	filePath: string;
-	/** Defaults to the file's base name. */
-	filename?: string | undefined;
+	filename?: string | undefined; // defaults to the file's base name
 	content?: string | undefined;
 	messageReference?: MessageReference | undefined;
 	allowedMentions?: AllowedMentions | undefined;
@@ -222,8 +221,7 @@ export interface FollowupInteractionArgs {
 	applicationId: string;
 	token: string;
 	content?: string | undefined;
-	/** 64 = only the clicking user sees it (ephemeral). */
-	flags?: number | undefined;
+	flags?: number | undefined; // 64 = only the clicking user sees it (ephemeral)
 }
 
 export interface DiscordTransport {
@@ -243,6 +241,8 @@ export interface DiscordTransport {
 	addThreadMember?(threadId: string, userId: string): Promise<void>;
 	/** `PATCH /channels/{id}`: a new name, an archived state, or both (a new message reopens an archived thread). */
 	patchChannel(args: { channelId: string; name?: string; archived?: boolean }): Promise<void>;
+	/** `POST /channels/{forum}/threads`: a forum post; resolves the created thread. */
+	createForumPost(args: CreateForumPostArgs): Promise<DiscordChannelInfo>;
 	getChannel(channelId: string): Promise<DiscordChannelInfo>;
 	/** Oldest-first page of a channel's messages after the watermark (missed-message backfill). */
 	listMessages(args: ListMessagesArgs): Promise<DiscordMessageEvent[]>;

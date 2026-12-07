@@ -26,6 +26,7 @@ import {
 	herdrOf,
 } from "./config-dispatch-hosts";
 import { assertNoDuplicateKeys } from "./config-json";
+import { parseLaneForumId } from "./config-lane-forum";
 import { type MorningBriefConfig, morningBriefOf } from "./config-morning-brief";
 import {
 	costCapOf,
@@ -92,15 +93,11 @@ export interface DiscordChannelConfig {
 	logChannelId?: string;
 	/** Server text channel that receives the approval cards of Discord requests; absent: the asking conversation. */
 	escalationChannelId?: string;
-	/**
-	 * Server text channel for the owner alerts (gate open/close, failing or stalled turns, stuck dispatch, provider
-	 * limits, failed monitors) instead of the owner home (DM); absent: the owner home. Never the log channel.
-	 */
+	/** Server text channel for owner alerts (gate, failing/stalled turns, stuck dispatch, limits, monitors); absent: owner home. */
 	alertChannelId?: string;
-	/**
-	 * Applied once at daemon start as the bot's global display name (`PATCH /users/@me`): what DMs and nickname-less
-	 * servers show instead of the ASCII username. 1-32 characters. A server nickname still wins over it.
-	 */
+	/** Server forum (type 15/16) where lanes open as posts instead of a 🔄 root in the lane channel; absent: off. Restart to apply. */
+	laneForumId?: string;
+	/** Bot's global display name applied once at daemon start (`PATCH /users/@me`), 1-32 characters; a server nickname wins. */
 	displayName?: string;
 	/**
 	 * Peer bots (other jabbu instances) whose server channel messages that mention this bot are taken as review
@@ -390,6 +387,7 @@ const DISCORD_KEYS: Record<string, true> = {
 	logChannelId: true,
 	escalationChannelId: true,
 	alertChannelId: true,
+	laneForumId: true,
 	displayName: true,
 	peerBots: true,
 };
@@ -438,6 +436,7 @@ function parseDiscordChannel(configPath: string, value: unknown, home: string): 
 	) {
 		invalid(configPath, "channels.discord.logChannelId");
 	}
+	const laneForumId = parseLaneForumId(configPath, record);
 	const requireMention = record.requireMention;
 	if (requireMention !== undefined && typeof requireMention !== "boolean")
 		invalid(configPath, "channels.discord.requireMention");
@@ -484,6 +483,7 @@ function parseDiscordChannel(configPath: string, value: unknown, home: string): 
 		...(logChannelId === undefined ? {} : { logChannelId }),
 		...(escalationChannelId === undefined ? {} : { escalationChannelId }),
 		...(alertChannelId === undefined ? {} : { alertChannelId }),
+		...(laneForumId === undefined ? {} : { laneForumId }),
 		...(displayName === undefined ? {} : { displayName }),
 		...(peerBots === undefined ? {} : { peerBots }),
 	};

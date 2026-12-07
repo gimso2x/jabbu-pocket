@@ -46,6 +46,7 @@ export interface LaneRequestOutcome {
 export interface LaneManagerDeps {
 	/** `recordsRepo` as of now (live config): the lane's `doc/plans/*.md` are read from there. */
 	recordsRepo?(): string | undefined;
+	laneForumId?(): string | undefined; // channels.discord.laneForumId as of now: lanes open as posts there
 	idStart?(): number | undefined; // `idStart` as of now (live config): the first daily lane number
 	/** `herdrBoard.url` as of now (live config); the owner-facing cards link the dashboard's diff view under it. */
 	boardUrl?(): string | undefined;
