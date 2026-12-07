@@ -95,6 +95,7 @@ import type {
 } from "./manager-types";
 import { laneRowIdsReportingOrphans } from "./orphans";
 import { type LaneProgressOptions, ownerQuestionOf, tickOwnerSilence } from "./owner-silence";
+import { tellParent } from "./parent-followup";
 import {
 	defaultPrTools,
 	type ExternalPrInput,
@@ -3035,6 +3036,7 @@ export class LaneManager {
 	 * card (a notification, with the owner mention) when `fresh` — the old card then only points to the new one.
 	 */
 	async #showResult(lane: LaneRow, fresh: boolean): Promise<void> {
+		tellParent(this.#deps, lane);
 		const view: LaneCardView = { kind: "result", ownerUserId: this.#ownerOf(lane) };
 		const old = lane.meta.land?.cardTs;
 		if (old !== undefined && !fresh) return this.#editCard(lane, old, view);
