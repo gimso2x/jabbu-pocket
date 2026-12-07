@@ -9,6 +9,7 @@ export interface IntegrityRefusal {
 		| "unfinished_work_marker"
 		| "skipped_test"
 		| "stub_implementation"
+		| "coordination_file_change"
 		| "guard_deletion_without_adversarial_regression"
 		| "unproven_claim_word"
 		| "undeclared_feature_removal"
@@ -22,10 +23,8 @@ export interface IntegrityInput {
 	summary: string;
 	/** Unified diff of the lane's commits (`--unified=0`), or "" when it could not be collected. */
 	diff: string;
-	/**
-	 * What the work was asked to do: the task spec/context or lane brief and the `doc/plans/*.md` files they name
-	 * (`planPathsIn` of `declared.ts`). An export named here was removed on purpose, like one named in the summary.
-	 */
+	/** What the work was asked to do: the task spec/context or lane brief and the `doc/plans/*.md` files they name */
+	/** (`planPathsIn` of `declared.ts`). An export named here was removed on purpose, like one named in the summary. */
 	declared?: string;
 	/** Whether old file line `oldLine` starts inside a block comment (undefined = unknown: a leading `*` stays code). */
 	oldBlockAt?: (oldPath: string, oldLine: number) => boolean | undefined;
@@ -270,6 +269,7 @@ function refusal(
 		undeclared_feature_removal:
 			"지운 export/꺼 둔 기능을 되살리거나, 의도한 삭제면 완료 보고나 스펙(doc/plans)에 그 이름을 적으세요(꺼 둔 줄은 같은 줄에 이슈 번호).",
 		unproven_claim_word: "보고의 '통과/검증됨' 주장에 실제 실행한 검증 명령(bun test 등)을 함께 적으세요.",
+		coordination_file_change: "작업 조정 파일의 변경은 완료 주장에 포함되지 않습니다. 레인/작업 커밋에서 되돌리세요.",
 		lane_diff_unavailable:
 			"base 브랜치를 읽지 못해 레인의 변경을 가려낼 수 없습니다. base 브랜치가 저장소에 있는지 확인하고 다시 완료를 알리세요.",
 	};

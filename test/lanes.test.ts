@@ -1699,7 +1699,7 @@ describe("the thread name's state word", () => {
 		h.close();
 	});
 
-	test("a rate-limited rename is not taken as written: the next tick sets it, once", async () => {
+	test("a rate-limited rename is not taken as written: Discord's Retry-After holds the ask, the tick after it sets it once", async () => {
 		const h = harness();
 		const lane = await h.manager.start({ title: "limited", cwd: cwdOf(), channel: CHANNEL });
 		const thread = lane.threadRef.slice(lane.threadRef.indexOf(":") + 1);
@@ -1711,14 +1711,21 @@ describe("the thread name's state word", () => {
 		await h.settle();
 		expect(h.store.getLane(lane.name)?.status).toBe("paused");
 		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("working");
-		expect(h.logs.filter((line) => line.includes("lane_thread_status_failed"))).toHaveLength(1);
+		expect(h.logs.filter((line) => line.includes("lane_thread_status_rate_limited"))).toHaveLength(1);
+		expect(h.logs.filter((line) => line.includes("lane_thread_status_failed"))).toEqual([]);
 
-		await ticks(h, 2);
-		expect(threadRenames(h, thread)).toEqual(["[waiting] limited"]);
-		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("waiting");
+		// Inside Discord's Retry-After the thread name is not asked again (3 ticks are 45s of the 60s cooldown).
 		const reads = threadNameReads(h, thread);
 		await ticks(h, 3);
 		expect(threadNameReads(h, thread)).toBe(reads);
+		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("working");
+		// After the cooldown the tick asks once, the word lands, and it is not asked for again.
+		await ticks(h, 2);
+		expect(threadRenames(h, thread)).toEqual(["[waiting] limited"]);
+		expect(h.store.getLane(lane.name)?.meta.renderedThreadWord).toBe("waiting");
+		const after = threadNameReads(h, thread);
+		await ticks(h, 3);
+		expect(threadNameReads(h, thread)).toBe(after);
 		h.close();
 	});
 });

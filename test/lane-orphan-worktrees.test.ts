@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { orphanLaneIds } from "../src/lanes/orphans";
+import { laneRowIdsReportingOrphans, orphanLaneIds } from "../src/lanes/orphans";
 import { worktreePathOf } from "../src/tasks/docs";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { git, makeRepo } from "./helpers/git-fixtures";
@@ -27,6 +28,35 @@ test("orphanLaneIds: a branch with a worktree and no row; rows, and branches wit
 		present.has(p),
 	);
 	expect(found).toEqual(["L-1-01"]);
+});
+
+test("laneRowIdsReportingOrphans: the same (repo, orphans) set is warned once, a different set or a return warns again", () => {
+	const root = mkdtempSync(join(tmpdir(), "jabbu-orphan-warn-"));
+	const repo = join(root, "app");
+	// Real worktree directories: `orphanLaneIds` counts a lane id only when its worktree exists on disk.
+	mkdirSync(`${repo}-l-1-01`, { recursive: true });
+	const warned: string[] = [];
+	const log = { warn: (event: string) => warned.push(event) } as never as Parameters<
+		typeof laneRowIdsReportingOrphans
+	>[3];
+	const store = { listLanes: () => [] } as never;
+	const reported = new Map<string, string[]>();
+	try {
+		// Two starts in the same manager on the same orphan set: the second start is silent.
+		laneRowIdsReportingOrphans(store, repo, new Set(["L-1-01"]), log, reported);
+		laneRowIdsReportingOrphans(store, repo, new Set(["L-1-01"]), log, reported);
+		expect(warned).toEqual(["lane_orphan_worktrees"]);
+		// A different set is a new warning, and after the orphans are gone a reappearance warns again.
+		mkdirSync(`${repo}-l-1-02`, { recursive: true });
+		laneRowIdsReportingOrphans(store, repo, new Set(["L-1-01", "L-1-02"]), log, reported);
+		rmSync(`${repo}-l-1-01`, { recursive: true, force: true });
+		rmSync(`${repo}-l-1-02`, { recursive: true, force: true });
+		laneRowIdsReportingOrphans(store, repo, new Set([]), log, reported);
+		laneRowIdsReportingOrphans(store, repo, new Set([]), log, reported);
+		expect(warned).toEqual(["lane_orphan_worktrees", "lane_orphan_worktrees"]);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });
 
 test("a start killed after the worktree exists is reported by the next start, and nothing is deleted", async () => {

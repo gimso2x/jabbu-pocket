@@ -89,6 +89,7 @@ import {
 	STATE_TEXT,
 	STOPPED_REPLY,
 } from "./manager-constants";
+import { hostOpsOfLane } from "./manager-host";
 import { PrLandHost } from "./manager-pr-land";
 import { PrWatchRunner } from "./manager-pr-watch";
 import { detachSummary, discardText, failedChecksOf, pauseButton, slugify, splitModelThinking } from "./manager-text";
@@ -186,7 +187,6 @@ const LAND_DEFERRED_TEXT =
 	"⏳ 레인이 마무리 보고를 쓰는 중이라, 끝나는 대로 머지합니다. 결과는 이 스레드의 카드에 표시됩니다.";
 /** A discard refused because the lane's turn is running. */
 const LANE_DISCARD_BUSY_TEXT = "레인이 아직 마무리 보고를 쓰는 중입니다. 끝난 뒤 다시 시도해 주세요.";
-
 /** `text` with every RegExp metacharacter escaped, so a lane id is matched literally. */
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -407,6 +407,7 @@ export class LaneManager {
 		reuseOpen?: boolean;
 		/** `parentOrigin`'s own thread, borrowed instead of opening a sibling when free (`claimBorrowedThread`). */
 		borrowThread?: BorrowThreadRequest;
+		host?: unknown; // The `dispatchHosts` host the lane's session runs on (`"local"` or absent: this machine).
 	}): Promise<LaneRow & { startNote?: string; reused?: boolean }> {
 		const { store, channels, clock, log } = this.#deps;
 		const frozen = this.#deps.frozen?.();
@@ -416,15 +417,10 @@ export class LaneManager {
 		}
 		const { title, titleHash } = normalizeLaneTitle(input.title);
 		if (title === "") throw new LaneInputError("작업 제목이 비어 있습니다.");
-		const { risk, acceptance, scope, requestedTier, tierConfidence, tierReason, externalPrInput, workflow } =
-			parseStartArgs(input, this.#deps.laneModels?.());
+		const parsed = parseStartArgs(input, this.#deps.laneModels?.(), this.#deps.remoteLane?.dispatchHosts());
+		const { risk, acceptance, scope, requestedTier, tierConfidence, tierReason, externalPrInput, workflow } = parsed;
+		const { brief, briefCut, fullBrief } = parsed;
 		const givenReason = tierReason === undefined ? "" : redact(oneLine(tierReason));
-		// Kept for the independent review: the spec it reads first. A cut one says so inside; the lane gets the whole brief.
-		const fullBrief = redact(input.brief?.trim() ?? "");
-		const briefCut = fullBrief.length > MAX_BRIEF_CHARS;
-		const brief = briefCut
-			? `${cutCodePointSafe(fullBrief, MAX_BRIEF_CHARS)}\n[브리프 ${fullBrief.length}자 중 앞 ${MAX_BRIEF_CHARS}자만 남김: 뒷부분은 이 리뷰에 없다]`
-			: fullBrief;
 		// Topic keywords put a floor under the class (raise only); `startNote` tells the starter.
 		const floored = applyRiskFloor(risk, [title, fullBrief]);
 		// The tier follows the final risk (floor applied; a lane nobody rated counts as DEFAULT_LANE_RISK).
@@ -505,7 +501,7 @@ export class LaneManager {
 			const branchIds = await laneIdsOnBranches(repo);
 			if (store.countOpenLanes() + this.#starting >= this.#max) throw new LaneCapError(this.#max);
 			// No await between picking the id and reserving it: a concurrent start sees the reservation.
-			const rowIds = laneRowIdsReportingOrphans(store, repo, branchIds, log);
+			const rowIds = laneRowIdsReportingOrphans(store, repo, branchIds, log, this.#landProbes.orphansReported);
 			const laneId = nextLaneId(
 				localDay(clock.now(), this.#deps.timezone),
 				(id) =>
@@ -688,6 +684,10 @@ export class LaneManager {
 		let name = base;
 		for (let n = 2; this.#deps.store.getLane(name) || this.#reservedNames.has(name); n += 1) name = `${base}-${n}`;
 		return name;
+	}
+
+	hostOpsFor(host: string | undefined): TaskHostOps {
+		return hostOpsOfLane(this.#deps.remoteLane, this.#ops, host);
 	}
 
 	/**
@@ -1952,10 +1952,8 @@ export class LaneManager {
 		return store.patchLane(name, entry, { land: { ...current, ...patch } });
 	}
 
-	/**
-	 * Why `!reopen` cannot reopen this closed lane; `undefined` = it can. A landed, pushed-or-not, or discarded lane
-	 * has no worktree left to work in, and a landing that is running must not lose its lane.
-	 */
+	/** Why `!reopen` cannot reopen this closed lane; `undefined` = it can. A landed, pushed-or-not, or discarded lane */
+	/** has no worktree left to work in, and a landing that is running must not lose its lane. */
 	reopenRefusal(lane: LaneRow): string | undefined {
 		const land = lane.meta.land;
 		if (lane.status !== "closed" || land === undefined) return undefined;
@@ -2116,12 +2114,14 @@ export class LaneManager {
 		}
 		if (result.state === "blocked") {
 			this.#deps.wikiNotes?.laneDropDraft(lane);
+			// The same claim sha blocking again is the same block: history and the warn log stay at one per sha.
+			const first = this.#landProbes.firstLandBlocked(name, sha);
 			const row = this.#patchLand(
 				name,
 				{ state: "blocked", reason: result.reason, requestedBy: undefined, errors: undefined },
-				{ event: "land_blocked", detail: result.reason },
+				first ? { event: "land_blocked", detail: result.reason } : undefined,
 			);
-			log.warn("lane_land_blocked", { lane: name, reason: result.reason });
+			if (first) log.warn("lane_land_blocked", { lane: name, reason: result.reason });
 			await this.#showResult(await this.#sync(row, "transition"), unattended);
 			return `🚧 머지하지 못했습니다: ${result.reason}`;
 		}
@@ -2364,10 +2364,8 @@ export class LaneManager {
 		return undefined;
 	}
 
-	/**
-	 * `!pr` (설계 1): marks a closed lane's work as a GitHub PR — `repo` given, read from the PR, or from `origin` —
-	 * and redraws its card. `prNumber` names the open PR the publish continues (`!pr <PR 주소|번호>`).
-	 */
+	/** `!pr` (설계 1): marks a closed lane's work as a GitHub PR — `repo` given, read from the PR, or from `origin` — */
+	/** and redraws its card. `prNumber` names the open PR the publish continues (`!pr <PR 주소|번호>`). */
 	async attachExternalPr(name: string, given: { repo?: string; prNumber?: number }): Promise<LaneRequestOutcome> {
 		const lane = this.#deps.store.getLane(name);
 		const land = lane?.meta.land;
@@ -2730,7 +2728,7 @@ export class LaneManager {
 		if (new Set(names).size !== names.length) throw new LaneInputError("after에 같은 레인이 두 번 들어 있습니다.");
 		const { title } = normalizeLaneTitle(args.title);
 		if (title === "") throw new LaneInputError("작업 제목이 비어 있습니다.");
-		parseStartArgs(args, this.#deps.laneModels?.());
+		parseStartArgs(args, this.#deps.laneModels?.(), this.#deps.remoteLane?.dispatchHosts());
 		if (names.includes(slugify(title))) {
 			throw new LaneInputError(
 				`선행 레인 ${slugify(title)}은 이 예약의 레인과 같은 이름입니다 (순환): 제목을 바꾸세요.`,

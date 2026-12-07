@@ -38,6 +38,8 @@ export interface DispatchPoolConfig {
 	simpleOffload?: boolean;
 	qaOffload?: boolean;
 	qaFallbackLocal?: boolean;
+	/** Offload work lanes to a `dispatchHosts` host (`jabbu_work_start` `host`); default `false` pins every lane to this machine. */
+	laneOffload?: boolean;
 }
 
 /** One `dispatchHosts` entry: ssh target, remote work directory, runtime, remote binaries, pool and repo mappings. */
@@ -56,6 +58,8 @@ export interface DispatchHostConfig {
 	recordsDir?: string;
 	/** Branch-name rules of [TASK]s in this host's repositories (see {@link BranchRule}). */
 	branchRules?: BranchRule[];
+	/** Directory on the host under which a remote work lane runs (`dispatchPool.laneOffload`); absent: no lane sessions here. */
+	laneSessionRoot?: string;
 }
 
 /** A branch-name rule for the repositories under `repoPrefix` on a host: a new [TASK] there must give a matching `taskSpec.branch`. */
@@ -86,6 +90,7 @@ const DISPATCH_HOST_KEYS = new Set([
 	"repos",
 	"recordsDir",
 	"branchRules",
+	"laneSessionRoot",
 ]);
 const BRANCH_RULE_KEYS = new Set(["repoPrefix", "exclude", "pattern", "example", "base"]);
 const POOL_KEYS = new Set([
@@ -107,6 +112,7 @@ const DISPATCH_POOL_KEYS = new Set([
 	"simpleOffload",
 	"qaOffload",
 	"qaFallbackLocal",
+	"laneOffload",
 ]);
 const isHostPath = (value: unknown): boolean => typeof value === "string" && /^[^\p{Cc}]+$/u.test(value);
 export const MEMORY_LIMIT = /^[1-9]\d*[KMG]$/;
@@ -116,6 +122,7 @@ const HOST_STRING_RULES: Record<string, (value: unknown) => boolean> = {
 	ompBin: isHostPath,
 	ompProfile: (value) => typeof value === "string" && OMP_PROFILE_PATTERN.test(value),
 	recordsDir: isRecordsPath,
+	laneSessionRoot: isHostPath,
 	memoryHigh: (value) => typeof value === "string" && MEMORY_LIMIT.test(value),
 	memoryMax: (value) => typeof value === "string" && MEMORY_LIMIT.test(value),
 };
@@ -179,7 +186,7 @@ export function dispatchPoolOf(configPath: string, value: unknown): DispatchPool
 	if (pool === undefined) invalid(configPath, "dispatchPool");
 	for (const key of Object.keys(pool)) if (!DISPATCH_POOL_KEYS.has(key)) invalid(configPath, `dispatchPool.${key}`);
 	const out: DispatchPoolConfig = {};
-	for (const key of ["defaultAuto", "simpleOffload", "qaOffload", "qaFallbackLocal"] as const) {
+	for (const key of ["defaultAuto", "simpleOffload", "qaOffload", "qaFallbackLocal", "laneOffload"] as const) {
 		const raw = pool[key];
 		if (raw !== undefined && typeof raw !== "boolean") invalid(configPath, `dispatchPool.${key}`);
 		if (typeof raw === "boolean") out[key] = raw;

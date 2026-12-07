@@ -10,7 +10,7 @@ import {
 	laneDiffUnavailableRefusal,
 	laneDiffUnreadRefusal,
 } from "./integrity";
-import { collectLaneDiff, type LaneDiff } from "./lane-diff";
+import { collectLaneDiff, coordinationRefusals, type LaneDiff } from "./lane-diff";
 import { capRefusals, refusalCardLines } from "./refusal-cap";
 import type { LaneClaim, LaneRow } from "./status";
 
@@ -93,7 +93,7 @@ export async function integrityRefusalsOf(
 		oldBlockAt,
 	});
 	const unreadRefusals = unread.length > 0 ? [laneDiffUnreadRefusal(unread)] : [];
-	return capRefusals([...unreadRefusals, ...refusals]);
+	return capRefusals([...unreadRefusals, ...coordinationRefusals(diff), ...refusals]);
 }
 
 /** The remedies of a refusal list, as the `not_done` event and the steer carry them. */

@@ -12,6 +12,7 @@ const RANK: Record<IntegrityRefusal["category"], number> = {
 	skipped_test: 4,
 	unproven_claim_word: 5,
 	unfinished_work_marker: 6,
+	coordination_file_change: 7,
 };
 
 interface Entry {

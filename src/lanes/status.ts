@@ -2,6 +2,7 @@ import type { LaneModelTier } from "../model-tiers";
 import { StoreError } from "../store/transitions";
 import type { TaskCheck } from "../tasks/checker";
 import type { AcceptanceItem, TaskRisk } from "../tasks/docs";
+import type { LaneRemoteFields } from "./manager-host";
 import type { LanePrLand } from "./pr-land-types";
 import type { LaneProgressEvidence } from "./progress-evidence-types";
 import type { WorkflowChoice } from "./workflow";
@@ -224,7 +225,7 @@ export interface LanePrWatch {
 }
 
 /** Runtime facts of a lane that are not registry columns (kept as one JSON column). */
-export interface LaneMeta {
+export interface LaneMeta extends LaneRemoteFields {
 	/** `⏳ title · mm:ss` message in the lane thread. */
 	statusTs?: string;
 	/** Start of the current working period (reset when a closed lane is reopened). */
@@ -255,14 +256,12 @@ export interface LaneMeta {
 	renderedStatus?: string;
 	/** The state word the thread name was last given (`working`·`waiting`·`done`); the same word is not set again. */
 	renderedThreadWord?: "working" | "waiting" | "done";
+	threadStatusRetryAt?: number; // a rate-limited setThreadStatus is not asked again until then (Discord's Retry-After)
 	/** Counter for synthetic inbound ids of messages the core steers into the lane. */
 	steerSeq: number;
 	guard?: { runSeq: number; stoppedRunSeq?: number; retiredCardTs?: string[]; landRunSeq?: number }; // RM-04 proof-card & one-shot Stop state.
-	/**
-	 * Worktree lanes (absent on lanes that worked in `cwd` directly, which keep closing as before): `L-YYYYMMDD-NN`,
-	 * the repository top level the lane started from, its own worktree and branch `lane/<laneId>`, and the branch that
-	 * was checked out in `repo` at the start.
-	 */
+	/** Worktree lanes (absent on lanes that worked in `cwd` directly): `L-YYYYMMDD-NN`, the repository top level,
+	 * its own worktree, branch `lane/<laneId>`, and the branch checked out in `repo` at the start. */
 	laneId?: string;
 	repo?: string;
 	worktree?: string;

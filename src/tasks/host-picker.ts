@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { cpus, loadavg } from "node:os";
 import { dirname } from "node:path";
-import { type DispatchHostConfig, type DispatchPoolConfig, trimTrailing } from "../config-dispatch-hosts";
+import type { DispatchHostConfig, DispatchPoolConfig } from "../config-dispatch-hosts";
 import type { LaneLandRepoConfig } from "../config-validate";
 import type { ProcessRunner } from "../dispatch/omp";
 import {
@@ -24,29 +24,12 @@ import {
 } from "../turn/host-resources";
 import type { SessionCeilingGate } from "../turn/host-sessions";
 import { startCapacity } from "../turn/start-capacity";
+import { resolveRemoteRepo } from "./remote-repo";
 import { isSshOmpHost } from "./ssh-omp-runtime";
 
-export const DEFAULT_LOCAL_PENALTY = 20;
+export { resolveRemoteRepo } from "./remote-repo";
 
-/** Resolves a local repo path to the target host's checkout (`entry.repos` first, `lanes.land.*.remotes` fallback). */
-export function resolveRemoteRepo(
-	localRepo: string,
-	host: string,
-	entry: Pick<DispatchHostConfig, "repos">,
-	lanesLand?: Record<string, LaneLandRepoConfig>,
-): string | undefined {
-	const needle = trimTrailing(localRepo);
-	for (const [local, remote] of Object.entries(entry.repos ?? {})) {
-		if (trimTrailing(local) === needle) return trimTrailing(remote);
-	}
-	for (const [local, land] of Object.entries(lanesLand ?? {})) {
-		if (trimTrailing(local) === needle) {
-			const remote = land.remotes?.[host];
-			if (remote !== undefined) return trimTrailing(remote);
-		}
-	}
-	return undefined;
-}
+export const DEFAULT_LOCAL_PENALTY = 20;
 
 function readLocalMeminfo(): string | undefined {
 	try {

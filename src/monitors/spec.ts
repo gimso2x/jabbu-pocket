@@ -1,6 +1,8 @@
 import { realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { realOrSelf } from "../safety/forbidden-paths";
 import { assertTimezone, CronError, nextFire, parseCron } from "./cron";
+import { type FsWatchTrigger, parseFsWatchTrigger, type WatchGuard } from "./fs-watch-spec";
 import { zonedToUtc } from "./zoned-time";
 
 export const MAX_INSTRUCTION_CHARS = 4000;
@@ -34,8 +36,7 @@ export type MonitorTrigger =
 	/**
 	 * `fire`: `edge` (default) fires when the check turns met (exit 0) after not being met; `every` fires on every met
 	 * check. `once` disables the monitor after its first fire. Rows stored before these fields exist read as edge/false.
-	 * `suppressUnchanged`: a met check whose stdout hashes
-	 * identical to the previous met check is recorded as skipped (`no_change`) instead of waking the agent.
+	 * `suppressUnchanged`: a met check whose stdout hashes like the previous met check's is skipped (`no_change`).
 	 */
 	| {
 			kind: "script";
@@ -44,7 +45,8 @@ export type MonitorTrigger =
 			fire?: ScriptFire;
 			once?: boolean;
 			suppressUnchanged?: boolean;
-	  };
+	  }
+	| FsWatchTrigger;
 
 export interface MonitorSpec {
 	name: string;
@@ -61,9 +63,9 @@ export interface MonitorSpec {
 	/** omp thinking level this monitor's session is pinned to; absent = the global default / origin choice. */
 	thinking?: MonitorThinking;
 	/**
-	 * `turn` (default): every fire runs an omp turn. `verbatim` (script triggers and cron triggers with a command, which
-	 * require it): the fired payload or the command's stdout is posted as the answer without a turn; `instruction`,
-	 * `model` and `thinking` are kept but unused. Absent = `turn`.
+	 * `turn` (default): every fire runs an omp turn. `verbatim` (script and fswatch triggers, and cron triggers with a
+	 * command, which require it): the payload or the command's stdout is posted as the answer without a turn;
+	 * `instruction`, `model` and `thinking` are kept but unused. Absent = `turn`.
 	 */
 	deliver?: MonitorDeliver;
 	/**
@@ -89,6 +91,7 @@ export interface SpecContext {
 	workspaceDir?: string | undefined;
 	/** `config.timezone`: a cron without `timezone` is stored with it, an `at` without an offset is read in it. */
 	defaultTimezone: string;
+	watch?: WatchGuard | undefined;
 }
 
 export const SPEC_KEYS = [
@@ -235,15 +238,8 @@ export function resolveProcedureFile(path: string, workspaceDir: string | undefi
 	}
 	// The scripts root is always `<home>/scripts`; whatever the workspace holds, the token files never go into a prompt
 	// (qa-j #6).
-	let secrets: string | undefined;
-	try {
-		secrets = realpathSync(join(dirname(scriptsRoot), "secrets"));
-	} catch {
-		secrets = undefined;
-	}
-	if (secrets !== undefined && under(secrets, real)) {
-		throw new MonitorSpecError(`procedure file must not live under secrets/: ${path}`);
-	}
+	const secrets = realOrSelf(join(dirname(scriptsRoot), "secrets"));
+	if (under(secrets, real)) throw new MonitorSpecError(`procedure file must not live under secrets/: ${path}`);
 	if (!statSync(real).isFile()) throw new MonitorSpecError(`procedure file is not a regular file: ${path}`);
 	return real;
 }
@@ -356,7 +352,11 @@ function parseTrigger(raw: unknown, ctx: SpecContext, base?: MonitorTrigger): Mo
 		}
 		return { kind: "script", command, intervalMs, fire, once, suppressUnchanged };
 	}
-	throw new MonitorSpecError('trigger.kind must be "cron", "at" or "script"');
+	if (kind === "fswatch") {
+		const prev = base?.kind === "fswatch" ? base : undefined;
+		return parseFsWatchTrigger(obj, prev, ctx.watch, (message) => new MonitorSpecError(message));
+	}
+	throw new MonitorSpecError('trigger.kind must be "cron", "at", "script" or "fswatch"');
 }
 
 /** Validates a full spec (`monitors add`). Defaults: overlap queue, enabled true, cron timezone `ctx.defaultTimezone`. */
@@ -423,8 +423,8 @@ export function mergeMonitorSpec(
 	const deliver = obj.deliver ?? current?.deliver ?? "turn";
 	if (deliver !== "turn" && deliver !== "verbatim") throw new MonitorSpecError('deliver must be "turn" or "verbatim"');
 	const cronCommand = trigger.kind === "cron" && trigger.command !== undefined;
-	if (deliver === "verbatim" && trigger.kind !== "script" && !cronCommand) {
-		throw new MonitorSpecError('deliver "verbatim" needs a script trigger or a cron trigger with a command');
+	if (deliver === "verbatim" && trigger.kind !== "script" && trigger.kind !== "fswatch" && !cronCommand) {
+		throw new MonitorSpecError('deliver "verbatim" needs a script or fswatch trigger or a cron trigger with a command');
 	}
 	// A command's output is posted as is, never handed to a turn.
 	if (cronCommand && deliver !== "verbatim") {

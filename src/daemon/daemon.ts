@@ -23,6 +23,7 @@ import { landModeOf } from "../lanes/manager-pr-land";
 import { createGateSlot } from "../lanes/qa";
 import { isLaneOrigin } from "../lanes/status";
 import type { Logger } from "../log";
+import { watchDepsOf } from "../monitors/fs-watch";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
 import { MonitorScheduler } from "../monitors/scheduler";
 import { latestRotationContext } from "../omp/agy-quota";
@@ -430,7 +431,6 @@ export class Daemon {
 		discardRemovedPlatformRows(store, log);
 		for (const row of store.closeRemovedPlatformDeliveries(REMOVED_PLATFORM_PREFIXES))
 			log.info("delivery_discarded", { reason: "platform_removed", id: row.deliveryId, origin: row.originKey });
-
 		this.#orphans.reapAtBoot();
 		// Rule (2): settle dispatched rows of the dead process before any new child is started.
 		const recovered = await recoverDispatched({
@@ -658,6 +658,7 @@ export class Daemon {
 			workspaceDir: config.workspaceDir,
 			homeDir: config.homeDir,
 			frozen: this.#frozen,
+			watch: watchDepsOf(() => this.#options.config), // read live: a reload replaces the config
 		});
 		this.#monitors.start();
 
@@ -706,7 +707,6 @@ export class Daemon {
 			throw new Error(`every chat adapter failed to start: ${failed.join(", ")}`, { cause: firstError });
 		// A stop that landed during adapter start ends the boot here: the tail below must not run after the shutdown.
 		if (this.#stopped) throw new Error("daemon stopped before start");
-
 		// Missed messages since the last run: one recovery pass per platform now (each reconnect runs another).
 		for (const adapter of this.#adapters.values()) adapter.recover();
 		// A peer answer posted while down comes back with that pass (`onPeerSeen`): the silence sweep waits for it.

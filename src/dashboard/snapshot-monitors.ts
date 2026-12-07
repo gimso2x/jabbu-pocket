@@ -176,6 +176,8 @@ function monitorSchedule(trigger: MonitorRow["trigger"], timezone: string): stri
 			const every = trigger.intervalMs;
 			return `조건 감시 · ${every % 60_000 === 0 ? `${every / 60_000}분` : `${every / 1000}초`}마다`;
 		}
+		case "fswatch":
+			return "파일 감시";
 		case "unsupported":
 			return `지원 안 함 (${trigger.was})`;
 	}
@@ -193,10 +195,7 @@ function monitorFiles(row: MonitorRow): MonitorFile[] {
 	const files: MonitorFile[] = [];
 	const paths: Array<[MonitorFile["kind"], string]> = [
 		...row.procedureFiles.map((path): [MonitorFile["kind"], string] => ["procedure", path]),
-		...Array.from(row.instruction.matchAll(SCRIPT_PATH), (match): [MonitorFile["kind"], string] => [
-			"script",
-			match[0],
-		]),
+		...Array.from(row.instruction.matchAll(SCRIPT_PATH), (m): [MonitorFile["kind"], string] => ["script", m[0]]),
 	];
 	for (const [kind, path] of paths) {
 		const name = redact(path.slice(path.lastIndexOf("/") + 1));

@@ -204,9 +204,8 @@ const LATER_MONITOR_COLUMNS: Array<readonly [string, string]> = [
  * ledger only adds what is missing and never touches its rows). */
 export function migrateMonitorSchema(db: Database): void {
 	db.run(MONITOR_SCHEMA);
-	// BEGIN IMMEDIATE, then re-read the columns inside it: two openers on an unmigrated ledger used to read the columns
-	// and then race their ADD COLUMNs, and the loser threw `duplicate column name`. The second opener now waits on the
-	// write lock (busy_timeout is set first by `openMonitorLedger` / `Store`) and re-reads, so the adds are its no-op.
+	// BEGIN IMMEDIATE, then re-read the columns inside it: two openers on an unmigrated ledger used to race their
+	// ADD COLUMNs (`duplicate column name`); now the second waits on the write lock and re-reads, so its adds are no-ops.
 	db.transaction(() => {
 		const columns = db.query("PRAGMA table_info(monitors)").all() as Array<{ name: string }>;
 		for (const [column, ddl] of LATER_MONITOR_COLUMNS)
@@ -310,7 +309,7 @@ export function nextFireOf(row: MonitorRow): number | null {
 	if (trigger.kind === "cron") return nextFire(parseCron(trigger.schedule), trigger.timezone, row.cursorAt) ?? null;
 	// A stored `at` is always a UTC ISO string (`…Z`), so the fallback zone is never consulted.
 	if (trigger.kind === "at") return parseAt(trigger.at, "UTC");
-	if (trigger.kind === "unsupported") return null;
+	if (trigger.kind === "unsupported" || trigger.kind === "fswatch") return null;
 	const next = row.cursorAt + trigger.intervalMs;
 	// A row stored before `intervalMs` had an upper bound may point past what a `Date` can hold.
 	return Number.isFinite(new Date(next).getTime()) ? next : null;
@@ -319,7 +318,7 @@ export function nextFireOf(row: MonitorRow): number | null {
 /**
  * The `[...]` trigger text of a monitor row, shared by the CLI `monitors list` and the `jabbu_monitor_list` tool — the
  * single place a trigger kind is described. `formatAt` renders an `at` trigger's stored ISO instant (the CLI keeps it
- * raw; the tool shows the bot zone's wall clock) and a script monitor with fire=edge shows its last check state.
+ * raw, the tool shows the bot's wall clock); a script monitor with fire=edge shows its last check state.
  */
 export function describeMonitorTrigger(row: MonitorRow, formatAt: (at: string) => string): string {
 	const { trigger } = row;
@@ -332,6 +331,7 @@ export function describeMonitorTrigger(row: MonitorRow, formatAt: (at: string) =
 	}
 	if (trigger.kind === "at") return `at ${formatAt(trigger.at)}`;
 	if (trigger.kind === "unsupported") return `지원 안 함 (${trigger.was})`;
+	if (trigger.kind === "fswatch") return `fswatch ${trigger.root} debounce=${trigger.debounceMs}ms`;
 	const { fire = "edge", once = false } = trigger;
 	return `script ${trigger.command.join(" ")} every ${trigger.intervalMs / 1000}s fire=${fire}${once ? " once" : ""}${fire === "every" ? "" : ` state=${row.lastScriptState ?? "-"}`}`;
 }
