@@ -899,3 +899,78 @@ describe("dashboard peer monitors", () => {
 		expect(html).toContain("openai-codex/gpt-5.4 · thinking medium");
 	});
 });
+
+describe("fswatch dashboard display and checkError (UP-11 2차)", () => {
+	test("fswatch monitorSchedule shows only the last directory segment and quiet duration", async () => {
+		addMonitors([
+			{
+				id: "fs-sec",
+				name: "인박스",
+				trigger: { kind: "fswatch", root: "/srv/secret-parent/inbox", debounceMs: 10_000 },
+			},
+			{ id: "fs-min", name: "분단위", trigger: { kind: "fswatch", root: "/srv/parent/docs", debounceMs: 120_000 } },
+			{ id: "fs-ms", name: "밀리초", trigger: { kind: "fswatch", root: "/srv/parent/raw", debounceMs: 1500 } },
+			{ id: "fs-root", name: "루트폴백", trigger: { kind: "fswatch", root: "/", debounceMs: 5000 } },
+		]);
+		const snapshot = await buildSnapshot(deps());
+		expect(snapshot.monitors.ok).toBe(true);
+		if (!snapshot.monitors.ok) return;
+		const byId = new Map(snapshot.monitors.items.map((m) => [m.id, m]));
+		expect(byId.get("fs-sec")?.schedule).toBe("파일 감시 · inbox · 조용하면 10초");
+		expect(byId.get("fs-sec")?.schedule).not.toContain("secret-parent");
+		expect(byId.get("fs-min")?.schedule).toBe("파일 감시 · docs · 조용하면 2분");
+		expect(byId.get("fs-ms")?.schedule).toBe("파일 감시 · raw · 조용하면 1500ms");
+		expect(byId.get("fs-root")?.schedule).toBe("파일 감시 · / · 조용하면 5초");
+	});
+
+	test("lastCheckError populates masked checkError, renders danger badge with title, and increments troubled count", async () => {
+		addMonitors([
+			{ id: "err-1", name: "단발오류", trigger: { kind: "fswatch", root: "/srv/a/watch1", debounceMs: 10_000 } },
+			{ id: "err-3", name: "연속오류", trigger: { kind: "fswatch", root: "/srv/a/watch2", debounceMs: 10_000 } },
+			{ id: "ok-1", name: "정상감시", trigger: { kind: "fswatch", root: "/srv/a/watch3", debounceMs: 10_000 } },
+		]);
+		const db = new Database(join(home, "jabbu.db"), { strict: true });
+		db.run("UPDATE monitors SET last_check_error = ?, last_check_error_at = ?, check_error_streak = ? WHERE id = ?", [
+			`watch start failed: cannot be read: /home/private/dir and ~/secret/key token=${TOKEN}\nsecond line ignored`,
+			NOW - MINUTE,
+			1,
+			"err-1",
+		]);
+		db.run("UPDATE monitors SET last_check_error = ?, last_check_error_at = ?, check_error_streak = ? WHERE id = ?", [
+			`watch error: ${"x".repeat(150)}`,
+			NOW - 2 * MINUTE,
+			3,
+			"err-3",
+		]);
+		db.close();
+
+		const snapshot = await buildSnapshot(deps());
+		expect(snapshot.monitors.ok).toBe(true);
+		if (!snapshot.monitors.ok) return;
+		const byId = new Map(snapshot.monitors.items.map((m) => [m.id, m]));
+
+		const e1 = byId.get("err-1")?.checkError;
+		expect(e1).toBeDefined();
+		expect(e1?.streak).toBe(1);
+		expect(e1?.at).toBe(localIso(NOW - MINUTE, "Asia/Seoul"));
+		expect(e1?.message).not.toContain("/home/private");
+		expect(e1?.message).not.toContain("~/secret");
+		expect(e1?.message).not.toContain(TOKEN);
+		expect(e1?.message).not.toContain("second line");
+		expect(e1?.message).toContain("<path>");
+
+		const e3 = byId.get("err-3")?.checkError;
+		expect(e3?.streak).toBe(3);
+		expect((e3?.message ?? "").length).toBeLessThanOrEqual(120);
+		expect(byId.get("ok-1")?.checkError).toBeUndefined();
+
+		const monitorsHtml = renderDashboardMain(snapshot, undefined, NOW, { view: "monitors" });
+		expect(monitorsHtml).toContain(">점검 오류</span>");
+		expect(monitorsHtml).toContain(">점검 오류 ×3</span>");
+		expect(monitorsHtml).toContain('<span title="');
+		expect(monitorsHtml).not.toContain("/home/private");
+
+		const sysHtml = renderDashboardMain(snapshot, undefined, NOW, { view: "system" });
+		expect(sysHtml).toContain("· 사건 2");
+	});
+});

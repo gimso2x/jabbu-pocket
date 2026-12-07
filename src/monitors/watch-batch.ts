@@ -69,6 +69,7 @@ export class ChangeBatch {
 	#counted = 0;
 	#first = 0;
 	#last = 0;
+	#restoreCapped = false;
 
 	constructor(options: { debounceMs: number; monoNow: () => number; maxWaitMs?: number }) {
 		this.#debounceMs = options.debounceMs;
@@ -101,16 +102,25 @@ export class ChangeBatch {
 		return this.#tracked.size + this.#overflow.size + this.#counted;
 	}
 
+	/** Marks that the initial restart mtime restore scan hit its entry cap. */
+	markRestoreCapped(): void {
+		this.#restoreCapped = true;
+	}
+
 	/** Returns the payload and clears. */
 	take(): string {
 		const payload = watchPayload([...this.#tracked], this.size);
+		const capped = this.#restoreCapped;
 		this.clear();
-		return payload;
+		if (!capped) return payload;
+		const note = "… (restore scan capped at 20000 entries)";
+		return payload === "" ? note : `${payload}\n${note}`;
 	}
 
 	clear(): void {
 		this.#tracked = new Set();
 		this.#overflow = new Set();
 		this.#counted = 0;
+		this.#restoreCapped = false;
 	}
 }

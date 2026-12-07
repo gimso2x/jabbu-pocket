@@ -7,6 +7,7 @@ import type { MailboxClock } from "../core/types";
 import type { Logger } from "../log";
 import { protectedDirs } from "../safety/forbidden-paths";
 import type { Store } from "../store/db";
+import { scanModifiedSince, WATCH_RESTORE_MAX_ENTRIES } from "./fs-watch-restore";
 import { type FsWatchTrigger, resolveWatchRoot, type WatchGuard } from "./fs-watch-spec";
 import type { MonitorRow } from "./ledger";
 import { ChangeBatch, fsWatchStarter, type WatchHandle, type WatchStarter } from "./watch-batch";
@@ -92,6 +93,8 @@ interface Entry {
 	lastSlot?: number | undefined;
 	/** A payload taken from the batch whose claim was a `duplicate`: tried again next tick. */
 	held?: string | undefined;
+	/** Whether the initial restart mtime restore scan has completed for this entry. */
+	restored: boolean;
 }
 
 const within = (path: string, dir: string): boolean => path === dir || path.startsWith(dir + sep);
@@ -169,13 +172,15 @@ export class WatchSet {
 				retryAt: 0,
 				fires: [],
 				throttled: false,
+				restored: false,
 			};
 			this.#entries.set(row.id, entry);
 		}
 		entry.protected = this.#o.watch.protectedPaths(); // per tick, never per fs event: each call resolves real paths
 		if (entry.handle !== undefined && !this.#intact(entry))
 			this.#fail(row.id, entry, "watch root is gone or was replaced");
-		if (entry.handle === undefined && !entry.starting && this.#o.monoNow() >= entry.retryAt) this.#start(row.id, entry);
+		if (entry.handle === undefined && !entry.starting && this.#o.monoNow() >= entry.retryAt)
+			this.#start(row.id, entry, row.cursorAt);
 		if (entry.handle !== undefined) this.#fire(row, entry, skip, summary);
 	}
 
@@ -208,7 +213,7 @@ export class WatchSet {
 		this.#o.store.monitors.recordCheckError(id, message);
 	}
 
-	#start(id: string, entry: Entry): void {
+	#start(id: string, entry: Entry, cursorAt: number): void {
 		const { watch, homeDir, workspaceDir, store } = this.#o;
 		const active = [...this.#entries.values()].filter((e) => e.handle !== undefined || e.starting).length;
 		if (active >= WATCH_MAX_ACTIVE) {
@@ -242,7 +247,18 @@ export class WatchSet {
 					handle = (watch.starter ?? fsWatchStarter)(root, onChange, onError);
 					const info = await stat(root);
 					if (!current()) return handle.close(); // closed, edited or failed while starting: discard the result
-					Object.assign(entry, { handle, root, dev: info.dev, ino: info.ino, lastError: undefined });
+					if (!entry.restored) {
+						const since = Math.max(cursorAt, store.monitors.listSlots(id).at(-1)?.slotAt ?? 0);
+						const restored = await scanModifiedSince(root, since, watch.protectedPaths());
+						if (!current()) return handle.close();
+						for (const rel of restored.paths) entry.batch.add(rel);
+						if (restored.capped) {
+							if (restored.paths.length > 0) entry.batch.markRestoreCapped();
+							else this.#o.log.warn("monitor_watch_restore_capped", { monitor: id, limit: WATCH_RESTORE_MAX_ENTRIES });
+						}
+					}
+					if (!current()) return handle.close();
+					Object.assign(entry, { handle, root, dev: info.dev, ino: info.ino, lastError: undefined, restored: true });
 					store.monitors.clearCheckError(id);
 				} catch (error) {
 					handle?.close();

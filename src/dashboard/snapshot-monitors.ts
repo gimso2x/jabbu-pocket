@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { previewLine } from "../core/preview-line";
 import { type MonitorRow, type MonitorSql, monitorOrigin, nextFireOf, toMonitor } from "../monitors/ledger";
 import type { MonitorDeliver, MonitorOverlap } from "../monitors/spec";
@@ -79,6 +79,8 @@ export interface MonitorInfo {
 	running: boolean;
 	/** How many of the newest events in a row failed (`failed`, `failed_no_retry`), counted over {@link recent}. */
 	failStreak: number;
+	/** Masked last check/watch error when present; absent when the last check succeeded. */
+	checkError?: { message: string; streak: number; at: string } | null;
 	stats: MonitorStats;
 }
 
@@ -176,8 +178,12 @@ function monitorSchedule(trigger: MonitorRow["trigger"], timezone: string): stri
 			const every = trigger.intervalMs;
 			return `조건 감시 · ${every % 60_000 === 0 ? `${every / 60_000}분` : `${every / 1000}초`}마다`;
 		}
-		case "fswatch":
-			return "파일 감시";
+		case "fswatch": {
+			const dir = redact(basename(trigger.root) || trigger.root);
+			const d = trigger.debounceMs;
+			const quiet = d % 60_000 === 0 ? `${d / 60_000}분` : d % 1000 === 0 ? `${d / 1000}초` : `${d}ms`;
+			return `파일 감시 · ${dir} · 조용하면 ${quiet}`;
+		}
 		case "unsupported":
 			return `지원 안 함 (${trigger.was})`;
 	}
@@ -288,6 +294,19 @@ function monitorInfos(
 			...(install === undefined ? {} : { install }),
 			running: last !== undefined && ENDED_STAGES[last.stage] !== true,
 			failStreak: firstNotFailed < 0 ? events.length : firstNotFailed,
+			...(monitor.lastCheckError === null
+				? {}
+				: {
+						checkError: {
+							message: redact(
+								(monitor.lastCheckError.split(/\r?\n/, 1)[0] ?? "")
+									.trim()
+									.replace(/(?:~\/|\/)[^\s"'`,;:()[\]{}]+/g, "<path>"),
+							).slice(0, 120),
+							streak: monitor.checkErrorStreak,
+							at: monitor.lastCheckErrorAt === null ? "" : iso(monitor.lastCheckErrorAt),
+						},
+					}),
 			stats: monitorStats(handle, monitor.id, now),
 		};
 		return { next, info };
