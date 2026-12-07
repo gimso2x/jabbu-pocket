@@ -1,22 +1,20 @@
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { type ActionButton, type MessageRef, renderMentions } from "../channel/port";
+import { type MessageRef, renderMentions } from "../channel/port";
 import { cutCodePointSafe, errorFields, escapeMrkdwn, formatElapsed } from "../channel/text";
 import { sessionToResume } from "../core/mailbox";
-import { parseThreadRef, platformOfThreadRef, threadRefOf } from "../core/normalize";
+import { parseThreadRef, threadRefOf } from "../core/normalize";
 import { pidAlive } from "../daemon/lock";
 import { processStartedAt, startedAtMatches } from "../daemon/proc-start";
 import type { OmpSessionDriver, TodoPhase } from "../omp/driver";
 import { frozenMessage } from "../ops/freeze";
 import { redact } from "../redact";
 import type { Store } from "../store/db";
-import { typicalLaneDuration } from "../store/turn-duration";
 import type { LaneQaPolicy } from "../tasks/auto-land-policy";
 import { type TaskCheck, type TaskChecksRun, taskChecksOf } from "../tasks/checker";
 import { oneLine, worktreePathOf } from "../tasks/docs";
 import { runWorktreeChecks } from "../tasks/evaluate";
 import { createTaskHostOps, type TaskHostOps } from "../tasks/host";
-import { cardMessage } from "../tasks/notify";
 import { repoMatchesCommonDir } from "../tasks/repo-match";
 import { applyRiskFloor } from "../tasks/risk-floor";
 import { CHECK_JOB_TIMEOUT_MS, CHECK_TIMEOUT_MS, JOB_TIMEOUT_DETAIL, type SignalCheck } from "../tasks/signals";
@@ -27,7 +25,7 @@ import { startCapacity } from "../turn/start-capacity";
 import { changedFilesSince, fileSize, headOf, sessionDelta } from "./attach";
 import { type BorrowThreadRequest, claimBorrowedThread, failBorrowedStatus, openLaneThread } from "./borrow-thread";
 import { gateLaneBrief } from "./brief-gate";
-import { buildLaneOutcomeCard, type LaneCardView, laneSessionActionId } from "./card";
+import { type LaneCardView, laneSessionActionId } from "./card";
 import { computeLaneChanges } from "./changes";
 import { resolveClaimSha } from "./claim-sha";
 import { laneCost } from "./cost";
@@ -86,6 +84,16 @@ import {
 import { PrLandHost } from "./manager-pr-land";
 import { PrWatchRunner } from "./manager-pr-watch";
 import { detachSummary, discardText, failedChecksOf, pauseButton, slugify, splitModelThinking } from "./manager-text";
+import {
+	archiveThreadOf,
+	editCard,
+	ownerOf,
+	ownerOfThread,
+	postCard,
+	postInThread,
+	postInThreadWith,
+	threadLink,
+} from "./manager-thread-io";
 import type {
 	LaneAttachOutcome,
 	LaneCoreRebase,
@@ -125,7 +133,7 @@ import { formatConfidence, reviewLane } from "./review";
 import { currentRuntime, primeGateChanges } from "./runtime";
 import { openLanesOfRepo, type RepoMatcher, sameRepo } from "./same-repo";
 import { appendFollowups, checkLaneScope, parseLaneLeftovers } from "./scope";
-import { fenceUncertain, uncertainCount } from "./send-fence";
+import { fenceUncertain } from "./send-fence";
 import { parseStartArgs } from "./start-args";
 import {
 	INCONCLUSIVE_APPROVED,
@@ -245,8 +253,8 @@ export class LaneManager {
 			preserve: (name, worktree) => this.#preserveArtifacts(name, worktree),
 			sync: (row) => this.#sync(row, "transition"),
 			showResult: (row, fresh) => this.#showResult(row, fresh),
-			editCard: (row, cardTs, view) => this.#editCard(row, cardTs, view),
-			post: (lane, text) => this.#postInThread(lane, text),
+			editCard: (row, cardTs, view) => editCard(this.#deps, row, cardTs, view),
+			post: (lane, text) => postInThread(this.#deps, lane, text),
 			send: (name, kind, text) => this.#send(name, kind, text),
 		});
 		// QA copies a stop or crash left behind go at start, in the review slot so no QA starts before they are gone.
@@ -633,7 +641,7 @@ export class LaneManager {
 						.catch((editError: unknown) =>
 							log.warn("lane_root_edit_failed", { channel: input.channel, error: String(editError) }),
 						);
-					if (threadOpened) await this.#archiveThreadOf(rootRef, "start");
+					if (threadOpened) await archiveThreadOf(this.#deps, rootRef, "start");
 				}
 				// A failed start leaves no worktree or branch; the start error is shown, a cleanup failure logged.
 				if (created)
@@ -744,7 +752,7 @@ export class LaneManager {
 			const cardTs = lane.meta.land?.cardTs;
 			if (cardTs !== undefined) {
 				this.#spawn(lane.name, () =>
-					this.#editCard(reopened, cardTs, { kind: "rework", reason: "오너가 레인을 다시 열었습니다." }),
+					editCard(this.#deps, reopened, cardTs, { kind: "rework", reason: "오너가 레인을 다시 열었습니다." }),
 				);
 			}
 		} else if (lane.status === "done-claimed") {
@@ -782,9 +790,9 @@ export class LaneManager {
 				);
 				const cardTs = held.meta.land?.cardTs;
 				if (withdrawn && cardTs !== undefined) {
-					await this.#editCard(held, cardTs, {
+					await editCard(this.#deps, held, cardTs, {
 						kind: "ask",
-						ownerUserId: this.#ownerOf(held),
+						ownerUserId: ownerOf(this.#deps, held),
 						skipped: [OWNER_PAUSE_HELD],
 					});
 				}
@@ -942,7 +950,8 @@ export class LaneManager {
 			store.patchLane(name, undefined, { attach: { ...attach, size: fileSize(sessionFile) } });
 			log.info("lane_attached", { lane: name, pid: request.pid, wait: request.wait, file: sessionFile });
 			await this.#sync(store.getLane(name) ?? held, "transition");
-			await this.#postInThread(
+			await postInThread(
+				this.#deps,
 				held,
 				"🖥 오너가 터미널 omp에서 이 레인을 넘겨받았습니다 — 이 스레드 메시지는 터미널을 끝낸 뒤 전달합니다.",
 			);
@@ -1006,7 +1015,7 @@ export class LaneManager {
 			const list = choices.files
 				.map((file, index) => `${index === 0 ? "원래" : `새 ${index}`}: \`${file}\``)
 				.join("\n");
-			await this.#postInThreadWith(back, {
+			await postInThreadWith(this.#deps, back, {
 				text: `${summary}\n터미널에서 새 세션 파일이 생겼습니다. 레인은 멈춘 채 원래 파일에 고정했습니다 — 이어 쓸 파일을 고르세요.\n${list}`,
 				buttons,
 			});
@@ -1014,11 +1023,15 @@ export class LaneManager {
 		}
 		if (stay) {
 			await this.#sync(back, "transition");
-			await this.#postInThread(back, `${summary}\n레인은 멈춘 채로 두었습니다 — \`계속\`이나 ▶ 재개로 다시 맡깁니다.`);
+			await postInThread(
+				this.#deps,
+				back,
+				`${summary}\n레인은 멈춘 채로 두었습니다 — \`계속\`이나 ▶ 재개로 다시 맡깁니다.`,
+			);
 			return { handled: true, text: summary };
 		}
 		const resumed = await this.resume(name, "attach");
-		await this.#postInThread(back, `${summary}\n${resumed.text} — 다음 메시지부터 같은 세션 파일을 이어 씁니다.`);
+		await postInThread(this.#deps, back, `${summary}\n${resumed.text} — 다음 메시지부터 같은 세션 파일을 이어 씁니다.`);
 		return { handled: true, text: summary };
 	}
 
@@ -1052,7 +1065,7 @@ export class LaneManager {
 		if (!warned) store.setCursor(`lane_paused_work:${lane.name}:${lane.meta.pausedAt ?? 0}`, String(clock.now()));
 		log.warn("lane_paused_working", { lane: lane.name, warned });
 		this.#spawn(lane.name, async () => {
-			if (!warned) await this.#postInThread(lane, "⚠️ 멈춘 레인이 다시 작업을 시작했습니다 — 다시 멈췄습니다");
+			if (!warned) await postInThread(this.#deps, lane, "⚠️ 멈춘 레인이 다시 작업을 시작했습니다 — 다시 멈췄습니다");
 			await this.pause(lane.name, "owner-message");
 		});
 	}
@@ -1117,39 +1130,20 @@ export class LaneManager {
 		log.warn("lane_launch_failed", { lane: lane.name, reason });
 		if (left.length > 0) log.warn("lane_launch_cleanup_left", { lane: lane.name, left: left.join(", ") });
 		const notice = `❌ 레인을 시작하지 못했습니다: ${reason}. 첫 프롬프트를 보내지 않았${left.length === 0 ? "고 worktree와 브랜치를 지웠습니다." : `지만 정리하지 못했습니다: ${left.join(", ")} — 손으로 지우세요.`}`;
-		await this.#postInThread(closed, notice);
+		await postInThread(this.#deps, closed, notice);
 		const synced = await this.#sync(closed, "transition");
 		// Archive only a thread whose ❌ root and status were drawn; a borrowed thread (the origin chat) stays open.
 		const parsed = parseThreadRef(synced.threadRef);
 		if (parsed !== undefined && synced.meta.borrowedThread !== true && closedDrawn(synced)) {
 			const platform = this.#deps.channels.portFor(parsed.channel).platform;
-			await this.#archiveThreadOf({ platform, conversationId: parsed.channel, messageId: parsed.threadTs }, lane.name);
+			await archiveThreadOf(
+				this.#deps,
+				{ platform, conversationId: parsed.channel, messageId: parsed.threadTs },
+				lane.name,
+			);
 		}
 	}
 
-	/** Archives the thread started from `ref` where the platform has such a state; a failure is logged, never thrown. */
-	async #archiveThreadOf(ref: MessageRef, lane: string): Promise<void> {
-		const { channels, log } = this.#deps;
-		try {
-			const port = channels.portFor(ref.conversationId);
-			await port.archiveThread?.(ref);
-		} catch (error) {
-			log.warn("lane_thread_archive_failed", { lane, error: String(error) });
-		}
-	}
-
-	/** A message with buttons in the lane's thread; a failure is logged, never thrown. */
-	async #postInThreadWith(lane: LaneRow, message: { text: string; buttons: readonly ActionButton[] }): Promise<void> {
-		const route = this.#deps.channels.forThreadRef(lane.threadRef);
-		if (route === undefined) return;
-		try {
-			await route.port.post(route.target, message);
-		} catch (error) {
-			this.#deps.log.warn("lane_thread_post_failed", { lane: lane.name, error: String(error) });
-		}
-	}
-
-	/** One plain line in the lane's thread (warnings); a failure is logged, never thrown. */
 	/**
 	 * The one way a lane's worktree goes (landing, discard, a refused launch, a merge made outside): its recorded file
 	 * evidence is kept first (`#preserveArtifacts`), then the worktree and branch are removed. A removal that fails
@@ -1184,16 +1178,6 @@ export class LaneManager {
 		} catch (error) {
 			log.warn("artifact_copy_failed", { lane: name, error: String(error) });
 			store.patchLane(name, { event: "artifact_copy_failed", detail: String(error) }, {});
-		}
-	}
-
-	async #postInThread(lane: LaneRow, text: string): Promise<void> {
-		const route = this.#deps.channels.forThreadRef(lane.threadRef);
-		if (route === undefined) return;
-		try {
-			await route.port.post(route.target, { text });
-		} catch (error) {
-			this.#deps.log.warn("lane_thread_post_failed", { lane: lane.name, error: String(error) });
 		}
 	}
 
@@ -1348,7 +1332,7 @@ export class LaneManager {
 		log.info("lane_integrity_refused", { lane: lane.name, categories: refusals.map((r) => r.category).join(",") });
 		// An answered card (denied) or one never asked goes back to the worker; an expired one holds the lane (I28), frozen or not.
 		if (verdict === "timeout") {
-			await holdUnanswered(this, lane, refusals, (text) => this.#postInThread(lane, text));
+			await holdUnanswered(this, lane, refusals, (text) => postInThread(this.#deps, lane, text));
 			return { text: "held: integrity card unanswered" };
 		}
 		return this.#heldByFreeze(lane.name, fromTick) ?? this.#notDone(lane, refusalRemedies(refusals));
@@ -1686,9 +1670,10 @@ export class LaneManager {
 					: this.#patchLand(name, { mode: "pr" });
 			// Once per claim commit (a restart keeps it): the row returned by the patch is what the first card shows.
 			const shown = decided.meta.changes?.sha === decided.meta.sha ? decided : await this.#recordChanges(decided);
-			const cardTs = await this.#postCard(
+			const cardTs = await postCard(
+				this.#deps,
 				shown,
-				auto ? { kind: "auto" } : { kind: "ask", ownerUserId: this.#ownerOf(lane), skipped },
+				auto ? { kind: "auto" } : { kind: "ask", ownerUserId: ownerOf(this.#deps, lane), skipped },
 			);
 			if (cardTs === undefined) return;
 			// The owner may have reopened the lane while the card went up: then the card is already stale.
@@ -1701,7 +1686,12 @@ export class LaneManager {
 			// A `멈춰` that landed while the card went up keeps the merge with the owner: the card asks instead.
 			const held = current.meta.land?.autoLandHeld;
 			if (held === undefined) await this.requestLand(name, "auto");
-			else await this.#editCard(current, cardTs, { kind: "ask", ownerUserId: this.#ownerOf(current), skipped: [held] });
+			else
+				await editCard(this.#deps, current, cardTs, {
+					kind: "ask",
+					ownerUserId: ownerOf(this.#deps, current),
+					skipped: [held],
+				});
 		} finally {
 			this.#announcing.delete(name);
 		}
@@ -1927,7 +1917,7 @@ export class LaneManager {
 		}
 		if (written === 0) return;
 		this.#deps.log.info("lane_followups_recorded", { lane: lane.name, count: written });
-		await this.#postInThread(lane, `후속 ${written}건을 장부에 남김`);
+		await postInThread(this.#deps, lane, `후속 ${written}건을 장부에 남김`);
 	}
 
 	/**
@@ -2021,7 +2011,7 @@ export class LaneManager {
 			const queued = this.#deps.laneBusy?.(lane.originKey) === true;
 			// The owner's click is answered on the card at once (the buttons go); an auto-merge card already says so.
 			if (by === "owner" && land.cardTs !== undefined) {
-				await this.#editCard(lane, land.cardTs, { kind: "merging", queued });
+				await editCard(this.#deps, lane, land.cardTs, { kind: "merging", queued });
 			}
 			if (queued) {
 				// The lane's own turn is still running in the worktree this landing removes: the tick lands it afterwards.
@@ -2078,7 +2068,11 @@ export class LaneManager {
 				);
 				log.info("lane_autoland_skipped", { lane: name, reasons: blockers.join(" | ") });
 				if (land.cardTs !== undefined) {
-					await this.#editCard(row, land.cardTs, { kind: "ask", ownerUserId: this.#ownerOf(row), skipped: blockers });
+					await editCard(this.#deps, row, land.cardTs, {
+						kind: "ask",
+						ownerUserId: ownerOf(this.#deps, row),
+						skipped: blockers,
+					});
 				}
 				return `자동 머지 안 함: ${blockers.join(" · ")}`;
 			}
@@ -2209,7 +2203,7 @@ export class LaneManager {
 			const claimed = store.getLane(lane.name) ?? working;
 			await this.#sync(claimed, "transition");
 			if (cardTs !== undefined) {
-				await this.#editCard(claimed, cardTs, {
+				await editCard(this.#deps, claimed, cardTs, {
 					kind: "rework",
 					reason: `${reason} — 코어가 \`${base}\` 위로 rebase해 검사를 다시 돌립니다.`,
 				});
@@ -2223,7 +2217,8 @@ export class LaneManager {
 			const held = await this.#sync(store.getLane(lane.name) ?? working, "transition");
 			const moved = `${rebase.oldSha.slice(0, 12)}→${rebase.newSha.slice(0, 12)}`;
 			const note = `코어가 \`${base}\` 위로 rebase했지만(${moved}) 그사이 레인이 ${rebase.status}가 되어 완료로 올리지 않았습니다`;
-			if (cardTs !== undefined) await this.#editCard(held, cardTs, { kind: "rework", reason: `${reason} — ${note}.` });
+			if (cardTs !== undefined)
+				await editCard(this.#deps, held, cardTs, { kind: "rework", reason: `${reason} — ${note}.` });
 			return `🔄 머지하지 못했습니다: ${reason}. ${note}.`;
 		}
 		await this.#sync(working, "transition");
@@ -2239,7 +2234,7 @@ export class LaneManager {
 				: sent
 					? `${reason} — 레인이 \`${base}\` 위로 rebase하고 있습니다${missed}.`
 					: `${reason} — rebase 안내를 레인에 보내지 못했습니다${missed}.`;
-		if (cardTs !== undefined) await this.#editCard(working, cardTs, { kind: "rework", reason: cardReason });
+		if (cardTs !== undefined) await editCard(this.#deps, working, cardTs, { kind: "rework", reason: cardReason });
 		if (sent === undefined) {
 			log.warn("lane_send_held_frozen", { lane: lane.name });
 			return `🔄 머지하지 못했습니다: ${reason}. 동결 중이라 rebase 안내는 보내지 않았습니다 — 동결이 풀린 뒤 이 스레드에 rebase를 지시하세요.`;
@@ -2247,7 +2242,7 @@ export class LaneManager {
 		if (!sent) {
 			const warning =
 				"⚠️ rebase 안내를 레인에 보내지 못했습니다 — 레인이 working으로 돌아갔지만 rebase 지시를 받지 못했습니다. 이 스레드에 직접 rebase를 지시하세요.";
-			await this.#postInThread(working, warning);
+			await postInThread(this.#deps, working, warning);
 			log.warn("lane_land_rebase_send_failed", { lane: lane.name });
 			return `🔄 머지하지 못했습니다: ${reason}${missed}. ⚠️ rebase 안내를 레인에 보내지 못했습니다 — 레인이 rebase 지시를 받지 못했으니 이 스레드에 직접 rebase를 지시하세요.`;
 		}
@@ -2365,7 +2360,8 @@ export class LaneManager {
 	/** Redraws a closed lane's Outcome card where it is (an external PR lane's follows `meta.pr`); none posted: nothing. */
 	async #redrawCard(lane: LaneRow): Promise<void> {
 		const cardTs = lane.meta.land?.cardTs;
-		if (cardTs !== undefined) await this.#editCard(lane, cardTs, { kind: "ask", ownerUserId: this.#ownerOf(lane) });
+		if (cardTs !== undefined)
+			await editCard(this.#deps, lane, cardTs, { kind: "ask", ownerUserId: ownerOf(this.#deps, lane) });
 	}
 
 	/** Why an external PR lane takes no `PR 게시`/`보류` now; `undefined` = it does. */
@@ -2723,18 +2719,6 @@ export class LaneManager {
 		}
 	}
 
-	/** The owner to mention on the lane's cards: the one configured for the platform of the lane's thread. */
-	#ownerOf(lane: LaneRow): string | undefined {
-		return this.#ownerOfThread(lane.threadRef);
-	}
-
-	#ownerOfThread(threadRef: string): string | undefined {
-		const owner = this.#deps.ownerUserId;
-		if (typeof owner !== "function") return owner;
-		const platform = platformOfThreadRef(threadRef);
-		return platform === undefined ? undefined : owner(platform);
-	}
-
 	/**
 	 * `jabbu_work_start` with `after`: stores the start arguments instead of starting a lane. Refused (`LaneInputError`, nothing stored) for an argument `start` would refuse, for a
 	 * prerequisite that is missing, in another repository, without a worktree (made before lanes had one) or already
@@ -2942,7 +2926,7 @@ export class LaneManager {
 			if (verdict.ready) {
 				// `ready` before the post: a click on the card must find the reservation startable; a failed post undoes it.
 				if (!store.moveLaneReservation(reservation.id, ["waiting"], "ready", { notice: null })) continue;
-				const card = buildReservationReadyMessage(reservation, this.#ownerOfThread(reservation.threadRef));
+				const card = buildReservationReadyMessage(reservation, ownerOfThread(this.#deps, reservation.threadRef));
 				if (!(await this.#postReservation(reservation, card)))
 					store.moveLaneReservation(reservation.id, ["ready"], "waiting");
 				continue;
@@ -2962,73 +2946,7 @@ export class LaneManager {
 	 * opened apart, Discord); `undefined` when the platform has none or when the lookup fails (logged).
 	 */
 	async threadLink(lane: LaneRow): Promise<string | undefined> {
-		const parsed = parseThreadRef(lane.threadRef);
-		const route = parsed === undefined ? undefined : this.#deps.channels.forConversation(parsed.channel);
-		if (parsed === undefined || route?.port.openThread === undefined) return undefined;
-		try {
-			return await route.port.permalink({
-				platform: route.port.platform,
-				conversationId: parsed.channel,
-				messageId: parsed.threadTs,
-				threadId: parsed.threadTs,
-			});
-		} catch (error) {
-			this.#deps.log.warn("lane_permalink_failed", { lane: lane.name, error: String(error) });
-			return undefined;
-		}
-	}
-
-	/** A rework card names how long lanes take (nothing under 10 closed lanes); a lane with parked rows counts them. */
-	#dressed(lane: LaneRow, view: LaneCardView): LaneCardView {
-		const typical = view.kind === "rework" ? typicalLaneDuration(this.#deps.store, this.#deps.log) : undefined;
-		const uncertain = uncertainCount(this.#deps.store, lane.originKey);
-		return { ...view, ...(typical === undefined ? {} : { typical }), ...(uncertain === 0 ? {} : { uncertain }) };
-	}
-
-	/** Augments a card view with the lane worker session's cost totals; on failure leaves cost undefined and logs lane_cost_failed. */
-	async #withCost(lane: LaneRow, view: LaneCardView): Promise<LaneCardView> {
-		if (view.cost !== undefined) return view;
-		try {
-			return await laneCost(lane).then((totals) => ({ ...view, cost: { usd: totals.costTotal, calls: totals.calls } }));
-		} catch (error) {
-			this.#deps.log.warn("lane_cost_failed", { lane: lane.name, error: String(error) });
-			return view;
-		}
-	}
-
-	/** Posts a card into the lane's thread; the message id, or `undefined` when the post failed (logged). */
-	async #postCard(lane: LaneRow, view: LaneCardView): Promise<string | undefined> {
-		const route = this.#deps.channels.forThreadRef(lane.threadRef);
-		if (route === undefined) return undefined;
-		try {
-			const withCost = await this.#withCost(lane, view);
-			const card = buildLaneOutcomeCard(lane, this.#dressed(lane, withCost), this.#deps.boardUrl?.());
-			return (await route.port.post(route.target, cardMessage(card, route.port))).messageId;
-		} catch (error) {
-			this.#deps.log.warn("lane_card_post_failed", { lane: lane.name, error: String(error) });
-			return undefined;
-		}
-	}
-
-	/** Redraws a posted card in place (an edit without buttons removes the ones it had). Failures are logged. */
-	async #editCard(lane: LaneRow, cardTs: string, view: LaneCardView): Promise<void> {
-		const route = this.#deps.channels.forThreadRef(lane.threadRef);
-		if (route === undefined) return;
-		try {
-			const withCost = await this.#withCost(lane, view);
-			const card = buildLaneOutcomeCard(lane, this.#dressed(lane, withCost), this.#deps.boardUrl?.());
-			await route.port.edit(
-				{
-					platform: route.port.platform,
-					conversationId: route.target.conversationId,
-					messageId: cardTs,
-					...(route.target.threadId === undefined ? {} : { threadId: route.target.threadId }),
-				},
-				cardMessage({ ...card, buttons: card.buttons ?? [] }, route.port),
-			);
-		} catch (error) {
-			this.#deps.log.warn("lane_card_edit_failed", { lane: lane.name, error: String(error) });
-		}
+		return threadLink(this.#deps, lane);
 	}
 
 	/**
@@ -3037,16 +2955,16 @@ export class LaneManager {
 	 */
 	async #showResult(lane: LaneRow, fresh: boolean): Promise<void> {
 		tellParent(this.#deps, lane);
-		const view: LaneCardView = { kind: "result", ownerUserId: this.#ownerOf(lane) };
+		const view: LaneCardView = { kind: "result", ownerUserId: ownerOf(this.#deps, lane) };
 		const old = lane.meta.land?.cardTs;
-		if (old !== undefined && !fresh) return this.#editCard(lane, old, view);
-		const cardTs = await this.#postCard(lane, view);
+		if (old !== undefined && !fresh) return editCard(this.#deps, lane, old, view);
+		const cardTs = await postCard(this.#deps, lane, view);
 		if (cardTs === undefined) {
-			if (old !== undefined) await this.#editCard(lane, old, view);
+			if (old !== undefined) await editCard(this.#deps, lane, old, view);
 			return;
 		}
 		this.#patchLand(lane.name, { cardTs });
-		if (old !== undefined) await this.#editCard(lane, old, { kind: "superseded" });
+		if (old !== undefined) await editCard(this.#deps, lane, old, { kind: "superseded" });
 	}
 
 	/** A tick's not-done verdict reached while frozen: the claim stays `done-claimed` for the first tick after unfreeze. */
@@ -3074,7 +2992,7 @@ export class LaneManager {
 		else if (!(await this.#send(lane.name, "not-done", buildNotDonePrompt(reasons)))) {
 			// The reasons live only in the ledger event and this steer — post them to the thread when it fails.
 			const warning = `⚠️ not-done 안내를 레인에 보내지 못했습니다 — 완료 주장 실패 사유를 여기에 남깁니다:\n${reasons.map((r) => `- ${r}`).join("\n")}`;
-			await this.#postInThread(row, warning);
+			await postInThread(this.#deps, row, warning);
 			this.#deps.log.warn("lane_notdone_send_failed", { lane: lane.name, reasons: reasons.length });
 		}
 		return {
@@ -3130,7 +3048,7 @@ export class LaneManager {
 				this.#tickPrLand(lane, now);
 				await tickOwnerSilence(this.#deps, lane, now, {
 					send: (text) => this.#send(lane.name, "silence", text),
-					post: (text) => this.#postInThread(lane, text),
+					post: (text) => postInThread(this.#deps, lane, text),
 				});
 				await this.#sync(lane, "tick");
 				await this.#tickLanding(lane);
