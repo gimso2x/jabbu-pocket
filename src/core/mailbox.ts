@@ -1049,19 +1049,19 @@ export class OriginMailbox {
 		return heads.size === 0 ? undefined : heads;
 	}
 
-	/** After a turn: repos it committed in (since `#captureHeadsBefore`) go to `onTurnEnded`; none too if `answered`. */
+	/** After a turn: repos it committed in (since `#captureHeadsBefore`) go to `onTurnEnded`; none too if `answered`. The cursor drops only after the record (or the no-rows decision); a failed capture or record keeps it, and no recorder keeps it too — the same rule as `flushDeadTurnHeads`. */
 	async #recordHeadsAfter(turn: ActiveTurn, answered = false): Promise<void> {
 		const before = turn.headsBefore;
 		const { originKey, log, turnHeads } = this.#deps;
 		const chat = answered && parseChatOrigin(originKey) !== undefined;
 		if (before === undefined && !chat) return;
+		if (turnHeads?.onTurnEnded === undefined) return;
 		try {
-			if (before !== undefined) dropTurnHeads(this.#deps.store, turn.opRef);
-			if (turnHeads?.onTurnEnded === undefined) return;
 			const after = await captureHeads([...(before?.keys() ?? [])], { run: turnHeads.run, log });
 			const rows = before === undefined ? [] : changedHeadRows(before, after, this.#deps.clock.now());
 			if (rows.length > 0 || chat)
 				await turnHeads.onTurnEnded({ originKey, opRef: turn.opRef, threadRef: turn.threadRef, rows, answered });
+			if (before !== undefined) dropTurnHeads(this.#deps.store, turn.opRef);
 		} catch (error) {
 			log.warn("turn_head_failed", { origin: originKey, opRef: turn.opRef, error: String(error) });
 		}
