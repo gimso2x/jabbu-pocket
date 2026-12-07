@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { ChannelAdapter } from "../channel/adapter";
 import { ChannelRegistry } from "../channel/registry";
-import { cutCodePointSafe, errorFields, errorText, escapeMrkdwn, oneLine } from "../channel/text";
+import { errorFields, errorText, escapeMrkdwn, oneLine } from "../channel/text";
 import { loadConfig, primaryOwnerUserId, WEB_OWNER_USER_ID } from "../config";
 import { idleKeepOptions } from "../core/idle-keep";
 import { coldResumeTokens, formatColdResumeNotice, formatLargeLaneSessionNotice } from "../core/mailbox-cold-resume";
@@ -75,6 +75,7 @@ import {
 import { createCouncilService } from "./daemon-council";
 import { deliverySources } from "./daemon-delivery-sources";
 import { answerDialogsFor, cwdFor, floorsSurfaceFor, hostToolsFor, peerTouched } from "./daemon-host-tools";
+import { injectPreview, refuseLongAutoFollowup } from "./daemon-inject";
 import { handleIpc } from "./daemon-ipc";
 import { DaemonMediaSweep } from "./daemon-media-sweep";
 import { DaemonMorningBrief } from "./daemon-morning-brief";
@@ -1171,16 +1172,9 @@ export class Daemon {
 		const channel = ref.conversationId;
 		if (request.thread !== undefined && !/^\d{17,20}$/.test(request.thread))
 			throw new Error(`inject thread is not a message id: ${request.thread}`);
+		refuseLongAutoFollowup(this.#ctx, request);
 		const nonce = randomBytes(6).toString("hex");
-		// The marker carries the text's first line, masked before it is cut (a secret cut short no longer matches its pattern).
-		const firstLine = redact(
-			request.text
-				.split("\n")
-				.find((line) => line.trim() !== "")
-				?.replace(/\s+/g, " ")
-				.trim() ?? "",
-		);
-		const preview = firstLine.length > 120 ? `${cutCodePointSafe(firstLine, 120)}…` : firstLine;
+		const preview = injectPreview(request.text);
 		const { outcome, markerTs } = await ingestOwnerText(
 			this.#ctx,
 			{ channel, threadTs: request.thread, kind: ref.kind, injected: true },

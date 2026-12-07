@@ -81,6 +81,7 @@ export interface ColdCacheInfo {
 }
 
 export const AUTO_FOLLOWUP_PREFIX = "[자동 후속";
+export const AUTO_FOLLOWUP_MAX_CHARS = 1000; // longest `[자동 후속` inject text in UTF-16 units; over it is refused (D18)
 type AutonomousProbe = Pick<InboundRow, "peerUserId" | "platformMessageId" | "injected" | "textRef">;
 /**
  * Work the bot starts by itself, not at the owner's word: a peer bot's message, a monitor or [TASK] origin's row, a lane's

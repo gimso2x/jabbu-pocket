@@ -18,7 +18,8 @@ import { renderDashboardPage, SCRIPT } from "./html";
 import type { MonitorDetail } from "./monitor-detail";
 import { proxyPaneGet } from "./proxy";
 import * as route from "./routes";
-import { type DashboardSnapshot, JOB_NAME } from "./snapshot";
+import type { DashboardSnapshot } from "./snapshot";
+import { JOB_NAME } from "./snapshot-jobs";
 import type { ThreadConversation } from "./thread-conversation";
 import type { TurnTrace } from "./trace";
 

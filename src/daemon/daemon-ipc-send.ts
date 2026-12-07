@@ -21,7 +21,14 @@ export async function sendIpc(
 			return { ok: false, error: "inject needs origin and text strings" };
 		}
 		const asOwner = request.asOwner === true;
-		const sent = await daemon.inject({ origin, asOwner, text, quoted, thread });
+		const sent = await daemon.inject({
+			origin,
+			asOwner,
+			text,
+			quoted,
+			thread,
+			followupId: followupId as number | undefined,
+		});
 		// The owner message is in the ledger, so the follow-up it answers closes (a turn opened now may arm again).
 		await closeFollowupOnIngest(ctx, followupId as number | undefined);
 		return { ok: true, ...sent };
