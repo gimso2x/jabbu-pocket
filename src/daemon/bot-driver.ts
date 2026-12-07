@@ -3,6 +3,7 @@ import type { JabbuConfig } from "../config";
 import type { DriverFactory } from "../core/mailbox";
 import type { MailboxClock } from "../core/types";
 import { realProcessRunner } from "../dispatch/omp";
+import type { RemoteLaneTarget } from "../lanes/remote-lane-target";
 import { isLaneOrigin, isTaskOrigin } from "../lanes/status";
 import type { Logger } from "../log";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
@@ -12,6 +13,7 @@ import { AgyFallbackDriver } from "../omp/agy-fallback-driver";
 import type { OmpDialogAnswerer, OmpSessionDriver } from "../omp/driver";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { RpcOmpDriver } from "../omp/rpc-driver";
+import { createSshRpcSpawn, type SshRpcSpawnInput } from "../omp/ssh-rpc-spawn";
 import { usageLimitsBlock } from "../omp/usage-json";
 import type { HostToolDef } from "../safety/host-tools";
 import { type FloorsSurface, spawnSystemPrompt } from "../safety/prompt";
@@ -44,6 +46,10 @@ export interface BotDriverFactoryDeps {
 	rotationContextFor: (originKey: string) => string | null;
 	botRpcEnv: (ompProfile: string | undefined) => TaskRpcEnv;
 	taskDriver: (originKey: string, sessionDir: string, rpcEnv: TaskRpcEnv) => OmpSessionDriver;
+	/** A lane origin's remote ssh-omp target (`dispatchHosts` + lane meta): its omp child runs over ssh stdio. */
+	remoteLaneTargetFor?: (originKey: string) => RemoteLaneTarget | undefined;
+	/** 테스트 seam: `createSshRpcSpawn`이 띄울 로컬 ssh 프로세스 자리(기본 `spawnProcessGroup`). */
+	remoteLaneSpawnChild?: SshRpcSpawnInput["spawnChild"];
 }
 
 export const isUnattendedOrigin = (origin: string): boolean =>
@@ -77,22 +83,43 @@ export function createBotDriverFactory(deps: BotDriverFactoryDeps): DriverFactor
 			now: deps.clock.now(),
 			log: deps.log,
 		});
-		if (omp) recordSpawnPromptHash(deps.log, sessionDir, systemPrompt);
-		if (config.agent !== "agy")
+		const remote = omp && isLaneOrigin(origin) ? deps.remoteLaneTargetFor?.(origin) : undefined;
+		// A remote lane's session dir is a path on the ssh host: the local spawn-prompt cache would only create it here.
+		if (omp && remote === undefined) recordSpawnPromptHash(deps.log, sessionDir, systemPrompt);
+		if (config.agent !== "agy") {
+			const profile = remote === undefined ? config.ompProfile : (remote.ompProfile ?? config.ompProfile);
 			return new RpcOmpDriver({
 				ompExecutable: config.ompExecutable,
-				cwd: deps.cwdFor(origin),
-				sessionDir,
+				// The ssh child's local cwd (the script `cd`s to the remote worktree); a remote lane has no local worktree.
+				cwd: remote === undefined ? deps.cwdFor(origin) : sessionDir,
+				sessionDir: remote === undefined ? sessionDir : remote.remoteSessionDir,
 				...deps.ompModel,
 				...(config.thinking === undefined ? {} : { thinking: config.thinking }),
-				...withUnattendedEnv(deps.botRpcEnv(config.ompProfile), unattended),
+				...withUnattendedEnv(deps.botRpcEnv(profile), unattended),
 				...(overlayConfig === undefined ? {} : { overlayConfig }),
 				extraArgs: ["--append-system-prompt", systemPrompt],
 				hostTools: deps.hostToolsFor(origin),
 				answerDialog,
 				earlyForegroundReply: () => deps.getConfig().earlyForegroundReply === true,
 				log: deps.log,
+				...(remote === undefined
+					? {}
+					: {
+							remoteHost: true,
+							spawn: createSshRpcSpawn({
+								sshTarget: remote.sshTarget,
+								remoteCwd: remote.remoteCwd,
+								remoteSessionDir: remote.remoteSessionDir,
+								...(remote.overlayDir === undefined ? {} : { overlayDir: remote.overlayDir }),
+								...(remote.ompBin === undefined ? {} : { ompBin: remote.ompBin }),
+								...(profile === undefined ? {} : { ompProfile: profile }),
+								...(remote.systemd === undefined ? {} : { systemd: remote.systemd }),
+								...(deps.remoteLaneSpawnChild === undefined ? {} : { spawnChild: deps.remoteLaneSpawnChild }),
+								log: deps.log,
+							}),
+						}),
 			});
+		}
 		const agy = new AgyOmpDriver({
 			agyExecutable: config.agyExecutable ?? "agy",
 			cwd: deps.cwdFor(origin),

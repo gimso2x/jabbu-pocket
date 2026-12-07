@@ -1,6 +1,9 @@
 import type { DispatchHostConfig } from "../config-dispatch-hosts";
+import { profileExportLines } from "../core/remote-shell";
 import { dispatchEnv, type ProcessRunner, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
 import { redactThenClip } from "../redact";
+
+export { profileExportLines };
 
 export const DEFAULT_HEALTH_TTL_MS = 600_000;
 /** After a failed ssh check the host is not asked again for this long, whatever the TTL. */
@@ -48,10 +51,6 @@ export interface HostHealthOptions {
 
 type HealthEntry = Pick<DispatchHostConfig, "ssh" | "runtime" | "ompBin" | "ompProfile">;
 type ReadOptions = HostHealthOptions & { ttlMs?: number };
-
-/** The `export` lines that make a remote omp run under profile `ompProfile` (none → the host account's own agent dir). */
-export const profileExportLines = (ompProfile: string | undefined): string[] =>
-	ompProfile === undefined ? [] : ["unset PI_CODING_AGENT_DIR", `export OMP_PROFILE=${remoteShellQuote(ompProfile)}`];
 
 /** Single-shot read-only remote script: emits one `TAG value` line each for omp, version, systemd-run, cwd, profile. */
 export function buildHostHealthScript(input: HostHealthInput): string {

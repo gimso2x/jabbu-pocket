@@ -1,3 +1,4 @@
+import { remoteShellQuote } from "../core/remote-shell";
 import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { type AssistantTail, lastAssistantProgram, parseLastAssistantOutput, sessionPathOf } from "../omp/session-tail";
 import { redact, redactThenClip } from "../redact";
@@ -15,6 +16,7 @@ import { CUT_LOW_HALF, type ProcessRunner, type RunProcessResult, realProcessRun
 
 export type { ProcessRunner, RunProcessOptions, RunProcessResult } from "./process-runner";
 export { DEFAULT_STDOUT_CAP, realProcessRunner } from "./process-runner";
+export { remoteShellQuote };
 
 /** `agent list` / `workspace list` stdout cap: a busy host's listing must fit (one entry runs ~300–500 bytes). */
 export const HERDR_LIST_STDOUT_CAP = 1_000_000;
@@ -140,11 +142,6 @@ function withStartDeadline(options: HerdrRunnerOptions, timeoutMs?: number): Her
 	const { timeoutMs: _perCall, signal, ...rest } = options;
 	const deadline = AbortSignal.timeout(timeoutMs ?? START_HERDR_DEADLINE_MS);
 	return { ...rest, signal: signal === undefined ? deadline : AbortSignal.any([signal, deadline]) };
-}
-
-/** POSIX single-quote one argument so the remote login shell (ssh joins argv with spaces) sees it verbatim. */
-export function remoteShellQuote(arg: string): string {
-	return `'${arg.replaceAll("'", "'\\''")}'`;
 }
 
 /** The ssh argv for running `bin args…` on a remote host. Every remote word is quoted; the only exception is a `--cwd` value of exactly `~`, left bare so the remote shell expands it (the `workDir ?? "~"` fallback). */
