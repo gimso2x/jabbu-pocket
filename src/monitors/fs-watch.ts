@@ -90,7 +90,7 @@ interface Entry {
 	/** The throttle of the current window was logged; only a recorded fire clears it, a skip does not. */
 	throttled: boolean;
 	lastSlot?: number | undefined;
-	/** A payload taken from the batch whose claim was a `duplicate`: tried again next tick. */
+	/** A payload taken from the batch whose claim was a `duplicate` or an overlap skip: tried again next tick. */
 	held?: string | undefined;
 }
 
@@ -274,12 +274,19 @@ export class WatchSet {
 		const payload = entry.held;
 		const claim = store.monitors.claimSlot({ monitorId: row.id, slotAt, payload, forceSkipReason: reason });
 		if (claim.status === "duplicate") return; // the payload stays held for the next tick
+		if (claim.status === "skipped_overlap" && reason === undefined) {
+			// An overlap skip is not a fire: the held payload stays for the next tick (like a duplicate) and the
+			// hourly cap is not spent. The payload string itself is retried verbatim, so no raw-path bookkeeping
+			// is needed. A forced skip (frozen/unroutable) still drops the payload below.
+			summary.skippedOverlap += 1;
+			return;
+		}
 		entry.held = undefined;
 		if (claim.status === "disabled" || claim.status === "missing") {
 			this.#drop(row.id, entry);
 			return;
 		}
-		if (reason === undefined) {
+		if (claim.status === "admitted") {
 			entry.fires.push(mono);
 			entry.throttled = false; // only a recorded fire ends a throttle window: a frozen or unroutable skip does not
 		}
