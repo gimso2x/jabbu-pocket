@@ -30,6 +30,9 @@ export const NO_GATE = "게이트 없음";
 const PENDING = "(착지 전";
 const ARCH = "docs/architecture.md";
 const LAYER_HEAD = /^\| 계층 \| import하면 안 되는 계층 \|/;
+const FRAGMENT_HEAD = /^\| 어디 \| 조각\(순서대로\) \| 언제 \| 상한 \| 만드는 곳 \|/;
+const NO_CAP = "상한 없음";
+const FIXED_TEXT = "고정 문구";
 const BUDGET_HEAD = /^\| 지표 \| 기준선 \| 예산 \|/;
 const OWNER_DOC_CAP = /^export const (?:SOUL|OWNER_NOTES|CONTEXT_MAP|PERSONA)_MAX_BYTES = (\d+);/gm;
 const GATE_FILE = /^(?:test|src\/dev|scripts|spec)\/[\w./-]+$/;
@@ -78,7 +81,12 @@ export function checkInvariantGates(
 		const gate = row.at(-1) ?? "";
 		if (id !== `I${i + 1}`)
 			out.push(finding("invariant", line.n, id, `I${i + 1} 차례가 아님(번호는 이어 붙이고 다시 쓰지 않는다)`));
-		if (gate.includes(NO_GATE)) return;
+		if (gate.includes(NO_GATE)) {
+			for (const t of ticked(gate))
+				if (GATE_FILE.test(t) && !exists(t))
+					out.push(finding("invariant", line.n, id, `게이트 칸이 가리키는 파일 \`${t}\`이 없음`));
+			return;
+		}
 		const real = ticked(gate).some(
 			(t) => tla.has(t) || (GATE_FILE.test(t) && exists(t)) || scripts.has(/^bun run ([\w:-]+)/.exec(t)?.[1] ?? ""),
 		);
@@ -192,6 +200,45 @@ export function checkBudgets(arch: SkeletonDoc, measured: Readonly<Record<string
 	return out;
 }
 
+const fragmentRows = (arch: SkeletonDoc): DocLine[] | undefined => tableRows(arch, FRAGMENT_HEAD);
+
+/** 입력 계보 표에서 상한 칸이 `상한 없음`인 행 수. 표가 없으면 0. */
+export const uncappedFragments = (arch: SkeletonDoc): number =>
+	(fragmentRows(arch) ?? []).filter((l) => (cells(l.text)[3] ?? "").includes(NO_CAP)).length;
+
+/**
+ * 입력 계보 표의 상한 칸은 `상한 없음`·`고정 문구`이거나, 그 행 "만드는 곳" 파일 안에 `const <이름>`으로 있는 상수
+ * 이름(백틱)이어야 한다. 다른 파일에만 있는 같은 이름은 인정하지 않는다.
+ */
+export function checkFragmentCaps(arch: SkeletonDoc, readSrc: (rel: string) => string): Finding[] {
+	const rows = fragmentRows(arch);
+	if (rows === undefined)
+		return [finding("fragment", 0, "입력 계보 표", "`| 어디 | 조각(순서대로) | 언제 | 상한 | 만드는 곳 |` 표가 없음")];
+	const out: Finding[] = [];
+	for (const line of rows) {
+		const row = cells(line.text);
+		const cap = row[3] ?? "";
+		if (cap.includes(NO_CAP) || cap.includes(FIXED_TEXT)) continue;
+		const names = ticked(cap);
+		if (names.length === 0) {
+			out.push(
+				finding(
+					"fragment",
+					line.n,
+					row[1] ?? "",
+					`상한 칸에 상수 이름, \`${NO_CAP}\`, \`${FIXED_TEXT}\` 중 하나가 없음`,
+				),
+			);
+			continue;
+		}
+		const files = ticked(row[4] ?? "").filter((t) => /^src\/[\w./-]+\.ts$/.test(t));
+		for (const name of names)
+			if (!files.some((f) => new RegExp(`\\bconst ${name}\\b`).test(readSrc(f))))
+				out.push(finding("fragment", line.n, name, "만드는 곳 파일에 `const` 선언이 없는 상한 상수"));
+	}
+	return out;
+}
+
 /** `src/tasks/protected-paths.ts`의 경로 글롭은 문서에 백틱으로 그대로 나와야 한다. */
 export function checkProtectedZones(arch: SkeletonDoc, source: string): Finding[] {
 	const named = new Set(arch.lines.flatMap((l) => ticked(l.text)));
@@ -251,6 +298,7 @@ export function checkSkeleton(docs: SkeletonDoc[], facts: SkeletonFacts): Findin
 			existsSync(join(facts.root, rel)),
 		),
 		...checkTlaNames(arch, tla),
+		...checkFragmentCaps(arch, (rel) => readText(facts.root, rel)),
 		...checkLayerTable(arch, FORBIDDEN_LAYERS),
 		...checkBudgets(arch, {
 			"cli-commands": facts.commands.size,
@@ -260,6 +308,7 @@ export function checkSkeleton(docs: SkeletonDoc[], facts: SkeletonFacts): Findin
 			"health-gates": facts.gates.length,
 			"runtime-deps": Object.keys(pkg.dependencies ?? {}).length,
 			"ungated-invariants": invariantRows(arch).filter((l) => (cells(l.text).at(-1) ?? "").includes(NO_GATE)).length,
+			"uncapped-fragments": uncappedFragments(arch),
 			"pending-landings": arch.lines.filter((l) => l.text.includes(PENDING)).length,
 			"layer-baseline": layerBaseline.length,
 			"owner-docs-kib": ownerDocCaps.reduce((sum, m) => sum + Number(m[1]), 0) / 1024,

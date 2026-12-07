@@ -5,6 +5,7 @@ import path from "node:path";
 import {
 	checkBudgets,
 	checkCheckSteps,
+	checkFragmentCaps,
 	checkInvariantGates,
 	checkLayerTable,
 	checkProtectedZones,
@@ -48,6 +49,12 @@ describe("불변식 표의 게이트 칸", () => {
 		expect(gates("| I1 | 가 | `a.ts` | `test/a.test.ts` |\n| I3 | 나 | `b.ts` | `test/a.test.ts` |")).toEqual([
 			"invariant I3",
 		]);
+	});
+
+	test("`게이트 없음` 행도 백틱으로 적은 게이트 파일이 없으면 잡고, 참조가 없으면 통과한다", () => {
+		expect(gates("| I1 | 가 | `a.ts` | `test/a.test.ts`. 게이트 없음: 일부 |")).toEqual([]);
+		expect(gates("| I1 | 가 | `a.ts` | `test/none.test.ts`. 게이트 없음: 일부 |")).toEqual(["invariant I1"]);
+		expect(gates("| I1 | 가 | `a.ts` | 게이트 없음(`clock.now()` 같은 글) |")).toEqual([]);
 	});
 
 	test("불변식 행이 하나도 없으면 표가 없다고 알린다", () => {
@@ -149,6 +156,34 @@ describe("보호 구역·check 단계·표면", () => {
 	});
 });
 
+describe("입력 계보 표의 상한 칸", () => {
+	const head = "| 어디 | 조각(순서대로) | 언제 | 상한 | 만드는 곳 |\n| --- | --- | --- | --- | --- |\n";
+	const sources: Record<string, string> = {
+		"src/a.ts": "export const A_MAX = 1;\nconst B_MAX = 2;\n",
+		"src/b.ts": "export const ONLY_IN_B = 3;\n",
+	};
+	const caps = (rows: string) => checkFragmentCaps(arch(`${head}${rows}`), (rel) => sources[rel] ?? "");
+
+	test("만드는 곳 파일에 const가 있는 상수·`상한 없음`·`고정 문구`는 통과한다", () => {
+		expect(
+			caps(
+				[
+					"| 턴 | 가 | x | `A_MAX`·`B_MAX` | `src/a.ts` |",
+					"| 턴 | 나 | x | 상한 없음 | `src/a.ts` |",
+					"| 턴 | 다 | x | 고정 문구 | `src/a.ts` |",
+				].join("\n"),
+			),
+		).toEqual([]);
+	});
+
+	test("없는 상수 이름은 걸리고, 다른 파일에만 있는 같은 이름은 통과시키지 않는다", () => {
+		expect(tokens(caps("| 턴 | 가 | x | `NO_SUCH_MAX` | `src/a.ts` |"))).toEqual(["fragment NO_SUCH_MAX"]);
+		expect(tokens(caps("| 턴 | 가 | x | `ONLY_IN_B` | `src/a.ts` |"))).toEqual(["fragment ONLY_IN_B"]);
+		expect(tokens(caps("| 턴 | 가 | x | 크기 제한 있음 | `src/a.ts` |"))).toEqual(["fragment 가"]);
+		expect(tokens(checkFragmentCaps(arch("# 표 없음"), () => ""))).toEqual(["fragment 입력 계보 표"]);
+	});
+});
+
 describe("checkSkeleton: 디스크 사본", () => {
 	let root = "";
 	const facts = (): SkeletonFacts => ({
@@ -167,6 +202,11 @@ describe("checkSkeleton: 디스크 사본", () => {
 		"",
 		"`src/core/mailbox*.ts` `src/dev/check-loc.ts` `src/dev/prompt-size.ts` `jabbu-pocket status` `!new` `jabbu_dispatch`",
 		"",
+		"| 어디 | 조각(순서대로) | 언제 | 상한 | 만드는 곳 |",
+		"| --- | --- | --- | --- | --- |",
+		"| 턴 | 가 | x | `SOUL_MAX_BYTES` | `src/safety/prompt-files.ts` |",
+		"| 턴 | 나 | x | 상한 없음 | `src/safety/prompt-files.ts` |",
+		"",
 		"| 지표 | 기준선 | 예산 | 재는 법 | 게이트 |",
 		"| --- | --- | --- | --- | --- |",
 		"| `cli-commands` | 1 | 1 | x | y |",
@@ -177,6 +217,7 @@ describe("checkSkeleton: 디스크 사본", () => {
 		"| `runtime-deps` | 1 | 1 | x | y |",
 		"| `ungated-invariants` | 1 | 1 | x | y |",
 		"| `pending-landings` | 1 | 1 | x | y |",
+		"| `uncapped-fragments` | 1 | 1 | x | y |",
 		"| `layer-baseline` | 2 | 2 | x | y |",
 		"| `owner-docs-kib` | 6 | 6 | x | y |",
 		"| `prompt-tokens` | 55 | 60 | x | y |",
@@ -223,6 +264,13 @@ describe("checkSkeleton: 디스크 사본", () => {
 		expect(layerOnly(checkSkeleton([arch(ARCH_OK)], grown))).toEqual(["budget config-root-keys"]);
 		const landed = ARCH_OK.replace(" (착지 전: 지금은 두 길이다.)", "");
 		expect(layerOnly(checkSkeleton([arch(landed)], facts()))).toEqual(["budget pending-landings"]);
+	});
+
+	test("`상한 없음` 조각이 예산보다 많아지면 잡는다", () => {
+		const grown = ARCH_OK.replace("| 턴 | 가 | x | `SOUL_MAX_BYTES` |", "| 턴 | 가 | x | 상한 없음 |");
+		expect(tokens(checkSkeleton([arch(grown)], facts())).filter((t) => t.startsWith("budget "))).toEqual([
+			"budget uncapped-fragments",
+		]);
 	});
 
 	test("check에 prompt-size 상한 단계가 없으면 알린다", () => {

@@ -65,11 +65,20 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 
 오너 글 하나가 모델에 닿을 때 붙는 조각과 그 순서는 고정이다. 새 조각을 넣으려면 이 표에 행과 상한을 같이 넣는다(I26).
 
-| 어디 | 조각(순서대로) | 언제 | 만드는 곳 |
-| --- | --- | --- | --- |
-| 시스템 프롬프트(자식을 띄울 때 한 번) | 정적 바닥글 → 오너 문서(soul·owner·컨텍스트맵·persona) → 동적 바닥글(`## 이 대화`) | 자식마다. 캐시가 살아 있으면 정적 바닥글·오너 문서는 앞서 쓴 본을 그대로 쓴다. 동적 바닥글에는 대화 종류에 따라 달라지는 줄만 들어간다(본문 채널, 레인 채널 없음, 온보딩, 피어). 스레드·시각마다 달라지는 값은 여기에 넣지 않는다(I25) | `src/safety/prompt.ts`(`spawnSystemPrompt`, `FloorsDynamicLine`), `src/safety/floors-text.ts`, `src/safety/prompt-files.ts` |
-| 도구 정의 | 대화 종류에 맞는 호스트 도구 스키마 | 자식 수명 동안 고정 | `src/daemon/daemon-host-tools.ts`(`hostToolsFor`) |
-| 턴 글(새 턴) | `[inject 대상]` 줄(Discord 대화만. 이 대화·스레드로 글을 끼워 넣을 때 쓸 주소) → 피어 안내 → 세션 맥락(새 세션·회전·콜드 재개의 첫 글만) → 플랫폼 스레드 맥락 → 자리·용도 → 회상 블록 → 게시판 새 글 → `[현재 요청]` + 오너 원문(답장 대상·인용·첨부 경로 포함) | 조각마다 조건이 다르다. `[현재 요청]` 표지는 앞에 조각이 하나라도 붙을 때만 넣는다. 끼어든 글(steer)에는 `[inject 대상]` 줄, "앞의 답을 보기 전에 쓴 글" 안내, 스레드 맥락만 붙고 회상·자리·게시판 블록은 붙지 않는다. `/`로 시작하는 글에는 앞에 아무것도 붙이지 않는다(omp가 명령으로 읽어야 한다) | `src/core/mailbox.ts`, `src/safety/inject-target.ts`, `src/core/turn-prompt-guard.ts`, `src/core/recall.ts`, `src/core/mailbox-thread-context.ts`, `src/core/mailbox-purpose.ts` |
+| 어디 | 조각(순서대로) | 언제 | 상한 | 만드는 곳 |
+| --- | --- | --- | --- | --- |
+| 시스템 프롬프트(자식을 띄울 때 한 번) | 정적 바닥글 | 자식마다. 캐시가 살아 있으면 정적 바닥글·오너 문서는 앞서 쓴 본을 그대로 쓴다. 동적 바닥글에는 대화 종류에 따라 달라지는 줄만 들어간다(본문 채널, 레인 채널 없음, 온보딩, 피어). 스레드·시각마다 달라지는 값은 여기에 넣지 않는다(I25) | 고정 문구 | `src/safety/floors-text.ts`, `src/safety/prompt.ts`(`spawnSystemPrompt`) |
+| 시스템 프롬프트(자식을 띄울 때 한 번) | 오너 문서(soul·owner·컨텍스트맵·persona) | 위 행과 같다 | `OWNER_DOCS_MAX_BYTES` | `src/safety/prompt-files.ts` |
+| 시스템 프롬프트(자식을 띄울 때 한 번) | 동적 바닥글(`## 이 대화`) | 위 행과 같다 | 상한 없음 | `src/safety/prompt.ts`(`FloorsDynamicLine`) |
+| 도구 정의 | 대화 종류에 맞는 호스트 도구 스키마 | 자식 수명 동안 고정 | 상한 없음 | `src/daemon/daemon-host-tools.ts`(`hostToolsFor`) |
+| 턴 글(새 턴) | `[inject 대상]` 줄(Discord 대화만. 이 대화·스레드로 글을 끼워 넣을 때 쓸 주소) | 조각마다 조건이 다르다. `[현재 요청]` 표지는 앞에 조각이 하나라도 붙을 때만 넣는다. 끼어든 글(steer)에는 `[inject 대상]` 줄, "앞의 답을 보기 전에 쓴 글" 안내, 스레드 맥락만 붙고 회상·자리·게시판 블록은 붙지 않는다. `/`로 시작하는 글에는 앞에 아무것도 붙이지 않는다(omp가 명령으로 읽어야 한다) | 고정 문구 | `src/safety/inject-target.ts` |
+| 턴 글(새 턴) | 피어 안내 | 피어 봇 글이 들어온 뒤의 첫 턴 | 고정 문구 | `src/safety/prompt.ts`(`peerTouchedTurnNotice`) |
+| 턴 글(새 턴) | 세션 맥락(새 세션·회전·콜드 재개의 첫 글만) | 위 행과 같다 | `ROTATION_BLOCK_MAX_CHARS` | `src/core/mailbox-cold-resume.ts` |
+| 턴 글(새 턴) | 플랫폼 스레드 맥락 | 위 행과 같다 | `MAX_THREAD_ROOT_CHARS`·`MAX_THREAD_ANSWERS` | `src/core/mailbox-thread-context.ts` |
+| 턴 글(새 턴) | 자리·용도 | 위 행과 같다 | `TOPIC_MAX`·`PLACE_NAME_MAX` | `src/core/mailbox-thread-context.ts` |
+| 턴 글(새 턴) | 회상 블록 | 위 행과 같다 | `MAX_BLOCK_BYTES` | `src/core/recall.ts` |
+| 턴 글(새 턴) | 게시판 새 글 | 위 행과 같다 | `BOARD_NOTICE_POSTS`·`BOARD_NOTICE_POST_CHARS` | `src/lanes/board.ts` |
+| 턴 글(새 턴) | `[현재 요청]` + 오너 원문(답장 대상·인용·첨부 경로 포함) | 위 행과 같다 | 상한 없음 | `src/core/mailbox.ts`, `src/core/turn-prompt-guard.ts` |
 
 맥락은 origin 단위로 이어진다. origin 키는 `플랫폼/종류/대화[/t/스레드]`이고(`src/core/origin-key.ts`), origin마다 세션 디렉터리와 epoch가 하나다(`src/core/origin.ts`). 새 세션이 되는 길은 정해져 있다: `!new`, `!resume`, 식은 캐시 위의 큰 대화를 여는 콜드 재개 회전(`coldResumeRotateTokens`), 세션 파일 크기 회전, 모니터 발사(`src/core/mailbox-cold-resume.ts`). 재시작과 모델 전환은 세션을 바꾸지 않는다.
 
@@ -187,10 +196,10 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I20 | 모니터의 한 슬롯(모니터, 예정 시각)은 사건 하나가 된다. 틱이 겹치거나 커서가 되감겨도 두 번 깨우지 않는다 | `src/monitors/ledger.ts`, `src/monitors/scheduler.ts` | `test/monitors.test.ts` |
 | I21 | 상태 파일은 임시 파일에 쓴 뒤 rename으로 바꾸고, 쓰는 길에서 심볼릭 링크를 따라가지 않는다. 손으로 짠 tmp+rename은 새로 넣지 않는다 | `src/atomic-write.ts` | `test/atomic-write.test.ts`, `src/dev/check-patterns.ts` |
 | I22 | 코드를 되돌릴 때 장부가 그 코드보다 새 스키마면, 다시 띄우기 전에 반영 직전 스냅샷으로 장부를 되돌린다. 못 되돌리면 띄우지 않고 복구 명령을 알린다 | `src/ops/apply-rollback-db.ts`, `src/ops/apply.ts`, `src/ops/restore-verify.ts` | `test/apply-rollback-db.test.ts`, `test/schema-version.test.ts` |
-| I23 | 마감·정지 판정(drain, 멈춘 턴, 게이트 평가, 동결 해제 유예)은 단조 시계로 잰다. 벽시계는 달력과 기록에만 쓴다 | `src/core/origin.ts`, `src/daemon/daemon-sweeps.ts`, `src/ops/gates.ts` | `test/gate-sweep-clock-jump.test.ts`, `test/heartbeat-clock.test.ts`. 새 코드가 벽시계로 마감을 재는 것을 막는 검사는 게이트 없음 |
+| I23 | 마감·정지 판정(drain, 멈춘 턴, 게이트 평가, 동결 해제 유예)은 단조 시계로 잰다. 벽시계는 달력과 기록에만 쓴다 | `src/core/origin.ts`, `src/daemon/daemon-sweeps.ts`, `src/ops/gates.ts` | `test/gate-sweep-clock-jump.test.ts`, `test/heartbeat-clock.test.ts`, 검사 `src/dev/check-patterns.ts`(`wallclock-deadline`, 시험 `test/check-patterns.test.ts`)가 위 세 파일과 단조 시계 파일 목록(`MONOTONIC_FILES`)의 `Date.now()`·`new Date()`를 막는다. 게이트 없음: 목록 밖 파일과 시계를 감싼 함수 |
 | I24 | 자식을 끝낼 때는 프로세스 그룹과, 미리 적어 둔 그룹 밖 자손까지 끝낸다. 시작 시각이 같은 pid에만 신호를 보낸다 | `src/core/terminate-tree.ts` | `test/terminate-tree.test.ts` |
 | I25 | 시스템 프롬프트에서 대화 종류에 따라 바뀌는 글은 맨 끝의 동적 블록에만 둔다. 그 앞(정적 바닥글·오너 문서)은 같은 설치본의 같은 종류 대화에서 바이트까지 같다. 스레드·메시지마다 달라지는 값은 시스템 프롬프트가 아니라 턴 글에 싣는다 | `src/safety/prompt.ts`(`spawnSystemPrompt`, `FloorsDynamicLine`), `src/safety/inject-target.ts` | `test/spawn-prompt.test.ts`(동적 블록이 맨 끝에 온다, 동적 줄만 바뀌면 앞부분이 그대로다, 한 채널의 두 스레드는 글 전체가 바이트까지 같다) |
-| I26 | 프롬프트에 붙는 조각은 §1.3 표에 있고 크기 상한이 있다. 같은 지시를 바닥글과 도구 설명에 따로 적지 않는다(기준 문장은 한 곳) | `src/core/recall.ts`, `src/core/mailbox-thread-context.ts`, `src/safety/prompt-files.ts`, `src/safety/floors-text.ts` | 바닥글 총량은 `src/dev/prompt-size.ts`, 회상 상한은 `test/recall.test.ts`. 조각별 상한 유무와 중복 지시는 게이트 없음 |
+| I26 | 프롬프트에 붙는 조각은 §1.3 표에 있고 상한 상수가 있거나 `상한 없음`으로 적혀 있다. 같은 지시를 바닥글과 도구 설명에 따로 적지 않는다(기준 문장은 한 곳) | `src/core/recall.ts`, `src/core/mailbox-thread-context.ts`, `src/safety/prompt-files.ts`, `src/safety/floors-text.ts` | 바닥글 총량은 `src/dev/prompt-size.ts`, 회상 상한은 `test/recall.test.ts`, 표의 상한 상수가 만드는 곳 파일에 있는지와 `상한 없음` 칸 수는 `src/dev/check-doc-drift-skeleton.ts`(`test/check-doc-drift-skeleton.test.ts`). 게이트 없음: 같은 지시의 중복, 표에 없는 새 조각 |
 | I27 | 모델 없이 끝낼 수 있는 일은 코드가 끝낸다(채팅 명령, `작업:` 시작, 글자 그대로 올리는 모니터, 아침 브리핑, `[TASK]` 스윕 판정, 게이트 알림, 반영(`apply`) 결과 알림). 이런 길에 모델 턴을 새로 끼우지 않는다. 반영이 실패했을 때는 결과 줄을 코드가 올린 뒤 원인을 읽는 턴을 따로 연다 | `src/ops/apply.ts`, `src/ops/apply-report.ts`, `src/core/mailbox-commands.ts`, `src/daemon/daemon-sink.ts`, `src/monitors/scheduler.ts`, `src/brief/collect.ts`, `src/tasks/sweeper.ts` | 게이트 없음(리뷰). 반영 결과 알림만 `test/apply.test.ts` |
 | I28 | 같은 사유로 오너에게 두 번 묻지 않는다. 코드가 띄우는 같은 대상·같은 사유의 승인 카드는, 오너가 그 일에 다시 들어오기 전에는 한 번만 띄운다. 오너가 답하지 않아 만료되면 그 일은 멈추고 오너의 말을 기다리며, 같은 카드를 다시 띄우지 않는다. 예외는 둘이다. 오너가 멈춘 일을 다시 돌린 뒤(`계속`)에는 같은 사유여도 한 번 더 물을 수 있다(오너가 사이에 판단했다). 재시작으로 끊긴 카드를 다시 띄우는 것은 두 번째 물음으로 치지 않는다. 재실행 검사 확인 불가 카드는 커밋마다 한 번이다(커밋이 바뀌면 다른 대상으로 본다). 모델이 스스로 부르는 승인 요청은 같은 물음인지 코드가 가릴 수 없어 이 규칙 밖이다(리뷰) | `src/safety/approval.ts`, `src/lanes/manager.ts`, `src/lanes/integrity-approval.ts` | `test/lane-integrity-approval.test.ts`, `test/lane-pause.test.ts` |
 | I29 | 한 스레드의 답은 만든 순서대로 나간다. 앞선 답이 다시 보내기를 기다리는 동안 뒤의 답은 앞지르지 않는다 | `src/channel/pump.ts`(`hasEarlierPending`), `src/store/delivery-claim.ts` | `test/delivery-pump.test.ts`, `test/discord-delivery.test.ts` |
@@ -302,6 +311,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | 설치: 꼭 있어야 하는 설정 키 | 6 | 6 | `jabbu-pocket init`이 쓰는 키 | 없음(리뷰) |
 | **뼈대** | | | | |
 | 게이트 없는 불변식 (`ungated-invariants`) | 4 | 4 | §3에서 "게이트 없음"이 붙은 행 수 | `bun run check` |
+| 상한 없는 프롬프트 조각 (`uncapped-fragments`) | 3 | 3 | §1.3 표에서 상한 칸이 `상한 없음`인 행 수(오너 본문, 동적 바닥글, 도구 스키마) | `bun run check` |
 | 정했지만 코드가 아직 따르지 않는 규칙 (`pending-landings`) | 0 | 0 | 이 문서에서 착지 전 표시가 붙은 줄 수 | `bun run check` |
 | 계층 역참조 기준선 (`layer-baseline`) | 39 | 39 | `src/dev/layer-baseline.json`의 항목 수. 내려가기만 한다 | `bun run check`, `src/dev/check-layers.ts` |
 
@@ -396,7 +406,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | 새 종류의 확장을 넣는다(§5 표에 없는 자리) | §5 | 아니요(리뷰) |
 | CLI 명령·채팅 명령·호스트 도구·설정 키·건강 게이트·런타임 의존 패키지를 더하거나 뺀다 | §8 예산, 사용 설명서 | 예 |
 | 착지 전 표시가 붙은 규칙을 코드가 따르게 한다 | 그 줄의 표시, §8 `pending-landings`, §7의 해당 부채 | 예(개수) |
-| 프롬프트에 붙는 조각을 더하거나 상한을 바꾼다 | §1.3, §8 | 총량만 |
+| 프롬프트에 붙는 조각을 더하거나 상한을 바꾼다 | §1.3, §8 | 총량과 상한 상수 유무 |
 | `bun run check`에 단계를 더하거나 뺀다 | §12 | 예 |
 | 신뢰 경계를 넘는 새 길을 연다(새 소켓·포트·원격·도구) | §1.2, §4 | 아니요(리뷰) |
 | §10의 "하지 않는 것"에 닿는 기능 | §10을 고치는 PR이 먼저 | 아니요(리뷰) |
