@@ -6,13 +6,23 @@ import type { GitRunner } from "./verify";
 /** A lane's repository, worktree and branch — the three paths a lane-tree operation needs. */
 export type LaneTree = { repo: string; worktree: string; branch: string };
 
+/** Whether the lane's worktree directory and branch ref still exist (each checked once). */
+export async function laneTreeState(
+	git: GitRunner,
+	{ repo, worktree, branch }: LaneTree,
+): Promise<{ worktree: boolean; branch: boolean }> {
+	return {
+		worktree: existsSync(worktree),
+		branch: (await git(["-C", repo, "rev-parse", "--verify", "-q", `refs/heads/${branch}`])).code === 0,
+	};
+}
+
 /** What is still on disk of a lane: its worktree and its branch, each named for a cleanup message. */
-export async function laneTreeLeft(git: GitRunner, { repo, worktree, branch }: LaneTree): Promise<string[]> {
+export async function laneTreeLeft(git: GitRunner, tree: LaneTree): Promise<string[]> {
 	const left: string[] = [];
-	if (existsSync(worktree)) left.push(`worktree ${worktree}`);
-	if ((await git(["-C", repo, "rev-parse", "--verify", "-q", `refs/heads/${branch}`])).code === 0) {
-		left.push(`브랜치 ${branch}`);
-	}
+	const state = await laneTreeState(git, tree);
+	if (state.worktree) left.push(`worktree ${tree.worktree}`);
+	if (state.branch) left.push(`브랜치 ${tree.branch}`);
 	return left;
 }
 

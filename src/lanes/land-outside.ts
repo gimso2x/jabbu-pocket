@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { CLAIM_SHA, type ExternalLandInput, externallyLanded, pushedOutside, statusOf } from "./land";
 import type { GitResult, GitRunner } from "./verify";
 
@@ -77,8 +78,11 @@ export async function landedOutside(
 	const [sha, head] = [claimed.stdout.trim(), tip.stdout.trim()];
 	if ((await run(["merge-base", "--is-ancestor", sha, head], [0, 1])).code !== 0) return undefined;
 	if (!(await squashedIn(run, `refs/heads/${input.baseBranch}`, head))) return undefined;
-	const status = await statusOf(git, input.worktree);
-	if ("failed" in status) throw new Error(status.failed);
-	if (status.dirty.length > 0) return undefined;
+	// A worktree removed by hand has no status to read: like `externallyLanded`, the dirty check is skipped.
+	if (existsSync(input.worktree)) {
+		const status = await statusOf(git, input.worktree);
+		if ("failed" in status) throw new Error(status.failed);
+		if (status.dirty.length > 0) return undefined;
+	}
 	return { sha, pushed: await squashedIn(run, `refs/remotes/origin/${input.baseBranch}`, head) };
 }
