@@ -533,6 +533,20 @@ describe("AgyFallbackDriver through a real Mailbox", () => {
 			expect(failures).toEqual([]);
 		});
 	});
+
+	describe("compactSide (r56 C-F5)", () => {
+		test("reports the live side: agy, fallback while accounts are blocked, agy again", async () => {
+			await turn("first question");
+			expect(wrapper.compactSide()).toBe("agy");
+			agy.blocked = true;
+			await turn("second question");
+			expect(fallbacks).toHaveLength(1);
+			expect(wrapper.compactSide()).toBe("fallback");
+			agy.blocked = false;
+			await turn("third question");
+			expect(wrapper.compactSide()).toBe("agy");
+		});
+	});
 });
 
 test("createBotDriverFactory wraps a conversation's agy driver only when agyAccounts.fallbackModel is set", () => {
