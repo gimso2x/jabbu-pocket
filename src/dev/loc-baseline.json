@@ -89,7 +89,7 @@
 	"src/dashboard/server.ts": 496,
 	"src/dashboard/session-model.ts": 146,
 	"src/dashboard/snapshot-assembly.ts": 92,
-	"src/dashboard/snapshot.ts": 951,
+	"src/dashboard/snapshot.ts": 698,
 	"src/dashboard/style.ts": 751,
 	"src/dashboard/text.ts": 194,
 	"src/dashboard/thread-conversation.ts": 233,
