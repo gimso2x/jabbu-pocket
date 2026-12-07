@@ -337,13 +337,19 @@ export function sshOmpRuntime<Row extends SshOmpRow = TaskRow>(optionsOf: (row: 
 			const script = [
 				`DIR="${dirExpr}"`,
 				'rm -f "$DIR/pending/"*.txt',
-				`systemctl --user stop "${unit}" 2>/dev/null || true`,
+				// A synchronous stop waits up to systemd's stop timeout and outruns the caller's 20 s budget, so the
+				// ssh call's own timeout would be reported as the close's outcome. Stop detached and let the
+				// state re-read below decide instead (same shape as interrupt()).
+				`systemctl --user stop --no-block "${unit}" 2>/dev/null || true`,
+				`for _ in $(seq 1 25); do systemctl --user is-active -q "${unit}" || break; sleep 0.2; done`,
 				`systemctl --user reset-failed "${unit}" 2>/dev/null || true`,
+				`systemctl --user show "${unit}" -p ActiveState --value 2>/dev/null || echo inactive`,
 			].join("\n");
 			const res = await runRemoteBash(opts, script);
-			return res.code === 0 && !res.timedOut
-				? { ok: true }
-				: { ok: false, error: `ssh-omp close failed: ${sshFailure(res)}` };
+			if (res.code !== 0 || res.timedOut) return { ok: false, error: `ssh-omp close failed: ${sshFailure(res)}` };
+			const state = res.stdout.trim().split("\n").at(-1) ?? "inactive";
+			const active = state === "active" || state === "activating" || state === "reloading";
+			return active ? { ok: false, error: `ssh-omp close failed: still ${state}` } : { ok: true };
 		},
 	};
 }
