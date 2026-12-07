@@ -188,6 +188,19 @@ describe("runDaemon exit record (real daemon process)", () => {
 		await daemon.waitLog(/event=daemon_exit code=0/);
 	}, 30_000);
 
+	test("an agy daemon boots without omp (r55 operator F3)", async () => {
+		const config = JSON.parse(readFileSync(join(home.dir, "config.json"), "utf8")) as Record<string, unknown>;
+		writeFileSync(
+			join(home.dir, "config.json"),
+			JSON.stringify({ ...config, agent: "agy", ompExecutable: join(home.dir, "no-such-omp") }),
+		);
+		const daemon = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"));
+		await daemon.waitLog(/event=daemon_ready/);
+		expect(logFile()).not.toContain("omp_executable_missing");
+		daemon.signal("SIGTERM");
+		expect(await daemon.exited).toBe(0);
+	}, 30_000);
+
 	test("a second SIGTERM while the stop stalls force-exits 1 with stop_forced (no daemon_stop)", async () => {
 		const daemon = spawnDaemon(home.dir, join(home.dir, "transport.jsonl"), { JABBU_TEST_STOP_STALL_MS: "5000" });
 		await daemon.waitLog(/event=daemon_ready/);
