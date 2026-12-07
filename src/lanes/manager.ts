@@ -94,6 +94,7 @@ import { PrLandHost } from "./manager-pr-land";
 import { PrWatchRunner } from "./manager-pr-watch";
 import { detachSummary, discardText, failedChecksOf, pauseButton, slugify, splitModelThinking } from "./manager-text";
 import {
+	archiveForumPost,
 	archiveThreadOf,
 	editCard,
 	ownerOf,
@@ -331,9 +332,8 @@ export class LaneManager {
 			.then((outcome) => {
 				if (!fromTick || outcome.text !== DEFERRED_REPLY || claimedAt === undefined) return;
 				const lane = store.getLane(name);
-				if (lane?.status === "done-claimed" && lane.meta.claim?.claimedAt === claimedAt) {
+				if (lane?.status === "done-claimed" && lane.meta.claim?.claimedAt === claimedAt)
 					this.#nextSettleAt.set(name, { claimedAt, at: clock.now() + CLAIM_GRACE_MS });
-				}
 			})
 			.catch((error: unknown) => log.error("lane_tick_failed", { lane: name, ...errorFields(error) }))
 			.finally(() => this.#settlesInBackground.delete(run));
@@ -909,9 +909,8 @@ export class LaneManager {
 		const lane = store.getLane(name);
 		if (lane === undefined) return { ok: false, error: `no lane named ${name}` };
 		if (lane.status === "closed") return { ok: false, error: `lane ${name} is closed; nothing runs to hand over` };
-		if (lane.meta.attach !== undefined || this.#attaching.has(name)) {
+		if (lane.meta.attach !== undefined || this.#attaching.has(name))
 			return { ok: false, error: `lane ${name} is already attached (pid ${lane.meta.attach?.pid ?? "?"})` };
-		}
 		// Marked before the first await: a second attach arriving meanwhile is refused by the check above.
 		this.#attaching.add(name);
 		try {
@@ -1541,9 +1540,8 @@ export class LaneManager {
 			if (current?.status !== "not-done") return { text: `닫을 상태가 아닙니다 (${current?.status ?? "레인 없음"}).` };
 			if (current.meta.checks?.head !== sha || failedChecksOf(current).length === 0)
 				return { text: "그사이 검사 상태가 바뀌어 닫지 않았습니다." };
-			if (this.#deps.laneBusy?.(current.originKey) === true) {
+			if (this.#deps.laneBusy?.(current.originKey) === true)
 				return { text: '레인이 아직 작업 중입니다. 끝난 뒤 다시 "닫아"라고 해 주세요.' };
-			}
 		} else {
 			const superseded = this.#claimSuperseded(lane);
 			if (superseded !== undefined) return superseded;
@@ -1975,12 +1973,10 @@ export class LaneManager {
 		const { store } = this.#deps;
 		const lane = store.getLane(name);
 		const land = lane?.meta.land;
-		if (lane?.meta.externalPr !== undefined) {
+		if (lane?.meta.externalPr !== undefined)
 			return { handled: false, text: "외부 PR 레인은 base에 머지하지 않습니다 — PR 게시를 쓰세요." };
-		}
-		if (lane?.status !== "closed" || land === undefined || (land.state !== "pending" && land.state !== "blocked")) {
+		if (lane?.status !== "closed" || land === undefined || (land.state !== "pending" && land.state !== "blocked"))
 			return { handled: false, text: `머지할 상태가 아닙니다 (${land?.state ?? lane?.status ?? "레인 없음"}).` };
-		}
 		if (this.#landing.has(name)) return { handled: false, text: "이미 머지가 진행 중입니다." };
 		this.#landing.add(name);
 		try {
@@ -2161,6 +2157,7 @@ export class LaneManager {
 		this.#dropReviewFiles(row);
 		await this.#showResult(await this.#sync(row, "transition"), false);
 		await this.#recordFollowups(row);
+		await archiveForumPost(this.#deps, row);
 		return `✅ 머지했습니다: ${baseBranch} ← ${sha.slice(0, 12)} · ${result.pushed === undefined ? "push 없음(origin 원격 없음)" : `push ${result.pushed}`} · ${cleanup === undefined ? "worktree 정리" : `⚠️ ${cleanup}`}`;
 	}
 
@@ -2330,6 +2327,7 @@ export class LaneManager {
 			log.info("lane_discarded", { lane: name });
 			this.#dropReviewFiles(row);
 			await this.#showResult(await this.#sync(row, "transition"), false);
+			await archiveForumPost(this.#deps, row);
 			return { handled: true, text: discardText(branch, lane.meta.sha, lane.meta.pr?.url) };
 		} finally {
 			this.#landing.delete(name);
@@ -3204,6 +3202,7 @@ export class LaneManager {
 		// As on every landing path: refresh the Outcome card (no stale 머지 대기 buttons) and record leftovers.
 		if (row !== undefined) await this.#showResult(await this.#sync(row, "transition"), false);
 		if (row !== undefined) await this.#recordFollowups(row);
+		if (row !== undefined) await archiveForumPost(this.#deps, row);
 	}
 
 	/**
@@ -3242,6 +3241,7 @@ export class LaneManager {
 		log.info("lane_pushed_outside", { lane: name, sha, pushed: `origin/${baseBranch}` });
 		await this.#deps.wikiNotes?.laneLanded(row);
 		await this.#showResult(await this.#sync(row, "transition"), false);
+		await archiveForumPost(this.#deps, row);
 	}
 
 	#requireLane(originKey: string): LaneRow {
