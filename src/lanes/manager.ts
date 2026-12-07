@@ -2114,8 +2114,8 @@ export class LaneManager {
 		}
 		if (result.state === "blocked") {
 			this.#deps.wikiNotes?.laneDropDraft(lane);
-			// The same claim sha blocking again is the same block: history and the warn log stay at one per sha.
-			const first = this.#landProbes.firstLandBlocked(name, sha);
+			// The same claim sha blocking for the same cause is the same block: history and the warn log stay at one per sha and cause (the attempt/error count in the reason is not a new block).
+			const first = this.#landProbes.firstLandBlocked(name, sha, result.reason);
 			const row = this.#patchLand(
 				name,
 				{ state: "blocked", reason: result.reason, requestedBy: undefined, errors: undefined },

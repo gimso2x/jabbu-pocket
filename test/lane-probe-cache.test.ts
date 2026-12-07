@@ -59,6 +59,38 @@ describe("LandProbeCache (r55 opt F1)", () => {
 	});
 });
 
+describe("LandProbeCache.firstLandBlocked (r59 F6)", () => {
+	test("the same sha blocking for the same reason tells once; a changed reason tells again", () => {
+		const cache = new LandProbeCache();
+		expect(cache.firstLandBlocked("L-1", "sha1", "check failed")).toBe(true);
+		expect(cache.firstLandBlocked("L-1", "sha1", "check failed")).toBe(false);
+		expect(cache.firstLandBlocked("L-1", "sha1", "merge conflict")).toBe(true);
+		expect(cache.firstLandBlocked("L-1", "sha1", "merge conflict")).toBe(false);
+		expect(cache.firstLandBlocked("L-1", "sha2", "check failed")).toBe(true);
+		expect(cache.firstLandBlocked("L-2", "sha1", "check failed")).toBe(true);
+	});
+
+	test("a re-request of the same block is the same block: only the attempt/error count in the reason changed", () => {
+		const cache = new LandProbeCache();
+		const notFf2 =
+			"main(132bd2babe66)가 레인 커밋보다 앞서 있어 ff 불가 — 2번째라 레인에 다시 맡기지 않았습니다. 직접 rebase하거나 `!reopen`·`폐기`로 정해 주세요.";
+		const notFf3 = notFf2.replace("2번째", "3번째");
+		expect(cache.firstLandBlocked("L-1", "sha1", notFf2)).toBe(true);
+		expect(cache.firstLandBlocked("L-1", "sha1", notFf3)).toBe(false);
+		expect(cache.firstLandBlocked("L-1", "sha1", "머지를 3번 끝내지 못함: boom")).toBe(true);
+		expect(cache.firstLandBlocked("L-1", "sha1", "머지를 4번 끝내지 못함: boom")).toBe(false);
+		expect(cache.firstLandBlocked("L-1", "sha1", "머지를 4번 끝내지 못함: other")).toBe(true);
+	});
+
+	test("the told set is pruned past 1000 entries, like the probe keys", () => {
+		const cache = new LandProbeCache();
+		for (let i = 0; i < 1001; i++) expect(cache.firstLandBlocked("L-1", `sha${i}`, "r")).toBe(true);
+		// The 1002nd distinct triple clears the set first: the first triple is told again.
+		expect(cache.firstLandBlocked("L-1", "sha1001", "r")).toBe(true);
+		expect(cache.firstLandBlocked("L-1", "sha0", "r")).toBe(true);
+	});
+});
+
 describe("claimCoveredByTip (r55 opt F1)", () => {
 	/** `git diff --name-only` answers per `to` ref, with every call recorded. */
 	function diffGit(byTo: Record<string, string>): {
