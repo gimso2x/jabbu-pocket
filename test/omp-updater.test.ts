@@ -150,6 +150,25 @@ describe("runOmpUpdate apply", () => {
 		chmodSync(bin, 0o700);
 	});
 
+	test("a rollback to a deleted snapshot target reports failure and keeps the snapshot", async () => {
+		const f = fake();
+		const deps = updaterDeps(f);
+		// The old binary vanishes while the trial runs: the link is restored but points at nothing.
+		deps.trial = async () => {
+			rmSync(v1);
+			return { ok: false, detail: "rpc: no answer within 120s" };
+		};
+		const outcome = await runOmpUpdate(deps, { mode: "apply", target: v2 });
+		expect(outcome.ok).toBe(false);
+		expect(outcome.trial?.ok).toBe(false);
+		expect(outcome.rollback?.ok).toBe(false);
+		expect(outcome.rollback?.detail).toContain(`restored link to ${v1} but --version failed`);
+		expect(outcome.error).toContain("ROLLBACK FAILED");
+		// The link points at the deleted target (dangling) and the snapshot survives for a manual retry.
+		expect(readlinkSync(link)).toBe(v1);
+		expect(existsSync(state())).toBe(true);
+	});
+
 	test("a failing link swap keeps the snapshot and the old target", async () => {
 		const f = fake();
 		chmodSync(bin, 0o555);
@@ -161,6 +180,20 @@ describe("runOmpUpdate apply", () => {
 		chmodSync(bin, 0o700);
 	});
 
+	test("a dangling current install still updates to a good candidate", async () => {
+		const f = fake();
+		rmSync(v1);
+		const outcome = await runOmpUpdate(updaterDeps(f), { mode: "apply", target: v2 });
+		expect(outcome.ok).toBe(true);
+		expect(readlinkSync(link)).toBe(v2);
+		expect(readOmpUpdateSnapshot(home)).toEqual({
+			stamp: 1_000,
+			executable: link,
+			target: v1,
+			version: "unknown",
+		});
+	});
+
 	test("a link already at the candidate skips the swap and the snapshot, and still trials", async () => {
 		const f = fake();
 		const outcome = await runOmpUpdate(updaterDeps(f), { mode: "apply", target: v1 });
@@ -168,6 +201,32 @@ describe("runOmpUpdate apply", () => {
 		expect(outcome.steps).toEqual(["swap skipped: already at the candidate", `trial ${link}: ok`]);
 		expect(existsSync(state())).toBe(false);
 		expect(readlinkSync(link)).toBe(v1);
+	});
+
+	test("a candidate that is a symlink to the current target is already there", async () => {
+		const f = fake();
+		const alias = join(bin, "v1-alias");
+		symlinkSync(v1, alias);
+		const outcome = await runOmpUpdate(updaterDeps(f), { mode: "apply", target: alias });
+		expect(outcome.ok).toBe(true);
+		expect(outcome.steps).toEqual(["swap skipped: already at the candidate", `trial ${link}: ok`]);
+		expect(existsSync(state())).toBe(false);
+	});
+
+	test("preflight refuses a candidate that is the install point itself", async () => {
+		const f = fake();
+		const self = await runOmpUpdate(updaterDeps(f), { mode: "apply", target: link });
+		expect(self.ok).toBe(false);
+		expect(self.error).toContain("the candidate is the install point itself");
+		expect(readlinkSync(link)).toBe(v1);
+		// The same through a symlink that points at the install point.
+		const alias = join(bin, "omp-alias");
+		symlinkSync(link, alias);
+		const viaAlias = await runOmpUpdate(updaterDeps(f), { mode: "apply", target: alias });
+		expect(viaAlias.ok).toBe(false);
+		expect(viaAlias.error).toContain("the candidate is the install point itself");
+		expect(readlinkSync(link)).toBe(v1);
+		expect(existsSync(state())).toBe(false);
 	});
 
 	test("preflight refuses a plain-file install point and a missing candidate", async () => {
@@ -229,6 +288,19 @@ describe("runOmpUpdate rollback", () => {
 		expect(readlinkSync(link)).toBe(v1);
 		expect(existsSync(state())).toBe(false);
 		expect(outcome.steps.join("\n")).toContain("snapshot removed");
+	});
+
+	test("manual rollback to a deleted target reports failure and keeps the snapshot", async () => {
+		const f = fake();
+		await runOmpUpdate(updaterDeps(f), { mode: "apply", target: v2 });
+		expect(readlinkSync(link)).toBe(v2);
+		rmSync(v1);
+		const outcome = await runOmpUpdate(updaterDeps(f), { mode: "rollback" });
+		expect(outcome.ok).toBe(false);
+		expect(outcome.error).toContain("rollback failed");
+		expect(outcome.error).toContain("--version failed");
+		expect(existsSync(state())).toBe(true);
+		expect(readlinkSync(link)).toBe(v1);
 	});
 
 	test("refuses clearly with no snapshot, and with an unparsable one", async () => {

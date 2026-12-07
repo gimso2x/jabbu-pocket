@@ -1,6 +1,15 @@
 // UP-08: 안전한 omp 업데이터 — 스냅샷 → 심볼릭 링크 원자 교체 → trial 검증 → 실패 시 자동 원복.
 import { randomUUID } from "node:crypto";
-import { lstatSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync } from "node:fs";
+import {
+	lstatSync,
+	readFileSync,
+	readlinkSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+} from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 
@@ -97,12 +106,28 @@ const exeInfo = async (deps: OmpUpdaterDeps, path: string): Promise<OmpExeInfo> 
 	const st = lstatSync(path, { throwIfNoEntry: false });
 	if (st === undefined) throw new Error(`${path}: not found`);
 	const symlink = st.isSymbolicLink();
+	// The version is display-only: the snapshot needs the link target (readlink), not the version, so a broken
+	// install (dangling target) still updates instead of refusing at preflight.
+	const version = await deps.versionOf(path).catch(() => "unknown");
 	return {
 		path,
 		symlink,
 		...(symlink ? { target: readlinkSync(path) } : {}),
-		version: await deps.versionOf(path),
+		version,
 	};
+};
+
+/** Whether following `path`'s symlinks passes through `target` (a candidate naming the install point itself). */
+const passesThrough = (path: string, target: string): boolean => {
+	let next = resolve(path);
+	const resolvedTarget = resolve(target);
+	for (let hop = 0; hop < 10; hop += 1) {
+		if (next === resolvedTarget) return true;
+		const st = lstatSync(next, { throwIfNoEntry: false });
+		if (st === undefined || !st.isSymbolicLink()) return false;
+		next = resolve(dirname(next), readlinkSync(next));
+	}
+	return false;
 };
 
 /** A candidate must be an existing executable file (a symlink to one is fine — `stat` follows). */
@@ -125,9 +150,20 @@ const preflight = async (
 	if (chosen === null || chosen === undefined)
 		throw new Error("no --target and no omp on PATH; name the candidate with --target <abs>");
 	const candidate = await candidateInfo(deps, chosen);
-	// `already`: the install link already re-points at the candidate (no-op update).
-	const already =
-		current.target !== undefined && resolve(dirname(current.path), current.target) === resolve(candidate.path);
+	// A candidate that IS the install point (or a symlink to it) would re-point the link at itself: a
+	// self-referential, dangling link. Reject it here instead of reporting a mysterious trial failure.
+	if (passesThrough(candidate.path, current.path))
+		throw new Error(
+			`${candidate.path}: the candidate is the install point itself (or a symlink to it); name the real omp binary`,
+		);
+	// `already`: the install link already re-points at the candidate (no-op update). Compared by realpath so a
+	// candidate that is a symlink to the current target counts too; a dangling install can never be `already`.
+	let already = false;
+	try {
+		already = realpathSync(candidate.path) === realpathSync(current.path);
+	} catch {
+		already = false;
+	}
 	return { current, candidate, already };
 };
 
@@ -181,9 +217,18 @@ const restore = async (
 		deps.out(`omp_update stage=rollback ok=false detail=${detail}`);
 		return { ok: false, detail };
 	}
-	const version = await deps
-		.versionOf(snap.executable)
-		.catch((error) => `unknown (${error instanceof Error ? error.message : String(error)})`);
+	// The version read IS the rollback verification: a target that answers no version is a dangling link, not a
+	// restored install, so its failure is a failed rollback (never a successful one with "unknown" pencilled in).
+	let version: string;
+	try {
+		version = await deps.versionOf(snap.executable);
+	} catch (error) {
+		const detail = error instanceof Error ? error.message : String(error);
+		const failed = `restored link to ${snap.target} but --version failed: ${detail}`;
+		steps.push(`rollback failed: ${failed}`);
+		deps.out(`omp_update stage=rollback ok=false detail=${failed}`);
+		return { ok: false, detail: failed };
+	}
 	steps.push(`rollback to ${snap.target} (version ${version})`);
 	deps.out(`omp_update stage=rollback ok=true target=${snap.target} version=${version}`);
 	return { ok: true, detail: `restored ${snap.target} (version ${version})` };
