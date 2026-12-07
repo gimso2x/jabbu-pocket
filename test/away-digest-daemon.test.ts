@@ -27,6 +27,7 @@ describe("DaemonAway", () => {
 	let home: string;
 	let now: number;
 	let store: Store;
+	let transport: FakeDiscordTransport;
 	let notices: string[];
 	let logs: string[];
 	let postThrows: boolean;
@@ -43,7 +44,7 @@ describe("DaemonAway", () => {
 		const clock = { now: () => now };
 		store = new Store({ path: join(home, "jabbu.db"), clock, timezone: "Asia/Seoul", redact });
 		store.ensureOrigin(ORIGIN, join(home, "s"));
-		const transport = new FakeDiscordTransport();
+		transport = new FakeDiscordTransport();
 		transport.history.set(ROOM, [
 			{
 				id: String(BigInt(snowflakeAt(T0 + 5 * HOUR)) + 1n),
@@ -126,6 +127,26 @@ describe("DaemonAway", () => {
 		now += 1000;
 		await owner();
 		expect(notices).toHaveLength(1);
+	});
+
+	test("the return message itself is not counted when the owner returns in a watched room", async () => {
+		await owner();
+		now += 4 * HOUR;
+		const triggerId = String(BigInt(snowflakeAt(now)) + 1n);
+		transport.history.set(ROOM, [
+			{ id: triggerId, channel_id: ROOM, author: { id: OWNER }, content: "back", type: 0 },
+			{
+				id: String(BigInt(snowflakeAt(T0 + 5 * HOUR)) + 1n),
+				channel_id: ROOM,
+				author: { id: OTHER },
+				content: "hello there",
+				type: 0,
+			},
+		]);
+		away.noteOwner(row("back", { id: triggerId }));
+		await away.idle();
+		expect(notices).toHaveLength(1);
+		expect(notices[0]).toContain("남 1건·오너 0건 — hello there");
 	});
 
 	test("autonomous, peer, injected and command rows leave the cursor alone", async () => {
