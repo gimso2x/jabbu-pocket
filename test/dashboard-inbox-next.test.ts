@@ -204,9 +204,9 @@ describe("inbox number keys", () => {
 });
 
 describe("inbox list view order", () => {
-	test("AC-8: the list view's default order keeps the AC-1 확인 필요 order", () => {
+	test("AC-8: ?view=list falls back to inbox and keeps the AC-1 확인 필요 order", () => {
 		const html = renderDashboardMain(AC1, AC1_BOARD, NOW, { view: "list" });
-		expect([...html.matchAll(/<tr[^>]*data-row="([^"]+)"/g)].map((match) => match[1])).toEqual(AC1_ORDER);
+		expect([...html.matchAll(/<a[^>]*data-row="([^"]+)"/g)].map((match) => match[1])).toEqual(AC1_ORDER);
 	});
 });
 

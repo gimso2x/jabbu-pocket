@@ -365,9 +365,9 @@ describe("AC-3: the unread dot and the column's unread line", () => {
 		expect(cardHtml(html, "w3:y")).not.toContain("is-dim");
 	});
 
-	test("the list view puts the dot before the title", () => {
+	test("?view=list falls back to inbox and keeps the unread dot", () => {
 		const html = renderDashboardMain(s, BOARD, NOW, { view: "list", unread: ["w3:z"] });
-		expect(html).toContain('<td class="list-title"><span class="unread-dot" title="안 읽음"');
+		expect(html).toContain('<span class="unread-dot" title="안 읽음"');
 		expect(html.split('class="unread-dot"').length - 1).toBe(1);
 	});
 
