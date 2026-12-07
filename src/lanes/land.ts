@@ -202,7 +202,7 @@ export async function landLane(request: LandRequest, deps: LanderDeps, hooks: La
 	const base = await git(["-C", repo, "rev-parse", "--verify", "-q", `${baseRef}^{commit}`]);
 	if (base.code !== 0) return blocked(`기준 브랜치 ${baseBranch}가 ${repo}에 없습니다`);
 	const oldSha = base.stdout.trim();
-	const live = request.push ? await liveCheckoutRefusal(git, repo) : undefined;
+	const live = request.push ? await liveCheckoutRefusal(git, repo, baseBranch) : undefined;
 	if (live !== undefined) return blocked(live);
 
 	// The cleanup force-deletes the lane branch: commits made on it after the claim would be lost with it.
