@@ -4,6 +4,7 @@ import { timezoneOfHome } from "../config";
 import { acquireLock, LockHeldError } from "../daemon/lock";
 import { BACKUP_FILE_PATTERN, backupStamp, fsyncPath } from "./backup";
 import { linkFile } from "./backup-files";
+import { reapStaleBackupTmps } from "./backup-reap";
 import { installError, RestoreError, verifyRestoreCopy } from "./restore-verify";
 
 export { RestoreError } from "./restore-verify";
@@ -85,6 +86,8 @@ export function resolveRestoreSource(homeDir: string, source: string): string {
  */
 export async function runRestore(options: RestoreOptions): Promise<RestoreResult> {
 	const { homeDir } = options;
+	// A killed restore leaves its `jabbu.db.restore-<uuid>.tmp` beside the ledger; reap it before the lock (r57 F1).
+	reapStaleBackupTmps(homeDir);
 	const rename = options.rename ?? renameSync;
 	const source = resolveRestoreSource(homeDir, options.source);
 	const target = join(homeDir, "jabbu.db");
@@ -112,12 +115,8 @@ export async function runRestore(options: RestoreOptions): Promise<RestoreResult
 		// the same name before either took the lock, and the second overwrote the first's parked ledger.
 		const preRestoreDir = freshPreRestoreDir(homeDir, stamp);
 		// Listed under the lock: a -wal a dying writer left while the probe ran would otherwise stay beside the new db.
-		const plan: RestorePlan = {
-			source,
-			target,
-			preRestoreDir,
-			moves: SIDECARS.map((suffix) => `${target}${suffix}`).filter((path) => existsSync(path)),
-		};
+		const moves = SIDECARS.map((suffix) => `${target}${suffix}`).filter((path) => existsSync(path));
+		const plan: RestorePlan = { source, target, preRestoreDir, moves };
 		if (!options.yes) return { applied: false, plan };
 		install(plan, rename, timezoneOfHome(homeDir));
 		return { applied: true, plan };
