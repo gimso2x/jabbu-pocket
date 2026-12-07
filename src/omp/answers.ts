@@ -1,5 +1,6 @@
 import { redact } from "../redact";
 import { entryText, type OmpEntry } from "./driver";
+import { isProceduralInterim } from "./interim-speech";
 import { stripToolCallMarkup } from "./tool-markup";
 
 /** Turn-end body when the turn had no answer at all. */
@@ -34,7 +35,8 @@ export const WAIT_NOTE_MIN_CHARS = 20;
  * What a finished assistant message (omp `message_end` payload) of a running turn has for the owner: a stop-ended
  * answer (`answer`), or a note of at least {@link WAIT_NOTE_MIN_CHARS} characters written in the same message as a
  * `wait` call (status while blocking, answers to owner messages steered in meanwhile) or an `ask` call (the context
- * the owner must read before choosing) — `waitNote`. Text is extracted like `entryText`: text blocks only, verbatim.
+ * the owner must read before choosing) — `waitNote`, except a pure procedural relay, which `isProceduralInterim`
+ * drops. Text is extracted like `entryText`: text blocks only, verbatim.
  */
 export function interimOf(message: unknown): { kind: "answer" | "waitNote"; text: string } | undefined {
 	if (typeof message !== "object" || message === null) return undefined;
@@ -50,7 +52,9 @@ export function interimOf(message: unknown): { kind: "answer" | "waitNote"; text
 			part.type === "toolCall" &&
 			(part.name === "wait" || part.name === "ask"),
 	);
-	return waits && Array.from(text.trim()).length >= WAIT_NOTE_MIN_CHARS ? { kind: "waitNote", text } : undefined;
+	return waits && Array.from(text.trim()).length >= WAIT_NOTE_MIN_CHARS && !isProceduralInterim(text)
+		? { kind: "waitNote", text }
+		: undefined;
 }
 
 /** The text with every whitespace run as one space and the ends trimmed; nothing else (case, punctuation, digits, symbols) is touched. */
