@@ -57,7 +57,7 @@ function makeCtx(frozenReason?: string): DaemonContext {
 				workspaceDir: dir,
 				timezone: "UTC",
 				channels: {},
-				candidates: undefined,
+				candidates: { mode: "log" },
 				ompProfile: undefined,
 			},
 		},

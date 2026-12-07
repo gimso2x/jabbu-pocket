@@ -17,7 +17,13 @@ import {
 	resolveCandidates,
 	runCandidateProposals,
 } from "../src/review/candidates";
-import { compactLedger, type LedgerEvent, MAX_LEDGER_BYTES, parseLedger } from "../src/review/ledger";
+import {
+	compactLedger,
+	type LedgerEvent,
+	MAX_LEDGER_BYTES,
+	normalizeCandidateKey,
+	parseLedger,
+} from "../src/review/ledger";
 
 const DAY = 86_400_000;
 const NOW = Date.parse("2026-11-12T00:00:00Z");
@@ -116,6 +122,27 @@ describe("parse", () => {
 		const events = parseLedger(text);
 		expect(events.map((e) => e.event)).toEqual(["seen", "rejected"]);
 		expect(events[0]).toEqual(good);
+	});
+
+	test("normalizeCandidateKey: strips one-off incident tokens and folds to one cause-class key", () => {
+		expect(normalizeCandidateKey("backfill-dead-origin")).toBe("backfill-dead-origin");
+		expect(normalizeCandidateKey("rate-limit-429")).toBe("rate-limit-429");
+		expect(normalizeCandidateKey("backfill-dead-origin-2026-12-07")).toBe("backfill-dead-origin");
+		expect(normalizeCandidateKey("backfill-dead-origin-20261207")).toBe("backfill-dead-origin");
+		expect(normalizeCandidateKey("t-20261207-01-lane-land-blocked")).toBe("lane-land-blocked");
+		expect(normalizeCandidateKey("lane-land-blocked-pr-1354")).toBe("lane-land-blocked");
+		expect(normalizeCandidateKey("2026-12-07")).toBeUndefined();
+		expect(normalizeCandidateKey("pr-1354")).toBeUndefined();
+		expect(normalizeCandidateKey("Not Kebab")).toBeUndefined();
+		const lines = [
+			JSON.stringify(seen("lane-land-blocked-2026-11-09", "2026-11-09")),
+			JSON.stringify(seen("t-20261110-01-lane-land-blocked", "2026-11-10")),
+			JSON.stringify(seen("lane-land-blocked-pr-1354", "2026-11-11")),
+			JSON.stringify(seen("2026-11-11", "2026-11-11")),
+		].join("\n");
+		const parsed = parseLedger(lines);
+		expect(parsed.map((e) => e.key)).toEqual(["lane-land-blocked", "lane-land-blocked", "lane-land-blocked"]);
+		expect(due(parsed)).toEqual(["lane-land-blocked"]);
 	});
 });
 
@@ -219,7 +246,7 @@ describe("redact", () => {
 		expect(note).not.toContain(gh);
 		expect(note).toContain("[개선 후보] leak fix 3일 반복");
 
-		const logRun = harness(events as LedgerEvent[]);
+		const logRun = harness(events as LedgerEvent[], { mode: "log" });
 		await runCandidateProposals(logRun.deps, OPEN);
 		expect(logRun.notes).toHaveLength(1);
 		expect(logRun.notes[0]).not.toContain(token);
@@ -353,7 +380,7 @@ describe("gate", () => {
 	}
 
 	test("gate: log mode: one failed #log post does not abort the pass", async () => {
-		const h = harness([...seenDays("a", 3), ...seenDays("b", 3)], { maxOpenCards: 2 });
+		const h = harness([...seenDays("a", 3), ...seenDays("b", 3)], { mode: "log", maxOpenCards: 2 });
 		h.deps.postLog = async (text) => {
 			if (text.includes("[개선 후보] b ")) throw new Error("#log down");
 			h.notes.push(text);
@@ -371,7 +398,7 @@ describe("gate", () => {
 	});
 
 	test("gate: log mode with a failing ledger record posts nothing and warns", async () => {
-		const h = harness(seenDays("a", 3));
+		const h = harness(seenDays("a", 3), { mode: "log" });
 		const captured: string[] = [];
 		h.deps.log = createLogger({ sink: (line) => captured.push(line), clock: { now: () => NOW }, redact });
 		h.deps.recordEvent = () => {
@@ -386,7 +413,7 @@ describe("gate", () => {
 	});
 
 	test("gate: log mode records failed when the post throws, so the candidate is due again at once", async () => {
-		const h = harness(seenDays("a", 3));
+		const h = harness(seenDays("a", 3), { mode: "log" });
 		h.deps.postLog = async () => {
 			throw new Error("#log down");
 		};
@@ -398,7 +425,7 @@ describe("gate", () => {
 	});
 
 	test("gate: log mode posts one line and records proposed(via=log) without asking for approval", async () => {
-		const h = harness(seenDays("a", 3), {}, () => "approved");
+		const h = harness(seenDays("a", 3), { mode: "log" }, () => "approved");
 		expect(h.deps.settings.mode).toBe("log");
 		await runCandidateProposals(h.deps, OPEN);
 		expect(h.cards).toEqual([]);
@@ -589,7 +616,7 @@ describe("ledger compaction", () => {
 			seen("ghost", dayOf(NOW - 40 * DAY)),
 			...seenDays("live", 3),
 		];
-		const h = harness(events);
+		const h = harness(events, { mode: "log" });
 		await runCandidateProposals(h.deps, OPEN);
 		expect(h.notes).toHaveLength(1);
 		expect(h.notes[0]).toContain("live");
@@ -726,19 +753,19 @@ describe("ledger append and config", () => {
 		return home;
 	}
 
-	test("config candidates: defaults to log mode, accepts valid values, rejects unknown keys and bad values", () => {
+	test("config candidates: defaults to card mode, accepts valid values, rejects unknown keys and bad values", () => {
 		expect(loadConfig(writeHome(undefined), { checkTokens: false }).candidates).toBeUndefined();
 		expect(resolveCandidates(undefined)).toEqual({
 			enabled: true,
-			mode: "log",
+			mode: "card",
 			minDays: 3,
 			windowDays: 14,
 			maxOpenCards: 1,
 			snoozeDays: 7,
 		});
-		const ok = loadConfig(writeHome({ mode: "card", minDays: 2, enabled: false }), { checkTokens: false });
+		const ok = loadConfig(writeHome({ mode: "log", minDays: 2, enabled: false }), { checkTokens: false });
 		expect(resolveCandidates(ok.candidates)).toMatchObject({
-			mode: "card",
+			mode: "log",
 			minDays: 2,
 			enabled: false,
 			windowDays: 14,

@@ -18,6 +18,7 @@ import { checkExperimentsSize } from "../src/daemon/doctor-experiments-check";
 import {
 	archivePathOf,
 	EXPERIMENTS_CAP_BYTES,
+	monthlyArchivePathOf,
 	planRotation,
 	rotateExperiments,
 	splitExperiments,
@@ -70,6 +71,11 @@ describe("splitExperiments", () => {
 	test("a settled verdict without a date falls back to the id date; `- 판정일` is not the verdict line", () => {
 		const { entries } = splitExperiments(entry("20261105-01", "미달"));
 		expect(entries[0]).toMatchObject({ verdict: "미달", settledOn: "2026-11-05" });
+	});
+
+	test("보류(종결) is parsed as settled and ages from its verdict date", () => {
+		const { entries } = splitExperiments(entry("20261001-01", "보류(종결, 2026-10-12)"));
+		expect(entries[0]).toMatchObject({ verdict: "보류(종결)", settledOn: "2026-10-12" });
 	});
 });
 
@@ -173,6 +179,22 @@ describe("rotateExperiments", () => {
 
 	test("a missing ledger is idle", () => {
 		expect(rotate()).toEqual({ status: "idle", moved: 0, keptBytes: 0, overCap: false });
+	});
+
+	test("archiveSettled + monthlyArchivePathOf splits settled entries by month even under the cap", () => {
+		const sep = entry("20260915-01", "효과(2026-09-20)");
+		const oct = entry("20261001-01", "보류(종결, 2026-10-10)");
+		const waitingOld = entry("20261002-01", "대기");
+		const recent = entry("20261201-01", "반증(2026-12-02)");
+		writeFileSync(path, `${HEAD}${sep}${oct}${waitingOld}${recent}`);
+		const res = rotate(
+			{ archiveSettled: true, archivePathFor: (e) => monthlyArchivePathOf(dir, e.settledOn) },
+			EXPERIMENTS_CAP_BYTES,
+		);
+		expect(res).toMatchObject({ status: "rotated", moved: 2, overCap: false });
+		expect(readFileSync(path, "utf8")).toBe(`${HEAD}${waitingOld}${recent}`);
+		expect(readFileSync(monthlyArchivePathOf(dir, "2026-09-20"), "utf8")).toBe(`# 실험 장부 보관(오래된 항목)\n${sep}`);
+		expect(readFileSync(monthlyArchivePathOf(dir, "2026-10-10"), "utf8")).toBe(`# 실험 장부 보관(오래된 항목)\n${oct}`);
 	});
 });
 
