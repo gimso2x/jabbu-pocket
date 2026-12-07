@@ -47,14 +47,17 @@ export function homeChangeStamp(homeDir: string, peers: readonly { home: string;
 /**
  * The snapshot, rebuilt only when it has to be: never inside {@link SNAPSHOT_TTL_MS} of the last build (a burst of
  * reads shares one), and after that only when `stamp` says the home changed or {@link SNAPSHOT_MAX_AGE_MS} passed.
- * A still home is therefore built once a minute, not once per poll of each open tab.
+ * A still home is therefore built once a minute, not once per poll of each open tab. A build still in flight when
+ * the stamp moves is shared, not orphaned: the swap waits until it settles, and the next read after that rebuilds
+ * on the changed stamp (at most one build stale, which the 60 s max-age rule already tolerates).
  */
 export function createStampedSnapshotCache(
 	build: () => Promise<DashboardSnapshot>,
 	now: () => number,
 	stamp: () => string,
+	buildTimeoutMs: number = SNAPSHOT_BUILD_TIMEOUT_MS,
 ): () => Promise<DashboardSnapshot> {
-	let inner = createSnapshotCache(build, now, SNAPSHOT_MAX_AGE_MS);
+	let inner = createSnapshotCache(build, now, SNAPSHOT_MAX_AGE_MS, buildTimeoutMs);
 	let builtAt: number | undefined;
 	let builtStamp = "";
 	return () => {
@@ -62,8 +65,8 @@ export function createStampedSnapshotCache(
 		const age = builtAt === undefined ? Number.POSITIVE_INFINITY : at - builtAt;
 		if (age >= 0 && age < SNAPSHOT_TTL_MS) return inner();
 		const current = stamp();
-		if (age < 0 || age >= SNAPSHOT_MAX_AGE_MS || current !== builtStamp) {
-			inner = createSnapshotCache(build, now, SNAPSHOT_MAX_AGE_MS);
+		if (!inner.hasPending() && (age < 0 || age >= SNAPSHOT_MAX_AGE_MS || current !== builtStamp)) {
+			inner = createSnapshotCache(build, now, SNAPSHOT_MAX_AGE_MS, buildTimeoutMs);
 			builtAt = at;
 			builtStamp = current;
 		}
@@ -80,10 +83,10 @@ export function createSnapshotCache(
 	now: () => number,
 	ttlMs: number = SNAPSHOT_TTL_MS,
 	buildTimeoutMs: number = SNAPSHOT_BUILD_TIMEOUT_MS,
-): () => Promise<DashboardSnapshot> {
+): (() => Promise<DashboardSnapshot>) & { hasPending: () => boolean } {
 	let cached: { at: number; snapshot: DashboardSnapshot } | undefined;
 	let pending: Promise<DashboardSnapshot> | undefined;
-	return () => {
+	const read = (): Promise<DashboardSnapshot> => {
 		if (cached !== undefined) {
 			const age = now() - cached.at;
 			if (age >= 0 && age < ttlMs) return Promise.resolve(cached.snapshot);
@@ -100,4 +103,5 @@ export function createSnapshotCache(
 		}
 		return withTimeout(pending, buildTimeoutMs, "snapshot build");
 	};
+	return Object.assign(read, { hasPending: () => pending !== undefined });
 }

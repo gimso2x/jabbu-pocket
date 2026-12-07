@@ -6,6 +6,7 @@ import type { LandResult } from "./land";
 import type { LaneManagerDeps } from "./manager-types";
 import { isPollStep, reworkedPrLand, runPrLanding } from "./pr-land";
 import { prLandDeps } from "./pr-land-deps";
+import { runPrLandSerialized } from "./pr-land-queue";
 import { denylistOf } from "./pr-land-remote";
 import type { LaneLandMode, PrLandDeps } from "./pr-land-steps";
 import type { LanePrLand, PrLandOutcome } from "./pr-land-types";
@@ -62,7 +63,9 @@ export class PrLandHost {
 		this.#abort.abort();
 	}
 
-	/** One run of the lane's PR landing from its saved step; rejects when git, gh or the host cannot run. */
+	/** One run of the lane's PR landing from its saved step; rejects when git, gh or the host cannot run.
+	 * Runs of the same repository are serialized (`runPrLandSerialized`): two lanes landing to one repo
+	 * must not race for the local base sync. */
 	async run(
 		lane: LaneRow,
 		mode: LaneLandMode | undefined,
@@ -90,26 +93,28 @@ export class PrLandHost {
 				...(prLand === undefined ? {} : { prLand }),
 			});
 		}
-		return runPrLanding(
-			{
-				...at,
-				checksHead: lane.meta.checks?.head,
-				title: lane.title,
-				summary: redact(lane.meta.claim?.summary ?? lane.title),
-				config: mode.config,
-				denylistFile: mode.denylistFile,
-				frozen: deps.frozen?.() !== undefined,
-				prLand,
-			},
-			prLandDeps({
-				seams: deps.prLandSeams,
-				tools: deps.prTools,
-				signal: this.#abort.signal,
-				removeWorktree: this.#ctx.removeWorktree,
-				beforeCleanup: () => this.#ctx.preserve(name, at.worktree),
-				now: () => deps.clock.now(),
-				save: (saved) => void this.#ctx.patchLand(name, { prLand: saved }),
-			}),
+		return runPrLandSerialized(at.repo, () =>
+			runPrLanding(
+				{
+					...at,
+					checksHead: lane.meta.checks?.head,
+					title: lane.title,
+					summary: redact(lane.meta.claim?.summary ?? lane.title),
+					config: mode.config,
+					denylistFile: mode.denylistFile,
+					frozen: deps.frozen?.() !== undefined,
+					prLand,
+				},
+				prLandDeps({
+					seams: deps.prLandSeams,
+					tools: deps.prTools,
+					signal: this.#abort.signal,
+					removeWorktree: this.#ctx.removeWorktree,
+					beforeCleanup: () => this.#ctx.preserve(name, at.worktree),
+					now: () => deps.clock.now(),
+					save: (saved) => void this.#ctx.patchLand(name, { prLand: saved }),
+				}),
+			),
 		);
 	}
 

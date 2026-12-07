@@ -1157,7 +1157,7 @@ export function renderDashboardMain(
 			: "";
 	const topbar = `<header class="topbar"><nav class="crumbs" aria-label="위치"><span>jabbu</span><span aria-hidden="true">/</span><span aria-current="page">${esc(
 		viewLabel,
-	)}</span></nav>${statusPop}${heavyChip}${renderLimitsPop(s.usageLimits, clock, roll)}<div class="top-tools"><button type="button" class="cmd-trigger" data-cmd-open aria-label="명령 팔레트 열기"><span>명령</span><kbd>⌘K</kbd></button></div></header>`;
+	)}</span></nav>${statusPop}${heavyChip}${renderLimitsPop(s.usageLimits, clock, roll)}<div class="top-tools"><button type="button" class="cmd-trigger" data-cmd-open aria-label="명령 ⌘K 팔레트 열기"><span>명령</span><kbd>⌘K</kbd></button></div></header>`;
 	const content = view === "inbox" ? inboxView() : view === "list" ? listView() : sectionView();
 	return `${topbar}<nav class="sidenav" aria-label="보기">${nav}${renderNavExtras(view, moreWarn, theme, secondaryNav)}</nav><main class="view" id="view" aria-label="${esc(
 		viewLabel,

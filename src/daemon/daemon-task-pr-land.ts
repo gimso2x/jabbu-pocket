@@ -1,6 +1,7 @@
 import { defaultPrTools, type PrTools } from "../lanes/pr";
 import { BOUNCES_MAX, isPollStep, openPrLanding, reworkedPrLand, runPrLanding } from "../lanes/pr-land";
 import { prLandDeps } from "../lanes/pr-land-deps";
+import { runPrLandSerialized } from "../lanes/pr-land-queue";
 import type { RemoteLandMode } from "../lanes/pr-land-remote";
 import { type LaneLandMode, PR_LAND_POLL_MS, type PrLandDeps } from "../lanes/pr-land-steps";
 import type { LanePrLand, PrLandOutcome } from "../lanes/pr-land-types";
@@ -101,23 +102,18 @@ export class DaemonTaskPrLand {
 	#depsOf(row: TaskRow, save: (prLand: LanePrLand) => void, remote?: RemoteAt): PrLandDeps {
 		const { tools, seams } = this.#ctx.options.prLand ?? {};
 		// The note's content is collected while the worktree still exists.
-		const beforeCleanup = async () => {
-			await this.#ctx.wikiNotes?.taskDraft(row);
-		};
+		const beforeCleanup = () => this.#ctx.wikiNotes?.taskDraft(row) ?? Promise.resolve();
+		const worktree =
+			remote === undefined
+				? undefined
+				: remoteWorktree(this.#remoteEnv(seams?.git ?? defaultGit), row, remote.mode, { ...remote, beforeCleanup });
 		return prLandDeps({
 			seams,
 			tools,
 			signal: this.#abort.signal,
 			removeWorktree: (input) => resolveTaskHost(null, undefined).removeWorktree(input),
 			beforeCleanup,
-			...(remote === undefined
-				? {}
-				: {
-						worktree: remoteWorktree(this.#remoteEnv(seams?.git ?? defaultGit), row, remote.mode, {
-							...remote,
-							beforeCleanup,
-						}),
-					}),
+			...(worktree === undefined ? {} : { worktree }),
 			now: () => this.#ctx.clock.now(),
 			save,
 		});
@@ -165,15 +161,17 @@ export class DaemonTaskPrLand {
 				saved = { ...saved, pushedAt: this.#ctx.clock.now(), readFails: 0, bounces: 0, mergeReadFails: 0 };
 			latest = saved;
 			const frozenNow = this.#ctx.frozen() !== undefined;
-			const outcome = await openPrLanding(
-				prLandInputOf(row, landMode, { repo: prepared.repo, baseBranch, sha, frozen: frozenNow, prLand: saved }),
-				this.#depsOf(
-					row,
-					(prLand) => {
-						latest = prLand;
-						tasks.setLand(row.taskId, { mode: "pr", state: "active", requestedBy, sha, baseBranch, prLand });
-					},
-					isRemoteMode(landMode) ? { mode: landMode, sha, baseBranch } : undefined,
+			const outcome = await runPrLandSerialized(prepared.repo, () =>
+				openPrLanding(
+					prLandInputOf(row, landMode, { repo: prepared.repo, baseBranch, sha, frozen: frozenNow, prLand: saved }),
+					this.#depsOf(
+						row,
+						(prLand) => {
+							latest = prLand;
+							tasks.setLand(row.taskId, { mode: "pr", state: "active", requestedBy, sha, baseBranch, prLand });
+						},
+						isRemoteMode(landMode) ? { mode: landMode, sha, baseBranch } : undefined,
+					),
 				),
 			);
 			this.#errors.delete(row.taskId);
@@ -293,8 +291,7 @@ export class DaemonTaskPrLand {
 		const record = row?.land;
 		if (row === undefined || row.status !== "review" || record?.state !== "active") return;
 		const now = clock.now();
-		const { lastPolledAt } = record.prLand;
-		if (lastPolledAt !== undefined && now - lastPolledAt < PR_LAND_POLL_MS) return;
+		if (record.prLand.lastPolledAt !== undefined && now - record.prLand.lastPolledAt < PR_LAND_POLL_MS) return;
 		const { sha, baseBranch } = record;
 		const at = { requestedBy: record.requestedBy, sha: sha ?? "", baseBranch: baseBranch ?? "" };
 		const landMode =
@@ -314,24 +311,25 @@ export class DaemonTaskPrLand {
 			hold: record.requestedBy === "auto" ? readAutoLandHold(options.config.homeDir) : undefined,
 		});
 		let latest = record.prLand;
-		const repo = localRepoOf(row, landMode);
 		const input = prLandInputOf(row, landMode, {
-			repo,
+			repo: localRepoOf(row, landMode),
 			baseBranch,
 			sha,
 			frozen: hold !== undefined,
 			prLand: record.prLand,
 		});
 		const remote = isRemoteMode(landMode) ? { mode: landMode, sha, baseBranch, slug: record.prLand.slug } : undefined;
-		const outcome = await runPrLanding(
-			input,
-			this.#depsOf(
-				row,
-				(prLand) => {
-					latest = prLand;
-					tasks.setLand(taskId, { ...record, prLand });
-				},
-				remote,
+		const outcome = await runPrLandSerialized(localRepoOf(row, landMode), () =>
+			runPrLanding(
+				input,
+				this.#depsOf(
+					row,
+					(prLand) => {
+						latest = prLand;
+						tasks.setLand(taskId, { ...record, prLand });
+					},
+					remote,
+				),
 			),
 		);
 		this.#errors.delete(taskId);
@@ -382,7 +380,7 @@ export class DaemonTaskPrLand {
 		this.#tell(row, `${taskLandNote(landed)}${prLand.url === undefined ? "" : ` · ${prLand.url}`}`);
 	}
 
-	/** A run that threw (git or gh could not run): the fetched temporary ref is dropped on every error — the next attempt re-fetches it, and a restart resets this in-memory count — the step stays saved and the third in a row waits for the owner. */
+	/** A run that threw (git or gh could not run): the fetched temporary ref is dropped on every error — the next attempt re-fetches it, and a restart resets this in-memory count — the step stays saved and the third in a row waits for the owner. The stop card is posted once per reason: the settle path's `prLandNoticeKey` dedup applies here too, so a retried landing that fails three more times does not post the same card again. */
 	async #failed(taskId: string, error: unknown): Promise<void> {
 		const count = (this.#errors.get(taskId) ?? 0) + 1;
 		this.#errors.set(taskId, count);
@@ -393,8 +391,10 @@ export class DaemonTaskPrLand {
 		if (count < ERRORS_MAX || row?.land === null || row === undefined) return;
 		this.#errors.delete(taskId);
 		const reason = clip(`${count}번 연속 실패: ${text}`);
+		const key = prLandNoticeKey("blocked", row.land?.sha, reason);
 		this.#store().setLand(taskId, { ...row.land, state: "blocked", reason });
 		await this.#dropTempRef(row);
-		await postPrLandStop(this.#ctx, row, "blocked", reason);
+		if (!(key in this.#store().require(taskId).notices) && (await postPrLandStop(this.#ctx, row, "blocked", reason)))
+			this.#store().recordNotice(taskId, key);
 	}
 }

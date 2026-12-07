@@ -7,7 +7,7 @@ import type { DaemonContext } from "../src/daemon/daemon-context";
 import { taskMailboxPort } from "../src/daemon/daemon-task-resume";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import { isTaskOrigin, taskOriginKey } from "../src/lanes/status";
-import { AGY_LAST_ANSWER_FILE } from "../src/omp/agy-print-driver";
+import { AGY_LAST_ANSWER_FILE } from "../src/omp/agy-print-answer";
 import { TaskLedger } from "../src/tasks/ledger";
 import { TASK_SCHEMA } from "../src/tasks/ledger-schema";
 import { headlessRuntime, runtimeFor } from "../src/tasks/runtime";

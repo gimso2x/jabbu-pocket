@@ -7,7 +7,7 @@ import { openBotStore } from "../src/core/origin";
 import type { Logger } from "../src/log";
 import { evaluateSlo, SLO_GAP_MS, SLO_TICK_MS, type SloRow } from "../src/ops/slo";
 import { SloRecorder, tryCreateSloRecorder } from "../src/ops/slo-recorder";
-import { readSlo } from "../src/ops/slo-store";
+import { insertSloRow, openSloDb, readSlo } from "../src/ops/slo-store";
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -87,6 +87,51 @@ describe("evaluateSlo", () => {
 		expect(r.restarts).toBe(1);
 		expect(r.unplannedGaps).toBe(1);
 		expect(r.availabilityPct).toBeLessThan(100);
+	});
+});
+
+describe("readSlo", () => {
+	let home: string;
+	beforeEach(() => {
+		home = mkdtempSync(join(tmpdir(), "jabbu-slo-window-"));
+		openBotStore(join(home, "jabbu.db"), { now: () => NOW }, "Asia/Seoul").close();
+	});
+	afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+	test("a 30-day ledger reports the same as a full scan, including the gap that crosses the window start", () => {
+		// The daemon was down from 8 days ago to 6.8 days ago: that gap opens before the 7-day window and ends inside it,
+		// so the report has to see the last liveness point before the window, not just the rows in it.
+		const rows = ticks(NOW - 30 * DAY, NOW, [
+			[NOW - 8 * DAY, NOW - 6.8 * DAY],
+			[NOW - 2 * DAY, NOW - 2 * DAY + 40 * MIN],
+		]);
+		const db = openSloDb(home);
+		db.run("BEGIN");
+		for (const row of rows) insertSloRow(db, row.at, row.kind);
+		db.run("COMMIT");
+		db.close();
+		const full = evaluateSlo(rows, NOW);
+		const report = readSlo(home, NOW);
+		expect(report.availabilityPct).toBe(full.availabilityPct);
+		expect(report.maxGapMs).toBe(full.maxGapMs);
+		expect(report.unplannedGaps).toBe(full.unplannedGaps);
+		expect(report.availabilityPct).toBeLessThan(100);
+	});
+
+	test("a planned restart window that began just before the report start still excuses its gap", () => {
+		const restart = NOW - 7 * DAY - 10 * MIN;
+		const rows: SloRow[] = [
+			...ticks(NOW - 30 * DAY, restart, []),
+			{ at: restart, kind: "restart" },
+			...ticks(restart + 25 * MIN, NOW, []),
+			{ at: restart + 25 * MIN, kind: "boot" },
+		];
+		const db = openSloDb(home);
+		db.run("BEGIN");
+		for (const row of rows) insertSloRow(db, row.at, row.kind);
+		db.run("COMMIT");
+		db.close();
+		expect(readSlo(home, NOW)).toMatchObject(evaluateSlo(rows, NOW));
 	});
 });
 

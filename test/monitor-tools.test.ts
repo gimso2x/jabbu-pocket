@@ -187,6 +187,14 @@ describe("jabbu_monitor_add / list / remove", () => {
 		expect(ledger.getMonitor("off")?.enabled).toBe(false);
 	});
 
+	test("add refuses a cron schedule that never fires (r55 operator F1)", async () => {
+		const { add } = tools();
+		await expect(
+			add({ name: "never", trigger: { kind: "cron", schedule: "0 0 31 2 *" }, instruction: "x" }),
+		).rejects.toThrow(/never fires/);
+		expect(ledger.getMonitor("never")).toBeUndefined();
+	});
+
 	test("round 44 F4: the schema declares trigger.suppressUnchanged and the tool stores it", async () => {
 		const { add, built } = tools();
 		const addTool = built.find((tool) => tool.name === "jabbu_monitor_add");

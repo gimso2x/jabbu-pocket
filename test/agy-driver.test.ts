@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AgyMcpServer, agyMcpServersOf } from "../src/config-agy";
 import { ConfigError } from "../src/config-validate";
@@ -11,6 +11,7 @@ import { createLogger, type Logger } from "../src/log";
 import { AgyAccountPool } from "../src/omp/agy-account-pool";
 import { AGY_ACP_ARGS, AgyAcpClient, watchChildExit } from "../src/omp/agy-acp-client";
 import { AgyOmpDriver, type AgyOmpDriverOptions } from "../src/omp/agy-driver";
+import { AGY_LAST_ANSWER_FILE } from "../src/omp/agy-print-answer";
 import {
 	AGY_TOOL_KEEPALIVE_EVENT,
 	AGY_TOOL_KEEPALIVE_INTERVAL_MS,
@@ -294,6 +295,30 @@ test("the child runs `agy acp`, never `-p`; one turn streams an accumulated mess
 		queuedMessageCount: 0,
 		model: "agy/gemini-4-neon",
 		thinking: "high",
+	});
+	await driver.stop();
+});
+
+test("a completed turn leaves its answer (+opRef) in agy-last-answer.txt for boot recovery", async () => {
+	const harness = makeHarness();
+	const driver = harness.make({ model: "gemini-4-neon" });
+	await driver.start();
+	await driver.openSession();
+	const done = nextFinal(driver);
+	const opRef = await driver.prompt("hello");
+	expect(await done).toMatchObject({ status: "completed", text: "REPLY1:hello" });
+	expect(JSON.parse(readFileSync(join(harness.sessionDir, AGY_LAST_ANSWER_FILE), "utf8"))).toEqual({
+		opRef,
+		text: "REPLY1:hello",
+	});
+	expect(statSync(join(harness.sessionDir, AGY_LAST_ANSWER_FILE)).mode & 0o777).toBe(0o600);
+	// A second turn's answer replaces it; the file always names the latest completed turn.
+	const second = nextFinal(driver);
+	const opRef2 = await driver.prompt("again");
+	expect(await second).toMatchObject({ status: "completed", text: "REPLY2:again" });
+	expect(JSON.parse(readFileSync(join(harness.sessionDir, AGY_LAST_ANSWER_FILE), "utf8"))).toEqual({
+		opRef: opRef2,
+		text: "REPLY2:again",
 	});
 	await driver.stop();
 });

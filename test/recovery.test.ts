@@ -20,6 +20,7 @@ import {
 import { laneOriginKey } from "../src/lanes/status";
 import { buildClosedLaneQuestion } from "../src/lanes/trigger";
 import { createLogger } from "../src/log";
+import { AGY_LAST_ANSWER_FILE } from "../src/omp/agy-print-answer";
 import { INTERIM_CLOSING } from "../src/omp/answers";
 import { OmpDriverError, type OmpFinal, type OmpState } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore, type FakeTurnMessage } from "../src/omp/fake-driver";
@@ -347,6 +348,45 @@ describe("recovery rule (2): dispatched rows of a dead process", () => {
 		expect(result).toEqual({ answered: 0, interrupted: 1, continued: 0 });
 		expect(store.listDeliveries().map((d) => d.body)).toEqual([INTERRUPTED_NOTICE]);
 		expect(logLines.some((line) => line.includes("recovery_cursor_failed"))).toBe(true);
+	});
+
+	/** A dispatched row of a fresh agy origin whose mirror is gone (`unknown_since`), with a last-answer file. */
+	const agyDeadTurn = (opRef: string, file: string | undefined): string => {
+		const agyOrigin = "discord/dm/200000000000000002";
+		const agyDir = join(dir, "sess-agy");
+		mkdirSync(agyDir, { recursive: true });
+		store.ensureOrigin(agyOrigin, agyDir);
+		store.recordInbound({
+			originKey: agyOrigin,
+			platformMessageId: "a1",
+			textRef: "hello",
+			threadRef: "200000000000000002:a1",
+		});
+		store.markDispatched("a1", { opRef, entryCursor: "e-does-not-exist" });
+		if (file !== undefined) writeFileSync(join(agyDir, AGY_LAST_ANSWER_FILE), file);
+		return agyOrigin;
+	};
+
+	test("unknown_since with a matching agy last-answer file -> the filed answer is delivered", async () => {
+		const agyOrigin = agyDeadTurn("agy-dead-op", JSON.stringify({ opRef: "agy-dead-op", text: "복구된 답" }));
+		const result = await recoverDispatched({ store, driverFactory: factory(), log: log() });
+		expect(result).toEqual({ answered: 1, interrupted: 0, continued: 0 });
+		expect(store.listDeliveries({ originKey: agyOrigin }).map((d) => d.body)).toEqual(["복구된 답"]);
+		expect(store.getInbound("a1")?.state).toBe("answered");
+	});
+
+	test("a last-answer file filed under another op_ref is ignored: the turn is interrupted, the stale text never sent", async () => {
+		const agyOrigin = agyDeadTurn("agy-dead-op", JSON.stringify({ opRef: "agy-older-op", text: "낡은 답" }));
+		const result = await recoverDispatched({ store, driverFactory: factory(), log: log() });
+		expect(result).toEqual({ answered: 0, interrupted: 1, continued: 0 });
+		expect(store.listDeliveries({ originKey: agyOrigin }).map((d) => d.body)).toEqual([INTERRUPTED_NOTICE]);
+	});
+
+	test("a plain-text last-answer file (the print driver's, no op_ref) is ignored", async () => {
+		const agyOrigin = agyDeadTurn("agy-dead-op", "평문 답");
+		const result = await recoverDispatched({ store, driverFactory: factory(), log: log() });
+		expect(result).toEqual({ answered: 0, interrupted: 1, continued: 0 });
+		expect(store.listDeliveries({ originKey: agyOrigin }).map((d) => d.body)).toEqual([INTERRUPTED_NOTICE]);
 	});
 
 	test("empty entry_cursor -> interrupted notice even though an answer exists in the session", async () => {

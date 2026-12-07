@@ -108,6 +108,7 @@ import { checkoutHead, packageVersion } from "./package-version";
 import { providerConcurrencyPort } from "./provider-resolve";
 import { type RestartCutEntry, recoverDispatched, writeRestartCut } from "./recovery";
 import { currentReloadStep, planReload, type ReloadPlan, type ReloadResult, runStep as step } from "./reload";
+import { discardRemovedPlatformRows } from "./removed-platform";
 import { RestartLauncher } from "./restart";
 import {
 	pickRestartThreads,
@@ -424,12 +425,7 @@ export class Daemon {
 		});
 		for (const { field, reason } of config.warnings ?? []) log.warn("config_warning", { field, reason });
 		// Rows of a removed platform (`slack/…`, `teams/…`) have no adapter to answer on: close them without running a turn.
-		for (const state of ["pending", "dispatched"] as const)
-			for (const row of store.listInbound({ state })) {
-				if (!REMOVED_PLATFORM_PREFIXES.some((prefix) => row.originKey.startsWith(prefix))) continue;
-				store.discard(row.platformMessageId);
-				log.info("inbound_discarded", { reason: "platform_removed", id: row.platformMessageId, origin: row.originKey });
-			}
+		discardRemovedPlatformRows(store, log);
 		for (const row of store.closeRemovedPlatformDeliveries(REMOVED_PLATFORM_PREFIXES))
 			log.info("delivery_discarded", { reason: "platform_removed", id: row.deliveryId, origin: row.originKey });
 
@@ -1227,6 +1223,7 @@ export class Daemon {
 	async #shutdown(): Promise<void> {
 		this.#bootBackupWorker?.terminate(); // a stop requested mid-backup ends the worker, so `start()` resumes
 		clearInterval(this.#timer);
+		await this.#ipc?.stop();
 		this.#lanes?.stop();
 		this.#landing.stop();
 		await this.#taskGates?.stop();
@@ -1235,7 +1232,6 @@ export class Daemon {
 		this.#heartbeat?.stop();
 		this.#heartbeat = undefined;
 		installProcessAudit(undefined);
-		await this.#ipc?.stop();
 		for (const adapter of this.#adapters.values()) await adapter.stop();
 		await this.#pumping;
 		await this.#boundedIdle(this.#sweeping, "stop_sweep_timeout");

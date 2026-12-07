@@ -198,6 +198,24 @@ describe("monitors: tick after stop", () => {
 	});
 });
 
+describe("monitors: corrupt row", () => {
+	test("a corrupt trigger_json row is logged and skipped; the healthy monitor still ticks", async () => {
+		cronMonitor("* * * * *");
+		const broken = cronMonitor("*/5 * * * *", { name: "broken" });
+		const db = new Database(join(dir, "jabbu.db"), { strict: true });
+		db.run("UPDATE monitors SET trigger_json = '{broken' WHERE id = ?", [broken.id]);
+		db.close();
+		clock.advance(MINUTE);
+		const summary = await scheduler.tick();
+		expect(summary.claimed).toBe(1);
+		expect(summary.dispatched).toBe(1);
+		expect(stages()).toEqual(["dispatched"]);
+		const failed = logLines.filter((line) => line.includes("event=monitor_tick_failed"));
+		expect(failed).toHaveLength(1);
+		expect(failed[0]).toContain(`monitor=${broken.id}`);
+	});
+});
+
 describe("monitors: exactly once", () => {
 	test("a slot claimed twice, or replayed from a rewound cursor, produces one event and one prompt", async () => {
 		const monitor = cronMonitor("* * * * *");
@@ -1111,6 +1129,23 @@ describe("monitors: verbatim delivery", () => {
 		);
 		const cron = mergeMonitorSpec(verbatim, { trigger: { kind: "cron", schedule: "0 9 * * *" }, deliver: "turn" }, ctx);
 		expect([cron.trigger.kind, cron.deliver ?? "turn"]).toEqual(["cron", "turn"]);
+	});
+
+	test("spec: a cron schedule that never fires is refused (r55 operator F1)", () => {
+		const ctx = { scriptsRoot: scriptsRoot(), defaultTimezone: "Asia/Seoul" };
+		expect(() =>
+			parseMonitorSpec(
+				{ name: "n", trigger: { kind: "cron", schedule: "0 0 31 2 *", timezone: "Asia/Seoul" }, instruction: "x" },
+				ctx,
+			),
+		).toThrow(/never fires/);
+		// A schedule that does fire still parses: Feb 29 fires in a leap year, inside the horizon.
+		expect(
+			parseMonitorSpec(
+				{ name: "n", trigger: { kind: "cron", schedule: "0 0 29 2 *", timezone: "Asia/Seoul" }, instruction: "x" },
+				ctx,
+			).trigger,
+		).toEqual({ kind: "cron", schedule: "0 0 29 2 *", timezone: "Asia/Seoul" });
 	});
 });
 

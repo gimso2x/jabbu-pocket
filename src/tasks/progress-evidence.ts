@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { dispatchEnv, type ProcessRunner } from "../dispatch/omp";
 
 /** A task's own docs never count as a file overlap: every task writes its own `docs/tasks/<ID>/`. */
@@ -12,7 +12,8 @@ const worktreeGit =
 		const result = await run(["git", "-C", worktree, ...args], {
 			timeoutMs: 10_000,
 			stdoutCap: 1_000_000,
-			env: dispatchEnv(process.env),
+			// Read-only probes: `git status` must not rewrite the index (its stat refresh would move the cache key).
+			env: { ...dispatchEnv(process.env), GIT_OPTIONAL_LOCKS: "0" },
 		});
 		// A capped read is a prefix of the real output: hashing or parsing it as complete would freeze the
 		// evidence key (or invent partial paths), so it counts as unreadable like any other git failure.
@@ -56,7 +57,56 @@ export async function taskChangedPaths(
 	return { ok: true, paths: [...paths].filter((path) => !path.startsWith(TASK_DOCS_PREFIX)).sort() };
 }
 
-/** PROGRESS.md text without its `updated` line: a worker that only rewrote the clock moved nothing else. */
+/** A cached `changedPaths` answer is re-read at most this often: a first edit to a clean file, or a new untracked file, moves neither HEAD nor the index, so the key alone would miss it forever. */
+export const CHANGED_PATHS_BACKSTOP_MS = 10 * 60_000;
+
+/**
+ * A `changedPaths` dep with a per-task cache keyed on (HEAD sha, index mtime): while the key stands the last paths
+ * are reused, so a sweep pays one `rev-parse HEAD` + an index stat per task instead of the full 4–5 git spawns.
+ * A failure is not cached. `onSkip` answers a failed read (the daemon logs it once); `now` is the backstop clock.
+ */
+export function cachedChangedPaths<Row extends { taskId: string; worktree: string }>(
+	run: ProcessRunner,
+	onSkip: (row: Row, reason: string) => string[] | undefined,
+	now: () => number = () => Date.now(),
+): (row: Row) => Promise<string[] | undefined> {
+	const cache = new Map<string, { key: string; at: number; paths: string[] }>();
+	return async (row) => {
+		const key = await changedPathsKey(row.worktree, run);
+		const hit = key === undefined ? undefined : cache.get(row.taskId);
+		if (hit !== undefined && hit.key === key && now() - hit.at < CHANGED_PATHS_BACKSTOP_MS) return hit.paths;
+		const changed = await taskChangedPaths(row.worktree, run);
+		if (!changed.ok) return onSkip(row, changed.reason);
+		if (key !== undefined) cache.set(row.taskId, { key, at: now(), paths: changed.paths });
+		return changed.paths;
+	};
+}
+
+/** `<HEAD sha>:<index stamp>` of a worktree, or `undefined` when HEAD cannot be read (then nothing is cached). */
+async function changedPathsKey(worktree: string, run: ProcessRunner): Promise<string | undefined> {
+	const head = (await worktreeGit(worktree, run)("rev-parse", "HEAD"))?.trim();
+	if (head === undefined) return undefined;
+	return `${head}:${worktreeIndexStamp(worktree)}`;
+}
+
+/** `<index mtime>:<index size>` of the worktree's index (`gone` when the worktree or its `.git` is not there). */
+function worktreeIndexStamp(worktree: string): string {
+	try {
+		const dotGit = join(worktree, ".git");
+		const gitDir = statSync(dotGit).isDirectory()
+			? dotGit
+			: resolve(
+					worktree,
+					readFileSync(dotGit, "utf8")
+						.trim()
+						.replace(/^gitdir: /, ""),
+				);
+		const index = statSync(join(gitDir, "index"));
+		return `${index.mtimeMs}:${index.size}`;
+	} catch {
+		return "gone";
+	}
+}
 export function progressWithoutUpdated(text: string): string {
 	return text
 		.split("\n")

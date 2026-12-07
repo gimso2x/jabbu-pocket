@@ -8,7 +8,7 @@ import { indexUrlValue } from "./secret-url";
 
 /** Secret-value env names. `*_FILE`/`*_PATH`/… point to locations and are skipped; `*_URL` indexes credential parts. */
 const SECRET_ENV_NAME =
-	/API_?KEY|PRIVATE_?KEY|BEARER|TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?|AUTH|COOKIE|SESSION|(?:^|_)KEY$|(?:^|_)PASS(?:WORD|WD|PHRASE)?$|(?:^|_)PWD$|(?:^|_)(?:PAT|JWT)$/i;
+	/API_?KEY|PRIVATE_?KEY|BEARER|TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?|CONNECTION_?STRING|AUTH|COOKIE|SESSION|(?:^|_)KEY$|(?:^|_)PASS(?:WORD|WD|PHRASE)?$|(?:^|_)PWD$|(?:^|_)(?:PAT|JWT)$/i;
 const POINTER_ENV_NAME = /_(FILES?|PATH|DIR|ENV)$/i;
 /** JSON object keys whose string values are treated as secrets. */
 const SECRET_JSON_KEY =

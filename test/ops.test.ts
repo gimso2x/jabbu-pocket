@@ -2693,6 +2693,56 @@ describe.each([
 		expect(prompts).toEqual([]);
 		expect(lines.some((line) => line.includes("event=turn_start"))).toBe(false);
 	});
+
+	test("its sending and uncertain rows are discarded at start, with no uncertain notice delivery", async () => {
+		const seed = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() }, "Asia/Seoul");
+		seed.ensureOrigin(dm, join(home.dir, "sessions", "removed-dm"));
+		seed.ensureOrigin(thread, join(home.dir, "sessions", "removed-thread"));
+		seed.recordInbound({ originKey: dm, platformMessageId: "D1:2.0", textRef: "sending", threadRef: "D1:2.0" });
+		seed.markSending("D1:2.0", null);
+		seed.recordInbound({ originKey: thread, platformMessageId: "C1:10.2", textRef: "uncertain", threadRef: "C1:10.2" });
+		seed.markUncertain("C1:10.2", "send_interrupted");
+		seed.close();
+
+		const lines: string[] = [];
+		const clock = new FakeClock();
+		clock.t = Date.now();
+		const prompts: string[] = [];
+		const sessions = new FakeSessionStore();
+		daemon = new Daemon({
+			...daemonTestOptions(),
+			config: home.config,
+			channels: [discordBinding(new WaitingDiscordTransport())],
+			clock,
+			log: createLogger({ sink: (line) => lines.push(line), clock, redact }),
+			ompVersion: "omp-test 0",
+			bootId: "boot",
+			driverFactory: (_origin, sessionDir) => {
+				const driver = new OpsDriver({ sessionDir, store: sessions });
+				const prompt = driver.prompt.bind(driver);
+				driver.prompt = async (text) => {
+					prompts.push(text);
+					return prompt(text);
+				};
+				return driver;
+			},
+		});
+		await daemon.start();
+
+		expect(daemon.store.getInbound("D1:2.0")?.state).toBe("discarded");
+		expect(daemon.store.getInbound("C1:10.2")?.state).toBe("discarded");
+		const discarded = lines.filter((line) => line.includes("event=inbound_discarded"));
+		expect(discarded).toHaveLength(2);
+		for (const line of discarded) expect(line).toContain("reason=platform_removed");
+		expect(discarded.some((line) => line.endsWith(`origin=${dm}`))).toBe(true);
+		expect(discarded.some((line) => line.endsWith(`origin=${thread}`))).toBe(true);
+		// No stillborn `uncertain:` notice delivery for rows no adapter can answer — at start or after a sweep.
+		expect(daemon.store.listDeliveries()).toEqual([]);
+		await daemon.sweep();
+		expect(prompts).toEqual([]);
+		expect(daemon.store.listDeliveries()).toEqual([]);
+		expect(lines.some((line) => line.includes("event=turn_start"))).toBe(false);
+	});
 });
 
 describe("jabbu-pocket gc: deleted-monitor origins", () => {

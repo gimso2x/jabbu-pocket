@@ -55,6 +55,9 @@ interface Fake {
 	/** Mutates what lands on the "remote" after a copy (corruption). */
 	corrupt: boolean;
 	failCopy: boolean;
+	/** Makes the remote `ls -1` / `rm -f` of the retention pass fail. */
+	failLs: boolean;
+	failRm: boolean;
 }
 
 /** A remote host simulated on the local disk: the ssh command strings are interpreted, scp copies the file. */
@@ -63,6 +66,8 @@ function fakeRemote(): Fake {
 		calls: [],
 		corrupt: false,
 		failCopy: false,
+		failLs: false,
+		failRm: false,
 		run: async () => ({ code: 1, stdout: "", timedOut: false }),
 	};
 	const ok = (stdout = "") => ({ code: 0, stdout, timedOut: false });
@@ -94,10 +99,14 @@ function fakeRemote(): Fake {
 			return ok();
 		}
 		if (command.startsWith("rm -f -- ")) {
+			if (fake.failRm) return { code: 1, stdout: "Permission denied", timedOut: false };
 			for (const path of words.slice(3)) rmSync(path, { force: true });
 			return ok();
 		}
-		if (command.startsWith("ls -1 -- ")) return ok(`${readdirSync(words.at(-1) as string).join("\n")}\n`);
+		if (command.startsWith("ls -1 -- ")) {
+			if (fake.failLs) return { code: 1, stdout: "No such file or directory", timedOut: false };
+			return ok(`${readdirSync(words.at(-1) as string).join("\n")}\n`);
+		}
 		return { code: 127, stdout: `unexpected: ${command}`, timedOut: false };
 	};
 	return fake;
@@ -154,6 +163,43 @@ describe("runOffsite", () => {
 		const stamp = readStamp(join(home, "backups"), OFFSITE_STAMP_FILE);
 		expect(stamp?.file).toBe(newer);
 		expect(stamp?.bundle).toBeUndefined();
+	});
+
+	test("(r55 F1) a stamp naming an older pair does not drop the newest db's own bundle", async () => {
+		seedLocal();
+		// A newer run finished after the stamp was written, with its own bundle next to its db.
+		const newerDb = "jabbu-20261031-043000.db";
+		const newerBundle = "jabbu-bundle-20261031-043000.tar.gz";
+		writeFileSync(join(home, "backups", newerDb), "newer-db");
+		writeFileSync(join(home, "backups", newerBundle), "newer-bundle");
+		const fake = fakeRemote();
+		const result = await runOffsite({
+			homeDir: home,
+			target: { ssh: "box", remoteDir: remote },
+			run: fake.run,
+			env: {},
+		});
+		expect(result.files.map((f) => f.name)).toEqual([newerDb, newerBundle]);
+		expect(readdirSync(remote).sort()).toEqual([newerBundle, newerDb].sort());
+		const stamp = readStamp(join(home, "backups"), OFFSITE_STAMP_FILE);
+		expect(stamp?.file).toBe(newerDb);
+		expect(stamp?.bundle).toBe(newerBundle);
+	});
+
+	test("(r55 F1) without a stamp a db newer than the newest bundle ships alone, not with the stale bundle", async () => {
+		seedLocal({ stamp: false });
+		// An apply `skipBundle` backup wrote a newer db; the only bundle around is the older generation's.
+		const newer = "jabbu-20261031-043000.db";
+		writeFileSync(join(home, "backups", newer), "newer-db");
+		const fake = fakeRemote();
+		const result = await runOffsite({
+			homeDir: home,
+			target: { ssh: "box", remoteDir: remote },
+			run: fake.run,
+			env: {},
+		});
+		expect(result.files.map((f) => f.name)).toEqual([newer]);
+		expect(readdirSync(remote).sort()).toEqual([newer]);
 	});
 
 	test("a remote sha that differs never renames, removes the .part and leaves no stamp", async () => {
@@ -323,6 +369,41 @@ describe("runOffsite", () => {
 			survivors.map((s) => `jabbu-bundle-${s}.tar.gz`),
 		);
 		expect(left).toContain("jabbu-pre-upgrade-20261001.db");
+	});
+
+	test("(r55 F5) a failed remote retention list is reported, not hidden behind removed=0", async () => {
+		seedLocal();
+		const fake = fakeRemote();
+		fake.failLs = true;
+		const result = await runOffsite({
+			homeDir: home,
+			target: { ssh: "box", remoteDir: remote },
+			run: fake.run,
+			env: {},
+		});
+		expect(result.files.map((f) => f.name)).toEqual([DB, BUNDLE]);
+		expect(result.removed).toEqual([]);
+		expect(result.retentionWarning).toContain("retention list failed");
+		expect(existsSync(join(home, "backups", OFFSITE_STAMP_FILE))).toBe(true);
+	});
+
+	test("(r55 F5) a failed remote retention remove is reported and nothing is claimed removed", async () => {
+		seedLocal();
+		mkdirSync(remote, { recursive: true });
+		for (const name of ["jabbu-20261001-043000.db", "jabbu-20261002-043000.db", "jabbu-bundle-20261001-043000.tar.gz"])
+			writeFileSync(join(remote, name), name);
+		const fake = fakeRemote();
+		fake.failRm = true;
+		const result = await runOffsite({
+			homeDir: home,
+			target: { ssh: "box", remoteDir: remote, keep: 2 },
+			run: fake.run,
+			env: {},
+		});
+		expect(result.removed).toEqual([]);
+		expect(result.retentionWarning).toContain("retention remove failed");
+		expect(readdirSync(remote)).toContain("jabbu-20261001-043000.db");
+		expect(existsSync(join(home, "backups", OFFSITE_STAMP_FILE))).toBe(true);
 	});
 
 	test("no local snapshot is an error, and a hostile ssh/remoteDir never reaches a process", async () => {

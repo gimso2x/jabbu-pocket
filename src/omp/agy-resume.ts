@@ -289,7 +289,13 @@ export function planAgyQuotaSwitch(
 		!turn.abortRequested
 	) {
 		const entries = host.turnEntries?.(turn.entryStartIndex) ?? [];
-		const check = canMidTurnAutoResume(entries);
+		// A turn that ran tools must hand its history over: an empty slice here means the start index is
+		// stale (a pretool retry relaunched the child, clearing the entry log), so the gate below would
+		// pass vacuously. Skip the resume instead of resuming blind.
+		const check =
+			turn.hadToolCall && entries.length === 0
+				? { ok: false, reason: "empty_turn_entries" }
+				: canMidTurnAutoResume(entries);
 		if (check.ok) {
 			const openToolNames = openToolNamesOf(entries);
 			const queuedSteers = host.drainQueuedSteers?.() ?? [];
@@ -346,9 +352,12 @@ export function prepareTurnForSwitch(
 	turn.rateLimitResetMs = undefined;
 	turn.cancelling = undefined;
 	turn.switching = true;
+	// The retry always relaunches the child (agy-switch), which clears the entry log, so absolute indices
+	// restart at 0: the retry leg's entries are exactly the slice a later mid-turn handoff needs. Reset
+	// for pretool too — keeping the old start would slice past the new log's end and hand over nothing.
+	turn.entryStartIndex = 0;
 	if (mode === "midturn_resume") {
 		turn.midTurnResumes += 1;
-		turn.entryStartIndex = 0;
 		emit?.({ type: "auto_retry_start", attempt: turn.midTurnResumes, errorMessage: "계정 전환 후 자동 이어하기" });
 	}
 }

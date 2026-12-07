@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { TurnFailureEscalation } from "../src/core/mailbox";
@@ -12,7 +12,12 @@ import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
 import { localDay } from "../src/time";
-import { EntryNotFoundError, sessionWindowCost, subAgentWindowCost } from "../src/turn/cost-cap";
+import {
+	createSubAgentCostCache,
+	EntryNotFoundError,
+	sessionWindowCost,
+	subAgentWindowCost,
+} from "../src/turn/cost-cap";
 import { mainModelUsageCost } from "../src/turn/main-model-usage";
 
 const ORIGIN = "discord/dm/200000000000000009";
@@ -765,6 +770,70 @@ describe("AC-2: daily ledger", () => {
 		expect(readErrors).toEqual([]);
 	});
 
+	// r56 C-F3: `mainModelUsageCost` reads the tail, not the whole file. The fillers are priced `model_usage`
+	// records, so a scan that returned too much (or too little) of the file would miscount.
+	test("mainModelUsageCost reads the tail: a large file's pre-window records never count", async () => {
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		const at = (ms: number): string => new Date(t0 + ms).toISOString();
+		// ~110 bytes per filler line: 2000 lines push the file well past the 64 KiB first tail window.
+		const filler = (i: number): string =>
+			JSON.stringify({
+				type: "model_usage",
+				timestamp: at(-1_000),
+				usage: { cost: { total: 7 } },
+				note: `fill-${i}`,
+			});
+		const fillers = Array.from({ length: 2000 }, (_, i) => filler(i));
+		const sessionFile = join(dir, "sessions", "main-usage-tail.jsonl");
+		mkdirSync(dirname(sessionFile), { recursive: true });
+		writeFileSync(
+			sessionFile,
+			`${[
+				...fillers,
+				{ type: "model_usage", timestamp: at(-7_200_000), usage: { cost: { total: 5 } } },
+				{ type: "model_usage", timestamp: at(1_000), usage: { cost: { total: 1 } } },
+				{ type: "model_usage", timestamp: at(2_000), usage: { cost: { total: 2 } } },
+				{
+					id: "a1",
+					type: "message",
+					timestamp: at(3_000),
+					message: { role: "assistant", usage: { cost: { total: 9 } } },
+				},
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		expect(await mainModelUsageCost({ sessionFile, from: t0, to: t0 + 10_000 })).toEqual({ cost: 3, calls: 2 });
+	});
+
+	test("mainModelUsageCost grows the tail window past records after the window", async () => {
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		const at = (ms: number): string => new Date(t0 + ms).toISOString();
+		// Post-window records push the in-window records past the 64 KiB first tail window.
+		const filler = (i: number): string =>
+			JSON.stringify({
+				type: "model_usage",
+				timestamp: at(20_000),
+				usage: { cost: { total: 7 } },
+				note: `fill-${i}`,
+			});
+		const fillers = Array.from({ length: 2000 }, (_, i) => filler(i));
+		const sessionFile = join(dir, "sessions", "main-usage-deep.jsonl");
+		mkdirSync(dirname(sessionFile), { recursive: true });
+		writeFileSync(
+			sessionFile,
+			`${[
+				{ type: "model_usage", timestamp: at(-7_200_000), usage: { cost: { total: 5 } } },
+				{ type: "model_usage", timestamp: at(1_000), usage: { cost: { total: 1 } } },
+				{ type: "model_usage", timestamp: at(2_000), usage: { cost: { total: 2 } } },
+				...fillers,
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		expect(await mainModelUsageCost({ sessionFile, from: t0, to: t0 + 10_000 })).toEqual({ cost: 3, calls: 2 });
+	});
+
 	test("sessionWindowCost returns lastEntryId across non-usage entries, ignores session headers, and throws EntryNotFoundError", async () => {
 		const t0 = Date.parse("2026-11-10T12:00:00Z");
 		const at = (ms: number): string => new Date(t0 + ms).toISOString();
@@ -961,6 +1030,56 @@ describe("AC-2: daily ledger", () => {
 				timezone: "Asia/Seoul",
 			}),
 		).rejects.toThrow(EntryNotFoundError);
+	});
+
+	// r56 C-F2: the ledger charge reuses the turn's sub-agent cache instead of re-reading every transcript.
+	test("sessionWindowCost reuses a sub-agent cache: an unchanged (size, mtimeMs) transcript is not re-parsed", async () => {
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		const at = (ms: number): string => new Date(t0 + ms).toISOString();
+		const sessionFile = join(dir, "sessions", "cached-sub.jsonl");
+		const stem = join(dir, "sessions", "cached-sub");
+		mkdirSync(stem, { recursive: true });
+		writeFileSync(
+			sessionFile,
+			`${[
+				{ id: "u0", type: "message", timestamp: at(0), message: { role: "user" } },
+				{
+					id: "a1",
+					type: "message",
+					timestamp: at(1_000),
+					message: { role: "assistant", usage: { cost: { total: 1 } } },
+				},
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		const subFile = join(stem, "sub-a.jsonl");
+		// Both contents are the same byte length and share one fixed mtime, so only the cache can tell them apart.
+		const fixedTime = new Date(Date.UTC(2026, 10, 10, 12, 0, 0));
+		const subLine = (total: number): string =>
+			`${JSON.stringify({ type: "model_usage", timestamp: at(2_000), usage: { cost: { total } } })}\n`;
+		writeFileSync(subFile, subLine(2));
+		utimesSync(subFile, fixedTime, fixedTime);
+		const window = { sessionFile, afterEntryId: "u0", from: t0, to: t0 + 10_000, timezone: "Asia/Seoul" };
+		const cache = createSubAgentCostCache();
+		const first = await sessionWindowCost({ ...window, cache });
+		expect(first).toEqual({
+			cost: 3,
+			calls: 2,
+			lastEntryId: "a1",
+			byDay: [{ day: "20261110", cost: 3, calls: 2 }],
+		});
+		// The transcript now says $8 at the same size and mtime: the cached charge still reports $2.
+		writeFileSync(subFile, subLine(8));
+		utimesSync(subFile, fixedTime, fixedTime);
+		expect(await sessionWindowCost({ ...window, cache })).toEqual(first);
+		// A fresh cache reads the file again and sees the $8, so the hit above came from the cache.
+		expect(await sessionWindowCost({ ...window, cache: createSubAgentCostCache() })).toEqual({
+			cost: 9,
+			calls: 2,
+			lastEntryId: "a1",
+			byDay: [{ day: "20261110", cost: 9, calls: 2 }],
+		});
 	});
 
 	test("a child dying mid-turn still adds the turn's live total to the day, once (#49)", async () => {

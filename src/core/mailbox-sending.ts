@@ -49,18 +49,28 @@ export function settleDeadProcessRows(store: MailboxDeps["store"], log: MailboxD
 	}
 }
 
-/** pending -> sending right before a prompt or steer. False (logged): the write failed, so nothing may be sent. */
-export function beginSend(deps: SendDeps, row: InboundRow, entryCursor: string | null): boolean {
+/**
+ * What the write-ahead says about the row: `claimed` (pending -> sending, send it), `taken` (another writer dispatched it
+ * first, send nothing) or `failed` (the write itself failed, so nothing may be sent — the row stays pending).
+ */
+export type SendClaim = "claimed" | "taken" | "failed";
+
+/**
+ * The claim and write-ahead in one statement: pending -> sending right before a prompt or steer, only while the row is
+ * still pending. The conditional write is the only test a caller needs — a row a drain listed but another writer already
+ * took (a nested drain, the drain `#onFinal` runs, another process) comes back `taken` instead of being sent twice, so
+ * the drain no longer re-reads each listed row (mailbox.ts `#drain`).
+ */
+export function beginSend(deps: SendDeps, row: InboundRow, entryCursor: string | null): SendClaim {
 	try {
-		deps.store.markSending(row.platformMessageId, entryCursor);
-		return true;
+		return deps.store.claimSending(row.platformMessageId, entryCursor) === undefined ? "taken" : "claimed";
 	} catch (error) {
 		deps.log.warn("send_write_ahead_failed", {
 			origin: deps.originKey,
 			id: row.platformMessageId,
 			error: String(error),
 		});
-		return false;
+		return "failed";
 	}
 }
 

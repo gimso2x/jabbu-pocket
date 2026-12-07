@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ChannelBinding } from "../src/channel/adapter";
 import { REDELIVERED_PREFIX } from "../src/channel/text";
@@ -665,6 +665,16 @@ describe("omp missing at boot", () => {
 		const { code, output } = await runCaptured({ ...home.config, ompExecutable: badOmp });
 		expect(code).toBe(1);
 		expect(output).toContain("omp_executable_missing");
+		expect(output).not.toContain("daemon_ready");
+		expect(existsSync(join(home.dir, "jabbu.lock"))).toBe(false);
+	});
+
+	test("runDaemon refuses with exit 1 when the workspace is gone, before any omp check (r55 newuser F1)", async () => {
+		rmSync(join(home.dir, "workspace"), { recursive: true });
+		const { code, output } = await runCaptured(home.config);
+		expect(code).toBe(1);
+		expect(output).toContain(`workspace ${join(home.dir, "workspace")} missing`);
+		expect(output).toContain(`mkdir -p ${join(home.dir, "workspace")}`);
 		expect(output).not.toContain("daemon_ready");
 		expect(existsSync(join(home.dir, "jabbu.lock"))).toBe(false);
 	});

@@ -898,7 +898,7 @@ export const BOOT_CLIENT = `${TASK_WORK_CLIENT}${CLIENT_UI_HELPERS}${UX_CLIENT}f
 		drawDetail();
 		sync();
 		syncLive();
-		if (how !== "peek") { const title = document.getElementById("detail-title"); if (title) title.focus({ preventScroll: true }); }
+		if (how !== "peek") { const title = document.getElementById("detail-title"); (title && !head.hidden ? title : closer).focus({ preventScroll: true }); }
 	}
 	const CARD_TRACE_NOTES = {
 		no_session: "이 워커의 omp 세션을 찾지 못했습니다",

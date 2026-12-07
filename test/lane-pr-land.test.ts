@@ -1608,6 +1608,90 @@ describe("r33 F3 merged PR with a foreign head (stubbed deps)", () => {
 		expect(seen).toMatchObject({ views: 2, merges: 1 });
 		expect(gitCalls.some((argv) => argv.includes("cherry"))).toBe(false);
 	});
+
+	test("watchCi: a PR merged on a foreign head whose judged commit is a merge claim cherry-picked -m 1 still lands (r55 F3)", async () => {
+		const dir = tempDir("jabbu-pr-land-r55f3-");
+		const probe = "d".repeat(40);
+		const parent1 = "e".repeat(40);
+		const parent2 = "f".repeat(40);
+		const seen = { views: 0, merges: 0 };
+		const deps = stubDeps({
+			git: async (argv) => {
+				if (argv.includes("merge-base")) return { code: 1, stdout: "", stderr: "" };
+				if (argv.includes("rev-list")) return { code: 0, stdout: `${sha} ${parent1} ${parent2}\n`, stderr: "" };
+				if (argv.includes("commit-tree")) return { code: 0, stdout: `${probe}\n`, stderr: "" };
+				if (argv.includes("diff")) return { code: 1, stdout: "", stderr: "" };
+				if (argv.includes("cherry")) {
+					const last = argv[argv.length - 1] ?? "";
+					return { code: 0, stdout: last === probe ? `- ${probe}\n` : "", stderr: "" };
+				}
+				return { code: 0, stdout: "", stderr: "" };
+			},
+			gh: async (argv) => {
+				if (argv[0] === "pr" && argv[1] === "view") {
+					seen.views += 1;
+					return {
+						code: 0,
+						stdout: JSON.stringify({
+							state: "MERGED",
+							headRefOid: foreign,
+							mergeCommit: { oid: merged },
+							title: "t",
+							body: "b",
+						}),
+						stderr: "",
+					};
+				}
+				if (argv[0] === "pr" && argv[1] === "merge") {
+					seen.merges += 1;
+					return { code: 0, stdout: "", stderr: "" };
+				}
+				return { code: 1, stdout: "", stderr: `unexpected gh ${argv.join(" ")}` };
+			},
+		});
+		const outcome = await pollPrLanding(input(dir, "pr-created"), deps);
+		expect(outcome).toMatchObject({ kind: "landed", mergedSha: merged });
+		expect(seen).toMatchObject({ views: 1, merges: 0 });
+	});
+});
+
+describe("r55 F4 merging re-entry re-checks the head and leaks (stubbed deps)", () => {
+	const sha = "a".repeat(40);
+
+	test("merging: a leak in the re-read title blocks, without merging", async () => {
+		const dir = tempDir("jabbu-pr-land-r55f4-");
+		const seen = { views: 0, merges: 0 };
+		const deps = stubDeps({
+			gh: async (argv) => {
+				if (argv[0] === "pr" && argv[1] === "view") {
+					seen.views += 1;
+					return {
+						code: 0,
+						stdout: JSON.stringify({
+							state: "OPEN",
+							headRefOid: sha,
+							mergeCommit: null,
+							title: "t AKIAIOSFODNN7EXAMPLE",
+							body: "b",
+						}),
+						stderr: "",
+					};
+				}
+				if (argv[0] === "pr" && argv[1] === "merge") {
+					seen.merges += 1;
+					return { code: 0, stdout: "", stderr: "" };
+				}
+				return { code: 1, stdout: "", stderr: `unexpected gh ${argv.join(" ")}` };
+			},
+		});
+		deps.checkLeaks = async () => ({ ok: false, hits: ["AKIAIOSFODNN7EXAMPLE"], reason: "gitleaks" });
+		const outcome = await pollPrLanding(stubInput(dir, { prLand: savedPrLand({ step: "merging" }) }), deps);
+		expect(outcome).toMatchObject({
+			kind: "blocked",
+			reason: expect.stringContaining("머지 직전 누출 검사 실패"),
+		});
+		expect(seen).toMatchObject({ views: 1, merges: 0 });
+	});
 });
 
 describe("r39 B-F2 land.errors is consecutive, not cumulative", () => {

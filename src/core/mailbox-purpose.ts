@@ -34,7 +34,7 @@ export function purposeMemo(): (deps: MailboxDeps, reset: boolean) => string | n
 export function setHome(deps: MailboxDeps, row: InboundRow): void {
 	const { store, originKey, log } = deps;
 	const opRef = `home:${row.platformMessageId}`;
-	store.markDispatched(row.platformMessageId, { opRef, entryCursor: null });
+	if (store.claimDispatched(row.platformMessageId, { opRef, entryCursor: null }) === undefined) return;
 	const ref = parseChatOrigin(originKey);
 	let text: string;
 	if (ref === undefined) {

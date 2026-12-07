@@ -2,7 +2,10 @@ import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import type { PauseCheck } from "../core/mailbox-types";
 import type { InboundRecord } from "../core/types";
+import { parseHerdrAgents } from "../dispatch/herdr-output";
 import {
+	HERDR_LIST_STDOUT_CAP,
+	type HerdrAgentEntry,
 	type HerdrAgentStatusResult,
 	type HerdrInterruptResult,
 	type HerdrPromptResult,
@@ -13,11 +16,13 @@ import {
 	herdrInterruptAgent,
 	herdrPromptExisting,
 	herdrReadAgent,
+	herdrRun,
+	isReportedStatus,
 	START_HERDR_TIMEOUT_MS,
 } from "../dispatch/omp";
 import { taskOriginKey } from "../lanes/status";
 import type { LogFields } from "../log";
-import { lastAnswerOf, readLastAssistant } from "../omp/session-tail";
+import { lastAnswerOf, readLastAssistant, sessionPathOf } from "../omp/session-tail";
 import { redact } from "../redact";
 import type { TaskLedger, TaskRow } from "./ledger";
 import { type SshOmpOptions, sshOmpAgentStatus, sshOmpRuntime } from "./ssh-omp-runtime";
@@ -99,6 +104,43 @@ export function herdrRuntime(optionsOf: (row: TaskRow) => HerdrRunnerOptions, st
 
 const READ_TAIL_CHARS = 4_000;
 const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/; // a tail cut never starts on the low half of a split pair
+
+/**
+ * Statuses of several herdr tasks from one `herdr agent list` per host: tasks sharing a host share the fetch (one
+ * spawn + one JSON parse), then each task picks its own entry. A host whose list cannot be read leaves its tasks out:
+ * the caller falls back to the per-task fetch. Non-herdr rows are left out too.
+ */
+export async function batchAgentStatuses(
+	rows: readonly TaskRow[],
+	optionsOf: (row: TaskRow) => HerdrRunnerOptions,
+): Promise<Map<string, HerdrAgentStatusResult>> {
+	const groups = new Map<string, { options: HerdrRunnerOptions; rows: TaskRow[] }>();
+	for (const row of rows) {
+		if (row.runtime !== "herdr") continue;
+		const key = row.host ?? "";
+		const group = groups.get(key) ?? { options: optionsOf(row), rows: [] };
+		group.rows.push(row);
+		groups.set(key, group);
+	}
+	const statuses = new Map<string, HerdrAgentStatusResult>();
+	for (const { options, rows: grouped } of groups.values()) {
+		const list = await herdrRun(["agent", "list"], { ...options, stdoutCap: HERDR_LIST_STDOUT_CAP });
+		if (list.code !== 0) continue;
+		const agents = parseHerdrAgents(list.stdout);
+		if (agents === undefined) continue;
+		for (const row of grouped)
+			statuses.set(row.taskId, statusOfEntry(agents.find((entry) => entry.name === row.agent)));
+	}
+	return statuses;
+}
+
+/** `HerdrAgentStatusResult` for one list entry (`gone` when the entry is missing). */
+function statusOfEntry(agent: HerdrAgentEntry | undefined): HerdrAgentStatusResult {
+	if (agent === undefined) return { ok: true, status: "gone" };
+	const status = isReportedStatus(agent.agent_status) ? agent.agent_status : "unknown";
+	const sessionPath = sessionPathOf(agent.agent_session);
+	return sessionPath === undefined ? { ok: true, status } : { ok: true, status, sessionPath };
+}
 
 /** The Mailbox worker: origin `jabbu/task/<agent>` driven through `port`. `warn` gets a send that failed. */
 export function headlessRuntime(

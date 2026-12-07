@@ -51,6 +51,7 @@ import { ContextMemory, type LiveViewWithContext } from "./mailbox-context";
 import { judgeTurnCost, recordDailyCost, refreshTurnFileCost } from "./mailbox-cost";
 import { RefusalFallbackTracker } from "./mailbox-fallback";
 import { toolActivityText } from "./mailbox-helpers";
+import { headTailReason, rotationCursorKey } from "./mailbox-log-text";
 import {
 	failedNotice,
 	NO_MODEL_NOTICE,
@@ -163,23 +164,11 @@ function seedCallOf(entry: OmpEntry | undefined): CacheCall | undefined {
 	return Number.isNaN(at) ? undefined : cacheCallOf(entry?.message, at);
 }
 
-/** Head + tail of a long failure reason, with an explicit marker for the dropped middle: the head names the failing
- * call, the tail carries the cause. Short text passes through unchanged; the 8 KiB log-line cap (`src/log.ts`) is
- * the bound, so callers do not slice further. Classification still uses the full text (`classifyReason`). */
-const REASON_HEAD_CHARS = 1000;
-const REASON_TAIL_CHARS = 1000;
 /**
- * Ledger cursor holding the epoch whose driver rotation is still owed its context: the durable half of
- * `#rotatedSession`, so a daemon restart between the rotation and the next turn keeps the flag.
+ * What `#dispatch` did: `taken` (another writer's claim went through it first — nothing sent, go on), `sent`, or
+ * `pending` (nothing was sent and the row still waits — a drain stops, so no later row is reordered ahead of it).
  */
-const rotationCursorKey = (originKey: string): string => `rotation:${originKey}`;
-
-function headTailReason(text: string): string {
-	const chars = [...text];
-	if (chars.length <= REASON_HEAD_CHARS + REASON_TAIL_CHARS) return text;
-	const dropped = chars.length - REASON_HEAD_CHARS - REASON_TAIL_CHARS;
-	return `${chars.slice(0, REASON_HEAD_CHARS).join("")}…[truncated ${dropped} chars]…${chars.slice(-REASON_TAIL_CHARS).join("")}`;
-}
+type DispatchOutcome = "sent" | "pending" | "taken";
 
 /** Serial actor per origin: processes inbound messages, driver finals, and exits on one promise chain. */
 export class OriginMailbox {
@@ -872,17 +861,17 @@ export class OriginMailbox {
 			}
 			return;
 		}
-		for (const listed of store.listInbound({ originKey, state: "pending" })) {
+		// The listed rows are one snapshot and are not re-read: a row another writer takes first (a nested drain, another
+		// process) is skipped by its claim, so a backlog costs one write per row that acts, not a read per row that waits.
+		for (const row of store.listInbound({ originKey, state: "pending" })) {
 			// Checked per row so a drain already mid-loop stops too when shutdown flips the flag.
 			if (!this.#acceptingDispatch) return;
-			const row = store.getInbound(listed.platformMessageId);
-			if (row?.state !== "pending") continue;
 			// A frozen bot's autonomous rows wait without blocking the owner's rows behind them.
 			if (this.#frozenHold(row)) continue;
 			if (row.peerUserId !== null) {
 				// Peer bot requests never steer a running turn or consume commands; they wait for idle like followup.
 				if (this.#turn || this.#deps.quotaHoldReason?.() !== undefined) continue;
-				if (!(await this.#dispatch(row))) break;
+				if ((await this.#dispatch(row)) === "pending") break;
 				continue;
 			}
 			if (isHomeCommand(row.textRef)) {
@@ -892,7 +881,7 @@ export class OriginMailbox {
 			const command = parseCommand(row.textRef);
 			if (command?.kind === "followup" && command.arg !== "") {
 				if (this.#turn || this.#deps.quotaHoldReason?.() !== undefined) continue;
-				if (!(await this.#dispatch(row, command.arg))) break;
+				if ((await this.#dispatch(row, command.arg)) === "pending") break;
 				continue;
 			}
 			if (command) {
@@ -917,7 +906,7 @@ export class OriginMailbox {
 				}
 				continue;
 			}
-			if (!(await this.#dispatch(row))) break;
+			if ((await this.#dispatch(row)) === "pending") break;
 		}
 	}
 
@@ -927,11 +916,12 @@ export class OriginMailbox {
 		return isAutonomousRow(this.#deps.originKey, row) && this.#deps.isFrozen?.() === true;
 	}
 
-	/** Returns false when the row was left pending (nothing was sent). */
-	async #dispatch(row: InboundRow, text: string = row.textRef): Promise<boolean> {
+	/** `taken`: another writer's claim went through the row first, so nothing was sent and the drain goes on; `sent`;
+	 * `pending`: nothing sent and the row still waits (a drain stops, so no later row is reordered ahead of it). */
+	async #dispatch(row: InboundRow, text: string = row.textRef): Promise<DispatchOutcome> {
 		const { store, log, originKey } = this.#deps;
-		if (this.#deps.isHeld?.() || this.#deps.quotaHoldReason?.() !== undefined) return false;
-		if (this.#frozenHold(row)) return false; // frozen: an autonomous row stays pending for the unfreeze
+		if (this.#deps.isHeld?.() || this.#deps.quotaHoldReason?.() !== undefined) return "pending";
+		if (this.#frozenHold(row)) return "pending"; // frozen: an autonomous row stays pending for the unfreeze
 		const turn = this.#turn;
 		if (turn && this.#driver) {
 			// The owner's first reply in a thread opened by this bot carries that root even when it is steered: the
@@ -965,21 +955,28 @@ export class OriginMailbox {
 					action: "defer",
 					error: String(error),
 				});
-				return false;
+				return "pending";
 			}
 			const late = ended();
 			if (late !== undefined) {
 				log.info("steer_turn_ended", { origin: originKey, id: row.platformMessageId, opRef: turn.opRef, late });
-				return late === "settled" ? this.#dispatch(row, text) : false;
+				return late === "settled" ? this.#dispatch(row, text) : "pending";
 			}
-			if (!beginSend(this.#deps, row, entryCursor)) return false;
+			// The claim: another writer may have taken the row; a failed write sends nothing and leaves it pending (drain stops).
+			const claim = beginSend(this.#deps, row, entryCursor);
+			if (claim === "taken") return "taken";
+			if (claim === "failed") return "pending";
 			try {
 				await driver.steer(composeTurnPrompt(blocks, text, false));
 			} catch (error) {
-				return parkUncertain(this.#deps, row, "steer_threw", error);
+				parkUncertain(this.#deps, row, "steer_threw", error);
+				return "sent";
 			}
-			if (ended() !== undefined) return parkUncertain(this.#deps, row, "turn_ended_after_steer");
-			if (!markOrPark(this.#deps, row, { opRef: turn.opRef, entryCursor })) return true;
+			if (ended() !== undefined) {
+				parkUncertain(this.#deps, row, "turn_ended_after_steer");
+				return "sent";
+			}
+			if (!markOrPark(this.#deps, row, { opRef: turn.opRef, entryCursor })) return "sent";
 			log.info("steer_delivered", {
 				origin: originKey,
 				id: row.platformMessageId,
@@ -988,7 +985,7 @@ export class OriginMailbox {
 			});
 			turn.progress.steers += 1;
 			this.#reportProgress(turn);
-			return true;
+			return "sent";
 		}
 		let failure: unknown;
 		// A try that throws settles its write-ahead first: only an `unsent` row may be tried again (mailbox-sending.ts).
@@ -1001,6 +998,7 @@ export class OriginMailbox {
 			}
 		};
 		let sent = await attempt();
+		if (sent === "taken") return "taken"; // claimed by another writer while the turn was being opened
 		if (sent === "unsent" && !(failure instanceof SessionCreateHeldError)) {
 			// Restored missing model: rewrite last model_change to fallback and retry once; dead/timed-out live child: drop and retry once.
 			if (this.#driver === undefined && isModelFailureSign(failureSign(failure))) {
@@ -1014,7 +1012,7 @@ export class OriginMailbox {
 				sent = await attempt();
 			}
 		}
-		if (typeof sent === "boolean") return sent;
+		if (typeof sent === "boolean") return sent ? "sent" : "pending";
 		if (sent === "timeout_sending" || sent === "parked") {
 			const model = this.#turnModel();
 			const origin = store.getOrigin(originKey);
@@ -1022,7 +1020,7 @@ export class OriginMailbox {
 			// The child may hold the prompt: stopped, so no run goes on untracked; close if proven tool-free.
 			await this.#stopDriver().catch(() => undefined);
 			if (sent === "timeout_sending") settleTimedOutSend(this.#deps, row, failure, sessionFile, model);
-			return true;
+			return "sent";
 		}
 		const { code, rawReason, notice } = dispatchFailureOutcome(failure, turnPeerOf(row), this.#threadSource());
 		log.error("dispatch_failed", { origin: originKey, id: row.platformMessageId, code, ...errorFields(failure) });
@@ -1032,7 +1030,7 @@ export class OriginMailbox {
 		store.recordTurnFailure({ originKey, opRef, threadRef: row.threadRef, notice });
 		this.#noteQuotaErrorIfLimit(row.threadRef, rawReason);
 		await this.#noteTurnFailure(row.threadRef, rawReason);
-		return true;
+		return "sent";
 	}
 
 	/**
@@ -1049,19 +1047,19 @@ export class OriginMailbox {
 		return heads.size === 0 ? undefined : heads;
 	}
 
-	/** After a turn: repos it committed in (since `#captureHeadsBefore`) go to `onTurnEnded`; none too if `answered`. */
+	/** After a turn: repos it committed in (since `#captureHeadsBefore`) go to `onTurnEnded`; none too if `answered`. The cursor drops only after the record (or the no-rows decision); a failed capture or record keeps it, and no recorder keeps it too — the same rule as `flushDeadTurnHeads`. */
 	async #recordHeadsAfter(turn: ActiveTurn, answered = false): Promise<void> {
 		const before = turn.headsBefore;
 		const { originKey, log, turnHeads } = this.#deps;
 		const chat = answered && parseChatOrigin(originKey) !== undefined;
 		if (before === undefined && !chat) return;
+		if (turnHeads?.onTurnEnded === undefined) return;
 		try {
-			if (before !== undefined) dropTurnHeads(this.#deps.store, turn.opRef);
-			if (turnHeads?.onTurnEnded === undefined) return;
 			const after = await captureHeads([...(before?.keys() ?? [])], { run: turnHeads.run, log });
 			const rows = before === undefined ? [] : changedHeadRows(before, after, this.#deps.clock.now());
 			if (rows.length > 0 || chat)
 				await turnHeads.onTurnEnded({ originKey, opRef: turn.opRef, threadRef: turn.threadRef, rows, answered });
+			if (before !== undefined) dropTurnHeads(this.#deps.store, turn.opRef);
 		} catch (error) {
 			log.warn("turn_head_failed", { origin: originKey, opRef: turn.opRef, error: String(error) });
 		}
@@ -1071,7 +1069,7 @@ export class OriginMailbox {
 	 * Opens the origin's session in a driver and starts one turn for the row; nothing is recorded on failure. False: the
 	 * `sending` write-ahead failed, so nothing was sent and the row stays pending.
 	 */
-	async #startTurn(row: InboundRow, text: string): Promise<boolean> {
+	async #startTurn(row: InboundRow, text: string): Promise<boolean | "taken"> {
 		// A-2: the idle turn's slot is taken here (the only sync point before the open's first await; steer never reaches this). False leaves the row pending as a slot waiter.
 		if (!this.#slot.acquire()) return false;
 		this.#starting += 1;
@@ -1096,7 +1094,7 @@ export class OriginMailbox {
 		return rotation.row;
 	}
 
-	async #openTurn(startRow: InboundRow, text: string): Promise<boolean> {
+	async #openTurn(startRow: InboundRow, text: string): Promise<boolean | "taken"> {
 		const { store, log, originKey } = this.#deps;
 		const row = await this.#coldResumeRotate(startRow);
 		const driver = await this.#ensureDriver(row.threadRef);
@@ -1121,10 +1119,11 @@ export class OriginMailbox {
 		const headsBefore = await this.#captureHeadsBefore(originKey);
 		const board = this.#deps.boardNotice?.();
 		const prompt = await this.#firstTurnPrompt(row, text, peerNotice, board?.block);
-		// The write-ahead: a failed write sends nothing; the stopped child reopens with the same first-prompt context.
-		if (!beginSend(this.#deps, row, entryCursor)) {
+		// The write-ahead and claim: a failed write sends nothing; a row another writer took since the list is skipped.
+		const claim = beginSend(this.#deps, row, entryCursor);
+		if (claim !== "claimed") {
 			await this.#stopDriver().catch(() => undefined);
-			return false;
+			return claim === "taken" ? "taken" : false;
 		}
 		const opRef = await driver.prompt(prompt);
 		// Only once the prompt went through: a failed one leaves the notices and the rotation context for the next turn.
@@ -1635,8 +1634,8 @@ export class OriginMailbox {
 		const opRef = `${command.kind}:${row.platformMessageId}${side}`;
 		if (command.kind === "new") return this.#newEpoch(opRef, threadRef);
 		if (command.kind === "stop") return this.#stopTurn(row, opRef);
-		// Mark first so a failing command can never leave its text pending for a later prompt.
-		store.markDispatched(row.platformMessageId, { opRef, entryCursor: null });
+		// The claim, before anything else: unlike a fresh read, the conditional write itself says whether the row is ours.
+		if (store.claimDispatched(row.platformMessageId, { opRef, entryCursor: null }) === undefined) return;
 		if (command.arg === "" && this.#deps.commandPicker !== undefined && isPickerCommand(command.kind)) {
 			const kind = command.kind;
 			const handled = await this.#deps
@@ -1729,7 +1728,8 @@ export class OriginMailbox {
 		const pendingIds = store.listInbound({ originKey, state: "pending" }).map((pending) => pending.platformMessageId);
 		const earlier = new Set(pendingIds.slice(0, Math.max(pendingIds.indexOf(row.platformMessageId), 0)));
 		const cancelled = waitingRows(this.#host).filter((waiting) => earlier.has(waiting.row.platformMessageId));
-		store.markDispatched(row.platformMessageId, { opRef, entryCursor: null });
+		// Mark first so a failing command never leaves its text pending; a row another writer took first is not marked twice.
+		if (store.claimDispatched(row.platformMessageId, { opRef, entryCursor: null }) === undefined) return;
 		for (const waiting of cancelled) store.discard(waiting.row.platformMessageId, opRef);
 		let note = cancelled.length === 0 ? "" : ` 대기 ${cancelled.length}개를 취소했습니다.`;
 		const answer = (text: string): void => {

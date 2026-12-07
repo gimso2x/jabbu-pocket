@@ -2,8 +2,9 @@ import { join } from "node:path";
 import { planPathsIn } from "../lanes/declared";
 import { defaultGit, type GitRunner } from "../lanes/verify";
 import { taskDocsCommitTitle } from "./docs";
-import { readRegularFile, type TaskHostOps } from "./host";
+import type { TaskHostOps } from "./host";
 import type { TaskRow } from "./ledger";
+import { readRegularFile } from "./read-regular-file";
 import { recordNow } from "./records";
 import { insideWorktree } from "./records-closed";
 

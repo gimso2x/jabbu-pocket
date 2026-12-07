@@ -55,8 +55,9 @@ import {
 	receiptNowOf,
 	receiptStaleOf,
 } from "./land";
-import { claimInBase, landedOutside } from "./land-outside";
+import { claimInBase, LandProbeCache, landedOutside } from "./land-outside";
 import { closeLaneTreeGone, type LaneTree, laneTreeLeft, leftoverCleanup } from "./lane-tree";
+import { preserveLaneArtifacts } from "./manager-artifacts";
 import {
 	AUTO_LAND_OFF,
 	CHECK_DETAIL_MAX,
@@ -116,7 +117,7 @@ import {
 	resolvePushTarget,
 } from "./pr";
 import { PR_LAND_POLL_MS } from "./pr-land-steps";
-import { preserveFileEvidence, verifyProgressEvidence } from "./progress-evidence";
+import { verifyProgressEvidence } from "./progress-evidence";
 import { nextGuardOnResume, resetRunMeta } from "./proof-card-guard";
 import { cleanQaWorktrees, createGateSlot, type GateSlot, qaDepsOf, runLaneQa, untilAborted } from "./qa";
 import { claimRecoveryLane } from "./recovery-match";
@@ -205,6 +206,7 @@ export class LaneManager {
 	readonly #settlesInBackground = new Set<Promise<void>>();
 	/** A tick verdict that was deferred judges the same claim (`claimedAt`) again only from `at` (memory only). */
 	readonly #nextSettleAt = new Map<string, { claimedAt: number; at: number }>();
+	readonly #landProbes = new LandProbeCache();
 	/** One `[check: …]` run at a time across all lanes: the tail of the queue for the check slot. */
 	#checkSlotTail: Promise<void> = Promise.resolve();
 	/** The running checks' abort switches (`stop()` pulls them). */
@@ -251,7 +253,7 @@ export class LaneManager {
 			deps,
 			removeWorktree: (input) => ops.removeWorktree(input),
 			patchLand: (name, patch, entry) => this.#patchLand(name, patch, entry),
-			preserve: (name, worktree) => this.#preserveArtifacts(name, worktree),
+			preserve: (name, worktree) => preserveLaneArtifacts(this.#deps, name, worktree),
 			sync: (row) => this.#sync(row, "transition"),
 			showResult: (row, fresh) => this.#showResult(row, fresh),
 			editCard: (row, cardTs, view) => editCard(this.#deps, row, cardTs, view),
@@ -645,13 +647,17 @@ export class LaneManager {
 						);
 					if (threadOpened) await archiveThreadOf(this.#deps, rootRef, "start");
 				}
-				// A failed start leaves no worktree or branch; the start error is shown, a cleanup failure logged.
-				if (created)
-					await this.#ops
-						.removeWorktree({ repo, worktree, branch })
-						.catch((error: unknown) =>
-							log.warn("lane_worktree_cleanup_failed", { lane: laneId, repo, worktree, branch, error: String(error) }),
-						);
+				// A failed start leaves no row to carry `land.cleanup`, so what survives the cleanup is logged with
+				// the lane id. A stale worktree admin entry can keep `branch -D` from deleting the branch, so prune
+				// once and retry the removal before reporting the leftovers.
+				if (created) {
+					let left = await this.#removeLaneWorktree(laneId, { repo, worktree, branch });
+					if (left.length > 0) {
+						await defaultGit(["-C", repo, "worktree", "prune"]).catch(() => undefined);
+						left = await this.#removeLaneWorktree(laneId, { repo, worktree, branch });
+					}
+					if (left.length > 0) log.warn("lane_worktree_cleanup_left", { lane: laneId, left: left.join(", ") });
+				}
 				throw error;
 			} finally {
 				this.#starting -= 1;
@@ -1148,39 +1154,18 @@ export class LaneManager {
 
 	/**
 	 * The one way a lane's worktree goes (landing, discard, a refused launch, a merge made outside): its recorded file
-	 * evidence is kept first (`#preserveArtifacts`), then the worktree and branch are removed. A removal that fails
+	 * evidence is kept first (`preserveLaneArtifacts`), then the worktree and branch are removed. A removal that fails
 	 * now throws (see `removeWorktree`): it is logged here and left to the caller, never thrown — the lane already
 	 * landed or closed. Returns what is still there, so the caller can say what survived.
 	 */
 	async #removeLaneWorktree(name: string, input: LaneTree): Promise<string[]> {
-		await this.#preserveArtifacts(name, input.worktree);
-		await this.#ops.removeWorktree(input).catch((error: unknown) => {
-			this.#deps.log.warn("lane_worktree_cleanup_failed", { lane: name, error: String(error) });
-		});
+		await preserveLaneArtifacts(this.#deps, name, input.worktree);
+		await this.#ops
+			.removeWorktree(input)
+			.catch((error: unknown) =>
+				this.#deps.log.warn("lane_worktree_cleanup_failed", { lane: name, ...input, error: String(error) }),
+			);
 		return laneTreeLeft(defaultGit, input);
-	}
-
-	/**
-	 * Copies the lane's recorded file evidence to `<artifactsDir>/<lane>/artifacts/<sha256>` before its worktree is
-	 * removed. A file that changed is a warning in the lane's history (`artifact_drift`), a copy that failed too
-	 * (`artifact_copy_failed`); neither stops the removal — nothing would ever clean the worktree up again. Never throws.
-	 */
-	async #preserveArtifacts(name: string, worktree: string): Promise<void> {
-		const { store, log, lanesDir } = this.#deps;
-		const lane = store.getLane(name);
-		const files = lane?.meta.evidence?.filter((entry) => "file" in entry) ?? [];
-		if (lane === undefined || lanesDir === undefined || files.length === 0) return;
-		try {
-			const kept = await preserveFileEvidence(worktree, join(lanesDir, name, "artifacts"), lane.meta.evidence ?? []);
-			for (const problem of kept.problems) {
-				log.warn(problem.event, { lane: name, detail: problem.detail });
-				store.patchLane(name, { event: problem.event, detail: problem.detail }, {});
-			}
-			store.patchLane(name, undefined, { evidence: kept.evidence });
-		} catch (error) {
-			log.warn("artifact_copy_failed", { lane: name, error: String(error) });
-			store.patchLane(name, { event: "artifact_copy_failed", detail: String(error) }, {});
-		}
 	}
 
 	/**
@@ -1553,14 +1538,13 @@ export class LaneManager {
 		if (expected.status === "not-done") {
 			const current = this.#deps.store.getLane(lane.name);
 			if (current?.status !== "not-done") return { text: `닫을 상태가 아닙니다 (${current?.status ?? "레인 없음"}).` };
-			if (current.meta.checks?.head !== sha || failedChecksOf(current).length === 0) {
+			if (current.meta.checks?.head !== sha || failedChecksOf(current).length === 0)
 				return { text: "그사이 검사 상태가 바뀌어 닫지 않았습니다." };
-			}
 			if (this.#deps.laneBusy?.(current.originKey) === true) {
 				return { text: '레인이 아직 작업 중입니다. 끝난 뒤 다시 "닫아"라고 해 주세요.' };
 			}
 		} else {
-			const superseded = lands ? this.#claimSuperseded(lane) : undefined;
+			const superseded = this.#claimSuperseded(lane);
 			if (superseded !== undefined) return superseded;
 		}
 		const closed = this.#deps.store.transitionLane(
@@ -2107,7 +2091,7 @@ export class LaneManager {
 					{ repo, baseBranch, branch, worktree, sha, push },
 					{
 						onMerged: (preSha) => void this.#patchLand(name, { preSha }),
-						beforeCleanup: () => this.#preserveArtifacts(name, worktree),
+						beforeCleanup: () => preserveLaneArtifacts(this.#deps, name, worktree),
 					},
 				);
 			}
@@ -3055,7 +3039,7 @@ export class LaneManager {
 				await this.#sync(lane, "tick");
 				await this.#tickLanding(lane);
 				if (!frozen && (lane.status === "not-done" || this.#isUnlanded(lane)))
-					await this.#closeIfLandedOutside(lane.name);
+					await this.#closeIfLandedOutside(lane.name, now);
 				if (lane.meta.land?.state === "merged-not-pushed") await this.#markPushedOutside(lane.name);
 			} catch (error) {
 				this.#deps.log.error("lane_tick_failed", { lane: lane.name, ...errorFields(error) });
@@ -3140,7 +3124,7 @@ export class LaneManager {
 		return lane.status === "closed" && (lane.meta.land?.state === "pending" || lane.meta.land?.state === "blocked");
 	}
 
-	async #closeIfLandedOutside(name: string): Promise<void> {
+	async #closeIfLandedOutside(name: string, now: number): Promise<void> {
 		const { store, log } = this.#deps;
 		const lane = store.getLane(name);
 		const wasClosed = lane?.status === "closed";
@@ -3160,7 +3144,8 @@ export class LaneManager {
 			baseSha === undefined ||
 			this.#settling.has(name) ||
 			this.#landing.has(name) ||
-			this.#deps.laneBusy?.(lane.originKey) === true
+			this.#deps.laneBusy?.(lane.originKey) === true ||
+			!(await this.#landProbes.shouldProbe(defaultGit, name, lane, commit, now))
 		)
 			return;
 		const treeGone = (await laneTreeLeft(defaultGit, { repo, worktree, branch })).length === 0;
@@ -3205,9 +3190,18 @@ export class LaneManager {
 		if (landed !== undefined) await this.#deps.wikiNotes?.laneLanded(landed);
 		// An idle child of this lane still has the worktree as its cwd.
 		await this.#deps.stopWhenIdle(lane.originKey);
-		const left = await this.#removeLaneWorktree(name, { repo, worktree, branch });
+		// A turn may have started while the landing was prepared: leave the worktree, like discard does. The tick
+		// only revisits unlanded lanes, so a skipped removal is recorded on `land.cleanup` instead of retried.
+		const busy = this.#deps.laneBusy?.(lane.originKey) === true;
+		const left = busy
+			? await laneTreeLeft(defaultGit, { repo, worktree, branch })
+			: await this.#removeLaneWorktree(name, { repo, worktree, branch });
 		const row = left.length === 0 ? store.getLane(name) : this.#patchLand(name, { cleanup: leftoverCleanup(left) });
-		if (left.length > 0) log.warn("lane_external_land_cleanup_left", { lane: name, left: left.join(", ") });
+		if (left.length > 0)
+			log.warn(busy ? "lane_external_land_deferred" : "lane_external_land_cleanup_left", {
+				lane: name,
+				left: left.join(", "),
+			});
 		this.#dropReviewFiles(row ?? lane);
 		// As on every landing path: refresh the Outcome card (no stale 머지 대기 buttons) and record leftovers.
 		if (row !== undefined) await this.#showResult(await this.#sync(row, "transition"), false);

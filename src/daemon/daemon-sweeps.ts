@@ -41,13 +41,14 @@ export class GateSweep {
 		const interval = this.#ctx.options.gateSweepMs ?? DEFAULT_GATE_SWEEP_MS;
 		const store = this.#ctx.store;
 		if (interval <= 0 || store === undefined) return;
-		const owner = ownerTarget(this.#ctx, "gate_sweep");
-		if (owner === undefined) return;
 		const now = this.#ctx.clock.now();
 		// Monotonic throttle + stamp: wall time as mono let a backward jump hide a dead sweep (r48 F1) and pause evaluation (r48 F2).
+		// The throttle runs before the owner lookup, whose unroutable warn would otherwise flood the log every 15 s.
 		const mono = this.#ctx.options.monoNow?.() ?? performance.now();
 		if (mono - this.#lastGateSweepMono < interval) return;
 		this.#lastGateSweepMono = mono;
+		const owner = ownerTarget(this.#ctx, "gate_sweep");
+		if (owner === undefined) return;
 		const unevaluated = new Set(this.#gateStates.keys());
 		const gates = collectGates({
 			homeDir: this.#ctx.options.config.homeDir,

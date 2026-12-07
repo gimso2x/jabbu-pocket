@@ -17,6 +17,15 @@ export const octal = (mode: number): string => `0${mode.toString(8)}`;
 type Report = (ok: boolean, name: string, detail: string) => void;
 
 /**
+ * A 401 from Discord means the token itself was rejected (a wrong token, a reset token, a client secret pasted in
+ * its place): name where a fresh one goes instead of leaving the bare `401: Unauthorized`.
+ */
+const discordTokenHint = (detail: string, botTokenFile: string): string =>
+	detail.includes("401")
+		? `${detail} (token rejected: get a fresh bot token in the Discord Developer Portal and put it in ${botTokenFile}, mode 0600)`
+		: detail;
+
+/**
  * Bound for the git probes below: the same 10 s `requireGitRepo` (`config.ts`) gives its `rev-parse` call, so a
  * wedged git cannot hang `doctor` past one probe. Kept local to this file rather than shared with `config.ts` —
  * that file sits exactly on its LOC baseline. The `timeoutMs` parameter on the two checks is the seam for it.
@@ -52,13 +61,21 @@ export async function checkDiscord(
 		const user = await rest.getCurrentUser();
 		report(true, "discord users/@me", escapeControl(`bot_user_id=${user.id} username=${user.username ?? "?"}`));
 	} catch (error) {
-		report(false, "discord users/@me", escapeControl(error instanceof Error ? error.message : String(error)));
+		report(
+			false,
+			"discord users/@me",
+			escapeControl(discordTokenHint(error instanceof Error ? error.message : String(error), discord.botTokenFile)),
+		);
 	}
 	try {
 		const gateway = await rest.getGatewayBot();
 		report(true, "discord gateway/bot", escapeControl(`url=${gateway.url}`));
 	} catch (error) {
-		report(false, "discord gateway/bot", escapeControl(error instanceof Error ? error.message : String(error)));
+		report(
+			false,
+			"discord gateway/bot",
+			escapeControl(discordTokenHint(error instanceof Error ? error.message : String(error), discord.botTokenFile)),
+		);
 	}
 	if (homeDir !== undefined) checkDiscordGateway(homeDir, config, report);
 }
@@ -101,6 +118,38 @@ export function checkDiscordGateway(
 }
 
 /**
+ * The configured workspace, missing or not a directory, is the newuser F1 trap: `loadConfig` accepts it (only
+ * overlap is checked there) and the first DM dies as an ENOENT spawn. `undefined` when it is a directory, else
+ * the reason it cannot host a turn.
+ */
+export function workspaceProblem(workspaceDir: string): string | undefined {
+	try {
+		return statSync(workspaceDir).isDirectory() ? undefined : `${workspaceDir} is not a directory`;
+	} catch {
+		return `${workspaceDir} missing`;
+	}
+}
+
+/** The `workspace` doctor line: a missing workspace fails here instead of on the first DM. */
+export function checkWorkspaceDir(config: Pick<JabbuConfig, "workspaceDir">, report: Report): void {
+	const problem = workspaceProblem(config.workspaceDir);
+	if (problem !== undefined) report(false, "workspace", `${problem} (mkdir -p ${config.workspaceDir} to recreate it)`);
+}
+
+/**
+ * The boot refusal for a missing workspace: `undefined` when it is a directory, otherwise the refusal is already
+ * written to stderr and the return value is the process exit code.
+ */
+export function refuseMissingWorkspace(config: Pick<JabbuConfig, "workspaceDir">): number | undefined {
+	const problem = workspaceProblem(config.workspaceDir);
+	if (problem === undefined) return undefined;
+	process.stderr.write(
+		`jabbu-pocket daemon: refusing to start: workspace ${problem} (mkdir -p ${config.workspaceDir} to recreate it)\n`,
+	);
+	return 1;
+}
+
+/**
  * The `backup bundle` line. The bundle carries the conversation memory and operator files (sessions/, config.json,
  * workspace/, scripts/); a home that only backs up the ledger is half protected, so the stamp must name a bundle that
  * still exists and is fresh. A ledger-only home has no bundle sources at all — `runBackup` correctly writes no bundle
@@ -108,6 +157,8 @@ export function checkDiscordGateway(
  * a prune bug, disk corruption) must not keep reporting a fresh backup.
  */
 export function checkBackupBundle(homeDir: string, report: Report, warn: (name: string, detail: string) => void): void {
+	// No home yet: the `fail home` line already says to run init, and a first-install warn here would contradict it.
+	if (!existsSync(homeDir)) return;
 	const stamp = readStamp(join(homeDir, "backups"));
 	const bundleSources = BUNDLE_SOURCES.filter((name) => existsSync(join(homeDir, name)));
 	if (stamp === undefined && !existsSync(join(homeDir, "jabbu.db"))) {

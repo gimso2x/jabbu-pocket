@@ -14,6 +14,7 @@ import {
 	type PrLandDeps,
 	type PrLandInput,
 	type PrRun,
+	type PrView,
 	prTextOf,
 	requiredChecksOf,
 	rerunOrRework,
@@ -87,21 +88,9 @@ async function gate(run: PrRun): Promise<PrLandOutcome | undefined> {
 		};
 	}
 	if (ancestor.code !== 0) throw new Error(`git merge-base 실패: ${failureOf(ancestor)}`);
-	if (input.denylistFile === undefined) return blocked("recordsRepo가 없어 누출 검사를 할 수 없습니다.");
-	const leaks = await deps.checkLeaks({
-		repo: input.repo,
-		base: `refs/remotes/${tracking}`,
-		sha: input.sha,
-		denylistFile: input.denylistFile,
-		gitleaks: deps.gitleaks,
-		texts: { "pr-title": prTextOf(input).title, "pr-body": prTextOf(input).body },
-	});
-	if (!leaks.ok) {
-		const shown = leaks.hits.slice(0, HITS_SHOWN).join(", ");
-		return blocked(
-			`누출 검사 실패 ${leaks.hits.length}건${shown === "" ? "" : `: ${shown}`}${leaks.reason === undefined ? "" : ` (${leaks.reason})`}`,
-		);
-	}
+	const texts = { "pr-title": prTextOf(input).title, "pr-body": prTextOf(input).body };
+	const stop = await checkLeaksOf(run, `refs/remotes/${tracking}`, input.sha, texts, "누출 검사 실패");
+	if (stop !== undefined) return stop;
 	deps.crash?.("leak-passed");
 	advance(run, { step: "leak-checked" });
 	return undefined;
@@ -274,6 +263,38 @@ async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
 	return judgeCi(run, ci);
 }
 
+/** The leak check on `sha` with `texts` as the PR title/body; the blocked outcome, or undefined when clean. */
+async function checkLeaksOf(
+	run: PrRun,
+	base: string,
+	sha: string,
+	texts: { "pr-title": string; "pr-body": string },
+	label: string,
+): Promise<PrLandOutcome | undefined> {
+	if (run.input.denylistFile === undefined) return blocked("recordsRepo가 없어 누출 검사를 할 수 없습니다.");
+	const leaks = await run.deps.checkLeaks({
+		repo: run.input.repo,
+		base,
+		sha,
+		denylistFile: run.input.denylistFile,
+		gitleaks: run.deps.gitleaks,
+		texts,
+	});
+	if (leaks.ok) return undefined;
+	const shown = leaks.hits.slice(0, HITS_SHOWN).join(", ");
+	return blocked(
+		`${label} ${leaks.hits.length}건${shown === "" ? "" : `: ${shown}`}${leaks.reason === undefined ? "" : ` (${leaks.reason})`}`,
+	);
+}
+
+/** The head and leak checks before the squash merge, on `ci-green` and on a `merging` re-entry: a resume after a failed merge must not merge a title/body edited in the meantime (including a pasted secret) unchecked. */
+async function checkBeforeMerge(run: PrRun, view: PrView, pinned: string): Promise<PrLandOutcome | undefined> {
+	if (view.headRefOid !== pinned) return held(`PR head가 바뀜(${shortSha(view.headRefOid)}) — 검사한 커밋이 아닙니다.`);
+	await fetchBase(run);
+	const texts = { "pr-title": view.title, "pr-body": view.body };
+	return checkLeaksOf(run, `refs/remotes/${trackingRef(run)}`, pinned, texts, "머지 직전 누출 검사 실패");
+}
+
 /** `ci-green` and `merging`: the leak check once more, then the squash merge pinned to the checked commit. */
 async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	const { input, deps } = run;
@@ -284,26 +305,10 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	const { view } = first;
 	if (view.state === "MERGED") return mergedStep(run, view);
 	if (view.state === "CLOSED") return held("PR이 머지 없이 닫혔습니다.");
-	if (run.state.step === "ci-green") {
-		if (view.headRefOid !== pinned)
-			return held(`PR head가 바뀜(${shortSha(view.headRefOid)}) — 검사한 커밋이 아닙니다.`);
-		if (input.denylistFile === undefined) return blocked("recordsRepo가 없어 누출 검사를 할 수 없습니다.");
-		await fetchBase(run);
-		const leaks = await deps.checkLeaks({
-			repo: input.repo,
-			base: `refs/remotes/${trackingRef(run)}`,
-			sha: pinned,
-			denylistFile: input.denylistFile,
-			gitleaks: deps.gitleaks,
-			texts: { "pr-title": view.title, "pr-body": view.body },
-		});
-		if (!leaks.ok) {
-			const shown = leaks.hits.slice(0, HITS_SHOWN).join(", ");
-			return blocked(
-				`머지 직전 누출 검사 실패 ${leaks.hits.length}건${shown === "" ? "" : `: ${shown}`}${leaks.reason === undefined ? "" : ` (${leaks.reason})`}`,
-			);
-		}
-		advance(run, { step: "merging", mergeReadFails: 0 });
+	if (run.state.step === "ci-green" || run.state.step === "merging") {
+		const stop = await checkBeforeMerge(run, view, pinned);
+		if (stop !== undefined) return stop;
+		if (run.state.step === "ci-green") advance(run, { step: "merging", mergeReadFails: 0 });
 	}
 	const merged = await tool(run, "gh", [
 		"pr",

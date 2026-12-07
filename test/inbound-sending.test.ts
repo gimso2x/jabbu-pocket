@@ -72,6 +72,20 @@ describe("inbound transitions with sending", () => {
 		invalid(() => store.markSending(parked, null));
 	});
 
+	test("a claim takes a row only while it is pending: undefined means another writer went first", () => {
+		const steered = row();
+		expect(store.claimSending(steered, "leaf-3")).toMatchObject({ state: "sending", entryCursor: "leaf-3" });
+		expect(store.claimSending(steered, "leaf-4")).toBeUndefined();
+		expect(store.getInbound(steered)).toMatchObject({ state: "sending", entryCursor: "leaf-3" });
+		const command = row();
+		expect(store.claimDispatched(command, { opRef: "status:1", entryCursor: null })).toMatchObject({
+			state: "dispatched",
+			opRef: "status:1",
+		});
+		expect(store.claimDispatched(command, { opRef: "status:2", entryCursor: null })).toBeUndefined();
+		expect(store.getInbound(command)?.opRef).toBe("status:1");
+	});
+
 	test("a sending row ends as dispatched, uncertain or pending", () => {
 		const sent = sending();
 		expect(store.markDispatched(sent, { opRef: "op-1", entryCursor: "c" })).toMatchObject({ state: "dispatched" });

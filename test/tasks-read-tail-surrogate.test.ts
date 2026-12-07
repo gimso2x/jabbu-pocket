@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { taskMailboxPort } from "../src/daemon/daemon-task-resume";
 import { taskOriginKey } from "../src/lanes/status";
-import { AGY_LAST_ANSWER_FILE } from "../src/omp/agy-print-driver";
+import { AGY_LAST_ANSWER_FILE } from "../src/omp/agy-print-answer";
 import { headlessRuntime } from "../src/tasks/runtime";
 import { fakeMailbox, localTask } from "./helpers/local-task";
 

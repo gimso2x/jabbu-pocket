@@ -130,9 +130,9 @@ function tsBefore(a: string, b: string): boolean {
 
 /**
  * Thread context for a peer bot's request: the thread root plus every other message after this bot's last post in
- * the thread (this bot's own posts are left out, the request itself too), at most 30 messages and 16KB with the
- * oldest cut first. Every message sits in a quoted fence (data, not instructions) and is redacted. Null when the
- * request opens the thread or nothing else is there.
+ * the thread (this bot's own posts are left out, the request itself too), at most 30 messages and 16KB — the root
+ * always stays, the oldest after it are cut first. Every message sits in a quoted fence (data, not instructions)
+ * and is redacted. Null when the request opens the thread or nothing else is there.
  */
 export function peerThreadContextBlock(
 	messages: readonly ThreadMessage[],
@@ -144,16 +144,16 @@ export function peerThreadContextBlock(
 	const root = messages[0];
 	if (root === undefined || root.ts === currentTs) return null;
 	const lastSelf = messages.findLastIndex((m) => m.user === selfUserId && tsBefore(m.ts, currentTs));
-	const picked = [root, ...messages.slice(Math.max(lastSelf + 1, 1))].filter(
-		(m, i) => i === 0 || (m.user !== selfUserId && tsBefore(m.ts, currentTs)),
-	);
+	const picked = [root, ...messages.slice(Math.max(lastSelf + 1, 1))]
+		.filter((m, i) => i === 0 || (m.user !== selfUserId && tsBefore(m.ts, currentTs)))
+		.filter((_, i, all) => i === 0 || i > all.length - PEER_CONTEXT_MAX_MESSAGES);
 	const render = (m: ThreadMessage): string => {
 		const who = m.user === selfUserId ? "이 봇" : (m.user ?? m.botId ?? "알 수 없음").replace(/[^A-Za-z0-9_]/g, "");
 		const ms = m.at ?? Number(m.ts) * 1000;
 		return `[${who} ${Number.isFinite(ms) ? new Date(ms).toISOString() : m.ts}]\n${truncateUtf8(redact(m.text), PEER_CONTEXT_MESSAGE_CHARS)}`;
 	};
-	const entries = picked.map(render).slice(-PEER_CONTEXT_MAX_MESSAGES);
-	while (entries.length > 1 && byteLength(entries.join("\n")) > PEER_CONTEXT_MAX_BYTES) entries.shift();
+	const entries = picked.map(render);
+	while (entries.length > 1 && byteLength(entries.join("\n")) > PEER_CONTEXT_MAX_BYTES) entries.splice(1, 1);
 	const body = wrapQuoted(entries, fenceId, "스레드 맥락 글");
 	if (body === "") return null;
 	return [THREAD_CONTEXT_HEADER, `스레드 ${threadRef} — 시작 글과 이 봇의 마지막 글 이후(오래된 순):`, body].join("\n");

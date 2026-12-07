@@ -461,7 +461,7 @@ describe("board event fan-out", () => {
 		);
 	});
 
-	test("a throwing board read drops one flush event instead of killing the server", async () => {
+	test("a throwing board read sends the board_failed panel instead of killing the server (r56 S-F2)", async () => {
 		let calls = 0;
 		const { base, source } = setup({
 			debounceMs: 0,
@@ -474,7 +474,8 @@ describe("board event fan-out", () => {
 		const client = await EventStream.open(base);
 		expect(await client.nextName()).toBe("v1");
 		// With no debounce the flush runs inside `set`, so the throwing read surfaces here if uncaught.
-		source.set(boardNamed("v2")); // its flush reads the board once and throws: no event, no crash
+		source.set(boardNamed("v2")); // its flush reads the board once and throws: the error panel goes out, no crash
+		expect(await client.next()).toBe(JSON.stringify({ ok: false, error: "board_failed", origin: source.origin }));
 		source.set(boardNamed("v3")); // the next change reads fine and reaches the stream
 		expect(await client.nextName()).toBe("v3");
 		expect(calls).toBe(3);

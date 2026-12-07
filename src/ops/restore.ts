@@ -1,11 +1,14 @@
-import { chmodSync, copyFileSync, existsSync, mkdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { timezoneOfHome } from "../config";
 import { acquireLock, LockHeldError } from "../daemon/lock";
-import { BACKUP_FILE_PATTERN, backupStamp, fsyncPath } from "./backup";
+import { backupStamp, fsyncPath, PRE_RESTORE_KEEP, PRE_RESTORE_PATTERN, readStamp, sha256File } from "./backup";
 import { linkFile } from "./backup-files";
+import { rollbackFailureSuffix } from "./restore-cleanup";
+import { resolveRestoreSource } from "./restore-source";
 import { installError, RestoreError, verifyRestoreCopy } from "./restore-verify";
 
+export { resolveRestoreSource } from "./restore-source";
 export { RestoreError } from "./restore-verify";
 
 export interface RestoreOptions {
@@ -44,37 +47,20 @@ function freshPreRestoreDir(homeDir: string, stamp: string): string {
 	return dir;
 }
 
-/** Maps the CLI argument to the backup file: a daily name (or `backups/<name>`) inside the home, or an absolute file. */
-export function resolveRestoreSource(homeDir: string, source: string): string {
-	const backupsDir = join(homeDir, "backups");
-	let path: string;
-	if (isAbsolute(source)) path = resolve(source);
-	else {
-		const name = source.startsWith("backups/") ? source.slice("backups/".length) : source;
-		if (name !== basename(name) || !BACKUP_FILE_PATTERN.test(name)) {
-			throw new RestoreError(
-				"bad_source",
-				`${source} is neither a jabbu-YYYYMMDD-HHMMSS.db in backups/ nor an absolute path`,
-			);
+/** The restore path is the only one that makes `pre-restore-*` generations: drop the ones older than the newest. */
+function prunePreRestoreGenerations(backupsDir: string): void {
+	const names = readdirSync(backupsDir, { withFileTypes: true })
+		.filter((e) => e.isDirectory() && PRE_RESTORE_PATTERN.test(e.name))
+		.map((e) => e.name)
+		.sort()
+		.reverse();
+	for (const name of names.slice(PRE_RESTORE_KEEP)) {
+		try {
+			rmSync(join(backupsDir, name), { recursive: true, force: true });
+		} catch {
+			// best effort: the restore already succeeded, and the next restore prunes again
 		}
-		path = join(backupsDir, name);
 	}
-	// `throwIfNoEntry: false`: a missing source reports `bad_source`, while any other stat failure still throws.
-	const stat = statSync(path, { throwIfNoEntry: false });
-	if (stat === undefined) throw new RestoreError("bad_source", `${path} does not exist`);
-	if (!stat.isFile()) throw new RestoreError("bad_source", `${path} is not a regular file`);
-	// A hard link hides where its other names live, and a live ledger's -wal sits beside one of those: refuse it.
-	if (stat.nlink > 1)
-		throw new RestoreError("bad_source", `${path} is a hard link (${stat.nlink} names): copy the backup file first`);
-	// A -wal or -journal next to the source means a live or crashed ledger, not a self-contained backup: copying only
-	// the main file would silently drop (or half-apply) its newest pages. A symlink is checked at its real path too.
-	for (const sidecar of new Set([path, realpathSync(path)].flatMap((p) => [`${p}-wal`, `${p}-journal`])))
-		if (existsSync(sidecar))
-			throw new RestoreError(
-				"bad_source",
-				`${sidecar} exists: the source is not a self-contained backup (checkpoint it or use a backup file)`,
-			);
-	return path;
 }
 
 /**
@@ -87,6 +73,11 @@ export async function runRestore(options: RestoreOptions): Promise<RestoreResult
 	const { homeDir } = options;
 	const rename = options.rename ?? renameSync;
 	const source = resolveRestoreSource(homeDir, options.source);
+	// The stamp names the backup `runBackup` just verified: when it names this source and carries a hash, the file
+	// on disk must still be that file — a restore must not install a copy that drifted after the backup.
+	const stamped = readStamp(join(homeDir, "backups"));
+	if (stamped?.file === basename(source) && stamped.sha256 !== undefined && stamped.sha256 !== sha256File(source))
+		throw new RestoreError("integrity_check_failed", `${source} no longer matches its backup stamp`);
 	const target = join(homeDir, "jabbu.db");
 	const stamp = backupStamp(options.now ?? new Date());
 
@@ -120,12 +111,13 @@ export async function runRestore(options: RestoreOptions): Promise<RestoreResult
 		};
 		if (!options.yes) return { applied: false, plan };
 		install(plan, rename, timezoneOfHome(homeDir));
+		// Daily retention stays with `pruneBackups` (backup only): the restore path just prunes its own generations.
+		prunePreRestoreGenerations(join(homeDir, "backups"));
 		return { applied: true, plan };
 	} finally {
 		lock.release();
 	}
 }
-
 function install(plan: RestorePlan, rename: (from: string, to: string) => void, timezone: string): void {
 	const { source, target, preRestoreDir } = plan;
 	const tmp = join(dirname(target), `jabbu.db.restore-${crypto.randomUUID()}.tmp`);
@@ -165,7 +157,7 @@ function install(plan: RestorePlan, rename: (from: string, to: string) => void, 
 				rollbackErrors.push(`${basename(to)}: ${e instanceof Error ? e.message : String(e)}`);
 			}
 		}
-		const rollback = rollbackErrors.length > 0 ? `; rollback also failed: ${rollbackErrors.join("; ")}` : "";
+		const rollback = rollbackFailureSuffix(rollbackErrors, parked.length > 0 ? preRestoreDir : undefined);
 		if (error instanceof RestoreError && rollback === "") throw error;
 		throw installError(error, rollback);
 	}

@@ -104,6 +104,8 @@ export interface TaskSweepDeps extends ReworkTipDeps {
 	remind(row: TaskRow, text: string): Promise<{ ok: boolean; error?: string; unconfirmed?: boolean }>;
 	/** What herdr says the task's agent is doing: working/blocked defer the reminder, gone posts the LOST notice. */
 	agentStatus(row: TaskRow): Promise<HerdrAgentStatusResult>;
+	/** One shared `herdr agent list` per sweep (a failed batch falls back to `agentStatus` per task). */
+	agentStatuses?(rows: readonly TaskRow[]): Promise<ReadonlyMap<string, HerdrAgentStatusResult>>;
 	/** The agent's screen tail (`herdr agent read`), read only for a wait notice that is about to be posted. */
 	readAgent(row: TaskRow): Promise<{ ok: boolean; output?: string; error?: string }>;
 	/**
@@ -128,6 +130,7 @@ export interface TaskSweepDeps extends ReworkTipDeps {
 	/**
 	 * Files a local task changes (`taskChangedPaths`), for the overlap check between active tasks of one repository;
 	 * `undefined` leaves the task out of this sweep's check. Never asked for a remote task. Absent = no overlap check.
+	 * The daemon's dep caches a task's answer while its (HEAD, index) stands, so repeated reads are cheap.
 	 */
 	changedPaths?(row: TaskRow): Promise<string[] | undefined>;
 	/**
@@ -241,6 +244,8 @@ export class TaskSweeper {
 		const keep = new Set([...active, ...inReview].map((row) => row.taskId));
 		this.#deps.checkRunner?.retain(keep);
 		this.#deps.remoteCheckRunner?.retain(keep);
+		const shared = await this.#deps.agentStatuses?.(ordered).catch(() => undefined);
+		if (shared !== undefined) for (const [taskId, agent] of shared) this.#sweepAgents.set(taskId, agent);
 		// Poll review PRs before the active pass; tasks reaching review here are polled next tick.
 		for (const row of inReview) await this.#judge(results, row, () => this.#reviewWaiting(row));
 		// Warm the in-gap remote probes in parallel so the loop below reads them from the cache.
@@ -498,7 +503,7 @@ export class TaskSweeper {
 
 		// An agy worker is asked about first, once: a limit on its screen stops every prompt below.
 		const agyAgent =
-			agyModelOf(row.workerModel) === undefined || row.runtime !== "herdr" ? undefined : await this.#agentStatus(row);
+			agyModelOf(row.workerModel) === undefined || row.runtime !== "herdr" ? undefined : await this.#sweepAgent(row);
 		if (agyAgent !== undefined && (await this.#agyLimit(row, agyAgent, actions)))
 			return this.#result(row, "blocked", judgement, actions);
 		await this.#staleness(row, now, actions, judgement, agyAgent);
@@ -800,7 +805,7 @@ export class TaskSweeper {
 		// An owner pause of this task holds the same prompts plus the stale notice, until the unpause.
 		const pausedAt = taskPausedAt(fresh);
 		// One herdr question per working task per sweep, shared by the LOST check and the reminder below.
-		const agent = known ?? (await this.#agentStatus(row));
+		const agent = known ?? (await this.#sweepAgent(row));
 		// Re-check closed()/paused() after awaits: an owner close or pause holds further prompts and notices.
 		const closed = (): boolean => /^(done|cancelled)$/.test(ledger.require(row.taskId).status);
 		const paused = (): boolean => taskPausedAt(ledger.require(row.taskId)) !== undefined;
@@ -947,18 +952,13 @@ export class TaskSweeper {
 				if (known) pairs.push([a, b]);
 			}
 		}
-		const paths = new Map<string, ReadonlySet<string> | undefined>();
+		// The dep caches across sweeps, so a repeated read here is a map lookup, not git.
 		const pathsOf = async (row: TaskRow): Promise<ReadonlySet<string> | undefined> => {
-			if (!paths.has(row.taskId)) {
-				let read: string[] | undefined;
-				try {
-					read = await changedPaths(row);
-				} catch (error) {
-					log.warn("task_changed_paths_failed", { task: row.taskId, error: String(error) });
-				}
-				paths.set(row.taskId, read === undefined ? undefined : new Set(read));
-			}
-			return paths.get(row.taskId);
+			const read = await changedPaths(row).catch((error: unknown) => {
+				log.warn("task_changed_paths_failed", { task: row.taskId, error: String(error) });
+				return undefined;
+			});
+			return read === undefined ? undefined : new Set(read);
 		};
 		for (const [a, b] of pairs) {
 			const ofA = await pathsOf(a);
