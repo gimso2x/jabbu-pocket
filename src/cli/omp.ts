@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
 import { type JabbuConfig, loadConfig } from "../config";
+import { withHostMark } from "../daemon/daemon-orphan-sweep";
 import { countOmpModels } from "../daemon/doctor-omp";
 import { botRpcEnv, splitModel } from "../daemon/run";
 import { dispatchEnv, type ProcessRunner, realProcessRunner } from "../dispatch/omp";
@@ -143,10 +144,11 @@ async function ompStatus(deps: OmpCliDeps): Promise<number> {
 // ---------------------------------------------------------------- real trial and command
 
 export const rpcTrialDriver = { ctor: RpcOmpDriver }; // test seam: mock.module leaks a fake to other files in one shard process
-/** Trial ②: one turn through `RpcOmpDriver` (the daemon's driver, same env), `OK` expected within the deadline. */
+/** Trial ②: one turn through `RpcOmpDriver` (the daemon's driver, same env), `OK` expected within the deadline. The child carries the home mark, as the daemon's RPC children do, so a trial killed mid-turn leaves no omp the reaper can never see. */
 async function realRpcTrial(
 	input: { cliPath: string; cwd: string; profile?: string; model?: string },
 	env: Record<string, string | undefined>,
+	homeDir: string,
 	timeoutMs = TRIAL_TIMEOUT_MS,
 ): Promise<TrialResult> {
 	const driver = new rpcTrialDriver.ctor({
@@ -154,7 +156,7 @@ async function realRpcTrial(
 		cwd: input.cwd,
 		sessionDir: join(input.cwd, "session"),
 		...splitModel(input.model),
-		...botRpcEnv(input.profile, env),
+		...withHostMark(botRpcEnv, homeDir)(input.profile, env),
 		...(input.profile === undefined ? { baseEnv: env } : {}),
 	});
 	const final = Promise.withResolvers<OmpFinal>();
@@ -191,7 +193,7 @@ function realDeps(homeDir: string, env: Record<string, string | undefined>, out:
 		env,
 		run: realProcessRunner,
 		runtimeCheck: (cliPath) => checkOmpRuntime(cliPath, buildChildEnv(undefined, env)),
-		rpcTrial: (input) => realRpcTrial(input, env),
+		rpcTrial: (input) => realRpcTrial(input, env, homeDir),
 		countModels: (cliPath, profile) => countOmpModels(cliPath, 30_000, profile, env),
 		out,
 		now: () => Date.now(),
