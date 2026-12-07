@@ -60,6 +60,7 @@ import {
 	noticeWithProgress,
 	OWNER_STOP_ERROR,
 	OWNER_STOPPED_TEXT,
+	STALE_STOP_TEXT,
 	STEER_BEFORE_ANSWER_SEEN_NOTE,
 	turnPeerOf,
 } from "./mailbox-notices";
@@ -1724,9 +1725,17 @@ export class OriginMailbox {
 
 	/** Stops running turn while keeping the session; cancels earlier waiting rows and settles the turn on the stop op. */
 	async #stopTurn(row: InboundRow, opRef: string): Promise<void> {
-		const { store, originKey, log } = this.#deps;
+		const { store, originKey, log, sentAt } = this.#deps;
+		// A stop read late (backfill after a reconnect) acts only on what was sent before it.
+		const stopSentAt = sentAt?.(row.platformMessageId);
+		const sentAfterStop = (platformMessageId: string): boolean => {
+			const at = stopSentAt === undefined ? undefined : sentAt?.(platformMessageId);
+			return at !== undefined && stopSentAt !== undefined && at > stopSentAt;
+		};
 		const pendingIds = store.listInbound({ originKey, state: "pending" }).map((pending) => pending.platformMessageId);
-		const earlier = new Set(pendingIds.slice(0, Math.max(pendingIds.indexOf(row.platformMessageId), 0)));
+		const earlier = new Set(
+			pendingIds.slice(0, Math.max(pendingIds.indexOf(row.platformMessageId), 0)).filter((id) => !sentAfterStop(id)),
+		);
 		const cancelled = waitingRows(this.#host).filter((waiting) => earlier.has(waiting.row.platformMessageId));
 		// Mark first so a failing command never leaves its text pending; a row another writer took first is not marked twice.
 		if (store.claimDispatched(row.platformMessageId, { opRef, entryCursor: null }) === undefined) return;
@@ -1740,6 +1749,14 @@ export class OriginMailbox {
 		if (turn === undefined || driver === undefined) {
 			log.info("owner_stop_idle", { origin: originKey, cancelled: cancelled.length });
 			answer(NOTHING_TO_STOP_TEXT);
+			return;
+		}
+		const turnRows = store
+			.listInbound({ originKey, state: "dispatched" })
+			.filter((dispatched) => dispatched.opRef === turn.opRef);
+		if (turnRows.length > 0 && turnRows.every((turnRow) => sentAfterStop(turnRow.platformMessageId))) {
+			log.info("owner_stop_stale", { origin: originKey, opRef: turn.opRef, cancelled: cancelled.length });
+			answer(STALE_STOP_TEXT);
 			return;
 		}
 		let stopChild = false,

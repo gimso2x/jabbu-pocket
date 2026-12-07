@@ -182,6 +182,8 @@ export interface MailboxDeps {
 	distillProvider?: (originKey: string) => Promise<string>;
 	/** `!council <질문>` answer: starts a read-only multi-model deliberation and says so (or why not); absent = not wired. */
 	councilProvider?: (originKey: string, threadRef: string, question: string) => Promise<string>;
+	/** When the platform says an inbound message was sent (epoch ms); undefined = unknown, and `!stop` then acts as read. */
+	sentAt?: (platformMessageId: string) => number | undefined;
 	/** Read on every new turn: whether its prompt may carry channel-scoped recall. Absent = never. */
 	recallEnabled?: () => boolean;
 	/** Read when a child starts: whether it gets jabbu host tools (an omp child; agy gets none). Absent = yes. */
