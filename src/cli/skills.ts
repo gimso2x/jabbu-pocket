@@ -1,11 +1,8 @@
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { agentSkillsRoot, NAME_PATTERN, rollbackSkill } from "../review/skills";
-import { SKILLS_LOCK_USAGE, skillsLockCommand } from "./skills-lock";
-
-export const SKILLS_USAGE = `  skills rollback <name>         restore an installed skill's previous revision (every install keeps the replaced
-                                 SKILL.md under revisions/)
-${SKILLS_LOCK_USAGE}`;
+import { skillsLockCommand } from "./skills-lock";
+import { SKILLS_USAGE } from "./usage";
 
 /** `jabbu-pocket skills <rollback|lock|verify>` 실행기. */
 export function skillsCommand(args: string[], env: Record<string, string | undefined> = process.env): number {

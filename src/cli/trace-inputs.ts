@@ -10,14 +10,7 @@ import { isRecord } from "../omp/type-guards";
 import { byteLength, truncateUtf8, truncateUtf8Tail } from "../redact";
 import { isUnreadableDatabase } from "./db-error";
 import { sourceAgentDir } from "./omp";
-
-export const TRACE_INPUTS_USAGE = `  trace-inputs <inboundId> [--call N] [--out <path>]
-                                 write a masked md that sets a turn's tool results beside what the model call N (default: the
-                                 last one) had of them (full, cut a/b lines, summary only after a compaction, another session)
-                                 and beside the briefs handed to sub-agents and workers (which identifiers of the result the
-                                 brief lacks); --out default <workspaceDir>/traces/<inboundId>.md, a relative --out is
-                                 relative to the cwd. Reads the omp session files read-only; secrets and personal data are masked
-`;
+import { TRACE_INPUTS_USAGE } from "./usage";
 
 /** Each side of a result is cut to this many UTF-8 bytes (head and tail); a result up to twice that is shown whole. */
 const EXCERPT_BYTES = 1024;

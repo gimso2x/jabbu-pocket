@@ -7,15 +7,7 @@ import { createOmpEvalRunner } from "../eval/omp-runner";
 import { type EvalReport, type EvalRunner, renderEvalReport, runEval } from "../eval/run";
 import { EvalFileError, loadScenarios } from "../eval/scenario";
 import { indexEnvSecrets } from "../safety/secret-index";
-
-export const EVAL_USAGE = `  eval [path…] [--model <m>] [--concurrency <n>]
-                                 run the bot's behavior scenarios: each run of a scenario (id, prompt, runs=5, threshold=0.8,
-                                 mustMatch/mustNotMatch/hardFail regexes) is one 'omp -p' in an empty session with the chat
-                                 prompt (floors, soul, owner, persona), read-only tools, no jabbu host tools. Paths are files or
-                                 directories of *.json (default <home>/evals/*.json). Prints passed/runs, rate, hardFail and
-                                 verdict per scenario and writes <home>/evals/reports/<UTC stamp>.json. --model defaults to
-                                 config model, --concurrency to 2. Exit 0 all scenarios ok, 1 some failed, 2 config or file error
-`;
+import { EVAL_USAGE } from "./usage";
 
 const DEFAULT_CONCURRENCY = 2;
 const MAX_CONCURRENCY = 16;

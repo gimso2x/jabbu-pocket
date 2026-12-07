@@ -11,23 +11,13 @@ import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { RpcOmpDriver } from "../omp/rpc-driver";
 import { checkOmpRuntime, type OmpRuntimeProblem } from "../omp/runtime-check";
 import { lastSyncText, profileAgentDir, runProfileSync, sourceAgentDir, syncProfile, userHomeOf } from "./omp-sync";
+import { OMP_USAGE } from "./usage";
 
 /** Profile-sync helpers, still reachable from `omp.ts` for the other CLI modules that import them here. */
 export { profileAgentDir, runProfileSync, sourceAgentDir } from "./omp-sync";
 
 const CUT_HIGH_HALF = /[\uD800-\uDBFF]$/;
 const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
-
-export const OMP_USAGE = `  omp trial [--executable <abs>] trial-run the omp named by --executable (default: config ompExecutable) with the bot's env (runtime check, one RPC
-                                 turn, one omp -p; the answer must contain OK); exit 0 when all three pass, else the failed
-                                 stage and the log tail, exit 1. Run it after every omp update
-  omp status                     global omp version, ompExecutable, the profile dir, last sync and pending changes, and
-                                 whether that omp reads the login (models --json > 0, bot env); exit 1 when that check fails
-  omp sync [--init]              copy the owner's omp agent dir into the bot profile (config ompProfile): RULES.md,
-                                 extensions/, skills/, models.yml, mcp.json mirrored, config.yml with its agent-dir paths
-                                 rewritten, agent.db(-shm,-wal) as symlinks to the owner's login, managed-skills/ added
-                                 and updated (the bot's own kept); --init also copies the mnemopi memory once
-`;
 
 /** The trial prompt of `omp trial` (RPC turn and `omp -p`): the answer must contain `OK`. */
 export const TRIAL_PROMPT = "정확히 OK 라고만 답해(다른 글자 없이)";

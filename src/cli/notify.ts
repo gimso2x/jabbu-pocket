@@ -4,20 +4,10 @@ import { parseArgs } from "node:util";
 import { callDaemonWhenUp } from "../daemon/ipc";
 import { isRecord } from "../omp/type-guards";
 import { STAMP_PATTERN } from "../ops/apply-lock";
+import { FOLLOWUP_USAGE, NOTIFY_USAGE } from "./usage";
 
 /** How long these commands keep trying while no daemon listens (a restart takes up to about two minutes). */
 const WAIT_MS = 180_000;
-
-export const NOTIFY_USAGE = `  notify --origin discord/<dm|ch>/ID --text <t> [--thread <message id>] [--stamp YYYYMMDD-HHMMSS]
-                                 posts one line by code (no model turn, no title change) and prints its opRef; without --stamp every call posts
-                                 again, with one a repeat of the same stamp posts nothing; while no daemon listens it tries again every 2s for up to 3 minutes
-`;
-
-export const FOLLOWUP_USAGE = `  followup arm --origin discord/ch/ID --thread <message id> --label <t> [--ttl-min N]
-                                 marks the thread [waiting] after its turn until the job's \`inject … --followup-id <id>\` arrives
-                                 (prints the id; default ttl 360 minutes, then a warning line posts and the mark ends)
-  followup disarm <id>           ends that wait by hand (the job did not start, or was cancelled)
-`;
 
 /** One daemon request with the restart wait; the answer, or the exit code and the message when there is none. */
 async function call(

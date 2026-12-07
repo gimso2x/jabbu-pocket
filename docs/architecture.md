@@ -103,7 +103,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 
 | 디렉터리 | 맡는 일 | 들어가는 곳 |
 | --- | --- | --- |
-| `src/main.ts`, `src/cli/` | 명령줄 진입점. 명령 모듈은 그 명령을 실행할 때 읽는다(§8 콜드 스타트) | `src/cli/index.ts`, `help.ts` |
+| `src/main.ts`, `src/cli/` | 명령줄 진입점. 명령 모듈은 그 명령을 실행할 때 읽는다(§8 콜드 스타트). 사용법 줄은 잎 모듈 `usage.ts`에만 있어서 도움말이 명령 모듈을 읽지 않는다 | `src/cli/index.ts`, `help.ts`, `usage.ts` |
 | `src/daemon/` | 배선: store·라우터·어댑터·유닉스 소켓·타이머를 묶고, 시작 시 복구·종료 시 drain. 대화별 호스트 도구 선택, 드라이버 팩토리 | `daemon.ts`, `recovery.ts`, `daemon-sink.ts`, `daemon-host-tools.ts`, `bot-driver.ts` |
 | `src/core/` | 대화 하나의 직렬 액터(`OriginMailbox`)와 origin 라우팅, 채팅 명령, 세션 epoch, 턴 글 조립, 회상, 자식 프로세스 트리 종료 | `mailbox.ts`, `origin.ts`, `mailbox-sending.ts`, `recall.ts`, `terminate-tree.ts` |
 | `src/omp/` | omp·agy 자식과의 경계. omp 패키지를 import하지 않고 공개 stdio RPC만 말한다 | `driver.ts`(`OmpSessionDriver`), `rpc-client.ts`, `rpc-driver.ts`, `agy-driver.ts`, `agy-fallback-driver.ts` |
@@ -227,7 +227,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | 호스트 도구 | `HostToolDef`(`src/safety/host-tools.ts`)로 정의하고 `src/daemon/daemon-host-tools.ts`에서 대화 종류별로 고른다 | 피어가 건드린 대화의 축소 목록, 사용 설명서, §8 `host-tools` 예산 | 도구 설명에 바닥글과 같은 규칙을 다시 적기(I26), 승인 없이 밖으로 나가는 도구 |
 | 모니터 트리거 | `src/monitors/spec.ts`의 트리거 합집합, `src/monitors/scheduler.ts` | 슬롯 한 번(I20), 동결(I18) | 모델 없이 끝낼 수 있는 트리거에 턴 끼우기(I27) |
 | 채팅 명령 | `src/core/types.ts`(`COMMAND_TEXT`·`parseCommand`), `src/core/mailbox-commands.ts` | 사용 설명서 명령 표, §8 `chat-commands` 예산 | 피어 봇의 글을 명령으로 읽기(I8) |
-| CLI 명령 | `src/cli/index.ts`의 분기(명령 모듈은 `await import`로 읽는다), `src/cli/help.ts` | 사용 설명서, §8 `cli-commands` 예산 | 진입점 머리에서 명령 모듈을 미리 읽기(§8 콜드 스타트) |
+| CLI 명령 | `src/cli/index.ts`의 분기(명령 모듈은 `await import`로 읽는다), 사용법 줄은 `src/cli/usage.ts`, 목록·`<명령> --help`는 `src/cli/help.ts` | 사용 설명서, §8 `cli-commands` 예산 | 진입점 머리에서 명령 모듈을 미리 읽기(§8 콜드 스타트), `usage.ts`가 명령 모듈을 import하기 |
 | 설정 키 | `src/config.ts` 타입 → `src/config-validate.ts` 검증 → `src/config-root-keys.ts` → `src/daemon/reload-fields.ts` 분류(I12) → 사용 설명서 설정 표 | §8 `config-root-keys` 예산 | 기본값으로 충분한 것을 키로 만들기, 환경변수로 같은 것을 또 열기 |
 | 건강 게이트 | `src/ops/gates.ts`(`GATE_NAMES`), 문턱은 `src/ops/gate-thresholds.ts` | 사용 설명서 게이트 표·README 개수, §8 `health-gates` 예산 | 게이트가 턴을 막게 하기(게이트는 알리기만 한다, D8) |
 | 스키마 | §4의 스키마 파일, `SCHEMA_VERSION` | I6·I22, §9 | 버전을 올리지 않는 스키마 변경, 한 PR에 스키마 변경 둘 |
@@ -289,7 +289,8 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | 벤치: 인바운드 → prompt p50·p95 | 3.1·11.5 ms | 기준 대비 2배 | `bun run bench` | 보고만. 보고서 끝에 판정 줄(`scripts/bench/harness-report.ts`, `.github/workflows/bench.yml`) |
 | 벤치: `jabbu-pocket status` p50·p95 | 7.5·18.2 ms | 기준 대비 2배 | `bun run bench` | 보고만(같은 판정 줄) |
 | 벤치: 유휴 RSS·CPU | 75 MB·0.4% | 기준 대비 1.5배 | `bun run bench` | 보고만(같은 판정 줄) |
-| CLI 짧은 명령 콜드 스타트 | 도움말의 약 1/4 | 도움말의 1/2 이하 | 같은 호스트에서 번갈아 9회 | 없음 |
+| CLI 도움말 콜드 스타트(`--help`, `<명령> --help`) | 0.10초(2026-12-07) | 0.5초 | 같은 호스트에서 번갈아 9회 | 없음 |
+| CLI 짧은 명령 콜드 스타트 | 0.31초(`status`, 2026-12-07) | 0.5초 | 같은 호스트에서 번갈아 9회 | 없음 |
 | `bun run check` 걸리는 시간 | 7초대 | 15초 | `time bun run check` | 없음 |
 | **편하다** | | | | |
 | CLI 최상위 명령 (`cli-commands`) | 32 | 32 | 사용법 출력의 명령 수 | `bun run check` |
