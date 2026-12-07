@@ -3,11 +3,9 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { callDaemonWhenUp, IpcNoResponse } from "../daemon/ipc";
 import { isRecord } from "../omp/type-guards";
+import { UPLOAD_USAGE } from "./usage";
 
 const UPLOAD_WAIT_MS = 180_000;
-
-export const UPLOAD_USAGE =
-	"  upload --origin <key> --path <file> [--thread <ts>] [--title <t>] [--comment <t>] [--json]  upload a file to chat and print its message URL\n";
 
 /** CLI `jabbu-pocket upload`: uploads a safe file through the running daemon and prints its chat permalink. */
 export async function uploadCommand(args: string[], homeDir: string): Promise<number> {

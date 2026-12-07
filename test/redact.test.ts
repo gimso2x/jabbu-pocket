@@ -349,3 +349,107 @@ describe("redact on a long unbroken run", () => {
 		}
 	});
 });
+
+/**
+ * The cloud/forge key shapes were regrouped so each left edge is checked once per position instead of once per
+ * alternative (`src/redact.ts` `CLOUD_KEY_SHAPES`). These tests pin every left/right edge of the eleven shapes and
+ * compare the masking with the pre-grouping source, so a grouping that quietly widens or narrows an edge fails here.
+ * Fakes only: bodies are assembled at run time and no value is a real credential.
+ */
+describe("cloud key edges survive the grouped lookbehind", () => {
+	/** Left edge `(?<![A-Za-z0-9])`: a `_` is a boundary. */
+	const ALNUM_EDGE: Array<[string, string]> = [
+		["AKIA", "TESTTESTTEST0000"],
+		["AIza", `Sy${"T".repeat(31)}-0`],
+		["glpat-", "TEST_TEST_TEST_TEST_0"],
+		["SG.", `${"T".repeat(22)}.${"U".repeat(43)}`],
+		["xai-", "T".repeat(48)],
+	];
+	/** Left edge `(?<![A-Za-z0-9_])`: the prefix carries `_`, so a `_` on the left is part of a longer word. */
+	const WORD_EDGE: Array<[string, string]> = [
+		["npm_", `TEST${"0".repeat(32)}`],
+		["sk_live_", `TEST${"0".repeat(20)}`],
+		["rk_test_", `TEST${"0".repeat(20)}`],
+		["hf_", "T".repeat(34)],
+		["gsk_", "T".repeat(52)],
+		["dop_v1_", "a1".repeat(32)],
+	];
+	const NON_WORD_LEFTS = ["", " ", "(", "'", "-", ".", "/", ":", "=", "@", "가", "\n"];
+	const ALNUM_LEFTS = ["a", "Z", "0", "9"];
+
+	test.each(ALNUM_EDGE)("%s masks at the start and after any non-alphanumeric, `_` included", (head, tail) => {
+		const key = `${head}${tail}`;
+		expect(redact(key)).toBe(REDACTED);
+		for (const left of [...NON_WORD_LEFTS, "_"]) expect(redact(`${left}${key}`)).toBe(`${left}${REDACTED}`);
+		for (const left of ALNUM_LEFTS) expect(redact(`${left}${key}`)).toBe(`${left}${key}`);
+	});
+
+	test.each(WORD_EDGE)("%s masks at the start and after a non-word character, never after `_`", (head, tail) => {
+		const key = `${head}${tail}`;
+		expect(redact(key)).toBe(REDACTED);
+		for (const left of NON_WORD_LEFTS) expect(redact(`${left}${key}`)).toBe(`${left}${REDACTED}`);
+		for (const left of [...ALNUM_LEFTS, "_"]) expect(redact(`${left}${key}`)).toBe(`${left}${key}`);
+	});
+
+	test("the right edges stay as they were: an alphanumeric tail keeps AKIA out, `_` too for AIza and SG.", () => {
+		const akia = `AKIA${"TESTTESTTEST0000"}`;
+		const aiza = `AIzaSy${"T".repeat(31)}-0`;
+		const sg = `SG.${"T".repeat(22)}.${"U".repeat(43)}`;
+		expect(redact(`${akia}x`)).toBe(`${akia}x`);
+		expect(redact(`${akia}0`)).toBe(`${akia}0`);
+		expect(redact(`${akia}_`)).toBe(`${REDACTED}_`);
+		for (const key of [aiza, sg]) {
+			expect(redact(`${key}x`)).toBe(`${key}x`);
+			expect(redact(`${key}_`)).toBe(`${key}_`);
+			expect(redact(`${key}-`)).toBe(`${key}-`);
+			expect(redact(`${key} `)).toBe(`${REDACTED} `);
+		}
+	});
+
+	test("two keys joined by a space mask as two runs; a `_` counts for AKIA but not for npm_", () => {
+		const akia = `AKIA${"TESTTESTTEST0000"}`;
+		const npm = `npm_TEST${"0".repeat(32)}`;
+		expect(redact(`${akia} ${npm}`)).toBe(`${REDACTED} ${REDACTED}`);
+		// A `_` is an edge for the alnum-edge shapes, yet it is part of the word for `npm_`: the same masking as before.
+		expect(redact(`${akia}_${npm}`)).toBe(`${REDACTED}_${npm}`);
+	});
+
+	/** The pre-grouping source, kept as the oracle for the grouped edges. */
+	const LEGACY_CLOUD_KEY_SHAPES =
+		"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])|(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])|(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}|(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{30,}|(?<![A-Za-z0-9_])[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|(?<![A-Za-z0-9_])hf_[A-Za-z0-9]{20,}|(?<![A-Za-z0-9])SG\\.[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_])gsk_[A-Za-z0-9]{20,}|(?<![A-Za-z0-9_])dop_v1_[0-9a-f]{32,}|(?<![A-Za-z0-9])xai-[A-Za-z0-9]{20,}";
+
+	test("masks exactly the runs the per-alternative source masked, over every left/right edge pair", () => {
+		const legacy = new RegExp(`(?:${LEGACY_CLOUD_KEY_SHAPES})`, "g");
+		const rights = ["", " ", "_", "a", "Z", "0", "-", ".", "/", ":", ")", "가", "\n"];
+		// No other secret shape is present, so the whole masking of these samples is the cloud rule's doing.
+		for (const [head, tail] of [...ALNUM_EDGE, ...WORD_EDGE]) {
+			for (const left of [...NON_WORD_LEFTS, ...ALNUM_LEFTS, "_"]) {
+				for (const right of rights) {
+					const text = `${left}${head}${tail}${right}`;
+					const expected = text.replace(legacy, REDACTED);
+					expect(redact(text)).toBe(expected);
+					if (!expected.includes(REDACTED)) expect(text).toBe(redact(text)); // no leak from a widened edge
+				}
+			}
+		}
+	});
+
+	test("a grouped edge leaks no fragment of the key it replaces", () => {
+		for (const [head, tail] of ALNUM_EDGE) {
+			for (const left of [...NON_WORD_LEFTS, "_"]) {
+				const out = redact(`${left}${head}${tail} tail`);
+				expect(out).toBe(`${left}${REDACTED} tail`);
+				expect(out).not.toContain(tail.slice(0, 16));
+				expect(out).not.toContain(head);
+			}
+		}
+		for (const [head, tail] of WORD_EDGE) {
+			for (const left of NON_WORD_LEFTS) {
+				const out = redact(`${left}${head}${tail} tail`);
+				expect(out).toBe(`${left}${REDACTED} tail`);
+				expect(out).not.toContain(tail.slice(0, 16));
+				expect(out).not.toContain(head);
+			}
+		}
+	});
+});

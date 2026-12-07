@@ -321,6 +321,8 @@ describe("qa-l low units (#7 #8 #9)", () => {
 		mkdirSync(dir, { recursive: true });
 		const copy = join(dir, "units.ts");
 		writeFileSync(copy, readFileSync(join(REPO, "src", "cli", "units.ts"), "utf8"));
+		// The module names its usage line from the leaf `usage.ts` beside it: the copy needs that one too.
+		writeFileSync(join(dir, "usage.ts"), readFileSync(join(REPO, "src", "cli", "usage.ts"), "utf8"));
 		const mod = (await import(copy)) as typeof import("../src/cli/units");
 		let err = "";
 		const write = process.stderr.write.bind(process.stderr);

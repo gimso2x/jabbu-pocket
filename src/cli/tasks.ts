@@ -9,15 +9,7 @@ import { openTaskLedger, type TaskLedger, type TaskRow, TaskTransitionError } fr
 import { taskHostOf } from "../tasks/records";
 import { askDaemon, checkIpcTimeoutMs } from "./tasks-ipc";
 import { tasksLand } from "./tasks-land";
-
-export const TASKS_USAGE = `  tasks list [--json]            [TASK] registry
-  tasks show <id>                registry row, transition history and the current Outcome judgement
-  tasks check <id>               judge now; the running daemon posts/reacts like its sweep does
-  tasks land <id>                retry the landing of a task in review (same as the 머지 button; the daemon must run)
-  tasks close <id> --as done|cancelled   human-only completion (the bot can never do this); worktree and branch stay
-  tasks pause <id>               owner pause: the sweep holds prompts, stale notice and auto-merge; the worker gets an Esc
-  tasks resume <id>              lifts the pause (sweep hold only; the worker is not prompted)
-`;
+import { TASKS_USAGE } from "./usage";
 
 /** One `tasks list` line; ledger text is escaped so a title cannot start a forged line or move the cursor. */
 function describe(row: TaskRow, paused: boolean): string {

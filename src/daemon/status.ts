@@ -35,7 +35,7 @@ export interface StatusReport {
 	ledger: { pending: number; inflight: number; confirmed: number; ambiguous: number; expired: number };
 	inbound: Record<Exclude<InboundState, "sending">, number>; // a `sending` row counts as dispatched (running)
 	monitors: MonitorsStatus;
-	/** Open health gates (the same projection as `jabbu-pocket gates`); empty when every gate is closed. */
+	/** Open health gates (the same projection as `jabbu-pocket gates`; the daemon reuses its last gate evaluation for up to a minute, `GateSummaryCache`); empty when every gate is closed. */
 	openGates: OpenGateSummary[];
 	/** Present while `<home>/FROZEN` exists: no autonomous action runs, owner conversation continues. */
 	frozen?: FreezeState;
