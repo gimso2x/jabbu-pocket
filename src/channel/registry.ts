@@ -27,6 +27,7 @@ function redactMessage(msg: OutboundMessage): OutboundMessage {
 function redacting(port: ChannelPort): ChannelPort {
 	const openThread = port.openThread?.bind(port);
 	const archiveThread = port.archiveThread?.bind(port);
+	const openForumThread = port.openForumThread?.bind(port);
 	const conversationContext = port.conversationContext?.bind(port);
 	return {
 		platform: port.platform,
@@ -42,6 +43,9 @@ function redacting(port: ChannelPort): ChannelPort {
 		permalink: (ref) => port.permalink(ref),
 		mentionUser: (userId) => port.mentionUser(userId),
 		...(openThread === undefined ? {} : { openThread: (ref, name) => openThread(ref, redact(name)) }),
+		...(openForumThread === undefined
+			? {}
+			: { openForumThread: (forum, name, text) => openForumThread(forum, redact(name), redact(text)) }),
 		...(archiveThread === undefined ? {} : { archiveThread: (ref) => archiveThread(ref) }),
 		...(port.setThreadStatus === undefined ? {} : { setThreadStatus: port.setThreadStatus.bind(port) }),
 		...(conversationContext === undefined ? {} : { conversationContext }),

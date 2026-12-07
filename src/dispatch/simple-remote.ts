@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { type DispatchHostConfig, type DispatchPoolConfig, trimTrailing } from "../config-dispatch-hosts";
+import { profileExportLines } from "../ops/host-health";
 import {
 	DEFAULT_PROBE_TIMEOUT_MS,
 	DEFAULT_PROBE_TTL_MS,
@@ -126,9 +127,7 @@ function buildRemotePrintScript(
 		'export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH"',
 		`export LC_ALL="\${LC_ALL:-C.UTF-8}"`,
 		"export OMP_NONINTERACTIVE=1",
-		...(options.ompProfile === undefined
-			? []
-			: ["unset PI_CODING_AGENT_DIR", `export OMP_PROFILE=${remoteShellQuote(options.ompProfile)}`]),
+		...profileExportLines(entry.ompProfile ?? options.ompProfile),
 		...envLines,
 		`TMPDIR=$(mktemp -d "\${TMPDIR:-/tmp}/jabbu-simple-XXXXXX")`,
 		'chmod 700 "$TMPDIR"',

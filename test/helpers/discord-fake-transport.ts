@@ -1,4 +1,5 @@
 import { downloadDiscordAttachment } from "../../src/discord/attachments";
+import type { CreateForumPostArgs } from "../../src/discord/forum-tags";
 import { FAKE_ID_BASE } from "../../src/discord/test-transport";
 import type { PatchChannelArgs } from "../../src/discord/thread-status";
 import {
@@ -33,6 +34,7 @@ export type FakeDiscordCall =
 	| ({ method: "addReaction" | "removeReaction" } & ReactionArgs)
 	| ({ method: "startThread"; id: string } & StartThreadArgs)
 	| ({ method: "patchChannel" } & PatchChannelArgs)
+	| ({ method: "createForumPost"; id: string } & CreateForumPostArgs)
 	| { method: "addThreadMember"; threadId: string; userId: string }
 	| ({ method: "uploadFile"; id: string } & UploadFileArgs)
 	| ({ method: "downloadAttachment" } & DownloadAttachmentArgs)
@@ -62,6 +64,8 @@ export class FakeDiscordTransport implements DiscordTransport {
 	readonly downloadStatuses: Map<string, number[]> = new Map();
 	/** Every HTTP request the downloads made, with its headers (no credentials may appear). */
 	readonly downloadRequests: Array<{ url: string; headers: Record<string, string> }> = [];
+	/** Fields laid over the thread `createForumPost` returns (e.g. a `parentId` that is not the forum). */
+	forumPostOverride: Partial<DiscordChannelInfo> = {};
 	handlers: DiscordHandlers | undefined;
 	readonly #channels = new Map<string, DiscordChannelInfo>();
 	readonly #botUserId: string;
@@ -145,6 +149,23 @@ export class FakeDiscordTransport implements DiscordTransport {
 			name: args.name,
 		});
 		return { id };
+	}
+
+	/** A post in the forum: a public thread under it (the forum's server), which later `getChannel` calls find. */
+	async createForumPost(args: CreateForumPostArgs): Promise<DiscordChannelInfo> {
+		const id = this.#nextId();
+		this.calls.push({ method: "createForumPost", ...args, id });
+		this.#maybeFail("createForumPost");
+		const thread = {
+			id,
+			type: PUBLIC_THREAD,
+			parentId: args.channelId,
+			guildId: this.#channels.get(args.channelId)?.guildId,
+			name: args.name,
+			...this.forumPostOverride,
+		};
+		this.#channels.set(thread.id, thread);
+		return { ...thread };
 	}
 
 	async patchChannel(args: PatchChannelArgs): Promise<void> {

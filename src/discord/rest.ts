@@ -1,5 +1,6 @@
 import { stat } from "node:fs/promises";
 import { basename } from "node:path";
+import type { CreateForumPostArgs } from "./forum-tags";
 import { readCappedResponseText } from "./response-body";
 import {
 	type AllowedMentions,
@@ -133,22 +134,13 @@ export class DiscordRest {
 			payload = JSON.stringify(body.json);
 		} else if (body !== undefined) payload = body.form;
 		let res: Response;
+		const init = { method, headers, body: payload, signal: AbortSignal.timeout(timeoutMs) };
 		try {
-			res = await this.#fetch(`${this.#baseUrl}${path}`, {
-				method,
-				headers,
-				body: payload,
-				signal: AbortSignal.timeout(timeoutMs),
-			});
+			res = await this.#fetch(`${this.#baseUrl}${path}`, init);
 		} catch (err) {
-			const error = err as Error;
-			throw new DiscordCallError(
-				"ambiguous",
-				`discord request failed: ${method} /${path.split("/")[1] ?? ""}: ${error.name}: ${error.message}`,
-				undefined,
-				undefined,
-				err,
-			);
+			const { name, message } = err as Error;
+			const detail = `${method} /${path.split("/")[1] ?? ""}: ${name}: ${message}`;
+			throw new DiscordCallError("ambiguous", `discord request failed: ${detail}`, undefined, undefined, err);
 		}
 
 		const text = await readCappedResponseText(res);
@@ -269,6 +261,14 @@ export class DiscordRest {
 			json: { name: args.name, auto_archive_duration: 1440 }, // hide after 24h idle, not the channel default (days)
 		});
 		return { id: messageId(body, "start thread") };
+	}
+
+	/** `POST /channels/{forum}/threads`: a forum post whose first message is `content`; resolves the new thread. */
+	async createForumPost(args: CreateForumPostArgs): Promise<DiscordChannelInfo> {
+		checkContent(args.content);
+		const message = { content: args.content, allowed_mentions: { parse: [] } };
+		const json = { name: args.name, auto_archive_duration: 1440, message, applied_tags: args.appliedTags ?? [] };
+		return channelInfo(await this.#request("POST", `/channels/${args.channelId}/threads`, { json }), "POST /threads");
 	}
 
 	async addThreadMember(threadId: string, userId: string): Promise<void> {

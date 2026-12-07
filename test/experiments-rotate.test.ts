@@ -1,0 +1,257 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+	appendFileSync,
+	existsSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { DaemonContext } from "../src/daemon/daemon-context";
+import { DaemonExperimentsSweep, EXPERIMENTS_SWEEP_INTERVAL_MS } from "../src/daemon/daemon-experiments-sweep";
+import { checkExperimentsSize } from "../src/daemon/doctor-experiments-check";
+import {
+	archivePathOf,
+	EXPERIMENTS_CAP_BYTES,
+	planRotation,
+	rotateExperiments,
+	splitExperiments,
+} from "../src/review/experiments-rotate";
+import { FakeClock } from "./helpers/fake-clock";
+
+const TZ = "Asia/Seoul";
+// 2026-12-07 12:00 KST.
+const NOW = Date.UTC(2026, 11, 7, 3, 0, 0);
+const HEAD = "# 실험 장부\n\n규칙: 오래된 항목은 보관 파일로 옮긴다.\n\n";
+
+/** One entry; `verdict` is the text after `- 판정: `, or undefined for no verdict line. `pad` fills the body. */
+function entry(id: string, verdict: string | undefined, pad = 0): string {
+	const lines = [`## E-${id} 제목 ${id}`, "- 가설: 본문", `- 판정일: 2026-01-01`];
+	if (pad > 0) lines.push(`- 메모: ${"x".repeat(pad)}`);
+	if (verdict !== undefined) lines.push(`- 판정: ${verdict}`);
+	return `${lines.join("\n")}\n\n`;
+}
+
+let dir: string;
+let path: string;
+let archive: string;
+beforeEach(() => {
+	dir = mkdtempSync(join(tmpdir(), "exp-rotate-"));
+	path = join(dir, "experiments.md");
+	archive = archivePathOf(dir);
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const rotate = (extra: Partial<Parameters<typeof rotateExperiments>[0]> = {}, capBytes = 400) =>
+	rotateExperiments({ path, archivePath: archive, now: NOW, timeZone: TZ, capBytes, ...extra });
+
+describe("splitExperiments", () => {
+	test("keeps the head, finds ids and verdicts, and ends an entry at any `## ` line", () => {
+		const text = `${HEAD}${entry("20261101-01", "효과(2026-11-20) 좋음")}## 기타 절\n본문\n\n${entry("20261102-01", "대기")}${entry("20261103-01", "이상한 표기")}${entry("20261104-01", undefined)}`;
+		const { head, entries } = splitExperiments(text);
+		expect(head).toBe(HEAD);
+		expect(entries.map((e) => [e.id, e.verdict, e.settledOn])).toEqual([
+			["20261101-01", "효과", "2026-11-20"],
+			["20261102-01", "대기", "2026-11-02"],
+			["20261103-01", "none", "2026-11-03"],
+			["20261104-01", "none", "2026-11-04"],
+		]);
+		expect(entries[0]?.raw).toBe(entry("20261101-01", "효과(2026-11-20) 좋음"));
+		expect(entries.reduce((sum, e) => sum + e.bytes, 0)).toBe(
+			Buffer.byteLength(text) - Buffer.byteLength(HEAD) - Buffer.byteLength("## 기타 절\n본문\n\n"),
+		);
+	});
+
+	test("a settled verdict without a date falls back to the id date; `- 판정일` is not the verdict line", () => {
+		const { entries } = splitExperiments(entry("20261105-01", "미달"));
+		expect(entries[0]).toMatchObject({ verdict: "미달", settledOn: "2026-11-05" });
+	});
+});
+
+describe("rotateExperiments", () => {
+	test("at or under the cap nothing is touched and no archive appears", () => {
+		writeFileSync(path, `${HEAD}${entry("20261001-01", "효과(2026-10-02)")}`);
+		const past = new Date(NOW - 10 * 86_400_000);
+		utimesSync(path, past, past);
+		const before = statSync(path);
+		const result = rotate({}, EXPERIMENTS_CAP_BYTES);
+		expect(result).toMatchObject({ status: "idle", moved: 0, overCap: false });
+		expect(readFileSync(path, "utf8")).toBe(`${HEAD}${entry("20261001-01", "효과(2026-10-02)")}`);
+		expect(statSync(path).mtimeMs).toBe(before.mtimeMs);
+		expect(existsSync(archive)).toBe(false);
+	});
+
+	test("over the cap, old settled entries move verbatim; the head and newer entries stay byte for byte", () => {
+		const old1 = entry("20261001-01", "효과(2026-10-05) 끝", 300);
+		const old2 = entry("20261002-01", "반증(2026-10-06)", 10);
+		const old3 = entry("20261003-01", "미달(2026-10-07)", 10);
+		const recent = entry("20261130-01", "효과(2026-12-01)", 10);
+		const original = `${HEAD}${old1}${recent}${old2}${old3}`;
+		writeFileSync(path, original);
+		const result = rotate();
+		expect(result).toMatchObject({ status: "rotated", moved: 3 });
+		expect(readFileSync(path, "utf8")).toBe(`${HEAD}${recent}`);
+		expect(readFileSync(archive, "utf8")).toBe(`# 실험 장부 보관(오래된 항목)\n${old1}${old2}${old3}`);
+		const ids = (text: string) => splitExperiments(text).entries.map((e) => e.id);
+		expect([...ids(readFileSync(path, "utf8")), ...ids(readFileSync(archive, "utf8"))].sort()).toEqual(
+			ids(original).sort(),
+		);
+		expect(readdirSync(dir).filter((f) => f.includes(".tmp-"))).toEqual([]);
+	});
+
+	test("old 대기·보류·none entries move with a ` (판정 없음)` mark on the heading only; recent ones stay", () => {
+		const waiting = entry("20261001-01", "대기", 300);
+		const hold = entry("20261002-01", "보류(2026-10-09)");
+		const none = entry("20261003-01", undefined);
+		const odd = entry("20261004-01", "모름");
+		const recentWaiting = entry("20261120-01", "대기");
+		writeFileSync(path, `${HEAD}${waiting}${hold}${none}${odd}${recentWaiting}`);
+		rotate();
+		const mark = (raw: string) => raw.replace("\n", " (판정 없음)\n");
+		expect(readFileSync(archive, "utf8")).toBe(
+			`# 실험 장부 보관(오래된 항목)\n${mark(waiting)}${mark(hold)}${mark(none)}${mark(odd)}`,
+		);
+		expect(readFileSync(path, "utf8")).toBe(`${HEAD}${recentWaiting}`);
+	});
+
+	test("exactly 30 days stays, 31 days moves (Seoul calendar day, not UTC)", () => {
+		const day30 = entry("20261107-01", undefined, 300);
+		const day31 = entry("20261106-01", undefined);
+		writeFileSync(path, `${HEAD}${day31}${day30}`);
+		// 2026-12-06T16:00Z is already 12-07 in Seoul but still 12-06 in UTC (where 11-06 would be only 30 days old).
+		rotate({ now: Date.UTC(2026, 11, 6, 16, 0, 0) });
+		expect(splitExperiments(readFileSync(path, "utf8")).entries.map((e) => e.id)).toEqual(["20261107-01"]);
+		expect(splitExperiments(readFileSync(archive, "utf8")).entries.map((e) => e.id)).toEqual(["20261106-01"]);
+	});
+
+	test("a verdict line without a date ages from the id date", () => {
+		writeFileSync(path, `${HEAD}${entry("20261001-01", "효과", 300)}${entry("20261201-01", "효과(2026-12-02)")}`);
+		expect(rotate()).toMatchObject({ moved: 1 });
+		expect(readFileSync(archive, "utf8")).toContain("## E-20261001-01");
+	});
+
+	test("still over the cap after moving: overCap, and nothing newer is moved", () => {
+		const recent = entry("20261201-01", "효과(2026-12-02)", 600);
+		const old = entry("20261001-01", "효과(2026-10-05)");
+		writeFileSync(path, `${HEAD}${old}${recent}`);
+		const result = rotate();
+		expect(result).toMatchObject({ status: "rotated", moved: 1, overCap: true });
+		expect(result.keptBytes).toBe(Buffer.byteLength(`${HEAD}${recent}`));
+		const again = rotate();
+		expect(again).toMatchObject({ status: "idle", moved: 0, overCap: true });
+		expect(readFileSync(path, "utf8")).toBe(`${HEAD}${recent}`);
+	});
+
+	test("idempotent, and an id already archived (died between the two writes) is not duplicated", () => {
+		const old1 = entry("20261001-01", "효과(2026-10-05)", 300);
+		const old2 = entry("20261002-01", "대기");
+		writeFileSync(path, `${HEAD}${old1}${old2}`);
+		writeFileSync(archive, `# 실험 장부 보관(오래된 항목)\n${old2.replace("\n", " (판정 없음)\n")}`);
+		expect(rotate()).toMatchObject({ status: "rotated", moved: 2 });
+		const archived = splitExperiments(readFileSync(archive, "utf8")).entries.map((e) => e.id);
+		expect(archived).toEqual(["20261002-01", "20261001-01"]);
+		expect(readFileSync(path, "utf8")).toBe(HEAD);
+		expect(rotate()).toMatchObject({ status: "idle", moved: 0 });
+	});
+
+	test("a line appended during the swap aborts it: ledger keeps the append, no temp file, `conflict`", () => {
+		writeFileSync(path, `${HEAD}${entry("20261001-01", "효과(2026-10-05)", 300)}`);
+		const appended = "- 늦게 붙은 줄\n";
+		const result = rotate({ beforeSwap: () => appendFileSync(path, appended) });
+		expect(result.status).toBe("conflict");
+		expect(readFileSync(path, "utf8")).toBe(`${HEAD}${entry("20261001-01", "효과(2026-10-05)", 300)}${appended}`);
+		expect(readdirSync(dir).filter((f) => f.includes(".tmp-"))).toEqual([]);
+		// The next pass finishes it, without duplicating the archived entry.
+		expect(rotate()).toMatchObject({ status: "rotated", moved: 1 });
+		expect(splitExperiments(readFileSync(archive, "utf8")).entries).toHaveLength(1);
+	});
+
+	test("a missing ledger is idle", () => {
+		expect(rotate()).toEqual({ status: "idle", moved: 0, keptBytes: 0, overCap: false });
+	});
+});
+
+describe("planRotation", () => {
+	test("is pure: reports ids to move and the kept size", () => {
+		const text = `${HEAD}${entry("20261001-01", "효과(2026-10-05)", 300)}${entry("20261201-01", "대기")}`;
+		const plan = planRotation(text, NOW, TZ, { capBytes: 400 });
+		expect(plan.moveIds).toEqual(["20261001-01"]);
+		expect(plan.keptBytes).toBe(Buffer.byteLength(`${HEAD}${entry("20261201-01", "대기")}`));
+		expect(plan.overCap).toBe(false);
+	});
+});
+
+describe("DaemonExperimentsSweep", () => {
+	test("rotates hourly and warns about an unfixable overflow once per day", () => {
+		// Recent entries alone exceed the real 100 KiB cap, so rotation can never bring the ledger under it.
+		writeFileSync(path, `${HEAD}${entry("20261205-01", "효과(2026-12-06)", EXPERIMENTS_CAP_BYTES + 100)}`);
+		const clock = new FakeClock(NOW);
+		const events: { level: string; event: string }[] = [];
+		const record = (level: string) => (event: string) => void events.push({ level, event });
+		const ctx = {
+			clock,
+			log: { info: record("info"), warn: record("warn") },
+			options: { config: { workspaceDir: dir, timezone: TZ } },
+		} as unknown as DaemonContext;
+		const sweep = new DaemonExperimentsSweep(ctx);
+		const warns = () => events.filter((e) => e.event === "experiments_over_cap").length;
+
+		sweep.maybeSweep();
+		expect(warns()).toBe(1);
+		clock.advance(EXPERIMENTS_SWEEP_INTERVAL_MS);
+		sweep.maybeSweep();
+		expect(warns()).toBe(1);
+		clock.advance(EXPERIMENTS_SWEEP_INTERVAL_MS / 2);
+		sweep.maybeSweep();
+		clock.advance(24 * 60 * 60_000);
+		sweep.maybeSweep();
+		expect(warns()).toBe(2);
+	});
+
+	test("moves old entries and logs `experiments_rotated`", () => {
+		writeFileSync(
+			path,
+			`${HEAD}${entry("20261001-01", "효과(2026-10-05)", EXPERIMENTS_CAP_BYTES + 100)}${entry("20261205-01", undefined)}`,
+		);
+		const events: string[] = [];
+		const ctx = {
+			clock: new FakeClock(NOW),
+			log: { info: (event: string) => void events.push(event), warn: (event: string) => void events.push(event) },
+			options: { config: { workspaceDir: dir, timezone: TZ } },
+		} as unknown as DaemonContext;
+		new DaemonExperimentsSweep(ctx).maybeSweep();
+		expect(events).toEqual(["experiments_rotated"]);
+		expect(existsSync(archive)).toBe(true);
+	});
+});
+
+describe("checkExperimentsSize", () => {
+	const collect = () => {
+		const warnings: string[] = [];
+		return { warnings, warn: (name: string, detail: string) => void warnings.push(`${name}: ${detail}`) };
+	};
+
+	test("silent below 90% and for a missing file; warns at 90% and over the cap", () => {
+		const quiet = collect();
+		checkExperimentsSize(path, quiet.warn);
+		writeFileSync(path, "x".repeat(Math.floor(EXPERIMENTS_CAP_BYTES * 0.9) - 1));
+		checkExperimentsSize(path, quiet.warn);
+		expect(quiet.warnings).toEqual([]);
+
+		const at90 = collect();
+		writeFileSync(path, "x".repeat(Math.ceil(EXPERIMENTS_CAP_BYTES * 0.9)));
+		checkExperimentsSize(path, at90.warn);
+		expect(at90.warnings).toHaveLength(1);
+
+		const over = collect();
+		writeFileSync(path, "x".repeat(EXPERIMENTS_CAP_BYTES + 1));
+		checkExperimentsSize(path, over.warn);
+		checkExperimentsSize(path, over.warn);
+		expect(over.warnings).toHaveLength(2);
+	});
+});
