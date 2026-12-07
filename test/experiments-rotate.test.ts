@@ -159,6 +159,33 @@ describe("rotateExperiments", () => {
 		expect(rotate()).toMatchObject({ status: "idle", moved: 0 });
 	});
 
+	test("an owner edit after a conflicted run is not lost: the archived copy is replaced, not skipped", () => {
+		const original = entry("20261001-01", "대기", 300);
+		writeFileSync(path, `${HEAD}${original}`);
+		expect(rotate({ beforeSwap: () => appendFileSync(path, "- 늦게 붙은 줄\n") }).status).toBe("conflict");
+		const edited = original
+			.replace("- 가설: 본문", "- 가설: 수정된 가설")
+			.replace("- 판정: 대기", "- 판정: 효과(2026-10-05)");
+		writeFileSync(path, `${HEAD}${edited}- 늦게 붙은 줄\n`);
+		expect(rotate()).toMatchObject({ status: "rotated", moved: 1 });
+		expect(readFileSync(archive, "utf8")).toContain("수정된 가설");
+		expect(readFileSync(archive, "utf8")).not.toContain("가설: 본문");
+		expect(readFileSync(path, "utf8")).not.toContain("수정된 가설");
+	});
+
+	test("duplicate ids: only the entry the plan selected moves, the newer twin stays", () => {
+		const old = entry("20261001-01", "효과(2026-10-05)", 300);
+		const recent = entry("20261001-01", "효과(2026-12-02)");
+		writeFileSync(path, `${HEAD}${old}${recent}`);
+		const plan = planRotation(readFileSync(path, "utf8"), NOW, TZ, { capBytes: 400 });
+		expect(plan.moveIds).toEqual(["20261001-01"]);
+		const result = rotate();
+		expect(result).toMatchObject({ status: "rotated", moved: 1 });
+		expect(result.keptBytes).toBe(plan.keptBytes);
+		expect(readFileSync(path, "utf8")).toBe(`${HEAD}${recent}`);
+		expect(splitExperiments(readFileSync(archive, "utf8")).entries).toHaveLength(1);
+	});
+
 	test("a line appended during the swap aborts it: ledger keeps the append, no temp file, `conflict`", () => {
 		writeFileSync(path, `${HEAD}${entry("20261001-01", "효과(2026-10-05)", 300)}`);
 		const appended = "- 늦게 붙은 줄\n";
