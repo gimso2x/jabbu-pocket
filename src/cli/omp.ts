@@ -11,6 +11,7 @@ import { buildChildEnv, withOmpProfile } from "../omp/env";
 import { RpcOmpDriver } from "../omp/rpc-driver";
 import { checkOmpRuntime, type OmpRuntimeProblem } from "../omp/runtime-check";
 import { lastSyncText, profileAgentDir, runProfileSync, sourceAgentDir, syncProfile, userHomeOf } from "./omp-sync";
+import { ompUpdateCommand } from "./omp-update";
 import { OMP_USAGE } from "./usage";
 
 /** Profile-sync helpers, still reachable from `omp.ts` for the other CLI modules that import them here. */
@@ -204,6 +205,12 @@ export async function ompCommand(
 	env: Record<string, string | undefined> = process.env,
 	deps: OmpCliDeps = realDeps(homeDir, env, (line) => process.stdout.write(`${line}\n`)),
 ): Promise<number> {
+	const usage = (): number => {
+		process.stderr.write(`usage:\n${OMP_USAGE}`);
+		return 2;
+	};
+	// `omp update` owns its flags: dispatch before this command's strict parse would reject --target/--dry-run/--rollback.
+	if (args[0] === "update") return ompUpdateCommand(args.slice(1), deps, ompTrial);
 	const { positionals, values } = parseArgs({
 		args,
 		allowPositionals: true,
@@ -211,10 +218,6 @@ export async function ompCommand(
 		strict: true,
 	});
 	const [sub, version, ...extra] = positionals;
-	const usage = (): number => {
-		process.stderr.write(`usage:\n${OMP_USAGE}`);
-		return 2;
-	};
 	if (extra.length > 0 || (values.init === true && sub !== "sync")) return usage();
 	if (values.executable !== undefined && (sub !== "trial" || !isAbsolute(values.executable))) return usage();
 	switch (sub) {

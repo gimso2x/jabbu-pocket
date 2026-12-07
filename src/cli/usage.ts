@@ -152,6 +152,12 @@ export const OMP_USAGE = `  omp trial [--executable <abs>] trial-run the omp nam
                                  extensions/, skills/, models.yml, mcp.json mirrored, config.yml with its agent-dir paths
                                  rewritten, agent.db(-shm,-wal) as symlinks to the owner's login, managed-skills/ added
                                  and updated (the bot's own kept); --init also copies the mnemopi memory once
+  omp update [--target <abs>] [--dry-run] [--rollback]
+                                 snapshot the bot's omp (install point, link target, version) to <home>/omp-update.json,
+                                 re-point ompExecutable at the candidate (--target, absolute; else the PATH omp) with one
+                                 atomic rename, and trial it; a failed trial rolls the link back at once and reports the
+                                 restore. --dry-run prints the plan without touching a file; --rollback restores the
+                                 snapshot target and removes it (exit 1 when none is readable). exit 0 ok, 1 failed, 2 usage
 `;
 
 export const PR_INTAKE_USAGE = `  pr-intake [--repo <owner/name>] [--limit <n>] [--apply] [--dry-run]

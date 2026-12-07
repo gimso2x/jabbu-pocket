@@ -437,7 +437,7 @@ export function buildLaneOutcomeCard(
 		]);
 	}
 	if (view.kind === "superseded") {
-		return card(`🔍 머지 대기 · ${lane.title}`, ["이 카드는 지난 것입니다. 아래 새 카드를 봐 주세요."]);
+		return card(`🗂 지난 카드 · ${lane.title}`, ["이 카드는 지난 것입니다. 아래 새 카드를 봐 주세요."]);
 	}
 
 	const land = meta.land;
