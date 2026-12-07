@@ -250,7 +250,7 @@ export interface LaneMeta {
 	renderedRoot?: string;
 	/** The lane runs in the conversation thread it was started from (no root of its own, never archived; given back at close). */
 	borrowedThread?: true;
-	/** The lane thread is a post in the `laneForumId` forum: no root message, and the thread is the lane's (archived at close). */
+	/** The lane thread is a post in the `laneForumId` forum: no root message, and the thread is the lane's (archived once its landing is final, so the Outcome card's buttons still work while it waits). */
 	forumPost?: true;
 	renderedStatus?: string;
 	/** The state word the thread name was last given (`working`·`waiting`·`done`); the same word is not set again. */
