@@ -112,7 +112,7 @@ export function renderLiveRail(s: DashboardSnapshot, ago: (since: number) => str
 		: `<p class="note">${esc(s.hostMetrics.error)}</p>`;
 	const sessLine =
 		d.ok && d.hostSessions !== undefined
-			? `<p class="res-sub">호스트 세션 ${d.hostSessions.count ?? "?"}/${d.hostSessions.ceiling === 0 ? "∞" : d.hostSessions.ceiling}</p>`
+			? `<p class="res-sub">호스트 세션 ${d.hostSessions.count ?? "?"}/${d.hostSessions.ceiling === 0 ? "∞" : d.hostSessions.ceiling}${d.hostSessions.byInstall === undefined ? "" : ` (${d.hostSessions.byInstall.map((b) => `${esc(b.name)} ${b.count}`).join(" · ")})`}</p>`
 			: "";
 	const peersHtml =
 		s.peerHealth?.ok && s.peerHealth.items.length > 0
@@ -127,6 +127,7 @@ export function renderLiveRail(s: DashboardSnapshot, ago: (since: number) => str
 								: p.running
 									? "켜짐"
 									: "꺼짐",
+							p.sessions !== undefined ? `세션 ${p.sessions}개` : "",
 							p.agyAccount
 								? `AGY ${p.agyAccount.current}${p.agyAccount.blockedCount > 0 ? ` (차단 ${p.agyAccount.blockedCount})` : ""}`
 								: "",
