@@ -1,0 +1,36 @@
+// Past-attachment hygiene: recall rows and cold-resume exchanges re-feed earlier turns' text into a later prompt, and
+// that text still carries `[첨부: <경로> (<mime>)]` note lines. The path or URL inside is a live handle to a file on
+// this disk or the platform CDN, and nothing in the replay says the note belongs to a past turn — so an old message
+// can read as an attachment of the current one. `redactHistoricalAttachments` keeps the file name and the mime, drops
+// the handle, and marks the note as past material. Running it twice changes nothing: a redacted note no longer
+// matches the `[첨부: ` shape the matcher looks for.
+const NOTE = /\[첨부: ([^\]\n]+)\]/g;
+/** A trailing ` (<mime>)` after one space; a handle itself may hold parens, so the leading space is part of the shape. */
+const MIME_TAIL = /\s\([^()]*\)$/;
+
+/** The tail a handle keeps: an http(s) URL loses its query and fragment, then the last path segment stays. */
+function handleTail(handle: string): string {
+	const bare = /^https?:\/\//i.test(handle) ? (handle.split(/[?#]/, 1)[0] ?? handle) : handle;
+	const segments = bare.split("/").filter((part) => part !== "");
+	return segments.at(-1) ?? handle;
+}
+
+/** One note redone: name and mime stay, the disk path or URL handle goes, and the note says it is past material. */
+function redactNote(inner: string): string {
+	const at = inner.search(MIME_TAIL);
+	const mime = at === -1 ? undefined : inner.slice(at + 2, -1);
+	const handle = (at === -1 ? inner : inner.slice(0, at)).trim();
+	const name = handleTail(handle);
+	return mime === undefined
+		? `[과거 첨부: ${name} — 현재 메시지 첨부 아님]`
+		: `[과거 첨부: ${name} (${mime}) — 현재 메시지 첨부 아님]`;
+}
+
+/**
+ * Every `[첨부: …]` note in `text` loses its file handle. Apply it to conversation history that is re-fed into a
+ * prompt (recall blocks, cold-resume exchanges) — never to the current turn's own body, whose notes are live. The
+ * failure notice (`[첨부 실패: …]`) holds no handle and is left alone.
+ */
+export function redactHistoricalAttachments(text: string): string {
+	return text.replace(NOTE, (_note, inner: string) => redactNote(inner));
+}

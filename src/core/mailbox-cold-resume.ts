@@ -4,6 +4,7 @@
  * (`Store.rotateEpochKeepPending`); the first prompt re-feeds the thread head and the previous epoch's latest exchanges.
  */
 import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { redactHistoricalAttachments } from "../channel/attachment-scope";
 import { COLD_RESUME_ROTATE_DEFAULT_TOKENS, type JabbuConfig } from "../config";
 import { isLaneOrigin, isTaskOrigin } from "../lanes/status";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
@@ -239,8 +240,8 @@ export function coldResumeContextBlock(
 	const pairs = store
 		.listOriginExchanges(originKey, previous.previousEpoch, MAX_ROTATION_EXCHANGES)
 		.map((exchange) => [
-			`- 받은 질문(${new Date(exchange.askedAt).toISOString()}): ${preview(exchange.question)}`,
-			`${OWN_ANSWER_LINE}(${new Date(exchange.answeredAt).toISOString()}): ${preview(exchange.answer)}`,
+			`- 받은 질문(${new Date(exchange.askedAt).toISOString()}): ${preview(redactHistoricalAttachments(exchange.question))}`,
+			`${OWN_ANSWER_LINE}(${new Date(exchange.answeredAt).toISOString()}): ${preview(redactHistoricalAttachments(exchange.answer))}`,
 		]);
 	const tail =
 		previous.previousFile === undefined
