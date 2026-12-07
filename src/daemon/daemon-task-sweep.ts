@@ -16,9 +16,9 @@ import { recordClosedTasks, recordsTicker, taskHostOf } from "../tasks/records";
 import { TaskSweeper } from "../tasks/sweeper";
 import { autoLandPolicy, type DaemonContext } from "./daemon-context";
 import type { DaemonStore } from "./daemon-store";
-import { herdrOptionsOf, ledgerOf, SWEEP_HERDR_TIMEOUT_MS, taskRuntimeOf, taskTurnWorkAt } from "./daemon-task-resume";
+import { herdrOptionsOf, SWEEP_HERDR_TIMEOUT_MS, taskRuntimeOf, taskTurnWorkAt } from "./daemon-task-resume";
 import { createTaskCheckRunners } from "./task-check-runners";
-import { taskThreadStatusSync } from "./task-thread-status";
+import { createAfterSweep, sweepLedgerOf } from "./task-host-removed";
 
 /** What the [TASK] sweep needs from the daemon beyond its context. */
 export interface TaskSweepDeps {
@@ -75,7 +75,7 @@ export function createTaskSweep(
 		log,
 	});
 	const taskSweeper = new TaskSweeper({
-		ledger: deps.herdr === undefined ? ledgerOf(store.tasks, (row) => row.runtime !== "herdr") : store.tasks,
+		ledger: sweepLedgerOf(store.tasks, deps.herdr === undefined, ctx),
 		frozen: ctx.frozen,
 		checkRunner,
 		evaluate: async (row, checks) => {
@@ -85,7 +85,7 @@ export function createTaskSweep(
 			return evaluateTask(row, hostOf(row.host), checks, row.host === null ? checkRunner : remoteCheckRunner, base);
 		},
 		recordClosed: () => recordClosedTasks(store.tasks, recordTask, ctx.clock.now(), closedOpts()),
-		afterSweep: taskThreadStatusSync({ tasks: store.tasks, followups: store.followups, channels: ctx.channels, log }),
+		afterSweep: createAfterSweep({ ctx, store, logOnce: skipOnce }),
 		pollTaskPrLand: (row) => deps.pollTaskPrLand(row),
 		retryPrLand: (row) => deps.retryPrLand(row),
 		landsViaPr: (row) => landsViaPr(ctx.options.config, row),

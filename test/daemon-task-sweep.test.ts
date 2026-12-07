@@ -41,6 +41,8 @@ interface Rig {
 	setGate(on: boolean): void;
 	/** Seeds a task with real worktree and docs; complete docs run their `[check:]` job, incomplete docs never reach. */
 	seed(acceptance: string[], complete: boolean, runtime?: "herdr" | "headless"): TaskRow;
+	/** Seeds a working task on a host that is not in `dispatchHosts` (removed after dispatch). */
+	seedRemovedHost(): TaskRow;
 	sweepDone(): number;
 	checksDone(): number;
 }
@@ -209,6 +211,20 @@ describe("daemon task sweep passes (r41 F2+F3)", () => {
 				git(worktree, "commit", "-q", "-m", "docs: evidence");
 				return tasks.require(taskId);
 			},
+			seedRemovedHost() {
+				const tasks = daemon.store.tasks;
+				const registered = tasks.register({
+					title: "사라진 호스트 작업",
+					risk: "L2",
+					originKey: `discord/ch/${CHANNEL}/t/${THREAD}`,
+					threadRef: `${CHANNEL}:${THREAD}`,
+					host: "node2",
+					repo,
+					acceptance: acceptanceItems(["하나"]),
+					runtime: "ssh-omp",
+				});
+				return tasks.require(registered.taskId);
+			},
 			sweepDone: () => lines.filter((line) => line.includes("task_sweep_done")).length,
 			checksDone: () => lines.filter((line) => line.includes("task_checks_done")).length,
 		};
@@ -261,6 +277,27 @@ describe("daemon task sweep passes (r41 F2+F3)", () => {
 		rig.setGate(false);
 		await rig.daemon.sweep();
 		await rig.until(() => rig.sweepDone() >= 3);
+	}, 15_000);
+
+	test("r56 D-F3: a working task on a removed host is skipped once with one owner notice, not failed every sweep", async () => {
+		const rig = await boot(60_000);
+		const row = rig.seedRemovedHost();
+		await rig.daemon.sweepTasks();
+
+		expect(rig.lines.filter((line) => line.includes("task_sweep_failed"))).toHaveLength(0);
+		expect(rig.lines.filter((line) => line.includes("task_agent_status_failed"))).toHaveLength(0);
+		expect(rig.lines.filter((line) => line.includes("task_host_removed"))).toHaveLength(1);
+		const notices = rig.transport.posts((text) => text.includes(row.taskId) && text.includes("node2"));
+		expect(notices).toHaveLength(1);
+		const kept = rig.daemon.store.tasks.require(row.taskId);
+		expect(kept.status).toBe("working");
+		expect("host-removed:node2" in kept.notices).toBe(true);
+
+		// A second sweep stays quiet: no second log line, no second notice, still no failure.
+		await rig.daemon.sweepTasks();
+		expect(rig.lines.filter((line) => line.includes("task_host_removed"))).toHaveLength(1);
+		expect(rig.transport.posts((text) => text.includes(row.taskId) && text.includes("node2"))).toHaveLength(1);
+		expect(rig.lines.filter((line) => line.includes("task_sweep_failed"))).toHaveLength(0);
 	}, 15_000);
 
 	test("F4: a forward wall jump does not fire the task sweep early (r50 F4)", async () => {
