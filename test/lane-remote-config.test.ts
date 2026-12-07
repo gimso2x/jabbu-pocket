@@ -60,6 +60,50 @@ describe("remote lane config (laneOffload·laneSessionRoot)", () => {
 		expect(plan.next.dispatchPool?.laneOffload).toBe(false);
 	});
 
+	test("laneSessionRoot must be an absolute path like recordsDir (relative, .. and ~ rejected)", () => {
+		for (const root of ["lanes", "../lanes", "~/lanes", "/srv/../lanes"]) {
+			const dir = writeRawConfig({
+				dispatchHosts: { node2: { ssh: "node2", runtime: "ssh-omp", laneSessionRoot: root } },
+			});
+			expect(() => loadConfig(dir), root).toThrow("field=dispatchHosts.node2.laneSessionRoot");
+		}
+		const ok = writeRawConfig({
+			dispatchHosts: { node2: { ssh: "node2", runtime: "ssh-omp", laneSessionRoot: "/srv/jabbu/lanes" } },
+		});
+		expect(loadConfig(ok).dispatchHosts?.node2?.laneSessionRoot).toBe("/srv/jabbu/lanes");
+	});
+
+	test("laneOffload on with no laneSessionRoot host warns at load; a host with one silences it", () => {
+		const warned = loadConfig(
+			writeRawConfig({
+				dispatchPool: { laneOffload: true } satisfies DispatchPoolConfig,
+				dispatchHosts: { node2: { ssh: "node2", runtime: "ssh-omp", workDir: "/srv/work" } },
+			}),
+		);
+		expect(warned.warnings).toContainEqual({ field: "dispatchPool.laneOffload", reason: "lane_offload_no_host" });
+		const silenced = loadConfig(
+			writeRawConfig({
+				dispatchPool: { laneOffload: true } satisfies DispatchPoolConfig,
+				dispatchHosts: { node2: { ssh: "node2", runtime: "ssh-omp", laneSessionRoot: "/srv/jabbu/lanes" } },
+			}),
+		);
+		expect(silenced.warnings ?? []).not.toContainEqual({
+			field: "dispatchPool.laneOffload",
+			reason: "lane_offload_no_host",
+		});
+		// The reverse is stage-2 preparation, not a misconfiguration: a laneSessionRoot host with the switch off
+		// is not warned.
+		const prep = loadConfig(
+			writeRawConfig({
+				dispatchHosts: { node2: { ssh: "node2", runtime: "ssh-omp", laneSessionRoot: "/srv/jabbu/lanes" } },
+			}),
+		);
+		expect(prep.warnings ?? []).not.toContainEqual({
+			field: "dispatchPool.laneOffload",
+			reason: "lane_offload_no_host",
+		});
+	});
+
 	test("laneOffload defaults to unset (off) and bad values stay rejected with their field path", () => {
 		const loaded = loadConfig(writeRawConfig({}));
 		expect(loaded.dispatchPool?.laneOffload).toBeUndefined();
@@ -254,12 +298,34 @@ describe("LaneManager remote-host boundary and hostOpsFor", () => {
 			return { code: 0, stdout: `${SHA}\n`, timedOut: false };
 		};
 		const manager = build({
-			remoteLane: { dispatchHosts: () => ({ node2: { ssh: "user@node2", runtime: "ssh-omp" } }), run },
+			remoteLane: {
+				dispatchHosts: () => ({
+					node2: { ssh: "user@node2", runtime: "ssh-omp", laneSessionRoot: "/srv/jabbu/lanes" },
+				}),
+				run,
+			},
 		});
 		const head = await manager.hostOpsFor("node2").headOf("/srv/jabbu/lanes/L-20261207-01");
 		expect(head.sha).toBe(SHA);
 		expect(calls[0]?.[0]).toBe("ssh");
 		expect(calls[0]).toContain("user@node2");
 		expect(() => build().hostOpsFor("ghost")).toThrow("알 수 없는 호스트: ghost");
+	});
+
+	test("hostOpsFor refuses a host without laneSessionRoot and serves one with it", () => {
+		const withoutRoot = build({
+			remoteLane: { dispatchHosts: () => ({ node2: { ssh: "node2", runtime: "ssh-omp" } }) },
+		});
+		expect(() => withoutRoot.hostOpsFor("node2")).toThrow(
+			"호스트 node2에 laneSessionRoot가 없어 레인을 둘 수 없습니다",
+		);
+		const withRoot = build({
+			remoteLane: {
+				dispatchHosts: () => ({
+					node2: { ssh: "node2", runtime: "ssh-omp", laneSessionRoot: "/srv/jabbu/lanes" },
+				}),
+			},
+		});
+		expect(typeof withRoot.hostOpsFor("node2").headOf).toBe("function");
 	});
 });
