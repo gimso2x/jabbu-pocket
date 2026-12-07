@@ -11,7 +11,7 @@ import { renderItemDetail } from "../src/dashboard/detail";
 import { SCRIPT } from "../src/dashboard/html";
 import { contextBar } from "../src/dashboard/load-view";
 import { renderDashboardMain } from "../src/dashboard/main-view";
-import { readPeerAlerts, readPeerHealth, withInstallSessions } from "../src/dashboard/peer-health";
+import { readBotHealth, readPeerAlerts, readPeerHealth, withInstallSessions } from "../src/dashboard/peer-health";
 import type { PeerInstall } from "../src/dashboard/peers";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import type { MonitorInfo } from "../src/dashboard/snapshot-monitors";
@@ -416,7 +416,7 @@ describe("dashboard operational UX and config", () => {
 			alerts: { ok: true, items: peerAlerts },
 		});
 		const sysHtml = renderDashboardMain(snap, boardOf(), NOW, { view: "system" });
-		expect(sysHtml).toContain("피어 봇 4");
+		expect(sysHtml).toContain("봇 4");
 		expect(sysHtml).toContain("AGY acct-a (차단 1)");
 		expect(sysHtml).toContain("jabbu.db가 없음");
 		const alertsHtml = renderDashboardMain(snap, boardOf(), NOW, { view: "alerts" });
@@ -531,6 +531,52 @@ describe("dashboard operational UX and config", () => {
 			renderDashboardMain(baseSnap(), boardOf(), NOW, { view: "inbox" }),
 		);
 	});
+
+	test("botName renames the own-bot chip while data-turn-bot stays own, and unset falls back to 본체", () => {
+		const threadOf = (originKey: string, title: string, install?: string) => ({
+			threadRef: "300000000000000001:1",
+			kind: "message" as const,
+			originKey,
+			title,
+			column: "attention" as const,
+			install,
+			latest: {
+				inboundId: 1,
+				state: "answered",
+				createdAt: "2026-11-26T11:50:00+09:00",
+				preview: "요청",
+				ageMs: 60_000,
+				silentMs: null,
+				stalled: false,
+				waitReason: null,
+			},
+			turnCount: 1,
+			openCount: 0,
+			runCount: 1,
+			pendingCount: 0,
+			stalledCount: 0,
+			updatedAt: "2026-11-26T11:50:00+09:00",
+			recent: [],
+		});
+		const threads = [
+			threadOf("discord/ch/300000000000000001/t/1", "본체 확인 스레드"),
+			threadOf("bot-a:discord/ch/300000000000000001/t/2", "bot-a 스레드", "bot-a"),
+		];
+		const namedHtml = renderDashboardMain(
+			baseSnap({ botName: "송박", turns: { ok: true, items: [], threads } }),
+			undefined,
+			NOW,
+			{
+				view: "turns",
+			},
+		);
+		expect(namedHtml).toContain('data-turn-bot="own" aria-pressed="false">송박 <b>1</b></button>');
+		expect(namedHtml).not.toContain(">본체 <b>");
+		const fallbackHtml = renderDashboardMain(baseSnap({ turns: { ok: true, items: [], threads } }), undefined, NOW, {
+			view: "turns",
+		});
+		expect(fallbackHtml).toContain('data-turn-bot="own" aria-pressed="false">본체 <b>1</b></button>');
+	});
 });
 
 describe("withInstallSessions and per-bot peer sessions", () => {
@@ -585,6 +631,25 @@ describe("withInstallSessions and per-bot peer sessions", () => {
 		} finally {
 			rmSync(peerA, { recursive: true, force: true });
 			rmSync(peerB, { recursive: true, force: true });
+		}
+	});
+
+	test("readBotHealth lists this install and peers as one equal list with session counts", () => {
+		const own = mkdtempSync(join(tmpdir(), "jabbu-bot-health-"));
+		try {
+			const health = readBotHealth(
+				own,
+				"송박",
+				[{ name: "뚱기", home: join(own, "peer-missing"), workspaceDir: "", timezone: "Asia/Seoul" }],
+				NOW,
+				"Asia/Seoul",
+				new Map([["송박", 2]]),
+			);
+			expect(health.map((item) => item.name)).toEqual(["송박", "뚱기"]);
+			expect(health[0]).toMatchObject({ running: false, sessions: 2, error: "jabbu.db가 없음" });
+			expect(health[1]).toMatchObject({ running: false, sessions: 0, error: "jabbu.db가 없음" });
+		} finally {
+			rmSync(own, { recursive: true, force: true });
 		}
 	});
 
