@@ -400,4 +400,13 @@ describe("indexEnvSecrets: *_URL credential parts (r24 safety F4)", () => {
 		expect(redact(`hook ${secret("hook")}`)).toBe(`hook ${REDACTED}`);
 		expect(redact("host hooks.example.com")).toBe("host hooks.example.com");
 	});
+	test("*_CONNECTION_STRING env values are indexed whole", () => {
+		// Assembled at runtime so secret scanners do not flag the fixture.
+		const conn = `Endpoint=sb://ns.example.com/;SharedAccessKey=${["Zx9Qw3Er", "7Ty1Ui5Op"].join("")}-sentinel`;
+		for (const name of ["AZURE_STORAGE_CONNECTION_STRING", "SERVICEBUS_CONNECTIONSTRING"]) {
+			clearSecretIndex();
+			expect(indexEnvSecrets({ [name]: conn })).toBe(1);
+			expect(redact(`conn ${conn}`)).toBe(`conn ${REDACTED}`);
+		}
+	});
 });
