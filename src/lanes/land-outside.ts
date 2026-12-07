@@ -27,6 +27,18 @@ export const LAND_PROBE_BACKSTOP_MS = 10 * 60_000;
  */
 export class LandProbeCache {
 	readonly #probes = new Map<string, { key: string; at: number }>();
+	/** The `lane:sha` pairs whose `land_blocked` was already told: the same claim sha blocking again is the same block. */
+	readonly #toldLandBlocked = new Set<string>();
+	/** Per repo, the orphan worktrees last warned about (see `orphans.ts`): the same set again is the same warning. */
+	readonly orphansReported = new Map<string, string[]>();
+
+	/** Whether `name`'s claim at `sha` blocked for the first time (remembers it): the same sha tells history and the log once. */
+	firstLandBlocked(name: string, sha: string): boolean {
+		const key = `${name}:${sha}`;
+		const first = !this.#toldLandBlocked.has(key);
+		this.#toldLandBlocked.add(key);
+		return first;
+	}
 
 	async shouldProbe(git: GitRunner, name: string, lane: LaneRow, commit: string, now: number): Promise<boolean> {
 		const prev = this.#probes.get(name);

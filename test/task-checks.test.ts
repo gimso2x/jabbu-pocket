@@ -914,6 +914,24 @@ describe("diff integrity of the task branch", () => {
 		});
 	});
 
+	test("AC-2: a doc/boulder.json change in the diff holds the outcome (coordination state is not the work)", async () => {
+		const t = task(["하나"]);
+		const diff = [
+			"diff --git a/doc/boulder.json b/doc/boulder.json",
+			"--- a/doc/boulder.json",
+			"+++ b/doc/boulder.json",
+			"@@ -1 +1,2 @@",
+			'+{"claimed": true}',
+		].join("\n");
+		const { sweeper } = sweeperFor(t, fakeHost(t.files, { diff: { ok: true, value: diff } }));
+		const result = await sweeper.check(t.row);
+		expect(result.status).toBe("working");
+		expect(result.judgement).toMatchObject({ reached: false, integrityWarnings: [] });
+		expect(result.judgement?.problems).toContainEqual(
+			"무결성 coordination_file_change: doc/boulder.json: 조정 상태 파일",
+		);
+	});
+
 	test("AC-2: guard deletions and unproven claims do not hold the outcome; the card shows them under 무결성 경고", async () => {
 		const t = task(["하나"]);
 		const dir = docsDirOf(t.row);
