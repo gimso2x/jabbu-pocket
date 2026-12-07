@@ -711,7 +711,8 @@ export class MonitorLedger {
 		now: number,
 		repeatMs = MONITOR_INCIDENT_REPEAT_MS,
 	): { notify: boolean; count: number } {
-		return countIncident(this.#db, "monitor_incidents", monitorId, error, now, repeatMs);
+		const { notify, count } = countIncident(this.#db, "monitor_incidents", monitorId, error, now, repeatMs);
+		return { notify, count };
 	}
 
 	/**
@@ -790,11 +791,10 @@ export class MonitorLedger {
 
 	/** The greatest claimed slot, without reading the whole slot history. */
 	maxSlotAt(monitorId: string): number {
-		return (
-			this.#db
-				.query<{ m: number | null }, [string]>("SELECT MAX(slot_at) AS m FROM monitor_slots WHERE monitor_id = ?")
-				.get(monitorId)?.m ?? 0
-		);
+		const rows = this.#db
+			.query("SELECT MAX(slot_at) AS m FROM monitor_slots WHERE monitor_id = ?")
+			.values(monitorId) as Array<[number | null]>;
+		return rows[0]?.[0] ?? 0;
 	}
 
 	/** Wall times of the last hour's fires: seeds the hourly cap (slot rows cannot tell admitted from skipped). */
