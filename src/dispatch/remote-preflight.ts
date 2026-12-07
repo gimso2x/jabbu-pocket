@@ -6,7 +6,7 @@ import {
 	type HostHealthProblem,
 } from "../ops/host-health";
 import type { SshOmpRow } from "../tasks/ssh-omp-runtime";
-import { herdrRemoteStart, type ProcessRunner } from "./omp";
+import { dispatchEnv, herdrRemoteStart, type ProcessRunner, realProcessRunner, remoteShellQuote } from "./omp";
 import { secretsCwdProblem } from "./secrets-cwd";
 
 type StartResult = { ok: true; paneId: string } | { ok: false; error: string };
@@ -54,10 +54,46 @@ function problemText(
 	}
 }
 
+const RESOLVE_CWD_TIMEOUT_MS = 3_000;
+
+/**
+ * The host's own resolution of `cwd` (the same `realpath` with a `cd -P` fallback the health script uses):
+ * an absolute path, or `undefined` when the host cannot resolve it.
+ */
+async function resolveRemoteCwd(sshTarget: string, cwd: string, run?: ProcessRunner): Promise<string | undefined> {
+	const script = `RAW=${remoteShellQuote(cwd)}; R=$(realpath -- "$RAW" 2>/dev/null || (cd -P -- "$RAW" && pwd -P)); printf "%s" "$R"`;
+	const argv = [
+		"ssh",
+		"-o",
+		"BatchMode=yes",
+		"-o",
+		`ConnectTimeout=${Math.max(1, Math.ceil(RESOLVE_CWD_TIMEOUT_MS / 1000))}`,
+		"--",
+		sshTarget,
+		"bash",
+		"-lc",
+		remoteShellQuote(script),
+	];
+	try {
+		const res = await (run ?? realProcessRunner)(argv, {
+			timeoutMs: RESOLVE_CWD_TIMEOUT_MS,
+			env: dispatchEnv(process.env),
+		});
+		if (res.timedOut || res.code !== 0) return undefined;
+		const resolved = res.stdout.trim();
+		return resolved.startsWith("/") ? resolved : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /**
  * Starts a new remote worker only in a directory the host confirmed: the cached light check (one ssh at most per
  * TTL, never a silent fallback to `$HOME`) must pass, and the host's own `realpath` — not the typed path — is what
- * the worker starts in and what the secrets-directory rule judges. A refusal is `시작 거부: <host> <사유>`.
+ * the worker starts in and what the secrets-directory rule judges. When the check's answer cannot be read
+ * (`unparsable`) and it gave no resolved path, the typed path is resolved on the host with one `realpath` call
+ * before anything starts, so a symlink into a secrets directory cannot slip past the lexical check. A refusal is
+ * `시작 거부: <host> <사유>`.
  */
 export async function preflightedStart(
 	input: PreflightedStart,
@@ -73,13 +109,21 @@ export async function preflightedStart(
 			...(input.now === undefined ? {} : { now: input.now }),
 		},
 	);
-	// An answer the check cannot read (`unparsable`) is no evidence against the host: the typed path goes on as it was.
+	// An answer the check cannot read (`unparsable`) is no evidence against the host, but it is also no resolved
+	// path to trust: resolve the typed path on the host before starting (a missing/non-directory cwd already
+	// refused above, so this runs only on the garbled-answer path).
 	const reasons = health.problems.flatMap((problem) =>
 		problem === "unparsable" || !(sshOmp || HERDR_PROBLEMS.includes(problem))
 			? []
 			: [problemText(problem, health, entry, cwd)],
 	);
-	const resolved = health.resolvedCwd ?? cwd;
+	let resolved = health.resolvedCwd ?? cwd;
+	if (health.resolvedCwd === null && health.problems.includes("unparsable") && reasons.length === 0) {
+		const real = await resolveRemoteCwd(entry.ssh, cwd, input.run);
+		if (real === undefined)
+			return { ok: false, error: `시작 거부: ${host} 작업 디렉터리를 확인할 수 없습니다: ${cwd}` };
+		resolved = real;
+	}
 	const secret = secretsCwdProblem(resolved, true, input.workspaceDir);
 	if (secret !== undefined) reasons.push(secret);
 	if (reasons.length > 0) return { ok: false, error: `시작 거부: ${host} ${reasons.join(", ")}` };

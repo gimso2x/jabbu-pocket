@@ -272,16 +272,23 @@ describe("remote start preflight", () => {
 		return `pf${counter}`;
 	};
 
-	/** A fake host: answers the health check from `health`, everything else (the start) with success. */
-	function fakeHost(health: () => { stdout: string; code?: number }) {
+	/** A fake host: answers the health check from `health`, a `realpath` resolve from `resolve` (identity: the typed
+	 * path resolves to itself), everything else (the start) with success. */
+	function fakeHost(health: () => { stdout: string; code?: number }, resolve: (typed: string) => string = (t) => t) {
 		const healthCalls: string[] = [];
 		const startScripts: string[] = [];
 		const run: ProcessRunner = async (cmd) => {
-			const script = cmd.at(-1) ?? "";
+			const quoted = cmd.at(-1) ?? "";
+			const script =
+				quoted.startsWith("'") && quoted.endsWith("'") ? quoted.slice(1, -1).replaceAll("'\\''", "'") : quoted;
 			if (script.includes("PROFILE") && script.includes("--version")) {
 				healthCalls.push(script);
 				const h = health();
 				return { code: h.code ?? 0, stdout: h.stdout, stderr: "", timedOut: false };
+			}
+			if (script.includes("realpath --")) {
+				const typed = /RAW='([^']*)'/.exec(script)?.[1] ?? "";
+				return { code: 0, stdout: resolve(typed), timedOut: false };
 			}
 			if (script.includes("systemd-run")) startScripts.push(script);
 			if (script.includes("is-active")) return { code: 0, stdout: "NO\n", timedOut: false };
@@ -387,5 +394,41 @@ describe("remote start preflight", () => {
 		const garbled = names();
 		const unreadable = fakeHost(() => ({ stdout: "garbage\n" }));
 		expect(await dispatch(garbled, unreadable.run, { cwd: "/srv/typed" })).toContain("(cwd /srv/typed, ssh-omp)");
+	});
+
+	test("an unreadable answer still starts, but in the host-resolved path, not the typed one", async () => {
+		const host = names();
+		const fake = fakeHost(
+			() => ({ stdout: "garbage\n" }),
+			(typed) => (typed === "/srv/link" ? "/srv/real" : typed),
+		);
+		const text = await dispatch(host, fake.run, { cwd: "/srv/link" });
+		expect(text).toContain("(cwd /srv/real, ssh-omp)");
+		expect(fake.startScripts).toHaveLength(1);
+		expect(fake.startScripts[0]).toContain("/srv/real");
+		expect(fake.startScripts[0]).not.toContain("/srv/link");
+	});
+
+	test("an unreadable answer whose typed path resolves into a secrets directory is refused", async () => {
+		const host = names();
+		const fake = fakeHost(
+			() => ({ stdout: "garbage\n" }),
+			(typed) => (typed === "/srv/innocent-link" ? "/home/u/.jabbu/secrets" : typed),
+		);
+		const text = await dispatch(host, fake.run, { cwd: "/srv/innocent-link" });
+		expect(text).toContain("시작 거부");
+		expect(text).toContain("비밀 디렉터리");
+		expect(fake.startScripts).toEqual([]);
+	});
+
+	test("an unreadable answer that the host cannot resolve is refused instead of starting blind", async () => {
+		const host = names();
+		const fake = fakeHost(
+			() => ({ stdout: "garbage\n" }),
+			() => "",
+		);
+		const text = await dispatch(host, fake.run, { cwd: "/srv/typed" });
+		expect(text).toBe(`시작 거부: ${host} 작업 디렉터리를 확인할 수 없습니다: /srv/typed`);
+		expect(fake.startScripts).toEqual([]);
 	});
 });
