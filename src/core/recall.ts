@@ -2,6 +2,7 @@
 // most relevant past rows of the same conversation space (one DM, or every thread of one channel). Ranking uses
 // in-memory BM25 + technical identifier boost over ledger rows — Korean two-character words ("배포") rule out an
 // SQLite trigram index.
+import { redactHistoricalAttachments } from "../channel/attachment-scope";
 import { byteLength, truncateUtf8 } from "../redact";
 import { INJECTION_WARNING_HEAD } from "../safety/injection";
 import type { RecallCandidate } from "../store/db-rows";
@@ -70,7 +71,10 @@ export function rankRecall(query: string, candidates: readonly RecallCandidate[]
 
 /** One recalled row, dated `YYYY-MM-DD HH:mm` in the bot's zone. */
 function recallLine(candidate: RecallCandidate, timezone: string): string {
-	const body = truncateUtf8(stripFenceLookalikes(candidate.text).replace(/\s+/g, " ").trim(), MAX_ITEM_BYTES);
+	const body = truncateUtf8(
+		stripFenceLookalikes(redactHistoricalAttachments(candidate.text)).replace(/\s+/g, " ").trim(),
+		MAX_ITEM_BYTES,
+	);
 	const who = candidate.kind === "inbound" ? "오너" : "봇";
 	// An owner-typed `inject --thread` ref may hold newlines or run long: one short line keeps the block's byte ceiling
 	// and the line-per-item pairing the mailbox's injection scan relies on.

@@ -699,12 +699,12 @@ describe("owner docs survive a daemon restart (another key, same floors)", () =>
 /** sha256 of every `floorsScenarios()` text (machine paths masked) as it was before `promptLanguage` existed: "both" must reproduce them byte for byte. */
 const BOTH_GOLDEN: Record<string, string> = {
 	noOrigin: "07a5b640617784439dcf3490c3795980c6bfaea0d7fcfaa41bc1fd9194db9c60",
-	dmAskable: "66cecd554758b3f26a454d55d17ec846a807824401e6d0d8cf77815f7493a07d",
-	dmForbidden: "ca343d26af9cf5d5d1d12f13ee988a30e6bb90c5887c7502046dec419977bf34",
-	dmNoHostTools: "ab3c1cb0384ceb4caac8eb235af6f2449c6874b8f793ffbdee8519f882264322",
-	dmNoZone: "c1eda600e2ae40588a86e4508748229188a4679db973879bd50ae7b11a4477f4",
-	threadPeerTouched: "d8a44116672159c953d7eb3e2ebffd32918722da4c3838dce66e58079ed9436c",
-	threadNoLane: "05f0e9dcd0de138d5f637b0e302f70f24d005a160bb7164d2dfa8dc27042a19d",
+	dmAskable: "326dce0c79d670009e1fd2c4b480419ee5e5fcbeabb7e2539b07bd0d2d0166ff",
+	dmForbidden: "40328de2aac595bfc4edf95be5e5aa03cd3f1c4db58c13b7a99a7a2cab7cd620",
+	dmNoHostTools: "63c24d8a137841bf42fce992302421b3eda0d2c69c6a3efffcaeb739f90f3e39",
+	dmNoZone: "045711ca5e84dad5db8d88fac6b146ffaef18e2a836cd26093a9c26fcb33eb91",
+	threadPeerTouched: "2e40d2bfb9522c8fa18a5a8f14fcfba6801c3a86e8268a5ab9c7586452620a23",
+	threadNoLane: "6cde5fdde4ec69d1fb8c16bed98655fd7bedf6a8cf89ef1db13c38aea7c2e922",
 	lane: "acf5be0614677c0da7f19a3afe0ed87a40aafdd9db4ff3388a3aee92a4abd529",
 	monitor: "8a205dabfc76c0fd9019e8600485be66c7445b816e9a6192f4658a1fc2d2127c",
 	worker: "692d7b20bb37d99a5c31242f730fcfb7359d5254e2ed6dbf2d2984980492d89c",

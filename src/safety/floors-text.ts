@@ -159,6 +159,10 @@ export const formatSection = (herdr: boolean, askable: boolean, hostTools: boole
 			"- 확인했다고 주장할 때는 실행한 명령과 결과를 붙이고, 확인하지 못한 것은 따로 적는다.",
 			"A verification claim shows the command and its output; say plainly what is unverified.",
 		),
+		koBoth(
+			"- 이번 턴 첨부 범위는 이번 메시지뿐이다: 본문에 `[첨부: …]` 표기나 네이티브 이미지가 없으면 첨부는 없는 것이므로, 디스크에 있거나 이전 턴에 온 파일을 이번 첨부처럼 열거나 설명하지 않는다.",
+			"This turn's attachments are only the ones in this message: no `[첨부: …]` note and no native image means nothing is attached, so never open or describe a file from the disk or an earlier turn as this turn's attachment.",
+		),
 		readabilityLine(hostTools),
 		COPY_BLOCK_LINE,
 		askable ? ASK_DECISION_LINE : CARD_DECISION_LINE,

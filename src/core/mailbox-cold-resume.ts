@@ -4,6 +4,7 @@
  * (`Store.rotateEpochKeepPending`); the first prompt re-feeds the thread head and the previous epoch's latest exchanges.
  */
 import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { redactHistoricalAttachments } from "../channel/attachment-scope";
 import { COLD_RESUME_ROTATE_DEFAULT_TOKENS, type JabbuConfig } from "../config";
 import { isLaneOrigin, isTaskOrigin } from "../lanes/status";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
@@ -216,9 +217,10 @@ export function noticeColdResumeRotated(
 /**
  * `text` on one line, cut to `EXCHANGE_PREVIEW_CHARS` characters (not bytes: a Korean answer survives whole). A cut
  * that would split an emoji drops its high half too: the block is a model prompt, and a lone surrogate is invalid in it.
+ * A past turn's attachment note loses its disk path or URL first, so it cannot read as this turn's attachment.
  */
 const preview = (text: string): string => {
-	const flat = text.replace(/\s+/g, " ").trim();
+	const flat = redactHistoricalAttachments(text).replace(/\s+/g, " ").trim();
 	if (flat.length <= EXCHANGE_PREVIEW_CHARS) return flat;
 	const split = (flat.charCodeAt(EXCHANGE_PREVIEW_CHARS - 1) & 0xfc00) === 0xd800;
 	return flat.slice(0, split ? EXCHANGE_PREVIEW_CHARS - 1 : EXCHANGE_PREVIEW_CHARS);
