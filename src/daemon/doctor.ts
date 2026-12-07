@@ -18,6 +18,7 @@ import {
 } from "./doctor-checks";
 import { checkExperimentsSize } from "./doctor-experiments-check";
 import { listOmpModels, readJudgeRole } from "./doctor-omp";
+import { checkOrphanOmp } from "./doctor-orphan-check";
 import { checkConfigRepos } from "./doctor-repos";
 import { checkSupervisorDefault } from "./doctor-supervisor";
 import { checkLogs } from "./log-health";
@@ -67,8 +68,7 @@ export async function runDoctor(
 	} catch {
 		report(false, "home", `${homeDir} missing (no home yet: run the \`init\` command first)`);
 	}
-	// A token file problem is reported on its own `secret …` line below, so it must not hide every later check: the
-	// config is loaded again without the token files and the report goes on.
+	// A token file problem gets a `secret …` line, hiding no later check: the config is re-read without the token files.
 	try {
 		config = loadConfig(homeDir);
 		report(true, "config", config.configPath);
@@ -191,11 +191,11 @@ export async function runDoctor(
 	checkSweepHeartbeat(homeDir, warn);
 	if (config !== undefined) checkRecordsBackup(config, homeDir, warn);
 	checkInjectedFiles(homeDir, warn);
+	checkOrphanOmp(homeDir, warn);
 	if (config !== undefined) checkExperimentsSize(join(config.workspaceDir, "experiments.md"), warn);
 	checkCoreDumpLimit(join(process.env.HOME || homedir(), ".config", "systemd", "user"), warn);
 	if (repoDir !== undefined) checkCodeRollbackJournal(repoDir, warn);
 	if (repoDir !== undefined) await checkSupervisorDefault(homeDir, repoDir, warn);
-
 	if (config) await checkDiscord(config, report, fetchImpl, homeDir);
 	return failures === 0 ? 0 : 1;
 }

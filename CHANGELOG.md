@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- 운영: 데몬이 비정상 종료한 뒤 남은 omp 자식을 다음 시작 때 SIGTERM으로, 30초 뒤 살아 있으면 1분 주기 점검에서 SIGKILL로 정리합니다. 소유는 봇 RPC 자식 env의 `OMP_HOST_HOME`(홈 실경로) 표지로 판정해 다른 설치본·사람이 띄운 omp는 건드리지 않으며, 남아 있으면 `doctor`가 `warn orphan omp`로 알립니다.
 - 운영: 실험 장부(`experiments.md`)가 100KiB를 넘으면 데몬이 한 시간마다 30일 넘은 항목을 `experiments-archive.md`로 옮기고(원문 그대로), 그래도 넘으면 하루 한 번 경고하며 `doctor`가 상한의 90%부터 경고합니다.
 - 작업 레인: UP-12 2차 — `channels.discord.laneForumId`(선택, 기본 꺼짐)를 넣으면 레인을 요청 채널의 `🔄` 루트 글 대신 그 Discord 포럼·미디어 채널의 글로 엽니다. 요청 대화와 같은 서버의 포럼이 아니면 `laneForumId가 같은 서버의 포럼이 아님`으로 거부하고, 태그 필수 포럼은 고를 수 있는 태그가 하나일 때만 자동으로 붙이며, 모호한 생성 실패는 재시도하지 않습니다. 설정 키는 `channels.discord` 하위라 §8 설정 루트 키 수는 그대로입니다.
 - 자리비움 다이제스트: 오너가 `channels.discord.awayAfter`(기본 `3h`) 이상 조용했다 돌아오면, 그 사이의 레인·TASK·카드·게이트 요약과 `channels.discord.awayChannelIds` 방들의 메시지 집계를 모델 턴 없이 알림 대상에 한 번 올립니다(방당 500건·호출 20회·30초 상한). 두 키는 재시작 때 반영됩니다.
