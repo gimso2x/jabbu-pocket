@@ -1159,9 +1159,11 @@ export class LaneManager {
 	 */
 	async #removeLaneWorktree(name: string, input: LaneTree): Promise<string[]> {
 		await preserveLaneArtifacts(this.#deps, name, input.worktree);
-		await this.#ops.removeWorktree(input).catch((error: unknown) => {
-			this.#deps.log.warn("lane_worktree_cleanup_failed", { lane: name, error: String(error) });
-		});
+		await this.#ops
+			.removeWorktree(input)
+			.catch((error: unknown) =>
+				this.#deps.log.warn("lane_worktree_cleanup_failed", { lane: name, ...input, error: String(error) }),
+			);
 		return laneTreeLeft(defaultGit, input);
 	}
 
