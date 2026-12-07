@@ -79,7 +79,11 @@ export function renderSystemMachines(
 }
 
 /** Quick bot & attention filter strip at the top of the `턴` view when peer installs or attention items exist. */
-export function renderTurnBotFilters(threads: Array<{ column: string; install?: string }>, activeBot: string): string {
+export function renderTurnBotFilters(
+	threads: Array<{ column: string; install?: string }>,
+	activeBot: string,
+	ownLabel = "본체",
+): string {
 	const peers: string[] = [];
 	let attention = 0;
 	for (const t of threads) {
@@ -97,7 +101,7 @@ export function renderTurnBotFilters(threads: Array<{ column: string; install?: 
 					: threads.filter((t) => t.install === key).length;
 	const items: Array<[string, string, boolean]> = [
 		["", "전체", false],
-		...(peers.length > 0 ? [["own", "본체", false] as [string, string, boolean]] : []),
+		...(peers.length > 0 ? [["own", ownLabel, false] as [string, string, boolean]] : []),
 		...peers.map((p): [string, string, boolean] => [p, p, false]),
 		...(attention > 0 ? [["attention", "확인 필요", true] as [string, string, boolean]] : []),
 	];
