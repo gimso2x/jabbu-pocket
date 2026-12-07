@@ -114,18 +114,20 @@ const change = async (...paths: string[]) => {
 	clock.advance(1000);
 	return run();
 };
-const spec = (root: string, name: string, debounceMs = 1000) => ({
+const spec = (root: string, name: string, debounceMs = 1000, overlap: "queue" | "skip" = "queue") => ({
 	name,
 	trigger: { kind: "fswatch" as const, root, debounceMs },
 	instruction: "look at the changes",
-	overlap: "queue" as const,
+	overlap,
 	enabled: true,
 });
 
-function addWatch(options: { root?: string; name?: string; owner?: boolean; deliver?: "verbatim" } = {}): MonitorRow {
+function addWatch(
+	options: { root?: string; name?: string; owner?: boolean; deliver?: "verbatim"; overlap?: "queue" | "skip" } = {},
+): MonitorRow {
 	if (options.owner !== false) store.ensureOrigin("discord/dm/200000000000000001", "sess/owner-dm");
 	return store.monitors.addMonitor({
-		...spec(options.root ?? proj, options.name ?? "watch"),
+		...spec(options.root ?? proj, options.name ?? "watch", 1000, options.overlap ?? "queue"),
 		...(options.deliver === undefined ? {} : { deliver: options.deliver }),
 	});
 }
@@ -245,6 +247,37 @@ describe("fswatch monitor: events", () => {
 		expect((await change("a")).skippedCatchUp).toBe(1);
 		expect(events(monitor.id).map((e) => [e.stage, e.payload])).toEqual([["skipped", "unroutable\na"]]);
 		expect(routed).toEqual([]);
+	});
+
+	test("overlap skip: a skipped fire keeps its paths verbatim and does not spend the hourly cap", async () => {
+		const monitor = await start({ overlap: "skip" });
+		// An owed predecessor: the next fire is skipped by overlap, not admitted.
+		const head = store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 });
+		expect(head.status).toBe("admitted");
+		expect((await change("a.txt")).skippedOverlap).toBe(1);
+		expect(events(monitor.id).map((e) => [e.stage, e.payload])).toEqual([
+			["dispatched", null],
+			["skipped", "a.txt"],
+		]);
+		// The predecessor failed, so the held payload fires on the next tick, byte-identical.
+		if (head.status !== "admitted") return;
+		store.failMonitorEvent(head.event.eventId, "[turn failed] route_error: boom");
+		expect((await run()).claimed).toBe(1);
+		expect(
+			events(monitor.id)
+				.filter((e) => typeof e.payload === "string")
+				.map((e) => e.payload),
+		).toEqual(["a.txt", "a.txt"]);
+		// Five more fires reach the cap of 6; the skipped attempt above did not spend one of them.
+		for (let i = 0; i < 5; i++) await change(`f${i}`);
+		expect(
+			events(monitor.id)
+				.filter((e) => typeof e.payload === "string")
+				.map((e) => e.payload),
+		).toEqual(["a.txt", "a.txt", "f0", "f1", "f2", "f3", "f4"]);
+		await change("held");
+		expect(events(monitor.id).filter((e) => typeof e.payload === "string")).toHaveLength(7);
+		expect(logged("monitor_watch_throttled")).toHaveLength(1);
 	});
 
 	test("I27: a verbatim fswatch monitor posts the path list without a turn", async () => {
