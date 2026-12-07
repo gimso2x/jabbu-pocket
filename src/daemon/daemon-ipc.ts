@@ -12,7 +12,7 @@ import type { DrainCounts, StatusReport } from "./status";
 /** The daemon's own operations an IPC request reaches (the public methods of `Daemon`). */
 export interface DaemonIpcHost {
 	status(): StatusReport;
-	reloadConfig(trigger: "ipc" | "sighup"): ReloadResult;
+	reloadConfig(trigger: "ipc" | "sighup" | "watch"): ReloadResult;
 	setDraining(on: boolean): void;
 	drainCounts(): DrainCounts;
 	drainCut(applyStamp: string): Promise<{ ok: true; opRefs: number; approvals: number } | { ok: false; error: string }>;
