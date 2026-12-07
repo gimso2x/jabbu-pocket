@@ -169,7 +169,7 @@ export class WatchSet {
 				protected: [],
 				starting: false,
 				retryAt: 0,
-				fires: [],
+				fires: this.#seedFires(row.id),
 				throttled: false,
 			};
 			this.#entries.set(row.id, entry);
@@ -186,6 +186,13 @@ export class WatchSet {
 			this.#fail(row.id, entry, "watch root is gone or was replaced");
 		if (entry.handle === undefined && !entry.starting && this.#o.monoNow() >= entry.retryAt) this.#start(row.id, entry);
 		if (entry.handle !== undefined) this.#fire(row, entry, skip, summary);
+	}
+
+	/** Fires of the last hour, from the ledger: the cap must survive a daemon restart. Wall times become monotonic ones via the wall/mono offset, which is stable while both clocks run. */
+	#seedFires(monitorId: string): number[] {
+		const { store, clock, monoNow } = this.#o;
+		const now = clock.now();
+		return store.monitors.recentFireTimes(monitorId, now - HOUR_MS).map((at) => monoNow() - (now - at));
 	}
 
 	#intact(entry: Entry): boolean {
@@ -294,7 +301,7 @@ export class WatchSet {
 			return;
 		}
 		entry.held ??= entry.batch.take();
-		entry.lastSlot ??= store.monitors.listSlots(row.id).at(-1)?.slotAt ?? 0;
+		entry.lastSlot ??= store.monitors.maxSlotAt(row.id);
 		entry.lastSlot = Math.max(clock.now(), entry.lastSlot + 1);
 		const slotAt = entry.lastSlot;
 		const payload = entry.held;
