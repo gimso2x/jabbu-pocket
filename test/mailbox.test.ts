@@ -816,6 +816,99 @@ describe("mailbox: turn HEADs", () => {
 		expect(committed).toHaveLength(1);
 		expect(committed[0]?.rows).toEqual([{ repo: "/r/a", headBefore: "aaa1", headAfter: "aaa2", endedAt: clock.now() }]);
 	});
+
+	test("a recorded turn drops its before-HEADs cursor", async () => {
+		const heads: Record<string, string> = { "/r/a": "aaa1" };
+		const { committed } = await watchHeads(heads, {
+			respond: () => {
+				heads["/r/a"] = "aaa2";
+				return "커밋했습니다";
+			},
+		});
+		await router.route(msg("커밋해줘"));
+		await router.mailbox(ORIGIN).sweepIdle();
+		expect(committed).toHaveLength(1);
+		expect(store.listCursorKeys("wiki-turn-heads:")).toEqual([]);
+	});
+
+	test("a turn with no commits still drops its before-HEADs cursor", async () => {
+		const heads: Record<string, string> = { "/r/a": "aaa1" };
+		const { committed } = await watchHeads(heads, { holdTurns: true });
+		const mailbox = router.mailbox(ORIGIN);
+		await router.route(msg("커밋해줘"));
+		(drivers[0] as SteerFailingDriver).crash(137);
+		await mailbox.sweepIdle();
+		expect(committed).toEqual([]);
+		expect(store.listCursorKeys("wiki-turn-heads:")).toEqual([]);
+	});
+
+	test("a failing onTurnEnded keeps the before-HEADs cursor for the next boot", async () => {
+		const heads: Record<string, string> = { "/r/a": "aaa1" };
+		const git = scriptedGit(heads);
+		let attempts = 0;
+		turnHeads = {
+			headRepos: () => Object.keys(heads),
+			run: git.run,
+			onTurnEnded: async () => {
+				attempts += 1;
+				throw new Error("wiki down");
+			},
+		};
+		driverOptions = {
+			respond: () => {
+				heads["/r/a"] = "aaa2";
+				return "커밋했습니다";
+			},
+		};
+		await router.close();
+		router = buildRouter();
+		await router.route(msg("커밋해줘"));
+		await router.mailbox(ORIGIN).sweepIdle();
+		expect(attempts).toBe(1);
+		expect(store.listCursorKeys("wiki-turn-heads:")).toHaveLength(1);
+		expect(logLines.some((line) => line.includes("turn_head_failed"))).toBe(true);
+	});
+
+	test("a failing HEAD capture keeps the before-HEADs cursor", async () => {
+		const heads: Record<string, string> = { "/r/a": "aaa1" };
+		const git = scriptedGit(heads);
+		let failAfter = false;
+		let attempts = 0;
+		turnHeads = {
+			headRepos: () => Object.keys(heads),
+			run: async (repo, args) => {
+				if (failAfter) throw new Error("git down");
+				return git.run(repo, args);
+			},
+			onTurnEnded: async () => {
+				attempts += 1;
+			},
+		};
+		driverOptions = {
+			respond: () => {
+				failAfter = true;
+				return "커밋했습니다";
+			},
+		};
+		await router.close();
+		router = buildRouter();
+		await router.route(msg("커밋해줘"));
+		await router.mailbox(ORIGIN).sweepIdle();
+		expect(attempts).toBe(0);
+		expect(store.listCursorKeys("wiki-turn-heads:")).toHaveLength(1);
+		expect(logLines.some((line) => line.includes("turn_head_failed"))).toBe(true);
+	});
+
+	test("without a recorder the before-HEADs cursor is kept, like the boot path", async () => {
+		const heads: Record<string, string> = { "/r/a": "aaa1" };
+		const git = scriptedGit(heads);
+		turnHeads = { headRepos: () => Object.keys(heads), run: git.run };
+		await router.close();
+		router = buildRouter();
+		await router.route(msg("커밋해줘"));
+		await router.mailbox(ORIGIN).sweepIdle();
+		expect(store.listCursorKeys("wiki-turn-heads:")).toHaveLength(1);
+	});
 });
 
 describe("mailbox: /new, /status, failures", () => {
