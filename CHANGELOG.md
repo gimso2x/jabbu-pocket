@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 모니터: `fswatch` 2차 — 현황판에 마지막 디렉터리 이름과 조용함 기준 시간(`파일 감시 · <dir> · 조용하면 <n초|n분>`) 및 절대 경로가 마스킹된 점검 오류 배지·이상 카운트를 표시하고, `monitors export`/`apply`가 `root`를 `@WORKSPACE@`로 왕복 치환·`WatchGuard` 검증하며, 데몬 재시작 시 비동기 mtime 스캔(`WATCH_RESTORE_MAX_ENTRIES` 20,000건 상한)으로 꺼진 사이 바뀐 항목을 복원합니다.
+
 - 운영: 데몬이 비정상 종료한 뒤 남은 omp 자식을 다음 시작 때 SIGTERM으로, 30초 뒤 살아 있으면 1분 주기 점검에서 SIGKILL로 정리합니다. 소유는 봇 RPC 자식 env의 `OMP_HOST_HOME`(홈 실경로) 표지로 판정해 다른 설치본·사람이 띄운 omp는 건드리지 않으며, 남아 있으면 `doctor`가 `warn orphan omp`로 알립니다.
 - 운영: 실험 장부(`experiments.md`)가 100KiB를 넘으면 데몬이 한 시간마다 30일 넘은 항목을 `experiments-archive.md`로 옮기고(원문 그대로), 그래도 넘으면 하루 한 번 경고하며 `doctor`가 상한의 90%부터 경고합니다.
 - 작업 레인: UP-12 2차 — `channels.discord.laneForumId`(선택, 기본 꺼짐)를 넣으면 레인을 요청 채널의 `🔄` 루트 글 대신 그 Discord 포럼·미디어 채널의 글로 엽니다. 요청 대화와 같은 서버의 포럼이 아니면 `laneForumId가 같은 서버의 포럼이 아님`으로 거부하고, 태그 필수 포럼은 고를 수 있는 태그가 하나일 때만 자동으로 붙이며, 모호한 생성 실패는 재시도하지 않습니다. 설정 키는 `channels.discord` 하위라 §8 설정 루트 키 수는 그대로입니다.

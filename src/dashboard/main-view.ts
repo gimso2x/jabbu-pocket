@@ -4,6 +4,7 @@ import type { BoardPanel } from "./board";
 import { discordThreadHref, renderFlowChain } from "./detail";
 import { byAttention, type InboxEntry, inboxEntries, isStale } from "./inbox";
 import { costCardBody, renderLimitsPop } from "./load-view";
+import { isMonitorTroubled, monitorHealthBadges } from "./monitor-model";
 import {
 	effectiveLaneColumn,
 	laneLandBadge,
@@ -654,7 +655,6 @@ export function renderDashboardMain(
 				["none", "예정 없음"],
 			];
 			const stageOf = (stage: string): [string, string] => MONITOR_STAGES[stage] ?? [stage || "?", ""];
-			/** One of the 7 run dots, never by colour alone: its time and result are its label. */
 			const dot = (event: MonitorInfo["recent"][number] | undefined): string => {
 				if (event === undefined)
 					return '<span class="mon-dot is-empty" role="img" title="기록 없음" aria-label="기록 없음"></span>';
@@ -688,14 +688,7 @@ export function renderDashboardMain(
 						.map((text) => `<span class="mon-chip">${esc(text)}</span>`)
 						.join("") +
 					(monitor.stats.failed > 0 ? `<span class="mon-chip is-danger">최근 실패 ${monitor.stats.failed}</span>` : "");
-				const health = [
-					...(monitor.running ? [badge("실행 중", "is-info")] : []),
-					...(monitor.failStreak > 0
-						? [badge(monitor.failStreak > 1 ? `연속 실패 ${monitor.failStreak}회` : "최근 실패", "is-danger")]
-						: []),
-					...(monitor.openIncidents > 0 ? [badge(`사건 ${monitor.openIncidents}`, "is-danger")] : []),
-				];
-				// Oldest on the left, empty slots before the first event.
+				const health = monitorHealthBadges(monitor, badge);
 				const dots = [
 					...Array.from({ length: Math.max(0, 7 - monitor.recent.length) }, () => dot(undefined)),
 					...monitor.recent.map(dot),
@@ -725,7 +718,6 @@ export function renderDashboardMain(
 					...monitor.files.map((file) => file.name),
 				),
 			);
-			// The whole list in one line: what is still due today and how the last runs ended.
 			const sum = (pick: (monitor: MonitorInfo) => number): number =>
 				monitors.items.reduce((total, monitor) => total + pick(monitor), 0);
 			const failedRuns = sum((monitor) => monitor.stats.failed);
@@ -999,9 +991,7 @@ export function renderDashboardMain(
 
 		const peerMonitors = s.monitors.ok ? s.monitors.items.filter((monitor) => monitor.install !== undefined).length : 0;
 		const monitorCount = d.ok ? d.monitors.count : s.monitors.ok ? s.monitors.items.length - peerMonitors : 0;
-		const troubled = s.monitors.ok
-			? s.monitors.items.filter((monitor) => monitor.openIncidents > 0 || monitor.failStreak > 0).length
-			: 0;
+		const troubled = s.monitors.ok ? s.monitors.items.filter(isMonitorTroubled).length : 0;
 		const herdr = s.herdr;
 		const hosts = herdr.ok ? herdr.hosts.filter((host) => host.ok || host.error !== "herdr is not configured") : [];
 		const sysMach = live === undefined ? undefined : renderSystemMachines(live.machines, openTaskHosts, badge);
@@ -1108,13 +1098,7 @@ export function renderDashboardMain(
 		],
 		lanes: [count(s.lanes), !s.lanes.ok],
 		approvals: [count(s.approvals), warnOf(s.approvals, count(s.approvals) > 0)],
-		monitors: [
-			count(s.monitors),
-			warnOf(
-				s.monitors,
-				s.monitors.ok && s.monitors.items.some((monitor) => monitor.openIncidents > 0 || monitor.failStreak > 0),
-			),
-		],
+		monitors: [count(s.monitors), warnOf(s.monitors, s.monitors.ok && s.monitors.items.some(isMonitorTroubled))],
 		// Only open alerts count; closed-gate records stay in the tab's list without a number on the tab.
 		alerts: [openAlerts, openAlerts > 0 || !s.alerts.ok],
 		system: [

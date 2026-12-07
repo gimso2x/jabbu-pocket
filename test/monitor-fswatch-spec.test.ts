@@ -143,14 +143,16 @@ describe("fswatch rows in the ledger", () => {
 		expect(parseStoredTrigger(JSON.stringify(stored))).toEqual(stored);
 	});
 
-	test("monitors export warns about an fswatch row and skips it", () => {
+	test("monitors export writes an fswatch row and warns when root is outside workspace", () => {
 		const { base, dirs, workspaceDir, ctx } = layout();
 		const ledger = openMonitorLedger(join(base, "jabbu.db"));
 		cleanups.push(() => ledger.close());
 		ledger.addMonitor(parseMonitorSpec(spec({ root: dirs.project }), ctx));
 		const dir = join(base, "export");
 		const result = exportMonitors(ledger, dir, { scriptsRoot: ctx.scriptsRoot, workspaceDir, defaultTimezone: "UTC" });
-		expect(result.written).toBe(0);
-		expect(result.warnings).toEqual(['watch: trigger kind "fswatch" is not exported yet, skipped']);
+		expect(result.written).toBe(1);
+		expect(result.warnings).toEqual([
+			`watch: path outside the scripts dir and the workspace kept as is: ${dirs.project}`,
+		]);
 	});
 });
