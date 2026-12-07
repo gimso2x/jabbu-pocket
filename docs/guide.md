@@ -565,7 +565,7 @@ git -C <repo> branch -d task/T-…
 "taskAutoLand": { "repos": ["/home/me/work/jabbu", "/home/me/work/home-bot"], "maxRisk": "L2" }
 ```
 
-재실행 검사는 수락기준 끝의 `[check: …]`이고 명령은 JSON argv로 씁니다. `[check: command ["bun","run","check"]]`는 받아들이지만 `[check: bun run check]`는 TASK 등록 때 거부됩니다.
+재실행 검사는 수락기준 끝의 `[check: …]`이고 명령은 JSON argv로 씁니다. `[check: command ["bun","run","check"]]`는 받아들이지만 `[check: bun run check]`는 TASK 등록 때 거부됩니다. 화면·시각 산출물 작업은 수락기준 끝에 `[check: file <캡처 경로>]`나 `[check: command ["bun","run","ui-smoke"]]`를 붙여 호스트가 캡처 증거를 직접 확인하게 합니다.
 
 **코어 착지 절차.** 로컬 `[TASK]`(자동 머지와 Outcome 카드 `머지` 버튼)는 코어가 모델 없이 착지합니다: 기준 브랜치가 앞서 있으면 task worktree에서 rebase하고 outcome.md·PROGRESS.md의 옛 증거 해시를 patch-id로 짝지어 바꾼 커밋을 더한 뒤, 그 끝을 SHA로 고정해 다시 판정(재실행 검사·무결성)하고 레인과 같은 lander로 ff 머지·push·worktree/브랜치·워커(herdr 행이면 herdr 워크스페이스) 정리·`done`(기록 actor `core-land`)까지 합니다. push가 거부되면 머지·`done`은 그대로 두고 "손으로 push" 경고 카드만 올립니다.
 
@@ -1054,7 +1054,7 @@ jabbu-pocket brief [--since <기간, 예: 12h>] [--json]
 
 ### 스킬 리뷰
 
-`!distill`로 지금 대화의 세션 내용을 바로 리뷰할 수 있습니다. 별도 omp 자식이 최근 대화 내용을 읽고 재사용할 만한 스킬을 제안하며, 리뷰 하나가 돌고 있으면 새로 시작하지 않고, 동결 중에는 하지 않습니다(`skill_review_skipped_frozen`, `trigger=distill`). 승인 카드는 `!distill`을 친 대화방에 오고, 제안이 없어도 "제안할 만한 절차가 없었어요" 안내가 같은 방에 옵니다.
+`!distill`로 지금 대화의 세션 내용을 바로 리뷰할 수 있습니다. 별도 omp 자식이 최근 대화 내용을 읽고 재사용할 만한 절차나 오너가 직접 고친 반복 행동 규율을 스킬로 제안하며, 리뷰 하나가 돌고 있으면 새로 시작하지 않고, 동결 중에는 하지 않습니다(`skill_review_skipped_frozen`, `trigger=distill`). 승인 카드는 `!distill`을 친 대화방에 오고, 제안이 없어도 "제안할 만한 절차가 없었어요" 안내가 같은 방에 옵니다.
 - 제안은 `~/.jabbu/skills-pending/`에 0600으로 저장되고, 승인 버튼을 눌러야만 `~/.omp/agent/managed-skills/<이름>/SKILL.md`로 설치됩니다(거부·무응답이면 설치 안 함). omp가 `learn`·`manage_skill`로 만드는 스킬과 같은 폴더라 판 보관·주간 보고·90일 미사용 보관(omp-skill-curator)이 함께 적용됩니다.
 - 채택 게이트: 모든 제안은 `evidence`(이 대화에서 그 절차가 실제로 통했는지의 근거)와 `checks`(발동해야 할 상황·발동하면 안 되는 상황 짝 2~4개)를 갖춰야 하고, 없는 제안은 승인 카드까지 못 갑니다(폐기). 승인 카드에 근거와 검증 짝 수가 같이 보이고, 설치되는 SKILL.md에는 `## 채택 검증` 절로 짝과 롤백 안내·다른 모델 경로(GLM 크론 모니터 등) 이식 전 재검증 규칙이 기록됩니다.
 - 덮어쓰기 설치는 먼저 직전 내용을 `<스킬>/revisions/<타임스탬프>.md`로 보존하고, `jabbu-pocket skills rollback <이름>` 한 번으로 되돌립니다(현재 내용은 개정 슬롯에 남아 다시 되돌릴 수도 있습니다).
