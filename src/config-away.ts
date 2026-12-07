@@ -41,6 +41,7 @@ export function awayOf(configPath: string, record: Record<string, unknown>): Awa
 		invalid(configPath, "channels.discord.awayChannelIds");
 	return {
 		...(after === undefined ? {} : { awayAfter: after as string }),
-		...(ids === undefined ? {} : { awayChannelIds: [...(ids as string[])] }),
+		// Duplicates would read (and count) the same room twice and waste the listMessages budget: keep one each.
+		...(ids === undefined ? {} : { awayChannelIds: [...new Set(ids as string[])] }),
 	};
 }
