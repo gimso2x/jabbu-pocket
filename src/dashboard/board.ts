@@ -412,12 +412,11 @@ export class BoardSource {
 			buffer += decoder.decode(value, { stream: true });
 			if (this.now() - startedAt >= MAX_STREAM_MS) this.consecutiveLosses = 0; // a planned rotation is not a loss
 			if (this.now() - startedAt >= MAX_STREAM_MS) abort.abort(); // lost() re-opens the stream
-			let newline = buffer.indexOf("\n");
-			while (newline >= 0) {
+			for (let newline = buffer.indexOf("\n"); newline >= 0; newline = buffer.indexOf("\n")) {
 				const line = buffer.slice(0, newline).replace(/\r$/, "");
 				buffer = buffer.slice(newline + 1);
+				if (line.length > SSE_LINE_MAX_CHARS) throw new Error("herdr-web-ui sent an SSE line over 1 MiB");
 				if (!signal.aborted) this.dispatch(line);
-				newline = buffer.indexOf("\n");
 			}
 			if (buffer.length > SSE_LINE_MAX_CHARS) throw new Error("herdr-web-ui sent an SSE line over 1 MiB");
 		}
