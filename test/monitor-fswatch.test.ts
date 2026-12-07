@@ -375,11 +375,14 @@ describe("fswatch monitor: dircount", () => {
 		expect([watches.length, row(monitor.id)?.checkErrorStreak]).toEqual([1, 0]);
 	});
 
-	test("dircount: .git, node_modules and protected directories are skipped", async () => {
-		for (const name of [".git", "node_modules", "vault"]) mkdirs(join(proj, name), WATCH_MAX_DIRS); // each is over
+	test("dircount: .git, node_modules and protected directories are counted", async () => {
+		// Each subtree alone is under the limit; together they pass it, so the start must be refused.
+		// The recursive watch opens a watch on those directories too — only the event filter skips them.
+		for (const name of [".git", "node_modules", "vault"]) mkdirs(join(proj, name), 1500);
 		protectedPaths = [join(proj, "vault")];
 		const monitor = await start();
-		expect([watches.length, row(monitor.id)?.checkErrorStreak]).toEqual([1, 0]);
+		expect([watches.length, row(monitor.id)?.checkErrorStreak]).toEqual([0, 1]);
+		expect(row(monitor.id)?.lastCheckError).toContain(`more than ${WATCH_MAX_DIRS} directories`);
 	});
 
 	test("dircount: a watch closed while it opens is discarded: the handle is closed and nothing is claimed", async () => {
