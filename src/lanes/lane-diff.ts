@@ -152,31 +152,44 @@ const COORDINATION_FILE = /(?:^|\/)doc\/boulder\.json$/;
 
 /**
  * A unified diff's tracked changes to a coordination file: its header pair (`--- a/…` before `+++ b/…`, headers only
- * before the first `@@`) with at least one hunk, so a pure rename or mode flip is not one. Each path refuses once.
+ * before the first `@@`) with at least one hunk, so a pure rename or mode flip is not one. Either the old or the new
+ * path matching refuses: a rename away is a change to the coordination file, and so is a rename onto it. Each path
+ * refuses once.
  */
 export function coordinationRefusals(diff: string): IntegrityRefusal[] {
 	const refusals: IntegrityRefusal[] = [];
 	const told = new Set<string>();
+	const refuse = (path: string): void => {
+		if (!COORDINATION_FILE.test(path) || told.has(path)) return;
+		told.add(path);
+		refusals.push({
+			category: "coordination_file_change",
+			excerpt: `${path}: 조정 상태 파일`,
+			remedy:
+				"doc/boulder.json은 작업 조정 파일입니다: 브랜치의 커밋에서 그 파일 변경을 되돌리세요(base 내용으로 복원). 조정 상태는 브랜치 밖에서 갱신됩니다.",
+		});
+	};
 	const lines = diff.split("\n");
 	let inHunk = false;
+	// A header pair whose file has not shown a hunk yet: the refusal waits for one.
+	let pending: { oldPath: string; newPath: string } | undefined;
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i] as string;
 		const next = lines[i + 1] as string | undefined;
-		if (line.startsWith("diff ")) inHunk = false;
-		else if (line.startsWith("@@")) inHunk = true;
-		else if (!inHunk && line.startsWith("--- ") && next?.startsWith("+++ ")) {
+		if (line.startsWith("diff ")) {
+			inHunk = false;
+			pending = undefined;
+		} else if (line.startsWith("@@")) {
+			inHunk = true;
+			if (pending !== undefined) {
+				refuse(pending.oldPath);
+				refuse(pending.newPath);
+				pending = undefined;
+			}
+		} else if (!inHunk && line.startsWith("--- ") && next?.startsWith("+++ ")) {
 			const oldPath = unquoteGitPath(line.slice(4)).replace(/^[ab]\//, "");
 			const newPath = unquoteGitPath(next.slice(4)).replace(/^[ab]\//, "");
-			const path = newPath === "/dev/null" ? oldPath : newPath;
-			if (COORDINATION_FILE.test(path) && !told.has(path)) {
-				told.add(path);
-				refusals.push({
-					category: "coordination_file_change",
-					excerpt: `${path}: 조정 상태 파일`,
-					remedy:
-						"doc/boulder.json은 작업 조정 파일입니다: 브랜치의 커밋에서 그 파일 변경을 되돌리세요(base 내용으로 복원). 조정 상태는 브랜치 밖에서 갱신됩니다.",
-				});
-			}
+			pending = { oldPath, newPath };
 			i += 1;
 		}
 	}
