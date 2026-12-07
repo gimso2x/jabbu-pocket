@@ -242,7 +242,7 @@ describe("sshOmpRuntime", () => {
 		]);
 		const startScript = unquoteRemote(startCmd[9] ?? "");
 		expect(startScript).toContain(
-			`RAW='~/work'; case "$RAW" in "~") WD="$HOME" ;; "~/"*) WD="$HOME/\${RAW#~/}" ;; *) WD="$RAW" ;; esac`,
+			`RAW='~/work'; case "$RAW" in "~") WD="$HOME" ;; "~/"*) WD="$HOME/\${RAW#"~/"}" ;; *) WD="$RAW" ;; esac`,
 		);
 		expect(startScript).toContain("-p MemoryHigh=4G -p MemoryMax=6G");
 		expect(startScript).toContain("--model' 'anthropic/claude-sonnet-5'");
