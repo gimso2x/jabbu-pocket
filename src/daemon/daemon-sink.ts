@@ -70,6 +70,11 @@ export class DaemonInbound {
 		this.#away = new DaemonAway(ctx);
 	}
 
+	/** 진행 중인 자리비움 다이제스트가 끝날 때까지 대기한다(종료가 진행 중 다이제스트를 버리지 않게). */
+	idle(): Promise<void> {
+		return this.#away.idle();
+	}
+
 	get #lanes(): LaneManager | undefined {
 		return this.#ctx.lanes;
 	}

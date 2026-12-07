@@ -1224,6 +1224,9 @@ export class Daemon {
 	async #shutdown(): Promise<void> {
 		this.#bootBackupWorker?.terminate(); // a stop requested mid-backup ends the worker, so `start()` resumes
 		clearInterval(this.#timer);
+		// Before any adapter stops: a digest in flight still has a live post route, and the cursor restore on
+		// failure only helps if the process lives to see the next owner message.
+		await this.#boundedIdle(this.#inbound.idle(), "stop_away_timeout");
 		await this.#ipc?.stop();
 		this.#lanes?.stop();
 		this.#landing.stop();
