@@ -64,6 +64,9 @@ const bucketFor = (map: Record<string, DayShare>, day: string): DayShare => {
  *
  * Rejects when the session file is gone or holds no such entry: the caller answers with the live turn total and logs
  * `usage_daily_failed` rather than counting a guess.
+ *
+ * `cache` is the turn's `SubAgentCostCache`: a transcript whose `(size, mtimeMs)` did not change is not parsed
+ * again (the live total already read it through `subAgentWindowCost`); without one every transcript is read again.
  */
 export async function sessionWindowCost(input: {
 	sessionFile: string;
@@ -71,6 +74,7 @@ export async function sessionWindowCost(input: {
 	from: number;
 	to: number;
 	timezone: string;
+	cache?: SubAgentCostCache;
 }): Promise<WindowCost> {
 	// 커서가 있으면 꼬리부터 읽는다: 커서 줄부터 끝까지만 파싱한다(보통 마지막 64 KiB 안). 커서가 없으면
 	// 전체를 읽어야 한다(타임스탬프 창은 파일 어디에나 있을 수 있다). 꼬리 레코드는 커서 줄이 0번이라
@@ -131,7 +135,7 @@ export async function sessionWindowCost(input: {
 	const stem = input.sessionFile.replace(/\.jsonl$/, "");
 	if (stem !== input.sessionFile && existsSync(stem)) {
 		for (const sub of subAgentFiles(stem, 0)) {
-			for (const call of (await subAgentCalls(sub)) ?? []) {
+			for (const call of (await cachedSubAgentCalls(sub, input.cache, undefined)) ?? []) {
 				if (!inWindowAt(call.at, input.from, input.to)) continue;
 				const bucket = bucketFor(byDay, ledgerDay(call.at, input.timezone));
 				bucket.cost += call.cost;
