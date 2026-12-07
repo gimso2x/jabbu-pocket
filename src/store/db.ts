@@ -35,6 +35,7 @@ import {
 import type { ApprovalDetail, ApprovalInput, AutoChoiceInput, ExpiredApproval } from "../safety/approval";
 import { TaskLedger } from "../tasks/ledger";
 import { type CardAnswerVerdict, insertCardAnswer, judgeCardAnswer } from "./card-answers";
+import { claimPendingDispatched, claimPendingSending, type DispatchInput, markRowDispatched } from "./db-claim";
 import { type DeliveryConflict, DeliveryConflictTracker, sha12 } from "./db-delivery-conflict";
 import { applyDeliveryFacts, listAmbiguousDeliveries, markExpiredHanded } from "./db-delivery-facts";
 import { bumpEpoch } from "./db-epoch";
@@ -684,15 +685,19 @@ export class Store {
 		return rows.map((row) => row.origin_key);
 	}
 
-	/** pending -> dispatched. Records the op_ref and the omp leafId cursor taken just before dispatch. */
-	markDispatched(platformMessageId: string, input: { opRef: string; entryCursor: string | null }): InboundRow {
+	/** pending|sending -> dispatched, with the leafId cursor taken just before the send; the caller's claim owns the row. */
+	markDispatched(platformMessageId: string, input: DispatchInput): InboundRow {
 		assertInboundTransition(this.requireInbound(platformMessageId).state, "dispatched");
-		this.db
-			.query(
-				"UPDATE inbound SET state = 'dispatched', dispatched_at = ?, op_ref = ?, entry_cursor = ? WHERE platform_message_id = ?",
-			)
-			.run(this.clock.now(), input.opRef, input.entryCursor, platformMessageId);
+		markRowDispatched(this.db, platformMessageId, input, this.clock.now());
 		return this.requireInbound(platformMessageId);
+	}
+
+	/** The drain's claim before a prompt or steer (pending -> sending) and a command path's (pending -> dispatched). */
+	claimSending(platformMessageId: string, entryCursor: string | null): InboundRow | undefined {
+		return claimPendingSending(this.db, platformMessageId, entryCursor);
+	}
+	claimDispatched(platformMessageId: string, input: DispatchInput): InboundRow | undefined {
+		return claimPendingDispatched(this.db, platformMessageId, input, this.clock.now());
 	}
 
 	/** pending -> sending: the write-ahead right before a prompt or steer, with the leafId cursor taken before it. */

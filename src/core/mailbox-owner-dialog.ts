@@ -33,7 +33,8 @@ export async function answerOwnerDialog(host: MailboxHost, row: InboundRow): Pro
 	} catch (error) {
 		log.warn("dialog_answer_cursor_failed", { origin: originKey, id: row.platformMessageId, error: String(error) });
 	}
-	store.markDispatched(row.platformMessageId, { opRef: turn.opRef, entryCursor });
+	// The claim is the staleness test: the drain keeps the rows it listed, so a row another writer took first is skipped.
+	if (store.claimDispatched(row.platformMessageId, { opRef: turn.opRef, entryCursor }) === undefined) return true;
 	log.info("dialog_answered", { origin: originKey, id: row.platformMessageId, opRef: turn.opRef });
 	return true;
 }

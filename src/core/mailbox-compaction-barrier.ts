@@ -221,7 +221,8 @@ export function coalescePendingCompacts(
 		if (next.state !== "pending") continue;
 		if (next.peerUserId !== null || parseCommand(next.textRef)?.kind !== "compact") break;
 		const opRef = `compact:${next.platformMessageId}`;
-		store.markDispatched(next.platformMessageId, { opRef, entryCursor: null });
+		// The drain keeps the rows it listed, so the claim is the staleness test: a row another writer took first is skipped.
+		if (store.claimDispatched(next.platformMessageId, { opRef, entryCursor: null }) === undefined) continue;
 		store.recordAnswer({
 			originKey,
 			opRef,
