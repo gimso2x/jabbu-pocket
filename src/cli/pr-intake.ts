@@ -12,7 +12,7 @@ import type { PrIntakeCandidate } from "../pr/intake-order";
 import { flattenOneLine } from "../pr/intake-order";
 import type { PrIntakePorts } from "../pr/intake-runner";
 import { runIntakeSweep } from "../pr/intake-runner";
-import type { PrIntakeRecord } from "../pr/intake-state";
+import { PR_INTAKE_STATES, type PrIntakeRecord, type PrIntakeState } from "../pr/intake-state";
 import { PR_INTAKE_USAGE } from "./usage";
 
 /** 이 체크아웃(src/cli/pr-intake.ts → 저장소 뿌리): 기본 포트의 git·gh가 일할 cwd. */
@@ -27,6 +27,52 @@ export interface PrIntakeCliDeps {
 /** 객체로 온 JSON 값을 기록으로만 받는다. 배열과 원시값은 버린다. */
 const asRecord = (value: unknown): Record<string, unknown> | undefined =>
 	typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+
+/** 7개 인테이크 상태 중 하나인지 좁힌다. */
+const isPrIntakeState = (value: string): value is PrIntakeState =>
+	(PR_INTAKE_STATES as readonly string[]).includes(value);
+
+/**
+ * 상태 파일 내용을 행마다 검증한다: pr(양의 정수)·state(7개 중 하나)·fixRounds(0 이상 정수)·
+ * headSha·reviewCursor(문자열). 어긋난 행이나 중복 pr 행은 파일명과 행 번호를 들어 던진다
+ * (조용한 오판보다 스윕 전체 중단이 낫다). reason·updatedAt은 전이 때 다시 찍히므로 없어도 빈 문자열로 둔다.
+ */
+export function validateIntakeRecords(parsed: unknown, recordsPath: string): readonly PrIntakeRecord[] {
+	if (!Array.isArray(parsed)) throw new Error(`pr-intake 상태 파일이 배열이 아니다: ${recordsPath}`);
+	const seen = new Set<number>();
+	return parsed.map((row, index) => {
+		const where = `${recordsPath} 행 ${index}`;
+		const record = asRecord(row);
+		if (record === undefined) throw new Error(`pr-intake 상태 파일 ${where}가 객체가 아니다`);
+		if (typeof record.pr !== "number" || !Number.isInteger(record.pr) || record.pr <= 0) {
+			throw new Error(`pr-intake 상태 파일 ${where}의 pr이 양의 정수가 아니다`);
+		}
+		if (typeof record.state !== "string" || !isPrIntakeState(record.state)) {
+			throw new Error(`pr-intake 상태 파일 ${where}의 state가 7개 상태 중 하나가 아니다: ${record.state}`);
+		}
+		if (typeof record.fixRounds !== "number" || !Number.isInteger(record.fixRounds) || record.fixRounds < 0) {
+			throw new Error(`pr-intake 상태 파일 ${where}의 fixRounds가 0 이상의 정수가 아니다`);
+		}
+		if (typeof record.headSha !== "string" || typeof record.reviewCursor !== "string") {
+			throw new Error(`pr-intake 상태 파일 ${where}의 headSha·reviewCursor가 문자열이 아니다`);
+		}
+		if (seen.has(record.pr)) throw new Error(`pr-intake 상태 파일 ${where}에 pr ${record.pr}이(가) 중복된다`);
+		seen.add(record.pr);
+		return {
+			pr: record.pr,
+			state: record.state,
+			fixRounds: record.fixRounds,
+			headSha: record.headSha,
+			reviewCursor: record.reviewCursor,
+			// r58 P1이 두는 마지막 미해결 수: 있으면 그대로 실어 나른다(없으면 진전으로 본다).
+			...(typeof record.unresolvedReviews === "number" && record.unresolvedReviews >= 0
+				? { unresolvedReviews: record.unresolvedReviews }
+				: {}),
+			reason: typeof record.reason === "string" ? record.reason : "",
+			updatedAt: typeof record.updatedAt === "string" ? record.updatedAt : "",
+		};
+	});
+}
 
 /**
  * statusCheckRollup의 conclusion들로 체크 상태를 판정한다: 하나라도 실패면 fail, null(진행 중)·대기면 pending,
@@ -226,8 +272,7 @@ const defaultPorts = (repo: string, limit: number, recordsPath: string): PrIntak
 			throw error;
 		}
 		const parsed: unknown = JSON.parse(text);
-		if (!Array.isArray(parsed)) throw new Error(`pr-intake 상태 파일이 배열이 아니다: ${recordsPath}`);
-		return parsed as readonly PrIntakeRecord[];
+		return validateIntakeRecords(parsed, recordsPath);
 	},
 	saveRecords: async (records) => {
 		writeFileAtomic(recordsPath, `${JSON.stringify(records, null, "\t")}\n`);
