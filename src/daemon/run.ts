@@ -10,6 +10,7 @@ import { DiscordSocketTransport } from "../discord/socket-transport";
 import { FileFakeDiscordTransport } from "../discord/test-transport";
 import type { DiscordTransport } from "../discord/transport";
 import { ambientOpRef } from "../dispatch/audit";
+import { laneRemoteTargetOf } from "../lanes/remote-lane-target";
 import { bootRuntime } from "../lanes/runtime";
 import { createLogger, type Logger, parseLogLevel } from "../log";
 import { AgyAccountPool } from "../omp/agy-account-pool";
@@ -244,6 +245,9 @@ export async function runDaemon(
 			rotationContextFor: (origin) => daemon.rotationContextFor(origin),
 			botRpcEnv: withHostMark(botRpcEnv, config.homeDir),
 			taskDriver: (origin, sessionDir, rpcEnv) => daemon.taskDriver(origin, sessionDir, rpcEnv),
+			// Remote work lanes (`dispatchPool.laneOffload`): the lane meta's host + remote fields pick the ssh transport.
+			remoteLaneTargetFor: (origin) =>
+				laneRemoteTargetOf(daemon.store.getLaneByOrigin(origin), daemonOptions.config.dispatchHosts),
 		}),
 	};
 	const daemon = new Daemon(daemonOptions);
