@@ -10,9 +10,10 @@ import type { TaskGateHooks } from "../tasks/gate";
 import type { TaskLandOutcome } from "../tasks/land";
 import type { TaskRow } from "../tasks/ledger";
 import { integrityBaseOf, landsViaPr } from "../tasks/pr-land-task";
-import { taskChangedPaths, taskProgressEvidence } from "../tasks/progress-evidence";
+import { cachedChangedPaths, taskProgressEvidence } from "../tasks/progress-evidence";
 import { notePrompt } from "../tasks/prompt-notes";
 import { recordClosedTasks, recordsTicker, taskHostOf } from "../tasks/records";
+import { batchAgentStatuses } from "../tasks/runtime";
 import { TaskSweeper } from "../tasks/sweeper";
 import { autoLandPolicy, type DaemonContext } from "./daemon-context";
 import type { DaemonStore } from "./daemon-store";
@@ -100,6 +101,7 @@ export function createTaskSweep(
 			return sent;
 		},
 		agentStatus: (row) => taskRuntimeOf(ctx, row, SWEEP_HERDR_TIMEOUT_MS).status(row),
+		agentStatuses: (rows) => batchAgentStatuses(rows, (row) => herdrOptionsOf(ctx, row, SWEEP_HERDR_TIMEOUT_MS)),
 		readAgent: (row) => taskRuntimeOf(ctx, row, SWEEP_HERDR_TIMEOUT_MS).read(row),
 		lastAnswer: async (row, sessionPath) => {
 			if (row.host === null) {
@@ -125,10 +127,7 @@ export function createTaskSweep(
 		},
 		autoLandPolicy: () => autoLandPolicy(ctx),
 		repoMatches: (row, repos) => deps.repoMatches(row, repos),
-		changedPaths: async (row) => {
-			const changed = await taskChangedPaths(row.worktree, realProcessRunner);
-			return changed.ok ? changed.paths : skipOnce("task_overlap_skipped", row, changed.reason);
-		},
+		changedPaths: cachedChangedPaths(realProcessRunner, (row, reason) => skipOnce("task_overlap_skipped", row, reason)),
 		progressEvidence: async (row) => {
 			// A remote task's worktree is on another machine: no evidence is collected.
 			if (row.host !== null) return undefined;

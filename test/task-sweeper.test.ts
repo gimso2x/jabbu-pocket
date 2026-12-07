@@ -2360,6 +2360,8 @@ describe("TaskSweeper: file overlap between active tasks of one repository", () 
 		reminders: string[];
 		/** herdr status per task id (idle when unset). */
 		agents: Map<string, HerdrAgentStatusResult>;
+		/** How often the per-task `agentStatus` was asked (a shared batch leaves it at 0). */
+		statusCalls: { count: number };
 		/** The last answer each task's session reader gives (none when unset). */
 		answers: Map<string, LastAnswer>;
 		remindOk: { value: boolean };
@@ -2367,7 +2369,9 @@ describe("TaskSweeper: file overlap between active tasks of one repository", () 
 		logs: string[];
 	}
 
-	function overlapRig(): OverlapRig {
+	function overlapRig(
+		over: { agentStatuses?: (rows: readonly TaskRow[]) => Promise<ReadonlyMap<string, HerdrAgentStatusResult>> } = {},
+	): OverlapRig {
 		const clock = { ms: T0 };
 		const ledger = new TaskLedger(new Database(":memory:", { strict: true }), {
 			timezone: "Asia/Seoul",
@@ -2390,6 +2394,7 @@ describe("TaskSweeper: file overlap between active tasks of one repository", () 
 		const asked: string[] = [];
 		const reminders: string[] = [];
 		const agents = new Map<string, HerdrAgentStatusResult>();
+		const statusCalls = { count: 0 };
 		const answers = new Map<string, LastAnswer>();
 		const remindOk = { value: true };
 		const next: { value: TaskEvaluation } = { value: { ok: true, judgement: judgement() } };
@@ -2402,7 +2407,11 @@ describe("TaskSweeper: file overlap between active tasks of one repository", () 
 				reminders.push(`${row.taskId}: ${text}`);
 				return { ok: true };
 			},
-			agentStatus: async (row) => agents.get(row.taskId) ?? { ok: true, status: "idle" },
+			agentStatus: async (row) => {
+				statusCalls.count += 1;
+				return agents.get(row.taskId) ?? { ok: true, status: "idle" };
+			},
+			agentStatuses: over.agentStatuses,
 			readAgent: async () => ({ ok: true, output: "" }),
 			lastAnswer: async (row) => answers.get(row.taskId),
 			changedPaths: async (row) => {
@@ -2414,7 +2423,23 @@ describe("TaskSweeper: file overlap between active tasks of one repository", () 
 			now: () => clock.ms,
 			log: { info: (event) => logs.push(event), warn: (event) => logs.push(event) },
 		});
-		return { sweeper, ledger, transport, clock, a, b, paths, asked, reminders, agents, answers, remindOk, next, logs };
+		return {
+			sweeper,
+			ledger,
+			transport,
+			clock,
+			a,
+			b,
+			paths,
+			asked,
+			reminders,
+			agents,
+			statusCalls,
+			answers,
+			remindOk,
+			next,
+			logs,
+		};
 	}
 
 	const threadPosts = (r: OverlapRig) =>
@@ -2441,6 +2466,32 @@ describe("TaskSweeper: file overlap between active tasks of one repository", () 
 		await r.sweeper.sweep();
 		expect(threadPosts(r)).toHaveLength(2);
 		expect(r.reminders).toHaveLength(2);
+	});
+
+	test("r55 opt F2: one shared agent list answers both tasks; the per-task fetch is not asked", async () => {
+		const shared = new Map<string, HerdrAgentStatusResult>();
+		const r = overlapRig({ agentStatuses: async () => shared });
+		shared.set(r.a.taskId, { ok: true, status: "idle" });
+		shared.set(r.b.taskId, { ok: true, status: "idle" });
+		await r.sweeper.sweep();
+		expect(r.statusCalls.count).toBe(0);
+		await r.sweeper.sweep();
+		expect(r.statusCalls.count).toBe(0);
+	});
+
+	test("r55 opt F2: a failed batch falls back to the per-task fetch; a missing task falls back too", async () => {
+		const failing = overlapRig({
+			agentStatuses: async () => {
+				throw new Error("herdr down");
+			},
+		});
+		await failing.sweeper.sweep();
+		expect(failing.statusCalls.count).toBe(2);
+		const shared = new Map<string, HerdrAgentStatusResult>();
+		const partial = overlapRig({ agentStatuses: async () => shared });
+		shared.set(partial.a.taskId, { ok: true, status: "idle" });
+		await partial.sweeper.sweep();
+		expect(partial.statusCalls.count).toBe(1);
 	});
 
 	test("AC-4: a failed overlap post is retried on the next sweep, not lost with the notice", async () => {
