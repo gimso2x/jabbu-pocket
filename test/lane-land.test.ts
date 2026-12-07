@@ -385,6 +385,17 @@ describe("landLane: the base branch moved ahead (AC-3)", () => {
 		expect(headOf(repo, `refs/heads/${base}`)).toBe(aheadAgain);
 		expect(headOf(bare, `refs/heads/${base}`)).toBe(remoteBefore);
 		expect(h.steers(lane.originKey)).toHaveLength(0);
+		const told = blocked.history.filter((entry) => entry.event === "land_blocked");
+		const warned = h.logs.filter((line) => line.includes("lane_land_blocked"));
+
+		// The same claim sha blocking again is the same block: the card and the reply still tell, history and log don't.
+		await h.manager.requestLand(lane.name, "owner");
+		await h.settle();
+		const again = requireLane(h, lane.name);
+		expect(again.meta.land).toMatchObject({ state: "blocked", attempts: 3 });
+		expect(again.history.filter((entry) => entry.event === "land_blocked")).toEqual(told);
+		expect(h.logs.filter((line) => line.includes("lane_land_blocked"))).toEqual(warned);
+		expect(told).toHaveLength(1);
 		h.close();
 	});
 

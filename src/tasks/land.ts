@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dispatchEnv } from "../dispatch/omp";
-import { hiddenChanges } from "../lanes/hidden-changes";
+import { hiddenChanges, liveCheckoutRefusal } from "../lanes/hidden-changes";
 import { coreRebase, type LandLane } from "../lanes/land";
 import { defaultGit, type GitResult, type GitRunner } from "../lanes/verify";
 import { redact, redactThenClip } from "../redact";
@@ -118,18 +118,6 @@ export async function isAncestor(git: GitRunner, dir: string, ancestor: string, 
 	throw new GitStepError(`git merge-base: ${failureLine(result)}`);
 }
 
-/**
- * Whether an `origin` URL may be a live checkout rather than a bare repository: a local path or a `host:path` without a
- * `.git` ending (설계 1). A push into a checked-out branch of such a repository would move it under its owner.
- */
-export function maybeLiveCheckout(url: string): boolean {
-	const bare = url.replace(/\/+$/, "");
-	if (bare.endsWith(".git")) return false;
-	if (/^[a-z][a-z0-9+.-]*:\/\//i.test(bare)) return bare.startsWith("file://");
-	if (bare.startsWith("/") || bare.startsWith(".") || bare.startsWith("~")) return true;
-	return /^[^/\s]+:/.test(bare);
-}
-
 export interface TaskLandHoldState {
 	frozen: boolean;
 	paused: boolean;
@@ -155,9 +143,10 @@ export async function precondition(git: GitRunner, row: TaskRow): Promise<string
 	const head = await git(["-C", row.worktree, "symbolic-ref", "-q", "HEAD"]);
 	if (head.code !== 0 || head.stdout.trim() !== `refs/heads/${row.branch}`)
 		return `worktree HEAD가 ${row.branch}가 아님(${head.stdout.trim() || "detached"})`;
-	const origin = await git(["-C", row.repo, "remote", "get-url", "origin"]);
-	if (origin.code === 0 && maybeLiveCheckout(origin.stdout.trim()))
-		return `비베어 원격 가능성: origin ${origin.stdout.trim()}`;
+	// The precise live-checkout refusal (a permissive `receive.denyCurrentBranch`, or an scp-like remote without .git):
+	// a plain local path or a bare repository is not one, so it lands instead of handing off to the worker every time.
+	const live = await liveCheckoutRefusal(git, row.repo);
+	if (live !== undefined) return live;
 	const status = await git(["-C", row.worktree, "status", "--porcelain", "--untracked-files=all"]);
 	if (status.code !== 0) return `git status 실패: ${failureLine(status)}`;
 	const dirty = status.stdout.split("\n").filter((line) => line.trim() !== "");

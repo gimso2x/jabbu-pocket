@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { cutCodePointSafe } from "../channel/text";
 import { classifyLaneCompletion, type IntegrityRefusal } from "../lanes/integrity";
+import { coordinationRefusals } from "../lanes/lane-diff";
 import type { OldBlockAt } from "../lanes/old-block-lookup";
 import { redactThenClip } from "../redact";
 import {
@@ -122,10 +123,8 @@ export interface TaskJudgement {
 	summary: string[];
 	/** `[check: …]` results the sweep ran for this judgement; `[]` when the task has none or they were not run. */
 	checks: TaskCheck[];
-	/**
-	 * HEAD at which every `[check: …]` passed although PROGRESS.md says `blocked` and nothing else is unmet — the block
-	 * may have been a check-environment failure that is gone now. Absent otherwise.
-	 */
+	/** HEAD at which every `[check: …]` passed although PROGRESS.md says `blocked` and nothing else is unmet — the */
+	/** block may have been a check-environment failure that is gone now. Absent otherwise. */
 	blockedChecksPassHead?: string;
 	/** `무결성 <category>: <excerpt>` lines that do not hold the outcome but go on the card; `[]` without a diff read. */
 	integrityWarnings: string[];
@@ -192,11 +191,11 @@ export async function checkTask(input: CheckInput): Promise<TaskJudgement> {
 		let proofs = 0;
 		for (const entry of section.commits) {
 			const hash = entry.split(/\s+/, 1)[0] ?? "";
-			if (COMMIT_HASH.test(hash)) {
+			if (!COMMIT_HASH.test(hash))
+				problems.push(`${item.id}: commit 해시 형식이 아닙니다: ${redactThenClip(entry, 40)}`);
+			else {
 				commits.add(hash);
 				proofs += 1;
-			} else {
-				problems.push(`${item.id}: commit 해시 형식이 아닙니다: ${redactThenClip(entry, 40)}`);
 			}
 			lines.push(`commit ${entry}`);
 		}
@@ -232,6 +231,8 @@ export async function checkTask(input: CheckInput): Promise<TaskJudgement> {
 		if ("error" in read) {
 			problems.push(`diff를 읽지 못해 무결성 검사를 미룹니다: ${redactThenClip(read.error, INTEGRITY_ERROR_MAX)}`);
 		} else {
+			for (const refusal of coordinationRefusals(read.diff))
+				problems.push(`무결성 ${refusal.category}: ${refusal.excerpt.slice(0, INTEGRITY_EXCERPT_MAX)}`);
 			const refusals = classifyLaneCompletion({
 				summary: (outcome?.summary ?? []).join("\n"),
 				diff: read.diff,
