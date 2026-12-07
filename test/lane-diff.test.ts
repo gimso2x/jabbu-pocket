@@ -152,6 +152,34 @@ describe("coordinationRefusals: a claim's diff must not carry doc/boulder.json c
 		expect(refusalOf(deleted)).toEqual(["coordination_file_change"]);
 	});
 
+	test("a rename away from doc/boulder.json with edits refuses, and so does a rename onto it", () => {
+		const away = `diff --git a/doc/boulder.json b/doc/state/boulder.json
+--- a/doc/boulder.json
++++ b/doc/state/boulder.json
+@@ -1 +1,2 @@
+ {"claimed": true}
++{"moved": true}`;
+		expect(refusalOf(away)).toEqual(["coordination_file_change"]);
+		expect(coordinationRefusals(away)[0]?.excerpt).toContain("doc/boulder.json");
+		const onto = `diff --git a/doc/other.json b/doc/boulder.json
+--- a/doc/other.json
++++ b/doc/boulder.json
+@@ -1 +1,2 @@
+ {"claimed": true}
++{"moved": true}`;
+		expect(refusalOf(onto)).toEqual(["coordination_file_change"]);
+		expect(coordinationRefusals(onto)[0]?.excerpt).toContain("doc/boulder.json");
+	});
+
+	test("headers with no hunk refuse nothing: a mode flip is not a change", () => {
+		const mode = `diff --git a/doc/boulder.json b/doc/boulder.json
+--- a/doc/boulder.json
++++ b/doc/boulder.json
+old mode 100644
+new mode 100755`;
+		expect(refusalOf(mode)).toEqual([]);
+	});
+
 	test("another file, a pure rename, and the same path inside a hunk body do not refuse", () => {
 		const other = `diff --git a/doc/plans/x.md b/doc/plans/x.md
 --- a/doc/plans/x.md
