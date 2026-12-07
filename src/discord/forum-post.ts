@@ -55,7 +55,7 @@ export function chooseTags(info: DiscordChannelInfo, wanted: readonly string[]):
 
 /** What `openForumLaneThread` needs of the channel: transport calls plus the adapter's channel cache. */
 export interface ForumPostHost {
-	transport: Pick<DiscordTransport, "createForumPost" | "addThreadMember" | "patchChannel">;
+	transport: Pick<DiscordTransport, "createForumPost" | "addThreadMember" | "patchChannel" | "getChannel">;
 	channelInfo(id: string): Promise<DiscordChannelInfo | undefined>;
 	remember(info: DiscordChannelInfo): void;
 	/** Where ambiguous/mismatch warnings go; unset: they are not logged. */
@@ -74,7 +74,15 @@ export async function openForumLaneThread(
 	ownerUserId: string,
 ): Promise<MessageRef> {
 	const { forumId } = forum;
-	const [info, from] = await Promise.all([host.channelInfo(forumId), host.channelInfo(forum.from)]);
+	// The forum's tags and flags are read fresh at every lane start, bypassing the channel cache: a missed
+	// CHANNEL_UPDATE (or a lost one across a gateway resume) must not block lane starts until a restart. The fresh
+	// read is remembered, so the cache holds the new values afterwards. A 404 is still "no such forum".
+	const info = await host.transport.getChannel(forumId).catch((err) => {
+		if (err instanceof DiscordCallError && err.kind === "definitive" && err.status === 404) return undefined;
+		throw err;
+	});
+	if (info !== undefined) host.remember(info);
+	const from = await host.channelInfo(forum.from);
 	const guildId = info?.guildId;
 	if (info === undefined || !isForumChannel(info) || guildId === undefined || guildId !== from?.guildId)
 		throw new Error(`laneForumId가 같은 서버의 포럼이 아님: ${forumId}`);

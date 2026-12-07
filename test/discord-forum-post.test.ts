@@ -126,6 +126,20 @@ describe("DiscordChannel.openForumThread", () => {
 		expect(await channel.channelInfo(ref.messageId)).toMatchObject({ type: 11, parentId: FORUM, guildId: GUILD });
 	});
 
+	test("lane start reads the forum fresh, not from a stale cache", async () => {
+		// The cache remembers a required-tag forum with two open tags (unanswerable); the forum now has one.
+		const { transport, channel } = setup(forum({ flags: REQUIRE_TAG, availableTags: [bug, idea] }));
+		channel.remember(forum({ flags: REQUIRE_TAG, availableTags: [bug, idea] }));
+		transport.setChannel(forum({ flags: REQUIRE_TAG, availableTags: [idea] }));
+		const ref = await channel.openForumThread(forumRef, "제목", "글");
+		expect(posts(transport)).toHaveLength(1);
+		expect(posts(transport)[0]?.appliedTags).toEqual([idea.id]);
+		expect(ref.threadId).toBeTruthy();
+		expect(transport.calls.filter((call) => call.method === "getChannel" && call.channelId === FORUM)).toHaveLength(1);
+		// The fresh read also refreshes the cache.
+		expect(await channel.channelInfo(FORUM)).toMatchObject({ availableTags: [idea] });
+	});
+
 	test("a post whose thread has another parent fails, after archiving it and logging its id", async () => {
 		const { transport, channel, warns } = setup();
 		transport.forumPostOverride = { parentId: FROM };
