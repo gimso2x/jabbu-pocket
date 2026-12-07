@@ -138,7 +138,7 @@ export async function holdUnanswered(
 	},
 	lane: LaneRow,
 	refusals: readonly IntegrityRefusal[],
-	post: (text: string) => Promise<void>,
+	post: (text: string) => Promise<unknown>,
 ): Promise<void> {
 	await lanes.pause(lane.name, "integrity-unanswered", refusalRemedies(refusals).join(" | "));
 	const held = lanes.store.getLane(lane.name);
