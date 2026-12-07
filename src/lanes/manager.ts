@@ -1138,17 +1138,21 @@ export class LaneManager {
 		log.warn("lane_launch_failed", { lane: lane.name, reason });
 		if (left.length > 0) log.warn("lane_launch_cleanup_left", { lane: lane.name, left: left.join(", ") });
 		const notice = `❌ 레인을 시작하지 못했습니다: ${reason}. 첫 프롬프트를 보내지 않았${left.length === 0 ? "고 worktree와 브랜치를 지웠습니다." : `지만 정리하지 못했습니다: ${left.join(", ")} — 손으로 지우세요.`}`;
-		await postInThread(this.#deps, closed, notice);
+		const noticed = await postInThread(this.#deps, closed, notice);
 		const synced = await this.#sync(closed, "transition");
-		// Archive only a thread whose ❌ root and status were drawn; a borrowed thread (the origin chat) stays open.
+		// Archive only a thread whose ❌ root and status were drawn; a borrowed thread (the origin chat) stays open. A forum post has no root to carry the ❌, so the notice is its only marker: archive it once the notice was attempted, whatever the status draw did.
 		const parsed = parseThreadRef(synced.threadRef);
-		if (parsed !== undefined && synced.meta.borrowedThread !== true && closedDrawn(synced)) {
+		const forum = synced.meta.forumPost === true;
+		if (parsed !== undefined && synced.meta.borrowedThread !== true && (closedDrawn(synced) || forum)) {
 			const platform = this.#deps.channels.portFor(parsed.channel).platform;
 			await archiveThreadOf(
 				this.#deps,
 				{ platform, conversationId: parsed.channel, messageId: parsed.threadTs },
 				lane.name,
 			);
+			// Both markers failed: the post carries no visible failure sign, so leave where to find it.
+			if (forum && !noticed && !closedDrawn(synced))
+				log.warn("lane_forum_post_unarchived", { lane: lane.name, forum: parsed.channel, thread: parsed.threadTs });
 		}
 	}
 
@@ -1990,9 +1994,8 @@ export class LaneManager {
 			);
 			const queued = this.#deps.laneBusy?.(lane.originKey) === true;
 			// The owner's click is answered on the card at once (the buttons go); an auto-merge card already says so.
-			if (by === "owner" && land.cardTs !== undefined) {
+			if (by === "owner" && land.cardTs !== undefined)
 				await editCard(this.#deps, lane, land.cardTs, { kind: "merging", queued });
-			}
 			if (queued) {
 				// The lane's own turn is still running in the worktree this landing removes: the tick lands it afterwards.
 				this.#deps.log.info("lane_land_deferred", { lane: name, by, reason: "lane_turn_running" });
@@ -2374,12 +2377,10 @@ export class LaneManager {
 			};
 		}
 		const { repo, baseBranch, laneId } = lane.meta;
-		if (repo === undefined || baseBranch === undefined || laneId === undefined) {
+		if (repo === undefined || baseBranch === undefined || laneId === undefined)
 			return { handled: false, text: "worktree 레인이 아니라 외부 PR로 돌릴 수 없습니다." };
-		}
-		if (lane.meta.pr?.state === "asking" || this.#landing.has(name) || land.requestedBy !== undefined) {
+		if (lane.meta.pr?.state === "asking" || this.#landing.has(name) || land.requestedBy !== undefined)
 			return { handled: false, text: "머지나 PR 게시가 진행 중이라 지금은 바꿀 수 없습니다." };
-		}
 		const current = lane.meta.externalPr;
 		const input: ExternalPrInput & { prNumber?: number } = {
 			...(current === undefined
@@ -2445,9 +2446,8 @@ export class LaneManager {
 		const approve = this.#deps.requestApproval;
 		const thread = parseThreadRef(lane.threadRef);
 		const { worktree, sha, externalPr } = lane.meta;
-		if (approve === undefined || thread === undefined || worktree === undefined || sha === undefined || !externalPr) {
+		if (approve === undefined || thread === undefined || worktree === undefined || sha === undefined || !externalPr)
 			return { handled: false, text: "승인 경로나 worktree가 없어 PR을 게시할 수 없습니다." };
-		}
 		// Held from here: a second click finds the lane busy.
 		this.#landing.add(name);
 		let started = false;
@@ -2641,17 +2641,15 @@ export class LaneManager {
 		if (worktree === undefined) return { handled: false, text: "worktree가 없는 레인입니다." };
 		const checksHead = lane.meta.checks?.head;
 		const failed = failedChecksOf(lane);
-		if (checksHead === undefined || checksHead === "" || failed.length === 0) {
+		if (checksHead === undefined || checksHead === "" || failed.length === 0)
 			return { handled: false, text: "실패한 검사가 없습니다 — 닫을 이유가 검사 실패가 아닙니다." };
-		}
 		if (this.#settling.has(name))
 			return { handled: false, text: "레인의 완료 검증이 진행 중입니다. 끝난 뒤 다시 시도해 주세요." };
 		if (this.#landing.has(name)) return { handled: false, text: "이미 닫기 또는 머지 처리가 진행 중입니다." };
 		if (this.#coreRebasing.has(lane.originKey))
 			return { handled: false, text: "코어 rebase가 진행 중입니다. 끝난 뒤 다시 시도해 주세요." };
-		if (this.#deps.laneBusy?.(lane.originKey) === true) {
+		if (this.#deps.laneBusy?.(lane.originKey) === true)
 			return { handled: false, text: '레인이 아직 작업 중입니다. 끝난 뒤 다시 "닫아"라고 해 주세요.' };
-		}
 		this.#landing.add(name);
 		let closedLands = false;
 		try {

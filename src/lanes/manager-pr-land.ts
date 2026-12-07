@@ -34,7 +34,7 @@ export interface PrLandCtx {
 	sync(row: LaneRow): Promise<LaneRow>;
 	showResult(row: LaneRow, fresh: boolean): Promise<void>;
 	editCard(row: LaneRow, cardTs: string, view: LaneCardView): Promise<void>;
-	post(lane: LaneRow, text: string): Promise<void>;
+	post(lane: LaneRow, text: string): Promise<unknown>;
 	send(name: string, kind: string, text: string): Promise<boolean>;
 }
 

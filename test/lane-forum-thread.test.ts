@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ChannelPort, MessageRef } from "../src/channel/port";
 import { PROGRESS_INTERVAL_MS } from "../src/lanes/manager-constants";
+import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { CHANNEL, GUILD, makeHome, type TestHome } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import type { FakeDiscordCall } from "./helpers/discord-fake-transport";
@@ -83,6 +84,68 @@ function addOrigin(repoDir: string): void {
 function nothingPostedAfter(calls: readonly FakeDiscordCall[], at: number): void {
 	expect(calls.slice(at + 1).filter((call) => call.method === "createMessage")).toEqual([]);
 }
+
+const PARENT = "discord/dm/1";
+
+/** A harness whose lane omp has no commands loaded: a `super-plan` start is refused at launch. */
+function refusingHarness(): LaneHarness {
+	const sessions = new FakeSessionStore();
+	return harness({
+		laneForumId: () => FORUM,
+		driver: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true, commands: [] }),
+	});
+}
+
+const launchRefusedStart = (title: string) =>
+	h.manager.start({
+		title,
+		cwd: repo,
+		channel: CHANNEL,
+		parentOrigin: PARENT,
+		workflow: { name: "super-plan", reason: "plan" },
+	});
+
+describe("a forum lane whose launch fails", () => {
+	test("archives the post even when the status draw fails", async () => {
+		h = refusingHarness();
+		h.transport.failNext.editMessage = [new Error("edit down")];
+		const lane = await launchRefusedStart("failed");
+		await h.settle();
+		expect(h.store.getLane(lane.name)?.status).toBe("closed");
+		const threadId = lane.threadRef.split(":")[1];
+		expect(archives()).toEqual([
+			expect.objectContaining({ method: "patchChannel", channelId: threadId, archived: true }),
+		]);
+		// The ❌ notice went up, so no unarchived warning is needed.
+		expect(h.logs.some((line) => line.includes("lane_forum_post_unarchived"))).toBe(false);
+	});
+
+	test("when the ❌ notice and the status draw both fail, the post is still archived and the warning names it", async () => {
+		h = refusingHarness();
+		// The status post is the first createMessage, the ❌ notice the second: fail only the notice.
+		const original = h.transport.createMessage.bind(h.transport);
+		let posts = 0;
+		h.transport.createMessage = async (args) => {
+			posts += 1;
+			if (posts === 2) throw new Error("notice post down");
+			return original(args);
+		};
+		h.transport.failNext.editMessage = [new Error("edit down")];
+		const lane = await launchRefusedStart("failed-both");
+		await h.settle();
+		expect(h.store.getLane(lane.name)?.status).toBe("closed");
+		const threadId = lane.threadRef.split(":")[1];
+		if (threadId === undefined) throw new Error("expected a thread id");
+		expect(archives()).toEqual([
+			expect.objectContaining({ method: "patchChannel", channelId: threadId, archived: true }),
+		]);
+		expect(
+			h.logs.some(
+				(line) => line.includes("lane_forum_post_unarchived") && line.includes(FORUM) && line.includes(threadId),
+			),
+		).toBe(true);
+	});
+});
 
 describe("redacting registry", () => {
 	test("openForumThread hands the adapter the name and start text without secret-shaped values", async () => {

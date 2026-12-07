@@ -61,14 +61,16 @@ export async function postInThreadWith(
 	}
 }
 
-/** One plain line in the lane's thread (warnings); a failure is logged, never thrown. */
-export async function postInThread(deps: LaneManagerDeps, lane: LaneRow, text: string): Promise<void> {
+/** One plain line in the lane's thread (warnings); `true` when it went up, `false` with no route or on failure (logged). */
+export async function postInThread(deps: LaneManagerDeps, lane: LaneRow, text: string): Promise<boolean> {
 	const route = deps.channels.forThreadRef(lane.threadRef);
-	if (route === undefined) return;
+	if (route === undefined) return false;
 	try {
 		await route.port.post(route.target, { text });
+		return true;
 	} catch (error) {
 		deps.log.warn("lane_thread_post_failed", { lane: lane.name, error: String(error) });
+		return false;
 	}
 }
 
