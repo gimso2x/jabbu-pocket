@@ -4,7 +4,7 @@ import { asRecord, invalid, optionalInt, optionalString } from "./config-validat
 /** `!council` 설정: 협의에 참여할 omp 모델 2~4개와 종합 모델·비판 라운드·호출당 제한 시간·대체 모델. */
 export interface CouncilConfig {
 	models: string[];
-	/** 참여 모델 → 대체 모델: 그 모델의 독립 답변이 시간 초과가 아닌 실패(한도 소진 등)로 끝났을 때만 대체 모델로 한 번 다시 묻는다. */
+	/** 참여 모델 → 대체 모델: 그 모델의 독립 답변이 실패(한도 소진·시간 초과 등)로 끝났을 때 대체 모델로 한 번 다시 묻는다. */
 	fallbacks?: Record<string, string>;
 	synthModel?: string;
 	critiqueRounds?: 0 | 1;

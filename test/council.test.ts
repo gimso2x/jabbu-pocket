@@ -101,14 +101,16 @@ describe("runCouncil", () => {
 		expect(outcome.report).toContain("## z/spare (B) — b/two 실패(429 usage limit)로 대체");
 	});
 
-	test("a timed-out model or one without a fallback is not retried; a failed fallback is marked", async () => {
-		const timed = fakeCall({ "b/two": "timeout" });
-		await runCouncil({
+	test("a timed-out model retries on its fallback; one without a fallback is not retried; a failed fallback is marked", async () => {
+		const timed = fakeCall({ "b/two": "timeout", "a/one": "429" });
+		const retried = await runCouncil({
 			config: { models: MODELS, fallbacks: { "b/two": "z/spare" } },
 			question: "Q?",
 			call: timed.call,
 		});
-		expect(timed.calls.some((c) => c.model === "z/spare")).toBe(false);
+		expect(timed.calls.filter((c) => c.stage === "answer").map((c) => c.model)).toEqual([...MODELS, "z/spare"]);
+		expect(retried.text).toContain("• z/spare(A) [b/two 실패(시간 초과)로 대체]: answer from z-spare");
+		expect(retried.text).toContain("• a/one: ⚠ 실패(429) — 제외");
 		const both = fakeCall({ "b/two": "429", "z/spare": "down" });
 		const outcome = await runCouncil({
 			config: { models: MODELS, fallbacks: { "b/two": "z/spare" } },
