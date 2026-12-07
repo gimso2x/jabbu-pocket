@@ -10,6 +10,7 @@ import type { Store } from "../store/db";
 import { countFiresBetween, firesBetween } from "./cron";
 import { type MonitorEventRow, type MonitorRow, monitorOrigin, NO_REPORT, SILENT } from "./ledger";
 import { runScript, type ScriptResult } from "./script";
+import { freshEpochIfIdle, SessionRoller } from "./session-roll";
 import { MAX_PROCEDURE_BYTES, parseAt, resolveProcedureFile, SCRIPT_TIMEOUT_MS } from "./spec";
 
 /** A restart replays at most this many due cron slots (the newest) ... */
@@ -160,6 +161,8 @@ export class MonitorScheduler {
 	#guard = new JumpGuardedClock(); // jump-guarded effective now for the script interval gate (r50 F3a)
 	/** Set by `stop()`: no new cron command starts, so the daemon's shutdown never waits for one. */
 	#stopping = false;
+	readonly #rolls = new SessionRoller(); // idle-fenced rolls for oversized / failure-streaked sessions (session-roll)
+
 	constructor(deps: MonitorSchedulerDeps) {
 		this.#deps = deps;
 		this.#liftClock = new FreezeLiftClock(deps.monoNow);
@@ -211,7 +214,7 @@ export class MonitorScheduler {
 		this.#background.add(tracked);
 	}
 
-	#tick(): TickSummary {
+	async #tick(): Promise<TickSummary> {
 		const { store, clock } = this.#deps;
 		const now = clock.now();
 		const summary: TickSummary = { claimed: 0, skippedOverlap: 0, skippedCatchUp: 0, skippedFrozen: 0, dispatched: 0 };
@@ -234,6 +237,7 @@ export class MonitorScheduler {
 		}
 		if (skip !== FROZEN_SKIP) this.#heldAt.clear(); // held one-shots are consumed by the first unfrozen pass (#claimAt)
 		summary.dispatched = this.#dispatchReady();
+		await this.#rolls.sweep(monitors, this.#deps);
 		return summary;
 	}
 
@@ -467,11 +471,7 @@ export class MonitorScheduler {
 						// Every fire would otherwise pay the session's whole accumulated context again, and monitor
 						// directives keep their state in files and script output, not in the session: when idle, each
 						// fire starts a fresh session (`/new`'s mechanism). A fire queued behind a running turn stays.
-						let staleSession = false;
-						await router.newEpochIfIdle(monitorOrigin(monitor.id)).catch((error: unknown) => {
-							staleSession = true;
-							log.error("monitor_epoch_failed", { monitor: monitor.id, error: String(error) });
-						});
+						const staleSession = !(await freshEpochIfIdle(router, monitorOrigin(monitor.id), log, monitor.id));
 						await router
 							.route({
 								platformMessageId: inboundId,
