@@ -24,6 +24,8 @@ const MAX_OLD_SKIPPED_RECORDED = 1000;
 const MAX_RECENT_SLOTS = 2000;
 /** At most this many monitor turns run at once; further heads wait for the next tick. */
 const MAX_MONITOR_TURNS = 4;
+const MAX_MONITOR_SCRIPTS = MAX_MONITOR_TURNS, // script checks share the turn cap's count
+	MAX_MONITOR_VERBATIM = MAX_MONITOR_TURNS; // verbatim settlements share the turn cap's count
 
 export interface MonitorSchedulerDeps {
 	store: Store;
@@ -320,6 +322,7 @@ export class MonitorScheduler {
 		const { effective } = this.#guard.guard(now, this.#deps.clock); // interval gate runs on guarded now (r50 F3a)
 		if (effective < monitor.cursorAt + trigger.intervalMs || this.#scriptsRunning.has(monitor.id) || this.#stopping)
 			return;
+		if (this.#scriptsRunning.size >= MAX_MONITOR_SCRIPTS) return; // global cap: the due check waits for the next tick
 		const { store, log } = this.#deps;
 		// The cursor moves before the run, so a crash mid-check never causes an immediate rerun.
 		store.monitors.setCursor(monitor.id, now, monitor.cursorAt);
@@ -399,13 +402,13 @@ export class MonitorScheduler {
 		// `monitor_dispatch` for a fire that never ran.
 		if (this.#stopping) return 0;
 		let dispatched = 0;
-		for (let pass = this.#dispatchPass(); ; pass = this.#dispatchPass()) {
+		for (let pass = this.#dispatchPass(0); ; pass = this.#dispatchPass(pass.verbatimSettled)) {
 			dispatched += pass.dispatched;
 			if (!pass.settledVerbatim) return dispatched;
 		}
 	}
 
-	#dispatchPass(): { dispatched: number; settledVerbatim: boolean } {
+	#dispatchPass(verbatimSettled: number): { dispatched: number; settledVerbatim: boolean; verbatimSettled: number } {
 		const { store, router, clock, log } = this.#deps;
 		let dispatched = 0,
 			settledVerbatim = false;
@@ -443,8 +446,9 @@ export class MonitorScheduler {
 					continue;
 				}
 				if (monitor.deliver === "verbatim") {
-					const delivered = this.#deliverVerbatim(monitor, event);
+					const delivered = verbatimSettled < MAX_MONITOR_VERBATIM && this.#deliverVerbatim(monitor, event);
 					if (delivered) dispatched += 1;
+					if (delivered) verbatimSettled += 1;
 					if (delivered) settledVerbatim = true;
 					continue;
 				}
@@ -481,7 +485,7 @@ export class MonitorScheduler {
 				log.error("monitor_dispatch_failed", { monitor: monitor.id, event: event.eventId, error: String(error) });
 			}
 		}
-		return { dispatched, settledVerbatim };
+		return { dispatched, settledVerbatim, verbatimSettled };
 	}
 
 	/**
