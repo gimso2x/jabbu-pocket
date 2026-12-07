@@ -937,6 +937,59 @@ describe("landLane: push policy, refusal, serial landings, resume (AC-4)", () =>
 		h.close();
 	});
 
+	test("merged-not-pushed, then a merge-commit claim cherry-picked to origin: the next tick records it landed", async () => {
+		const { repo, bare, base } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		const started = await h.manager.start({
+			title: "land",
+			cwd: repo,
+			channel: CHANNEL,
+			acceptance: [CHECK_A],
+			risk: "L2",
+		});
+		await h.settle();
+		commitIn(started.cwd, "a.txt");
+		// The base moves ahead, so merging it into the branch is a real merge commit: the claim.
+		commitIn(repo, "c.txt");
+		git(started.cwd, "merge", "-q", "--no-ff", "-m", "merge base", base);
+		const sha = headOf(started.cwd);
+		expect(
+			await h.manager.claimDone(started.originKey, {
+				repo: started.cwd,
+				commit: "HEAD",
+				summary: "a.txt c.txt",
+			}),
+		).toContain("검증 통과");
+		await h.settle();
+		const lane = requireLane(h, started.name);
+		// The push is refused: origin moved first.
+		const other = tempDir("jabbu-lane-land-clone-");
+		git(other, "clone", "-q", bare, ".");
+		commitIn(other, "theirs.txt");
+		git(other, "push", "-q", "origin", `HEAD:refs/heads/${base}`);
+		await h.manager.requestLand(lane.name, "owner");
+		await h.settle();
+		expect(requireLane(h, lane.name).meta.land?.state).toBe("merged-not-pushed");
+
+		// The claim's work reaches origin by cherry-pick: the branch commit, then the merge itself (-m 1).
+		// `git cherry` never lists the merge commit, so only the merge probe can find it.
+		const upstream = join(tempDir("jabbu-lane-land-upstream-"), "wt");
+		git(repo, "fetch", "-q", "origin");
+		git(repo, "worktree", "add", "-q", upstream, `origin/${base}`);
+		git(upstream, "cherry-pick", git(repo, "rev-parse", `${sha}^1`));
+		git(upstream, "cherry-pick", "-m", "1", sha);
+		git(upstream, "push", "-q", "origin", `HEAD:refs/heads/${base}`);
+		git(repo, "worktree", "remove", "--force", upstream);
+		git(repo, "fetch", "-q", "origin");
+		expect(git(repo, "cherry", `origin/${base}`, sha)).not.toContain(`- ${sha}`);
+		await h.manager.tick();
+		await h.settle();
+		const after = requireLane(h, lane.name);
+		expect(after.meta.land).toMatchObject({ state: "landed", pushed: `origin/${base}` });
+		expect(after.history.at(-1)).toMatchObject({ event: "landed", sha });
+		h.close();
+	});
+
 	test("commits made on the lane branch after the claim: nothing is merged or removed, state blocked", async () => {
 		const { repo, bare, base } = repoWithOrigin();
 		const before = headOf(repo);
@@ -2876,6 +2929,85 @@ describe("a not-done lane merged into the base branch outside the lane", () => {
 		squashMerge(repo, sha);
 		await tick(h);
 		expectUntouched(h, lane, "not-done");
+		h.close();
+	});
+
+	test("(r55 F3) a merge-commit claim cherry-picked to the base, then the worktree and branch removed by hand: closed landed", async () => {
+		const { repo, base } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		const started = await h.manager.start({ title: "outside", cwd: repo, channel: CHANNEL, acceptance: [CHECK_A] });
+		await h.settle();
+		const b1 = commitIn(started.cwd, "b.txt");
+		const b2 = commitIn(started.cwd, "d.txt");
+		commitIn(repo, "c.txt");
+		// The claim is the merge of the base: `git cherry` skips merges, and the squash probe needs one commit
+		// carrying the merge's whole patch (b.txt + d.txt) — only the merge probe finds it.
+		git(started.cwd, "merge", "-q", "--no-ff", "-m", "merge base", base);
+		const sha = headOf(started.cwd);
+		await h.manager.claimDone(started.originKey, { repo: started.cwd, commit: sha, summary: "b.txt d.txt" });
+		await h.settle();
+		const lane = requireLane(h, started.name);
+		expect(lane.status).toBe("not-done");
+		git(repo, "cherry-pick", b1);
+		git(repo, "cherry-pick", b2);
+		rmSync(lane.meta.worktree ?? "", { recursive: true, force: true });
+		git(repo, "worktree", "prune");
+		git(repo, "branch", "-D", lane.meta.branch ?? "");
+		await tick(h);
+		expectLandedOutside(h, lane, sha);
+		h.close();
+	});
+
+	test("(r55 F3) a merge-commit claim amended with a change that never reached the base: the lane stays", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir);
+		const started = await h.manager.start({ title: "outside", cwd: repo, channel: CHANNEL, acceptance: [CHECK_A] });
+		await h.settle();
+		const b1 = commitIn(started.cwd, "b.txt");
+		commitIn(repo, "c.txt");
+		git(started.cwd, "merge", "-q", "--no-ff", "-m", "merge base", baseOf(repo));
+		// The merge is amended with a change of its own (e.txt): only the merge commit carries it, yet the
+		// reflog still says the claim was made on the branch (`commit (amend):`).
+		writeFileSync(join(started.cwd, "e.txt"), "e\n");
+		git(started.cwd, "add", "--", "e.txt");
+		git(started.cwd, "commit", "-q", "--amend", "--no-edit");
+		const sha = headOf(started.cwd);
+		const text = await h.manager.claimDone(started.originKey, { repo: started.cwd, commit: sha, summary: "b.txt" });
+		await h.settle();
+		expect(text).toContain("[not-done]");
+		const lane = requireLane(h, started.name);
+		// The branch commit reaches the base by cherry-pick, but the merge's own change (e.txt) does not: the
+		// cherry test passes vacuously (no `+` line), and only the merge probe can tell the lane is not landed.
+		git(repo, "cherry-pick", b1);
+		expect(git(repo, "cherry", baseOf(repo), sha)).not.toContain("+ ");
+		await tick(h);
+		expectUntouched(h, lane, "not-done");
+		h.close();
+	});
+
+	test("(r55 F3) a clean merge-commit claim cherry-picked to the base: closed landed", async () => {
+		const repo = makeRepo(repos);
+		const h = laneHarness(home.dir);
+		const started = await h.manager.start({ title: "outside", cwd: repo, channel: CHANNEL, acceptance: [CHECK_A] });
+		await h.settle();
+		const b1 = commitIn(started.cwd, "b.txt");
+		const b2 = commitIn(started.cwd, "d.txt");
+		commitIn(repo, "c.txt");
+		git(started.cwd, "merge", "-q", "--no-ff", "-m", "merge base", baseOf(repo));
+		const sha = headOf(started.cwd);
+		const text = await h.manager.claimDone(started.originKey, {
+			repo: started.cwd,
+			commit: sha,
+			summary: "b.txt d.txt",
+		});
+		await h.settle();
+		expect(text).toContain("[not-done]");
+		const lane = requireLane(h, started.name);
+		// The merge itself adds nothing beyond the base: its patch is the base's own commit, so it is landed.
+		git(repo, "cherry-pick", b1);
+		git(repo, "cherry-pick", b2);
+		await tick(h);
+		expectLandedOutside(h, lane, sha);
 		h.close();
 	});
 

@@ -5,6 +5,7 @@ import { type AutoLandPolicy, checkBlockers, type LaneReviewConfident } from "..
 import { TASK_RISKS, type TaskRisk } from "../tasks/docs";
 import { keptIgnoredNote } from "../tasks/host-sync";
 import { claimCoveredByTip, hiddenChanges, hiddenResetNote, liveCheckoutRefusal } from "./hidden-changes";
+import { mergeClaimPatched, mergesAccounted } from "./merge-claim";
 import { formatConfidence, REVIEW_OVERLAY_YAML } from "./review";
 import { currentRuntime, gateChangedOf, overlayHash, receiptStale } from "./runtime";
 import {
@@ -159,9 +160,8 @@ export async function checkoutOf(git: GitRunner, repo: string, baseBranch: strin
 	if (listed.code !== 0) throw new Error(`git worktree list failed in ${repo}: ${failureLine(listed)}`);
 	for (const entry of listed.stdout.split("\n\n")) {
 		const lines = entry.split("\n");
-		if (!lines.includes(`branch refs/heads/${baseBranch}`)) continue;
-		const path = lines.find((line) => line.startsWith("worktree "))?.slice("worktree ".length);
-		if (path !== undefined) return path;
+		if (lines.includes(`branch refs/heads/${baseBranch}`))
+			return lines.find((line) => line.startsWith("worktree "))?.slice("worktree ".length);
 	}
 	return undefined;
 }
@@ -183,9 +183,8 @@ async function pushOnce(
 	const remoteSha = listed.stdout.trim().split(/\s+/)[0] ?? "";
 	if (remoteSha === sha) return { pushed };
 	// `origin` already past the claim (a landing that pushed and was cut off, then more work landed): nothing to push.
-	if (remoteSha !== "" && (await git(["-C", repo, "merge-base", "--is-ancestor", sha, remoteSha])).code === 0) {
+	if (remoteSha !== "" && (await git(["-C", repo, "merge-base", "--is-ancestor", sha, remoteSha])).code === 0)
 		return { pushed };
-	}
 	const result = await pushGit(["-C", repo, "push", "origin", `${sha}:refs/heads/${baseBranch}`]);
 	return result.code === 0 ? { pushed } : { refused: failureLine(result) };
 }
@@ -434,7 +433,8 @@ export async function externallyLanded(
 	const isAncestor = async (c: string, ref: string) =>
 		(await run(["merge-base", "--is-ancestor", c, ref], [0, 1])).code === 0;
 	const allIn = async (ref: string, c: string) =>
-		!(await run(["cherry", ref, c])).stdout.split("\n").some((l) => l.startsWith("+"));
+		!(await run(["cherry", ref, c])).stdout.split("\n").some((l) => l.startsWith("+")) &&
+		(await mergesAccounted(git, repo, ref, c));
 	const tipStandsIn = madeOnBranch(tip) && (await claimCoveredByTip(git, repo, baseSha, sha, tip));
 	const landedIn = async (ref: string): Promise<boolean> =>
 		((await isAncestor(sha, ref)) || (await allIn(ref, sha)) || tipStandsIn) && (await allIn(ref, tip));
@@ -467,9 +467,10 @@ export async function pushedOutside(
 	if ((await run(["rev-parse", "--verify", "-q", `${origin}^{commit}`], [0, 1])).code !== 0) return false;
 	if ((await run(["cat-file", "-e", `${input.sha}^{commit}`], [0, 1, 128])).code !== 0) return false;
 	if ((await run(["merge-base", "--is-ancestor", input.sha, origin], [0, 1])).code === 0) return true;
-	// Only the claim's own line counts (a merge claim has no cherry line): an unpushed ancestor cannot veto an equal patch.
+	// Only the claim's own line counts (a merge claim has no cherry line): a merge claim counts by its own equal patch instead.
 	const cherry = (await run(["cherry", origin, input.sha])).stdout.split("\n");
-	return cherry.some((line) => line.slice(2) === input.sha && line.startsWith("-"));
+	if (cherry.some((line) => line.slice(2) === input.sha && line.startsWith("-"))) return true;
+	return mergeClaimPatched(git, input.repo, origin, input.sha);
 }
 
 /**
