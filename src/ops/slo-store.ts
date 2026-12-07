@@ -5,6 +5,7 @@ import { classifyFailure } from "../core/failure-kind";
 import {
 	evaluateSlo,
 	type FailedTurnsByCause,
+	SLO_RESTART_WINDOW_MS,
 	SLO_WINDOW_DAYS,
 	type SloKind,
 	type SloReport,
@@ -40,8 +41,18 @@ export function pruneSlo(db: Database, now: number): void {
 	db.query("DELETE FROM slo_ledger WHERE at < ?").run(now - KEEP_MS);
 }
 
-function readRows(db: Database): SloRow[] {
-	return db.query("SELECT at, kind FROM slo_ledger ORDER BY at, id").all() as SloRow[];
+/**
+ * The rows the report reads: the window from `now`, plus the last point before it (the gap that crosses the window start
+ * is measured from that point) and the 30 minutes before it (a planned restart window that began just before the start).
+ * The ledger keeps 30 days, but a report only spans 7, and the dashboard asks for it every 15 seconds.
+ */
+function readRows(db: Database, now: number): SloRow[] {
+	const since = now - SLO_WINDOW_DAYS * DAY_MS - SLO_RESTART_WINDOW_MS;
+	const rows = db.query("SELECT at, kind FROM slo_ledger WHERE at >= ?1 ORDER BY at, id").all(since) as SloRow[];
+	const before = db
+		.query("SELECT at, kind FROM slo_ledger WHERE at < ?1 ORDER BY at DESC, id DESC LIMIT 1")
+		.get(since) as SloRow | null;
+	return before === null ? rows : [before, ...rows];
 }
 
 /** Cause of a failed turn from its owner notice (`[turn failed] <reason> — …`); a turn without a notice is `other`. */
@@ -94,7 +105,7 @@ export function readSlo(homeDir: string, now: number): SloReport {
 	if (existsSync(sloPath)) {
 		const slo = new Database(sloPath, { readonly: true, strict: true });
 		try {
-			rows = readRows(slo);
+			rows = readRows(slo, now);
 		} finally {
 			slo.close();
 		}
