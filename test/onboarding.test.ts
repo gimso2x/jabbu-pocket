@@ -525,7 +525,7 @@ describe("daemon: prompt line, tools and the read-only guard", () => {
 	const run = (t: HostToolDef, params: Record<string, unknown> = {}) => t.execute(params, noSignal);
 	const setState = (made: Daemon, state: unknown) =>
 		made.store.setCursor(ONBOARDING_CURSOR, typeof state === "string" ? state : JSON.stringify(state));
-	const posts = (made: Daemon) => made.store.listLaneBoardPosts("general", 0, 10);
+	const posts = (made: Daemon) => made.store.laneBoard.listPosts("general", 0, 10);
 
 	test("AC-5: notes with content and no force: no line, no denial; missing or blank notes: first-run line", async () => {
 		const made = await boot(home.config);

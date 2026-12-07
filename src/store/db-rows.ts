@@ -130,42 +130,6 @@ export interface HerdrPromptInput {
 	originKey: string | null;
 }
 
-export interface LaneBoardPost {
-	id: number;
-	channel: string;
-	authorOrigin: string;
-	authorLabel: string;
-	text: string;
-	replyTo: number | null;
-	createdAt: number;
-}
-
-export interface LaneBoardPostSql {
-	id: number;
-	channel: string;
-	author_origin: string;
-	author_label: string;
-	text: string;
-	reply_to: number | null;
-	created_at: number;
-}
-
-export const toLaneBoardPost = (r: LaneBoardPostSql): LaneBoardPost => ({
-	id: r.id,
-	channel: r.channel,
-	authorOrigin: r.author_origin,
-	authorLabel: r.author_label,
-	text: r.text,
-	replyTo: r.reply_to,
-	createdAt: r.created_at,
-});
-
-/** Where one reader stands in one channel: the last post read and the last one a turn prompt announced (0 = none). */
-export interface LaneBoardCursor {
-	lastRead: number;
-	lastNoticed: number;
-}
-
 export interface LaneSql {
 	name: string;
 	title: string;
