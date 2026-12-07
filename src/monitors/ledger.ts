@@ -301,6 +301,14 @@ const OWING = "('admitted','dispatched','failed')";
 const HEAD_STAGE_SQL = `SELECT stage FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING} ORDER BY event_id LIMIT 1`;
 const PENDING_COUNT_SQL = `SELECT COUNT(*) AS n FROM monitor_events WHERE monitor_id = ? AND stage IN ${OWING}`;
 const DISPATCHABLE_SQL = `SELECT * FROM monitor_events e WHERE stage IN ${OWING} AND event_id = (SELECT MIN(event_id) FROM monitor_events WHERE monitor_id = e.monitor_id AND stage IN ${OWING}) ORDER BY event_id`;
+const SKIP_EVENT_SQL =
+	"UPDATE monitor_events SET stage = 'skipped', next_attempt_at = NULL, error = ?, updated_at = ? WHERE event_id = ? AND stage IN ('admitted','failed')";
+const MARK_DISPATCHED_SQL =
+	"UPDATE monitor_events SET stage = 'dispatched', inbound_id = ?, next_attempt_at = NULL, updated_at = ? WHERE event_id = ? AND stage IN ('admitted','failed')";
+const CLEAR_CHECK_ERROR_SQL =
+	"UPDATE monitors SET last_check_error = NULL, last_check_error_at = NULL, check_error_streak = 0 WHERE id = ? AND check_error_streak > 0";
+const CLOSE_CHECK_ERROR_SQL =
+	"UPDATE monitors SET last_check_error = NULL, last_check_error_at = NULL, check_error_streak = 0 WHERE id = ?";
 
 /** The next time `row` can fire, or `null` (disabled, finished one-shot, no match, past the `Date` range). */
 export function nextFireOf(row: MonitorRow): number | null {
@@ -495,18 +503,14 @@ export class MonitorLedger {
 		const now = this.#clock.now();
 		const triggerJson = JSON.stringify(spec.trigger);
 		const resetCursor = triggerJson !== JSON.stringify(current.trigger) || (spec.enabled && !current.enabled);
+		const cursor = resetCursor ? now : current.cursorAt;
+		const scriptState = resetCursor ? null : current.lastScriptState;
+		const outputHash = resetCursor ? null : current.lastOutputHash;
 		this.#db
 			.query(
 				"UPDATE monitors SET name = ?, trigger_json = ?, instruction = ?, overlap = ?, enabled = ?, channel = ?, copy_channel = ?, model = ?, thinking = ?, deliver = ?, procedure_files = ?, cursor_at = ?, last_script_state = ?, last_output_hash = ?, updated_at = ? WHERE id = ?",
 			)
-			.run(
-				...specColumns(spec, triggerJson),
-				resetCursor ? now : current.cursorAt,
-				resetCursor ? null : current.lastScriptState,
-				resetCursor ? null : current.lastOutputHash,
-				now,
-				id,
-			);
+			.run(...specColumns(spec, triggerJson), cursor, scriptState, outputHash, now, id);
 		// Open incidents and check error streak end when a monitor is disabled or its trigger changes.
 		if (!spec.enabled || triggerJson !== JSON.stringify(current.trigger)) this.#closeIncidents(id);
 		if (!spec.enabled) {
@@ -545,11 +549,7 @@ export class MonitorLedger {
 	}
 
 	#closeIncidents(id: string): void {
-		this.#db
-			.query(
-				"UPDATE monitors SET last_check_error = NULL, last_check_error_at = NULL, check_error_streak = 0 WHERE id = ?",
-			)
-			.run(id);
+		this.#db.query(CLOSE_CHECK_ERROR_SQL).run(id);
 		resolveIncidents(this.#db, "monitor_incidents", id, this.#clock.now());
 	}
 
@@ -711,8 +711,7 @@ export class MonitorLedger {
 		now: number,
 		repeatMs = MONITOR_INCIDENT_REPEAT_MS,
 	): { notify: boolean; count: number } {
-		const { notify, count } = countIncident(this.#db, "monitor_incidents", monitorId, error, now, repeatMs);
-		return { notify, count };
+		return countIncident(this.#db, "monitor_incidents", monitorId, error, now, repeatMs);
 	}
 
 	/**
@@ -754,11 +753,7 @@ export class MonitorLedger {
 
 	/** A good check or a started watch: an error streak ends (columns cleared) and the monitor's open incidents resolve. */
 	clearCheckError(monitorId: string): void {
-		const cleared = this.#db
-			.query(
-				"UPDATE monitors SET last_check_error = NULL, last_check_error_at = NULL, check_error_streak = 0 WHERE id = ? AND check_error_streak > 0",
-			)
-			.run(monitorId).changes;
+		const cleared = this.#db.query(CLEAR_CHECK_ERROR_SQL).run(monitorId).changes;
 		if (cleared > 0) this.resolveMonitorIncidents(monitorId);
 	}
 
@@ -791,6 +786,25 @@ export class MonitorLedger {
 			.query("SELECT slot_at, state, reason FROM monitor_slots WHERE monitor_id = ? ORDER BY slot_at")
 			.all(monitorId) as Array<{ slot_at: number; state: "claimed" | "skipped"; reason: string | null }>;
 		return rows.map((r) => ({ slotAt: r.slot_at, state: r.state, reason: r.reason }));
+	}
+
+	/** The greatest claimed slot, without reading the whole slot history. */
+	maxSlotAt(monitorId: string): number {
+		return (
+			this.#db
+				.query<{ m: number | null }, [string]>("SELECT MAX(slot_at) AS m FROM monitor_slots WHERE monitor_id = ?")
+				.get(monitorId)?.m ?? 0
+		);
+	}
+
+	/** Wall times of the last hour's fires: seeds the hourly cap (slot rows cannot tell admitted from skipped). */
+	recentFireTimes(monitorId: string, since: number): number[] {
+		return this.#db
+			.query<{ created_at: number }, [string, number]>(
+				"SELECT created_at FROM monitor_events WHERE monitor_id = ? AND stage <> 'skipped' AND created_at >= ? ORDER BY created_at",
+			)
+			.all(monitorId, since)
+			.map((r) => r.created_at);
 	}
 
 	// ---- events ----
@@ -831,22 +845,14 @@ export class MonitorLedger {
 
 	/** admitted|failed -> skipped with a reason in `error` (a fire the freeze switch held back); false when it moved on. */
 	skipEvent(eventId: number, reason: string): boolean {
-		const changed = this.#db
-			.query(
-				"UPDATE monitor_events SET stage = 'skipped', next_attempt_at = NULL, error = ?, updated_at = ? WHERE event_id = ? AND stage IN ('admitted','failed')",
-			)
-			.run(reason, this.#clock.now(), eventId).changes;
+		const changed = this.#db.query(SKIP_EVENT_SQL).run(reason, this.#clock.now(), eventId).changes;
 		if (changed === 1) this.#emit(eventId);
 		return changed === 1;
 	}
 
 	/** admitted|failed -> dispatched, remembering the inbound message id of this attempt. */
 	markDispatched(eventId: number, inboundId: string): boolean {
-		const changed = this.#db
-			.query(
-				"UPDATE monitor_events SET stage = 'dispatched', inbound_id = ?, next_attempt_at = NULL, updated_at = ? WHERE event_id = ? AND stage IN ('admitted','failed')",
-			)
-			.run(inboundId, this.#clock.now(), eventId).changes;
+		const changed = this.#db.query(MARK_DISPATCHED_SQL).run(inboundId, this.#clock.now(), eventId).changes;
 		if (changed === 1) this.#emit(eventId);
 		return changed === 1;
 	}
@@ -939,6 +945,9 @@ export class MonitorLedger {
 				"SELECT e.event_id AS event_id, d.state AS state FROM monitor_events e JOIN deliveries d ON d.delivery_id = e.delivery_id WHERE e.stage = 'authored' AND d.state IN ('confirmed','failed_ambiguous','expired')",
 			)
 			.all() as Array<{ event_id: number; state: string }>;
+		const update = this.#db.query(
+			"UPDATE monitor_events SET stage = ?, error = ?, updated_at = ? WHERE event_id = ? AND stage = 'authored'",
+		);
 		for (const row of rows) {
 			// With a handler the expired case routes through it (retry/backoff + terminal notice), not the bare update.
 			if (row.state === "expired" && onExpired !== undefined) onExpired(row.event_id);
@@ -949,11 +958,7 @@ export class MonitorLedger {
 						: row.state === "failed_ambiguous"
 							? ["delivered", "delivery_ambiguous"]
 							: ["failed_no_retry", "delivery_expired"];
-				this.#db
-					.query(
-						"UPDATE monitor_events SET stage = ?, error = ?, updated_at = ? WHERE event_id = ? AND stage = 'authored'",
-					)
-					.run(stage, error, this.#clock.now(), row.event_id);
+				update.run(stage, error, this.#clock.now(), row.event_id);
 				this.#emit(row.event_id);
 			}
 		}
@@ -967,15 +972,10 @@ export class MonitorLedger {
 	reconcileDispatched(): number {
 		const rows = this.#db
 			.query(
-				"SELECT event_id FROM monitor_events WHERE stage = 'dispatched' AND (inbound_id IS NULL OR inbound_id NOT IN (SELECT platform_message_id FROM inbound))",
+				"UPDATE monitor_events SET stage = 'admitted', inbound_id = NULL, updated_at = ? WHERE stage = 'dispatched' AND (inbound_id IS NULL OR inbound_id NOT IN (SELECT platform_message_id FROM inbound)) RETURNING event_id",
 			)
-			.all() as Array<{ event_id: number }>;
-		for (const row of rows) {
-			this.#db
-				.query("UPDATE monitor_events SET stage = 'admitted', inbound_id = NULL, updated_at = ? WHERE event_id = ?")
-				.run(this.#clock.now(), row.event_id);
-			this.#emit(row.event_id);
-		}
+			.all(this.#clock.now()) as Array<{ event_id: number }>;
+		for (const row of rows) this.#emit(row.event_id);
 		return rows.length;
 	}
 

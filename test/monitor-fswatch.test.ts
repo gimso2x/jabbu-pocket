@@ -247,6 +247,38 @@ describe("fswatch monitor: events", () => {
 		expect(routed).toEqual([]);
 	});
 
+	test("the hourly cap survives a scheduler restart: fires from before the restart still count", async () => {
+		const monitor = await start();
+		for (let i = 0; i < WATCH_MAX_FIRES_PER_HOUR; i++) await change(`f${i}`);
+		expect(events(monitor.id)).toHaveLength(WATCH_MAX_FIRES_PER_HOUR);
+		// A daemon restart rebuilds the WatchSet: the new entry seeds its fires from the ledger.
+		scheduler.stop();
+		await scheduler.idle();
+		scheduler = makeScheduler();
+		scheduler.start();
+		await run(); // the fresh watch opens
+		watches.at(-1)?.onChange("g");
+		clock.advance(1000);
+		await run();
+		expect(events(monitor.id)).toHaveLength(WATCH_MAX_FIRES_PER_HOUR);
+		expect(logged("monitor_watch_throttled")).toHaveLength(1);
+		// Once the oldest fire leaves the hour, the held change fires.
+		clock.advance(HOUR - 6000);
+		await run();
+		const all = events(monitor.id);
+		expect([all.length, all.at(-1)?.payload]).toEqual([WATCH_MAX_FIRES_PER_HOUR + 1, "g"]);
+		expect(logged("monitor_watch_throttled")).toHaveLength(1);
+	});
+
+	test("maxSlotAt returns the greatest claimed slot, and 0 with no slots", () => {
+		const monitor = addWatch();
+		expect(store.monitors.maxSlotAt(monitor.id)).toBe(0);
+		store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + 5000 });
+		store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + 1000 });
+		store.monitors.claimSlot({ monitorId: monitor.id, slotAt: T0 + 3000 });
+		expect(store.monitors.maxSlotAt(monitor.id)).toBe(T0 + 5000);
+	});
+
 	test("I27: a verbatim fswatch monitor posts the path list without a turn", async () => {
 		const monitor = await start({ deliver: "verbatim", name: "relay" });
 		await change("x/y.txt");
