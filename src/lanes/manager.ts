@@ -146,7 +146,7 @@ import { currentRuntime, primeGateChanges } from "./runtime";
 import { openLanesOfRepo, type RepoMatcher, sameRepo } from "./same-repo";
 import { appendFollowups, checkLaneScope, parseLaneLeftovers } from "./scope";
 import { fenceUncertain } from "./send-fence";
-import { parseStartArgs } from "./start-args";
+import { parseStartArgs, startHostOf } from "./start-args";
 import {
 	INCONCLUSIVE_APPROVED,
 	INTEGRITY_APPROVED,
@@ -531,7 +531,8 @@ export class LaneManager {
 					if (!resolved.ok) throw new LaneInputError(resolved.problem);
 					externalPr = resolved.value;
 				}
-				const made = await this.#ops.createWorktree({ repo, worktree, branch });
+				// The lane's host ops are fixed at start time, so a remote lane's worktree is made by its host's ops.
+				const made = await this.hostOpsFor(startHostOf(input.host)).createWorktree({ repo, worktree, branch });
 				if (!made.ok) throw new LaneInputError(`레인 worktree를 만들지 못했습니다: ${made.error}`);
 				created = true;
 				const baseSha = await resolveBaseSha(worktree);
@@ -1164,7 +1165,7 @@ export class LaneManager {
 	 */
 	async #removeLaneWorktree(name: string, input: LaneTree): Promise<string[]> {
 		await preserveLaneArtifacts(this.#deps, name, input.worktree);
-		await this.#ops
+		await this.hostOpsFor(this.#deps.store.getLane(name)?.meta.host)
 			.removeWorktree(input)
 			.catch((error: unknown) =>
 				this.#deps.log.warn("lane_worktree_cleanup_failed", { lane: name, ...input, error: String(error) }),
@@ -1357,7 +1358,7 @@ export class LaneManager {
 		const notClaimedHead = (head: string) =>
 			`HEAD가 클레임 커밋이 아님: worktree HEAD ${head}, 클레임 ${sha} — 클레임 커밋을 HEAD로 두고 다시 주장하세요`;
 		try {
-			const head = await this.#ops.headOf(worktree);
+			const head = await this.hostOpsFor(lane.meta.host).headOf(worktree);
 			if (head.sha !== sha) reasons.push(notClaimedHead(head.sha));
 			else if (!head.clean)
 				reasons.push("미커밋 변경이 있어 check를 돌리지 않았습니다 — 모두 커밋한 뒤 다시 주장하세요");
@@ -1378,7 +1379,7 @@ export class LaneManager {
 					if (skip !== undefined) return skip;
 					this.#checkAborts.add(abort);
 					run = await runWorktreeChecks(
-						this.#ops,
+						this.hostOpsFor(lane.meta.host),
 						worktree,
 						(at) => {
 							if (recorded?.head === at) {
@@ -1727,6 +1728,7 @@ export class LaneManager {
 			try {
 				const lane = store.getLane(name);
 				if (this.#stopped || lane?.status !== "closed" || lane.meta.sha === undefined) return;
+				const ops = this.hostOpsFor(lane.meta.host);
 				this.#checkAborts.add(abort);
 				const reviewer = this.#deps.reviewer;
 				log.info("lane_review_started", { lane: name, sha: lane.meta.sha, model: review.model });
@@ -1742,7 +1744,7 @@ export class LaneManager {
 							}
 						: await reviewLane(
 								{ lane, model: review.model, timeoutMs: review.timeoutMs, signal: abort.signal },
-								{ ...reviewer, headOf: (worktree) => this.#ops.headOf(worktree), now: () => clock.now(), log },
+								{ ...reviewer, headOf: (worktree) => ops.headOf(worktree), now: () => clock.now(), log },
 							);
 			} finally {
 				this.#checkAborts.delete(abort);
@@ -2454,7 +2456,7 @@ export class LaneManager {
 		try {
 			let head: { sha: string; clean: boolean };
 			try {
-				head = await this.#ops.headOf(worktree);
+				head = await this.hostOpsFor(lane.meta.host).headOf(worktree);
 			} catch (error) {
 				return { handled: false, text: `worktree를 읽지 못했습니다: ${cutCodePointSafe(String(error), 200)}` };
 			}
@@ -2655,7 +2657,7 @@ export class LaneManager {
 		try {
 			let head: { sha: string; clean: boolean };
 			try {
-				head = await this.#ops.headOf(worktree);
+				head = await this.hostOpsFor(lane.meta.host).headOf(worktree);
 			} catch (error) {
 				return {
 					handled: false,
