@@ -207,7 +207,7 @@
 	"src/tasks/auto-land-policy.ts": 43,
 	"src/tasks/check-runner.ts": 194,
 	"src/tasks/checker.ts": 322,
-	"src/tasks/dispatch.ts": 507,
+	"src/tasks/dispatch.ts": 497,
 	"src/tasks/docs.ts": 521,
 	"src/tasks/evaluate.ts": 243,
 	"src/tasks/full-test.ts": 42,

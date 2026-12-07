@@ -44,6 +44,8 @@ export interface RemoteHostDispatchInput {
 	workspaceDir: string;
 	originKey: string;
 	signal: AbortSignal;
+	/** The bot's `ompProfile`: an ssh-omp host without its own profile runs under this one. */
+	botOmpProfile?: string;
 	run?: ProcessRunner;
 	boardLink?: BoardLinkResolver;
 	recordPrompt?: (input: HerdrPromptInput) => void;
@@ -64,7 +66,12 @@ export async function remoteHostDispatch(input: RemoteHostDispatchInput): Promis
 	const sshOmp = isSshOmpHost(hostEntry);
 	const sshRow: SshOmpRow = { agent: name, worktree: cwd, workerModel: null };
 	const sshRt = sshOmp
-		? sshOmpRuntime<SshOmpRow>(() => sshOmpHostOptions(hostEntry, input.run === undefined ? {} : { run: input.run }))
+		? sshOmpRuntime<SshOmpRow>(() =>
+				sshOmpHostOptions(hostEntry, {
+					...(input.run === undefined ? {} : { run: input.run }),
+					...(input.botOmpProfile === undefined ? {} : { botOmpProfile: input.botOmpProfile }),
+				}),
+			)
 		: undefined;
 	const sshOptions = {
 		cwd: input.workspaceDir,
@@ -103,6 +110,7 @@ export async function remoteHostDispatch(input: RemoteHostDispatchInput): Promis
 	const start = await preflightedStart({
 		...{ host, entry: hostEntry, name, task, cwd, signal, sshRt, sshRow },
 		workspaceDir: input.workspaceDir,
+		...(input.botOmpProfile === undefined ? {} : { botOmpProfile: input.botOmpProfile }),
 		run: input.run,
 		now: taskDeps?.now,
 		herdrOptions: { ...sshOptions, signal },

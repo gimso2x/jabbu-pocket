@@ -6,6 +6,7 @@ import { ConfigError, loadConfig } from "../src/config";
 import { clearDispatchPoolCache, readDispatchPool } from "../src/dashboard/pool-nodes";
 import type { ProcessRunner } from "../src/dispatch/omp";
 import { defaultHostHealthCache } from "../src/ops/host-health";
+import { sshOmpHostOptions } from "../src/tasks/ssh-omp-runtime";
 import { buildRunnerScript } from "../src/tasks/ssh-omp-scripts";
 
 let home = "";
@@ -79,6 +80,18 @@ describe("runner script profile lines", () => {
 		expect(profiled).toContain("export OMP_PROFILE='worker-1'");
 		expect(plain).not.toContain("OMP_PROFILE");
 		expect(profiled.replace(/unset PI_CODING_AGENT_DIR\nexport OMP_PROFILE='worker-1'\n/, "")).toBe(plain);
+	});
+});
+
+describe("ssh-omp follows the bot ompProfile", () => {
+	test("a host without a profile runs under the bot profile; a host profile wins; neither leaves it unset", () => {
+		const host = { ssh: "n2", runtime: "ssh-omp" as const };
+		expect(sshOmpHostOptions(host, { botOmpProfile: "bot-prof" }).ompProfile).toBe("bot-prof");
+		expect(sshOmpHostOptions({ ...host, ompProfile: "host-prof" }, { botOmpProfile: "bot-prof" }).ompProfile).toBe(
+			"host-prof",
+		);
+		expect(sshOmpHostOptions(host).ompProfile).toBeUndefined();
+		expect(sshOmpHostOptions(host, { botOmpProfile: "bot-prof" })).not.toHaveProperty("botOmpProfile");
 	});
 });
 

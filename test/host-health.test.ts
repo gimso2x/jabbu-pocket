@@ -290,7 +290,11 @@ describe("remote start preflight", () => {
 		return { run, healthCalls, startScripts };
 	}
 
-	const dispatch = (host: string, run: ProcessRunner, over: { cwd?: string; entry?: DispatchHostConfig } = {}) =>
+	const dispatch = (
+		host: string,
+		run: ProcessRunner,
+		over: { cwd?: string; entry?: DispatchHostConfig; botOmpProfile?: string } = {},
+	) =>
 		remoteHostDispatch({
 			host,
 			hostEntry: over.entry ?? { ssh: `${host}-box`, runtime: "ssh-omp", workDir: "/srv/w" },
@@ -302,6 +306,7 @@ describe("remote start preflight", () => {
 			workspaceDir: "/h/workspace",
 			originKey: "o",
 			signal: new AbortController().signal,
+			...(over.botOmpProfile === undefined ? {} : { botOmpProfile: over.botOmpProfile }),
 			run,
 			gateWork: async () => ({ suffix: "" }),
 			taskNameStartRefusal: () => "no",
@@ -387,5 +392,26 @@ describe("remote start preflight", () => {
 		const garbled = names();
 		const unreadable = fakeHost(() => ({ stdout: "garbage\n" }));
 		expect(await dispatch(garbled, unreadable.run, { cwd: "/srv/typed" })).toContain("(cwd /srv/typed, ssh-omp)");
+	});
+
+	test("preflight checks the bot profile when the host sets none, and refuses with its name", async () => {
+		const host = names();
+		const fake = fakeHost(() => ({ stdout: "OMP /bin/omp\nVER v\nSDRUN ok\nCWD /srv/w\nPROFILE missing\n" }));
+		const text = await dispatch(host, fake.run, { botOmpProfile: "bot-prof" });
+		expect(text).toBe(`시작 거부: ${host} 프로필 bot-prof이 호스트에 없습니다(omp sync 필요)`);
+		expect(fake.healthCalls[0]).toContain("bot-prof");
+		expect(fake.startScripts).toEqual([]);
+	});
+
+	test("a host profile wins over the bot profile in the preflight check", async () => {
+		const host = names();
+		const fake = fakeHost(() => ({ stdout: "OMP /bin/omp\nVER v\nSDRUN ok\nCWD /srv/w\nPROFILE ok\n" }));
+		const text = await dispatch(host, fake.run, {
+			entry: { ssh: "hbox", runtime: "ssh-omp", ompProfile: "host-prof" },
+			botOmpProfile: "bot-prof",
+		});
+		expect(text).toContain("시작했습니다");
+		expect(fake.healthCalls[0]).toContain("host-prof");
+		expect(fake.healthCalls[0]).not.toContain("bot-prof");
 	});
 });

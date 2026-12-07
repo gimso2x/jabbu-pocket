@@ -141,6 +141,7 @@ function hostToolSet(ctx: DaemonContext, originKey: string, peerTouched: boolean
 						now: () => ctx.clock.now(),
 						timezone: config.timezone,
 						...(config.promptLanguage === undefined ? {} : { promptLanguage: config.promptLanguage }),
+						...(config.ompProfile === undefined ? {} : { ompProfile: config.ompProfile }),
 						idStart: () => ctx.options.config.idStart, // live: each new [TASK] reads it
 						...(config.recordsRepo === undefined ? {} : { recordsRepo: config.recordsRepo }),
 						...(ctx.options.statfs === undefined
