@@ -242,7 +242,7 @@ describe("sshOmpRuntime", () => {
 		]);
 		const startScript = unquoteRemote(startCmd[9] ?? "");
 		expect(startScript).toContain(
-			`RAW='~/work'; case "$RAW" in "~") WD="$HOME" ;; "~/"*) WD="$HOME/\${RAW#~/}" ;; *) WD="$RAW" ;; esac`,
+			`RAW='~/work'; case "$RAW" in "~") WD="$HOME" ;; "~/"*) WD="$HOME/\${RAW#"~/"}" ;; *) WD="$RAW" ;; esac`,
 		);
 		expect(startScript).toContain("-p MemoryHigh=4G -p MemoryMax=6G");
 		expect(startScript).toContain("--model' 'anthropic/claude-sonnet-5'");
@@ -341,6 +341,16 @@ describe("sshOmpRuntime", () => {
 			sshCalls.push(cmd);
 			const script = cmd[0] === "ssh" ? unquoteRemote(cmd.at(-1) ?? "") : "";
 			if (script.includes("echo YES")) return { code: 0, stdout: "NO\n", timedOut: false };
+			// The preflight health script: answer with the asked directory, as a real host's `realpath` would.
+			if (script.includes("PROFILE") && script.includes("--version")) {
+				const asked = /RAW='([^']*)'/.exec(script)?.[1] ?? "";
+				const cwd = asked.startsWith("/") ? asked : "/home/worker/work";
+				return {
+					code: 0,
+					stdout: `OMP /bin/omp\nVER omp/1\nSDRUN ok\nCWD ${cwd}\nPROFILE skip\n`,
+					timedOut: false,
+				};
+			}
 			return { code: 0, stdout: "STATE inactive\nSESS-PATH \nTEXT\n원격 답", timedOut: false };
 		};
 		const hosts: Record<string, DispatchHostConfig> = {

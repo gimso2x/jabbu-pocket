@@ -62,8 +62,6 @@ function versionOfFaked(versions: Map<string, string>): (exe: string) => Promise
 interface Fake {
 	versions: Map<string, string>;
 	trialOk: boolean;
-	/** Make the automatic rollback's own link swap fail (the snapshot keeps the target either way). */
-	breakRollback: boolean;
 	lines: string[];
 }
 
@@ -74,7 +72,6 @@ function fake(): Fake {
 			[v2, "omp/2.0.0"],
 		]),
 		trialOk: true,
-		breakRollback: false,
 		lines: [],
 	};
 }
@@ -87,7 +84,6 @@ function updaterDeps(f: Fake): OmpUpdaterDeps {
 		env: { PATH: bin },
 		versionOf: versionOfFaked(f.versions),
 		trial: async () => {
-			if (f.breakRollback) chmodSync(bin, 0o555);
 			return f.trialOk ? { ok: true, detail: "ok" } : { ok: false, detail: "rpc: no answer within 120s" };
 		},
 		ompOnPath: () => null,
@@ -110,36 +106,58 @@ describe("runOmpUpdate apply", () => {
 		});
 		expect(outcome.steps).toEqual([
 			`snapshot ${state()} (target=${v1} version=omp/1.0.0)`,
+			`trial ${v2}: ok`,
 			`swap link ${v1} -> ${v2}`,
-			`trial ${link}: ok`,
+			`verify ${link}: ok`,
 		]);
 		expect(f.lines).toContain(`omp_update stage=swap from=${v1} to=${v2}`);
 		expect(f.lines).toContain(`omp_update ok executable=${link} version=omp/2.0.0`);
 	});
 
-	test("a failing trial rolls the link back at once and reports both sides", async () => {
+	test("a failing trial stops before the swap, with nothing to roll back", async () => {
 		const f = fake();
 		f.trialOk = false;
 		const outcome = await runOmpUpdate(updaterDeps(f), { mode: "apply", target: v2 });
 		expect(outcome.ok).toBe(false);
 		expect(outcome.trial?.ok).toBe(false);
+		expect(outcome.rollback).toEqual({ ok: false, detail: "nothing was swapped" });
+		expect(outcome.error).toBe("trial failed: rpc: no answer within 120s");
+		expect(readlinkSync(link)).toBe(v1);
+		// The snapshot survives: a manual --rollback can still inspect it.
+		expect(existsSync(state())).toBe(true);
+		expect(f.lines.join("\n")).not.toContain("stage=rollback");
+	});
+
+	test("a failing install-point check after the swap rolls the link back at once", async () => {
+		const f = fake();
+		const deps = updaterDeps(f);
+		// The candidate passes its trial, then vanishes: the swap points at nothing and the check fails.
+		deps.trial = async () => {
+			rmSync(v2);
+			return { ok: true, detail: "ok" };
+		};
+		const outcome = await runOmpUpdate(deps, { mode: "apply", target: v2 });
+		expect(outcome.ok).toBe(false);
+		expect(outcome.trial?.ok).toBe(true);
 		expect(outcome.rollback).toEqual({
 			ok: true,
 			detail: `restored ${v1} (version omp/1.0.0)`,
 		});
-		expect(outcome.error).toContain("trial failed: rpc: no answer within 120s");
+		expect(outcome.error).toContain("install-point check failed:");
 		expect(outcome.error).toContain(`rolled back to ${v1}`);
 		expect(readlinkSync(link)).toBe(v1);
-		// The snapshot survives an automatic rollback: a manual --rollback can still inspect it.
 		expect(existsSync(state())).toBe(true);
-		expect(f.lines).toContain(`omp_update stage=rollback ok=true target=${v1} version=omp/1.0.0`);
 	});
 
 	test("a failing rollback is reported with its own failure and the link stays swapped", async () => {
 		const f = fake();
-		f.trialOk = false;
-		f.breakRollback = true;
-		const outcome = await runOmpUpdate(updaterDeps(f), { mode: "apply", target: v2 });
+		const deps = updaterDeps(f);
+		// The install-point check fails while the directory is unwritable, so the restore's own swap fails too.
+		deps.verifyInstall = async () => {
+			chmodSync(bin, 0o555);
+			return { ok: false, detail: "no version" };
+		};
+		const outcome = await runOmpUpdate(deps, { mode: "apply", target: v2 });
 		expect(outcome.ok).toBe(false);
 		expect(outcome.rollback?.ok).toBe(false);
 		expect(outcome.rollback?.detail).toContain("EACCES");
@@ -148,6 +166,24 @@ describe("runOmpUpdate apply", () => {
 		expect(lstatSync(link).isSymbolicLink()).toBe(true);
 		expect(realpathSync(link)).toBe(v2);
 		chmodSync(bin, 0o700);
+	});
+
+	test("a rollback to a deleted snapshot target reports failure and keeps the snapshot", async () => {
+		const f = fake();
+		const deps = updaterDeps(f);
+		// The old binary vanishes before rollback: the link is restored but points at nothing.
+		deps.verifyInstall = async () => {
+			rmSync(v1);
+			return { ok: false, detail: "no version" };
+		};
+		const outcome = await runOmpUpdate(deps, { mode: "apply", target: v2 });
+		expect(outcome.ok).toBe(false);
+		expect(outcome.rollback?.ok).toBe(false);
+		expect(outcome.rollback?.detail).toContain(`restored link to ${v1} but --version failed`);
+		expect(outcome.error).toContain("ROLLBACK FAILED");
+		// The link points at the deleted target (dangling) and the snapshot survives for a manual retry.
+		expect(readlinkSync(link)).toBe(v1);
+		expect(existsSync(state())).toBe(true);
 	});
 
 	test("a failing link swap keeps the snapshot and the old target", async () => {
@@ -161,6 +197,20 @@ describe("runOmpUpdate apply", () => {
 		chmodSync(bin, 0o700);
 	});
 
+	test("a dangling current install still updates to a good candidate", async () => {
+		const f = fake();
+		rmSync(v1);
+		const outcome = await runOmpUpdate(updaterDeps(f), { mode: "apply", target: v2 });
+		expect(outcome.ok).toBe(true);
+		expect(readlinkSync(link)).toBe(v2);
+		expect(readOmpUpdateSnapshot(home)).toEqual({
+			stamp: 1_000,
+			executable: link,
+			target: v1,
+			version: "unknown",
+		});
+	});
+
 	test("a link already at the candidate skips the swap and the snapshot, and still trials", async () => {
 		const f = fake();
 		const outcome = await runOmpUpdate(updaterDeps(f), { mode: "apply", target: v1 });
@@ -168,6 +218,32 @@ describe("runOmpUpdate apply", () => {
 		expect(outcome.steps).toEqual(["swap skipped: already at the candidate", `trial ${link}: ok`]);
 		expect(existsSync(state())).toBe(false);
 		expect(readlinkSync(link)).toBe(v1);
+	});
+
+	test("a candidate that is a symlink to the current target is already there", async () => {
+		const f = fake();
+		const alias = join(bin, "v1-alias");
+		symlinkSync(v1, alias);
+		const outcome = await runOmpUpdate(updaterDeps(f), { mode: "apply", target: alias });
+		expect(outcome.ok).toBe(true);
+		expect(outcome.steps).toEqual(["swap skipped: already at the candidate", `trial ${link}: ok`]);
+		expect(existsSync(state())).toBe(false);
+	});
+
+	test("preflight refuses a candidate that is the install point itself", async () => {
+		const f = fake();
+		const self = await runOmpUpdate(updaterDeps(f), { mode: "apply", target: link });
+		expect(self.ok).toBe(false);
+		expect(self.error).toContain("the candidate is the install point itself");
+		expect(readlinkSync(link)).toBe(v1);
+		// The same through a symlink that points at the install point.
+		const alias = join(bin, "omp-alias");
+		symlinkSync(link, alias);
+		const viaAlias = await runOmpUpdate(updaterDeps(f), { mode: "apply", target: alias });
+		expect(viaAlias.ok).toBe(false);
+		expect(viaAlias.error).toContain("the candidate is the install point itself");
+		expect(readlinkSync(link)).toBe(v1);
+		expect(existsSync(state())).toBe(false);
 	});
 
 	test("preflight refuses a plain-file install point and a missing candidate", async () => {
@@ -201,9 +277,10 @@ describe("runOmpUpdate dry-run", () => {
 		expect(outcome.mode).toBe("dry-run");
 		expect(outcome.steps).toEqual([
 			`snapshot ${state()} (target=${v1} version=omp/1.0.0)`,
-			`swap link ${v1} -> ${v2}`,
 			`trial ${v2} (runtime, one RPC turn, one omp -p)`,
-			"auto-rollback to the snapshot target when the trial fails",
+			`swap link ${v1} -> ${v2}`,
+			`verify ${link} (runtime check, --version)`,
+			"auto-rollback to the snapshot target when the trial or the install-point check fails",
 		]);
 		expect(readlinkSync(link)).toBe(v1);
 		expect(existsSync(state())).toBe(false);
@@ -229,6 +306,19 @@ describe("runOmpUpdate rollback", () => {
 		expect(readlinkSync(link)).toBe(v1);
 		expect(existsSync(state())).toBe(false);
 		expect(outcome.steps.join("\n")).toContain("snapshot removed");
+	});
+
+	test("manual rollback to a deleted target reports failure and keeps the snapshot", async () => {
+		const f = fake();
+		await runOmpUpdate(updaterDeps(f), { mode: "apply", target: v2 });
+		expect(readlinkSync(link)).toBe(v2);
+		rmSync(v1);
+		const outcome = await runOmpUpdate(updaterDeps(f), { mode: "rollback" });
+		expect(outcome.ok).toBe(false);
+		expect(outcome.error).toContain("rollback failed");
+		expect(outcome.error).toContain("--version failed");
+		expect(existsSync(state())).toBe(true);
+		expect(readlinkSync(link)).toBe(v1);
 	});
 
 	test("refuses clearly with no snapshot, and with an unparsable one", async () => {
@@ -297,7 +387,7 @@ describe("jabbu-pocket omp update (CLI)", () => {
 		expect(f.lines.join("\n")).toContain("omp_update stage=swap");
 	});
 
-	test("exit 1: a failing trial is auto-rolled back through the real ompTrial stages", async () => {
+	test("exit 1: a failing trial stops before the swap through the real ompTrial stages", async () => {
 		writeConfig();
 		const f = fake();
 		f.trialOk = false;
@@ -306,8 +396,8 @@ describe("jabbu-pocket omp update (CLI)", () => {
 		const text = f.lines.join("\n");
 		expect(text).toContain("omp_trial stage=runtime ok=true");
 		expect(text).toContain("omp trial failed: rpc (");
-		expect(text).toContain("omp_update stage=rollback ok=true");
 		expect(text).toContain("omp update failed: trial failed");
+		expect(text).not.toContain("omp_update stage=rollback");
 	});
 
 	test("exit 0: --dry-run prints the plan and touches nothing, also finding the PATH candidate", async () => {

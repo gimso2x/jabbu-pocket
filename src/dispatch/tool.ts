@@ -424,6 +424,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 				workspaceDir: deps.workspaceDir,
 				originKey: deps.originKey,
 				signal,
+				...(deps.ompProfile === undefined ? {} : { botOmpProfile: deps.ompProfile }),
 				...(deps.run === undefined ? {} : { run: deps.run }),
 				...(boardLink === undefined ? {} : { boardLink }),
 				...(deps.recordPrompt === undefined ? {} : { recordPrompt: deps.recordPrompt }),

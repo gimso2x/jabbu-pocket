@@ -468,7 +468,7 @@ Discord에서 오너 한 명의 DM·서버 채널 대화를 받습니다 (`init 
 - **놓친 메시지**: 기동 때, Gateway가 새 세션으로 다시 붙을 때(resume이면 Discord가 다시 보내 줌), 받은 메시지 처리가 실패했을 때 Discord 대화가 있던 DM·채널·스레드를 `dc:<채널 ID>` 기준점 뒤로 100개씩 읽어 오너 글을 처리합니다. 이미 받은 글은 중복으로 걸러지고, 읽을 수 없는 채널은 재시작 전까지 건너뜁니다.
 - **스레드 맥락**: 봇 글에서 만든 서버 스레드의 첫 오너 답에는 그 봇 글이 맥락으로 붙습니다(주입 경고 포함).
 - **모니터**: Discord DM 세션도 모니터 도구(`jabbu_monitor_add/list/remove`)를 받고 프롬프트에 그 안내가 실립니다. `channel`을 정하지 않은 모니터는 등록한 Discord DM ID를 `channel`로 저장해 결과가 그 DM에 새 글로 옵니다. `channel`·`copyChannel`은 Discord 채널 ID(숫자 17~20자리)를 받습니다. 서버 스레드 세션에는 모니터 도구가 없습니다.
-- **포럼 글 레인**: `channels.discord.laneForumId`를 넣으면 레인이 그 포럼의 글에서 돕니다. `🔄` 루트 글이 없고 상태 글(⏸ 버튼)과 Outcome 카드가 글 안에 올라가며, 레인이 닫히면 글이 보관됩니다.
+- **포럼 글 레인**: `channels.discord.laneForumId`를 넣으면 레인이 그 포럼의 글에서 돕니다. `🔄` 루트 글이 없고 상태 글(⏸ 버튼)과 Outcome 카드가 글 안에 올라가며, 착지가 끝나면(머지·폐기) 글이 보관됩니다.
 - **작업 레인**: 레인은 서버 텍스트 채널의 Discord 스레드에서 돕니다. 부모 채널에 `🔄 제목` 루트를 올리고 그 루트로 스레드를 만든 뒤(스레드 ID = 루트 ID, 레인 `threadRef`는 `<부모 채널>:<루트 ID>`) 상태 메시지(⏸ 버튼)와 Outcome 카드(머지·폐기)를 스레드 안에 올립니다. 스레드를 만들지 못하면 루트를 `❌ 제목`으로 고치고 worktree·브랜치를 지웁니다. 스레드 이름 앞에는 레인 상태 단어가 붙습니다(`[working]`·`[waiting]`·`[done]`): 시작은 `[working]`, 멈춤·완료 주장·미완료 보고는 `[waiting]`, 닫히면 `[done]`이고, 다른 대화의 스레드를 빌린 레인도 같은 단어를 씁니다(레인이 끝나면 `[done]`). 스레드 안 오너 글은 멘션 없이 레인으로 가고 `멈춰`·`계속`·`머지해`·`폐기해`·`!reopen`·버튼이 동작합니다. 서버 채널·스레드에서 요청하면 그 채널에, DM에서 요청하면 `laneChannelId` 채널에 열고 요청한 곳에 레인 스레드 링크를 답합니다. 대화 스레드 안에서 요청했고 그 스레드를 쓰는 열린 레인이 없으면, 새 루트를 올리지 않고 그 대화 스레드를 레인 스레드로 씁니다. `laneChannelId`가 없으면 DM 세션에는 `jabbu_work_start`가 없고 프롬프트와 `작업: …` 답이 이 설정을 안내합니다. 레인 세션은 `discord_send_file`로 레인 스레드에 파일을 올립니다.
 - **inject**: `jabbu-pocket inject --origin discord/dm/<ID>|discord/ch/<ID> --as-owner --text …`가 그 대화에 `🧪 inject` 마커를 올리고 오너 글로 접수합니다(DM의 `--thread <메시지 ID>`는 그 메시지에 대한 답장, DM 대화로 접수). Discord 세션도 긴 작업의 자동 후속(`[자동 후속]`)에 이것을 씁니다.
 - **upload**: `jabbu-pocket upload --origin <origin> --path <파일> [--thread <ts>] [--title <t>] [--comment <t>] [--json]`이 비밀 경로·토큰 검사를 통과한 파일을 대화 스레드로 올리고 메시지 URL(`https://discord.com/channels/...`)을 출력합니다(호스트 도구가 없는 `agent: "agy"` 봇도 사용).
@@ -605,7 +605,7 @@ git -C <repo> branch -d task/T-…
 
 - 기본은 dry-run입니다. 아무것도 호출하지 않고 PR마다 판정 줄(`pr-intake pr=<번호> state=<상태> action=<동작> reason=<사유>`)과 요약(`pr_intake_done …`)만 출력합니다. `--apply`는 상태 파일(`<home>/pr-intake-records.json`)에 전이를 저장하고 리뷰 코멘트·머지 호출을 실제로 합니다.
 - 상태는 PR마다 head SHA·리뷰 커서(마지막 스레드 코멘트 id)를 기억해, 같은 head와 리뷰 커서를 다시 알려 주는 중복 처리를 막습니다.
-- `--repo <owner/name>`(기본은 origin 원격)과 `--limit <n>`(기본 50)을 받습니다. 수정 커밋을 스스로 만들지는 않으므로(`ports` 주입으로 확장), 기본 포트에서 미해결 리뷰가 남은 PR은 사유와 함께 blocked로 정지합니다.
+- `--repo <owner/name>`(기본은 origin 원격)과 `--limit <n>`(기본 50)을 받습니다. 수정 커밋을 스스로 만들지는 않으므로(`ports` 주입으로 확장), 기본 포트에서 미해결 리뷰가 남은 PR은 코멘트를 달지 않고 사유와 함께 blocked로 정지합니다. 머지는 `mergeStateStatus`가 `CLEAN`일 때만 시도하고, `UNKNOWN`이면 이번 스윕을 건너뛰어 다음 스윕에서 다시 봅니다.
 
 ### 작업 레인
 
@@ -806,7 +806,7 @@ journalctl --user -u jabbu -f
 - `jabbu-pocket omp trial [--executable <절대경로>]`: `--executable`(없으면 `ompExecutable`)의 omp를 봇과 같은 env(`ompProfile`, `model`)로 시험 실행 세 단계를 돌립니다 — ① 런타임 점검(`--version`이 `omp/<버전>`), ② 대화 턴과 같은 RPC 드라이버로 "OK 한 단어로만 답해" 한 턴(120초), ③ `omp -p --no-title`로 같은 질문(120초, 종료 코드 0과 `OK`). 셋 다 통과하면 종료 코드 0이고, 하나라도 실패하면 실패한 단계와 출력 끝 20줄을 보이며 종료 코드 1입니다. ②·③은 omp가 공유 로그인(`agent.db`)을 읽는지도 확인합니다. 아무것도 바꾸거나 재시작하지 않습니다.
 - `jabbu-pocket omp status`: 전역 omp 버전, `ompExecutable`, 프로필 폴더, 마지막 sync 시각과 지금 sync하면 바뀔 파일 수, 그 omp가 봇 env로 `models --json`에 모델을 1개 이상 내는지(로그인 판독; 대상은 `ompExecutable`, `config.json`이 없으면 PATH의 `omp`). 마지막 점검이 실패하면(omp가 `agent.db` 스키마를 올린 경우 등) 종료 코드 1입니다. `jabbu-pocket doctor`의 `omp models` 줄도 `ompProfile`이 있으면 같은 env로 봅니다.
 - `jabbu-pocket omp sync [--init]`: 사람 omp의 에이전트 폴더(`PI_CODING_AGENT_DIR`, 없으면 `~/.omp/agent`)를 봇 프로필 `~/.omp/profiles/<ompProfile>/agent`(0700)로 맞춥니다. `RULES.md`·`extensions/`·`skills/`·`models.yml`·`mcp.json`은 미러(원본에 없으면 지움, `*.bak*` 제외)이고, 그 안의 symlink는 원본 기준 실제 경로를 가리키는 절대경로 링크로 만듭니다(깨진 링크는 `warn` 한 줄 뒤 건너뜀). `config.yml`은 `~/.omp/agent`·`<HOME>/.omp/agent` 경로를 프로필 폴더로 바꿔 씁니다. 로그인 `agent.db`(`-shm`·`-wal`)는 복사하지 않고 원본을 가리키는 symlink로 둡니다(OAuth 갱신 토큰을 두 사본이 따로 갱신하지 않게). `managed-skills/`는 원본에만 있는 스킬을 더하고, 원본 `SKILL.md`가 다르고 더 새것이면 덮으며, 봇이 만든 스킬은 지우지 않습니다. 덮기 전에 프로필 쪽 `SKILL.md`를 그 스킬의 `revisions/`에 보존하고, 원본이 다르고 더 오래됐으면 덮지 않고 경고를 남깁니다. `--init`이면 managed-skills를 원본과 같게 맞추고, 프로필에 기억이 없을 때 한 번만 `memories/mnemopi`(본 DB와 `banks/`)를 `VACUUM INTO`로 복사합니다. 세션·캐시·`history.db`·`models.db`·백업은 옮기지 않습니다. 바뀐 항목마다 한 줄, 마지막 줄 `omp_profile_sync changed=<n>`, 시각은 `~/.jabbu/omp/last-sync`에 남습니다.
-- `jabbu-pocket omp update [--target <절대경로>] [--dry-run] [--rollback]`: `ompExecutable`(심볼릭 링크여야 함)을 후보 omp로 바꿉니다. `--target`(절대경로)이 없으면 PATH의 omp가 후보입니다. 순서는 ① 현재 설치점·링크 타깃·버전을 `<홈>/omp-update.json`(0600)에 기록 ② 링크를 후보로 원자적 교체(예측할 수 없는 임시 이름으로 링크를 만들어 rename) ③ `omp trial` 검증 — 실패하면 링크를 즉시 직전 타깃으로 되돌리고 원복 성패까지 보고합니다. `--dry-run`은 아무 파일도 바꾸지 않고 현재·후보 경로와 버전, 수행할 단계만 보이고, `--rollback`은 저장된 스냅샷의 직전 타깃으로 수동 원복하고 스냅샷을 지웁니다(읽을 스냅샷이 없으면 종료 코드 1). 링크가 이미 후보를 가리키면 교체 없이 trial만 돌립니다. 종료 코드는 0 성공, 1 실패, 2 사용법 오류입니다.
+- `jabbu-pocket omp update [--target <절대경로>] [--dry-run] [--rollback]`: `ompExecutable`(심볼릭 링크여야 함)을 후보 omp로 바꿉니다. `--target`(절대경로)이 없으면 PATH의 omp가 후보입니다. 순서는 ① 현재 설치점·링크 타깃·버전을 `<홈>/omp-update.json`(0600)에 기록 ② 후보를 `omp trial`로 먼저 검증(실패하면 교체 없이 끝냅니다) ③ 링크를 후보로 원자적 교체(예측할 수 없는 임시 이름으로 링크를 만들어 rename) ④ 설치점을 짧게 확인(런타임 점검·`--version`) — 실패하면 링크를 즉시 직전 타깃으로 되돌리고 원복 성패까지 보고합니다. `--dry-run`은 아무 파일도 바꾸지 않고 현재·후보 경로와 버전, 수행할 단계만 보이고, `--rollback`은 저장된 스냅샷의 직전 타깃으로 수동 원복하고 스냅샷을 지웁니다(읽을 스냅샷이 없으면 종료 코드 1). 링크가 이미 후보를 가리키면 교체 없이 trial만 돌립니다. 종료 코드는 0 성공, 1 실패, 2 사용법 오류입니다.
 - `jabbu-pocket apply`는 `ompProfile`이 있으면 drain 전에 sync를 돌려 영수증 `omp_sync` 단계에 `changed=<n>`을 남기고, sync가 실패하면 drain·재시작 없이 멈춥니다(돌고 있는 봇은 그대로).
 - 데몬은 기동마다 `ompExecutable --version`의 출력을 `<홈>/omp-version`(0600)에 기록하고, 이전 기동이 기록한 값과 다르면 로그에 `omp_version_changed`(from·to) 경고를 한 번 남깁니다. 전역 `omp update`가 다음 기동에 닿았다는 신호이니, 그때 `jabbu-pocket omp trial`을 돌려 보세요.
 
@@ -819,7 +819,7 @@ jabbu-pocket omp trial                      # 시험 실행 세 단계
 jabbu-pocket apply                          # sync → drain → 재시작
 ```
 
-omp를 올린 뒤에는 `jabbu-pocket omp trial`을 돌립니다. 심볼릭 링크 설치라면 `jabbu-pocket omp update [--target <절대경로>]`가 교체 전 스냅샷을 `<홈>/omp-update.json`에 저장하고 trial이 실패하면 즉시 직전 타깃으로 되돌리므로 수동 복원이 대부분 필요 없고, 그 외에는 전역 omp를 되돌립니다. 전역 omp(`omp update`, npm)를 되돌리려면 `~/.bun/bin/omp`를 미리 백업해 두고(심링크면 링크, 단독 실행 파일이면 파일 사본), 단독 실행 파일이었다면 백업 파일을 복원합니다. 아니면 `bun install -g --no-cache --minimum-release-age=0 @oh-my-pi/pi-coding-agent@<v> @oh-my-pi/pi-natives@<n> @oh-my-pi/pi-natives-linux-arm64@<n>`(전역 `package.json`에 적힌 이전 버전)을 실행합니다. 그 뒤 `jabbu-pocket omp trial`로 확인합니다. 전역 omp가 아니라 다른 실행 파일을 시험하려면 `jabbu-pocket omp trial --executable <절대경로>`입니다. herdr 워커, agy 드라이버는 이 설정을 쓰지 않습니다.
+omp를 올린 뒤에는 `jabbu-pocket omp trial`을 돌립니다. 심볼릭 링크 설치라면 `jabbu-pocket omp update [--target <절대경로>]`가 교체 전 스냅샷을 `<홈>/omp-update.json`에 저장하고 후보를 먼저 trial한 뒤 교체하고 설치점을 확인하며, 확인이 실패하면 즉시 직전 타깃으로 되돌리므로 수동 복원이 대부분 필요 없고, 그 외에는 전역 omp를 되돌립니다. 전역 omp(`omp update`, npm)를 되돌리려면 `~/.bun/bin/omp`를 미리 백업해 두고(심링크면 링크, 단독 실행 파일이면 파일 사본), 단독 실행 파일이었다면 백업 파일을 복원합니다. 아니면 `bun install -g --no-cache --minimum-release-age=0 @oh-my-pi/pi-coding-agent@<v> @oh-my-pi/pi-natives@<n> @oh-my-pi/pi-natives-linux-arm64@<n>`(전역 `package.json`에 적힌 이전 버전)을 실행합니다. 그 뒤 `jabbu-pocket omp trial`로 확인합니다. 전역 omp가 아니라 다른 실행 파일을 시험하려면 `jabbu-pocket omp trial --executable <절대경로>`입니다. herdr 워커, agy 드라이버는 이 설정을 쓰지 않습니다.
 
 ### 현황판
 
@@ -1092,15 +1092,16 @@ jabbu-pocket brief [--since <기간, 예: 12h>] [--json]
   {"v":1,"ts":"2026-11-13T14:30:00Z","key":"backfill-dead-origin","event":"seen","day":"2026-11-11","kind":"fix","evidence":"reflections/2026-11-11.md#문제1","summary":"죽은 origin 커서 백필 실패 60건"}
   ```
 
-  `key`는 kebab-case, `kind`는 `rule`·`fix`·`persona`입니다. 데몬이 `proposed`(`via` `log`·`card`)·`approved`(`experiment` E-ID)·`rejected` 줄을 덧붙입니다. `v`가 1이 아니거나 깨진 줄은 건너뜁니다.
+  `key`는 원인 클래스 1개=1키 kebab-case, `kind`는 `rule`·`fix`·`persona`입니다. 날짜(`2026-12-07`·`20261207`)나 작업·PR·이슈 번호(`t-YYYYMMDD-NN`·`l-…`·`pr-N`·`issue-N`) 같은 일회성 사건 조각은 파서가 떼어 내 정규화하며, 원인 클래스가 남지 않거나 `v`가 1이 아니거나 깨진 줄은 건너뜁니다. 데몬이 `proposed`(`via` `log`·`card`)·`approved`(`experiment` E-ID)·`rejected` 줄을 덧붙입니다.
+- 관찰지 증류(교정 장부 기록) 모니터는 자체회고보다 앞 시각으로 두면 당일 교정이 당일 회고에 반영됩니다.
 - 데몬은 5분마다 장부를 접어, 최근 `windowDays`일 안에 서로 다른 날 `minDays`일 이상 `seen`된 key를 후보로 봅니다(같은 날은 1일, 창 밖 날짜는 세지 않음). 반복 일수가 많은 순으로 `maxOpenCards`개까지 올립니다. 동결·drain 중이거나 앞서 띄운 후보 카드가 아직 열려 있으면 올리지 않습니다.
-- `mode: "log"`(기본)는 로그 채널(`channels.discord.logChannelId`; 없으면 데몬 로그 `candidate_note`)에 `[개선 후보] <key> <kind> N일 반복 · 근거 … · 요약` 한 줄을 쓰고 `proposed`를 기록합니다. `mode: "card"`는 오너 DM에 승인 카드를 띄웁니다. 승인하면 `approved`와 함께 `<workspaceDir>/experiments.md` 끝에 `## E-YYYYMMDD-NN` 골격(판정일 +7일, `판정: 대기`)을 덧붙이고, 거부하면 `rejected`, 무응답 만료면 장부를 그대로 둡니다. 알림·카드 문구는 토큰 모양을 가립니다.
-- 실험 장부(`<workspaceDir>/experiments.md`)가 100KiB를 넘으면 데몬이 한 시간마다 30일 넘은 항목을 같은 폴더의 `experiments-archive.md`로 옮깁니다(원문 그대로, 보관 파일을 먼저 쓰고 장부를 원자적으로 다시 씁니다). 판정이 `효과`·`미달`·`반증`이면 판정 날짜, 그 밖(`대기`·`보류`·판정 없음)이면 항목 id의 날짜가 기준이고 그런 항목에는 보관 사본 머리에 ` (판정 없음)` 표지가 붙습니다. 30일 이하 항목은 상한을 넘어도 옮기지 않으며, 그래도 넘으면 로그 `experiments_over_cap`을 하루 한 번 남기고 `doctor`가 상한의 90%부터 경고합니다.
+- `mode: "card"`(기본)는 오너 DM에 승인 카드를 띄웁니다. 승인하면 `approved`와 함께 `<workspaceDir>/experiments.md` 끝에 `## E-YYYYMMDD-NN` 골격(판정일 +7일, `판정: 대기`)을 덧붙이고, 거부하면 `rejected`, 무응답 만료면 장부를 그대로 둡니다. `mode: "log"`는 로그 채널(`channels.discord.logChannelId`; 없으면 데몬 로그 `candidate_note`)에 `[개선 후보] <key> <kind> N일 반복 · 근거 … · 요약` 한 줄을 쓰고 `proposed`를 기록합니다. 알림·카드 문구는 토큰 모양을 가립니다.
+- 실험 장부(`<workspaceDir>/experiments.md`)가 100KiB를 넘으면 데몬이 한 시간마다 30일 넘은 항목을 같은 폴더의 `experiments-archive.md`로 옮깁니다(원문 그대로, 보관 파일을 먼저 쓰고 장부를 원자적으로 다시 씁니다). 판정이 `효과`·`미달`·`반증`·`보류(종결)`이면 판정 날짜, 그 밖(`대기`·`보류`·판정 없음)이면 항목 id의 날짜가 기준이고 그런 항목에는 보관 사본 머리에 ` (판정 없음)` 표지가 붙습니다. 30일 이하 항목은 상한을 넘어도 옮기지 않으며, 그래도 넘으면 로그 `experiments_over_cap`을 하루 한 번 남기고 `doctor`가 상한의 90%부터 경고합니다.
 - 한 번 알린 후보(로그 알림·만료된 카드)와 한 번 거부한 후보는 `snoozeDays`일 뒤 다시 후보가 됩니다. 승인한 후보와 두 번 거부한 후보는 다시 올리지 않으며, 그 뒤에 `seen`이 와도 상태가 되돌아가지 않습니다.
 - 설정(`config.json`, 재시작 없이 `jabbu-pocket reload`로 반영):
 
   ```json
-  "candidates": { "enabled": true, "mode": "log", "minDays": 3, "windowDays": 14, "maxOpenCards": 1, "snoozeDays": 7 }
+  "candidates": { "enabled": true, "mode": "card", "minDays": 3, "windowDays": 14, "maxOpenCards": 1, "snoozeDays": 7 }
   ```
 
   모두 생략할 수 있고 위 값이 기본입니다. 정수 칸은 1 이상이어야 하며, 모르는 키나 잘못된 값이 있으면 설정을 거부합니다.

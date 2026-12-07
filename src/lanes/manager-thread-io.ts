@@ -21,6 +21,31 @@ export async function archiveThreadOf(deps: LaneManagerDeps, ref: MessageRef, la
 	}
 }
 
+/**
+ * Archives a closed forum lane's post once its landing is final (`landed`/`discarded`) and its result card is up.
+ * Not in `#close`: an archived thread blocks the Outcome card's buttons, and the card post after `#close` would
+ * auto-unarchive it; and not before the follow-ups are recorded, for the same reason. A lane whose final card
+ * never posted stays visible instead of being hidden. Failures are logged by `archiveThreadOf`, never thrown.
+ */
+export async function archiveForumPost(deps: LaneManagerDeps, lane: LaneRow): Promise<void> {
+	const current = deps.store.getLane(lane.name) ?? lane;
+	if (current.meta.forumPost !== true) return;
+	const state = current.meta.land?.state;
+	if (state !== "landed" && state !== "discarded") return;
+	if (current.meta.land?.cardTs === undefined) return;
+	const parsed = parseThreadRef(current.threadRef);
+	if (parsed === undefined) return;
+	await archiveThreadOf(
+		deps,
+		{
+			platform: deps.channels.portFor(parsed.channel).platform,
+			conversationId: parsed.channel,
+			messageId: parsed.threadTs,
+		},
+		lane.name,
+	);
+}
+
 /** A message with buttons in the lane's thread; a failure is logged, never thrown. */
 export async function postInThreadWith(
 	deps: LaneManagerDeps,
@@ -36,14 +61,16 @@ export async function postInThreadWith(
 	}
 }
 
-/** One plain line in the lane's thread (warnings); a failure is logged, never thrown. */
-export async function postInThread(deps: LaneManagerDeps, lane: LaneRow, text: string): Promise<void> {
+/** One plain line in the lane's thread (warnings); `true` when it went up, `false` with no route or on failure (logged). */
+export async function postInThread(deps: LaneManagerDeps, lane: LaneRow, text: string): Promise<boolean> {
 	const route = deps.channels.forThreadRef(lane.threadRef);
-	if (route === undefined) return;
+	if (route === undefined) return false;
 	try {
 		await route.port.post(route.target, { text });
+		return true;
 	} catch (error) {
 		deps.log.warn("lane_thread_post_failed", { lane: lane.name, error: String(error) });
+		return false;
 	}
 }
 

@@ -83,9 +83,10 @@ export function flattenOneLine(text: string, max = 200): string {
 /**
  * 비신뢰 텍스트의 유일한 세탁 경로: flattenOneLine로 1줄로 만든 뒤 wrapQuoted의 인용 울타리(fenceId는 호출자가
  * 준다)로 감싸 반환한다. 빈 텍스트는 빈 문자열을 반환한다(wrapQuoted가 빈 부분을 버린다).
+ * max는 1줄 상한이다: 제목·사유용 기본값 200을 그대로 두고, 리뷰 본문처럼 긴 텍스트는 호출자가 큰 값을 준다.
  */
-export function launderUntrusted(text: string, fenceId: string, scanAs?: string): string {
-	const flat = flattenOneLine(text);
+export function launderUntrusted(text: string, fenceId: string, scanAs?: string, max = 200): string {
+	const flat = flattenOneLine(text, max);
 	if (flat === "") return "";
 	return wrapQuoted([flat], fenceId, scanAs);
 }

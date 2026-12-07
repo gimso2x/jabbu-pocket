@@ -1932,6 +1932,17 @@ describe("herdr prompts kept for the dashboard (herdr_prompts)", () => {
 					timedOut: false,
 				};
 			}
+			// The preflight health script (quoted in the joined argv): answer with the asked directory, as a real
+			// host's `realpath` would, so the start proceeds in it.
+			if (words.includes("PROFILE") && words.includes("--version")) {
+				const asked = /RAW='"'"'([^']*)'"'"'/.exec(words)?.[1] ?? "";
+				const cwd = asked.startsWith("/") ? asked : "/srv/w";
+				return {
+					code: 0,
+					stdout: `OMP /bin/omp\nVER omp/1\nSDRUN ok\nCWD ${cwd}\nPROFILE skip\n`,
+					timedOut: false,
+				};
+			}
 			return {
 				code: 0,
 				stdout: JSON.stringify({
@@ -2092,6 +2103,12 @@ describe("herdr start guards and agent list shape (qa-l low B)", () => {
 		const run: ProcessRunner = async (cmd) => {
 			const herdr = cmd.slice(cmd.indexOf("--") + 2).map((word) => word.replace(/^'|'$/g, ""));
 			words.push(herdr);
+			// The preflight health script: answer with the asked directory, as a real host's `realpath` would.
+			if (herdr[0] === "bash" && (herdr[2] ?? "").includes("PROFILE") && (herdr[2] ?? "").includes("--version")) {
+				const asked = /RAW='"'"'([^']*)'"'"'/.exec(herdr[2] ?? "")?.[1] ?? "";
+				const cwd = asked.startsWith("/") ? asked : "/srv/w";
+				return ok(`OMP /bin/omp\nVER omp/1\nSDRUN ok\nCWD ${cwd}\nPROFILE skip\n`);
+			}
 			if (herdr[1] === "agent" && herdr[2] === "prompt" && promptFails) {
 				return { code: 1, stdout: "", stderr: "boom", timedOut: false };
 			}
@@ -2172,6 +2189,14 @@ describe("herdr start guards and agent list shape (qa-l low B)", () => {
 			log: { info() {}, warn() {} },
 			run: async (cmd) => {
 				seen.push(cmd);
+				// The preflight health script (quoted as one argv word): answer with the asked directory, as a real
+				// host's `realpath` would, so the start proceeds to the aborted turn instead of being refused.
+				const script = cmd.at(-1) ?? "";
+				if (script.includes("PROFILE") && script.includes("--version")) {
+					const asked = /RAW='"'"'([^']*)'"'"'/.exec(script)?.[1] ?? "";
+					const cwd = asked.startsWith("/") ? asked : "/srv/w";
+					return ok(`OMP /bin/omp\nVER omp/1\nSDRUN ok\nCWD ${cwd}\nPROFILE skip\n`);
+				}
 				if (cmd.some((word) => word.includes("list"))) {
 					controller.abort();
 					return ok(JSON.stringify({ result: { agents: [] } }));
