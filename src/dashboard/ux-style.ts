@@ -51,7 +51,7 @@ export const UX_STYLE = `
   display: inline-flex; align-items: center; gap: var(--sp-1);
   padding: 0 var(--sp-1); font-size: var(--fs-caption); color: var(--c-text-3); white-space: nowrap;
 }
-.grp[data-empty] { opacity: 0.6; }
+.grp[data-empty] .col-head { color: var(--c-text-3); }
 .card.trow.is-mine { border-left: 3px solid var(--c-warning-tint-text); }
 .card.trow.is-done { color: var(--c-text-2); }
 .card.trow.is-done .t1 { font-weight: 500; }
@@ -326,5 +326,16 @@ export const UX_STYLE = `
   .sidenav .nav-item[aria-current="page"] { background: var(--c-text-1); color: var(--c-surface); border-color: transparent; box-shadow: var(--p-shadow); }
   .sidenav .nav-item[aria-current="page"] .nav-count { background: color-mix(in srgb, var(--c-surface) 20%, transparent); color: inherit; }
   .sidenav .nav-item[aria-current="page"] .nav-count.is-warn { background: var(--p-tangerine); color: var(--p-ink); }
+}
+.card.is-dim, .card.trow.is-dim { opacity: 1; background: var(--c-bg); color: var(--c-text-3); }
+.card.is-dim .t1, .card.is-dim .t2 { color: var(--c-text-3); }
+.search input { border-color: #767A70; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .search input { border-color: #70766A; } }
+:root[data-theme="dark"] .search input { border-color: #70766A; }
+.card-sum { display: block; -webkit-line-clamp: unset; overflow: visible; }
+@media (max-width: 420px) { .t2 { flex-wrap: wrap; white-space: normal; overflow: visible; } .t2 > span:last-of-type { flex: 0 1 auto; } }
+@media (pointer: coarse) {
+  .detail-close, .tab, .status-summary, .cmd-trigger, .limits-trigger, .search input, .chip, .seg-item, .group-sum .chip, .tw-filters .chip, .turn-filters .chip, .diff-nav-item, .rail-link, .closed summary, .hint-btn, .sys-expand, [data-card="cost"] .limit-row, .flow-fold-sum { min-height: 40px; }
+  .seg-item { min-width: 40px; justify-content: center; }
 }
 `;
