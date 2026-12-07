@@ -21,7 +21,7 @@ export const DEFAULT_OVERLAY_DIR = "~/.jabbu-remote-lanes/overlays";
 /** 원격 셸 경로 한 단어: `~`·`~/…`는 `$HOME`으로 풀고(따옴표 안에 두면 안 펼쳐진다), 나머지는 인용한다. */
 export function remotePathArg(path: string): string {
 	if (path === "~") return '"$HOME"';
-	if (path.startsWith("~/")) return `"$HOME/${path.slice(2)}"`;
+	if (path.startsWith("~/")) return `"$HOME"/${remoteShellQuote(path.slice(2))}`;
 	return remoteShellQuote(path);
 }
 
@@ -95,7 +95,7 @@ export interface SshRpcChild extends RpcChild {
 	cleanup(): Promise<void>;
 }
 
-/** 설정된 ssh 옵션: `-T`(tty 없음), BatchMode(비밀번호 프롬프트 금지), ServerAlive(끊김 감지). */
+/** 설정된 ssh 옵션: `-T`(tty 없음), BatchMode(비밀번호 프롬프트 금지), ServerAlive(끊김 감지), ConnectTimeout(블랙홀 호스트가 ready 30초를 통째로 태우지 않게). */
 export const SSH_OPTIONS: readonly string[] = [
 	"-T",
 	"-o",
@@ -104,6 +104,8 @@ export const SSH_OPTIONS: readonly string[] = [
 	"ServerAliveInterval=15",
 	"-o",
 	"ServerAliveCountMax=3",
+	"-o",
+	"ConnectTimeout=10",
 ];
 
 /** `ssh <옵션> -- <target> <remote-command>`: `--`는 호스트 앞에 둔다(호스트 뒤 단어는 원격 명령 일부가 된다). */
@@ -178,13 +180,17 @@ function configTargetPath(input: SshRpcSpawnInput, local: string, uploads: Overl
 	return remotePath;
 }
 
-/** overlay 업로드 한 줄: 없을 때만 base64를 풀어 쓴다(이미 있으면 스킵 = 캐시 히트). */
+/** overlay 업로드 한 줄: 캐시가 없거나 내용이 깨졌으면 임시 파일에 쓰고 sha256 확인 뒤 원자적으로 바꾼다. */
 export function overlaySyncLine(upload: OverlayUpload): string {
 	const path = remotePathArg(upload.remotePath);
+	const sha = createHash("sha256").update(Buffer.from(upload.base64, "base64")).digest("hex");
+	const sum = (target: string): string => `sha256sum ${target} | cut -d' ' -f1`;
+	const tmp = `${path}.tmp.$$`;
 	return [
-		`if [ ! -s ${path} ]; then`,
+		`if [ ! -s ${path} ] || [ "$(${sum(path)})" != "${sha}" ]; then`,
 		`mkdir -p $(dirname ${path}) &&`,
-		`printf '%s' ${remoteShellQuote(upload.base64)} | base64 -d > ${path} && chmod 600 ${path};`,
+		`printf '%s' ${remoteShellQuote(upload.base64)} | base64 -d > ${tmp} && chmod 600 ${tmp} &&`,
+		`[ "$(${sum(tmp)})" = "${sha}" ] && mv ${tmp} ${path};`,
 		"fi",
 	].join(" ");
 }
