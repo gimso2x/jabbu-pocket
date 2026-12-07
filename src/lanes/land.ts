@@ -5,6 +5,7 @@ import { type AutoLandPolicy, checkBlockers, type LaneReviewConfident } from "..
 import { TASK_RISKS, type TaskRisk } from "../tasks/docs";
 import { keptIgnoredNote } from "../tasks/host-sync";
 import { claimCoveredByTip, hiddenChanges, hiddenResetNote, liveCheckoutRefusal } from "./hidden-changes";
+import { laneTreeLeft, leftoverCleanup } from "./lane-tree";
 import { mergeClaimPatched, mergesAccounted } from "./merge-claim";
 import { formatConfidence, REVIEW_OVERLAY_YAML } from "./review";
 import { currentRuntime, gateChangedOf, overlayHash, receiptStale } from "./runtime";
@@ -147,11 +148,8 @@ export async function cleanUp(
 	if (kept !== undefined) return kept;
 	await hooks.beforeCleanup?.();
 	await deps.removeWorktree({ repo, worktree, branch });
-	const left: string[] = [];
-	if (existsSync(worktree)) left.push(`worktree ${worktree}`);
-	if ((await git(["-C", repo, "rev-parse", "--verify", "-q", `refs/heads/${branch}`])).code === 0)
-		left.push(`브랜치 ${branch}`);
-	return left.length === 0 ? undefined : `worktree·브랜치 정리 실패: ${left.join(", ")} — 손으로 지우세요`;
+	const left = await laneTreeLeft(git, { repo, worktree, branch });
+	return left.length === 0 ? undefined : leftoverCleanup(left);
 }
 
 /** The worktree of `repo` (itself included) that has `baseBranch` checked out; `undefined` when none has. */
@@ -401,12 +399,12 @@ export interface ExternalLandInput {
 
 /**
  * Whether a lane's work reached its base branch outside the lane: the claim carries work (commits beyond `baseSha`,
- * made on the lane branch per its reflog); the claim is in the base branch as it is or by an equal patch (A), or the
- * branch tip, made on the branch, is in it as it is (B — a rebase that changed the claim's patch, then the tip merged,
- * touching the claim's files) or by equal patches (C — the same, merged by cherry-pick or rebase onto a moved base);
- * and nothing on the branch is missing from the base branch, the worktree clean. Returns the full claim sha and
- * whether `origin/<baseBranch>` (the local tracking ref) has the work too; `undefined` = not landed. Throws when git
- * fails (nothing may change then).
+ * made on the lane branch per its reflog — or, for a claim made on a detached HEAD, in the base branch as it is or
+ * by an equal patch); the claim is in the base branch as it is or by an equal patch (A), or the branch tip, made on
+ * the branch, is in it as it is (B — a rebase that changed the claim's patch, then the tip merged, touching the
+ * claim's files) or by equal patches (C — the same, merged by cherry-pick or rebase onto a moved base); and nothing
+ * on the branch is missing from the base branch, the worktree clean. Returns the full claim sha and whether
+ * `origin/<baseBranch>` (the local tracking ref) has the work too; `undefined` = not landed. Throws when git fails.
  */
 export async function externallyLanded(
 	git: GitRunner,
@@ -424,11 +422,14 @@ export async function externallyLanded(
 	const sha = claimed.stdout.trim();
 	const tip = (await run(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`])).stdout.trim();
 	const reflog = (await run(["reflog", "show", "--format=%H %gs", `refs/heads/${branch}`])).stdout.split("\n");
-	const madeOnBranch = (commit: string): boolean => {
-		const latest = reflog.find((line) => line.startsWith(`${commit} `));
-		return latest !== undefined && MADE_ON_BRANCH.test(latest.slice(commit.length + 1));
-	};
-	if (!madeOnBranch(sha)) return undefined;
+	const madeOnBranch = (commit: string): boolean =>
+		MADE_ON_BRANCH.test(reflog.find((line) => line.startsWith(`${commit} `))?.slice(commit.length + 1) ?? "");
+	// A claim made on a detached HEAD is in no branch reflog: judge the claim itself (as it is or by an equal patch),
+	// like `claimInBase` does for a gone tree. The `landedIn`/`allIn` checks below still gate on the branch tip; a
+	// cherry that cannot run (no merge base) counts as "not in the base".
+	const cherryInBase = await run(["cherry", `refs/heads/${baseBranch}`, sha], [0, 1, 128]);
+	const inBase = cherryInBase.code === 0 && !cherryInBase.stdout.split("\n").some((l) => l.startsWith("+"));
+	if (!madeOnBranch(sha) && !inBase) return undefined;
 	if (Number((await run(["rev-list", "--count", `${baseSha}..${sha}`])).stdout.trim()) < 1) return undefined;
 	const isAncestor = async (c: string, ref: string) =>
 		(await run(["merge-base", "--is-ancestor", c, ref], [0, 1])).code === 0;
