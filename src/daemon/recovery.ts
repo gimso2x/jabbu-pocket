@@ -4,15 +4,16 @@ import { cutCodePointSafe } from "../channel/text";
 import { type DriverFactory, openOriginSession, sessionToResume } from "../core/mailbox";
 import { settleDeadProcessRows } from "../core/mailbox-sending";
 import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
-import { COMMAND_OP_REF, CONTINUE_ID_PREFIX, isTurnPromptFor, promptTextOf } from "../core/types";
+import { COMMAND_OP_REF, CONTINUE_ID_PREFIX, promptTextOf } from "../core/types";
 import { isClosedLaneQuestion } from "../lanes/trigger";
 import type { Logger } from "../log";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
-import { closingAnswer, turnAnswerParts } from "../omp/answers";
-import { entryText, type OmpEntry, type OmpSessionDriver } from "../omp/driver";
+import { finalAnswerParts, lastAnswerParts } from "../omp/agy-last-answer";
+import { closingAnswer } from "../omp/answers";
+import type { OmpSessionDriver } from "../omp/driver";
 import type { Store } from "../store/db";
 import type { InboundRow } from "../store/db-rows";
-import { type CommittedTurn, dropTurnHeads, flushDeadTurnHeads } from "../turn/turn-heads";
+import { type CommittedTurn, flushDeadTurnHeads } from "../turn/turn-heads";
 import { taskClosed } from "./daemon-task-resume";
 import { indexLockOf } from "./index-lock";
 import { settleBootToolFreeRows } from "./recovery-tool-free";
@@ -155,25 +156,6 @@ export interface RecoveryResult {
 	toolFreeClosed?: number;
 }
 
-/**
- * Answer parts of a finished turn after the prompt's user entry, or undefined when the turn did not finish (its last
- * message is not an assistant stop) or has no answer text. Same rule as the live mailbox: every stop-ended answer of
- * the turn, or only the last text for a monitor origin.
- */
-function finalAnswerParts(entries: readonly OmpEntry[], promptText: string, lastOnly: boolean): string[] | undefined {
-	const promptAt = entries.findIndex(
-		(entry) =>
-			entry.type === "message" && entry.message?.role === "user" && isTurnPromptFor(entryText(entry), promptText),
-	);
-	if (promptAt === -1) return undefined;
-	const turn = entries.slice(promptAt + 1);
-	const last = turn.filter((entry) => entry.type === "message").at(-1);
-	if (last?.message?.role !== "assistant" || last.message.stopReason !== "stop") return undefined;
-	if (lastOnly) return entryText(last) === "" ? undefined : [entryText(last)];
-	const parts = turnAnswerParts(turn);
-	return parts.length === 0 ? undefined : parts;
-}
-
 /** Startup rule (2): settle dead-process `sending`/`dispatched` rows and resume cut turns without resending prompts. */
 export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryResult> {
 	const { store, log } = deps;
@@ -220,14 +202,22 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 				let parts: string[] | undefined;
 				const cursor = (deps.cursorOf ?? ((row) => row.entryCursor))(lead);
 				const monitor = originKey.startsWith(MONITOR_ORIGIN_PREFIX);
+				const promptText = promptTextOf(lead.textRef);
 				if (driver && cursor) {
 					try {
-						parts = finalAnswerParts((await driver.entriesSince(cursor)).entries, promptTextOf(lead.textRef), monitor);
+						parts = finalAnswerParts((await driver.entriesSince(cursor)).entries, promptText, monitor);
 					} catch (error) {
 						log.warn("recovery_cursor_failed", { origin: originKey, id: lead.platformMessageId, error: String(error) });
 					}
 				} else if (openError !== undefined) {
 					log.warn("recovery_open_failed", { origin: originKey, error: String(openError) });
+					// The driver never opened, so `entriesSince` cannot run — but the finished turn's answer may
+					// still be in its durable last-answer file, a plain file read unrelated to the driver.
+					if (origin !== undefined) parts = lastAnswerParts(origin.sessionDir, opRef, promptText, monitor);
+				} else if (origin !== undefined) {
+					// No cursor (a fresh session's first turn has no leaf yet) means `entriesSince` was never
+					// called; the durable last-answer file is the only place the finished turn's answer can be.
+					parts = lastAnswerParts(origin.sessionDir, opRef, promptText, monitor);
 				}
 				const resumed =
 					parts === undefined &&
@@ -254,7 +244,6 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 					});
 					result.continued += 1;
 					log.info("recovery_continued", { origin: originKey, opRef, id });
-					dropTurnHeads(deps.store, opRef); // dead cursor: the resumed turn owns the range, never recorded
 				} else if (parts === undefined) {
 					store.recordTurnFailure({ originKey, opRef, threadRef: lead.threadRef, notice: INTERRUPTED_NOTICE });
 					result.interrupted += 1;
@@ -274,9 +263,11 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 					result.answered += 1;
 					log.info("recovery_answered", { origin: originKey, id: lead.platformMessageId, opRef });
 				}
-				// A resumed turn owns its own range (its before-HEADs already include the dead turn's commits).
+				// The dead turn's commits reach the wiki turn notes either way: a resumed turn starts after them,
+				// so its own range starts at the resume HEAD and the dead range is disjoint from it. `answered` is
+				// false for a resumed turn (its `parts` are undefined by construction).
 				const heads = { endedAt: lead.dispatchedAt ?? lead.createdAt, answered: parts !== undefined };
-				if (resumed === undefined) await flushDeadTurnHeads(deps, originKey, opRef, lead.threadRef, heads);
+				await flushDeadTurnHeads(deps, originKey, opRef, lead.threadRef, heads);
 			}
 		} catch (error) {
 			// One origin's settle failure must not abort the boot: its rows stay dispatched for the next start.

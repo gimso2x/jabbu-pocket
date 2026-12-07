@@ -20,6 +20,7 @@ import {
 import { laneOriginKey } from "../src/lanes/status";
 import { buildClosedLaneQuestion } from "../src/lanes/trigger";
 import { createLogger } from "../src/log";
+import { AGY_LAST_ANSWER_FILE } from "../src/omp/agy-print-driver";
 import { INTERIM_CLOSING } from "../src/omp/answers";
 import { OmpDriverError, type OmpFinal, type OmpState } from "../src/omp/driver";
 import { FakeOmpDriver, FakeSessionStore, type FakeTurnMessage } from "../src/omp/fake-driver";
@@ -357,6 +358,41 @@ describe("recovery rule (2): dispatched rows of a dead process", () => {
 		expect(store.getInbound("m1")?.state).toBe("failed_notified");
 	});
 
+	/** A dispatched row of a fresh agy origin, with a last-answer file. */
+	const agyDeadTurn = (opRef: string, file: string | undefined, cursor: string | null = "e-does-not-exist"): string => {
+		const agyOrigin = "discord/dm/200000000000000002";
+		const agyDir = join(dir, "sess-agy");
+		mkdirSync(agyDir, { recursive: true });
+		store.ensureOrigin(agyOrigin, agyDir);
+		store.recordInbound({
+			originKey: agyOrigin,
+			platformMessageId: "a1",
+			textRef: "hello",
+			threadRef: "200000000000000002:a1",
+		});
+		store.markDispatched("a1", { opRef, entryCursor: cursor });
+		if (file !== undefined) writeFileSync(join(agyDir, AGY_LAST_ANSWER_FILE), file);
+		return agyOrigin;
+	};
+
+	test("empty entry_cursor with a matching agy last-answer file -> the filed answer is delivered (r57 recovery F1)", async () => {
+		const agyOrigin = agyDeadTurn("agy-dead-op", JSON.stringify({ opRef: "agy-dead-op", text: "복구된 답" }), null);
+		const result = await recoverDispatched({ store, driverFactory: factory(), log: log() });
+		expect(result).toEqual({ answered: 1, interrupted: 0, continued: 0 });
+		expect(store.listDeliveries({ originKey: agyOrigin }).map((d) => d.body)).toEqual(["복구된 답"]);
+		expect(store.getInbound("a1")?.state).toBe("answered");
+	});
+
+	test("omp cannot be started but a matching agy last-answer file exists -> the filed answer is delivered (r57 recovery F1)", async () => {
+		const agyOrigin = agyDeadTurn("agy-dead-op", JSON.stringify({ opRef: "agy-dead-op", text: "복구된 답" }));
+		const startError = new OmpDriverError("omp_executable_missing", "no omp");
+		const result = await recoverDispatched({ store, driverFactory: factory(startError), log: log() });
+		expect(result).toEqual({ answered: 1, interrupted: 0, continued: 0 });
+		expect(store.listDeliveries({ originKey: agyOrigin }).map((d) => d.body)).toEqual(["복구된 답"]);
+		expect(store.getInbound("a1")?.state).toBe("answered");
+		expect(logLines.some((line) => line.includes("recovery_open_failed"))).toBe(true);
+	});
+
 	test("mutation: looking the row up by timestamp instead of entry_cursor loses the answer", async () => {
 		await dispatchedTurn("m1", "hello", { finish: true });
 		const mutated = await recoverDispatched({
@@ -586,6 +622,38 @@ describe("recovery of turns a planned restart cut (restart-cut.json)", () => {
 		expect(bodies()).toEqual(["ECHO done already"]);
 	});
 
+	test("a resumed turn still records its dead turn's commits in the wiki turn notes (r57 recovery F2)", async () => {
+		const repo = makeRepo(repos);
+		const headBefore = git(repo, "rev-parse", "HEAD");
+		const { opRef } = await dispatchedTurn("m1", "긴 작업", { finish: false });
+		store.setCursor(`wiki-turn-heads:${opRef}`, JSON.stringify([[repo, headBefore]]));
+		git(repo, "commit", "-q", "--allow-empty", "-m", "feat: 죽은 턴의 커밋");
+		writeCut([{ originKey: ORIGIN, opRef }]);
+		const notes = new WikiNotes({
+			config: () => ({ client: join(dir, "wiki-client"), repos: [repo] }),
+			store,
+			log: log(),
+			clock,
+			timezone: "Asia/Seoul",
+			readTaskDoc: async () => undefined,
+		});
+		const result = await recoverDispatched({
+			store,
+			driverFactory: factory(),
+			log: log(),
+			homeDir: dir,
+			now: clock.now,
+			recordDeadTurnHeads: (turn) => notes.recordTurn(turn),
+		});
+		expect(result).toEqual({ answered: 0, interrupted: 0, continued: 1 });
+		expect(resumeRows()).toHaveLength(1);
+		const rows = store.listUnsentWikiTurns();
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toMatchObject({ repo, opRef });
+		expect(rows[0]?.commits.map((commit) => commit.subject)).toEqual(["feat: 죽은 턴의 커밋"]);
+		expect(store.getCursor(`wiki-turn-heads:${opRef}`)).toBeUndefined();
+	});
+
 	test("an unreadable record warns restart_cut_unreadable and the turn is interrupted as before (AC-7)", async () => {
 		await dispatchedTurn("m1", "lost", { finish: false });
 		writeFileSync(join(dir, RESTART_CUT_FILE), '{"at": 1, "opRefs": [');
@@ -782,7 +850,7 @@ describe("recovery of a dead turn's wiki turn note (r36 wiki F1)", () => {
 		expect(logLines.some((line) => line.includes("turn_head_cursor_bad"))).toBe(true);
 	});
 
-	test("a resumed (continued) turn drops its dead heads cursor: the new turn owns the range", async () => {
+	test("a resumed (continued) turn still records its dead turn's commits: the new turn owns only its own range (r57 recovery F2)", async () => {
 		const repo = makeRepo(repos);
 		const headBefore = git(repo, "rev-parse", "HEAD");
 		const { opRef } = await dispatchedTurn("m1", "긴 작업", { finish: false });
@@ -795,7 +863,10 @@ describe("recovery of a dead turn's wiki turn note (r36 wiki F1)", () => {
 		});
 		const result = await recover(repo, dir);
 		expect(result).toEqual({ answered: 0, interrupted: 0, continued: 1 });
-		expect(store.listUnsentWikiTurns()).toEqual([]);
+		const rows = store.listUnsentWikiTurns();
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toMatchObject({ repo, opRef });
+		expect(rows[0]?.commits.map((commit) => commit.subject)).toEqual(["feat: 죽은 턴의 커밋"]);
 		expect(store.getCursor(`wiki-turn-heads:${opRef}`)).toBeUndefined();
 	});
 
