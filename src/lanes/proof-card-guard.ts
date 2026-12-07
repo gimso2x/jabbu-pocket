@@ -66,6 +66,28 @@ export function nextRetiredCardTs(meta: Pick<LaneMeta, "land" | "guard">): strin
 	return [...(prior ?? []).filter((ts) => ts !== prev), prev].slice(-5);
 }
 
+/**
+ * Moves the lane's card pointer to `cardTs`, first recording the displaced card in the retire retry list (the same
+ * append + cap-5 rule as reopen/rework), so a supersede edit that fails is retried by `retireStaleCards` on the next
+ * announce. One silent patch (no history event), merging `land` the way the manager's `#patchLand` does; the pointer
+ * move is the same whether or not a card was displaced.
+ */
+export function moveCardPointer(
+	store: {
+		getLane(name: string): LaneRow | undefined;
+		patchLane(name: string, event: { event: string; detail?: string } | undefined, patch: Partial<LaneMeta>): LaneRow;
+	},
+	lane: LaneRow,
+	cardTs: string,
+): void {
+	const retiredCardTs = lane.meta.land?.cardTs === undefined ? undefined : nextRetiredCardTs(lane.meta);
+	const current = store.getLane(lane.name)?.meta.land ?? { state: "pending", attempts: 0 };
+	store.patchLane(lane.name, undefined, {
+		...(retiredCardTs === undefined ? {} : { guard: { ...(lane.meta.guard ?? { runSeq: 1 }), retiredCardTs } }),
+		land: { ...current, cardTs },
+	});
+}
+
 /** Shared transition reset fields when a lane reopens (`!reopen`) or returns for `not-ff` rework. */
 export function resetRunMeta(meta: Pick<LaneMeta, "land" | "guard">, now: number): Partial<LaneMeta> {
 	const retiredCardTs = nextRetiredCardTs(meta);

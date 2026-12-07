@@ -21,6 +21,7 @@ import {
 import { LAND_PROBE_BACKSTOP_MS } from "../src/lanes/land-outside";
 import { collectLaneDiff } from "../src/lanes/lane-diff";
 import { CLAIM_GRACE_MS } from "../src/lanes/manager-constants";
+import { resetRunMeta } from "../src/lanes/proof-card-guard";
 import { appendFollowups } from "../src/lanes/scope";
 import {
 	INCONCLUSIVE_APPROVED,
@@ -3669,6 +3670,57 @@ describe("land races: pause during the core rebase, auto-merge switched off (qa-
 			expect(row.meta.land?.state).toBe("pending");
 			expect(existsSync(lane.meta.worktree ?? "")).toBe(true);
 			expect(git(repo, "branch", "--list", lane.meta.branch ?? "")).not.toBe("");
+			h.close();
+		});
+
+		test("r58 F6: a displaced outcome card joins the retire retry list, and a failed supersede edit is retried on re-close", async () => {
+			const { repo } = repoWithOrigin();
+			let h!: LaneHarness;
+			// The landing fails after the Outcome card is up: queue edit failures for the window between the
+			// land returning and the supersede edit (syncLane's redraws may take the first ones).
+			const land: LandLane = async () => {
+				h.transport.failNext.editMessage = [new Error("edit boom"), new Error("edit boom"), new Error("edit boom")];
+				return { state: "blocked", reason: "merge conflict needs the owner" };
+			};
+			h = laneHarness(home.dir, {
+				land,
+				autoLandPolicy: () => ({ repos: [repo], maxRisk: "L2" }),
+			});
+			const { lane } = await closeLane(h, repo);
+			const closed = requireLane(h, lane.name);
+			expect(closed.meta.land?.state).toBe("blocked");
+			const freshCard = closed.meta.land?.cardTs;
+			if (freshCard === undefined) throw new Error("no fresh result card");
+			// The displaced Outcome card is recorded for retry even though its supersede edit failed.
+			const retired = closed.meta.guard?.retiredCardTs ?? [];
+			expect(retired).toHaveLength(1);
+			const oldCard = retired[0] ?? "";
+			expect(oldCard).not.toBe(freshCard);
+			expect(h.logs.some((line) => line.includes("lane_card_edit_failed"))).toBe(true);
+			const editsOfOld = () => h.transport.calls.filter((c) => c.method === "editMessage" && c.messageId === oldCard);
+			expect(editsOfOld()).toHaveLength(1);
+
+			// Reopen (the current pointer joins the retry list) and close again with no card yet.
+			const sha = closed.meta.baseSha ?? "HEAD";
+			h.store.transitionLane(
+				lane.name,
+				"working",
+				{ event: "reopened" },
+				{ ...resetRunMeta(closed.meta, 1_800_000_000_000), land: undefined },
+			);
+			h.store.transitionLane(lane.name, "done-claimed", { event: "claim", sha }, { sha });
+			h.store.transitionLane(
+				lane.name,
+				"closed",
+				{ event: "closed", sha },
+				{ sha, land: { state: "pending", attempts: 0 } },
+			);
+			expect(requireLane(h, lane.name).meta.guard?.retiredCardTs).toEqual([oldCard, freshCard]);
+			h.transport.failNext.editMessage = [];
+			await tick(h);
+			// The re-close posts a new card and retries the supersede edit of the displaced card.
+			expect(editsOfOld().length).toBeGreaterThan(1);
+			expect(JSON.stringify(editsOfOld().at(-1))).toContain("지난 카드");
 			h.close();
 		});
 	});
