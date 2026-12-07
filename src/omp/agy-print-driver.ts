@@ -1,13 +1,14 @@
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import { treeSignaller } from "../core/terminate-tree";
 import { oversizedLineBytes, resolveAgyExecutable, watchChildExit } from "./agy-acp-client";
 import { num, str } from "./agy-acp-wire";
 import { AgyEntryLog } from "./agy-entries";
 import { prepareAgyLogDir } from "./agy-log-prune";
 import { appendTurnChunk, resetTurnText } from "./agy-notice";
+import { writeAgyLastAnswer } from "./agy-print-answer";
+import { AgyPrintRotation } from "./agy-print-rotation";
 import * as Quota from "./agy-quota";
 import { keepTail, readTail } from "./agy-stderr-tail";
 import * as Switch from "./agy-switch";
@@ -18,9 +19,8 @@ import { OmpDriverError } from "./driver";
 import { buildChildEnv } from "./env";
 import { parseObject } from "./rpc-client";
 import { isRecord } from "./type-guards";
+
 // A [TASK] worker's agy print child (agy 1.5.17, T-20261126-08 S0): stdin one `{"event":"user",…}` line per turn; stdout `init` → `step_update`s → `result`. Applies `--settings` deny rules; abort kills child, next prompt resumes.
-/** sessionDir file with the latest turn's final assistant text: the task `read` of a driver that is gone. */
-export const AGY_LAST_ANSWER_FILE = "agy-last-answer.txt";
 const POINTER_FILE = "agy-conversation.json";
 /** As the ACP client: no self-update mid-task, and the login kept in files, not a desktop keychain. */
 const AGY_ENV = { AGY_CLI_DISABLE_AUTO_UPDATE: "1", SSH_TTY: "jabbu-agy-file-auth" };
@@ -28,12 +28,13 @@ const STREAM_ARGS = "--input-format stream-json --output-format stream-json --da
 const DEFAULT_STARTUP_TIMEOUT_MS = 60_000;
 const KILL_GRACE_MS = 2_000;
 const QUIET_STEPS: Record<string, true> = { user_input: true, system_message: true };
-/** `model`, `settings`, `addDirs`, `workerFloors` (new-conversation prefix), `logName`, `logDir` for child logs. */
+/** `model`, `settings`, `addDirs`, `workerFloors` (new-conversation prefix), `rotateTokens` (per-conversation input-token rotation budget; 0: off), `logName`, `logDir` for child logs. */
 export interface AgyPrintDriverOptions extends Pick<Switch.AgyOmpDriverOptions, SharedOption | "startupTimeoutMs"> {
 	model: string;
 	settings: string;
 	addDirs?: readonly string[];
 	workerFloors: string;
+	rotateTokens?: number;
 	logName: string;
 	logDir?: string;
 }
@@ -55,6 +56,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 	#conversationId: string | undefined;
 	#fresh = false; // the live conversation was opened new: its next prompt carries the worker floors
 	#resumed = false;
+	#rotation: AgyPrintRotation;
 	#turn: Switch.PendingTurn | undefined;
 	#queued: string[] = [];
 	#entries = new AgyEntryLog();
@@ -69,6 +71,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 	constructor(options: AgyPrintDriverOptions) {
 		this.#options = options;
 		this.#pointerPath = join(resolve(options.sessionDir), POINTER_FILE);
+		this.#rotation = new AgyPrintRotation(options.rotateTokens);
 		this.#toolKeepalive = new AgyToolKeepalive((event) => {
 			if (this.#turn !== undefined) this.#emit(event);
 		}, options.toolKeepalive);
@@ -133,8 +136,9 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 	async state(): Promise<Omp.OmpState> {
 		const idle = this.#turn === undefined;
 		const counts = { queuedMessageCount: this.#queued.length, messageCount: this.#entries.length };
+		const file = this.#conversationId === undefined ? {} : { sessionFile: this.#conversationId };
 		const base = { sessionId: this.#conversationId ?? "", idle, settled: idle, ...counts, model: this.#model() };
-		return { ...base, ...(this.#conversationId === undefined ? {} : { sessionFile: this.#conversationId }) };
+		return { ...base, ...file, ...this.#rotation.contextSpread() };
 	}
 	entriesSince = async (since?: string): Promise<Omp.OmpEntries> => this.#entries.entriesSince(since);
 	async stop(): Promise<void> {
@@ -160,6 +164,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		// CURRENT conversation only, like the ACP driver's #launch clear). Same-conversation restarts
 		// keep theirs: they go through #spawn, not here.
 		this.#entries.clear();
+		this.#rotation.reset();
 		return { cancelled: turn !== undefined };
 	}
 	#dropTurn(event?: string): void {
@@ -179,6 +184,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 			Quota.clearAgyPointer(this.#pointerPath);
 			// agy opened a new conversation in place of the wanted one: the wanted transcript is gone.
 			this.#entries.clear();
+			this.#rotation.reset();
 			this.#retire();
 			while (this.#retiring !== undefined) await this.#retiring;
 			opened = await this.#spawn(undefined);
@@ -290,11 +296,7 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		else if (!QUIET_STEPS[str(body.step_type) ?? ""]) this.#unknown(`step:${str(body.step_type)}`);
 	}
 	#onResponse(child: Child, turn: Switch.PendingTurn, step: Record<string, unknown>): void {
-		if (isRecord(step.usage)) {
-			const [input, cacheRead] = [num(step.usage.input_tokens), num(step.usage.cache_read_tokens)];
-			Switch.addAgyUsage(turn.usage, { input, cacheRead, output: num(step.usage.output_tokens) });
-			if (input !== undefined || cacheRead !== undefined) turn.usage.contextTokens = (input ?? 0) + (cacheRead ?? 0);
-		}
+		this.#rotation.noteStepUsage(turn, step);
 		const delta = str(step.text_delta);
 		if (delta === undefined || delta === "") return;
 		const { quota, shown } = appendTurnChunk(turn, delta);
@@ -342,7 +344,12 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		const queued = this.#queued.splice(0).join("\n\n");
 		if (succeeded && queued !== "") return void this.#send(child, turn, queued, true);
 		const final = { opRef: turn.opRef, text, ...(succeeded ? {} : { error }) };
+		// A conversation past its token budget rotates: the final carries `rotated`, then #rebind
+		// drops the pointer and retires the child, so the next prompt starts a new conversation.
+		const rotated = succeeded && this.#rotation.shouldRotate();
+		if (rotated) turn.usage.rotated = true;
 		this.#finish(turn, { ...final, status: succeeded ? "completed" : "error" });
+		if (rotated) void this.#rebind(undefined);
 	}
 	/** A quota failure: the turn ends `agy rate limited (429): …` and the child goes; the next prompt starts a new one. */
 	#rateLimited(child: Child, turn: Switch.PendingTurn, detail: string): void {
@@ -375,18 +382,10 @@ export class AgyPrintDriver implements Omp.OmpSessionDriver {
 		if (final.droppedSteers !== undefined) final.error += ` (steer ${final.droppedSteers}건 미전달)`;
 		if (this.#turn === turn) this.#dropTurn();
 		turn.finished = true;
-		if (final.text !== "") this.#keepAnswer(final.text);
+		if (final.text !== "") writeAgyLastAnswer(this.#options, final.text);
 		const usage = turn.usage.calls === 0 ? {} : { usage: { ...turn.usage } };
 		for (const listener of this.#finals) listener({ ...final, ...usage });
 		turn.settled.resolve();
-	}
-	#keepAnswer(text: string): void {
-		const path = join(resolve(this.#options.sessionDir), AGY_LAST_ANSWER_FILE);
-		try {
-			writeFileAtomic(path, text, PRIVATE_DURABLE);
-		} catch (error) {
-			this.#options.log?.warn("agy.print.answer_failed", { origin: this.#options.originKey, error: String(error) });
-		}
 	}
 	/** stream-json is thinly documented: a kind not handled is logged once, never silently dropped. */
 	#unknown(kind: string): void {

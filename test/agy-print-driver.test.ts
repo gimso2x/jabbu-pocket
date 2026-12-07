@@ -15,7 +15,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createStuckDetector } from "../src/core/stuck";
 import { AGY_LOG_KEEP } from "../src/omp/agy-log-prune";
-import { AGY_LAST_ANSWER_FILE, AgyPrintDriver, type AgyPrintDriverOptions } from "../src/omp/agy-print-driver";
+import { AGY_LAST_ANSWER_FILE } from "../src/omp/agy-print-answer";
+import { AgyPrintDriver, type AgyPrintDriverOptions } from "../src/omp/agy-print-driver";
 import { OmpDriverError, type OmpEvent, type OmpExitInfo, type OmpFinal } from "../src/omp/driver";
 import { agySettings } from "../src/tasks/worker-tier";
 
@@ -972,3 +973,74 @@ function hasLoneSurrogate(text: string): boolean {
 	}
 	return false;
 }
+
+test("a conversation past its rotateTokens budget rotates: rotated final, new child, floors again (r56 C-F4)", async () => {
+	const h = harness();
+	// The fake child reports 140 input tokens per turn (100 + 40 cache read): 280 hits the budget exactly.
+	const driver = h.make({ rotateTokens: 280 });
+	await driver.start();
+	expect((await driver.state()).context).toEqual({ tokens: 0, window: 280, percent: 0 });
+	const first = await started(driver, "first task");
+	expect(first).toMatchObject({ status: "completed", text: "REPLY1:first task" });
+	expect(first.usage).toMatchObject({
+		calls: 1,
+		input: 100,
+		cacheRead: 40,
+		output: 7,
+		contextTokens: 140,
+		rotated: false,
+	});
+	expect((await driver.state()).context).toEqual({ tokens: 140, window: 280, percent: 50 });
+	const firstPointer = JSON.parse(readFileSync(join(h.sessionDir, "agy-conversation.json"), "utf8")) as {
+		conversationId: string;
+	};
+	const oldPid = h.lastPid();
+
+	// 280 cumulative tokens reaches the budget: the final carries `rotated`, so the mailbox persists it.
+	const second = await started(driver, "second");
+	expect(second).toMatchObject({ status: "completed", text: "REPLY2:second" });
+	expect(second.usage).toMatchObject({ rotated: true });
+	await goneWithin(oldPid, 5_000);
+
+	// The rotation dropped the pointer and retired the child: the next prompt spawns a new child on a
+	// new conversation, the worker floors are re-applied, and the count starts over.
+	const third = await started(driver, "third");
+	expect(third).toMatchObject({ status: "completed", text: "REPLY1:third" });
+	expect(third.usage).toMatchObject({ rotated: false });
+	expect(h.spawns()).toHaveLength(2);
+	expect(h.inputs()).toEqual([`${FLOORS}\n\nfirst task`, "second", `${FLOORS}\n\nthird`]);
+	const nextPointer = JSON.parse(readFileSync(join(h.sessionDir, "agy-conversation.json"), "utf8")) as {
+		conversationId: string;
+	};
+	expect(nextPointer.conversationId).not.toBe(firstPointer.conversationId);
+	expect((await driver.state()).context).toEqual({ tokens: 140, window: 280, percent: 50 });
+	await driver.stop();
+});
+
+test("rotateTokens 0 disables rotation and hides context (r56 C-F4)", async () => {
+	const h = harness();
+	const driver = h.make({ rotateTokens: 0 });
+	await driver.start();
+	for (const text of ["one", "two", "three"]) {
+		const final = await started(driver, text);
+		expect(final.usage).toMatchObject({ rotated: false });
+	}
+	expect(h.spawns()).toHaveLength(1);
+	expect((await driver.state()).context).toBeUndefined();
+	await driver.stop();
+});
+
+test("an error turn does not rotate even past the budget (r56 C-F4)", async () => {
+	const h = harness();
+	const driver = h.make({ rotateTokens: 280 });
+	await driver.start();
+	await started(driver, "first task");
+	const failed = await started(driver, "@error");
+	expect(failed).toMatchObject({ status: "error" });
+	expect(failed.usage).toBeUndefined();
+	expect(h.spawns()).toHaveLength(1);
+	// The failed turn added no tokens, so the next turn reaches the budget and rotates.
+	const third = await started(driver, "third");
+	expect(third.usage).toMatchObject({ rotated: true });
+	await driver.stop();
+});
