@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { cpus, loadavg } from "node:os";
 import type { DispatchHostConfig, DispatchPoolConfig } from "../config-dispatch-hosts";
 import type { ProcessRunner } from "../dispatch/omp";
+import type { HostHealth } from "../ops/host-health";
 import { type BrowserBreakdown, cpuPctOf, readBrowserBreakdown, readMemoryPressure } from "../ops/host-signals";
 import {
 	DEFAULT_MAX_WORKERS,
@@ -13,6 +14,7 @@ import {
 import { diskHeadroom } from "../turn/host-resources";
 import { DEFAULT_HOST_SESSION_CEILING, ompRpcSessions } from "../turn/host-sessions";
 import { type HostMetricsBodyView, readMeminfo, round2 } from "./host-metrics";
+import { withPoolHealth } from "./pool-health";
 import type { Section } from "./section";
 import { sectionCache } from "./section-cache";
 
@@ -45,6 +47,8 @@ export interface PoolNodeInfo {
 	hm?: HostMetricsBodyView;
 	/** Running `omp --mode rpc`/`rpc-ui` sessions (`null` when unknown). */
 	ompSessions: number | null;
+	/** Light host check of a reachable `ssh-omp` node (omp, systemd-run, work directory, profile). */
+	health?: Pick<HostHealth, "checkedAt" | "ok" | "problems" | "ompVersion">;
 	error?: string;
 }
 
@@ -77,16 +81,13 @@ const hmOf = (n: PoolNodeInfo): HostMetricsBodyView => ({
 	...(n.browsers === undefined ? {} : { browsers: n.browsers }),
 });
 
+const isPoolHost = (entry: DispatchHostConfig): boolean => entry.pool?.enabled === true || entry.runtime === "ssh-omp";
+
 /** Whether multi-node pool metrics should be probed and rendered for this config. */
 export function hasPoolView(
 	config: { dispatchPool?: DispatchPoolConfig; dispatchHosts?: Record<string, DispatchHostConfig> } | undefined,
 ): boolean {
-	return (
-		config?.dispatchPool !== undefined ||
-		Object.values(config?.dispatchHosts ?? {}).some(
-			(entry) => entry.pool?.enabled === true || entry.runtime === "ssh-omp",
-		)
-	);
+	return config?.dispatchPool !== undefined || Object.values(config?.dispatchHosts ?? {}).some(isPoolHost);
 }
 
 /** Counts open local `[TASK]` rows from a readonly database handle (0 when unavailable). */
@@ -187,9 +188,7 @@ export async function readDispatchPool(
 	homeDir: string,
 	localActiveWorkers: number,
 ): Promise<Section<DispatchPoolInfo>> {
-	const remoteEntries = Object.entries(config.dispatchHosts ?? {}).filter(
-		([, entry]) => entry.pool?.enabled === true || entry.runtime === "ssh-omp",
-	);
+	const remoteEntries = Object.entries(config.dispatchHosts ?? {}).filter(([, entry]) => isPoolHost(entry));
 	const cacheKey = `${homeDir}|${JSON.stringify(remoteEntries)}`;
 	const timeoutMs = config.dispatchPool?.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
 	const localPenalty = config.dispatchPool?.localPenalty ?? 20;
@@ -211,7 +210,7 @@ export async function readDispatchPool(
 		return {
 			ok: true as const,
 			defaultAuto: config.dispatchPool?.defaultAuto === true,
-			nodes: [local, ...remotes],
+			nodes: [local, ...(await withPoolHealth(remoteEntries, remotes, config.dispatchPool, run, now))],
 		};
 	});
 	if (!section.ok) return section;

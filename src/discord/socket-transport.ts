@@ -1,4 +1,5 @@
 import { downloadDiscordAttachment } from "./attachments";
+import type { CreateForumPostArgs } from "./forum-tags";
 import { DiscordGateway } from "./gateway";
 import { DiscordRest } from "./rest";
 import type { PatchChannelArgs } from "./thread-status";
@@ -51,6 +52,7 @@ export class DiscordSocketTransport implements DiscordTransport {
 	readonly patchChannel = (args: PatchChannelArgs): Promise<void> => this.#rest.patchChannel(args);
 	readonly addThreadMember = (threadId: string, userId: string): Promise<void> =>
 		this.#rest.addThreadMember(threadId, userId);
+	readonly createForumPost = (args: CreateForumPostArgs) => this.#rest.createForumPost(args);
 	readonly triggerTyping = (channelId: string): Promise<void> => this.#rest.triggerTyping(channelId);
 	constructor(tokens: { botToken: string }, options: DiscordSocketTransportOptions = {}) {
 		this.#token = tokens.botToken;
@@ -78,8 +80,7 @@ export class DiscordSocketTransport implements DiscordTransport {
 				this.#options.onFatal?.(error);
 				handlers.fatal?.(error);
 			},
-			// Structured only: the daemon logs this as `discord_gateway_error`, so a console line here would log
-			// every gateway error twice (stderr/journal and jabbu.log).
+			// Structured only: the daemon logs `discord_gateway_error`; a console line here would log each error twice.
 			onError: (error) => lifecycle({ type: "error", detail: error.message }),
 			onReconnect: (reason) => lifecycle({ type: "reconnecting", detail: reason }),
 		});
@@ -96,8 +97,7 @@ export class DiscordSocketTransport implements DiscordTransport {
 		if (displayName !== undefined) {
 			await this.#rest
 				.patchCurrentUser({ displayName })
-				// Logged, not fatal: the failure reaches the structured log as `discord_display_name_failed`
-				// (the daemon's `onLifecycle` handler) instead of an unstructured console line jabbu.log greps miss.
+				// Logged, not fatal: the failure reaches the structured log as `discord_display_name_failed` (`onLifecycle`).
 				.catch((err: Error) => lifecycle({ type: "display_name_failed", detail: err.message }));
 		}
 		return ids;

@@ -16,6 +16,7 @@ import {
 	modeOf,
 	octal,
 } from "./doctor-checks";
+import { checkExperimentsSize } from "./doctor-experiments-check";
 import { listOmpModels, readJudgeRole } from "./doctor-omp";
 import { checkConfigRepos } from "./doctor-repos";
 import { checkSupervisorDefault } from "./doctor-supervisor";
@@ -161,11 +162,9 @@ export async function runDoctor(
 				const order = join(config.agyAccounts.dir, "order");
 				let readable = false;
 				try {
+					accessSync(order, constants.R_OK);
 					readable = statSync(order).isFile();
-					if (readable) accessSync(order, constants.R_OK);
-				} catch {
-					readable = false;
-				}
+				} catch {} // catch-ok: unreadable stays false
 				report(
 					readable,
 					"agy accounts",
@@ -192,6 +191,7 @@ export async function runDoctor(
 	checkSweepHeartbeat(homeDir, warn);
 	if (config !== undefined) checkRecordsBackup(config, homeDir, warn);
 	checkInjectedFiles(homeDir, warn);
+	if (config !== undefined) checkExperimentsSize(join(config.workspaceDir, "experiments.md"), warn);
 	checkCoreDumpLimit(join(process.env.HOME || homedir(), ".config", "systemd", "user"), warn);
 	if (repoDir !== undefined) checkCodeRollbackJournal(repoDir, warn);
 	if (repoDir !== undefined) await checkSupervisorDefault(homeDir, repoDir, warn);

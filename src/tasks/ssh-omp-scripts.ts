@@ -1,16 +1,16 @@
 import { remoteShellQuote } from "../dispatch/omp";
+import { profileExportLines } from "../ops/host-health";
 
 /** The remote runner script: drains the pending prompt queue through `omp -p` under a flock. */
-export function buildRunnerScript(dirExpr: string, ompBin: string, agentArgs: readonly string[]): string {
-	const qOmp = remoteShellQuote(ompBin);
-	const qArgs = agentArgs.map(remoteShellQuote).join(" ");
+export function buildRunnerScript(dirExpr: string, ompBin: string, args: readonly string[], profile?: string): string {
 	return [
 		"#!/usr/bin/env bash",
 		"set -u",
 		'export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH"',
+		...profileExportLines(profile),
 		`DIR="${dirExpr}"`,
-		`OMP_BIN=${qOmp}`,
-		`OMP_ARGS=(${qArgs})`,
+		`OMP_BIN=${remoteShellQuote(ompBin)}`,
+		`OMP_ARGS=(${args.map(remoteShellQuote).join(" ")})`,
 		'WD=$(cat "$DIR/workdir.txt")',
 		"while true; do",
 		'  exec 9>"$DIR/run.lock"',
