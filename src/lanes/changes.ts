@@ -99,19 +99,21 @@ export async function computeLaneChanges(
 	git: GitRunner = changesGit,
 ): Promise<LaneChanges> {
 	const { repo, baseBranch } = lane.meta;
+	// A remote lane's branch and its base live in the host's checkout, not in the local repository.
+	const at = lane.meta.remoteRepo ?? repo;
 	const sha = lane.meta.sha ?? "";
 	const empty: LaneChanges = { sha, files: 0, insertions: 0, deletions: 0, top: [], overlaps: [], baseDrift: [] };
-	if (sha === "" || repo === undefined || baseBranch === undefined) {
+	if (sha === "" || at === undefined || baseBranch === undefined) {
 		return { ...empty, error: "레인에 worktree나 클레임 커밋이 없음" };
 	}
 
 	let mb: string;
 	const entries: { path: string; added: number; deleted: number; binary: boolean }[] = [];
 	try {
-		mb = await mergeBase(git, repo, baseBranch, sha);
+		mb = await mergeBase(git, at, baseBranch, sha);
 		const numstat = await run(git, "diff --numstat 실패", [
 			"-C",
-			repo,
+			at,
 			"-c",
 			"core.quotepath=false",
 			"diff",
@@ -140,7 +142,7 @@ export async function computeLaneChanges(
 
 	let baseDrift: string[] = [];
 	try {
-		baseDrift = shared(await namesChanged(git, repo, "base 변경 조회 실패", `${mb}..refs/heads/${baseBranch}`))
+		baseDrift = shared(await namesChanged(git, at, "base 변경 조회 실패", `${mb}..refs/heads/${baseBranch}`))
 			.slice(0, DRIFT_MAX)
 			.map((path) => redact(path));
 	} catch (error) {
@@ -151,16 +153,17 @@ export async function computeLaneChanges(
 	for (const other of others) {
 		if (overlaps.length >= OVERLAP_LANES_MAX) break;
 		const { branch, baseBranch: otherBase } = other.meta;
-		if (other.name === lane.name || other.meta.repo !== repo || !stillUnmerged(other)) continue;
+		const otherAt = other.meta.remoteRepo ?? other.meta.repo;
+		if (other.name === lane.name || otherAt !== at || !stillUnmerged(other)) continue;
 		if (branch === undefined || otherBase === undefined) continue;
 		try {
-			const tip = await git(["-C", repo, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]);
+			const tip = await git(["-C", at, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]);
 			// `--quiet` exits 1 with no output when the branch does not exist (landed or removed meanwhile).
 			if (tip.code === 1 && tip.stdout.trim() === "") continue;
 			if (tip.code !== 0) throw new ChangesGitError(reasonOf(`레인 ${other.name} 브랜치 조회 실패`, tip.stderr));
-			const otherMb = await mergeBase(git, repo, otherBase, `refs/heads/${branch}`);
+			const otherMb = await mergeBase(git, at, otherBase, `refs/heads/${branch}`);
 			const files = shared(
-				await namesChanged(git, repo, `레인 ${other.name} diff 실패`, `${otherMb}..refs/heads/${branch}`),
+				await namesChanged(git, at, `레인 ${other.name} diff 실패`, `${otherMb}..refs/heads/${branch}`),
 			);
 			if (files.length > 0) {
 				overlaps.push({ lane: other.name, files: files.slice(0, OVERLAP_FILES_MAX).map((path) => redact(path)) });

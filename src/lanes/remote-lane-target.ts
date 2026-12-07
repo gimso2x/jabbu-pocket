@@ -43,7 +43,8 @@ export function laneRemoteTargetOf(
 				};
 	return {
 		sshTarget: entry.ssh,
-		remoteCwd: meta.remoteWorktree ?? entry.workDir ?? "~",
+		// The lane's cwd is already the remote path (a lane in a repository sub directory included).
+		remoteCwd: lane?.cwd ?? meta.remoteWorktree ?? entry.workDir ?? "~",
 		remoteSessionDir: meta.remoteSessionDir,
 		...(entry.laneSessionRoot === undefined ? {} : { overlayDir: join(entry.laneSessionRoot, "overlays") }),
 		...(entry.ompBin === undefined ? {} : { ompBin: entry.ompBin }),

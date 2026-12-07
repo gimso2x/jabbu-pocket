@@ -1,13 +1,18 @@
 import type { JabbuConfig } from "../config";
 import { redact } from "../redact";
+import type { TaskHostOps } from "../tasks/host";
 import { repoMatchesCommonDir } from "../tasks/repo-match";
 import type { LaneCardView } from "./card";
+import { remoteLaneSeams } from "./manager-host";
+
+export { remoteLaneSeams };
+
 import type { LandResult } from "./land";
 import type { LaneManagerDeps } from "./manager-types";
 import { isPollStep, reworkedPrLand, runPrLanding } from "./pr-land";
 import { prLandDeps } from "./pr-land-deps";
 import { runPrLandSerialized } from "./pr-land-queue";
-import { denylistOf } from "./pr-land-remote";
+import { denylistOf, remoteLaneLandOf } from "./pr-land-remote";
 import type { LaneLandMode, PrLandDeps } from "./pr-land-steps";
 import type { LanePrLand, PrLandOutcome } from "./pr-land-types";
 import type { LaneLand, LaneRow } from "./status";
@@ -30,7 +35,7 @@ export interface PrLandCtx {
 	deps: LaneManagerDeps;
 	removeWorktree: PrLandDeps["removeWorktree"];
 	patchLand(name: string, patch: Partial<LaneLand>, entry?: { event: string; detail?: string }): LaneRow;
-	preserve(name: string, worktree: string): Promise<void>;
+	preserve(name: string, worktree: string, ops?: TaskHostOps): Promise<void>;
 	sync(row: LaneRow): Promise<LaneRow>;
 	showResult(row: LaneRow, fresh: boolean): Promise<void>;
 	editCard(row: LaneRow, cardTs: string, view: LaneCardView): Promise<void>;
@@ -93,6 +98,20 @@ export class PrLandHost {
 				...(prLand === undefined ? {} : { prLand }),
 			});
 		}
+		// A remote lane's landing fetches its branch into the local clone and guards the host worktree via `worktree`
+		// (drift at the claim, the host's worktree/branch removal after the merge). A poll only reads GitHub.
+		const remote =
+			lane.meta.host === undefined
+				? undefined
+				: await remoteLaneLandOf({
+						seams: deps.remoteLane,
+						prTools: deps.prTools,
+						git: deps.prLandSeams?.git,
+						lane,
+						at: { repo: at.repo, worktree: at.worktree, branch: at.branch, sha: at.sha },
+						preserve: (ops) => this.#ctx.preserve(name, at.worktree, ops),
+						opening: !isPollStep(prLand),
+					});
 		return runPrLandSerialized(at.repo, () =>
 			runPrLanding(
 				{
@@ -111,6 +130,7 @@ export class PrLandHost {
 					signal: this.#abort.signal,
 					removeWorktree: this.#ctx.removeWorktree,
 					beforeCleanup: () => this.#ctx.preserve(name, at.worktree),
+					...(remote === undefined ? {} : { worktree: remote.worktree }),
 					now: () => deps.clock.now(),
 					save: (saved) => void this.#ctx.patchLand(name, { prLand: saved }),
 				}),
