@@ -23,6 +23,7 @@ import { indexRuntimeSecrets } from "../safety/secret-index";
 import { NewerSchemaError, SCHEMA_VERSION } from "../store/schema-version";
 import { WebBinding } from "../web/binding";
 import { createBotDriverFactory } from "./bot-driver";
+import { reloadGuarded, startConfigWatch } from "./config-watch";
 import { crashHook } from "./crash";
 import { Daemon } from "./daemon";
 import { refuseMissingWorkspace } from "./doctor-checks";
@@ -114,20 +115,6 @@ export function fatalHandler(
 	};
 }
 
-/** SIGHUP reload: a throw inside `reloadConfig` (a closed or busy store when the signal lands mid-shutdown,
- * a quota poll hitting the same store) must not become a fatal exit — the IPC `reload` op already answers
- * `{ ok: false }` for the same failure, and `reloadConfig` itself only guards the config load. */
-export function reloadOnSighup(daemon: Daemon, log: Logger): void {
-	try {
-		daemon.reloadConfig("sighup");
-	} catch (error) {
-		log.warn("config_reload_failed", {
-			trigger: "sighup",
-			error: error instanceof Error ? error.message : String(error),
-		});
-	}
-}
-
 /** `jabbu-pocket daemon`: holds the single-instance lock, runs until SIGTERM/SIGINT, then stops gracefully.
  * Resolves with the process exit code. */
 export async function runDaemon(
@@ -203,7 +190,12 @@ export async function runDaemon(
 	// Seed the known-secret value index before anything can answer: masking sits below the agent.
 	indexRuntimeSecrets(config, env, log);
 	const exited = Promise.withResolvers<number>();
-	const shutdown = createShutdown({ stop: () => daemon.stop(), log, env, exited });
+	let configWatch: { stop(): void } | undefined;
+	const stopAll = () => {
+		configWatch?.stop();
+		return daemon.stop();
+	};
+	const shutdown = createShutdown({ stop: stopAll, log, env, exited });
 	const hostLoad = testHostLoad(env); // test-only idle host, behind JABBU_TEST_HOOKS=1
 	const statfs = testStatfs(env); // test-only roomy disk, behind JABBU_TEST_HOOKS=1
 	const ompVersion = config.agent === "agy" ? "unknown" : await checkOmpVersion(config, log); // agy spawns no omp
@@ -261,7 +253,7 @@ export async function runDaemon(
 		process.on(signal, () => {
 			if (signal !== "SIGHUP") return shutdown.handle(signal);
 			log.info("signal", { signal });
-			reloadOnSighup(daemon, log);
+			reloadGuarded(daemon, log, "sighup");
 		});
 	}
 	// Before `start()`: a main thread stuck while booting is killed too.
@@ -292,10 +284,12 @@ export async function runDaemon(
 		lock.release();
 		return shutdown.stopping ? 0 : 1;
 	}
+	configWatch = startConfigWatch({ homeDir: config.homeDir, daemon, log });
 	const stopAlive = startServiceAlive({ log, clock, snapshot: () => daemon.aliveFields() });
 	testFatal(env);
 	const code = await exited.promise;
 	stopAlive();
+	configWatch.stop();
 	watchdog.stop();
 	log.stop();
 	lock.release();

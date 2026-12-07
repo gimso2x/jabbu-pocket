@@ -13,10 +13,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { tasksCommand } from "../src/cli/tasks";
+import { reloadGuarded } from "../src/daemon/config-watch";
 import { Daemon } from "../src/daemon/daemon";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
 import { LIVE_FIELDS, planReload, RESTART_FIELDS } from "../src/daemon/reload";
-import { reloadOnSighup } from "../src/daemon/run";
 import { createLogger } from "../src/log";
 import { FakeOmpDriver, FakeSessionStore } from "../src/omp/fake-driver";
 import { redact } from "../src/redact";
@@ -359,9 +359,10 @@ test("a throw after the config swap reports a partial reload: the new config sta
 	try {
 		expect(running.reloadConfig("ipc")).toEqual({ ok: false, error: "store closed", partial: true });
 		expect(() =>
-			reloadOnSighup(
+			reloadGuarded(
 				running,
 				createLogger({ sink: (line) => void lines.push(line), clock: { now: () => Date.now() }, redact }),
+				"sighup",
 			),
 		).not.toThrow();
 		const partial = lines.filter((line) => line.includes("event=config_reload_partial"));

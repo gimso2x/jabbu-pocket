@@ -1036,7 +1036,7 @@ export class Daemon {
 	}
 
 	/** `jabbu-pocket reload` / SIGHUP: re-reads config.json and applies the live fields (see `LIVE_FIELDS`); restart-bound fields are reported, not applied. An unreadable or invalid file keeps the running config untouched. */
-	reloadConfig(trigger: "ipc" | "sighup"): ReloadResult {
+	reloadConfig(trigger: "ipc" | "sighup" | "watch"): ReloadResult {
 		const current = this.#options.config;
 		const text = readConfigText(current.homeDir);
 		let plan: ReloadPlan;

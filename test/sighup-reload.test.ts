@@ -1,7 +1,7 @@
-// `reloadOnSighup`: a throw inside `reloadConfig` is logged, never a fatal exit.
+// `reloadGuarded` (SIGHUP trigger): a throw inside `reloadConfig` is logged, never a fatal exit.
 import { expect, test } from "bun:test";
+import { reloadGuarded } from "../src/daemon/config-watch";
 import type { Daemon } from "../src/daemon/daemon";
-import { reloadOnSighup } from "../src/daemon/run";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 
@@ -20,7 +20,7 @@ test("a throw inside reloadConfig is logged as config_reload_failed, not thrown"
 	const { daemon, lines, log } = harness(() => {
 		throw new Error("db is closed");
 	});
-	expect(() => reloadOnSighup(daemon, log)).not.toThrow();
+	expect(() => reloadGuarded(daemon, log, "sighup")).not.toThrow();
 	const failed = lines.filter((line) => line.includes("event=config_reload_failed"));
 	expect(failed).toHaveLength(1);
 	expect(failed[0]).toContain("trigger=sighup");
@@ -29,6 +29,6 @@ test("a throw inside reloadConfig is logged as config_reload_failed, not thrown"
 
 test("a clean reload logs no config_reload_failed", () => {
 	const { daemon, lines, log } = harness(() => ({ ok: true, changed: [], restartRequired: [], cli: [] }));
-	reloadOnSighup(daemon, log);
+	reloadGuarded(daemon, log, "sighup");
 	expect(lines.some((line) => line.includes("event=config_reload_failed"))).toBe(false);
 });
