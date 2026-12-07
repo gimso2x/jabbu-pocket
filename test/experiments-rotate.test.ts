@@ -283,4 +283,12 @@ describe("checkExperimentsArchiveSize", () => {
 		expect(over.warnings).toHaveLength(1);
 		expect(over.warnings[0]).toContain("100000 bytes in 3 file(s)");
 	});
+
+	test("a file in the workspace's place is silent, not a throw", () => {
+		const file = join(dir, "not-a-dir");
+		writeFileSync(file, "x");
+		const c = collect();
+		expect(() => checkExperimentsArchiveSize(file, c.warn)).not.toThrow();
+		expect(c.warnings).toEqual([]);
+	});
 });

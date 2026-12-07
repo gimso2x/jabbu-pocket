@@ -16,7 +16,8 @@ export function checkExperimentsSize(path: string, warn: (name: string, detail: 
 /** Warns when the archive files together (`experiments-archive.md` plus the monthly `experiments-archive-YYYY-MM.md`
  * files) reach 90% of the ledger cap, so the archive does not grow unseen. */
 export function checkExperimentsArchiveSize(workspaceDir: string, warn: (name: string, detail: string) => void): void {
-	if (!existsSync(workspaceDir)) return;
+	// The workspace path may be a file (a broken home): only a real directory can hold archive files.
+	if (!existsSync(workspaceDir) || !statSync(workspaceDir).isDirectory()) return;
 	let total = 0;
 	let count = 0;
 	for (const name of readdirSync(workspaceDir)) {
