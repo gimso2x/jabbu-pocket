@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- 원격 워커: 새 원격 에이전트를 시작하기 전에 호스트에서 작업 디렉터리를 `realpath`로 확인해(없으면 `시작 거부`, `$HOME` 대체 없음) 실제 경로에서 시작하고, 호스트별 `dispatchHosts.<이름>.ompProfile`이 원격 omp 실행에 실립니다. 가벼운 호스트 점검 결과(`dispatchPool.healthTtlMs`로 캐시)는 현황판 풀 노드의 `health`에도 나옵니다.
 - 저장소 위생: super-run 세션 로컬 상태 파일(`doc/boulder.json`, `doc/ulw-execute/`)을 추적에서 제외하고 `.gitignore`로 영구 제외합니다. 세션 재개 때마다 하네스가 다시 쓰는 live 파일이라 커밋에 두면 재작성 때마다 공개 저장소 누출 검사에 걸립니다.
 - 수선: 레인이 다시 열리거나 새 Outcome 카드가 올라올 때 알려진 지난 카드들은 버튼 없는 `🗂 지난 카드` 안내로 바뀝니다. 스레드에서 가장 새 카드만 머지 버튼을 갖게 됩니다.
 - omp 운영: `jabbu-pocket omp update`가 OMP 실행 파일(심볼릭 링크 설치)을 스냅샷 → 링크 원자 교체 → `omp trial` 검증 순서로 바꾸고 trial이 실패하면 즉시 직전 타깃으로 되돌립니다. `--dry-run`은 계획만 출력하고, `--rollback`은 저장된 스냅샷(`<홈>/omp-update.json`)으로 수동 원복합니다.

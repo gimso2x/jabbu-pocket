@@ -31,6 +31,8 @@ export type SshOmpRow = Pick<TaskRow, "agent" | "worktree" | "workerModel"> & { 
 export interface SshOmpOptions {
 	sshTarget: string;
 	ompBin?: string;
+	/** Profile the runner exports as `OMP_PROFILE` (absent → the host account's own agent directory). */
+	ompProfile?: string;
 	ompArgs?: readonly string[];
 	/** This bot home's secrets directory: the worker floors name it; absent → no floors (status-only callers). */
 	secretsDir?: string;
@@ -71,13 +73,11 @@ export function sshOmpHostOptions(
 	return {
 		sshTarget: entry.ssh,
 		...(entry.ompBin === undefined ? {} : { ompBin: entry.ompBin }),
+		...(entry.ompProfile === undefined ? {} : { ompProfile: entry.ompProfile }),
 		...(entry.ompArgs === undefined ? {} : { ompArgs: entry.ompArgs }),
-		...(opts.secretsDir === undefined ? {} : { secretsDir: opts.secretsDir }),
-		...(opts.promptLanguage === undefined ? {} : { promptLanguage: opts.promptLanguage }),
 		...(memoryHigh === undefined ? {} : { memoryHigh }),
 		...(memoryMax === undefined ? {} : { memoryMax }),
-		...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
-		...(opts.run === undefined ? {} : { run: opts.run }),
+		...opts,
 	};
 }
 
@@ -177,7 +177,7 @@ export function sshOmpRuntime<Row extends SshOmpRow = TaskRow>(optionsOf: (row: 
 								opts.promptLanguage,
 							),
 						);
-			const runner = buildRunnerScript(dirExpr, opts.ompBin ?? "omp", agentArgs);
+			const runner = buildRunnerScript(dirExpr, opts.ompBin ?? "omp", agentArgs, opts.ompProfile);
 			const { workdirExpr, props } = workdirAndProps(row.worktree, opts);
 			const script = [
 				"set -eu",

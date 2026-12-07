@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { type DispatchHostConfig, type DispatchPoolConfig, MEMORY_LIMIT } from "../config-dispatch-hosts";
 import type { LaneLandRepoConfig } from "../config-validate";
 import { dispatchEnv, ompPrintArgs, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
+import { profileExportLines } from "../ops/host-health";
 import { defaultRemoteProbeCache, type RemoteProbeCache } from "../ops/remote-capacity";
 import { redactThenClip } from "../redact";
 import { FULL_HASH, SSH_FAILURE, sshCommand } from "../tasks/host";
@@ -53,9 +54,7 @@ function buildRunnerScript(runKey: string, ompBin: string, model: string, ompPro
 		'export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH"',
 		`export LC_ALL="\${LC_ALL:-C.UTF-8}"`,
 		"export OMP_NONINTERACTIVE=1",
-		...(ompProfile === undefined
-			? []
-			: ["unset PI_CODING_AGENT_DIR", `export OMP_PROFILE=${remoteShellQuote(ompProfile)}`]),
+		...profileExportLines(ompProfile),
 		`QA_DIR="$HOME/.jabbu-qa/${runKey}"`,
 		'cd "$QA_DIR/copy" || exit 1',
 		`exec ${remoteShellQuote(ompBin)} -p --no-session --config "$QA_DIR/isolation.omp.yml" --no-extensions --no-skills --no-rules --no-context-files --config "$QA_DIR/policy.omp.yml" --append-system-prompt "$(cat "$QA_DIR/appendix.txt")" --model ${remoteShellQuote(model)} -- "$(cat "$QA_DIR/prompt.txt")"`,
@@ -255,7 +254,7 @@ export async function runRemoteQa(
 
 		try {
 			const ompBin = entry.ompBin ?? "omp";
-			const runnerScript = buildRunnerScript(runKey, ompBin, policy.model, deps.ompProfile);
+			const runnerScript = buildRunnerScript(runKey, ompBin, policy.model, entry.ompProfile ?? deps.ompProfile);
 			const setupScript = buildSetupScript({
 				runKey,
 				remoteRepo,
