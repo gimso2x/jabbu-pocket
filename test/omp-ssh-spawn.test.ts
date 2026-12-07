@@ -3,7 +3,7 @@ import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DispatchHostConfig } from "../src/config-dispatch-hosts";
 import { createBotDriverFactory } from "../src/daemon/bot-driver";
-import { laneRemoteTargetOf, type RemoteLaneTarget } from "../src/lanes/remote-lane-target";
+import { laneRemoteTargetOf, makeRemoteLaneTargetFor, type RemoteLaneTarget } from "../src/lanes/remote-lane-target";
 import type { LaneRow } from "../src/lanes/status";
 import { createLogger } from "../src/log";
 import type { RpcChild } from "../src/omp/rpc-client";
@@ -247,6 +247,17 @@ test("laneRemoteTargetOf maps lane meta + dispatchHosts; absent host or unknown 
 	const unknownHost: LaneRow = { ...REMOTE_LANE, meta: { ...REMOTE_LANE.meta, host: "node3" } };
 	expect(laneRemoteTargetOf(unknownHost, HOSTS)).toBeUndefined();
 	expect(laneRemoteTargetOf(REMOTE_LANE, undefined)).toBeUndefined();
+});
+
+test("makeRemoteLaneTargetFor reads the host map on every call (reload swaps dispatchHosts)", () => {
+	let hosts: Record<string, DispatchHostConfig> | undefined = HOSTS;
+	const targetFor = makeRemoteLaneTargetFor(
+		() => ({ getLaneByOrigin: () => REMOTE_LANE }),
+		() => hosts,
+	);
+	expect(targetFor("o")).toBeDefined();
+	hosts = undefined;
+	expect(targetFor("o")).toBeUndefined();
 });
 
 test("createBotDriverFactory injects the ssh spawn for a remote lane and keeps local/chat origins untouched", async () => {
