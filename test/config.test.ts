@@ -810,6 +810,32 @@ describe("channels.discord", () => {
 		expect(cfg.channels.discord?.alertChannelId).toBe("890123456789012345");
 	});
 
+	test("awayAfter and awayChannelIds load; absent they stay absent", () => {
+		writeConfig(withDiscord({ awayAfter: "90m", awayChannelIds: ["678901234567890123"] }));
+		expect(loadConfig(home).channels.discord).toMatchObject({
+			awayAfter: "90m",
+			awayChannelIds: ["678901234567890123"],
+		});
+		writeConfig(withDiscord());
+		expect(loadConfig(home).channels.discord?.awayAfter).toBeUndefined();
+		expect(loadConfig(home).channels.discord?.awayChannelIds).toBeUndefined();
+	});
+
+	test.each([
+		["awayAfter below 10m", { awayAfter: "9m" }, "channels.discord.awayAfter"],
+		["awayAfter above 30d", { awayAfter: "31d" }, "channels.discord.awayAfter"],
+		["a malformed awayAfter", { awayAfter: "3 hours" }, "channels.discord.awayAfter"],
+		["a non-snowflake awayChannelIds entry", { awayChannelIds: ["abc"] }, "channels.discord.awayChannelIds"],
+		[
+			"21 awayChannelIds",
+			{ awayChannelIds: Array.from({ length: 21 }, (_, i) => `6789012345678901${String(i).padStart(2, "0")}`) },
+			"channels.discord.awayChannelIds",
+		],
+	])("%s is a ConfigError naming %s", (_name, overrides, field) => {
+		writeConfig(withDiscord(overrides));
+		expect(catchError(() => loadConfig(home)).message).toContain(field);
+	});
+
 	test.each([
 		["a non-snowflake logChannelId", { logChannelId: "C0LOGCHAN01" }, "channels.discord.logChannelId"],
 		["a numeric logChannelId", { logChannelId: 678901234567890 }, "channels.discord.logChannelId"],
