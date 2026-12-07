@@ -154,6 +154,12 @@ export const OMP_USAGE = `  omp trial [--executable <abs>] trial-run the omp nam
                                  and updated (the bot's own kept); --init also copies the mnemopi memory once
 `;
 
+export const PR_INTAKE_USAGE = `  pr-intake [--repo <owner/name>] [--limit <n>] [--apply] [--dry-run]
+                                 open PR를 리뷰→수정→머지 순으로 한 번 훑는 인테이크 상태머신; draft와 CI 미통과는 차단하고
+                                 autoMerge·필수 체크 통과·미해결 리뷰 0건일 때만 머지한다. 기본 dry-run이며 --apply로 상태
+                                 파일(<home>/pr-intake-records.json) 저장과 실제 gh 호출을 한다
+`;
+
 export const QUOTA_USAGE = `  quota status [--json]          show active per-provider quota holds and manual lifts
   quota lift [provider] [--minutes N]    temporarily lift quota holds (default 60m; omit provider for all)
   quota clear [provider]         remove manual quota lift(s)
@@ -249,4 +255,4 @@ export const BRIEF_USAGE = `  brief [--since <12h|30m|2d>] [--json]
 `;
 
 export const USAGE = `usage: jabbu-pocket <command> [--version]
-${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${NOTIFY_USAGE}${FOLLOWUP_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${SKILLMAP_USAGE}${DASHBOARD_USAGE}${TRACE_INPUTS_USAGE}${EVAL_USAGE}${BRIEF_USAGE}`;
+${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${NOTIFY_USAGE}${FOLLOWUP_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${OMP_USAGE}${PR_INTAKE_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${TASKS_USAGE}${LANES_USAGE}${SKILLS_USAGE}${SKILLMAP_USAGE}${DASHBOARD_USAGE}${TRACE_INPUTS_USAGE}${EVAL_USAGE}${BRIEF_USAGE}`;
