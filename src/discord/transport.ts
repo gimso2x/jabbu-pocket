@@ -1,9 +1,7 @@
 import { createHash } from "node:crypto";
+import { type ChannelOverwrite, parseOverwrites } from "./forum-audience";
 import { type CreateForumPostArgs, type ForumTag, parseForumTags } from "./forum-tags";
 // Every Discord call the adapter makes goes through DiscordTransport; tests use FakeDiscordTransport.
-
-/** GUILDS | GUILD_MESSAGES | DIRECT_MESSAGES | MESSAGE_CONTENT. */
-export const DISCORD_INTENTS = (1 << 0) | (1 << 9) | (1 << 12) | (1 << 15);
 
 /** Longest `content` Discord accepts in one message. */
 export const MESSAGE_CONTENT_LIMIT = 2000;
@@ -106,6 +104,7 @@ export interface DiscordChannelInfo {
 	topic?: string | undefined;
 	flags?: number | undefined; // a forum's `1 << 4`: every post needs a tag
 	availableTags?: ForumTag[] | undefined; // forum (type 15) and media (16) channels only
+	permissionOverwrites?: ChannelOverwrite[] | undefined; // 원본 채널과 비교할 공개 범위; 없으면 키를 아예 비운다
 }
 
 /**
@@ -116,6 +115,7 @@ export function parseChannelInfo(value: unknown, guildId?: string): DiscordChann
 	const body = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
 	if (typeof body.id !== "string" || typeof body.type !== "number") return undefined;
 	const guild = typeof body.guild_id === "string" ? body.guild_id : guildId;
+	const overwrites = parseOverwrites(body.permission_overwrites);
 	return {
 		id: body.id,
 		type: body.type,
@@ -125,6 +125,7 @@ export function parseChannelInfo(value: unknown, guildId?: string): DiscordChann
 		...(typeof body.topic === "string" ? { topic: body.topic } : {}),
 		...(typeof body.flags === "number" ? { flags: body.flags } : {}),
 		...(body.type === 15 || body.type === 16 ? { availableTags: parseForumTags(body.available_tags) } : {}),
+		...(overwrites === undefined ? {} : { permissionOverwrites: overwrites }),
 	};
 }
 

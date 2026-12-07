@@ -1,0 +1,110 @@
+// Guards for the Discord gateway connection: the timing constants and reconnect plan the client runs on,
+// the inbound frame size cap and the allowlist a resume gateway URL must pass. No socket of its own.
+
+/** No HELLO this long after connecting, or no READY/RESUMED this long after HELLO: closed, retried after the backoff. */
+export const HELLO_TIMEOUT_MS = 30_000;
+
+/** The longest delay a timer takes (2^31-1 ms); above it the runtime clamps to 1 ms, a beat per millisecond. Discord sends about 41250. */
+export const MAX_HEARTBEAT_MS = 2 ** 31 - 1;
+
+/** A connection counts as stable once it was acknowledged and has been up this long since READY/RESUMED. */
+export const STABLE_MS = 60_000;
+
+/** Wait after close 4008 (rate limited) before the next connection. */
+export const RATE_LIMITED_WAIT_MS = 60_000;
+
+/** Client-side close code that keeps the session resumable (1000/1001 would end it). */
+export const RESUMABLE_CLOSE = 4900;
+
+/** Close codes after which the session cannot be resumed: 4006 invalid session, 4007 invalid seq, 4009 session timed out. */
+export const NEW_SESSION_CLOSE: ReadonlySet<number> = new Set([4006, 4007, 4009]);
+
+/** Inbound frames past this size (1 MiB) are dropped before parsing; the session resumes without the frame. */
+export const MAX_GATEWAY_FRAME_BYTES = 1_048_576;
+
+export interface Frame {
+	op?: number;
+	d?: unknown;
+	s?: number | null;
+	t?: string | null;
+}
+
+export interface ReconnectPlan {
+	/** Drop the session and Identify anew instead of resuming. */
+	newSession: boolean;
+	/** `backoff`: exponential from `backoffBaseMs`; a number: that exact wait; 0: at once. */
+	delay: number | "backoff";
+	/** Wait that replaces an at-once reconnect when one already happened and no session came up since (default: backoff). */
+	repeat?: number;
+	/** The wait is at least this long. */
+	minDelay?: number;
+}
+
+const frameEncoder = new TextEncoder();
+
+/** The wire size of an inbound frame: text as its UTF-8 bytes, an ArrayBuffer/TypedArray as its bytes, a Blob as
+ * its size; shapes the gateway never sends report no size. */
+export function frameByteLength(data: unknown): number | undefined {
+	if (typeof data === "string") return frameEncoder.encode(data).length;
+	if (data instanceof ArrayBuffer) return data.byteLength;
+	if (ArrayBuffer.isView(data)) return data.byteLength;
+	if (data instanceof Blob) return data.size;
+	return undefined;
+}
+
+/** The report line for a frame past the cap, with the byte count. */
+export function oversizedFrameError(bytes: number): string {
+	return `디스코드 게이트웨이 프레임이 1 MiB를 넘겨 연결을 끊습니다: ${bytes}B`;
+}
+
+/** The one refusal line every out-of-allowlist resume URL gets, so the log can grep it. */
+const RESUME_DENIED = "허용 범위 밖의 디스코드 재개 게이트웨이 주소라 연결을 거절했습니다";
+
+interface GatewayUrl {
+	protocol: string;
+	host: string;
+	loopback: boolean;
+	user: string;
+	password: string;
+}
+
+function loopbackHost(host: string): boolean {
+	if (host === "localhost" || host.endsWith(".localhost") || host === "::1") return true;
+	// The dotted 127/8 loopback range only: `127.evil.com` has letters, so it never matches.
+	return /^127(\.[0-9]+){3}$/.test(host);
+}
+
+function parseGatewayUrl(value: string | undefined): GatewayUrl | undefined {
+	if (value === undefined) return undefined;
+	try {
+		const parsed = new URL(value);
+		// `hostname` lower cases the host and brackets IPv6; the brackets come off before the loopback test.
+		const host = parsed.hostname.replace(/^\[/, "").replace(/\]$/, "");
+		return {
+			protocol: parsed.protocol,
+			host,
+			loopback: loopbackHost(host),
+			user: parsed.username,
+			password: parsed.password,
+		};
+	} catch {
+		return undefined;
+	}
+}
+
+/** A resume URL is followed only when it belongs with the base lookup: credentials refuse at once, a loopback
+ * base (tests, tunnels) may resume on a loopback ws/wss address only, and the production base only on wss with
+ * the discord.gg host family. Anything else — or an unreadable base or resume — refuses with one fixed line. */
+export function resumeGatewayError(url: string | undefined, baseUrl: string | undefined): string | undefined {
+	const base = parseGatewayUrl(baseUrl);
+	const resume = parseGatewayUrl(url);
+	if (base === undefined || resume === undefined) return RESUME_DENIED;
+	if (resume.user !== "" || resume.password !== "") return RESUME_DENIED;
+	if (base.loopback) {
+		if (resume.loopback && (resume.protocol === "ws:" || resume.protocol === "wss:")) return undefined;
+		return RESUME_DENIED;
+	}
+	if (resume.protocol === "wss:" && (resume.host === "discord.gg" || resume.host.endsWith(".discord.gg")))
+		return undefined;
+	return RESUME_DENIED;
+}

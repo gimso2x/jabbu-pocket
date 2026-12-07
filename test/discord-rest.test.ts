@@ -200,6 +200,27 @@ describe("DiscordRest", () => {
 		expect(JSON.parse(req.body)).toEqual({ display_name: "bot-a" });
 	});
 
+	test("getCurrentApplication reads the bot's app record; fields it lacks stay undefined", async () => {
+		let full = true;
+		server = startServer((req) => {
+			if (req.method === "GET" && req.path.endsWith("/oauth2/applications/@me"))
+				return full
+					? Response.json({ id: "900", flags: (1 << 18) | (1 << 19), interactions_endpoint_url: "" })
+					: Response.json({ id: "900" });
+			return Response.json({ id: "900" });
+		});
+		const client = rest(server.base);
+		// An empty endpoint URL is a value, not an absence: the preflight warning depends on it.
+		expect(await client.getCurrentApplication()).toEqual({ flags: (1 << 18) | (1 << 19), interactionsEndpointUrl: "" });
+		full = false;
+		// A stub answer with neither field still counts as an answer.
+		expect(await client.getCurrentApplication()).toEqual({ flags: undefined, interactionsEndpointUrl: undefined });
+		expect(server.seen.map((r) => `${r.method} ${r.path}`)).toEqual([
+			"GET /api/v10/oauth2/applications/@me",
+			"GET /api/v10/oauth2/applications/@me",
+		]);
+	});
+
 	test("reaction emoji are URL-encoded into the path; edit, delete, threads and history hit their routes", async () => {
 		server = startServer((req) => {
 			if (req.method === "GET" && req.path.endsWith("/messages")) return Response.json([]);

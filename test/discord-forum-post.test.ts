@@ -175,6 +175,62 @@ describe("DiscordChannel.openForumThread", () => {
 		expect([posts(text.transport), posts(foreign.transport), posts(missing.transport)]).toEqual([[], [], []]);
 	});
 
+	test("a forum whose audience differs from the origin refuses, with a warning", async () => {
+		const { transport, channel, warns } = setup();
+		const forumOverwrites = [{ id: GUILD, type: 0, allow: "2048", deny: "0" }];
+		transport.setChannel(forum({ permissionOverwrites: forumOverwrites }));
+		transport.setChannel({
+			id: FROM,
+			type: 0,
+			guildId: GUILD,
+			permissionOverwrites: [{ id: GUILD, type: 0, allow: "1024", deny: "2048" }],
+		});
+		const got = await channel.openForumThread(forumRef, "제목", "글").catch((e: Error) => e.message);
+		expect(got).toBe(`작업 포럼의 공개 범위가 원래 채널과 달라 포럼 글을 열지 않았습니다: ${FORUM}`);
+		expect(posts(transport)).toEqual([]);
+		const fields = { forumId: FORUM, originId: FROM };
+		expect(warns).toEqual([{ event: "lane_forum_audience_mismatch", fields }]);
+	});
+
+	test("identical overwrites in another order open the thread as usual", async () => {
+		const origin = [
+			{ id: GUILD, type: 0, allow: "1024", deny: "2048" },
+			{ id: "444444444444444445", type: 1, allow: "8", deny: "16" },
+		];
+		const shuffled = [
+			{ id: "444444444444444445", type: 1, allow: "8", deny: "16" },
+			{ id: GUILD, type: 0, allow: "1024", deny: "2048" },
+		];
+		const { transport, channel } = setup(forum({ permissionOverwrites: shuffled }));
+		transport.setChannel({ id: FROM, type: 0, guildId: GUILD, permissionOverwrites: origin });
+		const ref = await channel.openForumThread(forumRef, "제목", "글");
+		expect(posts(transport)).toHaveLength(1);
+		expect(ref.threadId).toBeTruthy();
+		expect(transport.count("addThreadMember")).toBe(1);
+	});
+
+	test("overwrites known on only one side refuse, since the other is unknown", async () => {
+		const forumOverwrites = [{ id: GUILD, type: 0, allow: "1024", deny: "0" }];
+		const onlyForum = setup(forum({ permissionOverwrites: forumOverwrites }));
+		await expect(onlyForum.channel.openForumThread(forumRef, "제목", "글")).rejects.toThrow(
+			"작업 포럼의 공개 범위가 원래 채널과 달라",
+		);
+		const { channel: originChannel, transport: originTransport } = setup();
+		originTransport.setChannel({ id: FROM, type: 0, guildId: GUILD, permissionOverwrites: [] });
+		await expect(originChannel.openForumThread(forumRef, "제목", "글")).rejects.toThrow(
+			"작업 포럼의 공개 범위가 원래 채널과 달라",
+		);
+		expect(posts(onlyForum.transport)).toEqual([]);
+		expect(posts(originTransport)).toEqual([]);
+	});
+
+	test("no overwrites on either side open the thread as usual", async () => {
+		const { transport, channel } = setup();
+		const ref = await channel.openForumThread(forumRef, "제목", "글");
+		expect(posts(transport)).toHaveLength(1);
+		expect(ref.threadId).toBeTruthy();
+	});
+
 	test("a tag-requiring forum that cannot be answered refuses without posting", async () => {
 		const { transport, channel } = setup(forum({ flags: REQUIRE_TAG, availableTags: [bug, idea] }));
 		await expect(channel.openForumThread(forumRef, "제목", "글")).rejects.toThrow("포럼 태그를 고를 수 없음");

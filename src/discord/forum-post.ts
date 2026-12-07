@@ -2,6 +2,7 @@ import type { MessageRef } from "../channel/port";
 import { cutCodePointSafe } from "../channel/text";
 import type { Logger } from "../log";
 import { mrkdwnToDiscord } from "./format";
+import { forumAudienceMismatch } from "./forum-audience";
 import type { ForumTag } from "./forum-tags";
 import { THREAD_NAME_MAX } from "./thread-status";
 import { DiscordCallError, type DiscordChannelInfo, type DiscordTransport, MESSAGE_CONTENT_LIMIT } from "./transport";
@@ -86,6 +87,10 @@ export async function openForumLaneThread(
 	const guildId = info?.guildId;
 	if (info === undefined || !isForumChannel(info) || guildId === undefined || guildId !== from?.guildId)
 		throw new Error(`laneForumId가 같은 서버의 포럼이 아님: ${forumId}`);
+	if (forumAudienceMismatch(info, from)) {
+		host.log?.warn("lane_forum_audience_mismatch", { forumId, originId: from.id });
+		throw new Error(`작업 포럼의 공개 범위가 원래 채널과 달라 포럼 글을 열지 않았습니다: ${forumId}`);
+	}
 	const chosen = chooseTags(info, []);
 	if (!chosen.ok) throw new Error(chosen.reason);
 	let thread: DiscordChannelInfo;
