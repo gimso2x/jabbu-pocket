@@ -14,7 +14,12 @@ const DRAIN_GRACE_MS = 2_000;
  * awaiting EOF forever.
  */
 export async function runBounded(code: string, limitMs = 20_000): Promise<BoundedResult> {
-	const proc = Bun.spawn(["bun", "-e", code], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+	const proc = Bun.spawn(["bun", "-e", code], {
+stdin: "ignore",
+stdout: "pipe",
+stderr: "pipe",
+env: { ...process.env, FORCE_COLOR: "0", CLICOLOR: "0", CLICOLOR_FORCE: "0" },
+});
 	let timedOut = false;
 	const timer = setTimeout(() => {
 		timedOut = true;
