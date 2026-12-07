@@ -1,4 +1,4 @@
-import type { MonitorInfo } from "./snapshot";
+import type { MonitorInfo } from "./snapshot-monitors";
 
 type ModelOf = Pick<MonitorInfo, "deliver" | "model" | "thinking">;
 
