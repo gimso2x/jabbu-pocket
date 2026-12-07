@@ -58,6 +58,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | 데몬 → omp 자식 | 공개 stdio RPC 프레임 | omp 내부 구현(import하지 않는다). 자식은 데몬과 같은 유닉스 사용자라 OS 권한으로는 격리되지 않는다 | `src/omp/rpc-client.ts`, `src/omp/env.ts`(`buildChildEnv`: 자식 환경에서 예약 접두 변수 제거), `src/safety/prompt.ts`(바닥글) |
 | omp 자식 → 데몬 | 호스트 도구 호출(`HostToolDef`)뿐 | 도구 인자(비밀 경로·위험 명령·피어가 건드린 대화). 되돌릴 수 없는 일은 승인 카드로 오너에게 돌린다 | `src/safety/host-tools.ts`, `src/safety/approval.ts`, `src/safety/forbidden-paths.ts` |
 | 로컬 프로세스 → 데몬 | 같은 사용자의 `0600` 유닉스 소켓 | 루프백 밖의 HTTP, 허용하지 않은 `Host` 머리말, 인증·CSRF 없는 웹 쓰기 | `src/daemon/ipc.ts`, `src/dashboard/host-guard.ts`, `src/web/auth.ts` |
+| 데몬 → Discord 포럼 | 오너가 설정한 `channels.discord.laneForumId`가 요청 대화와 같은 서버의 포럼 | 다른 서버·포럼 아닌 채널(조용히 레인 채널로 넘어가지 않고 거부), 태그를 추측해 붙이는 일, 모호하게 실패한 글 생성의 재시도. 새 REST 쓰기 길 `POST /channels/{forum}/threads`는 멘션을 달지 않고, 선택 메서드 `ChannelPort.openForumThread`는 redacting 래퍼가 이름·시작 글을 마스킹한 뒤 넘긴다 | `src/discord/forum-post.ts`, `src/discord/forum-tags.ts`, `src/config-lane-forum.ts`, `src/channel/registry.ts` |
 | 데몬 → 원격 호스트 | 오너가 설정한 `dispatchHosts`의 ssh 대상 | 원격이 돌려준 글(로컬 워커 결과와 같은 증거 판정을 거친다) | `src/tasks/ssh-omp-runtime.ts`, `src/config-dispatch-hosts.ts` |
 | 비공개 → 공개 | 누출 검사를 통과한 diff | 토큰·개인 경로·denylist 낱말이 든 변경, 로그·DB·채팅으로 나가는 비밀 원문 | `src/release/leak-check.ts`, `src/redact.ts`, `src/safety/secret-index.ts` |
 
@@ -114,10 +115,10 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | --- | --- | --- |
 | `src/main.ts`, `src/cli/` | 명령줄 진입점. 명령 모듈은 그 명령을 실행할 때 읽는다(§8 콜드 스타트). 사용법 줄은 잎 모듈 `usage.ts`에만 있어서 도움말이 명령 모듈을 읽지 않는다 | `src/cli/index.ts`, `help.ts`, `usage.ts` |
 | `src/daemon/` | 배선: store·라우터·어댑터·유닉스 소켓·타이머를 묶고, 시작 시 복구·종료 시 drain. 대화별 호스트 도구 선택, 드라이버 팩토리 | `daemon.ts`, `recovery.ts`, `daemon-sink.ts`, `daemon-host-tools.ts`, `bot-driver.ts` |
-| `src/core/` | 대화 하나의 직렬 액터(`OriginMailbox`)와 origin 라우팅, 채팅 명령, 세션 epoch, 턴 글 조립, 회상, 자식 프로세스 트리 종료 | `mailbox.ts`, `origin.ts`, `mailbox-sending.ts`, `recall.ts`, `terminate-tree.ts` |
+| `src/core/` | 대화 하나의 직렬 액터(`OriginMailbox`)와 origin 라우팅, 채팅 명령, 세션 epoch, 턴 글 조립, 회상, 자식 프로세스 트리 종료, 공용 파일 감시 | `mailbox.ts`, `origin.ts`, `mailbox-sending.ts`, `recall.ts`, `terminate-tree.ts`, `file-watch.ts` |
 | `src/omp/` | omp·agy 자식과의 경계. omp 패키지를 import하지 않고 공개 stdio RPC만 말한다 | `driver.ts`(`OmpSessionDriver`), `rpc-client.ts`, `rpc-driver.ts`, `agy-driver.ts`, `agy-fallback-driver.ts` |
 | `src/channel/` | 플랫폼과 무관한 어댑터 계약과 공용 전달 펌프 | `adapter.ts`(`ChannelAdapter`), `port.ts`(`ChannelPort`), `types.ts`(`CoreSink`), `pump.ts` |
-| `src/discord/` | Discord 어댑터(게이트웨이·REST·카드·백필) | `adapter.ts` |
+| `src/discord/` | Discord 어댑터(게이트웨이·REST·카드·백필), 포럼 글 레인(포럼 판정·태그 선택·글 열기) | `adapter.ts`, `forum-post.ts`, `forum-tags.ts` |
 | `src/store/` | 장부: 스키마, 상태 전이, 행 읽기·쓰기 | `db.ts`, `transitions.ts`, `schema-version.ts` |
 | `src/safety/` | 승인·질문 카드, 호스트 도구, 비밀 색인, 인젝션 경고, 바닥글, 업로드 금지 경로 | `approval.ts`, `host-tools.ts`, `forbidden-paths.ts`, `prompt.ts` |
 | `src/redact.ts` | 비밀 마스킹(로그·DB·전송 전부) | — |
@@ -131,9 +132,9 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | `src/web/` | 접근 토큰·CSRF 보호 뒤의 오너 전용 웹 대화 | `adapter.ts`, `auth.ts`, `routes.ts` |
 | `src/review/`, `src/wiki/` | 스킬 리뷰·개선 후보, 위키 노트 outbox | — |
 | `src/onboarding/` | 첫 실행 온보딩 상태와 그동안의 쓰기 도구 가드 | `state.ts`, `guard.ts`, `tools.ts` |
-| `src/brief/`, `src/eval/` | 모델 턴 없이 만드는 아침 브리핑, 봇 대화 프롬프트의 시나리오 평가 | `collect.ts`, `render.ts`, `run.ts`, `scenario.ts` |
+| `src/brief/`, `src/eval/` | 모델 턴 없이 만드는 아침 브리핑, 봇 대화 프롬프트의 시나리오 평가 | `away.ts`, `collect.ts`, `render.ts`, `run.ts`, `scenario.ts` |
 | `src/release/` | 공개로 나가는 변경의 누출 검사 | `leak-check.ts` |
-| `src/config*.ts` | 설정 읽기·검증·옛 키 거부 | `config.ts`, `config-validate.ts`, `config-root-keys.ts` |
+| `src/config*.ts` | 설정 읽기·검증·옛 키 거부 | `config.ts`, `config-validate.ts`, `config-root-keys.ts`, `config-lane-forum.ts` |
 | `src/dev/`, `scripts/` | 저장소 게이트(§12) | `check-loc.ts`, `check-layers.ts`, `check-patterns.ts`, `test-sleeps.ts`, `check-doc-drift.ts`, `scripts/tla-covered.ts` |
 
 ### 2.1 계층과 의존 방향
@@ -186,7 +187,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I9 | 비밀값은 로그·DB·채팅 전송 어디에도 원문으로 나가지 않는다. 마스킹은 끄는 스위치가 없다. 공개로 나가는 diff는 머지 직전에 누출 검사를 거친다 | `src/redact.ts`, `src/safety/secret-index.ts`, `src/safety/host-tools.ts`(`checkUploadable`), `src/release/leak-check.ts` | `test/redact.test.ts`, `test/secret-index.test.ts`, `test/release-leak-check.test.ts`, `test/lane-pr-land.test.ts` |
 | I10 | 루프백 밖으로 여는 HTTP는 없다. `bind`는 `127.0.0.1`·`::1`만 허용한다(설정과 명령줄에서 거른다). 이 서버는 모든 요청의 `Host` 머리말을 먼저 보고, 현황판 라우트는 GET·HEAD만 받으며, 상태를 바꾸는 라우트는 선택 웹 대화 것뿐이고 모두 인증 + CSRF 뒤에 있다. 데몬 IPC는 `0600` 유닉스 소켓, 데몬은 홈마다 하나(잠금) | `src/dashboard/server.ts`, `src/dashboard/host-guard.ts`, `src/web/auth.ts`, `src/config.ts`, `src/cli/dashboard.ts`, `src/daemon/ipc.ts`, `src/daemon/lock.ts` | `test/config.test.ts`, `test/dashboard.test.ts`, `test/dashboard-cli.test.ts`, `test/lock.test.ts`, `test/web-auth.test.ts`, `test/daemon.test.ts` |
 | I11 | 되돌릴 수 없거나 밖으로 나가는 일은 승인 카드를 거친다. 승인 장부는 영속이고 두 번 눌러도 한 번만 반영한다 | `src/safety/approval.ts`, `src/safety/answer-ledger.ts` | `test/approval-durable.test.ts`. "그런 일이 모두 카드를 거친다"는 쪽은 게이트 없음(리뷰) |
-| I12 | 새 설정 키는 `LIVE_FIELDS`·`RESTART_FIELDS`·`CLI_FIELDS` 중 하나에 넣는다. 지운 키는 조용히 무시하지 않고 거부한다 | `src/daemon/reload-fields.ts`, `src/daemon/reload.ts`(`UnclassifiedField`), `src/config-removed-keys.ts` | 컴파일(`bun run check`의 tsc), `test/reload.test.ts`, `test/config.test.ts` |
+| I12 | 새 설정 키는 `LIVE_FIELDS`·`RESTART_FIELDS`·`CLI_FIELDS` 중 하나에 넣는다. 지운 키는 조용히 무시하지 않고 거부한다. `config.json` 저장(파일 감시)·SIGHUP·`reload`는 같은 `reloadConfig` 규칙으로 반영한다 | `src/daemon/reload-fields.ts`, `src/daemon/reload.ts`(`UnclassifiedField`), `src/config-removed-keys.ts` | 컴파일(`bun run check`의 tsc), `test/reload.test.ts`, `test/config.test.ts` |
 | I13 | 모듈 사이 import 순환 0건, 금지된 계층 역참조 신규 0건(§2.1), `src` 파일 줄 수는 기준선+5줄 이하(새 파일 400줄), 쓰이지 않는 export 없음(`@public` 제외), 빈 catch·`as unknown as`·손으로 짠 tmp+rename 신규 0건, 문서가 말하는 명령·설정 키·경로·링크·게이트가 코드에 있음 | `src/dev/check-loc.ts`, `src/dev/check-layers.ts`, `src/dev/check-patterns.ts`, `src/dev/check-doc-drift.ts` | `bun run check`, `bun run knip` |
 | I14 | 시험은 시간 운에 기대지 않는다(고정 sleep 금지) | `src/dev/test-sleeps.ts` | `bun run check`, `test/test-sleeps.test.ts` |
 | I15 | 같은 플랫폼 메시지 id는 inbound 행 하나가 된다. 다시 들어오면 첫 행을 두고, 내용이 다르면 충돌로 적는다 | `src/store/db.ts`(`recordInbound`) | `test/mailbox.test.ts`, `test/channel-routing.test.ts` |
@@ -219,7 +220,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | `src/dashboard/server.ts`, `src/dashboard/host-guard.ts`, `src/web/auth.ts`, `src/web/routes.ts`, `src/daemon/ipc.ts`, `src/daemon/lock.ts` | I10. 바인드 주소·권한·Host 검사·웹 인증/CSRF·잠금을 느슨하게 하지 않는다. 바꾸면 거부되는 경우의 시험을 같이 넣는다 |
 | `src/omp/rpc-client.ts`, `src/omp/rpc-driver.ts`, `src/omp/driver.ts` | `bun run test:omp-mock`(토큰 비용 없음)으로 실제 omp RPC 계약 확인 |
 | `src/redact.ts`, `src/safety/**` | 비밀이 새는 길·승인을 우회하는 길이 생기지 않는지 적대 시험 추가 |
-| `src/channel/adapter.ts`, `src/channel/port.ts`, `src/channel/types.ts` | 어댑터 계약이므로 Discord 어댑터와 테스트 전송(`src/discord/test-transport.ts`)을 같은 PR에서 맞춘다 |
+| `src/channel/adapter.ts`, `src/channel/port.ts`, `src/channel/types.ts` | 어댑터 계약(선택 메서드 `openForumThread` 포함)이므로 Discord 어댑터와 테스트 전송(`src/discord/test-transport.ts`)을 같은 PR에서 맞춘다 |
 | `src/lanes/pr-land.ts`, `src/lanes/pr-land-steps.ts`, `src/lanes/land.ts`, `src/tasks/pr-land-task.ts`, `src/tasks/base-rewrite.ts` | I19. 착지 모델(`Land.tla`)이 덮는 파일이다(`LAND_COVERED`). 첫 행과 같은 절차로 모델을 확인하고, 착지가 두 번 일어나거나 빨간 기준에 머지되는 경우의 시험을 같이 넣는다 |
 | `spec/tla/**`, `scripts/tla-covered.ts`, `src/tasks/protected-paths.ts` | 게이트 자신이다. 모델·덮는 목록·보호 목록을 줄이는 변경은 이유를 PR 본문에 적는다 |
 

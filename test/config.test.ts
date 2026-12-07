@@ -810,6 +810,32 @@ describe("channels.discord", () => {
 		expect(cfg.channels.discord?.alertChannelId).toBe("890123456789012345");
 	});
 
+	test("awayAfter and awayChannelIds load; absent they stay absent", () => {
+		writeConfig(withDiscord({ awayAfter: "90m", awayChannelIds: ["678901234567890123"] }));
+		expect(loadConfig(home).channels.discord).toMatchObject({
+			awayAfter: "90m",
+			awayChannelIds: ["678901234567890123"],
+		});
+		writeConfig(withDiscord());
+		expect(loadConfig(home).channels.discord?.awayAfter).toBeUndefined();
+		expect(loadConfig(home).channels.discord?.awayChannelIds).toBeUndefined();
+	});
+
+	test.each([
+		["awayAfter below 10m", { awayAfter: "9m" }, "channels.discord.awayAfter"],
+		["awayAfter above 30d", { awayAfter: "31d" }, "channels.discord.awayAfter"],
+		["a malformed awayAfter", { awayAfter: "3 hours" }, "channels.discord.awayAfter"],
+		["a non-snowflake awayChannelIds entry", { awayChannelIds: ["abc"] }, "channels.discord.awayChannelIds"],
+		[
+			"21 awayChannelIds",
+			{ awayChannelIds: Array.from({ length: 21 }, (_, i) => `6789012345678901${String(i).padStart(2, "0")}`) },
+			"channels.discord.awayChannelIds",
+		],
+	])("%s is a ConfigError naming %s", (_name, overrides, field) => {
+		writeConfig(withDiscord(overrides));
+		expect(catchError(() => loadConfig(home)).message).toContain(field);
+	});
+
 	test.each([
 		["a non-snowflake logChannelId", { logChannelId: "C0LOGCHAN01" }, "channels.discord.logChannelId"],
 		["a numeric logChannelId", { logChannelId: 678901234567890 }, "channels.discord.logChannelId"],
@@ -849,6 +875,23 @@ describe("channels.discord", () => {
 			{ logChannelId: "678901234567890123", mentionFreeChannels: ["456789012345678901", "678901234567890123"] },
 			"channels.discord.logChannelId",
 		],
+		["a non-snowflake laneForumId", { laneForumId: "C0FORUM01" }, "channels.discord.laneForumId"],
+		["a numeric laneForumId", { laneForumId: 9012345 }, "channels.discord.laneForumId"],
+		[
+			"laneForumId equal to laneChannelId",
+			{ laneForumId: "901234567890123456", laneChannelId: "901234567890123456" },
+			"channels.discord.laneForumId",
+		],
+		[
+			"laneForumId equal to logChannelId",
+			{ laneForumId: "901234567890123456", logChannelId: "901234567890123456" },
+			"channels.discord.laneForumId",
+		],
+		[
+			"laneForumId equal to alertChannelId",
+			{ laneForumId: "901234567890123456", alertChannelId: "901234567890123456" },
+			"channels.discord.laneForumId",
+		],
 		// The Discord forum board is gone: a config that still names its forum does not start.
 		["a leftover boardForumId", { boardForumId: "890123456789012345" }, "channels.discord.boardForumId"],
 	])("%s is config_invalid", (_name, overrides, field) => {
@@ -856,6 +899,13 @@ describe("channels.discord", () => {
 		const err = catchError(() => loadConfig(home));
 		expect(err.code).toBe("config_invalid");
 		expect(err.message).toContain(`field=${field}`);
+	});
+
+	test("laneForumId: a snowflake is taken; absent leaves the key out (off)", () => {
+		writeConfig(withDiscord({ laneForumId: "901234567890123456" }));
+		expect(loadConfig(home).channels.discord?.laneForumId).toBe("901234567890123456");
+		writeConfig(withDiscord());
+		expect(Object.hasOwn(loadConfig(home).channels.discord ?? {}, "laneForumId")).toBe(false);
 	});
 
 	test("readDiscordToken returns the one-line value", () => {

@@ -23,7 +23,14 @@ import { localDay } from "../time";
 import { diskHeadroom } from "../turn/host-resources";
 import { startCapacity } from "../turn/start-capacity";
 import { changedFilesSince, fileSize, headOf, sessionDelta } from "./attach";
-import { type BorrowThreadRequest, claimBorrowedThread, failBorrowedStatus, openLaneThread } from "./borrow-thread";
+import {
+	type BorrowThreadRequest,
+	claimBorrowedThread,
+	failBorrowedStatus,
+	failLaneRoot,
+	type OpenedLaneThread,
+	openLaneThread,
+} from "./borrow-thread";
 import { gateLaneBrief } from "./brief-gate";
 import { type LaneCardView, laneSessionActionId } from "./card";
 import { computeLaneChanges } from "./changes";
@@ -513,9 +520,8 @@ export class LaneManager {
 			this.#reservedLaneIds.add(laneId);
 			let created = false;
 			let reservedName: string | undefined;
-			// Set once the root is up: a later failure turns it into ❌ so no 🔄 root is left behind.
-			let rootRef: MessageRef | undefined;
-			let threadOpened = false;
+			// Filled as the root/thread come up: a later failure turns the root into ❌ so no 🔄 root is left behind.
+			const opened: OpenedLaneThread = { thread: false };
 			let statusRef: MessageRef | undefined;
 			let lane: LaneRow | undefined;
 			let externalPr: LaneExternalPr | undefined;
@@ -539,33 +545,35 @@ export class LaneManager {
 				mkdirSync(laneCwd, { recursive: true });
 				const port = channels.portFor(input.channel);
 				// A borrowed thread is the conversation itself (or the owner's inline root with a new thread opened on it).
-				const threadId = await openLaneThread(
-					port,
-					{ channel: input.channel, title: `[working] ${title}`, shown },
-					borrowed,
-					(ref) => {
-						rootRef = ref;
-					},
-					() => {
-						threadOpened = true;
-					},
-				);
+				const forumId = this.#deps.laneForumId?.();
+				const place = {
+					channel: input.channel,
+					title: `[working] ${title}`,
+					shown,
+					forumId,
+					parentOrigin: input.parentOrigin,
+				};
+				const {
+					channel: laneChannel,
+					threadId,
+					meta: threadMeta,
+				} = await openLaneThread(port, place, borrowed, opened);
 				// No await between picking the name and reserving it (like the lane id above).
 				const name = this.#uniqueName(slugify(title));
 				this.#reservedNames.add(name);
 				reservedName = name;
 				// The status message carries the ⏸ button from the very first draw; `#sync` keeps it on every edit.
 				const status = await port.post(
-					{ conversationId: input.channel, threadId },
+					{ conversationId: laneChannel, threadId },
 					{ text: `⏳ ${shown} · ${formatElapsed(0)}`, buttons: [pauseButton(name)] },
 				);
-				statusRef = { platform: port.platform, conversationId: input.channel, messageId: status.messageId, threadId };
+				statusRef = { platform: port.platform, conversationId: laneChannel, messageId: status.messageId, threadId };
 				const originKey = laneOriginKey(name);
 				const now = clock.now();
 				lane = store.insertLane({
 					name,
 					title,
-					threadRef: threadRefOf(input.channel, threadId),
+					threadRef: threadRefOf(laneChannel, threadId),
 					originKey,
 					cwd: laneCwd,
 					sessionDir: this.#deps.sessionDirFor(originKey),
@@ -573,7 +581,7 @@ export class LaneManager {
 						statusTs: status.messageId,
 						startedAt: now,
 						lastProgressAt: now,
-						...(borrowed === undefined ? { renderedRoot: `🔄 ${shown}` } : { borrowedThread: true }),
+						...threadMeta,
 						renderedStatus: `⏳ ${shown} · ${formatElapsed(0)}`,
 						steerSeq: 0,
 						guard: { runSeq: 1 },
@@ -638,16 +646,8 @@ export class LaneManager {
 				// The borrowed thread is the conversation: its status (when it was posted) says ❌, nothing is archived.
 				if (borrowed !== undefined && statusRef !== undefined)
 					await failBorrowedStatus(channels.portFor(statusRef.conversationId), log, statusRef, shown);
-				// The root stays in the channel and says the lane never started.
-				if (rootRef !== undefined) {
-					await channels
-						.portFor(input.channel)
-						.edit(rootRef, { text: `❌ ${shown}` })
-						.catch((editError: unknown) =>
-							log.warn("lane_root_edit_failed", { channel: input.channel, error: String(editError) }),
-						);
-					if (threadOpened) await archiveThreadOf(this.#deps, rootRef, "start");
-				}
+				// The root stays in the channel and says the lane never started (a forum post is only archived).
+				await failLaneRoot(this.#deps, opened, shown);
 				// A failed start leaves no row to carry `land.cleanup`, so what survives the cleanup is logged with
 				// the lane id. A stale worktree admin entry can keep `branch -D` from deleting the branch, so prune
 				// once and retry the removal before reporting the leftovers.

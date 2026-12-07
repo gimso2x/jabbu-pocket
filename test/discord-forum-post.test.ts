@@ -1,0 +1,203 @@
+// Lane threads as forum posts: channel parsing, tag choice, the one-shot post creation and its REST body.
+import { describe, expect, test } from "bun:test";
+import { DiscordChannel } from "../src/discord/channel";
+import { chooseTags, isForumChannel, requiresTag } from "../src/discord/forum-post";
+import { DiscordRest } from "../src/discord/rest";
+import { DiscordCallError, type DiscordChannelInfo, parseChannelInfo } from "../src/discord/transport";
+import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
+
+const OWNER = "100000000000000001";
+const FROM = "111111111111111111";
+const FORUM = "222222222222222222";
+const GUILD = "300000000000000001";
+const OTHER_GUILD = "300000000000000002";
+const TOKEN = ["TEST", "discord", "token"].join(".");
+const REQUIRE_TAG = 1 << 4;
+
+const bug = { id: "t1", name: "bug", moderated: false };
+const idea = { id: "t2", name: "idea", moderated: false };
+const staff = { id: "t3", name: "staff", moderated: true };
+
+function forum(over: Partial<DiscordChannelInfo> = {}): DiscordChannelInfo {
+	return { id: FORUM, type: 15, guildId: GUILD, availableTags: [], ...over };
+}
+
+function setup(forumInfo: DiscordChannelInfo = forum()): { transport: FakeDiscordTransport; channel: DiscordChannel } {
+	const transport = new FakeDiscordTransport();
+	transport.setChannel({ id: FROM, type: 0, guildId: GUILD });
+	transport.setChannel(forumInfo);
+	return { transport, channel: new DiscordChannel(transport, { ownerUserId: OWNER }) };
+}
+
+const posts = (transport: FakeDiscordTransport) => transport.calls.filter((c) => c.method === "createForumPost");
+
+describe("forum channel info and tag choice", () => {
+	test("parseChannelInfo reads a forum's flags and tags, and gives none to other channels", () => {
+		const tags = [bug, staff, { id: 5 }, "x"];
+		const body = { id: FORUM, type: 15, guild_id: GUILD, flags: REQUIRE_TAG, available_tags: tags };
+		expect(parseChannelInfo(body)).toEqual({
+			id: FORUM,
+			type: 15,
+			guildId: GUILD,
+			flags: REQUIRE_TAG,
+			availableTags: [bug, staff],
+		});
+		expect(parseChannelInfo({ id: FORUM, type: 16 })?.availableTags).toEqual([]);
+		expect(parseChannelInfo({ id: FORUM, type: 15, available_tags: "none" })?.availableTags).toEqual([]);
+		const text = parseChannelInfo({ id: FROM, type: 0, available_tags: [bug] });
+		expect(text).toEqual({ id: FROM, type: 0 });
+		expect("availableTags" in (text ?? {})).toBe(false);
+	});
+
+	test("isForumChannel and requiresTag", () => {
+		expect([15, 16, 0, 11].map((type) => isForumChannel({ id: "1", type }))).toEqual([true, true, false, false]);
+		expect(requiresTag({ id: "1", type: 15, flags: REQUIRE_TAG | 2 })).toBe(true);
+		expect(requiresTag({ id: "1", type: 15, flags: 2 })).toBe(false);
+		expect(requiresTag({ id: "1", type: 15 })).toBe(false);
+	});
+
+	test("a required-tag forum with two choices is not guessed, and the reason names the tags", () => {
+		const result = chooseTags(forum({ flags: REQUIRE_TAG, availableTags: [bug, idea] }), []);
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.reason).toMatch(/^포럼 태그를 고를 수 없음.*bug, idea/);
+	});
+
+	test("a required-tag forum with one open tag takes it; only moderated tags refuse", () => {
+		expect(chooseTags(forum({ flags: REQUIRE_TAG, availableTags: [staff, idea] }), [])).toEqual({
+			ok: true,
+			tags: [idea.id],
+		});
+		expect(chooseTags(forum({ flags: REQUIRE_TAG, availableTags: [staff] }), []).ok).toBe(false);
+		expect(chooseTags(forum({ flags: REQUIRE_TAG }), []).ok).toBe(false);
+	});
+
+	test("without a required tag nothing is applied", () => {
+		expect(chooseTags(forum({ availableTags: [bug, idea] }), [])).toEqual({ ok: true, tags: [] });
+	});
+
+	test("wanted tags are matched by id or name; too many, duplicate, unknown and moderated ones are refused", () => {
+		const info = forum({ availableTags: [bug, idea, staff] });
+		expect(chooseTags(info, ["bug", idea.id])).toEqual({ ok: true, tags: [bug.id, idea.id] });
+		expect(chooseTags(info, ["a", "b", "c", "d", "e", "f"]).ok).toBe(false);
+		expect(chooseTags(info, ["bug", bug.id]).ok).toBe(false);
+		expect(chooseTags(info, ["nope"]).ok).toBe(false);
+		const moderated = chooseTags(info, ["staff"]);
+		expect(moderated.ok).toBe(false);
+		if (!moderated.ok) expect(moderated.reason).toContain("bug, idea, staff");
+	});
+});
+
+describe("DiscordChannel.openForumThread", () => {
+	const forumRef = { forumId: FORUM, from: FROM };
+
+	test("creates one post with the cut title, the start text and the one open tag, and invites the owner", async () => {
+		const { transport, channel } = setup(forum({ flags: REQUIRE_TAG, availableTags: [staff, idea] }));
+		const ref = await channel.openForumThread(forumRef, "가".repeat(150), "시작 글 &lt;b&gt; <@123> @everyone");
+
+		expect(posts(transport)).toEqual([
+			{
+				method: "createForumPost",
+				id: ref.messageId,
+				channelId: FORUM,
+				name: "가".repeat(100),
+				content: "시작 글 <b> <@123> @everyone", // mrkdwn entities decoded as in `post`; mentions stay off (REST)
+				appliedTags: [idea.id],
+			},
+		]);
+		const threadId = ref.messageId;
+		expect(ref).toEqual({ platform: "discord", conversationId: FORUM, messageId: threadId, threadId });
+		expect(transport.calls.filter((c) => c.method === "addThreadMember")).toEqual([
+			{ method: "addThreadMember", threadId: ref.messageId, userId: OWNER },
+		]);
+		// The new thread is cached under the forum, in its server.
+		expect(await channel.channelInfo(ref.messageId)).toMatchObject({ type: 11, parentId: FORUM, guildId: GUILD });
+	});
+
+	test("a post whose thread has another parent fails", async () => {
+		const { transport, channel } = setup();
+		transport.forumPostOverride = { parentId: FROM };
+		await expect(channel.openForumThread(forumRef, "제목", "글")).rejects.toThrow("포럼 글의 부모가 포럼이 아님");
+		expect(transport.count("addThreadMember")).toBe(0);
+	});
+
+	test("a channel that is no forum, or sits in another server, is refused before any post", async () => {
+		const text = setup(forum({ type: 0 }));
+		await expect(text.channel.openForumThread(forumRef, "제목", "글")).rejects.toThrow(
+			"laneForumId가 같은 서버의 포럼이 아님",
+		);
+		const foreign = setup(forum({ guildId: OTHER_GUILD }));
+		await expect(foreign.channel.openForumThread(forumRef, "제목", "글")).rejects.toThrow(
+			"laneForumId가 같은 서버의 포럼이 아님",
+		);
+		const missing = setup();
+		missing.transport.deleteChannel(FORUM);
+		await expect(missing.channel.openForumThread(forumRef, "제목", "글")).rejects.toThrow(
+			"laneForumId가 같은 서버의 포럼이 아님",
+		);
+		expect([posts(text.transport), posts(foreign.transport), posts(missing.transport)]).toEqual([[], [], []]);
+	});
+
+	test("a tag-requiring forum that cannot be answered refuses without posting", async () => {
+		const { transport, channel } = setup(forum({ flags: REQUIRE_TAG, availableTags: [bug, idea] }));
+		await expect(channel.openForumThread(forumRef, "제목", "글")).rejects.toThrow("포럼 태그를 고를 수 없음");
+		expect(posts(transport)).toEqual([]);
+	});
+
+	test("an ambiguous failure surfaces once, as unknown outcome, and is not retried", async () => {
+		const { transport, channel } = setup();
+		transport.failNext.createForumPost = [new DiscordCallError("ambiguous", "discord_http_503")];
+		await expect(channel.openForumThread(forumRef, "제목", "글")).rejects.toThrow(
+			"포럼 글을 만들었는지 알 수 없음(글이 생겼을 수 있음): discord_http_503",
+		);
+		expect(posts(transport)).toHaveLength(1);
+		expect(transport.count("addThreadMember")).toBe(0);
+	});
+
+	test("a definitive refusal is thrown as it came", async () => {
+		const { transport, channel } = setup();
+		const refusal = new DiscordCallError("definitive", "discord_http_403:50013 Missing Permissions", 403, 50013);
+		transport.failNext.createForumPost = [refusal];
+		await expect(channel.openForumThread(forumRef, "제목", "글")).rejects.toBe(refusal);
+		expect(posts(transport)).toHaveLength(1);
+	});
+});
+
+describe("DiscordRest.createForumPost", () => {
+	test("posts name, start message without pings, tags and a one-day archive to the forum's threads route", async () => {
+		const seen: Array<{ method: string; url: string; body: unknown }> = [];
+		const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+			seen.push({ method: String(init?.method), url: String(input), body: JSON.parse(String(init?.body)) });
+			return Response.json({ id: "900", type: 11, parent_id: FORUM, guild_id: GUILD, name: "제목" });
+		}) as unknown as typeof fetch;
+		const client = new DiscordRest({ token: TOKEN, baseUrl: "http://discord.invalid/api/v10", fetchImpl });
+
+		const thread = await client.createForumPost({ channelId: FORUM, name: "제목", content: "글", appliedTags: ["t1"] });
+
+		expect(thread).toEqual({ id: "900", type: 11, parentId: FORUM, guildId: GUILD, name: "제목" });
+		expect(seen).toEqual([
+			{
+				method: "POST",
+				url: `http://discord.invalid/api/v10/channels/${FORUM}/threads`,
+				body: {
+					name: "제목",
+					auto_archive_duration: 1440,
+					message: { content: "글", allowed_mentions: { parse: [] } },
+					applied_tags: ["t1"],
+				},
+			},
+		]);
+	});
+
+	test("content over the limit is refused before the request", async () => {
+		let calls = 0;
+		const fetchImpl = (async () => {
+			calls += 1;
+			return Response.json({});
+		}) as unknown as typeof fetch;
+		const client = new DiscordRest({ token: TOKEN, baseUrl: "http://discord.invalid", fetchImpl });
+		await expect(client.createForumPost({ channelId: FORUM, name: "n", content: "x".repeat(2001) })).rejects.toThrow(
+			"content too long",
+		);
+		expect(calls).toBe(0);
+	});
+});

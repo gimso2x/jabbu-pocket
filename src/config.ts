@@ -14,6 +14,7 @@ import {
 	type WorkerAgyConfig,
 	workerAgyOf,
 } from "./config-agy";
+import { type AwayConfig, awayOf, isAwayKey } from "./config-away";
 import { type CouncilConfig, councilOf } from "./config-council";
 import { validateDashboardExtras } from "./config-dashboard";
 import {
@@ -26,6 +27,7 @@ import {
 	herdrOf,
 } from "./config-dispatch-hosts";
 import { assertNoDuplicateKeys } from "./config-json";
+import { parseLaneForumId } from "./config-lane-forum";
 import { type MorningBriefConfig, morningBriefOf } from "./config-morning-brief";
 import {
 	costCapOf,
@@ -48,6 +50,7 @@ import {
 	type LaneLandRepoConfig,
 	type LoadConfigOptions,
 	laneLandOf,
+	OMP_PROFILE_PATTERN,
 	optionalArgList,
 	optionalBool,
 	optionalInt,
@@ -69,7 +72,7 @@ export { ConfigError, WEB_OWNER_USER_ID, type WebChannelConfig };
 export type AgentKind = "omp" | "agy";
 
 /** `channels.discord`: present → the daemon also talks on Discord (Gateway + REST with the bot token). */
-export interface DiscordChannelConfig {
+export interface DiscordChannelConfig extends AwayConfig {
 	/** The owner's Discord user id (snowflake); only this user's messages are taken. */
 	ownerUserId: string;
 	/** Absolute, resolved against the config directory; one line, mode 0600. */
@@ -92,15 +95,11 @@ export interface DiscordChannelConfig {
 	logChannelId?: string;
 	/** Server text channel that receives the approval cards of Discord requests; absent: the asking conversation. */
 	escalationChannelId?: string;
-	/**
-	 * Server text channel for the owner alerts (gate open/close, failing or stalled turns, stuck dispatch, provider
-	 * limits, failed monitors) instead of the owner home (DM); absent: the owner home. Never the log channel.
-	 */
+	/** Server text channel for owner alerts (gate, failing/stalled turns, stuck dispatch, limits, monitors); absent: owner home. */
 	alertChannelId?: string;
-	/**
-	 * Applied once at daemon start as the bot's global display name (`PATCH /users/@me`): what DMs and nickname-less
-	 * servers show instead of the ASCII username. 1-32 characters. A server nickname still wins over it.
-	 */
+	/** Server forum (type 15/16) where lanes open as posts instead of a 🔄 root in the lane channel; absent: off. Restart to apply. */
+	laneForumId?: string;
+	/** The bot's global display name, applied once at daemon start (`PATCH /users/@me`); 1-32 characters, a server nickname wins. */
 	displayName?: string;
 	/**
 	 * Peer bots (other jabbu instances) whose server channel messages that mention this bot are taken as review
@@ -137,9 +136,6 @@ export function peerSilenceMinutes(config: Pick<JabbuConfig, "peerSilenceAlert">
 function slackRemoved(configPath: string, field: string): never {
 	throw new ConfigError("config_invalid", configPath, `field=${field} (Slack 채널은 제거됨: discord만)`);
 }
-
-/** omp's own profile name rule (`OMP_PROFILE`); `ompProfile` must match it. */
-const OMP_PROFILE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 /**
  * `apply.codeRollback`: `push` makes a revert commit with the head.last-good tree on main and pushes it (the owner's
@@ -390,6 +386,7 @@ const DISCORD_KEYS: Record<string, true> = {
 	logChannelId: true,
 	escalationChannelId: true,
 	alertChannelId: true,
+	laneForumId: true,
 	displayName: true,
 	peerBots: true,
 };
@@ -398,7 +395,7 @@ function parseDiscordChannel(configPath: string, value: unknown, home: string): 
 	const record = asRecord(value);
 	if (record === undefined) invalid(configPath, "channels.discord");
 	for (const key of Object.keys(record)) {
-		if (!Object.hasOwn(DISCORD_KEYS, key)) invalid(configPath, `channels.discord.${key}`);
+		if (!Object.hasOwn(DISCORD_KEYS, key) && !isAwayKey(key)) invalid(configPath, `channels.discord.${key}`);
 	}
 	const snowflake = (key: string): string => {
 		const id = record[key];
@@ -438,6 +435,7 @@ function parseDiscordChannel(configPath: string, value: unknown, home: string): 
 	) {
 		invalid(configPath, "channels.discord.logChannelId");
 	}
+	const laneForumId = parseLaneForumId(configPath, record);
 	const requireMention = record.requireMention;
 	if (requireMention !== undefined && typeof requireMention !== "boolean")
 		invalid(configPath, "channels.discord.requireMention");
@@ -484,8 +482,10 @@ function parseDiscordChannel(configPath: string, value: unknown, home: string): 
 		...(logChannelId === undefined ? {} : { logChannelId }),
 		...(escalationChannelId === undefined ? {} : { escalationChannelId }),
 		...(alertChannelId === undefined ? {} : { alertChannelId }),
+		...(laneForumId === undefined ? {} : { laneForumId }),
 		...(displayName === undefined ? {} : { displayName }),
 		...(peerBots === undefined ? {} : { peerBots }),
+		...awayOf(configPath, record),
 	};
 }
 

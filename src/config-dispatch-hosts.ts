@@ -6,6 +6,7 @@ import {
 	invalid,
 	isRecordsPath,
 	type LaneLandRepoConfig,
+	OMP_PROFILE_PATTERN,
 	optionalArgList,
 	optionalString,
 	SSH_TARGET,
@@ -30,6 +31,7 @@ export interface DispatchPoolConfig {
 	defaultAuto?: boolean;
 	probeTimeoutMs?: number;
 	probeTtlMs?: number;
+	healthTtlMs?: number;
 	localPenalty?: number;
 	/** Display name of the local node on the dashboard (`"local"` when unset, e.g. `"oci"`). */
 	localLabel?: string;
@@ -45,6 +47,7 @@ export interface DispatchHostConfig {
 	herdrBin?: string;
 	runtime?: DispatchHostRuntime;
 	ompBin?: string;
+	ompProfile?: string;
 	ompArgs?: string[];
 	memoryHigh?: string;
 	memoryMax?: string;
@@ -75,6 +78,7 @@ const DISPATCH_HOST_KEYS = new Set([
 	"herdrBin",
 	"runtime",
 	"ompBin",
+	"ompProfile",
 	"ompArgs",
 	"memoryHigh",
 	"memoryMax",
@@ -97,6 +101,7 @@ const DISPATCH_POOL_KEYS = new Set([
 	"defaultAuto",
 	"probeTimeoutMs",
 	"probeTtlMs",
+	"healthTtlMs",
 	"localPenalty",
 	"localLabel",
 	"simpleOffload",
@@ -105,6 +110,15 @@ const DISPATCH_POOL_KEYS = new Set([
 ]);
 const isHostPath = (value: unknown): boolean => typeof value === "string" && /^[^\p{Cc}]+$/u.test(value);
 export const MEMORY_LIMIT = /^[1-9]\d*[KMG]$/;
+const HOST_STRING_RULES: Record<string, (value: unknown) => boolean> = {
+	workDir: isHostPath,
+	herdrBin: isHostPath,
+	ompBin: isHostPath,
+	ompProfile: (value) => typeof value === "string" && OMP_PROFILE_PATTERN.test(value),
+	recordsDir: isRecordsPath,
+	memoryHigh: (value) => typeof value === "string" && MEMORY_LIMIT.test(value),
+	memoryMax: (value) => typeof value === "string" && MEMORY_LIMIT.test(value),
+};
 const FORBIDDEN_HOST_NAMES = new Set(["__proto__", "constructor", "prototype", "local", "auto"]);
 export const trimTrailing = (path: string): string => path.replace(/(?<=.)\/+$/, "");
 
@@ -117,9 +131,8 @@ function checkBranchRules(configPath: string, value: unknown, field: string): vo
 		for (const key of Object.keys(rule)) if (!BRANCH_RULE_KEYS.has(key)) invalid(configPath, `${at}.${key}`);
 		if (!isRecordsPath(rule.repoPrefix)) invalid(configPath, `${at}.repoPrefix`);
 		const exclude = rule.exclude;
-		if (exclude !== undefined && (!Array.isArray(exclude) || !exclude.every(isRecordsPath))) {
+		if (exclude !== undefined && (!Array.isArray(exclude) || !exclude.every(isRecordsPath)))
 			invalid(configPath, `${at}.exclude`);
-		}
 		if (typeof rule.pattern !== "string" || rule.pattern === "") invalid(configPath, `${at}.pattern`);
 		try {
 			new RegExp(rule.pattern);
@@ -164,18 +177,17 @@ export function dispatchPoolOf(configPath: string, value: unknown): DispatchPool
 	if (value === undefined) return undefined;
 	const pool = asRecord(value);
 	if (pool === undefined) invalid(configPath, "dispatchPool");
-	for (const key of Object.keys(pool)) {
-		if (!DISPATCH_POOL_KEYS.has(key)) invalid(configPath, `dispatchPool.${key}`);
-	}
+	for (const key of Object.keys(pool)) if (!DISPATCH_POOL_KEYS.has(key)) invalid(configPath, `dispatchPool.${key}`);
 	const out: DispatchPoolConfig = {};
 	for (const key of ["defaultAuto", "simpleOffload", "qaOffload", "qaFallbackLocal"] as const) {
 		const raw = pool[key];
 		if (raw !== undefined && typeof raw !== "boolean") invalid(configPath, `dispatchPool.${key}`);
 		if (typeof raw === "boolean") out[key] = raw;
 	}
-	const bounds: Record<"probeTimeoutMs" | "probeTtlMs" | "localPenalty", [number, number]> = {
+	const bounds: Record<"probeTimeoutMs" | "probeTtlMs" | "healthTtlMs" | "localPenalty", [number, number]> = {
 		probeTimeoutMs: [500, 30_000],
 		probeTtlMs: [0, 300_000],
+		healthTtlMs: [60_000, 86_400_000],
 		localPenalty: [-200, 500],
 	};
 	for (const [key, [min, max]] of Object.entries(bounds) as Array<[keyof typeof bounds, [number, number]]>) {
@@ -274,21 +286,13 @@ export function dispatchHostsOf(
 	for (const [name, entry] of Object.entries(hosts)) {
 		if (name.trim() === "" || FORBIDDEN_HOST_NAMES.has(name)) invalid(configPath, `dispatchHosts.${name}`);
 		const record = asRecord(entry);
-		if (record === undefined || typeof record.ssh !== "string" || !SSH_TARGET.test(record.ssh)) {
+		if (record === undefined || typeof record.ssh !== "string" || !SSH_TARGET.test(record.ssh))
 			invalid(configPath, `dispatchHosts.${name}.ssh`);
-		}
 		const runtime = record.runtime;
-		if (runtime !== undefined && runtime !== "herdr" && runtime !== "ssh-omp") {
+		if (runtime !== undefined && runtime !== "herdr" && runtime !== "ssh-omp")
 			invalid(configPath, `dispatchHosts.${name}.runtime`);
-		}
-		for (const key of ["workDir", "herdrBin", "ompBin", "recordsDir"]) {
-			const valid = key === "recordsDir" ? isRecordsPath : isHostPath;
+		for (const [key, valid] of Object.entries(HOST_STRING_RULES)) {
 			if (record[key] !== undefined && !valid(record[key])) invalid(configPath, `dispatchHosts.${name}.${key}`);
-		}
-		for (const key of ["memoryHigh", "memoryMax"]) {
-			if (record[key] !== undefined && (typeof record[key] !== "string" || !MEMORY_LIMIT.test(record[key]))) {
-				invalid(configPath, `dispatchHosts.${name}.${key}`);
-			}
 		}
 		const ompArgs = optionalArgList(configPath, record, "ompArgs", `dispatchHosts.${name}.ompArgs`);
 		const pool =
@@ -297,21 +301,17 @@ export function dispatchHostsOf(
 			record.repos === undefined ? undefined : checkHostRepos(configPath, record.repos, `dispatchHosts.${name}.repos`);
 		if (record.branchRules !== undefined)
 			checkBranchRules(configPath, record.branchRules, `dispatchHosts.${name}.branchRules`);
-		for (const key of Object.keys(record)) {
+		for (const key of Object.keys(record))
 			if (!DISPATCH_HOST_KEYS.has(key)) invalid(configPath, `dispatchHosts.${name}.${key}`);
-		}
 		out[name] = {
 			ssh: record.ssh,
-			...(typeof record.workDir === "string" ? { workDir: record.workDir } : {}),
-			...(typeof record.herdrBin === "string" ? { herdrBin: record.herdrBin } : {}),
+			...Object.fromEntries(
+				Object.keys(HOST_STRING_RULES).flatMap((key) => (record[key] === undefined ? [] : [[key, record[key]]])),
+			),
 			...(runtime !== undefined ? { runtime } : {}),
-			...(typeof record.ompBin === "string" ? { ompBin: record.ompBin } : {}),
 			...(ompArgs !== undefined ? { ompArgs } : {}),
-			...(typeof record.memoryHigh === "string" ? { memoryHigh: record.memoryHigh } : {}),
-			...(typeof record.memoryMax === "string" ? { memoryMax: record.memoryMax } : {}),
 			...(pool !== undefined ? { pool } : {}),
 			...(repos !== undefined ? { repos } : {}),
-			...(typeof record.recordsDir === "string" ? { recordsDir: record.recordsDir } : {}),
 			...(Array.isArray(record.branchRules) ? { branchRules: record.branchRules as BranchRule[] } : {}),
 		};
 	}
