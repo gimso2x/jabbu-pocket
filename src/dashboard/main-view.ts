@@ -891,10 +891,10 @@ export function renderDashboardMain(
 			);
 		}
 		if (s.peerHealth !== undefined) {
-			if (!s.peerHealth.ok) pushCard("peers", "피어 봇", "bad", note(s.peerHealth.error));
+			if (!s.peerHealth.ok) pushCard("peers", "봇 상태", "bad", note(s.peerHealth.error));
 			else if (s.peerHealth.items.length > 0) {
 				const ph = renderPeerBotsCard(s.peerHealth.items, dur, badge);
-				pushCard("peers", `피어 봇 ${s.peerHealth.items.length}`, ph.level, ph.html);
+				pushCard("peers", `봇 ${s.peerHealth.items.length}`, ph.level, ph.html);
 			}
 		}
 
@@ -1031,7 +1031,7 @@ export function renderDashboardMain(
 			facts([
 				[
 					"모니터",
-					`${monitorCount}개${peerMonitors > 0 ? `(+피어 ${peerMonitors})` : ""}${troubled > 0 ? ` · 사건 ${troubled}` : ""}`,
+					`${monitorCount}개${peerMonitors > 0 ? `(+다른 봇 ${peerMonitors})` : ""}${troubled > 0 ? ` · 사건 ${troubled}` : ""}`,
 				],
 				["herdr 머신", machines],
 			]),

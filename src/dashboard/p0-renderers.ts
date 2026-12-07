@@ -108,8 +108,8 @@ export function renderLiveRail(s: DashboardSnapshot, ago: (since: number) => str
 	const peersHtml =
 		s.peerHealth?.ok && s.peerHealth.items.length > 0
 			? card(
-					"피어 봇 요약",
-					`피어 봇 ${s.peerHealth.items.length}`,
+					"봇 상태 요약",
+					`봇 ${s.peerHealth.items.length}`,
 					"시스템",
 					`<div class="rail-peers">${s.peerHealth.items
 						.map((p) => {
@@ -360,7 +360,7 @@ export function renderActiveCards(
 								const tone = pct >= 90 ? " is-danger" : pct >= 80 ? " is-warn" : "";
 								return `<div class="active-ctx${tone}"><span class="meter" role="img" aria-label="컨텍스트 ${pct}%"><i style="width:${pct}%"></i></span><span class="ctx-ratio">${esc(fmtContextRatio(ctx))} (${pct}%)</span></div>`;
 							})();
-			return `<a class="active-card" href="?view=turns&amp;item=${esc(encodeURIComponent(t.originKey))}"><div class="active-head"><span class="badges">${badge(t.install ?? "본체", "")}${place === "" ? "" : badge(place, "")}${modelChip}</span><span class="active-age">${badge("작업 중", "is-info")}<span class="card-time">${esc(dur(t.latest.ageMs))}</span></span></div><p class="active-title">${esc(cardTitle)}</p>${ctxHtml}</a>`;
+			return `<a class="active-card" href="?view=turns&amp;item=${esc(encodeURIComponent(t.originKey))}"><div class="active-head"><span class="badges">${badge(t.install ?? s.botName ?? "본체", "")}${place === "" ? "" : badge(place, "")}${modelChip}</span><span class="active-age">${badge("작업 중", "is-info")}<span class="card-time">${esc(dur(t.latest.ageMs))}</span></span></div><p class="active-title">${esc(cardTitle)}</p>${ctxHtml}</a>`;
 		}),
 		...runningJobs.map((j) => {
 			const tail = j.percent !== undefined ? `${j.percent}%` : dur(j.ageMs);

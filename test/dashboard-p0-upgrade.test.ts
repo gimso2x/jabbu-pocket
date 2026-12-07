@@ -810,12 +810,22 @@ describe("P0 dashboard main-view rendering and SSR/client parity", () => {
 			(text, tone) => `<span class="badge ${tone}">${text}</span>`,
 		);
 		expect(count).toBe(2);
+		expect(html).toContain('<span class="badge ">본체</span>');
 		expect(html).toContain('<span class="badge ">웹</span>');
 		expect(html).toContain('aria-label="컨텍스트 0%"');
 		expect(html).toContain('style="width:0%"');
 		expect(html).toContain('aria-label="컨텍스트 100%"');
 		expect(html).toContain('style="width:100%"');
 		expect(html).toContain("active-ctx is-danger");
+
+		const named = renderActiveCards(
+			baseSnap({ botName: "송박", turns: snap.turns }),
+			() => "방금",
+			() => "1m",
+			(text, tone) => `<span class="badge ${tone}">${text}</span>`,
+		);
+		expect(named.html).toContain('<span class="badge ">송박</span>');
+		expect(named.html).not.toContain('<span class="badge ">본체</span>');
 	});
 });
 
