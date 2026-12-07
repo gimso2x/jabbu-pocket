@@ -12,7 +12,7 @@ const SECRET_ENV_NAME =
 const POINTER_ENV_NAME = /_(FILES?|PATH|DIR|ENV)$/i;
 /** JSON object keys whose string values are treated as secrets. */
 const SECRET_JSON_KEY =
-	/token|secret|key|password|passwd|passphrase|pass|pwd|credential|refresh|access|private|cookie|auth|session/i;
+	/token|secret|key|password|passwd|passphrase|pass|pwd|credential|connection_?string|refresh|access|private|cookie|auth|session/i;
 /** Value shapes that are never secrets: dates, URLs, email addresses (a local part holds no colon, so a schemeless `user:password@host` stays indexed). */
 const NOT_A_SECRET = /^\d{4}-\d{2}-\d{2}(T| )|^https?:\/\/[^\s]*$|^[^\s@:]+@[^\s@]+\.[^\s@]+$/;
 const MAX_FILE_BYTES = 256 * 1024;
