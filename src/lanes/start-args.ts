@@ -72,7 +72,8 @@ export const startHostOf = (value: unknown): string | undefined => {
 	if (value === undefined) return undefined;
 	if (typeof value !== "string") throw new LaneInputError("host는 문자열이어야 합니다.");
 	const name = value.trim();
-	return name === "" || name === "local" ? undefined : name;
+	if (/[\p{Cc}]/u.test(name)) throw new LaneInputError("host에 제어 문자를 쓸 수 없습니다.");
+	return name === "" || name.toLowerCase() === "local" ? undefined : name;
 };
 
 /** The tier the starter asked for, checked against the configured ones; undefined when none was asked for. */

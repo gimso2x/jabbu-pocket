@@ -18,11 +18,13 @@ import { openStore } from "../src/store/db";
 import type { HostResult, ProgressLag, TaskHostOps, TaskResumeOps } from "../src/tasks/host";
 import { pickTaskHost, resolveRemoteRepo, scoreHost } from "../src/tasks/host-picker";
 import { TaskLedger } from "../src/tasks/ledger";
+import { resolveWorktreeMainRepo } from "../src/tasks/remote-repo";
 import { sshOmpHostOptions } from "../src/tasks/ssh-omp-runtime";
 import type { HostLoadReader } from "../src/turn/host-resources";
 import { makeHome, OWNER } from "./helpers/bot-home";
 import { registryOf } from "./helpers/channels";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
+import { git } from "./helpers/git-fixtures";
 
 const NOW = Date.parse("2026-12-03T02:00:00Z");
 
@@ -1025,6 +1027,49 @@ describe("resolveRemoteRepo linked worktree fallback", () => {
 			now: () => NOW,
 		});
 		expect(picked).toMatchObject({ kind: "picked", host: "oci2", repo: "/remote/my-wiki", auto: true });
+	});
+
+	test("maps a linked worktree of a --separate-git-dir main repo, and a bare git dir maps to nothing", () => {
+		const root = makeTempRoot();
+		const mainRepo = join(root, "sepwork");
+		const sepGit = join(root, "sep.git");
+		const wtDir = join(root, "sepwork-plan");
+		git(root, "init", "-q", "--separate-git-dir", sepGit, "sepwork");
+		writeFileSync(join(mainRepo, "README.md"), "hello\n");
+		git(mainRepo, "add", "--", "README.md");
+		git(mainRepo, "commit", "-q", "-m", "init");
+		git(mainRepo, "worktree", "add", "-q", wtDir);
+		// git does not write core.worktree on --separate-git-dir (verified on git 2.43.0): the checkout is named
+		// there by configuration, which is what the fix reads.
+		git(mainRepo, "config", "core.worktree", mainRepo);
+
+		const entry = { repos: { [mainRepo]: "/remote/sepwork" } };
+		expect(resolveRemoteRepo(wtDir, "oci2", entry)).toBe("/remote/sepwork");
+		// The main checkout itself is not a linked worktree (its git dir carries no commondir file).
+		expect(resolveWorktreeMainRepo(mainRepo)).toBeUndefined();
+
+		// Without core.worktree the main checkout is undiscoverable from the common dir (even `git worktree list`
+		// reports the git dir as the main worktree): the mapping stays undefined, local-only, as before.
+		const mainRepo2 = join(root, "sepwork2");
+		const wtDir2 = join(root, "sepwork2-plan");
+		git(root, "init", "-q", "--separate-git-dir", join(root, "sep2.git"), "sepwork2");
+		writeFileSync(join(mainRepo2, "README.md"), "hello\n");
+		git(mainRepo2, "add", "--", "README.md");
+		git(mainRepo2, "commit", "-q", "-m", "init");
+		git(mainRepo2, "worktree", "add", "-q", wtDir2);
+		expect(resolveRemoteRepo(wtDir2, "oci2", { repos: { [mainRepo2]: "/remote/sepwork2" } })).toBeUndefined();
+
+		// A bare git dir has no core.worktree: a linked worktree pointing at it maps to nothing, not to the git dir.
+		const bareGit = join(root, "bare.git");
+		const bareWtGitDir = join(bareGit, "worktrees", "wt1");
+		const bareWt = join(root, "bare-wt");
+		mkdirSync(bareWtGitDir, { recursive: true });
+		mkdirSync(bareWt, { recursive: true });
+		writeFileSync(join(bareGit, "config"), "[core]\n\tbare = true\n");
+		writeFileSync(join(bareWtGitDir, "commondir"), "../..\n");
+		writeFileSync(join(bareWt, ".git"), `gitdir: ${bareWtGitDir}\n`);
+		expect(resolveRemoteRepo(bareWt, "oci2", entry)).toBeUndefined();
+		expect(resolveWorktreeMainRepo(bareWt)).toBeUndefined();
 	});
 
 	test("does not falsely match a submodule or a non-worktree look-alike directory", () => {
