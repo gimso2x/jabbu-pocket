@@ -237,6 +237,17 @@ describe("doctor: home", () => {
 		await runDoctor(missing, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
 		expect(out).toContain(`fail home: ${missing} missing (no home yet: run the \`init\` command first)`);
 	});
+
+	test("a missing home stays silent on backup bundle and says the home is missing on logs (r55 newuser F3)", async () => {
+		const out: string[] = [];
+		const missing = join(home.dir, "no-such-home");
+		await runDoctor(missing, (line) => out.push(line), undefined, OFFLINE_DOCTOR);
+		expect(out.some((line) => line.includes("backup bundle"))).toBe(false);
+		expect(out).toContain(
+			`fail logs: ${join(missing, "logs")} missing (home ${missing} does not exist: run the \`init\` command first)`,
+		);
+		expect(out.some((line) => line.includes("not writable"))).toBe(false);
+	});
 });
 
 describe("doctor: logs", () => {
@@ -333,6 +344,21 @@ describe("doctor: discord", () => {
 		expect(lines[1]?.startsWith("fail discord users/@me: ")).toBe(true);
 		expect(lines[1]).toContain("401");
 		expect(lines[2]?.startsWith("fail discord gateway/bot: ")).toBe(true);
+	});
+
+	test("a refused token (401) names the token file to fix (r55 newuser F4)", async () => {
+		const config = home.config;
+		await checkDiscord(
+			config,
+			report,
+			fakeFetch({
+				"/users/@me": () => Response.json({ message: "401: Unauthorized", code: 0 }, { status: 401 }),
+				"/gateway/bot": () => Response.json({ message: "401: Unauthorized", code: 0 }, { status: 401 }),
+			}),
+		);
+		expect(lines[1]).toContain("token rejected");
+		expect(lines[1]).toContain(config.channels.discord?.botTokenFile ?? "");
+		expect(lines[2]).toContain("token rejected");
 	});
 
 	test("a token file that is not 0600 fails and no request is made", async () => {
