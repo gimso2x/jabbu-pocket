@@ -173,6 +173,13 @@ export class WatchSet {
 			this.#entries.set(row.id, entry);
 		}
 		entry.protected = this.#o.watch.protectedPaths(); // per tick, never per fs event: each call resolves real paths
+		if (entry.handle !== undefined) {
+			const guardError = this.#rootGuardError(entry);
+			if (guardError !== undefined) {
+				this.#fail(row.id, entry, guardError);
+				return;
+			}
+		}
 		if (entry.handle !== undefined && !this.#intact(entry))
 			this.#fail(row.id, entry, "watch root is gone or was replaced");
 		if (entry.handle === undefined && !entry.starting && this.#o.monoNow() >= entry.retryAt) this.#start(row.id, entry);
@@ -185,6 +192,22 @@ export class WatchSet {
 			return info.dev === entry.dev && info.ino === entry.ino;
 		} catch {
 			return false;
+		}
+	}
+
+	/** The live guard for a root: rebuilt per call so a config reload is seen. */
+	#guard(): WatchGuard {
+		const { watch, homeDir, workspaceDir } = this.#o;
+		return { userHome: watch.userHome, botHome: homeDir, workspaceDir, protectedPaths: watch.protectedPaths };
+	}
+
+	/** Re-checks a running root against the live guard: a root the guard now refuses stops the watch loudly. */
+	#rootGuardError(entry: Entry): string | undefined {
+		try {
+			const root = resolveWatchRoot(entry.trigger.root, this.#guard());
+			return root === entry.root ? undefined : "watch root is gone or was replaced";
+		} catch (error) {
+			return `watch root is no longer allowed: ${errorText(error)}`;
 		}
 	}
 
@@ -209,7 +232,7 @@ export class WatchSet {
 	}
 
 	#start(id: string, entry: Entry): void {
-		const { watch, homeDir, workspaceDir, store } = this.#o;
+		const { watch, store } = this.#o;
 		const active = [...this.#entries.values()].filter((e) => e.handle !== undefined || e.starting).length;
 		if (active >= WATCH_MAX_ACTIVE) {
 			this.#fail(id, entry, `too many active watches (max ${WATCH_MAX_ACTIVE})`);
@@ -223,13 +246,8 @@ export class WatchSet {
 			(async () => {
 				let handle: WatchHandle | undefined;
 				try {
-					const guard: WatchGuard = {
-						userHome: watch.userHome,
-						botHome: homeDir,
-						workspaceDir,
-						protectedPaths: watch.protectedPaths,
-					};
-					const root = resolveWatchRoot(entry.trigger.root, guard);
+					const root = resolveWatchRoot(entry.trigger.root, this.#guard());
+					const before = statSync(root); // identity at validation time, before the slow count
 					if ((await countDirs(root, watch.protectedPaths(), WATCH_MAX_DIRS)) > WATCH_MAX_DIRS)
 						throw new Error(`watch root has more than ${WATCH_MAX_DIRS} directories`);
 					if (!current()) return;
@@ -240,8 +258,14 @@ export class WatchSet {
 						if (current()) this.#fail(id, entry, `watch error: ${errorText(error)}`);
 					};
 					handle = (watch.starter ?? fsWatchStarter)(root, onChange, onError);
-					const info = await stat(root);
+					// The root may have been swapped while starting: re-validate before accepting the handle.
+					const rootNow = resolveWatchRoot(entry.trigger.root, this.#guard());
+					const info = await stat(rootNow);
 					if (!current()) return handle.close(); // closed, edited or failed while starting: discard the result
+					if (rootNow !== root || info.dev !== before.dev || info.ino !== before.ino) {
+						handle.close();
+						throw new Error("watch root changed while starting");
+					}
 					Object.assign(entry, { handle, root, dev: info.dev, ino: info.ino, lastError: undefined });
 					store.monitors.clearCheckError(id);
 				} catch (error) {

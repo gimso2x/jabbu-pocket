@@ -339,6 +339,38 @@ describe("fswatch monitor: lifecycle", () => {
 		expect([watches.length, row(monitor.id)?.checkErrorStreak]).toEqual([3, 0]);
 	});
 
+	test("a root replaced while the watch starts is refused: the handle is closed and an error is recorded", async () => {
+		const monitor = addWatch();
+		onOpen = () => {
+			renameSync(proj, `${proj}.old`);
+			mkdirSync(proj);
+		};
+		await run();
+		onOpen = undefined;
+		expect([watches.length, watches[0]?.closed, row(monitor.id)?.checkErrorStreak]).toEqual([1, true, 1]);
+		expect(row(monitor.id)?.lastCheckError).toContain("watch root changed while starting");
+	});
+
+	test("a root swapped outside home while the watch starts is refused", async () => {
+		const monitor = addWatch();
+		onOpen = () => {
+			renameSync(proj, `${proj}.old`);
+			symlinkSync("/etc", proj, "dir");
+		};
+		await run();
+		onOpen = undefined;
+		expect([watches.length, watches[0]?.closed, row(monitor.id)?.checkErrorStreak]).toEqual([1, true, 1]);
+		expect(row(monitor.id)?.lastCheckError).toContain("must be inside your home directory");
+	});
+
+	test("a root protected while the watch runs stops the watch with an error, not silently", async () => {
+		const monitor = await start();
+		protectedPaths = [...protectedPaths, proj];
+		await run();
+		expect([watches[0]?.closed, row(monitor.id)?.checkErrorStreak]).toEqual([true, 1]);
+		expect(row(monitor.id)?.lastCheckError).toContain("no longer allowed");
+	});
+
 	test("only 8 watches are active; the row that finds no slot records an error until one is freed", async () => {
 		const monitors = Array.from({ length: WATCH_MAX_ACTIVE + 1 }, (_, i) => addWatch({ name: `w${i}` }));
 		await run();
