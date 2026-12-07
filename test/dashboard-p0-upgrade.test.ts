@@ -818,3 +818,59 @@ describe("P0 dashboard main-view rendering and SSR/client parity", () => {
 		expect(html).toContain("active-ctx is-danger");
 	});
 });
+
+describe("host session per-bot breakdown", () => {
+	const hostMetrics: Section<HostMetricsInfo> = {
+		ok: true,
+		cpuCores: 4,
+		load1: 2.1,
+		load5: 1.5,
+		load15: 1.2,
+		cpuPct: 53,
+		memTotalMb: 24576,
+		memAvailMb: 14336,
+		memUsedPct: 42,
+		memAvailPct: 58,
+		swapTotalMb: 8192,
+		swapUsedMb: 2048,
+		pressure: "normal",
+		browsers: { total: 12, rssMb: 1536, chrome: 4, headless: 8, playwright: 0, agentBrowser: 0 },
+	};
+
+	test("the chip and rail show per-bot counts and the peer card shows session counts", () => {
+		const daemon = {
+			...baseSnap().daemon,
+			hostSessions: {
+				count: 3,
+				ceiling: 8,
+				byInstall: [
+					{ name: "송박", count: 2 },
+					{ name: "뚱기", count: 1 },
+				],
+			},
+		};
+		const snap = baseSnap({
+			daemon,
+			hostMetrics,
+			peerHealth: {
+				ok: true,
+				items: [
+					{ name: "뚱기", running: true, openAlerts: 0, sessions: 1 },
+					{ name: "서팍", running: false, openAlerts: 0 },
+				],
+			},
+		});
+		const inbox = renderDashboardMain(snap, undefined, NOW, { view: "inbox" });
+		expect(inbox).toContain("세션 3/8 (송박 2 · 뚱기 1)"); // top chip
+		expect(inbox).toContain("호스트 세션 3/8 (송박 2 · 뚱기 1)"); // right rail resource card
+		expect(inbox).toContain("세션 1개"); // peer rail card meta
+	});
+
+	test("without the breakdown the chip and rail keep the plain count and no peer session meta appears", () => {
+		const inbox = renderDashboardMain(baseSnap({ hostMetrics }), undefined, NOW, { view: "inbox" });
+		expect(inbox).toContain("세션 7/8</span>");
+		expect(inbox).toContain("호스트 세션 7/8</p>");
+		expect(inbox).not.toContain("(송박");
+		expect(inbox).not.toContain("세션 1개");
+	});
+});
