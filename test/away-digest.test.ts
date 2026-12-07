@@ -66,6 +66,11 @@ describe("away config", () => {
 			expect(() => awayOf("c.json", { awayChannelIds: bad })).toThrow(ConfigError);
 		expect(() => awayOf("c.json", { awayAfter: "5m" })).toThrow(ConfigError);
 	});
+	test("awayChannelIds drops duplicates, keeping the first occurrence order", () => {
+		const a = "300000000000000001";
+		const b = "300000000000000002";
+		expect(awayOf("c.json", { awayChannelIds: [a, b, a, b, a] })).toEqual({ awayChannelIds: [a, b] });
+	});
 });
 
 describe("collectAwayRooms", () => {
