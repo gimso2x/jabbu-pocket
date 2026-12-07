@@ -383,4 +383,21 @@ describe("indexEnvSecrets: *_URL credential parts (r24 safety F4)", () => {
 		clearSecretIndex();
 		expect(indexEnvSecrets({ PATIENT: value("PATIENT"), COMPAT: value("COMPAT"), SPAT: value("SPAT") })).toBe(0);
 	});
+	test("*_URI, *_DSN and *_WEBHOOK env values are read as URLs: password and webhook path token are indexed, hosts are not", () => {
+		// Assembled at runtime so secret scanners do not flag the fixture.
+		const secret = (tag: string): string => `${tag}-sentinel-${["Zx9Qw3Er", "7Ty1Ui5Op"].join("")}`;
+		for (const [name, tag] of [
+			["DATABASE_URI", "uri"],
+			["REDIS_DSN", "dsn"],
+		] as const) {
+			clearSecretIndex();
+			indexEnvSecrets({ [name]: `postgres://dbuser:${secret(tag)}@db.example.com:5432/app` });
+			expect(redact(`pw ${secret(tag)}`)).toBe(`pw ${REDACTED}`);
+			expect(redact("host db.example.com")).toBe("host db.example.com");
+		}
+		clearSecretIndex();
+		indexEnvSecrets({ SLACK_WEBHOOK: `https://hooks.example.com/services/${secret("hook")}` });
+		expect(redact(`hook ${secret("hook")}`)).toBe(`hook ${REDACTED}`);
+		expect(redact("host hooks.example.com")).toBe("host hooks.example.com");
+	});
 });
