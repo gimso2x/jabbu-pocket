@@ -1,7 +1,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { HOST_HOME_MARK } from "../src/ops/orphan-reaper";
 
 // The trial's failure details cut a stderr tail and an answer head in UTF-16 code units: a cut
 // inside an emoji pair must drop the orphaned half, never print it.
@@ -15,10 +16,15 @@ const STDERR_SPLIT = "A".repeat(1998) + "😀" + "B".repeat(1999);
 const STDERR_ALIGNED = "A".repeat(1999) + "😀" + "B".repeat(1998);
 const ANSWER_SPLIT = "x".repeat(499) + "😀" + "y".repeat(50);
 
+/** The options the last constructed fake driver got: the trial's RPC child env, including its home mark. */
+let lastOpts: { env?: Record<string, string>; baseEnv?: Record<string, string | undefined> } | undefined;
+
 class FakeRpcOmpDriver {
 	private exitCb: ((info: { code: number; stderr: string }) => void) | undefined;
 	private finalCb: ((f: unknown) => void) | undefined;
-	constructor(_opts: unknown) {}
+	constructor(opts: { env?: Record<string, string>; baseEnv?: Record<string, string | undefined> }) {
+		lastOpts = opts;
+	}
 	onFinal(cb: (f: unknown) => void): void {
 		this.finalCb = cb;
 	}
@@ -134,5 +140,13 @@ describe("omp trial failure details vs surrogate pairs", () => {
 		expect(out).toContain("omp trial failed: rpc");
 		expect(out).toContain("😀");
 		expect(hasUnpaired(out)).toBe(false);
+	});
+
+	test("the trial RPC child carries the home mark, so a killed trial leaves no unseen orphan (r59 F1)", async () => {
+		setup();
+		mode = "answer";
+		lastOpts = undefined as typeof lastOpts; // reset without narrowing the variable to `undefined`
+		await runTrial();
+		expect(lastOpts?.env?.[HOST_HOME_MARK]).toBe(realpathSync(home));
 	});
 });

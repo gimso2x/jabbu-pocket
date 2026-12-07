@@ -24,7 +24,11 @@ export function checkOrphanOmp(
 	const pids = roots.map((root) => root.pid).join(",");
 	warn(
 		"orphan omp",
-		`${roots.length} omp rpc process(es) of this home are not the running daemon's (pids ${pids}); left behind by a daemon that died — the daemon's next start stops them`,
+		`${roots.length} omp rpc process(es) of this home are not the running daemon's (pids ${pids}); left behind by a daemon that died — ${
+			daemonPid >= 0
+				? "the running daemon's next sweep (within a minute) stops them"
+				: "the daemon's next start stops them"
+		}`,
 	);
 }
 
