@@ -141,6 +141,7 @@ describe("dispatchPool config & live reload", () => {
 				simpleOffload: true,
 				qaOffload: true,
 				qaFallbackLocal: false,
+				localLabel: "oci",
 			},
 			dispatchHosts: {
 				node2: {
@@ -162,6 +163,7 @@ describe("dispatchPool config & live reload", () => {
 			simpleOffload: true,
 			qaOffload: true,
 			qaFallbackLocal: false,
+			localLabel: "oci",
 		});
 		expect(loaded.dispatchHosts?.node2?.repos).toEqual({
 			"/home/worker/work/jabbu-pocket": "/home/worker/work/jabbu-pocket",
@@ -185,6 +187,9 @@ describe("dispatchPool config & live reload", () => {
 			[{ dispatchPool: { probeTimeoutMs: 100 } }, "dispatchPool.probeTimeoutMs"],
 			[{ dispatchPool: { probeTtlMs: -1 } }, "dispatchPool.probeTtlMs"],
 			[{ dispatchPool: { localPenalty: 999 } }, "dispatchPool.localPenalty"],
+			[{ dispatchPool: { localLabel: "" } }, "dispatchPool.localLabel"],
+			[{ dispatchPool: { localLabel: "local" } }, "dispatchPool.localLabel"],
+			[{ dispatchPool: { localLabel: 5 } }, "dispatchPool.localLabel"],
 			[{ dispatchHosts: { local: { ssh: "local", runtime: "ssh-omp" } } }, "dispatchHosts.local"],
 			[{ dispatchHosts: { auto: { ssh: "auto", runtime: "ssh-omp" } } }, "dispatchHosts.auto"],
 			[
@@ -206,6 +211,61 @@ describe("remote-capacity probe & TTL cache", () => {
 		expect(normal.activeWorkers).toBe(2);
 		expect(normal.cpus).toBe(4);
 		expect(normal.freeMemBytes).toBeCloseTo(18 * GIB, -4);
+		// Legacy single-number LOAD: only the 15-minute value, no swap/pressure/browser/session detail.
+		expect(normal.load15).toBeCloseTo(0.4, 5);
+		expect(normal.load1).toBeNull();
+		expect(normal.load5).toBeNull();
+		expect(normal.swapTotalMb).toBeNull();
+		expect(normal.swapUsedMb).toBeNull();
+		expect(normal.ompSessions).toBeNull();
+		expect(normal.pressure).toBeUndefined();
+		expect(normal.browsers).toBeUndefined();
+
+		const detailed = parseRemoteProbeOutput(
+			"node2",
+			"node2",
+			[
+				"MEM MemTotal: 24548116",
+				"MEM MemAvailable: 14448720",
+				"MEM SwapTotal: 8388604",
+				"MEM SwapFree: 5903428",
+				"LAVG 1.60 0.90 0.40",
+				"PRESS some avg10=0.00 avg60=0.01",
+				"PRESS full avg10=0.00 avg60=0.00",
+				"CPUS 8",
+				"DISK 42949672960 107374182400",
+				"WORKERS 2",
+				"B 204800 chrome /opt/chrome --type=gpu-process",
+				"BEND",
+				"SESSIONS 2",
+			].join("\n"),
+			NOW,
+		);
+		expect(detailed.reachable).toBe(true);
+		expect(detailed.load1).toBeCloseTo(1.6, 5);
+		expect(detailed.load5).toBeCloseTo(0.9, 5);
+		expect(detailed.load15).toBeCloseTo(0.4, 5);
+		expect(detailed.swapTotalMb).toBe(8192);
+		expect(detailed.swapUsedMb).toBe(2427);
+		expect(detailed.pressure).toBe("normal");
+		expect(detailed.browsers).toEqual({
+			total: 1,
+			rssMb: 200,
+			chrome: 1,
+			headless: 0,
+			playwright: 0,
+			agentBrowser: 0,
+		});
+		expect(detailed.ompSessions).toBe(2);
+		// LAVG overrides the legacy line within one probe; an all-invalid LAVG keeps the legacy value.
+		const lavgConflict = parseRemoteProbeOutput(
+			"node2",
+			"node2",
+			["MEM MemTotal: 1024000", "MEM MemAvailable: 512000", "LOAD 7.00", "LAVG bad worse worse", "CPUS 2"].join("\n"),
+			NOW,
+		);
+		expect(lavgConflict.load15).toBeCloseTo(7.0, 5);
+		expect(lavgConflict.load1).toBeNull();
 
 		const fallback = parseRemoteProbeOutput(
 			"node2",
@@ -876,13 +936,16 @@ describe("dashboard dispatchPool snapshot and card rendering", () => {
 
 		const inboxHtml = renderDashboardMain(multiSnap, undefined, NOW, { view: "inbox" });
 		expect(inboxHtml).toContain('class="dash-rail"');
-		expect(inboxHtml).toContain("로컬 시스템 · 30초 주기");
+		// Multi-node rail: one equal card per host instead of the single-host system card.
+		expect(inboxHtml).toContain('aria-label="local"');
+		expect(inboxHtml).toContain("node2 · 4코어");
+		expect(inboxHtml).toContain("가용 20.0 GB / 24.0 GB");
+		expect(inboxHtml).toContain("브라우저 데이터 없음");
+		expect(inboxHtml).toContain("node3 · 연결 불가");
+		expect(inboxHtml).toContain("워커 2/3");
+		expect(inboxHtml).not.toContain("30초 주기");
 		expect(inboxHtml).toContain('aria-label="워커 풀"');
 		expect(inboxHtml).toContain("워커 풀 · 자동 · 20초 주기");
-		expect(inboxHtml).toContain("node2");
-		expect(inboxHtml).toContain("워커 2/3");
-		expect(inboxHtml).toContain("node3");
-		expect(inboxHtml).toContain("연결 불가");
 
 		const singleInbox = renderDashboardMain({ ...multiSnap, dispatchPool: undefined }, undefined, NOW, {
 			view: "inbox",

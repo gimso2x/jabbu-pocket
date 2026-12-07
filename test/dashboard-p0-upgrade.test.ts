@@ -9,20 +9,20 @@ import {
 	clearHostMetricsCache,
 	HOST_METRICS_TTL_MS,
 	type HostMetricsInfo,
-	parseBrowserPs,
 	parseMeminfo,
-	parseMemoryPressure,
 	readHostMetrics,
 } from "../src/dashboard/host-metrics";
 import { SCRIPT } from "../src/dashboard/html";
 import { contextBar, renderLimitsPop } from "../src/dashboard/load-view";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { fmtContextRatio, renderActiveCards, renderQuotaGrid, renderQuotaSysCard } from "../src/dashboard/p0-renderers";
+import type { PoolNodeInfo } from "../src/dashboard/pool-nodes";
 import type { Section } from "../src/dashboard/section";
 import type { DashboardSnapshot } from "../src/dashboard/snapshot";
 import type { ThreadInfo } from "../src/dashboard/turn-board";
 import type { UsageLimitsInfo } from "../src/dashboard/usage-limits";
 import { applyAgyBlockedOverlay, readAgyBlockedOverlay } from "../src/dashboard/usage-limits-agy";
+import { parseBrowserPs, parseMemoryPressure } from "../src/ops/host-signals";
 import { openStore } from "../src/store/db";
 
 const NOW = Date.parse("2026-11-27T14:00:00+09:00");
@@ -882,5 +882,186 @@ describe("host session per-bot breakdown", () => {
 		expect(inbox).toContain("호스트 세션 7/8</p>");
 		expect(inbox).not.toContain("(송박");
 		expect(inbox).not.toContain("세션 1개");
+	});
+});
+
+describe("live rail multi-host equal cards", () => {
+	const hostMetrics: Section<HostMetricsInfo> = {
+		ok: true,
+		cpuCores: 4,
+		load1: 2.1,
+		load5: 1.5,
+		load15: 1.2,
+		cpuPct: 53,
+		memTotalMb: 24576,
+		memAvailMb: 14336,
+		memUsedPct: 42,
+		memAvailPct: 58,
+		swapTotalMb: 8192,
+		swapUsedMb: 2048,
+		pressure: "normal",
+		browsers: { total: 12, rssMb: 1536, chrome: 4, headless: 8, playwright: 0, agentBrowser: 0 },
+	};
+
+	const localNode: PoolNodeInfo = {
+		host: "local",
+		label: "oci",
+		runtime: "local",
+		reachable: true,
+		enabled: true,
+		weight: -20,
+		activeWorkers: 2,
+		maxWorkers: 8,
+		freeMemGiB: 14,
+		totalMemGiB: 24,
+		memUsedPct: 42,
+		freeDiskGiB: 55,
+		load15: 1.2,
+		cpus: 4,
+		load1: 2.1,
+		load5: 1.5,
+		cpuPct: 53,
+		swapTotalMb: 8192,
+		swapUsedMb: 2048,
+		pressure: "normal",
+		browsers: { total: 12, rssMb: 1536, chrome: 4, headless: 8, playwright: 0, agentBrowser: 0 },
+		hm: {
+			cpuCores: 4,
+			load1: 2.1,
+			load5: 1.5,
+			load15: 1.2,
+			cpuPct: 53,
+			memTotalMb: 24576,
+			memAvailMb: 14336,
+			memUsedPct: 42,
+			memAvailPct: 58,
+			swapTotalMb: 8192,
+			swapUsedMb: 2048,
+			pressure: "normal",
+			browsers: { total: 12, rssMb: 1536, chrome: 4, headless: 8, playwright: 0, agentBrowser: 0 },
+		},
+		ompSessions: 3,
+	};
+
+	const remoteNode: PoolNodeInfo = {
+		host: "node2",
+		runtime: "ssh-omp",
+		reachable: true,
+		enabled: true,
+		weight: 10,
+		activeWorkers: 1,
+		maxWorkers: 3,
+		freeMemGiB: 5.2,
+		totalMemGiB: 16,
+		memUsedPct: 67,
+		freeDiskGiB: 40,
+		load15: 0.4,
+		cpus: 8,
+		load1: 1.6,
+		load5: 0.9,
+		cpuPct: 20,
+		swapTotalMb: 2048,
+		swapUsedMb: 512,
+		pressure: "some",
+		browsers: { total: 3, rssMb: 512, chrome: 1, headless: 2, playwright: 0, agentBrowser: 0 },
+		hm: {
+			cpuCores: 8,
+			load1: 1.6,
+			load5: 0.9,
+			load15: 0.4,
+			cpuPct: 20,
+			memTotalMb: 16384,
+			memAvailMb: 5325,
+			memUsedPct: 67,
+			memAvailPct: 33,
+			swapTotalMb: 2048,
+			swapUsedMb: 512,
+			pressure: "some",
+			browsers: { total: 3, rssMb: 512, chrome: 1, headless: 2, playwright: 0, agentBrowser: 0 },
+		},
+		ompSessions: 1,
+	};
+
+	const offlineNode: PoolNodeInfo = {
+		host: "node3",
+		runtime: "ssh-omp",
+		reachable: false,
+		enabled: true,
+		weight: 0,
+		activeWorkers: 0,
+		maxWorkers: 3,
+		freeMemGiB: null,
+		totalMemGiB: null,
+		memUsedPct: null,
+		freeDiskGiB: null,
+		load15: null,
+		cpus: null,
+		load1: null,
+		load5: null,
+		cpuPct: null,
+		swapTotalMb: null,
+		swapUsedMb: null,
+		ompSessions: null,
+		error: "Connection refused",
+	};
+
+	test("with a pool and a remote node the rail renders one equal card per host", () => {
+		const snap = baseSnap({
+			hostMetrics,
+			dispatchPool: { ok: true, defaultAuto: true, nodes: [localNode, remoteNode, offlineNode] },
+		});
+		const inbox = renderDashboardMain(snap, undefined, NOW, { view: "inbox" });
+		// Local card: localLabel header, host-metrics body, node summary line.
+		expect(inbox).toContain("oci · 4코어");
+		expect(inbox).toContain("부하 5분 1.50 · 15분 1.20");
+		expect(inbox).toContain("세션 3 · 워커 2/8 · 디스크 55G");
+		// Remote card: same shape from the probe-mapped node, with pressure and browser bars.
+		expect(inbox).toContain("node2 · 8코어");
+		expect(inbox).toContain("1.60 / 8코어 · 20%");
+		expect(inbox).toContain("pressure some");
+		expect(inbox).toContain("Chrome 1 · headless 2 · Playwright 0 · agent-browser 0");
+		expect(inbox).toContain("세션 1 · 워커 1/3 · 디스크 40G");
+		// Unreachable remote renders an error card, not a collapsed one-line summary.
+		expect(inbox).toContain("node3 · 연결 불가");
+		expect(inbox).toContain("Connection refused");
+		// The single-host rail (호스트 세션 line) is replaced by the per-host cards.
+		expect(inbox).not.toContain("호스트 세션 7/8");
+		expect(inbox).not.toContain("로컬 시스템 · 30초 주기");
+	});
+
+	test("a local-only pool and a failed pool section keep the single-host rail", () => {
+		const localOnly = renderDashboardMain(
+			baseSnap({ hostMetrics, dispatchPool: { ok: true, defaultAuto: false, nodes: [localNode] } }),
+			undefined,
+			NOW,
+			{ view: "inbox" },
+		);
+		expect(localOnly).toContain("로컬 시스템 · 30초 주기");
+		expect(localOnly).toContain("호스트 세션 7/8</p>");
+		expect(localOnly).not.toContain("· 연결 불가");
+
+		const failedPool = renderDashboardMain(
+			baseSnap({ hostMetrics, dispatchPool: { ok: false, error: "pool boom" } }),
+			undefined,
+			NOW,
+			{ view: "inbox" },
+		);
+		expect(failedPool).toContain("로컬 시스템 · 30초 주기");
+		expect(failedPool).toContain("pool boom");
+		expect(failedPool).not.toContain("· 4코어");
+	});
+
+	test("multi-host rail renders identically on server and client", () => {
+		const snap = baseSnap({
+			hostMetrics,
+			dispatchPool: { ok: true, defaultAuto: true, nodes: [localNode, remoteNode, offlineNode] },
+		});
+		const client = new Function("document", "setInterval", `${SCRIPT}\nreturn renderDashboardMain;`)(
+			{ getElementById: () => ({}) },
+			() => 0,
+		) as typeof renderDashboardMain;
+		expect(client(snap, undefined, NOW, { view: "inbox" })).toBe(
+			renderDashboardMain(snap, undefined, NOW, { view: "inbox" }),
+		);
 	});
 });

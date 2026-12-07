@@ -1,7 +1,8 @@
 import { isChannelMainOrigin } from "./channel-meta";
 import type { HostMetricsInfo } from "./host-metrics";
+import { renderHostMetricsBody } from "./host-metrics-view";
 import { resetIn, usageLevel } from "./load-view";
-import type { DispatchPoolInfo } from "./pool-nodes";
+import type { DispatchPoolInfo, PoolNodeInfo } from "./pool-nodes";
 import type { Section } from "./section";
 import type { DashboardSnapshot } from "./snapshot";
 import { esc } from "./text";
@@ -25,26 +26,6 @@ export function fmtContextRatio(context: { percent: number; tokens: number; toke
 	if (context.tokensOnly === true || context.percent <= 0) return fmt(context.tokens);
 	const win = Math.round(context.tokens / (context.percent / 100));
 	return `${fmt(context.tokens)} / ${fmt(win)}`;
-}
-
-/** Renders CPU load, memory/swap/pressure, and browser process breakdown bars. */
-export function renderHostMetricsBody(m: HostMetricsInfo): string {
-	const cpuTone = m.cpuPct >= 100 ? " is-danger" : m.cpuPct >= 80 ? " is-warn" : "";
-	const memTone =
-		m.memUsedPct >= 90 || m.pressure === "full"
-			? " is-danger"
-			: m.memUsedPct >= 75 || m.pressure === "some"
-				? " is-warn"
-				: "";
-	const brTone = m.browsers.rssMb >= 4096 || m.browsers.total >= 30 ? " is-warn" : "";
-	const gb = (mb: number): string => `${(mb / 1024).toFixed(1)} GB`;
-	const rssTxt = m.browsers.rssMb >= 1024 ? gb(m.browsers.rssMb) : `${Math.round(m.browsers.rssMb)} MB`;
-	const swapTxt = m.swapTotalMb > 0 ? `스왑 ${gb(m.swapUsedMb)} / ${gb(m.swapTotalMb)}` : "스왑 없음";
-	const presTxt = m.pressure === undefined ? "" : `pressure ${esc(m.pressure)} · `;
-	const cpuBar = `<div class="res-item${cpuTone}"><div class="res-top"><span>CPU</span><b>${m.load1.toFixed(2)} / ${m.cpuCores}코어 · ${m.cpuPct}%</b></div><span class="meter" role="img" aria-label="CPU ${m.cpuPct}%"><i style="width:${Math.min(100, m.cpuPct)}%"></i></span><p class="res-sub">부하 5분 ${m.load5.toFixed(2)} · 15분 ${m.load15.toFixed(2)}</p></div>`;
-	const memBar = `<div class="res-item${memTone}"><div class="res-top"><span>메모리</span><b>${m.memAvailPct}% 여유 (${m.memUsedPct}% 사용)</b></div><span class="meter" role="img" aria-label="메모리 사용 ${m.memUsedPct}%"><i style="width:${Math.min(100, m.memUsedPct)}%"></i></span><p class="res-sub">${presTxt}가용 ${gb(m.memAvailMb)} / ${gb(m.memTotalMb)} · ${swapTxt}</p></div>`;
-	const brBar = `<div class="res-item${brTone}"><div class="res-top"><span>브라우저</span><b>${m.browsers.total}개 · ${rssTxt}</b></div><p class="res-sub">Chrome ${m.browsers.chrome} · headless ${m.browsers.headless} · Playwright ${m.browsers.playwright} · agent-browser ${m.browsers.agentBrowser}</p></div>`;
-	return `<div class="res-list">${cpuBar}${memBar}${brBar}</div>`;
 }
 
 /** `호스트 리소스` card for the `시스템` view (`data-card="resources"`). */
@@ -163,12 +144,33 @@ export function renderLiveRail(s: DashboardSnapshot, ago: (since: number) => str
 					"자세히",
 					pool.ok ? renderDispatchPoolBody(pool) : `<p class="note">${esc(pool.error)}</p>`,
 				);
-	const sysCard = card(
-		"시스템 리소스",
-		`${pool === undefined ? "시스템" : "로컬 시스템"} · 30초 주기`,
-		"자세히",
-		`${resBody}${sessLine}`,
-	);
+	const nodeSummary = (n: PoolNodeInfo): string =>
+		`세션 ${n.ompSessions ?? "-"} · 워커 ${n.activeWorkers}/${n.maxWorkers} · 디스크 ${n.freeDiskGiB === null ? "-" : `${n.freeDiskGiB.toFixed(0)}G`}`;
+	const hostCard = (n: PoolNodeInfo): string => {
+		if (!n.reachable)
+			return card(
+				esc(n.host),
+				`${esc(n.host)} · 연결 불가`,
+				"자세히",
+				`<p class="note">${esc(n.error ?? "offline")}</p>`,
+			);
+		const body = n.hm === undefined ? `<p class="note">리소스 데이터 없음</p>` : renderHostMetricsBody(n.hm);
+		return card(
+			esc(n.host),
+			`${esc(n.label ?? n.host)} · ${n.cpus ?? "?"}코어`,
+			"자세히",
+			`${body}<p class="res-sub">${nodeSummary(n)}</p>`,
+		);
+	};
+	const sysCard =
+		pool?.ok && pool.nodes.length > 1
+			? pool.nodes.map(hostCard).join("")
+			: card(
+					"시스템 리소스",
+					`${pool === undefined ? "시스템" : "로컬 시스템"} · 30초 주기`,
+					"자세히",
+					`${resBody}${sessLine}`,
+				);
 	return `<aside class="dash-rail" aria-label="실시간 현황"><div class="rail-head"><span class="rail-title">실시간 현황</span><span class="rail-live"><i class="sys-dot ${up ? "is-success" : "is-danger"}" aria-hidden="true"></i>LIVE · ${esc(ageTxt)}</span></div>${sysCard}${poolHtml}${peersHtml}</aside>`;
 }
 
