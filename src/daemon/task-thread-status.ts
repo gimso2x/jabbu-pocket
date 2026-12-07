@@ -1,6 +1,7 @@
 import type { ChannelRegistry } from "../channel/registry";
+import type { AdapterClock } from "../channel/types";
 import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
-import { DiscordCallError } from "../discord/transport";
+import { DiscordCallError, DiscordRateLimitedError } from "../discord/transport";
 import type { Logger } from "../log";
 import type { TaskLedger } from "../tasks/ledger";
 
@@ -17,10 +18,13 @@ export function taskThreadStatusSync(deps: {
 	tasks: TaskLedger;
 	channels: ChannelRegistry;
 	log: Logger;
+	clock: AdapterClock;
 	/** Open armed follow-ups of a thread: the last [TASK] closing leaves `[waiting]` while any is, not `[done]`. */
 	followups: { openCount(threadRef: string): number };
 }): () => Promise<void> {
 	const set = new Map<string, ThreadWord>();
+	/** The word a 429 refused, with when Discord's Retry-After lets it be asked again (see `chat-thread-status.ts` `#apply`). */
+	const pending = new Map<string, { word: ThreadWord; retryAt: number }>();
 
 	async function rename(threadRef: string, word: ThreadWord): Promise<void> {
 		const ref = parseThreadRef(threadRef);
@@ -32,6 +36,16 @@ export function taskThreadStatusSync(deps: {
 				word,
 			);
 		} catch (error) {
+			// A rate-limited rename waits out Discord's Retry-After: the word stays pending, asked again after it.
+			if (error instanceof DiscordRateLimitedError) {
+				pending.set(threadRef, { word, retryAt: deps.clock.now() + error.retryAfterMs });
+				deps.log.info("task_thread_status_rate_limited", {
+					thread: threadRef,
+					word,
+					retryAfterMs: error.retryAfterMs,
+				});
+				return;
+			}
 			// Discord's refusal with an error code (archived, unknown or unreadable thread) would answer the same every
 			// minute: the word counts as set. A failure without one (timeout, 5xx) is tried again on the next sweep.
 			if (!(error instanceof DiscordCallError && error.code !== undefined)) {
@@ -40,11 +54,13 @@ export function taskThreadStatusSync(deps: {
 			}
 			deps.log.info("task_thread_status_refused", { thread: threadRef, word, code: error.code });
 		}
+		pending.delete(threadRef);
 		if (word === "done") set.delete(threadRef);
 		else set.set(threadRef, word);
 	}
 
 	return async () => {
+		const now = deps.clock.now();
 		const words = new Map<string, ThreadWord>();
 		for (const row of [...deps.tasks.listActive(), ...deps.tasks.listInReview()]) {
 			if (words.get(row.threadRef) === "working") continue;
@@ -52,6 +68,19 @@ export function taskThreadStatusSync(deps: {
 		}
 		for (const threadRef of set.keys())
 			if (!words.has(threadRef)) words.set(threadRef, deps.followups.openCount(threadRef) > 0 ? "waiting" : "done");
-		for (const [threadRef, word] of words) if (set.get(threadRef) !== word) await rename(threadRef, word);
+		for (const [threadRef, word] of words) {
+			// A 429 skips the thread until its Retry-After ends, whatever the desired word does meanwhile:
+			// dropping the entry when the word flips back to the set one would let the next flip retry early.
+			const queued = pending.get(threadRef);
+			if (queued !== undefined) {
+				if (now < queued.retryAt) {
+					queued.word = word; // cooling: keep the newest word, ask it once the Retry-After ends
+					continue;
+				}
+				pending.delete(threadRef);
+			}
+			if (set.get(threadRef) === word) continue;
+			await rename(threadRef, word);
+		}
 	};
 }

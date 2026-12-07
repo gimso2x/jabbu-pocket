@@ -109,31 +109,39 @@ export async function syncLane(
 			} else log.warn("lane_thread_status_failed", { lane: name, error: String(error) });
 		}
 	}
-	try {
-		// A borrowed thread's first message is the owner's, a forum post's the start text: no root to draw, only the status.
-		if (lane.meta.borrowedThread !== true && lane.meta.forumPost !== true && lane.meta.renderedRoot !== rootText) {
-			await port.edit({ platform: port.platform, conversationId: channel, messageId: rootTs }, { text: rootText });
-			patch.renderedRoot = rootText;
-		}
-		if (lane.meta.statusTs !== undefined && statusDue) {
-			// The status is inside the lane thread: on Discord the thread id tells the port where, even after a
-			// restart emptied its message cache.
-			await port.edit(
-				{ platform: port.platform, conversationId: channel, messageId: lane.meta.statusTs, threadId: rootTs },
-				{ text: statusText, buttons: statusButtons },
-			);
-			patch.renderedStatus = statusText;
-			patch.lastProgressAt = now;
-		}
-	} catch (error) {
-		// An archived thread refuses message edits too: once closed, record the final status so ticks stop retrying.
-		if (isArchived(error)) {
-			if (closed && lane.meta.statusTs !== undefined && statusDue) {
+	// A rate-limited root/status edit waits out Discord's Retry-After (`meta.renderRetryAt`): the tick retries after it.
+	// The draw never happened, so `renderedRoot`/`renderedStatus` stay as they are.
+	const renderCooling = lane.meta.renderRetryAt !== undefined && lane.meta.renderRetryAt > now;
+	if (!renderCooling) {
+		try {
+			// A borrowed thread's first message is the owner's, a forum post's the start text: no root to draw, only the status.
+			if (lane.meta.borrowedThread !== true && lane.meta.forumPost !== true && lane.meta.renderedRoot !== rootText) {
+				await port.edit({ platform: port.platform, conversationId: channel, messageId: rootTs }, { text: rootText });
+				patch.renderedRoot = rootText;
+			}
+			if (lane.meta.statusTs !== undefined && statusDue) {
+				// The status is inside the lane thread: on Discord the thread id tells the port where, even after a
+				// restart emptied its message cache.
+				await port.edit(
+					{ platform: port.platform, conversationId: channel, messageId: lane.meta.statusTs, threadId: rootTs },
+					{ text: statusText, buttons: statusButtons },
+				);
 				patch.renderedStatus = statusText;
 				patch.lastProgressAt = now;
 			}
-			log.info("lane_render_archived", { lane: name, status: lane.status });
-		} else log.warn("lane_render_failed", { lane: name, error: String(error) });
+		} catch (error) {
+			// An archived thread refuses message edits too: once closed, record the final status so ticks stop retrying.
+			if (isArchived(error)) {
+				if (closed && lane.meta.statusTs !== undefined && statusDue) {
+					patch.renderedStatus = statusText;
+					patch.lastProgressAt = now;
+				}
+				log.info("lane_render_archived", { lane: name, status: lane.status });
+			} else if (error instanceof DiscordRateLimitedError) {
+				patch.renderRetryAt = now + error.retryAfterMs;
+				log.info("lane_render_rate_limited", { lane: name, retryAfterMs: error.retryAfterMs });
+			} else log.warn("lane_render_failed", { lane: name, error: String(error) });
+		}
 	}
 	if (patch.renderedRoot !== undefined) log.info("lane_rendered", { lane: name, root: patch.renderedRoot });
 	if (Object.keys(patch).length === 0) return lane;
