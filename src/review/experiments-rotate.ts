@@ -31,7 +31,7 @@ export interface ExperimentEntry {
 }
 
 const ENTRY_RE = /^## E-((\d{4})(\d{2})(\d{2})-\d+)/;
-const VERDICT_RE = /^(효과|미달|반증|보류|대기)/;
+const VERDICT_RE = /^(효과|미달|반증|보류|대기)(?=$|[\s(:])/;
 const SETTLED = new Set<ExperimentVerdict>(["효과", "미달", "반증"]);
 
 function parseEntry(raw: string, start: number, head: RegExpMatchArray): ExperimentEntry {
@@ -55,21 +55,25 @@ function parseEntry(raw: string, start: number, head: RegExpMatchArray): Experim
 	};
 }
 
-/** Splits at `## E-<YYYYMMDD>-<NN>` lines; the text before the first one is `head`, untouched. */
+/** Splits at `## E-<YYYYMMDD>-<NN>` lines outside fenced code blocks; the text before the first one is `head`,
+ * untouched. A `## ` line that is not an entry heading (e.g. a subsection inside an entry) stays in the entry, so
+ * a verdict written after it is still the entry's verdict. */
 export function splitExperiments(text: string): { head: string; entries: ExperimentEntry[] } {
 	const starts: { at: number; match: RegExpMatchArray }[] = [];
-	const ends: number[] = [];
 	let offset = 0;
+	let inFence = false;
 	for (const line of text.split(/(?<=\n)/)) {
-		if (line.startsWith("## ")) {
+		const trimmed = line.trimStart();
+		if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+			inFence = !inFence;
+		} else if (!inFence && line.startsWith("## ")) {
 			const match = ENTRY_RE.exec(line);
 			if (match !== null) starts.push({ at: offset, match });
-			ends.push(offset);
 		}
 		offset += line.length;
 	}
-	const entries = starts.map(({ at, match }) => {
-		const end = ends.find((e) => e > at) ?? text.length;
+	const entries = starts.map(({ at, match }, i) => {
+		const end = starts[i + 1]?.at ?? text.length;
 		return parseEntry(text.slice(at, end), at, match);
 	});
 	return { head: text.slice(0, starts[0]?.at ?? text.length), entries };
