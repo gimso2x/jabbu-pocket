@@ -7,7 +7,8 @@ import {
 	laneLandBadge,
 } from "./channel-meta";
 import { contextBar } from "./load-view";
-import type { DashboardSnapshot, JobInfo, LaneInfo } from "./snapshot";
+import type { DashboardSnapshot, LaneInfo } from "./snapshot";
+import type { JobInfo } from "./snapshot-jobs";
 import { esc, JOB_LABELS, openTurnsText, TURN_LABELS } from "./text";
 
 /**
