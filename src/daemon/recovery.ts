@@ -4,12 +4,13 @@ import { cutCodePointSafe } from "../channel/text";
 import { type DriverFactory, openOriginSession, sessionToResume } from "../core/mailbox";
 import { settleDeadProcessRows } from "../core/mailbox-sending";
 import { AUTO_FOLLOWUP_PREFIX } from "../core/mailbox-types";
-import { COMMAND_OP_REF, CONTINUE_ID_PREFIX, isTurnPromptFor, promptTextOf } from "../core/types";
+import { COMMAND_OP_REF, CONTINUE_ID_PREFIX, promptTextOf } from "../core/types";
 import { isClosedLaneQuestion } from "../lanes/trigger";
 import type { Logger } from "../log";
 import { MONITOR_ORIGIN_PREFIX } from "../monitors/ledger";
-import { closingAnswer, turnAnswerParts } from "../omp/answers";
-import { entryText, type OmpEntry, type OmpSessionDriver } from "../omp/driver";
+import { finalAnswerParts, lastAnswerParts } from "../omp/agy-last-answer";
+import { closingAnswer } from "../omp/answers";
+import { OmpDriverError, type OmpSessionDriver } from "../omp/driver";
 import type { Store } from "../store/db";
 import type { InboundRow } from "../store/db-rows";
 import { type CommittedTurn, dropTurnHeads, flushDeadTurnHeads } from "../turn/turn-heads";
@@ -155,25 +156,6 @@ export interface RecoveryResult {
 	toolFreeClosed?: number;
 }
 
-/**
- * Answer parts of a finished turn after the prompt's user entry, or undefined when the turn did not finish (its last
- * message is not an assistant stop) or has no answer text. Same rule as the live mailbox: every stop-ended answer of
- * the turn, or only the last text for a monitor origin.
- */
-function finalAnswerParts(entries: readonly OmpEntry[], promptText: string, lastOnly: boolean): string[] | undefined {
-	const promptAt = entries.findIndex(
-		(entry) =>
-			entry.type === "message" && entry.message?.role === "user" && isTurnPromptFor(entryText(entry), promptText),
-	);
-	if (promptAt === -1) return undefined;
-	const turn = entries.slice(promptAt + 1);
-	const last = turn.filter((entry) => entry.type === "message").at(-1);
-	if (last?.message?.role !== "assistant" || last.message.stopReason !== "stop") return undefined;
-	if (lastOnly) return entryText(last) === "" ? undefined : [entryText(last)];
-	const parts = turnAnswerParts(turn);
-	return parts.length === 0 ? undefined : parts;
-}
-
 /** Startup rule (2): settle dead-process `sending`/`dispatched` rows and resume cut turns without resending prompts. */
 export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryResult> {
 	const { store, log } = deps;
@@ -220,11 +202,17 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 				let parts: string[] | undefined;
 				const cursor = (deps.cursorOf ?? ((row) => row.entryCursor))(lead);
 				const monitor = originKey.startsWith(MONITOR_ORIGIN_PREFIX);
+				const promptText = promptTextOf(lead.textRef);
 				if (driver && cursor) {
 					try {
-						parts = finalAnswerParts((await driver.entriesSince(cursor)).entries, promptTextOf(lead.textRef), monitor);
+						parts = finalAnswerParts((await driver.entriesSince(cursor)).entries, promptText, monitor);
 					} catch (error) {
 						log.warn("recovery_cursor_failed", { origin: originKey, id: lead.platformMessageId, error: String(error) });
+						// The agy mirror is empty after a restart (`unknown_since`): a completed turn's answer may
+						// still be in its durable last-answer file (op_ref-checked, so a stale file never answers
+						// another turn). Any other cursor failure keeps the interrupted notice.
+						if (origin !== undefined && error instanceof OmpDriverError && error.code === "unknown_since")
+							parts = lastAnswerParts(origin.sessionDir, opRef, promptText, monitor);
 					}
 				} else if (openError !== undefined) {
 					log.warn("recovery_open_failed", { origin: originKey, error: String(openError) });
