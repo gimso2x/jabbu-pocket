@@ -682,7 +682,12 @@ describe("buildDispatchTool integration with dispatchPool", () => {
 			},
 			probeCache,
 			run:
-				opts.run ?? (async () => ({ code: 0, stdout: probeStdout({ freeMemGiB: 18, workers: 0 }), timedOut: false })),
+				opts.run ??
+				(async (cmd) => {
+					if (cmd.join(" ").includes("realpath --"))
+						return { code: 0, stdout: "/node2/jabbu-pocket-t-20261203-01\n", timedOut: false };
+					return { code: 0, stdout: probeStdout({ freeMemGiB: 18, workers: 0 }), timedOut: false };
+				}),
 			log: { info: (e) => logs.push(e), warn: (e) => logs.push(e) },
 		});
 		return { tool, ledger, probeCache, logs };
@@ -709,6 +714,9 @@ describe("buildDispatchTool integration with dispatchPool", () => {
 			const host = cmd[cmd.indexOf("--") + 1];
 			if (host === "node3" && cmd.join(" ").includes("/proc/meminfo")) {
 				return { code: 255, stdout: "", stderr: "down", timedOut: false };
+			}
+			if (cmd.join(" ").includes("realpath --")) {
+				return { code: 0, stdout: "/node2/jabbu-pocket-t-20261203-01\n", timedOut: false };
 			}
 			return { code: 0, stdout: probeStdout({ freeMemGiB: 18, workers: 0 }), timedOut: false };
 		};
@@ -792,6 +800,9 @@ describe("buildDispatchTool integration with dispatchPool", () => {
 		const run: ProcessRunner = async (cmd) => {
 			if (cmd.join(" ").includes("/proc/meminfo")) {
 				return { code: 0, stdout: probeStdout({ freeMemGiB: 16, workers: 3 }), timedOut: false };
+			}
+			if (cmd.join(" ").includes("realpath --")) {
+				return { code: 0, stdout: "/node2/jabbu-pocket-t-20261203-01\n", timedOut: false };
 			}
 			return { code: 0, stdout: "", timedOut: false };
 		};
