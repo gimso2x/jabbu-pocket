@@ -83,17 +83,18 @@ export interface RotationOptions {
 	archiveSettled?: boolean;
 }
 
-/** Pure plan: which ids to move, what stays, and whether the kept part is still over the cap. */
+/** Pure plan: which entries to move, what stays, and whether the kept part is still over the cap. `moving` carries
+ * the exact entries selected (by age), so callers must not re-derive them by id — duplicate ids exist. */
 export function planRotation(
 	text: string,
 	now: number,
 	tz: string,
 	opts: RotationOptions = {},
-): { moveIds: string[]; keptBytes: number; overCap: boolean } {
+): { moveIds: string[]; moving: ExperimentEntry[]; keptBytes: number; overCap: boolean } {
 	const cap = opts.capBytes ?? EXPERIMENTS_CAP_BYTES;
 	const keepDays = opts.keepDays ?? EXPERIMENTS_KEEP_DAYS;
 	const size = Buffer.byteLength(text);
-	if (size <= cap && !opts.archiveSettled) return { moveIds: [], keptBytes: size, overCap: false };
+	if (size <= cap && !opts.archiveSettled) return { moveIds: [], moving: [], keptBytes: size, overCap: false };
 	const today = Date.parse(`${dateIn(now, tz)}T00:00:00Z`);
 	const moved = splitExperiments(text).entries.filter(
 		(e) =>
@@ -101,7 +102,7 @@ export function planRotation(
 			(size > cap || (opts.archiveSettled === true && SETTLED.has(e.verdict))),
 	);
 	const keptBytes = size - moved.reduce((sum, e) => sum + e.bytes, 0);
-	return { moveIds: moved.map((e) => e.id), keptBytes, overCap: keptBytes > cap };
+	return { moveIds: moved.map((e) => e.id), moving: moved, keptBytes, overCap: keptBytes > cap };
 }
 
 export interface RotateDeps {
@@ -143,8 +144,11 @@ function markUnjudged(e: ExperimentEntry): string {
 }
 
 /**
- * Archive first (ids already there are skipped, so a run that died between the two writes finishes cleanly), then the
- * ledger is rewritten atomically; the rewrite is abandoned when its size or mtime moved since it was read.
+ * Archive first, then the ledger is rewritten atomically; the rewrite is abandoned when its size or mtime moved
+ * since it was read. The archive is deduped on (id + content): an entry already archived byte-for-byte is skipped,
+ * but if the ledger copy changed since (e.g. the owner edited it after a run died between the two writes) the
+ * archived block is replaced with the new version instead of dropping the edit. The moved entries are the exact
+ * ones the plan selected, not a re-filter by id, so a duplicate id never moves an entry the plan kept.
  */
 export function rotateExperiments(deps: RotateDeps): RotateResult {
 	const cap = deps.capBytes ?? EXPERIMENTS_CAP_BYTES;
@@ -158,8 +162,7 @@ export function rotateExperiments(deps: RotateDeps): RotateResult {
 	});
 	if (plan.moveIds.length === 0) return { status: "idle", moved: 0, keptBytes: plan.keptBytes, overCap: plan.overCap };
 
-	const ids = new Set(plan.moveIds);
-	const moving = splitExperiments(text).entries.filter((e) => ids.has(e.id));
+	const moving = plan.moving;
 	const mode = before.mode & 0o777;
 	const targetOf = deps.archivePathFor ?? (() => deps.archivePath);
 	const byTarget = new Map<string, ExperimentEntry[]>();
@@ -171,10 +174,27 @@ export function rotateExperiments(deps: RotateDeps): RotateResult {
 	}
 	for (const [target, group] of byTarget) {
 		const archive = existsSync(target) ? readFileSync(target, "utf8") : ARCHIVE_HEAD;
-		const have = new Set([...archive.matchAll(/^## E-(\d{8}-\d+)/gm)].map((m) => m[1]));
-		const added = group.filter((e) => !have.has(e.id)).map(markUnjudged);
-		if (added.length > 0)
-			writeFileAtomic(target, `${archive}${archive.endsWith("\n") ? "" : "\n"}${added.join("")}`, { mode });
+		const archivedById = new Map<string, ExperimentEntry>();
+		for (const a of splitExperiments(archive).entries) if (!archivedById.has(a.id)) archivedById.set(a.id, a);
+		let nextArchive = archive;
+		const replaced = new Set<number>();
+		const replacements: { start: number; end: number; text: string }[] = [];
+		const appended: string[] = [];
+		for (const e of group) {
+			const marked = markUnjudged(e);
+			const old = archivedById.get(e.id);
+			if (old === undefined) {
+				appended.push(marked);
+			} else if (old.raw !== marked && !replaced.has(old.start)) {
+				replaced.add(old.start);
+				replacements.push({ start: old.start, end: old.end, text: marked });
+			}
+		}
+		for (const r of replacements.sort((a, b) => b.start - a.start))
+			nextArchive = `${nextArchive.slice(0, r.start)}${r.text}${nextArchive.slice(r.end)}`;
+		if (appended.length > 0)
+			nextArchive = `${nextArchive}${nextArchive.endsWith("\n") ? "" : "\n"}${appended.join("")}`;
+		if (appended.length > 0 || replacements.length > 0) writeFileAtomic(target, nextArchive, { mode });
 	}
 
 	let kept = "";
