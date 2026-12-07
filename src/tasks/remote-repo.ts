@@ -1,0 +1,75 @@
+import { readFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { type DispatchHostConfig, trimTrailing } from "../config-dispatch-hosts";
+import type { LaneLandRepoConfig } from "../config-validate";
+
+/**
+ * Returns the main checkout root when `dir` is a linked git worktree (`.git` file pointing into
+ * `<common>/worktrees/<name>` or carrying a `commondir` file). Non-worktrees, submodules, and unreadable paths
+ * return `undefined`.
+ */
+export function resolveWorktreeMainRepo(dir: string): string | undefined {
+	let dotGit: string;
+	try {
+		dotGit = readFileSync(join(dir, ".git"), "utf8");
+	} catch {
+		// catch-ok: main checkout has a `.git` directory or path does not exist
+		return undefined;
+	}
+	const gitdir = /^gitdir:\s*(.+)$/m.exec(dotGit)?.[1]?.trim();
+	if (gitdir === undefined || gitdir === "") return undefined;
+	const absGitDir = isAbsolute(gitdir) ? resolve(gitdir) : resolve(dir, gitdir);
+
+	let commonDir: string | undefined;
+	try {
+		const rawCommon = readFileSync(join(absGitDir, "commondir"), "utf8").trim();
+		if (rawCommon !== "") {
+			commonDir = isAbsolute(rawCommon) ? resolve(rawCommon) : resolve(absGitDir, rawCommon);
+		}
+	} catch {
+		// catch-ok: fall back to worktrees/<name> layout when commondir is absent
+		if (basename(dirname(absGitDir)) === "worktrees") {
+			commonDir = resolve(absGitDir, "..", "..");
+		}
+	}
+	if (commonDir === undefined) return undefined;
+	return basename(commonDir) === ".git" ? dirname(commonDir) : commonDir;
+}
+
+function matchExactRemoteRepo(
+	needle: string,
+	host: string,
+	entry: Pick<DispatchHostConfig, "repos">,
+	lanesLand?: Record<string, LaneLandRepoConfig>,
+): string | undefined {
+	for (const [local, remote] of Object.entries(entry.repos ?? {})) {
+		if (trimTrailing(local) === needle) return trimTrailing(remote);
+	}
+	for (const [local, land] of Object.entries(lanesLand ?? {})) {
+		if (trimTrailing(local) === needle) {
+			const remote = land.remotes?.[host];
+			if (remote !== undefined) return trimTrailing(remote);
+		}
+	}
+	return undefined;
+}
+
+/**
+ * Resolves a local repo path to the target host's checkout (`entry.repos` first, `lanes.land.*.remotes` fallback).
+ * When `localRepo` is a linked git worktree not listed directly, resolves its main checkout root and retries.
+ */
+export function resolveRemoteRepo(
+	localRepo: string,
+	host: string,
+	entry: Pick<DispatchHostConfig, "repos">,
+	lanesLand?: Record<string, LaneLandRepoConfig>,
+): string | undefined {
+	const needle = trimTrailing(localRepo);
+	const direct = matchExactRemoteRepo(needle, host, entry, lanesLand);
+	if (direct !== undefined) return direct;
+	const mainRepo = resolveWorktreeMainRepo(needle);
+	if (mainRepo === undefined) return undefined;
+	const normalizedMain = trimTrailing(mainRepo);
+	if (normalizedMain === needle) return undefined;
+	return matchExactRemoteRepo(normalizedMain, host, entry, lanesLand);
+}
