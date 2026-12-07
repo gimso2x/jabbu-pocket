@@ -580,4 +580,18 @@ describe("P2 dashboard trace, diff, system & cost improvements", () => {
 		) as typeof renderDashboardMain;
 		expect(client(warnSnap, undefined, NOW, { view: "system" })).toBe(warn);
 	});
+
+	test("Remorswarm UX QA regressions: contrast, labels, detail focus fallback, coarse targets, and reflow", () => {
+		expect(PAGE_CSS).toContain(
+			".card.is-dim,.card.trow.is-dim{opacity:1;background:var(--c-bg);color:var(--c-text-3)}",
+		);
+		expect(PAGE_CSS).toContain(".grp[data-empty] .col-head{color:var(--c-text-3)}");
+		expect(PAGE_CSS).toContain(".search input{border-color:#767A70}");
+		expect(PAGE_CSS).toContain(".card-sum{display:block;-webkit-line-clamp:unset;overflow:visible}");
+		expect(PAGE_CSS).toMatch(/@media \(pointer:coarse\)\{\.detail-close,[^{]*\{min-height:40px\}/);
+		expect(SCRIPT).toContain("(title && !head.hidden ? title : closer).focus({ preventScroll: true })");
+		const html = renderDashboardMain(baseSnap(), undefined, NOW, { view: "inbox" });
+		expect(html).toContain('aria-label="명령 ⌘K 팔레트 열기"');
+		expect(html).not.toContain('aria-label="모델 한도 자세히"');
+	});
 });
