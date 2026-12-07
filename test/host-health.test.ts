@@ -217,6 +217,19 @@ describe("createHostHealthCache", () => {
 		expect(made.calls).toHaveLength(1);
 	});
 
+	test("a missing profile is not stored: the next read checks again and passes once it is synced", async () => {
+		const clock = new FakeClock();
+		const missing = counting("OMP /bin/omp\nVER omp/1\nSDRUN ok\nCWD /srv/w\nPROFILE missing\n");
+		const cache = createHostHealthCache();
+		const first = await cache.read("h", entry, { cwd: "/srv/w", run: missing.run, now: clock.now });
+		expect(first.problems).toEqual(["profile_missing"]);
+		const synced = counting();
+		const second = await cache.read("h", entry, { cwd: "/srv/w", run: synced.run, now: clock.now });
+		expect([second.ok, synced.calls.length]).toEqual([true, 1]);
+		await cache.read("h", entry, { cwd: "/srv/w", run: synced.run, now: clock.now });
+		expect(synced.calls).toHaveLength(1);
+	});
+
 	test("a failed ssh is not repeated for 60 seconds whatever the key or TTL", async () => {
 		const clock = new FakeClock();
 		const down = counting("", 255);

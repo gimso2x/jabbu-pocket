@@ -175,8 +175,9 @@ export interface HostHealthCache {
 
 /**
  * TTL cache of {@link checkHostHealth} keyed by (host, ssh, cwd, omp bin, profile, runtime), merging concurrent reads of
- * one key. A missing or non-directory cwd is never stored (a directory made afterwards passes at once); a failed ssh
- * check is not repeated for {@link HEALTH_FAILURE_BACKOFF_MS} regardless of the key or TTL.
+ * one key. A host defect the operator can fix on the host (a missing or non-directory cwd, a missing omp,
+ * systemd-run or profile) is never stored, so a fix passes at once instead of being refused for the whole TTL; a
+ * failed ssh check is not repeated for {@link HEALTH_FAILURE_BACKOFF_MS} regardless of the key or TTL.
  */
 export function createHostHealthCache(): HostHealthCache {
 	const fresh = new Map<string, HostHealth>();
@@ -199,8 +200,15 @@ export function createHostHealthCache(): HostHealthCache {
 			.then((health) => {
 				if (health.reachable) failed.delete(hostKey);
 				else failed.set(hostKey, health);
-				const dirProblem = health.problems.some((p) => p === "cwd_missing" || p === "cwd_not_dir");
-				if (health.reachable && !dirProblem) fresh.set(key, health);
+				const fixableProblem = health.problems.some(
+					(p) =>
+						p === "cwd_missing" ||
+						p === "cwd_not_dir" ||
+						p === "omp_missing" ||
+						p === "systemd_run_missing" ||
+						p === "profile_missing",
+				);
+				if (health.reachable && !fixableProblem) fresh.set(key, health);
 				else fresh.delete(key);
 				return health;
 			})
