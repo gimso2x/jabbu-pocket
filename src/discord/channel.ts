@@ -1,15 +1,9 @@
 import { stat } from "node:fs/promises";
-import type {
-	ActionButton,
-	ChannelPort,
-	ConversationContext,
-	MessageRef,
-	OutboundMessage,
-	PostTarget,
-} from "../channel/port";
+import type { ChannelPort, ConversationContext, MessageRef, OutboundMessage, PostTarget } from "../channel/port";
 import { cutCodePointSafe } from "../channel/text";
 import { TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
 import type { Logger } from "../log";
+import { type ButtonValueLedger, buttonKeyPrefix, readButtonValues, writeButtonValues } from "./button-values";
 import { type DiscordEmbed, embedMentionText } from "./card";
 import { buttonRows, componentRows } from "./components";
 import { toDiscordEmoji } from "./emoji";
@@ -51,19 +45,6 @@ function setBounded<V>(map: Map<string, V>, key: string, value: V): void {
 	map.set(key, value);
 	if (map.size > CACHE_MAX) map.delete(map.keys().next().value as string);
 }
-
-/**
- * Where a button's `value` is kept: Discord components carry only `custom_id`, so the value is stored under
- * `btn:<message id>:<custom_id>` while the buttons are up (the store's key-value table).
- */
-export interface ButtonValueLedger {
-	getCursor(key: string): string | undefined;
-	setCursor(key: string, value: string): void;
-	deleteCursor(key: string): void;
-	listCursorKeys(prefix: string): string[];
-}
-
-const buttonKeyPrefix = (messageId: string): string => `btn:${messageId}:`;
 
 /** Where a post lands: a channel (a thread is one), optionally as a reply to a message in it. */
 export interface Destination {
@@ -117,16 +98,6 @@ export class DiscordChannel implements ChannelPort {
 	/** Records the channel a message is in (a click names it), so later edits of that message go there. */
 	rememberMessage(messageId: string, channelId: string): void {
 		setBounded(this.#messageChannels, messageId, channelId);
-	}
-
-	/** Replaces the stored values of `messageId`'s buttons with those of `buttons` (none: the keys go away). */
-	#storeButtonValues(messageId: string, buttons: readonly ActionButton[]): void {
-		const ledger = this.#buttonValues;
-		if (ledger === undefined) return;
-		const prefix = buttonKeyPrefix(messageId);
-		for (const key of ledger.listCursorKeys(prefix)) ledger.deleteCursor(key);
-		for (const button of buttons)
-			if (button.value !== undefined) ledger.setCursor(`${prefix}${button.actionId}`, button.value);
 	}
 
 	/** Records what the adapter learnt without asking (an inbound DM, a thread it started). */
@@ -247,7 +218,8 @@ export class DiscordChannel implements ChannelPort {
 			...(buttons.length === 0 && selectMenus.length === 0 ? {} : { components: componentRows(buttons, selectMenus) }),
 		});
 		this.rememberMessage(id, destination.channelId);
-		if (buttons.length > 0) this.#storeButtonValues(id, buttons);
+		const ledger = this.#buttonValues;
+		if (buttons.length > 0 && ledger !== undefined) writeButtonValues(ledger, id, buttons);
 		return {
 			platform: "discord",
 			conversationId: target.conversationId,
@@ -263,16 +235,30 @@ export class DiscordChannel implements ChannelPort {
 		const buttons = clearComponents ? (msg.buttons ?? []) : undefined;
 		const selectMenus = clearComponents ? (msg.selectMenus ?? []) : undefined;
 		const components = clearComponents ? componentRows(buttons ?? [], selectMenus ?? []) : undefined;
-		await this.transport.editMessage({
-			channelId: await this.#messageChannel(ref),
-			messageId: ref.messageId,
-			content,
-			allowedMentions: this.allowedMentions(content, embeds),
-			// A message redrawn plain with components: an earlier card's embed goes too.
-			...(embeds !== undefined ? { embeds } : clearComponents ? { embeds: [] } : {}),
-			...(components === undefined ? {} : { components }),
-		});
-		if (buttons !== undefined) this.#storeButtonValues(ref.messageId, buttons);
+		// New values go down before the edit call: a click that races the edit reads the new ones. A
+		// definitive failure means Discord kept the old message, so the old values go back; ambiguous
+		// edits may still land, so their new values stay.
+		const ledger = this.#buttonValues;
+		let restore: (() => void) | undefined;
+		if (ledger !== undefined && buttons !== undefined) {
+			const previous = readButtonValues(ledger, ref.messageId);
+			writeButtonValues(ledger, ref.messageId, buttons);
+			restore = () => writeButtonValues(ledger, ref.messageId, previous);
+		}
+		try {
+			await this.transport.editMessage({
+				channelId: await this.#messageChannel(ref),
+				messageId: ref.messageId,
+				content,
+				allowedMentions: this.allowedMentions(content, embeds),
+				// A message redrawn plain with components: an earlier card's embed goes too.
+				...(embeds !== undefined ? { embeds } : clearComponents ? { embeds: [] } : {}),
+				...(components === undefined ? {} : { components }),
+			});
+		} catch (err) {
+			if (err instanceof DiscordCallError && err.kind === "definitive") restore?.();
+			throw err;
+		}
 	}
 
 	async react(ref: MessageRef, name: string, on: boolean): Promise<void> {

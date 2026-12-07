@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
+import type { GatewayLifecycleEvent } from "../src/discord/app-check";
 import { DiscordGateway, type DiscordGatewayOptions, type GatewayTimers } from "../src/discord/gateway";
-import { DiscordSocketTransport, type GatewayLifecycleEvent } from "../src/discord/socket-transport";
+import { resumeGatewayError } from "../src/discord/gateway-guard";
+import { DISCORD_INTENTS } from "../src/discord/gateway-op";
+import { DiscordSocketTransport } from "../src/discord/socket-transport";
 import {
-	DISCORD_INTENTS,
 	type DiscordChannelInfo,
 	DiscordGatewayFatalError,
 	type DiscordHandlers,
@@ -20,6 +22,10 @@ const TOKEN = ["TEST", "gateway", "token"].join(".");
 const BOT = "500000000000000001";
 const APP = "600000000000000001";
 const INTERVAL = 1_000;
+// The exact lines the two new guards report: asserted verbatim so a reworded message fails the test.
+const RESUME_DENIED = "허용 범위 밖의 디스코드 재개 게이트웨이 주소라 연결을 거절했습니다";
+const INTENT_FATAL_MESSAGE =
+	"discord gateway closed 4014: 디스코드 개발자 포털에서 봇의 Message Content Intent를 켜야 합니다";
 
 /** Manual clock: callbacks run only inside `advance`, in due order, so the test decides when time passes. */
 class FakeTimers implements GatewayTimers {
@@ -705,7 +711,7 @@ describe("DiscordGateway", () => {
 		expect(h.conns[0]?.path).toBe("/gateway");
 	});
 
-	test("a resume url that is no URL drops the session: reported, then a new Identify on the gateway url", async () => {
+	test("a resume url outside the allowlist drops the session: reported, then a new Identify on the gateway url", async () => {
 		const h = startHarness();
 		harness = h;
 		h.autoReady = false;
@@ -717,11 +723,15 @@ describe("DiscordGateway", () => {
 			op: 0,
 			t: "READY",
 			s: 1,
-			d: { session_id: "sess-x", resume_gateway_url: "::not a url::", user: { id: BOT }, application: { id: APP } },
+			d: {
+				session_id: "sess-x",
+				resume_gateway_url: "wss://evil.example.com",
+				user: { id: BOT },
+				application: { id: APP },
+			},
 		});
-		await started;
-		h.send(0, { op: 7, d: null });
 		await h.until(() => rec.errors.length === 1);
+		expect(rec.errors[0]).toBe(RESUME_DENIED);
 		expect(gw.session().sessionId).toBeUndefined();
 		const backoff = timers.delays().filter((ms) => ms !== 250 && ms !== INTERVAL);
 		expect(backoff).toEqual([100]);
@@ -729,6 +739,18 @@ describe("DiscordGateway", () => {
 		await h.until(() => opsOf(h.conns[1]).includes(2));
 		expect(h.conns[1]?.path).toBe("/gateway");
 		expect(opsOf(h.conns[1])).not.toContain(6);
+		h.send(1, {
+			op: 0,
+			t: "READY",
+			s: 1,
+			d: {
+				session_id: "sess-y",
+				resume_gateway_url: `ws://localhost:${h.port}/resume`,
+				user: { id: BOT },
+				application: { id: APP },
+			},
+		});
+		expect(await started).toEqual({ botUserId: BOT, applicationId: APP });
 	});
 
 	test("no HELLO within 30 s: the socket is closed and reconnected after the backoff; start does not reject", async () => {
@@ -1219,6 +1241,24 @@ describe("DiscordGateway", () => {
 		expect(h.conns).toHaveLength(1);
 		expect(gw.connectionState().state).toBe("down");
 	});
+
+	test("a frame past the 1 MiB cap is refused before parsing; the session resumes without it", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		const { gw, rec } = make(h, timers);
+		await gw.start();
+		const frame = { op: 0, t: "MESSAGE_CREATE", s: 2, d: { big: "x".repeat(1024 * 1024) } };
+		const wire = JSON.stringify(frame);
+		expect(wire.length).toBeGreaterThan(1_048_576);
+		h.send(0, frame);
+		await h.until(() => rec.errors.length === 1);
+		expect(rec.errors[0]).toBe(`디스코드 게이트웨이 프레임이 1 MiB를 넘겨 연결을 끊습니다: ${wire.length}B`);
+		timers.advance(0);
+		await h.until(() => h.conns.length === 2 && opsOf(h.conns[1]).includes(6));
+		expect(opsOf(h.conns[1])).not.toContain(2);
+		expect(gw.session().sessionId).toBe("sess-1");
+	});
 });
 
 describe("DiscordSocketTransport", () => {
@@ -1232,6 +1272,8 @@ describe("DiscordSocketTransport", () => {
 				const url = new URL(req.url);
 				restCalls.push(`${req.method} ${url.pathname}`);
 				if (url.pathname.endsWith("/gateway/bot")) return Response.json({ url: `ws://localhost:${h.port}/gateway` });
+				if (url.pathname.endsWith("/oauth2/applications/@me"))
+					return Response.json({ id: "app-id", flags: (1 << 18) | (1 << 19) });
 				return Response.json({ id: "901" });
 			},
 		});
@@ -1254,7 +1296,11 @@ describe("DiscordSocketTransport", () => {
 			expect(ready).toEqual([{ resumed: false }]);
 			expect(transport.connectionState().state).toBe("up");
 			expect(await transport.createMessage({ channelId: "20", content: "hi" })).toEqual({ id: "901" });
-			expect(restCalls).toEqual(["GET /api/v10/gateway/bot", "POST /api/v10/channels/20/messages"]);
+			expect(restCalls).toEqual([
+				"GET /api/v10/oauth2/applications/@me",
+				"GET /api/v10/gateway/bot",
+				"POST /api/v10/channels/20/messages",
+			]);
 			h.send(0, {
 				op: 0,
 				t: "MESSAGE_CREATE",
@@ -1262,6 +1308,83 @@ describe("DiscordSocketTransport", () => {
 				d: { id: "1", channel_id: "2", author: { id: "3" }, content: "x", type: 0 },
 			});
 			await h.until(() => messages.length === 1);
+		} finally {
+			void api.stop(true);
+		}
+	});
+
+	test("an app without the Message Content intent bits is refused at start with a fatal 4014", async () => {
+		const h = startHarness();
+		harness = h;
+		let flags: number | undefined = 0;
+		const fatals: string[] = [];
+		const api = Bun.serve({
+			port: 0,
+			fetch(req) {
+				const url = new URL(req.url);
+				if (url.pathname.endsWith("/gateway/bot")) return Response.json({ url: `ws://localhost:${h.port}/gateway` });
+				if (url.pathname.endsWith("/oauth2/applications/@me")) return Response.json({ id: "app-id", flags });
+				return Response.json({ id: BOT });
+			},
+		});
+		try {
+			transport = new DiscordSocketTransport(
+				{ botToken: TOKEN },
+				{ baseUrl: `http://localhost:${api.port}/api/v10`, onFatal: (error) => fatals.push(error.message) },
+			);
+			let refused: unknown;
+			try {
+				await transport.start({ message: async () => {}, interaction: async () => {} });
+			} catch (err) {
+				refused = err;
+			}
+			expect(refused).toBeInstanceOf(DiscordGatewayFatalError);
+			const fatal = refused as DiscordGatewayFatalError;
+			expect(fatal.code).toBe(4014);
+			expect(fatal.message).toBe(INTENT_FATAL_MESSAGE);
+			expect(fatals).toEqual([INTENT_FATAL_MESSAGE]);
+			expect(h.conns).toHaveLength(0);
+			expect(transport.connectionState().state).toBe("down");
+			flags = (1 << 18) | (1 << 19);
+			const started = await transport.start({ message: async () => {}, interaction: async () => {} });
+			expect(started).toEqual({ botUserId: BOT, applicationId: APP });
+			expect(transport.connectionState().state).toBe("up");
+		} finally {
+			void api.stop(true);
+		}
+	});
+
+	test("an app with an Interactions Endpoint URL starts; the gateway gets a lifecycle error instead", async () => {
+		const h = startHarness();
+		harness = h;
+		const api = Bun.serve({
+			port: 0,
+			fetch(req) {
+				const url = new URL(req.url);
+				if (url.pathname.endsWith("/gateway/bot")) return Response.json({ url: `ws://localhost:${h.port}/gateway` });
+				if (url.pathname.endsWith("/oauth2/applications/@me"))
+					return Response.json({
+						id: "app-id",
+						flags: (1 << 18) | (1 << 19),
+						interactions_endpoint_url: "https://buttons.example.com/discord",
+					});
+				return Response.json({ id: BOT });
+			},
+		});
+		const lifecycle: GatewayLifecycleEvent[] = [];
+		try {
+			transport = new DiscordSocketTransport(
+				{ botToken: TOKEN },
+				{ baseUrl: `http://localhost:${api.port}/api/v10`, onLifecycle: (event) => lifecycle.push(event) },
+			);
+			const started = await transport.start({ message: async () => {}, interaction: async () => {} });
+			expect(started).toEqual({ botUserId: BOT, applicationId: APP });
+			expect(transport.connectionState().state).toBe("up");
+			expect(lifecycle).toContainEqual({
+				type: "error",
+				detail: "디스코드 앱에 Interactions Endpoint URL이 잡혀 있어 게이트웨이로 버튼 클릭이 오지 않습니다",
+			});
+			expect(lifecycle).toContainEqual({ type: "connected" });
 		} finally {
 			void api.stop(true);
 		}
@@ -1276,6 +1399,8 @@ describe("DiscordSocketTransport", () => {
 			async fetch(req) {
 				const url = new URL(req.url);
 				if (url.pathname.endsWith("/gateway/bot")) return Response.json({ url: `ws://localhost:${h.port}/gateway` });
+				if (url.pathname.endsWith("/oauth2/applications/@me"))
+					return Response.json({ id: "app-id", flags: (1 << 18) | (1 << 19) });
 				if (req.method === "PATCH") {
 					patches.push({
 						name: (JSON.parse(await req.text()) as { display_name?: unknown }).display_name as string,
@@ -1324,6 +1449,8 @@ describe("DiscordSocketTransport", () => {
 			fetch(req) {
 				const url = new URL(req.url);
 				if (url.pathname.endsWith("/gateway/bot")) return Response.json({ url: `ws://localhost:${h.port}/gateway` });
+				if (url.pathname.endsWith("/oauth2/applications/@me"))
+					return Response.json({ id: "app-id", flags: (1 << 18) | (1 << 19) });
 				return Response.json({ id: BOT });
 			},
 		});
@@ -1362,5 +1489,33 @@ describe("DiscordSocketTransport", () => {
 			console.error = original;
 			void api.stop(true);
 		}
+	});
+});
+
+describe("resumeGatewayError", () => {
+	// base + resume pairs outside the allowlist: the exact refusal line every one of them gets.
+	const denied: Array<[string | undefined, string | undefined]> = [
+		["wss://user:pass@gateway.discord.gg", "wss://gateway.discord.gg"],
+		["wss://gateway.discord.gg", "ws://localhost:9/gateway"],
+		["ws://localhost:9", "wss://gateway.discord.gg"],
+		["wss://evil.example.com", "wss://gateway.discord.gg"],
+		["wss://gateway.discord.gg", undefined],
+		["wss://gateway.discord.gg", "::not a base::"],
+		["javascript:alert(1)", "wss://gateway.discord.gg"],
+	];
+	const allowed: Array<[string, string]> = [
+		["wss://discord.gg", "wss://gateway.discord.gg"],
+		["wss://gateway.discord.gg", "wss://gateway.discord.gg"],
+		["ws://localhost:9", "ws://localhost:9/gateway"],
+		["ws://mine.localhost:9", "http://127.0.0.1:8/api"],
+		["wss://[::1]:9", "http://127.0.0.1:8/api"],
+	];
+
+	test("deny: credentials, scheme mismatches, hosts outside the base's allowlist, unreadable urls", () => {
+		for (const [resume, base] of denied) expect(resumeGatewayError(resume, base)).toBe(RESUME_DENIED);
+	});
+
+	test("allow: discord.gg family on the production base, loopback ws/wss on a loopback base", () => {
+		for (const [resume, base] of allowed) expect(resumeGatewayError(resume, base)).toBeUndefined();
 	});
 });
