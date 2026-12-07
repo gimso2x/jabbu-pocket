@@ -1,0 +1,265 @@
+// 원격 작업 레인 1단계(T-20261207-106): laneOffload·laneSessionRoot 설정 로드와 live reload, LaneMeta 원격 필드의
+// 직렬화 호환, jabbu_work_start host 인자 전달, LaneManager의 1단계 원격 경계(시작 거부)와 hostOpsFor 추상화.
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadConfig } from "../src/config";
+import type { DispatchPoolConfig } from "../src/config-dispatch-hosts";
+import type { PauseCheck } from "../src/core/mailbox";
+import { openBotStore } from "../src/core/origin";
+import { LIVE_FIELDS, planReload } from "../src/daemon/reload";
+import { DiscordChannel } from "../src/discord/channel";
+import type { ProcessRunner } from "../src/dispatch/omp";
+import { LaneManager } from "../src/lanes/manager";
+import type { LaneSessionOps } from "../src/lanes/manager-session";
+import type { LaneManagerDeps } from "../src/lanes/manager-types";
+import type { LaneMeta } from "../src/lanes/status";
+import { buildWorkStartTool } from "../src/lanes/tools";
+import { createLogger } from "../src/log";
+import { redact } from "../src/redact";
+import type { Store } from "../src/store/db";
+import type { TaskHostOps } from "../src/tasks/host";
+import { makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
+import { registryOf } from "./helpers/channels";
+
+const NOW = 1_800_000_000_000;
+const SHA = "a".repeat(40);
+
+describe("remote lane config (laneOffload·laneSessionRoot)", () => {
+	const homes: Array<{ remove(): void }> = [];
+	afterEach(() => {
+		while (homes.length > 0) homes.pop()?.remove();
+	});
+
+	function writeRawConfig(patch: Record<string, unknown>): string {
+		const home = makeHome("jabbu-lane-remote-cfg-");
+		homes.push(home);
+		const path = join(home.dir, "config.json");
+		const base = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+		writeFileSync(path, JSON.stringify({ ...base, ...patch }), { mode: 0o600 });
+		return home.dir;
+	}
+
+	test("loads dispatchPool.laneOffload and dispatchHosts.<host>.laneSessionRoot, and live-reloads laneOffload", () => {
+		const dir = writeRawConfig({
+			dispatchPool: { laneOffload: true } satisfies DispatchPoolConfig,
+			dispatchHosts: {
+				node2: { ssh: "node2", runtime: "ssh-omp", workDir: "/srv/work", laneSessionRoot: "/srv/jabbu/lanes" },
+			},
+		});
+		const loaded = loadConfig(dir);
+		expect(loaded.dispatchPool?.laneOffload).toBe(true);
+		expect(loaded.dispatchHosts?.node2?.laneSessionRoot).toBe("/srv/jabbu/lanes");
+
+		expect(LIVE_FIELDS).toContain("dispatchPool");
+		expect(LIVE_FIELDS).toContain("dispatchHosts");
+		const plan = planReload(loaded, { ...loaded, dispatchPool: { ...loaded.dispatchPool, laneOffload: false } });
+		expect(plan.changed).toEqual(["dispatchPool"]);
+		expect(plan.restartRequired).toEqual([]);
+		expect(plan.next.dispatchPool?.laneOffload).toBe(false);
+	});
+
+	test("laneOffload defaults to unset (off) and bad values stay rejected with their field path", () => {
+		const loaded = loadConfig(writeRawConfig({}));
+		expect(loaded.dispatchPool?.laneOffload).toBeUndefined();
+		expect(loaded.dispatchHosts).toBeUndefined();
+
+		const badCases: Array<[Record<string, unknown>, string]> = [
+			[{ dispatchPool: { laneOffload: "yes" } }, "dispatchPool.laneOffload"],
+			[
+				{ dispatchHosts: { node2: { ssh: "node2", runtime: "ssh-omp", laneSessionRoot: 5 } } },
+				"dispatchHosts.node2.laneSessionRoot",
+			],
+		];
+		for (const [patch, field] of badCases) {
+			const dir = writeRawConfig(patch);
+			expect(() => loadConfig(dir), JSON.stringify(patch)).toThrow(`field=${field}`);
+		}
+	});
+});
+
+describe("LaneMeta remote fields", () => {
+	test("round-trip keeps the optional remote fields and a local lane serializes without them", () => {
+		const remote: LaneMeta = {
+			startedAt: 1,
+			lastProgressAt: 1,
+			steerSeq: 0,
+			laneId: "L-20261207-01",
+			repo: "/srv/repo",
+			worktree: "/srv/lanes/L-20261207-01",
+			branch: "lane/L-20261207-01",
+			host: "node2",
+			remoteRepo: "/srv/work/repo",
+			remoteWorktree: "/srv/jabbu/lanes/L-20261207-01",
+			remoteSessionDir: "/srv/jabbu/sessions/jabbu/work/l-20261207-01",
+		};
+		const round = JSON.parse(JSON.stringify(remote)) as LaneMeta;
+		expect(round.host).toBe("node2");
+		expect(round.remoteRepo).toBe("/srv/work/repo");
+		expect(round.remoteWorktree).toBe("/srv/jabbu/lanes/L-20261207-01");
+		expect(round.remoteSessionDir).toBe("/srv/jabbu/sessions/jabbu/work/l-20261207-01");
+
+		const local = JSON.stringify({
+			startedAt: 1,
+			lastProgressAt: 1,
+			steerSeq: 0,
+			laneId: "L-20261207-01",
+			repo: "/srv/repo",
+			worktree: "/srv/lanes/L-20261207-01",
+			branch: "lane/L-20261207-01",
+		});
+		expect(local).not.toContain("remote");
+		expect(local).not.toContain('"host"');
+	});
+});
+
+describe("jabbu_work_start host parameter", () => {
+	test("the schema offers an optional host and execute forwards it to LaneManager.start", async () => {
+		const started: Array<Record<string, unknown>> = [];
+		const manager = {
+			store: { latestInboundThread: () => undefined },
+			reserve: async () => {
+				throw new Error("reserve not used in this test");
+			},
+			start: async (args: Record<string, unknown>) => {
+				started.push(args);
+				return { name: "demo", threadRef: "C:1", originKey: "jabbu/work/demo", meta: {} };
+			},
+			threadLink: async () => "https://discord.test/threads/1",
+		} as unknown as LaneManager;
+		const tool = buildWorkStartTool(manager, "C", "discord/ch/C");
+		expect(tool.parameters.required).toEqual(["title", "cwd"]);
+		expect(tool.parameters.properties).toHaveProperty("host");
+
+		await tool.execute({ title: "t", cwd: "/tmp", host: "node2" }, { signal: new AbortController().signal });
+		await tool.execute({ title: "t2", cwd: "/tmp" }, { signal: new AbortController().signal });
+		expect(started).toHaveLength(2);
+		expect(started[0]).toMatchObject({ host: "node2" });
+		expect(started[1]?.host).toBeUndefined();
+	});
+});
+
+describe("LaneManager remote-host boundary and hostOpsFor", () => {
+	let home: TestHome;
+	let store: Store;
+
+	beforeEach(() => {
+		home = makeHome("jabbu-lane-remote-mgr-");
+		store = openBotStore(join(home.dir, "jabbu.db"), { now: () => NOW }, "Asia/Seoul");
+	});
+
+	afterEach(() => {
+		store.close();
+		home.remove();
+	});
+
+	function build(extra: Partial<LaneManagerDeps> = {}): LaneManager {
+		return new LaneManager({
+			store,
+			timezone: "Asia/Seoul",
+			channels: registryOf(new DiscordChannel(new WaitingDiscordTransport(), { ownerUserId: OWNER })),
+			clock: { now: () => NOW },
+			log: createLogger({ sink: () => {}, clock: { now: () => NOW }, redact }),
+			sessionsRoot: join(home.dir, "sessions"),
+			route: async () => {},
+			stopWhenIdle: async () => {},
+			pauseTurn: async () => ({}) as unknown as PauseCheck,
+			resumePending: async () => {},
+			session: {} as unknown as LaneSessionOps,
+			sessionDirFor: (originKey) => join(home.dir, "sessions", originKey, "e1"),
+			...extra,
+		});
+	}
+
+	const fakeOps = (): TaskHostOps => ({ headOf: async () => ({ sha: SHA, clean: true }) }) as unknown as TaskHostOps;
+
+	test('host omitted or "local" passes the boundary and fails later at the plain local start checks', async () => {
+		const plain = mkdtempSync(join(tmpdir(), "jabbu-not-a-repo-"));
+		try {
+			const manager = build();
+			const withoutHost = await manager
+				.start({ title: "t", cwd: plain, channel: "C" })
+				.catch((error: unknown) => (error as Error).message);
+			const withLocal = await manager
+				.start({ title: "t", cwd: plain, channel: "C", host: "local" })
+				.catch((error: unknown) => (error as Error).message);
+			expect(withoutHost).not.toContain("호스트");
+			expect(withLocal).toBe(withoutHost);
+		} finally {
+			rmSync(plain, { recursive: true, force: true });
+		}
+	});
+
+	test("a bad host type is refused as input", async () => {
+		await expect(build().start({ title: "t", cwd: "/tmp", channel: "C", host: 5 })).rejects.toThrow(
+			"host는 문자열이어야 합니다.",
+		);
+	});
+
+	test("start refuses an unknown host and a configured remote host before any side effect", async () => {
+		const manager = build({ remoteLane: { dispatchHosts: () => ({ node2: { ssh: "node2", runtime: "ssh-omp" } }) } });
+		await expect(manager.start({ title: "t", cwd: "/tmp", channel: "C", host: "ghost" })).rejects.toThrow(
+			"알 수 없는 호스트: ghost",
+		);
+		await expect(manager.start({ title: "t", cwd: "/tmp", channel: "C", host: "node2" })).rejects.toThrow(
+			"원격 호스트(node2)의 레인 시작은 아직 지원되지 않습니다",
+		);
+		expect(store.listLanes()).toHaveLength(0);
+	});
+
+	test("reserve refuses a remote or unknown host before storing the reservation", async () => {
+		const manager = build({ remoteLane: { dispatchHosts: () => ({ node2: { ssh: "node2", runtime: "ssh-omp" } }) } });
+		await expect(
+			manager.reserve({
+				args: { title: "r", cwd: "/tmp", channel: "C", host: "ghost" },
+				after: ["x"],
+				originKey: "o",
+				threadRef: "t",
+			}),
+		).rejects.toThrow("알 수 없는 호스트: ghost");
+		await expect(
+			manager.reserve({
+				args: { title: "r", cwd: "/tmp", channel: "C", host: "node2" },
+				after: ["x"],
+				originKey: "o",
+				threadRef: "t",
+			}),
+		).rejects.toThrow("원격 호스트(node2)의 레인 시작은 아직 지원되지 않습니다");
+	});
+
+	test("hostOpsFor(undefined) is the injected default ops, and an injected factory serves a remote host", () => {
+		const localOps = fakeOps();
+		const made = fakeOps();
+		const seen: string[] = [];
+		const manager = build({
+			hostOps: localOps,
+			remoteLane: {
+				dispatchHosts: () => undefined,
+				ops: (host: string) => {
+					seen.push(host);
+					return made;
+				},
+			},
+		});
+		expect(manager.hostOpsFor(undefined)).toBe(localOps);
+		expect(manager.hostOpsFor("node2")).toBe(made);
+		expect(seen).toEqual(["node2"]);
+	});
+
+	test("the default path builds sshTarget ops from dispatchHosts, and an unknown host throws", async () => {
+		const calls: string[][] = [];
+		const run: ProcessRunner = async (cmd) => {
+			calls.push(cmd);
+			return { code: 0, stdout: `${SHA}\n`, timedOut: false };
+		};
+		const manager = build({
+			remoteLane: { dispatchHosts: () => ({ node2: { ssh: "user@node2", runtime: "ssh-omp" } }), run },
+		});
+		const head = await manager.hostOpsFor("node2").headOf("/srv/jabbu/lanes/L-20261207-01");
+		expect(head.sha).toBe(SHA);
+		expect(calls[0]?.[0]).toBe("ssh");
+		expect(calls[0]).toContain("user@node2");
+		expect(() => build().hostOpsFor("ghost")).toThrow("알 수 없는 호스트: ghost");
+	});
+});
