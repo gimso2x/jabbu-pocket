@@ -1227,6 +1227,7 @@ export class Daemon {
 	async #shutdown(): Promise<void> {
 		this.#bootBackupWorker?.terminate(); // a stop requested mid-backup ends the worker, so `start()` resumes
 		clearInterval(this.#timer);
+		await this.#ipc?.stop();
 		this.#lanes?.stop();
 		this.#landing.stop();
 		await this.#taskGates?.stop();
@@ -1235,7 +1236,6 @@ export class Daemon {
 		this.#heartbeat?.stop();
 		this.#heartbeat = undefined;
 		installProcessAudit(undefined);
-		await this.#ipc?.stop();
 		for (const adapter of this.#adapters.values()) await adapter.stop();
 		await this.#pumping;
 		await this.#boundedIdle(this.#sweeping, "stop_sweep_timeout");
