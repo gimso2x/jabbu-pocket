@@ -96,11 +96,9 @@ function hostEntryOf(deps: TaskDispatchDeps, host: string | null): HostEntry | u
 	if (host === null) return undefined;
 	// Own keys only: `constructor`/`__proto__` are not configured hosts.
 	const entry = Object.hasOwn(deps.dispatchHosts ?? {}, host) ? deps.dispatchHosts?.[host] : undefined;
-	if (entry === undefined) {
-		const known = Object.keys(deps.dispatchHosts ?? {}).join(", ") || "없음";
-		throw new Error(`알 수 없는 호스트: ${host} (등록된 호스트: ${known})`);
-	}
-	return entry;
+	if (entry !== undefined) return entry;
+	const known = Object.keys(deps.dispatchHosts ?? {}).join(", ") || "없음";
+	throw new Error(`알 수 없는 호스트: ${host} (등록된 호스트: ${known})`);
 }
 
 function opsFor(deps: TaskDispatchDeps, host: string | null): TaskHostOps & TaskResumeOps {
@@ -215,8 +213,7 @@ export async function startTask(deps: TaskDispatchDeps, input: TaskStartInput): 
 	const quotaHold = deps.quotaRefusal?.(worker.model ?? undefined);
 	// Quota and capacity are refused together: one owner card covers both, instead of asking twice.
 	const disk = host === null ? (deps.diskHeadroom ?? diskHeadroom)(dirname(spec.repo)) : undefined;
-	const capacity =
-		host === null && disk !== undefined ? startCapacity(deps.hostLoad, [disk], deps.hostSessions) : undefined;
+	const capacity = disk === undefined ? undefined : startCapacity(deps.hostLoad, [disk], deps.hostSessions);
 	const refusals = [...(quotaHold === undefined ? [] : [quotaHold]), ...(capacity?.refusals ?? [])];
 	if (refusals.length > 0 && !(await forceConfirmed(refusals))) {
 		if (quotaHold !== undefined)
@@ -418,7 +415,13 @@ async function resumeTaskRun(deps: TaskDispatchDeps, input: TaskResumeInput): Pr
 		how = `같은 워크트리에서 새 에이전트를 시작했습니다${!started.ok ? "(시작 확인 안 됨)" : ""}`;
 		link = await cardLink(deps, row, started.ok ? started.paneId : "");
 	}
-	if (row.status !== "working") {
+	const fresh = deps.ledger.get(row.taskId);
+	if (fresh?.status === "done" || fresh?.status === "cancelled") {
+		const closed = await runtime.close(row);
+		const note = closed.ok ? "" : ` (워커 닫기 실패: ${closed.error})`;
+		return fail(`${row.taskId}는 그 사이 ${fresh.status}로 닫혔습니다.${note}`);
+	}
+	if (fresh?.status !== "working") {
 		deps.ledger.transition(row.taskId, "working", "bot", "resume dispatch");
 		await setStatusReaction(deps.channels, deps.log, row.threadRef, "working");
 	}
@@ -432,8 +435,7 @@ async function resumeTaskRun(deps: TaskDispatchDeps, input: TaskResumeInput): Pr
 	deps.log.info("task_resumed", { task: row.taskId, alive: alive.exists });
 	return [
 		`${row.taskId}: ${how} (${row.status} → working).${link === undefined ? "" : ` 진행 보기: ${link}.`} 진행 확인: jabbu_dispatch ${row.host === null ? '{mode:"worker"' : `{host:"${row.host}"`}, name:"${row.agent}"}`,
-		...(switched === undefined ? [] : [switched]),
-		...(suffix === "" ? [] : [suffix.replace(/^\n/, "")]),
+		...[switched, suffix === "" ? undefined : suffix.replace(/^\n/, "")].filter((line) => line !== undefined),
 		...resumeCheckLines(check.findings, check.notes),
 	].join("\n");
 }
@@ -454,10 +456,8 @@ async function resumeOnOtherWorker(
 	},
 ): Promise<string | { how: string; link: string | undefined; switched: string; suffix: string }> {
 	const { row, ops, runtime, switchTo } = input;
-	if (agyModelOf(switchTo.model) !== undefined) {
-		const busy = agyOccupant(deps.ledger, row.taskId);
-		if (busy !== undefined) return `재개 안 함: agy 워커는 동시 1개만 — ${busy}가 점유 중입니다(working·blocked).`;
-	}
+	const busy = agyModelOf(switchTo.model) === undefined ? undefined : agyOccupant(deps.ledger, row.taskId);
+	if (busy !== undefined) return `재개 안 함: agy 워커는 동시 1개만 — ${busy}가 점유 중입니다(working·blocked).`;
 	const present = await ops.pathExists(row.worktree);
 	if (!present.ok) return `재개 실패: ${present.error}`;
 	if (!present.value) return `재개 실패: 워크트리가 없습니다: ${row.worktree}`;
