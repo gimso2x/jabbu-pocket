@@ -96,6 +96,7 @@ import { createTaskSweep } from "./daemon-task-sweep";
 import type { DaemonOptions, InjectRequest, InjectResult } from "./daemon-types";
 import { sweepDeliveries } from "./delivery-sweep";
 import { discordPolicyOf } from "./discord-policy";
+import { FeatureHealth } from "./feature-health";
 import { gateSummaryCacheFor } from "./gate-summary-cache";
 import { DEFAULT_SWEEP_MS, EVENT_LOOP_WARN_MS, SweepHeartbeatWriter } from "./heartbeat";
 import { type IpcServer, startIpcServer } from "./ipc";
@@ -183,6 +184,7 @@ export class Daemon {
 	readonly #gates: GateSweep;
 	/** Open gates of the last gate evaluation, reused by `status` (`GateSummaryCache`); the sweep records every judgement. */
 	readonly #gateCache = gateSummaryCacheFor(() => this.#ctx); // field initializers run before the ctor stores #ctx; read lazily
+	readonly #featureHealth = new FeatureHealth({ ctx: () => this.#ctx, detached: () => this.#detachedAdapters });
 	readonly #pending: PendingDispatchSweep;
 	readonly #quota: DaemonQuotaGate;
 	readonly #concurrency = new ProviderConcurrencyTracker(() => this.#options.config.providerConcurrency); // A-2 동시 턴 상한 트래커: 모든 mailbox가 공유, reload가 한도를 즉시 반영
@@ -833,6 +835,7 @@ export class Daemon {
 			await run("quota_poll", () => this.#quota.maybePoll());
 			await run("morning_brief_tick", () => this.#morningBrief.maybeTick());
 			await run("picker_prune", () => this.#picker.pruneExpired());
+			await run("feature_health", () => this.#featureHealth.sweep());
 			const evaluated = await this.#gates.sweep().catch((error: unknown) => {
 				this.#log.error("gate_sweep_failed", { ...errorFields(error) });
 				return undefined;
@@ -851,6 +854,7 @@ export class Daemon {
 			await run("review_candidates", () => this.#review.maybeProposeCandidates());
 			await run("beat", () => this.#beat());
 		} catch (error) {
+			this.#featureHealth.recordFailure(step, error, this.#clock.now());
 			this.#log.error("sweep_failed", { step, ...errorFields(error) });
 		}
 	}
@@ -1153,6 +1157,7 @@ export class Daemon {
 		};
 		withFreeze.slo = readSlo(this.#options.config.homeDir, this.#clock.now());
 		withFreeze.hostSessions = hostSessionsInfo(gateOptionsFromConfig(this.#options.config).hostSessionCeiling);
+		this.#featureHealth.attachReadiness(withFreeze, this.#clock.now());
 		const concurrency = this.#concurrency.snapshot();
 		if (Object.keys(concurrency).length > 0) withFreeze.providerConcurrency = concurrency;
 		const agyAccounts = this.#options.agyStatus?.();
