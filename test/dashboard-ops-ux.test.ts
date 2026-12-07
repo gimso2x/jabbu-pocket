@@ -11,11 +11,12 @@ import { renderItemDetail } from "../src/dashboard/detail";
 import { SCRIPT } from "../src/dashboard/html";
 import { contextBar } from "../src/dashboard/load-view";
 import { renderDashboardMain } from "../src/dashboard/main-view";
-import { readPeerAlerts, readPeerHealth } from "../src/dashboard/peer-health";
+import { readPeerAlerts, readPeerHealth, withInstallSessions } from "../src/dashboard/peer-health";
 import type { PeerInstall } from "../src/dashboard/peers";
 import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
 import type { MonitorInfo } from "../src/dashboard/snapshot-monitors";
 import { openStore } from "../src/store/db";
+import type { HostSessionsInfo } from "../src/turn/host-sessions";
 
 const NOW = Date.parse("2026-11-26T12:00:00+09:00");
 const MINUTE = 60_000;
@@ -529,5 +530,74 @@ describe("dashboard operational UX and config", () => {
 		expect(client.renderDashboardMain(baseSnap(), boardOf(), NOW, { view: "inbox" })).toBe(
 			renderDashboardMain(baseSnap(), boardOf(), NOW, { view: "inbox" }),
 		);
+	});
+});
+
+describe("withInstallSessions and per-bot peer sessions", () => {
+	const NOW = 1_800_000_000_000;
+
+	test("withInstallSessions wires byInstall into the daemon section and names each bot's count", () => {
+		const peers: PeerInstall[] = [
+			{ name: "뚱기", home: "/home/u/.jabbu-ttungi", workspaceDir: "/home/u/.jabbu-ttungi/w", timezone: "Asia/Seoul" },
+		];
+		const list = (): readonly (readonly string[])[] => [
+			["omp", "--mode", "rpc", "--session-dir", "/home/u/.jabbu/workspace/s/a"],
+			["omp", "--mode", "rpc-ui", "--session-dir", "/home/u/.jabbu-ttungi/workspace/s/b"],
+			["omp", "-p", "무관"],
+		];
+		const daemonSection: { ok: true; running: boolean; hostSessions: HostSessionsInfo } = {
+			ok: true,
+			running: true,
+			hostSessions: { count: 2, ceiling: 8 },
+		};
+		const { daemon, peerSessions } = withInstallSessions(daemonSection, "/home/u/.jabbu", "송박", peers, list);
+		expect(daemon.ok && daemon.hostSessions?.byInstall).toEqual([
+			{ name: "송박", count: 1 },
+			{ name: "뚱기", count: 1 },
+		]);
+		expect([...peerSessions]).toEqual([
+			["송박", 1],
+			["뚱기", 1],
+		]);
+	});
+
+	test("without peers nothing is measured and the daemon section passes through untouched", () => {
+		const { daemon, peerSessions } = withInstallSessions(
+			{ ok: true, running: true, hostSessions: { count: 1, ceiling: 8 } },
+			"/home/u/.jabbu",
+			"송박",
+			[],
+		);
+		expect(peerSessions.size).toBe(0);
+		expect(daemon.ok && daemon.hostSessions).toEqual({ count: 1, ceiling: 8 });
+	});
+
+	test("readPeerHealth attaches each peer's session count from the map", () => {
+		const peerA = mkdtempSync(join(tmpdir(), "jabbu-sess-a-"));
+		const peerB = mkdtempSync(join(tmpdir(), "jabbu-sess-b-"));
+		try {
+			const peers: PeerInstall[] = [
+				{ name: "뚱기", home: peerA, workspaceDir: join(peerA, "w"), timezone: "Asia/Seoul" },
+				{ name: "서팍", home: peerB, workspaceDir: join(peerB, "w"), timezone: "Asia/Seoul" },
+			];
+			const health = readPeerHealth(peers, NOW, undefined, undefined, new Map([["뚱기", 2]]));
+			expect(health.map((item) => item.sessions)).toEqual([2, 0]);
+		} finally {
+			rmSync(peerA, { recursive: true, force: true });
+			rmSync(peerB, { recursive: true, force: true });
+		}
+	});
+
+	test("without the map the session field stays absent", () => {
+		const peerA = mkdtempSync(join(tmpdir(), "jabbu-sess-c-"));
+		try {
+			const health = readPeerHealth(
+				[{ name: "뚱기", home: peerA, workspaceDir: join(peerA, "w"), timezone: "Asia/Seoul" }],
+				NOW,
+			);
+			expect(health[0]?.sessions).toBeUndefined();
+		} finally {
+			rmSync(peerA, { recursive: true, force: true });
+		}
 	});
 });

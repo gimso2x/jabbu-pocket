@@ -40,6 +40,7 @@ import {
 	readInstallAlerts,
 	readPeerAlerts,
 	readPeerHealth,
+	withInstallSessions,
 } from "./peer-health";
 import {
 	baseTask,
@@ -228,6 +229,7 @@ export type DashboardConfig = Partial<
 	 */
 	channels?: {
 		discord?: {
+			displayName?: string; // the primary bot's label in the per-bot host session counts
 			guildIds?: string[];
 			peerBots?: Array<{ userId: string; name: string }>;
 			logChannelId?: string;
@@ -614,17 +616,20 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			const peer: PeerAlertInfo[] = readPeerAlerts(deps.peers ?? [], now, iso, deps.collectGates ?? collectGates);
 			return { items: [...own, ...peer].sort((a, b) => Date.parse(b.lastAt) - Date.parse(a.lastAt)) };
 		});
+		const primary = config?.channels?.discord?.displayName ?? "본 봇";
+		const installed = withInstallSessions(await daemon, deps.homeDir, primary, deps.peers ?? []);
+		const sess = installed.peerSessions;
 		const peerHealth =
-			(deps.peers?.length ?? 0) === 0
+			sess.size === 0
 				? undefined
-				: await section(() => ({ items: readPeerHealth(deps.peers ?? [], now) }));
+				: await section(() => ({ items: readPeerHealth(deps.peers ?? [], now, undefined, undefined, sess) }));
 
 		const resolvedUsage =
 			usageLimits === undefined ? undefined : withAgyBlockedOverlay(await usageLimits, deps.homeDir, deps.peers, now);
 		return {
 			generatedAt: iso(now),
 			timezone,
-			daemon: await daemon,
+			daemon: installed.daemon,
 			turns: withoutTaskThreads(await turns),
 			tasks: await tasks,
 			flows: await flows,
