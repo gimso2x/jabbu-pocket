@@ -206,10 +206,7 @@ export interface MailboxDeps {
 	defaultModel?: string;
 	/** Config default thinking level; restored after a refusal fallback when the origin sets none. */
 	defaultThinking?: string;
-	/**
-	 * Root of pre-heal session backups (`<root>/<originKey encoded>/<UTC timestamp>.jsonl`); the daemon always sets it.
-	 * A session-file heal (restore failed on a removed model) is skipped without it.
-	 */
+	/** Root of pre-heal session backups (`<root>/<originKey encoded>/<UTC timestamp>.jsonl`); the daemon sets it. A heal is skipped without it. */
 	sessionBackupsRoot?: string;
 	idleStopMs?: number;
 	/** Consecutive failed turns that fire `onEscalate` (default 3); 0 disables escalation. */
@@ -315,10 +312,7 @@ export interface TurnHeads {
 export interface OpenDialogs {
 	/** Dialogs of the origin still waiting for an answer. */
 	open(originKey: string): number;
-	/**
-	 * Gives the owner's text to the origin's one open dialog. Resolves true once the dialog read it; false when there
-	 * was not exactly one open or it closed before reading the text (the message must then take the normal path).
-	 */
+	/** Gives the owner's text to the origin's one open dialog: true once read; false if not exactly one was open or it closed first (normal path then). */
 	answer(originKey: string, text: string): Promise<boolean>;
 	/** A plain message arrived while 2+ dialogs wait: tell the owner where to answer (never awaits the platform). */
 	ambiguous(info: { originKey: string; threadRef: string }): void;
@@ -409,6 +403,8 @@ export type SessionOpenCheck =
 export interface ActiveTurn {
 	opRef: string;
 	threadRef: string; // replies go to the thread of the message that started the turn
+	/** The row that opened the turn (steered rows join it later): a late-read `!stop` is judged by when this one was sent. */
+	rootId: string;
 	/** Set when a peer bot's message started the turn: its failure notice goes back to that bot. */
 	peer: TurnPeer | undefined;
 	startedAt: number;

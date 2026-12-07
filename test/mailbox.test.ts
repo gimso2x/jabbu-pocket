@@ -27,6 +27,7 @@ import {
 	NO_MODEL_NOTICE,
 	NOTHING_TO_STOP_TEXT,
 	OWNER_STOPPED_TEXT,
+	STALE_STOP_TEXT,
 	STEER_BEFORE_ANSWER_SEEN_NOTE,
 } from "../src/core/mailbox-notices";
 import type { MailboxDeps, TurnHeadsDeps } from "../src/core/mailbox-types";
@@ -341,6 +342,8 @@ let threadBot: { id: string | undefined } | undefined;
 let hostTools: boolean | undefined;
 /** Set: the router reads turn HEADs through it (the wiki turn notes). */
 let turnHeads: TurnHeadsDeps | undefined;
+/** Set: the router reads when a row was sent through it (a platform that knows send times). */
+let sentTimes: Map<string, number> | undefined;
 
 /** Fresh router over the current test knobs; `defaultModel` is only readable here, so stale-model tests rebuild the router. */
 function buildRouter(): OriginRouter {
@@ -354,6 +357,7 @@ function buildRouter(): OriginRouter {
 		...(hostTools === undefined ? {} : { hostTools: () => hostTools ?? true }),
 		...(sessionBackupsRoot === undefined ? {} : { sessionBackupsRoot }),
 		...(turnHeads === undefined ? {} : { turnHeads }),
+		...(sentTimes === undefined ? {} : { sentAt: (id: string) => sentTimes?.get(id) }),
 		...(threadBot === undefined
 			? {}
 			: {
@@ -420,6 +424,7 @@ beforeEach(() => {
 	threadBot = undefined;
 	hostTools = undefined;
 	turnHeads = undefined;
+	sentTimes = undefined;
 	router = buildRouter();
 });
 
@@ -1303,6 +1308,109 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 		expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([P("first"), P("after")]);
 		await untilFinal(mailbox, driver, () => driver.release());
 		expect(store.getInbound(after.platformMessageId)?.state).toBe("answered");
+	});
+
+	describe("a stop read late acts only on what was sent before it", () => {
+		const sentAt = (times: Array<[{ platformMessageId: string }, number]>) => {
+			sentTimes = new Map(times.map(([row, at]) => [row.platformMessageId, at]));
+			router = buildRouter();
+		};
+
+		test("a turn started by a message sent after the stop keeps running and answers", async () => {
+			driverOptions = { holdTurns: true };
+			const job = msg("job");
+			const stop = msg("!stop");
+			sentAt([
+				[stop, 100],
+				[job, 200],
+			]);
+			const mailbox = router.mailbox(ORIGIN);
+			await router.route(job);
+			const driver = drivers[0] as SteerFailingDriver;
+			await router.route(stop);
+			expect(driver.calls.filter((c) => c.startsWith("abort"))).toEqual([]);
+			expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, STALE_STOP_TEXT]]);
+			expect(store.getInbound(job.platformMessageId)?.state).toBe("dispatched");
+			await untilFinal(mailbox, driver, () => driver.release());
+			expect(store.getInbound(job.platformMessageId)?.state).toBe("answered");
+			expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toContain(`ECHO ${turn("job")}`);
+		});
+
+		test("the root row decides: an older steered row does not make the stop apply", async () => {
+			driverOptions = { holdTurns: true };
+			const root = msg("root");
+			const older = msg("older steer");
+			const stop = msg("!stop");
+			sentAt([
+				[older, 50],
+				[stop, 100],
+				[root, 200],
+			]);
+			await router.route(root);
+			await router.route(older);
+			const driver = drivers[0] as SteerFailingDriver;
+			expect(driver.calls).toContain(S(older.text));
+			await router.route(stop);
+			expect(driver.calls.filter((c) => c.startsWith("abort"))).toEqual([]);
+			expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, STALE_STOP_TEXT]]);
+		});
+
+		test("a stop sent after the root still stops the turn", async () => {
+			driverOptions = { holdTurns: true };
+			const job = msg("job");
+			const stop = msg("!stop");
+			sentAt([
+				[job, 100],
+				[stop, 200],
+			]);
+			await router.route(job);
+			const driver = drivers[0] as SteerFailingDriver;
+			await router.route(stop);
+			expect(driver.calls.filter((c) => c.startsWith("abort"))).toEqual(["abortAndClearQueue"]);
+			expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, OWNER_STOPPED_TEXT]]);
+		});
+
+		test("only waiting rows sent before the stop are cancelled; later ones stay waiting", async () => {
+			driverOptions = { holdTurns: true };
+			failLeafIds = 2;
+			const first = msg("first");
+			const before = msg("before the stop");
+			const after = msg("!followup after the stop");
+			const stop = msg("!stop");
+			sentAt([
+				[first, 10],
+				[before, 20],
+				[stop, 100],
+				[after, 150],
+			]);
+			await router.route(first);
+			await router.route(before);
+			await router.route(after);
+			await router.route(stop);
+			const opRef = `stop:${stop.platformMessageId}`;
+			expect(store.getInbound(before.platformMessageId)).toMatchObject({ state: "discarded", opRef });
+			expect(store.getInbound(after.platformMessageId)?.state).not.toBe("discarded");
+		});
+
+		test("a stale stop with a root sent after it still cancels earlier waiting rows, one reply carries both notes", async () => {
+			driverOptions = { holdTurns: true };
+			failLeafIds = 2;
+			const stop = msg("!stop");
+			const root = msg("root");
+			const waiting = msg("waiting early");
+			sentAt([
+				[stop, 100],
+				[root, 200],
+				[waiting, 20],
+			]);
+			await router.route(root);
+			await router.route(waiting);
+			const driver = drivers[0] as SteerFailingDriver;
+			await router.route(stop);
+			expect(driver.calls.filter((c) => c.startsWith("abort"))).toEqual([]);
+			expect(store.getInbound(waiting.platformMessageId)?.state).toBe("discarded");
+			expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, `${STALE_STOP_TEXT} 대기 1개를 취소했습니다.`]]);
+		});
 	});
 
 	test("an abort that throws: the child is stopped without another state() call, the answer stays, the next message reopens the same session", async () => {

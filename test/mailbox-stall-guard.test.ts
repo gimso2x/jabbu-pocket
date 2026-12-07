@@ -87,6 +87,7 @@ function makeTurn(overrides: Partial<ActiveTurn> = {}): ActiveTurn {
 	return {
 		opRef: "op-1",
 		threadRef: "dm:1",
+		rootId: "dm:1",
 		peer: undefined,
 		startedAt: 1000,
 		startedMono: 1000,

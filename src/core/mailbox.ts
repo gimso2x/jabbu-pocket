@@ -97,6 +97,7 @@ import {
 	shouldResetStallOnRelease,
 	stallPhaseOf,
 } from "./mailbox-stall";
+import { abortForStop, sentAfterOf } from "./mailbox-stop";
 import {
 	OWN_ANSWER_LINE,
 	ownerThreadRootBlock,
@@ -1727,11 +1728,7 @@ export class OriginMailbox {
 	async #stopTurn(row: InboundRow, opRef: string): Promise<void> {
 		const { store, originKey, log, sentAt } = this.#deps;
 		// A stop read late (backfill after a reconnect) acts only on what was sent before it.
-		const stopSentAt = sentAt?.(row.platformMessageId);
-		const sentAfterStop = (platformMessageId: string): boolean => {
-			const at = stopSentAt === undefined ? undefined : sentAt?.(platformMessageId);
-			return at !== undefined && stopSentAt !== undefined && at > stopSentAt;
-		};
+		const sentAfterStop = sentAfterOf(sentAt, row.platformMessageId);
 		const pendingIds = store.listInbound({ originKey, state: "pending" }).map((pending) => pending.platformMessageId);
 		const earlier = new Set(
 			pendingIds.slice(0, Math.max(pendingIds.indexOf(row.platformMessageId), 0)).filter((id) => !sentAfterStop(id)),
@@ -1751,29 +1748,12 @@ export class OriginMailbox {
 			answer(NOTHING_TO_STOP_TEXT);
 			return;
 		}
-		const turnRows = store
-			.listInbound({ originKey, state: "dispatched" })
-			.filter((dispatched) => dispatched.opRef === turn.opRef);
-		if (turnRows.length > 0 && turnRows.every((turnRow) => sentAfterStop(turnRow.platformMessageId))) {
+		if (sentAfterStop(turn.rootId)) {
 			log.info("owner_stop_stale", { origin: originKey, opRef: turn.opRef, cancelled: cancelled.length });
 			answer(STALE_STOP_TEXT);
 			return;
 		}
-		let stopChild = false,
-			droppedSteers = 0;
-		try {
-			if (driver.abortAndClearQueue !== undefined) await driver.abortAndClearQueue();
-			else {
-				const off = driver.onFinal((final) => {
-					if (final.opRef === turn.opRef) droppedSteers = final.droppedSteers ?? 0;
-				});
-				await driver.abort().finally(off);
-				stopChild = (await driver.state()).queuedMessageCount > 0;
-			}
-		} catch (error) {
-			stopChild = true;
-			log.warn("owner_stop_abort_failed", { origin: originKey, opRef: turn.opRef, error: String(error) });
-		}
+		const { stopChild, droppedSteers } = await abortForStop(driver, turn, log, originKey);
 		if (droppedSteers > 0) note += ` 아직 모델에 전달되지 않은 끼워넣기 ${droppedSteers}건도 취소했습니다.`;
 		log.info("owner_stop", { origin: originKey, opRef: turn.opRef, cancelled: cancelled.length, stopChild });
 		const settles = this.#turn === turn && this.#driver === driver;
