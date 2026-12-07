@@ -17,6 +17,15 @@ export const octal = (mode: number): string => `0${mode.toString(8)}`;
 type Report = (ok: boolean, name: string, detail: string) => void;
 
 /**
+ * A 401 from Discord means the token itself was rejected (a wrong token, a reset token, a client secret pasted in
+ * its place): name where a fresh one goes instead of leaving the bare `401: Unauthorized`.
+ */
+const discordTokenHint = (detail: string, botTokenFile: string): string =>
+	detail.includes("401")
+		? `${detail} (token rejected: get a fresh bot token in the Discord Developer Portal and put it in ${botTokenFile}, mode 0600)`
+		: detail;
+
+/**
  * Bound for the git probes below: the same 10 s `requireGitRepo` (`config.ts`) gives its `rev-parse` call, so a
  * wedged git cannot hang `doctor` past one probe. Kept local to this file rather than shared with `config.ts` —
  * that file sits exactly on its LOC baseline. The `timeoutMs` parameter on the two checks is the seam for it.
@@ -52,13 +61,21 @@ export async function checkDiscord(
 		const user = await rest.getCurrentUser();
 		report(true, "discord users/@me", escapeControl(`bot_user_id=${user.id} username=${user.username ?? "?"}`));
 	} catch (error) {
-		report(false, "discord users/@me", escapeControl(error instanceof Error ? error.message : String(error)));
+		report(
+			false,
+			"discord users/@me",
+			escapeControl(discordTokenHint(error instanceof Error ? error.message : String(error), discord.botTokenFile)),
+		);
 	}
 	try {
 		const gateway = await rest.getGatewayBot();
 		report(true, "discord gateway/bot", escapeControl(`url=${gateway.url}`));
 	} catch (error) {
-		report(false, "discord gateway/bot", escapeControl(error instanceof Error ? error.message : String(error)));
+		report(
+			false,
+			"discord gateway/bot",
+			escapeControl(discordTokenHint(error instanceof Error ? error.message : String(error), discord.botTokenFile)),
+		);
 	}
 	if (homeDir !== undefined) checkDiscordGateway(homeDir, config, report);
 }
@@ -108,6 +125,8 @@ export function checkDiscordGateway(
  * a prune bug, disk corruption) must not keep reporting a fresh backup.
  */
 export function checkBackupBundle(homeDir: string, report: Report, warn: (name: string, detail: string) => void): void {
+	// No home yet: the `fail home` line already says to run init, and a first-install warn here would contradict it.
+	if (!existsSync(homeDir)) return;
 	const stamp = readStamp(join(homeDir, "backups"));
 	const bundleSources = BUNDLE_SOURCES.filter((name) => existsSync(join(homeDir, name)));
 	if (stamp === undefined && !existsSync(join(homeDir, "jabbu.db"))) {

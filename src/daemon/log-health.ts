@@ -53,10 +53,15 @@ export function checkLogs(
 			return;
 		}
 	} catch {
-		// Missing: the daemon creates it, so only a home that cannot hold it fails.
+		// Missing: the daemon creates it, so only a home that cannot hold it fails. A home that does not exist at
+		// all is not a permissions problem: say so instead of pointing at writability.
 		try {
 			accessSync(homeDir, constants.W_OK | constants.X_OK);
-		} catch {
+		} catch (inner) {
+			if ((inner as NodeJS.ErrnoException).code === "ENOENT") {
+				report(false, "logs", `${dir} missing (home ${homeDir} does not exist: run the \`init\` command first)`);
+				return;
+			}
 			report(false, "logs", `${dir} missing and ${homeDir} is not writable (the daemon cannot create it)`);
 			return;
 		}
