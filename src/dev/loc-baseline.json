@@ -213,7 +213,7 @@
 	"src/tasks/full-test.ts": 42,
 	"src/tasks/gate.ts": 316,
 	"src/tasks/handoff.ts": 33,
-	"src/tasks/host.ts": 527,
+	"src/tasks/host.ts": 500,
 	"src/tasks/land.ts": 395,
 	"src/tasks/ledger.ts": 597,
 	"src/tasks/notify.ts": 775,

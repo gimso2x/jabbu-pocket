@@ -23,7 +23,6 @@ import { BACKUP_FUTURE_TOLERANCE_MS } from "../ops/gate-thresholds";
 import { collectGates, type Gate, type GateState, type GatesOptions, gateOptionsFromConfig } from "../ops/gates";
 import { OFFSITE_STAMP_FILE } from "../ops/offsite";
 import { redact } from "../redact";
-import { evaluateTask } from "../tasks/evaluate";
 import type { TaskHostOps } from "../tasks/host";
 import { type ReadTask, readTaskSql, type TaskRow, type TaskSql } from "../tasks/ledger";
 import { headlessStatusFromLedger, sshOmpAgentStatus } from "../tasks/runtime";
@@ -73,6 +72,7 @@ import {
 import { JOB_LIMIT, type JobInfo, jobAllowedRoots, readJobs } from "./snapshot-jobs";
 import { type MonitorInfo, readMonitorsSection } from "./snapshot-monitors";
 import { readUnitJobs } from "./snapshot-unit-jobs";
+import { sharedTaskEvalMemo } from "./task-eval-memo";
 import { withoutTaskThreads } from "./task-work-client";
 import { taskTurnFields } from "./turn";
 import { buildTurnsSection, type PeerTurnError, rows, type ThreadInfo, type TurnInfo } from "./turn-board";
@@ -458,7 +458,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			const info: TaskInfo = { ...baseTask({ row, broken }, timezone), ...durationOf(row) };
 			const [evaluation, herdr, link] = await Promise.all([
 				withTimeout(
-					(async () => evaluateTask(row, deps.hostOps(row.host)))(),
+					(async () => sharedTaskEvalMemo.evaluate(row, deps.hostOps(row.host)))(),
 					TASK_EVAL_TIMEOUT_MS,
 					`${row.taskId} evaluation`,
 				).catch((error: unknown) => ({ ok: false as const, error: message(error) })),

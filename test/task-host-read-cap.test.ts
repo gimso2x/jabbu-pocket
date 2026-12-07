@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_STDOUT_CAP } from "../src/dispatch/omp";
-import { readRegularFile } from "../src/tasks/host";
+import { readRegularFile } from "../src/tasks/read-regular-file";
 
 describe("readRegularFile size cap", () => {
 	test("a file past 64 KiB is refused, like the SSH read path; a small file still reads", async () => {
