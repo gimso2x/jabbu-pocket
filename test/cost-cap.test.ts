@@ -765,6 +765,70 @@ describe("AC-2: daily ledger", () => {
 		expect(readErrors).toEqual([]);
 	});
 
+	// r56 C-F3: `mainModelUsageCost` reads the tail, not the whole file. The fillers are priced `model_usage`
+	// records, so a scan that returned too much (or too little) of the file would miscount.
+	test("mainModelUsageCost reads the tail: a large file's pre-window records never count", async () => {
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		const at = (ms: number): string => new Date(t0 + ms).toISOString();
+		// ~110 bytes per filler line: 2000 lines push the file well past the 64 KiB first tail window.
+		const filler = (i: number): string =>
+			JSON.stringify({
+				type: "model_usage",
+				timestamp: at(-1_000),
+				usage: { cost: { total: 7 } },
+				note: `fill-${i}`,
+			});
+		const fillers = Array.from({ length: 2000 }, (_, i) => filler(i));
+		const sessionFile = join(dir, "sessions", "main-usage-tail.jsonl");
+		mkdirSync(dirname(sessionFile), { recursive: true });
+		writeFileSync(
+			sessionFile,
+			`${[
+				...fillers,
+				{ type: "model_usage", timestamp: at(-7_200_000), usage: { cost: { total: 5 } } },
+				{ type: "model_usage", timestamp: at(1_000), usage: { cost: { total: 1 } } },
+				{ type: "model_usage", timestamp: at(2_000), usage: { cost: { total: 2 } } },
+				{
+					id: "a1",
+					type: "message",
+					timestamp: at(3_000),
+					message: { role: "assistant", usage: { cost: { total: 9 } } },
+				},
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		expect(await mainModelUsageCost({ sessionFile, from: t0, to: t0 + 10_000 })).toEqual({ cost: 3, calls: 2 });
+	});
+
+	test("mainModelUsageCost grows the tail window past records after the window", async () => {
+		const t0 = Date.parse("2026-11-10T12:00:00Z");
+		const at = (ms: number): string => new Date(t0 + ms).toISOString();
+		// Post-window records push the in-window records past the 64 KiB first tail window.
+		const filler = (i: number): string =>
+			JSON.stringify({
+				type: "model_usage",
+				timestamp: at(20_000),
+				usage: { cost: { total: 7 } },
+				note: `fill-${i}`,
+			});
+		const fillers = Array.from({ length: 2000 }, (_, i) => filler(i));
+		const sessionFile = join(dir, "sessions", "main-usage-deep.jsonl");
+		mkdirSync(dirname(sessionFile), { recursive: true });
+		writeFileSync(
+			sessionFile,
+			`${[
+				{ type: "model_usage", timestamp: at(-7_200_000), usage: { cost: { total: 5 } } },
+				{ type: "model_usage", timestamp: at(1_000), usage: { cost: { total: 1 } } },
+				{ type: "model_usage", timestamp: at(2_000), usage: { cost: { total: 2 } } },
+				...fillers,
+			]
+				.map((record) => JSON.stringify(record))
+				.join("\n")}\n`,
+		);
+		expect(await mainModelUsageCost({ sessionFile, from: t0, to: t0 + 10_000 })).toEqual({ cost: 3, calls: 2 });
+	});
+
 	test("sessionWindowCost returns lastEntryId across non-usage entries, ignores session headers, and throws EntryNotFoundError", async () => {
 		const t0 = Date.parse("2026-11-10T12:00:00Z");
 		const at = (ms: number): string => new Date(t0 + ms).toISOString();
