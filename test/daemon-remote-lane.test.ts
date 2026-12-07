@@ -1,5 +1,5 @@
-// r59 remote-lane F1: the daemon injects its live `dispatchHosts` into the LaneManager, so a configured remote host
-// reaches the 1단계 boundary ("not yet supported") instead of being refused as an unknown host.
+// r61 remote-lane F1+F2: the daemon injects its live `dispatchHosts` into the LaneManager, so a configured remote
+// host passes the start boundary (unknown hosts are still refused) and fails at the plain local start checks.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Daemon } from "../src/daemon/daemon";
 import { createLogger } from "../src/log";
@@ -47,13 +47,13 @@ function workStartTool(started: Daemon) {
 	return tool;
 }
 
-describe("daemon injects dispatchHosts into the lane manager (r59 remote-lane F1)", () => {
-	test("a configured host is refused as not-yet-supported, an unknown host as unknown", async () => {
+describe("daemon injects dispatchHosts into the lane manager (r61 remote-lane F1+F2)", () => {
+	test("a configured host passes the boundary and fails at the plain start checks, an unknown host is refused", async () => {
 		const started = await boot({ node2: { ssh: "node2", runtime: "ssh-omp" } });
 		const tool = workStartTool(started);
 		const signal = new AbortController().signal;
 		await expect(tool?.execute({ title: "t", cwd: "/tmp", host: "node2" }, { signal })).rejects.toThrow(
-			"원격 호스트(node2)의 레인 시작은 아직 지원되지 않습니다",
+			"git 저장소가 아닙니다",
 		);
 		await expect(tool?.execute({ title: "t", cwd: "/tmp", host: "ghost" }, { signal })).rejects.toThrow(
 			"알 수 없는 호스트: ghost",

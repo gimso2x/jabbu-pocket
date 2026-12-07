@@ -89,7 +89,7 @@ import {
 	STATE_TEXT,
 	STOPPED_REPLY,
 } from "./manager-constants";
-import { hostOpsOfLane } from "./manager-host";
+import { hostOpsOfLane, remoteLaneMeta, remoteLaneStartPaths } from "./manager-host";
 import { PrLandHost } from "./manager-pr-land";
 import { PrWatchRunner } from "./manager-pr-watch";
 import { detachSummary, discardText, failedChecksOf, pauseButton, slugify, splitModelThinking } from "./manager-text";
@@ -532,6 +532,7 @@ export class LaneManager {
 					externalPr = resolved.value;
 				}
 				// The lane's host ops are fixed at start time, so a remote lane's worktree is made by its host's ops.
+				const remote = remoteLaneStartPaths(this.#deps.remoteLane, startHostOf(input.host), repo, laneId);
 				const made = await this.hostOpsFor(startHostOf(input.host)).createWorktree({ repo, worktree, branch });
 				if (!made.ok) throw new LaneInputError(`레인 worktree를 만들지 못했습니다: ${made.error}`);
 				created = true;
@@ -590,6 +591,7 @@ export class LaneManager {
 						repo,
 						worktree,
 						branch,
+						...remoteLaneMeta(remote, originKey),
 						baseBranch,
 						// Unrated lanes count as DEFAULT_LANE_RISK; the confident band is for explicit risks only.
 						...(input.risk === undefined && floored.risk === risk ? {} : { risk: floored.risk }),

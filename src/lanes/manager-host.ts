@@ -1,8 +1,13 @@
 // 원격 작업 레인(1단계)의 host 조각: `LaneMeta`의 선택 원격 필드와, 레인 host별 host ops(`dispatchHosts`의
 // sshTarget 기반 `createTaskHostOps` 또는 주입 팩토리). manager.ts의 줄 수 래칫 안에서 이 주제를 나눠 둔다.
 import type { JabbuConfig } from "../config";
+import type { DispatchHostConfig } from "../config-dispatch-hosts";
+import { sessionDirFor } from "../core/origin";
 import type { ProcessRunner } from "../dispatch/omp";
+import { worktreePathOf } from "../tasks/docs";
 import { resolveTaskHost, type TaskHostOps } from "../tasks/host";
+import { resolveRemoteRepo } from "../tasks/remote-repo";
+import { LaneInputError } from "./manager-constants";
 
 /** Fields of a lane that runs on a `dispatchHosts` host (`jabbu_work_start` `host`): the configured entry and its
  * remote `repo`, worktree and session dir. Every field is absent on a local lane, so serialization stays as before. */
@@ -36,4 +41,49 @@ export function hostOpsOfLane(
 	if (entry !== undefined && entry.laneSessionRoot === undefined)
 		throw new Error(`호스트 ${host}에 laneSessionRoot가 없어 레인을 둘 수 없습니다`);
 	return resolveTaskHost(host, hosts, { run: seams?.run });
+}
+
+/** The remote paths a lane start on `host` uses: the host's repo mapping, the worktree under it, and the entry. */
+export interface RemoteLaneStartPaths {
+	host: string;
+	entry: DispatchHostConfig & { laneSessionRoot: string };
+	remoteRepo: string;
+	remoteWorktree: string;
+}
+
+/**
+ * Resolves a remote lane's repo/worktree before anything is created: the host must be configured, take lanes
+ * (`laneSessionRoot`), and map the repo (`dispatchHosts.<h>.repos`). A missing mapping is refused — without it the
+ * remote `worktree add` would run against a local path that is not there. A local lane is `undefined`.
+ */
+export function remoteLaneStartPaths(
+	seams: Pick<LaneRemoteLaneSeams, "dispatchHosts"> | undefined,
+	host: string | undefined,
+	repo: string,
+	laneId: string,
+): RemoteLaneStartPaths | undefined {
+	if (host === undefined) return undefined;
+	const hosts = seams?.dispatchHosts();
+	const entry = hosts !== undefined && Object.hasOwn(hosts, host) ? hosts[host] : undefined;
+	if (entry === undefined) throw new LaneInputError(`알 수 없는 호스트: ${host}`);
+	const laneSessionRoot = entry.laneSessionRoot;
+	if (laneSessionRoot === undefined)
+		throw new LaneInputError(`호스트 ${host}에 laneSessionRoot가 없어 레인을 둘 수 없습니다`);
+	const remoteRepo = resolveRemoteRepo(repo, host, entry);
+	if (remoteRepo === undefined)
+		throw new LaneInputError(
+			`호스트 ${host}에 저장소 ${repo}의 원격 경로가 없습니다(dispatchHosts.${host}.repos에 매핑하세요)`,
+		);
+	return { host, entry: { ...entry, laneSessionRoot }, remoteRepo, remoteWorktree: worktreePathOf(remoteRepo, laneId) };
+}
+
+/** The remote fields `insertLane` records for a remote lane; a local lane records none of them. */
+export function remoteLaneMeta(remote: RemoteLaneStartPaths | undefined, originKey: string): LaneRemoteFields {
+	if (remote === undefined) return {};
+	return {
+		host: remote.host,
+		remoteRepo: remote.remoteRepo,
+		remoteWorktree: remote.remoteWorktree,
+		remoteSessionDir: sessionDirFor(remote.entry.laneSessionRoot, originKey, 1),
+	};
 }

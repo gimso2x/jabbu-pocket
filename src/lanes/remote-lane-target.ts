@@ -1,5 +1,5 @@
 // 원격 작업 레인(2단계)의 전송 목적지: 레인 meta의 host·원격 필드와 `dispatchHosts` 설정을 `ssh-rpc-spawn` 입력으로
-// 엮는다. bot-driver의 `remoteLaneTargetFor` seam과 run.ts의 배선이 쓴다(1단계 시작 거부 경계는 그대로 둔다).
+// 엮는다. bot-driver의 `remoteLaneTargetFor` seam과 run.ts의 배선이 쓴다(2단계부터 시작 경계가 열려 meta가 채워진 레인에 닿는다).
 import { join } from "node:path";
 import type { DispatchHostConfig } from "../config-dispatch-hosts";
 import { laneUnitName } from "../omp/ssh-rpc-spawn";

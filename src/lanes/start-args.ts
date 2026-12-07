@@ -12,7 +12,7 @@ import { parseLaneAcceptance, parseLaneRisk } from "./worktree";
 /**
  * `LaneManager.start`'s arguments, validated (`LaneInputError` on the first bad one); a reservation runs it too, so it
  * fails when stored. `tiers`: the configured lane model tiers. `hosts`: the live `dispatchHosts` — a `host` argument
- * naming no entry is refused, a configured one at the 1단계 remote boundary below.
+ * naming no entry is refused below; a configured one starts.
  */
 export function parseStartArgs(
 	input: {
@@ -45,7 +45,7 @@ export function parseStartArgs(
 	if (!externalPr.ok) throw new LaneInputError(externalPr.problem);
 	const workflow = workflowChoice(input.workflow);
 	const host = startHostOf(input.host);
-	if (host !== undefined) refuseRemoteStart(hosts, host);
+	if (host !== undefined) refuseUnknownHost(hosts, host);
 	// Kept for the independent review: the spec it reads first. A cut one says so inside; the lane gets the whole brief.
 	const fullBrief = redact(typeof input.brief === "string" ? input.brief.trim() : "");
 	const briefCut = fullBrief.length > MAX_BRIEF_CHARS;
@@ -90,11 +90,8 @@ function laneTier(tier: unknown, tiers: LaneModelTiers): LaneModelTier | undefin
 	);
 }
 
-/** The 1단계 remote-lane boundary: `host` must name a `dispatchHosts` entry, and a configured one is refused until
- * the remote session transport ships (2단계) — before any worktree, thread or registry row is made. */
-export function refuseRemoteStart(hosts: JabbuConfig["dispatchHosts"] | undefined, host: string): void {
+/** The remote-lane boundary: `host` must name a `dispatchHosts` entry; an unknown host is refused before any
+ * worktree, thread or registry row is made. A configured host starts (2단계 transport). */
+export function refuseUnknownHost(hosts: JabbuConfig["dispatchHosts"] | undefined, host: string): void {
 	if (hosts === undefined || !Object.hasOwn(hosts, host)) throw new LaneInputError(`알 수 없는 호스트: ${host}`);
-	throw new LaneInputError(
-		`원격 호스트(${host})의 레인 시작은 아직 지원되지 않습니다: 원격 전송이 연결되면 시작할 수 있습니다.`,
-	);
 }

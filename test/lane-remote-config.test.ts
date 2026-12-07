@@ -12,6 +12,7 @@ import { LIVE_FIELDS, planReload } from "../src/daemon/reload";
 import { DiscordChannel } from "../src/discord/channel";
 import type { ProcessRunner } from "../src/dispatch/omp";
 import { LaneManager } from "../src/lanes/manager";
+import { remoteLaneMeta, remoteLaneStartPaths } from "../src/lanes/manager-host";
 import type { LaneSessionOps } from "../src/lanes/manager-session";
 import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import type { LaneMeta } from "../src/lanes/status";
@@ -241,18 +242,19 @@ describe("LaneManager remote-host boundary and hostOpsFor", () => {
 		);
 	});
 
-	test("start refuses an unknown host and a configured remote host before any side effect", async () => {
+	test("start refuses an unknown host before any side effect; a configured remote host passes the boundary", async () => {
 		const manager = build({ remoteLane: { dispatchHosts: () => ({ node2: { ssh: "node2", runtime: "ssh-omp" } }) } });
 		await expect(manager.start({ title: "t", cwd: "/tmp", channel: "C", host: "ghost" })).rejects.toThrow(
 			"알 수 없는 호스트: ghost",
 		);
+		// The boundary moved: a configured host reaches the plain local start checks (here: not a repo).
 		await expect(manager.start({ title: "t", cwd: "/tmp", channel: "C", host: "node2" })).rejects.toThrow(
-			"원격 호스트(node2)의 레인 시작은 아직 지원되지 않습니다",
+			"git 저장소가 아닙니다",
 		);
 		expect(store.listLanes()).toHaveLength(0);
 	});
 
-	test("reserve refuses a remote or unknown host before storing the reservation", async () => {
+	test("reserve refuses an unknown host; a configured remote host passes the boundary", async () => {
 		const manager = build({ remoteLane: { dispatchHosts: () => ({ node2: { ssh: "node2", runtime: "ssh-omp" } }) } });
 		await expect(
 			manager.reserve({
@@ -262,6 +264,7 @@ describe("LaneManager remote-host boundary and hostOpsFor", () => {
 				threadRef: "t",
 			}),
 		).rejects.toThrow("알 수 없는 호스트: ghost");
+		// The boundary moved: a configured host reaches the repo check (here: not a repo).
 		await expect(
 			manager.reserve({
 				args: { title: "r", cwd: "/tmp", channel: "C", host: "node2" },
@@ -269,7 +272,7 @@ describe("LaneManager remote-host boundary and hostOpsFor", () => {
 				originKey: "o",
 				threadRef: "t",
 			}),
-		).rejects.toThrow("원격 호스트(node2)의 레인 시작은 아직 지원되지 않습니다");
+		).rejects.toThrow("git 저장소가 아닙니다");
 	});
 
 	test("hostOpsFor(undefined) is the injected default ops, and an injected factory serves a remote host", () => {
@@ -327,5 +330,53 @@ describe("LaneManager remote-host boundary and hostOpsFor", () => {
 			},
 		});
 		expect(typeof withRoot.hostOpsFor("node2").headOf).toBe("function");
+	});
+});
+
+describe("remote lane start paths (r61 remote-lane F1+F2)", () => {
+	const seams = {
+		dispatchHosts: () => ({
+			node2: {
+				ssh: "node2",
+				runtime: "ssh-omp" as const,
+				laneSessionRoot: "/srv/jabbu/lanes",
+				repos: { "/home/me/jabbu-pocket": "/srv/jabbu-pocket" },
+			},
+		}),
+	};
+
+	test("a local lane has no remote paths and records no remote meta", () => {
+		expect(remoteLaneStartPaths(seams, undefined, "/home/me/jabbu-pocket", "L-20261207-01")).toBeUndefined();
+		expect(remoteLaneMeta(undefined, "jabbu/work/test")).toEqual({});
+	});
+
+	test("an unknown host, a host without laneSessionRoot and an unmapped repo are refused", () => {
+		expect(() => remoteLaneStartPaths(seams, "ghost", "/home/me/jabbu-pocket", "L-20261207-01")).toThrow(
+			"알 수 없는 호스트: ghost",
+		);
+		const noRoot = {
+			dispatchHosts: () => ({ node2: { ssh: "node2", runtime: "ssh-omp" as const } }),
+		};
+		expect(() => remoteLaneStartPaths(noRoot, "node2", "/home/me/jabbu-pocket", "L-20261207-01")).toThrow(
+			"호스트 node2에 laneSessionRoot가 없어 레인을 둘 수 없습니다",
+		);
+		expect(() => remoteLaneStartPaths(seams, "node2", "/home/me/other", "L-20261207-01")).toThrow(
+			"호스트 node2에 저장소 /home/me/other의 원격 경로가 없습니다",
+		);
+	});
+
+	test("a mapped repo resolves to the remote worktree and the session dir under laneSessionRoot", () => {
+		const remote = remoteLaneStartPaths(seams, "node2", "/home/me/jabbu-pocket", "L-20261207-01");
+		expect(remote).toMatchObject({
+			host: "node2",
+			remoteRepo: "/srv/jabbu-pocket",
+			remoteWorktree: "/srv/jabbu-pocket-l-20261207-01",
+		});
+		expect(remoteLaneMeta(remote, "jabbu/work/test")).toEqual({
+			host: "node2",
+			remoteRepo: "/srv/jabbu-pocket",
+			remoteWorktree: "/srv/jabbu-pocket-l-20261207-01",
+			remoteSessionDir: "/srv/jabbu/lanes/jabbu%2Fwork%2Ftest/e1",
+		});
 	});
 });
