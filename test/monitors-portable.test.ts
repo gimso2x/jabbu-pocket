@@ -600,6 +600,37 @@ describe("monitors export atomicity (r21 F7)", () => {
 		expect(readdirSync(dir).filter((name) => name.includes(".tmp-"))).toEqual([]);
 	});
 
+	test("missing nested script and procedure keep their previous exported copies", () => {
+		const h = home("jabbu-portable-nested-");
+		const script = join(h.dir, "scripts", "checks", "disk.sh");
+		const procedure = join(h.config.workspaceDir, "procedures", "daily", "steps.md");
+		mkdirSync(join(h.dir, "scripts", "checks"), { recursive: true });
+		mkdirSync(join(h.config.workspaceDir, "procedures", "daily"), { recursive: true });
+		writeFileSync(script, "#!/bin/sh\necho disk\n");
+		chmodSync(script, 0o755);
+		writeFileSync(procedure, "daily steps\n");
+		addMonitor(h, {
+			name: "disk",
+			trigger: { kind: "script", command: [script], intervalMs: 60_000 },
+			instruction: "check disk",
+			procedureFiles: [procedure],
+		});
+		const dir = tempDir("jabbu-export-nested-");
+		const ledger = ledgerOf(h);
+		exportMonitors(ledger, dir, ctxOf(h), { withFiles: true });
+		const scriptCopy = join(dir, "files", "scripts", "checks", "disk.sh");
+		const procedureCopy = join(dir, "files", "workspace", "procedures", "daily", "steps.md");
+		expect(readFileSync(scriptCopy, "utf8")).toBe("#!/bin/sh\necho disk\n");
+		expect(readFileSync(procedureCopy, "utf8")).toBe("daily steps\n");
+		rmSync(script);
+		rmSync(procedure);
+		const result = exportMonitors(ledger, dir, ctxOf(h), { withFiles: true });
+		expect(result.warnings.filter((warning) => warning.includes("previous copy kept"))).toHaveLength(2);
+		expect(readFileSync(scriptCopy, "utf8")).toBe("#!/bin/sh\necho disk\n");
+		expect(readFileSync(procedureCopy, "utf8")).toBe("daily steps\n");
+		expect(lstatSync(scriptCopy).mode & 0o777).toBe(0o755);
+	});
+
 	test("a failed files/ swap keeps both previous trees and leaves no litter (r35 F5)", async () => {
 		const h = home("jabbu-portable-f5-");
 		seedSource(h);
