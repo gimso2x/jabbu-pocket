@@ -20,7 +20,6 @@ export const WATCH_MAX_DIRS = 4000;
 /** A failed watch is started again no earlier than this (monotonic). */
 export const WATCH_RETRY_MS = 60_000;
 const HOUR_MS = 3_600_000;
-const SKIPPED_DIRS = [".git", "node_modules"];
 
 export interface WatchDeps {
 	/** The user's home: roots must live strictly under it. */
@@ -96,17 +95,20 @@ interface Entry {
 
 const within = (path: string, dir: string): boolean => path === dir || path.startsWith(dir + sep);
 
-/** Counts directories under `root` without following symlinks, skipping `.git`, `node_modules` and protected paths. */
-async function countDirs(root: string, protectedPaths: readonly string[], limit: number): Promise<number> {
+/**
+ * Counts directories under `root` without following symlinks. Every directory counts, including `.git`,
+ * `node_modules` and protected subtrees: the recursive watch opens a watch on those too, so skipping them
+ * here would let the real inotify count run past the limit unchecked. The event filter still drops
+ * changes under those paths; only the count changed.
+ */
+async function countDirs(root: string, limit: number): Promise<number> {
 	let count = 0;
 	for (const stack = [root]; stack.length > 0 && count <= limit; ) {
 		const dir = stack.pop() as string;
 		count += 1;
 		const entries = await readdir(dir, { withFileTypes: true }).catch(() => []); // vanished or unreadable: not counted
 		for (const entry of entries) {
-			const path = join(dir, entry.name);
-			if (entry.isDirectory() && !SKIPPED_DIRS.includes(entry.name) && !protectedPaths.some((p) => within(path, p)))
-				stack.push(path);
+			if (entry.isDirectory()) stack.push(join(dir, entry.name));
 		}
 	}
 	return count;
@@ -248,7 +250,7 @@ export class WatchSet {
 				try {
 					const root = resolveWatchRoot(entry.trigger.root, this.#guard());
 					const before = statSync(root); // identity at validation time, before the slow count
-					if ((await countDirs(root, watch.protectedPaths(), WATCH_MAX_DIRS)) > WATCH_MAX_DIRS)
+					if ((await countDirs(root, WATCH_MAX_DIRS)) > WATCH_MAX_DIRS)
 						throw new Error(`watch root has more than ${WATCH_MAX_DIRS} directories`);
 					if (!current()) return;
 					const onChange = (rel: string) => {
