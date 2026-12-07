@@ -37,7 +37,6 @@ import { type HostMetricsInfo, readHostMetrics } from "./host-metrics";
 import {
 	type PeerAlertInfo,
 	type PeerHealthInfo,
-	readBotHealth,
 	readInstallAlerts,
 	readPeerAlerts,
 	withInstallSessions,
@@ -52,6 +51,7 @@ import {
 } from "./peer-work";
 import type { PeerInstall } from "./peers";
 import { countLocalActiveTasks, type DispatchPoolInfo, hasPoolView, readDispatchPool } from "./pool-nodes";
+import { mergedPeerHealthSection } from "./remote-peer-health";
 import { message, type Section, section } from "./section";
 import { createSessionModelReader } from "./session-model";
 import {
@@ -618,12 +618,10 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 		});
 		const botName = config?.channels?.discord?.displayName;
 		const primary = botName ?? "본 봇";
-		const installed = withInstallSessions(await daemon, deps.homeDir, primary, deps.peers ?? []);
-		const sess = installed.peerSessions;
-		const peerHealth =
-			sess.size === 0
-				? undefined
-				: await section(() => ({ items: readBotHealth(deps.homeDir, primary, deps.peers ?? [], now, timezone, sess) }));
+		const peers = deps.peers ?? [];
+		const installed = withInstallSessions(await daemon, deps.homeDir, primary, peers);
+		const bot = { homeDir: deps.homeDir, primary, timezone };
+		const peerHealth = await mergedPeerHealthSection(bot, peers, installed.peerSessions, now, deps.run);
 
 		const resolvedUsage =
 			usageLimits === undefined ? undefined : withAgyBlockedOverlay(await usageLimits, deps.homeDir, deps.peers, now);

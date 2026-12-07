@@ -252,6 +252,8 @@ export async function readEditOverlaps(input: EditOverlapInput): Promise<{ overl
 				sessions.push({ id: `task:${task.task_id}`, kind: "task", name: `TASK ${task.task_id}`, file });
 		}
 		for (const peer of input.peers) {
+			// A remote peer's jabbu.db is not on this host's filesystem.
+			if (peer.ssh !== undefined) continue;
 			const peerDb = join(peer.home, "jabbu.db");
 			if (!existsSync(peerDb)) continue;
 			const handle = new Database(peerDb, { readonly: true, strict: true });

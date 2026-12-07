@@ -117,6 +117,7 @@ export function renderLiveRail(s: DashboardSnapshot, ago: (since: number) => str
 							const warn = !bad && (p.openAlerts > 0 || (p.turns24h?.failed ?? 0) > 0 || p.draining === true);
 							const dot = bad ? "is-danger" : warn ? "is-warning" : "is-success";
 							const info = [
+								p.host ? `@${p.host}` : "",
 								p.turns24h
 									? `진행 ${p.turns24h.open}${p.turns24h.failed > 0 ? ` · 실패 ${p.turns24h.failed}` : ""}`
 									: p.running

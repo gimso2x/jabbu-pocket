@@ -131,6 +131,7 @@ export function renderPeerBotsCard(
 			const stateWord = !p.running ? "꺼짐" : p.draining ? "재시작 중" : "켜짐";
 			const stateTone = !p.running ? "is-danger" : p.draining ? "is-warning" : "is-success";
 			const parts = [
+				p.host ? `@${p.host}` : "",
 				p.discord === undefined ? "" : `Discord ${p.discord === "up" ? "연결" : "끊김"}`,
 				p.turns24h === undefined
 					? ""
@@ -138,6 +139,7 @@ export function renderPeerBotsCard(
 							p.turns24h.failed > 0 ? ` · 실패 ${p.turns24h.failed}` : ""
 						}`,
 				p.openAlerts > 0 ? `알림 ${p.openAlerts}` : "",
+				p.sessions ? `세션 ${p.sessions}개` : "",
 				p.heartbeatAgeMs === undefined ? "" : `하트비트 ${dur(p.heartbeatAgeMs)} 전`,
 				p.agyAccount
 					? `AGY ${p.agyAccount.current}${p.agyAccount.blockedCount > 0 ? ` (차단 ${p.agyAccount.blockedCount})` : ""}`

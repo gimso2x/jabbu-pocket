@@ -36,8 +36,10 @@ function filesStamp(dir: string): string {
  * Tells whether a home changed since the last look, cheaply: SQLite's `data_version` of the own and each peer's ledger (it moves when
  * another connection commits) and the job and heavy-run files.
  */
-export function homeChangeStamp(homeDir: string, peers: readonly { home: string }[] = []): () => string {
-	const dbPaths = [homeDir, ...peers.map((peer) => peer.home)].map((home) => join(home, "jabbu.db"));
+export function homeChangeStamp(homeDir: string, peers: readonly { home: string; ssh?: string }[] = []): () => string {
+	const dbPaths = [homeDir, ...peers.filter((peer) => peer.ssh === undefined).map((peer) => peer.home)].map((home) =>
+		join(home, "jabbu.db"),
+	);
 	return () =>
 		[...dbPaths.map(ledgerVersion), filesStamp(join(homeDir, "jobs")), filesStamp(heavyRunPaths().states)].join("|");
 }

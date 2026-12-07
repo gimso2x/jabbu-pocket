@@ -10,7 +10,7 @@ export const DEFAULT_MIN_FREE_DISK_GIB = 10;
 export const DEFAULT_MAX_WORKERS = 3;
 export const GIB = 1024 ** 3;
 
-/** Snapshot of one remote dispatch host's memory, CPU load, disk headroom and active worker units. */
+/** Snapshot of one remote dispatch host's memory, CPU load, disk headroom, active worker units and omp RPC sessions. */
 export interface RemoteHostProbe {
 	host: string;
 	ssh: string;

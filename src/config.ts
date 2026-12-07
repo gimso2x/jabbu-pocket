@@ -288,8 +288,10 @@ export interface JabbuConfig {
 	 * loopback address; the default is 127.0.0.1. Absent = the command needs `--port`. `herdrWebUrl` is herdr-web-ui's
 	 * address for the agent board's "herdr에서 답하기" links (absent = no link). `opsStatus` is a command printing the
 	 * ops-status JSON for the system view's "호스트 점검" card (absent = no card, no command run);
-	 * `url` links the card head. `usageLimits` lists the commands of the "모델 한도" card (`omp`: argv per provider, `agy`: one argv, `agyAccount`: argv printing the agy account label, `agyAccountsDir`: multi-account dir; absent = no card, no command run). `peerHomes`: other installs on this host (`name` one word, no `:`; `home` absolute)
-	 * whose enabled monitors the monitors view lists read-only beside this install's own.
+	 * `url` links the card head. `usageLimits` lists the commands of the "모델 한도" card (`omp`: argv per provider, `agy`: one argv, `agyAccount`: argv printing the agy account label, `agyAccountsDir`: multi-account dir; absent = no card, no command run). `peerHomes`: other installs (`name` one word, no `:`; `home` absolute, or `~/…` when `ssh` is set)
+	 * whose enabled monitors the monitors view lists read-only beside this install's own. A peer with `ssh` (`alias` or
+	 * `user@host`) lives on another host: its bot health, 24h turn count and omp RPC sessions are probed over ssh and its
+	 * local filesystem is never read; a peer without `ssh` shares this host and is read locally.
 	 */
 	dashboard?: {
 		port: number;
@@ -299,7 +301,7 @@ export interface JabbuConfig {
 		allowedHosts?: string[];
 		opsStatus?: { command: string[]; url?: string };
 		usageLimits?: DashboardUsageLimitsConfig;
-		peerHomes?: Array<{ name: string; home: string }>;
+		peerHomes?: Array<{ name: string; home: string; ssh?: string }>;
 		channelNames?: Record<string, string>;
 	};
 	/** `jabbu-pocket apply` (CLI only). `codeRollback`: code fate when a failed apply's config rollback fails too; see `CodeRollbackMode`. */

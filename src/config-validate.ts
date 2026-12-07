@@ -72,6 +72,9 @@ export function asRecord(value: unknown): Record<string, unknown> | undefined {
 /** Control characters (NUL included) never belong in a path, argument or name that later reaches spawn or the filesystem. */
 export const CONTROL_CHARS = /\p{Cc}/u;
 
+/** An ssh target (`alias` or `user@host`) usable unquoted in an ssh argv: no leading `-` (option injection), no whitespace or control characters. */
+export const SSH_TARGET = /^[^\s-][^\s\p{Cc}]*$/u;
+
 export function requiredString(configPath: string, obj: Record<string, unknown>, key: string, field = key): string {
 	const value = obj[key];
 	if (typeof value !== "string" || value.trim() === "" || CONTROL_CHARS.test(value)) invalid(configPath, field);

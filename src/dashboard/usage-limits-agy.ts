@@ -295,11 +295,11 @@ function safeOverlayFile(raw: string, homeDir: string, userHome = currentHome())
 /** Reads `agyAccounts.statePath` (`{ current, blocked }`) across primary and peer homes; rejects symlinks & protected paths. */
 export function readAgyBlockedOverlay(
 	homeDir: string,
-	peers: readonly Pick<PeerInstall, "home">[],
+	peers: readonly Pick<PeerInstall, "home" | "ssh">[],
 	now: number,
 ): AgyBlockedOverlay {
 	const overlay: AgyBlockedOverlay = { blocked: {} };
-	for (const dir of [homeDir, ...peers.map((p) => p.home)]) {
+	for (const dir of [homeDir, ...peers.filter((p) => p.ssh === undefined).map((p) => p.home)]) {
 		let stateRaw: unknown;
 		try {
 			const cfg = JSON.parse(readFileSync(join(dir, "config.json"), "utf8")) as unknown;
