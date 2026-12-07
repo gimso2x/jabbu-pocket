@@ -149,10 +149,8 @@ export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 		if (result?.ok === true) p.answer = result.output;
 		else p.failure = result === undefined ? "실행 실패" : reasonOf(result);
 	});
-	// (a') 대체: 시간 초과가 아닌 실패(한도 소진 등)만 설정한 대체 모델로 한 번 다시 묻는다.
-	const retried = participants.filter(
-		(p, i) => p.failure !== undefined && answered[i]?.timedOut !== true && config.fallbacks?.[p.model] !== undefined,
-	);
+	// (a') 대체: 실패(한도 소진·시간 초과 등)한 모델은 설정한 대체 모델로 한 번 다시 묻는다.
+	const retried = participants.filter((p) => p.failure !== undefined && config.fallbacks?.[p.model] !== undefined);
 	await Promise.all(
 		retried.map(async (p) => {
 			const fallback = config.fallbacks?.[p.model] ?? "";
