@@ -123,17 +123,20 @@ export async function claimCoveredByTip(
 }
 
 /**
- * Why `origin` must not be pushed to: it is a local path (or `file://` URL) to a checked-out repository whose
- * `receive.denyCurrentBranch` is `ignore` or `updateInstead` — a push would move its branch under its owner. A bare
- * repository, and a checkout with the default `refuse`, are fine (git refuses the push itself). `undefined` = no
- * `origin`, a remote URL, or nothing dangerous. The task landing's `maybeLiveCheckout` is not reused: it would refuse
- * every local bare repository, and this module cannot import it (tasks/land.ts imports this module).
+ * Why `origin` must not be pushed to: it is a local path (or `file://` URL) to a repository whose
+ * `receive.denyCurrentBranch` is `ignore` or `updateInstead` and whose checked-out branch is the one being pushed —
+ * a push would move its branch under its owner. `baseBranch` is the branch the push targets (the callers pass it);
+ * without one it is read from `origin/HEAD`, and when that is missing the refusal stays conservative. A bare
+ * repository, a checkout on another branch, and a detached HEAD are fine: nothing is checked out to move. A HEAD
+ * that cannot be read in a non-bare repository stays a refusal. `undefined` = no `origin`, a remote URL, or
+ * nothing dangerous. The task landing's `maybeLiveCheckout` is not reused: it would refuse every local bare
+ * repository, and this module cannot import it (tasks/land.ts imports this module).
  */
-export async function liveCheckoutRefusal(git: Git, repo: string): Promise<string | undefined> {
+export async function liveCheckoutRefusal(git: Git, repo: string, baseBranch?: string): Promise<string | undefined> {
 	const origin = await git(["-C", repo, "remote", "get-url", "origin"]);
 	if (origin.code !== 0) return undefined;
 	const url = origin.stdout.trim().replace(/\/+$/, "");
-	const path = url.startsWith("file://") ? url.slice("file://".length) : url;
+	const path = url.startsWith("file://") ? url.slice("file://".length).replace(/^localhost/, "") : url;
 	// A remote URL is not a local checkout; only an scp-like `host:path` without a `.git` ending is refused, as the
 	// task landing refuses it. A `.git` ending is a bare repository by convention.
 	if (!url.startsWith("file://") && url.includes("://")) return undefined;
@@ -143,5 +146,29 @@ export async function liveCheckoutRefusal(git: Git, repo: string): Promise<strin
 	const deny = await git(["-C", repo, "-C", path, "config", "--get", "receive.denyCurrentBranch"]);
 	const value = deny.stdout.trim();
 	if (value !== "ignore" && value !== "updateInstead") return undefined;
+	// A bare repository has no checkout to move: its HEAD is a symref, not a checked-out branch.
+	const bare = await git(["-C", repo, "-C", path, "rev-parse", "--is-bare-repository"]);
+	if (bare.stdout.trim() === "true") return undefined;
+	// Only pushing the branch that is checked out in the origin endangers it.
+	const branch = baseBranch ?? (await originHeadBranch(git, repo));
+	const head = await git(["-C", repo, "-C", path, "symbolic-ref", "-q", "HEAD"]);
+	const headRef = head.stdout.trim();
+	if (head.code === 0 && headRef !== "") {
+		if (branch === undefined) return `비베어 원격 가능성: origin ${url} (receive.denyCurrentBranch=${value})`;
+		return headRef === `refs/heads/${branch}`
+			? `비베어 원격 가능성: origin ${url} (receive.denyCurrentBranch=${value}, ${branch} 체크아웃 중)`
+			: undefined;
+	}
+	// HEAD is not a symref: detached (HEAD itself resolves) or unreadable (it does not).
+	const resolved = await git(["-C", repo, "-C", path, "rev-parse", "--verify", "-q", "HEAD"]);
+	if (resolved.code === 0) return undefined;
 	return `비베어 원격 가능성: origin ${url} (receive.denyCurrentBranch=${value})`;
+}
+
+/** The branch `origin/HEAD` names in `repo`, if it names one. */
+async function originHeadBranch(git: Git, repo: string): Promise<string | undefined> {
+	const head = await git(["-C", repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+	if (head.code !== 0) return undefined;
+	const branch = head.stdout.trim().replace(/^origin\//, "");
+	return branch === "" ? undefined : branch;
 }
