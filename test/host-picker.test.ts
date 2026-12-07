@@ -39,6 +39,7 @@ const probeStdout = (opts: {
 	freeDiskGiB?: number;
 	totalDiskGiB?: number;
 	workers?: number;
+	sessions?: number;
 }): string => {
 	const totalMemKb = Math.round(((opts.totalMemGiB ?? 24) * GIB) / 1024);
 	const availMemKb = Math.round(((opts.freeMemGiB ?? 16) * GIB) / 1024);
@@ -51,6 +52,7 @@ const probeStdout = (opts: {
 		`CPUS ${opts.cpus ?? 4}`,
 		`DISK ${freeDisk} ${totalDisk}`,
 		`WORKERS ${opts.workers ?? 0}`,
+		`SESSIONS ${opts.sessions ?? 0}`,
 	].join("\n");
 };
 
@@ -201,11 +203,26 @@ describe("dispatchPool config & live reload", () => {
 
 describe("remote-capacity probe & TTL cache", () => {
 	test("parses normal output, MemFree+Buffers+Cached fallback, and broken output", () => {
-		const normal = parseRemoteProbeOutput("node2", "node2", probeStdout({ freeMemGiB: 18, workers: 2 }), NOW);
+		const normal = parseRemoteProbeOutput(
+			"node2",
+			"node2",
+			probeStdout({ freeMemGiB: 18, workers: 2, sessions: 5 }),
+			NOW,
+		);
 		expect(normal.reachable).toBe(true);
 		expect(normal.activeWorkers).toBe(2);
 		expect(normal.cpus).toBe(4);
 		expect(normal.freeMemBytes).toBeCloseTo(18 * GIB, -4);
+		expect(normal.ompSessions).toBe(5);
+
+		const noSessions = parseRemoteProbeOutput(
+			"node2",
+			"node2",
+			["MEM MemTotal: 1024000", "MEM MemAvailable: 819200", "LOAD 0.10", "CPUS 1", "DISK 1 1", "WORKERS 0"].join("\n"),
+			NOW,
+		);
+		expect(noSessions.reachable).toBe(true);
+		expect(noSessions.ompSessions).toBeNull();
 
 		const fallback = parseRemoteProbeOutput(
 			"node2",

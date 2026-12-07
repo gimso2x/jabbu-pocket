@@ -92,7 +92,7 @@ export function renderDispatchPoolCard(
 				? `<span class="meter"><i style="width:${Math.min(100, n.memUsedPct ?? 0)}%"></i></span>`
 				: "";
 			const sub = n.reachable
-				? `${esc(n.runtime)} · load ${n.load15?.toFixed(2) ?? "-"} · 디스크 ${n.freeDiskGiB?.toFixed(0) ?? "-"}G`
+				? `${esc(n.runtime)} · load ${n.load15?.toFixed(2) ?? "-"} · 디스크 ${n.freeDiskGiB?.toFixed(0) ?? "-"}G · 세션 ${n.ompSessions ?? "-"}`
 				: esc(n.error ?? "offline");
 			return `<div class="res-item${tone}"><div class="res-top"><span>${esc(n.host)}</span><b>${mem} · 워커 ${n.activeWorkers}/${n.maxWorkers}</b></div>${bar}<p class="res-sub">${sub}</p></div>`;
 		})
@@ -122,6 +122,7 @@ export function renderLiveRail(s: DashboardSnapshot, ago: (since: number) => str
 						const warn = !bad && (p.openAlerts > 0 || (p.turns24h?.failed ?? 0) > 0 || p.draining === true);
 						const dot = bad ? "is-danger" : warn ? "is-warning" : "is-success";
 						const info = [
+							p.host ? `@${p.host}` : "",
 							p.turns24h
 								? `진행 ${p.turns24h.open}${p.turns24h.failed > 0 ? ` · 실패 ${p.turns24h.failed}` : ""}`
 								: p.running

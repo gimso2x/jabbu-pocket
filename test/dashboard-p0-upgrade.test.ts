@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { StatusReport } from "../src/daemon/status";
 import type { BoardPanel } from "../src/dashboard/board";
 import { clearContextLoad, withContextLoad } from "../src/dashboard/context-load";
 import {
@@ -18,12 +19,23 @@ import { SCRIPT } from "../src/dashboard/html";
 import { contextBar, renderLimitsPop } from "../src/dashboard/load-view";
 import { renderDashboardMain } from "../src/dashboard/main-view";
 import { fmtContextRatio, renderActiveCards, renderQuotaGrid, renderQuotaSysCard } from "../src/dashboard/p0-renderers";
+import { readPeerAlerts } from "../src/dashboard/peer-health";
+import type { PeerInstall } from "../src/dashboard/peers";
+import {
+	buildRemotePeerProbeScript,
+	clearRemotePeerHealthCache,
+	parseRemotePeerProbeOutput,
+	probeRemotePeerHealth,
+} from "../src/dashboard/remote-peer-health";
 import type { Section } from "../src/dashboard/section";
-import type { DashboardSnapshot } from "../src/dashboard/snapshot";
+import { buildSnapshot, type DashboardSnapshot, type SnapshotDeps } from "../src/dashboard/snapshot";
+import { homeChangeStamp } from "../src/dashboard/snapshot-cache";
 import type { ThreadInfo } from "../src/dashboard/turn-board";
 import type { UsageLimitsInfo } from "../src/dashboard/usage-limits";
 import { applyAgyBlockedOverlay, readAgyBlockedOverlay } from "../src/dashboard/usage-limits-agy";
+import type { ProcessRunner } from "../src/dispatch/omp";
 import { openStore } from "../src/store/db";
+import { makeHome } from "./helpers/bot-home";
 
 const NOW = Date.parse("2026-11-27T14:00:00+09:00");
 const MINUTE = 60_000;
@@ -872,5 +884,179 @@ describe("host session per-bot breakdown", () => {
 		expect(inbox).toContain("호스트 세션 7/8</p>");
 		expect(inbox).not.toContain("(송박");
 		expect(inbox).not.toContain("세션 1개");
+	});
+});
+
+const PROBE_STATUS: StatusReport = {
+	ompVersion: "omp 9.9.9",
+	timezone: "Asia/Seoul",
+	daemonRunning: true,
+	origins: [{ originKey: "discord/dm/200000000000000001", epoch: 1, ompPid: 42, busy: false }],
+	ledger: { pending: 0, inflight: 0, confirmed: 5, ambiguous: 0, expired: 0 },
+	inbound: { pending: 0, dispatched: 0, answered: 1, failed_notified: 0, discarded: 0, uncertain: 0 },
+	monitors: { count: 0, next: null },
+	openGates: [],
+};
+
+const remotePeerOf = (home: string): PeerInstall & { ssh: string } => ({
+	name: "bot-r",
+	home,
+	ssh: "bot-r.host",
+	workspaceDir: "/opt/bot-r/workspace",
+	timezone: "Asia/Seoul",
+});
+
+describe("remote peer health probe", () => {
+	beforeEach(() => clearRemotePeerHealthCache());
+	afterEach(() => clearRemotePeerHealthCache());
+
+	test("buildRemotePeerProbeScript quotes the home and reads lock, heartbeat, db, and sessions", () => {
+		const script = buildRemotePeerProbeScript("/opt/my bot", 1_000);
+		const lines = script.split("\n");
+		expect(lines[0]).toBe("H='/opt/my bot'");
+		expect(script).toContain("SINCE=1000");
+		expect(script).toContain("jabbu.lock");
+		expect(script).toContain("sweep-heartbeat");
+		expect(script).toContain("sqlite3");
+		expect(script).toContain("omp");
+	});
+
+	test("parseRemotePeerProbeOutput maps lock, heartbeat, db rows, and sessions into PeerHealthInfo", () => {
+		const hbTs = new Date(NOW - 90_000).toISOString();
+		const health = parseRemotePeerProbeOutput(
+			"bot-r",
+			"bot-r.host",
+			["LOCK 1", `HB ts=${hbTs} discord=up draining=0`, "DB 12,2,1 3", "SESSIONS 4", ""].join("\n"),
+			NOW,
+		);
+		expect(health).toEqual({
+			name: "bot-r",
+			host: "bot-r.host",
+			running: true,
+			heartbeatAgeMs: 90_000,
+			discord: "up",
+			turns24h: { answered: 12, open: 2, failed: 1 },
+			sessions: 4,
+			openAlerts: 3,
+		});
+
+		const down = parseRemotePeerProbeOutput(
+			"bot-r",
+			"bot-r.host",
+			["LOCK 0", "HB -", "DB NOFILE", "SESSIONS 0", ""].join("\n"),
+			NOW,
+		);
+		expect(down.running).toBe(false);
+		expect(down.turns24h).toBeUndefined();
+		expect(down.openAlerts).toBe(0);
+		expect(down.sessions).toBe(0);
+		expect(down.error).toBeUndefined();
+
+		const dbErr = parseRemotePeerProbeOutput("bot-r", "bot-r.host", ["LOCK 1", "DB ERR", ""].join("\n"), NOW);
+		expect(dbErr.running).toBe(true);
+		expect(dbErr.error).toBe("jabbu.db를 읽지 못함");
+	});
+
+	test("probeRemotePeerHealth caches per ssh target within the TTL and reports timeouts as failed health", async () => {
+		let now = NOW;
+		let calls = 0;
+		const run: ProcessRunner = async () => {
+			calls += 1;
+			return { code: 0, stdout: ["LOCK 1", "HB -", "DB NOFILE", "SESSIONS 2", ""].join("\n"), timedOut: false };
+		};
+		const peers = [remotePeerOf("/opt/bot-r")];
+		const opts = { run, now: () => now };
+
+		const first = await probeRemotePeerHealth(peers, opts);
+		const second = await probeRemotePeerHealth(peers, opts);
+		expect(calls).toBe(1);
+		expect(first[0]?.sessions).toBe(2);
+		expect(second).toEqual(first);
+
+		now = NOW + 19_999;
+		const atTtl = await probeRemotePeerHealth(peers, opts);
+		expect(calls).toBe(1);
+		now = NOW + 20_000;
+		const afterTtl = await probeRemotePeerHealth(peers, opts);
+		expect(calls).toBe(2);
+		expect(afterTtl).toEqual(atTtl);
+
+		const slowRun: ProcessRunner = async () => ({ code: 0, stdout: "", timedOut: true });
+		const failed = await probeRemotePeerHealth(peers, { run: slowRun, now: () => NOW });
+		expect(failed[0]?.running).toBe(false);
+		expect(failed[0]?.error).toBe("timed out");
+
+		clearRemotePeerHealthCache();
+		const sshFail: ProcessRunner = async () => ({
+			code: 255,
+			stdout: "",
+			stderr: "connection refused\n",
+			timedOut: false,
+		});
+		const refused = await probeRemotePeerHealth(peers, { run: sshFail, now: () => NOW });
+		expect(refused[0]?.running).toBe(false);
+		expect(refused[0]?.error).toBe("connection refused");
+	});
+
+	test("local-only peer readers skip remote peers without touching the filesystem", () => {
+		const remote = remotePeerOf("/opt/definitely-missing");
+		expect(
+			readPeerAlerts(
+				[remote],
+				NOW,
+				(ms) => new Date(ms).toISOString(),
+				() => [],
+			),
+		).toEqual([]);
+		const stampOf = homeChangeStamp(tempDir, [remote]);
+		expect(typeof stampOf()).toBe("string");
+	});
+
+	test("snapshot merges remote peer health into peerHealth with the host tag", async () => {
+		const home = makeHome("jabbu-p0-remote-");
+		try {
+			openStore({
+				timezone: "Asia/Seoul",
+				path: join(home.dir, "jabbu.db"),
+				clock: { now: () => NOW },
+				redact: (text) => text,
+			}).close();
+			const hbTs = new Date(NOW - 90_000).toISOString();
+			const probe = ["LOCK 1", `HB ts=${hbTs} discord=up draining=0`, "DB 12,2,1 3", "SESSIONS 4", ""].join("\n");
+			const run: ProcessRunner = async (argv) =>
+				argv[0] === "ssh"
+					? { code: 0, stdout: probe, timedOut: false }
+					: { code: 0, stdout: "abc1234\n", timedOut: false };
+			const deps: SnapshotDeps = {
+				homeDir: home.dir,
+				repoDir: "/srv/jabbu",
+				timezone: "Asia/Seoul",
+				config: { ompExecutable: home.config.ompExecutable },
+				now: () => NOW,
+				callDaemon: async () => ({ ok: true, status: PROBE_STATUS }),
+				run,
+				ompVersion: async () => "omp-stub 0.0.0",
+				hostOps: () => {
+					throw new Error("no task hosts in this test");
+				},
+				peers: [remotePeerOf("/opt/bot-r")],
+			};
+			const snap = await buildSnapshot(deps);
+			if (snap.peerHealth === undefined) throw new Error("no peerHealth section");
+			if (!snap.peerHealth.ok) throw new Error(snap.peerHealth.error);
+			const item = snap.peerHealth.items.find((peer) => peer.name === "bot-r");
+			expect(item).toEqual({
+				name: "bot-r",
+				host: "bot-r.host",
+				running: true,
+				heartbeatAgeMs: 90_000,
+				discord: "up",
+				turns24h: { answered: 12, open: 2, failed: 1 },
+				sessions: 4,
+				openAlerts: 3,
+			});
+		} finally {
+			home.remove();
+		}
 	});
 });

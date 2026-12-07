@@ -309,6 +309,8 @@ export function readMonitorsSection(
 	const listed = monitorInfos(handle, { timezone, config, iso, now });
 	const peerErrors: Array<{ install: string; error: string }> = [];
 	for (const peer of peers ?? []) {
+		// A remote peer's jabbu.db is not on this host's filesystem; its monitors arrive through the ssh peer view.
+		if (peer.ssh !== undefined) continue;
 		const problems = peer.configError === undefined ? [] : [peer.configError];
 		const peerDbPath = join(peer.home, "jabbu.db");
 		if (existsSync(peerDbPath)) {

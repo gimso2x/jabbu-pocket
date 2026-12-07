@@ -367,6 +367,8 @@ export function buildTurnsSection(
 	const threads = [...own.threads];
 	const peerErrors: PeerTurnError[] = [];
 	for (const peer of opts.peers ?? []) {
+		// A remote peer's jabbu.db is not on this host's filesystem; its turns arrive through the ssh peer view.
+		if (peer.ssh !== undefined) continue;
 		const peerDbPath = join(peer.home, "jabbu.db");
 		if (!existsSync(peerDbPath)) {
 			peerErrors.push({ install: peer.name, error: "jabbu.db가 없음" });

@@ -65,6 +65,8 @@ export function taskDurationSamples(db: Database, now: number): number[] {
 }
 
 function withPeerDb<T>(peer: PeerInstall, fn: (db: Database) => T): T | undefined {
+	// A remote peer's jabbu.db is not on this host's filesystem; its lanes and flows arrive through the ssh peer view.
+	if (peer.ssh !== undefined) return undefined;
 	const dbPath = join(peer.home, "jabbu.db");
 	if (!existsSync(dbPath)) return undefined;
 	let peerDb: Database | undefined;
@@ -220,6 +222,8 @@ export async function readPeerTasks(
 	const openAll: TaskInfo[] = [];
 	const closedAll: Array<{ closedAt: number; info: TaskInfo }> = [];
 	for (const peer of peers) {
+		// A remote peer's jabbu.db is not on this host's filesystem.
+		if (peer.ssh !== undefined) continue;
 		const dbPath = join(peer.home, "jabbu.db");
 		if (!existsSync(dbPath)) continue;
 		let peerDb: Database | undefined;

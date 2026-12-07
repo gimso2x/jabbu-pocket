@@ -8,6 +8,7 @@ import {
 	type LaneLandRepoConfig,
 	optionalArgList,
 	optionalString,
+	SSH_TARGET,
 } from "./config-validate";
 import { baseProblem } from "./tasks/base-ref";
 
@@ -99,7 +100,6 @@ const DISPATCH_POOL_KEYS = new Set([
 	"qaOffload",
 	"qaFallbackLocal",
 ]);
-const DISPATCH_SSH = /^[^\s-][^\s\p{Cc}]*$/u;
 const isHostPath = (value: unknown): boolean => typeof value === "string" && /^[^\p{Cc}]+$/u.test(value);
 export const MEMORY_LIMIT = /^[1-9]\d*[KMG]$/;
 const FORBIDDEN_HOST_NAMES = new Set(["__proto__", "constructor", "prototype", "local", "auto"]);
@@ -264,7 +264,7 @@ export function dispatchHostsOf(
 	for (const [name, entry] of Object.entries(hosts)) {
 		if (name.trim() === "" || FORBIDDEN_HOST_NAMES.has(name)) invalid(configPath, `dispatchHosts.${name}`);
 		const record = asRecord(entry);
-		if (record === undefined || typeof record.ssh !== "string" || !DISPATCH_SSH.test(record.ssh)) {
+		if (record === undefined || typeof record.ssh !== "string" || !SSH_TARGET.test(record.ssh)) {
 			invalid(configPath, `dispatchHosts.${name}.ssh`);
 		}
 		const runtime = record.runtime;

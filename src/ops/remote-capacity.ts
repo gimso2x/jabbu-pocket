@@ -9,7 +9,7 @@ export const DEFAULT_MIN_FREE_DISK_GIB = 10;
 export const DEFAULT_MAX_WORKERS = 3;
 export const GIB = 1024 ** 3;
 
-/** Snapshot of one remote dispatch host's memory, CPU load, disk headroom and active worker units. */
+/** Snapshot of one remote dispatch host's memory, CPU load, disk headroom, active worker units and omp RPC sessions. */
 export interface RemoteHostProbe {
 	host: string;
 	ssh: string;
@@ -24,6 +24,8 @@ export interface RemoteHostProbe {
 	totalDiskBytes: number | null;
 	freeDiskRatio: number | null;
 	activeWorkers: number;
+	/** Running `omp --mode rpc`·`rpc-ui` processes on the host; `null` when the remote could not count them. */
+	ompSessions: number | null;
 	error?: string;
 }
 
@@ -64,6 +66,8 @@ export function buildRemoteProbeScript(workDir?: string): string {
 		'df -P -B1 "$WD" 2>/dev/null | awk \'NR==2{printf "DISK %s %s\\n",$4,$2}\' || true',
 		"WORKERS=$(systemctl --user list-units 'jabbu-w-*' --state=active --no-legend 2>/dev/null | awk 'NF>0{c++} END{print c+0}')",
 		`printf "WORKERS %s\\n" "\${WORKERS:-0}"`,
+		"SESSIONS=$(ps -eo args= 2>/dev/null | awk '/(^|[/])omp( |$)/ && /--mode (rpc|rpc-ui)( |$)/{c++} END{print c+0}')",
+		`printf "SESSIONS %s\\n" "\${SESSIONS:-0}"`,
 	].join("\n");
 }
 
@@ -82,6 +86,7 @@ function emptyProbe(host: string, ssh: string, probedAt: number, error?: string)
 		totalDiskBytes: null,
 		freeDiskRatio: null,
 		activeWorkers: 0,
+		ompSessions: null,
 		...(error === undefined ? {} : { error }),
 	};
 }
@@ -95,6 +100,7 @@ export function parseRemoteProbeOutput(host: string, ssh: string, stdout: string
 	let totalDiskBytes: number | null = null;
 	let freeDiskRatio: number | null = null;
 	let activeWorkers = 0;
+	let ompSessions: number | null = null;
 
 	for (const rawLine of stdout.split("\n")) {
 		const line = rawLine.trim();
@@ -122,6 +128,9 @@ export function parseRemoteProbeOutput(host: string, ssh: string, stdout: string
 		} else if (tag === "WORKERS" && parts.length >= 2) {
 			const count = Number.parseInt(parts[1] ?? "", 10);
 			if (Number.isInteger(count) && count >= 0) activeWorkers = count;
+		} else if (tag === "SESSIONS" && parts.length >= 2) {
+			const count = Number.parseInt(parts[1] ?? "", 10);
+			if (Number.isInteger(count) && count >= 0) ompSessions = count;
 		}
 	}
 
@@ -158,6 +167,7 @@ export function parseRemoteProbeOutput(host: string, ssh: string, stdout: string
 		totalDiskBytes,
 		freeDiskRatio,
 		activeWorkers,
+		ompSessions,
 	};
 }
 

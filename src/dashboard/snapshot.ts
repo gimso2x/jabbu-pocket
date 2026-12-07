@@ -39,7 +39,6 @@ import {
 	type PeerHealthInfo,
 	readInstallAlerts,
 	readPeerAlerts,
-	readPeerHealth,
 	withInstallSessions,
 } from "./peer-health";
 import {
@@ -52,6 +51,7 @@ import {
 } from "./peer-work";
 import type { PeerInstall } from "./peers";
 import { countLocalActiveTasks, type DispatchPoolInfo, hasPoolView, readDispatchPool } from "./pool-nodes";
+import { mergedPeerHealthSection } from "./remote-peer-health";
 import { message, type Section, section } from "./section";
 import { createSessionModelReader } from "./session-model";
 import {
@@ -617,12 +617,9 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			return { items: [...own, ...peer].sort((a, b) => Date.parse(b.lastAt) - Date.parse(a.lastAt)) };
 		});
 		const primary = config?.channels?.discord?.displayName ?? "본 봇";
-		const installed = withInstallSessions(await daemon, deps.homeDir, primary, deps.peers ?? []);
-		const sess = installed.peerSessions;
-		const peerHealth =
-			sess.size === 0
-				? undefined
-				: await section(() => ({ items: readPeerHealth(deps.peers ?? [], now, undefined, undefined, sess) }));
+		const peers = deps.peers ?? [];
+		const installed = withInstallSessions(await daemon, deps.homeDir, primary, peers);
+		const peerHealth = await mergedPeerHealthSection(peers, installed.peerSessions, now, deps.run);
 
 		const resolvedUsage =
 			usageLimits === undefined ? undefined : withAgyBlockedOverlay(await usageLimits, deps.homeDir, deps.peers, now);

@@ -10,7 +10,7 @@ import {
 	type RemoteHostProbe,
 } from "../ops/remote-capacity";
 import { diskHeadroom } from "../turn/host-resources";
-import { DEFAULT_HOST_SESSION_CEILING } from "../turn/host-sessions";
+import { DEFAULT_HOST_SESSION_CEILING, ompRpcSessions } from "../turn/host-sessions";
 import { readMeminfo, round2 } from "./host-metrics";
 import type { Section } from "./section";
 import { sectionCache } from "./section-cache";
@@ -31,6 +31,8 @@ export interface PoolNodeInfo {
 	freeDiskGiB: number | null;
 	load15: number | null;
 	cpus: number | null;
+	/** Running omp RPC sessions on that node's host; `null` when they could not be counted. */
+	ompSessions: number | null;
 	error?: string;
 }
 
@@ -98,6 +100,7 @@ function buildLocalNode(
 		freeDiskGiB: disk.freeBytes === null ? null : round1(disk.freeBytes / GIB),
 		load15: round2(l15),
 		cpus: cpuCount,
+		ompSessions: ompRpcSessions() ?? null,
 	};
 }
 
@@ -117,6 +120,7 @@ function toRemotePoolNode(host: string, entry: DispatchHostConfig, probe: Remote
 		freeDiskGiB: probe.freeDiskBytes === null ? null : round1(probe.freeDiskBytes / GIB),
 		load15: probe.load15 === null ? null : round2(probe.load15),
 		cpus: probe.cpus,
+		ompSessions: probe.ompSessions,
 		...(probe.error === undefined ? {} : { error: probe.error }),
 	};
 }

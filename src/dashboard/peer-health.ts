@@ -25,6 +25,8 @@ const defaultPeerHeartbeats = new HeartbeatObserver();
 /** Read-only status summary of one peer install (`dashboard.peerHomes`). */
 export interface PeerHealthInfo {
 	name: string;
+	/** The peer's host (`ssh` target) when it lives off-host; absent for a same-host peer. */
+	host?: string;
 	running: boolean;
 	heartbeatAgeMs?: number;
 	discord?: "up" | "down";
@@ -104,7 +106,8 @@ function safeCount(db: Database, sql: string, ...params: Array<string | number>)
 	}
 }
 
-/** Collects read-only health, 24h turn outcomes, open alert counts, and active AGY quota slot per peer install. */
+/** Collects read-only health, 24h turn outcomes, open alert counts, and active AGY quota slot per peer install. Remote
+ * peers (with `ssh`) never reach the local filesystem here; the snapshot probes them through `remote-peer-health.ts`. */
 export function readPeerHealth(
 	peers: readonly PeerInstall[],
 	now: number,
@@ -192,7 +195,7 @@ export function withInstallSessions<T extends { hostSessions?: HostSessionsInfo 
 	if (peers.length === 0) return { daemon, peerSessions };
 	const installs: InstallHome[] = [
 		{ name: primaryName, home: homeDir },
-		...peers.map((peer) => ({ name: peer.name, home: peer.home })),
+		...peers.filter((peer) => peer.ssh === undefined).map((peer) => ({ name: peer.name, home: peer.home })),
 	];
 	const byInstall: HostSessionInstallCount[] = ompRpcSessionsByHome(installs, list);
 	if (daemon.ok && daemon.hostSessions !== undefined) {
@@ -257,6 +260,8 @@ export function readPeerAlerts(
 ): PeerAlertInfo[] {
 	const out: PeerAlertInfo[] = [];
 	for (const peer of peers) {
+		// A remote peer's jabbu.db is not on this host's filesystem; its alerts arrive through the ssh peer view.
+		if (peer.ssh !== undefined) continue;
 		const dbPath = join(peer.home, "jabbu.db");
 		if (!existsSync(dbPath)) continue;
 		let db: Database | undefined;

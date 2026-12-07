@@ -1,0 +1,248 @@
+import type { ProcessRunner } from "../dispatch/omp";
+import { dispatchEnv, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
+import { SWEEP_STALLED_MS } from "../ops/gate-thresholds";
+import { redactThenClip } from "../redact";
+import { type PeerHealthInfo, readPeerHealth } from "./peer-health";
+import type { PeerInstall } from "./peers";
+import { type Section, section } from "./section";
+
+/** A `dashboard.peerHomes` entry with a mandatory ssh target: the only peers a remote probe accepts. */
+export type RemotePeerRef = { name: string; home: string; ssh: string };
+
+/** One ssh round trip per remote peer; sqlite and ps stay well inside it. */
+export const REMOTE_PEER_PROBE_TIMEOUT_MS = 8_000;
+/** A remote peer's health is re-probed after this long; polls in between share the last answer. */
+export const REMOTE_PEER_PROBE_TTL_MS = 20_000;
+const ERROR_CHARS = 120;
+
+interface RemotePeerRunResult {
+	code: number;
+	stdout: string;
+	stderr?: string;
+	timedOut: boolean;
+}
+
+/**
+ * Single-shot remote bash script reading one peer home: the daemon lock (pid alive), the sweep heartbeat stamp, the
+ * 24h turn outcomes and open alerts out of `jabbu.db` (read-only sqlite), and this home's omp RPC session count.
+ * Every answer is one `TAG value` line; the dashboard side parses them (`parseRemotePeerProbeOutput`).
+ */
+export function buildRemotePeerProbeScript(homeDir: string, sinceMs: number): string {
+	const h = remoteShellQuote(homeDir);
+	return [
+		`H=${h}`,
+		`SINCE=${String(Math.max(0, Math.floor(sinceMs)))}`,
+		"LOCK=0",
+		'if [ -f "$H/jabbu.lock" ]; then',
+		"  PID=$(grep -o '\"pid\"[[:space:]]*:[[:space:]]*[0-9]*' \"$H/jabbu.lock\" 2>/dev/null | grep -o '[0-9]*' | head -n1)",
+		'  [ -n "$PID" ] && ps -p "$PID" >/dev/null 2>&1 && LOCK=1',
+		"fi",
+		"printf 'LOCK %s\\n' \"$LOCK\"",
+		'if [ -f "$H/sweep-heartbeat" ]; then printf \'HB %s\\n\' "$(cat "$H/sweep-heartbeat" 2>/dev/null)"; else printf \'HB -\\n\'; fi',
+		'DB="$H/jabbu.db"',
+		'if [ -f "$DB" ]; then',
+		"  if command -v sqlite3 >/dev/null 2>&1; then",
+		"    ROW=$(cd \"$H\" && sqlite3 \"file:jabbu.db?mode=ro\" \"SELECT COALESCE(SUM(CASE WHEN state='answered' THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN state IN ('pending','sending','dispatched','uncertain') THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN state='failed_notified' THEN 1 ELSE 0 END),0) FROM inbound WHERE COALESCE(last_event_at, dispatched_at, created_at) >= $SINCE; SELECT COUNT(*) FROM alert_incidents WHERE status='alerted';\" 2>/dev/null | tr \"\\n\" \" \")",
+		"    if [ -n \"$ROW\" ]; then printf 'DB %s\\n' \"$ROW\"; else printf 'DB ERR\\n'; fi",
+		"  else printf 'DB NOSQL\\n'; fi",
+		"else printf 'DB NOFILE\\n'; fi",
+		"SESSIONS=$(ps -eo args= 2>/dev/null | awk '/(^|[/])omp( |$)/ && /--mode (rpc|rpc-ui)( |$)/{c++} END{print c+0}')",
+		"printf 'SESSIONS %s\\n' \"$SESSIONS\"",
+	].join("\n");
+}
+
+/** Parses one peer probe's `TAG value` lines into a `PeerHealthInfo`; unparsable or missing answers stay absent. */
+export function parseRemotePeerProbeOutput(name: string, ssh: string, stdout: string, now: number): PeerHealthInfo {
+	let lock = false;
+	let beatTs: number | undefined;
+	let discord: PeerHealthInfo["discord"];
+	let draining: boolean | undefined;
+	let turns24h: PeerHealthInfo["turns24h"];
+	let openAlerts = 0;
+	let dbError: string | undefined;
+	let sessions: number | undefined;
+
+	for (const line of stdout.split("\n")) {
+		const tag = line.slice(0, line.indexOf(" ") > 0 ? line.indexOf(" ") : undefined);
+		const rest = tag === undefined || line.length <= tag.length + 1 ? "" : line.slice(tag.length + 1).trim();
+		if (tag === "LOCK") lock = rest === "1";
+		else if (tag === "HB" && rest !== "" && rest !== "-") {
+			const fields = new Map<string, string>();
+			for (const part of rest.split(/\s+/)) {
+				const eq = part.indexOf("=");
+				if (eq > 0) fields.set(part.slice(0, eq), part.slice(eq + 1));
+			}
+			const ts = new Date(fields.get("ts") ?? Number.NaN);
+			if (!Number.isNaN(ts.getTime())) {
+				beatTs = ts.getTime();
+				const state = fields.get("discord");
+				if (state === "up" || state === "down" || state === "connecting") {
+					discord = state === "connecting" ? "down" : state;
+				}
+				if (fields.get("draining") === "1") draining = true;
+			}
+		} else if (tag === "DB") {
+			const values = rest.split(/\s+|,/).filter((v) => v !== "");
+			// `answered,open,failed alerts` (the two statements' rows joined on one line) or a failure marker.
+			const [answered, open, failed, alerts] = values;
+			if (
+				answered !== undefined &&
+				open !== undefined &&
+				failed !== undefined &&
+				alerts !== undefined &&
+				[answered, open, failed, alerts].every((v) => /^\d+$/.test(v))
+			) {
+				turns24h = { answered: Number(answered), open: Number(open), failed: Number(failed) };
+				openAlerts = Number(alerts);
+			} else if (values[0] === "ERR") dbError = "jabbu.db를 읽지 못함";
+			else if (values[0] === "NOSQL") dbError = "sqlite3가 없음";
+		} else if (tag === "SESSIONS") {
+			const count = Number.parseInt(rest, 10);
+			if (Number.isInteger(count) && count >= 0) sessions = count;
+		}
+	}
+
+	const heartbeatAgeMs = beatTs === undefined ? undefined : now - beatTs;
+	const fresh = heartbeatAgeMs !== undefined && heartbeatAgeMs >= 0 && heartbeatAgeMs <= SWEEP_STALLED_MS;
+	const error = dbError === undefined ? undefined : dbError;
+	return {
+		name,
+		host: ssh,
+		running: lock || fresh,
+		...(heartbeatAgeMs === undefined ? {} : { heartbeatAgeMs }),
+		...(discord === undefined ? {} : { discord }),
+		...(draining === undefined ? {} : { draining }),
+		...(turns24h === undefined ? {} : { turns24h }),
+		...(sessions === undefined ? {} : { sessions }),
+		openAlerts,
+		...(error === undefined ? {} : { error }),
+	};
+}
+
+function failedPeerHealth(name: string, ssh: string, error: string): PeerHealthInfo {
+	return { name, host: ssh, running: false, openAlerts: 0, error: redactThenClip(error, ERROR_CHARS) };
+}
+
+/** The stale-or-missing answer of one remote peer kept in the cache (per ssh target). */
+type CacheEntry = { at: number; health: PeerHealthInfo };
+
+/**
+ * TTL + inflight-deduped cache of remote peer probes: the snapshot rebuilds more often than a remote ssh round trip
+ * should run, so polls within the TTL share one answer. `clear()` empties it (tests, `reload`).
+ */
+export function createRemotePeerHealthCache() {
+	const cached = new Map<string, CacheEntry>();
+	const inflight = new Map<string, Promise<PeerHealthInfo>>();
+
+	async function probePeer(
+		peer: RemotePeerRef,
+		opts: { timeoutMs?: number; ttlMs?: number; run?: ProcessRunner; now?: () => number } = {},
+	): Promise<PeerHealthInfo> {
+		const ttlMs = opts.ttlMs ?? REMOTE_PEER_PROBE_TTL_MS;
+		const now = opts.now ?? Date.now;
+		const key = peer.ssh;
+		const at = now();
+		const known = cached.get(key);
+		if (known !== undefined && at >= known.at && at - known.at < ttlMs) return known.health;
+		const pending = inflight.get(key);
+		if (pending !== undefined) return pending;
+		const run = opts.run ?? realProcessRunner;
+		const timeoutMs = opts.timeoutMs ?? REMOTE_PEER_PROBE_TIMEOUT_MS;
+		const connectSec = Math.max(1, Math.ceil(timeoutMs / 1000));
+		const argv = [
+			"ssh",
+			"-o",
+			"BatchMode=yes",
+			"-o",
+			`ConnectTimeout=${connectSec}`,
+			"--",
+			peer.ssh,
+			"bash",
+			"-lc",
+			remoteShellQuote(buildRemotePeerProbeScript(peer.home, at - 24 * 3_600_000)),
+		];
+		const flight = (async (): Promise<PeerHealthInfo> => {
+			try {
+				const res = (await run(argv, { timeoutMs, env: dispatchEnv(process.env) })) as RemotePeerRunResult;
+				if (res.timedOut) return failedPeerHealth(peer.name, peer.ssh, "timed out");
+				if (res.code !== 0) {
+					const msg = redactThenClip(res.stderr?.trim() || res.stdout.trim() || `exit ${res.code}`, ERROR_CHARS);
+					return failedPeerHealth(peer.name, peer.ssh, msg);
+				}
+				return parseRemotePeerProbeOutput(peer.name, peer.ssh, res.stdout, now());
+			} catch (error) {
+				return failedPeerHealth(
+					peer.name,
+					peer.ssh,
+					redactThenClip(error instanceof Error ? error.message : String(error), ERROR_CHARS),
+				);
+			} finally {
+				inflight.delete(key);
+			}
+		})();
+		inflight.set(key, flight);
+		const health = await flight;
+		cached.set(key, { at: now(), health });
+		return health;
+	}
+
+	return {
+		probePeer,
+		/** Every remote peer, in parallel; each answer cached per ssh target. */
+		async probeAll(
+			peers: ReadonlyArray<RemotePeerRef>,
+			opts: { timeoutMs?: number; ttlMs?: number; run?: ProcessRunner; now?: () => number } = {},
+		): Promise<PeerHealthInfo[]> {
+			return Promise.all(peers.map((peer) => probePeer(peer, opts)));
+		},
+		clear(): void {
+			cached.clear();
+			inflight.clear();
+		},
+	};
+}
+
+/** The snapshot's shared cache: one probe per remote peer per TTL, wherever the snapshot rebuilds. */
+const defaultRemotePeerHealth = createRemotePeerHealthCache();
+
+/** Merges every remote peer's cached ssh probe into the peer health list. */
+export function probeRemotePeerHealth(
+	peers: ReadonlyArray<RemotePeerRef>,
+	opts: { timeoutMs?: number; ttlMs?: number; run?: ProcessRunner; now?: () => number } = {},
+): Promise<PeerHealthInfo[]> {
+	return defaultRemotePeerHealth.probeAll(peers, opts);
+}
+
+/** Test seam: forget every cached remote peer answer. */
+export function clearRemotePeerHealthCache(): void {
+	defaultRemotePeerHealth.clear();
+}
+
+/** Assembles the peerHealth section: local peers read from this host's filesystem, then remote peers probed over ssh.
+ * Returns `undefined` when there is nothing to show — no local peer sessions and no reachable remote peer answers. */
+export async function mergedPeerHealthSection(
+	peers: readonly PeerInstall[],
+	sessions: ReadonlyMap<string, number>,
+	now: number,
+	run: ProcessRunner,
+): Promise<Section<{ items: PeerHealthInfo[] }> | undefined> {
+	const remotePeers = peers.filter((peer): peer is PeerInstall & { ssh: string } => peer.ssh !== undefined);
+	const remoteProbe =
+		remotePeers.length === 0
+			? undefined
+			: await section(() => probeRemotePeerHealth(remotePeers, { run, now: () => now }).then((items) => ({ items })));
+	const remoteHealth = remoteProbe === undefined || !remoteProbe.ok ? [] : remoteProbe.items;
+	if (sessions.size === 0 && remoteHealth.length === 0) return undefined;
+	return section(() => ({
+		items: [
+			...readPeerHealth(
+				peers.filter((peer) => peer.ssh === undefined),
+				now,
+				undefined,
+				undefined,
+				sessions,
+			),
+			...remoteHealth,
+		],
+	}));
+}

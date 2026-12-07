@@ -1,5 +1,5 @@
 import { isAbsolute } from "node:path";
-import { asRecord, CONTROL_CHARS, invalid } from "./config-validate";
+import { asRecord, CONTROL_CHARS, invalid, SSH_TARGET } from "./config-validate";
 
 const DASHBOARD_KEYS = new Set([
 	"port",
@@ -38,14 +38,19 @@ export function validateDashboardExtras(configPath: string, record: Record<strin
 			const peer = asRecord(entry);
 			if (peer === undefined) invalid(configPath, `dashboard.peerHomes.${i}`);
 			for (const key of Object.keys(peer)) {
-				if (key !== "name" && key !== "home") invalid(configPath, `dashboard.peerHomes.${i}.${key}`);
+				if (key !== "name" && key !== "home" && key !== "ssh") invalid(configPath, `dashboard.peerHomes.${i}.${key}`);
 			}
-			const { name, home } = peer;
+			const { name, home, ssh } = peer;
 			if (typeof name !== "string" || name === "" || name.length > 20 || /[:\s]/.test(name) || names.has(name)) {
 				invalid(configPath, `dashboard.peerHomes.${i}.name`);
 			}
 			names.add(name);
-			if (typeof home !== "string" || !isAbsolute(home)) invalid(configPath, `dashboard.peerHomes.${i}.home`);
+			if (typeof home !== "string" || (!isAbsolute(home) && !(ssh !== undefined && home.startsWith("~/")))) {
+				invalid(configPath, `dashboard.peerHomes.${i}.home`);
+			}
+			if (ssh !== undefined && (typeof ssh !== "string" || !SSH_TARGET.test(ssh))) {
+				invalid(configPath, `dashboard.peerHomes.${i}.ssh`);
+			}
 		});
 	}
 	if (record.channelNames !== undefined) {
