@@ -21,7 +21,7 @@ import { writeFreeze } from "../src/ops/freeze";
 import type { Gate } from "../src/ops/gates";
 import { redact } from "../src/redact";
 import { Store } from "../src/store/db";
-import { makeHome, type TestHome } from "./helpers/bot-home";
+import { discordBinding, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { daemonTestOptions } from "./helpers/disk";
 
 const NOW = Date.parse("2026-12-07T01:00:00Z");
@@ -194,21 +194,32 @@ describe("daemon status() serves the gate cache", () => {
 		home.remove();
 	});
 
-	test("a poll inside the window repeats the last evaluation; after it, a freeze and its lift show up", async () => {
+	/** A daemon on this home whose gate sweeps only run when the test moves the monotonic clock. */
+	async function boot(gateSweepMs: number): Promise<Daemon> {
+		// The gate sweep needs an owner target to post to: an alert channel on the (fake) Discord binding.
+		const config = {
+			...home.config,
+			channels: { discord: { ...home.config.channels.discord, alertChannelId: "alert-channel" } },
+		} as JabbuConfig;
 		const d = new Daemon({
 			...daemonTestOptions(),
-			config: home.config,
-			channels: [],
+			config,
+			channels: [discordBinding(new WaitingDiscordTransport())],
 			log: createLogger({ sink: () => undefined, clock, redact }),
 			ompVersion: "omp-test 0",
 			bootId: "boot",
 			clock,
 			monoNow: () => mono,
-			gateSweepMs: 60 * 60_000, // the cache is filled by status here, not by a sweep
+			gateSweepMs,
 			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: new FakeSessionStore() }),
 		});
 		daemon = d;
 		await d.start();
+		return d;
+	}
+
+	test("a poll inside the window repeats the last evaluation; after it, a freeze and its lift show up", async () => {
+		const d = await boot(60 * 60_000); // the cache is filled by status here, not by a sweep
 		expect(names(d.status())).not.toContain("frozen");
 		writeFreeze(home.dir, { by: "cli", now: clock.now() });
 		// Inside the window the gate line is the cached judgement: the report's own `frozen` field is live, the gate is not.
@@ -224,6 +235,17 @@ describe("daemon status() serves the gate cache", () => {
 		expect(d.status().frozen).toBeUndefined();
 		mono += GATE_STATUS_CACHE_MS;
 		expect(names(d.status())).not.toContain("frozen");
+	});
+
+	test("the daemon records what its gate sweep judged, so status serves it without waiting for the window", async () => {
+		const d = await boot(1_000);
+		writeFreeze(home.dir, { by: "cli", now: clock.now() });
+		mono += 1_000; // past `gateSweepMs`: the daemon's sweep judges the freeze
+		await d.sweep();
+		rmSync(join(home.dir, "FROZEN"));
+		// No monotonic time passed, so only the sweep's own entry can answer this: a status that collected here would
+		// see the lifted freeze and lose the gate.
+		expect(names(d.status())).toContain("frozen");
 	});
 });
 
