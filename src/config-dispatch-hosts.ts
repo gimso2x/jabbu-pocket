@@ -31,6 +31,8 @@ export interface DispatchPoolConfig {
 	probeTimeoutMs?: number;
 	probeTtlMs?: number;
 	localPenalty?: number;
+	/** Display name of the local node on the dashboard (`"local"` when unset, e.g. `"oci"`). */
+	localLabel?: string;
 	simpleOffload?: boolean;
 	qaOffload?: boolean;
 	qaFallbackLocal?: boolean;
@@ -96,6 +98,7 @@ const DISPATCH_POOL_KEYS = new Set([
 	"probeTimeoutMs",
 	"probeTtlMs",
 	"localPenalty",
+	"localLabel",
 	"simpleOffload",
 	"qaOffload",
 	"qaFallbackLocal",
@@ -180,6 +183,13 @@ export function dispatchPoolOf(configPath: string, value: unknown): DispatchPool
 		if (raw !== undefined && (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < min || raw > max))
 			invalid(configPath, `dispatchPool.${key}`);
 		if (typeof raw === "number") out[key] = raw;
+	}
+	const label = optionalString(configPath, pool, "localLabel", "dispatchPool.localLabel");
+	if (label !== undefined) {
+		// The dashboard shows this as the local node's name; control characters would break markup and
+		// "local"/"auto" would collide with reserved dispatchHosts keys.
+		if (!/^[^\p{Cc}]+$/u.test(label) || FORBIDDEN_HOST_NAMES.has(label)) invalid(configPath, "dispatchPool.localLabel");
+		out.localLabel = label;
 	}
 	return out;
 }

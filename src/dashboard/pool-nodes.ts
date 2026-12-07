@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { cpus, loadavg } from "node:os";
 import type { DispatchHostConfig, DispatchPoolConfig } from "../config-dispatch-hosts";
 import type { ProcessRunner } from "../dispatch/omp";
+import { type BrowserBreakdown, cpuPctOf, readBrowserBreakdown, readMemoryPressure } from "../ops/host-signals";
 import {
 	DEFAULT_MAX_WORKERS,
 	DEFAULT_PROBE_TIMEOUT_MS,
@@ -11,7 +12,7 @@ import {
 } from "../ops/remote-capacity";
 import { diskHeadroom } from "../turn/host-resources";
 import { DEFAULT_HOST_SESSION_CEILING, ompRpcSessions } from "../turn/host-sessions";
-import { readMeminfo, round2 } from "./host-metrics";
+import { type HostMetricsBodyView, readMeminfo, round2 } from "./host-metrics";
 import type { Section } from "./section";
 import { sectionCache } from "./section-cache";
 
@@ -19,6 +20,8 @@ export const POOL_CACHE_TTL_MS = 20_000;
 
 export interface PoolNodeInfo {
 	host: string;
+	/** Display name of the local node (`dispatchPool.localLabel`); remote nodes have none. */
+	label?: string;
 	runtime: "local" | "herdr" | "ssh-omp";
 	reachable: boolean;
 	enabled: boolean;
@@ -31,7 +34,16 @@ export interface PoolNodeInfo {
 	freeDiskGiB: number | null;
 	load15: number | null;
 	cpus: number | null;
-	/** Running omp RPC sessions on that node's host; `null` when they could not be counted. */
+	load1: number | null;
+	load5: number | null;
+	cpuPct: number | null;
+	swapTotalMb: number | null;
+	swapUsedMb: number | null;
+	pressure?: "normal" | "some" | "full";
+	browsers?: BrowserBreakdown;
+	/** Host-metrics view for the live-rail card; mapped server-side so shipped code reuses {@link renderHostMetricsBody}. */
+	hm?: HostMetricsBodyView;
+	/** Running `omp --mode rpc`/`rpc-ui` sessions (`null` when unknown). */
 	ompSessions: number | null;
 	error?: string;
 }
@@ -47,6 +59,23 @@ const cache = sectionCache<DispatchPoolInfo>(POOL_CACHE_TTL_MS);
 export const clearDispatchPoolCache = (): void => cache.clear();
 
 const round1 = (value: number): number => Math.round(value * 10) / 10;
+
+/** Maps a pool node's probe fields into the live-rail host-metrics view (`hm`). */
+const hmOf = (n: PoolNodeInfo): HostMetricsBodyView => ({
+	cpuCores: n.cpus ?? 0,
+	load1: n.load1 ?? 0,
+	load5: n.load5 ?? 0,
+	load15: n.load15 ?? 0,
+	cpuPct: n.cpuPct ?? 0,
+	memTotalMb: Math.round((n.totalMemGiB ?? 0) * 1024),
+	memAvailMb: Math.round((n.freeMemGiB ?? 0) * 1024),
+	memUsedPct: n.memUsedPct ?? 0,
+	memAvailPct: 100 - (n.memUsedPct ?? 0),
+	swapTotalMb: n.swapTotalMb ?? 0,
+	swapUsedMb: n.swapUsedMb ?? 0,
+	...(n.pressure === undefined ? {} : { pressure: n.pressure }),
+	...(n.browsers === undefined ? {} : { browsers: n.browsers }),
+});
 
 /** Whether multi-node pool metrics should be probed and rendered for this config. */
 export function hasPoolView(
@@ -76,18 +105,23 @@ export function countLocalActiveTasks(db: Database | undefined): number {
 	}
 }
 
-function buildLocalNode(
+async function buildLocalNode(
+	run: ProcessRunner,
 	homeDir: string,
 	localActiveWorkers: number,
 	hostSessionCeiling: number | undefined,
 	localPenalty: number,
-): PoolNodeInfo {
+	localLabel: string | undefined,
+): Promise<PoolNodeInfo> {
 	const mem = readMeminfo();
 	const disk = diskHeadroom(homeDir);
 	const cpuCount = Math.max(1, cpus().length || 1);
-	const l15 = loadavg()[2] ?? 0;
-	return {
+	const [l1 = 0, l5 = 0, l15 = 0] = loadavg();
+	const pressure = readMemoryPressure();
+	const browsers = await readBrowserBreakdown(run);
+	const node: PoolNodeInfo = {
 		host: "local",
+		...(localLabel === undefined ? {} : { label: localLabel }),
 		runtime: "local",
 		reachable: true,
 		enabled: true,
@@ -100,12 +134,20 @@ function buildLocalNode(
 		freeDiskGiB: disk.freeBytes === null ? null : round1(disk.freeBytes / GIB),
 		load15: round2(l15),
 		cpus: cpuCount,
+		load1: round2(l1),
+		load5: round2(l5),
+		cpuPct: cpuPctOf(l1, cpuCount),
+		swapTotalMb: mem.swapTotalMb,
+		swapUsedMb: mem.swapUsedMb,
+		...(pressure === undefined ? {} : { pressure }),
+		browsers,
 		ompSessions: ompRpcSessions() ?? null,
 	};
+	return { ...node, hm: hmOf(node) };
 }
 
 function toRemotePoolNode(host: string, entry: DispatchHostConfig, probe: RemoteHostProbe): PoolNodeInfo {
-	return {
+	const node: PoolNodeInfo = {
 		host,
 		runtime: entry.runtime === "ssh-omp" ? "ssh-omp" : "herdr",
 		reachable: probe.reachable,
@@ -120,9 +162,17 @@ function toRemotePoolNode(host: string, entry: DispatchHostConfig, probe: Remote
 		freeDiskGiB: probe.freeDiskBytes === null ? null : round1(probe.freeDiskBytes / GIB),
 		load15: probe.load15 === null ? null : round2(probe.load15),
 		cpus: probe.cpus,
+		load1: probe.load1 === null ? null : round2(probe.load1),
+		load5: probe.load5 === null ? null : round2(probe.load5),
+		cpuPct: probe.load1 !== null && probe.cpus !== null && probe.cpus >= 1 ? cpuPctOf(probe.load1, probe.cpus) : null,
+		swapTotalMb: probe.swapTotalMb,
+		swapUsedMb: probe.swapUsedMb,
+		...(probe.pressure === undefined ? {} : { pressure: probe.pressure }),
+		...(probe.browsers === undefined ? {} : { browsers: probe.browsers }),
 		ompSessions: probe.ompSessions,
 		...(probe.error === undefined ? {} : { error: probe.error }),
 	};
+	return { ...node, hm: hmOf(node) };
 }
 
 /** Reads local + remote pool node capacity (20s cache for SSH probes, fresh local active worker count). */
@@ -143,8 +193,16 @@ export async function readDispatchPool(
 	const cacheKey = `${homeDir}|${JSON.stringify(remoteEntries)}`;
 	const timeoutMs = config.dispatchPool?.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
 	const localPenalty = config.dispatchPool?.localPenalty ?? 20;
+	const localLabel = config.dispatchPool?.localLabel;
 	const section = await cache.read(cacheKey, now, async () => {
-		const local = buildLocalNode(homeDir, localActiveWorkers, config.hostSessionCeiling, localPenalty);
+		const local = await buildLocalNode(
+			run,
+			homeDir,
+			localActiveWorkers,
+			config.hostSessionCeiling,
+			localPenalty,
+			localLabel,
+		);
 		const remotes = await Promise.all(
 			remoteEntries.map(async ([host, entry]) =>
 				toRemotePoolNode(host, entry, await probeRemoteHost(host, entry, { timeoutMs, run, now })),
