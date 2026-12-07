@@ -126,7 +126,7 @@ import {
 } from "./pr";
 import { PR_LAND_POLL_MS } from "./pr-land-steps";
 import { verifyProgressEvidence } from "./progress-evidence";
-import { nextGuardOnResume, resetRunMeta } from "./proof-card-guard";
+import { moveCardPointer, nextGuardOnResume, resetRunMeta } from "./proof-card-guard";
 import { cleanQaWorktrees, createGateSlot, type GateSlot, qaDepsOf, runLaneQa, untilAborted } from "./qa";
 import { claimRecoveryLane } from "./recovery-match";
 import {
@@ -2949,7 +2949,7 @@ export class LaneManager {
 			if (old !== undefined) await editCard(this.#deps, lane, old, view);
 			return;
 		}
-		this.#patchLand(lane.name, { cardTs });
+		moveCardPointer(this.#deps.store, lane, cardTs);
 		if (old !== undefined) await editCard(this.#deps, lane, old, { kind: "superseded" });
 	}
 
