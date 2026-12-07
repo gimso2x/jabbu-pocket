@@ -249,11 +249,10 @@ export interface LaneMeta extends LaneRemoteFields {
 	sha?: string;
 	/** What the root / status messages currently show (reconciled on every tick); a borrowed thread has no root. */
 	renderedRoot?: string;
-	/**
-	 * The lane runs in the conversation thread it was started from (`threadRef` is that thread): no root message of its
-	 * own, the thread is never archived, and once closed the thread goes back to the conversation.
-	 */
+	/** The lane runs in the conversation thread it was started from (no root of its own, never archived; given back at close). */
 	borrowedThread?: true;
+	/** The lane thread is a post in the `laneForumId` forum: no root message, and the thread is the lane's (archived at close). */
+	forumPost?: true;
 	renderedStatus?: string;
 	/** The state word the thread name was last given (`working`·`waiting`·`done`); the same word is not set again. */
 	renderedThreadWord?: "working" | "waiting" | "done";

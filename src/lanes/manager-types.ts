@@ -47,6 +47,7 @@ export interface LaneRequestOutcome {
 export interface LaneManagerDeps {
 	/** `recordsRepo` as of now (live config): the lane's `doc/plans/*.md` are read from there. */
 	recordsRepo?(): string | undefined;
+	laneForumId?(): string | undefined; // channels.discord.laneForumId as of now: lanes open as posts there
 	idStart?(): number | undefined; // `idStart` as of now (live config): the first daily lane number
 	/** `herdrBoard.url` as of now (live config); the owner-facing cards link the dashboard's diff view under it. */
 	boardUrl?(): string | undefined;
@@ -134,8 +135,7 @@ export interface LaneManagerDeps {
 	/** `lanes.models`, read at each start (live setting). */
 	laneModels?: () => LaneModelTiers | undefined;
 	ownerSilenceConfig?: () => Pick<JabbuConfig, "ownerSilenceFallbackMinutes">;
-	/** Start-capacity memory reader test seam; a refusal throws, `force` passes. */
-	hostLoad?: Partial<HostLoadReader>;
+	hostLoad?: Partial<HostLoadReader>; // Start-capacity memory reader test seam; a refusal throws, `force` passes.
 	statfs?: StatfsReader;
 	hostSessions?: SessionCeilingGate;
 	quotaRefusal?: QuotaRefusalCheck;

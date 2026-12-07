@@ -1,0 +1,98 @@
+import type { MessageRef } from "../channel/port";
+import { cutCodePointSafe } from "../channel/text";
+import { mrkdwnToDiscord } from "./format";
+import type { ForumTag } from "./forum-tags";
+import { THREAD_NAME_MAX } from "./thread-status";
+import { DiscordCallError, type DiscordChannelInfo, type DiscordTransport, MESSAGE_CONTENT_LIMIT } from "./transport";
+
+/** Most tags Discord lets one forum post carry. */
+const MAX_POST_TAGS = 5;
+/** `REQUIRE_TAG` channel flag: every post in the forum needs at least one tag. */
+const REQUIRE_TAG = 1 << 4;
+
+/** True for a forum (type 15) or media (16) channel. */
+export function isForumChannel(info: DiscordChannelInfo): boolean {
+	return info.type === 15 || info.type === 16;
+}
+
+/** True when the forum demands a tag on every post. */
+export function requiresTag(info: DiscordChannelInfo): boolean {
+	return ((info.flags ?? 0) & REQUIRE_TAG) !== 0;
+}
+
+export type TagChoice = { ok: true; tags: string[] } | { ok: false; reason: string };
+
+/**
+ * The tag ids a post gets. `wanted` entries are tag ids or names. With none wanted, a tag-requiring forum is
+ * answered only when exactly one unmoderated tag exists (never a guess); otherwise no tag is applied.
+ */
+export function chooseTags(info: DiscordChannelInfo, wanted: readonly string[]): TagChoice {
+	const available = info.availableTags ?? [];
+	const reject = (why: string): TagChoice => ({
+		ok: false,
+		reason: `포럼 태그를 고를 수 없음(${why}, 태그: ${available.map((tag) => tag.name).join(", ") || "없음"})`,
+	});
+	if (wanted.length > MAX_POST_TAGS) return reject(`태그는 ${MAX_POST_TAGS}개까지`);
+	if (wanted.length === 0) {
+		if (!requiresTag(info)) return { ok: true, tags: [] };
+		const open = available.filter((tag) => !tag.moderated);
+		const only = open[0];
+		return open.length === 1 && only !== undefined
+			? { ok: true, tags: [only.id] }
+			: reject(open.length === 0 ? "필수 태그 포럼, 쓸 수 있는 태그 없음" : "필수 태그 포럼, 하나로 정할 수 없음");
+	}
+	const picked: ForumTag[] = [];
+	for (const name of wanted) {
+		const tag = available.find((t) => t.id === name) ?? available.find((t) => t.name === name);
+		if (tag === undefined) return reject(`없는 태그: ${name}`);
+		if (tag.moderated) return reject(`관리자 전용 태그: ${tag.name}`);
+		if (picked.includes(tag)) return reject(`중복 태그: ${tag.name}`);
+		picked.push(tag);
+	}
+	return { ok: true, tags: picked.map((tag) => tag.id) };
+}
+
+/** What `openForumLaneThread` needs of the channel: transport calls plus the adapter's channel cache. */
+export interface ForumPostHost {
+	transport: Pick<DiscordTransport, "createForumPost" | "addThreadMember">;
+	channelInfo(id: string): Promise<DiscordChannelInfo | undefined>;
+	remember(info: DiscordChannelInfo): void;
+}
+
+/**
+ * Opens a lane thread as a post in the forum `forum.forumId`, which must be a forum of the same guild as `forum.from`
+ * (the conversation that asked). The post is created exactly once: an ambiguous failure is reported, never retried.
+ */
+export async function openForumLaneThread(
+	host: ForumPostHost,
+	forum: { forumId: string; from: string },
+	title: string,
+	startText: string,
+	ownerUserId: string,
+): Promise<MessageRef> {
+	const { forumId } = forum;
+	const [info, from] = await Promise.all([host.channelInfo(forumId), host.channelInfo(forum.from)]);
+	const guildId = info?.guildId;
+	if (info === undefined || !isForumChannel(info) || guildId === undefined || guildId !== from?.guildId)
+		throw new Error(`laneForumId가 같은 서버의 포럼이 아님: ${forumId}`);
+	const chosen = chooseTags(info, []);
+	if (!chosen.ok) throw new Error(chosen.reason);
+	let thread: DiscordChannelInfo;
+	try {
+		thread = await host.transport.createForumPost({
+			channelId: forumId,
+			name: cutCodePointSafe(title, THREAD_NAME_MAX),
+			content: cutCodePointSafe(mrkdwnToDiscord(startText), MESSAGE_CONTENT_LIMIT), // core text is mrkdwn, as in `post`
+			appliedTags: chosen.tags,
+		});
+	} catch (err) {
+		if (err instanceof DiscordCallError && err.kind === "ambiguous")
+			throw new Error(`포럼 글을 만들었는지 알 수 없음(글이 생겼을 수 있음): ${err.message}`, { cause: err });
+		throw err;
+	}
+	if (thread.parentId !== forumId)
+		throw new Error(`포럼 글의 부모가 포럼이 아님: ${thread.id}, 부모 ${thread.parentId}`);
+	host.remember({ ...thread, guildId });
+	await host.transport.addThreadMember?.(thread.id, ownerUserId).catch(() => undefined); // best effort, like openThread
+	return { platform: "discord", conversationId: forumId, messageId: thread.id, threadId: thread.id };
+}

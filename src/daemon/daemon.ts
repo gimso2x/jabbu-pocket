@@ -592,6 +592,7 @@ export class Daemon {
 			boardUrl: () => this.#options.config.herdrBoard?.url,
 			recordsRepo: () => this.#options.config.recordsRepo,
 			idStart: () => this.#options.config.idStart,
+			laneForumId: () => this.#options.config.channels.discord?.laneForumId,
 			landMode: (repo) => landModeOf(this.#options.config, repo),
 			store,
 			channels: this.#channels,

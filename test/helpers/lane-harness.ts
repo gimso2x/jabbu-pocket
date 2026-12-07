@@ -85,6 +85,7 @@ export type LaneHarnessExtra = Partial<
 		| "requestApproval"
 		| "prTools"
 		| "landMode"
+		| "laneForumId"
 		| "prLandSeams"
 		| "hostLoad"
 		| "hostSessions"
