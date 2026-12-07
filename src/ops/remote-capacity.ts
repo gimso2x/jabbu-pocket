@@ -1,6 +1,7 @@
 import type { DispatchHostConfig } from "../config-dispatch-hosts";
 import { dispatchEnv, type ProcessRunner, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
 import { redactThenClip } from "../redact";
+import { type BrowserBreakdown, parseBrowserPs, parseMemoryPressure } from "./host-signals";
 
 export const DEFAULT_PROBE_TIMEOUT_MS = 3_000;
 export const DEFAULT_PROBE_TTL_MS = 20_000;
@@ -24,6 +25,15 @@ export interface RemoteHostProbe {
 	totalDiskBytes: number | null;
 	freeDiskRatio: number | null;
 	activeWorkers: number;
+	/** 1/5-minute load averages (`null` when the remote sent only the legacy single-number `LOAD`). */
+	load1: number | null;
+	load5: number | null;
+	swapTotalMb: number | null;
+	swapUsedMb: number | null;
+	pressure?: "normal" | "some" | "full";
+	browsers?: BrowserBreakdown;
+	/** Running `omp --mode rpc`/`rpc-ui` sessions (`null` when the remote sent no `SESSIONS` line). */
+	ompSessions: number | null;
 	error?: string;
 }
 
@@ -51,19 +61,26 @@ export interface RemoteProbeCache {
 	clear(): void;
 }
 
-/** Single-shot remote bash script reading `/proc/meminfo`, `/proc/loadavg`, `nproc`, `df` and active `jabbu-w-*` units. */
+/** Single-shot remote bash script reading `/proc/meminfo`, `/proc/loadavg`, `/proc/pressure/memory`, `nproc`, `df`,
+ * browser processes and running `omp --mode rpc`/`rpc-ui` sessions, plus active `jabbu-w-*` units. */
 export function buildRemoteProbeScript(workDir?: string): string {
 	const qWork = remoteShellQuote(workDir ?? "");
 	return [
 		`RAW=${qWork}`,
 		`case "$RAW" in ""|"~") WD="$HOME" ;; "~/"*) WD="$HOME/\${RAW#~/}" ;; *) WD="$RAW" ;; esac`,
 		'[ -d "$WD" ] || WD="$HOME"',
-		"awk '/^(MemTotal|MemAvailable|MemFree|Buffers|Cached):/{printf \"MEM %s %s\\n\",$1,$2}' /proc/meminfo 2>/dev/null || true",
+		"awk '/^(MemTotal|MemAvailable|MemFree|Buffers|Cached|SwapTotal|SwapFree):/{printf \"MEM %s %s\\n\",$1,$2}' /proc/meminfo 2>/dev/null || true",
 		"awk '{printf \"LOAD %s\\n\",$3}' /proc/loadavg 2>/dev/null || true",
+		"awk '{printf \"LAVG %s %s %s\\n\",$1,$2,$3}' /proc/loadavg 2>/dev/null || true",
+		"awk '{printf \"PRESS %s\\n\",$0}' /proc/pressure/memory 2>/dev/null || true",
 		'printf "CPUS %s\\n" "$(nproc 2>/dev/null || echo 1)"',
 		'df -P -B1 "$WD" 2>/dev/null | awk \'NR==2{printf "DISK %s %s\\n",$4,$2}\' || true',
 		"WORKERS=$(systemctl --user list-units 'jabbu-w-*' --state=active --no-legend 2>/dev/null | awk 'NF>0{c++} END{print c+0}')",
 		`printf "WORKERS %s\\n" "\${WORKERS:-0}"`,
+		"ps -eo rss=,comm=,args= 2>/dev/null | awk 'NF>0{printf \"B %s\\n\",$0}' || true",
+		'printf "BEND\\n"',
+		'SESSIONS=$(ps -eo args= 2>/dev/null | awk \'{n=split($0,t," "); omp=0; mode=0; for(i=1;i<=n;i++){a=t[i]; sub(/.*\\//,"",a); if(a=="omp")omp=1; if(t[i]=="--mode" && (t[i+1]=="rpc" || t[i+1]=="rpc-ui"))mode=1} if(omp==1 && mode==1)c++} END{print c+0}\')',
+		`printf "SESSIONS %s\\n" "\${SESSIONS:-0}"`,
 	].join("\n");
 }
 
@@ -82,6 +99,11 @@ function emptyProbe(host: string, ssh: string, probedAt: number, error?: string)
 		totalDiskBytes: null,
 		freeDiskRatio: null,
 		activeWorkers: 0,
+		load1: null,
+		load5: null,
+		swapTotalMb: null,
+		swapUsedMb: null,
+		ompSessions: null,
 		...(error === undefined ? {} : { error }),
 	};
 }
@@ -90,11 +112,19 @@ function emptyProbe(host: string, ssh: string, probedAt: number, error?: string)
 export function parseRemoteProbeOutput(host: string, ssh: string, stdout: string, probedAt: number): RemoteHostProbe {
 	const mem = new Map<string, number>();
 	let load15: number | null = null;
+	let load1: number | null = null;
+	let load5: number | null = null;
 	let cpus: number | null = null;
 	let freeDiskBytes: number | null = null;
 	let totalDiskBytes: number | null = null;
 	let freeDiskRatio: number | null = null;
 	let activeWorkers = 0;
+	let swapTotalMb: number | null = null;
+	let swapUsedMb: number | null = null;
+	let ompSessions: number | null = null;
+	let pressureText = "";
+	const browserLines: string[] = [];
+	let sawBrowsers = false;
 
 	for (const rawLine of stdout.split("\n")) {
 		const line = rawLine.trim();
@@ -108,6 +138,17 @@ export function parseRemoteProbeOutput(host: string, ssh: string, stdout: string
 		} else if (tag === "LOAD" && parts.length >= 2) {
 			const val = Number(parts[1]);
 			if (Number.isFinite(val) && val >= 0) load15 = val;
+		} else if (tag === "LAVG" && parts.length >= 4) {
+			const l1 = Number(parts[1]);
+			const l5 = Number(parts[2]);
+			const l15 = Number(parts[3]);
+			if ([l1, l5, l15].every((v) => Number.isFinite(v) && v >= 0)) {
+				load1 = l1;
+				load5 = l5;
+				load15 = l15;
+			}
+		} else if (tag === "PRESS" && parts.length >= 2) {
+			pressureText += `${line.slice("PRESS".length + 1)}\n`;
 		} else if (tag === "CPUS" && parts.length >= 2) {
 			const val = Number.parseInt(parts[1] ?? "", 10);
 			if (Number.isInteger(val) && val >= 1) cpus = val;
@@ -122,6 +163,13 @@ export function parseRemoteProbeOutput(host: string, ssh: string, stdout: string
 		} else if (tag === "WORKERS" && parts.length >= 2) {
 			const count = Number.parseInt(parts[1] ?? "", 10);
 			if (Number.isInteger(count) && count >= 0) activeWorkers = count;
+		} else if (tag === "B" && parts.length >= 2) {
+			browserLines.push(line.slice("B".length + 1));
+		} else if (tag === "BEND") {
+			sawBrowsers = true;
+		} else if (tag === "SESSIONS" && parts.length >= 2) {
+			const count = Number.parseInt(parts[1] ?? "", 10);
+			if (Number.isInteger(count) && count >= 0) ompSessions = count;
 		}
 	}
 
@@ -141,6 +189,17 @@ export function parseRemoteProbeOutput(host: string, ssh: string, stdout: string
 		freeMemRatio = clampedAvail / totalKb;
 	}
 
+	const swapTotalKb = mem.get("SwapTotal");
+	if (swapTotalKb !== undefined && swapTotalKb > 0) {
+		swapTotalMb = Math.round(swapTotalKb / 1024);
+		const swapFreeKb = mem.get("SwapFree");
+		if (swapFreeKb !== undefined) {
+			swapUsedMb = Math.round((swapTotalKb - Math.min(swapTotalKb, Math.max(0, swapFreeKb))) / 1024);
+		}
+	}
+	const pressure = pressureText === "" ? undefined : parseMemoryPressure(pressureText);
+	const browsers = sawBrowsers ? parseBrowserPs(browserLines.join("\n")) : undefined;
+
 	if (freeMemBytes === null && cpus === null) {
 		return emptyProbe(host, ssh, probedAt, "probe parse failed");
 	}
@@ -158,6 +217,13 @@ export function parseRemoteProbeOutput(host: string, ssh: string, stdout: string
 		totalDiskBytes,
 		freeDiskRatio,
 		activeWorkers,
+		load1,
+		load5,
+		swapTotalMb,
+		swapUsedMb,
+		...(pressure === undefined ? {} : { pressure }),
+		...(browsers === undefined ? {} : { browsers }),
+		ompSessions,
 	};
 }
 
