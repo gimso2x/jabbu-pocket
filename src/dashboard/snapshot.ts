@@ -161,6 +161,7 @@ export interface DashboardSnapshot {
 	generatedAt: string;
 	/** The bot's zone (`config.timezone`): the page shows and groups times in it. */
 	timezone: string;
+	botName?: string; // this bot's own label (`channels.discord.displayName`); absent = views fall back to "본체"
 	daemon: Section<DaemonInfo>;
 	/** `peerErrors`: one line per peer install whose open turns could not be read; absent without any. */
 	turns: Section<{ items: TurnInfo[]; threads: ThreadInfo[]; peerErrors?: PeerTurnError[] }>;
@@ -304,8 +305,7 @@ function summarizeStatus(report: StatusReport): Omit<DaemonInfo, "heartbeat" | "
 /**
  * One read-only picture of the bot. Never opens a `Store` or the task ledger (both write on open: the store re-queues
  * inflight deliveries); every table is read through a `readonly` handle. Of message bodies only the turns of the board's
- * threads are read (open ones, and the last {@link THREAD_WINDOW_MS}'s), and only their masked one-line preview leaves
- * this function.
+ * threads are read (open ones, and the last {@link THREAD_WINDOW_MS}'s), and only their masked one-line preview leaves this function.
  */
 export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapshot> {
 	const now = deps.now();
@@ -616,10 +616,12 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			const peer: PeerAlertInfo[] = readPeerAlerts(deps.peers ?? [], now, iso, deps.collectGates ?? collectGates);
 			return { items: [...own, ...peer].sort((a, b) => Date.parse(b.lastAt) - Date.parse(a.lastAt)) };
 		});
-		const primary = config?.channels?.discord?.displayName ?? "본 봇";
+		const botName = config?.channels?.discord?.displayName;
+		const primary = botName ?? "본 봇";
 		const peers = deps.peers ?? [];
 		const installed = withInstallSessions(await daemon, deps.homeDir, primary, peers);
-		const peerHealth = await mergedPeerHealthSection(peers, installed.peerSessions, now, deps.run);
+		const bot = { homeDir: deps.homeDir, primary, timezone };
+		const peerHealth = await mergedPeerHealthSection(bot, peers, installed.peerSessions, now, deps.run);
 
 		const resolvedUsage =
 			usageLimits === undefined ? undefined : withAgyBlockedOverlay(await usageLimits, deps.homeDir, deps.peers, now);
@@ -643,6 +645,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			jabbuCli: ["bun", join(repoDir, "src", "main.ts")],
 			discordGuild,
 			...(config?.dashboard?.channelNames === undefined ? {} : { channelNames: config.dashboard.channelNames }),
+			...(botName === undefined ? {} : { botName }),
 			...(peerHealth === undefined ? {} : { peerHealth }),
 			...(hostChecks === undefined ? {} : { hostChecks: await hostChecks }),
 			...(opsStatus?.url === undefined ? {} : { hostChecksUrl: opsStatus.url }),
@@ -658,8 +661,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 }
 
 /**
- * Open TASKs (working, blocked, review) the board cards are matched against, through a read-only handle. A home
- * without a database or a tasks table has none.
+ * Open TASKs (working, blocked, review) the board cards are matched against, through a read-only handle; none without a database or a tasks table.
  */
 export function readBoardTasks(homeDir: string): BoardTaskRef[] {
 	const dbPath = join(homeDir, "jabbu.db");
@@ -676,8 +678,7 @@ export function readBoardTasks(homeDir: string): BoardTaskRef[] {
 }
 
 /**
- * The newest recorded herdr prompt of every (host, agent) through a read-only handle, for the board cards'
- * 마지막 지시; none without a database or before the daemon created the table.
+ * The newest recorded herdr prompt of every (host, agent) through a read-only handle, for the board cards' 마지막 지시; none without a database or before the daemon created the table.
  */
 export function readBoardPrompts(homeDir: string): BoardPromptRef[] {
 	const dbPath = join(homeDir, "jabbu.db");

@@ -2,7 +2,7 @@ import type { ProcessRunner } from "../dispatch/omp";
 import { dispatchEnv, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
 import { SWEEP_STALLED_MS } from "../ops/gate-thresholds";
 import { redactThenClip } from "../redact";
-import { type PeerHealthInfo, readPeerHealth } from "./peer-health";
+import { type PeerHealthInfo, readBotHealth } from "./peer-health";
 import type { PeerInstall } from "./peers";
 import { type Section, section } from "./section";
 
@@ -218,9 +218,11 @@ export function clearRemotePeerHealthCache(): void {
 	defaultRemotePeerHealth.clear();
 }
 
-/** Assembles the peerHealth section: local peers read from this host's filesystem, then remote peers probed over ssh.
- * Returns `undefined` when there is nothing to show — no local peer sessions and no reachable remote peer answers. */
+/** Assembles the peerHealth section: this bot and its local peers read from this host's filesystem, then remote peers
+ * probed over ssh. Returns `undefined` when there is nothing to show — no per-bot session counts and no reachable
+ * remote peer answers. */
 export async function mergedPeerHealthSection(
+	bot: { homeDir: string; primary: string; timezone: string },
 	peers: readonly PeerInstall[],
 	sessions: ReadonlyMap<string, number>,
 	now: number,
@@ -235,11 +237,12 @@ export async function mergedPeerHealthSection(
 	if (sessions.size === 0 && remoteHealth.length === 0) return undefined;
 	return section(() => ({
 		items: [
-			...readPeerHealth(
+			...readBotHealth(
+				bot.homeDir,
+				bot.primary,
 				peers.filter((peer) => peer.ssh === undefined),
 				now,
-				undefined,
-				undefined,
+				bot.timezone,
 				sessions,
 			),
 			...remoteHealth,

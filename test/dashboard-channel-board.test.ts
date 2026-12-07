@@ -312,6 +312,25 @@ describe("channel strip and lane-aware work board", () => {
 		expect(peerDetail).not.toContain("lanes watch");
 	});
 
+	test("botName renames the own-lane eyebrow and own-bot chip while keeping data-turn-bot", async () => {
+		withDb(ownHome, (db) => {
+			addLane(db, ownHome, "L-20261207-01", "본체 레인", "working", "/srv/jabbu-pocket", NOW, { repo: "jabbu-pocket" });
+		});
+		withDb(peerHome, (db) => {
+			addLane(db, peerHome, "L-20261207-02", "bot-b 레인", "working", "/srv/widgets", NOW, { repo: "widgets" });
+		});
+		const deps = makeDeps();
+		const snap = await buildSnapshot({
+			...deps,
+			config: { ...deps.config, channels: { discord: { displayName: "송박" } } } as JabbuConfig,
+		});
+		expect(snap.botName).toBe("송박");
+		const turnsHtml = renderDashboardMain(snap, undefined, NOW, { view: "turns" });
+		expect(turnsHtml).toContain('data-turn-bot="own" aria-pressed="false">송박 <b>1</b></button>');
+		expect(turnsHtml).toContain("레인 · 송박 · jabbu-pocket");
+		expect(turnsHtml).not.toContain("레인 · 본체");
+	});
+
 	test("integrates peer headless TASKs and flow chains without ID collision, orphan false alarm, or form", async () => {
 		const ownRow = registerTask(ownHome, "본체 작업", CH_ROOT, `${CH_ROOT}:200000000000000001`, "/srv/jabbu-pocket");
 		const peerRow = registerTask(peerHome, "bot-b 작업", CH_PEER, `${CH_PEER}:200000000000000002`, "/srv/widgets");

@@ -180,6 +180,27 @@ export function readPeerHealth(
 }
 
 /**
+ * Reads this bot and every peer install as one equal list: a synthetic primary entry (`workspaceDir` unused by
+ * {@link readPeerHealth}) joins the peers, so the `시스템` view shows them with the same shape and labels.
+ */
+export function readBotHealth(
+	homeDir: string,
+	primaryName: string,
+	peers: readonly PeerInstall[],
+	now: number,
+	timezone: string,
+	sessions?: ReadonlyMap<string, number>,
+): PeerHealthInfo[] {
+	return readPeerHealth(
+		[{ name: primaryName, home: homeDir, workspaceDir: "", timezone }, ...peers],
+		now,
+		undefined,
+		undefined,
+		sessions,
+	);
+}
+
+/**
  * Aggregates per-bot omp RPC session counts once peer installs exist: the primary bot's home and each peer home feed
  * `ompRpcSessionsByHome`, the daemon section gains `hostSessions.byInstall`, and the bot-name map feeds
  * `readPeerHealth`. Without peers the daemon passes through untouched and the map is empty.

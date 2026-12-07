@@ -1362,6 +1362,22 @@ describe("AC-5: jabbu-pocket omp sync", () => {
 		expect(readFileSync(join(target, "extensions", "a", "index.ts"), "utf8")).toBe("export {};\n");
 	});
 
+	test("skills/ and managed-skills/ symlinks pointing directly to the owner's source are preserved; unrelated symlinks are still refused", () => {
+		mkdirSync(target, { recursive: true });
+		symlinkSync(join(source, "skills"), join(target, "skills"));
+		symlinkSync(join(source, "managed-skills"), join(target, "managed-skills"));
+		const first = sync();
+		expect(lstatSync(join(target, "skills")).isSymbolicLink()).toBe(true);
+		expect(lstatSync(join(target, "managed-skills")).isSymbolicLink()).toBe(true);
+		expect(first.lines.some((l) => l.includes("managed-skills") || l.includes("skills/"))).toBe(false);
+		// Unrelated symlink at managed-skills is still refused by assertRealDir.
+		const elsewhere = join(root, "elsewhere-skills");
+		mkdirSync(elsewhere, { recursive: true });
+		rmSync(join(target, "managed-skills"));
+		symlinkSync(elsewhere, join(target, "managed-skills"));
+		expect(() => sync()).toThrow("refusing to sync through it");
+	});
+
 	test("jabbu-pocket omp sync: --init flag through the command, and a home without ompProfile is refused", async () => {
 		const f = fake();
 		expect(await ompCommand(["sync", "--init"], home, {}, deps(f, { HOME: userHome }))).toBe(0);
