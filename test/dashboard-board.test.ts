@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as fc from "fast-check";
 import {
 	type BoardCard,
 	type BoardPromptRef,
@@ -22,6 +23,7 @@ import { readCardTrace, type TurnTrace } from "../src/dashboard/trace";
 import { ompSessionDirFor } from "../src/omp/session-dir";
 import { openStore } from "../src/store/db";
 import { makeHome, type TestHome } from "./helpers/bot-home";
+import { assertAsyncProp } from "./helpers/prop";
 
 /** How long any awaited event may take before the test fails (a bound, not a sleep). */
 const WAIT_MS = 5_000;
@@ -779,6 +781,64 @@ describe("board stream watchdog", () => {
 		await boardWhen(board, () => board.current() === undefined, "the line-cap drop");
 		await fake.connected(2);
 		expect(fake.connections).toBeGreaterThanOrEqual(2);
+	});
+
+	test("a single complete line over the cap drops the stream and reconnects (r56 S-F3)", async () => {
+		const { fake, board } = await watched(45_000);
+		// One complete `data:` line just over 1 MiB in a single chunk: the cap the constant promises applies to
+		// the line itself, not only to a newline-less tail, so the stream must drop and reconnect.
+		const line = `data: ${JSON.stringify({ type: "machines", machines: [], pad: "x".repeat(1024 * 1024) })}\n`;
+		fake.sendRaw(new TextEncoder().encode(line));
+		await boardWhen(board, () => board.current() === undefined, "the line-cap drop");
+		await fake.connected(2);
+		expect(fake.connections).toBeGreaterThanOrEqual(2);
+	});
+
+	test("complete lines under the cap keep the stream; one line over it drops it (r56 S-F3)", async () => {
+		// The cap is 1 MiB (`SSE_LINE_MAX_CHARS` in board.ts). The decider line straddles it by at most 500 chars,
+		// so only the per-line check can drop it: a line just over the cap arrives with its newline in the same
+		// read that crosses the cap, and the tail check never sees it.
+		const probe = `data: ${JSON.stringify({ type: "machine-message", machine_id: "local", message: { type: "pane-status", pane_id: "w1:p1", agent_status: "working", note: "" } })}`;
+		const CAP = 1024 * 1024;
+		await assertAsyncProp(
+			fc.asyncProperty(
+				fc.array(fc.integer({ min: 0, max: 3000 }), { maxLength: 3 }),
+				fc.integer({ min: CAP - probe.length - 500, max: CAP - probe.length + 500 }),
+				async (shorts, decider) => {
+					const { fake, board } = await watched(45_000);
+					try {
+						const lines = [...shorts, decider].map((pad) => {
+							const content = `data: ${JSON.stringify({ type: "machine-message", machine_id: "local", message: { type: "pane-status", pane_id: "w1:p1", agent_status: "working", note: "x".repeat(pad) } })}`;
+							return { content, over: content.length > 1024 * 1024 };
+						});
+						const over = lines.some((line) => line.over);
+						for (const line of lines) fake.sendRaw(new TextEncoder().encode(`${line.content}\n`));
+						if (over) {
+							await boardWhen(board, () => board.current() === undefined, "the line-cap drop");
+							await fake.connected(2);
+							expect(fake.connections).toBeGreaterThanOrEqual(2);
+						} else {
+							fake.send({
+								type: "machines",
+								machines: MACHINES.map((machine) =>
+									machine.id === "local" ? { ...machine, name: "oci-after-lines" } : machine,
+								),
+							});
+							await boardWhen(
+								board,
+								() => board.current()?.machines[0]?.name === "oci-after-lines",
+								"the lines and the machines event after them",
+							);
+							expect(fake.connections).toBe(1);
+						}
+					} finally {
+						board.stop();
+						fake.stop();
+					}
+				},
+			),
+			10,
+		);
 	});
 
 	test("a burst of small lines in one chunk does not trip the line cap", async () => {
