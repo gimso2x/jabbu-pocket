@@ -6,13 +6,17 @@ import { DAY_MS } from "./ledger";
 
 /**
  * Size management of the experiments ledger (`experiments.md`): over `capBytes`, entries settled more than `keepDays`
- * ago move, byte for byte, to `experiments-archive.md` next to it. Entries without a settled verdict (none, 보류, 대기)
- * age from the date in their id and carry a ` (판정 없음)` mark in the archive copy only. Nothing newer is moved to hit
- * the cap: a ledger still over it is reported (`overCap`), not trimmed further.
+ * ago move, byte for byte, to an archive next to it; with `archiveSettled`, settled entries (효과·미달·반증·보류(종결))
+ * also move `EXPERIMENTS_SETTLED_KEEP_DAYS` after their verdict, under the cap too, so the ledger keeps only live
+ * experiments. Entries without a settled verdict (none, 보류, 대기) age from the date in their id and carry a
+ * ` (판정 없음)` mark in the archive copy only. Nothing newer is moved to hit the cap: a ledger still over it is
+ * reported (`overCap`), not trimmed further.
  */
 
 export const EXPERIMENTS_CAP_BYTES = 102_400;
 export const EXPERIMENTS_KEEP_DAYS = 30;
+/** With `archiveSettled`, a settled entry stays this long after its verdict date, then moves even under the cap. */
+export const EXPERIMENTS_SETTLED_KEEP_DAYS = 7;
 const ARCHIVE_HEAD = "# 실험 장부 보관(오래된 항목)\n";
 const UNJUDGED_MARK = " (판정 없음)";
 
@@ -79,7 +83,7 @@ export function splitExperiments(text: string): { head: string; entries: Experim
 export interface RotationOptions {
 	capBytes?: number;
 	keepDays?: number;
-	/** Move settled entries older than `keepDays` even when the ledger is under `capBytes`. */
+	/** Move settled entries older than `EXPERIMENTS_SETTLED_KEEP_DAYS` even when the ledger is under `capBytes`. */
 	archiveSettled?: boolean;
 }
 
@@ -96,11 +100,11 @@ export function planRotation(
 	const size = Buffer.byteLength(text);
 	if (size <= cap && !opts.archiveSettled) return { moveIds: [], moving: [], keptBytes: size, overCap: false };
 	const today = Date.parse(`${dateIn(now, tz)}T00:00:00Z`);
-	const moved = splitExperiments(text).entries.filter(
-		(e) =>
-			(today - Date.parse(`${e.settledOn}T00:00:00Z`)) / DAY_MS > keepDays &&
-			(size > cap || (opts.archiveSettled === true && SETTLED.has(e.verdict))),
-	);
+	const moved = splitExperiments(text).entries.filter((e) => {
+		const age = (today - Date.parse(`${e.settledOn}T00:00:00Z`)) / DAY_MS;
+		if (size > cap && age > keepDays) return true;
+		return opts.archiveSettled === true && SETTLED.has(e.verdict) && age > EXPERIMENTS_SETTLED_KEEP_DAYS;
+	});
 	const keptBytes = size - moved.reduce((sum, e) => sum + e.bytes, 0);
 	return { moveIds: moved.map((e) => e.id), moving: moved, keptBytes, overCap: keptBytes > cap };
 }
