@@ -51,3 +51,14 @@ export function laneRemoteTargetOf(
 		systemd: { unit, ...memory },
 	};
 }
+
+/**
+ * bot-driver의 `remoteLaneTargetFor` seam을 만든다. 스토어와 호스트 맵을 값이 아니라 getter로 받아 호출 때마다 읽는다:
+ * 데몬 reload가 `config`를 통째로 바꿔도(`dispatchHosts` 포함) 기동 때 값에 묶이지 않고 새 호스트 설정을 따른다.
+ */
+export function makeRemoteLaneTargetFor(
+	getStore: () => { getLaneByOrigin(origin: string): LaneRow | undefined },
+	getHosts: () => Record<string, DispatchHostConfig> | undefined,
+): (origin: string) => RemoteLaneTarget | undefined {
+	return (origin) => laneRemoteTargetOf(getStore().getLaneByOrigin(origin), getHosts());
+}
