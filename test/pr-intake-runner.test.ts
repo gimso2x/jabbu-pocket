@@ -126,7 +126,8 @@ describe("리뷰 지적→수정→재리뷰→머지", () => {
 				headSha: "sha-7",
 				checksState: "pass",
 				detail: detailOf(7, { unresolvedReviews: 2, reviewCursor: "c9", reviewText: "첫 줄 지적\n둘째 줄 지적" }),
-				detailAfterFix: detailOf(7, { headSha: "sha-7b", reviewCursor: "c10" }),
+				// 실제 GitHub에서는 수정 푸시·스레드 해소가 새 코멘트를 만들지 않으므로 커서는 c9에 머문다.
+				detailAfterFix: detailOf(7, { headSha: "sha-7b", reviewCursor: "c9" }),
 			},
 		]);
 		const result = await runIntakeSweep(ports, policy(), { dryRun: false });
@@ -194,7 +195,8 @@ describe("fixing 재개", () => {
 					title: "수정 밀었던 PR",
 					headSha: "sha-7b",
 					checksState: "pass",
-					detail: detailOf(7, { headSha: "sha-7b", reviewCursor: "c2" }),
+					// 실제 GitHub에서는 수정 푸시가 새 코멘트를 만들지 않으므로 커서는 c1에 머문다.
+					detail: detailOf(7, { headSha: "sha-7b", reviewCursor: "c1" }),
 				},
 			],
 			[
@@ -219,6 +221,133 @@ describe("fixing 재개", () => {
 		expect(result.fixed).toBe(0);
 		expect(calls).toContain("merge:7");
 		expect(calls).not.toContain("fix:7");
+	});
+});
+
+describe("reviewing·ready_to_merge 재진입", () => {
+	it("reviewing 레코드는 다음 스윕에 다시 평가돼 해소된 리뷰를 머지까지 진행한다", async () => {
+		const { ports, calls } = makePorts(
+			[
+				{
+					pr: 7,
+					title: "해소된 PR",
+					headSha: "sha-7",
+					checksState: "pass",
+					// 스레드 해소는 커서를 바꾸지 않으므로 c1 그대로, 미해결만 0이 됐다.
+					detail: detailOf(7, { reviewCursor: "c1" }),
+				},
+			],
+			[
+				{
+					pr: 7,
+					state: "reviewing",
+					fixRounds: 1,
+					headSha: "sha-7",
+					reviewCursor: "c1",
+					unresolvedReviews: 2,
+					reason: "지적",
+					updatedAt: NOW,
+				},
+			],
+		);
+		const result = await runIntakeSweep(ports, policy(), { dryRun: false });
+		expect(result.results[0]?.action).toBe("merged");
+		expect(result.results[0]?.state).toBe("merged");
+		expect(result.merged).toBe(1);
+		expect(calls).toContain("merge:7");
+		expect(calls).not.toContain("fix:7");
+	});
+
+	it("ready_to_merge 레코드는 다음 스윕에 머지를 다시 시도한다", async () => {
+		const { ports, calls } = makePorts(
+			[
+				{
+					pr: 7,
+					title: "머지 대기 PR",
+					headSha: "sha-7",
+					checksState: "pass",
+					detail: detailOf(7, { reviewCursor: "c1" }),
+				},
+			],
+			[
+				{
+					pr: 7,
+					state: "ready_to_merge",
+					fixRounds: 1,
+					headSha: "sha-7",
+					reviewCursor: "c1",
+					unresolvedReviews: 0,
+					reason: "",
+					updatedAt: NOW,
+				},
+			],
+		);
+		const result = await runIntakeSweep(ports, policy(), { dryRun: false });
+		expect(result.results[0]?.action).toBe("merged");
+		expect(result.results[0]?.state).toBe("merged");
+		expect(calls).toContain("merge:7");
+	});
+
+	it("reviewing 재진입에서 같은 커서·줄어든 미해결 수는 진전이므로 review_fail이 duplicate이 아니다", async () => {
+		const { ports, calls } = makePorts(
+			[
+				{
+					pr: 7,
+					title: "일부 해소된 PR",
+					headSha: "sha-7",
+					checksState: "pass",
+					detail: detailOf(7, { unresolvedReviews: 1, reviewCursor: "c1", reviewText: "남은 지적" }),
+				},
+			],
+			[
+				{
+					pr: 7,
+					state: "reviewing",
+					fixRounds: 1,
+					headSha: "sha-7",
+					reviewCursor: "c1",
+					unresolvedReviews: 2,
+					reason: "지적",
+					updatedAt: NOW,
+				},
+			],
+		);
+		const result = await runIntakeSweep(ports, policy(), { dryRun: false });
+		expect(result.results[0]?.action).toBe("fixing");
+		expect(result.results[0]?.state).toBe("reviewing");
+		expect(calls).toContain("fix:7");
+		expect(calls).not.toContain("merge:7");
+	});
+
+	it("ready_to_merge 재진입에서 새 미해결 리뷰가 오면 review_fail로 fixing에 되돌린다", async () => {
+		const { ports, calls } = makePorts(
+			[
+				{
+					pr: 7,
+					title: "새 지적이 달린 PR",
+					headSha: "sha-7",
+					checksState: "pass",
+					detail: detailOf(7, { unresolvedReviews: 1, reviewCursor: "c2", reviewText: "새 지적" }),
+				},
+			],
+			[
+				{
+					pr: 7,
+					state: "ready_to_merge",
+					fixRounds: 1,
+					headSha: "sha-7",
+					reviewCursor: "c1",
+					unresolvedReviews: 0,
+					reason: "",
+					updatedAt: NOW,
+				},
+			],
+		);
+		const result = await runIntakeSweep(ports, policy(), { dryRun: false });
+		expect(result.results[0]?.action).toBe("fixing");
+		expect(result.results[0]?.state).toBe("reviewing");
+		expect(calls).toContain("fix:7");
+		expect(calls).not.toContain("merge:7");
 	});
 });
 
