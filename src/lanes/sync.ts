@@ -1,7 +1,7 @@
 import type { ActionButton } from "../channel/port";
 import { escapeMrkdwn, formatElapsed } from "../channel/text";
 import { parseThreadRef } from "../core/normalize";
-import { DiscordCallError } from "../discord/transport";
+import { DiscordCallError, DiscordRateLimitedError } from "../discord/transport";
 import { closedMarkOf, PROGRESS_INTERVAL_MS } from "./manager-constants";
 import { failedChecksOf, pauseButton, resumeButton } from "./manager-text";
 import type { LaneManagerDeps } from "./manager-types";
@@ -88,7 +88,9 @@ export async function syncLane(
 	// The thread name carries the lane's state word. `meta.renderedThreadWord` remembers the word last set, so the
 	// platform is asked only when the word changes (every 15 s it was asked, closed lanes included).
 	const word = lane.status === "working" ? "working" : lane.status === "closed" ? "done" : "waiting";
-	if (port.setThreadStatus !== undefined && lane.meta.renderedThreadWord !== word) {
+	// A rate-limited rename waits out Discord's Retry-After (`meta.threadStatusRetryAt`): the tick retries after it.
+	const cooling = lane.meta.threadStatusRetryAt !== undefined && lane.meta.threadStatusRetryAt > now;
+	if (port.setThreadStatus !== undefined && lane.meta.renderedThreadWord !== word && !cooling) {
 		try {
 			await port.setThreadStatus(
 				{ platform: port.platform, conversationId: channel, messageId: rootTs, threadId: rootTs },
@@ -100,6 +102,9 @@ export async function syncLane(
 			if (isArchived(error)) {
 				patch.renderedThreadWord = word;
 				log.info("lane_thread_status_archived", { lane: name, word });
+			} else if (error instanceof DiscordRateLimitedError) {
+				patch.threadStatusRetryAt = now + error.retryAfterMs;
+				log.info("lane_thread_status_rate_limited", { lane: name, retryAfterMs: error.retryAfterMs });
 			} else log.warn("lane_thread_status_failed", { lane: name, error: String(error) });
 		}
 	}

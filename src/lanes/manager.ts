@@ -498,7 +498,7 @@ export class LaneManager {
 			const branchIds = await laneIdsOnBranches(repo);
 			if (store.countOpenLanes() + this.#starting >= this.#max) throw new LaneCapError(this.#max);
 			// No await between picking the id and reserving it: a concurrent start sees the reservation.
-			const rowIds = laneRowIdsReportingOrphans(store, repo, branchIds, log);
+			const rowIds = laneRowIdsReportingOrphans(store, repo, branchIds, log, this.#landProbes.orphansReported);
 			const laneId = nextLaneId(
 				localDay(clock.now(), this.#deps.timezone),
 				(id) =>
@@ -1952,10 +1952,8 @@ export class LaneManager {
 		return store.patchLane(name, entry, { land: { ...current, ...patch } });
 	}
 
-	/**
-	 * Why `!reopen` cannot reopen this closed lane; `undefined` = it can. A landed, pushed-or-not, or discarded lane
-	 * has no worktree left to work in, and a landing that is running must not lose its lane.
-	 */
+	/** Why `!reopen` cannot reopen this closed lane; `undefined` = it can. A landed, pushed-or-not, or discarded lane */
+	/** has no worktree left to work in, and a landing that is running must not lose its lane. */
 	reopenRefusal(lane: LaneRow): string | undefined {
 		const land = lane.meta.land;
 		if (lane.status !== "closed" || land === undefined) return undefined;
@@ -2116,12 +2114,14 @@ export class LaneManager {
 		}
 		if (result.state === "blocked") {
 			this.#deps.wikiNotes?.laneDropDraft(lane);
+			// The same claim sha blocking again is the same block: history and the warn log stay at one per sha.
+			const first = this.#landProbes.firstLandBlocked(name, sha);
 			const row = this.#patchLand(
 				name,
 				{ state: "blocked", reason: result.reason, requestedBy: undefined, errors: undefined },
-				{ event: "land_blocked", detail: result.reason },
+				first ? { event: "land_blocked", detail: result.reason } : undefined,
 			);
-			log.warn("lane_land_blocked", { lane: name, reason: result.reason });
+			if (first) log.warn("lane_land_blocked", { lane: name, reason: result.reason });
 			await this.#showResult(await this.#sync(row, "transition"), unattended);
 			return `🚧 머지하지 못했습니다: ${result.reason}`;
 		}
@@ -2364,10 +2364,8 @@ export class LaneManager {
 		return undefined;
 	}
 
-	/**
-	 * `!pr` (설계 1): marks a closed lane's work as a GitHub PR — `repo` given, read from the PR, or from `origin` —
-	 * and redraws its card. `prNumber` names the open PR the publish continues (`!pr <PR 주소|번호>`).
-	 */
+	/** `!pr` (설계 1): marks a closed lane's work as a GitHub PR — `repo` given, read from the PR, or from `origin` — */
+	/** and redraws its card. `prNumber` names the open PR the publish continues (`!pr <PR 주소|번호>`). */
 	async attachExternalPr(name: string, given: { repo?: string; prNumber?: number }): Promise<LaneRequestOutcome> {
 		const lane = this.#deps.store.getLane(name);
 		const land = lane?.meta.land;

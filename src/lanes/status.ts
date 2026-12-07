@@ -248,14 +248,13 @@ export interface LaneMeta {
 	sha?: string;
 	/** What the root / status messages currently show (reconciled on every tick); a borrowed thread has no root. */
 	renderedRoot?: string;
-	/**
-	 * The lane runs in the conversation thread it was started from (`threadRef` is that thread): no root message of its
-	 * own, the thread is never archived, and once closed the thread goes back to the conversation.
-	 */
+	/** The lane runs in the conversation thread it was started from (`threadRef` is that thread): no root message of its */
+	/** own; the thread is never archived, and once closed it goes back to the conversation. */
 	borrowedThread?: true;
 	renderedStatus?: string;
 	/** The state word the thread name was last given (`working`·`waiting`·`done`); the same word is not set again. */
 	renderedThreadWord?: "working" | "waiting" | "done";
+	threadStatusRetryAt?: number; // a rate-limited setThreadStatus is not asked again until then (Discord's Retry-After)
 	/** Counter for synthetic inbound ids of messages the core steers into the lane. */
 	steerSeq: number;
 	guard?: { runSeq: number; stoppedRunSeq?: number; retiredCardTs?: string[]; landRunSeq?: number }; // RM-04 proof-card & one-shot Stop state.

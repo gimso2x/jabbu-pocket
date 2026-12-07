@@ -250,12 +250,27 @@ describe("landTask through Daemon.autoLand (real git)", () => {
 			expect(readFileSync(join(row.worktree, "a.txt"), "utf8")).toBe("hidden edit\n");
 		});
 
-		test("non-bare origin URL (a path without .git): worktree branch at OLD", async () => {
+		test("a live-checkout origin (receive.denyCurrentBranch=ignore) is refused up front: worktree branch at OLD", async () => {
 			const { row } = seed();
 			const old = tipOf(row);
-			git(repo, "remote", "set-url", "origin", join(root, "live-checkout"));
+			const live = join(root, "live-checkout");
+			execFileSync("git", ["clone", "-q", origin, live], { env: dispatchEnv(process.env) });
+			git(live, "config", "receive.denyCurrentBranch", "ignore");
+			git(repo, "remote", "set-url", "origin", live);
 			await expectHandoff(row, "비베어 원격 가능성", git(repo, "rev-parse", "main"));
 			expect(tipOf(row)).toBe(old);
+		});
+
+		test("a plain local origin (a normal checkout, denyCurrentBranch at its default) lands without a handoff", async () => {
+			const { row } = seed();
+			const sha = tipOf(row);
+			const plain = join(root, "plain-checkout");
+			execFileSync("git", ["clone", "-q", origin, plain], { env: dispatchEnv(process.env) });
+			git(repo, "remote", "set-url", "origin", plain);
+			const result = await daemon.autoLand(row);
+			// The merge happens; only the push into the default-refusing checkout is refused (merged-not-pushed).
+			expect(result.state === "landed" || result.state === "merged-not-pushed").toBe(true);
+			expect(git(repo, "rev-parse", "main")).toBe(sha);
 		});
 
 		test("re-judgement problem after a rebase: the branch stays rebased (OLD→NEW on the result)", async () => {

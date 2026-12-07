@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { classifyLaneCompletion, laneDiffUnreadRefusal } from "../src/lanes/integrity";
-import { collectLaneDiff } from "../src/lanes/lane-diff";
+import { collectLaneDiff, coordinationRefusals } from "../src/lanes/lane-diff";
 import { LANE_DIFF_MAX_BYTES } from "../src/lanes/verify";
 
 const roots: string[] = [];
@@ -130,5 +130,51 @@ describe("a diff past the output cap is read file by file (T-20261124-03 AC-4)",
 			now: () => (tick++ === 0 ? 0 : 10),
 		});
 		expect(byTime.unread).toEqual(["src/a.ts", "src/b.ts", "src/c.ts"]);
+	});
+});
+
+describe("coordinationRefusals: a claim's diff must not carry doc/boulder.json changes", () => {
+	const refusalOf = (diff: string) => coordinationRefusals(diff).map((r) => r.category);
+
+	test("an added, edited or deleted doc/boulder.json refuses once", () => {
+		const added = `diff --git a/doc/boulder.json b/doc/boulder.json
+--- a/doc/boulder.json
++++ b/doc/boulder.json
+@@ -1 +1,2 @@
++{"claimed": true}`;
+		expect(refusalOf(added)).toEqual(["coordination_file_change"]);
+		expect(coordinationRefusals(added)).toHaveLength(1);
+		const deleted = `diff --git a/doc/boulder.json b/doc/boulder.json
+--- a/doc/boulder.json
++++ /dev/null
+@@ -1 +0,0 @@
+-{"claimed": true}`;
+		expect(refusalOf(deleted)).toEqual(["coordination_file_change"]);
+	});
+
+	test("another file, a pure rename, and the same path inside a hunk body do not refuse", () => {
+		const other = `diff --git a/doc/plans/x.md b/doc/plans/x.md
+--- a/doc/plans/x.md
++++ b/doc/plans/x.md
+@@ -1 +1 @@
+- old
++ new`;
+		expect(refusalOf(other)).toEqual([]);
+		const renamed = `diff --git a/doc/boulder.json b/doc/state/boulder.json
+--- a/doc/boulder.json
++++ b/doc/state/boulder.json
+similarity index 100%
+rename from doc/boulder.json
+rename to doc/state/boulder.json`;
+		expect(refusalOf(renamed)).toEqual([]);
+		// A hunk body may look like a header (`--- a/…` next to `+++ b/…`): inside a hunk it is content, not one.
+		const disguised = `diff --git a/src/x.ts b/src/x.ts
+--- a/src/x.ts
++++ b/src/x.ts
+@@ -1,2 +1,2 @@
+--- a/doc/boulder.json
++++ b/doc/boulder.json
++ kept`;
+		expect(refusalOf(disguised)).toEqual([]);
 	});
 });
