@@ -135,8 +135,8 @@ export function taskLandHold(row: TaskRow | undefined, state: TaskLandHoldState)
 	return undefined;
 }
 
-/** Why the core does not land this task at all (설계 1·2); `undefined` = it may. */
-export async function precondition(git: GitRunner, row: TaskRow): Promise<string | undefined> {
+/** Why the core does not land this task at all (설계 1·2); `undefined` = it may. `baseBranch` is the branch the land pushes: the live-checkout refusal needs it. */
+export async function precondition(git: GitRunner, row: TaskRow, baseBranch?: string): Promise<string | undefined> {
 	if (row.status !== "review") return `TASK 상태가 review가 아님(${row.status})`;
 	if (row.host !== null) return `원격 호스트(${row.host}) TASK`;
 	if (!existsSync(row.worktree)) return `worktree 없음: ${row.worktree}`;
@@ -145,7 +145,7 @@ export async function precondition(git: GitRunner, row: TaskRow): Promise<string
 		return `worktree HEAD가 ${row.branch}가 아님(${head.stdout.trim() || "detached"})`;
 	// The precise live-checkout refusal (a permissive `receive.denyCurrentBranch`, or an scp-like remote without .git):
 	// a plain local path or a bare repository is not one, so it lands instead of handing off to the worker every time.
-	const live = await liveCheckoutRefusal(git, row.repo);
+	const live = await liveCheckoutRefusal(git, row.repo, baseBranch);
 	if (live !== undefined) return live;
 	const status = await git(["-C", row.worktree, "status", "--porcelain", "--untracked-files=all"]);
 	if (status.code !== 0) return `git status 실패: ${failureLine(status)}`;
@@ -336,9 +336,9 @@ export async function landTask(task: TaskRow, deps: TaskLandDeps): Promise<TaskL
 	let rebase: TaskLandRebase | undefined;
 	try {
 		await deps.stopChecks?.(row.taskId);
-		const refused = await precondition(git, row);
-		if (refused !== undefined) return handoff(refused);
 		const baseBranch = await baseBranchOf(git, row.repo);
+		const refused = await precondition(git, row, baseBranch);
+		if (refused !== undefined) return handoff(refused);
 		if (baseBranch === undefined) return handoff("기준 브랜치(origin/HEAD·main·master)가 없음");
 		// Once more after a `not-ff` landing: the base branch moved between the rebase and the merge.
 		for (let attempt = 0; ; attempt++) {

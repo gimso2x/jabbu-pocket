@@ -251,12 +251,13 @@ export interface LaneMeta extends LaneRemoteFields {
 	renderedRoot?: string;
 	/** The lane runs in the conversation thread it was started from (no root of its own, never archived; given back at close). */
 	borrowedThread?: true;
-	/** The lane thread is a post in the `laneForumId` forum: no root message, and the thread is the lane's (archived at close). */
+	/** The lane thread is a post in the `laneForumId` forum: no root message, and the thread is the lane's (archived once its landing is final, so the Outcome card's buttons still work while it waits). */
 	forumPost?: true;
 	renderedStatus?: string;
 	/** The state word the thread name was last given (`working`·`waiting`·`done`); the same word is not set again. */
 	renderedThreadWord?: "working" | "waiting" | "done";
 	threadStatusRetryAt?: number; // a rate-limited setThreadStatus is not asked again until then (Discord's Retry-After)
+	renderRetryAt?: number; // a rate-limited root/status edit is not asked again until then (Discord's Retry-After)
 	/** Counter for synthetic inbound ids of messages the core steers into the lane. */
 	steerSeq: number;
 	guard?: { runSeq: number; stoppedRunSeq?: number; retiredCardTs?: string[]; landRunSeq?: number }; // RM-04 proof-card & one-shot Stop state.

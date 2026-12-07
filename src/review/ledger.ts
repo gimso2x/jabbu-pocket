@@ -31,8 +31,25 @@ export const DAY_MS = 86_400_000;
 const KEY = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const KINDS: Record<string, true> = { rule: true, fix: true, persona: true };
+const INCIDENT_TOKEN = /(?:^|-)(?:[tle]-20\d{6}-\d{2,3}|20\d{2}-?\d{2}-?\d{2}|(?:pr|issue)-\d+)(?=-|$)/g;
 
 const str = (value: unknown): value is string => typeof value === "string";
+
+/**
+ * Normalizes a kebab-case candidate key to a cause-class key by stripping one-off incident tokens
+ * (dates, `t-/l-/e-` ids, `pr-/issue-` numbers). Returns undefined if invalid or no cause class remains.
+ */
+export function normalizeCandidateKey(raw: string): string | undefined {
+	if (!KEY.test(raw)) return undefined;
+	let key = raw;
+	for (;;) {
+		const next = key.replace(INCIDENT_TOKEN, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
+		if (next === key) break;
+		key = next;
+	}
+	if (key === "" || /^\d+$/.test(key) || !KEY.test(key)) return undefined;
+	return key;
+}
 
 /** One line to an event, or undefined for anything malformed (wrong `v`, unknown event, missing field). */
 function parseLine(line: string): LedgerEvent | undefined {
@@ -44,8 +61,10 @@ function parseLine(line: string): LedgerEvent | undefined {
 	}
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
 	const r = raw as Record<string, unknown>;
-	if (r.v !== 1 || !str(r.ts) || Number.isNaN(Date.parse(r.ts)) || !str(r.key) || !KEY.test(r.key)) return undefined;
-	const base = { v: 1 as const, ts: r.ts, key: r.key };
+	if (r.v !== 1 || !str(r.ts) || Number.isNaN(Date.parse(r.ts)) || !str(r.key)) return undefined;
+	const key = normalizeCandidateKey(r.key);
+	if (key === undefined) return undefined;
+	const base = { v: 1 as const, ts: r.ts, key };
 	switch (r.event) {
 		case "seen":
 			if (!str(r.day) || !DAY.test(r.day) || Number.isNaN(Date.parse(`${r.day}T00:00:00Z`))) return undefined;

@@ -10,6 +10,7 @@ import { DiscordSocketTransport } from "../discord/socket-transport";
 import { FileFakeDiscordTransport } from "../discord/test-transport";
 import type { DiscordTransport } from "../discord/transport";
 import { ambientOpRef } from "../dispatch/audit";
+import { makeRemoteLaneTargetFor } from "../lanes/remote-lane-target";
 import { bootRuntime } from "../lanes/runtime";
 import { createLogger, type Logger, parseLogLevel } from "../log";
 import { AgyAccountPool } from "../omp/agy-account-pool";
@@ -80,7 +81,9 @@ function discordBindings(config: JabbuConfig, env: Record<string, string | undef
 					},
 				);
 	return [
-		new DiscordBinding(new DiscordChannel(transport, { ownerUserId: discord.ownerUserId, peerBots: discord.peerBots })),
+		new DiscordBinding(
+			new DiscordChannel(transport, { ownerUserId: discord.ownerUserId, peerBots: discord.peerBots, log }),
+		),
 	];
 }
 
@@ -211,6 +214,7 @@ export async function runDaemon(
 					log,
 				})
 			: undefined;
+	const dispatchHosts = () => daemonOptions.config.dispatchHosts; // reload가 config를 바꾸므로 호출 때마다 읽는다
 	const daemonOptions: ConstructorParameters<typeof Daemon>[0] = {
 		config,
 		bootConfigText,
@@ -244,6 +248,7 @@ export async function runDaemon(
 			rotationContextFor: (origin) => daemon.rotationContextFor(origin),
 			botRpcEnv: withHostMark(botRpcEnv, config.homeDir),
 			taskDriver: (origin, sessionDir, rpcEnv) => daemon.taskDriver(origin, sessionDir, rpcEnv),
+			remoteLaneTargetFor: makeRemoteLaneTargetFor(() => daemon.store, dispatchHosts),
 		}),
 	};
 	const daemon = new Daemon(daemonOptions);

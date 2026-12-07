@@ -217,6 +217,19 @@ describe("createHostHealthCache", () => {
 		expect(made.calls).toHaveLength(1);
 	});
 
+	test("a missing profile is not stored: the next read checks again and passes once it is synced", async () => {
+		const clock = new FakeClock();
+		const missing = counting("OMP /bin/omp\nVER omp/1\nSDRUN ok\nCWD /srv/w\nPROFILE missing\n");
+		const cache = createHostHealthCache();
+		const first = await cache.read("h", entry, { cwd: "/srv/w", run: missing.run, now: clock.now });
+		expect(first.problems).toEqual(["profile_missing"]);
+		const synced = counting();
+		const second = await cache.read("h", entry, { cwd: "/srv/w", run: synced.run, now: clock.now });
+		expect([second.ok, synced.calls.length]).toEqual([true, 1]);
+		await cache.read("h", entry, { cwd: "/srv/w", run: synced.run, now: clock.now });
+		expect(synced.calls).toHaveLength(1);
+	});
+
 	test("a failed ssh is not repeated for 60 seconds whatever the key or TTL", async () => {
 		const clock = new FakeClock();
 		const down = counting("", 255);
@@ -272,16 +285,23 @@ describe("remote start preflight", () => {
 		return `pf${counter}`;
 	};
 
-	/** A fake host: answers the health check from `health`, everything else (the start) with success. */
-	function fakeHost(health: () => { stdout: string; code?: number }) {
+	/** A fake host: answers the health check from `health`, a `realpath` resolve from `resolve` (identity: the typed
+	 * path resolves to itself), everything else (the start) with success. */
+	function fakeHost(health: () => { stdout: string; code?: number }, resolve: (typed: string) => string = (t) => t) {
 		const healthCalls: string[] = [];
 		const startScripts: string[] = [];
 		const run: ProcessRunner = async (cmd) => {
-			const script = cmd.at(-1) ?? "";
+			const quoted = cmd.at(-1) ?? "";
+			const script =
+				quoted.startsWith("'") && quoted.endsWith("'") ? quoted.slice(1, -1).replaceAll("'\\''", "'") : quoted;
 			if (script.includes("PROFILE") && script.includes("--version")) {
 				healthCalls.push(script);
 				const h = health();
 				return { code: h.code ?? 0, stdout: h.stdout, stderr: "", timedOut: false };
+			}
+			if (script.includes("realpath --")) {
+				const typed = /RAW='([^']*)'/.exec(script)?.[1] ?? "";
+				return { code: 0, stdout: resolve(typed), timedOut: false };
 			}
 			if (script.includes("systemd-run")) startScripts.push(script);
 			if (script.includes("is-active")) return { code: 0, stdout: "NO\n", timedOut: false };
@@ -290,7 +310,11 @@ describe("remote start preflight", () => {
 		return { run, healthCalls, startScripts };
 	}
 
-	const dispatch = (host: string, run: ProcessRunner, over: { cwd?: string; entry?: DispatchHostConfig } = {}) =>
+	const dispatch = (
+		host: string,
+		run: ProcessRunner,
+		over: { cwd?: string; entry?: DispatchHostConfig; botOmpProfile?: string } = {},
+	) =>
 		remoteHostDispatch({
 			host,
 			hostEntry: over.entry ?? { ssh: `${host}-box`, runtime: "ssh-omp", workDir: "/srv/w" },
@@ -302,6 +326,7 @@ describe("remote start preflight", () => {
 			workspaceDir: "/h/workspace",
 			originKey: "o",
 			signal: new AbortController().signal,
+			...(over.botOmpProfile === undefined ? {} : { botOmpProfile: over.botOmpProfile }),
 			run,
 			gateWork: async () => ({ suffix: "" }),
 			taskNameStartRefusal: () => "no",
@@ -387,5 +412,62 @@ describe("remote start preflight", () => {
 		const garbled = names();
 		const unreadable = fakeHost(() => ({ stdout: "garbage\n" }));
 		expect(await dispatch(garbled, unreadable.run, { cwd: "/srv/typed" })).toContain("(cwd /srv/typed, ssh-omp)");
+	});
+
+	test("an unreadable answer still starts, but in the host-resolved path, not the typed one", async () => {
+		const host = names();
+		const fake = fakeHost(
+			() => ({ stdout: "garbage\n" }),
+			(typed) => (typed === "/srv/link" ? "/srv/real" : typed),
+		);
+		const text = await dispatch(host, fake.run, { cwd: "/srv/link" });
+		expect(text).toContain("(cwd /srv/real, ssh-omp)");
+		expect(fake.startScripts).toHaveLength(1);
+		expect(fake.startScripts[0]).toContain("/srv/real");
+		expect(fake.startScripts[0]).not.toContain("/srv/link");
+	});
+
+	test("an unreadable answer whose typed path resolves into a secrets directory is refused", async () => {
+		const host = names();
+		const fake = fakeHost(
+			() => ({ stdout: "garbage\n" }),
+			(typed) => (typed === "/srv/innocent-link" ? "/home/u/.jabbu/secrets" : typed),
+		);
+		const text = await dispatch(host, fake.run, { cwd: "/srv/innocent-link" });
+		expect(text).toContain("시작 거부");
+		expect(text).toContain("비밀 디렉터리");
+		expect(fake.startScripts).toEqual([]);
+	});
+
+	test("an unreadable answer that the host cannot resolve is refused instead of starting blind", async () => {
+		const host = names();
+		const fake = fakeHost(
+			() => ({ stdout: "garbage\n" }),
+			() => "",
+		);
+		const text = await dispatch(host, fake.run, { cwd: "/srv/typed" });
+		expect(text).toBe(`시작 거부: ${host} 작업 디렉터리를 확인할 수 없습니다: /srv/typed`);
+		expect(fake.startScripts).toEqual([]);
+	});
+
+	test("preflight checks the bot profile when the host sets none, and refuses with its name", async () => {
+		const host = names();
+		const fake = fakeHost(() => ({ stdout: "OMP /bin/omp\nVER v\nSDRUN ok\nCWD /srv/w\nPROFILE missing\n" }));
+		const text = await dispatch(host, fake.run, { botOmpProfile: "bot-prof" });
+		expect(text).toBe(`시작 거부: ${host} 프로필 bot-prof이 호스트에 없습니다(omp sync 필요)`);
+		expect(fake.healthCalls[0]).toContain("bot-prof");
+		expect(fake.startScripts).toEqual([]);
+	});
+
+	test("a host profile wins over the bot profile in the preflight check", async () => {
+		const host = names();
+		const fake = fakeHost(() => ({ stdout: "OMP /bin/omp\nVER v\nSDRUN ok\nCWD /srv/w\nPROFILE ok\n" }));
+		const text = await dispatch(host, fake.run, {
+			entry: { ssh: "hbox", runtime: "ssh-omp", ompProfile: "host-prof" },
+			botOmpProfile: "bot-prof",
+		});
+		expect(text).toContain("시작했습니다");
+		expect(fake.healthCalls[0]).toContain("host-prof");
+		expect(fake.healthCalls[0]).not.toContain("bot-prof");
 	});
 });

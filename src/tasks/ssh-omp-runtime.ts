@@ -66,18 +66,27 @@ export function resolveRemoteRuntime(
 
 export function sshOmpHostOptions(
 	entry: DispatchHostConfig,
-	opts: { timeoutMs?: number; run?: ProcessRunner; secretsDir?: string; promptLanguage?: PromptLanguage } = {},
+	opts: {
+		timeoutMs?: number;
+		run?: ProcessRunner;
+		secretsDir?: string;
+		promptLanguage?: PromptLanguage;
+		/** The bot's `ompProfile`: the runner's profile when the host sets none (`entry.ompProfile` wins). */
+		botOmpProfile?: string;
+	} = {},
 ): SshOmpOptions {
 	const memoryHigh = entry.memoryHigh ?? entry.pool?.memoryHigh;
 	const memoryMax = entry.memoryMax ?? entry.pool?.memoryMax;
+	const { botOmpProfile, ...rest } = opts;
+	const ompProfile = entry.ompProfile ?? botOmpProfile;
 	return {
 		sshTarget: entry.ssh,
 		...(entry.ompBin === undefined ? {} : { ompBin: entry.ompBin }),
-		...(entry.ompProfile === undefined ? {} : { ompProfile: entry.ompProfile }),
+		...(ompProfile === undefined ? {} : { ompProfile }),
 		...(entry.ompArgs === undefined ? {} : { ompArgs: entry.ompArgs }),
 		...(memoryHigh === undefined ? {} : { memoryHigh }),
 		...(memoryMax === undefined ? {} : { memoryMax }),
-		...opts,
+		...rest,
 	};
 }
 
@@ -89,6 +98,7 @@ export function sshOmpOptionsFromHost(
 	secretsDir?: string,
 	promptLanguage?: PromptLanguage,
 	timeoutMs?: number,
+	botOmpProfile?: string,
 ): SshOmpOptions {
 	const entry = host !== null && hosts !== undefined && Object.hasOwn(hosts, host) ? hosts[host] : undefined;
 	if (entry === undefined) throw new Error(`알 수 없는 호스트: ${String(host)}`);
@@ -97,6 +107,7 @@ export function sshOmpOptionsFromHost(
 		...(timeoutMs === undefined ? {} : { timeoutMs }),
 		...(secretsDir === undefined ? {} : { secretsDir }),
 		...(promptLanguage === undefined ? {} : { promptLanguage }),
+		...(botOmpProfile === undefined ? {} : { botOmpProfile }),
 	});
 }
 
@@ -120,7 +131,7 @@ async function runRemoteBash(opts: SshOmpOptions, script: string, stdin?: string
 
 function workdirAndProps(worktree: string, opts: SshOmpOptions): { workdirExpr: string; props: string } {
 	const qWork = remoteShellQuote(worktree);
-	const workdirExpr = `RAW=${qWork}; case "$RAW" in "~") WD="$HOME" ;; "~/"*) WD="$HOME/\${RAW#~/}" ;; *) WD="$RAW" ;; esac`;
+	const workdirExpr = `RAW=${qWork}; case "$RAW" in "~") WD="$HOME" ;; "~/"*) WD="$HOME/\${RAW#"~/"}" ;; *) WD="$RAW" ;; esac`;
 	const props: string[] = [];
 	if (opts.memoryHigh !== undefined && MEMORY_LIMIT.test(opts.memoryHigh))
 		props.push("-p", `MemoryHigh=${opts.memoryHigh}`);

@@ -8,6 +8,6 @@ export function checkExperimentsSize(path: string, warn: (name: string, detail: 
 	if (size >= EXPERIMENTS_CAP_BYTES * 0.9)
 		warn(
 			"experiments",
-			`${path} is ${size} bytes (cap ${EXPERIMENTS_CAP_BYTES}); entries older than 30 days move to experiments-archive.md`,
+			`${path} is ${size} bytes (cap ${EXPERIMENTS_CAP_BYTES}); settled entries after 7 days, and any entry older than 30 days over the cap, move to experiments-archive-YYYY-MM.md`,
 		);
 }

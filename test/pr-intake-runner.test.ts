@@ -26,6 +26,7 @@ const detailOf = (pr: number, over: Partial<PrDetail> = {}): PrDetail => ({
 	pr,
 	headSha: `sha-${pr}`,
 	mergeable: true,
+	mergeUnknown: false,
 	checksPass: true,
 	unresolvedReviews: 0,
 	reviewCursor: "",
@@ -37,7 +38,7 @@ const detailOf = (pr: number, over: Partial<PrDetail> = {}): PrDetail => ({
 const policy = (over: Partial<PrIntakePolicy> = {}): PrIntakePolicy => ({ autoMerge: true, ...over });
 
 /** 후보 목록과 시작 레코드로 스윕용 fake 포트를 만든다. 모든 호출은 calls에 순서대로 남긴다. */
-function makePorts(specs: FakeCandidate[], records: PrIntakeRecord[] = []) {
+function makePorts(specs: FakeCandidate[], records: PrIntakeRecord[] = [], canPushFix = true) {
 	const calls: string[] = [];
 	const comments: { pr: number; text: string }[] = [];
 	const saved: PrIntakeRecord[][] = [];
@@ -69,6 +70,7 @@ function makePorts(specs: FakeCandidate[], records: PrIntakeRecord[] = []) {
 			comments.push({ pr, text });
 			return Promise.resolve();
 		},
+		canPushFix,
 		pushFix: (pr) => {
 			calls.push(`fix:${pr}`);
 			fixedPrs.add(pr);
@@ -126,7 +128,8 @@ describe("리뷰 지적→수정→재리뷰→머지", () => {
 				headSha: "sha-7",
 				checksState: "pass",
 				detail: detailOf(7, { unresolvedReviews: 2, reviewCursor: "c9", reviewText: "첫 줄 지적\n둘째 줄 지적" }),
-				detailAfterFix: detailOf(7, { headSha: "sha-7b", reviewCursor: "c10" }),
+				// 실제 GitHub에서는 수정 푸시·스레드 해소가 새 코멘트를 만들지 않으므로 커서는 c9에 머문다.
+				detailAfterFix: detailOf(7, { headSha: "sha-7b", reviewCursor: "c9" }),
 			},
 		]);
 		const result = await runIntakeSweep(ports, policy(), { dryRun: false });
@@ -194,7 +197,8 @@ describe("fixing 재개", () => {
 					title: "수정 밀었던 PR",
 					headSha: "sha-7b",
 					checksState: "pass",
-					detail: detailOf(7, { headSha: "sha-7b", reviewCursor: "c2" }),
+					// 실제 GitHub에서는 수정 푸시가 새 코멘트를 만들지 않으므로 커서는 c1에 머문다.
+					detail: detailOf(7, { headSha: "sha-7b", reviewCursor: "c1" }),
 				},
 			],
 			[
@@ -219,6 +223,133 @@ describe("fixing 재개", () => {
 		expect(result.fixed).toBe(0);
 		expect(calls).toContain("merge:7");
 		expect(calls).not.toContain("fix:7");
+	});
+});
+
+describe("reviewing·ready_to_merge 재진입", () => {
+	it("reviewing 레코드는 다음 스윕에 다시 평가돼 해소된 리뷰를 머지까지 진행한다", async () => {
+		const { ports, calls } = makePorts(
+			[
+				{
+					pr: 7,
+					title: "해소된 PR",
+					headSha: "sha-7",
+					checksState: "pass",
+					// 스레드 해소는 커서를 바꾸지 않으므로 c1 그대로, 미해결만 0이 됐다.
+					detail: detailOf(7, { reviewCursor: "c1" }),
+				},
+			],
+			[
+				{
+					pr: 7,
+					state: "reviewing",
+					fixRounds: 1,
+					headSha: "sha-7",
+					reviewCursor: "c1",
+					unresolvedReviews: 2,
+					reason: "지적",
+					updatedAt: NOW,
+				},
+			],
+		);
+		const result = await runIntakeSweep(ports, policy(), { dryRun: false });
+		expect(result.results[0]?.action).toBe("merged");
+		expect(result.results[0]?.state).toBe("merged");
+		expect(result.merged).toBe(1);
+		expect(calls).toContain("merge:7");
+		expect(calls).not.toContain("fix:7");
+	});
+
+	it("ready_to_merge 레코드는 다음 스윕에 머지를 다시 시도한다", async () => {
+		const { ports, calls } = makePorts(
+			[
+				{
+					pr: 7,
+					title: "머지 대기 PR",
+					headSha: "sha-7",
+					checksState: "pass",
+					detail: detailOf(7, { reviewCursor: "c1" }),
+				},
+			],
+			[
+				{
+					pr: 7,
+					state: "ready_to_merge",
+					fixRounds: 1,
+					headSha: "sha-7",
+					reviewCursor: "c1",
+					unresolvedReviews: 0,
+					reason: "",
+					updatedAt: NOW,
+				},
+			],
+		);
+		const result = await runIntakeSweep(ports, policy(), { dryRun: false });
+		expect(result.results[0]?.action).toBe("merged");
+		expect(result.results[0]?.state).toBe("merged");
+		expect(calls).toContain("merge:7");
+	});
+
+	it("reviewing 재진입에서 같은 커서·줄어든 미해결 수는 진전이므로 review_fail이 duplicate이 아니다", async () => {
+		const { ports, calls } = makePorts(
+			[
+				{
+					pr: 7,
+					title: "일부 해소된 PR",
+					headSha: "sha-7",
+					checksState: "pass",
+					detail: detailOf(7, { unresolvedReviews: 1, reviewCursor: "c1", reviewText: "남은 지적" }),
+				},
+			],
+			[
+				{
+					pr: 7,
+					state: "reviewing",
+					fixRounds: 1,
+					headSha: "sha-7",
+					reviewCursor: "c1",
+					unresolvedReviews: 2,
+					reason: "지적",
+					updatedAt: NOW,
+				},
+			],
+		);
+		const result = await runIntakeSweep(ports, policy(), { dryRun: false });
+		expect(result.results[0]?.action).toBe("fixing");
+		expect(result.results[0]?.state).toBe("reviewing");
+		expect(calls).toContain("fix:7");
+		expect(calls).not.toContain("merge:7");
+	});
+
+	it("ready_to_merge 재진입에서 새 미해결 리뷰가 오면 review_fail로 fixing에 되돌린다", async () => {
+		const { ports, calls } = makePorts(
+			[
+				{
+					pr: 7,
+					title: "새 지적이 달린 PR",
+					headSha: "sha-7",
+					checksState: "pass",
+					detail: detailOf(7, { unresolvedReviews: 1, reviewCursor: "c2", reviewText: "새 지적" }),
+				},
+			],
+			[
+				{
+					pr: 7,
+					state: "ready_to_merge",
+					fixRounds: 1,
+					headSha: "sha-7",
+					reviewCursor: "c1",
+					unresolvedReviews: 0,
+					reason: "",
+					updatedAt: NOW,
+				},
+			],
+		);
+		const result = await runIntakeSweep(ports, policy(), { dryRun: false });
+		expect(result.results[0]?.action).toBe("fixing");
+		expect(result.results[0]?.state).toBe("reviewing");
+		expect(calls).toContain("fix:7");
+		expect(calls).not.toContain("merge:7");
 	});
 });
 
@@ -255,6 +386,74 @@ describe("선별 단계 차단", () => {
 		expect(outcome?.action).toBe("blocked");
 		expect(outcome?.state).toBe("blocked");
 		expect(calls).not.toContain("merge:7");
+	});
+});
+
+describe("머지 가능성 UNKNOWN", () => {
+	it("UNKNOWN이면 전이 없이 skipped로 건너뛰고 다음 스윕에서 다시 본다", async () => {
+		const { ports, calls, saved } = makePorts([
+			{
+				pr: 7,
+				title: "계산 중인 PR",
+				headSha: "sha-7",
+				checksState: "pass",
+				detail: detailOf(7, { mergeable: false, mergeUnknown: true }),
+			},
+		]);
+		const result = await runIntakeSweep(ports, policy(), { dryRun: false });
+		const outcome = result.results[0];
+		expect(outcome?.action).toBe("skipped");
+		expect(outcome?.state).toBe("queued");
+		expect(outcome?.reason).toContain("UNKNOWN");
+		expect(result.reviewed).toBe(0);
+		expect(calls).not.toContain("merge:7");
+		expect(saved).toHaveLength(0);
+	});
+});
+
+describe("기본 포트 수정 불가", () => {
+	it("canPushFix가 false면 코멘트도 달지 않고 사유와 함께 blocked로 정지한다", async () => {
+		const { ports, calls, saved } = makePorts(
+			[
+				{
+					pr: 7,
+					title: "지적 있는 PR",
+					headSha: "sha-7",
+					checksState: "pass",
+					detail: detailOf(7, { unresolvedReviews: 1, reviewCursor: "c1", reviewText: "지적" }),
+				},
+			],
+			[],
+			false,
+		);
+		const result = await runIntakeSweep(ports, policy(), { dryRun: false });
+		const outcome = result.results[0];
+		expect(outcome?.action).toBe("blocked");
+		expect(outcome?.state).toBe("blocked");
+		expect(outcome?.reason).toContain("기본 포트는 수정 커밋을 만들지 않는다");
+		expect(calls).not.toContain("comment:7");
+		expect(calls).not.toContain("fix:7");
+		expect(calls).not.toContain("merge:7");
+		expect(saved[0]?.some((record) => record.state === "blocked")).toBe(true);
+	});
+
+	it("dry-run에서도 같은 판정을 미리 보여주고 포트를 하나도 바꾸지 않는다", async () => {
+		const { ports, calls } = makePorts(
+			[
+				{
+					pr: 7,
+					title: "지적 있는 PR",
+					headSha: "sha-7",
+					checksState: "pass",
+					detail: detailOf(7, { unresolvedReviews: 1, reviewCursor: "c1", reviewText: "지적" }),
+				},
+			],
+			[],
+			false,
+		);
+		const result = await runIntakeSweep(ports, policy(), { dryRun: true });
+		expect(result.results[0]?.action).toBe("blocked");
+		expectNoMutation(calls, 7);
 	});
 });
 

@@ -19,6 +19,11 @@ const runIn =
 /** The external-land probe of one lane, at most once per backstop while nothing moved: the pr-watch cadence. */
 export const LAND_PROBE_BACKSTOP_MS = 10 * 60_000;
 
+/** The stable cause of a block reason: the manager counts attempts and errors into the reason text (`머지를 3번 끝내지 못함: …`, `… — 3번째라 레인에 다시 맡기지 않았습니다`), so the same block re-requested carries a different reason — the count is not a new cause. */
+function blockCause(reason: string): string {
+	return reason.replace(/^머지를 \d+번 끝내지 못함: /, "").replace(/ — \d+번째라 [\s\S]*$/, "");
+}
+
 /**
  * Whether the tick may skip a lane's external-land probe: the answer can only change when the base tip, the branch
  * tip, the claim, or the worktree moves, so an unchanged key inside the backstop skips the ~18 git spawns (and the
@@ -27,15 +32,16 @@ export const LAND_PROBE_BACKSTOP_MS = 10 * 60_000;
  */
 export class LandProbeCache {
 	readonly #probes = new Map<string, { key: string; at: number }>();
-	/** The `lane:sha` pairs whose `land_blocked` was already told: the same claim sha blocking again is the same block. */
+	/** The `lane:sha:cause` triples whose `land_blocked` was already told: the same claim sha blocking for a new cause is a new block. */
 	readonly #toldLandBlocked = new Set<string>();
 	/** Per repo, the orphan worktrees last warned about (see `orphans.ts`): the same set again is the same warning. */
 	readonly orphansReported = new Map<string, string[]>();
 
-	/** Whether `name`'s claim at `sha` blocked for the first time (remembers it): the same sha tells history and the log once. */
-	firstLandBlocked(name: string, sha: string): boolean {
-		const key = `${name}:${sha}`;
+	/** Whether `name`'s claim at `sha` blocked for this cause for the first time (remembers it): a changed cause tells history and the log again, a re-request of the same block does not. */
+	firstLandBlocked(name: string, sha: string, reason: string): boolean {
+		const key = `${name}:${sha}:${blockCause(reason)}`;
 		const first = !this.#toldLandBlocked.has(key);
+		if (this.#toldLandBlocked.size > 1000) this.#toldLandBlocked.clear();
 		this.#toldLandBlocked.add(key);
 		return first;
 	}

@@ -1,11 +1,17 @@
 import { join } from "node:path";
 import { dateIn } from "../review/candidates";
-import { archivePathOf, EXPERIMENTS_CAP_BYTES, rotateExperiments } from "../review/experiments-rotate";
+import {
+	archivePathOf,
+	EXPERIMENTS_CAP_BYTES,
+	monthlyArchivePathOf,
+	rotateExperiments,
+} from "../review/experiments-rotate";
 import type { DaemonContext } from "./daemon-context";
 
 export const EXPERIMENTS_SWEEP_INTERVAL_MS = 60 * 60_000;
 
-/** Hourly: keeps `experiments.md` under its cap by moving old entries to the archive; an unfixable overflow warns once a day. */
+/** Hourly: moves settled entries, and old ones over the cap, from `experiments.md` to monthly archives
+ * (`experiments-archive-YYYY-MM.md` by verdict date); an unfixable overflow warns once a day. */
 export class DaemonExperimentsSweep {
 	readonly #ctx: DaemonContext;
 	#lastSweepAt: number | undefined;
@@ -24,6 +30,8 @@ export class DaemonExperimentsSweep {
 			const result = rotateExperiments({
 				path: join(workspaceDir, "experiments.md"),
 				archivePath: archivePathOf(workspaceDir),
+				archivePathFor: (entry) => monthlyArchivePathOf(workspaceDir, entry.settledOn),
+				archiveSettled: true,
 				now,
 				timeZone: timezone,
 			});

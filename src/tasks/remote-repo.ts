@@ -33,7 +33,37 @@ export function resolveWorktreeMainRepo(dir: string): string | undefined {
 		}
 	}
 	if (commonDir === undefined) return undefined;
-	return basename(commonDir) === ".git" ? dirname(commonDir) : commonDir;
+	if (basename(commonDir) === ".git") return dirname(commonDir);
+	// A main repo with `--separate-git-dir`: its git dir is `commonDir` itself, and `core.worktree` names the
+	// checkout. No worktree entry means a bare repo: nothing to map.
+	const worktree = coreWorktreeOf(commonDir);
+	return worktree === undefined ? undefined : worktree;
+}
+
+/** `core.worktree` of a git dir's config (the checkout root of a `--separate-git-dir` main repo); a relative value
+ * resolves against the git dir. Absent outside `[core]`, or an unreadable config, means bare / no checkout. */
+function coreWorktreeOf(gitDir: string): string | undefined {
+	let config: string;
+	try {
+		config = readFileSync(join(gitDir, "config"), "utf8");
+	} catch {
+		// catch-ok: no config to read a worktree from
+		return undefined;
+	}
+	let inCore = false;
+	for (const line of config.split("\n")) {
+		if (/^\s*\[/.test(line)) {
+			inCore = /^\s*\[core\]\s*$/i.test(line);
+			continue;
+		}
+		if (!inCore) continue;
+		const raw = /^\s*worktree\s*=\s*(.+?)\s*$/.exec(line)?.[1];
+		if (raw === undefined) continue;
+		const value = raw.startsWith('"') ? raw.replace(/^"(.*)"$/, "$1") : raw.replace(/\s*[#;].*$/, "");
+		if (value === "") return undefined;
+		return isAbsolute(value) ? resolve(value) : resolve(gitDir, value);
+	}
+	return undefined;
 }
 
 function matchExactRemoteRepo(

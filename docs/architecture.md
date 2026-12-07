@@ -59,7 +59,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | omp 자식 → 데몬 | 호스트 도구 호출(`HostToolDef`)뿐 | 도구 인자(비밀 경로·위험 명령·피어가 건드린 대화). 되돌릴 수 없는 일은 승인 카드로 오너에게 돌린다 | `src/safety/host-tools.ts`, `src/safety/approval.ts`, `src/safety/forbidden-paths.ts` |
 | 로컬 프로세스 → 데몬 | 같은 사용자의 `0600` 유닉스 소켓 | 루프백 밖의 HTTP, 허용하지 않은 `Host` 머리말, 인증·CSRF 없는 웹 쓰기 | `src/daemon/ipc.ts`, `src/dashboard/host-guard.ts`, `src/web/auth.ts` |
 | 데몬 → Discord 포럼 | 오너가 설정한 `channels.discord.laneForumId`가 요청 대화와 같은 서버의 포럼 | 다른 서버·포럼 아닌 채널(조용히 레인 채널로 넘어가지 않고 거부), 태그를 추측해 붙이는 일, 모호하게 실패한 글 생성의 재시도. 새 REST 쓰기 길 `POST /channels/{forum}/threads`는 멘션을 달지 않고, 선택 메서드 `ChannelPort.openForumThread`는 redacting 래퍼가 이름·시작 글을 마스킹한 뒤 넘긴다 | `src/discord/forum-post.ts`, `src/discord/forum-tags.ts`, `src/config-lane-forum.ts`, `src/channel/registry.ts` |
-| 데몬 → 원격 호스트 | 오너가 설정한 `dispatchHosts`의 ssh 대상 | 원격이 돌려준 글(로컬 워커 결과와 같은 증거 판정을 거친다) | `src/tasks/ssh-omp-runtime.ts`, `src/config-dispatch-hosts.ts` |
+| 데몬 → 원격 호스트 | 오너가 설정한 `dispatchHosts`의 ssh 대상 | 원격이 돌려준 글(로컬 워커 결과와 같은 증거 판정을 거친다). 작업 레인의 omp 세션은 `ssh -T` stdio 파이프로 같은 대상에만 말한다 | `src/tasks/ssh-omp-runtime.ts`, `src/config-dispatch-hosts.ts`, `src/omp/ssh-rpc-spawn.ts` |
 | 비공개 → 공개 | 누출 검사를 통과한 diff | 토큰·개인 경로·denylist 낱말이 든 변경, 로그·DB·채팅으로 나가는 비밀 원문 | `src/release/leak-check.ts`, `src/redact.ts`, `src/safety/secret-index.ts` |
 
 ### 1.3 입력 계보
@@ -116,7 +116,7 @@ Discord ──▶ channel adapter ──▶ CoreSink(daemon-sink) ──▶ stor
 | `src/main.ts`, `src/cli/` | 명령줄 진입점. 명령 모듈은 그 명령을 실행할 때 읽는다(§8 콜드 스타트). 사용법 줄은 잎 모듈 `usage.ts`에만 있어서 도움말이 명령 모듈을 읽지 않는다 | `src/cli/index.ts`, `help.ts`, `usage.ts` |
 | `src/daemon/` | 배선: store·라우터·어댑터·유닉스 소켓·타이머를 묶고, 시작 시 복구·종료 시 drain. 대화별 호스트 도구 선택, 드라이버 팩토리 | `daemon.ts`, `recovery.ts`, `daemon-sink.ts`, `daemon-host-tools.ts`, `bot-driver.ts` |
 | `src/core/` | 대화 하나의 직렬 액터(`OriginMailbox`)와 origin 라우팅, 채팅 명령, 세션 epoch, 턴 글 조립, 회상, 자식 프로세스 트리 종료, 공용 파일 감시 | `mailbox.ts`, `origin.ts`, `mailbox-sending.ts`, `recall.ts`, `terminate-tree.ts`, `file-watch.ts` |
-| `src/omp/` | omp·agy 자식과의 경계. omp 패키지를 import하지 않고 공개 stdio RPC만 말한다 | `driver.ts`(`OmpSessionDriver`), `rpc-client.ts`, `rpc-driver.ts`, `agy-driver.ts`, `agy-fallback-driver.ts` |
+| `src/omp/` | omp·agy 자식과의 경계. omp 패키지를 import하지 않고 공개 stdio RPC만 말한다 | `driver.ts`(`OmpSessionDriver`), `rpc-client.ts`, `rpc-driver.ts`, `ssh-rpc-spawn.ts`(원격 레인 ssh 트랜스포트), `agy-driver.ts`, `agy-fallback-driver.ts` |
 | `src/channel/` | 플랫폼과 무관한 어댑터 계약과 공용 전달 펌프 | `adapter.ts`(`ChannelAdapter`), `port.ts`(`ChannelPort`), `types.ts`(`CoreSink`), `pump.ts` |
 | `src/discord/` | Discord 어댑터(게이트웨이·REST·카드·백필), 포럼 글 레인(포럼 판정·태그 선택·글 열기) | `adapter.ts`, `forum-post.ts`, `forum-tags.ts` |
 | `src/store/` | 장부: 스키마, 상태 전이, 행 읽기·쓰기 | `db.ts`, `transitions.ts`, `schema-version.ts` |
@@ -278,6 +278,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 - **"읽기 전용"인 현황판의 부수 효과.** 현황판의 GET이 비용 원장 파일을 쓰고(`src/dashboard/cost-ledger.ts`), 사용량 조회를 켜면 바깥 `agy` 프로세스를 띄운다(`src/dashboard/usage-limits-agy.ts`). 장부(`jabbu.db`)는 바꾸지 않는다.
 - **상한 없는 조각.** 오너 본문, 동적 블록, 도구 스키마 길이에는 상한이 없다. 백그라운드 일이 끝날 때 끼워 넣는 `[자동 후속]` 글은 길이가 `AUTO_FOLLOWUP_MAX_CHARS`(1000자)까지다. 넘으면 `inject`가 거부하고(자르지 않는다, D18) 코드가 대화에 경고 한 줄을 올린다. 횟수는 상한이 없고 `notify`(코드가 올리는 한 줄)로 줄인다(I26). 7일 114건이 턴 112개를 썼다. 턴이 도는 동안 와서 그 턴에 합류한 것은 2건뿐이고, 같은 대화에서 15분 안에 이어진 30건은 턴이 빈 때 와서 기다리지 않고는 묶을 수 없었다(D19). 그 가운데 이 저장소의 코드가 만든 반영 결과 알림 3건(모두 성공)은 이제 코드가 직접 올려 턴을 쓰지 않는다. 실패한 반영만 원인을 읽는 턴을 연다(I27). 나머지는 모델이 건 감시가 보낸 것이라, 줄이려면 바닥글의 끼워 넣기 안내를 고쳐야 한다(정하지 않았다).
 - **같은 지시의 중복.** 승인 카드·질문 카드·파일 올리기·모니터 등록·스레드 분리 규칙이 바닥글과 도구 설명 양쪽에 있다.
+- **학습 루프 계약 분리.** 개선 후보 장부(`<workspaceDir>/candidates.jsonl`)의 `seen` 생산자는 코드 밖의 자체회고 모니터·스킬에 있고, 데몬 접기·제안 경로(`src/daemon/daemon-review.ts` → `src/review/candidates.ts`·`src/review/ledger.ts`)만 저장소 안에 있다. 두 쪽이 같은 JSONL 스키마와 키 규칙에 기대지만 생산자 쪽을 코드로 강제하는 단일 진입점이 없다.
 
 ## 8. 품질 예산
 
@@ -374,6 +375,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | D18 | 네 목표가 부딪히면 말 잘 알아먹는다 > 쓸데없는 토큰 소모 없다 > 빠르다 > 편하다(개수) 순으로 고른다. 불변식은 그 앞이다(§0) | 말을 못 알아들어 다시 시키면 그 턴이 통째로 낭비라 토큰도 더 든다. 지연은 운영 중앙값이 0.06초라 급하지 않고, 개수는 게이트가 이미 막는다 | 순서를 두지 않고 그때그때 정하기, 토큰을 맨 앞에 두기 |
 | D19 | 그대로 전하면 되는 알림(반영 결과)은 코드가 올린다(I27). 끼워 넣은 글은 그 대화의 턴이 도는 동안 오면 그 턴에 합류하고 턴을 따로 열지 않는다. 합치려고 기다리지는 않는다 | 영수증을 읽어 옮기기만 하는 턴은 토큰 낭비다. 모았다가 보내면 급한 알림이 늦는다 | 지금 그대로 두기, 몇 분 모았다가 한 번에 보내기 |
 | D20 | 동결은 끼워 넣은 `[자동 후속]` 글도 멈춘다(I18). 오너가 손으로 끼워 넣은 글은 멈추지 않는다 | 동결은 봇이 스스로 벌이는 일을 멈추는 스위치이고, `[자동 후속]`은 봇이 스스로 연 턴이다 | 끼워 넣은 글을 전부 멈추기, 지금 그대로 두기 |
+| D21 | 회고·교정은 기록에서 끝내지 않고 오너 승인·증거·반증선을 거쳐 규칙·코드·스킬로 닫는다. 봇이 규칙·성격을 자동으로 고치지 않는다 | 기록만 쌓이면 같은 문제가 되풀이되고, 자동 규칙 수정은 오판이 규칙으로 굳어 회귀를 만든다 | 기록만 남기고 수동 검토에 맡기기, 회고가 규칙·스킬을 자동으로 덮어쓰기 |
 
 ## 12. 게이트 목록
 

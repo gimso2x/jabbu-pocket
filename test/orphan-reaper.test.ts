@@ -935,6 +935,7 @@ describe("checkOrphanOmp", () => {
 		expect(run.calls[0]?.[1]).toMatch(/^2 omp rpc process/);
 		expect(run.calls[0]?.[1]).toContain("(pids 20,30)");
 		expect(run.calls[0]?.[1]).not.toContain("40");
+		expect(run.calls[0]?.[1]).toContain("the daemon's next start stops them");
 	});
 
 	test("a live daemon holding the lock: the marked omp RPC child in its tree is left out, the one outside is warned about", () => {
@@ -953,6 +954,8 @@ describe("checkOrphanOmp", () => {
 		expect(run.calls[0]?.[1]).toMatch(/^1 omp rpc process/);
 		expect(run.calls[0]?.[1]).toContain("(pids 30)");
 		expect(run.calls[0]?.[1]).not.toContain("11");
+		expect(run.calls[0]?.[1]).toContain("the running daemon's next sweep (within a minute) stops them");
+		expect(run.calls[0]?.[1]).not.toContain("the daemon's next start stops them");
 	});
 
 	test("a lock of a dead holder, or of another shape, is no lock: nothing throws and every marked omp RPC process counts", () => {

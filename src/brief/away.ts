@@ -26,9 +26,9 @@ export interface AwayRoom {
 	others: number;
 	/** 방에서 가장 최근 타인 메시지(마스킹·160자 컷). */
 	latest?: string;
-	/** 읽기에 실패한 이유; 있으면 다른 필드는 비어 있다. */
+	/** 읽기에 실패한 이유; 실패 전에 읽은 건수는 그대로 남는다. */
 	unreadable?: string;
-	/** 방당 상한에 닿아 더 있을 수 있다. */
+	/** 방당 상한이나 읽기 예산에 닿아 더 있을 수 있다. */
 	capped?: boolean;
 }
 
@@ -46,6 +46,8 @@ export interface CollectAwayArgs {
 	now: () => number;
 	maxCalls?: number;
 	maxMs?: number;
+	/** 이 id의 메시지는 집계에서 뺀다(다이제스트를 트리거한 복귀 메시지 자체). */
+	excludeId?: string;
 }
 
 /** `rooms`를 순서대로 `sinceMs` 이후부터 읽어 오너/타인 건수와 마지막 타인 메시지를 모은다. 방 하나가 실패해도 나머지는 계속한다. */
@@ -64,15 +66,19 @@ export async function collectAwayRooms(args: CollectAwayArgs): Promise<AwayRooms
 		const room: AwayRoom = { channelId, owner: 0, others: 0 };
 		let after = snowflakeAt(args.sinceMs);
 		let seen = 0;
+		/** 예산이 다해 이 방을 덜 읽고 나온 경우: 읽은 게 없으면 방 줄 자체를 내지 않는다. */
+		let budgetCut = false;
 		try {
 			while (seen < ROOM_MESSAGE_CAP) {
 				if (exhausted()) {
 					out.more = true;
+					budgetCut = true;
 					break;
 				}
 				calls += 1;
 				const page = await transport.listMessages({ channelId, after, limit: Math.min(PAGE, ROOM_MESSAGE_CAP - seen) });
 				for (const message of page) {
+					if (message.id === args.excludeId) continue;
 					if (message.author.id === ownerUserId) room.owner += 1;
 					else {
 						room.others += 1;
@@ -84,18 +90,24 @@ export async function collectAwayRooms(args: CollectAwayArgs): Promise<AwayRooms
 				if (last === undefined || page.length < PAGE) break;
 				after = last.id;
 			}
-			if (seen >= ROOM_MESSAGE_CAP) room.capped = true;
+			if (seen >= ROOM_MESSAGE_CAP || (budgetCut && seen > 0)) room.capped = true;
 		} catch (error) {
-			out.rooms.push({ channelId, owner: 0, others: 0, unreadable: redactThenClip(String(error), 80) });
-			continue;
+			// 실패 전에 읽은 건수는 버리지 않는다: 부분 집계에 실패 이유를 단다.
+			room.unreadable = redactThenClip(String(error), 80);
 		}
-		out.rooms.push(room);
+		if (!budgetCut || seen > 0) out.rooms.push(room);
 	}
 	return out;
 }
 
 function roomLine(room: AwayRoom): string {
-	if (room.unreadable !== undefined) return `- <#${room.channelId}> 읽지 못함 (${room.unreadable})`;
+	if (room.unreadable !== undefined) {
+		const count =
+			room.owner + room.others > 0
+				? `남 ${room.others}건·오너 ${room.owner}건 (일부만 읽음: ${room.unreadable})`
+				: `읽지 못함 (${room.unreadable})`;
+		return `- <#${room.channelId}> ${count}`;
+	}
 	const count = `남 ${room.others}건·오너 ${room.owner}건${room.capped === true ? " 이상" : ""}`;
 	return `- <#${room.channelId}> ${count}${room.latest === undefined ? "" : ` — ${room.latest}`}`;
 }

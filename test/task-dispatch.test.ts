@@ -240,6 +240,19 @@ function harness(
 			if (failAgentStart.value) return { code: 1, stdout: "boom", timedOut: false };
 			agents.add(args[3] as string);
 		}
+		// The preflight health script: answer with the asked directory, as a real host's `realpath` would, so the
+		// start proceeds in it (an unparsable answer would take the resolve path instead).
+		if (args[0] === "bash" && args[2] !== undefined) {
+			const script = args[2];
+			if (script.includes("PROFILE") && script.includes("--version")) {
+				const asked = /RAW='([^']*)'/.exec(script)?.[1] ?? "";
+				const cwd = asked.startsWith("/") ? asked : "/r";
+				return ok(`OMP /bin/omp\nVER omp/1\nSDRUN ok\nCWD ${cwd}\nPROFILE skip\n`);
+			}
+			if (script.includes("realpath --")) {
+				return ok(/RAW='([^']*)'/.exec(script)?.[1] ?? "");
+			}
+		}
 		return ok();
 	};
 	const tool = buildDispatchTool({

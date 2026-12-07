@@ -25,6 +25,7 @@ import {
 	dispatchHostsOf,
 	dispatchPoolOf,
 	herdrOf,
+	warnLaneOffloadWithoutHosts,
 } from "./config-dispatch-hosts";
 import { assertNoDuplicateKeys } from "./config-json";
 import { parseLaneForumId } from "./config-lane-forum";
@@ -302,7 +303,7 @@ export interface JabbuConfig {
 	};
 	/** `jabbu-pocket apply` (CLI only). `codeRollback`: code fate when a failed apply's config rollback fails too; see `CodeRollbackMode`. */
 	apply?: { codeRollback?: CodeRollbackMode };
-	/** Improvement-candidate ledger (`<workspace>/candidates.jsonl`): a problem the self-retro saw on `minDays` distinct days within `windowDays` is raised as a #log line (`mode` "log", default) or an owner approval card ("card", at most `maxOpenCards` at once); a candidate noticed or rejected once comes back after `snoozeDays`. Unset fields take the defaults in `src/review/candidates.ts` (enabled, log, 3, 14, 1, 7). */
+	/** Improvement-candidate ledger (`<workspace>/candidates.jsonl`): a problem the self-retro saw on `minDays` distinct days within `windowDays` is raised as an owner approval card (`mode` "card", default, at most `maxOpenCards` at once) or a #log line ("log"); a candidate noticed or rejected once comes back after `snoozeDays`. Unset fields take the defaults in `src/review/candidates.ts` (enabled, card, 3, 14, 1, 7). */
 	candidates?: {
 		enabled?: boolean;
 		mode?: "log" | "card";
@@ -762,6 +763,7 @@ export function loadConfig(homeDir: string = defaultHomeDir(), options: LoadConf
 
 	const dispatchPool = dispatchPoolOf(configPath, root.dispatchPool);
 	const dispatchHosts = dispatchHostsOf(configPath, root.dispatchHosts, warnings);
+	warnLaneOffloadWithoutHosts(dispatchPool, dispatchHosts, warnings);
 	checkLaneLandRemotes(configPath, keptLanes.land as Record<string, LaneLandRepoConfig> | undefined, dispatchHosts);
 	if (root.recordsRepo !== undefined && !isRecordsPath(root.recordsRepo)) invalid(configPath, "recordsRepo");
 	const workerOmpArgs = optionalArgList(configPath, root, "workerOmpArgs");

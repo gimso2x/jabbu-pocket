@@ -3,10 +3,11 @@ import type { ChannelRegistry } from "../channel/registry";
 import type { DispatchHostConfig } from "../config";
 import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import type { BoardLinkResolver } from "../dispatch/board";
-import { type HerdrRunnerOptions, herdrRemoteStart, herdrStartAgent, type ProcessRunner } from "../dispatch/omp";
+import type { ProcessRunner } from "../dispatch/omp";
+import { checkRemoteStart } from "../dispatch/remote-preflight";
+import type { HostHealthCache } from "../ops/host-health";
 import type { QuotaRefusalCheck } from "../ops/quota-gate";
 import { redact } from "../redact";
-import { buildWorkerFloorsPrompt } from "../safety/prompt";
 import type { PersonaFiles } from "../safety/prompt-files";
 import type { PromptLanguage } from "../safety/prompt-language";
 import type { HerdrPromptInput } from "../store/db-rows";
@@ -15,6 +16,7 @@ import type { SessionCeilingGate } from "../turn/host-sessions";
 import { startCapacity } from "../turn/start-capacity";
 import { type BaseInfo, resolveTaskBase } from "./base-ref";
 import { summarizeJudgement } from "./checker";
+import { herdrOptionsFor, startHerdrAgent } from "./dispatch-herdr";
 import {
 	acceptanceItems,
 	docsDirOf,
@@ -34,12 +36,12 @@ import { buildTaskPrompt, resumeCheckLines } from "./prompt";
 import { promptClockOf } from "./prompt-clock";
 import { notePrompt, taskSoulOf } from "./prompt-notes";
 import { readResumeCheck, recordsRootFor, rollbackRecords, settled } from "./records";
-import { agyWorkspacesOf, promptDocsOf, writeTaskDocs } from "./records-docs";
+import { promptDocsOf, writeTaskDocs } from "./records-docs";
 import { restatedHash } from "./resume-check";
 import { releaseHold, runtimeFor, type TaskMailboxPort, type TaskRuntime, type TaskStartResult } from "./runtime";
-import { resolveRemoteRuntime, sshOmpOptionsFromHost, withWorkerFloors } from "./ssh-omp-runtime";
+import { resolveRemoteRuntime, sshOmpOptionsFromHost } from "./ssh-omp-runtime";
 import { threadLink } from "./thread-link";
-import { agyModelOf, agySecretsDirs, agyWorkerArgs, type WorkerTier, withWorkerModel, workerLine } from "./worker-tier";
+import { agyModelOf, type WorkerTier, workerLine } from "./worker-tier";
 
 type HostEntry = DispatchHostConfig;
 
@@ -56,6 +58,10 @@ export interface TaskDispatchDeps {
 	timezone: string;
 	/** Config `promptLanguage` of the agy worker prompt's floors (absent: "both"). */
 	promptLanguage?: PromptLanguage;
+	/** Config `ompProfile` of the bot: an ssh-omp host without its own profile runs under this one. */
+	ompProfile?: string;
+	/** Test seam: the host-health cache the [TASK] start preflight reads (default the shared one). */
+	healthCache?: HostHealthCache;
 	/** Config `idStart` as of now (a getter: a reload applies to the next [TASK]). */
 	idStart?: () => number | undefined;
 	workspaceDir: string;
@@ -107,22 +113,22 @@ function opsFor(deps: TaskDispatchDeps, host: string | null): TaskHostOps & Task
 	return resolveTaskHost(host, deps.dispatchHosts, deps.run === undefined ? records : { ...records, run: deps.run });
 }
 
-function herdrOptionsFor(deps: TaskDispatchDeps, entry: HostEntry | undefined): HerdrRunnerOptions {
-	return {
-		cwd: deps.workspaceDir,
-		...(deps.run === undefined ? {} : { run: deps.run }),
-		...(entry?.herdrBin === undefined ? {} : { herdrBin: entry.herdrBin }),
-		...(entry === undefined ? {} : { sshTarget: entry.ssh }),
-	};
-}
-
 /** The worker of a row by its recorded runtime (herdr: the row host's options; headless: the daemon's port). */
 function runtimeOf(deps: TaskDispatchDeps, row: TaskRow): TaskRuntime {
 	return runtimeFor(row, {
 		herdr: (r) => herdrOptionsFor(deps, hostEntryOf(deps, r.host)),
-		startHerdr: (r, prompt, close) => startHerdrAgent(deps, r, prompt, close),
+		startHerdr: (r, prompt, close) => startHerdrAgent(deps, r, prompt, close, hostEntryOf(deps, r.host)),
 		headless: deps.headless,
-		sshOmp: (r) => sshOmpOptionsFromHost(deps.dispatchHosts, r.host, deps.run, deps.secretsDir, deps.promptLanguage),
+		sshOmp: (r) =>
+			sshOmpOptionsFromHost(
+				deps.dispatchHosts,
+				r.host,
+				deps.run,
+				deps.secretsDir,
+				deps.promptLanguage,
+				undefined,
+				deps.ompProfile,
+			),
 		warn: (event, fields) => deps.log.warn(event, fields),
 	});
 }
@@ -134,49 +140,28 @@ async function startAgent(
 	prompt: string,
 	closeOnPromptFailure = false,
 ): Promise<TaskStartResult> {
+	// An ssh-omp [TASK] start gets the same preflight a free-form remote start gets: a deleted worktree or a
+	// missing omp/profile refuses here instead of failing deep inside the start script. The row's worktree is
+	// already absolute, so only the refusal matters — the resolved path is not substituted in.
+	if (row.runtime === "ssh-omp" && row.host !== null) {
+		const entry = hostEntryOf(deps, row.host);
+		if (entry === undefined) return { ok: false, error: `알 수 없는 호스트: ${row.host}` };
+		const checked = await checkRemoteStart({
+			host: row.host,
+			entry,
+			cwd: row.worktree,
+			workspaceDir: deps.workspaceDir,
+			...(deps.ompProfile === undefined ? {} : { botOmpProfile: deps.ompProfile }),
+			...(deps.run === undefined ? {} : { run: deps.run }),
+			now: deps.now,
+			...(deps.healthCache === undefined ? {} : { cache: deps.healthCache }),
+		});
+		if (!checked.ok) return { ok: false, error: checked.error };
+	}
 	const started = await runtimeOf(deps, row).start(row, prompt, closeOnPromptFailure);
 	if (started.ok && row.runtime !== "herdr")
 		notePrompt(deps, { host: row.host, agent: row.agent, kind: "start", text: prompt, originKey: deps.originKey });
 	return started;
-}
-
-/** Starts the task's herdr agent in its worktree; `closeOnPromptFailure` tears down on initial failure. */
-async function startHerdrAgent(
-	deps: TaskDispatchDeps,
-	row: TaskRow,
-	prompt: string,
-	closeOnPromptFailure: boolean,
-): Promise<TaskStartResult> {
-	const entry = hostEntryOf(deps, row.host);
-	// An agy worker is local only (the trial's bound, `resolveAgyWorker`). agy takes no system prompt flag: its floors go
-	// ahead of the first prompt of every start, a new one and a restart by resume alike.
-	const agy = agyModelOf(row.workerModel);
-	const task =
-		agy === undefined ? prompt : `${buildWorkerFloorsPrompt(deps.secretsDir, row, deps.promptLanguage)}\n\n${prompt}`;
-	// The model fixed at registration, on a start and on every restart by resume alike; an omp worker's floors ride
-	// `--append-system-prompt` (an owner-configured one in `workerOmpArgs` wins — see `withWorkerFloors`).
-	const ompArgs = withWorkerModel(entry === undefined ? deps.workerOmpArgs : entry.ompArgs, row.workerModel);
-	const agentArgs =
-		agy === undefined
-			? withWorkerFloors(ompArgs, buildWorkerFloorsPrompt(deps.secretsDir, row, deps.promptLanguage))
-			: agyWorkerArgs(agy, agyWorkspacesOf(row), agySecretsDirs(deps.secretsDir));
-	const base = {
-		name: row.agent,
-		task,
-		cwd: row.worktree,
-		options: herdrOptionsFor(deps, entry),
-		closeOnPromptFailure,
-		// The worker's session note would repeat the brief; the result note (`src/wiki`) is written by the core instead.
-		env: { OMP_WIKI_NOTE_DISABLE: "1" },
-		...(agentArgs ? { agentArgs } : {}),
-	};
-	const started =
-		entry === undefined
-			? await herdrStartAgent(agy === undefined ? base : { ...base, kind: "agy" })
-			: await herdrRemoteStart({ ...base, sshTarget: entry.ssh });
-	if (started.ok)
-		notePrompt(deps, { host: row.host, agent: row.agent, kind: "start", text: task, originKey: deps.originKey });
-	return started.ok ? { ok: true, paneId: started.paneId } : started;
 }
 
 /** The agy worker trial runs one task at a time: the agy task (other than `except`) still working or blocked, if any. */

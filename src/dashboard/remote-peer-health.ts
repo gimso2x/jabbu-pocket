@@ -22,20 +22,35 @@ interface RemotePeerRunResult {
 	timedOut: boolean;
 }
 
+/** Local `STARTED_AT_TOLERANCE_MS` (5s) plus 1s: `ps -o etimes=` and `date +%s` are second-precision, so a computed
+ * process start can read up to a second later than the real one. */
+const REMOTE_LOCK_STARTED_AT_TOLERANCE_MS = 6_000;
+
 /**
- * Single-shot remote bash script reading one peer home: the daemon lock (pid alive), the sweep heartbeat stamp, the
- * 24h turn outcomes and open alerts out of `jabbu.db` (read-only sqlite), and this home's omp RPC session count.
- * Every answer is one `TAG value` line; the dashboard side parses them (`parseRemotePeerProbeOutput`).
+ * Single-shot remote bash script reading one peer home: the daemon lock (pid alive and started no later than the
+ * lock's `startedAt` plus tolerance), the sweep heartbeat stamp, the 24h turn outcomes and open alerts out of
+ * `jabbu.db` (read-only sqlite), and this home's omp RPC session count (only sessions whose `--session-dir` sits
+ * under this home). A `~`/`~/` home expands against the remote `$HOME`, like the capacity probe. Every answer is
+ * one `TAG value` line; the dashboard side parses them (`parseRemotePeerProbeOutput`).
  */
 export function buildRemotePeerProbeScript(homeDir: string, sinceMs: number): string {
 	const h = remoteShellQuote(homeDir);
 	return [
 		`H=${h}`,
+		`case "$H" in ""|"~") H="$HOME" ;; "~/"*) H="$HOME/\${H#'~/'}" ;; esac`,
 		`SINCE=${String(Math.max(0, Math.floor(sinceMs)))}`,
 		"LOCK=0",
 		'if [ -f "$H/jabbu.lock" ]; then',
 		"  PID=$(grep -o '\"pid\"[[:space:]]*:[[:space:]]*[0-9]*' \"$H/jabbu.lock\" 2>/dev/null | grep -o '[0-9]*' | head -n1)",
-		'  [ -n "$PID" ] && ps -p "$PID" >/dev/null 2>&1 && LOCK=1',
+		"  STARTED=$(grep -o '\"startedAt\"[[:space:]]*:[[:space:]]*[0-9]*' \"$H/jabbu.lock\" 2>/dev/null | grep -o '[0-9]*' | head -n1)",
+		'  if [ -n "$PID" ] && ps -p "$PID" >/dev/null 2>&1; then',
+		"    LOCK=1",
+		'    if [ -n "$STARTED" ]; then',
+		"      ETIMES=$(ps -o etimes= -p \"$PID\" 2>/dev/null | tr -d '[:space:]')",
+		"      NOWS=$(date +%s 2>/dev/null || echo 0)",
+		`      if [ "$ETIMES" -eq "$ETIMES" ] 2>/dev/null && [ $(( (NOWS - ETIMES) * 1000 )) -gt $(( STARTED + ${REMOTE_LOCK_STARTED_AT_TOLERANCE_MS} )) ]; then LOCK=0; fi`,
+		"    fi",
+		"  fi",
 		"fi",
 		"printf 'LOCK %s\\n' \"$LOCK\"",
 		'if [ -f "$H/sweep-heartbeat" ]; then printf \'HB %s\\n\' "$(cat "$H/sweep-heartbeat" 2>/dev/null)"; else printf \'HB -\\n\'; fi',
@@ -46,7 +61,7 @@ export function buildRemotePeerProbeScript(homeDir: string, sinceMs: number): st
 		"    if [ -n \"$ROW\" ]; then printf 'DB %s\\n' \"$ROW\"; else printf 'DB ERR\\n'; fi",
 		"  else printf 'DB NOSQL\\n'; fi",
 		"else printf 'DB NOFILE\\n'; fi",
-		"SESSIONS=$(ps -eo args= 2>/dev/null | awk '/(^|[/])omp( |$)/ && /--mode (rpc|rpc-ui)( |$)/{c++} END{print c+0}')",
+		'SESSIONS=$(ps -eo args= 2>/dev/null | awk -v H="$H" \'{n=split($0,t," "); o=0; m=0; d=""; s=0; for(i=1;i<=n;i++){a=t[i]; sub(/.*\\//,"",a); if(a=="omp")o=1; if(t[i]=="--mode"&&(t[i+1]=="rpc"||t[i+1]=="rpc-ui"))m=1; if(!s&&t[i]=="--session-dir"){d=t[i+1]; s=1} else if(!s&&substr(t[i],1,14)=="--session-dir="){d=substr(t[i],15); s=1}} if(o&&m&&d!=""&&(d==H||substr(d,1,length(H)+1)==(H"/")))c++} END{print c+0}\')',
 		"printf 'SESSIONS %s\\n' \"$SESSIONS\"",
 	].join("\n");
 }
@@ -123,7 +138,7 @@ function failedPeerHealth(name: string, ssh: string, error: string): PeerHealthI
 	return { name, host: ssh, running: false, openAlerts: 0, error: redactThenClip(error, ERROR_CHARS) };
 }
 
-/** The stale-or-missing answer of one remote peer kept in the cache (per ssh target). */
+/** The stale-or-missing answer of one remote peer kept in the cache (per ssh target and home). */
 type CacheEntry = { at: number; health: PeerHealthInfo };
 
 /**
@@ -140,7 +155,7 @@ export function createRemotePeerHealthCache() {
 	): Promise<PeerHealthInfo> {
 		const ttlMs = opts.ttlMs ?? REMOTE_PEER_PROBE_TTL_MS;
 		const now = opts.now ?? Date.now;
-		const key = peer.ssh;
+		const key = `${peer.ssh}\0${peer.home}`;
 		const at = now();
 		const known = cached.get(key);
 		if (known !== undefined && at >= known.at && at - known.at < ttlMs) return known.health;
@@ -188,7 +203,7 @@ export function createRemotePeerHealthCache() {
 
 	return {
 		probePeer,
-		/** Every remote peer, in parallel; each answer cached per ssh target. */
+		/** Every remote peer, in parallel; each answer cached per ssh target and home. */
 		async probeAll(
 			peers: ReadonlyArray<RemotePeerRef>,
 			opts: { timeoutMs?: number; ttlMs?: number; run?: ProcessRunner; now?: () => number } = {},

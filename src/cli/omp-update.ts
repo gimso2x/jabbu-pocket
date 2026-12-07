@@ -9,10 +9,10 @@ type TrialFn = (deps: OmpCliDeps, executable?: string) => Promise<number>;
 
 /**
  * `jabbu-pocket omp update [--target <abs>] [--dry-run] [--rollback]`: snapshot the bot's omp (install point, link
- * target, version) into `<home>/omp-update.json`, re-point `ompExecutable` at the candidate with one atomic rename
- * and trial it; a failed trial rolls the link back at once. `--dry-run` only prints the plan, `--rollback` restores
- * the snapshot target. Exit 0 ok, 1 failed, 2 usage. `omp.ts` dispatches here before its own strict parse, so these
- * flags belong to this command alone.
+ * target, version) into `<home>/omp-update.json`, trial the candidate itself, re-point `ompExecutable` at it with
+ * one atomic rename and run a short install-point check; a failed check rolls the link back at once. `--dry-run`
+ * only prints the plan, `--rollback` restores the snapshot target. Exit 0 ok, 1 failed, 2 usage. `omp.ts`
+ * dispatches here before its own strict parse, so these flags belong to this command alone.
  */
 export async function ompUpdateCommand(args: string[], deps: OmpCliDeps, trial: TrialFn): Promise<number> {
 	const { values } = parseArgs({
@@ -32,16 +32,27 @@ export async function ompUpdateCommand(args: string[], deps: OmpCliDeps, trial: 
 		deps.out(`omp update failed: no config.json in ${deps.homeDir} (ompExecutable unknown)`);
 		return 1;
 	}
+	const versionOf = async (exe: string): Promise<string> => {
+		const result = await deps.run([exe, "--version"], { timeoutMs: 30_000, env: dispatchEnv(deps.env) });
+		if (result.timedOut) throw new Error("--version timed out after 30s");
+		if (result.code !== 0)
+			throw new Error(`--version exit=${result.code ?? "killed"}: ${(result.stderr ?? "").trim()}`);
+		return result.stdout.trim().split("\n")[0] ?? "";
+	};
 	const updater: OmpUpdaterDeps = {
 		homeDir: deps.homeDir,
 		executable: deps.config.ompExecutable,
 		env: deps.env,
-		versionOf: async (exe) => {
-			const result = await deps.run([exe, "--version"], { timeoutMs: 30_000, env: dispatchEnv(deps.env) });
-			if (result.timedOut) throw new Error("--version timed out after 30s");
-			if (result.code !== 0)
-				throw new Error(`--version exit=${result.code ?? "killed"}: ${(result.stderr ?? "").trim()}`);
-			return result.stdout.trim().split("\n")[0] ?? "";
+		versionOf,
+		// Post-swap install-point check: the runtime check the trial starts with, plus --version through the link.
+		verifyInstall: async (exe) => {
+			const problem = await deps.runtimeCheck(exe);
+			if (problem !== undefined) return { ok: false, detail: `${problem.code} ${problem.message}` };
+			try {
+				return { ok: true, detail: await versionOf(exe) };
+			} catch (error) {
+				return { ok: false, detail: error instanceof Error ? error.message : String(error) };
+			}
 		},
 		// The trial's printed report doubles as the structured detail: keep the failed-stage line while it prints.
 		trial: async (exe) => {

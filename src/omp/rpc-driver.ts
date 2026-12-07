@@ -90,6 +90,8 @@ export interface RpcOmpDriverOptions {
 	log?: Logger;
 	/** Process launcher (tests: an in-memory RPC peer); default a new process group of the executable. */
 	spawn?: (argv: string[], options: RpcSpawnOptions) => RpcChild;
+	/** The child runs on another host (an ssh spawn): `cwd`/`sessionDir` are its paths, so no local runtime check (`--version` runs there) and no local dirs are made here. */
+	remoteHost?: boolean;
 	/** Settlement read retry delays and wait override for deterministic tests. */
 	settlementRetryDelaysMs?: readonly number[];
 	settlementWait?: (ms: number) => Promise<void>;
@@ -146,10 +148,12 @@ export class RpcOmpDriver implements OmpSessionDriver {
 	async #startInner(): Promise<void> {
 		const options = this.#options;
 		const env = buildChildEnv(options.env, options.baseEnv);
-		const problem = await checkOmpRuntime(options.ompExecutable, env);
-		if (problem) throw new OmpDriverError(problem.code, problem.message);
+		if (options.remoteHost !== true) {
+			const problem = await checkOmpRuntime(options.ompExecutable, env);
+			if (problem) throw new OmpDriverError(problem.code, problem.message);
 
-		for (const dir of [options.cwd, options.sessionDir]) mkdirSync(resolve(dir), { recursive: true });
+			for (const dir of [options.cwd, options.sessionDir]) mkdirSync(resolve(dir), { recursive: true });
+		}
 		// omp builds the `ask` tool only for a UI session; a child whose dialogs reach the owner runs `rpc-ui`.
 		const args = ["--mode", options.answerDialog === undefined ? "rpc" : "rpc-ui", "--no-title"];
 		if (options.provider) args.push("--provider", options.provider);
