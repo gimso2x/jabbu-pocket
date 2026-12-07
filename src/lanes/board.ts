@@ -4,7 +4,7 @@ import { wrapQuoted } from "../core/normalize";
 import { parseChatOrigin } from "../core/origin-key";
 import type { HostToolDef } from "../safety/host-tools";
 import type { Store } from "../store/db";
-import type { LaneBoardPost } from "../store/db-rows";
+import type { LaneBoardPost } from "../store/lane-board";
 import { isLaneOrigin, type LaneRow } from "./status";
 
 /**
@@ -123,10 +123,10 @@ export function buildBoardTools(
 					writableChannels(store),
 				);
 				const replyTo = wholeNumber(params, "replyTo", 1);
-				if (replyTo !== undefined && store.getLaneBoardPost(replyTo)?.channel !== channel) {
+				if (replyTo !== undefined && store.laneBoard.getPost(replyTo)?.channel !== channel) {
 					throw new Error(`replyTo #${replyTo} is not a post of ${channel}`);
 				}
-				const post = store.addLaneBoardPost({
+				const post = store.laneBoard.addPost({
 					channel,
 					authorOrigin: originKey,
 					authorLabel: seat.label,
@@ -161,18 +161,18 @@ export function buildBoardTools(
 				const limit = Math.min(wholeNumber(params, "limit", 1) ?? BOARD_READ_DEFAULT_LIMIT, BOARD_READ_MAX_LIMIT);
 				// A cursor is per channel, and an `after` lookup must not acknowledge what it skipped: when `after` is
 				// ahead of that channel's last read, the posts shown are history, not new ones.
-				const cursors = new Map(channels.map((channel) => [channel, store.laneBoardCursor(originKey, channel)]));
+				const cursors = new Map(channels.map((channel) => [channel, store.laneBoard.cursor(originKey, channel)]));
 				// One more than asked tells whether anything is left unread behind the cut.
 				const found = channels
 					.flatMap((channel) =>
-						store.listLaneBoardPosts(channel, after ?? cursors.get(channel)?.lastRead ?? 0, limit + 1, originKey),
+						store.laneBoard.listPosts(channel, after ?? cursors.get(channel)?.lastRead ?? 0, limit + 1, originKey),
 					)
 					.sort((a, b) => a.id - b.id);
 				const posts = found.slice(0, limit);
 				for (const post of posts) {
 					const cursor = cursors.get(post.channel);
 					if (after === undefined || cursor === undefined || after <= cursor.lastRead) {
-						store.markLaneBoardRead(originKey, post.channel, post.id);
+						store.laneBoard.markRead(originKey, post.channel, post.id);
 					}
 				}
 				if (posts.length === 0) return `no new posts (${channels.join(", ")})`;
@@ -204,8 +204,8 @@ export function boardNoticeFor(
 	const seat = boardSeatOf(store, originKey);
 	if (seat?.lane === undefined || seat.lane.status === "closed") return undefined;
 	const found = subscriptions(store, seat).flatMap((channel) => {
-		const cursor = store.laneBoardCursor(originKey, channel);
-		return store.listLaneBoardPosts(channel, Math.max(cursor.lastRead, cursor.lastNoticed), 1000, originKey);
+		const cursor = store.laneBoard.cursor(originKey, channel);
+		return store.laneBoard.listPosts(channel, Math.max(cursor.lastRead, cursor.lastNoticed), 1000, originKey);
 	});
 	if (found.length === 0) return undefined;
 	const carried = found.sort((a, b) => a.id - b.id).slice(-BOARD_NOTICE_POSTS);
@@ -220,9 +220,9 @@ export function boardNoticeFor(
 				const inChannel = found.filter((post) => post.channel === channel);
 				const carriedHere = carried.filter((post) => post.channel === channel);
 				if (carriedHere.length === inChannel.length) {
-					store.markLaneBoardRead(originKey, channel, Math.max(...carriedHere.map((post) => post.id)));
+					store.laneBoard.markRead(originKey, channel, Math.max(...carriedHere.map((post) => post.id)));
 				} else {
-					store.markLaneBoardNoticed(originKey, channel, Math.max(...inChannel.map((post) => post.id)));
+					store.laneBoard.markNoticed(originKey, channel, Math.max(...inChannel.map((post) => post.id)));
 				}
 			}
 		},
