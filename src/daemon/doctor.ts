@@ -12,6 +12,7 @@ import {
 	checkInjectedFiles,
 	checkRecordsBackup,
 	checkSweepHeartbeat,
+	checkWorkspaceDir,
 	modeOf,
 	octal,
 } from "./doctor-checks";
@@ -86,6 +87,7 @@ export async function runDoctor(
 		// Warnings are probable mistakes (an unknown key, an ignored key): doctor is the owner's way to validate a
 		// config edit, so each gets a line here; a warning never counts as a failed check.
 		for (const warning of config.warnings ?? []) warn("config", `${warning.field} (${warning.reason})`);
+		checkWorkspaceDir(config, report);
 		try {
 			accessSync(config.ompExecutable, constants.X_OK);
 			const version = await readVersion([config.ompExecutable, "--version"]);
