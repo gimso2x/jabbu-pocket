@@ -215,6 +215,23 @@ describe("TASK resume on another worker tier", () => {
 		expect(prompted.ledger.isPaused(prompted.ledger.require(TASK_ID))).toBe(false);
 	});
 
+	test("a throwing resume keeps the owner hold: a rejected handoff gate re-pauses instead of silently unpausing", async () => {
+		const h = setup();
+		await h.call({ taskSpec: { ...SPEC, tier: "middle" }, task: "go" });
+		const row = h.ledger.require(TASK_ID);
+		// The handoff brief carries PROGRESS.md: a destructive line scans high_risk, and with no approver the gate
+		// rejects instead of returning a failure — the throw path `releaseHold`'s `fail()` never saw before.
+		h.files.set(
+			`${row.worktree}/docs/tasks/${TASK_ID}/PROGRESS.md`,
+			`${PROGRESS}- [ ] S2: 정리 \`rm -rf /tmp/old-logs\`\n`,
+		);
+		h.ledger.pauseTask(TASK_ID);
+		await expect(h.call({ taskSpec: { id: TASK_ID, tier: "high" }, task: "이어서" })).rejects.toThrow(
+			"위험 검사에서 막혔습니다",
+		);
+		expect(h.ledger.isPaused(h.ledger.require(TASK_ID))).toBe(true);
+	});
+
 	test("a failed follow-up keeps the owner hold", async () => {
 		const h = setup();
 		await h.call({ taskSpec: { ...SPEC, tier: "middle" }, task: "go" });

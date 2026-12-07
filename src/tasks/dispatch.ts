@@ -96,11 +96,9 @@ function hostEntryOf(deps: TaskDispatchDeps, host: string | null): HostEntry | u
 	if (host === null) return undefined;
 	// Own keys only: `constructor`/`__proto__` are not configured hosts.
 	const entry = Object.hasOwn(deps.dispatchHosts ?? {}, host) ? deps.dispatchHosts?.[host] : undefined;
-	if (entry === undefined) {
-		const known = Object.keys(deps.dispatchHosts ?? {}).join(", ") || "없음";
-		throw new Error(`알 수 없는 호스트: ${host} (등록된 호스트: ${known})`);
-	}
-	return entry;
+	if (entry !== undefined) return entry;
+	const known = Object.keys(deps.dispatchHosts ?? {}).join(", ") || "없음";
+	throw new Error(`알 수 없는 호스트: ${host} (등록된 호스트: ${known})`);
 }
 
 function opsFor(deps: TaskDispatchDeps, host: string | null): TaskHostOps & TaskResumeOps {
@@ -215,8 +213,7 @@ export async function startTask(deps: TaskDispatchDeps, input: TaskStartInput): 
 	const quotaHold = deps.quotaRefusal?.(worker.model ?? undefined);
 	// Quota and capacity are refused together: one owner card covers both, instead of asking twice.
 	const disk = host === null ? (deps.diskHeadroom ?? diskHeadroom)(dirname(spec.repo)) : undefined;
-	const capacity =
-		host === null && disk !== undefined ? startCapacity(deps.hostLoad, [disk], deps.hostSessions) : undefined;
+	const capacity = disk === undefined ? undefined : startCapacity(deps.hostLoad, [disk], deps.hostSessions);
 	const refusals = [...(quotaHold === undefined ? [] : [quotaHold]), ...(capacity?.refusals ?? [])];
 	if (refusals.length > 0 && !(await forceConfirmed(refusals))) {
 		if (quotaHold !== undefined)
@@ -387,36 +384,40 @@ async function resumeTaskRun(deps: TaskDispatchDeps, input: TaskResumeInput): Pr
 			...(handoff === undefined ? {} : { handoff }),
 			...promptClockOf(deps),
 		});
-	const fail = releaseHold(deps.ledger, row); // lift an owner hold on the task before sending the resume
-	let how: string;
-	let link: string | undefined;
-	let switched: string | undefined;
-	let suffix = "";
-	if (switchTo !== undefined && (switchTo.model !== row.workerModel || switchTo.tier !== row.tier)) {
-		const outcome = await resumeOnOtherWorker(deps, { row, ops, runtime, alive: alive.exists, switchTo, promptFor });
-		if (typeof outcome === "string") return fail(outcome);
-		({ how, link, switched, suffix } = outcome);
-	} else if (alive.exists) {
-		const prompt = promptFor();
-		const sent = await runtime.prompt(row, prompt);
-		// Unconfirmed: herdr took the text but saw no start; the resume goes on (the sweep watches what follows).
-		if (!sent.ok && sent.unconfirmed !== true) return fail(`재개 실패: ${sent.error ?? "unknown"}`);
-		notePrompt(deps, { host: row.host, agent: row.agent, kind: "followup", text: prompt, originKey: deps.originKey });
-		how = `살아 있는 에이전트에 재개 프롬프트를 보냈습니다${sent.ok ? "" : "(시작 확인 안 됨)"}`;
-	} else {
-		// A dead agy worker comes back as agy or not at all: one task never mixes worker kinds.
-		const busy = agyModelOf(row.workerModel) === undefined ? undefined : agyOccupant(deps.ledger, row.taskId);
-		if (busy !== undefined)
-			return fail(
-				`재개 안 함: agy 워커는 동시 1개만 — ${busy}가 점유 중입니다(working·blocked). 그 작업이 끝나거나 닫힌 뒤 다시 재개하세요.`,
-			);
-		const present = await ops.pathExists(row.worktree);
-		if (!present.ok) return fail(`재개 실패: ${present.error}`);
-		if (!present.value) return fail(`재개 실패: 워크트리가 없습니다: ${row.worktree}`);
-		const started = await startAgent(deps, row, promptFor());
-		if (!started.ok && started.unconfirmed !== true) return fail(`재개 실패: ${started.error}`);
-		how = `같은 워크트리에서 새 에이전트를 시작했습니다${!started.ok ? "(시작 확인 안 됨)" : ""}`;
-		link = await cardLink(deps, row, started.ok ? started.paneId : "");
+	const fail = releaseHold(deps.ledger, row); // lift the owner hold before the send; a throw below puts it back
+	let how: string,
+		link: string | undefined,
+		switched: string | undefined,
+		suffix = "";
+	try {
+		if (switchTo !== undefined && (switchTo.model !== row.workerModel || switchTo.tier !== row.tier)) {
+			const outcome = await resumeOnOtherWorker(deps, { row, ops, runtime, alive: alive.exists, switchTo, promptFor });
+			if (typeof outcome === "string") return fail(outcome);
+			({ how, link, switched, suffix } = outcome);
+		} else if (alive.exists) {
+			const prompt = promptFor();
+			const sent = await runtime.prompt(row, prompt);
+			// Unconfirmed: herdr took the text but saw no start; the resume goes on (the sweep watches what follows).
+			if (!sent.ok && sent.unconfirmed !== true) return fail(`재개 실패: ${sent.error ?? "unknown"}`);
+			notePrompt(deps, { host: row.host, agent: row.agent, kind: "followup", text: prompt, originKey: deps.originKey });
+			how = `살아 있는 에이전트에 재개 프롬프트를 보냈습니다${sent.ok ? "" : "(시작 확인 안 됨)"}`;
+		} else {
+			// A dead agy worker comes back as agy or not at all: one task never mixes worker kinds.
+			const busy = agyModelOf(row.workerModel) === undefined ? undefined : agyOccupant(deps.ledger, row.taskId);
+			if (busy !== undefined)
+				return fail(
+					`재개 안 함: agy 워커는 동시 1개만 — ${busy}가 점유 중입니다(working·blocked). 그 작업이 끝나거나 닫힌 뒤 다시 재개하세요.`,
+				);
+			const present = await ops.pathExists(row.worktree);
+			if (!present.ok) return fail(`재개 실패: ${present.error}`);
+			if (!present.value) return fail(`재개 실패: 워크트리가 없습니다: ${row.worktree}`);
+			const started = await startAgent(deps, row, promptFor());
+			if (!started.ok && started.unconfirmed !== true) return fail(`재개 실패: ${started.error}`);
+			how = `같은 워크트리에서 새 에이전트를 시작했습니다${!started.ok ? "(시작 확인 안 됨)" : ""}`;
+			link = await cardLink(deps, row, started.ok ? started.paneId : "");
+		}
+	} catch (error) {
+		throw new Error(fail(String(error)), { cause: error });
 	}
 	if (row.status !== "working") {
 		deps.ledger.transition(row.taskId, "working", "bot", "resume dispatch");
@@ -432,8 +433,7 @@ async function resumeTaskRun(deps: TaskDispatchDeps, input: TaskResumeInput): Pr
 	deps.log.info("task_resumed", { task: row.taskId, alive: alive.exists });
 	return [
 		`${row.taskId}: ${how} (${row.status} → working).${link === undefined ? "" : ` 진행 보기: ${link}.`} 진행 확인: jabbu_dispatch ${row.host === null ? '{mode:"worker"' : `{host:"${row.host}"`}, name:"${row.agent}"}`,
-		...(switched === undefined ? [] : [switched]),
-		...(suffix === "" ? [] : [suffix.replace(/^\n/, "")]),
+		...[switched, suffix === "" ? undefined : suffix.replace(/^\n/, "")].filter((line) => line !== undefined),
 		...resumeCheckLines(check.findings, check.notes),
 	].join("\n");
 }
