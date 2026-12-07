@@ -596,6 +596,14 @@ git -C <repo> branch -d task/T-…
 - 리뷰어 격리: 리뷰어는 레인 worktree가 아니라 빈 임시 디렉터리(`reviews/<레인 ID>-<커밋 12자>.cwd/`, 0700)에서 돌고, `--config <overlay>`(`.omp.yml`, 0600: 디스커버리 공급자 전부 끔·프로젝트 MCP 끔·autolearn 끔·memory off)와 `--no-extensions --no-skills --no-rules --no-context-files`를 받습니다. 그래서 worktree의 `.omp/extensions`·`.mcp.json`·`AGENTS.md`·`SYSTEM.md`·`.env`는 리뷰어의 설정·확장·지시·환경이 되지 않고 worktree 파일은 절대경로 read·grep·glob으로만 읽힙니다. overlay와 빈 디렉터리는 리뷰가 어떻게 끝나든 지워집니다.
 - 남는 한계: 목표는 레인 파일이 리뷰어의 설정·확장·지시·환경이 되는 경로를 막는 것입니다. 리뷰어가 `read`로 worktree 밖 시스템 파일(데몬 OS 사용자가 읽을 수 있는 모든 파일)을 조회하는 위험은 OS 수준 샌드박스가 아니므로 완전히 막히지 않습니다. `[check:]`는 원래 레인 코드를 데몬 권한으로 실행합니다.
 
+### PR 자동 인테이크 (`pr-intake`)
+
+`jabbu-pocket pr-intake`는 설치본 저장소의 열린 PR을 리뷰→수정→머지 순으로 한 번 훑는 인테이크 상태머신입니다. draft와 필수 체크가 진행 중인 PR은 대상에서 제외하고(skipped), CI 미통과·머지 충돌·수정 라운드 상한(기본 2회) 초과는 사유와 함께 blocked로 기록합니다. 미해결 리뷰가 있으면 사유를 PR 코멘트로 세탁해 올리고(비신뢰 GitHub 텍스트는 1줄로 평탄해 인용 펜스로 감쌉니다) 수정을 기다립니다. 머지는 autoMerge 정책과 필수 체크 통과, 미해결 리뷰 0건을 모두 채웠을 때만 합니다.
+
+- 기본은 dry-run입니다. 아무것도 호출하지 않고 PR마다 판정 줄(`pr-intake pr=<번호> state=<상태> action=<동작> reason=<사유>`)과 요약(`pr_intake_done …`)만 출력합니다. `--apply`는 상태 파일(`<home>/pr-intake-records.json`)에 전이를 저장하고 리뷰 코멘트·머지 호출을 실제로 합니다.
+- 상태는 PR마다 head SHA·리뷰 커서(마지막 스레드 코멘트 id)를 기억해, 같은 head와 리뷰 커서를 다시 알려 주는 중복 처리를 막습니다.
+- `--repo <owner/name>`(기본은 origin 원격)과 `--limit <n>`(기본 50)을 받습니다. 수정 커밋을 스스로 만들지는 않으므로(`ports` 주입으로 확장), 기본 포트에서 미해결 리뷰가 남은 PR은 사유와 함께 blocked로 정지합니다.
+
 ### 작업 레인
 
 `작업: <제목> @<프로젝트 절대경로>`를 보내거나 채팅 세션이 host tool `jabbu_work_start`를 부르면, 그 경로가 속한 git 저장소에 레인 전용 worktree를 만들어 일하는 레인이 별도 스레드로 열립니다.
@@ -790,6 +798,7 @@ journalctl --user -u jabbu -f
 - `jabbu-pocket omp trial [--executable <절대경로>]`: `--executable`(없으면 `ompExecutable`)의 omp를 봇과 같은 env(`ompProfile`, `model`)로 시험 실행 세 단계를 돌립니다 — ① 런타임 점검(`--version`이 `omp/<버전>`), ② 대화 턴과 같은 RPC 드라이버로 "OK 한 단어로만 답해" 한 턴(120초), ③ `omp -p --no-title`로 같은 질문(120초, 종료 코드 0과 `OK`). 셋 다 통과하면 종료 코드 0이고, 하나라도 실패하면 실패한 단계와 출력 끝 20줄을 보이며 종료 코드 1입니다. ②·③은 omp가 공유 로그인(`agent.db`)을 읽는지도 확인합니다. 아무것도 바꾸거나 재시작하지 않습니다.
 - `jabbu-pocket omp status`: 전역 omp 버전, `ompExecutable`, 프로필 폴더, 마지막 sync 시각과 지금 sync하면 바뀔 파일 수, 그 omp가 봇 env로 `models --json`에 모델을 1개 이상 내는지(로그인 판독; 대상은 `ompExecutable`, `config.json`이 없으면 PATH의 `omp`). 마지막 점검이 실패하면(omp가 `agent.db` 스키마를 올린 경우 등) 종료 코드 1입니다. `jabbu-pocket doctor`의 `omp models` 줄도 `ompProfile`이 있으면 같은 env로 봅니다.
 - `jabbu-pocket omp sync [--init]`: 사람 omp의 에이전트 폴더(`PI_CODING_AGENT_DIR`, 없으면 `~/.omp/agent`)를 봇 프로필 `~/.omp/profiles/<ompProfile>/agent`(0700)로 맞춥니다. `RULES.md`·`extensions/`·`skills/`·`models.yml`·`mcp.json`은 미러(원본에 없으면 지움, `*.bak*` 제외)이고, 그 안의 symlink는 원본 기준 실제 경로를 가리키는 절대경로 링크로 만듭니다(깨진 링크는 `warn` 한 줄 뒤 건너뜀). `config.yml`은 `~/.omp/agent`·`<HOME>/.omp/agent` 경로를 프로필 폴더로 바꿔 씁니다. 로그인 `agent.db`(`-shm`·`-wal`)는 복사하지 않고 원본을 가리키는 symlink로 둡니다(OAuth 갱신 토큰을 두 사본이 따로 갱신하지 않게). `managed-skills/`는 원본에만 있는 스킬을 더하고, 원본 `SKILL.md`가 다르고 더 새것이면 덮으며, 봇이 만든 스킬은 지우지 않습니다. 덮기 전에 프로필 쪽 `SKILL.md`를 그 스킬의 `revisions/`에 보존하고, 원본이 다르고 더 오래됐으면 덮지 않고 경고를 남깁니다. `--init`이면 managed-skills를 원본과 같게 맞추고, 프로필에 기억이 없을 때 한 번만 `memories/mnemopi`(본 DB와 `banks/`)를 `VACUUM INTO`로 복사합니다. 세션·캐시·`history.db`·`models.db`·백업은 옮기지 않습니다. 바뀐 항목마다 한 줄, 마지막 줄 `omp_profile_sync changed=<n>`, 시각은 `~/.jabbu/omp/last-sync`에 남습니다.
+- `jabbu-pocket omp update [--target <절대경로>] [--dry-run] [--rollback]`: `ompExecutable`(심볼릭 링크여야 함)을 후보 omp로 바꿉니다. `--target`(절대경로)이 없으면 PATH의 omp가 후보입니다. 순서는 ① 현재 설치점·링크 타깃·버전을 `<홈>/omp-update.json`(0600)에 기록 ② 링크를 후보로 원자적 교체(예측할 수 없는 임시 이름으로 링크를 만들어 rename) ③ `omp trial` 검증 — 실패하면 링크를 즉시 직전 타깃으로 되돌리고 원복 성패까지 보고합니다. `--dry-run`은 아무 파일도 바꾸지 않고 현재·후보 경로와 버전, 수행할 단계만 보이고, `--rollback`은 저장된 스냅샷의 직전 타깃으로 수동 원복하고 스냅샷을 지웁니다(읽을 스냅샷이 없으면 종료 코드 1). 링크가 이미 후보를 가리키면 교체 없이 trial만 돌립니다. 종료 코드는 0 성공, 1 실패, 2 사용법 오류입니다.
 - `jabbu-pocket apply`는 `ompProfile`이 있으면 drain 전에 sync를 돌려 영수증 `omp_sync` 단계에 `changed=<n>`을 남기고, sync가 실패하면 drain·재시작 없이 멈춥니다(돌고 있는 봇은 그대로).
 - 데몬은 기동마다 `ompExecutable --version`의 출력을 `<홈>/omp-version`(0600)에 기록하고, 이전 기동이 기록한 값과 다르면 로그에 `omp_version_changed`(from·to) 경고를 한 번 남깁니다. 전역 `omp update`가 다음 기동에 닿았다는 신호이니, 그때 `jabbu-pocket omp trial`을 돌려 보세요.
 
@@ -802,7 +811,7 @@ jabbu-pocket omp trial                      # 시험 실행 세 단계
 jabbu-pocket apply                          # sync → drain → 재시작
 ```
 
-omp를 올린 뒤에는 `jabbu-pocket omp trial`을 돌립니다. 실패하면 전역 omp를 되돌립니다. `omp update` 전에 `~/.bun/bin/omp`를 백업해 두고(심링크면 링크, 단독 실행 파일이면 파일 사본), 단독 실행 파일이었다면 백업 파일을 복원합니다. 아니면 `bun install -g --no-cache --minimum-release-age=0 @oh-my-pi/pi-coding-agent@<v> @oh-my-pi/pi-natives@<n> @oh-my-pi/pi-natives-linux-arm64@<n>`(전역 `package.json`에 적힌 이전 버전)을 실행합니다. 그 뒤 `jabbu-pocket omp trial`로 확인합니다. 전역 omp가 아니라 다른 실행 파일을 시험하려면 `jabbu-pocket omp trial --executable <절대경로>`입니다. herdr 워커, agy 드라이버는 이 설정을 쓰지 않습니다.
+omp를 올린 뒤에는 `jabbu-pocket omp trial`을 돌립니다. 심볼릭 링크 설치라면 `jabbu-pocket omp update [--target <절대경로>]`가 교체 전 스냅샷을 `<홈>/omp-update.json`에 저장하고 trial이 실패하면 즉시 직전 타깃으로 되돌리므로 수동 복원이 대부분 필요 없고, 그 외에는 전역 omp를 되돌립니다. 전역 omp(`omp update`, npm)를 되돌리려면 `~/.bun/bin/omp`를 미리 백업해 두고(심링크면 링크, 단독 실행 파일이면 파일 사본), 단독 실행 파일이었다면 백업 파일을 복원합니다. 아니면 `bun install -g --no-cache --minimum-release-age=0 @oh-my-pi/pi-coding-agent@<v> @oh-my-pi/pi-natives@<n> @oh-my-pi/pi-natives-linux-arm64@<n>`(전역 `package.json`에 적힌 이전 버전)을 실행합니다. 그 뒤 `jabbu-pocket omp trial`로 확인합니다. 전역 omp가 아니라 다른 실행 파일을 시험하려면 `jabbu-pocket omp trial --executable <절대경로>`입니다. herdr 워커, agy 드라이버는 이 설정을 쓰지 않습니다.
 
 ### 현황판
 

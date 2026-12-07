@@ -233,6 +233,7 @@ test("real fs.watch notifies a changed file", async () => {
 		await ready.promise;
 		writeFileSync(file, "b");
 		const timeout = new Promise<never>((_, reject) => {
+			// sleep-ok: upper bound of an event wait, not a delay
 			setTimeout(() => reject(new Error("no change within 5s")), 5000).unref();
 		});
 		expect(await Promise.race([changed.promise, timeout])).toEqual([file]);

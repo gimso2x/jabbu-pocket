@@ -2292,6 +2292,37 @@ describe("Outcome card: the claim commit's changes and overlaps", () => {
 		expect(working.meta.changes).toBeUndefined();
 		h.close();
 	});
+
+	test("a re-claimed lane retires its older Outcome card: pointer text, no buttons (AC-6)", async () => {
+		const { repo } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		const { lane } = await closeLane(h, repo);
+		const card1 = cardPosts(h.transport, requireLane(h, lane.name)).at(-1);
+		if (card1 === undefined) throw new Error("no Outcome card after the first close");
+		expect(shownNow(h.transport, card1.id).components).not.toBe("[]");
+
+		h.manager.onOwnerMessage(requireLane(h, lane.name), "!reopen 하나만 더");
+		await h.settle();
+		// The rework view already removed the buttons on the old card.
+		expect(shownNow(h.transport, card1.id).text).toContain("다시 작업 중");
+		expect(shownNow(h.transport, card1.id).components).toBe("[]");
+
+		commitIn(lane.cwd, "b.txt");
+		expect(
+			await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "b.txt 추가" }),
+		).toContain("검증 통과");
+		await h.settle();
+		const current = requireLane(h, lane.name);
+		const card2 = cardPosts(h.transport, current).find((post) => post.id !== card1.id);
+		if (card2 === undefined) throw new Error("no Outcome card after the second close");
+		expect(current.meta.land?.cardTs).toBe(card2.id);
+		// The newest card asks; the older one stops at the pointer line without buttons.
+		expect(shownNow(h.transport, card2.id).components).not.toBe("[]");
+		const oldShown = shownNow(h.transport, card1.id);
+		expect(oldShown.text).toContain("지난 것입니다");
+		expect(oldShown.components).toBe("[]");
+		h.close();
+	});
 });
 
 describe("merge and discard by the owner (AC-6)", () => {
