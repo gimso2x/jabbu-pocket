@@ -4,6 +4,7 @@ import { DiscordChannel } from "../src/discord/channel";
 import { chooseTags, isForumChannel, requiresTag } from "../src/discord/forum-post";
 import { DiscordRest } from "../src/discord/rest";
 import { DiscordCallError, type DiscordChannelInfo, parseChannelInfo } from "../src/discord/transport";
+import type { LogFields } from "../src/log";
 import { FakeDiscordTransport } from "./helpers/discord-fake-transport";
 
 const OWNER = "100000000000000001";
@@ -22,11 +23,23 @@ function forum(over: Partial<DiscordChannelInfo> = {}): DiscordChannelInfo {
 	return { id: FORUM, type: 15, guildId: GUILD, availableTags: [], ...over };
 }
 
-function setup(forumInfo: DiscordChannelInfo = forum()): { transport: FakeDiscordTransport; channel: DiscordChannel } {
+/** A warning the channel logged, in order. */
+type Warn = { event: string; fields?: LogFields };
+
+function setup(forumInfo: DiscordChannelInfo = forum()): {
+	transport: FakeDiscordTransport;
+	channel: DiscordChannel;
+	warns: Warn[];
+} {
 	const transport = new FakeDiscordTransport();
 	transport.setChannel({ id: FROM, type: 0, guildId: GUILD });
 	transport.setChannel(forumInfo);
-	return { transport, channel: new DiscordChannel(transport, { ownerUserId: OWNER }) };
+	const warns: Warn[] = [];
+	const channel = new DiscordChannel(transport, {
+		ownerUserId: OWNER,
+		log: { warn: (event, fields) => warns.push({ event, fields }) },
+	});
+	return { transport, channel, warns };
 }
 
 const posts = (transport: FakeDiscordTransport) => transport.calls.filter((c) => c.method === "createForumPost");
@@ -113,11 +126,22 @@ describe("DiscordChannel.openForumThread", () => {
 		expect(await channel.channelInfo(ref.messageId)).toMatchObject({ type: 11, parentId: FORUM, guildId: GUILD });
 	});
 
-	test("a post whose thread has another parent fails", async () => {
-		const { transport, channel } = setup();
+	test("a post whose thread has another parent fails, after archiving it and logging its id", async () => {
+		const { transport, channel, warns } = setup();
 		transport.forumPostOverride = { parentId: FROM };
 		await expect(channel.openForumThread(forumRef, "제목", "글")).rejects.toThrow("포럼 글의 부모가 포럼이 아님");
 		expect(transport.count("addThreadMember")).toBe(0);
+		const created = posts(transport)[0];
+		if (created === undefined) throw new Error("expected a forum post");
+		expect(transport.calls.filter((c) => c.method === "patchChannel")).toEqual([
+			{ method: "patchChannel", channelId: created.id, archived: true },
+		]);
+		expect(warns).toEqual([
+			{
+				event: "lane_forum_post_parent_mismatch",
+				fields: { forumId: FORUM, threadId: created.id, parentId: FROM },
+			},
+		]);
 	});
 
 	test("a channel that is no forum, or sits in another server, is refused before any post", async () => {
@@ -143,14 +167,15 @@ describe("DiscordChannel.openForumThread", () => {
 		expect(posts(transport)).toEqual([]);
 	});
 
-	test("an ambiguous failure surfaces once, as unknown outcome, and is not retried", async () => {
-		const { transport, channel } = setup();
+	test("an ambiguous failure surfaces once, as unknown outcome, and is not retried — with the forum and title logged", async () => {
+		const { transport, channel, warns } = setup();
 		transport.failNext.createForumPost = [new DiscordCallError("ambiguous", "discord_http_503")];
 		await expect(channel.openForumThread(forumRef, "제목", "글")).rejects.toThrow(
-			"포럼 글을 만들었는지 알 수 없음(글이 생겼을 수 있음): discord_http_503",
+			`포럼 글을 만들었는지 알 수 없음(포럼 ${FORUM}, 글이 생겼을 수 있음): discord_http_503`,
 		);
 		expect(posts(transport)).toHaveLength(1);
 		expect(transport.count("addThreadMember")).toBe(0);
+		expect(warns).toEqual([{ event: "lane_forum_post_ambiguous", fields: { forumId: FORUM, title: "제목" } }]);
 	});
 
 	test("a definitive refusal is thrown as it came", async () => {

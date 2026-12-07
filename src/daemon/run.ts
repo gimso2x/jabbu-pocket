@@ -79,7 +79,9 @@ function discordBindings(config: JabbuConfig, env: Record<string, string | undef
 					},
 				);
 	return [
-		new DiscordBinding(new DiscordChannel(transport, { ownerUserId: discord.ownerUserId, peerBots: discord.peerBots })),
+		new DiscordBinding(
+			new DiscordChannel(transport, { ownerUserId: discord.ownerUserId, peerBots: discord.peerBots, log }),
+		),
 	];
 }
 

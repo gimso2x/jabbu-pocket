@@ -9,6 +9,7 @@ import type {
 } from "../channel/port";
 import { cutCodePointSafe } from "../channel/text";
 import { TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
+import type { Logger } from "../log";
 import { type DiscordEmbed, embedMentionText } from "./card";
 import { buttonRows, componentRows } from "./components";
 import { toDiscordEmoji } from "./emoji";
@@ -75,6 +76,7 @@ export class DiscordChannel implements ChannelPort {
 	readonly platform = "discord";
 	readonly transport: DiscordTransport;
 	readonly #ownerUserId: string;
+	readonly log: Pick<Logger, "warn"> | undefined; // forum-post warnings; unset: not logged
 	/** Peer bots (`channels.discord.peerBots`): they listen for mentions only, so a mention of one must notify. */
 	readonly #peerUserIds: readonly string[];
 	/** `null`: Discord said there is no such channel (a message id taken for a thread). */
@@ -89,11 +91,12 @@ export class DiscordChannel implements ChannelPort {
 
 	constructor(
 		transport: DiscordTransport,
-		options: { ownerUserId: string; peerBots?: ReadonlyArray<{ userId: string }> | undefined },
+		options: { ownerUserId: string; peerBots?: ReadonlyArray<{ userId: string }>; log?: Pick<Logger, "warn"> },
 	) {
 		this.transport = transport;
 		this.#ownerUserId = options.ownerUserId;
 		this.#peerUserIds = (options.peerBots ?? []).map((peer) => peer.userId);
+		this.log = options.log;
 	}
 
 	/** Keeps button values in `ledger` from now on (the binding passes the store). */
