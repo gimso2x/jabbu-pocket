@@ -261,7 +261,14 @@ describe("remote lane lifecycle", () => {
 		const repo = makeRepo(repos);
 		const remotes = remoteSeams(repo);
 		const h = harness({ landMode: landMode("pr"), integrity: () => [] }, remotes);
-		const lane = await h.manager.start({ title: "Demo task", cwd: repo, channel: CHANNEL, host: "node2" });
+		// An acceptance check runs on the host's ops, not as a local process.
+		const lane = await h.manager.start({
+			title: "Demo task",
+			cwd: repo,
+			channel: CHANNEL,
+			host: "node2",
+			acceptance: ['동작 [check: command ["bun","test"]]' as unknown as string],
+		});
 		remotes.head.value = SHA; // the lane reports work on top of the starting commit
 		const reply = await h.manager.claimDone(lane.originKey, {
 			repo: remotes.worktree(FIRST_LANE_ID),
@@ -271,6 +278,8 @@ describe("remote lane lifecycle", () => {
 		expect(reply).toContain("검증 통과");
 		await h.settle();
 		expect(h.store.getLane(lane.name)?.status).toBe("closed");
+		expect(remotes.checks.length).toBeGreaterThan(0);
+		expect(remotes.checks[0]).toEqual(["bun", "test"]);
 		// Every remote git call addressed the host checkout (worktree or its repository); none the local repository.
 		expect(remotes.gitArgv.length).toBeGreaterThan(0);
 		for (const argv of remotes.gitArgv) {
