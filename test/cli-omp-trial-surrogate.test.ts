@@ -12,9 +12,9 @@ let home: string;
 let mode: "exit" | "answer" | "keep" = "exit";
 
 // slice(-2_000) keeps from the LOW half of the emoji; slice(0, 500) keeps the HIGH half at its end.
-const STDERR_SPLIT = "A".repeat(1998) + "😀" + "B".repeat(1999);
-const STDERR_ALIGNED = "A".repeat(1999) + "😀" + "B".repeat(1998);
-const ANSWER_SPLIT = "x".repeat(499) + "😀" + "y".repeat(50);
+const STDERR_SPLIT = `${"A".repeat(1998)}😀${"B".repeat(1999)}`;
+const STDERR_ALIGNED = `${"A".repeat(1999)}😀${"B".repeat(1998)}`;
+const ANSWER_SPLIT = `${"x".repeat(499)}😀${"y".repeat(50)}`;
 
 /** The options the last constructed fake driver got: the trial's RPC child env, including its home mark. */
 let lastOpts: { env?: Record<string, string>; baseEnv?: Record<string, string | undefined> } | undefined;
