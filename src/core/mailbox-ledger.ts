@@ -96,6 +96,7 @@ export async function recordDailyCost(
 		from: turn.startedAt,
 		fallbackCost: turn.costUsd,
 		sessionFile: turn.subAgentSessionFile,
+		subAgentCache: turn.subAgentCache,
 	});
 }
 
@@ -149,6 +150,8 @@ export async function chargeSessionWindow(
 		fallbackCost?: number;
 		/** The turn's cached session file, for the sub-agent read when `driver.state()` fails. */
 		sessionFile?: string;
+		/** The turn's sub-agent transcript cache: the charge reuses what the live total already read. */
+		subAgentCache?: SubAgentCostCache;
 	},
 ): Promise<void> {
 	const { store, originKey, log, clock } = deps;
@@ -166,6 +169,7 @@ export async function chargeSessionWindow(
 			file: file ?? input.sessionFile,
 			from: input.from,
 			to: clock.now(),
+			cache: input.subAgentCache,
 			onReadError: (path, error) =>
 				log.warn("usage_daily_failed", { origin: originKey, opRef: input.opRef, file: path, error: String(error) }),
 		});
@@ -184,6 +188,7 @@ export async function chargeSessionWindow(
 					from: input.from,
 					to: clock.now(),
 					timezone: deps.timezone,
+					cache: input.subAgentCache,
 				});
 				const cost = Math.max(window.cost, liveCost);
 				// Calls follow the same winner as cost: the file's main-session calls are not dropped just
@@ -230,7 +235,14 @@ export async function chargeSessionWindow(
 	const saved = parseChargedCursor(store.getCursor(key));
 	const preferred = saved !== undefined && saved.sessionFile === file ? saved.entryId : undefined;
 	const readWindow = (afterEntryId: string | null): Promise<WindowCost> =>
-		sessionWindowCost({ sessionFile: file, afterEntryId, from: input.from, to, timezone: deps.timezone });
+		sessionWindowCost({
+			sessionFile: file,
+			afterEntryId,
+			from: input.from,
+			to,
+			timezone: deps.timezone,
+			cache: input.subAgentCache,
+		});
 	let window: WindowCost;
 	try {
 		window =
