@@ -4,6 +4,7 @@
 import { isThreadOrigin } from "../core/normalize";
 import { chatOriginKey, parseChatOrigin } from "../core/origin-key";
 import type { OmpState } from "../omp/driver";
+import type { ReadinessReport } from "../ops/functional-readiness";
 import { renderSloLines } from "../ops/slo-render";
 import { formatLocal } from "../time";
 import type { MonitorsStatus, OriginStatus, StatusReport } from "./status";
@@ -51,7 +52,7 @@ export function renderContextLine(state: OmpState | "idle" | "unknown"): string 
 }
 
 /** Short text for `/status-jabbu` and the human `jabbu-pocket status` output. */
-export function renderStatusText(report: StatusReport): string {
+export function renderStatusText(report: StatusReport & { readiness?: ReadinessReport }): string {
 	const { ledger, inbound } = report;
 	const lines = [
 		`jabbu · omp ${report.ompVersion} · 데몬 ${report.daemonRunning ? "실행 중" : "중지"}${report.phase === "boot_backup" ? " · 초기 백업 중" : ""}${report.version === undefined ? "" : ` · 데몬 버전 ${report.version}`} · origin ${report.origins.length}개`,
@@ -69,6 +70,14 @@ export function renderStatusText(report: StatusReport): string {
 		for (const adapter of report.detachedAdapters) {
 			lines.push(
 				`채널 끊김: ${adapter.platform} · ${formatLocal(Date.parse(adapter.at), report.timezone)} (${report.timezone})부터${adapter.code === undefined ? "" : ` · 종료 코드 ${adapter.code}`} · ${adapter.reason} (데몬 재시작 시 다시 연결)`,
+			);
+		}
+	}
+	if (report.readiness !== undefined) {
+		const windowMin = Math.round(report.readiness.windowMs / 60_000);
+		for (const feature of report.readiness.features) {
+			lines.push(
+				`기능 저하: ${feature.feature} · ${windowMin}분 창 ${feature.failures}회 실패 · 원인 ${feature.lastCause}`,
 			);
 		}
 	}
