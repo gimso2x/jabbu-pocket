@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
 import { isTurnPromptFor } from "../core/types";
 import type { Logger } from "../log";
-import { AGY_LAST_ANSWER_FILE } from "./agy-print-driver";
+import { AGY_LAST_ANSWER_FILE } from "./agy-print-answer";
 import { turnAnswerParts } from "./answers";
 import { entryText, type OmpEntry, type OmpFinal } from "./driver";
 

@@ -206,9 +206,7 @@ export async function runDaemon(
 	const shutdown = createShutdown({ stop: () => daemon.stop(), log, env, exited });
 	const hostLoad = testHostLoad(env); // test-only idle host, behind JABBU_TEST_HOOKS=1
 	const statfs = testStatfs(env); // test-only roomy disk, behind JABBU_TEST_HOOKS=1
-	// agent "agy" never spawns omp (doctor and the omp_runtime gate skip it too): there is no omp version to
-	// record and no binary to require, so both boot checks are skipped and ompVersion stays "unknown".
-	const ompVersion = config.agent === "agy" ? "unknown" : await checkOmpVersion(config, log);
+	const ompVersion = config.agent === "agy" ? "unknown" : await checkOmpVersion(config, log); // agy spawns no omp
 	// What every review, QA and check receipt of this run is recorded on: omp, the source checkout commit, OS and arch.
 	const runtime = await bootRuntime({ omp: ompVersion, sourceDir: join(import.meta.dir, "..", ".."), log });
 	log.info("runtime_booted", { omp: runtime.omp, source: runtime.source });

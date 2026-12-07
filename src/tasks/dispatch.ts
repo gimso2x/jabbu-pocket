@@ -357,8 +357,7 @@ async function resumeTaskRun(deps: TaskDispatchDeps, input: TaskResumeInput): Pr
 	if (row === undefined) throw new Error(`등록된 작업이 아닙니다: ${input.id}`);
 	if (row.status === "done" || row.status === "cancelled")
 		throw new Error(`${row.taskId}는 이미 ${row.status}로 닫힌 작업입니다`);
-	// A review task whose PR landing is active stays in review: resuming it would orphan the landing — the sweep
-	// and the CI poll only watch review tasks, so nobody would notice the PR merging.
+	// A review task with an active PR landing stays in review: resuming would orphan the landing (the sweep watches it).
 	if (row.status === "review" && row.land?.state === "active")
 		return `재개 안 함: PR 착지 진행 중입니다(${row.land.prLand.branch}의 PR, CI 확인 중). 착지가 끝나거나 PR이 머지된 뒤 다시 재개하세요.`;
 	if (input.host !== undefined && input.host !== row.host)
@@ -385,10 +384,8 @@ async function resumeTaskRun(deps: TaskDispatchDeps, input: TaskResumeInput): Pr
 			...promptClockOf(deps),
 		});
 	const fail = releaseHold(deps.ledger, row); // lift the owner hold before the send; a throw below puts it back
-	let how: string,
-		link: string | undefined,
-		switched: string | undefined,
-		suffix = "";
+	let how: string, link: string | undefined, switched: string | undefined;
+	let suffix = "";
 	try {
 		if (switchTo !== undefined && (switchTo.model !== row.workerModel || switchTo.tier !== row.tier)) {
 			const outcome = await resumeOnOtherWorker(deps, { row, ops, runtime, alive: alive.exists, switchTo, promptFor });
@@ -422,17 +419,17 @@ async function resumeTaskRun(deps: TaskDispatchDeps, input: TaskResumeInput): Pr
 	const fresh = deps.ledger.get(row.taskId);
 	if (fresh?.status === "done" || fresh?.status === "cancelled") {
 		const closed = await runtime.close(row);
-		const note = closed.ok ? "" : ` (워커 닫기 실패: ${closed.error})`;
-		return fail(`${row.taskId}는 그 사이 ${fresh.status}로 닫혔습니다.${note}`);
+		return fail(
+			`${row.taskId}는 그 사이 ${fresh.status}로 닫혔습니다.${closed.ok ? "" : ` (워커 닫기 실패: ${closed.error})`}`,
+		);
 	}
 	if (fresh?.status !== "working") {
 		deps.ledger.transition(row.taskId, "working", "bot", "resume dispatch");
 		await setStatusReaction(deps.channels, deps.log, row.threadRef, "working");
 	}
-	// A resumed task gets a fresh staleness baseline: the agent has not had a chance to update PROGRESS.md yet.
+	// A resumed task gets a fresh staleness baseline (no PROGRESS.md yet) and nudge count (unmet since this mark).
 	const now = deps.now();
 	deps.ledger.setProgressAt(row.taskId, now);
-	// ... and a fresh nudge count (the sweep counts unmet nudges since the latest mark).
 	deps.ledger.recordNotice(row.taskId, `resume:${now}`);
 	// What `restated` said before this resume: the sweep warns when the agent goes on without writing a new one.
 	if (restated !== undefined) deps.ledger.recordNotice(row.taskId, `restated-before:${now}:${restatedHash(restated)}`);
@@ -444,10 +441,9 @@ async function resumeTaskRun(deps: TaskDispatchDeps, input: TaskResumeInput): Pr
 	].join("\n");
 }
 
-/** Resume on another worker model: the old agent's last screen and PROGRESS.md become a handoff brief, the old agent
- * is closed, the row takes the new worker and a new agent starts with the resume prompt carrying the brief. A failed
- * start puts the row's worker back and says so (nothing runs until the next resume). Returns the reply text of a
- * refusal/failure, or what the caller needs to finish the resume. */
+/** Resume on another worker model: the old screen and PROGRESS.md become a handoff brief, the old agent closes, the
+ * row takes the new worker and a new agent starts with the prompt carrying the brief; a failed start puts the worker
+ * back. Returns the reply text of a refusal/failure, or what the caller needs to finish the resume. */
 async function resumeOnOtherWorker(
 	deps: TaskDispatchDeps,
 	input: {

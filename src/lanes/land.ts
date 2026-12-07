@@ -399,12 +399,11 @@ export interface ExternalLandInput {
 
 /**
  * Whether a lane's work reached its base branch outside the lane: the claim carries work (commits beyond `baseSha`,
- * made on the lane branch per its reflog — or, for a claim made on a detached HEAD, in the base branch as it is or
- * by an equal patch); the claim is in the base branch as it is or by an equal patch (A), or the branch tip, made on
- * the branch, is in it as it is (B — a rebase that changed the claim's patch, then the tip merged, touching the
- * claim's files) or by equal patches (C — the same, merged by cherry-pick or rebase onto a moved base); and nothing
- * on the branch is missing from the base branch, the worktree clean. Returns the full claim sha and whether
- * `origin/<baseBranch>` (the local tracking ref) has the work too; `undefined` = not landed. Throws when git fails.
+ * made on the lane branch per its reflog — or, for a claim on a detached HEAD, in the base branch as it is or by an
+ * equal patch); the claim is in the base branch as it is or by an equal patch (A), or the branch tip, made on the
+ * branch, is in it as it is (B — a rebase that changed the claim's patch, then the tip merged, touching the claim's
+ * files) or by equal patches (C — the same, cherry-picked or rebased onto a moved base); and nothing on the branch is
+ * missing from it, the worktree clean. Returns the claim sha and whether `origin/<baseBranch>` has the work too.
  */
 export async function externallyLanded(
 	git: GitRunner,
