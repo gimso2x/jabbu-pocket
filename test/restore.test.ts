@@ -18,7 +18,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { restoreCommand } from "../src/cli/restore";
 import { acquireLock } from "../src/daemon/lock";
 import { runBackup } from "../src/ops/backup";
@@ -195,6 +195,33 @@ describe("runRestore", () => {
 		expect(markerOf(join(home, "jabbu.db"))).toBe("drifted");
 		expect(existsSync(join(home, "jabbu.db-wal"))).toBe(true);
 		expect(readdirSync(home).filter((n) => n.includes(".tmp"))).toEqual([]);
+	});
+
+	test("a successful rollback removes its incomplete generation before a same-second retry", async () => {
+		const file = goodBackupThenDrift();
+		const now = new Date(2026, 10, 12, 10, 0, 0);
+		let renames = 0;
+		const error = await runRestore({
+			homeDir: home,
+			source: file,
+			yes: true,
+			probeDaemon: noDaemon,
+			now,
+			rename: (from, to) => {
+				renames += 1;
+				if (renames === 1) throw new Error("EXDEV simulated");
+				renameSync(from, to);
+			},
+		}).catch((e) => e);
+		expect(error.code).toBe("restore_failed");
+		expect(readdirSync(join(home, "backups")).filter((n) => n.startsWith("pre-restore-"))).toEqual([]);
+
+		const retry = await runRestore({ homeDir: home, source: file, yes: true, probeDaemon: noDaemon, now });
+		const generations = readdirSync(join(home, "backups")).filter((n) => n.startsWith("pre-restore-"));
+		expect(generations).toEqual([basename(retry.plan.preRestoreDir)]);
+		expect(readdirSync(retry.plan.preRestoreDir).sort()).toEqual(["jabbu.db", "jabbu.db-wal"]);
+		expect(markerOf(join(retry.plan.preRestoreDir, "jabbu.db"))).toBe("drifted");
+		expect(markerOf(join(home, "jabbu.db"))).toBe("good");
 	});
 
 	test("a failure during the move-back still restores the rest and keeps the original error (F4)", async () => {
