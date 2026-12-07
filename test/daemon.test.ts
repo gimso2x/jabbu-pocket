@@ -601,6 +601,17 @@ describe("single-instance lock", () => {
 	});
 
 	test("runDaemon refuses with exit 1 and starts nothing while the lock is held", async () => {
+		// I17: the lock comes before recovery, so a dispatched row of a (seemingly) dead process is not touched.
+		const seed = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
+		seed.ensureOrigin(ORIGIN, "sess/e1");
+		seed.recordInbound({
+			originKey: ORIGIN,
+			platformMessageId: `${OWNER_DM}:${MSG(7)}`,
+			textRef: "left-dispatched",
+			threadRef: `${OWNER_DM}:${MSG(7)}`,
+		});
+		seed.markDispatched(`${OWNER_DM}:${MSG(7)}`, { opRef: "op-held", entryCursor: null });
+		seed.close();
 		const lock = acquireLock(join(home.dir, "jabbu.lock"));
 		const written: string[] = [];
 		const original = process.stderr.write;
@@ -615,6 +626,12 @@ describe("single-instance lock", () => {
 			lock.release();
 		}
 		expect(written.join("")).toContain("already_running");
+		const check = openBotStore(join(home.dir, "jabbu.db"), clock, "Asia/Seoul");
+		try {
+			expect(check.getInbound(`${OWNER_DM}:${MSG(7)}`)?.state).toBe("dispatched");
+		} finally {
+			check.close();
+		}
 	});
 });
 

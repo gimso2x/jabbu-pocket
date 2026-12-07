@@ -1,3 +1,5 @@
+import { cutCodePointSafe } from "../channel/text";
+import { AUTO_FOLLOWUP_MAX_CHARS } from "../core/mailbox-types";
 import { redact } from "../redact";
 import type { ApplyDeps, ApplyReceipt } from "./apply";
 import { errorCode } from "./apply-lock";
@@ -97,19 +99,26 @@ export async function sendApplyReport(
 		["notified", "notify"],
 	);
 	if (input.plain || status === "ok" || status === "already_applied") return notify;
-	const summary = steps
+	const lead = `[자동 후속] apply 결과 ${status}`;
+	const tail = `.${reverted} 영수증 ${receiptPath}를 읽고 증거와 함께 이 스레드에 짧게 보고해줘(새 수정·재시작 금지).`;
+	const failed = steps
 		.filter((s) => !s.ok)
 		.map((s) => `${s.name}: ${s.detail}`)
 		.join("; ");
+	// The inject refuses a [자동 후속] text over the cap: the failed-step detail gives way in its middle (a restore command
+	// sits at the end of a step's detail), the receipt path and the instruction do not.
+	const room = Math.max(AUTO_FOLLOWUP_MAX_CHARS - lead.length - tail.length - " ()".length - 1, 0);
+	const summary =
+		failed.length > room
+			? `${cutCodePointSafe(failed, Math.ceil(room / 2))}…${failed.slice(failed.length - Math.floor(room / 2))}`
+			: failed;
 	const inject = await sendWithRetry(
 		deps,
 		{
 			op: "inject",
 			origin,
 			asOwner: true,
-			text:
-				`[자동 후속] apply 결과 ${status}${summary ? ` (${summary})` : ""}.${reverted} 영수증 ${receiptPath}를 읽고 ` +
-				"증거와 함께 이 스레드에 짧게 보고해줘(새 수정·재시작 금지).",
+			text: `${lead}${summary ? ` (${summary})` : ""}${tail}`,
 			thread,
 		},
 		["injected", "inject"],

@@ -44,6 +44,15 @@ export function kindOfOrigin(origin: string): SessionKind | undefined {
 	return undefined;
 }
 
+/** The origin key a session directory name encodes; `undefined` for a name that does not decode (a broken `%` escape). */
+function originOfDir(name: string): string | undefined {
+	try {
+		return decodeURIComponent(name);
+	} catch {
+		return undefined;
+	}
+}
+
 /** 세션 파일 이름(`2026-12-06T13-38-23-686Z_<id>.jsonl`)의 시작 시각(ms). */
 export function startOfFile(name: string): number | undefined {
 	const m = /^(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z_/.exec(name);
@@ -100,8 +109,9 @@ export function readSessions(home: string, days: number, now: number = Date.now(
 	if (!existsSync(root)) return [];
 	const samples: SessionSample[] = [];
 	for (const originDir of readdirSync(root)) {
-		const kind = kindOfOrigin(decodeURIComponent(originDir));
-		if (kind === undefined) continue;
+		const origin = originOfDir(originDir);
+		const kind = origin === undefined ? undefined : kindOfOrigin(origin);
+		if (kind === undefined || !statSync(join(root, originDir)).isDirectory()) continue;
 		for (const engine of readdirSync(join(root, originDir))) {
 			const dir = join(root, originDir, engine);
 			if (!statSync(dir).isDirectory()) continue;

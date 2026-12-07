@@ -15,17 +15,7 @@ import { TASK_ID_PATTERN } from "../tasks/docs";
 import { orUnreadable } from "./db-error";
 import { sourceAgentDir } from "./omp-sync";
 import { readRange, summarizeEntry, tailBacklog } from "./session-lines";
-
-export const LANES_USAGE = `  lanes watch <lane|origin> [--lines N]   follow a lane's or conversation's omp session read-only: user text, assistant
-                                 text and tool calls, one line each (last N, default 10, then new entries); the file is the
-                                 one the daemon's running child has open, else the one the next child would resume; Ctrl-C stops
-  lanes watch <T-YYYYMMDD-NN>    the same for a local herdr TASK worker: the newest omp session of its worktree
-  lanes attach <lane> [--wait] [--keep-paused]
-                                 take a lane's session over in this terminal: the daemon stops the lane's turn (--wait: lets it
-                                 finish) and its omp child, then omp --resume opens the same file in the lane's worktree; when
-                                 omp exits the lane is handed back and resumed (--keep-paused: stays paused). Thread messages
-                                 wait meanwhile. The daemon must be running; if this process dies the lane is taken back
-`;
+import { LANES_USAGE } from "./usage";
 
 /** How often the followed file is re-stat'ed; new entries show well within 2 s. */
 const POLL_MS = 250;

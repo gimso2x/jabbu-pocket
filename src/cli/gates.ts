@@ -4,20 +4,6 @@ import { gateText } from "../dashboard/text";
 import { collectGates, type Gate, type GatesOptions, gateOptionsFromConfig } from "../ops/gates";
 import { loadConfigIfPresent } from "./home-config";
 
-export const GATES_USAGE = `  gates [--json] [--strict] [--ko]
-                                 read-only health projection; each gate is open, closed or unknown (nothing to judge: no
-                                 heartbeat stamp or no jabbu.db yet); exit 1 if any open, with --strict also if any unknown.
-                                 --ko writes the last line in Korean (dashboard labels) for alerts a person reads; it cannot
-                                 be combined with --json (JSON output has no Korean last line).
-                                 gates: backup_age, offsite_age (only with config offsite), sweep_stalled,
-                                 discord_disconnected (only with config channels.discord), frozen,
-                                 herdr_unreachable (only with a herdr-health stamp), omp_runtime (only with agent omp),
-                                 disk_low, host_pressure, inbound_starved, origin_silent, deliveries_overdue,
-                                 deliveries_ambiguous_stuck, lanes_stuck, monitors_failed, monitors_stalled, turns_failing, ledger_unreadable,
-                                 inbound_identity_conflicts (report only, never open), drain_orphaned,
-                                 cost_cap (warning only, with config costCap.dailyUsd)
-`;
-
 /** Test seam of `jabbu-pocket gates`: the clock and the host readers `collectGates` would otherwise take from this machine. */
 export type GatesCommandDeps = Pick<GatesOptions, "statfs" | "hostLoad"> & { now?: () => number };
 

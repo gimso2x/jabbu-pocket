@@ -95,6 +95,7 @@ import type {
 } from "./manager-types";
 import { laneRowIdsReportingOrphans } from "./orphans";
 import { type LaneProgressOptions, ownerQuestionOf, tickOwnerSilence } from "./owner-silence";
+import { tellParent } from "./parent-followup";
 import {
 	defaultPrTools,
 	type ExternalPrInput,
@@ -1347,8 +1348,7 @@ export class LaneManager {
 		log.info("lane_integrity_refused", { lane: lane.name, categories: refusals.map((r) => r.category).join(",") });
 		// An answered card (denied) or one never asked goes back to the worker; an expired one holds the lane (I28), frozen or not.
 		if (verdict === "timeout") {
-			const pause = (by: "integrity-unanswered", detail: string) => this.pause(lane.name, by, detail);
-			await holdUnanswered(lane, refusals, pause, (text) => this.#postInThread(lane, text));
+			await holdUnanswered(this, lane, refusals, (text) => this.#postInThread(lane, text));
 			return { text: "held: integrity card unanswered" };
 		}
 		return this.#heldByFreeze(lane.name, fromTick) ?? this.#notDone(lane, refusalRemedies(refusals));
@@ -3036,6 +3036,7 @@ export class LaneManager {
 	 * card (a notification, with the owner mention) when `fresh` — the old card then only points to the new one.
 	 */
 	async #showResult(lane: LaneRow, fresh: boolean): Promise<void> {
+		tellParent(this.#deps, lane);
 		const view: LaneCardView = { kind: "result", ownerUserId: this.#ownerOf(lane) };
 		const old = lane.meta.land?.cardTs;
 		if (old !== undefined && !fresh) return this.#editCard(lane, old, view);

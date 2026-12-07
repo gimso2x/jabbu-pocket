@@ -20,11 +20,14 @@ const PEM_PRIVATE_KEY_SHAPE =
 	"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----(?:(?!-----BEGIN )[\\s\\S])*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----(?:\\r?\\n[A-Za-z0-9+/]{16,}={0,2})+";
 
 /**
- * Cloud and forge keys: AWS key id, Google API key, GitLab `glpat-`, npm `npm_` (GitHub's 2021 token format) and Stripe
- * `sk_`/`rk_` + `live_`/`test_`, Hugging Face `hf_`, SendGrid `SG.`, Groq `gsk_`, DigitalOcean `dop_v1_`, xAI `xai-`, each at an alphanumeric edge so a longer word holding the prefix survives.
+ * Cloud and forge keys: AWS key id, Google API key, GitLab `glpat-`, npm `npm_` (GitHub's 2021 token format) and Stripe `sk_`/`rk_` + `live_`/`test_`, Hugging Face `hf_`, SendGrid `SG.`, Groq `gsk_`, DigitalOcean `dop_v1_`, xAI `xai-`, each at an alphanumeric edge so a longer word holding the prefix survives.
+ * Grouped by that left edge so one lookbehind covers a whole group (one edge check per position instead of one per alternative): a prefix holding `_` also excludes `_` on the left, the rest keep `_` as a boundary, and inside a group the order does not matter (the prefixes are distinct).
  */
-const CLOUD_KEY_SHAPES =
-	"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])|(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])|(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}|(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{30,}|(?<![A-Za-z0-9_])[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|(?<![A-Za-z0-9_])hf_[A-Za-z0-9]{20,}|(?<![A-Za-z0-9])SG\\.[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])|(?<![A-Za-z0-9_])gsk_[A-Za-z0-9]{20,}|(?<![A-Za-z0-9_])dop_v1_[0-9a-f]{32,}|(?<![A-Za-z0-9])xai-[A-Za-z0-9]{20,}";
+const ALNUM_EDGE_KEY_SHAPES =
+	"AKIA[0-9A-Z]{16}(?![A-Za-z0-9])|AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])|glpat-[A-Za-z0-9_-]{20,}|SG\\.[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])|xai-[A-Za-z0-9]{20,}";
+const WORD_EDGE_KEY_SHAPES =
+	"npm_[A-Za-z0-9]{30,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|hf_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}|dop_v1_[0-9a-f]{32,}";
+const CLOUD_KEY_SHAPES = `(?<![A-Za-z0-9])(?:${ALNUM_EDGE_KEY_SHAPES})|(?<![A-Za-z0-9_])(?:${WORD_EDGE_KEY_SHAPES})`;
 
 /** Incoming webhook URLs, whose path is the credential: Slack (`hooks.slack.com/...`) and Discord (`/api/webhooks/<id>/<token>`). */
 const WEBHOOK_URL_SHAPES =

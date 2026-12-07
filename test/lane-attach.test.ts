@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { LANES_USAGE, lanesCommand } from "../src/cli/lanes";
+import { lanesCommand } from "../src/cli/lanes";
+import { LANES_USAGE } from "../src/cli/usage";
 import { Daemon } from "../src/daemon/daemon";
 import { DEFAULT_SWEEP_MS } from "../src/daemon/heartbeat";
 import { callDaemon } from "../src/daemon/ipc";

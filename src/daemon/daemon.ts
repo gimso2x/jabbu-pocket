@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { ChannelAdapter } from "../channel/adapter";
 import { ChannelRegistry } from "../channel/registry";
-import { cutCodePointSafe, errorFields, errorText, escapeMrkdwn, oneLine } from "../channel/text";
+import { errorFields, errorText, escapeMrkdwn, oneLine } from "../channel/text";
 import { loadConfig, primaryOwnerUserId, WEB_OWNER_USER_ID } from "../config";
 import { idleKeepOptions } from "../core/idle-keep";
 import { coldResumeTokens, formatColdResumeNotice, formatLargeLaneSessionNotice } from "../core/mailbox-cold-resume";
@@ -73,18 +73,20 @@ import {
 	postThreadNotices,
 } from "./daemon-context";
 import { createCouncilService } from "./daemon-council";
+import { deliverySources } from "./daemon-delivery-sources";
 import { answerDialogsFor, cwdFor, floorsSurfaceFor, hostToolsFor, peerTouched } from "./daemon-host-tools";
+import { injectPreview, refuseLongAutoFollowup } from "./daemon-inject";
 import { handleIpc } from "./daemon-ipc";
 import { DaemonMediaSweep } from "./daemon-media-sweep";
 import { DaemonMorningBrief } from "./daemon-morning-brief";
-import { type NotifyRequest, recordReportNotice } from "./daemon-notify";
+import { type NotifyRequest, recordReportNotice, sweepFollowups } from "./daemon-notify";
 import { seedEstablishedOnboarding } from "./daemon-onboarding";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
 import { DaemonQuotaGate } from "./daemon-quota";
 import { DaemonSkillReview } from "./daemon-review";
 import { reviewerDeps } from "./daemon-reviewer";
-import { DaemonInbound, deliverySources } from "./daemon-sink";
+import { DaemonInbound } from "./daemon-sink";
 import { DaemonStore, peerCallPolicyOf } from "./daemon-store";
 import { GateSweep, PendingDispatchSweep } from "./daemon-sweeps";
 import { DaemonTaskLanding } from "./daemon-task-land";
@@ -94,6 +96,7 @@ import { createTaskSweep } from "./daemon-task-sweep";
 import type { DaemonOptions, InjectRequest, InjectResult } from "./daemon-types";
 import { sweepDeliveries } from "./delivery-sweep";
 import { discordPolicyOf } from "./discord-policy";
+import { gateSummaryCacheFor } from "./gate-summary-cache";
 import { DEFAULT_SWEEP_MS, EVENT_LOOP_WARN_MS, SweepHeartbeatWriter } from "./heartbeat";
 import { type IpcServer, startIpcServer } from "./ipc";
 import { pidAlive } from "./lock";
@@ -114,7 +117,7 @@ import {
 	takeRestartMarker,
 	writeRestartMarker,
 } from "./restart-notice";
-import { buildStatus, type DrainCounts, frozenField, openGateSummary, type StatusReport } from "./status";
+import { buildStatus, type DrainCounts, frozenField, type StatusReport } from "./status";
 import { renderContextLine, renderStatusText } from "./status-render";
 
 const TASK_SWEEP_AGAIN_MAX = 2; // immediate re-passes of one sweepTasks call, past the first pass
@@ -178,6 +181,8 @@ export class Daemon {
 	readonly #review: DaemonSkillReview;
 	readonly #council: CouncilService;
 	readonly #gates: GateSweep;
+	/** Open gates of the last gate evaluation, reused by `status` (`GateSummaryCache`); the sweep records every judgement. */
+	readonly #gateCache = gateSummaryCacheFor(() => this.#ctx); // field initializers run before the ctor stores #ctx; read lazily
 	readonly #pending: PendingDispatchSweep;
 	readonly #quota: DaemonQuotaGate;
 	readonly #concurrency = new ProviderConcurrencyTracker(() => this.#options.config.providerConcurrency); // A-2 동시 턴 상한 트래커: 모든 mailbox가 공유, reload가 한도를 즉시 반영
@@ -820,6 +825,7 @@ export class Daemon {
 			} catch (error) {
 				this.#log.error("monitor_tick_failed", { ...errorFields(error) });
 			}
+			await run("followup_sweep", () => sweepFollowups(this.#ctx));
 			await run("idle_sweep", () => this.#startIdleSweep());
 			await run("task_sweep", () => this.#maybeSweepTasks());
 			await run("wiki_turns", () => this.#maybeFlushWikiTurns());
@@ -827,9 +833,11 @@ export class Daemon {
 			await run("quota_poll", () => this.#quota.maybePoll());
 			await run("morning_brief_tick", () => this.#morningBrief.maybeTick());
 			await run("picker_prune", () => this.#picker.pruneExpired());
-			await this.#gates
-				.sweep()
-				.catch((error: unknown) => this.#log.error("gate_sweep_failed", { ...errorFields(error) }));
+			const evaluated = await this.#gates.sweep().catch((error: unknown) => {
+				this.#log.error("gate_sweep_failed", { ...errorFields(error) });
+				return undefined;
+			});
+			if (evaluated !== undefined) this.#gateCache.record(evaluated);
 			try {
 				this.#sweepPeerSilence();
 			} catch (error) {
@@ -1132,13 +1140,8 @@ export class Daemon {
 				const state = router?.mailbox(originKey).state;
 				return { ompPid: state?.ompPid ?? null, busy: state?.busy ?? false };
 			},
-			openGateSummary(
-				join(this.#options.config.homeDir, "jabbu.db"),
-				this.#clock.now(),
-				gateOptionsFromConfig(this.#options.config),
-				this.#options.hostLoad,
-				this.#options.statfs,
-			),
+			// The gate sweep's last judgement while it is fresh (`GateSummaryCache`): a status poll must not re-collect.
+			this.#gateCache.open(this.#clock.now()),
 			packageVersion(),
 			this.#loadedHead,
 		);
@@ -1162,25 +1165,16 @@ export class Daemon {
 	async inject(request: InjectRequest): Promise<InjectResult> {
 		if (this.#adapters.size === 0) throw new Error("daemon not started");
 		if (request.asOwner !== true) throw new Error("inject requires --as-owner");
-		// Owner DM (`discord/dm/<id>`) or a channel the bot is in (`discord/ch/<id>`); no thread origins.
 		const ref = parseChatOrigin(request.origin);
 		if (ref === undefined || ref.platform !== "discord" || ref.threadId !== undefined)
 			throw new Error(`inject origin must be discord/dm/<id> or discord/ch/<id>: ${request.origin}`);
 		if (!this.#adapters.has(ref.platform)) throw new Error(`${ref.platform} is not configured`);
 		const channel = ref.conversationId;
-		// A Discord thread is a message id (snowflake).
 		if (request.thread !== undefined && !/^\d{17,20}$/.test(request.thread))
 			throw new Error(`inject thread is not a message id: ${request.thread}`);
+		refuseLongAutoFollowup(this.#ctx, request);
 		const nonce = randomBytes(6).toString("hex");
-		// The marker carries the text's first line, masked before it is cut (a secret cut short no longer matches its pattern).
-		const firstLine = redact(
-			request.text
-				.split("\n")
-				.find((line) => line.trim() !== "")
-				?.replace(/\s+/g, " ")
-				.trim() ?? "",
-		);
-		const preview = firstLine.length > 120 ? `${cutCodePointSafe(firstLine, 120)}…` : firstLine;
+		const preview = injectPreview(request.text);
 		const { outcome, markerTs } = await ingestOwnerText(
 			this.#ctx,
 			{ channel, threadTs: request.thread, kind: ref.kind, injected: true },

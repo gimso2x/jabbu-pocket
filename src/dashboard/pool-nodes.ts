@@ -12,8 +12,8 @@ import {
 import { diskHeadroom } from "../turn/host-resources";
 import { DEFAULT_HOST_SESSION_CEILING } from "../turn/host-sessions";
 import { readMeminfo, round2 } from "./host-metrics";
+import type { Section } from "./section";
 import { sectionCache } from "./section-cache";
-import type { Section } from "./snapshot";
 
 export const POOL_CACHE_TTL_MS = 20_000;
 

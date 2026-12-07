@@ -712,20 +712,20 @@ describe("owner docs survive a daemon restart (another key, same floors)", () =>
 	});
 });
 
-/** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread, so the hashes of the scenarios holding it changed once (and the peer's name in the two peer scenarios was renamed). */
+/** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread (and now arms a follow-up), so the hashes of the scenarios holding it changed three times (last: it names the thread it blocks and the per-step notify). */
 const BOTH_GOLDEN: Record<string, string> = {
 	noOrigin: "07a5b640617784439dcf3490c3795980c6bfaea0d7fcfaa41bc1fd9194db9c60",
-	dmAskable: "d22beb9fad82ec836c6781e4691a8cea0e03370439486394a3f2d2709d05ffc9",
-	dmForbidden: "e942887854575b61dae4214dad792f214ea05b3ee0e1679a07fd4cc160c2b60f",
-	dmNoHostTools: "59a3a94260761cba99e9540ee6521e2b1579b820d3ca2deaf8959dda1c9c73a8",
-	dmNoZone: "672416f7a007c74422caea4d1f45816d065491ac328fe486b2399dfa70fca58e",
-	threadPeerTouched: "1137b8d288c7659d27747f90ef46fd6cc5bf3bfc686a3ee35ad313c9c1537053",
-	threadNoLane: "b9d7f29f26aa01d6b8313b81d9f1b13705c698278e9c74585d03f574ce515d6d",
+	dmAskable: "4eb34b041a130a1f9811cfbd1b010371ec83881218ac2d57e48323ecf0915818",
+	dmForbidden: "97514674cc7e65cf3a1773e71cda1885f2a063cb9bf7e7e10cf862aa3563e7e2",
+	dmNoHostTools: "dee4f2207f8bf955eaa86163cb598d7ce5c8170a4ca360c4778875614ddbef31",
+	dmNoZone: "536bb89f544a766e65886c2187076c21328824527c480fd39fa27530bc9f48b9",
+	threadPeerTouched: "a36cf5c0327471a52cac0eecc9a8d066f71e43d14046b07b31fa77ed86ee0637",
+	threadNoLane: "935d373226a9dd4e967170e7995d608c94e95a68014628e8248157f72a8cc695",
 	lane: "acf5be0614677c0da7f19a3afe0ed87a40aafdd9db4ff3388a3aee92a4abd529",
 	monitor: "8a205dabfc76c0fd9019e8600485be66c7445b816e9a6192f4658a1fc2d2127c",
 	worker: "692d7b20bb37d99a5c31242f730fcfb7359d5254e2ed6dbf2d2984980492d89c",
 	peerNotice: "c24975ed954b24c98003d703a03d1ad8a4260a1681df3a3cedd5d5109d588563",
-	resume: "80bd4913d0e3d1bb342ba2a45f9e5f0cfc40a8f4da52be97a524d4d1a7fb2a2e",
+	resume: "a83de656b4675d4f7c73e503eb82a30db701e7f1469304e7b76cbd32f40c2190",
 };
 
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");

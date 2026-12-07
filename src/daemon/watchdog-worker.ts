@@ -25,6 +25,7 @@ const timer = setInterval(() => {
 	// The record goes through the thread pool: a write that blocks (a FIFO log, a full stderr pipe) must not keep the
 	// kill from happening, so SIGKILL follows when the writes settle or after KILL_GRACE_MS.
 	const kill = () => process.kill(process.pid, "SIGKILL");
+	// wallclock-ok: the ts of the log line is a calendar time; the stall itself is judged on performance.now()
 	const line = `${JSON.stringify({ ts: new Date().toISOString(), level: "error", event: "watchdog_kill", stalled_ms: Math.round(now - movedAt), pid: process.pid, host: sampleHostPressure() })}\n`;
 	setTimeout(kill, KILL_GRACE_MS); // after the host sample: its /proc reads must not eat the writes' grace
 	let pending = logPath === undefined ? 1 : 2;

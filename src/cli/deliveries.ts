@@ -1,10 +1,6 @@
 import { openDeliveriesLedgerFor } from "./deliveries-ledger";
 import { heldLine } from "./deliveries-list";
-
-export const DELIVERIES_USAGE = `  deliveries list                held (ambiguous) deliveries waiting for the owner: id, channel, thread, time, preview
-  deliveries ack <id>            the answer did arrive: close the held row as confirmed
-  deliveries resend <id>         send it again (parts already posted are skipped); the daemon pumps it
-`;
+import { DELIVERIES_USAGE } from "./usage";
 
 const USAGE_LINE = "usage: jabbu-pocket deliveries <list|ack|resend>";
 type Verb = "list" | "ack" | "resend";

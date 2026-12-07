@@ -3,10 +3,6 @@ import { parseArgs } from "node:util";
 import { buildSkillMap, SKILL_MAP_DEFAULT_DAYS, writeSkillMap } from "../ops/skill-map";
 import { hasHomeDatabase } from "./home-config";
 
-export const SKILLMAP_USAGE = `  skillmap [--days 30] [--write]  table of which tier and worker worked for which kind of finished [TASK]/lane work;
-                                 --write also saves workspace/skill-map.md (generated; jabbu_dispatch points to it)
-`;
-
 /** `jabbu-pocket skillmap [--days N] [--write]`: reads the ledger read-only; only `--write` touches the workspace. */
 export function skillmapCommand(args: string[], homeDir: string, now: number = Date.now()): number {
 	const { values } = parseArgs({ args, options: { days: { type: "string" }, write: { type: "boolean" } } });

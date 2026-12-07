@@ -13,7 +13,8 @@ import {
 	TURNS_FAILING_THRESHOLD,
 	TURNS_FAILING_WINDOW_MS,
 } from "../ops/gates";
-import type { JobHealth, JobState, TurnKind, TurnWaitReason } from "./snapshot";
+import type { TurnKind, TurnWaitReason } from "./snapshot";
+import type { JobHealth, JobState } from "./snapshot-jobs";
 
 /** HTML-escapes text for the renderers below. Self-contained (shipped to the page). */
 export function esc(value: unknown): string {
@@ -190,10 +191,9 @@ export function alertText(scope: string): { title: string; todo: string; gate?: 
  */
 export function openTurnsText(thread: { openCount: number; runCount: number; pendingCount: number }): string {
 	const sent = thread.openCount - thread.pendingCount;
-	const parts = [
+	return [
 		...(thread.runCount === 0 ? [] : [`실행 ${thread.runCount}`]),
 		...(sent > thread.runCount ? [`합쳐진 메시지 ${sent}`] : []),
 		...(thread.pendingCount === 0 ? [] : [`대기 ${thread.pendingCount}`]),
-	];
-	return parts.join(" · ");
+	].join(" · ");
 }

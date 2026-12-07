@@ -11,6 +11,8 @@ interface Rule {
 	instead: string;
 	/** 이 규칙을 적용하지 않는 파일. */
 	exempt?: readonly string[];
+	/** 있으면 이 파일에만 적용한다. */
+	only?: readonly string[];
 	/** 코드 줄 배열(주석 제외)에서 위반이 시작하는 줄 번호(0부터) 목록. */
 	find: (text: string, lines: string[]) => number[];
 }
@@ -20,6 +22,19 @@ const EMPTY_CATCH = /\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}/g;
 const DOUBLE_CAST = /\bas unknown as\b/g;
 /** tmp 계열 이름을 rename하는 호출. `tmp`·`temp`·`stag…`가 첫 인자(템플릿 포함)에 들어 있다. */
 const HAND_RENAME = /\brenameSync\(\s*[^,]*(?:tmp|temp|stag)/i;
+const WALLCLOCK = /\bDate\.now\(|\bnew Date\(\)/g;
+const WALLCLOCK_OK = /\/\/\s*wallclock-ok:\s*\S/;
+/** I23: 마감·정지 판정을 단조 시계(`performance.now()`)로 재는 파일. 목록 밖 파일과 감싼 시계(`clock.now()`)는 못 잡는다. */
+const MONOTONIC_FILES = [
+	"src/core/origin.ts",
+	"src/daemon/daemon-sweeps.ts",
+	"src/ops/gates.ts",
+	"src/daemon/ipc-pump.ts",
+	"src/daemon/watchdog-worker.ts",
+	"src/ops/heartbeat-clock.ts",
+	"src/ops/freeze-stamps.ts",
+	"src/monitors/scheduler.ts",
+] as const;
 const isComment = (line: string) => /^\s*(?:\/\/|\*|\/\*)/.test(line);
 
 const lineOf = (text: string, index: number) => text.slice(0, index).split("\n").length - 1;
@@ -53,6 +68,16 @@ export const RULES: readonly Rule[] = [
 				(n) => !/\/\/\s*atomic-ok:\s*\S/.test(lines[n] ?? "") && !/\/\/\s*atomic-ok:\s*\S/.test(lines[n - 1] ?? ""),
 			),
 	},
+	{
+		name: "wallclock-deadline",
+		instead:
+			"마감·정지 판정은 `performance.now()`(단조 시계)로 재세요. 달력·기록용이면 같은 줄이나 바로 앞 줄에 `// wallclock-ok: <이유>` 표지를 붙이세요",
+		only: MONOTONIC_FILES,
+		find: (text, lines) =>
+			matches(text, lines, WALLCLOCK).filter(
+				(n) => !WALLCLOCK_OK.test(lines[n] ?? "") && !WALLCLOCK_OK.test(lines[n - 1] ?? ""),
+			),
+	},
 ];
 
 /** `root` 아래 src 트리 `.ts`의 파일별·규칙별 건수(0건은 뺀다). 이 파일은 패턴을 문자열로 담으니 훑지 않는다. */
@@ -66,7 +91,7 @@ export function scanPatterns(root: string): PatternCounts {
 		const text = readFileSync(join(root, file), "utf8");
 		const lines = text.split("\n");
 		for (const rule of RULES) {
-			if (rule.exempt?.includes(file)) continue;
+			if (rule.exempt?.includes(file) || (rule.only !== undefined && !rule.only.includes(file))) continue;
 			const count = rule.find(text, lines).length;
 			if (count === 0) continue;
 			out[file] = { ...out[file], [rule.name]: count };

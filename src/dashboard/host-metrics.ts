@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { cpus, freemem, loadavg, totalmem } from "node:os";
 import type { ProcessRunner } from "../dispatch/omp";
+import type { Section } from "./section";
 import { sectionCache } from "./section-cache";
-import type { Section } from "./snapshot";
 
 /** Cache lifetime for local host CPU/memory/browser probes. */
 export const HOST_METRICS_TTL_MS = 30_000;
