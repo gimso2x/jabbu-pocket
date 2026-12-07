@@ -117,10 +117,10 @@ describe("gap 2: request_timeout after the child got the prompt", () => {
 	test("not_started (the child never got it) is retried once on a new driver, with the write-ahead written again", async () => {
 		faults = [{ notStartedNext: true }];
 		const marks: string[] = [];
-		const markSending = store.markSending.bind(store);
-		store.markSending = (id, cursor) => {
+		const claimSending = store.claimSending.bind(store);
+		store.claimSending = (id, cursor) => {
 			marks.push(id);
-			return markSending(id, cursor);
+			return claimSending(id, cursor);
 		};
 		const mailbox = makeMailbox();
 		const row = msg("한 번만 실행할 일");

@@ -32,7 +32,8 @@ Kinds == {"owner", "auto", "waiter"}
 \* 1행만 세 종류를 다 고른다. 2행 owner는 1행 뒤의 FIFO 짝·steer 대상, 3행 auto는 동결 보류와 steer 상한 이월을 맡는다.
 KindsOf(r) == CASE r = 1 -> Kinds [] r = 2 -> {"owner"} [] OTHER -> {"auto"}
 \* closed: answered와 failed_notified를 묶은 끝 상태 (규칙 5개는 둘을 구별하지 않는다)
-\* sending: prompt·steer 직전의 write-ahead (mailbox-sending.ts beginSend). drain은 pending 행만 고른다.
+\* sending: prompt·steer 직전의 조건부 쓰기 (mailbox-sending.ts beginSend):
+\* 행이 아직 pending일 때만 sending으로 바뀐다. drain은 pending 행만 고른다.
 RowStates == {"none", "pending", "sending", "dispatched", "closed", "uncertain"}
 \* NoLostRow가 기다리는 끝: pending을 벗어난 상태
 LeftPending == {"dispatched", "closed", "uncertain"}
@@ -122,9 +123,12 @@ Arrive(r) ==
     /\ UNCHANGED <<sends, retried, fifoOut, step, originVars, sysVars, delVars>>
 
 (* #drain: pending 행을 들어온 순서로 보고, 건너뛸 행은 건너뛰고 첫 행을       *)
-(* #dispatch한다. 턴이 돌면 steer, 없으면 새 턴(#startTurn). drain을 부르는 곳 *)
-(* (도착·턴 끝·재시작 resumePending·정체 행 sweep·`/queue retry`)은 "고를 행이 *)
-(* 있으면 언젠가 drain이 돈다"(약한 공정성)로 묶었다.                         *)
+(* #dispatch한다. 행을 다시 읽지 않는다: 보내기 직전의 조건부 쓰기              *)
+(* (sending, mailbox-sending.ts beginSend)와 명령 경로의 조건부 dispatched     *)
+(* 쓰기가 행을 아직 pending일 때만 가져가므로, 목록을 훑은 뒤 다른 작성자가     *)
+(* 가져간 행은 건너뛴다. 턴이 돌면 steer, 없으면 새 턴(#startTurn). drain을    *)
+(* 부르는 곳 (도착·턴 끝·재시작 resumePending·정체 행 sweep·`/queue retry`)은  *)
+(* "고를 행이 있으면 언젠가 drain이 돈다"(약한 공정성)로 묶었다.               *)
 DrainPass(o) ==
     /\ up /\ ~draining
     \* final이 왔는데 #onFinal이 아직이면 첫 일반 행의 #dispatch가 false(break)로 끝난다:
