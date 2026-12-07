@@ -82,6 +82,7 @@ import { DaemonMediaSweep } from "./daemon-media-sweep";
 import { DaemonMorningBrief } from "./daemon-morning-brief";
 import { type NotifyRequest, recordReportNotice, sweepFollowups } from "./daemon-notify";
 import { seedEstablishedOnboarding } from "./daemon-onboarding";
+import { DaemonOrphanSweep } from "./daemon-orphan-sweep";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall } from "./daemon-owner-post";
 import { DaemonCommandPicker } from "./daemon-picker";
 import { DaemonQuotaGate } from "./daemon-quota";
@@ -193,6 +194,7 @@ export class Daemon {
 	readonly #morningBrief: DaemonMorningBrief;
 	readonly #media: DaemonMediaSweep;
 	readonly #experiments: DaemonExperimentsSweep;
+	readonly #orphans: DaemonOrphanSweep;
 	readonly #picker: DaemonCommandPicker;
 
 	constructor(options: DaemonOptions) {
@@ -265,6 +267,7 @@ export class Daemon {
 		this.#morningBrief = new DaemonMorningBrief(this.#ctx);
 		this.#media = new DaemonMediaSweep(this.#ctx);
 		this.#experiments = new DaemonExperimentsSweep(this.#ctx);
+		this.#orphans = new DaemonOrphanSweep(this.#ctx);
 		this.#picker = new DaemonCommandPicker(this.#ctx, this.#quota);
 		this.#options = options;
 		const channels = new ChannelRegistry();
@@ -284,19 +287,15 @@ export class Daemon {
 	peerTouched(originKey: string): boolean {
 		return peerTouched(this.#ctx, originKey);
 	}
-
 	floorsSurfaceFor(originKey: string): FloorsSurface {
 		return floorsSurfaceFor(this.#ctx, originKey);
 	}
-
 	hostToolsFor(originKey: string): HostToolDef[] {
 		return hostToolsFor(this.#ctx, originKey);
 	}
-
 	answerDialogsFor(originKey: string): OmpDialogAnswerer | undefined {
 		return answerDialogsFor(this.#ctx, originKey, () => this.pump());
 	}
-
 	cwdFor(originKey: string): string {
 		return cwdFor(this.#ctx, originKey);
 	}
@@ -432,6 +431,7 @@ export class Daemon {
 		for (const row of store.closeRemovedPlatformDeliveries(REMOVED_PLATFORM_PREFIXES))
 			log.info("delivery_discarded", { reason: "platform_removed", id: row.deliveryId, origin: row.originKey });
 
+		this.#orphans.reapAtBoot();
 		// Rule (2): settle dispatched rows of the dead process before any new child is started.
 		const recovered = await recoverDispatched({
 			store,
@@ -847,6 +847,7 @@ export class Daemon {
 			step = "approval_expire";
 			void this.#broker?.expireStale().catch((e) => this.#log.warn("approval_expire_failed", { error: String(e) }));
 			await run("media_sweep", () => this.#media.maybeSweep());
+			await run("orphan_reap", () => this.#orphans.maybeSweep());
 			await run("experiments_rotate", () => this.#experiments.maybeSweep());
 			await run("review_candidates", () => this.#review.maybeProposeCandidates());
 			await run("beat", () => this.#beat());
@@ -869,7 +870,6 @@ export class Daemon {
 		const lanes = this.#lanes;
 		if (lanes !== undefined) this.#runBgSweep("lane", () => lanes.tick(), "lane_tick_failed");
 	}
-
 	#startIdleSweep(): void {
 		const router = this.#router;
 		if (router !== undefined) this.#runBgSweep("idle", () => router.sweepIdle(), "sweep_idle_failed");

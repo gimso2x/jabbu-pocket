@@ -26,6 +26,7 @@ import { createBotDriverFactory } from "./bot-driver";
 import { reloadGuarded, startConfigWatch } from "./config-watch";
 import { crashHook } from "./crash";
 import { Daemon } from "./daemon";
+import { withHostMark } from "./daemon-orphan-sweep";
 import { refuseMissingWorkspace } from "./doctor-checks";
 import { acquireLock, type Lock, LockHeldError } from "./lock";
 import { createResilientLogSink } from "./log-sink";
@@ -115,8 +116,7 @@ export function fatalHandler(
 	};
 }
 
-/** `jabbu-pocket daemon`: holds the single-instance lock, runs until SIGTERM/SIGINT, then stops gracefully.
- * Resolves with the process exit code. */
+/** `jabbu-pocket daemon`: holds the single-instance lock, runs until SIGTERM/SIGINT, then stops gracefully. Resolves with the process exit code. */
 export async function runDaemon(
 	config: JabbuConfig,
 	env: Record<string, string | undefined> = process.env,
@@ -242,7 +242,7 @@ export async function runDaemon(
 			hostToolsFor: (origin) => daemon.hostToolsFor(origin),
 			answerDialogsFor: (origin) => daemon.answerDialogsFor(origin),
 			rotationContextFor: (origin) => daemon.rotationContextFor(origin),
-			botRpcEnv,
+			botRpcEnv: withHostMark(botRpcEnv, config.homeDir),
 			taskDriver: (origin, sessionDir, rpcEnv) => daemon.taskDriver(origin, sessionDir, rpcEnv),
 		}),
 	};
