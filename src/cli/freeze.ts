@@ -1,0 +1,42 @@
+import { existsSync, statSync } from "node:fs";
+import { parseArgs } from "node:util";
+
+// Lazy `../ops/freeze` imports keep `jabbu-pocket --help` and unrelated commands from loading the freeze module
+// (the CLI loads each command's imports only where its `case` runs — see src/cli/index.ts).
+
+export async function freezeCommand(args: string[], homeDir: string): Promise<number> {
+	const { writeFreeze } = await import("../ops/freeze");
+	const { values } = parseArgs({ args, options: { reason: { type: "string" } } });
+	if (!existsSync(homeDir) || !statSync(homeDir).isDirectory()) {
+		process.stderr.write(`freeze: no home at ${homeDir} (not a directory)\n`);
+		return 1;
+	}
+	const state = writeFreeze(homeDir, {
+		...(values.reason === undefined ? {} : { reason: values.reason }),
+		by: "cli",
+		now: Date.now(),
+	});
+	process.stdout.write(
+		`frozen since=${state.since} by=${state.by}${state.reason === "" ? "" : ` reason=${JSON.stringify(state.reason)}`}\n`,
+	);
+	return 0;
+}
+
+export async function unfreezeCommand(args: string[], homeDir: string): Promise<number> {
+	const { clearFreeze, freezePath, readFreeze } = await import("../ops/freeze");
+	if (parseArgs({ args, options: {}, allowPositionals: true }).positionals.length > 0) {
+		process.stderr.write("usage: jabbu-pocket unfreeze\n");
+		return 2;
+	}
+	const was = readFreeze(homeDir) !== undefined;
+	try {
+		clearFreeze(homeDir);
+	} catch (error) {
+		// Whatever blocks the removal or the unfrozen-at stamp: FROZEN stays, the owner learns the path and errno.
+		const { code, path, dest } = error as NodeJS.ErrnoException & { dest?: string };
+		process.stderr.write(`unfreeze: ${dest ?? path ?? freezePath(homeDir)}: ${code ?? String(error)}\n`);
+		return 1;
+	}
+	process.stdout.write(was ? "unfrozen\n" : "not frozen\n");
+	return 0;
+}

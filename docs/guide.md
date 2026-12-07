@@ -594,6 +594,14 @@ git -C <repo> branch -d task/T-…
 - 리뷰어 격리: 리뷰어는 레인 worktree가 아니라 빈 임시 디렉터리(`reviews/<레인 ID>-<커밋 12자>.cwd/`, 0700)에서 돌고, `--config <overlay>`(`.omp.yml`, 0600: 디스커버리 공급자 전부 끔·프로젝트 MCP 끔·autolearn 끔·memory off)와 `--no-extensions --no-skills --no-rules --no-context-files`를 받습니다. 그래서 worktree의 `.omp/extensions`·`.mcp.json`·`AGENTS.md`·`SYSTEM.md`·`.env`는 리뷰어의 설정·확장·지시·환경이 되지 않고 worktree 파일은 절대경로 read·grep·glob으로만 읽힙니다. overlay와 빈 디렉터리는 리뷰가 어떻게 끝나든 지워집니다.
 - 남는 한계: 목표는 레인 파일이 리뷰어의 설정·확장·지시·환경이 되는 경로를 막는 것입니다. 리뷰어가 `read`로 worktree 밖 시스템 파일(데몬 OS 사용자가 읽을 수 있는 모든 파일)을 조회하는 위험은 OS 수준 샌드박스가 아니므로 완전히 막히지 않습니다. `[check:]`는 원래 레인 코드를 데몬 권한으로 실행합니다.
 
+### PR 자동 인테이크 (`pr-intake`)
+
+`jabbu-pocket pr-intake`는 설치본 저장소의 열린 PR을 리뷰→수정→머지 순으로 한 번 훑는 인테이크 상태머신입니다. draft와 필수 체크가 진행 중인 PR은 대상에서 제외하고(skipped), CI 미통과·머지 충돌·수정 라운드 상한(기본 2회) 초과는 사유와 함께 blocked로 기록합니다. 미해결 리뷰가 있으면 사유를 PR 코멘트로 세탁해 올리고(비신뢰 GitHub 텍스트는 1줄로 평탄해 인용 펜스로 감쌉니다) 수정을 기다립니다. 머지는 autoMerge 정책과 필수 체크 통과, 미해결 리뷰 0건을 모두 채웠을 때만 합니다.
+
+- 기본은 dry-run입니다. 아무것도 호출하지 않고 PR마다 판정 줄(`pr-intake pr=<번호> state=<상태> action=<동작> reason=<사유>`)과 요약(`pr_intake_done …`)만 출력합니다. `--apply`는 상태 파일(`<home>/pr-intake-records.json`)에 전이를 저장하고 리뷰 코멘트·머지 호출을 실제로 합니다.
+- 상태는 PR마다 head SHA·리뷰 커서(마지막 스레드 코멘트 id)를 기억해, 같은 head와 리뷰 커서를 다시 알려 주는 중복 처리를 막습니다.
+- `--repo <owner/name>`(기본은 origin 원격)과 `--limit <n>`(기본 50)을 받습니다. 수정 커밋을 스스로 만들지는 않으므로(`ports` 주입으로 확장), 기본 포트에서 미해결 리뷰가 남은 PR은 사유와 함께 blocked로 정지합니다.
+
 ### 작업 레인
 
 `작업: <제목> @<프로젝트 절대경로>`를 보내거나 채팅 세션이 host tool `jabbu_work_start`를 부르면, 그 경로가 속한 git 저장소에 레인 전용 worktree를 만들어 일하는 레인이 별도 스레드로 열립니다.

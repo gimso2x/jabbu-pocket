@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { ConfigError, defaultHomeDir, loadConfig } from "../config";
@@ -22,43 +22,6 @@ async function hostLoadDeps(env: Record<string, string | undefined>): Promise<Ga
 	const { testHostLoad, testStatfs } = await import("../ops/test-host-hooks");
 	const [hostLoad, statfs] = [testHostLoad(env), testStatfs(env)];
 	return { ...(hostLoad === undefined ? {} : { hostLoad }), ...(statfs === undefined ? {} : { statfs }) };
-}
-
-async function freezeCommand(args: string[], homeDir: string): Promise<number> {
-	const { writeFreeze } = await import("../ops/freeze");
-	const { values } = parseArgs({ args, options: { reason: { type: "string" } } });
-	if (!existsSync(homeDir) || !statSync(homeDir).isDirectory()) {
-		process.stderr.write(`freeze: no home at ${homeDir} (not a directory)\n`);
-		return 1;
-	}
-	const state = writeFreeze(homeDir, {
-		...(values.reason === undefined ? {} : { reason: values.reason }),
-		by: "cli",
-		now: Date.now(),
-	});
-	process.stdout.write(
-		`frozen since=${state.since} by=${state.by}${state.reason === "" ? "" : ` reason=${JSON.stringify(state.reason)}`}\n`,
-	);
-	return 0;
-}
-
-async function unfreezeCommand(args: string[], homeDir: string): Promise<number> {
-	const { clearFreeze, freezePath, readFreeze } = await import("../ops/freeze");
-	if (parseArgs({ args, options: {}, allowPositionals: true }).positionals.length > 0) {
-		process.stderr.write("usage: jabbu-pocket unfreeze\n");
-		return 2;
-	}
-	const was = readFreeze(homeDir) !== undefined;
-	try {
-		clearFreeze(homeDir);
-	} catch (error) {
-		// Whatever blocks the removal or the unfrozen-at stamp: FROZEN stays, the owner learns the path and errno.
-		const { code, path, dest } = error as NodeJS.ErrnoException & { dest?: string };
-		process.stderr.write(`unfreeze: ${dest ?? path ?? freezePath(homeDir)}: ${code ?? String(error)}\n`);
-		return 1;
-	}
-	process.stdout.write(was ? "unfrozen\n" : "not frozen\n");
-	return 0;
 }
 
 /** `jabbu-pocket --version`: the package.json version of this checkout; a damaged file names itself on stderr instead of throwing. */
@@ -119,9 +82,9 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 			case "check-backup-migrates":
 				return (await import("./check-backup-migrates")).checkBackupMigratesCommand(rest);
 			case "freeze":
-				return await freezeCommand(rest, homeDir);
+				return await (await import("./freeze")).freezeCommand(rest, homeDir);
 			case "unfreeze":
-				return await unfreezeCommand(rest, homeDir);
+				return await (await import("./freeze")).unfreezeCommand(rest, homeDir);
 			case "gates":
 				return (await import("./gates")).gatesCommand(rest, homeDir, await hostLoadDeps(env));
 			case "inject":
@@ -142,6 +105,8 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 				return await (await import("./apply")).applyCommand(rest, homeDir, env);
 			case "omp":
 				return await (await import("./omp")).ompCommand(rest, homeDir, env);
+			case "pr-intake":
+				return await (await import("./pr-intake")).prIntakeCommand(rest, homeDir);
 			case "quota":
 				return (await import("./quota")).quotaCommand(rest, homeDir);
 			case "restore":
