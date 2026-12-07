@@ -630,8 +630,7 @@ export class Daemon {
 			// A turn still starting counts as busy: `state.busy` is set only once the prompt resolves.
 			laneBusy: (originKey) => this.#router?.mailbox(originKey).turnPending ?? false,
 			laneModels: () => this.#options.config.lanes?.models,
-			// A configured host reaches the 1단계 remote boundary instead of "unknown host" (live reader, like laneModels).
-			remoteLane: { dispatchHosts: () => this.#options.config.dispatchHosts },
+			remoteLane: { dispatchHosts: () => this.#options.config.dispatchHosts }, // live reader, like laneModels
 			ownerSilenceConfig: () => this.#options.config,
 			// A merged lane's non-blocking leftovers (`leftovers`) go to followups.jsonl; a closing lane's file evidence to lanes/.
 			followupsFile: join(config.homeDir, "followups.jsonl"),
@@ -1226,8 +1225,7 @@ export class Daemon {
 	async #shutdown(): Promise<void> {
 		this.#bootBackupWorker?.terminate(); // a stop requested mid-backup ends the worker, so `start()` resumes
 		clearInterval(this.#timer);
-		// Before any adapter stops: a digest in flight still has a live post route, and the cursor restore on
-		// failure only helps if the process lives to see the next owner message.
+		// Drain in-flight away digest before adapters stop so posting and cursor restore still run.
 		await this.#boundedIdle(this.#inbound.idle(), "stop_away_timeout");
 		await this.#ipc?.stop();
 		this.#lanes?.stop();
