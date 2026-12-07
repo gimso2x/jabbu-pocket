@@ -712,18 +712,18 @@ describe("owner docs survive a daemon restart (another key, same floors)", () =>
 	});
 });
 
-/** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread (and now arms a follow-up), so the hashes of the scenarios holding it changed three times (last: it names the thread it blocks and the per-step notify). */
+/** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread (and now arms a follow-up), so the hashes of the scenarios holding it changed three times (last: it names the thread it blocks and the per-step notify). Floors 6 (attachment scope: don't list past turns or disk files as current attachments) and the tightened floors 7 (UP-02) changed every scenario that renders the hard floors. */
 const BOTH_GOLDEN: Record<string, string> = {
-	noOrigin: "07a5b640617784439dcf3490c3795980c6bfaea0d7fcfaa41bc1fd9194db9c60",
-	dmAskable: "4eb34b041a130a1f9811cfbd1b010371ec83881218ac2d57e48323ecf0915818",
-	dmForbidden: "97514674cc7e65cf3a1773e71cda1885f2a063cb9bf7e7e10cf862aa3563e7e2",
-	dmNoHostTools: "dee4f2207f8bf955eaa86163cb598d7ce5c8170a4ca360c4778875614ddbef31",
-	dmNoZone: "536bb89f544a766e65886c2187076c21328824527c480fd39fa27530bc9f48b9",
-	threadPeerTouched: "a36cf5c0327471a52cac0eecc9a8d066f71e43d14046b07b31fa77ed86ee0637",
-	threadNoLane: "935d373226a9dd4e967170e7995d608c94e95a68014628e8248157f72a8cc695",
-	lane: "acf5be0614677c0da7f19a3afe0ed87a40aafdd9db4ff3388a3aee92a4abd529",
-	monitor: "8a205dabfc76c0fd9019e8600485be66c7445b816e9a6192f4658a1fc2d2127c",
-	worker: "692d7b20bb37d99a5c31242f730fcfb7359d5254e2ed6dbf2d2984980492d89c",
+	noOrigin: "5eaec2d252980b5d7a1d63a3b9cc1ffee50058f45d40823b478a9d9c09a06c35",
+	dmAskable: "26d00ca73816aa1a607cb61a118bc2a23e18eed639b0f4e770feb52fed60efc5",
+	dmForbidden: "d2d3801085642cc274e57a6298f65181e6d481610f871e0c7d3168bd3ae6c7c9",
+	dmNoHostTools: "e1740cac3412cfd786295aee27d06811d4a51d103385c53cf89e82053745e9aa",
+	dmNoZone: "0878e4a12e18601b2854856972e4273db2e1bf0407a153ddd7db18c625aa0eed",
+	threadPeerTouched: "2ea0e06703a062cc43d45a5c59061d6d7854a436d90f56d3f6e909dd0ba43721",
+	threadNoLane: "9bbe16668a6fcdd7005014ef2c0b2fa23f58d6ad4d8deb5621b2721534a20014",
+	lane: "daaf23962831f732702bac87c70debdddadcad450ed1191f12c93ba06bbf5423",
+	monitor: "766fde0d3a34aef8eb35b0451b96c662ff5230d36700450e82fe61c7cc978ac5",
+	worker: "56b3481a8a22143e1faeaafe9bdaf396d98a012519f8c11b0344f08f0f49f069",
 	peerNotice: "c24975ed954b24c98003d703a03d1ad8a4260a1681df3a3cedd5d5109d588563",
 	resume: "a83de656b4675d4f7c73e503eb82a30db701e7f1469304e7b76cbd32f40c2190",
 };
