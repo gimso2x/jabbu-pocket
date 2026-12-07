@@ -55,7 +55,7 @@ import {
 	receiptNowOf,
 	receiptStaleOf,
 } from "./land";
-import { claimInBase, landedOutside } from "./land-outside";
+import { claimInBase, LandProbeCache, landedOutside } from "./land-outside";
 import { closeLaneTreeGone, type LaneTree, laneTreeLeft, leftoverCleanup } from "./lane-tree";
 import { preserveLaneArtifacts } from "./manager-artifacts";
 import {
@@ -206,6 +206,7 @@ export class LaneManager {
 	readonly #settlesInBackground = new Set<Promise<void>>();
 	/** A tick verdict that was deferred judges the same claim (`claimedAt`) again only from `at` (memory only). */
 	readonly #nextSettleAt = new Map<string, { claimedAt: number; at: number }>();
+	readonly #landProbes = new LandProbeCache();
 	/** One `[check: …]` run at a time across all lanes: the tail of the queue for the check slot. */
 	#checkSlotTail: Promise<void> = Promise.resolve();
 	/** The running checks' abort switches (`stop()` pulls them). */
@@ -1537,9 +1538,8 @@ export class LaneManager {
 		if (expected.status === "not-done") {
 			const current = this.#deps.store.getLane(lane.name);
 			if (current?.status !== "not-done") return { text: `닫을 상태가 아닙니다 (${current?.status ?? "레인 없음"}).` };
-			if (current.meta.checks?.head !== sha || failedChecksOf(current).length === 0) {
+			if (current.meta.checks?.head !== sha || failedChecksOf(current).length === 0)
 				return { text: "그사이 검사 상태가 바뀌어 닫지 않았습니다." };
-			}
 			if (this.#deps.laneBusy?.(current.originKey) === true) {
 				return { text: '레인이 아직 작업 중입니다. 끝난 뒤 다시 "닫아"라고 해 주세요.' };
 			}
@@ -3039,7 +3039,7 @@ export class LaneManager {
 				await this.#sync(lane, "tick");
 				await this.#tickLanding(lane);
 				if (!frozen && (lane.status === "not-done" || this.#isUnlanded(lane)))
-					await this.#closeIfLandedOutside(lane.name);
+					await this.#closeIfLandedOutside(lane.name, now);
 				if (lane.meta.land?.state === "merged-not-pushed") await this.#markPushedOutside(lane.name);
 			} catch (error) {
 				this.#deps.log.error("lane_tick_failed", { lane: lane.name, ...errorFields(error) });
@@ -3124,7 +3124,7 @@ export class LaneManager {
 		return lane.status === "closed" && (lane.meta.land?.state === "pending" || lane.meta.land?.state === "blocked");
 	}
 
-	async #closeIfLandedOutside(name: string): Promise<void> {
+	async #closeIfLandedOutside(name: string, now: number): Promise<void> {
 		const { store, log } = this.#deps;
 		const lane = store.getLane(name);
 		const wasClosed = lane?.status === "closed";
@@ -3144,7 +3144,8 @@ export class LaneManager {
 			baseSha === undefined ||
 			this.#settling.has(name) ||
 			this.#landing.has(name) ||
-			this.#deps.laneBusy?.(lane.originKey) === true
+			this.#deps.laneBusy?.(lane.originKey) === true ||
+			!(await this.#landProbes.shouldProbe(defaultGit, name, lane, commit, now))
 		)
 			return;
 		const treeGone = (await laneTreeLeft(defaultGit, { repo, worktree, branch })).length === 0;

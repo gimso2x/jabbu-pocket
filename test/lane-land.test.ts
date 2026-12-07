@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DiscordChannelConfig, JabbuConfig } from "../src/config";
 import { AUTO_FOLLOWUP_MAX_CHARS } from "../src/core/mailbox-types";
@@ -18,6 +18,7 @@ import {
 	REVIEW_BLOCK,
 	REVIEW_MISSING,
 } from "../src/lanes/land";
+import { LAND_PROBE_BACKSTOP_MS } from "../src/lanes/land-outside";
 import { collectLaneDiff } from "../src/lanes/lane-diff";
 import { CLAIM_GRACE_MS } from "../src/lanes/manager-constants";
 import { appendFollowups } from "../src/lanes/scope";
@@ -2836,6 +2837,35 @@ describe("a not-done lane merged into the base branch outside the lane", () => {
 		expect(git(repo, "branch", "--list", lane.meta.branch ?? "")).not.toBe("");
 		expect(headOf(bare, `refs/heads/${base}`)).not.toBe(sha);
 		expect(h.logs.some((line) => line.includes("lane_external_land_deferred"))).toBe(true);
+		h.close();
+	});
+
+	/** Loose objects in the repo: every full external-land probe mints one (`squashedIn`'s probe commit). */
+	function looseObjects(repo: string): number {
+		const objects = join(repo, ".git", "objects");
+		let count = 0;
+		for (const entry of readdirSync(objects, { withFileTypes: true })) {
+			if (!entry.isDirectory() || entry.name === "pack" || entry.name === "info") continue;
+			count += readdirSync(join(objects, entry.name)).length;
+		}
+		return count;
+	}
+
+	test("r55 opt F1: a tick with unchanged tips does not re-probe; the backstop re-probes", async () => {
+		const { repo } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		const { lane } = await notDoneLane(h, repo);
+		const before = looseObjects(repo);
+		await tick(h);
+		const afterFirst = looseObjects(repo);
+		expect(afterFirst).toBeGreaterThan(before);
+		expect(requireLane(h, lane.name).status).toBe("not-done");
+		await tick(h);
+		expect(looseObjects(repo)).toBe(afterFirst);
+		h.advance(LAND_PROBE_BACKSTOP_MS + 1);
+		await tick(h);
+		expect(looseObjects(repo)).toBeGreaterThan(afterFirst);
+		expect(requireLane(h, lane.name).status).toBe("not-done");
 		h.close();
 	});
 
