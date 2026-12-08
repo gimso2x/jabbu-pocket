@@ -166,8 +166,7 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 		cutTurns ??= deps.homeDir === undefined ? new Map() : readRestartCut(deps.homeDir, (deps.now ?? Date.now)(), log);
 		return cutTurns;
 	};
-	const toolFreeClosed = await settleBootToolFreeRows(deps);
-	if (toolFreeClosed > 0) result.toolFreeClosed = toolFreeClosed;
+	result.toolFreeClosed = (await settleBootToolFreeRows(deps)) || undefined;
 	settleDeadProcessRows(store, log, (deps.now ?? Date.now)());
 	sweepOrphanTurnHeads({ store, log });
 	const byOrigin = new Map<string, Map<string, InboundRow[]>>();
@@ -179,6 +178,7 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 	}
 	for (const [originKey, ops] of byOrigin) {
 		const origin = store.getOrigin(originKey);
+		const lane = store.getLaneByOrigin(originKey);
 		let driver: OmpSessionDriver | undefined;
 		let openError: unknown;
 		if (origin) {
@@ -218,18 +218,18 @@ export async function recoverDispatched(deps: RecoveryDeps): Promise<RecoveryRes
 					log.warn("recovery_open_failed", { origin: originKey, error: String(openError) });
 				}
 				// `entriesSince` never ran here — no cursor (a fresh session's first turn has no leaf yet) or a driver
-				// that never opened — so the durable last-answer file is the only place the finished turn's answer can be.
-				if (parts === undefined && !(driver && cursor) && origin !== undefined)
+				// that never opened — the local last-answer file answers it, except on a remote lane (its answer is on the host).
+				if (parts === undefined && !(driver && cursor) && origin !== undefined && lane?.meta.host === undefined)
 					parts = lastAnswerParts(origin.sessionDir, opRef, promptText, monitor);
-				const resumed =
+				const resumable =
 					parts === undefined &&
 					!monitor &&
+					lane?.meta.host === undefined &&
 					!COMMAND_OP_REF.test(opRef) &&
-					(store.getLaneByOrigin(originKey)?.status !== "closed" || isClosedLaneQuestion(lead.textRef)) &&
+					(lane?.status !== "closed" || isClosedLaneQuestion(lead.textRef)) &&
 					!taskClosed(store.tasks, originKey) &&
-					!group.some((row) => row.platformMessageId.startsWith(CONTINUE_ID_PREFIX))
-						? cutTurnsOf().get(opRef)
-						: undefined;
+					!group.some((row) => row.platformMessageId.startsWith(CONTINUE_ID_PREFIX));
+				const resumed = resumable ? cutTurnsOf().get(opRef) : undefined;
 				if (parts === undefined && resumed !== undefined) {
 					const id = `${CONTINUE_ID_PREFIX}${lead.platformMessageId}`;
 					const locks = [...new Set(deps.lockRepos?.(originKey) ?? [])].map(indexLockOf).filter(existsSync);
