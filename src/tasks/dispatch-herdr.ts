@@ -6,7 +6,6 @@ import type { TaskRow } from "./ledger";
 import { notePrompt } from "./prompt-notes";
 import { agyWorkspacesOf } from "./records-docs";
 import type { TaskStartResult } from "./runtime";
-import { withWorkerFloors } from "./ssh-omp-runtime";
 import { agyModelOf, agySecretsDirs, agyWorkerArgs, withWorkerModel } from "./worker-tier";
 
 type HostEntry = DispatchHostConfig;
@@ -29,18 +28,16 @@ export async function startHerdrAgent(
 	closeOnPromptFailure: boolean,
 	entry: HostEntry | undefined,
 ): Promise<TaskStartResult> {
-	// An agy worker is local only (the trial's bound, `resolveAgyWorker`). agy takes no system prompt flag: its floors go
-	// ahead of the first prompt of every start, a new one and a restart by resume alike.
+	// The floors go ahead of the first prompt of every start, a new one and a restart by resume alike, for agy and omp:
+	// agy takes no system prompt flag, and herdr refuses a multi-line agent argument (`invalid_agent_argument`: it
+	// types the agent command into the pane's shell), so the floors cannot ride omp's `--append-system-prompt`.
+	// An agy worker is local only (the trial's bound, `resolveAgyWorker`).
 	const agy = agyModelOf(row.workerModel);
-	const task =
-		agy === undefined ? prompt : `${buildWorkerFloorsPrompt(deps.secretsDir, row, deps.promptLanguage)}\n\n${prompt}`;
-	// The model fixed at registration, on a start and on every restart by resume alike; an omp worker's floors ride
-	// `--append-system-prompt` (an owner-configured one in `workerOmpArgs` wins — see `withWorkerFloors`).
+	const task = `${buildWorkerFloorsPrompt(deps.secretsDir, row, deps.promptLanguage)}\n\n${prompt}`;
+	// The model fixed at registration, on a start and on every restart by resume alike.
 	const ompArgs = withWorkerModel(entry === undefined ? deps.workerOmpArgs : entry.ompArgs, row.workerModel);
 	const agentArgs =
-		agy === undefined
-			? withWorkerFloors(ompArgs, buildWorkerFloorsPrompt(deps.secretsDir, row, deps.promptLanguage))
-			: agyWorkerArgs(agy, agyWorkspacesOf(row), agySecretsDirs(deps.secretsDir));
+		agy === undefined ? ompArgs : agyWorkerArgs(agy, agyWorkspacesOf(row), agySecretsDirs(deps.secretsDir));
 	const base = {
 		name: row.agent,
 		task,

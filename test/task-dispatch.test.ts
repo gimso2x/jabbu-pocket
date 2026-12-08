@@ -34,6 +34,13 @@ import { ROOMY_STATFS } from "./helpers/disk";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { fakeMailbox } from "./helpers/local-task";
 
+/** The [TASK] prompt after the worker floors that lead every herdr start's first prompt (`startHerdrAgent`). */
+const afterFloors = (prompt: string): string => {
+	const bounds = prompt.indexOf("## 워커 범위");
+	const at = bounds === -1 ? -1 : prompt.indexOf("\n\n", bounds);
+	return at === -1 ? prompt : prompt.slice(at + 2);
+};
+
 const NOW = Date.parse("2026-10-26T06:00:00Z");
 /** The worktree's HEAD right after creation: what a start stores as the row's `baseSha`. */
 const BASE_SHA = "e".repeat(40);
@@ -828,7 +835,7 @@ describe("jabbu_dispatch taskSpec: resume and read", () => {
 		ok: true,
 		value: { progressCommit: "abc1234", codeCommitsSince: 0, progressDirty: false, otherDirty: 0, ...over },
 	});
-	const resumePrompt = (h: Harness): string => h.herdr.find((cmd) => cmd[2] === "prompt")?.[4] ?? "";
+	const resumePrompt = (h: Harness): string => afterFloors(h.herdr.find((cmd) => cmd[2] === "prompt")?.[4] ?? "");
 
 	test("code commits past PROGRESS's last commit: the prompt and the result say so and tell the agent to fix it first", async () => {
 		const h = await started();
@@ -1085,24 +1092,27 @@ describe("worker omp arguments (workerOmpArgs, dispatchHosts.<h>.ompArgs)", () =
 		"60000",
 	];
 	const PREWALK = ["--prewalk"];
-	/** A [TASK] agent start now also carries the worker floors after `--` (r51 P-F1); a plain dispatch does not. */
-	const TASK_START = [...BASE_START, "--", "--append-system-prompt", expect.stringContaining("# jabbu 워커 안내")];
+	/** herdr refuses a multi-line agent argument, so a [TASK] start carries no floors flag: they lead the first prompt. */
+	const TASK_START = BASE_START;
 
-	test("no keys: a [TASK] start carries only the floors after `--`; a plain dispatch stays bare", async () => {
+	test("no keys: a [TASK] start and a plain dispatch both stay bare, with no multi-line argument", async () => {
 		const h = harness();
 		await call(h, { taskSpec: GOOD_SPEC, task: "go" });
 		h.agents.clear();
 		await call(h, { taskSpec: { id: "T-20261026-01" } });
 		await call(h, { host: "wsl", name: "remote1", task: "원격 일" });
 		expect(starts(h)).toEqual([TASK_START, TASK_START, [...BASE_START.slice(0, 3), "remote1", ...BASE_START.slice(4)]]);
+		expect(
+			starts(h)
+				.flat()
+				.some((arg) => arg.includes("\n")),
+		).toBe(false);
 	});
 
 	test("[TASK] local start: workerOmpArgs go after `--` at the end of agent start", async () => {
 		const h = harness({ workerOmpArgs: PREWALK });
 		await call(h, { taskSpec: GOOD_SPEC, task: "go" });
-		expect(starts(h)).toEqual([
-			[...BASE_START, "--", "--prewalk", "--append-system-prompt", expect.stringContaining("# jabbu 워커 안내")],
-		]);
+		expect(starts(h)).toEqual([[...BASE_START, "--", "--prewalk"]]);
 	});
 
 	test("[TASK] resume of a dead local agent restarts it with workerOmpArgs", async () => {
@@ -1113,9 +1123,7 @@ describe("worker omp arguments (workerOmpArgs, dispatchHosts.<h>.ompArgs)", () =
 		expect(await call(h, { taskSpec: { id: "T-20261026-01" } })).toContain(
 			"같은 워크트리에서 새 에이전트를 시작했습니다",
 		);
-		expect(starts(h)).toEqual([
-			[...BASE_START, "--", "--prewalk", "--append-system-prompt", expect.stringContaining("# jabbu 워커 안내")],
-		]);
+		expect(starts(h)).toEqual([[...BASE_START, "--", "--prewalk"]]);
 	});
 
 	test("remote starts never inherit workerOmpArgs (TASK start, TASK resume, jabbu_dispatch host)", async () => {
@@ -1126,13 +1134,8 @@ describe("worker omp arguments (workerOmpArgs, dispatchHosts.<h>.ompArgs)", () =
 		await call(h, { host: "wsl", name: "remote1", task: "원격 일" });
 		const remote = h.herdr.filter((cmd) => cmd[0] === "ssh").map(words);
 		expect(starts(h)).toHaveLength(3);
-		// The two [TASK] starts end with the floors flag; the plain dispatch keeps the plain start.
-		expect(
-			starts(h)
-				.slice(0, 2)
-				.every((args) => args.includes("--append-system-prompt")),
-		).toBe(true);
-		expect(starts(h)[2]?.at(-1)).toBe("60000");
+		// No remote start carries the floors flag or any argument after `--`.
+		expect(starts(h).every((args) => args.at(-1) === "60000")).toBe(true);
 		expect(remote.some((args) => args.includes("--prewalk"))).toBe(false);
 	});
 
@@ -1142,13 +1145,7 @@ describe("worker omp arguments (workerOmpArgs, dispatchHosts.<h>.ompArgs)", () =
 		h.agents.clear();
 		await call(h, { taskSpec: { id: "T-20261026-01" } });
 		await call(h, { host: "wsl", name: "remote1", task: "원격 일" });
-		const remote = [
-			...BASE_START,
-			"--",
-			"--prewalk",
-			"--append-system-prompt",
-			expect.stringContaining("# jabbu 워커 안내"),
-		];
+		const remote = [...BASE_START, "--", "--prewalk"];
 		expect(starts(h)).toEqual([
 			remote,
 			remote,
@@ -1525,37 +1522,34 @@ describe("agy worker trial (taskSpec worker: agy, config workerAgy)", () => {
 			"60000",
 			"--",
 			"--prewalk",
-			"--append-system-prompt",
-			expect.stringContaining("# jabbu 워커 안내"),
 		]);
 	});
 
-	test("an omp TASK's start and resume restart pass the worker floors via --append-system-prompt", async () => {
+	test("an omp TASK's start and resume restart open the first prompt with the worker floors", async () => {
 		const h = harness({ workerOmpArgs: ["--prewalk"] });
 		await call(h, { taskSpec: GOOD_SPEC, task: "go" });
 		const row = h.ledger.require("T-20261026-01");
-		const floorsOf = (args: string[]): string => {
-			const at = args.indexOf("--append-system-prompt");
-			expect(at).toBeGreaterThan(0);
-			return args[at + 1] ?? "";
-		};
-		const floors = floorsOf(starts(h)[0] ?? []);
-		expect(floors.startsWith("# jabbu 워커 안내")).toBe(true);
-		expect(floors).toContain("/home/secrets");
-		expect(floors).toContain("`task/T-20261026-01` 브랜치에만");
+		const [first] = firstPrompts(h);
+		expect(first?.startsWith("# jabbu 워커 안내")).toBe(true);
+		expect(first).toContain("/home/secrets");
+		expect(first).toContain("`task/T-20261026-01` 브랜치에만");
+		expect(starts(h)[0]).not.toContain("--append-system-prompt");
 		h.agents.clear();
 		await call(h, { taskSpec: { id: row.taskId } });
 		expect(starts(h)).toHaveLength(2);
-		expect(floorsOf(starts(h)[1] ?? [])).toBe(floors);
+		const resumed = firstPrompts(h)[1];
+		expect(resumed?.startsWith("# jabbu 워커 안내")).toBe(true);
+		expect(resumed).toContain("`task/T-20261026-01` 브랜치에만");
 	});
 
-	test("an owner-configured --append-system-prompt is not doubled with the worker floors", async () => {
+	test("an owner-configured --append-system-prompt passes through; the floors still lead the first prompt", async () => {
 		const h = harness({ workerOmpArgs: ["--append-system-prompt", "OWNER RULES"] });
 		await call(h, { taskSpec: GOOD_SPEC, task: "go" });
 		const args = starts(h)[0] ?? [];
 		expect(args.filter((arg) => arg === "--append-system-prompt")).toHaveLength(1);
 		expect(args).toContain("OWNER RULES");
 		expect(args.join("\n")).not.toContain("# jabbu 워커 안내");
+		expect(firstPrompts(h)[0]?.startsWith("# jabbu 워커 안내")).toBe(true);
 	});
 
 	test("AC-4: the agy first prompt opens with the worker floors and has no conversation-only line", async () => {
@@ -1629,7 +1623,7 @@ describe("[TASK] 프롬프트: 비기록 모드와 기록 모드(recordsRepo)", 
 	const WORKTREE = "/r/repo-t-20261026-01";
 	const firstPrompt = (h: Harness): string => {
 		const startAt = h.herdr.findIndex((cmd) => cmd[1] === "agent" && cmd[2] === "start");
-		return h.herdr.slice(startAt + 1).find((cmd) => cmd[1] === "agent" && cmd[2] === "prompt")?.[4] ?? "";
+		return afterFloors(h.herdr.slice(startAt + 1).find((cmd) => cmd[1] === "agent" && cmd[2] === "prompt")?.[4] ?? "");
 	};
 	const withPlan = { ...GOOD_SPEC, goal: "doc/plans/x.md 를 따라 로그 회전을 넣는다" };
 

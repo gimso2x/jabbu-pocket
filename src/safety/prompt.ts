@@ -127,10 +127,10 @@ export interface FloorsSurface {
 }
 
 /**
- * The floors of a [TASK] worker that has no system-prompt flag (the agy worker): put ahead of its first prompt. It
- * keeps the hard floors and drops what only a conversation session has (the workspace cwd, `jabbu-pocket apply`, answer
- * format, host tools); in their place the worker's own bounds. agy has no session file herdr can name, so a question
- * in prose would reach nobody: it goes to PROGRESS.md as a block instead.
+ * The floors of a herdr [TASK] worker (agy has no system-prompt flag; herdr refuses omp's multi-line one): put ahead
+ * of its first prompt. It keeps the hard floors and drops what only a conversation session has (the workspace cwd,
+ * `jabbu-pocket apply`, answer format, host tools); in their place the worker's own bounds. agy has no session file
+ * herdr can name, so a question in prose would reach nobody: it goes to PROGRESS.md as a block instead.
  */
 export function buildWorkerFloorsPrompt(
 	secretsDir: string,
