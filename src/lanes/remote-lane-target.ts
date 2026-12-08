@@ -2,6 +2,7 @@
 // 엮는다. bot-driver의 `remoteLaneTargetFor` seam과 run.ts의 배선이 쓴다(1단계 시작 거부 경계는 그대로 둔다).
 import { basename, dirname, join } from "node:path";
 import type { DispatchHostConfig } from "../config-dispatch-hosts";
+import { describeSessionHead, type SavedSession } from "../core/sessions";
 import type { ProcessRunner } from "../dispatch/omp";
 import {
 	type RemoteSessionTarget,
@@ -186,6 +187,43 @@ export function remoteLaneSessionSizeOf(
 			const stats = await getLanes()?.hostOpsFor(lane.meta.host).statFiles?.([file]);
 			const size = stats?.ok === true ? stats.value?.[0]?.size : undefined;
 			return size === undefined ? undefined : { file, bytes: size };
+		} catch {
+			return undefined;
+		}
+	};
+}
+
+/**
+ * `/resume-jabbu`'s remote listing for one origin: the lane's remote session files (the origin dir, so it covers
+ * both the pre-#1509 `e1` layout and one dir per epoch), described from the heads the list program carries.
+ * The store is passed directly (it is stable across reloads); the hosts and lanes stay getters so a reload that
+ * replaces the config, or a lanes manager built after the router, is followed. `undefined` is the local listing's
+ * turn: a local lane, an unconfigured host, no list op, or any failure — never a throw, so an unreachable host
+ * cannot turn the listing into a failed turn.
+ */
+export function remoteSavedSessionsOf(
+	store: { getLaneByOrigin(origin: string): LaneRow | undefined },
+	getHosts: () => Record<string, DispatchHostConfig> | undefined,
+	getLanes: () => { hostOpsFor(host: string): TaskHostOps | undefined } | undefined,
+): (origin: string) => Promise<SavedSession[] | undefined> {
+	return async (origin) => {
+		try {
+			const lane = store.getLaneByOrigin(origin);
+			const target = laneRemoteTargetOf(lane, getHosts());
+			const host = lane?.meta.host;
+			if (target === undefined || host === undefined) return undefined;
+			const listed = await getLanes()?.hostOpsFor(host)?.listSessionFiles?.(dirname(target.remoteSessionDir));
+			if (listed === undefined || !listed.ok) return undefined;
+			return listed.value.map((entry) => {
+				const { id, preview } = describeSessionHead(entry.head);
+				return {
+					file: entry.path,
+					id: id ?? basename(entry.path, ".jsonl"),
+					epochDir: entry.epochDir,
+					modifiedAt: entry.mtimeMs,
+					preview,
+				};
+			});
 		} catch {
 			return undefined;
 		}

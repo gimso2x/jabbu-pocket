@@ -205,6 +205,8 @@ export interface MailboxDeps {
 	remoteSessionTarget?: (originKey: string) => RemoteSessionTarget | undefined;
 	/** Session directory for an origin epoch; epoch 1 is used when the origin is first created. */
 	sessionDirFor: (originKey: string, epoch: number) => string;
+	/** Saved sessions of a remote lane's origin dir, newest first (`undefined` = list locally instead). */
+	remoteSavedSessions?: (originKey: string) => Promise<import("./sessions").SavedSession[] | undefined>;
 	/** Config default model (`provider/id`); fallback when a restored session's model no longer exists. */
 	defaultModel?: string;
 	/** Config default thinking level; restored after a refusal fallback when the origin sets none. */

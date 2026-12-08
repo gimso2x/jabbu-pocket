@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
+import { listSavedSessions, readSessionHead } from "../core/sessions";
 import { dispatchEnv, isSshErrorText, type ProcessRunner, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
 import { redactThenClip } from "../redact";
 import { createBasedWorktree } from "./base-ref";
@@ -10,8 +11,17 @@ import { TASK_PATH_PATTERN, taskDocsCommitTitle } from "./docs";
 import { isFullTestArgv } from "./full-test";
 import { hashFileOf } from "./host-hash";
 import { hiddenOnHost } from "./host-hidden";
+import { progressLagOf } from "./host-progress-lag";
 import { readRegularFile } from "./read-regular-file";
-import { parseRemoteRead, remoteReadArgv, remoteWriteArgv, remoteWriteError, statRemote } from "./remote-file-io";
+import {
+	type ListedSessionFile,
+	listRemoteSessionFiles,
+	parseRemoteRead,
+	remoteReadArgv,
+	remoteWriteArgv,
+	remoteWriteError,
+	statRemote,
+} from "./remote-file-io";
 
 export type HostResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -45,6 +55,12 @@ export interface TaskHostOps {
 	readFile(path: string): Promise<HostResult<string | undefined>>;
 	/** `(size, mtimeMs)` of each path in one host round-trip (`undefined` = absent); a host failure is `ok: false`. Absent on readers that cannot stat — their callers read instead. */
 	statFiles?(paths: readonly string[]): Promise<HostResult<readonly ({ size: number; mtimeMs: number } | undefined)[]>>;
+	/**
+	 * Session files under `<originDir>/e<N>/`, newest first, with the first 64 KiB of the newest ten (older entries
+	 * carry an empty head); an absent origin dir is `[]`, a host failure is `ok: false` (the caller falls back to the
+	 * local listing). Absent on readers that cannot list — their callers list locally instead.
+	 */
+	listSessionFiles?(originDir: string): Promise<HostResult<readonly ListedSessionFile[]>>;
 	/**
 	 * `readFile` as the file's bytes (a `sha256` file check hashes them); over ssh they travel as base64. On the local host only
 	 * a regular file is read (a symlink, FIFO or device is a failure, never a wait) and `within` keeps the read inside
@@ -243,6 +259,23 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 			return statRemote(run, (remote) => sshCommand(sshTarget, remote), paths, IO_TIMEOUT_MS);
 		},
 
+		async listSessionFiles(originDir) {
+			assertPath(originDir);
+			if (sshTarget === undefined)
+				// The local listing already walks the epoch dirs with the same guards; the head is re-read for the
+				// newest ten so the caller can describe the session without a second round-trip.
+				return {
+					ok: true,
+					value: listSavedSessions(originDir).map((session, i) => ({
+						epochDir: session.epochDir,
+						path: session.file,
+						mtimeMs: session.modifiedAt,
+						head: i < 10 ? readSessionHead(session.file) : "",
+					})),
+				};
+			return listRemoteSessionFiles(run, (remote) => sshCommand(sshTarget, remote), originDir, IO_TIMEOUT_MS);
+		},
+
 		async readBytes(path, within) {
 			assertPath(path);
 			if (sshTarget === undefined)
@@ -439,57 +472,16 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 			return { sha, clean: status === "" && !(await hiddenOnHost(exec, worktree, GIT_TIMEOUT_MS)) };
 		},
 
-		async progressLag({ worktree, taskId, progressFile }) {
-			assertPath(worktree);
-			assertPath(progressFile);
-			if (!TASK_ID.test(taskId)) throw new Error(`unsafe task id: ${taskId}`);
-			const progressPath = `docs/tasks/${taskId}/PROGRESS.md`;
-			const inside = progressFile === `${worktree}/${progressPath}`;
-			const git = async (...args: string[]): Promise<HostResult<string>> => {
-				const result = await exec(["git", "-C", worktree, ...args], GIT_TIMEOUT_MS);
-				if (unreachable(result)) return { ok: false, error: `host unreachable: ${unreachableReason(result)}` };
-				if (result.code !== 0)
-					return { ok: false, error: `git ${args[0]} failed: ${redactThenClip(result.stdout.trim(), 160)}` };
-				return { ok: true, value: result.stdout };
-			};
-			const log = inside ? await git("log", "-1", "--format=%h", "--", progressPath) : { ok: true as const, value: "" };
-			if (!log.ok) return log;
-			const progressCommit = log.value.trim();
-			if (progressCommit !== "" && !HEX_HASH.test(progressCommit))
-				return { ok: false, error: `git log: ${redactThenClip(progressCommit, 80)}` };
-			let codeCommitsSince = 0;
-			if (!inside) {
-				// Records mode: PROGRESS.md lives outside the repository, so "since its last commit" is "since its mtime".
-				const stat = await exec(["stat", "-c", "%Y", progressFile], IO_TIMEOUT_MS);
-				if (unreachable(stat)) return { ok: false, error: `host unreachable: ${unreachableReason(stat)}` };
-				const mtime = stat.stdout.trim();
-				if (stat.code !== 0 || !/^\d+$/.test(mtime)) return { ok: false, error: `stat ${progressFile} failed` };
-				const count = await git("rev-list", "--count", `--since=@${mtime}`, "HEAD");
-				if (!count.ok) return count;
-				codeCommitsSince = Number.parseInt(count.value.trim(), 10);
-			} else if (progressCommit !== "") {
-				// Every task's documents are left out, not only this one's: a docs-only commit is never a code commit.
-				// `:!` rather than `:(exclude)`: no magic-pathspec parentheses for a remote shell to see.
-				const count = await git("rev-list", "--count", `${progressCommit}..HEAD`, "--", ".", ":!docs/tasks");
-				if (!count.ok) return count;
-				codeCommitsSince = Number.parseInt(count.value.trim(), 10);
-				if (!Number.isInteger(codeCommitsSince))
-					return { ok: false, error: `git rev-list: ${redactThenClip(count.value.trim(), 80)}` };
-			}
-			const status = await git("status", "--porcelain", "--untracked-files=all");
-			if (!status.ok) return status;
-			const entries = status.value.split("\n").filter((line) => line.trim() !== "");
-			const progressDirty = inside && entries.some((line) => line.slice(3) === progressPath);
-			return {
-				ok: true,
-				value: {
-					progressCommit,
-					codeCommitsSince,
-					progressDirty,
-					otherDirty: entries.length - (progressDirty ? 1 : 0),
-				},
-			};
-		},
+		progressLag: progressLagOf({
+			exec,
+			unreachable,
+			unreachableReason,
+			assertPath,
+			gitTimeoutMs: GIT_TIMEOUT_MS,
+			ioTimeoutMs: IO_TIMEOUT_MS,
+			taskIdPattern: TASK_ID,
+			hexHashPattern: HEX_HASH,
+		}),
 	};
 }
 

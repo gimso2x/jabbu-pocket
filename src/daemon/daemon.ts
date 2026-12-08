@@ -22,7 +22,11 @@ import { createLaneLander, type LandLane } from "../lanes/land";
 import { LaneManager } from "../lanes/manager";
 import { landModeOf, remoteLaneSeams } from "../lanes/manager-pr-land";
 import { createGateSlot } from "../lanes/qa";
-import { makeRemoteSessionTargetFor, remoteLaneSessionSizeOf } from "../lanes/remote-lane-target";
+import {
+	makeRemoteSessionTargetFor,
+	remoteLaneSessionSizeOf,
+	remoteSavedSessionsOf,
+} from "../lanes/remote-lane-target";
 import { isLaneOrigin } from "../lanes/status";
 import type { Logger } from "../log";
 import { watchDepsOf } from "../monitors/fs-watch";
@@ -542,6 +546,7 @@ export class Daemon {
 				() => this.#router,
 				() => this.#lanes,
 			),
+			remoteSavedSessions: remoteSavedSessionsOf(store, hosts, () => this.#lanes),
 			onSessionMismatch: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatSessionMismatchNotice(info)),
 			// A monitor's turn has no thread to warn: the log line is its record.
 			onTurnWarning: (info) => {
@@ -562,10 +567,7 @@ export class Daemon {
 			launchRefusal: (originKey, driver) =>
 				isLaneOrigin(originKey) ? this.#lanes?.launchRefusal(originKey, driver) : undefined,
 			onLaunchRefused: (originKey, reason) => this.#lanes?.failLaunch(originKey, reason) ?? Promise.resolve(),
-			onTurnSettled: (info) => {
-				this.#approval.dropInput(info.originKey, "turn_ended");
-				handleTurnSettled(this.#ctx, info);
-			},
+			onTurnSettled: (info) => handleTurnSettled(this.#ctx, info),
 			onStallEscalate: (info) => notifyStall(this.#ctx, info),
 			dialogs: {
 				open: (originKey) => this.#approval.openDialogs(originKey),

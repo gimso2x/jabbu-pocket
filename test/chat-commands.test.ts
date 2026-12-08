@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { normalizePeerInbound } from "../src/core/normalize";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
-import { listSavedSessions, pickSession } from "../src/core/sessions";
+import { listSavedSessions, pickSession, type SavedSession } from "../src/core/sessions";
 import { type InboundRecord, parseCommand, promptTextOf } from "../src/core/types";
 import { createLogger } from "../src/log";
 import { OmpDriverError } from "../src/omp/driver";
@@ -27,6 +27,7 @@ let sessionStore: FakeSessionStore;
 let idleStopMs: number | undefined;
 let usageProvider: ((originKey: string) => Promise<string>) | undefined;
 let distillProvider: ((originKey: string) => Promise<string>) | undefined;
+let remoteSavedSessions: ((originKey: string) => Promise<SavedSession[] | undefined>) | undefined;
 let router: OriginRouter;
 
 const clock = { now: () => now };
@@ -42,6 +43,7 @@ function makeRouter(): OriginRouter {
 		...(idleStopMs === undefined ? {} : { idleStopMs }),
 		...(usageProvider === undefined ? {} : { usageProvider }),
 		...(distillProvider === undefined ? {} : { distillProvider }),
+		...(remoteSavedSessions === undefined ? {} : { remoteSavedSessions }),
 		driverFactory: (_origin, sessionDir) => {
 			const driver = new FakeOmpDriver({ ...driverOptions, sessionDir, store: sessionStore });
 			drivers.push(driver);
@@ -61,6 +63,7 @@ beforeEach(() => {
 	idleStopMs = undefined;
 	usageProvider = undefined;
 	distillProvider = undefined;
+	remoteSavedSessions = undefined;
 	router = makeRouter();
 });
 
@@ -318,6 +321,48 @@ describe("② compact and resume", () => {
 		writeSession("e1", "11111111-aaaa", "옛날 작업", 1_700_000_000);
 		expect(await send("/resume-jabbu 9")).toContain("찾지 못했습니다");
 		expect(store.getOrigin(ORIGIN)?.sessionFile).toBeNull();
+	});
+
+	test("a remote lane lists its host's sessions; picking one pins the remote file (r67 F3)", async () => {
+		const remoteDir = "/remote/node2/home/u/.jabbu/sessions/lane-1";
+		remoteSavedSessions = async () => [
+			{
+				file: `${remoteDir}/e2/2026_22222222-bbbb.jsonl`,
+				id: "22222222-bbbb",
+				epochDir: "e2",
+				modifiedAt: 1_800_000_000_000,
+				preview: "최근 작업",
+			},
+			{
+				file: `${remoteDir}/e1/2026_11111111-aaaa.jsonl`,
+				id: "11111111-aaaa",
+				epochDir: "e1",
+				modifiedAt: 1_700_000_000_000,
+				preview: "옛날 작업",
+			},
+		];
+		router = makeRouter();
+		const listed = await send("/resume-jabbu");
+		expect(listed.split("\n").slice(0, 2)).toEqual([
+			expect.stringContaining("1. 22222222"),
+			expect.stringContaining("2. 11111111"),
+		]);
+		expect(listed).toContain("최근 작업");
+		const epochBefore = store.getOrigin(ORIGIN)?.epoch ?? 0;
+		expect(await send("/resume-jabbu 1")).toContain("이어갑니다");
+		const origin = store.getOrigin(ORIGIN);
+		expect(origin?.sessionFile).toBe(`${remoteDir}/e2/2026_22222222-bbbb.jsonl`);
+		expect(origin?.epoch).toBe(epochBefore + 1);
+		expect(lastDriver().calls).toContain(`switchSession:${remoteDir}/e2/2026_22222222-bbbb.jsonl`);
+	});
+
+	test("a remote listing that returns undefined falls back to the local dir (r67 F3)", async () => {
+		writeSession("e1", "11111111-aaaa", "옛날 작업", 1_700_000_000);
+		remoteSavedSessions = async () => undefined;
+		router = makeRouter();
+		const listed = await send("/resume-jabbu");
+		expect(listed.split("\n").slice(0, 1)).toEqual([expect.stringContaining("1. 11111111")]);
+		expect(listed).toContain("옛날 작업");
 	});
 
 	test("a resume omp refuses fails the command but leaves no pin, and the next turn works", async () => {
