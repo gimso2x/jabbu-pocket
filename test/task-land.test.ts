@@ -499,7 +499,7 @@ describe("landTask deps (real git)", () => {
 		expect(daemon.store.tasks.require(row.taskId).status).toBe("review");
 	});
 
-	test("r42 F1: 머지 중 hold 발생: blocked, afterDone 미호출, main 그대로", async () => {
+	test("r57 F2: 머지 뒤 hold 발생: done 진행, hold는 notes로 남기고 afterDone 호출", async () => {
 		const { row } = seed();
 		const main = git(repo, "rev-parse", "main");
 		const tip = tipOf(row);
@@ -519,15 +519,17 @@ describe("landTask deps (real git)", () => {
 				},
 			}),
 		);
-		expect(result.state).toBe("blocked");
-		if (result.state !== "blocked") return;
-		expect(result.reason).toContain("머지는 됐지만 착지 보류");
+		// The merge already happened (the stub lander stands in for it): a hold now is a note, not a stranding —
+		// the done transition and afterDone still run. (Supersedes the r42 pin of `blocked` + no `afterDone`.)
+		expect(result.state).toBe("landed");
+		if (result.state !== "landed") return;
+		expect(result.notes).toEqual(["머지 중 착지 보류 발생: TASK 상태가 working로 바뀜"]);
 		expect(holdCalls).toBe(2);
-		expect(afterDoneCalls).toBe(0);
+		expect(afterDoneCalls).toBe(1);
 		expect(git(repo, "rev-parse", "main")).toBe(main);
 		expect(tipOf(row)).toBe(tip);
 		expect(existsSync(row.worktree)).toBe(true);
-		expect(daemon.store.tasks.require(row.taskId).status).toBe("review");
+		expect(daemon.store.tasks.require(row.taskId).status).toBe("done");
 	});
 });
 

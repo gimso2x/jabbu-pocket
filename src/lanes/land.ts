@@ -165,6 +165,24 @@ export async function checkoutOf(git: GitRunner, repo: string, baseBranch: strin
 }
 
 /**
+ * Whether `sha` is an ancestor of `remoteSha`: a 128 from `merge-base` means an object is missing locally (the remote
+ * moved since the last fetch), so the base ref is fetched once and the check is asked again. 128 is "unknown", never
+ * "not an ancestor"; a fetch that fails leaves it unknown (`false` — the caller falls back to its push attempt).
+ */
+export async function ancestorOf(
+	git: GitRunner,
+	repo: string,
+	baseBranch: string,
+	sha: string,
+	remoteSha: string,
+): Promise<boolean> {
+	const first = await git(["-C", repo, "merge-base", "--is-ancestor", sha, remoteSha]);
+	if (first.code === 0) return true;
+	if (first.code !== 128 || (await git(["-C", repo, "fetch", "origin", baseBranch])).code !== 0) return false;
+	return (await git(["-C", repo, "merge-base", "--is-ancestor", sha, `refs/remotes/origin/${baseBranch}`])).code === 0;
+}
+
+/**
  * One push of the claim to `origin/<baseBranch>`, skipped when `origin` already has it. `undefined` = the repository
  * has no `origin` (nothing to push to); `{ refused }` = `origin` could not be read or refused the push.
  */
@@ -181,8 +199,7 @@ async function pushOnce(
 	const remoteSha = listed.stdout.trim().split(/\s+/)[0] ?? "";
 	if (remoteSha === sha) return { pushed };
 	// `origin` already past the claim (a landing that pushed and was cut off, then more work landed): nothing to push.
-	if (remoteSha !== "" && (await git(["-C", repo, "merge-base", "--is-ancestor", sha, remoteSha])).code === 0)
-		return { pushed };
+	if (remoteSha !== "" && (await ancestorOf(pushGit, repo, baseBranch, sha, remoteSha))) return { pushed };
 	const result = await pushGit(["-C", repo, "push", "origin", `${sha}:refs/heads/${baseBranch}`]);
 	return result.code === 0 ? { pushed } : { refused: failureLine(result) };
 }
@@ -451,26 +468,39 @@ export async function externallyLanded(
 
 /**
  * Whether the work of a `merged-not-pushed` lane reached `origin/<baseBranch>` later (pushed by hand, or after a
- * rebase onto a base branch someone else pushed): `sha` is in the local tracking ref as it is or by an equal patch.
- * Only the tracking ref is read — nothing is fetched. Throws when git fails.
+ * rebase onto a base branch someone else pushed): `sha` is in the live remote tip as it is or by an equal patch.
+ * The live tip is read with `ls-remote`, not the tracking ref: no tick fetches this repository, so the tracking ref
+ * can lag a hand push forever. Only `merged-not-pushed` lanes are checked, so the network cost stays on those lanes.
+ * A tip that cannot be read (no `origin`, the remote unreachable) is "not seen pushed", not an error — the old
+ * tracking-ref read answered the same way when the ref was absent. Other git failures throw.
  */
 export async function pushedOutside(
 	git: GitRunner,
 	input: { repo: string; baseBranch: string; sha: string },
 ): Promise<boolean> {
-	const origin = `refs/remotes/origin/${input.baseBranch}`;
 	const run = async (args: string[], ok: readonly number[] = [0]): Promise<GitResult> => {
 		const result = await git(["-C", input.repo, ...args]);
 		if (!ok.includes(result.code)) throw new Error(`git ${args.join(" ")}: ${failureLine(result)}`);
 		return result;
 	};
-	if ((await run(["rev-parse", "--verify", "-q", `${origin}^{commit}`], [0, 1])).code !== 0) return false;
 	if ((await run(["cat-file", "-e", `${input.sha}^{commit}`], [0, 1, 128])).code !== 0) return false;
-	if ((await run(["merge-base", "--is-ancestor", input.sha, origin], [0, 1])).code === 0) return true;
+	const listed = await git(["-C", input.repo, "ls-remote", "origin", `refs/heads/${input.baseBranch}`]);
+	if (listed.code !== 0) return false;
+	let tip = listed.stdout.trim().split(/\s+/)[0] ?? "";
+	if (tip === "") return false;
+	if (tip === input.sha) return true;
+	// The tip's objects are not held locally when nothing fetched since it moved: the base is fetched once, and the
+	// tracking ref stands in for the tip. A failed fetch leaves the tip as it is (the reads below answer "no").
+	if ((await run(["cat-file", "-e", `${tip}^{commit}`], [0, 1, 128])).code !== 0) {
+		await git(["-C", input.repo, "fetch", "-q", "origin", input.baseBranch]);
+		tip = `refs/remotes/origin/${input.baseBranch}`;
+		if ((await run(["rev-parse", "--verify", "-q", `${tip}^{commit}`], [0, 1])).code !== 0) return false;
+	}
+	if ((await run(["merge-base", "--is-ancestor", input.sha, tip], [0, 1])).code === 0) return true;
 	// Only the claim's own line counts (a merge claim has no cherry line): a merge claim counts by its own equal patch instead.
-	const cherry = (await run(["cherry", origin, input.sha])).stdout.split("\n");
+	const cherry = (await run(["cherry", tip, input.sha])).stdout.split("\n");
 	if (cherry.some((line) => line.slice(2) === input.sha && line.startsWith("-"))) return true;
-	return mergeClaimPatched(git, input.repo, origin, input.sha);
+	return mergeClaimPatched(git, input.repo, tip, input.sha);
 }
 
 /**

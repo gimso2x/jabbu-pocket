@@ -552,6 +552,98 @@ describe("AC-7·AC-10·AC-12 착지 전체", () => {
 	});
 });
 
+describe("r57 F1 손으로 닫은 PR", () => {
+	test("닫힌 PR은 held 뒤 번호·URL·step을 잊고, 재개가 새 PR을 만든다", async () => {
+		const fx = fixture();
+		const h = prHarness(fx);
+		const lane = await openLane(fx, h);
+		const first = landOf(h, lane.name)?.prLand;
+		expect(first?.number).toBeDefined();
+		expect(first?.step).toBe("pr-created");
+		// The owner closes the PR by hand on GitHub, without a merge.
+		const pr = fx.fake.prs[0];
+		if (pr !== undefined) pr.state = "CLOSED";
+		await poll(h);
+		expect(landOf(h, lane.name)?.state).toBe("blocked");
+		expect(reasonOf(h, lane.name)).toMatch(/^보류: PR이 머지 없이 닫혔습니다/);
+		const forgotten = landOf(h, lane.name)?.prLand;
+		expect(forgotten?.number).toBeUndefined();
+		expect(forgotten?.url).toBeUndefined();
+		expect(forgotten?.step).toBeUndefined();
+		// The resume opens a new PR instead of polling the closed one.
+		await land(h, lane.name);
+		expect(landOf(h, lane.name)?.state).toBe("pr-open");
+		const again = landOf(h, lane.name)?.prLand;
+		expect(again?.step).toBe("pr-created");
+		expect(again?.number).toBeDefined();
+		expect(again?.number).not.toBe(first?.number);
+		expect(fx.fake.callsOf("gh", "pr", "create")).toHaveLength(2);
+		h.close();
+	});
+
+	test("watchCi: a closed PR holds and forgets its number, URL and step; the resume opens a new PR (stubbed deps)", async () => {
+		const dir = tempDir("jabbu-pr-land-r57f1-watch-");
+		const sha = "a".repeat(40);
+		const input = stubInput(dir);
+		let saved = savedPrLand({ step: "pr-created" });
+		let creates = 0;
+		const deps = openStubDeps(
+			sha,
+			async (argv) => {
+				if (argv[0] === "pr" && argv[1] === "view") return { code: 0, stdout: openPrView(sha, "CLOSED"), stderr: "" };
+				if (argv[0] === "pr" && argv[1] === "list") return { code: 0, stdout: "[]", stderr: "" };
+				if (argv[0] === "pr" && argv[1] === "create") {
+					creates += 1;
+					return { code: 0, stdout: `https://github.com/${SLUG}/pull/7\n`, stderr: "" };
+				}
+				return { code: 1, stdout: "", stderr: `unexpected gh ${argv.join(" ")}` };
+			},
+			(state) => {
+				saved = state;
+			},
+		);
+		const heldOutcome = await pollPrLanding({ ...input, prLand: saved }, deps);
+		expect(heldOutcome).toMatchObject({ kind: "held" });
+		expect(saved.number).toBeUndefined();
+		expect(saved.url).toBeUndefined();
+		expect(saved.step).toBeUndefined();
+		// The resume starts at the gate again (no step) and creates a new PR instead of polling the closed one.
+		const reopened = await openPrLanding({ ...input, prLand: saved }, deps);
+		expect(reopened).toMatchObject({ kind: "pr-open", prLand: { step: "pr-created", number: 7 } });
+		expect(creates).toBe(1);
+	});
+
+	test("mergePr: a PR closed by hand holds and forgets its number, URL and step, without merging (stubbed deps)", async () => {
+		const dir = tempDir("jabbu-pr-land-r57f1-");
+		const sha = "a".repeat(40);
+		const input = stubInput(dir);
+		let saved = savedPrLand({ step: "ci-green" });
+		let merges = 0;
+		const deps = stubDeps({
+			gh: async (argv) => {
+				if (argv[0] === "pr" && argv[1] === "view") return { code: 0, stdout: openPrView(sha, "CLOSED"), stderr: "" };
+				if (argv[0] === "pr" && argv[1] === "merge") {
+					merges += 1;
+					return { code: 0, stdout: "", stderr: "" };
+				}
+				return { code: 1, stdout: "", stderr: `unexpected gh ${argv.join(" ")}` };
+			},
+			save: (state) => {
+				saved = state;
+			},
+		});
+		const outcome = await pollPrLanding({ ...input, prLand: saved }, deps);
+		expect(outcome).toMatchObject({ kind: "held" });
+		expect((outcome as { reason: string }).reason).toContain("머지 없이 닫혔습니다");
+		expect(merges).toBe(0);
+		expect(saved.number).toBeUndefined();
+		expect(saved.url).toBeUndefined();
+		expect(saved.step).toBeUndefined();
+		expect(saved.slug).toBe(SLUG);
+		expect(saved.pushedSha).toBe(sha);
+	});
+});
+
 describe("AC-8 CI 판정표(호출자 쪽)", () => {
 	test("AC-8 check-run이 하나도 없으면 ciGraceMs 안에서만 pending이고, 넘으면 held", async () => {
 		const fx = fixture({ ciGraceMs: 10 * 60_000 });

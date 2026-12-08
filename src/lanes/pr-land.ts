@@ -235,6 +235,13 @@ function judgeCi(run: PrRun, ci: CiRead): PrLandOutcome | Promise<PrLandOutcome>
 const isRateLimit = (error: unknown): boolean =>
 	/rate limit|abuse detection|HTTP 429/i.test(error instanceof Error ? error.message : String(error));
 
+/** A PR closed by hand without a merge: forget its number, URL and step together, so the next resume opens a new PR
+ * instead of polling the dead one (clearing only the number strands it in `pollPrLanding`'s entry guard). */
+function closedPr(run: PrRun): PrLandOutcome {
+	advance(run, { number: undefined, url: undefined, step: undefined });
+	return held("PR이 머지 없이 닫혔습니다. 다음 재개 때 새 PR을 만듭니다.");
+}
+
 /** `pr-created`: the PR's state and head, then the CI of the pushed commit. */
 async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
 	const { state, deps, input } = run;
@@ -242,7 +249,7 @@ async function watchCi(run: PrRun): Promise<PrLandOutcome | undefined> {
 	try {
 		const view = await viewPr(run);
 		if (view.state === "MERGED") return mergedStep(run, view);
-		if (view.state === "CLOSED") return held("PR이 머지 없이 닫혔습니다.");
+		if (view.state === "CLOSED") return closedPr(run);
 		if (view.headRefOid !== state.pushedSha)
 			return held(`PR head가 바뀜(${shortSha(view.headRefOid)}) — 검사한 커밋이 아닙니다.`);
 		const api = ghApiOf(deps.tools, { cwd: input.repo, signal: deps.signal });
@@ -304,7 +311,7 @@ async function mergePr(run: PrRun): Promise<PrLandOutcome | undefined> {
 	if (!first.ok) return mergeReadFailed(run, first.warn);
 	const { view } = first;
 	if (view.state === "MERGED") return mergedStep(run, view);
-	if (view.state === "CLOSED") return held("PR이 머지 없이 닫혔습니다.");
+	if (view.state === "CLOSED") return closedPr(run);
 	if (run.state.step === "ci-green" || run.state.step === "merging") {
 		const stop = await checkBeforeMerge(run, view, pinned);
 		if (stop !== undefined) return stop;

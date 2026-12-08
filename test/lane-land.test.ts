@@ -1004,6 +1004,60 @@ describe("landLane: push policy, refusal, serial landings, resume (AC-4)", () =>
 		h.close();
 	});
 
+	test("r57 F3: 원격이 이미 클레임보다 앞섰는데 그 tip 오브젝트가 로컬에 없어도, fetch 뒤 push 없이 landed", async () => {
+		const { repo, bare, base } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		const { lane, sha } = await closeLane(h, repo);
+		// Somebody else merges the claim to origin and lands one more commit on top; this repository never
+		// fetches, so the remote tip's objects are not held locally (`merge-base` would exit 128 on them).
+		const other = tempDir("jabbu-lane-land-other-");
+		git(other, "clone", "-q", bare, ".");
+		git(other, "fetch", "-q", repo, `refs/heads/${lane.meta.branch ?? ""}:refs/remotes/lane-branch`);
+		git(other, "merge", "-q", "--ff-only", "lane-branch");
+		commitIn(other, "ahead.txt");
+		git(other, "push", "-q", "origin", `HEAD:refs/heads/${base}`);
+		const ahead = headOf(bare, `refs/heads/${base}`);
+		expect(ahead).not.toBe(sha);
+		// The remote tip's objects are not held locally: `cat-file -e` fails on them.
+		expect(() => git(repo, "cat-file", "-e", `${ahead}^{commit}`)).toThrow();
+
+		await h.manager.requestLand(lane.name, "owner");
+		await h.settle();
+		const after = requireLane(h, lane.name);
+		expect(after.meta.land).toMatchObject({ state: "landed", pushed: `origin/${base}` });
+		expect(headOf(repo)).toBe(sha);
+		expect(headOf(bare, `refs/heads/${base}`)).toBe(ahead);
+		h.close();
+	});
+
+	test("r57 F5: 손 push 뒤 fetch 없이도 다음 틱이 merged-not-pushed를 landed로 바꾼다", async () => {
+		const { repo, bare, base } = repoWithOrigin();
+		const h = laneHarness(home.dir);
+		const { lane, sha } = await closeLane(h, repo);
+		// The push is refused: origin moved first.
+		const other = tempDir("jabbu-lane-land-clone-");
+		git(other, "clone", "-q", bare, ".");
+		commitIn(other, "theirs.txt");
+		git(other, "push", "-q", "origin", `HEAD:refs/heads/${base}`);
+		await h.manager.requestLand(lane.name, "owner");
+		await h.settle();
+		expect(requireLane(h, lane.name).meta.land?.state).toBe("merged-not-pushed");
+
+		// The claim's patch reaches origin by cherry-pick from another clone; this repository never fetches,
+		// so its tracking ref still points at the old origin tip. (The lane branch is gone — `cleanUp` removed
+		// it after the merge — so the claim is fetched through the local main, which the merge moved to it.)
+		git(other, "fetch", "-q", repo, "main");
+		git(other, "cherry-pick", sha);
+		git(other, "push", "-q", "origin", `HEAD:refs/heads/${base}`);
+		expect(headOf(repo, `refs/remotes/origin/${base}`)).not.toBe(headOf(bare, `refs/heads/${base}`));
+		await h.manager.tick();
+		await h.settle();
+		const after = requireLane(h, lane.name);
+		expect(after.meta.land).toMatchObject({ state: "landed", pushed: `origin/${base}` });
+		expect(after.history.at(-1)).toMatchObject({ event: "landed", sha });
+		h.close();
+	});
+
 	test("commits made on the lane branch after the claim: nothing is merged or removed, state blocked", async () => {
 		const { repo, bare, base } = repoWithOrigin();
 		const before = headOf(repo);
