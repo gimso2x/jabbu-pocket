@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- 업데이트: `jabbu-pocket update`(짧은 이름 `jb update`)가 최신 안정 릴리즈 태그로 로컬 main을 올리고 의존성을 설치한 뒤 새 코드의 `apply`로 반영합니다(`--tag`·`--no-restart`·`--json`). README·사용 설명서의 설치·업데이트 안내를 릴리즈 기준으로 고쳤습니다.
+
 ## 0.2.2 — 2026-12-08
 
 > ⚠️ DB 스키마 15 → 17. 이 버전으로 올린 뒤 0.2.1로 되돌리려면 이 버전이 만든 백업으로 `jabbu-pocket restore`가 필요합니다.

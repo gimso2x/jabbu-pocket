@@ -130,7 +130,7 @@ umask 077; cat > ~/.jabbu/secrets/discord-bot-token   # 2절의 봇 토큰 붙�
 반영과 확인:
 
 ```sh
-cd ~/work/jabbu
+cd ~/opt/jabbu
 bun src/main.ts doctor          # ok discord … 줄이 나와야 함
 bun src/main.ts apply --detach  # 재시작
 ```
