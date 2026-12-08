@@ -136,6 +136,29 @@ test("overlay sync names the remote copy by sha256, verifies it, and skips the w
 	expect(defaultScript).toContain(`if [ ! -s "$HOME"/'.jabbu-remote-lanes/overlays/${sha}.yml' ]`);
 });
 
+test("--config=<path> translates like the separate form, as one word (r68 F8)", () => {
+	const dir = tempDir("jabbu-ssh-config-eq-");
+	const local = join(dir, "overlay.yml");
+	writeFileSync(local, "model: m1\n");
+	const sha = overlaySha256(local);
+	const input: SshRpcSpawnInput = { ...BASE_INPUT, overlayDir: "/srv/jabbu/lanes/overlays" };
+	const script = buildRemoteScript(input, ["/usr/local/bin/omp", `--config=${local}`]);
+	expect(script).toContain(`'--config=/srv/jabbu/lanes/overlays/${sha}.yml'`);
+	expect(script).toContain(`if [ ! -s '/srv/jabbu/lanes/overlays/${sha}.yml' ]`);
+	expect(script).not.toContain(local);
+});
+
+test("--config=<path> with an unreadable file keeps the local path, like the separate form (r68 F8)", () => {
+	const missing = "/tmp/jabbu-no-such-overlay.yml";
+	const script = buildRemoteScript(BASE_INPUT, ["/usr/local/bin/omp", `--config=${missing}`]);
+	expect(script).toContain(`'--config=${missing}'`);
+});
+
+test("--config= with an empty value passes through untouched (r68 F8)", () => {
+	const script = buildRemoteScript(BASE_INPUT, ["/usr/local/bin/omp", "--config="]);
+	expect(script).toContain("'--config='");
+});
+
 test("overlayUpload seam decides the substitution; without it the local path stays", () => {
 	const dir = tempDir("jabbu-ssh-overlay-seam-");
 	const local = join(dir, "overlay.yml");

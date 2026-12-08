@@ -147,6 +147,12 @@ export function buildRemoteScript(input: SshRpcSpawnInput, argv: readonly string
 			i += 1;
 			continue;
 		}
+		if (arg.startsWith(`${CONFIG_FLAG}=`) && arg.length > CONFIG_FLAG.length + 1) {
+			words.push(
+				remoteShellQuote(`${CONFIG_FLAG}=${configTargetPath(input, arg.slice(CONFIG_FLAG.length + 1), uploads)}`),
+			);
+			continue;
+		}
 		words.push(remoteShellQuote(arg));
 	}
 	const ompBin = remoteShellQuote(input.ompBin ?? "omp");
