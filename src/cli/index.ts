@@ -76,7 +76,7 @@ export async function runCli(argv: string[], env: Record<string, string | undefi
 			case "doctor":
 				return await doctorCommand(homeDir, (line) => process.stdout.write(`${line}\n`));
 			case "gc":
-				return (await import("./gc")).gcCommand(rest, homeDir);
+				return await (await import("./gc")).gcCommand(rest, homeDir);
 			case "backup":
 				return await (await import("./backup")).backupCommand(rest, homeDir);
 			case "check-backup-migrates":
