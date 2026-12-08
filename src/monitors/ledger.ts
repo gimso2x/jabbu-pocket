@@ -646,9 +646,12 @@ export class MonitorLedger {
 				payload: input.payload,
 				...(suppressReason === undefined ? {} : { forceSkipReason: suppressReason }),
 			});
-			// An overlap skip never reached the agent: its output is not "seen" (else the next identical one is `no_change`).
+			// An overlap skip never reached the agent: its output is not "seen" (else the next identical one is `no_change`),
+			// and its edge stays armed (else the condition's fire is lost until it flips unmet and back).
 			if (claim.status === "skipped_overlap" && !suppressReason && input.outcome === "met")
-				this.#db.query("UPDATE monitors SET last_output_hash = ? WHERE id = ?").run(monitor.lastOutputHash, monitor.id);
+				this.#db
+					.query("UPDATE monitors SET last_output_hash = ?, last_script_state = ? WHERE id = ?")
+					.run(monitor.lastOutputHash, monitor.lastScriptState, monitor.id);
 			if (once && (claim.status === "admitted" || (claim.status === "skipped_overlap" && suppressReason !== undefined)))
 				this.setEnabled(monitor.id, false);
 			return claim;

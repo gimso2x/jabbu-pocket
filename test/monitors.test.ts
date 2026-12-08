@@ -2498,6 +2498,24 @@ describe("monitors: script edge triggering", () => {
 		expect(store.monitors.getMonitor(monitor.id)?.enabled).toBe(false);
 	});
 
+	test("edge stays armed when its first met check is skipped by overlap; it fires once the head settles", async () => {
+		const monitor = addWatch({ overlap: "skip" });
+		// A manual fire still owing: the next met check claims skipped_overlap, not admitted.
+		const manual = store.monitors.admitManual(monitor.id);
+		expect(manual.stage).toBe("admitted");
+		setFlag(true);
+		await interval();
+		expect(events()).toBe(2);
+		expect(store.monitors.listEvents().map((event) => event.stage)).toEqual(["dispatched", "skipped"]);
+		// The skipped check must not consume the edge: the state is restored to its pre-check value, not met.
+		expect(store.monitors.getMonitor(monitor.id)?.lastScriptState).toBeNull();
+		// Settle the manual turn; the next met check fires without an intervening unmet.
+		drivers[0]?.release();
+		await until(() => store.monitors.listEvents().every((event) => answered(event) || event.stage === "skipped"));
+		await interval();
+		expect(events()).toBe(3);
+	});
+
 	test("once with every also stops after the first fire; re-enabling re-arms", async () => {
 		const monitor = addWatch({ fire: "every", once: true });
 		setFlag(true);
