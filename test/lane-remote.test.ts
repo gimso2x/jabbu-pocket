@@ -93,8 +93,25 @@ function remoteSeams(repo: string): Remote {
 		if (argv.join(" ").includes("refs/heads/lane/")) return { code: gone.value ? 1 : 0, stdout: "", stderr: "" };
 		return claimVerifyAnswer(argv, head);
 	};
+	/** The ssh runner the lane cleanup removes over (`removeRemoteWorktree`): the ignored listing is empty, the
+	 * worktree removal marks the worktree gone, and the branch deletion records the removed triple. */
+	let pendingWorktree: { repo: string; worktree: string } | undefined;
+	const run: ProcessRunner = async (argv) => {
+		const words = argv.map((word) => word.replace(/^'|'$/g, ""));
+		if (words.includes("ls-files")) return { code: 0, stdout: "", timedOut: false };
+		if (words.includes("worktree")) {
+			pendingWorktree = { repo: words[words.indexOf("-C") + 1] ?? "", worktree: words.at(-2) ?? "" };
+			gone.value = true;
+			return { code: 0, stdout: "", timedOut: false };
+		}
+		if (words.includes("branch") && pendingWorktree !== undefined) {
+			removed.push({ ...pendingWorktree, branch: words.at(-2) ?? "" });
+			pendingWorktree = undefined;
+		}
+		return { code: 0, stdout: "", timedOut: false };
+	};
 	return {
-		seams: { dispatchHosts: () => hostsOf(repo), ops: () => ops, git: () => git },
+		seams: { dispatchHosts: () => hostsOf(repo), ops: () => ops, git: () => git, run },
 		created,
 		removed,
 		gitArgv,
