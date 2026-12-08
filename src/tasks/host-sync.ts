@@ -22,7 +22,7 @@ const ALREADY_GONE = /is not a working tree|not found|No such file or directory|
 /** A shell that could not even start git (`git: command not found`, exit 127) says nothing about the worktree or branch. */
 const GIT_MISSING = /command not found|not recognized as an internal or external command/i;
 /** `ls-files` on a worktree directory that is gone: only git's `cannot change to` means that, not any "No such file". */
-const WORKTREE_DIR_GONE = /cannot change to .*No such file or directory|is not a working tree/i;
+export const WORKTREE_DIR_GONE = /cannot change to .*No such file or directory|is not a working tree/i;
 const alreadyGone = (lines: string[], gone: RegExp = ALREADY_GONE): boolean =>
 	!lines.some((line) => GIT_MISSING.test(line)) && lines.some((line) => gone.test(line));
 

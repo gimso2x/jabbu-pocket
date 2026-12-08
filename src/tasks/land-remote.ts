@@ -9,7 +9,7 @@ import type { GitRunner } from "../lanes/verify";
 import { redactThenClip } from "../redact";
 import { branchProblem } from "./branch";
 import { resolveTaskHost, type TaskHostOps } from "./host";
-import { removeRemoteWorktree, syncRemoteBase } from "./host-sync";
+import { removeRemoteWorktree, syncRemoteBase, WORKTREE_DIR_GONE } from "./host-sync";
 import { baseBranchOf, isAncestor, rejudge, type TaskLandDeps } from "./land";
 import type { TaskRow } from "./ledger";
 import { taskHostOf } from "./records";
@@ -162,9 +162,12 @@ export async function prepareRemote(
  * `PrLandDeps.worktree` of a task on a host: `drift` reads the host worktree's HEAD again, `cleanUp` is 6.4 in its
  * order — the temporary ref, the host's worktree and branch, the host's base branch — and returns what was not done.
  * `cleanUp` re-checks the host HEAD first, like the local twin in `lanes/land.ts`: a worktree that can be read and
- * drifted is left for the owner instead of being wiped with `--force`; one that cannot be read is left too — an
- * unreadable HEAD proves nothing about the merged sha or the tree's cleanliness. A refused cleanup still settles
- * the landing as `landed` (the note is the record), like the lane fix in `pr-land-remote.ts`.
+ * drifted is left for the owner instead of being wiped with `--force`; one whose HEAD cannot be read is left too,
+ * unless the host is down or the worktree is already gone — the removal below already handles both (it reports an
+ * unreachable host in its own note, and tolerates a gone worktree so branch -D and the base sync still run, which a
+ * crash-recovery tick relies on to finish). An unreadable HEAD proves nothing about the merged sha or the tree's
+ * cleanliness, so removing it unverified could delete unlanded work. A refused cleanup still settles the landing as
+ * `landed` (the note is the record), like the lane fix in `pr-land-remote.ts`.
  */
 export function remoteWorktree(
 	env: RemoteLandEnv,
@@ -189,16 +192,18 @@ export function remoteWorktree(
 		drift,
 		async cleanUp() {
 			// A worktree that can be read and drifted is left for the owner, like the local twin in `lanes/land.ts`.
-			// A worktree that cannot be read is left too: an unreadable HEAD proves nothing about the merged sha
-			// or the tree's cleanliness, so removing it unverified could delete unlanded work. The temporary ref
-			// is the bot's own clone, not host state: dropping it best-effort keeps it from pinning the fetched
-			// objects even though the host worktree is left alone.
+			// A worktree whose HEAD cannot be read is left too — unless the host is down or the worktree is
+			// already gone, which the removal below already handles (it reports the unreachable host, and tolerates
+			// a gone worktree so branch -D and the base sync still run). An unreadable HEAD proves nothing about
+			// the merged sha or the tree's cleanliness, so removing it unverified could delete unlanded work. The
+			// temporary ref is the bot's own clone, not host state: dropping it best-effort keeps it from pinning
+			// the fetched objects even though the host worktree is left alone.
 			const head = await readHead();
 			if ("failed" in head) {
 				await env.git(["-C", mode.localRepo, "update-ref", "-d", tempRefOf(row.taskId)]).catch(() => undefined);
-				return `원격 worktree HEAD를 읽지 못했습니다: ${head.failed} — 원격 worktree를 지우지 않았습니다: ${row.worktree}. 확인 뒤 손으로 지우세요`;
-			}
-			if (!head.clean || head.sha !== at.sha) {
+				if (!/host unreachable/.test(head.failed) && !WORKTREE_DIR_GONE.test(head.failed))
+					return `원격 worktree HEAD를 읽지 못했습니다: ${head.failed} — 원격 worktree를 지우지 않았습니다: ${row.worktree}. 확인 뒤 손으로 지우세요`;
+			} else if (!head.clean || head.sha !== at.sha) {
 				// The temporary ref is the bot's own clone, not host state: dropping it best-effort keeps it from
 				// pinning the fetched objects even though the host worktree is left alone.
 				await env.git(["-C", mode.localRepo, "update-ref", "-d", tempRefOf(row.taskId)]).catch(() => undefined);
