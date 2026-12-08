@@ -93,19 +93,34 @@ export function parseToolCallOutput(stdout: string): ToolCallResult | undefined 
 /**
  * The newest session jsonl of a remote session dir, run as `python3 -` with this program on stdin (the `{"dir"}`
  * argument is base64 JSON inside it, never an argv word). Prints `{"path": "<newest .jsonl>"}` — `{"path": null}`
- * when the dir holds none, or is missing (a lane that never started a session) — or `{"error": "..."}`.
+ * when the dir holds none, or is missing (a lane that never started a session) — or `{"error": "..."}`. It mirrors
+ * the local twin's guards (`newestSessionFile` in `session-heal.ts`): empty files, non-regular files, hard links,
+ * and links out of the dir are skipped, so the remote twin selects the same file the local twin would.
  */
 export const NEWEST_SESSION_PY = `
-import base64, json, os, sys
+import base64, json, os, stat, sys
 def main():
     args = json.loads(base64.b64decode(ARGS).decode("utf-8"))
     try:
-        entries = [entry for entry in os.scandir(args["dir"]) if entry.is_file() and entry.name.endswith(".jsonl")]
-        if not entries:
-            out = {"path": None}
-        else:
-            newest = max(entries, key=lambda entry: (entry.stat().st_mtime_ns, entry.name))
-            out = {"path": newest.path}
+        root = os.path.realpath(args["dir"])
+        best = None
+        best_key = None
+        for entry in os.scandir(args["dir"]):
+            if not entry.name.endswith(".jsonl"):
+                continue
+            try:
+                st = entry.stat()
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode) or st.st_size == 0 or st.st_nlink > 1:
+                continue
+            if not os.path.realpath(entry.path).startswith(root + os.sep):
+                continue
+            key = (st.st_mtime_ns, entry.name)
+            if best_key is None or key > best_key:
+                best = entry.path
+                best_key = key
+        out = {"path": best}
     except FileNotFoundError:
         out = {"path": None}
     except Exception as error:

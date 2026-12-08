@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -308,6 +308,45 @@ describe("AC-4: the newest remote session file (r63 remote-primitives F1)", () =
 		const now = new Date();
 		utimesSync(oldPath, now, new Date(now.getTime() - 60_000));
 		expect(await viaNewest(sessions)).toBe(newPath);
+	});
+
+	test("an empty newest .jsonl is skipped for the older non-empty one (r69 F1)", async () => {
+		const sessions = join(dir, "sessions-empty-newest");
+		mkdirSync(sessions, { recursive: true });
+		const oldPath = join(sessions, "a.jsonl");
+		const emptyPath = join(sessions, "b.jsonl");
+		writeFileSync(oldPath, "{}\n");
+		writeFileSync(emptyPath, "");
+		const now = new Date();
+		utimesSync(oldPath, now, new Date(now.getTime() - 60_000));
+		expect(await viaNewest(sessions)).toBe(oldPath);
+	});
+
+	test("a .jsonl symlink out of the dir is not returned (r69 F1)", async () => {
+		const sessions = join(dir, "sessions-link-out");
+		mkdirSync(sessions, { recursive: true });
+		const outside = join(dir, "outside.jsonl");
+		writeFileSync(outside, "{}\n");
+		symlinkSync(outside, join(sessions, "link.jsonl"));
+		const inside = join(sessions, "real.jsonl");
+		writeFileSync(inside, "{}\n");
+		const now = new Date();
+		utimesSync(inside, now, new Date(now.getTime() - 60_000));
+		utimesSync(outside, now, new Date(now.getTime() + 60_000));
+		expect(await viaNewest(sessions)).toBe(inside);
+	});
+
+	test("a hard-linked .jsonl is not returned (r69 F1)", async () => {
+		const sessions = join(dir, "sessions-hard-link");
+		mkdirSync(sessions, { recursive: true });
+		const oldPath = join(sessions, "a.jsonl");
+		const linked = join(sessions, "b.jsonl");
+		writeFileSync(oldPath, "{}\n");
+		writeFileSync(linked, "{}\n");
+		linkSync(linked, join(sessions, "hard.jsonl"));
+		const now = new Date();
+		utimesSync(oldPath, now, new Date(now.getTime() - 60_000));
+		expect(await viaNewest(sessions)).toBe(oldPath);
 	});
 
 	test("an empty dir and a missing dir are no session file, not an error", async () => {
