@@ -86,7 +86,7 @@ describe("stamped snapshot cache", () => {
 		expect(state.builds).toBe(2);
 	});
 
-	test("a change is shown at the first read after ten seconds, and not rebuilt inside them", async () => {
+	test("a change is not rebuilt inside ten seconds; the first read after them is answered from the old build and shows the new one at the next", async () => {
 		const { clock, state, read } = make();
 		await read();
 		state.stamp = "b";
@@ -94,6 +94,8 @@ describe("stamped snapshot cache", () => {
 		await read();
 		expect(state.builds).toBe(1);
 		clock.t += 5_000;
+		expect((await read()).generatedAt).toBe("1");
+		await read.idle();
 		expect((await read()).generatedAt).toBe("2");
 		clock.t += 20_000;
 		await read();
