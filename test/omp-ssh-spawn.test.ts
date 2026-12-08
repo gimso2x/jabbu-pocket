@@ -68,9 +68,11 @@ test("ssh argv keeps -T/BatchMode/ServerAlive/ConnectTimeout options and puts `-
 		"-o",
 		"BatchMode=yes",
 		"-o",
-		"ServerAliveInterval=15",
+		// Dead-connection detection (10s x 2 = 20s) must fire inside the 30s RPC request timeout, or every
+		// request in the window pays its own 30s timeout instead of the transport failing fast (r66 F7).
+		"ServerAliveInterval=10",
 		"-o",
-		"ServerAliveCountMax=3",
+		"ServerAliveCountMax=2",
 		"-o",
 		"ConnectTimeout=10",
 		"--",

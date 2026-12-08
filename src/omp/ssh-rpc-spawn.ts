@@ -115,9 +115,9 @@ export const SSH_OPTIONS: readonly string[] = [
 	"-o",
 	"BatchMode=yes",
 	"-o",
-	"ServerAliveInterval=15",
+	"ServerAliveInterval=10",
 	"-o",
-	"ServerAliveCountMax=3",
+	"ServerAliveCountMax=2",
 	"-o",
 	"ConnectTimeout=10",
 ];
