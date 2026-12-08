@@ -20,7 +20,7 @@ type Step = {
 	with?: Record<string, unknown>;
 };
 const LINUX_CORE_JOB_IDS = ["test", "test-arm64", "e2e-omp-mock", "e2e-omp-mock-arm64"] as const;
-const WORKTREE_GUARDED_JOB_IDS = [...LINUX_CORE_JOB_IDS, "test-wsl", "test-windows-smoke"] as const;
+const WORKTREE_GUARDED_JOB_IDS = [...LINUX_CORE_JOB_IDS, "static", "test-wsl", "test-windows-smoke"] as const;
 const JOB_IDS = [...WORKTREE_GUARDED_JOB_IDS, "finding-gate", "ci-required"] as const;
 type JobId = (typeof JOB_IDS)[number];
 type Job = {
@@ -191,6 +191,7 @@ describe("ci.yml", () => {
 	test("all CI jobs keep their structure, hygiene gate, multi-env coverage and clean-worktree guard", () => {
 		expect(Object.keys(workflow.jobs)).toEqual([
 			"test",
+			"static",
 			"test-arm64",
 			"e2e-omp-mock",
 			"e2e-omp-mock-arm64",
@@ -216,23 +217,33 @@ describe("ci.yml", () => {
 			"./.github/actions/setup",
 			'bun scripts/check-finding-gate.ts --event "$GITHUB_EVENT_PATH"',
 		]);
+		// The suite and the static gates are two jobs that run side by side; together they hold what one job held.
 		expect(workflow.jobs.test.steps.map((step) => step.run ?? step.uses)).toEqual([
 			expect.stringContaining("actions/checkout@"),
 			"./.github/actions/setup",
 			expect.stringContaining("ci-install-gitleaks.sh"),
+			"bun test --parallel=3",
+			"./.github/actions/check-clean-worktree",
+		]);
+		expect(workflow.jobs.static["runs-on"]).toBe("ubuntu-24.04");
+		expect(workflow.jobs.static.needs).toBeUndefined();
+		expect(workflow.jobs.static.steps.map((step) => step.run ?? step.uses)).toEqual([
+			expect.stringContaining("actions/checkout@"),
+			"./.github/actions/setup",
 			"bun run check",
 			"bun run knip",
 			"bun scripts/check-repo-hygiene.ts",
-			"bun test --parallel=3",
 			expect.stringContaining("actions/setup-java@"),
 			expect.stringContaining("actions/cache/restore@"),
 			"bun scripts/tla-check.ts --strict",
 			expect.stringContaining("actions/cache/save@"),
 			"./.github/actions/check-clean-worktree",
 		]);
+		// arm64 keeps both halves in one job (not a required check), without the TLA+ models.
 		expect(workflow.jobs["test-arm64"].steps).toEqual([
-			...workflow.jobs.test.steps.slice(0, 7),
-			workflow.jobs.test.steps.at(-1) as Step,
+			...workflow.jobs.test.steps.slice(0, 3),
+			...workflow.jobs.static.steps.slice(2, 5),
+			...workflow.jobs.test.steps.slice(3),
 		]);
 		expect(workflow.jobs["e2e-omp-mock-arm64"].steps).toEqual(workflow.jobs["e2e-omp-mock"].steps);
 
@@ -270,13 +281,14 @@ describe("ci.yml", () => {
 		const required = workflow.jobs["ci-required"];
 		// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub 표현식 원문 비교
 		expect(required.if).toBe("${{ always() }}");
-		expect(required.needs).toEqual(["test", "e2e-omp-mock"]);
+		expect(required.needs).toEqual(["test", "static", "e2e-omp-mock"]);
 		expect(required.steps[0]?.run).toContain('test "$TEST_RESULT" = success');
+		expect(required.steps[0]?.run).toContain('test "$STATIC_RESULT" = success');
 		expect(required.steps[0]?.run).toContain('test "$E2E_RESULT" = success');
 	});
 
-	test("the test job installs temurin 21, runs TLA+ strictly, and caches tla2tools with main-only save", () => {
-		const steps = workflow.jobs.test.steps;
+	test("the static job installs temurin 21, runs TLA+ strictly, and caches tla2tools with main-only save", () => {
+		const steps = workflow.jobs.static.steps;
 		const java = steps.find((step) => step.uses?.startsWith("actions/setup-java@"));
 		expect(java?.with).toEqual({ distribution: "temurin", "java-version": "21" });
 		const check = steps.findIndex((step) => step.run === "bun scripts/tla-check.ts --strict");
@@ -291,7 +303,8 @@ describe("ci.yml", () => {
 		expect(save?.if).toContain("refs/heads/main");
 		expect(save?.if).toContain("pull_request");
 		expect(save?.if).toContain("tla-cache.outputs.cache-hit != 'true'");
-		for (const job of ["test-arm64", "e2e-omp-mock", "e2e-omp-mock-arm64", "test-wsl", "test-windows-smoke"] as const)
+		const others = ["test", "test-arm64", "e2e-omp-mock", "e2e-omp-mock-arm64", "test-wsl", "test-windows-smoke"];
+		for (const job of others as JobId[])
 			expect(workflow.jobs[job].steps.some((step) => step.run?.includes("tla-check"))).toBe(false);
 	});
 
