@@ -308,7 +308,7 @@ export class TaskSweeper {
 					const first = evaluation.judgement.problems[0];
 					if (first !== undefined) {
 						const regression = `⚠️ 리뷰 대기 중 Outcome 미도달: ${first} — 도달했던 Outcome이 더 이상 충족되지 않습니다.`;
-						const key = `regressed:${evaluation.judgement.reachKey}`;
+						const key = `regressed:review:${entry?.transitionId ?? 0}`;
 						await this.#notice(row, key, regression, "regression notice", actions);
 					}
 				}

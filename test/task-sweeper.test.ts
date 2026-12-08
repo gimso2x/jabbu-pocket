@@ -1482,6 +1482,31 @@ describe("TaskSweeper", () => {
 		expect(regressed()).toHaveLength(1);
 	});
 
+	test("r64 F3: a regressed review task is told once even when the unreached state changes between re-alert days", async () => {
+		const r = rig();
+		r.next.value = { ok: true, judgement: reachedJudgement() };
+		await r.sweeper.sweep();
+		expect(r.ledger.require(r.row.taskId).status).toBe("review");
+		// Day 1: the docs regress; the re-alert tells the regression once.
+		r.next.value = {
+			ok: true,
+			judgement: reachedJudgement({ reached: false, problems: ["AC-1: 조건"], reachKey: "k-regressed" }),
+		};
+		r.clock.ms = T0 + REVIEW_REALERT_MS + 3 * MIN;
+		await r.sweeper.sweep();
+		const regressed = () => posts(r).filter((p) => textOf(p).includes("Outcome 미도달"));
+		expect(regressed()).toHaveLength(1);
+		// Day 2: the unreached state changed (a new head, new check results), so its digest differs — but it is the
+		// same regressed reach, so no second regression notice goes out.
+		r.next.value = {
+			ok: true,
+			judgement: reachedJudgement({ reached: false, problems: ["AC-2: 조건"], reachKey: "k-regressed-2" }),
+		};
+		r.clock.ms = T0 + 2 * REVIEW_REALERT_MS + MIN;
+		await r.sweeper.sweep();
+		expect(regressed()).toHaveLength(1);
+	});
+
 	test("property (r61 F2): a regressed review task is told once per reach, at most once per re-alert day", async () => {
 		await assertAsyncProp(
 			fc.asyncProperty(fc.boolean(), fc.integer({ min: 0, max: 3 }), async (reached, days) => {
