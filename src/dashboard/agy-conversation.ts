@@ -66,7 +66,7 @@ const isValidPrefix = (value: unknown): value is string =>
 	typeof value === "string" && APP_DATA_PREFIX.test(value) && !value.includes("..");
 
 /** Resolves `<peer>:<origin>` to `{ homeDir, originKey }`; returns `undefined` for an unknown peer prefix. */
-function resolvePeerOrigin(
+export function resolvePeerOrigin(
 	homeDir: string,
 	originKey: string,
 	peers: readonly Pick<PeerInstall, "name" | "home">[] = [],
