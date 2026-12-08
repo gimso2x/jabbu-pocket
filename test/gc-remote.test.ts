@@ -7,7 +7,7 @@ import type { ProcessRunner, RunProcessResult } from "../src/dispatch/omp";
 import { gcRemoteSessions, pruneRemoteSessions, type RemoteGcLane } from "../src/ops/gc-remote";
 import type { Store } from "../src/store/db";
 import type { TaskHostOps } from "../src/tasks/host";
-import type { SessionFileStat } from "../src/tasks/remote-file-io";
+import type { SessionFileStat } from "../src/tasks/remote-session-io";
 
 const CUTOFF = 1_750_000_000_000;
 const STALE = 1_700_000_000_000;

@@ -9,7 +9,7 @@ import {
 	listSessionsArgv,
 	parseRemoteSessionList,
 	REMOTE_LIST_SESSIONS_PROGRAM,
-} from "../src/tasks/remote-file-io";
+} from "../src/tasks/remote-session-io";
 
 type Reply = Partial<RunProcessResult>;
 type Script = (words: string[]) => Reply | undefined;

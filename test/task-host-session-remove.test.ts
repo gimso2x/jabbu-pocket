@@ -8,7 +8,7 @@ import {
 	listSessionFileStatsArgv,
 	parseRemoteSessionFileStats,
 	REMOTE_SESSION_FILE_STATS_PROGRAM,
-} from "../src/tasks/remote-file-io";
+} from "../src/tasks/remote-session-io";
 
 type Reply = Partial<RunProcessResult>;
 type Script = (words: string[]) => Reply | undefined;

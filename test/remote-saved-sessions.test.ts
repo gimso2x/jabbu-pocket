@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { remoteSavedSessionsOf } from "../src/lanes/remote-lane-target";
 import type { LaneRow } from "../src/lanes/status";
 import type { TaskHostOps } from "../src/tasks/host";
-import type { ListedSessionFile } from "../src/tasks/remote-file-io";
+import type { ListedSessionFile } from "../src/tasks/remote-session-io";
 
 const ORIGIN = "discord/dm/200000000000000001";
 

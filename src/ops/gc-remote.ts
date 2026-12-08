@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import type { DispatchHostConfig } from "../config-dispatch-hosts";
 import type { ProcessRunner } from "../dispatch/omp";
 import { resolveTaskHost, type TaskHostOps } from "../tasks/host";
-import type { SessionFileStat } from "../tasks/remote-file-io";
+import type { SessionFileStat } from "../tasks/remote-session-io";
 import { assertRegularLedger } from "./gates";
 
 /** One remote lane for the gc pass: the ledger's epoch + pinned file, the lane meta's host + remote session dir. */

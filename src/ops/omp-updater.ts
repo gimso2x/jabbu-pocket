@@ -1,23 +1,9 @@
 // UP-08: 안전한 omp 업데이터 — 스냅샷 → 후보 trial → 심볼릭 링크 원자 교체 → 설치점 확인 → 실패 시 자동 원복.
-import { randomUUID } from "node:crypto";
-import {
-	lstatSync,
-	readFileSync,
-	readlinkSync,
-	realpathSync,
-	renameSync,
-	rmSync,
-	statSync,
-	symlinkSync,
-} from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
-import { PRIVATE_DURABLE, writeExclusiveNoFollow, writeFileAtomic } from "../atomic-write";
-
-/** `<home>/omp-update.lock`: the pid + start of the `omp update` holding the snapshot→swap→trial→rollback sequence. */
-export const OMP_UPDATE_LOCK = "omp-update.lock";
-
-/** A lock whose owner is gone (or whose content is unreadable and old) may be taken over after this long. */
-const LOCK_STALE_MS = 3_600_000;
+import { lstatSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import { PRIVATE_DURABLE, writeFileAtomic } from "../atomic-write";
+import { linkMovedFrom, passesThrough, swapSymlink } from "./omp-update-link";
+import { acquireOmpUpdateLock } from "./omp-update-lock";
 
 /** `<home>/omp-update.json`: the last update's install point, previous link target and version (`--rollback` reads it). */
 export const OMP_UPDATE_STATE = "omp-update.json";
@@ -80,70 +66,6 @@ export interface OmpUpdaterDeps {
 
 const statePath = (homeDir: string): string => join(homeDir, OMP_UPDATE_STATE);
 
-const lockPath = (homeDir: string): string => join(homeDir, OMP_UPDATE_LOCK);
-
-/** Whether `pid` is a live process (`EPERM` means alive but owned by someone else; `ESRCH` means gone). */
-const pidAlive = (pid: number): boolean => {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (error) {
-		return error instanceof Error && (error as NodeJS.ErrnoException).code !== "ESRCH";
-	}
-};
-
-interface OmpUpdateLock {
-	release: () => void;
-}
-
-/**
- * Takes the update lock (`O_CREAT | O_EXCL`, never following a link at the path) for the whole apply/rollback
- * sequence, so two concurrent `omp update` runs cannot overwrite each other's snapshot, swap or rollback. A lock
- * whose owner pid is gone is reclaimed; one whose content is unreadable is reclaimed only once it is old. Throws
- * when another run holds the lock.
- */
-const acquireOmpUpdateLock = (deps: OmpUpdaterDeps): OmpUpdateLock => {
-	const path = lockPath(deps.homeDir);
-	const content = JSON.stringify({ pid: process.pid, startedAt: deps.now() });
-	for (let attempt = 0; attempt < 3; attempt += 1) {
-		try {
-			writeExclusiveNoFollow(path, content, { mode: 0o600 });
-			return {
-				release: () => {
-					rmSync(path, { force: true });
-				},
-			};
-		} catch (error) {
-			if (!(error instanceof Error) || (error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-		}
-		// Someone holds it (or left it): reclaim only a stale one, else refuse.
-		let stale: boolean | undefined;
-		let holder = "unknown";
-		try {
-			const raw = JSON.parse(readFileSync(path, "utf8")) as { pid?: unknown };
-			if (typeof raw.pid === "number" && Number.isSafeInteger(raw.pid) && raw.pid > 0) {
-				holder = `pid ${raw.pid}`;
-				stale = !pidAlive(raw.pid);
-			}
-		} catch {
-			stale = undefined;
-		}
-		if (stale === undefined) {
-			try {
-				stale = Date.now() - statSync(path).mtimeMs > LOCK_STALE_MS;
-			} catch {
-				stale = false;
-			}
-		}
-		if (!stale)
-			throw new Error(
-				`another omp update is already running (lock ${path}, holder ${holder}); wait for it or remove the lock if its process is gone`,
-			);
-		rmSync(path, { force: true });
-	}
-	throw new Error(`could not take the omp update lock at ${path} after 3 attempts`);
-};
-
 /** The stored snapshot, or undefined when none is readable (missing or unparsable — a rollback refuses both). */
 export function readOmpUpdateSnapshot(homeDir: string): OmpUpdateSnapshot | undefined {
 	let text: string;
@@ -160,19 +82,6 @@ export function readOmpUpdateSnapshot(homeDir: string): OmpUpdateSnapshot | unde
 	}
 }
 
-/** Re-points an install symlink at `target` atomically: link at an unpredictable side name, then rename(2) over it. */
-const swapSymlink = (path: string, target: string): void => {
-	// atomic-ok: an install-point re-point is a link swap via rename(2), not a state-file write
-	const side = `${path}.swap-${randomUUID()}`;
-	symlinkSync(target, side);
-	try {
-		renameSync(side, path);
-	} catch (error) {
-		rmSync(side, { force: true });
-		throw error;
-	}
-};
-
 /** The install point as it stands: existence, link text when it is a symlink, and the version it answers. */
 const exeInfo = async (deps: OmpUpdaterDeps, path: string): Promise<OmpExeInfo> => {
 	const st = lstatSync(path, { throwIfNoEntry: false });
@@ -187,19 +96,6 @@ const exeInfo = async (deps: OmpUpdaterDeps, path: string): Promise<OmpExeInfo> 
 		...(symlink ? { target: readlinkSync(path) } : {}),
 		version,
 	};
-};
-
-/** Whether following `path`'s symlinks passes through `target` (a candidate naming the install point itself). */
-const passesThrough = (path: string, target: string): boolean => {
-	let next = resolve(path);
-	const resolvedTarget = resolve(target);
-	for (let hop = 0; hop < 10; hop += 1) {
-		if (next === resolvedTarget) return true;
-		const st = lstatSync(next, { throwIfNoEntry: false });
-		if (st === undefined || !st.isSymbolicLink()) return false;
-		next = resolve(dirname(next), readlinkSync(next));
-	}
-	return false;
 };
 
 /** A candidate must be an existing executable file (a symlink to one is fine — `stat` follows). */
@@ -341,18 +237,6 @@ const verifyInstallPoint = async (
 	return result;
 };
 
-/** The install link's current target when it no longer points at `candidate.path`, else undefined. */
-const linkMovedFrom = (current: OmpExeInfo, candidate: OmpExeInfo): string | undefined => {
-	let target: string;
-	try {
-		target = readlinkSync(current.path);
-	} catch {
-		return "(unreadable)";
-	}
-	const resolved = resolve(dirname(current.path), target);
-	return resolved === resolve(candidate.path) ? undefined : target;
-};
-
 const applyUpdate = async (
 	deps: OmpUpdaterDeps,
 	current: OmpExeInfo,
@@ -421,7 +305,7 @@ const applyUpdate = async (
 	}
 	// The link may have moved under a concurrent run (or a hand edit): rolling back now would undo someone
 	// else's install, so skip the rollback and say so.
-	const moved = linkMovedFrom(current, candidate);
+	const moved = linkMovedFrom(current.path, candidate.path);
 	if (moved !== undefined) {
 		const detail = `ROLLBACK SKIPPED: link moved (now points at ${moved})`;
 		steps.push(detail);
@@ -477,7 +361,7 @@ export async function runOmpUpdate(
 ): Promise<OmpUpdateOutcome> {
 	try {
 		// A dry-run touches nothing, so it takes no lock; apply/rollback hold the lock for the whole sequence.
-		const lock = opts.mode === "dry-run" ? undefined : acquireOmpUpdateLock(deps);
+		const lock = opts.mode === "dry-run" ? undefined : acquireOmpUpdateLock(deps.homeDir, deps.now);
 		try {
 			if (opts.mode === "rollback") return await runRollback(deps);
 			const { current, candidate, already } = await preflight(deps, opts);

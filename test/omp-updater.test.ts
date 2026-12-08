@@ -16,13 +16,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type OmpCliDeps, ompCommand } from "../src/cli/omp";
 import { loadConfig } from "../src/config";
-import {
-	OMP_UPDATE_LOCK,
-	OMP_UPDATE_STATE,
-	type OmpUpdaterDeps,
-	readOmpUpdateSnapshot,
-	runOmpUpdate,
-} from "../src/ops/omp-updater";
+import { OMP_UPDATE_LOCK } from "../src/ops/omp-update-lock";
+import { OMP_UPDATE_STATE, type OmpUpdaterDeps, readOmpUpdateSnapshot, runOmpUpdate } from "../src/ops/omp-updater";
 
 let root: string;
 let home: string;

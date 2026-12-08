@@ -1,7 +1,6 @@
 import { existsSync, statSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
-import { listSavedSessions, readSessionHead } from "../core/sessions";
 import { dispatchEnv, isSshErrorText, type ProcessRunner, realProcessRunner, remoteShellQuote } from "../dispatch/omp";
 import { redactThenClip } from "../redact";
 import { createBasedWorktree } from "./base-ref";
@@ -13,17 +12,14 @@ import { hashFileOf } from "./host-hash";
 import { hiddenOnHost } from "./host-hidden";
 import { progressLagOf } from "./host-progress-lag";
 import { readRegularFile } from "./read-regular-file";
+import { parseRemoteRead, remoteReadArgv, remoteWriteArgv, remoteWriteError, statRemote } from "./remote-file-io";
 import {
 	type ListedSessionFile,
+	listLocalSessionFiles,
 	listRemoteSessionFileStats,
 	listRemoteSessionFiles,
-	parseRemoteRead,
-	remoteReadArgv,
-	remoteWriteArgv,
-	remoteWriteError,
 	type SessionFileStat,
-	statRemote,
-} from "./remote-file-io";
+} from "./remote-session-io";
 
 export type HostResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -57,23 +53,11 @@ export interface TaskHostOps {
 	readFile(path: string): Promise<HostResult<string | undefined>>;
 	/** `(size, mtimeMs)` of each path in one host round-trip (`undefined` = absent); a host failure is `ok: false`. Absent on readers that cannot stat — their callers read instead. */
 	statFiles?(paths: readonly string[]): Promise<HostResult<readonly ({ size: number; mtimeMs: number } | undefined)[]>>;
-	/**
-	 * Session files under `<originDir>/e<N>/`, newest first, with the first 64 KiB of the newest ten (older entries
-	 * carry an empty head); an absent origin dir is `[]`, a host failure is `ok: false` (the caller falls back to the
-	 * local listing). Absent on readers that cannot list — their callers list locally instead.
-	 */
+	/** Session files under `<originDir>/e<N>/`, newest first, head (64 KiB) for the newest ten; failure is `ok: false` (caller lists locally). */
 	listSessionFiles?(originDir: string): Promise<HostResult<readonly ListedSessionFile[]>>;
-	/**
-	 * Session files under `<originDir>/e<N>/` with mtimes (no heads; the gc pass decides by mtime only); a missing
-	 * origin dir is `[]`, a host failure is `ok: false` (the caller skips the lane for this gc). Absent on readers
-	 * that cannot list — their callers skip the lane instead.
-	 */
+	/** Session files under `<originDir>/e<N>/` with mtimes only (gc); failure is `ok: false` (the caller skips the lane). */
 	listRemoteSessionFileStats?(originDir: string): Promise<HostResult<readonly SessionFileStat[]>>;
-	/**
-	 * Removal of one session file (`<origin>/e<N>/*.jsonl`) or epoch directory (`<origin>/e<N>`); a failure is
-	 * `ok: false` (the gc pass skips it), never a throw. Absent on readers that cannot remove — their callers skip
-	 * the lane instead. One op for both shapes (#1488's close-time dir removal is the dir case).
-	 */
+	/** Removal of one session file (`<origin>/e<N>/*.jsonl`) or epoch dir; a failure is `ok: false` (gc skips it), never a throw. */
 	removeSession?(path: string): Promise<HostResult<null>>;
 	/**
 	 * `readFile` as the file's bytes (a `sha256` file check hashes them); over ssh they travel as base64. On the local host only
@@ -290,18 +274,7 @@ export function createTaskHostOps(options: TaskHostOptions = {}): TaskHostOps & 
 
 		async listSessionFiles(originDir) {
 			assertPath(originDir);
-			if (sshTarget === undefined)
-				// The local listing already walks the epoch dirs with the same guards; the head is re-read for the
-				// newest ten so the caller can describe the session without a second round-trip.
-				return {
-					ok: true,
-					value: listSavedSessions(originDir).map((session, i) => ({
-						epochDir: session.epochDir,
-						path: session.file,
-						mtimeMs: session.modifiedAt,
-						head: i < 10 ? readSessionHead(session.file) : "",
-					})),
-				};
+			if (sshTarget === undefined) return { ok: true, value: listLocalSessionFiles(originDir) };
 			return listRemoteSessionFiles(run, (remote) => sshCommand(sshTarget, remote), originDir, IO_TIMEOUT_MS);
 		},
 
