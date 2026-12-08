@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { CLAIM_SHA, type ExternalLandInput, externallyLanded, pushedOutside, statusOf } from "./land";
 import { mergeClaimPatched } from "./merge-claim";
+import { laneTempRefOf } from "./pr-land-remote";
 import type { LaneRow } from "./status";
 import type { GitResult, GitRunner } from "./verify";
 
@@ -73,7 +74,11 @@ async function landProbeKey(git: GitRunner, lane: LaneRow, commit: string): Prom
 		return result.code === 0 ? result.stdout.trim() : undefined;
 	};
 	const baseTip = await tip(`refs/heads/${baseBranch}`);
-	const branchTip = await tip(`refs/heads/${branch}`);
+	// A remote lane's branch is not in this clone until a probe fetches it: the key reads the temporary ref the
+	// probe leaves behind (absent before the first probe, so the first probe always runs).
+	const branchRef =
+		lane.meta.host === undefined ? `refs/heads/${branch}` : laneTempRefOf(lane.meta.laneId ?? lane.name);
+	const branchTip = await tip(branchRef);
 	if (baseTip === undefined || branchTip === undefined) return undefined;
 	return [baseTip, branchTip, commit, baseSha, worktreeStamp(worktree)].join("\n");
 }
@@ -220,4 +225,61 @@ export async function landedOutside(
 		if (status.dirty.length > 0) return undefined;
 	}
 	return { sha, pushed: await claimContentIn(run, `refs/remotes/origin/${input.baseBranch}`, sha, input.baseSha) };
+}
+
+/**
+ * The branch-tip half of `landedOutside` for a remote lane: the branch tip is the fetched temporary ref's sha and
+ * the worktree's cleanliness comes from the host (`headOf`), since the local `statusOf` cannot see it. The claim
+ * itself is covered by `claimInBase` (run first by the caller); the reflog-based paths of `externallyLanded` (a
+ * claim rebased, then cherry-picked) need the branch reflog, which only exists on the host, so they are not
+ * covered here — the lane stays unlanded rather than closing on a guess.
+ */
+export async function landedOutsideRemote(
+	git: GitRunner,
+	input: { repo: string; baseBranch: string; claim: string; tip: string; clean: boolean },
+): Promise<{ sha: string; pushed: boolean } | undefined> {
+	if (!CLAIM_SHA.test(input.claim)) return undefined;
+	const run = runIn(git, input.repo);
+	const claimed = await run(["rev-parse", "--verify", "-q", `${input.claim}^{commit}`], [0, 1]);
+	if (claimed.code !== 0) return undefined;
+	const sha = claimed.stdout.trim();
+	if ((await run(["merge-base", "--is-ancestor", sha, input.tip], [0, 1])).code !== 0) return undefined;
+	if (!(await squashedIn(run, `refs/heads/${input.baseBranch}`, input.tip))) return undefined;
+	if (!input.clean) return undefined;
+	return { sha, pushed: await squashedIn(run, `refs/remotes/origin/${input.baseBranch}`, input.tip) };
+}
+
+/**
+ * The outside-merge probe of one lane, local or remote: a gone tree asks only whether the claim reached the base
+ * (`claimInBase` — the branch is not read, so this still works after it is gone); a standing tree asks the full
+ * check. A remote lane's branch is fetched into the local temporary ref first (`remote.fetchBranch`, which also
+ * brings the claim's objects into this clone) and its worktree's cleanliness is read from the host.
+ */
+export async function probeLandedOutside(
+	git: GitRunner,
+	input: ExternalLandInput,
+	treeGone: boolean,
+	remote?: { fetchBranch: () => Promise<string>; clean: () => Promise<boolean> },
+): Promise<{ sha: string; pushed: boolean } | undefined> {
+	if (treeGone) {
+		if (remote !== undefined) await remote.fetchBranch();
+		return claimInBase(git, { repo: input.repo, baseBranch: input.baseBranch, claim: input.claim });
+	}
+	if (remote === undefined) return landedOutside(git, input);
+	const tip = await remote.fetchBranch();
+	const clean = await remote.clean();
+	// A dirty host worktree blocks the standing-tree check, like the local `landedOutside`: `claimInBase` alone
+	// would land the claim over work the host has not committed.
+	if (!clean) return undefined;
+	const found = await claimInBase(git, { repo: input.repo, baseBranch: input.baseBranch, claim: input.claim });
+	return (
+		found ??
+		(await landedOutsideRemote(git, {
+			repo: input.repo,
+			baseBranch: input.baseBranch,
+			claim: input.claim,
+			tip,
+			clean,
+		}))
+	);
 }

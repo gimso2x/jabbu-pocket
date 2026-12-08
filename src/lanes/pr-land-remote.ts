@@ -120,6 +120,47 @@ export function remoteGateFetchField(
 	};
 }
 
+/**
+ * The remote half of `#closeIfLandedOutside`'s probe for a lane on a host: `fetchBranch` brings the lane's branch
+ * into the local temporary ref (its tip) and `clean` reads the host worktree's cleanliness. `undefined` for a local
+ * lane. The host lookup runs inside `fetchBranch`, so an unknown host throws where the probe's own try/catch logs
+ * it instead of at the call site.
+ */
+export function remoteLandProbeOf(
+	seams:
+		| {
+				dispatchHosts: () => JabbuConfig["dispatchHosts"] | undefined;
+				ops?: (host: string) => TaskHostOps;
+				run?: ProcessRunner;
+		  }
+		| undefined,
+	hostOps: (host: string) => TaskHostOps,
+	lane: LaneRow,
+	at: { repo: string; worktree: string; branch: string },
+	tools?: PrTools,
+	git?: GitRunner,
+): { fetchBranch: () => Promise<string>; clean: () => Promise<boolean> } | undefined {
+	const host = lane.meta.host;
+	if (host === undefined) return undefined;
+	return {
+		fetchBranch: async () => {
+			const hosts = seams?.dispatchHosts();
+			const entry = hosts !== undefined && Object.hasOwn(hosts, host) ? hosts[host] : undefined;
+			if (entry === undefined) throw new Error(`원격 레인의 호스트 ${host} 설정을 읽을 수 없습니다(dispatchHosts)`);
+			return fetchLaneBranch({
+				localRepo: at.repo,
+				remoteRepo: lane.meta.remoteRepo ?? at.repo,
+				branch: at.branch,
+				laneId: lane.meta.laneId ?? lane.name,
+				ssh: entry.ssh,
+				tools,
+				git,
+			});
+		},
+		clean: async () => (await hostOps(host).headOf(at.worktree)).clean,
+	};
+}
+
 /** `PrLandDeps.worktree` of a remote lane: `drift` reads the host worktree's HEAD at the claim; `cleanUp` is the
  * close's order — the recorded file evidence first (`preserve`), then the temporary ref and the host's worktree and
  * branch — and returns what was not done (the owner's next note). A worktree that can be read and drifted is left

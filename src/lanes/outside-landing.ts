@@ -1,9 +1,12 @@
 import { cutCodePointSafe } from "../channel/text";
+import type { TaskHostOps } from "../tasks/host";
 import { CLAIM_SHA, pushedOutside } from "./land";
-import { claimInBase, type LandProbeCache, landedOutside } from "./land-outside";
-import { closeLaneTreeGone, type LaneTree, laneTreeLeft, laneTreeState, leftoverCleanup } from "./lane-tree";
+import { type LandProbeCache, probeLandedOutside } from "./land-outside";
+import { closeLaneTreeGone, type LaneTree, leftoverCleanup } from "./lane-tree";
+import { laneLeftOfLane } from "./manager-host";
 import { archiveForumPost } from "./manager-thread-io";
 import type { LaneManagerDeps } from "./manager-types";
+import { remoteLandProbeOf } from "./pr-land-remote";
 import type { LaneLand, LaneRow } from "./status";
 import { defaultGit } from "./verify";
 
@@ -16,6 +19,8 @@ export interface OutsideLandingCtx {
 	settling: Set<string>;
 	/** Skips the probe of a lane while nothing moved. */
 	landProbes: LandProbeCache;
+	/** Ops of a lane's host (`undefined` is this machine): a remote lane's worktree and its cleanliness are read through them. */
+	hostOpsFor(host: string | undefined): TaskHostOps;
 	removeWorktree(name: string, input: LaneTree): Promise<string[]>;
 	patchLand(name: string, patch: Partial<LaneLand>, entry?: { event: string; detail?: string; sha?: string }): LaneRow;
 	dropReviewFiles(lane: LaneRow): void;
@@ -42,7 +47,6 @@ export async function closeIfLandedOutside(ctx: OutsideLandingCtx, name: string,
 	const { repo, worktree, branch, baseBranch, baseSha } = lane?.meta ?? {};
 	if (
 		lane === undefined ||
-		lane.meta.host !== undefined ||
 		!(lane.status === "not-done" || isUnlanded(lane)) ||
 		commit === undefined ||
 		repo === undefined ||
@@ -56,15 +60,21 @@ export async function closeIfLandedOutside(ctx: OutsideLandingCtx, name: string,
 		!(await ctx.landProbes.shouldProbe(defaultGit, name, lane, commit, now))
 	)
 		return;
-	const tree = await laneTreeState(defaultGit, { repo, worktree, branch });
-	const treeGone = !tree.worktree && !tree.branch;
+	const tree = { repo, worktree, branch };
+	// A remote lane's worktree and branch live on its host: what is left of them is read there.
+	const standing = await laneLeftOfLane(ctx.deps.remoteLane, (host) => ctx.hostOpsFor(host), lane, tree);
+	const treeGone = standing.length === 0;
 	let found: { sha: string; pushed: boolean } | undefined;
 	try {
 		// Branch gone: the claim-vs-base check still runs first, so work merged outside counts as shipped — a
-		// branch deleted by hand must not make the probe throw on every tick.
-		found = !tree.branch
-			? await claimInBase(defaultGit, { repo, baseBranch, claim: commit })
-			: await landedOutside(defaultGit, { repo, worktree, branch, baseBranch, baseSha, claim: commit });
+		// branch deleted by hand must not make the probe throw on every tick. A remote lane's branch is fetched
+		// into the local temporary ref and its worktree's cleanliness is read from the host (neither is local).
+		found = await probeLandedOutside(
+			defaultGit,
+			{ repo, worktree, branch, baseBranch, baseSha, claim: commit },
+			!standing.some((item) => item.startsWith("브랜치 ")),
+			remoteLandProbeOf(ctx.deps.remoteLane, (host) => ctx.hostOpsFor(host), lane, tree, ctx.deps.prTools),
+		);
 	} catch (error) {
 		log.warn("lane_external_land_check_failed", { lane: name, error: cutCodePointSafe(String(error), 300) });
 		return;
@@ -109,8 +119,9 @@ export async function closeIfLandedOutside(ctx: OutsideLandingCtx, name: string,
 	// A turn may have started while the landing was prepared: leave the worktree, like discard does. The tick
 	// only revisits unlanded lanes, so a skipped removal is recorded on `land.cleanup` instead of retried.
 	const busy = ctx.deps.laneBusy?.(lane.originKey) === true;
-	const at = { repo, worktree, branch };
-	const left = busy ? await laneTreeLeft(defaultGit, at) : await ctx.removeWorktree(name, at);
+	const left = busy
+		? await laneLeftOfLane(ctx.deps.remoteLane, (host) => ctx.hostOpsFor(host), lane, tree)
+		: await ctx.removeWorktree(name, tree);
 	const cleanup =
 		settleError !== undefined
 			? `정리 재시도 필요: ${settleError}${left.length > 0 ? ` — ${leftoverCleanup(left)}` : ""}`

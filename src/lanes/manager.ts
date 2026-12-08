@@ -63,7 +63,7 @@ import {
 	receiptStaleOf,
 } from "./land";
 import { LandProbeCache } from "./land-outside";
-import { type LaneTree, leftoverCleanup } from "./lane-tree";
+import type { LaneTree } from "./lane-tree";
 import { laneHeadOf, makeLaneWorktree } from "./lane-worktree";
 import {
 	AUTO_LAND_OFF,
@@ -89,6 +89,7 @@ import {
 	STATE_TEXT,
 	STOPPED_REPLY,
 } from "./manager-constants";
+import { failLaneLaunch } from "./manager-fail-launch";
 import {
 	cleanupStartLeftovers,
 	confirmLaneForce,
@@ -104,7 +105,6 @@ import { PrWatchRunner } from "./manager-pr-watch";
 import { detachSummary, discardText, failedChecksOf, pauseButton, slugify, splitModelThinking } from "./manager-text";
 import {
 	archiveForumPost,
-	archiveThreadOf,
 	editCard,
 	ownerOf,
 	ownerOfThread,
@@ -180,7 +180,7 @@ import {
 	OWNER_ACCEPTED,
 	OWNER_PAUSE_HELD,
 } from "./status";
-import { closedDrawn, syncLane } from "./sync";
+import { syncLane } from "./sync";
 import {
 	buildLanePrompt,
 	buildLaneTodos,
@@ -287,6 +287,7 @@ export class LaneManager {
 			landing: this.#landing,
 			settling: this.#settling,
 			landProbes: this.#landProbes,
+			hostOpsFor: (host) => this.hostOpsFor(host),
 			removeWorktree: (name, input) => this.#removeLaneWorktree(name, input),
 			patchLand: (name, patch, entry) => this.#patchLand(name, patch, entry),
 			dropReviewFiles: (lane) => this.#dropReviewFiles(lane),
@@ -1123,47 +1124,17 @@ export class LaneManager {
 		return `워크플로 \`${workflow.name}\` 명령이 레인 omp에 로드되어 있지 않습니다`;
 	}
 
-	/**
-	 * The first prompt was refused (`launchRefusal`) and its child stopped: the lane closes as failed — ❌ root, the
-	 * reason in the thread, its worktree and branch removed. The registry has no direct working → closed edge, so the
-	 * row goes through `done-claimed` with the failure on both history entries; no claim, review or landing follows.
-	 */
+	/** A refused launch closes the lane as failed; the body lives in `manager-fail-launch.ts` (line ratchet). */
 	async failLaunch(originKey: string, reason: string): Promise<void> {
-		const { store, log } = this.#deps;
-		const lane = store.getLaneByOrigin(originKey);
-		if (lane === undefined || lane.status !== "working") return;
-		const { repo, worktree, branch } = lane.meta;
-		let left: string[] = [];
-		if (repo !== undefined && worktree !== undefined && branch !== undefined)
-			left = await this.#removeLaneWorktree(lane.name, { repo, worktree, branch });
-		const land: LaneLand = { state: "discarded", attempts: 0, reason };
-		if (left.length > 0) land.cleanup = leftoverCleanup(left);
-		store.transitionLane(lane.name, "done-claimed", { event: "launch_failed", detail: reason });
-		const closed = store.transitionLane(
-			lane.name,
-			"closed",
-			{ event: "closed", detail: `시작 실패: ${reason}` },
-			{ launchFailed: reason, land },
+		return failLaneLaunch(
+			this.#deps,
+			{
+				removeWorktree: this.#removeLaneWorktree,
+				sync: (lane, why) => this.#sync(lane, why),
+			},
+			originKey,
+			reason,
 		);
-		log.warn("lane_launch_failed", { lane: lane.name, reason });
-		if (left.length > 0) log.warn("lane_launch_cleanup_left", { lane: lane.name, left: left.join(", ") });
-		const notice = `❌ 레인을 시작하지 못했습니다: ${reason}. 첫 프롬프트를 보내지 않았${left.length === 0 ? "고 worktree와 브랜치를 지웠습니다." : `지만 정리하지 못했습니다: ${left.join(", ")} — 손으로 지우세요.`}`;
-		const noticed = await postInThread(this.#deps, closed, notice);
-		const synced = await this.#sync(closed, "transition");
-		// Archive only a thread whose ❌ root and status were drawn; a borrowed thread (the origin chat) stays open. A forum post has no root to carry the ❌, so the notice is its only marker: archive it once the notice was attempted, whatever the status draw did.
-		const parsed = parseThreadRef(synced.threadRef);
-		const forum = synced.meta.forumPost === true;
-		if (parsed !== undefined && synced.meta.borrowedThread !== true && (closedDrawn(synced) || forum)) {
-			const platform = this.#deps.channels.portFor(parsed.channel).platform;
-			await archiveThreadOf(
-				this.#deps,
-				{ platform, conversationId: parsed.channel, messageId: parsed.threadTs },
-				lane.name,
-			);
-			// Both markers failed: the post carries no visible failure sign, so leave where to find it.
-			if (forum && !noticed && !closedDrawn(synced))
-				log.warn("lane_forum_post_unarchived", { lane: lane.name, forum: parsed.channel, thread: parsed.threadTs });
-		}
 	}
 
 	/**
