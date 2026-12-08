@@ -276,6 +276,24 @@ function isIdleActivityEvent(event: OmpEvent): boolean {
 	return event.type === "activity" && (event.idle === true || event.state === "idle");
 }
 
+/**
+ * Failed omp auto-compaction ends (`aborted`, `skipped`, or no `result`) per turn that may still refresh the silence
+ * clock. One real compaction showed three start/end pairs, two of them failed (the third had the `result`), so six
+ * covers two such compactions in a turn. a compaction that keeps failing and retrying, each pair refreshing the
+ * clock, would keep `STALL_MS` (120 s) from ever elapsing; past this count the compaction events are only hints.
+ */
+export const COMPACTION_FAILED_REFRESH_MAX = 6;
+const failedCompactionEnds = new WeakMap<ActiveTurn, number>();
+
+/** `activity` until the turn used up its failed-compaction refreshes; counts the failed ends it classifies. */
+function compactionEventCorrelation(event: OmpEvent, turn: ActiveTurn): DriverEventCorrelation {
+	const failed = failedCompactionEnds.get(turn) ?? 0;
+	if (event.type === "auto_compaction_start") return failed >= COMPACTION_FAILED_REFRESH_MAX ? "hint" : "activity";
+	if (event.aborted !== true && isRecord(event.result)) return "activity";
+	failedCompactionEnds.set(turn, failed + 1);
+	return failed + 1 > COMPACTION_FAILED_REFRESH_MAX ? "hint" : "activity";
+}
+
 /** Classifies a driver event against the active turn so uncorrelated or foreign frames never extend stall clocks. */
 export function classifyDriverEvent(event: OmpEvent, turn: ActiveTurn | undefined): DriverEventCorrelation {
 	const eventOpRef = typeof event.opRef === "string" && event.opRef.trim() !== "" ? event.opRef : undefined;
@@ -288,6 +306,8 @@ export function classifyDriverEvent(event: OmpEvent, turn: ActiveTurn | undefine
 	}
 	if (turn === undefined || turn.finalArrived) return "hint";
 	if (UNCORRELATED_HINT_TYPES.has(event.type) || isIdleActivityEvent(event)) return "hint";
+	if (event.type === "auto_compaction_start" || event.type === "auto_compaction_end")
+		return compactionEventCorrelation(event, turn);
 	return "activity";
 }
 
