@@ -9,3 +9,6 @@ export const OP = {
 	HELLO: 10,
 	HEARTBEAT_ACK: 11,
 } as const;
+
+/** GUILDS | GUILD_MESSAGES | DIRECT_MESSAGES | MESSAGE_CONTENT. */
+export const DISCORD_INTENTS = (1 << 0) | (1 << 9) | (1 << 12) | (1 << 15);

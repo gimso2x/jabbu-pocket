@@ -3,9 +3,22 @@
 
 import { SocketBase, type SocketTimers } from "../channel/socket-base";
 import { record, usableDispatch } from "./gateway-frames";
-import { OP } from "./gateway-op";
 import {
-	DISCORD_INTENTS,
+	type Frame,
+	frameByteLength,
+	HELLO_TIMEOUT_MS,
+	MAX_GATEWAY_FRAME_BYTES,
+	MAX_HEARTBEAT_MS,
+	NEW_SESSION_CLOSE,
+	oversizedFrameError,
+	RATE_LIMITED_WAIT_MS,
+	RESUMABLE_CLOSE,
+	type ReconnectPlan,
+	resumeGatewayError,
+	STABLE_MS,
+} from "./gateway-guard";
+import { DISCORD_INTENTS, OP } from "./gateway-op";
+import {
 	DiscordCallError,
 	DiscordGatewayFatalError,
 	type DiscordHandlers,
@@ -43,42 +56,6 @@ export interface DiscordGatewayOptions {
 	onError?: (error: Error) => void;
 	/** Fired when a connection is being replaced (close, op 7, op 9, missing heartbeat ACK). */
 	onReconnect?: (reason: string) => void;
-}
-
-/** No HELLO this long after connecting, or no READY/RESUMED this long after HELLO: closed, retried after the backoff. */
-const HELLO_TIMEOUT_MS = 30_000;
-
-/** The longest delay a timer takes (2^31-1 ms); above it the runtime clamps to 1 ms, a beat per millisecond. Discord sends about 41250. */
-const MAX_HEARTBEAT_MS = 2 ** 31 - 1;
-
-/** A connection counts as stable once it was acknowledged and has been up this long since READY/RESUMED. */
-const STABLE_MS = 60_000;
-
-/** Wait after close 4008 (rate limited) before the next connection. */
-const RATE_LIMITED_WAIT_MS = 60_000;
-
-/** Client-side close code that keeps the session resumable (1000/1001 would end it). */
-const RESUMABLE_CLOSE = 4900;
-
-/** Close codes after which the session cannot be resumed: 4006 invalid session, 4007 invalid seq, 4009 session timed out. */
-const NEW_SESSION_CLOSE: ReadonlySet<number> = new Set([4006, 4007, 4009]);
-
-interface Frame {
-	op?: number;
-	d?: unknown;
-	s?: number | null;
-	t?: string | null;
-}
-
-interface ReconnectPlan {
-	/** Drop the session and Identify anew instead of resuming. */
-	newSession: boolean;
-	/** `backoff`: exponential from `backoffBaseMs`; a number: that exact wait; 0: at once. */
-	delay: number | "backoff";
-	/** Wait that replaces an at-once reconnect when one already happened and no session came up since (default: backoff). */
-	repeat?: number;
-	/** The wait is at least this long. */
-	minDelay?: number;
 }
 
 function withQuery(url: string): string {
@@ -228,6 +205,12 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 	}
 
 	#onFrame(gen: number, data: unknown, resuming: boolean): void {
+		const bytes = frameByteLength(data);
+		if (bytes !== undefined && bytes > MAX_GATEWAY_FRAME_BYTES) {
+			this.report(new Error(oversizedFrameError(bytes)));
+			this.#reconnect("oversized frame", { newSession: false, delay: 0 });
+			return;
+		}
 		let frame: Frame;
 		try {
 			frame = JSON.parse(typeof data === "string" ? data : String(data)) as Frame;
@@ -332,6 +315,12 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 				}
 				this.#sessionId = d.session_id as string;
 				this.#resumeUrl = d.resume_gateway_url as string;
+				const resumeError = resumeGatewayError(this.#resumeUrl, this.#baseUrl);
+				if (resumeError !== undefined) {
+					this.report(new Error(resumeError));
+					this.#reconnect("resume gateway refused", { newSession: true, delay: "backoff" });
+					return;
+				}
 				this.#up();
 				this.#run(() => this.#opts.onReady?.({ resumed: false }));
 				this.resolveFirst({ botUserId: user.id as string, applicationId: application.id as string });
