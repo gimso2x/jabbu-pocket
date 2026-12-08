@@ -621,6 +621,49 @@ describe("timers on a daemon", () => {
 			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
 			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(0);
 		});
+
+		test("a gateway-reported deleted thread closes the timer as thread_gone on the first fire", async () => {
+			const { id } = (await arm({ label: "반복", cron: "*/10 * * * *", text: NOTE })) as { id: number };
+			clock.t += 12 * MIN;
+			// Discord no longer has the thread (lookups 404) and the gateway reported THREAD_DELETE while running:
+			// the port's own `destination()` throws the codeless definitive 404, not a 10003 post failure.
+			transport.unreachable.add(THREAD);
+			transport.emitChannelGone(THREAD);
+			await daemon.sweep();
+			expect(openTimers()).toEqual([]);
+			expect(rawRow(id)).toMatchObject({ fired: 1, injected: 0, close_reason: "thread_gone" });
+			expect(logs.filter((line) => line.includes("event=timer_thread_gone"))).toHaveLength(1);
+			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
+			expect(wakes()).toEqual([]);
+			await daemon.sweep();
+			await daemon.sweep();
+			expect(logs.filter((line) => line.includes("event=timer_thread_gone"))).toHaveLength(1);
+			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
+			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(0);
+		});
+
+		test("a ledger-known thread that 404s after a restart closes the timer as thread_gone", async () => {
+			const { id } = (await arm({ label: "반복", cron: "*/10 * * * *", text: NOTE })) as { id: number };
+			// An owner message in the thread first: the ledger knows the thread, so after a restart — when the
+			// gateway tombstones are gone — its 404 is still a deleted thread, not a not-yet-created one.
+			await inject("알림 전에 온 글");
+			await transport.waitForCall((call) => call.method === "createMessage" && call.channelId === THREAD);
+			expect(daemon.store.hasInboundThread(THREAD_REF)).toBe(true);
+			await restart();
+			transport.unreachable.add(THREAD);
+			clock.t += 12 * MIN;
+			await daemon.sweep();
+			expect(openTimers()).toEqual([]);
+			expect(rawRow(id)).toMatchObject({ fired: 1, injected: 0, close_reason: "thread_gone" });
+			expect(logs.filter((line) => line.includes("event=timer_thread_gone"))).toHaveLength(1);
+			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
+			expect(wakes()).toEqual([]);
+			await daemon.sweep();
+			await daemon.sweep();
+			expect(logs.filter((line) => line.includes("event=timer_thread_gone"))).toHaveLength(1);
+			expect(logs.filter((line) => line.includes("event=timer_fire_failed"))).toHaveLength(0);
+			expect(warnings("발사가 끝까지 가지 못했습니다")).toHaveLength(0);
+		});
 	});
 });
 
