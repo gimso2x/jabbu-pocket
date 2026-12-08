@@ -294,11 +294,23 @@ function make(
  * on the same socket, so the handler seeing it means the gateway has processed the ACK), then 60 s pass by the clock
  * alone (no timer fires, so no further beat finds the ACK missing).
  */
-async function proveStable(h: Harness, timers: FakeTimers, rec: Recorded, conn: number): Promise<void> {
+async function proveStable(
+	h: Harness,
+	timers: FakeTimers,
+	rec: Recorded,
+	conn: number,
+	gw: DiscordGateway,
+): Promise<void> {
 	timers.advance(250);
 	await h.until(() => heartbeats(h.conns[conn]).length >= 1);
 	const seen = rec.roles.length;
-	h.send(conn, { op: 0, t: "GUILD_ROLE_UPDATE", s: 90, d: { guild_id: "40", role: { id: "41" } } });
+	// The sequence must stay consecutive: a jump over the last good sequence is a gap, not a proof of life.
+	h.send(conn, {
+		op: 0,
+		t: "GUILD_ROLE_UPDATE",
+		s: (gw.session().seq ?? 0) + 1,
+		d: { guild_id: "40", role: { id: "41" } },
+	});
 	await h.until(() => rec.roles.length === seen + 1);
 	timers.now += 60_000;
 }
@@ -503,13 +515,13 @@ describe("DiscordGateway", () => {
 		await h.until(() => heartbeats(h.conns[0]).length === 1);
 		expect(heartbeats(h.conns[0])[0]?.d).toBe(1);
 		expect(timers.delays()).toEqual([INTERVAL]);
-		h.send(0, { op: 0, t: "TYPING_START", s: 7, d: {} });
-		// Wait until the client has seen s=7: answer it with a server heartbeat request (op 1), which is answered at once.
+		h.send(0, { op: 0, t: "TYPING_START", s: 2, d: {} });
+		// Wait until the client has seen s=2: answer it with a server heartbeat request (op 1), which is answered at once.
 		h.send(0, { op: 1, d: null });
 		await h.until(() => heartbeats(h.conns[0]).length === 2);
 		timers.advance(INTERVAL);
 		await h.until(() => heartbeats(h.conns[0]).length === 3);
-		expect(heartbeats(h.conns[0])[2]?.d).toBe(7);
+		expect(heartbeats(h.conns[0])[2]?.d).toBe(2);
 		expect(h.conns).toHaveLength(1);
 	});
 
@@ -523,7 +535,7 @@ describe("DiscordGateway", () => {
 		h.send(0, {
 			op: 0,
 			t: "MESSAGE_CREATE",
-			s: 5,
+			s: 2,
 			d: { id: "10", channel_id: "20", author: { id: "30" }, content: "hi", type: 0 },
 		});
 		await h.until(() => rec.messages.length === 1);
@@ -532,7 +544,7 @@ describe("DiscordGateway", () => {
 		timers.advance(INTERVAL);
 		await h.until(() => h.conns[0]?.closed === true && opsOf(h.conns[1]).includes(6));
 		expect(h.conns[1]?.path).toBe("/resume");
-		expect(h.conns[1]?.received.find((f) => f.op === 6)?.d).toEqual({ token: TOKEN, session_id: "sess-1", seq: 5 });
+		expect(h.conns[1]?.received.find((f) => f.op === 6)?.d).toEqual({ token: TOKEN, session_id: "sess-1", seq: 2 });
 		expect(h.conns[1]?.received.find((f) => f.op === 6)?.d).not.toHaveProperty("presence");
 		expect(opsOf(h.conns[1])).not.toContain(2);
 		await h.until(() => rec.ready.length === 2);
@@ -603,6 +615,63 @@ describe("DiscordGateway", () => {
 		expect(skippedFrameSeq(undefined, 4)).toBe(4);
 	});
 
+	test("r70 F1: a dispatch sequence gap closes the socket and resumes from the last good sequence", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		const { gw, rec } = make(h, timers);
+		await gw.start();
+		// A consecutive dispatch is delivered with no reconnect.
+		h.send(0, {
+			op: 0,
+			t: "MESSAGE_CREATE",
+			s: 2,
+			d: { id: "1", channel_id: "2", author: { id: "3" }, content: "hi", type: 0 },
+		});
+		await h.until(() => rec.messages.length === 1);
+		expect(h.conns).toHaveLength(1);
+		// s jumps 2 → 4: the gap frame is not dispatched (Discord replays it after the resume), and the
+		// resume carries the last good sequence so the missed s=3 is replayed too.
+		h.send(0, {
+			op: 0,
+			t: "MESSAGE_CREATE",
+			s: 4,
+			d: { id: "2", channel_id: "2", author: { id: "3" }, content: "lost", type: 0 },
+		});
+		await h.until(() => h.conns.length === 2 && opsOf(h.conns[1]).includes(6));
+		expect(h.conns[1]?.path).toBe("/resume");
+		expect(h.conns[1]?.received.find((f) => f.op === 6)?.d).toEqual({ token: TOKEN, session_id: "sess-1", seq: 2 });
+		expect(rec.messages).toHaveLength(1);
+		expect(rec.reconnects).toEqual(["sequence gap"]);
+		await h.until(() => rec.ready.length === 2);
+		expect(rec.ready[1]).toEqual({ resumed: true });
+		expect(gw.session().seq).toBe(3);
+	});
+
+	test("r70 F1: an unparseable frame followed by a jump still resumes from the last good sequence", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		const { gw, rec } = make(h, timers);
+		await gw.start();
+		// The unparseable frame loses its dispatch with only a log line; the next frame's jump exposes the gap.
+		h.conns[0]?.ws.send("{not json");
+		h.send(0, {
+			op: 0,
+			t: "MESSAGE_CREATE",
+			s: 3,
+			d: { id: "1", channel_id: "2", author: { id: "3" }, content: "hi", type: 0 },
+		});
+		await h.until(() => h.conns.length === 2 && opsOf(h.conns[1]).includes(6));
+		expect(h.conns[1]?.received.find((f) => f.op === 6)?.d).toEqual({ token: TOKEN, session_id: "sess-1", seq: 1 });
+		expect(rec.messages).toHaveLength(0);
+		expect(rec.reconnects).toEqual(["sequence gap"]);
+		expect(rec.errors).toContain("unparseable discord gateway frame");
+		await h.until(() => rec.ready.length === 2);
+		expect(rec.ready[1]).toEqual({ resumed: true });
+		expect(gw.session().seq).toBe(2);
+	});
+
 	test("Reconnect (op 7) resumes at once", async () => {
 		const h = startHarness();
 		harness = h;
@@ -646,7 +715,7 @@ describe("DiscordGateway", () => {
 		await h.until(() => rec.ready.length === 2);
 		expect(rec.ready[1]).toEqual({ resumed: true });
 		// The resumed connection proves stable, then drops on a close: the reconnect waits the (reset) backoff.
-		await proveStable(h, timers, rec, 1);
+		await proveStable(h, timers, rec, 1, gw);
 		h.conns[1]?.ws.close(4000, "Unknown error");
 		await h.until(() => rec.reconnects.length === 2);
 		expect(timers.delays().filter((ms) => ms !== 250 && ms !== INTERVAL)).toEqual([100]);
@@ -744,7 +813,7 @@ describe("DiscordGateway", () => {
 		await h.until(() => rec.ready.length === 2);
 		expect(gw.connectionState().state).toBe("up");
 
-		await proveStable(h, timers, rec, 1);
+		await proveStable(h, timers, rec, 1, gw);
 		h.conns[1]?.ws.close(4009, "Session timed out");
 		await h.until(() => rec.reconnects.length === 2);
 		const backoff = timers.delays().filter((ms) => ms !== 250 && ms !== INTERVAL);
@@ -862,7 +931,7 @@ describe("DiscordGateway", () => {
 		timers.advance(200);
 		await h.until(() => rec.ready.length === 3);
 		// Acknowledged and up for 60 s: the next loss starts from the base wait again.
-		await proveStable(h, timers, rec, 2);
+		await proveStable(h, timers, rec, 2, gw);
 		h.conns[2]?.ws.close(4000, "Unknown error");
 		await h.until(() => rec.reconnects.length === 3);
 		expect(timers.delays().filter((ms) => ms !== 250 && ms !== INTERVAL)).toEqual([100]);

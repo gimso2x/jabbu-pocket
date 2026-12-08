@@ -224,6 +224,8 @@ export class DiscordGateway extends SocketBase<{ botUserId: string; applicationI
 			this.report(new Error("non-object discord gateway frame"));
 			return;
 		}
+		if (typeof frame.s === "number" && this.#seq !== undefined && frame.s > this.#seq + 1)
+			return void this.#reconnect("sequence gap", { newSession: false, delay: 0 });
 		if (typeof frame.s === "number") this.#seq = frame.s;
 		switch (frame.op) {
 			case OP.HELLO: {
