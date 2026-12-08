@@ -1458,6 +1458,37 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 			expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, `${STALE_STOP_TEXT} 대기 1개를 취소했습니다.`]]);
 		});
 
+		test("r63 F1: a web turn ingested after the stop was sent survives a late-read stop", async () => {
+			driverOptions = { holdTurns: true };
+			// The web row carries no send time; its ingest time is the clock at route time (1_000_000).
+			const job = msg("job", { platformMessageId: "w_0123456789abcdef:1" });
+			const stop = msg("!stop");
+			sentAt([[stop, 999_900]]);
+			const mailbox = router.mailbox(ORIGIN);
+			await router.route(job);
+			const driver = drivers[0] as SteerFailingDriver;
+			await router.route(stop);
+			expect(driver.calls.filter((c) => c.startsWith("abort"))).toEqual([]);
+			expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, STALE_STOP_TEXT]]);
+			expect(store.getInbound(job.platformMessageId)?.state).toBe("dispatched");
+			await untilFinal(mailbox, driver, () => driver.release());
+			expect(store.getInbound(job.platformMessageId)?.state).toBe("answered");
+		});
+
+		test("r63 F1: a stop sent after a web row was ingested still stops its turn", async () => {
+			driverOptions = { holdTurns: true };
+			const job = msg("job", { platformMessageId: "w_0123456789abcdef:1" });
+			const stop = msg("!stop");
+			sentAt([[stop, 1_000_100]]);
+			const mailbox = router.mailbox(ORIGIN);
+			await router.route(job);
+			const driver = drivers[0] as SteerFailingDriver;
+			await router.route(stop);
+			expect(driver.calls.filter((c) => c.startsWith("abort"))).toEqual(["abortAndClearQueue"]);
+			expect(bodies()).toEqual([[`stop:${stop.platformMessageId}`, OWNER_STOPPED_TEXT]]);
+			await mailbox.sweepIdle();
+		});
+
 		test("r62 F3: a row sent before the stop but recorded after it is cancelled", async () => {
 			driverOptions = { holdTurns: true };
 			const stop = msg("!stop");

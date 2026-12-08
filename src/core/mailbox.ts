@@ -1724,9 +1724,11 @@ export class OriginMailbox {
 	async #stopTurn(row: InboundRow, opRef: string): Promise<void> {
 		const { store, originKey, log, sentAt } = this.#deps;
 		// A stop read late (backfill after a reconnect) acts only on what was sent before it.
-		const sentAfterStop = sentAfterOf(sentAt, row.platformMessageId);
+		// Rows with no send time (web, lane steer, slash) fall back to ingest time — never the stop's own time.
+		const createdAtOf = (id: string): number | undefined => store.getInbound(id)?.createdAt;
+		const sentAfterStop = sentAfterOf(sentAt, row.platformMessageId, createdAtOf);
 		const pendingIds = store.listInbound({ originKey, state: "pending" }).map((pending) => pending.platformMessageId);
-		const earlier = earlierPendingIds(sentAt, pendingIds, row.platformMessageId);
+		const earlier = earlierPendingIds(sentAt, pendingIds, row.platformMessageId, createdAtOf);
 		const cancelled = waitingRows(this.#host).filter((waiting) => earlier.has(waiting.row.platformMessageId));
 		// Mark first so a failing command never leaves its text pending; a row another writer took first is not marked twice.
 		if (store.claimDispatched(row.platformMessageId, { opRef, entryCursor: null }) === undefined) return;

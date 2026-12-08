@@ -14,8 +14,31 @@ function snowflakeOf(platformMessageId: string): bigint | undefined {
 	}
 }
 
-/** Whether a row was sent after the `!stop` (both send times known and strictly later); unknown times never count as later. */
-export function sentAfterOf(sentAt: MailboxDeps["sentAt"], stopId: string): (platformMessageId: string) => boolean {
+/**
+ * Rows whose id carries no Discord snowflake, so `sentAt` can never know when they were sent: web (`w_<hex>:<rowid>`),
+ * lane steer/parent (`lane:<name>:…`) and slash commands (`slash:<channel>:<hex>`). Their only time is ingest time
+ * (`inbound.created_at`). Discord-derived ids (`<channel>:<snowflake>`, `cut-…`, `#edit:…`, `#handoff`) are excluded:
+ * their send time comes from the snowflake, or stays unknown by design — never from ingest time.
+ */
+function liveOnlyId(platformMessageId: string): boolean {
+	return (
+		platformMessageId.startsWith("w_") ||
+		platformMessageId.startsWith("lane:") ||
+		platformMessageId.startsWith("slash:")
+	);
+}
+
+/**
+ * Whether a row was sent after the `!stop` (both send times known and strictly later); unknown times never count as
+ * later. A row with no send time but a live-only id falls back to its ingest time (`createdAtOf`), so a web/lane/slash
+ * turn is not killed by a stop sent before it. The stop's own time NEVER falls back: a late-read stop's arrival time
+ * would make it look fresh and resurrect the #1412 bug — an unknown stop time means the stop applies.
+ */
+export function sentAfterOf(
+	sentAt: MailboxDeps["sentAt"],
+	stopId: string,
+	createdAtOf?: (platformMessageId: string) => number | undefined,
+): (platformMessageId: string) => boolean {
 	const stopAt = sentAt?.(stopId);
 	const stopFlake = snowflakeOf(stopId);
 	return (id) => {
@@ -26,7 +49,10 @@ export function sentAfterOf(sentAt: MailboxDeps["sentAt"], stopId: string): (pla
 			const flake = snowflakeOf(id);
 			if (flake !== undefined) return flake > stopFlake;
 		}
-		return stopAt !== undefined && (sentAt?.(id) ?? Number.NEGATIVE_INFINITY) > stopAt;
+		return (
+			stopAt !== undefined &&
+			(sentAt?.(id) ?? (liveOnlyId(id) ? createdAtOf?.(id) : undefined) ?? Number.NEGATIVE_INFINITY) > stopAt
+		);
 	};
 }
 
@@ -39,11 +65,12 @@ export function earlierPendingIds(
 	sentAt: MailboxDeps["sentAt"],
 	pendingIds: readonly string[],
 	stopId: string,
+	createdAtOf?: (platformMessageId: string) => number | undefined,
 ): Set<string> {
 	if (sentAt?.(stopId) === undefined) {
 		return new Set(pendingIds.slice(0, Math.max(pendingIds.indexOf(stopId), 0)));
 	}
-	const sentAfterStop = sentAfterOf(sentAt, stopId);
+	const sentAfterStop = sentAfterOf(sentAt, stopId, createdAtOf);
 	return new Set(pendingIds.filter((id) => id !== stopId && !sentAfterStop(id)));
 }
 
