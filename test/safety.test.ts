@@ -256,7 +256,8 @@ describe("floors prompt answer format", () => {
 
 	test("Discord chat sessions are told to run long jobs detached and resume through an inject into this conversation", () => {
 		// The target is the turn's `[inject 대상]` line (`injectTargetLine`), not text in the system prompt: one prompt per channel.
-		for (const originKey of ["discord/ch/1/t/2", "discord/dm/3", "discord/dm/3/t/4"]) {
+		// A DM and a channel without a thread get the plain inject line (safety-regressions); `followup arm` is for a thread.
+		for (const originKey of ["discord/ch/1/t/2"]) {
 			const line = backgroundResumeLine(originKey, {});
 			expect(line).toContain(
 				`\`${JABBU_BUN} ${JABBU_NO_ENV_FILE} ${JABBU_MAIN} inject <이 턴 머리의 ${INJECT_TARGET_HEAD} 줄 값 그대로> --as-owner --followup-id <id> --text '[자동 후속]`,
