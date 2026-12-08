@@ -33,7 +33,7 @@ export function laneRemoteTargetOf(
 	if (meta === undefined || host === undefined || meta.remoteSessionDir === undefined) return undefined;
 	const entry = hosts?.[host];
 	if (entry === undefined) return undefined;
-	const unit = laneUnitName(lane?.name ?? "lane");
+	const unit = laneUnitName(lane?.name ?? "lane", lane?.originKey ?? lane?.name ?? "lane");
 	const memory =
 		entry.memoryHigh === undefined && entry.memoryMax === undefined
 			? {}
