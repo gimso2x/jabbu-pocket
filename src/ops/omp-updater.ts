@@ -64,7 +64,7 @@ export interface OmpUpdaterDeps {
 	versionOf: (exe: string) => Promise<string>;
 	/** The bot's trial for an executable (runtime check, one RPC turn, one `omp -p`). */
 	trial: (exe: string) => Promise<{ ok: boolean; detail: string }>;
-	/** Short install-point check after the swap (runtime check + `--version`); absent: `--version` through the link. */
+	/** Short install-point check after swap or rollback (runtime check + `--version`); absent: `--version` through the link. */
 	verifyInstall?: (exe: string) => Promise<{ ok: boolean; detail: string }>;
 	/** PATH lookup of `omp` for the default candidate; null when PATH has none. */
 	ompOnPath: () => string | null;
@@ -227,21 +227,24 @@ const restore = async (
 		deps.out(`omp_update stage=rollback ok=false detail=${detail}`);
 		return { ok: false, detail };
 	}
-	// The version read IS the rollback verification: a target that answers no version is a dangling link, not a
-	// restored install, so its failure is a failed rollback (never a successful one with "unknown" pencilled in).
-	let version: string;
-	try {
-		version = await deps.versionOf(snap.executable);
-	} catch (error) {
-		const detail = error instanceof Error ? error.message : String(error);
-		const failed = `restored link to ${snap.target} but --version failed: ${detail}`;
+	// Verify the restored link (runtimeCheck + --version when wired, else --version) so broken rollbacks fail loud.
+	const check = deps.verifyInstall
+		? await deps
+				.verifyInstall(snap.executable)
+				.catch((err) => ({ ok: false, detail: err instanceof Error ? err.message : String(err) }))
+		: await deps.versionOf(snap.executable).then(
+				(detail) => ({ ok: true, detail }),
+				(err) => ({ ok: false, detail: `--version failed: ${err instanceof Error ? err.message : String(err)}` }),
+			);
+	if (!check.ok) {
+		const failed = `restored link to ${snap.target} but ${check.detail}`;
 		steps.push(`rollback failed: ${failed}`);
 		deps.out(`omp_update stage=rollback ok=false detail=${failed}`);
 		return { ok: false, detail: failed };
 	}
-	steps.push(`rollback to ${snap.target} (version ${version})`);
-	deps.out(`omp_update stage=rollback ok=true target=${snap.target} version=${version}`);
-	return { ok: true, detail: `restored ${snap.target} (version ${version})` };
+	steps.push(`rollback to ${snap.target} (version ${check.detail})`);
+	deps.out(`omp_update stage=rollback ok=true target=${snap.target} version=${check.detail}`);
+	return { ok: true, detail: `restored ${snap.target} (version ${check.detail})` };
 };
 
 /**
