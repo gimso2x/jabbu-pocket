@@ -1,10 +1,10 @@
 import { Database } from "bun:sqlite";
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DaemonContext } from "../src/daemon/daemon-context";
-import { noteAgyTaskLimit, taskDriver } from "../src/daemon/daemon-task-resume";
+import { headlessResumeArgs, noteAgyTaskLimit, taskDriver } from "../src/daemon/daemon-task-resume";
 import { taskOriginKey } from "../src/lanes/status";
 import { AgyPrintDriver } from "../src/omp/agy-print-driver";
 import type { OmpFinal } from "../src/omp/driver";
@@ -119,4 +119,38 @@ test("AC-5: a headless agy 429 turn end blocks once through the sweeper without 
 	done.ledger.transition(done.row.taskId, "done", "human", "merged");
 	noteAgyTaskLimit(done.ctx, { originKey: done.origin, error: limit, text: "", openDialogs: 0 });
 	expect(done.blocked).toEqual([]);
+});
+
+describe("headlessResumeArgs (r66 F6)", () => {
+	test("floors and the owner's --append-system-prompt ride one flag", () => {
+		expect(headlessResumeArgs(["--append-system-prompt", "OWNER RULES"], null, "FLOORS")).toEqual([
+			"--append-system-prompt",
+			"OWNER RULES\n\nFLOORS",
+		]);
+	});
+
+	test("without an owner flag the floors get their own single flag, after --model", () => {
+		expect(headlessResumeArgs(["--thinking", "low"], "model-x", "FLOORS")).toEqual([
+			"--thinking",
+			"low",
+			"--model",
+			"model-x",
+			"--append-system-prompt",
+			"FLOORS",
+		]);
+	});
+
+	test("no owner args at all: exactly one --append-system-prompt flag", () => {
+		const args = headlessResumeArgs(undefined, null, "FLOORS");
+		expect(args).toEqual(["--append-system-prompt", "FLOORS"]);
+		expect(args.filter((arg) => arg === "--append-system-prompt")).toHaveLength(1);
+	});
+
+	test("an owner --append-system-prompt= form is joined in place, still one flag", () => {
+		const args = headlessResumeArgs(["--append-system-prompt=OWNER RULES"], null, "FLOORS");
+		expect(
+			args.filter((arg) => arg === "--append-system-prompt" || arg.startsWith("--append-system-prompt=")),
+		).toHaveLength(1);
+		expect(args).toContain("--append-system-prompt=OWNER RULES\n\nFLOORS");
+	});
 });
