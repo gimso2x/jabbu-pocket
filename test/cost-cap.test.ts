@@ -551,6 +551,70 @@ describe("AC-3: sub-agent cost in the turn total", () => {
 		expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
 	});
 
+	test("a wedged turn still charges file spend with no turn cap configured", async () => {
+		// costCap stays undefined: the refresh must cache the session file anyway, or the wedged charge
+		// sees only the live total.
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const turnStart = clock.now();
+		const sessionFile = sessionWithSubAgent("sub-wedged-nocap", [usageLine(turnStart + 2_000, 2)]);
+		seedSessionFile(sessionFile, turnStart, [
+			assistantEntry("a1", turnStart + 1_000, 0.5),
+			{
+				id: "mu1",
+				type: "model_usage",
+				timestamp: new Date(turnStart + 2_000).toISOString(),
+				usage: { cost: { total: 0.7 } },
+			},
+		]);
+		router = buildRouter({ sessionFile });
+		const driver = await startTurn("상한 없이 멈춘 턴");
+		await spendAndSweep(driver, 0.5); // the refresh caches the session file and reads sub-agent $2
+		driver.abortAndClearQueue = async () => {
+			driver.calls.push("abort-rejected");
+			throw new OmpDriverError("rpc_error", "abort timed out");
+		};
+		await router.route(msg("!stop"));
+		await router.mailbox(ORIGIN).sweepIdle();
+		const day = localDay(clock.now(), "Asia/Seoul");
+		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(3.2, 6); // live $0.5 + sub-agent $2 + model_usage $0.7
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
+	});
+
+	test("a failed /new abort charges from live + file spend without asking the wedged child", async () => {
+		costCap = { turnUsd: 10 };
+		clock.t = Date.parse("2026-11-10T12:00:00Z");
+		const turnStart = clock.now();
+		const sessionFile = sessionWithSubAgent("sub-new-wedged", [usageLine(turnStart + 2_000, 2)]);
+		seedSessionFile(sessionFile, turnStart, [
+			assistantEntry("a1", turnStart + 1_000, 0.5),
+			{
+				id: "mu1",
+				type: "model_usage",
+				timestamp: new Date(turnStart + 2_000).toISOString(),
+				usage: { cost: { total: 0.7 } },
+			},
+		]);
+		router = buildRouter({ sessionFile });
+		const driver = await startTurn("멈춘 턴에서 새 대화");
+		await spendAndSweep(driver, 0.5); // the refresh caches the session file and reads sub-agent $2
+		// `#newEpoch` aborts with `abort()`, not `abortAndClearQueue`: that is the one that must throw.
+		driver.abort = async () => {
+			driver.calls.push("abort-rejected");
+			throw new OmpDriverError("rpc_error", "abort timed out");
+		};
+		let stateCalls = 0;
+		driver.state = async () => {
+			stateCalls += 1;
+			throw new OmpDriverError("rpc_error", "state timed out");
+		};
+		await router.route(msg("/new-jabbu"));
+		await router.mailbox(ORIGIN).sweepIdle();
+		expect(stateCalls).toBe(0); // the wedged charge never asks the unresponsive child for its state
+		const day = localDay(clock.now(), "Asia/Seoul");
+		expect(store.dailyCost(day, ORIGIN)).toBeCloseTo(3.2, 6); // live $0.5 + sub-agent $2 + model_usage $0.7
+		expect(store.getCursor(`charged:${ORIGIN}`)).toBeUndefined();
+	});
+
 	test("a state-read failure still charges in-window sub-agent spend from the cached session file", async () => {
 		costCap = { turnUsd: 10 };
 		clock.t = Date.parse("2026-11-10T12:00:00Z");

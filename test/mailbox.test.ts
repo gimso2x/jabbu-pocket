@@ -1561,6 +1561,10 @@ describe("mailbox: !stop stops the turn and keeps the session", () => {
 			type: "message_end",
 			message: { role: "assistant", content: [], usage: { input: 1, output: 1, cost: { total: 1.25 } } },
 		});
+		// The file-cost refresh runs off the actor's chain and now caches the session file even without a
+		// turn cap (r69 F1): let it finish before the snapshot, so the assertion below pins only the `!stop`
+		// settlement making no further `state()` call.
+		await mailbox.sweepIdle();
 		old.failAbort = true;
 		const sessionDir = store.getOrigin(ORIGIN)?.sessionDir;
 		const statesBefore = old.stateCalls;
