@@ -45,8 +45,12 @@ export async function closeIfLandedOutside(ctx: OutsideLandingCtx, name: string,
 	const commit =
 		claim !== undefined && CLAIM_SHA.test(claim.commit) ? claim.commit : wasClosed ? lane?.meta.sha : undefined;
 	const { repo, worktree, branch, baseBranch, baseSha } = lane?.meta ?? {};
+	const host = lane?.meta.host;
 	if (
 		lane === undefined ||
+		// A remote lane whose host left `dispatchHosts` is skipped: its tree is not here, so the host reads below
+		// could only throw or see a tree that looks gone.
+		(host !== undefined && ctx.deps.remoteLane?.dispatchHosts?.()?.[host] === undefined) ||
 		!(lane.status === "not-done" || isUnlanded(lane)) ||
 		commit === undefined ||
 		repo === undefined ||
@@ -61,11 +65,13 @@ export async function closeIfLandedOutside(ctx: OutsideLandingCtx, name: string,
 	)
 		return;
 	const tree = { repo, worktree, branch };
-	// A remote lane's worktree and branch live on its host: what is left of them is read there.
-	const standing = await laneLeftOfLane(ctx.deps.remoteLane, (host) => ctx.hostOpsFor(host), lane, tree);
-	const treeGone = standing.length === 0;
+	// A remote lane's worktree and branch live on its host: what is left of them, and the probe, are read there.
+	// Both are inside the try: an unreachable host is a warn-and-skip like any other failed check - the tick
+	// tries again later - never a failed tick.
+	let standing: string[] = [];
 	let found: { sha: string; pushed: boolean } | undefined;
 	try {
+		standing = await laneLeftOfLane(ctx.deps.remoteLane, (host) => ctx.hostOpsFor(host), lane, tree);
 		// Branch gone: the claim-vs-base check still runs first, so work merged outside counts as shipped — a
 		// branch deleted by hand must not make the probe throw on every tick. A remote lane's branch is fetched
 		// into the local temporary ref and its worktree's cleanliness is read from the host (neither is local).
@@ -79,6 +85,7 @@ export async function closeIfLandedOutside(ctx: OutsideLandingCtx, name: string,
 		log.warn("lane_external_land_check_failed", { lane: name, error: cutCodePointSafe(String(error), 300) });
 		return;
 	}
+	const treeGone = standing.length === 0;
 	if (found === undefined) {
 		if (!treeGone || ctx.landing.has(name)) return;
 		log.warn("lane_tree_gone", { lane: name, worktree, branch });
