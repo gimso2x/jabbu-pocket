@@ -392,6 +392,29 @@ describe("delegated workers in the turn trace", () => {
 		}
 	});
 
+	test("a finished lane without a closed event ends its bar at its last history event, not now (r67 F5)", () => {
+		seed("answered", 20_000);
+		// No session file: a remote lane's session_dir is not on this host, so the span is bar-only and its end is
+		// the bar end.
+		addLane("lane-done", 4000, { parent: ORIGIN, status: "done-claimed" });
+		withDb((db) =>
+			db.run("UPDATE lanes SET history = ? WHERE name = 'lane-done'", [
+				JSON.stringify([
+					{ at: T0 + 4000, event: "created" },
+					{ at: T0 + 12_000, event: "claim" },
+				]),
+			]),
+		);
+		const trace = traceOf();
+		expect(byId(trace, "L-lane-done") && shape(byId(trace, "L-lane-done") as TraceSpan)).toEqual([
+			"L-lane-done",
+			"subagent",
+			"done",
+			4000,
+			12_000,
+		]);
+	});
+
 	test("only this turn's workers: another window, another origin, a lane without or with another parentOrigin stay out; a followup-only TASK joins with starts at or after 0", () => {
 		seed("answered", 20_000);
 		addTask("T-BEFORE", -5000, { closed: -1000 });
