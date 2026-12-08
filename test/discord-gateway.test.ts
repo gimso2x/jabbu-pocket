@@ -755,6 +755,21 @@ describe("DiscordGateway", () => {
 		expect(opsOf(h.conns[2])).not.toContain(6);
 	});
 
+	test("close 4003 after Ready identifies anew instead of resuming (r69 F1)", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		const { gw, rec } = make(h, timers);
+		await gw.start();
+		await proveStable(h, timers, rec, 0);
+		h.conns[0]?.ws.close(4003, "Not authenticated");
+		await h.until(() => rec.reconnects.length === 1);
+		timers.advance(100);
+		await h.until(() => opsOf(h.conns[1]).includes(2));
+		expect(h.conns[1]?.path).toBe("/gateway");
+		expect(opsOf(h.conns[1])).not.toContain(6);
+	});
+
 	test("a gateway url that is no URL is reported and looked up again after the backoff; start still resolves", async () => {
 		const h = startHarness();
 		harness = h;
@@ -774,6 +789,51 @@ describe("DiscordGateway", () => {
 		expect(await started).toEqual({ botUserId: BOT, applicationId: APP });
 		expect(lookups).toBe(2);
 		expect(h.conns[0]?.path).toBe("/gateway");
+	});
+
+	test("a definitive gateway-url lookup failure after start is fatal on the third (r69 F6)", async () => {
+		const h = startHarness();
+		harness = h;
+		const timers = new FakeTimers();
+		let lookups = 0;
+		const { gw, rec } = make(h, timers, {
+			url: async () => {
+				lookups += 1;
+				if (lookups === 1) return `ws://localhost:${h.port}/gateway`;
+				throw new DiscordCallError("definitive", "gateway lookup refused", 401);
+			},
+		});
+		await gw.start();
+		expect(lookups).toBe(1);
+		// Three connections that never reach Ready drop the cached URL and the session, so the next connect looks up again.
+		h.hello = false;
+		h.conns[0]?.ws.close(4000, "Unknown error");
+		await h.until(() => rec.reconnects.length === 1);
+		for (let i = 0; i < 3; i++) {
+			timers.advance(100 * 2 ** i);
+			await h.until(() => h.conns.length === 2 + i);
+			timers.advance(30_000);
+			await h.until(() => rec.reconnects.length === 2 + i);
+		}
+		// The first two refusals still retry; the third stops the gateway for good. Each refusal is reported
+		// before the retry is scheduled, so waiting for the report also flushes the scheduling microtask.
+		timers.advance(800);
+		await h.until(() => rec.errors.length === 1);
+		expect(lookups).toBe(2);
+		expect(rec.fatal).toHaveLength(0);
+		timers.advance(1_000);
+		await h.until(() => rec.errors.length === 2);
+		expect(lookups).toBe(3);
+		expect(rec.fatal).toHaveLength(0);
+		timers.advance(1_000);
+		await h.until(() => rec.fatal.length === 1);
+		expect(lookups).toBe(4);
+		expect(rec.fatal[0]?.code).toBe(4004);
+		expect(gw.connectionState().state).toBe("down");
+		expect(timers.delays()).toEqual([]);
+		timers.advance(60_000);
+		expect(h.conns).toHaveLength(4);
+		expect(lookups).toBe(4);
 	});
 
 	test("a resume url outside the allowlist drops the session: reported, then a new Identify on the gateway url", async () => {
