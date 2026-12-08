@@ -22,7 +22,7 @@ import { createLaneLander, type LandLane } from "../lanes/land";
 import { LaneManager } from "../lanes/manager";
 import { landModeOf, remoteLaneSeams } from "../lanes/manager-pr-land";
 import { createGateSlot } from "../lanes/qa";
-import { makeRemoteSessionTargetFor } from "../lanes/remote-lane-target";
+import { makeRemoteSessionTargetFor, remoteLaneSessionSizeOf } from "../lanes/remote-lane-target";
 import { isLaneOrigin } from "../lanes/status";
 import type { Logger } from "../log";
 import { watchDepsOf } from "../monitors/fs-watch";
@@ -115,13 +115,12 @@ import { type RestartCutEntry, recoverDispatched, writeRestartCut } from "./reco
 import { currentReloadStep, planReload, type ReloadPlan, type ReloadResult, runStep as step } from "./reload";
 import { discardRemovedPlatformRows } from "./removed-platform";
 import { RestartLauncher } from "./restart";
+import { announceRestartMarker } from "./restart-announce";
 import {
 	pickRestartThreads,
 	RESTART_NOTICE_ACTIVE_MS,
 	RESTART_NOTICE_MAX,
-	RESTART_NOTICE_STALE_MS,
 	RESTART_NOTICE_TEXT,
-	takeRestartMarker,
 	writeRestartMarker,
 } from "./restart-notice";
 import { buildStatus, type DrainCounts, frozenField, type StatusReport } from "./status";
@@ -541,6 +540,11 @@ export class Daemon {
 			coldResumeRotateTokens: () => coldResumeTokens(this.#options.config),
 			onColdResumeRotated: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatColdResumeNotice(info)),
 			onLargeLaneSession: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatLargeLaneSessionNotice(info)),
+			remoteLaneSessionSize: remoteLaneSessionSizeOf(
+				store,
+				() => this.#router,
+				() => this.#lanes,
+			),
 			onSessionMismatch: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatSessionMismatchNotice(info)),
 			// A monitor's turn has no thread to warn: the log line is its record.
 			onTurnWarning: (info) => {
@@ -748,7 +752,7 @@ export class Daemon {
 		await wikiNotes.backfillTasks(); // A [TASK] closed `done` while the daemon was down gets its note now.
 		if (this.#stopped) throw new Error("daemon stopped before start");
 		// "Back" only once the boot survived the stop check above; a failed start keeps the marker for the next boot.
-		this.#announceMarker("back");
+		announceRestartMarker(this.#ctx, "back");
 		this.#timer = setInterval(() => {
 			// A slow sweep sheds the tick instead of queueing it: a queued sweep would re-run every step on stale state.
 			if (this.#sweepingNow) return;
@@ -998,7 +1002,7 @@ export class Daemon {
 		this.#drainDeferNoticed.clear();
 		this.#log.info(on ? "drain_started" : "drain_cancelled", { ...this.drainCounts() });
 		if (on) this.#announceDrain();
-		else this.#announceMarker("cancelled");
+		else announceRestartMarker(this.#ctx, "cancelled");
 		if (!on) this.#broker?.settleCutWaits();
 		for (const originKey of new Set(this.store.listInbound({ state: "pending" }).map((row) => row.originKey)))
 			dispatchPending(this.#ctx, originKey);
@@ -1102,22 +1106,6 @@ export class Daemon {
 		}
 		this.#log.info("restart_notice", { kind: "draining", threads: threads.length });
 		postThreadNotices(this.#ctx, threads, RESTART_NOTICE_TEXT.draining);
-	}
-
-	/** Consumes the drain marker: "back" at the next start (a marker older than {@link RESTART_NOTICE_STALE_MS} is an unrelated leftover and is dropped silently), "cancelled" when the drain ends without a restart. */
-	#announceMarker(kind: "back" | "cancelled"): void {
-		const { config } = this.#options;
-		const marker = takeRestartMarker(config.homeDir, (reason) =>
-			this.#log.info("restart_notice_dropped", { kind, reason }),
-		);
-		if (marker === undefined) return;
-		const age = this.#clock.now() - marker.at;
-		if (config.restartNotice === false || age > RESTART_NOTICE_STALE_MS) {
-			this.#log.info("restart_notice_dropped", { kind, age_ms: age });
-			return;
-		}
-		this.#log.info("restart_notice", { kind, threads: marker.threads.length });
-		postThreadNotices(this.#ctx, marker.threads, RESTART_NOTICE_TEXT[kind]);
 	}
 
 	/** `!status` / `/status-jabbu`: the asking conversation's context line, then the daemon-wide status text. */

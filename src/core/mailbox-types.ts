@@ -239,6 +239,8 @@ export interface MailboxDeps {
 	onColdResumeRotated?: (info: ColdCacheInfo) => void;
 	/** A lane's session file reached `SESSION_ROTATE_MAX_BYTES` (lanes never rotate); once per session file per process. */
 	onLargeLaneSession?: (info: { originKey: string; threadRef: string; sessionBytes: number }) => void;
+	/** Remote lane session size (`remoteLaneSessionSizeOf`): the driver-reported file, stat on its host — size only. Absent: no remote warning. */
+	remoteLaneSessionSize?: (originKey: string) => Promise<{ file: string; bytes: number } | undefined>;
 	/** True while a restart drain runs: messages are recorded `pending` only — no new turn, no steer, no command. */
 	isDraining?: () => boolean;
 	/** True while held (paused lane): pending rows wait until resumed (`!` commands still run). */

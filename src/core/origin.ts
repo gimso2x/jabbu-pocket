@@ -21,7 +21,8 @@ export function openBotStore(path: string, clock: MailboxClock, timezone: string
 	return openStore({ path, clock, timezone, redact });
 }
 
-export interface OriginRouterDeps extends Pick<MailboxDeps, "promptLanguage" | "sentAt" | "remoteSessionTarget"> {
+export interface OriginRouterDeps
+	extends Pick<MailboxDeps, "promptLanguage" | "sentAt" | "remoteLaneSessionSize" | "remoteSessionTarget"> {
 	store: Store;
 	driverFactory: DriverFactory;
 	clock: MailboxClock;
