@@ -2699,7 +2699,7 @@ describe.each([
 		seed.ensureOrigin(dm, join(home.dir, "sessions", "removed-dm"));
 		seed.ensureOrigin(thread, join(home.dir, "sessions", "removed-thread"));
 		seed.recordInbound({ originKey: dm, platformMessageId: "D1:2.0", textRef: "sending", threadRef: "D1:2.0" });
-		seed.markSending("D1:2.0", null);
+		seed.claimSending("D1:2.0", null);
 		seed.recordInbound({ originKey: thread, platformMessageId: "C1:10.2", textRef: "uncertain", threadRef: "C1:10.2" });
 		seed.markUncertain("C1:10.2", "send_interrupted");
 		seed.close();

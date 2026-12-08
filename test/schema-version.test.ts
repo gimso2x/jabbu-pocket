@@ -135,7 +135,7 @@ describe("inbound uncertain migration", () => {
 		const parked = store.getInbound("m4");
 		expect(parked).toMatchObject({ state: "uncertain", uncertainReason: "steer_threw", uncertainAt: 6 });
 		expect(parked).toMatchObject({ entryCursor: "c4", threadRef: "t4", injected: true });
-		expect(store.markSending("m5", "c5")).toMatchObject({ state: "sending", entryCursor: "c5" });
+		expect(store.claimSending("m5", "c5")).toMatchObject({ state: "sending", entryCursor: "c5" });
 		store.close();
 
 		const db = new Database(path, { readonly: true });

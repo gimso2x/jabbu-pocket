@@ -321,7 +321,7 @@ describe("the crash between a park and its notice (boot reconciliation)", () => 
 				textRef: `보내던 일 ${id}`,
 				threadRef: `300000000000000001:${id}`,
 			});
-			store.markSending(id, null);
+			store.claimSending(id, null);
 		}
 		store.recordAnswer = () => {
 			throw new Error("sqlite busy");

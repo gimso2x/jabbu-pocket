@@ -186,6 +186,7 @@ import {
 	OWNER_PAUSE_HELD,
 } from "./status";
 import { syncLane } from "./sync";
+import { tickLanes } from "./tick-lanes";
 import {
 	buildLanePrompt,
 	buildLaneTodos,
@@ -2958,15 +2959,14 @@ export class LaneManager {
 
 	/**
 	 * Periodic work: start the verdict of claims older than the grace period (not awaited — a check or an approval card
-	 * of one lane never holds the others), then reconcile the messages of every lane not being judged. The rows
-	 * `listLanes` parsed are reused for the reconcile, so one sweep parses each lane's history once. A lane being judged
-	 * is left alone this tick: its verdict draws its own transition, and the next tick reconciles the rest.
+	 * of one lane never holds the others), then reconcile the messages of every lane not being judged (`tickLanes`: a settled
+	 * closed lane is not read). Its rows are reused for the reconcile. A lane being judged is left alone this tick: its verdict draws its own transition, and the next tick reconciles the rest.
 	 */
 	async tick(): Promise<void> {
 		const frozen = this.#deps.frozen?.() !== undefined; // frozen: no orphan take-back, PR tracking, cleanup or reservation card
 		if (!frozen) await this.#takeBackOrphans();
 		const now = this.#deps.clock.now();
-		for (const lane of this.#deps.store.listLanes()) {
+		for (const lane of tickLanes(this.#deps.store, now)) {
 			try {
 				if (this.#settling.has(lane.name)) continue;
 				const claim = lane.meta.claim;
@@ -3025,7 +3025,7 @@ export class LaneManager {
 	async #takeBackOrphans(): Promise<void> {
 		const alive = this.#deps.pidAlive ?? pidAlive;
 		const startedAt = this.#deps.attachStartedAt ?? processStartedAt;
-		for (const lane of this.#deps.store.listLanes()) {
+		for (const lane of tickLanes(this.#deps.store, this.#deps.clock.now(), false)) {
 			const attach = lane.meta.attach;
 			if (attach === undefined || this.#attaching.has(lane.name)) continue;
 			// A pid reused after the attach reports a start later than the attach: not the terminal holding the lane.
