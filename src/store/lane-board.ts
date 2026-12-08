@@ -9,6 +9,8 @@ export interface LaneBoardPost {
 	authorLabel: string;
 	text: string;
 	replyTo: number | null;
+	/** Lane names the author called (empty = none); stored as a JSON array, NULL when empty. */
+	mentions: string[];
 	createdAt: number;
 }
 
@@ -19,6 +21,7 @@ interface LaneBoardPostSql {
 	author_label: string;
 	text: string;
 	reply_to: number | null;
+	mentions: string | null;
 	created_at: number;
 }
 
@@ -29,6 +32,7 @@ const toLaneBoardPost = (r: LaneBoardPostSql): LaneBoardPost => ({
 	authorLabel: r.author_label,
 	text: r.text,
 	replyTo: r.reply_to,
+	mentions: r.mentions === null ? [] : (JSON.parse(r.mentions) as string[]),
 	createdAt: r.created_at,
 });
 
@@ -60,11 +64,12 @@ export class LaneBoardStore {
 		authorLabel: string;
 		text: string;
 		replyTo?: number | undefined;
+		mentions?: readonly string[] | undefined;
 	}): LaneBoardPost {
 		const text = cutCodePointSafe(this.#redact(input.text), LANE_BOARD_TEXT_MAX);
 		const row = this.#db
 			.query(
-				"INSERT INTO board_posts (channel, author_origin, author_label, text, reply_to, created_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING *",
+				"INSERT INTO board_posts (channel, author_origin, author_label, text, reply_to, mentions, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *",
 			)
 			.get(
 				input.channel,
@@ -72,6 +77,7 @@ export class LaneBoardStore {
 				input.authorLabel,
 				text,
 				input.replyTo ?? null,
+				input.mentions === undefined || input.mentions.length === 0 ? null : JSON.stringify(input.mentions),
 				this.#clock.now(),
 			) as LaneBoardPostSql;
 		return toLaneBoardPost(row);
